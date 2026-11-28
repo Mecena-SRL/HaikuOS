@@ -449,19 +449,78 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
 
     if g.paused {
         c.rr_a(-1.0, -1.0, pw + 1.0, ph + 1.0, 0.5, 0xFF000000, 0xFF000000, 0.5);
-        c.panel(80.0, 52.0, 160.0, 86.0);
+        c.panel(80.0, 52.0, 160.0, 96.0);
         c.text_c(b"PAUSA", 58.0, 2.0, TXT);
         c.text_c(b"P RIPRENDI", 72.0, 1.0, TXT);
         let rl: &[u8] = if g.restart_arm > 0 { b"SPAZIO: CONFERMA" } else { b"SPAZIO RICOMINCIA" };
         c.text_c(rl, 80.0, 1.0, TXT);
+        c.text_c(b"A SALVA ED ESCI", 88.0, 1.0, TXT);
     }
 
     match g.phase {
         Phase::Title => {
             c.rr_a(-1.0, -1.0, pw + 1.0, ph + 1.0, 0.5, 0xFF000000, 0xFF000000, 0.5);
-            c.panel(30.0, 40.0, 210.0, 98.0);
-            c.text_c(b"WILKANOID", 52.0, 3.0, TXT);
-            c.text_c(b"PREMI SPAZIO", 80.0, 2.0, TXT);
+            c.panel(40.0, 22.0, 200.0, 112.0);
+            c.text_c(b"WILKANOID", 28.0, 2.0, TXT);
+            match g.sub {
+                0 => {
+                    let items: [&[u8]; 4] = [b"GIOCA", b"LIVELLI", b"CLASSIFICA", b"SALVATAGGI"];
+                    for (i, it) in items.iter().enumerate() {
+                        let y = 52.0 + i as f32 * 13.0;
+                        if g.menu as usize == i {
+                            c.rr(60.0, y - 2.0, 180.0, y + 9.0, 1.0, 0xFF7FE0FF, 0xFF2A7FA0);
+                            c.text_c(it, y, 1.0, 0xFF10202A);
+                        } else {
+                            c.text_c(it, y, 1.0, TXT);
+                        }
+                    }
+                    c.text_c(b"A D SCEGLI  SPAZIO OK", 102.0, 1.0, TXT);
+                }
+                1 => {
+                    c.text_c(b"LIVELLI", 44.0, 1.0, TXT);
+                    for l in 0..25usize {
+                        let (col, row) = (l % 5, l / 5);
+                        let x = 62.0 + col as f32 * 24.0;
+                        let y = 56.0 + row as f32 * 9.0;
+                        let mut b = [0u8; 10];
+                        let n = num(l as u32 + 1, &mut b);
+                        if l == g.sel as usize {
+                            c.rr(x - 3.0, y - 2.0, x + 13.0, y + 7.0, 1.0, 0xFF7FE0FF, 0xFF2A7FA0);
+                        }
+                        let col_t = if l < g.unlocked as usize { if l == g.sel as usize { 0xFF10202A } else { TXT } } else { 0xFF3E4658 };
+                        c.text(n, x, y, 1.0, col_t);
+                    }
+                    c.text_c(b"SPAZIO GIOCA  P INDIETRO", 102.0, 1.0, TXT);
+                }
+                2 => {
+                    c.text_c(b"CLASSIFICA", 44.0, 1.0, TXT);
+                    for i in 0..5usize {
+                        let y = 56.0 + i as f32 * 9.0;
+                        let mut b = [0u8; 10];
+                        c.text(&[b'1' + i as u8], 80.0, y, 1.0, TXT);
+                        c.text(num(g.best[i], &mut b), 100.0, y, 1.0, TXT);
+                    }
+                    c.text_c(b"P INDIETRO", 102.0, 1.0, TXT);
+                }
+                _ => {
+                    c.text_c(b"SALVATAGGI", 44.0, 1.0, TXT);
+                    match g.save {
+                        Some((l, s, _)) => {
+                            let mut b = [0u8; 10];
+                            let mut lb = [0u8; 10];
+                            c.text_c(b"LIVELLO", 58.0, 1.0, TXT);
+                            c.text_c(num(l as u32 + 1, &mut lb), 66.0, 1.0, TXT);
+                            c.text_c(b"PUNTI", 78.0, 1.0, TXT);
+                            c.text_c(num(s, &mut b), 86.0, 1.0, TXT);
+                            c.text_c(b"SPAZIO CONTINUA", 102.0, 1.0, TXT);
+                        }
+                        None => {
+                            c.text_c(b"NESSUN SALVATAGGIO", 66.0, 1.0, TXT);
+                            c.text_c(b"P INDIETRO", 102.0, 1.0, TXT);
+                        }
+                    }
+                }
+            }
         }
         Phase::Ready => {
             c.text_c(b"PREMI SPAZIO", 96.0, 1.0, TXT);

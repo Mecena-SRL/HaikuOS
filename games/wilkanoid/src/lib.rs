@@ -180,6 +180,18 @@ pub struct Game {
     pub restart_arm: u32,
     /// Contatore di animazione (ticks di gioco), per fusibili e lampeggi.
     pub anim: u32,
+    /// Menù: voce selezionata (0 GIOCA, 1 LIVELLI, 2 CLASSIFICA, 3 SALVATAGGI).
+    pub menu: u8,
+    /// Sotto-schermata del menù: 0 nessuna, 1 livelli, 2 classifica, 3 salvataggi.
+    pub sub: u8,
+    /// Livelli sbloccati (1..=25).
+    pub unlocked: u8,
+    /// Cursore della selezione livello (indice da 0).
+    pub sel: u8,
+    /// Migliori cinque punteggi, in ordine decrescente.
+    pub best: [u32; 5],
+    /// Salvataggio: livello (da 0), punti, vite.
+    pub save: Option<(u8, u32, u8)>,
     rng: u32,
 }
 
@@ -207,6 +219,12 @@ impl Game {
             timer: 0,
             restart_arm: 0,
             anim: 0,
+            menu: 0,
+            sub: 0,
+            unlocked: 1,
+            sel: 0,
+            best: [0; 5],
+            save: None,
             rng: seed | 1,
         };
         g.load(0);
@@ -263,6 +281,15 @@ impl Game {
     }
 
     pub fn input(&mut self, c: Cmd) {
+        if self.paused && c == Cmd::Left && self.phase == Phase::Play {
+            // In pausa, A salva la partita ed esce al menù.
+            self.save = Some((self.level as u8, self.score, self.lives));
+            self.paused = false;
+            self.phase = Phase::Title;
+            self.menu = 3;
+            self.sub = 3;
+            return;
+        }
         if self.paused && c == Cmd::Fire {
             // In pausa, SPAZIO va premuto due volte entro 2 s per ricominciare.
             if self.restart_arm > 0 {
@@ -278,9 +305,12 @@ impl Game {
             return;
         }
         match self.phase {
-            Phase::Title | Phase::Over | Phase::Won => {
+            Phase::Title => self.menu_input(c),
+            Phase::Over | Phase::Won => {
                 if c == Cmd::Fire {
-                    self.start_at(0);
+                    self.phase = Phase::Title;
+                    self.menu = 0;
+                    self.sub = 0;
                 }
             }
             Phase::Ready | Phase::Play => match c {
@@ -341,6 +371,62 @@ impl Game {
             b.vy = vy;
         }
         self.phase = Phase::Play;
+    }
+
+    fn menu_input(&mut self, c: Cmd) {
+        match self.sub {
+            0 => match c {
+                Cmd::Left => self.menu = (self.menu + 3) % 4,
+                Cmd::Right => self.menu = (self.menu + 1) % 4,
+                Cmd::Fire => match self.menu {
+                    0 => self.start_at(0),
+                    1 => {
+                        self.sub = 1;
+                        self.sel = self.unlocked - 1;
+                    }
+                    2 => self.sub = 2,
+                    _ => self.sub = 3,
+                },
+                Cmd::Pause => {}
+            },
+            1 => match c {
+                Cmd::Left => self.sel = self.sel.saturating_sub(1),
+                Cmd::Right => self.sel = (self.sel + 1).min(self.unlocked - 1),
+                Cmd::Fire => {
+                    self.sub = 0;
+                    self.start_at(self.sel as usize);
+                }
+                Cmd::Pause => self.sub = 0,
+            },
+            3 if c == Cmd::Fire => {
+                if let Some((l, s, v)) = self.save.take() {
+                    self.start_at(l as usize);
+                    self.score = s;
+                    self.lives = v;
+                    self.sub = 0;
+                }
+            }
+            _ => {
+                if c == Cmd::Pause || c == Cmd::Fire {
+                    self.sub = 0;
+                }
+            }
+        }
+    }
+
+    /// Sblocca il livello successivo a quello appena vinto.
+    fn unlock_next(&mut self) {
+        let next = (self.level + 2).min(LEVELS.len()) as u8;
+        self.unlocked = self.unlocked.max(next);
+    }
+
+    /// Inserisce il punteggio corrente nella classifica.
+    fn record(&mut self) {
+        let s = self.score;
+        if let Some(i) = self.best.iter().position(|&b| s > b) {
+            self.best[i..].rotate_right(1);
+            self.best[i] = s;
+        }
     }
 
     fn start_at(&mut self, l: usize) {
@@ -446,6 +532,7 @@ impl Game {
             self.shake = 16;
             self.reset_ball();
             if self.lives == 0 {
+                self.record();
                 self.phase = Phase::Over;
             } else {
                 self.phase = Phase::Lost;
@@ -455,11 +542,13 @@ impl Game {
         }
 
         if self.bricks_left() == 0 {
+            self.unlock_next();
             if self.level + 1 < LEVELS.len() {
                 self.load(self.level + 1);
                 self.phase = Phase::Ready;
             } else {
                 self.score += self.lives as u32 * 500;
+                self.record();
                 self.phase = Phase::Won;
             }
             return;
@@ -795,5 +884,37 @@ mod seed_sweep {
             }
             assert_eq!(g.phase, Phase::Won, "seed {seed} bloccato al livello {}", g.level + 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn save_then_resume_keeps_level_and_score() {
+        let mut g = Game::at_level(5, 2);
+        g.input(Cmd::Fire);
+        g.score = 300;
+        g.input(Cmd::Pause);
+        g.input(Cmd::Left);
+        assert_eq!(g.phase, Phase::Title);
+        assert_eq!(g.save, Some((2, 300, LIVES)));
+        g.input(Cmd::Fire);
+        assert_eq!((g.phase, g.level, g.score), (Phase::Ready, 2, 300));
+        assert_eq!(g.save, None);
+    }
+
+    #[test]
+    fn unlock_and_scoreboard_keep_order() {
+        let mut g = Game::new(1);
+        g.level = 0;
+        g.unlock_next();
+        assert_eq!(g.unlocked, 2);
+        for s in [100, 500, 300, 50, 700, 20] {
+            g.score = s;
+            g.record();
+        }
+        assert_eq!(g.best, [700, 500, 300, 100, 50]);
     }
 }

@@ -8,6 +8,28 @@ const SIZES: [(usize, usize, &str); 2] = [(1920, 1080, "1920x1080"), (800, 480, 
 fn scenes() -> Vec<(&'static str, Game)> {
     let mut v = vec![("titolo", Game::new(1))];
 
+    let mut g = Game::new(1);
+    g.menu = 1;
+    g.sub = 1;
+    g.unlocked = 9;
+    g.sel = 6;
+    v.push(("menu-livelli", g));
+
+    let mut g = Game::new(1);
+    g.menu = 2;
+    g.sub = 2;
+    g.best = [12450, 8300, 4100, 900, 300];
+    v.push(("menu-classifica", g));
+
+    let mut g = Game::at_level(1, 2);
+    g.input(Cmd::Fire);
+    for _ in 0..200 {
+        autoplay(&mut g);
+    }
+    g.input(Cmd::Pause);
+    g.input(Cmd::Left);
+    v.push(("menu-salvataggi", g));
+
     let mut g = Game::at_level(1, 0);
     g.input(Cmd::Fire);
     for _ in 0..240 {
