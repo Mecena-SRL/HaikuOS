@@ -12,6 +12,7 @@ pub mod photo;
 pub mod platform;
 pub mod theme;
 pub mod ui;
+pub mod video;
 
 /// Griglia di tile, `cells[y][x]`. Valore 0 = vuoto.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
