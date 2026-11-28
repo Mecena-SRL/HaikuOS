@@ -301,6 +301,18 @@ fn icon(f: &mut Frame, kind: usize, cx: f32, cy: f32, r: f32) {
 /// Disegna la città (terreno, poi edifici in ordine di profondità) e l'HUD in basso.
 /// `w`×`h` è la risoluzione reale: la mappa si adatta alla parte sopra l'HUD.
 pub fn render(g: &Game, w: usize, h: usize) -> Frame {
+    render_view(g, w, h, 1.0, None)
+}
+
+/// Vista della scena. `zoom` 1.0 è la panoramica intera; con zoom maggiore la mappa
+/// si ingrandisce e, se c'è `focus`, la tessera richiesta resta al centro dello schermo.
+pub fn render_view(
+    g: &Game,
+    w: usize,
+    h: usize,
+    zoom: f32,
+    focus: Option<(usize, usize)>,
+) -> Frame {
     let (wf, hf) = (w as f32, h as f32);
     let hud = (hf * 0.15).round();
     let scene = hf - hud;
@@ -308,11 +320,18 @@ pub fn render(g: &Game, w: usize, h: usize) -> Frame {
     f.vgrad(0, scene as usize, SKY_TOP, SKY_LOW);
     let (mw, mh) = (g.map.w as f32, g.map.h as f32);
     // Altezza della mappa: (mw+mh)·tw/4; margine sopra per edifici alti 0.45·tw.
-    let tw = (2.0 * wf / (mw + mh)).min(scene / ((mw + mh) / 4.0 + 0.6)) * 0.96;
+    let tw = (2.0 * wf / (mw + mh)).min(scene / ((mw + mh) / 4.0 + 0.6)) * 0.96 * zoom;
     let th = tw / 2.0;
     let k = tw / 100.0;
-    let ox = (wf - (mw + mh) * tw / 2.0) / 2.0 + mh * tw / 2.0;
-    let oy = (scene - (mw + mh) * tw / 4.0) / 2.0 + tw * 0.45;
+    let mut ox = (wf - (mw + mh) * tw / 2.0) / 2.0 + mh * tw / 2.0;
+    let mut oy = (scene - (mw + mh) * tw / 4.0) / 2.0 + tw * 0.45;
+    if let Some((fx, fy)) = focus {
+        // Stessa formula di `centre`: sposta la mappa finché la tessera focus è al centro.
+        let px = ox + (fx as f32 - fy as f32) * tw / 2.0;
+        let py = oy + (fx as f32 + fy as f32) * th / 2.0 + th / 2.0;
+        ox += wf / 2.0 - px;
+        oy += scene / 2.0 - py;
+    }
     // Centro della tessera (x, y): vertice alto della losanga più mezza altezza.
     let centre = |x: usize, y: usize| {
         (
