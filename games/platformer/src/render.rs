@@ -67,6 +67,12 @@ fn argb(t: Tok) -> u32 {
     0xFF00_0000 | t.rgb()
 }
 
+/// Mescola il colore `c` sul pixel `d` con copertura `a` (0..=255), canale per canale.
+fn mix_px(d: u32, c: u32, a: u32) -> u32 {
+    let mix = |sh: u32| (((c >> sh) & 255) * a + ((d >> sh) & 255) * (255 - a)) / 255 << sh;
+    0xFF00_0000 | mix(16) | mix(8) | mix(0)
+}
+
 fn isqrt(n: i64) -> i64 {
     if n < 2 {
         return n;
@@ -176,9 +182,7 @@ impl<'a> Fb<'a> {
             self.buf[i] = c;
             return;
         }
-        let d = self.buf[i];
-        let mix = |sh: u32| (((c >> sh) & 255) * a + ((d >> sh) & 255) * (255 - a)) / 255 << sh;
-        self.buf[i] = 0xFF00_0000 | mix(16) | mix(8) | mix(0);
+        self.buf[i] = mix_px(self.buf[i], c, a);
     }
 
     /// Rettangolo logico intero pieno.
@@ -374,9 +378,18 @@ impl Canvas for Fb<'_> {
     }
 }
 
-/// Pixel del buffer di appoggio a metà risoluzione per i piani lontani.
+/// Periodi (px logici) delle montagne e delle colline lontane.
+const MOUNT_P: i32 = 140;
+const HILL_P: i32 = 120;
+const MOUNT_LEN: usize = MOUNT_P as usize * VIEW_H as usize;
+const HILL_LEN: usize = HILL_P as usize * VIEW_H as usize;
+/// Coda dello scratch: marcatore di cache pronta, striscia montagne (cielo incluso), striscia colline.
+const CACHE_LEN: usize = 1 + MOUNT_LEN + HILL_LEN;
+const CACHE_READY: u32 = 0x4641_5243;
+
+/// Pixel del buffer di appoggio a metà risoluzione per i piani lontani, cache inclusa in coda.
 pub fn scratch_len(w: usize, h: usize) -> usize {
-    ((w + 1) / 2) * ((h + 1) / 2)
+    ((w + 1) / 2) * ((h + 1) / 2) + CACHE_LEN
 }
 
 /// Disegna lo stato corrente di `g` nel buffer `w`×`h` (ARGB).
@@ -391,11 +404,12 @@ pub fn draw(g: &Game, buf: &mut [u32], scratch: &mut [u32], w: usize, h: usize) 
         return;
     }
     let (hw, hh) = ((w + 1) / 2, (h + 1) / 2);
+    let (far_buf, rest) = scratch.split_at_mut(hw * hh);
     {
-        let mut far = Fb::new(&mut scratch[..hw * hh], hw, hh).with_subrows(1);
-        backdrop_far(&mut far, g.cam_x);
+        let mut far = Fb::new(far_buf, hw, hh).with_subrows(1);
+        backdrop_far_cached(&mut far, &mut rest[..CACHE_LEN], g.cam_x);
     }
-    upscale2(buf, w, h, &scratch[..hw * hh], hw);
+    upscale2(buf, w, h, far_buf, hw);
     let mut c = Fb::new(buf, w, h);
     world(g, &mut c);
     c.bars();
@@ -453,6 +467,103 @@ fn backdrop_far(c: &mut Fb, cam: i32) {
     for k in -1..6 {
         let x = k * 120 + 60 - (cam / 4).rem_euclid(120);
         c.ell(p(x), p(200), p(70), p(48), HILL_FAR);
+    }
+}
+
+/// Fb su una striscia `w`×VIEW_H con mappa identità (logico = colonna/riga della striscia).
+fn strip_fb(buf: &mut [u32], w: usize) -> Fb<'_> {
+    Fb {
+        buf,
+        w: w as i32,
+        h: VIEW_H,
+        sc: 65536,
+        ox: 0,
+        oy: 0,
+        cov: [0; MAXW + 2],
+        diff: [0; MAXW + 2],
+        vx0: 0,
+        vx1: w as i32 * 16,
+        vy0: 0,
+        vy1: VIEW_H,
+        nsub: 4,
+    }
+}
+
+/// Costruisce una volta le strisce periodiche (sul cielo) di montagne e colline lontane.
+/// Si disegnano le ellissi vicine al periodo (k = -1..=1): la striscia è esattamente periodica,
+/// senza bisogno di copie ai bordi.
+fn far_cache_ready(cache: &mut [u32]) {
+    if cache[0] == CACHE_READY {
+        return;
+    }
+    let (mount, hill) = cache[1..].split_at_mut(MOUNT_LEN);
+    {
+        let mut m = strip_fb(mount, MOUNT_P as usize);
+        sky(&mut m);
+        for k in -1..2 {
+            m.ell(p(70 + MOUNT_P * k), p(190), p(90), p(60), MOUNT_FAR);
+        }
+    }
+    {
+        // Copertura delle colline in bianco su nero: il valore R (= G = B) è l'alfa del pixel.
+        hill.fill(0);
+        let mut hf = strip_fb(hill, HILL_P as usize);
+        for k in -1..2 {
+            hf.ell(p(60 + HILL_P * k), p(200), p(70), p(48), 0xFFFF_FFFF);
+        }
+    }
+    cache[0] = CACHE_READY;
+}
+
+/// Passa su `dst` (lunghezza qualsiasi) dalla striscia periodica `src` a partire dalla fase `start`:
+/// `f(offset_dst, offset_src, n)` per ogni tratto contiguo, senza cuciture.
+fn for_segments(dst_len: usize, period: usize, start: usize, mut f: impl FnMut(usize, usize, usize)) {
+    let (mut i, mut s) = (0, start);
+    while i < dst_len {
+        let n = (period - s).min(dst_len - i);
+        f(i, s, n);
+        i += n;
+        s = 0;
+    }
+}
+
+/// Come `backdrop_far`, ma montagne (cielo incluso) e colline si prendono dalla cache periodica.
+/// Le colline sono una copertura antialias: si mescolano sul pixel sottostante come `Fb::px`, quindi
+/// i bordi restano corretti sopra le montagne. Con scala non intera del buffer si ricade su `backdrop_far`.
+fn backdrop_far_cached(c: &mut Fb, cache: &mut [u32], cam: i32) {
+    if c.sc != 65536 {
+        return backdrop_far(c, cam);
+    }
+    far_cache_ready(cache);
+    let (mount, hill) = cache[1..].split_at(MOUNT_LEN);
+    let om = (cam / 6).rem_euclid(MOUNT_P) as usize;
+    let oh = (cam / 4).rem_euclid(HILL_P) as usize;
+    let (ox, oy, w) = (c.ox as usize, c.oy as usize, c.w as usize);
+    let (vw, mp, hp) = (VIEW_W as usize, MOUNT_P as usize, HILL_P as usize);
+    for y in 0..VIEW_H as usize {
+        let r = (oy + y) * w + ox;
+        let src = &mount[y * mp..(y + 1) * mp];
+        for_segments(vw, mp, om, |i, s, n| c.buf[r + i..r + i + n].copy_from_slice(&src[s..s + n]));
+    }
+    c.disc(p(206), p(48), p(30), SUN_HALO);
+    c.disc(p(206), p(48), p(18), SUN);
+    for k in 0..6 {
+        let x = (k * 75 - cam / 5).rem_euclid(VIEW_W + 140) - 70;
+        cloud(c, x, 26 + (k % 2) * 14, CLOUD_FAR);
+    }
+    for y in 0..VIEW_H as usize {
+        let r = (oy + y) * w + ox;
+        let src = &hill[y * hp..(y + 1) * hp];
+        for_segments(vw, hp, oh, |i, s, n| {
+            for (dp, &v) in c.buf[r + i..r + i + n].iter_mut().zip(&src[s..s + n]) {
+                let a = v & 255;
+                if a >= 255 {
+                    *dp = HILL_FAR;
+                } else if a != 0 {
+                    *dp = mix_px(*dp, HILL_FAR, a);
+                }
+            }
+        });
     }
 }
 
@@ -694,6 +805,32 @@ mod tests {
         c.rect(0, 0, VIEW_W, VIEW_H, 0xFFFFFFFF);
         assert_eq!(buf[32 + 24 * 64], 0xFFFFFFFF);
         assert_eq!(buf[0], 0);
+    }
+
+    /// La cache dei piani lontani confrontata pixel per pixel con `backdrop_far` (riferimento),
+    /// su camere negative e multipli dei periodi (140, 120): deve coincidere esattamente.
+    #[test]
+    fn cache_piani_lontani_come_riferimento() {
+        let (hw, hh) = (400usize, 240usize);
+        let cams = [0, 1, 5, 6, 7, 17, 139, 140, 141, 419, 420, 839, 840, 1000, 4096, 9999, -1, -4, -6, -7, -119, -120, -121, -840, -4321];
+        let mut sc = vec![0u32; scratch_len(800, 480)];
+        let mut old = vec![0u32; hw * hh];
+        let (far, cache) = sc.split_at_mut(hw * hh);
+        for &cam in &cams {
+            {
+                let mut c = Fb::new(&mut old, hw, hh);
+                backdrop_far(&mut c, cam);
+            }
+            {
+                let mut c = Fb::new(far, hw, hh);
+                backdrop_far_cached(&mut c, &mut cache[..CACHE_LEN], cam);
+            }
+            for y in 0..VIEW_H as usize {
+                for x in 72..72 + VIEW_W as usize {
+                    assert_eq!(far[y * hw + x], old[y * hw + x], "cam {} pixel ({}, {})", cam, x, y);
+                }
+            }
+        }
     }
 
     #[test]
