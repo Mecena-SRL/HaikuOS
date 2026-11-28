@@ -6,6 +6,7 @@ pub mod buddy;
 pub mod heap;
 pub mod pool;
 pub mod prot;
+pub mod save;
 
 pub use buddy::Buddy;
 pub use heap::Heap;

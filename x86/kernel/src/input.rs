@@ -3,6 +3,7 @@
 //! Lettere, cifre, spazio, Invio, Esc e Backspace arrivano come caratteri (ch).
 //! Mouse: pacchetti di 3 byte; il tasto sinistro è il click e il trascinamento.
 use crate::io::{inb, outb};
+use alloc::collections::VecDeque;
 use haiku_gui::Key;
 use haiku_ps2::{Decoder, Ev, Nav};
 
@@ -84,5 +85,54 @@ impl Ps2 {
             Ev::Theme => Input::Theme,
             Ev::Mouse { dx, dy, left } => Input::Mouse { dx, dy, left },
         })
+    }
+}
+
+/// Evento per i giochi: clic del mouse (coordinate logiche) ed Esc.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum GameEvent {
+    Click { x: i32, y: i32 },
+    Esc,
+}
+
+/// Cursore assoluto e coda di eventi per i giochi. Stessa scala del desktop.
+pub struct Pointer {
+    pub x: i32,
+    pub y: i32,
+    w: i32,
+    h: i32,
+    acc: (i32, i32),
+    left: bool,
+    queue: VecDeque<GameEvent>,
+}
+
+impl Pointer {
+    /// `w` e `h` sono le dimensioni logiche dello schermo.
+    pub fn new(w: i32, h: i32) -> Pointer {
+        Pointer { x: w / 2, y: h / 2, w, h, acc: (0, 0), left: false, queue: VecDeque::new() }
+    }
+
+    /// Aggiorna cursore e coda con un evento grezzo (chiamare per ogni `Input`).
+    pub fn feed(&mut self, ev: &Input) {
+        match *ev {
+            Input::Mouse { dx, dy, left } => {
+                self.acc.0 += dx;
+                self.acc.1 -= dy;
+                self.x = (self.x + self.acc.0 / 2).clamp(0, self.w - 1);
+                self.y = (self.y + self.acc.1 / 2).clamp(0, self.h - 1);
+                self.acc = (self.acc.0 % 2, self.acc.1 % 2);
+                if left && !self.left {
+                    self.queue.push_back(GameEvent::Click { x: self.x, y: self.y });
+                }
+                self.left = left;
+            }
+            Input::Key { ch: 0x1B, .. } => self.queue.push_back(GameEvent::Esc),
+            _ => {}
+        }
+    }
+
+    /// Prossimo evento per il gioco, se c'è.
+    pub fn next(&mut self) -> Option<GameEvent> {
+        self.queue.pop_front()
     }
 }

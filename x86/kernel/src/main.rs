@@ -17,6 +17,7 @@ mod io;
 mod pci;
 mod ahci;
 mod timer;
+mod storage;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -49,6 +50,17 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
 pub extern "C" fn kmain() -> ! {
     console::init();
     mem::init_heap();
+    {
+        // Prova di persistenza: il contatore di avvii sopravvive al riavvio.
+        use storage::Storage;
+        let mut d = storage::Disk;
+        let mut b = [0u8; 4];
+        let n = if d.load(&mut b) == 4 { u32::from_le_bytes(b) } else { 0 };
+        let saved = d.save(&(n + 1).to_le_bytes());
+        console::puts("[ok] storage: avvio n. ");
+        console::put_dec(n + 1);
+        console::puts(if saved { " salvato\n" } else { " NON salvato\n" });
+    }
     {
         let v = alloc::vec![7u8; 4096];
         let ok = v.iter().all(|b| *b == 7);
