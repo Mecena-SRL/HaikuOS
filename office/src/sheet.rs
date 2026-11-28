@@ -424,6 +424,31 @@ struct Parser<'a, const R: usize, const C: usize> {
     i: usize,
     sh: &'a Sheet<R, C>,
     depth: usize,
+    why: Option<FormulaError>,
+}
+
+/// Motivo per cui una formula non ha valore. Il messaggio è mostrato nella barra formula.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FormulaError {
+    Syntax,
+    DivZero,
+    Cycle,
+    Func,
+    Empty,
+    NotNumber,
+}
+
+impl FormulaError {
+    pub fn message(self) -> &'static str {
+        match self {
+            FormulaError::Syntax => "Formula non valida: controlla parentesi e operatori",
+            FormulaError::DivZero => "Divisione per zero",
+            FormulaError::Cycle => "Riferimento circolare",
+            FormulaError::Func => "Funzione sconosciuta: si usa solo SUM",
+            FormulaError::Empty => "Il riferimento punta a una cella vuota",
+            FormulaError::NotNumber => "Il riferimento non contiene un numero",
+        }
+    }
 }
 
 impl<const R: usize, const C: usize> Parser<'_, R, C> {
@@ -457,6 +482,7 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
                 v *= r;
             } else {
                 if r == 0.0 {
+                    self.why = Some(FormulaError::DivZero);
                     return None;
                 }
                 v /= r;
@@ -511,6 +537,7 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
         let word = &self.s[s..self.i];
         if self.s.get(self.i) == Some(&b'(') {
             if word != b"SUM" {
+                self.why = Some(FormulaError::Func);
                 return None;
             }
             self.i += 1;
@@ -532,7 +559,13 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
         }
         self.i = s;
         let (r, c) = self.cell_ref()?;
-        self.sh.value_at(r, c, self.depth + 1)
+        match self.sh.eval_at(r, c, self.depth + 1) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.why.get_or_insert(e);
+                None
+            }
+        }
     }
 
     fn cell_ref(&mut self) -> Option<(usize, usize)> {
@@ -551,21 +584,86 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         self.value_at(r, c, 0)
     }
 
+    /// Errore di una formula. `None` se la cella non è una formula o la formula vale.
+    pub fn error(&self, r: usize, c: usize) -> Option<FormulaError> {
+        if self.get(r, c).first() != Some(&b'=') {
+            return None;
+        }
+        self.eval_at(r, c, 0).err()
+    }
+
+    /// Testo della barra formula: indirizzo, contenuto e, se la formula non vale, il messaggio.
+    pub fn bar(&self, r: usize, c: usize, out: &mut [u8]) -> Result<usize, Error> {
+        let mut a = [0u8; 32];
+        let an = address(r, c, &mut a);
+        let mut o = 0;
+        put(out, &mut o, &a[..an])?;
+        put(out, &mut o, b"  ")?;
+        put(out, &mut o, self.get(r, c))?;
+        if let Some(e) = self.error(r, c) {
+            put(out, &mut o, b"  |  ")?;
+            put(out, &mut o, e.message().as_bytes())?;
+        }
+        Ok(o)
+    }
+
     fn value_at(&self, r: usize, c: usize, depth: usize) -> Option<f64> {
+        self.eval_at(r, c, depth).ok()
+    }
+
+    fn eval_at(&self, r: usize, c: usize, depth: usize) -> Result<f64, FormulaError> {
         if depth > 16 {
-            return None; // riferimenti circolari
+            return Err(FormulaError::Cycle); // riferimenti circolari
         }
         let t = self.get(r, c);
         if t.first() == Some(&b'=') {
-            let mut p = Parser { s: &t[1..], i: 0, sh: self, depth };
-            let v = p.expr()?;
+            let mut p = Parser { s: &t[1..], i: 0, sh: self, depth, why: None };
+            let v = p.expr().ok_or(p.why.unwrap_or(FormulaError::Syntax))?;
             p.ws();
-            return (p.i == p.s.len()).then_some(v);
+            return if p.i == p.s.len() { Ok(v) } else { Err(FormulaError::Syntax) };
         }
-        let mut p = Parser { s: t, i: 0, sh: self, depth };
-        let v = p.number()?;
-        (p.i == t.len() && !t.is_empty()).then_some(v)
+        if t.is_empty() {
+            return Err(FormulaError::Empty);
+        }
+        let mut p = Parser { s: t, i: 0, sh: self, depth, why: None };
+        let v = p.number().ok_or(FormulaError::NotNumber)?;
+        if p.i == t.len() {
+            Ok(v)
+        } else {
+            Err(FormulaError::NotNumber)
+        }
     }
+}
+
+/// "B3" per (riga 2, colonna 1), indici da zero. Colonne A, ..., Z, AA, ...
+fn address(r: usize, c: usize, buf: &mut [u8; 32]) -> usize {
+    let mut col = [0u8; 16];
+    let mut n = 0;
+    let mut v = c + 1;
+    while v > 0 {
+        v -= 1;
+        col[n] = b'A' + (v % 26) as u8;
+        v /= 26;
+        n += 1;
+    }
+    let mut o = 0;
+    for i in (0..n).rev() {
+        buf[o] = col[i];
+        o += 1;
+    }
+    let mut digits = [0u8; 16];
+    for &d in fmt_num(r + 1, &mut digits) {
+        buf[o] = d;
+        o += 1;
+    }
+    o
+}
+
+fn put(out: &mut [u8], o: &mut usize, s: &[u8]) -> Result<(), Error> {
+    let end = *o + s.len();
+    out.get_mut(*o..end).ok_or(Error::BufferTooSmall)?.copy_from_slice(s);
+    *o = end;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -585,5 +683,52 @@ mod formule {
         assert_eq!(s.value(3, 0), Some(13.0));
         assert_eq!(s.value(4, 0), None);
         assert_eq!(s.value(5, 0), None);
+    }
+
+    #[test]
+    fn errore_per_ogni_formula() {
+        let mut s: Sheet<7, 4> = Sheet::new();
+        s.set(0, 0, b"2").unwrap();
+        s.set(1, 0, b"=A1/0").unwrap();
+        s.set(2, 0, b"=A1+").unwrap();
+        s.set(3, 0, b"=FOO(A1)").unwrap();
+        s.set(4, 0, b"=A6").unwrap(); // A6 vuota
+        s.set(6, 0, b"=A7").unwrap(); // riferimento a sé stessa
+        s.set(0, 1, b"ciao").unwrap();
+        s.set(1, 1, b"=B1").unwrap();
+        s.set(2, 1, b"=A1").unwrap();
+        assert_eq!(s.error(1, 0), Some(FormulaError::DivZero));
+        assert_eq!(s.error(2, 0), Some(FormulaError::Syntax));
+        assert_eq!(s.error(3, 0), Some(FormulaError::Func));
+        assert_eq!(s.error(4, 0), Some(FormulaError::Empty));
+        assert_eq!(s.error(6, 0), Some(FormulaError::Cycle));
+        assert_eq!(s.error(1, 1), Some(FormulaError::NotNumber));
+        assert_eq!(s.error(2, 1), None);
+        assert_eq!(s.error(0, 0), None);
+        assert_eq!(s.value(1, 0), None);
+    }
+
+    #[test]
+    fn barra_formula_con_messaggio() {
+        let mut s: Sheet<6, 4> = Sheet::new();
+        s.set(0, 0, b"2").unwrap();
+        s.set(1, 0, b"=A1/0").unwrap();
+        let mut out = [0u8; 64];
+        let n = s.bar(1, 0, &mut out).unwrap();
+        assert_eq!(&out[..n], "A2  =A1/0  |  Divisione per zero".as_bytes());
+        let n = s.bar(0, 0, &mut out).unwrap();
+        assert_eq!(&out[..n], b"A1  2");
+        let n = s.bar(4, 1, &mut out).unwrap();
+        assert_eq!(&out[..n], b"B5  ");
+        assert_eq!(s.bar(1, 0, &mut [0u8; 4]), Err(Error::BufferTooSmall));
+    }
+
+    #[test]
+    fn indirizzo_colonne_doppie() {
+        let mut b = [0u8; 32];
+        let n = address(0, 25, &mut b);
+        assert_eq!(&b[..n], b"Z1");
+        let n = address(9, 26, &mut b);
+        assert_eq!(&b[..n], b"AA10");
     }
 }
