@@ -108,7 +108,8 @@ fn terreno(f: &Fig, pic: &mut Pic) {
 fn oggetto(f: &Fig, pic: &mut Pic, x: f32, y: f32, s: u8) {
     let (px, py) = f.at(x, y);
     // il denaro è già largo; coppa, spada e bastone vanno ingranditi
-    let r = if s == 1 { 1.1 } else { 1.9 };
+    // spada e bastone sono sottili: li porto a una dimensione maggiore
+    let r = match s { 1 => 1.1, 0 => 1.9, _ => 2.6 };
     pic.suit(px, py, f.px(r).max(4), true, s);
 }
 
