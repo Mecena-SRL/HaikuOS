@@ -331,10 +331,17 @@ impl Pic<'_> {
 
     /// Polsino di merletto e mano con dita accennate (raggio `k`).
     fn mano_cuff(&mut self, x: i32, y: i32, k: i32, pizzo: u32, pelle: u32) {
+        // orlo festonato del merletto
+        for i in 0..5 {
+            self.circle(x - k + i * k / 2, y - k - 1, (k / 4).max(1) + 1, pizzo);
+        }
         self.circle(x, y - k, k + 2, pizzo);
+        // palmo, pollice e dita separate
         self.circle(x, y, k, pelle);
+        self.circle(x - k * 2 / 3, y - k / 4, (k / 3).max(1), pelle);
         for f in [-1, 0, 1] {
             self.circle(x + f * k / 2, y + k - 1, (k / 3).max(1), pelle);
+            self.line(x + f * k / 2, y + k - 1, x + f * k / 2, y + k + k / 2, 1, 0xFFC9946A);
         }
     }
 
@@ -394,6 +401,9 @@ impl Pic<'_> {
                 // colletto di pizzo a gorgiera
                 self.poly(&[(cx - u, cy - u), (cx + u, cy - u), (cx, cy - u / 3)], pizzo);
                 self.line(cx - u, cy - u, cx, cy - u / 3, 1, 0xFFB0B0B0);
+                for x in (cx - u..=cx + u).step_by(4) {
+                    self.circle(x, cy - u + 1, 2, pizzo);
+                }
                 // braccio sinistro lungo il fianco, mano con guanto
                 self.line(cx - 2 * u + 2, cy - u, cx - 3 * u, cy + u, u / 2, veste);
                 self.mano_cuff(cx - 3 * u, cy + u + 2, u / 3, pizzo, pelle);
