@@ -12,10 +12,11 @@ BAR, TOOL, BG, INK, MUTED, ACCENT = (52, 56, 64), (246, 246, 244), (232, 232, 22
 
 def font(p, s): return ImageFont.truetype(p, s)
 
-def button(d, x, y, label, f, w=None, active=False):
+def button(d, x, y, label, f, w=None, active=False, enabled=True):
     w = w or d.textlength(label, font=f) + 20
     d.rounded_rectangle([x, y, x + w, y + 26], radius=6, fill=ACCENT if active else (255, 255, 255), outline=(200, 200, 204))
-    d.text((x + w / 2, y + 13), label, font=f, fill=(255, 255, 255) if active else INK, anchor='mm')
+    ink = (255, 255, 255) if active else (INK if enabled else (170, 170, 176))
+    d.text((x + w / 2, y + 13), label, font=f, fill=ink, anchor='mm')
     return x + w + 6
 
 def screen(src, dst):

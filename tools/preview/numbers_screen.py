@@ -17,8 +17,8 @@ CELLS = {
     (1, 0): 'Affitto', (1, 1): '450', (1, 2): '=B2*0.22',
     (2, 0): 'Totale', (2, 1): '=B2/0', (2, 2): '=SUM(B2:B2)',
 }
-# Messaggi da office/src/sheet.rs (FormulaError::message).
-ERRORS = {(2, 1): 'Divisione per zero'}
+# Codice cella e messaggio barra da office/src/sheet.rs (FormulaError::code / message).
+ERRORS = {(2, 1): ('#DIV/0!', 'Divisione per zero')}
 VALUES = {(1, 2): '99', (2, 2): '450'}
 
 def font(p, s): return ImageFont.truetype(p, s)
@@ -45,7 +45,7 @@ def screen(dst):
     d.text((44, 85), 'B3', font=f_h, fill=INK, anchor='mm')
     d.text((88, 85), '=B2/0', font=f_body, fill=INK, anchor='lm')
     d.line([240, 74, 240, 96], fill=GRID)
-    err = ERRORS[(2, 1)]
+    err = ERRORS[(2, 1)][1]
     d.ellipse([250, 78, 264, 92], fill=RED)
     d.text((257, 85), '!', font=f_h, fill=(255, 255, 255), anchor='mm')
     d.text((272, 85), err, font=f_body, fill=RED, anchor='lm')
@@ -69,8 +69,8 @@ def screen(dst):
         x0 = HEAD_W + c * COL_W + 8
         yc = top + ROW_H + r * ROW_H + ROW_H / 2
         if (r, c) in ERRORS:
-            # niente cella vuota: marcatore e colore rosso
-            d.text((x0, yc), '!', font=f_h, fill=RED, anchor='lm')
+            # codice corto allineato a destra, in rosso; il messaggio sta nella barra
+            d.text((HEAD_W + (c + 1) * COL_W - 8, yc), ERRORS[(r, c)][0], font=f_body, fill=RED, anchor='rm')
             continue
         if (r, c) in VALUES:
             d.text((HEAD_W + (c + 1) * COL_W - 8, yc), VALUES[(r, c)], font=f_body, fill=INK, anchor='rm')

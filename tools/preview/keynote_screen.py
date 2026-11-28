@@ -17,6 +17,9 @@ THUMB_W, THUMB_H, STEP = 150, 84, 96   # 16:9 e passo verticale
 PREV_X, PREV_Y, PREV_W = 196, 100, 576
 PREV_H = PREV_W * 9 // 16        # 324: anteprima 16:9
 TITLE_PT, BODY_PT = 34, 20       # dimensioni nell'anteprima grande
+MIN_BODY_PT = 11                 # sotto questa soglia il corpo non scende: si taglia con "+N righe"
+IND_H = 30                       # altezza riservata all'indicatore (a scala 1)
+WARN = (200, 48, 48)
 
 def font(p, s): return ImageFont.truetype(p, s)
 
@@ -35,25 +38,47 @@ def load_slides(path):
     text = open(path, encoding='utf-8').read().replace('\r\n', '\n')
     return [[l for l in s.strip('\n').split('\n') if l] for s in re.split(r'^---\s*$', text, flags=re.M)]
 
+def body_rows(d, body, f, width, top):
+    """Righe del corpo già a capo: lista di (y, testo), a partire da `top`."""
+    rows, cy = [], top
+    for para in body:
+        for line in wrap(d, para, f, width):
+            rows.append((cy, line))
+            cy += int(f.size * 1.3)
+        cy += int(f.size * 0.4)
+    return rows
+
+def fit_body(d, body, top, bottom, width, scale):
+    """Autofit: il corpo parte da BODY_PT e scende di 1 pt finché entra tra `top` e `bottom`.
+    Al minimo MIN_BODY_PT le righe che non entrano sono tagliate: ritorna (font, righe, righe_fuori).
+    Con righe_fuori > 0 lo spazio sotto è riservato all'indicatore "+N righe"."""
+    for pt in range(BODY_PT, MIN_BODY_PT - 1, -1):
+        f = font(R, max(5, round(pt * scale)))
+        rows = body_rows(d, body, f, width, top + int(f.size * 0.8))
+        if not rows or rows[-1][0] + f.size <= bottom:
+            return f, rows, 0
+    f = font(R, max(5, round(MIN_BODY_PT * scale)))
+    rows = body_rows(d, body, f, width, top + int(f.size * 0.8))
+    keep = [r for r in rows if r[0] + f.size <= bottom - IND_H * scale]
+    return f, keep, len(rows) - len(keep)
+
 def draw_slide(d, x, y, w, h, lines, scale):
     """Diapositiva 16:9 in (x, y, w, h); `scale` riduce i caratteri per le miniature."""
     d.rectangle([x, y, x + w, y + h], fill=(255, 255, 255), outline=(200, 200, 204))
     pad = int(w * 0.07)
     f_t = font(B, max(6, round(TITLE_PT * scale)))
-    f_b = font(R, max(5, round(BODY_PT * scale)))
     title, body = (lines[0] if lines else ''), lines[1:]
     cy = y + pad
     for line in wrap(d, title, f_t, w - 2 * pad) or ['']:
         d.text((x + pad, cy), line, font=f_t, fill=INK)
         cy += int(f_t.size * 1.25)
-    cy += int(f_b.size * 0.8)
-    for para in body:
-        for line in wrap(d, para, f_b, w - 2 * pad):
-            if cy + f_b.size > y + h - pad:
-                return
-            d.text((x + pad, cy), line, font=f_b, fill=INK if scale >= 1 else MUTED)
-            cy += int(f_b.size * 1.3)
-        cy += int(f_b.size * 0.4)
+    bottom = y + h - pad
+    f_b, rows, over = fit_body(d, body, cy, bottom, w - 2 * pad, scale)
+    for ry, line in rows:
+        d.text((x + pad, ry), line, font=f_b, fill=INK if scale >= 1 else MUTED)
+    if over:  # overflow visibile, non silenzioso
+        d.text((x + w - pad, bottom), '+%d righe' % over,
+               font=font(S, max(5, round(MIN_BODY_PT * scale))), fill=WARN, anchor='rb')
 
 def button(d, x, y, label, f, w=None, active=False):
     w = w or d.textlength(label, font=f) + 20
