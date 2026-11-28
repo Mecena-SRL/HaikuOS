@@ -524,24 +524,31 @@ fn hud_bar(f: &mut Frame, g: &Game, top: i32, hud: f32) {
         Tok::A(1),
     );
     let s = g.player.stock;
-    let cell = w / 5;
+    let cell = w / 6;
     let label_px = (hud * 0.17).max(10.0) as i32;
     let value_px = (hud * 0.27).max(12.0) as i32;
     let r = hud * 0.2;
-    let cells: [(&str, i32, [u8; 3]); 5] = [
+    // Stessa barra per entrambi gli imperi: qui mostra il giocatore, l'IA è nella riga in basso.
+    let cells: [(&str, i32, [u8; 3]); 6] = [
         ("CIBO", s.food, [230, 200, 70]),
         ("LEGNO", s.wood, [140, 90, 40]),
         ("PIETRA", s.stone, [170, 170, 180]),
         ("ORO", s.gold, [255, 200, 40]),
+        ("SAPERE", g.player.knowledge, [120, 200, 255]),
         ("POP", g.player.citizens as i32, [245, 245, 250]),
     ];
     for (n, (label, v, c)) in cells.iter().enumerate() {
         let x0 = n as i32 * cell + (hud * 0.25) as i32;
         let cy = top as f32 + hud * 0.42;
-        icon(f, n, x0 as f32 + r, cy, r);
+        match n {
+            // Sapere: un libro azzurro; popolazione: l'icona della figura, come prima.
+            4 => f.quad(x0 as f32, cy - r, r * 2.0, r * 2.0, [120, 200, 255]),
+            5 => icon(f, 4, x0 as f32 + r, cy, r),
+            _ => icon(f, n, x0 as f32 + r, cy, r),
+        }
         let tx = x0 + (r * 2.0) as i32 + (hud * 0.2) as i32;
         vfont::draw_text(f, tx, top + (hud * 0.12) as i32, label_px, label, Tok::T2);
-        let value = if n == 4 {
+        let value = if n == 5 {
             format!("{}/{}", v, g.win_pop)
         } else {
             v.to_string()
@@ -555,7 +562,7 @@ fn hud_bar(f: &mut Frame, g: &Game, top: i32, hud: f32) {
             Tok::T1,
         );
         // Barra sotto la cella: pop rispetto all'obiettivo, risorse su scala fissa.
-        let frac = if n == 4 {
+        let frac = if n == 5 {
             *v as f32 / g.win_pop as f32
         } else {
             *v as f32 / 100.0
