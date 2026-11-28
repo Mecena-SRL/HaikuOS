@@ -36,6 +36,14 @@ pub fn slide(src: &[u8], idx: usize) -> Option<&[u8]> {
     None
 }
 
+/// Titolo e corpo di una diapositiva: titolo = prima riga, corpo = le righe successive.
+pub fn title_body(slide: &[u8]) -> (&[u8], &[u8]) {
+    match slide.iter().position(|&b| b == b'\n') {
+        Some(i) => (&slide[..i], &slide[i + 1..]),
+        None => (slide, &[]),
+    }
+}
+
 /// Legge le diapositive di un pptx e le scrive nel formato nativo (`---` tra una e l'altra).
 /// `scratch` riceve ogni file XML delle diapositive.
 /// Errore `Corrupt` se il file non contiene diapositive leggibili.
@@ -131,6 +139,12 @@ mod tests {
         assert_eq!(slide(src, 1), Some(&b"Secondo"[..]));
         assert_eq!(slide(src, 2), Some(&b"Terzo"[..]));
         assert_eq!(slide(src, 3), None);
+    }
+
+    #[test]
+    fn titolo_e_corpo() {
+        assert_eq!(title_body(b"Titolo\nuno\ndue"), (&b"Titolo"[..], &b"uno\ndue"[..]));
+        assert_eq!(title_body(b"Solo titolo"), (&b"Solo titolo"[..], &b""[..]));
     }
 
     #[test]
