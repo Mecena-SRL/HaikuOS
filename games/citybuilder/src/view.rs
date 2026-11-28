@@ -230,6 +230,15 @@ fn scaffold(f: &mut Frame, s: &Sprite) {
     s.rect(f, -20.0, -34.0, 20.0, -30.0, [200, 160, 90]);
 }
 
+/// Figura di un cittadino: corpo colorato, testa chiara, gambe scure.
+fn person(f: &mut Frame, s: &Sprite, x: f32, y: f32, c: Rgb) {
+    let skin: Rgb = [236, 190, 150];
+    s.rect(f, x - 2.5, y - 13.0, x + 2.5, y - 4.0, c);
+    s.disc(f, x, y - 16.0, 2.9, skin, 1.0);
+    s.rect(f, x - 2.2, y - 4.0, x - 0.4, y, [40, 36, 46]);
+    s.rect(f, x + 0.4, y - 4.0, x + 2.2, y, [40, 36, 46]);
+}
+
 fn shadow(f: &mut Frame, s: &Sprite) {
     s.poly_a(
         f,
@@ -301,7 +310,16 @@ fn icon(f: &mut Frame, kind: usize, cx: f32, cy: f32, r: f32) {
 /// Disegna la città (terreno, poi edifici in ordine di profondità) e l'HUD in basso.
 /// `w`×`h` è la risoluzione reale: la mappa si adatta alla parte sopra l'HUD.
 pub fn render(g: &Game, w: usize, h: usize) -> Frame {
-    render_view(g, w, h, 1.0, None)
+    render_view(g, w, h, 1.0, None, 0)
+}
+
+/// Livelli di zoom: ogni livello raddoppia l'ingrandimento e la griglia (2x2, 4x4, 8x8).
+pub fn level_zoom(level: u8) -> (f32, usize) {
+    match level {
+        1 => (1.0, 2),
+        2 => (2.0, 4),
+        _ => (4.0, 8),
+    }
 }
 
 /// Vista della scena. `zoom` 1.0 è la panoramica intera; con zoom maggiore la mappa
@@ -312,12 +330,20 @@ pub fn render_view(
     h: usize,
     zoom: f32,
     focus: Option<(usize, usize)>,
+    grid: usize,
 ) -> Frame {
     let (wf, hf) = (w as f32, h as f32);
     let hud = (hf * 0.15).round();
     let scene = hf - hud;
     let mut f = Frame::with_fill(w, h, rgb(Tok::T0));
     f.vgrad(0, scene as usize, SKY_TOP, SKY_LOW);
+    // Nuvole: macchie morbide in cielo, posizione fissa e proporzionale alla scena.
+    for (fx, fy, r) in [(0.12, 0.10, 46.0), (0.38, 0.06, 30.0), (0.70, 0.14, 56.0), (0.90, 0.05, 28.0)] {
+        let (cx, cy, rr) = (wf * fx, hf * fy, r * hf / 480.0);
+        f.disc(cx, cy, rr, [250, 240, 236], 0.30);
+        f.disc(cx + rr * 0.9, cy + rr * 0.2, rr * 0.7, [250, 240, 236], 0.30);
+        f.disc(cx - rr * 0.8, cy + rr * 0.25, rr * 0.6, [250, 240, 236], 0.30);
+    }
     let (mw, mh) = (g.map.w as f32, g.map.h as f32);
     // Altezza della mappa: (mw+mh)·tw/4; margine sopra per edifici alti 0.45·tw.
     let tw = (2.0 * wf / (mw + mh)).min(scene / ((mw + mh) / 4.0 + 0.6)) * 0.96 * zoom;
@@ -404,11 +430,56 @@ pub fn render_view(
         };
         let s = Sprite { tint, ..s };
         building(&mut f, &s, b);
+        if b == Building::House {
+            // Abitante sul vialetto, colore dal seme della casa (stabile tra i fotogrammi).
+            let c = if tint.is_some() { RIVAL } else { [46, 92, 200] };
+            person(&mut f, &s, 15.0, 10.0 + (i % 3) as f32 * 2.0, c);
+        }
         match b {
             Building::House => chimneys.push((s, 10.0, -44.0)),
             Building::Lumber => chimneys.push((s, 0.0, -36.0)),
             Building::Quarry => chimneys.push((s, 10.0, -22.0)),
             _ => {}
+        }
+    }
+    // Griglia di settori (2x2, 4x4, 8x8): linee sul terreno e, in ogni settore, il conteggio
+    // degli edifici di entrambi gli imperi.
+    if grid > 0 {
+        const GRID: Rgb = [24, 24, 36];
+        let n = grid as f32;
+        let proj = |x: f32, y: f32| (ox + (x - y) * tw / 2.0, oy + (x + y) * th / 2.0);
+        for k in 0..=grid {
+            let t = k as f32 / n;
+            let (a, b) = (proj(t * mw, 0.0), proj(t * mw, mh));
+            f.line(a, b, 1.5 * zoom.sqrt(), GRID);
+            let (a, b) = (proj(0.0, t * mh), proj(mw, t * mh));
+            f.line(a, b, 1.5 * zoom.sqrt(), GRID);
+        }
+        for r in 0..grid {
+            for c in 0..grid {
+                let (x0, x1) = (c * g.map.w / grid, (c + 1) * g.map.w / grid);
+                let (y0, y1) = (r * g.map.h / grid, (r + 1) * g.map.h / grid);
+                let (mut pl, mut ri) = (0, 0);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let i = g.map.idx(x, y);
+                        if g.player.building_at(i).is_some() {
+                            pl += 1;
+                        } else if g.rival.building_at(i).is_some() {
+                            ri += 1;
+                        }
+                    }
+                }
+                let (lx, ly) = proj(x0 as f32 + 0.2, y0 as f32 + 0.2);
+                let etichetta = format!(
+                    "{}{} tu {} IA {}",
+                    (b'A' + c as u8) as char,
+                    r + 1,
+                    pl,
+                    ri
+                );
+                f.text(lx as i32, ly as i32, &etichetta, Tok::T3);
+            }
         }
     }
     // Cursore del giocatore: contorno della tessera selezionata.
