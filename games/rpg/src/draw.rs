@@ -309,6 +309,78 @@ fn mon<P: Pixel>(c: &mut Canvas<P>, cx: usize, cy: usize, r: usize, sp: usize) {
     }
 }
 
+/// Mappa complessiva: le tre mappe affiancate, con i glifi colorati.
+pub fn atlas<P: Pixel>(c: &mut Canvas<P>) {
+    let (w, h) = (c.w, c.h);
+    c.rect(0, 0, w, h, PANEL);
+    let cell = (w / 3 / world::W as usize).max(1);
+    let names = ["VERDEPOLI", "PERCORSO 1", "PERCORSO 2"];
+    for m in 0..3u8 {
+        let ox = m as usize * (world::W as usize * cell + cell);
+        let oy = 30;
+        text(c, ox, 10, 2, INK, names[m as usize]);
+        for y in 0..world::H {
+            for x in 0..world::W {
+                let col = match world::tile(m, x, y) {
+                    '.' => 0xFF9AE6B4,
+                    ',' => 0xFF2F855A,
+                    '=' => 0xFFECC94B,
+                    'T' => 0xFF276749,
+                    'H' => 0xFFC53030,
+                    '<' | '>' => 0xFF805AD5,
+                    _ => 0xFF4A5568,
+                };
+                c.rect(ox + x as usize * cell, oy + y as usize * cell, cell, cell, col);
+            }
+        }
+        for n in world::NPCS.iter().filter(|n| n.map == m) {
+            let col = match n.kind {
+                NpcKind::Nurse => WHITE,
+                NpcKind::Trainer => 0xFF805AD5,
+                NpcKind::Talk => CURSOR,
+            };
+            c.rect(ox + n.x as usize * cell + cell / 4, oy + n.y as usize * cell + cell / 4, cell / 2, cell / 2, col);
+        }
+    }
+}
+
+/// Squadra: le tre creature con sprite, PS e tipo.
+pub fn squad<P: Pixel>(c: &mut Canvas<P>, g: &Game) {
+    let (w, h) = (c.w, c.h);
+    c.rect(0, 0, w, h, PANEL);
+    text(c, 16, 16, 3, INK, "SQUADRA");
+    let cw = (w - 32) / 3;
+    for (i, cr) in g.party.iter().enumerate() {
+        let x = 16 + i * cw;
+        let y = 80;
+        c.rect(x, y, cw - 12, h - 110, 0xFFE2E8F0);
+        c.frame(x, y, cw - 12, h - 110, INK);
+        let cell = ((cw - 12) / 2 / SIZE).max(1);
+        mon(c, x + (cw - 12) / 2, y + 20 + cell * SIZE / 2, cell * SIZE / 2 - 2, cr.sp);
+        text(c, x + 10, y + h / 2 - 40, 2, INK, cr.s().name);
+        let mut t = Msg::new();
+        t.push("LV ");
+        t.num(cr.lv as i32);
+        text(c, x + 10, y + h / 2 - 16, 2, INK, t.as_str());
+        let mut t = Msg::new();
+        t.push("PS ");
+        t.num(cr.hp);
+        t.push("/");
+        t.num(cr.max_hp());
+        text(c, x + 10, y + h / 2 + 4, 2, INK, t.as_str());
+        let bar = cw - 32;
+        c.rect(x + 10, y + h / 2 + 26, bar, 6, GREY);
+        let fill = bar * cr.hp.max(0) as usize / cr.max_hp().max(1) as usize;
+        c.rect(x + 10, y + h / 2 + 26, fill, 6, 0xFF48BB78);
+        let kind = match cr.s().kind {
+            crate::battle::Kind::Sasso => "SASSO",
+            crate::battle::Kind::Carta => "CARTA",
+            crate::battle::Kind::Forbici => "FORBICI",
+        };
+        text(c, x + 10, y + h / 2 + 40, 2, INK, kind);
+    }
+}
+
 /// Tavola di prova: tutti i mostri con nome, su griglia 10x5.
 pub fn sheet<P: Pixel>(c: &mut Canvas<P>) {
     let (w, h) = (c.w, c.h);

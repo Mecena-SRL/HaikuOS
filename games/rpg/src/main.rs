@@ -26,6 +26,17 @@ fn key(c: char) -> Option<Button> {
 fn main() {
     let args: Vec<String> = env::args().collect();
     let mut g = Game::new(SEED);
+    if args.get(1).map(String::as_str) == Some("atlas") || args.get(1).map(String::as_str) == Some("squadra") {
+        let (w, h): (usize, usize) = (args[3].parse().expect("W"), args[4].parse().expect("H"));
+        let mut px = vec![0u32; w * h];
+        if args[1] == "atlas" {
+            draw::atlas(&mut Canvas { px: &mut px, w, h });
+        } else {
+            draw::squad(&mut Canvas { px: &mut px, w, h }, &g);
+        }
+        write_ppm(&args[2], w, h, &px);
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("sheet") {
         let (w, h): (usize, usize) = (args[3].parse().expect("W"), args[4].parse().expect("H"));
         let mut px = vec![0u32; w * h];
