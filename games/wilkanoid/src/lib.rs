@@ -117,13 +117,71 @@ pub enum Cmd {
     Click(i32, i32),
 }
 
-/// Archiviazione astratta: l'OS fornisce l'implementazione (flash, file, ecc.).
-/// Il gioco non sa dove vivono i dati, usa solo questa interfaccia.
-pub trait Store {
-    /// Legge salvataggio e classifica; `None` o zeri se mancano.
-    fn load(&self) -> (Option<Save>, [u32; 5]);
-    /// Scrive salvataggio e classifica.
-    fn store(&mut self, save: Option<Save>, best: &[u32; 5]);
+
+/// Archiviazione: identica al trait `Storage` del kernel (x86/kernel/src/storage.rs).
+/// Il kernel aggiunge intestazione e checksum; il gioco scrive solo il suo blob.
+pub trait Storage {
+    /// Legge l'ultimo salvataggio in `out`; restituisce i byte letti (0 = nessun salvataggio valido).
+    fn load(&self, out: &mut [u8]) -> usize;
+    /// Scrive il salvataggio; `false` se non riuscito.
+    fn save(&mut self, data: &[u8]) -> bool;
+}
+
+/// Lunghezza del blob: magic (2), salvataggio (1 + 1 + 4 + 1 + 54), classifica (5 x 4).
+pub const BLOB_LEN: usize = 2 + 61 + 20;
+const BLOB_MAGIC: [u8; 2] = *b"WK";
+
+/// Codifica salvataggio e classifica in un blob little-endian a lunghezza fissa.
+pub fn encode(save: Option<Save>, best: &[u32; 5]) -> [u8; BLOB_LEN] {
+    let mut b = [0u8; BLOB_LEN];
+    b[..2].copy_from_slice(&BLOB_MAGIC);
+    let mut i = 2;
+    if let Some(sv) = save {
+        b[i] = 1;
+        b[i + 1] = sv.level;
+        b[i + 2..i + 6].copy_from_slice(&sv.score.to_le_bytes());
+        b[i + 6] = sv.lives;
+        for r in 0..ROWS {
+            for c in 0..COLS {
+                b[i + 7 + r * COLS + c] = sv.cells[r][c];
+            }
+        }
+    }
+    i += 61;
+    for (k, v) in best.iter().enumerate() {
+        b[i + k * 4..i + k * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    b
+}
+
+/// Decodifica il blob; dati mancanti o corrotti danno nessun salvataggio e classifica vuota.
+pub fn decode(data: &[u8]) -> (Option<Save>, [u32; 5]) {
+    if data.len() < BLOB_LEN || data[..2] != BLOB_MAGIC {
+        return (None, [0; 5]);
+    }
+    let mut i = 2;
+    let mut save = None;
+    if data[i] == 1 {
+        let mut cells = [[0u8; COLS]; ROWS];
+        for r in 0..ROWS {
+            for c in 0..COLS {
+                cells[r][c] = data[i + 7 + r * COLS + c];
+            }
+        }
+        save = Some(Save {
+            level: data[i + 1],
+            score: u32::from_le_bytes([data[i + 2], data[i + 3], data[i + 4], data[i + 5]]),
+            lives: data[i + 6],
+            cells,
+        });
+    }
+    i += 61;
+    let mut best = [0u32; 5];
+    for (k, v) in best.iter_mut().enumerate() {
+        let o = i + k * 4;
+        *v = u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]);
+    }
+    (save, best)
 }
 
 /// Tasti logici di un frame. Ogni backend (GBA, framebuffer, simulatore) li mappa qui.
@@ -417,15 +475,17 @@ impl Game {
     }
 
     /// Carica salvataggio e classifica dall'archivio dell'OS.
-    pub fn load_from(&mut self, st: &dyn Store) {
-        let (save, best) = st.load();
+    pub fn load_from(&mut self, st: &dyn Storage) {
+        let mut buf = [0u8; BLOB_LEN];
+        let n = st.load(&mut buf);
+        let (save, best) = if n == BLOB_LEN { decode(&buf) } else { (None, [0; 5]) };
         self.save = save;
         self.best = best;
     }
 
     /// Scrive salvataggio e classifica nell'archivio dell'OS.
-    pub fn save_to(&self, st: &mut dyn Store) {
-        st.store(self.save, &self.best);
+    pub fn save_to(&self, st: &mut dyn Storage) -> bool {
+        st.save(&encode(self.save, &self.best))
     }
 
     /// Clic nei menù: attiva la voce o la cella sotto il punto (coordinate logiche).
@@ -1015,14 +1075,22 @@ mod menu_tests {
         assert_eq!(g.menu_list().0[0], 4);
     }
 
-    struct Mem(Option<Save>, [u32; 5]);
-    impl Store for Mem {
-        fn load(&self) -> (Option<Save>, [u32; 5]) {
-            (self.0, self.1)
+    struct Mem(Option<[u8; BLOB_LEN]>);
+    impl Storage for Mem {
+        fn load(&self, out: &mut [u8]) -> usize {
+            match self.0 {
+                Some(b) => {
+                    out[..BLOB_LEN].copy_from_slice(&b);
+                    BLOB_LEN
+                }
+                None => 0,
+            }
         }
-        fn store(&mut self, save: Option<Save>, best: &[u32; 5]) {
-            self.0 = save;
-            self.1 = *best;
+        fn save(&mut self, data: &[u8]) -> bool {
+            let mut b = [0u8; BLOB_LEN];
+            b.copy_from_slice(&data[..BLOB_LEN]);
+            self.0 = Some(b);
+            true
         }
     }
 
@@ -1031,8 +1099,8 @@ mod menu_tests {
         let mut a = Game::new(1);
         a.best = [9, 8, 7, 6, 5];
         a.save = Some(Save { level: 1, score: 42, lives: 2, cells: a.cells });
-        let mut m = Mem(None, [0; 5]);
-        a.save_to(&mut m);
+        let mut m = Mem(None);
+        assert!(a.save_to(&mut m));
         let mut b = Game::new(1);
         b.load_from(&m);
         assert_eq!(b.best, [9, 8, 7, 6, 5]);
