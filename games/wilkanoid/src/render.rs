@@ -497,10 +497,11 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
                     for i in 0..5usize {
                         let y = 56.0 + i as f32 * 9.0;
                         let mut b = [0u8; 10];
-                        c.text(&[b'1' + i as u8], 80.0, y, 1.0, TXT);
-                        c.text(num(g.best[i], &mut b), 100.0, y, 1.0, TXT);
+                        c.text(&[b'1' + i as u8], 96.0, y, 1.0, TXT);
+                        let n = num(g.best[i], &mut b);
+                        c.text(n, 144.0 - n.len() as f32 * 4.0, y, 1.0, TXT);
                     }
-                    c.text_c(b"P INDIETRO", 102.0, 1.0, TXT);
+                    c.text_c(b"SPAZIO O P INDIETRO", 102.0, 1.0, TXT);
                 }
                 _ => {
                     c.text_c(b"SALVATAGGI", 44.0, 1.0, TXT);
@@ -512,7 +513,7 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
                             c.text_c(num(l as u32 + 1, &mut lb), 66.0, 1.0, TXT);
                             c.text_c(b"PUNTI", 78.0, 1.0, TXT);
                             c.text_c(num(s, &mut b), 86.0, 1.0, TXT);
-                            c.text_c(b"SPAZIO CONTINUA  P INDIETRO", 102.0, 1.0, TXT);
+                            c.text_c(b"SPAZIO RIPARTI  P INDIETRO", 102.0, 1.0, TXT);
                         }
                         None => {
                             c.text_c(b"NESSUN SALVATAGGIO", 66.0, 1.0, TXT);

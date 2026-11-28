@@ -287,6 +287,7 @@ impl Game {
             // In pausa, A salva la partita ed esce al menù.
             self.save = Some((self.level as u8, self.score, self.lives));
             self.paused = false;
+            self.restart_arm = 0;
             self.phase = Phase::Title;
             self.menu = 3;
             self.sub = 3;
@@ -333,6 +334,7 @@ impl Game {
         }
         if c == Cmd::Pause && self.phase == Phase::Play {
             self.paused = !self.paused;
+            self.restart_arm = 0;
         }
     }
 
@@ -395,7 +397,12 @@ impl Game {
                 Cmd::Left => self.sel = self.sel.saturating_sub(1),
                 Cmd::Right => self.sel = (self.sel + 1).min(self.unlocked - 1),
                 Cmd::Up => self.sel = self.sel.saturating_sub(5),
-                Cmd::Down => self.sel = (self.sel + 5).min(self.unlocked - 1),
+                Cmd::Down => {
+                    let t = self.sel + 5;
+                    if t < self.unlocked {
+                        self.sel = t;
+                    }
+                }
                 Cmd::Fire => {
                     self.sub = 0;
                     self.start_at(self.sel as usize);
@@ -403,7 +410,8 @@ impl Game {
                 Cmd::Pause => self.sub = 0,
             },
             3 if c == Cmd::Fire => {
-                if let Some((l, s, v)) = self.save.take() {
+                // Il salvataggio resta: si sovrascrive solo con il prossimo salvataggio in pausa.
+                if let Some((l, s, v)) = self.save {
                     self.start_at(l as usize);
                     self.score = s;
                     self.lives = v;
