@@ -70,9 +70,7 @@ pub fn run(mut ui: Ui) {
                 }
             }
             if click {
-                if ui.g.over.is_some() {
-                    ui.restart();
-                } else {
+                if ui.g.over.is_none() {
                     match view::hit(dx, dy, n, ui.cur) {
                         Some(Hit::Pass) => {
                             ui.human(Act::Pass);

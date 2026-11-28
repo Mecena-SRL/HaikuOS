@@ -212,7 +212,7 @@ fn main() {
             return;
         }
         Some("--sim") => {
-            sim(args.get(1).and_then(|v| v.parse().ok()).unwrap_or(200));
+            sim(args.get(1).and_then(|v| v.parse().ok()).unwrap_or(2000));
             return;
         }
         _ => {}

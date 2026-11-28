@@ -15,8 +15,14 @@ pub fn choose(g: &Game, who: usize) -> Act {
         let mut h = *g;
         h.play(who, i);
         let mut v = h.score(who) - h.score(opp);
-        // Carte che pescano (spia, guaritore, schieramento) valgono qualche punto in più.
-        if matches!(d.kind, Kind::Spy | Kind::Medic) || d.group != 0 {
+        // Il bonus per le carte che pescano vale solo se la mossa migliora già il tabellone
+        // e, per il Guaritore, se nel cimitero c'è un'unità da riportare.
+        let pesca_utile = match d.kind {
+            Kind::Spy => true,
+            Kind::Medic => g.side[who].grave.as_slice().iter().any(|&c| DEFS[c as usize].kind == Kind::Unit),
+            _ => d.group != 0,
+        };
+        if v > cur && pesca_utile {
             v += 3;
         }
         if v > best.0 {
