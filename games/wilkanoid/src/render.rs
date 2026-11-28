@@ -413,8 +413,8 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
     let mut buf = [0u8; 10];
     c.rr_a(-3.0, -3.0, pw + 3.0, 14.0, 0.5, 0xFF000000, 0xFF000000, 0.45);
     c.text(b"LIVELLO", 4.0, 3.0, 1.0, TXT);
-    let lvl = [b'0' + g.level as u8 + 1];
-    c.text(&lvl, 36.0, 3.0, 1.0, TXT);
+    let mut lb = [0u8; 10];
+    c.text(num(g.level as u32 + 1, &mut lb), 36.0, 3.0, 1.0, TXT);
     c.text(num(g.score, &mut buf), 4.0, 11.0, 1.0, TXT);
 
     if g.phase != Phase::Title {
@@ -474,7 +474,7 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
                             c.text_c(it, y, 1.0, TXT);
                         }
                     }
-                    c.text_c(b"A D SCEGLI  SPAZIO OK", 102.0, 1.0, TXT);
+                    c.text_c(b"W S SCEGLI  SPAZIO OK", 102.0, 1.0, TXT);
                 }
                 1 => {
                     c.text_c(b"LIVELLI", 44.0, 1.0, TXT);
@@ -487,10 +487,10 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
                         if l == g.sel as usize {
                             c.rr(x - 3.0, y - 2.0, x + 13.0, y + 7.0, 1.0, 0xFF7FE0FF, 0xFF2A7FA0);
                         }
-                        let col_t = if l < g.unlocked as usize { if l == g.sel as usize { 0xFF10202A } else { TXT } } else { 0xFF3E4658 };
+                        let col_t = if l < g.unlocked as usize { if l == g.sel as usize { 0xFF10202A } else { TXT } } else { 0xFF7A8496 };
                         c.text(n, x, y, 1.0, col_t);
                     }
-                    c.text_c(b"SPAZIO GIOCA  P INDIETRO", 102.0, 1.0, TXT);
+                    c.text_c(b"W S A D  SPAZIO GIOCA  P INDIETRO", 102.0, 1.0, TXT);
                 }
                 2 => {
                     c.text_c(b"CLASSIFICA", 44.0, 1.0, TXT);
@@ -512,7 +512,7 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
                             c.text_c(num(l as u32 + 1, &mut lb), 66.0, 1.0, TXT);
                             c.text_c(b"PUNTI", 78.0, 1.0, TXT);
                             c.text_c(num(s, &mut b), 86.0, 1.0, TXT);
-                            c.text_c(b"SPAZIO CONTINUA", 102.0, 1.0, TXT);
+                            c.text_c(b"SPAZIO CONTINUA  P INDIETRO", 102.0, 1.0, TXT);
                         }
                         None => {
                             c.text_c(b"NESSUN SALVATAGGIO", 66.0, 1.0, TXT);

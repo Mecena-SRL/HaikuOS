@@ -106,6 +106,8 @@ pub enum Phase {
 pub enum Cmd {
     Left,
     Right,
+    Up,
+    Down,
     Fire,
     /// Pausa on/off (in gioco).
     Pause,
@@ -314,7 +316,7 @@ impl Game {
                 }
             }
             Phase::Ready | Phase::Play => match c {
-                Cmd::Pause => {}
+                Cmd::Pause | Cmd::Up | Cmd::Down => {}
                 Cmd::Left => self.move_paddle(-3 * SUB),
                 Cmd::Right => self.move_paddle(3 * SUB),
                 Cmd::Fire => {
@@ -376,8 +378,8 @@ impl Game {
     fn menu_input(&mut self, c: Cmd) {
         match self.sub {
             0 => match c {
-                Cmd::Left => self.menu = (self.menu + 3) % 4,
-                Cmd::Right => self.menu = (self.menu + 1) % 4,
+                Cmd::Left | Cmd::Up => self.menu = (self.menu + 3) % 4,
+                Cmd::Right | Cmd::Down => self.menu = (self.menu + 1) % 4,
                 Cmd::Fire => match self.menu {
                     0 => self.start_at(0),
                     1 => {
@@ -392,6 +394,8 @@ impl Game {
             1 => match c {
                 Cmd::Left => self.sel = self.sel.saturating_sub(1),
                 Cmd::Right => self.sel = (self.sel + 1).min(self.unlocked - 1),
+                Cmd::Up => self.sel = self.sel.saturating_sub(5),
+                Cmd::Down => self.sel = (self.sel + 5).min(self.unlocked - 1),
                 Cmd::Fire => {
                     self.sub = 0;
                     self.start_at(self.sel as usize);
