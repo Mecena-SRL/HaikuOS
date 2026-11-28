@@ -87,6 +87,8 @@ pub enum Key {
     Redo,
     /// Seleziona lo sprite sotto il cursore, o deseleziona.
     Select,
+    /// Dipinge il blocco 2x2 che contiene il cursore, con il pennello (un solo undo).
+    BlockPaint,
     /// Mette il punto di partenza del giocatore sul cursore.
     SetSpawn,
     /// Toglie lo sprite selezionato o sotto il cursore.
@@ -130,6 +132,9 @@ impl<const W: usize, const H: usize, const N: usize, const U: usize> Editor<W, H
             return;
         }
         match k {
+            Key::BlockPaint => {
+                self.scene.paint_block(&mut self.hist, Layer::Tiles, self.cx / 2, self.cy / 2, self.brush);
+            }
             Key::SetSpawn => {
                 self.scene.set_spawn(&mut self.hist, self.cx as u16, self.cy as u16);
             }

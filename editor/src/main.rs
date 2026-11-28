@@ -88,6 +88,7 @@ impl Platform for TermPlatform {
                 'r' => Some(Key::Redo),
                 'e' => Some(Key::Select),
                 'p' => Some(Key::SetSpawn),
+                'b' => Some(Key::BlockPaint),
                 'g' => Some(Key::Delete),
                 ']' => Some(Key::NextBrush),
                 '[' => Some(Key::PrevBrush),

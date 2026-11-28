@@ -88,6 +88,8 @@ pub enum Op {
     Put { i: usize, sprite: Sprite },
     /// Sprite tolto dallo slot `i` (annullare lo rimette).
     Take { i: usize, sprite: Sprite },
+    /// Più modifiche di tile annullate in un solo passo (un tratto di pennello a blocchi).
+    Group { len: u8, edits: [Edit; 4] },
 }
 
 /// Tipo di sprite speciale: punto di partenza del giocatore. Unico per scena.
@@ -174,6 +176,40 @@ impl<const W: usize, const H: usize, const N: usize> Scene<W, H, N> {
         }
     }
 
+    /// Dipinge un blocco 2x2 (coordinate di blocco) in un livello. Un solo passo di undo.
+    pub fn paint_block<const M: usize>(
+        &mut self,
+        hist: &mut History<M>,
+        layer: Layer,
+        bx: usize,
+        by: usize,
+        v: u8,
+    ) -> bool {
+        let mut edits = [Edit { layer, x: 0, y: 0, old: 0, new: v }; 4];
+        let mut len = 0usize;
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let (x, y) = (bx * 2 + dx, by * 2 + dy);
+                let grid = match layer {
+                    Layer::Tiles => &self.tiles,
+                    Layer::Solid => &self.solid,
+                };
+                if let Some(old) = grid.get(x, y).filter(|&o| o != v) {
+                    edits[len] = Edit { layer, x: x as u16, y: y as u16, old, new: v };
+                    len += 1;
+                }
+            }
+        }
+        if len == 0 {
+            return false;
+        }
+        for e in &edits[..len] {
+            self.grid_mut(layer).set(e.x as usize, e.y as usize, e.new);
+        }
+        hist.push(Op::Group { len: len as u8, edits });
+        true
+    }
+
     /// Dipinge una tile dello sfondo.
     pub fn paint<const M: usize>(&mut self, hist: &mut History<M>, x: usize, y: usize, v: u8) -> bool {
         self.paint_layer(hist, Layer::Tiles, x, y, v)
@@ -248,6 +284,12 @@ impl<const W: usize, const H: usize, const N: usize> Scene<W, H, N> {
                 if let Some(Some(sp)) = self.sprites.get_mut(i) {
                     sp.x = x;
                     sp.y = y;
+                }
+            }
+            Op::Group { len, edits } => {
+                for e in &edits[..len as usize] {
+                    let v = if to_new { e.new } else { e.old };
+                    self.grid_mut(e.layer).set(e.x as usize, e.y as usize, v);
                 }
             }
             Op::Put { i, sprite } => {
@@ -462,6 +504,21 @@ mod history_tests {
         assert_eq!(sc.spawn(), None);
         assert!(sc.undo(&mut h));
         assert_eq!(sc.spawn(), Some((2, 2)));
+    }
+
+    #[test]
+    fn block_stroke_is_one_undo_step() {
+        let mut sc: Scene<4, 4, 2> = Scene::default();
+        let mut h: History<8> = History::default();
+        assert!(sc.paint_block(&mut h, Layer::Tiles, 1, 1, 3));
+        assert_eq!(sc.tiles.get(2, 2), Some(3));
+        assert_eq!(sc.tiles.get(3, 3), Some(3));
+        assert!(sc.undo(&mut h)); // un solo passo annulla tutti e quattro i tile
+        assert_eq!(sc.tiles.get(2, 2), Some(0));
+        assert_eq!(sc.tiles.get(3, 3), Some(0));
+        assert!(!sc.undo(&mut h));
+        assert!(sc.redo(&mut h));
+        assert_eq!(sc.tiles.get(3, 2), Some(3));
     }
 
     #[test]
