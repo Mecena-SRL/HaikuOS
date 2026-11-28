@@ -245,6 +245,8 @@ pub struct Empire {
     sites: Vec<(usize, Building, u8)>,
     /// Vene di pietra della mappa (copia): una cava su vena dà una pietra in più.
     veins: Vec<bool>,
+    /// Larghezza della mappa, per le distanze tra caselle.
+    width: usize,
 }
 
 impl Empire {
@@ -260,7 +262,24 @@ impl Empire {
             grid: vec![None; map.w * map.h],
             sites: Vec::new(),
             veins: map.veins.clone(),
+            width: map.w,
         }
+    }
+
+    /// Quartiere di mercato: una casa entro due caselle da un mercato dà +1 crescita.
+    fn quartiere_attivo(&self) -> bool {
+        let w = self.width.max(1);
+        let at = |i: usize| (i % w, i / w);
+        self.grid.iter().enumerate().any(|(i, b)| {
+            *b == Some(Building::House)
+                && self.grid.iter().enumerate().any(|(j, c)| {
+                    if *c != Some(Building::Market) {
+                        return false;
+                    }
+                    let ((xi, yi), (xj, yj)) = (at(i), at(j));
+                    xi.abs_diff(xj) + yi.abs_diff(yj) <= 2
+                })
+        })
     }
 
     /// Edificio completo in `i` (i cantieri non contano).
@@ -471,7 +490,8 @@ impl Empire {
                     .flatten()
                     .filter(|&&b| b == Building::Farm)
                     .count();
-                let growth = (1 + farms as u32 / 3).min(3);
+                let quartiere = u32::from(self.quartiere_attivo());
+                let growth = (1 + farms as u32 / 3).min(3) + quartiere;
                 self.citizens = (self.citizens + growth).min(self.capacity());
             }
         }
