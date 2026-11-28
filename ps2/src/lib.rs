@@ -13,6 +13,8 @@ pub enum Nav {
     Tab,
     /// F4: chiude la finestra attiva.
     F4,
+    /// F3: apre o chiude Wilkanoid.
+    F3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +79,7 @@ impl Decoder {
         match b {
             0x0F => return Some(Ev::Nav(Nav::Tab)),
             0x3E => return Some(Ev::Nav(Nav::F4)),
+            0x3D => return Some(Ev::Nav(Nav::F3)),
             _ => {}
         }
         match ascii(b, self.shift) {
@@ -175,6 +178,7 @@ mod tests {
         assert_eq!(d.key(0x3C), Some(Ev::Theme));
         assert_eq!(d.key(0x0F), Some(Ev::Nav(Nav::Tab)));
         assert_eq!(d.key(0x3E), Some(Ev::Nav(Nav::F4)));
+        assert_eq!(d.key(0x3D), Some(Ev::Nav(Nav::F3)));
         assert_eq!(d.key(0x1C), Some(Ev::Char(0x0D)));
     }
 

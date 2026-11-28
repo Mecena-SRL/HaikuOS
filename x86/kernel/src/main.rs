@@ -148,6 +148,8 @@ pub extern "C" fn kmain() -> ! {
             let mut left_prev = false;
             let mut acc = (0i32, 0i32);
             let mut dirty = true;
+            let mut game: Option<alloc::boxed::Box<wilkanoid::Game>> = None;
+            let mut pointer = input::Pointer::new(f.w, f.h);
             let mut clock = (u8::MAX, u8::MAX);
             let mut bud = Budget::new(FRAME_US);
             let mut next_frame = timer::now_us();
@@ -160,7 +162,20 @@ pub extern "C" fn kmain() -> ! {
                     shell.set_clock(now.0, now.1);
                     dirty = true;
                 }
-                match ps2.poll() {
+                let polled = ps2.poll().and_then(|e| match game.as_mut() {
+                    Some(g) => input::route_game(g, &mut pointer, e, f.w, f.h),
+                    None => Some(e),
+                });
+                match polled {
+                    Some(input::Input::Game) => {
+                        game = if game.is_some() {
+                            None
+                        } else {
+                            Some(alloc::boxed::Box::new(wilkanoid::Game::new(timer::now_us() as u32)))
+                        };
+                        pointer = input::Pointer::new(f.w, f.h);
+                        dirty = true;
+                    }
                     Some(input::Input::Key { key, ch }) => {
                         if let Some(k) = key {
                             shell.key(k);
@@ -205,7 +220,11 @@ pub extern "C" fn kmain() -> ! {
                     if t > next_frame + FRAME_US as u64 {
                         next_frame = t + FRAME_US as u64; // in ritardo: riparte dal tick corrente
                     }
-                    if dirty {
+                    if let Some(g) = game.as_mut() {
+                        g.tick();
+                        wilkanoid::render::render(g, f.back_px(), f.w as usize, f.h as usize);
+                        f.flush();
+                    } else if dirty {
                         let mut c = f.canvas(shell.theme as usize);
                         haiku_gui::render::draw(&mut c, &shell);
                         haiku_gui::render::pointer(&mut c, cx, cy);

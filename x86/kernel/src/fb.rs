@@ -90,6 +90,12 @@ impl Fb {
         Scaled { fb: self, lw: self.w / self.scale, lh: self.h / self.scale, pal: &THEMES[theme] }
     }
 
+    /// Buffer di lavoro a piena risoluzione (u32 per pixel, passo = larghezza).
+    pub fn back_px(&self) -> &mut [u32] {
+        // SAFETY: area di lavoro riservata al framebuffer, w*h pixel da 32 bit.
+        unsafe { core::slice::from_raw_parts_mut(self.back as *mut u32, self.w as usize * self.h as usize) }
+    }
+
     pub fn bpp(&self) -> usize {
         self.bpp
     }

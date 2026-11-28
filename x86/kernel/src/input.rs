@@ -17,6 +17,8 @@ pub enum Input {
     Super,
     /// F2: tema successivo.
     Theme,
+    /// F3: apre o chiude Wilkanoid.
+    Game,
     Mouse { dx: i32, dy: i32, left: bool },
 }
 
@@ -69,6 +71,7 @@ impl Ps2 {
             }
         }?;
         Some(match ev {
+            Ev::Nav(Nav::F3) => Input::Game,
             Ev::Nav(n) => Input::Key {
                 key: Some(match n {
                     Nav::Up => Key::Up,
@@ -77,6 +80,7 @@ impl Ps2 {
                     Nav::Right => Key::Right,
                     Nav::Tab => Key::Select,
                     Nav::F4 => Key::B,
+                    Nav::F3 => unreachable!(),
                 }),
                 ch: 0,
             },
@@ -145,4 +149,29 @@ pub fn to_cmd(ev: GameEvent, w: i32, h: i32) -> wilkanoid::Cmd {
         GameEvent::Esc => wilkanoid::Event::Esc,
     };
     wilkanoid::cmd_for(e, w, h)
+}
+
+/// In gioco: instrada gli eventi a Wilkanoid (frecce, Spazio/Invio = fuoco, Esc, clic).
+/// Restituisce `Some(Input::Game)` se F3 chiede di chiudere il gioco, altrimenti `None`.
+pub fn route_game(g: &mut wilkanoid::Game, ptr: &mut Pointer, ev: Input, w: i32, h: i32) -> Option<Input> {
+    use wilkanoid::Cmd;
+    if let Input::Game = ev {
+        return Some(ev);
+    }
+    let cmd = match ev {
+        Input::Key { key: Some(Key::Up), .. } => Some(Cmd::Up),
+        Input::Key { key: Some(Key::Down), .. } => Some(Cmd::Down),
+        Input::Key { key: Some(Key::Left), .. } => Some(Cmd::Left),
+        Input::Key { key: Some(Key::Right), .. } => Some(Cmd::Right),
+        Input::Key { ch: 0x20 | 0x0D, .. } => Some(Cmd::Fire),
+        _ => None,
+    };
+    if let Some(c) = cmd {
+        g.input(c);
+    }
+    ptr.feed(&ev);
+    while let Some(e) = ptr.next() {
+        g.input(to_cmd(e, w, h));
+    }
+    None
 }
