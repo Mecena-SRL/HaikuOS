@@ -2,7 +2,7 @@
 use haiku_editor::font::{text, LINE};
 use haiku_editor::gui::Canvas;
 use haiku_editor::music::{Pattern, STEPS};
-use haiku_editor::theme::{button, window, CORAL, GREY, MINT, NAVY, SAND};
+use haiku_editor::theme::{button, window, CORAL, GREY, NAVY, PALE, SAND};
 use std::io::Write;
 
 fn main() {
@@ -16,7 +16,7 @@ fn main() {
         if s % 8 == 4 { p.notes[s][3] = 13; }
     }
     let current = 6usize;
-    let colors = [CORAL, MINT, SAND, GREY];
+    let colors = [CORAL, SAND, GREY, NAVY];
     {
         let mut c = Canvas { px: &mut px, w, h };
         let (x, y, _, _) = window(&mut c, 0, 0, w, h, "GARAGEBAND");
@@ -33,7 +33,7 @@ fn main() {
             for s in 0..STEPS {
                 let on = p.notes[s][ch] != 0;
                 let cx = x0 + s * 25;
-                c.rect(cx, ry, 21, cell, if on { colors[ch] } else { 0xFFDCD5C8 });
+                c.rect(cx, ry, 21, cell, if on { colors[ch] } else { PALE });
                 if s == current {
                     c.frame(cx, ry, 21, cell, NAVY);
                 }

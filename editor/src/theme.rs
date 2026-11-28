@@ -3,12 +3,15 @@
 use crate::font::{text, LINE};
 use crate::gui::{Canvas, Pixel};
 
-pub const NAVY: u32 = 0xFF13_2340;
-pub const CREAM: u32 = 0xFFF4_EFE8;
-pub const CORAL: u32 = 0xFFE0_7B5F;
-pub const SAND: u32 = 0xFFF2_CC8F;
-pub const MINT: u32 = 0xFF82_B19A;
-pub const GREY: u32 = 0xFF8A_96A8;
+// Palette ufficiale di HaikuOS (T0..T3, da design/configurator/configurator.html su main)
+pub const NAVY: u32 = 0xFF10_2139; // T0
+pub const CREAM: u32 = 0xFFF7_EFE7; // T1
+pub const CORAL: u32 = 0xFFDE_7B63; // T2
+pub const SAND: u32 = 0xFFEF_CE8C; // T3
+/// Tono medio: crema con 55% di navy (derivato, non in palette).
+pub const GREY: u32 = 0xFF787E87;
+/// Tono chiaro per celle spente: crema con 12% di navy (derivato).
+pub const PALE: u32 = 0xFFDBD6D2;
 
 /// Altezza della barra del titolo (una riga di testo più margine).
 pub const TITLE_H: usize = LINE + 6;
