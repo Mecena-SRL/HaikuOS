@@ -242,6 +242,31 @@ impl Empire {
         self.grid.iter().flatten().map(|b| b.housing()).sum()
     }
 
+    /// Saldo di cibo del prossimo turno (produzione meno consumo), con la stessa
+    /// assegnazione dei lavoratori di `tick`.
+    pub fn food_balance(&self) -> i32 {
+        let mut workers = self.citizens;
+        let mut produce = 0;
+        for b in self.grid.iter().flatten() {
+            let full = match b {
+                Building::Farm | Building::Lumber | Building::Quarry => {
+                    if workers > 0 {
+                        workers -= 1;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => true,
+            };
+            if *b == Building::Farm {
+                let n = if self.irrigation { 6 } else { 4 };
+                produce += if full { n } else { n / 2 };
+            }
+        }
+        produce - (self.citizens as i32 + 1) / 2
+    }
+
     /// Prezzo attuale: ogni due edifici dello stesso tipo, il successivo costa un legno in più.
     pub fn price(&self, b: Building) -> Stock {
         let mut c = b.cost();
@@ -481,7 +506,7 @@ impl Event {
             Event::Siccita => "siccità: -8 cibo",
             Event::Epidemia => "epidemia: -1 cittadino",
             Event::Festa => "festa: +4 oro",
-            Event::Tempesta => "tempesta: -6 legno",
+            Event::Tempesta => "tempesta: perdi un terzo del legno",
         }
     }
 
@@ -495,7 +520,7 @@ impl Event {
                 }
             }
             Event::Festa => e.stock.gold += 4,
-            Event::Tempesta => e.stock.wood = (e.stock.wood - 6).max(0),
+            Event::Tempesta => e.stock.wood -= e.stock.wood / 3,
         }
     }
 }
@@ -674,6 +699,13 @@ impl Game {
         }
         self.player.tick();
         self.rival.tick();
+        // Rimonta: chi è indietro di 5 cittadini riceve +2 cibo. Vale per entrambi.
+        if self.player.citizens + 5 <= self.rival.citizens {
+            self.player.stock.food = (self.player.stock.food + 2).min(FOOD_CAP);
+        }
+        if self.rival.citizens + 5 <= self.player.citizens {
+            self.rival.stock.food = (self.rival.stock.food + 2).min(FOOD_CAP);
+        }
         self.turns += 1;
         self.event = Event::of_turn(self.seed, self.turns);
         if let Some(ev) = self.event {

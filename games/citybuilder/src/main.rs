@@ -280,6 +280,13 @@ fn draw(g: &Game) {
             citybuilder::MAX_TURNS - g.turns
         );
     }
+    let bilancio = g.player.food_balance();
+    if bilancio >= 0 {
+        println!("cibo: {:+} a turno (scorte {})", bilancio, g.player.stock.food);
+    } else {
+        let giorni = g.player.stock.food / -bilancio.max(1);
+        println!("cibo: {} a turno, scorte per {} turni", bilancio, giorni);
+    }
     if g.player.stock.food < 2 {
         println!("attenzione: cibo basso, con zero cibo perdi un cittadino");
     }
