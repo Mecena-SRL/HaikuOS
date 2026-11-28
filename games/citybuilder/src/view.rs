@@ -347,6 +347,15 @@ pub fn render_region(
         f.disc(cx + rr * 0.9, cy + rr * 0.2, rr * 0.7, [250, 240, 236], 0.30);
         f.disc(cx - rr * 0.8, cy + rr * 0.25, rr * 0.6, [250, 240, 236], 0.30);
     }
+    // Uccelli: segni a V fissi nel cielo, più piccoli in lontananza.
+    let uccello: Rgb = [40, 36, 52];
+    for j in 0..7 {
+        let x = wf * (0.08 + 0.13 * j as f32);
+        let y = hf * (0.16 + 0.035 * (j % 3) as f32);
+        let r = (hf / 480.0) * (1.0 + 0.4 * (j % 2) as f32);
+        f.line((x - 9.0 * r, y), (x, y + 4.0 * r), 2.0 * r, uccello);
+        f.line((x, y + 4.0 * r), (x + 9.0 * r, y), 2.0 * r, uccello);
+    }
     let (rx0, ry0, rx1, ry1) = region;
     let (rw, rh) = (rx1 - rx0, ry1 - ry0);
     // La regione occupa lo schermo: losanga larga (rw+rh)·tw/2, alta (rw+rh)·tw/4.
@@ -377,6 +386,11 @@ pub fn render_region(
                 tint: None,
             };
             terrain(&mut f, &s, t, d);
+            if t == Terrain::Grass && (x * 31 + y * 17) % 7 == 0 {
+                // Fiori sparsi sull'erba: posizione fissa, uguali per entrambi gli imperi.
+                s.disc(&mut f, 10.0, -6.0, 2.2, [250, 226, 236], 1.0);
+                s.disc(&mut f, -12.0, 6.0, 1.8, [255, 240, 150], 1.0);
+            }
             if g.map.vein(i) {
                 // Vena di pietra: venature chiare sulla montagna.
                 s.disc(&mut f, -8.0, -4.0, 4.0, [236, 226, 200], 1.0);
@@ -441,6 +455,10 @@ pub fn render_region(
             // Abitante sul vialetto, colore dal seme della casa (stabile tra i fotogrammi).
             let c = if tint.is_some() { RIVAL } else { [46, 92, 200] };
             person(&mut f, &s, 15.0, 10.0 + (i % 3) as f32 * 2.0, c);
+            // Una seconda figura su metà delle case, per dare più vita al quartiere.
+            if i % 2 == 0 {
+                person(&mut f, &s, 22.0, 14.0, mix(c, [255, 255, 255], 0.25));
+            }
         }
         match b {
             Building::House => chimneys.push((s, 10.0, -44.0)),
