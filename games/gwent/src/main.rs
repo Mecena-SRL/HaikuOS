@@ -11,6 +11,7 @@ mod window;
 
 use gwent::cards::{DECK_A, DECK_B, DEFS};
 use gwent::ai;
+use gwent::run::{Run, Stato};
 use gwent::{Act, Event, Game, Round};
 use std::io::{self, BufRead, Write};
 
@@ -21,6 +22,8 @@ pub struct Ui {
     pub msg: String,
     seed: u32,
     confirm: bool,
+    /// Run in corso: sfide, denaro e jolly.
+    pub run: Run,
 }
 
 fn round_text(r: Round) -> String {
@@ -48,19 +51,54 @@ const HELP: &str = "REGOLE
 - Corno: raddoppia le unita della sua fila.
 - Scorch: distrugge l'unita piu forte del tabellone.
 - Gelo e Nebbia: la fila colpita scende a potenza 1. Sereno toglie il meteo.
-- Schieramento: giocando una carta del gruppo pesca dal mazzo gli altri.";
+- Schieramento: giocando una carta del gruppo pesca dal mazzo gli altri.
+RUN: vinci le sfide (4 in tutto) e compra jolly nel negozio a fine partita (c 0 / c 1, 2 denari).
+Sprone: +1 moltiplicatore alla fila con 3 carte. Scudo di brina: il gelo non colpisce la tua fila.";
 
 impl Ui {
     pub fn new(seed: u32) -> Self {
-        let mut ui = Ui { g: Game::new(seed), cur: 0, msg: String::new(), seed, confirm: false };
+        let run = Run::new(seed);
+        let mut g = Game::new(seed);
+        run.applica(&mut g);
+        let mut ui = Ui { g, cur: 0, msg: String::new(), seed, confirm: false, run };
         ui.ai_turns();
         ui
     }
 
-    /// Nuova partita con un seme derivato da quello attuale.
+    /// Compra il jolly in vendita in posizione `slot` (solo a partita finita).
+    pub fn compra(&mut self, slot: usize) {
+        if self.g.over.is_none() {
+            self.msg = "Il negozio si apre a fine partita.".to_string();
+        } else if self.run.compra(slot) {
+            self.msg = "Jolly acquistato.".to_string();
+        } else {
+            self.msg = "Non puoi comprare: denaro insufficiente, slot pieni o vuoto.".to_string();
+        }
+    }
+
+    /// Nuova partita: se hai vinto la sfida avanzi nella run, se hai perso la run ricomincia.
     pub fn restart(&mut self) {
         let s = self.seed.wrapping_mul(1103515245).wrapping_add(12345) | 1;
+        let mut run = self.run;
+        let mut msg = String::new();
+        match self.g.over {
+            Some(0) => match run.vinci_sfida() {
+                Stato::Completata => {
+                    msg = "Run completata! Nuova run.".to_string();
+                    run = Run::new(s);
+                }
+                Stato::Prossima => msg = format!("Sfida {} di 4 vinta. Denaro: {}.", run.stage, run.money),
+            },
+            Some(_) => {
+                msg = "Run persa. Nuova run.".to_string();
+                run = Run::new(s);
+            }
+            None => {}
+        }
         *self = Ui::new(s);
+        self.run = run;
+        self.msg = msg;
+        self.run.applica(&mut self.g);
     }
 
     /// Fa giocare l'avversario finché non tocca a te o la partita finisce.
@@ -262,6 +300,12 @@ fn main() {
             }
             "" => ui.play_cur(),
             "p" => ui.human(Act::Pass),
+            _ if l.starts_with("c ") => {
+                if let Ok(i) = l[2..].trim().parse::<usize>() {
+                    ui.compra(i);
+                }
+                true
+            }
             _ if l.starts_with("click ") => {
                 let v: Vec<i32> = l[6..].split_whitespace().filter_map(|t| t.parse().ok()).collect();
                 match (v.first(), v.get(1)) {

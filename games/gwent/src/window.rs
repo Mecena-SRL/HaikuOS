@@ -37,8 +37,11 @@ pub fn run(mut ui: Ui) {
                 return;
             }
             if ui.g.over.is_some() {
-                if k == Key::Enter {
-                    ui.restart();
+                match k {
+                    Key::Enter => ui.restart(),
+                    Key::Key1 => ui.compra(0),
+                    Key::Key2 => ui.compra(1),
+                    _ => {}
                 }
                 continue;
             }
