@@ -409,10 +409,10 @@ fn hills<C: Canvas>(c: &mut C, w: i32, h: i32) {
     }
 }
 
-/// Puntatore a freccia: riempimento T1 con bordo T0 (bibbia §13).
+/// Puntatore a freccia: riempimento T1 con bordo T3 (chiaro, visibile sullo sfondo T0).
 pub fn pointer<C: Canvas>(c: &mut C, x: i32, y: i32) {
     for k in 0..12 {
-        c.fill(Rect::new(x, y + k, 2 + k * 2 / 3, 1), T0);
+        c.fill(Rect::new(x, y + k, 2 + k * 2 / 3, 1), T3);
     }
     for k in 0..10 {
         let w = k * 2 / 3;
