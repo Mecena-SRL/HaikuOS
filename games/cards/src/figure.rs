@@ -107,7 +107,9 @@ fn terreno(f: &Fig, pic: &mut Pic) {
 /// Elemento del proprio seme tenuto in mano (coppa, denaro, spada o bastone).
 fn oggetto(f: &Fig, pic: &mut Pic, x: f32, y: f32, s: u8) {
     let (px, py) = f.at(x, y);
-    pic.suit(px, py, f.px(1.1).max(4), true, s);
+    // il denaro è già largo; coppa, spada e bastone vanno ingranditi
+    let r = if s == 1 { 1.1 } else { 1.9 };
+    pic.suit(px, py, f.px(r).max(4), true, s);
 }
 
 /// Medaglione del seme in alto a destra, come nelle carte stampate.

@@ -401,9 +401,8 @@ impl Pic<'_> {
         self.frame(x, y, CW, CH, 2, INK);
         let col = suit_color(napoli, c.s);
         if napoli && c.r == 1 {
-            // asso: solo il simbolo del seme, senza lettere
+            // asso: solo la figura del seme, senza lettere né seme d'angolo
             self.suit(x + CW / 2, y + CH / 2, 36, napoli, c.s);
-            self.suit(x + 20, y + 58, 10, napoli, c.s);
         } else if napoli && (2..=7).contains(&c.r) {
             // 2-7 napoletane: nessun numero, simboli disposti nella carta
             self.pips_napoli(x + CW / 2, y + CH / 2, c.r, c.s);
@@ -421,7 +420,9 @@ impl Pic<'_> {
     pub fn pips_napoli(&mut self, cx: i32, cy: i32, r: u8, s: u8) {
         let (l, rr) = (cx - 30, cx + 30);
         let (t, m, b) = (cy - 56, cy, cy + 56);
-        let pr = if r <= 3 { 20 } else { 15 };
+        let base = if r <= 3 { 20 } else { 15 };
+        // spade e bastoni sono sottili: li ingrandisco per pareggiare coppe e denari
+        let pr = if s == 2 || s == 3 { base * 4 / 3 } else { base };
         let pos: &[(i32, i32)] = match r {
             2 => &[(cx, t), (cx, b)],
             3 => &[(cx, t), (cx, m), (cx, b)],
