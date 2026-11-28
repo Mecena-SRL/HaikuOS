@@ -87,6 +87,8 @@ impl Platform for TermPlatform {
                 'u' => Some(Key::Undo),
                 'r' => Some(Key::Redo),
                 'e' => Some(Key::Select),
+                'p' => Some(Key::SetSpawn),
+                'g' => Some(Key::Delete),
                 ']' => Some(Key::NextBrush),
                 '[' => Some(Key::PrevBrush),
                 'x' => Some(Key::Solid),

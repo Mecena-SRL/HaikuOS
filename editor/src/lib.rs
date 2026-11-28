@@ -84,7 +84,14 @@ pub struct Edit {
 pub enum Op {
     Tile(Edit),
     Sprite { i: usize, from: (u16, u16), to: (u16, u16) },
+    /// Sprite inserito nello slot `i` (annullare lo toglie).
+    Put { i: usize, sprite: Sprite },
+    /// Sprite tolto dallo slot `i` (annullare lo rimette).
+    Take { i: usize, sprite: Sprite },
 }
+
+/// Tipo di sprite speciale: punto di partenza del giocatore. Unico per scena.
+pub const SPAWN_KIND: u8 = 255;
 
 /// Pile di undo e redo a dimensione fissa: oltre `N` modifiche perde la più vecchia.
 /// Una nuova modifica svuota la pila di redo.
@@ -177,6 +184,45 @@ impl<const W: usize, const H: usize, const N: usize> Scene<W, H, N> {
         self.sprites.iter().position(|s| matches!(s, Some(s) if s.x == x && s.y == y))
     }
 
+    /// Posizione del punto di partenza, se c'è.
+    pub fn spawn(&self) -> Option<(u16, u16)> {
+        self.sprites.iter().flatten().find(|s| s.kind == SPAWN_KIND).map(|s| (s.x, s.y))
+    }
+
+    /// Mette il punto di partenza in (x, y), spostando quello esistente. Annullabile.
+    pub fn set_spawn<const M: usize>(&mut self, hist: &mut History<M>, x: u16, y: u16) -> bool {
+        match self.sprites.iter().position(|s| matches!(s, Some(s) if s.kind == SPAWN_KIND)) {
+            Some(i) => self.move_sprite(hist, i, x, y),
+            None => {
+                let sprite = Sprite { kind: SPAWN_KIND, x, y };
+                match self.add_sprite_op(sprite) {
+                    Some(i) => {
+                        hist.push(Op::Put { i, sprite });
+                        true
+                    }
+                    None => false,
+                }
+            }
+        }
+    }
+
+    /// Toglie lo sprite `i`. Annullabile.
+    pub fn remove_sprite_op<const M: usize>(&mut self, hist: &mut History<M>, i: usize) -> bool {
+        match self.sprites.get_mut(i).and_then(|s| s.take()) {
+            Some(sprite) => {
+                hist.push(Op::Take { i, sprite });
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn add_sprite_op(&mut self, sprite: Sprite) -> Option<usize> {
+        let i = self.sprites.iter().position(|s| s.is_none())?;
+        self.sprites[i] = Some(sprite);
+        Some(i)
+    }
+
     /// Sposta lo sprite `i` in (x, y), se la cella è libera. Annullabile.
     pub fn move_sprite<const M: usize>(&mut self, hist: &mut History<M>, i: usize, x: u16, y: u16) -> bool {
         let Some(from) = self.sprites.get(i).copied().flatten().map(|s| (s.x, s.y)) else { return false };
@@ -202,6 +248,16 @@ impl<const W: usize, const H: usize, const N: usize> Scene<W, H, N> {
                 if let Some(Some(sp)) = self.sprites.get_mut(i) {
                     sp.x = x;
                     sp.y = y;
+                }
+            }
+            Op::Put { i, sprite } => {
+                if let Some(slot) = self.sprites.get_mut(i) {
+                    *slot = if to_new { Some(sprite) } else { None };
+                }
+            }
+            Op::Take { i, sprite } => {
+                if let Some(slot) = self.sprites.get_mut(i) {
+                    *slot = if to_new { None } else { Some(sprite) };
                 }
             }
         }
@@ -387,6 +443,25 @@ mod history_tests {
         assert_eq!(sc.sprites[0].map(|s| (s.x, s.y)), Some((0, 0)));
         assert!(sc.redo(&mut h));
         assert_eq!(sc.sprites[0].map(|s| (s.x, s.y)), Some((2, 3)));
+    }
+
+    #[test]
+    fn spawn_put_move_and_undo() {
+        let mut sc: Scene<4, 4, 2> = Scene::default();
+        let mut h: History<8> = History::default();
+        assert!(sc.set_spawn(&mut h, 1, 1));
+        assert_eq!(sc.spawn(), Some((1, 1)));
+        assert!(sc.set_spawn(&mut h, 2, 2)); // sposta, non duplica
+        assert_eq!(sc.spawn(), Some((2, 2)));
+        assert!(sc.undo(&mut h)); // torna a (1,1)
+        assert_eq!(sc.spawn(), Some((1, 1)));
+        assert!(sc.undo(&mut h)); // torna senza spawn
+        assert_eq!(sc.spawn(), None);
+        assert!(sc.redo(&mut h) && sc.redo(&mut h));
+        assert!(sc.remove_sprite_op(&mut h, 0));
+        assert_eq!(sc.spawn(), None);
+        assert!(sc.undo(&mut h));
+        assert_eq!(sc.spawn(), Some((2, 2)));
     }
 
     #[test]

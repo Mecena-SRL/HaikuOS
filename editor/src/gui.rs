@@ -87,6 +87,10 @@ pub enum Key {
     Redo,
     /// Seleziona lo sprite sotto il cursore, o deseleziona.
     Select,
+    /// Mette il punto di partenza del giocatore sul cursore.
+    SetSpawn,
+    /// Toglie lo sprite selezionato o sotto il cursore.
+    Delete,
     NextBrush,
     PrevBrush,
     /// Alterna il flag solido della cella.
@@ -126,6 +130,16 @@ impl<const W: usize, const H: usize, const N: usize, const U: usize> Editor<W, H
             return;
         }
         match k {
+            Key::SetSpawn => {
+                self.scene.set_spawn(&mut self.hist, self.cx as u16, self.cy as u16);
+            }
+            Key::Delete => {
+                if let Some(i) = self.sel.or_else(|| self.scene.sprite_at(self.cx as u16, self.cy as u16)) {
+                    if self.scene.remove_sprite_op(&mut self.hist, i) {
+                        self.sel = None;
+                    }
+                }
+            }
             Key::Select => {
                 self.sel = match self.sel {
                     Some(_) => None,
