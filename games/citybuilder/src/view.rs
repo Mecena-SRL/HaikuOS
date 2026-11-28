@@ -417,7 +417,7 @@ pub fn render_region(
     }
     // Strade: una striscia di terra tra ogni coppia di case vicine (anche di imperi diversi).
     // Stessa regola per entrambi: si tracciano dove ci sono edifici su caselle adiacenti.
-    let via: Rgb = [196, 168, 118];
+    let via: Rgb = [176, 136, 84];
     let edificio = |x: usize, y: usize| {
         let i = g.map.idx(x, y);
         g.player.building_at(i).is_some() || g.rival.building_at(i).is_some()
@@ -430,11 +430,11 @@ pub fn render_region(
             let (ax, ay) = centre(x, y);
             if x + 1 < g.map.w && edificio(x + 1, y) {
                 let (bx, by) = centre(x + 1, y);
-                f.line((ax, ay), (bx, by), 5.0 * k, via);
+                f.line((ax, ay), (bx, by), 10.0 * k, via);
             }
             if y + 1 < g.map.h && edificio(x, y + 1) {
                 let (bx, by) = centre(x, y + 1);
-                f.line((ax, ay), (bx, by), 5.0 * k, via);
+                f.line((ax, ay), (bx, by), 10.0 * k, via);
             }
         }
     }
@@ -496,7 +496,8 @@ pub fn render_region(
             for dx in [-8.0f32, -2.0, 4.0] {
                 s.line_local(&mut f, dx - 16.0, 10.0, dx - 10.0, 4.0, grano);
             }
-            sheep(&mut f, &s, -26.0, 16.0);
+            let pecora = Sprite { k: s.k * 1.9, ..s };
+            sheep(&mut f, &pecora, -26.0, 16.0);
         }
         if b == Building::House {
             // Abitante sul vialetto, colore dal seme della casa (stabile tra i fotogrammi).
