@@ -62,38 +62,54 @@ impl<const W: usize, const H: usize, const N: usize> Default for Scene<W, H, N> 
     }
 }
 
-/// Modifica di una tile, per annullare (undo).
+/// Livello di una scena: sfondo o collisioni.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layer {
+    Tiles,
+    Solid,
+}
+
+/// Modifica di una tile in un livello, per annullare e ripetere (undo/redo).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Edit {
+    pub layer: Layer,
     pub x: u16,
     pub y: u16,
     pub old: u8,
     pub new: u8,
 }
 
-/// Pila di undo a dimensione fissa: oltre `N` modifiche perde la più vecchia.
+/// Pile di undo e redo a dimensione fissa: oltre `N` modifiche perde la più vecchia.
+/// Una nuova modifica svuota la pila di redo.
 pub struct History<const N: usize> {
     ops: [Option<Edit>; N],
     len: usize,
+    redo: [Option<Edit>; N],
+    rlen: usize,
 }
 
 impl<const N: usize> Default for History<N> {
     fn default() -> Self {
-        Self { ops: [None; N], len: 0 }
+        Self { ops: [None; N], len: 0, redo: [None; N], rlen: 0 }
     }
+}
+
+fn push_bounded<const N: usize>(ops: &mut [Option<Edit>; N], len: &mut usize, e: Edit) {
+    if N == 0 {
+        return;
+    }
+    if *len == N {
+        ops.copy_within(1.., 0);
+        *len -= 1;
+    }
+    ops[*len] = Some(e);
+    *len += 1;
 }
 
 impl<const N: usize> History<N> {
     fn push(&mut self, e: Edit) {
-        if N == 0 {
-            return;
-        }
-        if self.len == N {
-            self.ops.copy_within(1.., 0);
-            self.len -= 1;
-        }
-        self.ops[self.len] = Some(e);
-        self.len += 1;
+        push_bounded(&mut self.ops, &mut self.len, e);
+        self.rlen = 0;
     }
 
     fn pop(&mut self) -> Option<Edit> {
@@ -103,31 +119,65 @@ impl<const N: usize> History<N> {
         self.len -= 1;
         self.ops[self.len].take()
     }
+
+    fn pop_redo(&mut self) -> Option<Edit> {
+        if self.rlen == 0 {
+            return None;
+        }
+        self.rlen -= 1;
+        self.redo[self.rlen].take()
+    }
 }
 
 impl<const W: usize, const H: usize, const N: usize> Scene<W, H, N> {
-    /// Dipinge una tile. Registra l'undo solo se il valore cambia.
-    pub fn paint<const M: usize>(
+    fn grid_mut(&mut self, l: Layer) -> &mut Grid<W, H> {
+        match l {
+            Layer::Tiles => &mut self.tiles,
+            Layer::Solid => &mut self.solid,
+        }
+    }
+
+    /// Dipinge una tile di un livello. Registra l'undo solo se il valore cambia.
+    pub fn paint_layer<const M: usize>(
         &mut self,
         hist: &mut History<M>,
+        layer: Layer,
         x: usize,
         y: usize,
         v: u8,
     ) -> bool {
-        match self.tiles.get(x, y) {
+        let grid = match layer {
+            Layer::Tiles => &self.tiles,
+            Layer::Solid => &self.solid,
+        };
+        match grid.get(x, y) {
             Some(old) if old != v => {
-                self.tiles.set(x, y, v);
-                hist.push(Edit { x: x as u16, y: y as u16, old, new: v });
+                self.grid_mut(layer).set(x, y, v);
+                hist.push(Edit { layer, x: x as u16, y: y as u16, old, new: v });
                 true
             }
             _ => false,
         }
     }
 
-    /// Annulla l'ultima modifica di tile.
+    /// Dipinge una tile dello sfondo.
+    pub fn paint<const M: usize>(&mut self, hist: &mut History<M>, x: usize, y: usize, v: u8) -> bool {
+        self.paint_layer(hist, Layer::Tiles, x, y, v)
+    }
+
+    /// Annulla l'ultima modifica (sfondo o collisioni) e la mette in redo.
     pub fn undo<const M: usize>(&mut self, hist: &mut History<M>) -> bool {
         let Some(e) = hist.pop() else { return false };
-        self.tiles.set(e.x as usize, e.y as usize, e.old);
+        self.grid_mut(e.layer).set(e.x as usize, e.y as usize, e.old);
+        push_bounded(&mut hist.redo, &mut hist.rlen, e);
+        true
+    }
+
+    /// Ripete l'ultima modifica annullata.
+    pub fn redo<const M: usize>(&mut self, hist: &mut History<M>) -> bool {
+        let Some(e) = hist.pop_redo() else { return false };
+        self.grid_mut(e.layer).set(e.x as usize, e.y as usize, e.new);
+        push_bounded(&mut hist.ops, &mut hist.len, e);
         true
     }
 
@@ -264,5 +314,32 @@ mod tests {
         g.fill_rect(2, 2, 9, 9, 5);
         assert_eq!(g.get(3, 3), Some(5));
         assert_eq!(g.get(1, 1), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn undo_redo_covers_solid_layer() {
+        let mut sc: Scene<4, 4, 2> = Scene::default();
+        let mut h: History<8> = History::default();
+        assert!(sc.paint_layer(&mut h, Layer::Solid, 1, 1, 1));
+        assert_eq!(sc.solid.get(1, 1), Some(1));
+        assert!(sc.undo(&mut h));
+        assert_eq!(sc.solid.get(1, 1), Some(0));
+        assert!(sc.redo(&mut h));
+        assert_eq!(sc.solid.get(1, 1), Some(1));
+    }
+
+    #[test]
+    fn new_edit_clears_redo() {
+        let mut sc: Scene<4, 4, 2> = Scene::default();
+        let mut h: History<8> = History::default();
+        sc.paint(&mut h, 0, 0, 3);
+        sc.undo(&mut h);
+        sc.paint(&mut h, 2, 2, 5);
+        assert!(!sc.redo(&mut h));
     }
 }
