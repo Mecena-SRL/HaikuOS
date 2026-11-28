@@ -343,7 +343,9 @@ impl Scopa {
             self.pts[k] += rb[k];
         }
         self.rb = rb;
-        self.fase = if self.pts[0] >= 11 || self.pts[1] >= 11 { 3 } else { 2 };
+        // partita finita a 11 solo se uno è in vantaggio: in parità si gioca un altro round
+        let max = self.pts[0].max(self.pts[1]);
+        self.fase = if max >= 11 && self.pts[0] != self.pts[1] { 3 } else { 2 };
     }
 }
 
