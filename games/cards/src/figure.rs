@@ -104,6 +104,12 @@ fn terreno(f: &Fig, pic: &mut Pic) {
     f.poly(pic, &[(-4.0, 6.0), (4.0, 6.0), (4.0, 6.4), (-4.0, 6.4)], CUOIO);
 }
 
+/// Elemento del proprio seme tenuto in mano (coppa, denaro, spada o bastone).
+fn oggetto(f: &Fig, pic: &mut Pic, x: f32, y: f32, s: u8) {
+    let (px, py) = f.at(x, y);
+    pic.suit(px, py, f.px(1.1).max(4), true, s);
+}
+
 /// Medaglione del seme in alto a destra, come nelle carte stampate.
 fn medaglione(f: &Fig, pic: &mut Pic, s: u8) {
     let (x, y) = f.at(3.2, -5.2);
@@ -158,13 +164,8 @@ fn fante(f: &Fig, pic: &mut Pic, s: u8) {
     f.disco(pic, -3.05, 1.25, 0.4, PELLE);
     f.disco(pic, 3.45, -6.9, 0.42, PIZZO);
     f.disco(pic, 3.6, -7.4, 0.42, PELLE);
-    // coppa dorata
-    f.bez(
-        pic,
-        (2.5, -8.6),
-        &[l((4.5, -8.6)), c((4.5, -7.6), (4.0, -7.4), (3.5, -7.4)), c((3.0, -7.4), (2.5, -7.6), (2.5, -8.6))],
-        ORO,
-    );
+    // elemento del seme in mano
+    oggetto(f, pic, 3.6, -8.4, s);
     // capelli ricci, testa e volto
     f.disco(pic, -1.4, -6.1, 0.5, CRINE);
     f.disco(pic, 1.4, -6.1, 0.5, CRINE);
@@ -225,7 +226,9 @@ fn cavaliere(f: &Fig, pic: &mut Pic, s: u8) {
     f.poly(pic, &[(0.2, -4.4), (0.6, -4.5), (1.0, -2.2), (0.4, -2.3)], ombra);
     f.poly(pic, &[(-1.2, -2.0), (0.6, -2.1), (0.9, -1.0), (-1.0, -0.9)], RED);
     f.poly(pic, &[(0.4, -4.2), (0.9, -4.4), (2.6, -3.8), (2.5, -3.2)], veste);
-    f.disco(pic, 2.7, -3.5, 0.3, PELLE);
+    f.poly(pic, &[(1.0, -4.4), (1.5, -4.6), (3.2, -5.4), (2.8, -5.8)], veste);
+    f.disco(pic, 3.0, -5.6, 0.32, PELLE);
+    oggetto(f, pic, 3.1, -7.2, s);
     // testa, capelli, berretto con piuma
     f.disco(pic, -0.3, -6.2, 1.25, PELLE);
     f.volto(pic, -0.3, -6.2, 1.25);
@@ -265,8 +268,7 @@ fn re(f: &Fig, pic: &mut Pic, s: u8) {
     // scettro in mano destra
     f.poly(pic, &[(1.9, -1.8), (2.7, -1.6), (3.1, 1.6), (2.5, 1.8)], veste);
     f.disco(pic, 2.9, 1.2, 0.42, PELLE);
-    f.asta(pic, (3.0, 1.2), (3.3, -4.2), 0.3, ORO);
-    f.disco(pic, 3.3, -4.6, 0.35, ORO);
+    oggetto(f, pic, 3.0, -0.6, s);
     // ermellino a collo
     f.bez(
         pic,

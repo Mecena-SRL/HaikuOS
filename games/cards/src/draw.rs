@@ -401,8 +401,7 @@ impl Pic<'_> {
         self.frame(x, y, CW, CH, 2, INK);
         let col = suit_color(napoli, c.s);
         if napoli && c.r == 1 {
-            // asso: simbolo grande con indice "A"
-            self.text(x + 10, y + 10, rank_str(c.r, napoli), 30, col);
+            // asso: solo il simbolo del seme, senza lettere
             self.suit(x + CW / 2, y + CH / 2, 36, napoli, c.s);
             self.suit(x + 20, y + 58, 10, napoli, c.s);
         } else if napoli && (2..=7).contains(&c.r) {
