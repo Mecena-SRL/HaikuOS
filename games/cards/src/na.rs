@@ -99,6 +99,7 @@ pub struct Scopa {
     gi: usize,       // carta in mano in attesa di presa
     mask: u64,       // carte del tavolo selezionate
     fase: u8,        // 0 gioco, 1 scelta prese, 2 round finito, 3 partita finita
+    menu: bool,      // schermata di scelta della variante, prima della partita
 }
 
 impl Scopa {
@@ -118,6 +119,7 @@ impl Scopa {
             gi: 0,
             mask: 0,
             fase: 0,
+            menu: true,
         };
         s.apri_round();
         s
@@ -351,6 +353,15 @@ impl Scopa {
 
 impl Game for Scopa {
     fn act(&mut self, a: u32) {
+        if self.menu {
+            match kind(a) {
+                0xFF => *self = Self::new(self.rng.next()),
+                // scopa a due: avvia la partita
+                6 if arg1(a) == 0 => self.menu = false,
+                _ => {}
+            }
+            return;
+        }
         match kind(a) {
             0xFF => *self = Self::new(self.rng.next()),
             1 if self.fase == 0 && self.turno == 0 => self.gioca(arg1(a) as usize),
@@ -375,6 +386,13 @@ impl Game for Scopa {
 
     fn draw(&self, p: &mut Pic, ui: &mut Ui) {
         p.clear(GREEN);
+        if self.menu {
+            p.text(660, 200, "SCOPA", 60, WHITE);
+            p.text(660, 280, "SCEGLI LA VARIANTE", 26, YEL);
+            ui.button(p, 660, 380, 600, 90, act(6, 0, 0), "SCOPA A DUE", true);
+            ui.button(p, 660, 500, 600, 90, act(6, 1, 0), "SCOPONE SCIENTIFICO (PROSSIMAMENTE)", false);
+            return;
+        }
         let st = match self.fase {
             0 => "Tocca a te: gioca una carta",
             1 => "Scegli le carte da prendere",
