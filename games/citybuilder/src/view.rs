@@ -231,6 +231,16 @@ fn scaffold(f: &mut Frame, s: &Sprite) {
 }
 
 /// Figura di un cittadino: corpo colorato, testa chiara, gambe scure.
+/// Colture e animali di una fattoria (livello 4): filari di grano e una pecora nel campo.
+fn colture(f: &mut Frame, s: &Sprite) {
+    let grano: Rgb = [232, 200, 80];
+    for dx in [-8.0f32, -2.0, 4.0] {
+        s.line_local(f, dx - 16.0, 10.0, dx - 10.0, 4.0, grano);
+    }
+    let pecora = Sprite { k: s.k * 1.9, ..*s };
+    sheep(f, &pecora, -26.0, 16.0);
+}
+
 fn person(f: &mut Frame, s: &Sprite, x: f32, y: f32, c: Rgb) {
     let skin: Rgb = [236, 190, 150];
     s.rect(f, x - 2.5, y - 13.0, x + 2.5, y - 4.0, c);
@@ -326,7 +336,7 @@ fn icon(f: &mut Frame, kind: usize, cx: f32, cy: f32, r: f32) {
 /// Disegna la città (terreno, poi edifici in ordine di profondità) e l'HUD in basso.
 /// `w`×`h` è la risoluzione reale: la mappa si adatta alla parte sopra l'HUD.
 pub fn render(g: &Game, w: usize, h: usize) -> Frame {
-    render_region(g, w, h, (0.0, 0.0, g.map.w as f32, g.map.h as f32), false)
+    render_region(g, w, h, (0.0, 0.0, g.map.w as f32, g.map.h as f32), false, 0)
 }
 
 /// Regione della mappa per un livello di zoom gerarchico: il livello 1 è la mappa intera,
@@ -350,7 +360,13 @@ pub fn render_region(
     h: usize,
     region: (f32, f32, f32, f32),
     split: bool,
+    livello: u8,
 ) -> Frame {
+    // Un tipo di elementi per livello: 1 regioni e strade, 2 quartieri e case,
+    // 3 case singole (fumo, cantieri), 4 colture e animali.
+    // Livello 0: vista di gioco normale, tutti gli elementi insieme.
+    let livello = if livello == 0 { 0 } else { livello.clamp(1, 4) };
+    let tutto = livello == 0;
     let (wf, hf) = (w as f32, h as f32);
     let hud = (hf * 0.15).round();
     let scene = hf - hud;
@@ -402,12 +418,12 @@ pub fn render_region(
                 tint: None,
             };
             terrain(&mut f, &s, t, d);
-            if t == Terrain::Grass && (x * 31 + y * 17) % 7 == 0 {
+            if (tutto || livello == 4) && t == Terrain::Grass && (x * 31 + y * 17) % 7 == 0 {
                 // Fiori sparsi sull'erba: posizione fissa, uguali per entrambi gli imperi.
                 s.disc(&mut f, 10.0, -6.0, 2.2, [250, 226, 236], 1.0);
                 s.disc(&mut f, -12.0, 6.0, 1.8, [255, 240, 150], 1.0);
             }
-            if g.map.vein(i) {
+            if (tutto || livello == 1) && g.map.vein(i) {
                 // Vena di pietra: venature chiare sulla montagna.
                 s.disc(&mut f, -8.0, -4.0, 4.0, [236, 226, 200], 1.0);
                 s.disc(&mut f, 6.0, 2.0, 3.0, [236, 226, 200], 1.0);
@@ -422,7 +438,7 @@ pub fn render_region(
         let i = g.map.idx(x, y);
         g.player.building_at(i).is_some() || g.rival.building_at(i).is_some()
     };
-    for y in 0..g.map.h {
+    for y in 0..(if tutto || livello == 1 { g.map.h } else { 0 }) {
         for x in 0..g.map.w {
             if !edificio(x, y) {
                 continue;
@@ -470,7 +486,9 @@ pub fn render_region(
         };
         if g.player.building_at(i).is_none() && g.rival.building_at(i).is_none() {
             if g.player.site_at(i).is_some() || g.rival.site_at(i).is_some() {
-                scaffold(&mut f, &s);
+                if tutto || livello == 3 {
+                    scaffold(&mut f, &s);
+                }
             }
             continue;
         }
@@ -480,26 +498,32 @@ pub fn render_region(
             _ => continue,
         };
         let s = Sprite { tint, ..s };
+        // Livello 1 (regioni e strade): niente edifici. Livello 4 (colture e animali): solo fattorie.
+        if livello == 1 {
+            continue;
+        }
+        if livello == 4 {
+            if b == Building::Farm {
+                colture(&mut f, &s);
+            }
+            continue;
+        }
         building(&mut f, &s, b);
+        if tutto && b == Building::Farm {
+            colture(&mut f, &s);
+        }
         // Identità dell'impero: cerchio per il giocatore, rombo per l'IA (forma, non solo colore).
         let mark: Rgb = [246, 244, 236];
-        if tint.is_none() {
-            s.disc(&mut f, -18.0, 10.0, 7.0, [30, 30, 40], 1.0);
-            s.disc(&mut f, -18.0, 10.0, 5.0, mark, 1.0);
-        } else {
-            s.poly(&mut f, &[(-18.0, 1.0), (-11.0, 10.0), (-18.0, 19.0), (-25.0, 10.0)], [30, 30, 40]);
-            s.poly(&mut f, &[(-18.0, 4.0), (-14.0, 10.0), (-18.0, 16.0), (-22.0, 10.0)], mark);
-        }
-        if b == Building::Farm {
-            // Filari di grano davanti alla fattoria e una pecora nel campo accanto.
-            let grano: Rgb = [232, 200, 80];
-            for dx in [-8.0f32, -2.0, 4.0] {
-                s.line_local(&mut f, dx - 16.0, 10.0, dx - 10.0, 4.0, grano);
+        if tutto || (2..=3).contains(&livello) {
+            if tint.is_none() {
+                s.disc(&mut f, -18.0, 10.0, 7.0, [30, 30, 40], 1.0);
+                s.disc(&mut f, -18.0, 10.0, 5.0, mark, 1.0);
+            } else {
+                s.poly(&mut f, &[(-18.0, 1.0), (-11.0, 10.0), (-18.0, 19.0), (-25.0, 10.0)], [30, 30, 40]);
+                s.poly(&mut f, &[(-18.0, 4.0), (-14.0, 10.0), (-18.0, 16.0), (-22.0, 10.0)], mark);
             }
-            let pecora = Sprite { k: s.k * 1.9, ..s };
-            sheep(&mut f, &pecora, -26.0, 16.0);
         }
-        if b == Building::House {
+        if b == Building::House && (tutto || livello == 3) {
             // Abitante sul vialetto, colore dal seme della casa (stabile tra i fotogrammi).
             let c = if tint.is_some() { RIVAL } else { [46, 92, 200] };
             person(&mut f, &s, 15.0, 10.0 + (i % 3) as f32 * 2.0, c);
@@ -517,7 +541,7 @@ pub fn render_region(
     }
     // Suddivisione 2x2 della regione: linee sul terreno e conteggio per quadrante, per entrambi
     // gli imperi. Ogni livello di zoom ripete la stessa suddivisione su un quadrante più piccolo.
-    if split {
+    if split && (tutto || livello <= 2) {
         const GRID: Rgb = [24, 24, 36];
         let proj = |x: f32, y: f32| (ox + (x - y) * tw / 2.0, oy + (x + y) * th / 2.0);
         let (xm, ym) = ((rx0 + rx1) / 2.0, (ry0 + ry1) / 2.0);
@@ -558,7 +582,7 @@ pub fn render_region(
             }
             let (lx, ly) = proj(qx0 + rw * 0.05, qy0 + rh * 0.12);
             let etichetta = format!("{nome} tu {pl} IA {ri}");
-            f.text(lx as i32, ly as i32, &etichetta, Tok::T3);
+            f.text_px(lx as i32, ly as i32, (hf / 36.0) as i32, &etichetta, Tok::T3);
         }
     }
     // Cursore del giocatore: contorno della tessera selezionata.
@@ -574,12 +598,24 @@ pub fn render_region(
     for j in 0..4 {
         f.line(pts[j], pts[(j + 1) % 4], (3.0 * k).max(2.0), CURSOR);
     }
-    for (s, dx, dy) in &chimneys {
+    for (s, dx, dy) in chimneys.iter().filter(|_| tutto || livello == 3) {
         smoke(&mut f, &Sprite { tint: None, ..*s }, *dx, *dy);
     }
     // Luce della sera: velo caldo su tutta la scena (l'HUD viene disegnato dopo).
     f.tint(EVENING, 0.10);
 
+    let nomi = [
+        "",
+        "1 · regioni e strade",
+        "2 · quartieri e case",
+        "3 · case singole",
+        "4 · colture e animali",
+    ];
+    // Etichetta del livello, grande e su fondo scuro, leggibile a qualsiasi zoom.
+    let px = (hf / 30.0) as i32;
+    let larghezza = nomi[livello as usize].chars().count() as i32 * px * 6 / 10 + 24;
+    f.fill(Rect::new(12, 12, larghezza, px * 2), Tok::T0);
+    f.text_px(24, 12 + px / 2, px, nomi[livello as usize], Tok::T3);
     hud_bar(&mut f, g, scene as i32, hud);
     f
 }

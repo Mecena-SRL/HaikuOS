@@ -18,12 +18,12 @@ Gioco a turni, vince chi arriva per primo a 50 cittadini. Scelte di design (valo
 - **Quartiere di mercato**: se una casa è entro due caselle da un mercato, la crescita di quel turno è +1.
 - **Vene di pietra**: il seme sceglie due coppie di montagne speculari (rispetto al centro della mappa). Una cava su vena dà +1 pietra.
 - **Bilancio del cibo**: la riga `cibo` mostra il saldo per turno e le scorte (es. `+4 a turno` o `-2, scorte per 3`).
-- **Zoom** (solo screenshot): tre livelli con griglia 2x2, 4x4, 8x8; ogni settore riporta gli edifici di entrambi gli imperi.
+- **Zoom** (solo screenshot): quattro livelli, ognuno con un solo tipo di elementi: 1 regioni e strade, 2 quartieri e case (griglia 2x2 con conteggi tu/IA), 3 case singole (persone, fumo, cantieri), 4 colture e animali (grano e pecore).
 - **Messaggi**: `ricerca non disponibile` dice quanta conoscenza serve; `terreno sbagliato` dice quale terreno serve.
 - **Personalità IA** (dal seme): agricola (fattorie per prime), mercante (mercato e biblioteca per primi), costruttore (case, legnaie, cave per prime). Cambia solo l'ordine.
 
 ## Screenshot
-- `--shot-zoom <file.ppm> <livello 1-3> <x> <y> [W H]`: vista ingrandita sulla tessera (x, y), partita avanzata.
+- `--shot-zoom <file.ppm> <livello 1-4> <x> <y> [W H]`: vista ingrandita sulla tessera (x, y), partita avanzata.
 - `--shot`, `--shot-avanzato`, `--shot-title`, `--shot-pause`: fotogrammi di base.
 
 ## Comandi

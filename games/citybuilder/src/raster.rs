@@ -21,6 +21,11 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Testo a dimensione scelta (in px), per le etichette leggibili dello zoom.
+    pub fn text_px(&mut self, x: i32, y: i32, px: i32, s: &str, t: Tok) {
+        vfont::draw_text(self, x, y, px, s, t);
+    }
+
     pub fn new(w: usize, h: usize) -> Self {
         Frame {
             w,

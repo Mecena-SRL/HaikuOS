@@ -27,7 +27,7 @@ fn main() {
             let level: u8 = zoom.parse().expect("livello 1-4");
             let (tx, ty): (usize, usize) = (x.parse().expect("x"), y.parse().expect("y"));
             let region = citybuilder::view::level_region(g.map.w, g.map.h, level, tx, ty);
-            shot_avanzata(&mut g, path, w, h, Some((region, level > 0)));
+            shot_avanzata(&mut g, path, w, h, Some((region, true, level)));
             return;
         }
     }
@@ -317,7 +317,7 @@ fn draw(g: &Game) {
 
 /// Gioca alcuni turni con poche costruzioni valide e scrive un PPM.
 /// Partita avanzata (45 turni, molte costruzioni), per gli screenshot di gioco maturo.
-fn shot_avanzata(g: &mut Game, path: &str, w: usize, h: usize, zoom: Option<((f32, f32, f32, f32), bool)>) {
+fn shot_avanzata(g: &mut Game, path: &str, w: usize, h: usize, zoom: Option<((f32, f32, f32, f32), bool, u8)>) {
     let ciclo = [
         Building::House,
         Building::Farm,
@@ -346,8 +346,8 @@ fn shot_avanzata(g: &mut Game, path: &str, w: usize, h: usize, zoom: Option<((f3
         }
         g.end_turn();
     }
-    let mut frame = match zoom {
-        Some((region, split)) => citybuilder::view::render_region(g, w, h, region, split),
+    let frame = match zoom {
+        Some((region, split, livello)) => citybuilder::view::render_region(g, w, h, region, split, livello),
         None => citybuilder::view::render(g, w, h),
     };
     let out = std::fs::File::create(path).expect("impossibile creare il file");
