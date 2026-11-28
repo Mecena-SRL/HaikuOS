@@ -29,7 +29,9 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("sheet") {
         let (w, h): (usize, usize) = (args[3].parse().expect("W"), args[4].parse().expect("H"));
         let mut px = vec![0u32; w * h];
-        if args.get(5).map(String::as_str) == Some("ritratti") {
+        if args.get(5).map(String::as_str) == Some("intero") {
+            draw::fullbody(&mut Canvas { px: &mut px, w, h });
+        } else if args.get(5).map(String::as_str) == Some("ritratti") {
             draw::portraits(&mut Canvas { px: &mut px, w, h });
         } else if args.get(5).map(String::as_str) == Some("cast") {
             draw::cast(&mut Canvas { px: &mut px, w, h });

@@ -2,7 +2,7 @@
 //! (rettangoli e ellissi), nessuna immagine. `no_std`.
 
 use crate::art::{ART, HEROES, PEOPLE, SIZE};
-use crate::portrait::{PORTRAITS, PSIZE};
+use crate::portrait::{FULLBODY, FSIZE_H, FSIZE_W, PORTRAITS, PSIZE};
 use crate::battle::{Creature, Msg, Phase, MOVES};
 use crate::roster::SPECIES;
 use crate::world::{self, NpcKind, NPCS};
@@ -355,6 +355,20 @@ fn figure<P: Pixel>(c: &mut Canvas<P>, x0: usize, y0: usize, cell: usize, sp: &[
             };
             c.rect(x0 + col * cell, y0 + row * cell, cell, cell, px);
         }
+    }
+}
+
+/// Eroi a figura intera (battaglia), 5 per riga.
+pub fn fullbody<P: Pixel>(c: &mut Canvas<P>) {
+    let (w, h) = (c.w, c.h);
+    c.rect(0, 0, w, h, PANEL);
+    let (cw, ch) = (w / 5, h / 2);
+    for i in 0..10 {
+        let (x, y) = ((i % 5) * cw, (i / 5) * ch);
+        c.rect(x + 4, y + 4, cw - 8, ch - 8, 0xFFE2E8F0);
+        let cell = ((ch - 30) / FSIZE_H).max(1);
+        figure(c, x + (cw - cell * FSIZE_W) / 2, y + 12, cell, &FULLBODY[i], LOOK[i]);
+        text(c, x + 8, y + ch - 14, 1, INK, HERO_NAMES[i]);
     }
 }
 
