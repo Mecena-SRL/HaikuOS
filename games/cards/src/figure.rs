@@ -113,12 +113,6 @@ fn oggetto(f: &Fig, pic: &mut Pic, x: f32, y: f32, s: u8) {
     pic.suit(px, py, f.px(r).max(4), true, s);
 }
 
-/// Medaglione del seme in alto a destra, come nelle carte stampate.
-fn medaglione(f: &Fig, pic: &mut Pic, s: u8) {
-    let (x, y) = f.at(3.2, -5.2);
-    pic.suit(x, y, f.px(0.55).max(3), true, s);
-}
-
 /// Fante: giubba con ricami, colletto di pizzo, calze, cappello con piuma, coppa alzata.
 fn fante(f: &Fig, pic: &mut Pic, s: u8) {
     let veste = suit_color(true, s);
