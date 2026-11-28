@@ -223,31 +223,7 @@ impl Pic<'_> {
     pub fn suit(&mut self, cx: i32, cy: i32, r: i32, napoli: bool, s: u8) {
         let c = suit_color(napoli, s);
         if napoli {
-            match s & 3 {
-                0 => {
-                    // coppe
-                    self.poly(&[(cx - r, cy - r), (cx + r, cy - r), (cx + r / 2, cy + r / 4), (cx - r / 2, cy + r / 4)], c);
-                    self.rect(cx - r / 6, cy + r / 4, r / 3, r / 2, c);
-                    self.rect(cx - r / 2, cy + r * 3 / 4, r, r / 4, c);
-                }
-                1 => {
-                    // denari
-                    self.circle(cx, cy, r, c);
-                    self.circle(cx, cy, r * 3 / 4, 0xFFFFE57F);
-                    self.circle(cx, cy, r / 3, c);
-                }
-                2 => {
-                    // spade
-                    self.line(cx - r, cy - r, cx + r, cy + r, r / 4 + 1, c);
-                    self.line(cx + r, cy - r, cx - r, cy + r, r / 4 + 1, c);
-                }
-                _ => {
-                    // bastoni
-                    self.rect(cx - r / 4, cy - r, r / 2, 2 * r, c);
-                    self.circle(cx, cy - r, r / 3, c);
-                    self.circle(cx, cy + r, r / 3, c);
-                }
-            }
+            self.suit_napoli(cx, cy, r, s & 3);
         } else {
             match s & 3 {
                 0 => {
@@ -273,6 +249,74 @@ impl Pic<'_> {
                     self.circle(cx - r / 2, cy + r / 5, r * 2 / 5, c);
                     self.circle(cx + r / 2, cy + r / 5, r * 2 / 5, c);
                     self.poly(&[(cx - r / 6, cy + r / 4), (cx + r / 6, cy + r / 4), (cx + r / 3, cy + r), (cx - r / 3, cy + r)], c);
+                }
+            }
+        }
+    }
+
+    /// Semi napoletani vettoriali: coppa, denaro, spade incrociate, bastone con foglie.
+    pub fn suit_napoli(&mut self, cx: i32, cy: i32, r: i32, s: u8) {
+        let ink = 0xFF2B1A0A;
+        let crema = 0xFFF8F8F0;
+        match s {
+            0 => {
+                // coppa: calice con coppa tonda, due anse ad anello, stelo e base
+                let oro = 0xFFD4A017;
+                let vino = 0xFF9B1B30;
+                // anse ad anello ai lati della coppa (prima, così la coppa le copre in parte)
+                for sx in [-1, 1] {
+                    self.circle(cx + sx * r, cy - r / 6, r / 3, ink);
+                    self.circle(cx + sx * r, cy - r / 6, r / 6, crema);
+                }
+                // stelo e piede
+                self.rect(cx - r / 8, cy + r / 3, r / 4, r / 2, oro);
+                self.rect(cx - r / 2, cy + r * 5 / 6, r, r / 5, oro);
+                // coppa: bordo superiore piatto, fondo arrotondato, vino dentro
+                self.poly(&[(cx - r * 4 / 5, cy - r), (cx + r * 4 / 5, cy - r), (cx + r * 7 / 10, cy + r / 4), (cx, cy + r / 2), (cx - r * 7 / 10, cy + r / 4)], oro);
+                self.poly(&[(cx - r * 2 / 3, cy - r * 3 / 4), (cx + r * 2 / 3, cy - r * 3 / 4), (cx + r / 2, cy + r / 6), (cx, cy + r / 3), (cx - r / 2, cy + r / 6)], vino);
+                self.rect(cx - r * 4 / 5, cy - r - r / 10, r * 8 / 5, r / 8, ink);
+            }
+            1 => {
+                // denaro: moneta a due anelli con raggi e viso al centro
+                let oro = 0xFFD4A017;
+                // bordo scuro, disco d'oro con raggi a 8 punte, anello e stemma centrale
+                self.circle(cx, cy, r + 3, ink);
+                self.circle(cx, cy, r, oro);
+                for k in 0..8 {
+                    let (dx, dy) = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)][k];
+                    self.line(cx + dx * r * 3 / 5, cy + dy * r * 3 / 5, cx + dx * r * 9 / 10, cy + dy * r * 9 / 10, 4, ink);
+                }
+                self.circle(cx, cy, r * 3 / 5, ink);
+                self.circle(cx, cy, r / 2, 0xFFFFE57F);
+                self.circle(cx, cy, r / 4, oro);
+                self.circle(cx, cy, r / 9, ink);
+            }
+            2 => {
+                // due spade incrociate con crocera e pomo
+                let acciaio = 0xFFB8C4D0;
+                for sg in [-1, 1] {
+                    let (x0, y0) = (cx - sg * r * 2 / 3, cy - r);
+                    let (x1, y1) = (cx + sg * r * 2 / 3, cy + r);
+                    self.line(x0, y0, x1, y1, r / 4, acciaio);
+                    self.line(x0, y0, x1, y1, 2, ink);
+                    // crocera dorata a metà lama
+                    let (gx, gy) = (cx - sg * r / 6, cy + r / 6);
+                    let (px, py) = (r / 3, -2 * sg * r / 9);
+                    self.line(gx - px, gy - py, gx + px, gy + py, 4, 0xFFD4A017);
+                    self.circle(cx + sg * r * 2 / 3 * 3 / 4, cy + r * 3 / 4, r / 6, 0xFFD4A017);
+                    self.circle(x1 - sg * r / 6, y1 + r / 8, r / 6, 0xFFD4A017);
+                }
+            }
+            _ => {
+                // bastone: asta di legno con due nodi, rami con foglie
+                let legno = 0xFF8B5A2B;
+                let verde = 0xFF2E7D32;
+                self.rect(cx - r / 6, cy - r, r / 3, 2 * r, legno);
+                self.circle(cx, cy - r, r / 4, legno);
+                self.circle(cx, cy + r, r / 4, legno);
+                for (dy, dir) in [(-r / 3, 1), (r / 3, -1)] {
+                    self.line(cx, cy + dy, cx + dir * r * 2 / 3, cy + dy - r / 3, r / 4, legno);
+                    self.circle(cx + dir * r * 2 / 3, cy + dy - r / 3, r / 4, verde);
                 }
             }
         }
