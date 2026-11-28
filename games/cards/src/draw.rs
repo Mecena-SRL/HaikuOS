@@ -407,9 +407,8 @@ impl Pic<'_> {
             // 2-7 napoletane: nessun numero, simboli disposti nella carta
             self.pips_napoli(x + CW / 2, y + CH / 2, c.r, c.s);
         } else if napoli {
-            // 8-9-10: la figura con l'elemento del seme, e il seme piccolo nell'angolo
+            // 8-9-10: solo la figura con l'elemento del seme, senza simboli d'angolo
             self.figura(x + CW / 2, y + CH / 2 + 10, c.r, c.s);
-            self.suit(x + 20, y + 58, 10, napoli, c.s);
         } else {
             self.text(x + 10, y + 10, rank_str(c.r, napoli), 30, col);
             self.suit(x + CW / 2, y + CH / 2, 36, napoli, c.s);
