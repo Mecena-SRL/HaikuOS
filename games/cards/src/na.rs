@@ -506,6 +506,7 @@ pub struct Trick {
     mb: Pile<10>, // mano banco
     tp: Option<Card>, // carta del giocatore sul tavolo
     tc: Option<Card>, // carta del banco sul tavolo
+    ult: (Option<Card>, Option<Card>), // ultima presa (banco, tu), visibile finché non si gioca
     lead_p: bool,     // il giocatore guida la presa
     gp: Pile<40>,     // prese del giocatore
     gc: Pile<40>,     // prese del banco
@@ -533,6 +534,7 @@ impl Trick {
             mb: Pile::EMPTY,
             tp: None,
             tc: None,
+            ult: (None, None),
             lead_p: true,
             gp: Pile::EMPTY,
             gc: Pile::EMPTY,
@@ -614,6 +616,7 @@ impl Trick {
             self.gc.push(a);
             self.gc.push(b);
         }
+        self.ult = (self.tc, self.tp);
         self.tp = None;
         self.tc = None;
         self.lead_p = vince_p;
@@ -649,6 +652,7 @@ impl Game for Trick {
         }
         if kind(a) == 1 && self.puo_giocare(arg1(a) as usize) {
             let c = self.mp.remove(arg1(a) as usize);
+            self.ult = (None, None);
             self.tp = Some(c);
             if self.lead_p {
                 // il banco risponde subito
@@ -699,6 +703,16 @@ impl Game for Trick {
         }
         if let Some(c) = self.tp {
             p.card(1000, 330, c, true, true, false);
+        }
+        // ultima presa, a sinistra del tavolo, finché non si gioca la carta successiva
+        if let Some(c) = self.ult.0 {
+            p.card(380, 330, c, true, true, false);
+        }
+        if let Some(c) = self.ult.1 {
+            p.card(530, 330, c, true, true, false);
+        }
+        if self.ult.0.is_some() {
+            p.text(380, 535, "PRESA", 24, WHITE);
         }
         p.text(700, 535, "BANCO", 24, WHITE);
         p.text(1000, 535, "TU", 24, WHITE);
