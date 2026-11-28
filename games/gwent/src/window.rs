@@ -58,6 +58,8 @@ pub fn run(mut ui: Ui) {
                 Key::P => {
                     ui.human(Act::Pass);
                 }
+                Key::H => println!("{}", crate::HELP),
+                Key::N => ui.restart(),
                 _ => {}
             }
         }

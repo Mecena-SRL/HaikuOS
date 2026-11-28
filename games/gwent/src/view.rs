@@ -367,7 +367,7 @@ pub fn frame_into(p: &mut Pane, g: &Game, run: &Run, cur: usize, msg: &str) {
         for row in 0..2 {
             let rr = row_rect(board, row);
             p.rr(rr, 14, ROW_TOP, ROW_BOT);
-            let affected = (row == 0 && g.frost) || (row == 1 && g.fog);
+            let affected = (row == 0 && g.frost && !g.has_joker(board, JOKER_SCUDO)) || (row == 1 && g.fog);
             if affected {
                 let c = if row == 0 { FROST } else { FOG };
                 p.tint(rr, 80, c);

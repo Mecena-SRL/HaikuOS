@@ -67,7 +67,7 @@ fn note(ev: Event) -> String {
     }
 }
 
-const HELP: &str = "REGOLE
+pub const HELP: &str = "REGOLE
 - Ogni turno giochi una carta o passi. Il round finisce quando passano entrambi.
 - Vince il round chi ha piu potenza sul tabellone. Pareggio: vince chi non apre.
 - Primo a 2 round vince la partita. Chi perde un round apre il successivo.
