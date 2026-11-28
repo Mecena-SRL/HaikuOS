@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod dirty;
+pub mod font;
 pub mod gui;
 pub mod platform;
 
