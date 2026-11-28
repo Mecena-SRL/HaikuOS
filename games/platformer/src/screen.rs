@@ -48,7 +48,7 @@ pub fn overlay(c: &mut Fb, s: Screen) {
         let y = r.y + 22 + i as i32 * MENU_ROW;
         let (bg, fg) = if i == 0 { (Tok::T2, Tok::T0) } else { (Tok::T0, Tok::T2) };
         c.fill(Rect::new(r.x + 4, y, r.w - 8, MENU_ROW), bg);
-        c.vtext(r.x + 8, y + 1, 8, label, fg);
+        c.vtext(r.x + 8, y + 1, 10, label, fg);
     }
 }
 
