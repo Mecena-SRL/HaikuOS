@@ -24,6 +24,23 @@ pub struct Ui {
     confirm: bool,
     /// Run in corso: sfide, denaro e jolly.
     pub run: Run,
+    /// Livello IA: 0 facile, 1 normale, 2 difficile.
+    pub livello: u8,
+}
+
+/// File di salvataggio della run (10 byte). Percorso da GWENT_SAVE, altrimenti `gwent.sav`.
+fn percorso_salvataggio() -> String {
+    std::env::var("GWENT_SAVE").unwrap_or_else(|_| "gwent.sav".to_string())
+}
+
+fn salva(run: &Run) {
+    let _ = std::fs::write(percorso_salvataggio(), run.to_bytes());
+}
+
+fn carica() -> Option<Run> {
+    let b = std::fs::read(percorso_salvataggio()).ok()?;
+    let arr: [u8; 10] = b.try_into().ok()?;
+    Run::from_bytes(&arr)
 }
 
 fn round_text(r: Round) -> String {
@@ -60,7 +77,7 @@ impl Ui {
         let run = Run::new(seed);
         let mut g = Game::new(seed);
         run.applica(&mut g);
-        let mut ui = Ui { g, cur: 0, msg: String::new(), seed, confirm: false, run };
+        let mut ui = Ui { g, cur: 0, msg: String::new(), seed, confirm: false, run, livello: 1 };
         ui.ai_turns();
         ui
     }
@@ -70,6 +87,7 @@ impl Ui {
         if self.g.over.is_none() {
             self.msg = "Il negozio si apre a fine partita.".to_string();
         } else if self.run.compra(slot) {
+            salva(&self.run);
             self.msg = "Jolly acquistato.".to_string();
         } else {
             self.msg = "Non puoi comprare: denaro insufficiente, slot pieni o vuoto.".to_string();
@@ -95,16 +113,19 @@ impl Ui {
             }
             None => {}
         }
+        let livello = self.livello;
         *self = Ui::new(s);
         self.run = run;
+        self.livello = livello;
         self.msg = msg;
         self.run.applica(&mut self.g);
+        salva(&self.run);
     }
 
     /// Fa giocare l'avversario finché non tocca a te o la partita finisce.
     fn ai_turns(&mut self) {
         while self.g.over.is_none() && self.g.turn == 1 {
-            let a = ai::choose(&self.g, 1);
+            let a = ai::choose_at(&self.g, 1, self.livello);
             if a == Act::Pass {
                 self.msg = "L'avversario passa.".to_string();
             }
@@ -240,6 +261,19 @@ fn sim(n: u32) {
     println!("mazzo A: {a_wins} vittorie ({:.1}%)  mazzo B: {b_wins} vittorie ({:.1}%)  non finite: {unfinished}", 100.0 * a_wins as f32 / tot, 100.0 * b_wins as f32 / tot);
 }
 
+/// Partita pronta: carica la run salvata (se c'è), applica i suoi jolly e il livello da GWENT_LIVELLO (0-2).
+fn avvia(seed: u32) -> Ui {
+    let mut ui = Ui::new(seed);
+    if let Some(r) = carica() {
+        ui.run = r;
+        ui.g = Game::new(seed);
+        r.applica(&mut ui.g);
+        ui.ai_turns();
+    }
+    ui.livello = std::env::var("GWENT_LIVELLO").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).min(2);
+    ui
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -259,7 +293,7 @@ fn main() {
     if args.iter().any(|a| a == "--window") {
         #[cfg(feature = "window")]
         {
-            window::run(Ui::new(seed));
+            window::run(avvia(seed));
             return;
         }
         #[cfg(not(feature = "window"))]
@@ -268,7 +302,7 @@ fn main() {
             return;
         }
     }
-    let mut ui = Ui::new(seed);
+    let mut ui = avvia(seed);
     ui.print();
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let l = line.trim();
