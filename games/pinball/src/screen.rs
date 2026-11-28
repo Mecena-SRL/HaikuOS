@@ -366,6 +366,12 @@ fn glyph(c: char) -> &'static [[f32; 4]] {
         'G' => &[[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 0.5], [1.0, 0.5, 0.5, 0.5]],
         'H' => &[[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0], [0.0, 0.5, 1.0, 0.5]],
         'T' => &[[0.0, 0.0, 1.0, 0.0], [0.5, 0.0, 0.5, 1.0]],
+        'O' => &[[0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0]],
+        'C' => &[[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 1.0]],
+        'E' => &[[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 1.0], [0.0, 0.5, 0.7, 0.5]],
+        'S' => &[[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.5], [0.0, 0.5, 1.0, 0.5], [1.0, 0.5, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0]],
+        'R' => &[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 1.0, 0.5], [1.0, 0.5, 0.0, 0.5], [0.4, 0.5, 1.0, 1.0]],
+        'F' => &[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.5, 0.7, 0.5]],
         _ => &[],
     }
 }
@@ -444,14 +450,19 @@ fn overlay(g: &Pinball, ui: &Ui, out: &mut Vec<Prim>) {
             out.push(Prim { s: Shape::Circ((121.0, 100.0), 9.0), col: [1.0, 0.85, 0.5], a: breath });
         }
         Screen::Scores => {
-            out.push(p(Shape::Rect((80.0, 90.0), (50.0, 1.2), 1.0), KICK));
+            // titolo a barra e cinque righe: binario sempre visibile, barra in proporzione al primo
+            let word_w = word_width("CLASSIFICA", 6.0);
+            word(out, "CLASSIFICA", 73.0 - word_w / 2.0, 80.0, 6.0, KICK);
+            let top = ui.top[0].max(1) as f32;
             for (i, sc) in ui.top.iter().enumerate() {
-                let y = 102.0 + i as f32 * 12.0;
-                let top = ui.top[0].max(1) as f32;
+                let y = 98.0 + i as f32 * 11.0;
+                let col = mix(UNLIT, HUD, 1.0 - i as f32 * 0.18);
+                digits(out, i as u32 + 1, 27.0, y - 3.0, 6.0, col);
+                out.push(p(Shape::Rect((73.0, y), (37.0, 3.0), 1.5), [0.10, 0.14, 0.26]));
                 let len = (*sc as f32 / top) * 70.0;
-                out.push(p(Shape::Rect((30.0 + len / 2.0, y), (len / 2.0 + 0.5, 3.0), 1.5), mix(UNLIT, HUD, 1.0 - i as f32 * 0.18)));
                 if *sc > 0 {
-                    digits(out, *sc, 33.0 + len, y - 3.5, 7.0, HUD);
+                    out.push(p(Shape::Rect((37.0 + len / 2.0, y), (len / 2.0, 2.2), 1.2), col));
+                    digits(out, *sc, 39.0 + len, y - 3.0, 6.0, col);
                 }
             }
         }
@@ -511,7 +522,7 @@ impl Renderer {
         self.buf.extend_from_slice(&self.base);
         let mut dy = Vec::with_capacity(96);
         dynamic_layer(g, &mut dy);
-        if screen != Screen::Title {
+        if matches!(screen, Screen::Play | Screen::Pause | Screen::Over) {
             hud(g, &mut dy);
         }
         paint(&mut self.buf, w, h, m, &dy);
