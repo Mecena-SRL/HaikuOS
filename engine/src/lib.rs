@@ -2,6 +2,7 @@
 //! `no_std`, senza allocazione, senza dipendenze. Nessuna GPU: vedi docs/engine.md.
 #![cfg_attr(not(test), no_std)]
 
+pub mod blocks;
 pub mod replay;
 pub mod shapes;
 
@@ -30,6 +31,18 @@ pub struct Map<'a> {
     pub h: usize,
     pub tile: i32,
     pub cells: &'a [u8],
+}
+
+/// Chiunque possa dire se un rettangolo tocca qualcosa di solido. Permette mappe diverse
+/// (a tile semplici o a blocchi 2x2) senza duplicare la fisica.
+pub trait Solid {
+    fn hits(&self, x: i32, y: i32, w: i32, h: i32) -> bool;
+}
+
+impl Solid for Map<'_> {
+    fn hits(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        Map::hits(self, x, y, w, h)
+    }
 }
 
 impl Map<'_> {
@@ -69,7 +82,7 @@ pub struct Body {
 
 /// Avanza `b` di `d` (Q16.16) su un asse, a passi di al più 1 pixel.
 /// Al primo contatto azzera la velocità su quell'asse e ritorna true.
-fn sweep(b: &mut Body, m: &Map, d: Fx, horizontal: bool) -> bool {
+fn sweep<M: Solid>(b: &mut Body, m: &M, d: Fx, horizontal: bool) -> bool {
     let mut rem = d;
     while rem != 0 {
         let step = rem.clamp(-ONE, ONE);
@@ -91,7 +104,7 @@ fn sweep(b: &mut Body, m: &Map, d: Fx, horizontal: bool) -> bool {
 
 /// Da chiamare una sola volta alla creazione: spinge su di 1 px alla volta un corpo nato dentro
 /// un solido (al massimo `max_px` px). Non è nel passo di simulazione, così non si ripete a ogni tick.
-pub fn unstick(b: &mut Body, m: &Map, max_px: i32) {
+pub fn unstick<M: Solid>(b: &mut Body, m: &M, max_px: i32) {
     for _ in 0..max_px {
         if !m.hits(to_px(b.x), to_px(b.y), b.w, b.h) {
             break;
@@ -101,7 +114,7 @@ pub fn unstick(b: &mut Body, m: &Map, max_px: i32) {
 }
 
 /// Un tick fisso di simulazione: gravità, poi X, poi Y. Non dipende dal tempo reale.
-pub fn step(b: &mut Body, m: &Map) {
+pub fn step<M: Solid>(b: &mut Body, m: &M) {
     b.vy = (b.vy + GRAVITY).min(MAX_FALL);
     sweep(b, m, b.vx, true);
     let falling = b.vy > 0;
@@ -145,6 +158,24 @@ impl Frame<'_> {
                 if c != 0 {
                     let c = pal.get(c as usize).copied().unwrap_or(0xFFFF_00FF);
                     self.fill_rect(tx * t - cam_x, ty * t - cam_y, t, t, c);
+                }
+            }
+        }
+    }
+
+    /// Mappa con scorrimento orizzontale per riga (stile HDMA SNES): `row_scroll[sy]` è il
+    /// offset in pixel della riga `sy` dello schermo. Serve per parallasse e onde.
+    pub fn draw_map_rows(&mut self, m: &Map, pal: &[u32], cam_y: i32, row_scroll: &[i32]) {
+        let t = m.tile;
+        for sy in 0..self.h {
+            let scroll = row_scroll.get(sy).copied().unwrap_or(0);
+            let ty = (sy as i32 + cam_y).div_euclid(t);
+            for sx in 0..self.w {
+                let tx = (sx as i32 + scroll).div_euclid(t);
+                let c = m.cell(tx, ty);
+                if c != 0 {
+                    let col = pal.get(c as usize).copied().unwrap_or(0xFFFF_00FF);
+                    self.px[sy * self.w + sx] = col;
                 }
             }
         }
@@ -272,6 +303,17 @@ mod tests {
             state_hash(&bs)
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn row_scroll_shifts_each_row() {
+        let cells = [0u8, 1, 0, 0]; // 2x2, solo tile (1,0) pieno, tile 2
+        let m = Map { w: 2, h: 2, tile: 2, cells: &cells };
+        let mut buf = [0u32; 4 * 2];
+        let mut f = Frame { w: 4, h: 2, px: &mut buf };
+        f.draw_map_rows(&m, &[0, 0xAA], 0, &[0, 2]); // riga 0 senza scroll, riga 1 scorrimento di 2 px
+        assert_eq!(buf[0], 0); // riga 0, x=0: tile (0,0) vuoto
+        assert_eq!(buf[4], 0xAA); // riga 1, x=0: scorrimento porta la tile (1,0) a x=0
     }
 
     #[test]

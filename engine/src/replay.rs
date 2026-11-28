@@ -1,7 +1,7 @@
 //! Registrazione e replay deterministici: input per tick più hash di stato.
 //! Buffer a capacità fissa `N`, nessuna allocazione. Il primo tick che diverge viene segnalato.
 
-use crate::{state_hash, step, Body, Map, Fx, ONE};
+use crate::{state_hash, step, Body, Fx, Map, Solid, ONE};
 
 /// Input di un tick: bit 0 sinistra, bit 1 destra, bit 2 salto.
 pub type Input = u8;
@@ -15,7 +15,7 @@ const RUN: Fx = ONE / 2;
 const JUMP_V: Fx = -3 * ONE;
 
 /// Applica l'input a un corpo e avanza di un tick. È l'unico punto che modifica lo stato.
-pub fn tick(b: &mut Body, m: &Map, input: Input) {
+pub fn tick<M: Solid>(b: &mut Body, m: &M, input: Input) {
     b.vx = match (input & RIGHT != 0, input & LEFT != 0) {
         (true, false) => RUN,
         (false, true) => -RUN,
