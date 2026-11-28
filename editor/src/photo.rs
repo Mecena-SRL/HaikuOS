@@ -15,6 +15,49 @@ pub fn gradient(i: u8, x: usize, y: usize) -> u32 {
     0xFF00_0000 | (r << 16) | (g << 8) | b
 }
 
+/// Immagine RGB8 non compressa (formato PPM P6), senza copie.
+#[derive(Clone, Copy)]
+pub struct Image<'a> {
+    pub w: usize,
+    pub h: usize,
+    pub rgb: &'a [u8],
+}
+
+/// Legge un PPM binario (P6, maxval 255). `None` se il formato non torna.
+pub fn parse_ppm(buf: &[u8]) -> Option<Image<'_>> {
+    if buf.get(..2)? != b"P6" {
+        return None;
+    }
+    let mut p = 2;
+    let mut fields = [0usize; 3];
+    for f in fields.iter_mut() {
+        while buf.get(p)?.is_ascii_whitespace() {
+            p += 1;
+        }
+        let start = p;
+        while buf.get(p)?.is_ascii_digit() {
+            p += 1;
+        }
+        *f = core::str::from_utf8(&buf[start..p]).ok()?.parse().ok()?;
+    }
+    if fields[2] != 255 {
+        return None;
+    }
+    p += 1; // un solo spazio prima dei dati
+    let (w, h) = (fields[0], fields[1]);
+    let rgb = buf.get(p..p + w * h * 3)?;
+    Some(Image { w, h, rgb })
+}
+
+/// Pixel della miniatura `i` in (x, y): ritaglio dell'immagine, spostato per ogni foto.
+pub fn sample(img: &Image, i: usize, x: usize, y: usize) -> u32 {
+    let sx = (x + i * 13) % img.w;
+    let sy = y.min(img.h - 1);
+    let k = (sy * img.w + sx) * 3;
+    let (r, g, b) = (img.rgb[k] as u32, img.rgb[k + 1] as u32, img.rgb[k + 2] as u32);
+    0xFF00_0000 | (r << 16) | (g << 8) | b
+}
+
 /// Luminosità per canale, con saturazione a 0..=255. Alpha invariato.
 pub fn adjust(px: u32, bright: i16) -> u32 {
     let ch = |s: u32| ((s as i32 + bright as i32).clamp(0, 255)) as u32;
@@ -50,14 +93,17 @@ impl Browser {
     }
 }
 
-/// Disegna la griglia di miniature a (x0, y0) con passo (sx, sy); la selezione ha cornice gialla.
-pub fn draw_grid<P: Pixel>(c: &mut Canvas<P>, b: &Browser, x0: usize, y0: usize, sx: usize, sy: usize) {
+/// Disegna la griglia di miniature a (x0, y0) con passo (sx, sy). Con `img`, le miniature sono foto reali.
+pub fn draw_grid<P: Pixel>(c: &mut Canvas<P>, b: &Browser, img: Option<&Image>, x0: usize, y0: usize, sx: usize, sy: usize) {
     for i in 0..b.count {
         let (gx, gy) = (x0 + (i % COLS) * sx, y0 + (i / COLS) * sy);
         let sel = i == b.sel;
         for y in 0..THUMB_H {
             for x in 0..THUMB_W {
-                let v = gradient(i as u8, x, y);
+                let v = match img {
+                    Some(im) => sample(im, i, x, y),
+                    None => gradient(i as u8, x, y),
+                };
                 let v = if sel { adjust(v, b.bright) } else { v };
                 c.rect(gx + x, gy + y, 1, 1, v);
             }
@@ -77,6 +123,15 @@ mod tests {
         assert_eq!(adjust(0xFF_10_20_30, 300), 0xFF_FF_FF_FF);
         assert_eq!(adjust(0xFF_10_20_30, -300), 0xFF_00_00_00);
         assert_eq!(adjust(0x80_00_00_00, 5) >> 24, 0x80);
+    }
+
+    #[test]
+    fn parses_ppm() {
+        let buf = b"P6\n2 1\n255\n\x01\x02\x03\x04\x05\x06";
+        let im = parse_ppm(buf).unwrap();
+        assert_eq!((im.w, im.h), (2, 1));
+        assert_eq!(sample(&im, 0, 1, 0), 0xFF04_0506);
+        assert!(parse_ppm(b"P5\n1 1\n255\n\x00").is_none());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Anteprima iPhoto in finestra a schermo intero 480x272: `cargo run -p haiku-editor --example iphoto_preview > out.ppm`
 use haiku_editor::font::{text, LINE};
 use haiku_editor::gui::Canvas;
-use haiku_editor::photo::{draw_grid, Browser};
+use haiku_editor::photo::{draw_grid, parse_ppm, Browser};
 use haiku_editor::theme::{button, window, GREY, NAVY, SAND};
 use std::io::Write;
 
@@ -20,7 +20,8 @@ fn main() {
         button(&mut c, x + 138, y + 4, 70, LINE + 2, "ENHANCE", true);
         text(&mut c, x + 300, y + 6, "12 FOTO", NAVY);
         // griglia di miniature
-        draw_grid(&mut c, &b, 20, y + 26, 110, 68);
+        let img = parse_ppm(include_bytes!("../assets/sample96.ppm"));
+        draw_grid(&mut c, &b, img.as_ref(), 20, y + 26, 110, 68);
         // regolazione luminosità
         text(&mut c, 20, h - 18, "LUMINOSITA", NAVY);
         c.rect(120, h - 16, 240, 8, GREY);
