@@ -1,5 +1,5 @@
 //! Motore di gioco HaikuOS, fase 1: core fisico deterministico e renderer software.
-//! `no_std`, senza allocazione, senza dipendenze. Nessuna GPU: vedi docs/engine.md.
+//! `no_std`, senza allocazione, senza dipendenze. Nessuna GPU: vedi docs/engine-big-company.md.
 #![cfg_attr(not(test), no_std)]
 
 pub mod blocks;

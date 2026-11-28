@@ -1,42 +1,60 @@
-# Motore di gioco e editor (Big Company)
+# Engine HaikuOS (`haiku-game`)
 
-> Documento di design, fase 0-1. Ciò che è **da verificare** non è ancora misurato. Il motore è `no_std` e senza dipendenze, come il resto del progetto.
+Stato: survey fatto, core `no_std` creato, pinball portato come prova. Il resto è pianificato sotto.
 
-## 1. Decisioni
+## 1. Duplicazioni nei giochi
 
-| Tema | Decisione | Motivo |
+Survey di `main` e dei rami delle PR aperte (#319 kart, #320 gwent, #321 rpg, #322 pinball, #323 citybuilder, #324 wilkanoid, #325 platformer). Le carte non sono un crate separato: stanno in `games/gwent/src/cards.rs`.
+
+| Area | Dove è duplicata | Stato |
 |---|---|---|
-| Schermo minimo | 480x272 (prima PSP). GBA solo per demo semplici, non per giochi complessi o suite | Ivan: target minimo PSP |
-| Linguaggio | Rust `no_std`, nessuna allocazione nel core | Stesso linguaggio dell'OS; va da GBA a ARM64/AMD64 |
-| Numeri | Virgola fissa Q16.16 nella fisica | Stessi bit su ogni piattaforma: replay e test deterministici |
-| Grafica v1 | Renderer software su buffer ARGB32 | Nessun driver GPU richiesto; coerente con `docs/graphics-acceleration.md` |
-| Hardware GPU | Non nella prima versione | Dipende da driver e firmware; fase successiva |
-| Raytracing | Fase tardiva, su CPU o GPU quando disponibile | Costo alto; prima servono luce e geometria stabili |
+| Radice intera | pinball `isqrt(i64)`, kart `fx.rs isqrt(u64)` | Unificata: `math::isqrt` / `isqrt_i64`. Pinball portato |
+| Virgola fissa | pinball 8.8 (`FP=256`), kart 16.16 (`fx.rs`), wilkanoid (#324) a punto fisso | Da fare: tipo `Fixed` a scala scelta per gioco. Tabelle seno: pinball e kart |
+| Generatore casuale | kart `race.rs` xorshift32, citybuilder xorshift64, wilkanoid `rand`, pinball test con LCG | `rng::Rng` (xorshift32). Pinball portato (test). Gli altri da portare |
+| Passo fisso | kart, platformer, citybuilder misurano con `Instant`; pinball conta frame | `clock::FixedStep` pronto, nessun gioco ancora lo usa |
+| Menu e schermate | `on_menu_key` + enum `Next` in pinball, platformer, citybuilder | `scene::Next<S>` generico. Pinball portato. L'enum `Screen` resta per gioco |
+| PPM di uscita | pinball `screen.rs`, platformer `main.rs`, citybuilder `view.rs`; `hd_shot.rs` via `#[path]` | `ppm::write_scaled` (feature `host`). Pinball portato. `hd_shot::write_fit` da migrare |
+| Disegno (rect, fill, testo) | `Img` (pinball), `Frame` (citybuilder), `Fb` (platformer), `rect` (kart, wilkanoid) | Da fare: strato render sopra `haiku_gui::render::Canvas` |
+| Input | `Input` (pinball, kart), bitmask `u8` (platformer), stringhe tasto (citybuilder) | Da fare: `Button` a bitmask per piattaforma |
+| Bot / IA | pinball `main.rs`, platformer `bot.rs`, kart `ai.rs` | Non è motore: resta per gioco |
 
-## 2. Fasi e capacità
+## 2. Design
 
-| Capacità | Fase | Stato |
+- **`haiku-game`** (`games/haiku-game`): core `no_std`, senza allocazione. Moduli: `math`, `rng`, `clock`, `scene`. Feature `host` (std) per `ppm`.
+- **Renderer**: solo vettoriale, sopra il trait `Canvas` di `haiku-gui` che già esiste. Da fare nella fase successiva.
+- **Loop**: logica a 60 Hz con `FixedStep` (tick limitati per chiamata, niente spirale di ritardi). Il disegno gira a parte.
+- **Input**: `Button` a bitmask, mappato per piattaforma (GBA, host, x86). Da fare.
+- **Schermate**: `Next<S>` per ora. Stack a profondità fissa da fare.
+
+### Budget per fotogramma (60 Hz = 16,67 ms)
+
+| Fase | 1920×1080 | 800×480 |
 |---|---|---|
-| Fisica AABB su griglia di tile, gravità, collisioni | 1 | Fatto (`engine/`, 4 test) |
-| Disegno di mappe a tile, rettangoli, sprite con trasparenza | 1 | Fatto (`engine/`) |
-| Hash dello stato per il determinismo | 1 | Fatto |
-| Camera con scorrimento, sprite animati | 2 | Da fare |
-| Editor di mappe e sprite | 2 | Esiste (`editor/`, PR su `games/`); da portare sul motore |
-| Fisica a corpi rigidi, rotazioni | 3 | Da fare |
-| Mondo 3D, mesh, rasterizzazione software | 3 | Da fare |
-| Shader e GPU (Metal/Vulkan/virtio-gpu) | 4 | Da fare, dipende dai driver |
-| Raytracing, luce globale | 5 | Ricerca; solo dopo la GPU |
+| Logica | ≤ 1 ms | ≤ 1 ms |
+| Disegno | ≤ 8 ms | ≤ 3 ms |
+| Blit, input, resto | ≤ 2 ms | ≤ 1 ms |
+| Margine | ≥ 5 ms | ≥ 11 ms |
 
-## 3. Processo "Big Company"
+Misure attuali, dalle PR (non rimisurate, tranne pinball):
+- Pinball logica: 113 ns/frame (misurato qui, `pinball 600`).
+- Citybuilder disegno 1920×1080: circa 17 ms, non ottimizzato, sopra budget (#323).
+- Platformer logica più disegno 800×480: circa 2,7 ms, dentro budget (#325).
 
-Ogni fase segue: costruzione → test dei playtester → correzioni → nuovo test → rifinitura.
+## 3. Prova: pinball portato
 
-Stato attuale: la fase 1 è scritta da un solo agente. Il brainstorming a 45 agenti (15 ingegneri, 15 artisti, 15 playtester, un CEO Haiku) **non è ancora stato eseguito**: è costoso in token e va approvato prima.
+Pinball usa ora `math::isqrt_i64`, `scene::Next`, `ppm::write_scaled` e `rng::Rng` nel test.
 
-## 4. Prossimi passi
+- `cargo test --release` in `games/pinball`: verde (13 core, 5 host).
+- `--shot-title`, `--shot-play`, `--shot-pause` a 1920×1080: byte per byte identici a `main` (`cmp`). La logica non cambia.
+- Screenshot: `games/pinball/screens/pinball-{title,play,pause}-{1920x1080,800x480}.png`.
 
-1. Collegare `engine` al trait `Canvas` già in `gui/src/render.rs`.
-2. Portare la scena dell'editor (`HGS2`) sul motore.
-3. Definire il formato dei giochi e il primo gioco di prova (platformer, già esistente in `games/platformer`).
+## 4. Ordine di porting (proposto, non eseguito)
 
-Test: `cargo test -p haiku-engine`.
+1. **kart**: ha già l'`isqrt` identico e il suo `fx.rs` diventa il tipo `Fixed`. Rischio basso.
+2. **platformer**: passo fisso, `Button`, strato render. Ha già il budget misurato.
+3. **citybuilder**: unificare l'RNG e portare il disegno sotto budget (#323).
+4. **wilkanoid** (#324) e **gwent** (#320), **rpg** (#321): dopo il merge delle PR.
+
+## 5. Fuori da questo PR
+
+Strato render, `Button`, stack di schermate, tipo `Fixed`, tabella seno condivisa. Ciascuno è un passo a sé, dopo la prova su pinball.
