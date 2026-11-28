@@ -109,6 +109,8 @@ pub struct Pinball {
     pub mission: u8,
     /// Sensori in cui la pallina si trova ora (rilevamento per ingresso).
     inside: u8,
+    /// Contatore di tick: anima luci e pulsazioni (solo grafica).
+    pub clock: u32,
 }
 
 impl Pinball {
@@ -132,6 +134,7 @@ impl Pinball {
             world: 0,
             mission: 0,
             inside: 0,
+            clock: 0,
         };
         p.reset();
         p
@@ -163,6 +166,7 @@ impl Pinball {
         if self.state == State::Over {
             return;
         }
+        self.clock = self.clock.wrapping_add(1);
         self.flippers(i);
         match self.state {
             State::Ready => {

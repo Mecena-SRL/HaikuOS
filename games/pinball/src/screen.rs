@@ -248,7 +248,10 @@ fn table(g: &Pinball, out: &mut Vec<Prim>) {
         out.push(Prim { s: Shape::Circ((x, y), 0.6 + (k % 3) as f32 * 0.3), col: [0.85, 0.9, 1.0], a: 0.5 });
     }
     // faro e onde del porto, fuori dal tavolo
-    out.push(Prim { s: Shape::Tri([(-30.0, 230.0), (-18.0, 230.0), (-22.0, 120.0)]), col: [0.8, 0.9, 0.6], a: 0.10 });
+    // fascio del faro che ruota: lungo e stretto, sul lato del porto
+    let ang = g.clock as f32 * 0.02;
+    let tip = (-22.0 + ang.cos() * 60.0, 124.0 + ang.sin() * 60.0);
+    out.push(Prim { s: Shape::Seg((-22.0, 124.0), tip, 1.2), col: [0.8, 0.9, 0.6], a: 0.10 });
     out.push(p(Shape::Tri([(-27.0, 150.0), (-17.0, 150.0), (-19.0, 128.0)]), [0.25, 0.28, 0.38]));
     out.push(p(Shape::Rect((-22.0, 170.0), (4.0, 46.0), 1.0), [0.25, 0.28, 0.38]));
     out.push(Prim { s: Shape::Circ((-22.0, 124.0), 4.0), col: [1.0, 0.9, 0.5], a: 0.25 });
@@ -333,12 +336,16 @@ fn overlay(g: &Pinball, s: Screen, out: &mut Vec<Prim>) {
     out.push(p(Shape::Rect(c, (60.0, 46.0), 4.0), [0.04, 0.05, 0.12]));
     match s {
         Screen::Title => {
-            out.push(p(tri([(68.0, 88.0), (68.0, 112.0), (88.0, 100.0)]), FLIP_UP));
+            // il triangolo di avvio pulsa, come invito
+            let pulse = 0.6 + 0.4 * (g.clock as f32 * 0.08).sin().abs();
+            out.push(Prim { s: tri([(68.0, 88.0), (68.0, 112.0), (88.0, 100.0)]), col: FLIP_UP, a: pulse });
             // la guardiana Mabel: cappello, testa e corpo
             out.push(p(Shape::Rect((121.0, 113.0), (7.0, 8.0), 2.0), [0.2, 0.25, 0.4]));
             out.push(p(Shape::Circ((121.0, 100.0), 4.5), [0.95, 0.8, 0.65]));
             out.push(p(tri([(111.0, 96.0), (131.0, 96.0), (121.0, 86.0)]), [0.7, 0.2, 0.25]));
-            out.push(Prim { s: Shape::Circ((121.0, 100.0), 9.0), col: [1.0, 0.85, 0.5], a: 0.10 });
+            // lanterna di Mabel: l'alone respira
+            let breath = 0.06 + 0.06 * (g.clock as f32 * 0.05).sin().abs();
+            out.push(Prim { s: Shape::Circ((121.0, 100.0), 9.0), col: [1.0, 0.85, 0.5], a: breath });
         }
         Screen::Pause => {
             out.push(p(Shape::Rect((74.0, 110.0), (3.0, 11.0), 1.0), FLIP_UP));
@@ -347,8 +354,11 @@ fn overlay(g: &Pinball, s: Screen, out: &mut Vec<Prim>) {
         Screen::Over => {
             let w = digits_width(g.score, 12.0);
             digits(out, g.score, c.0 - w / 2.0, 96.0, 12.0, HUD);
+            // etichetta del record: barra accesa se il punteggio lo eguaglia
+            let record = g.score >= g.high && g.score > 0;
+            out.push(p(Shape::Rect((c.0, 113.0), (18.0, 1.0), 1.0), if record { LIT } else { UNLIT }));
             let w = digits_width(g.high, 6.0);
-            digits(out, g.high, c.0 - w / 2.0, 116.0, 6.0, UNLIT);
+            digits(out, g.high, c.0 - w / 2.0, 116.0, 6.0, if record { LIT } else { UNLIT });
         }
         Screen::Play => {}
     }
