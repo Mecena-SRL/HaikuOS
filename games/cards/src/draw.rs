@@ -344,24 +344,24 @@ impl Pic<'_> {
                 self.circle(cx, cy + r * 5 / 6, r / 8, oro);
             }
             _ => {
-                // bastone: mazza di legno marrone e nodosa, rami verdi con foglie in cima (niente rosso)
+                // bastone da mazza: fusto di legno intero, testa nodosa in cima, impugnatura fasciata, puntale d'ottone
                 let legno = 0xFF8B5A2B;
-                let verde = 0xFF2E7D32;
-                let vena = 0xFFC8E6C9;
-                // fusto leggermente affusolato con nodi
-                self.poly(&[(cx - r / 9, cy - r / 2), (cx + r / 9, cy - r / 2), (cx + r / 7, cy + r), (cx - r / 7, cy + r)], legno);
-                self.circle(cx, cy + r * 3 / 4, r / 6, legno);
-                self.circle(cx, cy + r / 6, r / 10, 0xFF5A3A1B);
-                self.circle(cx, cy - r / 4, r / 10, 0xFF5A3A1B);
-                // rami verdi a ventaglio con foglie chiare
-                let base = (cx, cy - r / 2);
-                for (tx, ty) in [(cx - r * 2 / 3, cy - r * 3 / 4), (cx + r * 2 / 3, cy - r * 3 / 4), (cx - r / 3, cy - r), (cx + r / 3, cy - r), (cx, cy - r * 5 / 4)] {
-                    let (vx, vy) = (tx - base.0, ty - base.1);
-                    let (px, py) = (-vy / 7, vx / 7);
-                    let mid = ((base.0 + tx) / 2, (base.1 + ty) / 2);
-                    self.poly(&[base, (mid.0 + px, mid.1 + py), (tx, ty), (mid.0 - px, mid.1 - py)], verde);
-                    self.line(base.0, base.1, tx, ty, 1, vena);
+                let scuro = 0xFF4A2E12;
+                let ottone = 0xFFD4A017;
+                // fusto affusolato: più largo verso la testa
+                self.poly(&[(cx - r / 7, cy - r / 2), (cx + r / 7, cy - r / 2), (cx + r / 12, cy + r * 5 / 6), (cx - r / 12, cy + r * 5 / 6)], legno);
+                // testa nodosa con tre nodi scuri
+                self.circle(cx, cy - r * 2 / 3, r / 4, legno);
+                self.circle(cx - r / 9, cy - r * 2 / 3 - r / 12, r / 14, scuro);
+                self.circle(cx + r / 9, cy - r * 2 / 3 + r / 10, r / 14, scuro);
+                self.circle(cx, cy - r * 2 / 3 - r / 4 + r / 10, r / 16, scuro);
+                // impugnatura fasciata: tre fasce di cuoio scuro
+                self.rect(cx - r / 6, cy + r / 4, r / 3, r / 5, scuro);
+                for k in 0..3 {
+                    self.rect(cx - r / 6, cy + r / 4 + k * r / 5 + r / 12, r / 3, 2, 0xFF2B1A0A);
                 }
+                // puntale d'ottone a punta
+                self.poly(&[(cx - r / 12, cy + r * 5 / 6), (cx + r / 12, cy + r * 5 / 6), (cx, cy + r)], ottone);
             }
         }
     }
