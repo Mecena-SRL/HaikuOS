@@ -128,3 +128,20 @@ fn flag_clears_level() {
     run(&mut g, BTN_RIGHT | BTN_RUN, 120);
     assert_eq!(g.state, State::Clear);
 }
+
+#[test]
+fn bot_clears_every_level() {
+    for (i, src) in LEVELS.iter().enumerate() {
+        let mut g = Game::from_src(src);
+        let mut bot = platformer::bot::Bot::default();
+        let mut done = false;
+        for _ in 0..6_000 {
+            g.update(bot.input(&g));
+            if g.state != State::Playing {
+                done = true;
+                break;
+            }
+        }
+        assert!(done && g.state == State::Clear, "livello {} non superato dal bot: x={} y={} lives={} state={:?}", i + 1, g.p.b.x / SUB / TILE, g.p.b.y / SUB / TILE, g.lives, g.state == State::Playing);
+    }
+}
