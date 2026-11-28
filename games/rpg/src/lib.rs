@@ -30,6 +30,16 @@ pub enum Mode {
     Fight,
 }
 
+/// Cancelli: uscita bloccata finché l'allenatore indicato non è stato battuto (bit in `flags`).
+fn gate(m: u8, x: i32, y: i32) -> Option<u8> {
+    match (m, x, y) {
+        (1, 15, 6) => Some(1),
+        (2, 15, 6) => Some(2),
+        (3, 15, 6) => Some(4),
+        _ => None,
+    }
+}
+
 /// Generatore xorshift32: deterministico, niente `std`.
 #[derive(Clone, Copy)]
 pub struct Rng(pub u32);
@@ -134,11 +144,13 @@ impl Game {
         if !world::walkable(self.map, nx, ny) || world::npc_at(self.map, nx, ny).is_some() {
             return;
         }
-        if self.map == 1 && (nx, ny) == (15, 6) && self.flags & 1 == 0 {
+        if let Some(bit) = gate(self.map, nx, ny) {
+            if self.flags & bit == 0 {
             self.text = "SENTIERO CHIUSO.";
             self.page = 0;
             self.mode = Mode::Talk;
             return;
+            }
         }
         self.x = nx;
         self.y = ny;
@@ -312,7 +324,7 @@ mod tests {
 
     #[test]
     fn maps_are_16_by_12() {
-        for m in 0..3 {
+        for m in 0..7 {
             let rows = world::map(m);
             assert_eq!(rows.len(), 12);
             assert!(rows.iter().all(|r| r.len() == 16), "map {m} row width");
@@ -416,7 +428,7 @@ mod tests {
 
     #[test]
     fn map_borders_are_closed() {
-        for m in 0..3 {
+        for m in 0..7 {
             let rows = world::map(m);
             for x in 0..16 {
                 for y in [0usize, 11] {

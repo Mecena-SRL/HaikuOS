@@ -183,6 +183,10 @@ fn tile<P: Pixel>(c: &mut Canvas<P>, ch: char, x: usize, y: usize, px: usize, py
             c.rect(px, py, ts, ts, 0xFF2D3748);
             c.rect(px + q, py + q, ts - 2 * q, ts - 2 * q, GREY);
         }
+        'w' => {
+            c.rect(px, py, ts, ts, 0xFF3182CE);
+            c.rect(px + q, py + ts / 2, ts - 2 * q, (ts / 12).max(1), 0xFF90CDF4);
+        }
         '<' | '>' => {
             c.rect(px, py, ts, ts, 0xFFE2C78F);
             c.rect(px + ts / 3, py + ts / 3, ts / 3, ts / 3, 0xFF975A16);
@@ -309,16 +313,16 @@ fn mon<P: Pixel>(c: &mut Canvas<P>, cx: usize, cy: usize, r: usize, sp: usize) {
     }
 }
 
-/// Mappa complessiva: le tre mappe affiancate, con i glifi colorati.
+/// Mappa complessiva: le sette mappe in griglia 4x2, con i glifi colorati.
 pub fn atlas<P: Pixel>(c: &mut Canvas<P>) {
     let (w, h) = (c.w, c.h);
     c.rect(0, 0, w, h, PANEL);
-    let cell = (w / 3 / world::W as usize).max(1);
-    let names = ["VERDEPOLI", "PERCORSO 1", "PERCORSO 2"];
-    for m in 0..3u8 {
-        let ox = m as usize * (world::W as usize * cell + cell);
-        let oy = 30;
-        text(c, ox, 10, 2, INK, names[m as usize]);
+    let cell = ((w / 4) / world::W as usize).min((h / 2 - 30) / world::H as usize).max(1);
+    let names = ["VERDEPOLI", "PERCORSO 1", "PERCORSO 2", "PERCORSO 3", "PERCORSO 4", "PERCORSO 5", "VALLENUOVA"];
+    for m in 0..7u8 {
+        let ox = (m as usize % 4) * (w / 4) + 8;
+        let oy = (m as usize / 4) * (h / 2) + 26;
+        text(c, ox, oy - 14, 1, INK, names[m as usize]);
         for y in 0..world::H {
             for x in 0..world::W {
                 let col = match world::tile(m, x, y) {
@@ -327,6 +331,7 @@ pub fn atlas<P: Pixel>(c: &mut Canvas<P>) {
                     '=' => 0xFFECC94B,
                     'T' => 0xFF276749,
                     'H' => 0xFFC53030,
+                    'w' => 0xFF3182CE,
                     '<' | '>' => 0xFF805AD5,
                     _ => 0xFF4A5568,
                 };
