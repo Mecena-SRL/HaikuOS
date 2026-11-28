@@ -309,6 +309,16 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
             }
             let x = (BX0 + col as i32 * (BW + BGX)) as f32;
             let y = (BY0 + r as i32 * (BH + BGY)) as f32;
+            if k >= crate::GUIDE_MIN {
+                let (cx, cy) = (x + BW as f32 / 2.0, y + BH as f32 / 2.0);
+                c.rr(x, y, x + BW as f32, y + BH as f32, 1.0, 0xFF1E3A4A, 0xFF10202A);
+                let (ax, ay) = match k { 5 => (1.0, 0.0), 6 => (-1.0, 0.0), 7 => (0.0, -1.0), _ => (0.0, 1.0) };
+                for i in -2..=2 {
+                    let t = i as f32 * 1.2;
+                    c.disc(cx + ax * t, cy + ay * t, 0.9, 0xFF7FE0FF);
+                }
+                continue;
+            }
             let t = match k {
                 NORMAL => ROW[r],
                 BOMB => BOMB_T,
@@ -325,6 +335,9 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
             }
             let x = (BX0 + col as i32 * (BW + BGX)) as f32;
             let y = (BY0 + r as i32 * (BH + BGY)) as f32;
+            if k >= crate::GUIDE_MIN {
+                continue;
+            }
             let (t, b) = match k {
                 NORMAL => (ROW[r], shade(ROW[r])),
                 BOMB => (BOMB_T, BOMB_B),

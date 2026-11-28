@@ -21,6 +21,12 @@ fn scenes() -> Vec<(&'static str, Game)> {
         autoplay(&mut g);
     }
     v.push(("livello3", g));
+    let mut g = Game::at_level(3, 6);
+    g.input(Cmd::Fire);
+    for _ in 0..90 {
+        autoplay(&mut g);
+    }
+    v.push(("percorsi", g));
 
     let mut g = Game::new(5);
     g.input(Cmd::Fire);

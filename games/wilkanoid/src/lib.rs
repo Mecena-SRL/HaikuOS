@@ -45,6 +45,8 @@ pub const STEEL: u8 = 2;
 pub const CRACKED: u8 = 3;
 /// Mattone esplosivo: distrugge i vicini quando cade.
 pub const BOMB: u8 = 4;
+/// Celle da GUIDE_MIN in su sono percorsi (frecce), non mattoni.
+pub const GUIDE_MIN: u8 = 5;
 /// Tono delle particelle: indice riga per i mattoni normali, poi acciaio ed esplosivo.
 pub const TONE_STEEL: u8 = 6;
 pub const TONE_BOMB: u8 = 7;
@@ -54,13 +56,15 @@ pub const DROP_WIDE: u8 = 0;
 pub const DROP_MULTI: u8 = 1;
 
 /// Livelli: '0' vuoto, '1' normale, '2' acciaio (due colpi), '4' esplosivo.
-pub const LEVELS: [[&[u8; COLS]; ROWS]; 6] = [
+pub const LEVELS: [[&[u8; COLS]; ROWS]; 7] = [
     [b"200000002", b"110000011", b"111010111", b"111111111", b"111111111", b"000000000"],
     [b"000020000", b"000111000", b"001111100", b"011141110", b"111111111", b"101010101"],
     [b"222022022", b"111111111", b"202020202", b"111111111", b"222222222", b"010101010"],
     [b"000020000", b"000222000", b"002242200", b"022222220", b"222222222", b"022222220"],
     [b"111010111", b"011444110", b"110111011", b"111010111", b"011111110", b"111111111"],
     [b"222222222", b"212121212", b"202222202", b"141212141", b"222222222", b"010101010"],
+    // Livello 7: percorsi. 5 destra, 6 sinistra, 7 su, 8 giù: la palla cambia direzione.
+    [b"111111111", b"111111111", b"111111111", b"800000007", b"000000000", b"111111111"],
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -199,12 +203,35 @@ impl Game {
     }
 
     /// Velocità verticale del livello corrente.
+    /// Direzione della freccia sotto il punto (x, y) in subunità, se la cella è un percorso.
+    fn guide_at(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        for r in 0..ROWS {
+            for c in 0..COLS {
+                let k = self.cells[r][c];
+                if k < GUIDE_MIN {
+                    continue;
+                }
+                let bx0 = (BX0 + c as i32 * (BW + BGX)) * SUB;
+                let by0 = (BY0 + r as i32 * (BH + BGY)) * SUB;
+                if x >= bx0 && x <= bx0 + BW * SUB && y >= by0 && y <= by0 + BH * SUB {
+                    return Some(match k {
+                        5 => (1, 0),
+                        6 => (-1, 0),
+                        7 => (0, -1),
+                        _ => (0, 1),
+                    });
+                }
+            }
+        }
+        None
+    }
+
     pub fn speed(&self) -> i32 {
         VY + self.level as i32
     }
 
     pub fn bricks_left(&self) -> usize {
-        self.cells.iter().flatten().filter(|&&c| c != EMPTY).count()
+        self.cells.iter().flatten().filter(|&&c| c != EMPTY && c < GUIDE_MIN).count()
     }
 
     pub fn input(&mut self, c: Cmd) {
@@ -445,11 +472,22 @@ impl Game {
             }
         }
 
+        // Percorsi: una freccia imposta la direzione della palla, mantenendo la velocità.
+        if let (Some((dx, dy)), None) = (self.guide_at(x, y), self.guide_at(px, py)) {
+            let sp = self.speed();
+            // Una freccia orizzontale fissa vx, una verticale fissa vy: l'altra componente resta.
+            if dx != 0 {
+                vx = dx * sp;
+            } else {
+                vy = dy * sp;
+            }
+        }
+
         // Mattoni: il primo colpo rimbalza; gli altri mattoni toccati nello stesso tick si rompono senza rimbalzo.
         let mut bounced = false;
         for r in 0..ROWS {
             for c in 0..COLS {
-                if self.cells[r][c] == EMPTY {
+                if self.cells[r][c] == EMPTY || self.cells[r][c] >= GUIDE_MIN {
                     continue;
                 }
                 let bx0 = (BX0 + c as i32 * (BW + BGX)) * SUB;
