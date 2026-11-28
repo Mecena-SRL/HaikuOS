@@ -278,6 +278,60 @@ impl Pic<'_> {
         }
     }
 
+    /// Figure napoletane vettoriali (8 fante, 9 cavallo, 10 re), disegnate su una griglia u.
+    pub fn figura(&mut self, cx: i32, cy: i32, r: u8, s: u8) {
+        let u = 12;
+        let veste = suit_color(true, s);
+        let pelle = 0xFFE8B98A;
+        let oro = GOLD;
+        let scuro = 0xFF2B2B2B;
+        let cavallo = 0xFFB07A3B;
+        // sfondo di campo: arco scuro sotto i personaggi
+        self.rect(cx - 4 * u, cy + 6 * u, 8 * u, u / 2, 0xFF6B4A1E);
+        match r {
+            8 => {
+                // fante in piedi: calze, corpo, berretto con piuma, moneta alzata
+                self.rect(cx - u, cy + 2 * u, u * 2 / 3, 4 * u, scuro);
+                self.rect(cx + u / 3, cy + 2 * u, u * 2 / 3, 4 * u, scuro);
+                self.poly(&[(cx - 2 * u, cy - u), (cx + 2 * u, cy - u), (cx + 2 * u, cy + 2 * u), (cx - 2 * u, cy + 2 * u)], veste);
+                self.rect(cx - 2 * u, cy + u, 4 * u, u / 2, oro);
+                self.circle(cx, cy - 3 * u, u, pelle);
+                self.poly(&[(cx - u, cy - 4 * u), (cx + u, cy - 4 * u), (cx + u, cy - 3 * u), (cx - u, cy - 3 * u)], veste);
+                self.line(cx + u, cy - 4 * u, cx + 3 * u, cy - 6 * u, 3, RED);
+                self.line(cx + 2 * u, cy - u, cx + 3 * u, cy - 5 * u, 3, pelle);
+                self.circle(cx + 3 * u, cy - 6 * u, u * 2 / 3, oro);
+            }
+            9 => {
+                // cavallo con cavaliere
+                self.poly(&[(cx - 4 * u, cy + u), (cx + 2 * u, cy), (cx + 3 * u, cy + 2 * u), (cx - 3 * u, cy + 3 * u)], cavallo);
+                self.poly(&[(cx + u, cy - u), (cx + 3 * u, cy - u), (cx + 4 * u, cy - 4 * u), (cx + 2 * u, cy - 3 * u)], cavallo);
+                self.rect(cx - 3 * u, cy + 3 * u, u / 2, 3 * u, cavallo);
+                self.rect(cx + u, cy + 3 * u, u / 2, 3 * u, cavallo);
+                self.line(cx - 4 * u, cy + u, cx - 5 * u, cy + 3 * u, 3, 0xFF4A2E12);
+                // cavaliere
+                self.poly(&[(cx - u, cy - 2 * u), (cx + u, cy - 2 * u), (cx + u, cy + u), (cx - u, cy + u)], veste);
+                self.circle(cx, cy - 3 * u, u * 3 / 4, pelle);
+                self.poly(&[(cx - u, cy - 4 * u), (cx + u, cy - 4 * u), (cx + u, cy - 3 * u), (cx - u, cy - 3 * u)], RED);
+                self.line(cx, cy - 4 * u, cx - u, cy - 6 * u, 3, veste);
+                self.circle(cx + 2 * u, cy - 4 * u, u / 2, oro);
+            }
+            _ => {
+                // re in piedi: mantello blu, veste dorata, corona, spada
+                self.poly(&[(cx - 3 * u, cy + 4 * u), (cx + 3 * u, cy + 4 * u), (cx + 2 * u, cy - 2 * u), (cx - 2 * u, cy - 2 * u)], BLUE);
+                self.poly(&[(cx - u, cy + 2 * u), (cx + u, cy + 2 * u), (cx + u, cy + 5 * u), (cx - u, cy + 5 * u)], scuro);
+                self.poly(&[(cx - 2 * u, cy - u), (cx + 2 * u, cy - u), (cx + 2 * u, cy + 3 * u), (cx - 2 * u, cy + 3 * u)], oro);
+                self.rect(cx - u, cy, 2 * u, 3 * u, RED);
+                self.circle(cx, cy - 3 * u, u, pelle);
+                self.rect(cx - u, cy - 4 * u, 2 * u, u, oro);
+                self.poly(&[(cx - u, cy - 4 * u), (cx - u, cy - 6 * u), (cx - u / 2, cy - 5 * u), (cx, cy - 6 * u), (cx + u / 2, cy - 5 * u), (cx + u, cy - 6 * u), (cx + u, cy - 4 * u)], oro);
+                self.line(cx + 2 * u, cy - 2 * u, cx + 3 * u, cy + 4 * u, 3, 0xFFE0E0E0);
+                self.rect(cx + 2 * u, cy, u, u / 2, oro);
+            }
+        }
+        // medaglione del seme in alto a destra del campo
+        self.suit(cx + 3 * u, cy - 5 * u, u / 2 + 2, true, s);
+    }
+
     /// Carta CW x CH. `up` = faccia in su, `sel` = bordo evidenziato.
     pub fn card(&mut self, x: i32, y: i32, c: Card, napoli: bool, up: bool, sel: bool) {
         if sel {
@@ -294,7 +348,11 @@ impl Pic<'_> {
         self.frame(x, y, CW, CH, 2, INK);
         let col = suit_color(napoli, c.s);
         self.text(x + 10, y + 10, rank_str(c.r, napoli), 30, col);
-        self.suit(x + CW / 2, y + CH / 2, 36, napoli, c.s);
+        if napoli && c.r >= 8 {
+            self.figura(x + CW / 2, y + CH / 2 + 14, c.r, c.s);
+        } else {
+            self.suit(x + CW / 2, y + CH / 2, 36, napoli, c.s);
+        }
         self.suit(x + 20, y + 58, 10, napoli, c.s);
     }
 }
