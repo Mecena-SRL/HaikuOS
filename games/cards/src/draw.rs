@@ -315,12 +315,16 @@ impl Pic<'_> {
                 self.poly(&[(cx - r / 8, cy - r / 2), (cx + r / 8, cy - r / 2), (cx + r / 5, cy + r), (cx - r / 5, cy + r)], verde);
                 self.rect(cx - r / 4, cy + r - r / 10, r / 2, r / 8, giallo);
                 self.rect(cx - r / 5, cy + r / 8, 2 * r / 5, r / 5, rosso);
-                // corona di foglie gialle a ventaglio in cima
-                for dir in [-1, 1] {
-                    self.poly(&[(cx, cy - r / 2), (cx + dir * r / 6, cy - r * 3 / 4), (cx + dir * r * 2 / 3, cy - r), (cx + dir * r / 3, cy - r / 3)], verde);
-                    self.line(cx, cy - r / 2, cx + dir * r / 2, cy - r * 9 / 10, 3, giallo);
+                // nodo sul fusto e ciuffo di rami con foglie gialle in cima
+                self.circle(cx, cy - r / 6, r / 9, verde);
+                let base = (cx, cy - r / 2);
+                for (tx, ty) in [(cx - r * 2 / 3, cy - r), (cx + r * 2 / 3, cy - r), (cx - r / 3, cy - r * 5 / 4), (cx + r / 3, cy - r * 5 / 4), (cx, cy - r * 3 / 2)] {
+                    let (vx, vy) = (tx - base.0, ty - base.1);
+                    let (px, py) = (-vy / 8, vx / 8);
+                    let mid = ((base.0 + tx) / 2, (base.1 + ty) / 2);
+                    self.line(base.0, base.1, tx, ty, 3, verde);
+                    self.poly(&[base, (mid.0 + px, mid.1 + py), (tx, ty), (mid.0 - px, mid.1 - py)], giallo);
                 }
-                self.poly(&[(cx - r / 6, cy - r / 2), (cx, cy - r * 5 / 4), (cx + r / 6, cy - r / 2)], giallo);
             }
         }
     }
@@ -381,15 +385,17 @@ impl Pic<'_> {
                 }
                 self.line(cx - 4 * u, cy - u, cx - 6 * u, cy + 2 * u, 4, crine);
                 // cavaliere: busto, braccio teso verso la testa, cappello con piuma
-                self.poly(&[(cx - u, cy - 4 * u), (cx + u, cy - 4 * u), (cx + u, cy - u), (cx - u, cy - u)], veste);
-                self.rect(cx - u, cy - u, 2 * u, u / 3, oro);
-                self.line(cx + u, cy - 3 * u, cx + 3 * u, cy - 4 * u, u / 2, veste);
-                self.circle(cx + 3 * u, cy - 4 * u, u / 3, pelle);
-                self.circle(cx, cy - 6 * u, u * 3 / 4, pelle);
-                self.circle(cx - 2, cy - 6 * u - 2, 2, occhio);
-                self.circle(cx + u / 2, cy - 6 * u - 2, 2, occhio);
-                self.poly(&[(cx - u, cy - 7 * u), (cx + u, cy - 7 * u), (cx + u, cy - 6 * u), (cx - u, cy - 6 * u)], RED);
-                self.line(cx, cy - 7 * u, cx - u, cy - 9 * u, 3, veste);
+                // cavaliere ingrandito: busto largo, cintura, braccio con redini, testa grande, cappello con piuma
+                self.poly(&[(cx - 3 * u / 2, cy - 5 * u), (cx + 3 * u / 2, cy - 5 * u), (cx + 3 * u / 2, cy - u), (cx - 3 * u / 2, cy - u)], veste);
+                self.rect(cx - 3 * u / 2, cy - u, 3 * u, u / 2, oro);
+                self.line(cx + 3 * u / 2, cy - 4 * u, cx + 3 * u, cy - 3 * u, u / 2 + 2, veste);
+                self.circle(cx + 3 * u, cy - 3 * u, u / 2, pelle);
+                self.circle(cx, cy - 7 * u, u * 5 / 4, pelle);
+                self.circle(cx - u / 3, cy - 7 * u - 3, 2, occhio);
+                self.circle(cx + u / 3, cy - 7 * u - 3, 2, occhio);
+                self.line(cx - u / 3, cy - 6 * u + 2, cx + u / 3, cy - 6 * u + 2, 2, RED);
+                self.poly(&[(cx - 3 * u / 2, cy - 8 * u), (cx + 3 * u / 2, cy - 8 * u), (cx + 3 * u / 2, cy - 9 * u), (cx - 3 * u / 2, cy - 9 * u)], RED);
+                self.line(cx, cy - 9 * u, cx - u, cy - 11 * u, 4, veste);
             }
             _ => {
                 // re: mantello azzurro con pieghe, veste rossa con ermellino, scettro, corona
