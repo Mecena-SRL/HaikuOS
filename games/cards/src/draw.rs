@@ -329,6 +329,20 @@ impl Pic<'_> {
         }
     }
 
+    /// Volto: occhi con iride, sopracciglia, naso e bocca. `k` è il raggio della testa.
+    fn volto(&mut self, cx: i32, cy: i32, k: i32, occhio: u32, ombra: u32) {
+        let bianco = 0xFFF8F8F0;
+        let bruno = 0xFF4A2E12;
+        for sx in [-1, 1] {
+            let (ex, ey) = (cx + sx * k / 3, cy - k / 6);
+            self.circle(ex, ey, (k / 5).max(2), bianco);
+            self.circle(ex, ey, (k / 9).max(1), occhio);
+            self.line(ex - sx * k / 4, ey - k / 3, ex + sx * k / 5, ey - k / 3 - 1, 2, bruno);
+        }
+        self.line(cx, cy - k / 8, cx - 1, cy + k / 4, 2, ombra);
+        self.line(cx - k / 4, cy + k / 2, cx + k / 4, cy + k / 2, 2, 0xFFA33B3B);
+    }
+
     /// Figure napoletane vettoriali (8 fante, 9 cavallo, 10 re): sagome con ombre, volto, costume e dettagli.
     pub fn figura(&mut self, cx: i32, cy: i32, r: u8, s: u8) {
         let u = 12;
@@ -360,6 +374,9 @@ impl Pic<'_> {
                 for k in 0..3 {
                     self.circle(cx - u / 2, cy - u / 2 + k * u, 2, oro);
                 }
+                for x in (-2 * u..=2 * u).step_by(4) {
+                    self.circle(cx + x, cy + 2 * u - 3, 1, oro);
+                }
                 // colletto di pizzo a gorgiera
                 self.poly(&[(cx - u, cy - u), (cx + u, cy - u), (cx, cy - u / 3)], pizzo);
                 self.line(cx - u, cy - u, cx, cy - u / 3, 1, 0xFFB0B0B0);
@@ -376,10 +393,7 @@ impl Pic<'_> {
                 self.circle(cx + u, cy - 3 * u, 4, crine);
                 self.circle(cx, cy - 3 * u, u, pelle);
                 self.circle(cx + u - 2, cy - 3 * u + 2, u / 2, pelle_ombra);
-                self.circle(cx - u / 3, cy - 3 * u, 2, occhio);
-                self.circle(cx + u / 3, cy - 3 * u, 2, occhio);
-                self.circle(cx, cy - 3 * u + 4, 2, pelle_ombra);
-                self.line(cx - u / 3, cy - 2 * u + 3, cx + u / 3, cy - 2 * u + 3, 2, RED);
+                self.volto(cx, cy - 3 * u, u, occhio, pelle_ombra);
                 // berretto con piuma
                 self.poly(&[(cx - u - 2, cy - 3 * u), (cx - u, cy - 4 * u), (cx + u, cy - 4 * u), (cx + u + 2, cy - 3 * u)], veste);
                 self.line(cx + u, cy - 4 * u, cx + 2 * u, cy - 7 * u, 3, RED);
@@ -396,6 +410,11 @@ impl Pic<'_> {
                 self.poly(&[(cx - 4 * u, cy - u), (cx - 2 * u, cy - 2 * u), (cx + 2 * u, cy - 2 * u), (cx + 3 * u, cy), (cx + 2 * u, cy + 2 * u), (cx - 3 * u, cy + 2 * u)], cavallo);
                 self.poly(&[(cx - 3 * u, cy + u), (cx + 2 * u, cy + u), (cx + 2 * u, cy + 2 * u), (cx - 3 * u, cy + 2 * u)], cavallo_ombra);
                 self.poly(&[(cx - 2 * u, cy - 2 * u), (cx + u, cy - 2 * u), (cx + u, cy - u), (cx - 2 * u, cy - u)], oro);
+                for x in (-2 * u..=u).step_by(4) {
+                    self.circle(cx + x, cy - 3 * u / 2, 1, RED);
+                }
+                // redini dal cavaliere alla testa del cavallo
+                self.line(cx + 3 * u, cy - 3 * u, cx + 5 * u, cy - 2 * u, 2, crine);
                 self.poly(&[(cx + u, cy - 2 * u), (cx + 3 * u, cy - 2 * u), (cx + 4 * u, cy - 5 * u), (cx + 2 * u, cy - 6 * u), (cx, cy - 4 * u)], cavallo);
                 self.line(cx + 3 * u, cy - 6 * u, cx + u, cy - 2 * u, 4, crine);
                 self.poly(&[(cx + 2 * u, cy - 6 * u), (cx + 4 * u, cy - 5 * u), (cx + 6 * u, cy - 3 * u), (cx + 5 * u, cy - 2 * u), (cx + 3 * u, cy - 3 * u)], cavallo);
@@ -412,9 +431,7 @@ impl Pic<'_> {
                 self.circle(cx + u, cy - 7 * u, u, crine);
                 self.circle(cx, cy - 7 * u, u * 5 / 4, pelle);
                 self.circle(cx + u / 2, cy - 6 * u, u / 2, pelle_ombra);
-                self.circle(cx - u / 3, cy - 7 * u - 3, 2, occhio);
-                self.circle(cx + u / 3, cy - 7 * u - 3, 2, occhio);
-                self.line(cx - u / 3, cy - 6 * u + 2, cx + u / 3, cy - 6 * u + 2, 2, RED);
+                self.volto(cx, cy - 7 * u, u * 5 / 4, occhio, pelle_ombra);
                 self.poly(&[(cx - 3 * u / 2, cy - 8 * u), (cx + 3 * u / 2, cy - 8 * u), (cx + 3 * u / 2, cy - 9 * u), (cx - 3 * u / 2, cy - 9 * u)], RED);
                 self.line(cx, cy - 9 * u, cx - u, cy - 11 * u, 4, veste);
             }
@@ -424,6 +441,9 @@ impl Pic<'_> {
                 self.poly(&[(cx + u, cy + 5 * u), (cx + 3 * u, cy + 5 * u), (cx + 2 * u, cy - 2 * u), (cx + u, cy - 2 * u)], 0xFF0E1F5B);
                 self.line(cx - 2 * u, cy - u, cx - 3 * u, cy + 5 * u, 2, 0xFF0E1F5B);
                 self.line(cx + 2 * u, cy - u, cx + 3 * u, cy + 5 * u, 2, 0xFF0E1F5B);
+                // pieghe del mantello
+                self.line(cx - u, cy + u, cx - 2 * u, cy + 4 * u, 1, 0xFF0E1F5B);
+                self.line(cx + u, cy + u, cx + 2 * u, cy + 4 * u, 1, 0xFF0E1F5B);
                 self.poly(&[(cx - u, cy - 2 * u), (cx + u, cy - 2 * u), (cx + 2 * u, cy + 4 * u), (cx - 2 * u, cy + 4 * u)], RED);
                 self.poly(&[(cx + u / 2, cy - 2 * u), (cx + u, cy - 2 * u), (cx + 2 * u, cy + 4 * u), (cx + u, cy + 4 * u)], ombra);
                 self.rect(cx - u, cy - 2 * u, 2 * u, u / 2, oro);
@@ -446,8 +466,7 @@ impl Pic<'_> {
                 self.circle(cx + u / 2, cy - 3 * u, u / 2, pelle_ombra);
                 self.poly(&[(cx - u, cy - 4 * u), (cx + u, cy - 4 * u), (cx + u / 2, cy - 2 * u), (cx - u / 2, cy - 2 * u)], crine);
                 self.line(cx - u / 2, cy - 3 * u + 3, cx + u / 2, cy - 3 * u + 3, 2, crine);
-                self.circle(cx - u / 3, cy - 4 * u, 2, occhio);
-                self.circle(cx + u / 3, cy - 4 * u, 2, occhio);
+                self.volto(cx, cy - 4 * u, u, occhio, pelle_ombra);
                 self.poly(&[(cx - u, cy - 6 * u), (cx - u, cy - 8 * u), (cx - u / 2, cy - 7 * u), (cx, cy - 8 * u), (cx + u / 2, cy - 7 * u), (cx + u, cy - 8 * u), (cx + u, cy - 6 * u)], oro);
                 self.circle(cx, cy - 7 * u, 2, RED);
                 // spada al fianco con elsa
