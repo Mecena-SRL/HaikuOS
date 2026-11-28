@@ -118,8 +118,99 @@ pub static CITY: [&str; 12] = [
     "TTTTTTTTTTTTTTTT",
 ];
 
+/// Mappe 7-12: nuove città e percorsi (Porto, Ferroforte, Cartavento).
+pub static ROUTE6: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T..,,,,..,,,,..T",
+    "T.,,,,..,,,,,..T",
+    "T.........,,,..T",
+    "T..==========..T",
+    "T..=.,,,,,,=...T",
+    "<..=..,,,,.=...>",
+    "T..=...,,,,=...T",
+    "T..==========..T",
+    "T....,,,,,,....T",
+    "T..............T",
+    "TTTTTTTTTTTTTTTT",
+];
+
+pub static PORTO: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T.HH.....wwww..T",
+    "T.HH.....wwww..T",
+    "T.........wwww.T",
+    "T..==........wT.",
+    "T..=..........T.",
+    "<..=........w.>.",
+    "T..=...........T",
+    "T..==.........T.",
+    "T.....wwwwww...T",
+    "T..............T",
+    "TTTTTTTTTTTTTTTT",
+];
+
+pub static ROUTE7: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T..TTT....,,,,.T",
+    "T..T.....,,,,,.T",
+    "T.........,,,..T",
+    "T.,,,,......T..T",
+    "T.,,,,......TTTT",
+    "<.,,,,........>.",
+    "T.,,,,,,,,,....T",
+    "T..==.........T.",
+    "T..=.,,,,,,=...T",
+    "T..=..........T.",
+    "TTTTTTTTTTTTTTTT",
+];
+
+pub static FERRO: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T##..HH....##..T",
+    "T##..HH....##..T",
+    "T..............T",
+    "T..##..##......T",
+    "T..##....=====T.",
+    "<.......=...H..>",
+    "T.......=......T",
+    "T..==========..T",
+    "T..............T",
+    "T..............T",
+    "TTTTTTTTTTTTTTTT",
+];
+
+pub static ROUTE8: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T..,,,,.........",
+    "T..,,,,,,,......",
+    "T.........,,,,..",
+    "T.........,,,,..",
+    "T..==..........T",
+    "<..=......,,,,,>",
+    "T..=......,,,,T.",
+    "T..==........TT.",
+    "T.............T.",
+    "T..............T",
+    "TTTTTTTTTTTTTTTT",
+];
+
+pub static CARTA: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T.HHH.....HH..T.",
+    "T.HHH.....HH..T.",
+    "T..............T",
+    "T..==========..T",
+    "T..=........=..T",
+    "<..=........=..T",
+    "T..=........=..T",
+    "T..==========..T",
+    "T..............T",
+    "T..............T",
+    "TTTTTTTTTTTTTTTT",
+];
+
 /// Passaggi tra le mappe: (mappa, x, y) -> (mappa, x, y).
-pub const WARPS: [(u8, i32, i32, u8, i32, i32); 12] = [
+pub const WARPS: [(u8, i32, i32, u8, i32, i32); 24] = [
     (0, 15, 6, 1, 1, 6),
     (1, 0, 6, 0, 14, 6),
     (1, 15, 6, 2, 1, 6),
@@ -132,6 +223,18 @@ pub const WARPS: [(u8, i32, i32, u8, i32, i32); 12] = [
     (4, 0, 6, 3, 14, 6),
     (4, 15, 6, 6, 1, 6),
     (6, 0, 6, 4, 14, 6),
+    (6, 15, 6, 7, 1, 6),
+    (7, 0, 6, 6, 14, 6),
+    (7, 15, 6, 8, 1, 6),
+    (8, 0, 6, 7, 14, 6),
+    (8, 15, 6, 9, 1, 6),
+    (9, 0, 6, 8, 14, 6),
+    (9, 15, 6, 10, 1, 6),
+    (10, 0, 6, 9, 14, 6),
+    (10, 15, 6, 11, 1, 6),
+    (11, 0, 6, 10, 14, 6),
+    (11, 15, 6, 12, 1, 6),
+    (12, 0, 6, 11, 14, 6),
 ];
 
 pub fn warp(m: u8, x: i32, y: i32) -> Option<(u8, i32, i32)> {
@@ -155,7 +258,7 @@ pub struct Npc {
     pub text: &'static str,
 }
 
-pub static NPCS: [Npc; 12] = [
+pub static NPCS: [Npc; 18] = [
     Npc { map: 0, x: 2, y: 2, kind: NpcKind::Nurse, text: "LE TUE CREATURE|SONO GUARITE!" },
     Npc { map: 0, x: 11, y: 4, kind: NpcKind::Talk, text: "BENVENUTO A VERDEPOLI!|NELLE ERBE ALTE|VIVONO CREATURE." },
     Npc { map: 0, x: 12, y: 9, kind: NpcKind::Talk, text: "AD EST UN ALLENATORE|TI ASPETTA!" },
@@ -168,6 +271,12 @@ pub static NPCS: [Npc; 12] = [
     Npc { map: 6, x: 11, y: 5, kind: NpcKind::Talk, text: "LA PALESTRA E A NORD.|SERVONO TRE VITTORIE." },
     Npc { map: 6, x: 9, y: 9, kind: NpcKind::Talk, text: "IL LAGO A OVEST|E PIENO DI CREATURE." },
     Npc { map: 0, x: 4, y: 9, kind: NpcKind::Talk, text: "LA STRADA VA AD EST.|SEGUI IL SENTIERO." },
+    Npc { map: 7, x: 6, y: 5, kind: NpcKind::Talk, text: "QUESTO PRATO E PIENO|DI CREATURE." },
+    Npc { map: 8, x: 4, y: 3, kind: NpcKind::Talk, text: "BENVENUTO A PORTO|CIOTTOLO!|IL MOLO E A EST." },
+    Npc { map: 9, x: 3, y: 4, kind: NpcKind::Talk, text: "LA MINIERA E SOTTO|LA MONTAGNA." },
+    Npc { map: 10, x: 9, y: 5, kind: NpcKind::Talk, text: "FERROFORTE:|LA CITTA DEL FERRO." },
+    Npc { map: 11, x: 4, y: 4, kind: NpcKind::Talk, text: "IL PONTE E PERICOLOSO|CON LA NEBBIA." },
+    Npc { map: 12, x: 6, y: 2, kind: NpcKind::Talk, text: "CARTAVENTO:|CARTE E LIBRI ANTICHI." },
 ];
 
 pub fn map(m: u8) -> &'static [&'static str; 12] {
@@ -178,7 +287,13 @@ pub fn map(m: u8) -> &'static [&'static str; 12] {
         3 => &FOREST,
         4 => &RIVER,
         5 => &LAKE,
-        _ => &CITY,
+        6 => &CITY,
+        7 => &ROUTE6,
+        8 => &PORTO,
+        9 => &ROUTE7,
+        10 => &FERRO,
+        11 => &ROUTE8,
+        _ => &CARTA,
     }
 }
 
