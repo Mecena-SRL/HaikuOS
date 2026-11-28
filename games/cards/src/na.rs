@@ -5,7 +5,9 @@ use crate::draw::{itoa, sum_text, text_w, topbar, Pic, Ui, CH, CW, GREEN, WHITE,
 use crate::{act, arg1, deck, kind, shuffle, Card, Game, Pile, Rng};
 
 /// Massimo di carte del tavolo considerate per le catture (limita l'enumerazione).
-const LIM: usize = 20;
+const LIM: usize = 40;
+/// Oltre questa soglia la ricerca esaustiva dei sottoinsiemi è troppo lenta: si usa la programmazione dinamica.
+const ESAUSTIVO: usize = 16;
 
 fn num(p: &mut Pic, x: i32, y: i32, n: i32, h: i32, c: u32) {
     let mut b = [0u8; 12];
@@ -163,7 +165,41 @@ impl Scopa {
             v[j] = self.tav.c[j].r as u32;
         }
         let mut out = (0u32, 0u64);
-        best(&v[..lim], val, 0, 0, 0, &mut out);
+        if lim <= ESAUSTIVO {
+            best(&v[..lim], val, 0, 0, 0, &mut out);
+            return out;
+        }
+        // Tavolo grande: DP sulle somme (valori <= 10), ricostruisce un sottoinsieme valido.
+        let t = val as usize;
+        if t == 0 || t > 10 {
+            return out;
+        }
+        let mut from = [usize::MAX; 11];
+        let mut reach = [false; 11];
+        reach[0] = true;
+        for j in 0..lim {
+            let vj = v[j] as usize;
+            for sum in (vj..=t).rev() {
+                if !reach[sum] && reach[sum - vj] {
+                    reach[sum] = true;
+                    from[sum] = j;
+                }
+            }
+        }
+        if !reach[t] {
+            return out;
+        }
+        let mut sum = t;
+        let mut mask = 0u64;
+        let mut cnt = 0u32;
+        while sum > 0 {
+            let j = from[sum];
+            mask |= 1u64 << j;
+            cnt += 1;
+            sum -= v[j] as usize;
+            // ogni carta di `from` è usata una sola volta: la somma residua è raggiunta da prefissi precedenti
+        }
+        out = (cnt, mask);
         out
     }
 
@@ -374,7 +410,7 @@ impl Game for Scopa {
         }
 
         // Tavolo: due file da 12 carte
-        for j in 0..self.tav.n.min(24) {
+        for j in 0..self.tav.n.min(40) {
             let (x, y) = (40 + (j % 12) as i32 * 150, 300 + (j / 12) as i32 * 200);
             let sel = self.fase == 1 && (self.mask >> j) & 1 == 1;
             p.card(x, y, self.tav.c[j], true, true, sel);
@@ -840,5 +876,25 @@ mod test_presa {
         t.tp = Some(Card { r: 6, s: 1 });
         t.risolvi();
         assert_eq!(t.gp.n, 2, "6 batte 5 anche se guida il banco");
+    }
+}
+
+#[cfg(test)]
+mod test_tavolo_grande {
+    use super::*;
+
+    #[test]
+    fn cattura_con_tavolo_di_21_carte() {
+        let mut s = Scopa::new(7);
+        s.tav.clear();
+        for k in 0..21u8 {
+            s.tav.push(Card { r: (k % 10) + 1, s: 0 });
+        }
+        for val in 1..=10u32 {
+            let (cnt, mask) = s.cattura(val);
+            assert!(cnt > 0, "nessuna cattura per {val}");
+            let sum: u32 = (0..21).filter(|j| (mask >> j) & 1 == 1).map(|j| s.tav.c[j].r as u32).sum();
+            assert_eq!(sum, val, "somma errata per {val}");
+        }
     }
 }
