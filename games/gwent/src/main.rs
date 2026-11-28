@@ -28,6 +28,15 @@ pub struct Ui {
     pub livello: u8,
 }
 
+/// Mazzo del giocatore: da GWENT_MAZZO (22 id separati da virgola, file di testo) se valido, altrimenti DECK_A.
+fn mazzo_giocatore() -> [u8; 22] {
+    std::env::var("GWENT_MAZZO")
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| gwent::deck::da_testo(t.trim()))
+        .unwrap_or(DECK_A)
+}
+
 /// File di salvataggio della run (10 byte). Percorso da GWENT_SAVE, altrimenti `gwent.sav`.
 fn percorso_salvataggio() -> String {
     std::env::var("GWENT_SAVE").unwrap_or_else(|_| "gwent.sav".to_string())
@@ -75,7 +84,7 @@ Sprone: +1 moltiplicatore alla fila con 3 carte. Scudo di brina: il gelo non col
 impl Ui {
     pub fn new(seed: u32) -> Self {
         let run = Run::new(seed);
-        let mut g = Game::new(seed);
+        let mut g = Game::with_decks(seed, &mazzo_giocatore(), &DECK_B);
         run.applica(&mut g);
         let mut ui = Ui { g, cur: 0, msg: String::new(), seed, confirm: false, run, livello: 1 };
         ui.ai_turns();
@@ -266,7 +275,7 @@ fn avvia(seed: u32) -> Ui {
     let mut ui = Ui::new(seed);
     if let Some(r) = carica() {
         ui.run = r;
-        ui.g = Game::new(seed);
+        ui.g = Game::with_decks(seed, &mazzo_giocatore(), &DECK_B);
         r.applica(&mut ui.g);
         ui.ai_turns();
     }
