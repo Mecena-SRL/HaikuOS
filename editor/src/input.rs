@@ -1,5 +1,14 @@
 //! Input a bitset: 16 tasti logici, con pressione, rilascio e tenuto per frame. Senza heap.
 
+// Bit logici (mappati dalla piattaforma sui tasti reali).
+pub const UP: u8 = 0;
+pub const DOWN: u8 = 1;
+pub const LEFT: u8 = 2;
+pub const RIGHT: u8 = 3;
+pub const A: u8 = 4;
+pub const B: u8 = 5;
+pub const START: u8 = 6;
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Keys {
     now: u16,

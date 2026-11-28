@@ -1,6 +1,8 @@
 //! GarageBand (primo passo): sequencer a passi con 4 canali e sintesi a onda quadra.
 //! Dati a dimensione fissa, senza heap. L'uscita è PCM i16: la piattaforma la riproduce.
 
+use crate::input::{Keys, A, B, DOWN, LEFT, RIGHT, START, UP};
+
 pub const STEPS: usize = 16;
 pub const CHANNELS: usize = 4;
 
@@ -65,6 +67,17 @@ impl Seq {
     pub fn toggle_play(&mut self) {
         self.playing = !self.playing;
     }
+
+    /// Tasti: frecce spostano il cursore, A mette/toglie la nota, START play/stop, B avanza la testina.
+    pub fn on_keys(&mut self, k: &Keys) {
+        if k.pressed(UP) { self.move_cursor(0, -1); }
+        if k.pressed(DOWN) { self.move_cursor(0, 1); }
+        if k.pressed(LEFT) { self.move_cursor(-1, 0); }
+        if k.pressed(RIGHT) { self.move_cursor(1, 0); }
+        if k.pressed(A) { self.toggle_note(); }
+        if k.pressed(START) { self.toggle_play(); }
+        if k.pressed(B) { self.advance(); }
+    }
 }
 
 /// Riempie `out` con il mix dei canali. Ogni passo dura `step_len` campioni a `rate` Hz.
@@ -113,6 +126,20 @@ mod tests {
             s.advance();
         }
         assert_eq!(s.head, 1); // giro completo, poi di nuovo al passo 1
+    }
+
+    #[test]
+    fn keys_drive_sequencer() {
+        let mut s = Seq::default();
+        let mut k = Keys::default();
+        k.set(RIGHT, true);
+        s.on_keys(&k);
+        k.end_frame();
+        k.set(RIGHT, false);
+        assert_eq!(s.cur_step, 1);
+        k.set(A, true);
+        s.on_keys(&k);
+        assert_eq!(s.pat.notes[1][0], 1);
     }
 
     #[test]
