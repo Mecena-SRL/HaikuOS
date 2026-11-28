@@ -111,6 +111,19 @@ pub enum Cmd {
     Fire,
     /// Pausa on/off (in gioco).
     Pause,
+    /// Esc: indietro nei menù, pausa in gioco.
+    Esc,
+    /// Clic o tocco su (x, y) in coordinate logiche (0..PW, 0..PH). Solo nei menù.
+    Click(i32, i32),
+}
+
+/// Archiviazione astratta: l'OS fornisce l'implementazione (flash, file, ecc.).
+/// Il gioco non sa dove vivono i dati, usa solo questa interfaccia.
+pub trait Store {
+    /// Legge salvataggio e classifica; `None` o zeri se mancano.
+    fn load(&self) -> (Option<Save>, [u32; 5]);
+    /// Scrive salvataggio e classifica.
+    fn store(&mut self, save: Option<Save>, best: &[u32; 5]);
 }
 
 /// Tasti logici di un frame. Ogni backend (GBA, framebuffer, simulatore) li mappa qui.
@@ -292,6 +305,13 @@ impl Game {
     }
 
     pub fn input(&mut self, c: Cmd) {
+        let c = if c == Cmd::Esc { Cmd::Pause } else { c };
+        if let Cmd::Click(x, y) = c {
+            if !self.paused {
+                self.click(x, y);
+            }
+            return;
+        }
         if self.paused && c == Cmd::Left && self.phase == Phase::Play {
             // In pausa, A salva la partita ed esce al menù.
             self.save = Some(Save { level: self.level as u8, score: self.score, lives: self.lives, cells: self.cells });
@@ -326,7 +346,7 @@ impl Game {
                 }
             }
             Phase::Ready | Phase::Play => match c {
-                Cmd::Pause | Cmd::Up | Cmd::Down => {}
+                Cmd::Pause | Cmd::Up | Cmd::Down | Cmd::Esc | Cmd::Click(..) => {}
                 Cmd::Left => self.move_paddle(-3 * SUB),
                 Cmd::Right => self.move_paddle(3 * SUB),
                 Cmd::Fire => {
@@ -396,6 +416,48 @@ impl Game {
         }
     }
 
+    /// Carica salvataggio e classifica dall'archivio dell'OS.
+    pub fn load_from(&mut self, st: &dyn Store) {
+        let (save, best) = st.load();
+        self.save = save;
+        self.best = best;
+    }
+
+    /// Scrive salvataggio e classifica nell'archivio dell'OS.
+    pub fn save_to(&self, st: &mut dyn Store) {
+        st.store(self.save, &self.best);
+    }
+
+    /// Clic nei menù: attiva la voce o la cella sotto il punto (coordinate logiche).
+    fn click(&mut self, x: i32, y: i32) {
+        match self.sub {
+            0 => {
+                let (_, n) = self.menu_list();
+                for i in 0..n {
+                    let iy = 50 + i as i32 * 11;
+                    if (60..=180).contains(&x) && (iy - 1..=iy + 8).contains(&y) {
+                        self.menu = i;
+                        self.input(Cmd::Fire);
+                        return;
+                    }
+                }
+            }
+            1 => {
+                for l in 0..self.unlocked as usize {
+                    let cx = 68 + (l % 5) as i32 * 24;
+                    let cy = 56 + (l / 5) as i32 * 9;
+                    if (cx - 3..=cx + 13).contains(&x) && (cy - 2..=cy + 7).contains(&y) {
+                        self.sel = l as u8;
+                        self.input(Cmd::Fire);
+                        return;
+                    }
+                }
+            }
+            2 => self.sub = 0,
+            _ => {}
+        }
+    }
+
     /// Riprende la partita salvata: livello, punti, vite e mattoni come al salvataggio.
     fn resume(&mut self, s: Save) {
         self.start_at(s.level as usize);
@@ -425,7 +487,7 @@ impl Game {
                             }
                         }
                     },
-                    Cmd::Pause => {}
+                    Cmd::Pause | Cmd::Esc | Cmd::Click(..) => {}
                 }
             }
             1 => match c {
@@ -442,7 +504,8 @@ impl Game {
                     self.sub = 0;
                     self.start_at(self.sel as usize);
                 }
-                Cmd::Pause => self.sub = 0,
+                Cmd::Pause | Cmd::Esc => self.sub = 0,
+                Cmd::Click(..) => {}
             },
             3 if c == Cmd::Fire => {
                 // Il salvataggio resta: si sovrascrive solo con il prossimo salvataggio in pausa.
@@ -950,6 +1013,44 @@ mod menu_tests {
         assert_eq!((g.phase, g.level, g.score), (Phase::Ready, 2, 300));
         assert_eq!(g.cells, saved.cells);
         assert_eq!(g.menu_list().0[0], 4);
+    }
+
+    struct Mem(Option<Save>, [u32; 5]);
+    impl Store for Mem {
+        fn load(&self) -> (Option<Save>, [u32; 5]) {
+            (self.0, self.1)
+        }
+        fn store(&mut self, save: Option<Save>, best: &[u32; 5]) {
+            self.0 = save;
+            self.1 = *best;
+        }
+    }
+
+    #[test]
+    fn store_roundtrip_and_click_start() {
+        let mut a = Game::new(1);
+        a.best = [9, 8, 7, 6, 5];
+        a.save = Some(Save { level: 1, score: 42, lives: 2, cells: a.cells });
+        let mut m = Mem(None, [0; 5]);
+        a.save_to(&mut m);
+        let mut b = Game::new(1);
+        b.load_from(&m);
+        assert_eq!(b.best, [9, 8, 7, 6, 5]);
+        assert_eq!(b.save.unwrap().score, 42);
+        // Con un salvataggio, CONTINUA è la prima voce: clic sulla riga 0 riprende.
+        b.input(Cmd::Click(120, 50));
+        assert_eq!((b.phase, b.level, b.score), (Phase::Ready, 1, 42));
+    }
+
+    #[test]
+    fn esc_goes_back_from_scores() {
+        let mut g = Game::new(1);
+        g.input(Cmd::Right);
+        g.input(Cmd::Right);
+        g.input(Cmd::Fire);
+        assert_eq!(g.sub, 2);
+        g.input(Cmd::Esc);
+        assert_eq!(g.sub, 0);
     }
 
     #[test]
