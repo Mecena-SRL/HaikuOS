@@ -89,6 +89,45 @@ impl Run {
         Stato::Prossima
     }
 
+    /// Salvataggio compatto: 10 byte (sfida, denaro, jolly posseduti, negozio, seme).
+    pub fn to_bytes(&self) -> [u8; 10] {
+        let code = |o: Option<u8>| o.map(|j| j + 1).unwrap_or(0);
+        let r = self.rng.to_le_bytes();
+        [
+            self.stage,
+            self.money,
+            code(self.jokers[0]),
+            code(self.jokers[1]),
+            code(self.shop[0]),
+            code(self.shop[1]),
+            r[0],
+            r[1],
+            r[2],
+            r[3],
+        ]
+    }
+
+    /// Ricarica una run salvata con `to_bytes`. Restituisce `None` se i dati non sono validi.
+    pub fn from_bytes(b: &[u8; 10]) -> Option<Self> {
+        let decode = |c: u8| -> Result<Option<u8>, ()> {
+            match c {
+                0 => Ok(None),
+                c if POOL.contains(&(c - 1)) => Ok(Some(c - 1)),
+                _ => Err(()),
+            }
+        };
+        if b[0] > STAGES {
+            return None;
+        }
+        Some(Run {
+            stage: b[0],
+            money: b[1],
+            jokers: [decode(b[2]).ok()?, decode(b[3]).ok()?],
+            shop: [decode(b[4]).ok()?, decode(b[5]).ok()?],
+            rng: u32::from_le_bytes([b[6], b[7], b[8], b[9]]) | 1,
+        })
+    }
+
     /// Imposta sul tabellone del giocatore i jolly della run.
     pub fn applica(&self, g: &mut Game) {
         g.set_jokers(0, self.jokers);
@@ -127,6 +166,16 @@ mod tests {
         }
         assert_eq!(r.vinci_sfida(), Stato::Completata);
         assert_eq!(r.money, WIN_MONEY * STAGES);
+    }
+
+    #[test]
+    fn salvataggio_torna_uguale() {
+        let mut r = Run::new(77);
+        r.money = 5;
+        r.compra(0);
+        let b = r.to_bytes();
+        assert_eq!(Run::from_bytes(&b), Some(r));
+        assert_eq!(Run::from_bytes(&[9, 0, 0, 0, 0, 0, 1, 0, 0, 0]), None);
     }
 
     #[test]

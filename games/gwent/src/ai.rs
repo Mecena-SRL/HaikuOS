@@ -3,7 +3,18 @@
 use crate::cards::{Kind, DEFS};
 use crate::{Act, Game};
 
+/// Livelli di difficoltà: 0 facile, 1 normale, 2 difficile.
+/// Il bonus per le carte che pescano cresce con il livello; il difficile passa prima di sprecare carte.
 pub fn choose(g: &Game, who: usize) -> Act {
+    choose_at(g, who, 1)
+}
+
+pub fn choose_at(g: &Game, who: usize, livello: u8) -> Act {
+    let bonus = match livello {
+        0 => 0,
+        1 => 3,
+        _ => 4,
+    };
     let opp = 1 - who;
     let cur = g.score(who) - g.score(opp);
     if g.side[opp].passed && cur > 0 {
@@ -23,7 +34,7 @@ pub fn choose(g: &Game, who: usize) -> Act {
             _ => d.group != 0,
         };
         if v > cur && pesca_utile {
-            v += 3;
+            v += bonus;
         }
         if v > best.0 {
             best = (v, Act::Play(i));
