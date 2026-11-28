@@ -346,17 +346,19 @@ pub fn render_view(
             let (cx, cy) = centre(x, y);
             let d = ((x * 7 + y * 13) % 9) as i32 - 4;
             let t = g.map.terrain(i).unwrap_or(Terrain::Grass);
-            terrain(
-                &mut f,
-                &Sprite {
-                    cx,
-                    cy,
-                    k,
-                    tint: None,
-                },
-                t,
-                d,
-            );
+            let s = Sprite {
+                cx,
+                cy,
+                k,
+                tint: None,
+            };
+            terrain(&mut f, &s, t, d);
+            if g.map.vein(i) {
+                // Vena di pietra: venature chiare sulla montagna.
+                s.disc(&mut f, -8.0, -4.0, 4.0, [236, 226, 200], 1.0);
+                s.disc(&mut f, 6.0, 2.0, 3.0, [236, 226, 200], 1.0);
+                s.disc(&mut f, 0.0, 8.0, 2.5, [236, 226, 200], 1.0);
+            }
         }
     }
     let mut order: Vec<(usize, usize)> = (0..g.map.h)

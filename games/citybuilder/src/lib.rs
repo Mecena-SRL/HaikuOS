@@ -102,6 +102,9 @@ pub struct Map {
     pub w: usize,
     pub h: usize,
     terrain: Vec<Terrain>,
+    /// Vene di pietra: due coppie di montagne speculari (centro della mappa), scelte dal seme.
+    /// Una cava su vena dà una pietra in più. Stessa mappa per entrambi gli imperi.
+    veins: Vec<bool>,
 }
 
 impl Map {
@@ -113,7 +116,7 @@ impl Map {
         s = (s ^ (s >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         s ^= s >> 31;
         s |= 1;
-        let terrain = (0..w * h)
+        let terrain: Vec<Terrain> = (0..w * h)
             .map(|_| {
                 s ^= s << 13;
                 s ^= s >> 7;
@@ -126,7 +129,42 @@ impl Map {
                 }
             })
             .collect();
-        Map { w, h, terrain }
+        // Vene: si prende una montagna e la sua speculare (rispetto al centro); entrambe devono
+        // essere montagne. Quattro caselle in totale, due coppie.
+        let mut veins = vec![false; w * h];
+        let mut count = 0;
+        for _ in 0..4000 {
+            if count >= 4 || w * h == 0 {
+                break;
+            }
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let i = (s % (w * h) as u64) as usize;
+            let (x, y) = (i % w, i / w);
+            let m = (h - 1 - y) * w + (w - 1 - x);
+            if i != m
+                && terrain[i] == Terrain::Mountain
+                && terrain[m] == Terrain::Mountain
+                && !veins[i]
+                && !veins[m]
+            {
+                veins[i] = true;
+                veins[m] = true;
+                count += 2;
+            }
+        }
+        Map {
+            w,
+            h,
+            terrain,
+            veins,
+        }
+    }
+
+    /// Vera se la casella ha una vena di pietra.
+    pub fn vein(&self, i: usize) -> bool {
+        self.veins.get(i).copied().unwrap_or(false)
     }
 
     pub fn idx(&self, x: usize, y: usize) -> usize {
@@ -205,6 +243,8 @@ pub struct Empire {
     grid: Vec<Option<Building>>,
     /// Cantieri: (casella, edificio, turni che mancano). Completano dopo due fine turno.
     sites: Vec<(usize, Building, u8)>,
+    /// Vene di pietra della mappa (copia): una cava su vena dà una pietra in più.
+    veins: Vec<bool>,
 }
 
 impl Empire {
@@ -219,6 +259,7 @@ impl Empire {
             famine: false,
             grid: vec![None; map.w * map.h],
             sites: Vec::new(),
+            veins: map.veins.clone(),
         }
     }
 
@@ -375,9 +416,14 @@ impl Empire {
         });
         // Lavoro nei campi: fattorie, legnaie e cave rendono a pieno solo con un cittadino;
         // gli altri a metà. I cittadini si assegnano da soli, nell'ordine della griglia.
-        let buildings: Vec<Building> = self.grid.iter().flatten().copied().collect();
+        let buildings: Vec<(usize, Building)> = self
+            .grid
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| b.map(|b| (i, b)))
+            .collect();
         let mut workers = self.citizens;
-        for b in buildings {
+        for (i, b) in buildings {
             let full = match b {
                 Building::Farm | Building::Lumber | Building::Quarry => {
                     if workers > 0 {
@@ -396,7 +442,10 @@ impl Empire {
                     self.stock.food = (self.stock.food + yield_).min(FOOD_CAP);
                 }
                 Building::Lumber => self.stock.wood += part(3),
-                Building::Quarry => self.stock.stone += part(2),
+                Building::Quarry => {
+                    let vena = if self.veins.get(i).copied().unwrap_or(false) { 1 } else { 0 };
+                    self.stock.stone += part(2) + if full { vena } else { 0 };
+                }
                 Building::Market => self.stock.gold += 3,
                 Building::Library => self.knowledge += 2,
                 Building::House => {}
@@ -808,6 +857,7 @@ mod tests {
             w,
             h,
             terrain: vec![Terrain::Grass; w * h],
+            veins: vec![false; w * h],
         }
     }
 
@@ -1154,6 +1204,20 @@ mod tests {
             g.move_cursor(1, 1);
         }
         assert_eq!(g.cursor, (7, 3));
+    }
+
+    #[test]
+    fn vene_speculari_quattro_per_seme() {
+        for seed in [1u64, 0x1111, 0x2222, 0x4841494B55] {
+            let m = Map::generate(24, 12, seed);
+            let n = (0..m.w * m.h).filter(|&i| m.vein(i)).count();
+            assert!(n == 4 || n == 2 || n == 0, "seme {seed:x}: {n} vene");
+            for i in 0..m.w * m.h {
+                let (x, y) = (i % m.w, i / m.w);
+                let mirror = (m.h - 1 - y) * m.w + (m.w - 1 - x);
+                assert_eq!(m.vein(i), m.vein(mirror), "seme {seed:x}: vena non speculare");
+            }
+        }
     }
 
     #[test]
