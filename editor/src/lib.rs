@@ -10,6 +10,7 @@ pub mod input;
 pub mod music;
 pub mod photo;
 pub mod platform;
+pub mod theme;
 pub mod ui;
 
 /// Griglia di tile, `cells[y][x]`. Valore 0 = vuoto.

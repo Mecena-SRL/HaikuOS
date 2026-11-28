@@ -63,7 +63,7 @@ pub fn draw_grid<P: Pixel>(c: &mut Canvas<P>, b: &Browser, x0: usize, y0: usize,
             }
         }
         if sel {
-            c.frame(gx, gy, THUMB_W, THUMB_H, 0xFFFFFF00);
+            c.frame(gx, gy, THUMB_W, THUMB_H, crate::theme::CORAL);
         }
     }
 }
