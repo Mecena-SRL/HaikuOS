@@ -400,13 +400,40 @@ impl Pic<'_> {
         self.rect(x, y, CW, CH, WHITE);
         self.frame(x, y, CW, CH, 2, INK);
         let col = suit_color(napoli, c.s);
-        self.text(x + 10, y + 10, rank_str(c.r, napoli), 30, col);
-        if napoli && c.r >= 8 {
+        if napoli && c.r == 1 {
+            // asso: simbolo grande con indice "A"
+            self.text(x + 10, y + 10, rank_str(c.r, napoli), 30, col);
+            self.suit(x + CW / 2, y + CH / 2, 36, napoli, c.s);
+            self.suit(x + 20, y + 58, 10, napoli, c.s);
+        } else if napoli && (2..=7).contains(&c.r) {
+            // 2-7 napoletane: nessun numero, simboli disposti nella carta
+            self.pips_napoli(x + CW / 2, y + CH / 2, c.r, c.s);
+        } else if napoli {
+            // 8-9-10: solo la figura con l'elemento del seme
             self.figura(x + CW / 2, y + CH / 2 + 10, c.r, c.s);
         } else {
+            self.text(x + 10, y + 10, rank_str(c.r, napoli), 30, col);
             self.suit(x + CW / 2, y + CH / 2, 36, napoli, c.s);
+            self.suit(x + 20, y + 58, 10, napoli, c.s);
         }
-        self.suit(x + 20, y + 58, 10, napoli, c.s);
+    }
+
+    /// Simboli dei numerali napoletani 2-7, disposti nella carta secondo lo schema tradizionale.
+    pub fn pips_napoli(&mut self, cx: i32, cy: i32, r: u8, s: u8) {
+        let (l, rr) = (cx - 30, cx + 30);
+        let (t, m, b) = (cy - 56, cy, cy + 56);
+        let pr = if r <= 3 { 20 } else { 15 };
+        let pos: &[(i32, i32)] = match r {
+            2 => &[(cx, t), (cx, b)],
+            3 => &[(cx, t), (cx, m), (cx, b)],
+            4 => &[(l, t), (rr, t), (l, b), (rr, b)],
+            5 => &[(l, t), (rr, t), (cx, m), (l, b), (rr, b)],
+            6 => &[(l, t), (rr, t), (l, m), (rr, m), (l, b), (rr, b)],
+            _ => &[(l, t), (rr, t), (cx, cy - 28), (l, m), (rr, m), (l, b), (rr, b)],
+        };
+        for &(px, py) in pos {
+            self.suit(px, py, pr, true, s);
+        }
     }
 }
 
