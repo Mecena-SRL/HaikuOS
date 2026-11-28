@@ -41,6 +41,10 @@ pub fn run(mut ui: Ui) {
                     Key::Enter => ui.restart(),
                     Key::Key1 => ui.compra(0),
                     Key::Key2 => ui.compra(1),
+                    Key::L => {
+                        ui.livello = (ui.livello + 1) % 3;
+                        ui.msg = format!("Livello IA: {}.", ["facile", "normale", "difficile"][ui.livello as usize]);
+                    }
                     _ => {}
                 }
                 continue;

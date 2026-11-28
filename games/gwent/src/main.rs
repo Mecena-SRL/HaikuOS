@@ -1,6 +1,6 @@
 //! Host: `gwent` gioca a terminale. Comandi: `a`/`d` sposta la selezione, invio gioca (o nuova partita a fine
 //! partita), `p` passa (in svantaggio va confermato con un secondo `p`), `click X Y` (coordinate 1920×1080),
-//! `h` regole, `n` nuova partita, `q` esce.
+//! `h` regole, `n` nuova partita, `c N` compra il jolly N (0 o 1) a fine partita, `l N` livello IA (0-2), `q` esce.
 //! `gwent --window [seme]` apre la finestra (feature `window`).
 //! `gwent --shot <file.ppm> <W> <H> [mosse]` scrive un fotogramma dopo `mosse` turni automatici.
 //! `gwent --sim [N]` gioca N partite IA contro IA con i due mazzi, scambiando i lati, e stampa l'equilibrio.
@@ -334,6 +334,13 @@ fn main() {
             }
             "" => ui.play_cur(),
             "p" => ui.human(Act::Pass),
+            _ if l.starts_with("l ") => {
+                if let Ok(v) = l[2..].trim().parse::<u8>() {
+                    ui.livello = v.min(2);
+                    ui.msg = format!("Livello IA: {}.", ["facile", "normale", "difficile"][ui.livello as usize]);
+                }
+                true
+            }
             _ if l.starts_with("c ") => {
                 if let Ok(i) = l[2..].trim().parse::<usize>() {
                     ui.compra(i);
