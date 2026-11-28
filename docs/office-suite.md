@@ -41,7 +41,7 @@ Obiettivo di Ivan: leggere e scrivere con Microsoft Office, LibreOffice, OpenDoc
 | `.docx` (Word) | Macchine potenti | Lettura e scrittura, tappa futura. ZIP + XML (ECMA-376). **Da verificare** |
 | `.odt` (OpenDocument, LibreOffice) | Macchine potenti | Lettura e scrittura, tappa futura. ZIP + XML (ODF). **Da verificare** |
 | `.pdf` | Macchine potenti | Sola lettura, tappa 4 |
-| `.pages` (Apple) | Macchine potenti | Solo dopo verifica della specifica, formato poco documentato. **Da verificare** |
+| `.pages` (Apple) | Macchine potenti | Lettura del testo (IWA, Snappy + protobuf), **da verificare** su file reali. Scrittura: no |
 
 Limite: il GBA non ha memoria per ZIP e XML completi. La compatibilità piena parte dalle macchine potenti. Decisione (Ivan, 2026-11-26): compatibilità piena sulle macchine potenti. Il GBA usa solo `.txt`.
 
@@ -57,7 +57,7 @@ Limite: il GBA non ha memoria per ZIP e XML completi. La compatibilità piena pa
 - Limiti del PDF (**da verificare**): niente cifratura, niente oggetti compressi in ObjStm, niente ricerca tramite xref (si scandisce il file), CMap con array `[...]` non supportate.
 - `office/src/sheet.rs` (tappa 2): fogli a griglia fissa. Formato nativo CSV (RFC 4180, con virgolette). Lettura e scrittura di xlsx (testo e stringhe condivise). Formule: `+ - * /`, parentesi, `A1`, `SUM(A1:B3)`; errori e cicli danno vuoto. Verificato: LibreOffice legge il nostro xlsx.
 - `office/src/slides.rs` (tappa 3): formato nativo a diapositive separate da `---`. Lettura di pptx (testo per diapositiva). Scrittura pptx minima (tema, master, layout, fino a 8 diapositive di testo). Verificata con LibreOffice; PowerPoint **da verificare**.
-- `.pages`: rinviato. Non esiste una specifica pubblica di Apple. Ricavarla da progetti di reverse engineering non basta per "verifica della specifica". Soluzione per gli utenti Pages: salvare come Word, poi aprire il docx.
+- `.pages`: lettura del solo testo in `office/src/pages.rs` (IWA: chunk, Snappy, protobuf, tipo 2001 campo 3). Non esiste una specifica pubblica di Apple: il campo è **da verificare** su file Pages reali. Scrittura non prevista: per condividere, salvare come Word.
 
 ## 3d. Integrazione nella GBA (solo `.txt`)
 

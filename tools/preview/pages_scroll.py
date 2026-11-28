@@ -1,79 +1,89 @@
-"""Pagine A4 multiple con scorrimento su 800x480 (anteprima host, non l'engine Rust).
-Uso: python3 pages_scroll.py <file.docx|file.odt> <out.png> [scroll_px]"""
+"""Pagine A4 reali su 800x480, 135 ppi (anteprima host, non l'engine Rust).
+Scala 100%: 11 pt = 20 px, A4 = 1116 x 1578 px, scorrimento orizzontale e verticale.
+Uso: python3 pages_scroll.py <file.docx|file.odt> <out.png> [sy] [sx]"""
 import sys
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from render_doc import paragraphs, wrap
 from pages_screen import W, H, R, S, B, BAR, TOOL, BG, INK, font, button
 
-TOP, BOT = 74, H - 26          # area visibile tra barra strumenti e barra di stato
-PW, PH, GAP = 595, 842, 24      # A4 a 100% (72 dpi: 595 x 842 px), zoom reale
-M = 72                          # margine 1 pollice
+PPI = 135
+PT = PPI / 72                       # px per punto
+TOP, BOT = 74, H - 26               # area visibile tra strumenti e stato
+PW, PH = round(210 / 25.4 * PPI), round(297 / 25.4 * PPI)   # A4 fisico: 1116 x 1578
+GAP = 28
+M = PPI                              # margine di 1 pollice
+BODY, TITLE = round(11 * PT), round(16 * PT)  # 11 pt = 20 px, titolo 16 pt = 30 px
+LINE = round(BODY * 1.35)
 
 def layout(src):
-    """Impagina i paragrafi in pagine A4: lista di pagine, ciascuna lista di (testo, font, y)."""
     d = ImageDraw.Draw(Image.new('RGB', (1, 1)))
-    f_body, f_title = font(R, 15), font(B, 22)   # 11 pt a 100% = 15 px
-    pages, cur, y = [], [], M + 4
-    first = True
-    for para in paragraphs(src):
-        head = first and len(para) < 60
+    f_body, f_title = font(R, BODY), font(B, TITLE)
+    pages, cur, y = [], [], M
+    for n, para in enumerate(paragraphs(src)):
+        head = n == 0 and len(para) < 60
         f = f_title if head else f_body
+        step = round(TITLE * 1.3) if head else LINE
         for line in wrap(d, para, f, PW - 2 * M) or ['']:
-            step = 32 if head else 20
             if y + step > PH - M:
-                pages.append(cur); cur, y = [], M + 4
+                pages.append(cur); cur, y = [], M
             cur.append((line, f, y, head))
             y += step
-        y += 8
-        first = False
+        y += LINE // 2
     pages.append(cur)
-    return pages
+    words = sum(len(p.split()) for p in paragraphs(src))
+    return pages, words
 
-def screen(src, dst, scroll=0):
-    pages = layout(src)
+def toolbar(d, sx):
+    x = 10
+    for lab in ['Annulla', 'Ripeti', 'Cerca']:
+        x = button(d, x, 36, lab, font(S, 12))
+    x += 10
+    for lab in ['11 pt', 'Zoom 100%']:
+        x = button(d, x, 36, lab, font(S, 12))
+    x += 10
+    for lab in ['G', 'C', 'S', 'Sin', 'Cen', 'Des', 'Elenco']:
+        x = button(d, x, 36, lab, font(S, 12), w=max(28, d.textlength(lab, font=font(S, 12)) + 16))
+
+def screen(src, dst, sy=0, sx=0):
+    pages, words = layout(src)
+    total_h = len(pages) * (PH + GAP) - GAP
+    max_sy = max(0, total_h - (BOT - TOP))
+    max_sx = max(0, PW - W)
+    sy, sx = min(sy, max_sy), min(sx, max_sx)
     img = Image.new('RGB', (W, H), BG)
     d = ImageDraw.Draw(img)
     d.rectangle([0, 0, W, 28], fill=BAR)
     d.text((W / 2, 14), 'Pages  -  ' + src.split('/')[-1], font=font(S, 12), fill=(230, 230, 232), anchor='mm')
     d.rectangle([0, 28, W, 72], fill=TOOL)
     d.line([0, 72, W, 72], fill=(210, 210, 206))
-    x = 12
-    for lab in ['Nuovo', 'Apri', 'Salva']:
-        x = button(d, x, 36, lab, font(S, 12))
-    x += 14
-    for lab in ['G', 'C', 'S']:
-        x = button(d, x, 36, lab, font(S, 12), w=28)
-    x += 14
-    for lab in ['Sinistra', 'Centro', 'Destra']:
-        x = button(d, x, 36, lab, font(S, 12))
-    # pagine con ombra
-    total = len(pages) * (PH + GAP) - GAP
-    maxscroll = max(0, total - (BOT - TOP))
-    scroll = min(scroll, maxscroll)
-    px = (W - PW) // 2
+    toolbar(d, sx)
+    d.rectangle([0, TOP, W, BOT], fill=BG)
+    # pagina corrente: quella che sta al centro della vista
+    centre = sy + (BOT - TOP) / 2
+    current = min(len(pages), int(centre // (PH + GAP)) + 1)
     for n, lines in enumerate(pages):
-        py = TOP + 10 + n * (PH + GAP) - scroll
+        py = TOP + n * (PH + GAP) - sy
+        px = (W - PW) // 2 - sx if PW < W else -sx
         if py + PH < TOP or py > BOT:
             continue
         sh = Image.new('L', (W, H), 0)
-        ImageDraw.Draw(sh).rectangle([px + 2, py + 5, px + PW + 5, py + PH + 7], fill=110)
-        img.paste((150, 150, 150), mask=sh.filter(ImageFilter.GaussianBlur(4)))
+        ImageDraw.Draw(sh).rectangle([px + 3, py + 6, px + PW + 6, py + PH + 8], fill=110)
+        img.paste((150, 150, 150), mask=sh.filter(ImageFilter.GaussianBlur(5)))
         d = ImageDraw.Draw(img)
         d.rectangle([px, py, px + PW, py + PH], fill=(255, 255, 255))
         for text, f, ly, is_title in lines:
             yy = py + ly
-            if TOP <= yy <= BOT - 22:
+            if TOP <= yy <= BOT - LINE:
                 d.text((px + M, yy), text, font=f, fill=(20, 20, 22) if is_title else INK)
-        d.text((px + PW / 2, py + PH - 14), str(n + 1), font=font(R, 10), fill=(150, 150, 150), anchor='mm')
-    # barra di scorrimento
-    if maxscroll:
-        th = max(30, (BOT - TOP) * (BOT - TOP) // total)
-        ty = TOP + int((BOT - TOP - th) * scroll / maxscroll)
+    if max_sy:
+        th = max(30, (BOT - TOP) * (BOT - TOP) // total_h)
+        ty = TOP + int((BOT - TOP - th) * sy / max_sy)
         d.rounded_rectangle([W - 8, ty, W - 3, ty + th], radius=3, fill=(160, 160, 165))
-    # barra di stato
     d.rectangle([0, H - 26, W, H], fill=BAR)
-    d.text((14, H - 13), 'Pagina 1 di %d' % len(pages), font=font(R, 11), fill=(210, 210, 212), anchor='lm')
+    d.text((14, H - 13), 'Pagina %d di %d' % (current, len(pages)), font=font(R, 11), fill=(210, 210, 212), anchor='lm')
+    d.text((W - 14, H - 13), '%d parole' % words, font=font(R, 11), fill=(210, 210, 212), anchor='rm')
     img.save(dst)
 
 if __name__ == '__main__':
-    screen(sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 0)
+    a = sys.argv
+    screen(a[1], a[2], int(a[3]) if len(a) > 3 else 0, int(a[4]) if len(a) > 4 else 0)
