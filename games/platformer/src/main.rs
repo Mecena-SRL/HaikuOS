@@ -23,6 +23,15 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--play") => return interactive(),
+        Some("--shot-lvl") => {
+            // `--shot-lvl N file.ppm [W H]`: fotogramma dopo 300 frame del bot sul livello N (da 1).
+            let n: usize = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(1);
+            let size = match args.get(4..6) {
+                Some([w, h]) => Some((w.parse().expect("larghezza"), h.parse().expect("altezza"))),
+                _ => None,
+            };
+            return shot_lvl(args.get(3).map_or("lvl.ppm", String::as_str), n.clamp(1, LEVELS.len()) - 1, size);
+        }
         Some(flag @ ("--shot-title" | "--shot-play" | "--shot-pause")) => {
             let screen = match flag {
                 "--shot-title" => Screen::Title,
@@ -149,6 +158,20 @@ fn shot(path: &str, screen: Screen, size: Option<(usize, usize)>) {
     overlay(&mut Fb::new(&mut fb, w, h), screen);
     write_ppm(path, &fb, w, h);
     println!("fotogramma {w}x{h} scritto in {path}");
+}
+
+fn shot_lvl(path: &str, idx: usize, size: Option<(usize, usize)>) {
+    let (mut k, mut g, mut bot) = (0usize, Game::from_src(LEVELS[idx]), Bot::default());
+    g.world = idx;
+    for _ in 0..300 {
+        advance(&mut g, &mut bot, &mut k);
+    }
+    let (w, h) = size.unwrap_or((800, 480));
+    let mut fb = vec![0u32; w * h];
+    let mut scr = vec![0u32; render::scratch_len(w, h)];
+    render::draw(&g, &mut fb, &mut scr, w, h);
+    write_ppm(path, &fb, w, h);
+    println!("livello {} scritto in {path}", idx + 1);
 }
 
 fn write_ppm(path: &str, fb: &[u32], w: usize, h: usize) {

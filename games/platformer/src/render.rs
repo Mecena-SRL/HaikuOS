@@ -14,22 +14,51 @@ const MAXW: usize = 1920;
 const COS: [i32; 16] = [256, 236, 181, 98, 0, -98, -181, -236, -256, -236, -181, -98, 0, 98, 181, 236];
 const SIN: [i32; 16] = [0, 98, 181, 236, 256, 236, 181, 98, 0, -98, -181, -236, -256, -236, -181, -98];
 
-const SKY_TOP: u32 = 0xFF2E4A5C;
-const SKY_BOT: u32 = 0xFFF2C47E;
-const SUN: u32 = 0xFFFFE070;
-const SUN_HALO: u32 = 0xFFFFF4B8;
-const MOUNT_FAR: u32 = 0xFF6F7F8C;
-const CLOUD_FAR: u32 = 0xFFB8D4EA;
-const BUSH: u32 = 0xFF2F7A2C;
 const DUST: u32 = 0xFFE8E0D0;
-const HILL: u32 = 0xFF4F6B3A;
-const HILL_FAR: u32 = 0xFF3E5450;
-const CLOUD: u32 = 0xFFF8FCFF;
-const GRASS: u32 = 0xFF7FA34A;
-const DIRT: u32 = 0xFF6B4A2E;
-const SEAM: u32 = 0xFF6E4420;
-const BRICK: u32 = 0xFFB5523B;
-const MORTAR: u32 = 0xFF7A3322;
+
+/// Colori di un'ambientazione: cielo, sole, piani lontani, terreno, mattoni.
+pub struct Pal {
+    pub id: u32,
+    pub sky_top: u32,
+    pub sky_bot: u32,
+    pub sun: u32,
+    pub sun_halo: u32,
+    pub mount_far: u32,
+    pub cloud_far: u32,
+    pub hill_far: u32,
+    pub hill: u32,
+    pub bush: u32,
+    pub cloud: u32,
+    pub grass: u32,
+    pub dirt: u32,
+    pub seam: u32,
+    pub brick: u32,
+    pub mortar: u32,
+}
+
+/// Ambientazioni (indice come in `levels::ENV`): prato, grotta, deserto, neve, cielo.
+pub const PALS: [Pal; 5] = [
+    Pal { id: 0, sky_top: 0xFF2E4A5C, sky_bot: 0xFFF2C47E, sun: 0xFFFFE070, sun_halo: 0xFFFFF4B8,
+        mount_far: 0xFF6F7F8C, cloud_far: 0xFFB8D4EA, hill_far: 0xFF3E5450, hill: 0xFF4F6B3A,
+        bush: 0xFF2F7A2C, cloud: 0xFFF8FCFF, grass: 0xFF7FA34A, dirt: 0xFF6B4A2E, seam: 0xFF6E4420,
+        brick: 0xFFB5523B, mortar: 0xFF7A3322 },
+    Pal { id: 1, sky_top: 0xFF161A26, sky_bot: 0xFF3A4A5E, sun: 0xFF8FD8E8, sun_halo: 0xFF2E4E5C,
+        mount_far: 0xFF2B3340, cloud_far: 0xFF4A5A70, hill_far: 0xFF232A36, hill: 0xFF2F3A44,
+        bush: 0xFF3D5A4A, cloud: 0xFF55657A, grass: 0xFF6E8A5A, dirt: 0xFF4A4650, seam: 0xFF383442,
+        brick: 0xFF7A6F66, mortar: 0xFF4E4842 },
+    Pal { id: 2, sky_top: 0xFF3D8FD0, sky_bot: 0xFFFFD58A, sun: 0xFFFFF0A0, sun_halo: 0xFFFFF6CC,
+        mount_far: 0xFFC9A36B, cloud_far: 0xFFFFF6E0, hill_far: 0xFFD9B77E, hill: 0xFFB8925A,
+        bush: 0xFF6E9A3C, cloud: 0xFFFFF6E0, grass: 0xFFE3C17A, dirt: 0xFFC79A5B, seam: 0xFFA67C45,
+        brick: 0xFFD08A4A, mortar: 0xFF9C6230 },
+    Pal { id: 3, sky_top: 0xFF6FA8D8, sky_bot: 0xFFE8F4FF, sun: 0xFFFFFFFF, sun_halo: 0xFFF0F8FF,
+        mount_far: 0xFFAFC6DA, cloud_far: 0xFFEAF4FF, hill_far: 0xFFD6E6F2, hill: 0xFFEAF3FA,
+        bush: 0xFFCFE3F0, cloud: 0xFFFFFFFF, grass: 0xFFF4FAFF, dirt: 0xFF5E7A90, seam: 0xFF4A6278,
+        brick: 0xFF8FB4CF, mortar: 0xFF6A8AA2 },
+    Pal { id: 4, sky_top: 0xFF2A1F5C, sky_bot: 0xFFE07A5F, sun: 0xFFEEEFFF, sun_halo: 0xFF8E86B8,
+        mount_far: 0xFF4B3B73, cloud_far: 0xFF8E6AA8, hill_far: 0xFF5E4E8A, hill: 0xFF6D5BA0,
+        bush: 0xFF3F7F7F, cloud: 0xFFFFD6E8, grass: 0xFFA78BFA, dirt: 0xFF5A4A7A, seam: 0xFF463A66,
+        brick: 0xFFC9A0DC, mortar: 0xFF8A6FB0 },
+];
 const QUEST: u32 = 0xFFF2B233;
 const QUEST_IN: u32 = 0xFFFFD76A;
 const INK: u32 = 0xFF2A1A0A;
@@ -399,19 +428,20 @@ pub fn draw(g: &Game, buf: &mut [u32], scratch: &mut [u32], w: usize, h: usize) 
     if g.state == State::Map {
         let mut c = Fb::new(buf, w, h);
         c.clear(0xFF000000);
-        draw_map(g, &mut c);
+        draw_map(g, &mut c, &PALS[0]);
         c.bars();
         return;
     }
+    let pal = &PALS[crate::levels::ENV.get(g.world).copied().unwrap_or(0) as usize];
     let (hw, hh) = ((w + 1) / 2, (h + 1) / 2);
     let (far_buf, rest) = scratch.split_at_mut(hw * hh);
     {
         let mut far = Fb::new(far_buf, hw, hh).with_subrows(1);
-        backdrop_far_cached(&mut far, &mut rest[..CACHE_LEN], g.cam_x);
+        backdrop_far_cached(&mut far, &mut rest[..CACHE_LEN], g.cam_x, pal);
     }
     upscale2(buf, w, h, far_buf, hw);
     let mut c = Fb::new(buf, w, h);
-    world(g, &mut c);
+    world(g, &mut c, pal);
     c.bars();
     hud(g, &mut c);
     match g.state {
@@ -427,9 +457,9 @@ fn lerp(a: u32, b: u32, t: u32) -> u32 {
     0xFF00_0000 | ch(16) | ch(8) | ch(0)
 }
 
-fn sky(c: &mut Fb) {
+fn sky(c: &mut Fb, pal: &Pal) {
     for i in 0..48 {
-        c.rect(0, i * 5, VIEW_W, 5, lerp(SKY_TOP, SKY_BOT, i as u32 * 255 / 47));
+        c.rect(0, i * 5, VIEW_W, 5, lerp(pal.sky_top, pal.sky_bot, i as u32 * 255 / 47));
     }
 }
 
@@ -452,21 +482,21 @@ fn upscale2(dst: &mut [u32], w: usize, h: usize, src: &[u32], sw: usize) {
 }
 
 /// Piani lontani (a metà risoluzione): cielo, sole, montagne, nuvole lontane, colline lontane.
-fn backdrop_far(c: &mut Fb, cam: i32) {
-    sky(c);
-    c.disc(p(206), p(48), p(30), SUN_HALO);
-    c.disc(p(206), p(48), p(18), SUN);
+fn backdrop_far(c: &mut Fb, cam: i32, pal: &Pal) {
+    sky(c, pal);
+    c.disc(p(206), p(48), p(30), pal.sun_halo);
+    c.disc(p(206), p(48), p(18), pal.sun);
     for k in -1..5 {
         let x = k * 140 + 70 - (cam / 6).rem_euclid(140);
-        c.ell(p(x), p(190), p(90), p(60), MOUNT_FAR);
+        c.ell(p(x), p(190), p(90), p(60), pal.mount_far);
     }
     for k in 0..6 {
         let x = (k * 75 - cam / 5).rem_euclid(VIEW_W + 140) - 70;
-        cloud(c, x, 26 + (k % 2) * 14, CLOUD_FAR);
+        cloud(c, x, 26 + (k % 2) * 14, pal.cloud_far);
     }
     for k in -1..6 {
         let x = k * 120 + 60 - (cam / 4).rem_euclid(120);
-        c.ell(p(x), p(200), p(70), p(48), HILL_FAR);
+        c.ell(p(x), p(200), p(70), p(48), pal.hill_far);
     }
 }
 
@@ -492,16 +522,16 @@ fn strip_fb(buf: &mut [u32], w: usize) -> Fb<'_> {
 /// Costruisce una volta le strisce periodiche (sul cielo) di montagne e colline lontane.
 /// Si disegnano le ellissi vicine al periodo (k = -1..=1): la striscia è esattamente periodica,
 /// senza bisogno di copie ai bordi.
-fn far_cache_ready(cache: &mut [u32]) {
-    if cache[0] == CACHE_READY {
+fn far_cache_ready(cache: &mut [u32], pal: &Pal) {
+    if cache[0] == CACHE_READY ^ pal.id {
         return;
     }
     let (mount, hill) = cache[1..].split_at_mut(MOUNT_LEN);
     {
         let mut m = strip_fb(mount, MOUNT_P as usize);
-        sky(&mut m);
+        sky(&mut m, pal);
         for k in -1..2 {
-            m.ell(p(70 + MOUNT_P * k), p(190), p(90), p(60), MOUNT_FAR);
+            m.ell(p(70 + MOUNT_P * k), p(190), p(90), p(60), pal.mount_far);
         }
     }
     {
@@ -512,7 +542,7 @@ fn far_cache_ready(cache: &mut [u32]) {
             hf.ell(p(60 + HILL_P * k), p(200), p(70), p(48), 0xFFFF_FFFF);
         }
     }
-    cache[0] = CACHE_READY;
+    cache[0] = CACHE_READY ^ pal.id;
 }
 
 /// Passa su `dst` (lunghezza qualsiasi) dalla striscia periodica `src` a partire dalla fase `start`:
@@ -530,11 +560,11 @@ fn for_segments(dst_len: usize, period: usize, start: usize, mut f: impl FnMut(u
 /// Come `backdrop_far`, ma montagne (cielo incluso) e colline si prendono dalla cache periodica.
 /// Le colline sono una copertura antialias: si mescolano sul pixel sottostante come `Fb::px`, quindi
 /// i bordi restano corretti sopra le montagne. Con scala non intera del buffer si ricade su `backdrop_far`.
-fn backdrop_far_cached(c: &mut Fb, cache: &mut [u32], cam: i32) {
+fn backdrop_far_cached(c: &mut Fb, cache: &mut [u32], cam: i32, pal: &Pal) {
     if c.sc != 65536 {
-        return backdrop_far(c, cam);
+        return backdrop_far(c, cam, pal);
     }
-    far_cache_ready(cache);
+    far_cache_ready(cache, pal);
     let (mount, hill) = cache[1..].split_at(MOUNT_LEN);
     let om = (cam / 6).rem_euclid(MOUNT_P) as usize;
     let oh = (cam / 4).rem_euclid(HILL_P) as usize;
@@ -545,11 +575,11 @@ fn backdrop_far_cached(c: &mut Fb, cache: &mut [u32], cam: i32) {
         let src = &mount[y * mp..(y + 1) * mp];
         for_segments(vw, mp, om, |i, s, n| c.buf[r + i..r + i + n].copy_from_slice(&src[s..s + n]));
     }
-    c.disc(p(206), p(48), p(30), SUN_HALO);
-    c.disc(p(206), p(48), p(18), SUN);
+    c.disc(p(206), p(48), p(30), pal.sun_halo);
+    c.disc(p(206), p(48), p(18), pal.sun);
     for k in 0..6 {
         let x = (k * 75 - cam / 5).rem_euclid(VIEW_W + 140) - 70;
-        cloud(c, x, 26 + (k % 2) * 14, CLOUD_FAR);
+        cloud(c, x, 26 + (k % 2) * 14, pal.cloud_far);
     }
     for y in 0..VIEW_H as usize {
         let r = (oy + y) * w + ox;
@@ -558,9 +588,9 @@ fn backdrop_far_cached(c: &mut Fb, cache: &mut [u32], cam: i32) {
             for (dp, &v) in c.buf[r + i..r + i + n].iter_mut().zip(&src[s..s + n]) {
                 let a = v & 255;
                 if a >= 255 {
-                    *dp = HILL_FAR;
+                    *dp = pal.hill_far;
                 } else if a != 0 {
-                    *dp = mix_px(*dp, HILL_FAR, a);
+                    *dp = mix_px(*dp, pal.hill_far, a);
                 }
             }
         });
@@ -568,25 +598,25 @@ fn backdrop_far_cached(c: &mut Fb, cache: &mut [u32], cam: i32) {
 }
 
 /// Piani vicini (a piena risoluzione): colline, cespugli, nuvole.
-fn backdrop_near(c: &mut Fb, cam: i32) {
+fn backdrop_near(c: &mut Fb, cam: i32, pal: &Pal) {
     for k in -1..5 {
         let x = k * 100 + 30 - (cam / 3).rem_euclid(100);
-        c.ell(p(x), p(206), p(50), p(36), HILL);
+        c.ell(p(x), p(206), p(50), p(36), pal.hill);
     }
     for k in -1..10 {
         let x = k * 56 + 20 - (cam * 4 / 5).rem_euclid(56);
-        c.ell(p(x), p(186), p(18), p(12), BUSH);
+        c.ell(p(x), p(186), p(18), p(12), pal.bush);
     }
     for k in 0..5 {
         let x = (k * 90 - cam * 3 / 10).rem_euclid(VIEW_W + 120) - 60;
-        cloud(c, x, 28 + (k % 3) * 18, CLOUD);
+        cloud(c, x, 28 + (k % 3) * 18, pal.cloud);
     }
 }
 
-fn world(g: &Game, c: &mut Fb) {
+fn world(g: &Game, c: &mut Fb, pal: &Pal) {
     let cam = g.cam_x;
-    backdrop_near(c, cam);
-    tiles(g, c);
+    backdrop_near(c, cam, pal);
+    tiles(g, c, pal);
     for m in g.mobs.iter().filter(|m| m.alive) {
         let (x, y) = (m.b.x / SUB - cam, m.b.y / SUB);
         match m.kind {
@@ -598,7 +628,7 @@ fn world(g: &Game, c: &mut Fb) {
     player(g, c);
 }
 
-fn tiles(g: &Game, c: &mut Fb) {
+fn tiles(g: &Game, c: &mut Fb, pal: &Pal) {
     let cam = g.cam_x;
     let lvl = &g.lvl;
     let tx0 = cam / TILE;
@@ -608,19 +638,19 @@ fn tiles(g: &Game, c: &mut Fb) {
             let (x, y) = (tx * TILE - cam, ty * TILE);
             match lvl.tile(tx, ty) {
                 Tile::Ground => {
-                    c.rect(x, y, TILE, TILE, DIRT);
+                    c.rect(x, y, TILE, TILE, pal.dirt);
                     if !lvl.solid(tx, ty - 1) {
-                        c.rect(x, y, TILE, 3, GRASS);
+                        c.rect(x, y, TILE, 3, pal.grass);
                     }
-                    c.rect(x, y + 9, TILE, 1, SEAM);
-                    c.rect(x + 8, y + 10, 1, 6, SEAM);
+                    c.rect(x, y + 9, TILE, 1, pal.seam);
+                    c.rect(x + 8, y + 10, 1, 6, pal.seam);
                 }
                 Tile::Brick => {
-                    c.rect(x, y, TILE, TILE, BRICK);
-                    c.rect(x, y + 7, TILE, 1, MORTAR);
-                    c.rect(x + 7, y, 1, 7, MORTAR);
-                    c.rect(x + 3, y + 8, 1, 8, MORTAR);
-                    c.rect(x + 11, y + 8, 1, 8, MORTAR);
+                    c.rect(x, y, TILE, TILE, pal.brick);
+                    c.rect(x, y + 7, TILE, 1, pal.mortar);
+                    c.rect(x + 7, y, 1, 7, pal.mortar);
+                    c.rect(x + 3, y + 8, 1, 8, pal.mortar);
+                    c.rect(x + 11, y + 8, 1, 8, pal.mortar);
                 }
                 Tile::Question(_) => {
                     c.rrect(p(x), p(y), p(16), p(16), p(2), QUEST);
@@ -773,12 +803,12 @@ pub fn num_str(mut n: u32, buf: &mut [u8; 10]) -> &str {
     core::str::from_utf8(&buf[i..]).unwrap_or("")
 }
 
-fn draw_map(g: &Game, c: &mut Fb) {
+fn draw_map(g: &Game, c: &mut Fb, pal: &Pal) {
     let prev = c.nsub;
     c.nsub = 1;
-    backdrop_far(c, 0);
+    backdrop_far(c, 0, pal);
     c.nsub = prev;
-    backdrop_near(c, 0);
+    backdrop_near(c, 0, pal);
     let mut b = [0u8; 10];
     for i in 0..LEVELS.len() {
         let (cx, cy) = (52 + i as i32 * 80, 112);
@@ -819,11 +849,11 @@ mod tests {
         for &cam in &cams {
             {
                 let mut c = Fb::new(&mut old, hw, hh);
-                backdrop_far(&mut c, cam);
+                backdrop_far(&mut c, cam, &PALS[0]);
             }
             {
                 let mut c = Fb::new(far, hw, hh);
-                backdrop_far_cached(&mut c, &mut cache[..CACHE_LEN], cam);
+                backdrop_far_cached(&mut c, &mut cache[..CACHE_LEN], cam, &PALS[0]);
             }
             for y in 0..VIEW_H as usize {
                 for x in 72..72 + VIEW_W as usize {
