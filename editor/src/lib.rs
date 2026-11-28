@@ -5,6 +5,7 @@
 
 pub mod dirty;
 pub mod font;
+pub mod font_aa;
 pub mod gui;
 pub mod icons;
 pub mod input;

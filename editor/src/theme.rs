@@ -1,6 +1,6 @@
 //! Tema HaikuOS (palette "terra calda"): colori e una finestra standard. Senza heap.
 
-use crate::font::{text, LINE};
+use crate::font::LINE;
 use crate::icons::{icon, Icon, SIZE as ICON};
 use crate::gui::{Canvas, Pixel};
 
@@ -60,15 +60,16 @@ pub fn window<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, w: usize, h: usiz
     c.rect(x, y + TITLE_H, w, RADIUS, NAVY);
     c.rect(x, y + TITLE_H, w, 0, NAVY);
     c.rect(x + 6, y + 5, 6, 6, CORAL);
-    text(c, x + 18, y + 3, title, CREAM);
+    crate::font_aa::text(c, x + 18, y + (TITLE_H - 14) / 2, title, CREAM, NAVY);
     (x, y + TITLE_H, w, h - TITLE_H)
 }
 
 /// Pulsante piatto in stile HaikuOS: attivo corallo, inattivo grigio-blu.
 pub fn button<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, w: usize, h: usize, label: &str, active: bool) {
     rrect(c, x, y, w, h, 4, if active { CORAL } else { NAVY });
-    let tw = label.len() * crate::font::ADVANCE;
-    text(c, x + w.saturating_sub(tw) / 2, y + h.saturating_sub(LINE - 1) / 2, label, CREAM);
+    let tw = crate::font_aa::width(label);
+    let bg = if active { CORAL } else { NAVY };
+    crate::font_aa::text(c, x + w.saturating_sub(tw) / 2, y + h.saturating_sub(14) / 2, label, CREAM, bg);
 }
 
 /// Pulsante con sola icona centrata (attivo corallo, inattivo navy).

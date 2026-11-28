@@ -1,8 +1,9 @@
 //! Anteprima iMovie in finestra 480x272: `cargo run -p haiku-editor --example imovie_preview > out.ppm`
-use haiku_editor::font::{text, LINE};
+use haiku_editor::font::LINE;
+use haiku_editor::font_aa;
 use haiku_editor::gui::Canvas;
 use haiku_editor::icons::Icon;
-use haiku_editor::theme::{icon_button, rrect, window, CORAL, GREY, NAVY, SAND};
+use haiku_editor::theme::{icon_button, rrect, window, CORAL, CREAM, GREY, NAVY, SAND};
 use haiku_editor::video::{Clip, Timeline};
 use std::io::Write;
 
@@ -22,7 +23,7 @@ fn main() {
         icon_button(&mut c, x + 6, y + 4, 40, LINE + 4, Icon::Cut, true);
         icon_button(&mut c, x + 52, y + 4, 40, LINE + 4, Icon::Trash, false);
         icon_button(&mut c, x + 98, y + 4, 40, LINE + 4, Icon::Play, false);
-        text(&mut c, x + 300, y + 6, "400 FOTOGRAMMI", NAVY);
+        font_aa::text(&mut c, x + 300, y + 6, "400 FOTOGRAMMI", NAVY, CREAM);
         // striscia della timeline
         let (sx, sy, sw, sh) = (12usize, 120usize, 456usize, 56usize);
         let colors = [CORAL, SAND, GREY, CORAL];
@@ -32,7 +33,7 @@ fn main() {
             let cl = t.clip(i).unwrap();
             let cw = cl.len() as usize * sw / total;
             rrect(&mut c, cur, sy, cw.saturating_sub(3).max(4), sh, 4, colors[i % colors.len()]);
-            text(&mut c, cur + 3, sy + sh + 6, labels[i], NAVY);
+            font_aa::text(&mut c, cur + 3, sy + sh + 6, labels[i], NAVY, CREAM);
             cur += cw;
         }
         // testina

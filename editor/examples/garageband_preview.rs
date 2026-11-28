@@ -1,9 +1,10 @@
 //! Anteprima GarageBand in finestra 480x272: `cargo run -p haiku-editor --example garageband_preview > out.ppm`
-use haiku_editor::font::{text, LINE};
+use haiku_editor::font::LINE;
+use haiku_editor::font_aa;
 use haiku_editor::gui::Canvas;
 use haiku_editor::music::{Seq, STEPS};
 use haiku_editor::icons::Icon;
-use haiku_editor::theme::{icon_button, rrect, window, CORAL, GREY, NAVY, PALE, SAND};
+use haiku_editor::theme::{icon_button, rrect, window, CORAL, CREAM, GREY, NAVY, PALE, SAND};
 use std::io::Write;
 
 fn main() {
@@ -28,13 +29,13 @@ fn main() {
         // trasporto
         icon_button(&mut c, x + 6, y + 4, 40, LINE + 4, Icon::Play, true);
         icon_button(&mut c, x + 52, y + 4, 40, LINE + 4, Icon::Stop, false);
-        text(&mut c, x + 140, y + 6, "120 BPM", NAVY);
-        text(&mut c, x + 300, y + 6, "PASSO 7/16", NAVY);
+        font_aa::text(&mut c, x + 140, y + 6, "120 BPM", NAVY, CREAM);
+        font_aa::text(&mut c, x + 300, y + 6, "PASSO 7/16", NAVY, CREAM);
         // tracce
         let (x0, y0, cell, gap) = (72usize, y + 36, 21usize, 4usize);
         for (ch, name) in ["KICK", "BASS", "SNARE", "LEAD"].iter().enumerate() {
             let ry = y0 + ch * (cell + gap);
-            text(&mut c, 10, ry + 7, name, NAVY);
+            font_aa::text(&mut c, 10, ry + 7, name, NAVY, CREAM);
             for s in 0..STEPS {
                 let on = p.notes[s][ch] != 0;
                 let cx = x0 + s * 25;
