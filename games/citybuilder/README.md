@@ -18,7 +18,7 @@ Gioco a turni, vince chi arriva per primo a 50 cittadini. Scelte di design (valo
 - **Quartiere di mercato**: se una casa è entro due caselle da un mercato, la crescita di quel turno è +1.
 - **Vene di pietra**: il seme sceglie due coppie di montagne speculari (rispetto al centro della mappa). Una cava su vena dà +1 pietra.
 - **Bilancio del cibo**: la riga `cibo` mostra il saldo per turno e le scorte (es. `+4 a turno` o `-2, scorte per 3`).
-- **Zoom** (solo screenshot): quattro livelli, ognuno con un solo tipo di elementi: 1 regioni e strade, 2 quartieri e case (griglia 2x2 con conteggi tu/IA), 3 case singole (persone, fumo, cantieri), 4 colture e animali (grano e pecore).
+- **Zoom** (solo screenshot): quattro livelli, dalla città alla singola fattoria: 1 città con le zone (griglia 2x2 e conteggi tu/IA), 2 quartieri (edifici con i marcatori), 3 strade ed edifici (persone, fumo, cantieri), 4 colture e animali (grano e pecore).
 - **Messaggi**: `ricerca non disponibile` dice quanta conoscenza serve; `terreno sbagliato` dice quale terreno serve.
 - **Personalità IA** (dal seme): agricola (fattorie per prime), mercante (mercato e biblioteca per primi), costruttore (case, legnaie, cave per prime). Cambia solo l'ordine.
 

@@ -438,7 +438,7 @@ pub fn render_region(
         let i = g.map.idx(x, y);
         g.player.building_at(i).is_some() || g.rival.building_at(i).is_some()
     };
-    for y in 0..(if tutto || livello == 1 { g.map.h } else { 0 }) {
+    for y in 0..(if tutto || livello == 3 { g.map.h } else { 0 }) {
         for x in 0..g.map.w {
             if !edificio(x, y) {
                 continue;
@@ -606,9 +606,9 @@ pub fn render_region(
 
     let nomi = [
         "",
-        "1 · regioni e strade",
-        "2 · quartieri e case",
-        "3 · case singole",
+        "1 · città: zone",
+        "2 · quartieri",
+        "3 · strade ed edifici",
         "4 · colture e animali",
     ];
     // Etichetta del livello, grande e su fondo scuro, leggibile a qualsiasi zoom.
