@@ -1,7 +1,7 @@
 //! Interfaccia dell'editor disegnata su framebuffer `u32` (ARGB). `no_std`.
 //! Il rendering è separato dalla piattaforma: il chiamante fornisce il buffer.
 
-use crate::{History, Scene};
+use crate::{History, Layer, Scene};
 
 /// Formato pixel nativo della piattaforma (u32 ARGB sull'host, u16 BGR555 sul GBA).
 pub trait Pixel: Copy {
@@ -82,6 +82,7 @@ pub enum Key {
     Right,
     Paint,
     Undo,
+    Redo,
     NextBrush,
     PrevBrush,
     /// Alterna il flag solido della cella.
@@ -106,10 +107,13 @@ impl<const W: usize, const H: usize, const N: usize, const U: usize> Editor<W, H
             Key::Undo => {
                 self.scene.undo(&mut self.hist);
             }
+            Key::Redo => {
+                self.scene.redo(&mut self.hist);
+            }
             Key::Solid => {
                 let (x, y) = (self.cx, self.cy);
                 let v = self.scene.solid.get(x, y).unwrap_or(0);
-                self.scene.solid.set(x, y, 1 - v.min(1));
+                self.scene.paint_layer(&mut self.hist, Layer::Solid, x, y, 1 - v.min(1));
             }
             Key::Quit => {}
             Key::NextBrush => self.brush = (self.brush + 1) % PALETTE.len() as u8,
