@@ -249,50 +249,81 @@ fn cavaliere(f: &Fig, pic: &mut Pic, s: u8) {
 fn re(f: &Fig, pic: &mut Pic, s: u8) {
     let veste = suit_color(true, s);
     terreno(f, pic);
-    // mantello con pieghe
-    f.poly(pic, &[(-2.2, -2.0), (2.2, -2.0), (3.0, 5.6), (-3.0, 5.6)], BLUE);
-    f.poly(pic, &[(1.2, -2.0), (2.2, -2.0), (3.0, 5.6), (1.6, 5.6)], MANTO_OMBRA);
-    f.asta(pic, (-1.4, -1.0), (-2.4, 5.0), 0.12, MANTO_OMBRA);
-    f.asta(pic, (1.4, -1.0), (2.4, 5.0), 0.12, MANTO_OMBRA);
-    // veste rossa con bordo d'oro
-    f.poly(pic, &[(-1.1, -2.0), (1.1, -2.0), (1.7, 5.6), (-1.7, 5.6)], veste);
-    f.poly(pic, &[(-0.15, -2.0), (0.15, -2.0), (0.15, 5.6), (-0.15, 5.6)], ORO);
+    // mantello blu con pieghe morbide, a due lembi
+    f.bez(
+        pic,
+        (-1.9, -2.8),
+        &[c((-2.6, -1.0), (-3.2, 2.0), (-3.3, 5.6)), l((-1.6, 5.6)), c((-1.9, 3.0), (-1.7, 0.5), (-1.6, -2.8))],
+        BLUE,
+    );
+    f.bez(
+        pic,
+        (1.9, -2.8),
+        &[c((2.6, -1.0), (3.2, 2.0), (3.3, 5.6)), l((1.6, 5.6)), c((1.9, 3.0), (1.7, 0.5), (1.6, -2.8))],
+        BLUE,
+    );
+    f.asta(pic, (-2.5, -1.0), (-2.9, 4.8), 0.14, MANTO_OMBRA);
+    f.asta(pic, (2.5, -1.0), (2.9, 4.8), 0.14, MANTO_OMBRA);
+    // veste (gonnella) con fianchi curvi e bordo d'oro
+    f.bez(
+        pic,
+        (-1.1, -2.4),
+        &[l((1.1, -2.4)), c((1.4, -0.5), (1.9, 2.5), (1.7, 5.6)), l((-1.7, 5.6)), c((-1.9, 2.5), (-1.4, -0.5), (-1.1, -2.4))],
+        veste,
+    );
+    f.poly(pic, &[(-0.15, -2.4), (0.15, -2.4), (0.15, 5.6), (-0.15, 5.6)], ORO);
     for y in [-1.2, -0.2, 0.8, 1.8] {
         f.disco(pic, 0.0, y, 0.15, ORO);
         f.disco(pic, -0.5, y + 0.5, 0.08, ORO);
         f.disco(pic, 0.5, y + 0.5, 0.08, ORO);
     }
-    // scarpe bianche
-    f.poly(pic, &[(-1.0, 5.6), (-0.2, 5.6), (-0.2, 6.1), (-1.3, 6.1)], PIZZO);
-    f.poly(pic, &[(0.2, 5.6), (1.0, 5.6), (1.3, 6.1), (0.2, 6.1)], PIZZO);
-    // braccio sinistro e mano
-    f.poly(pic, &[(-2.0, -1.6), (-1.2, -1.8), (-2.5, 1.4), (-3.1, 1.0)], veste);
-    f.disco(pic, -2.9, 1.4, 0.42, PELLE);
-    // scettro in mano destra
-    f.poly(pic, &[(1.9, -1.8), (2.7, -1.6), (3.1, 1.6), (2.5, 1.8)], veste);
-    f.disco(pic, 2.9, 1.2, 0.42, PELLE);
-    oggetto(f, pic, 3.0, -0.6, s);
-    // ermellino a collo
+    // cintura dorata con fibbia
+    f.poly(pic, &[(-1.3, 0.6), (1.3, 0.6), (1.3, 1.1), (-1.3, 1.1)], ORO);
+    f.disco(pic, 0.0, 0.85, 0.2, RED);
+    // scarpe bianche con punta
+    f.poly(pic, &[(-1.0, 5.6), (-0.2, 5.6), (-0.2, 6.1), (-1.4, 6.1)], PIZZO);
+    f.poly(pic, &[(0.2, 5.6), (1.0, 5.6), (1.4, 6.1), (0.2, 6.1)], PIZZO);
+    // braccio sinistro lungo il corpo, mano
     f.bez(
         pic,
-        (-1.6, -2.4),
-        &[c((-1.0, -3.4), (1.0, -3.4), (1.6, -2.4)), l((1.1, -2.0)), l((-1.1, -2.0))],
+        (-1.6, -2.5),
+        &[c((-2.6, -2.2), (-2.9, -0.5), (-2.8, 1.0)), l((-2.3, 1.1)), c((-2.4, -0.4), (-2.1, -1.4), (-1.2, -1.8))],
+        veste,
+    );
+    f.disco(pic, -2.65, 1.45, 0.42, PELLE);
+    // braccio destro alzato con l'elemento del seme in mano
+    f.bez(
+        pic,
+        (1.5, -2.5),
+        &[c((2.6, -2.2), (3.1, -1.2), (3.0, -0.2)), l((2.6, -0.1)), c((2.4, -1.0), (2.0, -1.5), (1.2, -1.8))],
+        veste,
+    );
+    f.disco(pic, 2.85, -0.2, 0.42, PELLE);
+    oggetto(f, pic, 3.4, -1.8, s);
+    // collare di ermellino con code scure
+    f.bez(
+        pic,
+        (-1.5, -2.6),
+        &[c((-1.2, -3.6), (1.2, -3.6), (1.5, -2.6)), c((1.0, -2.0), (-1.0, -2.0), (-1.5, -2.6))],
         PIZZO,
     );
-    for x in [-1.2, -0.6, 0.0, 0.6, 1.2] {
-        f.disco(pic, x, -2.5, 0.07, SCURO);
+    for x in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+        f.disco(pic, x, -2.6, 0.08, SCURO);
     }
-    // testa, barba, volto, corona
-    f.disco(pic, 0.0, -4.6, 1.2, PELLE);
+    // collo, testa, barba e baffi
+    f.poly(pic, &[(-0.5, -3.0), (0.5, -3.0), (0.5, -2.2), (-0.5, -2.2)], PELLE_OMBRA);
+    f.disco(pic, 0.0, -4.5, 1.2, PELLE);
     f.bez(
         pic,
         (-1.2, -4.6),
         &[l((1.2, -4.6)), c((1.2, -3.4), (0.6, -2.6), (0.0, -2.5)), c((-0.6, -2.6), (-1.2, -3.4), (-1.2, -4.6))],
         CRINE,
     );
+    f.asta(pic, (-0.5, -3.2), (0.5, -3.2), 0.18, CRINE);
     f.volto(pic, 0.0, -4.6, 1.2);
-    f.poly(pic, &[(-1.2, -5.6), (-1.3, -7.4), (-0.6, -6.6), (0.0, -7.8), (0.6, -6.6), (1.3, -7.4), (1.2, -5.6)], ORO);
-    f.disco(pic, 0.0, -6.4, 0.18, RED);
+    // corona d'oro a cinque punte con gemma
+    f.poly(pic, &[(-1.2, -5.6), (-1.4, -7.6), (-0.6, -6.6), (0.0, -8.0), (0.6, -6.6), (1.4, -7.6), (1.2, -5.6)], ORO);
+    f.disco(pic, 0.0, -6.4, 0.2, RED);
     medaglione(f, pic, s);
 }
 
