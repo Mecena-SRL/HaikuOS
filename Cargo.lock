@@ -222,6 +222,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpg"
+version = "0.1.0"
+dependencies = [
+ "haiku-editor",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
