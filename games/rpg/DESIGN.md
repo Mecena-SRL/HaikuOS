@@ -42,13 +42,13 @@ Status: decided, not yet implemented. Source: 45-expert brainstorm plus lead dec
 - Turn order: higher `spd` first; tie goes to player.
 - Foe move, drawn once at turn start: with `battle_rng.below(100) < 70` pick the highest-damage move (ties to slot 0), else `battle_rng.below(2)`.
 - Wild RUN always succeeds, no turn spent. Trainer RUN and trainer CATTURA refused, no turn spent.
-- Moves (index, name, kind, power, accuracy): 0 EMBER Fuoco 10/95; 1 BOLLA Acqua 10/95; 2 FRUSTA Erba 10/95; 3 PLACCA Normale 8/100; 4 GETTO Acqua 12/75; 5 SPORA Erba 12/75; 6 FIAMMATA Fuoco 14/75; 7 MORSO Normale 12/80.
+- Types: Sasso, Carta, Forbici (sasso batte forbici, carta batte sasso, forbici batte carta; 200% / 50%). Moves (index, name, type, power, accuracy): 0 SCHIACCIA Sasso 10/95; 1 MACIGNO Sasso 12/75; 2 AVVOLGI Carta 10/95; 3 FOGLIO Carta 12/75; 4 TAGLIO Forbici 10/95; 5 SFORBICIATA Forbici 14/75. Each species has the two moves of its own type.
 - Species moves: FLAMEL [0,6], AQUO [1,4], LEAFO [2,5], RATTO [3,7].
 - Messages: a page is 2 lines of at most 26 chars. A turn emits at most 6 pages, fixed buffer 6 x 2 x 26 bytes. Overflow is a test failure, never a silent drop.
 
 ## Creatures
 
-- Species table append-only. 0 FLAMEL (Fuoco), 1 AQUO (Acqua), 2 LEAFO (Erba), 3 RATTO (Normale).
+- Species: 50 in `roster.rs`, append-only. 0 FLAMEL (Forbici), 1 AQUO (Carta), 2 LEAFO (Sasso), 3 RATTO (Forbici).
 - Base hp/atk/def/spd: FLAMEL 22/9/6/8, AQUO 20/6/7/6, LEAFO 23/8/7/7, RATTO 14/6/4/9.
 - Catch value: FLAMEL 60, AQUO 120, LEAFO 90, RATTO 180.
 - Stats, integer only: `stat(base, lv) = base * (lv + 9) / 10` (lv 1 = base, lv 5 = 1.4x, lv 10 = 1.9x). Applies to hp, atk, def, spd.
@@ -113,7 +113,7 @@ Status: decided, not yet implemented. Source: 45-expert brainstorm plus lead dec
 - Battle lower band (y 56..120): player sprite x=32..64, y=72..104; player panel x=72..144, y=64..88 (name, Lv, HP bar, "PS cur/max").
 - Command/move overlay x=152..240, y=56..116; cursor x=156, labels from x=168, max 8 chars. Overlay never covers messages.
 - HP colour: green >50%, yellow >20%, red otherwise. Numbers always shown for the player.
-- Each kind has a 3 px inner mark (triangle Fuoco, wave Acqua, leaf notch Erba, plain Normale), so kind is not hue-only. Creature sprites get a 1 px INK outline.
+- Creature sprites are hand-drawn 12x12 grids in `art.rs` (50 monsters, 10 heroes, 15 NPC), not generated. Each monster has its own silhouette; the type is shown by the body colour and by the move names, not by hue alone.
 - No text past x=232 or y=160.
 
 ## Tests to write

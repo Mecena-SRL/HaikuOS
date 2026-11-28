@@ -107,6 +107,64 @@ pub static ART: [[&str; SIZE]; 50] = [
     ["#.........#.", "##.#####.##.", "#ww#wwwww#ww", "#wwwwwwwwwww", "#wweewwwewww", "#wwwwwwwwwww", "#wwwwwwwwww#", "..#wwwwwww#.", "..#wwwwwww#.", "...#dddd#...", "............", "............"],
 ];
 
+/// Colori di ogni personaggio: (pelle, capelli, abiti). Per `HEROES` e `PEOPLE`.
+pub static HEROES: [[&str; SIZE]; 10] = [
+    // 0 ALBA, protagonista: spada, capelli castani.
+    ["...#hhhh#...", "..#hhhhhh#..", "..#hkkkkh#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#w.", ".#ooooooo#w.", ".#ooooooo#w.", "..#dd..dd#w.", "..#dd..dd#..", "..##....##..", "............"],
+    // 1 KAEL, cavaliere: elmo d'argento, scudo.
+    ["...#wwww#...", "..#wwwwww#..", "..#w#ee#w#..", "..#wwwwww#..", "...#kkkk#...", ".#wwoooow#..", ".#wwoooow#..", "..#oooooo#..", "..#dd..dd#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 2 MIRA, maga: cappello a punta viola.
+    ["....#yy#....", "...#oooo#...", "..#ooooo#...", "..#oooooo#..", "..#kekkek#..", "...#kkkk#...", "..#ooooooo#.", ".#oo#oo#oo#.", ".#o#oooo#o#.", "....#dd#....", "...#dd#.....", "............"],
+    // 3 BRUNN, nano: barba lunga, ascia.
+    ["...#hhhh#...", "..#hkkkkh#..", "..#kekkek#..", "..#hhhhhh#..", ".#hhhhhhhh#.", ".#oooooo#w..", ".#oooooo#w..", "..#oooo#ww..", "...#dd#dd...", "..#dd..dd#..", "..##....##..", "............"],
+    // 4 SELA, arciera: cappuccio verde, arco.
+    ["...#oooo#...", "..#oooooo#..", "..#ookkko#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#.w", ".#oooooooo#w", ".#oooooooo#w", "..#dd..dd#w.", "..#dd..dd#..", "..##....##..", "............"],
+    // 5 ORÉN, monaco: testa rasata, tunica arancio.
+    ["............", "...#kkkk#...", "..#kkkkkk#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#..", ".#oooyyoooo#", ".#ooooooooo#", "..#ooooooo#.", "..#dd..dd#..", "..##....##..", "............"],
+    // 6 VESPER, ladra: mantello nero, maschera.
+    ["..#########.", "..#dddddd#..", "..#dd#ddd#..", "..#dd##dd#..", "..#dddddd#..", "...#kkkk#...", ".#ddddddddd#", ".#dddddddd#.", ".#ddddddddd#", "..#dd..dd#..", "..##....##..", "............"],
+    // 7 LIORA, guaritrice: abito bianco, bastone con croce.
+    ["...#hhhh#..y", "..#hhhhhh#.y", "..#hkkkkh#y#", "..#kekkek#.y", "...#kkkk#.y.", "..#wwwwww#.y", ".#wwwwwwww#y", ".#wwwwwwww#.", ".#wwwwwwww#.", "..#ww..ww#..", "..##....##..", "............"],
+    // 8 TARN, uomo-lupo: orecchie, pelliccia grigia.
+    ["..#.....#...", ".#o#...#o#..", ".#ooo#ooo#..", ".#okekkeo#..", "..#kkkkkk#..", "..#oooooo#..", ".#oooooooo#.", ".#oooooooo#.", "..#oo..oo#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 9 NOX, studioso: occhiali, libro in mano.
+    ["...#hhhh#...", "..#hhhhhh#..", "..#hkkkkh#..", "..#k#e#e#k#.", "...#kkkk#...", "..#oooooo#..", ".#oooooooo#.", ".#ooowwoo#w#", ".#oooooo#ww#", "..#dd..dd#..", "..##....##..", "............"],
+];
+
+/// 15 NPC generici: contadini, guardie, bambini, anziani, mercanti.
+pub static PEOPLE: [[&str; SIZE]; 15] = [
+    // 0 Anziano con bastone.
+    ["...#wwww#...", "..#wwwwww#..", "..#wkkkkw#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#..", ".#oooooooo#.", ".#oooooooo#.", "..#oo#.#oo#.", "..#dd#.#dd#.", "..##....##..", "............"],
+    // 1 Bambina con fiocco.
+    ["..#yy#..#...", ".#hhhhhh#...", ".#hkkkkh#...", ".#kekkek#...", "..#kkkk#....", "..#oooooo#..", ".#oooooooo#.", "..#oooooo#..", "..#dd..dd#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 2 Guardia con lancia.
+    ["...#wwww#..w", "..#wwwwww#.w", "..#wkkkkw#w.", "..#kekkek#w.", "...#kkkk#w..", "..#oooooo#..", ".#oooooooo#.", ".#oooooooo#.", "..#dd..dd#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 3 Contadino con cappello di paglia.
+    ["..#yyyyyy#..", ".#yyyyyyyy#.", "#yyyyyyyyyy#", "..#kkkkkk#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#..", ".#oooooooo#.", "..#oooooo#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 4 Mercante con sacco.
+    ["...#hhhh#...", "..#hkkkkh#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#..", ".#ooooooo#yy", ".#ooooooo#yy", ".#oooooooo#.", "..#oooooo#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 5 Infermiera con croce rossa.
+    ["...#hhhh#...", "..#hhhhhh#..", "..#wkkkkw#..", "..#kekkek#..", "...#kkkk#...", "..#wwwwww#..", ".#wwwwwwww#.", ".#wwwewwww#.", "..#wwwwww#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 6 Ragazzo con berretto.
+    ["...#oooo#...", "..#oooooo#..", "..#kkkkkk#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#..", ".#oooooooo#.", ".#oooooooo#.", "..#oo..oo#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 7 Pescatrice con cesto.
+    ["...#hhhh#...", "..#hhhhhh#..", "..#hkkkkh#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#..", ".#oooooooo#.", "#ooooooooo##", "#yyyyyyyyy##", ".#yyyyyyy#..", "..##....##..", "............"],
+    // 8 Scolaro con zaino.
+    ["...#hhhh#...", "..#hhhhhh#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#..", "#.#oooooo#.#", "#ooooooooo#.", "#ooooooooo#.", "#.#oooooo#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 9 Fabbro con martello.
+    ["...#hhhh#...", "..#hhhhhh#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#..", ".#oooooooo#.", "#oooooooo#ww", "#oooooooo#w.", "..#oo..oo#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 10 Donna con cesto di frutta.
+    ["..#hhhhhh#..", ".#hhhhhhhh#.", ".#hkkkkkkh#.", ".#kekkkkek#.", "..#kkkkkk#..", "..#oooooo#..", ".#oooooooo#.", "#yyyyyyyyyy#", "#yyyyyyyyyy#", "..#dd..dd#..", "..##....##..", "............"],
+    // 11 Cuoco con cappello bianco.
+    ["...#wwww#...", "..#wwwwww#..", "..#wkkkkw#..", "..#kekkek#..", "...#kkkk#...", "..#wwwwww#..", ".#wwwwwwww#.", ".#wwwwwwww#.", "..#ww..ww#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 12 Pastore con bastone e mantello.
+    ["..#dddddd#..", ".#dhhhhhhd#.", ".#dkkkkkkd#.", "..#kekkek#..", "...#kkkk#...", ".#ddddddd#..", "#dddddddddd#", "#dddddddddd#", "#dd.dd.dd#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 13 Ufficiale con mantello rosso.
+    ["...#yyyy#...", "..#hhhhhh#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#..", ".#oooooooo#.", ".#ooyyyyoo#.", ".#oooooooo#.", "..#oo..oo#..", "..#dd..dd#..", "..##....##..", "............"],
+    // 14 Donna anziana con scialle.
+    ["...#wwww#...", "..#wwwwwww#.", "..#wkkkkw#..", "..#kekkek#..", "...#kkkk#...", "..#oooooo#..", ".#oooooooo#.", ".#oooooooo#.", "..#oo..oo#..", "..#dd..dd#..", "..##....##..", "............"],
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +175,16 @@ mod tests {
             for row in sp.iter() {
                 assert_eq!(row.len(), SIZE, "mostro {i}: riga {row:?}");
                 assert!(row.bytes().all(|b| b"#.oldew".contains(&b)), "mostro {i}: {row:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn people_are_12_by_12() {
+        for sp in HEROES.iter().chain(PEOPLE.iter()) {
+            for row in sp.iter() {
+                assert_eq!(row.len(), SIZE, "riga {row:?}");
+                assert!(row.bytes().all(|b| b"#.oldewkhy".contains(&b)), "{row:?}");
             }
         }
     }

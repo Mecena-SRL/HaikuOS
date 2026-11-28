@@ -1,7 +1,7 @@
 //! Disegno del gioco su `Canvas`, indipendente dal formato pixel. Tutto vettoriale
 //! (rettangoli e ellissi), nessuna immagine. `no_std`.
 
-use crate::art::{ART, SIZE};
+use crate::art::{ART, HEROES, PEOPLE, SIZE};
 use crate::battle::{Creature, Msg, Phase, MOVES};
 use crate::roster::SPECIES;
 use crate::world::{self, NpcKind, NPCS};
@@ -320,6 +320,60 @@ pub fn sheet<P: Pixel>(c: &mut Canvas<P>) {
         text(c, x + 4, y + ch - 12, 1, INK, SPECIES[i].name);
     }
 }
+
+/// Colori dei 25 personaggi: (pelle, capelli, abiti). Prima i 10 eroi, poi i 15 NPC.
+const LOOK: [(u32, u32, u32); 25] = [
+    (SKIN, 0xFF6B4226, 0xFF2F855A), (SKIN, 0xFF2D3748, 0xFFA0AEC0), (SKIN, 0xFFB7791F, 0xFF6B46C1),
+    (0xFFE0A77A, 0xFFC05621, 0xFF975A16), (SKIN, 0xFFD69E2E, 0xFF276749), (0xFFB7791F, 0xFF1A202C, 0xFFDD6B20),
+    (SKIN, 0xFF1A202C, 0xFF2D3748), (0xFFFFF5EB, 0xFFF6E05E, 0xFFEBF8FF), (SKIN, 0xFF718096, 0xFF4A5568),
+    (SKIN, 0xFF553C9A, 0xFF3182CE), (SKIN, 0xFFC05621, 0xFFD53F8C), (SKIN, 0xFF9C4221, 0xFF1A202C),
+    (SKIN, 0xFFA0AEC0, 0xFF744210), (SKIN, 0xFF2B6CB0, 0xFFC53030), (0xFFCBD5E0, 0xFFE2E8F0, 0xFF805AD5),
+    (SKIN, 0xFF6B4226, 0xFFECC94B), (0xFFB7791F, 0xFF2D3748, 0xFF38A169), (SKIN, 0xFF744210, 0xFF805AD5),
+    (SKIN, 0xFF1A202C, 0xFF319795), (SKIN, 0xFF4A5568, 0xFFD69E2E), (0xFFE0A77A, 0xFFF6E05E, 0xFF2B6CB0),
+    (0xFFB7791F, 0xFF2D3748, 0xFF975A16), (SKIN, 0xFF805AD5, 0xFFED8936), (SKIN, 0xFF1A202C, 0xFF38A169),
+    (SKIN, 0xFFA0AEC0, 0xFF553C9A),
+];
+
+/// Personaggio a tutta figura, dalla sagoma in `art` con i colori di `LOOK`.
+fn figure<P: Pixel>(c: &mut Canvas<P>, x0: usize, y0: usize, cell: usize, sp: &[&str; SIZE], look: (u32, u32, u32)) {
+    let (skin, hair, cloth) = look;
+    let shade = mix(cloth, INK, 90);
+    for (row, line) in sp.iter().enumerate() {
+        for (col, b) in line.bytes().enumerate() {
+            let px = match b {
+                b'#' | b'e' => INK,
+                b'k' => skin,
+                b'h' => hair,
+                b'o' => cloth,
+                b'd' => shade,
+                b'w' => 0xFFE2E8F0,
+                b'y' => CURSOR,
+                _ => continue,
+            };
+            c.rect(x0 + col * cell, y0 + row * cell, cell, cell, px);
+        }
+    }
+}
+
+/// Tavola personaggi: 10 eroi sopra, 15 NPC sotto.
+pub fn cast<P: Pixel>(c: &mut Canvas<P>) {
+    let (w, h) = (c.w, c.h);
+    c.rect(0, 0, w, h, PANEL);
+    let (cw, ch) = (w / 10, h / 4);
+    for i in 0..25 {
+        let (col, row) = if i < 10 { (i, 0) } else { ((i - 10) % 10, 1 + (i - 10) / 10) };
+        let (x, y) = (col * cw, row * ch);
+        c.rect(x + 2, y + 2, cw - 4, ch - 4, 0xFFE2E8F0);
+        let cell = (cw.min(ch) / 3 * 2 / SIZE).max(1);
+        let sp = if i < 10 { &HEROES[i] } else { &PEOPLE[i - 10] };
+        figure(c, x + cw / 2 - cell * SIZE / 2, y + 4, cell, sp, LOOK[i]);
+        let name = if i < 10 { HERO_NAMES[i] } else { PEOPLE_NAMES[i - 10] };
+        text(c, x + 4, y + ch - 12, 1, INK, name);
+    }
+}
+
+const HERO_NAMES: [&str; 10] = ["ALBA", "KAEL", "MIRA", "BRUNN", "SELA", "ORON", "VESPER", "LIORA", "TARN", "NOX"];
+const PEOPLE_NAMES: [&str; 15] = ["ANZIANO", "BAMBINA", "GUARDIA", "CONTADINO", "MERCANTE", "INFERMIERA", "RAGAZZO", "PESCATRICE", "SCOLARO", "FABBRO", "FRUTTIVENDOLA", "CUOCO", "PASTORE", "UFFICIALE", "NONNA"];
 
 /// Testo con font 3x5 (solo maiuscole, cifre e punteggiatura). `\n` va a capo.
 pub fn text<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, s: usize, col: u32, t: &str) {
