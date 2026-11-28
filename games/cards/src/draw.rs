@@ -329,68 +329,89 @@ impl Pic<'_> {
         }
     }
 
-    /// Figure napoletane vettoriali (8 fante, 9 cavallo, 10 re): sagome piene con volto, costume e dettagli.
+    /// Figure napoletane vettoriali (8 fante, 9 cavallo, 10 re): sagome con ombre, volto, costume e dettagli.
     pub fn figura(&mut self, cx: i32, cy: i32, r: u8, s: u8) {
         let u = 12;
         let veste = suit_color(true, s);
+        let ombra = dark(veste);
         let pelle = 0xFFE8B98A;
+        let pelle_ombra = 0xFFC9946A;
         let oro = GOLD;
         let scuro = 0xFF2B2B2B;
         let pizzo = 0xFFF8F8F0;
         let cuoio = 0xFF6B4A1E;
         let cavallo = 0xFFB07A3B;
+        let cavallo_ombra = 0xFF7A4E22;
         let crine = 0xFF4A2E12;
         let occhio = 0xFF2B1A0A;
-        // terreno
+        // terreno con striscia d'ombra
         self.rect(cx - 4 * u, cy + 6 * u, 8 * u, u / 2, cuoio);
+        self.rect(cx - 4 * u, cy + 6 * u + u / 2, 8 * u, 2, 0xFF4A3010);
         match r {
             8 => {
-                // fante: calzamaglia, scarpe, giubba con bottoni, cappello con piuma, coppa alzata
+                // fante: calzamaglia, scarpe con punta, giubba con ombra, colletto, cappello con piuma, coppa alzata
                 self.rect(cx - u, cy + 2 * u, u * 2 / 3, 4 * u, scuro);
                 self.rect(cx + u / 3, cy + 2 * u, u * 2 / 3, 4 * u, scuro);
-                self.rect(cx - u - 3, cy + 6 * u - 2, u + 3, 4, scuro);
-                self.rect(cx + u / 3, cy + 6 * u - 2, u + 3, 4, scuro);
+                self.poly(&[(cx - u - 3, cy + 6 * u - 2), (cx, cy + 6 * u - 2), (cx, cy + 6 * u + 2), (cx - u - 3, cy + 6 * u + 2)], 0xFF111111);
+                self.poly(&[(cx + u / 3, cy + 6 * u - 2), (cx + u + 3, cy + 6 * u - 2), (cx + u + 3, cy + 6 * u + 2), (cx + u / 3, cy + 6 * u + 2)], 0xFF111111);
                 self.poly(&[(cx - 2 * u, cy - u), (cx + 2 * u, cy - u), (cx + 2 * u - 2, cy + 2 * u), (cx - 2 * u + 2, cy + 2 * u)], veste);
+                self.poly(&[(cx + u / 2, cy - u), (cx + 2 * u, cy - u), (cx + 2 * u - 2, cy + 2 * u), (cx + u / 2, cy + 2 * u)], ombra);
                 self.rect(cx - 2 * u + 2, cy + u, 4 * u - 4, u / 3, oro);
                 for k in 0..3 {
-                    self.circle(cx, cy - u / 2 + k * u, 2, oro);
+                    self.circle(cx - u / 2, cy - u / 2 + k * u, 2, oro);
                 }
-                // colletto di pizzo
+                // colletto di pizzo a gorgiera
                 self.poly(&[(cx - u, cy - u), (cx + u, cy - u), (cx, cy - u / 3)], pizzo);
-                // braccio sinistro lungo il fianco
+                self.line(cx - u, cy - u, cx, cy - u / 3, 1, 0xFFB0B0B0);
+                // braccio sinistro lungo il fianco, mano con guanto
                 self.line(cx - 2 * u + 2, cy - u, cx - 3 * u, cy + u, u / 2, veste);
                 self.circle(cx - 3 * u, cy + u + 2, u / 3, pelle);
-                // braccio destro alzato con coppa
+                // braccio destro alzato con coppa dorata
                 self.line(cx + 2 * u - 2, cy - u, cx + 3 * u, cy - 4 * u, u / 2, veste);
                 self.circle(cx + 3 * u, cy - 4 * u, u / 3, pelle);
                 self.poly(&[(cx + 2 * u, cy - 7 * u), (cx + 4 * u, cy - 7 * u), (cx + 7 * u / 2, cy - 5 * u), (cx + 5 * u / 2, cy - 5 * u)], oro);
-                // testa, volto, cappello con piuma
+                self.line(cx + 2 * u, cy - 7 * u, cx + 4 * u, cy - 7 * u, 2, 0xFF8A6A00);
+                // capelli ricci ai lati, testa, volto
+                self.circle(cx - u, cy - 3 * u, 4, crine);
+                self.circle(cx + u, cy - 3 * u, 4, crine);
                 self.circle(cx, cy - 3 * u, u, pelle);
+                self.circle(cx + u - 2, cy - 3 * u + 2, u / 2, pelle_ombra);
                 self.circle(cx - u / 3, cy - 3 * u, 2, occhio);
                 self.circle(cx + u / 3, cy - 3 * u, 2, occhio);
+                self.circle(cx, cy - 3 * u + 4, 2, pelle_ombra);
                 self.line(cx - u / 3, cy - 2 * u + 3, cx + u / 3, cy - 2 * u + 3, 2, RED);
+                // berretto con piuma
                 self.poly(&[(cx - u - 2, cy - 3 * u), (cx - u, cy - 4 * u), (cx + u, cy - 4 * u), (cx + u + 2, cy - 3 * u)], veste);
                 self.line(cx + u, cy - 4 * u, cx + 2 * u, cy - 7 * u, 3, RED);
             }
             9 => {
-                // cavallo: corpo, collo con criniera, testa, quattro zampe, coda
-                self.poly(&[(cx - 4 * u, cy - u), (cx + 2 * u, cy - u), (cx + 3 * u, cy + u), (cx + u, cy + 2 * u), (cx - 3 * u, cy + 2 * u)], cavallo);
-                self.poly(&[(cx + u, cy - u), (cx + 3 * u, cy - u), (cx + 4 * u, cy - 4 * u), (cx + 2 * u, cy - 5 * u), (cx, cy - 3 * u)], cavallo);
-                self.poly(&[(cx + 2 * u, cy - 5 * u), (cx + 4 * u, cy - 4 * u), (cx + 6 * u, cy - 3 * u), (cx + 5 * u, cy - 2 * u), (cx + 3 * u, cy - 3 * u)], cavallo);
-                self.line(cx + 2 * u, cy - 5 * u, cx + u, cy - 2 * u, 4, crine);
-                self.circle(cx + 5 * u, cy - 3 * u, 2, occhio);
+                // cavallo: gambe con ombra sul lato lontano, corpo sfumato, collo con criniera, testa, sella
                 for x in [-3, -1, 1, 3] {
-                    self.rect(cx + x * u - u / 4, cy + 2 * u, u / 2, 4 * u, cavallo);
+                    let c = if x < 0 { cavallo_ombra } else { cavallo };
+                    self.rect(cx + x * u - u / 4, cy + 2 * u, u / 2, 4 * u, c);
                     self.rect(cx + x * u - u / 4 - 2, cy + 6 * u - 3, u / 2 + 4, 4, scuro);
                 }
-                self.line(cx - 4 * u, cy - u, cx - 6 * u, cy + 2 * u, 4, crine);
-                // cavaliere: busto, braccio teso verso la testa, cappello con piuma
-                // cavaliere ingrandito: busto largo, cintura, braccio con redini, testa grande, cappello con piuma
+                self.line(cx - 4 * u, cy - u, cx - 6 * u, cy + u, 4, crine);
+                self.line(cx - 6 * u, cy + u, cx - 6 * u + 2, cy + 3 * u, 3, crine);
+                self.poly(&[(cx - 4 * u, cy - u), (cx - 2 * u, cy - 2 * u), (cx + 2 * u, cy - 2 * u), (cx + 3 * u, cy), (cx + 2 * u, cy + 2 * u), (cx - 3 * u, cy + 2 * u)], cavallo);
+                self.poly(&[(cx - 3 * u, cy + u), (cx + 2 * u, cy + u), (cx + 2 * u, cy + 2 * u), (cx - 3 * u, cy + 2 * u)], cavallo_ombra);
+                self.poly(&[(cx - 2 * u, cy - 2 * u), (cx + u, cy - 2 * u), (cx + u, cy - u), (cx - 2 * u, cy - u)], oro);
+                self.poly(&[(cx + u, cy - 2 * u), (cx + 3 * u, cy - 2 * u), (cx + 4 * u, cy - 5 * u), (cx + 2 * u, cy - 6 * u), (cx, cy - 4 * u)], cavallo);
+                self.line(cx + 3 * u, cy - 6 * u, cx + u, cy - 2 * u, 4, crine);
+                self.poly(&[(cx + 2 * u, cy - 6 * u), (cx + 4 * u, cy - 5 * u), (cx + 6 * u, cy - 3 * u), (cx + 5 * u, cy - 2 * u), (cx + 3 * u, cy - 3 * u)], cavallo);
+                self.poly(&[(cx + 3 * u, cy - 3 * u), (cx + 5 * u, cy - 2 * u), (cx + 4 * u, cy - u), (cx + 2 * u, cy - 2 * u)], cavallo_ombra);
+                self.circle(cx + 4 * u, cy - 4 * u, 2, occhio);
+                self.poly(&[(cx + 2 * u, cy - 6 * u), (cx + 2 * u + 2, cy - 7 * u), (cx + 3 * u, cy - 6 * u)], cavallo);
+                // cavaliere ingrandito: busto con ombra, cintura, braccio con redini, testa, cappello con piuma
                 self.poly(&[(cx - 3 * u / 2, cy - 5 * u), (cx + 3 * u / 2, cy - 5 * u), (cx + 3 * u / 2, cy - u), (cx - 3 * u / 2, cy - u)], veste);
+                self.poly(&[(cx + u / 2, cy - 5 * u), (cx + 3 * u / 2, cy - 5 * u), (cx + 3 * u / 2, cy - u), (cx + u / 2, cy - u)], ombra);
                 self.rect(cx - 3 * u / 2, cy - u, 3 * u, u / 2, oro);
                 self.line(cx + 3 * u / 2, cy - 4 * u, cx + 3 * u, cy - 3 * u, u / 2 + 2, veste);
                 self.circle(cx + 3 * u, cy - 3 * u, u / 2, pelle);
+                self.circle(cx - u, cy - 7 * u, u, crine);
+                self.circle(cx + u, cy - 7 * u, u, crine);
                 self.circle(cx, cy - 7 * u, u * 5 / 4, pelle);
+                self.circle(cx + u / 2, cy - 6 * u, u / 2, pelle_ombra);
                 self.circle(cx - u / 3, cy - 7 * u - 3, 2, occhio);
                 self.circle(cx + u / 3, cy - 7 * u - 3, 2, occhio);
                 self.line(cx - u / 3, cy - 6 * u + 2, cx + u / 3, cy - 6 * u + 2, 2, RED);
@@ -398,29 +419,38 @@ impl Pic<'_> {
                 self.line(cx, cy - 9 * u, cx - u, cy - 11 * u, 4, veste);
             }
             _ => {
-                // re: mantello azzurro con pieghe, veste rossa con ermellino, scettro, corona
+                // re: mantello azzurro con pieghe, veste rossa con ombra, ermellino, scettro, barba, corona
                 self.poly(&[(cx - 3 * u, cy + 5 * u), (cx + 3 * u, cy + 5 * u), (cx + 2 * u, cy - 2 * u), (cx - 2 * u, cy - 2 * u)], BLUE);
+                self.poly(&[(cx + u, cy + 5 * u), (cx + 3 * u, cy + 5 * u), (cx + 2 * u, cy - 2 * u), (cx + u, cy - 2 * u)], 0xFF0E1F5B);
                 self.line(cx - 2 * u, cy - u, cx - 3 * u, cy + 5 * u, 2, 0xFF0E1F5B);
                 self.line(cx + 2 * u, cy - u, cx + 3 * u, cy + 5 * u, 2, 0xFF0E1F5B);
                 self.poly(&[(cx - u, cy - 2 * u), (cx + u, cy - 2 * u), (cx + 2 * u, cy + 4 * u), (cx - 2 * u, cy + 4 * u)], RED);
+                self.poly(&[(cx + u / 2, cy - 2 * u), (cx + u, cy - 2 * u), (cx + 2 * u, cy + 4 * u), (cx + u, cy + 4 * u)], ombra);
                 self.rect(cx - u, cy - 2 * u, 2 * u, u / 2, oro);
                 for k in 0..3 {
                     self.circle(cx, cy - u + k * u, 2, oro);
                 }
+                // ermellino: fascia bianca con piccole code nere
                 self.rect(cx - 2 * u, cy + 4 * u - 2, 4 * u, u / 3, pizzo);
+                for k in 0..5 {
+                    self.circle(cx - 2 * u + k * u, cy + 4 * u + 2, 1, scuro);
+                }
                 // scettro in mano destra, mano sinistra al fianco
                 self.line(cx + 2 * u, cy - u, cx + 3 * u, cy + 3 * u, 3, oro);
                 self.circle(cx + 3 * u, cy + 3 * u, u / 3, pelle);
                 self.circle(cx + 3 * u, cy - u, 3, oro);
                 self.line(cx - 2 * u, cy - u, cx - 3 * u, cy + u, u / 2, RED);
                 self.circle(cx - 3 * u, cy + u + 2, u / 3, pelle);
-                // testa con barba, occhi, corona
+                // testa con barba e baffi, occhi, corona
                 self.circle(cx, cy - 4 * u, u, pelle);
+                self.circle(cx + u / 2, cy - 3 * u, u / 2, pelle_ombra);
                 self.poly(&[(cx - u, cy - 4 * u), (cx + u, cy - 4 * u), (cx + u / 2, cy - 2 * u), (cx - u / 2, cy - 2 * u)], crine);
+                self.line(cx - u / 2, cy - 3 * u + 3, cx + u / 2, cy - 3 * u + 3, 2, crine);
                 self.circle(cx - u / 3, cy - 4 * u, 2, occhio);
                 self.circle(cx + u / 3, cy - 4 * u, 2, occhio);
                 self.poly(&[(cx - u, cy - 6 * u), (cx - u, cy - 8 * u), (cx - u / 2, cy - 7 * u), (cx, cy - 8 * u), (cx + u / 2, cy - 7 * u), (cx + u, cy - 8 * u), (cx + u, cy - 6 * u)], oro);
-                // spada al fianco
+                self.circle(cx, cy - 7 * u, 2, RED);
+                // spada al fianco con elsa
                 self.line(cx + 2 * u + 4, cy + u, cx + 4 * u, cy + 5 * u, 3, 0xFFE0E0E0);
                 self.rect(cx + 2 * u - 2, cy + u - 4, u + 4, 4, oro);
             }
@@ -455,6 +485,11 @@ impl Pic<'_> {
 }
 
 /// Mescola due colori ARGB: `a` = peso di `s` (0..255).
+/// Versione più scura del colore (metà di ogni canale), per le ombre.
+pub fn dark(c: u32) -> u32 {
+    0xFF00_0000 | ((c & 0x00FF_FFFF) >> 1 & 0x007F_7F7F)
+}
+
 pub fn mix(d: u32, s: u32, a: u32) -> u32 {
     let ch = |sh: u32| {
         let (x, y) = ((d >> sh) & 255, (s >> sh) & 255);
