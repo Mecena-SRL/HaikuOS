@@ -3,9 +3,14 @@
 version = 4
 
 [[package]]
+name = "haiku-engine"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-gui"
 version = "0.1.0"
 dependencies = [
+ "haiku-engine",
  "sysapps",
 ]
 
@@ -17,6 +22,7 @@ dependencies = [
  "haiku-memcore",
  "haiku-office",
  "haiku-ps2",
+ "wilkanoid",
 ]
 
 [[package]]
@@ -33,4 +39,8 @@ version = "0.1.0"
 
 [[package]]
 name = "sysapps"
+version = "0.1.0"
+
+[[package]]
+name = "wilkanoid"
 version = "0.1.0"

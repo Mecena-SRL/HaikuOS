@@ -136,3 +136,13 @@ impl Pointer {
         self.queue.pop_front()
     }
 }
+
+/// Traduce un evento per i giochi nel comando di Wilkanoid, per uno schermo `w` x `h` logico.
+/// Uso: `game.input(input::to_cmd(ev, w, h))`.
+pub fn to_cmd(ev: GameEvent, w: i32, h: i32) -> wilkanoid::Cmd {
+    let e = match ev {
+        GameEvent::Click { x, y } => wilkanoid::Event::Click { x, y },
+        GameEvent::Esc => wilkanoid::Event::Esc,
+    };
+    wilkanoid::cmd_for(e, w, h)
+}
