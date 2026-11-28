@@ -64,15 +64,19 @@ impl Frame<'_> {
     /// Rettangolo arrotondato con gradiente verticale `top`→`bot` e opacità `alpha` (0..=256).
     #[allow(clippy::too_many_arguments)]
     pub fn rr_a(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, r: i32, top: u32, bot: u32, alpha: u32) {
-        let r = r.clamp(0, ((x1 - x0).min(y1 - y0)) / 2);
-        let (r2, h) = (r * r, (y1 - y0).max(1));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        // raggio al massimo metà del lato minore, senza clamp (che va in panic se min > max)
+        let r = r.max(0).min(((x1 - x0).min(y1 - y0) - 1) / 2);
+        let (r2, h) = (r * r, y1 - y0);
         for y in y0.max(0)..y1.min(self.h as i32) {
             let t = ((y - y0) * 256 / h) as u32;
             let col = mix(top, bot, t);
-            let cy = y.clamp(y0 + r, y1 - 1 - r);
+            let cy = y.max(y0 + r).min(y1 - 1 - r);
             let dy = y - cy;
             for x in x0.max(0)..x1.min(self.w as i32) {
-                let cx = x.clamp(x0 + r, x1 - 1 - r);
+                let cx = x.max(x0 + r).min(x1 - 1 - r);
                 let d2 = (x - cx) * (x - cx) + dy * dy;
                 let cov = if r == 0 { 256 } else { (128 + (r2 - d2) * 128 / r).clamp(0, 256) };
                 let a = (cov as u32 * alpha) >> 8;
@@ -130,6 +134,16 @@ mod tests {
         let mut small = [0u32; 4];
         let mut f2 = Frame { w: 2, h: 2, px: &mut small };
         f2.disc_a(0, 0, 5, 0xFFFF_FFFF, 256); // quasi tutto fuori: non deve andare in panic
+    }
+
+    #[test]
+    fn rounded_rect_small_and_degenerate_do_not_panic() {
+        let mut buf = [0u32; 20 * 20];
+        let mut f = Frame { w: 20, h: 20, px: &mut buf };
+        f.rr_a(0, 0, 10, 10, 5, 0xFFFF_FFFF, 0xFFFF_FFFF, 256);
+        f.rr_a(0, 0, 20, 20, 10, 0xFFFF_FFFF, 0xFFFF_FFFF, 256);
+        f.rr_a(0, 0, 10, 2, 4, 0xFFFF_FFFF, 0xFFFF_FFFF, 256);
+        f.rr_a(10, 0, 5, 10, 2, 0xFFFF_FFFF, 0xFFFF_FFFF, 256);
     }
 
     #[test]

@@ -89,15 +89,19 @@ fn sweep(b: &mut Body, m: &Map, d: Fx, horizontal: bool) -> bool {
     false
 }
 
-/// Un tick fisso di simulazione: gravità, poi X, poi Y. Non dipende dal tempo reale.
-pub fn step(b: &mut Body, m: &Map) {
-    // Un corpo nato dentro un solido viene spinto su di 1 px alla volta (al massimo 16 px).
-    for _ in 0..16 {
+/// Da chiamare una sola volta alla creazione: spinge su di 1 px alla volta un corpo nato dentro
+/// un solido (al massimo `max_px` px). Non è nel passo di simulazione, così non si ripete a ogni tick.
+pub fn unstick(b: &mut Body, m: &Map, max_px: i32) {
+    for _ in 0..max_px {
         if !m.hits(to_px(b.x), to_px(b.y), b.w, b.h) {
             break;
         }
         b.y -= ONE;
     }
+}
+
+/// Un tick fisso di simulazione: gravità, poi X, poi Y. Non dipende dal tempo reale.
+pub fn step(b: &mut Body, m: &Map) {
     b.vy = (b.vy + GRAVITY).min(MAX_FALL);
     sweep(b, m, b.vx, true);
     let falling = b.vy > 0;
@@ -230,6 +234,7 @@ mod tests {
         let m = Map { w: W, h: H, tile: 16, cells: &cells };
         // nato dentro il pavimento (riga 5 = y 80..96)
         let mut b = Body { x: px(16), y: px(84), w: 8, h: 8, ..Default::default() };
+        unstick(&mut b, &m, 16);
         step(&mut b, &m);
         assert!(!m.hits(to_px(b.x), to_px(b.y), b.w, b.h));
         for _ in 0..200 {
