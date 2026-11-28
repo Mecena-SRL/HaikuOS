@@ -112,6 +112,22 @@ impl Fb {
         unsafe { core::ptr::write_volatile(p as *mut u32, c) }
     }
 
+    /// Mescola il colore `c` sul pixel esistente con copertura `a` (antialiasing dei vettoriali).
+    fn mix(&self, x: i32, y: i32, a: u8, c: u32) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        let p = (self.back + (y as usize * self.w as usize + x as usize) * 4) as *mut u32;
+        let old = unsafe { core::ptr::read_volatile(p) };
+        let a = a as u32;
+        let ch = |sh: u32| {
+            let (o, n) = ((old >> sh) & 0xFF, (c >> sh) & 0xFF);
+            (o * (255 - a) + n * a) / 255
+        };
+        let out = (ch(16) << 16) | (ch(8) << 8) | ch(0);
+        unsafe { core::ptr::write_volatile(p, out) }
+    }
+
     /// Riempie un rettangolo fisico (ritagliato) nel buffer di lavoro, riga per riga.
     fn span(&self, x: i32, y: i32, w: i32, h: i32, c: u32) {
         let x0 = x.max(0);
@@ -191,6 +207,56 @@ impl<'a> Scaled<'a> {
 impl<'a> Canvas for Scaled<'a> {
     fn rounded(&self) -> bool {
         true
+    }
+
+    /// Backend antialiasato: vfont e angoli usano `blend`.
+    fn smooth(&self) -> bool {
+        true
+    }
+
+    /// Pixel logico con copertura `a`, mescolato sul buffer (ogni pixel logico è `scale`×`scale`).
+    fn blend(&mut self, x: i32, y: i32, a: u8, t: Tok) {
+        let c = col(self.pal, t);
+        let s = self.fb.scale;
+        for dy in 0..s {
+            for dx in 0..s {
+                self.fb.mix(x * s + dx, y * s + dy, a, c);
+            }
+        }
+    }
+
+    /// Rettangolo con angoli di raggio `radius` (logici), bordi antialiasati a due livelli.
+    fn rect_rounded(&mut self, r: Rect, radius: i32, t: Tok) {
+        let rad = radius.clamp(0, r.w.min(r.h) / 2);
+        if rad == 0 {
+            return self.fill(r, t);
+        }
+        // Corpo pieno (le fasce tra gli angoli), poi i quattro angoli pixel per pixel.
+        self.fill(Rect::new(r.x, r.y + rad, r.w, r.h - 2 * rad), t);
+        self.fill(Rect::new(r.x + rad, r.y, r.w - 2 * rad, rad), t);
+        self.fill(Rect::new(r.x + rad, r.y + r.h - rad, r.w - 2 * rad, rad), t);
+        let (rr, r2, ri2) = (rad * rad, rad * rad, (rad - 1) * (rad - 1));
+        for j in 0..rad {
+            for i in 0..rad {
+                // Centro del cerchio d'angolo; distanza al quadrato del centro del pixel (×4).
+                let (cx, cy) = (rad * 2 - 1, rad * 2 - 1);
+                let (dx, dy) = (2 * i + 1 - cx, 2 * j + 1 - cy);
+                let d2 = (dx * dx + dy * dy) / 4;
+                let a = if d2 <= ri2 { 255 } else if d2 <= r2 { 128 } else { 0 };
+                let _ = rr;
+                if a == 0 {
+                    continue;
+                }
+                for (px, py) in [
+                    (r.x + i, r.y + j),
+                    (r.x + r.w - 1 - i, r.y + j),
+                    (r.x + i, r.y + r.h - 1 - j),
+                    (r.x + r.w - 1 - i, r.y + r.h - 1 - j),
+                ] {
+                    self.blend(px, py, a as u8, t);
+                }
+            }
+        }
     }
 
     fn rich(&self) -> bool {
