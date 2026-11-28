@@ -14,10 +14,10 @@ pub const MAX_BALLS: usize = 3;
 /// Centri dei paraurti in px.
 pub const BUMPERS: [V; 4] = [(40, 90), (75, 75), (105, 100), (70, 120)];
 
-const R: i64 = 3 * FP; // raggio pallina
-const BUMPER_R: i64 = 8 * FP;
-const SENSOR_R: i64 = 6 * FP;
-const SENSORS: [V; 3] = [(30, 30), (60, 22), (90, 30)];
+pub const R: i64 = 3 * FP; // raggio pallina
+pub const BUMPER_R: i64 = 8 * FP;
+pub const SENSOR_R: i64 = 6 * FP;
+pub const SENSORS: [V; 3] = [(30, 30), (60, 22), (90, 30)];
 const SENSOR_ALL: u8 = 0b111;
 const SUB: i64 = 8; // sottopassi per tick: niente tunneling
 const GRAVITY: i64 = 13; // ~0.05 px/tick²
@@ -30,16 +30,16 @@ const FLIP_LEN: i64 = 28 * FP;
 const FLIP_SPEED: i64 = 20; // gradi per tick
 const LANE: V = (149 * FP, 215 * FP);
 const MULTI_AT: u32 = 5000;
-const WALLS: [[i64; 4]; 7] = [
+pub const WALLS: [[i64; 4]; 7] = [
     [1, 1, 159, 1],       // soffitto
     [1, 1, 1, 200],       // sinistra
     [159, 1, 159, 232],   // destra
     [1, 200, 48, 232],    // uscita sinistra
-    [159, 200, 116, 232], // uscita destra
+    [138, 200, 116, 232], // uscita destra
     [138, 44, 138, 240],  // divisorio corsia
     [138, 14, 156, 40],   // guida corsia -> sinistra
 ];
-const KICKERS: [[i64; 4]; 2] = [[30, 170, 48, 200], [112, 170, 128, 198]];
+pub const KICKERS: [[i64; 4]; 2] = [[30, 170, 48, 200], [112, 170, 128, 198]];
 /// Seno in gradi 0..=90, scala FP.
 const SIN: [i64; 91] = [
     0, 4, 9, 13, 18, 22, 27, 31, 36, 40, 44, 49, 53, 58, 62, 66, 71, 75, 79, 83, 88, 92, 96, 100,
@@ -68,7 +68,12 @@ pub struct Flip {
 impl Flip {
     /// Punta del flipper in FP.
     pub fn tip(&self) -> V {
-        let (c, s) = sin_cos(self.ang);
+        self.tip_at(self.ang)
+    }
+
+    /// Punta alla rotazione `ang` (per sottopasso).
+    pub fn tip_at(&self, ang: i64) -> V {
+        let (c, s) = sin_cos(ang);
         (self.pivot.0 + FLIP_LEN * c / FP, self.pivot.1 + FLIP_LEN * s / FP)
     }
 }
@@ -99,6 +104,15 @@ pub struct Pinball {
     pub charge: i64,
     multi_done: bool,
     prev_plunger: bool,
+    ball_pts: u32,
+    /// Mondo corrente: 0 porto, 1 mare aperto, 2 sala del faro.
+    pub world: u8,
+    /// Passo della missione della guardiana (0..3), sensori nell'ordine SENSORS.
+    pub mission: u8,
+    /// Sensori in cui la pallina si trova ora (rilevamento per ingresso).
+    inside: u8,
+    /// Contatore di tick: anima luci e pulsazioni (solo grafica).
+    pub clock: u32,
 }
 
 impl Pinball {
@@ -118,6 +132,11 @@ impl Pinball {
             charge: 0,
             multi_done: false,
             prev_plunger: false,
+            ball_pts: 0,
+            world: 0,
+            mission: 0,
+            inside: 0,
+            clock: 0,
         };
         p.reset();
         p
@@ -132,15 +151,24 @@ impl Pinball {
         self.charge = 0;
         self.multi_done = false;
         self.prev_plunger = false;
+        self.ball_pts = 0;
+        self.world = 0;
+        self.mission = 0;
+        self.inside = 0;
         self.state = State::Ready;
         self.balls = [Ball::default(); MAX_BALLS];
         self.balls[0] = Ball { pos: LANE, vel: (0, 0), live: true };
+        for f in self.flips.iter_mut() {
+            f.ang = f.rest;
+            f.dps = 0;
+        }
     }
 
     pub fn tick(&mut self, i: Input) {
         if self.state == State::Over {
             return;
         }
+        self.clock = self.clock.wrapping_add(1);
         self.flippers(i);
         match self.state {
             State::Ready => {
@@ -156,8 +184,9 @@ impl Pinball {
     }
 
     fn launch(&mut self) {
-        self.balls[0].vel = (0, -(4 + self.charge / 10) * FP);
+        self.balls[0].vel = (0, -(5 + self.charge / 10) * FP);
         self.charge = 0;
+        self.ball_pts = 0;
         self.state = State::Playing;
     }
 
@@ -171,9 +200,9 @@ impl Pinball {
 
     fn physics(&mut self) {
         let fl = self.flips;
-        let ends = [fl[0].tip(), fl[1].tip()];
         let mut pts: u32 = 0;
         let mut lit = self.lit;
+        let mut inside = self.inside;
         for bi in 0..MAX_BALLS {
             let mut b = self.balls[bi];
             if !b.live {
@@ -183,43 +212,100 @@ impl Pinball {
             b.vel = (clamp(b.vel.0), clamp(b.vel.1));
             b.vel.0 -= b.vel.0 / 512; // attrito lieve
             b.vel.1 -= b.vel.1 / 512;
-            for _ in 0..SUB {
+            for k in 0..SUB {
                 b.pos.0 += b.vel.0 / SUB;
                 b.pos.1 += b.vel.1 / SUB;
                 for w in WALLS {
                     let (a, c) = px(w);
                     hit_seg(&mut b, a, c, None, E_WALL);
                 }
-                for (f, t) in fl.iter().zip(ends) {
-                    hit_seg(&mut b, f.pivot, t, Some((f.pivot, f.dps)), E_WALL);
+                for f in fl.iter() {
+                    // la pala ruota durante il tick: ogni sottopasso usa la sua posa
+                    let a = f.ang - f.dps + f.dps * (k + 1) / SUB;
+                    hit_seg(&mut b, f.pivot, f.tip_at(a), Some((f.pivot, f.dps)), E_WALL);
                 }
                 for c in BUMPERS {
                     if hit_circle(&mut b, (c.0 * FP, c.1 * FP), BUMPER_R, E_BUMPER) {
-                        pts += 100;
+                        pts += 100 * (self.world as u32 + 1);
                     }
                 }
                 for k in KICKERS {
                     let (a, c) = px(k);
+                    let before = b.vel;
                     if let Some(n) = hit_seg(&mut b, a, c, None, E_KICK) {
-                        b.vel = (b.vel.0 + n.0 * KICK / FP, b.vel.1 + n.1 * KICK / FP);
-                        pts += 10;
+                        if -dot(before, n) > 2 * FP {
+                            b.vel = (b.vel.0 + n.0 * KICK / FP, b.vel.1 + n.1 * KICK / FP);
+                            pts += 10;
+                        }
                     }
                 }
-            }
-            for (j, s) in SENSORS.iter().enumerate() {
-                let (dx, dy) = (b.pos.0 - s.0 * FP, b.pos.1 - s.1 * FP);
-                if dx * dx + dy * dy < SENSOR_R * SENSOR_R && (lit & (1u8 << j)) == 0 {
-                    lit |= 1 << j;
-                    pts += 200;
+                // ogni impulso può superare VMAX dentro il sottopasso: limita subito
+                for (j, s) in SENSORS.iter().enumerate() {
+                    let bit = 1u8 << j;
+                    let (dx, dy) = (b.pos.0 - s.0 * FP, b.pos.1 - s.1 * FP);
+                    if dx * dx + dy * dy >= SENSOR_R * SENSOR_R {
+                        inside &= !bit;
+                        continue;
+                    }
+                    if inside & bit != 0 {
+                        continue; // già dentro: niente doppio conteggio
+                    }
+                    inside |= bit;
+                    if lit & bit == 0 {
+                        lit |= bit;
+                        pts += 200;
+                    }
+                    // la missione avanza su ogni ingresso, anche se il sensore era già acceso
+                    if j as u8 == self.mission {
+                        self.mission += 1;
+                        pts += 500;
+                        if self.mission == 3 {
+                            // missione compiuta: la porta di marea si apre sul mondo successivo
+                            self.mission = 0;
+                            self.world = (self.world + 1) % 3;
+                            pts += 2000;
+                            lit = 0;
+                        }
+                    }
                 }
+                b.vel = (clamp(b.vel.0), clamp(b.vel.1));
             }
             if b.pos.1 > (TABLE_H + 3) * FP {
                 b.live = false;
             }
             self.balls[bi] = b;
         }
+        // palline contro palline: urto elastico a masse uguali
+        for i in 0..MAX_BALLS {
+            for j in i + 1..MAX_BALLS {
+                let (mut a, mut c) = (self.balls[i], self.balls[j]);
+                if !a.live || !c.live {
+                    continue;
+                }
+                let d = (a.pos.0 - c.pos.0, a.pos.1 - c.pos.1);
+                let d2 = d.0 * d.0 + d.1 * d.1;
+                if d2 >= (2 * R) * (2 * R) {
+                    continue;
+                }
+                let n = unit(d, d2);
+                let mid = ((a.pos.0 + c.pos.0) / 2, (a.pos.1 + c.pos.1) / 2);
+                a.pos = (mid.0 + n.0 * R / FP, mid.1 + n.1 * R / FP);
+                c.pos = (mid.0 - n.0 * R / FP, mid.1 - n.1 * R / FP);
+                let rel = (a.vel.0 - c.vel.0, a.vel.1 - c.vel.1);
+                if dot(rel, n) < 0 {
+                    let r = bounce(rel, n, E_BUMPER);
+                    let dv = ((r.0 - rel.0) / 2, (r.1 - rel.1) / 2);
+                    a.vel = (a.vel.0 + dv.0, a.vel.1 + dv.1);
+                    c.vel = (c.vel.0 - dv.0, c.vel.1 - dv.1);
+                }
+                self.balls[i] = a;
+                self.balls[j] = c;
+            }
+        }
         self.lit = lit;
+        self.inside = inside;
         self.score += pts * self.mult;
+        self.ball_pts += pts;
         if self.lit == SENSOR_ALL {
             self.lit = 0;
             self.mult = (self.mult + 1).min(5);
@@ -236,17 +322,19 @@ impl Pinball {
     /// Due palline extra nei posti liberi, una volta per partita.
     fn multiball(&mut self) {
         self.multi_done = true;
-        let mut spawn = [(-3 * FP, -6 * FP), (3 * FP, -6 * FP)].into_iter();
+        let mut spawn = [((66 * FP, 150 * FP), (-3 * FP, -6 * FP)), ((74 * FP, 150 * FP), (3 * FP, -6 * FP))].into_iter();
         for b in self.balls.iter_mut().filter(|b| !b.live) {
             match spawn.next() {
-                Some(v) => *b = Ball { pos: (70 * FP, 150 * FP), vel: v, live: true },
+                Some((pos, vel)) => *b = Ball { pos, vel, live: true },
                 None => break,
             }
         }
     }
 
     fn lose_ball(&mut self) {
-        self.score += 500 * self.mult; // bonus fine pallina
+        if self.ball_pts > 0 {
+            self.score += 500 * self.mult; // bonus fine pallina, solo se ha fatto punti
+        }
         self.lives -= 1;
         if self.lives == 0 {
             self.state = State::Over;
@@ -346,8 +434,9 @@ fn hit_circle(b: &mut Ball, c: V, rad: i64, e: i64) -> bool {
     if dot(b.vel, n) >= 0 {
         return false;
     }
+    let hard = -dot(b.vel, n) > 2 * FP; // almeno 2 px/tick di velocità d'urto
     b.vel = bounce(b.vel, n, e);
-    true
+    hard
 }
 
 #[cfg(test)]
@@ -433,10 +522,10 @@ mod tests {
     fn rollover_scores_once() {
         let mut g = ball(30, 30, 0, 0);
         g.tick(Input::default());
-        assert_eq!(g.score, 200);
+        assert_eq!(g.score, 700, "200 del sensore più 500 della missione");
         assert_eq!(g.lit, 0b001);
         g.tick(Input::default());
-        assert_eq!(g.score, 200, "un sensore non paga due volte");
+        assert_eq!(g.score, 700, "un sensore non paga due volte");
     }
 
     #[test]
@@ -479,6 +568,92 @@ mod tests {
         let high = g.high;
         g.reset();
         assert_eq!((g.score, g.lives, g.high), (0, 3, high));
+    }
+
+    #[test]
+    fn sensors_in_order_complete_mission_and_change_world() {
+        let mut g = Pinball::new();
+        for j in 0..3 {
+            let s = SENSORS[j];
+            g.balls[0] = Ball { pos: (s.0 * FP, s.1 * FP), vel: (0, 0), live: true };
+            g.state = State::Playing;
+            g.tick(Input::default());
+        }
+        assert_eq!(g.world, 1);
+        assert_eq!(g.mission, 0);
+    }
+
+    #[test]
+    fn out_of_order_hits_do_not_block_mission() {
+        let mut g = Pinball::new();
+        g.state = State::Playing;
+        for j in [1usize, 0, 1] {
+            let s = SENSORS[j];
+            g.balls[0] = Ball { pos: (s.0 * FP, s.1 * FP), vel: (0, 0), live: true };
+            g.tick(Input::default());
+        }
+        assert_eq!(g.mission, 2, "il sensore 1 deve far avanzare la missione dopo il sensore 0");
+    }
+
+    #[test]
+    fn balls_do_not_overlap() {
+        let mut g = ball(70, 150, 0, 0);
+        g.balls[1] = Ball { pos: (70 * FP, 150 * FP), vel: (0, 0), live: true };
+        g.tick(Input::default());
+        let (a, c) = (g.balls[0].pos, g.balls[1].pos);
+        let d2 = (a.0 - c.0).pow(2) + (a.1 - c.1).pow(2);
+        assert!(d2 >= (2 * R - FP / 4).pow(2), "palline compenetrate: {d2}");
+    }
+
+    #[test]
+    fn launch_clears_the_lane() {
+        let mut g = Pinball::new();
+        let hold = Input { plunger: true, ..Input::default() };
+        for _ in 0..40 {
+            g.tick(hold);
+        }
+        g.tick(Input::default());
+        let mut top = i64::MAX;
+        for _ in 0..200 {
+            g.tick(Input::default());
+            top = top.min(g.balls[0].pos.1);
+            assert!(g.balls[0].live);
+        }
+        assert!(top < 150 * FP, "la pallina non esce dalla corsia");
+    }
+
+    #[test]
+    fn immediate_drain_pays_no_bonus() {
+        let mut g = ball(80, 250, 0, 0);
+        g.tick(Input::default());
+        assert_eq!(g.score, 0);
+    }
+
+    #[test]
+    fn resting_ball_on_bumper_does_not_score() {
+        let mut g = ball(70, 95, 0, 0);
+        for _ in 0..2000 {
+            g.tick(Input::default());
+        }
+        assert!(g.score < 1000, "punti da pallina appoggiata: {}", g.score);
+    }
+
+    #[test]
+    fn speed_is_capped_after_impulses() {
+        let mut g = Pinball::new();
+        let mut seed: u64 = 7;
+        for _ in 0..20_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let bits = seed >> 33;
+            let inp = Input { left: bits & 1 == 1, right: bits & 2 == 2, plunger: bits & 4 == 4 };
+            if g.state == State::Over {
+                g.reset();
+            }
+            g.tick(inp);
+            for b in g.balls.iter().filter(|b| b.live) {
+                assert!(b.vel.0.abs() <= VMAX && b.vel.1.abs() <= VMAX, "velocità oltre VMAX: {:?}", b.vel);
+            }
+        }
     }
 
     #[test]
