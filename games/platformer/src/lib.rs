@@ -4,6 +4,7 @@
 
 pub mod bot;
 pub mod levels;
+pub mod music;
 pub mod render;
 
 pub const SUB: i32 = 16;

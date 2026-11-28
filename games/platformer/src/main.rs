@@ -23,6 +23,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--play") => return interactive(),
+        Some("--musica") => {
+            // `--musica N file.wav`: un giro della canzone dell'ambientazione N (1..5).
+            let n: usize = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(1);
+            return write_song(args.get(3).map_or("musica.wav", String::as_str), n.clamp(1, 5) - 1);
+        }
         Some("--shot-lvl") => {
             // `--shot-lvl N file.ppm [W H]`: fotogramma dopo 300 frame del bot sul livello N (da 1).
             let n: usize = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(1);
@@ -32,9 +37,11 @@ fn main() {
             };
             return shot_lvl(args.get(3).map_or("lvl.ppm", String::as_str), n.clamp(1, LEVELS.len()) - 1, size);
         }
-        Some(flag @ ("--shot-title" | "--shot-play" | "--shot-pause")) => {
+        Some(flag @ ("--shot-title" | "--shot-play" | "--shot-pause" | "--shot-intro" | "--shot-levels")) => {
             let screen = match flag {
                 "--shot-title" => Screen::Title,
+                "--shot-intro" => Screen::Intro,
+                "--shot-levels" => Screen::Levels,
                 "--shot-play" => Screen::Play,
                 _ => Screen::Pause,
             };
@@ -107,15 +114,33 @@ fn interactive() {
     let mut fb = vec![0u32; BENCH_W * BENCH_H];
     let mut scr = vec![0u32; render::scratch_len(BENCH_W, BENCH_H)];
     let mut screen = Screen::Title;
-    menu_text(screen);
+    let (mut sel, mut intro) = (0usize, 0usize);
+    menu_text(screen, sel);
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let key = line.trim();
         match screen {
-            Screen::Title | Screen::Pause => match on_menu_key(screen, key) {
+            Screen::Title | Screen::Pause | Screen::Levels => match on_menu_key(screen, &mut sel, key) {
+                Next::Go(Screen::Intro) => {
+                    intro = 0;
+                    screen = Screen::Intro;
+                }
+                Next::Go(Screen::Play) if screen != Screen::Pause => {
+                    (k, g, bot) = (0, Game::from_src(LEVELS[0]), Bot::default());
+                    screen = Screen::Play;
+                }
                 Next::Go(s) => screen = s,
                 Next::Quit => break,
                 Next::Stay => {}
             },
+            Screen::Intro => {
+                if key.is_empty() {
+                    intro += 1;
+                    if intro >= platformer_intro_len() {
+                        (k, g, bot) = (0, Game::from_src(LEVELS[0]), Bot::default());
+                        screen = Screen::Play;
+                    }
+                }
+            }
             Screen::Play => match key {
                 "p" => screen = Screen::Pause,
                 "q" => break,
@@ -131,7 +156,7 @@ fn interactive() {
             },
         }
         render::draw(&g, &mut fb, &mut scr, BENCH_W, BENCH_H);
-        overlay(&mut Fb::new(&mut fb, BENCH_W, BENCH_H), screen);
+        overlay(&mut Fb::new(&mut fb, BENCH_W, BENCH_H), screen, sel, intro);
         if screen == Screen::Play {
             println!(
                 "livello {}: {:?}, punteggio {}, vite {}",
@@ -141,9 +166,13 @@ fn interactive() {
                 g.lives
             );
         } else {
-            menu_text(screen);
+            menu_text(screen, sel);
         }
     }
+}
+
+fn platformer_intro_len() -> usize {
+    screen::INTRO.len()
 }
 
 fn shot(path: &str, screen: Screen, size: Option<(usize, usize)>) {
@@ -155,7 +184,7 @@ fn shot(path: &str, screen: Screen, size: Option<(usize, usize)>) {
     let mut fb = vec![0u32; w * h];
     let mut scr = vec![0u32; render::scratch_len(w, h)];
     render::draw(&g, &mut fb, &mut scr, w, h);
-    overlay(&mut Fb::new(&mut fb, w, h), screen);
+    overlay(&mut Fb::new(&mut fb, w, h), screen, 0, 0);
     write_ppm(path, &fb, w, h);
     println!("fotogramma {w}x{h} scritto in {path}");
 }
@@ -172,6 +201,30 @@ fn shot_lvl(path: &str, idx: usize, size: Option<(usize, usize)>) {
     render::draw(&g, &mut fb, &mut scr, w, h);
     write_ppm(path, &fb, w, h);
     println!("livello {} scritto in {path}", idx + 1);
+}
+
+fn write_song(path: &str, idx: usize) {
+    use platformer::music::{loop_len, sample, SONGS, SR};
+    let song = &SONGS[idx];
+    let n = loop_len(song) as u32;
+    let mut out = Vec::with_capacity(44 + n as usize * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + n * 2).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&SR.to_le_bytes());
+    out.extend_from_slice(&(SR * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(n * 2).to_le_bytes());
+    for i in 0..n as u64 {
+        out.extend_from_slice(&sample(song, i).to_le_bytes());
+    }
+    std::fs::write(path, out).expect("scrittura WAV");
+    println!("canzone {} scritta in {path}", idx + 1);
 }
 
 fn write_ppm(path: &str, fb: &[u32], w: usize, h: usize) {
