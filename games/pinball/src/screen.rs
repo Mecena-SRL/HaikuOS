@@ -11,6 +11,21 @@ pub enum Screen {
     Play,
     Pause,
     Over,
+    Scores,
+}
+
+/// Stato dell'interfaccia: schermata, voce scelta nel titolo, classifica (la più alta per prima).
+#[derive(Clone, Copy)]
+pub struct Ui {
+    pub screen: Screen,
+    pub sel: usize,
+    pub top: [u32; 5],
+}
+
+impl Ui {
+    pub fn new(screen: Screen) -> Self {
+        Ui { screen, sel: 0, top: [0; 5] }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -23,9 +38,7 @@ pub enum Next {
 /// Titolo: invio avvia. Pausa: `r` o invio riprende. Fine: `r` o invio ricomincia. `q` esce.
 pub fn on_menu_key(s: Screen, key: &str) -> Next {
     match (s, key) {
-        (Screen::Play, _) => Next::Stay,
-        (_, "q") => Next::Quit,
-        (Screen::Title, _) => Next::Go(Screen::Play),
+        (Screen::Pause | Screen::Over, "q") => Next::Quit,
         (Screen::Pause | Screen::Over, "r" | "") => Next::Go(Screen::Play),
         _ => Next::Stay,
     }
@@ -395,28 +408,57 @@ fn hud(g: &Pinball, out: &mut Vec<Prim>) {
 }
 
 /// Pannello di menu centrato nel tavolo, con il contenuto della schermata.
-fn overlay(g: &Pinball, s: Screen, out: &mut Vec<Prim>) {
+fn overlay(g: &Pinball, ui: &Ui, out: &mut Vec<Prim>) {
     let c = (80.0, 120.0);
+    let s = ui.screen;
     out.push(p(Shape::Rect(c, (62.0, 48.0), 5.0), [0.9, 0.55, 0.2]));
     out.push(p(Shape::Rect(c, (60.0, 46.0), 4.0), [0.04, 0.05, 0.12]));
     match s {
         Screen::Title => {
             let x = 80.0 - word_width("LAMPLIGHT", 14.0) / 2.0;
             word(out, "LAMPLIGHT", x, 30.0, 14.0, FLIP_UP);
-            // il triangolo di avvio pulsa, come invito
-            let pulse = 0.6 + 0.4 * (g.clock as f32 * 0.08).sin().abs();
-            out.push(Prim { s: tri([(68.0, 88.0), (68.0, 112.0), (88.0, 100.0)]), col: FLIP_UP, a: pulse });
+            // tre voci a icona: gioca, classifica, esci
+            for i in 0..3usize {
+                let y = 96.0 + i as f32 * 14.0;
+                let on = i == ui.sel;
+                out.push(p(Shape::Rect((61.0, y), (31.0, 5.5), 2.5), if on { FLIP_UP } else { [0.12, 0.16, 0.30] }));
+                let ink = if on { DARK } else { [0.6, 0.7, 0.9] };
+                match i {
+                    0 => out.push(p(tri([(52.0, y - 3.0), (52.0, y + 3.0), (58.0, y)]), ink)),
+                    1 => {
+                        out.push(p(Shape::Rect((50.0, y + 1.5), (1.2, 1.5), 0.3), ink));
+                        out.push(p(Shape::Rect((55.0, y), (1.2, 3.0), 0.3), ink));
+                        out.push(p(Shape::Rect((60.0, y - 1.5), (1.2, 4.5), 0.3), ink));
+                    }
+                    _ => {
+                        out.push(p(Shape::Seg((48.0, y - 3.0), (58.0, y + 3.0), 0.8), ink));
+                        out.push(p(Shape::Seg((58.0, y - 3.0), (48.0, y + 3.0), 0.8), ink));
+                    }
+                }
+            }
             // la guardiana Mabel: cappello, testa e corpo
             out.push(p(Shape::Rect((121.0, 113.0), (7.0, 8.0), 2.0), [0.2, 0.25, 0.4]));
             out.push(p(Shape::Circ((121.0, 100.0), 4.5), [0.95, 0.8, 0.65]));
             out.push(p(tri([(111.0, 96.0), (131.0, 96.0), (121.0, 86.0)]), [0.7, 0.2, 0.25]));
-            // lanterna di Mabel: l'alone respira
             let breath = 0.06 + 0.06 * (g.clock as f32 * 0.05).sin().abs();
             out.push(Prim { s: Shape::Circ((121.0, 100.0), 9.0), col: [1.0, 0.85, 0.5], a: breath });
+        }
+        Screen::Scores => {
+            out.push(p(Shape::Rect((80.0, 90.0), (50.0, 1.2), 1.0), KICK));
+            for (i, sc) in ui.top.iter().enumerate() {
+                let y = 102.0 + i as f32 * 12.0;
+                let top = ui.top[0].max(1) as f32;
+                let len = (*sc as f32 / top) * 70.0;
+                out.push(p(Shape::Rect((30.0 + len / 2.0, y), (len / 2.0 + 0.5, 3.0), 1.5), mix(UNLIT, HUD, 1.0 - i as f32 * 0.18)));
+                if *sc > 0 {
+                    digits(out, *sc, 33.0 + len, y - 3.5, 7.0, HUD);
+                }
+            }
         }
         Screen::Pause => {
             out.push(p(Shape::Rect((74.0, 110.0), (3.0, 11.0), 1.0), FLIP_UP));
             out.push(p(Shape::Rect((86.0, 110.0), (3.0, 11.0), 1.0), FLIP_UP));
+            out.push(p(Shape::Rect((80.0, 132.0), (36.0, 1.5), 1.5), KICK));
         }
         Screen::Over => {
             let w = digits_width(g.score, 12.0);
@@ -426,10 +468,10 @@ fn overlay(g: &Pinball, s: Screen, out: &mut Vec<Prim>) {
             out.push(p(Shape::Rect((c.0, 113.0), (18.0, 1.0), 1.0), if record { LIT } else { UNLIT }));
             let w = digits_width(g.high, 6.0);
             digits(out, g.high, c.0 - w / 2.0, 116.0, 6.0, if record { LIT } else { UNLIT });
+            out.push(p(Shape::Rect((80.0, 132.0), (36.0, 1.5), 1.5), KICK));
         }
         Screen::Play => {}
     }
-    out.push(p(Shape::Rect((80.0, 132.0), (36.0, 1.5), 1.5), KICK));
 }
 
 /// Renderer con cache: il livello statico si ridisegna solo al cambio di risoluzione o di mondo.
@@ -445,7 +487,8 @@ impl Renderer {
     }
 
     /// Fotogramma `w`×`h`, qualsiasi risoluzione. Il tavolo è centrato in proporzione, con bordi neri.
-    pub fn frame(&mut self, g: &Pinball, screen: Screen, w: usize, h: usize) -> Frame {
+    pub fn frame(&mut self, g: &Pinball, ui: &Ui, w: usize, h: usize) -> Frame {
+        let screen = ui.screen;
         let s = (w as f32 / TABLE_W as f32).min(h as f32 / TABLE_H as f32);
         let m = Map {
             s,
@@ -477,7 +520,7 @@ impl Renderer {
                 *c = [c[0] * 0.35, c[1] * 0.35, c[2] * 0.35];
             }
             let mut ov = Vec::with_capacity(48);
-            overlay(g, screen, &mut ov);
+            overlay(g, ui, &mut ov);
             paint(&mut self.buf, w, h, m, &ov);
         }
         let px = self
@@ -490,8 +533,8 @@ impl Renderer {
 }
 
 /// Fotogramma singolo, senza cache (per gli screenshot).
-pub fn render(g: &Pinball, screen: Screen, w: usize, h: usize) -> Frame {
-    Renderer::new().frame(g, screen, w, h)
+pub fn render(g: &Pinball, ui: &Ui, w: usize, h: usize) -> Frame {
+    Renderer::new().frame(g, ui, w, h)
 }
 
 fn word_width(text: &str, cell_h: f32) -> f32 {
@@ -500,11 +543,24 @@ fn word_width(text: &str, cell_h: f32) -> f32 {
 }
 
 /// Testo dei menu per il terminale.
-pub fn menu_text(s: Screen, g: &Pinball) {
-    match s {
-        Screen::Title => println!("PINBALL\nINVIO per iniziare. Gioco: z sinistra, m destra, invio leva, q esce"),
+pub fn menu_text(ui: &Ui, g: &Pinball) {
+    match ui.screen {
+        Screen::Title => {
+            let voci = ["GIOCA", "CLASSIFICA", "ESCI"];
+            println!("LAMPLIGHT. w su, s giù, invio scegli:");
+            for (i, v) in voci.iter().enumerate() {
+                println!("{} {}", if i == ui.sel { ">" } else { " " }, v);
+            }
+        }
+        Screen::Scores => {
+            println!("CLASSIFICA");
+            for (i, sc) in ui.top.iter().enumerate() {
+                println!("{}. {}", i + 1, sc);
+            }
+            println!("un tasto per tornare");
+        }
         Screen::Pause => println!("PAUSA: r riprendi, q esci"),
-        Screen::Over => println!("FINE: punti {}  record {}. INVIO ricomincia, q esci", g.score, g.high),
+        Screen::Over => println!("FINE: punti {}  record {}. invio ricomincia, m menu, q esci", g.score, g.high),
         Screen::Play => {}
     }
 }
@@ -514,18 +570,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn titolo_pausa_fine_e_tasti() {
-        assert_eq!(on_menu_key(Screen::Title, ""), Next::Go(Screen::Play));
-        assert_eq!(on_menu_key(Screen::Title, "q"), Next::Quit);
+    fn pausa_e_fine_tasti() {
         assert_eq!(on_menu_key(Screen::Pause, "r"), Next::Go(Screen::Play));
         assert_eq!(on_menu_key(Screen::Pause, "x"), Next::Stay);
         assert_eq!(on_menu_key(Screen::Over, ""), Next::Go(Screen::Play));
+        assert_eq!(on_menu_key(Screen::Pause, "q"), Next::Quit);
     }
 
     #[test]
     fn fotogramma_a_ogni_risoluzione() {
         for (w, h) in [(320, 480), (800, 480), (1920, 1080)] {
-            let f = render(&Pinball::new(), Screen::Play, w, h);
+            let f = render(&Pinball::new(), &Ui::new(Screen::Play), w, h);
             assert_eq!((f.w, f.h, f.px.len()), (w, h, w * h));
         }
     }
@@ -534,8 +589,8 @@ mod tests {
     fn fine_mostra_punteggio() {
         let mut g = Pinball::new();
         g.score = 1234;
-        let a = render(&g, Screen::Over, 160, 240);
-        let b = render(&Pinball::new(), Screen::Over, 160, 240);
+        let a = render(&g, &Ui::new(Screen::Over), 160, 240);
+        let b = render(&Pinball::new(), &Ui::new(Screen::Over), 160, 240);
         assert_ne!(a.px, b.px);
     }
 }
@@ -549,10 +604,11 @@ mod bench {
     #[ignore]
     fn bench_frame() {
         let g = Pinball::new();
+        let ui = Ui::new(Screen::Play);
         let t = std::time::Instant::now();
         let mut r = Renderer::new();
         for _ in 0..50 {
-            std::hint::black_box(r.frame(&g, Screen::Play, 800, 480));
+            std::hint::black_box(r.frame(&g, &ui, 800, 480));
         }
         println!("BENCH pinball 800x480 (cache) {:.1} us/frame", t.elapsed().as_secs_f64() * 1e6 / 50.0);
     }

@@ -1,13 +1,15 @@
 //! Host: senza argomenti misura 600000 frame (bot); con `N` ne misura N; con `--play` gioca a terminale
-//! (titolo, gioco, pausa, fine); con `--shot-title|--shot-play|--shot-pause|--shot-over <file.ppm> [W H]`
-//! scrive un fotogramma vettoriale (default 1920×1080).
+//! (menu, gioco, pausa, fine, classifica); con `--shot-title|--shot-play|--shot-pause|--shot-over|--shot-scores
+//! <file.ppm> [W H]` scrive un fotogramma vettoriale (default 1920×1080).
+//! La classifica sta in `PINBALL_SCORES` (default `pinball_scores.txt`), i cinque punteggi più alti.
 //! Il rendering sta in `screen.rs` (std); il core `pinball` è `no_std`.
 
 mod screen;
 
 use pinball::{Input, Pinball, State, BUMPERS, FP, TABLE_H, TABLE_W};
-use screen::{menu_text, on_menu_key, render, Next, Screen};
+use screen::{menu_text, on_menu_key, render, Next, Screen, Ui};
 use std::io::{self, BufRead};
+use std::path::PathBuf;
 use std::time::Instant;
 
 const COLS: usize = 40;
@@ -65,17 +67,94 @@ fn ascii(g: &Pinball) -> String {
     grid.iter().map(|row| std::str::from_utf8(row).unwrap_or("")).collect::<Vec<_>>().join("\n")
 }
 
-/// Gioco a terminale: invio avanza di un secondo (60 frame) col bot; `p` pausa, `q` esce.
+fn score_path() -> PathBuf {
+    std::env::var("PINBALL_SCORES").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("pinball_scores.txt"))
+}
+
+/// Cinque punteggi più alti, dal più alto. File mancante = classifica vuota.
+fn load_top() -> [u32; 5] {
+    let mut v: Vec<u32> = std::fs::read_to_string(score_path())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect();
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    let mut top = [0u32; 5];
+    for (slot, sc) in top.iter_mut().zip(v) {
+        *slot = sc;
+    }
+    top
+}
+
+/// Registra un punteggio in classifica e lo salva. Ritorna la classifica aggiornata.
+fn save_score(score: u32) -> [u32; 5] {
+    let mut top = load_top();
+    if score == 0 {
+        return top;
+    }
+    let mut v: Vec<u32> = top.iter().copied().filter(|&s| s > 0).collect();
+    v.push(score);
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    v.truncate(5);
+    let text: String = v.iter().map(|s| format!("{s}\n")).collect();
+    if let Err(e) = std::fs::write(score_path(), text) {
+        eprintln!("classifica non salvata: {e}");
+    }
+    top = [0; 5];
+    for (slot, sc) in top.iter_mut().zip(v) {
+        *slot = sc;
+    }
+    top
+}
+
+/// Fine partita: salva il punteggio e mostra la schermata di fine.
+fn end_game(g: &Pinball, ui: &mut Ui) {
+    ui.top = save_score(g.score);
+    ui.screen = Screen::Over;
+}
+
+/// Gioco a terminale. Menu: `w`/`s` scelgono, invio conferma. In gioco: `z` sinistra, `m` destra,
+/// invio tira la leva, `p` pausa; altri tasti avanzano di un secondo col bot. `q` esce.
 fn interactive() {
     let mut g = Pinball::new();
-    let (mut charge, mut games, mut f) = (0u32, 0u32, 0u32);
-    let mut screen = Screen::Title;
-    menu_text(screen, &g);
+    let mut ui = Ui::new(Screen::Title);
+    ui.top = load_top();
+    let (mut charge, mut f) = (0u32, 0u32);
+    menu_text(&ui, &g);
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let key = line.trim();
-        match screen {
+        match ui.screen {
+            Screen::Title => match key {
+                "w" => ui.sel = ui.sel.saturating_sub(1),
+                "s" => ui.sel = (ui.sel + 1).min(2),
+                "" => match ui.sel {
+                    0 => {
+                        g.reset();
+                        ui.screen = Screen::Play;
+                    }
+                    1 => ui.screen = Screen::Scores,
+                    _ => break,
+                },
+                "q" => break,
+                _ => {}
+            },
+            Screen::Scores => ui.screen = Screen::Title,
+            Screen::Pause => match on_menu_key(Screen::Pause, key) {
+                Next::Go(s) => ui.screen = s,
+                Next::Quit => break,
+                Next::Stay => {}
+            },
+            Screen::Over => match key {
+                "" | "r" => {
+                    g.reset();
+                    ui.screen = Screen::Play;
+                }
+                "m" => ui.screen = Screen::Title,
+                "q" => break,
+                _ => {}
+            },
             Screen::Play => match key {
-                "p" => screen = Screen::Pause,
+                "p" => ui.screen = Screen::Pause,
                 "q" => break,
                 "z" | "m" | "" => {
                     // comandi umani: z sinistra, m destra, invio leva (tenuta, poi rilascio)
@@ -87,41 +166,29 @@ fn interactive() {
                     for _ in 0..60 {
                         g.tick(inp);
                         if g.state == State::Over {
-                            games += 1;
-                            screen = Screen::Over;
+                            end_game(&g, &mut ui);
                             break;
                         }
                     }
-                    if key.is_empty() {
+                    if key.is_empty() && ui.screen == Screen::Play {
                         g.tick(Input::default());
                     }
                 }
                 _ => {
                     for _ in 0..60 {
                         if step(&mut g, &mut charge, f) {
-                            games += 1;
-                            screen = Screen::Over;
+                            end_game(&g, &mut ui);
                             break;
                         }
                         f = f.wrapping_add(1);
                     }
                 }
             },
-            _ => match on_menu_key(screen, key) {
-                Next::Go(s) => {
-                    if s == Screen::Play && screen == Screen::Over {
-                        g.reset();
-                    }
-                    screen = s;
-                }
-                Next::Quit => break,
-                Next::Stay => {}
-            },
         }
-        if screen == Screen::Play {
-            println!("{}\npunti {}  vite {}  record {}  partite {games}", ascii(&g), g.score, g.lives, g.high);
+        if ui.screen == Screen::Play {
+            println!("{}\npunti {}  vite {}  record {}", ascii(&g), g.score, g.lives, g.high);
         } else {
-            menu_text(screen, &g);
+            menu_text(&ui, &g);
         }
     }
 }
@@ -129,14 +196,15 @@ fn interactive() {
 fn shot(path: &str, screen: Screen, size: (usize, usize)) {
     let mut g = Pinball::new();
     let mut charge = 0u32;
-    // il titolo si mostra sul primo stato di gioco, senza partita avviata
-    let warm = if screen == Screen::Title { 0 } else { 600 };
+    // il titolo e la classifica si mostrano senza partita avviata
+    let warm = if matches!(screen, Screen::Title | Screen::Scores) { 0 } else { 600 };
     for f in 0..warm {
         if step(&mut g, &mut charge, f) {
             break;
         }
     }
-    let im = render(&g, screen, size.0, size.1);
+    let ui = Ui { screen, sel: 0, top: load_top() };
+    let im = render(&g, &ui, size.0, size.1);
     let mut out = std::fs::File::create(path).expect("impossibile creare il file");
     im.write_ppm(&mut out).expect("scrittura fallita");
     println!("fotogramma {}x{} scritto in {path}", im.w, im.h);
@@ -173,7 +241,8 @@ fn main() {
                 "--shot-play" => shot(path, Screen::Play, size),
                 "--shot-pause" => shot(path, Screen::Pause, size),
                 "--shot-over" => shot(path, Screen::Over, size),
-                _ => eprintln!("uso: pinball [N] | --play | --shot-title|--shot-play|--shot-pause|--shot-over <file.ppm> [W H]"),
+                "--shot-scores" => shot(path, Screen::Scores, size),
+                _ => eprintln!("uso: pinball [N] | --play | --shot-*<file.ppm> [W H]"),
             }
         }
         [_, n] => bench(n.parse().unwrap_or(600_000)),
