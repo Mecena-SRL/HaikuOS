@@ -26,7 +26,7 @@ Prima macchina: GBA (288 KB RAM, file system da 8 KB). Poi ARM64/AMD64 senza cam
 | Formato proprio binario | No | Non serve: il testo semplice è leggibile anche fuori dall'OS. |
 
 Regole del formato v1:
-- Solo byte. Il testo è Latin-1/ASCII. **Da verificare**: caratteri accentati nel font GBA.
+- Solo byte. Encoding unico: **UTF-8** (senza BOM). `write_docx` e `write_odt` rifiutano testo non UTF-8 o con byte di controllo (ammessi solo TAB e LF; CR incluso) prima di creare lo ZIP, così l'XML resta sempre valido. **Da verificare**: caratteri accentati nel font GBA.
 - Fine riga = LF. In lettura CRLF e CR diventano LF. In scrittura si scrive sempre LF.
 - Nessuna intestazione, nessun metadato. Un file `.txt` si apre con qualsiasi editor.
 - Dimensione massima: 8 KB (un file del file system).
@@ -49,7 +49,8 @@ Limite: il GBA non ha memoria per ZIP e XML completi. La compatibilità piena pa
 
 - `office/src/inflate.rs`: DEFLATE (RFC 1951) senza allocazioni. Test su blocchi fissi, dinamici e stored.
 - `office/src/zip.rs`: lettura ZIP (stored e DEFLATE). Scrittura stored con CRC-32. Il CRC non si verifica in lettura (**da verificare**).
-- `office/src/formats.rs`: lettura del testo di `.docx` e `.odt`; scrittura di un docx e un odt minimi di solo testo.
+- `office/src/formats.rs`: lettura del testo di `.docx` e `.odt`; scrittura di un docx e un odt minimi di solo testo. Paragrafi vuoti (`<w:p/>`, `<text:p/>`) diventano a capo; `<text:s text:c="N"/>` dà N spazi. Test su fixture `blank_lines.*` create da LibreOffice (non da Word).
+- Entità XML in lettura (docx, odt, pptx, xlsx, ods): `&amp; &lt; &gt; &quot; &apos;`, `&#NNN;` e `&#xHH;` decodificati in UTF-8. Un `&` senza `;` valido è testo; un'entità sconosciuta si copia com'è.
 - Verifica: LibreOffice apre i nostri docx e odt e ne estrae il testo corretto. Il nostro lettore legge docx e odt creati da LibreOffice.
 - Da verificare: caratteri accentati (il file di test usa UTF-8 nei byte, non Latin-1; resta da controllare sul font GBA e sulle suite Apple).
 - `office/src/pdf.rs`: PDF in sola lettura. Flussi FlateDecode, font semplici (1 byte per codice) e Type0/Identity-H (2 byte), con ToUnicode (bfchar, bfrange). Verificato su un PDF creato da LibreOffice e su uno scritto a mano.
@@ -69,7 +70,7 @@ Limite: il GBA non ha memoria per ZIP e XML completi. La compatibilità piena pa
 
 - `Text<N>`: buffer fisso di `N` byte, nessuna allocazione, solo `core`.
 - Operazioni: `load`, `bytes`, `insert`, `backspace`, `delete`, `left`, `right`, `up`, `down`, `line_col`, `lines`, `line`.
-- Errori espliciti: `Full` (nessuno spazio, il contenuto non cambia) e `BadChar` (CR in inserimento).
+- Errori tipizzati `text::Error` (usati da `zip`, `formats`, `slides`, `sheet`): `BufferTooSmall`, `Corrupt`, `InvalidChar`, `TooLong`, `OutOfGrid`, `Full`, con messaggio in italiano (`Display`). `read_xlsx` non cambia il foglio su errore. `pdf.rs` e `slides::slide` restano su `Option` (**da fare**). Su errore di `load` e `load_csv` il contenuto precedente resta invariato.
 - Il modulo non conosce il file system: legge e scrive solo byte. Chi lo usa passa i byte da `Fs` (`gba/src/fs.rs`).
 
 Test host (8, tutti ok):
