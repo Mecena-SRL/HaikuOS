@@ -52,15 +52,42 @@ pub static MOVES: [Move; 8] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Creature {
     pub sp: usize,
+    pub lv: u8,
+    /// Esperienza totale: il livello L richiede L^3.
+    pub xp: u16,
     pub hp: i32,
 }
 
+/// Statistica intera al livello `lv`: `base * (lv + 9) / 10`.
+pub fn stat(base: i32, lv: u8) -> i32 {
+    base * (lv as i32 + 9) / 10
+}
+
 impl Creature {
+    /// Creatura al livello `lv`, con PS al massimo.
+    pub fn at(sp: usize, lv: u8) -> Self {
+        let mut c = Self { sp, lv, xp: 0, hp: 0 };
+        c.hp = c.max_hp();
+        c
+    }
+    /// Creatura di livello 5 (livello iniziale).
     pub fn new(sp: usize) -> Self {
-        Self { sp, hp: SPECIES[sp].hp }
+        Self::at(sp, 5)
     }
     pub fn s(&self) -> &'static Species {
         &SPECIES[self.sp]
+    }
+    pub fn max_hp(&self) -> i32 {
+        stat(self.s().hp, self.lv)
+    }
+    pub fn atk(&self) -> i32 {
+        stat(self.s().atk, self.lv)
+    }
+    pub fn def(&self) -> i32 {
+        stat(self.s().def, self.lv)
+    }
+    pub fn spd(&self) -> i32 {
+        stat(self.s().spd, self.lv)
     }
 }
 
@@ -162,7 +189,7 @@ fn eff(m: Kind, d: Kind) -> i32 {
 
 pub fn damage(a: &Creature, mv: usize, d: &Creature) -> i32 {
     let m = &MOVES[mv];
-    let base = a.s().atk * m.power / (d.s().def + 4);
+    let base = a.atk() * m.power / (d.def() + 4);
     (base * eff(m.kind, d.s().kind) / 100).max(1)
 }
 
@@ -190,11 +217,11 @@ impl Battle {
     pub fn turn(&mut self, me: &mut Creature, a: Act, rng: &mut Rng) {
         self.msg.clear();
         match a {
-            Act::Run if self.trainer => return self.say("NON PUOI FUGGIRE DA UN ALLENATORE!"),
+            Act::Run if self.trainer => return self.say("NON PUOI FUGGIRE\nDA UN ALLENATORE!"),
             Act::Run => return self.finish(Outcome::Ran, "SEI FUGGITO!"),
-            Act::Catch if self.trainer => return self.say("NON PUOI RUBARE LE CREATURE ALTRUI!"),
+            Act::Catch if self.trainer => return self.say("NON PUOI RUBARE\nLE CREATURE ALTRUI!"),
             Act::Catch => {
-                let max = self.foe.s().hp;
+                let max = self.foe.max_hp();
                 let rate = 30 + (max - self.foe.hp) * 60 / max;
                 if rng.below(100) < rate as u32 {
                     return self.finish(Outcome::Caught, "CATTURATO!");
@@ -213,7 +240,7 @@ impl Battle {
     fn exchange(&mut self, me: &mut Creature, mine: Option<usize>, rng: &mut Rng) {
         let foe_move = self.foe.s().moves[rng.below(2) as usize];
         let (mut p, mut f) = (*me, self.foe);
-        let p_first = p.s().spd >= f.s().spd;
+        let p_first = p.spd() >= f.spd();
         for step in 0..2 {
             let by_me = (step == 0) == p_first;
             let Some(mv) = (if by_me { mine } else { Some(foe_move) }) else { continue };

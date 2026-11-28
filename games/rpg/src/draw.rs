@@ -135,7 +135,7 @@ fn map_view<P: Pixel>(c: &mut Canvas<P>, g: &Game, ox: usize, oy: usize, ts: usi
     for n in NPCS.iter().filter(|n| n.map == g.map) {
         let col = match n.kind {
             NpcKind::Nurse => WHITE,
-            NpcKind::Trainer if g.beaten => 0xFF4A4A5A,
+            NpcKind::Trainer if g.flags & (1u8 << (n.map - 1)) != 0 => 0xFF4A4A5A,
             NpcKind::Trainer => 0xFF805AD5,
             NpcKind::Talk => CURSOR,
         };
@@ -261,7 +261,7 @@ fn dialog_box<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, w: usize, h: usiz
 /// Riquadro di stato di una creatura: nome, barra HP.
 fn panel<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, pw: usize, cr: &Creature, s: usize) {
     let ph = 19 * s;
-    let max = cr.s().hp;
+    let max = cr.max_hp();
     c.rect(x, y, pw, ph, PANEL);
     c.frame(x, y, pw, ph, INK);
     text(c, x + 2 * s, y + 2 * s, s, INK, cr.s().name);
@@ -396,6 +396,17 @@ mod tests {
         for n in NPCS.iter() {
             for ch in n.text.chars().filter(|&c| c != '|' && c != ' ') {
                 assert_ne!(glyph(ch), [0; 5], "missing glyph {ch:?} in {}", n.text);
+            }
+        }
+    }
+
+    #[test]
+    fn npc_pages_fit_two_lines_of_26() {
+        for n in NPCS.iter() {
+            for page in n.text.split('|') {
+                for line in page.split('\n') {
+                    assert!(line.chars().count() <= 26, "too long: {line}");
+                }
             }
         }
     }

@@ -59,7 +59,8 @@ pub struct Game {
     pub n: usize,
     pub active: usize,
     pub balls: u32,
-    pub beaten: bool,
+    /// Bit 0: allenatore 1 battuto (sblocca il Percorso 2); bit 1: allenatore 2 battuto.
+    pub flags: u8,
     pub text: &'static str,
     pub page: usize,
     pub pending: Option<usize>,
@@ -82,7 +83,7 @@ impl Game {
             n: 1,
             active: 0,
             balls: 5,
-            beaten: false,
+            flags: 0,
             text: "",
             page: 0,
             pending: None,
@@ -130,6 +131,12 @@ impl Game {
         if !world::walkable(self.map, nx, ny) || world::npc_at(self.map, nx, ny).is_some() {
             return;
         }
+        if self.map == 1 && (nx, ny) == (15, 6) && self.flags & 1 == 0 {
+            self.text = "SENTIERO CHIUSO.";
+            self.page = 0;
+            self.mode = Mode::Talk;
+            return;
+        }
         self.x = nx;
         self.y = ny;
         match world::tile(self.map, nx, ny) {
@@ -159,19 +166,24 @@ impl Game {
         self.page = 0;
         self.mode = Mode::Talk;
         self.text = match npc.kind {
-            NpcKind::Trainer if self.beaten => "HAI VINTO! BEL COMBATTIMENTO.",
+            NpcKind::Trainer if self.trainer_done(npc.map) => "HAI VINTO!|BEL COMBATTIMENTO.",
             _ => npc.text,
         };
         match npc.kind {
             NpcKind::Nurse => self.heal(),
-            NpcKind::Trainer if !self.beaten => self.pending = Some(i),
+            NpcKind::Trainer if !self.trainer_done(npc.map) => self.pending = Some(i),
             _ => {}
         }
     }
 
+    /// Vero se l'allenatore della mappa `map` (1 o 2) è già stato battuto.
+    fn trainer_done(&self, map: u8) -> bool {
+        self.flags & (1 << (map as u32 - 1)) != 0
+    }
+
     fn heal(&mut self) {
         for c in self.party[..self.n].iter_mut() {
-            c.hp = c.s().hp;
+            c.hp = c.max_hp();
         }
     }
 
@@ -252,14 +264,19 @@ impl Game {
                 self.heal();
                 self.active = 0;
                 (self.map, self.x, self.y) = (0, world::START.0, world::START.1);
-                self.text = "SEI SVENUTO. CREATURE GUARITE.";
+                self.text = "SEI SVENUTO.|CREATURE GUARITE.";
                 self.fade = 16;
                 self.page = 0;
                 self.mode = Mode::Talk;
             }
             Some(Outcome::Win) if bt.trainer => {
-                self.beaten = true;
-                self.text = "HAI VINTO LA SFIDA! SEI IL CAMPIONE!";
+                self.flags |= 1 << (self.map as u32 - 1);
+                if self.map == 1 {
+                    self.balls += 3;
+                    self.text = "HAI VINTO!|RICEVI 3 PALLE!";
+                } else {
+                    self.text = "HAI VINTO!|FINE DELLA DEMO!";
+                }
                 self.page = 0;
                 self.mode = Mode::Talk;
             }
@@ -280,8 +297,8 @@ fn dir_of(b: Button) -> usize {
 /// Scorre la selezione di `n` voci con su/giù.
 fn moveit(cur: usize, n: usize, b: Button) -> usize {
     match b {
-        Button::Up => (cur + n - 1) % n,
-        Button::Down => (cur + 1) % n,
+        Button::Up => cur.saturating_sub(1),
+        Button::Down => (cur + 1).min(n - 1),
         _ => cur,
     }
 }
@@ -329,7 +346,7 @@ mod tests {
             }
         }
         assert_eq!(g.battle.outcome, Some(Outcome::Win));
-        assert!(g.beaten, "il trainer deve risultare sconfitto");
+        assert!(g.flags & 1 != 0, "il trainer deve risultare sconfitto");
         assert_eq!(g.mode, Mode::Talk);
     }
 
@@ -337,7 +354,7 @@ mod tests {
     fn catch_wild_creature() {
         let mut rng = Rng(99);
         let mut me = Creature::new(0);
-        let mut b = Battle::new(Creature { sp: 3, hp: 1 }, false);
+        let mut b = Battle::new(Creature { sp: 3, lv: 5, xp: 0, hp: 1 }, false);
         for _ in 0..20 {
             if b.outcome.is_some() {
                 break;
@@ -368,7 +385,7 @@ mod tests {
         let mut g = Game::new(3);
         g.n = 3;
         g.mode = Mode::Fight;
-        g.battle = Battle::new(Creature { sp: 3, hp: 1 }, false);
+        g.battle = Battle::new(Creature { sp: 3, lv: 5, xp: 0, hp: 1 }, false);
         g.battle.cursor = 1;
         g.press(Button::A);
         assert_eq!((g.balls, g.n), (5, 3));
@@ -379,7 +396,7 @@ mod tests {
     fn b_in_menu_does_nothing() {
         let mut g = Game::new(3);
         g.mode = Mode::Fight;
-        g.battle = Battle::new(Creature { sp: 3, hp: 14 }, false);
+        g.battle = Battle::new(Creature { sp: 3, lv: 5, xp: 0, hp: 14 }, false);
         g.press(Button::B);
         assert_eq!((g.battle.phase, g.battle.cursor, g.mode), (Phase::Menu, 0, Mode::Fight));
     }
@@ -428,6 +445,21 @@ mod tests {
                 assert!(!b.msg.overflow, "seed {seed}: message overflow");
             }
         }
+    }
+
+    #[test]
+    fn damage_matches_design_check() {
+        let flamel = Creature::new(0);
+        let leafo = Creature::new(2);
+        assert_eq!(battle::damage(&flamel, 0, &leafo), 18);
+        assert_eq!(battle::damage(&flamel, 0, &Creature::new(1)), 4);
+    }
+
+    #[test]
+    fn stat_formula_matches_design() {
+        assert_eq!(battle::stat(22, 5), 30);
+        assert_eq!(battle::stat(22, 1), 22);
+        assert_eq!(battle::stat(22, 10), 41);
     }
 
     #[test]

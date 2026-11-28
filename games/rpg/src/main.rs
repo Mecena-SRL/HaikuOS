@@ -66,8 +66,8 @@ fn show(g: &Game) {
     if g.mode == Mode::Fight {
         let b = &g.battle;
         let me = g.party[g.active];
-        let _ = writeln!(out, "\n{}  PS {}/{}", b.foe.s().name, b.foe.hp, b.foe.s().hp);
-        let _ = writeln!(out, "{}  PS {}/{}", me.s().name, me.hp, me.s().hp);
+        let _ = writeln!(out, "\n{}  PS {}/{}", b.foe.s().name, b.foe.hp, b.foe.max_hp());
+        let _ = writeln!(out, "{}  PS {}/{}", me.s().name, me.hp, me.max_hp());
         let _ = writeln!(out, "{}", b.msg.as_str());
         let items: Vec<&str> = match b.phase {
             Phase::Menu => vec!["LOTTA", "CATTURA", "FUGGI"],
