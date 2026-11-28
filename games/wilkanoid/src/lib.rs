@@ -184,6 +184,21 @@ pub fn decode(data: &[u8]) -> (Option<Save>, [u32; 5]) {
     (save, best)
 }
 
+/// Evento grezzo del backend, nelle coordinate dello schermo fisico.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Event {
+    Click { x: i32, y: i32 },
+    Esc,
+}
+
+/// Converte un evento del backend in `Cmd`, scalando il clic da schermo a coordinate logiche (PW x PH).
+pub fn cmd_for(ev: Event, screen_w: i32, screen_h: i32) -> Cmd {
+    match ev {
+        Event::Esc => Cmd::Esc,
+        Event::Click { x, y } => Cmd::Click(x * PW / screen_w.max(1), y * PH / screen_h.max(1)),
+    }
+}
+
 /// Tasti logici di un frame. Ogni backend (GBA, framebuffer, simulatore) li mappa qui.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Input {
@@ -1108,6 +1123,12 @@ mod menu_tests {
         // Con un salvataggio, CONTINUA è la prima voce: clic sulla riga 0 riprende.
         b.input(Cmd::Click(120, 50));
         assert_eq!((b.phase, b.level, b.score), (Phase::Ready, 1, 42));
+    }
+
+    #[test]
+    fn click_is_scaled_to_logical_field() {
+        assert_eq!(cmd_for(Event::Click { x: 400, y: 240 }, 800, 480), Cmd::Click(120, 67));
+        assert_eq!(cmd_for(Event::Esc, 800, 480), Cmd::Esc);
     }
 
     #[test]
