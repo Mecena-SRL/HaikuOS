@@ -76,6 +76,6 @@ pub const DEFS: [Def; 25] = [
 ];
 
 /// Mazzo del giocatore (22 carte).
-pub const DECK_A: [u8; 22] = [0, 23, 1, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11, 24, 12, 13, 14, 15, 20, 22];
+pub const DECK_A: [u8; 22] = [0, 23, 1, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11, 24, 12, 8, 14, 15, 20, 22];
 /// Mazzo dell'avversario (22 carte).
 pub const DECK_B: [u8; 22] = [16, 23, 18, 0, 1, 2, 2, 3, 5, 6, 7, 19, 17, 18, 11, 12, 13, 14, 21, 20, 9, 5];
