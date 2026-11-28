@@ -109,8 +109,33 @@ fn advance(g: &mut Game, bot: &mut Bot, k: &mut usize) {
     g.update(input);
 }
 
+/// Salvataggio su file per il terminale: l'OS fornirà il proprio `Storage`.
+struct FileStorage;
+
+impl platformer::storage::Storage for FileStorage {
+    fn load(&self, out: &mut [u8]) -> usize {
+        match std::fs::read(SAVE_PATH) {
+            Ok(b) if b.len() <= out.len() => {
+                out[..b.len()].copy_from_slice(&b);
+                b.len()
+            }
+            _ => 0,
+        }
+    }
+    fn save(&mut self, data: &[u8]) -> bool {
+        std::fs::write(SAVE_PATH, data).is_ok()
+    }
+}
+
+const SAVE_PATH: &str = "ottone.sav";
+
 fn interactive() {
-    let (mut k, mut g, mut bot) = (0usize, Game::from_src(LEVELS[0]), Bot::default());
+    let mut store = FileStorage;
+    let mut g = Game::from_src(LEVELS[0]);
+    let mut buf = [0u8; 8];
+    let n = platformer::storage::Storage::load(&store, &mut buf);
+    platformer::storage::decode(&mut g, &buf[..n]);
+    let (mut k, mut bot) = (0usize, Bot::default());
     let mut fb = vec![0u32; BENCH_W * BENCH_H];
     let mut scr = vec![0u32; render::scratch_len(BENCH_W, BENCH_H)];
     let mut screen = Screen::Title;
@@ -118,7 +143,20 @@ fn interactive() {
     menu_text(screen, sel);
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let key = line.trim();
+        if screen == Screen::Levels && (key == "d" || key == "a") {
+            let max = g.unlocked.saturating_sub(1);
+            g.cursor = if key == "d" { (g.cursor + 1).min(max) } else { g.cursor.saturating_sub(1) };
+        } else if screen == Screen::Levels && key.is_empty() {
+            let idx = g.cursor;
+            let unlocked = g.unlocked;
+            g = Game::from_src(LEVELS[idx]);
+            g.world = idx;
+            g.unlocked = unlocked;
+            (k, bot) = (idx, Bot::default());
+            screen = Screen::Play;
+        }
         match screen {
+            Screen::Levels if key == "d" || key == "a" || key.is_empty() => {}
             Screen::Title | Screen::Pause | Screen::Levels => match on_menu_key(screen, &mut sel, key) {
                 Next::Go(Screen::Intro) => {
                     intro = 0;
@@ -127,6 +165,10 @@ fn interactive() {
                 Next::Go(Screen::Play) if screen != Screen::Pause => {
                     (k, g, bot) = (0, Game::from_src(LEVELS[0]), Bot::default());
                     screen = Screen::Play;
+                }
+                Next::Go(Screen::Levels) => {
+                    g.state = State::Map;
+                    screen = Screen::Levels;
                 }
                 Next::Go(s) => screen = s,
                 Next::Quit => break,
@@ -155,6 +197,7 @@ fn interactive() {
                 }
             },
         }
+        platformer::storage::Storage::save(&mut store, &platformer::storage::encode(&g));
         render::draw(&g, &mut fb, &mut scr, BENCH_W, BENCH_H);
         overlay(&mut Fb::new(&mut fb, BENCH_W, BENCH_H), screen, sel, intro);
         if screen == Screen::Play {

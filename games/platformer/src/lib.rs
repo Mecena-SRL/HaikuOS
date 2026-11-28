@@ -6,6 +6,7 @@ pub mod bot;
 pub mod levels;
 pub mod music;
 pub mod render;
+pub mod storage;
 
 pub const SUB: i32 = 16;
 pub const TILE: i32 = 16;
