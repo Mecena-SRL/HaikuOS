@@ -4,7 +4,9 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod battle;
+pub mod art;
 pub mod draw;
+pub mod roster;
 pub mod world;
 
 use battle::{Act, Battle, Creature, Outcome, Phase};
@@ -79,7 +81,7 @@ impl Game {
             dir: 1,
             rng: Rng(seed | 1),
             mode: Mode::Walk,
-            party: [Creature::new(0); 3],
+            party: [Creature::new(1); 3],
             n: 1,
             active: 0,
             balls: 5,
@@ -449,10 +451,10 @@ mod tests {
 
     #[test]
     fn damage_matches_design_check() {
+        // TAGLIO (Forbici) su LEAFO (Sasso): svantaggio, 50%. Su RATTO (Forbici): neutro.
         let flamel = Creature::new(0);
-        let leafo = Creature::new(2);
-        assert_eq!(battle::damage(&flamel, 0, &leafo), 18);
-        assert_eq!(battle::damage(&flamel, 0, &Creature::new(1)), 4);
+        assert_eq!(battle::damage(&flamel, 4, &Creature::new(2)), 4);
+        assert_eq!(battle::damage(&flamel, 4, &Creature::new(3)), 13);
     }
 
     #[test]
@@ -464,8 +466,8 @@ mod tests {
 
     #[test]
     fn type_advantage_doubles_damage() {
-        let fire = Creature::new(0);
-        let grass = Creature::new(2);
-        assert!(battle::damage(&fire, 0, &grass) > battle::damage(&fire, 1, &grass));
+        // SCHIACCIA (Sasso) da LEAFO: su FLAMEL (Forbici) vantaggio 200%, su LEAFO neutro.
+        let leafo = Creature::new(2);
+        assert!(battle::damage(&leafo, 0, &Creature::new(0)) > battle::damage(&leafo, 0, &leafo));
     }
 }

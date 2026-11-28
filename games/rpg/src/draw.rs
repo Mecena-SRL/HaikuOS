@@ -1,7 +1,9 @@
 //! Disegno del gioco su `Canvas`, indipendente dal formato pixel. Tutto vettoriale
 //! (rettangoli e ellissi), nessuna immagine. `no_std`.
 
-use crate::battle::{Creature, Kind, Msg, Phase, MOVES, SPECIES};
+use crate::art::{ART, SIZE};
+use crate::battle::{Creature, Msg, Phase, MOVES};
+use crate::roster::SPECIES;
 use crate::world::{self, NpcKind, NPCS};
 use crate::{Game, Mode};
 use haiku_editor::gui::{Canvas, Pixel};
@@ -227,7 +229,7 @@ fn battle_view<P: Pixel>(c: &mut Canvas<P>, g: &Game, s: usize, bh: usize) {
     match g.battle.phase {
         Phase::Menu => menu(c, mx, my, s, &names, g.battle.cursor),
         Phase::Moves => {
-            let mv = SPECIES[g.party[g.active].sp].moves;
+            let mv = SPECIES[g.party[g.active].sp].moves();
             menu(c, mx, my, s, &[MOVES[mv[0]].name, MOVES[mv[1]].name, ""], g.battle.cursor)
         }
         Phase::Done => text(c, mx, my, s, CURSOR, "A: CONTINUA"),
@@ -283,25 +285,40 @@ fn panel<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, pw: usize, cr: &Creatu
     text(c, x + 2 * s, y + 13 * s, s, INK, t.as_str());
 }
 
-fn kind_color(k: Kind) -> u32 {
-    match k {
-        Kind::Normal => 0xFFA0AEC0,
-        Kind::Fire => 0xFFE53E3E,
-        Kind::Water => 0xFF3182CE,
-        Kind::Grass => 0xFF38A169,
+/// Creatura disegnata dalla sua sagoma in `art`, scalata sul raggio `r`.
+/// Colori: `o` corpo, `l` luce, `d` ombra, `e`/`#` inchiostro, `w` bianco.
+fn mon<P: Pixel>(c: &mut Canvas<P>, cx: usize, cy: usize, r: usize, sp: usize) {
+    let body = SPECIES[sp].body;
+    let light = mix(body, WHITE, 110);
+    let shade = mix(body, INK, 90);
+    let cell = (r * 2 / SIZE).max(1);
+    let (x0, y0) = (cx - cell * SIZE / 2, cy - cell * SIZE / 2);
+    for (row, line) in ART[sp].iter().enumerate() {
+        for (col, b) in line.bytes().enumerate() {
+            let col_px = match b {
+                b'#' | b'e' => INK,
+                b'o' => body,
+                b'l' => light,
+                b'd' => shade,
+                b'w' => WHITE,
+                _ => continue,
+            };
+            c.rect(x0 + col * cell, y0 + row * cell, cell, cell, col_px);
+        }
     }
 }
 
-/// Creatura: disco con evidenziatura, occhi con pupille.
-fn mon<P: Pixel>(c: &mut Canvas<P>, cx: usize, cy: usize, r: usize, sp: usize) {
-    let col = kind_color(SPECIES[sp].kind);
-    disc(c, cx, cy, r, col);
-    disc(c, cx - r / 3, cy - r / 3, (r / 4).max(1), mix(col, WHITE, 110));
-    let (ew, eh) = ((r / 4).max(1), (r / 4).max(1));
-    c.rect(cx - r / 2, cy - r / 5, ew, eh, WHITE);
-    c.rect(cx + r / 4, cy - r / 5, ew, eh, WHITE);
-    c.rect(cx - r / 2 + ew / 3, cy - r / 5 + eh / 3, (ew / 2).max(1), (eh / 2).max(1), INK);
-    c.rect(cx + r / 4 + ew / 3, cy - r / 5 + eh / 3, (ew / 2).max(1), (eh / 2).max(1), INK);
+/// Tavola di prova: tutti i mostri con nome, su griglia 10x5.
+pub fn sheet<P: Pixel>(c: &mut Canvas<P>) {
+    let (w, h) = (c.w, c.h);
+    c.rect(0, 0, w, h, PANEL);
+    let (cw, ch) = (w / 10, h / 5);
+    for i in 0..50 {
+        let (x, y) = ((i % 10) * cw, (i / 10) * ch);
+        c.rect(x + 2, y + 2, cw - 4, ch - 4, 0xFFE2E8F0);
+        mon(c, x + cw / 2, y + ch * 2 / 5, cw.min(ch) / 3, i);
+        text(c, x + 4, y + ch - 12, 1, INK, SPECIES[i].name);
+    }
 }
 
 /// Testo con font 3x5 (solo maiuscole, cifre e punteggiatura). `\n` va a capo.

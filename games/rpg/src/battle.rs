@@ -4,10 +4,12 @@ use crate::Rng;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    Normal,
-    Fire,
-    Water,
-    Grass,
+    /// Sasso batte Forbici, perde contro Carta.
+    Sasso,
+    /// Carta batte Sasso, perde contro Forbici.
+    Carta,
+    /// Forbici batte Carta, perde contro Sasso.
+    Forbici,
 }
 
 pub struct Species {
@@ -17,10 +19,18 @@ pub struct Species {
     pub atk: i32,
     pub def: i32,
     pub spd: i32,
-    /// Indici in `MOVES`.
-    pub moves: [usize; 2],
     /// Valore di cattura: più alto, più facile catturare.
     pub catch: i32,
+    /// Colore del corpo (ARGB).
+    pub body: u32,
+}
+
+impl Species {
+    /// Mosse: le due del proprio tipo (indici in `MOVES`).
+    pub fn moves(&self) -> [usize; 2] {
+        let k = self.kind as usize * 2;
+        [k, k + 1]
+    }
 }
 
 pub struct Move {
@@ -31,22 +41,14 @@ pub struct Move {
     pub acc: i32,
 }
 
-pub static SPECIES: [Species; 4] = [
-    Species { name: "FLAMEL", kind: Kind::Fire, hp: 22, atk: 9, def: 6, spd: 8, moves: [0, 6], catch: 60 },
-    Species { name: "AQUO", kind: Kind::Water, hp: 20, atk: 6, def: 7, spd: 6, moves: [1, 4], catch: 120 },
-    Species { name: "LEAFO", kind: Kind::Grass, hp: 23, atk: 8, def: 7, spd: 7, moves: [2, 5], catch: 90 },
-    Species { name: "RATTO", kind: Kind::Normal, hp: 14, atk: 6, def: 4, spd: 9, moves: [3, 7], catch: 180 },
-];
-
-pub static MOVES: [Move; 8] = [
-    Move { name: "EMBER", kind: Kind::Fire, power: 10, acc: 95 },
-    Move { name: "BOLLA", kind: Kind::Water, power: 10, acc: 95 },
-    Move { name: "FRUSTA", kind: Kind::Grass, power: 10, acc: 95 },
-    Move { name: "PLACCA", kind: Kind::Normal, power: 8, acc: 100 },
-    Move { name: "GETTO", kind: Kind::Water, power: 12, acc: 75 },
-    Move { name: "SPORA", kind: Kind::Grass, power: 12, acc: 75 },
-    Move { name: "FIAMMATA", kind: Kind::Fire, power: 14, acc: 75 },
-    Move { name: "MORSO", kind: Kind::Normal, power: 12, acc: 80 },
+/// Mosse: sei, due per tipo. Indice = tipo * 2 + (0 | 1).
+pub static MOVES: [Move; 6] = [
+    Move { name: "SCHIACCIA", kind: Kind::Sasso, power: 10, acc: 95 },
+    Move { name: "MACIGNO", kind: Kind::Sasso, power: 12, acc: 75 },
+    Move { name: "AVVOLGI", kind: Kind::Carta, power: 10, acc: 95 },
+    Move { name: "FOGLIO", kind: Kind::Carta, power: 12, acc: 75 },
+    Move { name: "TAGLIO", kind: Kind::Forbici, power: 10, acc: 95 },
+    Move { name: "SFORBICIATA", kind: Kind::Forbici, power: 14, acc: 75 },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -75,7 +77,7 @@ impl Creature {
         Self::at(sp, 5)
     }
     pub fn s(&self) -> &'static Species {
-        &SPECIES[self.sp]
+        &crate::roster::SPECIES[self.sp]
     }
     pub fn max_hp(&self) -> i32 {
         stat(self.s().hp, self.lv)
@@ -181,8 +183,8 @@ pub struct Battle {
 fn eff(m: Kind, d: Kind) -> i32 {
     use Kind::*;
     match (m, d) {
-        (Fire, Grass) | (Water, Fire) | (Grass, Water) => 200,
-        (Fire, Water) | (Water, Grass) | (Grass, Fire) => 50,
+        (Sasso, Forbici) | (Carta, Sasso) | (Forbici, Carta) => 200,
+        (Sasso, Carta) | (Carta, Forbici) | (Forbici, Sasso) => 50,
         _ => 100,
     }
 }
@@ -231,14 +233,14 @@ impl Battle {
             Act::Move(_) => {}
         }
         let mine = match a {
-            Act::Move(i) => Some(me.s().moves[i]),
+            Act::Move(i) => Some(me.s().moves()[i]),
             _ => None,
         };
         self.exchange(me, mine, rng);
     }
 
     fn exchange(&mut self, me: &mut Creature, mine: Option<usize>, rng: &mut Rng) {
-        let foe_move = self.foe.s().moves[rng.below(2) as usize];
+        let foe_move = self.foe.s().moves()[rng.below(2) as usize];
         let (mut p, mut f) = (*me, self.foe);
         let p_first = p.spd() >= f.spd();
         for step in 0..2 {
