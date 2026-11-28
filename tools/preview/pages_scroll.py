@@ -1,6 +1,6 @@
 """Pagine A4 reali su 800x480, 135 ppi (anteprima host, non l'engine Rust).
 Scala 100%: 11 pt = 20 px, A4 = 1116 x 1578 px, scorrimento orizzontale e verticale.
-Uso: python3 pages_scroll.py <file.docx|file.odt> <out.png> [sy] [sx]"""
+Uso: python3 pages_scroll.py <file.docx|file.odt> <out.png> [sy] [sx] [dirty]"""
 import sys
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from render_doc import paragraphs, wrap
@@ -33,10 +33,11 @@ def layout(src):
     words = sum(len(p.split()) for p in paragraphs(src))
     return pages, words
 
-def toolbar(d, sx):
+def toolbar(d, sx, dirty=False):
     x = 10
     for lab in ['Annulla', 'Ripeti', 'Cerca']:
         x = button(d, x, 36, lab, font(S, 12))
+    x = button(d, x, 36, 'Salva', font(S, 12), enabled=dirty)
     x += 10
     for lab in ['11 pt', 'Zoom 100%']:
         x = button(d, x, 36, lab, font(S, 12))
@@ -49,7 +50,8 @@ def current_page(sy, n):
     centre = sy + (BOT - TOP) / 2
     return min(n, int(centre // (PH + GAP)) + 1)
 
-def screen(src, dst, sy=0, sx=0):
+def screen(src, dst, sy=0, sx=0, dirty=False):
+    """dirty: il documento ha modifiche non salvate (punto accanto al nome, Salva attivo)."""
     pages, words = layout(src)
     total_h = len(pages) * (PH + GAP) - GAP
     max_sy = max(0, total_h - (BOT - TOP))
@@ -58,10 +60,16 @@ def screen(src, dst, sy=0, sx=0):
     img = Image.new('RGB', (W, H), BG)
     d = ImageDraw.Draw(img)
     d.rectangle([0, 0, W, 28], fill=BAR)
-    d.text((W / 2, 14), 'Pages  -  ' + src.split('/')[-1], font=font(S, 12), fill=(230, 230, 232), anchor='mm')
+    name = src.split('/')[-1]
+    f_title = font(S, 12)
+    tw = d.textlength('Pages  -  ' + name, font=f_title)
+    left = W / 2 - tw / 2
+    d.text((left, 14), 'Pages  -  ' + name, font=f_title, fill=(230, 230, 232), anchor='lm')
+    if dirty:
+        d.ellipse([left + tw + 6, 10, left + tw + 12, 16], fill=(230, 230, 232))
     d.rectangle([0, 28, W, 72], fill=TOOL)
     d.line([0, 72, W, 72], fill=(210, 210, 206))
-    toolbar(d, sx)
+    toolbar(d, sx, dirty)
     d.rectangle([0, TOP, W, BOT], fill=BG)
     current = current_page(sy, len(pages))
     for n, lines in enumerate(pages):
@@ -89,4 +97,5 @@ def screen(src, dst, sy=0, sx=0):
 
 if __name__ == '__main__':
     a = sys.argv
-    screen(a[1], a[2], int(a[3]) if len(a) > 3 else 0, int(a[4]) if len(a) > 4 else 0)
+    screen(a[1], a[2], int(a[3]) if len(a) > 3 else 0, int(a[4]) if len(a) > 4 else 0,
+           dirty=len(a) > 5 and a[5] == 'dirty')
