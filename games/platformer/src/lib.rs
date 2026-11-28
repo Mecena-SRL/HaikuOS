@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bot;
+pub mod input;
 pub mod levels;
 pub mod music;
 pub mod render;
