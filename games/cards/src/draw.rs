@@ -329,6 +329,15 @@ impl Pic<'_> {
         }
     }
 
+    /// Polsino di merletto e mano con dita accennate (raggio `k`).
+    fn mano_cuff(&mut self, x: i32, y: i32, k: i32, pizzo: u32, pelle: u32) {
+        self.circle(x, y - k, k + 2, pizzo);
+        self.circle(x, y, k, pelle);
+        for f in [-1, 0, 1] {
+            self.circle(x + f * k / 2, y + k - 1, (k / 3).max(1), pelle);
+        }
+    }
+
     /// Volto: occhi con iride, sopracciglia, naso e bocca. `k` è il raggio della testa.
     fn volto(&mut self, cx: i32, cy: i32, k: i32, occhio: u32, ombra: u32) {
         let bianco = 0xFFF8F8F0;
@@ -377,15 +386,20 @@ impl Pic<'_> {
                 for x in (-2 * u..=2 * u).step_by(4) {
                     self.circle(cx + x, cy + 2 * u - 3, 1, oro);
                 }
+                for y in (cy - u + 3..cy + u).step_by(5) {
+                    for x in [cx - u / 2, cx + u / 2] {
+                        self.circle(x, y, 1, oro);
+                    }
+                }
                 // colletto di pizzo a gorgiera
                 self.poly(&[(cx - u, cy - u), (cx + u, cy - u), (cx, cy - u / 3)], pizzo);
                 self.line(cx - u, cy - u, cx, cy - u / 3, 1, 0xFFB0B0B0);
                 // braccio sinistro lungo il fianco, mano con guanto
                 self.line(cx - 2 * u + 2, cy - u, cx - 3 * u, cy + u, u / 2, veste);
-                self.circle(cx - 3 * u, cy + u + 2, u / 3, pelle);
+                self.mano_cuff(cx - 3 * u, cy + u + 2, u / 3, pizzo, pelle);
                 // braccio destro alzato con coppa dorata
                 self.line(cx + 2 * u - 2, cy - u, cx + 3 * u, cy - 4 * u, u / 2, veste);
-                self.circle(cx + 3 * u, cy - 4 * u, u / 3, pelle);
+                self.mano_cuff(cx + 3 * u, cy - 4 * u, u / 3, pizzo, pelle);
                 self.poly(&[(cx + 2 * u, cy - 7 * u), (cx + 4 * u, cy - 7 * u), (cx + 7 * u / 2, cy - 5 * u), (cx + 5 * u / 2, cy - 5 * u)], oro);
                 self.line(cx + 2 * u, cy - 7 * u, cx + 4 * u, cy - 7 * u, 2, 0xFF8A6A00);
                 // capelli ricci ai lati, testa, volto
@@ -426,7 +440,7 @@ impl Pic<'_> {
                 self.poly(&[(cx + u / 2, cy - 5 * u), (cx + 3 * u / 2, cy - 5 * u), (cx + 3 * u / 2, cy - u), (cx + u / 2, cy - u)], ombra);
                 self.rect(cx - 3 * u / 2, cy - u, 3 * u, u / 2, oro);
                 self.line(cx + 3 * u / 2, cy - 4 * u, cx + 3 * u, cy - 3 * u, u / 2 + 2, veste);
-                self.circle(cx + 3 * u, cy - 3 * u, u / 2, pelle);
+                self.mano_cuff(cx + 3 * u, cy - 3 * u, u / 2, pizzo, pelle);
                 self.circle(cx - u, cy - 7 * u, u, crine);
                 self.circle(cx + u, cy - 7 * u, u, crine);
                 self.circle(cx, cy - 7 * u, u * 5 / 4, pelle);
@@ -450,6 +464,11 @@ impl Pic<'_> {
                 for k in 0..3 {
                     self.circle(cx, cy - u + k * u, 2, oro);
                 }
+                for y in (cy - u..cy + 4 * u).step_by(6) {
+                    for x in [cx - u + 3, cx + u - 3] {
+                        self.circle(x, y, 1, oro);
+                    }
+                }
                 // ermellino: fascia bianca con piccole code nere
                 self.rect(cx - 2 * u, cy + 4 * u - 2, 4 * u, u / 3, pizzo);
                 for k in 0..5 {
@@ -457,10 +476,10 @@ impl Pic<'_> {
                 }
                 // scettro in mano destra, mano sinistra al fianco
                 self.line(cx + 2 * u, cy - u, cx + 3 * u, cy + 3 * u, 3, oro);
-                self.circle(cx + 3 * u, cy + 3 * u, u / 3, pelle);
+                self.mano_cuff(cx + 3 * u, cy + 3 * u, u / 3, pizzo, pelle);
                 self.circle(cx + 3 * u, cy - u, 3, oro);
                 self.line(cx - 2 * u, cy - u, cx - 3 * u, cy + u, u / 2, RED);
-                self.circle(cx - 3 * u, cy + u + 2, u / 3, pelle);
+                self.mano_cuff(cx - 3 * u, cy + u + 2, u / 3, pizzo, pelle);
                 // testa con barba e baffi, occhi, corona
                 self.circle(cx, cy - 4 * u, u, pelle);
                 self.circle(cx + u / 2, cy - 3 * u, u / 2, pelle_ombra);
