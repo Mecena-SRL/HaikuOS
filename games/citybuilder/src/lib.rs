@@ -5,6 +5,11 @@ pub mod menu;
 pub mod raster;
 pub mod view;
 
+/// Caselle massime della mappa: array a dimensione fissa, niente allocazione (come il resto del sistema).
+pub const MAX_TILES: usize = 512;
+/// Cantieri contemporanei massimi (ne bastano pochi: si costruisce una cosa per turno).
+pub const MAX_SITES: usize = 16;
+
 /// Cittadini necessari per vincere.
 pub const WIN_POP: u32 = 50;
 /// Conoscenza per la ricerca dell'irrigazione.
@@ -101,10 +106,10 @@ impl Building {
 pub struct Map {
     pub w: usize,
     pub h: usize,
-    terrain: Vec<Terrain>,
+    terrain: [Terrain; MAX_TILES],
     /// Vene di pietra: due coppie di montagne speculari (centro della mappa), scelte dal seme.
     /// Una cava su vena dà una pietra in più. Stessa mappa per entrambi gli imperi.
-    veins: Vec<bool>,
+    veins: [bool; MAX_TILES],
 }
 
 impl Map {
@@ -116,22 +121,22 @@ impl Map {
         s = (s ^ (s >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         s ^= s >> 31;
         s |= 1;
-        let terrain: Vec<Terrain> = (0..w * h)
-            .map(|_| {
-                s ^= s << 13;
-                s ^= s >> 7;
-                s ^= s << 17;
-                match s % 10 {
-                    0..=3 => Terrain::Grass,
-                    4..=5 => Terrain::Forest,
-                    6..=7 => Terrain::Mountain,
-                    _ => Terrain::Water,
-                }
-            })
-            .collect();
+        assert!(w * h <= MAX_TILES, "mappa troppo grande");
+        let mut terrain = [Terrain::Grass; MAX_TILES];
+        for t in terrain.iter_mut().take(w * h) {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            *t = match s % 10 {
+                0..=3 => Terrain::Grass,
+                4..=5 => Terrain::Forest,
+                6..=7 => Terrain::Mountain,
+                _ => Terrain::Water,
+            };
+        }
         // Vene: si prende una montagna e la sua speculare (rispetto al centro); entrambe devono
         // essere montagne. Quattro caselle in totale, due coppie.
-        let mut veins = vec![false; w * h];
+        let mut veins = [false; MAX_TILES];
         let mut count = 0;
         for _ in 0..4000 {
             if count >= 4 || w * h == 0 {
@@ -172,7 +177,7 @@ impl Map {
     }
 
     pub fn terrain(&self, i: usize) -> Option<Terrain> {
-        self.terrain.get(i).copied()
+        if i < self.w * self.h { self.terrain.get(i).copied() } else { None }
     }
 
     /// Rende erbosa un'area 3x3 attorno a (x, y): punto di partenza sicuro.
@@ -227,6 +232,68 @@ impl std::fmt::Display for BuildError {
     }
 }
 
+/// Cantieri a capienza fissa: (casella, edificio, turni che mancano).
+#[derive(Clone, Copy, Debug)]
+pub struct Sites {
+    items: [(usize, Building, u8); MAX_SITES],
+    len: usize,
+}
+
+impl Sites {
+    pub const fn new() -> Self {
+        Sites { items: [(0, Building::House, 0); MAX_SITES], len: 0 }
+    }
+    pub fn iter(&self) -> core::slice::Iter<'_, (usize, Building, u8)> {
+        self.items[..self.len].iter()
+    }
+    /// Aggiunge un cantiere; oltre la capienza è ignorato (non succede: un cantiere per turno).
+    pub fn push(&mut self, s: (usize, Building, u8)) {
+        if self.len < MAX_SITES {
+            self.items[self.len] = s;
+            self.len += 1;
+        }
+    }
+    pub fn retain_mut<F: FnMut(&mut (usize, Building, u8)) -> bool>(&mut self, mut f: F) {
+        let mut k = 0;
+        for j in 0..self.len {
+            let mut s = self.items[j];
+            if f(&mut s) {
+                self.items[k] = s;
+                k += 1;
+            }
+        }
+        self.len = k;
+    }
+}
+
+/// Testo breve a lunghezza fissa (messaggi del gioco, senza allocazione).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Testo {
+    buf: [u8; 96],
+    len: usize,
+}
+
+impl Testo {
+    pub const fn new() -> Self {
+        Testo { buf: [0; 96], len: 0 }
+    }
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl core::fmt::Write for Testo {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let b = s.as_bytes();
+        if self.len + b.len() > self.buf.len() {
+            return Err(core::fmt::Error);
+        }
+        self.buf[self.len..self.len + b.len()].copy_from_slice(b);
+        self.len += b.len();
+        Ok(())
+    }
+}
+
 /// Un impero: risorse, popolazione e le sue costruzioni sulla mappa condivisa.
 #[derive(Clone, Debug)]
 pub struct Empire {
@@ -240,11 +307,13 @@ pub struct Empire {
     milestones: u8,
     /// Il turno scorso il cibo è finito: alla prossima carestia si perde un cittadino.
     famine: bool,
-    grid: Vec<Option<Building>>,
+    grid: [Option<Building>; MAX_TILES],
+    /// Caselle usate (w * h) della griglia.
+    n: usize,
     /// Cantieri: (casella, edificio, turni che mancano). Completano dopo due fine turno.
-    sites: Vec<(usize, Building, u8)>,
+    sites: Sites,
     /// Vene di pietra della mappa (copia): una cava su vena dà una pietra in più.
-    veins: Vec<bool>,
+    veins: [bool; MAX_TILES],
     /// Larghezza della mappa, per le distanze tra caselle.
     width: usize,
 }
@@ -259,9 +328,10 @@ impl Empire {
             built_this_turn: false,
             milestones: 0,
             famine: false,
-            grid: vec![None; map.w * map.h],
-            sites: Vec::new(),
-            veins: map.veins.clone(),
+            grid: [None; MAX_TILES],
+            n: map.w * map.h,
+            sites: Sites::new(),
+            veins: map.veins,
             width: map.w,
         }
     }
@@ -270,9 +340,9 @@ impl Empire {
     fn quartiere_attivo(&self) -> bool {
         let w = self.width.max(1);
         let at = |i: usize| (i % w, i / w);
-        self.grid.iter().enumerate().any(|(i, b)| {
+        self.cells().iter().enumerate().any(|(i, b)| {
             *b == Some(Building::House)
-                && self.grid.iter().enumerate().any(|(j, c)| {
+                && self.cells().iter().enumerate().any(|(j, c)| {
                     if *c != Some(Building::Market) {
                         return false;
                     }
@@ -283,8 +353,13 @@ impl Empire {
     }
 
     /// Edificio completo in `i` (i cantieri non contano).
+    /// Le caselle usate della griglia.
+    fn cells(&self) -> &[Option<Building>] {
+        &self.grid[..self.n]
+    }
+
     pub fn building_at(&self, i: usize) -> Option<Building> {
-        self.grid.get(i).copied().flatten()
+        self.cells().get(i).copied().flatten()
     }
 
     /// Cantiere in `i`, se c'è.
@@ -294,12 +369,12 @@ impl Empire {
 
     /// Edifici completi e in cantiere di quel tipo.
     pub fn count(&self, b: Building) -> usize {
-        self.grid.iter().flatten().filter(|&&x| x == b).count()
+        self.cells().iter().flatten().filter(|&&x| x == b).count()
             + self.sites.iter().filter(|s| s.1 == b).count()
     }
 
     pub fn capacity(&self) -> u32 {
-        self.grid.iter().flatten().map(|b| b.housing()).sum()
+        self.cells().iter().flatten().map(|b| b.housing()).sum()
     }
 
     /// Saldo di cibo del prossimo turno (produzione meno consumo), con la stessa
@@ -307,7 +382,7 @@ impl Empire {
     pub fn food_balance(&self) -> i32 {
         let mut workers = self.citizens;
         let mut produce = 0;
-        for b in self.grid.iter().flatten() {
+        for b in self.cells().iter().flatten() {
             let full = match b {
                 Building::Farm | Building::Lumber | Building::Quarry => {
                     if workers > 0 {
@@ -338,7 +413,7 @@ impl Empire {
     /// Avvia un cantiere in `i` (ordine dei controlli: mappa, turno, casella, acqua, terreno, risorse).
     pub fn build(&mut self, map: &Map, i: usize, b: Building) -> Result<(), BuildError> {
         let t = map.terrain(i).ok_or(BuildError::OutOfBounds)?;
-        if i >= self.grid.len() {
+        if i >= self.n {
             return Err(BuildError::OutOfBounds);
         }
         if self.built_this_turn {
@@ -362,9 +437,11 @@ impl Empire {
     }
 
     /// Cosa manca per pagare `b`, in parole (per il messaggio al giocatore).
-    pub fn missing(&self, b: Building) -> String {
+    pub fn missing(&self, b: Building) -> Testo {
+        use core::fmt::Write;
         let c = self.price(b);
-        let mut parts = Vec::new();
+        let mut t = Testo::new();
+        let mut any = false;
         for (name, need, have) in [
             ("cibo", c.food, self.stock.food),
             ("legno", c.wood, self.stock.wood),
@@ -372,14 +449,15 @@ impl Empire {
             ("oro", c.gold, self.stock.gold),
         ] {
             if need > have {
-                parts.push(format!("{} {}", need - have, name));
+                let sep = if any { ", " } else { "mancano " };
+                let _ = write!(t, "{}{} {}", sep, need - have, name);
+                any = true;
             }
         }
-        if parts.is_empty() {
-            "nessuna mancanza".to_string()
-        } else {
-            format!("mancano {}", parts.join(", "))
+        if !any {
+            let _ = t.write_str("nessuna mancanza");
         }
+        t
     }
 
     /// Scambio: 5 oro diventano 6 cibo. Non consuma il turno di costruzione.
@@ -394,7 +472,7 @@ impl Empire {
 
     /// Demolisce l'edificio completo in `i`: rimborso di metà del legno base, e la capienza si adegua.
     pub fn demolish(&mut self, i: usize) -> Result<(), BuildError> {
-        if i >= self.grid.len() {
+        if i >= self.n {
             return Err(BuildError::OutOfBounds);
         }
         if self.built_this_turn {
@@ -435,14 +513,9 @@ impl Empire {
         });
         // Lavoro nei campi: fattorie, legnaie e cave rendono a pieno solo con un cittadino;
         // gli altri a metà. I cittadini si assegnano da soli, nell'ordine della griglia.
-        let buildings: Vec<(usize, Building)> = self
-            .grid
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| b.map(|b| (i, b)))
-            .collect();
         let mut workers = self.citizens;
-        for (i, b) in buildings {
+        for i in 0..self.n {
+            let Some(b) = self.grid[i] else { continue };
             let full = match b {
                 Building::Farm | Building::Lumber | Building::Quarry => {
                     if workers > 0 {
@@ -484,9 +557,7 @@ impl Empire {
             if self.citizens < self.capacity() && self.stock.food >= 2 {
                 // +1 a turno, +1 ogni tre fattorie, massimo +3; mai oltre la capienza.
                 // Solo fattorie completate: i cantieri non producono crescita.
-                let farms = self
-                    .grid
-                    .iter()
+                let farms = self.cells().iter()
                     .flatten()
                     .filter(|&&b| b == Building::Farm)
                     .count();
@@ -876,8 +947,8 @@ mod tests {
         Map {
             w,
             h,
-            terrain: vec![Terrain::Grass; w * h],
-            veins: vec![false; w * h],
+            terrain: [Terrain::Grass; MAX_TILES],
+            veins: [false; MAX_TILES],
         }
     }
 
@@ -1158,7 +1229,7 @@ mod tests {
     fn mancanze_nominate() {
         let map = grass(4, 4);
         let e = Empire::new(&map, Stock::new(2, 3, 0, 0));
-        assert_eq!(e.missing(Building::House), "mancano 7 legno");
+        assert_eq!(e.missing(Building::House).as_str(), "mancano 7 legno");
     }
 
     #[test]

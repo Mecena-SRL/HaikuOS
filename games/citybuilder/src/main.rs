@@ -394,7 +394,7 @@ fn shot(g: &mut Game, path: &str, screen: Screen, w: usize, h: usize) {
 fn errore_costruzione(e_: &citybuilder::Empire, b: Building, e: citybuilder::BuildError) -> String {
     use citybuilder::BuildError;
     match e {
-        BuildError::NoResources => e_.missing(b),
+        BuildError::NoResources => e_.missing(b).as_str().to_string(),
         BuildError::WrongTerrain => {
             let nome = match b.terrain() {
                 Some(Terrain::Grass) => "erba",
