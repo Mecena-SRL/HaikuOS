@@ -109,7 +109,7 @@ fn oggetto(f: &Fig, pic: &mut Pic, x: f32, y: f32, s: u8) {
     let (px, py) = f.at(x, y);
     // il denaro è già largo; coppa, spada e bastone vanno ingranditi
     // spada e bastone sono sottili: li porto a una dimensione maggiore
-    let r = match s { 1 => 1.1, 0 => 1.9, _ => 2.6 };
+    let r = match s { 1 => 1.5, 0 => 2.3, _ => 3.0 };
     pic.suit(px, py, f.px(r).max(4), true, s);
 }
 
@@ -182,7 +182,6 @@ fn fante(f: &Fig, pic: &mut Pic, s: u8) {
         veste,
     );
     f.asta(pic, (1.0, -8.1), (2.5, -10.0), 0.3, RED);
-    medaglione(f, pic, s);
 }
 
 /// Cavaliere: cavallo con criniera, sella, redini e cavaliere con piuma.
@@ -242,7 +241,6 @@ fn cavaliere(f: &Fig, pic: &mut Pic, s: u8) {
         RED,
     );
     f.asta(pic, (0.2, -8.0), (-1.4, -9.8), 0.3, veste);
-    medaglione(f, pic, s);
 }
 
 /// Re: mantello azzurro con pieghe, veste rossa con ermellino, scettro e corona.
@@ -324,7 +322,6 @@ fn re(f: &Fig, pic: &mut Pic, s: u8) {
     // corona d'oro a cinque punte con gemma
     f.poly(pic, &[(-1.2, -5.6), (-1.4, -7.6), (-0.6, -6.6), (0.0, -8.0), (0.6, -6.6), (1.4, -7.6), (1.2, -5.6)], ORO);
     f.disco(pic, 0.0, -6.4, 0.2, RED);
-    medaglione(f, pic, s);
 }
 
 /// Disegna la figura `r` (8 fante, 9 cavallo, 10 re) centrata in (cx, cy), dentro una carta.
