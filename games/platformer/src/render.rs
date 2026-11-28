@@ -96,6 +96,8 @@ pub struct Fb<'a> {
     vx1: i32,
     vy0: i32,
     vy1: i32,
+    /// Sottorighe campionate per riga device nei poligoni (default 4; 1 per i piani lontani).
+    nsub: i32,
 }
 
 impl<'a> Fb<'a> {
@@ -110,7 +112,15 @@ impl<'a> Fb<'a> {
             vx1: (ox as i64 + VIEW_W as i64 * sc / 65536) as i32 * 16,
             vy0: oy as i32,
             vy1: (oy as i64 + VIEW_H as i64 * sc / 65536) as i32,
+            nsub: 4,
         }
+    }
+
+    /// Imposta il numero di sottorighe per i poligoni (divisore di 16: 1, 2, 4, 8, 16).
+    pub fn with_subrows(mut self, n: i32) -> Self {
+        assert!(n >= 1 && n <= 16 && 16 % n == 0);
+        self.nsub = n;
+        self
     }
 
     pub fn clear(&mut self, c: u32) {
@@ -204,10 +214,12 @@ impl<'a> Fb<'a> {
         if xmax <= cx0 || xmin >= cx1 {
             return;
         }
+        let step = 16 / self.nsub;
+        let wsub = (256 / self.nsub) as i32;
         for row in (ymin >> 4).max(self.vy0)..((ymax + 15) >> 4).min(self.vy1) {
             let (mut lo, mut hi) = (wd, -1);
-            for k in 0..4 {
-                let sy = row * 16 + 2 + k * 4;
+            for k in 0..self.nsub {
+                let sy = row * 16 + step / 2 + k * step;
                 let mut xs = [0i32; 32];
                 let mut m = 0;
                 for i in 0..n {
@@ -233,13 +245,13 @@ impl<'a> Fb<'a> {
                     lo = lo.min(pl);
                     hi = hi.max(pr);
                     if pl == pr {
-                        self.cov[pl as usize] += ((fr - fl) * 4) as u16;
+                        self.cov[pl as usize] += ((fr - fl) * step) as u16;
                     } else {
-                        self.cov[pl as usize] += ((16 - fl) * 4) as u16;
-                        self.diff[pl as usize + 1] += 64;
-                        self.diff[pr as usize] -= 64;
+                        self.cov[pl as usize] += ((16 - fl) * step) as u16;
+                        self.diff[pl as usize + 1] += wsub;
+                        self.diff[pr as usize] -= wsub;
                         if fr > 0 {
-                            self.cov[pr as usize] += (fr * 4) as u16;
+                            self.cov[pr as usize] += (fr * step) as u16;
                         }
                     }
                 }
@@ -380,7 +392,7 @@ pub fn draw(g: &Game, buf: &mut [u32], scratch: &mut [u32], w: usize, h: usize) 
     }
     let (hw, hh) = ((w + 1) / 2, (h + 1) / 2);
     {
-        let mut far = Fb::new(&mut scratch[..hw * hh], hw, hh);
+        let mut far = Fb::new(&mut scratch[..hw * hh], hw, hh).with_subrows(1);
         backdrop_far(&mut far, g.cam_x);
     }
     upscale2(buf, w, h, &scratch[..hw * hh], hw);
@@ -651,7 +663,10 @@ pub fn num_str(mut n: u32, buf: &mut [u8; 10]) -> &str {
 }
 
 fn draw_map(g: &Game, c: &mut Fb) {
+    let prev = c.nsub;
+    c.nsub = 1;
     backdrop_far(c, 0);
+    c.nsub = prev;
     backdrop_near(c, 0);
     let mut b = [0u8; 10];
     for i in 0..LEVELS.len() {
