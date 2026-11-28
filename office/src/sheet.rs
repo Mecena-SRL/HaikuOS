@@ -2,19 +2,10 @@
 //! Le formule non sono ancora calcolate: **rinviato** (tappa 2b). Solo `core`, nessuna allocazione.
 
 use crate::formats::{push, tag, text};
+use crate::text::Error;
 use crate::zip;
 
 pub const CELL_MAX: usize = 24;
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum SheetError {
-    /// Riga o colonna oltre la griglia.
-    Full,
-    /// Testo di una cella più lungo di `CELL_MAX`.
-    TooLong,
-    /// CSV o xlsx non valido.
-    Bad,
-}
 
 #[derive(Clone, Copy)]
 pub struct Cell {
@@ -29,16 +20,16 @@ impl Cell {
         &self.t[..self.n as usize]
     }
 
-    fn push(&mut self, b: u8) -> Result<(), SheetError> {
+    fn push(&mut self, b: u8) -> Result<(), Error> {
         if self.n as usize == CELL_MAX {
-            return Err(SheetError::TooLong);
+            return Err(Error::TooLong);
         }
         self.t[self.n as usize] = b;
         self.n += 1;
         Ok(())
     }
 
-    fn set(&mut self, s: &[u8]) -> Result<(), SheetError> {
+    fn set(&mut self, s: &[u8]) -> Result<(), Error> {
         self.n = 0;
         for &b in s {
             self.push(b)?;
@@ -60,12 +51,12 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         self.cells.get(r).and_then(|row| row.get(c)).map(|x| x.text()).unwrap_or(b"")
     }
 
-    pub fn set(&mut self, r: usize, c: usize, s: &[u8]) -> Result<(), SheetError> {
-        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(SheetError::Full)?.set(s)
+    pub fn set(&mut self, r: usize, c: usize, s: &[u8]) -> Result<(), Error> {
+        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(Error::Full)?.set(s)
     }
 
-    fn cell_mut(&mut self, r: usize, c: usize) -> Result<&mut Cell, SheetError> {
-        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(SheetError::Full)
+    fn cell_mut(&mut self, r: usize, c: usize) -> Result<&mut Cell, Error> {
+        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(Error::Full)
     }
 
     /// Ultima riga e colonna non vuote, +1 (0 se il foglio è vuoto).
@@ -82,9 +73,15 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         (rows, cols)
     }
 
-    /// Carica un CSV. Il foglio viene svuotato prima. Ogni riga è LF o CRLF.
-    pub fn load_csv(&mut self, src: &[u8]) -> Result<(), SheetError> {
-        *self = Sheet::new();
+    /// Carica un CSV. Ogni riga è LF o CRLF. In caso di errore il foglio non cambia.
+    pub fn load_csv(&mut self, src: &[u8]) -> Result<(), Error> {
+        let mut tmp = Sheet::new();
+        tmp.parse_csv(src)?;
+        *self = tmp;
+        Ok(())
+    }
+
+    fn parse_csv(&mut self, src: &[u8]) -> Result<(), Error> {
         let (mut r, mut c, mut i) = (0usize, 0usize, 0usize);
         let mut quoted = false;
         let mut field_started = false;
@@ -113,7 +110,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                     c += 1;
                     field_started = false;
                     if c >= C {
-                        return Err(SheetError::Full);
+                        return Err(Error::Full);
                     }
                 }
                 b'\n' => {
@@ -121,7 +118,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                     c = 0;
                     field_started = false;
                     if r >= R {
-                        return Err(SheetError::Full);
+                        return Err(Error::Full);
                     }
                 }
                 b'\r' => {}
@@ -132,7 +129,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
             }
         }
         if quoted {
-            return Err(SheetError::Bad);
+            return Err(Error::Corrupt);
         }
         Ok(())
     }
@@ -220,29 +217,29 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
 
     /// Legge la prima scheda di un xlsx (testo inline o condiviso, valori numerici come testo).
     /// `xml` e `sst` sono buffer di lavoro.
-    pub fn read_xlsx(&mut self, xlsx: &[u8], xml: &mut [u8], sst: &mut [u8]) -> Result<(), SheetError> {
+    pub fn read_xlsx(&mut self, xlsx: &[u8], xml: &mut [u8], sst: &mut [u8]) -> Result<(), Error> {
         *self = Sheet::new();
-        let n = zip::extract(xlsx, b"xl/worksheets/sheet1.xml", xml).ok_or(SheetError::Bad)?;
+        let n = zip::extract(xlsx, b"xl/worksheets/sheet1.xml", xml).ok_or(Error::Corrupt)?;
         let sn = zip::extract(xlsx, b"xl/sharedStrings.xml", sst).unwrap_or(0);
         let x = &xml[..n];
         let mut i = 0;
         while let Some(p) = x[i..].iter().position(|&b| b == b'<') {
             let s = i + p;
-            let (name, close, selfclose, next) = tag(x, s).ok_or(SheetError::Bad)?;
+            let (name, close, selfclose, next) = tag(x, s).ok_or(Error::Corrupt)?;
             i = next;
             if name != b"c" || close || selfclose {
                 continue;
             }
             let inner = &x[s + 1..next - 1];
-            let r = attr(inner, b"r").ok_or(SheetError::Bad)?;
+            let r = attr(inner, b"r").ok_or(Error::Corrupt)?;
             let (row, col) = addr(r)?;
             let kind = attr(inner, b"t");
-            let end = i + find(&x[i..], b"</c>").ok_or(SheetError::Bad)?;
+            let end = i + find(&x[i..], b"</c>").ok_or(Error::Corrupt)?;
             let body = &x[i..end];
             i = end + 4;
             let value: &[u8] = if kind == Some(&b"s"[..]) {
-                let k = num(body_between(body, b"<v>", b"</v>").ok_or(SheetError::Bad)?);
-                shared(&sst[..sn], k).ok_or(SheetError::Bad)?
+                let k = num(body_between(body, b"<v>", b"</v>").ok_or(Error::Corrupt)?);
+                shared(&sst[..sn], k).ok_or(Error::Corrupt)?
             } else if kind == Some(&b"inlineStr"[..]) {
                 body_between(body, b"<t", b"</t>").map(after_gt).unwrap_or(b"")
             } else {
@@ -250,7 +247,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
             };
             let mut tmp = [0u8; CELL_MAX * 2];
             let mut o = 0;
-            text(value, &mut tmp, &mut o).ok_or(SheetError::TooLong)?;
+            text(value, &mut tmp, &mut o).ok_or(Error::TooLong)?;
             self.cell_mut(row, col)?.set(&tmp[..o])?;
         }
         Ok(())
@@ -302,18 +299,18 @@ fn attr<'a>(inner: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
 }
 
 /// "B3" -> (riga 2, colonna 1), indici da zero.
-fn addr(r: &[u8]) -> Result<(usize, usize), SheetError> {
-    let split = r.iter().position(|b| b.is_ascii_digit()).ok_or(SheetError::Bad)?;
+fn addr(r: &[u8]) -> Result<(usize, usize), Error> {
+    let split = r.iter().position(|b| b.is_ascii_digit()).ok_or(Error::Corrupt)?;
     let mut col = 0usize;
     for &b in &r[..split] {
         if !b.is_ascii_uppercase() {
-            return Err(SheetError::Bad);
+            return Err(Error::Corrupt);
         }
         col = col * 26 + (b - b'A' + 1) as usize;
     }
     let row = num(&r[split..]);
     if col == 0 || row == 0 {
-        return Err(SheetError::Bad);
+        return Err(Error::Corrupt);
     }
     Ok((row - 1, col - 1))
 }
@@ -352,10 +349,20 @@ mod tests {
     }
 
     #[test]
+    fn csv_errato_lascia_il_foglio() {
+        let mut s: Sheet<2, 2> = Sheet::new();
+        s.load_csv(b"ok,1\n").unwrap();
+        assert_eq!(s.load_csv(b"1,2,3\n"), Err(Error::Full));
+        assert_eq!(s.load_csv(b"\"aperta\n"), Err(Error::Corrupt));
+        assert_eq!(s.get(0, 0), b"ok");
+        assert_eq!(s.get(0, 1), b"1");
+    }
+
+    #[test]
     fn fuori_griglia_e_troppo_lungo() {
         let mut s: Sheet<2, 2> = Sheet::new();
-        assert_eq!(s.load_csv(b"1,2,3\n"), Err(SheetError::Full));
-        assert_eq!(s.set(0, 0, &[b'x'; CELL_MAX + 1]), Err(SheetError::TooLong));
+        assert_eq!(s.load_csv(b"1,2,3\n"), Err(Error::Full));
+        assert_eq!(s.set(0, 0, &[b'x'; CELL_MAX + 1]), Err(Error::TooLong));
     }
 
     #[test]

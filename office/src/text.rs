@@ -2,12 +2,45 @@
 //! Formato su disco: byte puri, a capo LF. In lettura CRLF e CR diventano LF.
 //! Il cursore è un indice di byte; le righe sono separate da LF.
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum TextError {
-    /// Il documento non ha più spazio.
+/// Errori tipizzati della suite (anche per `sheet.rs`). Il testo è in italiano, per mostrare il motivo sul PSP.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Error {
+    /// Il file non entra nel buffer.
+    BufferTooSmall,
+    /// Dato non valido: file danneggiato o carattere non ammesso (CR in inserimento).
+    Corrupt,
+    /// Cella o riga oltre il limite.
+    TooLong,
+    /// Nessuno spazio libero o posizione fuori dalla griglia.
     Full,
-    /// Carattere non ammesso (CR in inserimento: si usa LF).
-    BadChar,
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Error::BufferTooSmall => "Il file è troppo grande per il buffer",
+            Error::Corrupt => "File non valido",
+            Error::TooLong => "Testo troppo lungo",
+            Error::Full => "Spazio esaurito",
+        })
+    }
+}
+
+/// Scorre `src` e passa i byte normalizzati: CRLF e CR diventano LF.
+fn normalize(src: &[u8], mut emit: impl FnMut(u8)) {
+    let mut i = 0;
+    while i < src.len() {
+        let b = src[i];
+        i += 1;
+        if b == b'\r' {
+            if i < src.len() && src[i] == b'\n' {
+                i += 1;
+            }
+            emit(b'\n');
+        } else {
+            emit(b);
+        }
+    }
 }
 
 pub struct Text<const N: usize> {
@@ -34,50 +67,29 @@ impl<const N: usize> Text<N> {
         self.cur
     }
 
-    /// Carica da file. Se non entra, il documento resta vuoto.
-    pub fn load(&mut self, src: &[u8]) -> Result<(), TextError> {
+    /// Carica da file. Se non entra, il documento resta com'era (nessuna perdita di dati).
+    pub fn load(&mut self, src: &[u8]) -> Result<(), Error> {
+        let mut n = 0;
+        normalize(src, |_| n += 1);
+        if n > N {
+            return Err(Error::BufferTooSmall);
+        }
         self.len = 0;
         self.cur = 0;
-        let r = self.fill(src);
-        if r.is_err() {
-            self.len = 0;
-        }
-        r
-    }
-
-    fn fill(&mut self, src: &[u8]) -> Result<(), TextError> {
-        let mut i = 0;
-        while i < src.len() {
-            let b = src[i];
-            i += 1;
-            if b == b'\r' {
-                if i < src.len() && src[i] == b'\n' {
-                    i += 1;
-                }
-                self.append(b'\n')?;
-            } else {
-                self.append(b)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn append(&mut self, b: u8) -> Result<(), TextError> {
-        if self.len == N {
-            return Err(TextError::Full);
-        }
-        self.buf[self.len] = b;
-        self.len += 1;
+        normalize(src, |b| {
+            self.buf[self.len] = b;
+            self.len += 1;
+        });
         Ok(())
     }
 
     /// Inserisce un byte alla posizione del cursore e avanza.
-    pub fn insert(&mut self, b: u8) -> Result<(), TextError> {
+    pub fn insert(&mut self, b: u8) -> Result<(), Error> {
         if b == b'\r' {
-            return Err(TextError::BadChar);
+            return Err(Error::Corrupt);
         }
         if self.len == N {
-            return Err(TextError::Full);
+            return Err(Error::Full);
         }
         self.buf.copy_within(self.cur..self.len, self.cur + 1);
         self.buf[self.cur] = b;
@@ -208,10 +220,21 @@ mod tests {
     }
 
     #[test]
-    fn load_troppo_grande_lascia_vuoto() {
+    fn load_troppo_grande_non_tocca_il_buffer() {
         let mut t: Text<4> = Text::new();
-        assert_eq!(t.load(b"abcde"), Err(TextError::Full));
-        assert_eq!(t.len(), 0);
+        t.load(b"ab").unwrap();
+        t.right();
+        assert_eq!(t.load(b"abcde"), Err(Error::BufferTooSmall));
+        assert_eq!(t.bytes(), b"ab");
+        assert_eq!(t.cursor(), 1);
+    }
+
+    #[test]
+    fn load_conta_il_a_capo_normalizzato() {
+        // "a\r\nb" sono 3 byte dopo la normalizzazione, non 4.
+        let mut t: Text<3> = Text::new();
+        t.load(b"a\r\nb").unwrap();
+        assert_eq!(t.bytes(), b"a\nb");
     }
 
     #[test]
@@ -233,14 +256,15 @@ mod tests {
     #[test]
     fn cr_non_si_inserisce() {
         let mut t: Text<4> = Text::new();
-        assert_eq!(t.insert(b'\r'), Err(TextError::BadChar));
+        assert_eq!(t.insert(b'\r'), Err(Error::Corrupt));
     }
 
     #[test]
     fn pieno_non_cambia() {
         let mut t: Text<2> = Text::new();
         t.load(b"ab").unwrap();
-        assert_eq!(t.insert(b'c'), Err(TextError::Full));
+        assert_eq!(t.insert(b'c'), Err(Error::Full));
+        assert!(Error::Full.to_string().len() > 0);
         assert_eq!(t.bytes(), b"ab");
     }
 

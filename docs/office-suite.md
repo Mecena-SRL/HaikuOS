@@ -69,7 +69,7 @@ Limite: il GBA non ha memoria per ZIP e XML completi. La compatibilità piena pa
 
 - `Text<N>`: buffer fisso di `N` byte, nessuna allocazione, solo `core`.
 - Operazioni: `load`, `bytes`, `insert`, `backspace`, `delete`, `left`, `right`, `up`, `down`, `line_col`, `lines`, `line`.
-- Errori espliciti: `Full` (nessuno spazio, il contenuto non cambia) e `BadChar` (CR in inserimento).
+- Errori tipizzati `text::Error` (anche per `sheet.rs`): `BufferTooSmall`, `Corrupt`, `TooLong`, `Full`, con messaggio in italiano (`Display`). Su errore di `load` e `load_csv` il contenuto precedente resta invariato.
 - Il modulo non conosce il file system: legge e scrive solo byte. Chi lo usa passa i byte da `Fs` (`gba/src/fs.rs`).
 
 Test host (8, tutti ok):
