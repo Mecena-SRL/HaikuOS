@@ -19,6 +19,7 @@ pub mod render;
 pub mod vfont;
 mod fonts;
 pub mod ttf;
+pub mod engine_canvas;
 pub mod shell;
 pub mod wm;
 

@@ -6,6 +6,7 @@ edition = "2021"
 # Crate separato: nessun dipendente, no_std, testabile su host.
 [dependencies]
 sysapps = { path = "../sysapps" }
+haiku-engine = { path = "../engine" }
 
 [features]
 # Font 5×7 (x86). Senza feature: 3×5 (GBA).
