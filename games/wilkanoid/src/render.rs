@@ -482,7 +482,7 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
                     c.text_c(b"LIVELLI", 44.0, 1.0, TXT);
                     for l in 0..25usize {
                         let (col, row) = (l % 5, l / 5);
-                        let x = 62.0 + col as f32 * 24.0;
+                        let x = 68.0 + col as f32 * 24.0;
                         let y = 56.0 + row as f32 * 9.0;
                         let mut b = [0u8; 10];
                         let n = num(l as u32 + 1, &mut b);
@@ -496,7 +496,13 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
                 }
                 2 => {
                     c.text_c(b"CLASSIFICA", 44.0, 1.0, TXT);
+                    if g.best[0] == 0 {
+                        c.text_c(b"NESSUNA PARTITA", 66.0, 1.0, TXT);
+                    }
                     for i in 0..5usize {
+                        if g.best[0] == 0 {
+                            break;
+                        }
                         let y = 56.0 + i as f32 * 9.0;
                         let mut b = [0u8; 10];
                         c.text(&[b'1' + i as u8], 96.0, y, 1.0, TXT);
@@ -537,7 +543,8 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
             c.panel(50.0, 40.0, 190.0, 112.0);
             let title: &[u8] = if g.phase == Phase::Over { b"GAME OVER" } else { b"VITTORIA" };
             c.text_c(title, 52.0, 2.0, TXT);
-            c.text_c(b"PUNTI", 74.0, 1.0, TXT);
+            let lbl: &[u8] = if g.phase == Phase::Won { b"TOTALE" } else { b"PUNTI" };
+            c.text_c(lbl, 74.0, 1.0, TXT);
             let s = num(g.score, &mut buf);
             c.text_c(s, 84.0, 1.0, TXT);
             if g.phase == Phase::Won {
