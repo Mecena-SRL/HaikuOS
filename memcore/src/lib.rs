@@ -3,9 +3,11 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod buddy;
+pub mod heap;
 pub mod pool;
 pub mod prot;
 
 pub use buddy::Buddy;
+pub use heap::Heap;
 pub use pool::Pool;
 pub use prot::Prot;

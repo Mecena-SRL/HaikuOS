@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 #[macro_use]
 mod console;
 mod ata;
@@ -46,6 +48,17 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
     console::init();
+    mem::init_heap();
+    {
+        let v = alloc::vec![7u8; 4096];
+        let ok = v.iter().all(|b| *b == 7);
+        drop(v);
+        if ok {
+            console::puts("[ok] heap: Vec da 4 KB allocato e liberato, byte liberi ");
+            console::put_dec(mem::heap_free() as u32);
+            console::puts("\n");
+        }
+    }
     kprintln!("HaikuOS 0.1 - kernel x86-64 avviato in long mode");
     kprintln!("[ok] seriale COM1 e VGA attivi");
     console::puts("[ok] timer TSC ");

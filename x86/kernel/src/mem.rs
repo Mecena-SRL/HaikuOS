@@ -64,3 +64,40 @@ pub fn free_pages(addr: u64, order: usize) {
         phys.free((addr >> 12) as usize, order);
     }
 }
+
+/// Heap del kernel: 2 MB in .bss, gestito da `haiku_memcore::Heap` (first-fit, con fusione).
+const HEAP_SIZE: usize = 2 << 20;
+#[repr(align(16))]
+struct HeapMem([u8; HEAP_SIZE]);
+static mut HEAP_MEM: HeapMem = HeapMem([0; HEAP_SIZE]);
+static mut HEAP: haiku_memcore::Heap = haiku_memcore::Heap::new();
+
+/// Inizializza il heap globale. Va chiamata una volta, prima di qualsiasi `alloc`.
+pub fn init_heap() {
+    unsafe {
+        let start = core::ptr::addr_of_mut!(HEAP_MEM) as usize;
+        (*core::ptr::addr_of_mut!(HEAP)).init(start, HEAP_SIZE);
+    }
+}
+
+/// Byte liberi nel heap del kernel.
+pub fn heap_free() -> usize {
+    unsafe { (*core::ptr::addr_of!(HEAP)).free_bytes() }
+}
+
+struct KHeap;
+
+unsafe impl core::alloc::GlobalAlloc for KHeap {
+    unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
+        let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
+        heap.alloc(l.size(), l.align()).map_or(core::ptr::null_mut(), |a| a as *mut u8)
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, l: core::alloc::Layout) {
+        let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
+        unsafe { heap.dealloc(p as usize, l.size()) };
+    }
+}
+
+#[global_allocator]
+static KALLOC: KHeap = KHeap;
