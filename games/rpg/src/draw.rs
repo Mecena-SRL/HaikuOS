@@ -317,14 +317,15 @@ fn mon<P: Pixel>(c: &mut Canvas<P>, cx: usize, cy: usize, r: usize, sp: usize) {
 pub fn atlas<P: Pixel>(c: &mut Canvas<P>) {
     let (w, h) = (c.w, c.h);
     c.rect(0, 0, w, h, PANEL);
-    let cell = ((w / 4) / world::W as usize).min((h / 4 - 30) / world::H as usize).max(1);
+    let cell = ((w / 4) / world::W as usize).min((h / 5 - 30) / world::H as usize).max(1);
     let names = [
         "VERDEPOLI", "PERCORSO 1", "PERCORSO 2", "PERCORSO 3", "PERCORSO 4", "PERCORSO 5", "VALLENUOVA",
         "PERCORSO 6", "PORTO CIOTTOLO", "PERCORSO 7", "FERROFORTE", "PERCORSO 8", "CARTAVENTO",
+        "PERCORSO 9", "FORBICIA", "PERCORSO 10", "NUVOLAGRIGIA", "LEGA ALTOFORTE",
     ];
-    for m in 0..13u8 {
+    for m in 0..18u8 {
         let ox = (m as usize % 4) * (w / 4) + 8;
-        let oy = (m as usize / 4) * (h / 4) + 26;
+        let oy = (m as usize / 4) * (h / 5) + 26;
         text(c, ox, oy - 14, 1, INK, names[m as usize]);
         for y in 0..world::H {
             for x in 0..world::W {

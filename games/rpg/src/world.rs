@@ -201,6 +201,67 @@ pub static CARTA: [&str; 12] = [
     "T..............T",
     "T..==========..T",
     "T..=........=..T",
+    "<..=........=..>",
+    "T..=........=..T",
+    "T..==========..T",
+    "T..............T",
+    "T..............T",
+    "TTTTTTTTTTTTTTTT",
+];
+
+/// Mappe 13-17: percorsi 9-10, città Forbicia e Nuvolagrigia, Lega Altoforte.
+pub static ROUTE9: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T..,,,,,.....,,.",
+    "T.,,,,,,,......T",
+    "T.........,,,,..",
+    "T..==========..T",
+    "T..=..,,,,,,=..T",
+    "<..=....,,,,=..>",
+    "T..=..,,,,,,=..T",
+    "T..==========..T",
+    "T..,,,.........T",
+    "T..............T",
+    "TTTTTTTTTTTTTTTT",
+];
+
+pub static FORBICIA: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T.HH.HH.....HH.T",
+    "T.HH.HH.....HH.T",
+    "T..............T",
+    "T..==========..T",
+    "T..=........=..T",
+    "<..=..##.....=..",
+    "T..=..##.....=..",
+    "T..==========..T",
+    "T..............T",
+    "T..............T",
+    "TTTTTTTTTTTTTTTT",
+];
+
+pub static ROUTE10: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T..,,,,.........",
+    "T..,,,,,,,......",
+    "T.........,,,,..",
+    "T.........,,,,..",
+    "T..==..........T",
+    "<..=......,,,,,>",
+    "T..=......,,,,T.",
+    "T..==........TT.",
+    "T.............T.",
+    "T..............T",
+    "TTTTTTTTTTTTTTTT",
+];
+
+pub static NUVOLA: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T.HHH.....HHH..T",
+    "T.HHH.....HHH..T",
+    "T..............T",
+    "T..==========..T",
+    "T..=........=..T",
     "<..=........=..T",
     "T..=........=..T",
     "T..==========..T",
@@ -209,8 +270,23 @@ pub static CARTA: [&str; 12] = [
     "TTTTTTTTTTTTTTTT",
 ];
 
+pub static LEGA: [&str; 12] = [
+    "TTTTTTTTTTTTTTTT",
+    "T##############T",
+    "T#............#T",
+    "T#............#T",
+    "T#............#T",
+    "T#....=====...#T",
+    "T#....=...=...#T",
+    "<#....=...=...#T",
+    "T#....=...=...#T",
+    "T#....=====...#T",
+    "T##############T",
+    "TTTTTTTTTTTTTTTT",
+];
+
 /// Passaggi tra le mappe: (mappa, x, y) -> (mappa, x, y).
-pub const WARPS: [(u8, i32, i32, u8, i32, i32); 24] = [
+pub const WARPS: [(u8, i32, i32, u8, i32, i32); 34] = [
     (0, 15, 6, 1, 1, 6),
     (1, 0, 6, 0, 14, 6),
     (1, 15, 6, 2, 1, 6),
@@ -235,6 +311,16 @@ pub const WARPS: [(u8, i32, i32, u8, i32, i32); 24] = [
     (11, 0, 6, 10, 14, 6),
     (11, 15, 6, 12, 1, 6),
     (12, 0, 6, 11, 14, 6),
+    (12, 15, 6, 13, 1, 6),
+    (13, 0, 6, 12, 14, 6),
+    (13, 15, 6, 14, 1, 6),
+    (14, 0, 6, 13, 14, 6),
+    (14, 15, 6, 15, 1, 6),
+    (15, 0, 6, 14, 14, 6),
+    (15, 15, 6, 16, 1, 6),
+    (16, 0, 6, 15, 14, 6),
+    (16, 15, 6, 17, 1, 6),
+    (17, 0, 6, 16, 14, 6),
 ];
 
 pub fn warp(m: u8, x: i32, y: i32) -> Option<(u8, i32, i32)> {
@@ -258,7 +344,7 @@ pub struct Npc {
     pub text: &'static str,
 }
 
-pub static NPCS: [Npc; 18] = [
+pub static NPCS: [Npc; 23] = [
     Npc { map: 0, x: 2, y: 2, kind: NpcKind::Nurse, text: "LE TUE CREATURE|SONO GUARITE!" },
     Npc { map: 0, x: 11, y: 4, kind: NpcKind::Talk, text: "BENVENUTO A VERDEPOLI!|NELLE ERBE ALTE|VIVONO CREATURE." },
     Npc { map: 0, x: 12, y: 9, kind: NpcKind::Talk, text: "AD EST UN ALLENATORE|TI ASPETTA!" },
@@ -277,6 +363,11 @@ pub static NPCS: [Npc; 18] = [
     Npc { map: 10, x: 9, y: 5, kind: NpcKind::Talk, text: "FERROFORTE:|LA CITTA DEL FERRO." },
     Npc { map: 11, x: 4, y: 4, kind: NpcKind::Talk, text: "IL PONTE E PERICOLOSO|CON LA NEBBIA." },
     Npc { map: 12, x: 6, y: 2, kind: NpcKind::Talk, text: "CARTAVENTO:|CARTE E LIBRI ANTICHI." },
+    Npc { map: 14, x: 5, y: 3, kind: NpcKind::Talk, text: "FORBICIA:|LA CITTA DELLE LAME." },
+    Npc { map: 16, x: 5, y: 2, kind: NpcKind::Talk, text: "NUVOLAGRIGIA|SOPRA LE NUBI." },
+    Npc { map: 17, x: 8, y: 3, kind: NpcKind::Talk, text: "LA LEGA ALTOFORTE:|SOLO I MIGLIORI." },
+    Npc { map: 13, x: 5, y: 5, kind: NpcKind::Talk, text: "IL PERCORSO 9|PORTA AL NORD." },
+    Npc { map: 15, x: 4, y: 4, kind: NpcKind::Talk, text: "IL PERCORSO 10|E PIENO DI ERBA ALTA." },
 ];
 
 pub fn map(m: u8) -> &'static [&'static str; 12] {
@@ -293,7 +384,12 @@ pub fn map(m: u8) -> &'static [&'static str; 12] {
         9 => &ROUTE7,
         10 => &FERRO,
         11 => &ROUTE8,
-        _ => &CARTA,
+        12 => &CARTA,
+        13 => &ROUTE9,
+        14 => &FORBICIA,
+        15 => &ROUTE10,
+        16 => &NUVOLA,
+        _ => &LEGA,
     }
 }
 
