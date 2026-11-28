@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod draw;
+pub mod figure;
 mod font;
 pub mod fr;
 pub mod gwent;
