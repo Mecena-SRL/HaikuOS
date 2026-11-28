@@ -195,8 +195,15 @@ impl<'a> Fb<'a> {
         }
         let ymin = v.iter().map(|q| q.1).min().unwrap_or(0);
         let ymax = v.iter().map(|q| q.1).max().unwrap_or(0);
+        let xmin = v.iter().map(|q| q.0).min().unwrap_or(0);
+        let xmax = v.iter().map(|q| q.0).max().unwrap_or(0);
         let wd = self.w;
         let (cx0, cx1) = (self.vx0, self.vx1.min(wd * 16));
+        // Scarto per bounding box: le intersezioni stanno tra xmin e xmax, quindi uno
+        // poligono fuori a sinistra o a destra non produce span visibili.
+        if xmax <= cx0 || xmin >= cx1 {
+            return;
+        }
         for row in (ymin >> 4).max(self.vy0)..((ymax + 15) >> 4).min(self.vy1) {
             let (mut lo, mut hi) = (wd, -1);
             for k in 0..4 {
