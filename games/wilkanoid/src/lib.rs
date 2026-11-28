@@ -54,6 +54,11 @@ pub const TONE_BOMB: u8 = 7;
 /// Power-up che cadono.
 pub const DROP_WIDE: u8 = 0;
 pub const DROP_MULTI: u8 = 1;
+/// Vita extra (massimo 5).
+pub const DROP_LIFE: u8 = 2;
+/// Scudo: una perdita di palla viene assorbita per `SHIELD_TICKS`.
+pub const DROP_SHIELD: u8 = 3;
+pub const SHIELD_TICKS: u32 = 600;
 
 /// Livelli: '0' vuoto, '1' normale, '2' acciaio (due colpi), '4' esplosivo.
 pub const LEVELS: [[&[u8; COLS]; ROWS]; 25] = [
@@ -149,6 +154,8 @@ pub struct Game {
     pub level: usize,
     pub score: u32,
     pub lives: u8,
+    /// Tick residui dello scudo sotto la racchetta.
+    pub shield: u32,
     /// Centro della racchetta, subunità.
     pub paddle: i32,
     /// Tick rimanenti della racchetta larga.
@@ -184,6 +191,7 @@ impl Game {
             level: 0,
             score: 0,
             lives: LIVES,
+            shield: 0,
             paddle: PW * SUB / 2,
             wide: 0,
             balls: [None; MAX_BALLS],
@@ -397,6 +405,7 @@ impl Game {
     }
 
     fn play(&mut self) {
+        self.shield = self.shield.saturating_sub(1);
         self.anim = self.anim.wrapping_add(1);
         if self.wide > 0 {
             self.wide -= 1;
@@ -424,6 +433,12 @@ impl Game {
             }
         }
 
+        if self.balls.iter().all(|b| b.is_none()) && self.shield > 0 {
+            // Lo scudo assorbe la perdita: la palla riparte senza togliere una vita.
+            self.shield = 0;
+            self.reset_ball();
+            return;
+        }
         if self.balls.iter().all(|b| b.is_none()) {
             self.lives -= 1;
             self.wide = 0;
@@ -563,7 +578,12 @@ impl Game {
                     self.explode(r, c);
                 }
                 if self.cells[r][c] == EMPTY && self.rand() % 5 == 0 {
-                    let kind = if self.rand() % 3 == 0 { DROP_MULTI } else { DROP_WIDE };
+                    let kind = match self.rand() % 10 {
+                        0..=3 => DROP_WIDE,
+                        4..=6 => DROP_MULTI,
+                        7..=8 => DROP_SHIELD,
+                        _ => DROP_LIFE,
+                    };
                     if let Some(slot) = self.drops.iter_mut().find(|d| d.is_none()) {
                         *slot = Some(Drop { x: mx, y: by0, kind });
                     }
@@ -611,6 +631,10 @@ impl Game {
                     self.drops[i] = None;
                     if d.kind == DROP_MULTI {
                         self.spawn_extra_balls();
+                    } else if d.kind == DROP_LIFE {
+                        self.lives = (self.lives + 1).min(5);
+                    } else if d.kind == DROP_SHIELD {
+                        self.shield = SHIELD_TICKS;
                     } else {
                         self.wide = WIDE_TICKS;
                         self.move_paddle(0); // la racchetta larga non deve sporgere dal campo

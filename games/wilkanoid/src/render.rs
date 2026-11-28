@@ -2,7 +2,7 @@
 //! Coordinate logiche -> pixel con scala uniforme (letterbox).
 
 use crate::{
-    Game, Phase, TUT_TICKS, BALL_R, BGX, BGY, BH, BW, BOMB, BX0, BY0, COLS, CRACKED, DROP_MULTI, EMPTY, NORMAL, PAD_H, PAD_Y, PH, PW, ROWS, SUB, TRAIL,
+    Game, Phase, DROP_LIFE, DROP_SHIELD, TUT_TICKS, BALL_R, BGX, BGY, BH, BW, BOMB, BX0, BY0, COLS, CRACKED, DROP_MULTI, EMPTY, NORMAL, PAD_H, PAD_Y, PH, PW, ROWS, SUB, TRAIL,
 };
 
 const BG_T: u32 = 0xFF0E1433;
@@ -382,10 +382,20 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
 
     for d in g.drops.iter().flatten() {
         let (dx, dy) = (d.x as f32 / sub, d.y as f32 / sub);
-        let (top, bot) = if d.kind == DROP_MULTI { (MULTI_T, MULTI_B) } else { (DROP_T, DROP_B) };
+        let (top, bot) = match d.kind {
+            DROP_MULTI => (MULTI_T, MULTI_B),
+            DROP_LIFE => (0xFFFF6B8A, 0xFFB0264A),
+            DROP_SHIELD => (0xFF7FE0FF, 0xFF2A7FA0),
+            _ => (DROP_T, DROP_B),
+        };
         c.rr_a(dx - 4.0, dy - 2.5, dx + 4.0, dy + 2.5, 2.5, bot, bot, 0.25);
         c.rr(dx - 3.0, dy - 1.5, dx + 3.0, dy + 1.5, 1.5, top, bot);
-        let lab: &[u8] = if d.kind == DROP_MULTI { b"MU" } else { b"LA" };
+        let lab: &[u8] = match d.kind {
+            DROP_MULTI => b"MU",
+            DROP_LIFE => b"VI",
+            DROP_SHIELD => b"SC",
+            _ => b"LA",
+        };
         c.text(lab, dx - 4.0, dy - 8.0, 1.0, TXT);
     }
 
@@ -396,6 +406,9 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
     let blink = g.wide > 0 && g.wide < 60 && (g.wide / 5) % 2 == 0;
     let (pt, pb) = if blink { (0xFFFFFFFF, 0xFFFFFFFF) } else { (PAD_T, PAD_B) };
     c.rr(pad_x - hw, py0, pad_x + hw, py1, 1.5, pt, pb);
+    if g.shield > 0 {
+        c.rr(0.0, ph - 3.0, pw, ph - 1.0, 1.0, 0xFF7FE0FF, 0xFF2A7FA0);
+    }
 
     let mut buf = [0u8; 10];
     c.rr_a(-3.0, -3.0, pw + 3.0, 14.0, 0.5, 0xFF000000, 0xFF000000, 0.45);
