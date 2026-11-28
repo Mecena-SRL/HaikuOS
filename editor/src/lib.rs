@@ -79,12 +79,19 @@ pub struct Edit {
     pub new: u8,
 }
 
+/// Un'operazione annullabile: modifica di tile o spostamento di uno sprite.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Op {
+    Tile(Edit),
+    Sprite { i: usize, from: (u16, u16), to: (u16, u16) },
+}
+
 /// Pile di undo e redo a dimensione fissa: oltre `N` modifiche perde la più vecchia.
 /// Una nuova modifica svuota la pila di redo.
 pub struct History<const N: usize> {
-    ops: [Option<Edit>; N],
+    ops: [Option<Op>; N],
     len: usize,
-    redo: [Option<Edit>; N],
+    redo: [Option<Op>; N],
     rlen: usize,
 }
 
@@ -94,7 +101,7 @@ impl<const N: usize> Default for History<N> {
     }
 }
 
-fn push_bounded<const N: usize>(ops: &mut [Option<Edit>; N], len: &mut usize, e: Edit) {
+fn push_bounded<T: Copy, const N: usize>(ops: &mut [Option<T>; N], len: &mut usize, e: T) {
     if N == 0 {
         return;
     }
@@ -107,12 +114,12 @@ fn push_bounded<const N: usize>(ops: &mut [Option<Edit>; N], len: &mut usize, e:
 }
 
 impl<const N: usize> History<N> {
-    fn push(&mut self, e: Edit) {
+    fn push(&mut self, e: Op) {
         push_bounded(&mut self.ops, &mut self.len, e);
         self.rlen = 0;
     }
 
-    fn pop(&mut self) -> Option<Edit> {
+    fn pop(&mut self) -> Option<Op> {
         if self.len == 0 {
             return None;
         }
@@ -120,7 +127,7 @@ impl<const N: usize> History<N> {
         self.ops[self.len].take()
     }
 
-    fn pop_redo(&mut self) -> Option<Edit> {
+    fn pop_redo(&mut self) -> Option<Op> {
         if self.rlen == 0 {
             return None;
         }
@@ -153,7 +160,7 @@ impl<const W: usize, const H: usize, const N: usize> Scene<W, H, N> {
         match grid.get(x, y) {
             Some(old) if old != v => {
                 self.grid_mut(layer).set(x, y, v);
-                hist.push(Edit { layer, x: x as u16, y: y as u16, old, new: v });
+                hist.push(Op::Tile(Edit { layer, x: x as u16, y: y as u16, old, new: v }));
                 true
             }
             _ => false,
@@ -165,19 +172,54 @@ impl<const W: usize, const H: usize, const N: usize> Scene<W, H, N> {
         self.paint_layer(hist, Layer::Tiles, x, y, v)
     }
 
-    /// Annulla l'ultima modifica (sfondo o collisioni) e la mette in redo.
-    pub fn undo<const M: usize>(&mut self, hist: &mut History<M>) -> bool {
-        let Some(e) = hist.pop() else { return false };
-        self.grid_mut(e.layer).set(e.x as usize, e.y as usize, e.old);
-        push_bounded(&mut hist.redo, &mut hist.rlen, e);
+    /// Indice dello sprite nella cella (x, y), se c'è.
+    pub fn sprite_at(&self, x: u16, y: u16) -> Option<usize> {
+        self.sprites.iter().position(|s| matches!(s, Some(s) if s.x == x && s.y == y))
+    }
+
+    /// Sposta lo sprite `i` in (x, y), se la cella è libera. Annullabile.
+    pub fn move_sprite<const M: usize>(&mut self, hist: &mut History<M>, i: usize, x: u16, y: u16) -> bool {
+        let Some(from) = self.sprites.get(i).copied().flatten().map(|s| (s.x, s.y)) else { return false };
+        if from == (x, y) || (x as usize) >= W || (y as usize) >= H || self.sprite_at(x, y).is_some() {
+            return false;
+        }
+        if let Some(Some(sp)) = self.sprites.get_mut(i) {
+            sp.x = x;
+            sp.y = y;
+        }
+        hist.push(Op::Sprite { i, from, to: (x, y) });
         true
     }
 
-    /// Ripete l'ultima modifica annullata.
+    fn apply(&mut self, op: Op, to_new: bool) {
+        match op {
+            Op::Tile(e) => {
+                let v = if to_new { e.new } else { e.old };
+                self.grid_mut(e.layer).set(e.x as usize, e.y as usize, v);
+            }
+            Op::Sprite { i, from, to } => {
+                let (x, y) = if to_new { to } else { from };
+                if let Some(Some(sp)) = self.sprites.get_mut(i) {
+                    sp.x = x;
+                    sp.y = y;
+                }
+            }
+        }
+    }
+
+    /// Annulla l'ultima operazione (tile o sprite) e la mette in redo.
+    pub fn undo<const M: usize>(&mut self, hist: &mut History<M>) -> bool {
+        let Some(op) = hist.pop() else { return false };
+        self.apply(op, false);
+        push_bounded(&mut hist.redo, &mut hist.rlen, op);
+        true
+    }
+
+    /// Ripete l'ultima operazione annullata.
     pub fn redo<const M: usize>(&mut self, hist: &mut History<M>) -> bool {
-        let Some(e) = hist.pop_redo() else { return false };
-        self.grid_mut(e.layer).set(e.x as usize, e.y as usize, e.new);
-        push_bounded(&mut hist.ops, &mut hist.len, e);
+        let Some(op) = hist.pop_redo() else { return false };
+        self.apply(op, true);
+        push_bounded(&mut hist.ops, &mut hist.len, op);
         true
     }
 
@@ -331,6 +373,20 @@ mod history_tests {
         assert_eq!(sc.solid.get(1, 1), Some(0));
         assert!(sc.redo(&mut h));
         assert_eq!(sc.solid.get(1, 1), Some(1));
+    }
+
+    #[test]
+    fn sprite_move_undo_redo() {
+        let mut sc: Scene<4, 4, 2> = Scene::default();
+        let mut h: History<8> = History::default();
+        sc.add_sprite(Sprite { kind: 1, x: 0, y: 0 });
+        assert!(sc.move_sprite(&mut h, 0, 2, 3));
+        assert_eq!(sc.sprite_at(2, 3), Some(0));
+        assert!(!sc.move_sprite(&mut h, 0, 2, 3)); // stessa cella
+        assert!(sc.undo(&mut h));
+        assert_eq!(sc.sprites[0].map(|s| (s.x, s.y)), Some((0, 0)));
+        assert!(sc.redo(&mut h));
+        assert_eq!(sc.sprites[0].map(|s| (s.x, s.y)), Some((2, 3)));
     }
 
     #[test]

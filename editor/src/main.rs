@@ -85,6 +85,8 @@ impl Platform for TermPlatform {
                 'd' => Some(Key::Right),
                 ' ' => Some(Key::Paint),
                 'u' => Some(Key::Undo),
+                'r' => Some(Key::Redo),
+                'e' => Some(Key::Select),
                 ']' => Some(Key::NextBrush),
                 '[' => Some(Key::PrevBrush),
                 'x' => Some(Key::Solid),
@@ -117,7 +119,7 @@ fn save(s: &S, path: &str) {
 fn render(s: &S, out: &str) {
     use haiku_editor::{gui::Canvas, History};
     const TS: usize = 16;
-    let ed = Editor { scene: *s, hist: History::<8>::default(), cx: 0, cy: 0, brush: 1 };
+    let ed = Editor { scene: *s, hist: History::<8>::default(), cx: 0, cy: 0, brush: 1, sel: None };
     let (w, h) = (16 * TS, 12 * TS);
     let mut px = vec![0u32; w * h];
     ed.draw(&mut Canvas { px: &mut px, w, h }, TS);

@@ -71,6 +71,8 @@ pub struct Editor<const W: usize, const H: usize, const N: usize, const U: usize
     pub cx: usize,
     pub cy: usize,
     pub brush: u8,
+    /// Sprite selezionato: le frecce lo spostano invece del cursore.
+    pub sel: Option<usize>,
 }
 
 /// Tasti logici; la piattaforma li mappa dai tasti reali.
@@ -83,6 +85,8 @@ pub enum Key {
     Paint,
     Undo,
     Redo,
+    /// Seleziona lo sprite sotto il cursore, o deseleziona.
+    Select,
     NextBrush,
     PrevBrush,
     /// Alterna il flag solido della cella.
@@ -92,15 +96,42 @@ pub enum Key {
 
 impl<const W: usize, const H: usize, const N: usize, const U: usize> Editor<W, H, N, U> {
     pub fn new(scene: Scene<W, H, N>) -> Self {
-        Self { scene, hist: History::default(), cx: 0, cy: 0, brush: 1 }
+        Self { scene, hist: History::default(), cx: 0, cy: 0, brush: 1, sel: None }
     }
 
     pub fn handle(&mut self, k: Key) {
+        let dir = match k {
+            Key::Up => Some((0i32, -1i32)),
+            Key::Down => Some((0, 1)),
+            Key::Left => Some((-1, 0)),
+            Key::Right => Some((1, 0)),
+            _ => None,
+        };
+        if let Some((dx, dy)) = dir {
+            let nx = (self.cx as i32 + dx).clamp(0, W as i32 - 1) as usize;
+            let ny = (self.cy as i32 + dy).clamp(0, H as i32 - 1) as usize;
+            match self.sel {
+                // con uno sprite selezionato la freccia lo sposta, e il cursore lo segue
+                Some(i) => {
+                    if self.scene.move_sprite(&mut self.hist, i, nx as u16, ny as u16) {
+                        self.cx = nx;
+                        self.cy = ny;
+                    }
+                }
+                None => {
+                    self.cx = nx;
+                    self.cy = ny;
+                }
+            }
+            return;
+        }
         match k {
-            Key::Up => self.cy = self.cy.saturating_sub(1),
-            Key::Down => self.cy = (self.cy + 1).min(H - 1),
-            Key::Left => self.cx = self.cx.saturating_sub(1),
-            Key::Right => self.cx = (self.cx + 1).min(W - 1),
+            Key::Select => {
+                self.sel = match self.sel {
+                    Some(_) => None,
+                    None => self.scene.sprite_at(self.cx as u16, self.cy as u16),
+                };
+            }
             Key::Paint => {
                 self.scene.paint(&mut self.hist, self.cx, self.cy, self.brush);
             }
@@ -115,7 +146,7 @@ impl<const W: usize, const H: usize, const N: usize, const U: usize> Editor<W, H
                 let v = self.scene.solid.get(x, y).unwrap_or(0);
                 self.scene.paint_layer(&mut self.hist, Layer::Solid, x, y, 1 - v.min(1));
             }
-            Key::Quit => {}
+            Key::Quit | Key::Up | Key::Down | Key::Left | Key::Right => {}
             Key::NextBrush => self.brush = (self.brush + 1) % PALETTE.len() as u8,
             Key::PrevBrush => self.brush = (self.brush + PALETTE.len() as u8 - 1) % PALETTE.len() as u8,
         }
