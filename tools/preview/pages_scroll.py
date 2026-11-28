@@ -12,7 +12,7 @@ TOP, BOT = 74, H - 26               # area visibile tra strumenti e stato
 PW, PH = round(210 / 25.4 * PPI), round(297 / 25.4 * PPI)   # A4 fisico: 1116 x 1578
 GAP = 28
 M = PPI                              # margine di 1 pollice
-BODY, TITLE = round(11 * PT), round(16 * PT)  # 11 pt = 20 px, titolo 16 pt = 30 px
+BODY, TITLE = round(11 * PT), round(16 * PT)  # 11 pt = 20,6 px (21 arrotondati), titolo 16 pt = 30 px
 LINE = round(BODY * 1.35)
 
 def layout(src):
@@ -44,6 +44,11 @@ def toolbar(d, sx):
     for lab in ['G', 'C', 'S', 'Sin', 'Cen', 'Des', 'Elenco']:
         x = button(d, x, 36, lab, font(S, 12), w=max(28, d.textlength(lab, font=font(S, 12)) + 16))
 
+def current_page(sy, n):
+    """Pagina (1-based) al centro della vista, con scorrimento verticale sy."""
+    centre = sy + (BOT - TOP) / 2
+    return min(n, int(centre // (PH + GAP)) + 1)
+
 def screen(src, dst, sy=0, sx=0):
     pages, words = layout(src)
     total_h = len(pages) * (PH + GAP) - GAP
@@ -58,9 +63,7 @@ def screen(src, dst, sy=0, sx=0):
     d.line([0, 72, W, 72], fill=(210, 210, 206))
     toolbar(d, sx)
     d.rectangle([0, TOP, W, BOT], fill=BG)
-    # pagina corrente: quella che sta al centro della vista
-    centre = sy + (BOT - TOP) / 2
-    current = min(len(pages), int(centre // (PH + GAP)) + 1)
+    current = current_page(sy, len(pages))
     for n, lines in enumerate(pages):
         py = TOP + n * (PH + GAP) - sy
         px = (W - PW) // 2 - sx if PW < W else -sx
