@@ -2,16 +2,17 @@
 //! Lettura: solo il testo dei paragrafi, a capo LF. Stili, tabelle e immagini si perdono.
 //! Scrittura: un documento minimo con paragrafi di solo testo.
 
+use crate::text::Error;
 use crate::zip;
 
 /// Testo v1: UTF-8 valido, senza byte di controllo XML (sono ammessi solo TAB e LF).
 /// CR è rifiutato: XML lo normalizza a LF e il testo non farebbe il giro intero.
-fn check(text: &[u8]) -> Option<()> {
-    core::str::from_utf8(text).ok()?;
+fn check(text: &[u8]) -> Result<(), Error> {
+    core::str::from_utf8(text).map_err(|_| Error::InvalidChar)?;
     if text.iter().any(|&b| b < 0x20 && b != b'\t' && b != b'\n') {
-        return None;
+        return Err(Error::InvalidChar);
     }
-    Some(())
+    Ok(())
 }
 
 pub(crate) fn tag(x: &[u8], i: usize) -> Option<(&[u8], bool, bool, usize)> {
@@ -82,8 +83,12 @@ fn num(d: &[u8], radix: u32) -> Option<u32> {
     Some(v).filter(|&v| v != 0)
 }
 
-/// Testo di `word/document.xml` (docx). Ritorna i byte scritti in `out`.
-pub fn read_docx(xml: &[u8], out: &mut [u8]) -> Option<usize> {
+/// Testo di `word/document.xml` (docx). Ritorna i byte scritti in `out`. Errore `Corrupt` se il file non è leggibile.
+pub fn read_docx(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    read_docx_opt(xml, out).ok_or(Error::Corrupt)
+}
+
+fn read_docx_opt(xml: &[u8], out: &mut [u8]) -> Option<usize> {
     let (mut o, mut i, mut paras, mut in_t) = (0, 0, 0, false);
     while i < xml.len() {
         if xml[i] != b'<' {
@@ -112,8 +117,12 @@ pub fn read_docx(xml: &[u8], out: &mut [u8]) -> Option<usize> {
     Some(o)
 }
 
-/// Testo di `content.xml` (odt). Ritorna i byte scritti in `out`.
-pub fn read_odt(xml: &[u8], out: &mut [u8]) -> Option<usize> {
+/// Testo di `content.xml` (odt). Ritorna i byte scritti in `out`. Errore `Corrupt` se il file non è leggibile.
+pub fn read_odt(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    read_odt_opt(xml, out).ok_or(Error::Corrupt)
+}
+
+fn read_odt_opt(xml: &[u8], out: &mut [u8]) -> Option<usize> {
     let (mut o, mut i, mut paras, mut depth) = (0, 0, 0, 0usize);
     while i < xml.len() {
         if xml[i] != b'<' {
@@ -176,8 +185,12 @@ fn paragraphs(text: &[u8], open: &[u8], close: &[u8], xml: &mut [u8]) -> Option<
 }
 
 /// Scrive un docx minimo. `xml` è un buffer di lavoro, `out` riceve lo ZIP.
-pub fn write_docx(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+pub fn write_docx(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
     check(text)?;
+    write_docx_opt(text, xml, out).ok_or(Error::BufferTooSmall)
+}
+
+fn write_docx_opt(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
     let mut o = 0;
     for &b in b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>" {
         push(xml, &mut o, b)?;
@@ -187,14 +200,18 @@ pub fn write_docx(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> 
     for &b in b"<w:sectPr/></w:body></w:document>" {
         push(xml, &mut o, b)?;
     }
-    zip::write(&[(b"[Content_Types].xml", CT), (b"_rels/.rels", RELS), (b"word/document.xml", &xml[..o])], out)
+    zip::write(&[(b"[Content_Types].xml", CT), (b"_rels/.rels", RELS), (b"word/document.xml", &xml[..o])], out).ok()
 }
 
 /// Scrive un odt minimo. `xml` è un buffer di lavoro, `out` riceve lo ZIP.
-pub fn write_odt(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+pub fn write_odt(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    check(text)?;
+    write_odt_opt(text, xml, out).ok_or(Error::BufferTooSmall)
+}
+
+fn write_odt_opt(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
     let head = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\"><office:body><office:text>";
     let tail = b"</office:text></office:body></office:document-content>";
-    check(text)?;
     let mut o = 0;
     for &b in head {
         push(xml, &mut o, b)?;
@@ -203,7 +220,7 @@ pub fn write_odt(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
     for &b in tail {
         push(xml, &mut o, b)?;
     }
-    zip::write(&[(b"mimetype", b"application/vnd.oasis.opendocument.text"), (b"META-INF/manifest.xml", MANIFEST), (b"content.xml", &xml[..o])], out)
+    zip::write(&[(b"mimetype", b"application/vnd.oasis.opendocument.text"), (b"META-INF/manifest.xml", MANIFEST), (b"content.xml", &xml[..o])], out).ok()
 }
 
 #[cfg(test)]
@@ -281,12 +298,12 @@ mod tests_utf8 {
     fn rifiuta_latin1_e_controlli() {
         let mut xml = [0u8; 2048];
         let mut zbuf = [0u8; 4096];
-        assert!(write_docx(b"caff\xE8", &mut xml, &mut zbuf).is_none());
-        assert!(write_odt(b"caff\xE8", &mut xml, &mut zbuf).is_none());
-        assert!(write_docx(b"a\x01b", &mut xml, &mut zbuf).is_none());
-        assert!(write_odt(b"a\x0Bb", &mut xml, &mut zbuf).is_none());
-        assert!(write_docx(b"a\rb", &mut xml, &mut zbuf).is_none());
-        assert!(write_odt(b"a\tb\nc", &mut xml, &mut zbuf).is_some());
+        assert_eq!(write_docx(b"caff\xE8", &mut xml, &mut zbuf), Err(Error::InvalidChar));
+        assert_eq!(write_odt(b"caff\xE8", &mut xml, &mut zbuf), Err(Error::InvalidChar));
+        assert_eq!(write_docx(b"a\x01b", &mut xml, &mut zbuf), Err(Error::InvalidChar));
+        assert_eq!(write_odt(b"a\x0Bb", &mut xml, &mut zbuf), Err(Error::InvalidChar));
+        assert_eq!(write_docx(b"a\rb", &mut xml, &mut zbuf), Err(Error::InvalidChar));
+        assert!(write_odt(b"a\tb\nc", &mut xml, &mut zbuf).is_ok());
     }
 }
 

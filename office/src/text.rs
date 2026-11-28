@@ -7,11 +7,15 @@
 pub enum Error {
     /// Il file non entra nel buffer.
     BufferTooSmall,
-    /// Dato non valido: file danneggiato o carattere non ammesso (CR in inserimento).
+    /// File danneggiato o non conforme.
     Corrupt,
+    /// Carattere non ammesso (CR in inserimento, testo non UTF-8 o byte di controllo in scrittura).
+    InvalidChar,
     /// Cella o riga oltre il limite.
     TooLong,
-    /// Nessuno spazio libero o posizione fuori dalla griglia.
+    /// Posizione fuori dalla griglia del foglio.
+    OutOfGrid,
+    /// Nessuno spazio libero nel buffer.
     Full,
 }
 
@@ -20,7 +24,9 @@ impl core::fmt::Display for Error {
         f.write_str(match self {
             Error::BufferTooSmall => "Il file è troppo grande per il buffer",
             Error::Corrupt => "File non valido",
+            Error::InvalidChar => "Carattere non ammesso",
             Error::TooLong => "Testo troppo lungo",
+            Error::OutOfGrid => "Fuori dalla griglia",
             Error::Full => "Spazio esaurito",
         })
     }
@@ -86,7 +92,7 @@ impl<const N: usize> Text<N> {
     /// Inserisce un byte alla posizione del cursore e avanza.
     pub fn insert(&mut self, b: u8) -> Result<(), Error> {
         if b == b'\r' {
-            return Err(Error::Corrupt);
+            return Err(Error::InvalidChar);
         }
         if self.len == N {
             return Err(Error::Full);
@@ -256,7 +262,7 @@ mod tests {
     #[test]
     fn cr_non_si_inserisce() {
         let mut t: Text<4> = Text::new();
-        assert_eq!(t.insert(b'\r'), Err(Error::Corrupt));
+        assert_eq!(t.insert(b'\r'), Err(Error::InvalidChar));
     }
 
     #[test]

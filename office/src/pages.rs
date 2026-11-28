@@ -125,7 +125,7 @@ pub fn iwa_text(iwa: &[u8], buf: &mut [u8], out: &mut [u8]) -> Option<usize> {
 
 /// Testo di un file `.pages` (archivio zip). `buf` e `out` devono essere abbastanza grandi.
 pub fn pages_text(zip: &[u8], iwa_buf: &mut [u8], iwa: &mut [u8], out: &mut [u8]) -> Option<usize> {
-    let n = extract(zip, b"Index/Document.iwa", iwa)?;
+    let n = extract(zip, b"Index/Document.iwa", iwa).ok()?;
     iwa_text(&iwa[..n], iwa_buf, out)
 }
 

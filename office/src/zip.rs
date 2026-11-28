@@ -3,6 +3,7 @@
 //! Il CRC non viene verificato in lettura (**da verificare**: costo su ARM7 contro rischio di file corrotti).
 
 use crate::inflate::inflate;
+use crate::text::Error;
 
 fn u16_at(b: &[u8], i: usize) -> Option<usize> {
     Some(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]) as usize)
@@ -13,7 +14,27 @@ fn u32_at(b: &[u8], i: usize) -> Option<usize> {
 }
 
 /// Cerca `name` nell'archivio e decomprime il contenuto in `out`. Ritorna i byte scritti.
-pub fn extract(zip: &[u8], name: &[u8], out: &mut [u8]) -> Option<usize> {
+/// Errore `Corrupt` se la voce manca o l'archivio è malformato; `BufferTooSmall` se il contenuto stored non entra.
+pub fn extract(zip: &[u8], name: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    match find_entry(zip, name).ok_or(Error::Corrupt)? {
+        Entry::Stored(data) => {
+            if data.len() > out.len() {
+                return Err(Error::BufferTooSmall);
+            }
+            out[..data.len()].copy_from_slice(data);
+            Ok(data.len())
+        }
+        Entry::Deflated(data) => inflate(data, out).ok_or(Error::Corrupt),
+    }
+}
+
+enum Entry<'a> {
+    Stored(&'a [u8]),
+    Deflated(&'a [u8]),
+}
+
+/// Cerca la voce `name`. `None` se la voce manca o l'archivio è malformato.
+fn find_entry<'a>(zip: &'a [u8], name: &[u8]) -> Option<Entry<'a>> {
     // Fine dell'archivio: record EOCD (firma 0x06054b50), cerco dal fondo.
     let eocd = (0..=zip.len().checked_sub(22)?).rev().find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])?;
     let entries = u16_at(zip, eocd + 10)?;
@@ -39,11 +60,8 @@ pub fn extract(zip: &[u8], name: &[u8], out: &mut [u8]) -> Option<usize> {
             let start = local + 30 + lnamelen + lextra;
             let data = zip.get(start..start + csize)?;
             return match method {
-                0 => {
-                    out.get_mut(..data.len())?.copy_from_slice(data);
-                    Some(data.len())
-                }
-                8 => inflate(data, out),
+                0 => Some(Entry::Stored(data)),
+                8 => Some(Entry::Deflated(data)),
                 _ => None,
             };
         }
@@ -71,7 +89,11 @@ fn put(out: &mut [u8], o: &mut usize, bytes: &[u8]) -> Option<()> {
 }
 
 /// Scrive un archivio ZIP con voci stored. Ritorna i byte scritti in `out`.
-pub fn write(entries: &[(&[u8], &[u8])], out: &mut [u8]) -> Option<usize> {
+pub fn write(entries: &[(&[u8], &[u8])], out: &mut [u8]) -> Result<usize, Error> {
+    write_opt(entries, out).ok_or(Error::BufferTooSmall)
+}
+
+fn write_opt(entries: &[(&[u8], &[u8])], out: &mut [u8]) -> Option<usize> {
     let mut o = 0;
     let mut central = [0u8; 2048];
     let mut cn = 0;
@@ -126,7 +148,8 @@ mod tests {
         let mut out = [0u8; 64];
         let k = extract(&buf[..n], b"a/b.xml", &mut out).unwrap();
         assert_eq!(&out[..k], b"<x>ciao</x>");
-        assert!(extract(&buf[..n], b"manca", &mut out).is_none());
+        assert_eq!(extract(&buf[..n], b"manca", &mut out), Err(Error::Corrupt));
+        assert_eq!(extract(&buf[..n], b"a/b.xml", &mut [0u8; 3]), Err(Error::BufferTooSmall));
     }
 
     #[test]

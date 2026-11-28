@@ -52,11 +52,11 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
     }
 
     pub fn set(&mut self, r: usize, c: usize, s: &[u8]) -> Result<(), Error> {
-        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(Error::Full)?.set(s)
+        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(Error::OutOfGrid)?.set(s)
     }
 
     fn cell_mut(&mut self, r: usize, c: usize) -> Result<&mut Cell, Error> {
-        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(Error::Full)
+        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(Error::OutOfGrid)
     }
 
     /// Ultima riga e colonna non vuote, +1 (0 se il foglio è vuoto).
@@ -110,7 +110,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                     c += 1;
                     field_started = false;
                     if c >= C {
-                        return Err(Error::Full);
+                        return Err(Error::OutOfGrid);
                     }
                 }
                 b'\n' => {
@@ -118,7 +118,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                     c = 0;
                     field_started = false;
                     if r >= R {
-                        return Err(Error::Full);
+                        return Err(Error::OutOfGrid);
                     }
                 }
                 b'\r' => {}
@@ -135,7 +135,11 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
     }
 
     /// Scrive il CSV. Ritorna i byte scritti.
-    pub fn write_csv(&self, out: &mut [u8]) -> Option<usize> {
+    pub fn write_csv(&self, out: &mut [u8]) -> Result<usize, Error> {
+        self.write_csv_opt(out).ok_or(Error::BufferTooSmall)
+    }
+
+    fn write_csv_opt(&self, out: &mut [u8]) -> Option<usize> {
         let (rows, cols) = self.used();
         let mut o = 0;
         for r in 0..rows {
@@ -164,7 +168,15 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
     }
 
     /// Scrive un xlsx minimo (una sola scheda, testo inline). `xml` è un buffer di lavoro.
-    pub fn write_xlsx(&self, xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+    /// Errore `OutOfGrid` se una colonna supera la Z (xlsx minimo), `BufferTooSmall` se i buffer non bastano.
+    pub fn write_xlsx(&self, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+        if self.used().1 > 26 {
+            return Err(Error::OutOfGrid);
+        }
+        self.write_xlsx_opt(xml, out).ok_or(Error::BufferTooSmall)
+    }
+
+    fn write_xlsx_opt(&self, xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
         let (rows, cols) = self.used();
         let mut o = 0;
         for &b in b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>" {
@@ -212,14 +224,15 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                 (b"xl/worksheets/sheet1.xml", &xml[..o]),
             ],
             out,
-        )
+        ).ok()
     }
 
     /// Legge la prima scheda di un xlsx (testo inline o condiviso, valori numerici come testo).
     /// `xml` e `sst` sono buffer di lavoro.
+    /// In caso di errore il foglio non cambia.
     pub fn read_xlsx(&mut self, xlsx: &[u8], xml: &mut [u8], sst: &mut [u8]) -> Result<(), Error> {
-        *self = Sheet::new();
-        let n = zip::extract(xlsx, b"xl/worksheets/sheet1.xml", xml).ok_or(Error::Corrupt)?;
+        let mut fresh = Sheet::new();
+        let n = zip::extract(xlsx, b"xl/worksheets/sheet1.xml", xml)?;
         let sn = zip::extract(xlsx, b"xl/sharedStrings.xml", sst).unwrap_or(0);
         let x = &xml[..n];
         let mut i = 0;
@@ -248,8 +261,9 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
             let mut tmp = [0u8; CELL_MAX * 2];
             let mut o = 0;
             text(value, &mut tmp, &mut o).ok_or(Error::TooLong)?;
-            self.cell_mut(row, col)?.set(&tmp[..o])?;
+            fresh.cell_mut(row, col)?.set(&tmp[..o])?;
         }
+        *self = fresh;
         Ok(())
     }
 }
@@ -352,7 +366,7 @@ mod tests {
     fn csv_errato_lascia_il_foglio() {
         let mut s: Sheet<2, 2> = Sheet::new();
         s.load_csv(b"ok,1\n").unwrap();
-        assert_eq!(s.load_csv(b"1,2,3\n"), Err(Error::Full));
+        assert_eq!(s.load_csv(b"1,2,3\n"), Err(Error::OutOfGrid));
         assert_eq!(s.load_csv(b"\"aperta\n"), Err(Error::Corrupt));
         assert_eq!(s.get(0, 0), b"ok");
         assert_eq!(s.get(0, 1), b"1");
@@ -361,8 +375,19 @@ mod tests {
     #[test]
     fn fuori_griglia_e_troppo_lungo() {
         let mut s: Sheet<2, 2> = Sheet::new();
-        assert_eq!(s.load_csv(b"1,2,3\n"), Err(Error::Full));
+        assert_eq!(s.load_csv(b"1,2,3\n"), Err(Error::OutOfGrid));
         assert_eq!(s.set(0, 0, &[b'x'; CELL_MAX + 1]), Err(Error::TooLong));
+    }
+
+    #[test]
+    fn xlsx_errato_lascia_il_foglio() {
+        let mut s: Sheet<4, 3> = Sheet::new();
+        s.set(0, 0, b"ok").unwrap();
+        let mut z = [0u8; 256];
+        let n = zip::write(&[(b"xl/worksheets/sheet1.xml", b"<worksheet><sheetData><row><c r=\"A1\">")], &mut z).unwrap();
+        let (mut xml, mut sst) = ([0u8; 256], [0u8; 16]);
+        assert_eq!(s.read_xlsx(&z[..n], &mut xml, &mut sst), Err(Error::Corrupt));
+        assert_eq!(s.get(0, 0), b"ok");
     }
 
     #[test]
