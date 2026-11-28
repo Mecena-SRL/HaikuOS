@@ -17,17 +17,17 @@ fn main() {
     let mut g = Game::with_difficulty(24, 12, 0x4841494B55, diff);
     // `--shot <file.ppm>` (partita), `--shot-title` e `--shot-pause`: fotogrammi grafici, senza terminale.
     let args: Vec<String> = std::env::args().collect();
-    // `--shot-zoom <file> <livello 1-3> <x> <y> [W H]`: vista ingrandita con griglia 2x2/4x4/8x8.
+    // `--shot-zoom <file> <livello 1-4> <x> <y> [W H]`: zoom gerarchico, ogni livello divide in 2x2.
     if let [_, flag, path, zoom, x, y, rest @ ..] = args.as_slice() {
         if flag == "--shot-zoom" {
             let (w, h) = match rest {
                 [w, h] => (w.parse().expect("larghezza"), h.parse().expect("altezza")),
                 _ => (1920, 1080),
             };
-            let level: u8 = zoom.parse().expect("livello 1-3");
-            let (zoom, grid) = citybuilder::view::level_zoom(level);
-            let focus = Some((x.parse().expect("x"), y.parse().expect("y")));
-            shot_avanzata(&mut g, path, w, h, zoom, focus, grid);
+            let level: u8 = zoom.parse().expect("livello 1-4");
+            let (tx, ty): (usize, usize) = (x.parse().expect("x"), y.parse().expect("y"));
+            let region = citybuilder::view::level_region(g.map.w, g.map.h, level, tx, ty);
+            shot_avanzata(&mut g, path, w, h, Some((region, level > 0)));
             return;
         }
     }
@@ -46,7 +46,7 @@ fn main() {
                 _ => (1920, 1080),
             };
             if flag == "--shot-avanzato" {
-                shot_avanzata(&mut g, path, w, h, 1.0, None, 0);
+                shot_avanzata(&mut g, path, w, h, None);
             } else {
                 shot(&mut g, path, screen, w, h);
             }
@@ -317,7 +317,7 @@ fn draw(g: &Game) {
 
 /// Gioca alcuni turni con poche costruzioni valide e scrive un PPM.
 /// Partita avanzata (45 turni, molte costruzioni), per gli screenshot di gioco maturo.
-fn shot_avanzata(g: &mut Game, path: &str, w: usize, h: usize, zoom: f32, focus: Option<(usize, usize)>, grid: usize) {
+fn shot_avanzata(g: &mut Game, path: &str, w: usize, h: usize, zoom: Option<((f32, f32, f32, f32), bool)>) {
     let ciclo = [
         Building::House,
         Building::Farm,
@@ -346,12 +346,15 @@ fn shot_avanzata(g: &mut Game, path: &str, w: usize, h: usize, zoom: f32, focus:
         }
         g.end_turn();
     }
-    let mut frame = citybuilder::view::render_view(g, w, h, zoom, focus, grid);
+    let mut frame = match zoom {
+        Some((region, split)) => citybuilder::view::render_region(g, w, h, region, split),
+        None => citybuilder::view::render(g, w, h),
+    };
     let out = std::fs::File::create(path).expect("impossibile creare il file");
     let mut out = std::io::BufWriter::new(out);
     frame.write_ppm(&mut out).expect("scrittura fallita");
     println!(
-        "fotogramma avanzato {}x{} zoom {zoom} scritto in {path} (turno {})",
+        "fotogramma avanzato {}x{} scritto in {path} (turno {})",
         frame.w, frame.h, g.turns
     );
 }

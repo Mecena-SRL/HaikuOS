@@ -310,27 +310,30 @@ fn icon(f: &mut Frame, kind: usize, cx: f32, cy: f32, r: f32) {
 /// Disegna la città (terreno, poi edifici in ordine di profondità) e l'HUD in basso.
 /// `w`×`h` è la risoluzione reale: la mappa si adatta alla parte sopra l'HUD.
 pub fn render(g: &Game, w: usize, h: usize) -> Frame {
-    render_view(g, w, h, 1.0, None, 0)
+    render_region(g, w, h, (0.0, 0.0, g.map.w as f32, g.map.h as f32), false)
 }
 
-/// Livelli di zoom: ogni livello raddoppia l'ingrandimento e la griglia (2x2, 4x4, 8x8).
-pub fn level_zoom(level: u8) -> (f32, usize) {
-    match level {
-        1 => (1.0, 2),
-        2 => (2.0, 4),
-        _ => (4.0, 8),
+/// Regione della mappa per un livello di zoom gerarchico: il livello 1 è la mappa intera,
+/// ogni livello successivo prende il quadrante (2x2) che contiene la tessera (x, y).
+pub fn level_region(mw: usize, mh: usize, level: u8, x: usize, y: usize) -> (f32, f32, f32, f32) {
+    let (mut x0, mut x1, mut y0, mut y1) = (0.0, mw as f32, 0.0, mh as f32);
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    for _ in 1..level.clamp(1, 4) {
+        let (xm, ym) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        if px < xm { x1 = xm } else { x0 = xm }
+        if py < ym { y1 = ym } else { y0 = ym }
     }
+    (x0, y0, x1, y1)
 }
 
-/// Vista della scena. `zoom` 1.0 è la panoramica intera; con zoom maggiore la mappa
-/// si ingrandisce e, se c'è `focus`, la tessera richiesta resta al centro dello schermo.
-pub fn render_view(
+/// Vista di una regione della mappa (in coordinate di tessera) riempita sullo schermo.
+/// Con `split` si disegna la suddivisione 2x2 della regione, con il conteggio per quadrante.
+pub fn render_region(
     g: &Game,
     w: usize,
     h: usize,
-    zoom: f32,
-    focus: Option<(usize, usize)>,
-    grid: usize,
+    region: (f32, f32, f32, f32),
+    split: bool,
 ) -> Frame {
     let (wf, hf) = (w as f32, h as f32);
     let hud = (hf * 0.15).round();
@@ -344,20 +347,16 @@ pub fn render_view(
         f.disc(cx + rr * 0.9, cy + rr * 0.2, rr * 0.7, [250, 240, 236], 0.30);
         f.disc(cx - rr * 0.8, cy + rr * 0.25, rr * 0.6, [250, 240, 236], 0.30);
     }
-    let (mw, mh) = (g.map.w as f32, g.map.h as f32);
-    // Altezza della mappa: (mw+mh)·tw/4; margine sopra per edifici alti 0.45·tw.
-    let tw = (2.0 * wf / (mw + mh)).min(scene / ((mw + mh) / 4.0 + 0.6)) * 0.96 * zoom;
+    let (rx0, ry0, rx1, ry1) = region;
+    let (rw, rh) = (rx1 - rx0, ry1 - ry0);
+    // La regione occupa lo schermo: losanga larga (rw+rh)·tw/2, alta (rw+rh)·tw/4.
+    let tw = (2.0 * wf / (rw + rh)).min(scene / ((rw + rh) / 4.0 + 0.6)) * 0.96;
     let th = tw / 2.0;
     let k = tw / 100.0;
-    let mut ox = (wf - (mw + mh) * tw / 2.0) / 2.0 + mh * tw / 2.0;
-    let mut oy = (scene - (mw + mh) * tw / 4.0) / 2.0 + tw * 0.45;
-    if let Some((fx, fy)) = focus {
-        // Stessa formula di `centre`: sposta la mappa finché la tessera focus è al centro.
-        let px = ox + (fx as f32 - fy as f32) * tw / 2.0;
-        let py = oy + (fx as f32 + fy as f32) * th / 2.0 + th / 2.0;
-        ox += wf / 2.0 - px;
-        oy += scene / 2.0 - py;
-    }
+    // Il centro della regione va al centro dello schermo.
+    let (cxr, cyr) = ((rx0 + rx1) / 2.0, (ry0 + ry1) / 2.0);
+    let ox = wf / 2.0 - (cxr - cyr) * tw / 2.0;
+    let oy = scene / 2.0 - (cxr + cyr) * th / 2.0;
     // Centro della tessera (x, y): vertice alto della losanga più mezza altezza.
     let centre = |x: usize, y: usize| {
         (
@@ -365,7 +364,6 @@ pub fn render_view(
             oy + (x as f32 + y as f32) * th / 2.0 + th / 2.0,
         )
     };
-
     for y in 0..g.map.h {
         for x in 0..g.map.w {
             let i = g.map.idx(x, y);
@@ -442,44 +440,50 @@ pub fn render_view(
             _ => {}
         }
     }
-    // Griglia di settori (2x2, 4x4, 8x8): linee sul terreno e, in ogni settore, il conteggio
-    // degli edifici di entrambi gli imperi.
-    if grid > 0 {
+    // Suddivisione 2x2 della regione: linee sul terreno e conteggio per quadrante, per entrambi
+    // gli imperi. Ogni livello di zoom ripete la stessa suddivisione su un quadrante più piccolo.
+    if split {
         const GRID: Rgb = [24, 24, 36];
-        let n = grid as f32;
         let proj = |x: f32, y: f32| (ox + (x - y) * tw / 2.0, oy + (x + y) * th / 2.0);
-        for k in 0..=grid {
-            let t = k as f32 / n;
-            let (a, b) = (proj(t * mw, 0.0), proj(t * mw, mh));
-            f.line(a, b, 1.5 * zoom.sqrt(), GRID);
-            let (a, b) = (proj(0.0, t * mh), proj(mw, t * mh));
-            f.line(a, b, 1.5 * zoom.sqrt(), GRID);
+        let (xm, ym) = ((rx0 + rx1) / 2.0, (ry0 + ry1) / 2.0);
+        let lw = (tw / 40.0).max(1.5);
+        let segni = [
+            ((xm, ry0), (xm, ry1)),
+            ((rx0, ym), (rx1, ym)),
+            ((rx0, ry0), (rx1, ry0)),
+            ((rx0, ry1), (rx1, ry1)),
+            ((rx0, ry0), (rx0, ry1)),
+            ((rx1, ry0), (rx1, ry1)),
+        ];
+        for (a, b) in segni {
+            f.line(proj(a.0, a.1), proj(b.0, b.1), lw, GRID);
         }
-        for r in 0..grid {
-            for c in 0..grid {
-                let (x0, x1) = (c * g.map.w / grid, (c + 1) * g.map.w / grid);
-                let (y0, y1) = (r * g.map.h / grid, (r + 1) * g.map.h / grid);
-                let (mut pl, mut ri) = (0, 0);
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        let i = g.map.idx(x, y);
-                        if g.player.building_at(i).is_some() {
-                            pl += 1;
-                        } else if g.rival.building_at(i).is_some() {
-                            ri += 1;
-                        }
+        let quadranti = [
+            (rx0, ry0, "1"),
+            (xm, ry0, "2"),
+            (rx0, ym, "3"),
+            (xm, ym, "4"),
+        ];
+        for (qx0, qy0, nome) in quadranti {
+            let (qx1, qy1) = (qx0 + rw / 2.0, qy0 + rh / 2.0);
+            let (mut pl, mut ri) = (0, 0);
+            for y in 0..g.map.h {
+                for x in 0..g.map.w {
+                    let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    if cx < qx0 || cx >= qx1 || cy < qy0 || cy >= qy1 {
+                        continue;
+                    }
+                    let i = g.map.idx(x, y);
+                    if g.player.building_at(i).is_some() {
+                        pl += 1;
+                    } else if g.rival.building_at(i).is_some() {
+                        ri += 1;
                     }
                 }
-                let (lx, ly) = proj(x0 as f32 + 0.2, y0 as f32 + 0.2);
-                let etichetta = format!(
-                    "{}{} tu {} IA {}",
-                    (b'A' + c as u8) as char,
-                    r + 1,
-                    pl,
-                    ri
-                );
-                f.text(lx as i32, ly as i32, &etichetta, Tok::T3);
             }
+            let (lx, ly) = proj(qx0 + rw * 0.05, qy0 + rh * 0.12);
+            let etichetta = format!("{nome} tu {pl} IA {ri}");
+            f.text(lx as i32, ly as i32, &etichetta, Tok::T3);
         }
     }
     // Cursore del giocatore: contorno della tessera selezionata.
