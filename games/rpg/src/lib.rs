@@ -6,6 +6,7 @@
 pub mod battle;
 pub mod art;
 pub mod draw;
+pub mod portrait;
 pub mod roster;
 pub mod world;
 

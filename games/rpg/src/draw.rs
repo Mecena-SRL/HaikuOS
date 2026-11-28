@@ -2,6 +2,7 @@
 //! (rettangoli e ellissi), nessuna immagine. `no_std`.
 
 use crate::art::{ART, HEROES, PEOPLE, SIZE};
+use crate::portrait::{PORTRAITS, PSIZE};
 use crate::battle::{Creature, Msg, Phase, MOVES};
 use crate::roster::SPECIES;
 use crate::world::{self, NpcKind, NPCS};
@@ -335,9 +336,10 @@ const LOOK: [(u32, u32, u32); 25] = [
 ];
 
 /// Personaggio a tutta figura, dalla sagoma in `art` con i colori di `LOOK`.
-fn figure<P: Pixel>(c: &mut Canvas<P>, x0: usize, y0: usize, cell: usize, sp: &[&str; SIZE], look: (u32, u32, u32)) {
+fn figure<P: Pixel>(c: &mut Canvas<P>, x0: usize, y0: usize, cell: usize, sp: &[&str], look: (u32, u32, u32)) {
     let (skin, hair, cloth) = look;
     let shade = mix(cloth, INK, 90);
+    let light = mix(cloth, WHITE, 110);
     for (row, line) in sp.iter().enumerate() {
         for (col, b) in line.bytes().enumerate() {
             let px = match b {
@@ -346,12 +348,27 @@ fn figure<P: Pixel>(c: &mut Canvas<P>, x0: usize, y0: usize, cell: usize, sp: &[
                 b'h' => hair,
                 b'o' => cloth,
                 b'd' => shade,
+                b'l' => light,
                 b'w' => 0xFFE2E8F0,
                 b'y' => CURSOR,
                 _ => continue,
             };
             c.rect(x0 + col * cell, y0 + row * cell, cell, cell, px);
         }
+    }
+}
+
+/// Ritratti grandi dei 10 eroi, 5 per riga.
+pub fn portraits<P: Pixel>(c: &mut Canvas<P>) {
+    let (w, h) = (c.w, c.h);
+    c.rect(0, 0, w, h, PANEL);
+    let (cw, ch) = (w / 5, h / 2);
+    for i in 0..10 {
+        let (x, y) = ((i % 5) * cw, (i / 5) * ch);
+        c.rect(x + 4, y + 4, cw - 8, ch - 8, 0xFFE2E8F0);
+        let cell = (cw - 24) / PSIZE;
+        figure(c, x + (cw - cell * PSIZE) / 2, y + 12, cell, &PORTRAITS[i], LOOK[i]);
+        text(c, x + 8, y + ch - 14, 1, INK, HERO_NAMES[i]);
     }
 }
 
@@ -365,7 +382,7 @@ pub fn cast<P: Pixel>(c: &mut Canvas<P>) {
         let (x, y) = (col * cw, row * ch);
         c.rect(x + 2, y + 2, cw - 4, ch - 4, 0xFFE2E8F0);
         let cell = (cw.min(ch) / 3 * 2 / SIZE).max(1);
-        let sp = if i < 10 { &HEROES[i] } else { &PEOPLE[i - 10] };
+        let sp: &[&str] = if i < 10 { &HEROES[i] } else { &PEOPLE[i - 10] };
         figure(c, x + cw / 2 - cell * SIZE / 2, y + 4, cell, sp, LOOK[i]);
         let name = if i < 10 { HERO_NAMES[i] } else { PEOPLE_NAMES[i - 10] };
         text(c, x + 4, y + ch - 12, 1, INK, name);
