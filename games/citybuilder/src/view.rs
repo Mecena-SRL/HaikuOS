@@ -431,9 +431,11 @@ pub fn render_region(
         // Identità dell'impero: cerchio per il giocatore, rombo per l'IA (forma, non solo colore).
         let mark: Rgb = [246, 244, 236];
         if tint.is_none() {
-            s.disc(&mut f, -16.0, 8.0, 3.2, mark, 1.0);
+            s.disc(&mut f, -18.0, 10.0, 7.0, [30, 30, 40], 1.0);
+            s.disc(&mut f, -18.0, 10.0, 5.0, mark, 1.0);
         } else {
-            s.poly(&mut f, &[(-16.0, 4.0), (-12.0, 8.0), (-16.0, 12.0), (-20.0, 8.0)], mark);
+            s.poly(&mut f, &[(-18.0, 1.0), (-11.0, 10.0), (-18.0, 19.0), (-25.0, 10.0)], [30, 30, 40]);
+            s.poly(&mut f, &[(-18.0, 4.0), (-14.0, 10.0), (-18.0, 16.0), (-22.0, 10.0)], mark);
         }
         if b == Building::House {
             // Abitante sul vialetto, colore dal seme della casa (stabile tra i fotogrammi).
