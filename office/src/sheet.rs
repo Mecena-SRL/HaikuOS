@@ -439,6 +439,17 @@ pub enum FormulaError {
 }
 
 impl FormulaError {
+    /// Codice corto mostrato nella cella; il messaggio completo resta nella barra formula.
+    pub fn code(self) -> &'static str {
+        match self {
+            FormulaError::Syntax => "#ERR!",
+            FormulaError::DivZero => "#DIV/0!",
+            FormulaError::Cycle => "#REF!",
+            FormulaError::Func => "#NAME?",
+            FormulaError::Empty | FormulaError::NotNumber => "#VALUE!",
+        }
+    }
+
     pub fn message(self) -> &'static str {
         match self {
             FormulaError::Syntax => "Formula non valida: controlla parentesi e operatori",
@@ -592,6 +603,11 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         self.eval_at(r, c, 0).err()
     }
 
+    /// Testo breve della cella in caso di errore (es. `#DIV/0!`), `None` se la cella mostra il valore.
+    pub fn short(&self, r: usize, c: usize) -> Option<&'static str> {
+        self.error(r, c).map(FormulaError::code)
+    }
+
     /// Testo della barra formula: indirizzo, contenuto e, se la formula non vale, il messaggio.
     pub fn bar(&self, r: usize, c: usize, out: &mut [u8]) -> Result<usize, Error> {
         let mut a = [0u8; 32];
@@ -721,6 +737,19 @@ mod formule {
         let n = s.bar(4, 1, &mut out).unwrap();
         assert_eq!(&out[..n], b"B5  ");
         assert_eq!(s.bar(1, 0, &mut [0u8; 4]), Err(Error::BufferTooSmall));
+    }
+
+    #[test]
+    fn cella_errore_breve_barra_completa() {
+        // B3 = B2/0: la cella mostra #DIV/0!, la barra formula il messaggio completo.
+        let mut s: Sheet<4, 3> = Sheet::new();
+        s.set(1, 1, b"450").unwrap();
+        s.set(2, 1, b"=B2/0").unwrap();
+        assert_eq!(s.short(2, 1), Some("#DIV/0!"));
+        assert_eq!(s.short(1, 1), None);
+        let mut out = [0u8; 64];
+        let n = s.bar(2, 1, &mut out).unwrap();
+        assert_eq!(&out[..n], "B3  =B2/0  |  Divisione per zero".as_bytes());
     }
 
     #[test]
