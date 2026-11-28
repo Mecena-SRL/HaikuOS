@@ -198,7 +198,7 @@ fn shot(path: &str, w: usize, h: usize, moves: usize) {
             }
         }
     }
-    let p = view::frame(&ui.g, ui.cur, &ui.msg, w, h);
+    let p = view::frame(&ui.g, &ui.run, ui.cur, &ui.msg, w, h);
     let mut f = std::fs::File::create(path).expect("file");
     p.im.write_ppm(&mut f).expect("ppm");
     println!("scritto {path} ({w}x{h})");

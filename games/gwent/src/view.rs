@@ -3,7 +3,8 @@
 //! e velature calcolati per pixel (nessun bitmap). Testo solo ASCII.
 
 use gwent::cards::{Kind, DEFS};
-use gwent::{Game, Round};
+use gwent::run::Run;
+use gwent::{Game, Round, JOKER_SCUDO, JOKER_SPRONE};
 use haiku_gui::layout::Rect;
 use haiku_gui::palette::Tok;
 use haiku_gui::render::Canvas;
@@ -273,6 +274,14 @@ impl Pane {
     }
 }
 
+fn joker_name(j: u8) -> &'static str {
+    match j {
+        JOKER_SPRONE => "Sprone",
+        JOKER_SCUDO => "Scudo di brina",
+        _ => "?",
+    }
+}
+
 fn owner_color(owner: usize) -> u32 {
     if owner == 0 { PL } else { AI }
 }
@@ -325,29 +334,18 @@ fn card(p: &mut Pane, r: Rect, id: usize, owner: usize, power: i32, sel: bool, p
 }
 
 /// Tabellone, mano e pannelli in `p` (riusato tra i fotogrammi). `cur` è la carta selezionata, `msg` la riga di stato.
-/// Busto vettoriale: spalle e testa dentro il rettangolo `r`.
-fn bust(p: &mut Pane, r: Rect, cloth: u32, skin: u32) {
-    let hd = r.w * 2 / 5;
-    p.rr(Rect::new(r.x, r.y + hd, r.w, r.h - hd), r.w / 2, cloth, cloth);
-    p.rr(Rect::new(r.x + (r.w - hd) / 2, r.y, hd, hd + 8), hd / 2, skin, skin);
-    p.rr_flat(Rect::new(r.x + (r.w - hd) / 2 - 4, r.y + hd / 2 - 4, hd + 8, hd / 3), hd / 6, 0x3A2A1A);
-}
-
-pub fn frame_into(p: &mut Pane, g: &Game, cur: usize, msg: &str) {
+pub fn frame_into(p: &mut Pane, g: &Game, run: &Run, cur: usize, msg: &str) {
     // Sfondo a sfumatura e tavolo di feltro con bordo d'oro.
     p.grad(Rect::new(0, 0, DW, DH), SKY_TOP, SKY_BOT);
-    // Taverna: pareti di legno, travi e due lanterne con alone.
+    // Taverna: pareti di legno, travi e due lanterne con alone sopra il tavolo.
     p.rr(Rect::new(0, 0, DW, 200), 0, 0x2A1A10, 0x1A0F08);
     for x in [120, 560, 1360, 1800] {
         p.rr_flat(Rect::new(x, 0, 14, 150), 4, 0x4A2E18);
     }
-    for x in [330, 1590] {
-        p.glow(Rect::new(x, 120, 30, 30), 60, 0xFFB040, 120);
-        p.rr_flat(Rect::new(x + 6, 110, 18, 30), 6, 0xFFD060);
+    for x in [560, 1330] {
+        p.glow(Rect::new(x, 0, 30, 30), 60, 0xFFB040, 120);
+        p.rr_flat(Rect::new(x + 6, 0, 18, 30), 6, 0xFFD060);
     }
-    // Figure dei due giocatori ai lati del tavolo (busti vettoriali).
-    bust(p, Rect::new(40, 330, 190, 240), 0x8A2B2B, 0xE0B08C);
-    bust(p, Rect::new(1690, 330, 190, 240), 0x2B7A8A, 0xD9A67F);
     p.rr_flat(Rect::new(262, 84, 1296, 700), 28, GOLD_BOT);
     p.rr(Rect::new(268, 90, 1284, 688), 24, FELT_TOP, FELT_BOT);
 
@@ -464,6 +462,29 @@ pub fn frame_into(p: &mut Pane, g: &Game, cur: usize, msg: &str) {
         p.txt(1560, 634 + k as i32 * 24, 19, line, Tok::T1);
     }
 
+    // Run: sfida, denaro e jolly; a fine partita il negozio con il tasto 1 o 2 (o comando c 0 / c 1).
+    let run_box = Rect::new(1556, 850, 324, 190);
+    p.rr_flat(run_box, 12, GOLD_BOT);
+    p.rr(Rect::new(run_box.x + 3, run_box.y + 3, run_box.w - 6, run_box.h - 6), 10, PANEL_TOP, PANEL_BOT);
+    p.txt(1572, 862, 22, &format!("Sfida {} di 4   Denaro {}", run.stage + 1, run.money), Tok::T3);
+    for k in 0..2usize {
+        let name = match run.jokers[k] {
+            Some(j) => joker_name(j),
+            None => "slot libero",
+        };
+        p.txt(1572, 900 + k as i32 * 28, 20, &format!("Jolly {}: {}", k + 1, name), Tok::T1);
+    }
+    if g.over == Some(0) {
+        p.txt(1572, 962, 19, "Negozio (costo 2): 1 o 2 per comprare", Tok::A(4));
+        for k in 0..2usize {
+            let txt = match run.shop[k] {
+                Some(j) => format!("{}: {}", k + 1, joker_name(j)),
+                None => format!("{}: esaurito", k + 1),
+            };
+            p.txt(1572, 990 + k as i32 * 26, 19, &txt, Tok::T1);
+        }
+    }
+
     // Ultimo round concluso.
     if let Some(Round { pts, winner }) = g.result {
         let who = if winner == 0 { "Vince: tu" } else { "Vince: avversario" };
@@ -486,9 +507,9 @@ pub fn frame_into(p: &mut Pane, g: &Game, cur: usize, msg: &str) {
 }
 
 /// Fotogramma nuovo di `w`×`h` (per le immagini PPM).
-pub fn frame(g: &Game, cur: usize, msg: &str, w: usize, h: usize) -> Pane {
+pub fn frame(g: &Game, run: &Run, cur: usize, msg: &str, w: usize, h: usize) -> Pane {
     let mut p = Pane::new(w, h);
-    frame_into(&mut p, g, cur, msg);
+    frame_into(&mut p, g, run, cur, msg);
     p
 }
 

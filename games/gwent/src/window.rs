@@ -87,7 +87,7 @@ pub fn run(mut ui: Ui) {
                 }
             }
         }
-        view::frame_into(&mut pane, &ui.g, ui.cur, &ui.msg);
+        view::frame_into(&mut pane, &ui.g, &ui.run, ui.cur, &ui.msg);
         win.update_with_buffer(&pane.im.px, pane.im.w, pane.im.h).expect("disegno");
     }
 }
