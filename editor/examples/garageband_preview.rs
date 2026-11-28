@@ -2,7 +2,7 @@
 use haiku_editor::font::{text, LINE};
 use haiku_editor::gui::Canvas;
 use haiku_editor::music::{Seq, STEPS};
-use haiku_editor::theme::{button, window, CORAL, GREY, NAVY, PALE, SAND};
+use haiku_editor::theme::{button, rrect, window, CORAL, GREY, NAVY, PALE, SAND};
 use std::io::Write;
 
 fn main() {
@@ -37,7 +37,7 @@ fn main() {
             for s in 0..STEPS {
                 let on = p.notes[s][ch] != 0;
                 let cx = x0 + s * 25;
-                c.rect(cx, ry, 21, cell, if on { colors[ch] } else { PALE });
+                rrect(&mut c, cx, ry, 21, cell, 4, if on { colors[ch] } else { PALE });
                 if s == current {
                     c.frame(cx, ry, 21, cell, NAVY);
                 }

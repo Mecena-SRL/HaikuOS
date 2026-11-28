@@ -15,12 +15,49 @@ pub const PALE: u32 = 0xFFDBD6D2;
 
 /// Altezza della barra del titolo (una riga di testo più margine).
 pub const TITLE_H: usize = LINE + 6;
+/// Raggio degli angoli (la specifica dice 3 unità: qui 6 px).
+pub const RADIUS: usize = 6;
+/// Ombra leggera sotto le finestre (navy schiarito).
+pub const SHADOW: u32 = 0xFF0C_1828;
+
+/// Rettangolo con angoli arrotondati di raggio `r` (interi, senza heap).
+pub fn rrect<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, w: usize, h: usize, r: usize, col: u32) {
+    let r = r.min(w / 2).min(h / 2);
+    for dy in 0..h {
+        // inset orizzontale per la riga dy dentro l'angolo
+        let inset = if dy < r {
+            r - isqrt(r * r - (r - dy) * (r - dy))
+        } else if dy >= h - r {
+            r - isqrt(r * r - (dy + 1 + r - h) * (dy + 1 + r - h))
+        } else {
+            0
+        };
+        c.rect(x + inset, y + dy, w - 2 * inset, 1, col);
+    }
+}
+
+/// Radice intera (floor), per il raggio degli angoli.
+fn isqrt(n: usize) -> usize {
+    let mut x = 0;
+    while (x + 1) * (x + 1) <= n {
+        x += 1;
+    }
+    x
+}
+
+/// Ombra morbida semplice: due rettangoli arrotondati più scuri del fondo, sotto la finestra.
+pub fn shadow<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, w: usize, h: usize, r: usize) {
+    rrect(c, x + 2, y + 3, w, h, r, SHADOW);
+}
 
 /// Finestra: corpo crema, barra del titolo navy con titolo crema e un punto corallo.
 /// Restituisce l'area utile (x, y, w, h) sotto la barra.
 pub fn window<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, w: usize, h: usize, title: &str) -> (usize, usize, usize, usize) {
-    c.rect(x, y, w, h, CREAM);
-    c.rect(x, y, w, TITLE_H, NAVY);
+    rrect(c, x, y, w, h, RADIUS, CREAM);
+    // barra del titolo: arrotondata solo in alto
+    rrect(c, x, y, w, TITLE_H + RADIUS, RADIUS, NAVY);
+    c.rect(x, y + TITLE_H, w, RADIUS, NAVY);
+    c.rect(x, y + TITLE_H, w, 0, NAVY);
     c.rect(x + 6, y + 5, 6, 6, CORAL);
     text(c, x + 18, y + 3, title, CREAM);
     (x, y + TITLE_H, w, h - TITLE_H)
@@ -28,7 +65,7 @@ pub fn window<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, w: usize, h: usiz
 
 /// Pulsante piatto in stile HaikuOS: attivo corallo, inattivo grigio-blu.
 pub fn button<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, w: usize, h: usize, label: &str, active: bool) {
-    c.rect(x, y, w, h, if active { CORAL } else { NAVY });
+    rrect(c, x, y, w, h, 4, if active { CORAL } else { NAVY });
     let tw = label.len() * crate::font::ADVANCE;
     text(c, x + w.saturating_sub(tw) / 2, y + h.saturating_sub(LINE - 1) / 2, label, CREAM);
 }

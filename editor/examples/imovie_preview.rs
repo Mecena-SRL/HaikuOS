@@ -1,7 +1,7 @@
 //! Anteprima iMovie in finestra 480x272: `cargo run -p haiku-editor --example imovie_preview > out.ppm`
 use haiku_editor::font::{text, LINE};
 use haiku_editor::gui::Canvas;
-use haiku_editor::theme::{button, window, CORAL, GREY, NAVY, SAND};
+use haiku_editor::theme::{button, rrect, window, CORAL, GREY, NAVY, SAND};
 use haiku_editor::video::{Clip, Timeline};
 use std::io::Write;
 
@@ -30,7 +30,7 @@ fn main() {
         for i in 0..t.count() {
             let cl = t.clip(i).unwrap();
             let cw = cl.len() as usize * sw / total;
-            c.rect(cur, sy, cw.saturating_sub(2).max(1), sh, colors[i % colors.len()]);
+            rrect(&mut c, cur, sy, cw.saturating_sub(3).max(4), sh, 4, colors[i % colors.len()]);
             text(&mut c, cur + 3, sy + sh + 6, labels[i], NAVY);
             cur += cw;
         }
