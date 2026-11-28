@@ -150,6 +150,15 @@ pub struct Drop {
     pub kind: u8,
 }
 
+/// Salvataggio di una partita in pausa: livello, punti, vite e mattoni rimasti.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Save {
+    pub level: u8,
+    pub score: u32,
+    pub lives: u8,
+    pub cells: [[u8; COLS]; ROWS],
+}
+
 #[derive(Clone, Copy)]
 pub struct Game {
     pub phase: Phase,
@@ -193,7 +202,7 @@ pub struct Game {
     /// Migliori cinque punteggi, in ordine decrescente.
     pub best: [u32; 5],
     /// Salvataggio: livello (da 0), punti, vite.
-    pub save: Option<(u8, u32, u8)>,
+    pub save: Option<Save>,
     rng: u32,
 }
 
@@ -285,11 +294,11 @@ impl Game {
     pub fn input(&mut self, c: Cmd) {
         if self.paused && c == Cmd::Left && self.phase == Phase::Play {
             // In pausa, A salva la partita ed esce al menù.
-            self.save = Some((self.level as u8, self.score, self.lives));
+            self.save = Some(Save { level: self.level as u8, score: self.score, lives: self.lives, cells: self.cells });
             self.paused = false;
             self.restart_arm = 0;
             self.phase = Phase::Title;
-            self.menu = 3;
+            self.menu = 4;
             self.sub = 3;
             return;
         }
@@ -377,22 +386,48 @@ impl Game {
         self.phase = Phase::Play;
     }
 
+    /// Voci del menù principale (id: 0 GIOCA, 1 LIVELLI, 2 CLASSIFICA, 3 SALVATAGGI, 4 CONTINUA) e numero.
+    /// CONTINUA compare in cima solo se c'è un salvataggio.
+    pub fn menu_list(&self) -> ([u8; 5], u8) {
+        if self.save.is_some() {
+            ([4, 0, 1, 2, 3], 5)
+        } else {
+            ([0, 1, 2, 3, 0], 4)
+        }
+    }
+
+    /// Riprende la partita salvata: livello, punti, vite e mattoni come al salvataggio.
+    fn resume(&mut self, s: Save) {
+        self.start_at(s.level as usize);
+        self.score = s.score;
+        self.lives = s.lives;
+        self.cells = s.cells;
+    }
+
     fn menu_input(&mut self, c: Cmd) {
         match self.sub {
-            0 => match c {
-                Cmd::Left | Cmd::Up => self.menu = (self.menu + 3) % 4,
-                Cmd::Right | Cmd::Down => self.menu = (self.menu + 1) % 4,
-                Cmd::Fire => match self.menu {
-                    0 => self.start_at(0),
-                    1 => {
-                        self.sub = 1;
-                        self.sel = self.unlocked - 1;
-                    }
-                    2 => self.sub = 2,
-                    _ => self.sub = 3,
-                },
-                Cmd::Pause => {}
-            },
+            0 => {
+                let (list, n) = self.menu_list();
+                match c {
+                    Cmd::Left | Cmd::Up => self.menu = (self.menu + n - 1) % n,
+                    Cmd::Right | Cmd::Down => self.menu = (self.menu + 1) % n,
+                    Cmd::Fire => match list[self.menu as usize] {
+                        0 => self.start_at(0),
+                        1 => {
+                            self.sub = 1;
+                            self.sel = self.unlocked - 1;
+                        }
+                        2 => self.sub = 2,
+                        3 => self.sub = 3,
+                        _ => {
+                            if let Some(s) = self.save {
+                                self.resume(s);
+                            }
+                        }
+                    },
+                    Cmd::Pause => {}
+                }
+            }
             1 => match c {
                 Cmd::Left => self.sel = self.sel.saturating_sub(1),
                 Cmd::Right => self.sel = (self.sel + 1).min(self.unlocked - 1),
@@ -411,10 +446,8 @@ impl Game {
             },
             3 if c == Cmd::Fire => {
                 // Il salvataggio resta: si sovrascrive solo con il prossimo salvataggio in pausa.
-                if let Some((l, s, v)) = self.save {
-                    self.start_at(l as usize);
-                    self.score = s;
-                    self.lives = v;
+                if let Some(s) = self.save {
+                    self.resume(s);
                     self.sub = 0;
                 }
             }
@@ -911,10 +944,12 @@ mod menu_tests {
         g.input(Cmd::Pause);
         g.input(Cmd::Left);
         assert_eq!(g.phase, Phase::Title);
-        assert_eq!(g.save, Some((2, 300, LIVES)));
+        let saved = g.save.unwrap();
+        assert_eq!((saved.level, saved.score, saved.lives), (2, 300, LIVES));
         g.input(Cmd::Fire);
         assert_eq!((g.phase, g.level, g.score), (Phase::Ready, 2, 300));
-        assert_eq!(g.save, Some((2, 300, LIVES)));
+        assert_eq!(g.cells, saved.cells);
+        assert_eq!(g.menu_list().0[0], 4);
     }
 
     #[test]

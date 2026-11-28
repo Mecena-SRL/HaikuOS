@@ -29,6 +29,10 @@ fn scenes() -> Vec<(&'static str, Game)> {
     g.input(Cmd::Pause);
     g.input(Cmd::Left);
     v.push(("menu-salvataggi", g));
+    let mut g2 = g;
+    g2.sub = 0;
+    g2.menu = 0;
+    v.push(("menu-continua", g2));
 
     let mut g = Game::at_level(1, 0);
     g.input(Cmd::Fire);

@@ -464,11 +464,13 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
             c.text_c(b"WILKANOID", 28.0, 2.0, TXT);
             match g.sub {
                 0 => {
-                    let items: [&[u8]; 4] = [b"GIOCA", b"LIVELLI", b"CLASSIFICA", b"SALVATAGGI"];
-                    for (i, it) in items.iter().enumerate() {
-                        let y = 52.0 + i as f32 * 13.0;
+                    let names: [&[u8]; 5] = [b"GIOCA", b"LIVELLI", b"CLASSIFICA", b"SALVATAGGI", b"CONTINUA"];
+                    let (list, n) = g.menu_list();
+                    for i in 0..n as usize {
+                        let it = names[list[i] as usize];
+                        let y = 50.0 + i as f32 * 11.0;
                         if g.menu as usize == i {
-                            c.rr(60.0, y - 2.0, 180.0, y + 9.0, 1.0, 0xFF7FE0FF, 0xFF2A7FA0);
+                            c.rr(60.0, y - 1.0, 180.0, y + 8.0, 1.0, 0xFF7FE0FF, 0xFF2A7FA0);
                             c.text_c(it, y, 1.0, 0xFF10202A);
                         } else {
                             c.text_c(it, y, 1.0, TXT);
@@ -506,13 +508,13 @@ pub fn render(g: &Game, px: &mut [u32], w: usize, h: usize) {
                 _ => {
                     c.text_c(b"SALVATAGGI", 44.0, 1.0, TXT);
                     match g.save {
-                        Some((l, s, _)) => {
+                        Some(sv) => {
                             let mut b = [0u8; 10];
                             let mut lb = [0u8; 10];
                             c.text_c(b"LIVELLO", 58.0, 1.0, TXT);
-                            c.text_c(num(l as u32 + 1, &mut lb), 66.0, 1.0, TXT);
+                            c.text_c(num(sv.level as u32 + 1, &mut lb), 66.0, 1.0, TXT);
                             c.text_c(b"PUNTI", 78.0, 1.0, TXT);
-                            c.text_c(num(s, &mut b), 86.0, 1.0, TXT);
+                            c.text_c(num(sv.score, &mut b), 86.0, 1.0, TXT);
                             c.text_c(b"SPAZIO RIPARTI  P INDIETRO", 102.0, 1.0, TXT);
                         }
                         None => {
