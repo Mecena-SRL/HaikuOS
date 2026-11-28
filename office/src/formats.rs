@@ -101,7 +101,8 @@ fn read_docx_opt(xml: &[u8], out: &mut [u8]) -> Option<usize> {
         }
         let (name, close, selfclose, next) = tag(xml, i)?;
         match name {
-            b"w:p" if !close && !selfclose => {
+            // `<w:p/>` (anche con attributi, come Word) è un paragrafo vuoto.
+            b"w:p" if !close => {
                 if paras > 0 {
                     push(out, &mut o, b'\n')?;
                 }
@@ -115,6 +116,18 @@ fn read_docx_opt(xml: &[u8], out: &mut [u8]) -> Option<usize> {
         i = next;
     }
     Some(o)
+}
+
+/// Spazi di un `<text:s/>`: valore di `text:c`, 1 se assente.
+fn spaces(tag: &[u8]) -> usize {
+    const KEY: &[u8] = b"text:c=\"";
+    let Some(p) = tag.windows(KEY.len()).position(|w| w == KEY) else { return 1 };
+    let digits: &[u8] = &tag[p + KEY.len()..];
+    let digits = &digits[..digits.iter().take_while(|b| b.is_ascii_digit()).count()];
+    if digits.is_empty() {
+        return 1;
+    }
+    digits.iter().fold(0usize, |n, &b| n.saturating_mul(10).saturating_add((b - b'0') as usize))
 }
 
 /// Testo di `content.xml` (odt). Ritorna i byte scritti in `out`. Errore `Corrupt` se il file non è leggibile.
@@ -135,17 +148,22 @@ fn read_odt_opt(xml: &[u8], out: &mut [u8]) -> Option<usize> {
         }
         let (name, close, selfclose, next) = tag(xml, i)?;
         match name {
+            // `<text:p/>` è un paragrafo vuoto: a capo, senza contenuto.
             b"text:p" | b"text:h" if !close => {
+                if paras > 0 {
+                    push(out, &mut o, b'\n')?;
+                }
+                paras += 1;
                 if !selfclose {
-                    if paras > 0 {
-                        push(out, &mut o, b'\n')?;
-                    }
-                    paras += 1;
                     depth += 1;
                 }
             }
             b"text:p" | b"text:h" if close => depth = depth.saturating_sub(1),
-            b"text:s" if depth > 0 => push(out, &mut o, b' ')?,
+            b"text:s" if depth > 0 => {
+                for _ in 0..spaces(&xml[i..next]) {
+                    push(out, &mut o, b' ')?;
+                }
+            }
             b"text:tab" if depth > 0 => push(out, &mut o, b'\t')?,
             b"text:line-break" if depth > 0 => push(out, &mut o, b'\n')?,
             _ => {}
@@ -318,5 +336,30 @@ mod tests_lo {
         let mut t = [0u8; 256];
         let k = read_docx(&z[..n], &mut t).unwrap();
         assert_eq!(&t[..k], b"Haiku office prova\nseconda riga");
+    }
+
+    #[test]
+    fn righe_vuote_e_spazi_di_libreoffice() {
+        let mut z = [0u8; 8192];
+        let mut t = [0u8; 256];
+        let n = zip::extract(include_bytes!("../tests/fixtures/blank_lines.docx"), b"word/document.xml", &mut z).unwrap();
+        let k = read_docx(&z[..n], &mut t).unwrap();
+        assert_eq!(&t[..k], b"Prima riga\n\nA   B\n\n\nFine");
+        let n = zip::extract(include_bytes!("../tests/fixtures/blank_lines.odt"), b"content.xml", &mut z).unwrap();
+        let k = read_odt(&z[..n], &mut t).unwrap();
+        assert_eq!(&t[..k], b"Prima riga\n\nA   B\n\n\nFine");
+    }
+
+    #[test]
+    fn paragrafi_vuoti_con_attributi_e_spazi_c() {
+        let mut t = [0u8; 256];
+        // Word: <w:p/> con attributi di revisione.
+        let docx = b"<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p w:rsidR=\"00A1\"/><w:p><w:r><w:t>b</w:t></w:r></w:p>";
+        let k = read_docx(docx, &mut t).unwrap();
+        assert_eq!(&t[..k], b"a\n\nb");
+        // LibreOffice: <text:p/> e <text:s text:c="N"/>; senza text:c vale 1.
+        let odt = b"<text:p>x<text:s text:c=\"4\"/>y<text:s/>z</text:p><text:p text:style-name=\"S\"/><text:h>t</text:h>";
+        let k = read_odt(odt, &mut t).unwrap();
+        assert_eq!(&t[..k], b"x    y z\n\nt");
     }
 }
