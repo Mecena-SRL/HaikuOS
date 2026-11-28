@@ -30,29 +30,56 @@ pub(crate) fn push(out: &mut [u8], o: &mut usize, b: u8) -> Option<()> {
     Some(())
 }
 
-/// Copia il testo di un nodo, decodificando le entità XML di base.
+/// Finestra in cui cercare il ';' di un'entità (un'entità numerica UTF-8 sta in 10 byte).
+const ENT_MAX: usize = 16;
+
+/// Copia il testo di un nodo, decodificando le entità XML e `&#NNN;` / `&#xHH;` in UTF-8.
+/// Un '&' senza entità valida resta testo; un'entità sconosciuta si copia com'è.
 pub(crate) fn text(src: &[u8], out: &mut [u8], o: &mut usize) -> Option<()> {
     let mut i = 0;
     while i < src.len() {
         if src[i] == b'&' {
-            let rest = &src[i..];
-            let semi = rest.iter().take(8).position(|&b| b == b';')?;
-            let c = match &rest[1..semi] {
-                b"amp" => b'&',
-                b"lt" => b'<',
-                b"gt" => b'>',
-                b"quot" => b'"',
-                b"apos" => b'\'',
-                _ => b'?',
-            };
-            push(out, o, c)?;
-            i += semi + 1;
-        } else {
-            push(out, o, src[i])?;
-            i += 1;
+            if let Some((c, len)) = entity(&src[i..]) {
+                let mut buf = [0u8; 4];
+                for &b in c.encode_utf8(&mut buf).as_bytes() {
+                    push(out, o, b)?;
+                }
+                i += len;
+                continue;
+            }
         }
+        push(out, o, src[i])?;
+        i += 1;
     }
     Some(())
+}
+
+/// Entità all'inizio di `s` (che comincia con '&'): carattere e lunghezza in byte, ';' compreso.
+fn entity(s: &[u8]) -> Option<(char, usize)> {
+    let window = &s[1..s.len().min(ENT_MAX)];
+    let semi = window.iter().position(|&b| b == b';')?;
+    let c = match &window[..semi] {
+        b"amp" => '&',
+        b"lt" => '<',
+        b"gt" => '>',
+        b"quot" => '"',
+        b"apos" => '\'',
+        [b'#', b'x', hex @ ..] => char::from_u32(num(hex, 16)?)?,
+        [b'#', dec @ ..] => char::from_u32(num(dec, 10)?)?,
+        _ => return None,
+    };
+    Some((c, semi + 2))
+}
+
+fn num(d: &[u8], radix: u32) -> Option<u32> {
+    if d.is_empty() {
+        return None;
+    }
+    let mut v: u32 = 0;
+    for &b in d {
+        v = v.checked_mul(radix)?.checked_add((b as char).to_digit(radix)?)?;
+    }
+    Some(v).filter(|&v| v != 0)
 }
 
 /// Testo di `word/document.xml` (docx). Ritorna i byte scritti in `out`.
@@ -202,6 +229,17 @@ mod tests {
         let mut t = [0u8; 256];
         let k = read_docx(&doc[..d], &mut t).unwrap();
         assert_eq!(&t[..k], b"A & <B>\nriga due");
+    }
+
+    #[test]
+    fn entita_numeriche_e_ampersand_nudo() {
+        let docx = b"<w:p><w:r><w:t>caff&#233; &#8217;s &#xE8; &#x1F600; Tom &amp; Jerry; Tom & Jerry &nbsp;</w:t></w:r></w:p>";
+        let mut t = [0u8; 256];
+        let k = read_docx(docx, &mut t).unwrap();
+        assert_eq!(&t[..k], "caffé ’s è 😀 Tom & Jerry; Tom & Jerry &nbsp;".as_bytes());
+        let odt = b"<text:p>&#233;t&#xE9; Tom & Jerry &#0; &#xD800;</text:p>";
+        let k = read_odt(odt, &mut t).unwrap();
+        assert_eq!(&t[..k], "été Tom & Jerry &#0; &#xD800;".as_bytes());
     }
 
     #[test]
