@@ -455,7 +455,7 @@ impl FormulaError {
             FormulaError::Syntax => "Formula non valida: controlla parentesi e operatori",
             FormulaError::DivZero => "Divisione per zero",
             FormulaError::Cycle => "Riferimento circolare",
-            FormulaError::Func => "Funzione sconosciuta: si usa solo SUM",
+            FormulaError::Func => "Funzione sconosciuta: si usano SUM, AVERAGE, MIN, MAX, COUNT, IF",
             FormulaError::Empty => "Il riferimento punta a una cella vuota",
             FormulaError::NotNumber => "Il riferimento non contiene un numero",
         }
@@ -547,26 +547,42 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
         }
         let word = &self.s[s..self.i];
         if self.s.get(self.i) == Some(&b'(') {
-            if word != b"SUM" {
+            self.i += 1;
+            if word == b"IF" {
+                return self.if_fn();
+            }
+            if !matches!(word, b"SUM" | b"AVERAGE" | b"MIN" | b"MAX" | b"COUNT") {
                 self.why = Some(FormulaError::Func);
                 return None;
             }
-            self.i += 1;
             let a = self.cell_ref()?;
             (self.s.get(self.i) == Some(&b':')).then_some(())?;
             self.i += 1;
             let b = self.cell_ref()?;
             (self.s.get(self.i) == Some(&b')')).then_some(())?;
             self.i += 1;
-            let mut sum = 0.0;
+            let (mut sum, mut n, mut lo, mut hi) = (0.0, 0usize, f64::MAX, f64::MIN);
             for r in a.0.min(b.0)..=a.0.max(b.0) {
                 for c in a.1.min(b.1)..=a.1.max(b.1) {
                     if let Some(v) = self.sh.value_at(r, c, self.depth + 1) {
                         sum += v;
+                        n += 1;
+                        lo = lo.min(v);
+                        hi = hi.max(v);
                     }
                 }
             }
-            return Some(sum);
+            return match word {
+                b"SUM" => Some(sum),
+                b"COUNT" => Some(n as f64),
+                b"AVERAGE" if n == 0 => {
+                    self.why = Some(FormulaError::DivZero);
+                    None
+                }
+                b"AVERAGE" => Some(sum / n as f64),
+                b"MIN" => Some(if n == 0 { 0.0 } else { lo }),
+                _ => Some(if n == 0 { 0.0 } else { hi }),
+            };
         }
         self.i = s;
         let (r, c) = self.cell_ref()?;
@@ -577,6 +593,33 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
                 None
             }
         }
+    }
+
+    /// `IF(a [op] b, vero, falso)` con op `<`, `>` o `=`. Il `(` è già consumato.
+    fn if_fn(&mut self) -> Option<f64> {
+        let left = self.expr()?;
+        let op = self.peek();
+        let cond = match op {
+            Some(b'<' | b'>' | b'=') => {
+                self.i += 1;
+                let right = self.expr()?;
+                match op {
+                    Some(b'<') => left < right,
+                    Some(b'>') => left > right,
+                    _ => left == right,
+                }
+            }
+            _ => left != 0.0,
+        };
+        (self.peek()? == b',').then_some(())?;
+        self.i += 1;
+        let yes = self.expr()?;
+        (self.peek()? == b',').then_some(())?;
+        self.i += 1;
+        let no = self.expr()?;
+        (self.peek()? == b')').then_some(())?;
+        self.i += 1;
+        Some(if cond { yes } else { no })
     }
 
     fn cell_ref(&mut self) -> Option<(usize, usize)> {
@@ -699,6 +742,26 @@ mod formule {
         assert_eq!(s.value(3, 0), Some(13.0));
         assert_eq!(s.value(4, 0), None);
         assert_eq!(s.value(5, 0), None);
+    }
+
+    #[test]
+    fn funzioni_su_intervallo_e_if() {
+        let mut s: Sheet<8, 4> = Sheet::new();
+        s.set(0, 0, b"2").unwrap();
+        s.set(1, 0, b"8").unwrap();
+        s.set(2, 0, b"5").unwrap();
+        s.set(3, 0, b"=AVERAGE(A1:A3)").unwrap();
+        s.set(4, 0, b"=MIN(A1:A3)").unwrap();
+        s.set(5, 0, b"=MAX(A1:A3)").unwrap();
+        s.set(6, 0, b"=COUNT(A1:A3)").unwrap();
+        s.set(7, 0, b"=IF(A2>A1,A1*10,0)").unwrap();
+        s.set(0, 1, b"=IF(A1=3,1,2)").unwrap();
+        assert_eq!(s.value(3, 0), Some(5.0));
+        assert_eq!(s.value(4, 0), Some(2.0));
+        assert_eq!(s.value(5, 0), Some(8.0));
+        assert_eq!(s.value(6, 0), Some(3.0));
+        assert_eq!(s.value(7, 0), Some(20.0));
+        assert_eq!(s.value(0, 1), Some(2.0));
     }
 
     #[test]
