@@ -239,6 +239,22 @@ fn person(f: &mut Frame, s: &Sprite, x: f32, y: f32, c: Rgb) {
     s.rect(f, x + 0.4, y - 4.0, x + 2.2, y, [40, 36, 46]);
 }
 
+impl Sprite {
+    /// Segmento in coordinate locali della figura (spessore in unità locali).
+    fn line_local(&self, f: &mut Frame, x0: f32, y0: f32, x1: f32, y1: f32, c: Rgb) {
+        let (a, b) = (self.pt(x0, y0), self.pt(x1, y1));
+        f.line(a, b, (1.6 * self.k).max(1.0), self.col(c));
+    }
+}
+
+/// Pecora: corpo bianco con testa scura e zampe.
+fn sheep(f: &mut Frame, s: &Sprite, x: f32, y: f32) {
+    s.disc(f, x, y - 3.0, 3.6, [246, 244, 236], 1.0);
+    s.disc(f, x + 3.2, y - 5.0, 1.6, [60, 52, 60], 1.0);
+    s.rect(f, x - 2.4, y - 0.8, x - 1.4, y + 1.6, [60, 52, 60]);
+    s.rect(f, x + 1.4, y - 0.8, x + 2.4, y + 1.6, [60, 52, 60]);
+}
+
 fn shadow(f: &mut Frame, s: &Sprite) {
     s.poly_a(
         f,
@@ -473,6 +489,14 @@ pub fn render_region(
         } else {
             s.poly(&mut f, &[(-18.0, 1.0), (-11.0, 10.0), (-18.0, 19.0), (-25.0, 10.0)], [30, 30, 40]);
             s.poly(&mut f, &[(-18.0, 4.0), (-14.0, 10.0), (-18.0, 16.0), (-22.0, 10.0)], mark);
+        }
+        if b == Building::Farm {
+            // Filari di grano davanti alla fattoria e una pecora nel campo accanto.
+            let grano: Rgb = [232, 200, 80];
+            for dx in [-8.0f32, -2.0, 4.0] {
+                s.line_local(&mut f, dx - 16.0, 10.0, dx - 10.0, 4.0, grano);
+            }
+            sheep(&mut f, &s, -26.0, 16.0);
         }
         if b == Building::House {
             // Abitante sul vialetto, colore dal seme della casa (stabile tra i fotogrammi).
