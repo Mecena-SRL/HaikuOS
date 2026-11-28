@@ -8,7 +8,7 @@ pub mod view;
 /// Cittadini necessari per vincere.
 pub const WIN_POP: u32 = 50;
 /// Conoscenza per la ricerca dell'irrigazione.
-const IRRIGATION_COST: i32 = 20;
+pub const IRRIGATION_COST: i32 = 20;
 /// Cibo massimo in magazzino: oltre, la produzione si perde.
 const FOOD_CAP: i32 = 200;
 /// Turni massimi: allo scadere vince chi ha più cittadini, parità = patta.

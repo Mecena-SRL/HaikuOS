@@ -97,8 +97,14 @@ fn main() {
             }
             ["?"] => println!("{HELP}"),
             ["r"] => {
-                if !g.player.research_irrigation() {
-                    println!("ricerca non disponibile");
+                if g.player.irrigation {
+                    println!("irrigazione già ricercata");
+                } else if !g.player.research_irrigation() {
+                    println!(
+                        "ricerca non disponibile: servono {} conoscenza, ne hai {}",
+                        citybuilder::IRRIGATION_COST,
+                        g.player.knowledge
+                    );
                 }
             }
             ["b", name, x, y] => {
@@ -106,11 +112,7 @@ fn main() {
                     (Some(b), Ok(x), Ok(y)) if x < g.map.w && y < g.map.h => {
                         let i = g.map.idx(x, y);
                         if let Err(e) = g.player.build(&g.map, i, b) {
-                            if e == citybuilder::BuildError::NoResources {
-                                println!("impossibile: {}", g.player.missing(b));
-                            } else {
-                                println!("impossibile: {e}");
-                            }
+                            println!("impossibile: {}", errore_costruzione(&g.player, b, e));
                         }
                     }
                     _ => println!("coordinate o edificio non validi"),
@@ -135,11 +137,7 @@ fn main() {
                     let (x, y) = g.cursor;
                     let i = g.map.idx(x, y);
                     if let Err(e) = g.player.build(&g.map, i, b) {
-                        if e == citybuilder::BuildError::NoResources {
-                            println!("impossibile: {}", g.player.missing(b));
-                        } else {
-                            println!("impossibile: {e}");
-                        }
+                        println!("impossibile: {}", errore_costruzione(&g.player, b, e));
                     }
                 }
                 None => println!("edificio sconosciuto"),
@@ -298,7 +296,7 @@ fn draw(g: &Game) {
     if bilancio >= 0 {
         println!("cibo: {:+} a turno (scorte {})", bilancio, g.player.stock.food);
     } else {
-        let giorni = g.player.stock.food / -bilancio.max(1);
+        let giorni = g.player.stock.food / (-bilancio);
         println!("cibo: {} a turno, scorte per {} turni", bilancio, giorni);
     }
     if g.player.stock.food < 2 {
@@ -387,4 +385,22 @@ fn shot(g: &mut Game, path: &str, screen: Screen, w: usize, h: usize) {
     let mut out = std::io::BufWriter::new(out);
     frame.write_ppm(&mut out).expect("scrittura fallita");
     println!("fotogramma {}x{} scritto in {path}", frame.w, frame.h);
+}
+
+/// Messaggio di errore con il dettaglio utile: cosa manca, o quale terreno serve.
+fn errore_costruzione(e_: &citybuilder::Empire, b: Building, e: citybuilder::BuildError) -> String {
+    use citybuilder::BuildError;
+    match e {
+        BuildError::NoResources => e_.missing(b),
+        BuildError::WrongTerrain => {
+            let nome = match b.terrain() {
+                Some(Terrain::Grass) => "erba",
+                Some(Terrain::Forest) => "foresta",
+                Some(Terrain::Mountain) => "montagna",
+                _ => "terreno libero",
+            };
+            format!("va costruito su {nome}")
+        }
+        _ => e.to_string(),
+    }
 }
