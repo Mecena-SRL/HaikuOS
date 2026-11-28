@@ -399,6 +399,29 @@ pub fn render_region(
             }
         }
     }
+    // Strade: una striscia di terra tra ogni coppia di case vicine (anche di imperi diversi).
+    // Stessa regola per entrambi: si tracciano dove ci sono edifici su caselle adiacenti.
+    let via: Rgb = [196, 168, 118];
+    let edificio = |x: usize, y: usize| {
+        let i = g.map.idx(x, y);
+        g.player.building_at(i).is_some() || g.rival.building_at(i).is_some()
+    };
+    for y in 0..g.map.h {
+        for x in 0..g.map.w {
+            if !edificio(x, y) {
+                continue;
+            }
+            let (ax, ay) = centre(x, y);
+            if x + 1 < g.map.w && edificio(x + 1, y) {
+                let (bx, by) = centre(x + 1, y);
+                f.line((ax, ay), (bx, by), 5.0 * k, via);
+            }
+            if y + 1 < g.map.h && edificio(x, y + 1) {
+                let (bx, by) = centre(x, y + 1);
+                f.line((ax, ay), (bx, by), 5.0 * k, via);
+            }
+        }
+    }
     let mut order: Vec<(usize, usize)> = (0..g.map.h)
         .flat_map(|y| (0..g.map.w).map(move |x| (x, y)))
         .collect();
