@@ -324,40 +324,43 @@ impl Pic<'_> {
                 self.circle(cx, cy, r / 9, ink);
             }
             2 => {
-                // due spade incrociate con crocera e pomo
-                let acciaio = 0xFF2A3F8F;
-                let lucido = 0xFFB8C4D0;
-                for sg in [-1, 1] {
-                    let (x0, y0) = (cx - sg * r * 2 / 3, cy - r);
-                    let (x1, y1) = (cx + sg * r * 2 / 3, cy + r);
-                    self.line(x0, y0, x1, y1, r / 4, acciaio);
-                    self.line(x0, y0, x1, y1, 2, lucido);
-                    // crocera dorata a metà lama
-                    let (gx, gy) = (cx - sg * r / 6, cy + r / 6);
-                    let (px, py) = (r / 3, -2 * sg * r / 9);
-                    self.line(gx - px, gy - py, gx + px, gy + py, 4, 0xFFD4A017);
-                    self.circle(cx + sg * r * 2 / 3 * 3 / 4, cy + r * 3 / 4, r / 6, 0xFFD4A017);
-                    self.circle(x1 - sg * r / 6, y1 + r / 8, r / 6, 0xFFD4A017);
-                }
+                // spada verticale: lama d'acciaio con filo chiaro, crocera dorata, impugnatura rossa, pomo
+                let acciaio = 0xFF3B5BB5;
+                let filo = 0xFFD6E0F0;
+                let oro = 0xFFD4A017;
+                // lama a punta con contorno scuro
+                self.poly(&[(cx, cy - r), (cx + r / 7, cy - r / 2), (cx + r / 7, cy + r / 4), (cx - r / 7, cy + r / 4), (cx - r / 7, cy - r / 2)], ink);
+                self.poly(&[(cx, cy - r + 3), (cx + r / 10, cy - r / 2), (cx + r / 10, cy + r / 5), (cx - r / 10, cy + r / 5), (cx - r / 10, cy - r / 2)], acciaio);
+                self.line(cx, cy - r + 4, cx, cy + r / 6, 2, filo);
+                // crocera dorata con volute ai lati
+                self.rect(cx - r / 2, cy + r / 4, r, r / 7, ink);
+                self.rect(cx - r / 2 + 2, cy + r / 4 + 2, r - 4, r / 7 - 4, oro);
+                self.circle(cx - r / 2, cy + r / 4 + r / 14, r / 9, oro);
+                self.circle(cx + r / 2, cy + r / 4 + r / 14, r / 9, oro);
+                // impugnatura rossa con due fasce d'oro, pomo
+                self.rect(cx - r / 12, cy + r / 3, r / 6, r / 2, RED);
+                self.rect(cx - r / 12, cy + r / 2, r / 6, 2, oro);
+                self.rect(cx - r / 12, cy + r * 2 / 3, r / 6, 2, oro);
+                self.circle(cx, cy + r * 5 / 6, r / 8, oro);
             }
             _ => {
-                // bastone: asta di legno con due nodi, rami con foglie
+                // bastone: mazza di legno marrone e nodosa, rami verdi con foglie in cima (niente rosso)
+                let legno = 0xFF8B5A2B;
                 let verde = 0xFF2E7D32;
-                let giallo = 0xFFF2B705;
-                let rosso = 0xFFC62828;
-                // mazza verde, leggermente affusolata, con puntale e fascia rossa
-                self.poly(&[(cx - r / 8, cy - r / 2), (cx + r / 8, cy - r / 2), (cx + r / 5, cy + r), (cx - r / 5, cy + r)], verde);
-                self.rect(cx - r / 4, cy + r - r / 10, r / 2, r / 8, giallo);
-                self.rect(cx - r / 5, cy + r / 8, 2 * r / 5, r / 5, rosso);
-                // nodo sul fusto e ciuffo di rami con foglie gialle in cima
-                self.circle(cx, cy - r / 6, r / 9, verde);
+                let vena = 0xFFC8E6C9;
+                // fusto leggermente affusolato con nodi
+                self.poly(&[(cx - r / 9, cy - r / 2), (cx + r / 9, cy - r / 2), (cx + r / 7, cy + r), (cx - r / 7, cy + r)], legno);
+                self.circle(cx, cy + r * 3 / 4, r / 6, legno);
+                self.circle(cx, cy + r / 6, r / 10, 0xFF5A3A1B);
+                self.circle(cx, cy - r / 4, r / 10, 0xFF5A3A1B);
+                // rami verdi a ventaglio con foglie chiare
                 let base = (cx, cy - r / 2);
-                for (tx, ty) in [(cx - r * 2 / 3, cy - r), (cx + r * 2 / 3, cy - r), (cx - r / 3, cy - r * 5 / 4), (cx + r / 3, cy - r * 5 / 4), (cx, cy - r * 3 / 2)] {
+                for (tx, ty) in [(cx - r * 2 / 3, cy - r * 3 / 4), (cx + r * 2 / 3, cy - r * 3 / 4), (cx - r / 3, cy - r), (cx + r / 3, cy - r), (cx, cy - r * 5 / 4)] {
                     let (vx, vy) = (tx - base.0, ty - base.1);
-                    let (px, py) = (-vy / 8, vx / 8);
+                    let (px, py) = (-vy / 7, vx / 7);
                     let mid = ((base.0 + tx) / 2, (base.1 + ty) / 2);
-                    self.line(base.0, base.1, tx, ty, 3, verde);
-                    self.poly(&[base, (mid.0 + px, mid.1 + py), (tx, ty), (mid.0 - px, mid.1 - py)], giallo);
+                    self.poly(&[base, (mid.0 + px, mid.1 + py), (tx, ty), (mid.0 - px, mid.1 - py)], verde);
+                    self.line(base.0, base.1, tx, ty, 1, vena);
                 }
             }
         }
