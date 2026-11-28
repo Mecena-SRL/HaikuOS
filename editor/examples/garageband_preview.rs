@@ -2,7 +2,8 @@
 use haiku_editor::font::{text, LINE};
 use haiku_editor::gui::Canvas;
 use haiku_editor::music::{Seq, STEPS};
-use haiku_editor::theme::{button, rrect, window, CORAL, GREY, NAVY, PALE, SAND};
+use haiku_editor::icons::Icon;
+use haiku_editor::theme::{icon_button, rrect, window, CORAL, GREY, NAVY, PALE, SAND};
 use std::io::Write;
 
 fn main() {
@@ -25,8 +26,8 @@ fn main() {
         let mut c = Canvas { px: &mut px, w, h };
         let (x, y, _, _) = window(&mut c, 0, 0, w, h, "GARAGEBAND");
         // trasporto
-        button(&mut c, x + 6, y + 4, 56, LINE + 2, "PLAY", true);
-        button(&mut c, x + 68, y + 4, 56, LINE + 2, "STOP", false);
+        icon_button(&mut c, x + 6, y + 4, 40, LINE + 4, Icon::Play, true);
+        icon_button(&mut c, x + 52, y + 4, 40, LINE + 4, Icon::Stop, false);
         text(&mut c, x + 140, y + 6, "120 BPM", NAVY);
         text(&mut c, x + 300, y + 6, "PASSO 7/16", NAVY);
         // tracce

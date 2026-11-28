@@ -1,6 +1,7 @@
 //! Tema HaikuOS (palette "terra calda"): colori e una finestra standard. Senza heap.
 
 use crate::font::{text, LINE};
+use crate::icons::{icon, Icon, SIZE as ICON};
 use crate::gui::{Canvas, Pixel};
 
 // Palette ufficiale di HaikuOS (T0..T3, da design/configurator/configurator.html su main)
@@ -14,7 +15,7 @@ pub const GREY: u32 = 0xFF787E87;
 pub const PALE: u32 = 0xFFDBD6D2;
 
 /// Altezza della barra del titolo (una riga di testo più margine).
-pub const TITLE_H: usize = LINE + 6;
+pub const TITLE_H: usize = LINE + 8;
 /// Raggio degli angoli (la specifica dice 3 unità: qui 6 px).
 pub const RADIUS: usize = 6;
 /// Ombra leggera sotto le finestre (navy schiarito).
@@ -68,4 +69,10 @@ pub fn button<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, w: usize, h: usiz
     rrect(c, x, y, w, h, 4, if active { CORAL } else { NAVY });
     let tw = label.len() * crate::font::ADVANCE;
     text(c, x + w.saturating_sub(tw) / 2, y + h.saturating_sub(LINE - 1) / 2, label, CREAM);
+}
+
+/// Pulsante con sola icona centrata (attivo corallo, inattivo navy).
+pub fn icon_button<P: Pixel>(c: &mut Canvas<P>, x: usize, y: usize, w: usize, h: usize, ic: Icon, active: bool) {
+    rrect(c, x, y, w, h, 4, if active { CORAL } else { NAVY });
+    icon(c, x + w.saturating_sub(ICON) / 2, y + h.saturating_sub(ICON) / 2, ic, CREAM);
 }

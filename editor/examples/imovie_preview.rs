@@ -1,7 +1,8 @@
 //! Anteprima iMovie in finestra 480x272: `cargo run -p haiku-editor --example imovie_preview > out.ppm`
 use haiku_editor::font::{text, LINE};
 use haiku_editor::gui::Canvas;
-use haiku_editor::theme::{button, rrect, window, CORAL, GREY, NAVY, SAND};
+use haiku_editor::icons::Icon;
+use haiku_editor::theme::{icon_button, rrect, window, CORAL, GREY, NAVY, SAND};
 use haiku_editor::video::{Clip, Timeline};
 use std::io::Write;
 
@@ -18,9 +19,9 @@ fn main() {
     {
         let mut c = Canvas { px: &mut px, w, h };
         let (x, y, _, _) = window(&mut c, 0, 0, w, h, "IMOVIE");
-        button(&mut c, x + 6, y + 4, 60, LINE + 2, "SPLIT", true);
-        button(&mut c, x + 72, y + 4, 60, LINE + 2, "DELETE", false);
-        button(&mut c, x + 138, y + 4, 60, LINE + 2, "PLAY", false);
+        icon_button(&mut c, x + 6, y + 4, 40, LINE + 4, Icon::Cut, true);
+        icon_button(&mut c, x + 52, y + 4, 40, LINE + 4, Icon::Trash, false);
+        icon_button(&mut c, x + 98, y + 4, 40, LINE + 4, Icon::Play, false);
         text(&mut c, x + 300, y + 6, "400 FOTOGRAMMI", NAVY);
         // striscia della timeline
         let (sx, sy, sw, sh) = (12usize, 120usize, 456usize, 56usize);
