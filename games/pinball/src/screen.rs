@@ -190,7 +190,7 @@ const FLIP_REST: Rgb = [0.80, 0.42, 0.14];
 const FLIP_UP: Rgb = [1.0, 0.86, 0.38];
 const BUMP: Rgb = [0.95, 0.22, 0.56];
 const LIT: Rgb = [0.35, 1.0, 0.55];
-const UNLIT: Rgb = [0.20, 0.30, 0.46];
+const UNLIT: Rgb = [0.34, 0.44, 0.66];
 const BALL: Rgb = [0.92, 0.95, 1.0];
 const HUD: Rgb = [1.0, 0.95, 0.62];
 const DARK: Rgb = [0.03, 0.04, 0.10];
@@ -265,7 +265,9 @@ fn static_layer(world: u8, out: &mut Vec<Prim>) {
         let y = 222.0 + k as f32 * 6.0;
         out.push(Prim { s: Shape::Rect((80.0, y), (140.0, 1.2), 1.0), col: [0.20, 0.55, 0.65], a: 0.18 });
     }
-    out.push(p(Shape::Rect((80.0, 120.0), (80.0, 120.0), 4.0), table_col));
+    out.push(p(Shape::Rect((80.0, 120.0), (80.0, 120.0), 4.0), WALL));
+    // bordo illuminato: la fascia esterna è più chiara, il campo resta scuro
+    out.push(Prim { s: Shape::Rect((80.0, 120.0), (78.5, 118.5), 3.0), col: table_col, a: 1.0 });
     for w in WALLS {
         out.push(p(Shape::Seg((w[0] as f32, w[1] as f32), (w[2] as f32, w[3] as f32), 0.9), WALL));
     }
@@ -275,8 +277,7 @@ fn static_layer(world: u8, out: &mut Vec<Prim>) {
     for c in BUMPERS {
         let ctr = (c.0 as f32, c.1 as f32);
         let r = f(BUMPER_R as f32);
-        out.push(Prim { s: Shape::Circ(ctr, r + 7.0), col: BUMP, a: 0.07 });
-        out.push(Prim { s: Shape::Circ(ctr, r + 3.0), col: BUMP, a: 0.18 });
+        out.push(Prim { s: Shape::Circ(ctr, r + 4.0), col: [1.0, 0.45, 0.72], a: 0.14 });
         out.push(p(Shape::Circ(ctr, r), BUMP));
         out.push(p(Shape::Circ(ctr, r - 2.4), DARK));
         out.push(p(Shape::Circ(ctr, 2.0), [1.0, 0.8, 0.9]));
@@ -316,8 +317,8 @@ fn dynamic_layer(g: &Pinball, out: &mut Vec<Prim>) {
         }
     }
     if g.world == 0 {
-        // granchio sulla corsia bassa: cammina avanti e indietro, chele che si aprono
-        let c = (80.0 + 40.0 * (t * 2.0).sin(), 236.0);
+        // granchio sul molo, fuori dal tavolo: cammina avanti e indietro
+        let c = (-14.0 + 6.0 * (t * 2.0).sin(), 214.0);
         let pinch = 0.8 + 0.8 * (t * 6.0).sin().abs();
         out.push(p(Shape::Rect(c, (5.0, 2.5), 2.0), [0.85, 0.35, 0.25]));
         out.push(p(Shape::Circ((c.0 - 4.0, c.1 - 3.0), 1.0), [1.0, 1.0, 1.0]));
@@ -427,8 +428,8 @@ fn overlay(g: &Pinball, ui: &Ui, out: &mut Vec<Prim>) {
             for i in 0..3usize {
                 let y = 96.0 + i as f32 * 14.0;
                 let on = i == ui.sel;
-                out.push(p(Shape::Rect((61.0, y), (31.0, 5.5), 2.5), if on { FLIP_UP } else { [0.12, 0.16, 0.30] }));
-                let ink = if on { DARK } else { [0.6, 0.7, 0.9] };
+                out.push(p(Shape::Rect((61.0, y), (31.0, 5.5), 2.5), if on { FLIP_UP } else { [0.22, 0.28, 0.48] }));
+                let ink = if on { DARK } else { [0.82, 0.88, 1.0] };
                 match i {
                     0 => out.push(p(tri([(52.0, y - 3.0), (52.0, y + 3.0), (58.0, y)]), ink)),
                     1 => {
@@ -443,7 +444,7 @@ fn overlay(g: &Pinball, ui: &Ui, out: &mut Vec<Prim>) {
                 }
             }
             // la guardiana Mabel: cappello, testa e corpo
-            out.push(p(Shape::Rect((121.0, 113.0), (7.0, 8.0), 2.0), [0.2, 0.25, 0.4]));
+            out.push(p(Shape::Rect((121.0, 113.0), (7.0, 8.0), 2.0), [0.34, 0.44, 0.74]));
             out.push(p(Shape::Circ((121.0, 100.0), 4.5), [0.95, 0.8, 0.65]));
             out.push(p(tri([(111.0, 96.0), (131.0, 96.0), (121.0, 86.0)]), [0.7, 0.2, 0.25]));
             let breath = 0.06 + 0.06 * (g.clock as f32 * 0.05).sin().abs();
@@ -528,7 +529,7 @@ impl Renderer {
         paint(&mut self.buf, w, h, m, &dy);
         if screen != Screen::Play {
             for c in self.buf.iter_mut() {
-                *c = [c[0] * 0.35, c[1] * 0.35, c[2] * 0.35];
+                *c = mix(*c, [0.03, 0.04, 0.10], 0.65);
             }
             let mut ov = Vec::with_capacity(48);
             overlay(g, ui, &mut ov);
