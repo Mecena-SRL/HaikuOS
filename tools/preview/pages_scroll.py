@@ -6,20 +6,20 @@ from render_doc import paragraphs, wrap
 from pages_screen import W, H, R, S, B, BAR, TOOL, BG, INK, font, button
 
 TOP, BOT = 74, H - 26          # area visibile tra barra strumenti e barra di stato
-PW, PH, GAP = 330, 467, 22      # A4 proporzionato (1 : 1.414)
-M = 32                          # margine
+PW, PH, GAP = 595, 842, 24      # A4 a 100% (72 dpi: 595 x 842 px), zoom reale
+M = 72                          # margine 1 pollice
 
 def layout(src):
     """Impagina i paragrafi in pagine A4: lista di pagine, ciascuna lista di (testo, font, y)."""
     d = ImageDraw.Draw(Image.new('RGB', (1, 1)))
-    f_body, f_title = font(R, 15), font(B, 26)
+    f_body, f_title = font(R, 15), font(B, 22)   # 11 pt a 100% = 15 px
     pages, cur, y = [], [], M + 4
     first = True
     for para in paragraphs(src):
         head = first and len(para) < 60
         f = f_title if head else f_body
         for line in wrap(d, para, f, PW - 2 * M) or ['']:
-            step = 34 if head else 22
+            step = 32 if head else 20
             if y + step > PH - M:
                 pages.append(cur); cur, y = [], M + 4
             cur.append((line, f, y, head))
@@ -50,7 +50,7 @@ def screen(src, dst, scroll=0):
     total = len(pages) * (PH + GAP) - GAP
     maxscroll = max(0, total - (BOT - TOP))
     scroll = min(scroll, maxscroll)
-    px = (W - PW) // 2 - 40
+    px = (W - PW) // 2
     for n, lines in enumerate(pages):
         py = TOP + 10 + n * (PH + GAP) - scroll
         if py + PH < TOP or py > BOT:
