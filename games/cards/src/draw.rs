@@ -278,57 +278,92 @@ impl Pic<'_> {
         }
     }
 
-    /// Figure napoletane vettoriali (8 fante, 9 cavallo, 10 re), disegnate su una griglia u.
+    /// Figure napoletane vettoriali (8 fante, 9 cavallo, 10 re), dettagli di costume, mani e cavallo.
     pub fn figura(&mut self, cx: i32, cy: i32, r: u8, s: u8) {
         let u = 12;
         let veste = suit_color(true, s);
         let pelle = 0xFFE8B98A;
         let oro = GOLD;
         let scuro = 0xFF2B2B2B;
+        let pizzo = 0xFFF8F8F0;
+        let cuoio = 0xFF6B4A1E;
         let cavallo = 0xFFB07A3B;
-        // sfondo di campo: arco scuro sotto i personaggi
-        self.rect(cx - 4 * u, cy + 6 * u, 8 * u, u / 2, 0xFF6B4A1E);
+        let crine = 0xFF4A2E12;
+        // terreno
+        self.rect(cx - 4 * u, cy + 6 * u, 8 * u, u / 2, cuoio);
         match r {
             8 => {
-                // fante in piedi: calze, corpo, berretto con piuma, moneta alzata
+                // calze e scarpe
                 self.rect(cx - u, cy + 2 * u, u * 2 / 3, 4 * u, scuro);
                 self.rect(cx + u / 3, cy + 2 * u, u * 2 / 3, 4 * u, scuro);
+                self.rect(cx - u - 2, cy + 6 * u - 4, u + 4, 6, scuro);
+                self.rect(cx + u / 3 - 2, cy + 6 * u - 4, u + 4, 6, scuro);
+                // corpetto con colletto di pizzo e bottoni
                 self.poly(&[(cx - 2 * u, cy - u), (cx + 2 * u, cy - u), (cx + 2 * u, cy + 2 * u), (cx - 2 * u, cy + 2 * u)], veste);
+                self.poly(&[(cx - u, cy - u), (cx + u, cy - u), (cx, cy)], pizzo);
                 self.rect(cx - 2 * u, cy + u, 4 * u, u / 2, oro);
+                for k in 0..3 {
+                    self.circle(cx, cy - u / 2 + k * u, 2, oro);
+                }
+                // braccio sinistro lungo il corpo, destro alzato con moneta
+                self.line(cx - 2 * u, cy - u, cx - 2 * u - 2, cy + 2 * u, u / 2, veste);
+                self.circle(cx - 2 * u - 2, cy + 2 * u, u / 3, pelle);
+                self.line(cx + 2 * u, cy - u, cx + 3 * u, cy - 5 * u, u / 2, veste);
+                self.circle(cx + 3 * u, cy - 5 * u, u / 3, pelle);
+                // testa, capelli, berretto con piuma
                 self.circle(cx, cy - 3 * u, u, pelle);
-                self.poly(&[(cx - u, cy - 4 * u), (cx + u, cy - 4 * u), (cx + u, cy - 3 * u), (cx - u, cy - 3 * u)], veste);
-                self.line(cx + u, cy - 4 * u, cx + 3 * u, cy - 6 * u, 3, RED);
-                self.line(cx + 2 * u, cy - u, cx + 3 * u, cy - 5 * u, 3, pelle);
+                self.rect(cx - u, cy - 4 * u + 2, 2 * u, 3, crine);
+                self.poly(&[(cx - u, cy - 4 * u), (cx + u, cy - 4 * u), (cx + u + 2, cy - 3 * u), (cx - u - 2, cy - 3 * u)], veste);
+                self.line(cx + u, cy - 4 * u, cx + 2 * u, cy - 6 * u, 3, RED);
                 self.circle(cx + 3 * u, cy - 6 * u, u * 2 / 3, oro);
             }
             9 => {
-                // cavallo con cavaliere
+                // cavallo: collo con criniera, testa, zampe con zoccoli
                 self.poly(&[(cx - 4 * u, cy + u), (cx + 2 * u, cy), (cx + 3 * u, cy + 2 * u), (cx - 3 * u, cy + 3 * u)], cavallo);
-                self.poly(&[(cx + u, cy - u), (cx + 3 * u, cy - u), (cx + 4 * u, cy - 4 * u), (cx + 2 * u, cy - 3 * u)], cavallo);
-                self.rect(cx - 3 * u, cy + 3 * u, u / 2, 3 * u, cavallo);
-                self.rect(cx + u, cy + 3 * u, u / 2, 3 * u, cavallo);
-                self.line(cx - 4 * u, cy + u, cx - 5 * u, cy + 3 * u, 3, 0xFF4A2E12);
-                // cavaliere
+                self.poly(&[(cx + u, cy - u), (cx + 3 * u, cy - u), (cx + 5 * u, cy - 4 * u), (cx + 4 * u, cy - 3 * u), (cx + 2 * u, cy - 3 * u)], cavallo);
+                self.line(cx + 2 * u, cy - 3 * u, cx + u, cy - u, 4, crine);
+                for k in 0..3 {
+                    self.rect(cx - 3 * u + k * u, cy + 3 * u, u / 2, 3 * u, cavallo);
+                    self.rect(cx - 3 * u + k * u - 2, cy + 6 * u - 3, u / 2 + 4, 4, scuro);
+                }
+                self.line(cx - 4 * u, cy + u, cx - 6 * u, cy + 3 * u, 4, crine);
+                // cavaliere: busto, braccio teso, cappello con piuma
                 self.poly(&[(cx - u, cy - 2 * u), (cx + u, cy - 2 * u), (cx + u, cy + u), (cx - u, cy + u)], veste);
+                self.rect(cx - u, cy + u, 2 * u, u / 3, oro);
+                self.line(cx + u, cy - u, cx + 2 * u, cy - 3 * u, u / 2, veste);
+                self.circle(cx + 2 * u, cy - 3 * u, u / 3, pelle);
                 self.circle(cx, cy - 3 * u, u * 3 / 4, pelle);
                 self.poly(&[(cx - u, cy - 4 * u), (cx + u, cy - 4 * u), (cx + u, cy - 3 * u), (cx - u, cy - 3 * u)], RED);
                 self.line(cx, cy - 4 * u, cx - u, cy - 6 * u, 3, veste);
-                self.circle(cx + 2 * u, cy - 4 * u, u / 2, oro);
+                self.circle(cx + 3 * u, cy - 4 * u, u / 2, oro);
             }
             _ => {
-                // re in piedi: mantello blu, veste dorata, corona, spada
+                // mantello con pieghe, veste dorata con bordo, corona, spada in mano
                 self.poly(&[(cx - 3 * u, cy + 4 * u), (cx + 3 * u, cy + 4 * u), (cx + 2 * u, cy - 2 * u), (cx - 2 * u, cy - 2 * u)], BLUE);
+                self.line(cx - 2 * u, cy - u, cx - 3 * u, cy + 4 * u, 2, 0xFF0E1F5B);
+                self.line(cx + 2 * u, cy - u, cx + 3 * u, cy + 4 * u, 2, 0xFF0E1F5B);
                 self.poly(&[(cx - u, cy + 2 * u), (cx + u, cy + 2 * u), (cx + u, cy + 5 * u), (cx - u, cy + 5 * u)], scuro);
                 self.poly(&[(cx - 2 * u, cy - u), (cx + 2 * u, cy - u), (cx + 2 * u, cy + 3 * u), (cx - 2 * u, cy + 3 * u)], oro);
                 self.rect(cx - u, cy, 2 * u, 3 * u, RED);
+                for k in 0..3 {
+                    self.circle(cx, cy - u / 2 + k * u, 2, oro);
+                }
+                // braccio sinistro al fianco, destro con mano sull'elsa
+                self.line(cx - 2 * u, cy - u, cx - 3 * u, cy + u, u / 2, RED);
+                self.circle(cx - 3 * u, cy + u, u / 3, pelle);
+                self.line(cx + 2 * u, cy - u, cx + 2 * u + 4, cy + u, u / 2, RED);
+                self.circle(cx + 2 * u + 4, cy + u, u / 3, pelle);
+                // barba, testa, corona a cinque punte
                 self.circle(cx, cy - 3 * u, u, pelle);
+                self.rect(cx - u, cy - 2 * u, 2 * u, u / 2, crine);
                 self.rect(cx - u, cy - 4 * u, 2 * u, u, oro);
                 self.poly(&[(cx - u, cy - 4 * u), (cx - u, cy - 6 * u), (cx - u / 2, cy - 5 * u), (cx, cy - 6 * u), (cx + u / 2, cy - 5 * u), (cx + u, cy - 6 * u), (cx + u, cy - 4 * u)], oro);
-                self.line(cx + 2 * u, cy - 2 * u, cx + 3 * u, cy + 4 * u, 3, 0xFFE0E0E0);
-                self.rect(cx + 2 * u, cy, u, u / 2, oro);
+                // spada: lama e elsa
+                self.line(cx + 3 * u, cy - 2 * u, cx + 3 * u + 4, cy + 4 * u, 3, 0xFFE0E0E0);
+                self.rect(cx + 2 * u + 4, cy + u - 4, u + 4, 4, oro);
             }
         }
-        // medaglione del seme in alto a destra del campo
+        // medaglione del seme in alto a destra
         self.suit(cx + 3 * u, cy - 5 * u, u / 2 + 2, true, s);
     }
 
