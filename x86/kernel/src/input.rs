@@ -3,6 +3,7 @@
 //! Lettere, cifre, spazio, Invio, Esc e Backspace arrivano come caratteri (ch).
 //! Mouse: pacchetti di 3 byte; il tasto sinistro è il click e il trascinamento.
 use crate::io::{inb, outb};
+use alloc::collections::VecDeque;
 use haiku_gui::Key;
 use haiku_ps2::{Decoder, Ev, Nav};
 
@@ -16,6 +17,8 @@ pub enum Input {
     Super,
     /// F2: tema successivo.
     Theme,
+    /// F3: apre o chiude Wilkanoid.
+    Game,
     Mouse { dx: i32, dy: i32, left: bool },
 }
 
@@ -68,6 +71,7 @@ impl Ps2 {
             }
         }?;
         Some(match ev {
+            Ev::Nav(Nav::F3) => Input::Game,
             Ev::Nav(n) => Input::Key {
                 key: Some(match n {
                     Nav::Up => Key::Up,
@@ -76,6 +80,7 @@ impl Ps2 {
                     Nav::Right => Key::Right,
                     Nav::Tab => Key::Select,
                     Nav::F4 => Key::B,
+                    Nav::F3 => unreachable!(),
                 }),
                 ch: 0,
             },
@@ -85,4 +90,88 @@ impl Ps2 {
             Ev::Mouse { dx, dy, left } => Input::Mouse { dx, dy, left },
         })
     }
+}
+
+/// Evento per i giochi: clic del mouse (coordinate logiche) ed Esc.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum GameEvent {
+    Click { x: i32, y: i32 },
+    Esc,
+}
+
+/// Cursore assoluto e coda di eventi per i giochi. Stessa scala del desktop.
+pub struct Pointer {
+    pub x: i32,
+    pub y: i32,
+    w: i32,
+    h: i32,
+    acc: (i32, i32),
+    left: bool,
+    queue: VecDeque<GameEvent>,
+}
+
+impl Pointer {
+    /// `w` e `h` sono le dimensioni logiche dello schermo.
+    pub fn new(w: i32, h: i32) -> Pointer {
+        Pointer { x: w / 2, y: h / 2, w, h, acc: (0, 0), left: false, queue: VecDeque::new() }
+    }
+
+    /// Aggiorna cursore e coda con un evento grezzo (chiamare per ogni `Input`).
+    pub fn feed(&mut self, ev: &Input) {
+        match *ev {
+            Input::Mouse { dx, dy, left } => {
+                self.acc.0 += dx;
+                self.acc.1 -= dy;
+                self.x = (self.x + self.acc.0 / 2).clamp(0, self.w - 1);
+                self.y = (self.y + self.acc.1 / 2).clamp(0, self.h - 1);
+                self.acc = (self.acc.0 % 2, self.acc.1 % 2);
+                if left && !self.left {
+                    self.queue.push_back(GameEvent::Click { x: self.x, y: self.y });
+                }
+                self.left = left;
+            }
+            Input::Key { ch: 0x1B, .. } => self.queue.push_back(GameEvent::Esc),
+            _ => {}
+        }
+    }
+
+    /// Prossimo evento per il gioco, se c'è.
+    pub fn next(&mut self) -> Option<GameEvent> {
+        self.queue.pop_front()
+    }
+}
+
+/// Traduce un evento per i giochi nel comando di Wilkanoid, per uno schermo `w` x `h` logico.
+/// Uso: `game.input(input::to_cmd(ev, w, h))`.
+pub fn to_cmd(ev: GameEvent, w: i32, h: i32) -> wilkanoid::Cmd {
+    let e = match ev {
+        GameEvent::Click { x, y } => wilkanoid::Event::Click { x, y },
+        GameEvent::Esc => wilkanoid::Event::Esc,
+    };
+    wilkanoid::cmd_for(e, w, h)
+}
+
+/// In gioco: instrada gli eventi a Wilkanoid (frecce, Spazio/Invio = fuoco, Esc, clic).
+/// Restituisce `Some(Input::Game)` se F3 chiede di chiudere il gioco, altrimenti `None`.
+pub fn route_game(g: &mut wilkanoid::Game, ptr: &mut Pointer, ev: Input, w: i32, h: i32) -> Option<Input> {
+    use wilkanoid::Cmd;
+    if let Input::Game = ev {
+        return Some(ev);
+    }
+    let cmd = match ev {
+        Input::Key { key: Some(Key::Up), .. } => Some(Cmd::Up),
+        Input::Key { key: Some(Key::Down), .. } => Some(Cmd::Down),
+        Input::Key { key: Some(Key::Left), .. } => Some(Cmd::Left),
+        Input::Key { key: Some(Key::Right), .. } => Some(Cmd::Right),
+        Input::Key { ch: 0x20 | 0x0D, .. } => Some(Cmd::Fire),
+        _ => None,
+    };
+    if let Some(c) = cmd {
+        g.input(c);
+    }
+    ptr.feed(&ev);
+    while let Some(e) = ptr.next() {
+        g.input(to_cmd(e, w, h));
+    }
+    None
 }

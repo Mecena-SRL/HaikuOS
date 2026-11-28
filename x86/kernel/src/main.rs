@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 #[macro_use]
 mod console;
 mod ata;
@@ -15,6 +17,7 @@ mod io;
 mod pci;
 mod ahci;
 mod timer;
+mod storage;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -46,6 +49,28 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
     console::init();
+    mem::init_heap();
+    {
+        // Prova di persistenza: il contatore di avvii sopravvive al riavvio.
+        use storage::Storage;
+        let mut d = storage::Disk;
+        let mut b = [0u8; 4];
+        let n = if d.load(&mut b) == 4 { u32::from_le_bytes(b) } else { 0 };
+        let saved = d.save(&(n + 1).to_le_bytes());
+        console::puts("[ok] storage: avvio n. ");
+        console::put_dec(n + 1);
+        console::puts(if saved { " salvato\n" } else { " NON salvato\n" });
+    }
+    {
+        let v = alloc::vec![7u8; 4096];
+        let ok = v.iter().all(|b| *b == 7);
+        drop(v);
+        if ok {
+            console::puts("[ok] heap: Vec da 4 KB allocato e liberato, byte liberi ");
+            console::put_dec(mem::heap_free() as u32);
+            console::puts("\n");
+        }
+    }
     kprintln!("HaikuOS 0.1 - kernel x86-64 avviato in long mode");
     kprintln!("[ok] seriale COM1 e VGA attivi");
     console::puts("[ok] timer TSC ");
@@ -123,6 +148,8 @@ pub extern "C" fn kmain() -> ! {
             let mut left_prev = false;
             let mut acc = (0i32, 0i32);
             let mut dirty = true;
+            let mut game: Option<alloc::boxed::Box<wilkanoid::Game>> = None;
+            let mut pointer = input::Pointer::new(f.w, f.h);
             let mut clock = (u8::MAX, u8::MAX);
             let mut bud = Budget::new(FRAME_US);
             let mut next_frame = timer::now_us();
@@ -135,7 +162,20 @@ pub extern "C" fn kmain() -> ! {
                     shell.set_clock(now.0, now.1);
                     dirty = true;
                 }
-                match ps2.poll() {
+                let polled = ps2.poll().and_then(|e| match game.as_mut() {
+                    Some(g) => input::route_game(g, &mut pointer, e, f.w, f.h),
+                    None => Some(e),
+                });
+                match polled {
+                    Some(input::Input::Game) => {
+                        game = if game.is_some() {
+                            None
+                        } else {
+                            Some(alloc::boxed::Box::new(wilkanoid::Game::new(timer::now_us() as u32)))
+                        };
+                        pointer = input::Pointer::new(f.w, f.h);
+                        dirty = true;
+                    }
                     Some(input::Input::Key { key, ch }) => {
                         if let Some(k) = key {
                             shell.key(k);
@@ -180,7 +220,11 @@ pub extern "C" fn kmain() -> ! {
                     if t > next_frame + FRAME_US as u64 {
                         next_frame = t + FRAME_US as u64; // in ritardo: riparte dal tick corrente
                     }
-                    if dirty {
+                    if let Some(g) = game.as_mut() {
+                        g.tick();
+                        wilkanoid::render::render(g, f.back_px(), f.w as usize, f.h as usize);
+                        f.flush();
+                    } else if dirty {
                         let mut c = f.canvas(shell.theme as usize);
                         haiku_gui::render::draw(&mut c, &shell);
                         haiku_gui::render::pointer(&mut c, cx, cy);
