@@ -1,6 +1,7 @@
 //! Anteprima del testo su canvas 480x272: `cargo run -p haiku-editor --example ui_preview > out.ppm`
 use haiku_editor::font::{text, LINE};
 use haiku_editor::gui::Canvas;
+use haiku_editor::ui::button;
 use std::io::Write;
 
 fn main() {
@@ -13,6 +14,8 @@ fn main() {
         for (i, s) in ["TILE 3 PAINT", "SPRITE 1 AT 4 2", "UNDO 12", "SOLID 0.1"].iter().enumerate() {
             text(&mut c, 12, 40 + i * 2 * LINE, s, 0xFFE0B040);
         }
+        button(&mut c, 12, 200, 120, 28, "PAINT", true);
+        button(&mut c, 150, 200, 120, 28, "UNDO", false);
     }
     let mut out = Vec::with_capacity(w * h * 3 + 32);
     write!(out, "P6\n{} {}\n255\n", w, h).unwrap();

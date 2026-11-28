@@ -6,7 +6,9 @@
 pub mod dirty;
 pub mod font;
 pub mod gui;
+pub mod input;
 pub mod platform;
+pub mod ui;
 
 /// Griglia di tile, `cells[y][x]`. Valore 0 = vuoto.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
