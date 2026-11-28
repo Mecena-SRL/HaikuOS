@@ -26,6 +26,47 @@ pub fn freq(note: u8) -> u32 {
     F[i % 12] << (i / 12)
 }
 
+/// Stato del sequencer: cursore di modifica, testina di riproduzione, play/stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seq {
+    pub pat: Pattern,
+    pub cur_step: usize,
+    pub cur_ch: usize,
+    pub head: usize,
+    pub playing: bool,
+}
+
+impl Default for Seq {
+    fn default() -> Self {
+        Self { pat: Pattern::default(), cur_step: 0, cur_ch: 0, head: 0, playing: false }
+    }
+}
+
+impl Seq {
+    /// Sposta il cursore di (dx, dy), senza uscire dalla griglia.
+    pub fn move_cursor(&mut self, dx: i8, dy: i8) {
+        self.cur_step = (self.cur_step as i32 + dx as i32).clamp(0, STEPS as i32 - 1) as usize;
+        self.cur_ch = (self.cur_ch as i32 + dy as i32).clamp(0, CHANNELS as i32 - 1) as usize;
+    }
+
+    /// Mette o toglie una nota (Do4 di default) sotto il cursore.
+    pub fn toggle_note(&mut self) {
+        let n = &mut self.pat.notes[self.cur_step][self.cur_ch];
+        *n = if *n == 0 { 1 } else { 0 };
+    }
+
+    /// Avanza la testina di un passo quando la riproduzione è attiva.
+    pub fn advance(&mut self) {
+        if self.playing {
+            self.head = (self.head + 1) % STEPS;
+        }
+    }
+
+    pub fn toggle_play(&mut self) {
+        self.playing = !self.playing;
+    }
+}
+
 /// Riempie `out` con il mix dei canali. Ogni passo dura `step_len` campioni a `rate` Hz.
 pub fn render(p: &Pattern, rate: u32, step_len: usize, out: &mut [i16]) {
     const AMP: i32 = 2000;
@@ -54,6 +95,24 @@ mod tests {
         assert_eq!(freq(1), 262);
         assert_eq!(freq(10), 440); // La4
         assert_eq!(freq(13), 524); // Do5
+    }
+
+    #[test]
+    fn sequencer_edits_and_plays() {
+        let mut s = Seq::default();
+        s.move_cursor(-1, 9);
+        assert_eq!((s.cur_step, s.cur_ch), (0, CHANNELS - 1));
+        s.toggle_note();
+        assert_eq!(s.pat.notes[0][CHANNELS - 1], 1);
+        s.toggle_note();
+        assert_eq!(s.pat.notes[0][CHANNELS - 1], 0);
+        s.advance(); // fermo: la testina non si muove
+        assert_eq!(s.head, 0);
+        s.toggle_play();
+        for _ in 0..STEPS + 1 {
+            s.advance();
+        }
+        assert_eq!(s.head, 1); // giro completo, poi di nuovo al passo 1
     }
 
     #[test]

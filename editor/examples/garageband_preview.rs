@@ -1,21 +1,25 @@
 //! Anteprima GarageBand in finestra 480x272: `cargo run -p haiku-editor --example garageband_preview > out.ppm`
 use haiku_editor::font::{text, LINE};
 use haiku_editor::gui::Canvas;
-use haiku_editor::music::{Pattern, STEPS};
+use haiku_editor::music::{Seq, STEPS};
 use haiku_editor::theme::{button, window, CORAL, GREY, NAVY, PALE, SAND};
 use std::io::Write;
 
 fn main() {
     let (w, h) = (480usize, 272usize);
     let mut px = vec![NAVY; w * h];
-    let mut p = Pattern::default();
+    let mut seq = Seq::default();
     for s in 0..STEPS {
-        if s % 4 == 0 { p.notes[s][0] = 1; }
-        if s % 2 == 0 { p.notes[s][1] = 5 + (s as u8 % 8); }
-        if s % 3 == 0 { p.notes[s][2] = 9; }
-        if s % 8 == 4 { p.notes[s][3] = 13; }
+        if s % 4 == 0 { seq.pat.notes[s][0] = 1; }
+        if s % 2 == 0 { seq.pat.notes[s][1] = 5 + (s as u8 % 8); }
+        if s % 3 == 0 { seq.pat.notes[s][2] = 9; }
+        if s % 8 == 4 { seq.pat.notes[s][3] = 13; }
     }
-    let current = 6usize;
+    seq.toggle_play();
+    for _ in 0..7 { seq.advance(); }
+    seq.move_cursor(2, 1);
+    let p = seq.pat;
+    let current = seq.head;
     let colors = [CORAL, SAND, GREY, NAVY];
     {
         let mut c = Canvas { px: &mut px, w, h };
@@ -36,6 +40,9 @@ fn main() {
                 c.rect(cx, ry, 21, cell, if on { colors[ch] } else { PALE });
                 if s == current {
                     c.frame(cx, ry, 21, cell, NAVY);
+                }
+                if s == seq.cur_step && ch == seq.cur_ch {
+                    c.frame(cx - 2, ry - 2, 25, cell + 4, CORAL);
                 }
             }
         }
