@@ -7,6 +7,7 @@ pub mod dirty;
 pub mod font;
 pub mod gui;
 pub mod input;
+pub mod music;
 pub mod photo;
 pub mod platform;
 pub mod ui;

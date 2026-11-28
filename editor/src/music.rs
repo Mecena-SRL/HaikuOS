@@ -1,0 +1,69 @@
+//! GarageBand (primo passo): sequencer a passi con 4 canali e sintesi a onda quadra.
+//! Dati a dimensione fissa, senza heap. L'uscita è PCM i16: la piattaforma la riproduce.
+
+pub const STEPS: usize = 16;
+pub const CHANNELS: usize = 4;
+
+/// Pattern: `notes[passo][canale]`. 0 = silenzio, 1..=24 = nota (1 = Do4, 13 = Do5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pattern {
+    pub notes: [[u8; CHANNELS]; STEPS],
+}
+
+impl Default for Pattern {
+    fn default() -> Self {
+        Self { notes: [[0; CHANNELS]; STEPS] }
+    }
+}
+
+/// Frequenza in Hz di una nota (scala cromatica da Do4). 0 per il silenzio.
+pub fn freq(note: u8) -> u32 {
+    const F: [u32; 12] = [262, 277, 294, 311, 330, 349, 370, 392, 415, 440, 466, 494];
+    if note == 0 || note > 24 {
+        return 0;
+    }
+    let i = (note - 1) as usize;
+    F[i % 12] << (i / 12)
+}
+
+/// Riempie `out` con il mix dei canali. Ogni passo dura `step_len` campioni a `rate` Hz.
+pub fn render(p: &Pattern, rate: u32, step_len: usize, out: &mut [i16]) {
+    const AMP: i32 = 2000;
+    for (i, s) in out.iter_mut().enumerate() {
+        let step = (i / step_len.max(1)) % STEPS;
+        let mut sum = 0i32;
+        for &n in &p.notes[step] {
+            let f = freq(n) as u64;
+            if f != 0 && rate != 0 {
+                // onda quadra: semiperiodo alternato
+                let half = (i as u64 * f * 2 / rate as u64) % 2;
+                sum += if half == 0 { AMP } else { -AMP };
+            }
+        }
+        *s = sum.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_map_to_frequencies() {
+        assert_eq!(freq(0), 0);
+        assert_eq!(freq(1), 262);
+        assert_eq!(freq(10), 440); // La4
+        assert_eq!(freq(13), 524); // Do5
+    }
+
+    #[test]
+    fn silence_and_notes() {
+        let mut out = [1i16; 64];
+        render(&Pattern::default(), 8000, 16, &mut out);
+        assert!(out.iter().all(|&s| s == 0));
+        let mut p = Pattern::default();
+        p.notes[0][0] = 10;
+        render(&p, 8000, 16, &mut out);
+        assert!(out.iter().any(|&s| s != 0));
+    }
+}
