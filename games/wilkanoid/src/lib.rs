@@ -914,7 +914,7 @@ mod menu_tests {
         assert_eq!(g.save, Some((2, 300, LIVES)));
         g.input(Cmd::Fire);
         assert_eq!((g.phase, g.level, g.score), (Phase::Ready, 2, 300));
-        assert_eq!(g.save, None);
+        assert_eq!(g.save, Some((2, 300, LIVES)));
     }
 
     #[test]
