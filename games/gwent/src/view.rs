@@ -325,9 +325,29 @@ fn card(p: &mut Pane, r: Rect, id: usize, owner: usize, power: i32, sel: bool, p
 }
 
 /// Tabellone, mano e pannelli in `p` (riusato tra i fotogrammi). `cur` è la carta selezionata, `msg` la riga di stato.
+/// Busto vettoriale: spalle e testa dentro il rettangolo `r`.
+fn bust(p: &mut Pane, r: Rect, cloth: u32, skin: u32) {
+    let hd = r.w * 2 / 5;
+    p.rr(Rect::new(r.x, r.y + hd, r.w, r.h - hd), r.w / 2, cloth, cloth);
+    p.rr(Rect::new(r.x + (r.w - hd) / 2, r.y, hd, hd + 8), hd / 2, skin, skin);
+    p.rr_flat(Rect::new(r.x + (r.w - hd) / 2 - 4, r.y + hd / 2 - 4, hd + 8, hd / 3), hd / 6, 0x3A2A1A);
+}
+
 pub fn frame_into(p: &mut Pane, g: &Game, cur: usize, msg: &str) {
     // Sfondo a sfumatura e tavolo di feltro con bordo d'oro.
     p.grad(Rect::new(0, 0, DW, DH), SKY_TOP, SKY_BOT);
+    // Taverna: pareti di legno, travi e due lanterne con alone.
+    p.rr(Rect::new(0, 0, DW, 200), 0, 0x2A1A10, 0x1A0F08);
+    for x in [120, 560, 1360, 1800] {
+        p.rr_flat(Rect::new(x, 0, 14, 150), 4, 0x4A2E18);
+    }
+    for x in [330, 1590] {
+        p.glow(Rect::new(x, 120, 30, 30), 60, 0xFFB040, 120);
+        p.rr_flat(Rect::new(x + 6, 110, 18, 30), 6, 0xFFD060);
+    }
+    // Figure dei due giocatori ai lati del tavolo (busti vettoriali).
+    bust(p, Rect::new(40, 330, 190, 240), 0x8A2B2B, 0xE0B08C);
+    bust(p, Rect::new(1690, 330, 190, 240), 0x2B7A8A, 0xD9A67F);
     p.rr_flat(Rect::new(262, 84, 1296, 700), 28, GOLD_BOT);
     p.rr(Rect::new(268, 90, 1284, 688), 24, FELT_TOP, FELT_BOT);
 
