@@ -4,6 +4,16 @@
 
 use crate::zip;
 
+/// Testo v1: UTF-8 valido, senza byte di controllo XML (sono ammessi solo TAB e LF).
+/// CR è rifiutato: XML lo normalizza a LF e il testo non farebbe il giro intero.
+fn check(text: &[u8]) -> Option<()> {
+    core::str::from_utf8(text).ok()?;
+    if text.iter().any(|&b| b < 0x20 && b != b'\t' && b != b'\n') {
+        return None;
+    }
+    Some(())
+}
+
 pub(crate) fn tag(x: &[u8], i: usize) -> Option<(&[u8], bool, bool, usize)> {
     let j = i + x.get(i..)?.iter().position(|&b| b == b'>')?;
     let inner = &x[i + 1..j];
@@ -140,6 +150,7 @@ fn paragraphs(text: &[u8], open: &[u8], close: &[u8], xml: &mut [u8]) -> Option<
 
 /// Scrive un docx minimo. `xml` è un buffer di lavoro, `out` riceve lo ZIP.
 pub fn write_docx(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+    check(text)?;
     let mut o = 0;
     for &b in b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>" {
         push(xml, &mut o, b)?;
@@ -156,6 +167,7 @@ pub fn write_docx(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> 
 pub fn write_odt(text: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
     let head = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\"><office:body><office:text>";
     let tail = b"</office:text></office:body></office:document-content>";
+    check(text)?;
     let mut o = 0;
     for &b in head {
         push(xml, &mut o, b)?;
@@ -202,6 +214,41 @@ mod tests {
         let mut t = [0u8; 256];
         let k = read_odt(&doc[..d], &mut t).unwrap();
         assert_eq!(&t[..k], b"ciao\nmondo");
+    }
+}
+
+#[cfg(test)]
+mod tests_utf8 {
+    use super::*;
+
+    #[test]
+    fn accenti_utf8_andata_e_ritorno() {
+        let s = "perché è à\nciò".as_bytes();
+        let mut xml = [0u8; 2048];
+        let mut zbuf = [0u8; 4096];
+        let n = write_docx(s, &mut xml, &mut zbuf).unwrap();
+        let mut doc = [0u8; 2048];
+        let d = zip::extract(&zbuf[..n], b"word/document.xml", &mut doc).unwrap();
+        let mut t = [0u8; 256];
+        let k = read_docx(&doc[..d], &mut t).unwrap();
+        assert_eq!(&t[..k], s);
+
+        let n = write_odt(s, &mut xml, &mut zbuf).unwrap();
+        let d = zip::extract(&zbuf[..n], b"content.xml", &mut doc).unwrap();
+        let k = read_odt(&doc[..d], &mut t).unwrap();
+        assert_eq!(&t[..k], s);
+    }
+
+    #[test]
+    fn rifiuta_latin1_e_controlli() {
+        let mut xml = [0u8; 2048];
+        let mut zbuf = [0u8; 4096];
+        assert!(write_docx(b"caff\xE8", &mut xml, &mut zbuf).is_none());
+        assert!(write_odt(b"caff\xE8", &mut xml, &mut zbuf).is_none());
+        assert!(write_docx(b"a\x01b", &mut xml, &mut zbuf).is_none());
+        assert!(write_odt(b"a\x0Bb", &mut xml, &mut zbuf).is_none());
+        assert!(write_docx(b"a\rb", &mut xml, &mut zbuf).is_none());
+        assert!(write_odt(b"a\tb\nc", &mut xml, &mut zbuf).is_some());
     }
 }
 

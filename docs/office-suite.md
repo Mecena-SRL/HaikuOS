@@ -26,7 +26,7 @@ Prima macchina: GBA (288 KB RAM, file system da 8 KB). Poi ARM64/AMD64 senza cam
 | Formato proprio binario | No | Non serve: il testo semplice è leggibile anche fuori dall'OS. |
 
 Regole del formato v1:
-- Solo byte. Il testo è Latin-1/ASCII. **Da verificare**: caratteri accentati nel font GBA.
+- Solo byte. Encoding unico: **UTF-8** (senza BOM). `write_docx` e `write_odt` rifiutano testo non UTF-8 o con byte di controllo (ammessi solo TAB e LF; CR incluso) prima di creare lo ZIP, così l'XML resta sempre valido. **Da verificare**: caratteri accentati nel font GBA.
 - Fine riga = LF. In lettura CRLF e CR diventano LF. In scrittura si scrive sempre LF.
 - Nessuna intestazione, nessun metadato. Un file `.txt` si apre con qualsiasi editor.
 - Dimensione massima: 8 KB (un file del file system).
