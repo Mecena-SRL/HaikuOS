@@ -231,15 +231,11 @@ fn world_palette(w: u8) -> (Rgb, Rgb, Rgb) {
     }
 }
 
-fn table(g: &Pinball, out: &mut Vec<Prim>) {
+/// Livello statico: sfondo, faro, tavolo, muri, paraurti. Cambia solo col mondo.
+fn static_layer(world: u8, out: &mut Vec<Prim>) {
     let f = |v: f32| v / FP as f32;
-    let fp = |v: (i64, i64)| (f(v.0 as f32), f(v.1 as f32));
-    // sfondo a tema: aloni morbidi e stelle, dietro al tavolo
-    let (h1, h2, table_col) = world_palette(g.world);
-    for (c, r, col, a) in [
-        ((80.0, 60.0), 150.0, h1, 0.35),
-        ((120.0, 200.0), 120.0, h2, 0.30),
-    ] {
+    let (h1, h2, table_col) = world_palette(world);
+    for (c, r, col, a) in [((80.0, 60.0), 150.0, h1, 0.35), ((120.0, 200.0), 120.0, h2, 0.30)] {
         out.push(Prim { s: Shape::Circ(c, r), col, a });
     }
     for k in 0..24u32 {
@@ -247,11 +243,7 @@ fn table(g: &Pinball, out: &mut Vec<Prim>) {
         let y = -50.0 + (k * 53 % 340) as f32;
         out.push(Prim { s: Shape::Circ((x, y), 0.6 + (k % 3) as f32 * 0.3), col: [0.85, 0.9, 1.0], a: 0.5 });
     }
-    // faro e onde del porto, fuori dal tavolo
-    // fascio del faro che ruota: lungo e stretto, sul lato del porto
-    let ang = g.clock as f32 * 0.02;
-    let tip = (-22.0 + ang.cos() * 60.0, 124.0 + ang.sin() * 60.0);
-    out.push(Prim { s: Shape::Seg((-22.0, 124.0), tip, 1.2), col: [0.8, 0.9, 0.6], a: 0.10 });
+    // faro fuori dal tavolo, con la lampada e le onde
     out.push(p(Shape::Tri([(-27.0, 150.0), (-17.0, 150.0), (-19.0, 128.0)]), [0.25, 0.28, 0.38]));
     out.push(p(Shape::Rect((-22.0, 170.0), (4.0, 46.0), 1.0), [0.25, 0.28, 0.38]));
     out.push(Prim { s: Shape::Circ((-22.0, 124.0), 4.0), col: [1.0, 0.9, 0.5], a: 0.25 });
@@ -276,11 +268,55 @@ fn table(g: &Pinball, out: &mut Vec<Prim>) {
         out.push(p(Shape::Circ(ctr, r - 2.4), DARK));
         out.push(p(Shape::Circ(ctr, 2.0), [1.0, 0.8, 0.9]));
     }
-    for (j, s) in SENSORS.iter().enumerate() {
-        let lit = g.lit & (1u8 << j) != 0;
+    for s in SENSORS.iter() {
         let ctr = (s.0 as f32, s.1 as f32);
-        out.push(p(Shape::Circ(ctr, 3.0), if lit { LIT } else { UNLIT }));
+        out.push(p(Shape::Circ(ctr, 3.0), UNLIT));
         out.push(p(Shape::Circ(ctr, 1.4), DARK));
+    }
+}
+
+/// Livello dinamico: fascio del faro, sensori accesi, creature, flipper, palline.
+fn dynamic_layer(g: &Pinball, out: &mut Vec<Prim>) {
+    let f = |v: f32| v / FP as f32;
+    let fp = |v: (i64, i64)| (f(v.0 as f32), f(v.1 as f32));
+    // fascio del faro che ruota
+    let ang = g.clock as f32 * 0.02;
+    let tip = (-22.0 + ang.cos() * 60.0, 124.0 + ang.sin() * 60.0);
+    out.push(Prim { s: Shape::Seg((-22.0, 124.0), tip, 1.2), col: [0.8, 0.9, 0.6], a: 0.10 });
+    for (j, s) in SENSORS.iter().enumerate() {
+        if g.lit & (1u8 << j) != 0 {
+            out.push(p(Shape::Circ((s.0 as f32, s.1 as f32), 3.0), LIT));
+            out.push(p(Shape::Circ((s.0 as f32, s.1 as f32), 1.4), DARK));
+        }
+    }
+    let t = g.clock as f32 * 0.01;
+    if g.world == 1 {
+        // medusa nel mare aperto: scivola su una curva dolce
+        let c = (80.0 + 50.0 * t.sin(), 150.0 + 14.0 * (t * 2.3).sin());
+        out.push(Prim { s: Shape::Circ(c, 8.5), col: [0.5, 0.8, 1.0], a: 0.08 });
+        out.push(Prim { s: Shape::Circ(c, 4.8), col: [0.7, 0.9, 1.0], a: 0.45 });
+        out.push(Prim { s: Shape::Circ(c, 2.5), col: [0.9, 1.0, 1.0], a: 0.6 });
+        for k in 0..4u32 {
+            let x0 = c.0 - 3.0 + k as f32 * 2.0;
+            let sway = (t * 3.0 + k as f32).sin() * 1.2;
+            out.push(Prim { s: Shape::Seg((x0, c.1 + 3.0), (x0 + sway, c.1 + 12.0), 0.6), col: [0.7, 0.9, 1.0], a: 0.35 });
+        }
+    }
+    if g.world == 0 {
+        // granchio sulla corsia bassa: cammina avanti e indietro, chele che si aprono
+        let c = (80.0 + 40.0 * (t * 2.0).sin(), 236.0);
+        let pinch = 0.8 + 0.8 * (t * 6.0).sin().abs();
+        out.push(p(Shape::Rect(c, (5.0, 2.5), 2.0), [0.85, 0.35, 0.25]));
+        out.push(p(Shape::Circ((c.0 - 4.0, c.1 - 3.0), 1.0), [1.0, 1.0, 1.0]));
+        out.push(p(Shape::Circ((c.0 + 4.0, c.1 - 3.0), 1.0), [1.0, 1.0, 1.0]));
+        out.push(p(Shape::Circ((c.0 - 6.5, c.1 - 1.0), pinch), [0.85, 0.35, 0.25]));
+        out.push(p(Shape::Circ((c.0 + 6.5, c.1 - 1.0), pinch), [0.85, 0.35, 0.25]));
+        for k in 0..3u32 {
+            let x = c.0 - 4.0 + k as f32 * 4.0;
+            let step = (t * 8.0 + k as f32).sin() * 1.0;
+            out.push(p(Shape::Seg((x, c.1 + 2.0), (x + step, c.1 + 5.0), 0.5), [0.85, 0.35, 0.25]));
+            out.push(p(Shape::Seg((x, c.1 + 2.0), (x - step, c.1 + 5.0), 0.5), [0.85, 0.35, 0.25]));
+        }
     }
     for fl in &g.flips {
         let (a, b) = (fp(fl.pivot), fp(fl.tip()));
@@ -303,6 +339,35 @@ fn table(g: &Pinball, out: &mut Vec<Prim>) {
         out.push(Prim { s: Shape::Circ(c, 4.2), col: [0.6, 0.8, 1.0], a: 0.15 });
         out.push(p(Shape::Circ(c, 3.0), BALL));
         out.push(p(Shape::Circ((c.0 - 0.9, c.1 - 0.9), 1.0), [1.0, 1.0, 1.0]));
+    }
+}
+
+/// Lettere vettoriali (tratti in un riquadro 0..1) per il titolo LAMPLIGHT.
+fn glyph(c: char) -> &'static [[f32; 4]] {
+    match c {
+        'L' => &[[0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.7, 1.0]],
+        'A' => &[[0.0, 1.0, 0.5, 0.0], [0.5, 0.0, 1.0, 1.0], [0.25, 0.6, 0.75, 0.6]],
+        'M' => &[[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.5, 0.6], [0.5, 0.6, 1.0, 0.0], [1.0, 0.0, 1.0, 1.0]],
+        'P' => &[[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 1.0, 0.5], [1.0, 0.5, 0.0, 0.5]],
+        'I' => &[[0.5, 0.0, 0.5, 1.0]],
+        'G' => &[[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 0.5], [1.0, 0.5, 0.5, 0.5]],
+        'H' => &[[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0], [0.0, 0.5, 1.0, 0.5]],
+        'T' => &[[0.0, 0.0, 1.0, 0.0], [0.5, 0.0, 0.5, 1.0]],
+        _ => &[],
+    }
+}
+
+/// Scrive `text` con tratti vettoriali, con alone morbido sotto.
+fn word(out: &mut Vec<Prim>, text: &str, x0: f32, y0: f32, cell_h: f32, col: Rgb) {
+    let (cw, gap) = (cell_h * 0.62, cell_h * 0.3);
+    for (i, ch) in text.chars().enumerate() {
+        let ox = x0 + i as f32 * (cw + gap);
+        for st in glyph(ch) {
+            let a = (ox + st[0] * cw, y0 + st[1] * cell_h);
+            let b = (ox + st[2] * cw, y0 + st[3] * cell_h);
+            out.push(Prim { s: Shape::Seg(a, b, cell_h * 0.16), col, a: 0.14 });
+            out.push(p(Shape::Seg(a, b, cell_h * 0.05), col));
+        }
     }
 }
 
@@ -336,6 +401,8 @@ fn overlay(g: &Pinball, s: Screen, out: &mut Vec<Prim>) {
     out.push(p(Shape::Rect(c, (60.0, 46.0), 4.0), [0.04, 0.05, 0.12]));
     match s {
         Screen::Title => {
+            let x = 80.0 - word_width("LAMPLIGHT", 14.0) / 2.0;
+            word(out, "LAMPLIGHT", x, 30.0, 14.0, FLIP_UP);
             // il triangolo di avvio pulsa, come invito
             let pulse = 0.6 + 0.4 * (g.clock as f32 * 0.08).sin().abs();
             out.push(Prim { s: tri([(68.0, 88.0), (68.0, 112.0), (88.0, 100.0)]), col: FLIP_UP, a: pulse });
@@ -365,38 +432,71 @@ fn overlay(g: &Pinball, s: Screen, out: &mut Vec<Prim>) {
     out.push(p(Shape::Rect((80.0, 132.0), (36.0, 1.5), 1.5), KICK));
 }
 
-/// Fotogramma `w`×`h`, qualsiasi risoluzione. Il tavolo è centrato in proporzione, con bordi neri.
-pub fn render(g: &Pinball, screen: Screen, w: usize, h: usize) -> Frame {
-    let s = (w as f32 / TABLE_W as f32).min(h as f32 / TABLE_H as f32);
-    let m = Map {
-        s,
-        ox: (w as f32 - TABLE_W as f32 * s) / 2.0,
-        oy: (h as f32 - TABLE_H as f32 * s) / 2.0,
-    };
-    let mut buf = vec![[0.0f32; 3]; w * h];
-    for y in 0..h {
-        let row = mix([0.02, 0.03, 0.08], [0.07, 0.09, 0.20], y as f32 / h as f32);
-        buf[y * w..(y + 1) * w].fill(row);
+/// Renderer con cache: il livello statico si ridisegna solo al cambio di risoluzione o di mondo.
+pub struct Renderer {
+    key: (usize, usize, u8),
+    base: Vec<Rgb>,
+    buf: Vec<Rgb>,
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        Renderer { key: (0, 0, 0), base: Vec::new(), buf: Vec::new() }
     }
-    let mut tab = Vec::with_capacity(64);
-    table(g, &mut tab);
-    if screen != Screen::Title {
-        hud(g, &mut tab);
-    }
-    paint(&mut buf, w, h, m, &tab);
-    if screen != Screen::Play {
-        for c in buf.iter_mut() {
-            *c = [c[0] * 0.35, c[1] * 0.35, c[2] * 0.35];
+
+    /// Fotogramma `w`×`h`, qualsiasi risoluzione. Il tavolo è centrato in proporzione, con bordi neri.
+    pub fn frame(&mut self, g: &Pinball, screen: Screen, w: usize, h: usize) -> Frame {
+        let s = (w as f32 / TABLE_W as f32).min(h as f32 / TABLE_H as f32);
+        let m = Map {
+            s,
+            ox: (w as f32 - TABLE_W as f32 * s) / 2.0,
+            oy: (h as f32 - TABLE_H as f32 * s) / 2.0,
+        };
+        if self.key != (w, h, g.world) {
+            self.base.clear();
+            self.base.resize(w * h, [0.0; 3]);
+            for y in 0..h {
+                let row = mix([0.02, 0.03, 0.08], [0.07, 0.09, 0.20], y as f32 / h as f32);
+                self.base[y * w..(y + 1) * w].fill(row);
+            }
+            let mut st = Vec::with_capacity(96);
+            static_layer(g.world, &mut st);
+            paint(&mut self.base, w, h, m, &st);
+            self.key = (w, h, g.world);
         }
-        let mut ov = Vec::with_capacity(32);
-        overlay(g, screen, &mut ov);
-        paint(&mut buf, w, h, m, &ov);
+        self.buf.clear();
+        self.buf.extend_from_slice(&self.base);
+        let mut dy = Vec::with_capacity(96);
+        dynamic_layer(g, &mut dy);
+        if screen != Screen::Title {
+            hud(g, &mut dy);
+        }
+        paint(&mut self.buf, w, h, m, &dy);
+        if screen != Screen::Play {
+            for c in self.buf.iter_mut() {
+                *c = [c[0] * 0.35, c[1] * 0.35, c[2] * 0.35];
+            }
+            let mut ov = Vec::with_capacity(48);
+            overlay(g, screen, &mut ov);
+            paint(&mut self.buf, w, h, m, &ov);
+        }
+        let px = self
+            .buf
+            .iter()
+            .map(|c| [(c[0] * 255.0 + 0.5) as u8, (c[1] * 255.0 + 0.5) as u8, (c[2] * 255.0 + 0.5) as u8])
+            .collect();
+        Frame { w, h, px }
     }
-    let px = buf
-        .iter()
-        .map(|c| [(c[0] * 255.0 + 0.5) as u8, (c[1] * 255.0 + 0.5) as u8, (c[2] * 255.0 + 0.5) as u8])
-        .collect();
-    Frame { w, h, px }
+}
+
+/// Fotogramma singolo, senza cache (per gli screenshot).
+pub fn render(g: &Pinball, screen: Screen, w: usize, h: usize) -> Frame {
+    Renderer::new().frame(g, screen, w, h)
+}
+
+fn word_width(text: &str, cell_h: f32) -> f32 {
+    let n = text.chars().count() as f32;
+    n * cell_h * 0.62 + (n - 1.0) * cell_h * 0.3
 }
 
 /// Testo dei menu per il terminale.
@@ -450,9 +550,10 @@ mod bench {
     fn bench_frame() {
         let g = Pinball::new();
         let t = std::time::Instant::now();
+        let mut r = Renderer::new();
         for _ in 0..50 {
-            std::hint::black_box(render(&g, Screen::Play, 800, 480));
+            std::hint::black_box(r.frame(&g, Screen::Play, 800, 480));
         }
-        println!("BENCH pinball 800x480 {:.1} us/frame", t.elapsed().as_secs_f64() * 1e6 / 50.0);
+        println!("BENCH pinball 800x480 (cache) {:.1} us/frame", t.elapsed().as_secs_f64() * 1e6 / 50.0);
     }
 }
