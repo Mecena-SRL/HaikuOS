@@ -4,6 +4,7 @@
 
 pub mod blocks;
 pub mod replay;
+pub mod retro;
 pub mod shapes;
 
 /// Numero in virgola fissa Q16.16. Stessi bit su ogni piattaforma: la simulazione è deterministica.
