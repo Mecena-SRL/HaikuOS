@@ -180,6 +180,29 @@ mod tests {
     }
 
     #[test]
+    fn jump_only_from_ground_and_left_moves_left() {
+        let cells = level();
+        let m = Map { w: W, h: H, tile: 16, cells: &cells };
+        let mut b = Body { x: px(40), y: px(0), w: 6, h: 6, ..Default::default() };
+        // in aria: il salto non ha effetto sulla velocità verticale oltre la gravità
+        tick(&mut b, &m, JUMP);
+        assert!(b.vy > 0);
+        // a terra: il salto imprime una velocità verso l'alto
+        for _ in 0..200 {
+            tick(&mut b, &m, 0);
+        }
+        assert!(b.on_ground);
+        tick(&mut b, &m, JUMP);
+        assert!(b.vy < 0);
+        // sinistra muove a sinistra
+        let x0 = b.x;
+        for _ in 0..10 {
+            tick(&mut b, &m, LEFT);
+        }
+        assert!(b.x < x0);
+    }
+
+    #[test]
     fn recorder_is_bounded() {
         let mut r: Recorder<2> = Recorder::new();
         assert!(r.push(0, 1) && r.push(0, 2));

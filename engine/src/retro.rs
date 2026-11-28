@@ -10,25 +10,21 @@ pub struct SpriteBox {
     pub h: i32,
 }
 
-/// Segna in `visible` gli sprite che si disegnano. Per ogni riga, al massimo `max_per_line` sprite
-/// (i primi in ordine di lista) che la toccano. Ritorna quante coppie (riga, sprite) sono state scartate.
-/// `visible` deve avere la stessa lunghezza di `sprites`.
-pub fn budget(sprites: &[SpriteBox], max_per_line: usize, screen_h: i32, visible: &mut [bool]) -> usize {
+/// Segna in `out` (stessa lunghezza di `sprites`) quali sprite si disegnano sulla riga `line`:
+/// al massimo `max_per_line` tra quelli che la toccano, nell'ordine di lista. Ritorna quanti sono scartati.
+/// Chi disegna chiama questa funzione per ogni riga: così uno sprite scartato su alcune righe
+/// non compare su quelle.
+pub fn draw_on_line(sprites: &[SpriteBox], line: i32, max_per_line: usize, out: &mut [bool]) -> usize {
+    let mut count = 0;
     let mut dropped = 0;
-    for v in visible.iter_mut() {
-        *v = false;
-    }
-    for line in 0..screen_h.min(256) {
-        let mut count = 0;
-        for (i, s) in sprites.iter().enumerate() {
-            if line < s.y || line >= s.y + s.h {
-                continue;
-            }
-            if count < max_per_line {
+    for (i, s) in sprites.iter().enumerate() {
+        let touches = line >= s.y && line < s.y + s.h;
+        out[i] = touches && count < max_per_line;
+        if touches {
+            if out[i] {
                 count += 1;
-                visible[i] = true;
             } else {
-                dropped += 1; // conteggio di coppie (riga, sprite) scartate
+                dropped += 1;
             }
         }
     }
@@ -40,20 +36,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ninth_sprite_on_a_line_is_dropped() {
-        let sprites: [SpriteBox; 9] = core::array::from_fn(|i| SpriteBox { x: i as i32 * 2, y: 0, w: 8, h: 8 });
+    fn ninth_sprite_is_dropped_only_where_it_overlaps() {
+        let mut sprites = [SpriteBox { x: 0, y: 0, w: 8, h: 8 }; 9];
+        for (i, s) in sprites.iter_mut().enumerate() {
+            s.x = i as i32 * 2;
+        }
+        sprites[8].y = 4; // nono sprite, più basso: tocca le righe 4..11
         let mut vis = [false; 9];
-        let dropped = budget(&sprites, 8, 8, &mut vis);
-        assert!(vis[..8].iter().all(|&v| v));
+        assert_eq!(draw_on_line(&sprites, 2, 8, &mut vis), 0); // riga 2: solo gli otto
+        assert_eq!(draw_on_line(&sprites, 5, 8, &mut vis), 1); // riga 5: il nono scartato
         assert!(!vis[8]);
-        assert_eq!(dropped, 8); // una scartata per ognuna delle 8 righe
+        assert_eq!(draw_on_line(&sprites, 9, 8, &mut vis), 0); // riga 9: il nono è da solo
+        assert!(vis[8]);
     }
 
     #[test]
-    fn sprites_on_other_lines_are_not_affected() {
-        let sprites = [SpriteBox { x: 0, y: 0, w: 8, h: 8 }, SpriteBox { x: 0, y: 20, w: 8, h: 8 }];
-        let mut vis = [false; 2];
-        assert_eq!(budget(&sprites, 1, 32, &mut vis), 0);
-        assert!(vis.iter().all(|&v| v));
+    fn works_below_row_256() {
+        let sprites = [SpriteBox { x: 0, y: 260, w: 8, h: 8 }];
+        let mut vis = [false; 1];
+        draw_on_line(&sprites, 262, 8, &mut vis);
+        assert!(vis[0]);
     }
 }

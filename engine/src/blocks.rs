@@ -14,6 +14,8 @@ pub const GRASS: u8 = 4;
 pub struct BlockMap<'a> {
     pub w: usize,
     pub h: usize,
+    /// Lato di un tile in pixel: un blocco misura `2 * tile`. Usato da disegno e collisione.
+    pub tile: i32,
     pub blocks: &'a [u8],
     pub attrs: &'a [u8],
     pub tiles: &'a [[u8; 4]],
@@ -36,18 +38,18 @@ impl BlockMap<'_> {
         }
     }
 
-    /// Attributi nel punto in pixel (con blocchi di `size` pixel: 16 per il Game Boy, 16 o 32 in genere).
-    pub fn attr_px(&self, x: i32, y: i32, size: i32) -> u8 {
+    /// Attributi del blocco che contiene il punto (x, y) in pixel.
+    pub fn attr_px(&self, x: i32, y: i32) -> u8 {
+        let size = 2 * self.tile;
         self.attr_at(x.div_euclid(size), y.div_euclid(size))
     }
 }
 
 impl Solid for BlockMap<'_> {
-    /// Collide con i blocchi solidi; `size` è la dimensione di un blocco in pixel (16).
     fn hits(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
-        const SIZE: i32 = 16;
-        for by in y.div_euclid(SIZE)..=(y + h - 1).div_euclid(SIZE) {
-            for bx in x.div_euclid(SIZE)..=(x + w - 1).div_euclid(SIZE) {
+        let size = 2 * self.tile;
+        for by in y.div_euclid(size)..=(y + h - 1).div_euclid(size) {
+            for bx in x.div_euclid(size)..=(x + w - 1).div_euclid(size) {
                 if self.attr_at(bx, by) & SOLID != 0 {
                     return true;
                 }
@@ -59,7 +61,8 @@ impl Solid for BlockMap<'_> {
 
 impl Frame<'_> {
     /// Disegna una mappa a blocchi: ogni blocco è 2x2 tile di `tile` pixel; `pal[i]` è il colore del tile `i`.
-    pub fn draw_blocks(&mut self, m: &BlockMap, pal: &[u32], cam_x: i32, cam_y: i32, tile: i32) {
+    pub fn draw_blocks(&mut self, m: &BlockMap, pal: &[u32], cam_x: i32, cam_y: i32) {
+        let tile = m.tile;
         for by in 0..m.h as i32 {
             for bx in 0..m.w as i32 {
                 let Some(id) = m.block_at(bx, by) else { continue };
@@ -87,7 +90,7 @@ mod tests {
         let blocks = [0u8, 1, 0, 0, 0, 1, 0, 0];
         let attrs = [0u8, SOLID];
         let tiles = [[0u8; 4], [1u8; 4]];
-        let m = BlockMap { w: 4, h: 2, blocks: &blocks, attrs: &attrs, tiles: &tiles };
+        let m = BlockMap { w: 4, h: 2, tile: 8, blocks: &blocks, attrs: &attrs, tiles: &tiles };
         let mut b = Body { x: px(2), y: px(2), vx: ONE, w: 8, h: 8, ..Default::default() };
         for _ in 0..40 {
             step(&mut b, &m);
@@ -96,11 +99,25 @@ mod tests {
     }
 
     #[test]
+    fn collision_matches_drawing_at_tile_16() {
+        // blocco solido in colonna 1 con tile=16: il muro disegnato va da x=32 a x=63
+        let blocks = [0u8, 1, 0, 0];
+        let attrs = [0u8, SOLID];
+        let tiles = [[0u8; 4], [1u8; 4]];
+        let m = BlockMap { w: 2, h: 1, tile: 16, blocks: &blocks, attrs: &attrs, tiles: &tiles };
+        let mut b = Body { x: px(2), y: px(2), vx: ONE, w: 8, h: 8, ..Default::default() };
+        for _ in 0..80 {
+            step(&mut b, &m);
+        }
+        assert_eq!(to_px(b.x) + b.w, 32);
+    }
+
+    #[test]
     fn attributes_and_out_of_map() {
         let blocks = [0u8, 2, 0, 0];
         let attrs = [0u8, SOLID, WARP];
         let tiles = [[0u8; 4]; 3];
-        let m = BlockMap { w: 2, h: 2, blocks: &blocks, attrs: &attrs, tiles: &tiles };
+        let m = BlockMap { w: 2, h: 2, tile: 8, blocks: &blocks, attrs: &attrs, tiles: &tiles };
         assert_eq!(m.attr_at(1, 0), WARP);
         assert_eq!(m.attr_at(5, 5), SOLID);
     }
