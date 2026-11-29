@@ -58,3 +58,15 @@ deps = ["ui"]
 ```sh
 cd devtools && cargo test
 ```
+
+## 7. Installazione da sorgente (v1)
+
+```sh
+hdev install <repo-git|cartella> <prefix>
+```
+
+- Sorgente: repo git (clone shallow) oppure cartella con `haiku.toml`.
+- Il manifest deve avere `bin` (file prodotto dalla build). `build` è opzionale.
+- Il file finisce in `<prefix>/bin/<name>` con permessi 755, con copia temporanea e rinomina (atomica).
+- Se la build fallisce, non viene installato nulla.
+- Fuori scope ora: rete nativa (serve TCP/IP + TLS, passo 2), aggiornamenti da impostazioni, traduzione Rust di repo importati.

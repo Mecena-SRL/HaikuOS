@@ -178,3 +178,9 @@ Stato su ARM64 (`arm64/`, QEMU virt, verificato):
 - **Non ancora:** DNS, HTTPS, URL scelto dall'utente, hardware reale e firmware reale. **Da verificare.** (virt non ha GOP; da fare con UEFI), boot UEFI su hardware reale. **Da verificare.**
 
 Regola: ogni architettura dichiara ciò che supporta. Ciò che manca si rifiuta in modo sicuro, senza avvio parziale.
+
+## Installazione pacchetti da sorgente (v1, host)
+
+- Un pacchetto è un repo git o una cartella con `haiku.toml`. Il binario prodotto va in `<prefix>/bin/<name>`, cioè nel PATH del terminale.
+- Il codice sta in `devtools/src/install.rs`, CLI `hdev install`. Dettagli in `docs/devtools.md` §7.
+- Nessun privilegio nuovo: l'installazione scrive solo nel prefisso scelto. Il passo sul sistema reale dipende dal stack di rete (TCP/IP + TLS).

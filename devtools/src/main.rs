@@ -1,9 +1,11 @@
 //! `hdev build <arch> <dir>...`: legge `haiku.toml` di ogni dir, compila in ordine.
+//! `hdev install <repo-git|cartella> <prefix>`: compila e installa `<prefix>/bin/<name>`.
 
-use devtools::{build, graph, manifest::{Manifest, Package}};
+use devtools::{build, graph, install, manifest::{Manifest, Package}};
 use std::collections::BTreeMap;
+use std::path::Path;
 
-const USO: &str = "uso: hdev build <arch> <dir>...";
+const USO: &str = "uso: hdev build <arch> <dir>... | hdev install <repo-git|cartella> <prefix>";
 
 fn main() {
     if let Err(e) = real_main() {
@@ -14,12 +16,14 @@ fn main() {
 
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [cmd, arch, dirs @ ..] = args.as_slice() else {
-        return Err(USO.into());
-    };
-    if cmd != "build" || dirs.is_empty() {
-        return Err(USO.into());
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["build", arch, dirs @ ..] if !dirs.is_empty() => build_cmd(arch, dirs),
+        ["install", src, prefix] => install_cmd(src, prefix),
+        _ => Err(USO.into()),
     }
+}
+
+fn build_cmd(arch: &str, dirs: &[&str]) -> Result<(), String> {
     let mut pkgs: Vec<Package> = Vec::new();
     for d in dirs {
         let src = std::fs::read_to_string(format!("{d}/haiku.toml")).map_err(|e| format!("{d}: {e}"))?;
@@ -31,5 +35,16 @@ fn real_main() -> Result<(), String> {
     let steps = build::plan(&pkgs, &order, arch)?;
     let n = build::run(&steps, build::exec_shell)?;
     println!("hdev: {n} passi completati per {arch}");
+    Ok(())
+}
+
+fn install_cmd(src: &str, prefix: &str) -> Result<(), String> {
+    let work = std::env::temp_dir().join(format!("hdev-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let result = install::fetch(src, &work).and_then(|dir| install::install(&dir, Path::new(prefix)));
+    let _ = std::fs::remove_dir_all(&work);
+    let dest = result?;
+    println!("hdev: installato {}", dest.display());
     Ok(())
 }

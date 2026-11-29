@@ -25,6 +25,8 @@ pub struct Package {
     pub deps: Vec<String>,
     /// Comando di compilazione (eseguito con `sh -c`). Assente = nessun passo.
     pub build: Option<String>,
+    /// File prodotto dalla build da installare come comando (`hdev install`).
+    pub bin: Option<String>,
 }
 
 impl Manifest {
