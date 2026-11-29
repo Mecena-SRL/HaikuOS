@@ -6,10 +6,12 @@
 //! - `project`: elenco file, caricamento e salvataggio dei buffer.
 //! - `graph`: ordine di build con rilevamento dei cicli.
 //! - `pkg`: verifica SHA-256 del payload di un pacchetto.
+//! - `install`: installa da repo git o cartella in `<prefix>/bin`.
 
 pub mod build;
 pub mod graph;
 pub mod ide;
+pub mod install;
 pub mod pm;
 pub mod project;
 pub mod manifest;
