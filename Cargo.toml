@@ -1,5 +1,5 @@
 [workspace]
-members = ["sysapps", "setup", "kernel", "devtools", "engine", "editor", "games/rpg"]
+members = ["sysapps", "setup", "kernel", "devtools", "engine", "editor", "games/rpg", "tls"]
 exclude = ["sim", "gba"]
 resolver = "2"
 
