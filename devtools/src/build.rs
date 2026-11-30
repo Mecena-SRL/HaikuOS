@@ -67,6 +67,7 @@ mod tests {
             deps: deps.iter().map(|s| s.to_string()).collect(),
             build: build.map(|s| s.to_string()),
             bin: None,
+            rev: None,
         }
     }
 

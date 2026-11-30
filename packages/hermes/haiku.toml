@@ -1,0 +1,17 @@
+# Hermes Agent (NousResearch/hermes-agent), commit fissato.
+# Upstream usa uv.lock (con override per Pillow): si installa con `uv sync --frozen`, non con pip.
+# Richiede Python 3.14 (override con HERMES_PYTHON). Upstream blocca wheel/sdist: il sorgente resta in <prefix>/lib/hermes-src.
+# Nessun install.sh con curl|bash.
+[package]
+name = "hermes"
+version = "0.0.0"
+archs = ["host"]
+bin = "hermes"
+rev = "64a0dbbceddb39f81e54f01cc83b48d403b40274"
+build = '''set -e
+mkdir -p "$HDEV_PREFIX/lib"
+rm -rf "$HDEV_PREFIX/lib/hermes-src" "$HDEV_PREFIX/lib/hermes"
+cp -r . "$HDEV_PREFIX/lib/hermes-src"
+(cd "$HDEV_PREFIX/lib/hermes-src" && UV_PROJECT_ENVIRONMENT="$HDEV_PREFIX/lib/hermes" uv sync --frozen --python "${HERMES_PYTHON:-3.14}")
+printf '%s\n' '#!/bin/sh' "exec \"$HDEV_PREFIX/lib/hermes/bin/hermes\" \"\$@\"" > hermes
+chmod 755 hermes'''
