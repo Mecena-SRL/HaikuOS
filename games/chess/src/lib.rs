@@ -5,10 +5,13 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bitboard;
+pub mod game;
 pub mod position;
+pub mod san;
 pub mod text;
 pub mod types;
 pub mod zobrist;
 
+pub use game::{Game, Outcome, Reason};
 pub use position::{perft, Position, START_FEN};
 pub use types::*;
