@@ -151,21 +151,21 @@ impl Layout {
         let board = Rect::new(bx, by, sq * 8, sq * 8);
         let fw = (sq / 9).max(2);
         let frame = Rect::new(bx - fw, by - fw, sq * 8 + 2 * fw, sq * 8 + 2 * fw);
-        let font = (panel.h / 34).clamp(10, 40).min((panel.w / 18).max(10));
+        let font = (panel.h / if landscape { 34 } else { 24 }).clamp(10, 40).min((panel.w / 18).max(10));
         let pad = font * 3 / 4;
         let inner = Rect::new(panel.x + pad, panel.y + pad, panel.w - 2 * pad, panel.h - 2 * pad);
         let title = Rect::new(inner.x, inner.y, inner.w, font * 3);
         let card_h = font * 3;
         let btn_h = font * 2;
         let gap = font / 2;
-        let rows = 2;
+        let cols = if inner.w >= font * 30 { 6 } else if inner.w >= font * 18 { 4 } else { 3 };
+        let rows = 12 / cols;
         let buttons_top = inner.y + inner.h - rows * btn_h - (rows - 1) * gap;
         let status = Rect::new(inner.x, buttons_top - gap - font * 2, inner.w, font * 2);
         let card_bottom = Rect::new(inner.x, status.y - gap - card_h, inner.w, card_h);
         let card_top = Rect::new(inner.x, title.y + title.h + gap, inner.w, card_h);
         let moves = Rect::new(inner.x, card_top.y + card_h + gap, inner.w, card_bottom.y - gap - (card_top.y + card_h + gap));
         let mut buttons = [Rect::new(0, 0, 0, 0); 12];
-        let cols = 6;
         let bw = (inner.w - (cols - 1) * gap) / cols;
         for (i, b) in buttons.iter_mut().enumerate() {
             let (c, r) = (i as i32 % cols, i as i32 / cols);
@@ -314,7 +314,7 @@ impl App {
         if self.game.outcome().is_some() {
             return;
         }
-        let lim = Limits { depth: 64, time_ms: 1_000, ..Limits::default() };
+        let lim = Limits { depth: 64, time_ms: 1_000, nodes: 2_000_000, ..Limits::default() };
         let r = search::best_move(&self.game.pos, self.game.history(), tt, clock, lim);
         if r.best.is_null() {
             return;

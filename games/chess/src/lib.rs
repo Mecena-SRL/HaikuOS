@@ -7,6 +7,7 @@
 pub mod app;
 pub mod bitboard;
 pub mod clock;
+pub mod draw;
 pub mod eval;
 pub mod game;
 pub mod pgn;

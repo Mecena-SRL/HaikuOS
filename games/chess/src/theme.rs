@@ -28,9 +28,9 @@ pub const TEXT: u32 = T0;
 pub const MUTED: u32 = mix(T0, T1, 120);
 pub const ACCENT: u32 = T2;
 /// Evidenze sulla scacchiera (colore, opacità).
-pub const LAST_MOVE: (u32, u8) = (T3, 170);
+pub const LAST_MOVE: (u32, u8) = (mix(T3, T2, 60), 200);
 pub const SELECTED: (u32, u8) = (T2, 150);
 pub const LEGAL: (u32, u8) = (T0, 70);
 pub const CHECK: u32 = T2;
-pub const HINT: (u32, u8) = (T0, 150);
+pub const HINT: (u32, u8) = (T2, 215);
 pub const CURSOR: (u32, u8) = (T0, 200);
