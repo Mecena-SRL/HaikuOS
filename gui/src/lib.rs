@@ -7,6 +7,7 @@ pub mod anim;
 pub mod display;
 pub mod gfx;
 pub mod apps;
+pub mod console;
 #[path = "../../gba/src/chess.rs"]
 pub mod chess;
 pub mod genicon;

@@ -1,7 +1,7 @@
 //! Disegno della scrivania sopra un `Canvas`. Il canvas ritaglia da solo.
 use crate::layout::*;
 use crate::palette::Tok::{self, T0, T1, T2, T3};
-use crate::apps::{num_str, FILES, LINE_H, TEXT_ROWS, THEME_NAMES, TL};
+use crate::apps::{FILES, LINE_H, TEXT_ROWS, THEME_NAMES};
 use crate::chess::{self, Outcome};
 
 const PIECE_LETTERS: [&str; 7] = ["", "P", "N", "B", "R", "Q", "K"];
@@ -180,6 +180,47 @@ fn label<C: Canvas>(c: &mut C, x: i32, y: i32, w: i32, s: &str, t: Tok, cols: i3
     }
 }
 
+/// Barra di scorrimento sottile senza frecce (bibbia §13): binario T3, cursore T2.
+/// `total` righe, `shown` visibili, `first` prima visibile. Niente se tutto entra.
+pub fn scrollbar<C: Canvas>(c: &mut C, track: Rect, total: usize, shown: usize, first: usize) {
+    if total <= shown || track.h <= 2 {
+        return;
+    }
+    c.rect_rounded(track, 1, T3);
+    let h = (track.h as usize * shown / total).max(3) as i32;
+    let y = track.y + ((track.h - h) as usize * first / (total - shown).max(1)) as i32;
+    c.rect_rounded(Rect::new(track.x, y.min(track.y + track.h - h), track.w, h), 1, T2);
+}
+
+/// Terminale: scrollback e riga di comando in fondo, cursore a barra T2, barra di scorrimento.
+fn draw_console<C: Canvas>(c: &mut C, s: &Shell, cc: Rect) {
+    let con = &s.con;
+    let rows = (cc.h / LINE_H).max(1) as usize;
+    let total = con.len() + 1;
+    let end = total - con.scroll.min(con.len());
+    let start = end.saturating_sub(rows);
+    let tw = cc.w - 3;
+    let cols = tw / (FONT_W + 1);
+    for (k, idx) in (start..end).enumerate() {
+        let y = cc.y + k as i32 * LINE_H;
+        if idx < con.len() {
+            label(c, cc.x, y, tw, con.line(idx), T0, cols);
+            continue;
+        }
+        let mut pb = [0u8; 24];
+        let p = con.prompt(&s.fs, &mut pb);
+        let rich = c.rich();
+        label(c, cc.x, y, tw, p, T2, cols);
+        let px = cc.x + text_w(rich, p);
+        label(c, px, y, cc.x + tw - px, con.input(), T0, cols - p.len() as i32);
+        let cx = px + text_w(rich, con.input().get(..con.cur).unwrap_or(""));
+        if cx < cc.x + tw {
+            c.fill(Rect::new(cx, y, 1, LINE_H - 1), T2);
+        }
+    }
+    scrollbar(c, Rect::new(cc.x + cc.w - 2, cc.y, 2, cc.h), total, rows, start);
+}
+
 /// Icona vettoriale di un file (griglia 16×16 di `icon_vec`).
 const DOC_ICON: &[(i32, i32, i32, i32)] = &[(3, 1, 10, 14)];
 const DOC_LINES: &[(i32, i32, i32, i32)] = &[(5, 5, 6, 1), (5, 8, 6, 1), (5, 11, 4, 1)];
@@ -211,28 +252,7 @@ fn draw_app<C: Canvas>(c: &mut C, s: &Shell, app: u8, cc: Rect) {
                 label(c, x, row_y(k) + 1, cc.x + cc.w - x, name, T0, cols);
             }
         }
-        2 => {
-            // Ultime righe di storico, poi il prompt con il cursore.
-            let t = &s.term;
-            let total = t.hn + 1;
-            for (k, idx) in (total.saturating_sub(rows)..total).enumerate() {
-                if idx < t.hn {
-                    let line = core::str::from_utf8(&t.hist[idx][..t.hl[idx]]).unwrap_or("");
-                    label(c, cc.x, row_y(k), cc.w, line, T0, cols);
-                } else {
-                    // Prompt ": " e cursore come blocco T2 (il font non ha il trattino basso).
-                    let mut p = [0u8; TL + 2];
-                    p[..2].copy_from_slice(b": ");
-                    p[2..2 + t.len].copy_from_slice(&t.line[..t.len]);
-                    let line = core::str::from_utf8(&p[..2 + t.len]).unwrap_or("");
-                    label(c, cc.x, row_y(k), cc.w, line, T0, cols);
-                    let cx = cc.x + text_w(c.rich(), line);
-                    if cx + FONT_W <= cc.x + cc.w {
-                        c.rect_rounded(Rect::new(cx, row_y(k), FONT_W, FONT_H), 1, T2);
-                    }
-                }
-            }
-        }
+        2 => draw_console(c, s, cc),
         3 => {
             // Display T2 con cifre T0; tasti 4×5 arrotondati (T1), etichetta vettoriale.
             let mut buf = [0u8; 21];
@@ -585,7 +605,8 @@ pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
             tb.x + 2
         };
         let cols = (min_button(f).x - tx - 4) / (FONT_W + 1);
-        c.text(tx, tb.y + (TITLE_H - FONT_H) / 2, clip(w.title, cols), T0);
+        let mut tbuf = [0u8; 48];
+        c.text(tx, tb.y + (TITLE_H - FONT_H) / 2, clip(s.title(i, &mut tbuf), cols), T0);
         let (cl, mx, mn) = if rich { (Tok::A(11), Tok::A(10), Tok::A(9)) } else { (T0, T0, T0) };
         c.rect_rounded(close_button(f), CLOSE / 2, cl);
         c.rect_rounded(max_button(f), CLOSE / 2, mx);

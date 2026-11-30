@@ -140,9 +140,7 @@ pub extern "C" fn kmain() -> ! {
             splash(&f, 60, "CARICO DOCUMENTI");
             shell.docs = docs::load();
             let files = if disk { fs::list() } else { &[] };
-            if !files.is_empty() {
-                shell.files_list = files;
-            }
+            shell.mount_files(files);
             splash(&f, 100, "PRONTO");
             let (mut cx, mut cy) = (lw / 2, lh / 2); // cursore in unità logiche
             let mut left_prev = false;
@@ -259,8 +257,8 @@ pub extern "C" fn kmain() -> ! {
 
 // App di sistema: FILE, terminale, calcolatrice, browser, editor, impostazioni, orologio, lettore. Titoli in maiuscole per il font 3×5.
 static ICONS: [haiku_gui::Icon; 11] = [
-    haiku_gui::Icon { label: "FILE", app: 1, title: "FILE", w: 120, h: 80 },
-    haiku_gui::Icon { label: "TERM", app: 2, title: "TERMINALE", w: 120, h: 80 },
+    haiku_gui::Icon { label: "FILE", app: 1, title: "FILE", w: 260, h: 170 },
+    haiku_gui::Icon { label: "TERM", app: 2, title: "TERMINALE", w: 240, h: 150 },
     haiku_gui::Icon { label: "CALC", app: 3, title: "CALCOLATRICE", w: 80, h: 80 },
     haiku_gui::Icon { label: "WEB", app: 4, title: "BROWSER", w: 120, h: 80 },
     haiku_gui::Icon { label: "EDIT", app: 5, title: "EDITOR", w: 120, h: 80 },
