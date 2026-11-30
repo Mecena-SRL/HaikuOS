@@ -47,6 +47,18 @@ for prompt, answer in STEPS:
     p.stdin.write(answer.encode() + b"\r")
     p.stdin.flush()
 read_until(DONE)
+
+# Shell minima: il prompt compare dopo il primo avvio.
+def cmd(line, expect):
+    read_until("haiku> ")
+    p.stdin.write(line.encode() + b"\r")
+    p.stdin.flush()
+    read_until(expect)
+
+cmd("version", "HaikuOS 0.1")
+cmd("echo ciao mondo", "ciao mondo")
+cmd("hermes", "non disponibile")
+cmd("rm -rf", "comando sconosciuto")
 p.kill()
 
 cfg = log[log.index("--- configurazione ---"):log.index(DONE)]
@@ -55,4 +67,4 @@ for need in ("hostname=haiku-box", "language=it", "timezone=Europe/Rome",
              "admin=ivan", "admin_password=pbkdf2-sha256$600000$"):
     assert need in cfg, f"manca {need}"
 assert PASSWORD not in log, "la password compare in chiaro"
-print("OK: primo avvio completato in QEMU, password solo come hash")
+print("OK: primo avvio e shell verificati in QEMU, password solo come hash")
