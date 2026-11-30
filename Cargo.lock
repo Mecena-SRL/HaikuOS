@@ -802,6 +802,7 @@ dependencies = [
  "hkdf",
  "rand",
  "sha2 0.10.9",
+ "web",
 ]
 
 [[package]]
