@@ -8,6 +8,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod css;
 pub mod dom;
 pub mod html;
 pub mod http;
