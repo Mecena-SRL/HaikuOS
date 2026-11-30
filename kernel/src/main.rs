@@ -142,7 +142,26 @@ extern "C" fn kmain() -> ! {
             con.write("Primo avvio completato.\n");
         }
     }
-    halt()
+    shell_loop(&mut con)
+}
+
+/// Shell minima sulla seriale: legge una riga, la esegue, ripete.
+fn shell_loop(con: &mut Serial) -> ! {
+    let mut buf = [0u8; 128];
+    loop {
+        con.write("haiku> ");
+        let n = con.read_line(&mut buf, false);
+        let line = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        match haiku_shell::run(line) {
+            Ok(Some(text)) => con.write(text),
+            Ok(None) => {}
+            Err(e) => con.write(e),
+        }
+        if let Some(t) = haiku_shell::echo_text(line) {
+            con.write(t);
+        }
+        con.write("\n");
+    }
 }
 
 fn halt() -> ! {

@@ -402,6 +402,7 @@ name = "haiku-kernel"
 version = "0.1.0"
 dependencies = [
  "haiku-setup",
+ "haiku-shell",
 ]
 
 [[package]]
@@ -411,6 +412,10 @@ dependencies = [
  "pbkdf2",
  "sha2 0.11.2",
 ]
+
+[[package]]
+name = "haiku-shell"
+version = "0.1.0"
 
 [[package]]
 name = "hash32"
