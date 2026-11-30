@@ -6,6 +6,7 @@
 
 pub mod bitboard;
 pub mod game;
+pub mod pgn;
 pub mod position;
 pub mod san;
 pub mod text;
