@@ -5,10 +5,12 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bitboard;
+pub mod eval;
 pub mod game;
 pub mod pgn;
 pub mod position;
 pub mod san;
+pub mod search;
 pub mod text;
 pub mod types;
 pub mod zobrist;
