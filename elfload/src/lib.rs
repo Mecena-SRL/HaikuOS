@@ -31,6 +31,18 @@ pub enum Error {
     BadSegment,
     /// Segmento fuori dal buffer di memoria o dal file.
     OutOfRange,
+    /// Salto all'entry negato: il programma non è isolato in memoria.
+    NotIsolated,
+}
+
+/// Livello di isolamento richiesto prima di saltare all'entry.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Isolation {
+    /// Nessun isolamento: il salto è sempre negato.
+    None,
+    /// Memoria isolata per il programma. Nessun chiamante deve usarlo finché
+    /// la gestione della memoria non è pronta (vedi docs/architecture.md).
+    Memory,
 }
 
 /// Immagine ELF validata.
@@ -137,6 +149,16 @@ pub fn load(image: &Image<'_>, base: u32, mem: &mut [u8]) -> Result<u32, Error> 
     Ok(image.entry)
 }
 
+/// Carica e restituisce l'entry solo se l'isolamento richiesto è `Isolation::Memory`.
+/// Senza isolamento il programma viene validato e copiato, ma il salto è negato.
+pub fn entry_checked(image: &Image<'_>, base: u32, mem: &mut [u8], iso: Isolation) -> Result<u32, Error> {
+    let entry = load(image, base, mem)?;
+    match iso {
+        Isolation::Memory => Ok(entry),
+        Isolation::None => Err(Error::NotIsolated),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +237,14 @@ mod tests {
         let img = parse(&img_bytes).unwrap();
         let mut mem = [0u8; 16];
         assert_eq!(load(&img, 0x1000, &mut mem), Err(Error::OutOfRange));
+    }
+
+    #[test]
+    fn entry_is_refused_without_isolation() {
+        let img_bytes = elf(0x1000, &[0x90], 1, 0x1000);
+        let img = parse(&img_bytes).unwrap();
+        let mut mem = [0u8; 16];
+        assert_eq!(entry_checked(&img, 0x1000, &mut mem, Isolation::None), Err(Error::NotIsolated));
+        assert_eq!(entry_checked(&img, 0x1000, &mut mem, Isolation::Memory), Ok(0x1000));
     }
 }
