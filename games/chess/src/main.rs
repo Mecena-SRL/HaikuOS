@@ -142,7 +142,7 @@ fn play_terminal() {
     let clock = HostClock(Instant::now());
     let mut tt = tt();
     let mut g = Game::new();
-    println!("Scacchi HaikuOS. Mosse in SAN (Nf3) o UCI (g1f3); 'annulla', 'pgn', 'fen', 'esci'.");
+    println!("Scacchi HaikuOS. Mosse in SAN (Nf3) o UCI (g1f3); 'annulla', 'pgn', 'fen', 'salva FILE', 'carica FILE', 'esci'.");
     print_board(&g.pos);
     let stdin = io::stdin();
     for line in stdin.lock().lines().map_while(Result::ok) {
@@ -157,6 +157,28 @@ fn play_terminal() {
             }
             "fen" => {
                 println!("{}", g.pos.fen());
+                continue;
+            }
+            _ if l.starts_with("salva ") => {
+                let mut s = String::new();
+                pgn::write_pgn(&g, &Tags::default(), &mut s).unwrap();
+                match std::fs::write(&l[6..], s) {
+                    Ok(()) => println!("salvato in {}", &l[6..]),
+                    Err(e) => println!("errore: {e}"),
+                }
+                continue;
+            }
+            _ if l.starts_with("carica ") => {
+                match std::fs::read_to_string(&l[7..]) {
+                    Ok(t) => match pgn::parse_pgn(&t).map(|(g, _)| g).ok().or_else(|| Game::from_fen(t.trim()).ok()) {
+                        Some(ng) => {
+                            g = ng;
+                            print_board(&g.pos);
+                        }
+                        None => println!("né PGN né FEN valido"),
+                    },
+                    Err(e) => println!("errore: {e}"),
+                }
                 continue;
             }
             "pgn" => {
