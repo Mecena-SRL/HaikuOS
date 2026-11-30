@@ -5,9 +5,11 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod ai;
+pub mod app;
 pub mod briscola;
 pub mod card;
 pub mod game;
+pub mod layout;
 pub mod presa;
 pub mod net;
 pub mod rules;
