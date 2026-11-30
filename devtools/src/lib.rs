@@ -9,6 +9,7 @@
 //! - `install`: installa da repo git o cartella in `<prefix>/bin`.
 
 pub mod build;
+pub mod deepseek;
 pub mod graph;
 pub mod ide;
 pub mod install;
