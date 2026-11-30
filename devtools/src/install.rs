@@ -38,10 +38,14 @@ pub fn install(src_dir: &Path, prefix: &Path) -> Result<PathBuf, String> {
         return Err(format!("nome pacchetto non valido: '{}'", pkg.name));
     }
     let bin = pkg.bin.clone().ok_or_else(|| format!("{}: campo `bin` mancante", pkg.name))?;
+    if let Some(rev) = &pkg.rev {
+        pin_rev(src_dir, rev)?;
+    }
     if let Some(cmd) = &pkg.build {
         let st = Command::new("sh")
             .arg("-c")
             .arg(cmd)
+            .env("HDEV_PREFIX", prefix)
             .current_dir(src_dir)
             .status()
             .map_err(|e| format!("build: {e}"))?;
@@ -61,6 +65,28 @@ pub fn install(src_dir: &Path, prefix: &Path) -> Result<PathBuf, String> {
     set_exec(&tmp)?;
     fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", pkg.name))?;
     Ok(dest)
+}
+
+/// Verifica che la sorgente sia il commit `rev`: se è un repo git, lo recupera e lo fissa.
+/// Errore se il commit non corrisponde.
+fn pin_rev(src_dir: &Path, rev: &str) -> Result<(), String> {
+    if !src_dir.join(".git").exists() {
+        return Err(format!("rev {rev}: la sorgente non è un repo git"));
+    }
+    let git = |args: &[&str]| -> Result<(), String> {
+        let st = Command::new("git").args(args).current_dir(src_dir).status().map_err(|e| e.to_string())?;
+        if st.success() { Ok(()) } else { Err(format!("git {}: {st}", args[0])) }
+    };
+    let head = || -> Result<String, String> {
+        let out = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(src_dir).output().map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    if head()? != rev {
+        git(&["fetch", "--depth", "1", "origin", rev])?;
+        git(&["checkout", "--detach", "FETCH_HEAD"])?;
+    }
+    let got = head()?;
+    if got == rev { Ok(()) } else { Err(format!("rev non corrisponde: atteso {rev}, ottenuto {got}")) }
 }
 
 #[cfg(unix)]
@@ -128,6 +154,19 @@ mod tests {
     fn missing_artifact_errors() {
         let s = src("noart", OK, &[]);
         assert!(install(&s, &tmp("noart-p")).unwrap_err().contains("tool.sh"));
+    }
+
+    #[test]
+    fn pins_exact_rev_and_rejects_wrong_one() {
+        let s = src("pin", OK, &[("tool.sh", "x")]);
+        let g = |a: &[&str]| assert!(Command::new("git").args(a).current_dir(&s).status().unwrap().success());
+        g(&["init", "-q"]);
+        g(&["add", "."]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+        let sha = String::from_utf8(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&s).output().unwrap().stdout).unwrap();
+        let sha = sha.trim().to_string();
+        assert!(pin_rev(&s, &sha).is_ok());
+        assert!(pin_rev(&s, &"0".repeat(40)).is_err());
     }
 
     #[test]
