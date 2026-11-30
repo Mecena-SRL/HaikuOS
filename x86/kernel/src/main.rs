@@ -184,7 +184,8 @@ pub extern "C" fn kmain() -> ! {
                         dirty = true;
                     }
                     Some(input::Input::Theme) => {
-                        shell.next_theme();
+                        // F2: rinomina nel file manager, altrove tema successivo.
+                        shell.f2();
                         dirty = true;
                     }
                     Some(input::Input::Super) => {
@@ -257,7 +258,7 @@ pub extern "C" fn kmain() -> ! {
 
 // App di sistema: FILE, terminale, calcolatrice, browser, editor, impostazioni, orologio, lettore. Titoli in maiuscole per il font 3×5.
 static ICONS: [haiku_gui::Icon; 11] = [
-    haiku_gui::Icon { label: "FILE", app: 1, title: "FILE", w: 260, h: 170 },
+    haiku_gui::Icon { label: "FILE", app: 1, title: "FILE", w: 300, h: 180 },
     haiku_gui::Icon { label: "TERM", app: 2, title: "TERMINALE", w: 240, h: 150 },
     haiku_gui::Icon { label: "CALC", app: 3, title: "CALCOLATRICE", w: 80, h: 80 },
     haiku_gui::Icon { label: "WEB", app: 4, title: "BROWSER", w: 120, h: 80 },

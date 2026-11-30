@@ -79,7 +79,20 @@ type_text("cat \t")
 shot("term_01.png")
 key("f4")
 open_app("file")
-shot("file_01.png")
-for a in sys.argv[3:]:
-    pass
+shot("file_01_lista.png")
+key("down"); key("down"); key("down"); key("down")   # note.txt
+key("ctrl", "c")
+key("home"); key("ret")                             # documenti
+key("ctrl", "v")
+key("backspace")
+key("ctrl", "g")                                    # griglia
+shot("file_02_griglia.png")
+key("ctrl", "g")
+key("ctrl", "n"); type_text("-progetti")           # nuova cartella in rinomina
+shot("file_03_rinomina.png")
+key("ret")
+key("spc"); key("spc")
+key("delete")
+shot("file_04_conferma.png")
+key("esc")
 qemu.terminate(); qemu.wait()

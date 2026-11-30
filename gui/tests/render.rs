@@ -29,7 +29,7 @@ fn bar_background_icons_and_window_colors() {
     assert_eq!(b.at(f.x + 2, f.y + 2), Tok::T2, "titolo attivo");
     assert_eq!(b.at(cb(f), cb_y(f)), Tok::T0, "pulsante chiudi");
     let c = content(f);
-    assert_eq!(b.at(c.x, c.y), Tok::T1, "corpo");
+    assert_eq!(b.at(c.x - 1, c.y + c.h / 2), Tok::T1, "corpo (margine attorno al contenuto)");
     assert!(b.texts.iter().any(|t| t == "FILE"));
 }
 
