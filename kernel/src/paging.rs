@@ -54,3 +54,21 @@ pub fn self_test() -> bool {
         read_volatile(slot as *const u8) == 0x5a
     }
 }
+
+static PROGRAM: &[u8] = include_bytes!("../../programs/marker/marker.elf");
+const PROGRAM_MARK: usize = 0xff0;
+
+/// Carica `programs/marker/marker.elf` nella pagina utente ed esegue la sua entry.
+/// Richiede che `self_test` sia riuscito (paginazione attiva).
+/// Nota: l'esecuzione avviene a ring 0: è isolamento di indirizzi, non di privilegi.
+pub fn run_program() -> bool {
+    let Ok(img) = haiku_elfload::parse(PROGRAM) else { return false };
+    // SAFETY: lo slot è usato solo qui, a paginazione già attiva; la mappa è quella di self_test.
+    unsafe {
+        let mem: &mut [u8] = &mut (*addr_of_mut!(SLOT)).0;
+        let Ok(entry) = haiku_elfload::load(&img, USER_VIRT, mem) else { return false };
+        let f: extern "C" fn() = core::mem::transmute(entry as usize);
+        f();
+        read_volatile((addr_of!(SLOT) as *const u8).add(PROGRAM_MARK)) == 0x42
+    }
+}

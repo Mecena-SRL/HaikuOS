@@ -133,7 +133,11 @@ fn salt() -> Option<[u8; 16]> {
 extern "C" fn kmain() -> ! {
     let mut con = Serial;
     con.write("HaikuOS: primo avvio\n");
-    con.write(if paging::self_test() { "paging: OK\n" } else { "paging: FAIL\n" });
+    let paged = paging::self_test();
+    con.write(if paged { "paging: OK\n" } else { "paging: FAIL\n" });
+    if paged {
+        con.write(if paging::run_program() { "program: OK\n" } else { "program: FAIL\n" });
+    }
     match salt() {
         None => con.write("Errore: RDRAND non disponibile, impossibile creare il sale.\n"),
         Some(s) => {
