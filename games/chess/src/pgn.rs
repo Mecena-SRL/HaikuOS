@@ -64,7 +64,7 @@ pub fn write_pgn<W: Write>(g: &Game, t: &Tags, w: &mut W) -> fmt::Result {
     w.write_char('\n')?;
 
     let mut col = 0;
-    let mut word = |w: &mut W, s: &str, col: &mut usize| -> fmt::Result {
+    let word = |w: &mut W, s: &str, col: &mut usize| -> fmt::Result {
         if *col > 0 && *col + 1 + s.len() > 79 {
             w.write_char('\n')?;
             *col = 0;

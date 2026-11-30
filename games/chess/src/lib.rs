@@ -4,14 +4,19 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod app;
 pub mod bitboard;
+pub mod clock;
 pub mod eval;
 pub mod game;
 pub mod pgn;
+pub mod pieces;
 pub mod position;
+pub mod raster;
 pub mod san;
 pub mod search;
 pub mod text;
+pub mod theme;
 pub mod types;
 pub mod zobrist;
 
