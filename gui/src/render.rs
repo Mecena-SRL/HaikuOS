@@ -1,7 +1,7 @@
 //! Disegno della scrivania sopra un `Canvas`. Il canvas ritaglia da solo.
 use crate::layout::*;
 use crate::palette::Tok::{self, T0, T1, T2, T3};
-use crate::apps::{num_str, FILES, LINE_H, TEXT_ROWS, THEME_NAMES};
+use crate::apps::{num_str, FILES, LINE_H, TEXT_ROWS};
 use crate::files::{self as fmui, Mode as FmMode};
 use sysapps::vfs::{Id, ROOT};
 use crate::chess::{self, Outcome};
@@ -441,6 +441,88 @@ fn draw_files<C: Canvas>(c: &mut C, s: &Shell, cc: Rect) {
     }
 }
 
+/// Impostazioni: colonna dei pannelli, righe del pannello, stato e pulsante Salva.
+fn draw_settings<C: Canvas>(c: &mut C, s: &Shell, cc: Rect) {
+    use crate::settings::{self as st, RowKind};
+    let set = &s.set;
+    let l = s.prefs.lang;
+    let lay = st::layout(cc);
+    let rich = c.rich();
+    // Colonna: pannello scelto in T2 (T3 se il fuoco è sulle righe).
+    for (i, (it, en)) in st::PANELS.iter().enumerate() {
+        let r = st::side_row(&lay, i);
+        if i == set.panel {
+            c.rect_rounded(r, 2, if set.inside { T3 } else { T2 });
+        }
+        label(c, r.x + 3, r.y + 2, r.w - 4, st::tr(l, it, en), T0, r.w / (FONT_W + 1));
+    }
+    c.fill(Rect::new(lay.side.x + lay.side.w + 1, lay.side.y, 1, lay.side.h), T3);
+    let (it, en) = st::PANELS[set.panel];
+    if rich {
+        c.vtext(lay.title.x, lay.title.y + 1, LINE_H, st::tr(l, it, en), T0);
+    } else {
+        c.text(lay.title.x, lay.title.y + 2, st::tr(l, it, en), T0);
+    }
+    c.fill(Rect::new(lay.title.x, lay.title.y + lay.title.h, lay.title.w, 1), T3);
+    let n = st::rows(set.panel);
+    for i in 0..n {
+        let Some(r) = st::list_row(&lay, set.scroll, i) else { continue };
+        let mut buf = [0u8; 40];
+        let row = st::row(&s.prefs, s.theme, &s.sys, set.panel, i, &mut buf);
+        if set.inside && i == set.row {
+            c.rect_rounded(r, 2, T2);
+        }
+        let mut x = r.x + 3;
+        if let RowKind::Choice(on) = row.kind {
+            // Pallino di scelta: anello T0, pieno se attivo.
+            let d = Rect::new(r.x + 2, r.y + (r.h - 7) / 2, 7, 7);
+            c.rect_rounded(d, 3, T0);
+            c.rect_rounded(d.inset(1), 2, if on { T0 } else { T1 });
+            if on {
+                c.rect_rounded(d.inset(2), 1, T2);
+            }
+            x = d.x + d.w + 3;
+        }
+        let ink = if row.kind == RowKind::Info { T3 } else { T0 };
+        let vw = text_w(rich, row.value);
+        label(c, x, r.y + 2, r.x + r.w - x - vw - 6, row.label, if set.inside && i == set.row { T0 } else { ink }, 24);
+        match (row.kind, set.edit) {
+            (RowKind::Field, Some((b, len, cur))) => {
+                let f = Rect::new(r.x + r.w / 2, r.y + 1, r.w / 2 - 2, r.h - 2);
+                text_field(c, f, core::str::from_utf8(&b[..len]).unwrap_or(""), cur);
+            }
+            (RowKind::Field, None) => {
+                let f = Rect::new(r.x + r.w / 2, r.y + 1, r.w / 2 - 2, r.h - 2);
+                c.rect_rounded(f, 2, T3);
+                c.rect_rounded(f.inset(1), 1, T1);
+                label(c, f.x + 2, f.y + 1, f.w - 4, row.value, T0, f.w / (FONT_W + 1));
+            }
+            (RowKind::Value, _) if s.set.panel == st::P_SCREEN && i == 0 => {
+                // Interruttore: pista arrotondata, pomello a destra se attivo.
+                let sw = Rect::new(r.x + r.w - 20, r.y + 2, 16, r.h - 4);
+                let on = s.prefs.anim;
+                c.rect_rounded(sw, sw.h / 2, if on { T2 } else { T3 });
+                let k = sw.h - 2;
+                c.rect_rounded(Rect::new(if on { sw.x + sw.w - k - 1 } else { sw.x + 1 }, sw.y + 1, k, k), k / 2, T1);
+            }
+            _ => label(c, r.x + r.w - vw - 3, r.y + 2, vw + 2, row.value, ink, 20),
+        }
+    }
+    let vis = (lay.list.h / st::ROW_H).max(1) as usize;
+    scrollbar(c, Rect::new(lay.list.x + lay.list.w - 2, lay.list.y, 2, lay.list.h), n, vis, set.scroll);
+    if set.panel == st::P_THEME {
+        // Anteprima dei quattro token del tema attivo.
+        let y = lay.list.y + n as i32 * st::ROW_H + 4;
+        for (k, t) in [T0, T1, T2, T3].into_iter().enumerate() {
+            let r = Rect::new(lay.list.x + 3 + k as i32 * 14, y, 12, 12);
+            c.rect_rounded(r.inset(-1), 3, T0);
+            c.rect_rounded(r, 2, t);
+        }
+    }
+    label(c, lay.status.x, lay.status.y + 2, lay.status.w, set.status(l), if set.note >= 2 { T2 } else { T3 }, 30);
+    button(c, lay.save, st::tr(l, "Salva", "Save"), if set.dirty { T2 } else { T3 }, false);
+}
+
 /// Lato dell'icona nelle righe della lista dei file.
 const ROW_ICON: i32 = fmui::ROW_H - 2;
 
@@ -530,11 +612,7 @@ fn draw_app<C: Canvas>(c: &mut C, s: &Shell, app: u8, cc: Rect) {
                 }
             }
         }
-        6 => {
-            // Titolo vettoriale, poi la scelta del tema come menu (riga selezionata in T2).
-            c.vtext(cc.x, cc.y, 7, "TEMA", T2);
-            c.menu(Rect::new(cc.x, cc.y + 9, cc.w, MENU_ROW * THEME_NAMES.len() as i32), &THEME_NAMES, s.theme as usize % 3);
-        }
+        6 => draw_settings(c, s, cc),
         7 => {
             // Quadrante analogico (ore e minuti) a sinistra, orario digitale a destra.
             let b = &s.clock;
@@ -832,7 +910,7 @@ pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
         c.fill(r, T3);
         c.fill(r.inset(1), T1);
         let ry = |k: i32| BAR_H + k * MENU_ROW + (MENU_ROW - FONT_H) / 2;
-        let q = if s.qlen == 0 { "CERCA" } else { s.query() };
+        let q = if s.qlen == 0 { crate::settings::tr(s.prefs.lang, "CERCA", "SEARCH") } else { s.query() };
         c.text(r.x + 3, ry(0), q, T0);
         for k in 0..rows {
             let Some(i) = s.nth_match(k) else { break };
