@@ -184,3 +184,9 @@ Regola: ogni architettura dichiara ciò che supporta. Ciò che manca si rifiuta 
 - Un pacchetto è un repo git o una cartella con `haiku.toml`. Il binario prodotto va in `<prefix>/bin/<name>`, cioè nel PATH del terminale.
 - Il codice sta in `devtools/src/install.rs`, CLI `hdev install`. Dettagli in `docs/devtools.md` §7.
 - Nessun privilegio nuovo: l'installazione scrive solo nel prefisso scelto. Il passo sul sistema reale dipende dal stack di rete (TCP/IP + TLS).
+
+## Caricatore di programmi: regola di sicurezza (v1)
+
+- `elfload` valida e copia un ELF32 i386, ma non esegue nulla da solo.
+- Il salto all'entry passa da `entry_checked` con `Isolation::Memory`. Oggi nessun chiamante lo usa: serve prima la gestione della memoria che isola il programma.
+- Hermes e le app non vengono eseguiti finché questa regola non cambia.
