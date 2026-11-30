@@ -236,3 +236,9 @@ Lo stack non è nella ROM GBA: `gba/` non include `sim/`, e il codice di `sim/` 
   - `Segment`: **172 byte**.
 - Host 64 bit: `ConnN<256>` 1624 byte. Il target ARM7 scende di 32 byte per i `usize` a 4 byte.
 - Il profilo GBA occupa quindi circa 1,6 KB per connessione. Quattro connessioni stanno nel budget da 8 KB del manifest, non di più.
+
+Aggiornamento (livello 2, novembre 2026): analisi completa e correzioni in [kernel-audit.md](kernel-audit.md), sezione 4.
+- Manifest con `deps`: `plan` calcola l'ordine di attivazione (risolve il punto "ordine fisso nel manifest" della sezione 10) e rifiuta dipendenze mancanti, cicli e nomi duplicati.
+- Dipendenze dichiarate: memoria → CPU; GPU generica → memoria; GPU esterna → GPU generica; swap → storage e crittografia.
+- `Stats` (accettate, completate, rifiutate) nel trait `Microkernel`, con default a zero.
+- Ogni microkernel ha ora stop e stato `Stopped`, compresi GPU, input e audio che prima non lo avevano.

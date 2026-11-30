@@ -41,8 +41,9 @@ fn gpu_due_istanze_hanno_vram_separate() {
 #[test]
 fn gpu_comando_fuori_vram_senza_effetti() {
     let mut g = Gpu::new(4, 4);
-    g.submit(Cmd::Fill { offset: 2, len: 4, value: 5 }).unwrap();
-    assert_eq!(g.run(), Err(GpuError::OutOfVram));
+    // Rifiutato già all'invio: non entra in coda.
+    assert_eq!(g.submit(Cmd::Fill { offset: 2, len: 4, value: 5 }), Err(GpuError::OutOfVram));
+    assert_eq!(g.run(), Ok(0));
     assert_eq!(g.vram(), &[0, 0, 0, 0]);
 }
 

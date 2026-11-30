@@ -87,14 +87,14 @@ fn swap_blocchi_liberabili_e_doppia_liberazione() {
     assert_eq!(sw.page_out(&vec![5u8; PAGE_BYTES]), Err(SwapError::NoFreeBlock));
     sw.free_page(b).unwrap();
     assert!(sw.page_out(&vec![5u8; PAGE_BYTES]).is_ok());
-    // il blocco è di nuovo occupato: liberarlo due volte alla fine satura la coda
+    // il blocco è di nuovo occupato: la seconda liberazione è rilevata
     assert!(sw.free_page(0).is_ok());
-    assert_eq!(sw.free_page(0), Err(SwapError::NoFreeBlock));
+    assert_eq!(sw.free_page(0), Err(SwapError::BadBlock));
 }
 
 #[test]
 fn driver_status_segue_lo_stop() {
-    let m = Manifest { name: "d", kind: Kind::Gpu, archs: &[Arch::Gba], required: true, bytes: 1, queue_depth: 1 };
+    let m = Manifest { name: "d", kind: Kind::Gpu, archs: &[Arch::Gba], required: true, bytes: 1, queue_depth: 1, deps: &[] };
     let mut d = Driver::new(m);
     assert_eq!(d.status(), Status::Ready);
     d.stop();
