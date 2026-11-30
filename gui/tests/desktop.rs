@@ -239,3 +239,18 @@ fn notice_banner_shows_and_clears_on_input() {
     s.press(160, 200);
     assert_eq!(s.notice(), "");
 }
+
+#[test]
+fn tab_char_cycles_windows_when_app_ignores_it() {
+    let mut s = Shell::new(&ICONS, 320, 240);
+    s.key(Key::A); // FILE
+    s.key(Key::Start);
+    s.key(Key::Right);
+    s.key(Key::A); // TERM in cima
+    s.key(Key::Start);
+    s.key(Key::Right);
+    s.key(Key::A); // WEB in cima
+    assert_eq!(s.wm.top().unwrap().app, 4);
+    s.text(haiku_gui::input::ch::TAB);
+    assert_ne!(s.wm.top().unwrap().app, 4, "Tab cambia finestra");
+}

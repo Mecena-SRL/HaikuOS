@@ -180,6 +180,10 @@ impl Shell {
         if c == 0x1B {
             self.desk = true;
         } else if let Some(w) = self.wm.top() {
+            if c == crate::input::ch::TAB && !self.wants_tab(w.app) {
+                // Tab che l'app non usa: cambia finestra, come Select.
+                return self.key(Key::Select);
+            }
             self.app_text(w.app, c);
         }
         Event::None
@@ -206,6 +210,11 @@ impl Shell {
             _ => {}
         }
         Event::None
+    }
+
+    /// App che usano Tab (completamento, cambio riquadro): le altre lo lasciano al cambio finestra.
+    fn wants_tab(&self, _app: u8) -> bool {
+        false
     }
 
     /// Stato iniziale di un'app appena aperta.
