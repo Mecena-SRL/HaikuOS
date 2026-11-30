@@ -4,11 +4,14 @@
 //! Tutto `no_std` e senza allocazione. Regole e scelte: `docs/napoletane.md`.
 #![cfg_attr(not(test), no_std)]
 
+pub mod ai;
 pub mod briscola;
 pub mod card;
 pub mod game;
 pub mod presa;
+pub mod net;
 pub mod rules;
+pub mod session;
 
 pub use card::{Card, CardSet, Rng, Suit};
 pub use game::{Config, Game, GameKind, Match};
