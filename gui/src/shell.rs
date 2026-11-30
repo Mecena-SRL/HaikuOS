@@ -2,6 +2,7 @@
 use crate::apps::{Calc, Chess, Disk, FileView, Term, FILES, HOME, SCRIPT, TEXT_ROWS, THEMES};
 use crate::console::Console;
 use crate::files::Fm;
+use crate::settings::{Prefs, Settings, SysInfo, Target, PREFS_LEN};
 use sysapps::vfs::{Id, Vfs, ROOT};
 use crate::chess;
 use sysapps::browser::{parse_line, Browser, Line};
@@ -76,6 +77,11 @@ pub struct Shell {
     pub con: Console,
     /// File manager (cartella, selezione, appunti).
     pub fm: Fm,
+    /// Preferenze salvate (lingua, fuso, utente, mouse, animazioni) e app Impostazioni.
+    pub prefs: Prefs,
+    pub set: Settings,
+    /// Dati del sistema per il pannello SISTEMA (li imposta il kernel).
+    pub sys: SysInfo,
     pub files: FileView,
     /// File mostrati da FILE: quelli incorporati, o quelli letti dal disco.
     pub files_list: &'static [(&'static str, &'static str)],
@@ -122,6 +128,9 @@ impl Shell {
             fs: Vfs::new(),
             con: Console::new(),
             fm: Fm::new(),
+            prefs: Prefs::new(),
+            set: Settings::new(),
+            sys: SysInfo { screen_w: w, screen_h: h, scale: 1, ram_mb: 0, cpu_mhz: 0, disk: false, storage: false },
             files: FileView::new(),
             files_list: FILES,
             browser: Browser::new(),
@@ -208,7 +217,42 @@ impl Shell {
 
     /// L'app attiva vuole Esc (annulla una rinomina, una conferma...) invece di tornare al desktop.
     fn captures_esc(&self, app: u8) -> bool {
-        app == APP_FILE && self.fm.captures_esc()
+        (app == APP_FILE && self.fm.captures_esc()) || (app == APP_SET && self.set.captures_esc())
+    }
+
+    /// Preferenze lette dallo storage. False se il formato non è valido (restano i predefiniti).
+    pub fn load_prefs(&mut self, b: &[u8]) -> bool {
+        match Prefs::decode(b) {
+            Some((p, theme)) => {
+                self.prefs = p;
+                self.theme = theme;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Preferenze codificate per lo storage (tema compreso).
+    pub fn prefs_bytes(&self, out: &mut [u8; PREFS_LEN]) -> usize {
+        self.prefs.encode(self.theme, out)
+    }
+
+    /// Richiesta di salvataggio dalle Impostazioni (Salva o Ctrl+S): il kernel la prende una volta.
+    pub fn take_save(&mut self) -> bool {
+        core::mem::take(&mut self.set.save_req)
+    }
+
+    /// Esito del salvataggio, con banner.
+    pub fn saved(&mut self, ok: bool) {
+        self.set.saved(ok);
+        let l = self.prefs.lang;
+        self.notify(crate::settings::tr(l, if ok { "Impostazioni salvate" } else { "Salvataggio non riuscito" }, if ok { "Settings saved" } else { "Save failed" }));
+    }
+
+    /// Orologio della barra da ora UTC (RTC), con il fuso delle preferenze.
+    pub fn set_clock_utc(&mut self, h: u8, m: u8) {
+        let (h, m) = self.prefs.local(h, m);
+        self.set_clock(h, m);
     }
 
     /// F2: rinomina nel file manager attivo, altrove cambia tema.
@@ -310,7 +354,7 @@ impl Shell {
 
     /// App che usano Tab (completamento, cambio riquadro): le altre lo lasciano al cambio finestra.
     fn wants_tab(&self, app: u8) -> bool {
-        app == APP_TERM
+        app == APP_TERM || app == APP_SET
     }
 
     /// Stato iniziale di un'app appena aperta.
@@ -363,7 +407,10 @@ impl Shell {
             }
             APP_TERM => self.con.text(c, &mut self.fs),
             3 => self.calc.key(c),
-            6 if c == 0x0D => self.next_theme(),
+            APP_SET => {
+                let a = self.area_of(app);
+                self.set.text(c, &mut Target { prefs: &mut self.prefs, theme: &mut self.theme }, a);
+            }
             4 => match c {
                 0x0D => {
                     if self.browser.follow(&Disk, self.bsel).is_ok() {
@@ -419,6 +466,11 @@ impl Shell {
         if app == APP_FILE {
             let a = self.area_of(app);
             self.fm.key(k, &mut self.fs, a);
+            return;
+        }
+        if app == APP_SET {
+            let a = self.area_of(app);
+            self.set.key(k, &mut Target { prefs: &mut self.prefs, theme: &mut self.theme }, a);
             return;
         }
         match (app, k) {
@@ -689,6 +741,9 @@ impl Shell {
         if app == APP_FILE {
             let a = self.area_of(app);
             self.fm.tap(x, y, &mut self.fs, a);
+        } else if app == APP_SET {
+            let a = self.area_of(app);
+            self.set.tap(x, y, &mut Target { prefs: &mut self.prefs, theme: &mut self.theme }, a);
         }
     }
 
