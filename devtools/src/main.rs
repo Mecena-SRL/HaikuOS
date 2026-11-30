@@ -5,7 +5,7 @@ use devtools::{build, graph, install, manifest::{Manifest, Package}};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const USO: &str = "uso: hdev build <arch> <dir>... | hdev install <repo-git|cartella> <prefix> [haiku.toml]";
+const USO: &str = "uso: hdev build <arch> <dir>... | hdev install <repo-git|cartella> <prefix> [haiku.toml] | hdev deepseek key (chiave letta da stdin)";
 
 fn main() {
     if let Err(e) = real_main() {
@@ -18,6 +18,7 @@ fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["build", arch, dirs @ ..] if !dirs.is_empty() => build_cmd(arch, dirs),
+        ["deepseek", "key"] => deepseek_key_cmd(),
         ["install", src, prefix] => install_cmd(src, prefix, None),
         ["install", src, prefix, manifest] => install_cmd(src, prefix, Some(manifest)),
         _ => Err(USO.into()),
@@ -53,5 +54,18 @@ fn install_cmd(src: &str, prefix: &str, manifest: Option<&str>) -> Result<(), St
     let _ = std::fs::remove_dir_all(&work);
     let dest = result?;
     println!("hdev: installato {}", dest.display());
+    Ok(())
+}
+
+/// Legge la chiave da stdin (una riga) e la salva per Hermes in `$HERMES_HOME` o `~/.hermes`.
+fn deepseek_key_cmd() -> Result<(), String> {
+    let home = match std::env::var_os("HERMES_HOME") {
+        Some(h) => std::path::PathBuf::from(h),
+        None => std::path::PathBuf::from(std::env::var_os("HOME").ok_or("HOME non impostata")?).join(".hermes"),
+    };
+    let mut key = String::new();
+    std::io::stdin().read_line(&mut key).map_err(|e| e.to_string())?;
+    let file = devtools::deepseek::set_key(&home, key.trim())?;
+    println!("hdev: chiave DeepSeek salvata in {}", file.display());
     Ok(())
 }
