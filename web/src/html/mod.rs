@@ -2,3 +2,6 @@
 
 pub mod entities;
 pub mod tokenizer;
+pub mod tree;
+
+pub use tree::{parse, parse_with_errors};
