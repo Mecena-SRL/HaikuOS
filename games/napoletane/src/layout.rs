@@ -84,9 +84,10 @@ impl Layout {
         let cw = ch * 62 / 100;
         let gap = (h / 60).max(2);
         let small_h = ch * 55 / 100;
-        let table = R::new(w * 18 / 100, bar_h + small_h + gap * 3, w * 64 / 100, h - bar_h - small_h - ch - gap * 8);
-        let deck = R::new(gap * 3, table.y + table.h / 2 - ch / 2, cw, ch);
-        let status = R::new(0, h - ch - gap * 5, w, gap * 3);
+        let table = R::new(w * 18 / 100, bar_h + small_h + gap * 3, w * 64 / 100, h - bar_h - small_h - ch - gap * 12);
+        // Mazzo in basso a sinistra, accanto alla mano (i giochi col mazzo hanno al massimo 3 carte in mano).
+        let deck = R::new(gap * 3, h - ch - gap * 2, cw, ch);
+        let status = R::new(0, table.y + table.h + gap, w, gap * 3);
         Layout { w, h, bar: R::new(0, 0, w, bar_h), cw, ch, table, deck, status }
     }
 
@@ -173,9 +174,9 @@ impl Layout {
         }
     }
 
-    /// Carta di briscola scoperta, di traverso sotto il mazzo.
+    /// Carta di briscola scoperta, sporgente da sotto il mazzo.
     pub fn trump(&self) -> R {
-        R::new(self.deck.x + self.cw / 3, self.deck.y + self.ch / 2 - self.cw / 2, self.ch, self.cw)
+        R::new(self.deck.x + self.cw + self.gap(), self.deck.y, self.cw, self.ch)
     }
 
     /// Riquadro centrale per menu, regole e riepiloghi.

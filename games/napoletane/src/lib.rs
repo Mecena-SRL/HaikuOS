@@ -18,3 +18,8 @@ pub mod session;
 pub use card::{Card, CardSet, Rng, Suit};
 pub use game::{Config, Game, GameKind, Match};
 pub use rules::{Event, Move, MoveList, PlayError, Rules};
+
+#[cfg(feature = "view")]
+pub mod art;
+#[cfg(feature = "view")]
+pub mod view;
