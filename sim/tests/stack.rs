@@ -16,7 +16,7 @@ const B_MAC: [u8; 6] = [2, 0, 0, 0, 0, 2];
 #[test]
 fn memoria_fermata_non_alloca_ne_scrive() {
     let mut m = MemoryKernel::new(2, 0, 4, 1);
-    m.set_quota(0, 2);
+    m.set_quota(0, 2).unwrap();
     let h = m.alloc(0, Pool::Ram).unwrap();
     m.halt();
     assert_eq!(m.status(), Status::Stopped);
@@ -49,7 +49,7 @@ fn crittografia_ferma_non_cifra() {
 fn monolite_sceglie_la_gpu_pronta() {
     let g1 = Gpu::new(4, 1);
     let g2 = Gpu::new(4, 1);
-    let m = Manifest { name: "x", kind: Kind::Gpu, archs: &[Arch::Gba], required: true, bytes: 1, queue_depth: 1 };
+    let m = Manifest { name: "x", kind: Kind::Gpu, archs: &[Arch::Gba], required: true, bytes: 1, queue_depth: 1, deps: &[] };
     let mut d = Driver::new(m);
     d.stop();
     let ks: Vec<&dyn Microkernel> = vec![&d, &g2];

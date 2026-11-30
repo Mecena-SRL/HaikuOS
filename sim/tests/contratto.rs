@@ -11,7 +11,7 @@ use haiku_alloc_sim::swap::{Swap, SWAP_MANIFEST};
 const ALL: &[Arch] = &[Arch::Gba, Arch::Arm64, Arch::X86_64];
 
 fn m(name: &'static str) -> Manifest {
-    Manifest { name, kind: haiku_alloc_sim::resource::Kind::Gpu, archs: ALL, required: true, bytes: 1, queue_depth: 1 }
+    Manifest { name, kind: haiku_alloc_sim::resource::Kind::Gpu, archs: ALL, required: true, bytes: 1, queue_depth: 1, deps: &[] }
 }
 
 #[test]
