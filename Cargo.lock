@@ -410,6 +410,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-memiso"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-setup"
 version = "0.1.0"
 dependencies = [

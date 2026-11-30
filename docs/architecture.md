@@ -190,3 +190,4 @@ Regola: ogni architettura dichiara ciò che supporta. Ciò che manca si rifiuta 
 - `elfload` valida e copia un ELF32 i386, ma non esegue nulla da solo.
 - Il salto all'entry passa da `entry_checked` con `Isolation::Memory`. Oggi nessun chiamante lo usa: serve prima la gestione della memoria che isola il programma.
 - Hermes e le app non vengono eseguiti finché questa regola non cambia.
+- `memiso` (v1): struttura di tabella di pagine per un programma (pagine utente, niente sovrapposizioni, niente spazio kernel). Non è ancora attiva: il kernel dovrà caricarla in CR3 e provarla in QEMU prima di concedere `Isolation::Memory`.
