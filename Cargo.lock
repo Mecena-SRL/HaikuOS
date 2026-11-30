@@ -405,6 +405,7 @@ version = "0.1.0"
 name = "haiku-kernel"
 version = "0.1.0"
 dependencies = [
+ "haiku-memiso",
  "haiku-setup",
  "haiku-shell",
 ]

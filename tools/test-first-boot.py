@@ -67,4 +67,5 @@ for need in ("hostname=haiku-box", "language=it", "timezone=Europe/Rome",
              "admin=ivan", "admin_password=pbkdf2-sha256$600000$"):
     assert need in cfg, f"manca {need}"
 assert PASSWORD not in log, "la password compare in chiaro"
-print("OK: primo avvio e shell verificati in QEMU, password solo come hash")
+assert "paging: OK" in log, "paginazione non verificata"
+print("OK: paginazione, primo avvio e shell verificati in QEMU, password solo come hash")
