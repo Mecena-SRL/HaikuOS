@@ -191,3 +191,4 @@ Regola: ogni architettura dichiara ciò che supporta. Ciò che manca si rifiuta 
 - Il salto all'entry passa da `entry_checked` con `Isolation::Memory`. Oggi nessun chiamante lo usa: serve prima la gestione della memoria che isola il programma.
 - Hermes e le app non vengono eseguiti finché questa regola non cambia.
 - `memiso` (v1): struttura di tabella di pagine per un programma (pagine utente, niente sovrapposizioni, niente spazio kernel). Non è ancora attiva: il kernel dovrà caricarla in CR3 e provarla in QEMU prima di concedere `Isolation::Memory`.
+- Prova in QEMU (`kernel/src/paging.rs`): il kernel accende la paginazione con identità 0..4 MiB e una pagina utente a 0x00400000 che punta a uno slot. Una scrittura utente arriva allo slot. `tools/test-first-boot.py` verifica `paging: OK`. Isolation::Memory resta non concessa: nessun programma gira ancora nella pagina utente.
