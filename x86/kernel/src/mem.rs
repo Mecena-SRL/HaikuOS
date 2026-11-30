@@ -23,10 +23,27 @@ pub fn usable() -> u64 {
 type Phys = haiku_memcore::Buddy<1024, 17>;
 static mut PHYS: Phys = Phys::new();
 
-/// Riempie l'allocatore con le regioni utili della mappa BIOS (pagine da 4 KB).
-/// Solo la prima parte di RAM sotto 256 MB, il resto viene ignorato.
+extern "C" {
+    /// Fine dell'immagine del kernel (testo, dati, bss con heap, stack): dal linker.
+    static __stack_top: u8;
+}
+
+/// Prima pagina che l'allocatore può dare. Sotto restano, in uso:
+/// - 0..1 MB: IVT/BIOS, mappa E820 a 0x0A00, tabelle di pagina attive a 0x1000..0x5000,
+///   stage 2 e il suo stack a 0x90000, memoria video;
+/// - 1 MB..`__stack_top`: l'immagine del kernel, heap da 2 MB compreso.
+/// Senza questo limite la mappa BIOS li dichiara "utilizzabili" e il primo `alloc_pages`
+/// potrebbe restituire la PML4 o il codice del kernel.
+fn first_free_page() -> usize {
+    let end = unsafe { core::ptr::addr_of!(__stack_top) as usize };
+    end.max(0x10_0000).div_ceil(4096)
+}
+
+/// Riempie l'allocatore con le regioni utili della mappa BIOS (pagine da 4 KB), escluse le
+/// pagine in uso (vedi `first_free_page`). Solo la RAM sotto 256 MB, il resto viene ignorato.
 pub fn init_phys() -> usize {
     let mut pages = 0usize;
+    let low = first_free_page();
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
         let phys = &mut *core::ptr::addr_of_mut!(PHYS);
@@ -38,7 +55,7 @@ pub fn init_phys() -> usize {
             if kind != 1 {
                 continue;
             }
-            let first = (base as usize).div_ceil(4096);
+            let first = (base as usize).div_ceil(4096).max(low);
             let end = ((base + len) as usize / 4096).min(Phys::PAGES);
             if end > first {
                 phys.release(first, end - first);

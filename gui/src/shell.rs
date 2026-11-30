@@ -1,5 +1,8 @@
 //! Scrivania: icone, finestre, menu, pannello, regole di input. Nessun disegno qui.
 use crate::apps::{Calc, Chess, Disk, FileView, Term, FILES, HOME, SCRIPT, TEXT_ROWS, THEMES};
+use crate::console::Console;
+use crate::files::Fm;
+use sysapps::vfs::{Id, Vfs, ROOT};
 use crate::chess;
 use sysapps::browser::{parse_line, Browser, Line};
 use sysapps::editor::Editor;
@@ -16,6 +19,12 @@ pub const QMAX: usize = 12;
 pub const NMAX: usize = 32;
 /// Voci mostrate nel menu.
 pub const MENU_MAX: usize = 10;
+/// Nodi del file system della scrivania (cartelle e file).
+pub const FS_N: usize = 64;
+/// Id delle app di sistema con logica propria.
+pub const APP_FILE: u8 = 1;
+pub const APP_TERM: u8 = 2;
+pub const APP_SET: u8 = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Icon {
@@ -61,7 +70,12 @@ pub struct Shell {
     /// Trascinamento in corso: app, offset del puntatore dall'angolo della finestra.
     drag: Option<(u8, i32, i32)>,
     pub calc: Calc,
-    pub term: Term,
+    /// File system in memoria condiviso da FILE e TERMINALE.
+    pub fs: Vfs<FS_N>,
+    /// Terminale (scrollback, cronologia, cartella corrente).
+    pub con: Console,
+    /// File manager (cartella, selezione, appunti).
+    pub fm: Fm,
     pub files: FileView,
     /// File mostrati da FILE: quelli incorporati, o quelli letti dal disco.
     pub files_list: &'static [(&'static str, &'static str)],
@@ -88,8 +102,8 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub const fn new(icons: &'static [Icon], w: i32, h: i32) -> Shell {
-        Shell {
+    pub fn new(icons: &'static [Icon], w: i32, h: i32) -> Shell {
+        let mut s = Shell {
             icons,
             sel: 0,
             wm: Wm::new(),
@@ -105,7 +119,9 @@ impl Shell {
             msel: 0,
             drag: None,
             calc: Calc::new(),
-            term: Term::new(),
+            fs: Vfs::new(),
+            con: Console::new(),
+            fm: Fm::new(),
             files: FileView::new(),
             files_list: FILES,
             browser: Browser::new(),
@@ -121,6 +137,85 @@ impl Shell {
             doc_sel: 0,
             board: chess::Board::empty(),
             chess: Chess::new(),
+        };
+        s.seed_fs();
+        s
+    }
+
+    /// Albero iniziale: /home con i file di sistema e due cartelle vuote, /sistema.
+    fn seed_fs(&mut self) {
+        let fs = &mut self.fs;
+        let home = fs.mkdir(ROOT, "home").unwrap_or(ROOT);
+        for (name, body) in FILES {
+            let _ = fs.add_file(home, name, body);
+        }
+        let _ = fs.mkdir(home, "documenti");
+        let _ = fs.mkdir(home, "immagini");
+        if let Ok(sys) = fs.mkdir(ROOT, "sistema") {
+            let _ = fs.add_file(sys, "versione.txt", "HaikuOS 0.1\nx86_64, desktop haiku-gui");
+        }
+        self.con.cwd = home;
+        self.fm.dir = home;
+    }
+
+    /// File letti dal disco: vanno in `/disco` (FILE, TERMINALE) e nel lettore.
+    pub fn mount_files(&mut self, files: &'static [(&'static str, &'static str)]) {
+        if files.is_empty() {
+            return;
+        }
+        self.files_list = files;
+        let Ok(d) = self.fs.mkdir(ROOT, "disco") else { return };
+        for (name, body) in files {
+            let _ = self.fs.add_file(d, name, body);
+        }
+    }
+
+    /// Titolo da mostrare per la finestra `i`: il terminale aggiunge la cartella corrente.
+    pub fn title<'b>(&self, i: usize, buf: &'b mut [u8; 48]) -> &'b str {
+        let Some(w) = self.wm.get(i) else { return "" };
+        let mut n = w.title.len().min(buf.len());
+        buf[..n].copy_from_slice(&w.title.as_bytes()[..n]);
+        if w.app == APP_TERM {
+            let mut pb = [0u8; 40];
+            let p = self.fs.path(self.con.cwd, &mut pb);
+            for &b in b" - ".iter().chain(p.as_bytes()) {
+                if n < buf.len() {
+                    buf[n] = b;
+                    n += 1;
+                }
+            }
+        }
+        core::str::from_utf8(&buf[..n]).unwrap_or("")
+    }
+
+    /// Righe di testo visibili nel contenuto della finestra dell'app.
+    pub fn rows_of(&self, app: u8) -> usize {
+        self.wm.find_app(app).and_then(|i| self.wm.get(i)).map_or(0, |w| (content(w.frame).h / crate::apps::LINE_H).max(0) as usize)
+    }
+
+    /// Cartella corrente del terminale (per il file manager e i test).
+    pub fn term_cwd(&self) -> Id {
+        self.con.cwd
+    }
+
+    /// Area del contenuto della finestra dell'app, con origine (0, 0): per layout e clic.
+    pub fn area_of(&self, app: u8) -> Rect {
+        self.wm.find_app(app).and_then(|i| self.wm.get(i)).map_or(Rect::new(0, 0, 0, 0), |w| {
+            let c = content(w.frame);
+            Rect::new(0, 0, c.w, c.h)
+        })
+    }
+
+    /// L'app attiva vuole Esc (annulla una rinomina, una conferma...) invece di tornare al desktop.
+    fn captures_esc(&self, app: u8) -> bool {
+        app == APP_FILE && self.fm.captures_esc()
+    }
+
+    /// F2: rinomina nel file manager attivo, altrove cambia tema.
+    pub fn f2(&mut self) {
+        match self.wm.top() {
+            Some(w) if !self.desk && w.app == APP_FILE => self.fm.start_rename(&self.fs),
+            _ => self.next_theme(),
         }
     }
 
@@ -177,9 +272,14 @@ impl Shell {
         if self.desk || self.wm.top().is_none() {
             return if c == 0x0D && !self.icons.is_empty() { self.launch(self.sel) } else { Event::None };
         }
-        if c == 0x1B {
+        let app = self.wm.top().map_or(0, |w| w.app);
+        if c == 0x1B && !self.captures_esc(app) {
             self.desk = true;
         } else if let Some(w) = self.wm.top() {
+            if c == crate::input::ch::TAB && !self.wants_tab(w.app) {
+                // Tab che l'app non usa: cambia finestra, come Select.
+                return self.key(Key::Select);
+            }
             self.app_text(w.app, c);
         }
         Event::None
@@ -206,6 +306,11 @@ impl Shell {
             _ => {}
         }
         Event::None
+    }
+
+    /// App che usano Tab (completamento, cambio riquadro): le altre lo lasciano al cambio finestra.
+    fn wants_tab(&self, app: u8) -> bool {
+        app == APP_TERM
     }
 
     /// Stato iniziale di un'app appena aperta.
@@ -252,9 +357,11 @@ impl Shell {
     fn app_text(&mut self, app: u8, c: u8) {
         match app {
             11 if c == 0x0D => self.chess_enter(),
-            1 if c == 0x0D => self.files.open = !self.files.open,
-            2 if c == 0x0D => self.term.enter(),
-            2 => self.term.type_char(c),
+            APP_FILE => {
+                let a = self.area_of(app);
+                self.fm.text(c, &mut self.fs, a);
+            }
+            APP_TERM => self.con.text(c, &mut self.fs),
             3 => self.calc.key(c),
             6 if c == 0x0D => self.next_theme(),
             4 => match c {
@@ -304,10 +411,17 @@ impl Shell {
 
     /// Frecce nell'app FILE: scelgono il file.
     fn app_key(&mut self, app: u8, k: Key) {
+        if app == APP_TERM {
+            let rows = self.rows_of(app);
+            self.con.key(k, rows);
+            return;
+        }
+        if app == APP_FILE {
+            let a = self.area_of(app);
+            self.fm.key(k, &mut self.fs, a);
+            return;
+        }
         match (app, k) {
-            (1, _) if self.files.open => {}
-            (1, Key::Up) if self.files.sel > 0 => self.files.sel -= 1,
-            (1, Key::Down) if self.files.sel + 1 < self.files_list.len() => self.files.sel += 1,
             (4, Key::Up) if self.bsel > 0 => {
                 self.bsel -= 1;
                 self.follow_sel();
@@ -554,7 +668,9 @@ impl Shell {
             }
             let c = content(f);
             if c.contains(x, y) {
-                return Event::Tap { app: w.app, x: x - c.x, y: y - c.y };
+                let (tx, ty) = (x - c.x, y - c.y);
+                self.app_tap(w.app, tx, ty);
+                return Event::Tap { app: w.app, x: tx, y: ty };
             }
             return Event::None;
         }
@@ -566,6 +682,14 @@ impl Shell {
             }
         }
         Event::None
+    }
+
+    /// Clic nel contenuto dell'app (coordinate relative al contenuto).
+    fn app_tap(&mut self, app: u8, x: i32, y: i32) {
+        if app == APP_FILE {
+            let a = self.area_of(app);
+            self.fm.tap(x, y, &mut self.fs, a);
+        }
     }
 
     /// Puntatore trascinato con il tasto premuto: sposta la finestra afferrata.

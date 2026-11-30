@@ -1,10 +1,10 @@
-// Lettura del file system minimale HAIKUFS1 (superblocco a LBA 2048).
+// Lettura del file system minimale HAIKUFS1 (superblocco a LBA 6144).
 // Formato: magic[8], u32 numero file, entry da 32 byte a partire da 16:
 //   nome[16], u32 lba iniziale, u32 dimensione in byte, 8 byte riservati.
 use crate::ata::read_sector;
 use crate::console;
 
-const SUPER_LBA: u32 = 2048;
+const SUPER_LBA: u32 = 6144;
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])

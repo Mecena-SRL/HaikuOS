@@ -1,0 +1,7 @@
+[package]
+name = "web"
+version = "0.1.0"
+edition = "2021"
+description = "Motore web di HaikuOS: URL WHATWG, HTTP/1.1, inflate, HTML5, CSS, layout, display list (no_std + alloc)"
+
+[dependencies]
