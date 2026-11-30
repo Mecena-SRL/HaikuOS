@@ -1,0 +1,1283 @@
+//! Parser URL secondo lo standard WHATWG (<https://url.spec.whatwg.org/>), "basic URL parser".
+//!
+//! Implementato: tutte le macchine a stati (schemi speciali, `file:`, percorsi opachi, URL relativi
+//! con base), insiemi di percent-encoding, host dominio/IPv4/IPv6/opaco, porte di default,
+//! normalizzazione di `.` e `..` (anche `%2e`), lettere di unità Windows, serializzazione.
+//! Domini non ASCII: minuscole + Punycode (RFC 3492). Manca la tabella di mappatura UTS #46
+//! completa (normalizzazione NFC, caratteri vietati IDNA): vedi `docs/browser-roadmap.md`.
+//! Mancano anche i setter con "state override" dell'API `URL` di JavaScript.
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlError {
+    /// Nessuno schema e nessuna base utilizzabile.
+    MissingScheme,
+    InvalidHost,
+    InvalidPort,
+    InvalidIpv4,
+    InvalidIpv6,
+    /// Credenziali presenti ma host vuoto (`http://user@/`).
+    HostMissing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Host {
+    Domain(String),
+    Ipv4(u32),
+    Ipv6([u16; 8]),
+    /// Host di schemi non speciali, percent-encoded ma non interpretato.
+    Opaque(String),
+    /// Host vuoto (`file:///`).
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Path {
+    /// Percorso a segmenti (`/a/b` = `["a", "b"]`).
+    List(Vec<String>),
+    /// Percorso opaco (`mailto:x@y`, `data:...`).
+    Opaque(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Url {
+    scheme: String,
+    username: String,
+    password: String,
+    host: Option<Host>,
+    port: Option<u16>,
+    path: Path,
+    query: Option<String>,
+    fragment: Option<String>,
+}
+
+/// Porta di default degli schemi speciali (`file` è speciale ma senza porta).
+pub fn default_port(scheme: &str) -> Option<u16> {
+    match scheme {
+        "http" | "ws" => Some(80),
+        "https" | "wss" => Some(443),
+        "ftp" => Some(21),
+        _ => None,
+    }
+}
+
+pub fn is_special(scheme: &str) -> bool {
+    matches!(scheme, "http" | "https" | "ws" | "wss" | "ftp" | "file")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Insiemi di percent-encoding (§1.3 dello standard).
+
+#[derive(Clone, Copy)]
+enum Set {
+    C0,
+    Fragment,
+    Query,
+    SpecialQuery,
+    Path,
+    Userinfo,
+}
+
+fn in_set(c: char, set: Set) -> bool {
+    let c0 = (c as u32) < 0x20 || (c as u32) > 0x7e;
+    match set {
+        Set::C0 => c0,
+        Set::Fragment => c0 || matches!(c, ' ' | '"' | '<' | '>' | '`'),
+        Set::Query => c0 || matches!(c, ' ' | '"' | '#' | '<' | '>'),
+        Set::SpecialQuery => in_set(c, Set::Query) || c == '\'',
+        Set::Path => in_set(c, Set::Query) || matches!(c, '?' | '^' | '`' | '{' | '}'),
+        Set::Userinfo => {
+            in_set(c, Set::Path) || matches!(c, '/' | ':' | ';' | '=' | '@' | '[' | '\\' | ']' | '|')
+        }
+    }
+}
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+fn encode_into(out: &mut String, c: char, set: Set) {
+    if in_set(c, set) {
+        let mut b = [0u8; 4];
+        for &byte in c.encode_utf8(&mut b).as_bytes() {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 15) as usize] as char);
+        }
+    } else {
+        out.push(c);
+    }
+}
+
+fn hexval(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Percent-decoding di byte (§1.3): `%XX` valido diventa un byte, il resto resta com'è.
+pub fn percent_decode(input: &str) -> Vec<u8> {
+    let b = input.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hexval(b[i + 1]), hexval(b[i + 2])) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// `application/x-www-form-urlencoded`: codifica di una coppia nome/valore per form e query.
+pub fn form_urlencode(out: &mut String, s: &str) {
+    for &b in s.as_bytes() {
+        match b {
+            b' ' => out.push('+'),
+            b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => out.push(b as char),
+            _ => {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 15) as usize] as char);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Host.
+
+fn forbidden_host(c: char) -> bool {
+    matches!(
+        c,
+        '\0' | '\t' | '\n' | '\r' | ' ' | '#' | '/' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '^' | '|'
+    )
+}
+
+fn forbidden_domain(c: char) -> bool {
+    forbidden_host(c) || (c as u32) <= 0x1f || c == '%' || c == '\u{7f}'
+}
+
+fn parse_host(input: &str, not_special: bool) -> Result<Host, UrlError> {
+    if let Some(rest) = input.strip_prefix('[') {
+        let inner = rest.strip_suffix(']').ok_or(UrlError::InvalidIpv6)?;
+        return parse_ipv6(inner).map(Host::Ipv6);
+    }
+    if not_special {
+        if input.chars().any(forbidden_host) {
+            return Err(UrlError::InvalidHost);
+        }
+        let mut s = String::new();
+        for c in input.chars() {
+            encode_into(&mut s, c, Set::C0);
+        }
+        return Ok(Host::Opaque(s));
+    }
+    let decoded = String::from_utf8_lossy(&percent_decode(input)).into_owned();
+    let ascii = domain_to_ascii(&decoded)?;
+    if ascii.chars().any(forbidden_domain) {
+        return Err(UrlError::InvalidHost);
+    }
+    if ends_in_number(&ascii) {
+        return parse_ipv4(&ascii).map(Host::Ipv4);
+    }
+    Ok(Host::Domain(ascii))
+}
+
+/// Versione ridotta di "domain to ASCII": minuscole e Punycode per le etichette non ASCII.
+fn domain_to_ascii(domain: &str) -> Result<String, UrlError> {
+    let mut out = String::new();
+    // Punti "ideografici" equivalenti (UTS #46).
+    let norm: String = domain
+        .chars()
+        .map(|c| if matches!(c, '\u{3002}' | '\u{ff0e}' | '\u{ff61}') { '.' } else { c })
+        .collect();
+    for (i, label) in norm.split('.').enumerate() {
+        if i > 0 {
+            out.push('.');
+        }
+        if label.is_ascii() {
+            out.push_str(&label.to_ascii_lowercase());
+        } else {
+            let lower: String = label.chars().flat_map(char::to_lowercase).collect();
+            out.push_str("xn--");
+            punycode_encode(&lower, &mut out).ok_or(UrlError::InvalidHost)?;
+        }
+    }
+    if out.is_empty() {
+        return Err(UrlError::InvalidHost);
+    }
+    Ok(out)
+}
+
+/// Codifica Punycode (RFC 3492 §6.3). `None` su overflow.
+pub fn punycode_encode(input: &str, out: &mut String) -> Option<()> {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    fn digit(d: u32) -> char {
+        (if d < 26 { b'a' + d as u8 } else { b'0' + (d - 26) as u8 }) as char
+    }
+    fn adapt(mut delta: u32, num: u32, first: bool) -> u32 {
+        delta /= if first { 700 } else { 2 };
+        delta += delta / num;
+        let mut k = 0;
+        while delta > ((BASE - TMIN) * TMAX) / 2 {
+            delta /= BASE - TMIN;
+            k += BASE;
+        }
+        k + (BASE - TMIN + 1) * delta / (delta + 38)
+    }
+    let cps: Vec<u32> = input.chars().map(|c| c as u32).collect();
+    let basic = cps.iter().filter(|&&c| c < 0x80).count() as u32;
+    for &c in cps.iter().filter(|&&c| c < 0x80) {
+        out.push(c as u8 as char);
+    }
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias, mut h) = (128u32, 0u32, 72u32, basic);
+    while (h as usize) < cps.len() {
+        let m = *cps.iter().filter(|&&c| c >= n).min()?;
+        delta = delta.checked_add((m - n).checked_mul(h + 1)?)?;
+        n = m;
+        for &c in &cps {
+            if c < n {
+                delta = delta.checked_add(1)?;
+            }
+            if c == n {
+                let mut q = delta;
+                let mut k = BASE;
+                loop {
+                    let t = if k <= bias { TMIN } else if k >= bias + TMAX { TMAX } else { k - bias };
+                    if q < t {
+                        break;
+                    }
+                    out.push(digit(t + (q - t) % (BASE - t)));
+                    q = (q - t) / (BASE - t);
+                    k += BASE;
+                }
+                out.push(digit(q));
+                bias = adapt(delta, h + 1, h == basic);
+                delta = 0;
+                h += 1;
+            }
+        }
+        delta += 1;
+        n += 1;
+    }
+    Some(())
+}
+
+fn ends_in_number(s: &str) -> bool {
+    let mut parts: Vec<&str> = s.split('.').collect();
+    if parts.last() == Some(&"") {
+        if parts.len() == 1 {
+            return false;
+        }
+        parts.pop();
+    }
+    let last = parts.last().copied().unwrap_or("");
+    if !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    parse_ipv4_number(last).is_some()
+}
+
+/// Numero IPv4: decimale, `0x` esadecimale, `0` ottale. Satura a `u64::MAX` (sempre fuori intervallo).
+fn parse_ipv4_number(mut s: &str) -> Option<u64> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut radix = 10;
+    if s.len() >= 2 && (s.starts_with("0x") || s.starts_with("0X")) {
+        s = &s[2..];
+        radix = 16;
+    } else if s.len() >= 2 && s.starts_with('0') {
+        s = &s[1..];
+        radix = 8;
+    }
+    if s.is_empty() {
+        return Some(0);
+    }
+    let mut v: u64 = 0;
+    for c in s.chars() {
+        let d = c.to_digit(radix)? as u64;
+        v = v.saturating_mul(radix as u64).saturating_add(d);
+    }
+    Some(v)
+}
+
+fn parse_ipv4(s: &str) -> Result<u32, UrlError> {
+    let mut parts: Vec<&str> = s.split('.').collect();
+    if parts.last() == Some(&"") && parts.len() > 1 {
+        parts.pop();
+    }
+    if parts.len() > 4 {
+        return Err(UrlError::InvalidIpv4);
+    }
+    let mut nums = Vec::with_capacity(4);
+    for p in &parts {
+        nums.push(parse_ipv4_number(p).ok_or(UrlError::InvalidIpv4)?);
+    }
+    let (last, init) = nums.split_last().ok_or(UrlError::InvalidIpv4)?;
+    if init.iter().any(|&n| n > 255) {
+        return Err(UrlError::InvalidIpv4);
+    }
+    if *last >= 256u64.pow(5 - nums.len() as u32) {
+        return Err(UrlError::InvalidIpv4);
+    }
+    let mut v = *last;
+    for (i, &n) in init.iter().enumerate() {
+        v += n << (8 * (3 - i));
+    }
+    Ok(v as u32)
+}
+
+fn parse_ipv6(input: &str) -> Result<[u16; 8], UrlError> {
+    let e = UrlError::InvalidIpv6;
+    let c: Vec<char> = input.chars().collect();
+    let at = |i: usize| c.get(i).copied();
+    let mut addr = [0u16; 8];
+    let mut piece = 0usize;
+    let mut compress: Option<usize> = None;
+    let mut p = 0usize;
+    if at(0) == Some(':') {
+        if at(1) != Some(':') {
+            return Err(e);
+        }
+        p += 2;
+        piece += 1;
+        compress = Some(piece);
+    }
+    while p < c.len() {
+        if piece == 8 {
+            return Err(e);
+        }
+        if c[p] == ':' {
+            if compress.is_some() {
+                return Err(e);
+            }
+            p += 1;
+            piece += 1;
+            compress = Some(piece);
+            continue;
+        }
+        let (mut value, mut length) = (0u32, 0);
+        while length < 4 && at(p).map_or(false, |x| x.is_ascii_hexdigit()) {
+            value = value * 16 + c[p].to_digit(16).unwrap();
+            p += 1;
+            length += 1;
+        }
+        if at(p) == Some('.') {
+            if length == 0 {
+                return Err(e);
+            }
+            p -= length;
+            if piece > 6 {
+                return Err(e);
+            }
+            let mut seen = 0;
+            while p < c.len() {
+                let mut v4: Option<u32> = None;
+                if seen > 0 {
+                    if c[p] == '.' && seen < 4 {
+                        p += 1;
+                    } else {
+                        return Err(e);
+                    }
+                }
+                if !at(p).map_or(false, |x| x.is_ascii_digit()) {
+                    return Err(e);
+                }
+                while let Some(d) = at(p).and_then(|x| x.to_digit(10)) {
+                    v4 = match v4 {
+                        None => Some(d),
+                        Some(0) => return Err(e),
+                        Some(v) => Some(v * 10 + d),
+                    };
+                    if v4.unwrap() > 255 {
+                        return Err(e);
+                    }
+                    p += 1;
+                }
+                addr[piece] = (addr[piece] << 8) | v4.unwrap() as u16;
+                seen += 1;
+                if seen == 2 || seen == 4 {
+                    piece += 1;
+                }
+            }
+            if seen != 4 {
+                return Err(e);
+            }
+            break;
+        } else if at(p) == Some(':') {
+            p += 1;
+            if p >= c.len() {
+                return Err(e);
+            }
+        } else if p < c.len() {
+            return Err(e);
+        }
+        addr[piece] = value as u16;
+        piece += 1;
+    }
+    if let Some(cp) = compress {
+        let mut swaps = piece - cp;
+        piece = 7;
+        while piece != 0 && swaps > 0 {
+            addr.swap(piece, cp + swaps - 1);
+            piece -= 1;
+            swaps -= 1;
+        }
+    } else if piece != 8 {
+        return Err(e);
+    }
+    Ok(addr)
+}
+
+impl fmt::Display for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Host::Domain(s) | Host::Opaque(s) => f.write_str(s),
+            Host::Empty => Ok(()),
+            Host::Ipv4(v) => write!(f, "{}.{}.{}.{}", v >> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255),
+            Host::Ipv6(a) => {
+                // Comprime la sequenza di zeri più lunga (almeno due pezzi).
+                let (mut best, mut best_len, mut i) = (None, 1, 0);
+                while i < 8 {
+                    if a[i] == 0 {
+                        let start = i;
+                        while i < 8 && a[i] == 0 {
+                            i += 1;
+                        }
+                        if i - start > best_len {
+                            best = Some(start);
+                            best_len = i - start;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                f.write_str("[")?;
+                let mut ignore0 = false;
+                for (i, piece) in a.iter().enumerate() {
+                    if ignore0 && *piece == 0 {
+                        continue;
+                    }
+                    ignore0 = false;
+                    if best == Some(i) {
+                        f.write_str(if i == 0 { "::" } else { ":" })?;
+                        ignore0 = true;
+                        continue;
+                    }
+                    write!(f, "{:x}", piece)?;
+                    if i != 7 {
+                        f.write_str(":")?;
+                    }
+                }
+                f.write_str("]")
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Macchina a stati.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum St {
+    SchemeStart,
+    Scheme,
+    NoScheme,
+    SpecialRelativeOrAuthority,
+    PathOrAuthority,
+    Relative,
+    RelativeSlash,
+    SpecialAuthoritySlashes,
+    SpecialAuthorityIgnoreSlashes,
+    Authority,
+    Host,
+    Port,
+    File,
+    FileSlash,
+    FileHost,
+    PathStart,
+    Path,
+    OpaquePath,
+    Query,
+    Fragment,
+}
+
+fn is_drive(a: Option<char>, b: Option<char>) -> bool {
+    matches!(a, Some(x) if x.is_ascii_alphabetic()) && matches!(b, Some(':' | '|'))
+}
+
+fn starts_with_drive(c: &[char]) -> bool {
+    c.len() >= 2 && is_drive(Some(c[0]), Some(c[1])) && (c.len() == 2 || matches!(c[2], '/' | '\\' | '?' | '#'))
+}
+
+fn is_normalized_drive(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+fn is_single_dot(s: &str) -> bool {
+    s == "." || s.eq_ignore_ascii_case("%2e")
+}
+
+fn is_double_dot(s: &str) -> bool {
+    matches!(s.to_ascii_lowercase().as_str(), ".." | ".%2e" | "%2e." | "%2e%2e")
+}
+
+impl Url {
+    /// Analizza un URL assoluto.
+    pub fn parse(input: &str) -> Result<Url, UrlError> {
+        Self::parse_with_base(input, None)
+    }
+
+    /// Risolve `input` rispetto a questo URL (come `new URL(input, base)`).
+    pub fn join(&self, input: &str) -> Result<Url, UrlError> {
+        Self::parse_with_base(input, Some(self))
+    }
+
+    pub fn parse_with_base(input: &str, base: Option<&Url>) -> Result<Url, UrlError> {
+        let trimmed = input.trim_matches(|c: char| (c as u32) <= 0x20);
+        let c: Vec<char> = trimmed.chars().filter(|&x| !matches!(x, '\t' | '\n' | '\r')).collect();
+        let len = c.len() as isize;
+        let at = |i: isize| if i >= 0 && i < len { Some(c[i as usize]) } else { None };
+        let remaining = |i: isize| if i + 1 < len { &c[(i + 1) as usize..] } else { &c[0..0] };
+
+        let mut url = Url {
+            scheme: String::new(),
+            username: String::new(),
+            password: String::new(),
+            host: None,
+            port: None,
+            path: Path::List(Vec::new()),
+            query: None,
+            fragment: None,
+        };
+        let mut state = St::SchemeStart;
+        let mut buf = String::new();
+        let mut at_seen = false;
+        let mut in_brackets = false;
+        let mut pw_seen = false;
+        let mut p: isize = 0;
+
+        loop {
+            let ch = at(p);
+            let special = is_special(&url.scheme);
+            match state {
+                St::SchemeStart => match ch {
+                    Some(x) if x.is_ascii_alphabetic() => {
+                        buf.push(x.to_ascii_lowercase());
+                        state = St::Scheme;
+                    }
+                    _ => {
+                        state = St::NoScheme;
+                        p -= 1;
+                    }
+                },
+                St::Scheme => match ch {
+                    Some(x) if x.is_ascii_alphanumeric() || matches!(x, '+' | '-' | '.') => {
+                        buf.push(x.to_ascii_lowercase());
+                    }
+                    Some(':') => {
+                        url.scheme = core::mem::take(&mut buf);
+                        if url.scheme == "file" {
+                            state = St::File;
+                        } else if is_special(&url.scheme) {
+                            if base.map_or(false, |b| b.scheme == url.scheme) {
+                                state = St::SpecialRelativeOrAuthority;
+                            } else {
+                                state = St::SpecialAuthoritySlashes;
+                            }
+                        } else if remaining(p).first() == Some(&'/') {
+                            state = St::PathOrAuthority;
+                            p += 1;
+                        } else {
+                            url.path = Path::Opaque(String::new());
+                            state = St::OpaquePath;
+                        }
+                    }
+                    _ => {
+                        buf.clear();
+                        state = St::NoScheme;
+                        p = -1;
+                    }
+                },
+                St::NoScheme => {
+                    let b = base.ok_or(UrlError::MissingScheme)?;
+                    let opaque = matches!(b.path, Path::Opaque(_));
+                    if opaque && ch != Some('#') {
+                        return Err(UrlError::MissingScheme);
+                    } else if opaque {
+                        url.scheme = b.scheme.clone();
+                        url.path = b.path.clone();
+                        url.query = b.query.clone();
+                        url.fragment = Some(String::new());
+                        state = St::Fragment;
+                    } else if b.scheme != "file" {
+                        state = St::Relative;
+                        p -= 1;
+                    } else {
+                        state = St::File;
+                        p -= 1;
+                    }
+                }
+                St::SpecialRelativeOrAuthority => {
+                    if ch == Some('/') && remaining(p).first() == Some(&'/') {
+                        state = St::SpecialAuthorityIgnoreSlashes;
+                        p += 1;
+                    } else {
+                        state = St::Relative;
+                        p -= 1;
+                    }
+                }
+                St::PathOrAuthority => {
+                    if ch == Some('/') {
+                        state = St::Authority;
+                    } else {
+                        state = St::Path;
+                        p -= 1;
+                    }
+                }
+                St::Relative => {
+                    let b = base.ok_or(UrlError::MissingScheme)?;
+                    url.scheme = b.scheme.clone();
+                    let special = is_special(&url.scheme);
+                    if ch == Some('/') || (special && ch == Some('\\')) {
+                        state = St::RelativeSlash;
+                    } else {
+                        url.username = b.username.clone();
+                        url.password = b.password.clone();
+                        url.host = b.host.clone();
+                        url.port = b.port;
+                        url.path = b.path.clone();
+                        url.query = b.query.clone();
+                        match ch {
+                            Some('?') => {
+                                url.query = Some(String::new());
+                                state = St::Query;
+                            }
+                            Some('#') => {
+                                url.fragment = Some(String::new());
+                                state = St::Fragment;
+                            }
+                            Some(_) => {
+                                url.query = None;
+                                url.shorten_path();
+                                state = St::Path;
+                                p -= 1;
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                St::RelativeSlash => {
+                    if special && matches!(ch, Some('/' | '\\')) {
+                        state = St::SpecialAuthorityIgnoreSlashes;
+                    } else if ch == Some('/') {
+                        state = St::Authority;
+                    } else {
+                        let b = base.ok_or(UrlError::MissingScheme)?;
+                        url.username = b.username.clone();
+                        url.password = b.password.clone();
+                        url.host = b.host.clone();
+                        url.port = b.port;
+                        state = St::Path;
+                        p -= 1;
+                    }
+                }
+                St::SpecialAuthoritySlashes => {
+                    state = St::SpecialAuthorityIgnoreSlashes;
+                    if ch == Some('/') && remaining(p).first() == Some(&'/') {
+                        p += 1;
+                    } else {
+                        p -= 1;
+                    }
+                }
+                St::SpecialAuthorityIgnoreSlashes => {
+                    if !matches!(ch, Some('/' | '\\')) {
+                        state = St::Authority;
+                        p -= 1;
+                    }
+                }
+                St::Authority => {
+                    if ch == Some('@') {
+                        if at_seen {
+                            buf.insert_str(0, "%40");
+                        }
+                        at_seen = true;
+                        for x in buf.chars() {
+                            if x == ':' && !pw_seen {
+                                pw_seen = true;
+                                continue;
+                            }
+                            let target = if pw_seen { &mut url.password } else { &mut url.username };
+                            encode_into(target, x, Set::Userinfo);
+                        }
+                        buf.clear();
+                    } else if matches!(ch, None | Some('/' | '?' | '#')) || (special && ch == Some('\\')) {
+                        if at_seen && buf.is_empty() {
+                            return Err(UrlError::HostMissing);
+                        }
+                        p -= buf.chars().count() as isize + 1;
+                        buf.clear();
+                        state = St::Host;
+                    } else {
+                        buf.push(ch.unwrap());
+                    }
+                }
+                St::Host => {
+                    if ch == Some(':') && !in_brackets {
+                        if buf.is_empty() {
+                            return Err(UrlError::InvalidHost);
+                        }
+                        url.host = Some(parse_host(&buf, !special)?);
+                        buf.clear();
+                        state = St::Port;
+                    } else if matches!(ch, None | Some('/' | '?' | '#')) || (special && ch == Some('\\')) {
+                        p -= 1;
+                        if special && buf.is_empty() {
+                            return Err(UrlError::InvalidHost);
+                        }
+                        url.host = Some(if buf.is_empty() { Host::Empty } else { parse_host(&buf, !special)? });
+                        buf.clear();
+                        state = St::PathStart;
+                    } else {
+                        let x = ch.unwrap();
+                        if x == '[' {
+                            in_brackets = true;
+                        }
+                        if x == ']' {
+                            in_brackets = false;
+                        }
+                        buf.push(x);
+                    }
+                }
+                St::Port => match ch {
+                    Some(x) if x.is_ascii_digit() => buf.push(x),
+                    x if matches!(x, None | Some('/' | '?' | '#')) || (special && x == Some('\\')) => {
+                        if !buf.is_empty() {
+                            let port: u32 = buf
+                                .bytes()
+                                .try_fold(0u32, |a, d| a.checked_mul(10)?.checked_add((d - b'0') as u32))
+                                .ok_or(UrlError::InvalidPort)?;
+                            if port > 65535 {
+                                return Err(UrlError::InvalidPort);
+                            }
+                            let port = port as u16;
+                            url.port = if default_port(&url.scheme) == Some(port) { None } else { Some(port) };
+                            buf.clear();
+                        }
+                        state = St::PathStart;
+                        p -= 1;
+                    }
+                    _ => return Err(UrlError::InvalidPort),
+                },
+                St::File => {
+                    url.scheme = String::from("file");
+                    url.host = Some(Host::Empty);
+                    if matches!(ch, Some('/' | '\\')) {
+                        state = St::FileSlash;
+                    } else if let Some(b) = base.filter(|b| b.scheme == "file") {
+                        url.host = b.host.clone();
+                        url.path = b.path.clone();
+                        url.query = b.query.clone();
+                        match ch {
+                            Some('?') => {
+                                url.query = Some(String::new());
+                                state = St::Query;
+                            }
+                            Some('#') => {
+                                url.fragment = Some(String::new());
+                                state = St::Fragment;
+                            }
+                            Some(_) => {
+                                url.query = None;
+                                if !starts_with_drive(&c[p as usize..]) {
+                                    url.shorten_path();
+                                } else {
+                                    url.path = Path::List(Vec::new());
+                                }
+                                state = St::Path;
+                                p -= 1;
+                            }
+                            None => {}
+                        }
+                    } else {
+                        state = St::Path;
+                        p -= 1;
+                    }
+                }
+                St::FileSlash => {
+                    if matches!(ch, Some('/' | '\\')) {
+                        state = St::FileHost;
+                    } else {
+                        if let Some(b) = base.filter(|b| b.scheme == "file") {
+                            url.host = b.host.clone();
+                            let rest = if p >= 0 && p <= len { &c[p as usize..] } else { &c[0..0] };
+                            if !starts_with_drive(rest) {
+                                if let Path::List(bp) = &b.path {
+                                    if let Some(first) = bp.first().filter(|s| is_normalized_drive(s)) {
+                                        url.path_list().push(first.clone());
+                                    }
+                                }
+                            }
+                        }
+                        state = St::Path;
+                        p -= 1;
+                    }
+                }
+                St::FileHost => {
+                    if matches!(ch, None | Some('/' | '\\' | '?' | '#')) {
+                        p -= 1;
+                        let bc: Vec<char> = buf.chars().collect();
+                        if bc.len() == 2 && is_drive(Some(bc[0]), Some(bc[1])) {
+                            state = St::Path;
+                        } else if buf.is_empty() {
+                            url.host = Some(Host::Empty);
+                            state = St::PathStart;
+                        } else {
+                            let mut h = parse_host(&buf, !special)?;
+                            if h == Host::Domain(String::from("localhost")) {
+                                h = Host::Empty;
+                            }
+                            url.host = Some(h);
+                            buf.clear();
+                            state = St::PathStart;
+                        }
+                    } else {
+                        buf.push(ch.unwrap());
+                    }
+                }
+                St::PathStart => {
+                    if special {
+                        state = St::Path;
+                        if !matches!(ch, Some('/' | '\\')) {
+                            p -= 1;
+                        }
+                    } else if ch == Some('?') {
+                        url.query = Some(String::new());
+                        state = St::Query;
+                    } else if ch == Some('#') {
+                        url.fragment = Some(String::new());
+                        state = St::Fragment;
+                    } else if ch.is_some() {
+                        state = St::Path;
+                        if ch != Some('/') {
+                            p -= 1;
+                        }
+                    }
+                }
+                St::Path => {
+                    let slashish = ch == Some('/') || (special && ch == Some('\\'));
+                    if ch.is_none() || slashish || matches!(ch, Some('?' | '#')) {
+                        if is_double_dot(&buf) {
+                            url.shorten_path();
+                            if !slashish {
+                                url.path_list().push(String::new());
+                            }
+                        } else if is_single_dot(&buf) && !slashish {
+                            url.path_list().push(String::new());
+                        } else if !is_single_dot(&buf) {
+                            if url.scheme == "file" && url.path_list().is_empty() {
+                                let bc: Vec<char> = buf.chars().collect();
+                                if bc.len() == 2 && is_drive(Some(bc[0]), Some(bc[1])) {
+                                    buf = alloc::format!("{}:", bc[0]);
+                                }
+                            }
+                            let seg = core::mem::take(&mut buf);
+                            url.path_list().push(seg);
+                        }
+                        buf.clear();
+                        if ch == Some('?') {
+                            url.query = Some(String::new());
+                            state = St::Query;
+                        } else if ch == Some('#') {
+                            url.fragment = Some(String::new());
+                            state = St::Fragment;
+                        }
+                    } else {
+                        encode_into(&mut buf, ch.unwrap(), Set::Path);
+                    }
+                }
+                St::OpaquePath => match ch {
+                    Some('?') => {
+                        url.query = Some(String::new());
+                        state = St::Query;
+                    }
+                    Some('#') => {
+                        url.fragment = Some(String::new());
+                        state = St::Fragment;
+                    }
+                    Some(x) => {
+                        if let Path::Opaque(s) = &mut url.path {
+                            encode_into(s, x, Set::C0);
+                        }
+                    }
+                    None => {}
+                },
+                St::Query => {
+                    if ch == Some('#') || ch.is_none() {
+                        let set = if special { Set::SpecialQuery } else { Set::Query };
+                        let q = url.query.get_or_insert_with(String::new);
+                        for x in buf.chars() {
+                            encode_into(q, x, set);
+                        }
+                        buf.clear();
+                        if ch == Some('#') {
+                            url.fragment = Some(String::new());
+                            state = St::Fragment;
+                        }
+                    } else {
+                        buf.push(ch.unwrap());
+                    }
+                }
+                St::Fragment => {
+                    if let Some(x) = ch {
+                        encode_into(url.fragment.get_or_insert_with(String::new), x, Set::Fragment);
+                    }
+                }
+            }
+            if p >= len {
+                break;
+            }
+            p += 1;
+        }
+        Ok(url)
+    }
+
+    fn path_list(&mut self) -> &mut Vec<String> {
+        if let Path::Opaque(_) = self.path {
+            self.path = Path::List(Vec::new());
+        }
+        match &mut self.path {
+            Path::List(v) => v,
+            Path::Opaque(_) => unreachable!(),
+        }
+    }
+
+    fn shorten_path(&mut self) {
+        let file = self.scheme == "file";
+        let v = self.path_list();
+        if file && v.len() == 1 && is_normalized_drive(&v[0]) {
+            return;
+        }
+        v.pop();
+    }
+
+    pub fn scheme(&self) -> &str {
+        &self.scheme
+    }
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+    pub fn password(&self) -> &str {
+        &self.password
+    }
+    pub fn host(&self) -> Option<&Host> {
+        self.host.as_ref()
+    }
+    /// Host serializzato (senza porta). Stringa vuota se assente.
+    pub fn host_str(&self) -> String {
+        self.host.as_ref().map(|h| h.to_string()).unwrap_or_default()
+    }
+    /// Porta esplicita (mai uguale alla porta di default dello schema).
+    pub fn port(&self) -> Option<u16> {
+        self.port
+    }
+    pub fn port_or_default(&self) -> Option<u16> {
+        self.port.or_else(|| default_port(&self.scheme))
+    }
+    pub fn query(&self) -> Option<&str> {
+        self.query.as_deref()
+    }
+    pub fn fragment(&self) -> Option<&str> {
+        self.fragment.as_deref()
+    }
+    pub fn is_special(&self) -> bool {
+        is_special(&self.scheme)
+    }
+    pub fn has_opaque_path(&self) -> bool {
+        matches!(self.path, Path::Opaque(_))
+    }
+
+    /// Percorso serializzato (`/a/b` oppure il percorso opaco).
+    pub fn path(&self) -> String {
+        match &self.path {
+            Path::Opaque(s) => s.clone(),
+            Path::List(v) => {
+                let mut s = String::new();
+                for seg in v {
+                    s.push('/');
+                    s.push_str(seg);
+                }
+                s
+            }
+        }
+    }
+
+    /// Destinazione della richiesta HTTP: percorso e query, senza frammento.
+    pub fn request_target(&self) -> String {
+        let mut s = self.path();
+        if s.is_empty() {
+            s.push('/');
+        }
+        if let Some(q) = &self.query {
+            s.push('?');
+            s.push_str(q);
+        }
+        s
+    }
+
+    /// Valore dell'intestazione `Host` (host e porta non di default).
+    pub fn authority(&self) -> String {
+        let mut s = self.host_str();
+        if let Some(p) = self.port {
+            s.push(':');
+            s.push_str(&p.to_string());
+        }
+        s
+    }
+
+    /// Origine serializzata (`https://a.b:8443`), `"null"` per origini opache.
+    pub fn origin(&self) -> String {
+        match self.scheme.as_str() {
+            "http" | "https" | "ws" | "wss" | "ftp" => alloc::format!("{}://{}", self.scheme, self.authority()),
+            _ => String::from("null"),
+        }
+    }
+
+    pub fn set_fragment(&mut self, f: Option<&str>) {
+        self.fragment = f.map(|s| {
+            let mut o = String::new();
+            for c in s.chars() {
+                encode_into(&mut o, c, Set::Fragment);
+            }
+            o
+        });
+    }
+
+    /// Serializzazione completa (`href`).
+    pub fn as_string(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl fmt::Display for Url {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:", self.scheme)?;
+        if let Some(h) = &self.host {
+            f.write_str("//")?;
+            if !self.username.is_empty() || !self.password.is_empty() {
+                f.write_str(&self.username)?;
+                if !self.password.is_empty() {
+                    write!(f, ":{}", self.password)?;
+                }
+                f.write_str("@")?;
+            }
+            write!(f, "{}", h)?;
+            if let Some(p) = self.port {
+                write!(f, ":{}", p)?;
+            }
+        }
+        if let Path::List(v) = &self.path {
+            if self.host.is_none() && v.len() > 1 && v[0].is_empty() {
+                f.write_str("/.")?;
+            }
+        }
+        f.write_str(&self.path())?;
+        if let Some(q) = &self.query {
+            write!(f, "?{}", q)?;
+        }
+        if let Some(fr) = &self.fragment {
+            write!(f, "#{}", fr)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn href(input: &str, base: Option<&str>) -> Result<String, UrlError> {
+        let b = base.map(|b| Url::parse(b).expect("base valida"));
+        Url::parse_with_base(input, b.as_ref()).map(|u| u.to_string())
+    }
+
+    fn ok(input: &str, base: Option<&str>, want: &str) {
+        assert_eq!(href(input, base).as_deref(), Ok(want), "input {input:?} base {base:?}");
+    }
+
+    fn fail(input: &str, base: Option<&str>) {
+        assert!(href(input, base).is_err(), "doveva fallire: {input:?} -> {:?}", href(input, base));
+    }
+
+    // Casi ispirati a WPT url/resources/urltestdata.json (scritti a mano).
+    #[test]
+    fn absolute_basics() {
+        ok("http://example.com", None, "http://example.com/");
+        ok("HTTP://EXAMPLE.COM/A?B#C", None, "http://example.com/A?B#C");
+        ok("  http://example.com/ \n", None, "http://example.com/");
+        ok("ht\ttp://exa\nmple.com/", None, "http://example.com/");
+        ok("https://example.com:443/", None, "https://example.com/");
+        ok("http://example.com:8080/x", None, "http://example.com:8080/x");
+        ok("http://example.com:/", None, "http://example.com/");
+        ok("http://user:pass@host/", None, "http://user:pass@host/");
+        ok("http://user:@host/", None, "http://user@host/");
+        ok("http://:pass@host/", None, "http://:pass@host/");
+        ok("http://a@b@c/", None, "http://a%40b@c/");
+        ok("http:\\\\example.com\\a\\b", None, "http://example.com/a/b");
+        ok("http:example.com/", None, "http://example.com/");
+    }
+
+    #[test]
+    fn relative_resolution_rfc3986_examples() {
+        let base = Some("http://a/b/c/d;p?q");
+        for (rel, want) in [
+            ("g", "http://a/b/c/g"),
+            ("./g", "http://a/b/c/g"),
+            ("g/", "http://a/b/c/g/"),
+            ("/g", "http://a/g"),
+            ("//g", "http://g/"),
+            ("?y", "http://a/b/c/d;p?y"),
+            ("g?y", "http://a/b/c/g?y"),
+            ("#s", "http://a/b/c/d;p?q#s"),
+            ("g#s", "http://a/b/c/g#s"),
+            (";x", "http://a/b/c/;x"),
+            ("", "http://a/b/c/d;p?q"),
+            (".", "http://a/b/c/"),
+            ("./", "http://a/b/c/"),
+            ("..", "http://a/b/"),
+            ("../", "http://a/b/"),
+            ("../g", "http://a/b/g"),
+            ("../..", "http://a/"),
+            ("../../g", "http://a/g"),
+            ("../../../g", "http://a/g"),
+            ("/./g", "http://a/g"),
+            ("/../g", "http://a/g"),
+            ("g.", "http://a/b/c/g."),
+            ("..g", "http://a/b/c/..g"),
+            ("./g/.", "http://a/b/c/g/"),
+            ("g/./h", "http://a/b/c/g/h"),
+            ("g/../h", "http://a/b/c/h"),
+            ("http:g", "http://a/b/c/g"),
+        ] {
+            ok(rel, base, want);
+        }
+    }
+
+    #[test]
+    fn percent_encoded_dots_and_encoding_sets() {
+        ok("http://h/a/%2e/b/%2E%2e/c", None, "http://h/a/c");
+        ok("http://h/a b/c\"d<e>", None, "http://h/a%20b/c%22d%3Ce%3E");
+        ok("http://h/p?q r'\"#f g`", None, "http://h/p?q%20r%27%22#f%20g%60");
+        ok("sc://h/p?q'", None, "sc://h/p?q'");
+        ok("http://h/€", None, "http://h/%E2%82%AC");
+        ok("http://h/{x}^", None, "http://h/%7Bx%7D%5E");
+    }
+
+    #[test]
+    fn hosts() {
+        ok("http://EXAMPLE.com.", None, "http://example.com./");
+        ok("http://192.168.0.1/", None, "http://192.168.0.1/");
+        ok("http://0x7f.1/", None, "http://127.0.0.1/");
+        ok("http://0300.0250.0.1/", None, "http://192.168.0.1/");
+        ok("http://4294967295/", None, "http://255.255.255.255/");
+        fail("http://4294967296/", None);
+        fail("http://1.2.3.4.5/", None);
+        fail("http://256.0.0.1/", None);
+        ok("http://1.2.3.4.5.com/", None, "http://1.2.3.4.5.com/");
+        ok("http://[::1]/", None, "http://[::1]/");
+        ok("http://[0:0:0:0:0:0:0:1]:80/", None, "http://[::1]/");
+        ok("http://[2001:db8:0:0:1:0:0:1]/", None, "http://[2001:db8::1:0:0:1]/");
+        ok("http://[::ffff:192.168.0.1]/", None, "http://[::ffff:c0a8:1]/");
+        ok("http://[1:0::]/", None, "http://[1::]/");
+        fail("http://[::1/", None);
+        fail("http://[1:2:3:4:5:6:7:8:9]/", None);
+        fail("http://[:1]/", None);
+        fail("http://a b/", None);
+        fail("http://a<b/", None);
+        fail("http://%41%zz/", None);
+        ok("http://%41.com/", None, "http://a.com/");
+        fail("http:///", None);
+        fail("http://user@/", None);
+        fail("http://h:99999/", None);
+        fail("http://h:8a/", None);
+        ok("sc://Ñ/", None, "sc://%C3%91/");
+        ok("sc://h:1/", None, "sc://h:1/");
+    }
+
+    #[test]
+    fn idna_punycode() {
+        // RFC 3492 / esempi noti.
+        ok("http://münchen.de/", None, "http://xn--mnchen-3ya.de/");
+        ok("http://BÜCHER.example/", None, "http://xn--bcher-kva.example/");
+        ok("http://例え.テスト/", None, "http://xn--r8jz45g.xn--zckzah/");
+        let mut s = String::new();
+        punycode_encode("bücher", &mut s).unwrap();
+        assert_eq!(s, "bcher-kva");
+    }
+
+    #[test]
+    fn opaque_and_non_special() {
+        ok("mailto:Joe@Example.COM", None, "mailto:Joe@Example.COM");
+        ok("data:text/html,<p>ciao", None, "data:text/html,<p>ciao");
+        ok("javascript:alert(1)", None, "javascript:alert(1)");
+        ok("sc:a b", None, "sc:a b");
+        ok("sc:/a/../b", None, "sc:/b");
+        ok("sc:/.//p", None, "sc:/.//p");
+        ok("#x", Some("mailto:a@b"), "mailto:a@b#x");
+        fail("x", Some("mailto:a@b"));
+        fail("noscheme", None);
+        ok("web+demo:/.//not-a-host/", None, "web+demo:/.//not-a-host/");
+    }
+
+    #[test]
+    fn file_urls() {
+        ok("file:///C:/a/b", None, "file:///C:/a/b");
+        ok("file:c:\\foo\\bar", None, "file:///c:/foo/bar");
+        ok("file://localhost/x", None, "file:///x");
+        ok("file:///C|/x", None, "file:///C:/x");
+        ok("/x", Some("file:///C:/a/b"), "file:///C:/x");
+        ok("..", Some("file:///C:/"), "file:///C:/");
+        ok("file://host/share", None, "file://host/share");
+        ok("x", Some("file:///a/b"), "file:///a/x");
+    }
+
+    #[test]
+    fn accessors() {
+        let u = Url::parse("https://user:pw@Example.com:8443/a/b?x=1#frag").unwrap();
+        assert_eq!(u.scheme(), "https");
+        assert_eq!(u.host_str(), "example.com");
+        assert_eq!(u.port(), Some(8443));
+        assert_eq!(u.request_target(), "/a/b?x=1");
+        assert_eq!(u.authority(), "example.com:8443");
+        assert_eq!(u.origin(), "https://example.com:8443");
+        let v = Url::parse("http://h").unwrap();
+        assert_eq!(v.port_or_default(), Some(80));
+        assert_eq!(v.request_target(), "/");
+        assert_eq!(Url::parse("data:x").unwrap().origin(), "null");
+    }
+
+    #[test]
+    fn form_encoding() {
+        let mut s = String::new();
+        form_urlencode(&mut s, "a b&c=d/é*");
+        assert_eq!(s, "a+b%26c%3Dd%2F%C3%A9*");
+        assert_eq!(percent_decode("a%20b%zz%4"), b"a b%zz%4".to_vec());
+    }
+}
