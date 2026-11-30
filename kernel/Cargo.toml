@@ -7,3 +7,4 @@ edition = "2021"
 haiku-setup = { path = "../setup" }
 haiku-shell = { path = "../shell" }
 haiku-memiso = { path = "../memiso" }
+haiku-elfload = { path = "../elfload" }
