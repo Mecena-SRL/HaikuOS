@@ -1,7 +1,30 @@
 [package]
 name = "chess"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
+# Scacchi di HaikuOS. Nucleo `no_std` (regole, motore, notazioni, interfaccia, disegno);
+# feature `host` (std) per il binario da terminale e gli screenshot PPM.
 [dependencies]
-haiku-editor = { path = "../../editor" }
+haiku-gui = { path = "../../gui", features = ["wide-font"] }
+
+[features]
+default = ["host"]
+host = []
+
+[[bin]]
+name = "chess"
+required-features = ["host"]
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+
+# perft e ricerca nei test: senza ottimizzazioni sarebbero troppo lenti.
+[profile.test]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
