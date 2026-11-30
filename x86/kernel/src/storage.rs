@@ -4,7 +4,7 @@
 use crate::ata::{read_sector, write_sector};
 use haiku_memcore::save::{checksum, header, parse};
 
-pub const SAVE_LBA: u32 = 4000;
+pub const SAVE_LBA: u32 = 8000;
 const DATA_SECTORS: usize = 63;
 pub const MAX_LEN: usize = DATA_SECTORS * 512;
 
