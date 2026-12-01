@@ -23,7 +23,10 @@ pub const SWAP_MANIFEST: Manifest = Manifest {
 };
 
 pub const PAGE_BYTES: usize = 256;
-const BLOCK_BYTES: usize = 2 + 320;
+/// Blocco su disco dimensionato sul caso peggiore: una pagina incomprimibile (LZSS espande di
+/// 1 bit ogni 8 byte più 4 byte di lunghezza) più nonce e tag. Così ogni pagina entra nello swap,
+/// anche dati casuali o già compressi: lo swap può fare da RAM vera, non solo da archivio.
+pub const BLOCK_BYTES: usize = 2 + crate::slot::NONCE_BYTES + crate::slot::TAG_BYTES + 4 + (HDR + PAGE_BYTES).div_ceil(8) * 9;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SwapError {
