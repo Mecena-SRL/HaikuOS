@@ -63,8 +63,10 @@ Test: `cd apps/phone && cargo test` (8 test, tutti ok).
 3. Driver modem per un primo hardware (**da verificare**: quale).
 4. Coordinamento con il thread dell'editor app semplificate per il design system.
 
-## 6. Domande aperte
+## 6. Decisioni e domande aperte
 
-1. Primo hardware telefono: quale modello e quale modem? (**da verificare**)
+- **Decisione (Ivan):** riferimento per il modem = scheda di sviluppo 4G. Il telefono reale viene dopo.
+- Da scegliere: modello esatto della scheda 4G e suo driver (**da verificare**).
+1. Telefono reale: modello da decidere in seguito.
 2. Schermo reale: dimensioni e densità. Il profilo 480x800 è solo una stima.
 3. SMS in multi-parte oltre 160 caratteri: si supporta o si rifiuta? Scelta attuale: rifiuto.
