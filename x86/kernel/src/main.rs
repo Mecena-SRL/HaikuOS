@@ -18,6 +18,8 @@ mod pci;
 mod ahci;
 mod timer;
 mod storage;
+mod idt;
+mod drivers;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -50,6 +52,17 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
     console::init();
+    idt::init();
+    if idt::self_test() {
+        kprintln!("[ok] IDT: 32 eccezioni, double fault su stack proprio (IST)");
+    } else {
+        kprintln!("[errore] IDT: il breakpoint di prova non e' tornato");
+    }
+    #[cfg(feature = "prova-eccezione")]
+    unsafe {
+        // Prova voluta: lettura da un indirizzo non mappato (oltre 4 GB), deve dare #PF leggibile.
+        core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
+    }
     mem::init_heap();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
     let mut prefs_buf = [0u8; PREFS_LEN];
@@ -90,40 +103,18 @@ pub extern "C" fn kmain() -> ! {
     }
     kprintln!("HaikuOS 0.1 - kernel x86-64 avviato in long mode");
     kprintln!("[ok] seriale COM1 e VGA attivi");
-    console::puts("[ok] timer TSC ");
-    let cpu_mhz = timer::init();
-    console::put_dec(cpu_mhz);
-    console::puts(" MHz, frame ");
+    // Driver hardware: pianificati e attivati con il contratto dei microkernel.
+    let boot = drivers::boot();
+    let cpu_mhz = boot.cpu_mhz;
+    console::puts("[ok] frame ");
     console::put_dec(FRAME_US);
     console::puts(" us\n");
-
-    let fbo = fb::init();
-    match &fbo {
-        Some(f) => {
-            console::puts("[ok] framebuffer ");
-            console::put_dec(f.w as u32);
-            console::puts("x");
-            console::put_dec(f.h as u32);
-            console::puts(" bpp ");
-            console::put_dec(f.bpp() as u32);
-            console::puts(" pitch ");
-            console::put_dec(f.pitch() as u32);
-            console::puts("\n");
-        }
-        None => kprintln!("[avviso] framebuffer non valido: resto a testo"),
-    }
+    let fbo = boot.fb;
     if let Some(f) = &fbo {
         splash(f, 0, "AVVIO IN CORSO");
     }
 
-    let mut mbr = [0u8; 512];
-    let disk = ata::read_sector(0, &mut mbr) && mbr[510] == 0x55 && mbr[511] == 0xAA;
-    if disk {
-        kprintln!("[ok] disco ATA: settore 0 letto, firma 0x55AA presente");
-    } else {
-        kprintln!("[errore] disco ATA: settore 0 non letto");
-    }
-
+    let disk = boot.disk;
     if !disk {
         kprintln!("[avviso] nessun disco: uso dati incorporati");
     } else if fs::show_root() {
@@ -135,24 +126,10 @@ pub extern "C" fn kmain() -> ! {
         splash(f, 30, if disk { "LETTURA DISCO" } else { "NESSUN DISCO: DATI INCORPORATI" });
     }
 
-    console::puts("[ok] RAM utilizzabile: ");
-    console::put_dec((mem::usable() >> 20) as u32);
-    console::puts(" MB\n");
-    console::puts("[ok] pagine fisiche libere: ");
-    console::put_dec(mem::init_phys() as u32);
-    console::puts("\n");
-    let n = pci::report();
-    console::puts("[ok] PCI: ");
-    console::put_dec(n);
-    console::puts(" dispositivi\n");
-    let sata = ahci::probe();
-    console::puts("[ok] AHCI: ");
-    console::put_dec(sata);
-    console::puts(" dischi SATA\n");
     match fbo {
         Some(f) => {
             kprintln!("[ok] framebuffer VBE con desktop");
-            let mut ps2 = input::Ps2::init();
+            let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);
             let (lw, lh) = (f.w / f.scale, f.h / f.scale);
             let mut shell = haiku_gui::Shell::new(&ICONS, lw, lh);
             splash(&f, 60, "CARICO DOCUMENTI");
@@ -319,8 +296,25 @@ fn halt() -> ! {
     }
 }
 
+/// Scrive `core::fmt` sulla console: serve al panic per stampare il messaggio.
+struct Out;
+
+impl core::fmt::Write for Out {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        console::puts(s);
+        Ok(())
+    }
+}
+
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    kprintln!("[PANIC] kernel panic");
+fn panic(info: &PanicInfo) -> ! {
+    use core::fmt::Write;
+    unsafe { asm!("cli", options(nomem, nostack)) };
+    let mut o = Out;
+    let _ = write!(o, "\n[PANIC] {}", info.message());
+    if let Some(l) = info.location() {
+        let _ = write!(o, "\n[PANIC] in {}:{}:{}", l.file(), l.line(), l.column());
+    }
+    kprintln!("\n[PANIC] sistema fermo");
     halt()
 }

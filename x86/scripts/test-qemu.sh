@@ -30,7 +30,7 @@ echo "--- seriale ---"
 cat build/serial.log
 echo "--- verifica ---"
 fail=0
-for pat in "HaikuOS 0.1" "firma 0x55AA presente" "file system HAIKUFS1 letto" "Benvenuto in HaikuOS" "PCI: " "AHCI: "; do
-  if grep -q "$pat" build/serial.log; then echo "OK    $pat"; else echo "FALLITO $pat"; fail=1; fi
+for pat in "[ok] IDT" "[ok] microkernel: 6 attivi" "HaikuOS 0.1" "firma 0x55AA presente" "file system HAIKUFS1 letto" "Benvenuto in HaikuOS" "PCI: " "AHCI: "; do
+  if grep -qF "$pat" build/serial.log; then echo "OK    $pat"; else echo "FALLITO $pat"; fail=1; fi
 done
 exit $fail

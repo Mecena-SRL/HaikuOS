@@ -5,6 +5,10 @@ name = "haiku-arm64"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.
+prova-eccezione = []
+
 [profile.release]
 panic = "abort"
 opt-level = "s"

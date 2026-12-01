@@ -20,6 +20,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-gui",
  "haiku-memcore",
+ "haiku-mk",
  "haiku-office",
  "haiku-ps2",
  "wilkanoid",
@@ -27,6 +28,10 @@ dependencies = [
 
 [[package]]
 name = "haiku-memcore"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-mk"
 version = "0.1.0"
 
 [[package]]

@@ -1,5 +1,6 @@
-//! Contratto comune dei microkernel per risorsa, nel simulatore host.
-//! Nessun hardware reale. Regole in docs/resource-microkernels.md.
+#![no_std]
+//! Contratto comune dei microkernel per risorsa. Lo usano il simulatore (`sim`, come modulo
+//! `resource`) e i kernel reali (x86-64). Regole in docs/resource-microkernels.md.
 //! Ogni driver ha la propria coda fissa; i driver avanzano in modo indipendente.
 //! Nessun heap: il contratto usa solo `core`, compilabile senza `std`.
 
