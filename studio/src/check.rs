@@ -86,12 +86,50 @@ pub fn check(p: &Project) -> Vec<Issue> {
             script(&mut c, &format!("{kw} {}", s.id), s);
         }
     }
+    sims(&mut c);
     reach(&mut c);
     for (err, w, msg) in crate::monster::problems(p) {
         c.add(if err { Level::Error } else { Level::Warn }, &w, msg);
     }
     audio(&mut c);
     c.out
+}
+
+/// Strategia e città: mappe, edifici e unità citati dagli scenari.
+fn sims(c: &mut Ck) {
+    let p = c.p;
+    let d = &p.simdb;
+    for b in &d.buildings {
+        let w = format!("building {}", b.id);
+        for t in &b.train {
+            c.need(&w, "unità", t, d.unit(t).is_some());
+        }
+    }
+    for s in &d.sims {
+        let w = format!("sim {}", s.id);
+        let Some(m) = p.map(&s.map) else {
+            c.err(&w, format!("la mappa '{}' non esiste", s.map));
+            continue;
+        };
+        for b in s.allow.iter().chain(s.places.iter().map(|x| &x.0)) {
+            c.need(&w, "edificio", b, d.building(b).is_some());
+        }
+        for u in s.units.iter().map(|x| &x.0).chain(s.waves.iter().map(|x| &x.1)) {
+            c.need(&w, "unità", u, d.unit(u).is_some());
+        }
+        for g in &s.goals {
+            if let Goal::Build(b) = g {
+                c.need(&w, "edificio", b, d.building(b).is_some());
+            }
+        }
+        let out = s.places.iter().map(|x| (x.1, x.2)).chain(s.units.iter().map(|x| (x.1, x.2))).chain(s.spawns.iter().copied()).find(|&(x, y)| x >= m.w || y >= m.h);
+        if let Some((x, y)) = out {
+            c.err(&w, format!("{x},{y} è fuori dalla mappa '{}' ({}x{})", m.id, m.w, m.h));
+        }
+        if s.goals.is_empty() {
+            c.warn(&w, "nessun obiettivo (goal=): lo scenario non finisce mai".into());
+        }
+    }
 }
 
 fn game(c: &mut Ck) {
@@ -209,6 +247,7 @@ fn script(c: &mut Ck, w: &str, s: &Script) {
             Cmd::Battle(t) => c.need(w, "gruppo", t, p.troop(t).is_some()),
             Cmd::Warp(l) => c.spot(w, "warp", l),
             Cmd::Play(k) => c.need(w, "cutscene", k, p.cutscene(k).is_some()),
+            Cmd::Sim(k) => c.need(w, "scenario", k, p.simdb.sim(k).is_some()),
             Cmd::Shop(v) => {
                 if v.is_empty() {
                     c.warn(w, "shop senza oggetti".into());
@@ -304,6 +343,7 @@ fn reach(c: &mut Ck) {
             for cmd in &s.cmds {
                 match cmd {
                     Cmd::Warp(l) => to.push(&l.map),
+                    Cmd::Sim(k) => to.extend(p.simdb.sim(k).map(|s| s.map.as_str())),
                     Cmd::Play(k) => cut(k, &mut seen_cut, &mut scripts),
                     Cmd::Win => win = true,
                     _ => {}

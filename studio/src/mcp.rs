@@ -101,8 +101,8 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_presets",
-        desc: "Aggiunge il database pronto: `database` (classi, abilità, oggetti, nemici, gruppi), `mostri` (elementi, mosse, sfere, 17 creature, allenatori; poi game battle=mostri), `audio` (suoni e canzoni preset) o `mascotte` (bibbia delle 10 mascotte di HaikuOS). Le voci con lo stesso id già presenti non si toccano. / Add a ready-made database (`database` or `mostri`); existing ids are kept.",
-        schema: r#"{"type":"object","properties":{"what":{"type":"string","enum":["database","mostri","audio","mascotte"],"default":"database"}}}"#,
+        desc: "Aggiunge il database pronto: `database` (classi, abilità, oggetti, nemici, gruppi), `mostri` (elementi, mosse, sfere, 17 creature, allenatori; poi game battle=mostri), `audio` (suoni e canzoni preset), `mascotte` (bibbia delle 10 mascotte di HaikuOS) o `sim` (edifici e unità di strategia/città). Le voci con lo stesso id già presenti non si toccano. / Add a ready-made database (`database` or `mostri`); existing ids are kept.",
+        schema: r#"{"type":"object","properties":{"what":{"type":"string","enum":["database","mostri","audio","mascotte","sim"],"default":"database"}}}"#,
         run: Run::Edit(add_presets),
     },
     Tool {
@@ -388,6 +388,9 @@ fn ids(p: &Project, kind: &str) -> Vec<String> {
         "element" => v(&p.elements),
         "creature" => v(&p.creatures),
         "trainer" => v(&p.trainers),
+        "building" => v(&p.simdb.buildings),
+        "unit" => v(&p.simdb.units),
+        "sim" => v(&p.simdb.sims),
         _ => Vec::new(),
     }
 }
@@ -419,7 +422,7 @@ actor ID "Name" class=CLASS look=LOOK [lv=N]      (no class = story-only charact
   bio "notes: one `key "text"` per line"
 end
 doc ID "Title" kind=story|design|note      free text lines until `end` (`lore ID "Title"` = kind lore)
-map ID "Name" kind=mondo|regione|citta|dungeon|edificio|stanza [parent=MAP] [view=mode7] [troop=TROOP rate=0-255] [enter=EVENT]
+map ID "Name" kind=mondo|regione|citta|dungeon|edificio|stanza [parent=MAP] [view=mode7|iso] [troop=TROOP rate=0-255] [enter=EVENT]
   |one tile symbol per cell; first row is y=0, first column x=0
   |...
   :over layer rows (optional, after the | rows): drawn ABOVE characters (roofs, tree
@@ -450,8 +453,38 @@ set S on|off      var V = N | += N | -= N
 give ITEM [N]     take ITEM [N]     gold N (negative pays)
 join ACTOR  leave ACTOR  heal  battle TROOP  shop ITEM ITEM ...
 warp MAP X Y      play CUTSCENE     win     lose
-wait FRAMES  fade in|out  shake N  cam X Y  view flat|mode7
+wait FRAMES  fade in|out  shake N  cam X Y  view flat|mode7|iso
 move THING_ID up|down|left|right [N]    hide [THING_ID]    show [THING_ID]
+sim SCENARIO      starts a strategy/city scenario; the script continues after victory
+                  (switch sim_SCENARIO turns on); defeat = game over
+
+ISOMETRIC VIEW
+map ... view=iso  draws the map as 2:1 diamonds with raised tiles (walls, trees, mountains,
+houses: `r` roofs over `h` facades). RPG maps work normally in iso (walk, doors, npcs).
+
+STRATEGY & CITY (real-time, isometric)  —  `add_presets what=sim` adds ready buildings/units
+Resources: cibo legno pietra oro. Gatherable tiles: T trees=legno, ^ mountain=pietra, * crystal=oro,
+f bushes=cibo, ~ water=cibo (fishing from the shore). `,` = road.
+building ID "Name" [hall] [store] [wonder] [road] w=N h=N cost=legno:30,pietra:10 build=SECS
+    [produce=cibo:2/5s,oro:1/10s] [pop=+N] hp=N [zone=casa|bottega|campo] [train=UNIT,...]
+    [atk=N range=N] [happy=N] look=casa|municipio|campo|deposito|segheria|cava|mercato|tempio|torre|caserma|mura|bottega|meraviglia|pozzo|tenda [color=#rrggbb]
+  hall = town hall (drop-off, losing it = defeat); store = drop-off; road = placing paints a road tile;
+  zone buildings work only when a road (`,`) connects them to the hall; happy = happiness bonus.
+unit ID "Name" [worker] hp=N atk=N speed=TENTHS_OF_CELL_PER_SEC range=CELLS cost=cibo:40 time=SECS look=LOOK
+sim ID "Name" map=MAP goal=pop:N,legno:N,build:BUILDING,waves [time=SECS limit] [tax=0-5] [allow=B1,B2] [music=SONG]
+  res legno 100          starting resources
+  place BUILDING X Y     finished building (top-left corner)
+  unit UNIT X Y          own unit;   foe UNIT X Y   enemy already on the map
+  spawn X Y              where waves enter
+  wave SECS UNIT N       at second SECS, N enemies of UNIT
+end
+Economy: every 10 s people eat (pop/5 cibo), pay taxes (oro), happiness = 55 + services - tax*6
+(-30 if hungry); population grows toward housing (pop=) when happy and fed.
+Controls: arrows move the cursor (screen directions), Ok selects/orders/places, Ok twice = all units
+of that kind nearby, Cancel deselects, Menu = command panel (build, train, speed, taxes, idle workers,
+army). Mouse: click select/order, drag box, right click order, minimap, panel buttons, edges scroll.
+Playtest: `settle`/`talk` let the bot play the scenario to the end; `startsim ID`, `sim SECONDS`,
+`simcur X Y` for partial runs.
 
 TILES, LAYERS, BLOCKS
 Autotile: water ~, path ',', sand s, swamp p, snow n, lava c, mountains ^, walls #, roofs r join
@@ -557,6 +590,12 @@ pub fn presets_text() -> String {
     s.push_str("MOSTRI (add_presets what=mostri):\n");
     if let Ok(db) = format::parse(presets::MOSTRI) {
         for k in ["element", "skill", "item", "creature", "trainer"] {
+            s.push_str(&format!("  {k}: {}\n", ids(&db, k).join(", ")));
+        }
+    }
+    s.push_str("STRATEGIA (add_presets what=sim):\n");
+    if let Ok(db) = format::parse(presets::SIM) {
+        for k in ["building", "unit"] {
             s.push_str(&format!("  {k}: {}\n", ids(&db, k).join(", ")));
         }
     }
@@ -817,11 +856,32 @@ fn add_presets(p: &mut Project, a: &Value) -> Result<String, String> {
         }
         return Ok(format!("Suoni e canzoni preset: {added} voci aggiunte, {kept} già presenti (non toccate)."));
     }
+    if what == "sim" {
+        let db = format::parse(presets::SIM).map_err(|e| e.msg)?;
+        let (mut added, mut kept) = (0, 0);
+        for b in db.simdb.buildings {
+            if p.simdb.building(&b.id).is_some() {
+                kept += 1;
+            } else {
+                p.simdb.buildings.push(b);
+                added += 1;
+            }
+        }
+        for u in db.simdb.units {
+            if p.simdb.unit(&u.id).is_some() {
+                kept += 1;
+            } else {
+                p.simdb.units.push(u);
+                added += 1;
+            }
+        }
+        return Ok(format!("edifici e unità: {added} aggiunti, {kept} già presenti"));
+    }
     let src = match what {
         "database" => presets::DATABASE,
         "mostri" => presets::MOSTRI,
         "mascotte" => presets::MASCOTS,
-        _ => return Err(format!("'{what}' sconosciuto: database, mostri, audio, mascotte (per le mappe usa new_map template=)")),
+        _ => return Err(format!("'{what}' sconosciuto: database, mostri, audio, mascotte, sim (per le mappe usa new_map template=)")),
     };
     let db = format::parse(src).map_err(|e| e.msg)?;
     let (mut added, mut kept) = (0, 0);

@@ -2252,6 +2252,7 @@ pub fn describe(c: &Cmd) -> String {
         Cmd::Trainer(t) => format!("Sfida dell'allenatore {t}"),
         Cmd::GiveMon(m, lv) => format!("Riceve la creatura {m} al livello {lv}"),
         Cmd::Depot => "Apre il deposito delle creature".into(),
+        Cmd::Sim(id) => format!("Avvia lo scenario di strategia {id}"),
         Cmd::Music(m) if m.is_empty() => "Ferma la musica".into(),
         Cmd::Music(m) => format!("Suona la musica {m}"),
         Cmd::Sound(s) => format!("Suona l'effetto {s}"),

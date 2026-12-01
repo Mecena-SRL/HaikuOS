@@ -150,6 +150,8 @@ enum Block {
     Song(usize),
     Doc(usize),
     Script(bool, usize, Vec<usize>),
+    /// Scenario di strategia/città (`sim`): righe res, place, unit, foe, spawn, wave.
+    Sim(usize),
 }
 
 /// Aggiunge o sostituisce in `p` le voci di `src`. In caso di errore `p` resta modificato
@@ -222,6 +224,7 @@ fn line(p: &mut Project, b: &mut Block, raw: &str) -> Result<(), String> {
             let v = if *cut { &mut p.cutscenes[*i].cmds } else { &mut p.events[*i].cmds };
             cmd(v, stack, &w)
         }
+        Block::Sim(i) => sim_line(&mut p.simdb.sims[*i], &Line::new(w)),
         Block::Doc(_) => unreachable!(),
     }
 }
@@ -523,6 +526,7 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
             let i = upsert(if cut { &mut p.cutscenes } else { &mut p.events }, s);
             *b = Block::Script(cut, i, Vec::new());
         }
+        "building" | "unit" | "sim" => sim_top(p, b, &l)?,
         o => return Err(format!("voce sconosciuta '{o}'")),
     }
     Ok(())
@@ -756,6 +760,7 @@ fn cmd(v: &mut Vec<Cmd>, stack: &mut Vec<usize>, w: &[String]) -> Result<(), Str
         "view" => Cmd::View(view(a(1))?),
         "music" => Cmd::Music(if a(1) == "stop" { String::new() } else { s(1) }),
         "sound" => Cmd::Sound(need(1)?),
+        "sim" => Cmd::Sim(need(1)?),
         "move" => Cmd::Move { who: need(1)?, dir: dir(a(2))?, n: count(3)? },
         "hide" => Cmd::Hide(s(1)),
         "show" => Cmd::Show(s(1)),
@@ -1160,6 +1165,7 @@ pub fn cmd_text(c: &Cmd) -> String {
         Cmd::Music(m) if m.is_empty() => "music stop".into(),
         Cmd::Music(m) => format!("music {m}"),
         Cmd::Sound(m) => format!("sound {m}"),
+        Cmd::Sim(m) => format!("sim {m}"),
         Cmd::Move { who, dir, n: k } => format!("move {who} {}{}", dir_text(*dir), n(*k)),
         Cmd::Hide(w) if w.is_empty() => "hide".into(),
         Cmd::Hide(w) => format!("hide {w}"),
@@ -1221,6 +1227,11 @@ pub fn write(p: &Project) -> String {
     sec(&mut o, "Suoni e musica", p.sounds.is_empty() && p.songs.is_empty());
     p.sounds.iter().for_each(|t| write_sound(&mut o, t));
     p.songs.iter().for_each(|t| write_song(&mut o, t));
+    let sd = &p.simdb;
+    sec(&mut o, "Strategia e città", sd.buildings.is_empty() && sd.units.is_empty() && sd.sims.is_empty());
+    sd.buildings.iter().for_each(|t| write_building(&mut o, t));
+    sd.units.iter().for_each(|t| write_unit(&mut o, t));
+    sd.sims.iter().for_each(|t| write_sim(&mut o, t));
     sec(&mut o, "Personaggi", p.actors.is_empty());
     p.actors.iter().for_each(|t| write_actor(&mut o, t));
     sec(&mut o, "Documenti", p.docs.is_empty());
@@ -1235,8 +1246,10 @@ pub fn write(p: &Project) -> String {
 }
 
 /// Tipi di voce per `entry` e `remove`.
-pub const KINDS: [&str; 18] =
-    ["tile", "look", "class", "actor", "item", "skill", "enemy", "troop", "doc", "map", "event", "cutscene", "block", "sound", "song", "element", "creature", "trainer"];
+pub const KINDS: [&str; 21] = [
+    "tile", "look", "class", "actor", "item", "skill", "enemy", "troop", "doc", "map", "event", "cutscene", "block", "sound", "song", "element", "creature", "trainer", "building",
+    "unit", "sim",
+];
 
 /// Testo di una sola voce (per l'editor e per MCP).
 pub fn entry(p: &Project, kind: &str, id: &str) -> Option<String> {
@@ -1264,6 +1277,9 @@ pub fn entry(p: &Project, kind: &str, id: &str) -> Option<String> {
         "element" => one!(p.elements, write_element),
         "creature" => one!(p.creatures, write_creature),
         "trainer" => one!(p.trainers, write_trainer),
+        "building" => one!(p.simdb.buildings, write_building),
+        "unit" => one!(p.simdb.units, write_unit),
+        "sim" => one!(p.simdb.sims, write_sim),
         "event" => write_script(&mut o, "event", get(&p.events, id)?),
         "cutscene" => write_script(&mut o, "cutscene", get(&p.cutscenes, id)?),
         _ => return None,
@@ -1303,15 +1319,298 @@ pub fn remove(p: &mut Project, kind: &str, id: &str) -> bool {
         "element" => rm(&mut p.elements, id),
         "creature" => rm(&mut p.creatures, id),
         "trainer" => rm(&mut p.trainers, id),
+        "building" => rm(&mut p.simdb.buildings, id),
+        "unit" => rm(&mut p.simdb.units, id),
+        "sim" => rm(&mut p.simdb.sims, id),
         "event" => rm(&mut p.events, id),
         "cutscene" => rm(&mut p.cutscenes, id),
         _ => false,
     }
 }
 
+// ---------------------------------------------------------------- strategia e città
+
+fn res_index(s: &str) -> Result<u8, String> {
+    RES.iter().position(|r| *r == s).map(|i| i as u8).ok_or_else(|| format!("risorsa '{s}' (cibo, legno, pietra, oro)"))
+}
+
+/// `legno:30,pietra:10`
+fn res_list(s: &str) -> Result<[u32; 4], String> {
+    let mut v = [0; 4];
+    for it in s.split(',').filter(|x| !x.is_empty()) {
+        let (r, n) = it.split_once(':').ok_or_else(|| format!("costo '{it}' (serve risorsa:N)"))?;
+        v[res_index(r)? as usize] = num(n, "quantità")?;
+    }
+    Ok(v)
+}
+
+fn res_text(v: &[u32; 4]) -> String {
+    let p: Vec<String> = (0..4).filter(|&i| v[i] > 0).map(|i| format!("{}:{}", RES[i], v[i])).collect();
+    p.join(",")
+}
+
+fn zone_text(z: Zone) -> &'static str {
+    match z {
+        Zone::No => "",
+        Zone::Casa => "casa",
+        Zone::Bottega => "bottega",
+        Zone::Campo => "campo",
+    }
+}
+
+fn goal(s: &str) -> Result<Goal, String> {
+    let (k, v) = s.split_once(':').unwrap_or((s, ""));
+    Ok(match k {
+        "pop" => Goal::Pop(num(v, "popolazione")?),
+        "build" if !v.is_empty() => Goal::Build(v.into()),
+        "waves" => Goal::Waves,
+        r => Goal::Res(res_index(r).map_err(|_| format!("obiettivo '{s}' (pop:N, RISORSA:N, build:EDIFICIO, waves)"))?, num(v, "quantità")?),
+    })
+}
+
+fn goal_text(g: &Goal) -> String {
+    match g {
+        Goal::Pop(n) => format!("pop:{n}"),
+        Goal::Res(r, n) => format!("{}:{n}", RES[*r as usize]),
+        Goal::Build(b) => format!("build:{b}"),
+        Goal::Waves => "waves".into(),
+    }
+}
+
+fn sim_top(p: &mut Project, b: &mut Block, l: &Line) -> Result<(), String> {
+    let id = match l.pos.get(1) {
+        Some(s) if !s.is_empty() => s.clone(),
+        _ => return Err(format!("{}: manca l'identificatore", l.p(0))),
+    };
+    let name = l.pos.get(2).cloned().unwrap_or_else(|| id.clone());
+    let flag = |f: &str| l.pos.iter().skip(3).any(|s| s == f);
+    let cost = res_list(l.get("cost").unwrap_or(""))?;
+    let sd = &mut p.simdb;
+    match l.p(0) {
+        "building" => {
+            let mut produce = Vec::new();
+            for it in l.list("produce") {
+                // cibo:2/5s = 2 di cibo ogni 5 secondi
+                let (r, rest) = it.split_once(':').ok_or_else(|| format!("produce '{it}' (serve risorsa:N/Ts)"))?;
+                let (n, t) = rest.split_once('/').unwrap_or((rest, "10"));
+                produce.push((res_index(r)?, num::<u16>(n, "quantità")?, num::<u16>(t.trim_end_matches('s'), "secondi")?.max(1)));
+            }
+            let zone = match l.get("zone").unwrap_or("") {
+                "" => Zone::No,
+                "casa" => Zone::Casa,
+                "bottega" => Zone::Bottega,
+                "campo" => Zone::Campo,
+                o => return Err(format!("zone: '{o}' (casa, bottega, campo)")),
+            };
+            for f in l.pos.iter().skip(3) {
+                if !matches!(f.as_str(), "hall" | "store" | "wonder" | "road") {
+                    return Err(format!("building: '{f}' (hall, store, wonder, road)"));
+                }
+            }
+            let d = BuildingDef {
+                name,
+                w: l.n("w", 1)?.clamp(1, 8) as u8,
+                h: l.n("h", 1)?.clamp(1, 8) as u8,
+                cost,
+                build: l.n("build", 10)?.clamp(0, 3600) as u16,
+                produce,
+                pop: l.n("pop", 0)?.clamp(-999, 999) as i16,
+                hp: l.n("hp", 100)?.clamp(1, 60000) as u16,
+                look: l.s("look"),
+                color: match l.get("color") {
+                    Some(c) => color(c)?,
+                    None => 0,
+                },
+                zone,
+                train: l.list("train"),
+                atk: l.n("atk", 0)?.clamp(0, 9999) as u16,
+                range: l.n("range", 0)?.clamp(0, 20) as u8,
+                happy: l.n("happy", 0)?.clamp(-50, 50) as i8,
+                hall: flag("hall"),
+                store: flag("store"),
+                wonder: flag("wonder"),
+                road: flag("road"),
+                id,
+            };
+            upsert(&mut sd.buildings, d);
+        }
+        "unit" => {
+            for f in l.pos.iter().skip(3) {
+                if f != "worker" {
+                    return Err(format!("unit: '{f}' (worker)"));
+                }
+            }
+            let u = UnitDef {
+                name,
+                hp: l.n("hp", 20)?.clamp(1, 60000) as u16,
+                atk: l.n("atk", 2)?.clamp(0, 9999) as u16,
+                speed: l.n("speed", 15)?.clamp(1, 100) as u16,
+                range: l.n("range", 1)?.clamp(1, 20) as u8,
+                cost,
+                time: l.n("time", 10)?.clamp(0, 3600) as u16,
+                look: l.s("look"),
+                worker: flag("worker"),
+                id,
+            };
+            upsert(&mut sd.units, u);
+        }
+        _ => {
+            let goals = l.list("goal").iter().map(|g| goal(g)).collect::<Result<Vec<_>, _>>()?;
+            let s = SimDef {
+                name,
+                map: l.get("map").ok_or("sim: manca map=")?.into(),
+                goals,
+                time: l.n("time", 0)?.max(0) as u32,
+                music: l.s("music"),
+                tax: l.n("tax", 2)?.clamp(0, 5) as u8,
+                allow: l.list("allow"),
+                id,
+                ..Default::default()
+            };
+            *b = Block::Sim(upsert(&mut sd.sims, s));
+        }
+    }
+    Ok(())
+}
+
+fn sim_line(s: &mut SimDef, l: &Line) -> Result<(), String> {
+    let xy = |i: usize| -> Result<(u16, u16), String> { Ok((num(l.p(i), "x")?, num(l.p(i + 1), "y")?)) };
+    match l.p(0) {
+        "res" => s.res[res_index(l.p(1))? as usize] = num(l.p(2), "quantità")?,
+        "place" => {
+            let (x, y) = xy(2)?;
+            s.places.push((l.p(1).into(), x, y));
+        }
+        "unit" | "foe" => {
+            let (x, y) = xy(2)?;
+            s.units.push((l.p(1).into(), x, y, l.p(0) == "foe"));
+        }
+        "spawn" => s.spawns.push(xy(1)?),
+        "wave" => s.waves.push((num(l.p(1), "secondo")?, l.p(2).into(), if l.p(3).is_empty() { 1 } else { num(l.p(3), "quante")? })),
+        o => return Err(format!("sim: riga '{o}' (res, place, unit, foe, spawn, wave)")),
+    }
+    Ok(())
+}
+
+pub fn write_building(o: &mut String, b: &BuildingDef) {
+    let _ = write!(o, "building {} {}", b.id, q(&b.name));
+    for (f, on) in [("hall", b.hall), ("store", b.store), ("wonder", b.wonder), ("road", b.road)] {
+        if on {
+            let _ = write!(o, " {f}");
+        }
+    }
+    let _ = write!(o, " w={} h={}", b.w, b.h);
+    kv(o, "cost", &res_text(&b.cost));
+    let _ = write!(o, " build={}", b.build);
+    if !b.produce.is_empty() {
+        let v: Vec<String> = b.produce.iter().map(|(r, n, t)| format!("{}:{n}/{t}s", RES[*r as usize])).collect();
+        let _ = write!(o, " produce={}", v.join(","));
+    }
+    if b.pop != 0 {
+        let _ = write!(o, " pop={}", b.pop);
+    }
+    let _ = write!(o, " hp={}", b.hp);
+    kv(o, "zone", zone_text(b.zone));
+    kv(o, "train", &list(&b.train));
+    if b.atk > 0 || b.range > 0 {
+        let _ = write!(o, " atk={} range={}", b.atk, b.range);
+    }
+    if b.happy != 0 {
+        let _ = write!(o, " happy={}", b.happy);
+    }
+    kv(o, "look", &b.look);
+    if b.color != 0 {
+        let _ = write!(o, " color={}", hex(b.color));
+    }
+    o.push('\n');
+}
+
+pub fn write_unit(o: &mut String, u: &UnitDef) {
+    let _ = write!(o, "unit {} {}{} hp={} atk={} speed={} range={}", u.id, q(&u.name), if u.worker { " worker" } else { "" }, u.hp, u.atk, u.speed, u.range);
+    kv(o, "cost", &res_text(&u.cost));
+    let _ = write!(o, " time={}", u.time);
+    kv(o, "look", &u.look);
+    o.push('\n');
+}
+
+pub fn write_sim(o: &mut String, s: &SimDef) {
+    let _ = write!(o, "sim {} {} map={}", s.id, q(&s.name), word(&s.map));
+    let g: Vec<String> = s.goals.iter().map(goal_text).collect();
+    kv(o, "goal", &g.join(","));
+    if s.time > 0 {
+        let _ = write!(o, " time={}", s.time);
+    }
+    let _ = write!(o, " tax={}", s.tax);
+    kv(o, "allow", &list(&s.allow));
+    kv(o, "music", &s.music);
+    o.push('\n');
+    for i in 0..4 {
+        if s.res[i] > 0 {
+            let _ = writeln!(o, "  res {} {}", RES[i], s.res[i]);
+        }
+    }
+    for (b, x, y) in &s.places {
+        let _ = writeln!(o, "  place {b} {x} {y}");
+    }
+    for (u, x, y, foe) in &s.units {
+        let _ = writeln!(o, "  {} {u} {x} {y}", if *foe { "foe" } else { "unit" });
+    }
+    for (x, y) in &s.spawns {
+        let _ = writeln!(o, "  spawn {x} {y}");
+    }
+    for (t, u, n) in &s.waves {
+        let _ = writeln!(o, "  wave {t} {u} {n}");
+    }
+    o.push_str("end\n");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sim_roundtrip() {
+        let src = r#"game "G" start=m:0,0 style=crpg
+building municipio "Municipio" hall store w=3 h=2 cost=legno:200,pietra:50 build=0 pop=5 hp=800 train=contadino look=municipio
+building fattoria "Fattoria" w=2 h=2 cost=legno:40 build=15 produce=cibo:2/5s,oro:1/20s look=campo
+building quartiere "Abitazioni" w=1 h=1 cost=legno:10 build=5 pop=6 zone=casa happy=-1 color=#c08040
+building torre "Torre" w=1 h=1 cost=pietra:60 atk=5 range=4 look=torre
+building strada "Strada" road cost=pietra:1 build=0
+unit contadino "Contadino" worker hp=25 atk=2 speed=14 cost=cibo:50 time=8 look=contadino
+unit predone "Predone" hp=40 atk=6 speed=12 range=1 look=goblin
+sim s1 "Fondazione" map=m goal=pop:30,legno:200,build:torre,waves time=900 tax=3 allow=fattoria,torre music=campi
+  res cibo 100
+  res legno 50
+  place municipio 4 4
+  unit contadino 8 6
+  foe predone 1 1
+  spawn 30 2
+  wave 120 predone 3
+end
+event e
+  sim s1
+end
+"#;
+        let p = parse(src).unwrap_or_else(|e| panic!("{}: {}", e.line, e.msg));
+        let sd = &p.simdb;
+        assert_eq!(sd.buildings.len(), 5);
+        assert!(sd.buildings[0].hall && sd.buildings[0].store);
+        assert_eq!(sd.buildings[1].produce, alloc::vec![(0, 2, 5), (3, 1, 20)]);
+        assert_eq!(sd.buildings[2].zone, Zone::Casa);
+        assert!(sd.buildings[4].road);
+        assert!(sd.units[0].worker && !sd.units[1].worker);
+        let s = &sd.sims[0];
+        assert_eq!(s.goals, alloc::vec![Goal::Pop(30), Goal::Res(1, 200), Goal::Build("torre".into()), Goal::Waves]);
+        assert_eq!(s.res, [100, 50, 0, 0]);
+        assert_eq!(s.units[1], ("predone".into(), 1, 1, true));
+        assert_eq!(s.waves[0], (120, "predone".into(), 3));
+        assert_eq!(p.events[0].cmds[0], Cmd::Sim("s1".into()));
+        let w = write(&p);
+        assert_eq!(parse(&w).unwrap(), p, "{w}");
+        assert!(entry(&p, "sim", "s1").unwrap().contains("wave 120 predone 3"));
+        assert!(parse("sim x \"X\"\nend").is_err(), "manca map=");
+        assert!(parse("building b cost=ferro:3").is_err());
+    }
 
     const SRC: &str = r#"
 game "Il Faro" start=villaggio:2,1 battle=atb gold=20 party=lia intro=intro
