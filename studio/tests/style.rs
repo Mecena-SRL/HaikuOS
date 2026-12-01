@@ -63,3 +63,13 @@ fn il_buffer_retro_si_alloca_una_volta() {
         }
     }
 }
+
+#[test]
+fn lo_stile_si_cambia_con_la_riga_game() {
+    let mut p = parse(FARO).unwrap();
+    haiku_studio::format::merge(&mut p, "game style=crpg").unwrap();
+    assert_eq!(p.game.style, haiku_studio::model::Style::Crpg);
+    assert_eq!(p.game.title, "Il Faro di Sale");
+    assert!(haiku_studio::format::write(&p).contains(" style=crpg"));
+    assert!(haiku_studio::format::merge(&mut p, "game style=boh").is_err());
+}

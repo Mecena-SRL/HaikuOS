@@ -306,6 +306,7 @@ const GAME_F: &[Fd] = &[
     f("Inizio X", "start.x", n(0, 1023), "0"),
     f("Inizio Y", "start.y", n(0, 1023), "0"),
     f("Battaglia", "battle", K::Enum(BATTLES), "turni"),
+    f("Stile grafico", "style", K::Enum(crate::style::NAMES), "vettoriale"),
     f("Oro iniziale", "gold", n(0, 999999), "0"),
     f("Gruppo", "party", TX, ""),
     f("Cutscene iniziale", "intro", K::Ref(Rk::Cut, false), ""),
@@ -855,6 +856,8 @@ enum Drag {
 /// Lo stato completo dell'editor.
 pub struct Editor {
     pub proj: Project,
+    /// Buffer dell'anteprima dello stile grafico (scheda Database, voce Gioco).
+    pub style_shot: core::cell::RefCell<crate::style::Screen>,
     pub dirty: bool,
     /// Passi di annulla tenuti (ognuno è una copia del progetto): 32 sull'host, meno nel kernel.
     pub undo_max: usize,
@@ -920,6 +923,7 @@ impl Editor {
             .collect();
         let mut e = Editor {
             proj,
+            style_shot: Default::default(),
             dirty: false,
             tab: Tab::Mappa,
             area: Area::Main,

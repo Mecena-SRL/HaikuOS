@@ -5,7 +5,7 @@
 //! gioco preciso. Qui anche i temi dell'interfaccia (finestre, testo, cursore, barre).
 
 use crate::art;
-use crate::model::Style;
+use crate::model::{Dir, Project, Style};
 use alloc::vec;
 use alloc::vec::Vec;
 use haiku_engine::raster::{mix, Path, Surface};
@@ -75,7 +75,7 @@ fn rules(st: Style) -> Rules {
 fn expand(c: u16) -> u32 {
     let c = c as u32;
     let (r, g, b) = ((c >> 10) & 31, (c >> 5) & 31, c & 31);
-    ((r << 3 | r >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (b << 3 | b >> 2)
+    (((r << 3) | (r >> 2)) << 16) | (((g << 3) | (g >> 2)) << 8) | ((b << 3) | (b >> 2))
 }
 
 /// 0xRRGGBB → 15 bit, con arrotondamento.
@@ -189,7 +189,7 @@ fn build_lut(st: Style) -> Vec<u16> {
                 let l = luma(r, g, b);
                 let f = |v: i32| {
                     let p = (v * 3 + l) >> 2;
-                    let p = p + ((255 - p) * p >> 9);
+                    let p = p + (((255 - p) * p) >> 9);
                     ((p >> 5) * 73) >> 1
                 };
                 pack(join(f(r), f(g), f(b)))
@@ -197,7 +197,7 @@ fn build_lut(st: Style) -> Vec<u16> {
             // Vivace: più saturazione e un po' di contrasto.
             Style::Gba => {
                 let l = luma(r, g, b);
-                let f = |v: i32| l + ((v - l) * 3 >> 1) + ((l - 128) >> 3);
+                let f = |v: i32| l + (((v - l) * 3) >> 1) + ((l - 128) >> 3);
                 pack(join(f(r), f(g), f(b)))
             }
             // Ombre forti: i toni medi scendono, poi la tavolozza terrosa.
@@ -511,6 +511,81 @@ pub fn bar<S: Surface + ?Sized>(s: &mut S, t: &Theme, x: i32, y: i32, w: i32, h:
     let f = if max > 0 { ((w - 2) as i64 * val.clamp(0, max) as i64 / max as i64) as i32 } else { 0 };
     s.fill_rect(x + 1, y + 1, w - 2, h - 2, mix(t.bot, 0, 120));
     s.fill_rect(x + 1, y + 1, f, h - 2, rgb);
+}
+
+// ---------------------------------------------------------------- anteprima per l'editor
+
+/// Superficie spostata e ritagliata dentro un'altra.
+struct Sub<'a, S: Surface + ?Sized> {
+    s: &'a mut S,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl<S: Surface + ?Sized> Surface for Sub<'_, S> {
+    fn width(&self) -> i32 {
+        self.w
+    }
+    fn height(&self) -> i32 {
+        self.h
+    }
+    fn blend(&mut self, x: i32, y: i32, rgb: u32, a: u8) {
+        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            self.s.blend(self.x + x, self.y + y, rgb, a);
+        }
+    }
+    fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgb: u32) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
+        if x1 > x0 && y1 > y0 {
+            self.s.fill_rect(self.x + x0, self.y + y0, x1 - x0, y1 - y0, rgb);
+        }
+    }
+    fn snap(&self) -> bool {
+        self.s.snap()
+    }
+}
+
+/// Anteprima dello stile del gioco nel riquadro (x, y, w, h): la partenza con l'eroe e una
+/// finestra di dialogo. `cache` tiene buffer e tabella fra un disegno e l'altro.
+pub fn preview<S: Surface + ?Sized>(s: &mut S, p: &Project, cache: &mut Screen, x: i32, y: i32, w: i32, h: i32) {
+    let st = p.game.style;
+    let mut sub = Sub { s, x, y, w, h };
+    // Pixel almeno doppi, anche se il riquadro è più piccolo dello schermo della console.
+    let low = res(st, w, h).map(|(lw, lh)| {
+        let k = (w / lw).min(h / lh).max(2);
+        (lw.min(w / k).max(1), lh.min(h / k).max(1))
+    });
+    match low {
+        Some((lw, lh)) => {
+            scene(&mut cache.begin(st, lw, lh), p, st, lw, lh);
+            cache.present(&mut sub, w, h);
+        }
+        None => scene(&mut sub, p, st, w, h),
+    }
+}
+
+fn scene<S: Surface + ?Sized>(s: &mut S, p: &Project, st: Style, w: i32, h: i32) {
+    let t = theme(st);
+    let ts = if t.tile > 0 { t.tile } else { (h / 7).max(16) };
+    s.fill_rect(0, 0, w, h, 0x0B0D14);
+    let start = &p.game.start;
+    if let Some(m) = p.maps.iter().find(|m| m.id == start.map).or(p.maps.first()) {
+        let (cx, cy) = (start.x as i32 * ts + ts / 2, start.y as i32 * ts + ts / 2);
+        art::map_tiles(s, p, m, w / 2 - cx, h * 2 / 5 - cy, ts, 0);
+        let look = p.game.party.first().and_then(|a| p.actor(a)).map(|a| a.look.as_str()).filter(|l| !l.is_empty()).unwrap_or("eroe");
+        art::figure(s, p, look, Dir::Down, false, w / 2, h * 2 / 5 + ts / 2, ts);
+    }
+    let size = if t.font > 0 { t.font } else { (h / 14).max(8) };
+    let u = (size * 3 / 5).max(3);
+    let lh = size + size / 4 + 1;
+    let bh = lh * 2 + 2 * u;
+    window(s, t, u / 2, h - bh - u / 2, w - u, bh);
+    let name = NAMES.get(st as usize).map_or("", |n| n.1);
+    text(s, t, u / 2 + u, h - bh - u / 2 + u, size, name, t.title);
+    text(s, t, u / 2 + u, h - bh - u / 2 + u + lh, size, "Si parte!", t.ink);
 }
 
 // ---------------------------------------------------------------- nomi ed editor

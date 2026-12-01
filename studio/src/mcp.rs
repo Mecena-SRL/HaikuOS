@@ -370,6 +370,10 @@ Lists are comma-separated without spaces (party=a,b). Game text is usually Itali
 
 ENTRIES
 game "Title" start=MAP:X,Y battle=turni|atb gold=N party=ACTOR,... intro=CUTSCENE
+  + style=STYLE on the game line: graphics of the whole game, era-inspired (default vettoriale = smooth, full res).
+    8bit 256x240 flat 54-color palette, scanlines | gb 160x144 four greens | gbc 160x144 pastel
+    16bit 256x224 15-bit color, blue windows, scanlines | gba 240x160 vivid | 32bit 320x240 dithered, wobbly vertices
+    crpg PC '90s: double pixels, earthy palette, stone panels. Change it with `write` of the game line (only style=...).
 tile C ART solid|walk [color=#rrggbb]     custom symbol C drawn as tile preset ART
 look ID base=LOOK_PRESET color=#a,#b,#c   recolored look (outfit, hair/details, skin/eyes)
 class ID "Name" hp= mp= atk= def= mag= spd= skills=S1,S2

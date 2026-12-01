@@ -613,6 +613,14 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
     }
     if ed.tab == Tab::Database && SECTIONS[ed.sec].1 != "game" {
         label(s, r(p.chips.x, p.chips.y, p.chips.w, l.rh), fs * 9 / 10, "Aggiungi da preset", MUTED);
+    } else if ed.tab == Tab::Database {
+        // Anteprima dello stile grafico del gioco (si sceglie in Proprietà).
+        label(s, r(p.chips.x, p.chips.y, p.chips.w, l.rh), fs * 9 / 10, "Anteprima dello stile grafico", MUTED);
+        let (aw, ah) = (p.chips.w, p.chips.h - l.rh - u);
+        let pw = aw.min(ah * 4 / 3);
+        if let Ok(mut c) = ed.style_shot.try_borrow_mut() {
+            crate::style::preview(s, &ed.proj, &mut c, p.chips.x, p.chips.y + l.rh, pw, pw * 3 / 4);
+        }
     }
     if ed.side_rows().is_empty() {
         label(s, shrink(r(p.list.x, p.list.y, p.list.w, l.rh * 2), u), fs * 9 / 10, "Vuoto: premi Nuovo", DIM);
