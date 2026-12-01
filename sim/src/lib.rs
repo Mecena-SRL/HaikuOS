@@ -28,6 +28,10 @@ pub mod exfat;
 #[cfg(feature = "std")]
 pub mod fonts;
 #[cfg(feature = "std")]
+pub mod fusion;
+#[cfg(feature = "std")]
+pub mod offload;
+#[cfg(feature = "std")]
 pub mod opentype;
 #[cfg(feature = "std")]
 pub mod raster;
