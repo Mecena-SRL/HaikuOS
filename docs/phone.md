@@ -53,13 +53,12 @@ Driver modem / SIM  (specifico per il chip: da verificare)
 | `src/telephony.rs` | Trait `Modem`, eventi, `SimModem` |
 | `src/phone.rs` | Stato chiamata, composizione, SMS (limite 160 caratteri), conversazioni, chiamata da rubrica |
 | `src/layout.rs` | Geometria touch: schede, tastiera, righe di lista |
-| `src/draw.rs` | Disegno delle tre schede con `Canvas` di `haiku-gui` |
 
-Test: `cd apps/phone && cargo test` (10 test, tutti ok).
+Test: `cd apps/phone && cargo test` (8 test, tutti ok).
 
 ## 5. Prossimi passi
 
-1. ~~Disegno delle tre schermate~~ fatto: `apps/phone/src/draw.rs` (solo token e Canvas di `haiku-gui`). Da verificare a video.
+1. Disegno delle tre schermate con `haiku-gui` su profilo verticale.
 2. Persistenza di rubrica e SMS su storage cifrato.
 3. Driver modem per un primo hardware (**da verificare**: quale).
 4. Coordinamento con il thread dell'editor app semplificate per il design system.
