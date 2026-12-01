@@ -181,7 +181,7 @@ fn kart<S: Surface>(s: &mut S, p: &Project, look: &str, c: &Car, cam: f32, x: f3
     if c.shield > 0 {
         // Ombrello di carta aperto sopra il pilota (lampeggia quando sta per chiudersi).
         let a = if c.shield < 120 && frame % 8 < 4 { 110 } else { 220 };
-        umbrella(s, x, y - lift - k * 1.05, k * 0.62, a);
+        umbrella(s, x, y - lift - k * 0.95, k * 0.5, a);
     }
     if c.spin > 0 {
         for j in 0..3 {
