@@ -172,17 +172,22 @@ pub fn creature<S: Surface + ?Sized>(s: &mut S, p: &Project, sp: &str, cx: i32, 
     }
     if has("coda") {
         let w = sin(t) * 1.5;
-        let pts = [(6.0, -5.0), (12.0, -8.0), (15.0, -13.0 + w), (14.0, -18.0 + w)];
+        // Coda per forma: alzata per i quadrupedi, a ventaglio per gli uccelli, bassa per gli altri.
+        let (pts, wd): ([(f32, f32); 4], f32) = match body {
+            "quad" => ([(6.0, -5.0), (12.0, -8.0), (15.0, -13.0 + w), (14.0, -18.0 + w)], 2.4),
+            "bird" => ([(3.0, -5.0), (7.0, -3.5), (10.0, -2.5 + w / 3.0), (12.0, -1.5 + w / 3.0)], 3.4),
+            _ => ([(5.0, -4.0), (10.0, -3.5), (13.5, -5.5 + w / 2.0), (15.0, -9.0 + w)], 2.6),
+        };
         for k in 1..pts.len() {
-            q.sg(pts[k - 1].0, pts[k - 1].1, pts[k].0, pts[k].1, 3.8);
+            q.sg(pts[k - 1].0, pts[k - 1].1, pts[k].0, pts[k].1, wd + 1.4);
         }
         q.go(OUT);
         for k in 1..pts.len() {
-            q.sg(pts[k - 1].0, pts[k - 1].1, pts[k].0, pts[k].1, 2.4);
+            q.sg(pts[k - 1].0, pts[k - 1].1, pts[k].0, pts[k].1, wd);
         }
-        q.go(col[0]);
+        q.go(if body == "bird" { dk(col[0], 25) } else { col[0] });
         if has("fiamma") {
-            flame(&mut q, 14.0, -18.0 + w, 1.0, t);
+            flame(&mut q, pts[3].0, pts[3].1, 1.0, t);
         }
     }
     if has("pinne") {
@@ -203,6 +208,23 @@ pub fn creature<S: Surface + ?Sized>(s: &mut S, p: &Project, sp: &str, cx: i32, 
         }
         q.go(col[0]);
     }
+    if has("spine") {
+        // Aculei dietro la schiena: spuntano a ventaglio intorno alla testa.
+        for i in 0..5 {
+            let a = -0.9 + i as f32 * 0.45;
+            let (dx, dy) = (sin(a), -sin(a + 1.5708));
+            let (bx, by) = (hx + dx * hr * 0.8, hy + dy * hr * 0.8);
+            q.pg(&[(bx - dy * 2.6, by + dx * 2.6), (hx + dx * (hr + 6.0), hy + dy * (hr + 6.0)), (bx + dy * 2.6, by - dx * 2.6)]);
+        }
+        q.go(OUT);
+        for i in 0..5 {
+            let a = -0.9 + i as f32 * 0.45;
+            let (dx, dy) = (sin(a), -sin(a + 1.5708));
+            let (bx, by) = (hx + dx * hr * 0.8, hy + dy * hr * 0.8);
+            q.pg(&[(bx - dy * 1.8, by + dx * 1.8), (hx + dx * (hr + 4.8), hy + dy * (hr + 4.8)), (bx + dy * 1.8, by - dx * 1.8)]);
+        }
+        q.go(dk(col[1], 15));
+    }
     // Corpo con contorno.
     silhouette(&mut q, body, 0.9, t);
     q.go(OUT);
@@ -221,7 +243,7 @@ pub fn creature<S: Surface + ?Sized>(s: &mut S, p: &Project, sp: &str, cx: i32, 
             "roccia" => q.e(0.0, -6.0, 6.0, 3.0),
             _ => q.e(0.0, -5.0, 7.0, 4.0),
         }
-        q.go(col[1]);
+        q.go(if has("cappello") { lt(col[0], 50) } else { col[1] });
     } else {
         q.e(0.0, hy - 1.0, hr * 0.7, hr * 0.5);
         q.ga(0xFFFFFF, 40);
@@ -234,14 +256,6 @@ pub fn creature<S: Surface + ?Sized>(s: &mut S, p: &Project, sp: &str, cx: i32, 
         q.e(-2.0, -11.0, 4.0, 2.0);
         q.ga(0xFFFFFF, 60);
     }
-    if has("spine") {
-        let top = hy - hr * 0.2;
-        for i in 0..4 {
-            let x = -6.0 + i as f32 * 4.0;
-            q.pg(&[(x - 2.0, top + 4.0), (x, top - 4.0), (x + 2.0, top + 4.0)]);
-        }
-        q.go(dk(col[1], 20));
-    }
     // Testa: parti sopra.
     let ty = hy - hr;
     if has("orecchie") {
@@ -252,7 +266,13 @@ pub fn creature<S: Surface + ?Sized>(s: &mut S, p: &Project, sp: &str, cx: i32, 
         for sx in [-1.0f32, 1.0] {
             q.pg(&[(sx * (hr * 0.4), ty + 2.0), (sx * (hr * 0.85 + 1.5), ty - 4.5), (sx * (hr * 0.85), ty + 2.5)]);
         }
-        q.go(col[1]);
+        q.go(col[0]);
+        if !back {
+            for sx in [-1.0f32, 1.0] {
+                q.pg(&[(sx * (hr * 0.55), ty + 2.0), (sx * (hr * 0.85 + 0.8), ty - 2.8), (sx * (hr * 0.8), ty + 2.2)]);
+            }
+            q.go(col[1]);
+        }
     }
     if has("corna") {
         for sx in [-1.0f32, 1.0] {
@@ -309,7 +329,8 @@ fn flame<S: Surface + ?Sized>(q: &mut Pen<S>, x: f32, y: f32, k: f32, t: f32) {
 
 /// Occhi, becco e bocca.
 fn face<S: Surface + ?Sized>(q: &mut Pen<S>, body: &str, col: [u32; 3], hx: f32, hy: f32, hr: f32, t: f32) {
-    let blink = (t * 0.25) as i32 % 14 == 0;
+    // t = fotogrammi/10: battito di 8 fotogrammi ogni 5 secondi circa.
+    let blink = (t * 10.0) as i32 % 300 >= 292;
     let (ex, ey) = (hr * 0.4, hy - hr * 0.1);
     for sx in [-1.0f32, 1.0] {
         if blink {

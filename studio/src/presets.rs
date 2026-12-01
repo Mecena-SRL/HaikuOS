@@ -346,11 +346,11 @@ creature sassolo "Sassolo" element=pietra hp=40 atk=70 def=90 spd=20 evolve=maci
 creature macigno "Macigno" element=pietra hp=70 atk=95 def=110 spd=25 learn=frana@16 catch=90 xp=150 body=roccia color=#6d6458,#a89c8c,#ff6020 parts=corna,spine desc="Pesa quanto un carro carico."
 creature brinello "Brinello" element=brina hp=50 atk=50 def=50 spd=60 learn=botta@1,brezza@5,cristalli@15 catch=120 xp=66 body=serpe color=#a8e0ff,#ffffff,#2050a0 parts=cresta,spine desc="Dove passa, l'erba si copre di brina."
 creature lucciolo "Lucciolo" element=lume hp=35 atk=45 def=40 spd=70 learn=botta@1,bagliore@4,raggio@16 catch=190 xp=54 body=bug color=#f2d040,#fff6c0,#3a3020 parts=ali,antenne desc="Di notte i boschi brillano per i suoi sciami."
-creature ombrino "Ombrino" element=ombra hp=45 atk=60 def=40 spd=72 learn=graffio@1,morso_ombra@5,incubo@9 catch=120 xp=68 body=quad color=#5a3d7a,#2a1a3a,#ffd23b parts=orecchie,coda desc="Si nasconde nell'ombra degli alberi."
+creature ombrino "Ombrino" element=ombra hp=45 atk=60 def=40 spd=72 learn=graffio@1,morso_ombra@5,incubo@9 catch=120 xp=68 body=quad color=#5a3d7a,#9a7aba,#ffd23b parts=orecchie,coda desc="Si nasconde nell'ombra degli alberi."
 creature echetto "Echetto" element=eco hp=40 atk=50 def=40 spd=65 learn=botta@1,strillo@4,rimbombo@15 catch=170 xp=56 body=biped color=#7a6a9a,#d0c0e0,#ff4060 parts=orecchie,ali desc="Ripete ogni suono che sente, ma più forte."
 creature muffolo "Muffolo" element=spora hp=50 atk=45 def=55 spd=30 learn=botta@1,puntura@4,spore@8 catch=190 xp=55 body=blob color=#f4e0c0,#e05a5a,#3a2020 parts=cappello desc="Il cappello rilascia spore quando starnutisce."
 creature spinello "Spinello" element=spora hp=45 atk=55 def=60 spd=40 learn=graffio@1,puntura@5 catch=160 xp=58 body=quad color=#8a6a3a,#e0d0b0,#202020 parts=spine,orecchie desc="Le spine pungono e fanno prudere per giorni."
-creature granchiolo "Granchiolo" element=marea hp=45 atk=65 def=75 spd=35 learn=graffio@1,spruzzo@5,ondata@15 catch=150 xp=62 body=bug color=#e06a4a,#f8d0b0,#202020 parts=guscio,antenne desc="Cammina di lato per non perdere di vista il mare."
+creature granchiolo "Granchiolo" element=marea hp=45 atk=65 def=75 spd=35 learn=graffio@1,spruzzo@5,ondata@15 catch=150 xp=62 body=bug color=#e06a4a,#f8d0b0,#202020 parts=guscio,chele,antenne desc="Cammina di lato per non perdere di vista il mare."
 trainer tito "Tito il pescatore" team=frullo:4,granchiolo:4 reward=60 look=marinaio lose="Il mare mi aspetta."
 trainer lina "Lina l'esploratrice" team=muffolo:6,lucciolo:6 reward=90 look=eroina lose="Torno a esplorare."
 "##;

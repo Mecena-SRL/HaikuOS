@@ -87,6 +87,9 @@ pub fn check(p: &Project) -> Vec<Issue> {
         }
     }
     reach(&mut c);
+    for (err, w, msg) in crate::monster::problems(p) {
+        c.add(if err { Level::Error } else { Level::Warn }, &w, msg);
+    }
     c.out
 }
 
