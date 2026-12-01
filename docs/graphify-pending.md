@@ -9,3 +9,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo corrente: `gui/src/genicon.rs` (icone generative, cartella L0-L2, cache), `docs/vector-generative.md`, `gui/examples/gen_icon.rs`, `design/screens/gen_folder_*.png`.
 - Ramo corrente: `games/gwent/` (nuovo crate, regole Gwent, render, host).
 - Ramo corrente: `appeditor/` (nuovo crate, modello app/tabelle/viste, formato `.happ`, parser a regole, CLI), `docs/app-editor.md`.
+- Ramo claude/project-thread-ucaf90: `apps/phone/` (app telefono, nucleo host) e `docs/phone.md`.
