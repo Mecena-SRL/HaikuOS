@@ -202,6 +202,10 @@ pub extern "C" fn kmain() -> ! {
             let mut reported = 0;
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
+                if shell.fs_dirty {
+                    shell.fs_dirty = false;
+                    kfs::save_docs(&shell.fs);
+                }
                 let now = rtc::time();
                 if now != clock || shell.prefs.tz != clock_tz {
                     clock = now;
