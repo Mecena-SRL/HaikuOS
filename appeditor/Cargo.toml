@@ -1,0 +1,7 @@
+[package]
+name = "haiku-appeditor"
+version = "0.1.0"
+edition = "2021"
+description = "Editor di app semplificate di HaikuOS: tabelle, viste, drag and drop, testo naturale"
+
+[dependencies]

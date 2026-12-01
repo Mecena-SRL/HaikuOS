@@ -394,6 +394,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-appeditor"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-editor"
 version = "0.1.0"
 
