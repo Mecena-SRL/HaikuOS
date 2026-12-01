@@ -1,0 +1,191 @@
+//! Eventi di input della scrivania e decodifica PS/2 completa (set 1, modificatori, rotella).
+//! Il kernel passa i byte grezzi: qui si tengono Maiusc, Ctrl, Alt e Super (Cmd).
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    /// Tasto Super (Windows) usato come Comando.
+    pub sup: bool,
+}
+
+impl Mods {
+    /// Comando: Super o Ctrl (sulle tastiere PC Ctrl+C resta la scorciatoia attesa).
+    pub fn cmd(&self) -> bool {
+        self.sup || self.ctrl
+    }
+    pub const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, sup: false };
+    pub const CMD: Mods = Mods { shift: false, ctrl: false, alt: false, sup: true };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Esc,
+    Tab,
+    Backspace,
+    Delete,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PgUp,
+    PgDn,
+    F(u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Event {
+    Key(Key, Mods),
+    /// Rilascio di un modificatore (chiude il selettore Cmd+Tab).
+    ModsUp(Mods),
+    /// Movimento relativo del mouse in pixel del dispositivo (y verso il basso).
+    Motion(i32, i32),
+    Button { left: bool, right: bool, middle: bool },
+    Wheel(i32),
+}
+
+/// Decodificatore PS/2 con stato dei modificatori.
+pub struct Ps2 {
+    e0: bool,
+    pub mods: Mods,
+    caps: bool,
+    pkt: [u8; 4],
+    n: usize,
+    /// Pacchetti del mouse a 4 byte (IntelliMouse con rotella).
+    pub wheel: bool,
+    buttons: u8,
+}
+
+impl Default for Ps2 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const US: [(u8, char, char); 47] = [
+    (0x02, '1', '!'), (0x03, '2', '"'), (0x04, '3', '£'), (0x05, '4', '$'), (0x06, '5', '%'), (0x07, '6', '&'),
+    (0x08, '7', '/'), (0x09, '8', '('), (0x0A, '9', ')'), (0x0B, '0', '='), (0x0C, '\'', '?'), (0x0D, 'ì', '^'),
+    (0x10, 'q', 'Q'), (0x11, 'w', 'W'), (0x12, 'e', 'E'), (0x13, 'r', 'R'), (0x14, 't', 'T'), (0x15, 'y', 'Y'),
+    (0x16, 'u', 'U'), (0x17, 'i', 'I'), (0x18, 'o', 'O'), (0x19, 'p', 'P'), (0x1A, 'è', 'é'), (0x1B, '+', '*'),
+    (0x1E, 'a', 'A'), (0x1F, 's', 'S'), (0x20, 'd', 'D'), (0x21, 'f', 'F'), (0x22, 'g', 'G'), (0x23, 'h', 'H'),
+    (0x24, 'j', 'J'), (0x25, 'k', 'K'), (0x26, 'l', 'L'), (0x27, 'ò', 'ç'), (0x28, 'à', '°'), (0x29, '\\', '|'),
+    (0x2B, 'ù', '§'), (0x2C, 'z', 'Z'), (0x2D, 'x', 'X'), (0x2E, 'c', 'C'), (0x2F, 'v', 'V'), (0x30, 'b', 'B'),
+    (0x31, 'n', 'N'), (0x32, 'm', 'M'), (0x33, ',', ';'), (0x34, '.', ':'), (0x35, '-', '_'),
+];
+
+impl Ps2 {
+    pub const fn new() -> Ps2 {
+        Ps2 { e0: false, mods: Mods::NONE, caps: false, pkt: [0; 4], n: 0, wheel: false, buttons: 0 }
+    }
+
+    /// Byte dalla tastiera (set 1, layout italiano).
+    pub fn key(&mut self, b: u8) -> Option<Event> {
+        if b == 0xE0 {
+            self.e0 = true;
+            return None;
+        }
+        let e0 = core::mem::replace(&mut self.e0, false);
+        let up = b & 0x80 != 0;
+        let code = b & 0x7F;
+        // Modificatori.
+        let m = match (e0, code) {
+            (false, 0x2A) | (false, 0x36) => Some(0),
+            (_, 0x1D) => Some(1),
+            (_, 0x38) => Some(2),
+            (true, 0x5B) | (true, 0x5C) => Some(3),
+            _ => None,
+        };
+        if let Some(k) = m {
+            let v = !up;
+            match k {
+                0 => self.mods.shift = v,
+                1 => self.mods.ctrl = v,
+                2 => self.mods.alt = v,
+                _ => self.mods.sup = v,
+            }
+            return if up { Some(Event::ModsUp(self.mods)) } else { None };
+        }
+        if up {
+            return None;
+        }
+        if code == 0x3A {
+            self.caps = !self.caps;
+            return None;
+        }
+        let k = if e0 {
+            match code {
+                0x48 => Key::Up,
+                0x50 => Key::Down,
+                0x4B => Key::Left,
+                0x4D => Key::Right,
+                0x47 => Key::Home,
+                0x4F => Key::End,
+                0x49 => Key::PgUp,
+                0x51 => Key::PgDn,
+                0x53 => Key::Delete,
+                0x1C => Key::Enter,
+                0x35 => Key::Char('/'),
+                _ => return None,
+            }
+        } else {
+            match code {
+                0x01 => Key::Esc,
+                0x0E => Key::Backspace,
+                0x0F => Key::Tab,
+                0x1C => Key::Enter,
+                0x39 => Key::Char(' '),
+                0x3B..=0x44 => Key::F(code - 0x3A),
+                0x57 => Key::F(11),
+                0x58 => Key::F(12),
+                0x56 => Key::Char(if self.mods.shift { '>' } else { '<' }),
+                _ => {
+                    let (_, lo, hi) = *US.iter().find(|(c, _, _)| *c == code)?;
+                    let shift = self.mods.shift ^ (self.caps && lo.is_ascii_alphabetic());
+                    Key::Char(if shift { hi } else { lo })
+                }
+            }
+        };
+        Some(Event::Key(k, self.mods))
+    }
+
+    /// Byte dal mouse. Ritorna fino a tre eventi (movimento, pulsanti, rotella).
+    pub fn mouse(&mut self, b: u8, out: &mut [Option<Event>; 3]) {
+        *out = [None; 3];
+        if self.n == 0 && b & 0x08 == 0 {
+            return; // fuori sincronia: il primo byte ha sempre il bit 3
+        }
+        self.pkt[self.n] = b;
+        self.n += 1;
+        let need = if self.wheel { 4 } else { 3 };
+        if self.n < need {
+            return;
+        }
+        self.n = 0;
+        let f = self.pkt[0];
+        if f & 0xC0 != 0 {
+            return; // overflow
+        }
+        let dx = self.pkt[1] as i32 - if f & 0x10 != 0 { 256 } else { 0 };
+        let dy = self.pkt[2] as i32 - if f & 0x20 != 0 { 256 } else { 0 };
+        if dx != 0 || dy != 0 {
+            out[0] = Some(Event::Motion(dx, -dy));
+        }
+        let bt = f & 7;
+        if bt != self.buttons {
+            self.buttons = bt;
+            out[1] = Some(Event::Button { left: bt & 1 != 0, right: bt & 2 != 0, middle: bt & 4 != 0 });
+        }
+        if self.wheel {
+            let z = (self.pkt[3] & 0x0F) as i32;
+            let z = if z >= 8 { z - 16 } else { z };
+            if z != 0 {
+                out[2] = Some(Event::Wheel(z));
+            }
+        }
+    }
+}
