@@ -84,6 +84,15 @@ if WAV:
     key("ret", wait=6)                     # ascolta
     shot("studio_06b_suoni.png")
     key("esc", wait=3)
+# Giro delle altre demo (Ctrl+O): editor e gioco dalla mappa del cursore.
+for i, nome in enumerate(("mostri", "kart", "citta")):
+    key("ctrl", "o", wait=8)
+    shot(f"studio_{8 + 2 * i:02}_{nome}_editor.png")
+    key("f5", wait=10)
+    for k in ("down", "right"):
+        key(k, wait=3)
+    shot(f"studio_{9 + 2 * i:02}_{nome}_gioco.png")
+    key("f4", wait=6)
 key("f6", wait=5)                      # chiude lo studio
 shot("studio_07_desktop.png")
 cmd("quit")

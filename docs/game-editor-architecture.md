@@ -188,7 +188,7 @@ Registrazione in Claude Code: `claude mcp add haiku-studio -- /percorso/studio/t
   - `edit-shot` fotografa l'editor;
   - `wav` scrive l'audio.
 - **HaikuOS (x86):**
-  - **Studio:** F6 lo apre e lo chiude; Ctrl+O passa alla demo seguente (Faro, Vallebruna, Turbo Valle, Terre del Fiume).
+  - **Studio:** F6 lo apre e lo chiude; Ctrl+O passa alla demo seguente (Faro, Vallebruna, Turbo Valle, Terre del Fiume; `shots-studio.py` le prova tutte).
   - **Editor:**
     - Ctrl+1…8 (o F1-F8, tranne F5) cambiano scheda; F5 o il pulsante Gioca giocano dal cursore.
     - Ctrl+G o il pulsante "+ Crea" aprono le procedure guidate; Ctrl+L apre "Scrivi in italiano"; Ctrl+U o il pulsante Suoni aprono i Suoni.
