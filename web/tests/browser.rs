@@ -20,6 +20,7 @@ impl Stream for Canned {
             ("sicuro.test", "/s.css") => (200, "text/css", "p { color: rgb(1,2,3) }".into()),
             ("sicuro.test", "/due") => (200, "text/html", format!("<title>Due</title>{}", "<p>riga</p>".repeat(60))),
             ("sicuro.test", "/vecchio") => (301, "text/html", String::new()),
+            ("sicuro.test", "/ancore") => (200, "text/html", format!("<title>Ancore</title><p><a href=#fine>vai</a></p>{}<h2 id=fine>Fine</h2>{}", "<p>riga</p>".repeat(40), "<p>x</p>".repeat(20))),
             ("chiaro.test", "/") => (200, "text/html; charset=windows-1252", "<title>Chiaro</title><p>caff\u{e8}</p>".into()),
             ("cdn.test", _) => panic!("contenuto misto: il foglio http non va scaricato"),
             _ => (404, "text/html", "<title>404</title>".into()),
@@ -164,4 +165,27 @@ fn search_without_engine_shows_message() {
     go(&mut b, &mut c, "parole a caso");
     assert!(b.tab().page.as_ref().unwrap().text().contains("motore"));
     let _ = Url::parse("https://x/");
+}
+
+#[test]
+fn fragment_links_scroll_to_anchor_without_network() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    // Caricamento diretto con frammento: si apre già scorsa all'ancora.
+    go(&mut b, &mut c, "sicuro.test/ancore#fine");
+    let target = b.tab().page.as_ref().unwrap().anchor_y("fine").unwrap();
+    assert!(target > 272.0);
+    assert_eq!(b.scroll(), target);
+    // Torna su, poi clic sul link interno: stesso documento, nuova voce, scorrimento all'ancora.
+    go(&mut b, &mut c, "sicuro.test/ancore");
+    assert_eq!(b.scroll(), 0.0);
+    let n = b.tab().entries.len();
+    let link = b.tab().page.as_ref().unwrap().links[0].clone();
+    assert!(link.href.ends_with("#fine"));
+    assert!(b.click(&mut c, &M, link.rect.x + 1.0, link.rect.y + 1.0));
+    assert_eq!(b.tab().entries.len(), n + 1);
+    assert_eq!(b.scroll(), target);
+    // Frammento inesistente: nessuno scorrimento.
+    go(&mut b, &mut c, "https://sicuro.test/ancore#manca");
+    assert_eq!(b.scroll(), 0.0);
 }
