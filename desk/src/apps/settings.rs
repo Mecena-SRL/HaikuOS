@@ -22,16 +22,61 @@ pub enum Pane {
     Windows,
     Spaces,
     Display,
+    Keys,
     Configurator,
 }
 
-const PANES: [(Pane, Sym, &str, u32); 6] = [
+const PANES: [(Pane, Sym, &str, u32); 7] = [
     (Pane::Appearance, Sym::Brush, "Aspetto", 0x0A84FF),
     (Pane::Dock, Sym::Dock, "Scrivania e Dock", 0x5E5CE6),
     (Pane::Windows, Sym::Window, "Finestre", 0x30B0C7),
     (Pane::Spaces, Sym::Spaces, "Scrivanie virtuali", 0x34C759),
     (Pane::Display, Sym::Display, "Schermo e testo", 0xFF9F0A),
+    (Pane::Keys, Sym::Keyboard, "Tastiera e scorciatoie", 0x636366),
     (Pane::Configurator, Sym::Sliders, "Configuratore", 0x8E8E93),
+];
+
+/// Scorciatoie da tastiera (come su Mac; Cmd = tasto Super o Ctrl).
+pub const SHORTCUTS: &[(&str, &str, &str)] = &[
+    ("Sistema", "Cmd Spazio", "Spotlight: app, file e testo nei documenti"),
+    ("Sistema", "Super", "Mission Control con ricerca (anche angolo in alto a sinistra)"),
+    ("Sistema", "Cmd Tab", "Passa da un'app all'altra"),
+    ("Sistema", "Cmd ò", "Passa tra le finestre dell'app"),
+    ("Sistema", "Alt Tab", "Passa tra le finestre con miniature"),
+    ("Sistema", "Ctrl ↑", "Mission Control"),
+    ("Sistema", "Ctrl ↓", "Finestre dell'app attiva"),
+    ("Sistema", "Ctrl ← →", "Scrivania precedente o successiva"),
+    ("Sistema", "F4", "Launchpad"),
+    ("Sistema", "F11", "Mostra la scrivania"),
+    ("Sistema", "Cmd Alt D", "Mostra o nascondi il Dock"),
+    ("Sistema", "Cmd Alt Esc", "Forza l'uscita dalle app"),
+    ("Sistema", "Ctrl Cmd Q", "Blocca lo schermo"),
+    ("Istantanee", "Cmd Maiusc 3", "Istantanea di tutto lo schermo"),
+    ("Istantanee", "Cmd Maiusc 4", "Istantanea di una selezione (Spazio: di una finestra)"),
+    ("Istantanee", "Cmd Maiusc 5", "Barra Istantanea: cattura e registrazione dello schermo"),
+    ("Finestre", "Cmd W", "Chiudi la finestra"),
+    ("Finestre", "Cmd Q", "Esci dall'app"),
+    ("Finestre", "Cmd M", "Riduci nel Dock"),
+    ("Finestre", "Cmd H", "Nascondi l'app"),
+    ("Finestre", "Cmd Alt H", "Nascondi le altre app"),
+    ("Finestre", "Ctrl Cmd F", "Schermo intero"),
+    ("Finestre", "Cmd ,", "Impostazioni dell'app"),
+    ("File", "Spazio", "Anteprima rapida"),
+    ("File", "Invio", "Rinomina"),
+    ("File", "Cmd ↓ / Cmd O", "Apri"),
+    ("File", "Cmd ↑", "Cartella superiore"),
+    ("File", "Cmd [  Cmd ]", "Indietro e avanti"),
+    ("File", "Cmd ⌫", "Sposta nel Cestino"),
+    ("File", "Cmd Maiusc ⌫", "Svuota il Cestino"),
+    ("File", "Cmd Maiusc N", "Nuova cartella"),
+    ("File", "Cmd Maiusc D / H / O / A", "Scrivania, Inizio, Documenti, Applicazioni"),
+    ("File", "Cmd Alt L", "Download"),
+    ("File", "Cmd Maiusc G", "Vai alla cartella (percorso)"),
+    ("File", "Cmd 1 2 3 4", "Icone, elenco, colonne, galleria"),
+    ("File", "Cmd I", "Informazioni"),
+    ("File", "Cmd F / Cmd L", "Cerca / filtra"),
+    ("File", "F4", "Terminale integrato (Dolphin)"),
+    ("File", "Cmd T", "Nuova scheda"),
 ];
 
 pub struct Settings {
@@ -59,10 +104,26 @@ impl Settings {
             3 => c.mode = Mode::Auto,
             10..=17 => c.accent = (id - 10) as usize,
             20 => c.blur = !c.blur,
-            30 => c.dock = DockPos::Floating,
+            30 => c.dock = if c.dock == DockPos::Bottom { DockPos::Bottom } else { DockPos::Floating },
             31 => c.dock = DockPos::Bottom,
             32 => c.dock = DockPos::Left,
-            33 => c.dock = DockPos::Top,
+            33 => c.dock = DockPos::Right,
+            70 => c.dock = if c.dock == DockPos::Floating { DockPos::Bottom } else { DockPos::Floating },
+            71 => c.dock_start = !c.dock_start,
+            72 => c.dock_hide = DockHide::Never,
+            73 => c.dock_hide = DockHide::Auto,
+            74 => c.dock_hide = DockHide::Dodge,
+            75 => c.dock_hide = DockHide::Fullscreen,
+            76 => c.task_line = false,
+            77 => c.task_line = true,
+            78 => c.dock_trash = !c.dock_trash,
+            79 => c.dock_minimized = !c.dock_minimized,
+            80 => c.launch = if c.launch == crate::config::Launch::Bounce { crate::config::Launch::Progress } else { crate::config::Launch::Bounce },
+            81 => c.dynamic_spaces = !c.dynamic_spaces,
+            82 => c.hot_corner = !c.hot_corner,
+            83 => c.full_space = !c.full_space,
+            84 => c.clock_center = !c.clock_center,
+            85 => c.status_pill = !c.status_pill,
             34 => c.magnify = if c.magnify > 100 { 100 } else { 150 },
             35 => c.dock_hide = if c.dock_hide == DockHide::Auto { DockHide::Fullscreen } else { DockHide::Auto },
             36 => c.desktop_icons = !c.desktop_icons,
@@ -94,6 +155,7 @@ impl Settings {
         let c = &mut *cx.cfg;
         match id {
             100 => c.radius_u = 1 + v * 4 / 1000,
+            103 => c.magnify = 100 + v * 100 / 1000,
             101 => c.dock_size = 32 + v * 48 / 1000,
             102 => c.text_pct = 100 + v * 100 / 1000,
             _ => return,
@@ -261,22 +323,44 @@ impl App for Settings {
                 self.toggle_at(p, cx, c, cfg.blur, 20);
             }
             Pane::Dock => {
-                let g = group!(5);
-                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Posizione del dock", "");
-                self.choice(p, cx, Rect::new(c.x - 120, c.y, c.w + 120, c.h), &[("Pannello", 29, cfg.dock == DockPos::Panel), ("Dock", 30, cfg.dock == DockPos::Floating), ("In basso", 31, cfg.dock == DockPos::Bottom), ("Sinistra", 32, cfg.dock == DockPos::Left)]);
-                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Dimensione", "");
+                let g = group!(4);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Posizione", "");
+                let bottom = matches!(cfg.dock, DockPos::Floating | DockPos::Bottom);
+                self.choice(p, cx, Rect::new(c.x - 120, c.y, c.w + 120, c.h), &[("Sinistra", 32, cfg.dock == DockPos::Left), ("In basso", 30, bottom), ("Destra", 33, cfg.dock == DockPos::Right), ("Pannello", 29, cfg.dock == DockPos::Panel)]);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Staccato dai bordi", "Dock fluttuante con margine");
+                self.toggle_at(p, cx, c, cfg.dock == DockPos::Floating, 70);
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro");
+                self.toggle_at(p, cx, c, cfg.dock_start, 71);
+                let c = self.row(p, cx, Rect::new(area.x, g + 3 * rh, area.w, rh), "Dimensione", &format!("{} punti", cfg.dock_size));
                 let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
                 ui::slider(p, sr, (cfg.dock_size - 32) * 1000 / 48, &th);
                 self.sliders.push((sr, 101));
-                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Ingrandimento", "Le icone crescono sotto il puntatore");
+                let g = group!(2);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Ingrandimento", "Le icone crescono sotto il puntatore");
                 self.toggle_at(p, cx, c, cfg.magnify > 100, 34);
-                let c = self.row(p, cx, Rect::new(area.x, g + 3 * rh, area.w, rh), "Nascondi automaticamente", "Appare avvicinando il puntatore al bordo");
-                self.toggle_at(p, cx, c, cfg.dock_hide == DockHide::Auto, 35);
-                let c = self.row(p, cx, Rect::new(area.x, g + 4 * rh, area.w, rh), "Icone sulla scrivania", "");
-                self.toggle_at(p, cx, c, cfg.desktop_icons, 36);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Quanto ingrandire", &format!("{}%", cfg.magnify.max(100)));
+                let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
+                ui::slider(p, sr, (cfg.magnify - 100).clamp(0, 100) * 10, &th);
+                self.sliders.push((sr, 103));
                 let g = group!(1);
-                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Sfondo", "");
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Nascondi", "");
+                self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Mai", 72, cfg.dock_hide == DockHide::Never), ("Sempre", 73, cfg.dock_hide == DockHide::Auto), ("Evita finestre", 74, cfg.dock_hide == DockHide::Dodge), ("Schermo intero", 75, cfg.dock_hide == DockHide::Fullscreen)]);
+                let g = group!(4);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Indicatore delle app aperte", "");
+                self.choice(p, cx, c, &[("Punto", 76, !cfg.task_line), ("Linea", 77, cfg.task_line)]);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Rimbalzo all'avvio", "Altrimenti barra di avanzamento");
+                self.toggle_at(p, cx, c, cfg.launch == crate::config::Launch::Bounce, 80);
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Finestre ridotte nel Dock", "Altrimenti nell'icona dell'app");
+                self.toggle_at(p, cx, c, cfg.dock_minimized, 79);
+                let c = self.row(p, cx, Rect::new(area.x, g + 3 * rh, area.w, rh), "Cestino nel Dock", "");
+                self.toggle_at(p, cx, c, cfg.dock_trash, 78);
+                let g = group!(2);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Icone sulla scrivania", "");
+                self.toggle_at(p, cx, c, cfg.desktop_icons, 36);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Sfondo", "");
                 self.choice(p, cx, Rect::new(c.x - 60, c.y, c.w + 60, c.h), &[("Dinamico", 37, cfg.wallpaper == Wallpaper::Dynamic), ("Tramonto", 38, cfg.wallpaper == Wallpaper::Single), ("Tinta", 39, cfg.wallpaper == Wallpaper::Solid)]);
+                self.row(p, cx, Rect::new(area.x, y, area.w, rh), "Suggerimento", "Trascina un'icona del Dock per riordinarla, fuori per toglierla");
+                y += rh;
             }
             Pane::Windows => {
                 let g = group!(7);
@@ -296,7 +380,7 @@ impl App for Settings {
                 self.toggle_at(p, cx, c, cfg.hover_symbols, 50);
             }
             Pane::Spaces => {
-                let g = group!(2);
+                let g = group!(5);
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Numero di scrivanie", &format!("{} scrivanie", cfg.spaces));
                 let b1 = Rect::new(c.r() - 70, c.cy() - 13, 32, 26);
                 let b2 = Rect::new(c.r() - 32, c.cy() - 13, 32, 26);
@@ -304,7 +388,31 @@ impl App for Settings {
                 ui::button(p, b2, "+", false, &th);
                 self.hits.push((b1, 61));
                 self.hits.push((b2, 60));
-                self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Scorciatoie", "Ctrl+←/→ cambia, Ctrl+1…9 salta, F3 Mission Control");
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Scrivanie dinamiche", "Sempre una vuota in fondo; quelle vuote si chiudono");
+                self.toggle_at(p, cx, c, cfg.dynamic_spaces, 81);
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Schermo intero su una scrivania propria", "Come su Mac");
+                self.toggle_at(p, cx, c, cfg.full_space, 83);
+                let c = self.row(p, cx, Rect::new(area.x, g + 3 * rh, area.w, rh), "Angolo attivo in alto a sinistra", "Apre Mission Control");
+                self.toggle_at(p, cx, c, cfg.hot_corner, 82);
+                self.row(p, cx, Rect::new(area.x, g + 4 * rh, area.w, rh), "Scorciatoie", "Ctrl+↑ Mission Control, Ctrl+←/→ scrivania, Ctrl+1…9 salta");
+            }
+            Pane::Keys => {
+                let mut cat = "";
+                for (c2, k, d) in SHORTCUTS.iter() {
+                    if *c2 != cat {
+                        cat = c2;
+                        y += 8;
+                        p.text_b(area.x, y, th.fs, c2, th.text);
+                        y += th.fs + 10;
+                    }
+                    if y > area.y - 30 && y < area.b() + 20 {
+                        let kw = p.text_w(th.fs_small, k);
+                        p.rrect(Rect::new(area.x + 6, y - 2, kw + 14, th.fs_small + 8), 5, th.sel_soft);
+                        p.text(area.x + 13, y + 1, th.fs_small, k, th.text);
+                        p.text_fit(area.x + 190, y + 1, th.fs_small, d, th.text2, area.w - 190, Weight::Regular);
+                    }
+                    y += th.fs_small + 12;
+                }
             }
             Pane::Display => {
                 let g = group!(3);
@@ -380,11 +488,22 @@ impl App for Settings {
         self.scroll = 0;
         true
     }
+    fn goto(&mut self, what: &str) {
+        self.pane = match what {
+            "dock" => Pane::Dock,
+            "finestre" => Pane::Windows,
+            "scrivanie" => Pane::Spaces,
+            "schermo" => Pane::Display,
+            "tasti" => Pane::Keys,
+            _ => Pane::Appearance,
+        };
+        self.scroll = 0;
+    }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         vec![("Vista", PANES.iter().enumerate().map(|(i, p)| MenuItem::new(p.2, "", 1000 + i as u16).on(p.0 == self.pane)).collect())]
     }
     fn menu(&mut self, _cx: &mut Ctx, id: u16) {
-        if (1000..1006).contains(&id) {
+        if (1000..1000 + PANES.len() as u16).contains(&id) {
             self.pane = PANES[(id - 1000) as usize].0;
         }
     }

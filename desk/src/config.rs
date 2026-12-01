@@ -36,6 +36,7 @@ pub enum DockPos {
     Top,
     /// Pannello in basso a tutta larghezza, fluttuante (KDE Plasma 6).
     Panel,
+    Right,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +45,8 @@ pub enum DockHide {
     Auto,
     /// Nascosto solo con finestra a schermo intero (q033).
     Fullscreen,
+    /// Si nasconde quando una finestra lo tocca (KDE «evita le finestre»).
+    Dodge,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -167,6 +170,20 @@ pub struct Config {
     pub notif_top: bool,
     /// Indicatore a linea sotto le app aperte, app raggruppate (q036, KDE).
     pub task_line: bool,
+    /// Icone del dock allineate all'inizio invece che al centro (KDE).
+    pub dock_start: bool,
+    /// Cestino nel dock.
+    pub dock_trash: bool,
+    /// Finestre ridotte come miniature nel dock (macOS) invece che nell'icona dell'app.
+    pub dock_minimized: bool,
+    /// Scrivanie dinamiche: sempre una vuota in fondo, quelle vuote si chiudono (GNOME).
+    pub dynamic_spaces: bool,
+    /// Angolo in alto a sinistra apre la panoramica (GNOME).
+    pub hot_corner: bool,
+    /// Schermo intero su una scrivania propria (macOS).
+    pub full_space: bool,
+    /// Risultati della ricerca con anteprima laterale (q045, macOS).
+    pub search_preview: bool,
 }
 
 impl Config {
@@ -243,7 +260,9 @@ impl Config {
         } else {
             Clock::TimeDate
         };
-        c.dock = if has("q032", "tutta-larghezza") {
+        c.dock = if has("q032", "destro") {
+            DockPos::Right
+        } else if has("q032", "tutta-larghezza") {
             DockPos::Panel
         } else if has("q032", "laterale") {
             DockPos::Left
@@ -307,28 +326,29 @@ impl Config {
         c.max_simple = has("q008", "semplice");
         c.notif_top = has("q039", "alto-centro");
         c.task_line = has("q036", "raggruppa") || has("q036", "etichette");
+        c.search_preview = has("q045", "anteprima");
         c
     }
 
     /// Valori di riferimento senza configuratore.
     pub const fn reference() -> Config {
         Config {
-            title: TitleAlign::Center,
+            title: TitleAlign::Toolbar,
             title_u: 3,
-            buttons_left: false,
-            buttons: ButtonStyle::Flat,
+            buttons_left: true,
+            buttons: ButtonStyle::Lights,
             hover_symbols: true,
             radius_u: 3,
             shadow: Shadow::Dynamic,
             blur: true,
             tiling: true,
-            switcher: Switcher::Thumbnails,
+            switcher: Switcher::CmdTab,
             bar: Bar::TopFixed,
             clock: Clock::TimeDate,
-            dock: DockPos::Panel,
-            dock_hide: DockHide::Never,
-            magnify: 100,
-            launch: Launch::Progress,
+            dock: DockPos::Floating,
+            dock_hide: DockHide::Fullscreen,
+            magnify: 150,
+            launch: Launch::Bounce,
             desktop_icons: true,
             wallpaper: Wallpaper::Dynamic,
             mode: Mode::Auto,
@@ -338,15 +358,22 @@ impl Config {
             spaces: 3,
             text_pct: 100,
             dock_size: 48,
-            global_menu: false,
+            global_menu: true,
             clock_center: true,
             status_pill: true,
-            launcher_menu: true,
+            launcher_menu: false,
             activities: true,
-            close_red: true,
-            max_simple: true,
+            close_red: false,
+            max_simple: false,
             notif_top: true,
-            task_line: true,
+            task_line: false,
+            dock_start: false,
+            dock_trash: true,
+            dock_minimized: true,
+            dynamic_spaces: true,
+            hot_corner: true,
+            full_space: true,
+            search_preview: true,
         }
     }
 
@@ -361,37 +388,49 @@ impl Config {
         self.spaces = spaces;
         match k {
             1 => {
-                self.title = TitleAlign::Toolbar;
-                self.buttons_left = true;
-                self.buttons = ButtonStyle::Lights;
-                self.dock = DockPos::Floating;
-                self.dock_hide = DockHide::Fullscreen;
-                self.magnify = 150;
-                self.launch = Launch::Bounce;
-                self.switcher = Switcher::CmdTab;
-                self.global_menu = true;
                 self.clock_center = false;
                 self.status_pill = false;
-                self.launcher_menu = false;
-                self.close_red = false;
-                self.max_simple = false;
                 self.notif_top = false;
-                self.task_line = false;
-                self.radius_u = 3;
+                self.dynamic_spaces = false;
+                self.hot_corner = false;
+                self.activities = false;
             }
             2 => {
+                self.title = TitleAlign::Center;
+                self.buttons_left = false;
+                self.buttons = ButtonStyle::Flat;
+                self.global_menu = false;
                 self.dock = DockPos::Floating;
-                self.launcher_menu = false;
-                self.task_line = false;
+                self.magnify = 100;
+                self.launch = Launch::Progress;
+                self.switcher = Switcher::Thumbnails;
+                self.close_red = true;
+                self.max_simple = true;
                 self.radius_u = 4;
                 self.desktop_icons = false;
+                self.dock_minimized = false;
             }
             3 => {
                 self.title = TitleAlign::Left;
+                self.buttons_left = false;
                 self.buttons = ButtonStyle::Boxed;
+                self.global_menu = false;
                 self.clock_center = false;
                 self.status_pill = false;
                 self.notif_top = false;
+                self.dock = DockPos::Panel;
+                self.dock_hide = DockHide::Never;
+                self.magnify = 100;
+                self.launch = Launch::Progress;
+                self.switcher = Switcher::Thumbnails;
+                self.launcher_menu = true;
+                self.close_red = true;
+                self.max_simple = true;
+                self.task_line = true;
+                self.dock_start = true;
+                self.dock_minimized = false;
+                self.dynamic_spaces = false;
+                self.hot_corner = false;
                 self.radius_u = 1;
             }
             _ => {}

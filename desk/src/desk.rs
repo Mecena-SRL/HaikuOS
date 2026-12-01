@@ -73,6 +73,8 @@ enum Drag {
     Slider(u8),
     Mission { id: u32, x: i32, y: i32 },
     Icon { id: Id, x: i32, y: i32 },
+    /// Icona del dock: clic, oppure trascinamento per riordinare o togliere.
+    Dock { k: AppKind, x: i32, y: i32, moving: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -334,12 +336,21 @@ impl Desk {
             DockHide::Never => true,
             DockHide::Fullscreen => !self.fullscreen_active() || self.near_dock_edge(),
             DockHide::Auto => self.near_dock_edge() || matches!(self.overlay, Overlay::Launchpad),
+            // KDE: si nasconde se una finestra della scrivania lo tocca.
+            DockHide::Dodge => {
+                if self.near_dock_edge() {
+                    return true;
+                }
+                let (_, d) = self.dock_layout_raw(false);
+                !self.wins.iter().any(|w| w.space == self.space && !w.min && !w.frame.intersect(&d).is_empty())
+            }
         }
     }
 
     fn near_dock_edge(&self) -> bool {
         match self.cfg.dock {
             DockPos::Left => self.mx < 6 || (self.mx < self.cfg.dock_size + 30 && self.my > self.th.bar_h),
+            DockPos::Right => self.mx > self.w - 7 || (self.mx > self.w - self.cfg.dock_size - 30 && self.my > self.th.bar_h),
             DockPos::Panel => self.my > self.h - self.panel_h() - 12,
             DockPos::Top => self.my < self.th.bar_h + 6,
             _ => self.my > self.h - 6 || (self.my > self.h - self.cfg.dock_size - 30),
@@ -351,10 +362,11 @@ impl Desk {
         let top = self.th.bar_h;
         let ds = self.cfg.dock_size + 16;
         match self.cfg.dock {
-            DockPos::Left => Rect::new(ds, top, self.w - ds, self.h - top),
+            DockPos::Left => Rect::new(if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, top, self.w - if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, self.h - top),
+            DockPos::Right => Rect::new(0, top, self.w - if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, self.h - top),
             DockPos::Top => Rect::new(0, top + ds, self.w, self.h - top - ds),
             DockPos::Panel => Rect::new(0, top, self.w, self.h - top - self.panel_h() - 12),
-            _ => Rect::new(0, top, self.w, self.h - top - if self.cfg.dock_hide == DockHide::Auto { 0 } else { ds }),
+            _ => Rect::new(0, top, self.w, self.h - top - if matches!(self.cfg.dock_hide, DockHide::Auto | DockHide::Dodge) { 0 } else { ds }),
         }
     }
 
@@ -473,6 +485,14 @@ impl Desk {
             }
             self.mru.retain(|&x| x != id);
             self.scene_ok = false;
+        }
+    }
+
+    /// Apre le Impostazioni su un pannello ("dock", "aspetto", "finestre", "scrivanie", "tasti").
+    pub fn open_settings(&mut self, pane: &str) {
+        let id = self.open(AppKind::Settings, None);
+        if let Some(i) = self.index(id) {
+            self.wins[i].app.goto(pane);
         }
     }
 
@@ -696,17 +716,25 @@ impl Desk {
                 v.push(DockItem::App(k));
             }
         }
-        for w in &self.wins {
-            if w.min && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. })) {
-                v.push(DockItem::Minimized(w.id));
+        if self.cfg.dock_minimized {
+            for w in &self.wins {
+                if w.min && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. })) {
+                    v.push(DockItem::Minimized(w.id));
+                }
             }
         }
-        v.push(DockItem::Trash);
+        if self.cfg.dock_trash {
+            v.push(DockItem::Trash);
+        }
         v
     }
 
     /// Rettangoli delle icone del dock (con ingrandimento) e rettangolo del dock.
     fn dock_layout(&self) -> (Vec<(DockItem, Rect)>, Rect) {
+        self.dock_layout_raw(true)
+    }
+
+    fn dock_layout_raw(&self, magnify: bool) -> (Vec<(DockItem, Rect)>, Rect) {
         if self.cfg.dock == DockPos::Panel {
             return self.panel_layout();
         }
@@ -714,16 +742,22 @@ impl Desk {
         let base = self.cfg.dock_size;
         let gap = (base / 8).max(3);
         let pad = (base / 6).max(4);
-        let vertical = self.cfg.dock == DockPos::Left;
+        let vertical = matches!(self.cfg.dock, DockPos::Left | DockPos::Right);
         let n = items.len() as i32;
         let seps = 1 + items.iter().filter(|d| matches!(d, DockItem::Minimized(_))).count().min(1) as i32;
         let len = n * base + (n - 1) * gap + seps * gap * 2;
         let along = if vertical { self.my } else { self.mx };
-        let hover = self.near_dock_edge() && self.dock_visible() && self.overlay == Overlay::None || matches!(self.drag, Drag::None) && false;
+        let hover = magnify && self.near_dock_edge() && self.overlay == Overlay::None && !matches!(self.drag, Drag::Dock { moving: true, .. });
         let total = (len + 2 * pad).min(if vertical { self.h - 40 } else { self.w - 16 });
-        let start = if vertical { (self.h - total) / 2 } else { (self.w - total) / 2 };
+        let start = match (vertical, self.cfg.dock_start) {
+            (true, false) => (self.h - total) / 2,
+            (true, true) => self.th.bar_h + 10,
+            (false, false) => (self.w - total) / 2,
+            (false, true) => 8,
+        };
         let edge = match self.cfg.dock {
             DockPos::Left => 6,
+            DockPos::Right => self.w - base - 2 * pad - 6,
             DockPos::Top => self.th.bar_h + 6,
             DockPos::Bottom => self.h - base - 2 * pad,
             DockPos::Floating | DockPos::Panel => self.h - base - 2 * pad - 8,
@@ -749,7 +783,9 @@ impl Desk {
                     size = base + (base * (self.cfg.magnify - 100) / 100) * k / 1024;
                 }
             }
-            let r = if vertical {
+            let r = if self.cfg.dock == DockPos::Right {
+                Rect::new(edge + pad + base - size, c - size / 2, size, size)
+            } else if vertical {
                 Rect::new(edge + pad, c - size / 2, size, size)
             } else if self.cfg.dock == DockPos::Top {
                 Rect::new(c - size / 2, edge + pad, size, size)
@@ -1155,7 +1191,10 @@ impl Desk {
             let (items, dock) = self.dock_layout();
             if dock.inset(-2).contains(x, y) {
                 if let Some((it, _)) = items.iter().find(|(_, r)| r.inset(-3).contains(x, y)) {
-                    self.dock_click(*it);
+                    match *it {
+                        DockItem::App(k) if self.cfg.dock != DockPos::Panel || true => self.drag = Drag::Dock { k, x, y, moving: false },
+                        other => self.dock_click(other),
+                    }
                 }
                 return;
             }
@@ -1321,6 +1360,11 @@ impl Desk {
                 }
             }
             Drag::Slider(k) => self.control_slider(k, x),
+            Drag::Dock { k, x: sx, y: sy, moving } => {
+                if !moving && ((x - sx).abs() > 6 || (y - sy).abs() > 6) {
+                    self.drag = Drag::Dock { k, x: sx, y: sy, moving: true };
+                }
+            }
             _ => {}
         }
     }
@@ -1354,6 +1398,28 @@ impl Desk {
                     }
                 }
             }
+            Drag::Dock { k, moving, .. } => {
+                if !moving {
+                    self.dock_click(DockItem::App(k));
+                } else {
+                    let (items, dock) = self.dock_layout_raw(false);
+                    if !dock.inset(-50).contains(x, y) {
+                        // Trascinata fuori: tolta dal dock (resta se l'app è aperta).
+                        self.pinned.retain(|&p| p != k);
+                    } else {
+                        let vertical = matches!(self.cfg.dock, DockPos::Left | DockPos::Right);
+                        let along = if vertical { y } else { x };
+                        let mut order: Vec<AppKind> = self.pinned.iter().copied().filter(|&p| p != k).collect();
+                        let pos = items
+                            .iter()
+                            .filter_map(|(d, r)| if let DockItem::App(a) = d { if *a != k && order.contains(a) { Some((*a, if vertical { r.cy() } else { r.cx() })) } else { None } } else { None })
+                            .filter(|(_, c)| *c < along)
+                            .count();
+                        order.insert(pos.min(order.len()), k);
+                        self.pinned = order;
+                    }
+                }
+            }
             Drag::Icon { id, .. } => {
                 // Rilascio sul cestino del dock.
                 let (items, _) = self.dock_layout();
@@ -1378,12 +1444,18 @@ impl Desk {
                 if let Some((DockItem::App(k), r)) = items.iter().find(|(_, r)| r.contains(x, y)).copied() {
                     let mut v = vec![MenuItem::new("Nuova finestra", "", 900)];
                     if self.running(k) {
-                        v.push(MenuItem::new("Mostra tutte le finestre", "", 903));
+                        v.push(MenuItem::new("Mostra tutte le finestre", "Ctrl ↓", 903));
+                    }
+                    v.push(MenuItem::sep());
+                    v.push(if self.pinned.contains(&k) { MenuItem::new("Togli dal Dock", "", 905) } else { MenuItem::new("Mantieni nel Dock", "", 904) });
+                    v.push(MenuItem::new("Impostazioni del Dock…", "", 906));
+                    if self.running(k) {
                         v.push(MenuItem::sep());
                         v.push(MenuItem::new("Esci", "Cmd Q", 902));
                     }
                     self.ctx_target = k as u8;
-                    self.open_context(v, r.x, r.y - 8 - v_len(&self.th, 3), None);
+                    let n = v.len() as i32;
+                    self.open_context(v, r.x, r.y - 8 - v_len(&self.th, n), None);
                 } else if let Some((DockItem::Trash, r)) = items.iter().find(|(_, r)| r.contains(x, y)).copied() {
                     let v = vec![MenuItem::new("Apri", "", 910), MenuItem::new("Svuota il cestino", "", 911).enabled(!self.fs.trash_items().is_empty())];
                     self.open_context(v, r.x, r.y - 8 - v_len(&self.th, 2), None);
@@ -1952,6 +2024,18 @@ impl Desk {
                 }
             }
             903 => self.show_overlay(Overlay::Mission),
+            904 => {
+                if let Some(k) = ALL_APPS.iter().copied().find(|a| *a as u8 == self.ctx_target) {
+                    if !self.pinned.contains(&k) {
+                        self.pinned.push(k);
+                    }
+                }
+            }
+            905 => {
+                let t = self.ctx_target;
+                self.pinned.retain(|a| *a as u8 != t);
+            }
+            906 => self.open_settings("dock"),
             910 => {
                 let t = self.fs.trash;
                 self.open(AppKind::Files, Some(t));

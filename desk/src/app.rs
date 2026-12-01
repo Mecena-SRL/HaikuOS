@@ -285,6 +285,12 @@ pub trait App {
     fn context(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) -> Option<Vec<MenuItem>> {
         None
     }
+    /// Porta l'app a una sezione (es. pannello delle Impostazioni).
+    fn goto(&mut self, _what: &str) {}
+    /// File selezionato (per l'anteprima rapida con Spazio).
+    fn selected(&self) -> Option<Id> {
+        None
+    }
     /// Il fuoco è in un campo di testo (i tasti non vanno alle scorciatoie a lettera singola).
     fn typing(&self) -> bool {
         false
