@@ -5,19 +5,36 @@ use crate::art::{self, Cam7};
 use crate::battle::{Battle, Phase};
 use crate::model::{Dir, MapKind, ThingKind, View};
 use crate::play::{Mode, Page, Play, STEP};
+use crate::style::{self, Theme};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_engine::raster::Surface;
 
-const INK: u32 = 0xF2F4F8;
-const DIM: u32 = 0x9AA6BC;
-const GOLD: u32 = 0xF2C230;
-const SEL: u32 = 0x7FC8FF;
+/// Misure e tema dell'interfaccia: unità, corpo del testo, interlinea.
+#[derive(Clone, Copy)]
+struct Ui {
+    t: &'static Theme,
+    u: i32,
+    size: i32,
+    lh: i32,
+    /// Margine dai bordi dello schermo.
+    gap: i32,
+}
 
-/// Unità di misura dello schermo: tutto scala con l'altezza.
-fn unit(h: i32) -> i32 {
-    (h / 30).max(8)
+/// Interfaccia per lo stile del gioco: nel vettoriale tutto scala con l'altezza, nei retro il
+/// corpo è quello del tema (in pixel interni), così il testo resta leggibile anche a 160×144.
+fn ui(g: &Play, h: i32) -> Ui {
+    let t = style::theme(g.proj.game.style);
+    if t.font > 0 {
+        let size = t.font;
+        let u = (size * 3 / 5).max(4);
+        Ui { t, u, size, lh: size + size / 4 + 1, gap: u / 2 }
+    } else {
+        let u = (h / 30).max(8);
+        let size = u * 3 / 2;
+        Ui { t, u, size, lh: size * 3 / 2, gap: u }
+    }
 }
 
 /// Lato della tile: circa 12 righe di mappa sullo schermo.
@@ -25,19 +42,49 @@ pub fn tile_size(h: i32) -> i32 {
     (h / 12).max(16)
 }
 
-/// Disegna il fotogramma corrente.
+/// Lato della tile nello stile del gioco (16 px interni nelle console, come le tile d'epoca).
+fn tile_of(g: &Play, h: i32) -> i32 {
+    match style::theme(g.proj.game.style).tile {
+        0 => tile_size(h),
+        t => t,
+    }
+}
+
+/// Disegna il fotogramma corrente. Negli stili retro disegna nel buffer piccolo del gioco
+/// (allocato una volta in `Play::screen`) e poi lo ingrandisce a pixel interi.
 pub fn draw<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
+    if let Some((lw, lh)) = style::res(g.proj.game.style, w, h) {
+        if let Ok(mut scr) = g.screen.try_borrow_mut() {
+            frame(&mut scr.begin(g.proj.game.style, lw, lh), g, lw, lh);
+            scr.present(s, w, h);
+            return;
+        }
+    }
+    frame(s, g, w, h);
+}
+
+fn frame<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
     match &g.mode {
         Mode::Battle(b) => battle(s, g, b, w, h),
+        Mode::Mon(m) if matches!(**m, crate::monster::Screen::Duel(_)) => {
+            if let crate::monster::Screen::Duel(d) = &**m {
+                crate::monview::duel(s, g, d, w, h);
+            }
+        }
+        Mode::Race(r) => crate::racedraw::draw(s, g, r, w, h),
         Mode::Won => ending(s, g, w, h, true),
         Mode::Lost => ending(s, g, w, h, false),
+        Mode::Sim(sim) => crate::simview::draw(s, &g.proj, sim, w, h, g.frame),
         _ => {
             if g.view() == View::Mode7 {
                 world7(s, g, w, h);
+            } else if g.view() == View::Iso {
+                crate::iso::world(s, g, w, h);
             } else {
                 world(s, g, w, h);
             }
             overlay(s, g, w, h);
+            crate::monview::overlay(s, g, w, h);
         }
     }
     if g.fade > 0 {
@@ -85,7 +132,7 @@ fn hero_look(g: &Play) -> &str {
 }
 
 fn world<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
-    let ts = tile_size(h);
+    let ts = tile_of(g, h);
     let m = g.cur_map();
     let (mw, mh) = (m.w as i32 * ts, m.h as i32 * ts);
     let (fx, fy) = focus(g, ts);
@@ -127,6 +174,8 @@ fn world<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
             }
         }
     }
+    // Livello sopra: tetti, chiome e archi coprono i personaggi.
+    art::map_over(s, &g.proj, m, ox, oy, ts, g.frame);
 }
 
 fn world7<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
@@ -202,45 +251,50 @@ fn speaker_look<'a>(g: &'a Play, who: &str) -> Option<&'a str> {
 }
 
 /// Riquadro di dialogo in basso, con ritratto e nome. Ritorna l'area del testo (x, y, larghezza).
-fn dialog<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32, who: &str, text: &str, lines_extra: i32) -> (i32, i32, i32) {
-    let u = unit(h);
-    let size = u * 3 / 2;
+fn dialog<S: Surface>(s: &mut S, g: &Play, k: Ui, w: i32, h: i32, who: &str, text: &str, lines_extra: i32) -> (i32, i32, i32) {
+    let Ui { t, u, size, lh, gap } = k;
     let bw = (w - 2 * u).min(u * 44);
     let bx = (w - bw) / 2;
-    let look = speaker_look(g, who);
-    let px = if look.is_some() { u * 6 } else { 0 };
+    // "Nome:felice": espressione del ritratto delle mascotte.
+    let (who, mood) = crate::mascots::split_mood(who);
+    // Ritratto solo se lascia almeno una ventina di lettere per riga.
+    let look = speaker_look(g, who).filter(|_| bw > size * 14);
+    let ps = (u * 5).min(lh * 3);
+    let px = if look.is_some() { ps + u } else { 0 };
     let tw = bw - px - 2 * u;
     let lines = wrap(text, size, tw);
-    let bh = (lines.len() as i32 + lines_extra) * size * 3 / 2 + 2 * u + if who.is_empty() { 0 } else { size };
-    let bh = bh.max(u * 7);
-    let by = h - bh - u;
-    art::panel(s, bx, by, bw, bh);
+    let bh = (lines.len() as i32 + lines_extra) * lh + 2 * u + if who.is_empty() { 0 } else { lh };
+    let bh = bh.max(ps + 2 * u);
+    let by = h - bh - gap;
+    style::window(s, t, bx, by, bw, bh);
     if let Some(l) = look {
-        art::portrait(s, &g.proj, l, bx + u, by + u, u * 5);
+        if !crate::mascots::portrait(s, &g.proj, l, mood, bx + u, by + u, ps) {
+            art::portrait(s, &g.proj, l, bx + u, by + u, ps);
+        }
     }
     let mut y = by + u;
     let x = bx + u + px;
     if !who.is_empty() {
-        art::text(s, x, y, size, who, GOLD);
-        y += size * 3 / 2;
+        style::text(s, t, x, y, size, who, t.title);
+        y += lh;
     }
     for l in &lines {
-        art::text(s, x, y, size, l, INK);
-        y += size * 3 / 2;
+        style::text(s, t, x, y, size, l, t.ink);
+        y += lh;
     }
     (x, y, tw)
 }
 
 fn overlay<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
-    let u = unit(h);
-    let size = u * 3 / 2;
+    let k = ui(g, h);
+    let Ui { t, u, size, lh, .. } = k;
     match &g.mode {
         Mode::Message { who, text } => {
-            dialog(s, g, w, h, who, text, 0);
+            dialog(s, g, k, w, h, who, text, 0);
         }
         Mode::Choice { q, opts, sel } => {
-            let (x, y, _) = dialog(s, g, w, h, "", q, opts.len() as i32);
-            list(s, x, y, size, opts, Some(*sel));
+            let (x, y, _) = dialog(s, g, k, w, h, "", q, opts.len() as i32);
+            list(s, k, x, y, opts, Some(*sel));
         }
         Mode::Menu(m) => {
             let r = g.menu_rows();
@@ -251,85 +305,109 @@ fn overlay<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
                 Page::Equip => "Equipaggiamento",
                 Page::Status => "Stato",
             };
-            let mw = u * 16;
-            let mh = (r.len() as i32 + 2) * size * 3 / 2 + u;
-            art::panel(s, u, u, mw, mh);
-            art::text(s, u * 2, u * 2, size, title, GOLD);
+            // Larga quanto serve; nel vettoriale almeno 16 unità come sempre.
+            let need = r.iter().map(|x| art::text_w(size, x)).chain([art::text_w(size, title)]).max().unwrap_or(0) + size + 2 * u;
+            let mw = need.max(if t.font > 0 { u * 8 } else { u * 16 }).min(w - 2 * u);
+            let mh = (r.len() as i32 + 1) * lh + size / 2 + 2 * u;
+            style::window(s, t, u, u, mw, mh);
+            style::text(s, t, u * 2, u * 2, size, title, t.title);
             let sel = if m.page == Page::Status { None } else { Some(m.cur) };
-            list(s, u * 2, u * 2 + size * 2, size, &r, sel);
-            party(s, g, u * 18, u, w - u * 19, size);
+            list(s, k, u * 2, u * 2 + lh + size / 2, &r, sel);
+            let px = mw + u * 2;
+            if w - px - u >= size * 5 {
+                party(s, g, k, px, u, w - px - u);
+            }
             let gold = format!("Oro: {}", g.gold);
-            art::panel(s, u, mh + 2 * u, mw, size * 2 + u);
-            art::text(s, u * 2, mh + 2 * u + u / 2 + size / 4, size, &gold, GOLD);
+            let gy = mh + u + u / 2;
+            if gy + lh + u < h {
+                style::window(s, t, u, gy, mw, lh + u);
+                style::text(s, t, u * 2, gy + u / 2 + (lh - size) / 2, size, &gold, t.title);
+            }
             if !m.note.is_empty() {
-                dialog(s, g, w, h, "", &m.note, 0);
+                dialog(s, g, k, w, h, "", &m.note, 0);
             }
         }
         Mode::Shop(sh) => {
-            let r: Vec<String> = g.shop_rows().iter().map(|(_, n, p, own)| format!("{n}  {p} oro  (hai {own})")).collect();
             let bw = (w - 2 * u).min(u * 34);
-            let bh = (r.len() as i32 + 3) * size * 3 / 2 + u;
+            let rows = g.shop_rows();
+            let long: Vec<String> = rows.iter().map(|(_, n, p, own)| format!("{n}  {p} oro  (hai {own})")).collect();
+            // Schermo stretto: solo nome e prezzo.
+            let fits = long.iter().all(|x| art::text_w(size, x) + size + 2 * u <= bw);
+            let r: Vec<String> = if fits { long } else { rows.iter().map(|(_, n, p, _)| format!("{n} {p}")).collect() };
+            let bh = (r.len() as i32 + 1) * lh + size / 2 + 2 * u;
             let bx = (w - bw) / 2;
-            art::panel(s, bx, u, bw, bh);
+            style::window(s, t, bx, u, bw, bh);
             let title = if sh.sell { "Vendi" } else { "Compra" };
-            art::text(s, bx + u, u * 2, size, title, GOLD);
+            style::text(s, t, bx + u, u * 2, size, title, t.title);
             let gold = format!("Oro: {}", g.gold);
-            art::text(s, bx + bw - u - art::text_w(size, &gold), u * 2, size, &gold, GOLD);
-            list(s, bx + u, u * 2 + size * 2, size, &r, Some(sh.cur));
+            style::text(s, t, bx + bw - u - art::text_w(size, &gold), u * 2, size, &gold, t.title);
+            list(s, k, bx + u, u * 2 + lh + size / 2, &r, Some(sh.cur));
             let hint = if sh.note.is_empty() { "Sinistra/Destra: compra o vendi. Esc: esci." } else { sh.note.as_str() };
-            dialog(s, g, w, h, "", hint, 0);
+            // Il suggerimento solo se c'è posto sotto la lista; un messaggio del negozio sempre.
+            if !sh.note.is_empty() || bh + u * 2 + lh * 3 + 2 * u <= h {
+                dialog(s, g, k, w, h, "", hint, 0);
+            }
         }
         Mode::Walk if g.vm.stack.is_empty() && g.frame < 120 => {
             // Nome della mappa per due secondi all'ingresso nel gioco.
             let n = &g.cur_map().name;
             let tw = art::text_w(size, n) + 2 * u;
-            art::panel(s, (w - tw) / 2, u, tw, size + u);
-            art::text(s, (w - tw) / 2 + u, u + u / 2, size, n, INK);
+            style::window(s, t, (w - tw) / 2, u, tw, lh + u);
+            style::text(s, t, (w - tw) / 2 + u, u + u / 2 + (lh - size) / 2, size, n, t.ink);
         }
         _ => {}
     }
 }
 
-/// Lista con cursore a forma di freccia.
-fn list<S: Surface>(s: &mut S, x: i32, y: i32, size: i32, items: &[String], sel: Option<usize>) {
-    let lh = size * 3 / 2;
+/// Lista con cursore.
+fn list<S: Surface>(s: &mut S, k: Ui, x: i32, y: i32, items: &[String], sel: Option<usize>) {
+    let Ui { t, size, lh, .. } = k;
     for (i, r) in items.iter().enumerate() {
         let on = sel == Some(i);
         let yy = y + i as i32 * lh;
         if on {
-            art::cursor(s, x, yy + size / 2, size * 3 / 4);
+            style::cursor(s, t, x, yy + size / 8, size * 3 / 4);
         }
-        art::text(s, x + size, yy, size, r, if on { SEL } else { INK });
+        style::text(s, t, x + size, yy, size, r, if on { t.sel } else { t.ink });
     }
 }
 
-/// Riquadro del gruppo: figura, nome, livello, PV e PM.
-fn party<S: Surface>(s: &mut S, g: &Play, x: i32, y: i32, w: i32, size: i32) {
-    let rh = size * 4;
-    let ph = g.party.len().max(1) as i32 * rh + size;
-    art::panel(s, x, y, w, ph);
+/// Riquadro del gruppo: figura, nome, livello, PV e PM. Stretto: senza figura, a righe.
+fn party<S: Surface>(s: &mut S, g: &Play, k: Ui, x: i32, y: i32, w: i32) {
+    let Ui { t, u, size, lh, .. } = k;
+    let wide = w >= size * 14;
+    let rh = if wide { size * 4 } else { lh * 3 };
+    let ph = g.party.len().max(1) as i32 * rh + if wide { size } else { u };
+    style::window(s, t, x, y, w, ph);
     for (i, hero) in g.party.iter().enumerate() {
-        let yy = y + size / 2 + i as i32 * rh;
-        art::figure(s, &g.proj, &hero.look, Dir::Down, false, x + size * 2, yy + size * 3, size * 3);
-        let tx = x + size * 4;
-        art::text(s, tx, yy, size, &format!("{}  Lv {}", hero.name, hero.lv), INK);
-        let bw = (w - size * 5).min(size * 12);
-        bar_row(s, tx, yy + size * 3 / 2, bw, size, "PV", hero.hp, hero.max_hp, 0x4CD964);
-        bar_row(s, tx, yy + size * 5 / 2, bw, size, "PM", hero.mp, hero.max_mp, 0x5AA9FF);
+        if wide {
+            let yy = y + size / 2 + i as i32 * rh;
+            art::figure(s, &g.proj, &hero.look, Dir::Down, false, x + size * 2, yy + size * 3, size * 3);
+            let tx = x + size * 4;
+            style::text(s, t, tx, yy, size, &format!("{}  Lv {}", hero.name, hero.lv), t.ink);
+            let bw = (w - size * 5).min(size * 12);
+            bar_row(s, t, tx, yy + size * 3 / 2, bw, size, "PV", hero.hp, hero.max_hp, art::HP);
+            bar_row(s, t, tx, yy + size * 5 / 2, bw, size, "PM", hero.mp, hero.max_mp, art::MP);
+        } else {
+            let (tx, yy) = (x + u, y + u / 2 + i as i32 * rh);
+            style::text(s, t, tx, yy, size, &format!("{} {}", hero.name, hero.lv), t.title);
+            style::text(s, t, tx, yy + lh, size, &format!("PV {}/{}", hero.hp, hero.max_hp), t.ink);
+            style::text(s, t, tx, yy + lh * 2, size, &format!("PM {}/{}", hero.mp, hero.max_mp), t.dim);
+        }
     }
 }
 
-fn bar_row<S: Surface>(s: &mut S, x: i32, y: i32, w: i32, size: i32, label: &str, v: i32, max: i32, rgb: u32) {
+fn bar_row<S: Surface>(s: &mut S, t: &Theme, x: i32, y: i32, w: i32, size: i32, label: &str, v: i32, max: i32, rgb: u32) {
     let sz = size * 3 / 4;
-    art::text(s, x, y, sz, label, DIM);
+    style::text(s, t, x, y, sz, label, t.dim);
     let bx = x + sz * 2;
-    art::bar(s, bx, y + sz / 4, w / 2, sz / 2, v, max, rgb);
-    art::text(s, bx + w / 2 + sz / 2, y, sz, &format!("{v}/{max}"), INK);
+    style::bar(s, t, bx, y + sz / 4, w / 2, sz / 2, v, max, rgb);
+    style::text(s, t, bx + w / 2 + sz / 2, y, sz, &format!("{v}/{max}"), t.ink);
 }
 
 fn battle<S: Surface>(s: &mut S, g: &Play, b: &Battle, w: i32, h: i32) {
-    let u = unit(h);
-    let size = u * 3 / 2;
+    let k = ui(g, h);
+    let Ui { t, u, size, lh, gap } = k;
     let kind = match g.cur_map().kind {
         MapKind::Dungeon => "grotta",
         MapKind::Regione => "foresta",
@@ -341,16 +419,18 @@ fn battle<S: Surface>(s: &mut S, g: &Play, b: &Battle, w: i32, h: i32) {
     let (sx, sy) = shake(g, u * 2);
     // Fascia bassa: menu a sinistra, gruppo a destra. Sopra, i nemici in fila.
     let opts = b.options(&g.proj);
-    let lh = size * 3 / 2;
-    let rows = (b.heroes as i32).max(opts.len() as i32).max(3);
+    // Schermi bassi (portatili): comandi a scorrimento su poche righe, così i nemici restano in vista.
+    let vis = if opts.len() as i32 * lh * 5 > h * 2 { (b.heroes as i32).max(3) } else { opts.len() as i32 };
+    let rows = (b.heroes as i32).max(vis).max(3);
     let ph = rows * lh + u * 2;
-    let py = h - ph - u;
+    let py = h - ph - gap;
     let foes: Vec<usize> = (b.heroes..b.units.len()).collect();
     let n = foes.len().max(1) as i32;
-    let base = py - u * 3 + sy;
+    let base = py - lh - u / 2 + sy;
     let fh = (base * 3 / 5).min(w * 3 / 4 / (n + 1)).min(h * 2 / 5);
     let target = b.target_unit();
     let foe_x = |k: i32| w * (k + 1) / (n + 1) + sx;
+    let small = size * 4 / 5;
     for (k, &i) in foes.iter().enumerate() {
         let f = &b.units[i];
         if !f.alive() && !b.hits.iter().any(|x| x.unit == i) {
@@ -359,44 +439,79 @@ fn battle<S: Surface>(s: &mut S, g: &Play, b: &Battle, w: i32, h: i32) {
         let cx = foe_x(k as i32);
         art::monster(s, &g.proj, &f.look, cx, base, fh, g.frame);
         if target == Some(i) {
-            art::cursor(s, cx - fh / 2 - size, base - fh / 2, size);
+            style::cursor(s, t, cx - fh / 2 - size, base - fh / 2, size);
         }
-        let nw = art::text_w(size * 3 / 4, &f.name);
-        art::text_shadow(s, cx - nw / 2, base + u / 2, size * 3 / 4, &f.name, INK);
+        let nw = art::text_w(small, &f.name);
+        let tx = (cx - nw / 2).clamp(1, (w - nw - 1).max(1));
+        art::text_shadow(s, tx, base + u / 4, small, &f.name, if t.ink == 0 { 0xFFFFFF } else { t.ink });
     }
-    // Comandi del personaggio di turno.
-    let mw = (w * 2 / 7).max(u * 12);
+    // Comandi del personaggio di turno: larghi quanto la voce più lunga.
+    let need = opts.iter().map(|o| art::text_w(size, o)).max().unwrap_or(0) + size + 2 * u;
+    let mw = (w * 2 / 7).max(need).max(if t.font > 0 { 0 } else { u * 12 });
     if !opts.is_empty() && !matches!(b.phase, Phase::Wait) {
-        art::panel(s, u, py, mw, ph);
-        list(s, u * 2, py + u, size, &opts, Some(b.cursor(&g.proj)));
+        style::window(s, t, gap, py, mw, ph);
+        let sel = b.cursor(&g.proj);
+        // Finestra di `vis` righe che segue il cursore, con una freccia se ce ne sono altre sotto.
+        let top = (sel as i32 + 1 - vis).clamp(0, (opts.len() as i32 - vis).max(0)) as usize;
+        let end = (top + vis as usize).min(opts.len());
+        list(s, k, gap + u, py + u, &opts[top..end], Some(sel - top));
+        if end < opts.len() {
+            let (ax, ay) = (gap + mw - u - size / 2, py + ph - u);
+            let mut p = haiku_engine::raster::Path::new();
+            p.polygon(&[(ax as f32, ay as f32 - 3.0), (ax as f32 + 6.0, ay as f32 - 3.0), (ax as f32 + 3.0, ay as f32)], false);
+            p.fill(s, t.dim, 255);
+        }
     }
-    // Gruppo: nome, PV, PM e (ATB) barra del tempo, a colonne fisse.
-    let px = u * 2 + mw;
-    let pw = w - px - u;
-    art::panel(s, px, py, pw, ph);
+    // Gruppo: nome, PV, PM e (ATB) barra del tempo, a colonne fisse; stretto: nome, PV e barre.
+    let px = mw + gap * 2;
+    let pw = w - px - gap;
+    style::window(s, t, px, py, pw, ph);
+    let wide = pw >= size * 18;
     let col = |f: i32| px + u + (pw - 2 * u) * f / 100;
+    let atb = b.kind == crate::model::BattleKind::Atb;
     for i in 0..b.heroes {
         let hero = &b.units[i];
         let y = py + u + i as i32 * lh;
         let on = b.chooser() == Some(i) || target == Some(i);
         if on {
-            art::cursor(s, px + u / 4, y + size / 2, size * 3 / 4);
+            style::cursor(s, t, px + u / 4, y + size / 8, size * 3 / 4);
         }
-        art::text(s, col(0) + u / 2, y, size, &hero.name, if on { SEL } else if hero.alive() { INK } else { art::DANGER });
-        let sz = size * 4 / 5;
-        art::text(s, col(28), y, sz, &format!("PV {}/{}", hero.hp, hero.max_hp), INK);
-        art::bar(s, col(28), y + size, (pw - 2 * u) * 26 / 100, size / 4, hero.hp, hero.max_hp, art::HP);
-        art::text(s, col(60), y, sz, &format!("PM {}", hero.mp), INK);
-        art::bar(s, col(60), y + size, (pw - 2 * u) * 14 / 100, size / 4, hero.mp, hero.max_mp.max(1), art::MP);
-        if b.kind == crate::model::BattleKind::Atb {
-            art::bar(s, col(80), y + size / 3, (pw - 2 * u) * 20 / 100, size / 3, hero.gauge as i32, crate::battle::GAUGE as i32, art::ATB);
+        let ink = if on { t.sel } else if hero.alive() { t.ink } else { art::DANGER };
+        if wide {
+            style::text(s, t, col(0) + u / 2, y, size, &hero.name, ink);
+            let sz = size * 4 / 5;
+            style::text(s, t, col(28), y, sz, &format!("PV {}/{}", hero.hp, hero.max_hp), t.ink);
+            style::bar(s, t, col(28), y + size, (pw - 2 * u) * 26 / 100, size / 4, hero.hp, hero.max_hp, art::HP);
+            style::text(s, t, col(60), y, sz, &format!("PM {}", hero.mp), t.ink);
+            style::bar(s, t, col(60), y + size, (pw - 2 * u) * 14 / 100, size / 4, hero.mp, hero.max_mp.max(1), art::MP);
+            if atb {
+                style::bar(s, t, col(80), y + size / 3, (pw - 2 * u) * 20 / 100, size / 3, hero.gauge as i32, crate::battle::GAUGE as i32, art::ATB);
+            }
+        } else {
+            let hp = format!("{}", hero.hp);
+            let hw = art::text_w(size, &hp);
+            style::text(s, t, px + u + size / 2, y, size, &hero.name, ink);
+            style::text(s, t, px + pw - u - hw, y, size, &hp, t.ink);
+            let bw = pw - 2 * u - size / 2;
+            let bh = (lh - size).clamp(2, 3);
+            style::bar(s, t, px + u + size / 2, y + size + 1, bw, bh, hero.hp, hero.max_hp, if atb { art::ATB } else { art::HP });
+            if atb {
+                let f = (bw as i64 * hero.gauge as i64 / crate::battle::GAUGE as i64) as i32;
+                s.fill_rect(px + u + size / 2, y + size + 1, f.clamp(0, bw), 1, art::ATB);
+            }
         }
     }
     // Ultima riga del registro in alto.
     if let Some(l) = b.log.last() {
-        let tw = art::text_w(size, l) + 2 * u;
-        art::panel(s, (w - tw) / 2, u, tw, size + u);
-        art::text(s, (w - tw) / 2 + u, u + u / 2, size, l, INK);
+        // Riga lunga: prima un corpo più piccolo, poi a capo.
+        let size = if art::text_w(size, l) > w - 4 * u && t.font > 0 { small } else { size };
+        let lines = wrap(l, size, w - 4 * u);
+        let tw = lines.iter().map(|x| art::text_w(size, x)).max().unwrap_or(0) + 2 * u;
+        let bh = lines.len() as i32 * lh + u;
+        style::window(s, t, (w - tw) / 2, u / 2, tw, bh);
+        for (i, x) in lines.iter().enumerate() {
+            style::text(s, t, (w - tw) / 2 + u, u + i as i32 * lh + (lh - size) / 2, size, x, t.ink);
+        }
     }
     // Numeri dei danni che salgono.
     for hit in &b.hits {
@@ -407,19 +522,25 @@ fn battle<S: Surface>(s: &mut S, g: &Play, b: &Battle, w: i32, h: i32) {
             (px + pw / 2, py + hit.unit as i32 * lh)
         };
         let rise = (crate::battle::HIT_TICKS as i32 - hit.ticks as i32) * u / 8;
-        let t = format!("{}", hit.amount);
+        let txt = format!("{}", hit.amount);
         let big = size * 2;
-        art::text_shadow(s, cx - art::text_w(big, &t) / 2, y - rise, big, &t, if hit.heal { art::HP } else { 0xFFFFFF });
+        art::text_shadow(s, cx - art::text_w(big, &txt) / 2, y - rise, big, &txt, if hit.heal { art::HP } else { 0xFFFFFF });
     }
 }
 
 fn ending<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32, won: bool) {
-    let u = unit(h);
+    let Ui { t, u, size, .. } = ui(g, h);
     art::backdrop(s, w, h, if won { "mare" } else { "notte" }, g.frame);
     let title: &str = if won { &g.proj.game.title } else { "Game over" };
-    let big = u * 4;
-    art::text(s, (w - art::text_w(big, title)) / 2, h / 3, big, title, if won { GOLD } else { 0xE05555 });
+    // Titolo grande ma dentro lo schermo.
+    let mut big = size * 8 / 3;
+    while big > size && art::text_w(big, title) > w - 2 * u {
+        big -= 1;
+    }
+    let tc = if won { t.title } else { 0xE05555 };
+    style::text(s, t, (w - art::text_w(big, title)) / 2, h / 3, big, title, tc);
     let sub = if won { "Fine. Grazie per aver giocato!" } else { "Premi Invio per riprovare" };
-    let sz = u * 3 / 2;
-    art::text(s, (w - art::text_w(sz, sub)) / 2, h / 3 + big * 2, sz, sub, INK);
+    for (i, l) in wrap(sub, size, w - 2 * u).iter().enumerate() {
+        style::text(s, t, (w - art::text_w(size, l)) / 2, h / 3 + big * 2 + i as i32 * size * 3 / 2, size, l, t.ink);
+    }
 }

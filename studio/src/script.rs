@@ -82,6 +82,7 @@ impl Play {
             Cond::Choice(k) => self.vm.choice == *k,
             Cond::Gold(g) => self.gold >= *g,
             Cond::Party(a) => self.party.iter().any(|h| h.id == *a),
+            Cond::Mon(_) | Cond::Caught(_) => crate::monster::test(self, c),
         }
     }
 
@@ -105,6 +106,9 @@ impl Play {
             }
             Cmd::Else { jump } => self.jump(jump),
             Cmd::End => {}
+            Cmd::Music(m) => self.music = m,
+            Cmd::Sound(m) => self.beep(&m),
+            Cmd::Sim(id) => self.start_sim(&id),
             Cmd::Set { sw, on } => self.set_switch(&sw, on),
             Cmd::Var { name, op, n } => {
                 let v = self.var(&name);
@@ -135,7 +139,11 @@ impl Play {
                     h.hp = h.max_hp;
                     h.mp = h.max_mp;
                 }
+                crate::monster::heal_all(self);
             }
+            Cmd::Trainer(t) => crate::monster::start_trainer(self, &t),
+            Cmd::GiveMon(c, lv) => crate::monster::give(self, &c, lv),
+            Cmd::Depot => crate::monster::open_depot(self),
             Cmd::Shop(items) => self.mode = Mode::Shop(Shop { items, ..Default::default() }),
             Cmd::Wait(n) => {
                 if n > 0 {
@@ -188,11 +196,15 @@ impl Play {
                 self.vm.stack.clear();
                 self.won = true;
                 self.mode = Mode::Won;
+                self.music = "vittoria".into();
             }
+            Cmd::Race(id) => self.start_race(&id),
             Cmd::Lose => {
                 self.vm.stack.clear();
                 self.lost = true;
                 self.mode = Mode::Lost;
+                self.music.clear();
+                self.beep("sconfitta");
             }
         }
     }

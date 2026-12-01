@@ -15,6 +15,9 @@ use haiku_gui::layout::Rect;
 use haiku_gui::palette::Tok;
 use haiku_gui::render::Canvas;
 
+mod auto;
+pub use auto::{map_layer, map_over, piece_ghost};
+
 // ---------------------------------------------------------------- tavolozza
 
 /// Inchiostro: contorni, occhi, testo scuro.
@@ -147,6 +150,9 @@ impl<S: Surface + ?Sized> Surface for Clip<'_, S> {
             self.s.fill_rect(x0, y0, x1 - x0, y1 - y0, rgb);
         }
     }
+    fn snap(&self) -> bool {
+        self.s.snap()
+    }
 }
 
 /// Penna: tracciato riusato, trasformazione (origine, scala per asse, specchio), ritaglio, nebbia.
@@ -161,6 +167,8 @@ struct G<'a, S: Surface + ?Sized> {
     clip: [i32; 4],
     fog: u32,
     fog_t: u32,
+    /// Opacità di tutto ciò che si disegna (255 = piena): livello sopra semitrasparente nell'editor.
+    alpha: u32,
     /// Rettangoli arrotondati ed ellissi riempiti a parte per righe: costano solo la loro area.
     rects: [Span; 64],
     nr: usize,
@@ -169,7 +177,7 @@ struct G<'a, S: Surface + ?Sized> {
 impl<'a, S: Surface + ?Sized> G<'a, S> {
     fn new(s: &'a mut S) -> Self {
         let clip = [0, 0, s.width(), s.height()];
-        G { s, p: Path::new(), ox: 0.0, oy: 0.0, ax: 1.0, ay: 1.0, clip, fog: 0, fog_t: 0, rects: [Span::Rect(0.0, 0.0, 0.0, 0.0, 0.0); 64], nr: 0 }
+        G { s, p: Path::new(), ox: 0.0, oy: 0.0, ax: 1.0, ay: 1.0, clip, fog: 0, fog_t: 0, alpha: 255, rects: [Span::Rect(0.0, 0.0, 0.0, 0.0, 0.0); 64], nr: 0 }
     }
     /// Origine in pixel e pixel per unità.
     fn at(&mut self, ox: f32, oy: f32, k: f32) {
@@ -299,10 +307,22 @@ impl<'a, S: Surface + ?Sized> G<'a, S> {
     /// Riempie le forme accumulate e svuota il tracciato.
     fn go(&mut self, rgb: u32, a: u8) {
         let rgb = self.tint(rgb);
+        let a = if self.alpha < 255 { (a as u32 * self.alpha / 255) as u8 } else { a };
         let mut c = Clip { s: &mut *self.s, r: self.clip };
         if !self.p.is_empty() {
             self.p.fill(&mut c, rgb, a);
             self.p.clear();
+        }
+        // Stili retro con vertici agganciati: anche le forme veloci vanno ai pixel interi.
+        if c.snap() {
+            let r = |v: f32| (v + 0.5) as i32 as f32;
+            for sp in &mut self.rects[..self.nr] {
+                *sp = match *sp {
+                    Span::Rect(x0, y0, x1, y1, k) => Span::Rect(r(x0), r(y0), r(x1), r(y1), k),
+                    Span::Ell(cx, cy, rx, ry) => Span::Ell(r(cx), r(cy), r(rx).max(0.5), r(ry).max(0.5)),
+                    Span::Quad(q) => Span::Quad(q.map(|(x, y)| (r(x), r(y)))),
+                };
+            }
         }
         for sp in &self.rects[..self.nr] {
             match *sp {
@@ -340,7 +360,15 @@ impl<'a, S: Surface + ?Sized> G<'a, S> {
         let (y0, y1) = (self.ty(y) + 0.5, self.ty(y + h) + 0.5);
         let rgb = self.tint(rgb);
         let mut c = Clip { s: &mut *self.s, r: self.clip };
-        c.fill_rect(x0.min(x1) as i32, y0.min(y1) as i32, (x1 - x0).abs() as i32, (y1 - y0).abs() as i32, rgb);
+        let (x, y, w, h) = (x0.min(x1) as i32, y0.min(y1) as i32, (x1 - x0).abs() as i32, (y1 - y0).abs() as i32);
+        if self.alpha >= 255 {
+            return c.fill_rect(x, y, w, h, rgb);
+        }
+        for yy in y.max(c.r[1])..(y + h).min(c.r[3]) {
+            for xx in x.max(c.r[0])..(x + w).min(c.r[2]) {
+                c.s.blend(xx, yy, rgb, self.alpha as u8);
+            }
+        }
     }
     fn bg(&mut self, rgb: u32) {
         self.fr(0.0, 0.0, 16.0, 16.0, rgb);
@@ -566,9 +594,10 @@ fn draw_art<S: Surface + ?Sized>(g: &mut G<S>, art: &str, c: u32, hv: u32, f: u3
     match art {
         "erba" => grass(g, c, hv),
         "sentiero" => path_tile(g, c, hv),
+        "erba_alta" => tall_grass(g, c, hv, f),
         "fiori" => {
             grass(g, c, hv);
-            flowers(g, hv);
+            flowers(g, hv, f);
         }
         "sabbia" => sand(g, c, hv),
         "acqua" => water(g, c, hv, f),
@@ -608,6 +637,107 @@ fn draw_art<S: Surface + ?Sized>(g: &mut G<S>, art: &str, c: u32, hv: u32, f: u3
             grass(g, GRASS, hv);
             well(g, c, 8.0, 13.5, 1.0);
         }
+        "asfalto" | "traguardo" | "turbo" | "rampa" | "scatola" | "ghiaccio" | "barriera" | "cordolo" => race_tile(g, art, c, hv, f),
+        _ => g.bg(c),
+    }
+}
+
+/// Tile delle corse (race.rs): strada, traguardo a scacchi, turbo, rampa, scatola, ghiaccio,
+/// barriera, cordolo.
+fn race_tile<S: Surface + ?Sized>(g: &mut G<S>, art: &str, c: u32, h: u32, f: u32) {
+    let asphalt = |g: &mut G<S>, c: u32| {
+        g.bg(c);
+        for i in 0..3 {
+            let (x, y) = pt(h, i, 1.0, 15.0);
+            g.r(x, y, 1.2, 1.0, 0.3);
+        }
+        g.go(lt(c, 14), 140);
+        let (x, y) = pt(h, 7, 2.0, 14.0);
+        g.r(x, y, 1.4, 0.9, 0.3);
+        g.go(dk(c, 14), 150);
+    };
+    match art {
+        "asfalto" => asphalt(g, c),
+        "traguardo" => {
+            g.bg(c);
+            for j in 0..4 {
+                for i in 0..4 {
+                    if (i + j) % 2 == 0 {
+                        g.r(i as f32 * 4.0, j as f32 * 4.0, 4.0, 4.0, 0.0);
+                    }
+                }
+            }
+            g.go(0x1A1C22, 255);
+        }
+        "turbo" => {
+            asphalt(g, 0x56585F);
+            g.r(1.0, 1.0, 14.0, 14.0, 2.0);
+            g.go(dk(c, 30), 255);
+            let pulse = (f / 4 % 3) as f32;
+            for k in 0..3 {
+                let y = 11.5 - k as f32 * 4.0;
+                g.pg(&[(3.0, y + 2.5), (8.0, y - 1.5), (13.0, y + 2.5), (13.0, y + 4.5), (8.0, y + 0.5), (3.0, y + 4.5)]);
+                g.go(if k as f32 == pulse { 0xFFF6B0 } else { lt(c, 30) }, 255);
+            }
+        }
+        "rampa" => {
+            g.bg(c);
+            for k in 0..4 {
+                g.r(0.0, k as f32 * 4.0 + 3.2, 16.0, 0.8, 0.0);
+            }
+            g.go(dk(c, 40), 255);
+            for k in 0..4 {
+                g.pg(&[(k as f32 * 4.0, 0.0), (k as f32 * 4.0 + 2.0, 0.0), (k as f32 * 4.0 + 4.0, 2.0), (k as f32 * 4.0 + 2.0, 2.0)]);
+            }
+            g.go(0xF2C230, 255);
+        }
+        "scatola" => {
+            asphalt(g, 0x56585F);
+            g.r(3.0, 3.0, 10.0, 10.0, 2.0);
+            g.go(c, 230);
+            g.r(4.5, 4.5, 7.0, 7.0, 1.5);
+            g.go(lt(c, 40), 255);
+            g.r(7.2, 9.6, 1.6, 1.6, 0.8);
+            g.mv(5.8, 6.8);
+            g.qu(5.8, 5.0, 8.0, 5.0);
+            g.qu(10.2, 5.0, 10.2, 6.6);
+            g.qu(10.2, 7.6, 8.8, 8.0);
+            g.ln(8.8, 9.0);
+            g.ln(7.2, 9.0);
+            g.ln(7.2, 7.4);
+            g.qu(8.6, 7.0, 8.6, 6.6);
+            g.qu(8.6, 6.3, 8.0, 6.3);
+            g.qu(7.4, 6.3, 7.4, 6.8);
+            g.cl();
+            g.go(dk(c, 60), 255);
+        }
+        "ghiaccio" => {
+            g.bg(c);
+            let (x, y) = pt(h, 1, 2.0, 10.0);
+            g.rb(&[(x, y), (x + 4.0, y + 1.5), (x + 6.0, y + 4.0)], 0.6);
+            g.go(0xFFFFFF, 170);
+            let (x, y) = pt(h, 4, 3.0, 12.0);
+            g.rb(&[(x, y), (x + 3.0, y - 1.0)], 0.5);
+            g.go(dk(c, 20), 120);
+        }
+        "barriera" => {
+            g.bg(dk(c, 55));
+            for k in 0..4 {
+                let x = k as f32 * 4.0;
+                g.r(x + 0.3, 0.3, 3.4, 15.4, 1.6);
+                g.go(if (k + h as usize) % 2 == 0 { c } else { 0xF2F2F2 }, 255);
+            }
+            g.r(0.0, 7.2, 16.0, 1.6, 0.0);
+            g.go(dk(c, 70), 200);
+        }
+        "cordolo" => {
+            g.bg(0xF2F2F2);
+            for k in -2..4 {
+                let x = k as f32 * 8.0;
+                g.pg(&[(x, 16.0), (x + 4.0, 16.0), (x + 12.0, 0.0), (x + 8.0, 0.0)]);
+            }
+            g.go(c, 255);
+        }
         _ => g.bg(c),
     }
 }
@@ -635,11 +765,38 @@ fn grass<S: Surface + ?Sized>(g: &mut G<S>, c: u32, h: u32) {
     g.go(lt(c, 70), 170);
 }
 
-fn flowers<S: Surface + ?Sized>(g: &mut G<S>, h: u32) {
-    let at = |i: u32| pt(h, 10 + i, 3.0, 12.5);
+/// Erba alta (incontri del preset `mostri`): due file di ciuffi fitti che ondeggiano.
+fn tall_grass<S: Surface + ?Sized>(g: &mut G<S>, c: u32, h: u32, f: u32) {
+    g.bg(dk(c, 18));
+    let sway = sin(f as f32 * 0.06 + (h & 7) as f32) * 0.7;
+    for row in 0..2 {
+        let y = 8.5 + row as f32 * 7.0;
+        let o = row as f32 * 2.0;
+        for i in 0..4 {
+            let x = 1.0 + o + i as f32 * 4.0;
+            g.bl(x, y, x - 1.2 + sway, y - 8.0, 2.4);
+            g.bl(x + 1.8, y, x + 2.6 + sway, y - 7.0, 2.2);
+        }
+        g.go(dk(c, 45), 255);
+        for i in 0..4 {
+            let x = 1.4 + o + i as f32 * 4.0;
+            g.bl(x, y - 0.5, x - 0.8 + sway, y - 7.0, 1.4);
+            g.bl(x + 1.8, y - 0.5, x + 2.3 + sway, y - 6.0, 1.2);
+        }
+        g.go(if row == 0 { c } else { lt(c, 22) }, 255);
+    }
+}
+
+fn flowers<S: Surface + ?Sized>(g: &mut G<S>, h: u32, f: u32) {
+    // Al vento: le corolle oscillano piano, ognuna con la sua fase (ferme se `f` = 0).
+    let sway = |i: u32| if f == 0 { 0.0 } else { sin(f as f32 * 0.05 + rnd(h, 40 + i) * TAU) * 0.6 };
+    let at = |i: u32| {
+        let (x, y) = pt(h, 10 + i, 3.0, 12.5);
+        (x + sway(i), y)
+    };
     for i in 0..3 {
         let (x, y) = at(i);
-        g.bl(x + 0.3, y + 2.8, x, y + 0.6, 0.6);
+        g.bl(x + 0.3 - sway(i), y + 2.8, x, y + 0.6, 0.6);
     }
     g.go(dk(GRASS, 80), 220);
     // Due colori di petali per tile (pochi riempimenti).
@@ -716,6 +873,11 @@ fn water<S: Surface + ?Sized>(g: &mut G<S>, c: u32, h: u32, f: u32) {
 
 fn bridge<S: Surface + ?Sized>(g: &mut G<S>, c: u32, h: u32, f: u32, vert: bool) {
     water(g, WATER, h, f);
+    bridge_deck(g, c, vert);
+}
+
+/// Assi del ponte senza l'acqua sotto (anche per il livello sopra).
+fn bridge_deck<S: Surface + ?Sized>(g: &mut G<S>, c: u32, vert: bool) {
     // Assi perpendicolari al cammino: `vert` = si cammina su e giù.
     let rr = |g: &mut G<S>, a: f32, b: f32, w: f32, hh: f32, r: f32| if vert { g.r(b, a, hh, w, r) } else { g.r(a, b, w, hh, r) };
     rr(g, 0.0, 2.5, 16.0, 12.0, 0.0);
@@ -990,6 +1152,12 @@ fn lava<S: Surface + ?Sized>(g: &mut G<S>, c: u32, h: u32, f: u32) {
         g.r(x - r * 0.5, y - r * 0.45, r * 0.8, 0.5, 0.25);
     }
     g.go(0x7A3A22, 255);
+    // Pulsa: un velo chiaro che va e viene.
+    if f > 0 {
+        let k = 0.5 + 0.5 * sin(f as f32 * 0.07 + (h % 7) as f32 * 0.4);
+        g.r(0.0, 0.0, 16.0, 16.0, 0.0);
+        g.go(0xFFB347, (k * 70.0) as u8);
+    }
     let ph = f.wrapping_add(h.wrapping_mul(13)) % 48;
     if ph < 16 {
         let (x, y) = pt(h, 9, 3.0, 13.0);
@@ -1178,70 +1346,19 @@ pub fn tile<S: Surface + ?Sized>(s: &mut S, p: &Project, ch: u8, x: i32, y: i32,
     let mut g = G::new(s);
     g.cell(x, y, size);
     let hv = hash(x.div_euclid(size.max(1)), y.div_euclid(size.max(1)), ch as u32);
-    draw_art(&mut g, art, base_color(art, color), hv, frame, Ctx::default());
+    let f = if p.tile_flags(ch).1 { frame } else { 0 };
+    draw_art(&mut g, art, base_color(art, color), hv, f, Ctx::default());
 }
 
 /// Tile alte, che proiettano ombra sul pavimento sotto.
 const TALL: &[&str] = &["muro", "casa", "scaffale", "porta"];
 
-/// Disegna la parte visibile della mappa con l'angolo in (ox, oy) e tile di lato `ts`.
-/// Rifiniture: schiuma dove l'acqua tocca la terra, ombra sotto muri e mobili alti, porte
-/// sullo sfondo del muro accanto, ponti orientati.
+/// Disegna la parte visibile del terreno della mappa con l'angolo in (ox, oy) e tile di lato
+/// `ts`. Rifiniture: autotile (rive curve, sentieri morbidi, muri e tetti continui), tile animate,
+/// ombra sotto muri e mobili alti, porte sullo sfondo del muro accanto, ponti orientati.
+/// Il livello sopra si disegna a parte con `map_over`, dopo i personaggi.
 pub fn map_tiles<S: Surface + ?Sized>(s: &mut S, p: &Project, map: &Map, ox: i32, oy: i32, ts: i32, frame: u32) {
-    if ts <= 0 {
-        return;
-    }
-    let (w, h) = (s.width(), s.height());
-    let tx0 = (-ox).div_euclid(ts).max(0);
-    let ty0 = (-oy).div_euclid(ts).max(0);
-    let tx1 = (w - ox + ts - 1).div_euclid(ts).min(map.w as i32);
-    let ty1 = (h - oy + ts - 1).div_euclid(ts).min(map.h as i32);
-    let def = |x: i32, y: i32| map.tile(x, y).map(|ch| p.tile_def(ch));
-    let mut g = G::new(s);
-    for ty in ty0..ty1 {
-        for tx in tx0..tx1 {
-            let ch = map.tiles[ty as usize * map.w as usize + tx as usize];
-            let (art, _, col) = p.tile_def(ch);
-            let c = base_color(art, col);
-            let mut cx = Ctx::default();
-            if art == "porta" {
-                cx.under = [def(tx - 1, ty), def(tx + 1, ty)].into_iter().flatten().find(|d| d.0 != "porta").map(|d| (d.0, base_color(d.0, d.2)));
-            }
-            let wet = |d: Option<(&str, bool, u32)>| d.map_or(false, |d| d.0 == "acqua");
-            if art == "ponte" {
-                cx.vert = wet(def(tx - 1, ty)) && wet(def(tx + 1, ty));
-            }
-            g.cell(ox + tx * ts, oy + ty * ts, ts);
-            draw_art(&mut g, art, c, hash(tx, ty, ch as u32), frame, cx);
-            if art == "acqua" {
-                // Riva: acqua chiara e schiuma lungo i lati che toccano terra.
-                let land = |d: Option<(&str, bool, u32)>| d.map_or(false, |d| d.0 != "acqua" && d.0 != "ponte");
-                let ph = sin(frame as f32 * 0.09 + (tx + ty) as f32) * 0.5;
-                for (k, (dx, dy)) in [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().enumerate() {
-                    if !land(def(tx + dx, ty + dy)) {
-                        continue;
-                    }
-                    let (a, b, ww, hh) = [(0.0, 0.0, 16.0, 3.6), (0.0, 12.4, 16.0, 3.6), (0.0, 0.0, 3.6, 16.0), (12.4, 0.0, 3.6, 16.0)][k];
-                    g.r(a, b, ww, hh, 0.0);
-                    g.go(lt(c, 60), 120);
-                    let d = 1.0 + ph;
-                    let pts = match k {
-                        0 => [(0.0, d), (4.0, d + 0.6), (8.0, d), (12.0, d + 0.6), (16.0, d)],
-                        1 => [(0.0, 16.0 - d), (4.0, 15.4 - d), (8.0, 16.0 - d), (12.0, 15.4 - d), (16.0, 16.0 - d)],
-                        2 => [(d, 0.0), (d + 0.6, 4.0), (d, 8.0), (d + 0.6, 12.0), (d, 16.0)],
-                        _ => [(16.0 - d, 0.0), (15.4 - d, 4.0), (16.0 - d, 8.0), (15.4 - d, 12.0), (16.0 - d, 16.0)],
-                    };
-                    g.rb(&pts, 1.0);
-                    g.go(WHITE, 190);
-                }
-            } else if !TALL.contains(&art) && def(tx, ty - 1).map_or(false, |d| TALL.contains(&d.0)) {
-                g.r(0.0, 0.0, 16.0, 4.0, 0.0);
-                g.go(0x000000, 45);
-                g.r(0.0, 0.0, 16.0, 1.8, 0.0);
-                g.go(0x000000, 45);
-            }
-        }
-    }
+    map_layer(s, p, map, ox, oy, ts, frame, [0, 0, i32::MAX, i32::MAX], false, 255);
 }
 
 // ---------------------------------------------------------------- personaggi
@@ -1306,6 +1423,9 @@ fn style(p: &Project, look: &str) -> u16 {
 /// Disegna il personaggio con aspetto `look` (preset o aspetto del progetto) centrato in basso
 /// su (cx, base), alto circa `size` px, rivolto verso `dir`; `step` alterna il passo.
 pub fn figure<S: Surface + ?Sized>(s: &mut S, p: &Project, look: &str, dir: Dir, step: bool, cx: i32, base: i32, size: i32) {
+    if crate::mascots::figure(s, p, look, dir, step, cx, base, size) {
+        return;
+    }
     let mut g = G::new(s);
     pose(&mut g, p, look, dir, step, if step { PI / 2.0 } else { 0.0 }, cx as f32, base as f32, size as f32);
 }
@@ -1313,6 +1433,9 @@ pub fn figure<S: Surface + ?Sized>(s: &mut S, p: &Project, look: &str, dir: Dir,
 /// Mostro (o personaggio) grande per la battaglia, con animazione d'attesa (`frame`):
 /// respiro, saltelli, ali che battono, fluttuare. Guarda a destra (verso il gruppo).
 pub fn monster<S: Surface + ?Sized>(s: &mut S, p: &Project, look: &str, cx: i32, base: i32, size: i32, frame: u32) {
+    if crate::mascots::monster(s, p, look, cx, base, size, frame) {
+        return;
+    }
     let mut g = G::new(s);
     pose(&mut g, p, look, Dir::Down, false, frame as f32 * 0.12, cx as f32, base as f32, size as f32);
 }
@@ -2077,6 +2200,9 @@ pub fn bar<S: Surface + ?Sized>(s: &mut S, x: i32, y: i32, w: i32, h: i32, val: 
 
 /// Busto per i dialoghi nel riquadro (x, y) di lato `size`: sfondo, testa grande, spalle.
 pub fn portrait<S: Surface + ?Sized>(s: &mut S, p: &Project, look: &str, x: i32, y: i32, size: i32) {
+    if crate::mascots::portrait(s, p, look, crate::mascots::Umore::Normale, x, y, size) {
+        return;
+    }
     let r = (size / 8).max(2);
     gradient_rect(s, x, y, size, size, r, 0x5A79C8, 0x1C2A5E, 255);
     let (shape, _) = resolve_look(p, look);
@@ -2207,14 +2333,39 @@ pub fn mode7<S: Surface + ?Sized>(s: &mut S, p: &Project, map: &Map, cam: &Cam7,
     let v = V7::new(cam, w, h);
     sky7(s, &v, cam, frame);
 
-    // Texture delle tile presenti (più quella "di fuori" = l'angolo della mappa).
+    // Texture delle tile presenti (più quella "di fuori" = l'angolo della mappa), una per
+    // simbolo; le autotile vicine alla telecamera ne hanno una per combinazione di lati aperti
+    // (`slot[ch * 16 + lati]`), così rive e sentieri si raccordano anche in prospettiva.
     let outside = map.tile(0, 0).unwrap_or(b'x');
-    let mut slot = [u8::MAX; 256];
-    let mut chars: Vec<u8> = Vec::new();
+    let mut slot = vec![u8::MAX; 256 * 16];
+    let mut chars: Vec<(u8, auto::Nb)> = Vec::new();
     for &ch in core::iter::once(&outside).chain(map.tiles.iter()) {
-        if slot[ch as usize] == u8::MAX && chars.len() < 255 {
-            slot[ch as usize] = chars.len() as u8;
-            chars.push(ch);
+        if slot[ch as usize * 16] == u8::MAX && chars.len() < 255 {
+            slot[ch as usize * 16] = chars.len() as u8;
+            chars.push((ch, auto::Nb::default()));
+        }
+    }
+    let (mw, mh) = (map.w as i32, map.h as i32);
+    let r = FAR as i32 + 2;
+    let (wx0, wy0) = ((v.ex as i32 - r).clamp(0, mw), (v.ey as i32 - r).clamp(0, mh));
+    let (wx1, wy1) = ((v.ex as i32 + r).clamp(wx0, mw), (v.ey as i32 + r).clamp(wy0, mh));
+    let ww = (wx1 - wx0) as usize;
+    let mut near = vec![0u8; ww * (wy1 - wy0) as usize];
+    for ty in wy0..wy1 {
+        for tx in wx0..wx1 {
+            let ch = map.tiles[(ty * mw + tx) as usize] as usize;
+            let mut k = slot[ch * 16];
+            if let Some(n) = auto::ground_nb(p, map, tx, ty).filter(|n| n.open != 0) {
+                let key = ch * 16 + n.open as usize;
+                if slot[key] == u8::MAX && chars.len() < 255 {
+                    slot[key] = chars.len() as u8;
+                    chars.push((ch as u8, n));
+                }
+                if slot[key] != u8::MAX {
+                    k = slot[key];
+                }
+            }
+            near[(ty - wy0) as usize * ww + (tx - wx0) as usize] = k;
         }
     }
     const STRIDE: usize = T7 * T7 + T7S * T7S + 1;
@@ -2223,14 +2374,17 @@ pub fn mode7<S: Surface + ?Sized>(s: &mut S, p: &Project, map: &Map, cam: &Cam7,
         let mut buf = vec![0u32; T7 * T7];
         let mut px = Px { px: &mut buf, w: T7 as i32, h: T7 as i32 };
         let mut g = G::new(&mut px);
-        for (i, &ch) in chars.iter().enumerate() {
-            let (art, _, col) = p.tile_def(ch);
+        for (i, (ch, n)) in chars.iter().enumerate() {
+            let (art, _, col) = p.tile_def(*ch);
             let (art, c) = match billboard(art) {
                 Some(a) => (a, base_color(a, 0)),
                 None => (art, base_color(art, col)),
             };
+            let f = if p.tile_flags(*ch).1 { frame } else { 0 };
+            let hv = hash(*ch as i32, 1, 1);
             g.cell(0, 0, T7 as i32);
-            draw_art(&mut g, art, c, hash(ch as i32, 1, 1), frame, Ctx::default());
+            draw_art(&mut g, art, c, hv, f, Ctx::default());
+            auto::soft_edges(&mut g, art, c, n, hv, f);
             let t = &mut tex[i * STRIDE..(i + 1) * STRIDE];
             t[..T7 * T7].copy_from_slice(&g.s.px[..]);
             // Livello ridotto (media di blocchi 4×4) e colore medio.
@@ -2259,7 +2413,6 @@ pub fn mode7<S: Surface + ?Sized>(s: &mut S, p: &Project, map: &Map, cam: &Cam7,
         }
     }
 
-    let (mw, mh) = (map.w as i32, map.h as i32);
     for y in v.hz.max(0)..h {
         let dyr = (y - v.hz) as f32 + 0.5;
         let d = v.eh * v.focal / dyr;
@@ -2283,8 +2436,15 @@ pub fn mode7<S: Surface + ?Sized>(s: &mut S, p: &Project, map: &Map, cam: &Cam7,
         };
         for x in 0..w {
             let (tx, ty) = (fx >> 16, fy >> 16);
-            let ch = if tx >= 0 && ty >= 0 && tx < mw && ty < mh { map.tiles[(ty * mw + tx) as usize] } else { outside };
-            let t = &tex[slot[ch as usize] as usize * STRIDE..];
+            let (nx, ny) = ((tx - wx0) as u32 as usize, (ty - wy0) as u32 as usize);
+            let k = if nx < ww && ty < wy1 && ty >= wy0 {
+                near[ny * ww + nx]
+            } else if tx >= 0 && ty >= 0 && tx < mw && ty < mh {
+                slot[map.tiles[(ty * mw + tx) as usize] as usize * 16]
+            } else {
+                slot[outside as usize * 16]
+            };
+            let t = &tex[k as usize * STRIDE..];
             let mut c = match level {
                 0 => t[(((fy >> 11) & 31) as usize) * T7 + ((fx >> 11) & 31) as usize],
                 1 => t[T7 * T7 + (((fy >> 13) & 7) as usize) * T7S + ((fx >> 13) & 7) as usize],

@@ -21,6 +21,10 @@ pub trait Surface {
             }
         }
     }
+    /// Vertici agganciati ai pixel interi (stili retro: forme che "tremano" muovendosi).
+    fn snap(&self) -> bool {
+        false
+    }
 }
 
 /// Mescola due colori 0xRRGGBB: `t` = 0 → `a`, 255 → `b`.
@@ -316,6 +320,11 @@ impl Path {
         if self.n == 0 || alpha == 0 {
             return;
         }
+        if s.snap() {
+            for e in &mut self.edges[..self.n] {
+                (e.x0, e.y0, e.x1, e.y1) = (round(e.x0), round(e.y0), round(e.x1), round(e.y1));
+            }
+        }
         const MAXW: usize = 4096;
         let (bx0, by0, bx1, by1) = self.bounds();
         let x0 = (floor(bx0) as i32).max(0);
@@ -396,6 +405,11 @@ fn accumulate(acc: &mut [f32], xa: f32, ya: f32, xb: f32, yb: f32, dir: f32) {
 #[inline]
 fn close_pt(ax: f32, ay: f32, bx: f32, by: f32) -> bool {
     (ax - bx).abs() < 1e-3 && (ay - by).abs() < 1e-3
+}
+
+#[inline]
+fn round(x: f32) -> f32 {
+    floor(x + 0.5)
 }
 
 #[inline]

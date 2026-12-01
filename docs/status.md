@@ -4,6 +4,8 @@
 
 ## Funziona (verificato in simulatore o test host)
 
+- **Scrivania configurata (`desk/`):** l'ambiente scelto con il configuratore (104 risposte) gira nel kernel x86 in QEMU con 512 MB: barra dei menu, dock fluttuante, finestre con semafori, tiling, scrivanie virtuali, Mission Control, Spotlight, Cmd+Tab, Centro di controllo, notifiche; app File, Foto, Musica, Anteprima, Terminale, Testo, Calcolatrice, Impostazioni. Compositore software, nessuna GPU (vedi [desk.md](desk.md)).
+
 - **Avvio x86-64 in QEMU:** controllo CPU, schermo a 800×600×24 e 1280×800×32 (vedi [architecture.md](architecture.md) §12).
 - **ARM64 in QEMU virt:** avvio UEFI, GOP, desktop con 9 icone, launcher, app CALC, file system FAT, rete minima con HTTP GET (vedi [architecture.md](architecture.md) §12).
 - **App di sistema native x86 (QEMU):** file manager, terminale e impostazioni con salvataggio su disco ATA; menu dell'app, ridimensionamento finestre. Screenshot con `x86/scripts/shots-apps.py` (QEMU senza KVM: verificato il comportamento, non i tempi) (vedi [gui-system.md](gui-system.md)).
@@ -13,7 +15,7 @@
 - **API di rendering:** `rect_rounded`, `line`, `icon_vec`, `menu` nel trait `Canvas` con test (vedi [vector-render-api.md](vector-render-api.md)).
 - **Giochi, solo logica:** citybuilder (core e vista grafica), pinball (fisica e punteggio), platformer (test in `games/platformer/tests/logic.rs`).
 - **Carte napoletane:** Scopa, Scopone, Briscola, Asso piglia tutto con IA a livelli, gioco a turni, rete host/client e vista vettoriale; test host e schermate; nel kernel x86 con F5, provato in QEMU (vedi [napoletane.md](napoletane.md)).
-- **Haiku Studio (`studio/`):** editor di giochi di ruolo (mondo, mappe, database, bibbia, storia, eventi, preset), motore con dialoghi, negozio, menu e battaglie a turni/ATB, grafica vettoriale e finto 3D (Mode 7), server MCP con playtest. Il gioco demo "Il Faro di Sale" si finisce dall'inizio alla fine (test automatico). Nel kernel x86 con F6, provato in QEMU (vedi [game-editor-architecture.md](game-editor-architecture.md)).
+- **Haiku Studio (`studio/`):** editor di giochi (mondo, mappe con autotile, livelli e blocchi, database, bibbia, storia, eventi, suoni, preset), programmazione in italiano e procedure guidate, motore con dialoghi, negozio, battaglie a turni/ATB, creature da catturare, corse di kart in Mode 7 e strategia/città in isometrico, 8 stili d'epoca, 10 mascotte originali, musica chiptune, server MCP con playtest. Quattro demo si finiscono dall'inizio alla fine (test automatici). Nel kernel x86 con F6 e audio AC97, provato in QEMU (vedi [game-editor-architecture.md](game-editor-architecture.md)).
 - **Scacchi (`games/chess`):** regole complete con perft verificato, motore a 8 livelli, SAN/PGN/FEN, orologio, interfaccia vettoriale. Test sull'host; aperto dalla scrivania x86 e provato in QEMU (vedi [chess.md](chess.md)).
 
 - **File system Kintsugi:** copy-on-write con albero di Merkle (BLAKE3), snapshot, cloni, reflink, deduplica, compressione, cifratura, mirror e RAID Reed-Solomon (parità 1-3) auto-riparanti su dischi di taglie diverse, tiering SSD/HDD, TRIM, rimozione e ridimensionamento dei dischi a caldo, Argon2id, lavoro parallelo, invio incrementale; test di crash e a modello sull'host, avvio nel kernel x86-64 in QEMU (vedi [kintsugi.md](kintsugi.md)).
@@ -21,7 +23,7 @@
 
 ## Solo mockup o piano
 
-- Mockup HD di desktop, app e icone: non ancora collegati a un'interfaccia reale.
+- Mockup HD di desktop, app e icone: superati dalla scrivania configurata (`desk/`).
 - Compatibilità hardware per classe: piano, senza driver nuovi ([hardware-compatibility.md](hardware-compatibility.md)).
 - Desktop options e bibbia grafica: decisioni, non implementazione ([desktop-options.md](desktop-options.md), [graphic-bible.md](graphic-bible.md)).
 - Ricompilatore C→Rust: design e prototipo ([recompiler.md](recompiler.md)).

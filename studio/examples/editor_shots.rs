@@ -119,6 +119,23 @@ fn main() {
     ed.set_side(a);
     shot(&ed, &dir, "4_bibbia", 1280, 800);
 
+    // Suoni (F10): la canzone "battaglia" nella griglia tracker, cursore sulla melodia.
+    ed.key(EdKey::F(10));
+    let n = ed.snd.as_ref().unwrap().entries(&ed.proj).iter().position(|e| e.id == "battaglia").unwrap();
+    for _ in 0..n {
+        ed.key(EdKey::Down);
+    }
+    for k in [EdKey::Tab, EdKey::Down, EdKey::Down, EdKey::Down, EdKey::Down] {
+        ed.key(k);
+    }
+    shot(&ed, &dir, "4_suoni", 1280, 800);
+    ed.key(EdKey::Tab);
+    ed.key(EdKey::Home);
+    ed.key(EdKey::Tab);
+    shot(&ed, &dir, "4_suoni_effetto", 1280, 800);
+    ed.key(EdKey::Esc);
+    ed.listen = None;
+
     // Storia: il documento di lore, mentre si scrive.
     ed.set_tab(Tab::Storia);
     let f = ed.proj.docs.iter().position(|d| d.id == "faro").unwrap();

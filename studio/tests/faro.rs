@@ -49,3 +49,29 @@ fn faro_is_winnable_with_encounters() {
     let g = play_through(true);
     assert!(g.won, "{}", g.describe());
 }
+
+/// La musica segue le mappe del gioco demo e il finale suona la vittoria.
+#[test]
+fn faro_music_follows_the_story() {
+    use haiku_studio::synth::Audio;
+    let p = parse(FARO).unwrap();
+    let mut g = Play::new(&p);
+    g.encounters = false;
+    let mut a = Audio::new(8000);
+    let mut heard: Vec<String> = Vec::new();
+    let mut loud = false;
+    for s in WALKTHROUGH {
+        bot::step(&mut g, s).unwrap();
+        if heard.last() != Some(&g.music) {
+            heard.push(g.music.clone());
+        }
+        a.follow(&mut g);
+        let mut buf = vec![0i16; 800];
+        a.synth.render(&mut buf);
+        loud |= buf.iter().any(|x| x.abs() > 1000);
+    }
+    assert!(g.won && loud);
+    for m in ["villaggio", "foresta", "dungeon", "faro", "vittoria"] {
+        assert!(heard.iter().any(|h| h == m), "{m} mai suonata: {heard:?}");
+    }
+}

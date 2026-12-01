@@ -184,29 +184,6 @@ impl Shell {
         self.fm.dir = home;
     }
 
-    /// Cartella `/kintsugi`: i file salvati su disco, con percorsi relativi (`docs/nota.txt`).
-    /// Le cartelle intermedie si creano al volo; nomi non validi si saltano.
-    pub fn mount_store(&mut self, files: &'static [(&'static str, &'static str)]) {
-        let Ok(root) = self.fs.mkdir(ROOT, "kintsugi") else { return };
-        for (path, body) in files {
-            let mut dir = root;
-            let mut parts = path.split('/').filter(|p| !p.is_empty()).peekable();
-            while let Some(part) = parts.next() {
-                if parts.peek().is_none() {
-                    let _ = self.fs.add_file(dir, part, body);
-                    break;
-                }
-                dir = match self.fs.lookup(dir, part) {
-                    Some(d) => d,
-                    None => match self.fs.mkdir(dir, part) {
-                        Ok(d) => d,
-                        Err(_) => break,
-                    },
-                };
-            }
-        }
-    }
-
     /// File letti dal disco: vanno in `/disco` (FILE, TERMINALE) e nel lettore.
     pub fn mount_files(&mut self, files: &'static [(&'static str, &'static str)]) {
         if files.is_empty() {
