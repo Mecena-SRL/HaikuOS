@@ -190,8 +190,8 @@ Registrazione in Claude Code: `claude mcp add haiku-studio -- /percorso/studio/t
 - **HaikuOS (x86):**
   - **Studio:** F6 lo apre e lo chiude; Ctrl+O passa alla demo seguente (Faro, Vallebruna, Turbo Valle, Terre del Fiume).
   - **Editor:**
-    - F1-F8 cambiano scheda; F5 gioca dal cursore.
-    - Ctrl+G o il pulsante "+ Crea" aprono le procedure guidate; Ctrl+L apre "Scrivi in italiano"; Ctrl+U apre i Suoni.
+    - Ctrl+1…8 (o F1-F8, tranne F5) cambiano scheda; F5 o il pulsante Gioca giocano dal cursore.
+    - Ctrl+G o il pulsante "+ Crea" aprono le procedure guidate; Ctrl+L apre "Scrivi in italiano"; Ctrl+U o il pulsante Suoni aprono i Suoni.
     - Ctrl+S salva (per ora sulla seriale); Ctrl+Z e Ctrl+Y annullano e ripetono.
     - Nella scheda Mappa: B passa ai blocchi, L cambia livello, I mostra l'anteprima isometrica.
   - **In gioco:** frecce per muoversi; Invio = Ok; Backspace = Annulla; Esc = menu; F4 torna all'editor.
