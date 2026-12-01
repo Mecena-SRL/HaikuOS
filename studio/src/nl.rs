@@ -1767,7 +1767,7 @@ fn place(p: &Project, ctx: &Ctx, t: &[Tok]) -> Result<Option<Piece>, String> {
         let mut s = new_event(&id, &lines, &extra);
         let kind = if sign.is_some() { ThingKind::Sign { event: id.clone() } } else { ThingKind::Trigger { event: id.clone() } };
         s.push_str(&map_with(p, mi, Thing::new(x, y, kind)));
-        return Ok(Some(Piece { text: s, say: format!("{} in «{}» {x},{y} (evento «{id}»)", cap(base), p.maps[mi].name) }));
+        return Ok(Some(Piece { text: s, say: format!("{} in «{}» {x},{y} (evento «{id}»):{}", cap(base), p.maps[mi].name, listed(&lines)) }));
     }
     if let Some(k) = pos(head, NPC) {
         let generic = t[k].any(&["png", "npc", "abitante", "persona", "personaggio"]);
@@ -1787,7 +1787,7 @@ fn place(p: &Project, ctx: &Ctx, t: &[Tok]) -> Result<Option<Piece>, String> {
         let id = fresh(p, "event", &name);
         let mut s = new_event(&id, &lines, &extra);
         s.push_str(&map_with(p, mi, Thing::new(x, y, ThingKind::Npc { look: look.clone(), name: name.clone(), event: id.clone() })));
-        return Ok(Some(Piece { text: s, say: format!("{name} ({look}) in «{}» {x},{y} (evento «{id}»)", p.maps[mi].name) }));
+        return Ok(Some(Piece { text: s, say: format!("{name} ({look}) in «{}» {x},{y} (evento «{id}»):{}", p.maps[mi].name, listed(&lines)) }));
     }
     Ok(None)
 }
@@ -2126,6 +2126,10 @@ pub fn run(p: &Project, ctx: &Ctx, input: &str) -> Result<Done, String> {
                 format::merge(&mut w, &pc.text).map_err(|e| format!("errore interno ({}): {}", e.line, e.msg))?;
                 done.text.push_str(&pc.text);
                 done.summary.extend(pc.say.lines().map(String::from));
+                // Le frasi di comando che seguono continuano l'evento appena toccato.
+                if let Some(id) = pc.text.lines().filter_map(|l| l.strip_prefix("event ").or_else(|| l.strip_prefix("cutscene "))).next_back() {
+                    ctx.event = id.trim().to_string();
+                }
             }
             Ok(None) => pending.push(s),
             Err(e) => return Err(e),
@@ -2170,7 +2174,7 @@ pub fn suggest(input: &str) -> String {
 
 /// Un comando in italiano semplice.
 pub fn describe(c: &Cmd) -> String {
-    let n = |k: u16, s: &str| if k > 1 { format!("{k} {s}") } else { s.to_string() };
+    let n = |k: u16, s: &str| if k > 1 { format!("{s} ×{k}") } else { s.to_string() };
     match c {
         Cmd::Say { who, text } if who.is_empty() => format!("Messaggio: «{text}»"),
         Cmd::Say { who, text } => format!("{who} dice: «{text}»"),
@@ -2431,6 +2435,11 @@ mod tests {
         assert_eq!(p.event(&p.map("grotta").unwrap().on_enter).unwrap().cmds.len(), 2);
         ok(&mut p, "quando parlo con il pescatore dai una pozione");
         assert_eq!(p.event("pescatore").unwrap().cmds.last(), Some(&Cmd::Give { item: "pozione".into(), n: 1 }));
+        // Le frasi dopo continuano lo stesso evento.
+        let n = p.events.len();
+        ok(&mut p, "quando parlo con Pino chiede 'Giochi?' sì o no. Se risponde sì dice 'Evviva' altrimenti dice 'Uffa'");
+        assert_eq!(p.events.len(), n);
+        assert!(matches!(p.event("pino").unwrap().cmds.last(), Some(Cmd::End)));
         ok(&mut p, "lo stile del gioco è 16 bit");
         assert_eq!(p.game.style, Style::Bit16);
         ok(&mut p, "usa la grafica portatile a colori");
@@ -2470,7 +2479,7 @@ mod tests {
         let p = faro();
         let v = to_cmds(&cmds(&p, "chiede 'Vieni?' sì o no. se risponde sì dai 2 pozioni altrimenti dice 'Peccato'")).unwrap();
         let d = describe_script(&v);
-        assert_eq!(d, ["Chiede «Vieni?» (Sì / No)", "Se sceglie la risposta 1:", "  Dà 2 pozione", "Altrimenti:", "  Messaggio: «Peccato»"]);
+        assert_eq!(d, ["Chiede «Vieni?» (Sì / No)", "Se sceglie la risposta 1:", "  Dà pozione ×2", "Altrimenti:", "  Messaggio: «Peccato»"]);
         assert_eq!(describe(&Cmd::Wait(120)), "Aspetta 2 secondi");
         for e in &p.events {
             for c in &e.cmds {

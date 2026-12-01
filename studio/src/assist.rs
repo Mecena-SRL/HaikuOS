@@ -154,7 +154,7 @@ fn run_nl(ed: &mut Editor) {
         return;
     }
     let r = nl::run(&ed.proj, &ed.assist.ctx, &src).and_then(|d| {
-        let say = d.summary.first().cloned().unwrap_or_default();
+        let say = d.summary.first().map(|s| s.trim_end_matches(':').to_string()).unwrap_or_default();
         apply(ed, &Built { text: d.text.clone(), say, replace: false })?;
         Ok(d)
     });
