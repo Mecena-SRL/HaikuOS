@@ -32,3 +32,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 debug = false
+
+# Lo studio è grande: ottimizzato per dimensione (il kernel deve stare sotto i 3 MB).
+[profile.release.package.haiku-studio]
+opt-level = "z"
