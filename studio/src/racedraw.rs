@@ -598,11 +598,11 @@ fn standings<S: Surface>(s: &mut S, g: &Play, r: &Race, w: i32, h: i32) {
     let size = (unit(h) * 5 / 4).max(10);
     let o = r.standings();
     let (x, mut y, bw) = table_box(s, w, h, o.len(), size);
-    let title = if r.round + 1 >= r.tracks.len() { format!("{}: classifica finale", r.title) } else { format!("{}: classifica dopo {} gare", r.title, r.round + 1) };
+    let title = if r.round + 1 >= r.tracks.len() { format!("{}: classifica finale", r.title) } else { format!("{}: classifica dopo {} {}", r.title, r.round + 1, if r.round == 0 { "gara" } else { "gare" }) };
     art::text_shadow(s, x, y, size * 5 / 4, &title, GOLD);
     y += size * 2;
     for (i, &e) in o.iter().enumerate() {
-        row(s, g, r, e, i + 1, x, y, bw, size, &format!("{} punti", r.points[e]));
+        row(s, g, r, e, i + 1, x, y, bw, size, &format!("{} {}", r.points[e], if r.points[e] == 1 { "punto" } else { "punti" }));
         y += size * 3 / 2;
     }
     center(s, w, y + size / 4, size * 3 / 4, "Ok per continuare", 0xB8C4D8);
