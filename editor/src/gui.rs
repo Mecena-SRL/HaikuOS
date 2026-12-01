@@ -1,7 +1,8 @@
 //! Interfaccia dell'editor disegnata su framebuffer `u32` (ARGB). `no_std`.
 //! Il rendering è separato dalla piattaforma: il chiamante fornisce il buffer.
 
-use crate::{History, Layer, Scene};
+use crate::dirty::Dirty;
+use crate::{History, Layer, Op, Scene};
 
 /// Formato pixel nativo della piattaforma (u32 ARGB sull'host, u16 BGR555 sul GBA).
 pub trait Pixel: Copy {
@@ -73,6 +74,8 @@ pub struct Editor<const W: usize, const H: usize, const N: usize, const U: usize
     pub brush: u8,
     /// Sprite selezionato: le frecce lo spostano invece del cursore.
     pub sel: Option<usize>,
+    /// Righe da ridisegnare.
+    pub dirty: Dirty,
 }
 
 /// Tasti logici; la piattaforma li mappa dai tasti reali.
@@ -102,10 +105,59 @@ pub enum Key {
 
 impl<const W: usize, const H: usize, const N: usize, const U: usize> Editor<W, H, N, U> {
     pub fn new(scene: Scene<W, H, N>) -> Self {
-        Self { scene, hist: History::default(), cx: 0, cy: 0, brush: 1, sel: None }
+        Self { scene, hist: History::default(), cx: 0, cy: 0, brush: 1, sel: None, dirty: Dirty::new() }
+    }
+
+    /// Segna le righe che un'operazione di storia tocca: righe precise per i tile, tutto per gli
+    /// sprite (possono stare su qualunque riga).
+    fn mark_op(&mut self, op: Option<Op>) {
+        match op {
+            Some(Op::Tile(e)) => self.dirty.mark_row(e.y as usize),
+            Some(Op::Group { len, edits }) => {
+                for e in &edits[..len as usize] {
+                    self.dirty.mark_row(e.y as usize);
+                }
+            }
+            Some(_) => self.dirty.mark_all(),
+            None => {}
+        }
     }
 
     pub fn handle(&mut self, k: Key) {
+        match k {
+            Key::Undo => {
+                let op = self.hist.peek();
+                self.apply(k);
+                self.mark_op(op);
+            }
+            Key::Redo => {
+                let op = self.hist.peek_redo();
+                self.apply(k);
+                self.mark_op(op);
+            }
+            // Sprite e punto di partenza possono stare (o essere stati) su altre righe.
+            Key::SetSpawn | Key::Delete | Key::Select => {
+                self.apply(k);
+                self.dirty.mark_all();
+            }
+            _ => {
+                let old_y = self.cy;
+                self.apply(k);
+                self.dirty.mark_row(old_y);
+                self.dirty.mark_row(self.cy);
+                if k == Key::BlockPaint {
+                    // blocco 2x2: anche l'altra riga del blocco
+                    self.dirty.mark_row(self.cy / 2 * 2);
+                    self.dirty.mark_row(self.cy / 2 * 2 + 1);
+                }
+                if self.sel.is_some() {
+                    self.dirty.mark_all(); // uno sprite selezionato si è mosso con il cursore
+                }
+            }
+        }
+    }
+
+    fn apply(&mut self, k: Key) {
         let dir = match k {
             Key::Up => Some((0i32, -1i32)),
             Key::Down => Some((0, 1)),
@@ -171,6 +223,27 @@ impl<const W: usize, const H: usize, const N: usize, const U: usize> Editor<W, H
         }
     }
 
+    /// Ridisegna solo le righe sporche (`dirty`). Il chiamante pulisce `dirty` dopo.
+    pub fn draw_dirty<P: Pixel>(&self, c: &mut Canvas<P>, ts: usize) {
+        for y in (0..H).filter(|&y| self.dirty.is_dirty(y)) {
+            c.rect(0, y * ts, c.w, ts, 0xFF000000);
+            for x in 0..W {
+                let col = PALETTE[self.scene.tiles.cells[y][x] as usize % PALETTE.len()];
+                c.rect(x * ts, y * ts, ts - 1, ts - 1, col);
+                if self.scene.solid.cells[y][x] != 0 {
+                    c.rect(x * ts + ts / 3, y * ts + ts / 3, ts / 3, ts / 3, SOLID_COLOR);
+                }
+            }
+        }
+        for s in self.scene.sprites.iter().flatten().filter(|s| self.dirty.is_dirty(s.y as usize)) {
+            let col = SPRITE_COLORS[s.kind as usize % SPRITE_COLORS.len()];
+            c.rect(s.x as usize * ts + ts / 4, s.y as usize * ts + ts / 4, ts / 2, ts / 2, col);
+        }
+        if self.dirty.is_dirty(self.cy) {
+            c.frame(self.cx * ts, self.cy * ts, ts, ts, CURSOR_COLOR);
+        }
+    }
+
     /// Disegna la scena con tile quadrate di `ts` pixel, in alto a sinistra.
     pub fn draw<P: Pixel>(&self, c: &mut Canvas<P>, ts: usize) {
         c.clear(0xFF000000);
@@ -227,6 +300,29 @@ mod tests {
         assert_eq!(e.scene.solid.get(0, 0), Some(1));
         e.handle(Key::Solid);
         assert_eq!(e.scene.solid.get(0, 0), Some(0));
+    }
+
+    #[test]
+    fn draw_dirty_touches_only_changed_row() {
+        let mut e = E::new(Scene::default());
+        e.dirty.clear();
+        e.cy = 2;
+        e.handle(Key::Paint); // marca solo la riga 2
+        let mut buf = [0xDEADBEEFu32; 16 * 12];
+        let mut c = Canvas { px: &mut buf, w: 16, h: 12 };
+        e.draw_dirty(&mut c, 4);
+        assert_eq!(buf[0], 0xDEADBEEF); // riga 0 intatta
+        assert_eq!(buf[8 * 16], CURSOR_COLOR); // cornice cursore in riga 2
+    }
+
+    #[test]
+    fn undo_marks_only_its_row() {
+        let mut e = E::new(Scene::default());
+        e.cy = 1;
+        e.handle(Key::Paint);
+        e.dirty.clear();
+        e.handle(Key::Undo);
+        assert!(e.dirty.is_dirty(1) && !e.dirty.is_dirty(0) && !e.dirty.is_dirty(2));
     }
 
     #[test]
