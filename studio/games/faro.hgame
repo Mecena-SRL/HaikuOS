@@ -420,13 +420,15 @@ end
 
 # Cutscene.
 cutscene intro
+  warp isola 12 8
   view mode7
-  cam 19 4
+  cam 12 6
   say "" "Isola di Sale. Da trecento anni il faro guida le barche nella nebbia."
   say "" "Stanotte, per la prima volta, la luce si è spenta."
   shake 30
   say "" "Bruno, il guardiano, è salito al faro. Non è ancora tornato."
   fade out
+  warp casa_lia 3 3
   view flat
   fade in
 end

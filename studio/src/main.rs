@@ -12,8 +12,11 @@ uso: haiku-studio COMANDO [ARGOMENTI]
   fmt FILE            riscrive il file in forma canonica
   mcp FILE            server MCP su stdin/stdout (crea FILE se manca)
   presets             tile, aspetti, mappe modello e database pronti
-  play FILE           gioca (non ancora disponibile)
-  shot FILE           screenshot (non ancora disponibile)
+  play FILE           gioca dal terminale: w a s d, z = Ok, x = Annulla, m = menu, q = esci
+  shot FILE OUT.ppm [LxA] [PASSI]
+                      gioca i PASSI (separati da ';', es. \"goto 3 7;talk 4 3\") e salva lo schermo
+  edit-shot FILE OUT.ppm [LxA]
+                      salva lo schermo dell'editor
   help                questo aiuto
 ";
 
@@ -33,9 +36,10 @@ fn main() {
         (Some("check"), Some(f)) => check_file(f),
         (Some("fmt"), Some(f)) => mcp::load(f).and_then(|p| mcp::save(f, &format::write(&p))).map(|_| println!("{f}: riscritto")),
         (Some("mcp"), Some(f)) => mcp::serve(f, std::io::stdin().lock(), std::io::stdout().lock()),
-        // TODO: collegare al motore (play.rs, view.rs) quando sarà pronto.
-        (Some("play" | "shot"), _) => Err("non ancora disponibile".into()),
-        (Some(c @ ("new" | "check" | "fmt" | "mcp")), None) => Err(format!("{c}: manca il file (haiku-studio help)")),
+        (Some("play"), Some(f)) => play(f),
+        (Some("shot"), Some(f)) => shot(f, arg(2), arg(3), arg(4), false),
+        (Some("edit-shot"), Some(f)) => shot(f, arg(2), arg(3), None, true),
+        (Some(c @ ("new" | "check" | "fmt" | "mcp" | "play" | "shot" | "edit-shot")), None) => Err(format!("{c}: manca il file (haiku-studio help)")),
         (Some(c), _) => Err(format!("comando sconosciuto '{c}' (haiku-studio help)")),
     };
     if let Err(e) = r {
@@ -65,5 +69,69 @@ fn check_file(f: &str) -> Result<(), String> {
     if e > 0 {
         exit(1);
     }
+    Ok(())
+}
+
+/// Gioca dal terminale: un tasto per carattere, ogni riga mostra lo stato.
+fn play(f: &str) -> Result<(), String> {
+    use haiku_studio::play::{Key, Play};
+    use std::io::BufRead;
+    let mut g = Play::new(&mcp::load(f)?);
+    println!("{}", g.describe());
+    for line in std::io::stdin().lock().lines() {
+        for c in line.map_err(|e| e.to_string())?.chars() {
+            let k = match c {
+                'w' => Key::Up,
+                's' => Key::Down,
+                'a' => Key::Left,
+                'd' => Key::Right,
+                'z' => Key::Ok,
+                'x' => Key::Cancel,
+                'm' => Key::Menu,
+                'q' => return Ok(()),
+                _ => continue,
+            };
+            g.key(k);
+            for _ in 0..30 {
+                g.tick();
+            }
+        }
+        println!("{}", g.describe());
+        if g.won {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// Screenshot del gioco (dopo i passi del bot) o dell'editor, in PPM.
+fn shot(f: &str, out: Option<&str>, size: Option<&str>, steps: Option<&str>, editor: bool) -> Result<(), String> {
+    use haiku_studio::{art::Px, bot, editor::Editor, play::Play, ui, view};
+    let out = out.ok_or("manca il file PPM di uscita")?;
+    let (w, h) = match size.and_then(|s| s.split_once('x')) {
+        Some((a, b)) => (a.parse().map_err(|_| "larghezza non valida")?, b.parse().map_err(|_| "altezza non valida")?),
+        None => (1280, 800),
+    };
+    let p = mcp::load(f)?;
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut s = Px { px: &mut px, w, h };
+    if editor {
+        let mut ed = Editor::new(p);
+        ed.resize(w, h);
+        ui::draw(&mut s, &ed, w, h);
+    } else {
+        let mut g = Play::new(&p);
+        g.encounters = false;
+        for st in steps.unwrap_or("settle").split(';') {
+            bot::step(&mut g, st.trim()).map_err(|e| format!("passo '{st}': {e}"))?;
+        }
+        view::draw(&mut s, &g, w, h);
+    }
+    let mut data = format!("P6\n{w} {h}\n255\n").into_bytes();
+    for c in px {
+        data.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]);
+    }
+    std::fs::write(out, data).map_err(|e| format!("{out}: {e}"))?;
+    println!("{out}: salvato");
     Ok(())
 }

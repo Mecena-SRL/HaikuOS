@@ -151,18 +151,18 @@ troop drago drago flee=no
 pub const MAPS: &[(&str, &str)] = &[
     ("villaggio", r#"map {id} "Villaggio" kind=citta
   |TTTTTTTTTTTTTTTTTTTT
-  |T....f.......f....T
-  |T.rrr.....rrrr....T
-  |T.hhh.....hhhh..f.T
-  |T.h+h.....h+hh....T
-  |T..,.......,......T
-  |T..,,,,,,,,,,,,...T
-  |T.f....,.o....,...T
-  |T......,......,...T
-  |T..~~~.,......,.f.T
-  |T..~~~.,,,,,,,,...T
-  |T......,..........T
-  |TTTTTTT,TTTTTTTTTTT
+  |T....f.......f.....T
+  |T.rrr.....rrrr.....T
+  |T.hhh.....hhhh..f..T
+  |T.h+h.....h+hh.....T
+  |T..,.......,.......T
+  |T..,,,,,,,,,,,,....T
+  |T.f....,.o....,....T
+  |T......,......,....T
+  |T..~~~.,......,.f..T
+  |T..~~~.,,,,,,,,....T
+  |T......,...........T
+  |TTTTTTT,TTTTTTTTTTTT
 end"#),
     ("casa", r#"map {id} "Casa" kind=edificio
   |##########
