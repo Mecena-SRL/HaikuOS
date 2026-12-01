@@ -484,9 +484,11 @@ pub enum Phase {
 
 /// Tick del conto alla rovescia (3, 2, 1, VIA).
 pub const COUNT: u16 = 200;
-/// Tenuta simulata di un tasto senza rilascio: prima pressione e ripetizioni.
-const FIRST_HOLD: u16 = 18;
-const REPEAT_HOLD: u16 = 7;
+/// Tenuta simulata di un tasto senza rilascio (tastiera PS/2 del kernel: arrivano solo le
+/// ripetizioni automatiche, ~500 ms di ritardo poi ~11 al secondo): la prima pressione copre
+/// il ritardo, ogni ripetizione rinnova la tenuta.
+const FIRST_HOLD: u16 = 32;
+const REPEAT_HOLD: u16 = 9;
 
 /// Una corsa (pista singola o coppa) in corso.
 #[derive(Clone, Debug)]
@@ -1878,6 +1880,25 @@ end
         assert!(p.var("posizione") <= 3, "il bot sale sul podio: {}\n{}", p.var("posizione"), p.describe());
         assert!(p.var("punti") >= 20);
         assert!(p.switch("podio"));
+    }
+
+    /// La mappa modello `pista` (con la sua voce track) si corre fino in fondo.
+    #[test]
+    fn pista_template() {
+        let mut proj = parse(RING).unwrap();
+        crate::format::merge(&mut proj, &crate::presets::map_template("pista", "circuito").unwrap()).unwrap();
+        let mut r = Race::new(&proj, "circuito", 0, 2, 3).unwrap();
+        r.auto = true;
+        for _ in 0..60 * 60 * 6 {
+            if matches!(r.phase, Phase::Results | Phase::Standings) {
+                r.next = true;
+            }
+            r.tick();
+            if r.phase == Phase::Done {
+                break;
+            }
+        }
+        assert_eq!(r.phase, Phase::Done, "{}", r.describe(&proj));
     }
 
     #[test]

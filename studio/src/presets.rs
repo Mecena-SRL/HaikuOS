@@ -271,6 +271,40 @@ end"#),
   |~~~~~~~sssbbbsss~~~~~~~~
   |~~~~~~~~~~~~~~~~~~~~~~~~
 end"#),
+    // Circuito da corsa: mappa Mode 7 più la sua pista (partenza sul traguardo, giro orario).
+    ("pista", r#"map {id} "Pista" kind=regione view=mode7
+  |................................
+  |....eeeeeeeeeeeeeeeeeeeeeeee....
+  |...eeaaaaaaaaaaaaaaaaaaaaaaee...
+  |..eeaaaaaaaaaaaa?aaaaaaaaaaaee..
+  |.eeaaaaaaaaaaaaaaaaaaaaaaaaaaee.
+  |.eaaaaaaaaaaaaaa?aaaaaaaaaaaaae.
+  |.eaaaaaaaaaaaaaaaaaaaaaaaaaaaae.
+  |.eaaaaaaaaeeeeeeeeeeeeaaaaaaaae.
+  |.eaaaaaaaee..........eeaaaaaaae.
+  |.eaaaaaaee.T..........eeaaaaaae.
+  |.eaa?aaee.....T~~......eea>aaae.
+  |.eaaa?aee......~~T.....eea>aaae.
+  |.eaaaaaaee..........T.eeaaaaaae.
+  |.eaaaaaaaee..........eeaaaaaaae.
+  |.eaaaaaaaaeeeeeeeeeeeeaaaaaaaae.
+  |.eaaaaaaaaaaaaaFaaaaaaaaaaaaaae.
+  |.eaaaaaaaaaaaaaFaaaaaaaaaaaaaae.
+  |.eeaaaaaaaaaaaaFaaaaaaaaaaaaaee.
+  |..eeaaaaaaaaaaaFaaaaaaaaaaaaee..
+  |...eeaaaaaaaaaaFaaaaaaaaaaaee...
+  |....eeeeeeeeeeeeeeeeeeeeeeee....
+  |................................
+end
+track {id} "Pista" map={id} laps=3 sky=giorno
+  start 15 17 dir=270
+  check 8 17
+  check 4 10
+  check 10 4
+  check 22 4
+  check 27 10
+  check 22 17
+end"#),
 ];
 
 /// Testo della mappa modello `name` con identificatore `id`.
@@ -303,6 +337,8 @@ mod tests {
             merge(&mut p, &map_template(n, n).unwrap()).unwrap();
         }
         assert_eq!(p.map("isola").unwrap().view, crate::model::View::Mode7);
+        assert!(p.race.track("pista").is_some());
+        assert!(crate::race::check(&p).is_empty(), "{:?}", crate::race::check(&p));
         // Ogni nemico dei gruppi e ogni abilità delle classi esiste.
         for t in &p.troops {
             assert!(t.enemies.iter().all(|e| p.enemy(e).is_some()), "{}", t.id);

@@ -54,6 +54,9 @@ impl Studio {
             return true;
         }
         if let Some(g) = self.play.as_mut() {
+            // Il decodificatore PS/2 non passa i rilasci: un tasto tenuto arriva come ripetizioni.
+            // In corsa `race.rs` simula la tenuta con un timeout e accelera da solo (Ok/Su non
+            // servono): frecce sterzano, Annulla frena/derapa, Menu usa l'oggetto.
             let k = match ev {
                 Input::Key { key: Some(GKey::B), .. } | Input::Cards => {
                     self.play = None;
