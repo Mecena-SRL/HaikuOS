@@ -8,14 +8,15 @@
 use haiku_mk::{ordered, plan, Arch, Kind, Manifest, Status, Target};
 
 use crate::console::{put_dec, puts};
-use crate::{ahci, ata, fb, input, mem, pci, timer};
+use crate::{ahci, ata, blkdev, fb, input, mem, nvme, pci, timer};
 
 const X86: &[Arch] = &[Arch::X86_64];
 
 /// Driver del kernel, in ordine di dichiarazione (non di attivazione: quello lo decide `plan`).
-pub const MANIFESTS: [Manifest; 6] = [
+pub const MANIFESTS: [Manifest; 7] = [
     Manifest { name: "gpu-vbe", kind: Kind::Gpu, archs: X86, required: false, bytes: 4096, queue_depth: 0, deps: &[Kind::Memory] },
     Manifest { name: "storage-ahci", kind: Kind::Storage, archs: X86, required: false, bytes: 8192, queue_depth: 32, deps: &[Kind::Memory] },
+    Manifest { name: "storage-nvme", kind: Kind::Storage, archs: X86, required: false, bytes: 16384, queue_depth: 32, deps: &[Kind::Memory] },
     Manifest { name: "storage-ata", kind: Kind::Storage, archs: X86, required: false, bytes: 1024, queue_depth: 1, deps: &[Kind::Cpu] },
     Manifest { name: "input-ps2", kind: Kind::Input, archs: X86, required: false, bytes: 1024, queue_depth: 16, deps: &[Kind::Cpu] },
     Manifest { name: "memory-buddy", kind: Kind::Memory, archs: X86, required: true, bytes: 16384, queue_depth: 0, deps: &[Kind::Cpu] },
@@ -30,7 +31,7 @@ pub struct Boot {
     pub ps2: Option<input::Ps2>,
     pub sata: u32,
     /// Stato per driver, nell'ordine di `MANIFESTS`.
-    pub status: [Status; 6],
+    pub status: [Status; MANIFESTS.len()],
 }
 
 fn activate(name: &str, b: &mut Boot) -> bool {
@@ -77,7 +78,20 @@ fn activate(name: &str, b: &mut Boot) -> bool {
             } else {
                 "[errore] disco ATA: settore 0 non letto\n"
             });
+            // Interfaccia comune a blocchi (blkdev.rs): il disco IDE resta quello di ata.rs.
+            for slave in [false, true] {
+                if let Some(d) = blkdev::Ide::probe(slave) {
+                    blkdev::register(alloc::boxed::Box::new(d));
+                }
+            }
             b.disk
+        }
+        "storage-nvme" => {
+            let n = nvme::probe();
+            puts("[ok] NVMe: ");
+            put_dec(n);
+            puts(" dischi\n");
+            n > 0
         }
         "storage-ahci" => {
             let n = pci::report();
@@ -115,7 +129,7 @@ pub fn boot() -> Boot {
         puts(n);
     }
     puts("\n");
-    let mut b = Boot { cpu_mhz: 0, fb: None, disk: false, ps2: None, sata: 0, status: [Status::Stopped; 6] };
+    let mut b = Boot { cpu_mhz: 0, fb: None, disk: false, ps2: None, sata: 0, status: [Status::Stopped; MANIFESTS.len()] };
     let mut ready = 0;
     for m in ordered(&p, &MANIFESTS) {
         let ok = activate(m.name, &mut b);

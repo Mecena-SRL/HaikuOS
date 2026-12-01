@@ -23,6 +23,8 @@ mod kfs;
 mod idt;
 mod drivers;
 mod profile;
+mod blkdev;
+mod nvme;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -119,6 +121,8 @@ pub extern "C" fn kmain() -> ! {
     }
     // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
     profile::init(fbo.as_ref(), cpu_mhz);
+    // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.
+    blkdev::selftest();
 
     let disk = boot.disk;
     if !disk {

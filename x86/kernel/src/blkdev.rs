@@ -1,0 +1,495 @@
+//! Dischi a blocchi del kernel x86-64 dietro un'unica interfaccia (`haiku_blk::Block`).
+//!
+//! Qui solo I/O e colla: registri MMIO, memoria DMA, registro dei dischi, prova all'avvio e
+//! calibrazione delle manopole del profilo. La logica (code, tag, PRP/PRDT, IDENTIFY, schema
+//! di prova, varianti) sta nel crate puro `blk/`, testato sull'host. Regole:
+//! docs/storage-atoms.md.
+//!
+//! Sicurezza dei dati: si scrive solo nell'area di prova marcata nell'ultimo settore del disco
+//! (`haiku_blk::area`). Senza marcatore un disco si legge e basta.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+
+use haiku_blk::pump::{Done, Engine, Req};
+use haiku_blk::{area, tune, Block, Error, Info, Kind, Tuning};
+use haiku_profile::tune::{KnobId, Tuner};
+
+use crate::console::puts;
+use crate::{ata, mem, timer};
+
+/// Attesa massima di una richiesta senza novità dal controller.
+pub const IO_TIMEOUT_US: u64 = 5_000_000;
+
+fn log(s: &str) {
+    puts(s);
+    puts("\n");
+}
+
+// ---------------------------------------------------------------- MMIO e DMA
+
+/// Finestra di registri in memoria (BAR). Il kernel ha la mappa identità su 0..1 GB e 3..4 GB.
+#[derive(Clone, Copy)]
+pub struct Mmio(pub usize);
+
+impl Mmio {
+    pub fn r32(&self, off: usize) -> u32 {
+        unsafe { core::ptr::read_volatile((self.0 + off) as *const u32) }
+    }
+    pub fn w32(&self, off: usize, v: u32) {
+        unsafe { core::ptr::write_volatile((self.0 + off) as *mut u32, v) }
+    }
+    pub fn r64(&self, off: usize) -> u64 {
+        self.r32(off) as u64 | (self.r32(off + 4) as u64) << 32
+    }
+    pub fn w64(&self, off: usize, v: u64) {
+        self.w32(off, v as u32);
+        self.w32(off + 4, (v >> 32) as u32);
+    }
+}
+
+/// Un indirizzo fisico è usabile se cade nella mappa identità del kernel (stage2.asm).
+pub fn mapped(phys: u64, len: u64) -> bool {
+    let end = phys.saturating_add(len);
+    end <= 1 << 30 || (phys >= 3 << 30 && end <= 4 << 30)
+}
+
+/// Pagine fisiche contigue azzerate per il DMA (2^order pagine). Indirizzo fisico = virtuale.
+pub struct Dma {
+    pub phys: u64,
+    order: usize,
+}
+
+impl Dma {
+    pub fn new(order: usize) -> Option<Dma> {
+        let phys = mem::alloc_pages(order)?;
+        let d = Dma { phys, order };
+        unsafe { core::ptr::write_bytes(phys as *mut u8, 0, d.len()) };
+        Some(d)
+    }
+    pub fn len(&self) -> usize {
+        4096 << self.order
+    }
+    pub fn bytes(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.phys as *mut u8, self.len()) }
+    }
+}
+
+impl Drop for Dma {
+    fn drop(&mut self) {
+        mem::free_pages(self.phys, self.order);
+    }
+}
+
+/// Indirizzo fisico di un buffer del kernel (mappa identità), controllato.
+pub fn phys_of(p: *const u8, len: usize, align: u64) -> Result<u64, Error> {
+    let a = p as u64;
+    if a % align != 0 || !mapped(a, len as u64) {
+        return Err(Error::Misaligned);
+    }
+    Ok(a)
+}
+
+/// Lettura e scrittura volatile di una dword in memoria condivisa con un controller.
+pub fn mem_w32(addr: u64, v: u32) {
+    unsafe { core::ptr::write_volatile(addr as *mut u32, v) }
+}
+pub fn mem_r32(addr: u64) -> u32 {
+    unsafe { core::ptr::read_volatile(addr as *const u32) }
+}
+
+/// Aspetta che `ok()` diventi vero entro `us` microsecondi.
+pub fn wait_until(us: u64, mut ok: impl FnMut() -> bool) -> bool {
+    let end = timer::now_us() + us;
+    loop {
+        if ok() {
+            return true;
+        }
+        if timer::now_us() > end {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Segna l'ultimo progresso di un motore: `poll` vuoto dopo IO_TIMEOUT_US = scaduto.
+pub struct Watch(u64);
+
+impl Watch {
+    pub fn new() -> Watch {
+        Watch(timer::now_us())
+    }
+    pub fn progress(&mut self) {
+        self.0 = timer::now_us();
+    }
+    pub fn expired(&self) -> bool {
+        timer::now_us() > self.0 + IO_TIMEOUT_US
+    }
+}
+
+// ---------------------------------------------------------------- IDE (base, invariato)
+
+/// Disco IDE del canale primario in PIO, sopra `ata.rs`: una richiesta alla volta.
+pub struct Ide {
+    slave: bool,
+    info: Info,
+}
+
+impl Ide {
+    pub fn probe(slave: bool) -> Option<Ide> {
+        let raw = ata::identify(slave)?;
+        let id = haiku_blk::ata::identify(&raw);
+        // ata.rs usa LBA28 e settori da 512 byte.
+        let sectors = id.sectors.min(1 << 28);
+        if sectors == 0 {
+            return None;
+        }
+        let info = Info { kind: Kind::Ide, sectors, sector_size: 512, max_depth: 1, max_req: 64 * 1024, model: id.model, serial: id.serial, rotational: id.rotational, trim: id.trim };
+        Some(Ide { slave, info })
+    }
+}
+
+struct IdeIo<'a> {
+    slave: bool,
+    buf: *mut u8,
+    done: u64,
+    _l: core::marker::PhantomData<&'a mut [u8]>,
+}
+
+impl Engine for IdeIo<'_> {
+    fn submit(&mut self, r: Req) -> Result<(), Error> {
+        for s in 0..r.count as usize {
+            let lba = (r.lba + s as u64) as u32;
+            let p = unsafe { &mut *(self.buf.add(r.offset + s * 512) as *mut [u8; 512]) };
+            let ok = if r.write { ata::write_sector_on(self.slave, lba, p) } else { ata::read_sector_on(self.slave, lba, p) };
+            if !ok {
+                return Err(Error::Device(0));
+            }
+        }
+        self.done |= 1 << r.tag;
+        Ok(())
+    }
+    fn poll(&mut self) -> Result<Done, Error> {
+        let mask = core::mem::take(&mut self.done);
+        Ok(Done { mask, error: None })
+    }
+}
+
+impl Block for Ide {
+    fn info(&self) -> &Info {
+        &self.info
+    }
+    fn tuning(&self) -> Tuning {
+        Tuning { depth: 1, req_bytes: 64 * 1024 } // come in read/write: 64 KB, settore per settore
+    }
+    fn set_tuning(&mut self, _: Tuning) {}
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
+        let n = self.info.check(lba, buf.len())?;
+        let mut e = IdeIo { slave: self.slave, buf: buf.as_mut_ptr(), done: 0, _l: core::marker::PhantomData };
+        haiku_blk::pump::run(&mut e, false, lba, n, 512, Tuning { depth: 1, req_bytes: 64 * 1024 }, 4).map(|_| ())
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
+        let n = self.info.check(lba, buf.len())?;
+        let mut e = IdeIo { slave: self.slave, buf: buf.as_ptr() as *mut u8, done: 0, _l: core::marker::PhantomData };
+        haiku_blk::pump::run(&mut e, true, lba, n, 512, Tuning { depth: 1, req_bytes: 64 * 1024 }, 4).map(|_| ())
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        Ok(()) // ogni scrittura PIO di ata.rs termina già con FLUSH CACHE
+    }
+}
+
+// ---------------------------------------------------------------- registro dei dischi
+
+struct Disk {
+    name: [u8; 8],
+    name_len: usize,
+    dev: Box<dyn Block>,
+}
+
+impl Disk {
+    fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
+    }
+}
+
+struct Reg {
+    disks: Vec<Disk>,
+    /// Manopole per famiglia: (profondità, dimensione) nell'ordine di KINDS.
+    knobs: [Option<(KnobId, KnobId)>; 2],
+}
+
+struct Global(UnsafeCell<Reg>);
+// Kernel a un solo core, senza interrupt che usano i dischi: un solo accesso alla volta.
+unsafe impl Sync for Global {}
+
+static R: Global = Global(UnsafeCell::new(Reg { disks: Vec::new(), knobs: [None; 2] }));
+
+fn reg() -> &'static mut Reg {
+    unsafe { &mut *R.0.get() }
+}
+
+/// Famiglie con manopole; l'IDE resta sempre sulla base.
+const KINDS: [Kind; 2] = [Kind::Nvme, Kind::Ahci];
+const KNOB_NAMES: [(&str, &str); 2] = [("nvme.coda", "nvme.blocco"), ("ahci.coda", "ahci.blocco")];
+
+/// Aggiunge un disco; il nome è famiglia + numero (nvme0, ahci1, ide0).
+pub fn register(dev: Box<dyn Block>) {
+    let r = reg();
+    let kind = dev.info().kind;
+    let n = r.disks.iter().filter(|d| d.dev.info().kind == kind).count();
+    let s = format!("{}{}", kind.name(), n);
+    let mut name = [0u8; 8];
+    let len = s.len().min(8);
+    name[..len].copy_from_slice(&s.as_bytes()[..len]);
+    let i = dev.info();
+    log(&format!(
+        "[blk] {}: {} (serie {}), {} MB, settore {} B, coda max {}, richiesta max {} KB, {}{}",
+        s,
+        i.model.as_str(),
+        i.serial.as_str(),
+        i.bytes() >> 20,
+        i.sector_size,
+        i.max_depth,
+        i.max_req / 1024,
+        match i.rotational {
+            Some(true) => "rotante",
+            Some(false) => "stato solido",
+            None => "rotazione non dichiarata",
+        },
+        if i.trim { ", TRIM" } else { "" }
+    ));
+    r.disks.push(Disk { name, name_len: len, dev });
+}
+
+/// Consegna al file system di sistema i dischi NVMe e AHCI **senza** area di prova: escono dal
+/// registro (niente prove né calibrazione su di loro) e tornano con il loro nome (nvme0, ahci1).
+/// L'IDE resta qui: il file system lo usa già tramite ata.rs. Il file system decide se e
+/// quando formattare; questo modulo non scrive mai su quei dischi.
+#[allow(dead_code)] // lo chiama il file system di sistema (kfs.rs), collegato a parte
+pub fn take_for_fs() -> Vec<(alloc::string::String, Box<dyn Block>)> {
+    let r = reg();
+    let mut out = Vec::new();
+    let mut keep = Vec::new();
+    for mut d in r.disks.drain(..) {
+        if d.dev.info().kind != Kind::Ide && test_area(&mut *d.dev).is_none() {
+            out.push((alloc::string::String::from(d.name()), d.dev));
+        } else {
+            keep.push(d);
+        }
+    }
+    r.disks = keep;
+    out
+}
+
+// ---------------------------------------------------------------- profilo macchina
+
+/// Registra le manopole per le famiglie presenti (prima di caricare il profilo).
+pub fn knobs(t: &mut Tuner) {
+    let r = reg();
+    for (k, kind) in KINDS.iter().enumerate() {
+        let Some(d) = r.disks.iter().find(|d| d.dev.info().kind == *kind) else { continue };
+        let i = d.dev.info();
+        let (qn, sn) = KNOB_NAMES[k];
+        if let (Ok(q), Ok(s)) = (t.add(qn, tune::depth_variants(i)), t.add(sn, tune::size_variants(i))) {
+            r.knobs[k] = Some((q, s));
+        }
+    }
+}
+
+/// Mescola nell'impronta del profilo l'identità dei dischi con manopole (modello, serie, taglia).
+pub fn fingerprint(mut fp: u32) -> u32 {
+    for d in reg().disks.iter().filter(|d| d.dev.info().kind != Kind::Ide) {
+        let i = d.dev.info();
+        fp = haiku_blk::fnv1a(fp, i.model.as_bytes());
+        fp = haiku_blk::fnv1a(fp, i.serial.as_bytes());
+        fp = haiku_blk::fnv1a(fp, &i.sectors.to_le_bytes());
+    }
+    fp
+}
+
+/// Applica le scelte del profilo a tutti i dischi della famiglia.
+pub fn apply(t: &Tuner) {
+    let r = reg();
+    for (k, kind) in KINDS.iter().enumerate() {
+        let Some((q, s)) = r.knobs[k] else { continue };
+        for d in r.disks.iter_mut().filter(|d| d.dev.info().kind == *kind) {
+            let tu = tune::tuning(d.dev.info(), t.chosen(q), t.chosen(s));
+            d.dev.set_tuning(tu);
+        }
+    }
+}
+
+/// Buffer DMA da `bytes` (potenza di 2 di pagine), riducendo se la RAM non basta.
+fn dma_up_to(bytes: usize, min: usize) -> Option<Dma> {
+    let mut order = (bytes.max(4096) / 4096).next_power_of_two().trailing_zeros() as usize;
+    loop {
+        if let Some(d) = Dma::new(order) {
+            return Some(d);
+        }
+        if (4096 << order) <= min || order == 0 {
+            return None;
+        }
+        order -= 1;
+    }
+}
+
+/// Area di prova di un disco (marcatore nell'ultimo settore), se c'è.
+fn test_area(dev: &mut dyn Block) -> Option<area::Area> {
+    let i = *dev.info();
+    let mut sec = Dma::new(0)?;
+    let ss = i.sector_size as usize;
+    dev.read(i.sectors - 1, &mut sec.bytes()[..ss]).ok()?;
+    area::parse(&sec.bytes()[..ss], i.sectors)
+}
+
+/// Calibra le manopole di ogni famiglia sul primo disco con area di prova: scrive lo schema
+/// nell'area, poi misura letture verificate per ogni variante. Budget in microsecondi.
+pub fn calibrate(t: &mut Tuner, budget_us: u64) {
+    let r = reg();
+    for (k, kind) in KINDS.iter().enumerate() {
+        let Some((q, s)) = r.knobs[k] else { continue };
+        let found = r.disks.iter_mut().find_map(|d| {
+            if d.dev.info().kind != *kind {
+                return None;
+            }
+            test_area(&mut *d.dev).map(|a| (d, a))
+        });
+        let Some((d, a)) = found else {
+            log(&format!("[profilo] {}: nessuna area di prova, resto sulla base", kind.name()));
+            continue;
+        };
+        let info = *d.dev.info();
+        let ss = info.sector_size as u64;
+        let window = (a.count * ss).min(4 << 20) as usize;
+        let Some(mut buf) = dma_up_to(window, 64 * 1024) else { continue };
+        let window = window.min(buf.len()) / ss as usize * ss as usize;
+        let seed = timer::now_us() as u32 | 1;
+        area::fill(seed, a.start, info.sector_size, &mut buf.bytes()[..window]);
+        d.dev.set_tuning(info.clamp(Tuning { depth: 32, req_bytes: 128 * 1024 }));
+        if d.dev.write(a.start, &buf.bytes()[..window]).and_then(|_| d.dev.flush()).is_err() {
+            log(&format!("[errore] {}: scrittura dell'area di prova fallita, resto sulla base", d.name()));
+            continue;
+        }
+        let mut measure = |tu: Tuning| -> Option<u32> {
+            d.dev.set_tuning(tu);
+            let mut best = u64::MAX;
+            for _ in 0..3 {
+                buf.bytes()[..window].fill(0);
+                let t0 = timer::now_us();
+                d.dev.read(a.start, &mut buf.bytes()[..window]).ok()?;
+                let dt = timer::now_us() - t0;
+                if area::check(seed, a.start, info.sector_size, &buf.bytes()[..window]).is_some() {
+                    return None;
+                }
+                best = best.min(dt.max(1));
+            }
+            Some(best.min(u32::MAX as u64) as u32)
+        };
+        // Prima la dimensione (una richiesta alla volta), poi la coda con la dimensione scelta.
+        let cs = t.calibrate(s, budget_us, |v| measure(tune::tuning(&info, 0, v)));
+        let sv = t.chosen(s);
+        let cq = t.calibrate(q, budget_us, |v| measure(tune::tuning(&info, v, sv)));
+        let ch = tune::tuning(&info, t.chosen(q), sv);
+        log(&format!(
+            "[profilo] calibrazione {}: {} varianti provate, scelta {} KB, scartate {}",
+            KNOB_NAMES[k].1,
+            cs.tested,
+            ch.req_bytes / 1024,
+            cs.discarded
+        ));
+        log(&format!(
+            "[profilo] calibrazione {}: {} varianti provate, scelta {}, scartate {} (su {}, {} KB letti per prova)",
+            KNOB_NAMES[k].0,
+            cq.tested,
+            ch.depth,
+            cq.discarded,
+            d.name(),
+            window / 1024
+        ));
+    }
+    apply(t);
+}
+
+// ---------------------------------------------------------------- prova all'avvio
+
+/// Byte di prova per famiglia: l'IDE in PIO è lento sotto emulazione.
+fn test_bytes(kind: Kind) -> u64 {
+    match kind {
+        Kind::Ide => 256 * 1024,
+        _ => 8 << 20,
+    }
+}
+
+fn speed(bytes: u64, us: u64) -> alloc::string::String {
+    let v = tune::mb10_per_s(bytes, us);
+    format!("{}.{} MB/s", v / 10, v % 10)
+}
+
+/// Prova ogni disco: con area di prova scrive, rilegge, verifica e misura; senza, legge il
+/// settore 0 e basta.
+pub fn selftest() {
+    let r = reg();
+    if r.disks.is_empty() {
+        log("[blk] nessun disco");
+        return;
+    }
+    let (mut ok, mut tot) = (0, 0);
+    for d in r.disks.iter_mut() {
+        tot += 1;
+        let info = *d.dev.info();
+        let ss = info.sector_size as u64;
+        let Some(a) = test_area(&mut *d.dev) else {
+            let res = Dma::new(0).ok_or(Error::Controller).and_then(|mut b| d.dev.read(0, &mut b.bytes()[..ss as usize]));
+            match res {
+                Ok(()) => {
+                    ok += 1;
+                    log(&format!("[blk] {}: settore 0 letto; nessuna area di prova: nessuna scrittura", d.name()));
+                }
+                Err(e) => log(&format!("[errore] {}: lettura del settore 0: {:?}", d.name(), e)),
+            }
+            continue;
+        };
+        let want = (a.count * ss).min(test_bytes(info.kind)) as usize;
+        let (Some(mut w), Some(mut rb)) = (dma_up_to(want, 64 * 1024), dma_up_to(want, 64 * 1024)) else {
+            log(&format!("[errore] {}: memoria DMA insufficiente", d.name()));
+            continue;
+        };
+        let n = want.min(w.len()).min(rb.len()) / ss as usize * ss as usize;
+        let seed = (timer::now_us() as u32).rotate_left(7) | 1;
+        area::fill(seed, a.start, info.sector_size, &mut w.bytes()[..n]);
+        let t0 = timer::now_us();
+        let wr = d.dev.write(a.start, &w.bytes()[..n]).and_then(|_| d.dev.flush());
+        let t1 = timer::now_us();
+        let rd = wr.and_then(|_| d.dev.read(a.start, &mut rb.bytes()[..n]));
+        let t2 = timer::now_us();
+        let tu = d.dev.tuning();
+        match rd {
+            Err(e) => log(&format!("[errore] {}: prova nell'area: {:?}", d.name(), e)),
+            Ok(()) => match area::check(seed, a.start, info.sector_size, &rb.bytes()[..n]) {
+                Some(off) => log(&format!("[errore] {}: verifica fallita al byte {}", d.name(), off)),
+                None => {
+                    ok += 1;
+                    log(&format!(
+                        "[blk] {}: area di prova {} KB a LBA {}: scrittura {}, lettura {}, verifica ok (coda {}, richieste {} KB)",
+                        d.name(),
+                        n / 1024,
+                        a.start,
+                        speed(n as u64, t1 - t0),
+                        speed(n as u64, t2 - t1),
+                        tu.depth,
+                        tu.req_bytes / 1024
+                    ));
+                }
+            },
+        }
+    }
+    log(&format!("[blk] prova: {} dischi su {} ok", ok, tot));
+}
+
+/// Testo per i log quando un controller non parte.
+pub fn fail(what: &str, e: Error) {
+    log(&format!("[errore] {}: {:?}", what, e));
+}
+
