@@ -66,8 +66,21 @@ pub fn write_sector_on(slave: bool, lba: u32, buf: &[u8; 512]) -> bool {
     }
 }
 
+/// Dati di IDENTIFY DEVICE utili al file system.
+pub struct Identify {
+    /// Settori LBA28.
+    pub sectors: u32,
+    /// Disco rotante (parola 217: 1 = SSD, 0 = non dichiarato, altro = giri al minuto).
+    pub rotational: bool,
+}
+
 /// IDENTIFY: numero di settori LBA28 del disco, `None` se assente.
 pub fn sectors(slave: bool) -> Option<u32> {
+    identify(slave).map(|i| i.sectors)
+}
+
+/// IDENTIFY DEVICE completo, `None` se il disco non c'è.
+pub fn identify(slave: bool) -> Option<Identify> {
     unsafe {
         outb(0x1F6, if slave { 0xB0 } else { 0xA0 });
         for _ in 0..4 {
@@ -90,7 +103,8 @@ pub fn sectors(slave: bool) -> Option<u32> {
             *w = inw(DATA);
         }
         let n = id[60] as u32 | (id[61] as u32) << 16;
-        if n == 0 { None } else { Some(n) }
+        let rot = id[217];
+        if n == 0 { None } else { Some(Identify { sectors: n, rotational: rot > 1 && rot != 0xFFFF }) }
     }
 }
 
