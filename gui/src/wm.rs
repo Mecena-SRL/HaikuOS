@@ -62,6 +62,8 @@ impl Wm {
         if self.n == MAX_WIN {
             return false;
         }
+        // La finestra non supera lo schermo (sotto la barra).
+        let (w, h) = (w.min(screen_w), h.min(screen_h - BAR_H));
         let x = ((screen_w - w) / 2).max(0);
         let y = (BAR_H + (screen_h - BAR_H - h) / 2).max(BAR_H);
         let frame = Rect::new(x, y, w, h);

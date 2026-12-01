@@ -152,3 +152,31 @@ fn render_menu_and_grip() {
     let g = resize_grip(s.wm.top().unwrap().frame);
     assert_eq!(b.at(g.x + g.w - 2, g.y + g.h - 2), haiku_gui::Tok::T3);
 }
+
+#[test]
+fn system_apps_fit_the_minimum_screen() {
+    // Misure delle finestre del kernel x86 su 480×272 logici (scala 1).
+    static SYS: [Icon; 3] = [
+        Icon { label: "FILE", app: 1, title: "FILE", w: 300, h: 180 },
+        Icon { label: "TERM", app: 2, title: "TERMINALE", w: 240, h: 150 },
+        Icon { label: "SET", app: 6, title: "IMPOSTAZIONI", w: 280, h: 170 },
+    ];
+    let mut s = Shell::new(&SYS, SCREEN_MIN_W, SCREEN_MIN_H);
+    for k in 0..3 {
+        open(&mut s, k);
+        let f = s.wm.top().unwrap().frame;
+        assert!(f.x >= 0 && f.y >= BAR_H && f.x + f.w <= SCREEN_MIN_W && f.y + f.h <= SCREEN_MIN_H, "{f:?}");
+    }
+    assert!(haiku_gui::files::layout(s.area_of(1)).preview.is_some(), "FILE con anteprima a 480x272");
+    let mut b = common::Buf::new(SCREEN_MIN_W, SCREEN_MIN_H);
+    haiku_gui::render::draw(&mut b, &s);
+}
+
+#[test]
+fn oversized_window_is_clamped_to_screen() {
+    static BIG: [Icon; 1] = [Icon { label: "FILE", app: 1, title: "FILE", w: 900, h: 900 }];
+    let mut s = Shell::new(&BIG, SCREEN_MIN_W, SCREEN_MIN_H);
+    s.key(Key::A);
+    let f = s.wm.top().unwrap().frame;
+    assert_eq!((f.x, f.y, f.w, f.h), (0, BAR_H, SCREEN_MIN_W, SCREEN_MIN_H - BAR_H));
+}

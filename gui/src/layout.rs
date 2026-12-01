@@ -1,5 +1,10 @@
 //! Misure in unità logiche = 1 px GBA (bibbia §5). Scala intera fuori da qui.
 
+/// Schermo minimo dell'interfaccia (punti logici, come la prima PSP): ogni app deve
+/// funzionare qui e scalare verso l'alto. Il GBA resta un target di logica, non di schermata.
+pub const SCREEN_MIN_W: i32 = 480;
+pub const SCREEN_MIN_H: i32 = 272;
+
 pub const BAR_H: i32 = 12;
 pub const TITLE_H: i32 = 8;
 pub const CLOSE: i32 = 8;
