@@ -321,7 +321,8 @@ impl Config {
         c.clock_center = has("q028", "centrale");
         c.status_pill = has("q029", "unico");
         c.launcher_menu = has("q037", "categorie");
-        c.activities = has("q043", "super") || has("q038", "angolo-alto");
+        // Super da solo apre Mission Control con la ricerca (GNOME), salvo se Super è già la ricerca.
+        c.activities = !has("q043", "tasto-windows");
         c.close_red = has("q007", "rosso");
         c.max_simple = has("q008", "semplice");
         c.notif_top = has("q039", "alto-centro");

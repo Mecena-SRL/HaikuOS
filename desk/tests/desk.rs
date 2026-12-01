@@ -18,18 +18,19 @@ fn configurator_answers_drive_the_config() {
     assert_eq!(config::ANSWERS.len(), 104);
     assert_eq!(config::QUESTIONS.len(), 104);
     let c = Config::from_configurator();
-    // Il meglio dei tre: barra e Attività da GNOME, pannello e pulsanti da KDE.
-    assert_eq!(c.title, TitleAlign::Center); // q001
-    assert!(!c.buttons_left); // q005
-    assert_eq!(c.buttons, ButtonStyle::Flat); // q006
-    assert_eq!(c.dock, DockPos::Panel); // q032
-    assert_eq!(c.switcher, Switcher::Thumbnails); // q026
-    assert_eq!(c.magnify, 100); // q034
-    assert!(!c.global_menu && c.clock_center && c.status_pill && c.activities && c.launcher_menu);
-    assert!(c.blur && c.tiling && c.spring, "da macOS: materiali e molla");
-    let mut m = c;
-    m.preset(1);
-    assert!(m.global_menu && m.buttons_left && m.dock == DockPos::Floating, "disposizione come macOS");
+    // Il meglio dei tre: finestre e dock dal Mac, barra mista Mac + GNOME, dock configurabile come KDE.
+    assert_eq!(c.title, TitleAlign::Toolbar); // q001
+    assert!(c.buttons_left); // q005
+    assert_eq!(c.buttons, ButtonStyle::Lights); // q006: semafori
+    assert_eq!(c.dock, DockPos::Floating); // q032
+    assert_eq!(c.switcher, Switcher::CmdTab); // q026
+    assert!(c.magnify > 100); // q034
+    assert!(c.global_menu && c.clock_center && c.status_pill && c.activities, "barra Mac + GNOME");
+    assert!(c.search_preview, "Spotlight con anteprima (q045)");
+    assert!(c.blur && c.tiling && c.spring);
+    let mut k = c;
+    k.preset(3);
+    assert!(k.dock == DockPos::Panel && !k.buttons_left && k.launcher_menu, "disposizione come KDE");
     assert!(config::QUESTIONS.iter().all(|q| !q.3.is_empty()), "ogni domanda ha la sua scelta");
 }
 

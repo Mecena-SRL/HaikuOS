@@ -556,6 +556,33 @@ impl Fs {
         v
     }
 
+    /// Ricerca nei contenuti (testi, codice) e nei metadati (artista, album): (file, estratto).
+    pub fn search_content(&self, q: &str, max: usize) -> Vec<(Id, String)> {
+        let q = lower(q.trim());
+        if q.len() < 2 {
+            return Vec::new();
+        }
+        let mut v = Vec::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            let Some(n) = n else { continue };
+            if self.is_within(i, self.trash) || lower(&n.name).contains(&q) {
+                continue;
+            }
+            let hit = match &n.kind {
+                Kind::Text(t) | Kind::Code(t) => t.lines().find(|l| lower(l).contains(&q)).map(|l| String::from(l.trim())),
+                Kind::Audio { artist, album, title, .. } => [artist, album, title].iter().find(|x| lower(x).contains(&q)).map(|x| alloc::format!("Audio: {}", x)),
+                _ => None,
+            };
+            if let Some(h) = hit {
+                v.push((i, h));
+                if v.len() >= max {
+                    break;
+                }
+            }
+        }
+        v
+    }
+
     /// Tutti i file di un tipo sotto `dir` (per Foto e Musica).
     pub fn all_of(&self, dir: Id, f: impl Fn(&Kind) -> bool) -> Vec<Id> {
         self.nodes
