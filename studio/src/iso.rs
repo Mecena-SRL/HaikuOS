@@ -19,15 +19,18 @@ pub struct Iso {
     pub oy: i32,
     /// Larghezza del rombo (pari); l'altezza è la metà.
     pub tw: i32,
+    /// Spaccato: i muri davanti a questa cella (e vicini) si abbassano per non coprire chi
+    /// cammina dietro (vista RPG). `None` = muri interi.
+    pub cut: Option<(i32, i32)>,
 }
 
 impl Iso {
     /// Proiezione con il punto (`fx`, `fy`) in 1/256 di cella al centro di (`cx`, `cy`).
     pub fn centered(tw: i32, cx: i32, cy: i32, fx: i32, fy: i32) -> Iso {
         let tw = (tw & !3).max(8);
-        let i = Iso { ox: 0, oy: 0, tw };
+        let i = Iso { ox: 0, oy: 0, tw, cut: None };
         let (x, y) = i.pt(fx, fy);
-        Iso { ox: cx - x, oy: cy - y, tw }
+        Iso { ox: cx - x, oy: cy - y, tw, cut: None }
     }
     pub fn th(&self) -> i32 {
         self.tw / 2
@@ -325,6 +328,15 @@ pub fn raised<S: Surface + ?Sized>(s: &mut S, p: &Project, m: &Map, iso: &Iso, x
     let hv = hash(x, y);
     let (gx, gy) = (x * FX, y * FX);
     let (cx, cy) = iso.center(x, y);
+    // Spaccato: muro basso davanti a chi cammina.
+    if let Some((px, py)) = iso.cut {
+        let front = x + y > px + py && (x - px).abs() <= 3 && (y - py).abs() <= 3 && x >= px - 1 && y >= py - 1;
+        if front && matches!(art, "muro" | "casa" | "tetto" | "scaffale") {
+            let c = if art == "tetto" { 0xD9C4A0 } else { c };
+            prism(s, iso, gx, gy, FX, FX, th / 3, c, art::lt(c, 15), 255);
+            return;
+        }
+    }
     match art {
         "muro" => prism(s, iso, gx, gy, FX, FX, tall(art, th), c, art::lt(c, 15), 255),
         "casa" => {
@@ -449,7 +461,8 @@ pub fn world<S: Surface + ?Sized>(s: &mut S, g: &Play, w: i32, h: i32) {
             (x + FX / 2, y + FX / 2)
         }
     };
-    let iso = Iso::centered(tw, w / 2, h / 2, fx, fy);
+    let mut iso = Iso::centered(tw, w / 2, h / 2, fx, fy);
+    iso.cut = Some((g.me.x as i32, g.me.y as i32));
     s.fill_rect(0, 0, w, h, 0x0B0D14);
     let mut objs: Vec<Obj> = Vec::with_capacity(m.things.len() + 1);
     for i in 0..m.things.len() {
