@@ -1211,7 +1211,7 @@ fn ginka<S: Surface + ?Sized>(g: &mut Pen<S>, f: &Fr, c: [u32; 4]) {
     g.up(f);
     // Lancia-ombrello nella mano destra (vicina).
     let lance = |g: &mut Pen<S>, i: usize| {
-        let (hx, hy) = if side { (2.8 + f.h[i].0, -8.0 + f.h[i].1) } else { (8.0 + f.h[i].0, -8.0 + f.h[i].1) };
+        let (hx, hy) = (8.0 + f.h[i].0, -8.0 + f.h[i].1);
         g.sg(hx, hy + 3.4, hx + 0.6, hy - 19.0, 0.9);
         g.go(dk(gold, 80));
         g.pg(&[(hx + 0.2, hy - 4.0), (hx + 1.9, hy - 9.0), (hx + 0.6, hy - 19.5), (hx - 0.9, hy - 9.0)]);
@@ -1272,7 +1272,11 @@ fn ginka<S: Surface + ?Sized>(g: &mut Pen<S>, f: &Fr, c: [u32; 4]) {
         leaf(g, 5.6, -12.6, 3.4);
     }
     g.go(gold);
-    arms(g, f, true, (5.2, -12.4), (7.6, -8.0), 2.4, green, 1.5, skin);
+    if side {
+        arm(g, f, 1, (0.8, -12.4), (7.4, -8.0), 2.4, green, 1.5, skin);
+    } else {
+        arms(g, f, true, (5.2, -12.4), (7.6, -8.0), 2.4, green, 1.5, skin);
+    }
     if f.v != V::Back {
         lance(g, 1);
     }
