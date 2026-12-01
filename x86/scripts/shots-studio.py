@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 # Prova Haiku Studio in QEMU: F6 apre l'editor, si dipinge una tile, F5 gioca dal cursore,
 # Esc apre il menu del gioco, F4 torna all'editor, F6 chiude. Salva PNG e controlla la seriale.
-# Uso: shots-studio.py <cartella_output>. Richiede build/haikuos.img e Pillow.
-import json, os, socket, subprocess, sys, time
+# Uso: shots-studio.py <cartella_output> [--audio OUT.wav]. Richiede build/haikuos.img e Pillow.
+# Con --audio QEMU ha una scheda AC97 registrata in OUT.wav: si ascolta anche una canzone dal
+# pannello Suoni (Ctrl+U) e alla fine si controlla che il WAV non sia silenzio.
+import json, os, socket, struct, subprocess, sys, time
 from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # x86/
-OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build")
+args = sys.argv[1:]
+WAV = None
+if "--audio" in args:
+    i = args.index("--audio")
+    WAV = os.path.abspath(args[i + 1])
+    del args[i:i + 2]
+OUT = args[0] if args else os.path.join(ROOT, "build")
 os.makedirs(OUT, exist_ok=True)
 SOCK = os.path.join(ROOT, "build", "qmp-studio.sock")
 LOG = os.path.join(ROOT, "build", "serial-studio.log")
@@ -16,7 +24,8 @@ for p in (SOCK, LOG):
 
 qemu = subprocess.Popen(["qemu-system-x86_64", "-drive", f"file={ROOT}/build/haikuos.img,format=raw,if=ide,index=0,media=disk",
                          "-m", "128M", "-display", "none", "-device", "VGA,vgamem_mb=64", "-no-reboot",
-                         "-serial", f"file:{LOG}", "-qmp", f"unix:{SOCK},server,nowait"])
+                         "-serial", f"file:{LOG}", "-qmp", f"unix:{SOCK},server,nowait"]
+                        + (["-audiodev", f"wav,id=snd0,path={WAV}", "-device", "AC97,audiodev=snd0"] if WAV else []))
 time.sleep(3)
 s = socket.socket(socket.AF_UNIX)
 for _ in range(50):
@@ -68,10 +77,32 @@ shot("studio_05_menu.png")
 key("esc", wait=3)
 key("f4", wait=5)                      # torna all'editor
 shot("studio_06_editor.png")
+if WAV:
+    key("ctrl", "u", wait=3)               # pannello Suoni
+    for _ in range(20):                    # oltre i 17 effetti: una canzone
+        key("down", wait=0.3)
+    key("ret", wait=6)                     # ascolta
+    shot("studio_06b_suoni.png")
+    key("esc", wait=3)
 key("f6", wait=5)                      # chiude lo studio
 shot("studio_07_desktop.png")
-qemu.terminate()
+cmd("quit")
+qemu.wait(timeout=20)
 log = open(LOG, errors="replace").read()
+if WAV:
+    # Picco e quanti decimi di secondo hanno suono, dal WAV registrato da QEMU.
+    data = open(WAV, "rb").read()
+    rate, ch = struct.unpack("<I", data[24:28])[0], struct.unpack("<H", data[22:24])[0]
+    pcm = data[44:]
+    n = len(pcm) // 2
+    sam = struct.unpack(f"<{n}h", pcm[:n * 2])
+    step = rate * ch // 10
+    loud = sum(1 for i in range(0, n, step) if max((abs(x) for x in sam[i:i + step]), default=0) > 500)
+    peak = max((abs(x) for x in sam), default=0)
+    print(f"audio {WAV}: {n / ch / max(rate, 1):.1f} s, {rate} Hz, {ch} canali, picco {peak}, {loud} decimi di secondo con suono")
+    if peak < 1000 or loud < 20:
+        print("errore: audio silenzioso")
+        sys.exit(1)
 print(log[-1500:])
 bad = [l for l in log.splitlines() if "panic" in l.lower() or "errore" in l.lower() or "eccezione" in l.lower()]
 print("righe sospette:", bad)

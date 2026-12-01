@@ -18,6 +18,7 @@ mod mem;
 mod io;
 mod pci;
 mod ahci;
+mod ac97;
 mod timer;
 mod storage;
 mod kfs;
