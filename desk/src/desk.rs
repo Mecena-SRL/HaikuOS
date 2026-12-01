@@ -666,7 +666,8 @@ impl Desk {
     /// Una scrivania a schermo intero vuota (finestra chiusa) sparisce anche senza dinamiche.
     pub fn normalize_spaces(&mut self) {
         let n = self.spaces;
-        let used: Vec<bool> = (0..n).map(|s| self.wins.iter().any(|w| w.space == s)).collect();
+        // La prima scrivania e quelle d'origine delle finestre a schermo intero restano.
+        let used: Vec<bool> = (0..n).map(|s| s == 0 || self.wins.iter().any(|w| w.space == s || w.home_space == Some(s))).collect();
         let keep: Vec<bool> = (0..n)
             .map(|s| {
                 if used[s] || s == self.space && !self.cfg.dynamic_spaces {
@@ -4769,6 +4770,27 @@ impl Desk {
         self.now += 500; // evita il doppio clic involontario tra clic di prova
     }
 
+    /// Per i test: trascina il puntatore premuto da (x0, y0) a (x1, y1).
+    pub fn drag_mouse(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        self.pointer(x0, y0);
+        self.press(x0, y0);
+        for k in 1..=8 {
+            self.pointer(x0 + (x1 - x0) * k / 8, y0 + (y1 - y0) * k / 8);
+        }
+        self.release(x1, y1);
+        self.now += 500;
+    }
+
+    /// Per i test: centro della cella del Launchpad `i` e rettangolo della cartella aperta.
+    pub fn lp_cell(&self, i: usize) -> Rect {
+        self.launchpad_cells()[i].1
+    }
+
+    /// Per i test: icona di un'app nel dock.
+    pub fn dock_icon(&self, k: AppKind) -> Option<Rect> {
+        self.dock_layout_raw(false).0.into_iter().find(|(d, _)| matches!(d, DockItem::App(a) if *a == k)).map(|(_, r)| r)
+    }
+
     pub fn double_click(&mut self, x: i32, y: i32) {
         self.pointer(x, y);
         self.press(x, y);
@@ -5017,7 +5039,8 @@ impl Desk {
         let n = 9;
         let w = n * bw + 120;
         let x0 = (self.w - w) / 2;
-        let y = self.h - 96.min(self.h / 4);
+        let dock = if matches!(self.cfg.dock, DockPos::Floating | DockPos::Bottom | DockPos::Panel) { self.cfg.dock_size + 24 } else { 0 };
+        let y = self.h - dock - 64.min(self.h / 5);
         let mut v = Vec::new();
         for i in 0..7 {
             let gap = if i >= 3 { 14 } else { 0 } + if i >= 5 { 14 } else { 0 };

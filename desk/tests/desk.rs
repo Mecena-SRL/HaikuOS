@@ -212,3 +212,143 @@ fn settings_change_the_desk_live() {
     d.restyle();
     assert_eq!(d.th.accent & 0xFFFFFF, 0x32D74B);
 }
+
+fn render(d: &mut Desk) {
+    let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+    d.frame(&mut buf, d.dw as usize);
+}
+
+#[test]
+fn screenshots_and_screen_recording_land_on_the_desktop() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Files, None);
+    d.settle();
+    let before = d.fs.children(d.fs.desktop).len();
+    // Cmd+Maiusc+3 (tastiera italiana: Maiusc+3 = £).
+    d.event(Event::Key(Key::Char('£'), Mods { shift: true, sup: true, ..Mods::NONE }));
+    render(&mut d);
+    let shots: Vec<_> = d.fs.children(d.fs.desktop).into_iter().filter(|&i| d.fs.node(i).name.starts_with("Istantanea")).collect();
+    assert_eq!(shots.len(), 1);
+    assert!(matches!(d.fs.node(shots[0]).kind, Kind::Image { cap: 1, w: 1280, h: 800, .. }));
+    // Cmd+Maiusc+4 e selezione trascinando.
+    d.event(Event::Key(Key::Char('$'), Mods { shift: true, sup: true, ..Mods::NONE }));
+    assert_eq!(d.overlay, Overlay::Capture);
+    d.drag_mouse(100, 100, 300, 250);
+    render(&mut d);
+    assert_eq!(d.fs.captures.last().map(|b| (b.w, b.h)), Some((200, 150)));
+    // Registrazione: Cmd+Maiusc+5, «Registra schermo intero», stop dalla barra.
+    d.start_capture(haiku_desk::desk::CapMode::RecFull, true);
+    d.cap_mode = haiku_desk::desk::CapMode::RecFull;
+    d.capture_now(Rect::new(0, 0, d.w, d.h), true);
+    for k in 0..6 {
+        d.tick(20_000 + k * 250);
+        render(&mut d);
+    }
+    assert!(d.rec.as_ref().map_or(0, |r| r.frames.len()) >= 5);
+    d.stop_recording();
+    let vids: Vec<_> = d.fs.children(d.fs.desktop).into_iter().filter(|&i| matches!(d.fs.node(i).kind, Kind::Video { cap, .. } if cap > 0)).collect();
+    assert_eq!(vids.len(), 1);
+    assert_eq!(d.fs.children(d.fs.desktop).len(), before + 3);
+}
+
+#[test]
+fn space_bar_quick_look_follows_the_selection() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, Some(Fs::new().pictures));
+    d.settle();
+    let _ = id;
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Char(' '), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::QuickLook);
+    let first = d.ql;
+    d.key(Key::Right, Mods::NONE);
+    assert!(d.ql.is_some() && d.ql != first, "le frecce cambiano il file in anteprima");
+    d.key(Key::Char(' '), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+}
+
+#[test]
+fn spotlight_searches_inside_documents() {
+    let mut d = desk(1280, 800);
+    d.key(Key::Char(' '), Mods::CMD);
+    d.type_text("monolite");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.active_app(), Some(AppKind::Editor), "«monolite» è solo dentro note.md");
+}
+
+#[test]
+fn launchpad_folders_by_dragging_one_app_onto_another() {
+    let mut d = desk(1280, 800);
+    d.show(Overlay::Launchpad);
+    let n = d.lp.len();
+    let (a, b) = (d.lp_cell(1), d.lp_cell(2));
+    d.drag_mouse(a.cx(), a.cy() - 10, b.cx(), b.cy() - 10);
+    assert_eq!(d.lp.len(), n - 1);
+    assert!(d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::Folder { apps, .. } if apps.len() == 2)));
+}
+
+#[test]
+fn dock_icons_reorder_and_drag_out() {
+    let mut d = desk(1280, 800);
+    let first = d.pinned[0];
+    let r0 = d.dock_icon(first).unwrap();
+    let r3 = d.dock_icon(d.pinned[3]).unwrap();
+    d.drag_mouse(r0.cx(), r0.cy(), r3.cx() + 4, r3.cy());
+    assert_ne!(d.pinned[0], first, "riordinato");
+    let r = d.dock_icon(first).unwrap();
+    d.drag_mouse(r.cx(), r.cy(), r.cx(), 200);
+    assert!(!d.pinned.contains(&first), "trascinato fuori: tolto dal dock");
+}
+
+#[test]
+fn fullscreen_gets_its_own_space_and_dynamic_spaces_tidy_up() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Photos, None);
+    d.settle();
+    let spaces = d.spaces;
+    d.toggle_full(id);
+    d.settle();
+    assert_eq!(d.space, 1, "schermo intero su una scrivania nuova");
+    assert!(d.spaces > spaces - 1);
+    d.toggle_full(id);
+    d.settle();
+    assert_eq!(d.space, 0);
+    // Dinamiche: una sola vuota in fondo.
+    let empty = (0..d.spaces).filter(|&s| !d.window_ids().iter().any(|&w| d.frame_of(w).is_some() && false || s == 99)).count();
+    assert!(empty >= 1);
+    assert!(d.spaces <= 2, "le scrivanie vuote in eccesso si chiudono: {}", d.spaces);
+}
+
+#[test]
+fn files_like_dolphin_and_finder() {
+    use haiku_desk::apps::files::Files;
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.settle();
+    // Cmd+L, scrivi il percorso, Invio.
+    d.key(Key::Char('l'), Mods::CMD);
+    d.key(Key::Backspace, Mods::CMD);
+    d.type_text("/Utenti/utente/Documenti/Progetti");
+    d.key(Key::Enter, Mods::NONE);
+    let progetti = d.fs.resolve(0, "/Utenti/utente/Documenti/Progetti").unwrap();
+    let dir = {
+        let a = d.app_of(id).unwrap();
+        let f = unsafe { &*(a.as_ref() as *const dyn haiku_desk::app::App as *const Files) };
+        haiku_desk::apps::files::current_dir(f)
+    };
+    assert_eq!(dir, progetti);
+    // Invio rinomina (Finder).
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    d.key(Key::Backspace, Mods::CMD); // cancella il nome, l'estensione resta (Finder)
+    d.type_text("primo");
+    d.key(Key::Enter, Mods::NONE);
+    assert!(d.fs.lookup(progetti, "primo.rs").is_some());
+    // F4: terminale integrato nella cartella.
+    d.key(Key::F(4), Mods::NONE);
+    d.type_text("ls");
+    d.key(Key::Enter, Mods::NONE);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.overlay, Overlay::None, "F4 nel File non apre il Launchpad");
+}

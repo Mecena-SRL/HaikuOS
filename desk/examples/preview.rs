@@ -154,6 +154,83 @@ fn main() {
         d.lock();
         shot(&mut d, &dir, "desk_blocco");
     }
+    if want("nuovo") {
+        // File alla Dolphin: dettagli ad albero, terminale integrato, filtro.
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        {
+            let f = files_of(&mut d, id);
+            f.set_view(View::List);
+        }
+        d.zoom(id);
+        d.settle();
+        let w = d.frame_of(id).unwrap();
+        // apri l'albero su Documenti con un clic sul triangolo
+        let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+        d.frame(&mut buf, d.dw as usize);
+        let _ = w;
+        d.key(Key::F(4), Mods::NONE);
+        d.type_text("ls -l");
+        d.key(Key::Enter, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        shot(&mut d, &dir, "desk_file_dolphin");
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        let pics = d.fs.pictures;
+        {
+            let f = files_of(&mut d, id);
+            f.go(pics);
+            f.set_view(View::Compact);
+        }
+        d.zoom(id);
+        shot(&mut d, &dir, "desk_file_compatta");
+        // Anteprima rapida con Spazio.
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        {
+            let f = files_of(&mut d, id);
+            f.go(pics);
+        }
+        d.settle();
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Char(' '), Mods::NONE);
+        shot(&mut d, &dir, "desk_anteprima_rapida");
+        // Spotlight nei documenti, con anteprima.
+        let mut d = new(10);
+        d.show(Overlay::Spotlight);
+        d.type_text("monolite");
+        shot(&mut d, &dir, "desk_spotlight_contenuti");
+        // Launchpad con una cartella aperta.
+        let mut d = new(10);
+        d.show(Overlay::Launchpad);
+        let (a, b) = (d.lp_cell(1), d.lp_cell(2));
+        d.drag_mouse(a.cx(), a.cy() - 10, b.cx(), b.cy() - 10);
+        shot(&mut d, &dir, "desk_launchpad_cartella_creata");
+        let c = d.lp_cell(1);
+        d.click(c.cx(), c.cy() - 10);
+        shot(&mut d, &dir, "desk_launchpad_cartella");
+        // Barra Istantanea (Cmd+Maiusc+5).
+        let mut d = new(10);
+        d.open(AppKind::Photos, None);
+        d.settle();
+        d.start_capture(haiku_desk::desk::CapMode::Area, true);
+        shot(&mut d, &dir, "desk_istantanea");
+        // Impostazioni del dock e scorciatoie.
+        let mut d = new(10);
+        d.open_settings("dock");
+        let id = *d.window_ids().last().unwrap();
+        d.zoom(id);
+        shot(&mut d, &dir, "desk_impostazioni_dock");
+        d.open_settings("tasti");
+        shot(&mut d, &dir, "desk_scorciatoie");
+        // Dock a sinistra, allineato all'inizio, indicatore a linea (configurazione KDE).
+        let mut d = new(10);
+        d.cfg.dock = haiku_desk::config::DockPos::Left;
+        d.cfg.task_line = true;
+        d.open(AppKind::Terminal, None);
+        shot(&mut d, &dir, "desk_dock_sinistra");
+    }
     if want("night") {
         let mut d = new(22);
         d.open(AppKind::Terminal, None);

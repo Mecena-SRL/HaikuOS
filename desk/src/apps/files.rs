@@ -1417,9 +1417,10 @@ impl App for Files {
                 _ => {}
             }
         }
-        // Scorciatoie del Finder e di Dolphin.
+        // Scorciatoie del Finder e di Dolphin (non mentre si scrive un nome o una ricerca).
         let cmd = m.cmd();
-        match k {
+        let busy = self.pane().rename.is_some() || self.search_focus;
+        if !busy { match k {
             Key::Char('l') if cmd => {
                 self.edit_location(cx.fs);
                 return true;
@@ -1492,7 +1493,7 @@ impl App for Files {
                 return true;
             }
             _ => {}
-        }
+        } }
         if self.search_focus {
             match k {
                 Key::Esc => {

@@ -14,22 +14,29 @@ sempre dalla configurazione: cambiare una risposta e ricompilare cambia la scriv
 Impostazioni ne modificano una parte a caldo. Il pannello «Configuratore» delle Impostazioni
 elenca tutte le 104 scelte.
 
-## 1bis. Identità: il meglio di macOS, GNOME e KDE
+## 1bis. Identità: il meglio di macOS, GNOME e KDE, con tante personalizzazioni
 
-La prima versione seguiva troppo da vicino macOS. Le risposte del configuratore sono state
-riviste (32 domande) per prendere da ciascun sistema ciò che fa meglio:
+Scelte dell'utente (1 dicembre 2026), riportate nel configuratore (`defaults.json`):
 
-| Da | Cosa | Domande |
+| Parte | Da | Come |
 |---|---|---|
-| GNOME | Barra in alto scura: «Attività» con le scrivanie a puntini, orologio al centro con notifiche e calendario, un'unica pillola di stato con impostazioni rapide (cursori, interruttori a pillola) | q028, q029, q039, q042 |
-| GNOME | Attività col tasto Super da solo: panoramica di finestre e scrivanie, si scrive subito per cercare | q043, q044, q045 |
-| GNOME | Barra del titolo con titolo centrato e menu dell'app nel pulsante ☰ (niente barra dei menu globale) | q001, q004, q027 |
-| KDE | Pannello in basso a tutta larghezza, fluttuante: menu delle applicazioni a categorie, attività raggruppate con indicatore a linea, cercapersone delle scrivanie, mostra scrivania | q032, q036, q037, q038 |
-| KDE | Pulsanti a destra (riduci, massimizza, chiudi che diventa rosso), massimizza semplice, menu della finestra con clic destro sul titolo, affiancamento a metà e a quarti, Alt+Tab con miniature | q005-q008, q025, q026 |
-| macOS | Materiali sfocati, animazioni a molla, Anteprima rapida con Spazio, vista a colonne, calcoli nella ricerca | q015, q090 |
+| Finestre | macOS | Semafori a sinistra, barra degli strumenti fusa nel titolo, schermo intero su una scrivania propria |
+| Barra in alto | macOS + GNOME | Menu globale dell'app a sinistra (Mac); orologio al centro con notifiche e calendario (GNOME); a destra Spotlight e un'unica pillola di stato con impostazioni rapide (GNOME) |
+| Dock | macOS, configurabile come KDE | Fluttuante con ingrandimento e rimbalzo; in Impostazioni → Dock: posizione (sinistra, basso, destra, pannello), staccato dai bordi, allineamento, dimensione, quanto ingrandire, nascondi (mai, sempre, evita le finestre, schermo intero), indicatore a punto o linea, finestre ridotte, cestino. Si riordina trascinando, si toglie trascinando fuori, «Mantieni nel Dock» dal clic destro |
+| Scrivanie virtuali | macOS + GNOME | Mission Control (Ctrl+↑, F3, tasto Super, angolo in alto a sinistra) con ricerca; scrivanie dinamiche (sempre una vuota in fondo); Ctrl+↓ finestre dell'app; trascinamento delle finestre tra scrivanie |
+| File | KDE Dolphin + Finder | Barra del percorso a briciole modificabile (Cmd+L), Su, vista Icone / Compatta / Dettagli ad albero / Colonne / Galleria, schede, vista divisa, filtro (Ctrl+I), terminale integrato (F4), pannello informazioni, spazio libero; tasti del Finder (Invio rinomina, Cmd+↓ apre, Cmd+Maiusc+D/H/O/A/G…) |
+| Spotlight | macOS | Cmd+Spazio: app, file, calcoli e **testo dentro i documenti** (con la riga trovata) e metadati audio; anteprima laterale del risultato |
+| Launchpad | macOS | Griglia con ricerca; **cartelle**: trascina un'app su un'altra (o il pulsante cartella), si aprono, si rinominano, si svuotano trascinando fuori |
+| Anteprima rapida | macOS | Spazio su un file (File o scrivania): pannello sopra le finestre, le frecce scorrono la selezione, Invio apre in Anteprima |
+| Istantanee | macOS | Cmd+Maiusc+3 schermo intero, Cmd+Maiusc+4 selezione (Spazio: finestra), Cmd+Maiusc+5 barra con cattura e **registrazione dello schermo** (stop dal pulsante rosso nella barra); lampo, miniatura in basso a destra, file sulla scrivania |
+| Scorciatoie | macOS | Tutte quelle del Mac, elencate in Impostazioni → Tastiera e scorciatoie. Cmd è il tasto Super (anche Ctrl) |
 
-Le Impostazioni (Aspetto → Disposizione) offrono anche le disposizioni «come macOS», «come
-GNOME» e «come KDE»: stessa base, scelte diverse.
+Le Impostazioni → Aspetto → «Disposizione» offrono anche le varianti «come macOS», «come GNOME»
+e «come KDE».
+
+**Interfaccia ufficiale.** Questa interfaccia vettoriale è quella del sistema: niente più
+anteprime dell'interfaccia GBA (240×160) né di quella classica a 4 colori. Le anteprime
+partono da 480×272 e salgono a 1920×1080.
 
 ## 2. Cosa c'è (provato con test e anteprime sull'host, e in QEMU)
 
@@ -55,7 +62,7 @@ dal kernel in QEMU: `design/screens/desk/qemu_*.png`.
 ## 3. Comandi
 
 ```sh
-cd desk && cargo test --release                                   # 13 test
+cd desk && cargo test --release                                   # 20 test
 cd desk && cargo run --release --example preview -- 1920 1080 /tmp/anteprime
 cd x86 && bash scripts/build.sh && bash scripts/run-qemu.sh        # 512 MB: scrivania configurata
 CLASSICA=1 bash scripts/run-qemu.sh                                # 128 MB: scrivania classica
