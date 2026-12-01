@@ -34,7 +34,8 @@ serve accesso di rete a quei repository o una copia nel repo.
 ### 1. Portare il browser nel sistema (prossimi passi)
 - **Lanciatore**: l'app `apps/browser` non è ancora collegata al desktop di `gui` (eventi reali di mouse e tastiera, finestra ridimensionabile). Va fatto quando l'interfaccia del sistema si stabilizza.
 - **Rete reale**: connettore TCP/TLS sopra lo stack ARM64 (`arm64/uefi/src/tcp.rs`, oggi solo HTTP/1.0 verso un IP noto) e un **risolutore DNS**.
-- **Layout ancora mancante**: float, posizionamento assoluto/fisso, collasso dei margini genitore/figlio, grid (oggi come flex), baseline tipografica vera, `overflow` con ritaglio, `z-index`, ancore `#frammento` con scorrimento all'elemento.
+- **Layout fatto in questo giro**: collasso dei margini genitore/figlio, float con testo che scorre attorno e `clear`, contesti di formattazione a blocco che contengono i float, posizionamento assoluto (e `right`/`bottom`), ancore `#frammento` con scorrimento.
+- **Layout ancora mancante**: `position: fixed` resta ancorato alla pagina e non alla finestra durante lo scorrimento, `sticky` è come `relative`, niente `z-index` (gli assoluti si disegnano sopra in ordine), margini dei blocchi vuoti che collassano attraverso se stessi, grid (oggi come flex), baseline tipografica vera, `overflow` con ritaglio e barre di scorrimento interne, float dentro le righe (si posizionano all'inizio della riga corrente).
 - **Testo**: corsivo vero (oggi dritto), grassetto sintetico, monospazio simulato su griglia; nessuno shaping né testo bidirezionale.
 - Il chrome a token funziona su tutti i backend; il disegno della pagina con colori veri richiede il framebuffer a 32 bit (su GBA servirebbe una riduzione a 4 toni).
 

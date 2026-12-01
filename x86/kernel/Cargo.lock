@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "chess"
+version = "0.2.0"
+dependencies = [
+ "haiku-gui",
+]
+
+[[package]]
 name = "haiku-engine"
 version = "0.1.0"
 
@@ -18,12 +25,15 @@ dependencies = [
 name = "haiku-kernel"
 version = "0.1.0"
 dependencies = [
+ "chess",
  "haiku-gui",
  "haiku-memcore",
  "haiku-mk",
  "haiku-office",
+ "haiku-profile",
  "haiku-ps2",
  "kintsugi",
+ "napoletane",
  "wilkanoid",
 ]
 
@@ -40,12 +50,23 @@ name = "haiku-office"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-profile"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-ps2"
 version = "0.1.0"
 
 [[package]]
 name = "kintsugi"
 version = "0.1.0"
+
+[[package]]
+name = "napoletane"
+version = "0.2.0"
+dependencies = [
+ "haiku-gui",
+]
 
 [[package]]
 name = "sysapps"

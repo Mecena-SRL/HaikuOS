@@ -312,6 +312,7 @@ impl Browser {
                     e.url = url.to_string();
                     e.scroll = 0.0;
                     self.push_entry(e, measure);
+                    self.scroll_to_fragment();
                     return;
                 }
             }
@@ -356,6 +357,16 @@ impl Browser {
             }
         };
         self.push_entry(entry, measure);
+        self.scroll_to_fragment();
+    }
+
+    /// Scorre all'ancora indicata dal frammento dell'URL corrente, se esiste nella pagina.
+    pub fn scroll_to_fragment(&mut self) {
+        let Some(e) = self.tab().current() else { return };
+        let Some(frag) = Url::parse(&e.url).ok().and_then(|u| u.fragment().map(String::from)) else { return };
+        let Some(y) = self.tab().page.as_ref().and_then(|p| p.anchor_y(&frag)) else { return };
+        let cur = self.scroll();
+        self.scroll_by(y - cur);
     }
 
     fn entry_from_response<C: Connector>(&mut self, client: &mut Client<C>, resp: Response) -> Entry {

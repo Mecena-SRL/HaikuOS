@@ -172,11 +172,20 @@ fn text_w(rich: bool, s: &str) -> i32 {
 /// Riga di testo in `x` entro `w` px: `vtext` sui backend ricchi, bitmap altrove (GBA invariato).
 fn label<C: Canvas>(c: &mut C, x: i32, y: i32, w: i32, s: &str, t: Tok, cols: i32) {
     if c.rich() {
+        if text_w(true, s) <= w {
+            c.vtext(x, y, LINE_H - 1, s, t);
+            return;
+        }
+        // Non entra: prefisso più ".." (puntini di sospensione in ASCII).
+        let dots = text_w(true, "..");
         let mut n = s.len();
-        while n > 0 && (!s.is_char_boundary(n) || text_w(true, &s[..n]) > w) {
+        while n > 0 && (!s.is_char_boundary(n) || text_w(true, &s[..n]) + dots > w) {
             n -= 1;
         }
-        c.vtext(x, y, LINE_H - 1, &s[..n], t);
+        let used = c.vtext(x, y, LINE_H - 1, &s[..n], t);
+        if n > 0 && used + dots <= w {
+            c.vtext(x + used, y, LINE_H - 1, "..", t);
+        }
     } else {
         c.text(x, y, clip(s, cols), t);
     }
@@ -197,30 +206,89 @@ pub fn scrollbar<C: Canvas>(c: &mut C, track: Rect, total: usize, shown: usize, 
 /// Terminale: scrollback e riga di comando in fondo, cursore a barra T2, barra di scorrimento.
 fn draw_console<C: Canvas>(c: &mut C, s: &Shell, cc: Rect) {
     let con = &s.con;
+    let rich = c.rich();
     let rows = (cc.h / LINE_H).max(1) as usize;
-    let total = con.len() + 1;
-    let end = total - con.scroll.min(con.len());
-    let start = end.saturating_sub(rows);
     let tw = cc.w - 3;
     let cols = tw / (FONT_W + 1);
-    for (k, idx) in (start..end).enumerate() {
-        let y = cc.y + k as i32 * LINE_H;
-        if idx < con.len() {
-            label(c, cc.x, y, tw, con.line(idx), T0, cols);
-            continue;
+    // Righe visive dal fondo: la riga di comando (se non si scorre), poi le righe memorizzate
+    // andate a capo alla larghezza della finestra.
+    let end = con.len() - con.scroll.min(con.len());
+    let prompt_row = con.scroll == 0;
+    let mut vis = [(0usize, 0usize, 0usize); 64];
+    let mut nv = 0;
+    let room = rows.min(vis.len()) - prompt_row as usize;
+    let mut idx = end;
+    while idx > 0 && nv < room {
+        idx -= 1;
+        let line = con.line(idx);
+        let mut pieces = [(0usize, 0usize); 16];
+        let mut np = 0;
+        let mut at = 0;
+        loop {
+            let n = wrap_cut(rich, &line[at..], tw);
+            if np < pieces.len() {
+                pieces[np] = (at, at + n);
+                np += 1;
+            }
+            at += n;
+            if at >= line.len() {
+                break;
+            }
         }
+        for &(p0, p1) in pieces[..np].iter().rev() {
+            if nv < room {
+                vis[nv] = (idx, p0, p1);
+                nv += 1;
+            }
+        }
+    }
+    for (k, &(li, p0, p1)) in vis[..nv].iter().rev().enumerate() {
+        let y = cc.y + k as i32 * LINE_H;
+        label(c, cc.x, y, tw, con.line(li).get(p0..p1).unwrap_or(""), T0, cols);
+    }
+    if prompt_row {
+        let y = cc.y + nv as i32 * LINE_H;
         let mut pb = [0u8; 24];
         let p = con.prompt(&s.fs, &mut pb);
-        let rich = c.rich();
         label(c, cc.x, y, tw, p, T2, cols);
         let px = cc.x + text_w(rich, p);
-        label(c, px, y, cc.x + tw - px, con.input(), T0, cols - p.len() as i32);
-        let cx = px + text_w(rich, con.input().get(..con.cur).unwrap_or(""));
+        // Riga lunga: scorre in orizzontale per tenere visibile il cursore.
+        let input = con.input();
+        let avail = cc.x + tw - px - 2;
+        let mut from = 0;
+        while from < con.cur && text_w(rich, input.get(from..con.cur).unwrap_or("")) > avail {
+            from += 1;
+        }
+        let shown = input.get(from..).unwrap_or("");
+        label(c, px, y, cc.x + tw - px, shown, T0, cols - p.len() as i32);
+        let cx = px + text_w(rich, input.get(from..con.cur).unwrap_or(""));
         if cx < cc.x + tw {
             c.fill(Rect::new(cx, y, 1, LINE_H - 1), T2);
         }
     }
-    scrollbar(c, Rect::new(cc.x + cc.w - 2, cc.y, 2, cc.h), total, rows, start);
+    let total = con.len() + 1;
+    scrollbar(c, Rect::new(cc.x + cc.w - 2, cc.y, 2, cc.h), total, rows, total.saturating_sub(rows + con.scroll.min(con.len())));
+}
+
+/// Byte di `s` che entrano in `w` px (almeno un carattere): a capo sull'ultimo spazio se c'è.
+pub fn wrap_cut(rich: bool, s: &str, w: i32) -> usize {
+    if s.is_empty() || text_w(rich, s) <= w {
+        return s.len().max(1).min(s.len());
+    }
+    let (mut lo, mut hi) = (1usize, s.len());
+    // Il prefisso più lungo che entra (ricerca binaria sui confini di carattere ASCII).
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if text_w(rich, s.get(..mid).unwrap_or(s)) <= w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    match s[..lo].rfind(' ') {
+        Some(sp) if sp > 0 => sp + 1,
+        _ => lo,
+    }
 }
 
 /// Icone vettoriali di file e cartella (griglia 16×16 di `icon_vec`).
@@ -805,7 +873,26 @@ pub fn draw_live<C: Canvas>(c: &mut C, s: &Shell) {
 }
 
 /// Come `draw`, con finestre e selettore spostati da `m` (apertura, chiusura, scorrimento).
+/// È la somma di `draw_desktop`, `draw_window` per ogni finestra con l'ombra, `draw_overlays`:
+/// le stesse parti che il compositore (`compose.rs`) mette in superfici separate.
 pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
+    draw_desktop(c, s, m);
+    // Finestre dal fondo alla cima; la attiva ha il titolo T2. Le ridotte a icona non si disegnano.
+    for i in 0..s.wm.len() {
+        let Some(w) = s.wm.get(i) else { continue };
+        if w.min {
+            continue;
+        }
+        let dy = m.win_dy.get(i).copied().unwrap_or(0);
+        let f = Rect::new(w.frame.x, w.frame.y + dy, w.frame.w, w.frame.h);
+        shadow(c, f);
+        draw_window(c, s, i, f);
+    }
+    draw_overlays(c, s, m);
+}
+
+/// Sfondo, barra superiore e icone: tutto ciò che sta sotto le finestre.
+pub fn draw_desktop<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
     c.fill(Rect::new(0, 0, s.w, s.h), T0);
     hills(c, s.w, s.h);
     // Sfondo: marchio "HAIKUOS" in basso a destra, in T3 sopra le colline.
@@ -863,60 +950,59 @@ pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
         }
         c.text(cell.x, cell.y + LABEL_DY, ic.label, T1);
     }
+}
 
-    // Finestre dal fondo alla cima; la attiva ha il titolo T2. Le ridotte a icona non si disegnano.
-    for i in 0..s.wm.len() {
-        let Some(w) = s.wm.get(i) else { continue };
-        if w.min {
-            continue;
-        }
-        let dy = m.win_dy.get(i).copied().unwrap_or(0);
-        let f = Rect::new(w.frame.x, w.frame.y + dy, w.frame.w, w.frame.h);
-        shadow(c, f);
-        c.rect_rounded(f, CORNER, T3);
-        let tb = title_bar(f);
-        let rich = c.rich();
-        // x86: titolo dell'app nel suo colore (attiva) con icona 8×8 a sinistra; GBA: T2/T1 come da bibbia.
-        let tx = if rich {
-            // Striscia del titolo prolungata di un raggio: gli angoli bassi finiscono sotto il corpo.
-            let te = Rect::new(tb.x, tb.y, tb.w, tb.h + CORNER);
-            c.rect_rounded(te, CORNER, if Some(i) == active { Tok::A(w.app) } else { T1 });
-            let label = s.icons.iter().find(|ic| ic.app == w.app).map_or("", |ic| ic.label);
-            c.icon(Rect::new(tb.x + 1, tb.y + 1, TITLE_H - 2, TITLE_H - 2), label, w.app);
-            tb.x + TITLE_H
-        } else {
-            c.fill(tb, if Some(i) == active { T2 } else { T1 });
-            tb.x + 2
-        };
-        let cols = (min_button(f).x - tx - 4) / (FONT_W + 1);
-        let mut tbuf = [0u8; 48];
-        c.text(tx, tb.y + (TITLE_H - FONT_H) / 2, clip(s.title(i, &mut tbuf), cols), T0);
-        let (cl, mx, mn) = if rich { (Tok::A(11), Tok::A(10), Tok::A(9)) } else { (T0, T0, T0) };
-        c.rect_rounded(close_button(f), CLOSE / 2, cl);
-        c.rect_rounded(max_button(f), CLOSE / 2, mx);
-        c.rect_rounded(min_button(f), CLOSE / 2, mn);
-        let sc = if rich { T0 } else { T1 };
-        glyph(c, close_button(f), 'x', sc);
-        glyph(c, max_button(f), '+', sc);
-        glyph(c, min_button(f), '-', sc);
-        for r in [close_button(f), max_button(f), min_button(f)] {
-            corners(c, r);
-        }
-        c.rect_rounded(body(f), CORNER, T1);
-        draw_app(c, s, w.app, content(f));
-        if !w.max && Some(i) == active {
-            // Maniglia di ridimensionamento: tre tacche diagonali T3 nell'angolo.
-            let g = resize_grip(f);
-            for k in 0..3 {
-                c.fill(Rect::new(g.x + g.w - 2 - 2 * k, g.y + g.h - 2, 1, 1), T3);
-                c.fill(Rect::new(g.x + g.w - 2, g.y + g.h - 2 - 2 * k, 1, 1), T3);
-            }
-        }
-        if c.rounded() && !c.smooth() {
-            round_corners(c, f);
+/// Finestra `i` nel rettangolo `f` (senza ombra): titolo, pulsanti, corpo e contenuto dell'app.
+pub fn draw_window<C: Canvas>(c: &mut C, s: &Shell, i: usize, f: Rect) {
+    let Some(w) = s.wm.get(i) else { return };
+    let active = s.wm.active();
+    c.rect_rounded(f, CORNER, T3);
+    let tb = title_bar(f);
+    let rich = c.rich();
+    // x86: titolo dell'app nel suo colore (attiva) con icona 8×8 a sinistra; GBA: T2/T1 come da bibbia.
+    let tx = if rich {
+        // Striscia del titolo prolungata di un raggio: gli angoli bassi finiscono sotto il corpo.
+        let te = Rect::new(tb.x, tb.y, tb.w, tb.h + CORNER);
+        c.rect_rounded(te, CORNER, if Some(i) == active { Tok::A(w.app) } else { T1 });
+        let label = s.icons.iter().find(|ic| ic.app == w.app).map_or("", |ic| ic.label);
+        c.icon(Rect::new(tb.x + 1, tb.y + 1, TITLE_H - 2, TITLE_H - 2), label, w.app);
+        tb.x + TITLE_H
+    } else {
+        c.fill(tb, if Some(i) == active { T2 } else { T1 });
+        tb.x + 2
+    };
+    let cols = (min_button(f).x - tx - 4) / (FONT_W + 1);
+    let mut tbuf = [0u8; 48];
+    c.text(tx, tb.y + (TITLE_H - FONT_H) / 2, clip(s.title(i, &mut tbuf), cols), T0);
+    let (cl, mx, mn) = if rich { (Tok::A(11), Tok::A(10), Tok::A(9)) } else { (T0, T0, T0) };
+    c.rect_rounded(close_button(f), CLOSE / 2, cl);
+    c.rect_rounded(max_button(f), CLOSE / 2, mx);
+    c.rect_rounded(min_button(f), CLOSE / 2, mn);
+    let sc = if rich { T0 } else { T1 };
+    glyph(c, close_button(f), 'x', sc);
+    glyph(c, max_button(f), '+', sc);
+    glyph(c, min_button(f), '-', sc);
+    for r in [close_button(f), max_button(f), min_button(f)] {
+        corners(c, r);
+    }
+    c.rect_rounded(body(f), CORNER, T1);
+    draw_app(c, s, w.app, content(f));
+    if !w.max && Some(i) == active {
+        // Maniglia di ridimensionamento: tre tacche diagonali T3 nell'angolo.
+        let g = resize_grip(f);
+        for k in 0..3 {
+            c.fill(Rect::new(g.x + g.w - 2 - 2 * k, g.y + g.h - 2, 1, 1), T3);
+            c.fill(Rect::new(g.x + g.w - 2, g.y + g.h - 2 - 2 * k, 1, 1), T3);
         }
     }
+    if c.rounded() && !c.smooth() {
+        round_corners(c, f);
+    }
+}
 
+/// Livelli sopra le finestre: menu dell'app, banner, menu applicazioni.
+pub fn draw_overlays<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
+    let active = s.wm.active();
     // Menu dell'app attiva: voci a sinistra, scorciatoie a destra in T3, voce scelta in T2.
     if let (Some(sel), Some(i)) = (s.amenu, active) {
         if let Some(w) = s.wm.get(i) {
