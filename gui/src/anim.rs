@@ -190,4 +190,22 @@ impl<C: Canvas> Canvas for Shifted<'_, C> {
     fn line(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, w: i32, t: Tok) {
         self.inner.line(x1 + self.dx, y1 + self.dy, x2 + self.dx, y2 + self.dy, w, t);
     }
+    fn blend(&mut self, x: i32, y: i32, a: u8, t: Tok) {
+        self.inner.blend(x + self.dx, y + self.dy, a, t);
+    }
+    /// Il testo vettoriale passa al backend: alcuni lo rasterizzano in pixel fisici.
+    fn vtext(&mut self, x: i32, y: i32, size: i32, s: &str, t: Tok) -> i32 {
+        self.inner.vtext(x + self.dx, y + self.dy, size, s, t)
+    }
+    fn smooth(&self) -> bool {
+        self.inner.smooth()
+    }
+    fn poly(&mut self, pts: &[(i32, i32)], t: Tok) {
+        let mut sh = [(0, 0); 32];
+        let n = pts.len().min(sh.len());
+        for (d, p) in sh.iter_mut().zip(&pts[..n]) {
+            *d = (p.0 + self.dx, p.1 + self.dy);
+        }
+        self.inner.poly(&sh[..n], t);
+    }
 }

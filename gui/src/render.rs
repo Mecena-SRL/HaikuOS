@@ -805,7 +805,26 @@ pub fn draw_live<C: Canvas>(c: &mut C, s: &Shell) {
 }
 
 /// Come `draw`, con finestre e selettore spostati da `m` (apertura, chiusura, scorrimento).
+/// È la somma di `draw_desktop`, `draw_window` per ogni finestra con l'ombra, `draw_overlays`:
+/// le stesse parti che il compositore (`compose.rs`) mette in superfici separate.
 pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
+    draw_desktop(c, s, m);
+    // Finestre dal fondo alla cima; la attiva ha il titolo T2. Le ridotte a icona non si disegnano.
+    for i in 0..s.wm.len() {
+        let Some(w) = s.wm.get(i) else { continue };
+        if w.min {
+            continue;
+        }
+        let dy = m.win_dy.get(i).copied().unwrap_or(0);
+        let f = Rect::new(w.frame.x, w.frame.y + dy, w.frame.w, w.frame.h);
+        shadow(c, f);
+        draw_window(c, s, i, f);
+    }
+    draw_overlays(c, s, m);
+}
+
+/// Sfondo, barra superiore e icone: tutto ciò che sta sotto le finestre.
+pub fn draw_desktop<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
     c.fill(Rect::new(0, 0, s.w, s.h), T0);
     hills(c, s.w, s.h);
     // Sfondo: marchio "HAIKUOS" in basso a destra, in T3 sopra le colline.
@@ -863,60 +882,59 @@ pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
         }
         c.text(cell.x, cell.y + LABEL_DY, ic.label, T1);
     }
+}
 
-    // Finestre dal fondo alla cima; la attiva ha il titolo T2. Le ridotte a icona non si disegnano.
-    for i in 0..s.wm.len() {
-        let Some(w) = s.wm.get(i) else { continue };
-        if w.min {
-            continue;
-        }
-        let dy = m.win_dy.get(i).copied().unwrap_or(0);
-        let f = Rect::new(w.frame.x, w.frame.y + dy, w.frame.w, w.frame.h);
-        shadow(c, f);
-        c.rect_rounded(f, CORNER, T3);
-        let tb = title_bar(f);
-        let rich = c.rich();
-        // x86: titolo dell'app nel suo colore (attiva) con icona 8×8 a sinistra; GBA: T2/T1 come da bibbia.
-        let tx = if rich {
-            // Striscia del titolo prolungata di un raggio: gli angoli bassi finiscono sotto il corpo.
-            let te = Rect::new(tb.x, tb.y, tb.w, tb.h + CORNER);
-            c.rect_rounded(te, CORNER, if Some(i) == active { Tok::A(w.app) } else { T1 });
-            let label = s.icons.iter().find(|ic| ic.app == w.app).map_or("", |ic| ic.label);
-            c.icon(Rect::new(tb.x + 1, tb.y + 1, TITLE_H - 2, TITLE_H - 2), label, w.app);
-            tb.x + TITLE_H
-        } else {
-            c.fill(tb, if Some(i) == active { T2 } else { T1 });
-            tb.x + 2
-        };
-        let cols = (min_button(f).x - tx - 4) / (FONT_W + 1);
-        let mut tbuf = [0u8; 48];
-        c.text(tx, tb.y + (TITLE_H - FONT_H) / 2, clip(s.title(i, &mut tbuf), cols), T0);
-        let (cl, mx, mn) = if rich { (Tok::A(11), Tok::A(10), Tok::A(9)) } else { (T0, T0, T0) };
-        c.rect_rounded(close_button(f), CLOSE / 2, cl);
-        c.rect_rounded(max_button(f), CLOSE / 2, mx);
-        c.rect_rounded(min_button(f), CLOSE / 2, mn);
-        let sc = if rich { T0 } else { T1 };
-        glyph(c, close_button(f), 'x', sc);
-        glyph(c, max_button(f), '+', sc);
-        glyph(c, min_button(f), '-', sc);
-        for r in [close_button(f), max_button(f), min_button(f)] {
-            corners(c, r);
-        }
-        c.rect_rounded(body(f), CORNER, T1);
-        draw_app(c, s, w.app, content(f));
-        if !w.max && Some(i) == active {
-            // Maniglia di ridimensionamento: tre tacche diagonali T3 nell'angolo.
-            let g = resize_grip(f);
-            for k in 0..3 {
-                c.fill(Rect::new(g.x + g.w - 2 - 2 * k, g.y + g.h - 2, 1, 1), T3);
-                c.fill(Rect::new(g.x + g.w - 2, g.y + g.h - 2 - 2 * k, 1, 1), T3);
-            }
-        }
-        if c.rounded() && !c.smooth() {
-            round_corners(c, f);
+/// Finestra `i` nel rettangolo `f` (senza ombra): titolo, pulsanti, corpo e contenuto dell'app.
+pub fn draw_window<C: Canvas>(c: &mut C, s: &Shell, i: usize, f: Rect) {
+    let Some(w) = s.wm.get(i) else { return };
+    let active = s.wm.active();
+    c.rect_rounded(f, CORNER, T3);
+    let tb = title_bar(f);
+    let rich = c.rich();
+    // x86: titolo dell'app nel suo colore (attiva) con icona 8×8 a sinistra; GBA: T2/T1 come da bibbia.
+    let tx = if rich {
+        // Striscia del titolo prolungata di un raggio: gli angoli bassi finiscono sotto il corpo.
+        let te = Rect::new(tb.x, tb.y, tb.w, tb.h + CORNER);
+        c.rect_rounded(te, CORNER, if Some(i) == active { Tok::A(w.app) } else { T1 });
+        let label = s.icons.iter().find(|ic| ic.app == w.app).map_or("", |ic| ic.label);
+        c.icon(Rect::new(tb.x + 1, tb.y + 1, TITLE_H - 2, TITLE_H - 2), label, w.app);
+        tb.x + TITLE_H
+    } else {
+        c.fill(tb, if Some(i) == active { T2 } else { T1 });
+        tb.x + 2
+    };
+    let cols = (min_button(f).x - tx - 4) / (FONT_W + 1);
+    let mut tbuf = [0u8; 48];
+    c.text(tx, tb.y + (TITLE_H - FONT_H) / 2, clip(s.title(i, &mut tbuf), cols), T0);
+    let (cl, mx, mn) = if rich { (Tok::A(11), Tok::A(10), Tok::A(9)) } else { (T0, T0, T0) };
+    c.rect_rounded(close_button(f), CLOSE / 2, cl);
+    c.rect_rounded(max_button(f), CLOSE / 2, mx);
+    c.rect_rounded(min_button(f), CLOSE / 2, mn);
+    let sc = if rich { T0 } else { T1 };
+    glyph(c, close_button(f), 'x', sc);
+    glyph(c, max_button(f), '+', sc);
+    glyph(c, min_button(f), '-', sc);
+    for r in [close_button(f), max_button(f), min_button(f)] {
+        corners(c, r);
+    }
+    c.rect_rounded(body(f), CORNER, T1);
+    draw_app(c, s, w.app, content(f));
+    if !w.max && Some(i) == active {
+        // Maniglia di ridimensionamento: tre tacche diagonali T3 nell'angolo.
+        let g = resize_grip(f);
+        for k in 0..3 {
+            c.fill(Rect::new(g.x + g.w - 2 - 2 * k, g.y + g.h - 2, 1, 1), T3);
+            c.fill(Rect::new(g.x + g.w - 2, g.y + g.h - 2 - 2 * k, 1, 1), T3);
         }
     }
+    if c.rounded() && !c.smooth() {
+        round_corners(c, f);
+    }
+}
 
+/// Livelli sopra le finestre: menu dell'app, banner, menu applicazioni.
+pub fn draw_overlays<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
+    let active = s.wm.active();
     // Menu dell'app attiva: voci a sinistra, scorciatoie a destra in T3, voce scelta in T2.
     if let (Some(sel), Some(i)) = (s.amenu, active) {
         if let Some(w) = s.wm.get(i) {

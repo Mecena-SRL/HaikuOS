@@ -3,6 +3,8 @@
 //! con antialiasing reale. Animazioni (`anim`): apertura/chiusura finestra e selettore reattivo.
 //! Uso: cargo run --release --features wide-font --example desktop_vector -- W H out.ppm [modo] [icona]
 //!   modo: (assente) scrivania ferma | app=N finestra a schermo intero | open=MS | close=MS | launch=MS
+//!   compose  scrivania con FILE, TERMINALE e IMPOSTAZIONI composta da superfici (`compose.rs`):
+//!         confronto fra ridisegno completo e ricomposizione per un trascinamento (tempi, comandi)
 //!   sys=N app di sistema N (1 FILE, 2 TERMINALE, 6 IMPOSTAZIONI) con le misure del kernel x86:
 //!         scala come `fb::scale_for` (480×272 → 480×272 logici, 1920×1080 → 640×360)
 //!   open=MS   calcolatrice che sale a MS millisecondi; close=MS la fa scendere (chiusura)
@@ -268,6 +270,10 @@ fn main() {
         shell.sel = i;
         let _ = shell.key(Key::A);
     }
+    if a.get(4).map(String::as_str) == Some("compose") {
+        compose_demo(w, h, out);
+        return;
+    }
     if let Some(n) = a.get(4).and_then(|p| p.strip_prefix("sys=")).and_then(|p| p.parse::<u8>().ok()) {
         sys_app(w, h, n, out);
         return;
@@ -408,4 +414,114 @@ fn sys_app(w: i32, h: i32, app: u8, out: &str) {
         f.write_all(&[(px >> 16) as u8, (px >> 8) as u8, *px as u8]).unwrap();
     }
     println!("sys {app} scala {s} ({lw}x{lh} logici) -> {out}");
+}
+
+/// Scrivania composta: sfondo e finestre in superfici separate in una "VRAM" di byte, schermo
+/// ricomposto con i comandi Copy/Blend di `compose`. Misura il ridisegno completo e la
+/// ricomposizione dopo un trascinamento di 12 punti, e salva il risultato composto.
+fn compose_demo(w: i32, h: i32, out: &str) {
+    use haiku_gui::anim::Shifted;
+    use haiku_gui::compose::{self, Layer, Ops, Surface, BPP};
+    use haiku_gui::render::{draw_desktop, draw_overlays, draw_window};
+    use haiku_gui::wm::MAX_WIN;
+    use std::time::Instant;
+
+    let s = ((w + 320) / 640).max(1);
+    let (lw, lh) = (w / s, h / s);
+    let mut shell = Shell::new(&SYS_ICONS, lw, lh);
+    shell.set_clock(10, 30);
+    shell.prefs.anim = false;
+    shell.sys = haiku_gui::settings::SysInfo { screen_w: lw, screen_h: lh, scale: s, ram_mb: 256, cpu_mhz: 2100, disk: true, storage: true };
+    for k in 0..3 {
+        shell.sel = k;
+        let _ = shell.key(Key::A);
+        let _ = shell.key(Key::Start);
+    }
+    // Finestre sfalsate, come dopo qualche trascinamento.
+    for (n, app) in [1u8, 2, 6].iter().enumerate() {
+        if let Some(i) = shell.wm.find_app(*app) {
+            shell.wm.move_win(i, 10 + n as i32 * lw / 6, 20 + n as i32 * lh / 8, lw, lh);
+        }
+    }
+    shell.desk = false;
+
+    // VRAM: schermo, sfondo, riga d'ombra (T0), una superficie per finestra.
+    let screen = Surface { base: 0, w, h };
+    let bg = Surface { base: screen.size(), w, h };
+    let shade = bg.base + bg.size();
+    let mut next = shade + w as usize * BPP;
+    let mut surfs: Vec<(u8, Surface)> = Vec::new();
+    for i in 0..shell.wm.len() {
+        let win = shell.wm.get(i).unwrap();
+        let sf = Surface { base: next, w: win.frame.w * s, h: win.frame.h * s };
+        next += sf.size();
+        surfs.push((win.app, sf));
+    }
+    let mut vram = vec![0u8; next];
+    let put = |vram: &mut [u8], base: usize, px: &[u32]| {
+        for (k, p) in px.iter().enumerate() {
+            vram[base + k * BPP..base + k * BPP + BPP].copy_from_slice(&p.to_le_bytes());
+        }
+    };
+    let t_paint = Instant::now();
+    let mut v = Vector::new(w, h, lw);
+    draw_desktop(&mut v, &shell, &STILL);
+    put(&mut vram, bg.base, &v.buf);
+    let t0 = Tok::T0.rgb();
+    for x in 0..w as usize {
+        vram[shade + x * BPP..shade + x * BPP + BPP].copy_from_slice(&t0.to_le_bytes());
+    }
+    for i in 0..shell.wm.len() {
+        let win = shell.wm.get(i).unwrap();
+        let f = win.frame;
+        let mut sv = Vector::new(f.w * s, f.h * s, f.w);
+        draw_window(&mut Shifted { inner: &mut sv, dx: -f.x, dy: -f.y }, &shell, i, f);
+        let sf = surfs.iter().find(|(a, _)| *a == win.app).unwrap().1;
+        put(&mut vram, sf.base, &sv.buf);
+    }
+    let paint_us = t_paint.elapsed().as_micros();
+
+    let surf_of = |app: u8| surfs.iter().find(|(a, _)| *a == app).map(|(_, sf)| *sf);
+    let mut layers = [Layer { surf: screen, x: 0, y: 0, alpha: 0, shadow: (0, 0), radius: 0 }; MAX_WIN];
+    let mut ops = Ops::<65536>::new();
+    let n = compose::scene(&shell, s, surf_of, &mut layers);
+    let t = Instant::now();
+    let st = compose::compose(screen, bg, shade, &layers[..n], Rect::new(0, 0, w, h), &mut ops).expect("comandi");
+    compose::run(ops.as_slice(), &mut vram);
+    let full_us = t.elapsed().as_micros();
+    println!("composizione intera: {} comandi, copia {} KiB, fusione {} KiB, {} µs", st.ops, st.copy_bytes / 1024, st.blend_bytes / 1024, full_us);
+
+    // Ridisegno completo per confronto (stesso Canvas, tutta la scrivania).
+    let mut full = Vector::new(w, h, lw);
+    let t = Instant::now();
+    draw(&mut full, &shell);
+    println!("ridisegno completo (render::draw): {} µs; superfici disegnate una volta: {} µs", t.elapsed().as_micros(), paint_us);
+
+    // Trascinamento della finestra in cima di 12 punti a destra: si ricompone solo la zona toccata.
+    let top = shell.wm.active().unwrap();
+    let f0 = shell.wm.get(top).unwrap().frame;
+    shell.wm.move_win(top, f0.x + 12, f0.y, lw, lh);
+    let f1 = shell.wm.get(top).unwrap().frame;
+    let pad = 2 * s; // ombra
+    let x0 = f0.x.min(f1.x) * s;
+    let y0 = f0.y.min(f1.y) * s;
+    let damage = Rect::new(x0, y0, (f0.x.max(f1.x) + f0.w) * s + pad - x0, (f0.y.max(f1.y) + f0.h) * s + pad - y0);
+    let n = compose::scene(&shell, s, surf_of, &mut layers);
+    let t = Instant::now();
+    let st = compose::compose(screen, bg, shade, &layers[..n], damage, &mut ops).expect("comandi");
+    compose::run(ops.as_slice(), &mut vram);
+    println!("trascinamento: {} comandi, copia {} KiB, fusione {} KiB, {} µs (danno {}x{})", st.ops, st.copy_bytes / 1024, st.blend_bytes / 1024, t.elapsed().as_micros(), damage.w, damage.h);
+
+    // Livelli sopra le finestre direttamente sullo schermo, poi il file.
+    let mut scr = Vector::new(w, h, lw);
+    for (k, p) in scr.buf.iter_mut().enumerate() {
+        *p = u32::from_le_bytes(vram[k * BPP..k * BPP + BPP].try_into().unwrap());
+    }
+    draw_overlays(&mut scr, &shell, &STILL);
+    let mut f = std::io::BufWriter::new(std::fs::File::create(out).expect("file"));
+    write!(f, "P6\n{w} {h}\n255\n").unwrap();
+    for px in &scr.buf {
+        f.write_all(&[(px >> 16) as u8, (px >> 8) as u8, *px as u8]).unwrap();
+    }
+    println!("composto scala {s} ({lw}x{lh} logici) -> {out}");
 }
