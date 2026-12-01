@@ -1,0 +1,142 @@
+//! Microkernel hardware del kernel x86-64, attivati con il contratto comune (`haiku-mk`).
+//!
+//! Ogni driver reale dichiara un manifest (risorsa, architetture, RAM, dipendenze). All'avvio
+//! `plan` verifica architettura, RAM e dipendenze e decide l'ordine; poi i driver si attivano in
+//! quell'ordine. Un driver obbligatorio che fallisce ferma l'avvio con un messaggio; uno
+//! opzionale viene segnato fermo e il resto continua. Regole: docs/resource-microkernels.md.
+
+use haiku_mk::{ordered, plan, Arch, Kind, Manifest, Status, Target};
+
+use crate::console::{put_dec, puts};
+use crate::{ahci, ata, fb, input, mem, pci, timer};
+
+const X86: &[Arch] = &[Arch::X86_64];
+
+/// Driver del kernel, in ordine di dichiarazione (non di attivazione: quello lo decide `plan`).
+pub const MANIFESTS: [Manifest; 6] = [
+    Manifest { name: "gpu-vbe", kind: Kind::Gpu, archs: X86, required: false, bytes: 4096, queue_depth: 0, deps: &[Kind::Memory] },
+    Manifest { name: "storage-ahci", kind: Kind::Storage, archs: X86, required: false, bytes: 8192, queue_depth: 32, deps: &[Kind::Memory] },
+    Manifest { name: "storage-ata", kind: Kind::Storage, archs: X86, required: false, bytes: 1024, queue_depth: 1, deps: &[Kind::Cpu] },
+    Manifest { name: "input-ps2", kind: Kind::Input, archs: X86, required: false, bytes: 1024, queue_depth: 16, deps: &[Kind::Cpu] },
+    Manifest { name: "memory-buddy", kind: Kind::Memory, archs: X86, required: true, bytes: 16384, queue_depth: 0, deps: &[Kind::Cpu] },
+    Manifest { name: "cpu-x86_64", kind: Kind::Cpu, archs: X86, required: true, bytes: 1024, queue_depth: 0, deps: &[] },
+];
+
+/// Ciò che i driver attivati lasciano al resto del kernel.
+pub struct Boot {
+    pub cpu_mhz: u32,
+    pub fb: Option<fb::Fb>,
+    pub disk: bool,
+    pub ps2: Option<input::Ps2>,
+    pub sata: u32,
+    /// Stato per driver, nell'ordine di `MANIFESTS`.
+    pub status: [Status; 6],
+}
+
+fn activate(name: &str, b: &mut Boot) -> bool {
+    match name {
+        "cpu-x86_64" => {
+            b.cpu_mhz = timer::init();
+            puts("[ok] timer TSC ");
+            put_dec(b.cpu_mhz);
+            puts(" MHz\n");
+            b.cpu_mhz > 0
+        }
+        "memory-buddy" => {
+            puts("[ok] RAM utilizzabile: ");
+            put_dec((mem::usable() >> 20) as u32);
+            puts(" MB\n[ok] pagine fisiche libere: ");
+            let pages = mem::init_phys();
+            put_dec(pages as u32);
+            puts("\n");
+            pages > 0
+        }
+        "gpu-vbe" => {
+            b.fb = fb::init();
+            match &b.fb {
+                Some(f) => {
+                    puts("[ok] framebuffer ");
+                    put_dec(f.w as u32);
+                    puts("x");
+                    put_dec(f.h as u32);
+                    puts(" bpp ");
+                    put_dec(f.bpp() as u32);
+                    puts(" pitch ");
+                    put_dec(f.pitch() as u32);
+                    puts("\n");
+                }
+                None => puts("[avviso] framebuffer non valido: resto a testo\n"),
+            }
+            b.fb.is_some()
+        }
+        "storage-ata" => {
+            let mut mbr = [0u8; 512];
+            b.disk = ata::read_sector(0, &mut mbr) && mbr[510] == 0x55 && mbr[511] == 0xAA;
+            puts(if b.disk {
+                "[ok] disco ATA: settore 0 letto, firma 0x55AA presente\n"
+            } else {
+                "[errore] disco ATA: settore 0 non letto\n"
+            });
+            b.disk
+        }
+        "storage-ahci" => {
+            let n = pci::report();
+            puts("[ok] PCI: ");
+            put_dec(n);
+            puts(" dispositivi\n");
+            b.sata = ahci::probe();
+            puts("[ok] AHCI: ");
+            put_dec(b.sata);
+            puts(" dischi SATA\n");
+            b.sata > 0
+        }
+        "input-ps2" => {
+            b.ps2 = Some(input::Ps2::init());
+            puts("[ok] tastiera e mouse PS/2\n");
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Pianifica e attiva tutti i driver. Un driver obbligatorio che fallisce ferma il sistema.
+pub fn boot() -> Boot {
+    let target = Target { arch: Some(Arch::X86_64), ram_free: mem::usable() as usize };
+    let p = match plan(target, &MANIFESTS) {
+        Ok(p) => p,
+        Err(e) => {
+            puts("[errore] microkernel: piano non valido\n");
+            panic!("piano dei microkernel: {:?}", e);
+        }
+    };
+    puts("[mk] ordine:");
+    for n in p.active.as_slice() {
+        puts(" ");
+        puts(n);
+    }
+    puts("\n");
+    let mut b = Boot { cpu_mhz: 0, fb: None, disk: false, ps2: None, sata: 0, status: [Status::Stopped; 6] };
+    let mut ready = 0;
+    for m in ordered(&p, &MANIFESTS) {
+        let ok = activate(m.name, &mut b);
+        let i = MANIFESTS.iter().position(|x| x.name == m.name).unwrap_or(0);
+        b.status[i] = if ok { Status::Ready } else { Status::Stopped };
+        if ok {
+            ready += 1;
+        } else if m.required {
+            panic!("microkernel obbligatorio non attivo: {}", m.name);
+        } else {
+            puts("[mk] ");
+            puts(m.name);
+            puts(": fermo, il sistema continua senza\n");
+        }
+    }
+    puts("[ok] microkernel: ");
+    put_dec(ready);
+    puts(" attivi su ");
+    put_dec(p.active.as_slice().len() as u32);
+    puts(", RAM dichiarata ");
+    put_dec((p.bytes / 1024) as u32);
+    puts(" KB\n");
+    b
+}

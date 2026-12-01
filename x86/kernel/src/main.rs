@@ -19,6 +19,7 @@ mod ahci;
 mod timer;
 mod storage;
 mod idt;
+mod drivers;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -102,40 +103,18 @@ pub extern "C" fn kmain() -> ! {
     }
     kprintln!("HaikuOS 0.1 - kernel x86-64 avviato in long mode");
     kprintln!("[ok] seriale COM1 e VGA attivi");
-    console::puts("[ok] timer TSC ");
-    let cpu_mhz = timer::init();
-    console::put_dec(cpu_mhz);
-    console::puts(" MHz, frame ");
+    // Driver hardware: pianificati e attivati con il contratto dei microkernel.
+    let boot = drivers::boot();
+    let cpu_mhz = boot.cpu_mhz;
+    console::puts("[ok] frame ");
     console::put_dec(FRAME_US);
     console::puts(" us\n");
-
-    let fbo = fb::init();
-    match &fbo {
-        Some(f) => {
-            console::puts("[ok] framebuffer ");
-            console::put_dec(f.w as u32);
-            console::puts("x");
-            console::put_dec(f.h as u32);
-            console::puts(" bpp ");
-            console::put_dec(f.bpp() as u32);
-            console::puts(" pitch ");
-            console::put_dec(f.pitch() as u32);
-            console::puts("\n");
-        }
-        None => kprintln!("[avviso] framebuffer non valido: resto a testo"),
-    }
+    let fbo = boot.fb;
     if let Some(f) = &fbo {
         splash(f, 0, "AVVIO IN CORSO");
     }
 
-    let mut mbr = [0u8; 512];
-    let disk = ata::read_sector(0, &mut mbr) && mbr[510] == 0x55 && mbr[511] == 0xAA;
-    if disk {
-        kprintln!("[ok] disco ATA: settore 0 letto, firma 0x55AA presente");
-    } else {
-        kprintln!("[errore] disco ATA: settore 0 non letto");
-    }
-
+    let disk = boot.disk;
     if !disk {
         kprintln!("[avviso] nessun disco: uso dati incorporati");
     } else if fs::show_root() {
@@ -147,24 +126,10 @@ pub extern "C" fn kmain() -> ! {
         splash(f, 30, if disk { "LETTURA DISCO" } else { "NESSUN DISCO: DATI INCORPORATI" });
     }
 
-    console::puts("[ok] RAM utilizzabile: ");
-    console::put_dec((mem::usable() >> 20) as u32);
-    console::puts(" MB\n");
-    console::puts("[ok] pagine fisiche libere: ");
-    console::put_dec(mem::init_phys() as u32);
-    console::puts("\n");
-    let n = pci::report();
-    console::puts("[ok] PCI: ");
-    console::put_dec(n);
-    console::puts(" dispositivi\n");
-    let sata = ahci::probe();
-    console::puts("[ok] AHCI: ");
-    console::put_dec(sata);
-    console::puts(" dischi SATA\n");
     match fbo {
         Some(f) => {
             kprintln!("[ok] framebuffer VBE con desktop");
-            let mut ps2 = input::Ps2::init();
+            let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);
             let (lw, lh) = (f.w / f.scale, f.h / f.scale);
             let mut shell = haiku_gui::Shell::new(&ICONS, lw, lh);
             splash(&f, 60, "CARICO DOCUMENTI");

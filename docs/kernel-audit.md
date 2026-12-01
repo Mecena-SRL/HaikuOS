@@ -36,12 +36,12 @@ Il punto strutturale: l'architettura (docs/architecture.md) prevede microkernel 
 
 | Problema | Dove | Effetto | Priorità |
 |---|---|---|---|
-| Nessuna IDT, nessun gestore di eccezioni | x86-64, i686 | riavvio muto a ogni bug | **P1** |
-| Eccezioni sincrone in `b .` | arm64 `vectors` | blocco muto, nessun ESR/FAR stampato | **P1** |
-| Panic senza messaggio né posizione | x86-64, i686 | diagnosi impossibile | P1 |
+| ~~Nessuna IDT, nessun gestore di eccezioni~~ | x86-64 | **corretto** (sezione 7); i686 ancora da fare | — |
+| ~~Eccezioni sincrone in `b .`~~ | arm64 `vectors` | **corretto** (sezione 7) | — |
+| ~~Panic senza messaggio né posizione~~ | x86-64, arm64 | **corretto**; i686 ancora da fare | — |
 | ~~Allocatore fisico dava pagine in uso~~ | x86-64 `mem.rs` | **corretto in questa PR** (sezione 6) | — |
 | Nessun interrupt (timer e input in polling) | x86-64 | CPU sempre al 100%, latenza input legata al ciclo | P2 |
-| Nessuna TSS/IST | x86-64 | anche con l'IDT, un double fault su stack rotto non si gestisce | P2 |
+| ~~Nessuna TSS/IST~~ | x86-64 | **corretto**: double fault e machine check su stack IST | — |
 | Due kernel x86 (i686 e x86-64) | `kernel/`, `x86/kernel` | lavoro doppio, divergenza | P2 |
 | Heap globale senza lock | x86-64 `mem.rs` | va bene su un core, non con SMP | P3 |
 
@@ -79,3 +79,16 @@ Test: `cd sim && cargo test` (tutte le suite passano), `cargo build --no-default
 ## 6. Correzione nel kernel x86-64
 
 `x86/kernel/src/mem.rs`: `init_phys` rilasciava all'allocatore di pagine tutta la RAM che E820 dichiara utilizzabile, compresi 0-1 MB (tabelle di pagina attive a 0x1000, mappa E820, stack dello stage 2) e l'immagine del kernel da 1 MB in su (con l'heap da 2 MB). Oggi nessuno chiama `alloc_pages`, quindi il difetto era latente; il primo uso avrebbe potuto restituire la PML4. Ora tutto sotto `__stack_top` (fine dell'immagine, dal linker) resta fuori. Compila; **da verificare in QEMU** (`x86/scripts/test-qemu.sh`): il numero di pagine stampato all'avvio sarà un po' più basso.
+
+## 7. Avanzamento (1 dicembre 2026)
+
+Verificato in QEMU (`x86/scripts/test-qemu.sh`, `arm64/scripts/test-qemu.sh`), ora installabile nell'ambiente:
+
+- **x86-64, eccezioni** (`x86/kernel/src/idt.rs`): GDT del kernel con TSS; IDT con i 32 vettori; double fault e machine check su uno stack dedicato (IST 1). Ogni eccezione stampa nome, codice d'errore, RIP, CS, RFLAGS, RSP, CR2 (con tipo di errore di pagina) e registri. All'avvio un `int3` di prova passa dal gestore e il kernel riprende. Con la feature `prova-eccezione` un errore di pagina voluto produce il messaggio atteso.
+- **ARM64, eccezioni**: eccezioni sincrone e SError con ESR_EL1 decodificato, ELR, FAR e registri; `brk` di prova all'avvio, ripreso. Vettori installati subito, non solo con gli interrupt. Con `prova-eccezione` un abort dati voluto viene descritto ("abort dati da EL1, lettura").
+- **Panic** con messaggio e posizione su x86-64 e ARM64.
+- **Contratto nel kernel reale**: il contratto è ora il crate `no_std` `haiku-mk` (il simulatore lo riesporta come `resource`). Il kernel x86-64 dichiara 6 microkernel hardware (`x86/kernel/src/drivers.rs`): CPU/TSC, memoria buddy, framebuffer VBE, disco ATA, AHCI via PCI, PS/2. `plan` decide l'ordine dalle dipendenze; un driver obbligatorio che fallisce ferma l'avvio con un messaggio, uno opzionale viene fermato e il sistema continua.
+- **Allocatore fisico**: la correzione della sezione 6 è verificata (pagine libere coerenti con l'immagine esclusa).
+- Script di test: `grep -F` (il pattern `[ok]` era letto come classe di caratteri).
+
+Prossimi passi rimasti dalla sezione 5: punti 4-8 (memoria e GPU `no_std` per il GBA, W^X/NX, checksum del kernel, interrupt APIC, unificazione dei kernel x86), più le eccezioni sul kernel i686. Poi i microkernel di livello superiore che parlano con i programmi (monolite, code di messaggi, quote).

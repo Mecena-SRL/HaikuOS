@@ -242,3 +242,5 @@ Aggiornamento (livello 2, novembre 2026): analisi completa e correzioni in [kern
 - Dipendenze dichiarate: memoria → CPU; GPU generica → memoria; GPU esterna → GPU generica; swap → storage e crittografia.
 - `Stats` (accettate, completate, rifiutate) nel trait `Microkernel`, con default a zero.
 - Ogni microkernel ha ora stop e stato `Stopped`, compresi GPU, input e audio che prima non lo avevano.
+
+Aggiornamento (1 dicembre 2026): il contratto vive nel crate `no_std` `mk/` (`haiku-mk`); `sim` lo riesporta come `resource`. Il kernel x86-64 lo usa davvero all'avvio per i suoi 6 driver hardware (vedi [kernel-audit.md](kernel-audit.md), sezione 7). Memoria unificata e scarico sulla GPU: [fusion-memory.md](fusion-memory.md).
