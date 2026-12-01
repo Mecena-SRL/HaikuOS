@@ -233,6 +233,8 @@ pub enum Mode {
     Menu(Menu),
     Shop(Shop),
     Battle(Box<Battle>),
+    /// Scenario di strategia/città in corso (`sim ID`).
+    Sim(Box<crate::sim::Sim>),
     /// Pausa di script: tick rimasti.
     Wait(u16),
     /// Dissolvenza in corso: `true` = verso il chiaro.
@@ -476,6 +478,46 @@ impl Play {
         }
     }
 
+    /// Avvia lo scenario `id` (niente se manca): lo script riprende quando finisce.
+    pub fn start_sim(&mut self, id: &str) {
+        if let Some(s) = crate::sim::Sim::new(&self.proj, id) {
+            if !s.music.is_empty() {
+                self.music = s.music.clone();
+            }
+            self.mode = Mode::Sim(Box::new(s));
+        }
+    }
+
+    /// Fine dello scenario (dopo Ok sul riquadro finale): vittoria = lo script continua,
+    /// sconfitta = game over come in battaglia. Imposta l'interruttore `sim_ID`.
+    pub fn sim_over(&mut self) {
+        let Mode::Sim(s) = &self.mode else { return };
+        let (won, id) = (s.over == Some(true), s.id.clone());
+        if won {
+            self.set_switch(&format!("sim_{id}"), true);
+            self.mode = Mode::Walk;
+            self.music = self.cur_map().music.clone();
+            self.run();
+        } else {
+            self.vm.stack.clear();
+            self.lost = true;
+            self.mode = Mode::Lost;
+        }
+    }
+
+    /// Mouse in gioco (coordinate dello schermo `w`×`h`): lo usa la strategia.
+    pub fn mouse(&mut self, x: i32, y: i32, w: i32, h: i32, down: bool, right: bool) {
+        if let Mode::Sim(s) = &mut self.mode {
+            if s.over.is_some() {
+                if down {
+                    self.sim_over();
+                }
+                return;
+            }
+            crate::simview::mouse(s, x, y, w, h, down, right);
+        }
+    }
+
     fn battle_over(&mut self) {
         let Mode::Battle(b) = &mut self.mode else { return };
         let Some(o) = b.over else { return };
@@ -514,6 +556,7 @@ impl Play {
                 b.tick(&self.proj);
                 self.battle_over();
             }
+            Mode::Sim(s) => s.tick(),
             _ => {}
         }
         self.advance();
@@ -612,6 +655,13 @@ impl Play {
             Mode::Battle(b) => {
                 b.key(&self.proj, k);
                 self.battle_over();
+            }
+            Mode::Sim(s) => {
+                if s.over.is_some() && k == Key::Ok {
+                    self.sim_over();
+                } else {
+                    s.key(k);
+                }
             }
             Mode::Lost => {
                 if k == Key::Ok {
@@ -927,6 +977,7 @@ impl Play {
             Mode::Menu(_) => "menu",
             Mode::Shop(_) => "negozio",
             Mode::Battle(_) => "battaglia",
+            Mode::Sim(_) => "strategia",
             Mode::Wait(_) => "attesa",
             Mode::Fade(_) => "dissolvenza",
             Mode::Won => "vittoria",
@@ -988,6 +1039,7 @@ impl Play {
                     let _ = writeln!(o, "  > {l}");
                 }
             }
+            Mode::Sim(s) => o.push_str(&s.describe()),
             _ => {}
         }
         for h in &self.party {

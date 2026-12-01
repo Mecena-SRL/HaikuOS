@@ -507,6 +507,8 @@ pub enum Cmd {
     Music(String),
     /// Suona un effetto.
     Sound(String),
+    /// Avvia lo scenario di strategia/città `ID` (vedi `sim.rs`); lo script riprende alla vittoria.
+    Sim(String),
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -534,6 +536,8 @@ pub struct Project {
     pub pieces: Vec<Piece>,
     pub sounds: Vec<Sound>,
     pub songs: Vec<Song>,
+    /// Strategia e città: edifici, unità, scenari.
+    pub simdb: SimDb,
 }
 
 /// Qualunque voce con un identificatore.
@@ -544,7 +548,7 @@ pub trait Named {
 macro_rules! named {
     ($($t:ty),*) => {$(impl Named for $t { fn id(&self) -> &str { &self.id } })*};
 }
-named!(Class, Actor, Item, Skill, Enemy, Troop, Doc, Map, Script, Look, Piece, Sound, Song);
+named!(Class, Actor, Item, Skill, Enemy, Troop, Doc, Map, Script, Look, Piece, Sound, Song, BuildingDef, UnitDef, SimDef);
 
 /// Indice della voce con id `id`.
 pub fn find<T: Named>(v: &[T], id: &str) -> Option<usize> {
@@ -619,5 +623,137 @@ impl Project {
     /// Figli diretti della mappa `id` (vuoto = radici), per l'albero del mondo.
     pub fn children<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Map> + 'a {
         self.maps.iter().filter(move |m| m.parent == id || (id.is_empty() && self.map(&m.parent).is_none()))
+    }
+}
+
+// ---------------------------------------------------------------- strategia e città
+
+/// Risorse degli scenari, nell'ordine degli indici `[u32; 4]`.
+pub const RES: [&str; 4] = ["cibo", "legno", "pietra", "oro"];
+
+/// Zona di città: cresce solo se una strada la collega al municipio.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Zone {
+    #[default]
+    No,
+    /// Abitazioni: danno popolazione.
+    Casa,
+    /// Botteghe: commercio (oro).
+    Bottega,
+    /// Campi: cibo.
+    Campo,
+}
+
+/// Edificio di uno scenario.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct BuildingDef {
+    pub id: String,
+    pub name: String,
+    pub w: u8,
+    pub h: u8,
+    pub cost: [u32; 4],
+    /// Secondi di costruzione (0 = subito).
+    pub build: u16,
+    /// Produzione: risorsa, quantità, ogni quanti secondi.
+    pub produce: Vec<(u8, u16, u16)>,
+    /// Posti per abitanti (anche negativo).
+    pub pop: i16,
+    pub hp: u16,
+    /// Aspetto: casa, municipio, campo, deposito, segheria, cava, mercato, tempio, torre,
+    /// caserma, mura, bottega, meraviglia, pozzo.
+    pub look: String,
+    /// Colore principale 0xRRGGBB (0 = quello dell'aspetto).
+    pub color: u32,
+    pub zone: Zone,
+    /// Unità che si addestrano qui.
+    pub train: Vec<String>,
+    /// Difesa: danno e gittata (torri).
+    pub atk: u16,
+    pub range: u8,
+    /// Felicità data alla città quando è finito (templi, mercati).
+    pub happy: i8,
+    /// Municipio: centro della città e deposito; perderlo è la sconfitta.
+    pub hall: bool,
+    /// Deposito: qui i lavoratori portano le risorse.
+    pub store: bool,
+    /// Meraviglia.
+    pub wonder: bool,
+    /// Strada: piazzarla dipinge un sentiero, non è un edificio.
+    pub road: bool,
+}
+
+/// Unità: lavoratore (raccoglie e costruisce) o soldato. Anche i nemici delle ondate.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct UnitDef {
+    pub id: String,
+    pub name: String,
+    pub hp: u16,
+    pub atk: u16,
+    /// Velocità in decimi di cella al secondo (15 = 1,5 celle/s).
+    pub speed: u16,
+    /// Gittata in celle (1 = corpo a corpo).
+    pub range: u8,
+    pub cost: [u32; 4],
+    /// Secondi di addestramento.
+    pub time: u16,
+    pub look: String,
+    pub worker: bool,
+}
+
+/// Obiettivo di vittoria di uno scenario.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Goal {
+    /// Popolazione (abitanti più unità) almeno N.
+    Pop(u32),
+    /// Scorta di una risorsa almeno N.
+    Res(u8, u32),
+    /// Edificio finito.
+    Build(String),
+    /// Sopravvivere a tutte le ondate e sconfiggere i nemici rimasti.
+    Waves,
+}
+
+/// Scenario di strategia o città: mappa, risorse e oggetti iniziali, obiettivi, ondate.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct SimDef {
+    pub id: String,
+    pub name: String,
+    pub map: String,
+    pub goals: Vec<Goal>,
+    /// Limite di tempo in secondi (0 = nessuno): scaduto, è sconfitta.
+    pub time: u32,
+    pub music: String,
+    /// Tasse iniziali 0..=5.
+    pub tax: u8,
+    /// Edifici costruibili (vuoto = tutti).
+    pub allow: Vec<String>,
+    pub res: [u32; 4],
+    /// Edifici già finiti: id, x, y.
+    pub places: Vec<(String, u16, u16)>,
+    /// Unità iniziali: id, x, y, nemico.
+    pub units: Vec<(String, u16, u16, bool)>,
+    /// Punti d'arrivo delle ondate.
+    pub spawns: Vec<(u16, u16)>,
+    /// Ondate: secondo, unità, quante.
+    pub waves: Vec<(u32, String, u16)>,
+}
+
+/// Database di strategia e città del progetto.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct SimDb {
+    pub buildings: Vec<BuildingDef>,
+    pub units: Vec<UnitDef>,
+    pub sims: Vec<SimDef>,
+}
+
+impl SimDb {
+    pub fn building(&self, id: &str) -> Option<&BuildingDef> {
+        get(&self.buildings, id)
+    }
+    pub fn unit(&self, id: &str) -> Option<&UnitDef> {
+        get(&self.units, id)
+    }
+    pub fn sim(&self, id: &str) -> Option<&SimDef> {
+        get(&self.sims, id)
     }
 }

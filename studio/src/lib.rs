@@ -11,10 +11,13 @@ pub mod bot;
 pub mod check;
 pub mod editor;
 pub mod format;
+pub mod iso;
 pub mod model;
 pub mod play;
 pub mod presets;
 pub mod script;
+pub mod sim;
+pub mod simview;
 pub mod ui;
 pub mod view;
 

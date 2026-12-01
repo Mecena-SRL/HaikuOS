@@ -31,9 +31,12 @@ pub fn draw<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
         Mode::Battle(b) => battle(s, g, b, w, h),
         Mode::Won => ending(s, g, w, h, true),
         Mode::Lost => ending(s, g, w, h, false),
+        Mode::Sim(sim) => crate::simview::draw(s, &g.proj, sim, w, h, g.frame),
         _ => {
             if g.view() == View::Mode7 {
                 world7(s, g, w, h);
+            } else if g.view() == View::Iso {
+                crate::iso::world(s, g, w, h);
             } else {
                 world(s, g, w, h);
             }
