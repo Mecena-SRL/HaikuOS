@@ -1,0 +1,167 @@
+//! Browser senza interfaccia: navigazione, sicurezza, schede, segnalibri, scorrimento e clic,
+//! con un connettore finto che serve pagine da una tabella.
+
+use web::browser::{Browser, Security};
+use web::http::{Client, Connector, HttpError, Stream};
+use web::layout::ApproxMeasure;
+use web::url::Url;
+
+struct Site;
+
+struct Canned(Vec<u8>, bool);
+
+impl Stream for Canned {
+    fn write_all(&mut self, req: &[u8]) -> Result<(), HttpError> {
+        let line = String::from_utf8_lossy(req);
+        let path = line.split(' ').nth(1).unwrap_or("/").to_string();
+        let host = line.lines().find_map(|l| l.strip_prefix("Host: ")).unwrap_or("").to_string();
+        let (status, ctype, body): (u16, &str, String) = match (host.as_str(), path.as_str()) {
+            ("sicuro.test", "/") => (200, "text/html; charset=utf-8", "<title>Sicuro</title><link rel=stylesheet href=/s.css><link rel=stylesheet href=http://cdn.test/x.css><p id=p>Ciao <a href=/due>due</a></p>".into()),
+            ("sicuro.test", "/s.css") => (200, "text/css", "p { color: rgb(1,2,3) }".into()),
+            ("sicuro.test", "/due") => (200, "text/html", format!("<title>Due</title>{}", "<p>riga</p>".repeat(60))),
+            ("sicuro.test", "/vecchio") => (301, "text/html", String::new()),
+            ("chiaro.test", "/") => (200, "text/html; charset=windows-1252", "<title>Chiaro</title><p>caff\u{e8}</p>".into()),
+            ("cdn.test", _) => panic!("contenuto misto: il foglio http non va scaricato"),
+            _ => (404, "text/html", "<title>404</title>".into()),
+        };
+        let mut body_bytes = body.into_bytes();
+        if ctype.contains("1252") {
+            body_bytes = body_bytes.iter().copied().collect::<Vec<u8>>();
+            let s = String::from_utf8(body_bytes).unwrap();
+            body_bytes = s.chars().map(|c| c as u32 as u8).collect();
+        }
+        let extra = if status == 301 { "Location: http://chiaro.test/\r\n" } else { "" };
+        self.0 = format!("HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\n{extra}Content-Length: {}\r\n\r\n", body_bytes.len()).into_bytes();
+        self.0.extend(body_bytes);
+        let _ = self.1;
+        Ok(())
+    }
+    fn read(&mut self, b: &mut [u8]) -> Result<usize, HttpError> {
+        let n = b.len().min(self.0.len());
+        b[..n].copy_from_slice(&self.0[..n]);
+        self.0.drain(..n);
+        Ok(n)
+    }
+}
+
+impl Connector for Site {
+    fn connect(&mut self, host: &str, _port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
+        if host == "falso.test" && tls {
+            return Err(HttpError::Certificate("nome host non corrispondente".into()));
+        }
+        if host == "giu.test" {
+            return Err(HttpError::Transport("connessione rifiutata".into()));
+        }
+        Ok(Box::new(Canned(Vec::new(), tls)))
+    }
+}
+
+const M: ApproxMeasure = ApproxMeasure;
+
+fn go(b: &mut Browser, c: &mut Client<Site>, text: &str) {
+    b.tabs[b.active].address = text.to_string();
+    b.submit_address(c, &M);
+}
+
+#[test]
+fn https_page_with_stylesheet_and_mixed_content_blocked() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "sicuro.test");
+    let e = b.tab().current().unwrap();
+    assert_eq!(e.url, "https://sicuro.test/");
+    assert_eq!(e.title, "Sicuro");
+    assert_eq!(e.security, Security::Secure);
+    assert_eq!(e.css.len(), 1, "solo il foglio https");
+    let page = b.tab().page.as_ref().unwrap();
+    assert!(page.items.iter().any(|i| matches!(i, web::layout::Item::Text { color, .. } if *color == web::css::values::Color::rgb(1, 2, 3))));
+}
+
+#[test]
+fn http_is_flagged_insecure_and_decoded_from_1252() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "http://chiaro.test/");
+    let e = b.tab().current().unwrap();
+    assert_eq!(e.security, Security::Insecure);
+    assert!(e.security.warn());
+    assert!(b.tab().page.as_ref().unwrap().text().contains("caffè"));
+    // Redirect da https a http: declassamento segnalato.
+    go(&mut b, &mut c, "https://sicuro.test/vecchio");
+    assert_eq!(b.tab().current().unwrap().security, Security::Downgraded);
+}
+
+#[test]
+fn certificate_error_blocks_page_and_transport_error_offers_http_explicitly() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "falso.test");
+    let e = b.tab().current().unwrap();
+    assert_eq!(e.security, Security::CertificateError);
+    assert!(b.tab().page.as_ref().unwrap().text().contains("certificato"));
+    go(&mut b, &mut c, "giu.test");
+    let p = b.tab().page.as_ref().unwrap();
+    assert!(p.links.iter().any(|l| l.href == "http://giu.test/"), "http solo come scelta esplicita");
+}
+
+#[test]
+fn back_forward_click_scroll_and_bookmarks() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "sicuro.test");
+    // Clic sul collegamento "due".
+    let link = b.tab().page.as_ref().unwrap().links[0].clone();
+    assert!(b.click(&mut c, &M, link.rect.x + 1.0, link.rect.y + 1.0));
+    assert_eq!(b.tab().current().unwrap().title, "Due");
+    // Pagina lunga: scorrimento limitato all'altezza del documento.
+    b.scroll_by(1e9);
+    let max = b.scroll();
+    assert!(max > 0.0);
+    b.page_up();
+    assert!(b.scroll() < max);
+    assert!(b.toggle_bookmark());
+    assert!(b.is_bookmarked());
+    assert!(b.back(&M));
+    assert_eq!(b.tab().current().unwrap().title, "Sicuro");
+    assert!(!b.back(&M));
+    assert!(b.forward(&M));
+    assert_eq!(b.tab().address, "https://sicuro.test/due");
+    // La pagina iniziale elenca i segnalibri; la cronologia le visite.
+    go(&mut b, &mut c, "about:home");
+    assert!(b.tab().page.as_ref().unwrap().text().contains("Due"));
+    go(&mut b, &mut c, "about:history");
+    let t = b.tab().page.as_ref().unwrap().text();
+    assert!(t.contains("Sicuro") && t.contains("Due"));
+    assert!(!b.tab().can_forward());
+}
+
+#[test]
+fn tabs_are_independent_and_resize_relayouts() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "sicuro.test");
+    b.new_tab();
+    assert!(b.tab().current().is_none());
+    assert_eq!(b.tab().title(), "Nuova scheda");
+    go(&mut b, &mut c, "http://chiaro.test");
+    assert_eq!(b.tabs.len(), 2);
+    b.select_tab(0);
+    assert_eq!(b.tab().title(), "Sicuro");
+    b.close_tab(0);
+    assert_eq!(b.tab().title(), "Chiaro");
+    b.close_tab(0);
+    assert_eq!(b.tabs.len(), 1, "resta sempre una scheda");
+    go(&mut b, &mut c, "sicuro.test");
+    let h1 = b.tab().page.as_ref().unwrap().height;
+    b.resize((1920.0, 1080.0), &M);
+    assert!(b.tab().page.as_ref().unwrap().height >= 1080.0 && h1 >= 272.0);
+}
+
+#[test]
+fn search_without_engine_shows_message() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "parole a caso");
+    assert!(b.tab().page.as_ref().unwrap().text().contains("motore"));
+    let _ = Url::parse("https://x/");
+}
