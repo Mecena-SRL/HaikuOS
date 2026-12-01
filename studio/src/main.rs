@@ -15,8 +15,10 @@ uso: haiku-studio COMANDO [ARGOMENTI]
   play FILE           gioca dal terminale: w a s d, z = Ok, x = Annulla, m = menu, q = esci
   shot FILE OUT.ppm [LxA] [PASSI]
                       gioca i PASSI (separati da ';', es. \"goto 3 7;talk 4 3\") e salva lo schermo
-  edit-shot FILE OUT.ppm [LxA]
-                      salva lo schermo dell'editor
+  edit-shot FILE OUT.ppm [LxA] [PASSI]
+                      salva lo schermo dell'editor dopo i PASSI (separati da ';'): tasti
+                      (ctrl+g, enter, esc, up, down, tab, backspace, f2...), 'type TESTO',
+                      'click X Y', 'cursor X Y' (cursore sulla mappa)
   help                questo aiuto
 ";
 
@@ -38,7 +40,7 @@ fn main() {
         (Some("mcp"), Some(f)) => mcp::serve(f, std::io::stdin().lock(), std::io::stdout().lock()),
         (Some("play"), Some(f)) => play(f),
         (Some("shot"), Some(f)) => shot(f, arg(2), arg(3), arg(4), false),
-        (Some("edit-shot"), Some(f)) => shot(f, arg(2), arg(3), None, true),
+        (Some("edit-shot"), Some(f)) => shot(f, arg(2), arg(3), arg(4), true),
         (Some(c @ ("new" | "check" | "fmt" | "mcp" | "play" | "shot" | "edit-shot")), None) => Err(format!("{c}: manca il file (haiku-studio help)")),
         (Some(c), _) => Err(format!("comando sconosciuto '{c}' (haiku-studio help)")),
     };
@@ -118,6 +120,9 @@ fn shot(f: &str, out: Option<&str>, size: Option<&str>, steps: Option<&str>, edi
     if editor {
         let mut ed = Editor::new(p);
         ed.resize(w, h);
+        for st in steps.unwrap_or("").split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            edit_step(&mut ed, st)?;
+        }
         ui::draw(&mut s, &ed, w, h);
     } else {
         let mut g = Play::new(&p);
@@ -133,5 +138,43 @@ fn shot(f: &str, out: Option<&str>, size: Option<&str>, steps: Option<&str>, edi
     }
     std::fs::write(out, data).map_err(|e| format!("{out}: {e}"))?;
     println!("{out}: salvato");
+    Ok(())
+}
+
+/// Un passo di `edit-shot`: tasto, testo, clic o cursore.
+fn edit_step(ed: &mut haiku_studio::editor::Editor, st: &str) -> Result<(), String> {
+    use haiku_studio::editor::EdKey;
+    let (cmd, rest) = st.split_once(' ').unwrap_or((st, ""));
+    let nums: Vec<i32> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    let k = match cmd.to_ascii_lowercase().as_str() {
+        "type" => {
+            for c in rest.chars() {
+                ed.key(EdKey::Char(c));
+            }
+            return Ok(());
+        }
+        "click" if nums.len() == 2 => {
+            ed.mouse(nums[0], nums[1], true);
+            ed.mouse(nums[0], nums[1], false);
+            return Ok(());
+        }
+        "cursor" if nums.len() == 2 => {
+            ed.cur = (nums[0], nums[1]);
+            return Ok(());
+        }
+        "enter" => EdKey::Enter,
+        "esc" => EdKey::Esc,
+        "up" => EdKey::Up,
+        "down" => EdKey::Down,
+        "left" => EdKey::Left,
+        "right" => EdKey::Right,
+        "tab" => EdKey::Tab,
+        "backspace" => EdKey::Backspace,
+        "delete" => EdKey::Delete,
+        c if c.starts_with("ctrl+") && c.len() > 5 => EdKey::Ctrl(if &c[5..] == "space" { ' ' } else { c[5..].chars().next().unwrap() }),
+        c if c.starts_with('f') && c[1..].parse::<u8>().is_ok() => EdKey::F(c[1..].parse().unwrap()),
+        _ => return Err(format!("passo sconosciuto '{st}'")),
+    };
+    ed.key(k);
     Ok(())
 }

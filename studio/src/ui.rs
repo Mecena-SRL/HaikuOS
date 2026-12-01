@@ -45,6 +45,8 @@ pub struct Layout {
     pub tabs: [Rect; 8],
     pub save: Rect,
     pub play: Rect,
+    /// Pulsante Crea (procedure guidate e frasi in italiano).
+    pub crea: Rect,
     pub side: Rect,
     pub main: Rect,
     pub insp: Rect,
@@ -65,6 +67,8 @@ pub fn layout(w: i32, h: i32) -> Layout {
     let play = r(w - u / 2 - pw, u / 2, pw, th - u);
     let svw = text_w(fs, "Salva") + u * 2;
     let save = r(play.x - u / 2 - svw, play.y, svw, play.h);
+    let crw = text_w(fs, "Crea") + u * 3;
+    let crea = r(save.x - u / 2 - crw, play.y, crw, play.h);
     let mut tabs = [Rect::new(0, 0, 0, 0); 8];
     let mut x = text_w(fs, "Haiku Studio") + u * 3;
     for (i, (_, name)) in TABS.iter().enumerate() {
@@ -82,6 +86,7 @@ pub fn layout(w: i32, h: i32) -> Layout {
         tabs,
         save,
         play,
+        crea,
         side: r(0, th, sw, body),
         main: r(sw, th, w - sw - iw, body),
         insp: r(w - iw, th, iw, body),
@@ -249,6 +254,7 @@ pub fn widgets(ed: &Editor, l: &Layout) -> Vec<W> {
     for (i, (t, name)) in TABS.iter().enumerate() {
         v.push(W { idx: i, ..wd(l.tabs[i], Hit::Tab(i), Skin::Tab, name, ed.tab == *t) });
     }
+    v.push(wd(l.crea, Hit::Op(Op::Crea), Skin::Btn, "+ Crea", false));
     v.push(wd(l.save, Hit::Op(Op::Save), Skin::Btn, "Salva", false));
     v.push(wd(l.play, Hit::Op(Op::PlayHere), Skin::Primary, "Gioca", false));
     // Barra laterale: sezioni o strumenti, righe, pulsanti.
@@ -631,6 +637,7 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
     dot.circle((w - rw) as f32, (st.y + st.h / 2) as f32, u as f32 * 0.3, false);
     dot.fill(s, if ed.dirty { AMBER } else { GREEN }, 255);
     label(s, r(w - rw + u, st.y, rw, st.h), fs * 9 / 10, right, MUTED);
+    crate::assist::draw(s, ed, &l);
 }
 
 fn titles(ed: &Editor) -> (String, String) {

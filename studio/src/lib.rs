@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod art;
+pub mod assist;
 pub mod battle;
 pub mod bot;
 pub mod check;

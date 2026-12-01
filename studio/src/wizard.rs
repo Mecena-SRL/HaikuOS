@@ -296,7 +296,14 @@ fn here_map(p: &Project, c: &Ctx, _: &A) -> String {
 }
 fn other_map(p: &Project, c: &Ctx, a: &A) -> String {
     let from = a.get("map");
-    p.maps.iter().find(|m| m.id != from && m.parent == from).or_else(|| p.maps.iter().find(|m| m.id != from)).map(|m| m.id.clone()).unwrap_or_else(|| here_map(p, c, a))
+    let parent = p.map(from).map(|m| m.parent.as_str()).unwrap_or("");
+    p.maps
+        .iter()
+        .find(|m| m.id != from && m.parent == from)
+        .or_else(|| p.map(parent))
+        .or_else(|| p.maps.iter().find(|m| m.id != from))
+        .map(|m| m.id.clone())
+        .unwrap_or_else(|| here_map(p, c, a))
 }
 fn first_class(p: &Project, _: &Ctx, _: &A) -> String {
     p.classes.first().map(|c| c.id.clone()).unwrap_or_default()

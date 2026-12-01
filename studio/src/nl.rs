@@ -1450,7 +1450,7 @@ fn place_at(p: &Project, ctx: &Ctx, t: &[Tok], from: usize) -> Result<(usize, u1
     let ns: Vec<i32> = t[end..].iter().take(3).filter_map(|x| x.n()).collect();
     let (x, y) = if ns.len() >= 2 {
         (ns[0], ns[1])
-    } else if hit.is_none() || m.id == ctx.map {
+    } else if (hit.is_none() || m.id == ctx.map) && ctx.x < m.w && ctx.y < m.h {
         (ctx.x as i32, ctx.y as i32)
     } else {
         let s = spot(p, m);
@@ -1647,7 +1647,7 @@ fn when(p: &Project, ctx: &Ctx, t: &[Tok]) -> Result<Piece, String> {
         if link {
             s.push_str(&format!("game intro={id}\n"));
         }
-        return Ok(Piece { text: s, say: format!("All'inizio del gioco (cutscene «{id}»): {} comandi", lines.len()) });
+        return Ok(Piece { text: s, say: format!("All'inizio del gioco (cutscene «{id}»):{}", listed(&lines)) });
     }
     // Entrata in una mappa.
     if has(t, &["entro", "entra", "entri", "entrando", "arriva", "arrivo", "arrivi", "arriviamo", "entriamo", "giunge"]) {
@@ -1662,7 +1662,7 @@ fn when(p: &Project, ctx: &Ctx, t: &[Tok]) -> Result<Piece, String> {
             m.on_enter = id.clone();
             format::write_map(&mut s, &m);
         }
-        return Ok(Piece { text: s, say: format!("Entrando in «{}» (evento «{id}»): {} comandi", m.name, lines.len()) });
+        return Ok(Piece { text: s, say: format!("Entrando in «{}» (evento «{id}»):{}", m.name, listed(&lines)) });
     }
     // Parlando con un png.
     if has(t, &["parlo", "parla", "parli", "parliamo", "parlando", "tocco", "esamino", "guardo", "leggo", "apro"]) {
@@ -1681,7 +1681,7 @@ fn when(p: &Project, ctx: &Ctx, t: &[Tok]) -> Result<Piece, String> {
             *event = id.clone();
             format::write_map(&mut s, &m);
         }
-        return Ok(Piece { text: s, say: format!("Parlando con {name} (evento «{id}»): {} comandi", lines.len()) });
+        return Ok(Piece { text: s, say: format!("Parlando con {name} (evento «{id}»):{}", listed(&lines)) });
     }
     // Calpestando una cella: zona invisibile.
     if has(t, &["passo", "passa", "calpesto", "calpesta", "cammino", "cammina", "pesto"]) {
@@ -1690,9 +1690,19 @@ fn when(p: &Project, ctx: &Ctx, t: &[Tok]) -> Result<Piece, String> {
         let id = fresh(p, "event", &format!("zona_{}", p.maps[mi].id));
         let mut s = new_event(&id, &lines, &extra);
         s.push_str(&map_with(p, mi, Thing::new(x, y, ThingKind::Trigger { event: id.clone() })));
-        return Ok(Piece { text: s, say: format!("Zona in «{}» {x},{y} (evento «{id}»): {} comandi", p.maps[mi].name, lines.len()) });
+        return Ok(Piece { text: s, say: format!("Zona in «{}» {x},{y} (evento «{id}»):{}", p.maps[mi].name, listed(&lines)) });
     }
     Err("non capisco «quando ...». Prova: quando entro nella grotta trema lo schermo · quando parlo con l'anziano dice 'Ciao' · quando passo in villaggio 3 4 dai una pozione".into())
+}
+
+/// Comandi descritti, uno per riga (per i riassunti).
+fn listed(lines: &[String]) -> String {
+    let mut s = String::new();
+    for d in describe_script(&to_cmds(lines).unwrap_or_default()).iter().take(8) {
+        s.push_str("\n  ");
+        s.push_str(d);
+    }
+    s
 }
 
 fn run_lines(p: &Project, ctx: &Ctx, t: &[Tok]) -> Result<(Vec<String>, Vec<String>), String> {
@@ -2054,7 +2064,7 @@ fn create(p: &Project, ctx: &Ctx, t: &[Tok], kind: &str, at: usize) -> Result<Pi
                     let (lines, extra) = tail_cmds(p, ctx, t, "")?;
                     o.push_str(&extra.concat());
                     o.push_str(&event_text(p, kw, &id, &lines));
-                    Ok(Piece { text: o, say: format!("{} «{id}»: {} comandi", if kw == "event" { "Nuovo evento" } else { "Nuova cutscene" }, lines.len()) })
+                    Ok(Piece { text: o, say: format!("{} «{id}»:{}", if kw == "event" { "Nuovo evento" } else { "Nuova cutscene" }, listed(&lines)) })
                 }
             }
         }
@@ -2115,7 +2125,7 @@ pub fn run(p: &Project, ctx: &Ctx, input: &str) -> Result<Done, String> {
                 flush(&mut w, &mut done, &mut pending, &mut ctx)?;
                 format::merge(&mut w, &pc.text).map_err(|e| format!("errore interno ({}): {}", e.line, e.msg))?;
                 done.text.push_str(&pc.text);
-                done.summary.push(pc.say);
+                done.summary.extend(pc.say.lines().map(String::from));
             }
             Ok(None) => pending.push(s),
             Err(e) => return Err(e),

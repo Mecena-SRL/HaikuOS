@@ -205,6 +205,8 @@ pub enum Op {
     Tool(u8),
     Obj(u8),
     Sec(u8),
+    /// Apre il pannello Crea (procedure guidate e frasi in italiano).
+    Crea,
 }
 
 /// Riferimento a un'altra voce del progetto (per i campi a scelta).
@@ -906,6 +908,8 @@ pub struct Editor {
     redo: Vec<Project>,
     drag: Drag,
     down: bool,
+    /// Pannello Crea (vedi `assist.rs`).
+    pub assist: crate::assist::Assist,
     /// Database preset e mappe modello già letti.
     pub db: Project,
     pub tpl: Vec<Map>,
@@ -959,6 +963,7 @@ impl Editor {
             redo: Vec::new(),
             drag: Drag::None,
             down: false,
+            assist: Default::default(),
             db,
             tpl,
         };
@@ -1012,6 +1017,14 @@ impl Editor {
             self.undo.push(core::mem::replace(&mut self.proj, p));
             self.after_history("Ripristinato");
         }
+    }
+
+    /// Sostituisce il progetto (pannello Crea): annullabile con Ctrl+Z.
+    pub fn replace_proj(&mut self, p: Project, msg: &str) {
+        self.commit();
+        self.snap();
+        self.proj = p;
+        self.after_history(msg);
     }
 
     fn after_history(&mut self, msg: &str) {
@@ -1826,6 +1839,7 @@ impl Editor {
     /// Esegue un'azione (pulsante o tasto).
     pub fn run(&mut self, op: Op) -> Option<Request> {
         match op {
+            Op::Crea => crate::assist::open(self, crate::assist::Mode::List),
             Op::Save => {
                 self.commit();
                 return Some(Request::Save);
@@ -2123,6 +2137,14 @@ impl Editor {
     // -------------------------------------------------------------- tastiera
 
     pub fn key(&mut self, k: EdKey) -> Option<Request> {
+        // Pannello Crea: Ctrl+G (Guida), Ctrl+Spazio, Ctrl+L (scrivi in italiano).
+        if self.assist.open || matches!(k, EdKey::Ctrl('g' | 'G' | 'l' | 'L' | ' ') | EdKey::Char('\0')) {
+            let k = match k {
+                EdKey::Ctrl(c) => EdKey::Ctrl(c.to_ascii_lowercase()),
+                k => k,
+            };
+            return crate::assist::key(self, k);
+        }
         // Tasti globali.
         match k {
             EdKey::F(5) => return self.run(Op::PlayHere),
@@ -2377,6 +2399,9 @@ impl Editor {
         let press = down && !self.down;
         let release = !down && self.down;
         self.down = down;
+        if self.assist.open {
+            return if press && !right { crate::assist::click(self, x, y) } else { None };
+        }
         if press {
             let l = self.layout();
             let hit = ui::hit(self, &l, x, y);
@@ -2501,6 +2526,9 @@ impl Editor {
 
     /// Rotella: scorre ciò che sta sotto il mouse (dy > 0 = verso il basso).
     pub fn wheel(&mut self, dy: i32) {
+        if self.assist.open {
+            return crate::assist::wheel(self, dy);
+        }
         let l = self.layout();
         let up = |v: usize, d: i32| (v as i32 + d).max(0) as usize;
         match ui::hit(self, &l, self.mx, self.my) {
