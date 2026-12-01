@@ -71,33 +71,6 @@ pub extern "C" fn kmain() -> ! {
         core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
     }
     mem::init_heap();
-    // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
-    let mut prefs_buf = [0u8; PREFS_LEN];
-    let storage_ok = {
-        use haiku_gui::settings::Prefs;
-        use storage::Storage;
-        let mut d = storage::Disk;
-        let mut b = [0u8; 512];
-        let n = d.load(&mut b);
-        let (mut prefs, theme) = match Prefs::decode(&b[..n]) {
-            Some(pt) => pt,
-            None => {
-                // Vecchio formato: solo il contatore (u32).
-                let mut p = Prefs::new();
-                if n == 4 {
-                    p.boots = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                }
-                (p, 0)
-            }
-        };
-        prefs.boots += 1;
-        prefs.encode(theme, &mut prefs_buf);
-        let saved = d.save(&prefs_buf);
-        console::puts("[ok] storage: avvio n. ");
-        console::put_dec(prefs.boots);
-        console::puts(if saved { " salvato\n" } else { " NON salvato\n" });
-        saved
-    };
     {
         let v = alloc::vec![7u8; 4096];
         let ok = v.iter().all(|b| *b == 7);
@@ -110,7 +83,6 @@ pub extern "C" fn kmain() -> ! {
     }
     kprintln!("HaikuOS 0.1 - kernel x86-64 avviato in long mode");
     kprintln!("[ok] seriale COM1 e VGA attivi");
-    kfs::boot();
     // Driver hardware: pianificati e attivati con il contratto dei microkernel.
     let boot = drivers::boot();
     let cpu_mhz = boot.cpu_mhz;
@@ -125,6 +97,43 @@ pub extern "C" fn kmain() -> ! {
     profile::init(fbo.as_ref(), cpu_mhz);
     // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.
     blkdev::selftest();
+    // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
+    kfs::boot();
+    // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
+    let mut prefs_buf = [0u8; PREFS_LEN];
+    let storage_ok = {
+        use haiku_gui::settings::Prefs;
+        use storage::Storage;
+        let mut d = storage::Disk;
+        let mut b = [0u8; 512];
+        // Le impostazioni stanno nel file system di sistema; senza, nel vecchio settore fisso.
+        let n = match kfs::read(kfs::PREFS) {
+            Some(v) => {
+                let n = v.len().min(b.len());
+                b[..n].copy_from_slice(&v[..n]);
+                n
+            }
+            None => d.load(&mut b),
+        };
+        let (mut prefs, theme) = match Prefs::decode(&b[..n]) {
+            Some(pt) => pt,
+            None => {
+                // Vecchio formato: solo il contatore (u32).
+                let mut p = Prefs::new();
+                if n == 4 {
+                    p.boots = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                }
+                (p, 0)
+            }
+        };
+        prefs.boots += 1;
+        prefs.encode(theme, &mut prefs_buf);
+        let saved = if kfs::ready() { kfs::write(kfs::PREFS, &prefs_buf) } else { d.save(&prefs_buf) };
+        console::puts(if kfs::ready() { "[ok] impostazioni su Kintsugi: avvio n. " } else { "[ok] storage: avvio n. " });
+        console::put_dec(prefs.boots);
+        console::puts(if saved { " salvato\n" } else { " NON salvato\n" });
+        saved
+    };
 
     let disk = boot.disk;
     if !disk {
@@ -146,7 +155,13 @@ pub extern "C" fn kmain() -> ! {
             let mut shell = haiku_gui::Shell::new(&ICONS, lw, lh);
             splash(&f, 60, "CARICO DOCUMENTI");
             shell.docs = docs::load();
-            let files = if disk { fs::list() } else { &[] };
+            // Documenti dal file system di sistema; al primo avvio si importano da HAIKUFS1.
+            let boot_files = if disk { fs::list() } else { &[] };
+            if kfs::ready() && kfs::fresh() && !boot_files.is_empty() {
+                let n = kfs::import(boot_files);
+                kprintln!(&alloc::format!("[ok] Kintsugi: {} documenti importati da HAIKUFS1", n));
+            }
+            let files = if kfs::ready() { kfs::documents() } else { boot_files };
             shell.mount_files(files);
             shell.load_prefs(&prefs_buf);
             shell.sys = haiku_gui::settings::SysInfo {
@@ -290,7 +305,7 @@ pub extern "C" fn kmain() -> ! {
                     use storage::Storage;
                     let mut b = [0u8; PREFS_LEN];
                     let n = shell.prefs_bytes(&mut b);
-                    let ok = storage::Disk.save(&b[..n]);
+                    let ok = if kfs::ready() { kfs::write(kfs::PREFS, &b[..n]) } else { storage::Disk.save(&b[..n]) };
                     shell.saved(ok);
                     console::puts(if ok { "[ok] impostazioni salvate\n" } else { "[errore] impostazioni non salvate\n" });
                     dirty = true;
