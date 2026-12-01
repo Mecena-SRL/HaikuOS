@@ -5,6 +5,8 @@
 pub mod layout;
 pub mod phone;
 pub mod telephony;
+pub mod ui;
 
 pub use phone::{CallState, Phone, PhoneError, Sms};
 pub use telephony::{Event, Modem, ModemError, SimModem};
+pub use ui::Ui;
