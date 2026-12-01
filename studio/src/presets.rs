@@ -90,6 +90,7 @@ pub const TILES: &[TileP] = &[
     t(b'r', "tetto", "Tetto", true, 0xB5452F),
     t(b'h', "casa", "Facciata", true, 0xD9C4A0),
     t(b'o', "pozzo", "Pozzo", true, 0x6C7A89),
+    t(b'"', "erba_alta", "Erba alta", false, 0x3E9A3A),
     t(b'x', "vuoto", "Vuoto", true, 0x0B0B12),
 ];
 
@@ -270,7 +271,97 @@ end"#),
   |~~~~~~~sssbbbsss~~~~~~~~
   |~~~~~~~~~~~~~~~~~~~~~~~~
 end"#),
+    ("percorso", r##"map {id} "Percorso" kind=regione
+  |TTTTTTTTT,,TTTTTTTTT
+  |T.......,,.......""T
+  |T.""""..,,..f..."""T
+  |T.""""..,,.....""""T
+  |T.""""..,,.........T
+  |T.......,,,,,,.....T
+  |T..f.........,.....T
+  |T""".....TT..,..f..T
+  |T""""....TT..,.....T
+  |T""""........,.""""T
+  |T.......f....,.""""T
+  |TTTTTTTTTTTTT,,TTTTT
+end"##),
+    ("centro", r#"map {id} "Centro cura" kind=edificio
+  |##########
+  |#===kk===#
+  |#==dddd==#
+  |#========#
+  |#l======l#
+  |#========#
+  |####+#####
+end"#),
 ];
+
+/// Database del preset di battaglia `mostri` (`game ... battle=mostri`): 10 elementi originali,
+/// mosse con elemento e PP, sfere e cure, 17 creature disegnate a parametri, due allenatori d'esempio.
+pub const MOSTRI: &str = r##"
+class allenatore "Allenatore" hp=20 mp=0 atk=5 def=5 mag=1 spd=5
+element brace "Brace" strong=linfa,brina,spora weak=marea,pietra color=#e8602c
+element marea "Marea" strong=brace,pietra weak=linfa,brina color=#3c8ce0
+element linfa "Linfa" strong=marea,pietra weak=brace,vento,spora color=#4caf50
+element vento "Vento" strong=linfa,spora weak=pietra,brina color=#9ad0e0
+element pietra "Pietra" strong=brace,vento,brina weak=marea,linfa color=#a08a6a
+element brina "Brina" strong=linfa,vento weak=brace,pietra color=#a8e8ff
+element lume "Lume" strong=ombra,spora weak=eco color=#f2d040
+element ombra "Ombra" strong=eco weak=lume color=#6a4a8a
+element eco "Eco" strong=lume,pietra weak=ombra color=#d07ab0
+element spora "Spora" strong=linfa,marea weak=brace,vento,lume color=#b0508a
+skill botta "Botta" kind=physical mp=0 power=40 pp=35
+skill graffio "Graffio" kind=physical mp=0 power=45 pp=30
+skill carica "Carica" kind=physical mp=0 power=60 pp=20
+skill scintilla "Scintilla" kind=physical mp=0 power=40 element=brace pp=25 effect=brucia chance=10
+skill vampata "Vampata" kind=physical mp=0 power=70 element=brace pp=15 effect=brucia chance=20
+skill spruzzo "Spruzzo" kind=physical mp=0 power=40 element=marea pp=25
+skill ondata "Ondata" kind=physical mp=0 power=70 element=marea pp=15
+skill frustata "Frustata" kind=physical mp=0 power=45 element=linfa pp=25
+skill polline "Polline" kind=physical mp=0 power=0 element=linfa pp=15 effect=sonno chance=70
+skill radici "Radici" kind=physical mp=0 power=70 element=linfa pp=15
+skill rugiada "Rugiada" kind=heal mp=0 power=40 element=linfa pp=10
+skill folata "Folata" kind=physical mp=0 power=40 element=vento pp=30
+skill mulinello "Mulinello" kind=physical mp=0 power=70 element=vento pp=15
+skill sassata "Sassata" kind=physical mp=0 power=45 element=pietra pp=25
+skill frana "Frana" kind=physical mp=0 power=75 element=pietra pp=10
+skill brezza "Brezza gelida" kind=physical mp=0 power=40 element=brina pp=25
+skill cristalli "Cristalli" kind=physical mp=0 power=70 element=brina pp=15
+skill bagliore "Bagliore" kind=physical mp=0 power=40 element=lume pp=25
+skill raggio "Raggio" kind=physical mp=0 power=75 element=lume pp=10
+skill morso_ombra "Morso d'ombra" kind=physical mp=0 power=45 element=ombra pp=25
+skill incubo "Incubo" kind=physical mp=0 power=0 element=ombra pp=15 effect=sonno chance=60
+skill strillo "Strillo" kind=physical mp=0 power=40 element=eco pp=25
+skill rimbombo "Rimbombo" kind=physical mp=0 power=70 element=eco pp=15
+skill puntura "Puntura" kind=physical mp=0 power=40 element=spora pp=25 effect=veleno chance=30
+skill spore "Spore tossiche" kind=physical mp=0 power=0 element=spora pp=20 effect=veleno chance=85
+item sfera "Sfera" kind=catch power=10 price=20 desc="Cattura le creature selvatiche."
+item sfera_oro "Sfera d'oro" kind=catch power=20 price=60 desc="Cattura con il doppio delle probabilità."
+item bacca "Bacca dolce" kind=heal power=20 price=10 desc="Cura 20 PV."
+item tonico "Tonico" kind=heal power=50 price=30 desc="Cura 50 PV."
+item erba_amara "Erba amara" kind=cure power=0 price=10 desc="Toglie veleno, sonno e bruciature."
+item elisir "Elisir" kind=mana power=10 price=40 desc="Ridà 10 PP a ogni mossa."
+item piuma "Piuma vivace" kind=revive power=50 price=60 desc="Rialza una creatura esausta."
+creature scintillo "Scintillo" element=brace hp=39 atk=56 def=43 spd=65 evolve=braciere@14 learn=botta@1,graffio@3,scintilla@6,carica@11,vampata@16 catch=45 xp=62 body=quad color=#e8602c,#ffd9a0,#2a1a10 parts=coda,fiamma,orecchie desc="La punta della coda brucia più forte quando è felice."
+creature braciere "Braciere" element=brace hp=58 atk=78 def=58 spd=80 learn=vampata@14 catch=45 xp=140 body=quad color=#c8401c,#ffcf6a,#2a1a10 parts=coda,fiamma,corna,cresta desc="Le sue corna diventano rosse prima di una lotta."
+creature gocciolo "Gocciolo" element=marea hp=44 atk=48 def=62 spd=43 evolve=marosso@14 learn=botta@1,spruzzo@6,carica@11,ondata@16 catch=45 xp=63 body=blob color=#3c8ce0,#bfe6ff,#102040 parts=pinne,cresta desc="Gocciola sempre, anche quando dorme."
+creature marosso "Marosso" element=marea hp=64 atk=68 def=80 spd=58 learn=ondata@14 catch=45 xp=142 body=biped color=#2160b0,#9fd8ff,#102040 parts=pinne,cresta,coda desc="Con la coda fa onde alte quanto un uomo."
+creature semino "Semino" element=linfa hp=45 atk=49 def=49 spd=45 evolve=radicone@14 learn=botta@1,frustata@5,polline@8,rugiada@12,radici@16 catch=45 xp=64 body=quad color=#5aae4b,#d8f0a0,#203010 parts=foglia desc="Prende il sole per ore senza muoversi."
+creature radicone "Radicone" element=linfa hp=64 atk=64 def=70 spd=58 learn=radici@14 catch=45 xp=142 body=quad color=#3d8a36,#e0c070,#203010 parts=foglia,spine,corna desc="Le radici lo tengono fermo anche nelle bufere."
+creature frullo "Frullo" element=vento hp=40 atk=45 def=40 spd=56 evolve=raffica@12 learn=botta@1,folata@4,carica@12,mulinello@15 catch=200 xp=50 body=bird color=#c8a070,#f4e4c8,#e85a2b parts=ali,cresta,coda desc="Vola in cerchio per scaldarsi le ali."
+creature raffica "Raffica" element=vento hp=60 atk=62 def=55 spd=78 learn=mulinello@15 catch=90 xp=122 body=bird color=#8a6a50,#f4e4c8,#e8c02b parts=ali,cresta,coda desc="Il battito delle sue ali piega l'erba."
+creature sassolo "Sassolo" element=pietra hp=40 atk=70 def=90 spd=20 evolve=macigno@16 learn=botta@1,sassata@5,frana@14 catch=180 xp=60 body=roccia color=#8d8070,#b8ac9c,#202020 parts=corna desc="Rotola giù dai pendii per divertimento."
+creature macigno "Macigno" element=pietra hp=70 atk=95 def=110 spd=25 learn=frana@16 catch=90 xp=150 body=roccia color=#6d6458,#a89c8c,#ff6020 parts=corna,spine desc="Pesa quanto un carro carico."
+creature brinello "Brinello" element=brina hp=50 atk=50 def=50 spd=60 learn=botta@1,brezza@5,cristalli@15 catch=120 xp=66 body=serpe color=#a8e0ff,#ffffff,#2050a0 parts=cresta,spine desc="Dove passa, l'erba si copre di brina."
+creature lucciolo "Lucciolo" element=lume hp=35 atk=45 def=40 spd=70 learn=botta@1,bagliore@4,raggio@16 catch=190 xp=54 body=bug color=#f2d040,#fff6c0,#3a3020 parts=ali,antenne desc="Di notte i boschi brillano per i suoi sciami."
+creature ombrino "Ombrino" element=ombra hp=45 atk=60 def=40 spd=72 learn=graffio@1,morso_ombra@5,incubo@9 catch=120 xp=68 body=quad color=#5a3d7a,#9a7aba,#ffd23b parts=orecchie,coda desc="Si nasconde nell'ombra degli alberi."
+creature echetto "Echetto" element=eco hp=40 atk=50 def=40 spd=65 learn=botta@1,strillo@4,rimbombo@15 catch=170 xp=56 body=biped color=#7a6a9a,#d0c0e0,#ff4060 parts=orecchie,ali desc="Ripete ogni suono che sente, ma più forte."
+creature muffolo "Muffolo" element=spora hp=50 atk=45 def=55 spd=30 learn=botta@1,puntura@4,spore@8 catch=190 xp=55 body=blob color=#f4e0c0,#e05a5a,#3a2020 parts=cappello desc="Il cappello rilascia spore quando starnutisce."
+creature spinello "Spinello" element=spora hp=45 atk=55 def=60 spd=40 learn=graffio@1,puntura@5 catch=160 xp=58 body=quad color=#8a6a3a,#e0d0b0,#202020 parts=spine,orecchie desc="Le spine pungono e fanno prudere per giorni."
+creature granchiolo "Granchiolo" element=marea hp=45 atk=65 def=75 spd=35 learn=graffio@1,spruzzo@5,ondata@15 catch=150 xp=62 body=bug color=#e06a4a,#f8d0b0,#202020 parts=guscio,chele,antenne desc="Cammina di lato per non perdere di vista il mare."
+trainer tito "Tito il pescatore" team=frullo:4,granchiolo:4 reward=60 look=marinaio lose="Il mare mi aspetta."
+trainer lina "Lina l'esploratrice" team=muffolo:6,lucciolo:6 reward=90 look=eroina lose="Torno a esplorare."
+"##;
 
 /// Testo della mappa modello `name` con identificatore `id`.
 pub fn map_template(name: &str, id: &str) -> Option<String> {

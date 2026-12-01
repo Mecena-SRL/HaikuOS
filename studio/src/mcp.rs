@@ -101,8 +101,8 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_presets",
-        desc: "Aggiunge il database pronto (classi, abilità, oggetti, nemici, gruppi); le voci con lo stesso id già presenti non si toccano. / Add the ready-made database; existing ids are kept.",
-        schema: r#"{"type":"object","properties":{"what":{"type":"string","enum":["database"],"default":"database"}}}"#,
+        desc: "Aggiunge il database pronto: `database` (classi, abilità, oggetti, nemici, gruppi) o `mostri` (elementi, mosse, sfere, 17 creature, allenatori; poi game battle=mostri). Le voci con lo stesso id già presenti non si toccano. / Add a ready-made database (`database` or `mostri`); existing ids are kept.",
+        schema: r#"{"type":"object","properties":{"what":{"type":"string","enum":["database","mostri"],"default":"database"}}}"#,
         run: Run::Edit(add_presets),
     },
     Tool {
@@ -363,6 +363,11 @@ fn ids(p: &Project, kind: &str) -> Vec<String> {
         "event" => v(&p.events),
         "cutscene" => v(&p.cutscenes),
         "block" => v(&p.pieces),
+        "sound" => v(&p.sounds),
+        "song" => v(&p.songs),
+        "element" => v(&p.elements),
+        "creature" => v(&p.creatures),
+        "trainer" => v(&p.trainers),
         _ => Vec::new(),
     }
 }
@@ -376,7 +381,7 @@ Blocks (actor, doc/lore, map, event, cutscene) close with `end`. Ids: letters, d
 Lists are comma-separated without spaces (party=a,b). Game text is usually Italian.
 
 ENTRIES
-game "Title" start=MAP:X,Y battle=turni|atb gold=N party=ACTOR,... intro=CUTSCENE
+game "Title" start=MAP:X,Y battle=turni|atb|mostri gold=N party=ACTOR,... intro=CUTSCENE
   + style=STYLE on the game line: graphics of the whole game, era-inspired (default vettoriale = smooth, full res).
     8bit 256x240 flat 54-color palette, scanlines | gb 160x144 four greens | gbc 160x144 pastel
     16bit 256x224 15-bit color, blue windows, scanlines | gba 240x160 vivid | 32bit 320x240 dithered, wobbly vertices
@@ -450,6 +455,26 @@ WORKFLOW
 6. Use `parent=` to build the world tree (mondo > regione > citta > edificio > stanza).
 7. The game needs an ending: an event or cutscene reachable from the start must run `win`.
 8. Story flags: `set` switches and `if sw`; hide/show npcs with if=/unless= on things.
+
+MONSTER COLLECTOR (game ... battle=mostri; `add_presets what=mostri` gives a ready database)
+1 vs 1 turn battles, team of up to 6 creatures (rest in the box), 4 moves with PP, elements, levels/XP,
+evolution, moves learned by level, status (veleno, sonno, brucia), catching, running, trainers.
+element ID "Name" strong=EL,EL weak=EL [color=#rrggbb]     attacks of ID do x2 to strong, x1/2 to weak
+skill ID "Name" kind=physical|heal power=N element=EL pp=N [effect=veleno|sonno|brucia chance=%]
+    power=0 + effect = status move (chance = accuracy); kind=heal heals power% of max HP
+creature ID "Name" element=EL hp= atk= def= spd= [evolve=ID@LV] learn=SKILL@LV,SKILL@LV catch=1-255 xp=N
+    body=blob|quad|bird|biped|serpe|bug|roccia color=#body,#belly,#eyes parts=corna,ali,coda,fiamma,
+    foglia,pinne,orecchie,spine,antenne,cappello,cresta,guscio,chele [desc="dex text"]
+    (drawn from these parameters: a new species is one line)
+trainer ID "Name" team=CREATURE:LV,CREATURE:LV reward=GOLD look=LOOK lose="line when beaten"
+item ID "Name" kind=catch power=10 (20 = double odds) | kind=cure (status) | heal | revive | mana (= PP)
+map ... wild=CREATURE:MIN-MAX,CREATURE:LV [rate=0-255, default 24]   wild creatures on tall grass `"`
+commands: trainer ID (battle; if you lose the event stops and you wake at the last heal spot, so put
+    `set beaten_x on` right after it) | givemon CREATURE LV | box (storage screen) | heal (heals the
+    creatures too and remembers the spot)
+conditions: if mon CREATURE (in team or box) | if caught N (species caught)
+Starter choice: ask "..." "A" "B" "C" then `if choice 0` givemon ... Esc opens Team/Dex/Bag/Save.
+Set game style=gba for the 32-bit handheld look. Playtest step `wild CREATURE LV` starts a wild battle.
 "#;
 
 fn guide(_: &Project, _: &Value) -> Result<String, String> {
@@ -472,6 +497,12 @@ pub fn presets_text() -> String {
     s.push_str("\nDATABASE (add_presets):\n");
     if let Ok(db) = format::parse(presets::DATABASE) {
         for k in ["class", "skill", "item", "enemy", "troop"] {
+            s.push_str(&format!("  {k}: {}\n", ids(&db, k).join(", ")));
+        }
+    }
+    s.push_str("MOSTRI (add_presets what=mostri):\n");
+    if let Ok(db) = format::parse(presets::MOSTRI) {
+        for k in ["element", "skill", "item", "creature", "trainer"] {
             s.push_str(&format!("  {k}: {}\n", ids(&db, k).join(", ")));
         }
     }
@@ -711,10 +742,12 @@ fn new_map(p: &mut Project, a: &Value) -> Result<String, String> {
 
 fn add_presets(p: &mut Project, a: &Value) -> Result<String, String> {
     let what = opt(a, "what").unwrap_or("database");
-    if what != "database" {
-        return Err(format!("'{what}' sconosciuto: database (per le mappe usa new_map template=)"));
-    }
-    let db = format::parse(presets::DATABASE).map_err(|e| e.msg)?;
+    let src = match what {
+        "database" => presets::DATABASE,
+        "mostri" => presets::MOSTRI,
+        _ => return Err(format!("'{what}' sconosciuto: database, mostri (per le mappe usa new_map template=)")),
+    };
+    let db = format::parse(src).map_err(|e| e.msg)?;
     let (mut added, mut kept) = (0, 0);
     fn add<T: Named + Clone>(to: &mut Vec<T>, from: &[T], added: &mut usize, kept: &mut usize) {
         for e in from {
@@ -731,6 +764,9 @@ fn add_presets(p: &mut Project, a: &Value) -> Result<String, String> {
     add(&mut p.items, &db.items, &mut added, &mut kept);
     add(&mut p.enemies, &db.enemies, &mut added, &mut kept);
     add(&mut p.troops, &db.troops, &mut added, &mut kept);
+    add(&mut p.elements, &db.elements, &mut added, &mut kept);
+    add(&mut p.creatures, &db.creatures, &mut added, &mut kept);
+    add(&mut p.trainers, &db.trainers, &mut added, &mut kept);
     Ok(format!("Database preset: {added} voci aggiunte, {kept} già presenti (non toccate)."))
 }
 

@@ -237,6 +237,8 @@ pub enum Mode {
     Wait(u16),
     /// Dissolvenza in corso: `true` = verso il chiaro.
     Fade(bool),
+    /// Preset `mostri`: battaglia, menu delle creature, deposito (vedi `monster.rs`).
+    Mon(Box<crate::monster::Screen>),
     Won,
     Lost,
 }
@@ -281,6 +283,8 @@ pub struct Play {
     pub sfx: Vec<String>,
     /// Buffer dello stile retro (vedi `style.rs`), allocato al primo disegno e riusato.
     pub screen: core::cell::RefCell<crate::style::Screen>,
+    /// Preset `mostri`: squadra, deposito, bestiario.
+    pub mons: crate::monster::Owner,
 }
 
 fn back(d: Dir) -> Dir {
@@ -345,6 +349,7 @@ impl Play {
             music: String::new(),
             sfx: Vec::new(),
             screen: Default::default(),
+            mons: Default::default(),
         }
     }
 
@@ -517,6 +522,7 @@ impl Play {
                 b.tick(&self.proj);
                 self.battle_over();
             }
+            Mode::Mon(_) => crate::monster::tick(self),
             _ => {}
         }
         self.advance();
@@ -577,6 +583,9 @@ impl Play {
                 _ => {}
             }
         }
+        if crate::monster::grass(self) {
+            return;
+        }
         let m = self.cur_map();
         if self.encounters && m.rate > 0 && !m.troop.is_empty() {
             let (rate, troop) = (m.rate as u32, m.troop.clone());
@@ -612,6 +621,7 @@ impl Play {
             }
             Mode::Menu(_) => self.menu_key(k),
             Mode::Shop(_) => self.shop_key(k),
+            Mode::Mon(_) => crate::monster::key(self, k),
             Mode::Battle(b) => {
                 b.key(&self.proj, k);
                 self.battle_over();
@@ -635,6 +645,7 @@ impl Play {
             Key::Left => Dir::Left,
             Key::Right => Dir::Right,
             Key::Ok => return self.interact(),
+            Key::Menu if crate::monster::on(self) => return crate::monster::open_menu(self),
             Key::Menu => {
                 self.mode = Mode::Menu(Menu::default());
                 return;
@@ -868,6 +879,7 @@ impl Play {
                 }
             }
         }
+        crate::monster::save(self, &mut o);
         o
     }
 
@@ -910,6 +922,7 @@ impl Play {
                     let e = p.ents.get_mut(m)?.get_mut(n(2)? as usize)?;
                     (e.x, e.y, e.dir, e.vis, e.opened) = (n(3)? as u16, n(4)? as u16, dir_parse(w.get(5)?), n(6)? as u8, n(7)? != 0);
                 }
+                _ if crate::monster::load_line(&mut p, &w) => {}
                 _ => return None,
             }
         }
@@ -932,6 +945,7 @@ impl Play {
             Mode::Battle(_) => "battaglia",
             Mode::Wait(_) => "attesa",
             Mode::Fade(_) => "dissolvenza",
+            Mode::Mon(s) => crate::monster::mode_name(s),
             Mode::Won => "vittoria",
             Mode::Lost => "game over",
         };
@@ -1009,6 +1023,7 @@ impl Play {
                 if h.armor.is_empty() { "-".into() } else { item(&h.armor) }
             );
         }
+        crate::monster::describe(self, &mut o);
         let _ = writeln!(o, "oro: {}", self.gold);
         let bag: Vec<String> = self.bag.iter().map(|(i, n)| format!("{} x{n}", item(i))).collect();
         let _ = writeln!(o, "borsa: {}", if bag.is_empty() { "-".into() } else { bag.join(", ") });

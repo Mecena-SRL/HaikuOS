@@ -13,6 +13,8 @@ pub mod editor;
 pub mod format;
 pub mod layers;
 pub mod model;
+pub mod monster;
+pub mod monview;
 pub mod play;
 pub mod presets;
 pub mod script;

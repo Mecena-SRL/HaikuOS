@@ -66,6 +66,11 @@ pub fn draw<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
 fn frame<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
     match &g.mode {
         Mode::Battle(b) => battle(s, g, b, w, h),
+        Mode::Mon(m) if matches!(**m, crate::monster::Screen::Duel(_)) => {
+            if let crate::monster::Screen::Duel(d) = &**m {
+                crate::monview::duel(s, g, d, w, h);
+            }
+        }
         Mode::Won => ending(s, g, w, h, true),
         Mode::Lost => ending(s, g, w, h, false),
         _ => {
@@ -75,6 +80,7 @@ fn frame<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
                 world(s, g, w, h);
             }
             overlay(s, g, w, h);
+            crate::monview::overlay(s, g, w, h);
         }
     }
     if g.fade > 0 {

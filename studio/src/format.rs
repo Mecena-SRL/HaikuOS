@@ -294,7 +294,8 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
                 g.battle = match s {
                     "turni" => BattleKind::Turni,
                     "atb" => BattleKind::Atb,
-                    _ => return Err(format!("battle: '{s}' non è un preset (turni, atb)")),
+                    "mostri" => BattleKind::Mostri,
+                    _ => return Err(format!("battle: '{s}' non è un preset (turni, atb, mostri)")),
                 };
             }
             g.gold = l.n("gold", g.gold as i32)?.max(0) as u32;
@@ -373,7 +374,9 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
                 "weapon" => ItemKind::Weapon,
                 "armor" => ItemKind::Armor,
                 "key" => ItemKind::Key,
-                o => return Err(format!("item kind: '{o}' (heal, mana, revive, weapon, armor, key)")),
+                "catch" => ItemKind::Catch,
+                "cure" => ItemKind::Cure,
+                o => return Err(format!("item kind: '{o}' (heal, mana, revive, weapon, armor, key, catch, cure)")),
             };
             let it = Item { id: id()?, name: name(l.p(1)), kind, power: l.n("power", 0)?, price: l.n("price", 0)?.max(0) as u32, desc: l.s("desc") };
             upsert(&mut p.items, it);
@@ -386,7 +389,10 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
                 o => return Err(format!("skill kind: '{o}' (physical, magic, heal)")),
             };
             let all = l.pos.iter().skip(3).any(|s| s == "all") || l.get("target") == Some("all");
-            upsert(&mut p.skills, Skill { id: id()?, name: name(l.p(1)), kind, mp: l.n("mp", 0)?, power: l.n("power", 10)?, all });
+            let effect = status(l.get("effect").unwrap_or(""))?;
+            let chance = l.n("chance", if effect == Status::None { 0 } else { 100 })?.clamp(0, 100) as u8;
+            let sk = Skill { id: id()?, name: name(l.p(1)), kind, mp: l.n("mp", 0)?, power: l.n("power", 10)?, all, element: l.s("element"), pp: l.n("pp", 0)?.clamp(0, 99) as u8, effect, chance };
+            upsert(&mut p.skills, sk);
         }
         "enemy" => {
             let e = Enemy {
@@ -411,6 +417,55 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
                 return Err("troop: serve almeno un nemico".into());
             }
             upsert(&mut p.troops, t);
+        }
+        "element" => {
+            let c = match l.get("color") {
+                Some(s) => color(s)?,
+                None => 0,
+            };
+            upsert(&mut p.elements, Element { id: id()?, name: name(l.p(1)), strong: l.list("strong"), weak: l.list("weak"), color: c });
+        }
+        "creature" => {
+            let (evolve, evolve_lv) = match l.get("evolve") {
+                Some(v) => at(v)?,
+                None => (String::new(), 0),
+            };
+            let mut learn = Vec::new();
+            for v in l.list("learn") {
+                learn.push(at(&v)?);
+            }
+            let mut colors = [0; 3];
+            for (k, c) in l.list("color").iter().zip(colors.iter_mut()) {
+                *c = color(k)?;
+            }
+            let c = Creature {
+                id: id()?,
+                name: name(l.p(1)),
+                element: l.s("element"),
+                hp: l.n("hp", 40)?.clamp(1, 255),
+                atk: l.n("atk", 40)?.clamp(1, 255),
+                def: l.n("def", 40)?.clamp(1, 255),
+                spd: l.n("spd", 40)?.clamp(1, 255),
+                evolve,
+                evolve_lv,
+                learn,
+                catch: l.n("catch", 120)?.clamp(1, 255) as u8,
+                xp: l.n("xp", 60)?.max(1) as u32,
+                body: l.get("body").unwrap_or("blob").into(),
+                colors,
+                parts: l.list("parts"),
+                desc: l.s("desc"),
+            };
+            upsert(&mut p.creatures, c);
+        }
+        "trainer" => {
+            let mut team = Vec::new();
+            for v in l.list("team") {
+                let (a, b) = v.split_once(':').ok_or_else(|| format!("team: '{v}' (serve creatura:livello)"))?;
+                team.push((a.into(), num::<u8>(b, "livello")?.clamp(1, 100)));
+            }
+            let t = Trainer { id: id()?, name: name(l.p(1)), team, reward: l.n("reward", 0)?.max(0) as u32, look: l.s("look"), lose: l.s("lose") };
+            upsert(&mut p.trainers, t);
         }
         "doc" | "lore" => {
             let kind = if l.p(0) == "lore" { "lore".into() } else { l.get("kind").unwrap_or("note").into() };
@@ -438,6 +493,7 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
                 rate: l.n("rate", 0)?.clamp(0, 255) as u8,
                 on_enter: l.s("enter"),
                 music: l.s("music"),
+                wild: wild(&l.list("wild"))?,
                 ..Default::default()
             };
             *b = Block::Map(false, upsert(&mut p.maps, m), Vec::new(), Vec::new());
@@ -492,6 +548,35 @@ fn thing(l: Line) -> Result<Thing, String> {
         o => return Err(format!("oggetto di mappa sconosciuto '{o}' (npc, door, chest, sign, trigger)")),
     };
     Ok(Thing { id: l.s("id"), x, y, kind, if_sw: l.s("if"), unless_sw: l.s("unless") })
+}
+
+/// `id@livello` (evoluzioni e mosse imparate).
+fn at(v: &str) -> Result<(String, u8), String> {
+    let (a, b) = v.split_once('@').ok_or_else(|| format!("'{v}': serve id@livello"))?;
+    Ok((a.into(), num::<u8>(b, "livello")?.clamp(1, 100)))
+}
+
+/// `creatura:min-max` o `creatura:livello`.
+fn wild(v: &[String]) -> Result<Vec<(String, u8, u8)>, String> {
+    let mut out = Vec::new();
+    for e in v {
+        let (a, r) = e.split_once(':').ok_or_else(|| format!("wild: '{e}' (serve creatura:min-max)"))?;
+        let (lo, hi) = r.split_once('-').unwrap_or((r, r));
+        let lo = num::<u8>(lo, "livello")?.clamp(1, 100);
+        let hi = num::<u8>(hi, "livello")?.clamp(lo, 100);
+        out.push((a.into(), lo, hi));
+    }
+    Ok(out)
+}
+
+pub const STATUSES: [(&str, Status); 4] = [("", Status::None), ("veleno", Status::Veleno), ("sonno", Status::Sonno), ("brucia", Status::Brucia)];
+
+pub fn status(s: &str) -> Result<Status, String> {
+    STATUSES.iter().find(|x| x.0 == s).map(|x| x.1).ok_or_else(|| format!("effect: '{s}' (veleno, sonno, brucia)"))
+}
+
+pub fn status_text(st: Status) -> &'static str {
+    STATUSES.iter().find(|x| x.1 == st).map(|x| x.0).unwrap_or("")
 }
 
 pub fn view(s: &str) -> Result<View, String> {
@@ -581,7 +666,9 @@ fn cond(w: &[String]) -> Result<(Cond, bool), String> {
         "choice" => Cond::Choice(num(a(1), "scelta")?),
         "gold" => Cond::Gold(num(a(1), "oro")?),
         "party" => Cond::Party(need(1)?),
-        o => return Err(format!("if: condizione '{o}' (sw, var, item, choice, gold, party)")),
+        "mon" => Cond::Mon(need(1)?),
+        "caught" => Cond::Caught(num(a(1), "numero")?),
+        o => return Err(format!("if: condizione '{o}' (sw, var, item, choice, gold, party, mon, caught)")),
     };
     Ok((c, not))
 }
@@ -675,6 +762,9 @@ fn cmd(v: &mut Vec<Cmd>, stack: &mut Vec<usize>, w: &[String]) -> Result<(), Str
         "play" => Cmd::Play(need(1)?),
         "win" => Cmd::Win,
         "lose" => Cmd::Lose,
+        "trainer" => Cmd::Trainer(need(1)?),
+        "givemon" => Cmd::GiveMon(need(1)?, if a(2).is_empty() { 5 } else { num::<u8>(a(2), "livello")?.clamp(1, 100) }),
+        "box" => Cmd::Depot,
         o => return Err(format!("comando sconosciuto '{o}'")),
     };
     v.push(c);
@@ -727,7 +817,12 @@ fn list(v: &[String]) -> String {
 }
 
 pub fn write_game(o: &mut String, g: &Game) {
-    let _ = write!(o, "game {} start={} battle={} gold={}", q(&g.title), loc(&g.start), if g.battle == BattleKind::Atb { "atb" } else { "turni" }, g.gold);
+    let b = match g.battle {
+        BattleKind::Turni => "turni",
+        BattleKind::Atb => "atb",
+        BattleKind::Mostri => "mostri",
+    };
+    let _ = write!(o, "game {} start={} battle={b} gold={}", q(&g.title), loc(&g.start), g.gold);
     kv(o, "party", &list(&g.party));
     kv(o, "intro", &g.intro);
     if g.style != Style::Vettoriale {
@@ -790,6 +885,8 @@ pub fn item_kind(k: ItemKind) -> &'static str {
         ItemKind::Weapon => "weapon",
         ItemKind::Armor => "armor",
         ItemKind::Key => "key",
+        ItemKind::Catch => "catch",
+        ItemKind::Cure => "cure",
     }
 }
 
@@ -807,7 +904,61 @@ pub fn write_skill(o: &mut String, s: &Skill) {
         SkillKind::Magic => "magic",
         SkillKind::Heal => "heal",
     };
-    let _ = writeln!(o, "skill {} {} kind={} mp={} power={}{}", s.id, q(&s.name), k, s.mp, s.power, if s.all { " target=all" } else { "" });
+    let _ = write!(o, "skill {} {} kind={} mp={} power={}{}", s.id, q(&s.name), k, s.mp, s.power, if s.all { " target=all" } else { "" });
+    kv(o, "element", &s.element);
+    if s.pp > 0 {
+        let _ = write!(o, " pp={}", s.pp);
+    }
+    if s.effect != Status::None {
+        let _ = write!(o, " effect={} chance={}", status_text(s.effect), s.chance);
+    }
+    o.push('\n');
+}
+
+pub fn write_element(o: &mut String, e: &Element) {
+    let _ = write!(o, "element {} {}", e.id, q(&e.name));
+    kv(o, "strong", &list(&e.strong));
+    kv(o, "weak", &list(&e.weak));
+    if e.color != 0 {
+        let _ = write!(o, " color={}", hex(e.color));
+    }
+    o.push('\n');
+}
+
+pub fn write_creature(o: &mut String, c: &Creature) {
+    let _ = write!(o, "creature {} {}", c.id, q(&c.name));
+    kv(o, "element", &c.element);
+    let _ = write!(o, " hp={} atk={} def={} spd={}", c.hp, c.atk, c.def, c.spd);
+    if !c.evolve.is_empty() {
+        let _ = write!(o, " evolve={}@{}", c.evolve, c.evolve_lv);
+    }
+    let learn: Vec<String> = c.learn.iter().map(|(m, l)| format!("{m}@{l}")).collect();
+    kv(o, "learn", &list(&learn));
+    let _ = write!(o, " catch={} xp={} body={}", c.catch, c.xp, word(&c.body));
+    let n = c.colors.iter().rposition(|&c| c != 0).map(|i| i + 1).unwrap_or(0);
+    if n > 0 {
+        let cs: Vec<String> = c.colors[..n].iter().map(|&c| hex(c)).collect();
+        let _ = write!(o, " color={}", cs.join(","));
+    }
+    kv(o, "parts", &list(&c.parts));
+    if !c.desc.is_empty() {
+        let _ = write!(o, " desc={}", q(&c.desc));
+    }
+    o.push('\n');
+}
+
+pub fn write_trainer(o: &mut String, t: &Trainer) {
+    let team: Vec<String> = t.team.iter().map(|(m, l)| format!("{m}:{l}")).collect();
+    let _ = write!(o, "trainer {} {}", t.id, q(&t.name));
+    kv(o, "team", &list(&team));
+    if t.reward > 0 {
+        let _ = write!(o, " reward={}", t.reward);
+    }
+    kv(o, "look", &t.look);
+    if !t.lose.is_empty() {
+        let _ = write!(o, " lose={}", q(&t.lose));
+    }
+    o.push('\n');
 }
 
 pub fn write_enemy(o: &mut String, e: &Enemy) {
@@ -884,6 +1035,8 @@ pub fn write_map(o: &mut String, m: &Map) {
         let _ = write!(o, " rate={}", m.rate);
     }
     kv(o, "enter", &m.on_enter);
+    let w: Vec<String> = m.wild.iter().map(|(c, a, b)| if a == b { format!("{c}:{a}") } else { format!("{c}:{a}-{b}") }).collect();
+    kv(o, "wild", &list(&w));
     o.push('\n');
     write_rows(o, m.w, &m.tiles, &m.over);
     for t in &m.things {
@@ -954,6 +1107,8 @@ fn cond_text(c: &Cond, not: bool) -> String {
         Cond::Choice(k) => format!("{n}choice {k}"),
         Cond::Gold(g) => format!("{n}gold {g}"),
         Cond::Party(a) => format!("{n}party {a}"),
+        Cond::Mon(a) => format!("{n}mon {a}"),
+        Cond::Caught(k) => format!("{n}caught {k}"),
     }
 }
 
@@ -1013,6 +1168,9 @@ pub fn cmd_text(c: &Cmd) -> String {
         Cmd::Play(c) => format!("play {c}"),
         Cmd::Win => "win".into(),
         Cmd::Lose => "lose".into(),
+        Cmd::Trainer(t) => format!("trainer {t}"),
+        Cmd::GiveMon(c, l) => format!("givemon {c} {l}"),
+        Cmd::Depot => "box".into(),
     }
 }
 
@@ -1056,6 +1214,10 @@ pub fn write(p: &Project) -> String {
     p.items.iter().for_each(|t| write_item(&mut o, t));
     p.enemies.iter().for_each(|t| write_enemy(&mut o, t));
     p.troops.iter().for_each(|t| write_troop(&mut o, t));
+    sec(&mut o, "Mostri", p.elements.is_empty() && p.creatures.is_empty() && p.trainers.is_empty());
+    p.elements.iter().for_each(|t| write_element(&mut o, t));
+    p.creatures.iter().for_each(|t| write_creature(&mut o, t));
+    p.trainers.iter().for_each(|t| write_trainer(&mut o, t));
     sec(&mut o, "Suoni e musica", p.sounds.is_empty() && p.songs.is_empty());
     p.sounds.iter().for_each(|t| write_sound(&mut o, t));
     p.songs.iter().for_each(|t| write_song(&mut o, t));
@@ -1073,7 +1235,8 @@ pub fn write(p: &Project) -> String {
 }
 
 /// Tipi di voce per `entry` e `remove`.
-pub const KINDS: [&str; 15] = ["tile", "look", "class", "actor", "item", "skill", "enemy", "troop", "doc", "map", "event", "cutscene", "block", "sound", "song"];
+pub const KINDS: [&str; 18] =
+    ["tile", "look", "class", "actor", "item", "skill", "enemy", "troop", "doc", "map", "event", "cutscene", "block", "sound", "song", "element", "creature", "trainer"];
 
 /// Testo di una sola voce (per l'editor e per MCP).
 pub fn entry(p: &Project, kind: &str, id: &str) -> Option<String> {
@@ -1098,6 +1261,9 @@ pub fn entry(p: &Project, kind: &str, id: &str) -> Option<String> {
         "block" => one!(p.pieces, write_piece),
         "sound" => one!(p.sounds, write_sound),
         "song" => one!(p.songs, write_song),
+        "element" => one!(p.elements, write_element),
+        "creature" => one!(p.creatures, write_creature),
+        "trainer" => one!(p.trainers, write_trainer),
         "event" => write_script(&mut o, "event", get(&p.events, id)?),
         "cutscene" => write_script(&mut o, "cutscene", get(&p.cutscenes, id)?),
         _ => return None,
@@ -1134,6 +1300,9 @@ pub fn remove(p: &mut Project, kind: &str, id: &str) -> bool {
         "block" => rm(&mut p.pieces, id),
         "sound" => rm(&mut p.sounds, id),
         "song" => rm(&mut p.songs, id),
+        "element" => rm(&mut p.elements, id),
+        "creature" => rm(&mut p.creatures, id),
+        "trainer" => rm(&mut p.trainers, id),
         "event" => rm(&mut p.events, id),
         "cutscene" => rm(&mut p.cutscenes, id),
         _ => false,
@@ -1249,6 +1418,50 @@ end
         assert_eq!(m.tile(2, 2), Some(b'+'));
         assert_eq!(m.over_at(1, 1), Some(b'r'));
         assert!(crate::presets::PIECES.iter().all(|x| crate::presets::piece(x.0).is_some()));
+    }
+
+    #[test]
+    fn mostri_roundtrip() {
+        let src = r#"game "M" start=m:0,0 battle=mostri style=gba
+element brace "Brace" strong=linfa,brina weak=marea color=#e8602c
+element linfa "Linfa" strong=marea weak=brace
+skill braci "Braci" kind=physical mp=0 power=40 element=brace pp=25 effect=brucia chance=10
+skill polline "Polline" kind=physical mp=0 power=0 element=linfa pp=15 effect=sonno chance=75
+item sfera "Sfera" kind=catch power=10 price=20
+item erba "Erba amara" kind=cure power=0 price=10
+creature fiammo "Fiammo" element=brace hp=45 atk=52 def=43 spd=60 evolve=fiammone@16 learn=braci@1,polline@7 catch=45 xp=62 body=quad color=#e8602c,#ffd23b parts=corna,coda desc="Coda accesa."
+creature fiammone "Fiammone" element=brace hp=70 atk=80 def=60 spd=70
+trainer zeno "Zeno" team=fiammo:5,fiammone:7 reward=120 look=eroe lose="Uffa!"
+map m "M" wild=fiammo:2-4,fiammone:9
+  |..""..
+end
+event e
+  if mon fiammo
+    givemon fiammone 9
+  end
+  if not caught 3
+    trainer zeno
+  end
+  box
+end
+"#;
+        let p = parse(src).unwrap();
+        assert_eq!(p.game.battle, BattleKind::Mostri);
+        let c = p.creature("fiammo").unwrap();
+        assert_eq!((c.evolve.as_str(), c.evolve_lv, c.learn[1].1, c.colors[1]), ("fiammone", 16, 7, 0xffd23b));
+        assert_eq!(p.creature("fiammone").unwrap().body, "blob");
+        assert_eq!(p.trainer("zeno").unwrap().team[1], ("fiammone".into(), 7));
+        assert_eq!(p.maps[0].wild, alloc::vec![("fiammo".into(), 2, 4), ("fiammone".into(), 9, 9)]);
+        assert_eq!(p.maps[0].tile(2, 0), Some(b'"'));
+        assert_eq!(p.skills[1].effect, Status::Sonno);
+        assert_eq!(p.items[0].kind, ItemKind::Catch);
+        assert_eq!(p.events[0].cmds[1], Cmd::GiveMon("fiammone".into(), 9));
+        assert_eq!(p.events[0].cmds.last(), Some(&Cmd::Depot));
+        let w = write(&p);
+        assert_eq!(parse(&w).unwrap(), p, "{w}");
+        assert_eq!(write(&parse(&w).unwrap()), w);
+        assert!(entry(&p, "creature", "fiammo").unwrap().contains("evolve=fiammone@16"));
+        assert!(parse("creature x \"X\" evolve=y").is_err());
     }
 
     #[test]

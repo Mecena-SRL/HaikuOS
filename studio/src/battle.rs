@@ -217,7 +217,7 @@ impl Battle {
             return None;
         }
         let mut b = Battle {
-            kind: proj.game.battle,
+            kind: if proj.game.battle == BattleKind::Atb { BattleKind::Atb } else { BattleKind::Turni },
             troop: troop.into(),
             units,
             heroes,
@@ -419,7 +419,7 @@ impl Battle {
 
     fn commit(&mut self, proj: &Project, hero: usize, act: Act) {
         match self.kind {
-            BattleKind::Turni => {
+            BattleKind::Turni | BattleKind::Mostri => {
                 self.plans.push((hero, act));
                 match (hero + 1..self.heroes).find(|&i| self.units[i].alive()) {
                     Some(h) => self.phase = Phase::Cmd { hero: h, cur: 0 },
@@ -484,7 +484,7 @@ impl Battle {
             return; // menu aperto: in ATB il tempo è fermo
         }
         match self.kind {
-            BattleKind::Turni => {
+            BattleKind::Turni | BattleKind::Mostri => {
                 self.round += 1;
                 if let Some(hero) = self.first_hero() {
                     self.phase = Phase::Cmd { hero, cur: 0 };

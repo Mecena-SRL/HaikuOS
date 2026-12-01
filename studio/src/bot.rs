@@ -27,6 +27,10 @@ pub fn settle(p: &mut Play) -> bool {
         }
         match p.mode {
             Mode::Battle(_) => fight(p),
+            Mode::Mon(_) => {
+                let k = crate::monster::auto(p);
+                p.key(k);
+            }
             Mode::Message { .. } | Mode::Choice { .. } => p.key(Key::Ok),
             Mode::Menu(_) | Mode::Shop(_) => p.key(Key::Cancel),
             _ => {}
@@ -180,7 +184,7 @@ pub fn talk(p: &mut Play, x: i32, y: i32) -> Result<(), String> {
 }
 
 /// Esegue un passo testuale. Passi: `goto X Y`, `talk X Y`, `key up|down|left|right|ok|cancel|menu`,
-/// `wait N` (tick), `settle`.
+/// `wait N` (tick), `settle`, `wild CREATURA LIVELLO` (incontro selvatico, preset mostri).
 pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
     let w: alloc::vec::Vec<&str> = line.split_whitespace().collect();
     let n = |i: usize| -> Result<i32, String> { w.get(i).and_then(|s| s.parse().ok()).ok_or_else(|| format!("'{line}': numero mancante")) };
@@ -195,6 +199,10 @@ pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
             Ok(())
         }
         Some("settle") => settle(p).then_some(()).ok_or_else(|| "il gioco non si ferma".into()),
+        Some("wild") => {
+            crate::monster::start_wild(p, w.get(1).copied().unwrap_or(""), n(2)? as u8);
+            Ok(())
+        }
         Some("key") => {
             let k = match w.get(1).copied() {
                 Some("up") => Key::Up,
@@ -210,6 +218,6 @@ pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
             p.tick();
             Ok(())
         }
-        Some(o) => Err(format!("passo sconosciuto '{o}' (goto, talk, key, wait, settle)")),
+        Some(o) => Err(format!("passo sconosciuto '{o}' (goto, talk, key, wait, settle, wild)")),
     }
 }

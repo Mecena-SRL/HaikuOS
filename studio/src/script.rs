@@ -82,6 +82,7 @@ impl Play {
             Cond::Choice(k) => self.vm.choice == *k,
             Cond::Gold(g) => self.gold >= *g,
             Cond::Party(a) => self.party.iter().any(|h| h.id == *a),
+            Cond::Mon(_) | Cond::Caught(_) => crate::monster::test(self, c),
         }
     }
 
@@ -137,7 +138,11 @@ impl Play {
                     h.hp = h.max_hp;
                     h.mp = h.max_mp;
                 }
+                crate::monster::heal_all(self);
             }
+            Cmd::Trainer(t) => crate::monster::start_trainer(self, &t),
+            Cmd::GiveMon(c, lv) => crate::monster::give(self, &c, lv),
+            Cmd::Depot => crate::monster::open_depot(self),
             Cmd::Shop(items) => self.mode = Mode::Shop(Shop { items, ..Default::default() }),
             Cmd::Wait(n) => {
                 if n > 0 {
