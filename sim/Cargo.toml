@@ -6,6 +6,8 @@ publish = false
 
 [dependencies]
 haiku-mk = { path = "../mk" }
+# Fusion GPU: coordinatore di più dispositivi (docs/fusion-gpu.md).
+haiku-fusion = { path = "../fusion" }
 ascon-aead = { version = "0.6", optional = true }
 
 [features]

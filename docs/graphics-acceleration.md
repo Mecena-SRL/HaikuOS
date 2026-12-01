@@ -54,3 +54,5 @@ Nota: le fasi 0–2 non richiedono documentazione proprietaria. La fase 3 dipend
 - [OSDev: Native Intel graphics](https://wiki.osdev.org/Native_Intel_graphics)
 - [virtio-gpu: specifica OASIS (lista virtio-dev)](https://lists.oasis-open.org/archives/virtio-dev/202206/msg00056.html)
 - [Linux GPU Driver Developer's Guide](https://docs.kernel.org/7.1/gpu/index.html)
+
+Nota: l'uso di più GPU insieme (a livello di lavori, non dentro un fotogramma) è in [fusion-gpu.md](fusion-gpu.md).
