@@ -6,6 +6,7 @@ use haiku_gui::layout::Rect as GRect;
 use haiku_gui::render::Canvas;
 use haiku_gui::Tok;
 use web::css::values::Color;
+use web::image::ImageCache;
 use web::layout::{BulletKind, Item, Page};
 
 fn rgb(c: Color) -> u32 {
@@ -18,7 +19,7 @@ fn set_ink(s: &mut RgbSurface, c: Color) {
 }
 
 /// Disegna `page` in `area` (px dello schermo) a partire da `scroll` (px CSS) con fattore `zoom`.
-pub fn paint_page(s: &mut RgbSurface, page: &Page, area: GRect, scroll: f32, zoom: f32) {
+pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: GRect, scroll: f32, zoom: f32) {
     let saved_clip = s.clip;
     s.clip = area;
     let tx = |x: f32| area.x + crate::rnd(x * zoom);
@@ -89,11 +90,17 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, area: GRect, scroll: f32, zoo
                     }
                 }
             }
-            Item::Image { rect, alt, .. } => {
+            Item::Image { rect, alt, src } => {
                 if rect.y > bottom || rect.y + rect.h < top {
                     continue;
                 }
                 let r = GRect::new(tx(rect.x), ty(rect.y), tl(rect.w), tl(rect.h));
+                if let Some(img) = src.as_deref().and_then(|u| images?.get(u)) {
+                    s.ink = None;
+                    s.alpha = 255;
+                    s.draw_image(r, img);
+                    continue;
+                }
                 // Segnaposto: riquadro grigio chiaro con bordo e testo alternativo.
                 set_ink(s, Color::rgb(0xe4, 0xe4, 0xe4));
                 s.fill(r, Tok::T0);

@@ -8,12 +8,15 @@
 
 use crate::css::selector::MatchState;
 use crate::http::{Client, Connector, HttpError, Response};
+use crate::image::ImageCache;
 use crate::layout::{Page, TextMeasure};
 use crate::url::Url;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub const MAX_HISTORY: usize = 500;
+/// Immagini scaricate al massimo per pagina.
+pub const MAX_IMAGES: usize = 64;
 /// Riga di scorrimento (freccia o rotella), in px CSS.
 pub const SCROLL_LINE: f32 = 40.0;
 
@@ -57,6 +60,8 @@ pub struct Entry {
     pub css: Vec<String>,
     pub security: Security,
     pub scroll: f32,
+    /// Immagini decodificate della pagina.
+    pub images: ImageCache,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -324,6 +329,7 @@ impl Browser {
                 css: alloc::vec![INTERNAL_CSS.to_string()],
                 security: Security::CertificateError,
                 scroll: 0.0,
+                images: ImageCache::default(),
             },
             Err(e) => {
                 let mut extra = String::new();
@@ -345,6 +351,7 @@ impl Browser {
                     css: alloc::vec![INTERNAL_CSS.to_string()],
                     security: Security::Internal,
                     scroll: 0.0,
+                    images: ImageCache::default(),
                 }
             }
         };
@@ -382,7 +389,21 @@ impl Browser {
                 }
             }
         }
-        Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), source, css, security, scroll: 0.0 }
+        // Immagini: stesso vincolo sul contenuto misto, numero limitato per pagina.
+        let mut images = ImageCache::default();
+        for link in crate::image_links(&doc, &resp.url).into_iter().take(MAX_IMAGES) {
+            if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
+                continue;
+            }
+            if let Ok(r) = client.get(&link) {
+                if (200..300).contains(&r.status) {
+                    if let Some(img) = crate::image::decode(&r.body) {
+                        images.insert(link.to_string(), img);
+                    }
+                }
+            }
+        }
+        Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), source, css, security, scroll: 0.0, images }
     }
 
     fn show_internal(&mut self, url: &str, html: &str, measure: &dyn TextMeasure) {
@@ -394,6 +415,7 @@ impl Browser {
             css: alloc::vec![INTERNAL_CSS.to_string()],
             security: Security::Internal,
             scroll: 0.0,
+            images: ImageCache::default(),
         };
         self.push_entry(e, measure);
     }
@@ -425,7 +447,7 @@ impl Browser {
         };
         let base = Url::parse(&e.url).ok();
         let css: Vec<&str> = e.css.iter().map(String::as_str).collect();
-        let (_, page) = crate::render_html(&e.source, base.as_ref(), &css, vp, measure, &state);
+        let (_, page) = crate::render_html_with_images(&e.source, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
         tab.address = e.url.clone();
         tab.page = Some(page);
         let max = Self::max_scroll_of(tab, vp.1);

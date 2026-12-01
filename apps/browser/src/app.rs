@@ -150,7 +150,8 @@ impl BrowserApp {
         let l = self.layout();
         chrome::draw(s, &l, &self.browser, self.editing);
         if let Some(page) = &self.browser.tab().page {
-            paint_page(s, page, l.content, self.browser.scroll(), self.zoom());
+            let images = self.browser.tab().current().map(|e| &e.images);
+            paint_page(s, page, images, l.content, self.browser.scroll(), self.zoom());
         } else {
             s.ink = None;
             haiku_gui::render::Canvas::fill(s, l.content, haiku_gui::Tok::T1);
