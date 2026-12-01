@@ -12,6 +12,8 @@
 - **API di rendering:** `rect_rounded`, `line`, `icon_vec`, `menu` nel trait `Canvas` con test (vedi [vector-render-api.md](vector-render-api.md)).
 - **Giochi, solo logica:** citybuilder (core e vista grafica), pinball (fisica e punteggio), platformer (test in `games/platformer/tests/logic.rs`).
 
+- **Motore web, logica:** URL WHATWG, HTTP/1.1 con HTTPS verificato, HTML5 completo, CSS (selettori, cascata). Nessun layout visibile ancora; JavaScript fuori scope (vedi [browser-roadmap.md](browser-roadmap.md)).
+
 ## Solo mockup o piano
 
 - Mockup HD di desktop, app e icone: non ancora collegati a un'interfaccia reale.
