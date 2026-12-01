@@ -18,6 +18,9 @@ uso: haiku-studio COMANDO [ARGOMENTI]
   edit-shot FILE OUT.ppm [LxA] [MAPPA] [TASTI]
                       salva lo schermo dell'editor (sulla MAPPA, dopo i TASTI separati
                       da spazi: un carattere, up, down, left, right, enter, esc)
+  wav FILE OUT.wav [CANZONE|SUONO] [SECONDI]
+                      genera l'audio di una canzone o di un effetto (progetto o preset;
+                      senza id la musica della mappa iniziale) e lo descrive
   help                questo aiuto
 ";
 
@@ -40,7 +43,8 @@ fn main() {
         (Some("play"), Some(f)) => play(f),
         (Some("shot"), Some(f)) => shot(f, arg(2), arg(3), arg(4), false),
         (Some("edit-shot"), Some(f)) => edit_shot(f, arg(2), arg(3), arg(4), arg(5)),
-        (Some(c @ ("new" | "check" | "fmt" | "mcp" | "play" | "shot" | "edit-shot")), None) => Err(format!("{c}: manca il file (haiku-studio help)")),
+        (Some(c @ ("new" | "check" | "fmt" | "mcp" | "play" | "shot" | "edit-shot" | "wav")), None) => Err(format!("{c}: manca il file (haiku-studio help)")),
+        (Some("wav"), Some(f)) => wav(f, arg(2), arg(3), arg(4)),
         (Some(c), _) => Err(format!("comando sconosciuto '{c}' (haiku-studio help)")),
     };
     if let Err(e) = r {
@@ -181,5 +185,15 @@ fn shot(f: &str, out: Option<&str>, size: Option<&str>, steps: Option<&str>, edi
     }
     std::fs::write(out, data).map_err(|e| format!("{out}: {e}"))?;
     println!("{out}: salvato");
+    Ok(())
+}
+
+/// Audio di una canzone o di un effetto in un file WAV (mono, 44,1 kHz).
+fn wav(f: &str, out: Option<&str>, id: Option<&str>, secs: Option<&str>) -> Result<(), String> {
+    let out = out.ok_or("manca il file WAV di uscita")?;
+    let secs = secs.map(|s| s.parse::<f64>().map_err(|_| format!("secondi non validi: {s}"))).transpose()?;
+    let (buf, rate, d) = mcp::render_audio(&mcp::load(f)?, id.unwrap_or(""), secs)?;
+    std::fs::write(out, haiku_studio::synth::wav(&buf, rate, 1)).map_err(|e| format!("{out}: {e}"))?;
+    println!("{d}\n{out}: salvato");
     Ok(())
 }

@@ -90,3 +90,34 @@ fn unknown_version_gets_ours() {
     assert!(std::fs::read_to_string(&path).unwrap().contains("map villaggio"));
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn listen_describes_and_writes_wav() {
+    let path = temp("listen");
+    let wav = std::env::temp_dir().join(format!("haiku-studio-{}-listen.wav", std::process::id()));
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"listen","arguments":{{"id":"battaglia","seconds":1,"wav":"{}"}}}}}}"#,
+        wav.to_str().unwrap()
+    );
+    let r = run(
+        &path,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            &call,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"listen","arguments":{"id":"colpo"}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"listen","arguments":{"id":"nulla"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_presets","arguments":{"what":"audio"}}}"#,
+        ],
+    );
+    let t = text(&r[1]);
+    assert!(t.contains("canzone battaglia") && t.contains("150 bpm") && t.contains("picco"), "{t}");
+    let data = std::fs::read(&wav).unwrap();
+    assert_eq!(&data[..4], b"RIFF");
+    assert_eq!(data.len(), 44 + 44_100 * 2);
+    assert!(text(&r[2]).contains("effetto colpo"));
+    assert!(is_error(&r[3]));
+    assert!(text(&r[4]).contains("voci aggiunte"), "{}", text(&r[4]));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("song battaglia"));
+    let _ = std::fs::remove_file(&wav);
+    let _ = std::fs::remove_file(&path);
+}

@@ -920,6 +920,10 @@ pub struct Editor {
     /// Database preset e mappe modello già letti.
     pub db: Project,
     pub tpl: Vec<Map>,
+    /// Pannello Suoni aperto (F10 / Ctrl+U), vedi `sounds.rs`.
+    pub snd: Option<crate::sounds::Panel>,
+    /// Richiesta d'ascolto per l'host (`synth::Audio::listen`), da prendere con `take`.
+    pub listen: Option<crate::synth::Listen>,
 }
 
 impl Editor {
@@ -974,6 +978,8 @@ impl Editor {
             down: false,
             db,
             tpl,
+            snd: None,
+            listen: None,
         };
         let start = find(&e.proj.maps, &e.proj.game.start.map).unwrap_or(0);
         e.open_map(start);
@@ -2158,6 +2164,9 @@ impl Editor {
     // -------------------------------------------------------------- tastiera
 
     pub fn key(&mut self, k: EdKey) -> Option<Request> {
+        if let Some(r) = crate::sounds::key(self, k) {
+            return r;
+        }
         // Tasti globali.
         match k {
             EdKey::F(5) => return self.run(Op::PlayHere),
@@ -2413,6 +2422,11 @@ impl Editor {
         let press = down && !self.down;
         let release = !down && self.down;
         self.down = down;
+        if press && self.snd.is_some() {
+            if let Some(r) = crate::sounds::click(self, x, y) {
+                return r;
+            }
+        }
         if press {
             let l = self.layout();
             let hit = ui::hit(self, &l, x, y);

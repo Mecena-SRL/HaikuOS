@@ -1,6 +1,8 @@
 //! Haiku Studio a schermo intero (`studio/`): editor di giochi e gioco, si apre e chiude con F6.
 //! Parte con il gioco demo "Il Faro di Sale". F5 gioca dal cursore, F9 dall'inizio; in gioco F4
 //! torna all'editor. Il salvataggio va sulla seriale finché non c'è un file system utente.
+//! Audio: a ogni fotogramma `synth::Audio` segue il gioco (o l'ascolto chiesto dal pannello
+//! Suoni dell'editor) e riempie la scheda AC97, se c'è.
 
 use crate::fb::Fb;
 use crate::input::Input;
@@ -10,6 +12,7 @@ use haiku_gui::Key as GKey;
 use haiku_studio::art::Px;
 use haiku_studio::editor::{EdKey, Editor, Request};
 use haiku_studio::play::{Key, Play};
+use haiku_studio::synth::Audio;
 use haiku_studio::{check, format, presets, ui, view};
 
 const DEMO: &str = include_str!("../../../studio/games/faro.hgame");
@@ -28,6 +31,8 @@ pub struct Studio {
     last: u64,
     /// Prossimo disegno ammesso: dopo un fotogramma lento si lascia altrettanto tempo all'input.
     next_draw: u64,
+    audio: Audio,
+    card: Option<crate::ac97::Ac97>,
 }
 
 impl Studio {
@@ -38,7 +43,8 @@ impl Studio {
         ed.undo_max = 6;
         ed.resize(w, h);
         ed.dirty = false;
-        let mut s = Box::new(Studio { ed, play: None, mx: w / 2, my: h / 2, left: false, acc: (0, 0), w, h, dirty: true, last: timer::now_us(), next_draw: 0 });
+        let (audio, card) = (Audio::new(crate::ac97::RATE), crate::ac97::probe());
+        let mut s = Box::new(Studio { ed, play: None, mx: w / 2, my: h / 2, left: false, acc: (0, 0), w, h, dirty: true, last: timer::now_us(), next_draw: 0, audio, card });
         s.refresh_issues();
         s
     }
@@ -57,6 +63,7 @@ impl Studio {
             let k = match ev {
                 Input::Key { key: Some(GKey::B), .. } | Input::Cards => {
                     self.play = None;
+                    self.audio.stop();
                     return false;
                 }
                 Input::Key { key: Some(GKey::Up), .. } | Input::Key { key: None, ch: b'w' } => Some(Key::Up),
@@ -73,6 +80,7 @@ impl Studio {
             }
             if g.quit {
                 self.play = None;
+                self.audio.stop();
             }
             return false;
         }
@@ -139,6 +147,7 @@ impl Studio {
 
     /// Un fotogramma: il gioco avanza a 60 Hz e si ridisegna sempre; l'editor solo se è cambiato.
     pub fn frame(&mut self, f: &Fb) {
+        self.sound();
         let now = timer::now_us();
         if now < self.next_draw {
             return;
@@ -164,6 +173,20 @@ impl Studio {
         f.flush();
         self.dirty = false;
         self.pace(now);
+    }
+
+    /// Musica ed effetti: segue il gioco o l'ascolto dell'editor e riempie la scheda.
+    fn sound(&mut self) {
+        if let Some(g) = self.play.as_mut() {
+            self.audio.follow(g);
+        }
+        if let Some(l) = self.ed.listen.take() {
+            self.audio.listen(&l);
+        }
+        let a = &mut self.audio;
+        if let Some(c) = self.card.as_mut() {
+            c.pump(|b| a.synth.render_stereo(b));
+        }
     }
 
     /// Metà del tempo al disegno, metà all'input: senza questo, su una macchina lenta, ogni

@@ -699,11 +699,13 @@ impl Project {
     pub fn piece(&self, id: &str) -> Option<Piece> {
         get(&self.pieces, id).cloned().or_else(|| crate::presets::piece(id))
     }
-    pub fn sound(&self, id: &str) -> Option<&Sound> {
-        get(&self.sounds, id)
+    /// Effetto del progetto, altrimenti preset (`presets::AUDIO`).
+    pub fn sound(&self, id: &str) -> Option<Sound> {
+        get(&self.sounds, id).cloned().or_else(|| crate::presets::sound(id))
     }
-    pub fn song(&self, id: &str) -> Option<&Song> {
-        get(&self.songs, id)
+    /// Canzone del progetto, altrimenti preset (`presets::AUDIO`).
+    pub fn song(&self, id: &str) -> Option<Song> {
+        get(&self.songs, id).cloned().or_else(|| crate::presets::song(id))
     }
     pub fn element(&self, id: &str) -> Option<&Element> {
         get(&self.elements, id)
