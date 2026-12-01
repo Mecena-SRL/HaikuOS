@@ -1,5 +1,5 @@
 //! Tastiera e mouse PS/2 in polling (niente IRQ). La decodifica sta in `haiku-ps2` (testata sull'host).
-//! Mappa tasti: frecce = croce, Alt+Tab = cambia finestra, F4 = chiudi, Win = menu, F3 = Wilkanoid, F5 = carte.
+//! Mappa tasti: frecce = croce, Alt+Tab = cambia finestra, F4 = chiudi, Win = menu, F3 = Wilkanoid, F5 = carte, F6 = Haiku Studio.
 //! Tab, Canc e Ctrl+lettera arrivano come caratteri (Tab: completamento; da solo cambia finestra se l'app non lo usa).
 //! Lettere, cifre, spazio, Invio, Esc e Backspace arrivano come caratteri (ch).
 //! Mouse: pacchetti di 3 byte; il tasto sinistro è il click e il trascinamento.
@@ -22,6 +22,8 @@ pub enum Input {
     Game,
     /// F5: apre o chiude le carte napoletane.
     Cards,
+    /// F6: apre o chiude Haiku Studio.
+    Studio,
     Mouse { dx: i32, dy: i32, left: bool },
 }
 
@@ -76,6 +78,7 @@ impl Ps2 {
         Some(match ev {
             Ev::Nav(Nav::F3) => Input::Game,
             Ev::Nav(Nav::F5) => Input::Cards,
+            Ev::Nav(Nav::F6) => Input::Studio,
             Ev::Nav(n) => Input::Key {
                 key: Some(match n {
                     Nav::Up => Key::Up,
@@ -89,7 +92,7 @@ impl Ps2 {
                     Nav::PgUp => Key::PgUp,
                     Nav::PgDn => Key::PgDn,
                     Nav::F10 => Key::Menu,
-                    Nav::F3 | Nav::F5 => unreachable!(),
+                    Nav::F3 | Nav::F5 | Nav::F6 => unreachable!(),
                 }),
                 ch: 0,
             },

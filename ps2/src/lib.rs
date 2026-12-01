@@ -17,6 +17,8 @@ pub enum Nav {
     F3,
     /// F5: apre o chiude le carte napoletane.
     F5,
+    /// F6: apre o chiude Haiku Studio.
+    F6,
     Home,
     End,
     PgUp,
@@ -110,6 +112,7 @@ impl Decoder {
             0x3E => return Some(Ev::Nav(Nav::F4)),
             0x3D => return Some(Ev::Nav(Nav::F3)),
             0x3F => return Some(Ev::Nav(Nav::F5)),
+            0x40 => return Some(Ev::Nav(Nav::F6)),
             0x44 => return Some(Ev::Nav(Nav::F10)),
             _ => {}
         }
@@ -233,6 +236,7 @@ mod tests {
         assert_eq!(d.key(0x3E), Some(Ev::Nav(Nav::F4)));
         assert_eq!(d.key(0x3D), Some(Ev::Nav(Nav::F3)));
         assert_eq!(d.key(0x3F), Some(Ev::Nav(Nav::F5)));
+        assert_eq!(d.key(0x40), Some(Ev::Nav(Nav::F6)));
         assert_eq!(d.key(0x1C), Some(Ev::Char(0x0D)));
     }
 

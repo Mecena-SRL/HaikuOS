@@ -13,6 +13,8 @@ haiku-mk = { path = "../../mk" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
 napoletane = { path = "../../games/napoletane" }
+haiku-studio = { path = "../../studio", default-features = false }
+haiku-engine = { path = "../../engine" }
 haiku-ps2 = { path = "../../ps2" }
 kintsugi = { path = "../../kintsugi" }
 haiku-profile = { path = "../../profile" }
@@ -31,3 +33,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 debug = false
+
+# Lo studio è grande: ottimizzato per dimensione (il kernel deve stare sotto i 3 MB).
+[profile.release.package.haiku-studio]
+opt-level = "z"

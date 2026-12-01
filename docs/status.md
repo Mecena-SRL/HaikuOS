@@ -13,9 +13,10 @@
 - **API di rendering:** `rect_rounded`, `line`, `icon_vec`, `menu` nel trait `Canvas` con test (vedi [vector-render-api.md](vector-render-api.md)).
 - **Giochi, solo logica:** citybuilder (core e vista grafica), pinball (fisica e punteggio), platformer (test in `games/platformer/tests/logic.rs`).
 - **Carte napoletane:** Scopa, Scopone, Briscola, Asso piglia tutto con IA a livelli, gioco a turni, rete host/client e vista vettoriale; test host e schermate; nel kernel x86 con F5, provato in QEMU (vedi [napoletane.md](napoletane.md)).
+- **Haiku Studio (`studio/`):** editor di giochi (mondo, mappe con autotile, livelli e blocchi, database, bibbia, storia, eventi, suoni, preset), programmazione in italiano e procedure guidate, motore con dialoghi, negozio, battaglie a turni/ATB, creature da catturare, corse di kart in Mode 7 e strategia/città in isometrico, 8 stili d'epoca, 10 mascotte originali, musica chiptune, server MCP con playtest. Quattro demo si finiscono dall'inizio alla fine (test automatici). Nel kernel x86 con F6 e audio AC97, provato in QEMU (vedi [game-editor-architecture.md](game-editor-architecture.md)).
 - **Scacchi (`games/chess`):** regole complete con perft verificato, motore a 8 livelli, SAN/PGN/FEN, orologio, interfaccia vettoriale. Test sull'host; aperto dalla scrivania x86 e provato in QEMU (vedi [chess.md](chess.md)).
 
-- **File system Kintsugi:** copy-on-write con albero di Merkle (BLAKE3), snapshot, cloni, reflink, deduplica, compressione, cifratura, mirror auto-riparante su dischi di taglie diverse, invio incrementale; test di crash e a modello sull'host, avvio nel kernel x86-64 in QEMU (vedi [kintsugi.md](kintsugi.md)).
+- **File system Kintsugi:** copy-on-write con albero di Merkle (BLAKE3), snapshot, cloni, reflink, deduplica, compressione, cifratura, mirror e RAID Reed-Solomon (parità 1-3) auto-riparanti su dischi di taglie diverse, tiering SSD/HDD, TRIM, rimozione e ridimensionamento dei dischi a caldo, Argon2id, lavoro parallelo, invio incrementale; test di crash e a modello sull'host, avvio nel kernel x86-64 in QEMU (vedi [kintsugi.md](kintsugi.md)).
 - **Motore web, logica:** URL WHATWG, HTTP/1.1 con HTTPS verificato, HTML5 completo, CSS (selettori, cascata). Nessun layout visibile ancora; JavaScript fuori scope (vedi [browser-roadmap.md](browser-roadmap.md)).
 
 ## Solo mockup o piano

@@ -138,7 +138,7 @@ fn mixed_sizes_failed_disk_degraded_and_resilver() {
     let s1 = Shared::new(48 * 256);
     let s2 = Shared::new(48 * 256);
     let mut p = Pool::format(vec![boxed(&big), boxed(&s1), boxed(&s2)], b"s").unwrap();
-    let fs = p.create_fs("m", FsOpts { props: Props { copies: 2, compress: false, dedup: false }, ..Default::default() }).unwrap();
+    let fs = p.create_fs("m", FsOpts { props: Props { copies: 2, compress: false, dedup: false, parity: 0 }, ..Default::default() }).unwrap();
     // ~80 MB logici da 96+48+48 grezzi con 2 copie: entra solo se le taglie si combinano.
     let mut n = 0;
     while n < 80 {
@@ -330,4 +330,67 @@ fn rewind_to_previous_transaction() {
     assert_eq!(p.read_file(fs, "/stabile").unwrap(), b"buono");
     let v = p.verify().unwrap();
     assert!(v.errors.is_empty() && v.free_but_used == 0, "{:?}", v);
+}
+
+#[test]
+fn crash_during_raid_tiering_and_resize() {
+    let rounds: u64 = std::env::var("KINTSUGI_CRASH_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(24);
+    for round in 0..rounds {
+        let disks: Vec<Shared> = vec![Shared::new(24 * 256), Shared::new(48 * 256), Shared::new(40 * 256), Shared::new(48 * 256)];
+        disks[2].0.borrow_mut().slow = true;
+        disks[3].0.borrow_mut().slow = true;
+        let budget = Rc::new(Cell::new(i64::MAX));
+        let mut p = Pool::format(disks.iter().map(|d| Box::new(Dying { inner: d.clone(), budget: budget.clone() }) as Box<dyn BlockDevice>).collect(), b"c").unwrap();
+        let fs = p.create_fs("r", FsOpts { props: Props { compress: false, dedup: false, copies: 1, parity: 1 }, ..Default::default() }).unwrap();
+        let mut committed: Model = BTreeMap::new();
+        let mut cur: Model = BTreeMap::new();
+        budget.set(200 + ((round * 211) % 3000) as i64);
+        let mut step = 0u64;
+        let mut crashed = false;
+        while !crashed && step < 300 {
+            step += 1;
+            let r = pat(8, round * 1000 + step);
+            let name = format!("f{}", r[0] % 10);
+            let res = match r[1] % 6 {
+                0..=2 => {
+                    let d = pat((r[2] as usize) * 900 + 1, step);
+                    p.write_file(fs, &format!("/{name}"), &d).map(|_| {
+                        cur.insert(name.clone(), d);
+                    })
+                }
+                3 => match p.unlink(fs, &format!("/{name}")) {
+                    Ok(_) | Err(Error::NotFound) => {
+                        cur.remove(&name);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                },
+                4 => p.maintain(500).map(|_| ()),
+                _ => match p.resize_device(3, if r[3] % 2 == 0 { 32 * 256 } else { 48 * 256 }) {
+                    Ok(_) | Err(Error::NoSpace) | Err(Error::Busy) => Ok(()),
+                    Err(e) => Err(e),
+                },
+            };
+            // Le operazioni di pool fanno commit da sole: dopo ognuna lo stato è quello corrente.
+            let pool_op = r[1] % 6 >= 4;
+            let res = res.and_then(|_| if step % 3 == 0 || pool_op { p.sync() } else { Ok(()) });
+            match res {
+                Ok(_) => {
+                    if step % 3 == 0 || pool_op {
+                        committed = cur.clone();
+                    }
+                }
+                Err(_) => crashed = true,
+            }
+        }
+        drop(p);
+        for seed in 0..2u64 {
+            let imgs: Vec<Shared> = disks.iter().enumerate().map(|(i, d)| Shared::from(d.0.borrow().crash_image(round * 13 + seed * 7 + i as u64 + 1))).collect();
+            let mut p = Pool::mount(imgs.iter().map(|d| Some(Box::new(d.clone()) as Box<dyn BlockDevice>)).collect(), b"t").expect("deve montare dopo il crash");
+            assert!(check(&mut p, fs, &committed) || check(&mut p, fs, &cur), "round {round} seed {seed}: stato intermedio");
+            let v = p.verify().unwrap();
+            assert!(v.errors.is_empty() && v.free_but_used == 0, "round {round}: {:?}", v);
+            assert_eq!(p.scrub().unwrap().lost, 0, "round {round}");
+        }
+    }
 }

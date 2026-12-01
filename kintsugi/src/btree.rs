@@ -8,8 +8,8 @@
 
 use crate::crypto::Keys;
 use crate::enc::{R, W};
-use crate::io::Io;
-use crate::ptr::{BlockPtr, KIND_DATA, KIND_NODE, PTR_SIZE};
+use crate::io::{Io, Red};
+use crate::ptr::{BlockPtr, KIND_DATA, KIND_NODE, PTR_MAX};
 use crate::Error;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -60,10 +60,19 @@ pub fn raw_val(b: &[u8]) -> Vec<u8> {
 
 /// Puntatore contenuto in un valore, se c'è.
 pub fn val_ptr(v: &[u8]) -> Option<BlockPtr> {
-    if v.first() == Some(&VAL_PTR) && v.len() > PTR_SIZE {
+    if v.first() == Some(&VAL_PTR) {
         BlockPtr::decode(&mut R::new(&v[1..])).ok()
     } else {
         None
+    }
+}
+
+/// Byte extra dopo il puntatore in un valore `VAL_PTR`.
+fn val_extra(v: &[u8]) -> &[u8] {
+    let mut r = R::new(&v[1..]);
+    match BlockPtr::decode(&mut r) {
+        Ok(_) => &v[1 + r.pos..],
+        Err(_) => &[],
     }
 }
 
@@ -89,7 +98,7 @@ impl Node {
         if self.level == 0 {
             5 + self.vals.iter().map(|v| KEY_SIZE + 5 + v.len()).sum::<usize>()
         } else {
-            3 + self.kids.len() * (KEY_SIZE + PTR_SIZE)
+            3 + self.kids.len() * (KEY_SIZE + PTR_MAX)
         }
     }
     fn len(&self) -> usize {
@@ -136,7 +145,7 @@ impl Node {
         for (k, v) in self.keys.iter().zip(&self.vals) {
             k.enc(&mut w);
             if val_ptr(v).is_some() {
-                w.u8(VAL_PTR).u16(pi).blob(&v[1 + PTR_SIZE..]);
+                w.u8(VAL_PTR).u16(pi).blob(val_extra(v));
                 pi += 1;
             } else {
                 w.u8(VAL_RAW).blob(&v[1..]);
@@ -185,7 +194,7 @@ impl Node {
 #[derive(Clone)]
 pub struct Cfg {
     pub crypt: Option<Keys>,
-    pub copies: u8,
+    pub red: Red,
 }
 
 pub struct Tree {
@@ -360,7 +369,7 @@ fn write_rec(io: &mut Io, c: &mut Child, cfg: &Cfg) -> Result<BlockPtr, Error> {
                 write_rec(io, k, cfg)?;
             }
             let (b, clear) = n.encode();
-            let p = io.write(&b, clear, KIND_NODE, n.level, cfg.copies, cfg.crypt.as_ref(), true)?;
+            let p = io.write(&b, clear, KIND_NODE, n.level, cfg.red, cfg.crypt.as_ref(), true)?;
             n.dirty = false;
             n.orig = Some(p);
             Ok(p)
@@ -436,6 +445,21 @@ impl Tree {
     /// Scrive i nodi modificati e ritorna il puntatore alla radice.
     pub fn commit(&mut self, io: &mut Io) -> Result<BlockPtr, Error> {
         write_rec(io, &mut self.root, &self.cfg)
+    }
+
+    /// Segna sporchi tutti i nodi: al prossimo commit l'albero intero viene riscritto in posizioni
+    /// nuove (serve per svuotare un disco dei metadati senza tabella di rilocazione).
+    pub fn rewrite_all(&mut self, io: &mut Io) -> Result<(), Error> {
+        fn rec(io: &mut Io, n: &mut Node, cfg: &Cfg, drops: &mut Vec<BlockPtr>) -> Result<(), Error> {
+            n.touch(drops);
+            for k in n.kids.iter_mut() {
+                let c = load(io, k, cfg)?;
+                rec(io, c, cfg, drops)?;
+            }
+            Ok(())
+        }
+        let root = load(io, &mut self.root, &self.cfg)?;
+        rec(io, root, &self.cfg, &mut self.drops)
     }
 
     /// Libera la cache: tutta la memoria dei nodi puliti torna al disco.

@@ -1,0 +1,13 @@
+[package]
+name = "haiku-phone"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "App telefono, messaggi e rubrica di HaikuOS per schermo piccolo (prototipo host)"
+
+[dependencies]
+haiku-alloc-sim = { path = "../../sim" }
+haiku-gui = { path = "../../gui" }
+
+# Crate a sé, come apps/browser: non fa parte del workspace principale.
+[workspace]
