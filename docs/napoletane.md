@@ -1,7 +1,7 @@
 # Carte napoletane (`games/napoletane`)
 
 > Stato: logica, IA, gioco a turni, rete e interfaccia vettoriale fatti e testati sull'host (`cargo test`: 42 test).
-> **Non provato in QEMU né su hardware**: il gioco non è ancora collegato al lanciatore del desktop (vedi §8).
+> **Provato in QEMU** nel kernel x86 (F5 apre il gioco a schermo intero, §7). Non provato su hardware reale.
 > Nasce da "Asso piglia tutto" (PR #345, `games/asso-piglia-tutto`), che qui diventa una variante della Scopa.
 
 ## 1. Giochi e regole
@@ -141,10 +141,27 @@ cargo run --release --example torneo 300     # livelli di IA a confronto
 cargo run --release --example schermate -- <cartella> 1920 1080
 ```
 
+### Nel desktop x86
+
+Il kernel (`x86/kernel`) include il crate. **F5** apre e chiude le carte a schermo intero, come F3 per Wilkanoid;
+la partita resta in memoria fra un'apertura e l'altra. Tasti: frecce, Invio/Spazio = OK, Backspace = indietro,
+Esc = menu del gioco; il clic del mouse sceglie carte e voci. Il disegno usa `Fb::canvas_px` (canvas a pixel
+fisici, scala 1) e ridisegna solo quando cambia qualcosa (input, animazione, mossa, messaggio).
+
+```sh
+cd x86 && sh scripts/build.sh && bash scripts/test-qemu.sh   # avvio: tutte le righe attese OK
+python3 scripts/shots-carte.py <cartella>                    # F5, nuova partita, tre giocate, Esc, F5
+```
+
+`shots-carte.py` controlla che lo schermo cambi aprendo il gioco e iniziando la partita e che la seriale non
+segnali eccezioni (esito: OK). Schermate QEMU in `games/napoletane/screens/qemu/`. In QEMU i colori T0..T3
+seguono il tema del desktop (tema 0 del kernel), quindi differiscono dalle anteprime dell'host.
+Il ridisegno completo in QEMU senza accelerazione è lento (il desktop stesso misura circa 200 ms a frame):
+le animazioni scattano, **da verificare** su hardware.
+
 ## 8. Da fare
 
-- Collegare `App` al lanciatore del desktop x86 (`gui/src/shell.rs`) e provarlo in QEMU: **non fatto**.
-  Serve un adattatore `Key`/tocco dal ciclo eventi e un orologio in ms.
+- Icona nel desktop e voce nel menu applicazioni (oggi solo F5).
 - Trasporto di rete reale per `net` e scoperta dell'host sulla rete locale.
 - Salvataggio dei punteggi (`Records`) su disco, quando ci sarà il file system.
 - IA: rischio sui due avversari in Scopa a 4; ricerca a campionamento (determinizzazione) a metà mano.
