@@ -111,7 +111,13 @@ pub const TOOLS: &[Tool] = &[
         schema: NONE,
         run: Run::Read(|_, _| Ok(presets_text())),
     },
-    // Estensione: Tool { name: "playtest", ..., run: Run::Read(playtest) }, Tool { name: "shot", ... }.
+    Tool {
+        name: "playtest",
+        desc: "Gioca davvero il progetto con un giocatore automatico e ritorna lo stato finale (mappa, posizione, dialogo, battaglia, gruppo, borsa, interruttori, vinto/perso). Passi: 'goto X Y' (cammina, attraversa porte), 'talk X Y' (parla/apre/esamina ciò che sta in X,Y), 'key up|down|left|right|ok|cancel|menu', 'wait N' (tick a 60 Hz), 'settle' (chiude dialoghi e battaglie). Le battaglie si combattono da sole. / Really play the project with a bot and return the final state. Use it to verify a game can be finished.",
+        schema: r#"{"type":"object","properties":{"steps":{"type":"array","items":{"type":"string"},"description":"Passi in ordine / steps in order"},"from":{"type":"string","description":"Parte da mappa:x,y invece che dall'inizio (salta l'intro) / start at map:x,y"},"encounters":{"type":"boolean","description":"Incontri casuali (predefinito false) / random encounters (default false)"}},"required":["steps"]}"#,
+        run: Run::Read(playtest),
+    },
+    // Estensione: Tool { name: "shot", ... }.
 ];
 
 // ---------------------------------------------------------------- server
@@ -697,4 +703,29 @@ mod tests {
         let l = list(&p, &Value::Null).unwrap();
         assert!(l.contains("    bosco \"Foresta\""), "{l}");
     }
+}
+
+/// Gioca i passi con `bot` e descrive lo stato. Si ferma al primo passo che fallisce.
+fn playtest(p: &Project, a: &Value) -> Result<String, String> {
+    use crate::{bot, play::Play};
+    let mut g = match opt(a, "from") {
+        Some(l) => Play::at(p, crate::format::parse_loc(l)?),
+        None => Play::new(p),
+    };
+    g.encounters = matches!(a.get("encounters"), Value::Bool(true));
+    let steps = a.get("steps").arr().ok_or("manca 'steps' (lista di passi)")?;
+    let mut out = String::new();
+    for (i, v) in steps.iter().enumerate() {
+        let st = v.str().unwrap_or("");
+        if let Err(e) = bot::step(&mut g, st) {
+            out.push_str(&format!("passo {} '{st}' fallito: {e}\n", i + 1));
+            break;
+        }
+        if g.won || g.lost {
+            out.push_str(&format!("partita finita al passo {} '{st}'\n", i + 1));
+            break;
+        }
+    }
+    out.push_str(&g.describe());
+    Ok(out)
 }
