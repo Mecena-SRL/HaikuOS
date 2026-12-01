@@ -270,7 +270,7 @@ impl App for Photos {
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         self.tool.clear();
-        let b = th.title_h - 14;
+        let b = (th.title_h * 6 / 10).max(14);
         let y = r.y + (r.h - b) / 2;
         let mut x = r.x + 8;
         if self.open.is_some() {

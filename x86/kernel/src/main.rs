@@ -18,6 +18,7 @@ mod pci;
 mod ahci;
 mod timer;
 mod storage;
+mod desk;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -152,6 +153,10 @@ pub extern "C" fn kmain() -> ! {
     match fbo {
         Some(f) => {
             kprintln!("[ok] framebuffer VBE con desktop");
+            // Con l'heap grande parte la scrivania configurata; altrimenti quella classica.
+            if mem::big_heap() {
+                desk::run(&f);
+            }
             let mut ps2 = input::Ps2::init();
             let (lw, lh) = (f.w / f.scale, f.h / f.scale);
             let mut shell = haiku_gui::Shell::new(&ICONS, lw, lh);

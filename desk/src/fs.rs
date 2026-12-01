@@ -214,7 +214,7 @@ impl Fs {
         ];
         let viaggi = fs.mk(fs.pictures, "Viaggi", now - 20 * 1440);
         for i in 0..24u32 {
-            let (n, sc) = names[(i as usize * 5 + i as usize / 3) % names.len()];
+            let (n, sc) = names[(i as usize * 3 + i as usize / 8) % names.len()];
             let parent = if i % 3 == 0 { viaggi } else { fs.pictures };
             let name = alloc::format!("{} {}.jpg", n, i + 1);
             let t = now - (i * 4 + (i % 5) * 13) * 1440 - i * 77;

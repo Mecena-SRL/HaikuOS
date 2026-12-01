@@ -17,7 +17,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 /// Cartelle virtuali.
-const RECENTS: Id = usize::MAX - 1;
+const RECENTS: Id = usize::MAX - 40;
 const TAG0: Id = usize::MAX - 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -812,7 +812,7 @@ impl App for Files {
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         self.tool.clear();
-        let b = th.title_h - 14;
+        let b = (th.title_h * 6 / 10).max(14);
         let y = r.y + (r.h - b) / 2;
         let mut x = r.x + 8;
         let pn = self.pane().clone();

@@ -221,7 +221,7 @@ impl Desk {
         let th = Theme::new(&cfg, time.hour as u8, h);
         let mut cfg = cfg;
         if h < 400 {
-            cfg.dock_size = 34;
+            cfg.dock_size = 26;
         }
         let spaces = cfg.spaces;
         Desk {
@@ -1451,11 +1451,15 @@ impl Desk {
         let mut x = 10;
         let mut v = Vec::new();
         let app_name = self.active_app().map(|k| k.name()).unwrap_or("File");
+        let limit = self.status_rects().last().map(|r| r.x).unwrap_or(self.w) - 16 - self.spaces as i32 * 10;
         let mut dummy = [0u32; 1];
         let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
         for (i, (title, _)) in menus.iter().enumerate() {
             let label = if i == 1 { app_name } else { title };
             let w = if i == 0 { bh - 4 } else { p.text_w_ex(fs, label, crate::text::Face::Ui, if i == 1 { Weight::Bold } else { Weight::Regular }) + 18 };
+            if x + w > limit && i > 1 {
+                break;
+            }
             v.push((Rect::new(x, 0, w, bh), i));
             x += w + if i == 0 { 6 } else { 0 };
         }
@@ -1759,6 +1763,9 @@ impl Desk {
         }
         for f in self.fs.search(crate::fs::ROOT, &q, 12) {
             let n = self.fs.node(f);
+            if matches!(n.kind, Kind::App(_)) {
+                continue;
+            }
             let parent = self.fs.display_name(n.parent);
             v.push((file_icon(&n.kind, &n.name), n.name.clone(), format!("{} — {}", n.type_name(), parent), SearchHit::File(f)));
         }
@@ -1964,13 +1971,16 @@ impl Desk {
 
     fn control_rect(&self) -> Rect {
         let w = 320.min(self.w - 16);
-        Rect::new(self.w - w - 8, self.th.bar_h + 6, w, 330.min(self.h - self.th.bar_h - 12))
+        let h = if self.h < 400 { 250 } else { 330 };
+        Rect::new(self.w - w - 8, self.th.bar_h + 4, w, h.min(self.h - self.th.bar_h - 8))
     }
 
     fn control_tiles(&self) -> Vec<(Rect, u8)> {
-        let r = self.control_rect().inset(12);
+        let compact = self.h < 400;
+        let r = self.control_rect().inset(if compact { 8 } else { 12 });
         let half = (r.w - 10) / 2;
-        let th = 52;
+        let th = if compact { 42 } else { 52 };
+        let sl = if compact { 40 } else { 48 };
         let mut v = Vec::new();
         // Riquadro rete a sinistra (3 righe), a destra 2 tessere.
         v.push((Rect::new(r.x, r.y, half, th - 18), 1)); // wifi
@@ -1979,9 +1989,9 @@ impl Desk {
         v.push((Rect::new(r.x + half + 10, r.y, half, (th * 3 - 34) / 2 - 3), 4)); // concentrazione
         v.push((Rect::new(r.x + half + 10, r.y + (th * 3 - 34) / 2 + 3, half, (th * 3 - 34) / 2 - 3), 5)); // modo scuro
         let y = r.y + th * 3 - 22;
-        v.push((Rect::new(r.x, y, r.w, 48), 10)); // schermo
-        v.push((Rect::new(r.x, y + 56, r.w, 48), 11)); // suono
-        v.push((Rect::new(r.x, y + 112, r.w, 56), 12)); // in riproduzione
+        v.push((Rect::new(r.x, y, r.w, sl), 10)); // schermo
+        v.push((Rect::new(r.x, y + sl + 6, r.w, sl), 11)); // suono
+        v.push((Rect::new(r.x, y + 2 * sl + 12, r.w, sl + 8), 12)); // in riproduzione
         v
     }
 
@@ -3119,4 +3129,20 @@ impl Desk {
         self.cfg.dock = pos;
         self.scene_ok = false;
     }
+}
+
+/// Schermata di avvio (q100: logo con barra di avanzamento), `pct` 0..=100.
+pub fn splash(buf: &mut [u32], w: i32, h: i32, stride: usize, scale: i32, pct: i32) {
+    let mut p = Painter::new(buf, w, h, stride, scale, None);
+    let (lw, lh) = (w * 256 / scale, h * 256 / scale);
+    let full = Rect::new(0, 0, lw, lh);
+    p.rrect_grad(full, 0, rgb(0x0E1424), rgb(0x1B2A4A));
+    let k = (lh / 5).clamp(48, 160);
+    let lr = Rect::new(lw / 2 - k / 2, lh / 2 - k * 3 / 4, k, k);
+    p.shadow(lr, k * 23 / 100, k / 6, k / 20, rgba(0, 140));
+    draw_logo(&mut p, lr, true);
+    let bw = (lw / 5).clamp(120, 260);
+    let br = Rect::new(lw / 2 - bw / 2, lr.b() + k / 2, bw, 4);
+    p.rrect(br, 2, rgba(0xFFFFFF, 50));
+    p.rrect(Rect::new(br.x, br.y, bw * pct.clamp(0, 100) / 100, 4), 2, rgb(0xF4EFE6));
 }

@@ -66,7 +66,7 @@ impl App for Preview {
         let th = *cx.th;
         self.tool.clear();
         let t = self.title(cx.fs);
-        let b = th.title_h - 14;
+        let b = (th.title_h * 6 / 10).max(14);
         let y = r.y + (r.h - b) / 2;
         let x = r.x + 8;
         let br = Rect::new(x, y, b, b);

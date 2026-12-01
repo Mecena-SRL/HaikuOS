@@ -56,7 +56,8 @@ pub fn init_phys() -> usize {
                 continue;
             }
             let first = (base as usize).div_ceil(4096).max(low);
-            let end = ((base + len) as usize / 4096).min(Phys::PAGES);
+            // Sopra 64 MB: buffer di lavoro del framebuffer e heap grande della scrivania.
+            let end = ((base + len) as usize / 4096).min(Phys::PAGES).min(PHYS_TOP / 4096);
             if end > first {
                 phys.release(first, end - first);
                 pages += end - first;
@@ -89,12 +90,44 @@ struct HeapMem([u8; HEAP_SIZE]);
 static mut HEAP_MEM: HeapMem = HeapMem([0; HEAP_SIZE]);
 static mut HEAP: haiku_memcore::Heap = haiku_memcore::Heap::new();
 
+/// Le pagine fisiche date dall'allocatore restano sotto questo limite: da 64 MB in su ci sono
+/// il buffer di lavoro del framebuffer (64..97 MB) e l'heap grande (128 MB in su).
+const PHYS_TOP: usize = 0x0400_0000;
+/// Heap grande della scrivania (compositore, sfondo, miniature): 160 MB da 128 MB,
+/// usato solo se la mappa BIOS dichiara quella RAM utilizzabile (QEMU: `-m 512M`).
+const BIG_HEAP: usize = 0x0800_0000;
+const BIG_HEAP_SIZE: usize = 160 << 20;
+
+/// True se la RAM tra `a` e `b` è tutta in una voce utilizzabile della mappa BIOS.
+fn ram_covers(a: usize, b: usize) -> bool {
+    unsafe {
+        let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
+        (0..n.min(16)).any(|i| {
+            let e = ENTRIES + i * 24;
+            let base = core::ptr::read_volatile(e as *const u64) as usize;
+            let len = core::ptr::read_volatile((e + 8) as *const u64) as usize;
+            let kind = core::ptr::read_volatile((e + 16) as *const u32);
+            kind == 1 && base <= a && base + len >= b
+        })
+    }
+}
+
 /// Inizializza il heap globale. Va chiamata una volta, prima di qualsiasi `alloc`.
+/// Con abbastanza RAM usa l'heap grande (scrivania a colori), altrimenti i 2 MB in .bss.
 pub fn init_heap() {
     unsafe {
-        let start = core::ptr::addr_of_mut!(HEAP_MEM) as usize;
-        (*core::ptr::addr_of_mut!(HEAP)).init(start, HEAP_SIZE);
+        let (start, size) = if ram_covers(BIG_HEAP, BIG_HEAP + BIG_HEAP_SIZE) {
+            (BIG_HEAP, BIG_HEAP_SIZE)
+        } else {
+            (core::ptr::addr_of_mut!(HEAP_MEM) as usize, HEAP_SIZE)
+        };
+        (*core::ptr::addr_of_mut!(HEAP)).init(start, size);
     }
+}
+
+/// True se è attivo l'heap grande.
+pub fn big_heap() -> bool {
+    ram_covers(BIG_HEAP, BIG_HEAP + BIG_HEAP_SIZE)
 }
 
 /// Byte liberi nel heap del kernel.

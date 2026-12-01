@@ -142,6 +142,37 @@ impl Fb {
         }
     }
 
+    /// Copia sulla scheda video solo il rettangolo (x, y, w, h) del buffer di lavoro.
+    pub fn flush_rect(&self, x: i32, y: i32, w: i32, h: i32) {
+        let x0 = x.clamp(0, self.w) as usize;
+        let x1 = (x + w).clamp(0, self.w) as usize;
+        let y0 = y.clamp(0, self.h) as usize;
+        let y1 = (y + h).clamp(0, self.h) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let fw = self.w as usize;
+        let nb = (self.bpp + 7) / 8;
+        let std32 = self.bpp == 32 && self.rgb == [16, 8, 8, 8, 0, 8];
+        unsafe {
+            for yy in y0..y1 {
+                let src = (self.back + (yy * fw + x0) * 4) as *const u32;
+                let dst = self.base + yy * self.pitch + x0 * nb;
+                if std32 {
+                    core::ptr::copy_nonoverlapping(src, dst as *mut u32, x1 - x0);
+                    continue;
+                }
+                for x in 0..x1 - x0 {
+                    let v = pack(&self.rgb, core::ptr::read_volatile(src.add(x)));
+                    let p = dst + x * nb;
+                    for i in 0..nb {
+                        core::ptr::write_volatile((p + i) as *mut u8, (v >> (8 * i)) as u8);
+                    }
+                }
+            }
+        }
+    }
+
     /// Copia il buffer di lavoro sulla scheda video in un solo passo (niente sfarfallio).
     pub fn flush(&self) {
         let (w, h) = (self.w as usize, self.h as usize);
