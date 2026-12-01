@@ -19,14 +19,38 @@ global_asm!(
     ".balign 2048",
     ".global vectors",
     "vectors:",
-    ".balign 0x80", "b .",          // 0x000 sincrono SP0
+    ".balign 0x80", "b exc_sync",   // 0x000 sincrono SP0
     ".balign 0x80", "b .",          // 0x080 IRQ SP0
     ".balign 0x80", "b .",          // 0x100 FIQ SP0
-    ".balign 0x80", "b .",          // 0x180 SError SP0
-    ".balign 0x80", "b .",          // 0x200 sincrono SPx
+    ".balign 0x80", "b exc_serror", // 0x180 SError SP0
+    ".balign 0x80", "b exc_sync",   // 0x200 sincrono SPx
     ".balign 0x80", "b irq_entry",  // 0x280 IRQ SPx
     ".balign 0x80", "b .",          // 0x300 FIQ SPx
-    ".balign 0x80", "b .",          // 0x380 SError SPx
+    ".balign 0x80", "b exc_serror", // 0x380 SError SPx
+    // Eccezioni sincrone e SError: salva x0..x30, chiama Rust (che può riprendere), eret.
+    ".macro EXC_ENTRY name, kind",
+    "\\name:",
+    "sub sp, sp, #256",
+    "stp x0, x1, [sp, #0]", "stp x2, x3, [sp, #16]", "stp x4, x5, [sp, #32]",
+    "stp x6, x7, [sp, #48]", "stp x8, x9, [sp, #64]", "stp x10, x11, [sp, #80]",
+    "stp x12, x13, [sp, #96]", "stp x14, x15, [sp, #112]", "stp x16, x17, [sp, #128]",
+    "stp x18, x19, [sp, #144]", "stp x20, x21, [sp, #160]", "stp x22, x23, [sp, #176]",
+    "stp x24, x25, [sp, #192]", "stp x26, x27, [sp, #208]", "stp x28, x29, [sp, #224]",
+    "str x30, [sp, #240]",
+    "mov x0, sp",
+    "mov x1, #\\kind",
+    "bl exception_handler",
+    "ldp x0, x1, [sp, #0]", "ldp x2, x3, [sp, #16]", "ldp x4, x5, [sp, #32]",
+    "ldp x6, x7, [sp, #48]", "ldp x8, x9, [sp, #64]", "ldp x10, x11, [sp, #80]",
+    "ldp x12, x13, [sp, #96]", "ldp x14, x15, [sp, #112]", "ldp x16, x17, [sp, #128]",
+    "ldp x18, x19, [sp, #144]", "ldp x20, x21, [sp, #160]", "ldp x22, x23, [sp, #176]",
+    "ldp x24, x25, [sp, #192]", "ldp x26, x27, [sp, #208]", "ldp x28, x29, [sp, #224]",
+    "ldr x30, [sp, #240]",
+    "add sp, sp, #256",
+    "eret",
+    ".endm",
+    "EXC_ENTRY exc_sync, 0",
+    "EXC_ENTRY exc_serror, 1",
     "irq_entry:",
     "stp x0, x1, [sp, #-16]!",
     "stp x2, x3, [sp, #-16]!",
@@ -75,11 +99,89 @@ extern "C" fn irq_handler() {
     gic::eoi(iar);
 }
 
-fn irq_init() {
+/// Installa la tabella dei vettori. Presto, prima di MMU e interrupt.
+fn vectors_init() {
     unsafe {
         let v = core::ptr::addr_of!(vectors) as u64;
         asm!("msr vbar_el1, {}", "isb", in(reg) v);
     }
+}
+
+static BRKS: AtomicU32 = AtomicU32::new(0);
+
+/// Nome della classe di eccezione (ESR_EL1.EC).
+fn ec_name(ec: u64) -> &'static str {
+    match ec {
+        0x00 => "sconosciuta",
+        0x01 => "WFI/WFE intercettata",
+        0x07 => "SIMD/FP disattivato",
+        0x0E => "stato di esecuzione non valido",
+        0x15 => "SVC (chiamata di sistema)",
+        0x18 => "MSR/MRS non permessa",
+        0x20 => "abort istruzione da EL0",
+        0x21 => "abort istruzione da EL1",
+        0x22 => "PC non allineato",
+        0x24 => "abort dati da EL0",
+        0x25 => "abort dati da EL1",
+        0x26 => "SP non allineato",
+        0x2F => "SError",
+        0x3C => "BRK (breakpoint)",
+        _ => "altra",
+    }
+}
+
+fn put_hex(v: u64) {
+    puts("0x");
+    for i in (0..16).rev() {
+        let d = ((v >> (i * 4)) & 0xf) as u8;
+        putc(if d < 10 { b'0' + d } else { b'a' + d - 10 });
+    }
+}
+
+/// Gestore comune: `kind` 0 = sincrona, 1 = SError. `regs` = x0..x30 salvati.
+#[no_mangle]
+extern "C" fn exception_handler(regs: *const u64, kind: u64) {
+    let (esr, elr, far): (u64, u64, u64);
+    unsafe {
+        asm!("mrs {}, esr_el1", out(reg) esr);
+        asm!("mrs {}, elr_el1", out(reg) elr);
+        asm!("mrs {}, far_el1", out(reg) far);
+    }
+    let ec = (esr >> 26) & 0x3f;
+    if kind == 0 && ec == 0x3C {
+        // Breakpoint: si salta l'istruzione e si riprende.
+        BRKS.fetch_add(1, Ordering::Relaxed);
+        puts("[exc] BRK a elr=");
+        put_hex(elr);
+        puts(", ripreso\n");
+        unsafe { asm!("msr elr_el1, {}", in(reg) elr + 4) };
+        return;
+    }
+    puts("\n[ECCEZIONE] ");
+    puts(if kind == 1 { "SError" } else { ec_name(ec) });
+    puts(" (EC ");
+    put_hex(ec);
+    puts(")\n  esr=");
+    put_hex(esr);
+    puts(" elr=");
+    put_hex(elr);
+    puts("\n  far=");
+    put_hex(far);
+    if ec == 0x24 || ec == 0x25 {
+        puts(if (esr >> 6) & 1 == 1 { " scrittura" } else { " lettura" });
+    }
+    let r = |i: usize| unsafe { *regs.add(i) };
+    puts("\n  x0=");
+    put_hex(r(0));
+    puts(" x1=");
+    put_hex(r(1));
+    puts(" x30=");
+    put_hex(r(30));
+    puts("\n[ECCEZIONE] sistema fermo\n");
+    halt();
+}
+
+fn irq_init() {
     gic::enable_irq(uart::IRQ);
     uart::rx_irq_on();
     unsafe { asm!("msr daifclr, #2") }
@@ -161,6 +263,13 @@ pub extern "C" fn kmain() -> ! {
         puts("[errore] EL diverso da EL1: fermo\n");
         halt();
     }
+    vectors_init();
+    unsafe { asm!("brk #0") };
+    if BRKS.load(Ordering::Relaxed) == 1 {
+        puts("[ok] vettori di eccezione: BRK gestito e ripreso\n");
+    } else {
+        puts("[errore] vettori di eccezione: BRK non gestito\n");
+    }
     puts("[ok] seriale PL011 e EL1\n");
     let ticks = timer::busy_wait_ms(100);
     puts("[ok] timer generico: ");
@@ -172,6 +281,11 @@ pub extern "C" fn kmain() -> ! {
         puts("[ok] MMU attiva (identita, 2 GB)\n");
     } else {
         puts("[errore] MMU non attiva\n");
+    }
+    #[cfg(feature = "prova-eccezione")]
+    unsafe {
+        // Prova voluta: indirizzo fuori dai 39 bit mappati, deve dare un abort dati leggibile.
+        core::ptr::read_volatile(0x0000_7f00_dead_0000 as *const u64);
     }
     irq_init();
     puts("[ok] GIC e UART RX con interrupt: scrivi nel seriale\n");
@@ -186,7 +300,23 @@ pub extern "C" fn kmain() -> ! {
     }
 }
 
+struct Out;
+
+impl core::fmt::Write for Out {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        puts(s);
+        Ok(())
+    }
+}
+
 #[panic_handler]
-fn panic(_: &PanicInfo) -> ! {
+fn panic(info: &PanicInfo) -> ! {
+    use core::fmt::Write;
+    let mut o = Out;
+    let _ = write!(o, "\n[PANIC] {}", info.message());
+    if let Some(l) = info.location() {
+        let _ = write!(o, "\n[PANIC] in {}:{}:{}", l.file(), l.line(), l.column());
+    }
+    puts("\n[PANIC] sistema fermo\n");
     halt()
 }

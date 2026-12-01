@@ -1,0 +1,9 @@
+[package]
+name = "haiku-mk"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Contratto comune dei microkernel per risorsa: `no_std`, senza heap.
+# Lo usano il simulatore (`sim`, come `resource`) e i kernel reali.
+[dependencies]

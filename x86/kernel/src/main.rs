@@ -18,6 +18,7 @@ mod pci;
 mod ahci;
 mod timer;
 mod storage;
+mod idt;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -49,6 +50,17 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
     console::init();
+    idt::init();
+    if idt::self_test() {
+        kprintln!("[ok] IDT: 32 eccezioni, double fault su stack proprio (IST)");
+    } else {
+        kprintln!("[errore] IDT: il breakpoint di prova non e' tornato");
+    }
+    #[cfg(feature = "prova-eccezione")]
+    unsafe {
+        // Prova voluta: lettura da un indirizzo non mappato (oltre 4 GB), deve dare #PF leggibile.
+        core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
+    }
     mem::init_heap();
     {
         // Prova di persistenza: il contatore di avvii sopravvive al riavvio.
@@ -277,8 +289,25 @@ fn halt() -> ! {
     }
 }
 
+/// Scrive `core::fmt` sulla console: serve al panic per stampare il messaggio.
+struct Out;
+
+impl core::fmt::Write for Out {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        console::puts(s);
+        Ok(())
+    }
+}
+
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    kprintln!("[PANIC] kernel panic");
+fn panic(info: &PanicInfo) -> ! {
+    use core::fmt::Write;
+    unsafe { asm!("cli", options(nomem, nostack)) };
+    let mut o = Out;
+    let _ = write!(o, "\n[PANIC] {}", info.message());
+    if let Some(l) = info.location() {
+        let _ = write!(o, "\n[PANIC] in {}:{}:{}", l.file(), l.line(), l.column());
+    }
+    kprintln!("\n[PANIC] sistema fermo");
     halt()
 }

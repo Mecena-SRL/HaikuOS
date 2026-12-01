@@ -12,6 +12,10 @@ haiku-memcore = { path = "../../memcore" }
 wilkanoid = { path = "../../games/wilkanoid" }
 haiku-ps2 = { path = "../../ps2" }
 
+[features]
+# Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.
+prova-eccezione = []
+
 [profile.dev]
 panic = "abort"
 

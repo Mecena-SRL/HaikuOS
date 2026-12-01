@@ -61,7 +61,8 @@ pub mod power;
 pub mod reminders;
 #[cfg(feature = "std")]
 pub mod process;
-pub mod resource;
+/// Contratto comune: vive nel crate `haiku-mk`, così lo usano anche i kernel reali.
+pub use haiku_mk as resource;
 #[cfg(feature = "std")]
 pub mod slot;
 #[cfg(feature = "std")]

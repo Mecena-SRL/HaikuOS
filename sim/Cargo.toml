@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+haiku-mk = { path = "../mk" }
 ascon-aead = { version = "0.6", optional = true }
 
 [features]
