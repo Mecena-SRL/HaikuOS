@@ -13,6 +13,8 @@ pub enum BattleKind {
     Turni,
     /// Tempo attivo: ognuno agisce quando la sua barra è piena.
     Atb,
+    /// Creature da catturare e allenare: 1 contro 1, squadra di 6, elementi (vedi `monster.rs`).
+    Mostri,
 }
 
 /// Vista di una mappa: dall'alto o finto 3D (Mode 7).
@@ -215,6 +217,10 @@ pub enum ItemKind {
     Armor,
     /// Oggetto chiave della trama: non si usa né si vende.
     Key,
+    /// Sfera di cattura (mostri): `power` 10 = normale, 20 = doppia probabilità.
+    Catch,
+    /// Toglie veleno, sonno e bruciatura (mostri).
+    Cure,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -244,6 +250,77 @@ pub struct Skill {
     pub power: i32,
     /// Colpisce tutti i bersagli.
     pub all: bool,
+    /// Mostri: elemento della mossa (vuoto = neutro).
+    pub element: String,
+    /// Mostri: usi massimi (0 = 20).
+    pub pp: u8,
+    /// Mostri: stato inflitto e probabilità in % (per le mosse senza danno è la precisione).
+    pub effect: Status,
+    pub chance: u8,
+}
+
+/// Stato alterato di una creatura.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Status {
+    #[default]
+    None,
+    /// Perde 1/8 dei PV a fine turno.
+    Veleno,
+    /// Salta da 1 a 3 turni.
+    Sonno,
+    /// Perde 1/16 dei PV a fine turno e attacca a metà.
+    Brucia,
+}
+
+/// Elemento (mostri): contro chi è forte (danno x2) e contro chi è debole (danno x1/2).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Element {
+    pub id: String,
+    pub name: String,
+    pub strong: Vec<String>,
+    pub weak: Vec<String>,
+    /// Colore dell'etichetta, 0 = grigio.
+    pub color: u32,
+}
+
+/// Specie di creatura: statistiche base, evoluzione, mosse per livello e aspetto a parametri.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Creature {
+    pub id: String,
+    pub name: String,
+    pub element: String,
+    pub hp: i32,
+    pub atk: i32,
+    pub def: i32,
+    pub spd: i32,
+    /// Si evolve in `evolve` al livello `evolve_lv` (vuoto = mai).
+    pub evolve: String,
+    pub evolve_lv: u8,
+    /// Mosse imparate: (abilità, livello).
+    pub learn: Vec<(String, u8)>,
+    /// Facilità di cattura 1..=255.
+    pub catch: u8,
+    /// PE base dati quando viene sconfitta.
+    pub xp: u32,
+    /// Forma base: blob, quad, bird, biped, serpe, bug, pesce, roccia.
+    pub body: String,
+    /// Colori: corpo, pancia/dettagli, occhi/accenti (0 = predefinito).
+    pub colors: [u32; 3],
+    /// Parti: corna, ali, coda, fiamma, foglia, pinne, orecchie, spine, antenne, cappello, cresta, guscio.
+    pub parts: Vec<String>,
+    pub desc: String,
+}
+
+/// Allenatore che sfida (mostri): squadra (creatura, livello) e premio in oro.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Trainer {
+    pub id: String,
+    pub name: String,
+    pub team: Vec<(String, u8)>,
+    pub reward: u32,
+    pub look: String,
+    /// Frase quando perde.
+    pub lose: String,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -344,6 +421,8 @@ pub struct Map {
     pub over: Vec<u8>,
     /// Musica della mappa (vuota = silenzio).
     pub music: String,
+    /// Mostri: creature selvatiche nell'erba alta (creatura, livello minimo, massimo); probabilità `rate`.
+    pub wild: Vec<(String, u8, u8)>,
 }
 
 impl Map {
@@ -461,6 +540,10 @@ pub enum Cond {
     Choice(u8),
     Gold(u32),
     Party(String),
+    /// Mostri: la creatura è in squadra o nel deposito.
+    Mon(String),
+    /// Mostri: almeno N specie catturate.
+    Caught(u16),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -507,6 +590,12 @@ pub enum Cmd {
     Music(String),
     /// Suona un effetto.
     Sound(String),
+    /// Mostri: sfida dell'allenatore.
+    Trainer(String),
+    /// Mostri: dà una creatura al livello indicato.
+    GiveMon(String, u8),
+    /// Mostri: apre il deposito delle creature.
+    Depot,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -534,6 +623,9 @@ pub struct Project {
     pub pieces: Vec<Piece>,
     pub sounds: Vec<Sound>,
     pub songs: Vec<Song>,
+    pub elements: Vec<Element>,
+    pub creatures: Vec<Creature>,
+    pub trainers: Vec<Trainer>,
 }
 
 /// Qualunque voce con un identificatore.
@@ -544,7 +636,7 @@ pub trait Named {
 macro_rules! named {
     ($($t:ty),*) => {$(impl Named for $t { fn id(&self) -> &str { &self.id } })*};
 }
-named!(Class, Actor, Item, Skill, Enemy, Troop, Doc, Map, Script, Look, Piece, Sound, Song);
+named!(Class, Actor, Item, Skill, Enemy, Troop, Doc, Map, Script, Look, Piece, Sound, Song, Element, Creature, Trainer);
 
 /// Indice della voce con id `id`.
 pub fn find<T: Named>(v: &[T], id: &str) -> Option<usize> {
@@ -612,6 +704,15 @@ impl Project {
     }
     pub fn song(&self, id: &str) -> Option<&Song> {
         get(&self.songs, id)
+    }
+    pub fn element(&self, id: &str) -> Option<&Element> {
+        get(&self.elements, id)
+    }
+    pub fn creature(&self, id: &str) -> Option<&Creature> {
+        get(&self.creatures, id)
+    }
+    pub fn trainer(&self, id: &str) -> Option<&Trainer> {
+        get(&self.trainers, id)
     }
     pub fn solid(&self, ch: u8) -> bool {
         self.tile_def(ch).1

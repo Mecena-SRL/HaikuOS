@@ -566,6 +566,7 @@ fn draw_art<S: Surface + ?Sized>(g: &mut G<S>, art: &str, c: u32, hv: u32, f: u3
     match art {
         "erba" => grass(g, c, hv),
         "sentiero" => path_tile(g, c, hv),
+        "erba_alta" => tall_grass(g, c, hv, f),
         "fiori" => {
             grass(g, c, hv);
             flowers(g, hv);
@@ -633,6 +634,28 @@ fn grass<S: Surface + ?Sized>(g: &mut G<S>, c: u32, h: u32) {
         g.bl(x + 0.3, y - 0.3, x + 0.5, y - 2.8, 0.6);
     }
     g.go(lt(c, 70), 170);
+}
+
+/// Erba alta (incontri del preset `mostri`): due file di ciuffi fitti che ondeggiano.
+fn tall_grass<S: Surface + ?Sized>(g: &mut G<S>, c: u32, h: u32, f: u32) {
+    g.bg(dk(c, 18));
+    let sway = sin(f as f32 * 0.06 + (h & 7) as f32) * 0.7;
+    for row in 0..2 {
+        let y = 8.5 + row as f32 * 7.0;
+        let o = row as f32 * 2.0;
+        for i in 0..4 {
+            let x = 1.0 + o + i as f32 * 4.0;
+            g.bl(x, y, x - 1.2 + sway, y - 8.0, 2.4);
+            g.bl(x + 1.8, y, x + 2.6 + sway, y - 7.0, 2.2);
+        }
+        g.go(dk(c, 45), 255);
+        for i in 0..4 {
+            let x = 1.4 + o + i as f32 * 4.0;
+            g.bl(x, y - 0.5, x - 0.8 + sway, y - 7.0, 1.4);
+            g.bl(x + 1.8, y - 0.5, x + 2.3 + sway, y - 6.0, 1.2);
+        }
+        g.go(if row == 0 { c } else { lt(c, 22) }, 255);
+    }
 }
 
 fn flowers<S: Surface + ?Sized>(g: &mut G<S>, h: u32) {
