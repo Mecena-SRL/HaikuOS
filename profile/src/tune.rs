@@ -9,7 +9,7 @@
 //! un guasto riporta alla base, senza gettoni non si esplora, il profilo si può congelare.
 //! I costi sono numeri interi nell'unità scelta dal chiamante (cicli, µs): più basso è meglio.
 
-pub const MAX_VARIANTS: usize = 4;
+pub const MAX_VARIANTS: usize = 8;
 pub const MAX_KNOBS: usize = 8;
 /// Una variante sostituisce la scelta corrente solo se costa almeno il 3% in meno (rumore).
 pub const MARGIN_PCT: u64 = 3;
@@ -140,13 +140,25 @@ impl Tuner {
     pub fn restore(&mut self, id: KnobId, chosen: u8, dead: u8) -> bool {
         let k = self.km(id);
         let all = ((1u16 << k.n) - 1) as u8;
-        let dead = dead & all & !1;
+        // Le varianti già non disponibili (`unavailable`) restano scartate.
+        let dead = (dead & all & !1) | k.dead;
         if chosen >= k.n || dead & (1 << chosen) != 0 {
             return false;
         }
         k.chosen = chosen;
         k.dead = dead;
         true
+    }
+
+    /// Varianti che questa macchina non può eseguire (istruzioni assenti o non abilitate).
+    /// Si segnano come scartate prima di misurare; la base resta sempre.
+    pub fn unavailable(&mut self, id: KnobId, mask: u8) {
+        let k = self.km(id);
+        let all = ((1u16 << k.n) - 1) as u8;
+        k.dead |= mask & all & !1;
+        if k.dead & (1 << k.chosen) != 0 {
+            k.chosen = 0;
+        }
     }
 
     /// Congela: `pick` torna sempre la scelta corrente e `report` non cambia nulla.
@@ -291,7 +303,7 @@ mod tests {
         let a = t.add("blit", 3).unwrap();
         assert_eq!(t.add("blit", 2), Err(Error::Exists));
         assert_eq!(t.add("x", 0), Err(Error::BadVariants));
-        assert_eq!(t.add("x", 5), Err(Error::BadVariants));
+        assert_eq!(t.add("x", 9), Err(Error::BadVariants));
         assert_eq!(t.chosen(a), 0);
         assert_eq!(t.find("blit"), Some(a));
         for i in 1..MAX_KNOBS {
@@ -404,6 +416,24 @@ mod tests {
             t.report(a, 1, None);
         }
         assert_eq!((t.chosen(a), t.dead(a), t.tokens()), (0, 0, 1000));
+    }
+
+    #[test]
+    fn varianti_non_disponibili() {
+        let mut t = Tuner::new(16);
+        let a = t.add("blit", 5).unwrap();
+        t.unavailable(a, 0b1_1001); // base protetta: restano scartate 3 e 4
+        assert_eq!(t.dead(a), 0b1_1000);
+        let mut seen = 0u8;
+        let c = t.calibrate(a, u64::MAX, |v| {
+            seen |= 1 << v;
+            Some(100 - v as u32 * 10)
+        });
+        assert_eq!((seen, c.tested, c.discarded, c.chosen), (0b0111, 3, 0, 2));
+        // Otto varianti: la maschera copre tutti i bit.
+        let b = t.add("fill", 8).unwrap();
+        t.unavailable(b, 0xFF);
+        assert_eq!(t.dead(b), 0xFE);
     }
 
     #[test]

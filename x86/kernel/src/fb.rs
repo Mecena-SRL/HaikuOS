@@ -168,7 +168,12 @@ impl Fb {
     /// Copia con una variante precisa di `blit` (vedi profile.rs). Solo il formato 32 bit
     /// standard usa le varianti; gli altri formati convertono pixel per pixel.
     pub fn flush_with(&self, v: u8) {
-        let (w, h) = (self.w as usize, self.h as usize);
+        self.flush_rows(v, self.h as usize);
+    }
+
+    /// Copia solo le prime `rows` righe (calibrazione su una striscia dello schermo).
+    pub fn flush_rows(&self, v: u8, rows: usize) {
+        let (w, h) = (self.w as usize, (self.h as usize).min(rows));
         let nb = (self.bpp + 7) / 8;
         let std32 = self.std32();
         unsafe {
@@ -191,8 +196,8 @@ impl Fb {
     }
 
     /// Verifica una copia: prima, ultima e riga centrale della scheda uguali al buffer di lavoro.
-    pub fn rows_match(&self) -> bool {
-        let (w, h) = (self.w as usize, self.h as usize);
+    pub fn rows_match(&self, rows: usize) -> bool {
+        let (w, h) = (self.w as usize, (self.h as usize).min(rows));
         [0, h / 2, h.saturating_sub(1)].iter().all(|&y| (0..w).all(|x| unsafe {
             let a = core::ptr::read_volatile((self.back as *const u32).add(y * w + x));
             let b = core::ptr::read_volatile(((self.base + y * self.pitch) as *const u32).add(x));

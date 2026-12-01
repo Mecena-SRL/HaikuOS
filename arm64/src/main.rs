@@ -253,6 +253,34 @@ fn halt() -> ! {
     }
 }
 
+/// Vocabolario delle istruzioni (docs/machine-profile.md): registri ID del core, decodificati dal
+/// crate puro `haiku-profile`. Solo lettura: nessuna estensione viene abilitata qui.
+fn isa_report() {
+    use haiku_profile::isa;
+    let (midr, isar0, pfr0): (u64, u64, u64);
+    unsafe {
+        asm!("mrs {}, MIDR_EL1", out(reg) midr);
+        asm!("mrs {}, ID_AA64ISAR0_EL1", out(reg) isar0);
+        asm!("mrs {}, ID_AA64PFR0_EL1", out(reg) pfr0);
+    }
+    let core = isa::arm64_midr(midr);
+    let (vendor, part) = isa::arm64_name(core);
+    puts("[profilo] core ");
+    puts(vendor);
+    puts(" ");
+    puts(part);
+    puts(" r");
+    put_dec(core.variant as u64);
+    puts("p");
+    put_dec(core.revision as u64);
+    puts(", isa:");
+    for n in isa::arm64(isar0, pfr0).names() {
+        puts(" ");
+        puts(n);
+    }
+    puts("\n");
+}
+
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
     puts("HaikuOS 0.1 - kernel ARM64\n");
@@ -282,6 +310,7 @@ pub extern "C" fn kmain() -> ! {
     } else {
         puts("[errore] MMU non attiva\n");
     }
+    isa_report();
     #[cfg(feature = "prova-eccezione")]
     unsafe {
         // Prova voluta: indirizzo fuori dai 39 bit mappati, deve dare un abort dati leggibile.
