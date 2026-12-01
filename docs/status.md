@@ -17,6 +17,7 @@
 - **Scacchi (`games/chess`):** regole complete con perft verificato, motore a 8 livelli, SAN/PGN/FEN, orologio, interfaccia vettoriale. Test sull'host; aperto dalla scrivania x86 e provato in QEMU (vedi [chess.md](chess.md)).
 
 - **File system Kintsugi:** copy-on-write con albero di Merkle (BLAKE3), snapshot, cloni, reflink, deduplica, compressione, cifratura, mirror e RAID Reed-Solomon (parità 1-3) auto-riparanti su dischi di taglie diverse, tiering SSD/HDD, TRIM, rimozione e ridimensionamento dei dischi a caldo, Argon2id, lavoro parallelo, invio incrementale; test di crash e a modello sull'host, avvio nel kernel x86-64 in QEMU (vedi [kintsugi.md](kintsugi.md)).
+- **App Dischi (`apps/disks`):** partizioni GPT, formattazione (Kintsugi, Kintsugi cifrato, FAT32), ridimensionamento a caldo di Kintsugi, primo soccorso, operazioni in coda con anteprima; GPT verificata con sgdisk e parted, FAT32 con fsck.fat; schermate da 480×272 a 1920×1080 (vedi [disks-app.md](disks-app.md)). Non ancora nella scrivania del kernel.
 - **Motore web, logica:** URL WHATWG, HTTP/1.1 con HTTPS verificato, HTML5 completo, CSS (selettori, cascata). Nessun layout visibile ancora; JavaScript fuori scope (vedi [browser-roadmap.md](browser-roadmap.md)).
 
 ## Solo mockup o piano
