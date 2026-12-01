@@ -34,6 +34,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `tls/` | host, no_std | RustCrypto `hkdf`, `sha2` | TLS 1.3 passo 1: HKDF, HkdfLabel, Derive-Secret; test RFC 5869. Handshake e RFC 8448 da fare |
 | `tools/recompiler/` | host, std | serde_json | ricompilatore C -> Rust via LLM, verifica con `cargo test`; vedi `docs/recompiler.md` |
 | `games/napoletane/` | host, no_std | `haiku-gui` (feature `view`) | carte napoletane: Scopa, Scopone, Briscola, Asso piglia tutto; IA a livelli, gioco a turni, rete host/client, vista vettoriale. Vedi `docs/napoletane.md` |
+| `games/gwent/` | `no_std` core + host std | gui | Gwent a console: regole, mazzi, IA, render 1920×1080 e 800×480, test inline |
 
 ## Stato
 
