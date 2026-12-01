@@ -7,6 +7,16 @@ game "Il Faro di Sale" start=casa_lia:3,3 battle=turni gold=40 party=lia intro=i
 # Tile del gioco: il faro è una torre bianca.
 tile L cristallo solid color=#f4f1e8
 
+# Blocchi: due alberi ai lati del sentiero con le chiome che si toccano sopra (livello `:`).
+block arco_alberi "Arco di alberi"
+  |T
+  | |
+  |T
+  :T|
+  :T|
+  :T|
+end
+
 look ombra base=drago color=#2b2340,#7a4fd6,#c9b8ff
 look lia base=eroina color=#2f6fd6,#e0a030
 look teo base=mago color=#3b8f6a,#dddddd
@@ -130,6 +140,21 @@ map villaggio "Villaggio di Sale" kind=citta parent=isola
   |T...,,,,,,.........T
   |T........,......f..T
   |TTTTTTTTT,TTTTTTTTTT
+  :                    |
+  :  rrrr  rrrrr rrrr  |
+  :                    |
+  :                    |
+  :                    |
+  :                    |
+  :                    |
+  :                    |
+  :  rrrr              |
+  :                    |
+  :                    |
+  :                    |
+  :                    |
+  :                    |
+  :        TTT         |
   door 3 4 -> casa_lia:3,6
   door 10 4 -> locanda:5,6
   door 15 4 -> negozio:4,6
@@ -201,15 +226,26 @@ map foresta "Foresta dei Sussurri" kind=regione parent=isola troop=bosco rate=12
   |T..f.....T.....h+hh..T
   |T...TT..........,T...T
   |T............TT.,....T
-  |T.....T.........,....T
+  |T....TT......T..,....T
   |T,,,,,,,,,,,,,,,,,,,,T
-  |T.........,T.........T
+  |T....T....,T.T.......T
   |T..T......,.....T....T
   |T......TT.,..........T
-  |T.~~~.....,.T.....T..T
+  |T.~~~.....,.T...TTT..T
   |T.~~~.....,........f.T
   |T.~~~.....,..........T
   |TTTTTTTTTT,TTTTTTTTTTT
+  :                      |
+  :                      |
+  :                      |
+  :                      |
+  :                      |
+  :     T       T        |
+  :     T       T        |
+  :     T       T        |
+  :                TT    |
+  :               TTTT   |
+  :                TT    |
   door 10 13 -> isola:6,6
   door 16 2 -> capanna:4,6
   chest 3 2 item=etere

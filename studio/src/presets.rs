@@ -23,22 +23,30 @@ const fn t(ch: u8, art: &'static str, name: &'static str, solid: bool, color: u3
     TileP { ch, art, name, solid, color, auto, anim }
 }
 
-/// Blocchi pronti: id, nome, righe del terreno, righe del livello sopra (`' '` = lascia).
+/// Blocchi pronti: id, nome, righe del terreno, righe del livello sopra (`' '` = lascia; le
+/// righe sopra possono essere meno di quelle del terreno). Tetti e chiome stanno in parte sopra:
+/// chi passa dietro una casa o sotto un albero ci sparisce sotto.
 pub const PIECES: &[(&str, &str, &[&str], &[&str])] = &[
-    ("casetta", "Casetta", &["rrrr", "hhhh", "h+hh"], &["    ", "    ", "    "]),
-    ("casa", "Casa grande", &["rrrrrr", "rrrrrr", "hhhhhh", "hh+hhh"], &["      ", "      ", "      ", "      "]),
-    ("albero_grande", "Albero grande", &[" TT ", "TTTT", " TT "], &["    ", "    ", "    "]),
-    ("boschetto", "Boschetto", &["TT.T", "T.TT", ".TT."], &["    ", "    ", "    "]),
-    ("laghetto", "Laghetto", &[" ~~ ", "~~~~", "~~~~", " ~~ "], &["    ", "    ", "    ", "    "]),
-    ("pozzo", "Pozzo", &["o"], &[" "]),
-    ("ponte", "Ponte", &["~~~", "bbb", "~~~"], &["   ", "   ", "   "]),
-    ("recinto", "Recinto", &["####", "#..#", "#..#", "##,#"], &["    ", "    ", "    ", "    "]),
-    ("piazza", "Piazza", &[",,,,,", ",fff,", ",fof,", ",fff,", ",,,,,"], &["     ", "     ", "     ", "     ", "     "]),
-    ("stanza", "Stanza", &["#####", "#===#", "#===#", "##+##"], &["     ", "     ", "     ", "     "]),
-    ("camera", "Camera da letto", &["#####", "#lwk#", "#www#", "#d=w#", "##+##"], &["     ", "     ", "     ", "     ", "     "]),
-    ("negozio", "Bancone", &["kkkk", "dddd", "===="], &["    ", "    ", "    "]),
-    ("altare", "Altare", &["g*g", "ggg"], &["   ", "   "]),
-    ("arco", "Arco di pietra", &["#.#", "#.#"], &["###", "   "]),
+    ("casetta", "Casetta", &["    ", "rrrr", "hhhh", "h+hh"], &["rrrr"]),
+    ("casa", "Casa grande", &["      ", "rrrrrr", "hhhhhh", "hhhhhh", "hh+hhh"], &["rrrrrr"]),
+    ("albero_grande", "Albero grande", &["    ", "    ", " TT "], &[" TT ", "TTTT", " TT "]),
+    ("boschetto", "Boschetto", &["TT.T", "T.TT", ".TT."], &[]),
+    ("viale", "Viale alberato", &["T,T", "T,T", "T,T"], &[" T ", " T ", " T "]),
+    ("laghetto", "Laghetto", &[" ~~ ", "~~~~", "~~~~", " ~~ "], &[]),
+    ("pozzo", "Pozzo", &["o"], &[]),
+    ("ponte", "Ponte", &["~~~", "bbb", "~~~"], &[]),
+    ("ponte_lungo", "Ponte lungo", &["~~~~~~~", "~~~~~~~", "bbbbbbb", "~~~~~~~", "~~~~~~~"], &[]),
+    ("recinto", "Recinto", &["####", "#..#", "#..#", "##,#"], &[]),
+    ("piazza", "Piazza", &[",,,,,", ",fff,", ",fof,", ",fff,", ",,,,,"], &[]),
+    ("mercato", "Mercato", &[",,,,,,,", ",d,d,d,", ",,,,,,,"], &[" r r r "]),
+    ("faro", "Faro", &["   ", " # ", " # ", " # ", "#+#", " , "], &[" r ", " * "]),
+    ("cimitero", "Cimitero", &["#######", "#.....#", "#.#.#.#", "#.....#", "#.#.#.#", "###,###"], &[]),
+    ("grotta_ingresso", "Ingresso di grotta", &["^^^^^", "^^g^^", "^.g.^", " .,. "], &[]),
+    ("stanza", "Stanza", &["#####", "#===#", "#===#", "##+##"], &[]),
+    ("camera", "Camera da letto", &["#####", "#lwk#", "#www#", "#d=w#", "##+##"], &[]),
+    ("negozio", "Bancone", &["kkkk", "dddd", "===="], &[]),
+    ("altare", "Altare", &["g*g", "ggg"], &[]),
+    ("arco", "Arco di pietra", &["#.#", "#.#"], &["###"]),
 ];
 
 /// Blocco preset `id`.
@@ -304,6 +312,20 @@ mod tests {
         for e in &p.enemies {
             assert!(look(&e.look).is_some(), "{}", e.id);
         }
+    }
+
+    #[test]
+    fn pieces_ok() {
+        for (id, _, rows, over) in PIECES {
+            let b = piece(id).unwrap();
+            assert_eq!(b.tiles.len(), b.w as usize * b.h as usize, "{id}");
+            assert!(over.len() <= rows.len() && rows.iter().all(|r| r.len() == b.w as usize), "{id}");
+            // Ogni simbolo è una tile preset (o vuoto).
+            for &c in b.tiles.iter().chain(b.over.iter()) {
+                assert!(c == b' ' || TILES.iter().any(|t| t.ch == c), "{id}: '{}'", c as char);
+            }
+        }
+        assert!(PIECES.iter().enumerate().all(|(i, a)| PIECES[i + 1..].iter().all(|b| b.0 != a.0)));
     }
 
     #[test]

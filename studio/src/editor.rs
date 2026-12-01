@@ -91,15 +91,18 @@ pub enum Tool {
     Secchiello,
     Contagocce,
     Oggetti,
+    /// Posa blocchi (`layers.rs`).
+    Blocco,
 }
 
 /// Strumenti: nome e tasto rapido.
-pub const TOOLS: [(Tool, &str, char); 5] = [
+pub const TOOLS: [(Tool, &str, char); 6] = [
     (Tool::Matita, "Matita", 'm'),
     (Tool::Rettangolo, "Rettangolo", 'r'),
     (Tool::Secchiello, "Secchiello", 's'),
     (Tool::Contagocce, "Contagocce", 'c'),
     (Tool::Oggetti, "Oggetti", 'o'),
+    (Tool::Blocco, "Blocchi", 'b'),
 ];
 
 /// Oggetti da posare: nome e riga `.hgame` ({x} {y} {map} {item}). Partenza = `game.start`.
@@ -205,6 +208,9 @@ pub enum Op {
     Tool(u8),
     Obj(u8),
     Sec(u8),
+    /// Livello del pennello (0 terreno, 1 sopra) e "crea blocco dalla selezione" (`layers.rs`).
+    Layer(u8),
+    Grab,
 }
 
 /// Riferimento a un'altra voce del progetto (per i campi a scelta).
@@ -883,6 +889,8 @@ pub struct Editor {
     pub edit: Option<TextEd>,
     pub tool: Tool,
     pub brush: u8,
+    /// Livello del pennello e blocco scelto.
+    pub tiles: crate::layers::Brush,
     pub obj: u8,
     /// Cursore sulla mappa (celle) e camera (in 1/16 di cella), zoom in quarti.
     pub cur: (i32, i32),
@@ -942,6 +950,7 @@ impl Editor {
             edit: None,
             tool: Tool::Matita,
             brush: b'.',
+            tiles: Default::default(),
             obj: 0,
             cur: (0, 0),
             cam: (0, 0),
@@ -993,7 +1002,7 @@ impl Editor {
     // -------------------------------------------------------------- annulla
 
     /// Salva lo stato prima di una modifica.
-    fn snap(&mut self) {
+    pub(crate) fn snap(&mut self) {
         self.undo.push(self.proj.clone());
         if self.undo.len() > self.undo_max.max(1) {
             self.undo.remove(0);
@@ -1139,6 +1148,9 @@ impl Editor {
     /// Tavolozza: tile preset, poi quelle del progetto.
     pub fn palette(&self) -> Vec<u8> {
         let mut v: Vec<u8> = presets::TILES.iter().map(|t| t.ch).collect();
+        if self.tiles.layer == crate::layers::Layer::Sopra {
+            v.insert(0, b' ');
+        }
         v.extend(self.proj.tiles.iter().map(|t| t.ch).filter(|c| !presets::TILES.iter().any(|t| t.ch == *c)));
         v
     }
@@ -1152,7 +1164,8 @@ impl Editor {
     /// Usa lo strumento sulla cella; `first` = inizio di una pennellata.
     fn apply_tool(&mut self, x: i32, y: i32, first: bool) {
         let i = self.map;
-        let Some(cur) = self.proj.maps.get(i).and_then(|m| m.tile(x, y)) else { return };
+        let l = self.tiles.layer;
+        let Some(cur) = self.proj.maps.get(i).and_then(|m| crate::layers::get(m, l, x, y)) else { return };
         match self.tool {
             Tool::Matita => {
                 if cur != self.brush {
@@ -1162,14 +1175,14 @@ impl Editor {
                     } else if first {
                         self.snap();
                     }
-                    self.proj.maps[i].set(x, y, self.brush);
+                    crate::layers::set(&mut self.proj.maps[i], l, x, y, self.brush);
                     self.dirty = true;
                 }
             }
             Tool::Secchiello => {
                 if cur != self.brush {
                     self.snap();
-                    flood(&mut self.proj.maps[i], x, y, self.brush);
+                    crate::layers::flood(&mut self.proj.maps[i], l, x, y, self.brush);
                 }
             }
             Tool::Contagocce => {
@@ -1183,15 +1196,23 @@ impl Editor {
                 Some(a) => self.fill_rect(a, (x, y)),
             },
             Tool::Oggetti => self.obj_at(x, y),
+            Tool::Blocco if self.tiles.grab => match self.anchor.take() {
+                None => self.anchor = Some((x, y)),
+                Some(a) => self.fill_rect(a, (x, y)),
+            },
+            Tool::Blocco => crate::layers::stamp(self, x, y),
         }
     }
 
     fn fill_rect(&mut self, a: (i32, i32), b: (i32, i32)) {
+        if self.tool == Tool::Blocco {
+            return crate::layers::grab(self, a, b);
+        }
         self.snap();
-        let m = &mut self.proj.maps[self.map];
+        let (m, l) = (&mut self.proj.maps[self.map], self.tiles.layer);
         for y in a.1.min(b.1)..=a.1.max(b.1) {
             for x in a.0.min(b.0)..=a.0.max(b.0) {
-                m.set(x, y, self.brush);
+                crate::layers::set(m, l, x, y, self.brush);
             }
         }
     }
@@ -1291,6 +1312,7 @@ impl Editor {
                 }
                 v
             }
+            Tab::Mappa if self.tool == Tool::Blocco => crate::layers::rows(self),
             Tab::Mappa => self
                 .palette()
                 .iter()
@@ -1340,6 +1362,7 @@ impl Editor {
     pub fn side_val(&self) -> usize {
         match self.tab {
             Tab::Mondo => self.map,
+            Tab::Mappa if self.tool == Tool::Blocco => self.tiles.piece,
             Tab::Mappa => self.palette().iter().position(|&c| c == self.brush).unwrap_or(0),
             Tab::Database => self.dbsel[self.sec],
             Tab::Bibbia => self.actor,
@@ -1363,6 +1386,7 @@ impl Editor {
         self.form_top = 0;
         match self.tab {
             Tab::Mondo => self.open_map(v),
+            Tab::Mappa if self.tool == Tool::Blocco => self.tiles.piece = v,
             Tab::Mappa => self.brush = self.palette().get(v).copied().unwrap_or(b'.'),
             Tab::Database => self.dbsel[self.sec] = v,
             Tab::Bibbia => self.actor = v,
@@ -1516,6 +1540,7 @@ impl Editor {
                 None => v.push(Field::new("Clicca sulla mappa per posare", K::Info, OBJS[self.obj as usize].0)),
             },
             Tab::Mappa => {
+                crate::layers::form(self, &mut v);
                 let (art, solid, _) = p.tile_def(self.brush);
                 v.push(Field::new("Pennello", K::Head, ""));
                 v.push(Field::new("Tile", K::Info, &self.tile_name(self.brush)));
@@ -1899,6 +1924,8 @@ impl Editor {
             Op::Tool(i) => {
                 self.tool = TOOLS[i as usize % TOOLS.len()].0;
                 self.anchor = None;
+                self.tiles.grab = false;
+                self.side_top = 0;
                 if self.tool != Tool::Oggetti {
                     self.thing = None;
                 }
@@ -1908,6 +1935,10 @@ impl Editor {
                 self.obj = i % OBJS.len() as u8;
                 self.tool = Tool::Oggetti;
                 self.thing = None;
+            }
+            Op::Layer(_) | Op::Grab => {
+                crate::layers::run(self, op);
+                self.follow_side();
             }
             Op::Sec(i) => {
                 self.sec = i as usize % SECTIONS.len();
@@ -2354,7 +2385,8 @@ impl Editor {
                     self.brush = p[i.rem_euclid(p.len() as i32) as usize];
                 }
                 c => {
-                    if let Some(i) = TOOLS.iter().position(|t| t.2 == c) {
+                    if crate::layers::key(self, c) {
+                    } else if let Some(i) = TOOLS.iter().position(|t| t.2 == c) {
                         self.run(Op::Tool(i as u8));
                     } else if let Some(d) = c.to_digit(10).filter(|d| (1..=6).contains(d)) {
                         self.run(Op::Obj(d as u8 - 1));
@@ -2475,6 +2507,10 @@ impl Editor {
                         self.apply_tool(cx, cy, false);
                     }
                     Tool::Rettangolo => {
+                        self.anchor = Some((cx, cy));
+                        self.drag = Drag::Rect;
+                    }
+                    Tool::Blocco if self.tiles.grab => {
                         self.anchor = Some((cx, cy));
                         self.drag = Drag::Rect;
                     }

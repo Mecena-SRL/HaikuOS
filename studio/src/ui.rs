@@ -112,7 +112,7 @@ pub fn panes(ed: &Editor, l: &Layout) -> Panes {
     let head = r(s.x, s.y, s.w, rh + u);
     let xh = match ed.tab {
         Tab::Database => 4 * (rh + gap) + u / 2,
-        Tab::Mappa => 3 * (rh + gap) + u / 2,
+        Tab::Mappa => 4 * (rh + gap) + u / 2,
         _ => 0,
     };
     let extra = r(s.x + u / 2, head.y + head.h, s.w - u, xh);
@@ -259,8 +259,13 @@ pub fn widgets(ed: &Editor, l: &Layout) -> Vec<W> {
             }
         }
         Tab::Mappa => {
-            for (i, c) in grid(p.extra, 5, 2, rh, u / 3).into_iter().enumerate() {
-                v.push(W { note: TOOLS[i].2.to_uppercase().collect(), ..wd(c, Hit::Op(Op::Tool(i as u8)), Skin::Chip, TOOLS[i].1, ed.tool == TOOLS[i].0) });
+            let cells = grid(p.extra, TOOLS.len() + 2, 2, rh, u / 3);
+            for (i, c) in cells.iter().take(TOOLS.len()).enumerate() {
+                v.push(W { note: TOOLS[i].2.to_uppercase().collect(), ..wd(*c, Hit::Op(Op::Tool(i as u8)), Skin::Chip, TOOLS[i].1, ed.tool == TOOLS[i].0) });
+            }
+            // Interruttore del livello del pennello.
+            for (i, (l, name)) in crate::layers::LAYERS.iter().enumerate() {
+                v.push(wd(cells[TOOLS.len() + i], Hit::Op(Op::Layer(i as u8)), Skin::Chip, name, ed.tiles.layer == *l));
             }
         }
         _ => {}
@@ -685,7 +690,7 @@ fn hint(ed: &Editor) -> &'static str {
     }
     match (ed.area, ed.tab) {
         (Area::Main, Tab::Mappa) if ed.pick.is_some() => "Clicca o premi Invio sul punto di arrivo · Esc annulla",
-        (Area::Main, Tab::Mappa) => "Frecce cursore · Invio usa · M R S C O strumenti · 1-6 oggetti · G griglia · +/− zoom · F5 gioca",
+        (Area::Main, Tab::Mappa) => "Frecce cursore · Invio usa · M R S C O B strumenti · L livello · 1-6 oggetti · G griglia · +/− zoom · F5 gioca",
         (Area::Main, Tab::Storia) => "Scrivi · Esc esce e salva nel progetto · Ctrl+Z annulla",
         (Area::Main, Tab::Eventi) => "Un comando per riga · Ctrl+Invio applica · Esc esce · comandi a destra",
         (Area::Main, Tab::Gioca) => "Frecce scegli · Invio gioca · F5 da qui · F9 dall'inizio",
@@ -901,11 +906,7 @@ fn draw_canvas<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
     let y0 = ((a.y - oy) / cs).max(0);
     let x1 = ((a.x + a.w - ox) / cs + 1).min(mw);
     let y1 = ((a.y + a.h - oy) / cs + 1).min(mh);
-    for y in y0..y1 {
-        for x in x0..x1 {
-            art::tile(s, p, m.tiles[(y * mw + x) as usize], ox + x * cs, oy + y * cs, cs, 0);
-        }
-    }
+    crate::layers::draw(s, ed, m, ox, oy, cs, [x0, y0, x1, y1]);
     if ed.grid && cs >= 10 {
         for x in x0..=x1 {
             for yy in (oy + y0 * cs).max(a.y)..(oy + y1 * cs).min(a.y + a.h) {
@@ -957,6 +958,8 @@ fn draw_canvas<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
     // Barra in alto: mappa, strumento, coordinate.
     let u = l.u;
     let tool = TOOLS.iter().find(|t| t.0 == ed.tool).map(|t| t.1).unwrap_or("");
+    let lay = crate::layers::label(ed);
+    let tool = if lay.is_empty() { tool.to_string() } else { format!("{tool}: {lay}") };
     let info = if ed.pick.is_some() { format!("Scegli l'arrivo su «{}»", m.name) } else { format!("{}  ·  {}  ·  {}, {}  ·  zoom {}%", m.name, tool, ed.cur.0, ed.cur.1, ed.zoom * 25) };
     let iw = text_w(l.fs * 9 / 10, &info) + u * 2;
     let pill = r(a.x + u, a.y + u, iw, l.rh);
