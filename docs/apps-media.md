@@ -13,7 +13,7 @@
 
 | # | App | Scopo | Microkernel | Formati | Sul GBA | Stato |
 |---|---|---|---|---|---|---|
-| 1 | Scacchi | Partita locale, mosse legali, matto e stallo | nessuno (logica pura), superficie | n/a | Sì: 8×8 su una superficie, mosse con keypad (**da verificare** lo spazio in RAM) | Prototipo: `sim/src/chess.rs` |
+| 1 | Scacchi | Partita locale, mosse legali, matto e stallo | nessuno (logica pura), superficie | n/a | Sì: 8×8 su una superficie, mosse con keypad (**da verificare** lo spazio in RAM) | Prototipo: `sim/src/chess.rs`. App completa: `games/chess` ([chess.md](chess.md)) |
 | 2 | Ebook (testo) | Lettura paginata di testo semplice | storage (lettura), superficie | TXT, UTF-8 | Sì per TXT corto; file grandi no (**da verificare**: 8 KB nello store) | Prototipo: `sim/src/ebook.rs` |
 | 3 | Lettore audio | Riproduzione di PCM grezzo | audio (mixer, canale), storage | PCM i16 mono (WAV senza compressione) | Forse: solo campioni brevi in SRAM/ROM (**da verificare**) | Logica: `gba/src/apps/player_audio.rs` (test host); prototipo `sim/src/player.rs` |
 | 3b | Meteo | Previsioni 3 giorni con cache offline | rete (da fare), storage | dati già decodificati | Sì: poche decine di byte | Logica e cache: `gba/src/apps/meteo.rs` (test host). Rete: **da fare** (nessuno stack di rete) |
@@ -26,7 +26,7 @@
 
 ## Prototipi (sull'host)
 
-1. **Scacchi** (`sim/src/chess.rs`): mosse pseudo-legali e legali, scacco, matto, stallo, promozione automatica a donna. Arrocco ed en passant **da fare**. Test perft: 400, 8902, 197 281 alla profondità 2, 3, 4 (`sim/tests/media.rs`).
+1. **Scacchi** (`sim/src/chess.rs`): mosse pseudo-legali e legali, scacco, matto, stallo, promozione automatica a donna. Arrocco ed en passant **da fare** nel prototipo; l'app completa con tutte le regole è `games/chess` ([chess.md](chess.md)). Test perft: 400, 8902, 197 281 alla profondità 2, 3, 4 (`sim/tests/media.rs`).
 2. **Ebook** (`sim/src/ebook.rs`): a capo per parola, parole lunghe spezzate, pagine, avanti e indietro. Conta i caratteri, così gli accenti pesano uno.
 3. **Lettore audio** (`sim/src/player.rs`): carica PCM nel canale del mixer a blocchi, in pausa non accoda. Mixer con `free()` aggiunto in `sim/src/audio.rs`.
 

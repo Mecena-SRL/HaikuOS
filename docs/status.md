@@ -11,6 +11,7 @@
 - **Icone e sfondi:** 60 icone SVG (`icons/`), 5 sfondi HD (`design/wallpapers/`), mockup HD (`design/hd/`).
 - **API di rendering:** `rect_rounded`, `line`, `icon_vec`, `menu` nel trait `Canvas` con test (vedi [vector-render-api.md](vector-render-api.md)).
 - **Giochi, solo logica:** citybuilder (core e vista grafica), pinball (fisica e punteggio), platformer (test in `games/platformer/tests/logic.rs`).
+- **Scacchi (`games/chess`):** regole complete con perft verificato, motore a 8 livelli, SAN/PGN/FEN, orologio, interfaccia vettoriale. Test e screenshot sull'host; non ancora in QEMU né nella scrivania x86 (vedi [chess.md](chess.md)).
 
 ## Solo mockup o piano
 
