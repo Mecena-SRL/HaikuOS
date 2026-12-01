@@ -91,6 +91,18 @@ Tre fonti, in ordine di affidabilità:
   - CPU moderna (`-cpu max`): v3, AVX abilitato, 5 varianti;
   - ARM64: Cortex-A72 (NEON, AES, SHA2, CRC32) e `-cpu max` (anche SVE, LSE, dotprod).
 
+### Stesso codice su ogni architettura
+
+Regola: protocolli e atomi sono crate puri `no_std`. Cambia solo il livello sottile della piattaforma (MMIO, DMA, interrupt). Così una periferica che funziona su x86 a 32 bit funziona anche su ARM64.
+
+`tools/check-archs.sh` compila ogni crate puro per quattro architetture: `x86_64-unknown-none`, `i686-unknown-linux-gnu`, `aarch64-unknown-none` e `thumbv7em-none-eabi` (ARM a 32 bit). Oggi passano tutti i 22 crate. Eccezioni:
+
+- `tls` è solo per l'host, perché usa `ring` e `getrandom`;
+- `sim` si compila senza `std`, cioè solo con i suoi moduli puri;
+- sul target x86_64 senza SSE, `sha2` usa l'implementazione software.
+
+Un crate nuovo entra nel controllo da solo, se dichiara `no_std`.
+
 ## 7. Prossimi passi, in ordine
 
 1. **SMP:** tabella MADT di ACPI, avvio degli altri core (INIT-SIPI su x86, PSCI su ARM64), tipo di ogni core (veloce o a basso consumo), salvataggio dello stato vettoriale per task (XSAVE). Serve per lo scheduler multicore e per l'intento.
