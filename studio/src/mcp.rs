@@ -101,7 +101,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_presets",
-        desc: "Aggiunge il database pronto: `database` (classi, abilità, oggetti, nemici, gruppi), `mostri` (elementi, mosse, sfere, 17 creature, allenatori; poi game battle=mostri), `audio` (suoni e canzoni preset), `mascotte` (bibbia delle 10 mascotte di HaikuOS) o `sim` (edifici e unità di strategia/città). Le voci con lo stesso id già presenti non si toccano. / Add a ready-made database (`database` or `mostri`); existing ids are kept.",
+        desc: "Aggiunge il database pronto: `database` (classi, abilità, oggetti, nemici, gruppi), `mostri` (elementi, mosse, cartigli, 18 creature, allenatori; poi game battle=mostri), `audio` (suoni e canzoni preset), `mascotte` (bibbia delle 10 mascotte di HaikuOS) o `sim` (edifici e unità di strategia/città). Le voci con lo stesso id già presenti non si toccano. / Add a ready-made database (`database` or `mostri`); existing ids are kept.",
         schema: r#"{"type":"object","properties":{"what":{"type":"string","enum":["database","mostri","audio","mascotte","sim"],"default":"database"}}}"#,
         run: Run::Edit(add_presets),
     },
@@ -519,8 +519,9 @@ element ID "Name" strong=EL,EL weak=EL [color=#rrggbb]     attacks of ID do x2 t
 skill ID "Name" kind=physical|heal power=N element=EL pp=N [effect=veleno|sonno|brucia chance=%]
     power=0 + effect = status move (chance = accuracy); kind=heal heals power% of max HP
 creature ID "Name" element=EL hp= atk= def= spd= [evolve=ID@LV] learn=SKILL@LV,SKILL@LV catch=1-255 xp=N
-    body=blob|quad|bird|biped|serpe|bug|roccia color=#body,#belly,#eyes parts=corna,ali,coda,fiamma,
-    foglia,pinne,orecchie,spine,antenne,cappello,cresta,guscio,chele [desc="dex text"]
+    body=blob|quad|bird|biped|serpe|bug|roccia|barca|germoglio (or a mascot id, e.g. body=tanpo)
+    color=#body,#belly,#eyes parts=corna,ali,coda,fiamma,foglia,pinne,orecchie,spine,antenne,
+    cappello,cresta,guscio,chele,bordo,vela,striscia [desc="dex text"]
     (drawn from these parameters: a new species is one line)
 trainer ID "Name" team=CREATURE:LV,CREATURE:LV reward=GOLD look=LOOK lose="line when beaten"
 item ID "Name" kind=catch power=10 (20 = double odds) | kind=cure (status) | heal | revive | mana (= PP)

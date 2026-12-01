@@ -1,7 +1,7 @@
 //! Preset di battaglia `mostri`: creature da catturare e allenare, 1 contro 1 a turni.
 //! Squadra fino a 6 (le altre nel deposito), 4 mosse con PP, elementi con tabella di efficacia,
 //! livelli ed esperienza, evoluzione, mosse imparate per livello, stati (veleno, sonno, brucia),
-//! cattura con le sfere, fuga, allenatori che sfidano, bestiario (visti e catturati).
+//! cattura con i cartigli, fuga, allenatori che sfidano, bestiario (visti e catturati).
 //! Formule intere: PV = base*lv/25 + lv + 10, altre = base*lv/25 + 5;
 //! danno = ((2*lv/5+2) * potere * atk/def)/50 + 2, x1,5 stesso elemento, x2 o x1/2 per l'efficacia,
 //! variazione 85..100%. PE totali per il livello L: L³/2.
@@ -19,9 +19,9 @@ use core::fmt::Write;
 /// Creature in squadra al massimo.
 pub const TEAM: usize = 6;
 /// Menu di battaglia (griglia 2x2).
-pub const MAIN: [&str; 4] = ["Lotta", "Squadra", "Borsa", "Fuga"];
+pub const MAIN: [&str; 4] = ["Mossa", "Squadra", "Zaino", "Via"];
 /// Menu da fermi (Esc).
-pub const FIELD: [&str; 5] = ["Squadra", "Bestiario", "Borsa", "Salva", "Esci"];
+pub const FIELD: [&str; 5] = ["Squadra", "Taccuino", "Zaino", "Salva", "Esci"];
 /// Probabilità d'incontro nell'erba alta se la mappa non ha `rate`.
 pub const GRASS_RATE: u8 = 24;
 
@@ -144,7 +144,7 @@ pub struct Owner {
     pub depot: Vec<Mon>,
     pub seen: Vec<String>,
     pub caught: Vec<String>,
-    /// Ultimo centro cura (`heal`).
+    /// Ultimo punto di riposo (`heal`).
     pub home: Option<Loc>,
 }
 
@@ -196,7 +196,7 @@ pub enum FPage {
     Target,
 }
 
-/// Menu da fermi: squadra, scheda, bestiario, borsa, salva.
+/// Menu da fermi: squadra, scheda, taccuino, zaino, salva.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Field {
     pub page: FPage,
@@ -255,7 +255,7 @@ pub struct Side {
     pub max: i32,
     pub st: Status,
     pub xp: i32,
-    /// Fuori campo (esausta o nella sfera).
+    /// Fuori campo (esausta o nel cartiglio).
     pub out: bool,
 }
 
@@ -454,23 +454,18 @@ impl Duel {
             self.sync_with(p);
             return;
         }
-        // Griglia 2x2: Sinistra/Destra cambiano colonna, Su/Giù riga.
-        let grid = |c: usize, n: usize| -> usize {
-            let t = match k {
-                Key::Left | Key::Right => c ^ 1,
-                Key::Up | Key::Down => c ^ 2,
-                _ => c,
-            };
-            if t < n {
-                t
-            } else {
-                c
-            }
-        };
+        // Comandi e mosse sono colonne: Su/Giù (e Sinistra/Destra) scorrono.
         let list = |c: usize, n: usize| -> usize {
             match k {
                 Key::Up if n > 0 => (c + n - 1) % n,
                 Key::Down if n > 0 => (c + 1) % n,
+                _ => c,
+            }
+        };
+        let col = |c: usize, n: usize| -> usize {
+            match k {
+                Key::Up | Key::Left if n > 0 => (c + n - 1) % n,
+                Key::Down | Key::Right if n > 0 => (c + 1) % n,
                 _ => c,
             }
         };
@@ -484,11 +479,11 @@ impl Duel {
                 Key::Ok => match c {
                     0 => self.phase = DPhase::Moves(0),
                     1 => self.phase = DPhase::Team { cur: self.me, forced: false },
-                    2 if self.items(p).is_empty() => self.say(p, "La borsa è vuota.".into()),
+                    2 if self.items(p).is_empty() => self.say(p, "Lo zaino è vuoto.".into()),
                     2 => self.phase = DPhase::Bag(0),
                     _ => self.turn(p, Act::Run),
                 },
-                _ => self.phase = DPhase::Main(grid(c, 4)),
+                _ => self.phase = DPhase::Main(col(c, 4)),
             },
             DPhase::Moves(c) => {
                 let m = &self.team[self.me];
@@ -498,7 +493,7 @@ impl Duel {
                     Key::Ok if ok => self.turn(p, Act::Move(c)),
                     Key::Ok => self.say(p, "Non ci sono più PP per questa mossa!".into()),
                     Key::Cancel => self.phase = DPhase::Main(0),
-                    _ => self.phase = DPhase::Moves(grid(c, n)),
+                    _ => self.phase = DPhase::Moves(col(c, n)),
                 }
             }
             DPhase::Team { cur, forced } => match k {
@@ -700,7 +695,7 @@ impl Duel {
         let (a, b) = (self.team[self.me].spd, self.foes[self.foe].spd.max(1));
         let odds = (a * 128 / b + 30 * self.runs as i32) as u32;
         if odds > 255 || self.rng.below(256) < odds {
-            self.say(p, "Fuga riuscita!".into());
+            self.say(p, "Via, al sicuro!".into());
             self.end = Some(Outcome::Fled);
             self.phase = DPhase::End;
         } else {
@@ -724,7 +719,7 @@ impl Duel {
         let name = f.name(p).to_string();
         if a >= 255 || (self.rng.below(255) as i64) < a {
             for _ in 0..3 {
-                self.say(p, "La sfera oscilla...".into());
+                self.say(p, "Il cartiglio trema...".into());
             }
             self.say(p, format!("Preso! {name} è stato catturato!"));
             let mut m = self.foes[self.foe].clone();
@@ -736,7 +731,7 @@ impl Duel {
             self.phase = DPhase::End;
         } else {
             for _ in 0..self.rng.below(3) {
-                self.say(p, "La sfera oscilla...".into());
+                self.say(p, "Il cartiglio trema...".into());
             }
             self.ball = false;
             self.say(p, format!("Oh no! {name} si è liberato!"));
@@ -1012,7 +1007,7 @@ pub fn grass(p: &mut Play) -> bool {
     matches!(p.mode, Mode::Mon(_))
 }
 
-/// Cura tutte le creature e ricorda il centro cura (comando `heal`).
+/// Cura tutte le creature e ricorda il punto di riposo (comando `heal`).
 pub fn heal_all(p: &mut Play) {
     let pr = &p.proj;
     for m in p.mons.team.iter_mut().chain(p.mons.depot.iter_mut()) {
@@ -1071,7 +1066,7 @@ pub fn key(p: &mut Play, k: Key) {
     }
 }
 
-/// Chiude la battaglia: squadra, borsa, oro, bestiario; dopo una sconfitta si torna al centro cura.
+/// Chiude la battaglia: squadra, zaino, oro, taccuino; dopo una sconfitta si torna al punto di riposo.
 fn finish(p: &mut Play) {
     let Mode::Mon(s) = core::mem::replace(&mut p.mode, Mode::Walk) else { return };
     let Screen::Duel(d) = *s else { return };
@@ -1093,7 +1088,7 @@ fn finish(p: &mut Play) {
         for m in p.mons.team.iter_mut() {
             m.heal(pr);
         }
-        p.mode = Mode::Message { who: String::new(), text: "Sei corso al centro cura: le tue creature sono di nuovo in forze.".into() };
+        p.mode = Mode::Message { who: String::new(), text: "Sei tornato a riposare: le tue creature sono di nuovo in forze.".into() };
     } else {
         p.run();
     }
@@ -1377,7 +1372,7 @@ pub fn describe(p: &Play, o: &mut String) {
                     FPage::Team => "squadra",
                     FPage::Card => "scheda",
                     FPage::Dex => "bestiario",
-                    FPage::Bag => "borsa",
+                    FPage::Bag => "zaino",
                     FPage::Target => "su chi",
                 };
                 let sel = if matches!(f.page, FPage::Target | FPage::Card) { f.sel } else { f.cur };
@@ -1450,25 +1445,28 @@ pub fn auto(p: &Play) -> Key {
             })
             .unwrap_or(0)
     };
-    let (want, grid) = match &d.phase {
+    let want = match &d.phase {
         DPhase::Main(_) => {
-            let t = if (catch && find(ItemKind::Catch).is_some()) || (heal && find(ItemKind::Heal).is_some()) { 2 } else { 0 };
-            (t, true)
+            if (catch && find(ItemKind::Catch).is_some()) || (heal && find(ItemKind::Heal).is_some()) {
+                2
+            } else {
+                0
+            }
         }
-        DPhase::Moves(_) => (best_move(), true),
+        DPhase::Moves(_) => best_move(),
         DPhase::Bag(_) => {
             let k = if catch { find(ItemKind::Catch) } else { find(ItemKind::Heal) };
             match k {
-                Some(k) => (k, false),
+                Some(k) => k,
                 None => return Key::Cancel,
             }
         }
-        DPhase::Target { .. } => (d.me, false),
+        DPhase::Target { .. } => d.me,
         DPhase::Team { forced, .. } => {
             // La più in forze, meglio se forte contro l'avversario.
             let best = (0..d.team.len()).filter(|&i| d.team[i].alive() && i != d.me).max_by_key(|&i| d.team[i].hp * effect(pr, element_of(pr, &d.team[i].sp), fe));
             match best {
-                Some(b) => (b, false),
+                Some(b) => b,
                 None if !forced => return Key::Cancel,
                 None => return Key::Ok,
             }
@@ -1478,12 +1476,6 @@ pub fn auto(p: &Play) -> Key {
     let c = d.cursor();
     if c == want {
         Key::Ok
-    } else if grid {
-        if (c ^ want) & 1 != 0 {
-            Key::Right
-        } else {
-            Key::Down
-        }
     } else if c < want {
         Key::Down
     } else {
@@ -1553,11 +1545,11 @@ mod tests {
 
     fn proj() -> Project {
         let mut s = String::from(crate::presets::MOSTRI);
-        s.push_str("game \"T\" start=m:0,0 battle=mostri party=io\nactor io \"Io\" class=allenatore look=eroe\nend\nmap m \"M\" wild=frullo:3\n  |\"\"\"\"\nend\n");
+        s.push_str("game \"T\" start=m:0,0 battle=mostri party=io\nactor io \"Io\" class=allenatore look=eroe\nend\nmap m \"M\" wild=ventolo:3\n  |\"\"\"\"\nend\n");
         crate::format::parse(&s).unwrap()
     }
 
-    /// Solo Ok: Lotta, prima mossa, avanti col testo.
+    /// Solo Ok: Mossa, prima mossa, avanti col testo.
     fn run(d: &mut Duel, p: &Project) {
         for _ in 0..400 {
             if d.result.is_some() {
@@ -1570,7 +1562,7 @@ mod tests {
     #[test]
     fn stats_and_learn() {
         let p = proj();
-        let m = Mon::new(&p, "scintillo", 5).unwrap();
+        let m = Mon::new(&p, "cocciolo", 5).unwrap();
         assert_eq!(m.lv, 5);
         assert!(m.max_hp > 15 && m.moves.len() >= 2, "{m:?}");
         assert_eq!(effect(&p, "brace", "linfa"), 200);
@@ -1583,9 +1575,9 @@ mod tests {
     #[test]
     fn wild_duel_win_and_level() {
         let p = proj();
-        let team = alloc::vec![Mon::new(&p, "scintillo", 9).unwrap()];
-        let mut d = Duel::wild(&p, team, Vec::new(), "frullo", 2, 7, &[]).unwrap();
-        assert_eq!(d.text(), Some("Appare Frullo selvatico!"));
+        let team = alloc::vec![Mon::new(&p, "cocciolo", 9).unwrap()];
+        let mut d = Duel::wild(&p, team, Vec::new(), "ventolo", 2, 7, &[]).unwrap();
+        assert_eq!(d.text(), Some("Appare Ventolo selvatico!"));
         run(&mut d, &p);
         assert_eq!(d.result, Some(Outcome::Won));
         assert!(d.team[0].xp > xp_for(9));
@@ -1594,14 +1586,15 @@ mod tests {
     #[test]
     fn catch_and_trainer() {
         let p = proj();
-        let team = alloc::vec![Mon::new(&p, "scintillo", 30).unwrap()];
-        let bag = alloc::vec![(String::from("sfera_oro"), 3)];
-        let mut d = Duel::wild(&p, team.clone(), bag, "frullo", 2, 3, &[]).unwrap();
+        let team = alloc::vec![Mon::new(&p, "cocciolo", 30).unwrap()];
+        let bag = alloc::vec![(String::from("cartiglio_oro"), 3)];
+        let mut d = Duel::wild(&p, team.clone(), bag, "ventolo", 2, 3, &[]).unwrap();
         while d.text().is_some() {
             d.key(&p, Key::Ok);
         }
-        // Borsa > Sfera d'oro, con l'avversario quasi esausto: presa sicura.
+        // Zaino > Cartiglio d'oro, con l'avversario quasi esausto: presa sicura.
         d.foes[0].hp = 1;
+        d.key(&p, Key::Down);
         d.key(&p, Key::Down);
         assert_eq!(d.phase, DPhase::Main(2));
         d.key(&p, Key::Ok);
@@ -1613,14 +1606,14 @@ mod tests {
             d.key(&p, Key::Ok);
         }
         assert_eq!(d.result, Some(Outcome::Caught));
-        assert_eq!(d.caught.as_ref().unwrap().sp, "frullo");
+        assert_eq!(d.caught.as_ref().unwrap().sp, "ventolo");
         // Allenatore: niente fuga, si vince e si guadagna il premio.
         let mut d = Duel::trainer(&p, team, Vec::new(), "tito", 5).unwrap();
         while d.text().is_some() {
             d.key(&p, Key::Ok);
         }
-        d.key(&p, Key::Down);
-        d.key(&p, Key::Right);
+        d.key(&p, Key::Up);
+        assert_eq!(d.phase, DPhase::Main(3), "Via in fondo alla colonna");
         d.key(&p, Key::Ok);
         assert_eq!(d.text(), Some("Non si scappa da una sfida!"));
         run(&mut d, &p);
@@ -1632,8 +1625,8 @@ mod tests {
     fn grass_save_load_and_bot() {
         let p = proj();
         let mut g = Play::new(&p);
-        give(&mut g, "scintillo", 8);
-        assert!(test(&g, &Cond::Mon("scintillo".into())) && test(&g, &Cond::Caught(1)));
+        give(&mut g, "cocciolo", 8);
+        assert!(test(&g, &Cond::Mon("cocciolo".into())) && test(&g, &Cond::Caught(1)));
         g.proj.maps[0].rate = 255;
         crate::play::testkit::go(&mut g, Key::Right);
         assert!(matches!(g.mode, Mode::Mon(_)), "{}", g.describe());
@@ -1647,7 +1640,7 @@ mod tests {
             g.tick();
         }
         assert!(matches!(g.mode, Mode::Walk), "{}", g.describe());
-        assert!(g.mons.seen.contains(&"frullo".to_string()));
+        assert!(g.mons.seen.contains(&"ventolo".to_string()));
         let s = g.save();
         let q = Play::load(&p, &s).unwrap();
         assert_eq!(q.mons, g.mons);

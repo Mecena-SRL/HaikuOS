@@ -1,11 +1,6 @@
 # Cronache di Vallebruna: demo del preset di battaglia `mostri` (circa 10 minuti).
-# Creature, elementi, città e personaggi sono originali di Haiku Studio.
+# Creature, elementi, città e personaggi sono originali di Haiku Studio; il cast sono le mascotte di HaikuOS.
 game "Cronache di Vallebruna" start=casa:4,3 battle=mostri gold=300 party=io intro=intro style=gba
-look mamma base=eroina color=#c06080,#6b3e1e
-look prof base=mago color=#f4f4f4,#a0a0a0
-look zeno base=ladro color=#304080,#202020
-look ortensia base=eroina color=#3d8a36,#e0a030
-look infermiera base=chierico color=#ffffff,#e07090
 
 # Database del preset mostri
 class allenatore "Allenatore" hp=20 mp=0 atk=5 def=5 mag=1 spd=5
@@ -19,88 +14,104 @@ element lume "Lume" strong=ombra,spora weak=eco color=#f2d040
 element ombra "Ombra" strong=eco weak=lume color=#6a4a8a
 element eco "Eco" strong=lume,pietra weak=ombra color=#d07ab0
 element spora "Spora" strong=linfa,marea weak=brace,vento,lume color=#b0508a
-skill botta "Botta" kind=physical mp=0 power=40 pp=35
-skill graffio "Graffio" kind=physical mp=0 power=45 pp=30
-skill carica "Carica" kind=physical mp=0 power=60 pp=20
-skill scintilla "Scintilla" kind=physical mp=0 power=40 element=brace pp=25 effect=brucia chance=10
-skill vampata "Vampata" kind=physical mp=0 power=70 element=brace pp=15 effect=brucia chance=20
-skill spruzzo "Spruzzo" kind=physical mp=0 power=40 element=marea pp=25
-skill ondata "Ondata" kind=physical mp=0 power=70 element=marea pp=15
-skill frustata "Frustata" kind=physical mp=0 power=45 element=linfa pp=25
-skill polline "Polline" kind=physical mp=0 power=0 element=linfa pp=15 effect=sonno chance=70
-skill radici "Radici" kind=physical mp=0 power=70 element=linfa pp=15
+skill botta "Spintarella" kind=physical mp=0 power=40 pp=35
+skill graffio "Pennellata" kind=physical mp=0 power=45 pp=30
+skill carica "Rincorsa" kind=physical mp=0 power=60 pp=20
+skill scintilla "Favilla" kind=physical mp=0 power=40 element=brace pp=25 effect=brucia chance=10
+skill vampata "Falò" kind=physical mp=0 power=70 element=brace pp=15 effect=brucia chance=20
+skill spruzzo "Pioggerella" kind=physical mp=0 power=40 element=marea pp=25
+skill ondata "Maretta" kind=physical mp=0 power=70 element=marea pp=15
+skill frustata "Tralcio" kind=physical mp=0 power=45 element=linfa pp=25
+skill polline "Ninnananna di polline" kind=physical mp=0 power=0 element=linfa pp=15 effect=sonno chance=70
+skill radici "Radici profonde" kind=physical mp=0 power=70 element=linfa pp=15
 skill rugiada "Rugiada" kind=heal mp=0 power=40 element=linfa pp=10
 skill folata "Folata" kind=physical mp=0 power=40 element=vento pp=30
-skill mulinello "Mulinello" kind=physical mp=0 power=70 element=vento pp=15
-skill sassata "Sassata" kind=physical mp=0 power=45 element=pietra pp=25
-skill frana "Frana" kind=physical mp=0 power=75 element=pietra pp=10
-skill brezza "Brezza gelida" kind=physical mp=0 power=40 element=brina pp=25
-skill cristalli "Cristalli" kind=physical mp=0 power=70 element=brina pp=15
-skill bagliore "Bagliore" kind=physical mp=0 power=40 element=lume pp=25
-skill raggio "Raggio" kind=physical mp=0 power=75 element=lume pp=10
+skill mulinello "Girandola" kind=physical mp=0 power=70 element=vento pp=15
+skill sassata "Scheggia" kind=physical mp=0 power=45 element=pietra pp=25
+skill frana "Smottamento" kind=physical mp=0 power=75 element=pietra pp=10
+skill brezza "Fiato di brina" kind=physical mp=0 power=40 element=brina pp=25
+skill cristalli "Ghiaccioli" kind=physical mp=0 power=70 element=brina pp=15
+skill bagliore "Lucciolata" kind=physical mp=0 power=40 element=lume pp=25
+skill raggio "Luce di lanterna" kind=physical mp=0 power=75 element=lume pp=10
 skill morso_ombra "Morso d'ombra" kind=physical mp=0 power=45 element=ombra pp=25
-skill incubo "Incubo" kind=physical mp=0 power=0 element=ombra pp=15 effect=sonno chance=60
-skill strillo "Strillo" kind=physical mp=0 power=40 element=eco pp=25
+skill incubo "Brutto sogno" kind=physical mp=0 power=0 element=ombra pp=15 effect=sonno chance=60
+skill strillo "Tintinnio" kind=physical mp=0 power=40 element=eco pp=25
 skill rimbombo "Rimbombo" kind=physical mp=0 power=70 element=eco pp=15
-skill puntura "Puntura" kind=physical mp=0 power=40 element=spora pp=25 effect=veleno chance=30
-skill spore "Spore tossiche" kind=physical mp=0 power=0 element=spora pp=20 effect=veleno chance=85
-item sfera "Sfera" kind=catch power=10 price=20 desc="Cattura le creature selvatiche."
-item sfera_oro "Sfera d'oro" kind=catch power=20 price=60 desc="Cattura con il doppio delle probabilità."
-item bacca "Bacca dolce" kind=heal power=20 price=10 desc="Cura 20 PV."
-item tonico "Tonico" kind=heal power=50 price=30 desc="Cura 50 PV."
+skill puntura "Spillo" kind=physical mp=0 power=40 element=spora pp=25 effect=veleno chance=30
+skill spore "Nube di spore" kind=physical mp=0 power=0 element=spora pp=20 effect=veleno chance=85
+item cartiglio "Cartiglio" kind=catch power=10 price=20 desc="Striscia di carta: ci scrivi il nome della creatura e lei ci entra."
+item cartiglio_oro "Cartiglio d'oro" kind=catch power=20 price=60 desc="Carta dorata: cattura con il doppio delle probabilità."
+item caco "Caco secco" kind=heal power=20 price=10 desc="Ricetta di Nonna Kaki. Cura 20 PV."
+item te "Tè forte" kind=heal power=50 price=30 desc="Cura 50 PV."
 item erba_amara "Erba amara" kind=cure power=0 price=10 desc="Toglie veleno, sonno e bruciature."
-item elisir "Elisir" kind=mana power=10 price=40 desc="Ridà 10 PP a ogni mossa."
+item inchiostro "Inchiostro fresco" kind=mana power=10 price=40 desc="Ridà 10 PP a ogni mossa."
 item piuma "Piuma vivace" kind=revive power=50 price=60 desc="Rialza una creatura esausta."
-creature scintillo "Scintillo" element=brace hp=39 atk=56 def=43 spd=65 evolve=braciere@14 learn=botta@1,graffio@3,scintilla@6,carica@11,vampata@16 catch=45 xp=62 body=quad color=#e8602c,#ffd9a0,#2a1a10 parts=coda,fiamma,orecchie desc="La punta della coda brucia più forte quando è felice."
-creature braciere "Braciere" element=brace hp=58 atk=78 def=58 spd=80 learn=vampata@14 catch=45 xp=140 body=quad color=#c8401c,#ffcf6a,#2a1a10 parts=coda,fiamma,corna,cresta desc="Le sue corna diventano rosse prima di una lotta."
-creature gocciolo "Gocciolo" element=marea hp=44 atk=48 def=62 spd=43 evolve=marosso@14 learn=botta@1,spruzzo@6,carica@11,ondata@16 catch=45 xp=63 body=blob color=#3c8ce0,#bfe6ff,#102040 parts=pinne,cresta desc="Gocciola sempre, anche quando dorme."
-creature marosso "Marosso" element=marea hp=64 atk=68 def=80 spd=58 learn=ondata@14 catch=45 xp=142 body=biped color=#2160b0,#9fd8ff,#102040 parts=pinne,cresta,coda desc="Con la coda fa onde alte quanto un uomo."
-creature semino "Semino" element=linfa hp=45 atk=49 def=49 spd=45 evolve=radicone@14 learn=botta@1,frustata@5,polline@8,rugiada@12,radici@16 catch=45 xp=64 body=quad color=#5aae4b,#d8f0a0,#203010 parts=foglia desc="Prende il sole per ore senza muoversi."
-creature radicone "Radicone" element=linfa hp=64 atk=64 def=70 spd=58 learn=radici@14 catch=45 xp=142 body=quad color=#3d8a36,#e0c070,#203010 parts=foglia,spine,corna desc="Le radici lo tengono fermo anche nelle bufere."
-creature frullo "Frullo" element=vento hp=40 atk=45 def=40 spd=56 evolve=raffica@12 learn=botta@1,folata@4,carica@12,mulinello@15 catch=200 xp=50 body=bird color=#c8a070,#f4e4c8,#e85a2b parts=ali,cresta,coda desc="Vola in cerchio per scaldarsi le ali."
-creature raffica "Raffica" element=vento hp=60 atk=62 def=55 spd=78 learn=mulinello@15 catch=90 xp=122 body=bird color=#8a6a50,#f4e4c8,#e8c02b parts=ali,cresta,coda desc="Il battito delle sue ali piega l'erba."
-creature sassolo "Sassolo" element=pietra hp=40 atk=70 def=90 spd=20 evolve=macigno@16 learn=botta@1,sassata@5,frana@14 catch=180 xp=60 body=roccia color=#8d8070,#b8ac9c,#202020 parts=corna desc="Rotola giù dai pendii per divertimento."
-creature macigno "Macigno" element=pietra hp=70 atk=95 def=110 spd=25 learn=frana@16 catch=90 xp=150 body=roccia color=#6d6458,#a89c8c,#ff6020 parts=corna,spine desc="Pesa quanto un carro carico."
-creature brinello "Brinello" element=brina hp=50 atk=50 def=50 spd=60 learn=botta@1,brezza@5,cristalli@15 catch=120 xp=66 body=serpe color=#a8e0ff,#ffffff,#2050a0 parts=cresta,spine desc="Dove passa, l'erba si copre di brina."
-creature lucciolo "Lucciolo" element=lume hp=35 atk=45 def=40 spd=70 learn=botta@1,bagliore@4,raggio@16 catch=190 xp=54 body=bug color=#f2d040,#fff6c0,#3a3020 parts=ali,antenne desc="Di notte i boschi brillano per i suoi sciami."
-creature ombrino "Ombrino" element=ombra hp=45 atk=60 def=40 spd=72 learn=graffio@1,morso_ombra@5,incubo@9 catch=120 xp=68 body=quad color=#5a3d7a,#9a7aba,#ffd23b parts=orecchie,coda desc="Si nasconde nell'ombra degli alberi."
-creature echetto "Echetto" element=eco hp=40 atk=50 def=40 spd=65 learn=botta@1,strillo@4,rimbombo@15 catch=170 xp=56 body=biped color=#7a6a9a,#d0c0e0,#ff4060 parts=orecchie,ali desc="Ripete ogni suono che sente, ma più forte."
-creature muffolo "Muffolo" element=spora hp=50 atk=45 def=55 spd=30 learn=botta@1,puntura@4,spore@8 catch=190 xp=55 body=blob color=#f4e0c0,#e05a5a,#3a2020 parts=cappello desc="Il cappello rilascia spore quando starnutisce."
-creature spinello "Spinello" element=spora hp=45 atk=55 def=60 spd=40 learn=graffio@1,puntura@5 catch=160 xp=58 body=quad color=#8a6a3a,#e0d0b0,#202020 parts=spine,orecchie desc="Le spine pungono e fanno prudere per giorni."
-creature granchiolo "Granchiolo" element=marea hp=45 atk=65 def=75 spd=35 learn=graffio@1,spruzzo@5,ondata@15 catch=150 xp=62 body=bug color=#e06a4a,#f8d0b0,#202020 parts=guscio,chele,antenne desc="Cammina di lato per non perdere di vista il mare."
-trainer tito "Tito il pescatore" team=frullo:4,granchiolo:4 reward=60 look=marinaio lose="Il mare mi aspetta."
+creature cocciolo "Cocciolo" element=brace hp=39 atk=56 def=43 spd=65 evolve=fornace@14 learn=botta@1,graffio@3,scintilla@6,carica@11,vampata@16 catch=45 xp=62 body=blob color=#c8643a,#f2c9a0,#2a1a10 parts=bordo,fiamma desc="Vasetto di terracotta dimenticato vicino al forno del vasaio: dentro cova una brace che non si spegne mai."
+creature fornace "Fornace" element=brace hp=58 atk=78 def=58 spd=80 learn=vampata@14 catch=45 xp=140 body=roccia color=#9c4a2c,#f2b27a,#2a1a10 parts=bordo,fiamma desc="Forno di mattoni che cammina. Cuoce il pane del villaggio e sbuffa scintille quando si arrabbia."
+creature barchetto "Barchetto" element=marea hp=44 atk=48 def=62 spd=43 evolve=vascello@14 learn=botta@1,spruzzo@6,carica@11,ondata@16 catch=45 xp=63 body=barca color=#f4f0e6,#9ec4e8,#1d3a6e desc="Barchetta di carta lasciata al fiume da un bambino: ha imparato a nuotare da sola."
+creature vascello "Vascello" element=marea hp=64 atk=68 def=80 spd=58 learn=ondata@14 catch=45 xp=142 body=barca color=#3c78c8,#dcebfa,#102040 parts=vela desc="Piegato e ripiegato dalla corrente, ora ha una vela: le onde che alza sembrano righe scritte."
+creature bambolo "Bambolo" element=linfa hp=45 atk=49 def=49 spd=45 evolve=bambusone@14 learn=botta@1,frustata@5,polline@8,rugiada@12,radici@16 catch=45 xp=64 body=germoglio color=#8bbf4a,#e8d9a8,#203010 parts=foglia desc="Germoglio di bambù spuntato dopo la pioggia. Cresce di un dito ogni volta che qualcuno gli sorride."
+creature bambusone "Bambusone" element=linfa hp=64 atk=64 def=70 spd=58 learn=radici@14 catch=45 xp=142 body=germoglio color=#4e8f3a,#d8c890,#1a2a10 parts=foglia,cresta desc="Le sue guaine sono dure come legno. Quando il vento lo piega, non si spezza."
+creature ventolo "Ventolo" element=vento hp=40 atk=45 def=40 spd=56 evolve=ventaglione@12 learn=botta@1,folata@4,carica@12,mulinello@15 catch=200 xp=50 body=bird color=#2e5e8a,#f2e6c8,#e2452f parts=ali,coda desc="Le sue ali si aprono e si chiudono come ventagli di carta."
+creature ventaglione "Ventaglione" element=vento hp=60 atk=62 def=55 spd=78 learn=mulinello@15 catch=90 xp=122 body=bird color=#1f3f6a,#f6e9c0,#ebb92a parts=ali,coda,cresta desc="Un colpo d'ala e i fogli volano via dalle scrivanie di tutta la valle."
+creature ciottolo "Ciottolo" element=pietra hp=40 atk=70 def=90 spd=20 evolve=pietrone@16 learn=botta@1,sassata@5,frana@14 catch=180 xp=60 body=roccia color=#8d9a94,#c5cfc8,#202020 desc="Sasso di fiume levigato. Tiene il conto delle onde e non perde mai il segno."
+creature pietrone "Pietrone" element=pietra hp=70 atk=95 def=110 spd=25 learn=frana@16 catch=90 xp=150 body=roccia color=#6a7670,#a9b5ae,#e2452f parts=foglia,spine desc="Sulla sua schiena cresce il muschio di cent'anni. Pesa quanto un carro carico."
+creature brinello "Brinello" element=brina hp=50 atk=50 def=50 spd=60 learn=botta@1,brezza@5,cristalli@15 catch=120 xp=66 body=germoglio color=#a8d8f0,#ffffff,#1d3a5a parts=spine desc="Ghiacciolo caduto da una grondaia in una notte senza luna. Dove passa, le pozzanghere diventano specchi."
+creature lucciolo "Lucciolo" element=lume hp=35 atk=45 def=40 spd=70 learn=botta@1,bagliore@4,raggio@16 catch=190 xp=54 body=bug color=#2d3a2e,#e8f070,#f2d040 parts=ali,antenne desc="Di notte i boschi brillano per i suoi sciami. Lumi dice che sono suoi cugini."
+creature sgorbietto "Sgorbietto" element=ombra hp=45 atk=60 def=40 spd=72 learn=graffio@1,morso_ombra@5,incubo@9 catch=120 xp=68 body=blob color=#2e2045,#6a4e9a,#f5d547 parts=cresta desc="Goccia d'inchiostro scappata dal mantello di Re Sgorbio. Ruba le parole dai cartelli."
+creature tintinno "Tintinno" element=eco hp=40 atk=50 def=40 spd=65 learn=botta@1,strillo@4,rimbombo@15 catch=170 xp=56 body=blob color=#bfe3ee,#ffffff,#1d3a5a parts=striscia desc="Campanella di vetro con un biglietto appeso: col vento suona la poesia scritta sopra."
+creature muffolo "Muffolo" element=spora hp=50 atk=45 def=55 spd=30 learn=botta@1,puntura@4,spore@8 catch=190 xp=55 body=blob color=#f4e0c0,#6a4e9a,#3a2020 parts=cappello desc="Il cappello rilascia spore quando starnutisce."
+creature spinello "Spinello" element=spora hp=45 atk=55 def=60 spd=40 learn=graffio@1,puntura@5 catch=160 xp=58 body=quad color=#8a5a2a,#e8d0a0,#202020 parts=spine desc="Riccio di castagna con le zampe: rotola giù dai pendii in autunno."
+creature paguretto "Paguretto" element=marea hp=45 atk=65 def=75 spd=35 learn=graffio@1,spruzzo@5,ondata@15 catch=150 xp=62 body=bug color=#4aa59a,#e8f4e0,#202020 parts=guscio,chele,antenne desc="Si porta dietro una conchiglia di carta piegata e la cambia quando la sa a memoria."
+creature tanpo "Tanpo" element=vento hp=48 atk=42 def=48 spd=62 learn=botta@1,folata@4,polline@7,mulinello@15 catch=90 xp=70 body=tanpo desc="Soffione di tarassaco su due radichette. Segue chi gli fa ombra; da ogni seme nasce un altro Tanpo."
+trainer tito "Tito il pescatore" team=ventolo:4,paguretto:4 reward=60 look=marinaio lose="Il fiume mi aspetta."
 trainer lina "Lina l'esploratrice" team=muffolo:6,lucciolo:6 reward=90 look=eroina lose="Torno a esplorare."
-item medaglia_foglia "Medaglia Foglia" kind=key desc="Prova della vittoria nella Serra di Ortensia."
-trainer zeno1_b "Zeno" team=gocciolo:5 reward=50 look=zeno lose="Ehi! Ti ho lasciato vincere."
-trainer zeno1_m "Zeno" team=semino:5 reward=50 look=zeno lose="Ehi! Ti ho lasciato vincere."
-trainer zeno1_l "Zeno" team=scintillo:5 reward=50 look=zeno lose="Ehi! Ti ho lasciato vincere."
-trainer zeno2_b "Zeno" team=frullo:6,gocciolo:7 reward=120 look=zeno lose="Mi sto solo scaldando!"
-trainer zeno2_m "Zeno" team=frullo:6,semino:7 reward=120 look=zeno lose="Mi sto solo scaldando!"
-trainer zeno2_l "Zeno" team=frullo:6,scintillo:7 reward=120 look=zeno lose="Mi sto solo scaldando!"
-trainer zeno3_b "Zeno" team=raffica:12,ombrino:11,gocciolo:13 reward=400 look=zeno lose="Va bene... per oggi hai vinto tu."
-trainer zeno3_m "Zeno" team=raffica:12,ombrino:11,semino:13 reward=400 look=zeno lose="Va bene... per oggi hai vinto tu."
-trainer zeno3_l "Zeno" team=raffica:12,ombrino:11,scintillo:13 reward=400 look=zeno lose="Va bene... per oggi hai vinto tu."
-trainer giardiniere "Giardiniere Pino" team=semino:9,spinello:9 reward=150 look=contadino lose="Le mie piantine hanno bisogno d'acqua."
-trainer ortensia "Ortensia" team=spinello:10,semino:11,radicone:13 reward=500 look=ortensia lose="Le tue creature sono sbocciate."
+item sigillo_ginkgo "Sigillo Ginkgo" kind=key desc="Timbro vermiglio della Serra del Ginkgo: prova che hai battuto Ginka."
+trainer origa1_b "Origa" team=barchetto:5 reward=50 look=origa lose="Una piega storta. Solo una!"
+trainer origa1_m "Origa" team=bambolo:5 reward=50 look=origa lose="Una piega storta. Solo una!"
+trainer origa1_l "Origa" team=cocciolo:5 reward=50 look=origa lose="Una piega storta. Solo una!"
+trainer origa2_b "Origa" team=ventolo:6,barchetto:7 reward=120 look=origa lose="Mi stavo solo scaldando le zampe!"
+trainer origa2_m "Origa" team=ventolo:6,bambolo:7 reward=120 look=origa lose="Mi stavo solo scaldando le zampe!"
+trainer origa2_l "Origa" team=ventolo:6,cocciolo:7 reward=120 look=origa lose="Mi stavo solo scaldando le zampe!"
+trainer origa3_b "Origa" team=ventaglione:12,sgorbietto:11,barchetto:13 reward=400 look=origa lose="Va bene... per oggi la piega giusta l'hai trovata tu."
+trainer origa3_m "Origa" team=ventaglione:12,sgorbietto:11,bambolo:13 reward=400 look=origa lose="Va bene... per oggi la piega giusta l'hai trovata tu."
+trainer origa3_l "Origa" team=ventaglione:12,sgorbietto:11,cocciolo:13 reward=400 look=origa lose="Va bene... per oggi la piega giusta l'hai trovata tu."
+trainer giardiniere "Giardiniere Pino" team=bambolo:9,spinello:9 reward=150 look=contadino lose="Le mie piantine hanno bisogno d'acqua."
+trainer ginka "Ginka" team=spinello:10,bambolo:11,bambusone:13 reward=500 look=ginka lose="Sotto il mio ombrello nessuno resta solo. Nemmeno chi vince."
 
-actor io "Tu" class=allenatore look=eroe
-  ruolo "Protagonista: parte da Borgo Felce con la sua prima creatura."
+actor io "Fudino" class=allenatore look=fudino
+  ruolo "Protagonista: parte da Borgo Felce con la sua prima creatura e il taccuino di Furu."
 end
-actor zeno "Zeno" look=zeno
-  ruolo "Rivale e vicino di casa: sceglie sempre la creatura che ti mette in difficoltà."
+actor lumi "Lumi" look=lumi
+  ruolo "Coinquilina di Fudino: lo sveglia, gli fa luce e tifa in ogni sfida."
 end
-actor ginestra "Professoressa Ginestra" look=prof
-  ruolo "Studia le creature di Vallebruna e scrive il bestiario."
+actor origa "Origa" look=origa
+  ruolo "Rivale: sceglie sempre la creatura che ti mette in difficoltà, poi ti stringe la zampa."
+end
+actor furu "Furu" look=furu
+  ruolo "Saggio dello stagno: scrive il taccuino delle creature di Vallebruna."
+end
+actor kaki "Nonna Kaki" look=kaki
+  ruolo "Tiene la casa del tè di Pratoalto: rimette in forze le creature con tè e cachi."
+end
+actor bento "Bento" look=bento
+  ruolo "Aiutante di Furu: disegna la mappa e conta le creature."
+end
+actor ginka "Ginka" look=ginka
+  ruolo "Custode della Serra del Ginkgo: chi la batte riceve il Sigillo Ginkgo."
+end
+actor tsubi "Tsubi" look=tsubi
+  ruolo "Postina di Pratoalto: conosce le debolezze di ogni elemento."
 end
 doc storia "Trama" kind=story
-  Borgo Felce: la Professoressa Ginestra ti affida la prima creatura (tre a scelta).
-  Il rivale Zeno sceglie quella forte contro la tua e ti sfida subito.
-  Percorso 1 e Bosco Brusio: erba alta, catture, allenatori, seconda sfida di Zeno.
-  Pratoalto: centro cura, bottega, deposito, la Serra di Ortensia e la Medaglia Foglia.
-  Finale: ultima sfida di Zeno in piazza e ritorno al laboratorio.
+  Borgo Felce: Furu affida a Fudino la prima creatura (tre a scelta: Cocciolo, Barchetto, Bambolo).
+  Origa sceglie quella forte contro la sua e lo sfida subito.
+  Sentiero del Fiume e Bosco Brusio: erba alta, catture, allenatori, seconda sfida di Origa, Tanpo selvatici.
+  Pratoalto: la casa del tè di Nonna Kaki, la bottega, il deposito, la Serra di Ginka e il Sigillo Ginkgo.
+  Finale: ultima sfida di Origa in piazza, poi ritorno allo studio di Furu. Le macchie di Re Sgorbio si vedono già nel bosco.
 end
 
-map casa "Casa tua" kind=edificio parent=borgo
+map casa "Casa di Fudino" kind=edificio parent=borgo
   |##########
   |#ww#wwwww#
   |#wl#wwdww#
@@ -108,7 +119,7 @@ map casa "Casa tua" kind=edificio parent=borgo
   |#wwwwwwkk#
   |#wwwwwwww#
   |####+#####
-  npc 6 3 look=mamma name="Mamma" event=mamma
+  npc 6 3 look=lumi name="Lumi" event=lumi_casa
   door 4 6 -> borgo:3,5
 end
 map borgo "Borgo Felce" kind=citta
@@ -136,7 +147,7 @@ map borgo "Borgo Felce" kind=citta
   npc 5 10 look=bambino name="Pia" event=pia
   npc 14 11 look=contadino name="Nonno Remo" event=remo
 end
-map lab "Laboratorio" kind=edificio parent=borgo
+map lab "Studio di Furu" kind=edificio parent=borgo
   |##########
   |#kk=dd=kk#
   |#========#
@@ -144,12 +155,12 @@ map lab "Laboratorio" kind=edificio parent=borgo
   |#========#
   |#========#
   |####+#####
-  npc 5 2 look=prof name="Ginestra" event=prof
-  npc 2 3 look=zeno name="Zeno" event=zeno_lab id=zeno_lab unless=zeno1
-  npc 7 4 look=chierico name="Assistente" event=assistente
+  npc 5 2 look=furu name="Furu" event=prof
+  npc 2 3 look=origa name="Origa" event=origa_lab id=origa_lab unless=origa1
+  npc 7 4 look=bento name="Bento" event=assistente
   door 4 6 -> borgo:15,5
 end
-map percorso "Percorso 1" kind=regione wild=frullo:2-4,spinello:2-4,lucciolo:3-4 rate=26
+map percorso "Sentiero del Fiume" kind=regione wild=ventolo:2-4,spinello:2-4,lucciolo:3-4,tanpo:3 rate=26
   |TTTTTTTTT,,TTTTTTTTT
   |T""".....,,......""T
   |T"""""...,,.f..""""T
@@ -167,10 +178,10 @@ map percorso "Percorso 1" kind=regione wild=frullo:2-4,spinello:2-4,lucciolo:3-4
   door 9 11 -> borgo:9,1
   door 10 11 -> borgo:10,1
   npc 13 4 look=marinaio name="Tito" event=tito
-  chest 18 9 item=sfera n=3
+  chest 18 9 item=cartiglio n=3
   sign 8 9 event=cartello_percorso
 end
-map bosco "Bosco Brusio" kind=regione wild=muffolo:4-6,ombrino:4-6,lucciolo:4-6,echetto:5-6 rate=28
+map bosco "Bosco Brusio" kind=regione wild=muffolo:4-6,sgorbietto:4-6,lucciolo:4-6,tintinno:5-6 rate=28
   |TTTTTTTTTT,,TTTTTTTTTT
   |TTTT......,,......TTTT
   |TT""""....,,....""""TT
@@ -189,11 +200,11 @@ map bosco "Bosco Brusio" kind=regione wild=muffolo:4-6,ombrino:4-6,lucciolo:4-6,
   door 11 0 -> pratoalto:11,14
   door 10 13 -> percorso:9,1
   door 11 13 -> percorso:10,1
-  trigger 10 2 event=zeno2 unless=zeno2
-  trigger 11 2 event=zeno2 unless=zeno2
+  trigger 10 2 event=origa2 unless=origa2
+  trigger 11 2 event=origa2 unless=origa2
   npc 4 5 look=eroina name="Lina" event=lina
-  chest 2 8 item=tonico n=2
-  chest 20 5 item=sfera_oro
+  chest 2 8 item=te n=2
+  chest 20 5 item=cartiglio_oro
 end
 map pratoalto "Pratoalto" kind=citta
   |TTTTTTTTTTTTTTTTTTTTTT
@@ -217,11 +228,11 @@ map pratoalto "Pratoalto" kind=citta
   door 10 15 -> bosco:10,1
   door 11 15 -> bosco:11,1
   sign 8 6 event=cartello_citta
-  npc 10 8 look=zeno name="Zeno" event=zeno3 if=medaglia unless=zeno3
-  npc 18 12 look=vecchio name="Saggio" event=saggio
+  npc 10 8 look=origa name="Origa" event=origa3 if=sigillo unless=origa3
+  npc 18 12 look=tsubi name="Tsubi" event=saggio
   npc 6 9 look=bambino name="Bruno" event=bruno
 end
-map centro "Centro cura" kind=edificio parent=pratoalto
+map centro "Casa del tè" kind=edificio parent=pratoalto
   |##########
   |#=kk==kk=#
   |#========#
@@ -229,12 +240,12 @@ map centro "Centro cura" kind=edificio parent=pratoalto
   |#l======l#
   |#========#
   |####+#####
-  npc 3 2 look=infermiera name="Mora" event=infermiera
-  npc 6 2 look=mercante name="Bottegaio" event=bottega
+  npc 3 2 look=kaki name="Nonna Kaki" event=infermiera
+  npc 6 2 look=mercante name="Garzone" event=bottega
   sign 8 2 event=deposito
   door 4 6 -> pratoalto:4,6
 end
-map palestra "Serra di Ortensia" kind=edificio parent=pratoalto
+map palestra "Serra del Ginkgo" kind=edificio parent=pratoalto
   |############
   |#fT.......f#
   |#f.........#
@@ -244,201 +255,203 @@ map palestra "Serra di Ortensia" kind=edificio parent=pratoalto
   |#..........#
   |#f........f#
   |#####+######
-  npc 6 1 look=ortensia name="Ortensia" event=ortensia
+  npc 6 1 look=ginka name="Ginka" event=ginka
   npc 6 4 look=contadino name="Giardiniere" event=giardiniere unless=giard_vinto
   sign 3 6 event=cartello_serra
   door 5 8 -> pratoalto:16,6
 end
 
-event mamma
+event lumi_casa
   if sw starter
-    say Mamma "Che bella creatura! Trattala bene, mi raccomando."
+    say "Lumi:felice" "Che bella creatura! Trattala bene, e io vi faccio luce nel bosco."
   else
-    say Mamma "La Professoressa Ginestra ti aspetta al laboratorio, la casa grande a est."
+    say Lumi "Furu ti aspetta nel suo studio, la casa grande a est. Dice che oggi è il giorno giusto."
   end
 end
 event blocco
-  say Ginestra "Aspetta! Nell'erba alta vivono creature selvatiche."
-  say Ginestra "Passa dal laboratorio: ho qualcosa per te."
+  say "Lumi:triste" "Aspetta! Nell'erba alta vivono creature selvatiche, e senza compagni è pericoloso."
+  say Lumi "Passa prima dallo studio di Furu: ha qualcosa per te."
   move player down 1
 end
 event cartello_borgo
-  say "" "Borgo Felce. Dove i viaggi cominciano."
+  say "" "Borgo Felce. Dove i viaggi cominciano con una riga d'inchiostro."
 end
 event pia
-  say Pia "Nell'erba alta saltano fuori le creature! Indebolisci quelle nuove e lancia una sfera."
+  say Pia "Nell'erba alta saltano fuori le creature! Indebolisci quelle nuove e scrivi il loro nome su un cartiglio."
 end
 event remo
-  say "Nonno Remo" "Ai miei tempi bastava una sfera e tanta pazienza."
+  say "Nonno Remo" "Ai miei tempi bastava un cartiglio e tanta pazienza."
   if not sw dono_remo
     say "Nonno Remo" "Tieni, a me non servono più."
-    give bacca 2
+    give caco 2
     set dono_remo on
   end
 end
 event assistente
-  say Assistente "Premi Esc per vedere la squadra, il bestiario e la borsa."
+  say Bento "Analisi completata: premi Esc per vedere la squadra, il taccuino e lo zaino."
 end
-event zeno_lab
-  say Zeno "Sbrigati a scegliere! Io prendo quello che ti batte."
+event origa_lab
+  say "Origa:arrabbiato" "Sbrigati a scegliere! Io prendo quella che ti batte. Una piega in meno e vinco io."
 end
 event prof
   if sw starter
-    say Ginestra "A nord c'è il Percorso 1, poi il Bosco Brusio e Pratoalto."
-    say Ginestra "A Pratoalto c'è la serra di Ortensia: prova a vincere la sua medaglia!"
+    say Furu "A nord c'è il Sentiero del Fiume, poi il Bosco Brusio e Pratoalto."
+    say Furu "A Pratoalto c'è la Serra di Ginka: prova a guadagnarti il suo sigillo."
   else
-    say Ginestra "Eccoti! Oggi scegli la tua prima creatura."
-    say Ginestra "Scintillo è di Brace, Gocciolo di Marea, Semino di Linfa."
-    ask "Chi scegli?" "Scintillo" "Gocciolo" "Semino"
+    say "Furu:felice" "Plof. Eccoti, Fudino! Oggi scegli il tuo primo compagno di viaggio."
+    say Furu "Cocciolo è di Brace, Barchetto di Marea, Bambolo di Linfa. Ascolta il silenzio, poi scegli."
+    ask "Chi scegli?" "Cocciolo" "Barchetto" "Bambolo"
     if choice 0
-      givemon scintillo 5
+      givemon cocciolo 5
       set preso_brace on
     end
     if choice 1
-      givemon gocciolo 5
+      givemon barchetto 5
       set preso_marea on
     end
     if choice 2
-      givemon semino 5
+      givemon bambolo 5
       set preso_linfa on
     end
     set starter on
-    give sfera 5
-    give bacca 3
-    say Ginestra "Ottima scelta! Prendi anche cinque sfere e qualche bacca."
-    say Zeno "Allora io prendo questo. Vediamo subito chi è più forte!"
+    give cartiglio 5
+    give caco 3
+    say Furu "Ottima scelta! Prendi anche cinque cartigli e qualche caco secco di Nonna Kaki."
+    say Origa "Allora io prendo questa. Vediamo subito chi piega meglio!"
     if sw preso_brace
-      trainer zeno1_b
+      trainer origa1_b
     end
     if sw preso_marea
-      trainer zeno1_m
+      trainer origa1_m
     end
     if sw preso_linfa
-      trainer zeno1_l
+      trainer origa1_l
     end
-    set zeno1 on
-    say Zeno "Ci vediamo a Pratoalto, lumaca!"
-    hide zeno_lab
+    set origa1 on
+    say "Origa:arrabbiato" "Ci vediamo a Pratoalto, foglio bianco!"
+    hide origa_lab
     heal
-    say Ginestra "Ti ho curato le creature. Buon viaggio!"
+    say Furu "Ti ho rimesso in forze le creature. Buon viaggio, e scrivi tutto nel taccuino."
   end
 end
 event cartello_percorso
-  say "" "Percorso 1. Nord: Bosco Brusio e Pratoalto."
+  say "" "Sentiero del Fiume. Nord: Bosco Brusio e Pratoalto."
 end
 event tito
   if sw tito_vinto
-    say Tito "Il mare mi aspetta. Torna a trovarmi!"
+    say Tito "Il fiume mi aspetta. Torna a trovarmi!"
   else
-    say Tito "Ehi, tu! Le nostre creature si sono guardate: lotta!"
+    say Tito "Ehi, tu! Ho appena finito di pescare e ho voglia di una sfida."
     trainer tito
     set tito_vinto on
   end
 end
 event lina
   if sw lina_vinta
-    say Lina "Nel bosco vivono creature che altrove non trovi."
+    say Lina "Nel bosco vivono creature che altrove non trovi. I Tanpo invece li trovi sul sentiero, se sei gentile."
   else
     say Lina "Esploro questo bosco da anni. Mettiamoci alla prova!"
     trainer lina
     set lina_vinta on
   end
 end
-event zeno2
-  say Zeno "Eccoti, finalmente! Ho allenato la mia squadra tutta la notte."
+event origa2
+  say Origa "Eccoti, finalmente! Ho ripiegato la mia squadra tutta la notte."
   if sw preso_brace
-    trainer zeno2_b
+    trainer origa2_b
   end
   if sw preso_marea
-    trainer zeno2_m
+    trainer origa2_m
   end
   if sw preso_linfa
-    trainer zeno2_l
+    trainer origa2_l
   end
-  set zeno2 on
-  say Zeno "Grr. Vado a Pratoalto a prendermi la medaglia prima di te!"
+  set origa2 on
+  say "Origa:arrabbiato" "Grr. Vado a Pratoalto a prendermi il sigillo prima di te!"
+  say "Lumi:triste" "Hai visto quelle macchie d'inchiostro tra gli alberi? Sembrano... di Re Sgorbio."
 end
 event cartello_citta
-  say "" "Pratoalto. A sinistra il centro cura, a destra la Serra di Ortensia."
+  say "" "Pratoalto. A sinistra la casa del tè di Nonna Kaki, a destra la Serra del Ginkgo."
 end
 event saggio
-  say Saggio "Brace batte Linfa, Linfa batte Marea, Marea batte Brace."
-  say Saggio "E Pietra non teme il fuoco. Ricordatelo nella serra."
+  say Tsubi "Già arrivata! Consegna per te: Brace batte Linfa, Linfa batte Marea, Marea batte Brace."
+  say "Tsubi:felice" "E Pietra non teme il fuoco. Ricordatelo nella serra!"
 end
 event bruno
-  say Bruno "Ho visto uno Zeno arrabbiato uscire dalla serra. Ha perso!"
+  say Bruno "Ho visto una volpe di carta uscire arrabbiata dalla serra. Ha perso!"
 end
 event infermiera
-  say Mora "Benvenuto al centro cura! Ridiamo forza alle tue creature."
+  say "Nonna Kaki" "Benvenuto alla casa del tè! Siediti, che le tue creature sono tutte carta."
   fade out
   heal
   fade in
-  say Mora "Ecco fatto! Torna quando vuoi."
+  say "Nonna Kaki:felice" "Ecco fatto: tè caldo e un caco a testa. Mangia, che sei tutto carta!"
 end
 event bottega
-  say Bottegaio "Sfere e bacche, prezzi onesti!"
-  shop sfera sfera_oro bacca tonico erba_amara elisir piuma
+  say Garzone "La bottega di Nonna Kaki: cartigli, cachi e tè, prezzi onesti!"
+  shop cartiglio cartiglio_oro caco te erba_amara inchiostro piuma
 end
 event deposito
   say "" "Il deposito: qui riposano le creature che non porti con te."
   box
 end
 event cartello_serra
-  say "" "Serra di Ortensia. Capopalestra: Ortensia, custode della Linfa."
+  say "" "Serra del Ginkgo. Custode: Ginka, cavaliera della Linfa."
 end
 event giardiniere
-  say Giardiniere "Nessuno arriva da Ortensia senza passare da me!"
+  say Giardiniere "Nessuno arriva da Ginka senza passare da me!"
   trainer giardiniere
   set giard_vinto on
-  say Giardiniere "Passa pure. Ortensia è in fondo alla serra."
+  say Giardiniere "Passa pure. Ginka è in fondo alla serra."
 end
-event ortensia
-  if sw medaglia
-    say Ortensia "Coltiva le tue creature come un giardino."
+event ginka
+  if sw sigillo
+    say Ginka "Coltiva le tue creature come un giardino. E tienile all'asciutto."
   else
-    say Ortensia "Benvenuto nella mia serra. Qui tutto cresce forte come una quercia."
-    say Ortensia "Vediamo se le tue creature sanno sbocciare!"
-    trainer ortensia
-    set medaglia on
-    give medaglia_foglia
-    say Ortensia "Hai vinto. Prendi la Medaglia Foglia: te la sei meritata."
-    say Ortensia "Il tuo amico ti aspetta in piazza. Sembrava agitato."
+    say Ginka "Benvenuto nella Serra del Ginkgo. Qui tutto cresce forte, come l'albero che non muore mai."
+    say Ginka "Apri il tuo ombrello: vediamo se le tue creature reggono la pioggia!"
+    trainer ginka
+    set sigillo on
+    give sigillo_ginkgo
+    say "Ginka:felice" "Hai vinto. Ecco il Sigillo Ginkgo: te lo sei meritato."
+    say Ginka "Origa ti aspetta in piazza. Sembrava agitata."
   end
 end
-event zeno3
-  say Zeno "Hai la Medaglia Foglia? Io no... Allora devo batterti adesso!"
+event origa3
+  say "Origa:arrabbiato" "Hai il Sigillo Ginkgo? Io no... Allora devo batterti adesso!"
   if sw preso_brace
-    trainer zeno3_b
+    trainer origa3_b
   end
   if sw preso_marea
-    trainer zeno3_m
+    trainer origa3_m
   end
   if sw preso_linfa
-    trainer zeno3_l
+    trainer origa3_l
   end
-  set zeno3 on
-  say Zeno "Sei forte davvero. Ma la prossima volta vinco io!"
+  set origa3 on
+  say "Origa:felice" "Sei forte davvero. Ti stringo la zampa: ma la prossima volta vinco io."
   play finale
 end
 cutscene intro
   fade out
-  say "" "Vallebruna: valli, boschi e creature che nessuno ha ancora contato tutte."
-  say "" "Oggi è il giorno in cui avrai la tua prima compagna di viaggio."
+  say "" "Vallebruna: valli, boschi e creature nate dalle pagine del Foglio. Nessuno le ha ancora contate tutte."
+  say "" "Oggi Fudino avrà il suo primo compagno di viaggio."
   fade in
-  say Mamma "Sveglia! La Professoressa Ginestra ti aspetta al laboratorio."
+  say "Lumi:felice" "Sveglia, Fudino! Furu ti aspetta nel suo studio. Ci penso io: faccio luce!"
 end
 cutscene finale
   fade out
-  say "" "Qualche giorno dopo, al laboratorio di Borgo Felce..."
+  say "" "Qualche giorno dopo, nello studio di Furu a Borgo Felce..."
   warp lab 5 4
   fade in
-  say Ginestra "Una medaglia al primo viaggio! E il tuo bestiario cresce."
+  say "Furu:felice" "Plof. Un sigillo al primo viaggio! E il tuo taccuino cresce."
   if caught 4
-    say Ginestra "Hai già catturato tante specie diverse: straordinario!"
+    say Furu "Hai già scritto tante specie diverse: straordinario!"
   else
-    say Ginestra "Nell'erba alta ci sono ancora tante creature da catturare."
+    say Furu "Nell'erba alta ci sono ancora tante creature da scrivere."
   end
-  say Ginestra "Vallebruna è grande, e il viaggio è appena cominciato."
+  say "Furu:triste" "Però le macchie nel bosco non mi piacciono. Re Sgorbio si è svegliato."
+  say "Fudino:felice" "Erba alta al vento / un nome su un cartiglio / il viaggio comincia."
   say "" "Fine della demo. Grazie per aver giocato!"
   win
 end

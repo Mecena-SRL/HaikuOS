@@ -14,16 +14,16 @@ fn mostri_parses_checks_and_roundtrips() {
     assert!(v.is_empty(), "{v:?}");
 }
 
-/// Soluzione completa: starter, rivale, percorso, bosco, città, serra, rivale, finale.
+/// Soluzione completa: starter, rivale, sentiero, bosco, città, serra, rivale, finale.
 const WALKTHROUGH: &[&str] = &[
     "settle", "goto 4 6",                       // casa: esce
-    "goto 15 4", "talk 5 2", "goto 4 6",        // laboratorio: prima creatura e prima sfida di Zeno
+    "goto 15 4", "talk 5 2", "goto 4 6",        // studio di Furu: prima creatura e prima sfida di Origa
     "goto 9 0",                                 // verso nord
-    "talk 13 4", "talk 18 9", "goto 9 0",       // percorso 1: Tito, sfere
-    "talk 4 5", "talk 2 8", "goto 10 2", "goto 10 0", // bosco: Lina, tonici, seconda sfida di Zeno
-    "goto 4 5", "talk 3 2", "goto 4 6",         // Pratoalto: centro cura
-    "goto 16 5", "talk 6 4", "talk 6 1", "goto 5 8", // serra: giardiniere e Ortensia
-    "talk 10 8",                                // ultima sfida di Zeno e finale
+    "talk 13 4", "talk 18 9", "goto 9 0",       // sentiero: Tito, cartigli
+    "talk 4 5", "talk 2 8", "goto 10 2", "goto 10 0", // bosco: Lina, tè, seconda sfida di Origa
+    "goto 4 5", "talk 3 2", "goto 4 6",         // Pratoalto: casa del tè di Nonna Kaki
+    "goto 16 5", "talk 6 4", "talk 6 1", "goto 5 8", // serra: giardiniere e Ginka
+    "talk 10 8",                                // ultima sfida di Origa e finale
 ];
 
 fn play_through(encounters: bool) -> Play {
@@ -41,13 +41,13 @@ fn play_through(encounters: bool) -> Play {
 fn mostri_is_winnable() {
     let g = play_through(false);
     assert!(g.won, "{}", g.describe());
-    assert!(g.switch("medaglia") && g.switch("zeno3"));
-    assert_eq!(g.mons.team[0].sp, "braciere", "Scintillo si evolve lungo la strada");
+    assert!(g.switch("sigillo") && g.switch("origa3"));
+    assert_eq!(g.mons.team[0].sp, "fornace", "Cocciolo diventa Fornace lungo la strada");
 }
 
 #[test]
 fn mostri_is_winnable_with_encounters() {
     let g = play_through(true);
     assert!(g.won, "{}", g.describe());
-    assert!(g.mons.caught.len() >= 3, "il bot cattura creature nuove: {:?}", g.mons.caught);
+    assert!(g.mons.caught.len() >= 3, "il bot cattura creature nuove: {:?} visti {:?} borsa {:?}", g.mons.caught, g.mons.seen, g.bag);
 }
