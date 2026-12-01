@@ -187,6 +187,35 @@ troop guardiano golem flee=no
 troop drago drago flee=no
 "#;
 
+/// Strategia e città: edifici e unità pronti (nomi originali). Si inseriscono con `format::merge`.
+/// Aspetti degli edifici (`look=`): casa, municipio, campo, deposito, segheria, cava, mercato,
+/// tempio, torre, caserma, mura, bottega, meraviglia, pozzo, tenda.
+pub const SIM: &str = r#"
+building municipio "Casa del Consiglio" hall store w=3 h=3 cost=legno:150,pietra:80 build=60 pop=8 hp=900 train=contadino look=municipio
+building casa "Capanna" w=1 h=1 cost=legno:25 build=8 pop=5 hp=150 look=casa
+building fattoria "Campo di farro" w=2 h=2 cost=legno:35 build=10 produce=cibo:3/6s hp=120 look=campo
+building deposito "Rimessa" store w=1 h=1 cost=legno:40 build=10 hp=200 look=deposito
+building segheria "Segheria" w=2 h=1 cost=legno:60 build=15 produce=legno:2/8s hp=250 look=segheria
+building cava "Cava" w=2 h=2 cost=legno:50 build=15 produce=pietra:2/10s hp=250 look=cava
+building pozzo "Pozzo" w=1 h=1 cost=pietra:20 build=6 hp=120 happy=5 look=pozzo
+building mercato "Mercato" w=2 h=2 cost=legno:60,pietra:20 build=20 produce=oro:3/10s hp=300 happy=8 look=mercato
+building tempio "Santuario" w=2 h=2 cost=pietra:120,oro:40 build=30 hp=500 happy=15 look=tempio
+building caserma "Caserma" w=2 h=2 cost=legno:80,pietra:40 build=25 hp=500 train=lanciere,arciere look=caserma
+building torre "Torre di guardia" w=1 h=1 cost=legno:30,pietra:60 build=20 hp=400 atk=6 range=5 look=torre
+building mura "Palizzata" w=1 h=1 cost=legno:8 build=3 hp=250 look=mura
+building abitazioni "Abitazioni" w=1 h=1 cost=legno:15 build=6 pop=8 hp=120 zone=casa look=casa
+building botteghe "Botteghe" w=1 h=1 cost=legno:20 build=8 produce=oro:2/10s hp=120 zone=bottega look=bottega
+building campi "Campi" w=2 h=2 cost=legno:20 build=8 produce=cibo:3/8s hp=100 zone=campo look=campo
+building strada "Strada" road w=1 h=1 cost=pietra:1 build=0
+building meraviglia "Fiamma del Fiume" wonder w=3 h=3 cost=legno:300,pietra:300,oro:150 build=90 hp=1500 happy=20 look=meraviglia
+unit contadino "Contadino" worker hp=25 atk=2 speed=14 range=1 cost=cibo:40 time=8 look=contadino
+unit lanciere "Lanciere" hp=55 atk=7 speed=13 range=1 cost=cibo:50,legno:20 time=12 look=guardia
+unit arciere "Arciere" hp=35 atk=5 speed=14 range=4 cost=cibo:40,legno:30 time=12 look=ladro
+unit predone "Predone" hp=45 atk=6 speed=12 range=1 look=goblin
+unit fromboliere "Fromboliere" hp=30 atk=4 speed=13 range=3 look=goblin
+unit capobranco "Capobranco" hp=120 atk=10 speed=11 range=1 look=lupo
+"#;
+
 /// Mappe modello: `{id}` diventa l'identificatore scelto.
 pub const MAPS: &[(&str, &str)] = &[
     ("villaggio", r#"map {id} "Villaggio" kind=citta
@@ -261,6 +290,20 @@ end"#),
   |~~~~~ss.,.....,.ss~~~~~~
   |~~~~~~~sssbbbsss~~~~~~~~
   |~~~~~~~~~~~~~~~~~~~~~~~~
+end"#),
+    ("pianura", r#"map {id} "Pianura" kind=regione view=iso
+  |TTTTTTTT..........^^^^^^
+  |TTTTTT...........^^^**^^
+  |TTTT..............^^^^^.
+  |TTT.....................
+  |TT..........,,,,........
+  |T...........,..,......ff
+  |............,..,.....fff
+  |..ff........,,,,......ff
+  |.fff....................
+  |..f.....................
+  |~~~~~~~~~bb~~~~~~~~~~~~~
+  |~~~~~~~~~bb~~~~~~~~~~~~~
 end"#),
 ];
 

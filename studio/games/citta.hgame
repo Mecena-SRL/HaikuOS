@@ -1,0 +1,321 @@
+game "Terre del Fiume" start=approdo:9,8 battle=turni gold=0 party=ada intro=intro style=crpg
+
+# Aspetti: i Rivani del fiume e i Corvi delle Ghiaie.
+look ada base=eroina color=#2f7d5a,#7a3e1e,#f1c9a0
+look orsola base=vecchio color=#5b6b8a,#e8e8e8,#e8c09a
+look rivano base=contadino color=#6b8a4a,#8b5a2b,#d9a77f
+look scolta base=guardia color=#2e5a8c,#3a2a1a,#e3b890
+look corvo base=goblin color=#3a3a48,#1a1a22,#c89870
+look fromba base=ladro color=#5a2a2a,#1a1a22,#c89870
+
+class capo "Capovillaggio" hp=30 mp=6 atk=6 def=5 mag=3 spd=5
+
+# Strategia e città: edifici e unità (dai preset, con ritocchi).
+building municipio "Casa del Consiglio" hall store w=3 h=3 cost=legno:150,pietra:80 build=60 pop=8 hp=900 train=contadino look=municipio
+building casa "Capanna" w=1 h=1 cost=legno:25 build=8 pop=5 hp=150 look=casa
+building fattoria "Campo di farro" w=2 h=2 cost=legno:35 build=10 produce=cibo:3/6s hp=120 look=campo
+building deposito "Rimessa" store w=1 h=1 cost=legno:40 build=10 hp=200 look=deposito
+building segheria "Segheria" w=2 h=1 cost=legno:60 build=15 produce=legno:2/8s hp=250 look=segheria
+building cava "Cava" w=2 h=2 cost=legno:50 build=15 produce=pietra:2/10s hp=250 look=cava
+building pozzo "Pozzo" w=1 h=1 cost=pietra:20 build=6 hp=120 happy=5 look=pozzo
+building mercato "Mercato" w=2 h=2 cost=legno:60,pietra:20 build=20 produce=oro:3/10s hp=300 happy=8 look=mercato
+building tempio "Santuario della Corrente" w=2 h=2 cost=pietra:120,oro:40 build=30 hp=500 happy=15 look=tempio
+building caserma "Caserma" w=2 h=2 cost=legno:80,pietra:40 build=25 hp=500 train=lanciere,arciere look=caserma
+building torre "Torre di guardia" w=1 h=1 cost=legno:30,pietra:60 build=20 hp=400 atk=6 range=5 look=torre
+building mura "Palizzata" w=1 h=1 cost=legno:8 build=3 hp=250 look=mura
+building abitazioni "Abitazioni" w=1 h=1 cost=legno:15 build=6 pop=8 hp=120 zone=casa look=casa
+building botteghe "Botteghe" w=1 h=1 cost=legno:20 build=8 produce=oro:2/10s hp=120 zone=bottega look=bottega
+building campi "Campi" w=2 h=2 cost=legno:20 build=8 produce=cibo:3/8s hp=100 zone=campo look=campo
+building strada "Strada" road w=1 h=1 cost=pietra:1 build=0
+building fiamma "Fiamma del Fiume" wonder w=3 h=3 cost=legno:200,pietra:150,oro:60 build=60 hp=1500 happy=20 look=meraviglia
+unit contadino "Rivano" worker hp=25 atk=2 speed=14 range=1 cost=cibo:40 time=8 look=rivano
+unit lanciere "Lanciere" hp=55 atk=7 speed=13 range=1 cost=cibo:50,legno:20 time=12 look=scolta
+unit arciere "Arciere" hp=35 atk=5 speed=14 range=4 cost=cibo:40,legno:30 time=12 look=ladro
+unit predone "Corvo predone" hp=45 atk=6 speed=12 range=1 look=corvo
+unit fromboliere "Corvo fromboliere" hp=30 atk=4 speed=13 range=3 look=fromba
+unit capobranco "Capo dei Corvi" hp=140 atk=10 speed=11 range=1 look=corvo
+
+# Capitolo 1: fondare il villaggio dopo la piena.
+sim fondazione "I. La valle nuova" map=valle goal=pop:25,legno:200 tax=1 allow=casa,fattoria,deposito,segheria,pozzo,strada
+  res cibo 150
+  res legno 120
+  res pietra 40
+  place municipio 14 10
+  unit contadino 13 14
+  unit contadino 14 14
+  unit contadino 15 14
+  unit contadino 17 14
+end
+
+# Capitolo 2: la città del guado, con zone e commercio.
+sim mercato "II. La città del guado" map=guado goal=pop:50,oro:200 tax=2 allow=abitazioni,botteghe,campi,strada,mercato,pozzo,tempio,deposito
+  res cibo 200
+  res legno 250
+  res pietra 120
+  res oro 40
+  place municipio 14 10
+  unit contadino 13 13
+  unit contadino 14 13
+  unit contadino 15 13
+  unit contadino 16 13
+  unit contadino 17 13
+end
+
+# Capitolo 3: i Corvi delle Ghiaie attaccano; la Fiamma va accesa.
+sim assedio "III. La Fiamma e i Corvi" map=rocca goal=waves,build:fiamma tax=2 allow=casa,fattoria,caserma,torre,mura,pozzo,deposito,cava,fiamma
+  res cibo 300
+  res legno 320
+  res pietra 260
+  res oro 100
+  place municipio 15 11
+  place caserma 12 9
+  place casa 19 9
+  place casa 20 9
+  place fattoria 12 15
+  unit contadino 14 15
+  unit contadino 15 15
+  unit contadino 16 15
+  unit contadino 17 15
+  unit contadino 18 15
+  unit contadino 19 15
+  unit lanciere 19 12
+  unit lanciere 19 13
+  spawn 32 12
+  spawn 32 13
+  wave 70 predone 3
+  wave 160 predone 3
+  wave 165 fromboliere 2
+  wave 250 predone 5
+  wave 255 fromboliere 3
+  wave 340 capobranco 1
+  wave 345 predone 4
+end
+
+actor ada "Ada" class=capo look=ada
+  bio "Figlia del traghettatore. Dopo la piena tocca a lei guidare i Rivani."
+end
+actor orsola "Orsola" look=orsola
+  bio "La più anziana dei Rivani: ricorda tutte le piene del fiume Lenna."
+end
+actor tobia "Tobia" look=mercante
+  bio "Mercante di sale e corde, conosce ogni guado della valle."
+end
+actor ilde "Ilde" look=scolta
+  bio "Scolta dei Rivani: ha visto i Corvi delle Ghiaie risalire il fiume."
+end
+
+lore lenna "Il fiume Lenna"
+  Il Lenna scende dai Monti Cenere e ogni sette anni esce dagli argini.
+  I Rivani vivono del fiume: pesce, canne, sale portato dai mercanti.
+  I Corvi delle Ghiaie vivono di quello che prendono agli altri.
+end
+
+map approdo "L'approdo" kind=regione view=iso
+  |TTTTTTTTTTTTTTTTTTTTTT
+  |T....f.....,....TT..^T
+  |T.rrr......,.........T
+  |T.hhh....rrrr...^^...T
+  |T.h+h....hhhh..^^^...T
+  |T..,.....h+hh........T
+  |T..,,,,,,,,,,,,,.....T
+  |T.......,.....,....f.T
+  |T..f....,..o..,......T
+  |T.......,.....,,,,...T
+  |T...TT..,........,...T
+  |T.f.....,........,..TT
+  |~~~~~~~~b~~~~~~~~~~~~~
+  |~~~~~~~~b~~~~~~~~~~~~~
+  |ssssssssssssssssssssss
+  npc 6 7 look=orsola name=Orsola event=orsola id=orsola
+  npc 13 7 look=mercante name=Tobia event=tobia id=tobia if=sim_fondazione
+  npc 18 8 look=scolta name=Ilde event=ilde id=ilde if=sim_mercato
+  npc 16 10 look=rivano name=Pescatore event=pescatore
+  door 3 4 -> capanna:3,4
+end
+
+map capanna "La capanna di Orsola" kind=edificio parent=approdo view=iso
+  |########
+  |#wwlwkk#
+  |#wwwwww#
+  |#wdwwww#
+  |#wwwwww#
+  |###+####
+  sign 5 1 event=diario
+  door 3 5 -> approdo:3,5
+end
+
+map valle "La valle nuova" kind=regione parent=approdo view=iso
+  |TT.TTTT..T........T.T.T......~~~
+  |TTTTTTTTT.T.......T........^.~~~
+  |..TT.T.TTTT........TTTTT.^....~~
+  |TTTTTTTTTT........TTT.T....*^.~~
+  |TTTTTT...............TT...^^*^~~
+  |T..TTT..............T.....*^..~~
+  |T.TT.T.T.................^^^..~~
+  |....T......................^..~~
+  |..............................~~
+  |..T...........................~~
+  |..............................~~
+  |TTT..........................~~~
+  |TTTTT................fff.....~~~
+  |TTTT........,,,,,,,,,,f.......~~
+  |..T...........................~~
+  |..T...........................~~
+  |..............................~~
+  |............................T~~~
+  |......ff................T.TTT~~~
+  |.....ff.................TTTTT~~~
+  |.....f.f................TTTTT~~~
+  |.........................TTTT~~~
+  |........................T.TTT~~~
+  |............................T~~~
+end
+
+map guado "Il guado" kind=citta parent=approdo view=iso
+  |TTTT...........TT............T..T.
+  |TT.TT.........TTT.T..........TT..T
+  |TTTTT...........T............TTTT.
+  |..TT............T............TTTTT
+  |TTTTTT....,........,...,......TT..
+  |...T......,,,,,,,,,,,,,,..........
+  |..........,........,...,..........
+  |..........,........,...,..........
+  |..........,........,...,..........
+  |....,,,,,,,,,,,,,,,,,,,,,,,,,,....
+  |..........,........,...,..........
+  |..........,........,...,.......^..
+  |..........,........,...,......^^^.
+  |..........,........,...,......^^*.
+  |....,,,,,,,,,,,,,,,,,,,,,,,,,,.^^.
+  |..........,........,...,.......^..
+  |.....f....,........,...,..........
+  |......f...,........,...,~...~~~~~~
+  |....ffff..,......~~,~~bb~~~~~~~~~~
+  |....fff...,.....~~~,~~bb.~~~......
+  |~.T...........~~~.................
+  |~~.TT........~~~..............TT..
+  |T~~~T...b...~~..............TTTTT.
+  |.T~~~~~~bbb~~..............TTTTTT.
+  |TT.T~~~~.bb~................TTT...
+  |T.T.........................TT.T..
+end
+
+map rocca "La rocca sul fiume" kind=citta parent=approdo view=iso
+  |~T.........T.T....................
+  |~.T.T.....T.TTT.............^.....
+  |~.T.TT......T..............^.^^...
+  |~TTTT......................^^^....
+  |~TT.TT......................^.^...
+  |~.TT......................^^..^...
+  |~TT.T.............................
+  |~.T.........................^.....
+  |~.................................
+  |~.................................
+  |~.....^...........................
+  |~....^.*..........................
+  |~....*^^^...........,,,,,,,,,,,,,,
+  |~.....^^............,,,,,,,,,,,,,,
+  |~.................................
+  |~.................................
+  |~.................................
+  |~.................................
+  |~.................................
+  |~..T........................^^....
+  |~T.TT..........ff.........^^.^....
+  |~TTT.TT........fff..........^.^^..
+  |~.TTTTT.....T..ff..........^^.....
+  |~TT.TT.....T.T..f..........^.^^...
+  |~TT.T......TTT....................
+  |~.TT.......TTT....................
+end
+
+event orsola
+  if sw sim_fondazione
+    if sw sim_assedio
+      say Orsola "La Fiamma del Fiume si vede da tre valli. Nessuna piena ci disperderà più."
+    else
+      say Orsola "Il villaggio respira. Tobia ti cerca: dice che al guado si può fare una città."
+    end
+  else
+    play cap1
+    sim fondazione
+    play dopo1
+  end
+end
+
+event tobia
+  if sw sim_mercato
+    say Tobia "Le botteghe girano, il sale arriva. Ilde però ha notizie brutte."
+  else
+    play cap2
+    sim mercato
+    play dopo2
+  end
+end
+
+event ilde
+  play cap3
+  sim assedio
+  play finale
+end
+
+event pescatore
+  say Pescatore "Le reti sono piene. Nella valle nuova si pesca dalla riva: i Rivani portano il pesce alla Casa del Consiglio."
+end
+
+event diario
+  say "" "Diario di Orsola: «Le case vanno vicino al fuoco del Consiglio. Il farro sfama, il legno scalda, la pietra protegge.»"
+end
+
+cutscene intro
+  fade out
+  cam 9 6
+  fade in
+  say "" "Valle del Lenna, l'anno della grande piena."
+  say "" "L'acqua ha portato via le case dei Rivani. Restano un approdo, poche barche e molta voglia di ricominciare."
+  move orsola right 1
+  say Orsola "Ada, il Consiglio ha scelto te. Vieni a parlarmi quando sei pronta."
+  move orsola left 1
+end
+
+cutscene cap1
+  say Orsola "A monte c'è una valle che l'acqua non tocca. Porta là i nostri e fonda un villaggio."
+  say Orsola "Capanne per la gente, campi di farro per sfamarla, e legna per l'inverno."
+  say "" "Obiettivo: 25 abitanti e 200 di legno. Frecce: cursore. Invio: seleziona o ordina. Esc: comandi."
+  fade out
+  fade in
+end
+
+cutscene dopo1
+  say Orsola "Brava. Sento già odore di pane."
+  say "" "Capitolo I completato."
+end
+
+cutscene cap2
+  say Tobia "Al guado passano le barche del sale. Se ci costruisci una città, il commercio la farà ricca."
+  say Tobia "Ma le zone crescono solo se una strada le collega alla Casa del Consiglio. E la gente vuole tasse basse."
+  say "" "Obiettivo: 50 abitanti e 200 d'oro."
+  fade out
+  fade in
+end
+
+cutscene dopo2
+  say Tobia "Mai visto tanto oro su queste rive!"
+  say "" "Capitolo II completato."
+end
+
+cutscene cap3
+  say Ilde "I Corvi delle Ghiaie risalgono il fiume. Arriveranno da est, lungo il guado."
+  say Ilde "Costruisci torri, addestra lanceri e arcieri. E accendi la Fiamma del Fiume: un faro che chiama tutte le valli in aiuto."
+  say "" "Obiettivo: resistere alle ondate e costruire la Fiamma del Fiume."
+  fade out
+  fade in
+end
+
+cutscene finale
+  say Ilde "I Corvi sono fuggiti oltre le ghiaie!"
+  shake 30
+  say Orsola "La Fiamma è accesa. I Rivani hanno di nuovo una casa."
+  say "" "Fine. Grazie per aver giocato a Terre del Fiume."
+  win
+end

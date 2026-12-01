@@ -883,6 +883,10 @@ fn draw_canvas<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
         label_c(s, a, l.fs, "Nessuna mappa: creane una nella scheda Mondo", MUTED);
         return;
     };
+    if ed.iso {
+        crate::iso::preview(s, p, m, a.x, a.y, a.w, a.h, ed.cur);
+        return;
+    }
     let mut s = Clip { s, c: a };
     let s = &mut s;
     fill(s, a, 0x101115);

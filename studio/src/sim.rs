@@ -1484,7 +1484,9 @@ impl Sim {
         // Obiettivi: meraviglie e edifici richiesti.
         let wanted: Vec<String> = self.goals.iter().filter_map(|g| if let Goal::Build(b) = g { Some(b.clone()) } else { None }).collect();
         if !building {
-            let houses_room = self.cap() as i32 - self.pop() as i32;
+            // Case solo fino all'obiettivo di popolazione (o a 30 se non c'è).
+            let target = self.goals.iter().filter_map(|g| if let Goal::Pop(n) = g { Some(*n) } else { None }).max().unwrap_or(30) as i32 + 4;
+            let houses_room = if (self.cap() as i32) >= target { 99 } else { self.cap() as i32 - self.pop() as i32 };
             let food_low = self.res[0] < 40 && self.count_b(|d| d.produce.iter().any(|p| p.0 == 0)) < 2 + self.pop() as usize / 15;
             let mut done = false;
             for b in &wanted {
@@ -1540,11 +1542,20 @@ impl Sim {
             }
         }
         let need = self.need();
+        // Ogni tanto chi raccoglie la risorsa più abbondante passa a quella che manca.
+        if self.t % (TPS * 8) < 30 {
+            let rich = *need.last().unwrap();
+            if let Some(&k) = workers.iter().find(|&&k| matches!(self.units[k].task, Task::Gather(x, y) if self.resource(x as i32, y as i32) == Some(rich))) {
+                if self.units[k].carry.1 == 0 {
+                    self.units[k].task = Task::Idle;
+                }
+            }
+        }
         for (n, &k) in workers.iter().enumerate() {
             if self.units[k].task != Task::Idle {
                 continue;
             }
-            let order = [need[n % need.len()], 1, 0, 2, 3];
+            let order = [need[n % 2], need[0], 1, 0, 2, 3];
             for r in order {
                 if let Some((x, y)) = self.nearest_res(self.units[k].cell(), r, 14) {
                     self.set_task(k, Task::Gather(x as u16, y as u16));

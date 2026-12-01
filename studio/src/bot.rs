@@ -19,7 +19,7 @@ pub fn idle(p: &Play) -> bool {
 }
 
 /// Avanza finché il gioco è fermo: Ok su dialoghi, scelte (prima opzione) e battaglie,
-/// Annulla su menu e negozi. `false` se non si ferma entro il limite.
+/// Annulla su menu e negozi; gli scenari di strategia li gioca `Sim::auto`. `false` se non si ferma entro il limite.
 pub fn settle(p: &mut Play) -> bool {
     for _ in 0..LIMIT {
         if p.won || p.lost || idle(p) {
@@ -27,6 +27,15 @@ pub fn settle(p: &mut Play) -> bool {
         }
         match p.mode {
             Mode::Battle(_) => fight(p),
+            // Strategia: gioca il giocatore automatico a velocità 4, poi Ok sul riquadro finale.
+            Mode::Sim(ref mut s) => {
+                if s.over.is_some() {
+                    p.key(Key::Ok);
+                } else {
+                    s.bot = true;
+                    s.speed = 4;
+                }
+            }
             Mode::Message { .. } | Mode::Choice { .. } => p.key(Key::Ok),
             Mode::Menu(_) | Mode::Shop(_) => p.key(Key::Cancel),
             _ => {}
@@ -180,7 +189,7 @@ pub fn talk(p: &mut Play, x: i32, y: i32) -> Result<(), String> {
 }
 
 /// Esegue un passo testuale. Passi: `goto X Y`, `talk X Y`, `key up|down|left|right|ok|cancel|menu`,
-/// `wait N` (tick), `settle`.
+/// `wait N` (tick), `settle`; strategia: `startsim ID`, `sim SECONDI` (gioca il bot), `simcur X Y`.
 pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
     let w: alloc::vec::Vec<&str> = line.split_whitespace().collect();
     let n = |i: usize| -> Result<i32, String> { w.get(i).and_then(|s| s.parse().ok()).ok_or_else(|| format!("'{line}': numero mancante")) };
@@ -192,6 +201,29 @@ pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
             for _ in 0..n(1)? {
                 p.tick();
             }
+            Ok(())
+        }
+        Some("startsim") => {
+            p.start_sim(w.get(1).copied().unwrap_or(""));
+            matches!(p.mode, Mode::Sim(_)).then_some(()).ok_or_else(|| "scenario inesistente".into())
+        }
+        Some("sim") => {
+            // Il giocatore automatico gioca N secondi dello scenario in corso.
+            let Mode::Sim(s) = &mut p.mode else { return Err("nessuno scenario in corso".into()) };
+            let end = s.t + n(1)? as u32 * crate::sim::TPS;
+            s.bot = true;
+            s.speed = 4;
+            while s.t < end && s.over.is_none() {
+                s.tick();
+            }
+            s.speed = 1;
+            s.bot = false;
+            Ok(())
+        }
+        Some("simcur") => {
+            let Mode::Sim(s) = &mut p.mode else { return Err("nessuno scenario in corso".into()) };
+            s.cur = (n(1)?, n(2)?);
+            s.cam = (s.cur.0 * crate::sim::FX + 128, s.cur.1 * crate::sim::FX + 128);
             Ok(())
         }
         Some("settle") => settle(p).then_some(()).ok_or_else(|| "il gioco non si ferma".into()),
@@ -210,6 +242,6 @@ pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
             p.tick();
             Ok(())
         }
-        Some(o) => Err(format!("passo sconosciuto '{o}' (goto, talk, key, wait, settle)")),
+        Some(o) => Err(format!("passo sconosciuto '{o}' (goto, talk, key, wait, settle, startsim, sim, simcur)")),
     }
 }

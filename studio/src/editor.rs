@@ -131,7 +131,7 @@ pub const DOC_KINDS: [(&str, &str); 5] = [("lore", "Lore"), ("storia", "Storia")
 pub const NOTE_KEYS: [&str; 9] = ["bio", "ruolo", "età", "carattere", "obiettivo", "voce", "aspetto", "segreto", "relazioni"];
 
 /// Comandi degli eventi: parola, modello inserito, aiuto.
-pub const COMMANDS: [(&str, &str, &str); 27] = [
+pub const COMMANDS: [(&str, &str, &str); 28] = [
     ("say", "say Nome \"Testo\"", "Una battuta di dialogo"),
     ("ask", "ask \"Domanda?\" \"Sì\" \"No\"", "Scelta tra risposte"),
     ("if", "if sw interruttore", "Se: sw, var, item, choice, gold, party"),
@@ -152,7 +152,8 @@ pub const COMMANDS: [(&str, &str, &str); 27] = [
     ("fade", "fade out", "Dissolvenza: in o out"),
     ("shake", "shake 20", "Fa tremare lo schermo"),
     ("cam", "cam 5 5", "Sposta la camera"),
-    ("view", "view mode7", "Vista: flat o mode7"),
+    ("view", "view mode7", "Vista: flat, mode7 o iso"),
+    ("sim", "sim scenario", "Avvia uno scenario di strategia o città"),
     ("move", "move id down 2", "Muove un personaggio"),
     ("hide", "hide", "Nasconde un oggetto"),
     ("show", "show", "Mostra un oggetto"),
@@ -257,7 +258,7 @@ const NAME: Fd = f("Nome", "@2", TX, "");
 const ITEM_KINDS: &[(&str, &str)] = &[("heal", "Cura PV"), ("mana", "Ricarica PM"), ("revive", "Rianima"), ("weapon", "Arma"), ("armor", "Armatura"), ("key", "Oggetto chiave")];
 const SKILL_KINDS: &[(&str, &str)] = &[("physical", "Fisica"), ("magic", "Magia"), ("heal", "Cura")];
 const MAP_KINDS: &[(&str, &str)] = &[("mondo", "Mondo"), ("regione", "Regione"), ("citta", "Città"), ("dungeon", "Dungeon"), ("edificio", "Edificio"), ("stanza", "Stanza")];
-const VIEWS: &[(&str, &str)] = &[("flat", "Dall'alto"), ("mode7", "Mode 7 (3D)")];
+const VIEWS: &[(&str, &str)] = &[("flat", "Dall'alto"), ("mode7", "Mode 7 (3D)"), ("iso", "Isometrica")];
 const BATTLES: &[(&str, &str)] = &[("turni", "A turni"), ("atb", "Tempo attivo")];
 
 const CLASS_F: &[Fd] = &[
@@ -403,6 +404,7 @@ pub fn preset_names() -> Vec<(String, String)> {
         v.push((format!("Mappa: {}", cap(n)), format!("Aggiunge la mappa modello «{n}» come nuova mappa.")));
     }
     v.push(("Nuovo gioco".into(), "Sostituisce il progetto con un gioco minimo: villaggio, casa, un eroe. Si può annullare.".into()));
+    v.push(("Strategia e città".into(), "Edifici e unità pronti per gli scenari (comando sim): municipio, case, campi, caserma, torri, zone, strade.".into()));
     v
 }
 
@@ -886,6 +888,8 @@ pub struct Editor {
     pub cam: (i32, i32),
     pub zoom: i32,
     pub grid: bool,
+    /// Anteprima isometrica della tela (tasto I).
+    pub iso: bool,
     pub thing: Option<usize>,
     /// Scelta dell'arrivo di una porta: oggetto, cursore e camera da ripristinare.
     pub pick: Option<(usize, (i32, i32), (i32, i32))>,
@@ -943,6 +947,7 @@ impl Editor {
             cam: (0, 0),
             zoom: 4,
             grid: true,
+            iso: false,
             thing: None,
             pick: None,
             anchor: None,
@@ -1980,6 +1985,10 @@ impl Editor {
             }
         } else if i <= nm {
             self.add_map((i - 1) as u8, false);
+        } else if i == nm + 2 {
+            if self.merge(presets::SIM) {
+                self.say("Edifici e unità di strategia inseriti");
+            }
         } else if let Ok(p) = format::parse(&presets::starter(&self.proj.game.title)) {
             self.snap();
             self.proj = p;
@@ -2341,6 +2350,7 @@ impl Editor {
             }
             EdKey::Char(c) => match c.to_ascii_lowercase() {
                 'g' => self.grid = !self.grid,
+                'i' => self.iso = !self.iso,
                 '+' | '=' => self.set_zoom(self.zoom + 1),
                 '-' => self.set_zoom(self.zoom - 1),
                 '0' => self.center(),
