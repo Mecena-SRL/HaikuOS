@@ -856,6 +856,8 @@ enum Drag {
 pub struct Editor {
     pub proj: Project,
     pub dirty: bool,
+    /// Passi di annulla tenuti (ognuno è una copia del progetto): 32 sull'host, meno nel kernel.
+    pub undo_max: usize,
     pub tab: Tab,
     pub area: Area,
     pub w: i32,
@@ -909,8 +911,6 @@ pub struct Editor {
     pub tpl: Vec<Map>,
 }
 
-const UNDO_MAX: usize = 32;
-
 impl Editor {
     pub fn new(proj: Project) -> Editor {
         let db = format::parse(presets::DATABASE).unwrap_or_default();
@@ -955,6 +955,7 @@ impl Editor {
             mx: -1,
             my: -1,
             undo: Vec::new(),
+            undo_max: 32,
             redo: Vec::new(),
             drag: Drag::None,
             down: false,
@@ -990,7 +991,7 @@ impl Editor {
     /// Salva lo stato prima di una modifica.
     fn snap(&mut self) {
         self.undo.push(self.proj.clone());
-        if self.undo.len() > UNDO_MAX {
+        if self.undo.len() > self.undo_max.max(1) {
             self.undo.remove(0);
         }
         self.redo.clear();
