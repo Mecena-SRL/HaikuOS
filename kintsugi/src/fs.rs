@@ -279,7 +279,6 @@ pub struct Pool {
     gc_gen: u64,
     rng: Rng,
     now: i64,
-    meta_copies: u8,
     /// Txg da cui il pool è stato montato (diversa dall'ultima se è servito riavvolgere).
     pub mounted_txg: u64,
 }
@@ -381,7 +380,6 @@ impl Pool {
             gc_gen: 0,
             rng,
             now: 0,
-            meta_copies,
             mounted_txg: 0,
         };
         p.create_fs("root", FsOpts::default())?;
@@ -484,7 +482,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, meta_copies: 2, mounted_txg: 0 };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0 };
         if !rebuild.is_empty() {
             if let Err(e) = p.rebuild_spacemaps(rebuild) {
                 return Err((e, p.io));

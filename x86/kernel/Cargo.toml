@@ -12,6 +12,7 @@ haiku-memcore = { path = "../../memcore" }
 haiku-mk = { path = "../../mk" }
 wilkanoid = { path = "../../games/wilkanoid" }
 haiku-ps2 = { path = "../../ps2" }
+kintsugi = { path = "../../kintsugi" }
 
 [features]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.

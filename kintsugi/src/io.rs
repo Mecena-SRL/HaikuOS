@@ -676,14 +676,25 @@ impl Io {
             return Err(Error::Io);
         }
         let sbs: Vec<Vec<u8>> = (0..self.devs.len()).map(|i| self.encode_sb(meta, i)).collect();
+        // Il commit vale solo se almeno un dispositivo ha scritto e reso persistente il
+        // superblocco. Dopo un errore qui lo stato in memoria non è affidabile: rimontare.
+        let mut durable = 0;
         for (s, sb) in self.devs.iter_mut().zip(sbs) {
             let blocks = s.blocks;
             if let Some(dev) = s.dev.as_mut() {
+                let mut w = 0;
                 for lba in Self::sb_lbas(blocks, self.txg) {
-                    let _ = dev.write(lba, &sb);
+                    if dev.write(lba, &sb).is_ok() {
+                        w += 1;
+                    }
                 }
-                let _ = dev.flush();
+                if w > 0 && dev.flush().is_ok() {
+                    durable += 1;
+                }
             }
+        }
+        if durable == 0 {
+            return Err(Error::Io);
         }
         let freed = core::mem::take(&mut self.pending_free);
         self.quarantine.push_back((self.txg, freed));

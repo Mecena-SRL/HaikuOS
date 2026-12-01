@@ -23,6 +23,7 @@ dependencies = [
  "haiku-mk",
  "haiku-office",
  "haiku-ps2",
+ "kintsugi",
  "wilkanoid",
 ]
 
@@ -40,6 +41,10 @@ version = "0.1.0"
 
 [[package]]
 name = "haiku-ps2"
+version = "0.1.0"
+
+[[package]]
+name = "kintsugi"
 version = "0.1.0"
 
 [[package]]
