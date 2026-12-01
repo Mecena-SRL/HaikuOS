@@ -1,6 +1,6 @@
 # Profilo macchina e adattamento
 
-> Stato: bozza di design. Nessun codice. Tutto ciò che è segnato **da verificare** è un'ipotesi non misurata.
+> Stato: v1 implementata su x86-64 (verificata in QEMU), vedi §7. Tutto ciò che è segnato **da verificare** è un'ipotesi non misurata.
 > Legato a [architecture.md](architecture.md) (§2, §4, §5), [resource-microkernels.md](resource-microkernels.md) (contratto e caricamento), [hardware-compatibility.md](hardware-compatibility.md) e [graphics-acceleration.md](graphics-acceleration.md).
 
 ## 1. Idea
@@ -88,7 +88,41 @@ Ordine resta quello di graphics-acceleration.md: GOP, CPU con SIMD, virtio-gpu, 
 
 Motivo: rischio di danneggiare l'hardware, perdere la garanzia o violare licenze. Coerente con la priorità "sicurezza prima" (architecture.md §8).
 
-## 7. Da verificare
+## 7. Implementazione (v1)
+
+**Crate puro `profile/`** (`haiku-profile`, Rust `no_std`, solo interi, 26 test sull'host: `cd profile && cargo test`):
+
+- `hw.rs`: descrizione dell'hardware, decodifica di CPUID (SIMD, CPU logiche, CPU ibrida, cache dalla foglia 4) e PCI (dimensione delle BAR, collegamento PCIe), impronta FNV-1a. Profilo precalcolato `Hw::gba()`.
+- `tune.rs`: manopole con al massimo 4 varianti. `calibrate` (budget, scarto delle varianti che sbagliano), `pick`/`report` (esplorazione a giro una volta ogni N, media mobile intera, margine del 3%, 4 misure minime), gettoni `grant`/`revoke`, `freeze`, ritorno alla base dopo un guasto.
+- `text.rs`: formato `haiku-profilo 1` del §3, impronta, `congela=1`, valori non validi ignorati.
+- `intent.rs`: `place(intento, hw, batteria)` → tipo di core e thread.
+
+**Kernel x86-64** (`x86/kernel/src/profile.rs`):
+
+- Scoperta all'avvio: CPUID (foglia 4 su Intel, 0x8000_001D su AMD), RAM, GPU sul bus PCI 0 con misura delle BAR (decodifica spenta durante la prova, poi ripristinata) e capability PCIe.
+- Manopola `blit` (copia di ogni quadro sulla scheda video): `copy_nonoverlapping`, `rep movsd`, `rep movsq`. Calibrata copiando lo schermo reale e verificando tre righe; poi adattata in uso a ogni quadro.
+- Manopola `fill` (riempimenti nel buffer di lavoro): `slice::fill`, `rep stosd`, `rep stosq`. Calibrata su 64 KB con verifica completa.
+- Ogni variante si misura 3 volte (si tiene la migliore); oltre 8 volte la base è scartata. Budget di calibrazione: 250 ms di CPU per manopola.
+- Gettoni di esplorazione: il 2% di un secondo, rinnovati ogni 600 quadri. Il profilo si salva su disco (LBA 8064, dopo i salvataggi) dopo la calibrazione e quando l'adattamento cambia scelta.
+
+**Verifica in QEMU:** `x86/scripts/test-profile.sh` fa tre avvii: disco nuovo → calibra e salva; stesso hardware → carica e salta la calibrazione; RAM diversa → ricalibra. `test-qemu.sh` controlla anche le righe `[profilo]`. Esempio (QEMU, TCG):
+
+```text
+[profilo] cpu AuthenticAMD, 1 core logici, simd sse2, L1d 0 KB L2 0 KB L3 0 KB, RAM 127 MB
+[profilo] gpu QEMU/Bochs 1234:1111, BAR 64 MB, PCI (non PCIe) (BAR = finestra per la CPU, non VRAM reale)
+[profilo] calibrazione blit: 2 varianti provate, scelta 0 (copy), scartate 0
+[profilo] calibrazione fill: 3 varianti provate, scelta 2 (rep stosq), scartate 0
+```
+
+Limiti noti della v1:
+
+- La CPU di QEMU non espone le cache: risultano 0 KB. Su hardware reale **da verificare**.
+- Sotto emulazione la copia dello schermo è lenta: il budget ferma `blit` dopo 2 varianti. È il comportamento voluto (§3, regola 3).
+- Un solo core (niente SMP): su CPU ibride si conosce solo il tipo del core di avvio. L'intento è calcolato ma non ancora usato da uno scheduler multicore.
+- Nessuna variante SIMD (SSE/AVX): il kernel non abilita ancora lo stato SSE.
+- ARM64 e GBA: solo il crate puro (`Hw::gba()`); nessuna integrazione nel kernel.
+
+## 8. Da verificare
 
 1. Formato e posizione del profilo sul file system.
 2. Quali micro-benchmark al primo avvio e quanto tempo possono durare (obiettivo: pochi secondi).
