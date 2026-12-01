@@ -1,5 +1,5 @@
 //! Tastiera e mouse PS/2 in polling (niente IRQ). La decodifica sta in `haiku-ps2` (testata sull'host).
-//! Mappa tasti: frecce = croce, Alt+Tab = cambia finestra, F4 = chiudi, Win = menu.
+//! Mappa tasti: frecce = croce, Alt+Tab = cambia finestra, F4 = chiudi, Win = menu, F3 = Wilkanoid, F5 = carte.
 //! Tab, Canc e Ctrl+lettera arrivano come caratteri (Tab: completamento; da solo cambia finestra se l'app non lo usa).
 //! Lettere, cifre, spazio, Invio, Esc e Backspace arrivano come caratteri (ch).
 //! Mouse: pacchetti di 3 byte; il tasto sinistro è il click e il trascinamento.
@@ -20,6 +20,8 @@ pub enum Input {
     Theme,
     /// F3: apre o chiude Wilkanoid.
     Game,
+    /// F5: apre o chiude le carte napoletane.
+    Cards,
     Mouse { dx: i32, dy: i32, left: bool },
 }
 
@@ -73,6 +75,7 @@ impl Ps2 {
         }?;
         Some(match ev {
             Ev::Nav(Nav::F3) => Input::Game,
+            Ev::Nav(Nav::F5) => Input::Cards,
             Ev::Nav(n) => Input::Key {
                 key: Some(match n {
                     Nav::Up => Key::Up,
@@ -86,7 +89,7 @@ impl Ps2 {
                     Nav::PgUp => Key::PgUp,
                     Nav::PgDn => Key::PgDn,
                     Nav::F10 => Key::Menu,
-                    Nav::F3 => unreachable!(),
+                    Nav::F3 | Nav::F5 => unreachable!(),
                 }),
                 ch: 0,
             },
@@ -178,6 +181,36 @@ pub fn route_game(g: &mut wilkanoid::Game, ptr: &mut Pointer, ev: Input, w: i32,
     ptr.feed(&ev);
     while let Some(e) = ptr.next() {
         g.input(to_cmd(e, w, h));
+    }
+    None
+}
+
+/// Nelle carte napoletane: frecce, Invio/Spazio = OK, Backspace = indietro, Esc = menu del gioco, clic.
+/// Restituisce `Some(Input::Cards)` se F5 chiede di chiudere, altrimenti `None`.
+/// `w`, `h`: dimensioni fisiche dello schermo (il gioco disegna a pixel pieni).
+pub fn route_cards(a: &mut napoletane::app::App, ptr: &mut Pointer, ev: Input, w: i32, h: i32) -> Option<Input> {
+    use napoletane::app::Key as K;
+    if let Input::Cards = ev {
+        return Some(ev);
+    }
+    let k = match ev {
+        Input::Key { key: Some(Key::Up), .. } => Some(K::Up),
+        Input::Key { key: Some(Key::Down), .. } => Some(K::Down),
+        Input::Key { key: Some(Key::Left), .. } => Some(K::Left),
+        Input::Key { key: Some(Key::Right), .. } => Some(K::Right),
+        Input::Key { ch: 0x20 | 0x0D, .. } => Some(K::Ok),
+        Input::Key { ch: 0x08, .. } => Some(K::Back),
+        _ => None,
+    };
+    if let Some(k) = k {
+        a.key(k);
+    }
+    ptr.feed(&ev);
+    while let Some(e) = ptr.next() {
+        match e {
+            GameEvent::Click { x, y } => a.click(x, y, w, h),
+            GameEvent::Esc => a.key(K::Menu),
+        }
     }
     None
 }

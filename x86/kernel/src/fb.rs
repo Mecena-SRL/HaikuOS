@@ -87,7 +87,12 @@ pub fn scale_for(w: i32) -> i32 {
 impl Fb {
     /// Canvas logico: w/scale × h/scale, pixel fisici moltiplicati per scale.
     pub fn canvas(&self, theme: usize) -> Scaled<'_> {
-        Scaled { fb: self, lw: self.w / self.scale, lh: self.h / self.scale, pal: &THEMES[theme] }
+        Scaled { fb: self, s: self.scale, lw: self.w / self.scale, lh: self.h / self.scale, pal: &THEMES[theme] }
+    }
+
+    /// Canvas a pixel fisici (scala 1): per i giochi che si impaginano da soli (carte napoletane).
+    pub fn canvas_px(&self, theme: usize) -> Scaled<'_> {
+        Scaled { fb: self, s: 1, lw: self.w, lh: self.h, pal: &THEMES[theme] }
     }
 
     /// Buffer di lavoro a piena risoluzione (u32 per pixel, passo = larghezza).
@@ -170,6 +175,8 @@ impl Fb {
 
 pub struct Scaled<'a> {
     fb: &'a Fb,
+    /// Pixel fisici per pixel logico (di solito `fb.scale`; 1 per i giochi a piena risoluzione).
+    s: i32,
     lw: i32,
     lh: i32,
     pal: &'a [u32; 4],
@@ -195,9 +202,9 @@ fn inside_plate(px: i32, py: i32, k: i32, r: i32) -> bool {
 
 impl<'a> Scaled<'a> {
     fn block(&self, x: i32, y: i32, c: u32) {
-        for dy in 0..self.fb.scale {
-            for dx in 0..self.fb.scale {
-                self.fb.put(x * self.fb.scale + dx, y * self.fb.scale + dy, c);
+        for dy in 0..self.s {
+            for dx in 0..self.s {
+                self.fb.put(x * self.s + dx, y * self.s + dy, c);
             }
         }
     }
@@ -217,7 +224,7 @@ impl<'a> Canvas for Scaled<'a> {
     /// Pixel logico con copertura `a`, mescolato sul buffer (ogni pixel logico è `scale`×`scale`).
     fn blend(&mut self, x: i32, y: i32, a: u8, t: Tok) {
         let c = col(self.pal, t);
-        let s = self.fb.scale;
+        let s = self.s;
         for dy in 0..s {
             for dx in 0..s {
                 self.fb.mix(x * s + dx, y * s + dy, a, c);
@@ -266,8 +273,8 @@ impl<'a> Canvas for Scaled<'a> {
     /// Icona vera: piatto colorato con angoli smussati, poi i segni dell'icona (32 px per cella 16 logica).
     /// Con cella 8×8 (titoli) la scala è 16 px. Coordinate dei segni: griglia 32, scalate su `k`.
     fn icon(&mut self, cell: Rect, label: &str, app: u8) {
-        let k = cell.w * self.fb.scale;
-        let (ox, oy) = (cell.x * self.fb.scale, cell.y * self.fb.scale);
+        let k = cell.w * self.s;
+        let (ox, oy) = (cell.x * self.s, cell.y * self.s);
         let r = k / 8;
         let plate = col(self.pal, Tok::A(app));
         for py in 0..k {
@@ -287,7 +294,7 @@ impl<'a> Canvas for Scaled<'a> {
     /// Riempimento a span: ogni riga logica è una sola scrittura contigua nel buffer (vettorizzata da LLVM).
     fn fill(&mut self, r: Rect, t: Tok) {
         let c = col(self.pal, t);
-        let s = self.fb.scale;
+        let s = self.s;
         let (x0, x1) = (r.x.max(0), (r.x + r.w).min(self.lw));
         if x0 >= x1 {
             return;
