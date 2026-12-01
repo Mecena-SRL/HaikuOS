@@ -1,0 +1,1545 @@
+//! Cascata, ereditarietà e valori calcolati (CSS Cascade 4, sottoinsieme di proprietà).
+//!
+//! Ordine: origine e importanza (UA normale < autore normale < autore !important < UA !important),
+//! poi specificità, poi ordine di apparizione. L'attributo `style` vince su ogni selettore.
+//! Shorthand espansi in longhand prima della cascata; `inherit`, `initial`, `unset`;
+//! proprietà personalizzate (`--x`) ereditate e sostituite con `var()` prima del parsing.
+//! `@media` valutato con tipo `screen`, larghezza/altezza della finestra e `prefers-color-scheme: light`.
+
+use super::selector::{parse_selector_list, MatchState, Matcher, Selector, Specificity};
+use super::syntax::{parse_declarations, parse_rule_list, parse_stylesheet, Cv, Declaration, Rule, Tok};
+use super::values::{parse_color, parse_lp, split_commas, unit_to_px, Color, Lp, UnitCtx};
+use crate::dom::{Document, NodeData, NodeId};
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+// --- Valori calcolati ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Display {
+    None,
+    Block,
+    Inline,
+    InlineBlock,
+    ListItem,
+    Flex,
+    InlineFlex,
+    Table,
+    TableRow,
+    TableCell,
+    /// Gruppi di righe/colonne e didascalia: trattati come contenitori a blocco.
+    TableGroup,
+    Contents,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Size {
+    Auto,
+    Lp(Lp),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Right,
+    Center,
+    Justify,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhiteSpace {
+    Normal,
+    Pre,
+    Nowrap,
+    PreWrap,
+    PreLine,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BorderStyle {
+    None,
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Justify {
+    Start,
+    End,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Stretch,
+    Start,
+    End,
+    Center,
+    Baseline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListStyle {
+    None,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+    Sticky,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LineHeight {
+    Normal,
+    Number(f32),
+    Px(f32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextTransform {
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComputedStyle {
+    pub display: Display,
+    pub position: Position,
+    pub float: bool,
+    /// Float a destra (`float: right`), altrimenti a sinistra.
+    pub float_right: bool,
+    /// `clear`: (sinistra, destra).
+    pub clear: (bool, bool),
+    pub visibility_hidden: bool,
+    pub color: Color,
+    pub background_color: Color,
+    pub background_image: Option<String>,
+    pub font_size: f32,
+    pub font_weight: u16,
+    pub italic: bool,
+    pub monospace: bool,
+    pub font_family: Vec<String>,
+    pub line_height: LineHeight,
+    pub text_align: TextAlign,
+    pub underline: bool,
+    pub line_through: bool,
+    pub white_space: WhiteSpace,
+    pub text_transform: TextTransform,
+    pub text_indent: Lp,
+    pub letter_spacing: f32,
+    /// Ordine: alto, destra, basso, sinistra.
+    pub margin: [Size; 4],
+    pub padding: [Lp; 4],
+    pub border_width: [f32; 4],
+    pub border_style: [BorderStyle; 4],
+    pub border_color: [Color; 4],
+    pub border_radius: f32,
+    pub width: Size,
+    pub height: Size,
+    pub min_width: Lp,
+    pub max_width: Option<Lp>,
+    pub min_height: Lp,
+    pub max_height: Option<Lp>,
+    pub border_box: bool,
+    pub flex_direction: FlexDirection,
+    pub flex_wrap: bool,
+    pub justify_content: Justify,
+    pub align_items: Align,
+    pub align_self: Option<Align>,
+    pub flex_grow: f32,
+    pub flex_shrink: f32,
+    pub flex_basis: Size,
+    pub row_gap: f32,
+    pub column_gap: f32,
+    pub order: i32,
+    pub list_style: ListStyle,
+    pub opacity: f32,
+    pub top: Size,
+    pub left: Size,
+    pub right: Size,
+    pub bottom: Size,
+    pub overflow_hidden: bool,
+    pub custom: Vec<(String, Vec<Cv>)>,
+}
+
+impl ComputedStyle {
+    /// Valori iniziali (stile del nodo radice prima delle regole).
+    pub fn initial() -> Self {
+        Self {
+            display: Display::Inline,
+            position: Position::Static,
+            float: false,
+            float_right: false,
+            clear: (false, false),
+            visibility_hidden: false,
+            color: Color::BLACK,
+            background_color: Color::TRANSPARENT,
+            background_image: None,
+            font_size: 16.0,
+            font_weight: 400,
+            italic: false,
+            monospace: false,
+            font_family: Vec::new(),
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Left,
+            underline: false,
+            line_through: false,
+            white_space: WhiteSpace::Normal,
+            text_transform: TextTransform::None,
+            text_indent: Lp::ZERO,
+            letter_spacing: 0.0,
+            margin: [Size::Lp(Lp::ZERO); 4],
+            padding: [Lp::ZERO; 4],
+            border_width: [3.0; 4],
+            border_style: [BorderStyle::None; 4],
+            border_color: [Color::BLACK; 4],
+            border_radius: 0.0,
+            width: Size::Auto,
+            height: Size::Auto,
+            min_width: Lp::ZERO,
+            max_width: None,
+            min_height: Lp::ZERO,
+            max_height: None,
+            border_box: false,
+            flex_direction: FlexDirection::Row,
+            flex_wrap: false,
+            justify_content: Justify::Start,
+            align_items: Align::Stretch,
+            align_self: None,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: Size::Auto,
+            row_gap: 0.0,
+            column_gap: 0.0,
+            order: 0,
+            list_style: ListStyle::Disc,
+            opacity: 1.0,
+            top: Size::Auto,
+            left: Size::Auto,
+            right: Size::Auto,
+            bottom: Size::Auto,
+            overflow_hidden: false,
+            custom: Vec::new(),
+        }
+    }
+
+    /// Stile figlio: le proprietà ereditate passano, le altre tornano iniziali.
+    pub fn inherit_from(p: &ComputedStyle) -> Self {
+        let mut s = Self::initial();
+        s.visibility_hidden = p.visibility_hidden;
+        s.color = p.color;
+        s.font_size = p.font_size;
+        s.font_weight = p.font_weight;
+        s.italic = p.italic;
+        s.monospace = p.monospace;
+        s.font_family = p.font_family.clone();
+        s.line_height = p.line_height;
+        s.text_align = p.text_align;
+        s.white_space = p.white_space;
+        s.text_transform = p.text_transform;
+        s.text_indent = p.text_indent;
+        s.letter_spacing = p.letter_spacing;
+        s.list_style = p.list_style;
+        s.custom = p.custom.clone();
+        s
+    }
+
+    /// Bordo effettivo (0 se lo stile è `none`).
+    pub fn border(&self, side: usize) -> f32 {
+        if self.border_style[side] == BorderStyle::None {
+            0.0
+        } else {
+            self.border_width[side]
+        }
+    }
+
+    pub fn line_height_px(&self) -> f32 {
+        match self.line_height {
+            LineHeight::Normal => self.font_size * 1.2,
+            LineHeight::Number(n) => self.font_size * n,
+            LineHeight::Px(p) => p,
+        }
+    }
+
+    pub fn bold(&self) -> bool {
+        self.font_weight >= 600
+    }
+}
+
+fn is_inherited(name: &str) -> bool {
+    matches!(
+        name,
+        "color" | "font-size" | "font-weight" | "font-style" | "font-family" | "line-height" | "text-align"
+            | "white-space" | "text-transform" | "text-indent" | "letter-spacing" | "list-style-type" | "visibility"
+    ) || name.starts_with("--")
+}
+
+// --- Media query ---------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Valuta una media query list (Media Queries 4, sottoinsieme). Sconosciuto = falso.
+pub fn media_matches(prelude: &[Cv], vp: Viewport) -> bool {
+    if prelude.iter().all(|c| *c == Cv::Tok(Tok::Ws)) {
+        return true;
+    }
+    split_commas(prelude).iter().any(|q| media_query(q, vp))
+}
+
+fn media_query(q: &[Cv], vp: Viewport) -> bool {
+    let items: Vec<&Cv> = q.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+    let mut negate = false;
+    let mut ok = true;
+    let mut i = 0;
+    if let Some(Cv::Tok(Tok::Ident(w))) = items.first() {
+        let w = w.to_ascii_lowercase();
+        if w == "not" {
+            negate = true;
+            i = 1;
+        } else if w == "only" {
+            i = 1;
+        }
+    }
+    while i < items.len() {
+        match items[i] {
+            Cv::Tok(Tok::Ident(w)) => match w.to_ascii_lowercase().as_str() {
+                "and" => {}
+                "all" | "screen" => {}
+                "print" | "speech" | "tty" | "tv" | "projection" | "handheld" | "braille" | "embossed" | "aural" => {
+                    ok = false
+                }
+                _ => return false,
+            },
+            Cv::Block('(', inner) => ok &= media_feature(inner, vp),
+            _ => return false,
+        }
+        i += 1;
+    }
+    ok != negate
+}
+
+fn media_feature(inner: &[Cv], vp: Viewport) -> bool {
+    let items: Vec<&Cv> = inner.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+    let ctx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: vp.width, vh: vp.height };
+    let px = |c: &Cv| match c {
+        Cv::Tok(Tok::Dimension(v, u)) => unit_to_px(*v, u, &ctx),
+        Cv::Tok(Tok::Number(v, _)) if *v == 0.0 => Some(0.0),
+        _ => None,
+    };
+    match items.as_slice() {
+        [Cv::Tok(Tok::Ident(name)), Cv::Tok(Tok::Colon), value] => {
+            let name = name.to_ascii_lowercase();
+            match name.as_str() {
+                "min-width" => px(value).map_or(false, |v| vp.width >= v),
+                "max-width" => px(value).map_or(false, |v| vp.width <= v),
+                "width" => px(value).map_or(false, |v| vp.width == v),
+                "min-height" => px(value).map_or(false, |v| vp.height >= v),
+                "max-height" => px(value).map_or(false, |v| vp.height <= v),
+                "orientation" => match value {
+                    Cv::Tok(Tok::Ident(o)) => (o == "landscape") == (vp.width >= vp.height),
+                    _ => false,
+                },
+                "prefers-color-scheme" => matches!(value, Cv::Tok(Tok::Ident(v)) if v == "light"),
+                "prefers-reduced-motion" => matches!(value, Cv::Tok(Tok::Ident(v)) if v == "reduce"),
+                "hover" => matches!(value, Cv::Tok(Tok::Ident(v)) if v == "hover"),
+                "pointer" => matches!(value, Cv::Tok(Tok::Ident(v)) if v == "fine"),
+                _ => false,
+            }
+        }
+        // Sintassi a intervallo: (width >= 600px), (width < 40em).
+        [Cv::Tok(Tok::Ident(name)), Cv::Tok(Tok::Delim(op)), rest @ ..] if name.eq_ignore_ascii_case("width") => {
+            let (eq, val) = match rest {
+                [Cv::Tok(Tok::Delim('=')), v] => (true, v),
+                [v] => (false, v),
+                _ => return false,
+            };
+            let Some(v) = px(val) else { return false };
+            match (op, eq) {
+                ('>', true) => vp.width >= v,
+                ('>', false) => vp.width > v,
+                ('<', true) => vp.width <= v,
+                ('<', false) => vp.width < v,
+                _ => false,
+            }
+        }
+        [Cv::Tok(Tok::Ident(name))] => matches!(name.to_ascii_lowercase().as_str(), "color" | "hover"),
+        _ => false,
+    }
+}
+
+// --- Fogli di stile -------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Origin {
+    UserAgent,
+    Author,
+}
+
+#[derive(Debug, Clone)]
+pub struct StyleRule {
+    pub selectors: Vec<Selector>,
+    pub decls: Vec<Declaration>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Stylesheet {
+    pub origin: Origin,
+    pub rules: Vec<StyleRule>,
+    /// URL di `@import` da caricare (il caricamento spetta a chi chiama).
+    pub imports: Vec<String>,
+}
+
+impl Stylesheet {
+    pub fn parse(css: &str, origin: Origin, vp: Viewport) -> Self {
+        let mut s = Stylesheet { origin, rules: Vec::new(), imports: Vec::new() };
+        s.add_rules(parse_stylesheet(css), vp, true);
+        s
+    }
+
+    fn add_rules(&mut self, rules: Vec<Rule>, vp: Viewport, top: bool) {
+        for r in rules {
+            match r {
+                Rule::Style { prelude, decls } => {
+                    if let Some(selectors) = parse_selector_list(&prelude) {
+                        // Gli shorthand si espandono nella cascata, dopo la sostituzione di var().
+                        self.rules.push(StyleRule { selectors, decls });
+                    }
+                }
+                Rule::At { name, prelude, block } => match name.as_str() {
+                    "media" => {
+                        if let Some(b) = block {
+                            if media_matches(&prelude, vp) {
+                                self.add_rules(parse_rule_list(&b), vp, false);
+                            }
+                        }
+                    }
+                    "supports" => {
+                        // Senza valutare le condizioni: si accettano (meglio che scartare il blocco).
+                        if let Some(b) = block {
+                            self.add_rules(parse_rule_list(&b), vp, false);
+                        }
+                    }
+                    "layer" | "container" => {
+                        if let Some(b) = block {
+                            self.add_rules(parse_rule_list(&b), vp, false);
+                        }
+                    }
+                    "import" if top => {
+                        let url = prelude.iter().find_map(|c| match c {
+                            Cv::Tok(Tok::Str(s)) | Cv::Tok(Tok::Url(s)) => Some(s.clone()),
+                            Cv::Func(f, a) if f == "url" => a.iter().find_map(|x| match x {
+                                Cv::Tok(Tok::Str(s)) => Some(s.clone()),
+                                _ => None,
+                            }),
+                            _ => None,
+                        });
+                        if let Some(u) = url {
+                            self.imports.push(u);
+                        }
+                    }
+                    _ => {}
+                },
+            }
+        }
+    }
+}
+
+/// Foglio dello user agent, dal capitolo "Rendering" dello standard HTML (§15), ridotto.
+pub const UA_CSS: &str = r#"
+html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr,
+legend, listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup,
+nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup { display: block; }
+head, script, style, title, meta, link, base, template, area, datalist, noembed, noframes, param, rp,
+[hidden], input[type=hidden] { display: none; }
+li { display: list-item; }
+table { display: table; border-spacing: 2px; }
+caption, thead, tbody, tfoot, colgroup { display: block; }
+col { display: none; }
+tr { display: table-row; }
+td, th { display: table-cell; padding: 1px; }
+th { font-weight: bold; text-align: center; }
+html { color: black; }
+body { margin: 8px; }
+p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-top: 1em; margin-bottom: 1em; }
+blockquote, figure { margin-left: 40px; margin-right: 40px; }
+dd { margin-left: 40px; }
+h1 { font-size: 2em; margin-top: .67em; margin-bottom: .67em; font-weight: bold; }
+h2 { font-size: 1.5em; margin-top: .83em; margin-bottom: .83em; font-weight: bold; }
+h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em; font-weight: bold; }
+h4 { margin-top: 1.33em; margin-bottom: 1.33em; font-weight: bold; }
+h5 { font-size: .83em; margin-top: 1.67em; margin-bottom: 1.67em; font-weight: bold; }
+h6 { font-size: .67em; margin-top: 2.33em; margin-bottom: 2.33em; font-weight: bold; }
+ul, ol, menu, dir { margin-top: 1em; margin-bottom: 1em; padding-left: 40px; }
+ul ul, ol ul, ul ol, ol ol { margin-top: 0; margin-bottom: 0; }
+ul, menu, dir { list-style-type: disc; }
+ol { list-style-type: decimal; }
+ul ul, ol ul { list-style-type: circle; }
+b, strong { font-weight: bold; }
+i, cite, em, var, dfn, address { font-style: italic; }
+u, ins { text-decoration: underline; }
+s, strike, del { text-decoration: line-through; }
+a:link { color: #0000ee; text-decoration: underline; }
+pre, code, kbd, samp, tt, listing, xmp, plaintext { font-family: monospace; }
+pre, listing, xmp, plaintext { white-space: pre; }
+textarea { white-space: pre-wrap; }
+small { font-size: smaller; }
+big { font-size: larger; }
+sub, sup { font-size: smaller; }
+center { text-align: center; }
+mark { background-color: yellow; color: black; }
+hr { border-top: 1px inset gray; border-bottom: 1px inset gray; margin: .5em auto; color: gray; }
+img, input, button, select, textarea { display: inline-block; }
+input, button, select, textarea { border: 2px inset #767676; padding: 1px 2px; }
+button { border-style: outset; background-color: #efefef; }
+nobr { white-space: nowrap; }
+"#;
+
+// --- Shorthand ------------------------------------------------------------------------------------
+
+fn words(v: &[Cv]) -> Vec<Vec<Cv>> {
+    v.split(|c| *c == Cv::Tok(Tok::Ws)).filter(|w| !w.is_empty()).map(|w| w.to_vec()).collect()
+}
+
+fn decl(name: &str, value: Vec<Cv>, important: bool) -> Declaration {
+    Declaration { name: name.to_string(), value, important }
+}
+
+fn is_keyword(v: &[Cv]) -> Option<String> {
+    match v {
+        [Cv::Tok(Tok::Ident(i))] => Some(i.to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+fn four(vals: &[Vec<Cv>]) -> Option<[Vec<Cv>; 4]> {
+    Some(match vals.len() {
+        1 => [vals[0].clone(), vals[0].clone(), vals[0].clone(), vals[0].clone()],
+        2 => [vals[0].clone(), vals[1].clone(), vals[0].clone(), vals[1].clone()],
+        3 => [vals[0].clone(), vals[1].clone(), vals[2].clone(), vals[1].clone()],
+        4 => [vals[0].clone(), vals[1].clone(), vals[2].clone(), vals[3].clone()],
+        _ => return None,
+    })
+}
+
+fn looks_like_border_style(v: &[Cv]) -> bool {
+    matches!(is_keyword(v).as_deref(), Some("none" | "hidden" | "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset"))
+}
+
+fn looks_like_color(v: &[Cv]) -> bool {
+    parse_color(v, Color::BLACK).is_some()
+}
+
+fn expand_shorthands(decls: Vec<Declaration>) -> Vec<Declaration> {
+    let mut out = Vec::new();
+    for d in decls {
+        let imp = d.important;
+        let w = words(&d.value);
+        let kw = is_keyword(&d.value);
+        // Parole chiave globali e var(): si propagano a tutti i longhand.
+        let global = matches!(kw.as_deref(), Some("inherit" | "initial" | "unset" | "revert"));
+        let name = d.name.as_str();
+        let box_sides = |prefix: &str, suffix: &str, out: &mut Vec<Declaration>| {
+            if global {
+                for s in SIDES {
+                    out.push(decl(&alloc::format!("{prefix}-{s}{suffix}"), d.value.clone(), imp));
+                }
+            } else if let Some(v) = four(&w) {
+                for (i, s) in SIDES.iter().enumerate() {
+                    out.push(decl(&alloc::format!("{prefix}-{s}{suffix}"), v[i].clone(), imp));
+                }
+            }
+        };
+        match name {
+            "margin" | "padding" => box_sides(name, "", &mut out),
+            "border-width" => box_sides("border", "-width", &mut out),
+            "border-style" => box_sides("border", "-style", &mut out),
+            "border-color" => box_sides("border", "-color", &mut out),
+            "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+                let sides: Vec<&str> = if name == "border" { SIDES.to_vec() } else { alloc::vec![&name[7..]] };
+                let (mut width, mut style, mut color) = (None, None, None);
+                if global {
+                    width = Some(d.value.clone());
+                    style = Some(d.value.clone());
+                    color = Some(d.value.clone());
+                } else {
+                    for part in &w {
+                        if looks_like_border_style(part) {
+                            style = Some(part.clone());
+                        } else if looks_like_color(part) {
+                            color = Some(part.clone());
+                        } else {
+                            width = Some(part.clone());
+                        }
+                    }
+                }
+                let ident = |s: &str| alloc::vec![Cv::Tok(Tok::Ident(s.to_string()))];
+                for s in sides {
+                    out.push(decl(&alloc::format!("border-{s}-width"), width.clone().unwrap_or_else(|| ident("medium")), imp));
+                    out.push(decl(&alloc::format!("border-{s}-style"), style.clone().unwrap_or_else(|| ident("none")), imp));
+                    out.push(decl(&alloc::format!("border-{s}-color"), color.clone().unwrap_or_else(|| ident("currentcolor")), imp));
+                }
+            }
+            "background" => {
+                let mut color = alloc::vec![Cv::Tok(Tok::Ident("transparent".into()))];
+                let mut image = alloc::vec![Cv::Tok(Tok::Ident("none".into()))];
+                for part in &w {
+                    if looks_like_color(part) {
+                        color = part.clone();
+                    } else if matches!(part.as_slice(), [Cv::Tok(Tok::Url(_))] | [Cv::Func(..)]) {
+                        if matches!(&part[0], Cv::Tok(Tok::Url(_))) || matches!(&part[0], Cv::Func(f, _) if f == "url") {
+                            image = part.clone();
+                        }
+                    }
+                }
+                if global {
+                    color = d.value.clone();
+                    image = d.value.clone();
+                }
+                out.push(decl("background-color", color, imp));
+                out.push(decl("background-image", image, imp));
+            }
+            "font" => {
+                // [style] [weight] size[/line-height] family
+                let mut i = 0;
+                let mut size_idx = None;
+                while i < w.len() {
+                    if matches!(w[i].first(), Some(Cv::Tok(Tok::Dimension(..) | Tok::Percentage(_))))
+                        || matches!(is_keyword(&w[i]).as_deref(), Some("small" | "medium" | "large" | "x-small" | "x-large" | "xx-small" | "xx-large" | "smaller" | "larger"))
+                    {
+                        size_idx = Some(i);
+                        break;
+                    }
+                    match is_keyword(&w[i]).as_deref() {
+                        Some("italic" | "oblique") => out.push(decl("font-style", w[i].clone(), imp)),
+                        Some("bold" | "bolder" | "lighter") => out.push(decl("font-weight", w[i].clone(), imp)),
+                        _ => {
+                            if let [Cv::Tok(Tok::Number(..))] = w[i].as_slice() {
+                                out.push(decl("font-weight", w[i].clone(), imp));
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+                if let Some(si) = size_idx {
+                    let sz = &w[si];
+                    let mut j = si + 1;
+                    if let Some(slash) = sz.iter().position(|c| *c == Cv::Tok(Tok::Delim('/'))) {
+                        out.push(decl("font-size", sz[..slash].to_vec(), imp));
+                        out.push(decl("line-height", sz[slash + 1..].to_vec(), imp));
+                    } else {
+                        out.push(decl("font-size", sz.clone(), imp));
+                        if w.get(j).map_or(false, |x| *x == alloc::vec![Cv::Tok(Tok::Delim('/'))]) {
+                            if let Some(lh) = w.get(j + 1) {
+                                out.push(decl("line-height", lh.clone(), imp));
+                            }
+                            j += 2;
+                        }
+                    }
+                    let fam: Vec<Cv> = w[j.min(w.len())..].join(&Cv::Tok(Tok::Ws));
+                    if !fam.is_empty() {
+                        out.push(decl("font-family", fam, imp));
+                    }
+                }
+            }
+            "flex" => {
+                let (g, s, b) = match kw.as_deref() {
+                    Some("none") => ("0", "0", "auto"),
+                    Some("auto") => ("1", "1", "auto"),
+                    Some("initial") => ("0", "1", "auto"),
+                    _ => ("", "", ""),
+                };
+                if !g.is_empty() {
+                    for (n, v) in [("flex-grow", g), ("flex-shrink", s)] {
+                        out.push(decl(n, alloc::vec![Cv::Tok(Tok::Number(v.parse().unwrap(), true))], imp));
+                    }
+                    out.push(decl("flex-basis", alloc::vec![Cv::Tok(Tok::Ident(b.into()))], imp));
+                } else {
+                    let nums: Vec<&Vec<Cv>> = w.iter().filter(|x| matches!(x.as_slice(), [Cv::Tok(Tok::Number(..))])).collect();
+                    let basis = w.iter().find(|x| !matches!(x.as_slice(), [Cv::Tok(Tok::Number(..))])).cloned();
+                    out.push(decl("flex-grow", nums.first().map(|x| (*x).clone()).unwrap_or_else(|| alloc::vec![Cv::Tok(Tok::Number(1.0, true))]), imp));
+                    out.push(decl("flex-shrink", nums.get(1).map(|x| (*x).clone()).unwrap_or_else(|| alloc::vec![Cv::Tok(Tok::Number(1.0, true))]), imp));
+                    out.push(decl("flex-basis", basis.unwrap_or_else(|| alloc::vec![Cv::Tok(Tok::Percentage(0.0))]), imp));
+                }
+            }
+            "flex-flow" => {
+                for part in &w {
+                    match is_keyword(part).as_deref() {
+                        Some("row" | "row-reverse" | "column" | "column-reverse") => out.push(decl("flex-direction", part.clone(), imp)),
+                        Some("wrap" | "nowrap" | "wrap-reverse") => out.push(decl("flex-wrap", part.clone(), imp)),
+                        _ => {}
+                    }
+                }
+            }
+            "gap" | "grid-gap" => {
+                if let Some(r) = w.first() {
+                    out.push(decl("row-gap", r.clone(), imp));
+                    out.push(decl("column-gap", w.get(1).unwrap_or(r).clone(), imp));
+                }
+            }
+            "text-decoration" => out.push(decl("text-decoration-line", d.value.clone(), imp)),
+            "list-style" => {
+                for part in &w {
+                    if is_keyword(part).is_some() {
+                        out.push(decl("list-style-type", part.clone(), imp));
+                    }
+                }
+            }
+            "overflow" => out.push(decl("overflow-x", w.first().cloned().unwrap_or_default(), imp)),
+            "inset" => box_sides_inset(&w, imp, &mut out),
+            "place-items" => {
+                if let Some(a) = w.first() {
+                    out.push(decl("align-items", a.clone(), imp));
+                }
+            }
+            _ => out.push(d),
+        }
+    }
+    out
+}
+
+fn box_sides_inset(w: &[Vec<Cv>], imp: bool, out: &mut Vec<Declaration>) {
+    if let Some(v) = four(w) {
+        for (i, s) in SIDES.iter().enumerate() {
+            out.push(decl(s, v[i].clone(), imp));
+        }
+    }
+}
+
+// --- Cascata --------------------------------------------------------------------------------------
+
+/// Risultato della cascata per tutto il documento: uno stile per nodo elemento.
+pub struct Styles {
+    pub styles: Vec<Option<ComputedStyle>>,
+}
+
+impl Styles {
+    pub fn get(&self, n: NodeId) -> Option<&ComputedStyle> {
+        self.styles.get(n).and_then(|s| s.as_ref())
+    }
+}
+
+/// Fogli `<style>` del documento, in ordine (i `<link>` vanno caricati da chi chiama).
+pub fn document_stylesheets(doc: &Document, vp: Viewport) -> Vec<Stylesheet> {
+    let mut out = Vec::new();
+    for n in doc.find_all("style") {
+        let media_ok = doc.element(n).and_then(|e| e.attr("media")).map_or(true, |m| {
+            let toks: Vec<Cv> = super::syntax::tokenize(m).into_iter().map(Cv::Tok).collect();
+            // Le parentesi vanno raggruppate: si passa dal parser.
+            let sheet = parse_stylesheet(&alloc::format!("@media {m} {{}}"));
+            match sheet.first() {
+                Some(Rule::At { prelude, .. }) => media_matches(prelude, vp),
+                _ => media_matches(&toks, vp),
+            }
+        });
+        if media_ok {
+            out.push(Stylesheet::parse(&doc.text_content(n), Origin::Author, vp));
+        }
+    }
+    out
+}
+
+/// Calcola gli stili di tutti gli elementi. `sheets` comprende il foglio UA e quelli dell'autore.
+pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState, vp: Viewport) -> Styles {
+    let mut styles: Vec<Option<ComputedStyle>> = alloc::vec![None; doc.nodes.len()];
+    let matcher = Matcher { doc, state };
+    let root_style = ComputedStyle::initial();
+    let mut root_font = 16.0;
+    // Visita in ordine di documento: il genitore è sempre calcolato prima dei figli.
+    for n in doc.descendants(Document::ROOT) {
+        let NodeData::Element(e) = &doc.node(n).data else { continue };
+        let parent_style = doc.parent(n).and_then(|p| styles[p].as_ref()).unwrap_or(&root_style).clone();
+        // Raccolta delle dichiarazioni con la loro priorità.
+        let mut matched: Vec<((u8, Specificity, usize), &Declaration)> = Vec::new();
+        let mut order = 0usize;
+        for sheet in sheets {
+            for rule in &sheet.rules {
+                order += 1;
+                let best = rule.selectors.iter().filter(|s| matcher.matches(s, n)).map(|s| s.specificity()).max();
+                if let Some(spec) = best {
+                    for d in &rule.decls {
+                        let rank = match (sheet.origin, d.important) {
+                            (Origin::UserAgent, false) => 0,
+                            (Origin::Author, false) => 1,
+                            (Origin::Author, true) => 3,
+                            (Origin::UserAgent, true) => 5,
+                        };
+                        matched.push(((rank, spec, order), d));
+                    }
+                }
+            }
+        }
+        let inline = e.attr("style").map(parse_declarations).unwrap_or_default();
+        for d in &inline {
+            let rank = if d.important { 4 } else { 2 };
+            matched.push(((rank, (u32::MAX, 0, 0), usize::MAX), d));
+        }
+        // Attributi di presentazione HTML (§15.3): priorità più bassa tra quelle d'autore.
+        let presentational = presentational_hints(e);
+        for d in &presentational {
+            matched.push(((1, (0, 0, 0), 0), d));
+        }
+        matched.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let mut style = ComputedStyle::inherit_from(&parent_style);
+        // Proprietà personalizzate prima di tutto (servono a var()).
+        for (_, d) in &matched {
+            if d.name.starts_with("--") {
+                style.custom.retain(|(k, _)| *k != d.name);
+                style.custom.push((d.name.clone(), d.value.clone()));
+            }
+        }
+        // Ultima dichiarazione vincente per proprietà.
+        let mut winners: Vec<(String, Vec<Cv>)> = Vec::new();
+        for (_, d) in &matched {
+            if d.name.starts_with("--") {
+                continue;
+            }
+            let v = substitute_vars(&d.value, &style.custom, 0);
+            for long in expand_shorthands(alloc::vec![Declaration { name: d.name.clone(), value: v, important: d.important }]) {
+                winners.retain(|(k, _)| *k != long.name);
+                winners.push((long.name, long.value));
+            }
+        }
+        // font-size prima: le em delle altre proprietà dipendono da esso.
+        winners.sort_by_key(|(k, _)| if k == "font-size" { 0 } else { 1 });
+        let is_root = doc.parent(n) == Some(Document::ROOT);
+        for (name, value) in winners {
+            let ctx = UnitCtx { font_size: style.font_size, root_font_size: root_font, vw: vp.width, vh: vp.height };
+            apply(&mut style, &parent_style, &name, &value, &ctx);
+            if is_root && name == "font-size" {
+                root_font = style.font_size;
+            }
+        }
+        fixup(&mut style, &parent_style, is_root);
+        styles[n] = Some(style);
+    }
+    Styles { styles }
+}
+
+/// Correzioni dopo la cascata (CSS 2.1 §9.7 e Display 3: blockificazione).
+fn fixup(s: &mut ComputedStyle, parent: &ComputedStyle, is_root: bool) {
+    let blockify = is_root || s.float || matches!(s.position, Position::Absolute | Position::Fixed)
+        || matches!(parent.display, Display::Flex | Display::InlineFlex);
+    if blockify && s.display != Display::None {
+        s.display = match s.display {
+            Display::Inline | Display::InlineBlock | Display::TableCell | Display::TableRow | Display::TableGroup => {
+                Display::Block
+            }
+            Display::InlineFlex => Display::Flex,
+            d => d,
+        };
+    }
+}
+
+/// Attributi HTML che diventano stile: `bgcolor`, `color` di font, `width`/`height`, `align`.
+fn presentational_hints(e: &crate::dom::Element) -> Vec<Declaration> {
+    let mut out = Vec::new();
+    let mut push = |name: &str, css: &str| {
+        if let Some(d) = parse_declarations(&alloc::format!("{name}: {css}")).pop() {
+            out.push(d);
+        }
+    };
+    if let Some(c) = e.attr("bgcolor") {
+        push("background-color", c);
+    }
+    if e.name == "font" {
+        if let Some(c) = e.attr("color") {
+            push("color", c);
+        }
+    }
+    if matches!(e.name.as_str(), "img" | "table" | "td" | "th" | "iframe" | "video" | "canvas" | "hr") {
+        for attr in ["width", "height"] {
+            if let Some(v) = e.attr(attr) {
+                let v = v.trim();
+                if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                    push(attr, &alloc::format!("{v}px"));
+                } else if v.ends_with('%') {
+                    push(attr, v);
+                }
+            }
+        }
+    }
+    if let Some(a) = e.attr("align") {
+        if matches!(e.name.as_str(), "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th") {
+            push("text-align", a);
+        }
+    }
+    if e.name == "table" {
+        if let Some(b) = e.attr("border") {
+            let px = b.trim().parse::<f32>().unwrap_or(1.0);
+            if px > 0.0 {
+                push("border", &alloc::format!("{px}px outset gray"));
+                out.extend(expand_shorthands(out.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Sostituisce `var(--x, fallback)` con il valore della proprietà personalizzata.
+fn substitute_vars(v: &[Cv], custom: &[(String, Vec<Cv>)], depth: u32) -> Vec<Cv> {
+    if depth > 16 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for cv in v {
+        match cv {
+            Cv::Func(f, args) if f == "var" => {
+                let name = args.iter().find_map(|a| match a {
+                    Cv::Tok(Tok::Ident(n)) if n.starts_with("--") => Some(n.clone()),
+                    _ => None,
+                });
+                let fallback: Option<Vec<Cv>> =
+                    args.iter().position(|a| *a == Cv::Tok(Tok::Comma)).map(|i| args[i + 1..].to_vec());
+                let found = name.and_then(|n| custom.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
+                if let Some(val) = found.or(fallback) {
+                    let mut val = substitute_vars(&val, custom, depth + 1);
+                    while val.first() == Some(&Cv::Tok(Tok::Ws)) {
+                        val.remove(0);
+                    }
+                    out.extend(val);
+                }
+            }
+            Cv::Func(f, args) => out.push(Cv::Func(f.clone(), substitute_vars(args, custom, depth + 1))),
+            Cv::Block(c, inner) => out.push(Cv::Block(*c, substitute_vars(inner, custom, depth + 1))),
+            other => out.push(other.clone()),
+        }
+    }
+    out
+}
+
+fn single(v: &[Cv]) -> Option<&Cv> {
+    let items: Vec<&Cv> = v.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+    if items.len() == 1 {
+        Some(items[0])
+    } else {
+        None
+    }
+}
+
+fn ident(v: &[Cv]) -> Option<String> {
+    match single(v)? {
+        Cv::Tok(Tok::Ident(i)) => Some(i.to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
+fn size(v: &[Cv], ctx: &UnitCtx) -> Option<Size> {
+    if ident(v).as_deref() == Some("auto") {
+        return Some(Size::Auto);
+    }
+    parse_lp(single(v)?, ctx).map(Size::Lp)
+}
+
+fn number(v: &[Cv]) -> Option<f32> {
+    match single(v)? {
+        Cv::Tok(Tok::Number(n, _)) => Some(*n),
+        _ => None,
+    }
+}
+
+fn side_index(name: &str) -> Option<usize> {
+    SIDES.iter().position(|s| name.contains(s))
+}
+
+/// Applica una dichiarazione già vincente. I valori non validi vengono ignorati.
+fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &UnitCtx) {
+    if v.is_empty() {
+        return;
+    }
+    match ident(v).as_deref() {
+        Some("inherit") => return inherit_one(s, p, name),
+        Some("initial") => return initial_one(s, name),
+        Some("unset") | Some("revert") | Some("revert-layer") => {
+            return if is_inherited(name) { inherit_one(s, p, name) } else { initial_one(s, name) }
+        }
+        _ => {}
+    }
+    let kw = ident(v);
+    let k = kw.as_deref().unwrap_or("");
+    match name {
+        "display" => {
+            s.display = match k {
+                "none" => Display::None,
+                "block" | "flow-root" => Display::Block,
+                "inline" => Display::Inline,
+                "inline-block" | "inline-table" => Display::InlineBlock,
+                "list-item" => Display::ListItem,
+                "flex" | "grid" => Display::Flex,
+                "inline-flex" | "inline-grid" => Display::InlineFlex,
+                "table" => Display::Table,
+                "table-row" => Display::TableRow,
+                "table-cell" => Display::TableCell,
+                "table-row-group" | "table-header-group" | "table-footer-group" | "table-caption" => Display::TableGroup,
+                "contents" => Display::Contents,
+                _ => {
+                    // Sintassi a due valori: "block flex", "inline flow-root".
+                    let w: Vec<String> = words(v).iter().filter_map(|x| is_keyword(x)).collect();
+                    match (w.first().map(String::as_str), w.get(1).map(String::as_str)) {
+                        (Some("block"), Some("flex" | "grid")) => Display::Flex,
+                        (Some("inline"), Some("flex" | "grid")) => Display::InlineFlex,
+                        (Some("inline"), Some("flow-root")) => Display::InlineBlock,
+                        (Some("block"), Some("flow" | "flow-root")) => Display::Block,
+                        _ => return,
+                    }
+                }
+            }
+        }
+        "position" => {
+            s.position = match k {
+                "static" => Position::Static,
+                "relative" => Position::Relative,
+                "absolute" => Position::Absolute,
+                "fixed" => Position::Fixed,
+                "sticky" => Position::Sticky,
+                _ => return,
+            }
+        }
+        "float" => {
+            s.float = matches!(k, "left" | "right" | "inline-start" | "inline-end");
+            s.float_right = matches!(k, "right" | "inline-end");
+        }
+        "clear" => {
+            s.clear = match k {
+                "left" | "inline-start" => (true, false),
+                "right" | "inline-end" => (false, true),
+                "both" => (true, true),
+                _ => (false, false),
+            }
+        }
+        "visibility" => s.visibility_hidden = matches!(k, "hidden" | "collapse"),
+        "color" => {
+            if let Some(c) = parse_color(v, p.color) {
+                s.color = c;
+            }
+        }
+        "background-color" => {
+            if let Some(c) = parse_color(v, s.color) {
+                s.background_color = c;
+            }
+        }
+        "background-image" => {
+            s.background_image = v.iter().find_map(|c| match c {
+                Cv::Tok(Tok::Url(u)) => Some(u.clone()),
+                Cv::Func(f, a) if f == "url" => a.iter().find_map(|x| match x {
+                    Cv::Tok(Tok::Str(u)) => Some(u.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            })
+        }
+        "font-size" => {
+            let pf = p.font_size;
+            let new = match k {
+                "xx-small" => Some(9.0),
+                "x-small" => Some(10.0),
+                "small" => Some(13.0),
+                "medium" => Some(16.0),
+                "large" => Some(18.0),
+                "x-large" => Some(24.0),
+                "xx-large" => Some(32.0),
+                "xxx-large" => Some(48.0),
+                "smaller" => Some(pf / 1.2),
+                "larger" => Some(pf * 1.2),
+                _ => {
+                    // em e % sono relativi al font del genitore.
+                    let pctx = UnitCtx { font_size: pf, ..*ctx };
+                    single(v).and_then(|c| parse_lp(c, &pctx)).map(|lp| lp.resolve(pf))
+                }
+            };
+            if let Some(f) = new {
+                if f >= 0.0 {
+                    s.font_size = f;
+                }
+            }
+        }
+        "font-weight" => {
+            s.font_weight = match k {
+                "normal" => 400,
+                "bold" => 700,
+                "bolder" => if p.font_weight < 350 { 400 } else if p.font_weight < 550 { 700 } else { 900 },
+                "lighter" => if p.font_weight < 550 { 100 } else if p.font_weight < 750 { 400 } else { 700 },
+                _ => match number(v) {
+                    Some(n) if (1.0..=1000.0).contains(&n) => n as u16,
+                    _ => return,
+                },
+            }
+        }
+        "font-style" => s.italic = matches!(k, "italic" | "oblique"),
+        "font-family" => {
+            let fams: Vec<String> = split_commas(v)
+                .iter()
+                .filter_map(|f| {
+                    let mut name = String::new();
+                    for c in f.iter() {
+                        match c {
+                            Cv::Tok(Tok::Str(x)) => name.push_str(x),
+                            Cv::Tok(Tok::Ident(x)) => {
+                                if !name.is_empty() {
+                                    name.push(' ');
+                                }
+                                name.push_str(x);
+                            }
+                            _ => {}
+                        }
+                    }
+                    (!name.is_empty()).then_some(name)
+                })
+                .collect();
+            if !fams.is_empty() {
+                s.monospace = fams.iter().any(|f| {
+                    let l = f.to_ascii_lowercase();
+                    l == "monospace" || l.contains("mono") || l.contains("courier") || l == "consolas" || l == "menlo"
+                });
+                s.font_family = fams;
+            }
+        }
+        "line-height" => {
+            if k == "normal" {
+                s.line_height = LineHeight::Normal;
+            } else if let Some(n) = number(v) {
+                s.line_height = LineHeight::Number(n);
+            } else if let Some(lp) = single(v).and_then(|c| parse_lp(c, ctx)) {
+                // Le percentuali si riferiscono al font dell'elemento.
+                s.line_height = LineHeight::Px(lp.resolve(s.font_size));
+            }
+        }
+        "text-align" => {
+            s.text_align = match k {
+                "left" | "start" | "-webkit-left" => TextAlign::Left,
+                "right" | "end" | "-webkit-right" => TextAlign::Right,
+                "center" | "-webkit-center" => TextAlign::Center,
+                "justify" => TextAlign::Justify,
+                _ => return,
+            }
+        }
+        "text-decoration-line" => {
+            let w: Vec<String> = words(v).iter().filter_map(|x| is_keyword(x)).collect();
+            s.underline = w.iter().any(|x| x == "underline");
+            s.line_through = w.iter().any(|x| x == "line-through");
+        }
+        "white-space" | "white-space-collapse" => {
+            s.white_space = match k {
+                "normal" => WhiteSpace::Normal,
+                "pre" | "preserve" => WhiteSpace::Pre,
+                "nowrap" => WhiteSpace::Nowrap,
+                "pre-wrap" | "break-spaces" => WhiteSpace::PreWrap,
+                "pre-line" | "preserve-breaks" => WhiteSpace::PreLine,
+                _ => return,
+            }
+        }
+        "text-transform" => {
+            s.text_transform = match k {
+                "uppercase" => TextTransform::Uppercase,
+                "lowercase" => TextTransform::Lowercase,
+                "capitalize" => TextTransform::Capitalize,
+                _ => TextTransform::None,
+            }
+        }
+        "text-indent" => {
+            if let Some(lp) = single(v).and_then(|c| parse_lp(c, ctx)) {
+                s.text_indent = lp;
+            }
+        }
+        "letter-spacing" => {
+            if k == "normal" {
+                s.letter_spacing = 0.0;
+            } else if let Some(lp) = single(v).and_then(|c| parse_lp(c, ctx)) {
+                s.letter_spacing = lp.px;
+            }
+        }
+        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+            if let (Some(i), Some(sz)) = (side_index(name), size(v, ctx)) {
+                s.margin[i] = sz;
+            }
+        }
+        "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+            if let (Some(i), Some(lp)) = (side_index(name), single(v).and_then(|c| parse_lp(c, ctx))) {
+                if lp.px >= 0.0 && lp.pct >= 0.0 {
+                    s.padding[i] = lp;
+                }
+            }
+        }
+        "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" => {
+            let w = match k {
+                "thin" => Some(1.0),
+                "medium" => Some(3.0),
+                "thick" => Some(5.0),
+                _ => single(v).and_then(|c| parse_lp(c, ctx)).map(|l| l.px),
+            };
+            if let (Some(i), Some(w)) = (side_index(name), w) {
+                s.border_width[i] = w.max(0.0);
+            }
+        }
+        "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" => {
+            if let Some(i) = side_index(name) {
+                s.border_style[i] = match k {
+                    "none" | "hidden" => BorderStyle::None,
+                    "solid" => BorderStyle::Solid,
+                    "dashed" => BorderStyle::Dashed,
+                    "dotted" => BorderStyle::Dotted,
+                    "double" => BorderStyle::Double,
+                    "groove" | "ridge" | "inset" | "outset" => BorderStyle::Other,
+                    _ => return,
+                };
+            }
+        }
+        "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => {
+            if let (Some(i), Some(c)) = (side_index(name), parse_color(v, s.color)) {
+                s.border_color[i] = c;
+            }
+        }
+        "border-radius" => {
+            if let Some(lp) = v.iter().find_map(|c| parse_lp(c, ctx)) {
+                s.border_radius = lp.px;
+            }
+        }
+        "width" | "height" => {
+            if let Some(sz) = size(v, ctx) {
+                if name == "width" {
+                    s.width = sz;
+                } else {
+                    s.height = sz;
+                }
+            }
+        }
+        "min-width" | "min-height" => {
+            if let Some(lp) = single(v).and_then(|c| parse_lp(c, ctx)) {
+                if name == "min-width" {
+                    s.min_width = lp;
+                } else {
+                    s.min_height = lp;
+                }
+            }
+        }
+        "max-width" | "max-height" => {
+            let val = if k == "none" { None } else { single(v).and_then(|c| parse_lp(c, ctx)) };
+            if k == "none" || val.is_some() {
+                if name == "max-width" {
+                    s.max_width = val;
+                } else {
+                    s.max_height = val;
+                }
+            }
+        }
+        "box-sizing" => s.border_box = k == "border-box",
+        "flex-direction" => {
+            s.flex_direction = match k {
+                "row" => FlexDirection::Row,
+                "row-reverse" => FlexDirection::RowReverse,
+                "column" => FlexDirection::Column,
+                "column-reverse" => FlexDirection::ColumnReverse,
+                _ => return,
+            }
+        }
+        "flex-wrap" => s.flex_wrap = matches!(k, "wrap" | "wrap-reverse"),
+        "justify-content" => {
+            s.justify_content = match k {
+                "flex-start" | "start" | "left" | "normal" => Justify::Start,
+                "flex-end" | "end" | "right" => Justify::End,
+                "center" => Justify::Center,
+                "space-between" => Justify::SpaceBetween,
+                "space-around" => Justify::SpaceAround,
+                "space-evenly" => Justify::SpaceEvenly,
+                _ => return,
+            }
+        }
+        "align-items" | "align-self" => {
+            let a = match k {
+                "stretch" | "normal" => Align::Stretch,
+                "flex-start" | "start" | "self-start" => Align::Start,
+                "flex-end" | "end" | "self-end" => Align::End,
+                "center" => Align::Center,
+                "baseline" => Align::Baseline,
+                "auto" if name == "align-self" => {
+                    s.align_self = None;
+                    return;
+                }
+                _ => return,
+            };
+            if name == "align-items" {
+                s.align_items = a;
+            } else {
+                s.align_self = Some(a);
+            }
+        }
+        "flex-grow" => {
+            if let Some(n) = number(v).filter(|n| *n >= 0.0) {
+                s.flex_grow = n;
+            }
+        }
+        "flex-shrink" => {
+            if let Some(n) = number(v).filter(|n| *n >= 0.0) {
+                s.flex_shrink = n;
+            }
+        }
+        "flex-basis" => {
+            if matches!(k, "content" | "auto") {
+                s.flex_basis = Size::Auto;
+            } else if let Some(sz) = size(v, ctx) {
+                s.flex_basis = sz;
+            }
+        }
+        "row-gap" | "column-gap" => {
+            let g = if k == "normal" { Some(0.0) } else { single(v).and_then(|c| parse_lp(c, ctx)).map(|l| l.px) };
+            if let Some(g) = g {
+                if name == "row-gap" {
+                    s.row_gap = g;
+                } else {
+                    s.column_gap = g;
+                }
+            }
+        }
+        "order" => {
+            if let Some(n) = number(v) {
+                s.order = n as i32;
+            }
+        }
+        "list-style-type" => {
+            s.list_style = match k {
+                "none" => ListStyle::None,
+                "disc" => ListStyle::Disc,
+                "circle" => ListStyle::Circle,
+                "square" => ListStyle::Square,
+                "decimal" | "decimal-leading-zero" => ListStyle::Decimal,
+                "lower-alpha" | "lower-latin" => ListStyle::LowerAlpha,
+                "upper-alpha" | "upper-latin" => ListStyle::UpperAlpha,
+                "lower-roman" => ListStyle::LowerRoman,
+                "upper-roman" => ListStyle::UpperRoman,
+                _ => return,
+            }
+        }
+        "opacity" => {
+            let o = match single(v) {
+                Some(Cv::Tok(Tok::Number(n, _))) => Some(*n),
+                Some(Cv::Tok(Tok::Percentage(p))) => Some(p / 100.0),
+                _ => None,
+            };
+            if let Some(o) = o {
+                s.opacity = o.clamp(0.0, 1.0);
+            }
+        }
+        "top" | "left" | "right" | "bottom" => {
+            if let Some(sz) = size(v, ctx) {
+                match name {
+                    "top" => s.top = sz,
+                    "left" => s.left = sz,
+                    "right" => s.right = sz,
+                    _ => s.bottom = sz,
+                }
+            }
+        }
+        "overflow-x" => s.overflow_hidden = matches!(k, "hidden" | "clip" | "scroll" | "auto"),
+        _ => {}
+    }
+}
+
+fn inherit_one(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
+    let i = side_index(name).unwrap_or(0);
+    match name {
+        "display" => s.display = p.display,
+        "color" => s.color = p.color,
+        "background-color" => s.background_color = p.background_color,
+        "font-size" => s.font_size = p.font_size,
+        "font-weight" => s.font_weight = p.font_weight,
+        "font-style" => s.italic = p.italic,
+        "font-family" => {
+            s.font_family = p.font_family.clone();
+            s.monospace = p.monospace;
+        }
+        "line-height" => s.line_height = p.line_height,
+        "text-align" => s.text_align = p.text_align,
+        "white-space" => s.white_space = p.white_space,
+        "width" => s.width = p.width,
+        "height" => s.height = p.height,
+        n if n.starts_with("margin-") => s.margin[i] = p.margin[i],
+        n if n.starts_with("padding-") => s.padding[i] = p.padding[i],
+        n if n.ends_with("-width") && n.starts_with("border-") => s.border_width[i] = p.border_width[i],
+        n if n.ends_with("-style") && n.starts_with("border-") => s.border_style[i] = p.border_style[i],
+        n if n.ends_with("-color") && n.starts_with("border-") => s.border_color[i] = p.border_color[i],
+        "text-decoration-line" => {
+            s.underline = p.underline;
+            s.line_through = p.line_through;
+        }
+        "visibility" => s.visibility_hidden = p.visibility_hidden,
+        "list-style-type" => s.list_style = p.list_style,
+        _ => {}
+    }
+}
+
+fn initial_one(s: &mut ComputedStyle, name: &str) {
+    let init = ComputedStyle::initial();
+    inherit_one(s, &init, name);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::html::parse;
+
+    const VP: Viewport = Viewport { width: 800.0, height: 600.0 };
+
+    fn styles_for(html: &str) -> (Document, Styles) {
+        let doc = parse(html);
+        let mut sheets = alloc::vec![Stylesheet::parse(UA_CSS, Origin::UserAgent, VP)];
+        sheets.extend(document_stylesheets(&doc, VP));
+        let st = compute_styles(&doc, &sheets, &MatchState::default(), VP);
+        (doc, st)
+    }
+
+    fn style_of<'a>(doc: &Document, st: &'a Styles, id: &str) -> &'a ComputedStyle {
+        st.get(doc.get_element_by_id(id).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn ua_defaults() {
+        let (doc, st) = styles_for("<h1 id=h>T</h1><p id=p>x <b id=b>y</b></p><div id=d hidden></div><a id=a href=#>l</a>");
+        let h = style_of(&doc, &st, "h");
+        assert_eq!(h.display, Display::Block);
+        assert_eq!(h.font_size, 32.0);
+        assert!(h.bold());
+        assert_eq!(h.margin[0], Size::Lp(Lp::px(32.0 * 0.67)));
+        assert_eq!(style_of(&doc, &st, "b").font_weight, 700);
+        assert_eq!(style_of(&doc, &st, "b").display, Display::Inline);
+        assert_eq!(style_of(&doc, &st, "d").display, Display::None);
+        let a = style_of(&doc, &st, "a");
+        assert_eq!(a.color, Color::rgb(0, 0, 0xee));
+        assert!(a.underline);
+        let body = st.get(doc.find("body").unwrap()).unwrap();
+        assert_eq!(body.margin[3], Size::Lp(Lp::px(8.0)));
+    }
+
+    #[test]
+    fn specificity_order_and_importance() {
+        let (doc, st) = styles_for(
+            "<style>#x { color: red } p.c { color: blue } p { color: green !important } .c { background: yellow } .c { background-color: navy }</style>\
+             <p id=x class=c>a</p><p id=y class=c style='color: purple'>b</p><p id=z style='color: purple'>c</p>",
+        );
+        assert_eq!(style_of(&doc, &st, "x").color, Color::rgb(0, 128, 0), "!important batte l'id");
+        assert_eq!(style_of(&doc, &st, "x").background_color, Color::rgb(0, 0, 128), "a parità vince l'ultima");
+        assert_eq!(style_of(&doc, &st, "z").color, Color::rgb(0, 128, 0), "!important batte style normale");
+        let (doc2, st2) = styles_for("<style>p { color: red }</style><p id=q style='color: blue !important'>x</p>");
+        assert_eq!(style_of(&doc2, &st2, "q").color, Color::rgb(0, 0, 255));
+        let (doc3, st3) = styles_for("<style>#i.j { color: red } p { color: blue }</style><p id=i class=j style='color: lime'>x</p>");
+        assert_eq!(style_of(&doc3, &st3, "i").color, Color::rgb(0, 255, 0), "style batte qualsiasi selettore");
+    }
+
+    #[test]
+    fn inheritance_and_keywords() {
+        let (doc, st) = styles_for(
+            "<style>div { color: red; border: 2px solid blue; font-size: 20px } span { border-color: inherit } em { color: initial } i { font-size: 1.5em; padding: 1em }</style>\
+             <div><span id=s>a</span><em id=e>b</em><i id=i>c</i></div>",
+        );
+        let s = style_of(&doc, &st, "s");
+        assert_eq!(s.color, Color::rgb(255, 0, 0), "color si eredita");
+        assert_eq!(s.border(0), 0.0, "border non si eredita");
+        assert_eq!(s.border_color[0], Color::rgb(0, 0, 255), "inherit esplicito");
+        assert_eq!(style_of(&doc, &st, "e").color, Color::BLACK);
+        let i = style_of(&doc, &st, "i");
+        assert_eq!(i.font_size, 30.0, "em del font-size relativa al genitore");
+        assert_eq!(i.padding[0], Lp::px(30.0), "em delle altre proprietà relativa al proprio font");
+    }
+
+    #[test]
+    fn shorthands_expand() {
+        let (doc, st) = styles_for(
+            "<style>#a { margin: 1px 2px 3px; padding: 4px 5px; border: thin dashed #f00 } #b { font: italic bold 12px/2 Courier, monospace } #c { flex: 1; display: flex } #d { border-left: 3px solid; background: red url(x.png) }</style>\
+             <p id=a>x</p><p id=b>x</p><div id=c></div><p id=d>x</p>",
+        );
+        let a = style_of(&doc, &st, "a");
+        assert_eq!(a.margin, [Size::Lp(Lp::px(1.0)), Size::Lp(Lp::px(2.0)), Size::Lp(Lp::px(3.0)), Size::Lp(Lp::px(2.0))]);
+        assert_eq!(a.padding[3], Lp::px(5.0));
+        assert_eq!(a.border(1), 1.0);
+        assert_eq!(a.border_style[2], BorderStyle::Dashed);
+        assert_eq!(a.border_color[3], Color::rgb(255, 0, 0));
+        let b = style_of(&doc, &st, "b");
+        assert!(b.italic && b.bold() && b.monospace);
+        assert_eq!(b.font_size, 12.0);
+        assert_eq!(b.line_height_px(), 24.0);
+        let c = style_of(&doc, &st, "c");
+        assert_eq!((c.flex_grow, c.flex_shrink, c.flex_basis), (1.0, 1.0, Size::Lp(Lp::ZERO)));
+        let d = style_of(&doc, &st, "d");
+        assert_eq!(d.border(3), 3.0);
+        assert_eq!(d.border_color[3], Color::BLACK, "currentcolor");
+        assert_eq!(d.background_color, Color::rgb(255, 0, 0));
+        assert_eq!(d.background_image.as_deref(), Some("x.png"));
+    }
+
+    #[test]
+    fn custom_properties_and_var() {
+        let (doc, st) = styles_for(
+            "<style>:root { --main: #00f; --gap: 10px } div { color: var(--main); padding: var(--gap) calc(var(--gap) * 2) } p { color: var(--nope, green) } </style>\
+             <div id=d><p id=p>x</p></div>",
+        );
+        let d = style_of(&doc, &st, "d");
+        assert_eq!(d.color, Color::rgb(0, 0, 255));
+        assert_eq!(d.padding[0], Lp::px(10.0));
+        assert_eq!(d.padding[1], Lp::px(20.0));
+        assert_eq!(style_of(&doc, &st, "p").color, Color::rgb(0, 128, 0));
+        // Shorthand con var(): si espande dopo la sostituzione.
+        let (doc2, st2) = styles_for("<style>:root{--bg:#123456} p{background:var(--bg);border:var(--b, 2px solid red)}</style><p id=p>x</p>");
+        let p = style_of(&doc2, &st2, "p");
+        assert_eq!(p.background_color, Color::rgb(0x12, 0x34, 0x56));
+        assert_eq!((p.border(0), p.border_color[0]), (2.0, Color::rgb(255, 0, 0)));
+    }
+
+    #[test]
+    fn media_queries() {
+        let (doc, st) = styles_for(
+            "<style>p { color: red } @media (min-width: 600px) { p { color: blue } } @media print { p { color: green } } \
+             @media screen and (max-width: 500px) { p { font-size: 1px } } @media not print { p { font-weight: bold } } \
+             @media (width >= 700px) { p { font-style: italic } }</style><p id=p>x</p>",
+        );
+        let p = style_of(&doc, &st, "p");
+        assert_eq!(p.color, Color::rgb(0, 0, 255));
+        assert_eq!(p.font_size, 16.0);
+        assert!(p.bold());
+        assert!(p.italic);
+    }
+
+    #[test]
+    fn blockification_and_presentational_hints() {
+        let (doc, st) = styles_for(
+            "<div style='display:flex'><span id=s>a</span></div><table bgcolor=red width=200><tr><td id=td align=center>x</td></tr></table><font color=green id=f>t</font>",
+        );
+        assert_eq!(style_of(&doc, &st, "s").display, Display::Block);
+        let table = st.get(doc.find("table").unwrap()).unwrap();
+        assert_eq!(table.background_color, Color::rgb(255, 0, 0));
+        assert_eq!(table.width, Size::Lp(Lp::px(200.0)));
+        assert_eq!(style_of(&doc, &st, "td").text_align, TextAlign::Center);
+        assert_eq!(style_of(&doc, &st, "f").color, Color::rgb(0, 128, 0));
+    }
+}

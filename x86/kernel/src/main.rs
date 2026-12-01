@@ -5,6 +5,7 @@ extern crate alloc;
 
 #[macro_use]
 mod console;
+mod chessmode;
 mod ata;
 mod fb;
 mod input;
@@ -19,6 +20,10 @@ mod ahci;
 mod timer;
 mod storage;
 mod desk;
+mod kfs;
+mod idt;
+mod drivers;
+mod profile;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -51,6 +56,17 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
     console::init();
+    idt::init();
+    if idt::self_test() {
+        kprintln!("[ok] IDT: 32 eccezioni, double fault su stack proprio (IST)");
+    } else {
+        kprintln!("[errore] IDT: il breakpoint di prova non e' tornato");
+    }
+    #[cfg(feature = "prova-eccezione")]
+    unsafe {
+        // Prova voluta: lettura da un indirizzo non mappato (oltre 4 GB), deve dare #PF leggibile.
+        core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
+    }
     mem::init_heap();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
     let mut prefs_buf = [0u8; PREFS_LEN];
@@ -91,40 +107,21 @@ pub extern "C" fn kmain() -> ! {
     }
     kprintln!("HaikuOS 0.1 - kernel x86-64 avviato in long mode");
     kprintln!("[ok] seriale COM1 e VGA attivi");
-    console::puts("[ok] timer TSC ");
-    let cpu_mhz = timer::init();
-    console::put_dec(cpu_mhz);
-    console::puts(" MHz, frame ");
+    kfs::boot();
+    // Driver hardware: pianificati e attivati con il contratto dei microkernel.
+    let boot = drivers::boot();
+    let cpu_mhz = boot.cpu_mhz;
+    console::puts("[ok] frame ");
     console::put_dec(FRAME_US);
     console::puts(" us\n");
-
-    let fbo = fb::init();
-    match &fbo {
-        Some(f) => {
-            console::puts("[ok] framebuffer ");
-            console::put_dec(f.w as u32);
-            console::puts("x");
-            console::put_dec(f.h as u32);
-            console::puts(" bpp ");
-            console::put_dec(f.bpp() as u32);
-            console::puts(" pitch ");
-            console::put_dec(f.pitch() as u32);
-            console::puts("\n");
-        }
-        None => kprintln!("[avviso] framebuffer non valido: resto a testo"),
-    }
+    let fbo = boot.fb;
     if let Some(f) = &fbo {
         splash(f, 0, "AVVIO IN CORSO");
     }
+    // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
+    profile::init(fbo.as_ref(), cpu_mhz);
 
-    let mut mbr = [0u8; 512];
-    let disk = ata::read_sector(0, &mut mbr) && mbr[510] == 0x55 && mbr[511] == 0xAA;
-    if disk {
-        kprintln!("[ok] disco ATA: settore 0 letto, firma 0x55AA presente");
-    } else {
-        kprintln!("[errore] disco ATA: settore 0 non letto");
-    }
-
+    let disk = boot.disk;
     if !disk {
         kprintln!("[avviso] nessun disco: uso dati incorporati");
     } else if fs::show_root() {
@@ -136,20 +133,6 @@ pub extern "C" fn kmain() -> ! {
         splash(f, 30, if disk { "LETTURA DISCO" } else { "NESSUN DISCO: DATI INCORPORATI" });
     }
 
-    console::puts("[ok] RAM utilizzabile: ");
-    console::put_dec((mem::usable() >> 20) as u32);
-    console::puts(" MB\n");
-    console::puts("[ok] pagine fisiche libere: ");
-    console::put_dec(mem::init_phys() as u32);
-    console::puts("\n");
-    let n = pci::report();
-    console::puts("[ok] PCI: ");
-    console::put_dec(n);
-    console::puts(" dispositivi\n");
-    let sata = ahci::probe();
-    console::puts("[ok] AHCI: ");
-    console::put_dec(sata);
-    console::puts(" dischi SATA\n");
     match fbo {
         Some(f) => {
             kprintln!("[ok] framebuffer VBE con desktop");
@@ -157,7 +140,7 @@ pub extern "C" fn kmain() -> ! {
             if mem::big_heap() {
                 desk::run(&f);
             }
-            let mut ps2 = input::Ps2::init();
+            let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);
             let (lw, lh) = (f.w / f.scale, f.h / f.scale);
             let mut shell = haiku_gui::Shell::new(&ICONS, lw, lh);
             splash(&f, 60, "CARICO DOCUMENTI");
@@ -180,6 +163,12 @@ pub extern "C" fn kmain() -> ! {
             let mut acc = (0i32, 0i32);
             let mut dirty = true;
             let mut game: Option<alloc::boxed::Box<wilkanoid::Game>> = None;
+            // Scacchi a schermo intero, aperti dall'icona SCACCHI (app 11), chiusi con F4.
+            let mut chess: Option<alloc::boxed::Box<chessmode::Chess>> = None;
+            // Carte napoletane a schermo intero (F5). Lo stato resta tra un'apertura e l'altra.
+            let mut cards: Option<alloc::boxed::Box<napoletane::app::App>> = None;
+            let mut cards_open = false;
+            let mut cards_sig = (0u32, 0u8, false);
             let mut pointer = input::Pointer::new(f.w, f.h);
             let mut clock = (u8::MAX, u8::MAX);
             let mut clock_tz = u8::MAX;
@@ -196,11 +185,33 @@ pub extern "C" fn kmain() -> ! {
                     shell.set_clock_utc(now.0, now.1);
                     dirty = true;
                 }
-                let polled = ps2.poll().and_then(|e| match game.as_mut() {
-                    Some(g) => input::route_game(g, &mut pointer, e, f.w, f.h),
-                    None => Some(e),
+                let polled = ps2.poll().and_then(|e| match (game.as_mut(), chess.as_mut(), cards.as_mut()) {
+                    (Some(g), _, _) => input::route_game(g, &mut pointer, e, f.w, f.h),
+                    (None, Some(c), _) => {
+                        if c.input(e) {
+                            chess = None;
+                            dirty = true;
+                        }
+                        None
+                    }
+                    (None, None, Some(a)) if cards_open => {
+                        let r = input::route_cards(a, &mut pointer, e, f.w, f.h);
+                        dirty = true;
+                        r
+                    }
+                    _ => Some(e),
                 });
                 match polled {
+                    Some(input::Input::Cards) => {
+                        if game.is_none() && chess.is_none() {
+                            cards_open = !cards_open;
+                            if cards.is_none() {
+                                cards = Some(alloc::boxed::Box::new(napoletane::app::App::new(timer::now_us() as u32 | 1)));
+                            }
+                            pointer = input::Pointer::new(f.w, f.h);
+                            dirty = true;
+                        }
+                    }
                     Some(input::Input::Game) => {
                         game = if game.is_some() {
                             None
@@ -249,6 +260,12 @@ pub extern "C" fn kmain() -> ! {
                     }
                     None => {}
                 }
+                if let Some(i) = shell.wm.find_app(11) {
+                    // L'icona SCACCHI apre il gioco completo al posto della finestra.
+                    shell.wm.close(i);
+                    kprintln!("[ok] scacchi aperti");
+                    chess = Some(chessmode::Chess::new(f.w, f.h));
+                }
                 if shell.take_save() {
                     use storage::Storage;
                     let mut b = [0u8; PREFS_LEN];
@@ -265,10 +282,25 @@ pub extern "C" fn kmain() -> ! {
                     if t > next_frame + FRAME_US as u64 {
                         next_frame = t + FRAME_US as u64; // in ritardo: riparte dal tick corrente
                     }
-                    if let Some(g) = game.as_mut() {
+                    if let Some(c) = chess.as_mut() {
+                        c.frame(&f);
+                    } else if let Some(g) = game.as_mut() {
                         g.tick();
                         wilkanoid::render::render(g, f.back_px(), f.w as usize, f.h as usize);
                         f.flush();
+                    } else if let (true, Some(a)) = (cards_open, cards.as_mut()) {
+                        a.tick((t / 1000) as u32);
+                        // Si ridisegna solo se qualcosa è cambiato: input, animazione, mossa o messaggio.
+                        let sig = (a.last_move, a.screen as u8, a.banner.is_some());
+                        if dirty || a.animating() || sig != cards_sig {
+                            cards_sig = sig;
+                            let mut c = f.canvas_px(0);
+                            napoletane::view::draw(&mut c, a, f.w, f.h);
+                            haiku_gui::render::pointer(&mut c, pointer.x, pointer.y);
+                            f.flush();
+                            bud.record((timer::now_us() - t) as u32);
+                            dirty = false;
+                        }
                     } else if dirty || shell.animating() {
                         // Durante l'apertura animata si ridisegna a ogni frame (5 passi in 200 ms).
                         let mut c = f.canvas(shell.theme as usize);
@@ -324,8 +356,25 @@ fn halt() -> ! {
     }
 }
 
+/// Scrive `core::fmt` sulla console: serve al panic per stampare il messaggio.
+struct Out;
+
+impl core::fmt::Write for Out {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        console::puts(s);
+        Ok(())
+    }
+}
+
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    kprintln!("[PANIC] kernel panic");
+fn panic(info: &PanicInfo) -> ! {
+    use core::fmt::Write;
+    unsafe { asm!("cli", options(nomem, nostack)) };
+    let mut o = Out;
+    let _ = write!(o, "\n[PANIC] {}", info.message());
+    if let Some(l) = info.location() {
+        let _ = write!(o, "\n[PANIC] in {}:{}:{}", l.file(), l.line(), l.column());
+    }
+    kprintln!("\n[PANIC] sistema fermo");
     halt()
 }

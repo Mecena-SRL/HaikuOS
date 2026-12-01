@@ -89,6 +89,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
 
 [[package]]
+name = "cards"
+version = "0.1.0"
+
+[[package]]
 name = "cc"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -416,6 +420,10 @@ name = "haiku-memiso"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-mk"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-setup"
 version = "0.1.0"
 dependencies = [
@@ -527,6 +535,10 @@ checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "generic-array 0.14.7",
 ]
+
+[[package]]
+name = "kintsugi"
+version = "0.1.0"
 
 [[package]]
 name = "libc"

@@ -34,7 +34,19 @@ Finestre: trascinamento dal titolo, **ridimensionamento** dalla maniglia in bass
 
 Risoluzione minima dell'interfaccia: **480×272 punti logici** (`layout::SCREEN_MIN_W/H`, come la prima PSP). Le finestre non superano lo schermo; le tre app stanno intere a 480×272 (test `system_apps_fit_the_minimum_screen`). Anteprime: `design/screens/sys_*_480x272.png` e `sys_*_1920x1080.png` (`desktop_vector -- W H out.ppm sys=N`). Il GBA resta un target per logica e kernel, non per le schermate di riferimento.
 
-Test (`cargo test` in `gui/`): `files.rs`, `terminal.rs`, `settings.rs`, `wm.rs` per le app e le finestre; inoltre 
+### Compositore (`compose.rs`)
+
+Ogni finestra ha la sua superficie; lo schermo si ricompone con comandi `Fill`/`Copy`/`Blend` su VRAM lineare, con gli stessi campi e la stessa semantica di `sim::gpu::Cmd` (preparato per lo scarico di `sim/src/offload.rs`: `Stats` dà i byte per `Job::Copy` e `Job::Blend`).
+
+- Ordine del pittore: sfondo (barra e icone comprese, `render::draw_desktop`), poi per ogni finestra l'ombra (Blend da una riga T0, opacità 100/255, 2 punti) e la finestra (`render::draw_window`: Copy se opaca, Blend in dissolvenza). Menu e banner (`render::draw_overlays`) si disegnano sopra, sullo schermo.
+- Le parti coperte da una finestra opaca non generano comandi; angoli arrotondati di 4 punti (fuori dall'arco si vede ciò che sta sotto); si ricompone solo la zona danneggiata; copie contigue fuse in un comando.
+- `compose::run` esegue sulla CPU con la semantica della GPU simulata; `compose::scene` costruisce i livelli dalla `Shell`.
+- Misure su host (release, `desktop_vector -- W H out.ppm compose`, tre finestre): trascinamento di 12 punti a 480×272: 0,07 ms (683 comandi) contro 12,6 ms del ridisegno completo; a 1920×1080: 0,65 ms (2052 comandi) contro 182 ms. Anteprime `design/screens/compose_*.png`.
+- **Non ancora nel kernel**: a 3840×2160 sfondo e back buffer occupano già 64 MB e le superfici delle finestre circa 8 MB l'una; serve un allocatore di memoria video (la memoria unificata di `sim/src/fusion.rs`) prima di agganciarlo.
+
+Terminale: le righe vanno a capo alla larghezza della finestra (sull'ultimo spazio), la riga di comando scorre in orizzontale per tenere visibile il cursore. Nomi troppo lunghi nelle app: `..` finale (backend vettoriali).
+
+Test (`cargo test` in `gui/`): `compose.rs`, `files.rs`, `terminal.rs`, `settings.rs`, `wm.rs` per le app e le finestre; inoltre 
 - `bible.rs`: token, misure, etichette maiuscole.
 - `usability.rs`: ogni app aperta in ≤ 5 tasti (griglia 9 icone); chiudi = 1 tasto; cambio finestra = 1 tasto; riaprire non duplica.
 - `render.rs`: pixel attesi di barra, bordi, titolo attivo/inattivo, chiudi, corpo.

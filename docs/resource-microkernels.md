@@ -85,6 +85,7 @@ Priorità: **P1** necessario per avviare e far girare un programma; **P2** neces
 2. **Verifica (`plan`):** per ogni manifest, se l'architettura è supportata lo si attiva; se è incompatibile e `required`, blocca l'installazione; se è opzionale, lo si salta e lo si registra nel log. RAM insufficiente blocca tutto. Nessuna modifica di stato.
 3. **Attivazione (`activate`):** in ordine di dipendenza. Se una attivazione fallisce, si fermano quelle già attive in ordine inverso e lo stato resta quello precedente.
 4. **Specifici sopra il generico:** un micro-componente per hardware (es. "GPU NVIDIA X") si carica solo se il rilevamento lo trova, e dichiara le sue capacità e i suoi limiti. Se manca, resta il driver generico.
+   - **Profilo macchina:** ogni microkernel scopre e calibra il proprio settore e scrive il risultato nel profilo macchina. Regole in [machine-profile.md](machine-profile.md).
 5. **Più driver per la stessa risorsa:** ammessi. Ogni istanza ha id proprio e coda propria. Il monolite assegna le richieste; non c'è un driver "principale" fisso.
 
 ## 6. Regole di isolamento
@@ -242,3 +243,5 @@ Aggiornamento (livello 2, novembre 2026): analisi completa e correzioni in [kern
 - Dipendenze dichiarate: memoria → CPU; GPU generica → memoria; GPU esterna → GPU generica; swap → storage e crittografia.
 - `Stats` (accettate, completate, rifiutate) nel trait `Microkernel`, con default a zero.
 - Ogni microkernel ha ora stop e stato `Stopped`, compresi GPU, input e audio che prima non lo avevano.
+
+Aggiornamento (1 dicembre 2026): il contratto vive nel crate `no_std` `mk/` (`haiku-mk`); `sim` lo riesporta come `resource`. Il kernel x86-64 lo usa davvero all'avvio per i suoi 6 driver hardware (vedi [kernel-audit.md](kernel-audit.md), sezione 7). Memoria unificata e scarico sulla GPU: [fusion-memory.md](fusion-memory.md).

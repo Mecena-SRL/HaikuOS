@@ -1,7 +1,7 @@
 # Scacchi (`games/chess`)
 
 > Stato: regole, motore, notazioni, interfaccia e disegno completi e testati sull'host.
-> **Non ancora provato in QEMU né collegato alla scrivania x86** (vedi §8).
+> Collegato alla scrivania x86 e provato in QEMU (`x86/scripts/shots-chess.py`, vedi §8).
 > Screenshot: `games/chess/screens/`.
 
 ## 1. Obiettivo
@@ -117,7 +117,7 @@ in 20 ms; in `selfplay` il livello 6 batte il 2 per 4-0 e il 3 batte l'1 per 4-0
 - **Suggerimento**: freccia sulla scacchiera e testo con SAN e valutazione (o "matto in N").
 - **Tastiera**: frecce + Invio per muovere, Esc annulla la selezione; N, U/Z, R/Y, F, H, M, −, +, C,
   S, L/O per i comandi.
-- **Layout** orizzontale e verticale, da 640×480 a 3840×2160.
+- **Layout** orizzontale e verticale, progettato dalla risoluzione minima 480×272 (prima PSP, modo compatto: titolo su una riga, schede e pulsanti più bassi) fino a 3840×2160. Anteprime: `screens/*-480x272.png` e alta risoluzione.
 
 Salvataggio e caricamento: il gioco non fa I/O. `App::press` restituisce `Action::Save`/`Load`;
 la piattaforma scrive `App::write_pgn` su file o passa il testo letto ad `App::load`, che riconosce
@@ -132,8 +132,8 @@ dettagli chiari. I pezzi sono forme originali "piene e grosse" come le icone del
 
 Il rasterizzatore (`raster.rs`) calcola l'area esatta coperta in ogni pixel: sottotracciati con lo
 stesso verso si uniscono, verso opposto fa un buco; i contorni sono lati spessi con giunzioni
-smussate. Tempo di disegno dell'intero schermo (host, release, non ottimizzato): circa 12–17 ms a
-1280×800, 20 ms a 1920×1080: dentro i 60 Hz solo a 1280×800. Da ottimizzare ridisegnando solo le
+smussate. Tempo di disegno dell'intero schermo (host, release, non ottimizzato): circa 4 ms a
+480×272, 12–17 ms a 1280×800, 20 ms a 1920×1080: dentro i 60 Hz solo a 1280×800. Da ottimizzare ridisegnando solo le
 case cambiate (oggi si ridisegna tutto).
 
 Il backend deve fornire `Surface` (larghezza, altezza, `blend` di un colore con opacità): lo stesso
@@ -153,13 +153,17 @@ cargo run --release -- shot out.ppm 1280 800 start   # scene: start select check
 
 ## 8. Limiti e prossimi passi
 
-- **Non avviato in QEMU**: in questo ambiente mancano `qemu-system-*` e i target bare-metal.
-- **Non collegato alla scrivania x86**: l'app `CHESS` di `gui/src/shell.rs` usa ancora il prototipo
-  `gba/src/chess.rs` (senza arrocco ed en passant). Passo successivo: implementare `Surface` sul
-  framebuffer x86 e sostituire il prototipo con `chess::app::App` (input da `gui::Key` e mouse).
-  Anche `sim/src/chess.rs` resta il prototipo del simulatore.
+- **Scrivania x86**: l'icona SCACCHI apre il gioco a schermo intero (`x86/kernel/src/chessmode.rs`),
+  F4 lo chiude. Mouse e tastiera, motore con il timer di sistema, tabella di trasposizione da 256 KB
+  nell'heap. "Salva" scrive il PGN sulla seriale; "Carica" non è ancora possibile (manca il file
+  system utente). Provato in QEMU: `x86/scripts/shots-chess.py` apre SCACCHI, gioca 1. e4 da
+  tastiera, il motore risponde e il consiglio mostra la freccia (`screens/scacchi-qemu-1920x1080.png`).
+- **Lento in QEMU**: a 3840×2160 un fotogramma costa circa 0,3 s (emulazione senza accelerazione e
+  virgola mobile software del target `x86_64-unknown-none`). Su hardware reale **da verificare**.
+- Il prototipo `gba/src/chess.rs` resta in `gui` (vecchia finestra SCACCHI e GBA); `sim/src/chess.rs`
+  resta il prototipo del simulatore.
 - Il motore pensa in modo sincrono (fino al limite del livello): l'interfaccia è ferma in quel
   tempo. `Search::step` permette di spezzare la ricerca per profondità.
 - Nessuna libreria d'aperture né tablebase; forza in Elo non misurata.
 - Disegno da ottimizzare per 4K a 60 Hz (§6).
-- GBA: il layout richiede almeno 640×480; la versione a 240×160 non è prevista.
+- Risoluzione minima 480×272: il formato GBA (240×160) non è più un riferimento per le schermate.

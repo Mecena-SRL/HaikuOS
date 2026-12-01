@@ -154,14 +154,17 @@ impl Layout {
         let font = (panel.h / if landscape { 34 } else { 24 }).clamp(10, 40).min((panel.w / 18).max(10));
         let pad = font * 3 / 4;
         let inner = Rect::new(panel.x + pad, panel.y + pad, panel.w - 2 * pad, panel.h - 2 * pad);
-        let title = Rect::new(inner.x, inner.y, inner.w, font * 3);
-        let card_h = font * 3;
-        let btn_h = font * 2;
+        // Compatto (schermi piccoli, minimo 480×272): titolo su una riga, schede e pulsanti più bassi.
+        let compact = inner.h < font * 30;
+        let title = Rect::new(inner.x, inner.y, inner.w, if compact { font * 8 / 5 } else { font * 3 });
+        let card_h = if compact { font * 5 / 2 } else { font * 3 };
+        let btn_h = if compact { font * 8 / 5 } else { font * 2 };
         let gap = font / 2;
         let cols = if inner.w >= font * 30 { 6 } else if inner.w >= font * 18 { 4 } else { 3 };
         let rows = 12 / cols;
         let buttons_top = inner.y + inner.h - rows * btn_h - (rows - 1) * gap;
-        let status = Rect::new(inner.x, buttons_top - gap - font * 2, inner.w, font * 2);
+        let status_h = if compact { font * 8 / 5 } else { font * 2 };
+        let status = Rect::new(inner.x, buttons_top - gap - status_h, inner.w, status_h);
         let card_bottom = Rect::new(inner.x, status.y - gap - card_h, inner.w, card_h);
         let card_top = Rect::new(inner.x, title.y + title.h + gap, inner.w, card_h);
         let moves = Rect::new(inner.x, card_top.y + card_h + gap, inner.w, card_bottom.y - gap - (card_top.y + card_h + gap));
@@ -744,7 +747,7 @@ mod tests {
 
     #[test]
     fn layout_fits() {
-        for (w, h) in [(1920, 1080), (1280, 800), (800, 600), (800, 1280), (640, 480), (1024, 768), (3840, 2160)] {
+        for (w, h) in [(1920, 1080), (1280, 800), (800, 600), (800, 1280), (640, 480), (480, 272), (1024, 768), (3840, 2160)] {
             let l = Layout::new(w, h);
             assert!(l.sq >= 8, "{w}x{h}");
             assert!(l.board.x >= 0 && l.board.y >= 0 && l.board.x + l.board.w <= w && l.board.y + l.board.h <= h, "{w}x{h}");

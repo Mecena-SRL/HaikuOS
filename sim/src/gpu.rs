@@ -34,6 +34,9 @@ pub enum Cmd {
     Fill { offset: usize, len: usize, value: u8 },
     /// Copia `len` byte da `src` a `dst` dentro la VRAM (le zone possono sovrapporsi, come memmove).
     Copy { src: usize, dst: usize, len: usize },
+    /// Fusione con trasparenza (compositore): `dst = (src·α + dst·(255−α)) / 255`, byte per byte.
+    /// Zone sovrapposte: come se `src` fosse letto tutto prima di scrivere.
+    Blend { src: usize, dst: usize, len: usize, alpha: u8 },
 }
 
 impl Cmd {
@@ -42,7 +45,7 @@ impl Cmd {
         let inside = |at: usize, len: usize| at.checked_add(len).is_some_and(|e| e <= vram);
         match *self {
             Cmd::Fill { offset, len, .. } => inside(offset, len),
-            Cmd::Copy { src, dst, len } => inside(src, len) && inside(dst, len),
+            Cmd::Copy { src, dst, len } | Cmd::Blend { src, dst, len, .. } => inside(src, len) && inside(dst, len),
         }
     }
 }
@@ -125,6 +128,13 @@ impl Gpu {
             match job.cmd {
                 Cmd::Fill { offset, len, value } => self.vram[offset..offset + len].fill(value),
                 Cmd::Copy { src, dst, len } => self.vram.copy_within(src..src + len, dst),
+                Cmd::Blend { src, dst, len, alpha } => {
+                    let a = alpha as u32;
+                    let s: Vec<u8> = self.vram[src..src + len].to_vec();
+                    for (d, &x) in self.vram[dst..dst + len].iter_mut().zip(&s) {
+                        *d = ((x as u32 * a + *d as u32 * (255 - a) + 127) / 255) as u8;
+                    }
+                }
             }
             self.fence.signal(job.seq);
             self.stats.completed += 1;
@@ -178,6 +188,21 @@ mod tests {
         g.submit(Cmd::Copy { src: 0, dst: 2, len: 4 }).unwrap();
         g.run().unwrap();
         assert_eq!(g.vram(), &[1, 1, 1, 1, 2, 2, 0, 0]);
+    }
+
+    #[test]
+    fn fusione_con_alpha() {
+        let mut g = Gpu::new(4, 8);
+        g.submit(Cmd::Fill { offset: 0, len: 2, value: 200 }).unwrap(); // sorgente
+        g.submit(Cmd::Fill { offset: 2, len: 2, value: 100 }).unwrap(); // destinazione
+        g.submit(Cmd::Blend { src: 0, dst: 2, len: 2, alpha: 255 }).unwrap();
+        g.run().unwrap();
+        assert_eq!(&g.vram()[2..], &[200, 200]); // opaco: vince la sorgente
+        g.submit(Cmd::Fill { offset: 2, len: 2, value: 100 }).unwrap();
+        g.submit(Cmd::Blend { src: 0, dst: 2, len: 2, alpha: 128 }).unwrap();
+        g.submit(Cmd::Blend { src: 0, dst: 3, len: 2, alpha: 0 }).unwrap_err(); // fuori VRAM
+        g.run().unwrap();
+        assert_eq!(&g.vram()[2..], &[150, 150]); // metà e metà
     }
 
     #[test]

@@ -61,7 +61,12 @@ name = "haiku-alloc-sim"
 version = "0.1.0"
 dependencies = [
  "ascon-aead",
+ "haiku-mk",
 ]
+
+[[package]]
+name = "haiku-mk"
+version = "0.1.0"
 
 [[package]]
 name = "hybrid-array"

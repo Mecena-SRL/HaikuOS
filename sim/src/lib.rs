@@ -28,6 +28,10 @@ pub mod exfat;
 #[cfg(feature = "std")]
 pub mod fonts;
 #[cfg(feature = "std")]
+pub mod fusion;
+#[cfg(feature = "std")]
+pub mod offload;
+#[cfg(feature = "std")]
 pub mod opentype;
 #[cfg(feature = "std")]
 pub mod raster;
@@ -61,7 +65,8 @@ pub mod power;
 pub mod reminders;
 #[cfg(feature = "std")]
 pub mod process;
-pub mod resource;
+/// Contratto comune: vive nel crate `haiku-mk`, così lo usano anche i kernel reali.
+pub use haiku_mk as resource;
 #[cfg(feature = "std")]
 pub mod slot;
 #[cfg(feature = "std")]

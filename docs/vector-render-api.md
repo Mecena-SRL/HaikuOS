@@ -30,6 +30,8 @@ Tipi di supporto: `Rect` e `Tok` (token colore della palette). Layout condiviso 
 | `icon_vec(cell, rects, t)` | icona da rettangoli precompilati su griglia 16×16 (implementata) | icone scalabili, nessun PNG a runtime |
 | `menu(r, rows, sel)` | menu a righe, riga `sel` evidenziata (implementata) | menu app e contestuali |
 
+Parti della scrivania (per il compositore, `gui/src/compose.rs`): `draw_desktop` (sfondo, barra, icone), `draw_window` (una finestra, senza ombra), `draw_overlays` (menu e banner); `draw_motion` le disegna in sequenza. `anim::Shifted` inoltra anche `vtext`, `blend` e `poly`, così una finestra si disegna nella propria superficie.
+
 Componenti in `render.rs` costruiti sulle primitive: `scrollbar` (sottile, senza frecce), campo di testo, pulsante con fuoco, pallino di scelta, interruttore.
 
 Regola: ogni primitiva ha un fallback sul GBA (es. `rect_rounded` diventa `fill`). Un gioco scritto con le primitive base gira ovunque.

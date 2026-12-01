@@ -95,14 +95,24 @@ impl Console {
         self.hn
     }
 
-    /// Aggiunge testo allo scrollback, andando a capo ogni `CW` byte. Solo ASCII stampabile.
+    /// Aggiunge testo allo scrollback, andando a capo entro `CW` byte (sull'ultimo spazio se c'è).
+    /// Solo ASCII stampabile. Il disegno manda poi a capo alla larghezza della finestra.
     pub fn print(&mut self, s: &str) {
         let b = s.as_bytes();
         if b.is_empty() {
             self.push_raw(&[]);
         }
-        for chunk in b.chunks(CW) {
-            self.push_raw(chunk);
+        let mut rest = b;
+        while !rest.is_empty() {
+            // Al massimo CW byte, spezzando sull'ultimo spazio se la riga continua.
+            let mut n = rest.len().min(CW);
+            if n < rest.len() {
+                if let Some(sp) = rest[..n].iter().rposition(|&c| c == b' ').filter(|&sp| sp > 0) {
+                    n = sp + 1;
+                }
+            }
+            self.push_raw(&rest[..n]);
+            rest = &rest[n..];
         }
     }
 

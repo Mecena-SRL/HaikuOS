@@ -35,8 +35,14 @@ const KART_HL: Fx = int(10);
 const KART_HW: Fx = int(6);
 const KART_H: Fx = int(8);
 const KERB_W: i32 = 4;
+const SLOPE_W: i32 = 6;
+const CURB_H: Fx = int(3);
+const RISER: [u32; 2] = [0xFF8E1B1B, 0xFF9E9E9E];
+const SLOPE: u32 = 0xFF38772C;
 const SUBS: i32 = 8;
-const N_TRACK: usize = 512;
+const N_TRACK: usize = 640;
+/// Distanza (16.16) oltre la quale la nebbia è al massimo.
+const FOG_FAR: Fx = int(900);
 const N_OBJ: usize = 256;
 
 #[derive(Clone, Copy, Default)]
@@ -172,7 +178,11 @@ fn paint(buf: &mut [u32], w: usize, h: usize, list: &mut [Quad]) {
         }
     }
     for q in list.iter() {
-        fill(buf, w, h, q);
+        // Nebbia di profondità: i poligoni lontani tendono al colore del cielo (max metà).
+        let t = (q.key.max(0) as i64 * 128 / FOG_FAR as i64).min(128) as u32;
+        let mut f = *q;
+        f.col = lerp(q.col, SKY_LOW, t);
+        fill(buf, w, h, &f);
     }
 }
 
@@ -248,19 +258,30 @@ fn track_quads(cam: &Cam, tr: &Track, list: &mut [Quad], len: &mut usize) {
         for s in 0..SUBS {
             let (ax, ay) = tr.point(seg, s * ONE / SUBS);
             let (bx, by) = tr.point(seg, (s + 1) * ONE / SUBS);
-            let g = |x: Fx, y: Fx, ox: Fx, oy: Fx| V3 { x: x + ox, y: y + oy, z: 0 };
-            let l0 = g(ax, ay, nx, ny);
-            let r0 = g(ax, ay, -nx, -ny);
-            let l1 = g(bx, by, nx, ny);
-            let r1 = g(bx, by, -nx, -ny);
-            let kl0 = g(ax, ay, kx, ky);
-            let kl1 = g(bx, by, kx, ky);
-            let kr0 = g(ax, ay, -kx, -ky);
-            let kr1 = g(bx, by, -kx, -ky);
+            let g = |x: Fx, y: Fx, ox: Fx, oy: Fx, z: Fx| V3 { x: x + ox, y: y + oy, z };
+            let (sx, sy) = perp(hw + KERB_W + SLOPE_W);
             let t = ((seg as i32 * SUBS + s) & 1) as usize;
+            // Strada, poi cordolo alto CURB_H, gradino (alzata) e scarpata sul lato esterno.
+            for side in [1, -1] {
+                let (ox, oy, kxx, kyy, sxx, syy) = (nx * side, ny * side, kx * side, ky * side, sx * side, sy * side);
+                let r0 = g(ax, ay, ox, oy, 0);
+                let r1 = g(bx, by, ox, oy, 0);
+                let k0 = g(ax, ay, kxx, kyy, CURB_H);
+                let k1 = g(bx, by, kxx, kyy, CURB_H);
+                let s0 = g(ax, ay, sxx, syy, 0);
+                let s1 = g(bx, by, sxx, syy, 0);
+                let rise0 = g(ax, ay, ox, oy, CURB_H);
+                let rise1 = g(bx, by, ox, oy, CURB_H);
+                let kcol = if side > 0 { KERB[t] } else { KERB[1 - t] };
+                cam.add(&[r0, r1, rise1, rise0], RISER[t], list, len);
+                cam.add(&[rise0, k0, k1, rise1], kcol, list, len);
+                cam.add(&[k0, s0, s1, k1], SLOPE, list, len);
+            }
+            let l0 = g(ax, ay, nx, ny, 0);
+            let r0 = g(ax, ay, -nx, -ny, 0);
+            let l1 = g(bx, by, nx, ny, 0);
+            let r1 = g(bx, by, -nx, -ny, 0);
             cam.add(&[r0, l0, l1, r1], ROAD[t], list, len);
-            cam.add(&[kl0, l0, l1, kl1], KERB[t], list, len);
-            cam.add(&[kr0, r0, r1, kr1], KERB[1 - t], list, len);
         }
     }
 }
@@ -292,6 +313,29 @@ fn solid(cam: &Cam, c: (Fx, Fx), zb: Fx, f: (Fx, Fx), dims: (Fx, Fx, Fx), col: u
     }
 }
 
+/// Alberi a due sottosegmenti di distanza ai lati della pista: tronco e chioma a scatola.
+fn trees(cam: &Cam, tr: &Track, list: &mut [Quad], len: &mut usize) {
+    let n = tr.n();
+    let off = tr.half_w + 34;
+    for seg in (0..n).step_by(3) {
+        let (ax, ay) = tr.point(seg, 0);
+        let (bx, by) = tr.point(seg, ONE);
+        let (dx, dy) = ((bx - ax) as i64, (by - ay) as i64);
+        let l = isqrt((dx * dx + dy * dy) as u64).max(1) as i64;
+        let nx = ((-dy) * off as i64 * ONE as i64 / l) as Fx;
+        let ny = (dx * off as i64 * ONE as i64 / l) as Fx;
+        let (cx, cy) = tr.point(seg, ONE / 2);
+        for side in [-1, 1] {
+            let (x, y) = (cx + side * nx, cy + side * ny);
+            let f = (ONE, 0);
+            // Pino a due blocchi: tronco, chioma inferiore larga, chioma superiore più stretta.
+            solid(cam, (x, y), 0, f, (int(1), int(1), int(8)), 0xFF6B4423, list, len);
+            solid(cam, (x, y), int(8), f, (int(4), int(4), int(5)), 0xFF2E7D32, list, len);
+            solid(cam, (x, y), int(13), f, (int(3), int(3), int(5)), 0xFF43A047, list, len);
+        }
+    }
+}
+
 pub fn draw(race: &Race, buf: &mut [u32], w: usize, h: usize, cam: usize) {
     let hor = h * 2 / 5;
     for y in 0..h {
@@ -313,6 +357,7 @@ pub fn draw(race: &Race, buf: &mut [u32], w: usize, h: usize, cam: usize) {
     let mut tq = [Quad::default(); N_TRACK];
     let mut nt = 0;
     track_quads(&cm, race.track, &mut tq, &mut nt);
+    trees(&cm, race.track, &mut tq, &mut nt);
     paint(buf, w, h, &mut tq[..nt]);
 
     let mut oq = [Quad::default(); N_OBJ];
@@ -335,6 +380,14 @@ pub fn draw(race: &Race, buf: &mut [u32], w: usize, h: usize, cam: usize) {
         let kk = race.karts[i];
         let fk = dir(kk.h);
         solid(&cm, (kk.x, kk.y), 0, fk, (KART_HL, KART_HW, KART_H), COLORS[i], &mut oq, &mut no);
+        // Abitacolo con vetro, quattro ruote scure agli angoli.
+        solid(&cm, (kk.x, kk.y), KART_H, fk, (KART_HL / 2, KART_HW / 2, int(4)), 0xFF90CAF9, &mut oq, &mut no);
+        let r = (fk.1, -fk.0);
+        for (sf, sr) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
+            let wx = kk.x + mul(fk.0, KART_HL * sf / 2 + sf * int(2)) + mul(r.0, KART_HW * sr);
+            let wy = kk.y + mul(fk.1, KART_HL * sf / 2 + sf * int(2)) + mul(r.1, KART_HW * sr);
+            solid(&cm, (wx, wy), 0, fk, (int(3), int(1), int(3)), 0xFF212121, &mut oq, &mut no);
+        }
     }
     paint(buf, w, h, &mut oq[..no]);
 
@@ -352,7 +405,7 @@ fn rect(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, c
 /// Glifo 3x5: ogni riga è una maschera a 3 bit (bit 2 = colonna sinistra).
 fn glyph(c: u8) -> [u8; 5] {
     match c {
-        b'0' => [7, 5, 5, 5, 7],
+        b'0' => [2, 5, 5, 5, 2],
         b'1' => [2, 6, 2, 2, 7],
         b'2' => [7, 1, 7, 4, 7],
         b'3' => [7, 1, 7, 1, 7],
@@ -366,7 +419,7 @@ fn glyph(c: u8) -> [u8; 5] {
         b'A' => [2, 5, 7, 5, 5],
         b'P' => [6, 5, 6, 4, 4],
         b'O' => [7, 5, 5, 5, 7],
-        b'S' => [7, 4, 7, 1, 7],
+        b'S' => [6, 4, 2, 1, 6],
         b'/' => [1, 1, 2, 4, 4],
         _ => [0; 5],
     }
@@ -389,7 +442,7 @@ fn text(buf: &mut [u32], w: usize, h: usize, x0: i32, y0: i32, s: i32, t: &[u8],
 fn hud(race: &Race, buf: &mut [u32], w: usize, h: usize, cam: usize) {
     let s = (h / 120).max(1) as i32;
     let laps = race.track.laps;
-    let lap = (race.karts[cam].count + 1).min(laps);
+    let lap = race.karts[cam].count.saturating_add(1).min(laps);
     let pos = race.order[..race.n].iter().position(|&i| i as usize == cam).unwrap_or(0) + 1;
     let a = [b'L', b'A', b'P', b' ', b'0' + lap, b'/', b'0' + laps];
     let b = [b'P', b'O', b'S', b' ', b'0' + pos as u8, b'/', b'0' + race.n as u8];
