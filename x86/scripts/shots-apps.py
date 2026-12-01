@@ -107,7 +107,11 @@ vm.key("spc"); vm.key("spc")
 vm.key("delete")
 vm.shot("file_04_conferma.png")
 vm.key("esc")
-vm.key("f4")
+vm.key("f10")                            # menu dell'app
+vm.key("down"); vm.key("down")
+vm.shot("file_05_menu.png")
+vm.key("esc")
+vm.key("ctrl", "w")                      # chiude la finestra
 
 vm.open_app("impost")
 vm.shot("set_01_schermo.png")

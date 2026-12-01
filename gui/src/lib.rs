@@ -7,6 +7,7 @@ pub mod anim;
 pub mod display;
 pub mod gfx;
 pub mod apps;
+pub mod appmenu;
 pub mod console;
 pub mod files;
 pub mod settings;

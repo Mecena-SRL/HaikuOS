@@ -183,6 +183,7 @@ pub extern "C" fn kmain() -> ! {
             let mut next_report = next_frame + 1_000_000;
             let mut reported = 0;
             loop {
+                shell.tick((timer::now_us() / 1000) as u32);
                 let now = rtc::time();
                 if now != clock || shell.prefs.tz != clock_tz {
                     clock = now;
@@ -263,9 +264,10 @@ pub extern "C" fn kmain() -> ! {
                         g.tick();
                         wilkanoid::render::render(g, f.back_px(), f.w as usize, f.h as usize);
                         f.flush();
-                    } else if dirty {
+                    } else if dirty || shell.animating() {
+                        // Durante l'apertura animata si ridisegna a ogni frame (5 passi in 200 ms).
                         let mut c = f.canvas(shell.theme as usize);
-                        haiku_gui::render::draw(&mut c, &shell);
+                        haiku_gui::render::draw_live(&mut c, &shell);
                         haiku_gui::render::pointer(&mut c, cx, cy);
                         f.flush();
                         bud.record((timer::now_us() - t) as u32);

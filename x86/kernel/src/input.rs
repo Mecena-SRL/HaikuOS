@@ -85,6 +85,7 @@ impl Ps2 {
                     Nav::End => Key::End,
                     Nav::PgUp => Key::PgUp,
                     Nav::PgDn => Key::PgDn,
+                    Nav::F10 => Key::Menu,
                     Nav::F3 => unreachable!(),
                 }),
                 ch: 0,

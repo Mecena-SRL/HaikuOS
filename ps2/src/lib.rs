@@ -19,6 +19,8 @@ pub enum Nav {
     End,
     PgUp,
     PgDn,
+    /// F10: menu dell'app attiva.
+    F10,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +107,7 @@ impl Decoder {
             0x0F => return Some(Ev::Char(TAB)),
             0x3E => return Some(Ev::Nav(Nav::F4)),
             0x3D => return Some(Ev::Nav(Nav::F3)),
+            0x44 => return Some(Ev::Nav(Nav::F10)),
             _ => {}
         }
         match ascii(b, self.shift) {
@@ -258,6 +261,7 @@ mod tests {
         }
         assert_eq!(d.key(0xE0), None);
         assert_eq!(d.key(0x53), Some(Ev::Char(DEL)));
+        assert_eq!(d.key(0x44), Some(Ev::Nav(Nav::F10)));
     }
 
     #[test]

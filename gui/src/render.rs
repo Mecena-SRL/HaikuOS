@@ -797,6 +797,13 @@ pub fn draw<C: Canvas>(c: &mut C, s: &Shell) {
     draw_motion(c, s, &STILL);
 }
 
+/// Come `draw`, con le animazioni della scrivania nell'istante di `Shell::tick` (apertura delle finestre).
+pub fn draw_live<C: Canvas>(c: &mut C, s: &Shell) {
+    let mut dy = [0; crate::wm::MAX_WIN];
+    s.motion(&mut dy);
+    draw_motion(c, s, &Motion { win_dy: &dy, sel: None });
+}
+
 /// Come `draw`, con finestre e selettore spostati da `m` (apertura, chiusura, scorrimento).
 pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
     c.fill(Rect::new(0, 0, s.w, s.h), T0);
@@ -897,11 +904,43 @@ pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
         }
         c.rect_rounded(body(f), CORNER, T1);
         draw_app(c, s, w.app, content(f));
+        if !w.max && Some(i) == active {
+            // Maniglia di ridimensionamento: tre tacche diagonali T3 nell'angolo.
+            let g = resize_grip(f);
+            for k in 0..3 {
+                c.fill(Rect::new(g.x + g.w - 2 - 2 * k, g.y + g.h - 2, 1, 1), T3);
+                c.fill(Rect::new(g.x + g.w - 2, g.y + g.h - 2 - 2 * k, 1, 1), T3);
+            }
+        }
         if c.rounded() && !c.smooth() {
             round_corners(c, f);
         }
     }
 
+    // Menu dell'app attiva: voci a sinistra, scorciatoie a destra in T3, voce scelta in T2.
+    if let (Some(sel), Some(i)) = (s.amenu, active) {
+        if let Some(w) = s.wm.get(i) {
+            let dy = m.win_dy.get(i).copied().unwrap_or(0);
+            let f = Rect::new(w.frame.x, w.frame.y + dy, w.frame.w, w.frame.h);
+            let items = crate::appmenu::items(w.app);
+            let r = app_menu_rect(f, items.len());
+            let rich = c.rich();
+            c.rect_rounded(r.inset(-1), 3, T0);
+            c.rect_rounded(r, 2, T1);
+            for (k, (name, keys, _)) in items.iter().enumerate() {
+                let row = Rect::new(r.x + 1, r.y + 1 + k as i32 * MENU_ROW, r.w - 2, MENU_ROW);
+                if k == sel {
+                    c.rect_rounded(row, 2, T2);
+                }
+                let ty = row.y + (MENU_ROW - LINE_H) / 2 + 1;
+                let kw = text_w(rich, keys);
+                label(c, row.x + 3, ty, row.w - kw - 8, name, T0, 16);
+                if !keys.is_empty() {
+                    label(c, row.x + row.w - kw - 3, ty, kw + 2, keys, if k == sel { T0 } else { T3 }, 8);
+                }
+            }
+        }
+    }
     notice(c, s);
     // Menu applicazioni: riga di ricerca, poi le voci che corrispondono; in cima a tutto.
     if s.menu {

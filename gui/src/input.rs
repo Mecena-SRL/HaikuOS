@@ -18,6 +18,8 @@ pub enum Key {
     End,
     PgUp,
     PgDn,
+    /// F10: apre o chiude il menu dell'app attiva.
+    Menu,
 }
 
 /// Caratteri di controllo passati a `Shell::text` (ASCII; Ctrl+lettera = lettera & 0x1F).
@@ -27,6 +29,8 @@ pub mod ch {
     pub const CR: u8 = 0x0D;
     pub const ESC: u8 = 0x1B;
     pub const DEL: u8 = 0x7F;
+    /// Ctrl+W: chiude la finestra attiva.
+    pub const CLOSE: u8 = 0x17;
     /// F5 (esegue lo script nell'editor). Coincide con Ctrl+E.
     pub const F5: u8 = 0x05;
 

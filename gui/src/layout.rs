@@ -117,3 +117,25 @@ pub fn body(frame: Rect) -> Rect {
 pub fn content(frame: Rect) -> Rect {
     body(frame).inset(CONTENT_INSET)
 }
+
+/// Maniglia di ridimensionamento: quadrato nell'angolo in basso a destra.
+pub const GRIP: i32 = 6;
+/// Misura minima di una finestra ridimensionata.
+pub const MIN_W: i32 = 80;
+pub const MIN_H: i32 = 50;
+/// Larghezza del menu dell'app.
+pub const AMENU_W: i32 = 104;
+
+pub fn resize_grip(frame: Rect) -> Rect {
+    Rect::new(frame.x + frame.w - GRIP, frame.y + frame.h - GRIP, GRIP, GRIP)
+}
+
+/// Icona dell'app nel titolo: apre il menu dell'app.
+pub fn app_menu_button(frame: Rect) -> Rect {
+    Rect::new(frame.x, frame.y, TITLE_H, TITLE_H)
+}
+
+/// Menu dell'app con `rows` voci, sotto l'icona del titolo.
+pub fn app_menu_rect(frame: Rect, rows: usize) -> Rect {
+    Rect::new(frame.x, frame.y + TITLE_H, AMENU_W, MENU_ROW * rows as i32 + 2)
+}

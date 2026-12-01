@@ -1,5 +1,6 @@
 //! Scrivania: icone, finestre, menu, pannello, regole di input. Nessun disegno qui.
 use crate::apps::{Calc, Chess, Disk, FileView, Term, FILES, HOME, SCRIPT, TEXT_ROWS, THEMES};
+use crate::appmenu::{self, Act};
 use crate::console::Console;
 use crate::files::Fm;
 use crate::settings::{Prefs, Settings, SysInfo, Target, PREFS_LEN};
@@ -26,6 +27,10 @@ pub const FS_N: usize = 64;
 pub const APP_FILE: u8 = 1;
 pub const APP_TERM: u8 = 2;
 pub const APP_SET: u8 = 6;
+/// Apertura animata delle finestre: durata, passi e spostamento iniziale (px logici).
+pub const OPEN_MS: u32 = 200;
+pub const OPEN_STEPS: u32 = 5;
+pub const OPEN_DY: i32 = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Icon {
@@ -68,8 +73,14 @@ pub struct Shell {
     pub nlen: usize,
     /// Voce evidenziata nel menu (indice tra le voci filtrate).
     pub msel: usize,
-    /// Trascinamento in corso: app, offset del puntatore dall'angolo della finestra.
-    drag: Option<(u8, i32, i32)>,
+    /// Trascinamento in corso: app, offset del puntatore dall'angolo della finestra
+    /// (o dall'angolo in basso a destra se `resize`), ridimensionamento.
+    drag: Option<(u8, i32, i32, bool)>,
+    /// Menu dell'app attiva aperto, con la voce evidenziata.
+    pub amenu: Option<usize>,
+    /// Tempo corrente (ms, da `tick`) e apertura animata in corso: app e inizio.
+    now: u32,
+    opening: Option<(u8, u32)>,
     pub calc: Calc,
     /// File system in memoria condiviso da FILE e TERMINALE.
     pub fs: Vfs<FS_N>,
@@ -124,6 +135,9 @@ impl Shell {
             nlen: 0,
             msel: 0,
             drag: None,
+            amenu: None,
+            now: 0,
+            opening: None,
             calc: Calc::new(),
             fs: Vfs::new(),
             con: Console::new(),
@@ -317,6 +331,12 @@ impl Shell {
             return if c == 0x0D && !self.icons.is_empty() { self.launch(self.sel) } else { Event::None };
         }
         let app = self.wm.top().map_or(0, |w| w.app);
+        if self.amenu.is_some() {
+            return self.amenu_text(c);
+        }
+        if c == crate::input::ch::CLOSE {
+            return self.close_active();
+        }
         if c == 0x1B && !self.captures_esc(app) {
             self.desk = true;
         } else if let Some(w) = self.wm.top() {
@@ -553,6 +573,10 @@ impl Shell {
         }
         if self.wm.open(ic.app, ic.title, ic.w, ic.h, self.w, self.h) {
             self.desk = false;
+            self.amenu = None;
+            if self.prefs.anim {
+                self.opening = Some((ic.app, self.now));
+            }
             self.init_app(ic.app);
             Event::Launch(ic.app)
         } else {
@@ -587,6 +611,9 @@ impl Shell {
             };
         }
         if !self.desk && self.wm.top().is_some() {
+            if k == Key::Menu || self.amenu.is_some() {
+                return self.amenu_key(k);
+            }
             if let Some(w) = self.wm.top() {
                 self.app_key(w.app, k);
             }
@@ -689,10 +716,35 @@ impl Shell {
             self.menu = false; // click fuori dal menu: lo chiude
             return Event::None;
         }
+        if self.amenu.take().is_some() {
+            // Menu dell'app aperto: clic su una voce la esegue, altrove lo chiude.
+            if let Some(w) = self.wm.top() {
+                let items = appmenu::items(w.app);
+                let r = app_menu_rect(w.frame, items.len());
+                if r.contains(x, y) {
+                    let k = ((y - r.y - 1) / MENU_ROW) as usize;
+                    if k < items.len() {
+                        return self.run(items[k].2);
+                    }
+                }
+                if app_menu_button(w.frame).contains(x, y) {
+                    return Event::None;
+                }
+            }
+        }
         if let Some(i) = self.wm.hit(x, y) {
             let Some(w) = self.wm.get(i) else { return Event::None };
             let f = w.frame;
             self.desk = false;
+            if self.wm.active() == Some(i) && app_menu_button(f).contains(x, y) {
+                self.amenu = Some(0);
+                return Event::None;
+            }
+            if !w.max && resize_grip(f).contains(x, y) {
+                self.wm.raise(i);
+                self.drag = Some((w.app, f.x + f.w - x, f.y + f.h - y, true));
+                return Event::None;
+            }
             if self.wm.close_hit(i, x, y) {
                 return match self.wm.close(i) {
                     Some(app) => Event::Closed(app),
@@ -711,7 +763,7 @@ impl Shell {
             }
             if title_bar(f).contains(x, y) {
                 self.wm.raise(i);
-                self.drag = Some((w.app, x - f.x, y - f.y));
+                self.drag = Some((w.app, x - f.x, y - f.y, false));
                 return Event::None;
             }
             if self.wm.active() != Some(i) {
@@ -749,11 +801,120 @@ impl Shell {
 
     /// Puntatore trascinato con il tasto premuto: sposta la finestra afferrata.
     pub fn drag(&mut self, x: i32, y: i32) {
-        if let Some((app, dx, dy)) = self.drag {
+        if let Some((app, dx, dy, resize)) = self.drag {
             if let Some(i) = self.wm.find_app(app) {
-                self.wm.move_win(i, x - dx, y - dy, self.w, self.h);
+                if resize {
+                    let Some(f) = self.wm.get(i).map(|w| w.frame) else { return };
+                    self.wm.resize_win(i, x + dx - f.x, y + dy - f.y, self.w, self.h);
+                    self.after_resize(app);
+                } else {
+                    self.wm.move_win(i, x - dx, y - dy, self.w, self.h);
+                }
             }
         }
+    }
+
+    /// Dopo un cambio di misura: le app tengono visibile la selezione.
+    fn after_resize(&mut self, app: u8) {
+        if app == APP_FILE {
+            let a = self.area_of(app);
+            self.fm.follow(crate::files::layout(a).list);
+        }
+    }
+
+    /// Chiude la finestra attiva (Ctrl+W, menu).
+    fn close_active(&mut self) -> Event {
+        self.amenu = None;
+        match self.wm.active().and_then(|i| self.wm.close(i)) {
+            Some(app) => {
+                self.desk = self.wm.top().is_none();
+                Event::Closed(app)
+            }
+            None => Event::None,
+        }
+    }
+
+    fn amenu_key(&mut self, k: Key) -> Event {
+        let Some(w) = self.wm.top() else { return Event::None };
+        let n = appmenu::items(w.app).len();
+        match (k, self.amenu) {
+            (Key::Menu | Key::B, Some(_)) => self.amenu = None,
+            (Key::Menu, None) => self.amenu = Some(0),
+            (Key::Up, Some(i)) => self.amenu = Some((i + n - 1) % n),
+            (Key::Down, Some(i)) => self.amenu = Some((i + 1) % n),
+            (Key::Home, Some(_)) => self.amenu = Some(0),
+            (Key::End, Some(_)) => self.amenu = Some(n - 1),
+            (Key::A | Key::Start, Some(i)) => return self.run(appmenu::items(w.app)[i].2),
+            _ => {}
+        }
+        Event::None
+    }
+
+    fn amenu_text(&mut self, c: u8) -> Event {
+        match (c, self.amenu, self.wm.top()) {
+            (0x0D, Some(i), Some(w)) => self.run(appmenu::items(w.app)[i].2),
+            (0x1B, _, _) => {
+                self.amenu = None;
+                Event::None
+            }
+            _ => Event::None,
+        }
+    }
+
+    /// Esegue un'azione del menu sull'app attiva.
+    pub fn run(&mut self, act: Act) -> Event {
+        self.amenu = None;
+        let Some(i) = self.wm.active() else { return Event::None };
+        let Some(w) = self.wm.get(i) else { return Event::None };
+        let area = self.area_of(w.app);
+        match act {
+            Act::Minimize => {
+                self.wm.minimize(i);
+                self.desk = self.wm.top().is_none();
+            }
+            Act::Maximize => {
+                self.wm.toggle_max(i, self.w, self.h);
+                self.after_resize(w.app);
+            }
+            Act::Close => return self.close_active(),
+            Act::NewDir => self.fm.new_folder(&mut self.fs),
+            Act::Rename => self.fm.start_rename(&self.fs),
+            Act::Copy => self.fm.copy(&self.fs, false),
+            Act::Cut => self.fm.copy(&self.fs, true),
+            Act::Paste => self.fm.paste(&mut self.fs),
+            Act::Delete => self.fm.ask_delete(&self.fs),
+            Act::ToggleView => self.fm.text(0x07, &mut self.fs, area),
+            Act::Clear => self.con.clear(),
+            Act::Save => self.set.save(),
+        }
+        Event::None
+    }
+
+    /// Tempo corrente in ms (dal kernel, a ogni giro). Serve alle animazioni.
+    pub fn tick(&mut self, now_ms: u32) {
+        self.now = now_ms;
+        if let Some((_, start)) = self.opening {
+            if now_ms.wrapping_sub(start) >= OPEN_MS {
+                self.opening = None;
+            }
+        }
+    }
+
+    /// Animazione in corso: il kernel ridisegna a ogni frame finché è vero.
+    pub fn animating(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    /// Spostamento verticale di ogni finestra in questo istante (apertura morbida in 5 passi,
+    /// bibbia §13): la finestra appena aperta sale di `OPEN_DY` px fino al suo posto.
+    pub fn motion(&self, dy: &mut [i32; crate::wm::MAX_WIN]) {
+        *dy = [0; crate::wm::MAX_WIN];
+        let Some((app, start)) = self.opening else { return };
+        let Some(i) = self.wm.find_app(app) else { return };
+        let el = self.now.wrapping_sub(start).min(OPEN_MS);
+        let step = (el * OPEN_STEPS / OPEN_MS).min(OPEN_STEPS) as i32;
+        let p = crate::anim::ease(crate::anim::Ease::OutCubic, step * 1000 / OPEN_STEPS as i32);
+        dy[i] = OPEN_DY * (1000 - p) / 1000;
     }
 
     /// Puntatore rilasciato.

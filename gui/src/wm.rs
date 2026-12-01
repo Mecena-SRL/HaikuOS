@@ -1,5 +1,5 @@
 //! Pila di finestre: l'ultima visibile è in cima (attiva). Massimo `MAX_WIN`, senza heap.
-use crate::layout::{close_button, max_button, min_button, Rect, BAR_H};
+use crate::layout::{close_button, max_button, min_button, Rect, BAR_H, MIN_H, MIN_W};
 
 pub const MAX_WIN: usize = 6;
 
@@ -140,6 +140,17 @@ impl Wm {
         }
         w.frame.x = x.clamp(0, (screen_w - w.frame.w).max(0));
         w.frame.y = y.clamp(BAR_H, (screen_h - w.frame.h).max(BAR_H));
+    }
+
+    /// Ridimensiona la finestra `i` (angolo in alto a sinistra fermo), fra la misura minima e lo
+    /// schermo. Niente se massimizzata.
+    pub fn resize_win(&mut self, i: usize, w: i32, h: i32, screen_w: i32, screen_h: i32) {
+        let Some(win) = self.wins.get_mut(i).and_then(|w| w.as_mut()) else { return };
+        if win.max {
+            return;
+        }
+        win.frame.w = w.clamp(MIN_W, (screen_w - win.frame.x).max(MIN_W));
+        win.frame.h = h.clamp(MIN_H, (screen_h - win.frame.y).max(MIN_H));
     }
 
     pub fn close_hit(&self, i: usize, x: i32, y: i32) -> bool {
