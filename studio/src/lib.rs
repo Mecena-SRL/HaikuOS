@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub mod art;
 pub mod battle;
+pub mod check;
 pub mod editor;
 pub mod format;
 pub mod model;
