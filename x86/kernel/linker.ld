@@ -15,7 +15,7 @@ SECTIONS
     }
 
     .stack (NOLOAD) : ALIGN(16) {
-        . += 64K;
+        . += 256K;
         __stack_top = .;
     }
 

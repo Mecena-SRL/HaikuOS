@@ -78,11 +78,12 @@ fn dragging_title_moves_window_and_stays_on_screen() {
     let mut s = Shell::new(&ICONS, 320, 240);
     s.key(Key::A);
     let f = s.wm.top().unwrap().frame;
-    s.press(f.x + 3, f.y + 3);
-    s.drag(f.x + 3 + 20, f.y + 3 + 10);
+    // Presa sul titolo dopo l'icona (l'icona apre il menu dell'app).
+    s.press(f.x + 13, f.y + 3);
+    s.drag(f.x + 13 + 20, f.y + 3 + 10);
     s.release();
     assert_eq!(s.wm.top().unwrap().frame.x, f.x + 20);
-    s.press(f.x + 23, f.y + 13);
+    s.press(f.x + 33, f.y + 13);
     s.drag(-500, -500);
     s.release();
     let g = s.wm.top().unwrap().frame;
@@ -102,7 +103,7 @@ fn window_body_shows_app_content() {
     s.key(Key::A);
     let mut b = common::Buf::new(320, 240);
     haiku_gui::render::draw(&mut b, &s);
-    assert!(b.texts.iter().any(|t| t == "leggimi.txt"));
+    assert!(b.texts.iter().any(|t| t == "home.txt"), "{:?}", b.texts);
 }
 
 #[test]
@@ -130,13 +131,13 @@ fn terminal_runs_sysapps_command() {
 }
 
 #[test]
-fn file_view_selects_and_opens() {
+fn file_manager_selects_and_opens() {
     let mut s = Shell::new(&ICONS, 320, 240);
     s.key(Key::A);
     s.key(Key::Down);
-    assert_eq!(s.files.sel, 1);
-    s.text(0x0D);
-    assert!(s.files.open);
+    assert_eq!(s.fm.sel, 1);
+    s.text(0x0D); // la seconda voce di /home è una cartella (immagini): ci entra
+    assert_eq!(s.fs.name(s.fm.dir), "immagini");
 }
 
 #[test]
@@ -238,4 +239,19 @@ fn notice_banner_shows_and_clears_on_input() {
     assert_eq!(s.notice(), "Download completato");
     s.press(160, 200);
     assert_eq!(s.notice(), "");
+}
+
+#[test]
+fn tab_char_cycles_windows_when_app_ignores_it() {
+    let mut s = Shell::new(&ICONS, 320, 240);
+    s.key(Key::A); // FILE
+    s.key(Key::Start);
+    s.key(Key::Right);
+    s.key(Key::A); // TERM in cima
+    s.key(Key::Start);
+    s.key(Key::Right);
+    s.key(Key::A); // WEB in cima
+    assert_eq!(s.wm.top().unwrap().app, 4);
+    s.text(haiku_gui::input::ch::TAB);
+    assert_ne!(s.wm.top().unwrap().app, 4, "Tab cambia finestra");
 }

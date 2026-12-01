@@ -12,6 +12,12 @@ Crate `sysapps` (Rust, `no_std`, senza heap). Test sul computer host: `cargo tes
 | Editor script | "Editor script" | `run <script>` esegue il file | buffer e esecuzione testati |
 
 Comandi del terminale: `help`, `apps`, `echo <testo>`, `browse <pagina>`, `run <script>`, `# commento`.
+
+### File system e terminale (`vfs.rs`, `fscmd.rs`)
+
+- `vfs::Vfs<N>`: albero con cartelle, capacità fissa, senza heap. Rinomina, cancellazione ricorsiva, spostamento, copia ricorsiva con nome libero (`nome-1.ext`). Il contenuto dei file è un `&'static str`: copiare un file copia il riferimento; i file nuovi (`touch`, Nuova cartella) sono vuoti. **Nessuna persistenza**: al riavvio l'albero torna quello iniziale.
+- `fscmd::exec`: `cd`, `pwd`, `ls`, `cat`, `mkdir`, `touch`, `rm [-r]`, `mv`, `cp` con percorsi relativi e assoluti, `clear`, `history`; gli altri comandi passano a `shell::exec` dalla cartella corrente. `fscmd::complete`: completamento di comandi e percorsi (prefisso comune).
+- Le app grafiche (file manager, terminale, impostazioni) sono in `gui/`: vedi [gui-system.md](gui-system.md).
 `run` non può essere usato dentro uno script (nessuna ricorsione).
 
 ## Formato pagina
@@ -29,7 +35,8 @@ testo normale
 - **Buffer editor:** 32 righe × 64 colonne nel test. Solo ASCII stampabile. **Da verificare** contro la RAM del GBA.
 - **Lanciatore:** esiste solo il registro `APPS`. L'interfaccia grafica non è ancora scritta. **Da verificare** su schermo.
 - **Rendering:** nessun disegno a schermo. **Da verificare** su hardware.
-- **Sottoinsieme shell:** nessuna variabile, nessun pipe, nessun file system scrivibile.
+- **Sottoinsieme shell:** nessuna variabile, nessun pipe, nessuna redirezione (`>`): i file non si scrivono dal terminale.
+- **File system della scrivania:** in memoria, 64 nodi, nomi fino a 16 byte; le modifiche si perdono al riavvio.
 
 ## Prossimi passi
 

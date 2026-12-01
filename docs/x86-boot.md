@@ -10,7 +10,7 @@ Stato: schermo 1280x800 verificato in QEMU (screenshot `x86/build/screen.png`, n
 | Stage 2 (`x86/boot/stage2.asm`) | Imposta 1280x800x32 via porte VGA Bochs/QEMU (fallback VBE 640x480); attiva A20, legge il kernel a 0x10000, in modo protetto lo copia a 0x100000, attiva paging (identità 1 GB, pagine da 2 MB) e long mode, salta al kernel | ok |
 | Kernel (`kernel/`, Rust `no_std`) | Stack, azzeramento BSS, seriale COM1, VGA testo 80x25 | ok |
 | Disco ATA | Legge il settore 0 (PIO, LBA28, canale primario master) e verifica la firma 0x55AA | ok |
-| File system di prova `HAIKUFS1` | Legge il superblocco a LBA 2048, elenca i file, stampa `LEGGIMI.TXT` | ok |
+| File system di prova `HAIKUFS1` | Legge il superblocco a LBA 6144, elenca i file, stampa `LEGGIMI.TXT` | ok |
 
 Esito atteso sul seriale (usato dal test):
 
@@ -58,11 +58,12 @@ Comandi:
 | 1-32 | stage 2 (16 KB) |
 | 33 | dimensione del kernel (u32) |
 | 34.. | kernel, binario piatto caricato a 0x100000 |
-| 2048 | superblocco `HAIKUFS1` |
-| 2049.. | dati dei file |
+| 6144 | superblocco `HAIKUFS1` (fino a 3 MB per il kernel) |
+| 6145.. | dati dei file |
+| 8000.. | salvataggi (`kernel/src/storage.rs`, 64 settori) |
 
 ## Note tecniche
 
 - Il kernel è un binario piatto: nessun rilocamento, `relocation-model=static`, `panic=abort`, senza SSE (target `x86_64-unknown-none`).
 - Il kernel non usa `core::fmt` nel percorso di avvio: stampa con `puts` e `put_dec`. Così il codice di avvio resta piccolo e prevedibile.
-- Lo stage 2 non usa più la copia "unreal mode": il kernel viene letto in 0x10000 e copiato in modo protetto.
+- Lo stage 2 legge il kernel a blocchi da 32 KB in 0x10000 e copia ogni blocco sopra 1 MB con INT 15h/87h: il kernel (con il font TTF) supera 1 MB e non entra sotto 0xA0000.

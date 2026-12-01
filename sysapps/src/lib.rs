@@ -4,7 +4,9 @@
 
 pub mod browser;
 pub mod editor;
+pub mod fscmd;
 pub mod shell;
+pub mod vfs;
 
 /// Voce del lanciatore e del terminale.
 pub struct AppEntry {

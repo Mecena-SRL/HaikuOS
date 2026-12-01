@@ -22,6 +22,7 @@ mod storage;
 use core::arch::asm;
 use core::panic::PanicInfo;
 use haiku_gui::anim::{Budget, FRAME_US};
+use haiku_gui::settings::PREFS_LEN;
 use haiku_gui::render::Canvas;
 
 
@@ -50,17 +51,33 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
 pub extern "C" fn kmain() -> ! {
     console::init();
     mem::init_heap();
-    {
-        // Prova di persistenza: il contatore di avvii sopravvive al riavvio.
+    // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
+    let mut prefs_buf = [0u8; PREFS_LEN];
+    let storage_ok = {
+        use haiku_gui::settings::Prefs;
         use storage::Storage;
         let mut d = storage::Disk;
-        let mut b = [0u8; 4];
-        let n = if d.load(&mut b) == 4 { u32::from_le_bytes(b) } else { 0 };
-        let saved = d.save(&(n + 1).to_le_bytes());
+        let mut b = [0u8; 512];
+        let n = d.load(&mut b);
+        let (mut prefs, theme) = match Prefs::decode(&b[..n]) {
+            Some(pt) => pt,
+            None => {
+                // Vecchio formato: solo il contatore (u32).
+                let mut p = Prefs::new();
+                if n == 4 {
+                    p.boots = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                }
+                (p, 0)
+            }
+        };
+        prefs.boots += 1;
+        prefs.encode(theme, &mut prefs_buf);
+        let saved = d.save(&prefs_buf);
         console::puts("[ok] storage: avvio n. ");
-        console::put_dec(n + 1);
+        console::put_dec(prefs.boots);
         console::puts(if saved { " salvato\n" } else { " NON salvato\n" });
-    }
+        saved
+    };
     {
         let v = alloc::vec![7u8; 4096];
         let ok = v.iter().all(|b| *b == 7);
@@ -74,7 +91,8 @@ pub extern "C" fn kmain() -> ! {
     kprintln!("HaikuOS 0.1 - kernel x86-64 avviato in long mode");
     kprintln!("[ok] seriale COM1 e VGA attivi");
     console::puts("[ok] timer TSC ");
-    console::put_dec(timer::init());
+    let cpu_mhz = timer::init();
+    console::put_dec(cpu_mhz);
     console::puts(" MHz, frame ");
     console::put_dec(FRAME_US);
     console::puts(" us\n");
@@ -140,9 +158,17 @@ pub extern "C" fn kmain() -> ! {
             splash(&f, 60, "CARICO DOCUMENTI");
             shell.docs = docs::load();
             let files = if disk { fs::list() } else { &[] };
-            if !files.is_empty() {
-                shell.files_list = files;
-            }
+            shell.mount_files(files);
+            shell.load_prefs(&prefs_buf);
+            shell.sys = haiku_gui::settings::SysInfo {
+                screen_w: lw,
+                screen_h: lh,
+                scale: f.scale,
+                ram_mb: (mem::usable() >> 20) as u32,
+                cpu_mhz,
+                disk: !files.is_empty(),
+                storage: storage_ok,
+            };
             splash(&f, 100, "PRONTO");
             let (mut cx, mut cy) = (lw / 2, lh / 2); // cursore in unità logiche
             let mut left_prev = false;
@@ -151,15 +177,18 @@ pub extern "C" fn kmain() -> ! {
             let mut game: Option<alloc::boxed::Box<wilkanoid::Game>> = None;
             let mut pointer = input::Pointer::new(f.w, f.h);
             let mut clock = (u8::MAX, u8::MAX);
+            let mut clock_tz = u8::MAX;
             let mut bud = Budget::new(FRAME_US);
             let mut next_frame = timer::now_us();
             let mut next_report = next_frame + 1_000_000;
             let mut reported = 0;
             loop {
+                shell.tick((timer::now_us() / 1000) as u32);
                 let now = rtc::time();
-                if now != clock {
+                if now != clock || shell.prefs.tz != clock_tz {
                     clock = now;
-                    shell.set_clock(now.0, now.1);
+                    clock_tz = shell.prefs.tz;
+                    shell.set_clock_utc(now.0, now.1);
                     dirty = true;
                 }
                 let polled = ps2.poll().and_then(|e| match game.as_mut() {
@@ -186,7 +215,8 @@ pub extern "C" fn kmain() -> ! {
                         dirty = true;
                     }
                     Some(input::Input::Theme) => {
-                        shell.next_theme();
+                        // F2: rinomina nel file manager, altrove tema successivo.
+                        shell.f2();
                         dirty = true;
                     }
                     Some(input::Input::Super) => {
@@ -196,9 +226,10 @@ pub extern "C" fn kmain() -> ! {
                     Some(input::Input::Mouse { dx, dy, left }) => {
                         acc.0 += dx;
                         acc.1 -= dy;
-                        cx = (cx + acc.0 / 2).clamp(0, lw - 1);
-                        cy = (cy + acc.1 / 2).clamp(0, lh - 1);
-                        acc = (acc.0 % 2, acc.1 % 2);
+                        let div = shell.prefs.mouse_div();
+                        cx = (cx + acc.0 / div).clamp(0, lw - 1);
+                        cy = (cy + acc.1 / div).clamp(0, lh - 1);
+                        acc = (acc.0 % div, acc.1 % div);
                         let left_prev_frame = left_prev;
                         if left && !left_prev {
                             shell.press(cx, cy);
@@ -213,6 +244,15 @@ pub extern "C" fn kmain() -> ! {
                     }
                     None => {}
                 }
+                if shell.take_save() {
+                    use storage::Storage;
+                    let mut b = [0u8; PREFS_LEN];
+                    let n = shell.prefs_bytes(&mut b);
+                    let ok = storage::Disk.save(&b[..n]);
+                    shell.saved(ok);
+                    console::puts(if ok { "[ok] impostazioni salvate\n" } else { "[errore] impostazioni non salvate\n" });
+                    dirty = true;
+                }
                 // Un frame per tick: si disegna solo allo scoccare del tick e solo se sporco.
                 let t = timer::now_us();
                 if t >= next_frame {
@@ -224,9 +264,10 @@ pub extern "C" fn kmain() -> ! {
                         g.tick();
                         wilkanoid::render::render(g, f.back_px(), f.w as usize, f.h as usize);
                         f.flush();
-                    } else if dirty {
+                    } else if dirty || shell.animating() {
+                        // Durante l'apertura animata si ridisegna a ogni frame (5 passi in 200 ms).
                         let mut c = f.canvas(shell.theme as usize);
-                        haiku_gui::render::draw(&mut c, &shell);
+                        haiku_gui::render::draw_live(&mut c, &shell);
                         haiku_gui::render::pointer(&mut c, cx, cy);
                         f.flush();
                         bud.record((timer::now_us() - t) as u32);
@@ -259,12 +300,12 @@ pub extern "C" fn kmain() -> ! {
 
 // App di sistema: FILE, terminale, calcolatrice, browser, editor, impostazioni, orologio, lettore. Titoli in maiuscole per il font 3×5.
 static ICONS: [haiku_gui::Icon; 11] = [
-    haiku_gui::Icon { label: "FILE", app: 1, title: "FILE", w: 120, h: 80 },
-    haiku_gui::Icon { label: "TERM", app: 2, title: "TERMINALE", w: 120, h: 80 },
+    haiku_gui::Icon { label: "FILE", app: 1, title: "FILE", w: 300, h: 180 },
+    haiku_gui::Icon { label: "TERM", app: 2, title: "TERMINALE", w: 240, h: 150 },
     haiku_gui::Icon { label: "CALC", app: 3, title: "CALCOLATRICE", w: 80, h: 80 },
     haiku_gui::Icon { label: "WEB", app: 4, title: "BROWSER", w: 120, h: 80 },
     haiku_gui::Icon { label: "EDIT", app: 5, title: "EDITOR", w: 120, h: 80 },
-    haiku_gui::Icon { label: "SET", app: 6, title: "IMPOST", w: 120, h: 80 },
+    haiku_gui::Icon { label: "SET", app: 6, title: "IMPOSTAZIONI", w: 280, h: 170 },
     haiku_gui::Icon { label: "ORA", app: 7, title: "ORA", w: 80, h: 80 },
     haiku_gui::Icon { label: "READ", app: 8, title: "LETTORE", w: 120, h: 80 },
     haiku_gui::Icon { label: "IDE", app: 9, title: "IDE", w: 160, h: 120 },

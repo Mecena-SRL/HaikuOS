@@ -4,7 +4,7 @@ const ALL: &[Arch] = &[Arch::Gba, Arch::Arm64, Arch::X86_64];
 const ARM_X86: &[Arch] = &[Arch::Arm64, Arch::X86_64];
 
 fn m(name: &'static str, archs: &'static [Arch], required: bool, bytes: usize) -> Manifest {
-    Manifest { name, kind: Kind::Gpu, archs, required, bytes, queue_depth: 2 }
+    Manifest { name, kind: Kind::Gpu, archs, required, bytes, queue_depth: 2, deps: &[] }
 }
 
 fn t(arch: Option<Arch>, ram: usize) -> Target {
@@ -90,4 +90,55 @@ fn stop_di_un_driver_non_tocca_gli_altri() {
     ds[1].submit(Request { id: 9, op: 0 }).unwrap();
     tick(&mut ds);
     assert_eq!(ds[1].take_completions().collect::<Vec<_>>(), vec![Completion { id: 9, result: Ok(1) }]);
+}
+
+// ---- dipendenze tra microkernel ----
+
+use haiku_alloc_sim::{cpu::CPU_MANIFEST, crypto::CRYPTO_MANIFEST, memory::MEMORY_MANIFEST};
+use haiku_alloc_sim::{gpu::{GPU_EXTERNAL, GPU_GENERIC}, storage::STORAGE_MANIFEST, swap::SWAP_MANIFEST};
+use haiku_alloc_sim::resource::ordered;
+
+#[test]
+fn ordine_di_attivazione_segue_le_dipendenze() {
+    // Dati apposta in ordine sbagliato: swap prima di storage e crypto, GPU prima della memoria.
+    let ms = [SWAP_MANIFEST, GPU_EXTERNAL, GPU_GENERIC, MEMORY_MANIFEST, STORAGE_MANIFEST, CRYPTO_MANIFEST, CPU_MANIFEST];
+    let p = plan(t(Some(Arch::X86_64), 1 << 20), &ms).unwrap();
+    let order = p.active.as_slice();
+    let pos = |n: &str| order.iter().position(|x| *x == n).unwrap();
+    assert!(pos("cpu-generic") < pos("memory-generic"));
+    assert!(pos("memory-generic") < pos("gpu-generic"));
+    assert!(pos("gpu-generic") < pos("gpu-external"));
+    assert!(pos("storage-generic") < pos("swap-lzss-ascon"));
+    assert!(pos("crypto-ascon") < pos("swap-lzss-ascon"));
+    let names: Vec<_> = ordered(&p, &ms).map(|m| m.name).collect();
+    assert_eq!(names, order);
+    assert!(activate(&ordered(&p, &ms).cloned().collect::<Vec<_>>(), |_| false).is_ok());
+}
+
+#[test]
+fn dipendenza_mancante_bloccante() {
+    let ms = [SWAP_MANIFEST, STORAGE_MANIFEST];
+    assert_eq!(
+        plan(t(Some(Arch::Gba), 1 << 20), &ms),
+        Err(PlanError::MissingDep { name: "swap-lzss-ascon", kind: Kind::Crypto })
+    );
+}
+
+#[test]
+fn nomi_duplicati_rifiutati() {
+    let ms = [m("a", &[Arch::Gba], true, 1), m("a", &[Arch::Gba], true, 1)];
+    assert_eq!(plan(t(Some(Arch::Gba), 100), &ms), Err(PlanError::Duplicate("a")));
+}
+
+#[test]
+fn ciclo_rilevato() {
+    let a = Manifest { name: "a", kind: Kind::Audio, archs: &[Arch::Gba], required: true, bytes: 1, queue_depth: 1, deps: &[Kind::Power] };
+    let b = Manifest { name: "b", kind: Kind::Power, archs: &[Arch::Gba], required: true, bytes: 1, queue_depth: 1, deps: &[Kind::Audio] };
+    assert_eq!(plan(t(Some(Arch::Gba), 100), &[a, b]), Err(PlanError::Cycle));
+}
+
+#[test]
+fn ram_enorme_non_va_in_overflow() {
+    let ms = [m("a", &[Arch::Gba], true, usize::MAX), m("b", &[Arch::Gba], true, usize::MAX)];
+    assert!(matches!(plan(t(Some(Arch::Gba), 100), &ms), Err(PlanError::NotEnoughRam { .. })));
 }

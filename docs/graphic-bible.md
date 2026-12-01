@@ -133,6 +133,12 @@ Decisi con Ivan. Non si applicano al GBA, che resta a finestra piena.
 - Fase 1 (icone, `gui/src/icons.rs`): glifi 16×16 per GBA e x86. Da fare: versione 32×32 x86; `gba/host` screenshot. **Da verificare**.
 - Da verificare su hardware GBA: leggibilità del 3×5 su schermo reale, contrasto T2 su T1, tempi di ridisegno.
 
+- Fase 6 (x86, app di sistema): file manager, terminale, impostazioni; barra di scorrimento sottile senza frecce, campi di testo con riquadro sottile T2, pallini di scelta e interruttore nei soli token; menu dell'app sotto l'icona del titolo (fondo T1, voce scelta T2, scorciatoie T3); maniglia di ridimensionamento (tre tacche T3); apertura morbida in 5 passi. **Da verificare** a schermo reale.
+
+### 11.1 Risoluzione minima
+
+L'interfaccia si progetta da **480×272 punti logici** (prima PSP) verso l'alto (`gui/src/layout.rs`, `SCREEN_MIN_W/H`). Anteprime e screenshot di riferimento: almeno 480×272 più una ad alta risoluzione (es. `design/screens/sys_*_480x272.png` e `_1920x1080.png`). Il GBA (240×160) non è più il riferimento per le schermate: resta target per kernel e logica.
+
 ## 12. Logo
 
 - File: `docs/brand/logo.svg` (vettoriale, sfondo trasparente).

@@ -1,7 +1,9 @@
 //! Disegno della scrivania sopra un `Canvas`. Il canvas ritaglia da solo.
 use crate::layout::*;
 use crate::palette::Tok::{self, T0, T1, T2, T3};
-use crate::apps::{num_str, FILES, LINE_H, TEXT_ROWS, THEME_NAMES, TL};
+use crate::apps::{num_str, FILES, LINE_H, TEXT_ROWS};
+use crate::files::{self as fmui, Mode as FmMode};
+use sysapps::vfs::{Id, ROOT};
 use crate::chess::{self, Outcome};
 
 const PIECE_LETTERS: [&str; 7] = ["", "P", "N", "B", "R", "Q", "K"];
@@ -180,9 +182,349 @@ fn label<C: Canvas>(c: &mut C, x: i32, y: i32, w: i32, s: &str, t: Tok, cols: i3
     }
 }
 
-/// Icona vettoriale di un file (griglia 16×16 di `icon_vec`).
+/// Barra di scorrimento sottile senza frecce (bibbia §13): binario T3, cursore T2.
+/// `total` righe, `shown` visibili, `first` prima visibile. Niente se tutto entra.
+pub fn scrollbar<C: Canvas>(c: &mut C, track: Rect, total: usize, shown: usize, first: usize) {
+    if total <= shown || track.h <= 2 {
+        return;
+    }
+    c.rect_rounded(track, 1, T3);
+    let h = (track.h as usize * shown / total).max(3) as i32;
+    let y = track.y + ((track.h - h) as usize * first / (total - shown).max(1)) as i32;
+    c.rect_rounded(Rect::new(track.x, y.min(track.y + track.h - h), track.w, h), 1, T2);
+}
+
+/// Terminale: scrollback e riga di comando in fondo, cursore a barra T2, barra di scorrimento.
+fn draw_console<C: Canvas>(c: &mut C, s: &Shell, cc: Rect) {
+    let con = &s.con;
+    let rows = (cc.h / LINE_H).max(1) as usize;
+    let total = con.len() + 1;
+    let end = total - con.scroll.min(con.len());
+    let start = end.saturating_sub(rows);
+    let tw = cc.w - 3;
+    let cols = tw / (FONT_W + 1);
+    for (k, idx) in (start..end).enumerate() {
+        let y = cc.y + k as i32 * LINE_H;
+        if idx < con.len() {
+            label(c, cc.x, y, tw, con.line(idx), T0, cols);
+            continue;
+        }
+        let mut pb = [0u8; 24];
+        let p = con.prompt(&s.fs, &mut pb);
+        let rich = c.rich();
+        label(c, cc.x, y, tw, p, T2, cols);
+        let px = cc.x + text_w(rich, p);
+        label(c, px, y, cc.x + tw - px, con.input(), T0, cols - p.len() as i32);
+        let cx = px + text_w(rich, con.input().get(..con.cur).unwrap_or(""));
+        if cx < cc.x + tw {
+            c.fill(Rect::new(cx, y, 1, LINE_H - 1), T2);
+        }
+    }
+    scrollbar(c, Rect::new(cc.x + cc.w - 2, cc.y, 2, cc.h), total, rows, start);
+}
+
+/// Icone vettoriali di file e cartella (griglia 16×16 di `icon_vec`).
 const DOC_ICON: &[(i32, i32, i32, i32)] = &[(3, 1, 10, 14)];
 const DOC_LINES: &[(i32, i32, i32, i32)] = &[(5, 5, 6, 1), (5, 8, 6, 1), (5, 11, 4, 1)];
+const DIR_TAB: &[(i32, i32, i32, i32)] = &[(1, 2, 6, 3)];
+const DIR_BODY: &[(i32, i32, i32, i32)] = &[(1, 4, 14, 10)];
+const GRID_GLYPH: &[(i32, i32, i32, i32)] = &[(2, 2, 5, 5), (9, 2, 5, 5), (2, 9, 5, 5), (9, 9, 5, 5)];
+const LIST_GLYPH: &[(i32, i32, i32, i32)] = &[(2, 3, 12, 2), (2, 7, 12, 2), (2, 11, 12, 2)];
+const UP_GLYPH: &[(i32, i32, i32, i32)] = &[(7, 3, 2, 10), (5, 5, 6, 2), (3, 7, 2, 2), (11, 7, 2, 2)];
+
+/// Icona di un elemento del file system nella cella `r` (quadrata).
+fn fs_icon<C: Canvas>(c: &mut C, r: Rect, dir: bool) {
+    if dir {
+        let col = if c.rich() { Tok::A(1) } else { T2 };
+        c.icon_vec(r, DIR_TAB, col);
+        c.icon_vec(r, DIR_BODY, col);
+    } else {
+        c.icon_vec(r, DOC_ICON, T3);
+        c.icon_vec(r, DOC_LINES, T0);
+    }
+}
+
+/// "12 byte" o "3 elementi" per l'elemento `id`.
+fn size_label<'b>(s: &Shell, id: Id, buf: &'b mut [u8; 32]) -> &'b str {
+    let (n, unit) = if s.fs.is_dir(id) { (s.fs.count(id), " elem.") } else { (s.fs.body(id).len(), " byte") };
+    let mut nb = [0u8; 21];
+    let d = num_str(n as i64, &mut nb);
+    let k = d.len();
+    buf[..k].copy_from_slice(d.as_bytes());
+    buf[k..k + unit.len()].copy_from_slice(unit.as_bytes());
+    core::str::from_utf8(&buf[..k + unit.len()]).unwrap_or("")
+}
+
+/// Campo di testo (bibbia §13): riquadro sottile T2, fondo T1, cursore a barra.
+fn text_field<C: Canvas>(c: &mut C, r: Rect, text: &str, cur: usize) {
+    c.rect_rounded(r, 2, T2);
+    c.rect_rounded(r.inset(1), 1, T1);
+    let rich = c.rich();
+    label(c, r.x + 2, r.y + 1, r.w - 4, text, T0, (r.w - 4) / (FONT_W + 1));
+    let cx = r.x + 2 + text_w(rich, text.get(..cur).unwrap_or(text));
+    if cx < r.x + r.w - 1 {
+        c.fill(Rect::new(cx, r.y + 1, 1, r.h - 2), T2);
+    }
+}
+
+/// Pulsante con etichetta centrata; `focus` lo contorna in T0.
+fn button<C: Canvas>(c: &mut C, r: Rect, text: &str, fill: Tok, focus: bool) {
+    if focus {
+        c.rect_rounded(r.inset(-1), 3, T0);
+    }
+    c.rect_rounded(r, 2, fill);
+    let rich = c.rich();
+    let w = text_w(rich, text);
+    label(c, r.x + (r.w - w).max(0) / 2, r.y + (r.h - LINE_H) / 2 + 1, r.w, text, T0, r.w / (FONT_W + 1));
+}
+
+/// File manager: barra con percorso, lista o griglia, anteprima, stato, finestre di conferma.
+fn draw_files<C: Canvas>(c: &mut C, s: &Shell, cc: Rect) {
+    let fm = &s.fm;
+    let fs = &s.fs;
+    let lay = fmui::layout(cc);
+    let rich = c.rich();
+    // Barra: pulsante su, percorso a pezzi (l'ultimo in T2), lista/griglia.
+    c.rect_rounded(lay.up, 2, if fm.dir == ROOT { T1 } else { T3 });
+    c.icon_vec(lay.up.inset(1), UP_GLYPH, T0);
+    if let FmMode::View { id, .. } = fm.mode {
+        label(c, lay.up.x + lay.up.w + 3, lay.bar.y + 2, lay.bar.w - lay.up.w - 3, fs.name(id), T0, 30);
+    } else {
+        fmui::crumbs(fs, fm.dir, lay.bar, |r, id, name| {
+            c.rect_rounded(r, 2, if id == fm.dir { T2 } else { T3 });
+            label(c, r.x + 2, r.y + 1, r.w - 2, name, T0, r.w / (FONT_W + 1));
+        });
+        c.rect_rounded(lay.view, 2, T3);
+        c.icon_vec(lay.view.inset(1), if fm.grid { LIST_GLYPH } else { GRID_GLYPH }, T0);
+    }
+    c.fill(Rect::new(cc.x, lay.bar.y + lay.bar.h, cc.w, 1), T3);
+
+    if let FmMode::View { id, scroll } = fm.mode {
+        let body = Rect::new(cc.x, lay.list.y, cc.w - 3, cc.y + cc.h - lay.list.y);
+        let rows = (body.h / LINE_H).max(1) as usize;
+        let text = fs.body(id);
+        for (k, line) in text.lines().skip(scroll).take(rows).enumerate() {
+            label(c, body.x, body.y + k as i32 * LINE_H, body.w, line, T0, body.w / (FONT_W + 1));
+        }
+        scrollbar(c, Rect::new(cc.x + cc.w - 2, body.y, 2, body.h), text.lines().count(), rows, scroll);
+        return;
+    }
+
+    let mut ids = [ROOT; fmui::N];
+    let n = fm.entries(fs, &mut ids);
+    if n == 0 {
+        label(c, lay.list.x + 4, lay.list.y + 4, lay.list.w - 8, "cartella vuota", T3, 20);
+    }
+    for (i, &id) in ids[..n].iter().enumerate() {
+        let Some(r) = fmui::item_rect(lay.list, fm.grid, fm.scroll, i) else { continue };
+        let marked = fm.is_marked(id);
+        let cut = fm.cut && fm.clip & (1u64 << (id % 64)) != 0;
+        if i == fm.sel {
+            c.rect_rounded(r, 2, T2);
+        } else if marked {
+            c.rect_rounded(r, 2, T3);
+        }
+        let renaming = matches!(fm.mode, FmMode::Rename { id: rid, .. } if rid == id);
+        if fm.grid {
+            let ic = Rect::new(r.x + (r.w - 16) / 2, r.y + 2, 16, 16);
+            fs_icon(c, ic, fs.is_dir(id));
+            if cut {
+                c.fill(Rect::new(ic.x, ic.y + 15, 16, 1), T0);
+            }
+            let name = fs.name(id);
+            let w = text_w(rich, name).min(r.w - 2);
+            label(c, r.x + (r.w - w) / 2, r.y + 19, r.w - 2, name, T0, (r.w - 2) / (FONT_W + 1));
+        } else {
+            let ic = Rect::new(r.x + 2, r.y + 1, ROW_ICON, ROW_ICON);
+            fs_icon(c, ic, fs.is_dir(id));
+            if marked {
+                c.fill(Rect::new(r.x, r.y + 2, 1, r.h - 4), T0);
+            }
+            let tx = ic.x + ic.w + 3;
+            let mut sb = [0u8; 32];
+            let size = size_label(s, id, &mut sb);
+            let sw = text_w(rich, size);
+            let show_size = r.w > 110;
+            let name_w = r.x + r.w - tx - if show_size { sw + 6 } else { 2 };
+            if !renaming {
+                label(c, tx, r.y + 1, name_w, fs.name(id), if cut { T3 } else { T0 }, name_w / (FONT_W + 1));
+            }
+            if show_size {
+                label(c, r.x + r.w - sw - 3, r.y + 1, sw + 2, size, if i == fm.sel { T0 } else { T3 }, 12);
+            }
+        }
+        if let FmMode::Rename { buf, len, cur, .. } = fm.mode {
+            if renaming {
+                let f = if fm.grid { Rect::new(r.x - 4, r.y + r.h - LINE_H - 2, r.w + 8, LINE_H + 2) } else { Rect::new(r.x + ROW_ICON + 4, r.y, r.w - ROW_ICON - 4, r.h) };
+                text_field(c, f, core::str::from_utf8(&buf[..len]).unwrap_or(""), cur);
+            }
+        }
+    }
+    let total = if fm.grid { n.div_ceil(fmui::grid_cols(lay.list)) } else { n };
+    scrollbar(c, Rect::new(lay.list.x + lay.list.w - 2, lay.list.y, 2, lay.list.h), total, fmui::visible_rows(lay.list, fm.grid), fm.scroll);
+
+    // Anteprima: icona grande, nome, tipo e misura, prime righe del testo.
+    if let Some(p) = lay.preview {
+        c.fill(Rect::new(p.x - 2, p.y, 1, p.h), T3);
+        if let Some(id) = fm.current(fs) {
+            let ic = Rect::new(p.x + 2, p.y + 2, 24, 24);
+            fs_icon(c, ic, fs.is_dir(id));
+            label(c, ic.x + 27, p.y + 4, p.w - 31, fs.name(id), T0, 20);
+            let mut sb = [0u8; 32];
+            let what = if fs.is_dir(id) { "cartella" } else { "testo" };
+            label(c, ic.x + 27, p.y + 4 + LINE_H, p.w - 31, what, T3, 20);
+            label(c, ic.x + 27, p.y + 4 + 2 * LINE_H, p.w - 31, size_label(s, id, &mut sb), T3, 20);
+            let ty = p.y + 30 + LINE_H;
+            c.fill(Rect::new(p.x + 2, ty - 3, p.w - 4, 1), T3);
+            let rows = ((p.y + p.h - ty) / LINE_H).max(0) as usize;
+            if fs.is_dir(id) {
+                let mut kids = [ROOT; fmui::N];
+                let k = fs.list(id, &mut kids);
+                for (j, &kid) in kids[..k].iter().take(rows).enumerate() {
+                    let y = ty + j as i32 * LINE_H;
+                    fs_icon(c, Rect::new(p.x + 2, y, LINE_H - 1, LINE_H - 1), fs.is_dir(kid));
+                    label(c, p.x + 3 + LINE_H, y, p.w - LINE_H - 5, fs.name(kid), T0, 20);
+                }
+            } else {
+                for (j, line) in fs.body(id).lines().take(rows).enumerate() {
+                    label(c, p.x + 2, ty + j as i32 * LINE_H, p.w - 4, line, T0, p.w / (FONT_W + 1));
+                }
+            }
+        }
+    }
+
+    // Stato: messaggio, oppure numero di elementi e segnati; appunti a destra.
+    c.fill(Rect::new(cc.x, lay.status.y - 1, cc.w, 1), T3);
+    let mut sb = [0u8; 48];
+    let msg = fm.message();
+    let left = if !msg.is_empty() {
+        msg
+    } else {
+        let mut nb = [0u8; 21];
+        let mut k = 0;
+        for part in [num_str(n as i64, &mut nb), " elementi"] {
+            sb[k..k + part.len()].copy_from_slice(part.as_bytes());
+            k += part.len();
+        }
+        if fm.marked_count() > 0 {
+            let mut mb = [0u8; 21];
+            for part in [", ", num_str(fm.marked_count() as i64, &mut mb), " segnati"] {
+                sb[k..k + part.len()].copy_from_slice(part.as_bytes());
+                k += part.len();
+            }
+        }
+        core::str::from_utf8(&sb[..k]).unwrap_or("")
+    };
+    label(c, lay.status.x, lay.status.y, lay.status.w * 2 / 3, left, T0, 40);
+    if fm.clip != 0 {
+        let t = if fm.cut { "da spostare" } else { "negli appunti" };
+        let w = text_w(rich, t);
+        label(c, lay.status.x + lay.status.w - w - 1, lay.status.y, w + 1, t, T2, 14);
+    }
+
+    // Conferma di eliminazione, sopra a tutto.
+    if let FmMode::Confirm { targets, yes } = fm.mode {
+        let (b, no, ok) = fmui::confirm_rects(cc);
+        c.rect_rounded(b.inset(-1), CORNER, T0);
+        c.rect_rounded(b, CORNER, T1);
+        let mut nb = [0u8; 21];
+        let mut q = [0u8; 40];
+        let mut k = 0;
+        for part in ["Eliminare ", num_str(targets.count_ones() as i64, &mut nb), if targets.count_ones() == 1 { " elemento?" } else { " elementi?" }] {
+            q[k..k + part.len()].copy_from_slice(part.as_bytes());
+            k += part.len();
+        }
+        label(c, b.x + 4, b.y + 4, b.w - 8, core::str::from_utf8(&q[..k]).unwrap_or(""), T0, 30);
+        label(c, b.x + 4, b.y + 4 + LINE_H, b.w - 8, "Non si puo' annullare.", T3, 30);
+        button(c, no, "Annulla", T3, !yes);
+        button(c, ok, "Elimina", if rich { Tok::A(11) } else { T2 }, yes);
+    }
+}
+
+/// Impostazioni: colonna dei pannelli, righe del pannello, stato e pulsante Salva.
+fn draw_settings<C: Canvas>(c: &mut C, s: &Shell, cc: Rect) {
+    use crate::settings::{self as st, RowKind};
+    let set = &s.set;
+    let l = s.prefs.lang;
+    let lay = st::layout(cc);
+    let rich = c.rich();
+    // Colonna: pannello scelto in T2 (T3 se il fuoco è sulle righe).
+    for (i, (it, en)) in st::PANELS.iter().enumerate() {
+        let r = st::side_row(&lay, i);
+        if i == set.panel {
+            c.rect_rounded(r, 2, if set.inside { T3 } else { T2 });
+        }
+        label(c, r.x + 3, r.y + 2, r.w - 4, st::tr(l, it, en), T0, r.w / (FONT_W + 1));
+    }
+    c.fill(Rect::new(lay.side.x + lay.side.w + 1, lay.side.y, 1, lay.side.h), T3);
+    let (it, en) = st::PANELS[set.panel];
+    if rich {
+        c.vtext(lay.title.x, lay.title.y + 1, LINE_H, st::tr(l, it, en), T0);
+    } else {
+        c.text(lay.title.x, lay.title.y + 2, st::tr(l, it, en), T0);
+    }
+    c.fill(Rect::new(lay.title.x, lay.title.y + lay.title.h, lay.title.w, 1), T3);
+    let n = st::rows(set.panel);
+    for i in 0..n {
+        let Some(r) = st::list_row(&lay, set.scroll, i) else { continue };
+        let mut buf = [0u8; 40];
+        let row = st::row(&s.prefs, s.theme, &s.sys, set.panel, i, &mut buf);
+        if set.inside && i == set.row {
+            c.rect_rounded(r, 2, T2);
+        }
+        let mut x = r.x + 3;
+        if let RowKind::Choice(on) = row.kind {
+            // Pallino di scelta: anello T0, pieno se attivo.
+            let d = Rect::new(r.x + 2, r.y + (r.h - 7) / 2, 7, 7);
+            c.rect_rounded(d, 3, T0);
+            c.rect_rounded(d.inset(1), 2, if on { T0 } else { T1 });
+            if on {
+                c.rect_rounded(d.inset(2), 1, T2);
+            }
+            x = d.x + d.w + 3;
+        }
+        let ink = if row.kind == RowKind::Info { T3 } else { T0 };
+        let vw = text_w(rich, row.value);
+        label(c, x, r.y + 2, r.x + r.w - x - vw - 6, row.label, if set.inside && i == set.row { T0 } else { ink }, 24);
+        match (row.kind, set.edit) {
+            (RowKind::Field, Some((b, len, cur))) => {
+                let f = Rect::new(r.x + r.w / 2, r.y + 1, r.w / 2 - 2, r.h - 2);
+                text_field(c, f, core::str::from_utf8(&b[..len]).unwrap_or(""), cur);
+            }
+            (RowKind::Field, None) => {
+                let f = Rect::new(r.x + r.w / 2, r.y + 1, r.w / 2 - 2, r.h - 2);
+                c.rect_rounded(f, 2, T3);
+                c.rect_rounded(f.inset(1), 1, T1);
+                label(c, f.x + 2, f.y + 1, f.w - 4, row.value, T0, f.w / (FONT_W + 1));
+            }
+            (RowKind::Value, _) if s.set.panel == st::P_SCREEN && i == 0 => {
+                // Interruttore: pista arrotondata, pomello a destra se attivo.
+                let sw = Rect::new(r.x + r.w - 20, r.y + 2, 16, r.h - 4);
+                let on = s.prefs.anim;
+                c.rect_rounded(sw, sw.h / 2, if on { T2 } else { T3 });
+                let k = sw.h - 2;
+                c.rect_rounded(Rect::new(if on { sw.x + sw.w - k - 1 } else { sw.x + 1 }, sw.y + 1, k, k), k / 2, T1);
+            }
+            _ => label(c, r.x + r.w - vw - 3, r.y + 2, vw + 2, row.value, ink, 20),
+        }
+    }
+    let vis = (lay.list.h / st::ROW_H).max(1) as usize;
+    scrollbar(c, Rect::new(lay.list.x + lay.list.w - 2, lay.list.y, 2, lay.list.h), n, vis, set.scroll);
+    if set.panel == st::P_THEME {
+        // Anteprima dei quattro token del tema attivo.
+        let y = lay.list.y + n as i32 * st::ROW_H + 4;
+        for (k, t) in [T0, T1, T2, T3].into_iter().enumerate() {
+            let r = Rect::new(lay.list.x + 3 + k as i32 * 14, y, 12, 12);
+            c.rect_rounded(r.inset(-1), 3, T0);
+            c.rect_rounded(r, 2, t);
+        }
+    }
+    label(c, lay.status.x, lay.status.y + 2, lay.status.w, set.status(l), if set.note >= 2 { T2 } else { T3 }, 30);
+    button(c, lay.save, st::tr(l, "Salva", "Save"), if set.dirty { T2 } else { T3 }, false);
+}
+
+/// Lato dell'icona nelle righe della lista dei file.
+const ROW_ICON: i32 = fmui::ROW_H - 2;
 
 /// Contenuto di una finestra: stato vero per FILE, TERM, CALC; testo statico per le altre.
 fn draw_app<C: Canvas>(c: &mut C, s: &Shell, app: u8, cc: Rect) {
@@ -190,49 +532,8 @@ fn draw_app<C: Canvas>(c: &mut C, s: &Shell, app: u8, cc: Rect) {
     let rows = (cc.h / LINE_H).max(0) as usize;
     let row_y = |k: usize| cc.y + k as i32 * LINE_H;
     match app {
-        1 if s.files.open => {
-            let (_, body) = s.files_list[s.files.sel];
-            for (k, line) in body.lines().take(rows).enumerate() {
-                label(c, cc.x, row_y(k), cc.w, line, T0, cols);
-            }
-        }
-        1 => {
-            for (k, (name, _)) in s.files_list.iter().enumerate() {
-                if k == s.files.sel {
-                    c.rect_rounded(Rect::new(cc.x + 1, row_y(k), cc.w - 2, LINE_H), 2, T2);
-                }
-                let mut x = cc.x + 1;
-                if c.rich() {
-                    let cell = Rect::new(x + 1, row_y(k), LINE_H - 2, LINE_H - 2);
-                    c.icon_vec(cell, DOC_ICON, T1);
-                    c.icon_vec(cell, DOC_LINES, T0);
-                    x = cell.x + cell.w + 2;
-                }
-                label(c, x, row_y(k) + 1, cc.x + cc.w - x, name, T0, cols);
-            }
-        }
-        2 => {
-            // Ultime righe di storico, poi il prompt con il cursore.
-            let t = &s.term;
-            let total = t.hn + 1;
-            for (k, idx) in (total.saturating_sub(rows)..total).enumerate() {
-                if idx < t.hn {
-                    let line = core::str::from_utf8(&t.hist[idx][..t.hl[idx]]).unwrap_or("");
-                    label(c, cc.x, row_y(k), cc.w, line, T0, cols);
-                } else {
-                    // Prompt ": " e cursore come blocco T2 (il font non ha il trattino basso).
-                    let mut p = [0u8; TL + 2];
-                    p[..2].copy_from_slice(b": ");
-                    p[2..2 + t.len].copy_from_slice(&t.line[..t.len]);
-                    let line = core::str::from_utf8(&p[..2 + t.len]).unwrap_or("");
-                    label(c, cc.x, row_y(k), cc.w, line, T0, cols);
-                    let cx = cc.x + text_w(c.rich(), line);
-                    if cx + FONT_W <= cc.x + cc.w {
-                        c.rect_rounded(Rect::new(cx, row_y(k), FONT_W, FONT_H), 1, T2);
-                    }
-                }
-            }
-        }
+        1 => draw_files(c, s, cc),
+        2 => draw_console(c, s, cc),
         3 => {
             // Display T2 con cifre T0; tasti 4×5 arrotondati (T1), etichetta vettoriale.
             let mut buf = [0u8; 21];
@@ -311,11 +612,7 @@ fn draw_app<C: Canvas>(c: &mut C, s: &Shell, app: u8, cc: Rect) {
                 }
             }
         }
-        6 => {
-            // Titolo vettoriale, poi la scelta del tema come menu (riga selezionata in T2).
-            c.vtext(cc.x, cc.y, 7, "TEMA", T2);
-            c.menu(Rect::new(cc.x, cc.y + 9, cc.w, MENU_ROW * THEME_NAMES.len() as i32), &THEME_NAMES, s.theme as usize % 3);
-        }
+        6 => draw_settings(c, s, cc),
         7 => {
             // Quadrante analogico (ore e minuti) a sinistra, orario digitale a destra.
             let b = &s.clock;
@@ -500,6 +797,13 @@ pub fn draw<C: Canvas>(c: &mut C, s: &Shell) {
     draw_motion(c, s, &STILL);
 }
 
+/// Come `draw`, con le animazioni della scrivania nell'istante di `Shell::tick` (apertura delle finestre).
+pub fn draw_live<C: Canvas>(c: &mut C, s: &Shell) {
+    let mut dy = [0; crate::wm::MAX_WIN];
+    s.motion(&mut dy);
+    draw_motion(c, s, &Motion { win_dy: &dy, sel: None });
+}
+
 /// Come `draw`, con finestre e selettore spostati da `m` (apertura, chiusura, scorrimento).
 pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
     c.fill(Rect::new(0, 0, s.w, s.h), T0);
@@ -585,7 +889,8 @@ pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
             tb.x + 2
         };
         let cols = (min_button(f).x - tx - 4) / (FONT_W + 1);
-        c.text(tx, tb.y + (TITLE_H - FONT_H) / 2, clip(w.title, cols), T0);
+        let mut tbuf = [0u8; 48];
+        c.text(tx, tb.y + (TITLE_H - FONT_H) / 2, clip(s.title(i, &mut tbuf), cols), T0);
         let (cl, mx, mn) = if rich { (Tok::A(11), Tok::A(10), Tok::A(9)) } else { (T0, T0, T0) };
         c.rect_rounded(close_button(f), CLOSE / 2, cl);
         c.rect_rounded(max_button(f), CLOSE / 2, mx);
@@ -599,11 +904,43 @@ pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
         }
         c.rect_rounded(body(f), CORNER, T1);
         draw_app(c, s, w.app, content(f));
+        if !w.max && Some(i) == active {
+            // Maniglia di ridimensionamento: tre tacche diagonali T3 nell'angolo.
+            let g = resize_grip(f);
+            for k in 0..3 {
+                c.fill(Rect::new(g.x + g.w - 2 - 2 * k, g.y + g.h - 2, 1, 1), T3);
+                c.fill(Rect::new(g.x + g.w - 2, g.y + g.h - 2 - 2 * k, 1, 1), T3);
+            }
+        }
         if c.rounded() && !c.smooth() {
             round_corners(c, f);
         }
     }
 
+    // Menu dell'app attiva: voci a sinistra, scorciatoie a destra in T3, voce scelta in T2.
+    if let (Some(sel), Some(i)) = (s.amenu, active) {
+        if let Some(w) = s.wm.get(i) {
+            let dy = m.win_dy.get(i).copied().unwrap_or(0);
+            let f = Rect::new(w.frame.x, w.frame.y + dy, w.frame.w, w.frame.h);
+            let items = crate::appmenu::items(w.app);
+            let r = app_menu_rect(f, items.len());
+            let rich = c.rich();
+            c.rect_rounded(r.inset(-1), 3, T0);
+            c.rect_rounded(r, 2, T1);
+            for (k, (name, keys, _)) in items.iter().enumerate() {
+                let row = Rect::new(r.x + 1, r.y + 1 + k as i32 * MENU_ROW, r.w - 2, MENU_ROW);
+                if k == sel {
+                    c.rect_rounded(row, 2, T2);
+                }
+                let ty = row.y + (MENU_ROW - LINE_H) / 2 + 1;
+                let kw = text_w(rich, keys);
+                label(c, row.x + 3, ty, row.w - kw - 8, name, T0, 16);
+                if !keys.is_empty() {
+                    label(c, row.x + row.w - kw - 3, ty, kw + 2, keys, if k == sel { T0 } else { T3 }, 8);
+                }
+            }
+        }
+    }
     notice(c, s);
     // Menu applicazioni: riga di ricerca, poi le voci che corrispondono; in cima a tutto.
     if s.menu {
@@ -612,7 +949,7 @@ pub fn draw_motion<C: Canvas>(c: &mut C, s: &Shell, m: &Motion<'_>) {
         c.fill(r, T3);
         c.fill(r.inset(1), T1);
         let ry = |k: i32| BAR_H + k * MENU_ROW + (MENU_ROW - FONT_H) / 2;
-        let q = if s.qlen == 0 { "CERCA" } else { s.query() };
+        let q = if s.qlen == 0 { crate::settings::tr(s.prefs.lang, "CERCA", "SEARCH") } else { s.query() };
         c.text(r.x + 3, ry(0), q, T0);
         for k in 0..rows {
             let Some(i) = s.nth_match(k) else { break };

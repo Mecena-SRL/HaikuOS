@@ -1,5 +1,6 @@
 //! Tastiera e mouse PS/2 in polling (niente IRQ). La decodifica sta in `haiku-ps2` (testata sull'host).
-//! Mappa tasti: frecce = croce, Tab = cambia finestra, F4 = chiudi, Win = menu.
+//! Mappa tasti: frecce = croce, Alt+Tab = cambia finestra, F4 = chiudi, Win = menu.
+//! Tab, Canc e Ctrl+lettera arrivano come caratteri (Tab: completamento; da solo cambia finestra se l'app non lo usa).
 //! Lettere, cifre, spazio, Invio, Esc e Backspace arrivano come caratteri (ch).
 //! Mouse: pacchetti di 3 byte; il tasto sinistro è il click e il trascinamento.
 use crate::io::{inb, outb};
@@ -80,6 +81,11 @@ impl Ps2 {
                     Nav::Right => Key::Right,
                     Nav::Tab => Key::Select,
                     Nav::F4 => Key::B,
+                    Nav::Home => Key::Home,
+                    Nav::End => Key::End,
+                    Nav::PgUp => Key::PgUp,
+                    Nav::PgDn => Key::PgDn,
+                    Nav::F10 => Key::Menu,
                     Nav::F3 => unreachable!(),
                 }),
                 ch: 0,

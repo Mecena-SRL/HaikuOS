@@ -15,6 +15,12 @@ pub enum Nav {
     F4,
     /// F3: apre o chiude Wilkanoid.
     F3,
+    Home,
+    End,
+    PgUp,
+    PgDn,
+    /// F10: menu dell'app attiva.
+    F10,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,11 +41,13 @@ pub struct Decoder {
     n: usize,
     e0: bool,
     shift: bool,
+    ctrl: bool,
+    alt: bool,
 }
 
 impl Decoder {
     pub const fn new() -> Self {
-        Self { pkt: [0; 3], n: 0, e0: false, shift: false }
+        Self { pkt: [0; 3], n: 0, e0: false, shift: false, ctrl: false, alt: false }
     }
 
     /// Un byte dalla tastiera (set 1). `None` se il byte non produce un evento.
@@ -59,6 +67,18 @@ impl Decoder {
             self.shift = false;
             return None;
         }
+        // Ctrl (sinistro 1D, destro E0 1D) e Alt (38, AltGr E0 38): solo stato.
+        match b & 0x7F {
+            0x1D => {
+                self.ctrl = b & 0x80 == 0;
+                return None;
+            }
+            0x38 => {
+                self.alt = b & 0x80 == 0;
+                return None;
+            }
+            _ => {}
+        }
         if b & 0x80 != 0 {
             return None; // rilascio
         }
@@ -72,18 +92,28 @@ impl Decoder {
                 0x50 => Nav::Down,
                 0x4B => Nav::Left,
                 0x4D => Nav::Right,
+                0x47 => Nav::Home,
+                0x4F => Nav::End,
+                0x49 => Nav::PgUp,
+                0x51 => Nav::PgDn,
+                0x53 => return Some(Ev::Char(DEL)),
                 _ => return None,
             };
             return Some(Ev::Nav(nav));
         }
         match b {
-            0x0F => return Some(Ev::Nav(Nav::Tab)),
+            // Alt+Tab cambia finestra; Tab da solo è un carattere (completamento, campi).
+            0x0F if self.alt => return Some(Ev::Nav(Nav::Tab)),
+            0x0F => return Some(Ev::Char(TAB)),
             0x3E => return Some(Ev::Nav(Nav::F4)),
             0x3D => return Some(Ev::Nav(Nav::F3)),
+            0x44 => return Some(Ev::Nav(Nav::F10)),
             _ => {}
         }
         match ascii(b, self.shift) {
             0 => None,
+            // Ctrl+lettera: codice di controllo ASCII (Ctrl+C = 0x03, Ctrl+V = 0x16...).
+            ch if self.ctrl && ch.is_ascii_alphabetic() => Some(Ev::Char(ch & 0x1F)),
             ch => Some(Ev::Char(ch)),
         }
     }
@@ -110,26 +140,46 @@ impl Decoder {
     }
 }
 
+/// Tab e Canc come caratteri.
+pub const TAB: u8 = 0x09;
+pub const DEL: u8 = 0x7F;
+
 /// Carattere di un tasto del set 1 (layout US); 0 se non è stampabile né di controllo utile.
 fn ascii(sc: u8, shift: bool) -> u8 {
+    const ROW1: &[u8; 13] = b"1234567890-=\0";
+    const ROW1_S: &[u8; 12] = b"!@#$%^&*()_+";
+    let _ = ROW1;
+    let pick = |plain: u8, shifted: u8| if shift { shifted } else { plain };
     match sc {
         0x01 => 0x1B,                      // Esc
-        0x09 if shift => b'*',
+        0x02..=0x0B if shift => ROW1_S[(sc - 0x02) as usize],
         0x02..=0x0A => b'1' + (sc - 0x02), // 1..9
         0x0B => b'0',
-        0x0C => b'-',
-        0x0D if shift => b'+',
-        0x0D => b'=',
+        0x0C => pick(b'-', b'_'),
+        0x0D => pick(b'=', b'+'),
         0x3F => 0x05,                      // F5: esegue lo script nell'editor
-        0x35 => b'/',
         0x0E => 0x08,                      // Backspace
         0x1C => 0x0D,                      // Invio
-        0x10..=0x19 => b"qwertyuiop"[(sc - 0x10) as usize],
-        0x1E..=0x26 => b"asdfghjkl"[(sc - 0x1E) as usize],
-        0x2C..=0x32 => b"zxcvbnm"[(sc - 0x2C) as usize],
+        0x10..=0x19 => letter(b"qwertyuiop"[(sc - 0x10) as usize], shift),
+        0x1A => pick(b'[', b'{'),
+        0x1B => pick(b']', b'}'),
+        0x1E..=0x26 => letter(b"asdfghjkl"[(sc - 0x1E) as usize], shift),
+        0x27 => pick(b';', b':'),
+        0x28 => pick(b'\'', b'"'),
+        0x29 => pick(b'`', b'~'),
+        0x2B => pick(b'\\', b'|'),
+        0x2C..=0x32 => letter(b"zxcvbnm"[(sc - 0x2C) as usize], shift),
+        0x33 => pick(b',', b'<'),
+        0x34 => pick(b'.', b'>'),
+        0x35 => pick(b'/', b'?'),
+        0x37 => b'*',                      // tastierino
         0x39 => b' ',
         _ => 0,
     }
+}
+
+fn letter(c: u8, shift: bool) -> u8 {
+    if shift { c.to_ascii_uppercase() } else { c }
 }
 
 /// Sorgente di byte PS/2. Adattatori: porta 0x60 nel kernel, slice registrato nei test host.
@@ -176,7 +226,7 @@ mod tests {
         assert_eq!(d.key(0xE0), None);
         assert_eq!(d.key(0x5B), Some(Ev::Super));
         assert_eq!(d.key(0x3C), Some(Ev::Theme));
-        assert_eq!(d.key(0x0F), Some(Ev::Nav(Nav::Tab)));
+        assert_eq!(d.key(0x0F), Some(Ev::Char(TAB)));
         assert_eq!(d.key(0x3E), Some(Ev::Nav(Nav::F4)));
         assert_eq!(d.key(0x3D), Some(Ev::Nav(Nav::F3)));
         assert_eq!(d.key(0x1C), Some(Ev::Char(0x0D)));
@@ -193,5 +243,37 @@ mod tests {
         assert_eq!(d.mouse(0x38), None);
         assert_eq!(d.mouse(0xFE), None);
         assert_eq!(d.mouse(0xFD), Some(Ev::Mouse { dx: -2, dy: -3, left: false }));
+    }
+
+    #[test]
+    fn ctrl_alt_e_tasti_di_navigazione() {
+        let mut d = Decoder::new();
+        assert_eq!(d.key(0x1D), None); // Ctrl giù
+        assert_eq!(d.key(0x2E), Some(Ev::Char(0x03))); // Ctrl+C
+        assert_eq!(d.key(0x9D), None); // Ctrl su
+        assert_eq!(d.key(0x2E), Some(Ev::Char(b'c')));
+        assert_eq!(d.key(0x38), None); // Alt giù
+        assert_eq!(d.key(0x0F), Some(Ev::Nav(Nav::Tab)));
+        assert_eq!(d.key(0xB8), None);
+        for (sc, nav) in [(0x47, Nav::Home), (0x4F, Nav::End), (0x49, Nav::PgUp), (0x51, Nav::PgDn)] {
+            assert_eq!(d.key(0xE0), None);
+            assert_eq!(d.key(sc), Some(Ev::Nav(nav)));
+        }
+        assert_eq!(d.key(0xE0), None);
+        assert_eq!(d.key(0x53), Some(Ev::Char(DEL)));
+        assert_eq!(d.key(0x44), Some(Ev::Nav(Nav::F10)));
+    }
+
+    #[test]
+    fn simboli_con_e_senza_shift() {
+        let mut d = Decoder::new();
+        assert_eq!(d.key(0x34), Some(Ev::Char(b'.')));
+        assert_eq!(d.key(0x35), Some(Ev::Char(b'/')));
+        assert_eq!(d.key(0x0C), Some(Ev::Char(b'-')));
+        d.key(0x2A);
+        assert_eq!(d.key(0x0C), Some(Ev::Char(b'_')));
+        assert_eq!(d.key(0x1E), Some(Ev::Char(b'A')));
+        assert_eq!(d.key(0x02), Some(Ev::Char(b'!')));
+        assert_eq!(d.key(0x09), Some(Ev::Char(b'*')));
     }
 }
