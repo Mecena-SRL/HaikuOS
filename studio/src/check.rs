@@ -87,6 +87,7 @@ pub fn check(p: &Project) -> Vec<Issue> {
         }
     }
     reach(&mut c);
+    audio(&mut c);
     c.out
 }
 
@@ -214,6 +215,43 @@ fn script(c: &mut Ck, w: &str, s: &Script) {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// Musica ed effetti: avvisi (il gioco funziona lo stesso, muto) per id sconosciuti.
+fn audio(c: &mut Ck) {
+    let p = c.p;
+    let pre = crate::format::parse(crate::presets::AUDIO).unwrap_or_default();
+    let song = |id: &str| id.is_empty() || get(&p.songs, id).is_some() || get(&pre.songs, id).is_some();
+    let sound = |id: &str| get(&p.sounds, id).is_some() || get(&pre.sounds, id).is_some();
+    if !song(&p.game.battle_music) {
+        c.warn("game", format!("battlemusic: la canzone '{}' non esiste", p.game.battle_music));
+    }
+    for m in &p.maps {
+        if !song(&m.music) {
+            c.warn(&format!("map {}", m.id), format!("music: la canzone '{}' non esiste", m.music));
+        }
+    }
+    for (kw, v) in [("event", &p.events), ("cutscene", &p.cutscenes)] {
+        for sc in v {
+            for cmd in &sc.cmds {
+                match cmd {
+                    Cmd::Music(m) if !song(m) => c.warn(&format!("{kw} {}", sc.id), format!("music: la canzone '{m}' non esiste")),
+                    Cmd::Sound(m) if !sound(m) => c.warn(&format!("{kw} {}", sc.id), format!("sound: l'effetto '{m}' non esiste")),
+                    _ => {}
+                }
+            }
+        }
+    }
+    for s in &p.songs {
+        for (i, t) in s.tracks.iter().enumerate() {
+            if let Some(bad) = t.notes.split_whitespace().find(|w| crate::synth::step_code(w).is_none()) {
+                c.warn(&format!("song {}", s.id), format!("traccia {}: '{bad}' non è una nota (C4, D#3, Bb2), '.' o '-'", i + 1));
+            }
+        }
+        if s.tracks.len() > crate::synth::MUSIC_VOICES {
+            c.warn(&format!("song {}", s.id), format!("{} tracce: suonano solo le prime {}", s.tracks.len(), crate::synth::MUSIC_VOICES));
         }
     }
 }
@@ -371,6 +409,19 @@ end
         // b raggiunta da porta, c no; win raggiunto via npc -> parla -> play fine.
         assert!(has(&v, Level::Warn, "map c", "irraggiungibile"));
         assert!(!v.iter().any(|i| i.where_ == "map b" || i.msg.contains("finale")));
+    }
+
+    #[test]
+    fn audio_warnings() {
+        let mut p = crate::format::parse(&crate::presets::starter("T")).unwrap();
+        crate::format::merge(&mut p, "song s \"S\" bpm=100\n  track square vol=8 \"C4 H4 -\"\nend\nevent e\n  music nulla\n  sound boh\n  sound colpo\n  music battaglia\nend\n").unwrap();
+        p.maps[0].music = "villaggio".into();
+        let v = check(&p);
+        assert!(has(&v, Level::Warn, "song s", "'H4'"));
+        assert!(has(&v, Level::Warn, "event e", "'nulla'"));
+        assert!(has(&v, Level::Warn, "event e", "'boh'"));
+        assert!(!has(&v, Level::Warn, "event e", "'colpo'") && !has(&v, Level::Warn, "event e", "'battaglia'"));
+        assert!(!v.iter().any(|i| i.to_string().contains("villaggio")));
     }
 
     #[test]
