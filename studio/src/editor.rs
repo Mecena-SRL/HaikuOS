@@ -2047,7 +2047,7 @@ impl Editor {
     pub fn pre_list(&self) -> Vec<(String, String)> {
         match SECTIONS[self.sec].1 {
             "look" => presets::LOOKS.iter().map(|l| (l.id.to_string(), cap(l.id))).collect(),
-            "actor" => presets::LOOKS.iter().filter(|l| l.shape == "umano").map(|l| (l.id.to_string(), cap(l.id))).collect(),
+            "actor" => presets::LOOKS.iter().filter(|l| l.shape == "umano" || l.shape == "mascotte").map(|l| (l.id.to_string(), cap(l.id))).collect(),
             "game" => Vec::new(),
             k => ids(&self.db, k),
         }
@@ -2060,6 +2060,11 @@ impl Editor {
             "look" => {
                 let id = fresh(&self.proj, kind, &format!("mio_{pid}"));
                 (id.clone(), format!("look {id} base={pid}\n"))
+            }
+            // Mascotte: la voce della bibbia con le schede (se l'id è libero).
+            "actor" if self.proj.actor(&pid).is_none() && crate::mascots::get(&pid).is_some() => {
+                let m = format::parse(presets::MASCOTS).unwrap_or_default();
+                (pid.clone(), format::entry(&m, kind, &pid).unwrap_or_default())
             }
             "actor" => {
                 let id = fresh(&self.proj, kind, &pid);

@@ -1278,7 +1278,14 @@ fn draw_bible<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, a: Rect) 
     let mut glow = Path::new();
     glow.ellipse((pr.x + pr.w / 2) as f32, (pr.y + pr.h - pr.h / 8) as f32, pr.w as f32 * 0.3, pr.h as f32 * 0.04, false);
     glow.fill(s, 0x000000, 90);
-    art::figure(s, p, &x.look, Dir::Down, false, pr.x + pr.w / 2, pr.y + pr.h - pr.h / 8, pr.h * 2 / 3);
+    // Mascotte: ritratto grande in alto e figura intera sotto.
+    if crate::mascots::find(p, &x.look).is_some() && pr.h > pr.w {
+        crate::mascots::portrait(s, p, &x.look, crate::mascots::Umore::Normale, pr.x + u / 2, pr.y + u / 2, pr.w - u);
+        let fh = (pr.h - pr.w - pr.h / 8 + u).clamp(u, pr.w * 2 / 3);
+        art::figure(s, p, &x.look, Dir::Down, false, pr.x + pr.w / 2, pr.y + pr.h - pr.h / 8, fh);
+    } else {
+        art::figure(s, p, &x.look, Dir::Down, false, pr.x + pr.w / 2, pr.y + pr.h - pr.h / 8, pr.h * 2 / 3);
+    }
     let tx = pr.x + pr.w + u * 2;
     let tw = a.x + a.w - tx - u;
     let mut y = a.y + u;

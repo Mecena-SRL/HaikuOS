@@ -251,6 +251,8 @@ fn dialog<S: Surface>(s: &mut S, g: &Play, k: Ui, w: i32, h: i32, who: &str, tex
     let Ui { t, u, size, lh, gap } = k;
     let bw = (w - 2 * u).min(u * 44);
     let bx = (w - bw) / 2;
+    // "Nome:felice": espressione del ritratto delle mascotte.
+    let (who, mood) = crate::mascots::split_mood(who);
     // Ritratto solo se lascia almeno una ventina di lettere per riga.
     let look = speaker_look(g, who).filter(|_| bw > size * 14);
     let ps = (u * 5).min(lh * 3);
@@ -262,7 +264,9 @@ fn dialog<S: Surface>(s: &mut S, g: &Play, k: Ui, w: i32, h: i32, who: &str, tex
     let by = h - bh - gap;
     style::window(s, t, bx, by, bw, bh);
     if let Some(l) = look {
-        art::portrait(s, &g.proj, l, bx + u, by + u, ps);
+        if !crate::mascots::portrait(s, &g.proj, l, mood, bx + u, by + u, ps) {
+            art::portrait(s, &g.proj, l, bx + u, by + u, ps);
+        }
     }
     let mut y = by + u;
     let x = bx + u + px;
