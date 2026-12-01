@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "chess"
+version = "0.2.0"
+dependencies = [
+ "haiku-gui",
+]
+
+[[package]]
 name = "haiku-engine"
 version = "0.1.0"
 
@@ -18,6 +25,7 @@ dependencies = [
 name = "haiku-kernel"
 version = "0.1.0"
 dependencies = [
+ "chess",
  "haiku-gui",
  "haiku-memcore",
  "haiku-mk",

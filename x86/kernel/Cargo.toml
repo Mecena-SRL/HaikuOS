@@ -11,6 +11,7 @@ haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
 haiku-mk = { path = "../../mk" }
 wilkanoid = { path = "../../games/wilkanoid" }
+chess = { path = "../../games/chess", default-features = false }
 napoletane = { path = "../../games/napoletane" }
 haiku-ps2 = { path = "../../ps2" }
 
