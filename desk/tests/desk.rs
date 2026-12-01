@@ -1,0 +1,191 @@
+//! Test della scrivania configurata: configuratore, finestre, scrivanie, file, input, disegno.
+use haiku_desk::app::AppKind;
+use haiku_desk::apps::calc::{eval, fmt_num};
+use haiku_desk::config::{self, ButtonStyle, Config, DockPos, Switcher, TitleAlign};
+use haiku_desk::fs::{Fs, Kind};
+use haiku_desk::geom::Rect;
+use haiku_desk::input::{Event, Key, Mods, Ps2};
+use haiku_desk::{Desk, Overlay};
+
+fn desk(w: i32, h: i32) -> Desk {
+    let mut d = Desk::new(w, h, 256);
+    d.tick(1000);
+    d
+}
+
+#[test]
+fn configurator_answers_drive_the_config() {
+    assert_eq!(config::ANSWERS.len(), 104);
+    assert_eq!(config::QUESTIONS.len(), 104);
+    let c = Config::from_configurator();
+    assert_eq!(c.title, TitleAlign::Toolbar); // q001
+    assert!(c.buttons_left); // q005
+    assert_eq!(c.buttons, ButtonStyle::Lights); // q006
+    assert_eq!(c.dock, DockPos::Floating); // q032
+    assert_eq!(c.switcher, Switcher::CmdTab); // q026
+    assert!(c.magnify > 100); // q034
+    assert!(c.blur && c.tiling);
+    assert!(config::QUESTIONS.iter().all(|q| !q.3.is_empty()), "ogni domanda ha la sua scelta");
+}
+
+#[test]
+fn open_focus_close_windows() {
+    let mut d = desk(1280, 800);
+    let a = d.open(AppKind::Files, None);
+    let b = d.open(AppKind::Terminal, None);
+    assert_eq!(d.active_app(), Some(AppKind::Terminal));
+    d.settle();
+    d.close(b);
+    d.settle();
+    assert_eq!(d.window_ids(), vec![a]);
+    assert_eq!(d.active_app(), Some(AppKind::Files));
+    // App a finestra unica: riaprire non duplica.
+    d.open(AppKind::Settings, None);
+    d.open(AppKind::Settings, None);
+    assert_eq!(d.window_ids().len(), 2);
+}
+
+#[test]
+fn windows_fit_the_minimum_screen() {
+    let mut d = desk(480, 272);
+    for k in haiku_desk::app::ALL_APPS {
+        let id = d.open(k, None);
+        let f = d.frame_of(id).unwrap();
+        assert!(f.x >= 0 && f.r() <= 480 && f.y >= 0 && f.b() <= 272, "{:?} fuori schermo: {:?}", k, f);
+    }
+}
+
+#[test]
+fn spaces_and_mission_control() {
+    let mut d = desk(1280, 800);
+    let a = d.open(AppKind::Files, None);
+    d.key(Key::Right, Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(d.space, 1);
+    assert_eq!(d.active_app(), None, "la seconda scrivania è vuota");
+    d.key(Key::Left, Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(d.space, 0);
+    d.move_to_space(a, 2);
+    assert_eq!(d.active_app(), None);
+    d.key(Key::F(3), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::Mission);
+}
+
+#[test]
+fn tiling_halves_the_work_area() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.settle();
+    d.tile(id, 0);
+    let f = d.frame_of(id).unwrap();
+    let w = d.work();
+    assert!(f.x <= w.x + 4 && f.w < w.w / 2 + 4 && f.w > w.w / 2 - 12);
+    d.zoom(id);
+    assert_ne!(d.frame_of(id).unwrap(), f);
+}
+
+#[test]
+fn spotlight_finds_apps_files_and_math() {
+    let mut d = desk(1280, 800);
+    d.key(Key::Char(' '), Mods::CMD);
+    assert_eq!(d.overlay, Overlay::Spotlight);
+    d.type_text("dolomiti");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+    assert_eq!(d.active_app(), Some(AppKind::Preview), "una foto si apre in Anteprima");
+    assert_eq!(eval("2+3*4"), Some(14_000_000));
+    assert_eq!(fmt_num(eval("10/4").unwrap()), "2,5");
+    assert_eq!(eval("ciao"), None);
+}
+
+#[test]
+fn cmd_tab_switches_apps() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Files, None);
+    d.open(AppKind::Music, None);
+    d.event(Event::Key(Key::Tab, Mods::CMD));
+    assert_eq!(d.overlay, Overlay::Switcher);
+    d.event(Event::ModsUp(Mods::NONE));
+    assert_eq!(d.overlay, Overlay::None);
+    assert_eq!(d.active_app(), Some(AppKind::Files));
+}
+
+#[test]
+fn files_trash_restore_and_names() {
+    let mut fs = Fs::new();
+    let doc = fs.lookup(fs.docs, "Leggimi.txt").unwrap();
+    fs.trash_it(doc);
+    assert!(fs.lookup(fs.docs, "Leggimi.txt").is_none());
+    assert_eq!(fs.trash_items(), vec![doc]);
+    fs.restore(doc);
+    assert_eq!(fs.node(doc).parent, fs.docs);
+    assert!(fs.rename(doc, "Lista della spesa.txt").is_err(), "nome già usato");
+    let c = fs.copy_to(doc, fs.docs, 0).unwrap();
+    assert_eq!(fs.node(c).name, "Leggimi 2.txt");
+    let p = fs.pictures;
+    assert!(fs.move_to(p, fs.pictures).is_err(), "una cartella non entra in se stessa");
+    assert_eq!(fs.empty_trash(), 0);
+    // Ordinamento naturale.
+    assert_eq!(haiku_desk::fs::cmp_name("Foto 2", "Foto 10"), core::cmp::Ordering::Less);
+}
+
+#[test]
+fn file_types_open_in_the_right_app() {
+    let fs = Fs::new();
+    let img = fs.all_of(fs.home, |k| matches!(k, Kind::Image { .. }))[0];
+    let song = fs.all_of(fs.home, |k| matches!(k, Kind::Audio { .. }))[0];
+    assert_eq!(haiku_desk::app::app_for(&fs.node(img).kind), AppKind::Preview);
+    assert_eq!(haiku_desk::app::app_for(&fs.node(song).kind), AppKind::Music);
+}
+
+#[test]
+fn ps2_decoder_tracks_modifiers_and_wheel() {
+    let mut p = Ps2::new();
+    assert_eq!(p.key(0xE0), None);
+    assert_eq!(p.key(0x5B), None); // Super premuto
+    assert_eq!(p.key(0x39), Some(Event::Key(Key::Char(' '), Mods::CMD)));
+    p.key(0xE0);
+    assert!(matches!(p.key(0xDB), Some(Event::ModsUp(m)) if !m.sup));
+    assert_eq!(p.key(0x1A), Some(Event::Key(Key::Char('è'), Mods::NONE)), "tastiera italiana");
+    p.wheel = true;
+    let mut out = [None; 3];
+    for b in [0x09u8, 0, 0, 0x0F] {
+        p.mouse(b, &mut out);
+    }
+    assert_eq!(out[1], Some(Event::Button { left: true, right: false, middle: false }));
+    assert_eq!(out[2], Some(Event::Wheel(-1)));
+}
+
+#[test]
+fn renders_every_overlay_at_every_size() {
+    for (w, h, s) in [(480, 272, 256), (1280, 800, 256), (2560, 1440, 512)] {
+        let mut d = Desk::new(w, h, s);
+        d.tick(1000);
+        d.open(AppKind::Files, None);
+        d.open(AppKind::Photos, None);
+        let mut buf = vec![0u32; (w * h) as usize];
+        for o in [Overlay::None, Overlay::Mission, Overlay::Spotlight, Overlay::Control, Overlay::Notifications, Overlay::Launchpad, Overlay::Switcher, Overlay::Lock] {
+            d.show(o);
+            d.settle();
+            let r = d.frame(&mut buf, w as usize);
+            assert_eq!(r, Rect::new(0, 0, w, h).union(&r));
+        }
+        // Solo il puntatore: la zona da ricopiare è piccola.
+        d.show(Overlay::None);
+        d.settle();
+        d.frame(&mut buf, w as usize);
+        d.pointer(w * 256 / s / 2 + 3, h * 256 / s / 2);
+        let r = d.frame(&mut buf, w as usize);
+        assert!(r.w < 200 && r.h < 200, "solo il puntatore: {:?}", r);
+    }
+}
+
+#[test]
+fn settings_change_the_desk_live() {
+    let mut d = desk(1280, 800);
+    d.cfg.mode = haiku_desk::config::Mode::Dark;
+    d.restyle();
+    assert!(d.th.dark);
+    d.cfg.accent = 6;
+    d.restyle();
+    assert_eq!(d.th.accent & 0xFFFFFF, 0x32D74B);
+}

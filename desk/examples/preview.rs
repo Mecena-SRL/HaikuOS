@@ -1,6 +1,6 @@
 //! Anteprime della scrivania sull'host: `preview <larghezza> <altezza> <cartella>`.
 //! Scrive una PNG per scena (desktop, file, foto, musica, impostazioni, overlay).
-#[path = "png.rs"]
+#[path = "common/png.rs"]
 mod png;
 use haiku_desk::app::AppKind;
 use haiku_desk::apps::files::{Files, View};

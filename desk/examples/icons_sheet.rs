@@ -1,4 +1,4 @@
-#[path = "png.rs"]
+#[path = "common/png.rs"]
 mod png;
 use haiku_desk::{art, geom::*, icons::*, paint::Painter, text::Fonts};
 
