@@ -172,11 +172,20 @@ fn text_w(rich: bool, s: &str) -> i32 {
 /// Riga di testo in `x` entro `w` px: `vtext` sui backend ricchi, bitmap altrove (GBA invariato).
 fn label<C: Canvas>(c: &mut C, x: i32, y: i32, w: i32, s: &str, t: Tok, cols: i32) {
     if c.rich() {
+        if text_w(true, s) <= w {
+            c.vtext(x, y, LINE_H - 1, s, t);
+            return;
+        }
+        // Non entra: prefisso più ".." (puntini di sospensione in ASCII).
+        let dots = text_w(true, "..");
         let mut n = s.len();
-        while n > 0 && (!s.is_char_boundary(n) || text_w(true, &s[..n]) > w) {
+        while n > 0 && (!s.is_char_boundary(n) || text_w(true, &s[..n]) + dots > w) {
             n -= 1;
         }
-        c.vtext(x, y, LINE_H - 1, &s[..n], t);
+        let used = c.vtext(x, y, LINE_H - 1, &s[..n], t);
+        if n > 0 && used + dots <= w {
+            c.vtext(x + used, y, LINE_H - 1, "..", t);
+        }
     } else {
         c.text(x, y, clip(s, cols), t);
     }
@@ -197,30 +206,89 @@ pub fn scrollbar<C: Canvas>(c: &mut C, track: Rect, total: usize, shown: usize, 
 /// Terminale: scrollback e riga di comando in fondo, cursore a barra T2, barra di scorrimento.
 fn draw_console<C: Canvas>(c: &mut C, s: &Shell, cc: Rect) {
     let con = &s.con;
+    let rich = c.rich();
     let rows = (cc.h / LINE_H).max(1) as usize;
-    let total = con.len() + 1;
-    let end = total - con.scroll.min(con.len());
-    let start = end.saturating_sub(rows);
     let tw = cc.w - 3;
     let cols = tw / (FONT_W + 1);
-    for (k, idx) in (start..end).enumerate() {
-        let y = cc.y + k as i32 * LINE_H;
-        if idx < con.len() {
-            label(c, cc.x, y, tw, con.line(idx), T0, cols);
-            continue;
+    // Righe visive dal fondo: la riga di comando (se non si scorre), poi le righe memorizzate
+    // andate a capo alla larghezza della finestra.
+    let end = con.len() - con.scroll.min(con.len());
+    let prompt_row = con.scroll == 0;
+    let mut vis = [(0usize, 0usize, 0usize); 64];
+    let mut nv = 0;
+    let room = rows.min(vis.len()) - prompt_row as usize;
+    let mut idx = end;
+    while idx > 0 && nv < room {
+        idx -= 1;
+        let line = con.line(idx);
+        let mut pieces = [(0usize, 0usize); 16];
+        let mut np = 0;
+        let mut at = 0;
+        loop {
+            let n = wrap_cut(rich, &line[at..], tw);
+            if np < pieces.len() {
+                pieces[np] = (at, at + n);
+                np += 1;
+            }
+            at += n;
+            if at >= line.len() {
+                break;
+            }
         }
+        for &(p0, p1) in pieces[..np].iter().rev() {
+            if nv < room {
+                vis[nv] = (idx, p0, p1);
+                nv += 1;
+            }
+        }
+    }
+    for (k, &(li, p0, p1)) in vis[..nv].iter().rev().enumerate() {
+        let y = cc.y + k as i32 * LINE_H;
+        label(c, cc.x, y, tw, con.line(li).get(p0..p1).unwrap_or(""), T0, cols);
+    }
+    if prompt_row {
+        let y = cc.y + nv as i32 * LINE_H;
         let mut pb = [0u8; 24];
         let p = con.prompt(&s.fs, &mut pb);
-        let rich = c.rich();
         label(c, cc.x, y, tw, p, T2, cols);
         let px = cc.x + text_w(rich, p);
-        label(c, px, y, cc.x + tw - px, con.input(), T0, cols - p.len() as i32);
-        let cx = px + text_w(rich, con.input().get(..con.cur).unwrap_or(""));
+        // Riga lunga: scorre in orizzontale per tenere visibile il cursore.
+        let input = con.input();
+        let avail = cc.x + tw - px - 2;
+        let mut from = 0;
+        while from < con.cur && text_w(rich, input.get(from..con.cur).unwrap_or("")) > avail {
+            from += 1;
+        }
+        let shown = input.get(from..).unwrap_or("");
+        label(c, px, y, cc.x + tw - px, shown, T0, cols - p.len() as i32);
+        let cx = px + text_w(rich, input.get(from..con.cur).unwrap_or(""));
         if cx < cc.x + tw {
             c.fill(Rect::new(cx, y, 1, LINE_H - 1), T2);
         }
     }
-    scrollbar(c, Rect::new(cc.x + cc.w - 2, cc.y, 2, cc.h), total, rows, start);
+    let total = con.len() + 1;
+    scrollbar(c, Rect::new(cc.x + cc.w - 2, cc.y, 2, cc.h), total, rows, total.saturating_sub(rows + con.scroll.min(con.len())));
+}
+
+/// Byte di `s` che entrano in `w` px (almeno un carattere): a capo sull'ultimo spazio se c'è.
+pub fn wrap_cut(rich: bool, s: &str, w: i32) -> usize {
+    if s.is_empty() || text_w(rich, s) <= w {
+        return s.len().max(1).min(s.len());
+    }
+    let (mut lo, mut hi) = (1usize, s.len());
+    // Il prefisso più lungo che entra (ricerca binaria sui confini di carattere ASCII).
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if text_w(rich, s.get(..mid).unwrap_or(s)) <= w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    match s[..lo].rfind(' ') {
+        Some(sp) if sp > 0 => sp + 1,
+        _ => lo,
+    }
 }
 
 /// Icone vettoriali di file e cartella (griglia 16×16 di `icon_vec`).

@@ -398,6 +398,7 @@ fn sys_app(w: i32, h: i32, app: u8, out: &str) {
             typ(&mut shell, "ls\r");
             typ(&mut shell, "cd documenti\r");
             typ(&mut shell, "cd ..\r");
+            typ(&mut shell, "echo una riga lunga va a capo alla larghezza della finestra\r");
             typ(&mut shell, "cat no\t");
         }
         _ => {
