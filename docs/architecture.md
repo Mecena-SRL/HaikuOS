@@ -47,6 +47,8 @@ Ogni verticale parla solo con l'hardware del proprio settore.
 3. smista i messaggi tra microkernel;
 4. concede o revoca le quote.
 
+Il monolite **non** impara e **non** si adatta: il profilo macchina e l'adattamento stanno nei verticali e nell'agente (vedi [machine-profile.md](machine-profile.md)).
+
 Il monolite **non** contiene politiche di priorità, non decide cosa è più importante e non conosce il contenuto dei programmi.
 
 ### 2.4 Agente di allocazione

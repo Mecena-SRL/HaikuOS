@@ -85,6 +85,7 @@ Priorità: **P1** necessario per avviare e far girare un programma; **P2** neces
 2. **Verifica (`plan`):** per ogni manifest, se l'architettura è supportata lo si attiva; se è incompatibile e `required`, blocca l'installazione; se è opzionale, lo si salta e lo si registra nel log. RAM insufficiente blocca tutto. Nessuna modifica di stato.
 3. **Attivazione (`activate`):** in ordine di dipendenza. Se una attivazione fallisce, si fermano quelle già attive in ordine inverso e lo stato resta quello precedente.
 4. **Specifici sopra il generico:** un micro-componente per hardware (es. "GPU NVIDIA X") si carica solo se il rilevamento lo trova, e dichiara le sue capacità e i suoi limiti. Se manca, resta il driver generico.
+   - **Profilo macchina:** ogni microkernel scopre e calibra il proprio settore e scrive il risultato nel profilo macchina. Regole in [machine-profile.md](machine-profile.md).
 5. **Più driver per la stessa risorsa:** ammessi. Ogni istanza ha id proprio e coda propria. Il monolite assegna le richieste; non c'è un driver "principale" fisso.
 
 ## 6. Regole di isolamento
