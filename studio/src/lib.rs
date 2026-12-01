@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod art;
+pub mod assist;
 pub mod battle;
 pub mod bot;
 pub mod check;
@@ -15,6 +16,7 @@ pub mod layers;
 pub mod model;
 pub mod monster;
 pub mod monview;
+pub mod nl;
 pub mod play;
 pub mod presets;
 pub mod script;
@@ -23,6 +25,7 @@ pub mod sounds;
 pub mod synth;
 pub mod ui;
 pub mod view;
+pub mod wizard;
 
 #[cfg(feature = "host")]
 pub mod json;

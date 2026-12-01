@@ -129,6 +129,18 @@ pub const TOOLS: &[Tool] = &[
         schema: r#"{"type":"object","properties":{"id":{"type":"string","description":"Canzone o effetto / song or sound id"},"seconds":{"type":"number","minimum":0.1,"maximum":120,"description":"Secondi da generare (predefinito: un giro della canzone o la durata dell'effetto) / seconds to render"},"wav":{"type":"string","description":"Percorso del WAV da scrivere (facoltativo) / optional WAV path"}}}"#,
         run: Run::Read(listen),
     },
+    Tool {
+        name: "natural",
+        desc: "Programma in italiano semplice (regole, nessuna IA): traduce frasi in testo .hgame e, con apply=true, lo applica con le stesse garanzie di write. Comandi di evento: \"l'anziano dice 'Ciao'\", \"chiede 'Vieni?' sì o no\", \"se ha la chiave dai 50 monete altrimenti dice 'No'\", \"porta il giocatore al faro 3 4\", \"combatti contro gli slime\", \"fine del gioco\" (vanno nell'evento `event` o in uno nuovo). Progetto: \"crea un nemico drago con 80 pv e attacco 12\", \"aggiungi una pozione che cura 30 e costa 15\", \"nuova mappa foresta di 30 per 20\", \"metti un png anziano in villaggio 5 4 che dice 'Benvenuto'\", \"metti una porta in villaggio 10 2 verso casa 4 5\", \"quando entro nella grotta trema lo schermo\", \"lo stile del gioco è 16 bit\". / Plain-Italian programming: turns what a non-technical user says into .hgame; apply=true saves it (validated like write). Without apply it only previews.",
+        schema: r#"{"type":"object","properties":{"text":{"type":"string","description":"Una o più frasi (punto o a capo) / one or more sentences"},"apply":{"type":"boolean","default":false,"description":"Applica e salva / apply and save"},"event":{"type":"string","description":"Evento a cui aggiungere i comandi / event to append commands to"},"map":{"type":"string","description":"Mappa corrente (per 'metti ...' senza mappa) / current map"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}},"required":["text"]}"#,
+        run: Run::Edit(natural),
+    },
+    Tool {
+        name: "wizards",
+        desc: "Procedure guidate dell'editor (nuovo gioco, personaggio, classe, nemico, gruppo, oggetto, abilità, mappa, png, negozio, porta, forziere, cartello, evento, cutscene, blocco, suono, canzone). Senza id: elenco con domande, tipi, scelte e valori predefiniti, per guidare l'utente una domanda alla volta. Con id e answers {chiave: valore}: costruisce il risultato (risposte mancanti = predefinite); apply=true lo applica come write ('gioco' sostituisce tutto il progetto). / Guided wizards: list them, or build one from answers (apply=true saves).",
+        schema: r#"{"type":"object","properties":{"id":{"type":"string","description":"Id della procedura / wizard id"},"answers":{"type":"object","description":"Risposte per chiave / answers by key"},"apply":{"type":"boolean","default":false},"map":{"type":"string","description":"Mappa corrente (predefinito delle posizioni) / current map"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}}}"#,
+        run: Run::Edit(wizards),
+    },
     // Estensione: Tool { name: "shot", ... }.
 ];
 
@@ -224,6 +236,8 @@ impl Server {
             Run::Edit(f) => {
                 let mut c = self.p.clone();
                 match f(&mut c, a) {
+                    // Niente di cambiato (anteprime): non si salva.
+                    Ok(s) if c == self.p => (s, false),
                     Ok(s) => self.commit(c, s),
                     Err(e) => (format!("{e}\nNiente è stato modificato."), true),
                 }
@@ -499,6 +513,14 @@ The game plays standard effects by itself (ok, annulla, cursore, porta, forziere
 cura, sconfitta) and the song `vittoria` after a won battle and on `win`.
 Tools: `listen` renders a song/sound and describes it (optionally writes a WAV);
 `add_presets what=audio` copies all preset sounds/songs into the project to edit them.
+NON-TECHNICAL USERS (Italian)
+- `natural` turns plain Italian into .hgame: pass the user's own words (text) and show the summary;
+  call it with apply=true once they agree. Event commands go to `event` (or a new event); sentences
+  like "metti un png ...", "quando entro nella grotta ...", "crea un nemico ..." change the project.
+  Unknown sentences return an error with the closest example: rephrase with it.
+- `wizards` lists the guided procedures of the editor (same as its Crea panel, Ctrl+G) with their
+  questions, choices and defaults: ask the user one question at a time, then call
+  `wizards` with id, answers and apply=true. Missing answers take the default.
 "#;
 
 fn guide(_: &Project, _: &Value) -> Result<String, String> {
@@ -821,6 +843,59 @@ fn add_presets(p: &mut Project, a: &Value) -> Result<String, String> {
     Ok(format!("Database preset: {added} voci aggiunte, {kept} già presenti (non toccate)."))
 }
 
+/// Contesto dei comandi in italiano dagli argomenti (`event`, `map`, `x`, `y`).
+fn nl_ctx(p: &Project, a: &Value) -> crate::nl::Ctx {
+    let map = opt(a, "map").map(String::from).unwrap_or_else(|| p.game.start.map.clone());
+    let at = |k: &str, d: u16| n(a, k, Some(d)).unwrap_or(d);
+    let (dx, dy) = if map == p.game.start.map { (p.game.start.x, p.game.start.y) } else { (u16::MAX, u16::MAX) };
+    crate::nl::Ctx { event: opt(a, "event").unwrap_or("").into(), x: at("x", dx), y: at("y", dy), map, who: String::new() }
+}
+
+fn natural(p: &mut Project, a: &Value) -> Result<String, String> {
+    let text = s(a, "text")?;
+    let ctx = nl_ctx(p, a);
+    let d = crate::nl::run(p, &ctx, text)?;
+    let apply = matches!(a.get("apply"), Value::Bool(true));
+    if apply {
+        format::merge(p, &d.text).map_err(|e| format!("riga {}: {}", e.line, e.msg))?;
+    }
+    Ok(format!("{}\n\n.hgame{}:\n{}", d.summary.join("\n"), if apply { "" } else { " (anteprima: apply=true per applicare)" }, d.text))
+}
+
+fn wizards(p: &mut Project, a: &Value) -> Result<String, String> {
+    use crate::wizard::{describe_all, find_proc, Wizard, PROCS};
+    let ctx = nl_ctx(p, a);
+    let Some(id) = opt(a, "id") else { return Ok(describe_all(p, &ctx)) };
+    let pi = find_proc(id).ok_or_else(|| format!("procedura '{id}' sconosciuta: {}", PROCS.iter().map(|x| x.id).collect::<Vec<_>>().join(", ")))?;
+    let ans = a.get("answers");
+    if let Value::Obj(kv) = ans {
+        if let Some((k, _)) = kv.iter().find(|(k, _)| !PROCS[pi].asks.iter().any(|q| q.key == k)) {
+            return Err(format!("risposta '{k}' sconosciuta: {}", PROCS[pi].asks.iter().map(|q| q.key).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    let mut w = Wizard::new(p, &ctx, pi);
+    for q in PROCS[pi].asks {
+        let v = match ans.get(q.key) {
+            Value::Str(s) => s.clone(),
+            Value::Num(x) => format!("{x}"),
+            Value::Bool(b) => (if *b { "si" } else { "no" }).into(),
+            Value::Arr(v) => v.iter().filter_map(|x| x.str()).collect::<Vec<_>>().join(", "),
+            _ => String::new(),
+        };
+        w.answer(p, &ctx, &v).map_err(|e| format!("{}: {e}", q.key))?;
+    }
+    let b = w.build(p, &ctx)?;
+    let apply = matches!(a.get("apply"), Value::Bool(true));
+    if apply {
+        if b.replace {
+            *p = format::parse(&b.text).map_err(|e| e.msg)?;
+        } else {
+            format::merge(p, &b.text).map_err(|e| format!("riga {}: {}", e.line, e.msg))?;
+        }
+    }
+    Ok(format!("{}\n\n.hgame{}:\n{}", b.say, if apply { "" } else { " (anteprima: apply=true per applicare)" }, b.text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,6 +958,24 @@ mod tests {
         let back = format::parse(&format::write(&p)).unwrap();
         assert_eq!(back.map("villaggio").unwrap().over, p.map("villaggio").unwrap().over);
         assert!(guide(&p, &Value::Null).unwrap().contains("stamp"));
+    }
+
+    #[test]
+    fn natural_and_wizards() {
+        let mut p = proj();
+        let before = p.clone();
+        let t = natural(&mut p, &args(r#"{"text":"crea un nemico drago con 80 pv"}"#)).unwrap();
+        assert!(t.contains("enemy drago2 \"Drago\" hp=80") && p == before, "{t}");
+        natural(&mut p, &args(r#"{"text":"metti un png anziano in villaggio 5 5 che dice 'Ciao'","apply":true}"#)).unwrap();
+        assert!(p.event("anziano").is_some());
+        assert!(natural(&mut p, &args(r#"{"text":"vola sulla luna"}"#)).unwrap_err().contains("Prova"));
+        assert!(wizards(&mut p, &Value::Null).unwrap().contains("negozio"));
+        let t = wizards(&mut p, &args(r#"{"id":"forziere","answers":{"map":"casa","at":"2 2","n":3},"apply":true}"#)).unwrap();
+        assert!(t.contains("chest 2 2 item=pozione n=3"), "{t}");
+        assert!(wizards(&mut p, &args(r#"{"id":"forziere","answers":{"boh":1}}"#)).is_err());
+        assert!(wizards(&mut p, &args(r#"{"id":"forziere","answers":{"at":"99 99"}}"#)).unwrap_err().starts_with("at:"));
+        wizards(&mut p, &args(r#"{"id":"gioco","answers":{"title":"Nuovo","genre":"dungeon"},"apply":true}"#)).unwrap();
+        assert!(p.game.title == "Nuovo" && p.map("grotta").is_some());
     }
 }
 

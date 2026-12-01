@@ -15,9 +15,10 @@ uso: haiku-studio COMANDO [ARGOMENTI]
   play FILE           gioca dal terminale: w a s d, z = Ok, x = Annulla, m = menu, q = esci
   shot FILE OUT.ppm [LxA] [PASSI]
                       gioca i PASSI (separati da ';', es. \"goto 3 7;talk 4 3\") e salva lo schermo
-  edit-shot FILE OUT.ppm [LxA] [MAPPA] [TASTI]
-                      salva lo schermo dell'editor (sulla MAPPA, dopo i TASTI separati
-                      da spazi: un carattere, up, down, left, right, enter, esc)
+  edit-shot FILE OUT.ppm [LxA] [MAPPA] [PASSI]
+                      salva lo schermo dell'editor sulla MAPPA dopo i PASSI separati da ';':
+                      tasti (ctrl+g, enter, esc, up, down, tab, backspace, f2...), un carattere,
+                      'type TESTO', 'click X Y', 'cursor X Y' (cursore sulla mappa)
   wav FILE OUT.wav [CANZONE|SUONO] [SECONDI]
                       genera l'audio di una canzone o di un effetto (progetto o preset;
                       senza id la musica della mappa iniziale) e lo descrive
@@ -123,7 +124,13 @@ fn edit_shot(f: &str, out: Option<&str>, size: Option<&str>, map: Option<&str>, 
         let i = ed.proj.maps.iter().position(|x| x.id == m).ok_or_else(|| format!("la mappa '{m}' non esiste"))?;
         ed.open_map(i);
     }
-    for k in keys.unwrap_or("").split_whitespace() {
+    let keys = keys.unwrap_or("");
+    if keys.contains(';') || keys.contains(' ') && keys.split(' ').any(|w| w.len() > 1 && !matches!(w, "up" | "down" | "left" | "right" | "enter" | "esc")) {
+        for st in keys.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            edit_step(&mut ed, st)?;
+        }
+    } else {
+    for k in keys.split_whitespace() {
         ed.key(match k {
             "up" => EdKey::Up,
             "down" => EdKey::Down,
@@ -133,6 +140,7 @@ fn edit_shot(f: &str, out: Option<&str>, size: Option<&str>, map: Option<&str>, 
             "esc" => EdKey::Esc,
             k => EdKey::Char(k.chars().next().unwrap_or(' ')),
         });
+    }
     }
     let mut px = vec![0u32; (w * h) as usize];
     haiku_studio::ui::draw(&mut haiku_studio::art::Px { px: &mut px, w, h }, &ed, w, h);
@@ -170,6 +178,9 @@ fn shot(f: &str, out: Option<&str>, size: Option<&str>, steps: Option<&str>, edi
     if editor {
         let mut ed = Editor::new(p);
         ed.resize(w, h);
+        for st in steps.unwrap_or("").split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            edit_step(&mut ed, st)?;
+        }
         ui::draw(&mut s, &ed, w, h);
     } else {
         let mut g = Play::new(&p);
@@ -195,5 +206,44 @@ fn wav(f: &str, out: Option<&str>, id: Option<&str>, secs: Option<&str>) -> Resu
     let (buf, rate, d) = mcp::render_audio(&mcp::load(f)?, id.unwrap_or(""), secs)?;
     std::fs::write(out, haiku_studio::synth::wav(&buf, rate, 1)).map_err(|e| format!("{out}: {e}"))?;
     println!("{d}\n{out}: salvato");
+    Ok(())
+}
+
+/// Un passo di `edit-shot`: tasto, testo, clic o cursore.
+fn edit_step(ed: &mut haiku_studio::editor::Editor, st: &str) -> Result<(), String> {
+    use haiku_studio::editor::EdKey;
+    let (cmd, rest) = st.split_once(' ').unwrap_or((st, ""));
+    let nums: Vec<i32> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    let k = match cmd.to_ascii_lowercase().as_str() {
+        "type" => {
+            for c in rest.chars() {
+                ed.key(EdKey::Char(c));
+            }
+            return Ok(());
+        }
+        "click" if nums.len() == 2 => {
+            ed.mouse(nums[0], nums[1], true);
+            ed.mouse(nums[0], nums[1], false);
+            return Ok(());
+        }
+        "cursor" if nums.len() == 2 => {
+            ed.cur = (nums[0], nums[1]);
+            return Ok(());
+        }
+        "enter" => EdKey::Enter,
+        "esc" => EdKey::Esc,
+        "up" => EdKey::Up,
+        "down" => EdKey::Down,
+        "left" => EdKey::Left,
+        "right" => EdKey::Right,
+        "tab" => EdKey::Tab,
+        "backspace" => EdKey::Backspace,
+        "delete" => EdKey::Delete,
+        c if c.starts_with("ctrl+") && c.len() > 5 => EdKey::Ctrl(if &c[5..] == "space" { ' ' } else { c[5..].chars().next().unwrap() }),
+        c if c.starts_with('f') && c[1..].parse::<u8>().is_ok() => EdKey::F(c[1..].parse().unwrap()),
+        c if c.chars().count() == 1 => EdKey::Char(st.chars().next().unwrap()),
+        _ => return Err(format!("passo sconosciuto '{st}'")),
+    };
+    ed.key(k);
     Ok(())
 }
