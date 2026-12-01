@@ -2,7 +2,8 @@
 //! La geometria sta in un posto solo: `layout` (pannelli), `panes` (zone di ogni scheda) e
 //! `widgets` (elementi cliccabili). `draw` e `Editor::mouse` (via `hit`) usano le stesse funzioni.
 
-use crate::art::{self, round_rect, text, text_w};
+use crate::art::{self, text, text_w};
+use crate::theme::*;
 use crate::editor::*;
 use crate::model::*;
 use crate::presets;
@@ -11,25 +12,6 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use haiku_engine::raster::{Path, Surface};
 pub use haiku_gui::layout::Rect;
-
-// ------------------------------------------------------------------ tema
-
-const BG: u32 = 0x15161A;
-const PANEL: u32 = 0x1D1E23;
-const BAR: u32 = 0x232429;
-const LINE: u32 = 0x2E3037;
-const FIELD: u32 = 0x2A2C33;
-const HOVER: u32 = 0x2F323B;
-const TEXT: u32 = 0xE6E8EE;
-const MUTED: u32 = 0x8A90A0;
-const DIM: u32 = 0x5C6170;
-const ACCENT: u32 = 0x5B8CFF;
-const SEL: u32 = 0x27375A;
-const GREEN: u32 = 0x34B36F;
-const RED: u32 = 0xE5534B;
-const AMBER: u32 = 0xE7A83E;
-const VIOLET: u32 = 0xB08CFF;
-const TEAL: u32 = 0x3FC1C9;
 
 // ------------------------------------------------------------------ geometria
 
@@ -47,14 +29,23 @@ pub struct Layout {
     pub play: Rect,
     /// Pulsante Crea (procedure guidate e frasi in italiano).
     pub crea: Rect,
+    /// Pulsante Suoni (pannello degli effetti e delle canzoni).
+    pub sounds: Rect,
+    /// Barra stretta: Suoni e Salva solo con l'icona, niente nome accanto al marchio.
+    pub compact: bool,
     pub side: Rect,
     pub main: Rect,
     pub insp: Rect,
     pub status: Rect,
 }
 
-fn r(x: i32, y: i32, w: i32, h: i32) -> Rect {
-    Rect::new(x, y, w.max(0), h.max(0))
+/// Testi dei pulsanti della barra in alto (vuoto = solo icona).
+pub fn bar_labels(l: &Layout) -> [&'static str; 4] {
+    if l.compact {
+        ["", "Crea", "", "Gioca"]
+    } else {
+        ["Suoni", "Crea", "Salva", "Gioca"]
+    }
 }
 
 pub fn layout(w: i32, h: i32) -> Layout {
@@ -63,18 +54,26 @@ pub fn layout(w: i32, h: i32) -> Layout {
     let (th, sh) = (u * 3, u * 2);
     let (sw, iw) = (u * 16, u * 20);
     let body = h - th - sh;
-    let pw = text_w(fs, "Gioca") + u * 4;
-    let play = r(w - u / 2 - pw, u / 2, pw, th - u);
-    let svw = text_w(fs, "Salva") + u * 2;
-    let save = r(play.x - u / 2 - svw, play.y, svw, play.h);
-    let crw = text_w(fs, "Crea") + u * 3;
-    let crea = r(save.x - u / 2 - crw, play.y, crw, play.h);
     let mut tabs = [Rect::new(0, 0, 0, 0); 8];
-    let mut x = text_w(fs, "Haiku Studio") + u * 3;
+    let logo = text_w(fs, "Haiku Studio") + u * 3;
+    let tabs_w: i32 = TABS.iter().map(|(_, n)| text_w(fs, n) + u * 2).sum();
+    let full: i32 = ["Suoni", "Crea", "Salva", "Gioca"].iter().map(|t| crate::theme::button_w(u, fs, t, true) + u / 2).sum();
+    let compact = logo + tabs_w + full + u > w;
+    let mut x = if compact { u * 2 } else { logo };
     for (i, (_, name)) in TABS.iter().enumerate() {
         let tw = text_w(fs, name) + u * 2;
         tabs[i] = r(x, 0, tw, th);
         x += tw;
+    }
+    // Pulsanti da destra: Gioca, Salva, Crea, Suoni.
+    let labels = if compact { ["", "Crea", "", "Gioca"] } else { ["Suoni", "Crea", "Salva", "Gioca"] };
+    let mut rects = [Rect::new(0, 0, 0, 0); 4];
+    let mut bx = w - u / 2;
+    for i in (0..4).rev() {
+        let bw = if labels[i].is_empty() { th - u } else { crate::theme::button_w(u, fs, labels[i], true) };
+        bx -= bw;
+        rects[i] = r(bx, u / 2, bw, th - u);
+        bx -= u / 2;
     }
     Layout {
         w,
@@ -84,9 +83,11 @@ pub fn layout(w: i32, h: i32) -> Layout {
         rh,
         top: r(0, 0, w, th),
         tabs,
-        save,
-        play,
-        crea,
+        save: rects[2],
+        play: rects[3],
+        crea: rects[1],
+        sounds: rects[0],
+        compact,
         side: r(0, th, sw, body),
         main: r(sw, th, w - sw - iw, body),
         insp: r(w - iw, th, iw, body),
@@ -116,7 +117,7 @@ pub fn panes(ed: &Editor, l: &Layout) -> Panes {
     let gap = u / 3;
     let head = r(s.x, s.y, s.w, rh + u);
     let xh = match ed.tab {
-        Tab::Database => 4 * (rh + gap) + u / 2,
+        Tab::Database => (crate::dbx::chips(ed).len() as i32 + 1) / 2 * (rh + gap) + u / 2,
         Tab::Mappa => 4 * (rh + gap) + u / 2,
         _ => 0,
     };
@@ -176,7 +177,14 @@ fn chip_rects(ed: &Editor, l: &Layout, a: Rect, items: &[(String, Op)]) -> Vec<R
         }
         Tab::Preset => {
             let cols = (a.w / (u * 15)).max(1);
-            grid(a, items.len(), cols, u * 11, u)
+            let ch = u * 11;
+            let vis = ((a.h + u) / (ch + u)).max(1);
+            let row = ed.chip as i32 / cols;
+            let top = (row - vis + 1).max(0);
+            grid(r(a.x, a.y - top * (ch + u), a.w, a.h), items.len(), cols, ch, u)
+                .into_iter()
+                .map(|c| if c.y >= a.y && c.y + c.h <= a.y + a.h { c } else { r(0, 0, 0, 0) })
+                .collect()
         }
         Tab::Gioca => {
             let bw = ((a.w - u) / 2).min(u * 20);
@@ -199,6 +207,9 @@ fn chip_rects(ed: &Editor, l: &Layout, a: Rect, items: &[(String, Op)]) -> Vec<R
     }
 }
 
+/// Icone degli strumenti della mappa, nell'ordine di `TOOLS`.
+const TOOL_ICONS: [&str; 6] = ["pencil", "rect", "bucket", "dropper", "objects", "blocks"];
+
 /// Cosa succede cliccando un elemento.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
@@ -216,6 +227,8 @@ pub enum Hit {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Skin {
     Tab,
+    /// Pulsante della barra in alto: icona (in `note`) e testo.
+    Tool,
     Btn,
     Primary,
     Chip,
@@ -252,16 +265,19 @@ pub fn widgets(ed: &Editor, l: &Layout) -> Vec<W> {
     let p = panes(ed, l);
     let mut v = Vec::with_capacity(96);
     for (i, (t, name)) in TABS.iter().enumerate() {
-        v.push(W { idx: i, ..wd(l.tabs[i], Hit::Tab(i), Skin::Tab, name, ed.tab == *t) });
+        v.push(W { idx: i, ..wd(l.tabs[i], Hit::Tab(i), Skin::Tab, name, ed.tab == *t && ed.snd.is_none()) });
     }
-    v.push(wd(l.crea, Hit::Op(Op::Crea), Skin::Btn, "+ Crea", false));
-    v.push(wd(l.save, Hit::Op(Op::Save), Skin::Btn, "Salva", false));
-    v.push(wd(l.play, Hit::Op(Op::PlayHere), Skin::Primary, "Gioca", false));
+    let bl = bar_labels(l);
+    v.push(W { note: "note".into(), ..wd(l.sounds, Hit::Op(Op::Suoni), Skin::Tool, bl[0], ed.snd.is_some()) });
+    v.push(W { note: "+".into(), ..wd(l.crea, Hit::Op(Op::Crea), Skin::Tool, bl[1], ed.assist.open) });
+    v.push(W { note: "save".into(), ..wd(l.save, Hit::Op(Op::Save), Skin::Tool, bl[2], false) });
+    v.push(W { note: "play".into(), ..wd(l.play, Hit::Op(Op::PlayHere), Skin::Tool, bl[3], false) });
     // Barra laterale: sezioni o strumenti, righe, pulsanti.
     match ed.tab {
         Tab::Database => {
-            for (i, c) in grid(p.extra, 8, 2, rh, u / 3).into_iter().enumerate() {
-                v.push(wd(c, Hit::Op(Op::Sec(i as u8)), Skin::Chip, SECTIONS[i].0, ed.sec == i));
+            let ch = crate::dbx::chips(ed);
+            for (c, (name, op, on)) in grid(p.extra, ch.len(), 2, rh, u / 3).into_iter().zip(ch) {
+                v.push(wd(c, Hit::Op(op), Skin::Chip, name, on));
             }
         }
         Tab::Mappa => {
@@ -359,18 +375,6 @@ fn cw(fs: i32, c: char) -> i32 {
 }
 
 /// Quanti caratteri di `s` stanno in `w` px.
-fn fit(fs: i32, s: &str, w: i32) -> usize {
-    let mut x = 0;
-    for (i, c) in s.chars().enumerate() {
-        let a = cw(fs, c);
-        if x + a / 2 > w {
-            return i;
-        }
-        x += a;
-    }
-    s.chars().count()
-}
-
 /// A capo per parole: tratti (inizio, fine) in caratteri. Riga vuota = un tratto vuoto.
 pub fn wrap(s: &str, w: i32, fs: i32) -> Vec<(usize, usize)> {
     let mut v = Vec::new();
@@ -458,99 +462,6 @@ pub fn text_pos(ed: &Editor, l: &Layout, x: i32, y: i32) -> Option<(usize, usize
     Some((hit.0, hit.1 + x_col(l.fs, &s, x - x0, ed.text.code)))
 }
 
-// ------------------------------------------------------------------ primitive
-
-/// Superficie ritagliata a un rettangolo.
-struct Clip<'a, S: Surface + ?Sized> {
-    s: &'a mut S,
-    c: Rect,
-}
-
-impl<S: Surface + ?Sized> Surface for Clip<'_, S> {
-    fn width(&self) -> i32 {
-        self.s.width()
-    }
-    fn height(&self) -> i32 {
-        self.s.height()
-    }
-    fn blend(&mut self, x: i32, y: i32, rgb: u32, a: u8) {
-        if self.c.contains(x, y) {
-            self.s.blend(x, y, rgb, a);
-        }
-    }
-    fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgb: u32) {
-        let (x0, y0) = (x.max(self.c.x), y.max(self.c.y));
-        let (x1, y1) = ((x + w).min(self.c.x + self.c.w), (y + h).min(self.c.y + self.c.h));
-        if x1 > x0 && y1 > y0 {
-            self.s.fill_rect(x0, y0, x1 - x0, y1 - y0, rgb);
-        }
-    }
-}
-
-fn fill<S: Surface + ?Sized>(s: &mut S, a: Rect, c: u32) {
-    s.fill_rect(a.x, a.y, a.w, a.h, c);
-}
-
-fn rr<S: Surface + ?Sized>(s: &mut S, a: Rect, rad: i32, c: u32) {
-    if a.w > 0 && a.h > 0 {
-        round_rect(s, a.x, a.y, a.w, a.h, rad.min(a.h / 2).min(a.w / 2), c, 255);
-    }
-}
-
-/// Bordo arrotondato spesso `t`.
-fn outline<S: Surface + ?Sized>(s: &mut S, a: Rect, rad: i32, t: f32, c: u32) {
-    let mut p = Path::new();
-    let (x, y, w, h) = (a.x as f32, a.y as f32, a.w as f32, a.h as f32);
-    let rad = (rad as f32).min(h / 2.0).min(w / 2.0);
-    p.round_rect(x, y, w, h, rad, false);
-    p.round_rect(x + t, y + t, w - 2.0 * t, h - 2.0 * t, (rad - t).max(0.0), true);
-    p.fill(s, c, 255);
-}
-
-/// Testo centrato in verticale in `a`, troncato con "…" se non sta. Ritorna la larghezza.
-fn label<S: Surface + ?Sized>(s: &mut S, a: Rect, fs: i32, t: &str, c: u32) -> i32 {
-    let y = a.y + (a.h - fs * 6 / 5) / 2;
-    if text_w(fs, t) <= a.w {
-        return text(s, a.x, y, fs, t, c);
-    }
-    let n = fit(fs, t, a.w - text_w(fs, "…"));
-    let cut: String = t.chars().take(n).chain(core::iter::once('…')).collect();
-    text(s, a.x, y, fs, &cut, c)
-}
-
-fn label_c<S: Surface + ?Sized>(s: &mut S, a: Rect, fs: i32, t: &str, c: u32) {
-    let w = text_w(fs, t).min(a.w);
-    label(s, r(a.x + (a.w - w) / 2, a.y, w + 1, a.h), fs, t, c);
-}
-
-fn label_r<S: Surface + ?Sized>(s: &mut S, a: Rect, fs: i32, t: &str, c: u32) {
-    let w = text_w(fs, t).min(a.w);
-    label(s, r(a.x + a.w - w, a.y, w, a.h), fs, t, c);
-}
-
-fn shrink(a: Rect, d: i32) -> Rect {
-    r(a.x + d, a.y + d, a.w - 2 * d, a.h - 2 * d)
-}
-
-/// Piccole icone vettoriali (meno, più, frecce, play).
-fn icon<S: Surface + ?Sized>(s: &mut S, a: Rect, which: &str, c: u32) {
-    let (cx, cy) = (a.x as f32 + a.w as f32 / 2.0, a.y as f32 + a.h as f32 / 2.0);
-    let k = a.h.min(a.w) as f32 * 0.22;
-    let t = (k * 0.42).max(1.4);
-    let mut p = Path::new();
-    match which {
-        "-" => p.segment(cx - k, cy, cx + k, cy, t),
-        "+" => {
-            p.segment(cx - k, cy, cx + k, cy, t);
-            p.segment(cx, cy - k, cx, cy + k, t);
-        }
-        "<" => p.polyline(&[(cx + k * 0.5, cy - k), (cx - k * 0.5, cy), (cx + k * 0.5, cy + k)], t),
-        ">" => p.polyline(&[(cx - k * 0.5, cy - k), (cx + k * 0.5, cy), (cx - k * 0.5, cy + k)], t),
-        _ => p.polygon(&[(cx - k * 0.8, cy - k * 1.1), (cx + k * 1.1, cy), (cx - k * 0.8, cy + k * 1.1)], false),
-    }
-    p.fill(s, c, 255);
-}
-
 fn hover(ed: &Editor, a: Rect) -> bool {
     a.contains(ed.mx, ed.my)
 }
@@ -581,6 +492,20 @@ fn mini<S: Surface + ?Sized>(s: &mut S, p: &Project, m: &Map, a: Rect) {
     }
 }
 
+/// Anteprima di una mappa: con le tile vere se le celle sono abbastanza grandi, a colori piatti se no.
+fn preview<S: Surface + ?Sized>(s: &mut S, p: &Project, m: &Map, a: Rect) {
+    if m.w == 0 || m.h == 0 {
+        return;
+    }
+    let c = (a.w / m.w as i32).min(a.h / m.h as i32);
+    if c < 8 {
+        return mini(s, p, m, a);
+    }
+    let (ox, oy) = (a.x + (a.w - c * m.w as i32) / 2, a.y + (a.h - c * m.h as i32) / 2);
+    let mut s = Clip { s, c: a };
+    art::map_tiles(&mut s, p, m, ox, oy, c, 0);
+}
+
 // ------------------------------------------------------------------ disegno
 
 /// Disegna tutto l'editor.
@@ -603,7 +528,9 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
     let lc = u as f32;
     logo.circle(lc * 1.0, l.top.h as f32 / 2.0, lc * 0.42, false);
     logo.fill(s, ACCENT, 255);
-    label(s, r(u * 2, 0, l.tabs[0].x - u * 2, l.top.h), fs, "Haiku Studio", TEXT);
+    if !l.compact {
+        label(s, r(u * 2, 0, l.tabs[0].x - u * 2, l.top.h), fs, "Haiku Studio", TEXT);
+    }
     // Intestazioni dei pannelli.
     let (stitle, ititle) = titles(ed);
     label(s, shrink(p.head, u), fs * 9 / 10, &stitle, MUTED);
@@ -623,7 +550,9 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
         Tab::Preset => {}
     }
     if ed.tab == Tab::Database && SECTIONS[ed.sec].1 != "game" {
-        label(s, r(p.chips.x, p.chips.y, p.chips.w, l.rh), fs * 9 / 10, "Aggiungi da preset", MUTED);
+        if !ed.chips().is_empty() {
+            label(s, r(p.chips.x, p.chips.y, p.chips.w, l.rh), fs * 9 / 10, "Aggiungi da preset", MUTED);
+        }
     } else if ed.tab == Tab::Database {
         // Anteprima dello stile grafico del gioco (si sceglie in Proprietà).
         label(s, r(p.chips.x, p.chips.y, p.chips.w, l.rh), fs * 9 / 10, "Anteprima dello stile grafico", MUTED);
@@ -634,19 +563,34 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
         }
     }
     if ed.side_rows().is_empty() {
-        label(s, shrink(r(p.list.x, p.list.y, p.list.w, l.rh * 2), u), fs * 9 / 10, "Vuoto: premi Nuovo", DIM);
+        let t = if ed.side_ops().is_empty() { "Vuoto" } else { "Vuoto: premi Nuovo" };
+        label(s, shrink(r(p.list.x, p.list.y, p.list.w, l.rh * 2), u), fs * 9 / 10, t, DIM);
     }
     // Elementi.
     for wi in widgets(ed, &l) {
         draw_widget(s, ed, &l, &wi);
     }
+    let rows = ed.side_rows().len();
+    scrollbar(s, p.list, u, ed.side_top, (p.list.h / l.rh).max(1) as usize, rows);
+    if ed.snd.is_none() {
+        let n = ed.form().len();
+        scrollbar(s, r(p.form.x, p.form.y, p.form.w + u / 2, p.form.h), u, ed.form_top, (p.form.h / l.rh).max(1) as usize, n);
+    }
     crate::sounds::draw(s, ed, &l);
-    // Barra di stato.
+    // Barra di stato: messaggio (se c'è) e tasti utili; sopra un pulsante, a cosa serve.
     let st = l.status;
-    let (msg, col) = if !ed.status.is_empty() { (ed.status.as_str(), if ed.status_err { RED } else { TEXT }) } else { (hint(ed), MUTED) };
     let right = if ed.dirty { "Modificato" } else { "Salvato" };
     let rw = text_w(fs * 9 / 10, right) + u * 3;
-    label(s, r(u, st.y, w - rw - u * 2, st.h), fs * 9 / 10, msg, col);
+    let mut x = u;
+    let tip = tip(ed, &l);
+    if tip.is_none() && !ed.status.is_empty() {
+        let ic = r(x, st.y + (st.h - u * 3 / 2) / 2, u * 3 / 2, u * 3 / 2);
+        icon(s, ic, if ed.status_err { "warn" } else { "check" }, if ed.status_err { RED } else { GREEN });
+        x += ic.w + u / 3;
+        x += label(s, r(x, st.y, w - rw - x - u, st.h), fs * 9 / 10, &ed.status, if ed.status_err { 0xFF8A80 } else { TEXT }) + u * 2;
+    }
+    let spec = tip.unwrap_or_else(|| hint(ed));
+    hints(s, r(x, st.y, w - rw - x - u, st.h), fs * 9 / 10, u, &spec);
     let mut dot = Path::new();
     dot.circle((w - rw) as f32, (st.y + st.h / 2) as f32, u as f32 * 0.3, false);
     dot.fill(s, if ed.dirty { AMBER } else { GREEN }, 255);
@@ -691,22 +635,72 @@ fn main_title(ed: &Editor) -> String {
     }
 }
 
-/// Suggerimenti dei tasti per la zona con il fuoco.
-fn hint(ed: &Editor) -> &'static str {
-    if ed.edit.is_some() {
-        return "Invio conferma · Esc annulla · Tab campo seguente";
+/// Suggerimenti dei tasti per la zona con il fuoco (formato di `theme::hints`).
+fn hint(ed: &Editor) -> String {
+    let local = if ed.snd.is_some() {
+        crate::sounds::hint(ed)
+    } else if ed.edit.is_some() {
+        "Invio|conferma · Esc|annulla · Tab|campo seguente"
+    } else {
+        match (ed.area, ed.tab) {
+            (Area::Main, Tab::Mappa) if ed.pick.is_some() => "Invio|scegli qui l'arrivo · Esc|annulla",
+            (Area::Main, Tab::Mappa) => "Frecce|cursore · Invio|disegna · M R S C O B|strumenti · L|livello · 1-6|oggetti · I|isometrica · G|griglia · + -|zoom",
+            (Area::Main, Tab::Storia) => "Esc|esci e salva · Ctrl+Z|annulla",
+            (Area::Main, Tab::Eventi) => "Ctrl+Invio|applica · Esc|esci · Ctrl+L|scrivi in italiano",
+            (Area::Main, Tab::Gioca) => "Invio|gioca · F5|da qui · F9|dall'inizio",
+            (Area::Main, _) => "Frecce|scegli · Invio|inserisci · Tab|pannello",
+            (Area::Insp, _) => "↑↓|campo · ←→|cambia · Invio|modifica · Tab|pannello",
+            (Area::Side, Tab::Database) => "↑↓|voce · ←→|sezione · Ctrl+N|nuova · Ctrl+D|duplica · Canc|elimina",
+            (Area::Side, Tab::Mappa) => "↑↓|scegli · Invio|alla mappa · Tab|pannello",
+            (Area::Side, Tab::Mondo) => "↑↓|scegli · Invio|apri la mappa · Ctrl+N|nuova · Canc|elimina",
+            (Area::Side, _) => "↑↓|scegli · Invio|apri · Ctrl+N|nuovo · Canc|elimina · Tab|pannello",
+        }
+    };
+    format!("{local} · F5|gioca · Ctrl+G|crea · F10|suoni · Ctrl+S|salva · Ctrl+1-8|schede")
+}
+
+/// A cosa serve l'elemento sotto il mouse, con il suo tasto (formato di `theme::hints`).
+fn tip(ed: &Editor, l: &Layout) -> Option<String> {
+    if ed.assist.open || !l.top.contains(ed.mx, ed.my) && !l.side.contains(ed.mx, ed.my) {
+        return None;
     }
-    match (ed.area, ed.tab) {
-        (Area::Main, Tab::Mappa) if ed.pick.is_some() => "Clicca o premi Invio sul punto di arrivo · Esc annulla",
-        (Area::Main, Tab::Mappa) => "Frecce cursore · Invio usa · M R S C O B strumenti · L livello · 1-6 oggetti · G griglia · +/− zoom · F5 gioca",
-        (Area::Main, Tab::Storia) => "Scrivi · Esc esce e salva nel progetto · Ctrl+Z annulla",
-        (Area::Main, Tab::Eventi) => "Un comando per riga · Ctrl+Invio applica · Esc esce · comandi a destra",
-        (Area::Main, Tab::Gioca) => "Frecce scegli · Invio gioca · F5 da qui · F9 dall'inizio",
-        (Area::Main, _) => "Frecce scegli · Invio inserisci · Tab pannello",
-        (Area::Insp, _) => "Su/Giù campo · Sinistra/Destra cambia · Invio modifica o premi",
-        (Area::Side, Tab::Database) => "Su/Giù voce · Sinistra/Destra sezione · Ctrl+N nuovo · Ctrl+D duplica · Canc elimina",
-        (Area::Side, _) => "Su/Giù scegli · Invio apri · Ctrl+N nuovo · Canc elimina · Tab pannello · F1-F8 schede",
-    }
+    const TABS_TIP: [&str; 8] = [
+        "Mondo: l'albero delle mappe, aggiungi regioni, città e stanze",
+        "Mappa: disegna le tile e posa personaggi, porte e forzieri",
+        "Database: classi, oggetti, nemici, creature, kart, edifici…",
+        "Bibbia: i personaggi della storia con le loro schede",
+        "Storia: documenti, trama e appunti",
+        "Eventi: dialoghi e azioni, un comando per riga",
+        "Preset: mappe e database pronti da inserire",
+        "Gioca: prova il gioco e controlla i problemi",
+    ];
+    let t: String = match hit(ed, l, ed.mx, ed.my) {
+        Hit::Tab(i) => format!("Ctrl+{}|{}", i + 1, TABS_TIP[i % 8]),
+        Hit::Op(Op::Suoni) => "F10|Suoni: effetti e musiche, ascolta e scrivi le note".into(),
+        Hit::Op(Op::Crea) => "Ctrl+G|Crea: personaggi, nemici, mappe, porte… passo passo · Ctrl+L|scrivi in italiano".into(),
+        Hit::Op(Op::Save) => "Ctrl+S|Salva il gioco".into(),
+        Hit::Op(Op::PlayHere) => "F5|Gioca dal cursore sulla mappa · F9|dall'inizio".into(),
+        Hit::Op(Op::Tool(i)) => {
+            const T: [&str; 6] = ["disegna una tile alla volta", "riempie un rettangolo", "riempie la zona uguale", "prende la tile dalla mappa", "posa personaggi, porte, forzieri…", "posa blocchi di più tile"];
+            let (_, name, k) = TOOLS[i as usize % TOOLS.len()];
+            format!("{}|{name}: {}", k.to_ascii_uppercase(), T[i as usize % T.len()])
+        }
+        Hit::Op(Op::Layer(_)) => "L|Livello del pennello: Terreno sotto, Sopra per tetti e chiome".into(),
+        Hit::Op(Op::AllSec) => "Mostra o nasconde le sezioni che il gioco non usa".into(),
+        Hit::Op(Op::Sec(i)) => format!("←→|Sezione {}", SECTIONS[i as usize % SECTIONS.len()].0),
+        Hit::Op(Op::New) => "Ctrl+N|Nuova voce".into(),
+        Hit::Op(Op::NewCut) => "Nuova cutscene".into(),
+        Hit::Op(Op::Dup) => "Ctrl+D|Duplica la voce scelta".into(),
+        Hit::Op(Op::Del) => "Canc|Elimina la voce scelta (Ctrl+Z la riporta)".into(),
+        _ => return None,
+    };
+    Some(t)
+}
+
+/// Luogo leggibile: «Casa di Lia» (3, 3).
+pub fn place(p: &Project, l: &Loc) -> String {
+    let m = p.map(&l.map).map(|m| m.name.as_str()).unwrap_or(l.map.as_str());
+    format!("{m} ({}, {})", l.x, l.y)
 }
 
 fn draw_widget<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, w: &W) {
@@ -720,6 +714,14 @@ fn draw_widget<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, w: &W) {
             if w.on {
                 rr(s, r(a.x + u / 2, a.y + a.h - u / 4 - 1, a.w - u, u / 4 + 1), u / 8, ACCENT);
             }
+        }
+        Skin::Tool => {
+            let kind = match w.hit {
+                Hit::Op(Op::PlayHere) => Kind::Primary,
+                Hit::Op(Op::Crea) => Kind::Accent,
+                _ => Kind::Normal,
+            };
+            button(s, a, u, fs, &w.label, &w.note, kind, hov, w.on);
         }
         Skin::Btn | Skin::Primary => {
             let prim = w.skin == Skin::Primary;
@@ -751,7 +753,21 @@ fn draw_widget<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, w: &W) {
             if w.on {
                 outline(s, a, u / 3, 1.2, ACCENT);
             }
-            if w.note.is_empty() {
+            let ic = match w.hit {
+                Hit::Op(Op::Tool(t)) => TOOL_ICONS[t as usize % TOOL_ICONS.len()],
+                Hit::Op(Op::Layer(_)) => "layer",
+                Hit::Op(Op::AllSec) => if ed.all_sec { "-" } else { "+" },
+                _ => "",
+            };
+            if !ic.is_empty() {
+                let iw = a.h * 4 / 5;
+                icon(s, r(a.x + u / 4, a.y + (a.h - iw) / 2, iw, iw), ic, if w.on { TEXT } else { MUTED });
+                let a = r(a.x + iw, a.y, a.w - iw, a.h);
+                label(s, r(a.x + u / 6, a.y, a.w - u / 3 - if w.note.is_empty() { 0 } else { u }, a.h), fs * 9 / 10, &w.label, if w.on { TEXT } else { SOFT });
+                if !w.note.is_empty() && a.w > text_w(fs * 9 / 10, &w.label) + u * 2 {
+                    label_r(s, r(a.x, a.y, a.w - u / 2, a.h), fs * 4 / 5, &w.note, DIM);
+                }
+            } else if w.note.is_empty() {
                 label_c(s, shrink(a, u / 3), fs * 9 / 10, &w.label, if w.on { TEXT } else { 0xC4C8D2 });
             } else {
                 label(s, r(a.x + u * 2 / 3, a.y, a.w - u * 2, a.h), fs * 9 / 10, &w.label, if w.on { TEXT } else { 0xC4C8D2 });
@@ -871,6 +887,7 @@ fn draw_field<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, w: &W) {
     let shown = match t {
         K::Enum(o) => o.iter().find(|(k, _)| *k == w.note).map(|(_, n)| n.to_string()).unwrap_or_else(|| w.note.clone()),
         K::Ref(..) if w.note.is_empty() => "nessuno".into(),
+        K::Ref(rk, _) => ref_name(&ed.proj, rk, &w.note),
         _ => w.note.clone(),
     };
     let col = if matches!(t, K::Ref(..)) && w.note.is_empty() { DIM } else { TEXT };
@@ -882,6 +899,19 @@ fn draw_field<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, w: &W) {
     } else {
         label(s, tx, fs, &shown, col);
     }
+}
+
+/// Nome leggibile della voce a cui punta un riferimento (l'id se non ha nome).
+fn ref_name(p: &Project, rk: Rk, id: &str) -> String {
+    let kind = match rk {
+        Rk::Map => "map",
+        Rk::Class => "class",
+        Rk::Item => "item",
+        Rk::Element => "element",
+        Rk::Creature => "creature",
+        _ => return id.into(),
+    };
+    ids(p, kind).into_iter().find(|(i, _)| i == id).map(|(_, n)| n).filter(|n| !n.is_empty()).unwrap_or_else(|| id.into())
 }
 
 /// Colore della parola chiave di un comando.
@@ -1131,7 +1161,7 @@ fn draw_world<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, p: &Panes
         let kids = ed.proj.maps.iter().filter(|x| x.parent == m.id).count();
         let info = format!("{} × {}  ·  dentro a: {parent}  ·  {} sottomappe  ·  {} oggetti", m.w, m.h, kids, m.things.len());
         label(s, r(a.x + u, a.y, a.w - 2 * u, l.rh * 3 / 2), fs * 9 / 10, &info, MUTED);
-        mini(s, &ed.proj, m, shrink(r(a.x, a.y + l.rh, a.w, a.h - l.rh), u));
+        preview(s, &ed.proj, m, shrink(r(a.x, a.y + l.rh, a.w, a.h - l.rh), u));
     }
     let name = ed.cur_map().map(|m| m.name.as_str()).unwrap_or("");
     label(s, r(p.chips.x, p.chips.y, p.chips.w, l.rh), fs * 9 / 10, &format!("Aggiungi dentro a «{name}»"), MUTED);
@@ -1193,12 +1223,21 @@ fn draw_card<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, a: Rect) {
     rr(s, a, u / 2, PANEL);
     let id = ids(p, kind).get(ed.dbsel[ed.sec]).map(|x| x.0.clone());
     let Some(id) = id else {
-        label_c(s, a, fs, "Nessuna voce: premi Nuovo o scegli un preset qui sotto", MUTED);
+        let help = if ed.pre_list().is_empty() { "Premi Nuovo (Ctrl+N) qui a sinistra" } else { "Premi Nuovo (Ctrl+N) o scegli un preset qui sotto" };
+        empty(s, a, fs, &format!("Nessuna voce in «{}»", SECTIONS[ed.sec].0), help);
         return;
     };
     let mut looks: Vec<String> = Vec::new();
     let mut stats: Vec<(&str, i32, i32)> = Vec::new();
-    let (title, sub) = match kind {
+    let mut pic = crate::dbx::Pic::None;
+    let (title, sub) = if let Some((t, sb, st, pc)) = crate::dbx::card(p, kind, &id) {
+        stats = st;
+        match pc {
+            crate::dbx::Pic::Looks(v) => looks = v,
+            pc => pic = pc,
+        }
+        (t, sb)
+    } else { match kind {
         "class" => {
             let c = p.class(&id).unwrap();
             stats = alloc::vec![("PV", c.hp, 60), ("PM", c.mp, 40), ("Attacco", c.atk, 15), ("Difesa", c.def, 15), ("Magia", c.mag, 15), ("Velocità", c.spd, 15)];
@@ -1240,17 +1279,35 @@ fn draw_card<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, a: Rect) {
         }
         _ => {
             looks = p.game.party.iter().map(|a| p.actor(a).map(|a| a.look.clone()).unwrap_or_default()).collect();
-            (p.game.title.clone(), format!("Partenza {} · {} oro", crate::format::loc(&p.game.start), p.game.gold))
+            (p.game.title.clone(), format!("Partenza {} · {} oro", place(p, &p.game.start), p.game.gold))
         }
-    };
-    let n = looks.len().min(4) as i32;
-    let fw = if n > 0 { (a.h * 3 / 5).min(u * 7) } else { 0 };
+    } };
+    let big = !matches!(pic, crate::dbx::Pic::None);
+    let n = if big { 1 } else { looks.len().min(4) as i32 };
+    let fw = if n > 0 { (a.h * 3 / 5).min(u * 7) * if big { 3 } else { 2 } / 2 } else { 0 };
+    let fw = if big { fw } else { fw * 2 / 3 };
     let pw = if n > 0 { fw * n + u * 2 } else { 0 };
     if n > 0 {
         let pr = r(a.x + u, a.y + u, pw - u, a.h - 2 * u);
-        rr(s, pr, u / 2, 0x252836);
-        for (i, lk) in looks.iter().take(4).enumerate() {
-            art::figure(s, p, lk, Dir::Down, false, pr.x + u / 2 + fw * i as i32 + fw / 2, pr.y + pr.h - u, (pr.h - 2 * u).min(fw * 6 / 5));
+        rr(s, pr, u / 2, STAGE);
+        match &pic {
+            crate::dbx::Pic::Creature(c) => crate::monview::creature(s, p, c, pr.x + pr.w / 2, pr.y + pr.h - u / 2, pr.h - u * 2, false, 0.0),
+            crate::dbx::Pic::Map(m) => {
+                if let Some(m) = p.map(m) {
+                    preview(s, p, m, shrink(pr, u / 2));
+                }
+            }
+            crate::dbx::Pic::Swatch(c) => {
+                let d = pr.w.min(pr.h) / 2;
+                let mut q = Path::new();
+                q.circle((pr.x + pr.w / 2) as f32, (pr.y + pr.h / 2) as f32, d as f32 * 0.7, false);
+                q.fill(s, if *c == 0 { MUTED } else { *c }, 255);
+            }
+            crate::dbx::Pic::None | crate::dbx::Pic::Looks(_) => {
+                for (i, lk) in looks.iter().take(4).enumerate() {
+                    art::figure(s, p, lk, Dir::Down, false, pr.x + u / 2 + fw * i as i32 + fw / 2, pr.y + pr.h - u, (pr.h - 2 * u).min(fw * 6 / 5));
+                }
+            }
         }
     }
     let x = a.x + pw + u * 3 / 2;
@@ -1258,7 +1315,7 @@ fn draw_card<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, a: Rect) {
     label(s, r(x, a.y + u, tw, fs * 2), fs * 8 / 5, &title, TEXT);
     label(s, r(x, a.y + u + fs * 2, tw, fs * 3 / 2), fs * 9 / 10, &sub, MUTED);
     let cols = if tw > u * 30 { 2 } else { 1 };
-    let colors = [GREEN, ACCENT, RED, AMBER, VIOLET, TEAL];
+    let colors = STAT_COLORS;
     for (i, c) in grid(r(x, a.y + u * 2 + fs * 3, tw, a.h), stats.len(), cols, fs * 3 / 2, u / 3).into_iter().enumerate() {
         if c.y + c.h <= a.y + a.h - u / 2 {
             let (nm, v, mx) = stats[i];

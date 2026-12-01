@@ -133,7 +133,8 @@ impl Studio {
                 self.mx = (self.mx + self.acc.0).clamp(0, self.w - 1);
                 self.my = (self.my + self.acc.1).clamp(0, self.h - 1);
                 self.acc = (0, 0);
-                let r = if left || self.left { self.ed.mouse(self.mx, self.my, left) } else { None };
+                // Anche senza tasto: l'editor segue il mouse (evidenzia e spiega ciò che sta sotto).
+                let r = self.ed.mouse(self.mx, self.my, left);
                 self.left = left;
                 return self.request(r);
             }
