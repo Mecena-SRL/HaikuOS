@@ -29,6 +29,7 @@ pub fn tile_size(h: i32) -> i32 {
 pub fn draw<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
     match &g.mode {
         Mode::Battle(b) => battle(s, g, b, w, h),
+        Mode::Race(r) => crate::racedraw::draw(s, g, r, w, h),
         Mode::Won => ending(s, g, w, h, true),
         Mode::Lost => ending(s, g, w, h, false),
         _ => {

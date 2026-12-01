@@ -14,6 +14,8 @@ pub mod format;
 pub mod model;
 pub mod play;
 pub mod presets;
+pub mod race;
+pub mod racedraw;
 pub mod script;
 pub mod ui;
 pub mod view;

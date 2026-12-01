@@ -191,6 +191,7 @@ impl Play {
                 self.won = true;
                 self.mode = Mode::Won;
             }
+            Cmd::Race(id) => self.start_race(&id),
             Cmd::Lose => {
                 self.vm.stack.clear();
                 self.lost = true;

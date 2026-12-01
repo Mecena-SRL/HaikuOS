@@ -27,6 +27,12 @@ pub fn settle(p: &mut Play) -> bool {
         }
         match p.mode {
             Mode::Battle(_) => fight(p),
+            Mode::Race(_) => {
+                if !crate::race::autodrive(p) {
+                    return false;
+                }
+                continue;
+            }
             Mode::Message { .. } | Mode::Choice { .. } => p.key(Key::Ok),
             Mode::Menu(_) | Mode::Shop(_) => p.key(Key::Cancel),
             _ => {}
@@ -180,7 +186,7 @@ pub fn talk(p: &mut Play, x: i32, y: i32) -> Result<(), String> {
 }
 
 /// Esegue un passo testuale. Passi: `goto X Y`, `talk X Y`, `key up|down|left|right|ok|cancel|menu`,
-/// `wait N` (tick), `settle`.
+/// `wait N` (tick), `settle`; in corsa `drive N` (il bot guida N tick) e `race` (guida fino in fondo).
 pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
     let w: alloc::vec::Vec<&str> = line.split_whitespace().collect();
     let n = |i: usize| -> Result<i32, String> { w.get(i).and_then(|s| s.parse().ok()).ok_or_else(|| format!("'{line}': numero mancante")) };
@@ -194,6 +200,11 @@ pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
             }
             Ok(())
         }
+        Some("drive") => {
+            crate::race::drive(p, n(1)? as u32);
+            Ok(())
+        }
+        Some("race") => crate::race::autodrive(p).then_some(()).ok_or_else(|| "la corsa non finisce".into()),
         Some("settle") => settle(p).then_some(()).ok_or_else(|| "il gioco non si ferma".into()),
         Some("key") => {
             let k = match w.get(1).copied() {
@@ -210,6 +221,6 @@ pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
             p.tick();
             Ok(())
         }
-        Some(o) => Err(format!("passo sconosciuto '{o}' (goto, talk, key, wait, settle)")),
+        Some(o) => Err(format!("passo sconosciuto '{o}' (goto, talk, key, wait, settle, drive, race)")),
     }
 }

@@ -83,11 +83,20 @@ pub const TILES: &[TileP] = &[
     t(b'h', "casa", "Facciata", true, 0xD9C4A0),
     t(b'o', "pozzo", "Pozzo", true, 0x6C7A89),
     t(b'x', "vuoto", "Vuoto", true, 0x0B0B12),
+    // Corse (race.rs): strada, traguardo, turbo, rampa, scatola oggetti, ghiaccio, barriera, cordolo.
+    t(b'a', "asfalto", "Asfalto", false, 0x56585F),
+    t(b'F', "traguardo", "Traguardo", false, 0xF2F2F2),
+    t(b'>', "turbo", "Turbo", false, 0xFF8A1E),
+    t(b'J', "rampa", "Rampa", false, 0xC98A3A),
+    t(b'?', "scatola", "Scatola oggetti", false, 0xFFC93C),
+    t(b'i', "ghiaccio", "Ghiaccio", false, 0xBFE6F5),
+    t(b'B', "barriera", "Barriera", true, 0xD83A3A),
+    t(b'e', "cordolo", "Cordolo", false, 0xE04848),
 ];
 
 /// Tile del simbolo `ch` (sconosciuto = vuoto).
 pub fn tile(ch: u8) -> &'static TileP {
-    TILES.iter().find(|t| t.ch == ch).unwrap_or(&TILES[TILES.len() - 1])
+    TILES.iter().find(|t| t.ch == ch).or_else(|| TILES.iter().find(|t| t.ch == b'x')).unwrap_or(&TILES[0])
 }
 
 pub fn tile_art(art: &str) -> Option<&'static TileP> {

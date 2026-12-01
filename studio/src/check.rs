@@ -86,6 +86,9 @@ pub fn check(p: &Project) -> Vec<Issue> {
             script(&mut c, &format!("{kw} {}", s.id), s);
         }
     }
+    for (e, w, m) in crate::race::check(p) {
+        c.add(if e { Level::Error } else { Level::Warn }, &w, m);
+    }
     reach(&mut c);
     c.out
 }
@@ -263,6 +266,7 @@ fn reach(c: &mut Ck) {
             for cmd in &s.cmds {
                 match cmd {
                     Cmd::Warp(l) => to.push(&l.map),
+                    Cmd::Race(r) => to.extend(crate::race::maps_of(p, r)),
                     Cmd::Play(k) => cut(k, &mut seen_cut, &mut scripts),
                     Cmd::Win => win = true,
                     _ => {}

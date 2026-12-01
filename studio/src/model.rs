@@ -507,6 +507,8 @@ pub enum Cmd {
     Music(String),
     /// Suona un effetto.
     Sound(String),
+    /// Corsa di kart: pista o coppa (`race.rs`); alla fine imposta `posizione` e `punti`.
+    Race(String),
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -534,6 +536,8 @@ pub struct Project {
     pub pieces: Vec<Piece>,
     pub sounds: Vec<Sound>,
     pub songs: Vec<Song>,
+    /// Kart, piste e coppe (`race.rs`).
+    pub race: crate::race::RaceDb,
 }
 
 /// Qualunque voce con un identificatore.
