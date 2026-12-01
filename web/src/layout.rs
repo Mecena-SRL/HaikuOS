@@ -1,0 +1,1455 @@
+//! Layout (CSS 2.1 flusso normale + Flexbox 1, semplificati) e display list da disegnare.
+//!
+//! Implementati: blocchi con larghezza/altezza, min/max, `box-sizing`, margini `auto` (centratura),
+//! margini verticali che collassano tra fratelli; contesto inline con interruzione di riga,
+//! `white-space`, `text-align` (anche `justify`), `text-indent`, `text-transform`, decorazioni
+//! propagate, sfondi degli elementi inline; `inline-block` con larghezza adattata al contenuto;
+//! liste con marcatori; tabelle con colonne da min/max-content e `colspan`; flexbox (direzione,
+//! wrap, grow/shrink, basis, justify-content, align-items/self, gap, order); immagini e controlli
+//! di form come segnaposto; `position: relative`; `visibility: hidden`.
+//!
+//! Non implementati (vedi `docs/browser-roadmap.md`): float (in flusso normale), posizionamento
+//! assoluto/fisso (in flusso normale), collasso dei margini genitore/figlio, grid (come flex),
+//! baseline tipografica vera, `overflow` con ritaglio, `z-index`.
+
+use crate::css::cascade::{
+    Align, ComputedStyle, Display, FlexDirection, Justify, ListStyle, Position, Size, Styles, TextAlign,
+    TextTransform, WhiteSpace,
+};
+use crate::css::values::{Color, Lp};
+use crate::dom::{Document, NodeData, NodeId};
+use crate::url::Url;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulletKind {
+    Disc,
+    Circle,
+    Square,
+}
+
+/// Comando di disegno, in px della pagina (y = 0 in cima al documento).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Rect { rect: Rect, color: Color },
+    /// `y` è il bordo superiore della riga di testo alta `size`.
+    Text {
+        x: f32,
+        y: f32,
+        w: f32,
+        text: String,
+        color: Color,
+        size: f32,
+        bold: bool,
+        italic: bool,
+        mono: bool,
+        underline: bool,
+        strike: bool,
+    },
+    Bullet { x: f32, y: f32, size: f32, kind: BulletKind, color: Color },
+    /// Immagine non decodificata: rettangolo, sorgente risolta e testo alternativo.
+    Image { rect: Rect, src: Option<String>, alt: String },
+}
+
+impl Item {
+    fn translate(&mut self, dx: f32, dy: f32) {
+        match self {
+            Item::Rect { rect, .. } | Item::Image { rect, .. } => {
+                rect.x += dx;
+                rect.y += dy;
+            }
+            Item::Text { x, y, .. } | Item::Bullet { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+        }
+    }
+
+    fn right(&self) -> f32 {
+        match self {
+            Item::Rect { rect, .. } | Item::Image { rect, .. } => rect.x + rect.w,
+            Item::Text { x, w, .. } => x + w,
+            Item::Bullet { x, size, .. } => x + size,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    pub rect: Rect,
+    pub href: String,
+}
+
+/// Pagina impaginata: display list, zone dei collegamenti, dimensioni del documento.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    pub items: Vec<Item>,
+    pub links: Vec<Link>,
+    pub width: f32,
+    pub height: f32,
+    pub background: Color,
+}
+
+impl Page {
+    /// Collegamento sotto il punto (coordinate della pagina).
+    pub fn link_at(&self, x: f32, y: f32) -> Option<&str> {
+        self.links.iter().rev().find(|l| l.rect.contains(x, y)).map(|l| l.href.as_str())
+    }
+
+    /// Testo visibile in ordine di disegno (utile nei test e per la ricerca nella pagina).
+    pub fn text(&self) -> String {
+        let mut s = String::new();
+        for it in &self.items {
+            if let Item::Text { text, .. } = it {
+                if !s.is_empty() {
+                    s.push(' ');
+                }
+                s.push_str(text);
+            }
+        }
+        s
+    }
+}
+
+/// Misura del testo: la fornisce il backend grafico (font vettoriale); [`ApproxMeasure`] per i test.
+pub trait TextMeasure {
+    fn width(&self, text: &str, size: f32, bold: bool, mono: bool) -> f32;
+}
+
+/// Larghezza media: 0,5 em per carattere (0,6 monospazio), +5% in grassetto.
+pub struct ApproxMeasure;
+
+impl TextMeasure for ApproxMeasure {
+    fn width(&self, text: &str, size: f32, bold: bool, mono: bool) -> f32 {
+        let per = if mono { 0.6 } else { 0.5 };
+        let w = text.chars().count() as f32 * size * per;
+        if bold {
+            w * 1.05
+        } else {
+            w
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Default)]
+struct Opts {
+    /// Larghezza del bordo imposta (celle, elementi flex).
+    width: Option<f32>,
+    /// Altezza del bordo imposta (stretch).
+    height: Option<f32>,
+    /// Adatta la larghezza al contenuto (inline-block).
+    shrink: bool,
+}
+
+#[derive(Clone)]
+struct TextStyle {
+    color: Color,
+    size: f32,
+    bold: bool,
+    italic: bool,
+    mono: bool,
+    underline: bool,
+    strike: bool,
+    line_h: f32,
+    bg: Option<Color>,
+    link: Option<String>,
+    hidden: bool,
+    letter_spacing: f32,
+}
+
+enum AtomKind {
+    Word(String),
+    /// Spazio (n caratteri; 1 se collassabile).
+    Space,
+    Break,
+    Gap,
+    Boxed(Vec<Item>, Vec<Link>, f32),
+}
+
+struct Atom {
+    kind: AtomKind,
+    w: f32,
+    ts: TextStyle,
+}
+
+pub struct Layout<'a> {
+    doc: &'a Document,
+    styles: &'a Styles,
+    measure: &'a dyn TextMeasure,
+    base: Option<&'a Url>,
+    vh: f32,
+    items: Vec<Item>,
+    links: Vec<Link>,
+    /// Misura del contenuto: allineamento forzato a sinistra.
+    measuring: bool,
+    /// Larghezza del bordo dell'ultimo `block_box` (per gli inline-block).
+    last_border_w: f32,
+}
+
+/// Impagina il documento alla larghezza `viewport_w` (px CSS).
+pub fn layout_document(
+    doc: &Document,
+    styles: &Styles,
+    measure: &dyn TextMeasure,
+    base: Option<&Url>,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> Page {
+    let mut l = Layout { doc, styles, measure, base, vh: viewport_h, items: Vec::new(), links: Vec::new(), measuring: false, last_border_w: 0.0 };
+    let mut height = 0.0;
+    let mut background = Color::WHITE;
+    if let Some(html) = doc.children(Document::ROOT).iter().copied().find(|&n| doc.element(n).is_some()) {
+        if let Some(st) = styles.get(html) {
+            // Lo sfondo di html (o, se trasparente, di body) copre tutta la tela (CSS 2.1 §14.2).
+            let body_bg = doc.find("body").and_then(|b| styles.get(b)).map(|s| s.background_color);
+            let bg = if !st.background_color.is_transparent() { Some(st.background_color) } else { body_bg };
+            if let Some(c) = bg.filter(|c| !c.is_transparent()) {
+                background = c;
+            }
+            if st.display != Display::None {
+                let mt = l.margin(st, 0, viewport_w);
+                let mb = l.margin(st, 2, viewport_w);
+                let h = l.block_box(html, 0.0, viewport_w, mt, Opts::default(), true);
+                height = mt + h + mb;
+            }
+        }
+    }
+    let width = l.items.iter().map(|i| i.right()).fold(viewport_w, f32::max);
+    Page { items: l.items, links: l.links, width, height: height.max(viewport_h), background }
+}
+
+impl<'a> Layout<'a> {
+    fn style(&self, n: NodeId) -> Option<&'a ComputedStyle> {
+        self.styles.get(n)
+    }
+
+    fn margin(&self, s: &ComputedStyle, side: usize, cb_w: f32) -> f32 {
+        match s.margin[side] {
+            Size::Auto => 0.0,
+            Size::Lp(lp) => lp.resolve(cb_w),
+        }
+    }
+
+    /// Figli che partecipano al layout (salta `display: none`, espande `display: contents`).
+    fn flow_children(&self, n: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let kids = match self.doc.element(n).and_then(|e| e.template_contents) {
+            Some(_) => return out,
+            None => self.doc.children(n),
+        };
+        for &k in kids {
+            match &self.doc.node(k).data {
+                NodeData::Text(_) => out.push(k),
+                NodeData::Element(_) => match self.style(k).map(|s| s.display) {
+                    Some(Display::None) | None => {}
+                    Some(Display::Contents) => out.extend(self.flow_children(k)),
+                    _ => out.push(k),
+                },
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn is_inline_level(&self, n: NodeId) -> bool {
+        match &self.doc.node(n).data {
+            NodeData::Text(_) => true,
+            NodeData::Element(_) => {
+                matches!(self.style(n).map(|s| s.display), Some(Display::Inline | Display::InlineBlock | Display::InlineFlex))
+            }
+            _ => false,
+        }
+    }
+
+    /// Esegue `f` raccogliendo i comandi in buffer separati invece che nella pagina.
+    fn buffered<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> (Vec<Item>, Vec<Link>, R) {
+        let saved_i = core::mem::take(&mut self.items);
+        let saved_l = core::mem::take(&mut self.links);
+        let r = f(self);
+        let items = core::mem::replace(&mut self.items, saved_i);
+        let links = core::mem::replace(&mut self.links, saved_l);
+        (items, links, r)
+    }
+
+    /// Larghezze min-content e max-content del contenuto di `n` (senza padding/bordi propri).
+    fn content_widths(&mut self, n: NodeId) -> (f32, f32) {
+        let was = self.measuring;
+        self.measuring = true;
+        let ext = |this: &mut Self, w: f32| {
+            let (items, _, _) = this.buffered(|t| t.content(n, 0.0, 0.0, w, None));
+            items.iter().map(|i| i.right()).fold(0.0f32, f32::max)
+        };
+        let min = ext(self, 0.0);
+        let max = ext(self, 1.0e5);
+        self.measuring = was;
+        (min, max.max(min))
+    }
+
+    fn hbox(&self, s: &ComputedStyle, cb_w: f32) -> (f32, f32) {
+        let pl = s.padding[3].resolve(cb_w);
+        let pr = s.padding[1].resolve(cb_w);
+        (pl + s.border(3), pr + s.border(1))
+    }
+
+    fn vbox(&self, s: &ComputedStyle, cb_w: f32) -> (f32, f32) {
+        let pt = s.padding[0].resolve(cb_w);
+        let pb = s.padding[2].resolve(cb_w);
+        (pt + s.border(0), pb + s.border(2))
+    }
+
+    fn clamp_w(&self, s: &ComputedStyle, content_w: f32, cb_w: f32) -> f32 {
+        let mut w = content_w;
+        if let Some(mx) = s.max_width {
+            w = w.min(mx.resolve(cb_w));
+        }
+        w.max(s.min_width.resolve(cb_w)).max(0.0)
+    }
+
+    /// Box a blocco: posiziona il bordo in `y`, calcola larghezza e margini orizzontali nel
+    /// blocco contenitore (`cb_x`, `cb_w`), disegna sfondo e bordi, impagina il contenuto.
+    /// Restituisce l'altezza del bordo.
+    fn block_box(&mut self, n: NodeId, cb_x: f32, cb_w: f32, y: f32, o: Opts, _root: bool) -> f32 {
+        let Some(s) = self.style(n) else { return 0.0 };
+        let (hl, hr) = self.hbox(s, cb_w);
+        let (vt, vb) = self.vbox(s, cb_w);
+        let ml_auto = s.margin[3] == Size::Auto;
+        let mr_auto = s.margin[1] == Size::Auto;
+        let ml = self.margin(s, 3, cb_w);
+        let mr = self.margin(s, 1, cb_w);
+
+        // Larghezza del contenuto.
+        let replaced = self.replaced_size(n, s, cb_w);
+        let content_w = if let Some(bw) = o.width {
+            (bw - hl - hr).max(0.0)
+        } else if let Size::Lp(w) = s.width {
+            let mut cw = w.resolve(cb_w);
+            if s.border_box {
+                cw -= hl + hr;
+            }
+            self.clamp_w(s, cw, cb_w)
+        } else if let Some((rw, _)) = replaced {
+            rw
+        } else if o.shrink {
+            let avail = (cb_w - ml - mr - hl - hr).max(0.0);
+            let (min, max) = self.content_widths(n);
+            self.clamp_w(s, max.min(avail).max(min), cb_w)
+        } else {
+            self.clamp_w(s, cb_w - ml - mr - hl - hr, cb_w)
+        };
+        let border_w = content_w + hl + hr;
+        // Margini auto: centratura o spinta (solo in flusso a blocco, non per i box adattati).
+        let left = if o.width.is_none() && !o.shrink {
+            let free = cb_w - border_w - ml - mr;
+            match (ml_auto, mr_auto) {
+                (true, true) => cb_x + (cb_w - border_w) / 2.0,
+                (true, false) => cb_x + free + ml,
+                _ => cb_x + ml,
+            }
+        } else {
+            cb_x + ml
+        };
+        let content_x = left + hl;
+        let content_y = y + vt;
+
+        // Altezza imposta (px; le percentuali richiedono un contenitore definito: ignorate).
+        let fixed_h = match (o.height, s.height) {
+            (Some(bh), _) => Some((bh - vt - vb).max(0.0)),
+            (None, Size::Lp(Lp { px, pct })) if pct == 0.0 => Some(if s.border_box { (px - vt - vb).max(0.0) } else { px }),
+            (None, Size::Lp(lp)) if replaced.is_none() && lp.px == 0.0 && n == self.root_like(n) => {
+                Some(lp.resolve(self.vh))
+            }
+            _ => replaced.map(|(_, h)| h),
+        };
+
+        // Sfondo e bordi vanno sotto il contenuto: si riserva il posto e si riempie dopo.
+        let bg_index = self.items.len();
+        let content_h = self.content(n, content_x, content_y, content_w, fixed_h);
+        let mut h = fixed_h.unwrap_or(content_h);
+        if let Some(mx) = s.max_height {
+            if mx.pct == 0.0 {
+                h = h.min(mx.px);
+            }
+        }
+        if s.min_height.pct == 0.0 {
+            h = h.max(s.min_height.px);
+        }
+        let border_h = h + vt + vb;
+        self.last_border_w = border_w;
+        let rect = Rect { x: left, y, w: border_w, h: border_h };
+        if !s.visibility_hidden {
+            let mut deco = Vec::new();
+            if !s.background_color.is_transparent() {
+                deco.push(Item::Rect { rect, color: s.background_color });
+            }
+            border_items(s, rect, &mut deco);
+            if s.display == Display::ListItem && s.list_style != ListStyle::None {
+                self.marker(n, s, content_x, content_y, &mut deco);
+            }
+            let tail = self.items.split_off(bg_index);
+            self.items.extend(deco);
+            self.items.extend(tail);
+        }
+        // `display: block` dentro un <a href>: tutta l'area è cliccabile.
+        if let Some(href) = self.link_of(n) {
+            if self.doc.element(n).map_or(false, |e| e.name == "a") {
+                self.links.push(Link { rect, href });
+            }
+        }
+        if s.position == Position::Relative {
+            let dx = match s.left {
+                Size::Lp(l) => l.resolve(cb_w),
+                Size::Auto => 0.0,
+            };
+            let dy = match s.top {
+                Size::Lp(l) => l.px,
+                Size::Auto => 0.0,
+            };
+            if dx != 0.0 || dy != 0.0 {
+                for it in &mut self.items[bg_index..] {
+                    it.translate(dx, dy);
+                }
+            }
+        }
+        border_h
+    }
+
+    fn root_like(&self, n: NodeId) -> NodeId {
+        // Solo html e body accettano altezze percentuali (riferite alla finestra).
+        if self.doc.element(n).map_or(false, |e| e.name == "html" || e.name == "body") {
+            n
+        } else {
+            usize::MAX
+        }
+    }
+
+    /// Dimensioni intrinseche degli elementi sostituiti (immagini e controlli come segnaposto).
+    fn replaced_size(&mut self, n: NodeId, s: &ComputedStyle, cb_w: f32) -> Option<(f32, f32)> {
+        let e = self.doc.element(n)?;
+        let w = match s.width {
+            Size::Lp(l) => Some(l.resolve(cb_w)),
+            Size::Auto => None,
+        };
+        let h = match s.height {
+            Size::Lp(l) if l.pct == 0.0 => Some(l.px),
+            _ => None,
+        };
+        let lh = s.line_height_px();
+        match e.name.as_str() {
+            "img" | "video" | "canvas" | "iframe" | "embed" | "object" | "svg" => {
+                let (dw, dh) = match e.name.as_str() {
+                    "img" => {
+                        let alt = e.attr("alt").unwrap_or("");
+                        if alt.is_empty() {
+                            (16.0, 16.0)
+                        } else {
+                            (self.measure.width(alt, s.font_size, false, false) + 4.0, lh)
+                        }
+                    }
+                    "iframe" | "video" | "canvas" | "embed" | "object" => (300.0, 150.0),
+                    _ => (24.0, 24.0),
+                };
+                Some(match (w, h) {
+                    (Some(w), Some(h)) => (w, h),
+                    (Some(w), None) => (w, w * dh / dw),
+                    (None, Some(h)) => (h * dw / dh, h),
+                    (None, None) => (dw, dh),
+                })
+            }
+            "input" => {
+                let t = e.attr("type").unwrap_or("text").to_ascii_lowercase();
+                let (dw, dh) = match t.as_str() {
+                    "checkbox" | "radio" => (13.0, 13.0),
+                    "submit" | "button" | "reset" => {
+                        let label = e.attr("value").unwrap_or(if t == "reset" { "Reset" } else { "Invia" });
+                        (self.measure.width(label, s.font_size, false, false) + 8.0, lh)
+                    }
+                    _ => {
+                        let size: f32 = e.attr("size").and_then(|v| v.parse().ok()).unwrap_or(20.0);
+                        (size * s.font_size * 0.5, lh)
+                    }
+                };
+                Some((w.unwrap_or(dw), h.unwrap_or(dh)))
+            }
+            "textarea" => {
+                let cols: f32 = e.attr("cols").and_then(|v| v.parse().ok()).unwrap_or(20.0);
+                let rows: f32 = e.attr("rows").and_then(|v| v.parse().ok()).unwrap_or(2.0);
+                Some((w.unwrap_or(cols * s.font_size * 0.5), h.unwrap_or(rows * lh)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Contenuto di un box: flex, tabella, sostituito o flusso normale. Restituisce l'altezza.
+    fn content(&mut self, n: NodeId, x: f32, y: f32, w: f32, fixed_h: Option<f32>) -> f32 {
+        let Some(s) = self.style(n) else { return 0.0 };
+        if let Some(e) = self.doc.element(n) {
+            match e.name.as_str() {
+                "img" | "video" | "canvas" | "iframe" | "embed" | "object" | "svg" => {
+                    let h = fixed_h.unwrap_or(0.0);
+                    if !s.visibility_hidden {
+                        let src = e.attr("src").map(|v| self.resolve(v));
+                        self.items.push(Item::Image {
+                            rect: Rect { x, y, w, h },
+                            src,
+                            alt: e.attr("alt").unwrap_or("").to_string(),
+                        });
+                    }
+                    return h;
+                }
+                "input" | "textarea" | "select" if e.name != "select" => {
+                    let label = match e.attr("type").map(|t| t.to_ascii_lowercase()).as_deref() {
+                        Some("submit") => e.attr("value").unwrap_or("Invia").to_string(),
+                        Some("reset") => e.attr("value").unwrap_or("Reset").to_string(),
+                        Some("checkbox" | "radio") => {
+                            if e.attr("checked").is_some() { "x".to_string() } else { String::new() }
+                        }
+                        _ if e.name == "textarea" => self.doc.text_content(n),
+                        _ => e.attr("value").or(e.attr("placeholder")).unwrap_or("").to_string(),
+                    };
+                    let label: String = label.lines().next().unwrap_or("").to_string();
+                    if !label.is_empty() && !s.visibility_hidden && !self.measuring {
+                        let tw = self.measure.width(&label, s.font_size, s.bold(), s.monospace);
+                        self.items.push(Item::Text {
+                            x,
+                            y: y + (s.line_height_px() - s.font_size) / 2.0,
+                            w: tw.min(w),
+                            text: label,
+                            color: s.color,
+                            size: s.font_size,
+                            bold: s.bold(),
+                            italic: s.italic,
+                            mono: s.monospace,
+                            underline: false,
+                            strike: false,
+                        });
+                    }
+                    return fixed_h.unwrap_or(s.line_height_px());
+                }
+                "select" => {
+                    // Mostra l'opzione selezionata (o la prima) come testo.
+                    let opts: Vec<NodeId> = self.doc.descendants(n).into_iter().filter(|&k| {
+                        self.doc.element(k).map_or(false, |o| o.name == "option")
+                    }).collect();
+                    let sel = opts.iter().copied().find(|&o| self.doc.element(o).unwrap().attr("selected").is_some()).or(opts.first().copied());
+                    let label = sel.map(|o| self.doc.text_content(o)).unwrap_or_default();
+                    let label = label.trim().to_string() + " ▾";
+                    if !s.visibility_hidden {
+                        let tw = self.measure.width(&label, s.font_size, false, s.monospace);
+                        self.items.push(Item::Text {
+                            x, y, w: tw, text: label, color: s.color, size: s.font_size, bold: false,
+                            italic: false, mono: s.monospace, underline: false, strike: false,
+                        });
+                    }
+                    return s.line_height_px();
+                }
+                _ => {}
+            }
+        }
+        match s.display {
+            Display::Flex | Display::InlineFlex => self.flex(n, s, x, y, w, fixed_h),
+            Display::Table => self.table(n, x, y, w),
+            _ => self.flow(n, x, y, w),
+        }
+    }
+
+    /// Flusso normale: blocchi impilati e sequenze inline in righe. Restituisce l'altezza.
+    fn flow(&mut self, n: NodeId, x: f32, y0: f32, w: f32) -> f32 {
+        let kids = self.flow_children(n);
+        let mut y = y0;
+        let mut prev_mb: Option<f32> = None;
+        let mut run: Vec<NodeId> = Vec::new();
+        let parent = self.style(n);
+        let mut first_line = true;
+        let flush = |this: &mut Self, run: &mut Vec<NodeId>, y: &mut f32, prev_mb: &mut Option<f32>, first: &mut bool| {
+            if run.is_empty() {
+                return;
+            }
+            let start = *y + prev_mb.unwrap_or(0.0);
+            let h = this.inline_run(n, run, x, start, w, *first);
+            run.clear();
+            if h > 0.0 {
+                *y = start + h;
+                *prev_mb = None;
+                *first = false;
+            }
+        };
+        for k in kids {
+            if self.is_inline_level(k) {
+                run.push(k);
+                continue;
+            }
+            flush(self, &mut run, &mut y, &mut prev_mb, &mut first_line);
+            let Some(ks) = self.style(k) else { continue };
+            let mt = self.margin(ks, 0, w);
+            let mb = self.margin(ks, 2, w);
+            let gap = match prev_mb {
+                Some(p) => collapse(p, mt),
+                None => mt,
+            };
+            let top = y + gap;
+            // Le tabelle con larghezza auto si adattano al contenuto (CSS 2.1 §17.5.2).
+            let shrink = ks.display == Display::Table && ks.width == Size::Auto;
+            let h = self.block_box(k, x, w, top, Opts { shrink, ..Opts::default() }, false);
+            y = top + h;
+            prev_mb = Some(mb);
+            first_line = false;
+        }
+        flush(self, &mut run, &mut y, &mut prev_mb, &mut first_line);
+        let _ = parent;
+        y += prev_mb.unwrap_or(0.0);
+        y - y0
+    }
+
+    fn link_of(&self, n: NodeId) -> Option<String> {
+        let mut cur = Some(n);
+        while let Some(c) = cur {
+            if let Some(e) = self.doc.element(c) {
+                if e.name == "a" {
+                    if let Some(h) = e.attr("href") {
+                        return Some(self.resolve(h));
+                    }
+                }
+            }
+            cur = self.doc.parent(c);
+        }
+        None
+    }
+
+    fn resolve(&self, href: &str) -> String {
+        match self.base {
+            Some(b) => b.join(href.trim()).map(|u| u.to_string()).unwrap_or_else(|_| href.to_string()),
+            None => href.to_string(),
+        }
+    }
+
+    fn text_style(&self, s: &ComputedStyle, inherited: &TextStyle) -> TextStyle {
+        TextStyle {
+            color: s.color,
+            size: s.font_size,
+            bold: s.bold(),
+            italic: s.italic,
+            mono: s.monospace,
+            underline: inherited.underline || s.underline,
+            strike: inherited.strike || s.line_through,
+            line_h: s.line_height_px(),
+            bg: if s.background_color.is_transparent() { inherited.bg } else { Some(s.background_color) },
+            link: inherited.link.clone(),
+            hidden: s.visibility_hidden,
+            letter_spacing: s.letter_spacing,
+        }
+    }
+
+    /// Contesto di formattazione inline per una sequenza di nodi fratelli.
+    fn inline_run(&mut self, container: NodeId, nodes: &[NodeId], x: f32, y: f32, w: f32, first: bool) -> f32 {
+        let Some(cs) = self.style(container) else { return 0.0 };
+        let base = TextStyle {
+            color: cs.color,
+            size: cs.font_size,
+            bold: cs.bold(),
+            italic: cs.italic,
+            mono: cs.monospace,
+            underline: cs.underline,
+            strike: cs.line_through,
+            line_h: cs.line_height_px(),
+            bg: None,
+            link: self.link_of(container),
+            hidden: cs.visibility_hidden,
+            letter_spacing: cs.letter_spacing,
+        };
+        let mut atoms: Vec<Atom> = Vec::new();
+        for &k in nodes {
+            self.collect_atoms(k, cs, &base, w, &mut atoms);
+        }
+        // Una sequenza fatta solo di spazi collassabili non genera righe.
+        if atoms.iter().all(|a| matches!(a.kind, AtomKind::Space) && collapsible(cs.white_space)) {
+            return 0.0;
+        }
+        let indent = if first { cs.text_indent.resolve(w) } else { 0.0 };
+        self.lines(atoms, cs, x, y, w, indent)
+    }
+
+    fn collect_atoms(&mut self, n: NodeId, parent_style: &ComputedStyle, inherited: &TextStyle, avail: f32, out: &mut Vec<Atom>) {
+        match &self.doc.node(n).data {
+            NodeData::Text(t) => {
+                let ts = inherited.clone();
+                self.text_atoms(t, parent_style, ts, out);
+            }
+            NodeData::Element(e) => {
+                let Some(s) = self.style(n) else { return };
+                if e.name == "br" {
+                    out.push(Atom { kind: AtomKind::Break, w: 0.0, ts: self.text_style(s, inherited) });
+                    return;
+                }
+                let mut ts = self.text_style(s, inherited);
+                if e.name == "a" {
+                    if let Some(h) = e.attr("href") {
+                        ts.link = Some(self.resolve(h));
+                    }
+                }
+                if s.display == Display::Inline && !matches!(e.name.as_str(), "img" | "input" | "textarea" | "select" | "svg" | "iframe" | "video" | "canvas") {
+                    let (hl, hr) = self.hbox(s, avail);
+                    let ml = self.margin(s, 3, avail);
+                    let mr = self.margin(s, 1, avail);
+                    if hl + ml > 0.0 {
+                        out.push(Atom { kind: AtomKind::Gap, w: hl + ml, ts: ts.clone() });
+                    }
+                    for k in self.flow_children(n) {
+                        if self.is_inline_level(k) {
+                            self.collect_atoms(k, s, &ts, avail, out);
+                        } else {
+                            // Blocco dentro un inline: lo si tratta come inline-block a tutta riga.
+                            out.push(Atom { kind: AtomKind::Break, w: 0.0, ts: ts.clone() });
+                            self.boxed_atom(k, avail, &ts, out, false);
+                            out.push(Atom { kind: AtomKind::Break, w: 0.0, ts: ts.clone() });
+                        }
+                    }
+                    if hr + mr > 0.0 {
+                        out.push(Atom { kind: AtomKind::Gap, w: hr + mr, ts });
+                    }
+                } else {
+                    self.boxed_atom(n, avail, &ts, out, true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn boxed_atom(&mut self, n: NodeId, avail: f32, ts: &TextStyle, out: &mut Vec<Atom>, shrink: bool) {
+        let Some(s) = self.style(n) else { return };
+        let ml = self.margin(s, 3, avail);
+        let mr = self.margin(s, 1, avail);
+        let mt = self.margin(s, 0, avail);
+        let mb = self.margin(s, 2, avail);
+        let (items, links, h) =
+            self.buffered(|t| t.block_box(n, 0.0, avail, mt, Opts { shrink, ..Opts::default() }, false));
+        let width = ml + self.last_border_w + mr;
+        let mut ts2 = ts.clone();
+        ts2.line_h = h + mt + mb;
+        out.push(Atom { kind: AtomKind::Boxed(items, links, mt), w: width.max(0.0), ts: ts2 });
+    }
+
+    fn text_atoms(&self, text: &str, s: &ComputedStyle, ts: TextStyle, out: &mut Vec<Atom>) {
+        let ws = s.white_space;
+        let text: String = match s.text_transform {
+            TextTransform::Uppercase => text.to_uppercase(),
+            TextTransform::Lowercase => text.to_lowercase(),
+            TextTransform::Capitalize => {
+                let mut o = String::new();
+                let mut start = true;
+                for c in text.chars() {
+                    if start && c.is_alphabetic() {
+                        o.extend(c.to_uppercase());
+                        start = false;
+                    } else {
+                        if c.is_whitespace() {
+                            start = true;
+                        }
+                        o.push(c);
+                    }
+                }
+                o
+            }
+            TextTransform::None => text.to_string(),
+        };
+        let space_w = self.measure.width(" ", ts.size, ts.bold, ts.mono) + ts.letter_spacing;
+        let mut word = String::new();
+        let push_word = |word: &mut String, out: &mut Vec<Atom>| {
+            if !word.is_empty() {
+                let w = self.measure.width(word, ts.size, ts.bold, ts.mono) + ts.letter_spacing * word.chars().count() as f32;
+                out.push(Atom { kind: AtomKind::Word(core::mem::take(word)), w, ts: ts.clone() });
+            }
+        };
+        for c in text.chars() {
+            match c {
+                '\n' if matches!(ws, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine) => {
+                    push_word(&mut word, out);
+                    out.push(Atom { kind: AtomKind::Break, w: 0.0, ts: ts.clone() });
+                }
+                ' ' | '\t' | '\n' | '\r' | '\u{c}' => {
+                    if matches!(ws, WhiteSpace::Pre) {
+                        // Spazi preservati e nessun punto di a capo.
+                        let n = if c == '\t' { 8 } else { 1 };
+                        for _ in 0..n {
+                            word.push(' ');
+                        }
+                        continue;
+                    }
+                    push_word(&mut word, out);
+                    if collapsible(ws) {
+                        if !matches!(out.last().map(|a| &a.kind), Some(AtomKind::Space)) {
+                            out.push(Atom { kind: AtomKind::Space, w: space_w, ts: ts.clone() });
+                        }
+                    } else {
+                        let n = if c == '\t' { 8 } else { 1 };
+                        out.push(Atom { kind: AtomKind::Space, w: space_w * n as f32, ts: ts.clone() });
+                    }
+                }
+                _ => word.push(c),
+            }
+        }
+        push_word(&mut word, out);
+    }
+
+    /// Spezza gli atomi in righe e li emette. Restituisce l'altezza totale.
+    fn lines(&mut self, atoms: Vec<Atom>, cs: &ComputedStyle, x: f32, y: f32, w: f32, indent: f32) -> f32 {
+        let wrap = !matches!(cs.white_space, WhiteSpace::Pre | WhiteSpace::Nowrap);
+        let collapse_ws = collapsible(cs.white_space);
+        let mut lines: Vec<Vec<Atom>> = Vec::new();
+        let mut cur: Vec<Atom> = Vec::new();
+        let mut cur_w = indent;
+        let mut forced: Vec<bool> = Vec::new();
+        for a in atoms {
+            match a.kind {
+                AtomKind::Break => {
+                    if cur.is_empty() {
+                        cur.push(Atom { kind: AtomKind::Gap, w: 0.0, ts: a.ts });
+                    }
+                    lines.push(core::mem::take(&mut cur));
+                    forced.push(true);
+                    cur_w = 0.0;
+                    continue;
+                }
+                AtomKind::Space if collapse_ws && cur.iter().all(|x| matches!(x.kind, AtomKind::Gap)) && cur_w <= indent => {
+                    continue; // spazio a inizio riga
+                }
+                _ => {}
+            }
+            let breakable = wrap && !matches!(a.kind, AtomKind::Space) && !cur.is_empty();
+            if breakable && cur_w + a.w > w + 0.01 {
+                // A capo solo dove c'era uno spazio prima (le parole attaccate restano insieme).
+                // Opportunità: dopo uno spazio, oppure prima/dopo un box atomico (CSS Text 3 §5).
+                let atomic = |k: &AtomKind| matches!(k, AtomKind::Boxed(..));
+                let mut cut = None;
+                if atomic(&a.kind) {
+                    cut = Some(cur.len());
+                }
+                for i in (1..=cur.len()).rev() {
+                    if cut.is_some() {
+                        break;
+                    }
+                    let prev = &cur[i - 1].kind;
+                    let next_atomic = i < cur.len() && atomic(&cur[i].kind);
+                    if matches!(prev, AtomKind::Space) || atomic(prev) || next_atomic {
+                        cut = Some(i);
+                    }
+                }
+                if let Some(pos) = cut.filter(|&p| p > 0 && !cur[..p].iter().all(|x| matches!(x.kind, AtomKind::Gap))) {
+                    let tail: Vec<Atom> = cur.split_off(pos);
+                    lines.push(core::mem::take(&mut cur));
+                    forced.push(false);
+                    cur = tail;
+                    cur_w = cur.iter().map(|x| x.w).sum();
+                }
+            }
+            cur_w += a.w;
+            cur.push(a);
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+            forced.push(true);
+        }
+        let mut ly = y;
+        let n_lines = lines.len();
+        for (li, mut line) in lines.into_iter().enumerate() {
+            if collapse_ws {
+                while matches!(line.last().map(|a| &a.kind), Some(AtomKind::Space)) {
+                    line.pop();
+                }
+            }
+            let start_x = if li == 0 { x + indent } else { x };
+            let used: f32 = line.iter().map(|a| a.w).sum();
+            let line_h = line.iter().map(|a| a.ts.line_h).fold(cs.line_height_px(), f32::max);
+            let avail = x + w - start_x;
+            let free = (avail - used).max(0.0);
+            let align = if self.measuring { TextAlign::Left } else { cs.text_align };
+            let spaces = line.iter().filter(|a| matches!(a.kind, AtomKind::Space)).count();
+            let (mut cx, extra) = match align {
+                TextAlign::Left => (start_x, 0.0),
+                TextAlign::Right => (start_x + free, 0.0),
+                TextAlign::Center => (start_x + free / 2.0, 0.0),
+                TextAlign::Justify if !forced[li] && li + 1 < n_lines && spaces > 0 => (start_x, free / spaces as f32),
+                TextAlign::Justify => (start_x, 0.0),
+            };
+            for a in line {
+                let aw = a.w + if matches!(a.kind, AtomKind::Space) { extra } else { 0.0 };
+                if !a.ts.hidden {
+                    if let Some(bg) = a.ts.bg {
+                        if !matches!(a.kind, AtomKind::Boxed(..)) {
+                            let th = a.ts.size * 1.2;
+                            self.items.push(Item::Rect { rect: Rect { x: cx, y: ly + (line_h - th) / 2.0, w: aw, h: th }, color: bg });
+                        }
+                    }
+                }
+                match a.kind {
+                    AtomKind::Word(t) => {
+                        if !a.ts.hidden {
+                            self.items.push(Item::Text {
+                                x: cx,
+                                y: ly + (line_h - a.ts.size) / 2.0,
+                                w: a.w,
+                                text: t,
+                                color: a.ts.color,
+                                size: a.ts.size,
+                                bold: a.ts.bold,
+                                italic: a.ts.italic,
+                                mono: a.ts.mono,
+                                underline: a.ts.underline,
+                                strike: a.ts.strike,
+                            });
+                        }
+                    }
+                    AtomKind::Space => {
+                        // Le decorazioni continuano sugli spazi interni.
+                        if (a.ts.underline || a.ts.strike) && !a.ts.hidden {
+                            let ty = ly + (line_h - a.ts.size) / 2.0;
+                            if a.ts.underline {
+                                self.items.push(Item::Rect { rect: Rect { x: cx, y: ty + a.ts.size * 0.95, w: aw, h: (a.ts.size / 14.0).max(1.0) }, color: a.ts.color });
+                            }
+                        }
+                    }
+                    AtomKind::Boxed(mut items, mut links, _mt) => {
+                        // Il bordo del margine inferiore poggia sul fondo della riga.
+                        let dy = ly + line_h - a.ts.line_h;
+                        for it in &mut items {
+                            it.translate(cx, dy);
+                        }
+                        for l in &mut links {
+                            l.rect.x += cx;
+                            l.rect.y += dy;
+                        }
+                        self.items.extend(items);
+                        self.links.extend(links);
+                    }
+                    AtomKind::Gap | AtomKind::Break => {}
+                }
+                if let Some(href) = &a.ts.link {
+                    if aw > 0.0 {
+                        let rect = Rect { x: cx, y: ly, w: aw, h: line_h };
+                        match self.links.last_mut() {
+                            Some(l) if l.href == *href && (l.rect.x + l.rect.w - cx).abs() < 0.5 && l.rect.y == ly => l.rect.w += aw,
+                            _ => self.links.push(Link { rect, href: href.clone() }),
+                        }
+                    }
+                }
+                cx += aw;
+            }
+            ly += line_h;
+        }
+        ly - y
+    }
+
+    fn marker(&self, n: NodeId, s: &ComputedStyle, x: f32, y: f32, out: &mut Vec<Item>) {
+        let size = s.font_size;
+        let lh = s.line_height_px();
+        let ty = y + (lh - size) / 2.0;
+        let kind = match s.list_style {
+            ListStyle::Disc => Some(BulletKind::Disc),
+            ListStyle::Circle => Some(BulletKind::Circle),
+            ListStyle::Square => Some(BulletKind::Square),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let b = size * 0.35;
+            out.push(Item::Bullet { x: x - size * 0.9, y: ty + (size - b) / 2.0, size: b, kind, color: s.color });
+            return;
+        }
+        // Numero: posizione tra i fratelli list-item, più l'attributo start di <ol>.
+        let mut idx: i64 = 1;
+        if let Some(p) = self.doc.parent(n) {
+            if let Some(st) = self.doc.element(p).and_then(|e| e.attr("start")).and_then(|v| v.trim().parse::<i64>().ok()) {
+                idx = st;
+            }
+            for &k in self.doc.children(p) {
+                if k == n {
+                    break;
+                }
+                if self.style(k).map_or(false, |ks| ks.display == Display::ListItem) {
+                    idx += 1;
+                }
+            }
+        }
+        if let Some(v) = self.doc.element(n).and_then(|e| e.attr("value")).and_then(|v| v.trim().parse::<i64>().ok()) {
+            idx = v;
+        }
+        let label = alloc::format!("{}.", counter_text(idx, s.list_style));
+        let w = self.measure.width(&label, size, false, s.monospace);
+        out.push(Item::Text {
+            x: x - w - size * 0.4,
+            y: ty,
+            w,
+            text: label,
+            color: s.color,
+            size,
+            bold: false,
+            italic: false,
+            mono: s.monospace,
+            underline: false,
+            strike: false,
+        });
+    }
+
+    // --- Flexbox --------------------------------------------------------------------------------
+
+    fn flex(&mut self, n: NodeId, s: &ComputedStyle, x: f32, y: f32, w: f32, fixed_h: Option<f32>) -> f32 {
+        let mut kids: Vec<NodeId> = self
+            .flow_children(n)
+            .into_iter()
+            .filter(|&k| match &self.doc.node(k).data {
+                NodeData::Text(t) => !t.trim().is_empty(),
+                _ => true,
+            })
+            .collect();
+        kids.sort_by_key(|&k| self.style(k).map_or(0, |ks| ks.order));
+        let row = matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
+        let reverse = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
+        if reverse {
+            kids.reverse();
+        }
+        if !row {
+            return self.flex_column(n, s, &kids, x, y, w, fixed_h);
+        }
+        let gap = s.column_gap;
+        // Dimensione di base (bordo) e fattori di ogni elemento.
+        struct It {
+            node: NodeId,
+            base: f32,
+            min: f32,
+            grow: f32,
+            shrink: f32,
+            ml: f32,
+            mr: f32,
+            mt: f32,
+            mb: f32,
+            size: f32,
+        }
+        let mut items: Vec<It> = Vec::new();
+        for &k in &kids {
+            if matches!(self.doc.node(k).data, NodeData::Text(_)) {
+                // Testo diretto: elemento anonimo (lo si impagina come riga inline).
+                let tw = self.text_width(k);
+                items.push(It { node: k, base: tw.min(w), min: 0.0, grow: 0.0, shrink: 1.0, ml: 0.0, mr: 0.0, mt: 0.0, mb: 0.0, size: 0.0 });
+                continue;
+            }
+            let Some(ks) = self.style(k) else { continue };
+            let (hl, hr) = self.hbox(ks, w);
+            let (cmin, cmax) = self.content_widths(k);
+            let replaced = self.replaced_size(k, ks, w).map(|r| r.0);
+            let base = match (ks.flex_basis, ks.width) {
+                (Size::Lp(b), _) => b.resolve(w) + if ks.border_box { 0.0 } else { hl + hr },
+                (Size::Auto, Size::Lp(wd)) => wd.resolve(w) + if ks.border_box { 0.0 } else { hl + hr },
+                _ => replaced.unwrap_or(cmax) + hl + hr,
+            };
+            let min_auto = replaced.unwrap_or(cmin).min(base) + hl + hr;
+            items.push(It {
+                node: k,
+                base,
+                min: ks.min_width.resolve(w).max(if ks.overflow_hidden { 0.0 } else { min_auto.min(base.max(hl + hr)) }),
+                grow: ks.flex_grow,
+                shrink: ks.flex_shrink,
+                ml: self.margin(ks, 3, w),
+                mr: self.margin(ks, 1, w),
+                mt: self.margin(ks, 0, w),
+                mb: self.margin(ks, 2, w),
+                size: 0.0,
+            });
+        }
+        // Righe flex.
+        let mut lines: Vec<core::ops::Range<usize>> = Vec::new();
+        let mut start = 0;
+        let mut used = 0.0;
+        for i in 0..items.len() {
+            let outer = items[i].base + items[i].ml + items[i].mr;
+            if s.flex_wrap && i > start && used + gap + outer > w {
+                lines.push(start..i);
+                start = i;
+                used = 0.0;
+            }
+            used += outer + if i > start { gap } else { 0.0 };
+        }
+        if start < items.len() {
+            lines.push(start..items.len());
+        }
+        let mut cy = y;
+        let row_gap = s.row_gap;
+        for (li, r) in lines.iter().enumerate() {
+            let line = &mut items[r.clone()];
+            let gaps = gap * (line.len().saturating_sub(1)) as f32;
+            let sum: f32 = line.iter().map(|i| i.base + i.ml + i.mr).sum::<f32>() + gaps;
+            let free = w - sum;
+            let total_grow: f32 = line.iter().map(|i| i.grow).sum();
+            for it in line.iter_mut() {
+                it.size = it.base;
+            }
+            if free > 0.0 && total_grow > 0.0 {
+                for it in line.iter_mut() {
+                    it.size += free * it.grow / total_grow.max(1.0).max(total_grow);
+                }
+            } else if free < 0.0 {
+                // Riduzione proporzionale a shrink × base, rispettando i minimi (una passata con congelamento).
+                let mut deficit = -free;
+                for _ in 0..3 {
+                    let scaled: f32 = line.iter().filter(|i| i.size > i.min).map(|i| i.shrink * i.base).sum();
+                    if scaled <= 0.0 || deficit <= 0.01 {
+                        break;
+                    }
+                    let mut taken = 0.0;
+                    for it in line.iter_mut().filter(|i| i.size > i.min) {
+                        let want = deficit * it.shrink * it.base / scaled;
+                        let new = (it.size - want).max(it.min);
+                        taken += it.size - new;
+                        it.size = new;
+                    }
+                    deficit -= taken;
+                }
+            }
+            // Altezze: prima passata in buffer per misurare.
+            let mut heights = Vec::new();
+            for it in line.iter() {
+                let h = if matches!(self.doc.node(it.node).data, NodeData::Text(_)) {
+                    let (_, _, h) = self.buffered(|t| t.inline_run(n, &[it.node], 0.0, 0.0, it.size, false));
+                    h
+                } else {
+                    let (_, _, h) = self.buffered(|t| t.block_box(it.node, 0.0, it.size, 0.0, Opts { width: Some(it.size), ..Opts::default() }, false));
+                    h
+                };
+                heights.push(h);
+            }
+            let cross = match fixed_h {
+                Some(h) if lines.len() == 1 => h,
+                _ => line.iter().zip(&heights).map(|(i, h)| h + i.mt + i.mb).fold(0.0, f32::max),
+            };
+            let used: f32 = line.iter().map(|i| i.size + i.ml + i.mr).sum::<f32>() + gaps;
+            let free = (w - used).max(0.0);
+            let k = line.len() as f32;
+            let (mut cx, between) = match s.justify_content {
+                Justify::Start => (x, 0.0),
+                Justify::End => (x + free, 0.0),
+                Justify::Center => (x + free / 2.0, 0.0),
+                Justify::SpaceBetween if k > 1.0 => (x, free / (k - 1.0)),
+                Justify::SpaceBetween => (x, 0.0),
+                Justify::SpaceAround => (x + free / k / 2.0, free / k),
+                Justify::SpaceEvenly => (x + free / (k + 1.0), free / (k + 1.0)),
+            };
+            if reverse && s.justify_content == Justify::Start {
+                cx = x + free;
+            }
+            for (it, h) in line.iter().zip(heights) {
+                cx += it.ml;
+                let ks = self.style(it.node);
+                let align = ks.and_then(|ks| ks.align_self).unwrap_or(s.align_items);
+                let auto_h = ks.map_or(true, |ks| ks.height == Size::Auto);
+                let (top, force) = match align {
+                    Align::Stretch if auto_h => (cy + it.mt, Some(cross - it.mt - it.mb)),
+                    Align::End => (cy + cross - h - it.mb, None),
+                    Align::Center => (cy + (cross - h - it.mt - it.mb) / 2.0 + it.mt, None),
+                    _ => (cy + it.mt, None),
+                };
+                if matches!(self.doc.node(it.node).data, NodeData::Text(_)) {
+                    self.inline_run(n, &[it.node], cx, top, it.size, false);
+                } else {
+                    self.block_box(it.node, cx, it.size, top, Opts { width: Some(it.size), height: force, shrink: false }, false);
+                }
+                cx += it.size + it.mr + gap + between;
+            }
+            cy += cross;
+            if li + 1 < lines.len() {
+                cy += row_gap;
+            }
+        }
+        fixed_h.unwrap_or(cy - y)
+    }
+
+    fn flex_column(&mut self, n: NodeId, s: &ComputedStyle, kids: &[NodeId], x: f32, y: f32, w: f32, fixed_h: Option<f32>) -> f32 {
+        let gap = s.row_gap;
+        // Altezze naturali, poi distribuzione di grow se l'altezza del contenitore è definita.
+        let mut heights = Vec::new();
+        let mut widths = Vec::new();
+        for &k in kids {
+            if matches!(self.doc.node(k).data, NodeData::Text(_)) {
+                let (_, _, h) = self.buffered(|t| t.inline_run(n, &[k], 0.0, 0.0, w, false));
+                heights.push(h);
+                widths.push(w);
+                continue;
+            }
+            let ks = self.style(k).unwrap();
+            let align = ks.align_self.unwrap_or(s.align_items);
+            let bw = if align == Align::Stretch && ks.width == Size::Auto {
+                w - self.margin(ks, 3, w) - self.margin(ks, 1, w)
+            } else {
+                let (hl, hr) = self.hbox(ks, w);
+                match ks.width {
+                    Size::Lp(l) => l.resolve(w) + if ks.border_box { 0.0 } else { hl + hr },
+                    Size::Auto => {
+                        let (_, max) = self.content_widths(k);
+                        (max + hl + hr).min(w)
+                    }
+                }
+            };
+            let base = match ks.flex_basis {
+                Size::Lp(b) if b.pct == 0.0 => Some(b.px),
+                _ => None,
+            };
+            let h = match base {
+                Some(b) => b,
+                None => {
+                    let (_, _, h) = self.buffered(|t| t.block_box(k, 0.0, bw, 0.0, Opts { width: Some(bw), ..Opts::default() }, false));
+                    h
+                }
+            };
+            heights.push(h);
+            widths.push(bw);
+        }
+        let margins: Vec<(f32, f32)> = kids
+            .iter()
+            .map(|&k| self.style(k).filter(|_| self.doc.element(k).is_some()).map_or((0.0, 0.0), |ks| (self.margin(ks, 0, w), self.margin(ks, 2, w))))
+            .collect();
+        let used: f32 = heights.iter().sum::<f32>() + margins.iter().map(|m| m.0 + m.1).sum::<f32>() + gap * kids.len().saturating_sub(1) as f32;
+        if let Some(fh) = fixed_h {
+            let free = fh - used;
+            let grows: Vec<f32> = kids.iter().map(|&k| self.style(k).filter(|_| self.doc.element(k).is_some()).map_or(0.0, |ks| ks.flex_grow)).collect();
+            let tg: f32 = grows.iter().sum();
+            if free > 0.0 && tg > 0.0 {
+                for (h, g) in heights.iter_mut().zip(&grows) {
+                    *h += free * g / tg;
+                }
+            }
+        }
+        let total: f32 = heights.iter().sum::<f32>() + margins.iter().map(|m| m.0 + m.1).sum::<f32>() + gap * kids.len().saturating_sub(1) as f32;
+        let free = fixed_h.map_or(0.0, |fh| (fh - total).max(0.0));
+        let mut cy = match s.justify_content {
+            Justify::End => y + free,
+            Justify::Center => y + free / 2.0,
+            _ => y,
+        };
+        for (i, &k) in kids.iter().enumerate() {
+            cy += margins[i].0;
+            if matches!(self.doc.node(k).data, NodeData::Text(_)) {
+                self.inline_run(n, &[k], x, cy, w, false);
+            } else {
+                let ks = self.style(k).unwrap();
+                let align = ks.align_self.unwrap_or(s.align_items);
+                let ml = self.margin(ks, 3, w);
+                let bx = match align {
+                    Align::Center => x + (w - widths[i]) / 2.0,
+                    Align::End => x + w - widths[i],
+                    _ => x + ml,
+                };
+                self.block_box(k, bx, widths[i], cy, Opts { width: Some(widths[i]), height: Some(heights[i]), shrink: false }, false);
+            }
+            cy += heights[i] + margins[i].1 + gap;
+        }
+        if !kids.is_empty() {
+            cy -= gap;
+        }
+        fixed_h.unwrap_or(cy - y)
+    }
+
+    fn text_width(&self, n: NodeId) -> f32 {
+        let s = self.doc.parent(n).and_then(|p| self.style(p));
+        let t = match &self.doc.node(n).data {
+            NodeData::Text(t) => t.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+            _ => String::new(),
+        };
+        s.map_or(0.0, |s| self.measure.width(&t, s.font_size, s.bold(), s.monospace))
+    }
+
+    // --- Tabelle --------------------------------------------------------------------------------
+
+    fn table(&mut self, n: NodeId, x: f32, y: f32, w: f32) -> f32 {
+        let spacing = 2.0;
+        let mut rows: Vec<NodeId> = Vec::new();
+        let mut captions: Vec<NodeId> = Vec::new();
+        for k in self.flow_children(n) {
+            let Some(ks) = self.style(k) else { continue };
+            if self.doc.element(k).map_or(false, |e| e.name == "caption") {
+                captions.push(k);
+                continue;
+            }
+            match ks.display {
+                Display::TableRow => rows.push(k),
+                Display::TableGroup | Display::Block => {
+                    for r in self.flow_children(k) {
+                        if self.style(r).map_or(false, |rs| rs.display == Display::TableRow) {
+                            rows.push(r);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let cells_of = |this: &Self, r: NodeId| -> Vec<(NodeId, usize)> {
+            this.flow_children(r)
+                .into_iter()
+                .filter(|&c| this.doc.element(c).is_some())
+                .map(|c| {
+                    let span = this.doc.element(c).and_then(|e| e.attr("colspan")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+                    (c, span)
+                })
+                .collect()
+        };
+        let ncols = rows.iter().map(|&r| cells_of(self, r).iter().map(|c| c.1).sum::<usize>()).max().unwrap_or(0);
+        let mut y_cur = y;
+        for c in captions {
+            y_cur += self.block_box(c, x, w, y_cur, Opts::default(), false);
+        }
+        if ncols == 0 {
+            return y_cur - y;
+        }
+        let mut cmin = alloc::vec![0.0f32; ncols];
+        let mut cmax = alloc::vec![0.0f32; ncols];
+        for &r in &rows {
+            let mut col = 0;
+            for (c, span) in cells_of(self, r) {
+                if span == 1 {
+                    let cs = self.style(c).unwrap();
+                    let (hl, hr) = self.hbox(cs, w);
+                    let (mn, mx) = self.content_widths(c);
+                    let (mut mn, mut mx) = (mn + hl + hr, mx + hl + hr);
+                    if let Size::Lp(l) = cs.width {
+                        if l.pct == 0.0 {
+                            mx = (l.px + hl + hr).max(mn);
+                            mn = mn.max(mx.min(mn));
+                        }
+                    }
+                    cmin[col] = cmin[col].max(mn);
+                    cmax[col] = cmax[col].max(mx);
+                }
+                col += span;
+            }
+        }
+        let spacing_total = spacing * (ncols + 1) as f32;
+        let ts = self.style(n).unwrap();
+        let avail = (w - spacing_total).max(0.0);
+        let specified = match ts.width {
+            Size::Lp(l) => Some((l.resolve(w) - spacing_total).max(0.0)),
+            Size::Auto => None,
+        };
+        let sum_min: f32 = cmin.iter().sum();
+        let sum_max: f32 = cmax.iter().sum();
+        let target = specified.unwrap_or(sum_max.min(avail)).max(sum_min);
+        let widths: Vec<f32> = if sum_max <= target {
+            let extra = target - sum_max;
+            cmax.iter().map(|m| m + if sum_max > 0.0 { extra * m / sum_max } else { extra / ncols as f32 }).collect()
+        } else {
+            let span = (sum_max - sum_min).max(0.001);
+            cmin.iter().zip(&cmax).map(|(a, b)| a + (target - sum_min) * (b - a) / span).collect()
+        };
+        y_cur += spacing;
+        for &r in &rows {
+            let cells = cells_of(self, r);
+            // Prima passata: altezze.
+            let mut col = 0;
+            let mut row_h: f32 = 0.0;
+            let mut geo = Vec::new();
+            for &(c, span) in &cells {
+                let end = (col + span).min(ncols);
+                let cx = x + spacing + widths[..col].iter().sum::<f32>() + spacing * col as f32;
+                let cw = widths[col..end].iter().sum::<f32>() + spacing * (end - col).saturating_sub(1) as f32;
+                let (_, _, h) = self.buffered(|t| t.block_box(c, cx, cw, 0.0, Opts { width: Some(cw), ..Opts::default() }, false));
+                row_h = row_h.max(h);
+                geo.push((c, cx, cw));
+                col = end;
+            }
+            if let Some(rs) = self.style(r) {
+                if !rs.background_color.is_transparent() {
+                    self.items.push(Item::Rect { rect: Rect { x, y: y_cur, w: w.min(target + spacing_total), h: row_h }, color: rs.background_color });
+                }
+            }
+            for (c, cx, cw) in geo {
+                self.block_box(c, cx, cw, y_cur, Opts { width: Some(cw), height: Some(row_h), shrink: false }, false);
+            }
+            y_cur += row_h + spacing;
+        }
+        y_cur - y
+    }
+}
+
+/// Collasso di due margini adiacenti (CSS 2.1 §8.3.1).
+fn collapse(a: f32, b: f32) -> f32 {
+    if a >= 0.0 && b >= 0.0 {
+        a.max(b)
+    } else if a < 0.0 && b < 0.0 {
+        a.min(b)
+    } else {
+        a + b
+    }
+}
+
+fn collapsible(ws: WhiteSpace) -> bool {
+    matches!(ws, WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine)
+}
+
+fn border_items(s: &ComputedStyle, r: Rect, out: &mut Vec<Item>) {
+    let (t, rt, b, l) = (s.border(0), s.border(1), s.border(2), s.border(3));
+    let c = s.border_color;
+    if t > 0.0 && !c[0].is_transparent() {
+        out.push(Item::Rect { rect: Rect { x: r.x, y: r.y, w: r.w, h: t }, color: c[0] });
+    }
+    if b > 0.0 && !c[2].is_transparent() {
+        out.push(Item::Rect { rect: Rect { x: r.x, y: r.y + r.h - b, w: r.w, h: b }, color: c[2] });
+    }
+    if l > 0.0 && !c[3].is_transparent() {
+        out.push(Item::Rect { rect: Rect { x: r.x, y: r.y, w: l, h: r.h }, color: c[3] });
+    }
+    if rt > 0.0 && !c[1].is_transparent() {
+        out.push(Item::Rect { rect: Rect { x: r.x + r.w - rt, y: r.y, w: rt, h: r.h }, color: c[1] });
+    }
+}
+
+/// Testo del contatore di lista (CSS Counter Styles: decimal, alfabetici, romani).
+pub fn counter_text(n: i64, style: ListStyle) -> String {
+    match style {
+        ListStyle::LowerAlpha | ListStyle::UpperAlpha if n > 0 => {
+            let mut v = n;
+            let mut s = Vec::new();
+            while v > 0 {
+                v -= 1;
+                s.push((b'a' + (v % 26) as u8) as char);
+                v /= 26;
+            }
+            let t: String = s.into_iter().rev().collect();
+            if style == ListStyle::UpperAlpha {
+                t.to_uppercase()
+            } else {
+                t
+            }
+        }
+        ListStyle::LowerRoman | ListStyle::UpperRoman if n > 0 && n < 4000 => {
+            const R: [(i64, &str); 13] = [
+                (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"),
+                (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"),
+            ];
+            let mut v = n;
+            let mut s = String::new();
+            for (k, r) in R {
+                while v >= k {
+                    s.push_str(r);
+                    v -= k;
+                }
+            }
+            if style == ListStyle::UpperRoman {
+                s.to_uppercase()
+            } else {
+                s
+            }
+        }
+        _ => n.to_string(),
+    }
+}
