@@ -123,6 +123,16 @@ pub fn visible_rows(area: Rect) -> u32 {
     (area.h / ROW_H).max(1)
 }
 
+/// Bersaglio del tasto Chiama / Chiudi, sul display della scheda Telefono.
+pub fn call_button(s: Screen) -> Rect {
+    Rect { x: s.w - 160, y: 96, w: 144, h: 56 }
+}
+
+/// Riga `i` di una lista (la riga 0 è l'intestazione, sotto la lista parte da 1).
+pub fn row(i: u32, s: Screen) -> Rect {
+    Rect { x: 0, y: ROW_H * (i + 1), w: s.w, h: ROW_H - 2 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
