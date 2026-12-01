@@ -313,3 +313,105 @@ mod tests {
         }
     }
 }
+
+/// Suoni e canzoni pronti (originali), in testo `.hgame`: si inseriscono con `format::merge`.
+/// `Project::sound`/`Project::song` ci cadono sopra se il progetto non ha la voce.
+pub const AUDIO: &str = r#"
+# Effetti: onda, frequenza che scivola da freq a to in ms, volume 0-15.
+sound passo wave=noise freq=300 to=120 ms=35 vol=4
+sound ok wave=square freq=880 to=1320 ms=70 vol=7
+sound annulla wave=square freq=660 to=330 ms=90 vol=7
+sound cursore wave=pulse freq=1200 ms=25 vol=5
+sound colpo wave=noise freq=900 to=80 ms=120 vol=10
+sound magia wave=sine freq=400 to=1600 ms=350 vol=9
+sound cura wave=triangle freq=523 to=1046 ms=400 vol=9
+sound porta wave=noise freq=180 to=60 ms=220 vol=7
+sound forziere wave=square freq=784 to=1568 ms=160 vol=8
+sound scale wave=triangle freq=300 to=900 ms=300 vol=8
+sound vittoria_breve wave=square freq=523 to=1046 ms=300 vol=9
+sound sconfitta wave=saw freq=400 to=100 ms=700 vol=8
+sound cattura wave=pulse freq=300 to=1200 ms=250 vol=8
+sound motore wave=saw freq=90 to=140 ms=400 vol=6
+sound sorpasso wave=square freq=600 to=1400 ms=180 vol=7
+sound costruzione wave=noise freq=1500 to=400 ms=150 vol=8
+sound raccolta wave=sine freq=1046 to=1568 ms=120 vol=8
+# Canzoni: un passo = un sedicesimo; `.` pausa, `-` tiene. Ogni traccia gira sulla sua lunghezza.
+song titolo "Titolo" bpm=100
+  track pulse vol=9 "E5 - - - G5 - - - C6 - - - B5 - G5 - A5 - - - - - E5 - A5 - B5 - C6 - - - A5 - - - F5 - - - C6 - - - A5 - F5 - G5 - - - - - - - D5 - E5 - F5 - D5 -"
+  track square vol=4 "C4 - - - - - - - E4 - - - - - - - C4 - - - - - - - E4 - - - - - - - A3 - - - - - - - C4 - - - - - - - B3 - - - - - - - D4 - - - - - - -"
+  track triangle vol=10 "C3 - C3 - G3 - C3 - C3 - G3 - C4 - G3 - A2 - A2 - E3 - A2 - A2 - E3 - A3 - E3 - F2 - F2 - C3 - F2 - F2 - C3 - F3 - C3 - G2 - G2 - D3 - G2 - G2 - D3 - G3 - B2 -"
+  track noise vol=4 "C2 . . . G5 . . . C2 . C2 . G5 . . ."
+end
+song villaggio "Villaggio" bpm=112
+  track square vol=8 "C5 - A4 - C5 - F5 - - - E5 - D5 - C5 - D5 - - - Bb4 - D5 - F5 - - - D5 - - - E5 - - - C5 - E5 - G5 - - - F5 - E5 - F5 - - - - - - - . . C5 - A4 - - -"
+  track triangle vol=10 "F2 - . - C3 - . - F2 - . - C3 - . - Bb2 - . - F2 - . - Bb2 - . - F2 - . - C3 - . - G2 - . - C3 - . - G2 - . - F2 - . - C3 - . - F2 - A2 - C3 - . -"
+  track noise vol=3 "C2 . . . . . G5 . C2 . . . . . G5 ."
+end
+song foresta "Foresta" bpm=90
+  track sine vol=9 "E5 - - - - - D5 - C5 - - - B4 - - - D5 - - - - - - - G4 - - - - - - - C5 - - - A4 - C5 - F5 - - - E5 - - - B4 - - - - - - - - - - - . . . ."
+  track pulse vol=3 "A3 - E4 - C4 - E4 - A3 - E4 - C4 - E4 - G3 - D4 - B3 - D4 - G3 - D4 - B3 - D4 - F3 - C4 - A3 - C4 - F3 - C4 - A3 - C4 - E3 - B3 - G3 - B3 - E3 - B3 - G3 - B3 -"
+  track triangle vol=9 "A2 - - - - - - - - - - - - - - - G2 - - - - - - - - - - - - - - - F2 - - - - - - - - - - - - - - - E2 - - - - - - - - - - - - - - -"
+  track noise vol=2 "G5 . . . . . . . G5 . . . . . G5 ."
+end
+song dungeon "Dungeon" bpm=80
+  track pulse vol=5 "D4 - - - . . F4 - E4 - - - . . A3 - Bb3 - - - . . A3 - C#4 - - - - - - -"
+  track sine vol=4 "D3 - - - - - - - - - - - - - - - F3 - - - - - - - E3 - - - - - - -"
+  track triangle vol=10 "D2 - - - - - - - D2 - - - C2 - - - Bb1 - - - - - - - A1 - - - - - - -"
+  track noise vol=2 ". . . . . . . . . . . . G6 . . ."
+end
+song battaglia "Battaglia" bpm=150
+  track square vol=8 "E5 - - - B4 - E5 - G5 - - - F#5 - E5 - E5 - - - G5 - - - C6 - - - B5 - G5 - A5 - - - F#5 - D5 - A5 - - - G5 - F#5 - F#5 - - - - - - - D#5 - - - F#5 - B5 -"
+  track pulse vol=4 "G4 - - - - - - - - - - - - - - - E4 - - - - - - - - - - - - - - - F#4 - - - - - - - - - - - - - - - D#4 - - - - - - - - - - - - - - -"
+  track triangle vol=10 "E2 E3 E2 E3 E2 E3 E2 E3 E2 E3 E2 E3 E2 E3 E2 E3 C2 C3 C2 C3 C2 C3 C2 C3 C2 C3 C2 C3 C2 C3 C2 C3 D2 D3 D2 D3 D2 D3 D2 D3 D2 D3 D2 D3 D2 D3 D2 D3 B1 B2 B1 B2 B1 B2 B1 B2 B1 B2 B1 B2 B1 B2 B1 B2"
+  track noise vol=5 "C2 . G5 . C2 C2 G5 . C2 . G5 . C2 C2 G5 G5"
+end
+song boss "Boss" bpm=140
+  track square vol=8 "C5 - - - - - G4 - C5 - Eb5 - D5 - - - C5 - - - - - - - Ab4 - - - G4 - - - C5 - - - Eb5 - G5 - F5 - Eb5 - D5 - Eb5 - D5 - - - - - - - B4 - - - - - - -"
+  track pulse vol=4 "C4 . . . C4 . . . Eb4 . . . D4 . . ."
+  track saw vol=6 "C2 - C2 - C2 - C2 - Eb2 - Eb2 - D2 - D2 - C2 - C2 - C2 - C2 - Ab1 - Ab1 - G1 - G1 - C2 - C2 - C2 - C2 - Eb2 - Eb2 - D2 - D2 - C2 - C2 - C2 - C2 - B1 - B1 - B1 - G1 -"
+  track noise vol=6 "C2 . G5 C2 C2 . G5 . C2 . G5 C2 C2 G5 G5 G5"
+end
+song vittoria "Vittoria" bpm=132 loop=no
+  track square vol=9 "G4 - C5 - E5 - G5 - - - E5 - G5 - - - C6 - - - - - - - - - - - . . . ."
+  track pulse vol=5 "E4 - G4 - C5 - E5 - - - C5 - E5 - - - G5 - - - - - - - - - - - . . . ."
+  track triangle vol=10 "C3 - - - C3 - - - G2 - - - G2 - - - C3 - - - - - - - - - - - . . . ."
+  track noise vol=4 "C2 . . . C2 . . . C2 . G5 . C2 . G5 . G5 . . . . . . . . . . . . . . ."
+end
+song faro "Faro" bpm=84
+  track sine vol=9 "D5 - - - B4 - - - G4 - - - B4 - D5 - E5 - - - - - D5 - B4 - - - - - - - C5 - - - E5 - - - G5 - - - E5 - C5 - D5 - - - - - - - - - - - . . . ."
+  track pulse vol=3 "G3 - D4 - B3 - D4 - G3 - D4 - B3 - D4 - E3 - B3 - G3 - B3 - E3 - B3 - G3 - B3 - C4 - G4 - E4 - G4 - C4 - G4 - E4 - G4 - D4 - A4 - F#4 - A4 - D4 - A4 - F#4 - A4 -"
+  track triangle vol=9 "G2 - - - - - - - - - - - - - - - E2 - - - - - - - - - - - - - - - C2 - - - - - - - - - - - - - - - D2 - - - - - - - - - - - - - - -"
+end
+song corsa "Corsa" bpm=160
+  track pulse vol=8 "A5 - E5 - C#5 - E5 - A5 - B5 - C#6 - B5 - A5 - F#5 - A5 - C#6 - B5 - - - G#5 - E5 -"
+  track triangle vol=10 "A2 A3 A2 A3 A2 A3 A2 A3 E2 E3 E2 E3 E2 E3 E2 E3 F#2 F#3 F#2 F#3 F#2 F#3 F#2 F#3 D2 D3 D2 D3 E2 E3 E2 E3"
+  track saw vol=3 "A1 - - - - - - - E1 - - - - - - - F#1 - - - - - - - D1 - - - E1 - - -"
+  track noise vol=5 "C2 . G5 . C2 . G5 . C2 . G5 . C2 G5 G5 G5"
+end
+song citta "Città" bpm=120
+  track square vol=7 "F#5 - A5 - F#5 - D5 - E5 - F#5 - - - D5 - D5 - - - B4 - D5 - F#5 - E5 - D5 - B4 - B4 - D5 - G5 - - - F#5 - E5 - D5 - - - E5 - - - C#5 - - - A4 - B4 - C#5 - E5 -"
+  track triangle vol=10 "D3 - A2 - D3 - A2 - D3 - A2 - F#2 - A2 - B2 - F#2 - B2 - F#2 - B2 - F#2 - D3 - F#2 - G2 - D3 - G2 - D3 - G2 - D3 - B2 - D3 - A2 - E3 - A2 - E3 - A2 - E3 - C#3 - E3 -"
+  track noise vol=3 "C2 . . G5 . . C2 . . . C2 . G5 . . ."
+end
+song avventura "Avventura" bpm=124
+  track square vol=8 "G4 - - B4 D5 - - - G5 - - - F#5 - E5 - E5 - - - C5 - - - E5 - G5 - E5 - C5 - D5 - - - A4 - - - D5 - F#5 - A5 - - - G5 - - - D5 - B4 - G4 - - - . . . ."
+  track pulse vol=4 "B3 - - - D4 - - - B3 - - - D4 - - - C4 - - - E4 - - - C4 - - - E4 - - - A3 - - - D4 - - - F#4 - - - D4 - - - B3 - - - D4 - - - B3 - - - . . . ."
+  track triangle vol=10 "G2 - . - D3 - . - G2 - . - D3 - . - C3 - . - G2 - . - C3 - . - G2 - . - D3 - . - A2 - . - D3 - . - A2 - . - G2 - . - D3 - . - G2 - G2 - G2 - . -"
+  track noise vol=4 "C2 . . . G5 . . . C2 . C2 . G5 . . G5"
+end
+"#;
+
+/// Effetto preset `id`.
+pub fn sound(id: &str) -> Option<crate::model::Sound> {
+    let p = crate::format::parse(AUDIO).ok()?;
+    crate::model::get(&p.sounds, id).cloned()
+}
+
+/// Canzone preset `id`.
+pub fn song(id: &str) -> Option<crate::model::Song> {
+    let p = crate::format::parse(AUDIO).ok()?;
+    crate::model::get(&p.songs, id).cloned()
+}
+
+/// Musica delle battaglie se il gioco non ne sceglie una.
+pub const BATTLE_MUSIC: &str = "battaglia";

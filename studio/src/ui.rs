@@ -621,6 +621,7 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
     for wi in widgets(ed, &l) {
         draw_widget(s, ed, &l, &wi);
     }
+    crate::sounds::draw(s, ed, &l);
     // Barra di stato.
     let st = l.status;
     let (msg, col) = if !ed.status.is_empty() { (ed.status.as_str(), if ed.status_err { RED } else { TEXT }) } else { (hint(ed), MUTED) };

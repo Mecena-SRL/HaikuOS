@@ -462,6 +462,7 @@ impl Play {
         self.me.y = l.y.min(map.h.saturating_sub(1));
         self.me.step = 0;
         self.me.left = 0;
+        self.music = map.music.clone();
         if let Some(s) = self.proj.event(&map.on_enter) {
             let f = crate::script::Frame { cmds: s.cmds.clone(), pc: 0, who: None };
             self.vm.stack.insert(0, f);
@@ -473,10 +474,36 @@ impl Play {
         let seed = self.rng.roll();
         if let Some(b) = Battle::new(&self.proj, troop, self.party.clone(), self.bag.clone(), seed) {
             self.mode = Mode::Battle(Box::new(b));
+            // Musica da battaglia, salvo che un evento ne abbia scelta un'altra (es. un boss).
+            if self.music == self.cur_map().music {
+                let m = &self.proj.game.battle_music;
+                self.music = if m.is_empty() { crate::presets::BATTLE_MUSIC.into() } else { m.clone() };
+            }
+        }
+    }
+
+    /// Accoda un effetto per il motore audio (`synth::Audio`); ne tiene al massimo 8.
+    pub fn beep(&mut self, id: &str) {
+        if self.sfx.len() >= 8 {
+            self.sfx.remove(0);
+        }
+        self.sfx.push(id.into());
+    }
+
+    /// Porta fuori gli effetti e la musica chiesti dalla battaglia.
+    fn battle_audio(&mut self) {
+        let Mode::Battle(b) = &mut self.mode else { return };
+        let (fx, m) = (core::mem::take(&mut b.sfx), b.music.take());
+        for f in fx {
+            self.beep(f);
+        }
+        if let Some(m) = m {
+            self.music = m.into();
         }
     }
 
     fn battle_over(&mut self) {
+        self.battle_audio();
         let Mode::Battle(b) = &mut self.mode else { return };
         let Some(o) = b.over else { return };
         self.party = core::mem::take(&mut b.party);
@@ -486,8 +513,10 @@ impl Play {
             self.vm.stack.clear();
             self.lost = true;
             self.mode = Mode::Lost;
+            self.music.clear();
         } else {
             self.mode = Mode::Walk;
+            self.music = self.cur_map().music.clone();
             self.run();
         }
     }
@@ -564,6 +593,7 @@ impl Play {
         if let Some(i) = self.thing_at(self.me.x as i32, self.me.y as i32) {
             match self.cur_map().things[i].kind.clone() {
                 ThingKind::Door { to } => {
+                    self.beep("porta");
                     self.call(alloc::vec![Cmd::Fade(false), Cmd::Warp(to), Cmd::Fade(true)], None);
                     return;
                 }
@@ -590,12 +620,14 @@ impl Play {
             Mode::Walk => self.walk_key(k),
             Mode::Message { .. } => {
                 if matches!(k, Key::Ok | Key::Cancel) {
+                    self.beep("ok");
                     self.mode = Mode::Walk;
                     self.run();
                 }
             }
             Mode::Choice { opts, sel, .. } => {
                 let n = opts.len().max(1);
+                self.sfx.push(if k == Key::Ok { "ok" } else { "cursore" }.into());
                 match k {
                     Key::Up | Key::Left => *sel = (*sel + n - 1) % n,
                     Key::Down | Key::Right => *sel = (*sel + 1) % n,
@@ -633,6 +665,7 @@ impl Play {
             Key::Right => Dir::Right,
             Key::Ok => return self.interact(),
             Key::Menu => {
+                self.beep("ok");
                 self.mode = Mode::Menu(Menu::default());
                 return;
             }
@@ -658,6 +691,7 @@ impl Play {
             ThingKind::Sign { event } => self.start_event(&event, Some(i)),
             ThingKind::Chest { item, n } if !self.ents[self.map][i].opened => {
                 self.ents[self.map][i].opened = true;
+                self.beep("forziere");
                 add_item(&mut self.bag, &item, n);
                 let name = self.proj.item(&item).map(|it| it.name.clone()).unwrap_or(item);
                 let text = if n > 1 { format!("Hai trovato {n} {name}!") } else { format!("Hai trovato {name}!") };
@@ -708,6 +742,11 @@ impl Play {
         let n = self.menu_rows().len();
         let heroes = self.party.len().max(1);
         let Mode::Menu(mut m) = core::mem::replace(&mut self.mode, Mode::Walk) else { return };
+        self.beep(match k {
+            Key::Ok => "ok",
+            Key::Cancel | Key::Menu => "annulla",
+            _ => "cursore",
+        });
         let nav = |c: usize, n: usize, k: Key| match k {
             Key::Up | Key::Left if n > 0 => (c + n - 1) % n,
             Key::Down | Key::Right if n > 0 => (c + 1) % n,
@@ -806,6 +845,11 @@ impl Play {
 
     fn shop_key(&mut self, k: Key) {
         let Mode::Shop(mut s) = core::mem::replace(&mut self.mode, Mode::Walk) else { return };
+        self.beep(match k {
+            Key::Ok => "ok",
+            Key::Cancel | Key::Menu => "annulla",
+            _ => "cursore",
+        });
         let rows = self.rows_of(&s);
         let n = rows.len().max(1);
         match k {

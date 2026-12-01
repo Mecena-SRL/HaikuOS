@@ -132,6 +132,9 @@ pub struct Battle {
     pub round: u32,
     /// Esito, dopo che il giocatore ha chiuso la schermata finale.
     pub over: Option<Outcome>,
+    /// Effetti e musica chiesti (preset di `presets::AUDIO`): `Play` li porta fuori.
+    pub sfx: Vec<&'static str>,
+    pub music: Option<&'static str>,
     flee: bool,
     queue: Vec<(usize, Act)>,
     plans: Vec<(usize, Act)>,
@@ -229,6 +232,8 @@ impl Battle {
             hits: Vec::new(),
             round: 1,
             over: None,
+            sfx: Vec::new(),
+            music: None,
             flee: t.flee,
             queue: Vec::new(),
             plans: Vec::new(),
@@ -331,6 +336,13 @@ impl Battle {
             _ => 0,
         };
         let wrap = |cur: usize, n: usize| if n == 0 { 0 } else { (cur as i32 + step).rem_euclid(n as i32) as usize };
+        if !matches!(self.phase, Phase::Wait | Phase::Won | Phase::Lost | Phase::Fled) {
+            self.sfx.push(match k {
+                Key::Ok => "ok",
+                Key::Cancel => "annulla",
+                _ => "cursore",
+            });
+        }
         match self.phase.clone() {
             Phase::Won | Phase::Lost | Phase::Fled => {
                 if k == Key::Ok {
@@ -543,6 +555,7 @@ impl Battle {
         }
         let d = d.max(1);
         u.hp = (u.hp - d).max(0);
+        self.sfx.push("colpo");
         let (name, dead, foe) = (u.name.clone(), u.hp == 0, u.foe);
         if dead {
             u.gauge = 0;
@@ -561,6 +574,7 @@ impl Battle {
         }
         let n = n.min(u.max_hp - u.hp).max(0);
         u.hp += n;
+        self.sfx.push("cura");
         let name = u.name.clone();
         self.hits.push(Hit { unit: t, amount: n, heal: true, ticks: HIT_TICKS });
         self.say(format!("{name} recupera {n} PV."));
@@ -590,6 +604,9 @@ impl Battle {
                     self.units[a].mp -= s.mp;
                 }
                 self.say(format!("{name} usa {}!", s.name));
+                if s.kind == SkillKind::Magic {
+                    self.sfx.push("magia");
+                }
                 let side = if s.kind == SkillKind::Heal { foe } else { !foe };
                 let list: Vec<usize> =
                     if s.all { (0..self.units.len()).filter(|&i| self.units[i].foe == side && self.units[i].alive()).collect() } else { alloc::vec![self.fix(t, side, false)] };
@@ -629,6 +646,7 @@ impl Battle {
                     Some(n) => {
                         take_item(&mut self.bag, &id, 1);
                         self.hits.push(Hit { unit: t, amount: n, heal: true, ticks: HIT_TICKS });
+                        self.sfx.push("cura");
                         let what = if it.kind == ItemKind::Mana { "PM" } else { "PV" };
                         self.say(format!("{tn} recupera {n} {what}."));
                     }
@@ -649,6 +667,7 @@ impl Battle {
                     self.say(String::from("Impossibile fuggire!"));
                 } else if self.rng.below(100) < chance {
                     self.say(String::from("Fuga riuscita!"));
+                    self.sfx.push("scale");
                     self.phase = Phase::Fled;
                 } else {
                     self.say(String::from("Fuga fallita!"));
@@ -673,6 +692,8 @@ impl Battle {
             self.sync();
             self.queue.clear();
             self.phase = Phase::Lost;
+            self.sfx.push("sconfitta");
+            self.music = Some("");
             self.say(String::from("Il gruppo è stato sconfitto..."));
         } else if !self.side_alive(true) {
             self.win(proj);
@@ -684,6 +705,7 @@ impl Battle {
         self.sync();
         self.queue.clear();
         self.phase = Phase::Won;
+        self.music = Some("vittoria");
         let foes = &self.units[self.heroes..];
         let xp: u32 = foes.iter().map(|u| u.xp).sum();
         self.gold = foes.iter().map(|u| u.gold).sum();
