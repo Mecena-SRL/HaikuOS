@@ -78,11 +78,12 @@ fn dragging_title_moves_window_and_stays_on_screen() {
     let mut s = Shell::new(&ICONS, 320, 240);
     s.key(Key::A);
     let f = s.wm.top().unwrap().frame;
-    s.press(f.x + 3, f.y + 3);
-    s.drag(f.x + 3 + 20, f.y + 3 + 10);
+    // Presa sul titolo dopo l'icona (l'icona apre il menu dell'app).
+    s.press(f.x + 13, f.y + 3);
+    s.drag(f.x + 13 + 20, f.y + 3 + 10);
     s.release();
     assert_eq!(s.wm.top().unwrap().frame.x, f.x + 20);
-    s.press(f.x + 23, f.y + 13);
+    s.press(f.x + 33, f.y + 13);
     s.drag(-500, -500);
     s.release();
     let g = s.wm.top().unwrap().frame;

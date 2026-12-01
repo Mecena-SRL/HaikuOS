@@ -6,6 +6,7 @@
 
 - **Avvio x86-64 in QEMU:** controllo CPU, schermo a 800×600×24 e 1280×800×32 (vedi [architecture.md](architecture.md) §12).
 - **ARM64 in QEMU virt:** avvio UEFI, GOP, desktop con 9 icone, launcher, app CALC, file system FAT, rete minima con HTTP GET (vedi [architecture.md](architecture.md) §12).
+- **App di sistema native x86 (QEMU):** file manager, terminale e impostazioni con salvataggio su disco ATA; menu dell'app, ridimensionamento finestre. Screenshot con `x86/scripts/shots-apps.py` (QEMU senza KVM: verificato il comportamento, non i tempi) (vedi [gui-system.md](gui-system.md)).
 - **App di sistema, logica:** registri, connessioni, dischi, monitor, meteo, audio, video, timer, scacchi, distruggi file. Test sull'host (vedi [apps-system.md](apps-system.md), [apps-connected.md](apps-connected.md), [apps-media.md](apps-media.md)).
 - **Gestore password, core cifrato:** archivio Ascon con sblocco, modifica e salvataggio. Test in `gba/host/test_vault.rs` (vedi [memory-security.md](memory-security.md)).
 - **Icone e sfondi:** 60 icone SVG (`icons/`), 5 sfondi HD (`design/wallpapers/`), mockup HD (`design/hd/`).
@@ -33,6 +34,6 @@
 
 1. **x86-64 in modalità lunga:** il kernel è ancora a 32 bit ([x86-boot.md](x86-boot.md)).
 2. **Salvataggio su disco:** collegare la configurazione e lo store al file system reale.
-3. **Desktop collegato:** portare i mockup HD e le app di sistema nel lanciatore, con i test su framebuffer.
+3. **Desktop collegato:** file manager, terminale e impostazioni fatti; restano browser, editor e lettore sul file system della scrivania e il salvataggio dei file.
 
 Graphify non è accessibile da questo ambiente: le voci da riportarci sono in [graphify-pending.md](graphify-pending.md).
