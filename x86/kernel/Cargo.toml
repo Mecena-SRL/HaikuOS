@@ -16,6 +16,7 @@ napoletane = { path = "../../games/napoletane" }
 haiku-studio = { path = "../../studio", default-features = false }
 haiku-engine = { path = "../../engine" }
 haiku-ps2 = { path = "../../ps2" }
+haiku-desk = { path = "../../desk" }
 kintsugi = { path = "../../kintsugi" }
 haiku-profile = { path = "../../profile" }
 haiku-blk = { path = "../../blk" }

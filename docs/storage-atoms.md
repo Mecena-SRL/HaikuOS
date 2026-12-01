@@ -69,7 +69,7 @@ Esempio misurato (QEMU 8.2, TCG, contenitore senza KVM, 8 MB per disco, 256 KB p
 ```text
 [profilo] calibrazione nvme.blocco: 4 varianti provate, scelta 128 KB, scartate 0
 [profilo] calibrazione nvme.coda: 4 varianti provate, scelta 16, scartate 0 (su nvme0, 4096 KB letti per prova)
-[blk] ide0: area di prova 256 KB a LBA 8192: scrittura 6.0 MB/s, lettura 6.6 MB/s, verifica ok (coda 1, richieste 64 KB)
+[blk] ide0: area di prova 256 KB a LBA 16384 (prima di dicembre: 8192): scrittura 6.0 MB/s, lettura 6.6 MB/s, verifica ok (coda 1, richieste 64 KB)
 [blk] ahci0: area di prova 8192 KB a LBA 2048: scrittura 421.3 MB/s, lettura 4914.0 MB/s, verifica ok (coda 32, richieste 128 KB)
 [blk] nvme0: area di prova 8192 KB a LBA 2048: scrittura 481.1 MB/s, lettura 3816.7 MB/s, verifica ok (coda 16, richieste 128 KB)
 ```
