@@ -165,3 +165,42 @@ fn render_shows_prompt_and_output() {
     assert!(b.texts.iter().any(|t| t == "ciao"));
     assert!(b.texts.iter().any(|t| t == "TERMINALE - /home"));
 }
+
+#[test]
+fn wrap_cut_breaks_on_spaces_and_always_advances() {
+    use haiku_gui::render::wrap_cut;
+    // Backend bitmap: 6 px per carattere (5×8 + 1) o 4 px (3×5 + 1).
+    let cw = haiku_gui::layout::FONT_W + 1;
+    let s = "uno due tre quattro";
+    let n = wrap_cut(false, s, 9 * cw);
+    assert_eq!(&s[..n], "uno due ", "a capo dopo l'ultimo spazio che entra");
+    assert_eq!(wrap_cut(false, "abcdefgh", 3 * cw), 3);
+    assert_eq!(wrap_cut(false, "abc", 1), 1, "almeno un carattere");
+    assert_eq!(wrap_cut(false, "ab", 100), 2);
+}
+
+#[test]
+fn long_output_wraps_to_window_width() {
+    let mut s = term();
+    type_line(&mut s, "echo ");
+    type_line(&mut s, &"parola ".repeat(8));
+    s.text(haiku_gui::input::ch::CR);
+    let mut b = common::Buf::new(320, 240);
+    haiku_gui::render::draw(&mut b, &s);
+    let cw = haiku_gui::layout::FONT_W + 1;
+    let w = haiku_gui::layout::content(s.wm.top().unwrap().frame).w - 3;
+    let pieces: Vec<&String> = b.texts.iter().filter(|t| t.starts_with("parola")).collect();
+    assert!(pieces.len() >= 2, "l'uscita va a capo: {pieces:?}");
+    assert!(pieces.iter().all(|p| p.trim_end().len() as i32 * cw <= w));
+}
+
+#[test]
+fn stored_lines_break_on_spaces() {
+    let mut c = Console::new();
+    let words = "parola ".repeat(12);
+    c.print(words.trim_end());
+    assert!(c.len() >= 2);
+    for k in 0..c.len() {
+        assert!(c.line(k).split(' ').all(|w| w.is_empty() || w == "parola"), "{:?}", c.line(k));
+    }
+}
