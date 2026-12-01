@@ -1192,11 +1192,30 @@ mod tests {
             let b = w.build(&p, &ctx).unwrap_or_else(|e| panic!("{}: {e}", pr.id));
             if b.replace {
                 let np = format::parse(&b.text).unwrap();
-                let errs: Vec<_> = crate::check::check(&np).into_iter().filter(|i| i.is_error()).collect();
+                let errs: Vec<_> = crate::check::check(&np).into_iter().filter(|i| i.is_error() || i.msg.contains("finale")).collect();
                 assert!(errs.is_empty(), "{}: {errs:?}", pr.id);
             } else {
                 nl::apply(&p, &b.text).unwrap_or_else(|e| panic!("{}: {e}\n{}", pr.id, b.text));
             }
+        }
+    }
+
+    #[test]
+    fn new_games_are_winnable() {
+        let ctx = Ctx::default();
+        for g in GENRES {
+            let mut w = Wizard::new(&Project::default(), &ctx, find_proc("gioco").unwrap());
+            w.answer(&Project::default(), &ctx, "Prova").unwrap();
+            w.answer(&Project::default(), &ctx, g.0).unwrap();
+            let p = format::parse(&w.build(&Project::default(), &ctx).unwrap().text).unwrap();
+            let mut play = crate::play::Play::new(&p);
+            play.encounters = false;
+            let (cx, cy, second) = if g.0 == "dungeon" { (17, 6, "grotta") } else { (17, 7, "foresta") };
+            let _ = second;
+            for st in ["goto 7 12".to_string(), format!("talk {cx} {cy}"), "settle".into(), format!("goto {} 9", if g.0 == "dungeon" { 10 } else { 9 }), "talk 5 8".into(), "settle".into()] {
+                crate::bot::step(&mut play, &st).unwrap_or_else(|e| panic!("{}: {st}: {e}\n{}", g.0, play.describe()));
+            }
+            assert!(play.won, "{}: {}", g.0, play.describe());
         }
     }
 

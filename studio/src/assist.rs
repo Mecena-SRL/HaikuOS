@@ -166,7 +166,7 @@ fn run_nl(ed: &mut Editor) {
             a.err = false;
             a.input = TextEd::new("", false, false);
             // I comandi seguenti vanno nello stesso evento.
-            if let Some(id) = d.text.lines().filter_map(|l| l.strip_prefix("event ")).last() {
+            if let Some(id) = d.text.lines().filter_map(|l| l.strip_prefix("event ")).next_back() {
                 if a.ctx.event.is_empty() {
                     a.ctx.event = id.trim().to_string();
                 }
@@ -453,7 +453,7 @@ pub fn draw<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
     round_rect(s, g.panel.x, g.panel.y, g.panel.w, g.panel.h, u, PANEL, 255);
     // Titolo.
     let (title, step) = match (a.mode, &a.wiz) {
-        (Mode::Wiz, Some(w)) => (format!("{}", w.def().name), format!("Domanda {} di {}", (w.step + 1).min(w.def().asks.len()), w.def().asks.len())),
+        (Mode::Wiz, Some(w)) => (w.def().name.to_string(), format!("Domanda {} di {}", (w.step + 1).min(w.def().asks.len()), w.def().asks.len())),
         (Mode::Nl, _) => ("Scrivi in italiano".into(), "Ctrl+G elenco".into()),
         _ => ("Crea".into(), "Ctrl+L scrivi in italiano".into()),
     };

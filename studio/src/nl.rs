@@ -205,7 +205,7 @@ fn lex(s: &str) -> Vec<Tok> {
         }
         if c.is_alphabetic() || c == '_' {
             let mut j = i;
-            while j < cs.len() && (cs[j].is_alphabetic() || cs[j] == '_' || cs[j].is_ascii_digit() && cs[i..j].iter().any(|c| *c == '_')) {
+            while j < cs.len() && (cs[j].is_alphabetic() || cs[j] == '_' || cs[j].is_ascii_digit() && cs[i..j].contains(&'_')) {
                 j += 1;
             }
             let raw: String = cs[i..j].iter().collect();
@@ -2156,7 +2156,7 @@ pub fn suggest(input: &str) -> String {
     let ws = words(input);
     let score = |e: &str| {
         let ew = words(e);
-        let first = (ws.first().is_some() && ws.first() == ew.first()) as usize;
+        let first = (!ws.is_empty() && ws.first() == ew.first()) as usize;
         (ws.iter().filter(|w| ew.contains(w)).count() + first) * 100 / (ew.len() + 4)
     };
     // A parità vince il primo esempio.
