@@ -50,6 +50,29 @@ impl<'a> RgbSurface<'a> {
     }
 }
 
+impl RgbSurface<'_> {
+    /// Disegna `img` scalata nel rettangolo `r` (campionamento al più vicino), con alfa e ritaglio.
+    pub fn draw_image(&mut self, r: Rect, img: &web::image::Image) {
+        let Some(c) = self.clipped(r) else { return };
+        if r.w <= 0 || r.h <= 0 || img.width == 0 || img.height == 0 {
+            return;
+        }
+        for y in c.y..c.y + c.h {
+            let sy = ((y - r.y) as u64 * img.height as u64 / r.h as u64) as u32;
+            for x in c.x..c.x + c.w {
+                let sx = ((x - r.x) as u64 * img.width as u64 / r.w as u64) as u32;
+                let p = img.get(sx.min(img.width - 1), sy.min(img.height - 1));
+                let a = p >> 24;
+                if a == 255 {
+                    self.buf[(y * self.w + x) as usize] = p & 0x00ff_ffff;
+                } else if a > 0 {
+                    self.mix(x, y, a, p & 0x00ff_ffff);
+                }
+            }
+        }
+    }
+}
+
 impl Canvas for RgbSurface<'_> {
     fn rich(&self) -> bool {
         true

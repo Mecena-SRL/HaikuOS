@@ -22,6 +22,7 @@ Codice: crate `web/` (`no_std` + `alloc`, nessun I/O proprio). Il vecchio browse
 | Cascata | `web::css::cascade` | Origini e `!important`, specificità, ereditarietà, shorthand, `var()`, `calc()` lineare, `@media`, foglio UA. |
 | Layout | `web::layout` | Blocchi (margini auto, collasso tra fratelli, box-sizing, min/max), righe inline con a capo e `white-space`, liste, inline-block, flexbox, tabelle da min/max-content, segnaposto per immagini e form. |
 | Browser | `web::browser` | Schede, avanti/indietro/ricarica, segnalibri, cronologia, pagine `about:`, scorrimento, clic sui link, https per primo, indicatore di sicurezza, contenuto misto bloccato per i CSS. |
+| Immagini | `web::image` | Decodificatore PNG completo, cache per pagina. |
 | App | `apps/browser` | Chrome (schede, barra indirizzi con lucchetto o «Non sicuro», segnalibro) e disegno della pagina con i colori veri su framebuffer a 32 bit. Anteprime in `docs/screenshots/browser-*.png`. |
 
 I test sono scritti a mano prendendo i casi dalle specifiche (RFC 3986/5869/1951/1952, esempi WHATWG,
@@ -60,7 +61,8 @@ serve accesso di rete a quei repository o una copia nel repo.
 - Shaping del testo (HarfBuzz o equivalente), font di sistema con metriche reali, sillabazione, emoji.
 
 ### 6. Immagini
-- Decodificatori PNG, JPEG, GIF, WebP, SVG: oggi solo segnaposto della dimensione dichiarata.
+- **PNG fatto** (`web::image::png`: tutti i tipi di colore e profondità, tRNS, Adam7, CRC; vettori in `web/testdata/png` da `tools/gen-png-tests.py`). Le immagini vengono scaricate (max 64 per pagina, contenuto misto bloccato), usate per le dimensioni intrinseche e disegnate con alfa.
+- Mancano JPEG, GIF, WebP, SVG (restano segnaposto), gamma e profili colore, scalatura con filtro (oggi al pixel più vicino), `background-image`, caricamento progressivo.
 
 ### 7. JavaScript — **fuori scope per ora**
 Nessun motore JS. Molti siti moderni senza JS mostrano poco o nulla. Un motore JS conforme (con JIT,

@@ -11,7 +11,7 @@ e impagina blocchi, righe, liste, tabelle e <a href=/flex>flexbox</a>. JavaScrip
 <ul><li>URL secondo WHATWG</li><li>HTTP/1.1 con TLS 1.3 verificato</li><li>Layout a partire da 480×272</li></ul>
 <div class=cards><div class=card><h3>Rete</h3><p>chunked, gzip, redirect</p></div><div class=card><h3>HTML</h3><p>tree builder completo</p></div><div class=card><h3>CSS</h3><p>selettori e cascata</p></div></div>
 <table><tr><th>Modulo</th><th>Test</th></tr><tr><td>url</td><td>9</td></tr><tr><td>html</td><td>22</td></tr><tr><td>layout</td><td>14</td></tr></table>
-<p><img src=/foto.png width=120 height=60 alt="Foto"> Le immagini sono ancora segnaposto.</p>
+<p><img src=/foto.png alt="Paesaggio"> Le immagini PNG sono decodificate dal motore; <img src=/manca.jpg alt="JPEG"> gli altri formati restano segnaposto.</p>
 </article></main><footer>© 2026 HaikuOS · <a href=/info>Contatti</a></footer></body></html>"#;
 
 pub const CSS: &str = r#":root{--accent:#de7b63;--ink:#102139}
@@ -40,6 +40,12 @@ impl Stream for Reply {
     fn write_all(&mut self, req: &[u8]) -> Result<(), HttpError> {
         let line = String::from_utf8_lossy(req);
         let path = line.split(' ').nth(1).unwrap_or("/").to_string();
+        if path == "/foto.png" {
+            let img = include_bytes!("foto.png");
+            self.0 = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n", img.len()).into_bytes();
+            self.0.extend_from_slice(img);
+            return Ok(());
+        }
         let (ct, body) = match path.as_str() {
             "/stile.css" => ("text/css", CSS.to_string()),
             "/" => ("text/html; charset=utf-8", HOME.to_string()),

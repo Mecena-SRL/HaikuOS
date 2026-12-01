@@ -98,3 +98,35 @@ fn clicks_typing_scroll_and_tabs() {
     assert!(app.editing, "la nuova scheda apre la barra in modifica");
     let _ = render(&app);
 }
+
+#[test]
+fn png_images_are_decoded_sized_and_drawn() {
+    let mut app = BrowserApp::new(1280, 800);
+    let mut c = Client::new(demo_site::Demo);
+    app.open(&mut c, "https://notizie.haiku.test/");
+    let e = app.browser.tab().current().unwrap();
+    let img = e.images.get("https://notizie.haiku.test/foto.png").expect("PNG scaricato e decodificato");
+    assert_eq!((img.width, img.height), (120, 60));
+    assert!(e.images.get("https://notizie.haiku.test/manca.jpg").is_none());
+    // Il layout usa la dimensione intrinseca (120×60 px CSS).
+    let page = app.browser.tab().page.as_ref().unwrap();
+    let rect = page.items.iter().find_map(|i| match i {
+        web::layout::Item::Image { rect, src: Some(s), .. } if s.ends_with("foto.png") => Some(*rect),
+        _ => None,
+    }).unwrap();
+    assert_eq!((rect.w, rect.h), (120.0, 60.0));
+    // Scorre fino all'immagine e controlla un pixel del cerchio (#de7b63) al suo centro.
+    app.browser.scroll_by(rect.y - 10.0);
+    let buf = {
+        let mut b = vec![0u32; (app.w * app.h) as usize];
+        let mut s = RgbSurface::new(&mut b, app.w, app.h);
+        app.draw(&mut s);
+        b
+    };
+    let l = app.layout();
+    let z = haiku_browser::app::page_zoom(l.u);
+    let scroll = app.browser.scroll();
+    let px = l.content.x + ((rect.x + 90.0) * z) as i32;
+    let py = l.content.y + ((rect.y + 30.0 - scroll) * z) as i32;
+    assert_eq!(buf[(py * app.w + px) as usize], 0xde7b63);
+}
