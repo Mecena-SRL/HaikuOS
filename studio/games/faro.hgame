@@ -21,7 +21,7 @@ skill fuoco "Fuoco" kind=magic mp=4 power=16
 skill gelo "Gelo" kind=magic mp=6 power=12 target=all
 skill cura "Cura" kind=heal mp=4 power=24
 skill morso "Morso" kind=physical mp=0 power=10
-skill fiamma "Fiamma d'ombra" kind=magic mp=0 power=12 target=all
+skill fiamma "Fiamma d'ombra" kind=magic mp=0 power=8 target=all
 item pozione "Pozione" kind=heal power=30 price=12 desc="Cura 30 PV."
 item etere "Etere" kind=mana power=15 price=30 desc="Ridà 15 PM."
 item piuma "Piuma di fenice" kind=revive power=50 price=60 desc="Rialza un alleato a terra."
@@ -34,8 +34,8 @@ enemy slime "Slime" hp=16 atk=6 def=1 mag=0 spd=2 xp=5 gold=4 look=slime
 enemy slime_blu "Slime blu" hp=24 atk=8 def=2 mag=3 spd=3 xp=8 gold=6 look=slime_blu drop=etere
 enemy lupo "Lupo" hp=26 atk=9 def=3 mag=0 spd=7 xp=9 gold=4 look=lupo skills=morso
 enemy pipistrello "Pipistrello" hp=14 atk=7 def=1 mag=0 spd=8 xp=6 gold=3 look=pipistrello skills=morso
-enemy golem "Golem di sale" hp=110 atk=15 def=9 mag=0 spd=2 xp=60 gold=40 look=golem
-enemy ombra "Ombra del faro" hp=180 atk=16 def=8 mag=10 spd=5 xp=150 gold=100 look=ombra skills=fiamma
+enemy golem "Golem di sale" hp=80 atk=11 def=6 mag=0 spd=2 xp=60 gold=40 look=golem
+enemy ombra "Ombra del faro" hp=130 atk=11 def=5 mag=5 spd=4 xp=150 gold=100 look=ombra skills=fiamma
 troop slimes slime slime
 troop bosco slime lupo
 troop prova slime slime_blu
@@ -397,6 +397,8 @@ end
 
 event diario
   say "" "Il diario di Bruno: 'La luce trema. Sento qualcosa muoversi in cima.'"
+  say "" "Accanto al diario c'è una lampada ancora calda. La sua luce vi ristora."
+  heal
 end
 
 event cima
