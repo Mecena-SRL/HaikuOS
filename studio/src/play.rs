@@ -279,6 +279,8 @@ pub struct Play {
     pub music: String,
     /// Effetti sonori da suonare, svuotati dal motore audio a ogni fotogramma.
     pub sfx: Vec<String>,
+    /// Buffer dello stile retro (vedi `style.rs`), allocato al primo disegno e riusato.
+    pub screen: core::cell::RefCell<crate::style::Screen>,
 }
 
 fn back(d: Dir) -> Dir {
@@ -342,6 +344,7 @@ impl Play {
             last_save: None,
             music: String::new(),
             sfx: Vec::new(),
+            screen: Default::default(),
         }
     }
 

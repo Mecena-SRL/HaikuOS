@@ -15,6 +15,7 @@ pub mod model;
 pub mod play;
 pub mod presets;
 pub mod script;
+pub mod style;
 pub mod ui;
 pub mod view;
 

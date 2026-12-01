@@ -147,6 +147,9 @@ impl<S: Surface + ?Sized> Surface for Clip<'_, S> {
             self.s.fill_rect(x0, y0, x1 - x0, y1 - y0, rgb);
         }
     }
+    fn snap(&self) -> bool {
+        self.s.snap()
+    }
 }
 
 /// Penna: tracciato riusato, trasformazione (origine, scala per asse, specchio), ritaglio, nebbia.
@@ -303,6 +306,17 @@ impl<'a, S: Surface + ?Sized> G<'a, S> {
         if !self.p.is_empty() {
             self.p.fill(&mut c, rgb, a);
             self.p.clear();
+        }
+        // Stili retro con vertici agganciati: anche le forme veloci vanno ai pixel interi.
+        if c.snap() {
+            let r = |v: f32| (v + 0.5) as i32 as f32;
+            for sp in &mut self.rects[..self.nr] {
+                *sp = match *sp {
+                    Span::Rect(x0, y0, x1, y1, k) => Span::Rect(r(x0), r(y0), r(x1), r(y1), k),
+                    Span::Ell(cx, cy, rx, ry) => Span::Ell(r(cx), r(cy), r(rx).max(0.5), r(ry).max(0.5)),
+                    Span::Quad(q) => Span::Quad(q.map(|(x, y)| (r(x), r(y)))),
+                };
+            }
         }
         for sp in &self.rects[..self.nr] {
             match *sp {
