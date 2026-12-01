@@ -22,15 +22,18 @@
 model.rs    dati del progetto (mondo, mappe, database, storia, eventi, cutscene)
 format.rs   lettura e scrittura del formato .hgame
 presets.rs  tile, classi, oggetti, nemici, mappe modello, sistemi di battaglia
+check.rs    controllo: riferimenti mancanti, porte fuori mappa, mappe irraggiungibili, finale
 script.rs   macchina che esegue i comandi degli eventi e delle cutscene
+bot.rs      giocatore automatico (percorsi, dialoghi, tattica in battaglia) per test e MCP
 play.rs     gioco in corso: movimento, collisioni, porte, dialoghi, menu, negozio, salvataggio
 battle.rs   combattimento (preset turni e atb)
 art.rs      disegno vettoriale di tile, personaggi, finestre; Mode 7
 view.rs     schermo di gioco (2D o Mode 7) e interfaccia (dialoghi, menu, battaglia)
 editor.rs   stato dell'editor: schede, selezione, pennello, annulla
 ui.rs       disegno dell'editor
+json.rs     (host) JSON minimo, senza dipendenze
 mcp.rs      (host) server MCP: JSON-RPC su stdin/stdout
-main.rs     (host) CLI: new, check, play, shot, mcp
+main.rs     (host) CLI: new, check, fmt, play, shot, edit-shot, mcp, presets
 ```
 
 Dipendenze: `haiku-engine` (raster, nessuna dipendenza), `haiku-gui` (font vettoriale). Nessun crate esterno.
@@ -94,23 +97,34 @@ Play parte dalla mappa che si sta modificando (F5) e ritorna all'editor con Esc,
 
 ## 5. MCP
 
-`haiku-studio mcp gioco.hgame` parla JSON-RPC 2.0 (protocollo MCP, trasporto stdio). Strumenti:
+`haiku-studio mcp gioco.hgame` parla JSON-RPC 2.0 (MCP, trasporto stdio, versione 2025-06-18). Strumenti:
 
 | Strumento | Fa |
 |---|---|
-| `read` | testo del progetto o di una sola voce |
-| `write` | sostituisce o aggiunge una voce (mappa, evento, attore...) |
-| `remove` | toglie una voce |
-| `paint` | cambia tile in un rettangolo |
-| `check` | errori e riferimenti mancanti |
-| `playtest` | esegue una sequenza di tasti, ritorna mappa, posizione, testo a schermo, vittoria |
-| `presets` | elenco dei preset |
-| `shot` | screenshot PPM |
+| `guide` | guida al formato, legenda delle tile, comandi: l'IA la legge per prima |
+| `read`, `list` | testo del progetto o di una voce; id per tipo e albero del mondo |
+| `write`, `remove` | aggiunge/sostituisce o toglie voci (mappe, eventi, personaggi...) |
+| `paint`, `rows` | dipinge un rettangolo; riscrive righe di mappa |
+| `place`, `unplace` | posa o toglie un oggetto di mappa |
+| `new_map`, `add_presets`, `presets` | mappe da modello, database pronto, elenco preset |
+| `check` | errori e avvisi |
+| `playtest` | gioca davvero con il giocatore automatico (`goto`, `talk`, `key`, `wait`) e ritorna lo stato |
 
-Ogni scrittura passa da `check`: l'IA non può salvare un progetto che non si carica.
+Ogni modifica si applica a una copia: se il file non si rilegge o compaiono errori nuovi, viene rifiutata.
 
-## 6. Limiti e passi successivi
+Registrazione in Claude Code: `claude mcp add haiku-studio -- /percorso/studio/target/release/haiku-studio mcp /percorso/gioco.hgame`.
 
-- Il GBA non ha `alloc`: per lui servirà un esportatore binario (da fare).
-- Musica: da collegare a `editor/src/music.rs` (da fare).
-- Animazioni dei personaggi: due pose per direzione, vettoriali.
+## 6. Come si usa
+
+- **Host:** `cd studio && cargo run --release -- shot games/faro.hgame out.ppm 1280x800 "settle;goto 3 7"`; `play` gioca dal terminale; `check` controlla; `edit-shot` fotografa l'editor.
+- **HaikuOS (x86):** F6 apre e chiude lo studio. Nell'editor: F1-F8 schede (F5 escluso), F5 gioca dal cursore, Ctrl+S salva (per ora sulla seriale), Ctrl+Z/Y annulla e ripete. In gioco: frecce, Invio = Ok, Backspace = Annulla, Esc = menu, F4 torna all'editor. Script di prova: `x86/scripts/shots-studio.py`.
+- **Test:** `cd studio && cargo test` gioca "Il Faro di Sale" fino al finale, con e senza incontri casuali.
+
+## 7. Limiti e passi successivi
+
+- Salvataggio su disco nel kernel: manca il file system utente (oggi va sulla seriale).
+- F9 (gioca dall'inizio) non arriva dalla tastiera PS/2 del kernel: si usa il pulsante "Gioca" o la scheda Gioca.
+- In QEMU senza KVM a 4K un fotogramma costa circa 300 ms: va misurato su hardware reale.
+- Il GBA non ha `alloc`: per lui servirà un esportatore binario.
+- Musica: da collegare a `editor/src/music.rs`.
+- Cutscene con timeline grafica: oggi sono liste di comandi (`cam`, `view mode7`, `shake`, `fade`, `move`).
