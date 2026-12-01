@@ -492,6 +492,20 @@ fn mini<S: Surface + ?Sized>(s: &mut S, p: &Project, m: &Map, a: Rect) {
     }
 }
 
+/// Anteprima di una mappa: con le tile vere se le celle sono abbastanza grandi, a colori piatti se no.
+fn preview<S: Surface + ?Sized>(s: &mut S, p: &Project, m: &Map, a: Rect) {
+    if m.w == 0 || m.h == 0 {
+        return;
+    }
+    let c = (a.w / m.w as i32).min(a.h / m.h as i32);
+    if c < 8 {
+        return mini(s, p, m, a);
+    }
+    let (ox, oy) = (a.x + (a.w - c * m.w as i32) / 2, a.y + (a.h - c * m.h as i32) / 2);
+    let mut s = Clip { s, c: a };
+    art::map_tiles(&mut s, p, m, ox, oy, c, 0);
+}
+
 // ------------------------------------------------------------------ disegno
 
 /// Disegna tutto l'editor.
@@ -552,11 +566,15 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
         let t = if ed.side_ops().is_empty() { "Vuoto" } else { "Vuoto: premi Nuovo" };
         label(s, shrink(r(p.list.x, p.list.y, p.list.w, l.rh * 2), u), fs * 9 / 10, t, DIM);
     }
-    let rows = ed.side_rows().len();
-    scrollbar(s, p.list, u, ed.side_top, (p.list.h / l.rh).max(1) as usize, rows);
     // Elementi.
     for wi in widgets(ed, &l) {
         draw_widget(s, ed, &l, &wi);
+    }
+    let rows = ed.side_rows().len();
+    scrollbar(s, p.list, u, ed.side_top, (p.list.h / l.rh).max(1) as usize, rows);
+    if ed.snd.is_none() {
+        let n = ed.form().len();
+        scrollbar(s, r(p.form.x, p.form.y, p.form.w + u / 2, p.form.h), u, ed.form_top, (p.form.h / l.rh).max(1) as usize, n);
     }
     crate::sounds::draw(s, ed, &l);
     // Barra di stato: messaggio (se c'è) e tasti utili; sopra un pulsante, a cosa serve.
@@ -638,7 +656,7 @@ fn hint(ed: &Editor) -> String {
             (Area::Side, _) => "↑↓|scegli · Invio|apri · Ctrl+N|nuovo · Canc|elimina · Tab|pannello",
         }
     };
-    format!("{local} · F5|gioca · Ctrl+G|crea · F10|suoni · Ctrl+S|salva · F1-F8|schede")
+    format!("{local} · F5|gioca · Ctrl+G|crea · F10|suoni · Ctrl+S|salva · Ctrl+1-8|schede")
 }
 
 /// A cosa serve l'elemento sotto il mouse, con il suo tasto (formato di `theme::hints`).
@@ -657,7 +675,7 @@ fn tip(ed: &Editor, l: &Layout) -> Option<String> {
         "Gioca: prova il gioco e controlla i problemi",
     ];
     let t: String = match hit(ed, l, ed.mx, ed.my) {
-        Hit::Tab(i) => format!("F{}|{}", i + 1, TABS_TIP[i % 8]),
+        Hit::Tab(i) => format!("Ctrl+{}|{}", i + 1, TABS_TIP[i % 8]),
         Hit::Op(Op::Suoni) => "F10|Suoni: effetti e musiche, ascolta e scrivi le note".into(),
         Hit::Op(Op::Crea) => "Ctrl+G|Crea: personaggi, nemici, mappe, porte… passo passo · Ctrl+L|scrivi in italiano".into(),
         Hit::Op(Op::Save) => "Ctrl+S|Salva il gioco".into(),
@@ -1143,7 +1161,7 @@ fn draw_world<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, p: &Panes
         let kids = ed.proj.maps.iter().filter(|x| x.parent == m.id).count();
         let info = format!("{} × {}  ·  dentro a: {parent}  ·  {} sottomappe  ·  {} oggetti", m.w, m.h, kids, m.things.len());
         label(s, r(a.x + u, a.y, a.w - 2 * u, l.rh * 3 / 2), fs * 9 / 10, &info, MUTED);
-        mini(s, &ed.proj, m, shrink(r(a.x, a.y + l.rh, a.w, a.h - l.rh), u));
+        preview(s, &ed.proj, m, shrink(r(a.x, a.y + l.rh, a.w, a.h - l.rh), u));
     }
     let name = ed.cur_map().map(|m| m.name.as_str()).unwrap_or("");
     label(s, r(p.chips.x, p.chips.y, p.chips.w, l.rh), fs * 9 / 10, &format!("Aggiungi dentro a «{name}»"), MUTED);
@@ -1276,7 +1294,7 @@ fn draw_card<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, a: Rect) {
             crate::dbx::Pic::Creature(c) => crate::monview::creature(s, p, c, pr.x + pr.w / 2, pr.y + pr.h - u / 2, pr.h - u * 2, false, 0.0),
             crate::dbx::Pic::Map(m) => {
                 if let Some(m) = p.map(m) {
-                    mini(s, p, m, shrink(pr, u / 2));
+                    preview(s, p, m, shrink(pr, u / 2));
                 }
             }
             crate::dbx::Pic::Swatch(c) => {

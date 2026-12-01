@@ -145,7 +145,7 @@ pub const DOC_KINDS: [(&str, &str); 5] = [("lore", "Lore"), ("storia", "Storia")
 pub const NOTE_KEYS: [&str; 9] = ["bio", "ruolo", "età", "carattere", "obiettivo", "voce", "aspetto", "segreto", "relazioni"];
 
 /// Comandi degli eventi: parola, modello inserito, aiuto.
-pub const COMMANDS: [(&str, &str, &str); 28] = [
+pub const COMMANDS: [(&str, &str, &str); 34] = [
     ("say", "say Nome \"Testo\"", "Una battuta di dialogo"),
     ("ask", "ask \"Domanda?\" \"Sì\" \"No\"", "Scelta tra risposte"),
     ("if", "if sw interruttore", "Se: sw, var, item, choice, gold, party"),
@@ -174,6 +174,12 @@ pub const COMMANDS: [(&str, &str, &str); 28] = [
     ("play", "play intro", "Avvia una cutscene"),
     ("win", "win", "Vittoria: fine del gioco"),
     ("lose", "lose", "Sconfitta"),
+    ("music", "music tema", "Cambia la musica (stop la ferma)"),
+    ("sound", "sound ok", "Suona un effetto"),
+    ("trainer", "trainer tito", "Sfida di un allenatore"),
+    ("givemon", "givemon scintillo 5", "Dà una creatura (e il livello)"),
+    ("box", "box", "Apre il deposito delle creature"),
+    ("race", "race girasole", "Avvia una coppa di kart"),
 ];
 
 /// Modelli per le voci nuove ({id}, {kind}).
@@ -1021,8 +1027,12 @@ impl Editor {
     }
 
     pub fn resize(&mut self, w: i32, h: i32) {
+        let old = (self.w, self.h);
         self.w = w.max(320);
         self.h = h.max(200);
+        if old != (self.w, self.h) {
+            self.fit();
+        }
         self.follow_side();
     }
 
@@ -1151,6 +1161,16 @@ impl Editor {
         if let Some(m) = self.cur_map() {
             let s = &self.proj.game.start;
             self.cur = if s.map == m.id { (s.x as i32, s.y as i32) } else { (m.w as i32 / 2, m.h as i32 / 2) };
+        }
+        self.fit();
+    }
+
+    /// Zoom che fa stare la mappa nella tela (dal 100% al 300%), poi centra.
+    pub fn fit(&mut self) {
+        let l = self.layout();
+        if let Some(m) = self.proj.maps.get(self.shown_map()) {
+            let c = (l.main.w * 9 / 10 / m.w.max(1) as i32).min(l.main.h * 9 / 10 / m.h.max(1) as i32);
+            self.zoom = (c * 2 / l.u.max(1)).clamp(4, 12);
         }
         self.center();
     }
@@ -1605,7 +1625,10 @@ impl Editor {
                     }
                     v.push(btn("Elimina oggetto", Op::DelThing));
                 }
-                None => v.push(Field::new("Clicca sulla mappa per posare", K::Info, OBJS[self.obj as usize].0)),
+                None => {
+                    v.push(Field::new("Da posare", K::Info, OBJS[self.obj as usize].0));
+                    v.push(Field::new("", K::Info, "Clic sulla mappa per posarlo; clic su un oggetto per sceglierlo o spostarlo."));
+                }
             },
             Tab::Mappa => {
                 crate::layers::form(self, &mut v);
@@ -1640,7 +1663,7 @@ impl Editor {
                 v.push(Field::new("Parole", K::Info, &words.to_string()));
             }
             Tab::Eventi => {
-                for (i, (kw, _, help)) in COMMANDS.iter().enumerate() {
+                for (i, (kw, _, help)) in COMMANDS.iter().enumerate().filter(|(_, c)| crate::dbx::cmd_used(p, c.0)) {
                     v.push(Field::new(kw, K::Btn(Op::Cmd(i as u8)), help));
                 }
             }
@@ -2662,6 +2685,7 @@ impl Editor {
             Hit::Text => self.text.top = up(self.text.top, dy * 3).min(self.text.lines.len() - 1),
             Hit::Row(_) => self.side_top = up(self.side_top, dy * 3).min(self.side_rows().len().saturating_sub(1)),
             Hit::Field(_) | Hit::Step(..) => self.form_top = up(self.form_top, dy * 3).min(self.form().len().saturating_sub(1)),
+            Hit::Op(Op::Preset(_)) => self.chip = up(self.chip, dy * 2).min(self.chips().len().saturating_sub(1)),
             _ => {}
         }
     }

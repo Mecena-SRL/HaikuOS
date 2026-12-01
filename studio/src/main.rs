@@ -18,7 +18,7 @@ uso: haiku-studio COMANDO [ARGOMENTI]
   edit-shot FILE OUT.ppm [LxA] [MAPPA] [PASSI]
                       salva lo schermo dell'editor sulla MAPPA dopo i PASSI separati da ';':
                       tasti (ctrl+g, enter, esc, up, down, tab, backspace, f2...), un carattere,
-                      'type TESTO', 'click X Y', 'cursor X Y' (cursore sulla mappa)
+                      'type TESTO', 'click X Y', 'move X Y' (mouse sopra), 'cursor X Y' (cursore sulla mappa)
   wav FILE OUT.wav [CANZONE|SUONO] [SECONDI]
                       genera l'audio di una canzone o di un effetto (progetto o preset;
                       senza id la musica della mappa iniziale) e lo descrive
@@ -223,6 +223,10 @@ fn edit_step(ed: &mut haiku_studio::editor::Editor, st: &str) -> Result<(), Stri
         }
         "click" if nums.len() == 2 => {
             ed.mouse(nums[0], nums[1], true);
+            ed.mouse(nums[0], nums[1], false);
+            return Ok(());
+        }
+        "move" if nums.len() == 2 => {
             ed.mouse(nums[0], nums[1], false);
             return Ok(());
         }

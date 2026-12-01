@@ -288,6 +288,18 @@ pub fn skip(p: &Project, fd: &Fd, v: &str) -> bool {
     }
 }
 
+/// Comandi degli eventi da proporre: quelli dei generi che il gioco non usa si nascondono.
+pub fn cmd_used(p: &Project, kw: &str) -> bool {
+    match kw {
+        "battle" => !p.troops.is_empty(),
+        "trainer" | "givemon" | "box" => !p.creatures.is_empty(),
+        "race" => !p.race.cups.is_empty() || !p.race.tracks.is_empty(),
+        "sim" => !p.simdb.sims.is_empty(),
+        "shop" => !p.items.is_empty(),
+        _ => true,
+    }
+}
+
 // ------------------------------------------------------------------ scheda
 
 /// Immagine della scheda di una voce.
