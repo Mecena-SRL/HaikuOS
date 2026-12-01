@@ -1,0 +1,188 @@
+//! Haiku Studio a schermo intero (`studio/`): editor di giochi e gioco, si apre e chiude con F6.
+//! Parte con il gioco demo "Il Faro di Sale". F5 gioca dal cursore, F9 dall'inizio; in gioco F4
+//! torna all'editor. Il salvataggio va sulla seriale finché non c'è un file system utente.
+
+use crate::fb::Fb;
+use crate::input::Input;
+use crate::timer;
+use alloc::boxed::Box;
+use haiku_gui::Key as GKey;
+use haiku_studio::art::Px;
+use haiku_studio::editor::{EdKey, Editor, Request};
+use haiku_studio::play::{Key, Play};
+use haiku_studio::{check, format, presets, ui, view};
+
+const DEMO: &str = include_str!("../../../studio/games/faro.hgame");
+
+pub struct Studio {
+    ed: Editor,
+    play: Option<Play>,
+    /// Mouse in pixel dello schermo e tasto sinistro.
+    mx: i32,
+    my: i32,
+    left: bool,
+    acc: (i32, i32),
+    w: i32,
+    h: i32,
+    dirty: bool,
+    last: u64,
+    /// Prossimo disegno ammesso: dopo un fotogramma lento si lascia altrettanto tempo all'input.
+    next_draw: u64,
+}
+
+impl Studio {
+    pub fn new(w: i32, h: i32) -> Box<Studio> {
+        let proj = format::parse(DEMO).or_else(|_| format::parse(&presets::starter("Nuovo gioco"))).unwrap_or_default();
+        let mut ed = Editor::new(proj);
+        // Ogni passo di annulla è una copia del progetto: nel heap da 2 MB ne teniamo pochi.
+        ed.undo_max = 6;
+        ed.resize(w, h);
+        ed.dirty = false;
+        let mut s = Box::new(Studio { ed, play: None, mx: w / 2, my: h / 2, left: false, acc: (0, 0), w, h, dirty: true, last: timer::now_us(), next_draw: 0 });
+        s.refresh_issues();
+        s
+    }
+
+    fn refresh_issues(&mut self) {
+        self.ed.issues = check::check(&self.ed.proj).iter().map(|i| alloc::format!("{i}")).collect();
+    }
+
+    /// Instrada un evento. Ritorna `true` se lo studio va chiuso (F6 o Esci).
+    pub fn input(&mut self, ev: Input) -> bool {
+        self.dirty = true;
+        if let Input::Studio = ev {
+            return true;
+        }
+        if let Some(g) = self.play.as_mut() {
+            let k = match ev {
+                Input::Key { key: Some(GKey::B), .. } | Input::Cards => {
+                    self.play = None;
+                    return false;
+                }
+                Input::Key { key: Some(GKey::Up), .. } | Input::Key { key: None, ch: b'w' } => Some(Key::Up),
+                Input::Key { key: Some(GKey::Down), .. } | Input::Key { key: None, ch: b's' } => Some(Key::Down),
+                Input::Key { key: Some(GKey::Left), .. } | Input::Key { key: None, ch: b'a' } => Some(Key::Left),
+                Input::Key { key: Some(GKey::Right), .. } | Input::Key { key: None, ch: b'd' } => Some(Key::Right),
+                Input::Key { key: None, ch: 0x0D | b' ' | b'z' } => Some(Key::Ok),
+                Input::Key { key: None, ch: 0x08 | b'x' } => Some(Key::Cancel),
+                Input::Key { key: None, ch: 0x1B | b'm' } | Input::Key { key: Some(GKey::Menu), .. } => Some(Key::Menu),
+                _ => None,
+            };
+            if let Some(k) = k {
+                g.key(k);
+            }
+            if g.quit {
+                self.play = None;
+            }
+            return false;
+        }
+        let k = match ev {
+            Input::Cards => Some(EdKey::F(5)),
+            Input::Key { key: Some(k), .. } => match k {
+                GKey::Up => Some(EdKey::Up),
+                GKey::Down => Some(EdKey::Down),
+                GKey::Left => Some(EdKey::Left),
+                GKey::Right => Some(EdKey::Right),
+                GKey::Home => Some(EdKey::Home),
+                GKey::End => Some(EdKey::End),
+                GKey::PgUp => Some(EdKey::PageUp),
+                GKey::PgDn => Some(EdKey::PageDown),
+                GKey::B => return true,
+                _ => None,
+            },
+            Input::Key { key: None, ch } => Some(match ch {
+                0x0D => EdKey::Enter,
+                0x08 => EdKey::Backspace,
+                0x09 => EdKey::Tab,
+                0x1B => EdKey::Esc,
+                0x7F => EdKey::Delete,
+                0x01..=0x1A => EdKey::Ctrl((ch + 0x60) as char),
+                c => EdKey::Char(c as char),
+            }),
+            Input::Mouse { dx, dy, left } => {
+                self.acc.0 += dx;
+                self.acc.1 -= dy;
+                self.mx = (self.mx + self.acc.0).clamp(0, self.w - 1);
+                self.my = (self.my + self.acc.1).clamp(0, self.h - 1);
+                self.acc = (0, 0);
+                let r = if left || self.left { self.ed.mouse(self.mx, self.my, left) } else { None };
+                self.left = left;
+                return self.request(r);
+            }
+            _ => None,
+        };
+        match k {
+            Some(k) => {
+                let r = self.ed.key(k);
+                self.request(r)
+            }
+            None => false,
+        }
+    }
+
+    fn request(&mut self, r: Option<Request>) -> bool {
+        match r {
+            Some(Request::Play(l)) => self.play = Some(Play::at(&self.ed.proj, l)),
+            Some(Request::PlayStart) => self.play = Some(Play::new(&self.ed.proj)),
+            Some(Request::Save) => {
+                crate::console::puts("[studio] gioco .hgame:\n");
+                crate::console::puts(&format::write(&self.ed.proj));
+                self.ed.dirty = false;
+                self.ed.status = "Gioco scritto sulla seriale (file su disco: da fare).".into();
+                self.refresh_issues();
+            }
+            Some(Request::Quit) => return true,
+            None => {}
+        }
+        false
+    }
+
+    /// Un fotogramma: il gioco avanza a 60 Hz e si ridisegna sempre; l'editor solo se è cambiato.
+    pub fn frame(&mut self, f: &Fb) {
+        let now = timer::now_us();
+        if now < self.next_draw {
+            return;
+        }
+        let mut s = Px { px: f.back_px(), w: f.w, h: f.h };
+        if let Some(g) = self.play.as_mut() {
+            let ticks = ((now - self.last) / 16_667).clamp(1, 4);
+            for _ in 0..ticks {
+                g.tick();
+            }
+            self.last = now;
+            view::draw(&mut s, g, f.w, f.h);
+            f.flush();
+            self.pace(now);
+            return;
+        }
+        self.last = now;
+        if !self.dirty {
+            return;
+        }
+        ui::draw(&mut s, &self.ed, f.w, f.h);
+        arrow(&mut s, self.mx, self.my);
+        f.flush();
+        self.dirty = false;
+        self.pace(now);
+    }
+
+    /// Metà del tempo al disegno, metà all'input: senza questo, su una macchina lenta, ogni
+    /// fotogramma lascerebbe passare un solo byte della tastiera.
+    fn pace(&mut self, start: u64) {
+        let end = timer::now_us();
+        self.next_draw = end + (end - start).min(200_000);
+    }
+}
+
+/// Freccia del mouse vettoriale.
+fn arrow(s: &mut Px, x: i32, y: i32) {
+    let k = (s.h / 50).max(10) as f32;
+    let (x, y) = (x as f32, y as f32);
+    let pts = [(x, y), (x, y + k * 1.4), (x + k * 0.38, y + k * 1.05), (x + k * 0.62, y + k * 1.55), (x + k * 0.82, y + k * 1.45), (x + k * 0.58, y + k * 0.97), (x + k * 1.05, y + k * 0.95)];
+    let mut p = haiku_engine::raster::Path::new();
+    p.polygon(&pts, false);
+    let mut o = haiku_engine::raster::Path::new();
+    p.stroke_into(&mut o, 2.0);
+    o.fill(s, 0x101828, 255);
+    p.fill(s, 0xFFFFFF, 255);
+}

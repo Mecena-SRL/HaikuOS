@@ -35,6 +35,9 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `tools/recompiler/` | host, std | serde_json | ricompilatore C -> Rust via LLM, verifica con `cargo test`; vedi `docs/recompiler.md` |
 | `games/napoletane/` | host, no_std | `haiku-gui` (feature `view`) | carte napoletane: Scopa, Scopone, Briscola, Asso piglia tutto; IA a livelli, gioco a turni, rete host/client, vista vettoriale. Vedi `docs/napoletane.md` |
 | `games/gwent/` | `no_std` core + host std | gui | Gwent a console: regole, mazzi, IA, render 1920×1080 e 800×480, test inline |
+| `studio/` | `no_std` + alloc, host std (CLI, MCP) | `haiku-engine` (raster), `haiku-gui` (vfont) | Haiku Studio: editor di giochi stile RPG Maker, formato `.hgame`, motore (eventi, battaglie turni/ATB), arte vettoriale e Mode 7, server MCP, giocatore automatico; gioco demo `games/faro.hgame`. Vedi `docs/game-editor-architecture.md` |
+| `engine/src/raster.rs` | `no_std` | - | rasterizzatore vettoriale AA (spostato da `games/chess`, che lo riesporta) |
+| `x86/kernel/src/studiomode.rs` | OS | `studio` | Haiku Studio a schermo intero su F6 (`x86/scripts/shots-studio.py`) |
 
 ## Stato
 

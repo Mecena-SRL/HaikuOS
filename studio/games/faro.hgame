@@ -1,0 +1,451 @@
+# Il Faro di Sale — gioco demo di Haiku Studio.
+# Un'avventura completa: villaggio, foresta, grotta, faro, due compagni, negozio, locanda,
+# forzieri, battaglie a turni, boss e finale. Si gioca dall'inizio alla fine.
+
+game "Il Faro di Sale" start=casa_lia:3,3 battle=turni gold=40 party=lia intro=intro
+
+# Tile del gioco: il faro è una torre bianca.
+tile L cristallo solid color=#f4f1e8
+
+look ombra base=drago color=#2b2340,#7a4fd6,#c9b8ff
+look lia base=eroina color=#2f6fd6,#e0a030
+look teo base=mago color=#3b8f6a,#dddddd
+look bruno base=marinaio color=#1f3d7a,#9a9a9a
+
+# Database: preset di Haiku Studio più le voci del gioco.
+class guerriero "Guerriera" hp=40 mp=8 atk=9 def=7 mag=1 spd=5 skills=fendente,grido
+class mago "Mago" hp=26 mp=30 atk=3 def=4 mag=10 spd=5 skills=fuoco,gelo,cura
+skill fendente "Fendente" kind=physical mp=2 power=16
+skill grido "Grido di guerra" kind=physical mp=5 power=10 target=all
+skill fuoco "Fuoco" kind=magic mp=4 power=16
+skill gelo "Gelo" kind=magic mp=6 power=12 target=all
+skill cura "Cura" kind=heal mp=4 power=24
+skill morso "Morso" kind=physical mp=0 power=10
+skill fiamma "Fiamma d'ombra" kind=magic mp=0 power=8 target=all
+item pozione "Pozione" kind=heal power=30 price=12 desc="Cura 30 PV."
+item etere "Etere" kind=mana power=15 price=30 desc="Ridà 15 PM."
+item piuma "Piuma di fenice" kind=revive power=50 price=60 desc="Rialza un alleato a terra."
+item spada "Spada di ferro" kind=weapon power=5 price=60 desc="+5 attacco."
+item bastone "Bastone di quercia" kind=weapon power=3 price=40 desc="+3 attacco."
+item cotta "Cotta di maglia" kind=armor power=4 price=70 desc="+4 difesa."
+item runa "Chiave di runa" kind=key desc="Apre la porta di roccia della Grotta Azzurra."
+item cristallo "Cristallo di luce" kind=key desc="Il cuore del faro."
+enemy slime "Slime" hp=16 atk=6 def=1 mag=0 spd=2 xp=5 gold=4 look=slime
+enemy slime_blu "Slime blu" hp=24 atk=8 def=2 mag=3 spd=3 xp=8 gold=6 look=slime_blu drop=etere
+enemy lupo "Lupo" hp=26 atk=9 def=3 mag=0 spd=7 xp=9 gold=4 look=lupo skills=morso
+enemy pipistrello "Pipistrello" hp=14 atk=7 def=1 mag=0 spd=8 xp=6 gold=3 look=pipistrello skills=morso
+enemy golem "Golem di sale" hp=80 atk=11 def=6 mag=0 spd=2 xp=60 gold=40 look=golem
+enemy ombra "Ombra del faro" hp=130 atk=11 def=5 mag=5 spd=4 xp=150 gold=100 look=ombra skills=fiamma
+troop slimes slime slime
+troop bosco slime lupo
+troop prova slime slime_blu
+troop grotta pipistrello slime_blu
+troop guardiano golem flee=no
+troop ombra ombra flee=no
+
+# Personaggi: la bibbia.
+actor lia "Lia" class=guerriero look=lia lv=3
+  ruolo "Protagonista"
+  eta "17 anni"
+  bio "Figlia di Bruno, il guardiano del faro. Testarda, coraggiosa, conosce ogni scoglio dell'isola."
+  obiettivo "Riaccendere il faro e ritrovare il padre."
+  voce "Diretta, ironica quando ha paura."
+end
+actor teo "Teo" class=mago look=teo lv=3
+  ruolo "Compagno"
+  eta "19 anni"
+  bio "Apprendista mago cresciuto nella foresta. Studia le rune dei primi coloni."
+  obiettivo "Dimostrare che la magia serve a qualcosa di utile."
+  voce "Parla per citazioni di libri che nessuno ha letto."
+end
+actor bruno "Bruno" look=bruno
+  ruolo "Guardiano del faro"
+  bio "Padre di Lia. È salito al faro la notte in cui la luce si è spenta e non è tornato."
+end
+actor anziano "Nonno Ettore" look=vecchio
+  ruolo "Anziano del villaggio"
+  bio "Ricorda la storia del cristallo e della Grotta Azzurra."
+end
+actor mamma "Marta" look=contadino
+  ruolo "Madre di Lia"
+end
+
+# Documenti: lore, storia, design, interfaccia.
+doc isola "L'Isola di Sale" kind=lore
+  Un'isola piccola in mezzo a un mare di nebbia. I primi coloni costruirono il faro
+  attorno a un cristallo di luce trovato nella Grotta Azzurra.
+  Quando il cristallo si spegne, la nebbia diventa ombra.
+end
+doc capitoli "Capitoli" kind=storia
+  1. Il risveglio: il faro è spento, Bruno non è tornato.
+  2. Il villaggio: Nonno Ettore racconta della Grotta Azzurra.
+  3. La foresta: Lia incontra Teo, che ha la Chiave di runa.
+  4. La grotta: il Golem di sale custodisce il nuovo cristallo.
+  5. Il faro: l'Ombra attende in cima. Lia la sconfigge e riaccende la luce.
+end
+doc pilastri "Pilastri del design" kind=design
+  Breve: si finisce in 20 minuti.
+  Chiaro: ogni personaggio dice dove andare.
+  Gentile: locanda e negozio vicini, nessun vicolo cieco.
+end
+doc comandi "Comandi" kind=interfaccia
+  Frecce: muoversi. Invio: parlare, aprire, confermare. Esc: menu e indietro.
+end
+
+# Mondo: l'isola in finto 3D, poi le zone.
+map isola "Isola di Sale" kind=mondo view=mode7
+  |~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~ssssssssssssssssLs~~~
+  |~~~sTTTTT.....^^..,.s~~~
+  |~~~sTTTTT.,..^^^..,.s~~~
+  |~~~sTT,TT.,..^^^..,.s~~~
+  |~~~s..,...,..^^^..,.s~~~
+  |~~~s..,...,.....g.,.s~~~
+  |~~~s..,,,,,,,,,,,,,.s~~~
+  |~~~s....hh..........s~~~
+  |~~~s....s...........s~~~
+  |~~~ssssssssssssssssss~~~
+  |~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~~~~~~~~~~~~~~~~
+  door 10 9 -> villaggio:9,13
+  door 6 5 -> foresta:10,12
+  door 19 3 -> faro:4,7
+  trigger 16 7 event=ingresso_grotta
+end
+
+map villaggio "Villaggio di Sale" kind=citta parent=isola
+  |TTTTTTTTTTTTTTTTTTTT
+  |TT.................T
+  |T.rrrr..rrrrr.rrrr.T
+  |T.hhhh..hhhhh.hhhh.T
+  |T.h+hh..hh+hh.h+hh.T
+  |T..,......,....,...T
+  |T.,,,,,,,,,,,,,,,,.T
+  |T........,.........T
+  |T........,..o......T
+  |T.rrrrf..,...~~~...T
+  |T.hhhh...,...~~~...T
+  |T.hh+h...,.........T
+  |T...,,,,,,.........T
+  |T........,......f..T
+  |TTTTTTTTT,TTTTTTTTTT
+  door 3 4 -> casa_lia:3,6
+  door 10 4 -> locanda:5,6
+  door 15 4 -> negozio:4,6
+  door 4 11 -> casa_anziano:5,6
+  door 9 14 -> isola:10,10
+  npc 9 13 look=guardia name="Guardia" event=guardia id=guardia unless=missione
+  npc 12 7 look=bambino name="Pino" event=pino
+  npc 16 11 look=marinaio name="Pescatore" event=pescatore
+  sign 11 8 event=pozzo
+end
+
+map casa_lia "Casa di Lia" kind=stanza parent=villaggio
+  |##########
+  |#llwwwwkk#
+  |#wwwwwwww#
+  |#wwwwwwww#
+  |#wwwwddww#
+  |#wwwwwwww#
+  |#wwwwwwww#
+  |###+######
+  door 3 7 -> villaggio:3,5
+  npc 6 3 look=contadino name="Marta" event=mamma
+  chest 8 2 item=pozione n=2
+end
+
+map locanda "Locanda del Gabbiano" kind=edificio parent=villaggio
+  |############
+  |#wwwwwwkwll#
+  |#wwwwwwwwww#
+  |#ddddwwwwww#
+  |#wwwwwwwwww#
+  |#wwwwwwwwww#
+  |#wwwwwwwwww#
+  |#####+######
+  door 5 7 -> villaggio:10,5
+  npc 2 2 look=mercante name="Oste" event=oste
+  npc 8 4 look=marinaio name="Viaggiatore" event=viaggiatore
+end
+
+map negozio "Bottega" kind=edificio parent=villaggio
+  |##########
+  |#kkwwwwkk#
+  |#wwwwwwww#
+  |#dddddddw#
+  |#wwwwwwww#
+  |#wwwwwwww#
+  |#wwwwwwww#
+  |####+#####
+  door 4 7 -> villaggio:15,5
+  npc 4 2 look=mercante name="Mercante" event=bottega
+end
+
+map casa_anziano "Casa di Ettore" kind=stanza parent=villaggio
+  |##########
+  |#kkkwwwww#
+  |#wwwwwwww#
+  |#wwwwwdww#
+  |#wwwwwwww#
+  |#wwwwwwww#
+  |#wwwwwwww#
+  |#####+####
+  door 5 7 -> villaggio:4,12
+  npc 4 3 look=vecchio name="Nonno Ettore" event=ettore
+end
+
+map foresta "Foresta dei Sussurri" kind=regione parent=isola troop=bosco rate=12
+  |TTTTTTTTTTTTTTTTTTTTTT
+  |T..............rrrr..T
+  |T..f.....T.....h+hh..T
+  |T...TT..........,T...T
+  |T............TT.,....T
+  |T.....T.........,....T
+  |T,,,,,,,,,,,,,,,,,,,,T
+  |T.........,T.........T
+  |T..T......,.....T....T
+  |T......TT.,..........T
+  |T.~~~.....,.T.....T..T
+  |T.~~~.....,........f.T
+  |T.~~~.....,..........T
+  |TTTTTTTTTT,TTTTTTTTTTT
+  door 10 13 -> isola:6,6
+  door 16 2 -> capanna:4,6
+  chest 3 2 item=etere
+  chest 19 11 item=spada
+  sign 11 12 event=cartello_foresta
+end
+
+map capanna "Capanna di Teo" kind=stanza parent=foresta
+  |##########
+  |#kkkwwwwl#
+  |#wwwwwwww#
+  |#wwwwwdww#
+  |#wwwwwwww#
+  |#wwwwwwww#
+  |#wwwwwwww#
+  |####+#####
+  door 4 7 -> foresta:16,3
+  npc 5 3 look=teo name="Teo" event=teo id=teo unless=teo
+end
+
+map grotta "Grotta Azzurra" kind=dungeon parent=isola troop=grotta rate=14
+  |####################
+  |#########ggg*#######
+  |##*gggg##gggg#######
+  |##ggggg##gggg#######
+  |####gggggggggggg####
+  |####g##########g####
+  |####g##########g####
+  |####g##########ggg*#
+  |####g##########gggg#
+  |####g######gggggggg#
+  |####gggggggggggg####
+  |##########ggggg*####
+  |##########g#########
+  |##########g#########
+  door 10 13 -> isola:16,8
+  chest 3 2 item=pozione n=2
+  chest 10 1 item=etere
+  chest 14 11 item=piuma
+  npc 17 8 look=golem name="Golem di sale" event=golem id=golem unless=golem
+  chest 18 8 item=cristallo if=golem
+end
+
+map faro "Faro, piano terra" kind=edificio parent=isola
+  |#########
+  |#===+===#
+  |#=======#
+  |#=======#
+  |#=k===d=#
+  |#=======#
+  |#=======#
+  |#=======#
+  |####+####
+  door 4 8 -> isola:19,4
+  door 4 1 -> faro_cima:4,5
+  sign 6 5 event=diario
+end
+
+map faro_cima "Faro, lanterna" kind=stanza parent=faro enter=cima
+  |#########
+  |#kk=*===#
+  |#=======#
+  |#=======#
+  |#=======#
+  |#=======#
+  |####+####
+  door 4 6 -> faro:4,2
+  npc 6 2 look=bruno name="Bruno" event=bruno
+end
+
+# Eventi.
+event mamma
+  if sw dono
+    say Marta "Stai attenta, Lia. Tuo padre è testardo quanto te."
+  else
+    say Marta "Lia, sei sveglia! Il faro è spento e tuo padre non è tornato."
+    say Marta "Parla con Nonno Ettore: lui sa sempre cosa fare."
+    say Marta "Prendi queste, non si sa mai."
+    give pozione 3
+    set dono on
+  end
+end
+
+event ettore
+  if sw missione
+    say "Nonno Ettore" "La Grotta Azzurra è a est, oltre i monti. Teo vive nella foresta a nord-ovest."
+  else
+    say "Nonno Ettore" "Il cristallo del faro si è spento. Senza luce, la nebbia diventa ombra."
+    say "Nonno Ettore" "Nella Grotta Azzurra cresce un nuovo cristallo, ma la porta è sigillata con una runa."
+    ask "Vuoi andare tu, Lia?" "Sì, vado io" "Ho paura..."
+    if choice 0
+      say "Nonno Ettore" "Coraggiosa come tua madre. Cerca Teo, il mago della foresta: ha la chiave."
+    else
+      say "Nonno Ettore" "La paura è normale. Ma tuo padre è lassù. Cerca Teo, nella foresta."
+    end
+    say "Nonno Ettore" "Dirò alla guardia di farti passare. Prendi qualche moneta."
+    gold 30
+    set missione on
+  end
+end
+
+event guardia
+  say Guardia "Fuori c'è la nebbia. Senza il permesso di Nonno Ettore non si esce."
+end
+
+event pino
+  if sw teo
+    say Pino "Il mago è con te! Fammi vedere una magia!"
+  else
+    say Pino "Mio nonno dice che nella foresta vive un mago che parla con i libri."
+  end
+end
+
+event pescatore
+  say Pescatore "Senza il faro le barche non rientrano. Spero che tu ce la faccia."
+end
+
+event pozzo
+  say "" "Il pozzo del villaggio. Sul bordo c'è inciso: 'La luce torna sempre'."
+end
+
+event oste
+  ask "Una stanza per la notte? Costa 10 monete." "Sì" "No"
+  if choice 0
+    if gold 10
+      gold -10
+      fade out
+      heal
+      wait 30
+      fade in
+      say Oste "Buongiorno! Sembri un'altra persona."
+    else
+      say Oste "Non hai abbastanza monete."
+    end
+  end
+end
+
+event viaggiatore
+  say Viaggiatore "I lupi della foresta odiano il fuoco. Un mago farebbe comodo."
+end
+
+event bottega
+  say Mercante "Benvenuta! Guarda pure."
+  shop pozione etere piuma bastone spada cotta
+end
+
+event cartello_foresta
+  say "" "Nord: capanna. Sud: Isola. Attenzione ai lupi."
+end
+
+event teo
+  say Teo "Una guerriera nella mia capanna! Come dice il Libro dei Venti: 'gli ospiti portano guai'."
+  say Lia "Il faro è spento. Mi serve la Chiave di runa."
+  say Teo "Allora ti servo anch'io: la runa si apre solo con la magia."
+  say Teo "Ma prima voglio vedere se sai combattere. Ecco i miei slime da allenamento!"
+  battle prova
+  say Teo "Niente male! Vengo con te."
+  join teo
+  give runa
+  set teo on
+  hide
+end
+
+event ingresso_grotta
+  if item runa
+    if party teo
+      say Teo "La runa brilla. Lumen aperio!"
+      shake 20
+      warp grotta 10 12
+    else
+      say "" "La porta di roccia ha una runa. Serve un mago."
+    end
+  else
+    say "" "Una porta di roccia sigillata da una runa."
+  end
+end
+
+event golem
+  say "Golem di sale" "CHI... DISTURBA... IL CRISTALLO..."
+  battle guardiano
+  say Teo "È crollato! Il cristallo è dietro di lui."
+  set golem on
+  hide golem
+end
+
+event diario
+  say "" "Il diario di Bruno: 'La luce trema. Sento qualcosa muoversi in cima.'"
+  say "" "Accanto al diario c'è una lampada ancora calda. La sua luce vi ristora."
+  heal
+end
+
+event cima
+  if item cristallo
+    if not sw finale
+      play finale
+    end
+  end
+end
+
+event bruno
+  if sw finale
+    say Bruno "Lia... sei stata tu? Il faro brilla come il primo giorno."
+  else
+    say Bruno "Lia! L'ombra mi ha bloccato quassù. Senza cristallo non posso fare nulla."
+    say Bruno "Cerca il nuovo cristallo nella Grotta Azzurra."
+  end
+end
+
+# Cutscene.
+cutscene intro
+  warp isola 12 8
+  view mode7
+  cam 12 6
+  say "" "Isola di Sale. Da trecento anni il faro guida le barche nella nebbia."
+  say "" "Stanotte, per la prima volta, la luce si è spenta."
+  shake 30
+  say "" "Bruno, il guardiano, è salito al faro. Non è ancora tornato."
+  fade out
+  warp casa_lia 3 3
+  view flat
+  fade in
+end
+
+cutscene finale
+  say Bruno "Lia! Attenta, l'ombra!"
+  shake 40
+  say "Ombra del faro" "LA LUCE NON TORNERÀ."
+  battle ombra
+  say Lia "Il cristallo... al suo posto!"
+  take cristallo
+  set finale on
+  fade out
+  wait 40
+  fade in
+  say "" "La luce del faro attraversa la nebbia. Le barche tornano a casa."
+  say Bruno "Sono fiero di te, Lia. Anche di te, mago."
+  say Teo "Come dice il Libro dei Venti: 'fine'."
+  win
+end

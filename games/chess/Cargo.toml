@@ -7,6 +7,7 @@ edition = "2021"
 # feature `host` (std) per il binario da terminale e gli screenshot PPM.
 [dependencies]
 haiku-gui = { path = "../../gui", features = ["wide-font"] }
+haiku-engine = { path = "../../engine" }
 
 [features]
 default = ["host"]

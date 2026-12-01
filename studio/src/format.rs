@@ -1,0 +1,1054 @@
+//! Formato `.hgame`: testo, una voce per riga, blocchi chiusi da `end`.
+//! `merge` aggiunge o sostituisce le voci (per id) in un progetto: serve per caricare un file,
+//! per i preset e per i comandi MCP. `write` riscrive il progetto in forma canonica.
+//! Specifica: docs/game-editor-architecture.md §3.
+
+use crate::model::*;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Error {
+    /// Riga (da 1) dove si è fermata la lettura.
+    pub line: usize,
+    pub msg: String,
+}
+
+/// Legge un progetto completo.
+pub fn parse(src: &str) -> Result<Project, Error> {
+    let mut p = Project::default();
+    merge(&mut p, src)?;
+    Ok(p)
+}
+
+// ---------------------------------------------------------------- lettura
+
+/// Divide una riga in parole; le virgolette tengono insieme gli spazi (`\"`, `\\`, `\n`).
+/// `#` all'inizio di una parola apre un commento.
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut any, mut esc) = (false, false, false);
+    for c in line.chars() {
+        if quoted {
+            if esc {
+                cur.push(if c == 'n' { '\n' } else { c });
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                quoted = false;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                quoted = true;
+                any = true;
+            }
+            '#' if !any => break,
+            c if c.is_whitespace() => {
+                if any {
+                    out.push(core::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
+/// Parole di una riga: posizionali e `chiave=valore`.
+struct Line {
+    pos: Vec<String>,
+    kv: Vec<(String, String)>,
+}
+
+impl Line {
+    fn new(w: Vec<String>) -> Line {
+        let (mut pos, mut kv) = (Vec::new(), Vec::new());
+        for s in w {
+            match s.find('=') {
+                Some(i) if i > 0 && !s[..i].contains(['+', '-', '<', '>', '!']) && s[..i].chars().all(|c| c.is_alphanumeric() || c == '_') => {
+                    kv.push((s[..i].into(), s[i + 1..].into()))
+                }
+                _ => pos.push(s),
+            }
+        }
+        Line { pos, kv }
+    }
+    fn p(&self, i: usize) -> &str {
+        self.pos.get(i).map(|s| s.as_str()).unwrap_or("")
+    }
+    fn get(&self, k: &str) -> Option<&str> {
+        self.kv.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
+    }
+    fn s(&self, k: &str) -> String {
+        self.get(k).unwrap_or("").into()
+    }
+    fn n(&self, k: &str, d: i32) -> Result<i32, String> {
+        match self.get(k) {
+            None => Ok(d),
+            Some(v) => v.parse().map_err(|_| format!("{k}: numero non valido '{v}'")),
+        }
+    }
+    fn list(&self, k: &str) -> Vec<String> {
+        self.get(k).map(split_list).unwrap_or_default()
+    }
+}
+
+fn split_list(v: &str) -> Vec<String> {
+    v.split(',').filter(|s| !s.is_empty()).map(String::from).collect()
+}
+
+fn num<T: core::str::FromStr>(s: &str, what: &str) -> Result<T, String> {
+    s.parse().map_err(|_| format!("{what}: numero non valido '{s}'"))
+}
+
+/// `mappa:x,y`
+pub fn parse_loc(s: &str) -> Result<Loc, String> {
+    let (m, xy) = s.split_once(':').ok_or_else(|| format!("posizione non valida '{s}' (serve mappa:x,y)"))?;
+    let (x, y) = xy.split_once(',').ok_or_else(|| format!("posizione non valida '{s}'"))?;
+    Ok(Loc { map: m.into(), x: num(x, "x")?, y: num(y, "y")? })
+}
+
+fn color(s: &str) -> Result<u32, String> {
+    let h = s.trim_start_matches('#');
+    let v = u32::from_str_radix(h, 16).map_err(|_| format!("colore non valido '{s}'"))?;
+    Ok(if h.len() == 3 { ((v >> 8) & 15) * 0x110000 | ((v >> 4) & 15) * 0x1100 | (v & 15) * 0x11 } else { v })
+}
+
+fn upsert<T: Named>(v: &mut Vec<T>, e: T) -> usize {
+    match find(v, e.id()) {
+        Some(i) => {
+            v[i] = e;
+            i
+        }
+        None => {
+            v.push(e);
+            v.len() - 1
+        }
+    }
+}
+
+enum Block {
+    None,
+    Actor(usize),
+    Map(usize, Vec<Vec<u8>>),
+    Doc(usize),
+    Script(bool, usize, Vec<usize>),
+}
+
+/// Aggiunge o sostituisce in `p` le voci di `src`. In caso di errore `p` resta modificato
+/// fino alla riga sbagliata: chi vuole atomicità lavora su una copia.
+pub fn merge(p: &mut Project, src: &str) -> Result<(), Error> {
+    let mut b = Block::None;
+    let mut n = 0;
+    for (i, raw) in src.lines().enumerate() {
+        n = i + 1;
+        line(p, &mut b, raw).map_err(|msg| Error { line: n, msg })?;
+    }
+    match b {
+        Block::None => Ok(()),
+        _ => Err(Error { line: n, msg: "manca 'end'".into() }),
+    }
+}
+
+fn line(p: &mut Project, b: &mut Block, raw: &str) -> Result<(), String> {
+    let t = raw.trim();
+    // Documento: testo libero fino a `end`.
+    if let Block::Doc(i) = b {
+        if t == "end" {
+            *b = Block::None;
+        } else {
+            p.docs[*i].lines.push(unescape_doc(t));
+        }
+        return Ok(());
+    }
+    if let Block::Map(_, rows) = b {
+        if let Some(r) = t.strip_prefix('|') {
+            rows.push(r.trim_end_matches('|').bytes().collect());
+            return Ok(());
+        }
+    }
+    let w = words(t);
+    if w.is_empty() {
+        return Ok(());
+    }
+    if w[0] == "end" && w.len() == 1 && !matches!(b, Block::Script(_, _, st) if !st.is_empty()) {
+        return end_block(p, b);
+    }
+    match b {
+        Block::None => top(p, b, Line::new(w)),
+        Block::Actor(i) => {
+            let l = Line::new(w);
+            let v = l.pos.get(1).cloned().unwrap_or_default();
+            p.actors[*i].notes.push((l.p(0).into(), v));
+            Ok(())
+        }
+        Block::Map(i, _) => {
+            let th = thing(Line::new(w))?;
+            p.maps[*i].things.push(th);
+            Ok(())
+        }
+        Block::Script(cut, i, stack) => {
+            let v = if *cut { &mut p.cutscenes[*i].cmds } else { &mut p.events[*i].cmds };
+            cmd(v, stack, &w)
+        }
+        Block::Doc(_) => unreachable!(),
+    }
+}
+
+fn unescape_doc(t: &str) -> String {
+    // Una riga che sarebbe `end` si scrive `\end`.
+    t.strip_prefix('\\').unwrap_or(t).into()
+}
+
+fn end_block(p: &mut Project, b: &mut Block) -> Result<(), String> {
+    match core::mem::replace(b, Block::None) {
+        Block::None => Err("'end' senza blocco aperto".into()),
+        Block::Map(i, rows) => {
+            let m = &mut p.maps[i];
+            let w = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+            if w == 0 || rows.len() > 1024 || w > 1024 {
+                return Err(format!("mappa {}: servono righe '|...' (massimo 1024x1024)", m.id));
+            }
+            m.w = w as u16;
+            m.h = rows.len() as u16;
+            m.tiles = Vec::with_capacity(w * rows.len());
+            for r in &rows {
+                m.tiles.extend_from_slice(r);
+                m.tiles.extend(core::iter::repeat(b'.').take(w - r.len()));
+            }
+            Ok(())
+        }
+        Block::Script(_, _, stack) if !stack.is_empty() => Err("'if' senza 'end'".into()),
+        _ => Ok(()),
+    }
+}
+
+fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
+    let id = || -> Result<String, String> {
+        match l.pos.get(1) {
+            Some(s) if !s.is_empty() => Ok(s.clone()),
+            _ => Err(format!("{}: manca l'identificatore", l.p(0))),
+        }
+    };
+    let name = |d: &str| -> String { l.pos.get(2).cloned().unwrap_or_else(|| d.into()) };
+    match l.p(0) {
+        "game" => {
+            let g = &mut p.game;
+            if let Some(t) = l.pos.get(1) {
+                g.title = t.clone();
+            }
+            if let Some(s) = l.get("start") {
+                g.start = parse_loc(s)?;
+            }
+            if let Some(s) = l.get("battle") {
+                g.battle = match s {
+                    "turni" => BattleKind::Turni,
+                    "atb" => BattleKind::Atb,
+                    _ => return Err(format!("battle: '{s}' non è un preset (turni, atb)")),
+                };
+            }
+            g.gold = l.n("gold", g.gold as i32)?.max(0) as u32;
+            if l.get("party").is_some() {
+                g.party = l.list("party");
+            }
+            if let Some(s) = l.get("intro") {
+                g.intro = s.into();
+            }
+        }
+        "tile" => {
+            let ch = l.p(1).bytes().next().filter(|_| l.p(1).len() == 1).ok_or("tile: serve un solo carattere")?;
+            if ch == b'|' {
+                return Err("tile: '|' è riservato".into());
+            }
+            let art = l.p(2).to_string();
+            let solid = match l.p(3) {
+                "solid" => true,
+                "walk" => false,
+                "" => crate::presets::tile_art(&art).map(|t| t.solid).unwrap_or(false),
+                o => return Err(format!("tile: '{o}' (solid o walk)")),
+            };
+            let c = match l.get("color") {
+                Some(s) => color(s)?,
+                None => 0,
+            };
+            let t = Tile { ch, art, solid, color: c };
+            match p.tiles.iter().position(|x| x.ch == ch) {
+                Some(i) => p.tiles[i] = t,
+                None => p.tiles.push(t),
+            }
+        }
+        "look" => {
+            let mut colors = [0; 3];
+            for (k, c) in l.list("color").iter().zip(colors.iter_mut()) {
+                *c = color(k)?;
+            }
+            upsert(&mut p.looks, Look { id: id()?, base: l.s("base"), colors });
+        }
+        "class" => {
+            let c = Class {
+                id: id()?,
+                name: name(l.p(1)),
+                hp: l.n("hp", 20)?,
+                mp: l.n("mp", 0)?,
+                atk: l.n("atk", 5)?,
+                def: l.n("def", 3)?,
+                mag: l.n("mag", 2)?,
+                spd: l.n("spd", 3)?,
+                skills: l.list("skills"),
+            };
+            upsert(&mut p.classes, c);
+        }
+        "actor" => {
+            let a = Actor { id: id()?, name: name(l.p(1)), class: l.s("class"), look: l.s("look"), level: l.n("lv", 1)?.clamp(1, 99) as u8, notes: Vec::new() };
+            *b = Block::Actor(upsert(&mut p.actors, a));
+        }
+        "item" => {
+            let kind = match l.get("kind").unwrap_or("heal") {
+                "heal" => ItemKind::Heal,
+                "mana" => ItemKind::Mana,
+                "revive" => ItemKind::Revive,
+                "weapon" => ItemKind::Weapon,
+                "armor" => ItemKind::Armor,
+                "key" => ItemKind::Key,
+                o => return Err(format!("item kind: '{o}' (heal, mana, revive, weapon, armor, key)")),
+            };
+            let it = Item { id: id()?, name: name(l.p(1)), kind, power: l.n("power", 0)?, price: l.n("price", 0)?.max(0) as u32, desc: l.s("desc") };
+            upsert(&mut p.items, it);
+        }
+        "skill" => {
+            let kind = match l.get("kind").unwrap_or("physical") {
+                "physical" => SkillKind::Physical,
+                "magic" => SkillKind::Magic,
+                "heal" => SkillKind::Heal,
+                o => return Err(format!("skill kind: '{o}' (physical, magic, heal)")),
+            };
+            let all = l.pos.iter().skip(3).any(|s| s == "all") || l.get("target") == Some("all");
+            upsert(&mut p.skills, Skill { id: id()?, name: name(l.p(1)), kind, mp: l.n("mp", 0)?, power: l.n("power", 10)?, all });
+        }
+        "enemy" => {
+            let e = Enemy {
+                id: id()?,
+                name: name(l.p(1)),
+                hp: l.n("hp", 10)?.max(1),
+                atk: l.n("atk", 4)?,
+                def: l.n("def", 1)?,
+                mag: l.n("mag", 0)?,
+                spd: l.n("spd", 2)?,
+                xp: l.n("xp", 1)?.max(0) as u32,
+                gold: l.n("gold", 0)?.max(0) as u32,
+                look: l.s("look"),
+                drop: l.s("drop"),
+                skills: l.list("skills"),
+            };
+            upsert(&mut p.enemies, e);
+        }
+        "troop" => {
+            let t = Troop { id: id()?, enemies: l.pos[2..].to_vec(), flee: l.get("flee") != Some("no") };
+            if t.enemies.is_empty() {
+                return Err("troop: serve almeno un nemico".into());
+            }
+            upsert(&mut p.troops, t);
+        }
+        "doc" | "lore" => {
+            let kind = if l.p(0) == "lore" { "lore".into() } else { l.get("kind").unwrap_or("note").into() };
+            let d = Doc { id: id()?, title: name(l.p(1)), kind, lines: Vec::new() };
+            *b = Block::Doc(upsert(&mut p.docs, d));
+        }
+        "map" => {
+            let kind = match l.get("kind").unwrap_or("citta") {
+                "mondo" => MapKind::Mondo,
+                "regione" => MapKind::Regione,
+                "citta" => MapKind::Citta,
+                "dungeon" => MapKind::Dungeon,
+                "edificio" => MapKind::Edificio,
+                "stanza" => MapKind::Stanza,
+                o => return Err(format!("map kind: '{o}' (mondo, regione, citta, dungeon, edificio, stanza)")),
+            };
+            let view = match l.get("view").unwrap_or("flat") {
+                "flat" => View::Flat,
+                "mode7" => View::Mode7,
+                o => return Err(format!("view: '{o}' (flat, mode7)")),
+            };
+            let m = Map {
+                id: id()?,
+                name: name(l.p(1)),
+                kind,
+                parent: l.s("parent"),
+                view,
+                troop: l.s("troop"),
+                rate: l.n("rate", 0)?.clamp(0, 255) as u8,
+                on_enter: l.s("enter"),
+                ..Default::default()
+            };
+            *b = Block::Map(upsert(&mut p.maps, m), Vec::new());
+        }
+        "event" | "cutscene" => {
+            let cut = l.p(0) == "cutscene";
+            let s = Script { id: id()?, cmds: Vec::new() };
+            let i = upsert(if cut { &mut p.cutscenes } else { &mut p.events }, s);
+            *b = Block::Script(cut, i, Vec::new());
+        }
+        o => return Err(format!("voce sconosciuta '{o}'")),
+    }
+    Ok(())
+}
+
+fn thing(l: Line) -> Result<Thing, String> {
+    let x: u16 = num(l.p(1), "x")?;
+    let y: u16 = num(l.p(2), "y")?;
+    let ev = || -> Result<String, String> { l.get("event").map(String::from).ok_or_else(|| format!("{}: manca event=", l.p(0))) };
+    let kind = match l.p(0) {
+        "npc" => ThingKind::Npc { look: l.s("look"), name: l.s("name"), event: l.s("event") },
+        "door" => {
+            let to = match l.get("to") {
+                Some(s) => s,
+                None if l.p(3) == "->" => l.p(4),
+                None => return Err("door: serve '-> mappa:x,y'".into()),
+            };
+            ThingKind::Door { to: parse_loc(to)? }
+        }
+        "chest" => ThingKind::Chest { item: l.get("item").ok_or("chest: manca item=")?.into(), n: l.n("n", 1)?.clamp(1, 999) as u16 },
+        "sign" => ThingKind::Sign { event: ev()? },
+        "trigger" => ThingKind::Trigger { event: ev()? },
+        o => return Err(format!("oggetto di mappa sconosciuto '{o}' (npc, door, chest, sign, trigger)")),
+    };
+    Ok(Thing { id: l.s("id"), x, y, kind, if_sw: l.s("if"), unless_sw: l.s("unless") })
+}
+
+fn dir(s: &str) -> Result<Dir, String> {
+    Ok(match s {
+        "down" | "giu" => Dir::Down,
+        "up" | "su" => Dir::Up,
+        "left" | "sinistra" => Dir::Left,
+        "right" | "destra" => Dir::Right,
+        o => return Err(format!("direzione '{o}' (up, down, left, right)")),
+    })
+}
+
+fn cond(w: &[String]) -> Result<(Cond, bool), String> {
+    let (not, w) = match w.first().map(|s| s.as_str()) {
+        Some("not") => (true, &w[1..]),
+        _ => (false, w),
+    };
+    let a = |i: usize| w.get(i).map(|s| s.as_str()).unwrap_or("");
+    let need = |i: usize| -> Result<String, String> {
+        match w.get(i) {
+            Some(s) => Ok(s.clone()),
+            None => Err(format!("if {}: manca un argomento", a(0))),
+        }
+    };
+    let c = match a(0) {
+        "sw" => Cond::Sw(need(1)?),
+        "var" => {
+            let op = match a(2) {
+                "==" | "=" => Cmp::Eq,
+                "!=" => Cmp::Ne,
+                "<" => Cmp::Lt,
+                "<=" => Cmp::Le,
+                ">" => Cmp::Gt,
+                ">=" => Cmp::Ge,
+                o => return Err(format!("if var: confronto '{o}' (== != < <= > >=)")),
+            };
+            Cond::Var(need(1)?, op, num(a(3), "valore")?)
+        }
+        "item" => Cond::Item(need(1)?, if a(2).is_empty() { 1 } else { num(a(2), "quantità")? }),
+        "choice" => Cond::Choice(num(a(1), "scelta")?),
+        "gold" => Cond::Gold(num(a(1), "oro")?),
+        "party" => Cond::Party(need(1)?),
+        o => return Err(format!("if: condizione '{o}' (sw, var, item, choice, gold, party)")),
+    };
+    Ok((c, not))
+}
+
+fn cmd(v: &mut Vec<Cmd>, stack: &mut Vec<usize>, w: &[String]) -> Result<(), String> {
+    let a = |i: usize| w.get(i).map(|s| s.as_str()).unwrap_or("");
+    let s = |i: usize| -> String { a(i).into() };
+    let need = |i: usize| -> Result<String, String> {
+        match w.get(i) {
+            Some(x) if !x.is_empty() => Ok(x.clone()),
+            _ => Err(format!("{}: manca un argomento", a(0))),
+        }
+    };
+    let count = |i: usize| -> Result<u16, String> { if a(i).is_empty() { Ok(1) } else { num(a(i), "quantità") } };
+    let c = match a(0) {
+        "say" => match w.len() {
+            2 => Cmd::Say { who: String::new(), text: s(1) },
+            3 => Cmd::Say { who: s(1), text: s(2) },
+            _ => return Err("say: serve 'say CHI \"testo\"'".into()),
+        },
+        "ask" => {
+            if w.len() < 3 {
+                return Err("ask: servono la domanda e almeno una risposta".into());
+            }
+            Cmd::Ask { q: s(1), opts: w[2..].to_vec() }
+        }
+        "if" => {
+            let (cond, not) = cond(&w[1..])?;
+            stack.push(v.len());
+            Cmd::If { cond, not, jump: 0 }
+        }
+        "else" => {
+            let top = stack.pop().ok_or("'else' senza 'if'")?;
+            let here = v.len();
+            match &mut v[top] {
+                Cmd::If { jump, .. } => *jump = here + 1,
+                _ => return Err("'else' doppio".into()),
+            }
+            stack.push(here);
+            Cmd::Else { jump: 0 }
+        }
+        "end" => {
+            let top = stack.pop().ok_or("'end' senza 'if'")?;
+            let here = v.len();
+            match &mut v[top] {
+                Cmd::If { jump, .. } | Cmd::Else { jump } => *jump = here,
+                _ => {}
+            }
+            Cmd::End
+        }
+        "set" => Cmd::Set {
+            sw: need(1)?,
+            on: match a(2) {
+                "on" | "" => true,
+                "off" => false,
+                o => return Err(format!("set: '{o}' (on, off)")),
+            },
+        },
+        "var" => {
+            let op = match a(2) {
+                "=" => VarOp::Set,
+                "+=" => VarOp::Add,
+                "-=" => VarOp::Sub,
+                o => return Err(format!("var: operazione '{o}' (= += -=)")),
+            };
+            Cmd::Var { name: need(1)?, op, n: num(a(3), "valore")? }
+        }
+        "give" => Cmd::Give { item: need(1)?, n: count(2)? },
+        "take" => Cmd::Take { item: need(1)?, n: count(2)? },
+        "gold" => Cmd::Gold(num(a(1).trim_start_matches('+'), "oro")?),
+        "join" => Cmd::Join(need(1)?),
+        "leave" => Cmd::Leave(need(1)?),
+        "battle" => Cmd::Battle(need(1)?),
+        "warp" => Cmd::Warp(Loc { map: need(1)?, x: num(a(2), "x")?, y: num(a(3), "y")? }),
+        "heal" => Cmd::Heal,
+        "shop" => Cmd::Shop(w[1..].to_vec()),
+        "wait" => Cmd::Wait(num(a(1), "attesa")?),
+        "fade" => Cmd::Fade(match a(1) {
+            "in" => true,
+            "out" => false,
+            o => return Err(format!("fade: '{o}' (in, out)")),
+        }),
+        "shake" => Cmd::Shake(if a(1).is_empty() { 20 } else { num(a(1), "durata")? }),
+        "cam" => Cmd::Cam { x: num(a(1), "x")?, y: num(a(2), "y")? },
+        "view" => Cmd::View(match a(1) {
+            "flat" => View::Flat,
+            "mode7" => View::Mode7,
+            o => return Err(format!("view: '{o}' (flat, mode7)")),
+        }),
+        "move" => Cmd::Move { who: need(1)?, dir: dir(a(2))?, n: count(3)? },
+        "hide" => Cmd::Hide(s(1)),
+        "show" => Cmd::Show(s(1)),
+        "play" => Cmd::Play(need(1)?),
+        "win" => Cmd::Win,
+        "lose" => Cmd::Lose,
+        o => return Err(format!("comando sconosciuto '{o}'")),
+    };
+    v.push(c);
+    Ok(())
+}
+
+// ---------------------------------------------------------------- scrittura
+
+/// Testo tra virgolette con `\"`, `\\`, `\n`.
+pub fn q(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// Parola semplice (identificatore) o tra virgolette se serve.
+fn word(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == '.') {
+        s.into()
+    } else {
+        q(s)
+    }
+}
+
+pub fn loc(l: &Loc) -> String {
+    format!("{}:{},{}", l.map, l.x, l.y)
+}
+
+fn hex(c: u32) -> String {
+    format!("#{:06x}", c)
+}
+
+fn kv(o: &mut String, k: &str, v: &str) {
+    if !v.is_empty() {
+        let _ = write!(o, " {k}={}", word(v));
+    }
+}
+
+fn list(v: &[String]) -> String {
+    v.join(",")
+}
+
+pub fn write_game(o: &mut String, g: &Game) {
+    let _ = write!(o, "game {} start={} battle={} gold={}", q(&g.title), loc(&g.start), if g.battle == BattleKind::Atb { "atb" } else { "turni" }, g.gold);
+    kv(o, "party", &list(&g.party));
+    kv(o, "intro", &g.intro);
+    o.push('\n');
+}
+
+pub fn write_tile(o: &mut String, t: &Tile) {
+    let _ = write!(o, "tile {} {} {}", t.ch as char, t.art, if t.solid { "solid" } else { "walk" });
+    if t.color != 0 {
+        let _ = write!(o, " color={}", hex(t.color));
+    }
+    o.push('\n');
+}
+
+pub fn write_look(o: &mut String, l: &Look) {
+    let _ = write!(o, "look {} base={}", l.id, l.base);
+    let n = l.colors.iter().rposition(|&c| c != 0).map(|i| i + 1).unwrap_or(0);
+    if n > 0 {
+        let cs: Vec<String> = l.colors[..n].iter().map(|&c| hex(c)).collect();
+        let _ = write!(o, " color={}", cs.join(","));
+    }
+    o.push('\n');
+}
+
+pub fn write_class(o: &mut String, c: &Class) {
+    let _ = write!(o, "class {} {} hp={} mp={} atk={} def={} mag={} spd={}", c.id, q(&c.name), c.hp, c.mp, c.atk, c.def, c.mag, c.spd);
+    kv(o, "skills", &list(&c.skills));
+    o.push('\n');
+}
+
+pub fn write_actor(o: &mut String, a: &Actor) {
+    let _ = write!(o, "actor {} {}", a.id, q(&a.name));
+    kv(o, "class", &a.class);
+    kv(o, "look", &a.look);
+    if a.level > 1 {
+        let _ = write!(o, " lv={}", a.level);
+    }
+    o.push('\n');
+    for (k, v) in &a.notes {
+        let _ = writeln!(o, "  {} {}", word(k), q(v));
+    }
+    o.push_str("end\n");
+}
+
+pub fn item_kind(k: ItemKind) -> &'static str {
+    match k {
+        ItemKind::Heal => "heal",
+        ItemKind::Mana => "mana",
+        ItemKind::Revive => "revive",
+        ItemKind::Weapon => "weapon",
+        ItemKind::Armor => "armor",
+        ItemKind::Key => "key",
+    }
+}
+
+pub fn write_item(o: &mut String, i: &Item) {
+    let _ = write!(o, "item {} {} kind={} power={} price={}", i.id, q(&i.name), item_kind(i.kind), i.power, i.price);
+    if !i.desc.is_empty() {
+        let _ = write!(o, " desc={}", q(&i.desc));
+    }
+    o.push('\n');
+}
+
+pub fn write_skill(o: &mut String, s: &Skill) {
+    let k = match s.kind {
+        SkillKind::Physical => "physical",
+        SkillKind::Magic => "magic",
+        SkillKind::Heal => "heal",
+    };
+    let _ = writeln!(o, "skill {} {} kind={} mp={} power={}{}", s.id, q(&s.name), k, s.mp, s.power, if s.all { " target=all" } else { "" });
+}
+
+pub fn write_enemy(o: &mut String, e: &Enemy) {
+    let _ = write!(o, "enemy {} {} hp={} atk={} def={} mag={} spd={} xp={} gold={}", e.id, q(&e.name), e.hp, e.atk, e.def, e.mag, e.spd, e.xp, e.gold);
+    kv(o, "look", &e.look);
+    kv(o, "drop", &e.drop);
+    kv(o, "skills", &list(&e.skills));
+    o.push('\n');
+}
+
+pub fn write_troop(o: &mut String, t: &Troop) {
+    let _ = write!(o, "troop {} {}", t.id, t.enemies.join(" "));
+    if !t.flee {
+        o.push_str(" flee=no");
+    }
+    o.push('\n');
+}
+
+pub fn write_doc(o: &mut String, d: &Doc) {
+    let _ = writeln!(o, "doc {} {} kind={}", d.id, q(&d.title), word(&d.kind));
+    for l in &d.lines {
+        let esc = if l.trim() == "end" || l.starts_with('\\') { "\\" } else { "" };
+        let _ = writeln!(o, "  {esc}{l}");
+    }
+    o.push_str("end\n");
+}
+
+pub fn map_kind(k: MapKind) -> &'static str {
+    match k {
+        MapKind::Mondo => "mondo",
+        MapKind::Regione => "regione",
+        MapKind::Citta => "citta",
+        MapKind::Dungeon => "dungeon",
+        MapKind::Edificio => "edificio",
+        MapKind::Stanza => "stanza",
+    }
+}
+
+pub fn write_thing(o: &mut String, t: &Thing) {
+    let _ = match &t.kind {
+        ThingKind::Npc { look, name, event } => {
+            let _ = write!(o, "  npc {} {}", t.x, t.y);
+            kv(o, "look", look);
+            kv(o, "name", name);
+            kv(o, "event", event);
+            Ok(())
+        }
+        ThingKind::Door { to } => write!(o, "  door {} {} -> {}", t.x, t.y, loc(to)),
+        ThingKind::Chest { item, n } => {
+            let _ = write!(o, "  chest {} {} item={}", t.x, t.y, item);
+            if *n > 1 {
+                let _ = write!(o, " n={n}");
+            }
+            Ok(())
+        }
+        ThingKind::Sign { event } => write!(o, "  sign {} {} event={}", t.x, t.y, event),
+        ThingKind::Trigger { event } => write!(o, "  trigger {} {} event={}", t.x, t.y, event),
+    };
+    kv(o, "id", &t.id);
+    kv(o, "if", &t.if_sw);
+    kv(o, "unless", &t.unless_sw);
+    o.push('\n');
+}
+
+pub fn write_map(o: &mut String, m: &Map) {
+    let _ = write!(o, "map {} {} kind={}", m.id, q(&m.name), map_kind(m.kind));
+    kv(o, "parent", &m.parent);
+    if m.view == View::Mode7 {
+        o.push_str(" view=mode7");
+    }
+    kv(o, "troop", &m.troop);
+    if m.rate > 0 {
+        let _ = write!(o, " rate={}", m.rate);
+    }
+    kv(o, "enter", &m.on_enter);
+    o.push('\n');
+    for row in m.tiles.chunks(m.w.max(1) as usize) {
+        o.push_str("  |");
+        o.push_str(core::str::from_utf8(row).unwrap_or(""));
+        o.push('\n');
+    }
+    for t in &m.things {
+        write_thing(o, t);
+    }
+    o.push_str("end\n");
+}
+
+fn cond_text(c: &Cond, not: bool) -> String {
+    let n = if not { "not " } else { "" };
+    match c {
+        Cond::Sw(s) => format!("{n}sw {s}"),
+        Cond::Var(v, op, x) => {
+            let o = match op {
+                Cmp::Eq => "==",
+                Cmp::Ne => "!=",
+                Cmp::Lt => "<",
+                Cmp::Le => "<=",
+                Cmp::Gt => ">",
+                Cmp::Ge => ">=",
+            };
+            format!("{n}var {v} {o} {x}")
+        }
+        Cond::Item(i, k) if *k > 1 => format!("{n}item {i} {k}"),
+        Cond::Item(i, _) => format!("{n}item {i}"),
+        Cond::Choice(k) => format!("{n}choice {k}"),
+        Cond::Gold(g) => format!("{n}gold {g}"),
+        Cond::Party(a) => format!("{n}party {a}"),
+    }
+}
+
+fn dir_text(d: Dir) -> &'static str {
+    match d {
+        Dir::Down => "down",
+        Dir::Up => "up",
+        Dir::Left => "left",
+        Dir::Right => "right",
+    }
+}
+
+/// Un comando come riga di testo (senza rientro).
+pub fn cmd_text(c: &Cmd) -> String {
+    let n = |x: u16| if x > 1 { format!(" {x}") } else { String::new() };
+    match c {
+        Cmd::Say { who, text } => format!("say {} {}", q(who), q(text)),
+        Cmd::Ask { q: qq, opts } => {
+            let mut s = format!("ask {}", q(qq));
+            for o in opts {
+                s.push(' ');
+                s.push_str(&q(o));
+            }
+            s
+        }
+        Cmd::If { cond, not, .. } => format!("if {}", cond_text(cond, *not)),
+        Cmd::Else { .. } => "else".into(),
+        Cmd::End => "end".into(),
+        Cmd::Set { sw, on } => format!("set {sw} {}", if *on { "on" } else { "off" }),
+        Cmd::Var { name, op, n } => format!("var {name} {} {n}", match op {
+            VarOp::Set => "=",
+            VarOp::Add => "+=",
+            VarOp::Sub => "-=",
+        }),
+        Cmd::Give { item, n: k } => format!("give {item}{}", n(*k)),
+        Cmd::Take { item, n: k } => format!("take {item}{}", n(*k)),
+        Cmd::Gold(g) => format!("gold {g}"),
+        Cmd::Join(a) => format!("join {a}"),
+        Cmd::Leave(a) => format!("leave {a}"),
+        Cmd::Battle(t) => format!("battle {t}"),
+        Cmd::Warp(l) => format!("warp {} {} {}", l.map, l.x, l.y),
+        Cmd::Heal => "heal".into(),
+        Cmd::Shop(v) => format!("shop {}", v.join(" ")),
+        Cmd::Wait(t) => format!("wait {t}"),
+        Cmd::Fade(i) => format!("fade {}", if *i { "in" } else { "out" }),
+        Cmd::Shake(t) => format!("shake {t}"),
+        Cmd::Cam { x, y } => format!("cam {x} {y}"),
+        Cmd::View(v) => format!("view {}", if *v == View::Mode7 { "mode7" } else { "flat" }),
+        Cmd::Move { who, dir, n: k } => format!("move {who} {}{}", dir_text(*dir), n(*k)),
+        Cmd::Hide(w) if w.is_empty() => "hide".into(),
+        Cmd::Hide(w) => format!("hide {w}"),
+        Cmd::Show(w) if w.is_empty() => "show".into(),
+        Cmd::Show(w) => format!("show {w}"),
+        Cmd::Play(c) => format!("play {c}"),
+        Cmd::Win => "win".into(),
+        Cmd::Lose => "lose".into(),
+    }
+}
+
+pub fn write_script(o: &mut String, kw: &str, s: &Script) {
+    let _ = writeln!(o, "{kw} {}", s.id);
+    let mut depth = 1usize;
+    for c in &s.cmds {
+        if matches!(c, Cmd::Else { .. } | Cmd::End) {
+            depth = depth.saturating_sub(1).max(1);
+        }
+        for _ in 0..depth {
+            o.push_str("  ");
+        }
+        o.push_str(&cmd_text(c));
+        o.push('\n');
+        if matches!(c, Cmd::If { .. } | Cmd::Else { .. }) {
+            depth += 1;
+        }
+    }
+    o.push_str("end\n");
+}
+
+/// Riscrive tutto il progetto in forma canonica.
+pub fn write(p: &Project) -> String {
+    let mut o = String::new();
+    write_game(&mut o, &p.game);
+    let sec = |o: &mut String, title: &str, empty: bool| {
+        if !empty {
+            let _ = write!(o, "\n# {title}\n");
+        }
+    };
+    sec(&mut o, "Tile", p.tiles.is_empty());
+    p.tiles.iter().for_each(|t| write_tile(&mut o, t));
+    sec(&mut o, "Aspetti", p.looks.is_empty());
+    p.looks.iter().for_each(|t| write_look(&mut o, t));
+    sec(&mut o, "Database", p.classes.is_empty() && p.skills.is_empty() && p.items.is_empty() && p.enemies.is_empty() && p.troops.is_empty());
+    p.classes.iter().for_each(|t| write_class(&mut o, t));
+    p.skills.iter().for_each(|t| write_skill(&mut o, t));
+    p.items.iter().for_each(|t| write_item(&mut o, t));
+    p.enemies.iter().for_each(|t| write_enemy(&mut o, t));
+    p.troops.iter().for_each(|t| write_troop(&mut o, t));
+    sec(&mut o, "Personaggi", p.actors.is_empty());
+    p.actors.iter().for_each(|t| write_actor(&mut o, t));
+    sec(&mut o, "Documenti", p.docs.is_empty());
+    p.docs.iter().for_each(|t| write_doc(&mut o, t));
+    sec(&mut o, "Mappe", p.maps.is_empty());
+    p.maps.iter().for_each(|t| write_map(&mut o, t));
+    sec(&mut o, "Eventi", p.events.is_empty());
+    p.events.iter().for_each(|t| write_script(&mut o, "event", t));
+    sec(&mut o, "Cutscene", p.cutscenes.is_empty());
+    p.cutscenes.iter().for_each(|t| write_script(&mut o, "cutscene", t));
+    o
+}
+
+/// Tipi di voce per `entry` e `remove`.
+pub const KINDS: [&str; 12] = ["tile", "look", "class", "actor", "item", "skill", "enemy", "troop", "doc", "map", "event", "cutscene"];
+
+/// Testo di una sola voce (per l'editor e per MCP).
+pub fn entry(p: &Project, kind: &str, id: &str) -> Option<String> {
+    let mut o = String::new();
+    macro_rules! one {
+        ($v:expr, $f:expr) => {{
+            $f(&mut o, get(&$v, id)?);
+        }};
+    }
+    match kind {
+        "game" => write_game(&mut o, &p.game),
+        "tile" => write_tile(&mut o, p.tiles.iter().find(|t| id.len() == 1 && t.ch == id.as_bytes()[0])?),
+        "look" => one!(p.looks, write_look),
+        "class" => one!(p.classes, write_class),
+        "actor" => one!(p.actors, write_actor),
+        "item" => one!(p.items, write_item),
+        "skill" => one!(p.skills, write_skill),
+        "enemy" => one!(p.enemies, write_enemy),
+        "troop" => one!(p.troops, write_troop),
+        "doc" => one!(p.docs, write_doc),
+        "map" => one!(p.maps, write_map),
+        "event" => write_script(&mut o, "event", get(&p.events, id)?),
+        "cutscene" => write_script(&mut o, "cutscene", get(&p.cutscenes, id)?),
+        _ => return None,
+    }
+    Some(o)
+}
+
+/// Toglie una voce. Ritorna `false` se non c'era.
+pub fn remove(p: &mut Project, kind: &str, id: &str) -> bool {
+    fn rm<T: Named>(v: &mut Vec<T>, id: &str) -> bool {
+        match find(v, id) {
+            Some(i) => {
+                v.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+    match kind {
+        "tile" => {
+            let n = p.tiles.len();
+            p.tiles.retain(|t| !(id.len() == 1 && t.ch == id.as_bytes()[0]));
+            n != p.tiles.len()
+        }
+        "look" => rm(&mut p.looks, id),
+        "class" => rm(&mut p.classes, id),
+        "actor" => rm(&mut p.actors, id),
+        "item" => rm(&mut p.items, id),
+        "skill" => rm(&mut p.skills, id),
+        "enemy" => rm(&mut p.enemies, id),
+        "troop" => rm(&mut p.troops, id),
+        "doc" => rm(&mut p.docs, id),
+        "map" => rm(&mut p.maps, id),
+        "event" => rm(&mut p.events, id),
+        "cutscene" => rm(&mut p.cutscenes, id),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRC: &str = r#"
+game "Il Faro" start=villaggio:2,1 battle=atb gold=20 party=lia intro=intro
+tile ~ acqua solid
+class guerriero "Guerriero" hp=30 mp=4 atk=7 def=5 mag=1 spd=4 skills=colpo
+skill colpo "Colpo" kind=physical mp=0 power=12
+item pozione "Pozione" kind=heal power=25 price=10 desc="Cura \"25\" PV"
+enemy slime "Slime" hp=14 atk=5 def=1 spd=2 xp=4 gold=3 look=slime
+troop slimes slime slime flee=no
+actor lia "Lia" class=guerriero look=eroe
+  bio "Figlia del guardiano."
+end
+doc faro "Il faro" kind=lore
+  Costruito dai primi coloni.
+  \end
+end
+map villaggio "Villaggio" kind=citta parent=isola troop=slimes rate=12
+  |....##
+  |..~~
+  npc 1 1 look=vecchio name="Anziano" event=anziano id=vec
+  door 5 0 -> casa:3,6
+  chest 0 1 item=pozione n=2 unless=preso
+end
+event anziano
+  say Anziano "Il faro si è spento."
+  if sw luce
+    say Anziano "Grazie!"
+  else
+    ask "Aiuterai?" "Sì" "No"
+    if choice 0
+      set luce on
+      var aiuti += 1
+    end
+  end
+  give pozione 2
+end
+cutscene intro
+  view mode7
+  say "Isola di Sale."
+  move vec left 2
+end
+"#;
+
+    #[test]
+    fn parse_and_roundtrip() {
+        let p = parse(SRC).unwrap();
+        assert_eq!(p.game.start, Loc { map: "villaggio".into(), x: 2, y: 1 });
+        assert_eq!(p.game.battle, BattleKind::Atb);
+        let m = p.map("villaggio").unwrap();
+        assert_eq!((m.w, m.h), (6, 2));
+        assert_eq!(m.tile(4, 1), Some(b'.'));
+        assert!(p.solid(b'~') && p.solid(b'#') && !p.solid(b'.'));
+        assert_eq!(p.items[0].desc, "Cura \"25\" PV");
+        assert_eq!(p.docs[0].lines[1], "end");
+        let ev = &p.events[0].cmds;
+        assert!(matches!(ev[1], Cmd::If { jump: 4, .. }));
+        assert!(matches!(ev[3], Cmd::Else { jump: 9 }));
+        assert!(matches!(ev[5], Cmd::If { jump: 8, .. }));
+        let text = write(&p);
+        let p2 = parse(&text).unwrap();
+        assert_eq!(p, p2, "{text}");
+        assert_eq!(write(&p2), text);
+    }
+
+    #[test]
+    fn merge_replaces_by_id() {
+        let mut p = parse(SRC).unwrap();
+        merge(&mut p, "item pozione \"Pozione+\" kind=heal power=50 price=20").unwrap();
+        assert_eq!((p.items.len(), p.items[0].power), (1, 50));
+        assert!(entry(&p, "map", "villaggio").unwrap().contains("|..~~."));
+        assert!(remove(&mut p, "map", "villaggio") && p.maps.is_empty());
+    }
+
+    #[test]
+    fn errors_have_lines() {
+        let e = parse("game \"x\"\nmap a\n  |..\n").unwrap_err();
+        assert_eq!(e.line, 3);
+        let e = parse("event a\n  if sw x\n  else\n  else\nend").unwrap_err();
+        assert_eq!(e.line, 4);
+        assert_eq!(parse("boh").unwrap_err().msg, "voce sconosciuta 'boh'");
+    }
+}

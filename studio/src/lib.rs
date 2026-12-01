@@ -1,0 +1,24 @@
+//! Haiku Studio: editor di giochi di ruolo nativo di HaikuOS (stile RPG Maker) con MCP.
+//! Nucleo `no_std` + `alloc`: modello, formato `.hgame`, motore di gioco, disegno vettoriale, editor.
+//! Architettura: docs/game-editor-architecture.md.
+#![cfg_attr(not(any(test, feature = "host")), no_std)]
+
+extern crate alloc;
+
+pub mod art;
+pub mod battle;
+pub mod bot;
+pub mod check;
+pub mod editor;
+pub mod format;
+pub mod model;
+pub mod play;
+pub mod presets;
+pub mod script;
+pub mod ui;
+pub mod view;
+
+#[cfg(feature = "host")]
+pub mod json;
+#[cfg(feature = "host")]
+pub mod mcp;
