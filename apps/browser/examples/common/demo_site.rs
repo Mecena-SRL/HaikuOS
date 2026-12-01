@@ -11,7 +11,7 @@ e impagina blocchi, righe, liste, tabelle e <a href=/flex>flexbox</a>. JavaScrip
 <ul><li>URL secondo WHATWG</li><li>HTTP/1.1 con TLS 1.3 verificato</li><li>Layout a partire da 480×272</li></ul>
 <div class=cards><div class=card><h3>Rete</h3><p>chunked, gzip, redirect</p></div><div class=card><h3>HTML</h3><p>tree builder completo</p></div><div class=card><h3>CSS</h3><p>selettori e cascata</p></div></div>
 <table><tr><th>Modulo</th><th>Test</th></tr><tr><td>url</td><td>9</td></tr><tr><td>html</td><td>22</td></tr><tr><td>layout</td><td>14</td></tr></table>
-<p><img src=/foto.png alt="Paesaggio"> Le immagini PNG sono decodificate dal motore; <img src=/manca.jpg alt="JPEG"> gli altri formati restano segnaposto.</p>
+<p><img class=foto src=/foto.png alt="Paesaggio">Le immagini PNG sono decodificate dal motore e questa scorre a sinistra con <code>float</code>: il testo le gira attorno riga per riga, poi torna a tutta larghezza sotto di essa. Gli altri formati, come <img src=/manca.jpg alt="JPEG">, restano segnaposto.</p><p class=nota>Nota posizionata in modo assoluto</p>
 </article></main><footer>© 2026 HaikuOS · <a href=/info>Contatti</a></footer></body></html>"#;
 
 pub const CSS: &str = r#":root{--accent:#de7b63;--ink:#102139}
@@ -29,6 +29,7 @@ code{background:#efe4d6;padding:0 3px}
 table{border-collapse:collapse;margin:8px 0}
 th{background:var(--ink);color:#fff;padding:2px 8px}
 td{border-bottom:1px solid #d8c9b8;padding:2px 8px}
+main{position:relative} .foto{float:left;margin:2px 8px 2px 0} .nota{position:absolute;top:0;right:10px;margin:0;font-size:.7em;background:#efce8c;padding:1px 4px}
 footer{text-align:center;font-size:.8em;padding:8px;color:#6a6a6a}
 @media (min-width: 700px){h1{font-size:2em} .cards{gap:16px}}"#;
 

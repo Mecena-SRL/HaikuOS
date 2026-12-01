@@ -134,6 +134,10 @@ pub struct ComputedStyle {
     pub display: Display,
     pub position: Position,
     pub float: bool,
+    /// Float a destra (`float: right`), altrimenti a sinistra.
+    pub float_right: bool,
+    /// `clear`: (sinistra, destra).
+    pub clear: (bool, bool),
     pub visibility_hidden: bool,
     pub color: Color,
     pub background_color: Color,
@@ -180,6 +184,8 @@ pub struct ComputedStyle {
     pub opacity: f32,
     pub top: Size,
     pub left: Size,
+    pub right: Size,
+    pub bottom: Size,
     pub overflow_hidden: bool,
     pub custom: Vec<(String, Vec<Cv>)>,
 }
@@ -191,6 +197,8 @@ impl ComputedStyle {
             display: Display::Inline,
             position: Position::Static,
             float: false,
+            float_right: false,
+            clear: (false, false),
             visibility_hidden: false,
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
@@ -236,6 +244,8 @@ impl ComputedStyle {
             opacity: 1.0,
             top: Size::Auto,
             left: Size::Auto,
+            right: Size::Auto,
+            bottom: Size::Auto,
             overflow_hidden: false,
             custom: Vec::new(),
         }
@@ -1018,7 +1028,18 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                 _ => return,
             }
         }
-        "float" => s.float = matches!(k, "left" | "right" | "inline-start" | "inline-end"),
+        "float" => {
+            s.float = matches!(k, "left" | "right" | "inline-start" | "inline-end");
+            s.float_right = matches!(k, "right" | "inline-end");
+        }
+        "clear" => {
+            s.clear = match k {
+                "left" | "inline-start" => (true, false),
+                "right" | "inline-end" => (false, true),
+                "both" => (true, true),
+                _ => (false, false),
+            }
+        }
         "visibility" => s.visibility_hidden = matches!(k, "hidden" | "collapse"),
         "color" => {
             if let Some(c) = parse_color(v, p.color) {
@@ -1331,12 +1352,13 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                 s.opacity = o.clamp(0.0, 1.0);
             }
         }
-        "top" | "left" => {
+        "top" | "left" | "right" | "bottom" => {
             if let Some(sz) = size(v, ctx) {
-                if name == "top" {
-                    s.top = sz;
-                } else {
-                    s.left = sz;
+                match name {
+                    "top" => s.top = sz,
+                    "left" => s.left = sz,
+                    "right" => s.right = sz,
+                    _ => s.bottom = sz,
                 }
             }
         }
