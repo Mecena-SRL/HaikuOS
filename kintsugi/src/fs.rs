@@ -147,7 +147,7 @@ pub enum DsKind {
 #[derive(Clone, Debug)]
 struct CryptInfo {
     kdf_salt: [u8; 16],
-    cost: u8,
+    kdf: crate::argon2::Params,
     wrapped: [u8; 32],
     tag: [u8; 32],
 }
@@ -188,7 +188,7 @@ impl DsInfo {
         w.u8(self.props.compress as u8).u8(self.props.dedup as u8).u8(self.props.copies).u8(self.props.parity);
         match &self.crypt {
             Some(c) => {
-                w.u8(1).bytes(&c.kdf_salt).u8(c.cost).bytes(&c.wrapped).bytes(&c.tag);
+                w.u8(1).bytes(&c.kdf_salt).u32(c.kdf.t).u32(c.kdf.m).u32(c.kdf.p).bytes(&c.wrapped).bytes(&c.tag);
             }
             None => {
                 w.u8(0);
@@ -210,7 +210,7 @@ impl DsInfo {
         let salt = r.arr()?;
         let props = Props { compress: r.u8()? != 0, dedup: r.u8()? != 0, copies: r.u8()?, parity: r.u8()? };
         let crypt = if r.u8()? == 1 {
-            Some(CryptInfo { kdf_salt: r.arr()?, cost: r.u8()?, wrapped: r.arr()?, tag: r.arr()? })
+            Some(CryptInfo { kdf_salt: r.arr()?, kdf: crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? }, wrapped: r.arr()?, tag: r.arr()? })
         } else {
             None
         };
@@ -229,8 +229,8 @@ pub struct FsOpts<'a> {
     /// Passphrase: dataset cifrato (nomi, attributi, contenuti; i puntatori restano visibili
     /// per scrub e GC senza chiave).
     pub passphrase: Option<&'a [u8]>,
-    /// Costo della derivazione dalla passphrase (log2 dei passi). 0 = predefinito (16).
-    pub kdf_cost: u8,
+    /// Costo di Argon2id per la passphrase. `None`: predefinito (19 MiB, 2 passate).
+    pub kdf: Option<crate::argon2::Params>,
 }
 
 struct Head {
@@ -298,6 +298,8 @@ pub struct Pool {
     gc_gen: u64,
     rng: Rng,
     now: i64,
+    /// Esecutore per il lavoro parallelo (predefinito: sequenziale).
+    exec: Box<dyn crate::par::Executor>,
     /// Txg da cui il pool è stato montato (diversa dall'ultima se è servito riavvolgere).
     pub mounted_txg: u64,
 }
@@ -410,6 +412,7 @@ impl Pool {
             rng,
             now: 0,
             mounted_txg: 0,
+            exec: Box::new(crate::par::Serial),
         };
         p.create_fs("root", FsOpts::default())?;
         p.sync()?;
@@ -534,7 +537,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0 };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial) };
         if !rebuild.is_empty() {
             if let Err(e) = p.rebuild_spacemaps(rebuild) {
                 return Err((e, p.io));
@@ -555,6 +558,11 @@ impl Pool {
             self.io.rebuild_spacemap(d, &marks[d]);
         }
         Ok(())
+    }
+
+    /// Lavoro parallelo (compressione, cifratura, impronte): per esempio `par::Threads::new(8)`.
+    pub fn set_executor(&mut self, e: Box<dyn crate::par::Executor>) {
+        self.exec = e;
     }
 
     pub fn set_time(&mut self, now: i64) {
@@ -613,10 +621,13 @@ impl Pool {
         if let Some(pass) = opts.passphrase {
             let master = self.rng.bytes::<32>();
             let kdf_salt = self.rng.bytes::<16>();
-            let cost = if opts.kdf_cost == 0 { 16 } else { opts.kdf_cost };
-            let wk = crypto::passphrase_key(pass, &kdf_salt, cost);
+            let kdf = opts.kdf.unwrap_or(crate::argon2::Params::DEFAULT);
+            if kdf.t == 0 || kdf.p == 0 || kdf.m < 8 * kdf.p {
+                return Err(Error::Invalid);
+            }
+            let wk = crypto::passphrase_key(pass, &kdf_salt, kdf);
             let (wrapped, tag) = crypto::wrap(&wk, &master);
-            info.crypt = Some(CryptInfo { kdf_salt, cost, wrapped, tag });
+            info.crypt = Some(CryptInfo { kdf_salt, kdf, wrapped, tag });
             info.salt = Self::seal_salt(&master, &salt);
             keys = Some((Keys::from_master(&master), salt));
         }
@@ -659,7 +670,7 @@ impl Pool {
     pub fn load_key(&mut self, ds: DsId, pass: &[u8]) -> Result<(), Error> {
         let info = self.infos.get(&ds).ok_or(Error::NotFound)?.clone();
         let c = info.crypt.clone().ok_or(Error::Invalid)?;
-        let wk = crypto::passphrase_key(pass, &c.kdf_salt, c.cost);
+        let wk = crypto::passphrase_key(pass, &c.kdf_salt, c.kdf);
         let master = crypto::unwrap(&wk, &c.wrapped, &c.tag)?;
         let gen = self.gc_gen;
         let ndevs = self.io.ndevs();
@@ -701,10 +712,10 @@ impl Pool {
     pub fn change_key(&mut self, ds: DsId, old: &[u8], new: &[u8]) -> Result<(), Error> {
         let info = self.infos.get(&ds).ok_or(Error::NotFound)?.clone();
         let c = info.crypt.clone().ok_or(Error::Invalid)?;
-        let master = crypto::unwrap(&crypto::passphrase_key(old, &c.kdf_salt, c.cost), &c.wrapped, &c.tag)?;
+        let master = crypto::unwrap(&crypto::passphrase_key(old, &c.kdf_salt, c.kdf), &c.wrapped, &c.tag)?;
         let kdf_salt = self.rng.bytes::<16>();
-        let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(new, &kdf_salt, c.cost), &master);
-        let nc = CryptInfo { kdf_salt, cost: c.cost, wrapped, tag };
+        let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(new, &kdf_salt, c.kdf), &master);
+        let nc = CryptInfo { kdf_salt, kdf: c.kdf, wrapped, tag };
         // Snapshot e cloni condividono la chiave: si aggiornano tutti quelli che la usano.
         let family: Vec<DsId> = self.infos.values().filter(|i| i.crypt.as_ref().map(|x| x.wrapped == c.wrapped && x.tag == c.tag).unwrap_or(false)).map(|i| i.id).collect();
         for id in family {
@@ -765,8 +776,29 @@ impl Pool {
         }
         let recs = core::mem::take(&mut h.dirty);
         h.dirty_bytes = 0;
+        let mut jobs: Vec<(Ino, u64, Vec<u8>)> = Vec::new();
         for ((ino, rec), buf) in recs {
-            self.flush_record(id, ino, rec, buf)?;
+            if let Some(b) = self.plan_record(id, ino, rec, buf)? {
+                jobs.push((ino, rec, b));
+            }
+        }
+        // Compressione, cifratura e impronta dei record: indipendenti, quindi in parallelo.
+        let h = self.heads.get(&id).unwrap();
+        let (keys, compress, txg) = (h.keys.clone(), h.info.props.compress, self.io.txg);
+        let mut out: Vec<Option<crate::io::Prepared>> = (0..jobs.len()).map(|_| None).collect();
+        {
+            let tasks: Vec<crate::par::Job> = jobs
+                .iter()
+                .zip(out.iter_mut())
+                .map(|((_, _, b), o)| {
+                    let k = keys.as_ref();
+                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k, compress))) as crate::par::Job
+                })
+                .collect();
+            self.exec.run(tasks);
+        }
+        for ((ino, rec, b), pr) in jobs.into_iter().zip(out) {
+            self.place_record(id, ino, rec, b.len(), pr.unwrap())?;
         }
         self.process_drops(id)?;
         let h = self.heads.get_mut(&id).unwrap();
@@ -1311,17 +1343,70 @@ impl Pool {
             return Ok(Vec::new());
         }
         let end = st.size.min(off.saturating_add(len as u64));
-        let mut out = Vec::with_capacity((end - off) as usize);
-        let mut abs = off;
-        while abs < end {
-            let rec = abs / REC as u64;
-            let ro = (abs % REC as u64) as usize;
-            let n = ((REC - ro) as u64).min(end - abs) as usize;
-            let buf = Self::load_record(io, h, ino, rec)?;
-            for i in ro..ro + n {
-                out.push(*buf.get(i).unwrap_or(&0));
+        let first = off / REC as u64;
+        let last = (end - 1) / REC as u64;
+        // I/O in sequenza; verifica, decifratura e decompressione in parallelo.
+        let mut recs: Vec<Result<Vec<u8>, Error>> = Vec::new();
+        let mut raw: Vec<Option<(BlockPtr, Vec<u8>)>> = Vec::new();
+        let keys = h.keys.clone();
+        let extents: BTreeMap<u64, Vec<u8>> = h.t()?.range(io, Key::new(ino, K_EXTENT, first), Key::new(ino, K_EXTENT, last + 1))?.into_iter().map(|(k, v)| (k.off, v)).collect();
+        for rec in first..=last {
+            if let Some(b) = h.dirty.get(&(ino, rec)) {
+                recs.push(Ok(b.clone()));
+                raw.push(None);
+                continue;
             }
-            abs += n as u64;
+            match extents.get(&rec) {
+                None => {
+                    recs.push(Ok(Vec::new()));
+                    raw.push(None);
+                }
+                Some(v) => match val_ptr(v) {
+                    None => {
+                        recs.push(Ok(v[1..].to_vec()));
+                        raw.push(None);
+                    }
+                    Some(p) => {
+                        recs.push(Err(Error::Corrupt));
+                        raw.push(io.read_unverified(&p).map(|b| (p, b)));
+                        if raw.last().unwrap().is_none() {
+                            *raw.last_mut().unwrap() = Some((p, Vec::new()));
+                        }
+                    }
+                },
+            }
+        }
+        {
+            let k = keys.as_ref();
+            let tasks: Vec<crate::par::Job> = raw
+                .iter()
+                .zip(recs.iter_mut())
+                .filter_map(|(r, o)| r.as_ref().map(|(p, b)| (p, b, o)))
+                .map(|(p, b, o)| {
+                    Box::new(move || {
+                        if crate::io::verify(p, b) {
+                            *o = crate::io::decode(p, b, k);
+                        }
+                    }) as crate::par::Job
+                })
+                .collect();
+            self.exec.run(tasks);
+        }
+        let mut out = Vec::with_capacity((end - off) as usize);
+        for (i, rec) in (first..=last).enumerate() {
+            let buf = match core::mem::replace(&mut recs[i], Ok(Vec::new())) {
+                Ok(b) => b,
+                // Copia non valida o cifratura da verificare: lettura completa con riparazione.
+                Err(_) => {
+                    let (p, _) = raw[i].as_ref().unwrap();
+                    self.io.read(p, keys.as_ref())?
+                }
+            };
+            let a = (rec * REC as u64).max(off);
+            let b = ((rec + 1) * REC as u64).min(end);
+            for j in (a - rec * REC as u64) as usize..(b - rec * REC as u64) as usize {
+                out.push(*buf.get(j).unwrap_or(&0));
+            }
         }
         Ok(out)
     }
@@ -1368,15 +1453,17 @@ impl Pool {
 
     /// Scrive un record sporco nell'albero: buco se tutto zero, inline se piccolo, altrimenti
     /// blocco (riusando un blocco identico se la deduplica è attiva).
-    fn flush_record(&mut self, ds: DsId, ino: Ino, rec: u64, mut buf: Vec<u8>) -> Result<(), Error> {
+    /// Prima fase: buchi e dati inline vanno subito nell'albero; ritorna il record se serve un
+    /// blocco (la trasformazione si fa poi in parallelo).
+    fn plan_record(&mut self, ds: DsId, ino: Ino, rec: u64, mut buf: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         let k = Key::new(ino, K_EXTENT, rec);
-        let Ok(st) = Self::stat_in(io, h, ino) else { return Ok(()) };
+        let Ok(st) = Self::stat_in(io, h, ino) else { return Ok(None) };
         let start = rec * REC as u64;
         if start >= st.size {
             h.t()?.remove(io, &k)?;
-            return Ok(());
+            return Ok(None);
         }
         let len = ((st.size - start) as usize).min(REC);
         buf.resize(len, 0);
@@ -1386,21 +1473,27 @@ impl Pool {
         if buf.is_empty() {
             // Record di soli zeri: buco, nessuno spazio (come lo "zero elimination" di ZFS).
             h.t()?.remove(io, &k)?;
-            return Ok(());
+            return Ok(None);
         }
         if rec == 0 && st.size as usize <= INLINE_MAX {
             h.t()?.insert(io, k, raw_val(&buf))?;
-            return Ok(());
+            return Ok(None);
         }
+        Ok(Some(buf))
+    }
+
+    /// Ultima fase: deduplica, allocazione e inserimento nell'albero (sequenziale).
+    fn place_record(&mut self, ds: DsId, ino: Ino, rec: u64, len: usize, pr: crate::io::Prepared) -> Result<(), Error> {
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let k = Key::new(ino, K_EXTENT, rec);
         let props = h.info.props;
-        let keys = h.keys.clone();
-        let pr = io.prepare(&buf, 0, KIND_DATA, 0, keys.as_ref(), props.compress);
         if props.dedup {
             let dk = Key::new(0, K_DEDUP, u64::from_le_bytes(pr.ptr.sum[..8].try_into().unwrap()));
             if let Some(v) = h.t()?.get(io, &dk)? {
                 let q = dec_raw_ptr(&v)?;
                 // Verifica byte per byte: niente fiducia cieca nell'impronta.
-                if q.sum == pr.ptr.sum && q.lsize == pr.ptr.lsize && q.tolerance() >= data_red(&props, buf.len()).tolerance() {
+                if q.sum == pr.ptr.sum && q.lsize == pr.ptr.lsize && q.tolerance() >= data_red(&props, len).tolerance() {
                     if let Ok(stored) = io.read_stored(&q) {
                         if stored[..q.csize as usize] == pr.stored[..] {
                             let t = h.t()?;
@@ -1414,13 +1507,13 @@ impl Pool {
                     }
                 }
             }
-            let p = io.place(pr, data_red(&props, buf.len()))?;
+            let p = io.place(pr, data_red(&props, len))?;
             let t = h.t()?;
             t.insert(io, dk, raw_ptr(&p))?;
             t.insert(io, k, ptr_val(&p, &[]))?;
             return Ok(());
         }
-        let p = io.place(pr, data_red(&props, buf.len()))?;
+        let p = io.place(pr, data_red(&props, len))?;
         h.t()?.insert(io, k, ptr_val(&p, &[]))?;
         Ok(())
     }

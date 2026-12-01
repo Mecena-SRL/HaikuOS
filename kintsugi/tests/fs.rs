@@ -211,7 +211,7 @@ fn compression_saves_space() {
 fn encryption() {
     let d = disk(64);
     let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
-    let opts = FsOpts { passphrase: Some(b"parola segreta"), kdf_cost: 8, ..Default::default() };
+    let opts = FsOpts { passphrase: Some(b"parola segreta"), kdf: Some(kintsugi::argon2::Params { t: 1, m: 256, p: 1 }), ..Default::default() };
     let fs = p.create_fs("cassaforte", opts).unwrap();
     let secret = b"nome in codice: GIALLO-ORO-SEGRETISSIMO".repeat(100);
     p.write_file(fs, "/segreti-di-stato.txt", &secret).unwrap();

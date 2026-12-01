@@ -9,9 +9,10 @@
 #![no_std]
 
 extern crate alloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "std"))]
 extern crate std;
 
+pub mod argon2;
 pub mod blake3;
 pub mod btree;
 pub mod chacha;
@@ -21,6 +22,7 @@ pub mod enc;
 pub mod fs;
 pub mod io;
 pub mod lz;
+pub mod par;
 pub mod ptr;
 pub mod rs;
 pub mod send;

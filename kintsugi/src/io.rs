@@ -731,14 +731,18 @@ impl Io {
     }
 
     /// Legge i byte memorizzati verificando l'impronta; ripara copie o colonne danneggiate.
-    pub fn read_stored(&mut self, p: &BlockPtr) -> Result<Vec<u8>, Error> {
-        self.stats.reads += 1;
+    fn touch_heat(&mut self, p: &BlockPtr) {
         if p.kind == KIND_DATA {
             *self.heat.entry(p.id()).or_insert(0) += 1;
             if self.heat.len() > 1 << 20 {
                 self.heat.clear();
             }
         }
+    }
+
+    pub fn read_stored(&mut self, p: &BlockPtr) -> Result<Vec<u8>, Error> {
+        self.stats.reads += 1;
+        self.touch_heat(p);
         if p.parity > 0 {
             let Some((cols, bad)) = self.stripe(p, false) else {
                 self.stats.lost += 1;
@@ -849,6 +853,7 @@ impl Io {
     /// stripe ricompone le colonne di dati.
     pub fn read_unverified(&mut self, p: &BlockPtr) -> Option<Vec<u8>> {
         self.stats.reads += 1;
+        self.touch_heat(p);
         if p.parity > 0 {
             let n = p.dva_blocks();
             let mut out = Vec::new();
@@ -858,6 +863,9 @@ impl Io {
             return Some(out);
         }
         let d = self.read_order(p)[0];
+        if self.has_tiers() && self.tier_of(self.loc(d, p.birth).dev) == Tier::Fast {
+            self.stats.fast_reads += 1;
+        }
         self.read_at(d, p.birth, p.psize as u64)
     }
 

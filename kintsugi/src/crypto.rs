@@ -62,27 +62,12 @@ impl Rng {
     }
 }
 
-/// Chiave di avvolgimento da passphrase: BLAKE3 iterato su un buffer di memoria con accessi
-/// dipendenti dai dati (memory-hard semplificato). Da sostituire con Argon2id: vedi docs.
-pub fn passphrase_key(pass: &[u8], salt: &[u8; 16], cost_log2: u8) -> [u8; 32] {
-    const LANE: usize = 1024;
-    let mut mem = alloc::vec![[0u8; 32]; LANE];
-    let mut h = blake3::Hasher::new_derive_key("kintsugi 2026 passphrase");
-    h.update(salt).update(&(pass.len() as u32).to_le_bytes()).update(pass);
-    let mut x = h.finalize();
-    for m in mem.iter_mut() {
-        x = blake3::hash(&x);
-        *m = x;
-    }
-    let rounds = 1u64 << cost_log2.min(24);
-    for i in 0..rounds {
-        let j = u64::from_le_bytes([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]) as usize % LANE;
-        let mut hh = blake3::Hasher::new();
-        hh.update(&x).update(&mem[j]).update(&i.to_le_bytes());
-        x = hh.finalize();
-        mem[j] = x;
-    }
-    blake3::derive_key("kintsugi 2026 wrapping key", &x)
+/// Chiave di avvolgimento da passphrase: Argon2id (RFC 9106). Il costo in memoria rende
+/// lentissimi gli attacchi a dizionario con GPU o ASIC.
+pub fn passphrase_key(pass: &[u8], salt: &[u8; 16], par: crate::argon2::Params) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    crate::argon2::argon2id(&mut k, pass, salt, b"", b"kintsugi 2026 wrapping key", par);
+    k
 }
 
 /// Chiave del dataset avvolta: (cifrata, tag). Cambiare passphrase non riscrive i dati.
