@@ -1,5 +1,7 @@
 # Roadmap del file system
 
+> **Aggiornamento 2026-12-01:** il file system della macchina potente è ora **Kintsugi** (`kintsugi/`, progetto e stato in [kintsugi.md](kintsugi.md)). Questa pagina resta il riferimento per il GBA e per la storia dei prototipi nel simulatore.
+
 Stato: proposta. Data fonti: 2026-11-25. Ogni ipotesi non misurata è marcata **da verificare**.
 Riferimenti: `docs/filesystem-review.md`, `gba/src/fs.rs`, `sim/src/snapshot.rs`.
 

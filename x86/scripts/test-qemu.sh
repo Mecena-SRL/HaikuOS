@@ -4,10 +4,12 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 cp build/haikuos.img build/sata.img
+# Disco dati Kintsugi (ATA primario slave): si conserva tra un test e l'altro.
+[ -f build/kintsugi.img ] || truncate -s 64M build/kintsugi.img
 rm -f build/serial.log build/screen.ppm build/qmp.sock
 
 timeout 20 qemu-system-x86_64 \
-  -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -device ahci,id=ahci0 -drive file=build/sata.img,format=raw,if=none,id=sata0 -device ide-hd,drive=sata0,bus=ahci0.0 \
+  -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -drive file=build/kintsugi.img,format=raw,if=ide,index=1,media=disk -device ahci,id=ahci0 -drive file=build/sata.img,format=raw,if=none,id=sata0 -device ide-hd,drive=sata0,bus=ahci0.0 \
   -m 128M -display none -device VGA,vgamem_mb=64 -no-reboot \
   -serial file:build/serial.log \
   -qmp unix:build/qmp.sock,server,nowait &
@@ -30,7 +32,7 @@ echo "--- seriale ---"
 cat build/serial.log
 echo "--- verifica ---"
 fail=0
-for pat in "[ok] IDT" "[ok] microkernel: 6 attivi" "HaikuOS 0.1" "firma 0x55AA presente" "file system HAIKUFS1 letto" "Benvenuto in HaikuOS" "PCI: " "AHCI: " "[profilo] impronta" "[profilo] isa x86-64-" "[profilo] autotest blit" "[profilo] intento interattivo"; do
+for pat in "[ok] IDT" "[ok] microkernel: 6 attivi" "HaikuOS 0.1" "firma 0x55AA presente" "file system HAIKUFS1 letto" "Benvenuto in HaikuOS" "PCI: " "AHCI: " "[profilo] impronta" "[profilo] isa x86-64-" "[profilo] autotest blit" "[profilo] intento interattivo" "[ok] Kintsugi: pool"; do
   if grep -qF "$pat" build/serial.log; then echo "OK    $pat"; else echo "FALLITO $pat"; fail=1; fi
 done
 exit $fail
