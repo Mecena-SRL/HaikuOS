@@ -1,0 +1,13 @@
+[package]
+name = "haiku-browser"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "App browser di HaikuOS: chrome (schede, barra indirizzi) e disegno della pagina sul Canvas"
+
+[dependencies]
+web = { path = "../../web" }
+haiku-gui = { path = "../../gui" }
+
+# Crate a sé (come gui): dipende da gui, che non fa parte del workspace principale.
+[workspace]

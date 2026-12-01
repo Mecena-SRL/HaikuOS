@@ -15,6 +15,8 @@
 - **Carte napoletane:** Scopa, Scopone, Briscola, Asso piglia tutto con IA a livelli, gioco a turni, rete host/client e vista vettoriale; test host e schermate, non ancora in QEMU (vedi [napoletane.md](napoletane.md)).
 - **Scacchi (`games/chess`):** regole complete con perft verificato, motore a 8 livelli, SAN/PGN/FEN, orologio, interfaccia vettoriale. Test e screenshot sull'host; non ancora in QEMU né nella scrivania x86 (vedi [chess.md](chess.md)).
 
+- **Motore web, logica:** URL WHATWG, HTTP/1.1 con HTTPS verificato, HTML5 completo, CSS (selettori, cascata). Nessun layout visibile ancora; JavaScript fuori scope (vedi [browser-roadmap.md](browser-roadmap.md)).
+
 ## Solo mockup o piano
 
 - Mockup HD di desktop, app e icone: non ancora collegati a un'interfaccia reale.
