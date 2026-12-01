@@ -3,7 +3,8 @@
 //! L'ascolto non suona qui: l'editor mette una `synth::Listen` in `Editor::listen` e l'host la
 //! passa ad `Audio::listen`. Modificare una voce preset la copia nel progetto.
 
-use crate::art::{round_rect, text, text_w};
+use crate::art::text_w;
+use crate::theme::*;
 use crate::editor::{EdKey, Editor, Request};
 use crate::format;
 use crate::model::*;
@@ -14,20 +15,10 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use haiku_engine::raster::Surface;
 
-const BG: u32 = 0x15161A;
-const PANEL: u32 = 0x1D1E23;
-const LINE: u32 = 0x2E3037;
-const TEXT: u32 = 0xE6E8EE;
-const MUTED: u32 = 0x8A90A0;
-const DIM: u32 = 0x5C6170;
-const ACCENT: u32 = 0x5B8CFF;
-const SEL: u32 = 0x27375A;
 const BEAT: u32 = 0x202128;
-const VIOLET: u32 = 0xB08CFF;
-const TEAL: u32 = 0x3FC1C9;
 
 /// Campi di un effetto modificabili con Sinistra/Destra.
-pub const SOUND_FIELDS: [&str; 5] = ["Onda", "Frequenza", "Fino a", "Durata ms", "Volume"];
+pub const SOUND_FIELDS: [&str; 5] = ["Onda", "Frequenza", "Scivola fino a", "Durata", "Volume"];
 
 /// Voce della lista: tipo (`sound`/`song`), id, preset (non ancora nel progetto).
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -122,13 +113,23 @@ fn listen(ed: &mut Editor) {
     ed.status_err = false;
 }
 
+/// Apre o chiude il pannello (pulsante Suoni della barra in alto).
+pub fn toggle(ed: &mut Editor) {
+    if ed.snd.take().is_some() {
+        ed.listen = Some(Listen::Stop);
+        ed.status.clear();
+    } else {
+        ed.snd = Some(Panel::new());
+    }
+}
+
 /// Tasti con il pannello aperto (o F10/Ctrl+U per aprirlo). `None` = tasto non preso:
 /// passa all'editor.
 pub fn key(ed: &mut Editor, k: EdKey) -> Option<Option<Request>> {
     if ed.snd.is_none() {
         if matches!(k, EdKey::F(10) | EdKey::Ctrl('u')) {
             ed.snd = Some(Panel::new());
-            ed.status = "Suoni: Invio ascolta · Tab griglia · Esc chiude".into();
+            ed.status.clear();
             return Some(None);
         }
         return None;
@@ -332,11 +333,53 @@ pub fn area(l: &Layout) -> (Rect, Rect, Rect) {
     (body, list, main)
 }
 
+/// Nome italiano di un'onda.
+pub fn wave_name(w: Wave) -> &'static str {
+    match format::wave_text(w) {
+        "square" => "Quadra",
+        "pulse" => "Impulso",
+        "triangle" => "Triangolo",
+        "saw" => "Dente di sega",
+        "sine" => "Sinusoide",
+        _ => "Rumore",
+    }
+}
+
+/// Parti dell'area destra: intestazione, pulsante Ascolta, righe dei campi di un effetto.
+struct Geo {
+    head: Rect,
+    play: Rect,
+    rows: [Rect; 5],
+}
+
+fn geo(l: &Layout, main: Rect) -> Geo {
+    let (u, rh) = (l.u, l.rh);
+    let pw = button_w(u, l.fs, "Ascolta", true);
+    let head = Rect::new(main.x + u, main.y, main.w - 3 * u - pw, rh + u);
+    let play = Rect::new(main.x + main.w - u - pw, main.y + u / 2, pw, rh);
+    let fw = (main.w - 2 * u).min(u * 30);
+    let mut rows = [Rect::new(0, 0, 0, 0); 5];
+    for (i, r) in rows.iter_mut().enumerate() {
+        *r = Rect::new(main.x + u, main.y + rh + u * 2 + i as i32 * (rh + u / 3), fw, rh);
+    }
+    Geo { head, play, rows }
+}
+
+/// Quadratini − e + a destra di una riga.
+fn steps(r: Rect) -> (Rect, Rect) {
+    let sq = r.h - 6;
+    (Rect::new(r.x + r.w - 2 * sq - 2, r.y + 3, sq, sq), Rect::new(r.x + r.w - sq, r.y + 3, sq, sq))
+}
+
 /// Clic con il pannello aperto. `None` = fuori dal pannello (il pannello si chiude e il clic
 /// passa all'editor).
 pub fn click(ed: &mut Editor, x: i32, y: i32) -> Option<Option<Request>> {
     let l = ed.layout();
-    let (body, list, _) = area(&l);
+    let (body, list, main) = area(&l);
+    if l.sounds.contains(x, y) {
+        toggle(ed);
+        return Some(None);
+    }
     if !body.contains(x, y) {
         ed.snd = None;
         ed.listen = Some(Listen::Stop);
@@ -351,10 +394,36 @@ pub fn click(ed: &mut Editor, x: i32, y: i32) -> Option<Option<Request>> {
             (pn.track, pn.step, pn.gtop, pn.field) = (0, 0, 0, 0);
             listen(ed);
         }
-    } else {
-        pn.grid = true;
+        return Some(None);
+    }
+    pn.grid = true;
+    let g = geo(&l, main);
+    if g.play.contains(x, y) {
+        listen(ed);
+        return Some(None);
+    }
+    let e = pn.entries(&ed.proj).get(pn.sel).cloned()?;
+    if !e.song {
+        if let Some(i) = g.rows.iter().position(|r| r.contains(x, y)) {
+            pn.field = i;
+            let (a, b) = steps(g.rows[i]);
+            if a.contains(x, y) || b.contains(x, y) {
+                sound_key(ed, &e, if a.contains(x, y) { EdKey::Left } else { EdKey::Right });
+            }
+        }
     }
     Some(None)
+}
+
+/// Tasti utili con il pannello aperto (formato di `theme::hints`).
+pub fn hint(ed: &Editor) -> &'static str {
+    let Some(pn) = &ed.snd else { return "" };
+    let song = pn.entries(&ed.proj).get(pn.sel).map(|e| e.song).unwrap_or(false);
+    match (pn.grid, song) {
+        (false, _) => "↑↓|scegli · Invio|ascolta · Tab →|modifica · Esc|chiudi",
+        (true, true) => "A-G|nota · 0-9|ottava · #|diesis · .|pausa · -|tiene · +|battuta · W|onda · Invio|ascolta · Spazio|ferma · Tab|lista",
+        (true, false) => "↑↓|campo · ←→|cambia e ascolta · Invio|ascolta · Tab|lista · Esc|chiudi",
+    }
 }
 
 /// Righe visibili della lista.
@@ -362,88 +431,94 @@ fn list_rows(l: &Layout) -> usize {
     ((l.side.h - l.rh - l.u * 2) / l.rh).max(1) as usize
 }
 
-fn label<S: Surface + ?Sized>(s: &mut S, x: i32, y: i32, h: i32, fs: i32, t: &str, c: u32) {
-    text(s, x, y + (h - fs * 6 / 5) / 2, fs, t, c);
-}
-
 /// Disegna il pannello sopra il corpo dell'editor.
 pub fn draw<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
     let Some(pn) = &ed.snd else { return };
     let (u, fs, rh) = (l.u, l.fs, l.rh);
     let (body, list, main) = area(l);
-    s.fill_rect(body.x, body.y, body.w, body.h, BG);
-    s.fill_rect(list.x, list.y, list.w, list.h, PANEL);
-    s.fill_rect(list.x + list.w - 1, list.y, 1, list.h, LINE);
-    // Lista.
-    label(s, list.x + u, list.y, rh + u, fs * 9 / 10, "SUONI E CANZONI", MUTED);
+    fill(s, body, BG);
+    fill(s, list, PANEL);
+    fill(s, Rect::new(list.x + list.w - 1, list.y, 1, list.h), LINE);
+    // Lista: come le altre liste dell'editor (riga scelta blu con la barretta a sinistra).
+    label(s, shrink(Rect::new(list.x, list.y, list.w, rh + u), u), fs * 9 / 10, "SUONI E CANZONI", MUTED);
     let entries = pn.entries(&ed.proj);
     let rows = list_rows(l);
     let top = pn.top.min(pn.sel).max((pn.sel + 1).saturating_sub(rows));
     for (i, e) in entries.iter().enumerate().skip(top).take(rows) {
-        let y = list.y + rh + u + (i - top) as i32 * rh;
+        let a = Rect::new(list.x + u / 2, list.y + rh + u + (i - top) as i32 * rh, list.w - u, rh);
         if i == pn.sel {
-            round_rect(s, list.x + u / 3, y, list.w - u * 2 / 3, rh, u / 3, if pn.grid { 0x22283A } else { SEL }, 255);
+            rr(s, a, u / 3, if pn.grid { HOVER } else { SEL });
+            if !pn.grid {
+                rr(s, Rect::new(a.x, a.y + u / 2, u / 5 + 1, a.h - u), u / 10, ACCENT);
+            }
         }
-        let c = if e.song { VIOLET } else { TEAL };
-        round_rect(s, list.x + u, y + rh / 2 - u / 4, u / 2, u / 2, u / 4, c, 255);
-        label(s, list.x + u * 2, y, rh, fs, &e.id, if e.preset { MUTED } else { TEXT });
+        icon(s, Rect::new(a.x + u / 3, a.y, rh * 3 / 4, rh), if e.song { "note" } else { "play" }, if e.song { VIOLET } else { TEAL });
+        let nw = if e.preset { text_w(fs * 4 / 5, "preset") + u } else { 0 };
+        label(s, Rect::new(a.x + u / 3 + rh, a.y, a.w - rh - nw - u / 2, a.h), fs, &e.id, if e.preset { MUTED } else if i == pn.sel { TEXT } else { 0xC9CCD4 });
         if e.preset {
-            let w = text_w(fs * 3 / 4, "preset");
-            label(s, list.x + list.w - w - u, y, rh, fs * 3 / 4, "preset", DIM);
+            label_r(s, Rect::new(a.x, a.y, a.w - u * 2 / 3, a.h), fs * 4 / 5, "preset", DIM);
         }
     }
+    scrollbar(s, Rect::new(list.x, list.y + rh + u, list.w, rows as i32 * rh), u, top, rows, entries.len());
     // Area destra.
     let Some(e) = entries.get(pn.sel) else {
-        label(s, main.x + u, main.y + u, rh, fs, "Nessun suono", DIM);
+        empty(s, main, fs, "Nessun suono", "");
         return;
     };
-    let hint_y = main.y + main.h - rh - u / 2;
+    let g = geo(l, main);
+    button(s, g.play, u, fs, "Ascolta", "play", Kind::Normal, g.play.contains(ed.mx, ed.my), false);
     if e.song {
         let Some(song) = pn.song(&ed.proj, &e.id) else { return };
         let head = format!("{}  ·  {} bpm  ·  {} passi  ·  {:.1} s{}", song.name, song.bpm, synth::song_steps(song), synth::song_ms(song) as f32 / 1000.0, if song.looped { "  ·  in loop" } else { "" });
-        label(s, main.x + u, main.y, rh + u, fs * 6 / 5, &head, TEXT);
-        draw_grid(s, pn, song, l, Rect::new(main.x + u, main.y + rh + u, main.w - 2 * u, hint_y - main.y - rh - u * 2));
-        label(s, main.x + u, hint_y, rh, fs * 9 / 10, "A-G nota · 0-9 ottava · # diesis · . pausa · - tiene · + battuta · W onda · Invio ascolta · Spazio ferma · Esc chiude", MUTED);
+        label(s, g.head, fs * 6 / 5, &head, TEXT);
+        draw_grid(s, pn, song, l, Rect::new(main.x + u, main.y + rh + u, main.w - 2 * u, main.h - rh - u * 2));
     } else {
         let Some(snd) = pn.sound(&ed.proj, &e.id) else { return };
-        label(s, main.x + u, main.y, rh + u, fs * 6 / 5, &format!("Effetto {}", snd.id), TEXT);
-        let vals = [format::wave_text(snd.wave).to_string(), format!("{} Hz", snd.freq), if snd.to == 0 { "-".into() } else { format!("{} Hz", snd.to) }, format!("{}", snd.ms), format!("{}", snd.vol)];
+        label(s, g.head, fs * 6 / 5, &format!("Effetto «{}»", snd.id), TEXT);
+        let vals = [wave_name(snd.wave).to_string(), format!("{} Hz", snd.freq), if snd.to == 0 { "uguale".into() } else { format!("{} Hz", snd.to) }, format!("{} ms", snd.ms), format!("{} di 15", snd.vol)];
         for (i, (name, v)) in SOUND_FIELDS.iter().zip(vals.iter()).enumerate() {
-            let y = main.y + rh + u * 2 + i as i32 * (rh + u / 3);
+            let a = g.rows[i];
+            let lw = (a.w * 2 / 5).max(u * 6);
+            label(s, Rect::new(a.x + u / 2, a.y, lw - u, a.h), fs * 9 / 10, name, MUTED);
+            let (m, p) = steps(a);
+            let bx = Rect::new(a.x + lw, a.y + 3, m.x - 4 - a.x - lw, a.h - 6);
+            rr(s, bx, u / 4, if bx.contains(ed.mx, ed.my) { HOVER } else { FIELD });
             if pn.grid && i == pn.field {
-                round_rect(s, main.x + u / 2, y, u * 22, rh, u / 3, SEL, 255);
+                outline(s, bx, u / 4, 1.5, ACCENT);
             }
-            label(s, main.x + u, y, rh, fs, name, MUTED);
-            label(s, main.x + u * 10, y, rh, fs, v, TEXT);
+            label(s, Rect::new(bx.x + u / 2, bx.y, bx.w - u, bx.h), fs, v, TEXT);
+            for (b, ic) in [(m, "-"), (p, "+")] {
+                rr(s, b, u / 4, if b.contains(ed.mx, ed.my) { PRESS } else { HOVER });
+                icon(s, b, ic, TEXT);
+            }
         }
         // Glissando: da freq a to nel tempo (scala logaritmica approssimata).
-        let gy = main.y + rh * 8 + u * 2;
-        let (gw, gh) = ((main.w - 2 * u).min(u * 40), rh * 4);
-        s.fill_rect(main.x + u, gy, gw, gh, PANEL);
+        let gy = g.rows[4].y + rh * 2;
+        let (gw, gh) = (g.rows[0].w, rh * 4);
+        rr(s, Rect::new(main.x + u, gy, gw, gh), u / 3, PANEL);
         let lg = |f: u32| 32 - (f.max(20)).leading_zeros() as i32;
-        let yf = |f: u32| gy + gh - 1 - (lg(f) - 4).clamp(0, 11) * (gh - 2) / 11;
+        let yf = |f: u32| gy + gh - u / 2 - (lg(f) - 4).clamp(0, 11) * (gh - u) / 11;
         let (y0, y1) = (yf(snd.freq), yf(if snd.to == 0 { snd.freq } else { snd.to }));
         let mut p = haiku_engine::raster::Path::new();
-        p.move_to((main.x + u) as f32, y0 as f32);
-        p.line_to((main.x + u + gw) as f32, y1 as f32);
+        p.move_to((main.x + u * 2) as f32, y0 as f32);
+        p.line_to((main.x + gw) as f32, y1 as f32);
         let mut o = haiku_engine::raster::Path::new();
         p.stroke_into(&mut o, (u / 4).max(2) as f32);
         o.fill(s, ACCENT, 255);
-        label(s, main.x + u, hint_y, rh, fs * 9 / 10, "Su/Giù campo · Sinistra/Destra cambia (e ascolta) · Invio ascolta · Esc chiude", MUTED);
     }
 }
 
 fn draw_grid<S: Surface + ?Sized>(s: &mut S, pn: &Panel, song: &Song, l: &Layout, a: Rect) {
     let (u, fs, rh) = (l.u, l.fs * 9 / 10, l.rh * 4 / 5);
     let numw = u * 3;
-    let colw = ((a.w - numw) / song.tracks.len().max(1) as i32).min(u * 7);
+    let colw = ((a.w - numw) / song.tracks.len().max(1) as i32).min(u * 8);
     let rows = ((a.h - rh) / rh).max(1) as usize;
     let tr: Vec<Vec<&str>> = song.tracks.iter().map(|t| t.notes.split_whitespace().collect()).collect();
     let len = tr.iter().map(|t| t.len()).max().unwrap_or(0);
     let top = if pn.step < rows / 2 { 0 } else { (pn.step - rows / 2).min(len.saturating_sub(rows)) };
     for (i, t) in song.tracks.iter().enumerate() {
         let x = a.x + numw + i as i32 * colw;
-        label(s, x + u / 3, a.y, rh, fs, &format!("{} {}", format::wave_text(t.wave), t.vol), if pn.grid && i == pn.track { TEXT } else { MUTED });
+        label(s, Rect::new(x + u / 3, a.y, colw - u / 2, rh), fs, &format!("{} {}", wave_name(t.wave), t.vol), if pn.grid && i == pn.track { TEXT } else { MUTED });
     }
     for r in 0..rows.min(len.saturating_sub(top)) {
         let st = top + r;
@@ -454,11 +529,12 @@ fn draw_grid<S: Surface + ?Sized>(s: &mut S, pn: &Panel, song: &Song, l: &Layout
         if st % 16 == 0 {
             s.fill_rect(a.x, y, numw + colw * song.tracks.len() as i32, 1, LINE);
         }
-        label(s, a.x, y, rh, fs * 4 / 5, &format!("{st}"), DIM);
+        label(s, Rect::new(a.x, y, numw, rh), fs * 4 / 5, &format!("{st}"), DIM);
         for (i, t) in tr.iter().enumerate() {
             let x = a.x + numw + i as i32 * colw;
             if pn.grid && i == pn.track && st == pn.step {
-                round_rect(s, x, y, colw - u / 4, rh, u / 4, SEL, 255);
+                rr(s, Rect::new(x, y, colw - u / 4, rh), u / 4, SEL);
+                outline(s, Rect::new(x, y, colw - u / 4, rh), u / 4, 1.2, ACCENT);
             }
             // Le tracce più corte ricominciano: la ripetizione si vede in grigio.
             let (w, again) = match t.get(st) {
@@ -471,9 +547,10 @@ fn draw_grid<S: Surface + ?Sized>(s: &mut S, pn: &Panel, song: &Song, l: &Layout
                 "-" => ("|", if again { DIM } else { MUTED }),
                 n => (n, if again { MUTED } else { TEXT }),
             };
-            label(s, x + u / 3, y, rh, fs, txt, c);
+            label(s, Rect::new(x + u / 3, y, colw - u / 2, rh), fs, txt, c);
         }
     }
+    scrollbar(s, Rect::new(a.x, a.y + rh, numw + colw * song.tracks.len() as i32 + u / 2, rows as i32 * rh), u, top, rows, len);
 }
 
 #[cfg(test)]

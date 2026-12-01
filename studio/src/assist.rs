@@ -389,15 +389,7 @@ pub fn wheel(ed: &mut Editor, dy: i32) {
 
 // ------------------------------------------------------------------ disegno
 
-const PANEL: u32 = 0x202128;
-const FIELD: u32 = 0x2A2C33;
-const SEL: u32 = 0x27375A;
-const TEXT: u32 = 0xE6E8EE;
-const MUTED: u32 = 0x8A90A0;
-const DIM: u32 = 0x5C6170;
-const ACCENT: u32 = 0x5B8CFF;
-const RED: u32 = 0xE5534B;
-const GREEN: u32 = 0x34B36F;
+use crate::theme::{hints, icon, scrollbar, ACCENT, DIM, FIELD, GREEN, MUTED, POP as PANEL, RED, SEL, SOFT, TEXT};
 
 fn line<S: Surface + ?Sized>(s: &mut S, r: Rect, fs: i32, t: &str, c: u32) {
     if r.w <= 0 {
@@ -457,7 +449,8 @@ pub fn draw<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
         (Mode::Nl, _) => ("Scrivi in italiano".into(), "Ctrl+G elenco".into()),
         _ => ("Crea".into(), "Ctrl+L scrivi in italiano".into()),
     };
-    line(s, g.title, fs * 6 / 5, &title, TEXT);
+    icon(s, Rect::new(g.title.x, g.title.y, g.title.h, g.title.h), if a.mode == Mode::Nl { "pencil" } else { "+" }, ACCENT);
+    line(s, Rect::new(g.title.x + g.title.h + u / 3, g.title.y, g.title.w - g.title.h, g.title.h), fs * 6 / 5, &title, TEXT);
     let sw = text_w(fs * 9 / 10, &step);
     line(s, Rect::new(g.title.x + g.title.w - sw, g.title.y, sw, g.title.h), fs * 9 / 10, &step, MUTED);
     // Domanda (procedura) sopra la riga di testo.
@@ -523,11 +516,12 @@ pub fn draw<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
             round_rect(s, r.x, r.y + 1, r.w, r.h - 2, u / 3, SEL, 255);
         }
         let nw = if note.is_empty() { 0 } else { text_w(fs * 8 / 10, note) + u };
-        line(s, Rect::new(r.x + u / 2, r.y, r.w - u - nw, r.h), fs, label, if on { TEXT } else if a.mode == Mode::Nl { MUTED } else { 0xC4C8D2 });
+        line(s, Rect::new(r.x + u / 2, r.y, r.w - u - nw, r.h), fs, label, if on { TEXT } else if a.mode == Mode::Nl { MUTED } else { SOFT });
         if nw > 0 {
             line(s, Rect::new(r.x + r.w - nw, r.y, nw - u / 2, r.h), fs * 8 / 10, note, DIM);
         }
     }
+    scrollbar(s, Rect::new(list.x, list.y, list.w + u / 2, rows as i32 * rh), u, top, rows, items.len());
     // A destra: descrizione, anteprima, esito.
     round_rect(s, right.x, right.y, right.w, right.h, u / 3, 0x1A1B20, 255);
     let inner = Rect::new(right.x + u / 2, right.y + u / 3, right.w - u, right.h - 2 * (u / 3));
@@ -603,15 +597,15 @@ pub fn draw<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
     }
     // Piede: tasti.
     let hint = match a.mode {
-        Mode::List => "Scrivi per cercare · Su/Giù scegli · Invio apri · Esc chiudi · Ctrl+Z annulla",
-        Mode::Nl => "Invio esegue · Esc chiudi · Ctrl+Z annulla l'ultima modifica",
+        Mode::List => "Scrivi|per cercare · ↑↓|scegli · Invio|apri · Esc|chiudi · Ctrl+L|scrivi in italiano · Ctrl+Z|annulla",
+        Mode::Nl => "Invio|esegue · Esc|chiudi · Ctrl+G|elenco · Ctrl+Z|annulla l'ultima modifica",
         Mode::Wiz => match a.wiz.as_ref().and_then(|w| w.ask()).map(|x| x.q) {
-            Some(Q::List(_)) => "Tab aggiunge la scelta · Invio conferma · Esc indietro",
-            Some(Q::Choice(_) | Q::YesNo) => "Su/Giù o scrivi per scegliere · Invio conferma · Esc indietro",
-            _ => "Invio = va bene così · Esc indietro",
+            Some(Q::List(_)) => "Tab|aggiunge la scelta · Invio|conferma · Esc|indietro",
+            Some(Q::Choice(_) | Q::YesNo) => "↑↓|scegli · Invio|conferma · Esc|indietro",
+            _ => "Invio|va bene così · Esc|indietro",
         },
     };
-    line(s, g.foot, fs * 9 / 10, hint, MUTED);
+    hints(s, g.foot, fs * 9 / 10, u, hint);
 }
 
 #[cfg(test)]

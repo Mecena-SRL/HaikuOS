@@ -116,7 +116,9 @@ pub const OBJS: [(&str, &str); 6] = [
 ];
 
 /// Sezioni del database: nome e tipo di voce.
-pub const SECTIONS: [(&str, &str); 8] = [
+/// Le prime 8 sono storiche (gli indici restano); l'ordine sullo schermo e quali mostrare
+/// li decide `dbx`.
+pub const SECTIONS: [(&str, &str); 17] = [
     ("Classi", "class"),
     ("Personaggi", "actor"),
     ("Oggetti", "item"),
@@ -125,6 +127,15 @@ pub const SECTIONS: [(&str, &str); 8] = [
     ("Gruppi", "troop"),
     ("Aspetti", "look"),
     ("Gioco", "game"),
+    ("Creature", "creature"),
+    ("Allenatori", "trainer"),
+    ("Elementi", "element"),
+    ("Kart", "kart"),
+    ("Piste", "track"),
+    ("Coppe", "cup"),
+    ("Edifici", "building"),
+    ("Unità", "unit"),
+    ("Scenari", "sim"),
 ];
 
 /// Tipi di documento della scheda Storia.
@@ -214,6 +225,10 @@ pub enum Op {
     Grab,
     /// Apre il pannello Crea (procedure guidate e frasi in italiano).
     Crea,
+    /// Apre o chiude il pannello Suoni.
+    Suoni,
+    /// Mostra o nasconde le sezioni del database che il gioco non usa.
+    AllSec,
 }
 
 /// Riferimento a un'altra voce del progetto (per i campi a scelta).
@@ -228,6 +243,8 @@ pub enum Rk {
     Look,
     /// Solo gli aspetti preset.
     Base,
+    Element,
+    Creature,
 }
 
 /// Tipo di campo di un modulo.
@@ -356,7 +373,7 @@ fn spec(kind: &str) -> &'static [Fd] {
         "look" => LOOK_F,
         "game" => GAME_F,
         "map" => MAP_F,
-        _ => DOC_F,
+        k => crate::dbx::spec(k).unwrap_or(DOC_F),
     }
 }
 
@@ -785,7 +802,7 @@ pub fn ids(p: &Project, kind: &str) -> Vec<(String, String)> {
         "event" => ls!(p.events, id),
         "cutscene" => ls!(p.cutscenes, id),
         "game" => vec![(String::new(), p.game.title.clone())],
-        _ => Vec::new(),
+        k => crate::dbx::ids(p, k),
     }
 }
 
@@ -799,6 +816,8 @@ pub fn ref_opts(p: &Project, r: Rk) -> Vec<String> {
         Rk::Item => "item",
         Rk::Class => "class",
         Rk::Look | Rk::Base => "look",
+        Rk::Element => "element",
+        Rk::Creature => "creature",
     };
     let mut v: Vec<String> = Vec::new();
     if matches!(r, Rk::Look | Rk::Base) {
@@ -879,7 +898,9 @@ pub struct Editor {
     pub map: usize,
     /// Sezione del database e voce scelta per sezione.
     pub sec: usize,
-    pub dbsel: [usize; 8],
+    pub dbsel: [usize; 17],
+    /// Mostra anche le sezioni del database che il gioco non usa.
+    pub all_sec: bool,
     pub actor: usize,
     pub doc: usize,
     /// Evento scelto: prima gli eventi, poi le cutscene.
@@ -936,7 +957,8 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(proj: Project) -> Editor {
-        let db = format::parse(presets::DATABASE).unwrap_or_default();
+        let mut db = format::parse(presets::DATABASE).unwrap_or_default();
+        let _ = format::merge(&mut db, &crate::dbx::presets_src());
         let tpl = presets::MAPS
             .iter()
             .filter_map(|(n, _)| format::parse(&presets::map_template(n, n)?).ok()?.maps.pop())
@@ -951,7 +973,8 @@ impl Editor {
             h: 800,
             map: 0,
             sec: 0,
-            dbsel: [0; 8],
+            dbsel: [0; 17],
+            all_sec: false,
             actor: 0,
             doc: 0,
             ev: 0,
@@ -993,6 +1016,7 @@ impl Editor {
         };
         let start = find(&e.proj.maps, &e.proj.game.start.map).unwrap_or(0);
         e.open_map(start);
+        e.sec = crate::dbx::visible(&e)[0];
         e
     }
 
@@ -1343,7 +1367,14 @@ impl Editor {
                 .enumerate()
                 .map(|(i, &ch)| Row { swatch: ch, ..row(&self.tile_name(ch), core::str::from_utf8(&[ch]).unwrap_or(""), 0, Some(i)) })
                 .collect(),
-            Tab::Database => ids(p, SECTIONS[self.sec].1).iter().enumerate().map(|(i, (id, nm))| row(if nm.is_empty() { id } else { nm }, id, 0, Some(i))).collect(),
+            Tab::Database => ids(p, SECTIONS[self.sec].1)
+                .iter()
+                .enumerate()
+                .map(|(i, (id, nm))| {
+                    let same = nm.is_empty() || nm.to_lowercase().replace(' ', "_") == *id;
+                    row(if nm.is_empty() { id } else { nm }, if same { "" } else { id }, 0, Some(i))
+                })
+                .collect(),
             Tab::Bibbia => p.actors.iter().enumerate().map(|(i, a)| row(&a.name, p.class(&a.class).map(|c| c.name.as_str()).unwrap_or(""), 0, Some(i))).collect(),
             Tab::Storia => {
                 let mut v = Vec::new();
@@ -1368,16 +1399,26 @@ impl Editor {
             }
             Tab::Preset => preset_names().iter().enumerate().map(|(i, (n, _))| row(n, "", 0, Some(i))).collect(),
             Tab::Gioca => {
-                let c = |l: &str, n: usize| row(l, &n.to_string(), 0, None);
-                vec![
-                    c("Mappe", p.maps.len()),
-                    c("Personaggi", p.actors.len()),
-                    c("Oggetti", p.items.len()),
-                    c("Nemici", p.enemies.len()),
-                    c("Eventi", p.events.len()),
-                    c("Cutscene", p.cutscenes.len()),
-                    c("Documenti", p.docs.len()),
-                ]
+                // Solo ciò che il gioco ha: un gioco di corse non mostra "Nemici 0".
+                let all = [
+                    ("Mappe", p.maps.len()),
+                    ("Personaggi", p.actors.len()),
+                    ("Oggetti", p.items.len()),
+                    ("Nemici", p.enemies.len()),
+                    ("Creature", p.creatures.len()),
+                    ("Allenatori", p.trainers.len()),
+                    ("Kart", p.race.karts.len()),
+                    ("Piste", p.race.tracks.len()),
+                    ("Coppe", p.race.cups.len()),
+                    ("Edifici", p.simdb.buildings.len()),
+                    ("Unità", p.simdb.units.len()),
+                    ("Scenari", p.simdb.sims.len()),
+                    ("Eventi", p.events.len()),
+                    ("Cutscene", p.cutscenes.len()),
+                    ("Documenti", p.docs.len()),
+                    ("Suoni", p.sounds.len() + p.songs.len()),
+                ];
+                all.iter().filter(|(_, n)| *n > 0).map(|(l, n)| row(l, &n.to_string(), 0, None)).collect()
             }
         }
     }
@@ -1538,6 +1579,9 @@ impl Editor {
                     ("#h", Some(m)) => m.h.to_string(),
                     _ => toks.get(fd.k, fd.d),
                 };
+                if crate::dbx::skip(p, fd, &val) {
+                    continue;
+                }
                 v.push(Field { label: fd.l.into(), t: fd.t, v: val, line, key: fd.k });
             }
             if self.tab == Tab::Bibbia {
@@ -1610,9 +1654,13 @@ impl Editor {
             }
             Tab::Gioca => {
                 let g = &p.game;
-                v.push(Field::new("Partenza", K::Info, &format::loc(&g.start)));
-                v.push(Field::new("Battaglia", K::Info, if g.battle == BattleKind::Atb { "Tempo attivo" } else { "A turni" }));
-                v.push(Field::new("Gruppo", K::Info, &g.party.join(", ")));
+                v.push(Field::new("Partenza", K::Info, &ui::place(p, &g.start)));
+                if !p.enemies.is_empty() || !p.creatures.is_empty() {
+                    v.push(Field::new("Battaglia", K::Info, if g.battle == BattleKind::Atb { "Tempo attivo" } else { "A turni" }));
+                }
+                let party: Vec<&str> = g.party.iter().map(|a| p.actor(a).map(|x| x.name.as_str()).unwrap_or(a)).collect();
+                v.push(Field::new("Gruppo", K::Info, &party.join(", ")));
+                v.push(Field::new("Stile", K::Info, crate::style::NAMES.get(g.style as usize).map_or("", |n| n.1)));
             }
             _ => {}
         }
@@ -1880,6 +1928,8 @@ impl Editor {
     pub fn run(&mut self, op: Op) -> Option<Request> {
         match op {
             Op::Crea => crate::assist::open(self, crate::assist::Mode::List),
+            Op::Suoni => crate::sounds::toggle(self),
+            Op::AllSec => crate::dbx::toggle_all(self),
             Op::Save => {
                 self.commit();
                 return Some(Request::Save);
@@ -1990,7 +2040,13 @@ impl Editor {
         if kind == "game" || !self.commit() {
             return;
         }
-        let Some((_, base, tpl)) = NEW.iter().find(|(k, _, _)| *k == kind) else { return };
+        let (base, tpl) = match NEW.iter().find(|(k, _, _)| *k == kind) {
+            Some((_, b, t)) => (*b, String::from(*t)),
+            None => match crate::dbx::new_tpl(&self.proj, kind) {
+                Some(x) => x,
+                None => return,
+            },
+        };
         let id = fresh(&self.proj, kind, base);
         let dk = self.proj.docs.get(self.doc).map(|d| d.kind.clone()).unwrap_or_else(|| "note".into());
         if self.merge(&tpl.replace("{id}", &id).replace("{kind}", &dk)) {
@@ -2296,7 +2352,7 @@ impl Editor {
             EdKey::End => self.side_step(100_000),
             EdKey::Left | EdKey::Right if self.tab == Tab::Database => {
                 let d = if k == EdKey::Left { 7 } else { 1 };
-                self.run(Op::Sec(((self.sec + d) % 8) as u8));
+                self.run(Op::Sec(crate::dbx::step(self, if d == 1 { 1 } else { -1 }) as u8));
             }
             EdKey::Enter => match self.tab {
                 Tab::Mondo => return self.run(Op::Open),
