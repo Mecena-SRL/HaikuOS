@@ -68,6 +68,13 @@ pub fn write_sector_on(slave: bool, lba: u32, buf: &[u8; 512]) -> bool {
 
 /// IDENTIFY: numero di settori LBA28 del disco, `None` se assente.
 pub fn sectors(slave: bool) -> Option<u32> {
+    let id = identify(slave)?;
+    let n = u16::from_le_bytes([id[120], id[121]]) as u32 | (u16::from_le_bytes([id[122], id[123]]) as u32) << 16;
+    if n == 0 { None } else { Some(n) }
+}
+
+/// IDENTIFY DEVICE grezzo (512 byte), `None` se il disco è assente. Decodifica: `haiku_blk::ata`.
+pub fn identify(slave: bool) -> Option<[u8; 512]> {
     unsafe {
         outb(0x1F6, if slave { 0xB0 } else { 0xA0 });
         for _ in 0..4 {
@@ -85,12 +92,13 @@ pub fn sectors(slave: bool) -> Option<u32> {
         if !wait(true) {
             return None;
         }
-        let mut id = [0u16; 256];
-        for w in id.iter_mut() {
-            *w = inw(DATA);
+        let mut id = [0u8; 512];
+        for i in 0..256 {
+            let w = inw(DATA);
+            id[2 * i] = w as u8;
+            id[2 * i + 1] = (w >> 8) as u8;
         }
-        let n = id[60] as u32 | (id[61] as u32) << 16;
-        if n == 0 { None } else { Some(n) }
+        Some(id)
     }
 }
 
