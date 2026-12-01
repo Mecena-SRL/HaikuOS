@@ -12,11 +12,13 @@ pub mod check;
 pub mod editor;
 pub mod format;
 pub mod model;
+pub mod nl;
 pub mod play;
 pub mod presets;
 pub mod script;
 pub mod ui;
 pub mod view;
+pub mod wizard;
 
 #[cfg(feature = "host")]
 pub mod json;
