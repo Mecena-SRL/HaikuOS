@@ -142,23 +142,41 @@ impl Fb {
         }
         for py in y.max(0)..(y + h).min(self.h) {
             let p = (self.back + (py as usize * self.w as usize + x0 as usize) * 4) as *mut u32;
-            // Buffer di lavoro in RAM (non MMIO): scrittura normale, LLVM la vettorizza.
-            unsafe { core::slice::from_raw_parts_mut(p, (x1 - x0) as usize).fill(c) }
+            // Buffer di lavoro in RAM (non MMIO): variante scelta dal profilo macchina.
+            crate::profile::fill(unsafe { core::slice::from_raw_parts_mut(p, (x1 - x0) as usize) }, c)
         }
     }
 
+    /// Formato a 32 bit con canali standard (B, G, R): si copia senza conversione.
+    pub fn std32(&self) -> bool {
+        self.bpp == 32 && self.rgb == [16, 8, 8, 8, 0, 8]
+    }
+
     /// Copia il buffer di lavoro sulla scheda video in un solo passo (niente sfarfallio).
+    /// La variante di copia la sceglie il profilo macchina, che riceve il costo misurato.
     pub fn flush(&self) {
+        match crate::profile::blit_pick() {
+            Some(v) => {
+                let t0 = crate::timer::cycles();
+                self.flush_with(v);
+                crate::profile::blit_report(v, crate::timer::cycles() - t0);
+            }
+            None => self.flush_with(0),
+        }
+    }
+
+    /// Copia con una variante precisa di `blit` (vedi profile.rs). Solo il formato 32 bit
+    /// standard usa le varianti; gli altri formati convertono pixel per pixel.
+    pub fn flush_with(&self, v: u8) {
         let (w, h) = (self.w as usize, self.h as usize);
         let nb = (self.bpp + 7) / 8;
-        // Percorso veloce: 32 bit con canali standard (B, G, R).
-        let std32 = self.bpp == 32 && self.rgb == [16, 8, 8, 8, 0, 8];
+        let std32 = self.std32();
         unsafe {
             for y in 0..h {
                 let src = (self.back + y * w * 4) as *const u32;
                 let dst = self.base + y * self.pitch;
                 if std32 {
-                    core::ptr::copy_nonoverlapping(src, dst as *mut u32, w);
+                    crate::profile::blit_row(v, dst as *mut u32, src, w);
                     continue;
                 }
                 for x in 0..w {
@@ -170,6 +188,16 @@ impl Fb {
                 }
             }
         }
+    }
+
+    /// Verifica una copia: prima, ultima e riga centrale della scheda uguali al buffer di lavoro.
+    pub fn rows_match(&self) -> bool {
+        let (w, h) = (self.w as usize, self.h as usize);
+        [0, h / 2, h.saturating_sub(1)].iter().all(|&y| (0..w).all(|x| unsafe {
+            let a = core::ptr::read_volatile((self.back as *const u32).add(y * w + x));
+            let b = core::ptr::read_volatile(((self.base + y * self.pitch) as *const u32).add(x));
+            a == b
+        }))
     }
 }
 

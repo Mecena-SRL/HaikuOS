@@ -54,6 +54,11 @@ pub fn init() -> u32 {
     (hz / 1_000_000) as u32
 }
 
+/// Cicli TSC grezzi, per misurare il costo di un'operazione (profilo macchina).
+pub fn cycles() -> u64 {
+    rdtsc()
+}
+
 /// Microsecondi dall'avvio del TSC (u64: non si azzera per ore).
 pub fn now_us() -> u64 {
     let hz = unsafe { TSC_HZ } as u128;

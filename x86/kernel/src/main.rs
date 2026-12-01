@@ -21,6 +21,7 @@ mod timer;
 mod storage;
 mod idt;
 mod drivers;
+mod profile;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -114,6 +115,8 @@ pub extern "C" fn kmain() -> ! {
     if let Some(f) = &fbo {
         splash(f, 0, "AVVIO IN CORSO");
     }
+    // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
+    profile::init(fbo.as_ref(), cpu_mhz);
 
     let disk = boot.disk;
     if !disk {
