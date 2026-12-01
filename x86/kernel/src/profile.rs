@@ -17,7 +17,7 @@ use haiku_profile::tune::{KnobId, Tuner};
 
 use crate::console::{put_dec, puts};
 use crate::storage::{Storage, PROFILE};
-use crate::{fb, mem, pci, timer};
+use crate::{blkdev, fb, mem, pci, timer};
 
 /// Una scelta su 32 prova un'altra variante, se ci sono gettoni.
 const EXPLORE_EVERY: u32 = 32;
@@ -203,13 +203,15 @@ fn put_hex16(v: u16) {
 pub fn init(f: Option<&fb::Fb>, cpu_mhz: u32) {
     let hw = discover();
     let s = st();
-    s.fp = hw.fingerprint();
+    // Dischi con manopole (NVMe, AHCI): identità nell'impronta, manopole prima del caricamento.
+    s.fp = blkdev::fingerprint(hw.fingerprint());
     s.grant = cpu_mhz as u64 * 1_000_000 / 50;
     s.t.grant(s.grant);
     if f.is_some_and(|f| f.std32()) {
         s.blit = s.t.add("blit", 3).ok();
     }
     s.fill = s.t.add("fill", 3).ok();
+    blkdev::knobs(&mut s.t);
     puts("[profilo] impronta ");
     put_hex16((s.fp >> 16) as u16);
     put_hex16(s.fp as u16);
@@ -247,8 +249,11 @@ pub fn init(f: Option<&fb::Fb>, cpu_mhz: u32) {
             let c = s.t.calibrate(id, budget, |v| measure(&base, || fill_check(v)));
             log_calib("fill", c, &["slice fill", "rep stosd", "rep stosq"]);
         }
+        // Storage: 1 s di letture verificate per manopola, solo nell'area di prova.
+        blkdev::calibrate(&mut s.t, 1_000_000);
         save(s);
     }
+    blkdev::apply(&s.t);
     let p = place(Intent::Interactive, &hw, false);
     puts("[profilo] intento interattivo: core ");
     puts(match p.class {

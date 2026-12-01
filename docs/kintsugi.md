@@ -1,6 +1,6 @@
 # Kintsugi: il file system di HaikuOS
 
-Stato: implementato in `kintsugi/` (crate `no_std` + `alloc`), testato sull'host e avviato nel kernel x86-64 in QEMU. Data: 2026-12-01.
+Stato: implementato in `kintsugi/` (crate `no_std` + `alloc`), testato sull'host e avviato nel kernel x86-64 in QEMU. Formato su disco versione 2. Data: 2026-12-01.
 Il nome viene dall'arte giapponese di riparare la ceramica con l'oro: il file system trova i propri danni e li ripara.
 
 ## 1. Obiettivo
@@ -63,6 +63,14 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Invio incrementale che salta i sottoalberi con impronta uguale | ZFS send | Costo proporzionale alle modifiche |
 | Record da 64 KiB, buchi per i record di zeri, file piccoli inline nella foglia | ZFS, Btrfs | Meno spazio e meno I/O |
 | Test di crash a ogni scrittura con cache volatile simulata (scritture perse, riordinate, strappate) | CrashMonkey | Prova empirica dell'atomicità |
+| Stripe a larghezza variabile per blocco, sempre nuove | ZFS RAIDZ, bcachefs erasure coding | Nessun write hole, nessun read-modify-write, dischi di taglie diverse |
+| Reed-Solomon con matrice di Cauchy su GF(2^8) | Codici MDS classici | Parità da 1 a 3 con lo stesso codice |
+| Ricostruzione combinatoria guidata dall'impronta | ZFS RAIDZ | Trova la colonna che mente anche senza errori di I/O |
+| Tabella di rilocazione (indirizzo + nascita → posizione nuova) | ZFS device removal (indirect vdev) | Spostare blocchi condivisi con snapshot senza riscriverli; la nascita nella chiave permette di riusare lo spazio liberato |
+| Classi di disco, cache di scrittura veloce, mover in background | bcachefs (foreground/background/promote target) | SSD e HDD insieme in un solo pool |
+| Lettura preferita dalla copia veloce | md RAID "write-mostly" | Il mirror HDD + SSD va alla velocità dell'SSD |
+| Argon2id | RFC 9106, vincitore della Password Hashing Competition | Attacchi a dizionario costosi in memoria |
+| BLAKE3 a 4 corsie SIMD, lavoro dei record su più thread | Progetto BLAKE3 | Throughput che scala con i core |
 
 ### Cosa abbiamo scartato e perché
 
@@ -89,8 +97,8 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
   - il puntatore all'albero meta;
   - per ogni dispositivo: la taglia e la radice della space map;
   - un BLAKE3 di sé stesso.
-- **Puntatore di blocco (112 byte).**
-  - Indirizzi: 3 DVA (dispositivo, blocco) e il numero di copie.
+- **Puntatore di blocco (da 95 a 158 byte).**
+  - Indirizzi: da 1 a 8 DVA (dispositivo, blocco): le copie di un mirror o le colonne di una stripe; numero di colonne di parità.
   - Dimensioni: blocchi fisici, byte logici, byte memorizzati, prefisso in chiaro.
   - Txg di nascita.
   - Tipo, livello, compressione, cifratura.
@@ -109,6 +117,9 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | attributo esteso | `(ino, 13, hash nome)` |
 | contatore di riferimenti | `(0, 20, blocco)` |
 | deduplica | `(0, 21, impronta)` |
+
+- **Albero meta, rilocazione.** Chiave `(2^63 | nascita, 3, DVA)`, valore: posizione attuale. Serve a spostare blocchi condivisi con snapshot immutabili senza riscriverli: rimozione e riduzione dei dischi, tiering.
+- **Superblocco v2.** Per ogni disco: taglia usata, GUID, radice della space map, classe (veloce/lento), stato (rimosso).
 
 ### Transazione
 
@@ -141,29 +152,58 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Rilevamento delle scritture mal indirizzate | Fatto | `misdirected_write_detected` |
 | Verifica completa in linea (fsck) | Fatto | dopo ogni test |
 | Invio e ricezione, completo e incrementale, autenticato | Fatto | `send_receive_incremental` |
-| Primitive (BLAKE3, XChaCha20) | Fatto | vettori dell'implementazione ufficiale BLAKE3 e di libsodium |
+| Primitive (BLAKE3 portabile e SSE2, XChaCha20, BLAKE2b, Argon2id) | Fatto | vettori dell'implementazione ufficiale BLAKE3, di libsodium, di phc-winner-argon2 e di RFC 9106 |
+| RAID a stripe Reed-Solomon (parità 1, 2, 3) senza write hole, su dischi di taglie diverse | Fatto | `raid5_raid6_survive_failures_and_bitrot`, `raid_replace_failed_disk`, `reed_solomon_math` |
+| Ricostruzione combinatoria: la colonna che mente si trova con l'impronta e si ripara | Fatto | come sopra |
+| Rimozione di un disco a caldo (anche con snapshot) | Fatto | `remove_device_online_with_snapshots` |
+| Riduzione e ingrandimento di un disco a caldo | Fatto | `shrink_and_grow_device_online`, `failed_shrink_then_grow_keeps_data` |
+| Tiering SSD/HDD: metadati e file piccoli sul veloce, cache di scrittura, discesa dei dati freddi e salita di quelli caldi | Fatto | `tiering_ssd_hdd` |
+| Mirror HDD + SSD con letture dall'SSD | Fatto | `mirror_hdd_with_two_ssds_reads_from_ssd` |
+| TRIM automatico (dopo la quarantena) e manuale | Fatto | `trim_frees_blocks_on_ssd` |
+| Passphrase con Argon2id (parametri salvati per dataset) | Fatto | `encryption` |
+| Lavoro parallelo: trasformazione dei record al commit, verifica e decodifica in lettura | Fatto | `tests/model.rs` con 4 thread |
+| Crash durante RAID, tiering e resize su più dischi | Fatto | `crash_during_raid_tiering_and_resize` |
 | Avvio nel kernel x86-64 (ATA slave, QEMU) | Fatto | `x86/scripts/test-qemu.sh`: contatore di avvii persistente |
 
-Test a modello: 40.000 operazioni casuali (scrittura, sovrascrittura parziale, troncamento, cancellazione, rename tra cartelle, reflink, snapshot, distruzione, rimontaggio) confrontate con una mappa in memoria. La verifica completa riporta 0 blocchi persi e 0 errori.
+Test a modello:
+
+- `tests/model.rs`: 30.000 operazioni casuali (scrittura, sovrascrittura parziale, troncamento, cancellazione, rename tra cartelle, reflink, snapshot, distruzione, rimontaggio) con 4 thread, confrontate con una mappa in memoria.
+- `random_ops_raid_tiering_resize`: 2 SSD e 3 HDD di taglie diverse, un dataset RAID6 e uno mirror; scritture e cancellazioni miste a tiering, resize, rimozione di un disco, scrub, TRIM e rimontaggi. Provato con 8 semi fino a 15.000 passi; alla fine muoiono un SSD e un HDD insieme e tutto resta leggibile.
+
+La verifica completa riporta sempre 0 blocchi persi e 0 errori.
+
+### Bug trovati dai test (e corretti)
+
+- **Chiave di rilocazione.** Era solo l'indirizzo originale: un blocco nuovo nello stesso posto veniva rediretto. Ora è indirizzo + nascita. L'albero di Merkle l'aveva rilevato (`Corrupt`), mai restituendo dati sbagliati.
+- **TRIM dopo la ricostruzione della space map.** Poteva cancellare un blocco riallocato. Ora il TRIM tocca solo blocchi ancora liberi e la ricostruzione svuota la quarantena del disco.
+- **Montaggio multi-disco dopo un crash.** Un disco senza il superblocco dell'ultima transazione era trattato come mancante. Ora un disco si riconosce dal suo superblocco più recente.
+- **Commit senza superblocco persistente.** Prima era considerato riuscito.
+- **Parità mai ricontrollata nello scrub.** Ora la stripe si ricostruisce in forma canonica e ogni colonna diversa si riscrive.
 
 ## 6. Prestazioni misurate
 
-Host Xeon a 2,3 GHz, un core, disco in RAM, BLAKE3 portabile senza SIMD (`cargo run --release -p kintsugi --example bench`):
+Host Xeon a 2,3 GHz con 4 core, disco in RAM, sei dischi da 512 MB (`cargo run --release -p kintsugi --features std --example bench`):
 
-| Configurazione | Scrittura | Lettura | File piccoli creati |
+| Configurazione | 1 thread: scrittura / lettura | 4 thread: scrittura / lettura | File piccoli creati |
 |---|---|---|---|
-| Semplice | 363 MB/s | 337 MB/s | 219.000/s |
-| Compresso | 232 MB/s | 374 MB/s | 231.000/s |
-| Cifrato + compresso | 156 MB/s | 193 MB/s | 253.000/s |
-| Mirror 2 copie | 300 MB/s | 421 MB/s | 265.000/s |
+| Semplice | 318 / 342 MB/s | 688 / 590 MB/s | 257.000/s |
+| Compresso | 240 / 306 MB/s | 578 / 611 MB/s | 253.000/s |
+| Cifrato + compresso | 152 / 184 MB/s | 465 / 392 MB/s | 203.000/s |
+| Mirror 2 copie | 299 / 358 MB/s | 399 / 564 MB/s | 249.000/s |
+| RAID6 (4+2) | 269 / 383 MB/s | 356 / 539 MB/s | 253.000/s |
 
-Sono costi della CPU, non del disco. Margini noti:
+- BLAKE3 con SSE2 a 4 corsie: 1024 MB/s per core (660 MB/s senza SIMD).
+- Argon2id predefinito (19 MiB, 2 passate): 30-40 ms per tentativo.
+- Sono costi della CPU, non del disco. Restano sequenziali: allocazione, codifica Reed-Solomon, inserimento nell'albero, copia nel disco in RAM.
 
-- BLAKE3 con SIMD e su più thread (l'algoritmo è un albero, quindi parallelo per costruzione);
-- compressione e cifratura dei record in parallelo;
+Margini noti:
+
+- AVX2/AVX-512 per BLAKE3 (serve rilevare la CPU all'avvio);
+- Reed-Solomon con tabelle SIMD;
+- commit concorrente di più dataset;
 - cache dei nodi con politica di sostituzione.
 
-Nel kernel in QEMU (ATA PIO, un settore per comando): montaggio, scrittura, commit e scrub in circa 90 ms. Con AHCI o NVMe a DMA il tempo dipenderà dal disco: **da misurare** su hardware reale.
+Nel kernel in QEMU (ATA PIO, un settore per comando): montaggio, scrittura, commit e scrub in circa 100 ms. Il kernel usa l'esecutore sequenziale finché non avvia gli altri core. Con AHCI o NVMe a DMA il tempo dipenderà dal disco: **da misurare** su hardware reale.
 
 ## 7. Supporti diversi
 
@@ -173,54 +213,75 @@ Nel kernel in QEMU (ATA PIO, un settore per comando): montaggio, scrittura, comm
   - la space map tocca pochi blocchi per commit.
 
   Non c'è un FTL nostro: lo fa il controller della scheda.
-- **SSD NVMe/SATA:** stesse proprietà.
-  - Da fare: TRIM dei blocchi liberati, usciti dalla quarantena.
+- **SSD NVMe/SATA:** stesse proprietà, più il TRIM automatico dei blocchi liberati appena escono dalla quarantena (`set_autotrim`), e `trim()` manuale come `fstrim`.
   - Da fare: indicazioni di posizionamento FDP o "stream" per separare metadati e dati.
 - **HDD:** il copy-on-write frammenta i file riscritti a caso. Rimedi:
   - record da 64 KiB;
   - allocazione in avanti;
   - da fare: deframmentazione in background con riscrittura dei record.
-- **HDD e SSD insieme:**
-  - Oggi le copie si distribuiscono per spazio libero.
-  - Il tiering (metadati e dati caldi su SSD, dati freddi su HDD, come bcachefs) è il primo passo della roadmap.
-  - Il "pareggio" che chiedevi c'è già: un disco grande e due piccoli con 2 copie usano tutto lo spazio. Il test `mixed_sizes...` lo prova con 96 + 48 + 48 MB.
+- **HDD e SSD insieme (tiering, come bcachefs):**
+  - La classe di un disco si deduce da sola (rotazionale = lento) o si imposta con `set_tier`.
+  - Metadati e file fino a 32 KiB vanno sempre sull'SSD.
+  - I dati grandi usano l'SSD come cache di scrittura finché è sotto l'85%.
+  - `maintain()`, da chiamare in background, porta i dati freddi sull'HDD fino al 70% e riporta sull'SSD quelli letti spesso.
+  - Con le copie, le letture usano prima la copia sull'SSD: l'HDD fa da ridondanza ("write-mostly").
+  - Il "pareggio": un HDD e due SSD che insieme lo pareggiano, con 2 copie. Si usa tutto lo spazio, si legge dagli SSD e si sopravvive alla morte dell'HDD (`mirror_hdd_with_two_ssds_reads_from_ssd`).
+- **RAID su dischi diversi:**
+  - Ogni stripe ha `k` colonne di dati e `m` di parità (1, 2 o 3), ognuna allocata sul disco con più spazio.
+  - Le taglie non devono essere uguali.
+  - I blocchi piccoli usano stripe più strette (`k` = blocchi del record), senza spreco.
+- **Ridimensionare e togliere dischi a caldo:**
+  - `resize_device` riduce o ingrandisce l'area usata di un disco: dopo un cambio di partizione si chiama e basta.
+  - `remove_device` svuota un disco e lo restituisce.
+  - Gli snapshot non vengono riscritti: i blocchi passano dalla tabella di rilocazione.
 
 ## 8. Roadmap
 
-Ordinata per beneficio diviso costo:
+Fatti in questa fase:
 
-1. **Tiering e cache SSD.** Una classe per dispositivo (veloce/lento). Metadati e piccoli file sul veloce; un promotore in background per i dati letti spesso.
-2. **TRIM e FDP/stream** per SSD e SD.
-3. **Erasure coding Reed-Solomon (RAID5/6) senza write hole.** Stripe sempre nuove, come bcachefs, con i checksum dei blocchi nel puntatore.
-4. **Rimozione di un disco e riduzione del pool.** I blocchi si spostano con una mappa di indirezione (ZFS device removal) o riscrivendo gli alberi.
-5. **Argon2id** al posto della derivazione semplificata della passphrase in `crypto.rs`.
-6. **Parallelismo:** BLAKE3 SIMD e multi-thread, pipeline di compressione e cifratura, commit concorrente dei dataset.
-7. **Quote, ACL NFSv4, nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
-8. **Integrazione:**
-   - driver AHCI e NVMe a DMA;
+- tiering SSD/HDD;
+- TRIM;
+- RAID Reed-Solomon senza write hole;
+- rimozione e ridimensionamento dei dischi;
+- Argon2id;
+- parallelismo con BLAKE3 SIMD.
+
+Prossimi, ordinati per beneficio diviso costo:
+
+1. **Integrazione nel sistema** (in corso):
+   - fatto: Kintsugi è il file system di sistema del kernel x86-64 (`x86/kernel/src/kfs.rs`). Monta tutti i dischi registrati come un pool unico e lo crea solo su dischi vuoti: un disco con dati sconosciuti non viene mai formattato (provato in QEMU con un disco casuale, rimasto identico). Impostazioni in `/sistema/impostazioni`, documenti della scrivania in `/documenti` (importati da HAIKUFS1 al primo avvio);
+   - driver AHCI e NVMe a DMA (ramo `claude/storage-atoms`, registro `blkdev`), poi l'adattatore `haiku_blk::Block` → `kintsugi::BlockDevice` con TRIM e rotazione (ATA IDENTIFY 169 e 217);
    - tabella GPT con partizioni Kintsugi;
-   - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero.
-9. **Bε-tree** (buffer nei nodi interni, BetrFS) per carichi con milioni di piccole scritture casuali.
-10. **ZNS:** allocazione per zone con append.
+   - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
+   - `maintain()` periodico in un microkernel di servizio.
+2. **Parallelismo nel kernel** (esecutore sui core secondari), AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset.
+3. **Restringere le stripe** riscrivendo i blocchi non condivisi, così che la rimozione di un disco da un RAID largo quanto il pool sia possibile (oggi è rifiutata se la ridondanza non si può mantenere).
+4. **Quote, ACL NFSv4, nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
+5. **FDP/stream e ZNS** (allocazione per zone con append).
+6. **Bε-tree** (buffer nei nodi interni, BetrFS) per carichi con milioni di piccole scritture casuali.
+7. **Deframmentazione in background** per HDD.
 
 ## 9. Limiti attuali, dichiarati
 
 - **Errori di I/O durante il commit:** lo stato in memoria non è più affidabile. Si rimonta, e il disco è sempre coerente.
 - **Rename:** controlla i cicli risalendo i genitori.
 - **Symlink:** `lookup` non li segue (`readlink` sì).
-- **Concorrenza:** un solo thread. Il pool non è `Sync`.
+- **Concorrenza:** le operazioni sul pool sono di un thread alla volta (il pool non è `Sync`). Al loro interno il lavoro pesante si divide sull'esecutore.
+- **Rimozione di un disco da un RAID largo quanto il pool:** rifiutata (`NoSpace`), come in ZFS. Prima si aggiunge un disco, poi si toglie quello vecchio.
+- **Tabella di rilocazione:** sta in memoria (circa 24 byte per blocco spostato). Si svuota da sola quando i blocchi spostati vengono riscritti o liberati.
+- **Manutenzione del tiering e riduzione dei dischi:** visitano tutti i puntatori (costo proporzionale ai metadati).
 - **Snapshot:** non si distrugge uno snapshot con cloni (`Busy`), né un file system con snapshot.
 - **Space map:** la bitmap in memoria costa 2 bit per blocco (64 MB di RAM per 1 TB di disco).
 - **Sale dei nomi dei dataset cifrati:** è sigillato con la chiave. I separatori dei nodi interni rivelano le impronte di alcuni nomi, che sono però indovinabili solo con la chiave.
-- **Passphrase:** derivazione memory-hard semplificata, da sostituire con Argon2id (passo 5).
 - **Prestazioni su hardware reale:** non misurate.
 
 ## 10. Come provarlo
 
 ```sh
-cargo test -p kintsugi                       # tutti i test (circa 35 s in debug)
+cargo test -p kintsugi                       # tutti i test (circa 90 s in debug)
+KINTSUGI_STORAGE_STEPS=15000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test storage random_ops
 KINTSUGI_CRASH_ROUNDS=600 cargo test --release -p kintsugi --test resilience crash
 KINTSUGI_MODEL_STEPS=40000 cargo test --release -p kintsugi --test model
-cargo run --release -p kintsugi --example bench
+cargo run --release -p kintsugi --features std --example bench
 cd x86 && bash scripts/build.sh && bash scripts/test-qemu.sh   # nel kernel, con disco dati
 ```

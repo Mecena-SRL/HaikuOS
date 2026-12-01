@@ -47,7 +47,12 @@ fn check(p: &mut Pool, fs: DsId, m: &BTreeMap<String, Vec<u8>>) {
 fn random_ops_against_model() {
     let disk = Shared::new(256 * 256);
     let mut p = Pool::format(vec![Box::new(disk.clone())], b"m").unwrap();
-    let fs = p.create_fs("w", FsOpts { props: Props { compress: true, dedup: true, copies: 1 }, ..Default::default() }).unwrap();
+    // Metà delle esecuzioni con thread veri: il commit e le letture parallele devono dare
+    // esattamente lo stesso risultato.
+    if std::env::var("KINTSUGI_SERIAL").is_err() {
+        p.set_executor(Box::new(kintsugi::par::Threads::new(4)));
+    }
+    let fs = p.create_fs("w", FsOpts { props: Props { compress: true, dedup: true, copies: 1, parity: 0 }, ..Default::default() }).unwrap();
     let mut r = Rnd(0xC0FFEE);
     let mut m: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let dirs = ["/", "/a", "/b", "/a/x", "/a/x/y"];
@@ -122,6 +127,7 @@ fn random_ops_against_model() {
                     p.sync().unwrap();
                     drop(p);
                     p = Pool::mount(vec![Some(Box::new(disk.clone()))], b"m").unwrap();
+                    p.set_executor(Box::new(kintsugi::par::Threads::new(3)));
                 }
             }
         }

@@ -80,3 +80,21 @@ fn lz_roundtrip_and_ratio() {
         let _ = lz::decompress(&junk, 1000);
     }
 }
+
+#[test]
+fn blake3_simd_and_scalar_paths_agree() {
+    // Pezzi di taglie diverse: alcuni attivano la via SIMD a 4 chunk, altri no.
+    let d = pat(300_000);
+    for step in [1usize, 63, 1000, 1024, 4096, 4097, 5000, 9000, 70_000] {
+        let mut h = blake3::Hasher::new();
+        for c in d.chunks(step) {
+            h.update(c);
+        }
+        assert_eq!(h.finalize(), blake3::hash(&d), "pezzi da {step}");
+        let mut k = blake3::Hasher::new_keyed(&[9; 32]);
+        for c in d.chunks(step) {
+            k.update(c);
+        }
+        assert_eq!(k.finalize(), blake3::keyed(&[9; 32], &d));
+    }
+}

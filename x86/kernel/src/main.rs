@@ -6,6 +6,7 @@ extern crate alloc;
 #[macro_use]
 mod console;
 mod chessmode;
+mod studiomode;
 mod ata;
 mod fb;
 mod input;
@@ -17,6 +18,7 @@ mod mem;
 mod io;
 mod pci;
 mod ahci;
+mod ac97;
 mod timer;
 mod storage;
 mod desk;
@@ -24,6 +26,8 @@ mod kfs;
 mod idt;
 mod drivers;
 mod profile;
+mod blkdev;
+mod nvme;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -68,6 +72,34 @@ pub extern "C" fn kmain() -> ! {
         core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
     }
     mem::init_heap();
+    {
+        let v = alloc::vec![7u8; 4096];
+        let ok = v.iter().all(|b| *b == 7);
+        drop(v);
+        if ok {
+            console::puts("[ok] heap: Vec da 4 KB allocato e liberato, byte liberi ");
+            console::put_dec(mem::heap_free() as u32);
+            console::puts("\n");
+        }
+    }
+    kprintln!("HaikuOS 0.1 - kernel x86-64 avviato in long mode");
+    kprintln!("[ok] seriale COM1 e VGA attivi");
+    // Driver hardware: pianificati e attivati con il contratto dei microkernel.
+    let boot = drivers::boot();
+    let cpu_mhz = boot.cpu_mhz;
+    console::puts("[ok] frame ");
+    console::put_dec(FRAME_US);
+    console::puts(" us\n");
+    let fbo = boot.fb;
+    if let Some(f) = &fbo {
+        splash(f, 0, "AVVIO IN CORSO");
+    }
+    // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
+    profile::init(fbo.as_ref(), cpu_mhz);
+    // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.
+    blkdev::selftest();
+    // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
+    kfs::boot();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
     let mut prefs_buf = [0u8; PREFS_LEN];
     let storage_ok = {
@@ -75,7 +107,15 @@ pub extern "C" fn kmain() -> ! {
         use storage::Storage;
         let mut d = storage::Disk;
         let mut b = [0u8; 512];
-        let n = d.load(&mut b);
+        // Le impostazioni stanno nel file system di sistema; senza, nel vecchio settore fisso.
+        let n = match kfs::read(kfs::PREFS) {
+            Some(v) => {
+                let n = v.len().min(b.len());
+                b[..n].copy_from_slice(&v[..n]);
+                n
+            }
+            None => d.load(&mut b),
+        };
         let (mut prefs, theme) = match Prefs::decode(&b[..n]) {
             Some(pt) => pt,
             None => {
@@ -89,37 +129,12 @@ pub extern "C" fn kmain() -> ! {
         };
         prefs.boots += 1;
         prefs.encode(theme, &mut prefs_buf);
-        let saved = d.save(&prefs_buf);
-        console::puts("[ok] storage: avvio n. ");
+        let saved = if kfs::ready() { kfs::write(kfs::PREFS, &prefs_buf) } else { d.save(&prefs_buf) };
+        console::puts(if kfs::ready() { "[ok] impostazioni su Kintsugi: avvio n. " } else { "[ok] storage: avvio n. " });
         console::put_dec(prefs.boots);
         console::puts(if saved { " salvato\n" } else { " NON salvato\n" });
         saved
     };
-    {
-        let v = alloc::vec![7u8; 4096];
-        let ok = v.iter().all(|b| *b == 7);
-        drop(v);
-        if ok {
-            console::puts("[ok] heap: Vec da 4 KB allocato e liberato, byte liberi ");
-            console::put_dec(mem::heap_free() as u32);
-            console::puts("\n");
-        }
-    }
-    kprintln!("HaikuOS 0.1 - kernel x86-64 avviato in long mode");
-    kprintln!("[ok] seriale COM1 e VGA attivi");
-    kfs::boot();
-    // Driver hardware: pianificati e attivati con il contratto dei microkernel.
-    let boot = drivers::boot();
-    let cpu_mhz = boot.cpu_mhz;
-    console::puts("[ok] frame ");
-    console::put_dec(FRAME_US);
-    console::puts(" us\n");
-    let fbo = boot.fb;
-    if let Some(f) = &fbo {
-        splash(f, 0, "AVVIO IN CORSO");
-    }
-    // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
-    profile::init(fbo.as_ref(), cpu_mhz);
 
     let disk = boot.disk;
     if !disk {
@@ -145,7 +160,13 @@ pub extern "C" fn kmain() -> ! {
             let mut shell = haiku_gui::Shell::new(&ICONS, lw, lh);
             splash(&f, 60, "CARICO DOCUMENTI");
             shell.docs = docs::load();
-            let files = if disk { fs::list() } else { &[] };
+            // Documenti dal file system di sistema; al primo avvio si importano da HAIKUFS1.
+            let boot_files = if disk { fs::list() } else { &[] };
+            if kfs::ready() && kfs::fresh() && !boot_files.is_empty() {
+                let n = kfs::import(boot_files);
+                kprintln!(&alloc::format!("[ok] Kintsugi: {} documenti importati da HAIKUFS1", n));
+            }
+            let files = if kfs::ready() { kfs::documents() } else { boot_files };
             shell.mount_files(files);
             shell.load_prefs(&prefs_buf);
             shell.sys = haiku_gui::settings::SysInfo {
@@ -169,6 +190,9 @@ pub extern "C" fn kmain() -> ! {
             let mut cards: Option<alloc::boxed::Box<napoletane::app::App>> = None;
             let mut cards_open = false;
             let mut cards_sig = (0u32, 0u8, false);
+            // Haiku Studio a schermo intero (F6). Lo stato resta tra un'apertura e l'altra.
+            let mut studio: Option<alloc::boxed::Box<studiomode::Studio>> = None;
+            let mut studio_open = false;
             let mut pointer = input::Pointer::new(f.w, f.h);
             let mut clock = (u8::MAX, u8::MAX);
             let mut clock_tz = u8::MAX;
@@ -186,6 +210,13 @@ pub extern "C" fn kmain() -> ! {
                     dirty = true;
                 }
                 let polled = ps2.poll().and_then(|e| match (game.as_mut(), chess.as_mut(), cards.as_mut()) {
+                    (None, None, _) if studio_open => {
+                        if studio.as_mut().is_some_and(|s| s.input(e)) {
+                            studio_open = false;
+                            dirty = true;
+                        }
+                        None
+                    }
                     (Some(g), _, _) => input::route_game(g, &mut pointer, e, f.w, f.h),
                     (None, Some(c), _) => {
                         if c.input(e) {
@@ -202,6 +233,15 @@ pub extern "C" fn kmain() -> ! {
                     _ => Some(e),
                 });
                 match polled {
+                    Some(input::Input::Studio) => {
+                        if game.is_none() && chess.is_none() && !cards_open {
+                            studio_open = true;
+                            if studio.is_none() {
+                                kprintln!("[ok] haiku studio aperto");
+                                studio = Some(studiomode::Studio::new(f.w, f.h));
+                            }
+                        }
+                    }
                     Some(input::Input::Cards) => {
                         if game.is_none() && chess.is_none() {
                             cards_open = !cards_open;
@@ -270,7 +310,7 @@ pub extern "C" fn kmain() -> ! {
                     use storage::Storage;
                     let mut b = [0u8; PREFS_LEN];
                     let n = shell.prefs_bytes(&mut b);
-                    let ok = storage::Disk.save(&b[..n]);
+                    let ok = if kfs::ready() { kfs::write(kfs::PREFS, &b[..n]) } else { storage::Disk.save(&b[..n]) };
                     shell.saved(ok);
                     console::puts(if ok { "[ok] impostazioni salvate\n" } else { "[errore] impostazioni non salvate\n" });
                     dirty = true;
@@ -282,7 +322,9 @@ pub extern "C" fn kmain() -> ! {
                     if t > next_frame + FRAME_US as u64 {
                         next_frame = t + FRAME_US as u64; // in ritardo: riparte dal tick corrente
                     }
-                    if let Some(c) = chess.as_mut() {
+                    if let (true, Some(st)) = (studio_open, studio.as_mut()) {
+                        st.frame(&f);
+                    } else if let Some(c) = chess.as_mut() {
                         c.frame(&f);
                     } else if let Some(g) = game.as_mut() {
                         g.tick();

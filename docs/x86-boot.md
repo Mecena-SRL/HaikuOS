@@ -10,7 +10,7 @@ Stato: schermo 1280x800 verificato in QEMU (screenshot `x86/build/screen.png`, n
 | Stage 2 (`x86/boot/stage2.asm`) | Imposta 1280x800x32 via porte VGA Bochs/QEMU (fallback VBE 640x480); attiva A20, legge il kernel a 0x10000, in modo protetto lo copia a 0x100000, attiva paging (identità 1 GB, pagine da 2 MB) e long mode, salta al kernel | ok |
 | Kernel (`kernel/`, Rust `no_std`) | Stack, azzeramento BSS, seriale COM1, VGA testo 80x25 | ok |
 | Disco ATA | Legge il settore 0 (PIO, LBA28, canale primario master) e verifica la firma 0x55AA | ok |
-| File system di prova `HAIKUFS1` | Legge il superblocco a LBA 6144, elenca i file, stampa `LEGGIMI.TXT` | ok |
+| File system di prova `HAIKUFS1` | Legge il superblocco a LBA 14336, elenca i file, stampa `LEGGIMI.TXT` | ok |
 
 Esito atteso sul seriale (usato dal test):
 
@@ -58,9 +58,9 @@ Comandi:
 | 1-32 | stage 2 (16 KB) |
 | 33 | dimensione del kernel (u32) |
 | 34.. | kernel, binario piatto caricato a 0x100000 |
-| 6144 | superblocco `HAIKUFS1` (fino a 3 MB per il kernel) |
+| 14336 | superblocco `HAIKUFS1` (fino a 7 MB per il kernel; immagine da 8 MB) |
 | 6145.. | dati dei file |
-| 8000.. | salvataggi (`kernel/src/storage.rs`, 64 settori) |
+| 15000.. | salvataggi (`kernel/src/storage.rs`, 64 settori) |
 
 ## Note tecniche
 

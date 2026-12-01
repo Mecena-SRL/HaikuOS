@@ -1,6 +1,6 @@
-//! Livello fisico del pool: dispositivi, allocatore, space map persistente, superblocchi a
-//! anello, scrittura (compressione, cifratura, copie su dispositivi diversi) e lettura con
-//! verifica e auto-riparazione.
+//! Livello fisico del pool: dispositivi, classi (SSD/HDD), allocatore, space map persistente,
+//! superblocchi ad anello, scrittura (compressione, cifratura, copie o stripe Reed-Solomon),
+//! lettura con verifica e auto-riparazione, tabella di rilocazione, TRIM.
 
 use crate::blake3;
 use crate::crypto::Keys;
@@ -8,6 +8,7 @@ use crate::dev::{BlockDevice, BS};
 use crate::enc::{R, W};
 use crate::lz;
 use crate::ptr::*;
+use crate::rs;
 use crate::Error;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -21,9 +22,43 @@ pub const RING: u64 = 8;
 pub const QUARANTINE: u64 = 2;
 pub const MAX_DEVS: usize = 16;
 const MAGIC: &[u8; 8] = b"KINTSUGI";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const CHUNK_BITS: u64 = (BS * 8) as u64;
 const IDX_FAN: usize = BS / 40;
+/// Oltre questa occupazione del livello veloce i dati nuovi vanno sul lento.
+pub const FAST_HIGH: u64 = 85;
+/// Il mover svuota il livello veloce fino a questa occupazione.
+pub const FAST_LOW: u64 = 70;
+
+/// Classe di un dispositivo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tier {
+    /// SSD, NVMe, memoria: metadati, file piccoli, dati caldi, cache di scrittura.
+    Fast = 0,
+    /// HDD o dischi lenti: dati freddi e grandi.
+    Slow = 1,
+}
+
+/// Ridondanza e destinazione di una scrittura.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Red {
+    /// Copie intere (mirror), 1-3. Ignorato se `parity > 0`.
+    pub copies: u8,
+    /// Colonne di parità Reed-Solomon (RAID5 = 1, RAID6 = 2, 3 = tre dischi guasti).
+    pub parity: u8,
+    /// Dati caldi o metadati: sempre sul livello veloce se c'è posto.
+    pub hot: bool,
+}
+
+impl Red {
+    pub const fn copies(n: u8) -> Red {
+        Red { copies: n, parity: 0, hot: false }
+    }
+    /// Dischi guasti tollerati.
+    pub fn tolerance(&self) -> usize {
+        if self.parity > 0 { self.parity as usize } else { self.copies.max(1) as usize - 1 }
+    }
+}
 
 #[derive(Clone)]
 pub struct Bitmap(pub Vec<u64>);
@@ -32,12 +67,18 @@ impl Bitmap {
     pub fn new(n: u64) -> Self {
         Bitmap(alloc::vec![0; ((n + 63) / 64) as usize])
     }
+    pub fn bits(&self) -> u64 {
+        self.0.len() as u64 * 64
+    }
     #[inline]
     pub fn get(&self, i: u64) -> bool {
-        self.0[(i / 64) as usize] >> (i % 64) & 1 == 1
+        i < self.bits() && self.0[(i / 64) as usize] >> (i % 64) & 1 == 1
     }
     #[inline]
     pub fn set(&mut self, i: u64, v: bool) {
+        if i >= self.bits() {
+            return;
+        }
         let w = &mut self.0[(i / 64) as usize];
         if v {
             *w |= 1 << (i % 64);
@@ -77,6 +118,13 @@ pub struct DevSlot {
     pub dev: Option<Box<dyn BlockDevice>>,
     pub blocks: u64,
     pub guid: [u8; 16],
+    pub tier: Tier,
+    /// Dispositivo tolto dal pool: l'indice resta (i DVA vecchi passano dalla rilocazione).
+    pub removed: bool,
+    /// Nessuna nuova allocazione (svuotamento in corso).
+    pub noalloc: bool,
+    /// Fine dell'area allocabile (riduzione in corso).
+    pub limit: u64,
     /// Bitmap persistita (stato dell'ultimo commit più le modifiche della txg aperta).
     persist: Bitmap,
     /// Bitmap per l'allocazione: include i blocchi in quarantena.
@@ -97,6 +145,10 @@ impl DevSlot {
             dev,
             blocks,
             guid,
+            tier: Tier::Fast,
+            removed: false,
+            noalloc: false,
+            limit: blocks - LABEL,
             persist: Bitmap::new(blocks),
             avail: Bitmap::new(blocks),
             free: blocks,
@@ -111,7 +163,7 @@ impl DevSlot {
         s
     }
     fn mark_used(&mut self, a: u64, n: u64) {
-        for i in a..a + n {
+        for i in a..(a + n).min(self.blocks) {
             if !self.persist.get(i) {
                 self.persist.set(i, true);
                 self.dirty.insert(i / CHUNK_BITS);
@@ -122,15 +174,19 @@ impl DevSlot {
             }
         }
     }
+    fn usable(&self) -> bool {
+        self.dev.is_some() && !self.removed && !self.noalloc
+    }
     fn alloc(&mut self, n: u64) -> Option<u64> {
-        let end = self.blocks - LABEL;
-        let a = self.avail.find(n, self.cursor, end).or_else(|| self.avail.find(n, LABEL, end))?;
+        let end = self.limit;
+        let from = self.cursor.min(end);
+        let a = self.avail.find(n, from, end).or_else(|| self.avail.find(n, LABEL, end))?;
         self.mark_used(a, n);
         self.cursor = a + n;
         Some(a)
     }
     fn persist_free(&mut self, a: u64, n: u64) {
-        for i in a..a + n {
+        for i in a..(a + n).min(self.blocks) {
             if self.persist.get(i) {
                 self.persist.set(i, false);
                 self.dirty.insert(i / CHUNK_BITS);
@@ -138,7 +194,7 @@ impl DevSlot {
         }
     }
     fn avail_free(&mut self, a: u64, n: u64) {
-        for i in a..a + n {
+        for i in a..(a + n).min(self.blocks) {
             if self.avail.get(i) && !self.persist.get(i) {
                 self.avail.set(i, false);
                 self.free += 1;
@@ -148,6 +204,10 @@ impl DevSlot {
     pub fn is_used(&self, a: u64) -> bool {
         self.persist.get(a)
     }
+    /// Occupazione in percentuale.
+    pub fn used_pct(&self) -> u64 {
+        (self.blocks - self.free) * 100 / self.blocks.max(1)
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -156,10 +216,16 @@ pub struct Stats {
     pub writes: u64,
     pub bytes_logical: u64,
     pub bytes_stored: u64,
-    /// Copie trovate danneggiate e riscritte da una copia valida.
+    /// Copie o colonne trovate danneggiate e riscritte da quelle sane.
     pub healed: u64,
-    /// Blocchi senza nessuna copia valida.
+    /// Blocchi senza abbastanza copie o colonne valide.
     pub lost: u64,
+    /// Blocchi mandati in TRIM.
+    pub trimmed: u64,
+    /// Colonne o copie spostate (tiering, rimozione, riduzione).
+    pub moved: u64,
+    /// Letture servite dal livello veloce.
+    pub fast_reads: u64,
 }
 
 pub struct Io {
@@ -170,6 +236,17 @@ pub struct Io {
     pending_free: Vec<(u8, u64, u64)>,
     quarantine: VecDeque<(u64, Vec<(u8, u64, u64)>)>,
     pub stats: Stats,
+    /// Rilocazione: DVA scritto nel puntatore -> posizione attuale. Permette di spostare blocchi
+    /// condivisi da snapshot immutabili senza riscriverli (come le "indirect vdev" di ZFS).
+    /// Chiave: (DVA scritto nel puntatore, txg di nascita del blocco). La nascita impedisce che
+    /// un blocco nuovo, allocato dove stava uno spostato, venga rediretto per errore.
+    pub remap: BTreeMap<(u64, u64), Dva>,
+    /// Voci di `remap` cambiate dall'ultimo commit (da riportare nell'albero meta).
+    pub remap_dirty: BTreeSet<(u64, u64)>,
+    /// Letture per blocco dati dall'ultima manutenzione (calore, per il tiering).
+    pub heat: BTreeMap<u64, u32>,
+    /// TRIM automatico dei blocchi liberati (dopo la quarantena).
+    pub autotrim: bool,
 }
 
 /// Blocco pronto da scrivere: contenuto memorizzato e puntatore senza indirizzi.
@@ -178,126 +255,313 @@ pub struct Prepared {
     pub ptr: BlockPtr,
 }
 
+#[derive(Clone, Debug)]
+pub struct SbDev {
+    pub blocks: u64,
+    pub guid: [u8; 16],
+    pub top: (u64, [u8; 32]),
+    pub tier: Tier,
+    pub removed: bool,
+}
+
 pub struct SuperBlock {
     pub txg: u64,
     pub guid: [u8; 16],
     pub meta: BlockPtr,
-    pub devs: Vec<(u64, [u8; 16], u64, [u8; 32])>,
+    pub devs: Vec<SbDev>,
 }
 
 fn blocks_of(n: usize) -> usize {
     (n + BS - 1) / BS
 }
 
+fn ctx(p: &BlockPtr) -> [u8; 11] {
+    let mut c = [0u8; 11];
+    c[0] = p.kind;
+    c[1] = p.level;
+    c[2] = p.comp;
+    c[3..7].copy_from_slice(&p.lsize.to_le_bytes());
+    c[7..11].copy_from_slice(&p.clear.to_le_bytes());
+    c
+}
+
+/// Trasforma `payload` (funzione pura, eseguibile in parallelo): i primi `clear` byte restano in
+/// chiaro (ma autenticati), il resto è compresso (se conviene) e cifrato (se ci sono chiavi).
+pub fn prepare(txg: u64, payload: &[u8], clear: usize, kind: u8, level: u8, crypt: Option<&Keys>, compress: bool) -> Prepared {
+    let secret = &payload[clear..];
+    let mut comp = COMP_NONE;
+    let mut body = None;
+    if compress && secret.len() >= 256 {
+        let c = lz::compress(secret);
+        if blocks_of(clear + c.len()) < blocks_of(payload.len()) {
+            comp = COMP_LZ;
+            body = Some(c);
+        }
+    }
+    let mut body = body.unwrap_or_else(|| secret.to_vec());
+    let mut ptr = BlockPtr { kind, level, comp, lsize: payload.len() as u32, clear: clear as u32, birth: txg, ..Default::default() };
+    if let Some(k) = crypt {
+        ptr.enc = 1;
+        ptr.siv = k.siv(&ctx(&ptr), payload);
+        k.xor(&ptr.siv, &mut body);
+    }
+    let mut stored = Vec::with_capacity(clear + body.len());
+    stored.extend_from_slice(&payload[..clear]);
+    stored.extend_from_slice(&body);
+    ptr.csize = stored.len() as u32;
+    ptr.psize = blocks_of(stored.len()).max(1) as u32;
+    ptr.sum = blake3::hash(&stored);
+    Prepared { stored, ptr }
+}
+
+/// Dai byte memorizzati (già verificati) al contenuto logico: decifra, decomprime, autentica.
+/// Funzione pura, eseguibile in parallelo.
+pub fn decode(p: &BlockPtr, stored: &[u8], crypt: Option<&Keys>) -> Result<Vec<u8>, Error> {
+    let clear = p.clear as usize;
+    let csize = p.csize as usize;
+    if clear > csize || csize > stored.len() {
+        return Err(Error::Corrupt);
+    }
+    let mut body = stored[clear..csize].to_vec();
+    if p.enc != 0 {
+        let k = crypt.ok_or(Error::Locked)?;
+        k.xor(&p.siv, &mut body);
+    }
+    let secret = if p.comp == COMP_LZ { lz::decompress(&body, p.lsize as usize - clear).ok_or(Error::Corrupt)? } else { body };
+    let mut out = Vec::with_capacity(p.lsize as usize);
+    out.extend_from_slice(&stored[..clear]);
+    out.extend_from_slice(&secret);
+    if out.len() != p.lsize as usize {
+        return Err(Error::Corrupt);
+    }
+    if p.enc != 0 && crypt.unwrap().siv(&ctx(p), &out) != p.siv {
+        return Err(Error::BadKey);
+    }
+    Ok(out)
+}
+
+/// Impronta corretta dei byte memorizzati.
+pub fn verify(p: &BlockPtr, stored: &[u8]) -> bool {
+    stored.len() >= p.csize as usize && blake3::hash(&stored[..p.csize as usize]) == p.sum
+}
+
+/// Combinazioni di `r` elementi da `items`.
+fn combos(items: &[usize], r: usize, out: &mut Vec<Vec<usize>>, cur: &mut Vec<usize>, start: usize) {
+    if cur.len() == r {
+        out.push(cur.clone());
+        return;
+    }
+    for i in start..items.len() {
+        cur.push(items[i]);
+        combos(items, r, out, cur, i + 1);
+        cur.pop();
+    }
+}
+
 impl Io {
     pub fn new(devs: Vec<Option<Box<dyn BlockDevice>>>, sizes: &[(u64, [u8; 16])], guid: [u8; 16], txg: u64) -> Self {
         let devs = devs.into_iter().zip(sizes).map(|(d, (b, g))| DevSlot::new(d, *b, *g)).collect();
-        Io { devs, txg, guid, pending_free: Vec::new(), quarantine: VecDeque::new(), stats: Stats::default() }
+        Io {
+            devs,
+            txg,
+            guid,
+            pending_free: Vec::new(),
+            quarantine: VecDeque::new(),
+            stats: Stats::default(),
+            remap: BTreeMap::new(),
+            remap_dirty: BTreeSet::new(),
+            heat: BTreeMap::new(),
+            autotrim: true,
+        }
     }
 
     pub fn ndevs(&self) -> usize {
         self.devs.len()
     }
 
+    /// Posizione attuale di un DVA (dopo eventuali rilocazioni).
+    pub fn loc(&self, d: Dva, birth: u64) -> Dva {
+        if self.remap.is_empty() {
+            return d;
+        }
+        self.remap.get(&(d.id(), birth)).copied().unwrap_or(d)
+    }
+
+    fn tier_of(&self, dev: u8) -> Tier {
+        self.devs.get(dev as usize).map(|s| s.tier).unwrap_or(Tier::Slow)
+    }
+
+    pub fn has_tiers(&self) -> bool {
+        let live = || self.devs.iter().filter(|s| s.dev.is_some() && !s.removed);
+        live().any(|s| s.tier == Tier::Fast) && live().any(|s| s.tier == Tier::Slow)
+    }
+
+    /// Occupazione percentuale del livello veloce (100 se non ci sono dischi veloci).
+    pub fn fast_used_pct(&self) -> u64 {
+        let (u, t) = self.devs.iter().filter(|s| s.dev.is_some() && !s.removed && s.tier == Tier::Fast).fold((0, 0), |(u, t), s| (u + s.blocks - s.free, t + s.blocks));
+        if t == 0 { 100 } else { u * 100 / t }
+    }
+
     // ---------- scrittura ----------
 
-    /// Trasforma `payload`: i primi `clear` byte restano in chiaro (ma autenticati), il resto è
-    /// compresso (se conviene) e cifrato (se ci sono chiavi).
     pub fn prepare(&self, payload: &[u8], clear: usize, kind: u8, level: u8, crypt: Option<&Keys>, compress: bool) -> Prepared {
-        let secret = &payload[clear..];
-        let mut comp = COMP_NONE;
-        let mut body = None;
-        if compress && secret.len() >= 256 {
-            let c = lz::compress(secret);
-            if blocks_of(clear + c.len()) < blocks_of(payload.len()) {
-                comp = COMP_LZ;
-                body = Some(c);
+        prepare(self.txg, payload, clear, kind, level, crypt, compress)
+    }
+
+    /// Dispositivi per una scrittura: prima la classe preferita, poi più spazio libero
+    /// (dischi di taglie diverse usati per intero, come SHR).
+    fn order(&self, pref: Tier) -> Vec<usize> {
+        let mut o: Vec<usize> = (0..self.devs.len()).filter(|&i| self.devs[i].usable()).collect();
+        o.sort_by_key(|&i| ((self.devs[i].tier != pref) as u8, u64::MAX - self.devs[i].free));
+        o
+    }
+
+    fn pref(&self, hot: bool) -> Tier {
+        // Il livello veloce fa da cache di scrittura finché non è pieno: il mover poi sposta
+        // i dati freddi sul lento (come foreground/background target di bcachefs).
+        if hot || self.fast_used_pct() < FAST_HIGH { Tier::Fast } else { Tier::Slow }
+    }
+
+    fn write_at(&mut self, d: usize, a: u64, buf: &[u8]) -> bool {
+        self.devs[d].dev.as_mut().map(|dv| dv.write(a, buf).is_ok()).unwrap_or(false)
+    }
+
+    fn undo(&mut self, got: &[Dva], n: u64) {
+        for d in got {
+            let s = &mut self.devs[d.dev as usize];
+            s.persist_free(d.addr, n);
+            s.avail_free(d.addr, n);
+        }
+    }
+
+    /// Alloca e scrive il blocco secondo la ridondanza richiesta.
+    pub fn place(&mut self, mut pr: Prepared, red: Red) -> Result<BlockPtr, Error> {
+        let pref = self.pref(red.hot);
+        if red.parity > 0 {
+            if let Some(p) = self.place_stripe(&mut pr, red.parity.min(MAX_PARITY as u8), pref)? {
+                return Ok(p);
             }
+            // Troppo pochi dischi per una stripe: mirror con la stessa tolleranza.
+            return self.place_mirror(pr, red.parity + 1, pref);
         }
-        let mut body = body.unwrap_or_else(|| secret.to_vec());
-        let mut ptr = BlockPtr { kind, level, comp, lsize: payload.len() as u32, clear: clear as u32, birth: self.txg, ..Default::default() };
-        if let Some(k) = crypt {
-            ptr.enc = 1;
-            let ctx = Self::ctx(&ptr);
-            ptr.siv = k.siv(&ctx, payload);
-            k.xor(&ptr.siv, &mut body);
-        }
-        let mut stored = Vec::with_capacity(clear + body.len());
-        stored.extend_from_slice(&payload[..clear]);
-        stored.extend_from_slice(&body);
-        ptr.csize = stored.len() as u32;
-        ptr.psize = blocks_of(stored.len()).max(1) as u32;
-        ptr.sum = blake3::hash(&stored);
-        Prepared { stored, ptr }
+        self.place_mirror(pr, red.copies, pref)
     }
 
-    fn ctx(p: &BlockPtr) -> [u8; 11] {
-        let mut c = [0u8; 11];
-        c[0] = p.kind;
-        c[1] = p.level;
-        c[2] = p.comp;
-        c[3..7].copy_from_slice(&p.lsize.to_le_bytes());
-        c[7..11].copy_from_slice(&p.clear.to_le_bytes());
-        c
-    }
-
-    /// Alloca e scrive `copies` copie, su dispositivi diversi quando possibile, scegliendo
-    /// quelli con più spazio libero (dischi di taglie diverse usati per intero, come SHR).
-    pub fn place(&mut self, mut pr: Prepared, copies: u8) -> Result<BlockPtr, Error> {
+    fn place_mirror(&mut self, mut pr: Prepared, copies: u8, pref: Tier) -> Result<BlockPtr, Error> {
         let n = pr.ptr.psize as u64;
         pr.stored.resize(n as usize * BS, 0);
-        let mut order: Vec<usize> = (0..self.devs.len()).filter(|&i| self.devs[i].dev.is_some()).collect();
-        order.sort_by(|a, b| self.devs[*b].free.cmp(&self.devs[*a].free));
+        let order = self.order(pref);
         let want = copies.max(1).min(MAX_COPIES as u8) as usize;
-        let mut got = 0usize;
-        let mut round = 0;
-        while got < want && round < want {
-            let mut progress = false;
+        let mut got: Vec<Dva> = Vec::new();
+        for round in 0..want {
             for &d in &order {
-                if got == want {
+                if got.len() == want {
                     break;
                 }
                 // Prima passata: un dispositivo per copia. Poi copie "ditto" sullo stesso disco.
-                if round == 0 && pr.ptr.dvas[..got].iter().any(|x| x.dev as usize == d) {
+                if round == 0 && got.iter().any(|x| x.dev as usize == d) {
                     continue;
                 }
                 let Some(a) = self.devs[d].alloc(n) else { continue };
-                let ok = self.devs[d].dev.as_mut().map(|dv| dv.write(a, &pr.stored).is_ok()).unwrap_or(false);
-                if !ok {
-                    self.devs[d].persist_free(a, n);
-                    self.devs[d].avail_free(a, n);
+                if !self.write_at(d, a, &pr.stored) {
+                    self.undo(&[Dva { dev: d as u8, addr: a }], n);
                     continue;
                 }
-                pr.ptr.dvas[got] = Dva { dev: d as u8, addr: a };
-                got += 1;
-                progress = true;
+                got.push(Dva { dev: d as u8, addr: a });
             }
-            if !progress && round > 0 {
+            if got.len() == want {
                 break;
             }
-            round += 1;
         }
-        if got == 0 {
+        if got.is_empty() {
             return Err(Error::NoSpace);
         }
-        pr.ptr.copies = got as u8;
-        self.stats.writes += 1;
-        self.stats.bytes_logical += pr.ptr.lsize as u64;
-        self.stats.bytes_stored += pr.ptr.csize as u64 * got as u64;
+        pr.ptr.copies = got.len() as u8;
+        pr.ptr.parity = 0;
+        pr.ptr.dvas[..got.len()].copy_from_slice(&got);
+        self.account(&pr.ptr, got.len() as u64);
         Ok(pr.ptr)
     }
 
-    pub fn write(&mut self, payload: &[u8], clear: usize, kind: u8, level: u8, copies: u8, crypt: Option<&Keys>, compress: bool) -> Result<BlockPtr, Error> {
-        let pr = self.prepare(payload, clear, kind, level, crypt, compress);
-        self.place(pr, copies)
+    fn account(&mut self, p: &BlockPtr, ncols: u64) {
+        self.stats.writes += 1;
+        self.stats.bytes_logical += p.lsize as u64;
+        self.stats.bytes_stored += p.dva_blocks() * BS as u64 * ncols;
     }
 
-    /// Libera le copie di un blocco. Nato nella txg aperta: subito riusabile. Altrimenti resta
-    /// occupato in memoria per `QUARANTINE` transazioni (riavvolgimento possibile).
-    pub fn free(&mut self, p: &BlockPtr) {
-        for d in p.dvas() {
-            self.free_raw(d.dev, d.addr, p.psize as u64, p.birth);
+    /// Stripe Reed-Solomon: `k` colonne di dati e `m` di parità su `k + m` dischi diversi,
+    /// ognuna allocata dove c'è spazio (non serve che i dischi abbiano la stessa taglia).
+    fn place_stripe(&mut self, pr: &mut Prepared, m: u8, pref: Tier) -> Result<Option<BlockPtr>, Error> {
+        let m = m as usize;
+        let order = self.order(pref);
+        let psize = pr.ptr.psize as usize;
+        let kmax = order.len().saturating_sub(m).min(MAX_DVAS - m).min(psize);
+        for k in (1..=kmax).rev() {
+            let col = (psize + k - 1) / k;
+            let cand: Vec<usize> = order.iter().copied().filter(|&d| self.devs[d].free >= col as u64).collect();
+            if cand.len() < k + m {
+                continue;
+            }
+            let mut got: Vec<Dva> = Vec::new();
+            for &d in &cand {
+                if got.len() == k + m {
+                    break;
+                }
+                if let Some(a) = self.devs[d].alloc(col as u64) {
+                    got.push(Dva { dev: d as u8, addr: a });
+                }
+            }
+            if got.len() < k + m {
+                self.undo(&got, col as u64);
+                continue;
+            }
+            let mut data = core::mem::take(&mut pr.stored);
+            data.resize(k * col * BS, 0);
+            let cols: Vec<&[u8]> = data.chunks(col * BS).collect();
+            let par = rs::encode(&cols, m);
+            let mut ok = true;
+            for (i, g) in got.iter().enumerate() {
+                let buf: &[u8] = if i < k { cols[i] } else { &par[i - k] };
+                if !self.write_at(g.dev as usize, g.addr, buf) {
+                    ok = false;
+                }
+            }
+            if !ok {
+                self.undo(&got, col as u64);
+                pr.stored = data;
+                pr.stored.truncate(pr.ptr.csize as usize);
+                continue;
+            }
+            let mut p = pr.ptr;
+            p.copies = (k + m) as u8;
+            p.parity = m as u8;
+            p.dvas[..k + m].copy_from_slice(&got);
+            self.account(&p, (k + m) as u64);
+            return Ok(Some(p));
         }
+        Ok(None)
+    }
+
+    pub fn write(&mut self, payload: &[u8], clear: usize, kind: u8, level: u8, red: Red, crypt: Option<&Keys>, compress: bool) -> Result<BlockPtr, Error> {
+        let pr = self.prepare(payload, clear, kind, level, crypt, compress);
+        self.place(pr, red)
+    }
+
+    /// Libera tutte le colonne o copie di un blocco (posizioni attuali). Nato nella txg aperta e
+    /// mai spostato: subito riusabile. Altrimenti in quarantena per `QUARANTINE` transazioni.
+    pub fn free(&mut self, p: &BlockPtr) {
+        let n = p.dva_blocks();
+        for d in p.dvas() {
+            let id = (d.id(), p.birth);
+            match self.remap.remove(&id) {
+                Some(l) => {
+                    self.remap_dirty.insert(id);
+                    self.free_raw(l.dev, l.addr, n, 0);
+                }
+                None => self.free_raw(d.dev, d.addr, n, p.birth),
+            }
+        }
+        self.heat.remove(&p.id());
     }
 
     pub fn free_raw(&mut self, dev: u8, addr: u64, n: u64, birth: u64) {
@@ -308,36 +572,200 @@ impl Io {
         s.persist_free(addr, n);
         if birth == self.txg {
             s.avail_free(addr, n);
+            self.discard_free(dev, addr, n);
         } else {
             self.pending_free.push((dev, addr, n));
         }
     }
 
+    /// TRIM dei soli blocchi liberi dell'intervallo.
+    fn discard_free(&mut self, dev: u8, addr: u64, n: u64) {
+        let Some(s) = self.devs.get(dev as usize) else { return };
+        let end = (addr + n).min(s.blocks);
+        let mut i = addr;
+        while i < end {
+            if self.devs[dev as usize].avail.get(i) {
+                i += 1;
+                continue;
+            }
+            let st = i;
+            while i < end && !self.devs[dev as usize].avail.get(i) {
+                i += 1;
+            }
+            self.discard(dev, st, i - st);
+        }
+    }
+
+    fn discard(&mut self, dev: u8, addr: u64, n: u64) {
+        if !self.autotrim {
+            return;
+        }
+        if let Some(d) = self.devs.get_mut(dev as usize).and_then(|s| s.dev.as_mut()) {
+            if d.discard(addr, n).is_ok() {
+                self.stats.trimmed += n;
+            }
+        }
+    }
+
+    /// TRIM di tutto lo spazio libero (fuori dalla quarantena): come `fstrim`.
+    pub fn trim_all(&mut self) -> u64 {
+        let mut total = 0;
+        for d in 0..self.devs.len() {
+            if !self.devs[d].usable() {
+                continue;
+            }
+            let (end, mut i) = (self.devs[d].blocks - LABEL, LABEL);
+            while i < end {
+                if self.devs[d].avail.get(i) {
+                    i += 1;
+                    continue;
+                }
+                let s = i;
+                while i < end && !self.devs[d].avail.get(i) {
+                    i += 1;
+                }
+                if let Some(dv) = self.devs[d].dev.as_mut() {
+                    if dv.discard(s, i - s).is_ok() {
+                        total += i - s;
+                    }
+                }
+            }
+        }
+        self.stats.trimmed += total;
+        total
+    }
+
     // ---------- lettura ----------
 
-    fn read_copy(&mut self, d: Dva, n: u32) -> Option<Vec<u8>> {
-        let slot = self.devs.get_mut(d.dev as usize)?;
+    fn read_at(&mut self, d: Dva, birth: u64, n: u64) -> Option<Vec<u8>> {
+        let l = self.loc(d, birth);
+        let slot = self.devs.get_mut(l.dev as usize)?;
         let dev = slot.dev.as_mut()?;
-        if d.addr + n as u64 > slot.blocks {
+        if l.addr + n > slot.blocks {
             return None;
         }
         let mut buf = alloc::vec![0u8; n as usize * BS];
-        dev.read(d.addr, &mut buf).ok()?;
+        dev.read(l.addr, &mut buf).ok()?;
         Some(buf)
     }
 
-    /// Legge i byte memorizzati verificando l'impronta; ripara le copie danneggiate.
+    fn heal(&mut self, d: Dva, birth: u64, buf: &[u8]) {
+        let l = self.loc(d, birth);
+        if let Some(dev) = self.devs.get_mut(l.dev as usize).and_then(|s| s.dev.as_mut()) {
+            if dev.write(l.addr, buf).is_ok() {
+                self.stats.healed += 1;
+            }
+        }
+    }
+
+    /// Ordine di lettura delle copie di un mirror: prima i dischi veloci.
+    fn read_order(&self, p: &BlockPtr) -> Vec<Dva> {
+        let mut v: Vec<Dva> = p.dvas().to_vec();
+        v.sort_by_key(|d| self.tier_of(self.loc(*d, p.birth).dev) as u8);
+        v
+    }
+
+    /// Ricostruisce una stripe. `all`: legge e controlla anche la parità (scrub). Ritorna le
+    /// colonne corrette e gli indici delle colonne riparate, o `None` se il blocco è perso.
+    fn stripe(&mut self, p: &BlockPtr, all: bool) -> Option<(Vec<Vec<u8>>, Vec<usize>)> {
+        let k = p.data_cols();
+        let m = p.parity as usize;
+        let n = p.dva_blocks();
+        let csize = p.csize as usize;
+        let mut cols: Vec<Option<Vec<u8>>> = (0..k + m).map(|_| None).collect();
+        for i in 0..k {
+            cols[i] = self.read_at(p.dvas[i], p.birth, n);
+        }
+        let data_ok = |cols: &[Option<Vec<u8>>]| -> bool {
+            if cols[..k].iter().any(|c| c.is_none()) {
+                return false;
+            }
+            let mut h = blake3::Hasher::new();
+            let mut left = csize;
+            for c in &cols[..k] {
+                let c = c.as_ref().unwrap();
+                let t = left.min(c.len());
+                h.update(&c[..t]);
+                left -= t;
+            }
+            h.finalize() == p.sum
+        };
+        if !all && data_ok(&cols) {
+            // Lettura normale: bastano le colonne di dati (la parità non si legge).
+            let v = cols.into_iter().take(k).map(|c| c.unwrap()).collect::<Vec<_>>();
+            return Some((v, Vec::new()));
+        }
+        for i in k..k + m {
+            cols[i] = self.read_at(p.dvas[i], p.birth, n);
+        }
+        let erased: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_none()).collect();
+        if erased.len() > m {
+            return None;
+        }
+        let present: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_some()).collect();
+        // Ricostruzione combinatoria: si prova a considerare guaste 0, 1, ... colonne in più
+        // finché l'impronta torna (la checksum dice quale colonna mente, come RAIDZ).
+        for extra in 0..=(m - erased.len()) {
+            let mut sets = Vec::new();
+            combos(&present, extra, &mut sets, &mut Vec::new(), 0);
+            for s in sets {
+                let mut t = cols.clone();
+                for &i in &s {
+                    t[i] = None;
+                }
+                if !rs::reconstruct(&mut t, k, m) || !data_ok(&t) {
+                    continue;
+                }
+                // Forma canonica: dati veri, riempimento a zero, parità ricalcolata. Ogni colonna
+                // letta che differisce (anche nel riempimento o nella parità) va riscritta.
+                let mut data: Vec<u8> = t[..k].iter().flat_map(|c| c.as_ref().unwrap().iter().copied()).collect();
+                data[csize..].fill(0);
+                let dcols: Vec<&[u8]> = data.chunks(n as usize * BS).collect();
+                let par = rs::encode(&dcols, m);
+                let full: Vec<Vec<u8>> = dcols.iter().map(|c| c.to_vec()).chain(par).collect();
+                let bad: Vec<usize> = (0..k + m).filter(|&i| cols[i].as_ref() != Some(&full[i])).collect();
+                return Some((full, bad));
+            }
+        }
+        None
+    }
+
+    /// Legge i byte memorizzati verificando l'impronta; ripara copie o colonne danneggiate.
+    fn touch_heat(&mut self, p: &BlockPtr) {
+        if p.kind == KIND_DATA {
+            *self.heat.entry(p.id()).or_insert(0) += 1;
+            if self.heat.len() > 1 << 20 {
+                self.heat.clear();
+            }
+        }
+    }
+
     pub fn read_stored(&mut self, p: &BlockPtr) -> Result<Vec<u8>, Error> {
         self.stats.reads += 1;
+        self.touch_heat(p);
+        if p.parity > 0 {
+            let Some((cols, bad)) = self.stripe(p, false) else {
+                self.stats.lost += 1;
+                return Err(Error::Corrupt);
+            };
+            for &i in &bad {
+                self.heal(p.dvas[i], p.birth, &cols[i]);
+            }
+            let mut out: Vec<u8> = cols[..p.data_cols()].concat();
+            out.truncate(p.psize as usize * BS);
+            return Ok(out);
+        }
         let mut good: Option<Vec<u8>> = None;
         let mut bad: Vec<Dva> = Vec::new();
-        for &d in p.dvas() {
-            if good.is_some() {
-                // Lettura normale: le altre copie si controllano solo nello scrub.
-                break;
-            }
-            match self.read_copy(d, p.psize) {
-                Some(b) if blake3::hash(&b[..p.csize as usize]) == p.sum => good = Some(b),
+        for d in self.read_order(p) {
+            match self.read_at(d, p.birth, p.psize as u64) {
+                Some(b) if verify(p, &b) => {
+                    if self.tier_of(self.loc(d, p.birth).dev) == Tier::Fast && self.has_tiers() {
+                        self.stats.fast_reads += 1;
+                    }
+                    good = Some(b);
+                    break;
+                }
                 _ => bad.push(d),
             }
         }
@@ -346,26 +774,46 @@ impl Io {
             return Err(Error::Corrupt);
         };
         for d in bad {
-            self.heal(d, &buf);
+            self.heal(d, p.birth, &buf);
         }
         Ok(buf)
     }
 
-    fn heal(&mut self, d: Dva, buf: &[u8]) {
-        if let Some(dev) = self.devs.get_mut(d.dev as usize).and_then(|s| s.dev.as_mut()) {
-            if dev.write(d.addr, buf).is_ok() {
-                self.stats.healed += 1;
+    /// Contenuto corretto di ogni DVA (copie o colonne), per spostarlo o ricostruirlo.
+    pub fn read_columns(&mut self, p: &BlockPtr) -> Result<Vec<Vec<u8>>, Error> {
+        if p.parity > 0 {
+            let (cols, bad) = self.stripe(p, true).ok_or(Error::Corrupt)?;
+            for &i in &bad {
+                self.heal(p.dvas[i], p.birth, &cols[i]);
             }
+            return Ok(cols);
         }
+        let b = self.read_stored(p)?;
+        Ok(alloc::vec![b; p.copies as usize])
     }
 
-    /// Verifica tutte le copie (scrub) e ripara quelle danneggiate. Ritorna (copie riparate, perso).
+    /// Verifica tutte le copie o colonne (scrub) e ripara quelle danneggiate.
+    /// Ritorna (riparate, perso).
     pub fn scrub_block(&mut self, p: &BlockPtr) -> (u64, bool) {
+        if p.parity > 0 {
+            return match self.stripe(p, true) {
+                None => {
+                    self.stats.lost += 1;
+                    (0, true)
+                }
+                Some((cols, bad)) => {
+                    for &i in &bad {
+                        self.heal(p.dvas[i], p.birth, &cols[i]);
+                    }
+                    (bad.len() as u64, false)
+                }
+            };
+        }
         let mut good: Option<Vec<u8>> = None;
         let mut bad = Vec::new();
         for &d in p.dvas() {
-            match self.read_copy(d, p.psize) {
-                Some(b) if blake3::hash(&b[..p.csize as usize]) == p.sum => {
+            match self.read_at(d, p.birth, p.psize as u64) {
+                Some(b) if verify(p, &b) => {
                     if good.is_none() {
                         good = Some(b)
                     }
@@ -381,7 +829,7 @@ impl Io {
             Some(buf) => {
                 let n = bad.len() as u64;
                 for d in bad {
-                    self.heal(d, &buf);
+                    self.heal(d, p.birth, &buf);
                 }
                 (n, false)
             }
@@ -398,31 +846,71 @@ impl Io {
     /// Legge, decifra e decomprime. Il SIV autentica anche il prefisso in chiaro.
     pub fn read(&mut self, p: &BlockPtr, crypt: Option<&Keys>) -> Result<Vec<u8>, Error> {
         let stored = self.read_stored(p)?;
-        let clear = p.clear as usize;
-        let csize = p.csize as usize;
-        if clear > csize {
-            return Err(Error::Corrupt);
+        decode(p, &stored, crypt)
+    }
+
+    /// Byte memorizzati senza verifica (prima copia, per la verifica in parallelo). Per le
+    /// stripe ricompone le colonne di dati.
+    pub fn read_unverified(&mut self, p: &BlockPtr) -> Option<Vec<u8>> {
+        self.stats.reads += 1;
+        self.touch_heat(p);
+        if p.parity > 0 {
+            let n = p.dva_blocks();
+            let mut out = Vec::new();
+            for i in 0..p.data_cols() {
+                out.extend_from_slice(&self.read_at(p.dvas[i], p.birth, n)?);
+            }
+            return Some(out);
         }
-        let mut body = stored[clear..csize].to_vec();
-        if p.enc != 0 {
-            let k = crypt.ok_or(Error::Locked)?;
-            k.xor(&p.siv, &mut body);
+        let d = self.read_order(p)[0];
+        if self.has_tiers() && self.tier_of(self.loc(d, p.birth).dev) == Tier::Fast {
+            self.stats.fast_reads += 1;
         }
-        let secret = if p.comp == COMP_LZ {
-            lz::decompress(&body, p.lsize as usize - clear).ok_or(Error::Corrupt)?
+        self.read_at(d, p.birth, p.psize as u64)
+    }
+
+    // ---------- rilocazione ----------
+
+    /// Sposta il DVA `i` del blocco sul dispositivo `to` e annota la rilocazione. La vecchia
+    /// posizione va in quarantena (le transazioni precedenti restano montabili).
+    pub fn move_dva(&mut self, p: &BlockPtr, i: usize, content: &[u8], to: usize) -> Result<(), Error> {
+        let n = p.dva_blocks();
+        let a = self.devs[to].alloc(n).ok_or(Error::NoSpace)?;
+        if !self.write_at(to, a, content) {
+            self.undo(&[Dva { dev: to as u8, addr: a }], n);
+            return Err(Error::Io);
+        }
+        let orig = p.dvas[i];
+        let cur = self.loc(orig, p.birth);
+        let new = Dva { dev: to as u8, addr: a };
+        let key = (orig.id(), p.birth);
+        if new == orig {
+            self.remap.remove(&key);
         } else {
-            body
-        };
-        let mut out = Vec::with_capacity(p.lsize as usize);
-        out.extend_from_slice(&stored[..clear]);
-        out.extend_from_slice(&secret);
-        if out.len() != p.lsize as usize {
-            return Err(Error::Corrupt);
+            self.remap.insert(key, new);
         }
-        if p.enc != 0 && crypt.unwrap().siv(&Self::ctx(p), &out) != p.siv {
-            return Err(Error::BadKey);
+        self.remap_dirty.insert(key);
+        self.free_raw(cur.dev, cur.addr, n, 0);
+        self.stats.moved += 1;
+        Ok(())
+    }
+
+    /// Dispositivo di destinazione per spostare il DVA `i`: diverso da quelli degli altri DVA
+    /// del blocco se possibile, della classe voluta se possibile, con spazio.
+    pub fn pick_target(&self, p: &BlockPtr, i: usize, want: Option<Tier>, exclude: usize) -> Option<usize> {
+        let n = p.dva_blocks();
+        let others: Vec<u8> = p.dvas().iter().enumerate().filter(|(j, _)| *j != i).map(|(_, d)| self.loc(*d, p.birth).dev).collect();
+        let mut c: Vec<usize> = (0..self.devs.len()).filter(|&d| d != exclude && self.devs[d].usable() && self.devs[d].free > n + 8).collect();
+        if let Some(t) = want {
+            c.retain(|&d| self.devs[d].tier == t);
         }
-        Ok(out)
+        c.sort_by_key(|&d| (others.contains(&(d as u8)) as u8, u64::MAX - self.devs[d].free));
+        let best = *c.first()?;
+        // Le colonne di una stripe devono stare su dischi diversi; le copie lo preferiscono.
+        if p.parity > 0 && others.contains(&(best as u8)) {
+            return None;
+        }
+        Some(best)
     }
 
     // ---------- space map ----------
@@ -447,7 +935,7 @@ impl Io {
     /// Riscrive in copy-on-write le parti della space map cambiate. Le nuove posizioni allocate
     /// cambiano a loro volta la bitmap: si itera fino al punto fisso, poi si scrive.
     fn commit_spacemap(&mut self, d: usize) -> Result<(), Error> {
-        if self.devs[d].dev.is_none() {
+        if self.devs[d].dev.is_none() || self.devs[d].removed {
             return Ok(());
         }
         let mut moved_c: BTreeSet<usize> = BTreeSet::new();
@@ -584,12 +1072,26 @@ impl Io {
     /// Sostituisce la bitmap di un dispositivo con l'insieme dei blocchi raggiungibili
     /// (ricostruzione dopo space map persa o disco sostituito).
     pub fn rebuild_spacemap(&mut self, d: usize, used: &Bitmap) {
+        let b = self.devs[d].blocks;
+        self.rebuild_spacemap_sized(d, used, b);
+    }
+
+    /// Come `rebuild_spacemap`, cambiando anche la taglia usata del dispositivo (resize).
+    pub fn rebuild_spacemap_sized(&mut self, d: usize, used: &Bitmap, blocks: u64) {
+        // I blocchi in quarantena di questo disco diventano liberi subito: le voci vecchie
+        // non devono più toccare (né mandare in TRIM) blocchi che verranno riallocati.
+        self.pending_free.retain(|x| x.0 as usize != d);
+        for (_, l) in self.quarantine.iter_mut() {
+            l.retain(|x| x.0 as usize != d);
+        }
         let s = &mut self.devs[d];
-        let blocks = s.blocks;
         let guid = s.guid;
+        let tier = s.tier;
         let dev = s.dev.take();
         *s = DevSlot::new(dev, blocks, guid);
-        for i in 0..blocks {
+        s.tier = tier;
+        let lim = (used.0.len() as u64 * 64).min(blocks - LABEL);
+        for i in LABEL..lim {
             if used.get(i) {
                 s.mark_used(i, 1);
             }
@@ -610,7 +1112,7 @@ impl Io {
         w.bytes(MAGIC).u32(VERSION).u64(self.txg).bytes(&self.guid).u8(self.devs.len() as u8).u8(me as u8);
         meta.encode(&mut w);
         for s in &self.devs {
-            w.u64(s.blocks).bytes(&s.guid).u64(s.top.0).bytes(&s.top.1);
+            w.u64(s.blocks).bytes(&s.guid).u64(s.top.0).bytes(&s.top.1).u8(s.tier as u8).u8(s.removed as u8);
         }
         w.0.resize(BS - 32, 0);
         let h = blake3::hash(&w.0);
@@ -633,7 +1135,13 @@ impl Io {
         let meta = BlockPtr::decode(&mut r).ok()?;
         let mut devs = Vec::new();
         for _ in 0..n.min(MAX_DEVS) {
-            devs.push((r.u64().ok()?, r.arr::<16>().ok()?, r.u64().ok()?, r.arr::<32>().ok()?));
+            devs.push(SbDev {
+                blocks: r.u64().ok()?,
+                guid: r.arr::<16>().ok()?,
+                top: (r.u64().ok()?, r.arr::<32>().ok()?),
+                tier: if r.u8().ok()? == 1 { Tier::Slow } else { Tier::Fast },
+                removed: r.u8().ok()? == 1,
+            });
         }
         Some((SuperBlock { txg, guid, meta, devs }, me))
     }
@@ -665,7 +1173,7 @@ impl Io {
             self.commit_spacemap(d)?;
         }
         let mut ok = 0;
-        for s in self.devs.iter_mut() {
+        for s in self.devs.iter_mut().filter(|s| !s.removed) {
             if let Some(dev) = s.dev.as_mut() {
                 if dev.flush().is_ok() {
                     ok += 1;
@@ -681,6 +1189,9 @@ impl Io {
         let mut durable = 0;
         for (s, sb) in self.devs.iter_mut().zip(sbs) {
             let blocks = s.blocks;
+            if s.removed {
+                continue;
+            }
             if let Some(dev) = s.dev.as_mut() {
                 let mut w = 0;
                 for lba in Self::sb_lbas(blocks, self.txg) {
@@ -707,6 +1218,9 @@ impl Io {
                 if let Some(s) = self.devs.get_mut(d as usize) {
                     s.avail_free(a, n);
                 }
+                // Il blocco non serve più a nessuna transazione montabile: TRIM, ma solo dei
+                // blocchi ancora liberi (mai cancellare un blocco riallocato nel frattempo).
+                self.discard_free(d, a, n);
             }
         }
         self.txg += 1;
@@ -715,7 +1229,7 @@ impl Io {
 
     /// Spazio (liberi, totali) in blocchi su tutti i dispositivi presenti.
     pub fn space(&self) -> (u64, u64) {
-        self.devs.iter().filter(|s| s.dev.is_some()).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
+        self.devs.iter().filter(|s| s.dev.is_some() && !s.removed).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
     }
 
     /// Blocchi occupati dalla space map (per la marcatura nel GC e nella verifica).
@@ -800,9 +1314,11 @@ impl Io {
         self.devs.into_iter().map(|s| s.dev).collect()
     }
 
-    pub fn add_device(&mut self, dev: Box<dyn BlockDevice>, guid: [u8; 16]) -> usize {
+    pub fn add_device(&mut self, dev: Box<dyn BlockDevice>, guid: [u8; 16], tier: Tier) -> usize {
         let b = dev.blocks();
-        self.devs.push(DevSlot::new(Some(dev), b, guid));
+        let mut s = DevSlot::new(Some(dev), b, guid);
+        s.tier = tier;
+        self.devs.push(s);
         self.devs.len() - 1
     }
 }

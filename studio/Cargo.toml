@@ -1,0 +1,28 @@
+[package]
+name = "haiku-studio"
+version = "0.1.0"
+edition = "2021"
+description = "Haiku Studio: editor di giochi di ruolo nativo di HaikuOS, con MCP"
+
+# Nucleo no_std + alloc (modello, formato, motore, disegno vettoriale, editor).
+# Feature `host` (std): CLI, screenshot PPM e server MCP.
+[dependencies]
+haiku-engine = { path = "../engine" }
+haiku-gui = { path = "../gui", features = ["wide-font"] }
+
+[features]
+default = ["host"]
+host = []
+
+[[bin]]
+name = "haiku-studio"
+required-features = ["host"]
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
