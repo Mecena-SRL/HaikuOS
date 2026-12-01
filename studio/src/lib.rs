@@ -11,6 +11,7 @@ pub mod bot;
 pub mod check;
 pub mod editor;
 pub mod format;
+pub mod mascots;
 pub mod model;
 pub mod play;
 pub mod presets;

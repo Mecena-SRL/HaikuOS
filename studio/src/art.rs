@@ -1306,6 +1306,9 @@ fn style(p: &Project, look: &str) -> u16 {
 /// Disegna il personaggio con aspetto `look` (preset o aspetto del progetto) centrato in basso
 /// su (cx, base), alto circa `size` px, rivolto verso `dir`; `step` alterna il passo.
 pub fn figure<S: Surface + ?Sized>(s: &mut S, p: &Project, look: &str, dir: Dir, step: bool, cx: i32, base: i32, size: i32) {
+    if crate::mascots::figure(s, p, look, dir, step, cx, base, size) {
+        return;
+    }
     let mut g = G::new(s);
     pose(&mut g, p, look, dir, step, if step { PI / 2.0 } else { 0.0 }, cx as f32, base as f32, size as f32);
 }
@@ -1313,6 +1316,9 @@ pub fn figure<S: Surface + ?Sized>(s: &mut S, p: &Project, look: &str, dir: Dir,
 /// Mostro (o personaggio) grande per la battaglia, con animazione d'attesa (`frame`):
 /// respiro, saltelli, ali che battono, fluttuare. Guarda a destra (verso il gruppo).
 pub fn monster<S: Surface + ?Sized>(s: &mut S, p: &Project, look: &str, cx: i32, base: i32, size: i32, frame: u32) {
+    if crate::mascots::monster(s, p, look, cx, base, size, frame) {
+        return;
+    }
     let mut g = G::new(s);
     pose(&mut g, p, look, Dir::Down, false, frame as f32 * 0.12, cx as f32, base as f32, size as f32);
 }
@@ -2077,6 +2083,9 @@ pub fn bar<S: Surface + ?Sized>(s: &mut S, x: i32, y: i32, w: i32, h: i32, val: 
 
 /// Busto per i dialoghi nel riquadro (x, y) di lato `size`: sfondo, testa grande, spalle.
 pub fn portrait<S: Surface + ?Sized>(s: &mut S, p: &Project, look: &str, x: i32, y: i32, size: i32) {
+    if crate::mascots::portrait(s, p, look, crate::mascots::Umore::Normale, x, y, size) {
+        return;
+    }
     let r = (size / 8).max(2);
     gradient_rect(s, x, y, size, size, r, 0x5A79C8, 0x1C2A5E, 255);
     let (shape, _) = resolve_look(p, look);

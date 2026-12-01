@@ -207,6 +207,8 @@ fn dialog<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32, who: &str, text: &str
     let size = u * 3 / 2;
     let bw = (w - 2 * u).min(u * 44);
     let bx = (w - bw) / 2;
+    // "Nome:felice": espressione del ritratto delle mascotte.
+    let (who, mood) = crate::mascots::split_mood(who);
     let look = speaker_look(g, who);
     let px = if look.is_some() { u * 6 } else { 0 };
     let tw = bw - px - 2 * u;
@@ -216,7 +218,9 @@ fn dialog<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32, who: &str, text: &str
     let by = h - bh - u;
     art::panel(s, bx, by, bw, bh);
     if let Some(l) = look {
-        art::portrait(s, &g.proj, l, bx + u, by + u, u * 5);
+        if !crate::mascots::portrait(s, &g.proj, l, mood, bx + u, by + u, u * 5) {
+            art::portrait(s, &g.proj, l, bx + u, by + u, u * 5);
+        }
     }
     let mut y = by + u;
     let x = bx + u + px;

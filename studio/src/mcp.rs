@@ -95,8 +95,8 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_presets",
-        desc: "Aggiunge il database pronto (classi, abilità, oggetti, nemici, gruppi); le voci con lo stesso id già presenti non si toccano. / Add the ready-made database; existing ids are kept.",
-        schema: r#"{"type":"object","properties":{"what":{"type":"string","enum":["database"],"default":"database"}}}"#,
+        desc: "Aggiunge il database pronto (classi, abilità, oggetti, nemici, gruppi) o la bibbia delle mascotte (personaggi con schede e lore); le voci con lo stesso id già presenti non si toccano. / Add the ready-made database or the mascot bible; existing ids are kept.",
+        schema: r#"{"type":"object","properties":{"what":{"type":"string","enum":["database","mascotte"],"default":"database"}}}"#,
         run: Run::Edit(add_presets),
     },
     Tool {
@@ -434,6 +434,8 @@ pub fn presets_text() -> String {
     }
     s.push_str("LOOKS (id shape): ");
     s.push_str(&presets::LOOKS.iter().map(|l| format!("{} ({})", l.id, l.shape)).collect::<Vec<_>>().join(", "));
+    s.push_str("\nMASCOTS (look id; add_presets what=mascotte adds the bible; say \"Name:felice\" (felice, triste, arrabbiato) picks the portrait mood): ");
+    s.push_str(&crate::mascots::MASCOTTE.iter().map(|m| format!("{} = {} ({})", m.id, m.nome, m.ruolo)).collect::<Vec<_>>().join(", "));
     s.push_str("\nMAP TEMPLATES (new_map template=): ");
     s.push_str(&presets::MAPS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "));
     s.push_str("\nDATABASE (add_presets):\n");
@@ -639,10 +641,12 @@ fn new_map(p: &mut Project, a: &Value) -> Result<String, String> {
 
 fn add_presets(p: &mut Project, a: &Value) -> Result<String, String> {
     let what = opt(a, "what").unwrap_or("database");
-    if what != "database" {
-        return Err(format!("'{what}' sconosciuto: database (per le mappe usa new_map template=)"));
-    }
-    let db = format::parse(presets::DATABASE).map_err(|e| e.msg)?;
+    let src = match what {
+        "database" => presets::DATABASE,
+        "mascotte" => presets::MASCOTS,
+        _ => return Err(format!("'{what}' sconosciuto: database, mascotte (per le mappe usa new_map template=)")),
+    };
+    let db = format::parse(src).map_err(|e| e.msg)?;
     let (mut added, mut kept) = (0, 0);
     fn add<T: Named + Clone>(to: &mut Vec<T>, from: &[T], added: &mut usize, kept: &mut usize) {
         for e in from {
@@ -659,6 +663,12 @@ fn add_presets(p: &mut Project, a: &Value) -> Result<String, String> {
     add(&mut p.items, &db.items, &mut added, &mut kept);
     add(&mut p.enemies, &db.enemies, &mut added, &mut kept);
     add(&mut p.troops, &db.troops, &mut added, &mut kept);
+    add(&mut p.actors, &db.actors, &mut added, &mut kept);
+    add(&mut p.docs, &db.docs, &mut added, &mut kept);
+    if what == "mascotte" {
+        let ids: Vec<&str> = crate::mascots::MASCOTTE.iter().map(|m| m.id).collect();
+        return Ok(format!("Mascotte: {added} voci aggiunte, {kept} già presenti (non toccate). Look: {}.", ids.join(", ")));
+    }
     Ok(format!("Database preset: {added} voci aggiunte, {kept} già presenti (non toccate)."))
 }
 
@@ -700,6 +710,8 @@ mod tests {
         assert_eq!(p.map("cella").unwrap().tiles, b"######");
         assert!(new_map(&mut p, &args(r#"{"id":"cella"}"#)).is_err());
         assert!(add_presets(&mut p, &args("{}")).unwrap().starts_with("Database preset: 0 voci"));
+        assert!(add_presets(&mut p, &args(r#"{"what":"mascotte"}"#)).unwrap().starts_with("Mascotte: 11 voci aggiunte"));
+        assert!(p.actor("fudino").unwrap().notes.iter().any(|n| n.0 == "frase"));
         let l = list(&p, &Value::Null).unwrap();
         assert!(l.contains("    bosco \"Foresta\""), "{l}");
     }

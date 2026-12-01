@@ -94,7 +94,7 @@ pub fn tile_art(art: &str) -> Option<&'static TileP> {
     TILES.iter().find(|t| t.art == art)
 }
 
-/// Aspetto predefinito: forma (`umano`, `slime`, `bestia`, `volante`, `spettro`, `drago`, `golem`)
+/// Aspetto predefinito: forma (`umano`, `slime`, `bestia`, `volante`, `spettro`, `drago`, `golem`, `mascotte`)
 /// e tre colori (abito, capelli o dettagli, pelle o occhi).
 #[derive(Clone, Copy, Debug)]
 pub struct LookP {
@@ -131,6 +131,17 @@ pub const LOOKS: &[LookP] = &[
     l("drago", "drago", 0xB3261E, 0xF2A33A, 0xFFE15A),
     l("cartello", "oggetto", 0x9B6B3D, 0x5A3D22, 0x000000),
     l("gatto", "bestia", 0xE89B3C, 0xFFFFFF, 0x3BAA3B),
+    // Mascotte di HaikuOS (disegno in mascots.rs; colori = i primi tre della mascotte).
+    l("fudino", "mascotte", 0xF7F0E1, 0x2A2533, 0xE2452F),
+    l("lumi", "mascotte", 0xFFD84A, 0x2D3A6E, 0xD6EBFF),
+    l("origa", "mascotte", 0x4A4FB0, 0xF6EEDC, 0xF2A13A),
+    l("sgorbio", "mascotte", 0x2E2045, 0xD23C8C, 0xF5D547),
+    l("tsubi", "mascotte", 0x1D8A94, 0xFBF3E4, 0xFF6A4D),
+    l("bento", "mascotte", 0xC8323C, 0x2A2A33, 0xEDB84A),
+    l("ginka", "mascotte", 0x2E6B57, 0xEBB92A, 0xF3CBA5),
+    l("furu", "mascotte", 0x67B957, 0xE0902F, 0xF2EBC4),
+    l("kaki", "mascotte", 0xF07C2C, 0x4F8B3A, 0x8A6BB4),
+    l("tanpo", "mascotte", 0xFBFBF4, 0x7CC453, 0xF6CF3A),
 ];
 
 pub fn look(id: &str) -> Option<&'static LookP> {
@@ -185,6 +196,103 @@ troop goblin goblin slime
 troop cripta scheletro fantasma
 troop guardiano golem flee=no
 troop drago drago flee=no
+"#;
+
+/// Bibbia delle mascotte di HaikuOS: personaggi (senza classe: la sceglie il gioco) con look,
+/// ruolo, bio, carattere, sagoma, colori e frase tipica, più il documento di lore. Si inserisce
+/// con `format::merge`; i look sono preset (disegno in `mascots.rs`).
+pub const MASCOTS: &str = r#"
+actor fudino "Fudino" look=fudino
+  ruolo "Mascotte di HaikuOS e protagonista. Platform, avventura, kart."
+  bio "Nato da una goccia d'inchiostro caduta sulla carta di riso mentre qualcuno scriveva il primo haiku di HaikuOS. Dove passa lascia tre righe di poesia."
+  carattere "Curioso, gentile, testardo: dice molto con poche parole."
+  sagoma "Pallina di carta con un ciuffo-pennello nero che punta al cielo, fascetta di bambù, guance a timbro rosse."
+  colori "carta, inchiostro, vermiglio, bambù"
+  frase "Cinque, sette, cinque: si parte!"
+end
+actor lumi "Lumi" look=lumi
+  ruolo "Spalla di Fudino: guida, consigli, luce nelle grotte. Vola sempre."
+  bio "Lanterna di carta che una notte d'estate ha deciso di volare. La sua pancia accesa fa luce dove Fudino non vede."
+  carattere "Allegra e chiacchierona, un po' fifona al buio (anche se il buio lo scaccia lei)."
+  sagoma "Lucciola blu notte con la pancia a lampioncino giallo, ali chiare e antenne a pallino."
+  colori "giallo lanterna, blu notte, azzurro ala, rosa guance"
+  frase "Ci penso io: faccio luce!"
+end
+actor origa "Origa" look=origa
+  ruolo "Rivale: sfida Fudino in ogni gara e in ogni torneo."
+  bio "Piegata da un foglio indaco in cento pieghe precise, crede che la perfezione valga più della poesia. Quando perde, stringe la zampa all'avversario."
+  carattere "Orgogliosa, velocissima, leale."
+  sagoma "Volpe di origami tutta angoli: orecchie a triangolo, muso a punta, coda piegata con la punta ambra."
+  colori "indaco, crema, ambra, piega scura"
+  frase "Una piega in meno e avresti vinto."
+end
+actor sgorbio "Re Sgorbio" look=sgorbio
+  ruolo "Cattivo: vuole macchiare ogni pagina del Foglio. Boss finale."
+  bio "Una macchia caduta per sbaglio sul foglio più bello. Nessuno l'ha mai letta, così ha deciso che nessuno leggerà più niente."
+  carattere "Superbo, teatrale, in fondo solo."
+  sagoma "Grossa macchia d'inchiostro che cola, corona di schizzi magenta, occhi gialli a fessura e sorriso pieno di denti."
+  colori "inchiostro viola, magenta, giallo, riflesso lilla"
+  frase "Tutto ciò che è scritto si può macchiare!"
+end
+actor tsubi "Tsubi" look=tsubi
+  ruolo "Eroina veloce: platform a scorrimento, corse, consegne."
+  bio "Rondine postina che porta gli haiku da un'isola all'altra più veloce del vento. La sciarpa corallo gliel'ha cucita Nonna Kaki."
+  carattere "Impaziente e coraggiosa, non sa stare ferma."
+  sagoma "Rondine tonda verde acqua con pancia crema, ciuffo all'indietro, coda a forbice e lunga sciarpa corallo."
+  colori "verde acqua, crema, corallo, becco oro"
+  frase "Già arrivata! ...Dove dovevo andare?"
+end
+actor bento "Bento" look=bento
+  ruolo "Robottino esploratore: mappe, enigmi, strategia."
+  bio "Costruito con una vecchia scatola da pranzo laccata. Il furoshiki dorato annodato in testa gli fa da orecchie, un bastoncino da antenna. Disegna la mappa di ogni posto che visita."
+  carattere "Metodico, ingenuo, affettuoso; conta tutto."
+  sagoma "Scatola rossa con coperchio nero, nodo di stoffa dorata a due orecchie, schermo con occhi luminosi."
+  colori "rosso lacca, nero, oro, azzurro schermo"
+  frase "Analisi completata: è bellissimo."
+end
+actor ginka "Ginka" look=ginka
+  ruolo "Cavaliera: RPG, difesa del villaggio, duelli."
+  bio "Ultima cavaliera dell'Ordine del Ginkgo, l'albero che non muore mai. Combatte con un ombrello di carta chiuso: aperto, para qualunque pioggia."
+  carattere "Seria e giusta, ride di rado ma di cuore."
+  sagoma "Ragazza dal caschetto prugna, elmo e spallacci a foglia di ginkgo, lancia-ombrello dorata."
+  colori "verde bosco, oro ginkgo, pelle, prugna"
+  frase "Sotto il mio ombrello nessuno resta solo."
+end
+actor furu "Furu" look=furu
+  ruolo "Saggio: maestro, guida delle missioni, punto di salvataggio."
+  bio "Rana monaco che vive accanto al vecchio stagno. Ci si tuffa solo quando ha trovato la parola giusta. Insegna a scrivere a chi ha fretta."
+  carattere "Paziente, ironico, dorme parecchio."
+  sagoma "Rana larga con gli occhi a cupola, tunica zafferano e rosario di grani di legno."
+  colori "verde rana, zafferano, crema, legno"
+  frase "Plof. Ecco: ora ascolta il silenzio."
+end
+actor kaki "Nonna Kaki" look=kaki
+  ruolo "Bottegaia del villaggio: negozio, ricette, pettegolezzi."
+  bio "Tiene la bottega del villaggio: cachi secchi, inchiostro, carta e consigli non richiesti. Ha cresciuto mezzo villaggio, Tsubi compresa."
+  carattere "Burbera, generosa, ricorda tutto di tutti."
+  sagoma "Caco maturo con il calice di foglie in testa, scialle viola, occhialini d'oro e bastone."
+  colori "arancio caco, verde foglia, viola, oro"
+  frase "Mangia, che sei tutto carta!"
+end
+actor tanpo "Tanpo" look=tanpo
+  ruolo "Creatura: compagno da collezionare, mascotte delle avventure con creature."
+  bio "Soffione di tarassaco che cammina su due radichette. Quando è felice o spaventato perde qualche seme, e da ogni seme nasce un altro Tanpo."
+  carattere "Timido e affettuoso, segue chi gli fa ombra."
+  sagoma "Palla di piumino bianco su uno stelo verde, foglie per braccia, un fiorellino giallo in testa."
+  colori "bianco piumino, verde stelo, giallo fiore, ombra lilla"
+  frase "Fuuu..."
+end
+doc mascotte "Le mascotte di HaikuOS" kind=lore
+  Il mondo delle mascotte è il Foglio: un'enorme pagina di carta di riso dove ciò che viene scritto prende vita.
+  Ogni creatura è nata da una parola, da una piega o da una goccia d'inchiostro.
+  Un haiku è una poesia di tre righe (cinque, sette, cinque sillabe): poche parole, tutto l'essenziale. È lo spirito di HaikuOS e dei suoi personaggi.
+  Per questo il protagonista è Fudino, un pennello vivente: un foglio e un pennello bastano per scrivere qualunque storia.
+  Re Sgorbio, la macchia nata per errore, vuole coprire il Foglio d'inchiostro finché nessuno potrà più leggere.
+  Fudino e Lumi viaggiano per rimettere a posto le poesie macchiate; Origa li sfida a ogni tappa; Tsubi porta i messaggi; Bento disegna le mappe; Ginka difende i villaggi; Furu insegna; Nonna Kaki sfama tutti; i Tanpo seguono chiunque sia gentile.
+  Stile: corpi tondi, contorno a inchiostro, tre o quattro colori piatti, sagome che si riconoscono anche a 16 pixel.
+  Pose pronte: fermo, cammina e corre in 4 direzioni, salta, esulta, ferito, kart (da dietro e di 3/4), ritratto con espressioni normale, felice, triste, arrabbiato.
+  Nei dialoghi: say "Fudino:felice" "Ce l'abbiamo fatta!" sceglie l'espressione del ritratto.
+end
 "#;
 
 /// Mappe modello: `{id}` diventa l'identificatore scelto.
@@ -304,6 +412,21 @@ mod tests {
         for e in &p.enemies {
             assert!(look(&e.look).is_some(), "{}", e.id);
         }
+    }
+
+    #[test]
+    fn mascots_bible() {
+        let mut p = parse(&starter("Prova")).unwrap();
+        merge(&mut p, MASCOTS).unwrap();
+        let n = p.actors.iter().filter(|a| crate::mascots::get(&a.look).is_some()).count();
+        assert_eq!(n, crate::mascots::MASCOTTE.len());
+        for a in &p.actors {
+            assert!(look(&a.look).is_some(), "{}", a.id);
+        }
+        assert!(p.docs.iter().any(|d| d.id == "mascotte" && d.kind == "lore"));
+        let issues = crate::check::check(&p);
+        assert!(issues.iter().all(|i| i.level != crate::check::Level::Error), "{issues:?}");
+        assert_eq!(parse(&crate::format::write(&p)).unwrap(), p);
     }
 
     #[test]
