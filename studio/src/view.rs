@@ -127,6 +127,8 @@ fn world<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
             }
         }
     }
+    // Livello sopra: tetti, chiome e archi coprono i personaggi.
+    art::map_over(s, &g.proj, m, ox, oy, ts, g.frame);
 }
 
 fn world7<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {

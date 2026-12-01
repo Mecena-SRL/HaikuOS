@@ -42,7 +42,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "read",
         desc: "Legge il progetto: tutto il testo, tutte le voci di un tipo, o una voce. / Read the project text: whole file, all entries of a kind, or one entry (kind+id). kind=game for the header.",
-        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["game","tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene"]},"id":{"type":"string","description":"Identificatore (per tile: il simbolo) / id (for tile: the symbol)"}}}"#,
+        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["game","tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene","block"]},"id":{"type":"string","description":"Identificatore (per tile: il simbolo) / id (for tile: the symbol)"}}}"#,
         run: Run::Read(read),
     },
     Tool {
@@ -60,20 +60,26 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "remove",
         desc: "Toglie una voce. / Remove an entry.",
-        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene"]},"id":{"type":"string"}},"required":["kind","id"]}"#,
+        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene","block"]},"id":{"type":"string"}},"required":["kind","id"]}"#,
         run: Run::Edit(remove),
     },
     Tool {
         name: "paint",
-        desc: "Riempie un rettangolo di una mappa con una tile (simbolo o nome, es. '~' o 'acqua'). / Fill a map rectangle with a tile (symbol or art name). x=column, y=row, from 0,0 top-left.",
-        schema: r#"{"type":"object","properties":{"map":{"type":"string"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"w":{"type":"integer","minimum":1,"default":1},"h":{"type":"integer","minimum":1,"default":1},"tile":{"type":"string"}},"required":["map","x","y","tile"]}"#,
+        desc: "Riempie un rettangolo di una mappa con una tile (simbolo o nome, es. '~' o 'acqua'), sul terreno o sul livello sopra (layer=over: tetti, chiome; tile ' ' = svuota). / Fill a map rectangle with a tile (symbol or art name) on the ground or on the over layer (layer=over: drawn above characters, never blocks; tile ' ' clears). x=column, y=row, from 0,0 top-left.",
+        schema: r#"{"type":"object","properties":{"map":{"type":"string"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"w":{"type":"integer","minimum":1,"default":1},"h":{"type":"integer","minimum":1,"default":1},"tile":{"type":"string"},"layer":{"type":"string","enum":["ground","over"],"default":"ground"}},"required":["map","x","y","tile"]}"#,
         run: Run::Edit(paint),
     },
     Tool {
         name: "rows",
-        desc: "Sostituisce righe di una mappa a partire da y (un carattere per cella, da x=0; il resto della riga resta). Allarga la mappa se serve. / Replace map rows starting at row y (one char per cell from x=0; the rest of a longer row stays). Grows the map if needed.",
-        schema: r#"{"type":"object","properties":{"map":{"type":"string"},"y":{"type":"integer","minimum":0,"default":0},"rows":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["map","rows"]}"#,
+        desc: "Sostituisce righe di una mappa a partire da y (un carattere per cella, da x=0; il resto della riga resta). Allarga la mappa se serve. layer=over scrive il livello sopra (' ' = vuoto). / Replace map rows starting at row y (one char per cell from x=0; the rest of a longer row stays). Grows the map if needed. layer=over writes the over layer (' ' = empty cell).",
+        schema: r#"{"type":"object","properties":{"map":{"type":"string"},"y":{"type":"integer","minimum":0,"default":0},"rows":{"type":"array","items":{"type":"string"},"minItems":1},"layer":{"type":"string","enum":["ground","over"],"default":"ground"}},"required":["map","rows"]}"#,
         run: Run::Edit(rows),
+    },
+    Tool {
+        name: "stamp",
+        desc: "Posa un blocco (preset o del progetto, vedi presets) con l'angolo in alto a sinistra in x,y: terreno e livello sopra, le celle vuote del blocco restano. / Stamp a block (preset or project `block`) with its top-left corner at x,y: ground and over layer; blank cells keep what is there.",
+        schema: r#"{"type":"object","properties":{"map":{"type":"string"},"block":{"type":"string"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}},"required":["map","block","x","y"]}"#,
+        run: Run::Edit(stamp),
     },
     Tool {
         name: "place",
@@ -356,6 +362,7 @@ fn ids(p: &Project, kind: &str) -> Vec<String> {
         "map" => v(&p.maps),
         "event" => v(&p.events),
         "cutscene" => v(&p.cutscenes),
+        "block" => v(&p.pieces),
         _ => Vec::new(),
     }
 }
@@ -370,7 +377,9 @@ Lists are comma-separated without spaces (party=a,b). Game text is usually Itali
 
 ENTRIES
 game "Title" start=MAP:X,Y battle=turni|atb gold=N party=ACTOR,... intro=CUTSCENE
-tile C ART solid|walk [color=#rrggbb]     custom symbol C drawn as tile preset ART
+tile C ART solid|walk [auto|noauto] [anim|noanim] [color=#rrggbb]
+                                          custom symbol C drawn as tile preset ART;
+                                          auto = autotile, anim = animated (defaults from ART)
 look ID base=LOOK_PRESET color=#a,#b,#c   recolored look (outfit, hair/details, skin/eyes)
 class ID "Name" hp= mp= atk= def= mag= spd= skills=S1,S2
 skill ID "Name" kind=physical|magic|heal mp= power= [target=all]
@@ -384,6 +393,8 @@ doc ID "Title" kind=story|design|note      free text lines until `end` (`lore ID
 map ID "Name" kind=mondo|regione|citta|dungeon|edificio|stanza [parent=MAP] [view=mode7] [troop=TROOP rate=0-255] [enter=EVENT]
   |one tile symbol per cell; first row is y=0, first column x=0
   |...
+  :over layer rows (optional, after the | rows): drawn ABOVE characters (roofs, tree
+  :crowns, arches); ' ' = nothing; never blocks: walkability comes from the | rows only
   npc X Y look=LOOK name="Name" event=EVENT     talk with Action
   door X Y -> MAP:X,Y                           stepping on it teleports
   chest X Y item=ITEM [n=N]                     opens once
@@ -392,6 +403,10 @@ map ID "Name" kind=mondo|regione|citta|dungeon|edificio|stanza [parent=MAP] [vie
   (any thing) id=NAME  if=SWITCH (shown only if on)  unless=SWITCH (hidden if on)
 end
 event ID      (run by npc/sign/trigger/enter=)
+block ID "Name"      reusable map piece (house, big tree...) for `stamp`; ' ' = keep
+  |ground rows
+  :over rows
+end
 cutscene ID   (run by game intro= or `play`)
   COMMANDS ...
 end
@@ -409,9 +424,20 @@ warp MAP X Y      play CUTSCENE     win     lose
 wait FRAMES  fade in|out  shake N  cam X Y  view flat|mode7
 move THING_ID up|down|left|right [N]    hide [THING_ID]    show [THING_ID]
 
+TILES, LAYERS, BLOCKS
+Autotile: water ~, path ',', sand s, swamp p, snow n, lava c, mountains ^, walls #, roofs r join
+their neighbours by themselves (curved shores, soft path edges, continuous walls, eaves): just paint
+areas, no edge tiles needed. Animated: water, lava, flowers f, crystals *.
+Over layer: roof rows above a house front, crowns over a path (`:` rows, or paint/rows with
+layer=over). Put the solid part (walls, trunks) on the ground and the overhang on the over layer:
+the player walks behind/under it.
+Blocks: `stamp` a preset block (see presets: casetta, casa, albero_grande, viale, mercato, faro,
+cimitero, grotta_ingresso, ponte_lungo...) or your own `block` entry at x,y (top-left).
+
 WORKFLOW
 1. `list` + `check` to see the project; `presets` for templates; `add_presets` for a ready database.
-2. Maps: `new_map` (template or blank), draw with `rows` (whole rows) or `paint` (rectangles), add things with `place`.
+2. Maps: `new_map` (template or blank), draw with `rows` (whole rows) or `paint` (rectangles), drop
+   ready pieces with `stamp`, add things with `place`.
 3. Database, actors, events, cutscenes: `write` (many entries per call; same id replaces the entry).
 4. Every change is validated: if it introduces NEW errors it is rejected and nothing is saved. Warnings are fine.
    So create what you reference first (items before chests, events before npcs, target map before doors),
@@ -428,10 +454,13 @@ fn guide(_: &Project, _: &Value) -> Result<String, String> {
 
 /// Elenco dei preset (anche per `haiku-studio presets`).
 pub fn presets_text() -> String {
-    let mut s = String::from("TILES (symbol art name solid/walk)\n");
+    let mut s = String::from("TILES (symbol art name solid/walk [auto] [anim])\n");
     for t in presets::TILES {
-        s.push_str(&format!("  {} {} \"{}\" {}\n", t.ch as char, t.art, t.name, if t.solid { "solid" } else { "walk" }));
+        s.push_str(&format!("  {} {} \"{}\" {}{}{}\n", t.ch as char, t.art, t.name, if t.solid { "solid" } else { "walk" }, if t.auto { " auto" } else { "" }, if t.anim { " anim" } else { "" }));
     }
+    s.push_str("BLOCKS (stamp block=): ");
+    s.push_str(&presets::PIECES.iter().map(|b| format!("{} {}x{}", b.0, b.2.first().map_or(0, |r| r.len()), b.2.len())).collect::<Vec<_>>().join(", "));
+    s.push('\n');
     s.push_str("LOOKS (id shape): ");
     s.push_str(&presets::LOOKS.iter().map(|l| format!("{} ({})", l.id, l.shape)).collect::<Vec<_>>().join(", "));
     s.push_str("\nMAP TEMPLATES (new_map template=): ");
@@ -514,8 +543,19 @@ fn remove(p: &mut Project, a: &Value) -> Result<String, String> {
     }
 }
 
+/// Livello scelto con `layer`: `false` = terreno, `true` = sopra.
+fn over_layer(a: &Value) -> Result<bool, String> {
+    match opt(a, "layer") {
+        None | Some("ground") => Ok(false),
+        Some("over") => Ok(true),
+        Some(o) => Err(format!("layer '{o}': ground o over")),
+    }
+}
+
 fn paint(p: &mut Project, a: &Value) -> Result<String, String> {
-    let ch = tile_ch(p, s(a, "tile")?)?;
+    let over = over_layer(a)?;
+    let t = s(a, "tile")?;
+    let ch = if over && (t == " " || t.is_empty()) { b' ' } else { tile_ch(p, t)? };
     let (x, y, w, h) = (n(a, "x", None)?, n(a, "y", None)?, n(a, "w", Some(1))?, n(a, "h", Some(1))?);
     let m = the_map(p, a)?;
     let (x1, y1) = ((x as u32 + w as u32).min(m.w as u32), (y as u32 + h as u32).min(m.h as u32));
@@ -524,20 +564,28 @@ fn paint(p: &mut Project, a: &Value) -> Result<String, String> {
     }
     for yy in y as i32..y1 as i32 {
         for xx in x as i32..x1 as i32 {
-            m.set(xx, yy, ch);
+            if over {
+                m.set_over(xx, yy, ch);
+            } else {
+                m.set(xx, yy, ch);
+            }
         }
     }
-    Ok(format!("Dipinte {} celle di '{}' in {}.", (x1 - x as u32) * (y1 - y as u32), ch as char, m.id))
+    if m.over.iter().all(|&c| c == b' ') {
+        m.over.clear();
+    }
+    Ok(format!("Dipinte {} celle di '{}' in {}{}.", (x1 - x as u32) * (y1 - y as u32), ch as char, m.id, if over { " (livello sopra)" } else { "" }))
 }
 
 fn rows(p: &mut Project, a: &Value) -> Result<String, String> {
+    let over = over_layer(a)?;
     let y0 = n(a, "y", Some(0))? as usize;
     let rs: Vec<&str> = a.get("rows").arr().ok_or("manca 'rows' (lista di testi)")?.iter().map(|v| v.str().unwrap_or("")).collect();
     if rs.is_empty() {
         return Err("'rows' è vuota".into());
     }
-    if let Some(r) = rs.iter().find(|r| !r.bytes().all(|c| c.is_ascii_graphic() && c != b'|')) {
-        return Err(format!("riga {r:?}: solo caratteri ASCII visibili, niente spazi né '|'"));
+    if let Some(r) = rs.iter().find(|r| !r.bytes().all(|c| (c.is_ascii_graphic() || (over && c == b' ')) && c != b'|')) {
+        return Err(format!("riga {r:?}: solo caratteri ASCII visibili, niente '|' (spazi solo nel livello sopra)"));
     }
     let m = the_map(p, a)?;
     let w = rs.iter().map(|r| r.len()).max().unwrap_or(0).max(m.w as usize);
@@ -548,11 +596,31 @@ fn rows(p: &mut Project, a: &Value) -> Result<String, String> {
     if (w, h) != (m.w as usize, m.h as usize) {
         m.resize(w as u16, h as u16, b'.');
     }
+    if over && m.over.len() != m.tiles.len() {
+        m.over = vec![b' '; m.tiles.len()];
+    }
+    let grid = if over { &mut m.over } else { &mut m.tiles };
     for (i, r) in rs.iter().enumerate() {
         let at = (y0 + i) * w;
-        m.tiles[at..at + r.len()].copy_from_slice(r.as_bytes());
+        grid[at..at + r.len()].copy_from_slice(r.as_bytes());
     }
-    Ok(format!("Scritte {} righe di {} da y={y0}; mappa {}x{}.", rs.len(), m.id, m.w, m.h))
+    if m.over.iter().all(|&c| c == b' ') {
+        m.over.clear();
+    }
+    Ok(format!("Scritte {} righe di {} da y={y0}{}; mappa {}x{}.", rs.len(), m.id, if over { " (livello sopra)" } else { "" }, m.w, m.h))
+}
+
+fn stamp(p: &mut Project, a: &Value) -> Result<String, String> {
+    let id = s(a, "block")?;
+    let b = p.piece(id).ok_or_else(|| format!("il blocco '{id}' non esiste (vedi presets)"))?;
+    let (x, y) = (n(a, "x", None)?, n(a, "y", None)?);
+    let m = the_map(p, a)?;
+    if x >= m.w || y >= m.h {
+        return Err(format!("{x},{y} fuori dalla mappa '{}' ({}x{})", m.id, m.w, m.h));
+    }
+    m.stamp(&b, x as i32, y as i32);
+    let cut = x as u32 + b.w as u32 > m.w as u32 || y as u32 + b.h as u32 > m.h as u32;
+    Ok(format!("Posato {} ({}x{}) in {} {x},{y}{}.", b.id, b.w, b.h, m.id, if cut { " (tagliato dal bordo)" } else { "" }))
 }
 
 fn place(p: &mut Project, a: &Value) -> Result<String, String> {
@@ -702,6 +770,28 @@ mod tests {
         assert!(add_presets(&mut p, &args("{}")).unwrap().starts_with("Database preset: 0 voci"));
         let l = list(&p, &Value::Null).unwrap();
         assert!(l.contains("    bosco \"Foresta\""), "{l}");
+    }
+
+    #[test]
+    fn layers_and_blocks() {
+        let mut p = proj();
+        paint(&mut p, &args(r#"{"map":"villaggio","x":1,"y":1,"w":2,"h":1,"tile":"T","layer":"over"}"#)).unwrap();
+        let m = p.map("villaggio").unwrap();
+        assert_eq!((m.over_at(1, 1), m.over_at(3, 1), m.tile(1, 1)), (Some(b'T'), None, Some(b'.')));
+        rows(&mut p, &args(r#"{"map":"villaggio","y":1,"rows":["   r"],"layer":"over"}"#)).unwrap();
+        assert_eq!(p.map("villaggio").unwrap().over_at(3, 1), Some(b'r'));
+        assert_eq!(p.map("villaggio").unwrap().over_at(1, 1), None);
+        assert!(rows(&mut p, &args(r#"{"map":"villaggio","rows":["  "]}"#)).is_err());
+        paint(&mut p, &args(r#"{"map":"villaggio","x":3,"y":1,"tile":" ","layer":"over"}"#)).unwrap();
+        assert!(p.map("villaggio").unwrap().over.is_empty());
+        stamp(&mut p, &args(r#"{"map":"villaggio","block":"casetta","x":10,"y":7}"#)).unwrap();
+        let m = p.map("villaggio").unwrap();
+        assert_eq!((m.tile(10, 8), m.over_at(10, 7), m.tile(11, 10)), (Some(b'r'), Some(b'r'), Some(b'+')));
+        assert!(stamp(&mut p, &args(r#"{"map":"villaggio","block":"nessuno","x":1,"y":1}"#)).is_err());
+        // Il livello sopra resta nel file.
+        let back = format::parse(&format::write(&p)).unwrap();
+        assert_eq!(back.map("villaggio").unwrap().over, p.map("villaggio").unwrap().over);
+        assert!(guide(&p, &Value::Null).unwrap().contains("stamp"));
     }
 }
 
