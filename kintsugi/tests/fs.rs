@@ -159,7 +159,7 @@ fn snapshots_clones_rollback_gc() {
 fn reflink_and_dedup() {
     let d = disk(64);
     let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
-    let fs = p.create_fs("dd", FsOpts { props: Props { compress: false, dedup: true, copies: 1 }, ..Default::default() }).unwrap();
+    let fs = p.create_fs("dd", FsOpts { props: Props { compress: false, dedup: true, copies: 1, parity: 0 }, ..Default::default() }).unwrap();
     let data = pat(1 << 20, 3);
     p.write_file(fs, "/orig", &data).unwrap();
     p.sync().unwrap();

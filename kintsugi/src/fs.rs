@@ -12,8 +12,8 @@ use crate::btree::{self, ptr_val, raw_val, val_ptr, Cfg, Key, Tree, VAL_RAW};
 use crate::crypto::{self, Keys, Rng};
 use crate::dev::{BlockDevice, BS};
 use crate::enc::{R, W};
-use crate::io::{Bitmap, Io, Stats, LABEL};
-use crate::ptr::{BlockPtr, KIND_DATA, MAX_COPIES};
+use crate::io::{Bitmap, Io, Red, Stats, Tier, LABEL};
+use crate::ptr::{BlockPtr, Dva, KIND_DATA, MAX_COPIES, MAX_PARITY};
 use crate::Error;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -42,6 +42,13 @@ pub const K_DEDUP: u8 = 21;
 // Tipi di chiave nell'albero meta.
 const M_POOL: u8 = 1;
 const M_DS: u8 = 2;
+const M_REMAP: u8 = 3;
+/// Le voci di rilocazione stanno in un oggetto a parte: (nascita | REMAP_OBJ, M_REMAP, DVA).
+const REMAP_OBJ: u64 = 1 << 63;
+/// Record fino a questa taglia sono "caldi": sempre sul livello veloce (file piccoli).
+pub const SMALL_HOT: usize = 32 * 1024;
+/// Letture tra due manutenzioni oltre le quali un blocco lento sale sul livello veloce.
+pub const PROMOTE_HITS: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FileType {
@@ -120,11 +127,14 @@ pub struct Props {
     pub dedup: bool,
     /// Copie dei dati (1-3). I metadati ne hanno una in più (fino a 3).
     pub copies: u8,
+    /// Parità Reed-Solomon (0 = mirror con `copies`; 1 = come RAID5, 2 = RAID6, 3 = tre
+    /// dischi guasti). Stripe sempre nuove: nessun write hole. Dischi di taglie diverse.
+    pub parity: u8,
 }
 
 impl Default for Props {
     fn default() -> Self {
-        Props { compress: true, dedup: false, copies: 1 }
+        Props { compress: true, dedup: false, copies: 1, parity: 0 }
     }
 }
 
@@ -175,7 +185,7 @@ impl DsInfo {
             }
         }
         w.u64(self.origin).u64(self.created_txg).u64(self.prev_snap).bytes(&self.guid).bytes(&self.salt);
-        w.u8(self.props.compress as u8).u8(self.props.dedup as u8).u8(self.props.copies);
+        w.u8(self.props.compress as u8).u8(self.props.dedup as u8).u8(self.props.copies).u8(self.props.parity);
         match &self.crypt {
             Some(c) => {
                 w.u8(1).bytes(&c.kdf_salt).u8(c.cost).bytes(&c.wrapped).bytes(&c.tag);
@@ -198,7 +208,7 @@ impl DsInfo {
         let prev_snap = r.u64()?;
         let guid = r.arr()?;
         let salt = r.arr()?;
-        let props = Props { compress: r.u8()? != 0, dedup: r.u8()? != 0, copies: r.u8()? };
+        let props = Props { compress: r.u8()? != 0, dedup: r.u8()? != 0, copies: r.u8()?, parity: r.u8()? };
         let crypt = if r.u8()? == 1 {
             Some(CryptInfo { kdf_salt: r.arr()?, cost: r.u8()?, wrapped: r.arr()?, tag: r.arr()? })
         } else {
@@ -252,6 +262,13 @@ impl Head {
     }
 }
 
+/// Blocchi spostati da una manutenzione del tiering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TierReport {
+    pub demoted: u64,
+    pub promoted: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScrubReport {
     pub blocks: u64,
@@ -265,6 +282,8 @@ pub struct VerifyReport {
     pub free_but_used: u64,
     /// Blocchi occupati ma irraggiungibili (spazio perso, non dati persi).
     pub leaked: u64,
+    /// Primi blocchi persi (dispositivo, indirizzo), per la diagnosi.
+    pub leaked_at: Vec<(u8, u64)>,
     pub reachable: u64,
     /// Errori logici (voci di cartella orfane, contatori di link sbagliati...).
     pub errors: Vec<String>,
@@ -285,8 +304,15 @@ pub struct Pool {
 
 fn ds_cfg(props: &Props, keys: Option<Keys>, ndevs: usize) -> Cfg {
     let _ = ndevs;
-    Cfg { crypt: keys, copies: (props.copies + 1).min(MAX_COPIES as u8) }
+    Cfg { crypt: keys, red: Red { copies: (props.copies + 1).min(MAX_COPIES as u8), parity: props.parity, hot: true } }
 }
+
+fn data_red(props: &Props, lsize: usize) -> Red {
+    Red { copies: props.copies, parity: props.parity, hot: lsize <= SMALL_HOT }
+}
+
+/// L'albero meta: tre copie (ditto se i dischi sono meno), sempre sul livello veloce.
+const META_RED: Red = Red { copies: 3, parity: 0, hot: true };
 
 fn name_key(salt: &[u8; 16]) -> [u8; 32] {
     blake3::derive_key("kintsugi 2026 directory names", salt)
@@ -369,11 +395,14 @@ impl Pool {
             }
             sizes.push((d.blocks(), rng.bytes::<16>()));
         }
-        let io = Io::new(devs.into_iter().map(Some).collect(), &sizes, guid, 1);
-        let meta_copies = 2;
+        let tiers: Vec<Tier> = devs.iter().map(|d| if d.rotational() { Tier::Slow } else { Tier::Fast }).collect();
+        let mut io = Io::new(devs.into_iter().map(Some).collect(), &sizes, guid, 1);
+        for (d, t) in tiers.into_iter().enumerate() {
+            io.devs[d].tier = t;
+        }
         let mut p = Pool {
             io,
-            meta: Tree::empty(Cfg { crypt: None, copies: meta_copies }),
+            meta: Tree::empty(Cfg { crypt: None, red: META_RED }),
             heads: BTreeMap::new(),
             infos: BTreeMap::new(),
             next_ds: 1,
@@ -402,26 +431,44 @@ impl Pool {
         }
         let best = found.iter().max_by_key(|f| f.1.txg).ok_or(Error::NotFound)?;
         let guid = best.1.guid;
+        // Identità di ogni disco: indice e GUID dal suo superblocco più recente del pool. Dopo un
+        // crash un disco può non avere il superblocco dell'ultima transazione (scritto dopo la
+        // barriera dei dati): resta comunque un membro valido con i dati al loro posto.
+        let ident: Vec<Option<(usize, [u8; 16])>> = (0..devs.len())
+            .map(|i| {
+                found.iter().filter(|f| f.0 == i && f.1.guid == guid).max_by_key(|f| f.1.txg).and_then(|f| f.1.devs.get(f.2).map(|d| (f.2, d.guid)))
+            })
+            .collect();
         let mut txgs: Vec<u64> = found.iter().filter(|f| f.1.guid == guid).map(|f| f.1.txg).collect();
         txgs.sort_unstable();
         txgs.dedup();
         let newest = *txgs.last().unwrap();
         for &txg in txgs.iter().rev() {
             let (_, sb, _) = found.iter().find(|f| f.1.guid == guid && f.1.txg == txg).unwrap();
-            // Posizione di ogni dispositivo passato nel pool.
             let mut slots: Vec<Option<Box<dyn BlockDevice>>> = (0..sb.devs.len()).map(|_| None).collect();
-            let mut taken = BTreeSet::new();
-            for (i, _, me) in found.iter().filter(|f| f.1.guid == guid && f.1.txg == txg) {
-                if *me < slots.len() && taken.insert(*me) {
-                    slots[*me] = devs[*i].take();
+            let mut from: Vec<Option<usize>> = alloc::vec![None; sb.devs.len()];
+            for (i, id) in ident.iter().enumerate() {
+                if let Some((me, g)) = id {
+                    if *me < slots.len() && slots[*me].is_none() && sb.devs[*me].guid == *g {
+                        slots[*me] = devs[i].take();
+                        from[*me] = Some(i);
+                    }
                 }
             }
-            let sizes: Vec<(u64, [u8; 16])> = sb.devs.iter().map(|d| (d.0, d.1)).collect();
-            let tops: Vec<(u64, [u8; 32])> = sb.devs.iter().map(|d| (d.2, d.3)).collect();
+            let sizes: Vec<(u64, [u8; 16])> = sb.devs.iter().map(|d| (d.blocks, d.guid)).collect();
             let mut io = Io::new(slots, &sizes, guid, txg + 1);
             let mut rebuild = Vec::new();
-            for (d, top) in tops.iter().enumerate() {
-                if io.devs[d].dev.is_some() && io.load_spacemap(d, *top).is_err() {
+            for (d, sd) in sb.devs.iter().enumerate() {
+                io.devs[d].tier = sd.tier;
+                io.devs[d].removed = sd.removed;
+                if sd.removed {
+                    // Disco tolto dal pool: anche se è collegato non si usa più.
+                    if let (Some(dv), Some(i)) = (io.devs[d].dev.take(), from[d]) {
+                        devs[i] = Some(dv);
+                    }
+                    continue;
+                }
+                if io.devs[d].dev.is_some() && io.load_spacemap(d, sd.top).is_err() {
                     rebuild.push(d);
                 }
             }
@@ -438,17 +485,9 @@ impl Pool {
                         return Err(e);
                     }
                     // Restituisce i dispositivi per il tentativo successivo.
-                    let back: Vec<Option<Box<dyn BlockDevice>>> = io.into_devs();
-                    let mut bi = back.into_iter();
-                    let mut order: Vec<(usize, usize)> = found.iter().filter(|f| f.1.guid == guid && f.1.txg == txg).map(|f| (f.2, f.0)).collect();
-                    order.sort();
-                    order.dedup_by_key(|x| x.0);
-                    let mut back_by_slot: Vec<Option<Box<dyn BlockDevice>>> = (&mut bi).collect();
-                    for (me, i) in order {
-                        if me < back_by_slot.len() {
-                            if let Some(d) = back_by_slot[me].take() {
-                                devs[i] = Some(d);
-                            }
+                    for (me, d) in io.into_devs().into_iter().enumerate() {
+                        if let (Some(d), Some(Some(i))) = (d, from.get(me)) {
+                            devs[*i] = Some(d);
                         }
                     }
                 }
@@ -458,7 +497,7 @@ impl Pool {
     }
 
     fn open(mut io: Io, meta_root: BlockPtr, seed: &[u8], rebuild: &[usize]) -> Result<Pool, (Error, Io)> {
-        let mut meta = Tree::open(meta_root, Cfg { crypt: None, copies: 2 });
+        let mut meta = Tree::open(meta_root, Cfg { crypt: None, red: META_RED });
         let mut seedm = Vec::from(seed);
         seedm.extend_from_slice(&io.txg.to_le_bytes());
         seedm.extend_from_slice(&io.guid);
@@ -467,8 +506,21 @@ impl Pool {
             let mut r = R::new(&pr[1..]);
             let next_ds = r.u64()?;
             let gc_gen = r.u64()?;
+            // Prima la tabella di rilocazione: le radici dei dataset possono essere state spostate.
+            for (k, v) in meta.range(&mut io, Key::new(REMAP_OBJ, 0, 0), Key::MAX)? {
+                if k.kind != M_REMAP {
+                    continue;
+                }
+                let mut r = R::new(&v[1..]);
+                let d = Dva { dev: r.u8()?, addr: r.u64()? };
+                io.remap.insert((k.off, k.obj & !REMAP_OBJ), d);
+            }
             let mut infos = BTreeMap::new();
-            for (_, v) in meta.range(&mut io, Key::new(0, M_DS, 0), Key::new(u64::MAX, M_DS, u64::MAX))? {
+            for (k, v) in meta.range(&mut io, Key::new(0, M_DS, 0), Key::new(u64::MAX, M_DS, u64::MAX))? {
+                // L'intervallo attraversa tutti gli oggetti: si tengono solo i record dei dataset.
+                if k.kind != M_DS {
+                    continue;
+                }
                 let i = DsInfo::dec(&v)?;
                 // Ogni radice deve essere leggibile: verifica di Merkle prima di accettare la txg.
                 if let Some(rp) = i.root {
@@ -493,8 +545,13 @@ impl Pool {
 
     /// Ricostruisce le space map dei dispositivi indicati dalla raggiungibilità (fsck in linea).
     fn rebuild_spacemaps(&mut self, devs: &[usize]) -> Result<(), Error> {
-        let marks = self.mark()?;
+        let mut marks = self.mark()?;
         for &d in devs {
+            // La vecchia space map viene sostituita: i suoi blocchi tornano liberi.
+            for a in self.io.spacemap_blocks(d) {
+                marks[d].set(a, false);
+            }
+            self.io.mark_all_spacemap_dirty(d);
             self.io.rebuild_spacemap(d, &marks[d]);
         }
         Ok(())
@@ -547,6 +604,7 @@ impl Pool {
         }
         let mut props = opts.props;
         props.copies = props.copies.clamp(1, MAX_COPIES as u8);
+        props.parity = props.parity.min(MAX_PARITY as u8);
         let id = self.new_ds_id();
         let guid = self.rng.bytes::<16>();
         let salt = self.rng.bytes::<16>();
@@ -678,6 +736,19 @@ impl Pool {
         };
         if self.meta.get(&mut self.io, &Key::new(0, M_POOL, 0))?.as_deref() != Some(&rec[..]) {
             self.meta.insert(&mut self.io, Key::new(0, M_POOL, 0), rec)?;
+        }
+        for id in core::mem::take(&mut self.io.remap_dirty) {
+            let k = Key::new(REMAP_OBJ | id.1, M_REMAP, id.0);
+            match self.io.remap.get(&id).copied() {
+                Some(d) => {
+                    let mut w = W::new();
+                    w.u8(VAL_RAW).u8(d.dev).u64(d.addr);
+                    self.meta.insert(&mut self.io, k, w.0)?;
+                }
+                None => {
+                    self.meta.remove(&mut self.io, &k)?;
+                }
+            }
         }
         for p in core::mem::take(&mut self.meta.drops) {
             self.io.free(&p);
@@ -1329,7 +1400,7 @@ impl Pool {
             if let Some(v) = h.t()?.get(io, &dk)? {
                 let q = dec_raw_ptr(&v)?;
                 // Verifica byte per byte: niente fiducia cieca nell'impronta.
-                if q.sum == pr.ptr.sum && q.lsize == pr.ptr.lsize && q.copies >= props.copies {
+                if q.sum == pr.ptr.sum && q.lsize == pr.ptr.lsize && q.tolerance() >= data_red(&props, buf.len()).tolerance() {
                     if let Ok(stored) = io.read_stored(&q) {
                         if stored[..q.csize as usize] == pr.stored[..] {
                             let t = h.t()?;
@@ -1343,13 +1414,13 @@ impl Pool {
                     }
                 }
             }
-            let p = io.place(pr, props.copies)?;
+            let p = io.place(pr, data_red(&props, buf.len()))?;
             let t = h.t()?;
             t.insert(io, dk, raw_ptr(&p))?;
             t.insert(io, k, ptr_val(&p, &[]))?;
             return Ok(());
         }
-        let p = io.place(pr, props.copies)?;
+        let p = io.place(pr, data_red(&props, buf.len()))?;
         h.t()?.insert(io, k, ptr_val(&p, &[]))?;
         Ok(())
     }
@@ -1536,18 +1607,17 @@ impl Pool {
         }
         roots.extend(self.infos.values().filter_map(|i| i.root));
         for r in roots {
+            let remap = self.io.remap.clone();
+            let loc = |d: Dva, b: u64| remap.get(&(d.id(), b)).copied().unwrap_or(d);
             let mut f = |p: &BlockPtr| {
-                let d0 = p.dvas[0];
-                if (d0.dev as usize) < marks.len() && d0.addr < marks[d0.dev as usize].0.len() as u64 * 64 && marks[d0.dev as usize].get(d0.addr) {
+                let d0 = loc(p.dvas[0], p.birth);
+                if marks.get(d0.dev as usize).map(|m| m.get(d0.addr)).unwrap_or(false) {
                     return false;
                 }
                 for d in p.dvas() {
-                    if let Some(m) = marks.get_mut(d.dev as usize) {
-                        for i in d.addr..d.addr + p.psize as u64 {
-                            if i < m.0.len() as u64 * 64 {
-                                m.set(i, true);
-                            }
-                        }
+                    let l = loc(*d, p.birth);
+                    if let Some(m) = marks.get_mut(l.dev as usize) {
+                        m.set_range(l.addr, p.dva_blocks(), true);
                     }
                 }
                 true
@@ -1573,7 +1643,7 @@ impl Pool {
         let marks = self.mark()?;
         let mut freed = 0u64;
         for d in 0..self.io.ndevs() {
-            if self.io.devs[d].dev.is_none() {
+            if self.io.devs[d].dev.is_none() || self.io.devs[d].removed {
                 continue;
             }
             for a in self.io.used_blocks(d) {
@@ -1595,12 +1665,13 @@ impl Pool {
             let t = h.tree.as_mut().unwrap();
             for kind in [K_DEDUP, K_REFCNT] {
                 for (k, v) in t.range(io, Key::new(0, kind, 0), Key::new(0, kind, u64::MAX))? {
+                    let marked = |l: Dva| marks.get(l.dev as usize).map(|m| m.get(l.addr)).unwrap_or(false);
                     let alive = if kind == K_DEDUP {
-                        dec_raw_ptr(&v).map(|p| marks.get(p.dvas[0].dev as usize).map(|m| m.get(p.dvas[0].addr)).unwrap_or(false)).unwrap_or(false)
+                        dec_raw_ptr(&v).map(|p| marked(io.loc(p.dvas[0], p.birth))).unwrap_or(false)
                     } else {
-                        let dev = (k.off >> 56) as usize;
-                        let a = k.off & ((1 << 56) - 1);
-                        marks.get(dev).map(|m| a < m.0.len() as u64 * 64 && m.get(a)).unwrap_or(false)
+                        // Contatore: non conosce la nascita; vivo se lo è l'indirizzo o una sua rilocazione.
+                        let d = Dva::from_id(k.off);
+                        marked(d) || io.remap.range((k.off, 0)..=(k.off, u64::MAX)).any(|(_, l)| marked(*l))
                     };
                     if !alive {
                         t.remove(io, &k)?;
@@ -1671,7 +1742,7 @@ impl Pool {
         let mut rep = VerifyReport::default();
         let inflight = self.io.in_flight_frees();
         for d in 0..self.io.ndevs() {
-            if self.io.devs[d].dev.is_none() {
+            if self.io.devs[d].dev.is_none() || self.io.devs[d].removed {
                 continue;
             }
             let s = &self.io.devs[d];
@@ -1688,6 +1759,9 @@ impl Pool {
                     let quarantined = inflight.get(&(d as u8)).map(|l| l.iter().any(|(x, n)| a >= *x && a < x + n)).unwrap_or(false);
                     if !quarantined {
                         rep.leaked += 1;
+                        if rep.leaked_at.len() < 16 {
+                            rep.leaked_at.push((d as u8, a));
+                        }
                     }
                 }
             }
@@ -1750,6 +1824,9 @@ impl Pool {
     /// successivo ricostruisce le copie sul disco nuovo (resilver) dagli altri.
     pub fn replace_device(&mut self, idx: usize, dev: Box<dyn BlockDevice>) -> Result<ScrubReport, Error> {
         let slot = self.io.devs.get(idx).ok_or(Error::Invalid)?;
+        if slot.removed {
+            return Err(Error::Invalid);
+        }
         if dev.blocks() < slot.blocks {
             return Err(Error::NoSpace);
         }
@@ -1766,7 +1843,8 @@ impl Pool {
             return Err(Error::Invalid);
         }
         let g = self.rng.bytes();
-        let i = self.io.add_device(dev, g);
+        let tier = if dev.rotational() { Tier::Slow } else { Tier::Fast };
+        let i = self.io.add_device(dev, g, tier);
         self.sync()?;
         Ok(i)
     }
@@ -1774,6 +1852,233 @@ impl Pool {
     /// Togli il disco (es. guasto): il pool continua in modo degradato se ci sono copie.
     pub fn detach_device(&mut self, idx: usize) -> Result<Box<dyn BlockDevice>, Error> {
         self.io.devs.get_mut(idx).and_then(|s| s.dev.take()).ok_or(Error::NotFound)
+    }
+
+    /// Classe di un disco (SSD veloce / HDD lento). Di solito si deduce da solo (rotazionale).
+    pub fn set_tier(&mut self, idx: usize, tier: Tier) -> Result<(), Error> {
+        let s = self.io.devs.get_mut(idx).ok_or(Error::NotFound)?;
+        s.tier = tier;
+        self.sync()
+    }
+
+    pub fn tier(&self, idx: usize) -> Option<Tier> {
+        self.io.devs.get(idx).map(|s| s.tier)
+    }
+
+    /// (byte liberi, byte totali, rimosso) per ogni disco.
+    pub fn devices(&self) -> Vec<(u64, u64, bool)> {
+        self.io.devs.iter().map(|s| (s.free * BS as u64, s.blocks * BS as u64, s.removed)).collect()
+    }
+
+    /// TRIM automatico dei blocchi liberati (predefinito: acceso).
+    pub fn set_autotrim(&mut self, on: bool) {
+        self.io.autotrim = on;
+    }
+
+    /// TRIM di tutto lo spazio libero (come `fstrim`). Ritorna i blocchi segnalati.
+    pub fn trim(&mut self) -> Result<u64, Error> {
+        self.sync()?;
+        Ok(self.io.trim_all())
+    }
+
+    /// Ogni puntatore raggiungibile dai dataset (non dall'albero meta), una volta sola.
+    fn all_ptrs(&mut self) -> Result<Vec<BlockPtr>, Error> {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        let roots: Vec<BlockPtr> = self.infos.values().filter_map(|i| i.root).collect();
+        for r in roots {
+            let mut f = |p: &BlockPtr| {
+                if !seen.insert(p.id()) {
+                    return false;
+                }
+                out.push(*p);
+                true
+            };
+            btree::walk(&mut self.io, &r, &mut f)?;
+        }
+        Ok(out)
+    }
+
+    /// Sposta i DVA scelti da `pick` (che dice anche la classe di destinazione). I blocchi
+    /// condivisi con snapshot immutabili si spostano senza riscrivere gli alberi: la tabella di
+    /// rilocazione traduce il vecchio indirizzo nel nuovo.
+    fn relocate(&mut self, pick: &dyn Fn(&Io, &BlockPtr, usize) -> Option<Option<Tier>>, exclude: usize, budget: u64) -> Result<u64, Error> {
+        self.sync()?;
+        let mut moved = 0u64;
+        for p in self.all_ptrs()? {
+            let want: Vec<(usize, Option<Tier>)> = (0..p.copies as usize).filter_map(|i| pick(&self.io, &p, i).map(|t| (i, t))).collect();
+            if want.is_empty() {
+                continue;
+            }
+            let cols = self.io.read_columns(&p)?;
+            for (i, t) in want {
+                let to = self.io.pick_target(&p, i, t, exclude).or_else(|| if t.is_some() { None } else { self.io.pick_target(&p, i, None, exclude) });
+                let Some(to) = to else {
+                    if t.is_some() {
+                        continue; // classe piena: il tiering riproverà
+                    }
+                    return Err(Error::NoSpace);
+                };
+                self.io.move_dva(&p, i, &cols[i], to)?;
+                moved += p.dva_blocks();
+            }
+            if moved >= budget {
+                break;
+            }
+        }
+        self.sync()?;
+        Ok(moved)
+    }
+
+    /// Toglie un disco dal pool a caldo: ogni blocco viene spostato sugli altri dischi (anche le
+    /// colonne delle stripe, mantenendo i dischi distinti). Ritorna il disco liberato.
+    pub fn remove_device(&mut self, idx: usize) -> Result<Box<dyn BlockDevice>, Error> {
+        let s = self.io.devs.get(idx).ok_or(Error::NotFound)?;
+        if s.removed || s.dev.is_none() {
+            return Err(Error::Invalid);
+        }
+        if self.io.devs.iter().enumerate().filter(|(i, d)| *i != idx && d.dev.is_some() && !d.removed).count() == 0 {
+            return Err(Error::Busy);
+        }
+        self.io.devs[idx].noalloc = true;
+        let res = (|| -> Result<(), Error> {
+            self.meta.rewrite_all(&mut self.io)?;
+            self.sync()?;
+            let d = idx as u8;
+            self.relocate(&|io, p, i| if io.loc(p.dvas[i], p.birth).dev == d { Some(None) } else { None }, idx, u64::MAX)?;
+            // Niente di raggiungibile deve restare sul disco (a parte la sua space map).
+            let marks = self.mark()?;
+            let sm: BTreeSet<u64> = self.io.spacemap_blocks(idx).into_iter().collect();
+            if (LABEL..self.io.devs[idx].blocks - LABEL).any(|a| marks[idx].get(a) && !sm.contains(&a)) {
+                return Err(Error::Busy);
+            }
+            Ok(())
+        })();
+        if let Err(e) = res {
+            self.io.devs[idx].noalloc = false;
+            return Err(e);
+        }
+        self.io.devs[idx].removed = true;
+        self.io.devs[idx].noalloc = false;
+        let dev = self.io.devs[idx].dev.take().ok_or(Error::Invalid)?;
+        self.sync()?;
+        Ok(dev)
+    }
+
+    /// Cambia la parte usata di un disco (per esempio dopo aver ridimensionato la partizione).
+    /// Riducendo, i blocchi oltre la nuova fine vengono spostati prima. A caldo.
+    pub fn resize_device(&mut self, idx: usize, new_blocks: u64) -> Result<(), Error> {
+        let s = self.io.devs.get(idx).ok_or(Error::NotFound)?;
+        if s.removed || s.dev.is_none() || new_blocks < 4 * LABEL + 64 {
+            return Err(Error::Invalid);
+        }
+        if new_blocks > s.dev.as_ref().unwrap().blocks() {
+            return Err(Error::NoSpace);
+        }
+        let old = s.blocks;
+        self.sync()?;
+        if new_blocks < old {
+            let end = new_blocks - LABEL;
+            self.io.devs[idx].limit = end;
+            let res = (|| -> Result<(), Error> {
+                self.meta.rewrite_all(&mut self.io)?;
+                self.sync()?;
+                let d = idx as u8;
+                self.relocate(&|io, p, i| {
+                    let l = io.loc(p.dvas[i], p.birth);
+                    if l.dev == d && l.addr + p.dva_blocks() > end { Some(None) } else { None }
+                }, usize::MAX, u64::MAX)?;
+                Ok(())
+            })();
+            if let Err(e) = res {
+                self.io.devs[idx].limit = old - LABEL;
+                return Err(e);
+            }
+        }
+        // Nuova space map della taglia giusta, ricavata dalla raggiungibilità. Prima si
+        // controlla, poi si toccano le strutture: un rifiuto lascia il pool com'era.
+        let old_sm = self.io.spacemap_blocks(idx);
+        let mut marks = self.mark()?;
+        for a in old_sm {
+            marks[idx].set(a, false);
+        }
+        if new_blocks < old && (new_blocks - LABEL..old).any(|a| marks[idx].get(a)) {
+            self.io.devs[idx].limit = old - LABEL;
+            return Err(Error::Busy);
+        }
+        self.io.mark_all_spacemap_dirty(idx);
+        self.io.rebuild_spacemap_sized(idx, &marks[idx], new_blocks);
+        self.sync()
+    }
+
+    /// Manutenzione del tiering (da chiamare in background, per esempio ogni minuto):
+    /// - il livello veloce sopra `FAST_LOW`: i dati freddi (poco letti, più vecchi) scendono sul
+    ///   livello lento;
+    /// - i dati letti spesso che stanno solo sul lento salgono sul veloce se c'è posto.
+    /// `budget`: blocchi massimi da spostare per chiamata.
+    pub fn maintain(&mut self, budget: u64) -> Result<TierReport, Error> {
+        let mut rep = TierReport::default();
+        if !self.io.has_tiers() {
+            return Ok(rep);
+        }
+        self.sync()?;
+        let heat = core::mem::take(&mut self.io.heat);
+        let ptrs = self.all_ptrs()?;
+        let fast = |io: &Io, d: Dva, b: u64| io.devs.get(io.loc(d, b).dev as usize).map(|s| s.tier == Tier::Fast).unwrap_or(false);
+        // Discesa: blocchi dati con una copia sul veloce e nessuna sul lento.
+        if self.io.fast_used_pct() > crate::io::FAST_LOW {
+            let mut cold: Vec<(u32, u64, BlockPtr)> = ptrs
+                .iter()
+                .filter(|p| p.kind == KIND_DATA && p.dvas().iter().all(|d| fast(&self.io, *d, p.birth)))
+                .map(|p| (heat.get(&p.id()).copied().unwrap_or(0), p.birth, *p))
+                .filter(|(h, _, _)| *h < PROMOTE_HITS)
+                .collect();
+            cold.sort_by_key(|(h, b, _)| (*h, *b));
+            // Quanto spostare per scendere a FAST_LOW (lo spazio liberato resta in quarantena per
+            // qualche transazione, quindi non si può guardare l'occupazione mentre si sposta).
+            let (used, total) = self.io.devs.iter().filter(|s| s.dev.is_some() && !s.removed && s.tier == Tier::Fast).fold((0, 0), |(u, t), s| (u + s.blocks - s.free, t + s.blocks));
+            let need = used.saturating_sub(total * crate::io::FAST_LOW / 100).min(budget);
+            for (_, _, p) in cold {
+                if rep.demoted >= need {
+                    break;
+                }
+                let cols = self.io.read_columns(&p)?;
+                for i in 0..p.copies as usize {
+                    let Some(to) = self.io.pick_target(&p, i, Some(Tier::Slow), usize::MAX) else { continue };
+                    // Mai due copie sullo stesso disco: la ridondanza non deve scendere.
+                    if p.dvas().iter().enumerate().any(|(j, d)| j != i && self.io.loc(*d, p.birth).dev as usize == to) {
+                        continue;
+                    }
+                    self.io.move_dva(&p, i, &cols[i], to)?;
+                    rep.demoted += p.dva_blocks();
+                }
+            }
+        }
+        // Salita: blocchi caldi interamente sul lento (mirror), se il veloce ha posto.
+        let mut hot: Vec<(u32, BlockPtr)> = ptrs
+            .iter()
+            .filter(|p| p.kind == KIND_DATA && p.parity == 0 && !p.dvas().iter().any(|d| fast(&self.io, *d, p.birth)))
+            .filter_map(|p| heat.get(&p.id()).map(|h| (*h, *p)))
+            .filter(|(h, _)| *h >= PROMOTE_HITS)
+            .collect();
+        hot.sort_by_key(|(h, _)| u32::MAX - *h);
+        for (_, p) in hot {
+            if self.io.fast_used_pct() >= crate::io::FAST_HIGH || rep.promoted >= budget {
+                break;
+            }
+            let cols = self.io.read_columns(&p)?;
+            if let Some(to) = self.io.pick_target(&p, 0, Some(Tier::Fast), usize::MAX) {
+                self.io.move_dva(&p, 0, &cols[0], to)?;
+                rep.promoted += p.dva_blocks();
+            }
+        }
+        self.sync()?;
+        Ok(rep)
+    }
+
+    #[doc(hidden)]
+    pub fn debug_remap(&self) -> Vec<(u64, Dva)> {
+        self.io.remap.iter().map(|(k, v)| (k.0, *v)).collect()
     }
 
     /// Accesso interno per l'invio/ricezione.

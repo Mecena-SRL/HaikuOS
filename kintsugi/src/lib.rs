@@ -22,10 +22,12 @@ pub mod fs;
 pub mod io;
 pub mod lz;
 pub mod ptr;
+pub mod rs;
 pub mod send;
 
 pub use dev::{BlockDevice, MemDev, Shared, BS};
 pub use fs::*;
+pub use io::{Red, Tier};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {

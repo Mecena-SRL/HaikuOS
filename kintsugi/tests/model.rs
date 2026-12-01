@@ -47,7 +47,7 @@ fn check(p: &mut Pool, fs: DsId, m: &BTreeMap<String, Vec<u8>>) {
 fn random_ops_against_model() {
     let disk = Shared::new(256 * 256);
     let mut p = Pool::format(vec![Box::new(disk.clone())], b"m").unwrap();
-    let fs = p.create_fs("w", FsOpts { props: Props { compress: true, dedup: true, copies: 1 }, ..Default::default() }).unwrap();
+    let fs = p.create_fs("w", FsOpts { props: Props { compress: true, dedup: true, copies: 1, parity: 0 }, ..Default::default() }).unwrap();
     let mut r = Rnd(0xC0FFEE);
     let mut m: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let dirs = ["/", "/a", "/b", "/a/x", "/a/x/y"];

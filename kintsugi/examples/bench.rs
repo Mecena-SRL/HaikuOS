@@ -5,10 +5,10 @@ use std::time::Instant;
 
 fn main() {
     for (label, props, pass) in [
-        ("semplice", Props { compress: false, dedup: false, copies: 1 }, None),
-        ("compresso", Props { compress: true, dedup: false, copies: 1 }, None),
-        ("cifrato+compresso", Props { compress: true, dedup: false, copies: 1 }, Some(&b"pw"[..])),
-        ("mirror 2 copie", Props { compress: false, dedup: false, copies: 2 }, None),
+        ("semplice", Props { compress: false, dedup: false, copies: 1, parity: 0 }, None),
+        ("compresso", Props { compress: true, dedup: false, copies: 1, parity: 0 }, None),
+        ("cifrato+compresso", Props { compress: true, dedup: false, copies: 1, parity: 0 }, Some(&b"pw"[..])),
+        ("mirror 2 copie", Props { compress: false, dedup: false, copies: 2, parity: 0 }, None),
     ] {
         let mut p = Pool::format(vec![Box::new(MemDev::new(1024 * 256)), Box::new(MemDev::new(1024 * 256))], b"b").unwrap();
         let fs = p.create_fs("b", FsOpts { props, passphrase: pass, kdf_cost: 8 }).unwrap();
