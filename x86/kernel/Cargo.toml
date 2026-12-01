@@ -17,6 +17,7 @@ haiku-studio = { path = "../../studio", default-features = false }
 haiku-engine = { path = "../../engine" }
 haiku-ps2 = { path = "../../ps2" }
 kintsugi = { path = "../../kintsugi" }
+sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
 
 [features]

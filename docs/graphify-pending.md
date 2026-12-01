@@ -10,3 +10,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo corrente: `games/gwent/` (nuovo crate, regole Gwent, render, host).
 - Ramo corrente: `appeditor/` (nuovo crate, modello app/tabelle/viste, formato `.happ`, parser a regole, CLI), `docs/app-editor.md`.
 - Ramo claude/project-thread-ucaf90: `apps/phone/` (app telefono, nucleo host) e `docs/phone.md`.
+- Ramo corrente: `gui/src/shell.rs` (`mount_store`, `fs_dirty`), `x86/kernel/src/kfs.rs` (`load`/`save` tra `/kintsugi` e `/utente` su Kintsugi), test `gui/tests/store.rs`.

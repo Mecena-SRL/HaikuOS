@@ -143,6 +143,7 @@ pub extern "C" fn kmain() -> ! {
             shell.docs = docs::load();
             let files = if disk { fs::list() } else { &[] };
             shell.mount_files(files);
+            shell.mount_store(kfs::load());
             shell.load_prefs(&prefs_buf);
             shell.sys = haiku_gui::settings::SysInfo {
                 screen_w: lw,
@@ -177,6 +178,10 @@ pub extern "C" fn kmain() -> ! {
             let mut reported = 0;
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
+                if shell.fs_dirty {
+                    shell.fs_dirty = false;
+                    kfs::save(&shell.fs);
+                }
                 let now = rtc::time();
                 if now != clock || shell.prefs.tz != clock_tz {
                     clock = now;

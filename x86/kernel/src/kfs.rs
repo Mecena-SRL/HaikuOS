@@ -5,9 +5,17 @@
 use crate::{ata, kprintln, rtc, timer};
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::ptr::addr_of_mut;
 use kintsugi::dev::DevError;
-use kintsugi::{BlockDevice, Error, Pool, BS};
+use kintsugi::{BlockDevice, DsId, Error, FileType, Pool, BS};
+use sysapps::vfs::{Id, Vfs, DEPTH_MAX, ROOT};
+
+/// Cartella di Kintsugi che il desktop mostra come `/kintsugi`.
+const USER: &str = "/utente";
+/// Pool montato al boot, usato per salvare le modifiche del desktop.
+static mut POOL: Option<Pool> = None;
 
 const SPB: u64 = (BS / 512) as u64;
 
@@ -77,6 +85,7 @@ fn run(dev: AtaSlave) -> Result<(u64, u32, u64), Error> {
         _ => 0,
     } + 1;
     p.mkdir_all(fs, "/sistema")?;
+    p.mkdir_all(fs, USER)?;
     p.write_file(fs, "/sistema/avvii", &boots.to_le_bytes())?;
     p.write_file(fs, "/sistema/ultimo.txt", format!("avvio {} - kintsugi\n", boots).as_bytes())?;
     p.sync()?;
@@ -85,7 +94,97 @@ fn run(dev: AtaSlave) -> Result<(u64, u32, u64), Error> {
         return Err(Error::Corrupt);
     }
     let _ = fresh;
-    Ok((p.txg(), boots, rep.blocks))
+    let out = (p.txg(), boots, rep.blocks);
+    // SAFETY: avvio single-thread; il pool resta in `POOL` per tutta la vita del sistema.
+    unsafe { *addr_of_mut!(POOL) = Some(p) };
+    Ok(out)
+}
+
+fn pool() -> Option<&'static mut Pool> {
+    // SAFETY: il kernel è single-thread; nessun altro riferimento a `POOL` è attivo qui.
+    unsafe { (*addr_of_mut!(POOL)).as_mut() }
+}
+
+fn leak(s: &str) -> &'static str {
+    Box::leak(s.to_string().into_boxed_str())
+}
+
+/// Elenco ricorsivo dei file di `USER` come (percorso relativo, testo). Non testuali: saltati.
+fn walk(p: &mut Pool, ds: DsId, rel: &str, out: &mut Vec<(String, Vec<u8>)>, depth: usize) {
+    if depth > DEPTH_MAX {
+        return;
+    }
+    let Ok(entries) = p.readdir(ds, &format!("{USER}{rel}")) else { return };
+    for e in entries {
+        let child = format!("{rel}/{}", e.name);
+        match e.ftype {
+            FileType::Dir => walk(p, ds, &child, out, depth + 1),
+            FileType::File => {
+                if let Ok(b) = p.read_file(ds, &format!("{USER}{child}")) {
+                    out.push((child.trim_start_matches('/').to_string(), b));
+                }
+            }
+            FileType::Symlink => {}
+        }
+    }
+}
+
+/// File salvati in `USER` per il desktop: (percorso relativo, testo). Vuoto se non c'è il pool.
+pub fn load() -> &'static [(&'static str, &'static str)] {
+    let Some(p) = pool() else { return &[] };
+    let Some(ds) = p.find("root") else { return &[] };
+    let mut raw = Vec::new();
+    walk(p, ds, "", &mut raw, 0);
+    let mut out = Vec::new();
+    for (name, bytes) in raw {
+        if let Ok(t) = core::str::from_utf8(&bytes) {
+            out.push((leak(&name), leak(t)));
+        }
+    }
+    Box::leak(out.into_boxed_slice())
+}
+
+/// File del desktop sotto `/kintsugi` come (percorso relativo, testo).
+fn collect<const N: usize>(v: &Vfs<N>, dir: Id, rel: &str, out: &mut Vec<(String, &'static str)>, depth: usize) {
+    if depth > DEPTH_MAX {
+        return;
+    }
+    for id in v.children(dir) {
+        let child = format!("{rel}/{}", v.name(id));
+        if v.is_dir(id) {
+            collect(v, id, &child, out, depth + 1);
+        } else {
+            out.push((child.trim_start_matches('/').to_string(), v.body(id)));
+        }
+    }
+}
+
+/// Riporta su Kintsugi le differenze di `/kintsugi`: scrive i file nuovi o cambiati,
+/// rimuove quelli cancellati, poi `sync`. Le cartelle vuote restano.
+pub fn save<const N: usize>(v: &Vfs<N>) {
+    let Some(root) = v.resolve(ROOT, "/kintsugi") else { return };
+    let Some(p) = pool() else { return };
+    let Some(ds) = p.find("root") else { return };
+    let mut want = Vec::new();
+    collect(v, root, "", &mut want, 0);
+    let mut have = Vec::new();
+    walk(p, ds, "", &mut have, 0);
+    for (name, _) in &have {
+        if !want.iter().any(|(w, _)| w == name) {
+            let _ = p.unlink(ds, &format!("{USER}/{name}"));
+        }
+    }
+    for (name, body) in &want {
+        if have.iter().any(|(h, b)| h == name && b.as_slice() == body.as_bytes()) {
+            continue;
+        }
+        let path = format!("{USER}/{name}");
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            let _ = p.mkdir_all(ds, parent);
+        }
+        let _ = p.write_file(ds, &path, body.as_bytes());
+    }
+    let _ = p.sync();
 }
 
 /// Chiamata all'avvio. Nessun disco slave: il file system resta spento.

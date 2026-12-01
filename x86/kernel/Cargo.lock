@@ -37,6 +37,7 @@ dependencies = [
  "haiku-studio",
  "kintsugi",
  "napoletane",
+ "sysapps",
  "wilkanoid",
 ]
 
