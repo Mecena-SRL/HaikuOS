@@ -1,7 +1,7 @@
 # Scacchi (`games/chess`)
 
 > Stato: regole, motore, notazioni, interfaccia e disegno completi e testati sull'host.
-> **Non ancora provato in QEMU né collegato alla scrivania x86** (vedi §8).
+> Collegato alla scrivania x86 e provato in QEMU (`x86/scripts/shots-chess.py`, vedi §8).
 > Screenshot: `games/chess/screens/`.
 
 ## 1. Obiettivo
@@ -153,11 +153,15 @@ cargo run --release -- shot out.ppm 1280 800 start   # scene: start select check
 
 ## 8. Limiti e prossimi passi
 
-- **Non avviato in QEMU**: in questo ambiente mancano `qemu-system-*` e i target bare-metal.
-- **Non collegato alla scrivania x86**: l'app `CHESS` di `gui/src/shell.rs` usa ancora il prototipo
-  `gba/src/chess.rs` (senza arrocco ed en passant). Passo successivo: implementare `Surface` sul
-  framebuffer x86 e sostituire il prototipo con `chess::app::App` (input da `gui::Key` e mouse).
-  Anche `sim/src/chess.rs` resta il prototipo del simulatore.
+- **Scrivania x86**: l'icona SCACCHI apre il gioco a schermo intero (`x86/kernel/src/chessmode.rs`),
+  F4 lo chiude. Mouse e tastiera, motore con il timer di sistema, tabella di trasposizione da 256 KB
+  nell'heap. "Salva" scrive il PGN sulla seriale; "Carica" non è ancora possibile (manca il file
+  system utente). Provato in QEMU: `x86/scripts/shots-chess.py` apre SCACCHI, gioca 1. e4 da
+  tastiera, il motore risponde e il consiglio mostra la freccia (`screens/scacchi-qemu-1920x1080.png`).
+- **Lento in QEMU**: a 3840×2160 un fotogramma costa circa 0,3 s (emulazione senza accelerazione e
+  virgola mobile software del target `x86_64-unknown-none`). Su hardware reale **da verificare**.
+- Il prototipo `gba/src/chess.rs` resta in `gui` (vecchia finestra SCACCHI e GBA); `sim/src/chess.rs`
+  resta il prototipo del simulatore.
 - Il motore pensa in modo sincrono (fino al limite del livello): l'interfaccia è ferma in quel
   tempo. `Search::step` permette di spezzare la ricerca per profondità.
 - Nessuna libreria d'aperture né tablebase; forza in Elo non misurata.

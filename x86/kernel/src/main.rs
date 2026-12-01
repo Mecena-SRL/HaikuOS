@@ -5,6 +5,7 @@ extern crate alloc;
 
 #[macro_use]
 mod console;
+mod chessmode;
 mod ata;
 mod fb;
 mod input;
@@ -152,6 +153,8 @@ pub extern "C" fn kmain() -> ! {
             let mut acc = (0i32, 0i32);
             let mut dirty = true;
             let mut game: Option<alloc::boxed::Box<wilkanoid::Game>> = None;
+            // Scacchi a schermo intero, aperti dall'icona SCACCHI (app 11), chiusi con F4.
+            let mut chess: Option<alloc::boxed::Box<chessmode::Chess>> = None;
             let mut pointer = input::Pointer::new(f.w, f.h);
             let mut clock = (u8::MAX, u8::MAX);
             let mut clock_tz = u8::MAX;
@@ -168,9 +171,16 @@ pub extern "C" fn kmain() -> ! {
                     shell.set_clock_utc(now.0, now.1);
                     dirty = true;
                 }
-                let polled = ps2.poll().and_then(|e| match game.as_mut() {
-                    Some(g) => input::route_game(g, &mut pointer, e, f.w, f.h),
-                    None => Some(e),
+                let polled = ps2.poll().and_then(|e| match (game.as_mut(), chess.as_mut()) {
+                    (Some(g), _) => input::route_game(g, &mut pointer, e, f.w, f.h),
+                    (None, Some(c)) => {
+                        if c.input(e) {
+                            chess = None;
+                            dirty = true;
+                        }
+                        None
+                    }
+                    (None, None) => Some(e),
                 });
                 match polled {
                     Some(input::Input::Game) => {
@@ -221,6 +231,12 @@ pub extern "C" fn kmain() -> ! {
                     }
                     None => {}
                 }
+                if let Some(i) = shell.wm.find_app(11) {
+                    // L'icona SCACCHI apre il gioco completo al posto della finestra.
+                    shell.wm.close(i);
+                    kprintln!("[ok] scacchi aperti");
+                    chess = Some(chessmode::Chess::new(f.w, f.h));
+                }
                 if shell.take_save() {
                     use storage::Storage;
                     let mut b = [0u8; PREFS_LEN];
@@ -237,7 +253,9 @@ pub extern "C" fn kmain() -> ! {
                     if t > next_frame + FRAME_US as u64 {
                         next_frame = t + FRAME_US as u64; // in ritardo: riparte dal tick corrente
                     }
-                    if let Some(g) = game.as_mut() {
+                    if let Some(c) = chess.as_mut() {
+                        c.frame(&f);
+                    } else if let Some(g) = game.as_mut() {
                         g.tick();
                         wilkanoid::render::render(g, f.back_px(), f.w as usize, f.h as usize);
                         f.flush();
