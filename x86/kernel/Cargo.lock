@@ -32,6 +32,7 @@ dependencies = [
  "haiku-office",
  "haiku-profile",
  "haiku-ps2",
+ "haiku-vram",
  "kintsugi",
  "napoletane",
  "wilkanoid",
@@ -55,6 +56,10 @@ version = "0.1.0"
 
 [[package]]
 name = "haiku-ps2"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-vram"
 version = "0.1.0"
 
 [[package]]

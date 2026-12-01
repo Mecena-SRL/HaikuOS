@@ -1,6 +1,6 @@
 # Gestore della memoria video (`vram/`)
 
-> Stato: crate `haiku-vram` (no_std, senza heap), test sull'host. Non ancora usato dal kernel. Ogni valore non misurato è **da verificare**.
+> Stato: crate `haiku-vram` (no_std, senza heap), test sull'host; usato dal compositore del kernel x86 (`x86/kernel/src/comp.rs`). Ogni valore non misurato su hardware è **da verificare**.
 > Legato a [fusion-memory.md](fusion-memory.md) (livelli VRAM e RAM) e al compositore ([gui-system.md](gui-system.md), `gui/src/compose.rs`).
 
 ## 1. A cosa serve
@@ -34,7 +34,28 @@ Il compositore legge le superfici (sfondo, una per finestra) con comandi `Copy`/
 
 `cd vram && cargo test`: 8 test, tra cui uno stress di 4000 operazioni casuali su memoria vera che controlla, dopo ogni passo, che il contenuto di ogni superficie viva sia intatto (con compattazioni, sfratti, ripieghi in RAM e promozioni).
 
-## 5. Da fare
+## 5. Kernel x86 (`x86/kernel/src/comp.rs`)
 
-- Kernel x86: riservare la memoria (oggi il buffer di lavoro a 0x0400_0000 non è escluso dall'allocatore di pagine) e comporre le finestre con `gui::compose` sulle superfici di questo crate.
-- Misurare su hardware il costo del bus per le superfici in RAM.
+- Con VBE non c'è una GPU da programmare: la "VRAM" è RAM riservata con l'allocatore di pagine (il blocco più grande fino a 128 MB, almeno uno schermo e mezzo), modo separato. I comandi del compositore si eseguono sulla CPU (`compose::run`). Il buffer di lavoro a 0x0400_0000 ora è escluso dall'allocatore di pagine (prima no).
+- Superfici: sfondo (barra e icone), riga d'ombra, una per finestra visibile; le finestre ridotte a icona diventano rigenerabili.
+- Piano di ogni fotogramma da `gui/src/damage.rs`:
+  - puntatore che si muove, finestra trascinata, apertura animata: si **ricompone** solo la zona, senza ridisegnare, e si copia sulla scheda solo quella (`Fb::flush_rect`);
+  - tasto che cambia solo il contenuto della finestra attiva (firma `layout_sig` uguale prima e dopo): si ridisegna **solo quella superficie**;
+  - tutto il resto (clic, menu, tema, orologio, finestre aperte o chiuse): ridisegno completo.
+- Memoria insufficiente (es. 128 MB a 3840×2160): disegno diretto come prima.
+
+Misure in QEMU senza KVM, 3840×2160, 256 MB (`x86/scripts/drag-qemu.py`, confronto con `128M` che disegna diretto):
+
+| Fotogramma | Disegno diretto | Compositore |
+|---|---|---|
+| Puntatore e trascinamento di FILE | 202 ms | 19 ms in media (209 fotogrammi) |
+| Tasto nella finestra attiva | ~200 ms | ~54 ms (media dei parziali in `shots-apps.py`) |
+| Ridisegno completo | ~200 ms | ~360 ms (in più: composizione e copia) |
+
+I tempi assoluti sono quelli dell'emulazione software, non dell'hardware: conta il rapporto.
+
+## 6. Da fare
+
+- Scarico vero sulla GPU (`sim/src/offload.rs` decide CPU o GPU per i lavori `Copy` e `Blend` dalle `Stats` del compositore) quando ci sarà un driver.
+- Ridurre il costo del ridisegno completo: oggi ridisegna anche lo sfondo quando cambia solo la barra (orologio).
+- Misurare su hardware il costo del bus per le superfici in RAM (modo unificato).

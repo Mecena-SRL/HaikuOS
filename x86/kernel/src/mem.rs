@@ -57,9 +57,13 @@ pub fn init_phys() -> usize {
             }
             let first = (base as usize).div_ceil(4096).max(low);
             let end = ((base + len) as usize / 4096).min(Phys::PAGES);
-            if end > first {
-                phys.release(first, end - first);
-                pages += end - first;
+            // Il buffer di lavoro dello schermo sta a indirizzo fisso (fb.rs): resta fuori.
+            let (b0, b1) = (crate::fb::BACK / 4096, (crate::fb::BACK + crate::fb::BACK_MAX).div_ceil(4096));
+            for (a, z) in [(first, end.min(b0)), (first.max(b1), end)] {
+                if z > a {
+                    phys.release(a, z - a);
+                    pages += z - a;
+                }
             }
         }
     }

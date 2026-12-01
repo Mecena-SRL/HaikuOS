@@ -8,6 +8,7 @@ mod console;
 mod chessmode;
 mod ata;
 mod fb;
+mod comp;
 mod input;
 mod rtc;
 mod boot;
@@ -152,6 +153,18 @@ pub extern "C" fn kmain() -> ! {
                 disk: !files.is_empty(),
                 storage: storage_ok,
             };
+            // Compositore: superfici fuori schermo in memoria riservata (docs/vram.md).
+            let mut comp = comp::Comp::new(&f);
+            match &comp {
+                Some(c) => {
+                    console::puts("[ok] compositore: superfici ");
+                    console::put_dec((c.pool_bytes() >> 20) as u32);
+                    console::puts(" MB\n");
+                }
+                None => kprintln!("[avviso] compositore: memoria insufficiente, disegno diretto"),
+            }
+            let mut dmg = haiku_gui::damage::Damage::new();
+            let mut prev_cursor = (0, 0);
             splash(&f, 100, "PRONTO");
             let (mut cx, mut cy) = (lw / 2, lh / 2); // cursore in unità logiche
             let mut left_prev = false;
@@ -168,6 +181,8 @@ pub extern "C" fn kmain() -> ! {
             let mut clock = (u8::MAX, u8::MAX);
             let mut clock_tz = u8::MAX;
             let mut bud = Budget::new(FRAME_US);
+            // Fotogrammi solo ricomposti (puntatore, trascinamento, animazione), misurati a parte.
+            let mut bud_c = Budget::new(FRAME_US);
             let mut next_frame = timer::now_us();
             let mut next_report = next_frame + 1_000_000;
             let mut reported = 0;
@@ -217,24 +232,28 @@ pub extern "C" fn kmain() -> ! {
                         dirty = true;
                     }
                     Some(input::Input::Key { key, ch }) => {
+                        let sig = haiku_gui::damage::layout_sig(&shell);
                         if let Some(k) = key {
                             shell.key(k);
                         }
                         if ch != 0 {
                             shell.text(ch);
                         }
-                        dirty = true;
+                        content_only(&shell, sig, &mut dmg, &mut dirty);
                     }
                     Some(input::Input::Theme) => {
                         // F2: rinomina nel file manager, altrove tema successivo.
+                        let sig = haiku_gui::damage::layout_sig(&shell);
                         shell.f2();
-                        dirty = true;
+                        content_only(&shell, sig, &mut dmg, &mut dirty);
                     }
                     Some(input::Input::Super) => {
                         shell.toggle_menu();
                         dirty = true;
                     }
                     Some(input::Input::Mouse { dx, dy, left }) => {
+                        let (ox, oy) = (cx, cy);
+                        let moving = shell.dragging().and_then(|(app, _)| shell.wm.find_app(app)).and_then(|i| shell.wm.get(i)).map(|w| w.frame);
                         acc.0 += dx;
                         acc.1 -= dy;
                         let div = shell.prefs.mouse_div();
@@ -250,8 +269,16 @@ pub extern "C" fn kmain() -> ! {
                             shell.release();
                         }
                         left_prev = left;
-                        // Ridisegna solo se il cursore o un pulsante è cambiato davvero.
-                        dirty |= dx != 0 || dy != 0 || left != left_prev_frame;
+                        // Pulsante cambiato: ridisegno completo. Solo movimento: si ricompone la zona
+                        // del puntatore e, se si trascina una finestra, la sua vecchia e nuova posizione.
+                        if left != left_prev_frame {
+                            dirty = true;
+                        } else {
+                            dmg.pointer((ox, oy), (cx, cy));
+                            if let (Some(from), Some(to)) = (moving, shell.dragging().and_then(|(app, _)| shell.wm.find_app(app)).and_then(|i| shell.wm.get(i)).map(|w| w.frame)) {
+                                dmg.moved(from, to);
+                            }
+                        }
                     }
                     None => {}
                 }
@@ -296,19 +323,43 @@ pub extern "C" fn kmain() -> ! {
                             bud.record((timer::now_us() - t) as u32);
                             dirty = false;
                         }
-                    } else if dirty || shell.animating() {
-                        // Durante l'apertura animata si ridisegna a ogni frame (5 passi in 200 ms).
-                        let mut c = f.canvas(shell.theme as usize);
-                        haiku_gui::render::draw_live(&mut c, &shell);
-                        haiku_gui::render::pointer(&mut c, cx, cy);
-                        f.flush();
-                        bud.record((timer::now_us() - t) as u32);
+                    } else {
+                        if dirty {
+                            dmg.everything();
+                        }
                         dirty = false;
+                        let plan = dmg.take(&shell);
+                        if plan != haiku_gui::damage::Repaint::None {
+                            // Compositore se c'è memoria; altrimenti disegno diretto di tutto.
+                            let done = comp.as_mut().is_some_and(|c| c.frame(&f, &shell, plan, (cx, cy), prev_cursor));
+                            if !done {
+                                let mut c = f.canvas(shell.theme as usize);
+                                haiku_gui::render::draw_live(&mut c, &shell);
+                                haiku_gui::render::pointer(&mut c, cx, cy);
+                                f.flush();
+                            }
+                            prev_cursor = (cx, cy);
+                            let us = (timer::now_us() - t) as u32;
+                            if done && !matches!(plan, haiku_gui::damage::Repaint::Full) {
+                                bud_c.record(us);
+                            } else {
+                                bud.record(us);
+                            }
+                        }
                     }
                     if t >= next_report {
                         next_report += 1_000_000;
-                        if bud.frames != reported {
-                            reported = bud.frames;
+                        if bud.frames + bud_c.frames != reported {
+                            reported = bud.frames + bud_c.frames;
+                            if bud_c.frames > 0 {
+                                console::puts("[budget] ricomposti ");
+                                console::put_dec(bud_c.frames);
+                                console::puts(" medio ");
+                                console::put_dec(bud_c.avg_us());
+                                console::puts(" us max ");
+                                console::put_dec(bud_c.max_us);
+                                console::puts(" us\n");
+                            }
                             console::puts("[budget] frame ");
                             console::put_dec(bud.frames);
                             console::puts(" sforati ");
@@ -344,6 +395,15 @@ static ICONS: [haiku_gui::Icon; 11] = [
     haiku_gui::Icon { label: "DOC", app: 10, title: "DOCUMENTI", w: 120, h: 80 },
     haiku_gui::Icon { label: "SCACCHI", app: 11, title: "SCACCHI", w: 120, h: 100 },
 ];
+
+/// Dopo un tasto: se fuori dalle finestre non è cambiato nulla, basta ridisegnare la finestra
+/// attiva (compositore); altrimenti ridisegno completo.
+fn content_only(shell: &haiku_gui::Shell, before: u64, dmg: &mut haiku_gui::damage::Damage, dirty: &mut bool) {
+    match shell.wm.top() {
+        Some(w) if !shell.desk && haiku_gui::damage::layout_sig(shell) == before => dmg.window(w.app, w.frame),
+        _ => *dirty = true,
+    }
+}
 
 fn halt() -> ! {
     loop {

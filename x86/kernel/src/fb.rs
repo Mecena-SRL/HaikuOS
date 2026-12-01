@@ -23,9 +23,9 @@ pub const THEMES: [[u32; 4]; 3] = [
 ];
 
 /// Buffer di lavoro in RAM (32 bit per pixel): ogni quadro si disegna qui e poi si copia tutto insieme.
-const BACK: usize = 0x0400_0000;
+pub const BACK: usize = 0x0400_0000;
 /// Copia massima del buffer di lavoro: 3840×2160×4 byte (4K, circa 32 MB, da 0x0400_0000 a ~0x0610_0000).
-const BACK_MAX: usize = 3840 * 2160 * 4;
+pub const BACK_MAX: usize = 3840 * 2160 * 4;
 
 pub struct Fb {
     base: usize,
@@ -93,6 +93,37 @@ impl Fb {
     /// Canvas a pixel fisici (scala 1): per i giochi che si impaginano da soli (carte napoletane).
     pub fn canvas_px(&self, theme: usize) -> Scaled<'_> {
         Scaled { fb: self, s: 1, lw: self.w, lh: self.h, pal: &THEMES[theme] }
+    }
+
+    /// Stesso schermo, ma il disegno va in una superficie fuori schermo di `w`×`h` pixel a
+    /// `addr` (32 bit, passo = larghezza): per il compositore (`comp.rs`). Non va mai copiata
+    /// sulla scheda con `flush`.
+    pub fn offscreen(&self, addr: usize, w: i32, h: i32) -> Fb {
+        Fb { base: 0, back: addr, pitch: w as usize * 4, bpp: 32, w, h, scale: self.scale, rgb: self.rgb }
+    }
+
+    /// Indirizzo del buffer di lavoro.
+    pub fn back_addr(&self) -> usize {
+        self.back
+    }
+
+    /// Copia sulla scheda solo il rettangolo fisico `r` (formato 32 bit standard; altrimenti tutto).
+    pub fn flush_rect(&self, x: i32, y: i32, w: i32, h: i32) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        if !self.std32() {
+            return self.flush();
+        }
+        let n = (x1 - x0) as usize;
+        for py in y0 as usize..y1 as usize {
+            let src = (self.back + (py * self.w as usize + x0 as usize) * 4) as *const u32;
+            let dst = (self.base + py * self.pitch + x0 as usize * 4) as *mut u32;
+            // SAFETY: righe dentro il buffer di lavoro e dentro la scheda (ritagliate sopra).
+            unsafe { crate::profile::blit_row(0, dst, src, n) };
+        }
     }
 
     /// Buffer di lavoro a piena risoluzione (u32 per pixel, passo = larghezza).
