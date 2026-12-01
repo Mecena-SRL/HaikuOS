@@ -126,6 +126,12 @@ fn main() {
         d.open(AppKind::Calculator, None);
         d.show(Overlay::Mission);
         shot(&mut d, &dir, "desk_mission");
+        d.type_text("fo");
+        shot(&mut d, &dir, "desk_attivita_ricerca");
+        d.query.set("");
+        d.overlay = Overlay::None;
+        d.show(Overlay::Launcher);
+        shot(&mut d, &dir, "desk_menu_app");
         d.show(Overlay::None);
         d.show(Overlay::Spotlight);
         d.type_text("foto");

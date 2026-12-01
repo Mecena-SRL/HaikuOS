@@ -41,6 +41,8 @@ pub enum Key {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Event {
     Key(Key, Mods),
+    /// Pressione di un modificatore (il tasto Super da solo apre le Attività).
+    ModsDown(Mods),
     /// Rilascio di un modificatore (chiude il selettore Cmd+Tab).
     ModsUp(Mods),
     /// Movimento relativo del mouse in pixel del dispositivo (y verso il basso).
@@ -108,7 +110,7 @@ impl Ps2 {
                 2 => self.mods.alt = v,
                 _ => self.mods.sup = v,
             }
-            return if up { Some(Event::ModsUp(self.mods)) } else { None };
+            return Some(if up { Event::ModsUp(self.mods) } else { Event::ModsDown(self.mods) });
         }
         if up {
             return None;

@@ -190,6 +190,9 @@ impl App for Music {
         180
     }
 
+    fn has_toolbar(&self) -> bool {
+        true
+    }
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         let t = match self.section {

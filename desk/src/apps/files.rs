@@ -809,6 +809,9 @@ impl App for Files {
         self.search_focus || self.pane().rename.is_some()
     }
 
+    fn has_toolbar(&self) -> bool {
+        true
+    }
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         self.tool.clear();

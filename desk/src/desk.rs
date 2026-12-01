@@ -60,6 +60,8 @@ pub enum Overlay {
     Menu(usize),
     Context,
     Lock,
+    /// Menu delle applicazioni a categorie (KDE Kickoff).
+    Launcher,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -87,6 +89,10 @@ enum DockItem {
     App(AppKind),
     Minimized(u32),
     Trash,
+    /// Cercapersone del pannello: una miniatura per scrivania (KDE).
+    Pager(usize),
+    /// Mostra la scrivania (riduce o ripristina tutte le finestre).
+    ShowDesk,
 }
 
 /// Orario corrente (ora locale).
@@ -150,12 +156,14 @@ pub struct Desk {
     pub my: i32,
     left: bool,
     pub mods: Mods,
+    super_alone: bool,
     last_click: (u32, i32, i32, u8),
     drag: Drag,
     pub pinned: Vec<AppKind>,
     bounce: Vec<(AppKind, u32)>,
     mru: Vec<u32>,
     switch_sel: usize,
+    launcher_cat: usize,
     pub notifs: Vec<Notif>,
     toasts: Vec<(Notif, u32)>,
     menu_items: Vec<MenuItem>,
@@ -250,12 +258,14 @@ impl Desk {
             my: h / 2,
             left: false,
             mods: Mods::NONE,
+            super_alone: false,
             last_click: (0, 0, 0, 0),
             drag: Drag::None,
             pinned: vec![AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Settings],
             bounce: Vec::new(),
             mru: Vec::new(),
             switch_sel: 0,
+            launcher_cat: 0,
             notifs: Vec::new(),
             toasts: Vec::new(),
             menu_items: Vec::new(),
@@ -330,6 +340,7 @@ impl Desk {
     fn near_dock_edge(&self) -> bool {
         match self.cfg.dock {
             DockPos::Left => self.mx < 6 || (self.mx < self.cfg.dock_size + 30 && self.my > self.th.bar_h),
+            DockPos::Panel => self.my > self.h - self.panel_h() - 12,
             DockPos::Top => self.my < self.th.bar_h + 6,
             _ => self.my > self.h - 6 || (self.my > self.h - self.cfg.dock_size - 30),
         }
@@ -342,6 +353,7 @@ impl Desk {
         match self.cfg.dock {
             DockPos::Left => Rect::new(ds, top, self.w - ds, self.h - top),
             DockPos::Top => Rect::new(0, top + ds, self.w, self.h - top - ds),
+            DockPos::Panel => Rect::new(0, top, self.w, self.h - top - self.panel_h() - 12),
             _ => Rect::new(0, top, self.w, self.h - top - if self.cfg.dock_hide == DockHide::Auto { 0 } else { ds }),
         }
     }
@@ -564,7 +576,7 @@ impl Desk {
     fn show_overlay(&mut self, o: Overlay) {
         self.overlay = if self.overlay == o { Overlay::None } else { o };
         self.overlay_t0 = self.now;
-        if matches!(self.overlay, Overlay::Spotlight | Overlay::Launchpad) {
+        if matches!(self.overlay, Overlay::Spotlight | Overlay::Launchpad | Overlay::Launcher | Overlay::Mission) {
             self.query.set("");
             self.search_sel = 0;
         }
@@ -695,6 +707,9 @@ impl Desk {
 
     /// Rettangoli delle icone del dock (con ingrandimento) e rettangolo del dock.
     fn dock_layout(&self) -> (Vec<(DockItem, Rect)>, Rect) {
+        if self.cfg.dock == DockPos::Panel {
+            return self.panel_layout();
+        }
         let items = self.dock_items();
         let base = self.cfg.dock_size;
         let gap = (base / 8).max(3);
@@ -711,7 +726,7 @@ impl Desk {
             DockPos::Left => 6,
             DockPos::Top => self.th.bar_h + 6,
             DockPos::Bottom => self.h - base - 2 * pad,
-            DockPos::Floating => self.h - base - 2 * pad - 8,
+            DockPos::Floating | DockPos::Panel => self.h - base - 2 * pad - 8,
         };
         // Posizioni base e ingrandimento graduale (q034) attorno al puntatore.
         let mut pos = start + pad;
@@ -752,6 +767,49 @@ impl Desk {
         (out, dock)
     }
 
+    /// Pannello in basso a tutta larghezza (KDE Plasma 6, fluttuante): lanciatore, attività
+    /// raggruppate per app, poi a destra cercapersone, mostra scrivania e cestino.
+    fn panel_layout(&self) -> (Vec<(DockItem, Rect)>, Rect) {
+        let ph = self.panel_h();
+        let m = if self.h < 400 { 4 } else { 6 };
+        let bar = Rect::new(m, self.h - ph - m, self.w - 2 * m, ph);
+        let k = ph - 8;
+        let mut v = Vec::new();
+        let mut x = bar.x + 6;
+        v.push((DockItem::Launchpad, Rect::new(x, bar.y + 4, k, k)));
+        x += k + 10;
+        let mut apps: Vec<AppKind> = self.pinned.clone();
+        for w in &self.wins {
+            let a = w.app.kind();
+            if !apps.contains(&a) {
+                apps.push(a);
+            }
+        }
+        // Lato destro: cestino, mostra scrivania, cercapersone.
+        let mut rx = bar.r() - 6;
+        rx -= k;
+        v.push((DockItem::Trash, Rect::new(rx, bar.y + 4, k, k)));
+        rx -= k / 2 + 6;
+        v.push((DockItem::ShowDesk, Rect::new(rx, bar.y + 4, k / 2, k)));
+        let pw = k * 16 / 10;
+        for s in (0..self.spaces).rev() {
+            rx -= pw + 4;
+            v.push((DockItem::Pager(s), Rect::new(rx, bar.y + 5, pw, k - 2)));
+        }
+        for a in apps {
+            if x + k > rx - 10 {
+                break;
+            }
+            v.push((DockItem::App(a), Rect::new(x, bar.y + 4, k, k)));
+            x += k + 4;
+        }
+        (v, bar)
+    }
+
+    fn panel_h(&self) -> i32 {
+        if self.h < 400 { (self.cfg.dock_size + 4).max(26) } else { (self.cfg.dock_size - 4).max(30) }
+    }
+
     fn dock_rect_of_app(&self, k: AppKind) -> Rect {
         let (items, dock) = self.dock_layout();
         items.iter().find(|(d, _)| matches!(d, DockItem::App(x) if *x == k)).map(|(_, r)| *r).unwrap_or(Rect::new(dock.cx() - 20, dock.y, 40, 40))
@@ -768,9 +826,26 @@ impl Desk {
         match ev {
             Event::Key(k, m) => {
                 self.mods = m;
+                self.super_alone = false;
                 self.key(k, m)
             }
+            Event::ModsDown(m) => {
+                self.super_alone = m.sup && !self.mods.sup && !m.ctrl && !m.alt && !m.shift;
+                self.mods = m;
+            }
             Event::ModsUp(m) => {
+                if self.super_alone && !m.sup && self.cfg.activities && self.overlay != Overlay::Lock {
+                    self.super_alone = false;
+                    self.mods = m;
+                    let o = if self.overlay == Overlay::Mission { Overlay::None } else { Overlay::Mission };
+                    self.overlay = Overlay::None;
+                    if o == Overlay::Mission {
+                        self.show_overlay(o);
+                    }
+                    self.scene_ok = false;
+                    return;
+                }
+                self.super_alone = false;
                 self.mods = m;
                 if self.overlay == Overlay::Switcher && !m.sup && !m.alt && !m.ctrl {
                     self.commit_switch();
@@ -783,6 +858,7 @@ impl Desk {
                 self.pointer(x, y);
             }
             Event::Button { left, right, .. } => {
+                self.super_alone = false;
                 if right {
                     self.right_click(self.mx, self.my);
                 }
@@ -811,7 +887,7 @@ impl Desk {
             d.inset(-40).contains(ox, oy)
         };
         let in_bar = y < self.th.bar_h + 4 || oy < self.th.bar_h + 4;
-        let over_lights = self.wins.iter().any(|w| w.space == self.space && !w.min && Rect::new(w.frame.x, w.frame.y, 90, self.th.title_h).inset(-4).contains(x, y) || Rect::new(w.frame.x, w.frame.y, 90, self.th.title_h).inset(-4).contains(ox, oy));
+        let over_lights = self.wins.iter().any(|w| w.space == self.space && !w.min && Rect::new(w.frame.x, w.frame.y, w.frame.w, self.th.title_h).inset(-4).contains(x, y) || Rect::new(w.frame.x, w.frame.y, w.frame.w, self.th.title_h).inset(-4).contains(ox, oy));
         if near_dock || in_bar || over_lights || self.overlay != Overlay::None {
             self.scene_ok = false;
         }
@@ -877,20 +953,96 @@ impl Desk {
         self.wins.iter().rposition(|w| w.space == self.space && !w.min && w.anim.map_or(true, |a| a.kind != AnimKind::Close) && w.frame.inset(-g).contains(x, y))
     }
 
+    /// Pulsanti della finestra in ordine [chiudi, riduci, massimizza].
     fn lights(&self, f: &Rect) -> [Rect; 3] {
+        let cy = f.y + self.th.title_h / 2;
+        if self.cfg.buttons == ButtonStyle::Flat || self.cfg.buttons == ButtonStyle::Boxed {
+            // GNOME/KDE: cerchi simbolici a destra, ordine visivo riduci, massimizza, chiudi.
+            let d = (self.th.title_h * 55 / 100).clamp(16, 24);
+            let gap = 6;
+            if self.cfg.buttons_left {
+                let x0 = f.x + 10;
+                return [Rect::new(x0, cy - d / 2, d, d), Rect::new(x0 + d + gap, cy - d / 2, d, d), Rect::new(x0 + 2 * (d + gap), cy - d / 2, d, d)];
+            }
+            let x2 = f.r() - 10 - d;
+            return [Rect::new(x2, cy - d / 2, d, d), Rect::new(x2 - 2 * (d + gap), cy - d / 2, d, d), Rect::new(x2 - d - gap, cy - d / 2, d, d)];
+        }
         let d = if self.cfg.buttons == ButtonStyle::Large { 16 } else { 12 };
         let gap = 8;
-        let cy = f.y + self.th.title_h / 2;
         let x0 = if self.cfg.buttons_left { f.x + 13 } else { f.r() - 13 - 3 * d - 2 * gap };
         let mut r = [Rect::default(); 3];
         for (i, rr) in r.iter_mut().enumerate() {
             *rr = Rect::new(x0 + i as i32 * (d + gap), cy - d / 2, d, d);
         }
-        // A destra (stile Windows) l'ordine visivo è riduci, massimizza, chiudi.
         if !self.cfg.buttons_left {
             r = [Rect::new(x0 + 2 * (d + gap), cy - d / 2, d, d), Rect::new(x0, cy - d / 2, d, d), Rect::new(x0 + d + gap, cy - d / 2, d, d)];
         }
         r
+    }
+
+    /// Pulsante ☰ con i menu dell'app (q027: menu dentro la finestra), accanto ai pulsanti.
+    fn menu_button(&self, f: &Rect) -> Option<Rect> {
+        if self.cfg.global_menu {
+            return None;
+        }
+        let l = self.lights(f);
+        let d = l[0].w;
+        let edge = l.iter().map(|r| r.x).min().unwrap();
+        Some(if self.cfg.buttons_left { Rect::new(l.iter().map(|r| r.r()).max().unwrap() + 8, l[0].y, d, d) } else { Rect::new(edge - d - 12, l[0].y, d, d) })
+    }
+
+    /// Larghezza occupata dai pulsanti (e dal ☰) sul lato della barra del titolo.
+    fn chrome_w(&self, f: &Rect) -> i32 {
+        let l = self.lights(f);
+        let mut r = Rect::default();
+        for x in l.iter() {
+            r = r.union(x);
+        }
+        if let Some(m) = self.menu_button(f) {
+            r = r.union(&m);
+        }
+        r.w + 20
+    }
+
+    /// Menu dell'app, appiattito per il pulsante ☰ (titoli di sezione non selezionabili).
+    fn hamburger_items(&self, i: usize) -> Vec<MenuItem> {
+        let mut v = Vec::new();
+        let k = self.wins[i].app.kind();
+        if matches!(k, AppKind::Files | AppKind::Editor | AppKind::Terminal) {
+            v.push(MenuItem::new("Nuova finestra", "Ctrl N", 11).sym(Sym::Plus));
+        }
+        for (title, items) in self.wins[i].app.menus(&self.fs) {
+            if !v.is_empty() {
+                v.push(MenuItem::sep());
+            }
+            v.push(MenuItem::new(title, "", 0).enabled(false));
+            v.extend(items);
+        }
+        v.push(MenuItem::sep());
+        v.push(MenuItem::new("Scorciatoie da tastiera", "", 40).sym(Sym::Keyboard));
+        v.push(MenuItem::new(&format!("Informazioni su {}", k.name()), "", 10).sym(Sym::Info));
+        v.push(MenuItem::new("Chiudi", "Ctrl W", 950).sym(Sym::Close));
+        v
+    }
+
+    /// Menu della finestra (clic destro sul titolo, KDE).
+    fn window_menu(&self, i: usize) -> Vec<MenuItem> {
+        let w = &self.wins[i];
+        let mut v = vec![
+            MenuItem::new("Riduci", "Ctrl M", 20).sym(Sym::Minus),
+            MenuItem::new(if w.saved.is_some() { "Ripristina" } else { "Massimizza" }, "", 21).sym(Sym::Fullscreen),
+            MenuItem::new("Schermo intero", "F11", 22).sym(Sym::Display),
+            MenuItem::sep(),
+            MenuItem::new("Affianca a sinistra", "Super ←", 23).sym(Sym::Split),
+            MenuItem::new("Affianca a destra", "Super →", 24).sym(Sym::Split),
+            MenuItem::sep(),
+        ];
+        for s in 0..self.spaces {
+            v.push(MenuItem::new(&format!("Sulla scrivania {}", s + 1), "", 960 + s as u16).sym(Sym::Spaces).on(w.space == s));
+        }
+        v.push(MenuItem::sep());
+        v.push(MenuItem::new("Chiudi", "Ctrl W", 950).sym(Sym::Close));
+        v
     }
 
     fn press(&mut self, x: i32, y: i32) {
@@ -938,6 +1090,17 @@ impl Desk {
             Overlay::Launchpad => {
                 self.launchpad_click(x, y);
                 return;
+            }
+            Overlay::Launcher => {
+                if self.launcher_rect().contains(x, y) {
+                    self.launcher_click(x, y);
+                    return;
+                }
+                self.overlay = Overlay::None;
+                let (items, _) = self.dock_layout();
+                if items.iter().any(|(d, r)| matches!(d, DockItem::Launchpad) && r.contains(x, y)) {
+                    return;
+                }
             }
             Overlay::Mission => {
                 self.mission_press(x, y);
@@ -1023,10 +1186,22 @@ impl Desk {
                     return;
                 }
                 if l[2].inset(-2).contains(x, y) {
-                    self.toggle_full(id);
+                    if self.cfg.max_simple {
+                        self.zoom(id);
+                    } else {
+                        self.toggle_full(id);
+                    }
                     return;
                 }
-                let tool = self.cfg.title == TitleAlign::Toolbar;
+                if let Some(mb) = self.menu_button(&f) {
+                    if mb.inset(-2).contains(x, y) {
+                        let items = self.hamburger_items(i);
+                        let ax = if self.cfg.buttons_left { mb.x } else { mb.r() - 220 };
+                        self.open_context(items, ax, mb.b() + 4, Some(id));
+                        return;
+                    }
+                }
+                let tool = matches!(self.cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && self.wins[i].app.has_toolbar();
                 if tool {
                     let consumed = {
                         let mut cx = ctx!(self);
@@ -1085,8 +1260,21 @@ impl Desk {
                     }
                     w.frame.x = x - dx;
                     w.frame.y = (y - dy).max(self.th.bar_h);
+                    let half_w = wk.w / 2 - 6;
+                    let half_h = wk.h / 2 - 6;
+                    let corner = |left: bool, top: bool| Rect::new(if left { wk.x + 4 } else { wk.x + wk.w / 2 + 2 }, if top { wk.y + 4 } else { wk.y + wk.h / 2 + 2 }, half_w, half_h);
+                    let near_top = y <= self.th.bar_h + 1;
+                    let near_bot = y >= self.h - 3;
                     self.snap_preview = if self.cfg.tiling {
-                        if x <= 2 {
+                        if x <= 2 && (near_top || y <= wk.y + 40) {
+                            Some(corner(true, true))
+                        } else if x <= 2 && near_bot {
+                            Some(corner(true, false))
+                        } else if x >= self.w - 3 && (near_top || y <= wk.y + 40) {
+                            Some(corner(false, true))
+                        } else if x >= self.w - 3 && near_bot {
+                            Some(corner(false, false))
+                        } else if x <= 2 {
                             Some(Rect::new(wk.x + 4, wk.y + 4, wk.w / 2 - 6, wk.h - 8))
                         } else if x >= self.w - 3 {
                             Some(Rect::new(wk.x + wk.w / 2 + 2, wk.y + 4, wk.w / 2 - 6, wk.h - 8))
@@ -1209,6 +1397,11 @@ impl Desk {
             }
             let i = self.wins.len() - 1;
             let id = self.wins[i].id;
+            if y < self.wins[i].frame.y + self.th.title_h {
+                let v = self.window_menu(i);
+                self.open_context(v, x, y, Some(id));
+                return;
+            }
             let items = {
                 let mut cx = ctx!(self);
                 self.wins[i].app.context(&mut cx, x, y)
@@ -1275,7 +1468,7 @@ impl Desk {
                 if self.overlay != Overlay::Switcher {
                     self.show_overlay(Overlay::Switcher);
                 } else {
-                    let n = self.switch_apps().len().max(1);
+                    let n = self.switch_len().max(1);
                     self.switch_sel = if m.shift { (self.switch_sel + n - 1) % n } else { (self.switch_sel + 1) % n };
                 }
                 return;
@@ -1306,6 +1499,23 @@ impl Desk {
         }
         match self.overlay {
             Overlay::Spotlight => return self.search_key(k, m),
+            Overlay::Launcher => {
+                match k {
+                    Key::Esc => self.overlay = Overlay::None,
+                    Key::Enter => {
+                        if let Some(&(e, _)) = self.launcher_entries().first() {
+                            self.overlay = Overlay::None;
+                            self.launcher_open(e);
+                        }
+                    }
+                    Key::Up => self.launcher_cat = self.launcher_cat.saturating_sub(1),
+                    Key::Down => self.launcher_cat = (self.launcher_cat + 1).min(LAUNCHER_CATS.len() - 1),
+                    _ => {
+                        self.query.key(k, m);
+                    }
+                }
+                return;
+            }
             Overlay::Launchpad => {
                 if k == Key::Esc {
                     self.overlay = Overlay::None;
@@ -1319,6 +1529,30 @@ impl Desk {
                 }
                 return;
             }
+            Overlay::Mission if self.cfg.activities => {
+                match k {
+                    Key::Esc => {
+                        if self.query.text.is_empty() {
+                            self.overlay = Overlay::None;
+                        } else {
+                            self.query.set("");
+                        }
+                    }
+                    Key::Enter if !self.query.text.is_empty() => self.search_open(),
+                    Key::Down if !self.query.text.is_empty() => self.search_sel += 1,
+                    Key::Up if !self.query.text.is_empty() => self.search_sel = self.search_sel.saturating_sub(1),
+                    _ => {
+                        if self.query.key(k, m) {
+                            self.search_sel = 0;
+                        }
+                    }
+                }
+                let n = self.search_results().len();
+                if n > 0 {
+                    self.search_sel = self.search_sel.min(n - 1);
+                }
+                return;
+            }
             Overlay::Switcher => {
                 match k {
                     Key::Enter => self.commit_switch(),
@@ -1327,7 +1561,7 @@ impl Desk {
                     Key::Left => self.switch_sel = self.switch_sel.saturating_sub(1),
                     _ => {}
                 }
-                let n = self.switch_apps().len().max(1);
+                let n = self.switch_len().max(1);
                 self.switch_sel %= n;
                 return;
             }
@@ -1466,7 +1700,34 @@ impl Desk {
         v
     }
 
+    /// Barra in stile GNOME: (Attività, orologio, pillola di stato).
+    fn gbar(&mut self) -> (Rect, Rect, Rect) {
+        let bh = self.th.bar_h;
+        let clock = self.clock_text();
+        let mut dummy = [0u32; 1];
+        let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
+        let fs = self.th.fs;
+        let aw = p.text_w_ex(fs, "Attività", crate::text::Face::Ui, Weight::Medium) + 26 + self.spaces as i32 * 9;
+        let cw = p.text_w_ex(fs, &clock, crate::text::Face::Ui, Weight::Medium) + 24;
+        let ic = bh * 55 / 100;
+        let sw = ic * 3 + 40 + if self.focus_mode { ic + 6 } else { 0 };
+        (Rect::new(6, 3, aw, bh - 6), Rect::new((self.w - cw) / 2, 3, cw, bh - 6), Rect::new(self.w - sw - 6, 3, sw, bh - 6))
+    }
+
     fn bar_hit(&mut self, x: i32) -> Option<usize> {
+        if !self.cfg.global_menu {
+            let (a, c, st) = self.gbar();
+            if a.contains(x, a.y + 1) {
+                return Some(1005);
+            }
+            if c.contains(x, c.y + 1) {
+                return Some(1000);
+            }
+            if st.contains(x, st.y + 1) {
+                return Some(1001);
+            }
+            return None;
+        }
         if let Some((_, i)) = self.bar_items().into_iter().find(|(r, _)| x >= r.x && x < r.r()) {
             return Some(i);
         }
@@ -1487,6 +1748,7 @@ impl Desk {
             1002 => self.show_overlay(Overlay::Spotlight),
             1003 => self.show_overlay(Overlay::Control), // wifi
             1004 => self.show_overlay(Overlay::Control), // batteria
+            1005 => self.show_overlay(Overlay::Mission), // Attività
             _ if k < 1000 => self.open_bar_menu(k),
             _ => {}
         }
@@ -1706,6 +1968,16 @@ impl Desk {
             }
             922 => self.show_overlay(Overlay::Mission),
             923 => {}
+            950 => {
+                if let Some(o) = self.menu_owner.or(top) {
+                    self.close(o);
+                }
+            }
+            960..=968 => {
+                if let Some(i) = self.menu_owner.or(top).and_then(|o| self.index(o)) {
+                    self.wins[i].space = (id - 960) as usize;
+                }
+            }
             _ => {
                 // Voce dell'app.
                 let owner = self.menu_owner.or(top);
@@ -1720,12 +1992,25 @@ impl Desk {
 
     fn dock_click(&mut self, it: DockItem) {
         match it {
-            DockItem::Launchpad => self.show_overlay(Overlay::Launchpad),
+            DockItem::Launchpad => self.show_overlay(if self.cfg.launcher_menu { Overlay::Launcher } else { Overlay::Launchpad }),
             DockItem::Trash => {
                 let t = self.fs.trash;
                 self.open(AppKind::Files, Some(t));
             }
             DockItem::Minimized(id) => self.focus_id(id),
+            DockItem::Pager(sp) => self.go_space(sp),
+            DockItem::ShowDesk => {
+                let ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space && !w.min).map(|w| w.id).collect();
+                if ids.is_empty() {
+                    for w in self.wins.iter_mut().filter(|w| w.space == self.space) {
+                        w.min = false;
+                    }
+                } else {
+                    for id in ids {
+                        self.minimize(id);
+                    }
+                }
+            }
             DockItem::App(k) => {
                 // Ultima finestra usata dell'app, se c'è; altrimenti avvia.
                 let last = self.mru.iter().rev().copied().find(|id| self.index(*id).map_or(false, |i| self.wins[i].app.kind() == k));
@@ -1742,7 +2027,15 @@ impl Desk {
     // ---------------------------------------------------------------- Spotlight
 
     fn search_rect(&self) -> Rect {
+        if self.overlay == Overlay::Mission && self.cfg.activities {
+            let w = (self.w * 4 / 10).clamp(240, 440);
+            return Rect::new((self.w - w) / 2, self.th.bar_h + 14, w, 34);
+        }
         let w = (self.w * 6 / 10).clamp(280, 640);
+        if !self.cfg.global_menu {
+            // Cerca in alto al centro (q044, KRunner/GNOME).
+            return Rect::new((self.w - w) / 2, self.th.bar_h + 40.min(self.h / 10), w, 52);
+        }
         Rect::new((self.w - w) / 2, self.h / 3 - 30, w, 52)
     }
 
@@ -1777,7 +2070,11 @@ impl Desk {
     }
 
     fn search_rows(&self) -> Vec<Rect> {
-        let r = self.search_rect();
+        let mut r = self.search_rect();
+        if self.overlay == Overlay::Mission && self.cfg.activities {
+            let w = (self.w * 6 / 10).clamp(280, 600);
+            r = Rect::new((self.w - w) / 2, r.y + 20, w, r.h);
+        }
         let n = self.search_results().len() as i32;
         let row = 36;
         (0..n).map(|i| Rect::new(r.x + 8, r.b() + 8 + i * row, r.w - 16, row)).collect()
@@ -1868,7 +2165,33 @@ impl Desk {
         v
     }
 
+    /// Finestre per Alt+Tab con miniature (KDE/GNOME), più recenti prima.
+    fn switch_wins(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.mru.iter().rev().copied().filter(|id| self.index(*id).is_some()).collect();
+        for w in &self.wins {
+            if !v.contains(&w.id) {
+                v.push(w.id);
+            }
+        }
+        v
+    }
+
+    fn switch_len(&self) -> usize {
+        if self.cfg.switcher == Switcher::Thumbnails {
+            self.switch_wins().len()
+        } else {
+            self.switch_apps().len()
+        }
+    }
+
     fn switcher_cells(&self) -> Vec<Rect> {
+        if self.cfg.switcher == Switcher::Thumbnails {
+            let n = self.switch_wins().len() as i32;
+            let cw = ((self.w - 80) / n.max(1)).min(if self.h < 400 { 120 } else { 240 });
+            let ch = cw * 3 / 4;
+            let x0 = (self.w - n * cw) / 2;
+            return (0..n).map(|i| Rect::new(x0 + i * cw, self.h / 2 - ch / 2, cw, ch)).collect();
+        }
         let n = self.switch_apps().len() as i32;
         let cell = if self.h < 400 { 56 } else { 96 };
         let w = n * cell + 24;
@@ -1882,6 +2205,14 @@ impl Desk {
     }
 
     fn commit_switch(&mut self) {
+        if self.cfg.switcher == Switcher::Thumbnails {
+            self.overlay = Overlay::None;
+            if let Some(&id) = self.switch_wins().get(self.switch_sel) {
+                self.focus_id(id);
+            }
+            self.scene_ok = false;
+            return;
+        }
         let apps = self.switch_apps();
         self.overlay = Overlay::None;
         if let Some(&k) = apps.get(self.switch_sel) {
@@ -1901,7 +2232,12 @@ impl Desk {
         let th = tw * self.h / self.w;
         let total = n * tw + (n - 1) * 16;
         let x0 = (self.w - total) / 2;
-        (0..n).map(|i| Rect::new(x0 + i * (tw + 16), self.th.bar_h / 2 + 10, tw, th)).collect()
+        let top = if self.cfg.activities { self.th.bar_h + 62 } else { self.th.bar_h / 2 + 10 };
+        let (tw2, th2) = if self.cfg.activities { (tw * 3 / 4, th * 3 / 4) } else { (tw, th) };
+        let total2 = n * tw2 + (n - 1) * 16;
+        let x2 = (self.w - total2) / 2;
+        let _ = x0;
+        (0..n).map(|i| Rect::new(x2 + i * (tw2 + 16), top, tw2, th2)).collect()
     }
 
     fn mission_space_hit(&self, x: i32, y: i32) -> Option<usize> {
@@ -1940,6 +2276,24 @@ impl Desk {
     }
 
     fn mission_press(&mut self, x: i32, y: i32) {
+        if self.cfg.activities && !self.query.text.is_empty() {
+            if let Some(i) = self.search_hit(x, y) {
+                self.search_sel = i;
+                self.search_open();
+            } else if !self.search_rect().contains(x, y) {
+                self.query.set("");
+            }
+            return;
+        }
+        if self.cfg.activities && y > self.h - self.panel_h() - 14 && self.cfg.dock == DockPos::Panel {
+            // Il pannello resta usabile nelle Attività.
+            self.overlay = Overlay::None;
+            let (items, _) = self.dock_layout();
+            if let Some((it, _)) = items.iter().find(|(_, r)| r.inset(-3).contains(x, y)) {
+                self.dock_click(*it);
+            }
+            return;
+        }
         let sp = self.mission_spaces();
         for (i, r) in sp.iter().enumerate() {
             if r.contains(x, y) {
@@ -1970,12 +2324,32 @@ impl Desk {
     // ---------------------------------------------------------------- Centro di controllo
 
     fn control_rect(&self) -> Rect {
-        let w = 320.min(self.w - 16);
-        let h = if self.h < 400 { 250 } else { 330 };
+        let w = if self.cfg.status_pill { 360 } else { 320 }.min(self.w - 16);
+        let h = if self.cfg.status_pill { if self.h < 400 { 246 } else { 350 } } else if self.h < 400 { 250 } else { 330 };
         Rect::new(self.w - w - 8, self.th.bar_h + 4, w, h.min(self.h - self.th.bar_h - 8))
     }
 
     fn control_tiles(&self) -> Vec<(Rect, u8)> {
+        if self.cfg.status_pill {
+            // GNOME: cursori in cima, poi interruttori a pillola in due colonne, lettore, azioni.
+            let r = self.control_rect().inset(12);
+            let compact = self.h < 400;
+            let sl = if compact { 26 } else { 34 };
+            let pill = if compact { 34 } else { 44 };
+            let mut v = vec![(Rect::new(r.x, r.y, r.w, sl), 11), (Rect::new(r.x, r.y + sl + 4, r.w, sl), 10)];
+            let half = (r.w - 10) / 2;
+            let y0 = r.y + 2 * sl + 16;
+            for (i, k) in [1u8, 2, 5, 4, 3].iter().enumerate() {
+                let (cx, cy) = (i as i32 % 2, i as i32 / 2);
+                v.push((Rect::new(r.x + cx * (half + 10), y0 + cy * (pill + 8), half, pill), *k));
+            }
+            let y1 = y0 + 3 * (pill + 8) + 4;
+            v.push((Rect::new(r.x, y1, r.w, pill + 8), 12));
+            let y2 = y1 + pill + 16;
+            v.push((Rect::new(r.r() - 36, y2, 36, 36), 21));
+            v.push((Rect::new(r.r() - 80, y2, 36, 36), 20));
+            return v;
+        }
         let compact = self.h < 400;
         let r = self.control_rect().inset(if compact { 8 } else { 12 });
         let half = (r.w - 10) / 2;
@@ -2019,6 +2393,11 @@ impl Desk {
                     self.drag = Drag::Slider(k);
                     self.control_slider(k, x);
                 }
+                20 => {
+                    self.overlay = Overlay::None;
+                    self.open(AppKind::Settings, None);
+                }
+                21 => self.lock(),
                 12 => {
                     let pr = Rect::new(r.r() - 90, r.y, 90, r.h);
                     if pr.contains(x, y) {
@@ -2038,7 +2417,7 @@ impl Desk {
 
     fn control_slider(&mut self, k: u8, x: i32) {
         let r = self.control_tiles().into_iter().find(|t| t.1 == k).map(|t| t.0).unwrap_or_default();
-        let sr = Rect::new(r.x + 12, r.y + 22, r.w - 24, 20);
+        let sr = if self.cfg.status_pill { Rect::new(r.x + 32, r.y, r.w - 40, r.h) } else { Rect::new(r.x + 12, r.y + 22, r.w - 24, 20) };
         let v = ui::slider_value(sr, x);
         if k == 10 {
             self.brightness = v.max(150);
@@ -2051,12 +2430,24 @@ impl Desk {
     // ---------------------------------------------------------------- centro notifiche
 
     fn notif_rect(&self) -> Rect {
+        if self.cfg.notif_top {
+            let w = 760.min(self.w - 16);
+            let h = 420.min(self.h - self.th.bar_h - 16);
+            return Rect::new((self.w - w) / 2, self.th.bar_h + 6, w, h);
+        }
         let w = 340.min(self.w - 16);
         Rect::new(self.w - w - 8, self.th.bar_h + 6, w, self.h - self.th.bar_h - 14)
     }
 
     fn notif_click(&mut self, x: i32, y: i32) {
         let r = self.notif_rect();
+        if self.cfg.notif_top {
+            let clear = Rect::new(r.x + 12, r.b() - 40, 110, 28);
+            if clear.contains(x, y) {
+                self.notifs.clear();
+            }
+            return;
+        }
         // "Cancella" in alto a destra della sezione notifiche.
         let clear = Rect::new(r.r() - 90, r.y + 12 + 214, 80, 22);
         if clear.contains(x, y) {
@@ -2068,7 +2459,10 @@ impl Desk {
         if self.toasts.is_empty() {
             return None;
         }
-        let w = 330.min(self.w - 16);
+        let w = 380.min(self.w - 16);
+        if self.cfg.notif_top {
+            return Some(Rect::new((self.w - w) / 2, self.th.bar_h + 8, w, 64));
+        }
         Some(Rect::new(self.w - w - 10, self.th.bar_h + 8, w, 64))
     }
 
@@ -2169,6 +2563,7 @@ impl Desk {
             Overlay::Control => self.paint_control(p),
             Overlay::Notifications => self.paint_notifications(p),
             Overlay::Switcher => self.paint_switcher(p),
+            Overlay::Launcher => self.paint_launcher(p),
             _ => {}
         }
         if self.brightness < 1000 {
@@ -2298,27 +2693,30 @@ impl Desk {
         // Contenuto: ritaglio arrotondato approssimato dal rettangolo.
         let tbh = th.title_h;
         let content = Rect::new(f.x, f.y + tbh, f.w, f.h - tbh);
-        let lights_w = 13 + 3 * 12 + 2 * 8 + 12;
+        let lights_w = self.chrome_w(&f);
         let cfg = self.cfg;
+        let has_tool = self.wins[i].app.has_toolbar();
         {
             let old = p.clip_to(f);
             let mut cx = ctx!(self);
             // Barra del titolo (q001-q004).
             let band = Rect::new(f.x + sb, f.y, f.w - sb, tbh);
             match cfg.title {
-                TitleAlign::Toolbar => {
+                TitleAlign::Toolbar | TitleAlign::Center if has_tool => {
                     let tr = if cfg.buttons_left && sb < lights_w { Rect::new(f.x + lights_w, f.y, f.w - lights_w, tbh) } else if cfg.buttons_left { band } else { Rect::new(band.x, band.y, band.w - lights_w, tbh) };
                     self.wins[i].app.toolbar(&mut cx, p, tr);
                 }
-                TitleAlign::Center | TitleAlign::Left => {
+                TitleAlign::Center | TitleAlign::Left | TitleAlign::Toolbar => {
                     let t = self.wins[i].app.title(cx.fs);
                     let tw = p.text_w_ex(th.fs, &t, crate::text::Face::Ui, Weight::Bold);
-                    let x = if cfg.title == TitleAlign::Center { f.x + (f.w - tw) / 2 } else { f.x + lights_w + 4 };
+                    // Centrato nello spazio libero dai pulsanti.
+                    let (l0, l1) = if cfg.buttons_left { (f.x + lights_w, f.r() - 12) } else { (f.x + sb + 12, f.r() - lights_w) };
+                    let x = if cfg.title == TitleAlign::Center { (f.x + (f.w - tw) / 2).clamp(l0, (l1 - tw).max(l0)) } else if cfg.buttons_left { f.x + lights_w + 4 } else { f.x + sb + 14 };
                     p.text_b(x, f.y + (tbh - th.fs * 5 / 4) / 2, th.fs, &t, if focus { th.text } else { th.text3 });
                 }
                 TitleAlign::Hidden => {}
             }
-            if cfg.title != TitleAlign::Toolbar {
+            if !(matches!(cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && has_tool) || cfg.title == TitleAlign::Center {
                 p.fill(Rect::new(f.x + sb, f.y + tbh - 1, f.w - sb, 1), th.sep);
             }
             let oc = p.clip_to(content);
@@ -2334,28 +2732,45 @@ impl Desk {
         if !full {
             p.stroke(f, rad, 1, if th.dark { rgba(0xFFFFFF, 30) } else { rgba(0x000000, 30) });
         }
-        // Semafori (q006, q007, q019, q020).
+        // Pulsanti della finestra (q005-q007, q019, q020).
         let l = self.lights(&f);
+        if matches!(self.cfg.buttons, ButtonStyle::Flat | ButtonStyle::Boxed) {
+            let syms = [Sym::Close, Sym::Minus, Sym::Fullscreen];
+            for k in 0..3 {
+                let r = l[k];
+                let hot = r.inset(-2).contains(self.mx, self.my) && p.s >= 200;
+                let red = hot && k == 0 && self.cfg.close_red;
+                let bg = if red { th.red } else if hot { if th.dark { rgba(0xFFFFFF, 60) } else { rgba(0, 40) } } else if focus { th.sel_soft } else { rgba(0, 0) };
+                if self.cfg.buttons == ButtonStyle::Boxed {
+                    p.rrect(r, 4, bg);
+                } else {
+                    p.circle(r.cx(), r.cy(), r.w / 2, bg);
+                }
+                let sc = if red { rgb(0xFFFFFF) } else if focus { th.text } else { th.text3 };
+                draw_sym(p, &mut self.icons, syms[k], r.inset(r.w * 3 / 10), sc);
+            }
+            if let Some(m) = self.menu_button(&f) {
+                let hot = m.inset(-2).contains(self.mx, self.my);
+                p.rrect(m.inset_xy(-4, 0), 6, if hot { th.hover } else { rgba(0, 0) });
+                draw_sym(p, &mut self.icons, Sym::List, m.inset(m.w / 4), if focus { th.text } else { th.text3 });
+            }
+            return;
+        }
         let group = Rect::new(l[0].x.min(l[1].x).min(l[2].x) - 4, l[0].y - 4, 3 * 12 + 2 * 8 + 8, 20);
         let hover = group.contains(self.mx, self.my) && self.cfg.hover_symbols && p.s >= 200;
         let cols = [th.red, th.yellow, th.green];
         for k in 0..3 {
             let r = l[k];
             let c = if focus || hover { cols[k] } else if th.dark { rgb(0x4A4A4E) } else { rgb(0xD5D5D8) };
-            match self.cfg.buttons {
-                ButtonStyle::Lights | ButtonStyle::Large => {
-                    p.circle(r.cx(), r.cy(), r.w / 2, c);
-                    p.ring(r.cx(), r.cy(), r.w / 2, 1, rgba(0, 30));
-                }
-                _ => {
-                    p.rrect(r.inset(-2), 3, if hover { th.hover } else { rgba(0, 0) });
-                }
-            }
-            if hover || !matches!(self.cfg.buttons, ButtonStyle::Lights | ButtonStyle::Large) {
-                let sc = if matches!(self.cfg.buttons, ButtonStyle::Lights | ButtonStyle::Large) { rgba(0x000000, 150) } else { th.text2 };
+            p.circle(r.cx(), r.cy(), r.w / 2, c);
+            p.ring(r.cx(), r.cy(), r.w / 2, 1, rgba(0, 30));
+            if hover {
                 let s = [Sym::Close, Sym::Minus, Sym::Fullscreen][k];
-                draw_sym(p, &mut self.icons, s, r.inset(3), sc);
+                draw_sym(p, &mut self.icons, s, r.inset(3), rgba(0x000000, 150));
             }
+        }
+        if let Some(m) = self.menu_button(&f) {
+            draw_sym(p, &mut self.icons, Sym::List, m.inset(m.w / 4), if focus { th.text } else { th.text3 });
         }
     }
 
@@ -2402,6 +2817,9 @@ impl Desk {
     }
 
     fn paint_bar(&mut self, p: &mut Painter) {
+        if !self.cfg.global_menu {
+            return self.paint_gbar(p);
+        }
         let th = self.th;
         let bh = th.bar_h;
         let bar = Rect::new(0, 0, self.w, bh);
@@ -2458,6 +2876,9 @@ impl Desk {
     }
 
     fn paint_dock(&mut self, p: &mut Painter) {
+        if self.cfg.dock == DockPos::Panel {
+            return self.paint_panel(p);
+        }
         let th = self.th;
         let (items, dock) = self.dock_layout();
         let base = self.cfg.dock_size;
@@ -2496,6 +2917,7 @@ impl Desk {
                 DockItem::Launchpad => draw_app(p, &mut self.icons, AppIcon::Launchpad, r),
                 DockItem::App(k) => draw_app(p, &mut self.icons, k.icon(), r),
                 DockItem::Trash => draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r),
+                DockItem::Pager(_) | DockItem::ShowDesk => {}
                 DockItem::Minimized(id) => {
                     if let Some(i) = self.index(*id) {
                         p.rrect(r.inset(r.w / 10), 4, th.window);
@@ -2522,6 +2944,7 @@ impl Desk {
                     DockItem::App(k) => k.name().to_string(),
                     DockItem::Trash => "Cestino".to_string(),
                     DockItem::Minimized(id) => self.index(*id).map(|i| self.wins[i].app.title(&self.fs)).unwrap_or_default(),
+                    _ => String::new(),
                 };
                 hover_label = Some((r, label));
             }
@@ -2536,6 +2959,143 @@ impl Desk {
             p.shadow(lr, 6, 8, 2, rgba(0, 60));
             p.rrect(lr, 6, if th.dark { rgba(0x2C2C2E, 245) } else { rgba(0xF6F6F8, 245) });
             p.text(lr.x + 10, lr.y + (24 - th.fs * 5 / 4) / 2, th.fs, &label, th.text);
+        }
+    }
+
+    /// Barra superiore in stile GNOME: scura e traslucida, Attività con le scrivanie a sinistra,
+    /// orologio al centro, un'unica pillola di stato a destra.
+    fn paint_gbar(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let bh = th.bar_h;
+        let bar = Rect::new(0, 0, self.w, bh);
+        if self.cfg.blur {
+            p.frost(bar, 0, rgba(0x0B0E15, 165));
+        } else {
+            p.fill(bar, rgb(0x14171E));
+        }
+        let fg = rgb(0xF4F5F7);
+        let (a, c, st) = self.gbar();
+        let ty = (bh - th.fs * 5 / 4) / 2;
+        let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
+        let on_a = self.overlay == Overlay::Mission || hot(&a, self);
+        p.rrect(a, a.h / 2, if on_a { rgba(0xFFFFFF, 50) } else { rgba(0xFFFFFF, 0) });
+        let tw = p.text_m(a.x + 12, ty, th.fs, "Attività", fg);
+        // Scrivanie come puntini, quella attiva allungata (GNOME 45).
+        let mut x = a.x + 18 + tw;
+        for s2 in 0..self.spaces {
+            let on = s2 == self.space;
+            let w = if on { 14 } else { 5 };
+            p.rrect(Rect::new(x, bh / 2 - 2, w, 5), 3, if on { fg } else { fade(fg, 110) });
+            x += w + 4;
+        }
+        let on_c = matches!(self.overlay, Overlay::Notifications) || hot(&c, self);
+        p.rrect(c, c.h / 2, if on_c { rgba(0xFFFFFF, 50) } else { rgba(0xFFFFFF, 0) });
+        let clock = self.clock_text();
+        p.text_m(c.x + 12, ty, th.fs, &clock, fg);
+        if !self.notifs.is_empty() {
+            p.circle(c.r() - 6, bh / 2, 3, fg);
+        }
+        let on_s = self.overlay == Overlay::Control || hot(&st, self);
+        p.rrect(st, st.h / 2, if on_s { rgba(0xFFFFFF, 50) } else { rgba(0xFFFFFF, 0) });
+        let ic = (bh * 55 / 100).max(8);
+        let mut x = st.x + 12;
+        let mut syms = vec![if self.wifi { Sym::Wifi } else { Sym::Airplane }, Sym::Volume, Sym::Battery];
+        if self.focus_mode {
+            syms.insert(0, Sym::Moon);
+        }
+        for sy in syms {
+            draw_sym(p, &mut self.icons, sy, Rect::new(x, (bh - ic) / 2, ic, ic), fg);
+            x += ic + 6;
+        }
+        draw_sym(p, &mut self.icons, Sym::ChevronDown, Rect::new(st.r() - 16, bh / 2 - 4, 8, 8), fade(fg, 200));
+    }
+
+    fn paint_panel(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let (items, bar) = self.panel_layout();
+        let rad = 12.min(bar.h / 2);
+        p.shadow(bar, rad, 16, 3, rgba(0, if th.dark { 130 } else { 70 }));
+        if self.cfg.blur {
+            p.frost(bar, rad, if th.dark { rgba(0x1E2128, 190) } else { rgba(0xF2F3F5, 185) });
+        } else {
+            p.rrect(bar, rad, if th.dark { rgb(0x1E2128) } else { rgb(0xF2F3F5) });
+        }
+        p.stroke(bar, rad, 1, th.glass_border);
+        let active = self.active_app();
+        let mut tip: Option<(Rect, String)> = None;
+        for (it, r) in items.iter() {
+            let hot = r.inset(-2).contains(self.mx, self.my) && self.overlay == Overlay::None;
+            match it {
+                DockItem::Launchpad => {
+                    if hot || self.overlay == Overlay::Launcher {
+                        p.rrect(r.inset(-2), 8, th.hover);
+                    }
+                    draw_logo(p, r.inset(r.w / 10), true);
+                    if hot {
+                        tip = Some((*r, "Applicazioni".into()));
+                    }
+                }
+                DockItem::App(k) => {
+                    let running = self.running(*k);
+                    let is_active = active == Some(*k);
+                    if is_active || hot {
+                        p.rrect(r.inset(-2), 8, if is_active { th.sel_soft } else { th.hover });
+                    }
+                    draw_app(p, &mut self.icons, k.icon(), r.inset(r.w / 10));
+                    // Indicatore a linea (KDE) e avvio con barra di avanzamento (q035).
+                    if running {
+                        let n = self.wins.iter().filter(|w| w.app.kind() == *k).count() as i32;
+                        let lw = if is_active { r.w * 6 / 10 } else { r.w * 3 / 10 };
+                        let c = if is_active { th.accent } else { th.text3 };
+                        p.rrect(Rect::new(r.cx() - lw / 2, bar.b() - 4, lw, 2), 1, c);
+                        if n > 1 {
+                            p.circle(r.r() - 3, r.y + 4, 3, th.accent);
+                        }
+                    }
+                    if let Some((_, t0)) = self.bounce.iter().find(|b| b.0 == *k) {
+                        let t = (self.now.wrapping_sub(*t0) as i32).min(1500);
+                        p.rrect(Rect::new(r.x + 2, bar.b() - 4, (r.w - 4) * t / 1500, 2), 1, th.accent);
+                    }
+                    if hot {
+                        tip = Some((*r, k.name().into()));
+                    }
+                }
+                DockItem::Pager(sp) => {
+                    let on = *sp == self.space;
+                    p.rrect(*r, 4, if on { fade(th.accent, 90) } else { th.sel_soft });
+                    p.stroke(*r, 4, 1, if on { th.accent } else { th.sep });
+                    let ids: Vec<usize> = (0..self.wins.len()).filter(|&k| self.wins[k].space == *sp && !self.wins[k].min).collect();
+                    for k in ids {
+                        let f = self.wins[k].frame;
+                        let mr = Rect::new(r.x + f.x * r.w / self.w, r.y + f.y * r.h / self.h, (f.w * r.w / self.w).max(2), (f.h * r.h / self.h).max(2));
+                        p.rrect(mr, 1, if th.dark { rgba(0xFFFFFF, 90) } else { rgba(0x000000, 60) });
+                    }
+                    if hot {
+                        tip = Some((*r, format!("Scrivania {}", sp + 1)));
+                    }
+                }
+                DockItem::ShowDesk => {
+                    if hot {
+                        p.rrect(*r, 4, th.hover);
+                        tip = Some((*r, "Mostra la scrivania".into()));
+                    }
+                    p.fill(Rect::new(r.x + r.w / 2, r.y + 4, 1, r.h - 8), th.sep);
+                }
+                DockItem::Trash => {
+                    if hot {
+                        p.rrect(r.inset(-2), 8, th.hover);
+                        tip = Some((*r, "Cestino".into()));
+                    }
+                    draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r.inset(r.w / 10));
+                }
+                DockItem::Minimized(_) => {}
+            }
+        }
+        if let Some((r, label)) = tip {
+            let tw = p.text_w(th.fs_small, &label);
+            let lr = Rect::new((r.cx() - tw / 2 - 8).clamp(4, self.w - tw - 20), bar.y - 30, tw + 16, 22);
+            self.panel(p, lr, 6);
+            p.text(lr.x + 8, lr.y + (22 - th.fs_small * 5 / 4) / 2, th.fs_small, &label, th.text);
         }
     }
 
@@ -2628,17 +3188,50 @@ impl Desk {
         self.panel(p, r, 16);
         let tile_bg = if th.dark { rgba(0x3A3A3E, 200) } else { rgba(0xFFFFFF, 190) };
         let tiles = self.control_tiles();
-        let net = Rect::new(tiles[0].0.x - 4, tiles[0].0.y - 4, tiles[0].0.w + 8, tiles[2].0.b() - tiles[0].0.y + 8);
-        p.rrect(net, 12, tile_bg);
+        if !self.cfg.status_pill {
+            let net = Rect::new(tiles[0].0.x - 4, tiles[0].0.y - 4, tiles[0].0.w + 8, tiles[2].0.b() - tiles[0].0.y + 8);
+            p.rrect(net, 12, tile_bg);
+        }
         for (rr, k) in tiles {
             let (on, sym, label, sub): (bool, Sym, &str, &str) = match k {
                 1 => (self.wifi, Sym::Wifi, "Wi-Fi", if self.wifi { "Casa" } else { "Disattivato" }),
                 2 => (self.bt, Sym::Bluetooth, "Bluetooth", if self.bt { "Attivo" } else { "Disattivato" }),
                 3 => (self.airplane, Sym::Airplane, "Uso in aereo", if self.airplane { "Attivo" } else { "Disattivato" }),
-                4 => (self.focus_mode, Sym::Moon, "Non disturbare", if self.focus_mode { "Attivo" } else { "" }),
-                5 => (th.dark, Sym::Sun, "Modo scuro", if th.dark { "Attivo" } else { "Disattivato" }),
+                4 => (self.focus_mode, Sym::Bell, "Non disturbare", if self.focus_mode { "Attivo" } else { "" }),
+                5 => (th.dark, Sym::Moon, "Modo scuro", if th.dark { "Attivo" } else { "Disattivato" }),
                 _ => (false, Sym::Sun, "", ""),
             };
+            if self.cfg.status_pill {
+                match k {
+                    1..=5 => {
+                        // Pillola: accento se attiva (GNOME).
+                        p.rrect(rr, rr.h / 2, if on { th.accent } else { tile_bg });
+                        let fg = if on { rgb(0xFFFFFF) } else { th.text };
+                        let k2 = rr.h * 40 / 100;
+                        draw_sym(p, &mut self.icons, sym, Rect::new(rr.x + 14, rr.cy() - k2 / 2, k2, k2), fg);
+                        let tx = rr.x + 22 + k2;
+                        if sub.is_empty() || rr.h < 40 {
+                            p.text_fit(tx, rr.y + (rr.h - th.fs_small * 5 / 4) / 2, th.fs_small, label, fg, rr.r() - tx - 10, Weight::Medium);
+                        } else {
+                            p.text_fit(tx, rr.cy() - th.fs_small - 1, th.fs_small, label, fg, rr.r() - tx - 10, Weight::Medium);
+                            p.text_fit(tx, rr.cy() + 1, th.fs_small - 1, sub, if on { rgba(0xFFFFFF, 210) } else { th.text2 }, rr.r() - tx - 10, Weight::Regular);
+                        }
+                    }
+                    10 | 11 => {
+                        let s2 = if k == 10 { Sym::Sun } else { Sym::Volume };
+                        draw_sym(p, &mut self.icons, s2, Rect::new(rr.x + 4, rr.cy() - 8, 16, 16), th.text);
+                        ui::slider(p, Rect::new(rr.x + 32, rr.y, rr.w - 40, rr.h), if k == 10 { self.brightness } else { self.media.volume }, &th);
+                    }
+                    20 | 21 => {
+                        p.circle(rr.cx(), rr.cy(), rr.w / 2, tile_bg);
+                        draw_sym(p, &mut self.icons, if k == 20 { Sym::Sliders } else { Sym::Lock }, rr.inset(10), th.text);
+                    }
+                    _ => {}
+                }
+                if k != 12 {
+                    continue;
+                }
+            }
             match k {
                 1..=3 => {
                     let c = Rect::new(rr.x, rr.y + (rr.h - 26) / 2, 26, 26);
@@ -2687,6 +3280,9 @@ impl Desk {
     }
 
     fn paint_notifications(&mut self, p: &mut Painter) {
+        if self.cfg.notif_top {
+            return self.paint_gnotif(p);
+        }
         let th = self.th;
         let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 260).min(1024) as i32, self.cfg.spring);
         let r0 = self.notif_rect();
@@ -2765,6 +3361,80 @@ impl Desk {
         }
     }
 
+    /// Notifiche e calendario dall'orologio centrale (GNOME): elenco a sinistra, mese a destra.
+    fn paint_gnotif(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 240).min(1024) as i32, self.cfg.spring);
+        let r = self.notif_rect().offset(0, (t - 1024) * 16 / 1024);
+        let old = p.opacity;
+        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
+        self.panel(p, r, 16);
+        let calw = (r.w * 42 / 100).max(240).min(r.w - 40);
+        let list = Rect::new(r.x + 12, r.y + 12, r.w - calw - 36, r.h - 24);
+        let cal = Rect::new(list.r() + 12, r.y + 12, calw, r.h - 24);
+        p.fill(Rect::new(list.r() + 5, r.y + 16, 1, r.h - 32), th.sep);
+        // Elenco cronologico (q040).
+        let mut y = list.y;
+        if self.notifs.is_empty() {
+            draw_sym(p, &mut self.icons, Sym::Bell, Rect::new(list.cx() - 24, list.cy() - 40, 48, 48), th.text3);
+            p.text_center(Rect::new(list.x, list.cy() + 14, list.w, th.fs + 8), th.fs, "Nessuna notifica", th.text2, Weight::Medium);
+        }
+        let card = if th.dark { rgba(0xFFFFFF, 18) } else { rgba(0xFFFFFF, 200) };
+        for n in self.notifs.clone().iter() {
+            let h = 58;
+            if y + h > list.b() - 44 {
+                break;
+            }
+            let cr = Rect::new(list.x, y, list.w, h);
+            p.rrect(cr, 12, card);
+            draw_app(p, &mut self.icons, n.app.icon(), Rect::new(cr.x + 10, cr.y + 11, 36, 36));
+            p.text_fit(cr.x + 56, cr.y + 11, th.fs_small, &n.title, th.text, cr.w - 120, Weight::Bold);
+            p.text_fit(cr.x + 56, cr.y + 13 + th.fs_small + 2, th.fs_small, &n.body, th.text2, cr.w - 66, Weight::Regular);
+            let ago = (self.now.wrapping_sub(n.at) / 60000).min(999);
+            let s2 = if ago == 0 { "ora".to_string() } else { format!("{} min", ago) };
+            let sw = p.text_w(th.fs_small - 1, &s2);
+            p.text(cr.r() - sw - 12, cr.y + 11, th.fs_small - 1, &s2, th.text3);
+            y += h + 8;
+        }
+        let clear = Rect::new(list.x, r.b() - 40, 110, 28);
+        ui::button(p, clear, "Cancella", false, &th);
+        if list.w >= 300 {
+            let bell = Rect::new(list.r() - 140, r.b() - 40, 140, 28);
+            p.text(bell.x, bell.y + (28 - th.fs_small * 5 / 4) / 2, th.fs_small, "Non disturbare", th.text);
+            ui::toggle(p, Rect::new(bell.r() - 36, bell.y, 36, 28), self.focus_mode, &th);
+        }
+        // Calendario (q066).
+        let tm = self.time;
+        let wd = WEEKDAYS_LONG[weekday(tm.year, tm.month, tm.day)];
+        p.text(cal.x + 8, cal.y + 2, th.fs_small, wd, th.text2);
+        let title = format!("{} {} {}", tm.day, MONTHS_LONG[(tm.month - 1) as usize], tm.year);
+        p.text_b(cal.x + 8, cal.y + th.fs_small + 6, th.fs_title, &title, th.text);
+        let gy = cal.y + th.fs_small + th.fs_title + 22;
+        let cw = (cal.w - 16) / 7;
+        for (i, d) in ["L", "M", "M", "G", "V", "S", "D"].iter().enumerate() {
+            p.text(cal.x + 8 + i as i32 * cw + cw / 2 - 4, gy, th.fs_small, d, th.text3);
+        }
+        let first = (weekday(tm.year, tm.month, 1) + 6) % 7;
+        let rowh = ((cal.b() - gy - 90) / 6).clamp(16, 30);
+        for d in 1..=days_in(tm.year, tm.month) {
+            let k = first as i32 + d as i32 - 1;
+            let cx = cal.x + 8 + (k % 7) * cw + cw / 2;
+            let cy = gy + 22 + (k / 7) * rowh;
+            let s2 = format!("{}", d);
+            let sw = p.text_w(th.fs_small, &s2);
+            if d == tm.day {
+                p.circle(cx, cy + th.fs_small / 2 + 1, rowh / 2 - 1, th.accent);
+            }
+            p.text(cx - sw / 2, cy, th.fs_small, &s2, if d == tm.day { rgb(0xFFFFFF) } else { th.text });
+        }
+        // Riquadri sotto il mese: eventi e meteo (dati di esempio).
+        let ev = Rect::new(cal.x, cal.b() - 60, cal.w, 56);
+        p.rrect(ev, 12, card);
+        p.text_m(ev.x + 12, ev.y + 9, th.fs_small, "Oggi", th.text);
+        p.text(ev.x + 12, ev.y + 11 + th.fs_small + 2, th.fs_small, "Nessun evento — 12° sereno", th.text2);
+        p.opacity = old;
+    }
+
     fn paint_toasts(&mut self, p: &mut Painter) {
         let th = self.th;
         let Some(r) = self.toast_rect() else { return };
@@ -2779,6 +3449,9 @@ impl Desk {
     }
 
     fn paint_switcher(&mut self, p: &mut Painter) {
+        if self.cfg.switcher == Switcher::Thumbnails {
+            return self.paint_switcher_thumbs(p);
+        }
         let th = self.th;
         let apps = self.switch_apps();
         if apps.is_empty() {
@@ -2797,6 +3470,43 @@ impl Desk {
                 p.text_center(Rect::new(r.x, c.b() + 2, r.w, th.fs + 8), th.fs, a.name(), th.text, Weight::Medium);
             }
             draw_app(p, &mut self.icons, a.icon(), c.inset(c.w / 8));
+        }
+    }
+
+    fn paint_switcher_thumbs(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let ids = self.switch_wins();
+        if ids.is_empty() {
+            return;
+        }
+        let cells = self.switcher_cells();
+        let r = Rect::new(cells[0].x - 14, cells[0].y - 14, cells.last().unwrap().r() - cells[0].x + 28, cells[0].h + 28);
+        self.panel(p, r, 18);
+        for (k, (id, c)) in ids.iter().zip(cells.iter()).enumerate() {
+            let Some(i) = self.index(*id) else { continue };
+            if k == self.switch_sel {
+                p.rrect(c.inset(2), 12, fade(th.accent, 70));
+                p.stroke(c.inset(2), 12, 2, th.accent);
+            }
+            let inner = c.inset(12);
+            let tr_h = inner.h - th.fs - 10;
+            let f = self.wins[i].frame;
+            let k2 = (inner.w * 1024 / f.w.max(1)).min(tr_h * 1024 / f.h.max(1));
+            let (tw, tth) = (f.w * k2 / 1024, f.h * k2 / 1024);
+            let tr = Rect::new(inner.x + (inner.w - tw) / 2, inner.y + (tr_h - tth) / 2, tw.max(2), tth.max(2));
+            let old = (p.s, p.ox, p.oy);
+            let oc = p.clip_dev();
+            xform(p, f, tr);
+            self.paint_window(p, i, false);
+            p.s = old.0;
+            p.ox = old.1;
+            p.oy = old.2;
+            p.set_clip_dev(oc);
+            let kind = self.wins[i].app.kind();
+            let title = self.wins[i].app.title(&self.fs);
+            let ik = th.fs + 4;
+            draw_app(p, &mut self.icons, kind.icon(), Rect::new(inner.x, inner.b() - ik, ik, ik));
+            p.text_fit(inner.x + ik + 6, inner.b() - ik + 1, th.fs_small, &title, th.text, inner.w - ik - 8, Weight::Medium);
         }
     }
 
@@ -2824,6 +3534,42 @@ impl Desk {
         let th = self.th;
         let full = Rect::new(0, 0, self.w, self.h);
         p.frost(full, 0, rgba(0x1A1D26, 120));
+        if self.cfg.activities {
+            let sr = self.search_rect();
+            let q = self.query.text.clone();
+            p.rrect(sr, sr.h / 2, rgba(0xFFFFFF, 40));
+            let k = sr.h / 2;
+            draw_sym(p, &mut self.icons, Sym::Search, Rect::new(sr.x + 14, sr.y + (sr.h - k) / 2, k, k), rgba(0xFFFFFF, 200));
+            let ty = sr.y + (sr.h - th.fs * 5 / 4) / 2;
+            if q.is_empty() {
+                p.text(sr.x + 22 + k, ty, th.fs, "Scrivi per cercare", rgba(0xFFFFFF, 160));
+            } else {
+                let w = p.text(sr.x + 22 + k, ty, th.fs, &q, rgb(0xFFFFFF));
+                p.fill(Rect::new(sr.x + 23 + k + w, sr.y + 8, 2, sr.h - 16), rgb(0xFFFFFF));
+                // Risultati raggruppati (q045), al posto delle finestre.
+                let res = self.search_results();
+                let rows = self.search_rows();
+                if !res.is_empty() {
+                    let total = Rect::new(rows[0].x - 8, rows[0].y - 8, rows[0].w + 16, rows.len() as i32 * 36 + 16);
+                    self.panel(p, total, 14);
+                }
+                for (i, (ic, t, sub, _)) in res.iter().enumerate() {
+                    let rr = rows[i];
+                    let sel = i == self.search_sel;
+                    if sel {
+                        p.rrect(rr, 7, th.accent);
+                    }
+                    draw_app(p, &mut self.icons, *ic, Rect::new(rr.x + 6, rr.y + 4, 28, 28));
+                    let fg = if sel { rgb(0xFFFFFF) } else { th.text };
+                    let tw = p.text_fit(rr.x + 42, rr.y + (36 - th.fs * 5 / 4) / 2, th.fs, t, fg, rr.w / 2, Weight::Medium);
+                    p.text_fit(rr.x + 54 + tw, rr.y + (36 - th.fs_small * 5 / 4) / 2 + 1, th.fs_small, sub, if sel { rgba(0xFFFFFF, 200) } else { th.text3 }, rr.w - tw - 70, Weight::Regular);
+                }
+                if res.is_empty() {
+                    p.text_center(Rect::new(0, sr.b() + 40, self.w, th.fs + 10), th.fs_title, "Nessun risultato", rgba(0xFFFFFF, 200), Weight::Medium);
+                }
+                return;
+            }
+        }
         // Scrivanie in alto.
         let sp = self.mission_spaces();
         let wall_ok = self.wall.is_some();
@@ -3017,6 +3763,189 @@ impl Desk {
 
     pub fn scene_valid(&self) -> bool {
         self.scene_ok
+    }
+}
+
+/// Categorie del menu delle applicazioni.
+const LAUNCHER_CATS: [(&str, Sym); 6] = [("Preferiti", Sym::Star), ("Tutte le applicazioni", Sym::Grid), ("Multimedia", Sym::Film), ("Ufficio", Sym::Doc), ("Sistema", Sym::Sliders), ("Posizioni", Sym::Folder)];
+
+#[derive(Clone, Copy, Debug)]
+enum LEntry {
+    App(AppKind),
+    Place(Id),
+    File(Id),
+}
+
+fn app_desc(k: AppKind) -> &'static str {
+    match k {
+        AppKind::Files => "Gestore di file",
+        AppKind::Photos => "Galleria fotografica",
+        AppKind::Music => "Lettore audio e video",
+        AppKind::Preview => "Visualizzatore di immagini",
+        AppKind::Terminal => "Riga di comando",
+        AppKind::Settings => "Impostazioni di sistema",
+        AppKind::Editor => "Editor di testo",
+        AppKind::Calculator => "Calcoli e conversioni",
+        AppKind::About => "Versione e sistema",
+    }
+}
+
+impl Desk {
+    fn launcher_rect(&self) -> Rect {
+        let (_, bar) = self.dock_layout();
+        let w = 560.min(self.w - 16);
+        let h = 500.min(bar.y - self.th.bar_h - 12);
+        Rect::new(bar.x, bar.y - h - 8, w, h)
+    }
+
+    fn launcher_entries(&self) -> Vec<(LEntry, Rect)> {
+        let r = self.launcher_rect();
+        let th = &self.th;
+        let top = r.y + 52;
+        let left = r.w * 36 / 100;
+        let row = (th.row_h + 14).min(46);
+        let q = crate::fs::lower(self.query.text.trim());
+        let mut v: Vec<LEntry> = Vec::new();
+        if !q.is_empty() {
+            for &a in ALL_APPS.iter().chain(core::iter::once(&AppKind::About)) {
+                if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {
+                    v.push(LEntry::App(a));
+                }
+            }
+            for f in self.fs.search(crate::fs::ROOT, &q, 8) {
+                if !matches!(self.fs.node(f).kind, Kind::App(_)) {
+                    v.push(LEntry::File(f));
+                }
+            }
+        } else {
+            let apps: Vec<AppKind> = match self.launcher_cat {
+                0 => self.pinned.clone(),
+                1 => ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).collect(),
+                2 => vec![AppKind::Photos, AppKind::Music, AppKind::Preview],
+                3 => vec![AppKind::Editor, AppKind::Calculator],
+                4 => vec![AppKind::Files, AppKind::Terminal, AppKind::Settings, AppKind::About],
+                _ => Vec::new(),
+            };
+            v.extend(apps.into_iter().map(LEntry::App));
+            if self.launcher_cat == 5 {
+                let fs = &self.fs;
+                for d in [fs.home, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies, fs.trash] {
+                    v.push(LEntry::Place(d));
+                }
+            }
+        }
+        let x = if q.is_empty() { r.x + left } else { r.x + 8 };
+        let w = r.r() - x - 8;
+        v.into_iter().enumerate().map(|(i, e)| (e, Rect::new(x, top + i as i32 * row, w, row - 2))).filter(|(_, rr)| rr.b() < r.b() - 44).collect()
+    }
+
+    fn launcher_cat_rects(&self) -> Vec<Rect> {
+        let r = self.launcher_rect();
+        let row = (self.th.row_h + 10).min(40).min((r.h - 100) / LAUNCHER_CATS.len() as i32).max(14);
+        (0..LAUNCHER_CATS.len()).map(|i| Rect::new(r.x + 8, r.y + 52 + i as i32 * row, r.w * 36 / 100 - 14, row - 2)).collect()
+    }
+
+    fn launcher_open(&mut self, e: LEntry) {
+        match e {
+            LEntry::App(a) => {
+                self.open(a, None);
+            }
+            LEntry::Place(d) => {
+                self.open(AppKind::Files, Some(d));
+            }
+            LEntry::File(f) => self.open_file(f),
+        }
+    }
+
+    fn launcher_click(&mut self, x: i32, y: i32) {
+        if self.query.text.is_empty() {
+            if let Some(i) = self.launcher_cat_rects().iter().position(|r| r.contains(x, y)) {
+                self.launcher_cat = i;
+                return;
+            }
+        }
+        if let Some(&(e, _)) = self.launcher_entries().iter().find(|(_, r)| r.contains(x, y)) {
+            self.overlay = Overlay::None;
+            self.launcher_open(e);
+            return;
+        }
+        let r = self.launcher_rect();
+        let foot = Rect::new(r.x, r.b() - 44, r.w, 44);
+        if foot.contains(x, y) {
+            self.overlay = Overlay::None;
+            if x > r.r() - 50 {
+                self.lock();
+            } else if x > r.r() - 96 {
+                self.open(AppKind::Settings, None);
+            }
+        }
+    }
+
+    fn paint_launcher(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 220).min(1024) as i32, self.cfg.spring);
+        let r0 = self.launcher_rect();
+        let r = r0.offset(0, (1024 - t) * 24 / 1024);
+        let old = p.opacity;
+        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
+        self.panel(p, r, 14);
+        // Ricerca in cima.
+        let sr = Rect::new(r.x + 12, r.y + 12, r.w - 24, 30);
+        ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), true, "Cerca applicazioni, file e cartelle", &th);
+        if self.query.text.is_empty() {
+            for (i, cr) in self.launcher_cat_rects().iter().enumerate() {
+                let (label, sym) = LAUNCHER_CATS[i];
+                let on = i == self.launcher_cat;
+                if on {
+                    p.rrect(*cr, 7, th.accent);
+                } else if cr.contains(self.mx, self.my) {
+                    p.rrect(*cr, 7, th.hover);
+                }
+                let fg = if on { rgb(0xFFFFFF) } else { th.text };
+                draw_sym(p, &mut self.icons, sym, Rect::new(cr.x + 10, cr.cy() - 8, 16, 16), fg);
+                p.text_fit(cr.x + 34, cr.y + (cr.h - th.fs * 5 / 4) / 2, th.fs, label, fg, cr.w - 40, Weight::Regular);
+            }
+            let sx = r.x + r.w * 36 / 100 - 2;
+            p.fill(Rect::new(sx, r.y + 52, 1, r.h - 100), th.sep);
+        }
+        for (e, rr) in self.launcher_entries() {
+            if rr.contains(self.mx, self.my) {
+                p.rrect(rr, 7, th.hover);
+            }
+            let k = rr.h - 10;
+            let ir = Rect::new(rr.x + 8, rr.y + 5, k, k);
+            let (title, sub) = match e {
+                LEntry::App(a) => {
+                    draw_app(p, &mut self.icons, a.icon(), ir);
+                    (a.name().to_string(), app_desc(a).to_string())
+                }
+                LEntry::Place(d) => {
+                    draw_app(p, &mut self.icons, if d == self.fs.trash { AppIcon::Trash } else { AppIcon::Folder }, ir);
+                    (self.fs.display_name(d), self.fs.path(d))
+                }
+                LEntry::File(f) => {
+                    let n = self.fs.node(f);
+                    draw_app(p, &mut self.icons, file_icon(&n.kind, &n.name), ir);
+                    (n.name.clone(), format!("{} — {}", n.type_name(), self.fs.display_name(n.parent)))
+                }
+            };
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, &title, th.text, rr.r() - ir.r() - 16, Weight::Medium);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, &sub, th.text2, rr.r() - ir.r() - 16, Weight::Regular);
+        }
+        // Piede: utente e azioni.
+        let foot = Rect::new(r.x, r.b() - 44, r.w, 44);
+        p.fill(Rect::new(foot.x + 10, foot.y, foot.w - 20, 1), th.sep);
+        p.circle(foot.x + 26, foot.cy(), 13, th.sel_soft);
+        draw_sym(p, &mut self.icons, Sym::User, Rect::new(foot.x + 18, foot.cy() - 8, 16, 16), th.text2);
+        p.text_m(foot.x + 48, foot.y + (44 - th.fs * 5 / 4) / 2, th.fs, "utente", th.text);
+        for (k, s) in [(1, Sym::Sliders), (0, Sym::Lock)] {
+            let br = Rect::new(foot.r() - 46 - k * 46, foot.y + 7, 30, 30);
+            if br.contains(self.mx, self.my) {
+                p.rrect(br, 7, th.hover);
+            }
+            draw_sym(p, &mut self.icons, s, br.inset(7), th.text);
+        }
+        p.opacity = old;
     }
 }
 

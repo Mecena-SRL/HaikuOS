@@ -251,6 +251,10 @@ pub trait App {
     fn sidebar(&self) -> i32 {
         0
     }
+    /// L'app disegna la propria barra degli strumenti nella barra del titolo.
+    fn has_toolbar(&self) -> bool {
+        false
+    }
     /// Disegna la barra degli strumenti fusa nella barra del titolo (q001).
     fn toolbar(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
     /// Clic nella barra degli strumenti: true se consumato (altrimenti trascina la finestra).

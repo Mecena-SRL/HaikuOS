@@ -34,6 +34,8 @@ pub enum DockPos {
     /// Staccato dai bordi, in basso (q032).
     Floating,
     Top,
+    /// Pannello in basso a tutta larghezza, fluttuante (KDE Plasma 6).
+    Panel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -147,6 +149,24 @@ pub struct Config {
     pub text_pct: i32,
     /// Dimensione base delle icone del dock (punti).
     pub dock_size: i32,
+    /// Barra dei menu globale (q027). Spenta: menu dell'app nel pulsante ☰ della finestra.
+    pub global_menu: bool,
+    /// Orologio al centro della barra con calendario a tendina (q028, GNOME).
+    pub clock_center: bool,
+    /// Un'unica pillola di stato che apre le impostazioni rapide (q029, GNOME).
+    pub status_pill: bool,
+    /// Menu delle applicazioni a categorie (q037, KDE) invece della sola griglia.
+    pub launcher_menu: bool,
+    /// Pulsante "Attività" in alto a sinistra: panoramica con il tasto Super (q043, GNOME).
+    pub activities: bool,
+    /// Il pulsante chiudi diventa rosso al passaggio (q007).
+    pub close_red: bool,
+    /// Massimizza e ripristina invece dello schermo intero (q008).
+    pub max_simple: bool,
+    /// Notifiche e calendario dall'alto al centro (q039, GNOME).
+    pub notif_top: bool,
+    /// Indicatore a linea sotto le app aperte, app raggruppate (q036, KDE).
+    pub task_line: bool,
 }
 
 impl Config {
@@ -223,7 +243,9 @@ impl Config {
         } else {
             Clock::TimeDate
         };
-        c.dock = if has("q032", "laterale") {
+        c.dock = if has("q032", "tutta-larghezza") {
+            DockPos::Panel
+        } else if has("q032", "laterale") {
             DockPos::Left
         } else if has("q032", "fluttuante") {
             DockPos::Floating
@@ -276,28 +298,37 @@ impl Config {
             260
         };
         c.spring = has("q090", "molla");
+        c.global_menu = has("q027", "alta") || has("q027", "comparsa");
+        c.clock_center = has("q028", "centrale");
+        c.status_pill = has("q029", "unico");
+        c.launcher_menu = has("q037", "categorie");
+        c.activities = has("q043", "super") || has("q038", "angolo-alto");
+        c.close_red = has("q007", "rosso");
+        c.max_simple = has("q008", "semplice");
+        c.notif_top = has("q039", "alto-centro");
+        c.task_line = has("q036", "raggruppa") || has("q036", "etichette");
         c
     }
 
     /// Valori di riferimento senza configuratore.
     pub const fn reference() -> Config {
         Config {
-            title: TitleAlign::Toolbar,
+            title: TitleAlign::Center,
             title_u: 3,
-            buttons_left: true,
-            buttons: ButtonStyle::Lights,
+            buttons_left: false,
+            buttons: ButtonStyle::Flat,
             hover_symbols: true,
             radius_u: 3,
             shadow: Shadow::Dynamic,
             blur: true,
             tiling: true,
-            switcher: Switcher::CmdTab,
+            switcher: Switcher::Thumbnails,
             bar: Bar::TopFixed,
             clock: Clock::TimeDate,
-            dock: DockPos::Floating,
-            dock_hide: DockHide::Fullscreen,
-            magnify: 150,
-            launch: Launch::Bounce,
+            dock: DockPos::Panel,
+            dock_hide: DockHide::Never,
+            magnify: 100,
+            launch: Launch::Progress,
             desktop_icons: true,
             wallpaper: Wallpaper::Dynamic,
             mode: Mode::Auto,
@@ -307,6 +338,63 @@ impl Config {
             spaces: 3,
             text_pct: 100,
             dock_size: 48,
+            global_menu: false,
+            clock_center: true,
+            status_pill: true,
+            launcher_menu: true,
+            activities: true,
+            close_red: true,
+            max_simple: true,
+            notif_top: true,
+            task_line: true,
+        }
+    }
+
+    /// Disposizioni pronte: 0 = HaikuOS (il meglio dei tre), 1 = come macOS, 2 = come GNOME,
+    /// 3 = come KDE Plasma. Cambiano solo le scelte di disposizione, non colori e accento.
+    pub fn preset(&mut self, k: u8) {
+        let (mode, accent, text, spaces) = (self.mode, self.accent, self.text_pct, self.spaces);
+        *self = Config::reference();
+        self.mode = mode;
+        self.accent = accent;
+        self.text_pct = text;
+        self.spaces = spaces;
+        match k {
+            1 => {
+                self.title = TitleAlign::Toolbar;
+                self.buttons_left = true;
+                self.buttons = ButtonStyle::Lights;
+                self.dock = DockPos::Floating;
+                self.dock_hide = DockHide::Fullscreen;
+                self.magnify = 150;
+                self.launch = Launch::Bounce;
+                self.switcher = Switcher::CmdTab;
+                self.global_menu = true;
+                self.clock_center = false;
+                self.status_pill = false;
+                self.launcher_menu = false;
+                self.close_red = false;
+                self.max_simple = false;
+                self.notif_top = false;
+                self.task_line = false;
+                self.radius_u = 3;
+            }
+            2 => {
+                self.dock = DockPos::Floating;
+                self.launcher_menu = false;
+                self.task_line = false;
+                self.radius_u = 4;
+                self.desktop_icons = false;
+            }
+            3 => {
+                self.title = TitleAlign::Left;
+                self.buttons = ButtonStyle::Boxed;
+                self.clock_center = false;
+                self.status_pill = false;
+                self.notif_top = false;
+                self.radius_u = 1;
+            }
+            _ => {}
         }
     }
 

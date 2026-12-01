@@ -267,6 +267,9 @@ impl App for Photos {
         }
     }
 
+    fn has_toolbar(&self) -> bool {
+        true
+    }
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         self.tool.clear();

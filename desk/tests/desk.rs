@@ -18,13 +18,18 @@ fn configurator_answers_drive_the_config() {
     assert_eq!(config::ANSWERS.len(), 104);
     assert_eq!(config::QUESTIONS.len(), 104);
     let c = Config::from_configurator();
-    assert_eq!(c.title, TitleAlign::Toolbar); // q001
-    assert!(c.buttons_left); // q005
-    assert_eq!(c.buttons, ButtonStyle::Lights); // q006
-    assert_eq!(c.dock, DockPos::Floating); // q032
-    assert_eq!(c.switcher, Switcher::CmdTab); // q026
-    assert!(c.magnify > 100); // q034
-    assert!(c.blur && c.tiling);
+    // Il meglio dei tre: barra e Attività da GNOME, pannello e pulsanti da KDE.
+    assert_eq!(c.title, TitleAlign::Center); // q001
+    assert!(!c.buttons_left); // q005
+    assert_eq!(c.buttons, ButtonStyle::Flat); // q006
+    assert_eq!(c.dock, DockPos::Panel); // q032
+    assert_eq!(c.switcher, Switcher::Thumbnails); // q026
+    assert_eq!(c.magnify, 100); // q034
+    assert!(!c.global_menu && c.clock_center && c.status_pill && c.activities && c.launcher_menu);
+    assert!(c.blur && c.tiling && c.spring, "da macOS: materiali e molla");
+    let mut m = c;
+    m.preset(1);
+    assert!(m.global_menu && m.buttons_left && m.dock == DockPos::Floating, "disposizione come macOS");
     assert!(config::QUESTIONS.iter().all(|q| !q.3.is_empty()), "ogni domanda ha la sua scelta");
 }
 
@@ -141,7 +146,7 @@ fn file_types_open_in_the_right_app() {
 fn ps2_decoder_tracks_modifiers_and_wheel() {
     let mut p = Ps2::new();
     assert_eq!(p.key(0xE0), None);
-    assert_eq!(p.key(0x5B), None); // Super premuto
+    assert_eq!(p.key(0x5B), Some(Event::ModsDown(Mods::CMD))); // Super premuto
     assert_eq!(p.key(0x39), Some(Event::Key(Key::Char(' '), Mods::CMD)));
     p.key(0xE0);
     assert!(matches!(p.key(0xDB), Some(Event::ModsUp(m)) if !m.sup));
@@ -177,6 +182,23 @@ fn renders_every_overlay_at_every_size() {
         let r = d.frame(&mut buf, w as usize);
         assert!(r.w < 200 && r.h < 200, "solo il puntatore: {:?}", r);
     }
+}
+
+#[test]
+fn super_alone_opens_activities_and_typing_searches() {
+    let mut d = desk(1280, 800);
+    d.event(Event::ModsDown(Mods::CMD));
+    d.event(Event::ModsUp(Mods::NONE));
+    assert_eq!(d.overlay, Overlay::Mission);
+    d.type_text("terminale");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+    assert_eq!(d.active_app(), Some(AppKind::Terminal));
+    // Super con un altro tasto non apre le Attività.
+    d.event(Event::ModsDown(Mods::CMD));
+    d.event(Event::Key(Key::Char('m'), Mods::CMD));
+    d.event(Event::ModsUp(Mods::NONE));
+    assert_ne!(d.overlay, Overlay::Mission);
 }
 
 #[test]

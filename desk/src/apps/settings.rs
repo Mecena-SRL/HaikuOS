@@ -80,6 +80,9 @@ impl Settings {
             48 => c.spring = !c.spring,
             49 => c.tiling = !c.tiling,
             50 => c.hover_symbols = !c.hover_symbols,
+            51 => c.buttons = ButtonStyle::Boxed,
+            29 => c.dock = DockPos::Panel,
+            90..=93 => c.preset((id - 90) as u8),
             60 => c.spaces = (c.spaces + 1).min(9),
             61 => c.spaces = c.spaces.saturating_sub(1).max(1),
             _ => return,
@@ -153,6 +156,9 @@ impl App for Settings {
     }
     fn sidebar(&self) -> i32 {
         210
+    }
+    fn has_toolbar(&self) -> bool {
+        true
     }
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let t = self.title(cx.fs);
@@ -231,6 +237,10 @@ impl App for Settings {
                     self.hits.push((pr, *id));
                 }
                 y += pw * 2 / 3 + th.fs + 24;
+                let g = group!(1);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Disposizione", "Barra, pannello, finestre e panoramica");
+                let k = cfg.dock == DockPos::Panel && cfg.status_pill && !cfg.global_menu;
+                self.choice(p, cx, Rect::new(c.x - 150, c.y, c.w + 150, c.h), &[("HaikuOS", 90, k), ("macOS", 91, cfg.global_menu), ("GNOME", 92, cfg.dock == DockPos::Floating && !cfg.global_menu), ("KDE", 93, cfg.buttons == ButtonStyle::Boxed)]);
                 let g = group!(3);
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Colore d'accento", "");
                 let n = ACCENTS.len() as i32;
@@ -253,7 +263,7 @@ impl App for Settings {
             Pane::Dock => {
                 let g = group!(5);
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Posizione del dock", "");
-                self.choice(p, cx, Rect::new(c.x - 60, c.y, c.w + 60, c.h), &[("Fluttuante", 30, cfg.dock == DockPos::Floating), ("In basso", 31, cfg.dock == DockPos::Bottom), ("Sinistra", 32, cfg.dock == DockPos::Left)]);
+                self.choice(p, cx, Rect::new(c.x - 120, c.y, c.w + 120, c.h), &[("Pannello", 29, cfg.dock == DockPos::Panel), ("Dock", 30, cfg.dock == DockPos::Floating), ("In basso", 31, cfg.dock == DockPos::Bottom), ("Sinistra", 32, cfg.dock == DockPos::Left)]);
                 let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Dimensione", "");
                 let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
                 ui::slider(p, sr, (cfg.dock_size - 32) * 1000 / 48, &th);
@@ -273,7 +283,7 @@ impl App for Settings {
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Pulsanti della finestra", "");
                 self.choice(p, cx, c, &[("A sinistra", 40, cfg.buttons_left), ("A destra", 41, !cfg.buttons_left)]);
                 let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Stile dei pulsanti", "");
-                self.choice(p, cx, c, &[("Cerchi", 42, cfg.buttons == ButtonStyle::Lights), ("Simboli", 43, cfg.buttons == ButtonStyle::Flat)]);
+                self.choice(p, cx, Rect::new(c.x - 60, c.y, c.w + 60, c.h), &[("Simboli", 43, cfg.buttons == ButtonStyle::Flat), ("Riquadri", 51, cfg.buttons == ButtonStyle::Boxed), ("Semafori", 42, cfg.buttons == ButtonStyle::Lights)]);
                 let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Titolo", "");
                 self.choice(p, cx, Rect::new(c.x - 60, c.y, c.w + 60, c.h), &[("Nella barra", 44, cfg.title == TitleAlign::Toolbar), ("Centrato", 45, cfg.title == TitleAlign::Center), ("A sinistra", 46, cfg.title == TitleAlign::Left)]);
                 let c = self.row(p, cx, Rect::new(area.x, g + 3 * rh, area.w, rh), "Animazioni", "Apertura dal dock, chiusura, scrivanie");

@@ -225,6 +225,9 @@ impl App for Terminal {
     fn typing(&self) -> bool {
         true
     }
+    fn has_toolbar(&self) -> bool {
+        true
+    }
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let t = self.title(cx.fs);
         p.text_center(r, cx.th.fs, &t, cx.th.text2, Weight::Medium);

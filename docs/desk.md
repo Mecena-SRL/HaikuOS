@@ -14,6 +14,23 @@ sempre dalla configurazione: cambiare una risposta e ricompilare cambia la scriv
 Impostazioni ne modificano una parte a caldo. Il pannello «Configuratore» delle Impostazioni
 elenca tutte le 104 scelte.
 
+## 1bis. Identità: il meglio di macOS, GNOME e KDE
+
+La prima versione seguiva troppo da vicino macOS. Le risposte del configuratore sono state
+riviste (32 domande) per prendere da ciascun sistema ciò che fa meglio:
+
+| Da | Cosa | Domande |
+|---|---|---|
+| GNOME | Barra in alto scura: «Attività» con le scrivanie a puntini, orologio al centro con notifiche e calendario, un'unica pillola di stato con impostazioni rapide (cursori, interruttori a pillola) | q028, q029, q039, q042 |
+| GNOME | Attività col tasto Super da solo: panoramica di finestre e scrivanie, si scrive subito per cercare | q043, q044, q045 |
+| GNOME | Barra del titolo con titolo centrato e menu dell'app nel pulsante ☰ (niente barra dei menu globale) | q001, q004, q027 |
+| KDE | Pannello in basso a tutta larghezza, fluttuante: menu delle applicazioni a categorie, attività raggruppate con indicatore a linea, cercapersone delle scrivanie, mostra scrivania | q032, q036, q037, q038 |
+| KDE | Pulsanti a destra (riduci, massimizza, chiudi che diventa rosso), massimizza semplice, menu della finestra con clic destro sul titolo, affiancamento a metà e a quarti, Alt+Tab con miniature | q005-q008, q025, q026 |
+| macOS | Materiali sfocati, animazioni a molla, Anteprima rapida con Spazio, vista a colonne, calcoli nella ricerca | q015, q090 |
+
+Le Impostazioni (Aspetto → Disposizione) offrono anche le disposizioni «come macOS», «come
+GNOME» e «come KDE»: stessa base, scelte diverse.
+
 ## 2. Cosa c'è (provato con test e anteprime sull'host, e in QEMU)
 
 | Parte | Contenuto | File |
@@ -38,15 +55,16 @@ dal kernel in QEMU: `design/screens/desk/qemu_*.png`.
 ## 3. Comandi
 
 ```sh
-cd desk && cargo test --release                                   # 12 test
+cd desk && cargo test --release                                   # 13 test
 cd desk && cargo run --release --example preview -- 1920 1080 /tmp/anteprime
 cd x86 && bash scripts/build.sh && bash scripts/run-qemu.sh        # 512 MB: scrivania configurata
 CLASSICA=1 bash scripts/run-qemu.sh                                # 128 MB: scrivania classica
 python3 scripts/shots-desk.py /tmp/schermate                       # schermate via QMP
 ```
 
-Tasti: **Cmd** è il tasto Windows (o Ctrl). Cmd+Spazio ricerca, Cmd+Tab app, F3 Mission
-Control, F4 Applicazioni, Ctrl+frecce scrivanie, Cmd+W chiude, Cmd+M riduce, Ctrl+Cmd+Q blocca.
+Tasti: **Super** da solo apre le Attività (poi si scrive per cercare); Alt+Tab o Super+Tab
+cambia finestra; Alt+Spazio o Super+Spazio cerca; F3 panoramica; Ctrl+frecce scrivanie;
+Super+W chiude, Super+M riduce, Ctrl+Super+Q blocca. Ctrl funziona come Super nelle scorciatoie.
 
 ## 4. Cosa manca (onestamente)
 
