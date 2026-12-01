@@ -145,7 +145,9 @@ fn upsert<T: Named>(v: &mut Vec<T>, e: T) -> usize {
 enum Block {
     None,
     Actor(usize),
-    Map(usize, Vec<Vec<u8>>),
+    /// Mappa o blocco (`piece`): righe del terreno `|` e del livello sopra `:`.
+    Map(bool, usize, Vec<Vec<u8>>, Vec<Vec<u8>>),
+    Song(usize),
     Doc(usize),
     Script(bool, usize, Vec<usize>),
 }
@@ -176,9 +178,13 @@ fn line(p: &mut Project, b: &mut Block, raw: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    if let Block::Map(_, rows) = b {
+    if let Block::Map(_, _, rows, over) = b {
         if let Some(r) = t.strip_prefix('|') {
-            rows.push(r.trim_end_matches('|').bytes().collect());
+            rows.push(r.strip_suffix('|').unwrap_or(r).bytes().collect());
+            return Ok(());
+        }
+        if let Some(r) = t.strip_prefix(':') {
+            over.push(r.strip_suffix('|').unwrap_or(r).bytes().collect());
             return Ok(());
         }
     }
@@ -197,9 +203,19 @@ fn line(p: &mut Project, b: &mut Block, raw: &str) -> Result<(), String> {
             p.actors[*i].notes.push((l.p(0).into(), v));
             Ok(())
         }
-        Block::Map(i, _) => {
+        Block::Map(false, i, _, _) => {
             let th = thing(Line::new(w))?;
             p.maps[*i].things.push(th);
+            Ok(())
+        }
+        Block::Map(true, ..) => Err("blocco: solo righe '|' e ':'".into()),
+        Block::Song(i) => {
+            let l = Line::new(w);
+            if l.p(0) != "track" {
+                return Err("song: servono righe 'track ONDA vol=N \"note\"'".into());
+            }
+            let t = Track { wave: wave(l.p(1))?, vol: l.n("vol", 8)?.clamp(0, 15) as u8, notes: l.pos.get(2).cloned().unwrap_or_default() };
+            p.songs[*i].tracks.push(t);
             Ok(())
         }
         Block::Script(cut, i, stack) => {
@@ -218,18 +234,37 @@ fn unescape_doc(t: &str) -> String {
 fn end_block(p: &mut Project, b: &mut Block) -> Result<(), String> {
     match core::mem::replace(b, Block::None) {
         Block::None => Err("'end' senza blocco aperto".into()),
-        Block::Map(i, rows) => {
-            let m = &mut p.maps[i];
+        Block::Map(piece, i, rows, over) => {
+            let id = if piece { &p.pieces[i].id } else { &p.maps[i].id };
             let w = rows.iter().map(|r| r.len()).max().unwrap_or(0);
             if w == 0 || rows.len() > 1024 || w > 1024 {
-                return Err(format!("mappa {}: servono righe '|...' (massimo 1024x1024)", m.id));
+                return Err(format!("{id}: servono righe '|...' (massimo 1024x1024)"));
             }
-            m.w = w as u16;
-            m.h = rows.len() as u16;
-            m.tiles = Vec::with_capacity(w * rows.len());
+            if over.len() > rows.len() {
+                return Err(format!("{id}: più righe ':' che righe '|'"));
+            }
+            let fill = if piece { b' ' } else { b'.' };
+            let mut tiles = Vec::with_capacity(w * rows.len());
             for r in &rows {
-                m.tiles.extend_from_slice(r);
-                m.tiles.extend(core::iter::repeat(b'.').take(w - r.len()));
+                tiles.extend_from_slice(r);
+                tiles.extend(core::iter::repeat(fill).take(w - r.len()));
+            }
+            let mut up = Vec::new();
+            if !over.is_empty() {
+                up = alloc::vec![b' '; w * rows.len()];
+                for (y, r) in over.iter().enumerate() {
+                    for (x, &c) in r.iter().enumerate().take(w) {
+                        up[y * w + x] = c;
+                    }
+                }
+            }
+            let (pw, ph) = (w as u16, rows.len() as u16);
+            if piece {
+                let m = &mut p.pieces[i];
+                (m.w, m.h, m.tiles, m.over) = (pw, ph, tiles, up);
+            } else {
+                let m = &mut p.maps[i];
+                (m.w, m.h, m.tiles, m.over) = (pw, ph, tiles, up);
             }
             Ok(())
         }
@@ -269,6 +304,12 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
             if let Some(s) = l.get("intro") {
                 g.intro = s.into();
             }
+            if let Some(s) = l.get("style") {
+                g.style = style(s)?;
+            }
+            if let Some(s) = l.get("battlemusic") {
+                g.battle_music = s.into();
+            }
         }
         "tile" => {
             let ch = l.p(1).bytes().next().filter(|_| l.p(1).len() == 1).ok_or("tile: serve un solo carattere")?;
@@ -276,17 +317,24 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
                 return Err("tile: '|' è riservato".into());
             }
             let art = l.p(2).to_string();
-            let solid = match l.p(3) {
-                "solid" => true,
-                "walk" => false,
-                "" => crate::presets::tile_art(&art).map(|t| t.solid).unwrap_or(false),
-                o => return Err(format!("tile: '{o}' (solid o walk)")),
-            };
+            let pre = crate::presets::tile_art(&art);
+            let (mut solid, mut auto, mut anim) = pre.map(|t| (t.solid, t.auto, t.anim)).unwrap_or_default();
+            for f in l.pos.iter().skip(3) {
+                match f.as_str() {
+                    "solid" => solid = true,
+                    "walk" => solid = false,
+                    "auto" => auto = true,
+                    "noauto" => auto = false,
+                    "anim" => anim = true,
+                    "noanim" => anim = false,
+                    o => return Err(format!("tile: '{o}' (solid, walk, auto, noauto, anim, noanim)")),
+                }
+            }
             let c = match l.get("color") {
                 Some(s) => color(s)?,
                 None => 0,
             };
-            let t = Tile { ch, art, solid, color: c };
+            let t = Tile { ch, art, solid, color: c, auto, anim };
             match p.tiles.iter().position(|x| x.ch == ch) {
                 Some(i) => p.tiles[i] = t,
                 None => p.tiles.push(t),
@@ -379,11 +427,7 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
                 "stanza" => MapKind::Stanza,
                 o => return Err(format!("map kind: '{o}' (mondo, regione, citta, dungeon, edificio, stanza)")),
             };
-            let view = match l.get("view").unwrap_or("flat") {
-                "flat" => View::Flat,
-                "mode7" => View::Mode7,
-                o => return Err(format!("view: '{o}' (flat, mode7)")),
-            };
+            let view = view(l.get("view").unwrap_or("flat"))?;
             let m = Map {
                 id: id()?,
                 name: name(l.p(1)),
@@ -393,9 +437,29 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
                 troop: l.s("troop"),
                 rate: l.n("rate", 0)?.clamp(0, 255) as u8,
                 on_enter: l.s("enter"),
+                music: l.s("music"),
                 ..Default::default()
             };
-            *b = Block::Map(upsert(&mut p.maps, m), Vec::new());
+            *b = Block::Map(false, upsert(&mut p.maps, m), Vec::new(), Vec::new());
+        }
+        "block" => {
+            let pc = Piece { id: id()?, name: name(l.p(1)), ..Default::default() };
+            *b = Block::Map(true, upsert(&mut p.pieces, pc), Vec::new(), Vec::new());
+        }
+        "sound" => {
+            let s = Sound {
+                id: id()?,
+                wave: wave(l.get("wave").unwrap_or("square"))?,
+                freq: l.n("freq", 440)?.clamp(20, 20000) as u32,
+                to: l.n("to", 0)?.clamp(0, 20000) as u32,
+                ms: l.n("ms", 120)?.clamp(1, 10000) as u32,
+                vol: l.n("vol", 10)?.clamp(0, 15) as u8,
+            };
+            upsert(&mut p.sounds, s);
+        }
+        "song" => {
+            let s = Song { id: id()?, name: name(l.p(1)), bpm: l.n("bpm", 120)?.clamp(20, 400) as u16, looped: l.get("loop") != Some("no"), tracks: Vec::new() };
+            *b = Block::Song(upsert(&mut p.songs, s));
         }
         "event" | "cutscene" => {
             let cut = l.p(0) == "cutscene";
@@ -428,6 +492,53 @@ fn thing(l: Line) -> Result<Thing, String> {
         o => return Err(format!("oggetto di mappa sconosciuto '{o}' (npc, door, chest, sign, trigger)")),
     };
     Ok(Thing { id: l.s("id"), x, y, kind, if_sw: l.s("if"), unless_sw: l.s("unless") })
+}
+
+pub fn view(s: &str) -> Result<View, String> {
+    Ok(match s {
+        "flat" => View::Flat,
+        "mode7" => View::Mode7,
+        "iso" => View::Iso,
+        o => return Err(format!("view: '{o}' (flat, mode7, iso)")),
+    })
+}
+
+pub fn view_text(v: View) -> &'static str {
+    match v {
+        View::Flat => "flat",
+        View::Mode7 => "mode7",
+        View::Iso => "iso",
+    }
+}
+
+/// Nomi degli stili grafici, nell'ordine di `Style`.
+pub const STYLES: [(&str, Style); 8] = [
+    ("vettoriale", Style::Vettoriale),
+    ("8bit", Style::Bit8),
+    ("gb", Style::Gb),
+    ("gbc", Style::Gbc),
+    ("16bit", Style::Bit16),
+    ("gba", Style::Gba),
+    ("32bit", Style::Bit32),
+    ("crpg", Style::Crpg),
+];
+
+pub fn style(s: &str) -> Result<Style, String> {
+    STYLES.iter().find(|x| x.0 == s).map(|x| x.1).ok_or_else(|| format!("style: '{s}' (vettoriale, 8bit, gb, gbc, 16bit, gba, 32bit, crpg)"))
+}
+
+pub fn style_text(st: Style) -> &'static str {
+    STYLES.iter().find(|x| x.1 == st).map(|x| x.0).unwrap_or("vettoriale")
+}
+
+pub const WAVES: [(&str, Wave); 6] = [("square", Wave::Square), ("pulse", Wave::Pulse), ("triangle", Wave::Triangle), ("saw", Wave::Saw), ("sine", Wave::Sine), ("noise", Wave::Noise)];
+
+pub fn wave(s: &str) -> Result<Wave, String> {
+    WAVES.iter().find(|x| x.0 == s).map(|x| x.1).ok_or_else(|| format!("onda '{s}' (square, pulse, triangle, saw, sine, noise)"))
+}
+
+pub fn wave_text(w: Wave) -> &'static str {
+    WAVES.iter().find(|x| x.1 == w).map(|x| x.0).unwrap_or("square")
 }
 
 fn dir(s: &str) -> Result<Dir, String> {
@@ -555,11 +666,9 @@ fn cmd(v: &mut Vec<Cmd>, stack: &mut Vec<usize>, w: &[String]) -> Result<(), Str
         }),
         "shake" => Cmd::Shake(if a(1).is_empty() { 20 } else { num(a(1), "durata")? }),
         "cam" => Cmd::Cam { x: num(a(1), "x")?, y: num(a(2), "y")? },
-        "view" => Cmd::View(match a(1) {
-            "flat" => View::Flat,
-            "mode7" => View::Mode7,
-            o => return Err(format!("view: '{o}' (flat, mode7)")),
-        }),
+        "view" => Cmd::View(view(a(1))?),
+        "music" => Cmd::Music(if a(1) == "stop" { String::new() } else { s(1) }),
+        "sound" => Cmd::Sound(need(1)?),
         "move" => Cmd::Move { who: need(1)?, dir: dir(a(2))?, n: count(3)? },
         "hide" => Cmd::Hide(s(1)),
         "show" => Cmd::Show(s(1)),
@@ -621,11 +730,22 @@ pub fn write_game(o: &mut String, g: &Game) {
     let _ = write!(o, "game {} start={} battle={} gold={}", q(&g.title), loc(&g.start), if g.battle == BattleKind::Atb { "atb" } else { "turni" }, g.gold);
     kv(o, "party", &list(&g.party));
     kv(o, "intro", &g.intro);
+    if g.style != Style::Vettoriale {
+        let _ = write!(o, " style={}", style_text(g.style));
+    }
+    kv(o, "battlemusic", &g.battle_music);
     o.push('\n');
 }
 
 pub fn write_tile(o: &mut String, t: &Tile) {
     let _ = write!(o, "tile {} {} {}", t.ch as char, t.art, if t.solid { "solid" } else { "walk" });
+    let pre = crate::presets::tile_art(&t.art).map(|p| (p.auto, p.anim)).unwrap_or_default();
+    if t.auto != pre.0 {
+        o.push_str(if t.auto { " auto" } else { " noauto" });
+    }
+    if t.anim != pre.1 {
+        o.push_str(if t.anim { " anim" } else { " noanim" });
+    }
     if t.color != 0 {
         let _ = write!(o, " color={}", hex(t.color));
     }
@@ -755,22 +875,61 @@ pub fn write_thing(o: &mut String, t: &Thing) {
 pub fn write_map(o: &mut String, m: &Map) {
     let _ = write!(o, "map {} {} kind={}", m.id, q(&m.name), map_kind(m.kind));
     kv(o, "parent", &m.parent);
-    if m.view == View::Mode7 {
-        o.push_str(" view=mode7");
+    if m.view != View::Flat {
+        let _ = write!(o, " view={}", view_text(m.view));
     }
+    kv(o, "music", &m.music);
     kv(o, "troop", &m.troop);
     if m.rate > 0 {
         let _ = write!(o, " rate={}", m.rate);
     }
     kv(o, "enter", &m.on_enter);
     o.push('\n');
-    for row in m.tiles.chunks(m.w.max(1) as usize) {
-        o.push_str("  |");
-        o.push_str(core::str::from_utf8(row).unwrap_or(""));
-        o.push('\n');
-    }
+    write_rows(o, m.w, &m.tiles, &m.over);
     for t in &m.things {
         write_thing(o, t);
+    }
+    o.push_str("end\n");
+}
+
+fn write_rows(o: &mut String, w: u16, tiles: &[u8], over: &[u8]) {
+    let w = w.max(1) as usize;
+    for row in tiles.chunks(w) {
+        o.push_str("  |");
+        o.push_str(core::str::from_utf8(row).unwrap_or(""));
+        if row.last() == Some(&b' ') {
+            o.push('|');
+        }
+        o.push('\n');
+    }
+    if over.iter().any(|&c| c != b' ') {
+        let n = over.chunks(w).rposition(|r| r.iter().any(|&c| c != b' ')).map(|i| i + 1).unwrap_or(0);
+        for row in over.chunks(w).take(n) {
+            o.push_str("  :");
+            o.push_str(core::str::from_utf8(row).unwrap_or(""));
+            o.push_str("|\n");
+        }
+    }
+}
+
+pub fn write_piece(o: &mut String, p: &Piece) {
+    let _ = writeln!(o, "block {} {}", p.id, q(&p.name));
+    write_rows(o, p.w, &p.tiles, &p.over);
+    o.push_str("end\n");
+}
+
+pub fn write_sound(o: &mut String, s: &Sound) {
+    let _ = write!(o, "sound {} wave={} freq={}", s.id, wave_text(s.wave), s.freq);
+    if s.to != 0 {
+        let _ = write!(o, " to={}", s.to);
+    }
+    let _ = writeln!(o, " ms={} vol={}", s.ms, s.vol);
+}
+
+pub fn write_song(o: &mut String, s: &Song) {
+    let _ = writeln!(o, "song {} {} bpm={}{}", s.id, q(&s.name), s.bpm, if s.looped { "" } else { " loop=no" });
+    for t in &s.tracks {
+        let _ = writeln!(o, "  track {} vol={} {}", wave_text(t.wave), t.vol, q(&t.notes));
     }
     o.push_str("end\n");
 }
@@ -842,7 +1001,10 @@ pub fn cmd_text(c: &Cmd) -> String {
         Cmd::Fade(i) => format!("fade {}", if *i { "in" } else { "out" }),
         Cmd::Shake(t) => format!("shake {t}"),
         Cmd::Cam { x, y } => format!("cam {x} {y}"),
-        Cmd::View(v) => format!("view {}", if *v == View::Mode7 { "mode7" } else { "flat" }),
+        Cmd::View(v) => format!("view {}", view_text(*v)),
+        Cmd::Music(m) if m.is_empty() => "music stop".into(),
+        Cmd::Music(m) => format!("music {m}"),
+        Cmd::Sound(m) => format!("sound {m}"),
         Cmd::Move { who, dir, n: k } => format!("move {who} {}{}", dir_text(*dir), n(*k)),
         Cmd::Hide(w) if w.is_empty() => "hide".into(),
         Cmd::Hide(w) => format!("hide {w}"),
@@ -884,6 +1046,8 @@ pub fn write(p: &Project) -> String {
     };
     sec(&mut o, "Tile", p.tiles.is_empty());
     p.tiles.iter().for_each(|t| write_tile(&mut o, t));
+    sec(&mut o, "Blocchi", p.pieces.is_empty());
+    p.pieces.iter().for_each(|t| write_piece(&mut o, t));
     sec(&mut o, "Aspetti", p.looks.is_empty());
     p.looks.iter().for_each(|t| write_look(&mut o, t));
     sec(&mut o, "Database", p.classes.is_empty() && p.skills.is_empty() && p.items.is_empty() && p.enemies.is_empty() && p.troops.is_empty());
@@ -892,6 +1056,9 @@ pub fn write(p: &Project) -> String {
     p.items.iter().for_each(|t| write_item(&mut o, t));
     p.enemies.iter().for_each(|t| write_enemy(&mut o, t));
     p.troops.iter().for_each(|t| write_troop(&mut o, t));
+    sec(&mut o, "Suoni e musica", p.sounds.is_empty() && p.songs.is_empty());
+    p.sounds.iter().for_each(|t| write_sound(&mut o, t));
+    p.songs.iter().for_each(|t| write_song(&mut o, t));
     sec(&mut o, "Personaggi", p.actors.is_empty());
     p.actors.iter().for_each(|t| write_actor(&mut o, t));
     sec(&mut o, "Documenti", p.docs.is_empty());
@@ -906,7 +1073,7 @@ pub fn write(p: &Project) -> String {
 }
 
 /// Tipi di voce per `entry` e `remove`.
-pub const KINDS: [&str; 12] = ["tile", "look", "class", "actor", "item", "skill", "enemy", "troop", "doc", "map", "event", "cutscene"];
+pub const KINDS: [&str; 15] = ["tile", "look", "class", "actor", "item", "skill", "enemy", "troop", "doc", "map", "event", "cutscene", "block", "sound", "song"];
 
 /// Testo di una sola voce (per l'editor e per MCP).
 pub fn entry(p: &Project, kind: &str, id: &str) -> Option<String> {
@@ -928,6 +1095,9 @@ pub fn entry(p: &Project, kind: &str, id: &str) -> Option<String> {
         "troop" => one!(p.troops, write_troop),
         "doc" => one!(p.docs, write_doc),
         "map" => one!(p.maps, write_map),
+        "block" => one!(p.pieces, write_piece),
+        "sound" => one!(p.sounds, write_sound),
+        "song" => one!(p.songs, write_song),
         "event" => write_script(&mut o, "event", get(&p.events, id)?),
         "cutscene" => write_script(&mut o, "cutscene", get(&p.cutscenes, id)?),
         _ => return None,
@@ -961,6 +1131,9 @@ pub fn remove(p: &mut Project, kind: &str, id: &str) -> bool {
         "troop" => rm(&mut p.troops, id),
         "doc" => rm(&mut p.docs, id),
         "map" => rm(&mut p.maps, id),
+        "block" => rm(&mut p.pieces, id),
+        "sound" => rm(&mut p.sounds, id),
+        "song" => rm(&mut p.songs, id),
         "event" => rm(&mut p.events, id),
         "cutscene" => rm(&mut p.cutscenes, id),
         _ => false,
@@ -1032,6 +1205,50 @@ end
         let p2 = parse(&text).unwrap();
         assert_eq!(p, p2, "{text}");
         assert_eq!(write(&p2), text);
+    }
+
+    #[test]
+    fn phase2_roundtrip() {
+        let src = r#"game "G" start=m:0,0 style=16bit battlemusic=lotta
+tile ~ acqua solid noanim
+tile Q erba walk auto
+block casa "Casa"
+  |rr
+  |h+
+  :rr|
+end
+sound passo wave=noise freq=200 to=80 ms=40 vol=6
+song lotta "Lotta" bpm=140 loop=no
+  track square vol=9 "C4 E4 G4 -"
+  track noise vol=4 "C2 . C2 ."
+end
+map m "M" view=iso music=lotta
+  |....
+  |....
+  : TT |
+end
+event e
+  music lotta
+  sound passo
+  music stop
+  view iso
+end
+"#;
+        let p = parse(src).unwrap();
+        assert_eq!(p.game.style, Style::Bit16);
+        assert!(!p.tiles[0].anim && p.tiles[0].solid && p.tiles[1].auto);
+        assert_eq!(p.pieces[0].over, b"rr  ".to_vec());
+        assert_eq!(p.maps[0].over_at(1, 0), Some(b'T'));
+        assert_eq!(p.maps[0].view, View::Iso);
+        assert_eq!(p.songs[0].tracks.len(), 2);
+        assert_eq!(p.events[0].cmds[2], Cmd::Music(String::new()));
+        let w = write(&p);
+        assert_eq!(parse(&w).unwrap(), p, "{w}");
+        let mut m = Map::new("x", 4, 4, b'.');
+        m.stamp(&p.pieces[0], 1, 1);
+        assert_eq!(m.tile(2, 2), Some(b'+'));
+        assert_eq!(m.over_at(1, 1), Some(b'r'));
+        assert!(crate::presets::PIECES.iter().all(|x| crate::presets::piece(x.0).is_some()));
     }
 
     #[test]

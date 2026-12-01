@@ -11,10 +11,50 @@ pub struct TileP {
     pub name: &'static str,
     pub solid: bool,
     pub color: u32,
+    /// Autotile: bordi raccordati con le celle uguali.
+    pub auto: bool,
+    /// Animata.
+    pub anim: bool,
 }
 
 const fn t(ch: u8, art: &'static str, name: &'static str, solid: bool, color: u32) -> TileP {
-    TileP { ch, art, name, solid, color }
+    let auto = matches!(ch, b'~' | b',' | b'#' | b'^' | b'c' | b's' | b'p' | b'n' | b'r');
+    let anim = matches!(ch, b'~' | b'c' | b'f' | b'*');
+    TileP { ch, art, name, solid, color, auto, anim }
+}
+
+/// Blocchi pronti: id, nome, righe del terreno, righe del livello sopra (`' '` = lascia).
+pub const PIECES: &[(&str, &str, &[&str], &[&str])] = &[
+    ("casetta", "Casetta", &["rrrr", "hhhh", "h+hh"], &["    ", "    ", "    "]),
+    ("casa", "Casa grande", &["rrrrrr", "rrrrrr", "hhhhhh", "hh+hhh"], &["      ", "      ", "      ", "      "]),
+    ("albero_grande", "Albero grande", &[" TT ", "TTTT", " TT "], &["    ", "    ", "    "]),
+    ("boschetto", "Boschetto", &["TT.T", "T.TT", ".TT."], &["    ", "    ", "    "]),
+    ("laghetto", "Laghetto", &[" ~~ ", "~~~~", "~~~~", " ~~ "], &["    ", "    ", "    ", "    "]),
+    ("pozzo", "Pozzo", &["o"], &[" "]),
+    ("ponte", "Ponte", &["~~~", "bbb", "~~~"], &["   ", "   ", "   "]),
+    ("recinto", "Recinto", &["####", "#..#", "#..#", "##,#"], &["    ", "    ", "    ", "    "]),
+    ("piazza", "Piazza", &[",,,,,", ",fff,", ",fof,", ",fff,", ",,,,,"], &["     ", "     ", "     ", "     ", "     "]),
+    ("stanza", "Stanza", &["#####", "#===#", "#===#", "##+##"], &["     ", "     ", "     ", "     "]),
+    ("camera", "Camera da letto", &["#####", "#lwk#", "#www#", "#d=w#", "##+##"], &["     ", "     ", "     ", "     ", "     "]),
+    ("negozio", "Bancone", &["kkkk", "dddd", "===="], &["    ", "    ", "    "]),
+    ("altare", "Altare", &["g*g", "ggg"], &["   ", "   "]),
+    ("arco", "Arco di pietra", &["#.#", "#.#"], &["###", "   "]),
+];
+
+/// Blocco preset `id`.
+pub fn piece(id: &str) -> Option<crate::model::Piece> {
+    let (pid, name, rows, over) = PIECES.iter().find(|p| p.0 == id)?;
+    let w = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    let grid = |rs: &[&str]| -> alloc::vec::Vec<u8> {
+        let mut v = alloc::vec![b' '; w * rows.len()];
+        for (y, r) in rs.iter().enumerate().take(rows.len()) {
+            for (x, c) in r.bytes().enumerate() {
+                v[y * w + x] = c;
+            }
+        }
+        v
+    };
+    Some(crate::model::Piece { id: (*pid).into(), name: (*name).into(), w: w as u16, h: rows.len() as u16, tiles: grid(rows), over: grid(over) })
 }
 
 /// Legenda delle tile. L'ordine è quello della tavolozza dell'editor.

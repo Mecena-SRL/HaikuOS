@@ -21,6 +21,89 @@ pub enum View {
     #[default]
     Flat,
     Mode7,
+    /// Isometrico (stile CRPG e strategia anni '90): rombi e oggetti in rilievo.
+    Iso,
+}
+
+/// Stile grafico di tutto il gioco: il disegno resta vettoriale, lo stile decide risoluzione
+/// interna, palette, retinatura e forme (vedi `style.rs`). Ispirato alle epoche, non a giochi precisi.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Style {
+    /// Vettoriale liscio a piena risoluzione (predefinito).
+    #[default]
+    Vettoriale,
+    /// 8 bit da salotto: 256×240, 4 colori per oggetto, palette piatta.
+    Bit8,
+    /// Portatile monocromo: 160×144, 4 verdi.
+    Gb,
+    /// Portatile a colori: 160×144, palette pastello.
+    Gbc,
+    /// 16 bit da salotto: 256×224, palette ricca, sfumature a bande.
+    Bit16,
+    /// Portatile 32 bit: 240×160, colori vivi.
+    Gba,
+    /// 32 bit con poligoni: 320×240, retinatura, vertici che tremano.
+    Bit32,
+    /// CRPG/strategia PC anni '90: 640×480, toni terrosi, ombre forti.
+    Crpg,
+}
+
+/// Forma d'onda del sintetizzatore.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Wave {
+    #[default]
+    Square,
+    /// Quadra stretta (12,5%).
+    Pulse,
+    Triangle,
+    Saw,
+    Sine,
+    Noise,
+}
+
+/// Effetto sonoro sintetizzato: frequenza che scivola da `freq` a `to` in `ms` millisecondi.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Sound {
+    pub id: String,
+    pub wave: Wave,
+    pub freq: u32,
+    /// Frequenza finale (0 = uguale a `freq`).
+    pub to: u32,
+    pub ms: u32,
+    /// Volume 0..=15.
+    pub vol: u8,
+}
+
+/// Voce di una canzone: note in testo, una per passo (`C4 D#4 . -`: `.` pausa, `-` tiene).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Track {
+    pub wave: Wave,
+    pub vol: u8,
+    pub notes: String,
+}
+
+/// Canzone a passi (tracker): `bpm` passi da un sedicesimo... vedi `synth.rs`.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Song {
+    pub id: String,
+    pub name: String,
+    pub bpm: u16,
+    /// Riparte da capo alla fine.
+    pub looped: bool,
+    pub tracks: Vec<Track>,
+}
+
+/// Blocco: pezzo di mappa riutilizzabile (casa, albero grande, fontana...) da posare col pennello.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Piece {
+    pub id: String,
+    pub name: String,
+    pub w: u16,
+    pub h: u16,
+    /// Livello terreno; `b' '` = lascia com'è.
+    pub tiles: Vec<u8>,
+    /// Livello sopra (tetti, chiome) o vuoto; `b' '` = niente.
+    pub over: Vec<u8>,
 }
 
 /// Livello della mappa nella gerarchia del mondo.
@@ -74,6 +157,9 @@ pub struct Game {
     pub party: Vec<String>,
     /// Cutscene iniziale (vuota = nessuna).
     pub intro: String,
+    pub style: Style,
+    /// Musica delle battaglie (vuota = quella del preset).
+    pub battle_music: String,
 }
 
 /// Tile personalizzata o ridefinita: simbolo nella mappa, aspetto (preset), passabile o no.
@@ -84,6 +170,10 @@ pub struct Tile {
     pub solid: bool,
     /// Colore principale 0xRRGGBB, 0 = quello del preset.
     pub color: u32,
+    /// Autotile: i bordi si raccordano da soli con le celle uguali vicine.
+    pub auto: bool,
+    /// Animata (acqua, lava, fiori al vento).
+    pub anim: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -250,6 +340,10 @@ pub struct Map {
     pub rate: u8,
     /// Evento che parte entrando nella mappa (vuoto = nessuno).
     pub on_enter: String,
+    /// Livello sopra i personaggi (tetti, chiome, archi): vuoto o `w*h` byte, `b' '` = niente.
+    pub over: Vec<u8>,
+    /// Musica della mappa (vuota = silenzio).
+    pub music: String,
 }
 
 impl Map {
@@ -261,6 +355,42 @@ impl Map {
             return None;
         }
         Some(self.tiles[y as usize * self.w as usize + x as usize])
+    }
+    /// Tile del livello sopra (`None` fuori mappa o cella vuota).
+    pub fn over_at(&self, x: i32, y: i32) -> Option<u8> {
+        self.tile(x, y)?;
+        let c = *self.over.get(y as usize * self.w as usize + x as usize)?;
+        (c != b' ').then_some(c)
+    }
+    pub fn set_over(&mut self, x: i32, y: i32, ch: u8) -> bool {
+        if self.tile(x, y).is_none() {
+            return false;
+        }
+        if self.over.len() != self.tiles.len() {
+            self.over = alloc::vec![b' '; self.tiles.len()];
+        }
+        self.over[y as usize * self.w as usize + x as usize] = ch;
+        true
+    }
+    /// Posa un blocco con l'angolo in alto a sinistra in (`x`, `y`); le celle `' '` restano.
+    pub fn stamp(&mut self, p: &Piece, x: i32, y: i32) {
+        for j in 0..p.h as i32 {
+            for i in 0..p.w as i32 {
+                let k = (j * p.w as i32 + i) as usize;
+                match p.tiles.get(k) {
+                    Some(&c) if c != b' ' => {
+                        self.set(x + i, y + j, c);
+                    }
+                    _ => {}
+                }
+                match p.over.get(k) {
+                    Some(&c) if c != b' ' => {
+                        self.set_over(x + i, y + j, c);
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
     pub fn set(&mut self, x: i32, y: i32, ch: u8) -> bool {
         if self.tile(x, y).is_none() {
@@ -276,6 +406,15 @@ impl Map {
             for x in 0..w.min(self.w) as usize {
                 t[y * w as usize + x] = self.tiles[y * self.w as usize + x];
             }
+        }
+        if self.over.len() == self.tiles.len() {
+            let mut o = alloc::vec![b' '; w as usize * h as usize];
+            for y in 0..h.min(self.h) as usize {
+                for x in 0..w.min(self.w) as usize {
+                    o[y * w as usize + x] = self.over[y * self.w as usize + x];
+                }
+            }
+            self.over = o;
         }
         self.tiles = t;
         self.w = w;
@@ -364,6 +503,10 @@ pub enum Cmd {
     Play(String),
     Win,
     Lose,
+    /// Cambia musica (vuoto = silenzio).
+    Music(String),
+    /// Suona un effetto.
+    Sound(String),
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -388,6 +531,9 @@ pub struct Project {
     pub maps: Vec<Map>,
     pub events: Vec<Script>,
     pub cutscenes: Vec<Script>,
+    pub pieces: Vec<Piece>,
+    pub sounds: Vec<Sound>,
+    pub songs: Vec<Song>,
 }
 
 /// Qualunque voce con un identificatore.
@@ -398,7 +544,7 @@ pub trait Named {
 macro_rules! named {
     ($($t:ty),*) => {$(impl Named for $t { fn id(&self) -> &str { &self.id } })*};
 }
-named!(Class, Actor, Item, Skill, Enemy, Troop, Doc, Map, Script, Look);
+named!(Class, Actor, Item, Skill, Enemy, Troop, Doc, Map, Script, Look, Piece, Sound, Song);
 
 /// Indice della voce con id `id`.
 pub fn find<T: Named>(v: &[T], id: &str) -> Option<usize> {
@@ -448,6 +594,24 @@ impl Project {
         }
         let p = crate::presets::tile(ch);
         (p.art, p.solid, 0)
+    }
+    /// Autotile e animazione della tile `ch` (progetto, altrimenti preset).
+    pub fn tile_flags(&self, ch: u8) -> (bool, bool) {
+        if let Some(t) = self.tiles.iter().find(|t| t.ch == ch) {
+            return (t.auto, t.anim);
+        }
+        let p = crate::presets::tile(ch);
+        (p.auto, p.anim)
+    }
+    /// Blocco del progetto, altrimenti preset.
+    pub fn piece(&self, id: &str) -> Option<Piece> {
+        get(&self.pieces, id).cloned().or_else(|| crate::presets::piece(id))
+    }
+    pub fn sound(&self, id: &str) -> Option<&Sound> {
+        get(&self.sounds, id)
+    }
+    pub fn song(&self, id: &str) -> Option<&Song> {
+        get(&self.songs, id)
     }
     pub fn solid(&self, ch: u8) -> bool {
         self.tile_def(ch).1

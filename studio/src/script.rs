@@ -105,6 +105,8 @@ impl Play {
             }
             Cmd::Else { jump } => self.jump(jump),
             Cmd::End => {}
+            Cmd::Music(m) => self.music = m,
+            Cmd::Sound(m) => self.sfx.push(m),
             Cmd::Set { sw, on } => self.set_switch(&sw, on),
             Cmd::Var { name, op, n } => {
                 let v = self.var(&name);

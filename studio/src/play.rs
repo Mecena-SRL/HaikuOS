@@ -275,6 +275,10 @@ pub struct Play {
     pub rng: Rng,
     /// Ultimo salvataggio fatto dal menu (l'host può scriverlo su disco).
     pub last_save: Option<String>,
+    /// Musica che deve suonare ora (vuota = silenzio): il motore audio la segue.
+    pub music: String,
+    /// Effetti sonori da suonare, svuotati dal motore audio a ogni fotogramma.
+    pub sfx: Vec<String>,
 }
 
 fn back(d: Dir) -> Dir {
@@ -336,6 +340,8 @@ impl Play {
             frame: 0,
             rng: Rng::new(0x2545_F491),
             last_save: None,
+            music: String::new(),
+            sfx: Vec::new(),
         }
     }
 
