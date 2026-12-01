@@ -2,6 +2,7 @@
 //! Moduli: `telephony` (astrazione del modem), `phone` (stato e logica),
 //! `layout` (geometria touch 480x800). Vedi `docs/phone.md`.
 
+pub mod draw;
 pub mod layout;
 pub mod phone;
 pub mod telephony;

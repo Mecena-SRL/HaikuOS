@@ -65,6 +65,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-engine"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-gui"
+version = "0.1.0"
+dependencies = [
+ "haiku-engine",
+ "sysapps",
+]
+
+[[package]]
 name = "haiku-mk"
 version = "0.1.0"
 
@@ -73,6 +85,7 @@ name = "haiku-phone"
 version = "0.1.0"
 dependencies = [
  "haiku-alloc-sim",
+ "haiku-gui",
 ]
 
 [[package]]
@@ -127,6 +140,10 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "sysapps"
+version = "0.1.0"
 
 [[package]]
 name = "typenum"
