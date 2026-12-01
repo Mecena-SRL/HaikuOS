@@ -2,19 +2,10 @@
 //! Le formule non sono ancora calcolate: **rinviato** (tappa 2b). Solo `core`, nessuna allocazione.
 
 use crate::formats::{push, tag, text};
+use crate::text::Error;
 use crate::zip;
 
 pub const CELL_MAX: usize = 24;
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum SheetError {
-    /// Riga o colonna oltre la griglia.
-    Full,
-    /// Testo di una cella più lungo di `CELL_MAX`.
-    TooLong,
-    /// CSV o xlsx non valido.
-    Bad,
-}
 
 #[derive(Clone, Copy)]
 pub struct Cell {
@@ -29,16 +20,16 @@ impl Cell {
         &self.t[..self.n as usize]
     }
 
-    fn push(&mut self, b: u8) -> Result<(), SheetError> {
+    fn push(&mut self, b: u8) -> Result<(), Error> {
         if self.n as usize == CELL_MAX {
-            return Err(SheetError::TooLong);
+            return Err(Error::TooLong);
         }
         self.t[self.n as usize] = b;
         self.n += 1;
         Ok(())
     }
 
-    fn set(&mut self, s: &[u8]) -> Result<(), SheetError> {
+    fn set(&mut self, s: &[u8]) -> Result<(), Error> {
         self.n = 0;
         for &b in s {
             self.push(b)?;
@@ -60,12 +51,12 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         self.cells.get(r).and_then(|row| row.get(c)).map(|x| x.text()).unwrap_or(b"")
     }
 
-    pub fn set(&mut self, r: usize, c: usize, s: &[u8]) -> Result<(), SheetError> {
-        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(SheetError::Full)?.set(s)
+    pub fn set(&mut self, r: usize, c: usize, s: &[u8]) -> Result<(), Error> {
+        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(Error::OutOfGrid)?.set(s)
     }
 
-    fn cell_mut(&mut self, r: usize, c: usize) -> Result<&mut Cell, SheetError> {
-        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(SheetError::Full)
+    fn cell_mut(&mut self, r: usize, c: usize) -> Result<&mut Cell, Error> {
+        self.cells.get_mut(r).and_then(|row| row.get_mut(c)).ok_or(Error::OutOfGrid)
     }
 
     /// Ultima riga e colonna non vuote, +1 (0 se il foglio è vuoto).
@@ -82,9 +73,15 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         (rows, cols)
     }
 
-    /// Carica un CSV. Il foglio viene svuotato prima. Ogni riga è LF o CRLF.
-    pub fn load_csv(&mut self, src: &[u8]) -> Result<(), SheetError> {
-        *self = Sheet::new();
+    /// Carica un CSV. Ogni riga è LF o CRLF. In caso di errore il foglio non cambia.
+    pub fn load_csv(&mut self, src: &[u8]) -> Result<(), Error> {
+        let mut tmp = Sheet::new();
+        tmp.parse_csv(src)?;
+        *self = tmp;
+        Ok(())
+    }
+
+    fn parse_csv(&mut self, src: &[u8]) -> Result<(), Error> {
         let (mut r, mut c, mut i) = (0usize, 0usize, 0usize);
         let mut quoted = false;
         let mut field_started = false;
@@ -113,7 +110,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                     c += 1;
                     field_started = false;
                     if c >= C {
-                        return Err(SheetError::Full);
+                        return Err(Error::OutOfGrid);
                     }
                 }
                 b'\n' => {
@@ -121,7 +118,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                     c = 0;
                     field_started = false;
                     if r >= R {
-                        return Err(SheetError::Full);
+                        return Err(Error::OutOfGrid);
                     }
                 }
                 b'\r' => {}
@@ -132,13 +129,17 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
             }
         }
         if quoted {
-            return Err(SheetError::Bad);
+            return Err(Error::Corrupt);
         }
         Ok(())
     }
 
     /// Scrive il CSV. Ritorna i byte scritti.
-    pub fn write_csv(&self, out: &mut [u8]) -> Option<usize> {
+    pub fn write_csv(&self, out: &mut [u8]) -> Result<usize, Error> {
+        self.write_csv_opt(out).ok_or(Error::BufferTooSmall)
+    }
+
+    fn write_csv_opt(&self, out: &mut [u8]) -> Option<usize> {
         let (rows, cols) = self.used();
         let mut o = 0;
         for r in 0..rows {
@@ -167,7 +168,15 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
     }
 
     /// Scrive un xlsx minimo (una sola scheda, testo inline). `xml` è un buffer di lavoro.
-    pub fn write_xlsx(&self, xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+    /// Errore `OutOfGrid` se una colonna supera la Z (xlsx minimo), `BufferTooSmall` se i buffer non bastano.
+    pub fn write_xlsx(&self, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+        if self.used().1 > 26 {
+            return Err(Error::OutOfGrid);
+        }
+        self.write_xlsx_opt(xml, out).ok_or(Error::BufferTooSmall)
+    }
+
+    fn write_xlsx_opt(&self, xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
         let (rows, cols) = self.used();
         let mut o = 0;
         for &b in b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>" {
@@ -215,34 +224,35 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                 (b"xl/worksheets/sheet1.xml", &xml[..o]),
             ],
             out,
-        )
+        ).ok()
     }
 
     /// Legge la prima scheda di un xlsx (testo inline o condiviso, valori numerici come testo).
     /// `xml` e `sst` sono buffer di lavoro.
-    pub fn read_xlsx(&mut self, xlsx: &[u8], xml: &mut [u8], sst: &mut [u8]) -> Result<(), SheetError> {
-        *self = Sheet::new();
-        let n = zip::extract(xlsx, b"xl/worksheets/sheet1.xml", xml).ok_or(SheetError::Bad)?;
+    /// In caso di errore il foglio non cambia.
+    pub fn read_xlsx(&mut self, xlsx: &[u8], xml: &mut [u8], sst: &mut [u8]) -> Result<(), Error> {
+        let mut fresh = Sheet::new();
+        let n = zip::extract(xlsx, b"xl/worksheets/sheet1.xml", xml)?;
         let sn = zip::extract(xlsx, b"xl/sharedStrings.xml", sst).unwrap_or(0);
         let x = &xml[..n];
         let mut i = 0;
         while let Some(p) = x[i..].iter().position(|&b| b == b'<') {
             let s = i + p;
-            let (name, close, selfclose, next) = tag(x, s).ok_or(SheetError::Bad)?;
+            let (name, close, selfclose, next) = tag(x, s).ok_or(Error::Corrupt)?;
             i = next;
             if name != b"c" || close || selfclose {
                 continue;
             }
             let inner = &x[s + 1..next - 1];
-            let r = attr(inner, b"r").ok_or(SheetError::Bad)?;
+            let r = attr(inner, b"r").ok_or(Error::Corrupt)?;
             let (row, col) = addr(r)?;
             let kind = attr(inner, b"t");
-            let end = i + find(&x[i..], b"</c>").ok_or(SheetError::Bad)?;
+            let end = i + find(&x[i..], b"</c>").ok_or(Error::Corrupt)?;
             let body = &x[i..end];
             i = end + 4;
             let value: &[u8] = if kind == Some(&b"s"[..]) {
-                let k = num(body_between(body, b"<v>", b"</v>").ok_or(SheetError::Bad)?);
-                shared(&sst[..sn], k).ok_or(SheetError::Bad)?
+                let k = num(body_between(body, b"<v>", b"</v>").ok_or(Error::Corrupt)?);
+                shared(&sst[..sn], k).ok_or(Error::Corrupt)?
             } else if kind == Some(&b"inlineStr"[..]) {
                 body_between(body, b"<t", b"</t>").map(after_gt).unwrap_or(b"")
             } else {
@@ -250,9 +260,10 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
             };
             let mut tmp = [0u8; CELL_MAX * 2];
             let mut o = 0;
-            text(value, &mut tmp, &mut o).ok_or(SheetError::TooLong)?;
-            self.cell_mut(row, col)?.set(&tmp[..o])?;
+            text(value, &mut tmp, &mut o).ok_or(Error::TooLong)?;
+            fresh.cell_mut(row, col)?.set(&tmp[..o])?;
         }
+        *self = fresh;
         Ok(())
     }
 }
@@ -302,18 +313,18 @@ fn attr<'a>(inner: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
 }
 
 /// "B3" -> (riga 2, colonna 1), indici da zero.
-fn addr(r: &[u8]) -> Result<(usize, usize), SheetError> {
-    let split = r.iter().position(|b| b.is_ascii_digit()).ok_or(SheetError::Bad)?;
+fn addr(r: &[u8]) -> Result<(usize, usize), Error> {
+    let split = r.iter().position(|b| b.is_ascii_digit()).ok_or(Error::Corrupt)?;
     let mut col = 0usize;
     for &b in &r[..split] {
         if !b.is_ascii_uppercase() {
-            return Err(SheetError::Bad);
+            return Err(Error::Corrupt);
         }
         col = col * 26 + (b - b'A' + 1) as usize;
     }
     let row = num(&r[split..]);
     if col == 0 || row == 0 {
-        return Err(SheetError::Bad);
+        return Err(Error::Corrupt);
     }
     Ok((row - 1, col - 1))
 }
@@ -352,10 +363,31 @@ mod tests {
     }
 
     #[test]
+    fn csv_errato_lascia_il_foglio() {
+        let mut s: Sheet<2, 2> = Sheet::new();
+        s.load_csv(b"ok,1\n").unwrap();
+        assert_eq!(s.load_csv(b"1,2,3\n"), Err(Error::OutOfGrid));
+        assert_eq!(s.load_csv(b"\"aperta\n"), Err(Error::Corrupt));
+        assert_eq!(s.get(0, 0), b"ok");
+        assert_eq!(s.get(0, 1), b"1");
+    }
+
+    #[test]
     fn fuori_griglia_e_troppo_lungo() {
         let mut s: Sheet<2, 2> = Sheet::new();
-        assert_eq!(s.load_csv(b"1,2,3\n"), Err(SheetError::Full));
-        assert_eq!(s.set(0, 0, &[b'x'; CELL_MAX + 1]), Err(SheetError::TooLong));
+        assert_eq!(s.load_csv(b"1,2,3\n"), Err(Error::OutOfGrid));
+        assert_eq!(s.set(0, 0, &[b'x'; CELL_MAX + 1]), Err(Error::TooLong));
+    }
+
+    #[test]
+    fn xlsx_errato_lascia_il_foglio() {
+        let mut s: Sheet<4, 3> = Sheet::new();
+        s.set(0, 0, b"ok").unwrap();
+        let mut z = [0u8; 256];
+        let n = zip::write(&[(b"xl/worksheets/sheet1.xml", b"<worksheet><sheetData><row><c r=\"A1\">")], &mut z).unwrap();
+        let (mut xml, mut sst) = ([0u8; 256], [0u8; 16]);
+        assert_eq!(s.read_xlsx(&z[..n], &mut xml, &mut sst), Err(Error::Corrupt));
+        assert_eq!(s.get(0, 0), b"ok");
     }
 
     #[test]
@@ -392,6 +424,42 @@ struct Parser<'a, const R: usize, const C: usize> {
     i: usize,
     sh: &'a Sheet<R, C>,
     depth: usize,
+    why: Option<FormulaError>,
+}
+
+/// Motivo per cui una formula non ha valore. Il messaggio è mostrato nella barra formula.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FormulaError {
+    Syntax,
+    DivZero,
+    Cycle,
+    Func,
+    Empty,
+    NotNumber,
+}
+
+impl FormulaError {
+    /// Codice corto mostrato nella cella; il messaggio completo resta nella barra formula.
+    pub fn code(self) -> &'static str {
+        match self {
+            FormulaError::Syntax => "#ERR!",
+            FormulaError::DivZero => "#DIV/0!",
+            FormulaError::Cycle => "#REF!",
+            FormulaError::Func => "#NAME?",
+            FormulaError::Empty | FormulaError::NotNumber => "#VALUE!",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            FormulaError::Syntax => "Formula non valida: controlla parentesi e operatori",
+            FormulaError::DivZero => "Divisione per zero",
+            FormulaError::Cycle => "Riferimento circolare",
+            FormulaError::Func => "Funzione sconosciuta: si usano SUM, AVERAGE, MIN, MAX, COUNT, IF",
+            FormulaError::Empty => "Il riferimento punta a una cella vuota",
+            FormulaError::NotNumber => "Il riferimento non contiene un numero",
+        }
+    }
 }
 
 impl<const R: usize, const C: usize> Parser<'_, R, C> {
@@ -425,6 +493,7 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
                 v *= r;
             } else {
                 if r == 0.0 {
+                    self.why = Some(FormulaError::DivZero);
                     return None;
                 }
                 v /= r;
@@ -478,29 +547,79 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
         }
         let word = &self.s[s..self.i];
         if self.s.get(self.i) == Some(&b'(') {
-            if word != b"SUM" {
+            self.i += 1;
+            if word == b"IF" {
+                return self.if_fn();
+            }
+            if !matches!(word, b"SUM" | b"AVERAGE" | b"MIN" | b"MAX" | b"COUNT") {
+                self.why = Some(FormulaError::Func);
                 return None;
             }
-            self.i += 1;
             let a = self.cell_ref()?;
             (self.s.get(self.i) == Some(&b':')).then_some(())?;
             self.i += 1;
             let b = self.cell_ref()?;
             (self.s.get(self.i) == Some(&b')')).then_some(())?;
             self.i += 1;
-            let mut sum = 0.0;
+            let (mut sum, mut n, mut lo, mut hi) = (0.0, 0usize, f64::MAX, f64::MIN);
             for r in a.0.min(b.0)..=a.0.max(b.0) {
                 for c in a.1.min(b.1)..=a.1.max(b.1) {
                     if let Some(v) = self.sh.value_at(r, c, self.depth + 1) {
                         sum += v;
+                        n += 1;
+                        lo = lo.min(v);
+                        hi = hi.max(v);
                     }
                 }
             }
-            return Some(sum);
+            return match word {
+                b"SUM" => Some(sum),
+                b"COUNT" => Some(n as f64),
+                b"AVERAGE" if n == 0 => {
+                    self.why = Some(FormulaError::DivZero);
+                    None
+                }
+                b"AVERAGE" => Some(sum / n as f64),
+                b"MIN" => Some(if n == 0 { 0.0 } else { lo }),
+                _ => Some(if n == 0 { 0.0 } else { hi }),
+            };
         }
         self.i = s;
         let (r, c) = self.cell_ref()?;
-        self.sh.value_at(r, c, self.depth + 1)
+        match self.sh.eval_at(r, c, self.depth + 1) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.why.get_or_insert(e);
+                None
+            }
+        }
+    }
+
+    /// `IF(a [op] b, vero, falso)` con op `<`, `>` o `=`. Il `(` è già consumato.
+    fn if_fn(&mut self) -> Option<f64> {
+        let left = self.expr()?;
+        let op = self.peek();
+        let cond = match op {
+            Some(b'<' | b'>' | b'=') => {
+                self.i += 1;
+                let right = self.expr()?;
+                match op {
+                    Some(b'<') => left < right,
+                    Some(b'>') => left > right,
+                    _ => left == right,
+                }
+            }
+            _ => left != 0.0,
+        };
+        (self.peek()? == b',').then_some(())?;
+        self.i += 1;
+        let yes = self.expr()?;
+        (self.peek()? == b',').then_some(())?;
+        self.i += 1;
+        let no = self.expr()?;
+        (self.peek()? == b')').then_some(())?;
+        self.i += 1;
+        Some(if cond { yes } else { no })
     }
 
     fn cell_ref(&mut self) -> Option<(usize, usize)> {
@@ -519,21 +638,91 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         self.value_at(r, c, 0)
     }
 
+    /// Errore di una formula. `None` se la cella non è una formula o la formula vale.
+    pub fn error(&self, r: usize, c: usize) -> Option<FormulaError> {
+        if self.get(r, c).first() != Some(&b'=') {
+            return None;
+        }
+        self.eval_at(r, c, 0).err()
+    }
+
+    /// Testo breve della cella in caso di errore (es. `#DIV/0!`), `None` se la cella mostra il valore.
+    pub fn short(&self, r: usize, c: usize) -> Option<&'static str> {
+        self.error(r, c).map(FormulaError::code)
+    }
+
+    /// Testo della barra formula: indirizzo, contenuto e, se la formula non vale, il messaggio.
+    pub fn bar(&self, r: usize, c: usize, out: &mut [u8]) -> Result<usize, Error> {
+        let mut a = [0u8; 32];
+        let an = address(r, c, &mut a);
+        let mut o = 0;
+        put(out, &mut o, &a[..an])?;
+        put(out, &mut o, b"  ")?;
+        put(out, &mut o, self.get(r, c))?;
+        if let Some(e) = self.error(r, c) {
+            put(out, &mut o, b"  |  ")?;
+            put(out, &mut o, e.message().as_bytes())?;
+        }
+        Ok(o)
+    }
+
     fn value_at(&self, r: usize, c: usize, depth: usize) -> Option<f64> {
+        self.eval_at(r, c, depth).ok()
+    }
+
+    fn eval_at(&self, r: usize, c: usize, depth: usize) -> Result<f64, FormulaError> {
         if depth > 16 {
-            return None; // riferimenti circolari
+            return Err(FormulaError::Cycle); // riferimenti circolari
         }
         let t = self.get(r, c);
         if t.first() == Some(&b'=') {
-            let mut p = Parser { s: &t[1..], i: 0, sh: self, depth };
-            let v = p.expr()?;
+            let mut p = Parser { s: &t[1..], i: 0, sh: self, depth, why: None };
+            let v = p.expr().ok_or(p.why.unwrap_or(FormulaError::Syntax))?;
             p.ws();
-            return (p.i == p.s.len()).then_some(v);
+            return if p.i == p.s.len() { Ok(v) } else { Err(FormulaError::Syntax) };
         }
-        let mut p = Parser { s: t, i: 0, sh: self, depth };
-        let v = p.number()?;
-        (p.i == t.len() && !t.is_empty()).then_some(v)
+        if t.is_empty() {
+            return Err(FormulaError::Empty);
+        }
+        let mut p = Parser { s: t, i: 0, sh: self, depth, why: None };
+        let v = p.number().ok_or(FormulaError::NotNumber)?;
+        if p.i == t.len() {
+            Ok(v)
+        } else {
+            Err(FormulaError::NotNumber)
+        }
     }
+}
+
+/// "B3" per (riga 2, colonna 1), indici da zero. Colonne A, ..., Z, AA, ...
+fn address(r: usize, c: usize, buf: &mut [u8; 32]) -> usize {
+    let mut col = [0u8; 16];
+    let mut n = 0;
+    let mut v = c + 1;
+    while v > 0 {
+        v -= 1;
+        col[n] = b'A' + (v % 26) as u8;
+        v /= 26;
+        n += 1;
+    }
+    let mut o = 0;
+    for i in (0..n).rev() {
+        buf[o] = col[i];
+        o += 1;
+    }
+    let mut digits = [0u8; 16];
+    for &d in fmt_num(r + 1, &mut digits) {
+        buf[o] = d;
+        o += 1;
+    }
+    o
+}
+
+fn put(out: &mut [u8], o: &mut usize, s: &[u8]) -> Result<(), Error> {
+    let end = *o + s.len();
+    out.get_mut(*o..end).ok_or(Error::BufferTooSmall)?.copy_from_slice(s);
+    *o = end;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -553,5 +742,85 @@ mod formule {
         assert_eq!(s.value(3, 0), Some(13.0));
         assert_eq!(s.value(4, 0), None);
         assert_eq!(s.value(5, 0), None);
+    }
+
+    #[test]
+    fn funzioni_su_intervallo_e_if() {
+        let mut s: Sheet<8, 4> = Sheet::new();
+        s.set(0, 0, b"2").unwrap();
+        s.set(1, 0, b"8").unwrap();
+        s.set(2, 0, b"5").unwrap();
+        s.set(3, 0, b"=AVERAGE(A1:A3)").unwrap();
+        s.set(4, 0, b"=MIN(A1:A3)").unwrap();
+        s.set(5, 0, b"=MAX(A1:A3)").unwrap();
+        s.set(6, 0, b"=COUNT(A1:A3)").unwrap();
+        s.set(7, 0, b"=IF(A2>A1,A1*10,0)").unwrap();
+        s.set(0, 1, b"=IF(A1=3,1,2)").unwrap();
+        assert_eq!(s.value(3, 0), Some(5.0));
+        assert_eq!(s.value(4, 0), Some(2.0));
+        assert_eq!(s.value(5, 0), Some(8.0));
+        assert_eq!(s.value(6, 0), Some(3.0));
+        assert_eq!(s.value(7, 0), Some(20.0));
+        assert_eq!(s.value(0, 1), Some(2.0));
+    }
+
+    #[test]
+    fn errore_per_ogni_formula() {
+        let mut s: Sheet<7, 4> = Sheet::new();
+        s.set(0, 0, b"2").unwrap();
+        s.set(1, 0, b"=A1/0").unwrap();
+        s.set(2, 0, b"=A1+").unwrap();
+        s.set(3, 0, b"=FOO(A1)").unwrap();
+        s.set(4, 0, b"=A6").unwrap(); // A6 vuota
+        s.set(6, 0, b"=A7").unwrap(); // riferimento a sé stessa
+        s.set(0, 1, b"ciao").unwrap();
+        s.set(1, 1, b"=B1").unwrap();
+        s.set(2, 1, b"=A1").unwrap();
+        assert_eq!(s.error(1, 0), Some(FormulaError::DivZero));
+        assert_eq!(s.error(2, 0), Some(FormulaError::Syntax));
+        assert_eq!(s.error(3, 0), Some(FormulaError::Func));
+        assert_eq!(s.error(4, 0), Some(FormulaError::Empty));
+        assert_eq!(s.error(6, 0), Some(FormulaError::Cycle));
+        assert_eq!(s.error(1, 1), Some(FormulaError::NotNumber));
+        assert_eq!(s.error(2, 1), None);
+        assert_eq!(s.error(0, 0), None);
+        assert_eq!(s.value(1, 0), None);
+    }
+
+    #[test]
+    fn barra_formula_con_messaggio() {
+        let mut s: Sheet<6, 4> = Sheet::new();
+        s.set(0, 0, b"2").unwrap();
+        s.set(1, 0, b"=A1/0").unwrap();
+        let mut out = [0u8; 64];
+        let n = s.bar(1, 0, &mut out).unwrap();
+        assert_eq!(&out[..n], "A2  =A1/0  |  Divisione per zero".as_bytes());
+        let n = s.bar(0, 0, &mut out).unwrap();
+        assert_eq!(&out[..n], b"A1  2");
+        let n = s.bar(4, 1, &mut out).unwrap();
+        assert_eq!(&out[..n], b"B5  ");
+        assert_eq!(s.bar(1, 0, &mut [0u8; 4]), Err(Error::BufferTooSmall));
+    }
+
+    #[test]
+    fn cella_errore_breve_barra_completa() {
+        // B3 = B2/0: la cella mostra #DIV/0!, la barra formula il messaggio completo.
+        let mut s: Sheet<4, 3> = Sheet::new();
+        s.set(1, 1, b"450").unwrap();
+        s.set(2, 1, b"=B2/0").unwrap();
+        assert_eq!(s.short(2, 1), Some("#DIV/0!"));
+        assert_eq!(s.short(1, 1), None);
+        let mut out = [0u8; 64];
+        let n = s.bar(2, 1, &mut out).unwrap();
+        assert_eq!(&out[..n], "B3  =B2/0  |  Divisione per zero".as_bytes());
+    }
+
+    #[test]
+    fn indirizzo_colonne_doppie() {
+        let mut b = [0u8; 32];
+        let n = address(0, 25, &mut b);
+        assert_eq!(&b[..n], b"Z1");
+        let n = address(9, 26, &mut b);
+        assert_eq!(&b[..n], b"AA10");
     }
 }
