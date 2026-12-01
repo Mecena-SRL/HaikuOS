@@ -137,6 +137,11 @@ impl Thumbs {
         }
         let (w, h) = (w.clamp(1, 2400), h.clamp(1, 1600));
         self.map.entry((id, w, h, t)).or_insert_with(|| match fs.get(id).map(|n| &n.kind) {
+            Some(Kind::Image { cap, .. }) if *cap > 0 => fs.captures.get(*cap as usize - 1).map(|b| b.downscale(w, h)).unwrap_or_default(),
+            Some(Kind::Video { cap, frames, .. }) if *cap > 0 => {
+                let k = (*cap as usize - 1) + (t / 16).max(0) as usize % (*frames).max(1) as usize;
+                fs.captures.get(k).map(|b| b.downscale(w, h)).unwrap_or_default()
+            }
             Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
             Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
@@ -156,6 +161,7 @@ impl Thumbs {
 pub fn aspect(fs: &Fs, id: Id) -> (i32, i32) {
     match fs.get(id).map(|n| &n.kind) {
         Some(Kind::Image { w, h, .. }) => (*w as i32, *h as i32),
+        Some(Kind::Video { cap, .. }) if *cap > 0 => fs.captures.get(*cap as usize - 1).map_or((16, 9), |b| (b.w, b.h)),
         Some(Kind::Video { .. }) => (16, 9),
         _ => (1, 1),
     }

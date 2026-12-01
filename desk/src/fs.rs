@@ -11,9 +11,11 @@ pub const ROOT: Id = 0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Folder,
-    Image { scene: Scene, seed: u32, w: u32, h: u32 },
+    /// `cap` > 0: istantanea dello schermo (`Fs::captures[cap - 1]`), altrimenti foto generata.
+    Image { scene: Scene, seed: u32, w: u32, h: u32, cap: u32 },
     Audio { title: String, artist: String, album: String, secs: u32, seed: u32 },
-    Video { scene: Scene, seed: u32, secs: u32 },
+    /// `cap` > 0: registrazione dello schermo, `frames` fotogrammi da `Fs::captures[cap - 1]`.
+    Video { scene: Scene, seed: u32, secs: u32, cap: u32, frames: u32 },
     Text(String),
     Code(String),
     Doc,
@@ -84,6 +86,8 @@ pub struct Fs {
     pub movies: Id,
     pub apps: Id,
     pub trash: Id,
+    /// Istantanee e fotogrammi delle registrazioni dello schermo.
+    pub captures: Vec<crate::paint::Bitmap>,
     /// Ultimi file aperti (più recenti in fondo).
     pub recents: Vec<Id>,
     /// Contatore di modifiche: le viste lo confrontano per aggiornarsi.
@@ -175,7 +179,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), gen: 0 }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), gen: 0 }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -218,7 +222,7 @@ impl Fs {
             let parent = if i % 3 == 0 { viaggi } else { fs.pictures };
             let name = alloc::format!("{} {}.jpg", n, i + 1);
             let t = now - (i * 4 + (i % 5) * 13) * 1440 - i * 77;
-            let id = fs.add(parent, &name, Kind::Image { scene: sc, seed: i, w: 4032, h: 3024 }, 2_100_000 + (i as u64 * 173_311) % 2_400_000, t);
+            let id = fs.add(parent, &name, Kind::Image { scene: sc, seed: i, w: 4032, h: 3024, cap: 0 }, 2_100_000 + (i as u64 * 173_311) % 2_400_000, t);
             if i % 7 == 2 {
                 fs.node_mut(id).fav = true;
             }
@@ -255,7 +259,7 @@ impl Fs {
         }
         // Filmati.
         for (i, (n, sc)) in [("Onde", Scene::Beach), ("Aurora boreale", Scene::Aurora), ("Tramonto sul mare", Scene::Sunset), ("Città che dorme", Scene::City)].iter().enumerate() {
-            fs.add(fs.movies, &alloc::format!("{}.mp4", n), Kind::Video { scene: *sc, seed: i as u32, secs: 45 + i as u32 * 30 }, 24_000_000 + i as u64 * 9_000_000, now - (9 + i as u32 * 6) * 1440);
+            fs.add(fs.movies, &alloc::format!("{}.mp4", n), Kind::Video { scene: *sc, seed: i as u32, secs: 45 + i as u32 * 30, cap: 0, frames: 0 }, 24_000_000 + i as u64 * 9_000_000, now - (9 + i as u32 * 6) * 1440);
         }
         // Documenti.
         let progetti = fs.mk(fs.docs, "Progetti", now - 8 * 1440);
@@ -267,10 +271,10 @@ impl Fs {
         fs.add(progetti, "note.md", Kind::Text("# Note\n\nIl monolite fa solo quattro cose:\nconta, verifica, smista, concede.\n".into()), 92, now - 9 * 1440);
         fs.add(fs.downloads, "haiku-0.4.iso", Kind::Archive, 21_400_000, now - 26 * 60);
         fs.add(fs.downloads, "manuale.pdf", Kind::Doc, 3_400_000, now - 4 * 1440);
-        fs.add(fs.downloads, "foto-gruppo.jpg", Kind::Image { scene: Scene::Flowers, seed: 41, w: 3000, h: 2000 }, 1_900_000, now - 26 * 60);
+        fs.add(fs.downloads, "foto-gruppo.jpg", Kind::Image { scene: Scene::Flowers, seed: 41, w: 3000, h: 2000, cap: 0 }, 1_900_000, now - 26 * 60);
         // Scrivania.
         fs.add(fs.desktop, "Benvenuto.txt", Kind::Text(BENVENUTO.into()), BENVENUTO.len() as u64, now - 60);
-        fs.add(fs.desktop, "Cartolina.jpg", Kind::Image { scene: Scene::Sunset, seed: 3, w: 2400, h: 1600 }, 1_200_000, now - 2 * 60);
+        fs.add(fs.desktop, "Cartolina.jpg", Kind::Image { scene: Scene::Sunset, seed: 3, w: 2400, h: 1600, cap: 0 }, 1_200_000, now - 2 * 60);
         let t = fs.lookup(fs.docs, "Leggimi.txt").unwrap();
         fs.node_mut(t).tags = 1;
         fs.gen = 0;

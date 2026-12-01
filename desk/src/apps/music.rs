@@ -253,7 +253,9 @@ impl App for Music {
             let vr = Rect::new(area.x + (area.w - w) / 2, area.y, w, h);
             p.rrect(vr.inset(-1), 8, rgb(0));
             let d = p.dev(vr);
-            let frame = ((self.pos / 125) % 64) as i32 * 16; // 8 fotogrammi al secondo
+            // Registrazioni dello schermo: 5 fotogrammi al secondo; video generati: 8.
+            let rec = matches!(cx.fs.node(c).kind, Kind::Video { cap, .. } if cap > 0);
+            let frame = if rec { (self.pos / 200) as i32 * 16 } else { ((self.pos / 125) % 64) as i32 * 16 };
             let b = cx.thumbs.frame(cx.fs, c, d.w.min(720), d.h.min(405), frame).clone();
             p.image(&b, vr, 8);
             let (t, _, _) = meta(cx.fs, c);

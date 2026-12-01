@@ -64,6 +64,28 @@ pub enum Overlay {
     Lock,
     /// Menu delle applicazioni a categorie (KDE Kickoff).
     Launcher,
+    /// Istantanea o registrazione: selezione, finestra o barra (Cmd+Maiusc+4/5).
+    Capture,
+    /// Anteprima rapida (Spazio), pannello sopra le finestre.
+    QuickLook,
+}
+
+/// Modo della barra Istantanea (Cmd+Maiusc+5).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CapMode {
+    Full,
+    Window,
+    Area,
+    RecFull,
+    RecArea,
+}
+
+/// Registrazione dello schermo in corso: fotogrammi ridotti a 5 al secondo.
+pub struct Recording {
+    pub area: Rect,
+    pub frames: Vec<Bitmap>,
+    pub last: u32,
+    pub t0: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +199,16 @@ pub struct Desk {
     pub lp: Vec<LpItem>,
     pub lp_open: Option<usize>,
     lp_rename: Option<ui::TextField>,
+    pub cap_mode: CapMode,
+    pub cap_bar: bool,
+    pub cap_sel: Option<Rect>,
+    cap_drag: Option<(i32, i32)>,
+    pending_cap: Option<(Rect, bool)>,
+    pub rec: Option<Recording>,
+    cap_thumb: Option<(Id, u32)>,
+    cap_flash: Option<u32>,
+    /// File mostrato dall'anteprima rapida.
+    pub ql: Option<Id>,
     pub notifs: Vec<Notif>,
     toasts: Vec<(Notif, u32)>,
     menu_items: Vec<MenuItem>,
@@ -284,6 +316,15 @@ impl Desk {
             lp: ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).map(LpItem::App).collect(),
             lp_open: None,
             lp_rename: None,
+            cap_mode: CapMode::Area,
+            cap_bar: false,
+            cap_sel: None,
+            cap_drag: None,
+            pending_cap: None,
+            rec: None,
+            cap_thumb: None,
+            cap_flash: None,
+            ql: None,
             notifs: Vec::new(),
             toasts: Vec::new(),
             menu_items: Vec::new(),
@@ -714,9 +755,7 @@ impl Desk {
                 Req::Launch(k) => {
                     self.open(k, None);
                 }
-                Req::QuickLook(f) => {
-                    self.open(AppKind::Preview, Some(f));
-                }
+                Req::QuickLook(f) => self.quick_look(Some(f)),
                 Req::Notify { app, title, body } => self.notify(app, &title, &body),
                 Req::CloseMe => {
                     if let Some(i) = self.top_index() {
@@ -794,10 +833,25 @@ impl Desk {
         }
         self.process_reqs();
         let _ = dt;
+        if let Some(t0) = self.cap_flash {
+            if now.wrapping_sub(t0) > 400 {
+                self.cap_flash = None;
+            }
+            busy = true;
+        }
+        if let Some((_, t0)) = self.cap_thumb {
+            if now.wrapping_sub(t0) > 5000 {
+                self.cap_thumb = None;
+                busy = true;
+            }
+        }
+        if self.overlay == Overlay::QuickLook && self.ql.map_or(false, |f| matches!(self.fs.get(f).map(|n| &n.kind), Some(Kind::Video { .. }))) {
+            busy = true;
+        }
         if busy || any {
             self.scene_ok = false;
         }
-        !self.scene_ok
+        !self.scene_ok || self.rec.is_some()
     }
 
     // ---------------------------------------------------------------- dock
@@ -1240,6 +1294,15 @@ impl Desk {
                 self.launchpad_press(x, y);
                 return;
             }
+            Overlay::Capture => {
+                self.capture_press(x, y);
+                return;
+            }
+            Overlay::QuickLook => {
+                if self.ql_press(x, y) {
+                    return;
+                }
+            }
             Overlay::Launcher => {
                 if self.launcher_rect().contains(x, y) {
                     self.launcher_click(x, y);
@@ -1291,6 +1354,17 @@ impl Desk {
             self.toasts.clear();
             self.show_overlay(Overlay::Notifications);
             return;
+        }
+        if self.rec.is_some() && self.rec_button().contains(x, y) {
+            self.stop_recording();
+            return;
+        }
+        if let Some((f, _)) = self.cap_thumb {
+            if self.cap_thumb_rect().contains(x, y) {
+                self.cap_thumb = None;
+                self.open_file(f);
+                return;
+            }
         }
         // Barra dei menu.
         if self.bar_visible() && y < self.th.bar_h {
@@ -1473,6 +1547,11 @@ impl Desk {
                 }
             }
             Drag::Slider(k) => self.control_slider(k, x),
+            Drag::None if self.overlay == Overlay::Capture => {
+                if let Some((sx, sy)) = self.cap_drag {
+                    self.cap_sel = Some(Rect::new(sx.min(x), sy.min(y), (x - sx).abs(), (y - sy).abs()));
+                }
+            }
             Drag::Dock { k, x: sx, y: sy, moving } => {
                 if !moving && ((x - sx).abs() > 6 || (y - sy).abs() > 6) {
                     self.drag = Drag::Dock { k, x: sx, y: sy, moving: true };
@@ -1490,6 +1569,15 @@ impl Desk {
     fn release(&mut self, x: i32, y: i32) {
         self.left = false;
         self.scene_ok = false;
+        if self.overlay == Overlay::Capture && self.cap_drag.take().is_some() {
+            // Senza barra (Cmd+Maiusc+4): al rilascio si cattura subito la selezione.
+            if !self.cap_bar {
+                if let Some(r) = self.cap_sel.filter(|r| r.w > 4 && r.h > 4) {
+                    self.capture_now(r, false);
+                }
+            }
+            return;
+        }
         match self.drag {
             Drag::Move { id, .. } => {
                 if let Some(p) = self.snap_preview.take() {
@@ -1655,6 +1743,60 @@ impl Desk {
             return;
         }
         let cmd = m.cmd();
+        // Istantanee e registrazione (Cmd+Maiusc+3/4/5, come su Mac; tastiera italiana: £ $ %).
+        if cmd && m.shift {
+            if let Key::Char(c) = k {
+                match c {
+                    '3' | '£' | '#' => return self.capture_now(Rect::new(0, 0, self.w, self.h), false),
+                    '4' | '$' => return self.start_capture(CapMode::Area, false),
+                    '5' | '%' => return self.start_capture(CapMode::Area, true),
+                    'q' | 'Q' => return self.lock(),
+                    _ => {}
+                }
+            }
+        }
+        if self.overlay == Overlay::Capture {
+            return self.capture_key(k);
+        }
+        if self.overlay == Overlay::QuickLook {
+            return self.ql_key(k, m);
+        }
+        if k == Key::Esc && m.ctrl && m.sup && self.rec.is_some() {
+            return self.stop_recording();
+        }
+        if cmd && m.alt {
+            match k {
+                Key::Char('d') => {
+                    self.cfg.dock_hide = if self.cfg.dock_hide == DockHide::Auto { DockHide::Fullscreen } else { DockHide::Auto };
+                    return;
+                }
+                Key::Char('h') => return self.hide_others(),
+                Key::Esc => return self.force_quit_menu(),
+                Key::Char(' ') => {
+                    let id = self.open(AppKind::Files, None);
+                    let _ = id;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if cmd && !m.alt && !m.shift && matches!(k, Key::Char('<') | Key::Char('\\') | Key::Char('ò') | Key::Char('`')) {
+            return self.cycle_app_windows();
+        }
+        if k == Key::F(11) {
+            return self.dock_click(DockItem::ShowDesk);
+        }
+        if cmd && !m.alt && k == Key::Char('h') {
+            if let Some(a) = self.active_app() {
+                return self.hide_app(a);
+            }
+        }
+        // Spazio sulla scrivania: anteprima rapida dell'icona scelta.
+        if k == Key::Char(' ') && !cmd && self.overlay == Overlay::None && self.top_index().is_none() {
+            if let Some(f) = self.desk_sel {
+                return self.quick_look(Some(f));
+            }
+        }
         // Scorciatoie globali.
         match (k, cmd) {
             (Key::Char(' '), true) if !m.shift => return self.show_overlay(Overlay::Spotlight),
@@ -1677,7 +1819,8 @@ impl Desk {
                 self.expose = self.active_app();
                 return self.show_overlay(Overlay::Mission);
             }
-            (Key::F(4), _) => return self.show_overlay(Overlay::Launchpad),
+            // F4: Launchpad (Mac); nel File apre il terminale integrato (Dolphin).
+            (Key::F(4), _) if self.active_app() != Some(AppKind::Files) || self.overlay != Overlay::None => return self.show_overlay(Overlay::Launchpad),
             (Key::Left, _) if m.ctrl && !m.alt && self.overlay == Overlay::None => {
                 if self.space > 0 {
                     self.go_space(self.space - 1);
@@ -2204,6 +2347,12 @@ impl Desk {
             }
             922 => self.show_overlay(Overlay::Mission),
             923 => {}
+            980..=999 => {
+                let apps = self.switch_apps();
+                if let Some(&a) = apps.get((id - 980) as usize) {
+                    self.quit(a);
+                }
+            }
             950 => {
                 if let Some(o) = self.menu_owner.or(top) {
                     self.close(o);
@@ -3015,8 +3164,11 @@ impl Desk {
             Overlay::Notifications => self.paint_notifications(p),
             Overlay::Switcher => self.paint_switcher(p),
             Overlay::Launcher => self.paint_launcher(p),
+            Overlay::Capture => self.paint_capture(p),
+            Overlay::QuickLook => self.paint_quicklook(p),
             _ => {}
         }
+        self.paint_capture_feedback(p);
         if self.brightness < 1000 {
             let a = ((1000 - self.brightness) * 200 / 1000) as u8;
             let full = Rect::new(0, 0, self.w, self.h);
@@ -4375,6 +4527,7 @@ impl Desk {
             }
             damage = r;
         }
+        self.capture_from_scene();
         let pr = self.draw_pointer(out, stride);
         self.cursor_drawn = pr;
         damage.union(&pr)
@@ -4700,4 +4853,469 @@ pub fn splash(buf: &mut [u32], w: i32, h: i32, stride: usize, scale: i32, pct: i
     let br = Rect::new(lw / 2 - bw / 2, lr.b() + k / 2, bw, 4);
     p.rrect(br, 2, rgba(0xFFFFFF, 50));
     p.rrect(Rect::new(br.x, br.y, bw * pct.clamp(0, 100) / 100, 4), 2, rgb(0xF4EFE6));
+}
+
+// ======================================================================= istantanee e anteprima
+impl Desk {
+    /// Anteprima rapida (Spazio): pannello sopra le finestre; None la chiude.
+    pub fn quick_look(&mut self, f: Option<Id>) {
+        match f.filter(|&f| self.fs.exists(f)) {
+            Some(f) if !(self.overlay == Overlay::QuickLook && self.ql == Some(f)) => {
+                self.ql = Some(f);
+                self.overlay = Overlay::QuickLook;
+                self.overlay_t0 = self.now;
+            }
+            _ => {
+                self.ql = None;
+                if self.overlay == Overlay::QuickLook {
+                    self.overlay = Overlay::None;
+                }
+            }
+        }
+        self.scene_ok = false;
+    }
+
+    fn ql_rect(&self) -> Rect {
+        let w = (self.w * 62 / 100).max(260);
+        let h = (self.h * 70 / 100).max(180);
+        Rect::new((self.w - w) / 2, (self.h - h) / 2 + self.th.bar_h / 2, w, h)
+    }
+
+    fn ql_key(&mut self, k: Key, m: Mods) {
+        match k {
+            Key::Char(' ') | Key::Esc => self.quick_look(None),
+            Key::Enter => {
+                if let Some(f) = self.ql {
+                    self.quick_look(None);
+                    self.open(AppKind::Preview, Some(f));
+                }
+            }
+            Key::Char('y') if m.cmd() => self.quick_look(None),
+            _ => {
+                // Le frecce scorrono la selezione dell'app sotto (File) e l'anteprima la segue.
+                if let Some(i) = self.top_index() {
+                    let used = {
+                        let mut cx = ctx!(self);
+                        self.wins[i].app.key(&mut cx, k, m)
+                    };
+                    self.reqs.retain(|r| !matches!(r, Req::QuickLook(_)));
+                    if used {
+                        if let Some(f) = self.wins[i].app.selected() {
+                            self.ql = Some(f);
+                        }
+                    }
+                }
+            }
+        }
+        self.scene_ok = false;
+    }
+
+    /// Clic nell'anteprima rapida. False se il clic è fuori (prosegue sotto e la chiude).
+    fn ql_press(&mut self, x: i32, y: i32) -> bool {
+        let r = self.ql_rect();
+        if !r.contains(x, y) {
+            self.quick_look(None);
+            return false;
+        }
+        if Rect::new(r.x + 10, r.y + 8, 16, 16).inset(-4).contains(x, y) {
+            self.quick_look(None);
+        } else if Rect::new(r.r() - 170, r.y + 6, 160, 24).contains(x, y) {
+            if let Some(f) = self.ql {
+                self.quick_look(None);
+                self.open(AppKind::Preview, Some(f));
+            }
+        }
+        true
+    }
+
+    fn paint_quicklook(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let Some(f) = self.ql.filter(|&f| self.fs.exists(f)) else { return };
+        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 200).min(1024) as i32, self.cfg.spring);
+        let r0 = self.ql_rect();
+        let k = 900 + t * 100 / 1024;
+        let r = Rect::new(r0.cx() - r0.w * k / 2000, r0.cy() - r0.h * k / 2000, r0.w * k / 1000, r0.h * k / 1000);
+        let old = p.opacity;
+        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
+        p.shadow(r, 12, 40, 14, rgba(0, 140));
+        p.frost(r, 12, if th.dark { rgba(0x222225, 225) } else { rgba(0xF4F4F6, 225) });
+        p.stroke(r, 12, 1, th.glass_border);
+        let n = self.fs.node(f).clone();
+        // Barra: chiudi, nome, «Apri con Anteprima».
+        p.circle(r.x + 18, r.y + 16, 6, th.red);
+        draw_sym(p, &mut self.icons, Sym::Close, Rect::new(r.x + 14, r.y + 12, 8, 8), rgba(0, 150));
+        p.text_center(Rect::new(r.x + 40, r.y + 4, r.w - 220, 24), th.fs, &n.name, th.text, Weight::Bold);
+        let br = Rect::new(r.r() - 170, r.y + 6, 160, 22);
+        p.rrect(br, 6, th.sel_soft);
+        p.text_center(br, th.fs_small, "Apri con Anteprima", th.text, Weight::Medium);
+        let body = Rect::new(r.x + 14, r.y + 36, r.w - 28, r.h - 50);
+        match &n.kind {
+            Kind::Image { .. } | Kind::Video { .. } => {
+                let (aw, ah) = aspect(&self.fs, f);
+                let s = (body.w * 1024 / aw.max(1)).min(body.h * 1024 / ah.max(1));
+                let ir = body.centered(aw * s / 1024, ah * s / 1024);
+                let d = p.dev(ir);
+                // I video si muovono nell'anteprima.
+                let frame = if matches!(n.kind, Kind::Video { .. }) { (self.now / 200) as i32 * 16 } else { 0 };
+                let b = self.thumbs.frame(&self.fs, f, d.w.clamp(1, 1600), d.h.clamp(1, 1000), frame).clone();
+                p.image(&b, ir, 4);
+            }
+            Kind::Text(t) | Kind::Code(t) => {
+                let page = Rect::new(body.cx() - body.w.min(640) / 2, body.y, body.w.min(640), body.h);
+                p.fill(page, rgb(0xFFFFFF));
+                let oc = p.clip_to(page.inset(20));
+                let face = if matches!(n.kind, Kind::Code(_)) { crate::text::Face::Mono } else { crate::text::Face::Ui };
+                for (i, l) in t.lines().enumerate() {
+                    p.text_ex(page.x + 24, page.y + 22 + i as i32 * (th.fs + 6), th.fs, l, rgb(0x1D1D1F), face, Weight::Regular);
+                }
+                p.restore(oc);
+            }
+            Kind::Audio { title, artist, album, secs, .. } => {
+                let s = body.h.min(body.w / 2) * 7 / 10;
+                let ar = Rect::new(body.x + body.w / 6, body.cy() - s / 2, s, s);
+                let d = p.dev(ar);
+                let b = self.thumbs.get(&self.fs, f, d.w, d.h).clone();
+                p.shadow(ar, 8, 16, 6, rgba(0, 90));
+                p.image(&b, ar, 8);
+                let tx = ar.r() + 30;
+                p.text_b(tx, ar.y + 10, th.fs_title * 3 / 2, title, th.text);
+                p.text(tx, ar.y + 20 + th.fs_title * 2, th.fs, artist, th.text2);
+                p.text(tx, ar.y + 30 + th.fs_title * 2 + th.fs, th.fs, album, th.text2);
+                p.text(tx, ar.y + 40 + th.fs_title * 2 + th.fs * 2, th.fs_small, &format!("{}:{:02}", secs / 60, secs % 60), th.text3);
+            }
+            _ => {
+                let s = body.h.min(160);
+                draw_app(p, &mut self.icons, file_icon(&n.kind, &n.name), Rect::new(body.cx() - s / 2, body.cy() - s * 3 / 4, s, s));
+                let info = if n.is_dir() { format!("Cartella — {} elementi", self.fs.count(f)) } else { format!("{} — {}", n.type_name(), crate::fs::human_size(n.size)) };
+                p.text_center(Rect::new(body.x, body.cy() + s / 3, body.w, th.fs + 8), th.fs, &info, th.text2, Weight::Regular);
+            }
+        }
+        p.opacity = old;
+    }
+
+    // ------------------------------------------------------------------ istantanee
+
+    /// Cmd+Maiusc+4 (selezione) o Cmd+Maiusc+5 (barra con cattura e registrazione).
+    pub fn start_capture(&mut self, mode: CapMode, bar: bool) {
+        self.overlay = Overlay::Capture;
+        self.cap_mode = mode;
+        self.cap_bar = bar;
+        self.cap_sel = if bar { Some(Rect::new(self.w / 4, self.h / 4, self.w / 2, self.h / 2)) } else { None };
+        self.cap_drag = None;
+        self.scene_ok = false;
+    }
+
+    /// Chiede un'istantanea (o l'avvio di una registrazione) della zona `r`, presa dal prossimo fotogramma.
+    pub fn capture_now(&mut self, r: Rect, record: bool) {
+        self.overlay = Overlay::None;
+        self.pending_cap = Some((r.intersect(&Rect::new(0, 0, self.w, self.h)), record));
+        self.scene_ok = false;
+    }
+
+    fn capture_toolbar(&self) -> Vec<(Rect, u8)> {
+        let bw = 34;
+        let n = 9;
+        let w = n * bw + 120;
+        let x0 = (self.w - w) / 2;
+        let y = self.h - 96.min(self.h / 4);
+        let mut v = Vec::new();
+        for i in 0..7 {
+            let gap = if i >= 3 { 14 } else { 0 } + if i >= 5 { 14 } else { 0 };
+            v.push((Rect::new(x0 + 10 + i * bw + gap, y + 8, bw - 4, bw - 4), i as u8));
+        }
+        v.push((Rect::new(x0 + w - 100, y + 9, 90, bw - 6), 10));
+        v
+    }
+
+    fn capture_bar_rect(&self) -> Rect {
+        let t = self.capture_toolbar();
+        let a = t[0].0;
+        let b = t.last().unwrap().0;
+        Rect::new(a.x - 10, a.y - 8, b.r() - a.x + 20, a.h + 16)
+    }
+
+    fn capture_press(&mut self, x: i32, y: i32) {
+        if self.cap_bar && self.capture_bar_rect().contains(x, y) {
+            if let Some(&(_, id)) = self.capture_toolbar().iter().find(|(r, _)| r.contains(x, y)) {
+                match id {
+                    0 => self.overlay = Overlay::None,
+                    1 => self.cap_mode = CapMode::Full,
+                    2 => self.cap_mode = CapMode::Window,
+                    3 => self.cap_mode = CapMode::Area,
+                    4 => self.cap_mode = CapMode::RecFull,
+                    5 => self.cap_mode = CapMode::RecArea,
+                    6 => {}
+                    _ => self.capture_commit(),
+                }
+            }
+            return;
+        }
+        match self.cap_mode {
+            CapMode::Window => {
+                if let Some(i) = self.win_at(x, y) {
+                    let f = self.wins[i].frame;
+                    self.capture_now(f, false);
+                }
+            }
+            CapMode::Full | CapMode::RecFull => {
+                if !self.cap_bar {
+                    self.capture_commit();
+                }
+            }
+            _ => {
+                self.cap_drag = Some((x, y));
+                self.cap_sel = Some(Rect::new(x, y, 0, 0));
+            }
+        }
+    }
+
+    fn capture_commit(&mut self) {
+        let full = Rect::new(0, 0, self.w, self.h);
+        match self.cap_mode {
+            CapMode::Full => self.capture_now(full, false),
+            CapMode::RecFull => self.capture_now(full, true),
+            CapMode::Area => self.capture_now(self.cap_sel.unwrap_or(full), false),
+            CapMode::RecArea => self.capture_now(self.cap_sel.unwrap_or(full), true),
+            CapMode::Window => {
+                if let Some(i) = self.top_index() {
+                    let f = self.wins[i].frame;
+                    self.capture_now(f, false);
+                }
+            }
+        }
+    }
+
+    fn capture_key(&mut self, k: Key) {
+        match k {
+            Key::Esc => self.overlay = Overlay::None,
+            // Spazio: dalla selezione alla finestra e ritorno (Mac).
+            Key::Char(' ') => self.cap_mode = if self.cap_mode == CapMode::Window { CapMode::Area } else { CapMode::Window },
+            Key::Enter => self.capture_commit(),
+            _ => {}
+        }
+        self.scene_ok = false;
+    }
+
+    fn now_min(&self) -> u32 {
+        crate::fs::mins_of(self.time.day, self.time.month - 1, self.time.year, self.time.hour, self.time.min)
+    }
+
+    fn stamp(&self) -> String {
+        let t = self.time;
+        format!("{}-{:02}-{:02} alle {:02}.{:02}.{:02}", t.year, t.month, t.day, t.hour, t.min, t.sec)
+    }
+
+    /// Dopo il disegno della scena: salva l'istantanea in attesa e i fotogrammi della registrazione.
+    fn capture_from_scene(&mut self) {
+        let s = self.scale;
+        let dev = |r: Rect| Rect::new(r.x * s / 256, r.y * s / 256, r.w * s / 256, r.h * s / 256);
+        if let Some((r, record)) = self.pending_cap.take() {
+            let d = dev(r).intersect(&Rect::new(0, 0, self.dw, self.dh));
+            if d.is_empty() {
+                return;
+            }
+            if record {
+                self.rec = Some(Recording { area: d, frames: Vec::new(), last: 0, t0: self.now });
+                self.notify(AppKind::Music, "Registrazione dello schermo", "Fai clic sul pulsante rosso nella barra per fermarla");
+            } else {
+                let b = self.crop(d, 0);
+                self.fs.captures.push(b);
+                let cap = self.fs.captures.len() as u32;
+                let name = format!("Istantanea {}.png", self.stamp());
+                let name = self.fs.free_name(self.fs.desktop, &name);
+                let desk = self.fs.desktop;
+                let now = self.now_min();
+                let f = self.fs.add(desk, &name, Kind::Image { scene: crate::art::Scene::Mountains, seed: 0, w: d.w as u32, h: d.h as u32, cap }, (d.w * d.h * 3) as u64 / 2, now);
+                self.cap_thumb = Some((f, self.now));
+                self.cap_flash = Some(self.now);
+                self.scene_ok = false;
+            }
+        }
+        // Registrazione: un fotogramma ogni 200 ms, largo al massimo 640 px.
+        let due = self.rec.as_ref().map_or(false, |r| self.now.wrapping_sub(r.last) >= 200 && r.frames.len() < 600);
+        if due {
+            let area = self.rec.as_ref().unwrap().area;
+            let maxw = 640;
+            let b = self.crop(area, maxw);
+            let r = self.rec.as_mut().unwrap();
+            r.frames.push(b);
+            r.last = self.now;
+        }
+    }
+
+    /// Ritaglio della scena (pixel del dispositivo); `maxw` > 0 riduce la larghezza.
+    fn crop(&self, d: Rect, maxw: i32) -> Bitmap {
+        let mut b = Bitmap::new(d.w, d.h, 0);
+        let dw = self.dw as usize;
+        for y in 0..d.h {
+            let src = (d.y + y) as usize * dw + d.x as usize;
+            b.px[(y * d.w) as usize..((y + 1) * d.w) as usize].copy_from_slice(&self.scene[src..src + d.w as usize]);
+        }
+        if maxw > 0 && d.w > maxw {
+            b.downscale(maxw, d.h * maxw / d.w)
+        } else {
+            b
+        }
+    }
+
+    pub fn stop_recording(&mut self) {
+        let Some(rec) = self.rec.take() else { return };
+        if rec.frames.is_empty() {
+            return;
+        }
+        let first = self.fs.captures.len() as u32 + 1;
+        let n = rec.frames.len() as u32;
+        let (w, h) = (rec.frames[0].w, rec.frames[0].h);
+        self.fs.captures.extend(rec.frames);
+        let name = format!("Registrazione schermo {}.mov", self.stamp());
+        let name = self.fs.free_name(self.fs.desktop, &name);
+        let desk = self.fs.desktop;
+        let now = self.now_min();
+        let secs = (n / 5).max(1);
+        let f = self.fs.add(desk, &name, Kind::Video { scene: crate::art::Scene::City, seed: 0, secs, cap: first, frames: n }, (w * h) as u64 * n as u64 / 10, now);
+        self.cap_thumb = Some((f, self.now));
+        self.scene_ok = false;
+    }
+
+    /// Pulsante rosso di stop nella barra durante la registrazione.
+    pub fn rec_button(&self) -> Rect {
+        let bh = self.th.bar_h;
+        let x = if self.cfg.clock_center { (self.w / 2) - 120 } else { self.w / 2 };
+        Rect::new(x - bh, 0, bh, bh)
+    }
+
+    fn cap_thumb_rect(&self) -> Rect {
+        let w = (self.w / 7).clamp(80, 220);
+        let h = w * 2 / 3;
+        Rect::new(self.w - w - 20, self.h - h - 20 - if self.cfg.dock == DockPos::Floating || self.cfg.dock == DockPos::Bottom { self.cfg.dock_size + 24 } else { 0 }, w, h)
+    }
+
+    fn paint_capture(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let full = Rect::new(0, 0, self.w, self.h);
+        match self.cap_mode {
+            CapMode::Window => {
+                p.fill(full, rgba(0, 40));
+                if let Some(i) = self.win_at(self.mx, self.my) {
+                    let f = self.wins[i].frame;
+                    p.rrect(f, th.radius, rgba(0x4C9AFF, 90));
+                }
+            }
+            CapMode::Area | CapMode::RecArea => {
+                match self.cap_sel.filter(|r| r.w > 0) {
+                    Some(r) => {
+                        // Scurisce fuori dalla selezione.
+                        p.fill(Rect::new(0, 0, self.w, r.y), rgba(0, 90));
+                        p.fill(Rect::new(0, r.b(), self.w, self.h - r.b()), rgba(0, 90));
+                        p.fill(Rect::new(0, r.y, r.x, r.h), rgba(0, 90));
+                        p.fill(Rect::new(r.r(), r.y, self.w - r.r(), r.h), rgba(0, 90));
+                        p.stroke(r, 0, 1, rgb(0xFFFFFF));
+                        let s = format!("{} × {}", r.w * self.scale / 256, r.h * self.scale / 256);
+                        p.text(r.r() + 6, r.b() + 4, th.fs_small, &s, rgb(0xFFFFFF));
+                    }
+                    None => p.fill(full, rgba(0, 30)),
+                }
+                if !self.cap_bar {
+                    // Mirino con le coordinate (Mac).
+                    p.fill(Rect::new(self.mx - 10, self.my, 21, 1), rgb(0xFFFFFF));
+                    p.fill(Rect::new(self.mx, self.my - 10, 1, 21), rgb(0xFFFFFF));
+                    let s = format!("{}  {}", self.mx * self.scale / 256, self.my * self.scale / 256);
+                    p.text(self.mx + 8, self.my + 8, th.fs_small, &s, rgb(0xFFFFFF));
+                }
+            }
+            _ => p.fill(full, rgba(0, 30)),
+        }
+        if self.cap_bar {
+            let br = self.capture_bar_rect();
+            self.panel(p, br, 12);
+            let syms = [Sym::Close, Sym::Display, Sym::Window, Sym::Crop, Sym::Film, Sym::Slideshow, Sym::ChevronDown];
+            for (r, id) in self.capture_toolbar() {
+                if id == 10 {
+                    let rec = matches!(self.cap_mode, CapMode::RecFull | CapMode::RecArea);
+                    ui::button(p, r, if rec { "Registra" } else { "Cattura" }, true, &th);
+                    continue;
+                }
+                let on = match id {
+                    1 => self.cap_mode == CapMode::Full,
+                    2 => self.cap_mode == CapMode::Window,
+                    3 => self.cap_mode == CapMode::Area,
+                    4 => self.cap_mode == CapMode::RecFull,
+                    5 => self.cap_mode == CapMode::RecArea,
+                    _ => false,
+                };
+                if on {
+                    p.rrect(r, 6, th.sel_soft);
+                }
+                draw_sym(p, &mut self.icons, syms[id as usize], r.inset(7), th.text);
+                if id == 4 || id == 5 {
+                    p.circle(r.r() - 6, r.b() - 6, 3, th.red);
+                }
+            }
+        }
+    }
+
+    /// Lampo dopo lo scatto, miniatura in basso a destra e pulsante di stop della registrazione.
+    fn paint_capture_feedback(&mut self, p: &mut Painter) {
+        let th = self.th;
+        if let Some(t0) = self.cap_flash {
+            let a = 255 - (self.now.wrapping_sub(t0).min(400) * 255 / 400);
+            p.fill(Rect::new(0, 0, self.w, self.h), rgba(0xFFFFFF, (a / 2) as u8));
+        }
+        if let Some((f, _)) = self.cap_thumb {
+            if self.fs.exists(f) {
+                let r = self.cap_thumb_rect();
+                let d = p.dev(r);
+                let b = self.thumbs.get(&self.fs, f, d.w, d.h).clone();
+                p.shadow(r, 6, 14, 4, rgba(0, 120));
+                p.rrect(r.inset(-3), 8, rgb(0xFFFFFF));
+                p.image(&b, r, 5);
+            }
+        }
+        if self.rec.is_some() && self.bar_visible() {
+            let r = self.rec_button();
+            p.circle(r.cx(), r.cy(), r.h / 2 - 3, th.red);
+            p.rrect(r.centered(r.h / 3, r.h / 3), 2, rgb(0xFFFFFF));
+        }
+    }
+
+    // ------------------------------------------------------------------ scorciatoie Mac
+
+    fn hide_app(&mut self, a: AppKind) {
+        for w in self.wins.iter_mut().filter(|w| w.app.kind() == a) {
+            w.min = true;
+        }
+        self.scene_ok = false;
+    }
+
+    fn hide_others(&mut self) {
+        let a = self.active_app();
+        for w in self.wins.iter_mut().filter(|w| Some(w.app.kind()) != a) {
+            w.min = true;
+        }
+        self.scene_ok = false;
+    }
+
+    /// Cmd+<: passa alla prossima finestra della stessa app.
+    fn cycle_app_windows(&mut self) {
+        let Some(i) = self.top_index() else { return };
+        let a = self.wins[i].app.kind();
+        if let Some(j) = self.wins.iter().position(|w| w.app.kind() == a && w.space == self.space && !w.min) {
+            if j != i {
+                self.raise(j);
+            }
+        }
+    }
+
+    /// Cmd+Alt+Esc: elenco delle app con «Uscita forzata».
+    fn force_quit_menu(&mut self) {
+        let apps = self.switch_apps();
+        if apps.is_empty() {
+            return;
+        }
+        let mut v: Vec<MenuItem> = vec![MenuItem::new("Uscita forzata dalle applicazioni", "", 0).enabled(false)];
+        for (i, a) in apps.iter().enumerate().take(19) {
+            v.push(MenuItem::new(a.name(), "", 980 + i as u16));
+        }
+        self.open_context(v, self.w / 2 - 120, self.h / 3, None);
+    }
 }
