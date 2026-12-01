@@ -2,7 +2,7 @@
 //!
 //! Dati (`kart`, `track`, `cup` nel formato `.hgame`), fisica arcade in `f32` (accelerazione,
 //! sterzata, derapata con mini-turbo, salti, urti tra kart e rimbalzo sui muri), avversari IA che
-//! seguono la linea dei checkpoint, oggetti (scintilla, olio, razzo, scudo), giri, posizioni,
+//! seguono la linea dei checkpoint, oggetti dalle lanterne (raffica, macchia d'inchiostro, gru di carta, ombrello), giri, posizioni,
 //! tempi, classifica e campionato a punti. Il disegno sta in `racedraw.rs`.
 //!
 //! Pista: una mappa qualsiasi. La superficie viene dal disegno della tile: asfalto/sentiero/
@@ -352,23 +352,23 @@ pub fn surface(art: &str, solid: bool) -> u8 {
 /// Oggetti delle scatole.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Power {
-    /// Turbo istantaneo.
+    /// Raffica: turbo istantaneo.
     Scintilla,
-    /// Macchia d'olio lasciata dietro: chi ci passa gira su sé stesso.
+    /// Macchia d'inchiostro lasciata dietro: chi ci passa gira su sé stesso.
     Olio,
-    /// Razzo che insegue il kart davanti.
+    /// Gru di carta che insegue il kart davanti.
     Razzo,
-    /// Bolla che para un colpo.
+    /// Ombrello di carta che para un colpo.
     Scudo,
 }
 
 impl Power {
     pub fn name(self) -> &'static str {
         match self {
-            Power::Scintilla => "Scintilla",
-            Power::Olio => "Trappola d'olio",
-            Power::Razzo => "Razzo",
-            Power::Scudo => "Scudo",
+            Power::Scintilla => "Raffica",
+            Power::Olio => "Macchia d'inchiostro",
+            Power::Razzo => "Gru di carta",
+            Power::Scudo => "Ombrello",
         }
     }
 }

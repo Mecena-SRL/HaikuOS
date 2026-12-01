@@ -101,7 +101,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_presets",
-        desc: "Aggiunge il database pronto: `database` (classi, abilità, oggetti, nemici, gruppi), `mostri` (elementi, mosse, sfere, 17 creature, allenatori; poi game battle=mostri), `audio` (suoni e canzoni preset), `mascotte` (bibbia delle 10 mascotte di HaikuOS) o `sim` (edifici e unità di strategia/città). Le voci con lo stesso id già presenti non si toccano. / Add a ready-made database (`database` or `mostri`); existing ids are kept.",
+        desc: "Aggiunge il database pronto: `database` (classi, abilità, oggetti, nemici, gruppi), `mostri` (elementi, mosse, cartigli, 18 creature, allenatori; poi game battle=mostri), `audio` (suoni e canzoni preset), `mascotte` (bibbia delle 10 mascotte di HaikuOS) o `sim` (edifici e unità di strategia/città). Le voci con lo stesso id già presenti non si toccano. / Add a ready-made database (`database` or `mostri`); existing ids are kept.",
         schema: r#"{"type":"object","properties":{"what":{"type":"string","enum":["database","mostri","audio","mascotte","sim"],"default":"database"}}}"#,
         run: Run::Edit(add_presets),
     },
@@ -519,8 +519,9 @@ element ID "Name" strong=EL,EL weak=EL [color=#rrggbb]     attacks of ID do x2 t
 skill ID "Name" kind=physical|heal power=N element=EL pp=N [effect=veleno|sonno|brucia chance=%]
     power=0 + effect = status move (chance = accuracy); kind=heal heals power% of max HP
 creature ID "Name" element=EL hp= atk= def= spd= [evolve=ID@LV] learn=SKILL@LV,SKILL@LV catch=1-255 xp=N
-    body=blob|quad|bird|biped|serpe|bug|roccia color=#body,#belly,#eyes parts=corna,ali,coda,fiamma,
-    foglia,pinne,orecchie,spine,antenne,cappello,cresta,guscio,chele [desc="dex text"]
+    body=blob|quad|bird|biped|serpe|bug|roccia|barca|germoglio (or a mascot id, e.g. body=tanpo)
+    color=#body,#belly,#eyes parts=corna,ali,coda,fiamma,foglia,pinne,orecchie,spine,antenne,
+    cappello,cresta,guscio,chele,bordo,vela,striscia [desc="dex text"]
     (drawn from these parameters: a new species is one line)
 trainer ID "Name" team=CREATURE:LV,CREATURE:LV reward=GOLD look=LOOK lose="line when beaten"
 item ID "Name" kind=catch power=10 (20 = double odds) | kind=cure (status) | heal | revive | mana (= PP)
@@ -567,7 +568,7 @@ cup ID "Name" tracks=T1,T2,T3,T4     points per race 15,12,10,8,6,4,2,1
 Command `race CUP|TRACK` runs it from an event/cutscene; when it ends the event continues with
   var posizione = final place (1 = winner) and var punti = points (cup), e.g. `if var posizione == 1`.
   Set before it: `var pilota = N` (1-based index of the kart the player drives, default 1) and
-  `var difficolta = 1|2|3` (50/100/150cc, default 2). The other karts are the AI rivals (up to 8 cars).
+  `var difficolta = 1|2|3` (1 = easy, 2 = normal, 3 = hard; default 2). The other karts are the AI rivals (up to 8 cars).
 Track map: view=mode7, draw the circuit with race tiles, put `start` on the finish line (template `pista`).
   a asfalto (road)  F traguardo (finish line)  > turbo (booster)  J rampa (jump: water/void after it)
   ? scatola (item box)  i ghiaccio (slippery)  e cordolo (kerb)  B barriera (wall, bounces)

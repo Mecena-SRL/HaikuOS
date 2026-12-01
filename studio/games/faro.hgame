@@ -191,7 +191,7 @@ map locanda "Locanda del Gabbiano" kind=edificio parent=villaggio music=villaggi
   |#####+######
   door 5 7 -> villaggio:10,5
   npc 2 2 look=mercante name="Oste" event=oste
-  npc 8 4 look=marinaio name="Viaggiatore" event=viaggiatore
+  npc 8 4 look=tsubi name="Tsubi" event=viaggiatore
 end
 
 map negozio "Bottega" kind=edificio parent=villaggio music=citta
@@ -385,7 +385,11 @@ event oste
 end
 
 event viaggiatore
-  say Viaggiatore "I lupi della foresta odiano il fuoco. Un mago farebbe comodo."
+  say "Tsubi:felice" "Già arrivata! Sono Tsubi, porto la posta da un'isola all'altra."
+  say Tsubi "Un consiglio gratis: i lupi della foresta odiano il fuoco. Un mago farebbe comodo."
+  if sw golem
+    say "Tsubi:felice" "Hai battuto il golem di sale? Lo scrivo in tutte le lettere, fino al Foglio!"
+  end
 end
 
 event bottega

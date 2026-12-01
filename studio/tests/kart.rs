@@ -24,13 +24,36 @@ fn kart_has_no_errors() {
 fn kart_two_cups_with_bot() {
     let p = parse(KART).unwrap();
     let mut g = Play::new(&p);
-    // Introduzione, iscrizione (prima scelta: Rocco, 50cc, Coppa Girasole) e la coppa intera.
+    // Introduzione, iscrizione (prima scelta: Fudino, Brezza, Coppa Pennello) e la coppa intera.
     for s in ["settle", "talk 10 5"] {
         bot::step(&mut g, s).unwrap_or_else(|e| panic!("passo '{s}': {e}\n{}", g.describe()));
     }
-    assert!(g.switch("girasole_ok") || g.switch("cometa_ok"), "{}", g.describe());
+    assert!(g.switch("pennello_ok") || g.switch("lanterna_ok"), "{}", g.describe());
     if !g.won {
         bot::step(&mut g, "talk 10 5").unwrap_or_else(|e| panic!("{e}\n{}", g.describe()));
     }
     assert!(g.won, "{}", g.describe());
+}
+
+/// I piloti sono le mascotte: si disegnano nella posa da kart durante la corsa.
+#[test]
+fn kart_drivers_are_mascots() {
+    use haiku_studio::play::{Key, Mode};
+    let p = parse(KART).unwrap();
+    for k in &p.race.karts {
+        assert!(haiku_studio::mascots::find(&p, &k.look).is_some(), "{} non è una mascotte", k.id);
+    }
+    let mut g = Play::new(&p);
+    for _ in 0..5000 {
+        if matches!(g.mode, Mode::Race(_)) {
+            break;
+        }
+        g.key(Key::Ok);
+        g.tick();
+    }
+    assert!(matches!(g.mode, Mode::Race(_)), "{}", g.describe());
+    bot::step(&mut g, "drive 400").unwrap();
+    let mut px = vec![0u32; 320 * 200];
+    haiku_studio::view::draw(&mut haiku_studio::art::Px { px: &mut px, w: 320, h: 200 }, &g, 320, 200);
+    assert!(px.iter().any(|&c| c != px[0]));
 }
