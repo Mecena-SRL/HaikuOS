@@ -9,13 +9,16 @@
 //!
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
-use crate::{ata, rtc, timer};
+use crate::{ata, blkdev, rtc, timer};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use kintsugi::dev::DevError;
+use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
+use core::cell::RefCell;
+use alloc::rc::Rc;
 
 const SPB: u64 = (BS / 512) as u64;
 /// Cartella dei documenti dell'utente mostrata nel file manager.
@@ -52,9 +55,10 @@ pub struct AtaDisk {
 
 impl AtaDisk {
     pub fn probe(slave: bool) -> Option<AtaDisk> {
-        // La classe (SSD/HDD) arriverà dal registro dei dischi `blkdev` (IDENTIFY decodificato).
         let sectors = ata::sectors(slave)?;
-        Some(AtaDisk { slave, blocks: sectors as u64 / SPB, rotational: false })
+        // Classe SSD/HDD dalla parola 217 di IDENTIFY (non dichiarata: come SSD).
+        let rotational = ata::identify(slave).map(|id| haiku_blk::ata::identify(&id).rotational == Some(true)).unwrap_or(false);
+        Some(AtaDisk { slave, blocks: sectors as u64 / SPB, rotational })
     }
 }
 
@@ -89,6 +93,50 @@ impl BlockDevice for AtaDisk {
     }
 }
 
+/// Un disco del registro `blkdev` (NVMe, AHCI) come dispositivo di Kintsugi: blocchi da 4 KiB
+/// tradotti in settori logici (512 o 4096 byte), TRIM se il disco lo dichiara.
+pub struct BlkDisk {
+    dev: Box<dyn haiku_blk::Block>,
+    per_block: u64,
+    blocks: u64,
+}
+
+impl BlkDisk {
+    pub fn new(dev: Box<dyn haiku_blk::Block>) -> Option<BlkDisk> {
+        let ss = dev.info().sector_size as u64;
+        if ss == 0 || BS as u64 % ss != 0 {
+            return None;
+        }
+        let per_block = BS as u64 / ss;
+        let blocks = dev.info().sectors / per_block;
+        Some(BlkDisk { dev, per_block, blocks })
+    }
+}
+
+impl BlockDevice for BlkDisk {
+    fn blocks(&self) -> u64 {
+        self.blocks
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), DevError> {
+        self.dev.read(lba * self.per_block, buf).map_err(|_| DevError)
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError> {
+        self.dev.write(lba * self.per_block, buf).map_err(|_| DevError)
+    }
+    fn flush(&mut self) -> Result<(), DevError> {
+        self.dev.flush().map_err(|_| DevError)
+    }
+    fn discard(&mut self, lba: u64, n: u64) -> Result<(), DevError> {
+        if !self.dev.info().trim {
+            return Ok(());
+        }
+        self.dev.discard(lba * self.per_block, n * self.per_block).map_err(|_| DevError)
+    }
+    fn rotational(&self) -> bool {
+        self.dev.info().rotational == Some(true)
+    }
+}
+
 fn seed() -> Vec<u8> {
     let (h, m) = rtc::time();
     let mut s = Vec::from(timer::now_us().to_le_bytes());
@@ -112,29 +160,94 @@ fn blank(d: &mut dyn BlockDevice) -> bool {
     true
 }
 
-/// Monta (o crea, sui soli dischi vuoti) il pool di sistema.
+/// Ruolo di un dispositivo (disco intero o partizione) per il pool di sistema.
+enum Role {
+    /// Contiene già un pool Kintsugi.
+    Member(Box<dyn BlockDevice>),
+    /// Vuoto: si può formattare.
+    Blank(Box<dyn BlockDevice>),
+    /// Dati sconosciuti: non si tocca.
+    Foreign,
+}
+
+/// Esamina un disco: partizioni Kintsugi della GPT, oppure disco intero.
+fn classify(name: &str, dev: Box<dyn BlockDevice>, out: &mut Vec<(String, Role)>) {
+    let shared: part::Shared = Rc::new(RefCell::new(dev));
+    let gpt = part::read_gpt(&mut **shared.borrow_mut());
+    if let Some(parts) = gpt {
+        for (i, p) in parts.iter().enumerate().filter(|(_, p)| p.is_kintsugi()) {
+            let Some(mut s) = Slice::new(shared.clone(), p) else { continue };
+            let label = format!("{}p{}", name, i + 1);
+            if part::has_pool(&mut s) {
+                out.push((label, Role::Member(Box::new(s))));
+            } else if blank(&mut s) {
+                out.push((label, Role::Blank(Box::new(s))));
+            } else {
+                out.push((label, Role::Foreign));
+            }
+        }
+        return;
+    }
+    let dev = match Rc::try_unwrap(shared) {
+        Ok(c) => c.into_inner(),
+        Err(_) => return,
+    };
+    let mut dev = dev;
+    if part::has_pool(dev.as_mut()) {
+        out.push((String::from(name), Role::Member(dev)));
+    } else if blank(dev.as_mut()) {
+        out.push((String::from(name), Role::Blank(dev)));
+    } else {
+        out.push((String::from(name), Role::Foreign));
+    }
+}
+
+/// Monta il pool di sistema dai dispositivi che ne fanno parte. Se non c'è, lo crea su **un**
+/// solo dispositivo vuoto (gli altri si aggiungono dall'app Dischi, scegliendo la ridondanza).
+/// Dischi o partizioni con dati sconosciuti non vengono mai scritti.
 pub fn boot() {
     if let Some(d) = AtaDisk::probe(true) {
-        register("ata-slave", Box::new(d));
+        register("ide1", Box::new(d));
+    }
+    for (name, dev) in blkdev::take_for_fs() {
+        match BlkDisk::new(dev) {
+            Some(b) => register(Box::leak(name.into_boxed_str()), Box::new(b)),
+            None => kprintln!(&format!("[avviso] Kintsugi: {} ha settori non adatti, ignorato", name)),
+        }
     }
     let s = st();
     if s.pending.is_empty() {
         kprintln!("[avviso] Kintsugi: nessun disco dati");
         return;
     }
-    let devs = core::mem::take(&mut s.pending);
-    let n = devs.len();
-    let total: u64 = devs.iter().map(|d| d.1.blocks()).sum::<u64>() * BS as u64 >> 20;
     let t0 = timer::now_us();
-    let mut devs = devs;
-    let blanks: Vec<bool> = devs.iter_mut().map(|d| blank(d.1.as_mut())).collect();
-    let all: Vec<Box<dyn BlockDevice>> = devs.into_iter().map(|d| d.1).collect();
-    let res = if blanks.iter().all(|b| *b) {
-        // Solo dischi vuoti: nuovo pool su tutti.
-        Pool::format(all, &seed()).map(|p| (p, true))
+    let mut roles = Vec::new();
+    for (name, dev) in core::mem::take(&mut s.pending) {
+        classify(name, dev, &mut roles);
+    }
+    let names = |want: fn(&Role) -> bool, roles: &[(String, Role)]| roles.iter().filter(|r| want(&r.1)).map(|r| r.0.clone()).collect::<Vec<_>>().join(", ");
+    let foreign = names(|r| matches!(r, Role::Foreign), &roles);
+    if !foreign.is_empty() {
+        kprintln!(&format!("[avviso] Kintsugi: {} con dati sconosciuti, non li tocco", foreign));
+    }
+    let member_names = names(|r| matches!(r, Role::Member(_)), &roles);
+    let mut members = Vec::new();
+    let mut blanks = Vec::new();
+    for (name, r) in roles {
+        match r {
+            Role::Member(d) => members.push(Some(d)),
+            Role::Blank(d) => blanks.push((name, d)),
+            Role::Foreign => {}
+        }
+    }
+    let (res, where_) = if !members.is_empty() {
+        let n = members.len();
+        (Pool::mount(members, &seed()).map(|p| (p, false)), format!("{} ({} dispositivi)", member_names, n))
+    } else if let Some((name, d)) = blanks.into_iter().next() {
+        (Pool::format(alloc::vec![d], &seed()).map(|p| (p, true)), name)
     } else {
-        // Un disco vuoto accanto a un pool esistente non entra da solo nel pool.
-        Pool::mount(all.into_iter().map(Some).collect(), &seed()).map(|p| (p, false))
+        kprintln!("[avviso] Kintsugi: nessun pool e nessun disco vuoto: file system di sistema spento");
+        return;
     };
     match res.and_then(|(mut p, fresh)| {
         let fs = p.find("root").ok_or(Error::NotFound)?;
@@ -154,10 +267,11 @@ pub fn boot() {
     }) {
         Ok((p, fs, fresh, boots, blocks)) => {
             let ms = (timer::now_us() - t0) / 1000;
+            let (_, total) = p.space();
             kprintln!(&format!(
-                "[ok] Kintsugi: pool di sistema su {} dischi ({} MB) {}, avvio n. {} (txg {}, {} blocchi verificati, {} ms)",
-                n,
-                total,
+                "[ok] Kintsugi: pool di sistema su {} ({} MB) {}, avvio n. {} (txg {}, {} blocchi verificati, {} ms)",
+                where_,
+                total >> 20,
                 if fresh { "creato" } else { "montato" },
                 boots,
                 p.txg(),
@@ -168,9 +282,6 @@ pub fn boot() {
             s.pool = Some(p);
             s.fs = fs;
             s.fresh = fresh;
-        }
-        Err(Error::NotFound) if blanks.iter().any(|b| !b) => {
-            kprintln!("[avviso] Kintsugi: i dischi contengono dati sconosciuti, non li formatto");
         }
         Err(e) => kprintln!(&format!("[errore] Kintsugi: {:?}", e)),
     }

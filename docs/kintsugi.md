@@ -250,7 +250,7 @@ Prossimi, ordinati per beneficio diviso costo:
 
 1. **Integrazione nel sistema** (in corso):
    - fatto: Kintsugi è il file system di sistema del kernel x86-64 (`x86/kernel/src/kfs.rs`). Monta tutti i dischi registrati come un pool unico e lo crea solo su dischi vuoti: un disco con dati sconosciuti non viene mai formattato (provato in QEMU con un disco casuale, rimasto identico). Impostazioni in `/sistema/impostazioni`, documenti della scrivania in `/documenti` (importati da HAIKUFS1 al primo avvio);
-   - driver AHCI e NVMe a DMA (ramo `claude/storage-atoms`, registro `blkdev`), poi l'adattatore `haiku_blk::Block` → `kintsugi::BlockDevice` con TRIM e rotazione (ATA IDENTIFY 169 e 217);
+   - fatto: dischi NVMe e AHCI (registro `blkdev`, #402) collegati tramite l'adattatore `BlkDisk` (`haiku_blk::Block` → `kintsugi::BlockDevice`, TRIM se dichiarato, classe SSD/HDD da IDENTIFY). Il pool di sistema si trova anche **dentro una partizione GPT** di tipo Kintsugi (`kintsugi::part`, lettore GPT `no_std` con CRC e copia di riserva). Regole all'avvio: si montano i pool trovati; se non ce ne sono, se ne crea uno su **un solo** dispositivo vuoto (partizione Kintsugi vuota o disco intero vuoto); dischi con dati sconosciuti non si toccano mai. Provato in QEMU con NVMe, AHCI con GPT creata da `sgdisk` (tabella intatta dopo) e disco SATA casuale (md5 invariato);
    - tabella GPT con partizioni Kintsugi;
    - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
    - `maintain()` periodico in un microkernel di servizio.

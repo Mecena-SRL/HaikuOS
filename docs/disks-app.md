@@ -84,9 +84,7 @@ Altre: `design/screens/disks/` (1280×800, conferma, chiavetta USB vergine). Si 
 
 ## Collegamento al sistema (prossimi passi)
 
-1. **Dischi veri:**
-   - quando il ramo dei driver (`claude/storage-atoms`, registro `blkdev`) arriva in `main`, i dischi AHCI/NVMe/IDE entrano nell'app con modello, bus e flag rotazionale da IDENTIFY;
-   - le partizioni del pool di sistema (`kfs`) vengono passate come protette.
+1. **Dischi veri nell'app:** i driver (`blkdev`, #402) e il pool di sistema dentro le partizioni sono collegati a Kintsugi (`kfs`). Resta da passare all'app la lista dei dischi (modello, bus, flag rotazionale) e le partizioni del pool di sistema come protette.
 2. **Scrivania:** voce «Dischi» nelle app di sistema del kernel, finestra con lo stesso `draw`. Il backend `Canvas` del kernel ha già `blend` e `rect_rounded`.
 3. **Volumi montati:** montaggio e smontaggio dei volumi Kintsugi e FAT32 nel file manager; espulsione sicura delle chiavette.
 4. **Pool su più dischi:** vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi.
