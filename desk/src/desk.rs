@@ -1450,10 +1450,11 @@ impl Desk {
         let bh = self.th.bar_h;
         let mut x = 10;
         let mut v = Vec::new();
+        let app_name = self.active_app().map(|k| k.name()).unwrap_or("File");
         let mut dummy = [0u32; 1];
         let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
         for (i, (title, _)) in menus.iter().enumerate() {
-            let label = if i == 1 { self.active_app().map(|k| k.name()).unwrap_or("File") } else { title };
+            let label = if i == 1 { app_name } else { title };
             let w = if i == 0 { bh - 4 } else { p.text_w_ex(fs, label, crate::text::Face::Ui, if i == 1 { Weight::Bold } else { Weight::Regular }) + 18 };
             v.push((Rect::new(x, 0, w, bh), i));
             x += w + if i == 0 { 6 } else { 0 };
@@ -2288,25 +2289,26 @@ impl Desk {
         let tbh = th.title_h;
         let content = Rect::new(f.x, f.y + tbh, f.w, f.h - tbh);
         let lights_w = 13 + 3 * 12 + 2 * 8 + 12;
+        let cfg = self.cfg;
         {
             let old = p.clip_to(f);
             let mut cx = ctx!(self);
             // Barra del titolo (q001-q004).
             let band = Rect::new(f.x + sb, f.y, f.w - sb, tbh);
-            match self.cfg.title {
+            match cfg.title {
                 TitleAlign::Toolbar => {
-                    let tr = if self.cfg.buttons_left && sb < lights_w { Rect::new(f.x + lights_w, f.y, f.w - lights_w, tbh) } else if self.cfg.buttons_left { band } else { Rect::new(band.x, band.y, band.w - lights_w, tbh) };
+                    let tr = if cfg.buttons_left && sb < lights_w { Rect::new(f.x + lights_w, f.y, f.w - lights_w, tbh) } else if cfg.buttons_left { band } else { Rect::new(band.x, band.y, band.w - lights_w, tbh) };
                     self.wins[i].app.toolbar(&mut cx, p, tr);
                 }
                 TitleAlign::Center | TitleAlign::Left => {
                     let t = self.wins[i].app.title(cx.fs);
                     let tw = p.text_w_ex(th.fs, &t, crate::text::Face::Ui, Weight::Bold);
-                    let x = if self.cfg.title == TitleAlign::Center { f.x + (f.w - tw) / 2 } else { f.x + lights_w + 4 };
+                    let x = if cfg.title == TitleAlign::Center { f.x + (f.w - tw) / 2 } else { f.x + lights_w + 4 };
                     p.text_b(x, f.y + (tbh - th.fs * 5 / 4) / 2, th.fs, &t, if focus { th.text } else { th.text3 });
                 }
                 TitleAlign::Hidden => {}
             }
-            if self.cfg.title != TitleAlign::Toolbar {
+            if cfg.title != TitleAlign::Toolbar {
                 p.fill(Rect::new(f.x + sb, f.y + tbh - 1, f.w - sb, 1), th.sep);
             }
             let oc = p.clip_to(content);

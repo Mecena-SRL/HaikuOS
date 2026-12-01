@@ -12,3 +12,10 @@ pub mod paint;
 pub mod raster;
 pub mod text;
 pub mod theme;
+pub mod app;
+pub mod apps;
+pub mod desk;
+pub mod fs;
+pub mod ui;
+
+pub use desk::{Desk, Overlay, Time};
