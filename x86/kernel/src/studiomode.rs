@@ -1,5 +1,6 @@
 //! Haiku Studio a schermo intero (`studio/`): editor di giochi e gioco, si apre e chiude con F6.
-//! Parte con il gioco demo "Il Faro di Sale". F5 gioca dal cursore, F9 dall'inizio; in gioco F4
+//! Parte con il gioco demo "Il Faro di Sale"; Ctrl+O passa all'altro demo ("Terre del Fiume",
+//! strategia e città in vista isometrica). F5 gioca dal cursore, F9 dall'inizio; in gioco F4
 //! torna all'editor. Il salvataggio va sulla seriale finché non c'è un file system utente.
 
 use crate::fb::Fb;
@@ -12,7 +13,7 @@ use haiku_studio::editor::{EdKey, Editor, Request};
 use haiku_studio::play::{Key, Play};
 use haiku_studio::{check, format, presets, ui, view};
 
-const DEMO: &str = include_str!("../../../studio/games/faro.hgame");
+const DEMOS: [&str; 2] = [include_str!("../../../studio/games/faro.hgame"), include_str!("../../../studio/games/citta.hgame")];
 
 pub struct Studio {
     ed: Editor,
@@ -28,17 +29,13 @@ pub struct Studio {
     last: u64,
     /// Prossimo disegno ammesso: dopo un fotogramma lento si lascia altrettanto tempo all'input.
     next_draw: u64,
+    /// Gioco demo caricato (indice in `DEMOS`).
+    demo: usize,
 }
 
 impl Studio {
     pub fn new(w: i32, h: i32) -> Box<Studio> {
-        let proj = format::parse(DEMO).or_else(|_| format::parse(&presets::starter("Nuovo gioco"))).unwrap_or_default();
-        let mut ed = Editor::new(proj);
-        // Ogni passo di annulla è una copia del progetto: nel heap da 2 MB ne teniamo pochi.
-        ed.undo_max = 6;
-        ed.resize(w, h);
-        ed.dirty = false;
-        let mut s = Box::new(Studio { ed, play: None, mx: w / 2, my: h / 2, left: false, acc: (0, 0), w, h, dirty: true, last: timer::now_us(), next_draw: 0 });
+        let mut s = Box::new(Studio { ed: editor(0, w, h), play: None, mx: w / 2, my: h / 2, left: false, acc: (0, 0), w, h, dirty: true, last: timer::now_us(), next_draw: 0, demo: 0 });
         s.refresh_issues();
         s
     }
@@ -54,6 +51,13 @@ impl Studio {
             return true;
         }
         if let Some(g) = self.play.as_mut() {
+            if let Input::Mouse { dx, dy, left } = ev {
+                // Il mouse serve alla strategia (clic, riquadro, pulsanti, bordi).
+                self.mx = (self.mx + dx).clamp(0, self.w - 1);
+                self.my = (self.my - dy).clamp(0, self.h - 1);
+                g.mouse(self.mx, self.my, self.w, self.h, left, false);
+                return false;
+            }
             let k = match ev {
                 Input::Key { key: Some(GKey::B), .. } | Input::Cards => {
                     self.play = None;
@@ -74,6 +78,13 @@ impl Studio {
             if g.quit {
                 self.play = None;
             }
+            return false;
+        }
+        if let Input::Key { key: None, ch: 0x0F } = ev {
+            // Ctrl+O: l'altro gioco demo.
+            self.demo = (self.demo + 1) % DEMOS.len();
+            self.ed = editor(self.demo, self.w, self.h);
+            self.refresh_issues();
             return false;
         }
         let k = match ev {
@@ -151,6 +162,9 @@ impl Studio {
             }
             self.last = now;
             view::draw(&mut s, g, f.w, f.h);
+            if matches!(g.mode, haiku_studio::play::Mode::Sim(_)) {
+                arrow(&mut s, self.mx, self.my);
+            }
             f.flush();
             self.pace(now);
             return;
@@ -172,6 +186,17 @@ impl Studio {
         let end = timer::now_us();
         self.next_draw = end + (end - start).min(200_000);
     }
+}
+
+/// Editor con il gioco demo `i`.
+fn editor(i: usize, w: i32, h: i32) -> Editor {
+    let proj = format::parse(DEMOS[i]).or_else(|_| format::parse(&presets::starter("Nuovo gioco"))).unwrap_or_default();
+    let mut ed = Editor::new(proj);
+    // Ogni passo di annulla è una copia del progetto: nel heap da 2 MB ne teniamo pochi.
+    ed.undo_max = 6;
+    ed.resize(w, h);
+    ed.dirty = false;
+    ed
 }
 
 /// Freccia del mouse vettoriale.

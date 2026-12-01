@@ -335,9 +335,10 @@ pub fn raised<S: Surface + ?Sized>(s: &mut S, p: &Project, m: &Map, iso: &Iso, x
             poly(s, &[(lx - th / 2, ly - hgt / 2 - th / 4), (lx - th / 6, ly - hgt / 2 - th / 12), (lx - th / 6, ly - hgt / 4), (lx - th / 2, ly - hgt / 4 - th / 6)], 0x3A3050, 255);
         }
         "tetto" => {
-            let hgt = th * 5 / 4;
+            // Sotto il tetto il muro è alto come le facciate; il tetto sporge sopra.
+            let hgt = tall("casa", th);
             prism(s, iso, gx, gy, FX, FX, hgt, 0xD9C4A0, c, 255);
-            pyramid(s, iso, gx, gy, FX, FX, hgt, th / 2, c, 255);
+            pyramid(s, iso, gx - FX / 16, gy - FX / 16, FX + FX / 8, FX + FX / 8, hgt, th, c, 255);
         }
         "albero" => tree(s, cx, cy, th, c, hv),
         "montagna" => {

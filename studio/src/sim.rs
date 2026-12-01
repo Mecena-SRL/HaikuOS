@@ -292,8 +292,10 @@ impl Sim {
         s.had_hall = s.blds.iter().any(|b| s.bdefs[b.def].hall);
         // Abitanti iniziali: metà dei posti.
         s.citizens = (s.cap().saturating_sub(s.own_units() as u32)) / 2;
-        let c = s.blds.iter().find(|b| s.bdefs[b.def].hall).map(|b| (b.x as i32 + 1, b.y as i32 + 1)).or(s.units.iter().find(|u| !u.foe).map(|u| u.cell())).unwrap_or((0, 0));
-        s.cur = c;
+        // Cursore davanti al municipio (non sopra: Invio lo selezionerebbe), camera sul municipio.
+        let hall = s.blds.iter().find(|b| s.bdefs[b.def].hall).map(|b| (b.x as i32 + s.bdefs[b.def].w as i32 / 2, b.y as i32 + s.bdefs[b.def].h as i32 / 2, s.bdefs[b.def].h as i32));
+        let c = hall.map(|(x, y, _)| (x, y)).or(s.units.iter().find(|u| !u.foe).map(|u| u.cell())).unwrap_or((0, 0));
+        s.cur = hall.map(|(x, y, h)| (x, (y + h / 2 + 1).min(s.h() - 1))).unwrap_or(c);
         s.cam = (c.0 * FX + FX / 2, c.1 * FX + FX / 2);
         s.link();
         s.say(&format!("{}: {}", s.name, s.goals_text()));
@@ -777,7 +779,7 @@ impl Sim {
             }
             self.wave_i += 1;
             let name = self.udefs[u].name.clone();
-            self.say(&format!("Attacco! Arrivano {n} {name}."));
+            self.say(&format!("Attacco! {name} x{n} in arrivo."));
         }
         if sec % 2 == 0 {
             self.link();
@@ -822,7 +824,7 @@ impl Sim {
     pub fn goal_text(&self, g: &Goal) -> String {
         match g {
             Goal::Pop(n) => format!("Popolazione {}/{n}", self.pop().min(*n)),
-            Goal::Res(r, n) => format!("{} {}/{n}", RES[*r as usize], self.res[*r as usize].min(*n)),
+            Goal::Res(r, n) => format!("{} {}/{n}", ["Cibo", "Legno", "Pietra", "Oro"][*r as usize], self.res[*r as usize].min(*n)),
             Goal::Build(b) => {
                 let name = self.bdefs.iter().find(|d| d.id == *b).map(|d| d.name.as_str()).unwrap_or(b);
                 format!("Costruisci: {name}")
@@ -1748,6 +1750,15 @@ end
             }
         }
         assert_eq!(s.over, Some(true), "{}", s.describe());
+    }
+
+    #[test]
+    fn presets_parse() {
+        let p = parse(crate::presets::SIM).unwrap();
+        assert!(p.simdb.buildings.len() >= 15 && p.simdb.units.len() >= 5);
+        assert!(p.simdb.buildings.iter().all(|b| b.train.iter().all(|t| p.simdb.unit(t).is_some())));
+        let m = crate::presets::map_template("pianura", "p").unwrap();
+        assert_eq!(parse(&m).unwrap().maps[0].view, View::Iso);
     }
 
     #[test]

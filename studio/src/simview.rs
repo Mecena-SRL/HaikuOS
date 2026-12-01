@@ -232,7 +232,16 @@ fn panel<S: Surface + ?Sized>(s: &mut S, p: &Project, sim: &Sim, l: &Lay) {
         }
         let c = if b.on { INK } else { DIM };
         let sz = fs * 4 / 5;
-        art::text(s, px + l.u, yy + (l.rh - sz) / 2 - 1, sz, &b.label, c);
+        // Spazio per il costo: il nome si accorcia se non ci sta.
+        let cw: i32 = (0..4).filter(|&r| b.cost[r] > 0).map(|r| art::text_w(sz * 4 / 5, &format!("{}", b.cost[r])) + sz * 4 / 5 + l.u / 3).sum();
+        let room = pw - 2 * l.u - cw - l.u / 2;
+        let mut label = b.label.clone();
+        while art::text_w(sz, &label) > room && label.chars().count() > 3 {
+            label.pop();
+            label.pop();
+            label.push('.');
+        }
+        art::text(s, px + l.u, yy + (l.rh - sz) / 2 - 1, sz, &label, c);
         // Costo con icone, a destra.
         let mut cx = px + pw - l.u;
         for r in (0..4).rev() {
