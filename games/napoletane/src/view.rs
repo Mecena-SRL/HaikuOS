@@ -207,11 +207,37 @@ fn rules<C: Canvas>(c: &mut C, a: &App, l: &Layout) {
     title_bar(c, l, t.as_str(), "<  >  altro gioco    OK: indietro");
     let p = l.panel();
     panel(c, p);
-    let fs = (p.h / 20).max(8);
+    let fs = (p.h / 22).max(9);
     c.vtext(p.x + fs, p.y + fs, fs * 3 / 2, k.name(), Tok::T0);
-    for (i, line) in rules_text(k).iter().enumerate() {
-        c.vtext(p.x + fs, p.y + fs * 4 + i as i32 * fs * 17 / 10, fs, line, Tok::T0);
+    let mut y = p.y + fs * 4;
+    for line in rules_text(k) {
+        y = wrap(c, p.x + fs, y, p.w - fs * 2, fs, line, Tok::T0);
     }
+}
+
+/// Testo a capo sulle parole entro `w` px; ritorna la `y` della riga successiva. Nessuna allocazione.
+fn wrap<C: Canvas>(c: &mut C, x: i32, mut y: i32, w: i32, fs: i32, s: &str, t: Tok) -> i32 {
+    let step = fs * 3 / 2;
+    let mut start = 0;
+    let mut last_fit = 0;
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i <= bytes.len() {
+        if i == bytes.len() || bytes[i] == b' ' {
+            if art::text_w(fs, &s[start..i]) > w && last_fit > start {
+                c.vtext(x, y, fs, &s[start..last_fit], t);
+                y += step;
+                start = last_fit + 1;
+            }
+            last_fit = i;
+        }
+        i += 1;
+    }
+    if start < bytes.len() {
+        c.vtext(x, y, fs, &s[start..], t);
+        y += step;
+    }
+    y
 }
 
 fn scores<C: Canvas>(c: &mut C, a: &App, l: &Layout) {
@@ -286,7 +312,7 @@ fn table<C: Canvas>(c: &mut C, a: &App, l: &Layout) {
         }
         let mut b = Buf::new();
         b.n(stock as u32);
-        art::text_c(c, l.deck.x + l.cw / 2, l.deck.y - l.ch / 8 - l.gap() * 2, l.ch / 8, b.as_str(), Tok::T1);
+        art::text_c(c, l.deck.x + l.cw / 2, l.deck.y - l.small_text() - l.gap() * 2, l.small_text(), b.as_str(), Tok::T1);
     }
 
     let anim = a.anim.filter(|x| !x.done(now));
@@ -337,7 +363,7 @@ fn table<C: Canvas>(c: &mut C, a: &App, l: &Layout) {
         // Nome.
         let mut nb = Buf::new();
         player_name(a, p, &mut nb);
-        let fs = l.ch / 9;
+        let fs = l.small_text();
         let hc = l.hand_card(pl, 0, k.max(1));
         let (nx, ny) = match pl {
             Place::Bottom => (hc.x + hc.w / 2, hc.y - fs - l.ch / 7 - l.gap()),
@@ -379,7 +405,7 @@ fn draw_pile<C: Canvas>(c: &mut C, a: &App, l: &Layout, pl: Place, side: usize) 
     if scope > 0 {
         b.s("  scope ").n(scope as u32);
     }
-    let fs = l.ch / 10;
+    let fs = l.small_text();
     let tw = art::text_w(fs, b.as_str());
     c.vtext(r.x - tw - l.gap() * 2, r.y + r.h / 2 - fs / 2, fs, b.as_str(), Tok::T1);
 }
@@ -512,16 +538,16 @@ fn status<C: Canvas>(c: &mut C, a: &App, l: &Layout) {
         }
     }
     if b.n > 0 {
-        let fs = l.status.h * 7 / 10;
+        let fs = (l.status.h * 7 / 10).max(l.small_text());
         art::text_c(c, l.w / 2, l.status.y, fs, b.as_str(), Tok::T1);
     }
 }
 
 /// Schermata coperta per il gioco a turni: le carte restano coperte finché non si conferma.
 fn cover<C: Canvas>(c: &mut C, a: &App, l: &Layout, p: usize) {
-    let r = R::new(l.w / 4, l.h * 35 / 100, l.w / 2, l.h * 25 / 100);
+    let r = if l.w < 800 { R::new(l.w / 10, l.h * 30 / 100, l.w * 8 / 10, l.h * 32 / 100) } else { R::new(l.w / 4, l.h * 35 / 100, l.w / 2, l.h * 25 / 100) };
     panel(c, r);
-    let fs = r.h / 6;
+    let fs = (r.h / 6).max(l.small_text());
     let mut b = Buf::new();
     b.s("Passa il dispositivo a ");
     player_name(a, p, &mut b);
@@ -535,7 +561,7 @@ fn summary<C: Canvas>(c: &mut C, a: &App, l: &Layout, fin: bool) {
     let s = a.session.as_ref().unwrap();
     let p = l.panel();
     panel(c, p);
-    let fs = (p.h / 22).max(8);
+    let fs = (p.h / 22).max(9);
     let ns = s.m.sides();
     let mut t = Buf::new();
     if fin {

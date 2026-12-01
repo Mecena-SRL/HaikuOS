@@ -180,8 +180,15 @@ impl Layout {
     }
 
     /// Riquadro centrale per menu, regole e riepiloghi.
+    /// Più largo sugli schermi piccoli (riferimento minimo: 480×272).
     pub fn panel(&self) -> R {
-        R::new(self.w * 15 / 100, self.bar.h + self.h / 20, self.w * 70 / 100, self.h - self.bar.h - self.h / 10)
+        let m = if self.w < 800 { 4 } else { 15 };
+        R::new(self.w * m / 100, self.bar.h + self.h / 20, self.w * (100 - 2 * m) / 100, self.h - self.bar.h - self.h / 10)
+    }
+
+    /// Testo minore (nomi, contatori, stato): proporzionale, ma mai sotto 9 px.
+    pub fn small_text(&self) -> i32 {
+        (self.h / 30).max(9)
     }
 }
 
@@ -191,7 +198,7 @@ mod tests {
 
     #[test]
     fn hand_cards_fit_and_do_not_overlap_too_much() {
-        for (w, h) in [(1920, 1080), (1280, 800), (800, 480), (240, 160)] {
+        for (w, h) in [(1920, 1080), (1280, 800), (800, 480), (480, 272)] {
             let l = Layout::new(w, h);
             for k in 1..=10 {
                 let first = l.hand_card(Place::Bottom, 0, k);

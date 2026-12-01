@@ -121,9 +121,14 @@ Nessun server esterno: un dispositivo fa da **host**, gli altri sono **client**.
   ("Scopa!", "Asso piglia tutto"). Easing da `haiku_gui::anim`.
 - Palette: due accenti nuovi in `gui/src/palette.rs`, A(12) panno e A(13) legno (bibbia grafica §3.1).
 
-Schermate (1280×720, generate con `cargo run --release --example schermate -- screens 1280 720`):
-`games/napoletane/screens/` — menu, regole, punteggi, distribuzione, scelta della presa, presa in volo,
-riepilogo, Briscola a 4, Scopone coperto (gioco a turni) e scoperto, mazzo completo (`examples/mazzo.rs`).
+Risoluzione di riferimento: **minimo 480×272** (prima PSP), poi scala verso l'alto (1280×800, 1920×1080).
+Sotto 800 px di larghezza i pannelli si allargano e il testo minore non scende sotto 9 px; le regole vanno a capo.
+Il layout è testato a 480×272, 800×480, 1280×800 e 1920×1080 (`layout::tests`).
+
+Anteprime in `games/napoletane/screens/480x272/` e `screens/1920x1080/` (generate con
+`cargo run --release --example schermate -- <cartella> W H`): menu, regole, punteggi, distribuzione,
+scelta della presa, presa in volo, riepilogo, Briscola a 4, Scopone coperto (gioco a turni) e scoperto.
+`screens/mazzo.png`: le 40 carte e il dorso (`examples/mazzo.rs`).
 
 ## 7. Comandi
 
