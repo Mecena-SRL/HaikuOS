@@ -19,7 +19,22 @@ Tasti (come `desktop-concept.md` §5):
 - Finestra: **B** chiude, **Select**/**R** cambia finestra, **Start** va al desktop, il resto va all'app (`Event::ToApp`).
 - Puntatore: click icona = apre; click su chiudi = chiude; click su contenuto = `Event::Tap` con coordinate relative; click su finestra non in cima = la porta in primo piano.
 
-Test (`cargo test` in `gui/`): 
+App di sistema native (x86, verificate in QEMU con `x86/scripts/shots-apps.py`):
+
+| Modulo | App | Contenuto |
+|---|---|---|
+| `files.rs` | FILE | Cartelle, lista o griglia (Ctrl+G), anteprima a destra, percorso cliccabile, Spazio segna, Ctrl+A/C/X/V, Canc con conferma, F2/Ctrl+R rinomina in linea, Ctrl+N nuova cartella |
+| `console.rs` | TERMINALE | Scrollback 48 righe, cursore (frecce, Home/Fine, Canc), cronologia 16 (Su/Giù), PagSu/PagGiù, Tab completa, Ctrl+C/L/U; titolo `TERMINALE - /percorso` |
+| `settings.rs` | IMPOSTAZIONI | Pannelli Schermo, Lingua, Fuso orario, Utente, Tema, Sistema; Ctrl+S salva sul disco ATA (40 byte con checksum) |
+| `appmenu.rs` | tutte | Menu dell'app (F10 o clic sull'icona del titolo) con scorciatoie |
+
+FILE e TERMINALE usano lo stesso file system in memoria (`sysapps::vfs`, 64 nodi): `/home`, `/sistema`, `/disco` (file letti da HAIKUFS1).
+
+Finestre: trascinamento dal titolo, **ridimensionamento** dalla maniglia in basso a destra (minimo 80×50), massimizza, riduci, Ctrl+W chiude, Alt+Tab cambia finestra (Tab da solo va all'app se lo usa). **Apertura morbida**: 12 px in 5 passi, 200 ms (`Shell::tick`, `render::draw_live`), disattivabile da Impostazioni.
+
+Risoluzione minima dell'interfaccia: **480×272 punti logici** (`layout::SCREEN_MIN_W/H`, come la prima PSP). Le finestre non superano lo schermo; le tre app stanno intere a 480×272 (test `system_apps_fit_the_minimum_screen`). Anteprime: `design/screens/sys_*_480x272.png` e `sys_*_1920x1080.png` (`desktop_vector -- W H out.ppm sys=N`). Il GBA resta un target per logica e kernel, non per le schermate di riferimento.
+
+Test (`cargo test` in `gui/`): `files.rs`, `terminal.rs`, `settings.rs`, `wm.rs` per le app e le finestre; inoltre 
 - `bible.rs`: token, misure, etichette maiuscole.
 - `usability.rs`: ogni app aperta in ≤ 5 tasti (griglia 9 icone); chiudi = 1 tasto; cambio finestra = 1 tasto; riaprire non duplica.
 - `render.rs`: pixel attesi di barra, bordi, titolo attivo/inattivo, chiudi, corpo.
@@ -29,12 +44,15 @@ Test (`cargo test` in `gui/`):
 1. **GBA**: `gba/src/desktop.rs` (939 righe) usa ancora la sua logica. Va sostituito da `haiku-gui` con un `Canvas` sopra il buffer 240×160 e il font 3×5 di `gba/src/font.rs`. Compila (vedi §3), ma non è collegato.
 2. **x86**: fatto. `x86/boot/stage2.asm` imposta VBE 0x142 (640×480×32), con ripiego su 0x112 (24 bit), e mappa 3–4 GB. `x86/kernel/src/fb.rs` implementa `Canvas` a scala 2×. `x86/kernel/src/input.rs` legge tastiera (set 1: frecce, Z=A, X=B, Tab=Select, Invio=Start) e mouse PS/2 in polling (sinistro = click). Verificato in QEMU via QMP: tasti (freccia, Z apre, X chiude) e movimento del cursore. Non verificato: click su un'icona via mouse; la sensibilità del mouse va tarata.
 3. **Scala grande**: `gba/src/scale.rs` ingrandisce il 240×160 con fattore intero. Su x86 oggi si usa scala 2× fissa (vedi §2.2).
-4. **Finestre**: niente trascinamento né ridimensionamento (fuori dalla prima versione, come da concept).
+4. **Finestre**: trascinamento e ridimensionamento fatti (x86). Niente tiling né aggancio ai bordi.
 5. **Testo**: solo 3×5 maiuscole. Niente vettoriale.
-6. **Orologio** nella barra: non presente (serve il timer). Da verificare.
+6. **Orologio** nella barra: RTC in UTC più lo scarto del fuso scelto in Impostazioni. L'ora legale non è gestita.
 7. **Hardware**: nessuna verifica su Game Boy Advance né su x86 reale; in QEMU solo il framebuffer. Tutto il comportamento grafico è verificato solo da test sui pixel su host.
 
 ## 3. Da verificare
+
+- Animazione di apertura su hardware: sotto QEMU senza KVM a 3840×2160 un frame costa ~220 ms, quindi i 5 passi non si vedono. Il budget va misurato su macchina reale o con KVM.
+- Leggibilità del testo vettoriale a 480×272 con scala 1 (anteprime su host, non su schermo reale).
 
 - Leggibilità del 3×5 su schermo GBA reale (T2 su T1).
 - Tasti: 5 tasti per un'app è accettabile con 9 icone; con più icone il limite cresce (da misurare con utenti reali).

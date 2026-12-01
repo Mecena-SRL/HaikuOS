@@ -10,9 +10,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-engine"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-gui"
 version = "0.1.0"
 dependencies = [
+ "haiku-engine",
  "sysapps",
 ]
 

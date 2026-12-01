@@ -1,5 +1,10 @@
 //! Misure in unità logiche = 1 px GBA (bibbia §5). Scala intera fuori da qui.
 
+/// Schermo minimo dell'interfaccia (punti logici, come la prima PSP): ogni app deve
+/// funzionare qui e scalare verso l'alto. Il GBA resta un target di logica, non di schermata.
+pub const SCREEN_MIN_W: i32 = 480;
+pub const SCREEN_MIN_H: i32 = 272;
+
 pub const BAR_H: i32 = 12;
 pub const TITLE_H: i32 = 8;
 pub const CLOSE: i32 = 8;
@@ -116,4 +121,26 @@ pub fn body(frame: Rect) -> Rect {
 /// Area dove il programma disegna: corpo con margine di 4 px.
 pub fn content(frame: Rect) -> Rect {
     body(frame).inset(CONTENT_INSET)
+}
+
+/// Maniglia di ridimensionamento: quadrato nell'angolo in basso a destra.
+pub const GRIP: i32 = 6;
+/// Misura minima di una finestra ridimensionata.
+pub const MIN_W: i32 = 80;
+pub const MIN_H: i32 = 50;
+/// Larghezza del menu dell'app.
+pub const AMENU_W: i32 = 104;
+
+pub fn resize_grip(frame: Rect) -> Rect {
+    Rect::new(frame.x + frame.w - GRIP, frame.y + frame.h - GRIP, GRIP, GRIP)
+}
+
+/// Icona dell'app nel titolo: apre il menu dell'app.
+pub fn app_menu_button(frame: Rect) -> Rect {
+    Rect::new(frame.x, frame.y, TITLE_H, TITLE_H)
+}
+
+/// Menu dell'app con `rows` voci, sotto l'icona del titolo.
+pub fn app_menu_rect(frame: Rect, rows: usize) -> Rect {
+    Rect::new(frame.x, frame.y + TITLE_H, AMENU_W, MENU_ROW * rows as i32 + 2)
 }

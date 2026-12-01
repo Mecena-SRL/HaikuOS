@@ -3,6 +3,8 @@
 //! con antialiasing reale. Animazioni (`anim`): apertura/chiusura finestra e selettore reattivo.
 //! Uso: cargo run --release --features wide-font --example desktop_vector -- W H out.ppm [modo] [icona]
 //!   modo: (assente) scrivania ferma | app=N finestra a schermo intero | open=MS | close=MS | launch=MS
+//!   sys=N app di sistema N (1 FILE, 2 TERMINALE, 6 IMPOSTAZIONI) con le misure del kernel x86:
+//!         scala come `fb::scale_for` (480×272 → 480×272 logici, 1920×1080 → 640×360)
 //!   open=MS   calcolatrice che sale a MS millisecondi; close=MS la fa scendere (chiusura)
 //!   launch=MS selettore che scorre dall'icona FILE alla CALC
 //!   icona: indice dell'icona da aprire prima del frame (screenshot delle app)
@@ -266,6 +268,10 @@ fn main() {
         shell.sel = i;
         let _ = shell.key(Key::A);
     }
+    if let Some(n) = a.get(4).and_then(|p| p.strip_prefix("sys=")).and_then(|p| p.parse::<u8>().ok()) {
+        sys_app(w, h, n, out);
+        return;
+    }
     let mut v = Vector::new(w, h, lw);
     // "wins2": scrivania con due finestre aperte, FILE (1) e CALC (3); lo spazio sotto la scala intera resta nero.
     if a.get(4).map(String::as_str) == Some("wins2") {
@@ -356,4 +362,50 @@ fn main() {
         f.write_all(&[(px >> 16) as u8, (px >> 8) as u8, *px as u8]).unwrap();
     }
     println!("scala {} -> {out}", v.s);
+}
+
+/// Icone e misure delle finestre come nel kernel x86 (`x86/kernel/src/main.rs`).
+static SYS_ICONS: [Icon; 3] = [
+    Icon { label: "FILE", app: 1, title: "FILE", w: 300, h: 180 },
+    Icon { label: "TERM", app: 2, title: "TERMINALE", w: 240, h: 150 },
+    Icon { label: "SET", app: 6, title: "IMPOSTAZIONI", w: 280, h: 170 },
+];
+
+/// Anteprima di un'app di sistema alla scala del kernel, con uno stato d'esempio.
+fn sys_app(w: i32, h: i32, app: u8, out: &str) {
+    let s = ((w + 320) / 640).max(1);
+    let (lw, lh) = (w / s, h / s);
+    let mut shell = Shell::new(&SYS_ICONS, lw, lh);
+    shell.set_clock(10, 30);
+    shell.sys = haiku_gui::settings::SysInfo { screen_w: lw, screen_h: lh, scale: s, ram_mb: 256, cpu_mhz: 2100, disk: true, storage: true };
+    shell.sel = SYS_ICONS.iter().position(|i| i.app == app).unwrap_or(0);
+    let _ = shell.key(Key::A);
+    let typ = |sh: &mut Shell, t: &str| t.bytes().for_each(|b| { sh.text(b); });
+    match app {
+        1 => {
+            for _ in 0..4 {
+                shell.key(Key::Down);
+            }
+            shell.text(b' ');
+        }
+        2 => {
+            typ(&mut shell, "ls\r");
+            typ(&mut shell, "cd documenti\r");
+            typ(&mut shell, "cd ..\r");
+            typ(&mut shell, "cat no\t");
+        }
+        _ => {
+            shell.key(Key::Down);
+            shell.key(Key::Down);
+            shell.text(b'\r');
+        }
+    }
+    let mut v = Vector::new(w, h, lw);
+    draw(&mut v, &shell);
+    let mut f = std::io::BufWriter::new(std::fs::File::create(out).expect("file"));
+    write!(f, "P6\n{w} {h}\n255\n").unwrap();
+    for px in &v.buf {
+        f.write_all(&[(px >> 16) as u8, (px >> 8) as u8, *px as u8]).unwrap();
+    }
+    println!("sys {app} scala {s} ({lw}x{lh} logici) -> {out}");
 }
