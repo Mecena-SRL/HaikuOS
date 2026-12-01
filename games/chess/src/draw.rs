@@ -329,7 +329,13 @@ fn draw_panel<S: Surface + ?Sized>(s: &mut S, app: &App) {
     if app.players.contains(&Player::Engine) {
         let _ = write!(sub, " · livello {} {}", app.level, search::level_name(app.level));
     }
-    text_in(s, Rect::new(l.title.x, l.title.y + f * 2, l.title.w, f), f * 4 / 5, sub.as_str(), Tok::T2, false);
+    if l.title.h >= f * 3 {
+        text_in(s, Rect::new(l.title.x, l.title.y + f * 2, l.title.w, f), f * 4 / 5, sub.as_str(), Tok::T2, false);
+    } else {
+        // Compatto: il modo va accanto al titolo.
+        let tw = text_w(f * 8 / 5, "Scacchi") + f;
+        text_in(s, Rect::new(l.title.x + tw, l.title.y + f / 4, l.title.w - tw, f * 3 / 2), f * 4 / 5, sub.as_str(), Tok::T2, false);
+    }
 
     let top = if app.flipped { WHITE } else { BLACK };
     draw_card(s, app, l.card_top, top);
@@ -385,9 +391,10 @@ fn draw_card<S: Surface + ?Sized>(s: &mut S, app: &App, r: Rect, c: Color) {
     text_in(s, Rect::new(tx, r.y + f / 4, right - tx, f * 3 / 2), f, name.as_str(), Tok::T0, false);
     // Pezzi presi e vantaggio di materiale.
     let caps = app.captured_by(c);
-    let ps = ff * 1.15;
+    let compact = r.h < f * 3;
+    let ps = if compact { ff * 0.95 } else { ff * 1.15 };
     let mut x = tx as f32;
-    let y = r.y as f32 + ff * 1.55;
+    let y = r.y as f32 + if compact { ff * 1.35 } else { ff * 1.55 };
     for k in (PAWN..=QUEEN).rev() {
         for _ in 0..caps[k as usize] {
             if x + ps > right as f32 - ff * 2.0 {
@@ -480,7 +487,7 @@ mod tests {
 
     #[test]
     fn draws_board_and_pieces_at_many_sizes() {
-        for (w, h) in [(640, 480), (1280, 800), (800, 1280), (1920, 1080)] {
+        for (w, h) in [(480, 272), (640, 480), (1280, 800), (800, 1280), (1920, 1080)] {
             let app = App::new(w, h);
             let img = render(&app);
             let at = |x: i32, y: i32| img.px[(y * w + x) as usize];

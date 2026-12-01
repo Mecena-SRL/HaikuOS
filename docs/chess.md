@@ -117,7 +117,7 @@ in 20 ms; in `selfplay` il livello 6 batte il 2 per 4-0 e il 3 batte l'1 per 4-0
 - **Suggerimento**: freccia sulla scacchiera e testo con SAN e valutazione (o "matto in N").
 - **Tastiera**: frecce + Invio per muovere, Esc annulla la selezione; N, U/Z, R/Y, F, H, M, −, +, C,
   S, L/O per i comandi.
-- **Layout** orizzontale e verticale, da 640×480 a 3840×2160.
+- **Layout** orizzontale e verticale, progettato dalla risoluzione minima 480×272 (prima PSP, modo compatto: titolo su una riga, schede e pulsanti più bassi) fino a 3840×2160. Anteprime: `screens/*-480x272.png` e alta risoluzione.
 
 Salvataggio e caricamento: il gioco non fa I/O. `App::press` restituisce `Action::Save`/`Load`;
 la piattaforma scrive `App::write_pgn` su file o passa il testo letto ad `App::load`, che riconosce
@@ -132,8 +132,8 @@ dettagli chiari. I pezzi sono forme originali "piene e grosse" come le icone del
 
 Il rasterizzatore (`raster.rs`) calcola l'area esatta coperta in ogni pixel: sottotracciati con lo
 stesso verso si uniscono, verso opposto fa un buco; i contorni sono lati spessi con giunzioni
-smussate. Tempo di disegno dell'intero schermo (host, release, non ottimizzato): circa 12–17 ms a
-1280×800, 20 ms a 1920×1080: dentro i 60 Hz solo a 1280×800. Da ottimizzare ridisegnando solo le
+smussate. Tempo di disegno dell'intero schermo (host, release, non ottimizzato): circa 4 ms a
+480×272, 12–17 ms a 1280×800, 20 ms a 1920×1080: dentro i 60 Hz solo a 1280×800. Da ottimizzare ridisegnando solo le
 case cambiate (oggi si ridisegna tutto).
 
 Il backend deve fornire `Surface` (larghezza, altezza, `blend` di un colore con opacità): lo stesso
@@ -162,4 +162,4 @@ cargo run --release -- shot out.ppm 1280 800 start   # scene: start select check
   tempo. `Search::step` permette di spezzare la ricerca per profondità.
 - Nessuna libreria d'aperture né tablebase; forza in Elo non misurata.
 - Disegno da ottimizzare per 4K a 60 Hz (§6).
-- GBA: il layout richiede almeno 640×480; la versione a 240×160 non è prevista.
+- Risoluzione minima 480×272: il formato GBA (240×160) non è più un riferimento per le schermate.
