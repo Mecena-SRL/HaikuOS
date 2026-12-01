@@ -40,6 +40,12 @@ pub fn settle(p: &mut Play) -> bool {
                     s.speed = 4;
                 }
             }
+            Mode::Race(_) => {
+                if !crate::race::autodrive(p) {
+                    return false;
+                }
+                continue;
+            }
             Mode::Message { .. } | Mode::Choice { .. } => p.key(Key::Ok),
             Mode::Menu(_) | Mode::Shop(_) => p.key(Key::Cancel),
             _ => {}
@@ -195,6 +201,7 @@ pub fn talk(p: &mut Play, x: i32, y: i32) -> Result<(), String> {
 /// Esegue un passo testuale. Passi: `goto X Y`, `talk X Y`, `key up|down|left|right|ok|cancel|menu`,
 /// `wait N` (tick), `settle`, `wild CREATURA LIVELLO` (incontro selvatico, preset mostri);
 /// strategia: `startsim ID`, `sim SECONDI` (gioca il bot), `simcur X Y`.
+/// corsa: `drive N` (il bot guida N tick) e `race` (guida fino in fondo).
 pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
     let w: alloc::vec::Vec<&str> = line.split_whitespace().collect();
     let n = |i: usize| -> Result<i32, String> { w.get(i).and_then(|s| s.parse().ok()).ok_or_else(|| format!("'{line}': numero mancante")) };
@@ -231,6 +238,11 @@ pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
             s.cam = (s.cur.0 * crate::sim::FX + 128, s.cur.1 * crate::sim::FX + 128);
             Ok(())
         }
+        Some("drive") => {
+            crate::race::drive(p, n(1)? as u32);
+            Ok(())
+        }
+        Some("race") => crate::race::autodrive(p).then_some(()).ok_or_else(|| "la corsa non finisce".into()),
         Some("settle") => settle(p).then_some(()).ok_or_else(|| "il gioco non si ferma".into()),
         Some("wild") => {
             crate::monster::start_wild(p, w.get(1).copied().unwrap_or(""), n(2)? as u8);
@@ -251,6 +263,6 @@ pub fn step(p: &mut Play, line: &str) -> Result<(), String> {
             p.tick();
             Ok(())
         }
-        Some(o) => Err(format!("passo sconosciuto '{o}' (goto, talk, key, wait, settle, wild, startsim, sim, simcur)")),
+        Some(o) => Err(format!("passo sconosciuto '{o}' (goto, talk, key, wait, settle, wild, startsim, sim, simcur, drive, race)")),
     }
 }

@@ -42,7 +42,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "read",
         desc: "Legge il progetto: tutto il testo, tutte le voci di un tipo, o una voce. / Read the project text: whole file, all entries of a kind, or one entry (kind+id). kind=game for the header.",
-        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["game","tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene","block","sound","song","element","creature","trainer"]},"id":{"type":"string","description":"Identificatore (per tile: il simbolo) / id (for tile: the symbol)"}}}"#,
+        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["game","tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene","block","sound","song","element","creature","trainer","building","unit","sim","kart","track","cup"]},"id":{"type":"string","description":"Identificatore (per tile: il simbolo) / id (for tile: the symbol)"}}}"#,
         run: Run::Read(read),
     },
     Tool {
@@ -60,7 +60,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "remove",
         desc: "Toglie una voce. / Remove an entry.",
-        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene","block","sound","song","element","creature","trainer"]},"id":{"type":"string"}},"required":["kind","id"]}"#,
+        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene","block","sound","song","element","creature","trainer","building","unit","sim","kart","track","cup"]},"id":{"type":"string"}},"required":["kind","id"]}"#,
         run: Run::Edit(remove),
     },
     Tool {
@@ -119,7 +119,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "playtest",
-        desc: "Gioca davvero il progetto con un giocatore automatico e ritorna lo stato finale (mappa, posizione, dialogo, battaglia, gruppo, borsa, interruttori, vinto/perso). Passi: 'goto X Y' (cammina, attraversa porte), 'talk X Y' (parla/apre/esamina ciò che sta in X,Y), 'key up|down|left|right|ok|cancel|menu', 'wait N' (tick a 60 Hz), 'settle' (chiude dialoghi e battaglie). Le battaglie si combattono da sole. / Really play the project with a bot and return the final state. Use it to verify a game can be finished.",
+        desc: "Gioca davvero il progetto con un giocatore automatico e ritorna lo stato finale (mappa, posizione, dialogo, battaglia, gruppo, borsa, interruttori, vinto/perso). Passi: 'goto X Y' (cammina, attraversa porte), 'talk X Y' (parla/apre/esamina ciò che sta in X,Y), 'key up|down|left|right|ok|cancel|menu', 'wait N' (tick a 60 Hz), 'settle' (chiude dialoghi e battaglie; le corse le guida il bot fino in fondo), 'drive N' (il bot guida la corsa per N tick, per fermarsi a metà), 'race' (finisce la corsa o la coppa in corso). Le battaglie si combattono da sole. / Really play the project with a bot and return the final state. Use it to verify a game can be finished.",
         schema: r#"{"type":"object","properties":{"steps":{"type":"array","items":{"type":"string"},"description":"Passi in ordine / steps in order"},"from":{"type":"string","description":"Parte da mappa:x,y invece che dall'inizio (salta l'intro) / start at map:x,y"},"encounters":{"type":"boolean","description":"Incontri casuali (predefinito false) / random encounters (default false)"}},"required":["steps"]}"#,
         run: Run::Read(playtest),
     },
@@ -391,6 +391,9 @@ fn ids(p: &Project, kind: &str) -> Vec<String> {
         "building" => v(&p.simdb.buildings),
         "unit" => v(&p.simdb.units),
         "sim" => v(&p.simdb.sims),
+        "kart" => p.race.karts.iter().map(|k| k.id.clone()).collect(),
+        "track" => p.race.tracks.iter().map(|t| t.id.clone()).collect(),
+        "cup" => p.race.cups.iter().map(|c| c.id.clone()).collect(),
         _ => Vec::new(),
     }
 }
@@ -554,6 +557,24 @@ NON-TECHNICAL USERS (Italian)
 - `wizards` lists the guided procedures of the editor (same as its Crea panel, Ctrl+G) with their
   questions, choices and defaults: ask the user one question at a time, then call
   `wizards` with id, answers and apply=true. Missing answers take the default.
+KART RACING (finto 3D Mode 7; esempio completo: games/kart.hgame "Turbo Valle")
+kart ID "Name" speed=1-10 accel=1-10 grip=1-10 weight=1-10 look=LOOK [color=#rrggbb]
+track ID "Name" map=MAP laps=N [music=SONG] [sky=giorno|tramonto|notte]
+  start X Y dir=DEG           grid start (cars line up behind it); dir 0=up(north) 90=right 180=down 270=left
+  check X Y                   ordered checkpoints along the lap (at least 3, on road)
+end
+cup ID "Name" tracks=T1,T2,T3,T4     points per race 15,12,10,8,6,4,2,1
+Command `race CUP|TRACK` runs it from an event/cutscene; when it ends the event continues with
+  var posizione = final place (1 = winner) and var punti = points (cup), e.g. `if var posizione == 1`.
+  Set before it: `var pilota = N` (1-based index of the kart the player drives, default 1) and
+  `var difficolta = 1|2|3` (50/100/150cc, default 2). The other karts are the AI rivals (up to 8 cars).
+Track map: view=mode7, draw the circuit with race tiles, put `start` on the finish line (template `pista`).
+  a asfalto (road)  F traguardo (finish line)  > turbo (booster)  J rampa (jump: water/void after it)
+  ? scatola (item box)  i ghiaccio (slippery)  e cordolo (kerb)  B barriera (wall, bounces)
+  grass/flowers/snow slow down, sand slows a lot, water/lava/void = fall (respawn), solid tiles = walls.
+Items from boxes: scintilla (boost), olio (oil slick behind), razzo (homing on the kart ahead), scudo (shield).
+Keys in a race: left/right steer, up/Ok accelerate, down/Cancel brake (brake while steering = drift,
+  release for a mini-turbo), Menu = use item. `playtest` steps: `drive N`, `race`.
 "#;
 
 fn guide(_: &Project, _: &Value) -> Result<String, String> {

@@ -71,6 +71,7 @@ fn frame<S: Surface>(s: &mut S, g: &Play, w: i32, h: i32) {
                 crate::monview::duel(s, g, d, w, h);
             }
         }
+        Mode::Race(r) => crate::racedraw::draw(s, g, r, w, h),
         Mode::Won => ending(s, g, w, h, true),
         Mode::Lost => ending(s, g, w, h, false),
         Mode::Sim(sim) => crate::simview::draw(s, &g.proj, sim, w, h, g.frame),

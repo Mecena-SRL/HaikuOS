@@ -87,6 +87,9 @@ pub fn check(p: &Project) -> Vec<Issue> {
         }
     }
     sims(&mut c);
+    for (e, w, m) in crate::race::check(p) {
+        c.add(if e { Level::Error } else { Level::Warn }, &w, m);
+    }
     reach(&mut c);
     for (err, w, msg) in crate::monster::problems(p) {
         c.add(if err { Level::Error } else { Level::Warn }, &w, msg);
@@ -344,6 +347,7 @@ fn reach(c: &mut Ck) {
                 match cmd {
                     Cmd::Warp(l) => to.push(&l.map),
                     Cmd::Sim(k) => to.extend(p.simdb.sim(k).map(|s| s.map.as_str())),
+                    Cmd::Race(r) => to.extend(crate::race::maps_of(p, r)),
                     Cmd::Play(k) => cut(k, &mut seen_cut, &mut scripts),
                     Cmd::Win => win = true,
                     _ => {}

@@ -70,8 +70,8 @@ fn words(line: &str) -> Vec<String> {
 }
 
 /// Parole di una riga: posizionali e `chiave=valore`.
-struct Line {
-    pos: Vec<String>,
+pub(crate) struct Line {
+    pub(crate) pos: Vec<String>,
     kv: Vec<(String, String)>,
 }
 
@@ -88,22 +88,22 @@ impl Line {
         }
         Line { pos, kv }
     }
-    fn p(&self, i: usize) -> &str {
+    pub(crate) fn p(&self, i: usize) -> &str {
         self.pos.get(i).map(|s| s.as_str()).unwrap_or("")
     }
-    fn get(&self, k: &str) -> Option<&str> {
+    pub(crate) fn get(&self, k: &str) -> Option<&str> {
         self.kv.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
     }
-    fn s(&self, k: &str) -> String {
+    pub(crate) fn s(&self, k: &str) -> String {
         self.get(k).unwrap_or("").into()
     }
-    fn n(&self, k: &str, d: i32) -> Result<i32, String> {
+    pub(crate) fn n(&self, k: &str, d: i32) -> Result<i32, String> {
         match self.get(k) {
             None => Ok(d),
             Some(v) => v.parse().map_err(|_| format!("{k}: numero non valido '{v}'")),
         }
     }
-    fn list(&self, k: &str) -> Vec<String> {
+    pub(crate) fn list(&self, k: &str) -> Vec<String> {
         self.get(k).map(split_list).unwrap_or_default()
     }
 }
@@ -123,7 +123,7 @@ pub fn parse_loc(s: &str) -> Result<Loc, String> {
     Ok(Loc { map: m.into(), x: num(x, "x")?, y: num(y, "y")? })
 }
 
-fn color(s: &str) -> Result<u32, String> {
+pub(crate) fn color(s: &str) -> Result<u32, String> {
     let h = s.trim_start_matches('#');
     let v = u32::from_str_radix(h, 16).map_err(|_| format!("colore non valido '{s}'"))?;
     Ok(if h.len() == 3 { ((v >> 8) & 15) * 0x110000 | ((v >> 4) & 15) * 0x1100 | (v & 15) * 0x11 } else { v })
@@ -152,6 +152,8 @@ enum Block {
     Script(bool, usize, Vec<usize>),
     /// Scenario di strategia/città (`sim`): righe res, place, unit, foe, spawn, wave.
     Sim(usize),
+    /// Pista (`track`): righe `start` e `check`.
+    Track(usize),
 }
 
 /// Aggiunge o sostituisce in `p` le voci di `src`. In caso di errore `p` resta modificato
@@ -225,6 +227,7 @@ fn line(p: &mut Project, b: &mut Block, raw: &str) -> Result<(), String> {
             cmd(v, stack, &w)
         }
         Block::Sim(i) => sim_line(&mut p.simdb.sims[*i], &Line::new(w)),
+        Block::Track(i) => crate::race::track_line(&mut p.race.tracks[*i], &Line::new(w)),
         Block::Doc(_) => unreachable!(),
     }
 }
@@ -272,6 +275,7 @@ fn end_block(p: &mut Project, b: &mut Block) -> Result<(), String> {
             Ok(())
         }
         Block::Script(_, _, stack) if !stack.is_empty() => Err("'if' senza 'end'".into()),
+        Block::Track(i) => crate::race::track_end(&p.race.tracks[i]),
         _ => Ok(()),
     }
 }
@@ -527,6 +531,11 @@ fn top(p: &mut Project, b: &mut Block, l: Line) -> Result<(), String> {
             *b = Block::Script(cut, i, Vec::new());
         }
         "building" | "unit" | "sim" => sim_top(p, b, &l)?,
+        "kart" | "track" | "cup" => {
+            if let Some(i) = crate::race::top(p, &l)? {
+                *b = Block::Track(i);
+            }
+        }
         o => return Err(format!("voce sconosciuta '{o}'")),
     }
     Ok(())
@@ -770,6 +779,7 @@ fn cmd(v: &mut Vec<Cmd>, stack: &mut Vec<usize>, w: &[String]) -> Result<(), Str
         "trainer" => Cmd::Trainer(need(1)?),
         "givemon" => Cmd::GiveMon(need(1)?, if a(2).is_empty() { 5 } else { num::<u8>(a(2), "livello")?.clamp(1, 100) }),
         "box" => Cmd::Depot,
+        "race" => Cmd::Race(need(1)?),
         o => return Err(format!("comando sconosciuto '{o}'")),
     };
     v.push(c);
@@ -1177,6 +1187,7 @@ pub fn cmd_text(c: &Cmd) -> String {
         Cmd::Trainer(t) => format!("trainer {t}"),
         Cmd::GiveMon(c, l) => format!("givemon {c} {l}"),
         Cmd::Depot => "box".into(),
+        Cmd::Race(r) => format!("race {r}"),
     }
 }
 
@@ -1236,6 +1247,7 @@ pub fn write(p: &Project) -> String {
     p.actors.iter().for_each(|t| write_actor(&mut o, t));
     sec(&mut o, "Documenti", p.docs.is_empty());
     p.docs.iter().for_each(|t| write_doc(&mut o, t));
+    crate::race::write_all(&mut o, &p.race);
     sec(&mut o, "Mappe", p.maps.is_empty());
     p.maps.iter().for_each(|t| write_map(&mut o, t));
     sec(&mut o, "Eventi", p.events.is_empty());
@@ -1246,9 +1258,9 @@ pub fn write(p: &Project) -> String {
 }
 
 /// Tipi di voce per `entry` e `remove`.
-pub const KINDS: [&str; 21] = [
+pub const KINDS: [&str; 24] = [
     "tile", "look", "class", "actor", "item", "skill", "enemy", "troop", "doc", "map", "event", "cutscene", "block", "sound", "song", "element", "creature", "trainer", "building",
-    "unit", "sim",
+    "unit", "sim", "kart", "track", "cup",
 ];
 
 /// Testo di una sola voce (per l'editor e per MCP).
@@ -1280,6 +1292,9 @@ pub fn entry(p: &Project, kind: &str, id: &str) -> Option<String> {
         "building" => one!(p.simdb.buildings, write_building),
         "unit" => one!(p.simdb.units, write_unit),
         "sim" => one!(p.simdb.sims, write_sim),
+        "kart" => one!(p.race.karts, crate::race::write_kart),
+        "track" => one!(p.race.tracks, crate::race::write_track),
+        "cup" => one!(p.race.cups, crate::race::write_cup),
         "event" => write_script(&mut o, "event", get(&p.events, id)?),
         "cutscene" => write_script(&mut o, "cutscene", get(&p.cutscenes, id)?),
         _ => return None,
@@ -1322,6 +1337,9 @@ pub fn remove(p: &mut Project, kind: &str, id: &str) -> bool {
         "building" => rm(&mut p.simdb.buildings, id),
         "unit" => rm(&mut p.simdb.units, id),
         "sim" => rm(&mut p.simdb.sims, id),
+        "kart" => rm(&mut p.race.karts, id),
+        "track" => rm(&mut p.race.tracks, id),
+        "cup" => rm(&mut p.race.cups, id),
         "event" => rm(&mut p.events, id),
         "cutscene" => rm(&mut p.cutscenes, id),
         _ => false,

@@ -16,7 +16,13 @@ use haiku_studio::play::{Key, Play};
 use haiku_studio::synth::Audio;
 use haiku_studio::{check, format, presets, ui, view};
 
-const DEMOS: [&str; 2] = [include_str!("../../../studio/games/faro.hgame"), include_str!("../../../studio/games/citta.hgame")];
+/// Giochi demo (Ctrl+O passa al seguente): RPG, creature, kart, strategia e città.
+const DEMOS: [&str; 4] = [
+    include_str!("../../../studio/games/faro.hgame"),
+    include_str!("../../../studio/games/mostri.hgame"),
+    include_str!("../../../studio/games/kart.hgame"),
+    include_str!("../../../studio/games/citta.hgame"),
+];
 
 pub struct Studio {
     ed: Editor,
@@ -57,6 +63,9 @@ impl Studio {
             return true;
         }
         if let Some(g) = self.play.as_mut() {
+            // Il decodificatore PS/2 non passa i rilasci: un tasto tenuto arriva come ripetizioni.
+            // In corsa `race.rs` simula la tenuta con un timeout e accelera da solo (Ok/Su non
+            // servono): frecce sterzano, Annulla frena/derapa, Menu usa l'oggetto.
             if let Input::Mouse { dx, dy, left } = ev {
                 // Il mouse serve alla strategia (clic, riquadro, pulsanti, bordi).
                 self.mx = (self.mx + dx).clamp(0, self.w - 1);

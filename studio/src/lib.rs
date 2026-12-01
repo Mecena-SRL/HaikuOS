@@ -21,6 +21,8 @@ pub mod monview;
 pub mod nl;
 pub mod play;
 pub mod presets;
+pub mod race;
+pub mod racedraw;
 pub mod script;
 pub mod style;
 pub mod sounds;

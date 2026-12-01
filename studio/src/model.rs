@@ -598,6 +598,8 @@ pub enum Cmd {
     Depot,
     /// Avvia lo scenario di strategia/città `ID` (vedi `sim.rs`); lo script riprende alla vittoria.
     Sim(String),
+    /// Corsa di kart: pista o coppa (`race.rs`); alla fine imposta `posizione` e `punti`.
+    Race(String),
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -630,6 +632,8 @@ pub struct Project {
     pub trainers: Vec<Trainer>,
     /// Strategia e città: edifici, unità, scenari.
     pub simdb: SimDb,
+    /// Kart, piste e coppe (`race.rs`).
+    pub race: crate::race::RaceDb,
 }
 
 /// Qualunque voce con un identificatore.

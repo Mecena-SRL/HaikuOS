@@ -235,6 +235,8 @@ pub enum Mode {
     Battle(Box<Battle>),
     /// Scenario di strategia/città in corso (`sim ID`).
     Sim(Box<crate::sim::Sim>),
+    /// Corsa di kart (`race.rs`).
+    Race(Box<crate::race::Race>),
     /// Pausa di script: tick rimasti.
     Wait(u16),
     /// Dissolvenza in corso: `true` = verso il chiaro.
@@ -595,6 +597,7 @@ impl Play {
             }
             Mode::Mon(_) => crate::monster::tick(self),
             Mode::Sim(s) => s.tick(),
+            Mode::Race(_) => return self.race_tick(),
             _ => {}
         }
         self.advance();
@@ -708,12 +711,20 @@ impl Play {
                     s.key(k);
                 }
             }
+            Mode::Race(r) => r.press(k),
             Mode::Lost => {
                 if k == Key::Ok {
                     self.restart();
                 }
             }
             Mode::Wait(_) | Mode::Fade(_) | Mode::Won => {}
+        }
+    }
+
+    /// Tasto rilasciato (serve alle corse; gli host che non lo sanno non lo chiamano).
+    pub fn key_up(&mut self, k: Key) {
+        if let Mode::Race(r) = &mut self.mode {
+            r.release(k);
         }
     }
 
@@ -1038,6 +1049,7 @@ impl Play {
             Mode::Shop(_) => "negozio",
             Mode::Battle(_) => "battaglia",
             Mode::Sim(_) => "strategia",
+            Mode::Race(_) => "corsa",
             Mode::Wait(_) => "attesa",
             Mode::Fade(_) => "dissolvenza",
             Mode::Mon(s) => crate::monster::mode_name(s),
@@ -1101,6 +1113,7 @@ impl Play {
                 }
             }
             Mode::Sim(s) => o.push_str(&s.describe()),
+            Mode::Race(r) => o.push_str(&r.describe(&self.proj)),
             _ => {}
         }
         for h in &self.party {

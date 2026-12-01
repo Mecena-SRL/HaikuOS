@@ -637,6 +637,107 @@ fn draw_art<S: Surface + ?Sized>(g: &mut G<S>, art: &str, c: u32, hv: u32, f: u3
             grass(g, GRASS, hv);
             well(g, c, 8.0, 13.5, 1.0);
         }
+        "asfalto" | "traguardo" | "turbo" | "rampa" | "scatola" | "ghiaccio" | "barriera" | "cordolo" => race_tile(g, art, c, hv, f),
+        _ => g.bg(c),
+    }
+}
+
+/// Tile delle corse (race.rs): strada, traguardo a scacchi, turbo, rampa, scatola, ghiaccio,
+/// barriera, cordolo.
+fn race_tile<S: Surface + ?Sized>(g: &mut G<S>, art: &str, c: u32, h: u32, f: u32) {
+    let asphalt = |g: &mut G<S>, c: u32| {
+        g.bg(c);
+        for i in 0..3 {
+            let (x, y) = pt(h, i, 1.0, 15.0);
+            g.r(x, y, 1.2, 1.0, 0.3);
+        }
+        g.go(lt(c, 14), 140);
+        let (x, y) = pt(h, 7, 2.0, 14.0);
+        g.r(x, y, 1.4, 0.9, 0.3);
+        g.go(dk(c, 14), 150);
+    };
+    match art {
+        "asfalto" => asphalt(g, c),
+        "traguardo" => {
+            g.bg(c);
+            for j in 0..4 {
+                for i in 0..4 {
+                    if (i + j) % 2 == 0 {
+                        g.r(i as f32 * 4.0, j as f32 * 4.0, 4.0, 4.0, 0.0);
+                    }
+                }
+            }
+            g.go(0x1A1C22, 255);
+        }
+        "turbo" => {
+            asphalt(g, 0x56585F);
+            g.r(1.0, 1.0, 14.0, 14.0, 2.0);
+            g.go(dk(c, 30), 255);
+            let pulse = (f / 4 % 3) as f32;
+            for k in 0..3 {
+                let y = 11.5 - k as f32 * 4.0;
+                g.pg(&[(3.0, y + 2.5), (8.0, y - 1.5), (13.0, y + 2.5), (13.0, y + 4.5), (8.0, y + 0.5), (3.0, y + 4.5)]);
+                g.go(if k as f32 == pulse { 0xFFF6B0 } else { lt(c, 30) }, 255);
+            }
+        }
+        "rampa" => {
+            g.bg(c);
+            for k in 0..4 {
+                g.r(0.0, k as f32 * 4.0 + 3.2, 16.0, 0.8, 0.0);
+            }
+            g.go(dk(c, 40), 255);
+            for k in 0..4 {
+                g.pg(&[(k as f32 * 4.0, 0.0), (k as f32 * 4.0 + 2.0, 0.0), (k as f32 * 4.0 + 4.0, 2.0), (k as f32 * 4.0 + 2.0, 2.0)]);
+            }
+            g.go(0xF2C230, 255);
+        }
+        "scatola" => {
+            asphalt(g, 0x56585F);
+            g.r(3.0, 3.0, 10.0, 10.0, 2.0);
+            g.go(c, 230);
+            g.r(4.5, 4.5, 7.0, 7.0, 1.5);
+            g.go(lt(c, 40), 255);
+            g.r(7.2, 9.6, 1.6, 1.6, 0.8);
+            g.mv(5.8, 6.8);
+            g.qu(5.8, 5.0, 8.0, 5.0);
+            g.qu(10.2, 5.0, 10.2, 6.6);
+            g.qu(10.2, 7.6, 8.8, 8.0);
+            g.ln(8.8, 9.0);
+            g.ln(7.2, 9.0);
+            g.ln(7.2, 7.4);
+            g.qu(8.6, 7.0, 8.6, 6.6);
+            g.qu(8.6, 6.3, 8.0, 6.3);
+            g.qu(7.4, 6.3, 7.4, 6.8);
+            g.cl();
+            g.go(dk(c, 60), 255);
+        }
+        "ghiaccio" => {
+            g.bg(c);
+            let (x, y) = pt(h, 1, 2.0, 10.0);
+            g.rb(&[(x, y), (x + 4.0, y + 1.5), (x + 6.0, y + 4.0)], 0.6);
+            g.go(0xFFFFFF, 170);
+            let (x, y) = pt(h, 4, 3.0, 12.0);
+            g.rb(&[(x, y), (x + 3.0, y - 1.0)], 0.5);
+            g.go(dk(c, 20), 120);
+        }
+        "barriera" => {
+            g.bg(dk(c, 55));
+            for k in 0..4 {
+                let x = k as f32 * 4.0;
+                g.r(x + 0.3, 0.3, 3.4, 15.4, 1.6);
+                g.go(if (k + h as usize) % 2 == 0 { c } else { 0xF2F2F2 }, 255);
+            }
+            g.r(0.0, 7.2, 16.0, 1.6, 0.0);
+            g.go(dk(c, 70), 200);
+        }
+        "cordolo" => {
+            g.bg(0xF2F2F2);
+            for k in -2..4 {
+                let x = k as f32 * 8.0;
+                g.pg(&[(x, 16.0), (x + 4.0, 16.0), (x + 12.0, 0.0), (x + 8.0, 0.0)]);
+            }
+            g.go(c, 255);
+        }
         _ => g.bg(c),
     }
 }

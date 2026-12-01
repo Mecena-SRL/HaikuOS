@@ -198,6 +198,7 @@ impl Play {
                 self.mode = Mode::Won;
                 self.music = "vittoria".into();
             }
+            Cmd::Race(id) => self.start_race(&id),
             Cmd::Lose => {
                 self.vm.stack.clear();
                 self.lost = true;
