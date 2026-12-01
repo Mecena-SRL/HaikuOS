@@ -52,8 +52,9 @@ pub struct AtaDisk {
 
 impl AtaDisk {
     pub fn probe(slave: bool) -> Option<AtaDisk> {
-        let id = ata::identify(slave)?;
-        Some(AtaDisk { slave, blocks: id.sectors as u64 / SPB, rotational: id.rotational })
+        // La classe (SSD/HDD) arriverà dal registro dei dischi `blkdev` (IDENTIFY decodificato).
+        let sectors = ata::sectors(slave)?;
+        Some(AtaDisk { slave, blocks: sectors as u64 / SPB, rotational: false })
     }
 }
 
