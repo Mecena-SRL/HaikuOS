@@ -15,7 +15,7 @@
 - **Carte napoletane:** Scopa, Scopone, Briscola, Asso piglia tutto con IA a livelli, gioco a turni, rete host/client e vista vettoriale; test host e schermate; nel kernel x86 con F5, provato in QEMU (vedi [napoletane.md](napoletane.md)).
 - **Scacchi (`games/chess`):** regole complete con perft verificato, motore a 8 livelli, SAN/PGN/FEN, orologio, interfaccia vettoriale. Test sull'host; aperto dalla scrivania x86 e provato in QEMU (vedi [chess.md](chess.md)).
 
-- **File system Kintsugi:** copy-on-write con albero di Merkle (BLAKE3), snapshot, cloni, reflink, deduplica, compressione, cifratura, mirror auto-riparante su dischi di taglie diverse, invio incrementale; test di crash e a modello sull'host, avvio nel kernel x86-64 in QEMU (vedi [kintsugi.md](kintsugi.md)).
+- **File system Kintsugi:** copy-on-write con albero di Merkle (BLAKE3), snapshot, cloni, reflink, deduplica, compressione, cifratura, mirror e RAID Reed-Solomon (parità 1-3) auto-riparanti su dischi di taglie diverse, tiering SSD/HDD, TRIM, rimozione e ridimensionamento dei dischi a caldo, Argon2id, lavoro parallelo, invio incrementale; test di crash e a modello sull'host, avvio nel kernel x86-64 in QEMU (vedi [kintsugi.md](kintsugi.md)).
 - **Motore web, logica:** URL WHATWG, HTTP/1.1 con HTTPS verificato, HTML5 completo, CSS (selettori, cascata). Nessun layout visibile ancora; JavaScript fuori scope (vedi [browser-roadmap.md](browser-roadmap.md)).
 
 ## Solo mockup o piano

@@ -152,6 +152,79 @@ fn parent(l: [u32; 8], r: [u32; 8], key: [u32; 8], flags: u32) -> Output {
     Output { cv: key, block, counter: 0, len: BLOCK_LEN as u32, flags: PARENT | flags }
 }
 
+
+/// Quattro chunk interi in parallelo con SSE2 (sempre presente su x86-64): ogni registro tiene
+/// la stessa parola di stato dei quattro chunk.
+#[cfg(target_arch = "x86_64")]
+fn hash4(chunks: [&[u8]; 4], key: &[u32; 8], counter: u64, flags: u32) -> [[u32; 8]; 4] {
+    use core::arch::x86_64::*;
+    // SAFETY: SSE2 fa parte dell'architettura x86-64 di base; nessun accesso fuori dai limiti
+    // (ogni chunk è lungo esattamente CHUNK_LEN, verificato dal chiamante).
+    unsafe {
+        #[inline(always)]
+        unsafe fn rot(x: __m128i, n: i32) -> __m128i {
+            match n {
+                16 => _mm_or_si128(_mm_srli_epi32(x, 16), _mm_slli_epi32(x, 16)),
+                12 => _mm_or_si128(_mm_srli_epi32(x, 12), _mm_slli_epi32(x, 20)),
+                8 => _mm_or_si128(_mm_srli_epi32(x, 8), _mm_slli_epi32(x, 24)),
+                _ => _mm_or_si128(_mm_srli_epi32(x, 7), _mm_slli_epi32(x, 25)),
+            }
+        }
+        #[inline(always)]
+        unsafe fn g(s: &mut [__m128i; 16], a: usize, b: usize, c: usize, d: usize, x: __m128i, y: __m128i) {
+            s[a] = _mm_add_epi32(_mm_add_epi32(s[a], s[b]), x);
+            s[d] = rot(_mm_xor_si128(s[d], s[a]), 16);
+            s[c] = _mm_add_epi32(s[c], s[d]);
+            s[b] = rot(_mm_xor_si128(s[b], s[c]), 12);
+            s[a] = _mm_add_epi32(_mm_add_epi32(s[a], s[b]), y);
+            s[d] = rot(_mm_xor_si128(s[d], s[a]), 8);
+            s[c] = _mm_add_epi32(s[c], s[d]);
+            s[b] = rot(_mm_xor_si128(s[b], s[c]), 7);
+        }
+        let w = |c: &[u8], o: usize| i32::from_le_bytes([c[o], c[o + 1], c[o + 2], c[o + 3]]);
+        let mut cv: [__m128i; 8] = core::array::from_fn(|i| _mm_set1_epi32(key[i] as i32));
+        let ctr = |k: u64| counter + k;
+        let lo = _mm_set_epi32(ctr(3) as u32 as i32, ctr(2) as u32 as i32, ctr(1) as u32 as i32, ctr(0) as u32 as i32);
+        let hi = _mm_set_epi32((ctr(3) >> 32) as i32, (ctr(2) >> 32) as i32, (ctr(1) >> 32) as i32, (ctr(0) >> 32) as i32);
+        for b in 0..16 {
+            let f = flags | if b == 0 { CHUNK_START } else { 0 } | if b == 15 { CHUNK_END } else { 0 };
+            let o = b * BLOCK_LEN;
+            let mut m: [__m128i; 16] = core::array::from_fn(|i| {
+                _mm_set_epi32(w(chunks[3], o + 4 * i), w(chunks[2], o + 4 * i), w(chunks[1], o + 4 * i), w(chunks[0], o + 4 * i))
+            });
+            let mut st = [
+                cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+                _mm_set1_epi32(IV[0] as i32), _mm_set1_epi32(IV[1] as i32), _mm_set1_epi32(IV[2] as i32), _mm_set1_epi32(IV[3] as i32),
+                lo, hi, _mm_set1_epi32(BLOCK_LEN as i32), _mm_set1_epi32(f as i32),
+            ];
+            for r in 0..7 {
+                g(&mut st, 0, 4, 8, 12, m[0], m[1]);
+                g(&mut st, 1, 5, 9, 13, m[2], m[3]);
+                g(&mut st, 2, 6, 10, 14, m[4], m[5]);
+                g(&mut st, 3, 7, 11, 15, m[6], m[7]);
+                g(&mut st, 0, 5, 10, 15, m[8], m[9]);
+                g(&mut st, 1, 6, 11, 12, m[10], m[11]);
+                g(&mut st, 2, 7, 8, 13, m[12], m[13]);
+                g(&mut st, 3, 4, 9, 14, m[14], m[15]);
+                if r < 6 {
+                    m = core::array::from_fn(|i| m[PERM[i]]);
+                }
+            }
+            for i in 0..8 {
+                cv[i] = _mm_xor_si128(st[i], st[i + 8]);
+            }
+        }
+        let mut out = [[0u32; 8]; 4];
+        for i in 0..8 {
+            let lanes: [u32; 4] = core::mem::transmute(cv[i]);
+            for l in 0..4 {
+                out[l][i] = lanes[l];
+            }
+        }
+        out
+    }
+}
+
 /// Stato incrementale di BLAKE3.
 #[derive(Clone)]
 pub struct Hasher {
@@ -198,6 +271,23 @@ impl Hasher {
     }
     pub fn update(&mut self, mut input: &[u8]) -> &mut Self {
         while !input.is_empty() {
+            // Via veloce: quattro chunk interi (non gli ultimi dell'input) in parallelo con SIMD.
+            #[cfg(target_arch = "x86_64")]
+            if self.chunk.len() == 0 && input.len() > 4 * CHUNK_LEN {
+                let c = self.chunk.counter;
+                let cvs = hash4(
+                    [&input[..CHUNK_LEN], &input[CHUNK_LEN..2 * CHUNK_LEN], &input[2 * CHUNK_LEN..3 * CHUNK_LEN], &input[3 * CHUNK_LEN..4 * CHUNK_LEN]],
+                    &self.key,
+                    c,
+                    self.flags,
+                );
+                for (k, cv) in cvs.iter().enumerate() {
+                    self.push(*cv, c + k as u64 + 1);
+                }
+                self.chunk = Chunk::new(self.key, c + 4, self.flags);
+                input = &input[4 * CHUNK_LEN..];
+                continue;
+            }
             if self.chunk.len() == CHUNK_LEN {
                 let cv = self.chunk.output().chaining();
                 let total = self.chunk.counter + 1;

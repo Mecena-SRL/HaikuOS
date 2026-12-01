@@ -90,7 +90,7 @@ pub fn send(pool: &mut Pool, from: Option<DsId>, to: DsId) -> Result<Vec<u8>, Er
     let snap = ti.name.rsplit('@').next().unwrap_or("").as_bytes().to_vec();
     let mut w = W::new();
     w.bytes(MAGIC).bytes(&from_guid).bytes(&ti.guid).bytes(&salt).blob(&snap);
-    w.u8(ti.props.compress as u8).u8(ti.props.dedup as u8).u8(ti.props.copies);
+    w.u8(ti.props.compress as u8).u8(ti.props.dedup as u8).u8(ti.props.copies).u8(ti.props.parity);
     let mut ops = W::new();
     let mut count = 0u64;
     for (k, v) in &to_items {
@@ -137,7 +137,7 @@ pub fn receive(pool: &mut Pool, fs_name: &str, stream: &[u8]) -> Result<DsId, Er
     let to_guid: [u8; 16] = r.arr()?;
     let salt: [u8; 16] = r.arr()?;
     let snap = String::from_utf8(r.blob()?.to_vec()).map_err(|_| Error::Corrupt)?;
-    let props = Props { compress: r.u8()? != 0, dedup: r.u8()? != 0, copies: r.u8()? };
+    let props = Props { compress: r.u8()? != 0, dedup: r.u8()? != 0, copies: r.u8()?, parity: r.u8()? };
     let fs = if from_guid == [0; 16] {
         pool.new_received(fs_name, salt, to_guid, props)?
     } else {
@@ -147,7 +147,6 @@ pub fn receive(pool: &mut Pool, fs_name: &str, stream: &[u8]) -> Result<DsId, Er
         fs
     };
     let count = r.u64()?;
-    let copies = props.copies;
     for _ in 0..count {
         let k = Key::new(r.u64()?, r.u8()?, r.u64()?);
         let op = r.u8()?;
@@ -160,7 +159,8 @@ pub fn receive(pool: &mut Pool, fs_name: &str, stream: &[u8]) -> Result<DsId, Er
             OP_PUT_DATA => {
                 let n = r.u32()? as usize;
                 let data = r.take(n)?;
-                let p = io.write(data, 0, KIND_DATA, 0, copies, keys.as_ref(), props.compress)?;
+                let red = crate::io::Red { copies: props.copies, parity: props.parity, hot: data.len() <= crate::fs::SMALL_HOT };
+                let p = io.write(data, 0, KIND_DATA, 0, red, keys.as_ref(), props.compress)?;
                 tree.insert(io, k, btree::ptr_val(&p, &[]))?;
             }
             OP_DEL => {

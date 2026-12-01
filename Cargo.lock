@@ -539,6 +539,9 @@ dependencies = [
 [[package]]
 name = "kintsugi"
 version = "0.1.0"
+dependencies = [
+ "kintsugi",
+]
 
 [[package]]
 name = "libc"

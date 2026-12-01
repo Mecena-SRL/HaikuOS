@@ -18,6 +18,14 @@ pub trait BlockDevice {
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError>;
     /// Barriera: tutto ciò che è stato scritto prima è persistente.
     fn flush(&mut self) -> Result<(), DevError>;
+    /// TRIM/UNMAP: i blocchi non servono più (SSD e schede SD li recuperano). Facoltativo.
+    fn discard(&mut self, _lba: u64, _n: u64) -> Result<(), DevError> {
+        Ok(())
+    }
+    /// Disco rotante (HDD): va nel livello lento del tiering.
+    fn rotational(&self) -> bool {
+        false
+    }
 }
 
 /// Disco in RAM con cache di scrittura volatile simulata.
@@ -31,11 +39,16 @@ pub struct MemDev {
     pub failed: bool,
     pub writes: u64,
     pub flushes: u64,
+    /// Blocchi ricevuti in TRIM.
+    pub discarded: u64,
+    /// Ritardo simulato per blocco letto (per i test del tiering: disco "lento").
+    pub slow: bool,
+    pub blocks_read: u64,
 }
 
 impl MemDev {
     pub fn new(blocks: u64) -> Self {
-        MemDev { durable: alloc::vec![0; blocks as usize * BS], pending: Vec::new(), failed: false, writes: 0, flushes: 0 }
+        MemDev { durable: alloc::vec![0; blocks as usize * BS], pending: Vec::new(), failed: false, writes: 0, flushes: 0, discarded: 0, slow: false, blocks_read: 0 }
     }
 
     fn view(&self, lba: u64, buf: &mut [u8]) {
@@ -80,7 +93,7 @@ impl MemDev {
     /// Immagine del disco dopo una caduta di corrente. Con `seed`, ogni scrittura in cache
     /// è persa, applicata intera o strappata (solo i primi settori), in ordine casuale.
     pub fn crash_image(&self, seed: u64) -> MemDev {
-        let mut img = MemDev { durable: self.durable.clone(), pending: Vec::new(), failed: false, writes: 0, flushes: 0 };
+        let mut img = MemDev { durable: self.durable.clone(), pending: Vec::new(), failed: false, writes: 0, flushes: 0, discarded: 0, slow: self.slow, blocks_read: 0 };
         let mut x = seed | 1;
         let mut rnd = move || {
             x ^= x << 13;
@@ -119,6 +132,7 @@ impl BlockDevice for MemDev {
             return Err(DevError);
         }
         self.view(lba, buf);
+        self.blocks_read += (buf.len() / BS) as u64;
         Ok(())
     }
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError> {
@@ -135,6 +149,21 @@ impl BlockDevice for MemDev {
         }
         self.flushes += 1;
         self.flush_all();
+        Ok(())
+    }
+    fn rotational(&self) -> bool {
+        self.slow
+    }
+    fn discard(&mut self, lba: u64, n: u64) -> Result<(), DevError> {
+        if self.failed {
+            return Err(DevError);
+        }
+        // Come su molti SSD: dopo il TRIM il blocco si legge a zero.
+        self.flush_all();
+        let o = lba as usize * BS;
+        let e = (o + n as usize * BS).min(self.durable.len());
+        self.durable[o..e].fill(0);
+        self.discarded += n;
         Ok(())
     }
 }
@@ -165,5 +194,11 @@ impl BlockDevice for Shared {
     }
     fn flush(&mut self) -> Result<(), DevError> {
         self.0.borrow_mut().flush()
+    }
+    fn discard(&mut self, lba: u64, n: u64) -> Result<(), DevError> {
+        self.0.borrow_mut().discard(lba, n)
+    }
+    fn rotational(&self) -> bool {
+        self.0.borrow().slow
     }
 }
