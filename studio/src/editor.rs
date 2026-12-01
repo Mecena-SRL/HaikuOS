@@ -91,15 +91,18 @@ pub enum Tool {
     Secchiello,
     Contagocce,
     Oggetti,
+    /// Posa blocchi (`layers.rs`).
+    Blocco,
 }
 
 /// Strumenti: nome e tasto rapido.
-pub const TOOLS: [(Tool, &str, char); 5] = [
+pub const TOOLS: [(Tool, &str, char); 6] = [
     (Tool::Matita, "Matita", 'm'),
     (Tool::Rettangolo, "Rettangolo", 'r'),
     (Tool::Secchiello, "Secchiello", 's'),
     (Tool::Contagocce, "Contagocce", 'c'),
     (Tool::Oggetti, "Oggetti", 'o'),
+    (Tool::Blocco, "Blocchi", 'b'),
 ];
 
 /// Oggetti da posare: nome e riga `.hgame` ({x} {y} {map} {item}). Partenza = `game.start`.
@@ -113,7 +116,9 @@ pub const OBJS: [(&str, &str); 6] = [
 ];
 
 /// Sezioni del database: nome e tipo di voce.
-pub const SECTIONS: [(&str, &str); 8] = [
+/// Le prime 8 sono storiche (gli indici restano); l'ordine sullo schermo e quali mostrare
+/// li decide `dbx`.
+pub const SECTIONS: [(&str, &str); 17] = [
     ("Classi", "class"),
     ("Personaggi", "actor"),
     ("Oggetti", "item"),
@@ -122,6 +127,15 @@ pub const SECTIONS: [(&str, &str); 8] = [
     ("Gruppi", "troop"),
     ("Aspetti", "look"),
     ("Gioco", "game"),
+    ("Creature", "creature"),
+    ("Allenatori", "trainer"),
+    ("Elementi", "element"),
+    ("Kart", "kart"),
+    ("Piste", "track"),
+    ("Coppe", "cup"),
+    ("Edifici", "building"),
+    ("Unità", "unit"),
+    ("Scenari", "sim"),
 ];
 
 /// Tipi di documento della scheda Storia.
@@ -131,7 +145,7 @@ pub const DOC_KINDS: [(&str, &str); 5] = [("lore", "Lore"), ("storia", "Storia")
 pub const NOTE_KEYS: [&str; 9] = ["bio", "ruolo", "età", "carattere", "obiettivo", "voce", "aspetto", "segreto", "relazioni"];
 
 /// Comandi degli eventi: parola, modello inserito, aiuto.
-pub const COMMANDS: [(&str, &str, &str); 27] = [
+pub const COMMANDS: [(&str, &str, &str); 34] = [
     ("say", "say Nome \"Testo\"", "Una battuta di dialogo"),
     ("ask", "ask \"Domanda?\" \"Sì\" \"No\"", "Scelta tra risposte"),
     ("if", "if sw interruttore", "Se: sw, var, item, choice, gold, party"),
@@ -152,13 +166,20 @@ pub const COMMANDS: [(&str, &str, &str); 27] = [
     ("fade", "fade out", "Dissolvenza: in o out"),
     ("shake", "shake 20", "Fa tremare lo schermo"),
     ("cam", "cam 5 5", "Sposta la camera"),
-    ("view", "view mode7", "Vista: flat o mode7"),
+    ("view", "view mode7", "Vista: flat, mode7 o iso"),
+    ("sim", "sim scenario", "Avvia uno scenario di strategia o città"),
     ("move", "move id down 2", "Muove un personaggio"),
     ("hide", "hide", "Nasconde un oggetto"),
     ("show", "show", "Mostra un oggetto"),
     ("play", "play intro", "Avvia una cutscene"),
     ("win", "win", "Vittoria: fine del gioco"),
     ("lose", "lose", "Sconfitta"),
+    ("music", "music tema", "Cambia la musica (stop la ferma)"),
+    ("sound", "sound ok", "Suona un effetto"),
+    ("trainer", "trainer tito", "Sfida di un allenatore"),
+    ("givemon", "givemon scintillo 5", "Dà una creatura (e il livello)"),
+    ("box", "box", "Apre il deposito delle creature"),
+    ("race", "race girasole", "Avvia una coppa di kart"),
 ];
 
 /// Modelli per le voci nuove ({id}, {kind}).
@@ -205,6 +226,15 @@ pub enum Op {
     Tool(u8),
     Obj(u8),
     Sec(u8),
+    /// Livello del pennello (0 terreno, 1 sopra) e "crea blocco dalla selezione" (`layers.rs`).
+    Layer(u8),
+    Grab,
+    /// Apre il pannello Crea (procedure guidate e frasi in italiano).
+    Crea,
+    /// Apre o chiude il pannello Suoni.
+    Suoni,
+    /// Mostra o nasconde le sezioni del database che il gioco non usa.
+    AllSec,
 }
 
 /// Riferimento a un'altra voce del progetto (per i campi a scelta).
@@ -219,6 +249,8 @@ pub enum Rk {
     Look,
     /// Solo gli aspetti preset.
     Base,
+    Element,
+    Creature,
 }
 
 /// Tipo di campo di un modulo.
@@ -257,7 +289,7 @@ const NAME: Fd = f("Nome", "@2", TX, "");
 const ITEM_KINDS: &[(&str, &str)] = &[("heal", "Cura PV"), ("mana", "Ricarica PM"), ("revive", "Rianima"), ("weapon", "Arma"), ("armor", "Armatura"), ("key", "Oggetto chiave")];
 const SKILL_KINDS: &[(&str, &str)] = &[("physical", "Fisica"), ("magic", "Magia"), ("heal", "Cura")];
 const MAP_KINDS: &[(&str, &str)] = &[("mondo", "Mondo"), ("regione", "Regione"), ("citta", "Città"), ("dungeon", "Dungeon"), ("edificio", "Edificio"), ("stanza", "Stanza")];
-const VIEWS: &[(&str, &str)] = &[("flat", "Dall'alto"), ("mode7", "Mode 7 (3D)")];
+const VIEWS: &[(&str, &str)] = &[("flat", "Dall'alto"), ("mode7", "Mode 7 (3D)"), ("iso", "Isometrica")];
 const BATTLES: &[(&str, &str)] = &[("turni", "A turni"), ("atb", "Tempo attivo")];
 
 const CLASS_F: &[Fd] = &[
@@ -306,6 +338,7 @@ const GAME_F: &[Fd] = &[
     f("Inizio X", "start.x", n(0, 1023), "0"),
     f("Inizio Y", "start.y", n(0, 1023), "0"),
     f("Battaglia", "battle", K::Enum(BATTLES), "turni"),
+    f("Stile grafico", "style", K::Enum(crate::style::NAMES), "vettoriale"),
     f("Oro iniziale", "gold", n(0, 999999), "0"),
     f("Gruppo", "party", TX, ""),
     f("Cutscene iniziale", "intro", K::Ref(Rk::Cut, false), ""),
@@ -346,7 +379,7 @@ fn spec(kind: &str) -> &'static [Fd] {
         "look" => LOOK_F,
         "game" => GAME_F,
         "map" => MAP_F,
-        _ => DOC_F,
+        k => crate::dbx::spec(k).unwrap_or(DOC_F),
     }
 }
 
@@ -403,6 +436,7 @@ pub fn preset_names() -> Vec<(String, String)> {
         v.push((format!("Mappa: {}", cap(n)), format!("Aggiunge la mappa modello «{n}» come nuova mappa.")));
     }
     v.push(("Nuovo gioco".into(), "Sostituisce il progetto con un gioco minimo: villaggio, casa, un eroe. Si può annullare.".into()));
+    v.push(("Strategia e città".into(), "Edifici e unità pronti per gli scenari (comando sim): municipio, case, campi, caserma, torri, zone, strade.".into()));
     v
 }
 
@@ -774,7 +808,7 @@ pub fn ids(p: &Project, kind: &str) -> Vec<(String, String)> {
         "event" => ls!(p.events, id),
         "cutscene" => ls!(p.cutscenes, id),
         "game" => vec![(String::new(), p.game.title.clone())],
-        _ => Vec::new(),
+        k => crate::dbx::ids(p, k),
     }
 }
 
@@ -788,6 +822,8 @@ pub fn ref_opts(p: &Project, r: Rk) -> Vec<String> {
         Rk::Item => "item",
         Rk::Class => "class",
         Rk::Look | Rk::Base => "look",
+        Rk::Element => "element",
+        Rk::Creature => "creature",
     };
     let mut v: Vec<String> = Vec::new();
     if matches!(r, Rk::Look | Rk::Base) {
@@ -855,6 +891,8 @@ enum Drag {
 /// Lo stato completo dell'editor.
 pub struct Editor {
     pub proj: Project,
+    /// Buffer dell'anteprima dello stile grafico (scheda Database, voce Gioco).
+    pub style_shot: core::cell::RefCell<crate::style::Screen>,
     pub dirty: bool,
     /// Passi di annulla tenuti (ognuno è una copia del progetto): 32 sull'host, meno nel kernel.
     pub undo_max: usize,
@@ -866,7 +904,9 @@ pub struct Editor {
     pub map: usize,
     /// Sezione del database e voce scelta per sezione.
     pub sec: usize,
-    pub dbsel: [usize; 8],
+    pub dbsel: [usize; 17],
+    /// Mostra anche le sezioni del database che il gioco non usa.
+    pub all_sec: bool,
     pub actor: usize,
     pub doc: usize,
     /// Evento scelto: prima gli eventi, poi le cutscene.
@@ -880,12 +920,16 @@ pub struct Editor {
     pub edit: Option<TextEd>,
     pub tool: Tool,
     pub brush: u8,
+    /// Livello del pennello e blocco scelto.
+    pub tiles: crate::layers::Brush,
     pub obj: u8,
     /// Cursore sulla mappa (celle) e camera (in 1/16 di cella), zoom in quarti.
     pub cur: (i32, i32),
     pub cam: (i32, i32),
     pub zoom: i32,
     pub grid: bool,
+    /// Anteprima isometrica della tela (tasto I).
+    pub iso: bool,
     pub thing: Option<usize>,
     /// Scelta dell'arrivo di una porta: oggetto, cursore e camera da ripristinare.
     pub pick: Option<(usize, (i32, i32), (i32, i32))>,
@@ -906,20 +950,28 @@ pub struct Editor {
     redo: Vec<Project>,
     drag: Drag,
     down: bool,
+    /// Pannello Crea (vedi `assist.rs`).
+    pub assist: crate::assist::Assist,
     /// Database preset e mappe modello già letti.
     pub db: Project,
     pub tpl: Vec<Map>,
+    /// Pannello Suoni aperto (F10 / Ctrl+U), vedi `sounds.rs`.
+    pub snd: Option<crate::sounds::Panel>,
+    /// Richiesta d'ascolto per l'host (`synth::Audio::listen`), da prendere con `take`.
+    pub listen: Option<crate::synth::Listen>,
 }
 
 impl Editor {
     pub fn new(proj: Project) -> Editor {
-        let db = format::parse(presets::DATABASE).unwrap_or_default();
+        let mut db = format::parse(presets::DATABASE).unwrap_or_default();
+        let _ = format::merge(&mut db, &crate::dbx::presets_src());
         let tpl = presets::MAPS
             .iter()
             .filter_map(|(n, _)| format::parse(&presets::map_template(n, n)?).ok()?.maps.pop())
             .collect();
         let mut e = Editor {
             proj,
+            style_shot: Default::default(),
             dirty: false,
             tab: Tab::Mappa,
             area: Area::Main,
@@ -927,7 +979,8 @@ impl Editor {
             h: 800,
             map: 0,
             sec: 0,
-            dbsel: [0; 8],
+            dbsel: [0; 17],
+            all_sec: false,
             actor: 0,
             doc: 0,
             ev: 0,
@@ -938,11 +991,13 @@ impl Editor {
             edit: None,
             tool: Tool::Matita,
             brush: b'.',
+            tiles: Default::default(),
             obj: 0,
             cur: (0, 0),
             cam: (0, 0),
             zoom: 4,
             grid: true,
+            iso: false,
             thing: None,
             pick: None,
             anchor: None,
@@ -959,17 +1014,25 @@ impl Editor {
             redo: Vec::new(),
             drag: Drag::None,
             down: false,
+            assist: Default::default(),
             db,
             tpl,
+            snd: None,
+            listen: None,
         };
         let start = find(&e.proj.maps, &e.proj.game.start.map).unwrap_or(0);
         e.open_map(start);
+        e.sec = crate::dbx::visible(&e)[0];
         e
     }
 
     pub fn resize(&mut self, w: i32, h: i32) {
+        let old = (self.w, self.h);
         self.w = w.max(320);
         self.h = h.max(200);
+        if old != (self.w, self.h) {
+            self.fit();
+        }
         self.follow_side();
     }
 
@@ -989,7 +1052,7 @@ impl Editor {
     // -------------------------------------------------------------- annulla
 
     /// Salva lo stato prima di una modifica.
-    fn snap(&mut self) {
+    pub(crate) fn snap(&mut self) {
         self.undo.push(self.proj.clone());
         if self.undo.len() > self.undo_max.max(1) {
             self.undo.remove(0);
@@ -1012,6 +1075,14 @@ impl Editor {
             self.undo.push(core::mem::replace(&mut self.proj, p));
             self.after_history("Ripristinato");
         }
+    }
+
+    /// Sostituisce il progetto (pannello Crea): annullabile con Ctrl+Z.
+    pub fn replace_proj(&mut self, p: Project, msg: &str) {
+        self.commit();
+        self.snap();
+        self.proj = p;
+        self.after_history(msg);
     }
 
     fn after_history(&mut self, msg: &str) {
@@ -1091,6 +1162,16 @@ impl Editor {
             let s = &self.proj.game.start;
             self.cur = if s.map == m.id { (s.x as i32, s.y as i32) } else { (m.w as i32 / 2, m.h as i32 / 2) };
         }
+        self.fit();
+    }
+
+    /// Zoom che fa stare la mappa nella tela (dal 100% al 300%), poi centra.
+    pub fn fit(&mut self) {
+        let l = self.layout();
+        if let Some(m) = self.proj.maps.get(self.shown_map()) {
+            let c = (l.main.w * 9 / 10 / m.w.max(1) as i32).min(l.main.h * 9 / 10 / m.h.max(1) as i32);
+            self.zoom = (c * 2 / l.u.max(1)).clamp(4, 12);
+        }
         self.center();
     }
 
@@ -1135,6 +1216,9 @@ impl Editor {
     /// Tavolozza: tile preset, poi quelle del progetto.
     pub fn palette(&self) -> Vec<u8> {
         let mut v: Vec<u8> = presets::TILES.iter().map(|t| t.ch).collect();
+        if self.tiles.layer == crate::layers::Layer::Sopra {
+            v.insert(0, b' ');
+        }
         v.extend(self.proj.tiles.iter().map(|t| t.ch).filter(|c| !presets::TILES.iter().any(|t| t.ch == *c)));
         v
     }
@@ -1148,7 +1232,8 @@ impl Editor {
     /// Usa lo strumento sulla cella; `first` = inizio di una pennellata.
     fn apply_tool(&mut self, x: i32, y: i32, first: bool) {
         let i = self.map;
-        let Some(cur) = self.proj.maps.get(i).and_then(|m| m.tile(x, y)) else { return };
+        let l = self.tiles.layer;
+        let Some(cur) = self.proj.maps.get(i).and_then(|m| crate::layers::get(m, l, x, y)) else { return };
         match self.tool {
             Tool::Matita => {
                 if cur != self.brush {
@@ -1158,14 +1243,14 @@ impl Editor {
                     } else if first {
                         self.snap();
                     }
-                    self.proj.maps[i].set(x, y, self.brush);
+                    crate::layers::set(&mut self.proj.maps[i], l, x, y, self.brush);
                     self.dirty = true;
                 }
             }
             Tool::Secchiello => {
                 if cur != self.brush {
                     self.snap();
-                    flood(&mut self.proj.maps[i], x, y, self.brush);
+                    crate::layers::flood(&mut self.proj.maps[i], l, x, y, self.brush);
                 }
             }
             Tool::Contagocce => {
@@ -1179,15 +1264,23 @@ impl Editor {
                 Some(a) => self.fill_rect(a, (x, y)),
             },
             Tool::Oggetti => self.obj_at(x, y),
+            Tool::Blocco if self.tiles.grab => match self.anchor.take() {
+                None => self.anchor = Some((x, y)),
+                Some(a) => self.fill_rect(a, (x, y)),
+            },
+            Tool::Blocco => crate::layers::stamp(self, x, y),
         }
     }
 
     fn fill_rect(&mut self, a: (i32, i32), b: (i32, i32)) {
+        if self.tool == Tool::Blocco {
+            return crate::layers::grab(self, a, b);
+        }
         self.snap();
-        let m = &mut self.proj.maps[self.map];
+        let (m, l) = (&mut self.proj.maps[self.map], self.tiles.layer);
         for y in a.1.min(b.1)..=a.1.max(b.1) {
             for x in a.0.min(b.0)..=a.0.max(b.0) {
-                m.set(x, y, self.brush);
+                crate::layers::set(m, l, x, y, self.brush);
             }
         }
     }
@@ -1287,13 +1380,21 @@ impl Editor {
                 }
                 v
             }
+            Tab::Mappa if self.tool == Tool::Blocco => crate::layers::rows(self),
             Tab::Mappa => self
                 .palette()
                 .iter()
                 .enumerate()
                 .map(|(i, &ch)| Row { swatch: ch, ..row(&self.tile_name(ch), core::str::from_utf8(&[ch]).unwrap_or(""), 0, Some(i)) })
                 .collect(),
-            Tab::Database => ids(p, SECTIONS[self.sec].1).iter().enumerate().map(|(i, (id, nm))| row(if nm.is_empty() { id } else { nm }, id, 0, Some(i))).collect(),
+            Tab::Database => ids(p, SECTIONS[self.sec].1)
+                .iter()
+                .enumerate()
+                .map(|(i, (id, nm))| {
+                    let same = nm.is_empty() || nm.to_lowercase().replace(' ', "_") == *id;
+                    row(if nm.is_empty() { id } else { nm }, if same { "" } else { id }, 0, Some(i))
+                })
+                .collect(),
             Tab::Bibbia => p.actors.iter().enumerate().map(|(i, a)| row(&a.name, p.class(&a.class).map(|c| c.name.as_str()).unwrap_or(""), 0, Some(i))).collect(),
             Tab::Storia => {
                 let mut v = Vec::new();
@@ -1318,16 +1419,26 @@ impl Editor {
             }
             Tab::Preset => preset_names().iter().enumerate().map(|(i, (n, _))| row(n, "", 0, Some(i))).collect(),
             Tab::Gioca => {
-                let c = |l: &str, n: usize| row(l, &n.to_string(), 0, None);
-                vec![
-                    c("Mappe", p.maps.len()),
-                    c("Personaggi", p.actors.len()),
-                    c("Oggetti", p.items.len()),
-                    c("Nemici", p.enemies.len()),
-                    c("Eventi", p.events.len()),
-                    c("Cutscene", p.cutscenes.len()),
-                    c("Documenti", p.docs.len()),
-                ]
+                // Solo ciò che il gioco ha: un gioco di corse non mostra "Nemici 0".
+                let all = [
+                    ("Mappe", p.maps.len()),
+                    ("Personaggi", p.actors.len()),
+                    ("Oggetti", p.items.len()),
+                    ("Nemici", p.enemies.len()),
+                    ("Creature", p.creatures.len()),
+                    ("Allenatori", p.trainers.len()),
+                    ("Kart", p.race.karts.len()),
+                    ("Piste", p.race.tracks.len()),
+                    ("Coppe", p.race.cups.len()),
+                    ("Edifici", p.simdb.buildings.len()),
+                    ("Unità", p.simdb.units.len()),
+                    ("Scenari", p.simdb.sims.len()),
+                    ("Eventi", p.events.len()),
+                    ("Cutscene", p.cutscenes.len()),
+                    ("Documenti", p.docs.len()),
+                    ("Suoni", p.sounds.len() + p.songs.len()),
+                ];
+                all.iter().filter(|(_, n)| *n > 0).map(|(l, n)| row(l, &n.to_string(), 0, None)).collect()
             }
         }
     }
@@ -1336,6 +1447,7 @@ impl Editor {
     pub fn side_val(&self) -> usize {
         match self.tab {
             Tab::Mondo => self.map,
+            Tab::Mappa if self.tool == Tool::Blocco => self.tiles.piece,
             Tab::Mappa => self.palette().iter().position(|&c| c == self.brush).unwrap_or(0),
             Tab::Database => self.dbsel[self.sec],
             Tab::Bibbia => self.actor,
@@ -1359,6 +1471,7 @@ impl Editor {
         self.form_top = 0;
         match self.tab {
             Tab::Mondo => self.open_map(v),
+            Tab::Mappa if self.tool == Tool::Blocco => self.tiles.piece = v,
             Tab::Mappa => self.brush = self.palette().get(v).copied().unwrap_or(b'.'),
             Tab::Database => self.dbsel[self.sec] = v,
             Tab::Bibbia => self.actor = v,
@@ -1486,6 +1599,9 @@ impl Editor {
                     ("#h", Some(m)) => m.h.to_string(),
                     _ => toks.get(fd.k, fd.d),
                 };
+                if crate::dbx::skip(p, fd, &val) {
+                    continue;
+                }
                 v.push(Field { label: fd.l.into(), t: fd.t, v: val, line, key: fd.k });
             }
             if self.tab == Tab::Bibbia {
@@ -1509,9 +1625,13 @@ impl Editor {
                     }
                     v.push(btn("Elimina oggetto", Op::DelThing));
                 }
-                None => v.push(Field::new("Clicca sulla mappa per posare", K::Info, OBJS[self.obj as usize].0)),
+                None => {
+                    v.push(Field::new("Da posare", K::Info, OBJS[self.obj as usize].0));
+                    v.push(Field::new("", K::Info, "Clic sulla mappa per posarlo; clic su un oggetto per sceglierlo o spostarlo."));
+                }
             },
             Tab::Mappa => {
+                crate::layers::form(self, &mut v);
                 let (art, solid, _) = p.tile_def(self.brush);
                 v.push(Field::new("Pennello", K::Head, ""));
                 v.push(Field::new("Tile", K::Info, &self.tile_name(self.brush)));
@@ -1543,7 +1663,7 @@ impl Editor {
                 v.push(Field::new("Parole", K::Info, &words.to_string()));
             }
             Tab::Eventi => {
-                for (i, (kw, _, help)) in COMMANDS.iter().enumerate() {
+                for (i, (kw, _, help)) in COMMANDS.iter().enumerate().filter(|(_, c)| crate::dbx::cmd_used(p, c.0)) {
                     v.push(Field::new(kw, K::Btn(Op::Cmd(i as u8)), help));
                 }
             }
@@ -1557,9 +1677,13 @@ impl Editor {
             }
             Tab::Gioca => {
                 let g = &p.game;
-                v.push(Field::new("Partenza", K::Info, &format::loc(&g.start)));
-                v.push(Field::new("Battaglia", K::Info, if g.battle == BattleKind::Atb { "Tempo attivo" } else { "A turni" }));
-                v.push(Field::new("Gruppo", K::Info, &g.party.join(", ")));
+                v.push(Field::new("Partenza", K::Info, &ui::place(p, &g.start)));
+                if !p.enemies.is_empty() || !p.creatures.is_empty() {
+                    v.push(Field::new("Battaglia", K::Info, if g.battle == BattleKind::Atb { "Tempo attivo" } else { "A turni" }));
+                }
+                let party: Vec<&str> = g.party.iter().map(|a| p.actor(a).map(|x| x.name.as_str()).unwrap_or(a)).collect();
+                v.push(Field::new("Gruppo", K::Info, &party.join(", ")));
+                v.push(Field::new("Stile", K::Info, crate::style::NAMES.get(g.style as usize).map_or("", |n| n.1)));
             }
             _ => {}
         }
@@ -1826,6 +1950,9 @@ impl Editor {
     /// Esegue un'azione (pulsante o tasto).
     pub fn run(&mut self, op: Op) -> Option<Request> {
         match op {
+            Op::Crea => crate::assist::open(self, crate::assist::Mode::List),
+            Op::Suoni => crate::sounds::toggle(self),
+            Op::AllSec => crate::dbx::toggle_all(self),
             Op::Save => {
                 self.commit();
                 return Some(Request::Save);
@@ -1895,6 +2022,8 @@ impl Editor {
             Op::Tool(i) => {
                 self.tool = TOOLS[i as usize % TOOLS.len()].0;
                 self.anchor = None;
+                self.tiles.grab = false;
+                self.side_top = 0;
                 if self.tool != Tool::Oggetti {
                     self.thing = None;
                 }
@@ -1904,6 +2033,10 @@ impl Editor {
                 self.obj = i % OBJS.len() as u8;
                 self.tool = Tool::Oggetti;
                 self.thing = None;
+            }
+            Op::Layer(_) | Op::Grab => {
+                crate::layers::run(self, op);
+                self.follow_side();
             }
             Op::Sec(i) => {
                 self.sec = i as usize % SECTIONS.len();
@@ -1930,7 +2063,13 @@ impl Editor {
         if kind == "game" || !self.commit() {
             return;
         }
-        let Some((_, base, tpl)) = NEW.iter().find(|(k, _, _)| *k == kind) else { return };
+        let (base, tpl) = match NEW.iter().find(|(k, _, _)| *k == kind) {
+            Some((_, b, t)) => (*b, String::from(*t)),
+            None => match crate::dbx::new_tpl(&self.proj, kind) {
+                Some(x) => x,
+                None => return,
+            },
+        };
         let id = fresh(&self.proj, kind, base);
         let dk = self.proj.docs.get(self.doc).map(|d| d.kind.clone()).unwrap_or_else(|| "note".into());
         if self.merge(&tpl.replace("{id}", &id).replace("{kind}", &dk)) {
@@ -1980,6 +2119,10 @@ impl Editor {
             }
         } else if i <= nm {
             self.add_map((i - 1) as u8, false);
+        } else if i == nm + 2 {
+            if self.merge(presets::SIM) {
+                self.say("Edifici e unità di strategia inseriti");
+            }
         } else if let Ok(p) = format::parse(&presets::starter(&self.proj.game.title)) {
             self.snap();
             self.proj = p;
@@ -1992,7 +2135,7 @@ impl Editor {
     pub fn pre_list(&self) -> Vec<(String, String)> {
         match SECTIONS[self.sec].1 {
             "look" => presets::LOOKS.iter().map(|l| (l.id.to_string(), cap(l.id))).collect(),
-            "actor" => presets::LOOKS.iter().filter(|l| l.shape == "umano").map(|l| (l.id.to_string(), cap(l.id))).collect(),
+            "actor" => presets::LOOKS.iter().filter(|l| l.shape == "umano" || l.shape == "mascotte").map(|l| (l.id.to_string(), cap(l.id))).collect(),
             "game" => Vec::new(),
             k => ids(&self.db, k),
         }
@@ -2005,6 +2148,11 @@ impl Editor {
             "look" => {
                 let id = fresh(&self.proj, kind, &format!("mio_{pid}"));
                 (id.clone(), format!("look {id} base={pid}\n"))
+            }
+            // Mascotte: la voce della bibbia con le schede (se l'id è libero).
+            "actor" if self.proj.actor(&pid).is_none() && crate::mascots::get(&pid).is_some() => {
+                let m = format::parse(presets::MASCOTS).unwrap_or_default();
+                (pid.clone(), format::entry(&m, kind, &pid).unwrap_or_default())
             }
             "actor" => {
                 let id = fresh(&self.proj, kind, &pid);
@@ -2123,6 +2271,17 @@ impl Editor {
     // -------------------------------------------------------------- tastiera
 
     pub fn key(&mut self, k: EdKey) -> Option<Request> {
+        // Pannello Crea: Ctrl+G (Guida), Ctrl+Spazio, Ctrl+L (scrivi in italiano).
+        if self.assist.open || matches!(k, EdKey::Ctrl('g' | 'G' | 'l' | 'L' | ' ') | EdKey::Char('\0')) {
+            let k = match k {
+                EdKey::Ctrl(c) => EdKey::Ctrl(c.to_ascii_lowercase()),
+                k => k,
+            };
+            return crate::assist::key(self, k);
+        }
+        if let Some(r) = crate::sounds::key(self, k) {
+            return r;
+        }
         // Tasti globali.
         match k {
             EdKey::F(5) => return self.run(Op::PlayHere),
@@ -2216,7 +2375,7 @@ impl Editor {
             EdKey::End => self.side_step(100_000),
             EdKey::Left | EdKey::Right if self.tab == Tab::Database => {
                 let d = if k == EdKey::Left { 7 } else { 1 };
-                self.run(Op::Sec(((self.sec + d) % 8) as u8));
+                self.run(Op::Sec(crate::dbx::step(self, if d == 1 { 1 } else { -1 }) as u8));
             }
             EdKey::Enter => match self.tab {
                 Tab::Mondo => return self.run(Op::Open),
@@ -2341,6 +2500,7 @@ impl Editor {
             }
             EdKey::Char(c) => match c.to_ascii_lowercase() {
                 'g' => self.grid = !self.grid,
+                'i' => self.iso = !self.iso,
                 '+' | '=' => self.set_zoom(self.zoom + 1),
                 '-' => self.set_zoom(self.zoom - 1),
                 '0' => self.center(),
@@ -2350,7 +2510,8 @@ impl Editor {
                     self.brush = p[i.rem_euclid(p.len() as i32) as usize];
                 }
                 c => {
-                    if let Some(i) = TOOLS.iter().position(|t| t.2 == c) {
+                    if crate::layers::key(self, c) {
+                    } else if let Some(i) = TOOLS.iter().position(|t| t.2 == c) {
                         self.run(Op::Tool(i as u8));
                     } else if let Some(d) = c.to_digit(10).filter(|d| (1..=6).contains(d)) {
                         self.run(Op::Obj(d as u8 - 1));
@@ -2377,6 +2538,15 @@ impl Editor {
         let press = down && !self.down;
         let release = !down && self.down;
         self.down = down;
+        if self.assist.open {
+            return if press && !right { crate::assist::click(self, x, y) } else { None };
+        }
+        if press && self.snd.is_some() {
+            if let Some(r) = crate::sounds::click(self, x, y) {
+                return r;
+            }
+
+        }
         if press {
             let l = self.layout();
             let hit = ui::hit(self, &l, x, y);
@@ -2474,6 +2644,10 @@ impl Editor {
                         self.anchor = Some((cx, cy));
                         self.drag = Drag::Rect;
                     }
+                    Tool::Blocco if self.tiles.grab => {
+                        self.anchor = Some((cx, cy));
+                        self.drag = Drag::Rect;
+                    }
                     Tool::Oggetti if self.pick.is_none() => {
                         let at = self.cur_map().and_then(|m| m.thing_at(cx as u16, cy as u16));
                         match at {
@@ -2501,6 +2675,9 @@ impl Editor {
 
     /// Rotella: scorre ciò che sta sotto il mouse (dy > 0 = verso il basso).
     pub fn wheel(&mut self, dy: i32) {
+        if self.assist.open {
+            return crate::assist::wheel(self, dy);
+        }
         let l = self.layout();
         let up = |v: usize, d: i32| (v as i32 + d).max(0) as usize;
         match ui::hit(self, &l, self.mx, self.my) {
@@ -2508,6 +2685,7 @@ impl Editor {
             Hit::Text => self.text.top = up(self.text.top, dy * 3).min(self.text.lines.len() - 1),
             Hit::Row(_) => self.side_top = up(self.side_top, dy * 3).min(self.side_rows().len().saturating_sub(1)),
             Hit::Field(_) | Hit::Step(..) => self.form_top = up(self.form_top, dy * 3).min(self.form().len().saturating_sub(1)),
+            Hit::Op(Op::Preset(_)) => self.chip = up(self.chip, dy * 2).min(self.chips().len().saturating_sub(1)),
             _ => {}
         }
     }

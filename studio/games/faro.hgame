@@ -7,6 +7,16 @@ game "Il Faro di Sale" start=casa_lia:3,3 battle=turni gold=40 party=lia intro=i
 # Tile del gioco: il faro è una torre bianca.
 tile L cristallo solid color=#f4f1e8
 
+# Blocchi: due alberi ai lati del sentiero con le chiome che si toccano sopra (livello `:`).
+block arco_alberi "Arco di alberi"
+  |T
+  | |
+  |T
+  :T|
+  :T|
+  :T|
+end
+
 look ombra base=drago color=#2b2340,#7a4fd6,#c9b8ff
 look lia base=eroina color=#2f6fd6,#e0a030
 look teo base=mago color=#3b8f6a,#dddddd
@@ -93,7 +103,7 @@ doc comandi "Comandi" kind=interfaccia
 end
 
 # Mondo: l'isola in finto 3D, poi le zone.
-map isola "Isola di Sale" kind=mondo view=mode7
+map isola "Isola di Sale" kind=mondo view=mode7 music=avventura
   |~~~~~~~~~~~~~~~~~~~~~~~~
   |~~~~~~~~~~~~~~~~~~~~~~~~
   |~~~ssssssssssssssssLs~~~
@@ -114,7 +124,7 @@ map isola "Isola di Sale" kind=mondo view=mode7
   trigger 16 7 event=ingresso_grotta
 end
 
-map villaggio "Villaggio di Sale" kind=citta parent=isola
+map villaggio "Villaggio di Sale" kind=citta parent=isola music=villaggio
   |TTTTTTTTTTTTTTTTTTTT
   |TT.................T
   |T.rrrr..rrrrr.rrrr.T
@@ -130,6 +140,21 @@ map villaggio "Villaggio di Sale" kind=citta parent=isola
   |T...,,,,,,.........T
   |T........,......f..T
   |TTTTTTTTT,TTTTTTTTTT
+  :                    |
+  :  rrrr  rrrrr rrrr  |
+  :                    |
+  :                    |
+  :                    |
+  :                    |
+  :                    |
+  :                    |
+  :  rrrr              |
+  :                    |
+  :                    |
+  :                    |
+  :                    |
+  :                    |
+  :        TTT         |
   door 3 4 -> casa_lia:3,6
   door 10 4 -> locanda:5,6
   door 15 4 -> negozio:4,6
@@ -141,7 +166,7 @@ map villaggio "Villaggio di Sale" kind=citta parent=isola
   sign 11 8 event=pozzo
 end
 
-map casa_lia "Casa di Lia" kind=stanza parent=villaggio
+map casa_lia "Casa di Lia" kind=stanza parent=villaggio music=villaggio
   |##########
   |#llwwwwkk#
   |#wwwwwwww#
@@ -155,7 +180,7 @@ map casa_lia "Casa di Lia" kind=stanza parent=villaggio
   chest 8 2 item=pozione n=2
 end
 
-map locanda "Locanda del Gabbiano" kind=edificio parent=villaggio
+map locanda "Locanda del Gabbiano" kind=edificio parent=villaggio music=villaggio
   |############
   |#wwwwwwkwll#
   |#wwwwwwwwww#
@@ -166,10 +191,10 @@ map locanda "Locanda del Gabbiano" kind=edificio parent=villaggio
   |#####+######
   door 5 7 -> villaggio:10,5
   npc 2 2 look=mercante name="Oste" event=oste
-  npc 8 4 look=marinaio name="Viaggiatore" event=viaggiatore
+  npc 8 4 look=tsubi name="Tsubi" event=viaggiatore
 end
 
-map negozio "Bottega" kind=edificio parent=villaggio
+map negozio "Bottega" kind=edificio parent=villaggio music=citta
   |##########
   |#kkwwwwkk#
   |#wwwwwwww#
@@ -182,7 +207,7 @@ map negozio "Bottega" kind=edificio parent=villaggio
   npc 4 2 look=mercante name="Mercante" event=bottega
 end
 
-map casa_anziano "Casa di Ettore" kind=stanza parent=villaggio
+map casa_anziano "Casa di Ettore" kind=stanza parent=villaggio music=villaggio
   |##########
   |#kkkwwwww#
   |#wwwwwwww#
@@ -195,21 +220,32 @@ map casa_anziano "Casa di Ettore" kind=stanza parent=villaggio
   npc 4 3 look=vecchio name="Nonno Ettore" event=ettore
 end
 
-map foresta "Foresta dei Sussurri" kind=regione parent=isola troop=bosco rate=12
+map foresta "Foresta dei Sussurri" kind=regione parent=isola troop=bosco rate=12 music=foresta
   |TTTTTTTTTTTTTTTTTTTTTT
   |T..............rrrr..T
   |T..f.....T.....h+hh..T
   |T...TT..........,T...T
   |T............TT.,....T
-  |T.....T.........,....T
+  |T....TT......T..,....T
   |T,,,,,,,,,,,,,,,,,,,,T
-  |T.........,T.........T
+  |T....T....,T.T.......T
   |T..T......,.....T....T
   |T......TT.,..........T
-  |T.~~~.....,.T.....T..T
+  |T.~~~.....,.T...TTT..T
   |T.~~~.....,........f.T
   |T.~~~.....,..........T
   |TTTTTTTTTT,TTTTTTTTTTT
+  :                      |
+  :                      |
+  :                      |
+  :                      |
+  :                      |
+  :     T       T        |
+  :     T       T        |
+  :     T       T        |
+  :                TT    |
+  :               TTTT   |
+  :                TT    |
   door 10 13 -> isola:6,6
   door 16 2 -> capanna:4,6
   chest 3 2 item=etere
@@ -217,7 +253,7 @@ map foresta "Foresta dei Sussurri" kind=regione parent=isola troop=bosco rate=12
   sign 11 12 event=cartello_foresta
 end
 
-map capanna "Capanna di Teo" kind=stanza parent=foresta
+map capanna "Capanna di Teo" kind=stanza parent=foresta music=foresta
   |##########
   |#kkkwwwwl#
   |#wwwwwwww#
@@ -230,7 +266,7 @@ map capanna "Capanna di Teo" kind=stanza parent=foresta
   npc 5 3 look=teo name="Teo" event=teo id=teo unless=teo
 end
 
-map grotta "Grotta Azzurra" kind=dungeon parent=isola troop=grotta rate=14
+map grotta "Grotta Azzurra" kind=dungeon parent=isola troop=grotta rate=14 music=dungeon
   |####################
   |#########ggg*#######
   |##*gggg##gggg#######
@@ -253,7 +289,7 @@ map grotta "Grotta Azzurra" kind=dungeon parent=isola troop=grotta rate=14
   chest 18 8 item=cristallo if=golem
 end
 
-map faro "Faro, piano terra" kind=edificio parent=isola
+map faro "Faro, piano terra" kind=edificio parent=isola music=faro
   |#########
   |#===+===#
   |#=======#
@@ -268,7 +304,7 @@ map faro "Faro, piano terra" kind=edificio parent=isola
   sign 6 5 event=diario
 end
 
-map faro_cima "Faro, lanterna" kind=stanza parent=faro enter=cima
+map faro_cima "Faro, lanterna" kind=stanza parent=faro enter=cima music=faro
   |#########
   |#kk=*===#
   |#=======#
@@ -338,6 +374,7 @@ event oste
       gold -10
       fade out
       heal
+      sound cura
       wait 30
       fade in
       say Oste "Buongiorno! Sembri un'altra persona."
@@ -348,7 +385,11 @@ event oste
 end
 
 event viaggiatore
-  say Viaggiatore "I lupi della foresta odiano il fuoco. Un mago farebbe comodo."
+  say "Tsubi:felice" "Già arrivata! Sono Tsubi, porto la posta da un'isola all'altra."
+  say Tsubi "Un consiglio gratis: i lupi della foresta odiano il fuoco. Un mago farebbe comodo."
+  if sw golem
+    say "Tsubi:felice" "Hai battuto il golem di sale? Lo scrivo in tutte le lettere, fino al Foglio!"
+  end
 end
 
 event bottega
@@ -377,6 +418,7 @@ event ingresso_grotta
   if item runa
     if party teo
       say Teo "La runa brilla. Lumen aperio!"
+      sound magia
       shake 20
       warp grotta 10 12
     else
@@ -389,6 +431,7 @@ end
 
 event golem
   say "Golem di sale" "CHI... DISTURBA... IL CRISTALLO..."
+  music boss
   battle guardiano
   say Teo "È crollato! Il cristallo è dietro di lui."
   set golem on
@@ -421,6 +464,7 @@ end
 # Cutscene.
 cutscene intro
   warp isola 12 8
+  music titolo
   view mode7
   cam 12 6
   say "" "Isola di Sale. Da trecento anni il faro guida le barche nella nebbia."
@@ -437,6 +481,7 @@ cutscene finale
   say Bruno "Lia! Attenta, l'ombra!"
   shake 40
   say "Ombra del faro" "LA LUCE NON TORNERÀ."
+  music boss
   battle ombra
   say Lia "Il cristallo... al suo posto!"
   take cristallo

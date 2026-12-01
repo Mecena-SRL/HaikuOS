@@ -233,10 +233,16 @@ pub enum Mode {
     Menu(Menu),
     Shop(Shop),
     Battle(Box<Battle>),
+    /// Scenario di strategia/città in corso (`sim ID`).
+    Sim(Box<crate::sim::Sim>),
+    /// Corsa di kart (`race.rs`).
+    Race(Box<crate::race::Race>),
     /// Pausa di script: tick rimasti.
     Wait(u16),
     /// Dissolvenza in corso: `true` = verso il chiaro.
     Fade(bool),
+    /// Preset `mostri`: battaglia, menu delle creature, deposito (vedi `monster.rs`).
+    Mon(Box<crate::monster::Screen>),
     Won,
     Lost,
 }
@@ -275,6 +281,14 @@ pub struct Play {
     pub rng: Rng,
     /// Ultimo salvataggio fatto dal menu (l'host può scriverlo su disco).
     pub last_save: Option<String>,
+    /// Musica che deve suonare ora (vuota = silenzio): il motore audio la segue.
+    pub music: String,
+    /// Effetti sonori da suonare, svuotati dal motore audio a ogni fotogramma.
+    pub sfx: Vec<String>,
+    /// Buffer dello stile retro (vedi `style.rs`), allocato al primo disegno e riusato.
+    pub screen: core::cell::RefCell<crate::style::Screen>,
+    /// Preset `mostri`: squadra, deposito, bestiario.
+    pub mons: crate::monster::Owner,
 }
 
 fn back(d: Dir) -> Dir {
@@ -336,6 +350,10 @@ impl Play {
             frame: 0,
             rng: Rng::new(0x2545_F491),
             last_save: None,
+            music: String::new(),
+            sfx: Vec::new(),
+            screen: Default::default(),
+            mons: Default::default(),
         }
     }
 
@@ -456,6 +474,7 @@ impl Play {
         self.me.y = l.y.min(map.h.saturating_sub(1));
         self.me.step = 0;
         self.me.left = 0;
+        self.music = map.music.clone();
         if let Some(s) = self.proj.event(&map.on_enter) {
             let f = crate::script::Frame { cmds: s.cmds.clone(), pc: 0, who: None };
             self.vm.stack.insert(0, f);
@@ -467,10 +486,76 @@ impl Play {
         let seed = self.rng.roll();
         if let Some(b) = Battle::new(&self.proj, troop, self.party.clone(), self.bag.clone(), seed) {
             self.mode = Mode::Battle(Box::new(b));
+            // Musica da battaglia, salvo che un evento ne abbia scelta un'altra (es. un boss).
+            if self.music == self.cur_map().music {
+                let m = &self.proj.game.battle_music;
+                self.music = if m.is_empty() { crate::presets::BATTLE_MUSIC.into() } else { m.clone() };
+            }
+        }
+    }
+
+    /// Accoda un effetto per il motore audio (`synth::Audio`); ne tiene al massimo 8.
+    pub fn beep(&mut self, id: &str) {
+        if self.sfx.len() >= 8 {
+            self.sfx.remove(0);
+        }
+        self.sfx.push(id.into());
+    }
+
+    /// Porta fuori gli effetti e la musica chiesti dalla battaglia.
+    fn battle_audio(&mut self) {
+        let Mode::Battle(b) = &mut self.mode else { return };
+        let (fx, m) = (core::mem::take(&mut b.sfx), b.music.take());
+        for f in fx {
+            self.beep(f);
+        }
+        if let Some(m) = m {
+            self.music = m.into();
+        }
+    }
+
+    /// Avvia lo scenario `id` (niente se manca): lo script riprende quando finisce.
+    pub fn start_sim(&mut self, id: &str) {
+        if let Some(s) = crate::sim::Sim::new(&self.proj, id) {
+            if !s.music.is_empty() {
+                self.music = s.music.clone();
+            }
+            self.mode = Mode::Sim(Box::new(s));
+        }
+    }
+
+    /// Fine dello scenario (dopo Ok sul riquadro finale): vittoria = lo script continua,
+    /// sconfitta = game over come in battaglia. Imposta l'interruttore `sim_ID`.
+    pub fn sim_over(&mut self) {
+        let Mode::Sim(s) = &self.mode else { return };
+        let (won, id) = (s.over == Some(true), s.id.clone());
+        if won {
+            self.set_switch(&format!("sim_{id}"), true);
+            self.mode = Mode::Walk;
+            self.music = self.cur_map().music.clone();
+            self.run();
+        } else {
+            self.vm.stack.clear();
+            self.lost = true;
+            self.mode = Mode::Lost;
+        }
+    }
+
+    /// Mouse in gioco (coordinate dello schermo `w`×`h`): lo usa la strategia.
+    pub fn mouse(&mut self, x: i32, y: i32, w: i32, h: i32, down: bool, right: bool) {
+        if let Mode::Sim(s) = &mut self.mode {
+            if s.over.is_some() {
+                if down {
+                    self.sim_over();
+                }
+                return;
+            }
+            crate::simview::mouse(s, x, y, w, h, down, right);
         }
     }
 
     fn battle_over(&mut self) {
+        self.battle_audio();
         let Mode::Battle(b) = &mut self.mode else { return };
         let Some(o) = b.over else { return };
         self.party = core::mem::take(&mut b.party);
@@ -480,8 +565,10 @@ impl Play {
             self.vm.stack.clear();
             self.lost = true;
             self.mode = Mode::Lost;
+            self.music.clear();
         } else {
             self.mode = Mode::Walk;
+            self.music = self.cur_map().music.clone();
             self.run();
         }
     }
@@ -508,6 +595,9 @@ impl Play {
                 b.tick(&self.proj);
                 self.battle_over();
             }
+            Mode::Mon(_) => crate::monster::tick(self),
+            Mode::Sim(s) => s.tick(),
+            Mode::Race(_) => return self.race_tick(),
             _ => {}
         }
         self.advance();
@@ -558,6 +648,7 @@ impl Play {
         if let Some(i) = self.thing_at(self.me.x as i32, self.me.y as i32) {
             match self.cur_map().things[i].kind.clone() {
                 ThingKind::Door { to } => {
+                    self.beep("porta");
                     self.call(alloc::vec![Cmd::Fade(false), Cmd::Warp(to), Cmd::Fade(true)], None);
                     return;
                 }
@@ -567,6 +658,9 @@ impl Play {
                 }
                 _ => {}
             }
+        }
+        if crate::monster::grass(self) {
+            return;
         }
         let m = self.cur_map();
         if self.encounters && m.rate > 0 && !m.troop.is_empty() {
@@ -584,12 +678,14 @@ impl Play {
             Mode::Walk => self.walk_key(k),
             Mode::Message { .. } => {
                 if matches!(k, Key::Ok | Key::Cancel) {
+                    self.beep("ok");
                     self.mode = Mode::Walk;
                     self.run();
                 }
             }
             Mode::Choice { opts, sel, .. } => {
                 let n = opts.len().max(1);
+                self.sfx.push(if k == Key::Ok { "ok" } else { "cursore" }.into());
                 match k {
                     Key::Up | Key::Left => *sel = (*sel + n - 1) % n,
                     Key::Down | Key::Right => *sel = (*sel + 1) % n,
@@ -603,16 +699,32 @@ impl Play {
             }
             Mode::Menu(_) => self.menu_key(k),
             Mode::Shop(_) => self.shop_key(k),
+            Mode::Mon(_) => crate::monster::key(self, k),
             Mode::Battle(b) => {
                 b.key(&self.proj, k);
                 self.battle_over();
             }
+            Mode::Sim(s) => {
+                if s.over.is_some() && k == Key::Ok {
+                    self.sim_over();
+                } else {
+                    s.key(k);
+                }
+            }
+            Mode::Race(r) => r.press(k),
             Mode::Lost => {
                 if k == Key::Ok {
                     self.restart();
                 }
             }
             Mode::Wait(_) | Mode::Fade(_) | Mode::Won => {}
+        }
+    }
+
+    /// Tasto rilasciato (serve alle corse; gli host che non lo sanno non lo chiamano).
+    pub fn key_up(&mut self, k: Key) {
+        if let Mode::Race(r) = &mut self.mode {
+            r.release(k);
         }
     }
 
@@ -626,7 +738,9 @@ impl Play {
             Key::Left => Dir::Left,
             Key::Right => Dir::Right,
             Key::Ok => return self.interact(),
+            Key::Menu if crate::monster::on(self) => return crate::monster::open_menu(self),
             Key::Menu => {
+                self.beep("ok");
                 self.mode = Mode::Menu(Menu::default());
                 return;
             }
@@ -652,6 +766,7 @@ impl Play {
             ThingKind::Sign { event } => self.start_event(&event, Some(i)),
             ThingKind::Chest { item, n } if !self.ents[self.map][i].opened => {
                 self.ents[self.map][i].opened = true;
+                self.beep("forziere");
                 add_item(&mut self.bag, &item, n);
                 let name = self.proj.item(&item).map(|it| it.name.clone()).unwrap_or(item);
                 let text = if n > 1 { format!("Hai trovato {n} {name}!") } else { format!("Hai trovato {name}!") };
@@ -702,6 +817,11 @@ impl Play {
         let n = self.menu_rows().len();
         let heroes = self.party.len().max(1);
         let Mode::Menu(mut m) = core::mem::replace(&mut self.mode, Mode::Walk) else { return };
+        self.beep(match k {
+            Key::Ok => "ok",
+            Key::Cancel | Key::Menu => "annulla",
+            _ => "cursore",
+        });
         let nav = |c: usize, n: usize, k: Key| match k {
             Key::Up | Key::Left if n > 0 => (c + n - 1) % n,
             Key::Down | Key::Right if n > 0 => (c + 1) % n,
@@ -800,6 +920,11 @@ impl Play {
 
     fn shop_key(&mut self, k: Key) {
         let Mode::Shop(mut s) = core::mem::replace(&mut self.mode, Mode::Walk) else { return };
+        self.beep(match k {
+            Key::Ok => "ok",
+            Key::Cancel | Key::Menu => "annulla",
+            _ => "cursore",
+        });
         let rows = self.rows_of(&s);
         let n = rows.len().max(1);
         match k {
@@ -859,6 +984,7 @@ impl Play {
                 }
             }
         }
+        crate::monster::save(self, &mut o);
         o
     }
 
@@ -901,6 +1027,7 @@ impl Play {
                     let e = p.ents.get_mut(m)?.get_mut(n(2)? as usize)?;
                     (e.x, e.y, e.dir, e.vis, e.opened) = (n(3)? as u16, n(4)? as u16, dir_parse(w.get(5)?), n(6)? as u8, n(7)? != 0);
                 }
+                _ if crate::monster::load_line(&mut p, &w) => {}
                 _ => return None,
             }
         }
@@ -921,8 +1048,11 @@ impl Play {
             Mode::Menu(_) => "menu",
             Mode::Shop(_) => "negozio",
             Mode::Battle(_) => "battaglia",
+            Mode::Sim(_) => "strategia",
+            Mode::Race(_) => "corsa",
             Mode::Wait(_) => "attesa",
             Mode::Fade(_) => "dissolvenza",
+            Mode::Mon(s) => crate::monster::mode_name(s),
             Mode::Won => "vittoria",
             Mode::Lost => "game over",
         };
@@ -982,6 +1112,8 @@ impl Play {
                     let _ = writeln!(o, "  > {l}");
                 }
             }
+            Mode::Sim(s) => o.push_str(&s.describe()),
+            Mode::Race(r) => o.push_str(&r.describe(&self.proj)),
             _ => {}
         }
         for h in &self.party {
@@ -1000,6 +1132,7 @@ impl Play {
                 if h.armor.is_empty() { "-".into() } else { item(&h.armor) }
             );
         }
+        crate::monster::describe(self, &mut o);
         let _ = writeln!(o, "oro: {}", self.gold);
         let bag: Vec<String> = self.bag.iter().map(|(i, n)| format!("{} x{n}", item(i))).collect();
         let _ = writeln!(o, "borsa: {}", if bag.is_empty() { "-".into() } else { bag.join(", ") });
