@@ -706,7 +706,7 @@ pub fn duel<S: Surface + ?Sized>(s: &mut S, g: &Play, d: &Duel, w: i32, h: i32) 
             }
             boxy(s, v, 170.0, 112.0, 66.0, 44.0);
             if let Some((id, pp)) = m.moves.get(*c) {
-                let ln = format!("PP {}/{}", pp, monster::max_pp(p, id));
+                let ln = format!("Usi {}/{}", pp, monster::max_pp(p, id));
                 txt(s, v, 177.0, 118.0, 9.0, &ln, if *pp == 0 { SEL } else { TEXT });
                 let el = p.skill(id).map(|k| k.element.as_str()).unwrap_or("");
                 element_tag(s, p, v, 177.0, 136.0, el);

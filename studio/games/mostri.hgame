@@ -44,7 +44,7 @@ item cartiglio_oro "Cartiglio d'oro" kind=catch power=20 price=60 desc="Carta do
 item caco "Caco secco" kind=heal power=20 price=10 desc="Ricetta di Nonna Kaki. Cura 20 PV."
 item te "Tè forte" kind=heal power=50 price=30 desc="Cura 50 PV."
 item erba_amara "Erba amara" kind=cure power=0 price=10 desc="Toglie veleno, sonno e bruciature."
-item inchiostro "Inchiostro fresco" kind=mana power=10 price=40 desc="Ridà 10 PP a ogni mossa."
+item inchiostro "Inchiostro fresco" kind=mana power=10 price=40 desc="Ridà 10 usi a ogni mossa."
 item piuma "Piuma vivace" kind=revive power=50 price=60 desc="Rialza una creatura esausta."
 creature cocciolo "Cocciolo" element=brace hp=39 atk=56 def=43 spd=65 evolve=fornace@14 learn=botta@1,graffio@3,scintilla@6,carica@11,vampata@16 catch=45 xp=62 body=blob color=#c8643a,#f2c9a0,#2a1a10 parts=bordo,fiamma desc="Vasetto di terracotta dimenticato vicino al forno del vasaio: dentro cova una brace che non si spegne mai."
 creature fornace "Fornace" element=brace hp=58 atk=78 def=58 spd=80 learn=vampata@14 catch=45 xp=140 body=roccia color=#9c4a2c,#f2b27a,#2a1a10 parts=bordo,fiamma desc="Forno di mattoni che cammina. Cuoce il pane del villaggio e sbuffa scintille quando si arrabbia."

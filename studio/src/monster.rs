@@ -349,7 +349,7 @@ impl Duel {
         d.new_species = !caught.iter().any(|c| c == sp);
         d.seen.push(sp.into());
         let n = d.foes[0].name(p).to_string();
-        d.say(p, format!("Appare {n} selvatico!"));
+        d.say(p, format!("Dall'erba alta salta fuori {n}!"));
         d.go(p);
         Some(d)
     }
@@ -372,7 +372,7 @@ impl Duel {
     }
 
     fn go(&mut self, p: &Project) {
-        let line = format!("Vai, {}!", self.team[self.me].name(p));
+        let line = format!("Tocca a te, {}!", self.team[self.me].name(p));
         self.say(p, line);
         self.sync();
         self.shown = [self.cur.me.hp, self.cur.foe.hp];
@@ -491,7 +491,7 @@ impl Duel {
                 match k {
                     Key::Ok if empty => self.turn(p, Act::Move(usize::MAX)),
                     Key::Ok if ok => self.turn(p, Act::Move(c)),
-                    Key::Ok => self.say(p, "Non ci sono più PP per questa mossa!".into()),
+                    Key::Ok => self.say(p, "Questa mossa non ha più usi!".into()),
                     Key::Cancel => self.phase = DPhase::Main(0),
                     _ => self.phase = DPhase::Moves(col(c, n)),
                 }
@@ -500,7 +500,7 @@ impl Duel {
                 Key::Ok => {
                     let m = &self.team[cur];
                     if !m.alive() {
-                        let line = format!("{} è esausto!", m.name(p));
+                        let line = format!("{} si accartoccia, sfinito!", m.name(p));
                         self.say(p, line);
                     } else if cur == self.me {
                         let line = format!("{} è già in campo!", m.name(p));
@@ -509,7 +509,7 @@ impl Duel {
                         self.me = cur;
                         self.down[0] = false;
                         self.phase = DPhase::Main(0);
-                        let line = format!("Vai, {}!", self.team[cur].name(p));
+                        let line = format!("Tocca a te, {}!", self.team[cur].name(p));
                         self.say(p, line);
                     } else {
                         self.turn(p, Act::Switch(cur));
@@ -643,11 +643,11 @@ impl Duel {
         match act {
             Act::Move(i) => self.strike(p, true, i),
             Act::Switch(i) => {
-                let line = format!("Torna, {}!", self.team[self.me].name(p));
+                let line = format!("Rientra, {}!", self.team[self.me].name(p));
                 self.say(p, line);
                 self.me = i;
                 self.down[0] = false;
-                let line = format!("Vai, {}!", self.team[i].name(p));
+                let line = format!("Tocca a te, {}!", self.team[i].name(p));
                 self.say(p, line);
             }
             Act::Item(id, t) => self.use_item(p, &id, t),
@@ -679,7 +679,7 @@ impl Duel {
                 for x in &mut m.moves {
                     x.1 = (x.1 as i32 + it.power.max(1)).min(max_pp(p, &x.0) as i32) as u8;
                 }
-                format!("{} recupera i PP.", m.name(p))
+                format!("Le mosse di {} tornano fresche.", m.name(p))
             }
         };
         self.say(p, format!("Usi {}.", it.name));
@@ -763,13 +763,13 @@ impl Duel {
     fn ko(&mut self, p: &Project) {
         if !self.foes[self.foe].alive() && !self.down[1] {
             self.down[1] = true;
-            let line = format!("{} è esausto!", self.foe_name(p));
+            let line = format!("{} si accartoccia, sfinito!", self.foe_name(p));
             self.say(p, line);
             self.gain(p);
         }
         if !self.team[self.me].alive() && !self.down[0] {
             self.down[0] = true;
-            let line = format!("{} è esausto!", self.team[self.me].name(p));
+            let line = format!("{} si accartoccia, sfinito!", self.team[self.me].name(p));
             self.say(p, line);
         }
     }
@@ -828,13 +828,13 @@ impl Duel {
             return;
         }
         let (old, to) = (c.name.clone(), c.evolve.clone());
-        self.say(p, format!("Cosa? {old} si sta evolvendo!"));
+        self.say(p, format!("{old} si ripiega in una forma nuova..."));
         let m = &mut self.team[i];
         let h = m.max_hp;
         m.sp = to.clone();
         m.refresh(p);
         m.hp += m.max_hp - h;
-        let line = format!("{old} si è evoluto in {}!", m.name(p));
+        let line = format!("{old} ora è {}!", m.name(p));
         self.seen.push(to);
         self.say(p, line);
         self.learn(p, i);
@@ -1130,7 +1130,7 @@ pub fn card(p: &Project, m: &Mon) -> Vec<String> {
     for (id, pp) in &m.moves {
         let s = p.skill(id);
         let e = s.and_then(|s| p.element(&s.element)).map(|e| e.name.as_str()).unwrap_or("Neutro");
-        v.push(format!("{}  {e}  PP {pp}/{}", s.map(|s| s.name.as_str()).unwrap_or(id), max_pp(p, id)));
+        v.push(format!("{}  {e}  usi {pp}/{}", s.map(|s| s.name.as_str()).unwrap_or(id), max_pp(p, id)));
     }
     v
 }
@@ -1577,7 +1577,7 @@ mod tests {
         let p = proj();
         let team = alloc::vec![Mon::new(&p, "cocciolo", 9).unwrap()];
         let mut d = Duel::wild(&p, team, Vec::new(), "ventolo", 2, 7, &[]).unwrap();
-        assert_eq!(d.text(), Some("Appare Ventolo selvatico!"));
+        assert_eq!(d.text(), Some("Dall'erba alta salta fuori Ventolo!"));
         run(&mut d, &p);
         assert_eq!(d.result, Some(Outcome::Won));
         assert!(d.team[0].xp > xp_for(9));
