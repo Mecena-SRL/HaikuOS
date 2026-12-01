@@ -1,0 +1,515 @@
+//! B+albero copy-on-write con caricamento pigro. Un solo spazio di chiavi (oggetto, tipo,
+//! offset) come Btrfs e bcachefs. I nodi modificati non sovrascrivono mai i vecchi: al commit
+//! si scrivono dal basso verso l'alto e i vecchi finiscono in `drops`.
+//!
+//! Convenzione dei valori: primo byte `VAL_RAW` (byte opachi) o `VAL_PTR` (puntatore di blocco
+//! seguito da byte extra). Nelle foglie i puntatori stanno nel prefisso in chiaro del blocco:
+//! scrub, GC e invio grezzo seguono l'albero anche senza le chiavi del dataset (come ZFS).
+
+use crate::crypto::Keys;
+use crate::enc::{R, W};
+use crate::io::Io;
+use crate::ptr::{BlockPtr, KIND_DATA, KIND_NODE, PTR_SIZE};
+use crate::Error;
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+pub const NODE_SIZE: usize = 16384;
+/// Valore massimo: almeno quattro elementi per foglia.
+pub const MAX_VAL: usize = 3600;
+pub const VAL_RAW: u8 = 0;
+pub const VAL_PTR: u8 = 1;
+const KEY_SIZE: usize = 17;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Hash)]
+pub struct Key {
+    pub obj: u64,
+    pub kind: u8,
+    pub off: u64,
+}
+
+impl Key {
+    pub const MIN: Key = Key { obj: 0, kind: 0, off: 0 };
+    pub const MAX: Key = Key { obj: u64::MAX, kind: u8::MAX, off: u64::MAX };
+    pub const fn new(obj: u64, kind: u8, off: u64) -> Key {
+        Key { obj, kind, off }
+    }
+    fn enc(&self, w: &mut W) {
+        w.u64(self.obj).u8(self.kind).u64(self.off);
+    }
+    fn dec(r: &mut R) -> Result<Key, Error> {
+        Ok(Key { obj: r.u64()?, kind: r.u8()?, off: r.u64()? })
+    }
+}
+
+/// Valore con puntatore incorporato.
+pub fn ptr_val(p: &BlockPtr, extra: &[u8]) -> Vec<u8> {
+    let mut w = W::new();
+    w.u8(VAL_PTR);
+    p.encode(&mut w);
+    w.bytes(extra);
+    w.0
+}
+
+pub fn raw_val(b: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(b.len() + 1);
+    v.push(VAL_RAW);
+    v.extend_from_slice(b);
+    v
+}
+
+/// Puntatore contenuto in un valore, se c'è.
+pub fn val_ptr(v: &[u8]) -> Option<BlockPtr> {
+    if v.first() == Some(&VAL_PTR) && v.len() > PTR_SIZE {
+        BlockPtr::decode(&mut R::new(&v[1..])).ok()
+    } else {
+        None
+    }
+}
+
+pub enum Child {
+    Disk(BlockPtr),
+    Mem(Box<Node>),
+}
+
+pub struct Node {
+    pub level: u8,
+    pub keys: Vec<Key>,
+    pub vals: Vec<Vec<u8>>,
+    pub kids: Vec<Child>,
+    dirty: bool,
+    orig: Option<BlockPtr>,
+}
+
+impl Node {
+    fn leaf() -> Node {
+        Node { level: 0, keys: Vec::new(), vals: Vec::new(), kids: Vec::new(), dirty: true, orig: None }
+    }
+    fn size(&self) -> usize {
+        if self.level == 0 {
+            5 + self.vals.iter().map(|v| KEY_SIZE + 5 + v.len()).sum::<usize>()
+        } else {
+            3 + self.kids.len() * (KEY_SIZE + PTR_SIZE)
+        }
+    }
+    fn len(&self) -> usize {
+        self.keys.len()
+    }
+    fn touch(&mut self, drops: &mut Vec<BlockPtr>) {
+        if !self.dirty {
+            self.dirty = true;
+            if let Some(o) = self.orig.take() {
+                drops.push(o);
+            }
+        }
+    }
+    /// Figlio che copre `k`: l'ultimo con chiave minima <= k.
+    fn route(&self, k: &Key) -> usize {
+        match self.keys.binary_search(k) {
+            Ok(i) => i,
+            Err(0) => 0,
+            Err(i) => i - 1,
+        }
+    }
+
+    fn encode(&self) -> (Vec<u8>, usize) {
+        let mut w = W::new();
+        if self.level > 0 {
+            w.u8(self.level).u16(self.keys.len() as u16);
+            for (k, c) in self.keys.iter().zip(&self.kids) {
+                k.enc(&mut w);
+                match c {
+                    Child::Disk(p) => p.encode(&mut w),
+                    Child::Mem(n) => n.orig.expect("figlio non scritto").encode(&mut w),
+                }
+            }
+            let n = w.0.len();
+            return (w.0, n);
+        }
+        let ptrs: Vec<BlockPtr> = self.vals.iter().filter_map(|v| val_ptr(v)).collect();
+        w.u8(0).u16(self.keys.len() as u16).u16(ptrs.len() as u16);
+        for p in &ptrs {
+            p.encode(&mut w);
+        }
+        let clear = w.0.len();
+        let mut pi = 0u16;
+        for (k, v) in self.keys.iter().zip(&self.vals) {
+            k.enc(&mut w);
+            if val_ptr(v).is_some() {
+                w.u8(VAL_PTR).u16(pi).blob(&v[1 + PTR_SIZE..]);
+                pi += 1;
+            } else {
+                w.u8(VAL_RAW).blob(&v[1..]);
+            }
+        }
+        (w.0, clear)
+    }
+
+    fn decode(b: &[u8], orig: BlockPtr) -> Result<Node, Error> {
+        let mut r = R::new(b);
+        let level = r.u8()?;
+        let n = r.u16()? as usize;
+        let mut node = Node { level, keys: Vec::with_capacity(n), vals: Vec::new(), kids: Vec::new(), dirty: false, orig: Some(orig) };
+        if level > 0 {
+            for _ in 0..n {
+                node.keys.push(Key::dec(&mut r)?);
+                let p = BlockPtr::decode(&mut r)?;
+                if p.kind != KIND_NODE || p.level + 1 != level {
+                    return Err(Error::Corrupt);
+                }
+                node.kids.push(Child::Disk(p));
+            }
+            return Ok(node);
+        }
+        let np = r.u16()? as usize;
+        let mut ptrs = Vec::with_capacity(np);
+        for _ in 0..np {
+            ptrs.push(BlockPtr::decode(&mut r)?);
+        }
+        for _ in 0..n {
+            node.keys.push(Key::dec(&mut r)?);
+            let tag = r.u8()?;
+            if tag == VAL_PTR {
+                let i = r.u16()? as usize;
+                let extra = r.blob()?;
+                node.vals.push(ptr_val(ptrs.get(i).ok_or(Error::Corrupt)?, extra));
+            } else {
+                node.vals.push(raw_val(r.blob()?));
+            }
+        }
+        Ok(node)
+    }
+}
+
+/// Parametri di scrittura dei nodi.
+#[derive(Clone)]
+pub struct Cfg {
+    pub crypt: Option<Keys>,
+    pub copies: u8,
+}
+
+pub struct Tree {
+    root: Child,
+    pub drops: Vec<BlockPtr>,
+    pub cfg: Cfg,
+}
+
+fn load<'a>(io: &mut Io, c: &'a mut Child, cfg: &Cfg) -> Result<&'a mut Node, Error> {
+    if let Child::Disk(p) = c {
+        let p = *p;
+        let b = io.read(&p, cfg.crypt.as_ref())?;
+        let n = Node::decode(&b, p)?;
+        if n.level != p.level {
+            return Err(Error::Corrupt);
+        }
+        *c = Child::Mem(Box::new(n));
+    }
+    match c {
+        Child::Mem(n) => Ok(n),
+        Child::Disk(_) => unreachable!(),
+    }
+}
+
+fn split(n: &mut Node) -> (Key, Node) {
+    let m = if n.level == 0 {
+        let half = n.size() / 2;
+        let mut acc = 5;
+        let mut m = 0;
+        while m < n.len() - 1 && acc < half {
+            acc += KEY_SIZE + 5 + n.vals[m].len();
+            m += 1;
+        }
+        m.max(1)
+    } else {
+        n.len() / 2
+    };
+    let mut s = Node { level: n.level, keys: n.keys.split_off(m), vals: Vec::new(), kids: Vec::new(), dirty: true, orig: None };
+    if n.level == 0 {
+        s.vals = n.vals.split_off(m);
+    } else {
+        s.kids = n.kids.split_off(m);
+    }
+    (s.keys[0], s)
+}
+
+fn drop_val(old: &[u8], new: Option<&[u8]>, drops: &mut Vec<BlockPtr>) {
+    if let Some(p) = val_ptr(old) {
+        if new.and_then(val_ptr).map(|q| q.id()) != Some(p.id()) {
+            drops.push(p);
+        }
+    }
+}
+
+fn insert_rec(io: &mut Io, n: &mut Node, k: Key, v: Vec<u8>, cfg: &Cfg, drops: &mut Vec<BlockPtr>) -> Result<(Option<Vec<u8>>, Option<(Key, Node)>), Error> {
+    n.touch(drops);
+    let old = if n.level == 0 {
+        match n.keys.binary_search(&k) {
+            Ok(i) => {
+                drop_val(&n.vals[i], Some(&v), drops);
+                Some(core::mem::replace(&mut n.vals[i], v))
+            }
+            Err(i) => {
+                n.keys.insert(i, k);
+                n.vals.insert(i, v);
+                None
+            }
+        }
+    } else {
+        let i = n.route(&k);
+        let child = load(io, &mut n.kids[i], cfg)?;
+        let (old, sp) = insert_rec(io, child, k, v, cfg, drops)?;
+        if let Some((sk, sn)) = sp {
+            n.keys.insert(i + 1, sk);
+            n.kids.insert(i + 1, Child::Mem(Box::new(sn)));
+        }
+        old
+    };
+    let sp = if n.size() > NODE_SIZE && n.len() > 1 { Some(split(n)) } else { None };
+    Ok((old, sp))
+}
+
+fn remove_rec(io: &mut Io, n: &mut Node, k: &Key, cfg: &Cfg, drops: &mut Vec<BlockPtr>) -> Result<Option<Vec<u8>>, Error> {
+    if n.level == 0 {
+        return Ok(match n.keys.binary_search(k) {
+            Ok(i) => {
+                n.touch(drops);
+                n.keys.remove(i);
+                let v = n.vals.remove(i);
+                drop_val(&v, None, drops);
+                Some(v)
+            }
+            Err(_) => None,
+        });
+    }
+    let i = n.route(k);
+    let r = {
+        let child = load(io, &mut n.kids[i], cfg)?;
+        remove_rec(io, child, k, cfg, drops)?
+    };
+    if r.is_none() {
+        return Ok(None);
+    }
+    n.touch(drops);
+    let (empty, small) = match &n.kids[i] {
+        Child::Mem(c) => (c.len() == 0, c.size() < NODE_SIZE / 4),
+        _ => (false, false),
+    };
+    if empty {
+        let lower = n.keys[i];
+        n.keys.remove(i);
+        n.kids.remove(i);
+        if i == 0 && !n.keys.is_empty() {
+            n.keys[0] = lower;
+        }
+    } else if small && n.len() > 1 {
+        // Fusione con il vicino se il risultato sta in un nodo.
+        let (l, r) = if i + 1 < n.len() { (i, i + 1) } else { (i - 1, i) };
+        load(io, &mut n.kids[l], cfg)?;
+        load(io, &mut n.kids[r], cfg)?;
+        let fits = match (&n.kids[l], &n.kids[r]) {
+            (Child::Mem(a), Child::Mem(b)) => a.size() + b.size() <= NODE_SIZE,
+            _ => false,
+        };
+        if fits {
+            let rk = n.kids.remove(r);
+            n.keys.remove(r);
+            let Child::Mem(mut rn) = rk else { unreachable!() };
+            rn.touch(drops);
+            let Child::Mem(ln) = &mut n.kids[l] else { unreachable!() };
+            ln.touch(drops);
+            ln.keys.append(&mut rn.keys);
+            ln.vals.append(&mut rn.vals);
+            ln.kids.append(&mut rn.kids);
+        }
+    }
+    Ok(r)
+}
+
+fn range_rec(io: &mut Io, n: &mut Node, lo: &Key, hi: &Key, cfg: &Cfg, out: &mut Vec<(Key, Vec<u8>)>) -> Result<(), Error> {
+    if n.level == 0 {
+        let s = match n.keys.binary_search(lo) {
+            Ok(i) | Err(i) => i,
+        };
+        for i in s..n.len() {
+            if n.keys[i] >= *hi {
+                break;
+            }
+            out.push((n.keys[i], n.vals[i].clone()));
+        }
+        return Ok(());
+    }
+    let first = n.route(lo);
+    for i in first..n.len() {
+        if n.keys[i] >= *hi && i > first {
+            break;
+        }
+        let c = load(io, &mut n.kids[i], cfg)?;
+        range_rec(io, c, lo, hi, cfg, out)?;
+    }
+    Ok(())
+}
+
+fn write_rec(io: &mut Io, c: &mut Child, cfg: &Cfg) -> Result<BlockPtr, Error> {
+    match c {
+        Child::Disk(p) => Ok(*p),
+        Child::Mem(n) => {
+            if !n.dirty {
+                return Ok(n.orig.expect("nodo pulito senza origine"));
+            }
+            for k in n.kids.iter_mut() {
+                write_rec(io, k, cfg)?;
+            }
+            let (b, clear) = n.encode();
+            let p = io.write(&b, clear, KIND_NODE, n.level, cfg.copies, cfg.crypt.as_ref(), true)?;
+            n.dirty = false;
+            n.orig = Some(p);
+            Ok(p)
+        }
+    }
+}
+
+impl Tree {
+    pub fn empty(cfg: Cfg) -> Tree {
+        Tree { root: Child::Mem(Box::new(Node::leaf())), drops: Vec::new(), cfg }
+    }
+    pub fn open(root: BlockPtr, cfg: Cfg) -> Tree {
+        Tree { root: Child::Disk(root), drops: Vec::new(), cfg }
+    }
+    pub fn is_dirty(&self) -> bool {
+        matches!(&self.root, Child::Mem(n) if n.dirty)
+    }
+
+    pub fn get(&mut self, io: &mut Io, k: &Key) -> Result<Option<Vec<u8>>, Error> {
+        let mut n = load(io, &mut self.root, &self.cfg)?;
+        loop {
+            if n.level == 0 {
+                return Ok(n.keys.binary_search(k).ok().map(|i| n.vals[i].clone()));
+            }
+            let i = n.route(k);
+            n = load(io, &mut n.kids[i], &self.cfg)?;
+        }
+    }
+
+    pub fn insert(&mut self, io: &mut Io, k: Key, v: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {
+        if v.len() > MAX_VAL {
+            return Err(Error::TooBig);
+        }
+        let root = load(io, &mut self.root, &self.cfg)?;
+        let (old, sp) = insert_rec(io, root, k, v, &self.cfg, &mut self.drops)?;
+        if let Some((sk, sn)) = sp {
+            let old_root = core::mem::replace(&mut self.root, Child::Disk(BlockPtr::default()));
+            let level = sn.level + 1;
+            let nr = Node { level, keys: alloc::vec![Key::MIN, sk], vals: Vec::new(), kids: alloc::vec![old_root, Child::Mem(Box::new(sn))], dirty: true, orig: None };
+            self.root = Child::Mem(Box::new(nr));
+        }
+        Ok(old)
+    }
+
+    pub fn remove(&mut self, io: &mut Io, k: &Key) -> Result<Option<Vec<u8>>, Error> {
+        let root = load(io, &mut self.root, &self.cfg)?;
+        let r = remove_rec(io, root, k, &self.cfg, &mut self.drops)?;
+        // Radice interna con un solo figlio: l'albero si abbassa.
+        loop {
+            let Child::Mem(n) = &mut self.root else { break };
+            if n.level == 0 || n.kids.len() > 1 {
+                break;
+            }
+            if n.kids.is_empty() {
+                self.root = Child::Mem(Box::new(Node::leaf()));
+                break;
+            }
+            let k = n.kids.pop().unwrap();
+            self.root = k;
+            load(io, &mut self.root, &self.cfg)?;
+        }
+        Ok(r)
+    }
+
+    /// Elementi con lo <= chiave < hi, in ordine.
+    pub fn range(&mut self, io: &mut Io, lo: Key, hi: Key) -> Result<Vec<(Key, Vec<u8>)>, Error> {
+        let mut out = Vec::new();
+        let root = load(io, &mut self.root, &self.cfg)?;
+        range_rec(io, root, &lo, &hi, &self.cfg, &mut out)?;
+        Ok(out)
+    }
+
+    /// Scrive i nodi modificati e ritorna il puntatore alla radice.
+    pub fn commit(&mut self, io: &mut Io) -> Result<BlockPtr, Error> {
+        write_rec(io, &mut self.root, &self.cfg)
+    }
+
+    /// Libera la cache: tutta la memoria dei nodi puliti torna al disco.
+    pub fn evict(&mut self) {
+        if let Child::Mem(n) = &self.root {
+            if !n.dirty {
+                if let Some(o) = n.orig {
+                    self.root = Child::Disk(o);
+                }
+            }
+        }
+    }
+}
+
+/// Visita l'albero su disco senza chiavi: `f` riceve ogni puntatore (nodi e dati) e decide se
+/// scendere (falso = sottoalbero già visto, si salta: i sottoalberi condivisi si visitano una volta).
+pub fn walk(io: &mut Io, root: &BlockPtr, f: &mut dyn FnMut(&BlockPtr) -> bool) -> Result<(), Error> {
+    if !f(root) {
+        return Ok(());
+    }
+    let b = io.read_clear(root)?;
+    let mut r = R::new(&b);
+    let level = r.u8()?;
+    let n = r.u16()? as usize;
+    if level != root.level {
+        return Err(Error::Corrupt);
+    }
+    if level > 0 {
+        let mut kids = Vec::with_capacity(n);
+        for _ in 0..n {
+            Key::dec(&mut r)?;
+            kids.push(BlockPtr::decode(&mut r)?);
+        }
+        for k in &kids {
+            walk(io, k, f)?;
+        }
+    } else {
+        let np = r.u16()? as usize;
+        for _ in 0..np {
+            let p = BlockPtr::decode(&mut r)?;
+            if p.kind != KIND_DATA {
+                return Err(Error::Corrupt);
+            }
+            f(&p);
+        }
+    }
+    Ok(())
+}
+
+/// Figli diretti di un nodo (internamente: nodi; foglia: blocchi dati). Senza chiavi.
+pub fn children(io: &mut Io, p: &BlockPtr) -> Result<Vec<BlockPtr>, Error> {
+    let mut v = Vec::new();
+    let mut first = true;
+    let root = *p;
+    let mut f = |q: &BlockPtr| {
+        if first {
+            first = false;
+            return true;
+        }
+        if *q != root {
+            v.push(*q);
+        }
+        false
+    };
+    walk(io, p, &mut f)?;
+    Ok(v)
+}
+
+/// Elementi di una foglia (servono le chiavi se il dataset è cifrato).
+pub fn leaf_items(io: &mut Io, p: &BlockPtr, crypt: Option<&Keys>) -> Result<Vec<(Key, Vec<u8>)>, Error> {
+    let b = io.read(p, crypt)?;
+    let n = Node::decode(&b, *p)?;
+    if n.level != 0 {
+        return Err(Error::Corrupt);
+    }
+    Ok(n.keys.into_iter().zip(n.vals).collect())
+}
