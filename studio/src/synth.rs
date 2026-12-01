@@ -197,7 +197,7 @@ impl Voice {
         } else {
             self.env = (self.env - self.release).max(0);
         }
-        self.amp = (self.env * self.vol) >> 2;
+        self.amp = (self.env * self.vol) >> 1;
     }
 
     fn on(&self) -> bool {
@@ -320,7 +320,7 @@ impl Synth {
         v.decay = 0;
         v.release = rel.max(1);
         v.left = left;
-        v.amp = (v.env * v.vol) >> 2;
+        v.amp = (v.env * v.vol) >> 1;
     }
 
     /// Attacca la nota `m` sulla voce `i`.
@@ -344,7 +344,7 @@ impl Synth {
             v.decay = (ENV * 3 / 8 / dt).max(1);
         }
         v.release = (ENV / rl).max(1);
-        v.amp = (v.env * v.vol) >> 2;
+        v.amp = (v.env * v.vol) >> 1;
     }
 
     /// Passo della canzone: note nuove, tieni, pause.
@@ -614,6 +614,44 @@ mod tests {
         let mut buf = alloc::vec![0i16; 4800];
         s.render(&mut buf);
         assert!(!s.busy() && buf[2400..].iter().all(|&x| x == 0));
+    }
+
+    #[test]
+    fn play_music_follows_maps_and_battles() {
+        use crate::model::Loc;
+        use crate::play::{testkit::*, Mode, Play};
+        let proj = project("map erba \"Erba\" music=foresta\n  |.....\nend\n");
+        let mut p = Play::at(&proj, Loc { map: "erba".into(), x: 1, y: 0 });
+        assert_eq!(p.music, "foresta");
+        let mut a = Audio::new(8000);
+        a.follow(&mut p);
+        assert!(a.synth.music_on());
+        p.start_battle("slimes");
+        assert_eq!(p.music, "battaglia");
+        a.follow(&mut p);
+        let mut buf = alloc::vec![0i16; 4000];
+        a.synth.render(&mut buf);
+        assert!(buf.iter().any(|&x| x.abs() > 1000));
+        let (mut colpo, mut fanfara) = (false, false);
+        for _ in 0..500 {
+            if !matches!(p.mode, Mode::Battle(_)) {
+                break;
+            }
+            p.key(crate::play::Key::Ok);
+            for _ in 0..40 {
+                p.tick();
+                colpo |= p.sfx.iter().any(|h| h == "colpo");
+                fanfara |= p.music == "vittoria";
+                a.follow(&mut p);
+            }
+        }
+        assert!(colpo && fanfara);
+        assert_eq!(p.music, "foresta");
+        assert!(p.sfx.is_empty());
+        // Un evento sceglie la musica (boss): la battaglia la tiene.
+        p.music = "boss".into();
+        p.start_battle("slimes");
+        assert_eq!(p.music, "boss");
     }
 
     #[test]

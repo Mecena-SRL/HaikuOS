@@ -42,7 +42,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "read",
         desc: "Legge il progetto: tutto il testo, tutte le voci di un tipo, o una voce. / Read the project text: whole file, all entries of a kind, or one entry (kind+id). kind=game for the header.",
-        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["game","tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene"]},"id":{"type":"string","description":"Identificatore (per tile: il simbolo) / id (for tile: the symbol)"}}}"#,
+        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["game","tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene","sound","song"]},"id":{"type":"string","description":"Identificatore (per tile: il simbolo) / id (for tile: the symbol)"}}}"#,
         run: Run::Read(read),
     },
     Tool {
@@ -60,7 +60,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "remove",
         desc: "Toglie una voce. / Remove an entry.",
-        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene"]},"id":{"type":"string"}},"required":["kind","id"]}"#,
+        schema: r#"{"type":"object","properties":{"kind":{"type":"string","enum":["tile","look","class","actor","item","skill","enemy","troop","doc","map","event","cutscene","sound","song"]},"id":{"type":"string"}},"required":["kind","id"]}"#,
         run: Run::Edit(remove),
     },
     Tool {
@@ -96,7 +96,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "add_presets",
         desc: "Aggiunge il database pronto (classi, abilità, oggetti, nemici, gruppi); le voci con lo stesso id già presenti non si toccano. / Add the ready-made database; existing ids are kept.",
-        schema: r#"{"type":"object","properties":{"what":{"type":"string","enum":["database"],"default":"database"}}}"#,
+        schema: r#"{"type":"object","properties":{"what":{"type":"string","enum":["database","audio"],"default":"database"}}}"#,
         run: Run::Edit(add_presets),
     },
     Tool {
@@ -116,6 +116,12 @@ pub const TOOLS: &[Tool] = &[
         desc: "Gioca davvero il progetto con un giocatore automatico e ritorna lo stato finale (mappa, posizione, dialogo, battaglia, gruppo, borsa, interruttori, vinto/perso). Passi: 'goto X Y' (cammina, attraversa porte), 'talk X Y' (parla/apre/esamina ciò che sta in X,Y), 'key up|down|left|right|ok|cancel|menu', 'wait N' (tick a 60 Hz), 'settle' (chiude dialoghi e battaglie). Le battaglie si combattono da sole. / Really play the project with a bot and return the final state. Use it to verify a game can be finished.",
         schema: r#"{"type":"object","properties":{"steps":{"type":"array","items":{"type":"string"},"description":"Passi in ordine / steps in order"},"from":{"type":"string","description":"Parte da mappa:x,y invece che dall'inizio (salta l'intro) / start at map:x,y"},"encounters":{"type":"boolean","description":"Incontri casuali (predefinito false) / random encounters (default false)"}},"required":["steps"]}"#,
         run: Run::Read(playtest),
+    },
+    Tool {
+        name: "listen",
+        desc: "Ascolta una canzone o un effetto (del progetto o preset) col sintetizzatore del gioco: durata, tracce, note, picco e volume medio; con 'wav' scrive anche il file. Senza id: la musica della mappa iniziale. / Render a song or sound (project or preset) with the game synth and describe it (duration, tracks, notes, peak, RMS); 'wav' also writes a WAV file.",
+        schema: r#"{"type":"object","properties":{"id":{"type":"string","description":"Canzone o effetto / song or sound id"},"seconds":{"type":"number","minimum":0.1,"maximum":120,"description":"Secondi da generare (predefinito: un giro della canzone o la durata dell'effetto) / seconds to render"},"wav":{"type":"string","description":"Percorso del WAV da scrivere (facoltativo) / optional WAV path"}}}"#,
+        run: Run::Read(listen),
     },
     // Estensione: Tool { name: "shot", ... }.
 ];
@@ -356,6 +362,8 @@ fn ids(p: &Project, kind: &str) -> Vec<String> {
         "map" => v(&p.maps),
         "event" => v(&p.events),
         "cutscene" => v(&p.cutscenes),
+        "sound" => v(&p.sounds),
+        "song" => v(&p.songs),
         _ => Vec::new(),
     }
 }
@@ -420,6 +428,25 @@ WORKFLOW
 6. Use `parent=` to build the world tree (mondo > regione > citta > edificio > stanza).
 7. The game needs an ending: an event or cutscene reachable from the start must run `win`.
 8. Story flags: `set` switches and `if sw`; hide/show npcs with if=/unless= on things.
+
+AUDIO (chiptune synth; ids not in the project fall back to the presets listed below)
+sound ID wave=square|pulse|triangle|saw|sine|noise freq=HZ [to=HZ] ms=N vol=0-15
+                                       effect: pitch glides from freq to `to` in ms
+song ID "Name" bpm=N [loop=no]         tracker song, one `track` line per voice (max 6)
+  track WAVE vol=0-15 "C4 D#4 Eb4 . - G4 ..."   one word per step = a 16th note at bpm:
+                                       NOTE+OCTAVE (C4, F#3, Bb2; A4 = 440 Hz), `.` rest, `-` hold.
+                                       Each track loops on its own length (16-step drums under a
+                                       64-step melody); the song ends/loops at the longest track.
+end
+game ... battlemusic=SONG              battle music (default: preset `battaglia`)
+map ... music=SONG                     music while on the map (none = silence)
+music SONG | music stop                event command: change music now (kept until next map)
+sound ID                               event command: play an effect
+Noise tracks are drums: low notes (C2) = kick, high (G5) = snare/hats.
+The game plays standard effects by itself (ok, annulla, cursore, porta, forziere, colpo, magia,
+cura, sconfitta) and the song `vittoria` after a won battle and on `win`.
+Tools: `listen` renders a song/sound and describes it (optionally writes a WAV);
+`add_presets what=audio` copies all preset sounds/songs into the project to edit them.
 "#;
 
 fn guide(_: &Project, _: &Value) -> Result<String, String> {
@@ -436,6 +463,12 @@ pub fn presets_text() -> String {
     s.push_str(&presets::LOOKS.iter().map(|l| format!("{} ({})", l.id, l.shape)).collect::<Vec<_>>().join(", "));
     s.push_str("\nMAP TEMPLATES (new_map template=): ");
     s.push_str(&presets::MAPS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "));
+    if let Ok(au) = format::parse(presets::AUDIO) {
+        s.push_str("\nSOUNDS (preset): ");
+        s.push_str(&au.sounds.iter().map(|x| x.id.as_str()).collect::<Vec<_>>().join(", "));
+        s.push_str("\nSONGS (preset): ");
+        s.push_str(&au.songs.iter().map(|x| format!("{} ({} bpm)", x.id, x.bpm)).collect::<Vec<_>>().join(", "));
+    }
     s.push_str("\nDATABASE (add_presets):\n");
     if let Ok(db) = format::parse(presets::DATABASE) {
         for k in ["class", "skill", "item", "enemy", "troop"] {
@@ -639,8 +672,29 @@ fn new_map(p: &mut Project, a: &Value) -> Result<String, String> {
 
 fn add_presets(p: &mut Project, a: &Value) -> Result<String, String> {
     let what = opt(a, "what").unwrap_or("database");
+    if what == "audio" {
+        let au = format::parse(presets::AUDIO).map_err(|e| e.msg)?;
+        let (mut added, mut kept) = (0, 0);
+        for s in au.sounds {
+            if find(&p.sounds, &s.id).is_some() {
+                kept += 1;
+            } else {
+                p.sounds.push(s);
+                added += 1;
+            }
+        }
+        for s in au.songs {
+            if find(&p.songs, &s.id).is_some() {
+                kept += 1;
+            } else {
+                p.songs.push(s);
+                added += 1;
+            }
+        }
+        return Ok(format!("Suoni e canzoni preset: {added} voci aggiunte, {kept} già presenti (non toccate)."));
+    }
     if what != "database" {
-        return Err(format!("'{what}' sconosciuto: database (per le mappe usa new_map template=)"));
+        return Err(format!("'{what}' sconosciuto: database o audio (per le mappe usa new_map template=)"));
     }
     let db = format::parse(presets::DATABASE).map_err(|e| e.msg)?;
     let (mut added, mut kept) = (0, 0);
@@ -728,4 +782,78 @@ fn playtest(p: &Project, a: &Value) -> Result<String, String> {
     }
     out.push_str(&g.describe());
     Ok(out)
+}
+
+/// Genera l'audio di una canzone o di un effetto (`id` vuoto = musica della mappa iniziale)
+/// e lo descrive. Ritorna campioni mono, frequenza e descrizione.
+pub fn render_audio(p: &Project, id: &str, secs: Option<f64>) -> Result<(Vec<i16>, u32, String), String> {
+    use crate::synth::{self, Synth};
+    const RATE: u32 = 44_100;
+    let id = if id.is_empty() { p.map(&p.game.start.map).map(|m| m.music.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| "titolo".into()) } else { id.to_string() };
+    let mut syn = Synth::new(RATE);
+    let mut d = String::new();
+    let auto = if let Some(s) = p.song(&id) {
+        let ms = synth::song_ms(&s);
+        let src = if find(&p.songs, &id).is_some() { "progetto" } else { "preset" };
+        d.push_str(&format!("canzone {} \"{}\" ({src}): {} bpm, {} passi, un giro = {:.2} s{}\n", s.id, s.name, s.bpm, synth::song_steps(&s), ms as f64 / 1000.0, if s.looped { ", in loop" } else { ", una volta" }));
+        for (i, t) in s.tracks.iter().enumerate() {
+            let notes: Vec<u8> = t.notes.split_whitespace().filter_map(synth::note).collect();
+            let bad: Vec<&str> = t.notes.split_whitespace().filter(|w| synth::step_code(w).is_none()).collect();
+            let range = match (notes.iter().min(), notes.iter().max()) {
+                (Some(&a), Some(&b)) => format!("{}..{}", synth::note_name(a), synth::note_name(b)),
+                _ => "-".into(),
+            };
+            d.push_str(&format!("  traccia {} {} vol {}: {} passi, {} note, estensione {range}", i + 1, format::wave_text(t.wave), t.vol, t.notes.split_whitespace().count(), notes.len()));
+            if !bad.is_empty() {
+                d.push_str(&format!(", parole non valide (suonano come pause): {}", bad.join(" ")));
+            }
+            if i >= synth::MUSIC_VOICES {
+                d.push_str(" (ignorata: massimo 6 tracce)");
+            }
+            d.push('\n');
+        }
+        syn.play_song(&s);
+        (ms.max(500) as f64 / 1000.0).min(60.0) + if s.looped { 0.0 } else { 0.3 }
+    } else if let Some(s) = p.sound(&id) {
+        let src = if find(&p.sounds, &id).is_some() { "progetto" } else { "preset" };
+        d.push_str(&format!("effetto {} ({src}): {} da {} Hz{} in {} ms, volume {}\n", s.id, format::wave_text(s.wave), s.freq, if s.to != 0 { format!(" a {} Hz", s.to) } else { String::new() }, s.ms, s.vol));
+        syn.sfx(&s);
+        s.ms as f64 / 1000.0 + 0.1
+    } else {
+        return Err(format!("'{id}': nessuna canzone o effetto con questo id (né nel progetto né nei preset)"));
+    };
+    let secs = secs.unwrap_or(auto).clamp(0.1, 120.0);
+    let mut buf = vec![0i16; (secs * RATE as f64) as usize];
+    syn.render(&mut buf);
+    let peak = buf.iter().map(|x| (*x as i32).abs()).max().unwrap_or(0);
+    let rms = (buf.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>() / buf.len().max(1) as f64).sqrt();
+    let quiet = buf.chunks(RATE as usize / 10).filter(|c| c.iter().all(|x| x.abs() < 200)).count();
+    let db = |v: f64| if v <= 0.0 { -99.0 } else { 20.0 * (v / 32767.0).log10() };
+    d.push_str(&format!(
+        "generati {:.2} s a {} Hz mono: picco {} ({:.1} dBFS), RMS {:.0} ({:.1} dBFS), {}/{} decimi di secondo in silenzio{}",
+        secs,
+        RATE,
+        peak,
+        db(peak as f64),
+        rms,
+        db(rms),
+        quiet,
+        buf.len().div_ceil(RATE as usize / 10),
+        if peak >= 32767 { ", SATURA: abbassa i volumi" } else { "" }
+    ));
+    Ok((buf, RATE, d))
+}
+
+/// Strumento `listen`.
+fn listen(p: &Project, a: &Value) -> Result<String, String> {
+    let secs = match a.get("seconds") {
+        Value::Num(n) => Some(*n),
+        _ => None,
+    };
+    let (buf, rate, mut d) = render_audio(p, opt(a, "id").unwrap_or(""), secs)?;
+    if let Some(path) = opt(a, "wav") {
+        std::fs::write(path, crate::synth::wav(&buf, rate, 1)).map_err(|e| format!("{path}: {e}"))?;
+        d.push_str(&format!("\nscritto {path}"));
+    }
+    Ok(d)
 }

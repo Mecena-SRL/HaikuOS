@@ -175,6 +175,9 @@ pub fn key(ed: &mut Editor, k: EdKey) -> Option<Option<Request>> {
             _ => {}
         }
         (pn.track, pn.step, pn.gtop, pn.field, pn.snapped) = (0, 0, 0, 0, false);
+        let rows = list_rows(&ed.layout());
+        let pn = ed.snd.as_mut()?;
+        pn.top = pn.top.min(pn.sel).max((pn.sel + 1).saturating_sub(rows));
         return Some(None);
     }
     let Some(e) = list.get(pn.sel).cloned() else { return Some(None) };
@@ -308,13 +311,13 @@ fn song_key(ed: &mut Editor, e: &Entry, k: EdKey) {
             t.notes = w.join(" ");
         }
     });
-    // Si sente la nota scritta, poi si scende di un passo.
+    // Si sente la nota scritta; poi si scende di un passo (non per ottava e diesis).
     if code != REST && code != HOLD {
-        let wave = ed.proj.song(&e.id).and_then(|s| s.tracks.get(track).map(|t| t.wave)).unwrap_or_default();
+        let wave = get(&ed.proj.songs, &e.id).and_then(|s| s.tracks.get(track).map(|t| t.wave)).unwrap_or_default();
         let f = synth::freq(code) as u32;
         ed.listen = Some(Listen::Sound(Sound { id: String::new(), wave, freq: f, to: 0, ms: 160, vol: 9 }));
     }
-    if let Some(pn) = ed.snd.as_mut() {
+    if let (Some(pn), false) = (ed.snd.as_mut(), matches!(k, EdKey::Char('0'..='9' | '#'))) {
         pn.step = (step + 1).min(len - 1);
     }
 }
@@ -354,6 +357,11 @@ pub fn click(ed: &mut Editor, x: i32, y: i32) -> Option<Option<Request>> {
     Some(None)
 }
 
+/// Righe visibili della lista.
+fn list_rows(l: &Layout) -> usize {
+    ((l.side.h - l.rh - l.u * 2) / l.rh).max(1) as usize
+}
+
 fn label<S: Surface + ?Sized>(s: &mut S, x: i32, y: i32, h: i32, fs: i32, t: &str, c: u32) {
     text(s, x, y + (h - fs * 6 / 5) / 2, fs, t, c);
 }
@@ -369,8 +377,8 @@ pub fn draw<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
     // Lista.
     label(s, list.x + u, list.y, rh + u, fs * 9 / 10, "SUONI E CANZONI", MUTED);
     let entries = pn.entries(&ed.proj);
-    let rows = ((list.h - rh - u * 2) / rh).max(1) as usize;
-    let top = if pn.sel < pn.top { pn.sel } else if pn.sel >= pn.top + rows { pn.sel + 1 - rows } else { pn.top };
+    let rows = list_rows(l);
+    let top = pn.top.min(pn.sel).max((pn.sel + 1).saturating_sub(rows));
     for (i, e) in entries.iter().enumerate().skip(top).take(rows) {
         let y = list.y + rh + u + (i - top) as i32 * rh;
         if i == pn.sel {
@@ -452,13 +460,70 @@ fn draw_grid<S: Surface + ?Sized>(s: &mut S, pn: &Panel, song: &Song, l: &Layout
             if pn.grid && i == pn.track && st == pn.step {
                 round_rect(s, x, y, colw - u / 4, rh, u / 4, SEL, 255);
             }
-            let Some(w) = t.get(st) else { continue };
-            let (txt, c) = match *w {
+            // Le tracce più corte ricominciano: la ripetizione si vede in grigio.
+            let (w, again) = match t.get(st) {
+                Some(w) => (*w, false),
+                None if song.looped && !t.is_empty() => (t[st % t.len()], true),
+                None => continue,
+            };
+            let (txt, c) = match w {
                 "." => ("·", DIM),
-                "-" => ("|", MUTED),
-                n => (n, TEXT),
+                "-" => ("|", if again { DIM } else { MUTED }),
+                n => (n, if again { MUTED } else { TEXT }),
             };
             label(s, x + u / 3, y, rh, fs, txt, c);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_edits_a_preset_song_and_listens() {
+        let p = format::parse(&crate::presets::starter("T")).unwrap();
+        let mut ed = Editor::new(p);
+        assert_eq!(ed.key(EdKey::F(10)), None);
+        assert!(ed.snd.is_some());
+        let list = ed.snd.as_ref().unwrap().entries(&ed.proj);
+        let i = list.iter().position(|e| e.song && e.id == "titolo").unwrap();
+        for _ in 0..i {
+            ed.key(EdKey::Down);
+        }
+        ed.key(EdKey::Enter);
+        assert!(matches!(ed.listen.take(), Some(Listen::Song(s)) if s.id == "titolo"));
+        ed.key(EdKey::Tab);
+        ed.key(EdKey::Char('3'));
+        ed.key(EdKey::Char('c'));
+        let s = get(&ed.proj.songs, "titolo").expect("copiata nel progetto");
+        let w: Vec<&str> = s.tracks[0].notes.split_whitespace().collect();
+        assert_eq!(&w[..2], &["C3", "-"]);
+        ed.key(EdKey::Up);
+        ed.key(EdKey::Char('#'));
+        assert!(get(&ed.proj.songs, "titolo").unwrap().tracks[0].notes.starts_with("C#3 -"));
+        assert!(matches!(ed.listen.take(), Some(Listen::Sound(_))));
+        // La lista ora ha la canzone nel progetto e la segue.
+        let pn = ed.snd.as_ref().unwrap();
+        assert_eq!(pn.entries(&ed.proj)[pn.sel].id, "titolo");
+        assert!(ed.dirty);
+        assert_eq!(format::parse(&format::write(&ed.proj)).unwrap(), ed.proj);
+        ed.key(EdKey::Ctrl('z'));
+        assert!(get(&ed.proj.songs, "titolo").is_none());
+        ed.key(EdKey::Esc);
+        assert!(ed.snd.is_none() && ed.listen == Some(Listen::Stop));
+    }
+
+    #[test]
+    fn panel_edits_a_sound() {
+        let mut ed = Editor::new(format::parse(&crate::presets::starter("T")).unwrap());
+        ed.key(EdKey::Ctrl('u'));
+        ed.key(EdKey::Tab);
+        ed.key(EdKey::Down);
+        ed.key(EdKey::Right);
+        let s = &ed.proj.sounds[0];
+        let pre = crate::presets::sound(&s.id).unwrap();
+        assert!(s.freq > pre.freq);
+        assert!(matches!(ed.listen, Some(Listen::Sound(_))));
     }
 }
