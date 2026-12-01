@@ -18,6 +18,7 @@ use crate::css::cascade::{
 };
 use crate::css::values::{Color, Lp};
 use crate::dom::{Document, NodeData, NodeId};
+use crate::image::ImageCache;
 use crate::url::Url;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -194,6 +195,7 @@ pub struct Layout<'a> {
     styles: &'a Styles,
     measure: &'a dyn TextMeasure,
     base: Option<&'a Url>,
+    images: Option<&'a ImageCache>,
     vh: f32,
     items: Vec<Item>,
     links: Vec<Link>,
@@ -212,7 +214,20 @@ pub fn layout_document(
     viewport_w: f32,
     viewport_h: f32,
 ) -> Page {
-    let mut l = Layout { doc, styles, measure, base, vh: viewport_h, items: Vec::new(), links: Vec::new(), measuring: false, last_border_w: 0.0 };
+    layout_document_with_images(doc, styles, measure, base, None, viewport_w, viewport_h)
+}
+
+/// Come [`layout_document`], con le immagini già decodificate (dimensioni intrinseche).
+pub fn layout_document_with_images(
+    doc: &Document,
+    styles: &Styles,
+    measure: &dyn TextMeasure,
+    base: Option<&Url>,
+    images: Option<&ImageCache>,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> Page {
+    let mut l = Layout { doc, styles, measure, base, images, vh: viewport_h, items: Vec::new(), links: Vec::new(), measuring: false, last_border_w: 0.0 };
     let mut height = 0.0;
     let mut background = Color::WHITE;
     if let Some(html) = doc.children(Document::ROOT).iter().copied().find(|&n| doc.element(n).is_some()) {
@@ -454,6 +469,10 @@ impl<'a> Layout<'a> {
         match e.name.as_str() {
             "img" | "video" | "canvas" | "iframe" | "embed" | "object" | "svg" => {
                 let (dw, dh) = match e.name.as_str() {
+                    "img" if e.attr("src").and_then(|src| self.images?.get(&self.resolve(src))).is_some() => {
+                        let img = self.images.unwrap().get(&self.resolve(e.attr("src").unwrap())).unwrap();
+                        (img.width as f32, img.height as f32)
+                    }
                     "img" => {
                         let alt = e.attr("alt").unwrap_or("");
                         if alt.is_empty() {
