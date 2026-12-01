@@ -1,0 +1,426 @@
+//! Funzioni da storage avanzato: RAID5/6 a stripe Reed-Solomon (senza write hole) su dischi di
+//! taglie diverse, rimozione e ridimensionamento dei dischi a caldo, tiering SSD/HDD, TRIM.
+
+use kintsugi::*;
+
+fn boxed(d: &Shared) -> Box<dyn BlockDevice> {
+    Box::new(d.clone())
+}
+
+fn pat(n: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..n).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect()
+}
+
+fn mount(devs: &[Option<&Shared>]) -> Pool {
+    Pool::mount(devs.iter().map(|d| d.map(boxed)).collect(), b"t").unwrap()
+}
+
+fn clean(p: &mut Pool) {
+    let r = p.verify().unwrap();
+    assert!(r.errors.is_empty() && r.free_but_used == 0 && r.leaked == 0, "{:?}", r);
+}
+
+fn props(copies: u8, parity: u8) -> FsOpts<'static> {
+    FsOpts { props: Props { compress: false, dedup: false, copies, parity }, ..Default::default() }
+}
+
+#[test]
+fn reed_solomon_math() {
+    use kintsugi::rs;
+    for k in 1..=5usize {
+        for m in 1..=3usize {
+            let data: Vec<Vec<u8>> = (0..k).map(|i| pat(64, (i + 10 * k) as u64)).collect();
+            let refs: Vec<&[u8]> = data.iter().map(|d| &d[..]).collect();
+            let par = rs::encode(&refs, m);
+            let full: Vec<Vec<u8>> = data.iter().cloned().chain(par).collect();
+            // Ogni combinazione di fino a m colonne perse si ricostruisce.
+            for mask in 0u32..(1 << (k + m)) {
+                if mask.count_ones() as usize > m {
+                    continue;
+                }
+                let mut cols: Vec<Option<Vec<u8>>> = full.iter().enumerate().map(|(i, c)| if mask >> i & 1 == 1 { None } else { Some(c.clone()) }).collect();
+                assert!(rs::reconstruct(&mut cols, k, m));
+                for i in 0..k + m {
+                    assert_eq!(cols[i].as_ref().unwrap(), &full[i], "k={k} m={m} mask={mask:b}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn raid5_raid6_survive_failures_and_bitrot() {
+    for parity in 1..=3u8 {
+        let disks: Vec<Shared> = [64u64, 48, 40, 64, 56, 32].iter().map(|mb| Shared::new(mb * 256)).collect();
+        let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+        let fs = p.create_fs("ec", props(1, parity)).unwrap();
+        for i in 0..40 {
+            p.write_file(fs, &format!("/f{i}"), &pat(10_000 + i * 7_000, i as u64)).unwrap();
+        }
+        p.sync().unwrap();
+        // Spazio: con k colonne di dati e m di parità il costo è vicino a (k+m)/k, non a m+1.
+        let stored = p.stats().bytes_stored;
+        let logical = p.stats().bytes_logical;
+        assert!(stored < logical * (parity as u64 + 1), "parità {parity}: {stored} su {logical}");
+        clean(&mut p);
+        drop(p);
+        // Muoiono `parity` dischi, e in più un byte su qualche altro disco marcisce.
+        let mut view: Vec<Option<&Shared>> = disks.iter().map(Some).collect();
+        for k in 0..parity as usize {
+            view[k * 2] = None;
+        }
+        let mut p = mount(&view);
+        for i in 0..40 {
+            assert_eq!(p.read_file(fs, &format!("/f{i}")).unwrap(), pat(10_000 + i * 7_000, i as u64), "parità {parity}");
+        }
+        drop(p);
+        // Tutti i dischi presenti, ma un disco ha colonne corrotte: la ricostruzione
+        // combinatoria trova la colonna che mente grazie all'impronta e la ripara.
+        let d = &disks[1];
+        let mut buf = vec![0u8; 4096];
+        let n = d.0.borrow().blocks();
+        let mut hit = 0;
+        for lba in 16..n - 16 {
+            d.0.borrow_mut().read(lba, &mut buf).unwrap();
+            if buf.iter().any(|b| *b != 0) && lba % 3 == 0 {
+                d.0.borrow_mut().corrupt(lba, 100);
+                hit += 1;
+            }
+        }
+        assert!(hit > 0);
+        let mut p = mount(&disks.iter().map(Some).collect::<Vec<_>>());
+        let r = p.scrub().unwrap();
+        eprintln!("parità {parity}: colpiti {hit}, scrub {:?}", r);
+        assert_eq!(r.lost, 0, "parità {parity}");
+        assert!(r.repaired > 0);
+        assert_eq!(p.scrub().unwrap().repaired, 0);
+        for i in (0..40).step_by(5) {
+            assert_eq!(p.read_file(fs, &format!("/f{i}")).unwrap(), pat(10_000 + i * 7_000, i as u64));
+        }
+        clean(&mut p);
+    }
+}
+
+#[test]
+fn raid_replace_failed_disk() {
+    let disks: Vec<Shared> = (0..4).map(|_| Shared::new(48 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+    let fs = p.create_fs("r", props(1, 1)).unwrap();
+    for i in 0..30 {
+        p.write_file(fs, &format!("/f{i}"), &pat(50_000, i)).unwrap();
+    }
+    p.sync().unwrap();
+    drop(p);
+    let mut p = mount(&[Some(&disks[0]), None, Some(&disks[2]), Some(&disks[3])]);
+    let fresh = Shared::new(48 * 256);
+    let r = p.replace_device(1, boxed(&fresh)).unwrap();
+    assert_eq!(r.lost, 0);
+    assert!(r.repaired > 0);
+    drop(p);
+    // Ora può morire un altro disco qualsiasi.
+    let mut p = mount(&[Some(&disks[0]), Some(&fresh), None, Some(&disks[3])]);
+    for i in 0..30 {
+        assert_eq!(p.read_file(fs, &format!("/f{i}")).unwrap(), pat(50_000, i));
+    }
+}
+
+#[test]
+fn remove_device_online_with_snapshots() {
+    let disks: Vec<Shared> = [48u64, 48, 64].iter().map(|mb| Shared::new(mb * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+    let fs = p.create_fs("m", props(2, 0)).unwrap();
+    for i in 0..20 {
+        p.write_file(fs, &format!("/f{i}"), &pat(200_000, i)).unwrap();
+    }
+    let snap = p.snapshot(fs, "prima").unwrap();
+    for i in 0..10 {
+        p.write_file(fs, &format!("/f{i}"), b"nuovo").unwrap();
+    }
+    let gone = p.remove_device(0).unwrap();
+    drop(gone);
+    // Tutto leggibile, snapshot compreso, senza il disco tolto.
+    for i in 0..20 {
+        assert_eq!(p.read_file(snap, &format!("/f{i}")).unwrap(), pat(200_000, i));
+    }
+    assert_eq!(p.read_file(fs, "/f3").unwrap(), b"nuovo");
+    clean(&mut p);
+    drop(p);
+    let mut p = mount(&[None, Some(&disks[1]), Some(&disks[2])]);
+    for i in 10..20 {
+        assert_eq!(p.read_file(fs, &format!("/f{i}")).unwrap(), pat(200_000, i));
+    }
+    assert!(p.devices()[0].2, "il disco risulta rimosso");
+    // Ridondanza mantenuta: ora può morire un altro disco.
+    let s = p.scrub().unwrap();
+    assert_eq!(s.lost, 0);
+    clean(&mut p);
+    drop(p);
+    let mut p = mount(&[None, None, Some(&disks[2])]);
+    assert_eq!(p.read_file(fs, "/f15").unwrap(), pat(200_000, 15));
+}
+
+#[test]
+fn shrink_and_grow_device_online() {
+    let d = Shared::new(96 * 256);
+    let mut p = Pool::format(vec![boxed(&d)], b"s").unwrap();
+    let fs = p.find("root").unwrap();
+    for i in 0..20 {
+        p.write_file(fs, &format!("/f{i}"), &pat(500_000, i)).unwrap();
+        p.sync().unwrap();
+    }
+    for i in 0..20 {
+        if i % 2 == 0 {
+            p.unlink(fs, &format!("/f{i}")).unwrap();
+        }
+    }
+    let snap = p.snapshot(fs, "s").unwrap();
+    // Il pool è sparso su tutto il disco: riduzione a metà.
+    p.resize_device(0, 48 * 256).unwrap();
+    assert_eq!(p.devices()[0].1, 48 * 256 * 4096);
+    for i in (1..20).step_by(2) {
+        assert_eq!(p.read_file(snap, &format!("/f{i}")).unwrap(), pat(500_000, i));
+    }
+    clean(&mut p);
+    drop(p);
+    let mut p = mount(&[Some(&d)]);
+    assert_eq!(p.read_file(fs, "/f7").unwrap(), pat(500_000, 7));
+    // Troppo poco spazio per ridurre ancora: rifiutato, pool intatto.
+    assert!(p.resize_device(0, 4 * 256).is_err());
+    assert_eq!(p.read_file(fs, "/f9").unwrap(), pat(500_000, 9));
+    // E di nuovo grande.
+    p.resize_device(0, 96 * 256).unwrap();
+    for i in 0..30 {
+        p.write_file(fs, &format!("/g{i}"), &pat(1 << 20, 50 + i)).unwrap();
+    }
+    p.sync().unwrap();
+    clean(&mut p);
+    drop(p);
+    let mut p = mount(&[Some(&d)]);
+    assert_eq!(p.read_file(fs, "/g29").unwrap(), pat(1 << 20, 79));
+    clean(&mut p);
+}
+
+fn hdd(mb: u64) -> Shared {
+    let s = Shared::new(mb * 256);
+    s.0.borrow_mut().slow = true;
+    s
+}
+
+#[test]
+fn tiering_ssd_hdd() {
+    // Un SSD piccolo davanti a un HDD grande.
+    let ssd = Shared::new(32 * 256);
+    let disk = hdd(160);
+    let mut p = Pool::format(vec![boxed(&ssd), boxed(&disk)], b"s").unwrap();
+    assert_eq!(p.tier(0), Some(Tier::Fast));
+    assert_eq!(p.tier(1), Some(Tier::Slow));
+    let fs = p.find("root").unwrap();
+    // 100 MB di dati grandi: l'SSD fa da cache di scrittura finché non si riempie, poi l'HDD.
+    for i in 0..100 {
+        p.write_file(fs, &format!("/grandi/../g{i}"), &pat(1 << 20, i)).unwrap_or_else(|_| p.write_file(fs, &format!("/g{i}"), &pat(1 << 20, i)).unwrap());
+    }
+    // File piccoli: sempre sull'SSD.
+    p.mkdir(fs, "/piccoli").unwrap();
+    for i in 0..300 {
+        p.write_file(fs, &format!("/piccoli/p{i}"), &pat(10_000, 1000 + i)).unwrap();
+    }
+    p.sync().unwrap();
+    // La manutenzione sposta i dati freddi sull'HDD finché l'SSD scende sotto la soglia.
+    let r = p.maintain(u64::MAX).unwrap();
+    assert!(r.demoted > 0, "{:?}", r);
+    for _ in 0..3 {
+        p.sync().unwrap(); // fine della quarantena dei blocchi spostati
+    }
+    let (free, total, _) = p.devices()[0];
+    assert!((total - free) * 100 / total <= 75, "SSD ancora pieno: {}%", (total - free) * 100 / total);
+    // Letture ripetute di un file grande finito sull'HDD: diventa caldo e sale sull'SSD.
+    for _ in 0..4 {
+        assert_eq!(p.read_file(fs, "/g3").unwrap(), pat(1 << 20, 3));
+    }
+    let r2 = p.maintain(u64::MAX).unwrap();
+    assert!(r2.promoted > 0, "{:?}", r2);
+    let before = disk.0.borrow().blocks_read;
+    assert_eq!(p.read_file(fs, "/g3").unwrap(), pat(1 << 20, 3));
+    assert_eq!(disk.0.borrow().blocks_read, before, "il file caldo si legge solo dall'SSD");
+    clean(&mut p);
+    drop(p);
+    let mut p = mount(&[Some(&ssd), Some(&disk)]);
+    for i in (0..100).step_by(11) {
+        assert_eq!(p.read_file(fs, &format!("/g{i}")).unwrap(), pat(1 << 20, i));
+    }
+    for i in (0..300).step_by(37) {
+        assert_eq!(p.read_file(fs, &format!("/piccoli/p{i}")).unwrap(), pat(10_000, 1000 + i));
+    }
+    clean(&mut p);
+}
+
+#[test]
+fn mirror_hdd_with_two_ssds_reads_from_ssd() {
+    // L'esempio "pareggio": un HDD grande e due SSD che insieme lo pareggiano, 2 copie.
+    let disk = hdd(96);
+    let s1 = Shared::new(48 * 256);
+    let s2 = Shared::new(48 * 256);
+    let mut p = Pool::format(vec![boxed(&disk), boxed(&s1), boxed(&s2)], b"s").unwrap();
+    let fs = p.create_fs("m", props(2, 0)).unwrap();
+    for i in 0..30 {
+        p.write_file(fs, &format!("/f{i}"), &pat(1 << 20, i)).unwrap();
+    }
+    p.sync().unwrap();
+    drop(p);
+    let mut p = mount(&[Some(&disk), Some(&s1), Some(&s2)]);
+    let before = disk.0.borrow().blocks_read;
+    for i in 0..30 {
+        assert_eq!(p.read_file(fs, &format!("/f{i}")).unwrap(), pat(1 << 20, i));
+    }
+    let hdd_reads = disk.0.borrow().blocks_read - before;
+    assert!(p.stats().fast_reads > 0);
+    assert!(hdd_reads < 30 * 256 / 4, "le letture devono venire quasi tutte dagli SSD: {hdd_reads} blocchi dall'HDD");
+    drop(p);
+    // Muore l'HDD: tutto è ancora sugli SSD.
+    let mut p = mount(&[None, Some(&s1), Some(&s2)]);
+    assert_eq!(p.read_file(fs, "/f29").unwrap(), pat(1 << 20, 29));
+}
+
+#[test]
+fn trim_frees_blocks_on_ssd() {
+    let d = Shared::new(64 * 256);
+    let mut p = Pool::format(vec![boxed(&d)], b"s").unwrap();
+    let fs = p.find("root").unwrap();
+    for i in 0..10 {
+        p.write_file(fs, &format!("/f{i}"), &pat(1 << 20, i)).unwrap();
+    }
+    p.sync().unwrap();
+    for i in 0..10 {
+        p.unlink(fs, &format!("/f{i}")).unwrap();
+    }
+    for _ in 0..4 {
+        p.sync().unwrap();
+    }
+    // I blocchi liberati, usciti dalla quarantena, sono andati in TRIM da soli.
+    assert!(d.0.borrow().discarded >= 10 * 256, "TRIM: {}", d.0.borrow().discarded);
+    let manual = p.trim().unwrap();
+    assert!(manual > 0);
+    clean(&mut p);
+    drop(p);
+    let mut p = mount(&[Some(&d)]);
+    clean(&mut p);
+}
+
+#[test]
+fn failed_shrink_then_grow_keeps_data() {
+    // Regressione: un blocco nuovo allocato dove stava un blocco spostato non deve essere
+    // rediretto alla posizione nuova di quello vecchio (chiave di rilocazione = DVA + nascita).
+    let d = Shared::new(96 * 256);
+    let mut p = Pool::format(vec![boxed(&d)], b"s").unwrap();
+    let fs = p.find("root").unwrap();
+    for i in 0..20 {
+        p.write_file(fs, &format!("/f{i}"), &pat(500_000, i)).unwrap();
+        p.sync().unwrap();
+    }
+    p.snapshot(fs, "s").unwrap();
+    p.resize_device(0, 48 * 256).unwrap();
+    assert_eq!(p.resize_device(0, 4 * 256), Err(Error::NoSpace));
+    p.resize_device(0, 96 * 256).unwrap();
+    for i in 0..30 {
+        p.write_file(fs, &format!("/g{i}"), &pat(1 << 20, 50 + i)).unwrap();
+    }
+    p.sync().unwrap();
+    for i in 0..30 {
+        assert_eq!(p.read_file(fs, &format!("/g{i}")).unwrap(), pat(1 << 20, 50 + i));
+    }
+    for i in 0..20 {
+        assert_eq!(p.read_file(fs, &format!("/f{i}")).unwrap(), pat(500_000, i));
+    }
+    clean(&mut p);
+}
+
+#[test]
+fn random_ops_raid_tiering_resize() {
+    use std::collections::BTreeMap;
+    // Due SSD e tre HDD di taglie diverse; un dataset RAID6 e uno mirror.
+    let disks: Vec<Shared> = vec![Shared::new(40 * 256), Shared::new(32 * 256), hdd(96), hdd(80), hdd(64)];
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"m").unwrap();
+    let raid = p.create_fs("raid6", props(1, 2)).unwrap();
+    let mir = p.create_fs("mirror", FsOpts { props: Props { compress: true, dedup: true, copies: 2, parity: 0 }, ..Default::default() }).unwrap();
+    let mut x: u64 = std::env::var("KINTSUGI_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(77);
+    let mut rnd = move |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    let mut m: BTreeMap<(u64, String), Vec<u8>> = BTreeMap::new();
+    let mut removed = false;
+    let steps: u64 = std::env::var("KINTSUGI_STORAGE_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
+    for step in 0..steps {
+        let fs = if rnd(2) == 0 { raid } else { mir };
+        let name = format!("/n{}", rnd(60));
+        match rnd(30) {
+            0..=11 => {
+                let d = pat((rnd(5) * 40_000 + rnd(9000)) as usize, step);
+                p.write_file(fs, &name, &d).unwrap();
+                m.insert((fs, name), d);
+            }
+            12..=15 => {
+                let r = p.unlink(fs, &name);
+                assert_eq!(r.is_ok(), m.remove(&(fs, name)).is_some());
+            }
+            16..=18 => {
+                if m.contains_key(&(fs, name.clone())) {
+                    assert_eq!(p.read_file(fs, &name).unwrap(), m[&(fs, name)]);
+                }
+            }
+            19 => p.sync().unwrap(),
+            20..=21 => {
+                p.maintain(2000).unwrap();
+            }
+            22 => {
+                // Ridimensiona a caldo un HDD (riduce o ripristina).
+                let small = rnd(2) == 0;
+                let _ = p.resize_device(4, if small { 40 * 256 } else { 64 * 256 });
+            }
+            23 => {
+                if !removed && step > steps / 2 {
+                    // Con stripe larghe quanto i dischi la rimozione può essere rifiutata
+                    // (ridondanza non mantenibile): il pool deve restare intatto.
+                    match p.remove_device(3) {
+                        Ok(_) => removed = true,
+                        Err(Error::NoSpace) => {}
+                        Err(e) => panic!("{e:?}"),
+                    }
+                }
+            }
+            24 => {
+                assert_eq!(p.scrub().unwrap().lost, 0);
+            }
+            25 => {
+                p.trim().unwrap();
+            }
+            26 => {
+                p.sync().unwrap();
+                drop(p);
+                let view: Vec<Option<Box<dyn BlockDevice>>> = disks.iter().enumerate().map(|(i, d)| if removed && i == 3 { None } else { Some(boxed(d)) }).collect();
+                p = Pool::mount(view, b"m").unwrap();
+            }
+            _ => {}
+        }
+        if step % 300 == 299 {
+            for ((fs, n), v) in &m {
+                assert_eq!(&p.read_file(*fs, n).unwrap(), v, "{fs} {n}");
+            }
+            clean(&mut p);
+        }
+    }
+    for ((fs, n), v) in &m {
+        assert_eq!(&p.read_file(*fs, n).unwrap(), v);
+    }
+    clean(&mut p);
+    // Un SSD e un HDD muoiono insieme: RAID6 e mirror (con i metadati) reggono.
+    drop(p);
+    let view: Vec<Option<Box<dyn BlockDevice>>> = disks.iter().enumerate().map(|(i, d)| if i == 0 || i == 2 || (removed && i == 3) { None } else { Some(boxed(d)) }).collect();
+    let mut p = Pool::mount(view, b"m").unwrap();
+    for ((fs, n), v) in &m {
+        assert_eq!(&p.read_file(*fs, n).unwrap(), v, "dopo due guasti: {fs} {n}");
+    }
+}
