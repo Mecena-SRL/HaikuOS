@@ -311,19 +311,21 @@ fn struct_edges<S: Surface + ?Sized>(g: &mut G<S>, art: &str, c: u32, n: &Nb) {
 
 /// Chioma del livello sopra: si salda alle chiome vicine (`same`).
 fn canopy<S: Surface + ?Sized>(g: &mut G<S>, c: u32, same: u8, h: u32) {
+    // Ciuffi tondi; verso le chiome vicine un ciuffo centrato sul bordo, uguale nelle due celle.
     let body = |g: &mut G<S>, k: f32| {
-        g.e(8.0, 8.0, 7.6 - k, 7.2 - k);
-        if same & 1 != 0 {
-            g.r(1.0 + k, 0.0, 14.0 - 2.0 * k, 8.0, 0.0);
+        for &(x, y, r) in &[(5.2, 6.2, 4.6), (10.8, 6.0, 4.6), (8.0, 10.6, 5.0), (8.0, 4.2, 4.2), (4.6, 10.4, 3.6), (11.4, 10.4, 3.6)] {
+            g.e(x, y, r - k, r - k);
         }
-        if same & 4 != 0 {
-            g.r(1.0 + k, 8.0, 14.0 - 2.0 * k, 8.0, 0.0);
+        for (b, x, y, rx, ry) in [(1, 8.0, 0.0, 6.6, 4.6), (4, 8.0, 16.0, 6.6, 4.6), (8, 0.0, 8.0, 4.6, 6.6), (2, 16.0, 8.0, 4.6, 6.6)] {
+            if same & b != 0 {
+                g.e(x, y, rx - k, ry - k);
+            }
         }
-        if same & 8 != 0 {
-            g.r(0.0, 1.0 + k, 8.0, 14.0 - 2.0 * k, 0.0);
-        }
-        if same & 2 != 0 {
-            g.r(8.0, 1.0 + k, 8.0, 14.0 - 2.0 * k, 0.0);
+        // Angolo pieno (due lati e la diagonale uguali): un ciuffo sull'angolo chiude il buco.
+        for (b, x, y) in [(9 | 128, 0.0, 0.0), (3 | 16, 16.0, 0.0), (6 | 32, 16.0, 16.0), (12 | 64, 0.0, 16.0)] {
+            if same & b == b {
+                g.e(x, y, 5.0 - k, 5.0 - k);
+            }
         }
     };
     body(g, 0.0);
@@ -385,7 +387,10 @@ pub fn map_layer<S: Surface + ?Sized>(s: &mut S, p: &Project, map: &Map, ox: i32
             let hv = hash(tx, ty, ch as u32);
             g.cell(ox + tx * ts, oy + ty * ts, ts);
             let st = style(art);
-            let n = if auto || over { nb(p, ch, art, at, tx, ty, auto && terrain(st) && !over) } else { Nb::default() };
+            // Un tetto sopra che continua un tetto a terra (o viceversa) è la stessa forma.
+            let other = if over { &map.tiles } else { &map.over };
+            let join = |x: i32, y: i32| at(x, y).map(|c| if auto && c != ch && other.get(y as usize * map.w as usize + x as usize) == Some(&ch) { ch } else { c });
+            let n = if auto || over { nb(p, ch, art, join, tx, ty, over || (auto && terrain(st))) } else { Nb::default() };
             if over {
                 draw_over(&mut g, art, c, hv, fr, n.same);
                 if auto && !terrain(st) {
@@ -457,4 +462,66 @@ pub fn piece_ghost<S: Surface + ?Sized>(s: &mut S, p: &Project, pc: &Piece, ox: 
     let all = [0, 0, i32::MAX, i32::MAX];
     map_layer(s, p, &m, ox, oy, ts, 0, all, false, alpha);
     map_layer(s, p, &m, ox, oy, ts, 0, all, true, alpha);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::parse;
+    use alloc::format;
+
+    const SRC: &str = "map m \"M\"\n  |.....\n  |.~~~.\n  |.~~~.\n  |.~~~.\n  |.....\n  :     |\n  :  r  |\nend\n";
+
+    fn draw(src: &str, frame: u32, over: bool) -> Vec<u32> {
+        let p = parse(src).unwrap();
+        let mut buf = vec![0u32; 80 * 80];
+        let mut s = Px { px: &mut buf, w: 80, h: 80 };
+        if over {
+            map_over(&mut s, &p, &p.maps[0], 0, 0, 16, frame);
+        } else {
+            map_tiles(&mut s, &p, &p.maps[0], 0, 0, 16, frame);
+        }
+        buf
+    }
+
+    #[test]
+    fn autotile_rounds_corners() {
+        let auto = draw(SRC, 0, false);
+        let flat = draw(&format!("tile ~ acqua solid noauto\n{SRC}"), 0, false);
+        // Angolo esterno della macchia d'acqua: con l'autotile si vede l'erba.
+        let at = |b: &Vec<u32>, x: usize, y: usize| b[y * 80 + x];
+        assert_ne!(at(&auto, 17, 17), at(&flat, 17, 17));
+        assert_eq!(at(&auto, 17, 17), GRASS);
+        // Il centro resta acqua uguale.
+        assert_eq!(at(&auto, 40, 40), at(&flat, 40, 40));
+    }
+
+    #[test]
+    fn anim_only_when_flagged() {
+        assert_ne!(draw(SRC, 0, false), draw(SRC, 37, false));
+        let still = format!("tile ~ acqua solid noanim\n{SRC}");
+        assert_eq!(draw(&still, 0, false), draw(&still, 37, false));
+    }
+
+    #[test]
+    fn over_layer_only_its_cells() {
+        let b = draw(SRC, 0, true);
+        for y in 0..80 {
+            for x in 0..80 {
+                let inside = (32..48).contains(&x) && (16..32).contains(&y);
+                assert_eq!(b[y * 80 + x] != 0, inside, "{x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn ghost_of_every_piece() {
+        let p = parse("").unwrap();
+        let mut buf = vec![0u32; 160 * 160];
+        let mut s = Px { px: &mut buf, w: 160, h: 160 };
+        for b in crate::presets::PIECES {
+            piece_ghost(&mut s, &p, &crate::presets::piece(b.0).unwrap(), 4, 4, 16, 150);
+        }
+        assert!(buf.iter().any(|&c| c != 0));
+    }
 }

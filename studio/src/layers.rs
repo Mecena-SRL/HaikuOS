@@ -170,7 +170,7 @@ pub fn grab(ed: &mut Editor, a: (i32, i32), b: (i32, i32)) {
 pub fn form(ed: &Editor, v: &mut Vec<Field>) {
     let info = |l: &str, s: &str| Field { label: l.into(), t: K::Info, v: s.into(), line: 0, key: "" };
     v.push(Field { label: "Livello".into(), t: K::Head, v: String::new(), line: 0, key: "" });
-    let on = if ed.tiles.layer == Layer::Terreno { "Terreno (L cambia)" } else { "Sopra i personaggi (L cambia)" };
+    let on = if ed.tiles.layer == Layer::Terreno { "Terreno (L cambia)" } else { "Sopra (L cambia)" };
     v.push(info("Pennello su", on));
     if ed.tool == Tool::Blocco {
         v.push(Field { label: "Blocco".into(), t: K::Head, v: String::new(), line: 0, key: "" });
@@ -204,5 +204,81 @@ pub fn label(ed: &Editor) -> String {
         (Tool::Blocco, _) => pieces(&ed.proj).get(ed.tiles.piece).map(|b| b.name.clone()).unwrap_or_default(),
         (_, Layer::Sopra) => "livello sopra".to_string(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::EdKey;
+    use crate::format;
+
+    fn ed() -> Editor {
+        let mut e = Editor::new(format::parse(&presets::starter("Prova")).unwrap());
+        e.resize(1280, 800);
+        e.open_map(0);
+        e
+    }
+
+    #[test]
+    fn paint_over_layer() {
+        let mut e = ed();
+        e.key(EdKey::Char('l'));
+        assert_eq!(e.tiles.layer, Layer::Sopra);
+        assert_eq!(e.palette()[0], b' ');
+        e.brush = b'T';
+        e.cur = (1, 1);
+        e.key(EdKey::Enter);
+        let m = e.cur_map().unwrap();
+        assert_eq!((m.over_at(1, 1), m.tile(1, 1)), (Some(b'T'), Some(b'.')));
+        // Gomma sul livello sopra: tutto vuoto = nessun livello.
+        e.brush = b' ';
+        e.key(EdKey::Enter);
+        assert!(e.cur_map().unwrap().over.is_empty());
+        e.key(EdKey::Ctrl('z'));
+        assert_eq!(e.cur_map().unwrap().over_at(1, 1), Some(b'T'));
+        e.key(EdKey::Char('l'));
+        assert_eq!(e.tiles.layer, Layer::Terreno);
+    }
+
+    #[test]
+    fn stamp_and_grab() {
+        let mut e = ed();
+        e.key(EdKey::Char('b'));
+        assert_eq!(e.tool, Tool::Blocco);
+        assert_eq!(e.side_rows().len(), presets::PIECES.len());
+        e.set_side(0);
+        e.cur = (1, 1);
+        e.key(EdKey::Enter);
+        let m = e.cur_map().unwrap();
+        assert_eq!((m.over_at(1, 1), m.tile(1, 2), m.tile(2, 4)), (Some(b'r'), Some(b'r'), Some(b'+')));
+        // Crea blocco dalla selezione: due angoli.
+        e.run(Op::Grab);
+        e.cur = (1, 1);
+        e.key(EdKey::Enter);
+        e.cur = (4, 4);
+        e.key(EdKey::Enter);
+        let b = e.proj.piece("blocco1").expect("blocco creato");
+        assert_eq!((b.w, b.h, b.tiles[4], b.over[0]), (4, 4, b'r', b'r'));
+        assert_eq!(e.tiles.piece, pieces(&e.proj).len() - 1);
+        // Il blocco nuovo resta nel file.
+        let back = format::parse(&format::write(&e.proj)).unwrap();
+        assert_eq!(back.pieces, e.proj.pieces);
+        // Posato altrove è uguale.
+        e.cur = (10, 6);
+        e.key(EdKey::Enter);
+        assert_eq!(e.cur_map().unwrap().tile(10, 8), Some(b'h'));
+    }
+
+    #[test]
+    fn canvas_draws_ghost() {
+        let mut e = ed();
+        e.key(EdKey::Char('b'));
+        let mut px = vec![0u32; 1280 * 800];
+        crate::ui::draw(&mut art::Px { px: &mut px, w: 1280, h: 800 }, &e, 1280, 800);
+        let before = px.clone();
+        e.cur = (3, 3);
+        crate::ui::draw(&mut art::Px { px: &mut px, w: 1280, h: 800 }, &e, 1280, 800);
+        assert_ne!(px, before, "il fantasma segue il cursore");
     }
 }

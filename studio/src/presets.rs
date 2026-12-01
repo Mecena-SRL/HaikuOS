@@ -28,8 +28,8 @@ const fn t(ch: u8, art: &'static str, name: &'static str, solid: bool, color: u3
 /// chi passa dietro una casa o sotto un albero ci sparisce sotto.
 pub const PIECES: &[(&str, &str, &[&str], &[&str])] = &[
     ("casetta", "Casetta", &["    ", "rrrr", "hhhh", "h+hh"], &["rrrr"]),
-    ("casa", "Casa grande", &["      ", "rrrrrr", "rrrrrr", "hhhhhh", "hh+hhh"], &["rrrrrr"]),
-    ("albero_grande", "Albero grande", &["    ", "    ", " TT "], &[" TT ", "TTTT"]),
+    ("casa", "Casa grande", &["      ", "rrrrrr", "hhhhhh", "hhhhhh", "hh+hhh"], &["rrrrrr"]),
+    ("albero_grande", "Albero grande", &["    ", "    ", " TT "], &[" TT ", "TTTT", " TT "]),
     ("boschetto", "Boschetto", &["TT.T", "T.TT", ".TT."], &[]),
     ("viale", "Viale alberato", &["T,T", "T,T", "T,T"], &[" T ", " T ", " T "]),
     ("laghetto", "Laghetto", &[" ~~ ", "~~~~", "~~~~", " ~~ "], &[]),
@@ -39,9 +39,9 @@ pub const PIECES: &[(&str, &str, &[&str], &[&str])] = &[
     ("recinto", "Recinto", &["####", "#..#", "#..#", "##,#"], &[]),
     ("piazza", "Piazza", &[",,,,,", ",fff,", ",fof,", ",fff,", ",,,,,"], &[]),
     ("mercato", "Mercato", &[",,,,,,,", ",d,d,d,", ",,,,,,,"], &[" r r r "]),
-    ("faro", "Faro", &["     ", " ### ", " ### ", " #+# ", "  ,  "], &[" r*r "]),
-    ("cimitero", "Cimitero", &["#######", "#.#.#.#", "#.....#", "#.#.#.#", "###,###"], &[]),
-    ("grotta_ingresso", "Ingresso di grotta", &["^^^^^", "^^g^^", "^.g.^", " .,. "], &["  ^  "]),
+    ("faro", "Faro", &["   ", " # ", " # ", " # ", "#+#", " , "], &[" r ", " * "]),
+    ("cimitero", "Cimitero", &["#######", "#.....#", "#.#.#.#", "#.....#", "#.#.#.#", "###,###"], &[]),
+    ("grotta_ingresso", "Ingresso di grotta", &["^^^^^", "^^g^^", "^.g.^", " .,. "], &[]),
     ("stanza", "Stanza", &["#####", "#===#", "#===#", "##+##"], &[]),
     ("camera", "Camera da letto", &["#####", "#lwk#", "#www#", "#d=w#", "##+##"], &[]),
     ("negozio", "Bancone", &["kkkk", "dddd", "===="], &[]),
