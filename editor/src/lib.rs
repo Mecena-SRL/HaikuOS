@@ -3,8 +3,18 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod dirty;
+pub mod font;
+pub mod font_aa;
 pub mod gui;
+pub mod icons;
+pub mod input;
+pub mod music;
+pub mod photo;
 pub mod platform;
+pub mod theme;
+pub mod ui;
+pub mod video;
 
 /// Griglia di tile, `cells[y][x]`. Valore 0 = vuoto.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -126,6 +136,16 @@ impl<const N: usize> History<N> {
     fn push(&mut self, e: Op) {
         push_bounded(&mut self.ops, &mut self.len, e);
         self.rlen = 0;
+    }
+
+    /// Ultima operazione annullabile, senza rimuoverla (serve a ridisegnare solo ciò che cambia).
+    pub fn peek(&self) -> Option<Op> {
+        self.len.checked_sub(1).and_then(|i| self.ops[i])
+    }
+
+    /// Ultima operazione ripetibile, senza rimuoverla.
+    pub fn peek_redo(&self) -> Option<Op> {
+        self.rlen.checked_sub(1).and_then(|i| self.redo[i])
     }
 
     fn pop(&mut self) -> Option<Op> {

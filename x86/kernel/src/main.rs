@@ -5,6 +5,7 @@ extern crate alloc;
 
 #[macro_use]
 mod console;
+mod chessmode;
 mod ata;
 mod fb;
 mod input;
@@ -152,6 +153,12 @@ pub extern "C" fn kmain() -> ! {
             let mut acc = (0i32, 0i32);
             let mut dirty = true;
             let mut game: Option<alloc::boxed::Box<wilkanoid::Game>> = None;
+            // Scacchi a schermo intero, aperti dall'icona SCACCHI (app 11), chiusi con F4.
+            let mut chess: Option<alloc::boxed::Box<chessmode::Chess>> = None;
+            // Carte napoletane a schermo intero (F5). Lo stato resta tra un'apertura e l'altra.
+            let mut cards: Option<alloc::boxed::Box<napoletane::app::App>> = None;
+            let mut cards_open = false;
+            let mut cards_sig = (0u32, 0u8, false);
             let mut pointer = input::Pointer::new(f.w, f.h);
             let mut clock = (u8::MAX, u8::MAX);
             let mut clock_tz = u8::MAX;
@@ -168,11 +175,33 @@ pub extern "C" fn kmain() -> ! {
                     shell.set_clock_utc(now.0, now.1);
                     dirty = true;
                 }
-                let polled = ps2.poll().and_then(|e| match game.as_mut() {
-                    Some(g) => input::route_game(g, &mut pointer, e, f.w, f.h),
-                    None => Some(e),
+                let polled = ps2.poll().and_then(|e| match (game.as_mut(), chess.as_mut(), cards.as_mut()) {
+                    (Some(g), _, _) => input::route_game(g, &mut pointer, e, f.w, f.h),
+                    (None, Some(c), _) => {
+                        if c.input(e) {
+                            chess = None;
+                            dirty = true;
+                        }
+                        None
+                    }
+                    (None, None, Some(a)) if cards_open => {
+                        let r = input::route_cards(a, &mut pointer, e, f.w, f.h);
+                        dirty = true;
+                        r
+                    }
+                    _ => Some(e),
                 });
                 match polled {
+                    Some(input::Input::Cards) => {
+                        if game.is_none() && chess.is_none() {
+                            cards_open = !cards_open;
+                            if cards.is_none() {
+                                cards = Some(alloc::boxed::Box::new(napoletane::app::App::new(timer::now_us() as u32 | 1)));
+                            }
+                            pointer = input::Pointer::new(f.w, f.h);
+                            dirty = true;
+                        }
+                    }
                     Some(input::Input::Game) => {
                         game = if game.is_some() {
                             None
@@ -221,6 +250,12 @@ pub extern "C" fn kmain() -> ! {
                     }
                     None => {}
                 }
+                if let Some(i) = shell.wm.find_app(11) {
+                    // L'icona SCACCHI apre il gioco completo al posto della finestra.
+                    shell.wm.close(i);
+                    kprintln!("[ok] scacchi aperti");
+                    chess = Some(chessmode::Chess::new(f.w, f.h));
+                }
                 if shell.take_save() {
                     use storage::Storage;
                     let mut b = [0u8; PREFS_LEN];
@@ -237,10 +272,25 @@ pub extern "C" fn kmain() -> ! {
                     if t > next_frame + FRAME_US as u64 {
                         next_frame = t + FRAME_US as u64; // in ritardo: riparte dal tick corrente
                     }
-                    if let Some(g) = game.as_mut() {
+                    if let Some(c) = chess.as_mut() {
+                        c.frame(&f);
+                    } else if let Some(g) = game.as_mut() {
                         g.tick();
                         wilkanoid::render::render(g, f.back_px(), f.w as usize, f.h as usize);
                         f.flush();
+                    } else if let (true, Some(a)) = (cards_open, cards.as_mut()) {
+                        a.tick((t / 1000) as u32);
+                        // Si ridisegna solo se qualcosa è cambiato: input, animazione, mossa o messaggio.
+                        let sig = (a.last_move, a.screen as u8, a.banner.is_some());
+                        if dirty || a.animating() || sig != cards_sig {
+                            cards_sig = sig;
+                            let mut c = f.canvas_px(0);
+                            napoletane::view::draw(&mut c, a, f.w, f.h);
+                            haiku_gui::render::pointer(&mut c, pointer.x, pointer.y);
+                            f.flush();
+                            bud.record((timer::now_us() - t) as u32);
+                            dirty = false;
+                        }
                     } else if dirty || shell.animating() {
                         // Durante l'apertura animata si ridisegna a ogni frame (5 passi in 200 ms).
                         let mut c = f.canvas(shell.theme as usize);
