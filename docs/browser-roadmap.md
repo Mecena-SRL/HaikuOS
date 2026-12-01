@@ -20,6 +20,9 @@ Codice: crate `web/` (`no_std` + `alloc`, nessun I/O proprio). Il vecchio browse
 | CSS sintassi | `web::css::syntax` | Tokenizer e parser CSS Syntax 3 con recupero degli errori. |
 | Selettori | `web::css::selector` | Level 3 + `:is`/`:where`/`:not`, An+B, specificità, stati hover/focus. |
 | Cascata | `web::css::cascade` | Origini e `!important`, specificità, ereditarietà, shorthand, `var()`, `calc()` lineare, `@media`, foglio UA. |
+| Layout | `web::layout` | Blocchi (margini auto, collasso tra fratelli, box-sizing, min/max), righe inline con a capo e `white-space`, liste, inline-block, flexbox, tabelle da min/max-content, segnaposto per immagini e form. |
+| Browser | `web::browser` | Schede, avanti/indietro/ricarica, segnalibri, cronologia, pagine `about:`, scorrimento, clic sui link, https per primo, indicatore di sicurezza, contenuto misto bloccato per i CSS. |
+| App | `apps/browser` | Chrome (schede, barra indirizzi con lucchetto o «Non sicuro», segnalibro) e disegno della pagina con i colori veri su framebuffer a 32 bit. Anteprime in `docs/screenshots/browser-*.png`. |
 
 I test sono scritti a mano prendendo i casi dalle specifiche (RFC 3986/5869/1951/1952, esempi WHATWG,
 html5lib-tests, Selectors 3/4). **Non** girano ancora le suite ufficiali (html5lib-tests, WPT):
@@ -27,11 +30,12 @@ serve accesso di rete a quei repository o una copia nel repo.
 
 ## Cosa manca, per priorità
 
-### 1. Rendere visibile una pagina (prossimi passi)
-- **Layout**: block con margini che collassano, inline con interruzione di riga, bordi/padding, flexbox, tabelle semplificate, immagini segnaposto. *In corso.*
-- **Rendering** sul `Canvas` vettoriale (`gui/src/render.rs`) e **interfaccia**: barra indirizzi, avanti/indietro/ricarica, schede, cronologia, segnalibri, scorrimento.
-- Risoluzione minima di progetto: **480×272** (prima PSP), poi 1280×800 e 1920×1080.
-- **Collegamento alla rete reale**: connettore TCP/TLS sopra lo stack ARM64 (`arm64/uefi/src/tcp.rs`) e un DNS. Oggi lo stack del sistema fa solo HTTP/1.0 verso un IP noto.
+### 1. Portare il browser nel sistema (prossimi passi)
+- **Lanciatore**: l'app `apps/browser` non è ancora collegata al desktop di `gui` (eventi reali di mouse e tastiera, finestra ridimensionabile). Va fatto quando l'interfaccia del sistema si stabilizza.
+- **Rete reale**: connettore TCP/TLS sopra lo stack ARM64 (`arm64/uefi/src/tcp.rs`, oggi solo HTTP/1.0 verso un IP noto) e un **risolutore DNS**.
+- **Layout ancora mancante**: float, posizionamento assoluto/fisso, collasso dei margini genitore/figlio, grid (oggi come flex), baseline tipografica vera, `overflow` con ritaglio, `z-index`, ancore `#frammento` con scorrimento all'elemento.
+- **Testo**: corsivo vero (oggi dritto), grassetto sintetico, monospazio simulato su griglia; nessuno shaping né testo bidirezionale.
+- Il chrome a token funziona su tutti i backend; il disegno della pagina con colori veri richiede il framebuffer a 32 bit (su GBA servirebbe una riduzione a 4 toni).
 
 ### 2. Sicurezza (prima di aprire siti veri)
 - Verifica dei certificati già fatta nel test; manca un **archivio di CA radice** nel sistema, un orologio affidabile per la scadenza, OCSP/CRL, Certificate Transparency.

@@ -423,7 +423,7 @@ impl Stylesheet {
             match r {
                 Rule::Style { prelude, decls } => {
                     if let Some(selectors) = parse_selector_list(&prelude) {
-                        let decls = expand_shorthands(decls);
+                        // Gli shorthand si espandono nella cascata, dopo la sostituzione di var().
                         self.rules.push(StyleRule { selectors, decls });
                     }
                 }
@@ -792,7 +792,7 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
                 }
             }
         }
-        let inline = e.attr("style").map(|s| expand_shorthands(parse_declarations(s))).unwrap_or_default();
+        let inline = e.attr("style").map(parse_declarations).unwrap_or_default();
         for d in &inline {
             let rank = if d.important { 4 } else { 2 };
             matched.push(((rank, (u32::MAX, 0, 0), usize::MAX), d));
@@ -812,21 +812,23 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
             }
         }
         // Ultima dichiarazione vincente per proprietà.
-        let mut winners: Vec<(&str, Vec<Cv>)> = Vec::new();
+        let mut winners: Vec<(String, Vec<Cv>)> = Vec::new();
         for (_, d) in &matched {
             if d.name.starts_with("--") {
                 continue;
             }
             let v = substitute_vars(&d.value, &style.custom, 0);
-            winners.retain(|(k, _)| *k != d.name.as_str());
-            winners.push((d.name.as_str(), v));
+            for long in expand_shorthands(alloc::vec![Declaration { name: d.name.clone(), value: v, important: d.important }]) {
+                winners.retain(|(k, _)| *k != long.name);
+                winners.push((long.name, long.value));
+            }
         }
         // font-size prima: le em delle altre proprietà dipendono da esso.
-        winners.sort_by_key(|(k, _)| if *k == "font-size" { 0 } else { 1 });
+        winners.sort_by_key(|(k, _)| if k == "font-size" { 0 } else { 1 });
         let is_root = doc.parent(n) == Some(Document::ROOT);
         for (name, value) in winners {
             let ctx = UnitCtx { font_size: style.font_size, root_font_size: root_font, vw: vp.width, vh: vp.height };
-            apply(&mut style, &parent_style, name, &value, &ctx);
+            apply(&mut style, &parent_style, &name, &value, &ctx);
             if is_root && name == "font-size" {
                 root_font = style.font_size;
             }
@@ -1485,6 +1487,11 @@ mod tests {
         assert_eq!(d.padding[0], Lp::px(10.0));
         assert_eq!(d.padding[1], Lp::px(20.0));
         assert_eq!(style_of(&doc, &st, "p").color, Color::rgb(0, 128, 0));
+        // Shorthand con var(): si espande dopo la sostituzione.
+        let (doc2, st2) = styles_for("<style>:root{--bg:#123456} p{background:var(--bg);border:var(--b, 2px solid red)}</style><p id=p>x</p>");
+        let p = style_of(&doc2, &st2, "p");
+        assert_eq!(p.background_color, Color::rgb(0x12, 0x34, 0x56));
+        assert_eq!((p.border(0), p.border_color[0]), (2.0, Color::rgb(255, 0, 0)));
     }
 
     #[test]
