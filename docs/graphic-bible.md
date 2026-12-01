@@ -39,8 +39,11 @@ Il framebuffer x86 è a 32 bit: i quattro token restano il tema (T0..T3), ma si 
 |---|---|---|
 | A(1)..A(8) | Titolo di ogni app (FILE, TERM, CALC, WEB, EDIT, SET, ORA, READ) | giallo, verde acqua, arancio, blu, lilla, grigio azzurro, rosa, verde |
 | A(9), A(10), A(11) | Pulsanti riduci, massimizza, chiudi | giallo, verde, rosso |
+| A(12), A(13) | Giochi di carte: panno del tavolo, legno (seme di bastoni) | verde scuro, marrone |
 
 Su GBA `A(_)` vale T2: il GBA non usa mai questi token e resta a 4 colori. Testo sugli accenti: T0.
+
+Carte napoletane (`games/napoletane/src/art.rs`): i semi usano solo accenti esistenti (denari A(1), coppe A(11), spade A(4), foglie A(8)) più A(13); il tavolo è A(12). Testo sul panno: T1. **Da verificare** a schermo reale.
 
 Temi alternativi (`apps/settings.rs`, `PALETTES`): restano varianti, il tema 0 è il riferimento. **Da verificare** la leggibilità di ciascuno.
 

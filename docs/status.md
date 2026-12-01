@@ -11,6 +11,7 @@
 - **Icone e sfondi:** 60 icone SVG (`icons/`), 5 sfondi HD (`design/wallpapers/`), mockup HD (`design/hd/`).
 - **API di rendering:** `rect_rounded`, `line`, `icon_vec`, `menu` nel trait `Canvas` con test (vedi [vector-render-api.md](vector-render-api.md)).
 - **Giochi, solo logica:** citybuilder (core e vista grafica), pinball (fisica e punteggio), platformer (test in `games/platformer/tests/logic.rs`).
+- **Carte napoletane:** Scopa, Scopone, Briscola, Asso piglia tutto con IA a livelli, gioco a turni, rete host/client e vista vettoriale; test host e schermate, non ancora in QEMU (vedi [napoletane.md](napoletane.md)).
 
 ## Solo mockup o piano
 

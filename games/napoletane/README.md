@@ -1,14 +1,27 @@
-# Asso piglia tutto (v0)
+# Carte napoletane
 
-Gioco di carte napoletane, 2-4 giocatori (1 umano + IA, o sole IA per la simulazione).
+Scopa (2-4), Scopone scientifico, Briscola (2 e 4) e Asso piglia tutto col mazzo napoletano da 40 carte.
+Motore regole comune, IA a tre livelli, gioco locale a turni, rete host/client a messaggi fissi,
+interfaccia vettoriale con animazioni. Logica `no_std`, senza allocazione.
 
-- Mazzo da 40 carte. Con 3 giocatori una carta resta fuori.
-- A ogni giro ogni giocatore cala una carta. Un asso prende tutte le carte sul tavolo.
-- Alla fine le carte rimaste sul tavolo vanno all'ultimo che ha giocato.
-- Vince chi ha più carte prese.
-- IA: asso se il tavolo non è vuoto, altrimenti la carta di grado più basso.
+Documentazione completa: [docs/napoletane.md](../../docs/napoletane.md).
 
-Codice: `src/lib.rs` (logica, `no_std`, senza allocazione). `src/main.rs` (host): `cargo run -- <n> <seme>` simula una partita.
-Test: `cargo test`.
+| File | Contenuto |
+|---|---|
+| `src/card.rs` | carta, insieme a 40 bit, mazzo, generatore |
+| `src/rules.rs` | `Move`, `Rules`, eventi: interfaccia comune |
+| `src/presa.rs` | Scopa, Scopone, Asso piglia tutto, punteggio |
+| `src/briscola.rs` | Briscola a 2 e 4 |
+| `src/game.rs` | gioco scelto, partita a più mani |
+| `src/ai.rs` | IA Facile, Medio, Difficile; torneo |
+| `src/session.rs` | posti, turni, carte coperte (passa il dispositivo) |
+| `src/net.rs` | host e client, messaggi da 20 byte |
+| `src/app.rs`, `src/layout.rs` | menu, schermate, input, geometria |
+| `src/art.rs`, `src/view.rs` | disegno su `haiku-gui::Canvas` (feature `view`) |
 
-Non ancora fatto: vista grafica con le carte di `cards-screens/` e integrazione nel framebuffer HaikuOS, input umano.
+```sh
+cargo test
+cargo run --release -- scopa 2 difficile
+```
+
+Non provato in QEMU: il gioco non è ancora nel lanciatore del desktop.
