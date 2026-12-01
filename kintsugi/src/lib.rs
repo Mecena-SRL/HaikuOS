@@ -1,0 +1,54 @@
+//! # Kintsugi
+//!
+//! File system di HaikuOS. Il nome viene dall'arte giapponese di riparare la ceramica con
+//! l'oro: il file system trova i propri danni e li ripara da solo. Progetto, fonti e confronto
+//! con ZFS, Btrfs, bcachefs, APFS, ReFS, F2FS e Synology SHR in `docs/kintsugi.md`.
+//!
+//! `no_std` con `alloc`: lo stesso codice gira nel kernel e nei test sull'host.
+
+#![no_std]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+pub mod blake3;
+pub mod btree;
+pub mod chacha;
+pub mod crypto;
+pub mod dev;
+pub mod enc;
+pub mod fs;
+pub mod io;
+pub mod lz;
+pub mod ptr;
+pub mod send;
+
+pub use dev::{BlockDevice, MemDev, Shared, BS};
+pub use fs::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error {
+    /// Errore del dispositivo.
+    Io,
+    /// Impronta o struttura non valida e nessuna copia sana.
+    Corrupt,
+    NoSpace,
+    NotFound,
+    Exists,
+    NotDir,
+    IsDir,
+    NotEmpty,
+    BadName,
+    /// Dataset cifrato senza chiave caricata.
+    Locked,
+    /// Chiave o passphrase errata, o blocco cifrato falsificato.
+    BadKey,
+    ReadOnly,
+    /// Operazione impedita da dipendenze (cloni, snapshot).
+    Busy,
+    Invalid,
+    TooBig,
+    /// Una cartella non può finire dentro sé stessa.
+    Loop,
+}

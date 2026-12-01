@@ -6,11 +6,21 @@ const STATUS: u16 = 0x1F7;
 
 /// Legge un settore da 512 byte. Restituisce false se il disco non risponde o dà errore.
 pub fn read_sector(lba: u32, buf: &mut [u8; 512]) -> bool {
+    read_sector_on(false, lba, buf)
+}
+
+/// Bit di selezione del disco nel registro 0x1F6: master o slave.
+fn drive(slave: bool) -> u8 {
+    if slave { 0xF0 } else { 0xE0 }
+}
+
+/// Come `read_sector`, sul disco master o slave del canale primario.
+pub fn read_sector_on(slave: bool, lba: u32, buf: &mut [u8; 512]) -> bool {
     unsafe {
         if !wait(false) {
             return false;
         }
-        outb(0x1F6, 0xE0 | ((lba >> 24) as u8 & 0x0F));
+        outb(0x1F6, drive(slave) | ((lba >> 24) as u8 & 0x0F));
         outb(0x1F2, 1);
         outb(0x1F3, lba as u8);
         outb(0x1F4, (lba >> 8) as u8);
@@ -30,11 +40,16 @@ pub fn read_sector(lba: u32, buf: &mut [u8; 512]) -> bool {
 
 /// Scrive un settore da 512 byte (PIO, WRITE SECTORS) e svuota la cache del disco.
 pub fn write_sector(lba: u32, buf: &[u8; 512]) -> bool {
+    write_sector_on(false, lba, buf)
+}
+
+/// Come `write_sector`, sul disco master o slave del canale primario.
+pub fn write_sector_on(slave: bool, lba: u32, buf: &[u8; 512]) -> bool {
     unsafe {
         if !wait(false) {
             return false;
         }
-        outb(0x1F6, 0xE0 | ((lba >> 24) as u8 & 0x0F));
+        outb(0x1F6, drive(slave) | ((lba >> 24) as u8 & 0x0F));
         outb(0x1F2, 1);
         outb(0x1F3, lba as u8);
         outb(0x1F4, (lba >> 8) as u8);
@@ -48,6 +63,34 @@ pub fn write_sector(lba: u32, buf: &[u8; 512]) -> bool {
         }
         outb(STATUS, 0xE7); // FLUSH CACHE
         wait(false)
+    }
+}
+
+/// IDENTIFY: numero di settori LBA28 del disco, `None` se assente.
+pub fn sectors(slave: bool) -> Option<u32> {
+    unsafe {
+        outb(0x1F6, if slave { 0xB0 } else { 0xA0 });
+        for _ in 0..4 {
+            inb(STATUS); // circa 400 ns dopo la selezione
+        }
+        outb(0x1F2, 0);
+        outb(0x1F3, 0);
+        outb(0x1F4, 0);
+        outb(0x1F5, 0);
+        outb(STATUS, 0xEC);
+        let s = inb(STATUS);
+        if s == 0 || s == 0xFF {
+            return None;
+        }
+        if !wait(true) {
+            return None;
+        }
+        let mut id = [0u16; 256];
+        for w in id.iter_mut() {
+            *w = inw(DATA);
+        }
+        let n = id[60] as u32 | (id[61] as u32) << 16;
+        if n == 0 { None } else { Some(n) }
     }
 }
 
