@@ -1,12 +1,10 @@
-game "Terre del Fiume" start=approdo:9,8 battle=turni gold=0 party=ada intro=intro style=crpg
+game "Terre del Fiume" start=approdo:9,8 battle=turni gold=0 party=tsubi intro=intro style=crpg
 
-# Aspetti: i Rivani del fiume e i Corvi delle Ghiaie.
-look ada base=eroina color=#2f7d5a,#7a3e1e,#f1c9a0
-look orsola base=vecchio color=#5b6b8a,#e8e8e8,#e8c09a
+# Aspetti: i Rivani del fiume e i Corvi d'inchiostro di Re Sgorbio (il cast sono le mascotte di HaikuOS).
 look rivano base=contadino color=#6b8a4a,#8b5a2b,#d9a77f
 look scolta base=guardia color=#2e5a8c,#3a2a1a,#e3b890
-look corvo base=goblin color=#3a3a48,#1a1a22,#c89870
-look fromba base=ladro color=#5a2a2a,#1a1a22,#c89870
+look corvo base=goblin color=#2e2045,#1a1a22,#9a7aba
+look fromba base=ladro color=#4b2c55,#1a1a22,#9a7aba
 
 class capo "Capovillaggio" hp=30 mp=6 atk=6 def=5 mag=3 spd=5
 
@@ -31,9 +29,9 @@ building fiamma "Fiamma del Fiume" wonder w=3 h=3 cost=legno:200,pietra:150,oro:
 unit contadino "Rivano" worker hp=25 atk=2 speed=14 range=1 cost=cibo:40 time=8 look=rivano
 unit lanciere "Lanciere" hp=55 atk=7 speed=13 range=1 cost=cibo:50,legno:20 time=12 look=scolta
 unit arciere "Arciere" hp=35 atk=5 speed=14 range=4 cost=cibo:40,legno:30 time=12 look=ladro
-unit predone "Corvo predone" hp=45 atk=6 speed=12 range=1 look=corvo
+unit predone "Corvo d'inchiostro" hp=45 atk=6 speed=12 range=1 look=corvo
 unit fromboliere "Corvo fromboliere" hp=30 atk=4 speed=13 range=3 look=fromba
-unit capobranco "Capo dei Corvi" hp=140 atk=10 speed=11 range=1 look=corvo
+unit capobranco "Re Sgorbio" hp=140 atk=10 speed=11 range=1 look=sgorbio
 
 # Capitolo 1: fondare il villaggio dopo la piena.
 sim fondazione "I. La valle nuova" map=valle goal=pop:25,legno:200 tax=1 allow=casa,fattoria,deposito,segheria,pozzo,strada
@@ -61,7 +59,7 @@ sim mercato "II. La città del guado" map=guado goal=pop:50,oro:200 tax=2 allow=
   unit contadino 17 13
 end
 
-# Capitolo 3: i Corvi delle Ghiaie attaccano; la Fiamma va accesa.
+# Capitolo 3: i Corvi d'inchiostro di Re Sgorbio attaccano; la Fiamma va accesa.
 sim assedio "III. La Fiamma e i Corvi" map=rocca goal=waves,build:fiamma tax=2 allow=casa,fattoria,caserma,torre,mura,pozzo,deposito,cava,fiamma
   res cibo 300
   res legno 320
@@ -91,23 +89,29 @@ sim assedio "III. La Fiamma e i Corvi" map=rocca goal=waves,build:fiamma tax=2 a
   wave 345 predone 4
 end
 
-actor ada "Ada" class=capo look=ada
-  bio "Figlia del traghettatore. Dopo la piena tocca a lei guidare i Rivani."
+actor tsubi "Tsubi" class=capo look=tsubi
+  bio "Rondine postina del fiume Lenna. Dopo la piena tocca a lei guidare i Rivani: conosce ogni casa, perché ci ha portato le lettere."
 end
-actor orsola "Orsola" look=orsola
-  bio "La più anziana dei Rivani: ricorda tutte le piene del fiume Lenna."
+actor furu "Furu" look=furu
+  bio "Rana monaco dello stagno dell'approdo: ricorda tutte le piene del Lenna e le ha scritte in un haiku ciascuna."
 end
-actor tobia "Tobia" look=mercante
-  bio "Mercante di sale e corde, conosce ogni guado della valle."
+actor bento "Bento" look=bento
+  bio "Robottino architetto: disegna la mappa di ogni posto che visita e conta ogni mattone."
 end
-actor ilde "Ilde" look=scolta
-  bio "Scolta dei Rivani: ha visto i Corvi delle Ghiaie risalire il fiume."
+actor ginka "Ginka" look=ginka
+  bio "Cavaliera dell'Ordine del Ginkgo: ha visto i Corvi d'inchiostro risalire il fiume."
+end
+actor lumi "Lumi" look=lumi
+  bio "La lanterna volante che accenderà la Fiamma del Fiume."
+end
+actor sgorbio "Re Sgorbio" look=sgorbio
+  bio "La macchia nata per errore: manda i suoi Corvi a coprire d'inchiostro le terre del fiume."
 end
 
 lore lenna "Il fiume Lenna"
   Il Lenna scende dai Monti Cenere e ogni sette anni esce dagli argini.
-  I Rivani vivono del fiume: pesce, canne, sale portato dai mercanti.
-  I Corvi delle Ghiaie vivono di quello che prendono agli altri.
+  I Rivani vivono del fiume: pesce, canne, sale portato dalle barche.
+  I Corvi d'inchiostro sono macchie con le ali: Re Sgorbio li manda a cancellare ciò che gli altri costruiscono.
 end
 
 map approdo "L'approdo" kind=regione view=iso
@@ -126,14 +130,14 @@ map approdo "L'approdo" kind=regione view=iso
   |~~~~~~~~b~~~~~~~~~~~~~
   |~~~~~~~~b~~~~~~~~~~~~~
   |ssssssssssssssssssssss
-  npc 6 7 look=orsola name=Orsola event=orsola id=orsola
-  npc 13 7 look=mercante name=Tobia event=tobia id=tobia if=sim_fondazione
-  npc 18 8 look=scolta name=Ilde event=ilde id=ilde if=sim_mercato
+  npc 6 7 look=furu name=Furu event=furu id=furu
+  npc 13 7 look=bento name=Bento event=bento id=bento if=sim_fondazione
+  npc 18 8 look=ginka name=Ginka event=ginka id=ginka if=sim_mercato
   npc 16 10 look=rivano name=Pescatore event=pescatore
   door 3 4 -> capanna:3,4
 end
 
-map capanna "La capanna di Orsola" kind=edificio parent=approdo view=iso
+map capanna "La capanna di Furu" kind=edificio parent=approdo view=iso
   |########
   |#wwlwkk#
   |#wwwwww#
@@ -229,12 +233,12 @@ map rocca "La rocca sul fiume" kind=citta parent=approdo view=iso
   |~.TT.......TTT....................
 end
 
-event orsola
+event furu
   if sw sim_fondazione
     if sw sim_assedio
-      say Orsola "La Fiamma del Fiume si vede da tre valli. Nessuna piena ci disperderà più."
+      say "Furu:felice" "La Fiamma del Fiume si vede da tre valli. Plof: nessuna piena ci disperderà più."
     else
-      say Orsola "Il villaggio respira. Tobia ti cerca: dice che al guado si può fare una città."
+      say Furu "Il villaggio respira. Bento ti cerca: dice che al guado si può disegnare una città."
     end
   else
     play cap1
@@ -243,9 +247,9 @@ event orsola
   end
 end
 
-event tobia
+event bento
   if sw sim_mercato
-    say Tobia "Le botteghe girano, il sale arriva. Ilde però ha notizie brutte."
+    say Bento "Analisi completata: le botteghe girano, il sale arriva. Ginka però ha notizie brutte."
   else
     play cap2
     sim mercato
@@ -253,7 +257,7 @@ event tobia
   end
 end
 
-event ilde
+event ginka
   play cap3
   sim assedio
   play finale
@@ -264,7 +268,7 @@ event pescatore
 end
 
 event diario
-  say "" "Diario di Orsola: «Le case vanno vicino al fuoco del Consiglio. Il farro sfama, il legno scalda, la pietra protegge.»"
+  say "" "Taccuino di Furu: «Le case vanno vicino al fuoco del Consiglio. Il farro sfama, il legno scalda, la pietra protegge.»"
 end
 
 cutscene intro
@@ -273,49 +277,55 @@ cutscene intro
   fade in
   say "" "Valle del Lenna, l'anno della grande piena."
   say "" "L'acqua ha portato via le case dei Rivani. Restano un approdo, poche barche e molta voglia di ricominciare."
-  move orsola right 1
-  say Orsola "Ada, il Consiglio ha scelto te. Vieni a parlarmi quando sei pronta."
-  move orsola left 1
+  move furu right 1
+  say Furu "Tsubi, il Consiglio ha scelto te: conosci ogni casa, ci hai portato le lettere."
+  say "Tsubi:felice" "Già arrivata! ...Cioè: ci sono. Da dove si comincia?"
+  say Furu "Ascolta il silenzio, poi vieni a parlarmi quando sei pronta."
+  move furu left 1
 end
 
 cutscene cap1
-  say Orsola "A monte c'è una valle che l'acqua non tocca. Porta là i nostri e fonda un villaggio."
-  say Orsola "Capanne per la gente, campi di farro per sfamarla, e legna per l'inverno."
+  say Furu "A monte c'è una valle che l'acqua non tocca. Porta là i nostri e fonda un villaggio."
+  say Furu "Capanne per la gente, campi di farro per sfamarla, e legna per l'inverno."
   say "" "Obiettivo: 25 abitanti e 200 di legno. Frecce: cursore. Invio: seleziona o ordina. Esc: comandi."
   fade out
   fade in
 end
 
 cutscene dopo1
-  say Orsola "Brava. Sento già odore di pane."
+  say "Furu:felice" "Brava. Sento già odore di pane."
   say "" "Capitolo I completato."
 end
 
 cutscene cap2
-  say Tobia "Al guado passano le barche del sale. Se ci costruisci una città, il commercio la farà ricca."
-  say Tobia "Ma le zone crescono solo se una strada le collega alla Casa del Consiglio. E la gente vuole tasse basse."
+  say Bento "Analisi in corso: al guado passano le barche del sale. Se ci costruisci una città, il commercio la farà ricca."
+  say Bento "Ma le zone crescono solo se una strada le collega alla Casa del Consiglio. E la gente vuole tasse basse."
   say "" "Obiettivo: 50 abitanti e 200 d'oro."
   fade out
   fade in
 end
 
 cutscene dopo2
-  say Tobia "Mai visto tanto oro su queste rive!"
+  say "Bento:felice" "Analisi completata: è bellissimo. Mai contato tanto oro su queste rive!"
   say "" "Capitolo II completato."
 end
 
 cutscene cap3
-  say Ilde "I Corvi delle Ghiaie risalgono il fiume. Arriveranno da est, lungo il guado."
-  say Ilde "Costruisci torri, addestra lanceri e arcieri. E accendi la Fiamma del Fiume: un faro che chiama tutte le valli in aiuto."
+  say "Ginka:arrabbiato" "I Corvi d'inchiostro risalgono il fiume. Arriveranno da est, lungo il guado."
+  say "Re Sgorbio:arrabbiato" "Tutto ciò che è scritto si può macchiare! Anche i vostri muri nuovi."
+  say Ginka "Costruisci torri, addestra lanceri e arcieri. E accendi la Fiamma del Fiume: un faro che chiama tutte le valli in aiuto."
+  say Ginka "Sotto il mio ombrello nessuno resta solo."
   say "" "Obiettivo: resistere alle ondate e costruire la Fiamma del Fiume."
   fade out
   fade in
 end
 
 cutscene finale
-  say Ilde "I Corvi sono fuggiti oltre le ghiaie!"
+  say "Ginka:felice" "I Corvi sono fuggiti oltre le ghiaie! E Re Sgorbio con loro."
   shake 30
-  say Orsola "La Fiamma è accesa. I Rivani hanno di nuovo una casa."
+  say "Lumi:felice" "Ci penso io: faccio luce! La Fiamma è accesa."
+  say "Furu:felice" "I Rivani hanno di nuovo una casa."
+  say "Tsubi:felice" "Fiume che ritorna / una fiamma sulla riva / le case respirano."
   say "" "Fine. Grazie per aver giocato a Terre del Fiume."
   win
 end
