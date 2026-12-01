@@ -1,0 +1,1035 @@
+game "Turbo Valle" start=valle:10,8 battle=turni gold=0 party=tu intro=intro style=16bit
+
+# Aspetti dei piloti (tuta, casco, pelle)
+look rocco base=guardia color=#c0392b,#2b2b2b,#e3b890
+look lilla base=bambino color=#9b59b6,#f4f4f4,#f6d2b0
+look gigi base=ladro color=#e67e22,#1f3d7a,#d9a77f
+look nora base=eroina color=#16a085,#f2c230,#f1c9a0
+look baffo base=mercante color=#8e5a2b,#c0c0c0,#d9a77f
+look pina base=chierico color=#f1c40f,#e74c3c,#f1c9a0
+look ugo base=contadino color=#27ae60,#ecf0f1,#d9a77f
+look mira base=mago color=#2e86c1,#f4f4f4,#ebc29b
+look vera base=re color=#34495e,#f2c230,#f1c9a0
+
+class pilota "Pilota" hp=10 mp=0 atk=1 def=1 mag=1 spd=5
+
+# Suoni (motore audio: synth.rs)
+sound conto wave=square freq=440 ms=140 vol=8
+sound via wave=square freq=880 ms=380 vol=10
+sound turbo wave=saw freq=220 to=900 ms=260 vol=8
+sound scatola wave=pulse freq=600 to=1200 ms=90 vol=7
+sound oggetto wave=triangle freq=990 ms=90 vol=8
+sound urto wave=noise freq=180 to=60 ms=90 vol=9
+sound caduta wave=sine freq=700 to=110 ms=520 vol=9
+sound salto wave=square freq=300 to=720 ms=160 vol=7
+sound razzo wave=noise freq=900 to=200 ms=300 vol=8
+sound colpito wave=saw freq=520 to=80 ms=320 vol=10
+sound giro wave=pulse freq=1046 ms=140 vol=8
+sound arrivo wave=square freq=523 to=1046 ms=420 vol=10
+
+# Musica originale (una nota per passo: . pausa, - tiene)
+song tema "Paddock" bpm=112
+  track pulse vol=8 "E4 - G4 - A4 - G4 E4 D4 - E4 - . . . . C4 - E4 - G4 - A4 G4 E4 - D4 - . . . ."
+  track triangle vol=9 "C3 . C3 . G2 . G2 . A2 . A2 . F2 . G2 . C3 . C3 . G2 . G2 . F2 . F2 . G2 . G2 ."
+  track noise vol=3 "C2 . C5 . C2 . C5 . C2 . C5 . C2 . C5 C5 C2 . C5 . C2 . C5 . C2 . C5 . C2 . C5 C5"
+end
+song corsa_a "Rettilineo" bpm=150
+  track square vol=8 "A4 . A4 C5 . A4 E5 . D5 C5 . A4 G4 . E4 . A4 . A4 C5 . A4 E5 . G5 E5 . D5 C5 . D5 ."
+  track triangle vol=10 "A2 A2 A3 A2 A2 A3 A2 A3 F2 F2 F3 F2 G2 G2 G3 G2 A2 A2 A3 A2 A2 A3 A2 A3 F2 F2 F3 F2 G2 G2 G3 G2"
+  track noise vol=4 "C2 . C5 . C2 C2 C5 . C2 . C5 . C2 C2 C5 C5 C2 . C5 . C2 C2 C5 . C2 . C5 . C2 C2 C5 C5"
+end
+song corsa_b "Brace" bpm=160
+  track saw vol=7 "D4 . F4 . G4 . A4 - A#4 A4 G4 . F4 . E4 . D4 . F4 . G4 . A4 - C5 A#4 A4 . G4 . A4 ."
+  track square vol=9 "D2 D3 D2 D3 D2 D3 D2 D3 A#1 A#2 A#1 A#2 C2 C3 C2 C3 D2 D3 D2 D3 D2 D3 D2 D3 A#1 A#2 C2 C3 A1 A2 A1 A2"
+  track noise vol=5 "C2 C5 C5 C5 C2 C5 C2 C5 C2 C5 C5 C5 C2 C5 C2 C5 C2 C5 C5 C5 C2 C5 C2 C5 C2 C5 C2 C5 C2 C2 C2 C5"
+end
+song notte "Neon" bpm=128
+  track pulse vol=7 "C5 . G4 . D#5 . G4 . D5 . G4 . C5 . A#4 . C5 . G4 . D#5 . G4 . F5 . D#5 . D5 . A#4 ."
+  track triangle vol=10 "C2 . C2 C3 . C2 . C3 G#1 . G#1 G#2 . G#1 . G#2 A#1 . A#1 A#2 . A#1 . A#2 C2 . C2 C3 . C2 C3 C2"
+  track noise vol=4 "C2 . C5 . C5 . C5 C5 C2 . C5 . C5 . C5 C5 C2 . C5 . C5 . C5 C5 C2 . C5 C2 C5 . C5 C5"
+end
+song vittoria "Podio" bpm=120 loop=no
+  track square vol=9 "C5 - E5 - G5 - C6 - - - G5 - C6 - - - - - - -"
+  track triangle vol=10 "C3 . G2 . C3 . E3 . G3 . E3 . C3 - - - - - - -"
+end
+
+# Piloti
+actor tu "Tu" class=pilota look=eroe
+end
+actor vera "Vera" look=vera
+  ruolo "Direttrice di gara del paddock di Turbo Valle."
+end
+
+doc valle "Turbo Valle" kind=lore
+  Una valle di colline, spiagge e vulcani spenti (quasi) dove ogni estate si corre
+  la stagione dei kart. Otto piloti, due coppe da quattro piste: la Coppa Girasole
+  e la Coppa Cometa. Chi sale sul podio di entrambe entra nell'albo d'oro.
+end
+
+# Corse
+kart rocco "Rocco Bullone" speed=8 accel=3 grip=5 weight=9 look=rocco color=#c0392b
+kart lilla "Lilla Svelta" speed=5 accel=9 grip=7 weight=2 look=lilla color=#9b59b6
+kart gigi "Gigi Turbina" speed=9 accel=4 grip=3 weight=6 look=gigi color=#e67e22
+kart nora "Nora Brina" speed=7 accel=6 grip=6 weight=5 look=nora color=#16a085
+kart baffo "Baffo Ruggine" speed=8 accel=4 grip=4 weight=8 look=baffo color=#8e5a2b
+kart pina "Pina Scintilla" speed=6 accel=7 grip=8 weight=3 look=pina color=#f1c40f
+kart ugo "Ugo Pistone" speed=7 accel=5 grip=7 weight=6 look=ugo color=#27ae60
+kart mira "Mira Cometa" speed=7 accel=7 grip=5 weight=4 look=mira color=#2e86c1
+cup girasole "Coppa Girasole" tracks=prato,spiaggia,canyon,castello
+cup cometa "Coppa Cometa" tracks=ghiaccio,citta,molo,cratere
+
+map valle "Paddock di Turbo Valle" kind=citta music=tema
+  |TTTTTTTTTTTTTTTTTTTTTT
+  |T..f..rrrr..rrrr..f..T
+  |T.....hhhh..hhhh.....T
+  |T.f...h+hh..hh+h...f.T
+  |T....eaaaaaaaaaaae...T
+  |T....aaaaaaaaaaaaa...T
+  |T.f..aaaaaaaaaaaaa.f.T
+  |T....aaaaaaaaaaaaa...T
+  |T....aaaaaaaaaaaaa...T
+  |T....FFFFFFFFFFFFF...T
+  |T.f..aaaaaaaaaaaaa.f.T
+  |T....eaaaaaaaaaaae...T
+  |T..f...............f.T
+  |TTTTTTTTTTTTTTTTTTTTTT
+  npc 10 5 look=vera name="Vera" event=vera id=vera
+  sign 4 4 event=albo
+  npc 6 6 look=rocco name="Rocco" event=rocco
+  npc 14 6 look=lilla name="Lilla" event=lilla
+  npc 7 8 look=gigi name="Gigi" event=gigi
+  npc 16 8 look=nora name="Nora" event=nora
+  npc 6 10 look=baffo name="Baffo" event=baffo
+  npc 15 10 look=pina name="Pina" event=pina
+  npc 9 11 look=ugo name="Ugo" event=ugo
+  npc 12 11 look=mira name="Mira" event=mira
+end
+
+event vera
+  play iscrizione
+end
+event albo
+  say "" "Albo d'oro di Turbo Valle."
+  if sw girasole_ok
+    say "" "Coppa Girasole: il tuo nome è inciso sul podio."
+  else
+    say "" "Coppa Girasole: ancora da conquistare."
+  end
+  if sw cometa_ok
+    say "" "Coppa Cometa: il tuo nome brilla tra le stelle."
+  else
+    say "" "Coppa Cometa: ancora da conquistare."
+  end
+end
+event rocco
+  say Rocco "Peso tanto, accelero piano, ma chi mi tocca vola fuori pista."
+end
+event lilla
+  say Lilla "Sono piccola e scatto come una molla. Nelle curve strette vi saluto!"
+end
+event gigi
+  say Gigi "Velocità massima, aderenza minima. Sul rettilineo nessuno mi prende."
+end
+event nora
+  say Nora "Equilibrio in tutto. E una Scintilla tenuta per l'ultimo rettilineo."
+end
+event baffo
+  say Baffo "Il mio kart ha più ruggine che vernice, ma corre come nel '78."
+end
+event pina
+  say Pina "Derapata lunga, mini-turbo arancione. Te lo insegno gratis: freno mentre sterzi!"
+end
+event ugo
+  say Ugo "Al Molo del Faro c'è un salto sull'acqua. Prendilo a tutta, o si nuota."
+end
+event mira
+  say Mira "Il Cratere Stellato non ha bordi. Guarda le stelle, ma non troppo."
+end
+
+cutscene intro
+  fade out
+  say "" "Turbo Valle. Otto piloti, due coppe, nessuna voglia di frenare."
+  fade in
+  say Vera "Benvenuto al paddock! Sono Vera, la direttrice di gara."
+  say Vera "Frecce: sterzi. Ok o Su: acceleri. Annulla o Giù: freni."
+  say Vera "Freno mentre sterzi forte: derapata. Tienila e lasciala per il mini-turbo, blu e poi arancione!"
+  say Vera "Le scatole danno oggetti: Scintilla, Trappola d'olio, Razzo e Scudo. Si usano con Menu."
+  say Vera "Sali sul podio di tutte e due le coppe e finisci nell'albo d'oro."
+  play iscrizione
+end
+
+cutscene iscrizione
+  ask "Chi guida?" "Rocco Bullone" "Lilla Svelta" "Gigi Turbina" "Nora Brina" "Baffo Ruggine" "Pina Scintilla" "Ugo Pistone" "Mira Cometa"
+  if choice 0
+    var pilota = 1
+  end
+  if choice 1
+    var pilota = 2
+  end
+  if choice 2
+    var pilota = 3
+  end
+  if choice 3
+    var pilota = 4
+  end
+  if choice 4
+    var pilota = 5
+  end
+  if choice 5
+    var pilota = 6
+  end
+  if choice 6
+    var pilota = 7
+  end
+  if choice 7
+    var pilota = 8
+  end
+  ask "Cilindrata?" "50cc: tranquilla" "100cc: sportiva" "150cc: da campioni"
+  if choice 0
+    var difficolta = 1
+  end
+  if choice 1
+    var difficolta = 2
+  end
+  if choice 2
+    var difficolta = 3
+  end
+  var coppa = 0
+  if sw girasole_ok
+    ask "Quale coppa?" "Coppa Cometa" "Coppa Girasole" "Non ancora"
+    if choice 0
+      var coppa = 2
+    end
+    if choice 1
+      var coppa = 1
+    end
+  else
+    ask "Quale coppa?" "Coppa Girasole" "Coppa Cometa" "Non ancora"
+    if choice 0
+      var coppa = 1
+    end
+    if choice 1
+      var coppa = 2
+    end
+  end
+  if var coppa == 1
+    say Vera "Coppa Girasole: Prato Ventoso, Spiaggia Corallina, Gola Rossa e Castello di Brace. Motori!"
+    music stop
+    race girasole
+    if var posizione <= 3
+      set girasole_ok on
+      music vittoria
+      if var posizione == 1
+        say Vera "Primo posto nella Coppa Girasole! Il trofeo d'oro è tuo."
+      else
+        say Vera "Sul podio della Coppa Girasole! Bella guida."
+      end
+    else
+      say Vera "Fuori dal podio, stavolta. Parla con me quando vuoi riprovare."
+    end
+    music tema
+  end
+  if var coppa == 2
+    say Vera "Coppa Cometa: Lago Ghiacciato, Città di Neon, Molo del Faro e Cratere Stellato. Occhio ai bordi!"
+    music stop
+    race cometa
+    if var posizione <= 3
+      set cometa_ok on
+      music vittoria
+      if var posizione == 1
+        say Vera "Primo posto nella Coppa Cometa! Hai acceso le stelle."
+      else
+        say Vera "Sul podio della Coppa Cometa! Che rimonta."
+      end
+    else
+      say Vera "Fuori dal podio, stavolta. Parla con me quando vuoi riprovare."
+    end
+    music tema
+  end
+  if var coppa == 0
+    say Vera "Fai un giro nel paddock: quando sei pronto, parla con me."
+  end
+  if sw girasole_ok
+    if sw cometa_ok
+      play finale
+    end
+  end
+end
+
+cutscene finale
+  music vittoria
+  shake 20
+  say Vera "Due coppe, due podi. Il tuo nome entra nell'albo d'oro di Turbo Valle!"
+  say "" "Grazie per aver corso a Turbo Valle."
+  win
+end
+map prato "Prato Ventoso" kind=regione parent=valle view=mode7
+  |...T.....................................f..T.............f...f...
+  |..fT........................T..........................Tf.....TT..
+  |................................T.......T...................T....T
+  |..f............eee.........Tf.........................T...........
+  |........ff.eeeeaaaeeeee.......T......T.T.f...f..T..T..f...........
+  |.T...T....eeaa?aaaaaaaaeee.........f..........fT.........f........
+  |.........eaaaa?aaaaaaaaaaaee.....TTTf..f..f......................f
+  |...f....eaaaaa?aaaaaaaaaaaJae........T..............ff....f.T..f..
+  |.......eaaaaaa?aaaaaaaaaaaJaae.......f...eeeeeeeee......f.....T..T
+  |......eeaaaaaaaaaaaaaaaaaJaaaae.....f..eeaaaaaaaaaeee.......f.....
+  |..T...eaaaaaaeeeeeeeeeaaaJaaaaae......eaaaaaaaaaaaaaaee.......f..f
+  |.....eaaaaaaee.......eeeJaaaaaaeef...eaaaaaaaaaaaaaaaaaee........f
+  |fT...eaaaaaae...........eeaaaaaae..eeaaaaaaaaaaaaaaaaaaaee.......f
+  |.....eaaaaae.............eaaaaaaaeeeaaaaaaaaaaaaaaaaaaaaaae...f..f
+  |....eaaaaaae..............eaaaaaaaeaaaaaaaaeeeeeaaaaaaaaaaae.f..T.
+  |....eaaaaae..........T...f.eaaaaaa>>>aaaaee.....eeeaaaaaaaaee.....
+  |....eaaaaae........f.f.....eeaaaaaa>aaaaee.........eeaaaaaaae...T.
+  |fT..eaaaaae.f........T...f..eaaaaaaaaaaee.f.......f..eaaaaaaae....
+  |.f..eaaaaae..................eaaaaaaaaee......T.......eaaaaaae....
+  |...eaaaaaae.............T.f...eeaaaaee.f.........f..f..eaaaaae....
+  |...eaaaaaae..T....f..f.f.T......eeee..............T....eaaa??ae...
+  |...eaaaaaae......T.............................T.Tfff...e??aaae...
+  |.f.eaaaaaae............T.....T..........................eaaaaae.fT
+  |...eaaaaaae..............f........................T.....eaaaaae.f.
+  |TT..eaaaaae..T................ff............f...f.......eaaaaae...
+  |....eaaaaae..................T.T......................ffeaaaaae...
+  |..f.eaaaaae......................f...........T..........eaaaaae...
+  |....eaaaa>ae...f..........TT..........ff...............eaaaaaae...
+  |T...eaaa>>ae..Tf.....f......T...f.......T.............eaaaaaaae...
+  |.....eaaaaaee......................~~~~~..T..........eeaaaaaae....
+  |.....eaaaaaae.....................~~~~~~~..........eeaaaaaaaee....
+  |......eaaaaaae...............................eeeeeeeaaaaaaaae.....
+  |......eaaaaaaaeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeaaaaaaaaaaaaaae...T..
+  |...T.f.eaaaaaaaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaae.......
+  |.f.....eeaaaaaaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaae....T...
+  |.T......eaaaaaaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee......T..
+  |.........eeaaaaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaaaee..........f
+  |....T.....eeaaaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaeeeee...f.........
+  |............eeeeaaeeeeeeeeeeeeeeeeeeeeeeeeeeeeee...........f.....f
+  |.T..............ee.........................f......................
+  |..f................f...........f.....f............ff....f.........
+  |...T......................T........f.f............T...............
+end
+track prato "Prato Ventoso" map=prato laps=3 music=corsa_a sky=giorno
+  start 23 35 dir=85
+  check 25 35
+  check 29 35
+  check 33 35
+  check 37 35
+  check 41 35
+  check 45 35
+  check 49 34
+  check 53 33
+  check 56 31
+  check 59 27
+  check 59 23
+  check 58 20
+  check 56 16
+  check 53 14
+  check 50 12
+  check 46 11
+  check 42 11
+  check 39 14
+  check 36 16
+  check 32 16
+  check 29 13
+  check 27 10
+  check 23 8
+  check 20 7
+  check 16 7
+  check 12 8
+  check 9 10
+  check 7 14
+  check 7 18
+  check 7 22
+  check 7 26
+  check 8 30
+  check 11 33
+  check 14 35
+  check 18 35
+  check 22 35
+end
+map spiaggia "Spiaggia Corallina" kind=regione parent=valle view=mode7
+  |ssssssssssssssssssssssssssssssssssssssssssssssTssssssss~~~~~~~
+  |ssssssssssssssTssssssssssssssssssssssssssTssssTssssssss~~~~~~~
+  |sTsssssssTssssssTssssssssssssssssssssssssssssssTTssssss~~~~~~~
+  |sssssssssssssssssssssssssssssssssssssssssssssssssssssss~~~~~~~
+  |sssssssTssssssssssssssssssssss,,,,sssssssssssssssssssss~~~~~~~
+  |sTsssTsssssssssssssssssssss,,,,,,,,,,,,,sssssssssssss~~~~~~~~~
+  |ssssssssssTssssssssssssss,,,,,,,,,,,,,,,,,,ssssssssss~~~~~~~~~
+  |sssssssssssssssssssssss,,,,,,,,,,,,,,,,,,,,,,ssssssss~~~~~~~~~
+  |sssssssssssTssssssssss,,,,,,,,,,,,,,,,,,,,,,~~,ssssss~~~~~~~~~
+  |sssssssssssssssssssss,,,,,,,,,,,,,,,,,,,,,,,~~J,sssss~~~~~~~~~
+  |ssssssssTssssssssssss,,,,,,,ssssssssss,,,,,~~~J,,ssssTs~~~~~~~
+  |ssssssssssssssssssss,,,,,,,ssssssssssssss,,~~J,,,,sssss~~~~~~~
+  |sssssssssssssssssss,,,,,,,sssssssssssssssss~J,,,,,,ssss~~~~~~~
+  |sssssssssssssssTsss,,,,,,ssssssssssssssssssss,,,,,,,sss~~~~~~~
+  |sssssssssssssssTsss,,,,,ssssssTsssssssssssssss,,,,,,sss~~~~~~~
+  |sssssssssssTssssss,????,sssssssssTsssssssssssss,,,,,,~~~~~~~~~
+  |ssssTssssssssssssss,,,,,,ssssssssssssssssssssss,,,,,,,~~~~~~~~
+  |ssssssssTssssssssss,,,,,,,sssssTTsssssssssssssss,,,,,,~~~~~~~~
+  |sssssssssssssssssss,,,,,,,,ssssssssssssssssssssss,,,,,,~~~~~~~
+  |ssssssssssssssssssss,,,,,,,,sssssssssssssssssssss,,,,,,~~~~~~~
+  |sssssssssssTssTssssss,,,,,,,,ssssssssssssssTssssss,,,,,,~~~~~~
+  |ssssssssssssssssssssss,,,,,,,ssssssssssssssssssssss,,,,,~~~~~~
+  |Tsssssssssssssssssssssss,,,,,,sssssssssssssssssssss,,,,,,~~~~~
+  |sssTssssssssssssssssssss,,,,,,ssssssssssssssssssssss,,,,,~~~~~
+  |Tssssssssssssssssssssss,,,,,,sssssssssssssssssssssss,,,,,~~~~~
+  |ssssssssssssssssssssss,,,,,,,sssssssssssssssssssTsss,,,,,~~~~~
+  |sssssss,,,,,,,sssssss,,,,,,,ssssssssssTsssssssssssss,,,,,,~~~~
+  |ssssss,,,,,,,,,,sss,,,,,,,,,ssssssssssssssssssssssss,,,,,,~~~~
+  |sTssss,,,,,,,,,,,,,>>>,,,,,sssssssTssssssssssTssssss,,,,,,~~~~
+  |sssss,,,,,,,,,,,,,,,>,,,,,ssssssssssssssssTsssTsssss,,,,,~~~~~
+  |sssss,,,,,,,,,,,,,,,,,,,ssssssssssssssssssssssssssss,,,,,~~~~~
+  |sssss,,,,,ss,,,,,,,,,,,sssssssssssssssssssssssssssss,,,,,~~~~~
+  |ssss,,,,,,sssss,,,,,,ssssssssssTTssssssssssssssssss,???,,~~~~~
+  |ssss,,,,,,sssssssssssssssssTsssssssTsssssssssssssss,,,,?,~~~~~
+  |ssss,,,,,,ssssssssssssssssssssssssssssssssssssssss,,,,,,~~~~~~
+  |sssss,,,,,sssssssssssssssssssssssssssssssssssssss,,,,,,,~~~~~~
+  |sssss,,,,,,sssssssssssssssssssssssssssssssssssss,,,,,,,~~~~~~~
+  |sssss,,,,,,,,,sssssssssssssssssssssssssssssss,,,,,,,,,~~~~~~~~
+  |ssssss,,,,,,,,,,,,,ssssssssssssssssssssss,,,,,,,,,,,,,~~~~~~~~
+  |sssssss,,,,,,,,,,,,,,F,,,,,,,,,,,,,,,,,>,,,,,,,,,,,,,~~~~~~~~~
+  |ssssssss,,,,,,,,,,,,,F,,,,,,,,,,,,,,,,>>,,,,,,,,,,,ssss~~~~~~~
+  |ssssssssss,,,,,,,,,,FF,,,,,,,,,,,,,,,,,,,,,,,,,,,ssssss~~~~~~~
+  |sssssssssssss,,,,,,,F,,,,,,,,,,,,,,,,,,,,,,,,,,ssssssss~~~~~~~
+  |ssssssssssssssssss,,F,,,,,,,,,,,,,,,,,,,,,sssssssssssss~~~~~~~
+  |ssssssssssssssssssssssssssssssssssssssssssssssssssssTss~~~~~~~
+  |sssssssssssssssssssssssssssssssssssssssssssssssssssss~~~~~~~~~
+  |sssssssssssssssssssssssssssssssssssssssssssssssssssss~~~~~~~~~
+  |ssssssssssssssssssssssssssssssssssssssssTssssTsssssss~~~~~~~~~
+end
+track spiaggia "Spiaggia Corallina" map=spiaggia laps=3 music=corsa_a sky=giorno
+  start 18 40 dir=99
+  check 21 41
+  check 25 41
+  check 29 41
+  check 33 41
+  check 37 41
+  check 40 41
+  check 44 40
+  check 48 38
+  check 51 36
+  check 53 33
+  check 54 29
+  check 54 25
+  check 53 21
+  check 51 18
+  check 49 14
+  check 46 11
+  check 43 9
+  check 39 8
+  check 35 7
+  check 31 7
+  check 27 7
+  check 24 10
+  check 21 13
+  check 21 16
+  check 24 19
+  check 26 22
+  check 25 26
+  check 22 28
+  check 18 30
+  check 14 29
+  check 11 28
+  check 7 29
+  check 7 33
+  check 8 37
+  check 11 39
+  check 15 40
+end
+map canyon "Gola Rossa" kind=regione parent=valle view=mode7
+  |sssssssssssssssssssssssssssssssssssssss^ssssssssssssssssssssssssssssssss
+  |sssssssssssssssssss^ssssssssssssssssssss^sssssssssssssssssssssssssssssss
+  |ssssssssssssssssssssssssssssss^sssssssssssssssssssssssssssssssssssss^sss
+  |ssssssssssssssssssssssssssssssssssssssssssssssss,,,,,sssssssssssssssssss
+  |sssssssssssssss^ssssssssssssssssssssssssss,,,,,,aaaaa,,,,,,sssssssssssss
+  |sssssssssssssssssssssssssssssssssssssss,,,,aa?aaaaaaaaaaaa,,,,ssssssssss
+  |sssssssss^sssssssssssssssssssssssssss,,,aaaaa?aaaaaaaaaaaaaaaa,,sssssss^
+  |sssssssssssssssssssssssssssssssssss,,aaaaaaaa?aaaaaaaaaaaaaaaaaa,,ssssss
+  |ssss^sssssssssssssssssssssssssssss,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,,ss^ss
+  |ssssssssssssssssssssssssssssssss,,aaaaaaaaaaaa?aaaaaaaaaaaaaaaaaaa,,ssss
+  |ssssssss^sssssssssssssssssssssss,aaaaaaaaaaa,,,,,,,,,,,,,aaaaaaaaaa,ssss
+  |sssssssssssssssssssssssssssssss,aaaaaaaaa,,,sssssssssssss,,,aaaaaaa,ssss
+  |ssssssssssssssssssssssssssssss,aaaaaaaa,,sssssssssssssssssss,,aaaaaa,sss
+  |sssssssssssssssss,,,ssssssssss,aaaaaa,,ssssssssssssssssssssss,aaaaaa,sss
+  |sssssssssssss,,,,aaa,,,ssssss,aaaaaa,,sssssssssssssssssssssss,aaaaaa,sss
+  |sssssssssss,,,aaaaaaaa,,ssss,,aaaaaa,ssssssssssssssssssssssss,aaaaaa,sss
+  |sssssssss,,aaaaaaaaaaaaa,,ss,aaaaaa,sssssssssssssssssss^sssss,aaaaa,ssss
+  |sss^ssss,,aaaaaaaaaaaaaaa,,,aaa>aa,,ssssssssssssssssssssssss,aaaaaa,ssss
+  |sssssss,a?aaaaaaaaaaaaaaaaaaaaa>>a,sssssssssssssssssssssss,,,aaaaaa,ssss
+  |ssssss,aaa?aaaaaaaaaaaaaaaaaaaaa>,sssssssssssssssss,,,,,,,aaaaaaaa,sssss
+  |ssssss,aaaa?aaa,,,,,,aaaaaaaaaaaa,sssssssssssssss,,aaaaaaaaaaaaaaa,sssss
+  |sssss,aaaaa?a,,sssss,,aaaaaaaaaa,sssssssssssssss,,aaaaaaaaaaaaaaa,ssss^s
+  |sssss,aaaaaa,sssssssss,,aaaaaaa,sssssssssssssss,aaaaaaaaaaa>>aaa,,ssssss
+  |ssss,aaaaaa,sssssssssss,,,aaa,,sssssssss^ssss,,aaaaaaaaaaaa>>aa,,sssssss
+  |ssss,aaaaa,,sssss^ssssssss,,,sssssssssssssss,,aaaaaaaaaaaaaaa,,,ssssssss
+  |ssss,aaaaa,ssssssssssssssssssssssssssssssss,,aaaaaaaa,,,,,,,,sssssssssss
+  |ssss,aaaaa,ssssssssssssss^ssssssssssss^ssss,aaaaaaaa,sssssssssssssssssss
+  |ssss,aaaaa,ssssssssssssssssssssssssss^ssss,aaaaaaa,,ssssssssssssssssssss
+  |sss,aaaaaa,ssssssssssssssssssssssssssssss,,aaaaaa,,sssssssssssssssssssss
+  |sss,aaaaaa,ssssssssssssssssssssssssssssss,aaaaaa,,ssssssssssssssssssssss
+  |sss,aaaaaa,sssssssssssssssssssssss^ssssss,aaaaa,,sssssssssssssssssssss^s
+  |sss,aaaaaa,ssssssssssssssssssssssssssssss,aaaaa,ssssssssssssssssssssssss
+  |sss,aaaaaa,ssssssssssssssssssssssss^sssss,aaaaa,ssssssssssssssssssssssss
+  |sss,aaaaaa,ssssssss^sssssssssssssssssssss,aaaaa,ssssssssssssssssssssssss
+  |ssss,aaaaa,ssssssssssssssssssssssssssssss,aaaaaa,sssssssssss^sssssssssss
+  |ssss,JJJJJ,ssssssssssssssssssssssssssssss,aaaaaa,sssssssssssssssssssssss
+  |ssss,aaaaa,sssssssssssssssssssssssssssssss,aaaa?,sssssssssssssssssssssss
+  |ssss,aaaaa,,ssssssssssssssssss^sssssssssss,aa??aa,ss^^ssssssssssssssssss
+  |ssss,aaaaaa,ssssssssssssssssssssssssssssss,,?aaaa,ssssssssssssssssssssss
+  |sssss,aaaaa,,ssssssssssssssssssssssss^sssss,aaaaa,ssssssssssssssssssssss
+  |sssss,aaaaaa,,sssssssssssss^ssssssssssssss,aaaaaa,sssss^ssss^^ssssssssss
+  |sssss,,aaaaaa,,ssssssssssssssssssssssssss,aaaaaaa,ssssssssssssssssssssss
+  |s^ssss,aaaaaaa,,,ssssssssssssssssssssss,,aaaaaaa,,ssssssssssssssssssssss
+  |sssssss,aaaaaaaa,,,ssssssssssssssss,,,,aaaaaaaaa,sssssssssssssssssssssss
+  |sssssss,,aaaaaaaaaa,,,,,,,,,,,,,,,,aaaaaaaaaaaa,ssssssssssssssssssssssss
+  |ssssssss,,aaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaaa,sssssssssssssssssssssssss
+  |sssssssss,,aaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaa,,ssssssssssssssssssssssssss
+  |sssssssssss,,aaaaaFaaaaaaaaaaaaaaaaaaaaaaaa,,ssss^ssssssssssssssssssssss
+  |ssssssssssss,,,aaFaaaaaaaaaaaaaaaaaaaaaa,,,sssssssssssssssssssssssssssss
+  |sssssssssssssss,,,aaaaaaaaaaaaaaaaaaa,,,,ssssssssssssss^ssssssssssssssss
+  |s^sssssssssssssss,,,,,,,,,,,,,,,,,,,,sssssssssssssssssssssssssssssssssss
+  |ssssssssssssssssssssssssssssssssssssssssssss^sssssssssssssssssssssssssss
+  |sss^ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
+  |s^ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss^sssssss
+end
+track canyon "Gola Rossa" map=canyon laps=3 music=corsa_b sky=tramonto
+  start 15 46 dir=113
+  check 18 47
+  check 22 47
+  check 26 47
+  check 30 47
+  check 34 47
+  check 38 46
+  check 41 45
+  check 44 42
+  check 46 39
+  check 45 35
+  check 44 31
+  check 45 28
+  check 48 25
+  check 52 23
+  check 56 22
+  check 60 21
+  check 63 19
+  check 64 16
+  check 64 12
+  check 62 9
+  check 58 8
+  check 54 7
+  check 50 7
+  check 46 7
+  check 42 8
+  check 38 9
+  check 35 11
+  check 32 14
+  check 30 18
+  check 28 21
+  check 24 19
+  check 21 17
+  check 17 17
+  check 13 18
+  check 10 20
+  check 7 23
+  check 7 27
+  check 7 31
+  check 7 35
+  check 8 39
+  check 10 42
+  check 13 45
+end
+map castello "Castello di Brace" kind=regione parent=valle view=mode7
+  |cccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  |cccc#ccccccccccccccccccccccccccccccccccccccccccccccccc
+  |cccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  |cccccccccccccccccccccccccccggggggccccccccccccccccccccc
+  |ccccccccccccccccccggggggggg======ggggggccccccccccccccc
+  |ccccccccc#ccccgggg=========ccJ=========ggccccccccccccc
+  |cccccccccccggg=============ccJ===========ggccccccccc#c
+  |cccccccccggg===============ccJ=============gcccccccccc
+  |ccccccccgg=================ccJ==============gccccccccc
+  |cccccccg===================ccJ===============gcccccccc
+  |ccccccg=============ggggggggggggggggg=========gccccccc
+  |ccccccg=========ggggcccccccccccccccccgg==>>====gc#cccc
+  |cccccg=======gggcccccccccccccccc#ccccccgg=>====ggccccc
+  |cccccg======gcccccccccccccccccccccccccccgg======gccccc
+  |cccccg=====gcccccccccccccccccccccccccccccg=======gcccc
+  |ccccg======gcccccccccccccccccccc#cccccccccg======gcccc
+  |ccccg======gccccccc#cccccccccccccccccccccccg=====gcccc
+  |ccccg======gccccccccccc#cccccc#ccccccccccccg======gccc
+  |#ccccg=====ggcccccc#cccccccccccccccccc#ccccgg=====gccc
+  |cccccg=======ggggccccccccccccccccccccccccccg======gcc#
+  |cccccg=====?=====gggccccccccccccccccccccccg======gcccc
+  |ccccccg====?========ggcccccccccccccccc#ccg=======gcccc
+  |ccccccgg===?==========ggccccccccccccccccg=?=====gccccc
+  |cccccccgg=?============gcccccccccccccccg===?===ggccccc
+  |cccccccccgg=============gcccccccccccccgg===??=ggcccccc
+  |cccccccccccgggg=========gcccccccccccccg======ggccccccc
+  |cccccccccccccccgg=======gcccccccccccccg======gcccccccc
+  |ccccccccccccccgg=======gcc#cccccccccccg=====gccccccccc
+  |cccccccccccccg=========gccc#ccccccccccg=====gccccccccc
+  |cccccccccccgg=========gcccccccccccccccg======gcccccccc
+  |ccccccccccg==>>=====ggccc#ccccccccccccg======ggccccccc
+  |cccccccccg===>=====ggccccccccccccccccccg======gccccccc
+  |ccccccccg=========gccccccccccccccccccccg=======gcccccc
+  |cccccccg========ggccccccccccccccccccccccg======gcccccc
+  |ccccccg========ggcccccccccccccccc#cccccccg======gccccc
+  |cccccg========gcccccccccc#cccccccccccccccgg=====gccccc
+  |ccccg========gccccccccccccccccccccccccccgg======gccccc
+  |ccccg======ggcccccccccccccccccccccccccggg======ggccccc
+  |cccg=======ggggcccccccccccccccccccccggg========gcccccc
+  |cccg===========ggggggggggggggggggggg==========gccccccc
+  |ccccg============F===========================ggccccccc
+  |c#ccg============F=====================>>===ggcccccccc
+  |cccccgg==========F=====================>>=ggcccccccccc
+  |ccccccggg=======FF======================gggccccccccccc
+  |cccccccccgggg===F====================gggcccccccccccccc
+  |cccccccccccccggggggggggg=======gggggggcccccccccccccccc
+  |cccccc#cccccccccccccccccgggggggccccccccc#ccccccccccccc
+  |cccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  |cccccccccccccccccc##cccccccccccccccccccccccccccccccccc
+end
+track castello "Castello di Brace" map=castello laps=3 music=corsa_b sky=tramonto
+  start 14 42 dir=99
+  check 17 42
+  check 21 42
+  check 25 42
+  check 29 42
+  check 33 42
+  check 36 41
+  check 40 40
+  check 43 38
+  check 44 34
+  check 42 31
+  check 41 27
+  check 43 24
+  check 45 21
+  check 46 17
+  check 45 14
+  check 42 11
+  check 39 8
+  check 35 7
+  check 31 7
+  check 23 7
+  check 19 7
+  check 15 8
+  check 12 10
+  check 9 12
+  check 8 16
+  check 8 20
+  check 12 22
+  check 16 23
+  check 20 24
+  check 20 27
+  check 16 29
+  check 13 32
+  check 10 34
+  check 7 37
+  check 8 40
+  check 12 41
+end
+map ghiaccio "Lago Ghiacciato" kind=regione parent=valle view=mode7
+  |nnnnnnnnnnnnnnnnTnnnnnnnnnnnnnnTnnnnnnnnnnnnnnnTnnnnnnnnnnnnnnnnnn
+  |nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnTnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+  |nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnTnnnTnnnnnnnnnnnnnn
+  |nnnnnnnnnnnnnnnnnnnnnnTnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+  |nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnaaaaannnnnnnnnnnnnnnnnnnnnnnn
+  |nnnnnnTnnnnnnnnnnnnnnnTTnnnnnnnaaaaaaaaaaaaaaaannnnnnnnnnnnnnnnnnn
+  |nnnnnnnnnnnnnnnnnnnnnnnnnnnnnaaaaaaaaaaaaaaaaaaaannnnnnnnnnTnnnnnn
+  |nnnnnnnnnnnnnnnnnnTnnnnnnnnnaaaaaaaa>>aaaaaaaaaaaaannnnnnnnnnnnnnn
+  |nnnnnnTnnTnnnnnnnnnnnnnnnnnaaaaaaaaa>>aaaaaaaaaaaaaannnnnnnnnnnnnn
+  |nnnnnnnnnnnnnnnnnnnnnTnnnnaaaaaaaaaaaaaaaaaaaaaaaaaaaannnnnnnnnnnn
+  |nnnnnnTnnnnnnnnnnnTnnnnnnaaaaaaaannnnnnnnnnnnaaaaaaaaaannnnnnnnnnn
+  |nnnnnnnnnnnnnnnnnnnnnnnnnaaaaaannnnnnnnnnnnnnnnaaaaaaaaannnnnnnnnn
+  |nnnTnnnnnnnnnnnnnnnnnnnnaaaaaannnnnnnnnnnnnnnnnnnaaaaaaaannnnTnnnn
+  |TnnnnnnnnnnnnnnnnnnnnnnnaaaaaannnnnnnnnnnnTnnnnnnnaaaaaaaannnnnnnn
+  |nnnnnnnnnnnnnnnnnnnnnnnaaaaaannnnnnnnnnnnnnnnnnnnnnnaaaaaaannnnnnn
+  |nnnnnnnnnnnnnaaaaannnna??aaannnnnnnnnnnnnnnnnnnnnnnnnaaaaaannnnnnn
+  |nnnnnnnnnnnaaaaaaaaaaaaaa??innnnnnnnnnnnnnnnTnnnnnnnnnaaaaaannnnnn
+  |nnnnnnnnnnaaaaaaaaaaaaaaaaannnnnnnnnnnnnnnnTnnnnnnnnnnaaaaaaannnnn
+  |nnnnnnnnnaaaaaaaaaaaaaaaaainnnnnnnnTnnnnnnnnnnnTnnnnnnnaaaaaannnnn
+  |nnnnnnnnnaaaaaaaaaaaaaaaaannnnnnnnnnnnnnTnTnnnnnnnnnnnnnaaaaannnnn
+  |nnnnnnnnaaaaaaanaaaaaaaaannnnnnnTnnnnnnnnnnnnnnnnnnnnnnnaaaaaannnn
+  |nnnnnnnaaaaaaannnnnnnnnnnnnnnnnnnnnnnTnnnnnnnnnnnnnnnnnnnaaaaannnT
+  |nnnnnnnaaaaaannnnnnnnnnnnnnnnnnnnnnnnTnTnnnnnTnnnnnnTnnnnaaaaannnn
+  |nnnnnnaaaaaannnnnnnnnnnnnnnnnnnnnnnnnnnTinnnnnnnnnnnnTnnnaaaaannnn
+  |nnnnnnaaaaaannnnnnnnnnnnnTnnnnnnnnnniiiiiiiiinnnnnnnnnnnnaaaaannnn
+  |nnnnnnaaaaannnnnnnnnnnnnnnnnnnnnnnniiiiiiiiiiinnnnnnnnnnnaaaaannnn
+  |nnnnnaaaaaannnnnTnnnnnnnnnnTnnnnnniiiiiiiiiiiiinnnnnnnnnaaaaaannnn
+  |nnnnnaaaaannnnnnnnnnnTnnnnnnnnnnnniiiiiiiiiiiiinnnnnnnnnaaaaannnnn
+  |nTnnnaaaaannnnnnnnnnnnnnnnnnnnnnniiiiiiiiiiiiiiinnnnnnnnaaaaannnnn
+  |nnnnnaaaaannnnnnnnnnnnnnnnnnnnnTnniiiiiiiiiiiiiTnnnnnnnaaaaaannnnn
+  |nnnnaaaaaannnnnnnnnnnnnTnnnnnnnnnniiiiiiiiiiiiinnnnnnnn??aaannnnnn
+  |nnnnaaaaaannnnnnnnnnnnnnnnnnnnnnnnniiiiiiiiiiinnnnnnnnaaa??annnnnn
+  |nnnnaaaaaannnnnnnnnnnnnnnnnnnnnnnnnniiiiiiiiinnnnnnnniaaaaannnnnnn
+  |nnnnnaaaaannnnnnnnTnnTnnnnnnnnnnnnnnnnnninTnnTnnnnnniaaaaaannnnnnn
+  |nnnnnaaaaannnnnnnnnnnnnnnnnnnnnnnnnnnTnnnnnnnnnnnnniaaaaaannnnnnnn
+  |nnnnnaaaaaannnnnnnnnnnnnTnnnnnnnnnnnnnnnnnnnnnnnnnaaaaaaannnnnnnnT
+  |nnnnnaaaaaannnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnaaaaaaaannnnnnnnn
+  |nnnnnnaaaaaannnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnaaaaaaaaannnnnnnnnn
+  |Tnnnnnaaaaaaannnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnaaaaaaaaaannnnnnnnnnn
+  |nnnnnnnaaaaaaaaannnnnnnnnnnnnnnnnnnnnnnnnnaaaaaaaaaaannnnnTnnnnnnn
+  |nnnnnnnnaaaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaaaaaannnnnnnnnnnnnn
+  |nnnnnnnnaaaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaaaannnnnnnnTnnnnnnn
+  |nnnnnnnnnnaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaannnnnnnnnnnnnnnnnn
+  |nnnnnnnnnnnaaaaaaaaaFaaaaaaa>>aaaaaaaaaaaaaaaannnnnnnnnnnnnnnnnnnn
+  |nnnnnnnnnnnnnnaaaaaaFaaaaaaa>>aaaaaaaaaaaaannnnnnnnnnnnnnnnnnnnnnn
+  |nnnnnTnnnnnnnnnnnnnnnnnnnnnnaaaaaaaaaannnnnnnnnnnnnnnnnnnnnnnnnnnn
+  |nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+  |nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnTnnnnnnnnnnnnnnnnnnnnn
+  |nnnnTnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+  |nnnnnnnnTnnnnnnnnnnnnnnnnnnnnnnnTTnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+end
+track ghiaccio "Lago Ghiacciato" map=ghiaccio laps=3 music=corsa_a sky=giorno
+  start 18 42 dir=93
+  check 21 42
+  check 25 42
+  check 29 42
+  check 33 43
+  check 37 42
+  check 40 42
+  check 44 41
+  check 48 39
+  check 51 37
+  check 54 34
+  check 57 31
+  check 58 27
+  check 59 23
+  check 58 19
+  check 56 16
+  check 54 13
+  check 51 10
+  check 47 8
+  check 44 7
+  check 40 7
+  check 36 7
+  check 32 7
+  check 28 10
+  check 26 13
+  check 24 16
+  check 21 18
+  check 17 18
+  check 13 18
+  check 10 20
+  check 8 24
+  check 7 28
+  check 7 32
+  check 8 36
+  check 10 39
+  check 13 41
+  check 17 42
+end
+map citta "Città di Neon" kind=regione parent=valle view=mode7
+  |==================================================================h==
+  |=====================hhh========================================h=h==
+  |=T===========h===================h===================================
+  |====T====T============T==================BBBBBBB==============h======
+  |===================================BBBBBBaaaaaaaBBBBBBBB=============
+  |====h==========h=================BBaaaaaaaaaaaaaaaaa?aaaBBB==========
+  |================================Baaaaaaaaaaaaaaaaaaa?aaaaaaBB========
+  |=======T======================BBaaaaaaaaa>>aaaaaaaaaaaaaaaaaaB=======
+  |=========h====================Baaaaaaaaaa>>aaaaaaaaa?aaaaaaaaaB======
+  |h======================T=====Baaaaaaaaaaaaaaaaaaaaaa?aaaaaaaaaaB=====
+  |=======T=hh==================BaaaaaaaBBBBBBBBBBBBBBBBBaaaaaaaaaBB====
+  |===================T========BaaaaaaBB=================BBBBaaaaaaB====
+  |=======h====h===============BaaaaaBB==========h==T=======BBaaaaaB==h=
+  |===========================BaaaaaaB=======================BaaaaaB====
+  |===========================BaaaaaaB=================T===T=BaaaaaBB===
+  |==========h================BaaaaaB======T=====h=========h=BaaaaaaB===
+  |=T=============h===========BaaaaaaB=T=====================BaaaaaaB===
+  |==h================h=======BaaaaaaB============T==========BaaaaaaB===
+  |============================BaaaaaB==============h========BaaaaaaB===
+  |============================BaaaaaB====================h==BaaaaaaB===
+  |============================BaaaaaB============h==========BaaaaaaB===
+  |======================h=====BaaaaaB====================h==BaaaaaB====
+  |=========h=================BBaaaaaB======================BBaaaaaB====
+  |=========================BBBaaaaaaB=hh=h=======h========BBaaaaaaB====
+  |=========BBBBBBBBBBBBBBBBaaaaaaaaaB======T============BBaaaaaaaaB====
+  |=T======BBaaaaaaa?aaaaaaaaaaaaaaaB==================BBaaaaaaaaaB=====
+  |=======Baaaaaaaaa?aaaaaaaaaaaaaaB==================BaaaaaaaaaaBB=====
+  |=h====BaaaaaaaaaaaaaaaaaaaaaaaaBB=================BaaaaaaaaaaBB======
+  |=====BBaaaaaaaaaa?aaaaaaaaaaaBB===h===============BaaaaaaaaBB======T=
+  |=====Baaaaaaaaaaa?aaaaaaaaBBB====================BaaaaaaaBBB=========
+  |=====BaaaaaaBBBBBBBBBBBBBBB========h=============BaaaaaaBB===========
+  |====BaaaaaaB==================================h==BaaaaaB=====h=====h=
+  |====BaaaaaBB====================h================BaaaaaB=============
+  |====BaaaaaB============T=========================BaaaaaB=============
+  |====BaaaaaB===================h==================BaaaaaaB============
+  |===BaaaaaaB==========================h====h======BaaaaaaB==========T=
+  |===BaaaaaaB=======================================BaaaaaB============
+  |===BaaaaaaB==================================h====BaaaaaB======h=====
+  |===BaaaaaaB===h==h=============h===============T==BaaaaaB============
+  |h===BaaaaaB=====h===h============================BaaaaaaB============
+  |====BaaaaaB============================h=========BaaaaaaB======h=====
+  |====BaaaaaaB=====================================BaaaaaB=============
+  |====BaaaaaaaBBBBBBBBBBBBBBBBBB===========BBBBBBBBa??aaaB====h========
+  |=====BaaaaaaaaaaaFaaaaaaaaaaaaBBBBBBBBBBBaaaaaaaaaaa??aB========h====
+  |===h=BaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaB==============
+  |======BaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaB==============
+  |=======BaaaaaaaaaFaaaaaaaaaaaa>>aaaaaaaaaaaaaaaaaaaaBB========h======
+  |====h===BBaaaaaaFaaaaaaaaaaaaa>>aaaaaaaaaaaaaaaaaaBBB================
+  |===T======BBBBBBBBBBBBBaaaaaaaaaaaaaaaaaaaaaaBBBBB==========h========
+  |=======================BBBBBBBBBBBBBBBBBBBBBB================h=======
+  |T=h==============================================T==================T
+  |========h=====================================h=====h=========h======
+  |=================h==h====h===========================================
+end
+track citta "Città di Neon" map=citta laps=3 music=notte sky=notte
+  start 14 45 dir=94
+  check 17 45
+  check 21 45
+  check 25 45
+  check 29 46
+  check 33 46
+  check 37 46
+  check 41 46
+  check 45 45
+  check 49 45
+  check 52 42
+  check 53 39
+  check 53 35
+  check 52 31
+  check 54 27
+  check 58 26
+  check 61 23
+  check 61 19
+  check 61 15
+  check 61 11
+  check 58 8
+  check 54 7
+  check 50 7
+  check 46 7
+  check 42 7
+  check 38 7
+  check 34 8
+  check 32 11
+  check 30 15
+  check 31 19
+  check 31 23
+  check 28 25
+  check 24 27
+  check 20 27
+  check 16 27
+  check 12 27
+  check 9 29
+  check 7 32
+  check 7 36
+  check 7 40
+  check 9 43
+  check 13 45
+end
+map molo "Molo del Faro" kind=regione parent=valle view=mode7
+  |~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~~~~~~~BBB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~~~BBBBwwwBBBB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~~BBwww?wwwwwwBB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~Bwwwww?wwwwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~Bwwwwww?wwwwwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~Bwwwwwww?wwwwwwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~BwwwwwwwwwwwwwwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~BwwwwwwwBBBBBBwwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~BwwwwwwB~~~~~~BwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~BwwwwwwB~~~~~~BwwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~BwwwwwBB~~~~~~BwwwwwBB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~BwwwwwwB~~~~~~BwwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~BwwwwwwB~~~~~~Bwww>>wB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~BwwwwwB~~~~~~~Bwww>>B~~~~~~~~~~~~~~BBBBBBBB~~~~~~~~~~~~~~~
+  |~~~~BwwwwwB~~~~~~~BwwwwwB~~~~~~~~~~~~BBwwwwwwwwBBB~~~~~~~~~~~~
+  |~~~~BwwwwwB~~~~~~BwwwwwwB~~~~~~~~~~BBwwwwwwwwwwwwwBBB~~~~~~~~~
+  |~~~BwwwwwwB~~~~~~~BwwwwwwB~~~~~~~~BBwwwwwwwwwwwwwwwwBB~~~~~~~~
+  |~~~BwwwwwwB~~~~~~~BwwwwwwwB~~~~~~BBwwwwwwwwwwwwwwwwwwwB~~~~~~~
+  |~~~BwwwwwwB~~~~~~~BwwwwwwwwBBB~~BBwwwwwwwwwwwwwwwwwwwwwB~~~~~~
+  |~~~BwwwwwwB~~~~~~~~BwwwwwwwwwBBBwJwwwwwwwBBBBBwwwwwwwwwwB~~~~~
+  |~~~BwwwwwwB~~~~~~~~~Bwwwwwwwwwww~~JwwwwBB~~~~BBBBwwwwww?BB~~~~
+  |~~~~BwwwwwB~~~~~~~~~~Bwwwwwwwwww~~JwwwBB~~~~~~~~BBwww??wwB~~~~
+  |~~~~BwwwwwB~~~~~~~~~~~BBwwwwwwww~~~JwB~~~~~~~~~~~~BB?wwwwB~~~~
+  |~~~~BwwwwwB~~~~~~~~~~~~~BBwwwwwww~~wB~~~~~~~~~~~~~~BwwwwwwB~~~
+  |~~~~BwwwwwB~~~~~~~~~~~~~~BBBwwwwwwBB~~~~~~~~~~~~~~~BBwwwwwB~~~
+  |~~~~BwwwwwwB~~~~~~~~~~~~~~~~BBBBBB~~s~~~~~~~~~~~~~~~BwwwwwB~~~
+  |~~~~~BwwwwwB~~~~~~~~~~~~~~~~~~~~~~sssss~~~~~~~~~~~~~BwwwwwB~~~
+  |~~~~~BwwwwwwB~~~~~~~~~~~~~~~~~~~~sssssss~~~~~~~~~~~~BwwwwwB~~~
+  |~~~~~BwwwwwwBB~~~~~~~~~~~~~~~~~~~~sssss~~~~~~~~~~~~~BwwwwwB~~~
+  |~~~~~~BwwwwwwB~~~~~~~~~~~~~~~~~~~~~~s~~~~~~~~~~~~~~~BwwwwwB~~~
+  |~~~~~~BwwwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~BwwwwwB~~~
+  |~~~~~~~BwwwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~BwwwwwB~~~
+  |~~~~~~~~BwwwwwwwB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~BwwwwwwB~~~
+  |~~~~~~~~BBwwwwwwwBB~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~BwwwwwwwB~~~
+  |~~~~~~~~~BwwwwwwwwBBB~~~~~~~~~~~~~~~~~~~~~~~~~~BBBwwwwwwwB~~~~
+  |~~~~~~~~~~BwwwwwwwwwBBBB~~~~~~~~~~~~~~~~~BBBBBBwwwwwwwwwwB~~~~
+  |~~~~~~~~~~~BwwwwwwwwwFwwBBBBBBBBBBBBBBBBBwwwwwwwwwwwwwwwB~~~~~
+  |~~~~~~~~~~~~BBwwwwwwwFwwwwwwwwwwwwww>wwwwwwwwwwwwwwwwwwB~~~~~~
+  |~~~~~~~~~~~~~BBwwwwwwFwwwwwwwwwwwwww>>wwwwwwwwwwwwwwwBB~~~~~~~
+  |~~~~~~~~~~~~~~~BBwwwFFwwwwwwwwwwwwwwwwwwwwwwwwwwwwwBBB~~~~~~~~
+  |~~~~~~~~~~~~~~~~BBBwFwwwwwwwwwwwwwwwwwwwwwwwwwwwBBBB~~~~~~~~~~
+  |~~~~~~~~~~~~~~~~~~~BBBBwwwwwwwwwwwwwwwwwwwwBBBBBB~~~~~~~~~~~~~
+  |~~~~~~~~~~~~~~~~~~~~~~~BBBBBBBBBBBBBBBBBBBB~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  |~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+end
+track molo "Molo del Faro" map=molo laps=3 music=corsa_a sky=tramonto
+  start 18 40 dir=114
+  check 21 41
+  check 25 42
+  check 29 42
+  check 33 42
+  check 37 42
+  check 41 42
+  check 45 41
+  check 49 40
+  check 52 38
+  check 55 35
+  check 55 31
+  check 55 27
+  check 53 24
+  check 50 21
+  check 47 20
+  check 43 19
+  check 39 20
+  check 36 22
+  check 29 25
+  check 25 23
+  check 22 21
+  check 21 17
+  check 22 13
+  check 23 9
+  check 20 7
+  check 16 7
+  check 12 8
+  check 9 10
+  check 8 14
+  check 7 18
+  check 7 22
+  check 7 26
+  check 8 30
+  check 10 33
+  check 13 36
+  check 16 39
+end
+map cratere "Cratere Stellato" kind=regione parent=valle view=mode7
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeeeexxxxxxxxxxxxxxxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeeeeeaaaaeeeeeexxxxxxxxxxxxxxxxxxx
+  |xxxxx*xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeeeaaaaaaaaaaaaaaaeeexxxxxxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*xxxxeeeaaaaaaaaaaaaaaaaaaaaaeeexxxxxxxxxxx*x
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeeaaaaaaaaaaaaaaaaaaaaaaaaaeexxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeeaaaaaaaaaaaaaaaaaaaaaaaaaaaaaeexxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxx*xxxxxxxxxeaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaexxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeaa?aaaaaaaaaeeeeeeeeeeeaaaaaa>aaaaaexxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeaaaa?aaaaaeeexxxxxxxxxxxeeeaaa>>aaaaaexxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeaaaaa?aeeexxxxxxxxxxxxxxxxxeeeaaaaaaaexx*xxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeaaaaaaaeexxxxxxxxxxxxxxxxxxxxxeeaaaaaaexxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeaaaaaaexxxxxxxxxxxxxxxxxxxxxxxxxeaaaaaexxxxxxx
+  |xxxxxxxxxxxxxxxxx*xxxxxxxxxxxxxeaaaaaexxxxxxxxxxxxxxxxxxxxxxxxxeaaaaaaexxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeaaaaaaexxxxxxxxxxxxxxxxxxxxxxxxeaaaaaaaexxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeaaaaaexxxxxxxxxxxxxxxxxxxxxxxxeaaaaaaaexxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeaaaaaexxxxxxxxxxxxxxxxxxx*xxxeeaaaaaaeexxxxxxxx
+  |xxxxxxxxxxxxxxxxxeeexxxxxxxxxxeaaaaaexxxxxxxxxxxxxxxxxxxxxxxeaaaaaaaexxxxxxxxx
+  |xxxxxxxxxxxxxxeeeaaaeexxxxxxxxeaaaaaexxxxxxxxxxxxxxxxxxxxxxeaaaaaaaexxxxxxxxxx
+  |xxxxxxx*xxxxeeaaaaaaaaexxxxxxxeaaaaaaexxxxxxxxxxxxxxxxxxxxxexaaaaaexxxxxxxxxxx
+  |xxxxxxxxxxeeaaaaaaaaaaexxxxxxxxeaaaaaexxxxxxxxxxxxxxxxxxxxexxxxaaexxxxx*xxxxxx
+  |xxxxxxxxxeeaaaaaaaaaaaaexxxxxxxeaaaaaexxxxxxxxxxxxxxxxxxxxeaxxxxeexxxxxxxxxxxx
+  |xxxxxxxxeaaaaaaaaaaaaaaexxxxxxxeaaaaaexxxxxxxxxxxxxxxxxxxxeJJJJxexxxxxxxxxxxxx
+  |xxxxxxxeaaaaaaaaaaaaaaaexxxxxxxeaaaaaaexxxxxxxxxxxxxxxxxxxeaaaaaaexxxxxxxxxxxx
+  |xxxxxxeaaaaaaaaaeaaaaaeexxxxxxxeaaaaaaexxxxxxxxxxxxxxxxxxxeaaaaaaaeexxxxxxxxxx
+  |xxxxxeaaaaaaaaeeea????exxxxxxxxxeaaaaaaeexxxxxxxxxxxxxxxxxxeaaaaaaaaexxxxxxxxx
+  |xxxxxeaaaaaaaexxeaaaaaexxxxxxxxxeaaaaaaaeexxxxxxxxxxxxxxxxxeaaaaaaaaaeexxxxxxx
+  |xxxxeaaaaaaaexxxeaaaaaexxxxxxxxxxeaaaaaaaaexxxxxxxxxxxxxxxxxeaaaaaaaaaeexx*xxx
+  |xxxxeaaaaaaexxxxeaaaaaexxxxxxxxxxeeaaaaaaaaeexxxxxxx*xxxxxxxxeeaaaaaaaaaexxxxx
+  |xxxxeaaaaaexxxxeaaaaaaexxxxxxxxxxxeeaaaaaaaaeexxx*xxxxxxxxxxxxeeaaaaaaaaaexxxx
+  |xxxxeaaaaaexxxxeaaaaaaexxxxxxxxxxxxeeaaaaaaaaaexxxxxxxxxxxxxxxxxeeaaaaaaaexxxx
+  |xxxeaaaaaaexxxxeaaaaaaexxxxxxxxxxxxxxeaaaaaaaaaexxxxxxxxxxxxxxxxxeeaaaaaaaexxx
+  |xxxeaaaaaaexxxxeaaaaaexxxxxxxxxxxxxxxxeeaaaaaaaeexxxxxxxxxxxxxxxxxxeaaaaaaexxx
+  |xxxeaaaaaaexxxxeaaaaaaexxxxxxxxxxxxxxxxeeaaaaaaaexxxxxxxxxxxxxxxxxxxeaaaaaexxx
+  |xxxeaaaaaaexxxxeeaaaaaeexxxxxxxxxxxxxxxxxea>aaaaexxxxxxxxxxxxxxxxxxxeaaaaaexxx
+  |xxxxeaaaaaexxxxxeaaaaaaeexxxxxxxxxxxxxxeeaaa>aaaexxxxxxxxxxxxxxxxxxxeaaaaaexxx
+  |xxxxeaaaaaexxxxxeaaaaaaaaeexxxxxxxxxeeeaaaaaaaaaexxxxxxxxxxxxxxxxxxxeaaaaaexxx
+  |xxxxeaaaaaexxxxxxeaaaaaaaaxeeeeeeeeeaaaaaaaaaaaexxxxxxxxxxxxxxxxxxxea????aexxx
+  |xxxxeaaaaaexxxxxxxeaaaaaaaxxJaaaaaaaaaaaaaaaaaexxxxxxxxxxxxxxxxxxxxeaaaaaeexxx
+  |xxxxeaaaaaaexxxxxxxeaaaaaxxJaaaaaaaaaaaaaaaaaexxxxx*xxxxxxxxxxxxxxeeaaaaaexxxx
+  |xxxxeaaaaaaexx*xxxxxeeaaaxxJaaaaaaaaaaaaaaaeexxxxxxxxxxxxxxxxxxxxxeaaaaaaexxxx
+  |xxxxxeaaaaaexxxxxxxxxeeaaxxJaaaaaaaaaaaaaeexxxxxxxxxxxxxxxxxxxxxxeeaaaaaexxxxx
+  |xx*xxeaaa>>aexxxxxxxxxxeeeaJaaaaaaaaaaeeexxxxxxxxxxxxxxxxxxxxxxxxeaaaaaaexxxxx
+  |xxxxxeaaa>aaexxxxxxxxxxxxeeeeeaaaeeeeexxxxxxxxxxxxxxxxxxxxxxxxxxeaaaaaaeexxxxx
+  |xxxxxxeaaaaaaexxxxxxxxxxxxxxxxeeexxxxxxxxxxxxxxx*xxxxxxxxxxxxxxeaaaaaaaexxxxxx
+  |xxxxxxeaaaaaaaexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeeaaaaaaaexxxxxxx
+  |xxxxxxxeaaaaaaaeexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeeaaaaaaaeexxxxxxx
+  |xxxxxxxeeaaaaaaaaeeexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeeeaaaaaaaaaexxxxxxxx
+  |xxxxxxxxeaaaaaaaaaaaeeeexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxeeeaaaaaaaaaaaexxxxxxxxx
+  |xxxxxxxxxeaaaaaaaaaaaaaaeeeeeexxxxxxxxxxxxxxxxxxxeeeeeaaaaaaaaaaaaaexxxxxxxxxx
+  |xxxxxxxxxxeeaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeeeeaaaaaaaaaaaaaaaaeexxxxxxxxxxx
+  |xxxxxxxxxxxeeaaaaaaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaeexxxxxxxxxxxxx
+  |xxxxxxxxxxxxxeeaaaaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaa>>aaaaaaeeexxxxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxeeeaaaaaaaaaaaFaaaaaaaaaaaaaaaaaaaaaaa>>aaaaeeexxxxxxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxeeeeeaaaaaaFaaaaaaaaaaaaaaaaaaaaaaaaaeeeexxxxxxxxxxxxxxx*xxx
+  |xxxxxxxxxxxxxxxxxxxxxxxeeeeeeaaaaaaaaaaaaaaaaaaaaaeeeeexxxxxxxxxxx*xxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxeeeeeeeeeeeeeeeeeeeeexxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+end
+track cratere "Cratere Stellato" map=cratere laps=3 music=notte sky=notte
+  start 26 54 dir=99
+  check 29 55
+  check 33 55
+  check 37 55
+  check 41 55
+  check 45 55
+  check 49 55
+  check 53 54
+  check 57 53
+  check 60 51
+  check 64 49
+  check 67 47
+  check 69 43
+  check 70 40
+  check 71 36
+  check 69 32
+  check 66 30
+  check 63 27
+  check 61 24
+  check 63 20
+  check 65 17
+  check 67 14
+  check 65 11
+  check 62 9
+  check 58 8
+  check 54 7
+  check 50 7
+  check 46 7
+  check 42 8
+  check 39 10
+  check 35 12
+  check 34 16
+  check 33 20
+  check 34 24
+  check 35 27
+  check 38 30
+  check 41 32
+  check 44 35
+  check 43 38
+  check 40 40
+  check 36 42
+  check 32 42
+  check 28 42
+  check 21 39
+  check 19 36
+  check 18 32
+  check 19 28
+  check 20 24
+  check 17 23
+  check 13 24
+  check 10 27
+  check 7 30
+  check 7 34
+  check 7 38
+  check 8 42
+  check 9 45
+  check 11 49
+  check 14 51
+  check 18 52
+  check 22 53
+  check 26 54
+end

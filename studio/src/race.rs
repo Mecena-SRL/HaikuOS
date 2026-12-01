@@ -417,6 +417,7 @@ pub struct Ai {
     /// Tick quasi fermo e retromarcia in corso (per uscire da un muro).
     pub stuck: u16,
     pub back: u16,
+    pub tries: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -747,7 +748,7 @@ impl Race {
             let back = row * 1.7 + col * 0.8;
             let side = if col == 0.0 { -0.75 } else { 0.75 };
             let ai_rank = e.saturating_sub(1) as f32;
-            let base = [0.0, 0.905, 0.94, 0.975][self.level as usize];
+            let base = [0.0, 0.88, 0.935, 0.975][self.level as usize];
             let skill = base - ai_rank * 0.009;
             let mut car = Car { kart: self.entrants[e], x: sx - fx * back + rx * side, y: sy - fy * back + ry * side, ang: a, ..Default::default() };
             car.ai = Ai { skill, err: (1.04 - skill) * 5.0, lane: side * 0.5, ..Default::default() };
@@ -755,11 +756,12 @@ impl Race {
         }
         self.stats = self.cars.iter().map(|c| kart_stats(&p.race.karts[c.kart])).collect();
         for i in 0..n {
-            let (s, _) = self.locate(self.cars[i].x, self.cars[i].y, None);
+            let (s, t) = self.locate(self.cars[i].x, self.cars[i].y, None);
+            let along = self.cum[s] + t * (self.cum[s + 1] - self.cum[s]);
             let c = &mut self.cars[i];
             c.seg = s;
-            // Dietro il traguardo (ultimi due tratti) = giro 0; già oltre = giro 1.
-            c.lap = if s + 2 >= self.pts.len() { 0 } else { 1 };
+            // Dietro il traguardo (seconda metà del giro) = giro 0; già oltre = giro 1.
+            c.lap = if along > self.len * 0.5 { 0 } else { 1 };
         }
         for i in 0..n {
             self.cars[i].prog = self.progress(i);
@@ -940,33 +942,50 @@ impl Race {
         let (_, _, far) = self.point_at(along + look + 5.0);
         let bend = wrap(far - c.ang).abs();
         let slip = c.ai.slip > 0;
-        let gas = !slip && !(d.abs() > 1.1 && v > 0.06);
-        let brake = d.abs() > 1.3 && v > 0.08;
+        // Velocità giusta per la curva che arriva.
+        let top = top_speed(self.stats[i].0);
+        let vt = top * (1.0 - 0.45 * ((bend - 0.5) / 1.2).clamp(0.0, 1.0));
+        // Rampa in arrivo: a tutto gas.
+        let (fx, fy) = c.fwd();
+        let ramp = (1..4).any(|k| self.surf_at(c.x + fx * k as f32, c.y + fy * k as f32) == S_JUMP);
+        let gas = ramp || (!slip && !(d.abs() > 1.1 && v > 0.06) && (v < vt || c.boost > 0));
+        let brake = !ramp && ((d.abs() > 1.3 && v > 0.08) || v > vt + 0.03);
         let hop = c.drift == 0 && bend > 0.55 && d.abs() > 0.2 && v > 0.1 && (perfect || k.skill > 0.92);
         let mut fire = false;
         if let Some(it) = c.item {
             if c.ai.wait == 0 {
                 fire = match it {
-                    Power::Scintilla => d.abs() < 0.15 && self.surf_at(c.x, c.y) != S_SLOW,
+                    Power::Scintilla => d.abs() < 0.15 && bend < 0.3 && self.surf_at(c.x, c.y) != S_SLOW,
                     Power::Scudo => true,
                     Power::Olio => self.cars.iter().enumerate().any(|(j, o)| j != i && o.prog < c.prog && c.prog - o.prog < 6.0) || self.frame % 600 == 0,
                     Power::Razzo => self.order.first() != Some(&i),
                 };
             }
         }
-        // Una curva con la derapata in corso: si tiene lo sterzo dalla parte della derapata.
-        let steer = if c.drift != 0 && (steer * c.drift as f32) < 0.0 && bend > 0.3 { c.drift as f32 * 0.3 } else { steer };
+        // Derapata: si lascia (mini-turbo) quando la curva finisce.
+        let steer = if c.drift != 0 && d.abs() < 0.08 { 0.0 } else { steer };
         // Fermo contro un muro: retromarcia girando dall'altra parte.
         let a = &mut self.cars[i].ai;
         if a.back > 0 {
             a.back -= 1;
-            return Input { gas: false, brake: true, steer: -steer.signum(), hop: false, fire: false };
+            let side = if a.tries % 2 == 0 { -steer.signum() } else { steer.signum() };
+            return Input { gas: false, brake: true, steer: side, hop: false, fire: false };
         }
-        if v.abs() < 0.02 && c.fall == 0 && c.spin == 0 && self.phase != Phase::Count(0) {
+        if v > 0.08 {
+            a.tries = 0;
+        }
+        if v.abs() < 0.02 && c.fall == 0 && c.spin == 0 {
             a.stuck += 1;
             if a.stuck > 40 {
                 a.stuck = 0;
-                a.back = 40;
+                a.back = 45;
+                a.tries += 1;
+                if a.tries > 2 {
+                    // Bloccato davvero: il carro attrezzi lo rimette in pista.
+                    a.tries = 0;
+                    a.back = 0;
+                    self.cars[i].fall = 40;
+                }
             }
         } else {
             a.stuck = 0;
@@ -1165,10 +1184,10 @@ impl Race {
             S_ICE => (1.0, 0.45),
             _ => (1.0, 0.0),
         };
-        let mut vmax = (0.104 + st.0 * 0.0062) * vmax_s * band;
+        let mut vmax = top_speed(st.0) * vmax_s * band;
         if c.boost > 0 {
             c.boost -= 1;
-            vmax = vmax.max(0.104 + st.0 * 0.0062) * 1.38;
+            vmax = vmax.max(top_speed(st.0)) * 1.38;
         }
         c.shield = c.shield.saturating_sub(1);
         let (fx, fy) = c.fwd();
@@ -1183,7 +1202,7 @@ impl Race {
             c.drift = 0;
             c.charge = 0;
         } else {
-            let acc = 0.0015 + st.1 * 0.00034;
+            let acc = 0.0012 + st.1 * 0.0004;
             if c.boost > 0 && fwd < vmax {
                 fwd = (fwd + acc * 2.5).min(vmax);
             } else if inp.gas && !air && fwd < vmax {
@@ -1295,7 +1314,8 @@ impl Race {
                 }
                 S_JUMP if c.speed() > 0.05 => {
                     c.z = 0.001;
-                    c.vz = 0.11;
+                    c.vz = 0.13;
+                    c.boost = c.boost.max(20);
                     c.drift = 0;
                     if i == 0 {
                         self.sound("salto");
@@ -1330,8 +1350,17 @@ impl Race {
 
     /// Dopo una caduta: di nuovo sulla linea ideale, un po' indietro, fermo.
     fn respawn(&mut self, c: &mut Car) {
-        let along = md(c.prog - 1.5, self.len);
-        let (x, y, a) = self.point_at(along);
+        let mut pick = self.point_at(md(c.prog - 1.5, self.len));
+        // Un punto su strada con 6 tile di strada davanti (niente salti a freddo).
+        for k in 0..24 {
+            let p = self.point_at(md(c.prog - 2.5 - k as f32, self.len));
+            let ok = (0..7).all(|j| matches!(self.surf_at(p.0 + sin(p.2) * j as f32, p.1 - cos(p.2) * j as f32), S_ROAD | S_ICE | S_BOX | S_BOOST));
+            if ok {
+                pick = p;
+                break;
+            }
+        }
+        let (x, y, a) = pick;
         (c.x, c.y, c.ang, c.vx, c.vy, c.z, c.vz, c.spin) = (x, y, a, 0.0, 0.0, 0.0, 0.0, 0);
     }
 
@@ -1648,6 +1677,11 @@ impl Play {
         self.mode = Mode::Walk;
         self.run();
     }
+}
+
+/// Velocità massima su strada (tile per tick) per la statistica `speed`.
+fn top_speed(speed: f32) -> f32 {
+    0.116 + speed * 0.0045
 }
 
 /// Statistiche (velocità, accelerazione, aderenza, peso) in `f32`.
