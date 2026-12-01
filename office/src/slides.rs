@@ -4,6 +4,7 @@
 //! Solo `core`, nessuna allocazione.
 
 use crate::formats::{tag, text};
+use crate::text::Error;
 use crate::zip;
 
 /// Numero di diapositive del testo nativo (una riga `---` separa due diapositive).
@@ -35,14 +36,27 @@ pub fn slide(src: &[u8], idx: usize) -> Option<&[u8]> {
     None
 }
 
+/// Titolo e corpo di una diapositiva: titolo = prima riga, corpo = le righe successive.
+pub fn title_body(slide: &[u8]) -> (&[u8], &[u8]) {
+    match slide.iter().position(|&b| b == b'\n') {
+        Some(i) => (&slide[..i], &slide[i + 1..]),
+        None => (slide, &[]),
+    }
+}
+
 /// Legge le diapositive di un pptx e le scrive nel formato nativo (`---` tra una e l'altra).
 /// `scratch` riceve ogni file XML delle diapositive.
-pub fn read_pptx(pptx: &[u8], scratch: &mut [u8], out: &mut [u8]) -> Option<usize> {
+/// Errore `Corrupt` se il file non contiene diapositive leggibili.
+pub fn read_pptx(pptx: &[u8], scratch: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    read_pptx_opt(pptx, scratch, out).ok_or(Error::Corrupt)
+}
+
+fn read_pptx_opt(pptx: &[u8], scratch: &mut [u8], out: &mut [u8]) -> Option<usize> {
     let mut o = 0;
     let mut k = 1;
     let mut name = [0u8; 32];
     while let Some(n) = slide_name(k, &mut name) {
-        let Some(len) = zip::extract(pptx, &name[..n], scratch) else { break };
+        let Ok(len) = zip::extract(pptx, &name[..n], scratch) else { break };
         if k > 1 {
             for &b in b"\n---\n" {
                 crate::formats::push(out, &mut o, b)?;
@@ -128,6 +142,12 @@ mod tests {
     }
 
     #[test]
+    fn titolo_e_corpo() {
+        assert_eq!(title_body(b"Titolo\nuno\ndue"), (&b"Titolo"[..], &b"uno\ndue"[..]));
+        assert_eq!(title_body(b"Solo titolo"), (&b"Solo titolo"[..], &b""[..]));
+    }
+
+    #[test]
     fn scrivi_pptx_e_rileggi() {
         let mut xml = [0u8; 16384];
         let mut z = [0u8; 16384];
@@ -187,11 +207,15 @@ impl W<'_> {
 
 /// Scrive un pptx minimo (tema, master, layout e fino a 8 diapositive di testo).
 /// `src` è il testo nativo; `xml` è il buffer di lavoro, `out` riceve lo ZIP.
-pub fn write_pptx(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
-    let n = count(src);
-    if n > MAX_SLIDES {
-        return None;
+pub fn write_pptx(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    if count(src) > MAX_SLIDES {
+        return Err(Error::Full);
     }
+    write_pptx_opt(src, xml, out).ok_or(Error::BufferTooSmall)
+}
+
+fn write_pptx_opt(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+    let n = count(src);
     let mut w = W { buf: xml, o: 0 };
     let mut parts = [(0usize, 0usize); 3 + 3 + MAX_SLIDES * 2];
     // Pezzo n: start..end nel buffer. Ordine fisso: vedi `names` sotto.
@@ -325,5 +349,5 @@ pub fn write_pptx(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
         let (s, e) = parts[i];
         ents[i] = (names[i], &buf[s..e]);
     }
-    zip::write(&ents[..np], out)
+    zip::write(&ents[..np], out).ok()
 }
