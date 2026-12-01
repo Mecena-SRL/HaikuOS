@@ -5,6 +5,8 @@
 
 use crate::art::{self, Cam7};
 use crate::play::Play;
+use crate::mascots::{self, Kart as MKart, Posa};
+use crate::model::{Dir, Project};
 use crate::race::{time_text, Car, Phase, Power, Race, Sky, COUNT, POINTS};
 use alloc::format;
 use alloc::vec::Vec;
@@ -72,7 +74,7 @@ fn scene<S: Surface>(s: &mut S, g: &Play, r: &Race, w: i32, h: i32) {
                 let kd = &p.race.karts[c.kart];
                 let (_, cols) = art::resolve_look(p, &kd.look);
                 let body = if kd.color != 0 { kd.color } else { cols[0] };
-                kart(s, c, cam.angle, x, y, k, [body, cols[1], cols[0], cols[2]], r.frame + i as u32 * 7);
+                kart(s, p, &kd.look, c, cam.angle, x, y, k, [body, cols[1], cols[0], cols[2]], r.frame + i as u32 * 7);
             }
             1 => item_box(s, x, y, k, r.frame),
             _ => {
@@ -110,8 +112,10 @@ const fn lt(c: u32, t: u32) -> u32 {
 
 /// Kart in finto 3D: telaio estruso, quattro ruote, pilota con casco; ombra, turbo, scintille
 /// della derapata, scudo. (x, y) = punto a terra sullo schermo, `k` = pixel per tile.
-/// `col` = carrozzeria, casco, tuta, pelle.
-fn kart<S: Surface>(s: &mut S, c: &Car, cam: f32, x: f32, y: f32, k: f32, col: [u32; 4], frame: u32) {
+/// `col` = carrozzeria, casco, tuta, pelle. Se `look` è una mascotte la disegna nella sua posa
+/// da kart (da dietro o di 3/4 secondo l'angolo con la telecamera).
+#[allow(clippy::too_many_arguments)]
+fn kart<S: Surface>(s: &mut S, p: &Project, look: &str, c: &Car, cam: f32, x: f32, y: f32, k: f32, col: [u32; 4], frame: u32) {
     if c.fall > 40 {
         // Appena caduto: spruzzi.
         for j in 0..5 {
@@ -133,8 +137,64 @@ fn kart<S: Surface>(s: &mut S, c: &Car, cam: f32, x: f32, y: f32, k: f32, col: [
     // Ombra.
     ell(s, x, y, k * 0.42, k * 0.16, 0x000000, if c.z > 0.0 { 70 } else { 110 });
     let (hw, hl) = (0.27, 0.4);
-    // Ruote dietro al telaio (le più lontane prima).
     let wheels = [(-0.3, 0.26), (0.3, 0.26), (-0.3, -0.27), (0.3, -0.27)];
+    if mascots::find(p, look).is_some() {
+        // Mascotte: da dietro se il kart si allontana, altrimenti di 3/4 verso dove punta il muso.
+        let side = if sr > 0.0 { MKart::Destra } else { MKart::Sinistra };
+        let view = if c.spin > 0 {
+            [MKart::Retro, MKart::Destra, MKart::Sinistra][(frame / 5 % 3) as usize]
+        } else if cr > 0.55 {
+            MKart::Retro
+        } else {
+            side
+        };
+        let t = frame as f32 * if c.boost > 0 { 0.09 } else { 0.05 };
+        mascots::draw(s, p, look, Posa::Kart(view), Dir::Up, x as i32, (y - lift) as i32, (k * 0.95) as i32, t);
+    } else {
+        body(s, &pr, wheels, hw, hl, cr, sr, k, col);
+    }
+    // Turbo: fiamma dallo scarico.
+    if c.boost > 0 {
+        let (ex, ey, _) = pr(0.0, -hl - 0.12, 0.16);
+        let fl = 0.7 + 0.3 * ((frame % 4) as f32 / 3.0);
+        ell(s, ex, ey, k * 0.12 * fl, k * 0.09 * fl, 0xFF7A1A, 230);
+        ell(s, ex, ey, k * 0.06 * fl, k * 0.05 * fl, 0xFFF2A0, 255);
+    }
+    // Derapata: scintille alle ruote dietro, colore secondo la carica.
+    if c.drift != 0 {
+        // Carta, poi verde bambù, poi vermiglio.
+        let sc = if c.charge > 110 {
+            0xE2452F
+        } else if c.charge > 50 {
+            0x86D04A
+        } else {
+            0xF7F0E1
+        };
+        for i in 2..4 {
+            let (wx, wy, _) = pr(wheels[i].0, wheels[i].1 - 0.1, 0.02);
+            for j in 0..3 {
+                let a = (frame + j * 5) as f32 * 0.9 + i as f32;
+                ell(s, wx + cos(a) * k * 0.08, wy - (j as f32) * k * 0.04, k * 0.03, k * 0.03, sc, 230);
+            }
+        }
+    }
+    if c.shield > 0 {
+        // Ombrello di carta aperto sopra il pilota (lampeggia quando sta per chiudersi).
+        let a = if c.shield < 120 && frame % 8 < 4 { 110 } else { 220 };
+        umbrella(s, x, y - lift - k * 1.05, k * 0.62, a);
+    }
+    if c.spin > 0 {
+        for j in 0..3 {
+            let a = frame as f32 * 0.3 + j as f32 * TAU / 3.0;
+            ell(s, x + cos(a) * k * 0.3, y - lift - k * 0.75 + sin(a) * k * 0.08, k * 0.05, k * 0.05, 0xFFE070, 255);
+        }
+    }
+}
+
+/// Kart classico: ruote, telaio estruso, muso, alettone, pilota con casco.
+#[allow(clippy::too_many_arguments)]
+fn body<S: Surface>(s: &mut S, pr: &dyn Fn(f32, f32, f32) -> (f32, f32, f32), wheels: [(f32, f32); 4], hw: f32, hl: f32, cr: f32, sr: f32, k: f32, col: [u32; 4]) {
+    // Ruote dietro al telaio (le più lontane prima).
     let mut order = [0usize, 1, 2, 3];
     order.sort_by(|&a, &b| {
         let da = pr(wheels[a].0, wheels[a].1, 0.0).2;
@@ -197,85 +257,69 @@ fn kart<S: Surface>(s: &mut S, c: &Car, cam: f32, x: f32, y: f32, k: f32, col: [
     for &i in &order[2..] {
         wheel(s, i);
     }
-    // Turbo: fiamma dallo scarico.
-    if c.boost > 0 {
-        let (ex, ey, _) = pr(0.0, -hl - 0.12, 0.16);
-        let fl = 0.7 + 0.3 * ((frame % 4) as f32 / 3.0);
-        ell(s, ex, ey, k * 0.12 * fl, k * 0.09 * fl, 0xFF7A1A, 230);
-        ell(s, ex, ey, k * 0.06 * fl, k * 0.05 * fl, 0xFFF2A0, 255);
-    }
-    // Derapata: scintille alle ruote dietro, colore secondo la carica.
-    if c.drift != 0 {
-        let sc = if c.charge > 110 {
-            0xFF8A2A
-        } else if c.charge > 50 {
-            0x5AB4FF
-        } else {
-            0xFFE070
-        };
-        for i in 2..4 {
-            let (wx, wy, _) = pr(wheels[i].0, wheels[i].1 - 0.1, 0.02);
-            for j in 0..3 {
-                let a = (frame + j * 5) as f32 * 0.9 + i as f32;
-                ell(s, wx + cos(a) * k * 0.08, wy - (j as f32) * k * 0.04, k * 0.03, k * 0.03, sc, 230);
-            }
-        }
-    }
-    if c.shield > 0 {
-        let a = if c.shield < 120 && frame % 8 < 4 { 40 } else { 80 };
-        ell(s, x, y - lift - k * 0.3, k * 0.55, k * 0.45, 0x7FE8FF, a);
-        let mut p = Path::new();
-        p.ellipse(x, y - lift - k * 0.3, k * 0.55, k * 0.45, false);
-        let mut o = Path::new();
-        p.stroke_into(&mut o, (k * 0.03).max(1.0));
-        o.fill(s, 0xCFF8FF, 200);
-    }
-    if c.spin > 0 {
-        for j in 0..3 {
-            let a = frame as f32 * 0.3 + j as f32 * TAU / 3.0;
-            ell(s, x + cos(a) * k * 0.3, y - lift - k * 0.75 + sin(a) * k * 0.08, k * 0.05, k * 0.05, 0xFFE070, 255);
-        }
-    }
 }
 
-/// Scatola degli oggetti: cubo che gira sospeso, con il punto di domanda.
+/// Lanterna degli oggetti: lampioncino di carta vermiglio sospeso che dondola, con coperchio
+/// e fondo d'inchiostro, un alone e un tratto di pennello che gira al centro.
 fn item_box<S: Surface>(s: &mut S, x: f32, y: f32, k: f32, frame: u32) {
-    ell(s, x, y, k * 0.25, k * 0.08, 0x000000, 80);
-    let cy = y - k * (0.45 + 0.05 * sin(frame as f32 * 0.08));
-    let a = frame as f32 * 0.05;
-    let r = k * 0.26;
-    let pts: Vec<(f32, f32)> = (0..4).map(|i| {
-        let t = a + i as f32 * TAU / 4.0;
-        (x + cos(t) * r * 1.2, cy + sin(t) * r * 0.5)
-    }).collect();
-    let hue = [0xFF5A7A, 0xFFC93C, 0x5AD08A, 0x5AB4FF][(frame / 20 % 4) as usize];
-    // Facce: corpo, poi il coperchio in alto.
-    let mut body = Path::new();
-    body.round_rect(x - r, cy - r * 0.7, r * 2.0, r * 1.7, r * 0.25, false);
-    body.fill(s, hue, 200);
-    let top: Vec<(f32, f32)> = pts.iter().map(|&(px, py)| (px, py - r * 0.7)).collect();
-    poly(s, &top, lt(hue, 50), 230);
-    let size = (r * 1.2) as i32;
-    if size >= 6 {
-        let tw = art::text_w(size, "?");
-        art::text(s, x as i32 - tw / 2, (cy - r * 0.35) as i32, size, "?", 0xFFFFFF);
+    ell(s, x, y, k * 0.22, k * 0.07, 0x000000, 80);
+    let t = frame as f32 * 0.06;
+    let (cx, cy) = (x + sin(t) * k * 0.04, y - k * (0.5 + 0.04 * sin(t * 1.3)));
+    let r = k * 0.24;
+    ell(s, cx, cy, r * 1.6, r * 1.5, 0xFFD27A, 50);
+    ell(s, cx, cy, r * 1.05, r * 0.95, 0x2A1E22, 255);
+    ell(s, cx, cy, r * 0.95, r * 0.86, 0xE2452F, 255);
+    ell(s, cx - r * 0.3, cy - r * 0.3, r * 0.35, r * 0.25, 0xFF9A7A, 200);
+    let mut p = Path::new();
+    p.round_rect(cx - r * 0.55, cy - r * 1.05, r * 1.1, r * 0.28, r * 0.1, false);
+    p.round_rect(cx - r * 0.55, cy + r * 0.78, r * 1.1, r * 0.28, r * 0.1, false);
+    p.fill(s, 0x2A1E22, 255);
+    if r > 5.0 {
+        let a = frame as f32 * 0.08;
+        let mut q = Path::new();
+        q.ellipse(cx, cy, r * 0.42, r * 0.42, false);
+        let mut o = Path::new();
+        q.stroke_into(&mut o, (r * 0.12).max(1.0));
+        o.fill(s, 0xFFF4D8, 230);
+        ell(s, cx + cos(a) * r * 0.42, cy + sin(a) * r * 0.42, r * 0.12, r * 0.12, 0xFFF4D8, 255);
     }
 }
 
+/// Macchia d'inchiostro a terra: pozza viola scuro con schizzi.
 fn oil<S: Surface>(s: &mut S, x: f32, y: f32, k: f32) {
-    ell(s, x, y, k * 0.42, k * 0.14, 0x14121A, 230);
-    ell(s, x - k * 0.12, y - k * 0.02, k * 0.13, k * 0.04, 0x6A5AC8, 150);
-    ell(s, x + k * 0.1, y + k * 0.03, k * 0.08, k * 0.025, 0x5AB4C8, 130);
+    ell(s, x, y, k * 0.4, k * 0.13, 0x2E2045, 235);
+    for (dx, dy, r) in [(-0.42f32, -0.04f32, 0.07f32), (0.38, 0.05, 0.06), (0.1, -0.12, 0.05), (-0.2, 0.1, 0.04)] {
+        ell(s, x + dx * k, y + dy * k, r * k, r * k * 0.4, 0x2E2045, 235);
+    }
+    ell(s, x - k * 0.1, y - k * 0.03, k * 0.12, k * 0.035, 0xD23C8C, 150);
 }
 
+/// Gru di carta in volo: due ali bianche piegate che battono, collo e becco.
 fn rocket<S: Surface>(s: &mut S, x: f32, y: f32, k: f32, frame: u32) {
-    let cy = y - k * 0.3;
+    let cy = y - k * 0.35;
     ell(s, x, y, k * 0.2, k * 0.06, 0x000000, 90);
-    ell(s, x, cy, k * 0.16, k * 0.16, 0xD83A3A, 255);
-    ell(s, x, cy, k * 0.1, k * 0.1, 0xF2F2F2, 255);
-    ell(s, x, cy, k * 0.05, k * 0.05, 0xD83A3A, 255);
-    let f = 0.7 + 0.3 * ((frame % 3) as f32 / 2.0);
-    ell(s, x, cy + k * 0.2, k * 0.07 * f, k * 0.1 * f, 0xFFB03A, 220);
+    let f = sin(frame as f32 * 0.5) * k * 0.12;
+    poly(s, &[(x, cy), (x - k * 0.32, cy - k * 0.1 - f), (x - k * 0.08, cy + k * 0.06)], 0xD9DEEA, 255);
+    poly(s, &[(x, cy), (x + k * 0.32, cy - k * 0.1 - f), (x + k * 0.08, cy + k * 0.06)], 0xD9DEEA, 255);
+    poly(s, &[(x - k * 0.06, cy + k * 0.05), (x, cy - k * 0.12), (x + k * 0.06, cy + k * 0.05), (x, cy + k * 0.1)], 0xFBFBF4, 255);
+    poly(s, &[(x, cy - k * 0.1), (x + k * 0.05, cy - k * 0.24), (x + k * 0.02, cy - k * 0.08)], 0xFBFBF4, 255);
+    ell(s, x + k * 0.05, cy - k * 0.24, k * 0.025, k * 0.025, 0xE2452F, 255);
+}
+
+/// Ombrello di carta aperto visto di sbieco: cupola, stecche d'inchiostro, manico.
+fn umbrella<S: Surface>(s: &mut S, x: f32, y: f32, r: f32, a: u8) {
+    let mut p = Path::new();
+    p.ellipse(x, y + r * 0.1, r, r * 0.42, false);
+    p.fill(s, 0xEBB92A, a);
+    p.clear();
+    p.ellipse(x, y + r * 0.02, r * 0.75, r * 0.3, false);
+    p.fill(s, 0xF6E4A0, a);
+    for i in 0..5 {
+        let dx = (i as f32 - 2.0) * r * 0.4;
+        poly(s, &[(x, y - r * 0.3), (x + dx - r * 0.03, y + r * 0.42), (x + dx + r * 0.03, y + r * 0.42)], 0x2A2533, a);
+    }
+    ell(s, x, y - r * 0.3, r * 0.08, r * 0.06, 0x2A2533, a);
+    poly(s, &[(x - r * 0.025, y + r * 0.4), (x + r * 0.025, y + r * 0.4), (x + r * 0.025, y + r * 0.9), (x - r * 0.025, y + r * 0.9)], 0x2A2533, a);
 }
 
 // ---------------------------------------------------------------- cielo
@@ -483,35 +527,25 @@ fn center<S: Surface>(s: &mut S, w: i32, y: i32, size: i32, txt: &str, rgb: u32)
 fn icon<S: Surface>(s: &mut S, it: Power, x: f32, y: f32, r: f32) {
     match it {
         Power::Scintilla => {
-            let pts: Vec<(f32, f32)> = (0..10)
-                .map(|i| {
-                    let a = i as f32 * TAU / 10.0;
-                    let rr = if i % 2 == 0 { r } else { r * 0.42 };
-                    (x + sin(a) * rr, y - cos(a) * rr)
-                })
-                .collect();
-            poly(s, &pts, 0xFFD84A, 255);
-            ell(s, x, y, r * 0.25, r * 0.25, 0xFFFFFF, 255);
+            // Raffica: tre tratti di vento a pennello.
+            for (i, w) in [0.9f32, 1.2, 0.7].iter().enumerate() {
+                let yy = y + (i as f32 - 1.0) * r * 0.5;
+                let x0 = x - r * 0.7 + i as f32 * r * 0.15;
+                let mut p = Path::new();
+                p.round_rect(x0, yy - r * 0.1, r * w, r * 0.2, r * 0.1, false);
+                p.fill(s, 0xF7F0E1, 255);
+                ell(s, x0 + r * w, yy - r * 0.15, r * 0.16, r * 0.16, 0xF7F0E1, 255);
+            }
         }
         Power::Olio => {
-            poly(s, &[(x, y - r), (x + r * 0.6, y + r * 0.2), (x - r * 0.6, y + r * 0.2)], 0x2A2438, 255);
-            ell(s, x, y + r * 0.25, r * 0.62, r * 0.62, 0x2A2438, 255);
-            ell(s, x - r * 0.2, y + r * 0.1, r * 0.15, r * 0.25, 0x8A7AE0, 200);
+            ell(s, x, y + r * 0.1, r * 0.62, r * 0.55, 0x2E2045, 255);
+            for (dx, dy, rr) in [(-0.7f32, -0.45f32, 0.16f32), (0.65, -0.3, 0.13), (0.5, 0.65, 0.12)] {
+                ell(s, x + dx * r, y + dy * r, rr * r, rr * r, 0x2E2045, 255);
+            }
+            ell(s, x - r * 0.2, y - r * 0.05, r * 0.16, r * 0.12, 0xD23C8C, 220);
         }
-        Power::Razzo => {
-            let mut p = Path::new();
-            p.round_rect(x - r * 0.28, y - r * 0.6, r * 0.56, r * 1.2, r * 0.2, false);
-            p.fill(s, 0xD83A3A, 255);
-            poly(s, &[(x - r * 0.28, y - r * 0.55), (x, y - r * 1.0), (x + r * 0.28, y - r * 0.55)], 0xF2F2F2, 255);
-            poly(s, &[(x - r * 0.28, y + r * 0.2), (x - r * 0.6, y + r * 0.7), (x - r * 0.28, y + r * 0.6)], 0x8A1A1A, 255);
-            poly(s, &[(x + r * 0.28, y + r * 0.2), (x + r * 0.6, y + r * 0.7), (x + r * 0.28, y + r * 0.6)], 0x8A1A1A, 255);
-            ell(s, x, y + r * 0.8, r * 0.18, r * 0.25, 0xFFB03A, 255);
-        }
-        Power::Scudo => {
-            ell(s, x, y, r, r, 0x7FE8FF, 120);
-            ell(s, x, y, r * 0.75, r * 0.75, 0x7FE8FF, 120);
-            ell(s, x - r * 0.3, y - r * 0.35, r * 0.2, r * 0.12, 0xFFFFFF, 220);
-        }
+        Power::Razzo => rocket(s, x, y + r * 0.6, r * 2.4, 4),
+        Power::Scudo => umbrella(s, x, y - r * 0.3, r * 0.95, 255),
     }
 }
 
@@ -561,7 +595,15 @@ fn row<S: Surface>(s: &mut S, g: &Play, r: &Race, e: usize, pos: usize, x: i32, 
     }
     let ps = format!("{pos}°");
     art::text_shadow(s, x, y, size, &ps, place_color(pos));
-    art::portrait(s, &g.proj, &kd.look, x + size * 2, y - size / 6, size * 5 / 4);
+    // Le mascotte sorridono sul podio e si rattristano in fondo.
+    let mood = match pos {
+        1..=3 => mascots::Umore::Felice,
+        p if p == r.entrants.len() => mascots::Umore::Triste,
+        _ => mascots::Umore::Normale,
+    };
+    if !mascots::portrait(s, &g.proj, &kd.look, mood, x + size * 2, y - size / 6, size * 5 / 4) {
+        art::portrait(s, &g.proj, &kd.look, x + size * 2, y - size / 6, size * 5 / 4);
+    }
     art::text_shadow(s, x + size * 4, y, size, &kd.name, if e == 0 { GOLD } else { INK });
     let vw = art::text_w(size, val);
     art::text_shadow(s, x + bw - vw, y, size, val, INK);
@@ -599,7 +641,12 @@ fn standings<S: Surface>(s: &mut S, g: &Play, r: &Race, w: i32, h: i32) {
     let o = r.standings();
     let (x, mut y, bw) = table_box(s, w, h, o.len(), size);
     let title = if r.round + 1 >= r.tracks.len() { format!("{}: classifica finale", r.title) } else { format!("{}: classifica dopo {} {}", r.title, r.round + 1, if r.round == 0 { "gara" } else { "gare" }) };
-    art::text_shadow(s, x, y, size * 5 / 4, &title, GOLD);
+    // Titolo rimpicciolito se non sta nel riquadro.
+    let mut ts = size * 5 / 4;
+    while ts > size * 3 / 4 && art::text_w(ts, &title) > bw {
+        ts -= 1;
+    }
+    art::text_shadow(s, x, y, ts, &title, GOLD);
     y += size * 2;
     for (i, &e) in o.iter().enumerate() {
         row(s, g, r, e, i + 1, x, y, bw, size, &format!("{} {}", r.points[e], if r.points[e] == 1 { "punto" } else { "punti" }));

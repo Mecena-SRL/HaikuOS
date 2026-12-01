@@ -1,16 +1,6 @@
 game "Turbo Valle" start=valle:10,8 battle=turni gold=0 party=tu intro=intro style=16bit
 
-# Aspetti dei piloti (tuta, casco, pelle)
-look rocco base=guardia color=#c0392b,#2b2b2b,#e3b890
-look lilla base=bambino color=#9b59b6,#f4f4f4,#f6d2b0
-look gigi base=ladro color=#e67e22,#1f3d7a,#d9a77f
-look nora base=eroina color=#16a085,#f2c230,#f1c9a0
-look baffo base=mercante color=#8e5a2b,#c0c0c0,#d9a77f
-look pina base=chierico color=#f1c40f,#e74c3c,#f1c9a0
-look ugo base=contadino color=#27ae60,#ecf0f1,#d9a77f
-look mira base=mago color=#2e86c1,#f4f4f4,#ebc29b
-look vera base=re color=#34495e,#f2c230,#f1c9a0
-
+# Piloti: le mascotte di HaikuOS (aspetti preset, disegno in mascots.rs, posa da kart in corsa).
 class pilota "Pilota" hp=10 mp=0 atk=1 def=1 mag=1 spd=5
 
 # Suoni (motore audio: synth.rs)
@@ -53,30 +43,55 @@ song vittoria "Podio" bpm=120 loop=no
   track triangle vol=10 "C3 . G2 . C3 . E3 . G3 . E3 . C3 - - - - - - -"
 end
 
-# Piloti
-actor tu "Tu" class=pilota look=eroe
+# Il cast (nome e aspetto servono anche ai ritratti dei dialoghi: say "Origa:arrabbiato" ...)
+actor tu "Fudino" class=pilota look=fudino
+  ruolo "Protagonista: pilota esordiente, scrive un haiku a ogni traguardo."
 end
-actor vera "Vera" look=vera
-  ruolo "Direttrice di gara del paddock di Turbo Valle."
+actor furu "Furu" look=furu
+  ruolo "Direttore di gara del paddock: sventola la bandiera e dorme tra una gara e l'altra."
+end
+actor lumi "Lumi" look=lumi
+  ruolo "Fa luce sul traguardo e tiene l'albo d'oro."
+end
+actor origa "Origa" look=origa
+  ruolo "Rivale: piega le curve al millimetro."
+end
+actor sgorbio "Re Sgorbio" look=sgorbio
+  ruolo "Il kart più pesante della valle: dove passa lascia macchie."
+end
+actor tsubi "Tsubi" look=tsubi
+  ruolo "Velocissima sul dritto, distratta in curva."
+end
+actor bento "Bento" look=bento
+  ruolo "Calcola ogni traiettoria."
+end
+actor ginka "Ginka" look=ginka
+  ruolo "Guida pulita, non sorpassa mai scorrettamente."
+end
+actor kaki "Nonna Kaki" look=kaki
+  ruolo "Corre da prima che la valle avesse un nome."
+end
+actor tanpo "Tanpo" look=tanpo
+  ruolo "Leggerissimo: scatta come un seme nel vento."
 end
 
 doc valle "Turbo Valle" kind=lore
-  Una valle di colline, spiagge e vulcani spenti (quasi) dove ogni estate si corre
-  la stagione dei kart. Otto piloti, due coppe da quattro piste: la Coppa Girasole
-  e la Coppa Cometa. Chi sale sul podio di entrambe entra nell'albo d'oro.
+  Una valle di colline, spiagge e vulcani spenti (quasi) dove ogni estate le mascotte del Foglio
+  corrono la stagione dei kart. Otto piloti, due coppe da quattro piste: la Coppa Pennello
+  e la Coppa Lanterna. Chi sale sul podio di entrambe entra nell'albo d'oro di Lumi.
 end
 
-# Corse
-kart rocco "Rocco Bullone" speed=8 accel=3 grip=5 weight=9 look=rocco color=#c0392b
-kart lilla "Lilla Svelta" speed=5 accel=9 grip=7 weight=2 look=lilla color=#9b59b6
-kart gigi "Gigi Turbina" speed=9 accel=4 grip=3 weight=6 look=gigi color=#e67e22
-kart nora "Nora Brina" speed=7 accel=6 grip=6 weight=5 look=nora color=#16a085
-kart baffo "Baffo Ruggine" speed=8 accel=4 grip=4 weight=8 look=baffo color=#8e5a2b
-kart pina "Pina Scintilla" speed=6 accel=7 grip=8 weight=3 look=pina color=#f1c40f
-kart ugo "Ugo Pistone" speed=7 accel=5 grip=7 weight=6 look=ugo color=#27ae60
-kart mira "Mira Cometa" speed=7 accel=7 grip=5 weight=4 look=mira color=#2e86c1
-cup girasole "Coppa Girasole" tracks=prato,spiaggia,canyon,castello
-cup cometa "Coppa Cometa" tracks=ghiaccio,citta,molo,cratere
+# Corse (il colore del kart è quello della mascotte)
+kart fudino "Fudino" speed=7 accel=6 grip=6 weight=5 look=fudino color=#e2452f
+kart origa "Origa" speed=6 accel=7 grip=8 weight=3 look=origa color=#4a4fb0
+kart tsubi "Tsubi" speed=9 accel=4 grip=3 weight=6 look=tsubi color=#ff6a4d
+kart sgorbio "Re Sgorbio" speed=8 accel=3 grip=5 weight=9 look=sgorbio color=#d23c8c
+kart bento "Bento" speed=7 accel=5 grip=7 weight=6 look=bento color=#c8323c
+kart ginka "Ginka" speed=7 accel=7 grip=5 weight=4 look=ginka color=#2e6b57
+kart kaki "Nonna Kaki" speed=8 accel=4 grip=4 weight=8 look=kaki color=#8a6bb4
+kart tanpo "Tanpo" speed=5 accel=9 grip=7 weight=2 look=tanpo color=#7cc453
+cup pennello "Coppa Pennello" tracks=prato,spiaggia,canyon,castello
+cup lanterna "Coppa Lanterna" tracks=ghiaccio,citta,molo,cratere
 
 map valle "Paddock di Turbo Valle" kind=citta music=tema
   |TTTTTTTTTTTTTTTTTTTTTT
@@ -93,73 +108,85 @@ map valle "Paddock di Turbo Valle" kind=citta music=tema
   |T....eaaaaaaaaaaae...T
   |T..f...............f.T
   |TTTTTTTTTTTTTTTTTTTTTT
-  npc 10 5 look=vera name="Vera" event=vera id=vera
+  npc 10 5 look=furu name="Furu" event=direttore id=furu
   sign 4 4 event=albo
-  npc 6 6 look=rocco name="Rocco" event=rocco
-  npc 14 6 look=lilla name="Lilla" event=lilla
-  npc 7 8 look=gigi name="Gigi" event=gigi
-  npc 16 8 look=nora name="Nora" event=nora
-  npc 6 10 look=baffo name="Baffo" event=baffo
-  npc 15 10 look=pina name="Pina" event=pina
-  npc 9 11 look=ugo name="Ugo" event=ugo
-  npc 12 11 look=mira name="Mira" event=mira
+  npc 5 5 look=lumi name="Lumi" event=lumi
+  npc 6 6 look=origa name="Origa" event=origa
+  npc 14 6 look=sgorbio name="Re Sgorbio" event=sgorbio
+  npc 7 8 look=tsubi name="Tsubi" event=tsubi
+  npc 16 8 look=bento name="Bento" event=bento
+  npc 6 10 look=kaki name="Nonna Kaki" event=kaki
+  npc 15 10 look=ginka name="Ginka" event=ginka
+  npc 12 11 look=tanpo name="Tanpo" event=tanpo
 end
 
-event vera
+event direttore
   play iscrizione
 end
 event albo
   say "" "Albo d'oro di Turbo Valle."
-  if sw girasole_ok
-    say "" "Coppa Girasole: il tuo nome è inciso sul podio."
+  if sw pennello_ok
+    say "" "Coppa Pennello: il tuo nome è scritto a pennello sul podio."
   else
-    say "" "Coppa Girasole: ancora da conquistare."
+    say "" "Coppa Pennello: ancora da conquistare."
   end
-  if sw cometa_ok
-    say "" "Coppa Cometa: il tuo nome brilla tra le stelle."
+  if sw lanterna_ok
+    say "" "Coppa Lanterna: il tuo nome brilla in una lanterna."
   else
-    say "" "Coppa Cometa: ancora da conquistare."
+    say "" "Coppa Lanterna: ancora da conquistare."
   end
 end
-event rocco
-  say Rocco "Peso tanto, accelero piano, ma chi mi tocca vola fuori pista."
+event lumi
+  if sw pennello_ok
+    say "Lumi:felice" "Ho appeso il tuo nome nell'albo d'oro! Brilla più di me."
+  else
+    say Lumi "Io tengo l'albo d'oro e faccio luce sul traguardo. Ci penso io: faccio luce!"
+  end
 end
-event lilla
-  say Lilla "Sono piccola e scatto come una molla. Nelle curve strette vi saluto!"
+event origa
+  if sw pennello_ok
+    say "Origa:arrabbiato" "Una piega in meno e avresti perso. La prossima coppa è mia."
+  else
+    say Origa "Curve strette, traiettorie precise. Una piega in meno e vinco io."
+  end
 end
-event gigi
-  say Gigi "Velocità massima, aderenza minima. Sul rettilineo nessuno mi prende."
+event sgorbio
+  say "Re Sgorbio:arrabbiato" "Peso tanto, accelero piano, ma chi mi tocca finisce macchiato!"
+  say "Re Sgorbio" "Tutto ciò che è scritto si può macchiare... anche il tuo tempo sul giro."
 end
-event nora
-  say Nora "Equilibrio in tutto. E una Scintilla tenuta per l'ultimo rettilineo."
+event tsubi
+  say "Tsubi:felice" "Velocità massima, aderenza minima. Già arrivata! ...Dove dovevo andare?"
 end
-event baffo
-  say Baffo "Il mio kart ha più ruggine che vernice, ma corre come nel '78."
+event bento
+  say Bento "Analisi completata: al Molo del Faro c'è un salto sull'acqua. Prendilo a tutta, o si nuota."
 end
-event pina
-  say Pina "Derapata lunga, mini-turbo arancione. Te lo insegno gratis: freno mentre sterzi!"
+event kaki
+  say "Nonna Kaki" "Il mio kart ha più ruggine che vernice, ma corre come quando ero un caco acerbo."
+  say "Nonna Kaki:felice" "Mangia, che sei tutto carta! E frena mentre sterzi: derapata lunga, slancio gratis."
 end
-event ugo
-  say Ugo "Al Molo del Faro c'è un salto sull'acqua. Prendilo a tutta, o si nuota."
+event ginka
+  say Ginka "Alla Notte delle Lanterne non ci sono bordi. Guarda le luci, ma non troppo."
 end
-event mira
-  say Mira "Il Cratere Stellato non ha bordi. Guarda le stelle, ma non troppo."
+event tanpo
+  say "Tanpo:felice" "Fuuu..."
+  say "" "Tanpo perde un seme dall'emozione. Sembra augurarti buona fortuna."
 end
 
 cutscene intro
   fade out
-  say "" "Turbo Valle. Otto piloti, due coppe, nessuna voglia di frenare."
+  say "" "Turbo Valle. Otto mascotte, due coppe, nessuna voglia di frenare."
   fade in
-  say Vera "Benvenuto al paddock! Sono Vera, la direttrice di gara."
-  say Vera "Frecce: sterzi. Ok o Su: acceleri. Annulla o Giù: freni."
-  say Vera "Freno mentre sterzi forte: derapata. Tienila e lasciala per il mini-turbo, blu e poi arancione!"
-  say Vera "Le scatole danno oggetti: Scintilla, Trappola d'olio, Razzo e Scudo. Si usano con Menu."
-  say Vera "Sali sul podio di tutte e due le coppe e finisci nell'albo d'oro."
+  say "Furu:felice" "Plof. Benvenuto al paddock, Fudino! Sono Furu, il direttore di gara."
+  say Furu "Frecce: sterzi. Ok o Su: acceleri. Annulla o Giù: freni."
+  say Furu "Freno mentre sterzi forte: derapata. Tienila e lasciala per lo slancio: verde bambù, poi vermiglio!"
+  say Furu "Le lanterne in pista danno oggetti: Raffica, Macchia d'inchiostro, Gru di carta e Ombrello. Si usano con Menu."
+  say "Origa:arrabbiato" "Il novellino? Una piega in meno e lo doppio al primo giro."
+  say "Lumi:felice" "Sali sul podio di tutte e due le coppe e scrivo il tuo nome nell'albo d'oro!"
   play iscrizione
 end
 
 cutscene iscrizione
-  ask "Chi guida?" "Rocco Bullone" "Lilla Svelta" "Gigi Turbina" "Nora Brina" "Baffo Ruggine" "Pina Scintilla" "Ugo Pistone" "Mira Cometa"
+  ask "Chi guida?" "Fudino" "Origa" "Tsubi" "Re Sgorbio" "Bento" "Ginka" "Nonna Kaki" "Tanpo"
   if choice 0
     var pilota = 1
   end
@@ -184,7 +211,7 @@ cutscene iscrizione
   if choice 7
     var pilota = 8
   end
-  ask "Cilindrata?" "50cc: tranquilla" "100cc: sportiva" "150cc: da campioni"
+  ask "Che vento tira?" "Brezza: tranquilla" "Vento: sportiva" "Tempesta: da campioni"
   if choice 0
     var difficolta = 1
   end
@@ -195,8 +222,8 @@ cutscene iscrizione
     var difficolta = 3
   end
   var coppa = 0
-  if sw girasole_ok
-    ask "Quale coppa?" "Coppa Cometa" "Coppa Girasole" "Non ancora"
+  if sw pennello_ok
+    ask "Quale coppa?" "Coppa Lanterna" "Coppa Pennello" "Non ancora"
     if choice 0
       var coppa = 2
     end
@@ -204,7 +231,7 @@ cutscene iscrizione
       var coppa = 1
     end
   else
-    ask "Quale coppa?" "Coppa Girasole" "Coppa Cometa" "Non ancora"
+    ask "Quale coppa?" "Coppa Pennello" "Coppa Lanterna" "Non ancora"
     if choice 0
       var coppa = 1
     end
@@ -213,44 +240,46 @@ cutscene iscrizione
     end
   end
   if var coppa == 1
-    say Vera "Coppa Girasole: Prato Ventoso, Spiaggia Corallina, Gola Rossa e Castello di Brace. Motori!"
+    say Furu "Coppa Pennello: Prato Ventoso, Spiaggia Corallina, Gola Rossa e Fornace dei Vasai. Motori!"
     music stop
-    race girasole
+    race pennello
     if var posizione <= 3
-      set girasole_ok on
+      set pennello_ok on
       music vittoria
       if var posizione == 1
-        say Vera "Primo posto nella Coppa Girasole! Il trofeo d'oro è tuo."
+        say "Furu:felice" "Primo posto nella Coppa Pennello! Plof: il trofeo d'oro è tuo."
       else
-        say Vera "Sul podio della Coppa Girasole! Bella guida."
+        say "Furu:felice" "Sul podio della Coppa Pennello! Bella guida."
       end
+      say "Origa:arrabbiato" "Hmpf. Una piega in meno e avresti perso."
     else
-      say Vera "Fuori dal podio, stavolta. Parla con me quando vuoi riprovare."
+      say "Furu:triste" "Fuori dal podio, stavolta. Ascolta il silenzio, poi parla con me quando vuoi riprovare."
     end
     music tema
   end
   if var coppa == 2
-    say Vera "Coppa Cometa: Lago Ghiacciato, Città di Neon, Molo del Faro e Cratere Stellato. Occhio ai bordi!"
+    say Furu "Coppa Lanterna: Lago Ghiacciato, Città di Neon, Molo del Faro e Notte delle Lanterne. Occhio ai bordi!"
     music stop
-    race cometa
+    race lanterna
     if var posizione <= 3
-      set cometa_ok on
+      set lanterna_ok on
       music vittoria
       if var posizione == 1
-        say Vera "Primo posto nella Coppa Cometa! Hai acceso le stelle."
+        say "Lumi:felice" "Primo posto nella Coppa Lanterna! Hai acceso tutte le lanterne."
       else
-        say Vera "Sul podio della Coppa Cometa! Che rimonta."
+        say "Lumi:felice" "Sul podio della Coppa Lanterna! Che rimonta."
       end
+      say "Re Sgorbio:arrabbiato" "Non è finita! Macchierò ogni traguardo di questa valle!"
     else
-      say Vera "Fuori dal podio, stavolta. Parla con me quando vuoi riprovare."
+      say "Furu:triste" "Fuori dal podio, stavolta. Parla con me quando vuoi riprovare."
     end
     music tema
   end
   if var coppa == 0
-    say Vera "Fai un giro nel paddock: quando sei pronto, parla con me."
+    say Furu "Fai un giro nel paddock: quando sei pronto, parla con me."
   end
-  if sw girasole_ok
-    if sw cometa_ok
+  if sw pennello_ok
+    if sw lanterna_ok
       play finale
     end
   end
@@ -259,7 +288,9 @@ end
 cutscene finale
   music vittoria
   shake 20
-  say Vera "Due coppe, due podi. Il tuo nome entra nell'albo d'oro di Turbo Valle!"
+  say "Furu:felice" "Due coppe, due podi. Il tuo nome entra nell'albo d'oro di Turbo Valle!"
+  say "Origa:felice" "Va bene, hai vinto tu. Ti stringo la zampa: la prossima stagione però si ripiega tutto."
+  say "Fudino:felice" "Ruote nella polvere / un pennello sul traguardo / la valle applaude."
   say "" "Grazie per aver corso a Turbo Valle."
   win
 end
@@ -536,7 +567,7 @@ track canyon "Gola Rossa" map=canyon laps=3 music=corsa_b sky=tramonto
   check 10 42
   check 13 45
 end
-map castello "Castello di Brace" kind=regione parent=valle view=mode7
+map castello "Fornace dei Vasai" kind=regione parent=valle view=mode7
   |cccccccccccccccccccccccccccccccccccccccccccccccccccccc
   |cccc#ccccccccccccccccccccccccccccccccccccccccccccccccc
   |cccccccccccccccccccccccccccccccccccccccccccccccccccccc
@@ -587,7 +618,7 @@ map castello "Castello di Brace" kind=regione parent=valle view=mode7
   |cccccccccccccccccccccccccccccccccccccccccccccccccccccc
   |cccccccccccccccccc##cccccccccccccccccccccccccccccccccc
 end
-track castello "Castello di Brace" map=castello laps=3 music=corsa_b sky=tramonto
+track castello "Fornace dei Vasai" map=castello laps=3 music=corsa_b sky=tramonto
   start 14 42 dir=99
   check 17 42
   check 21 42
@@ -906,7 +937,7 @@ track molo "Molo del Faro" map=molo laps=3 music=corsa_a sky=tramonto
   check 13 36
   check 16 39
 end
-map cratere "Cratere Stellato" kind=regione parent=valle view=mode7
+map cratere "Notte delle Lanterne" kind=regione parent=valle view=mode7
   |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
   |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
   |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
@@ -970,7 +1001,7 @@ map cratere "Cratere Stellato" kind=regione parent=valle view=mode7
   |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
   |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 end
-track cratere "Cratere Stellato" map=cratere laps=3 music=notte sky=notte
+track cratere "Notte delle Lanterne" map=cratere laps=3 music=notte sky=notte
   start 26 54 dir=99
   check 29 55
   check 33 55

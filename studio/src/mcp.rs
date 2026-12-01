@@ -567,7 +567,7 @@ cup ID "Name" tracks=T1,T2,T3,T4     points per race 15,12,10,8,6,4,2,1
 Command `race CUP|TRACK` runs it from an event/cutscene; when it ends the event continues with
   var posizione = final place (1 = winner) and var punti = points (cup), e.g. `if var posizione == 1`.
   Set before it: `var pilota = N` (1-based index of the kart the player drives, default 1) and
-  `var difficolta = 1|2|3` (50/100/150cc, default 2). The other karts are the AI rivals (up to 8 cars).
+  `var difficolta = 1|2|3` (1 = easy, 2 = normal, 3 = hard; default 2). The other karts are the AI rivals (up to 8 cars).
 Track map: view=mode7, draw the circuit with race tiles, put `start` on the finish line (template `pista`).
   a asfalto (road)  F traguardo (finish line)  > turbo (booster)  J rampa (jump: water/void after it)
   ? scatola (item box)  i ghiaccio (slippery)  e cordolo (kerb)  B barriera (wall, bounces)
