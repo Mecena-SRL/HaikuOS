@@ -3,6 +3,7 @@
 //! Ogni registro `R(i)` è `TEMP[i].x`; `TEMP[regs]` è d'appoggio. Le costanti vanno in `IMM`,
 //! quattro per riga; `IMM[0]` = (larghezza del blocco, 31, 0, 0). I parametri sono `CONST[0]`.
 //! Scorrimenti: il conteggio è mascherato a 31 come nell'interprete (GLSL non lo definisce oltre).
+//! Divisione per zero: l'interprete dà `!0`, la GPU non lo garantisce (i programmi la evitano).
 
 use crate::{Error, Op, Program, BUFS, PARAMS};
 
@@ -152,6 +153,12 @@ pub fn emit<const N: usize>(p: &Program<N>, out: &mut [u8]) -> Result<usize, Err
             }
             Op::Lt(d, a, b) => w.op("USLT", r(d), &[r(a), r(b)])?,
             Op::Ge(d, a, b) => w.op("USGE", r(d), &[r(a), r(b)])?,
+            Op::Div(d, a, b) => w.op("UDIV", r(d), &[r(a), r(b)])?,
+            Op::IDiv(d, a, b) => w.op("IDIV", r(d), &[r(a), r(b)])?,
+            Op::ILt(d, a, b) => w.op("ISLT", r(d), &[r(a), r(b)])?,
+            Op::IGe(d, a, b) => w.op("ISGE", r(d), &[r(a), r(b)])?,
+            Op::IMin(d, a, b) => w.op("IMIN", r(d), &[r(a), r(b)])?,
+            Op::IMax(d, a, b) => w.op("IMAX", r(d), &[r(a), r(b)])?,
             Op::Load(d, b, a) => {
                 w.s("LOAD ")?;
                 w.t(r(d), false)?;

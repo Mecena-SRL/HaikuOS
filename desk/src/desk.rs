@@ -226,6 +226,7 @@ pub struct Desk {
     snap_preview: Option<Rect>,
     desk_sel: Option<Id>,
     wall: Option<(i32, i32, i32, Bitmap)>,
+    wall_gen: Option<WallGen>,
     scene: Vec<u32>,
     scene_ok: bool,
     cursor_drawn: Rect,
@@ -344,6 +345,7 @@ impl Desk {
             snap_preview: None,
             desk_sel: None,
             wall: None,
+            wall_gen: None,
             scene: Vec::new(),
             scene_ok: false,
             cursor_drawn: Rect::default(),
@@ -3106,6 +3108,14 @@ impl Desk {
 
     // ================================================================ disegno
 
+    /// Generatore esterno dello sfondo dinamico (per esempio la GPU): riceve `w`, `h`, l'ora in
+    /// sedicesimi e i pixel da riempire. Deve dare gli stessi pixel di `art::wallpaper`.
+    pub fn set_wall_gen(&mut self, gen: Option<WallGen>) {
+        self.wall_gen = gen;
+        self.wall = None;
+        self.scene_ok = false;
+    }
+
     fn wallpaper(&mut self) -> &Bitmap {
         let hour16 = match self.cfg.wallpaper {
             Wallpaper::Dynamic => (self.time.hour * 16 + self.time.min * 16 / 60) as i32,
@@ -3115,7 +3125,15 @@ impl Desk {
         let key = hour16 / 8; // si rigenera ogni mezz'ora
         let stale = !matches!(&self.wall, Some((w, h, k, _)) if *w == self.dw && *h == self.dh && *k == key);
         if stale {
-            let b = if hour16 < 0 { Bitmap::new(self.dw, self.dh, if self.th.dark { 0xFF1C2433 } else { 0xFF5D7FA6 }) } else { crate::art::wallpaper(self.dw, self.dh, hour16) };
+            let b = if hour16 < 0 {
+                Bitmap::new(self.dw, self.dh, if self.th.dark { 0xFF1C2433 } else { 0xFF5D7FA6 })
+            } else if let Some(gen) = self.wall_gen {
+                let mut b = Bitmap::new(self.dw, self.dh, 0);
+                gen(self.dw, self.dh, hour16, &mut b.px);
+                b
+            } else {
+                crate::art::wallpaper(self.dw, self.dh, hour16)
+            };
             self.wall = Some((self.dw, self.dh, key, b));
         }
         &self.wall.as_ref().unwrap().3
@@ -4561,6 +4579,9 @@ impl Desk {
         self.scene_ok
     }
 }
+
+/// Generatore dello sfondo: (larghezza, altezza, ora in sedicesimi, pixel).
+pub type WallGen = fn(i32, i32, i32, &mut [u32]);
 
 /// Categorie del menu delle applicazioni.
 const LAUNCHER_CATS: [(&str, Sym); 6] = [("Preferiti", Sym::Star), ("Tutte le applicazioni", Sym::Grid), ("Multimedia", Sym::Film), ("Ufficio", Sym::Doc), ("Sistema", Sym::Sliders), ("Posizioni", Sym::Folder)];

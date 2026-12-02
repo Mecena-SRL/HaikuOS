@@ -12,6 +12,7 @@ use core::ptr::{read_volatile, write_volatile};
 use haiku_fusion::{unit_value, Backend, DevClass, DeviceSpec, FromDevice, Measure, ToDevice};
 use haiku_mk::{Error as MkError, Kind, Manifest, Microkernel, Queue as MkQueue, Stats, Status};
 use haiku_virtio::gpu::{self, Cmd, Rect};
+use haiku_desk::art_gpu;
 use haiku_gpu::{kernels, tgsi, Program};
 use haiku_virtio::virgl::Stream;
 use haiku_virtio::{common as cc, negotiate, status as st, Caps, Error, Mem, Queue, Seg};
@@ -92,7 +93,7 @@ impl Regs {
     }
 }
 
-/// Memoria del contesto 3D: flusso di comandi (16 KB) e buffer dei risultati (64 KB).
+/// Memoria del contesto 3D: flusso di comandi (64 KB) e buffer dei risultati (64 KB).
 struct Three {
     stream: Dma,
     out: Dma,
@@ -104,6 +105,11 @@ const CTX: u32 = 1;
 const OUT: u32 = 3;
 const OUT_BYTES: u32 = 64 * 1024;
 const SHADER: u32 = 1;
+/// Shader dello sfondo e risorsa temporanea dei suoi pixel.
+const WALL: u32 = 2;
+const WALL_RES: u32 = 4;
+/// Attesa massima per un lancio di calcolo lungo (lo sfondo intero).
+const WAIT_LONG_US: u64 = 10_000_000;
 /// Fili al massimo per lancio: uno slot da 8 byte ciascuno nel buffer dei risultati.
 const MAX_THREADS: u64 = (OUT_BYTES / 8) as u64;
 
@@ -127,6 +133,8 @@ pub struct Gpu {
     screen: Option<(u32, u32)>,
     running: bool,
     stats: Stats,
+    /// Attesa massima del gruppo in volo.
+    wait_us: u64,
 }
 
 static mut GPU: Option<Gpu> = None;
@@ -220,6 +228,7 @@ impl Gpu {
             screen: None,
             running: true,
             stats: Stats::default(),
+            wait_us: WAIT_US,
         };
         g.run(&[Cmd::DisplayInfo])?;
         let (s, d) = gpu::first_display(g.reply(0)).ok_or(Error::Reply(gpu::OK_DISPLAY_INFO))?;
@@ -242,7 +251,7 @@ impl Gpu {
 
     /// Contesto virgl, buffer dei risultati e shader di calcolo (compilato una volta sola).
     fn init_3d(&mut self) -> Result<(), Error> {
-        let t = Three { stream: Dma::new(2).ok_or(Error::QueueSize)?, out: Dma::new(4).ok_or(Error::QueueSize)? };
+        let t = Three { stream: Dma::new(4).ok_or(Error::QueueSize)?, out: Dma::new(4).ok_or(Error::QueueSize)? };
         let out = t.out.phys;
         self.three = Some(t);
         self.run(&[
@@ -251,23 +260,74 @@ impl Gpu {
             Cmd::Attach { id: OUT, addr: out, len: OUT_BYTES },
             Cmd::CtxAttach { ctx: CTX, id: OUT },
         ])?;
-        // Lo shader è scritto nella lingua GPU nostra (`haiku_gpu`) e tradotto in TGSI qui, all'avvio.
+        // Gli shader sono scritti nella lingua GPU nostra (`haiku_gpu`) e tradotti in TGSI qui, all'avvio.
+        let mut text = alloc::vec![0u8; 60 * 1024];
         let mut p = Program::<128>::new();
         p.block = SUM_BLOCK;
         kernels::splitmix_sum(&mut p);
-        let mut text = alloc::vec![0u8; 8192];
-        let len = tgsi::emit(&p, &mut text).map_err(|_| Error::Full)?;
+        self.compile(SHADER, &p, &mut text)?;
+        let mut p = alloc::boxed::Box::new(Program::<{ art_gpu::OPS }>::new());
+        art_gpu::program(&mut p);
+        self.compile(WALL, &p, &mut text)
+    }
+
+    fn compile<const N: usize>(&mut self, handle: u32, p: &Program<N>, text: &mut [u8]) -> Result<(), Error> {
+        let len = tgsi::emit(p, text).map_err(|_| Error::Full)?;
         let text = core::str::from_utf8(&text[..len]).map_err(|_| Error::Full)?;
         let mut s = self.stream();
-        let n = s.compute_shader(SHADER, text).and_then(|s| s.bind_shader(SHADER)).ok_or(Error::Full)?.bytes();
+        let n = s.compute_shader(handle, text).ok_or(Error::Full)?.bytes();
         self.run(&[Cmd::Submit { ctx: CTX, bytes: n }])
+    }
+
+    /// Sfondo dinamico calcolato dalla GPU, scritto direttamente nei pixel `px` (`w`×`h`):
+    /// una risorsa temporanea appoggiata su `px`, lanci da al massimo 65535 blocchi, copia indietro.
+    fn wallpaper(&mut self, w: i32, h: i32, hour16: i32, px: &mut [u32]) -> Result<(), Error> {
+        let n = (w as u64) * (h as u64);
+        let bytes = n * 4;
+        let addr = px.as_ptr() as u64;
+        if self.three.is_none() || px.len() as u64 != n || bytes > u32::MAX as u64 || !mapped(addr, bytes) {
+            return Err(Error::NoCaps);
+        }
+        let bytes = bytes as u32;
+        self.run(&[
+            Cmd::Buffer3d { id: WALL_RES, bytes },
+            Cmd::Attach { id: WALL_RES, addr, len: bytes },
+            Cmd::CtxAttach { ctx: CTX, id: WALL_RES },
+        ])?;
+        let r = self.wall_launch(w, h, hour16, bytes, n);
+        self.wait_us = WAIT_US;
+        let u = self.run(&[Cmd::Unref { id: WALL_RES }]);
+        r.and(u)
+    }
+
+    fn wall_launch(&mut self, w: i32, h: i32, hour16: i32, bytes: u32, n: u64) -> Result<(), Error> {
+        let mut c = art_gpu::params(w, h, hour16);
+        let per = 65535 * art_gpu::BLOCK as u64;
+        let mut base = 0u64;
+        self.wait_us = WAIT_LONG_US;
+        while base < n {
+            c[art_gpu::P_BASE as usize] = base as u32;
+            let blocks = (n - base).min(per).div_ceil(art_gpu::BLOCK as u64) as u32;
+            let mut s = self.stream();
+            let len = s
+                .bind_shader(WALL)
+                .and_then(|s| s.constants(&c))
+                .and_then(|s| s.shader_buffer(0, WALL_RES, 0, bytes))
+                .and_then(|s| s.launch([art_gpu::BLOCK, 1, 1], [blocks, 1, 1]))
+                .and_then(|s| s.barrier())
+                .ok_or(Error::Full)?
+                .bytes();
+            self.run(&[Cmd::Submit { ctx: CTX, bytes: len }])?;
+            base += per;
+        }
+        self.run(&[Cmd::FromHost3d { ctx: CTX, id: WALL_RES, bytes }])
     }
 
     /// Scrittore sul flusso di comandi 3D (vuoto).
     fn stream(&mut self) -> Stream<'static> {
         let t = self.three.as_ref().map_or(0, |t| t.stream.phys as usize);
-        // SAFETY: 16 KB presi all'avvio, usati solo dal driver; senza 3D il flusso è vuoto.
-        let words = if t == 0 { &mut [][..] } else { unsafe { core::slice::from_raw_parts_mut(t as *mut u32, 4096) } };
+        // SAFETY: 64 KB presi all'avvio, usati solo dal driver; senza 3D il flusso è vuoto.
+        let words = if t == 0 { &mut [][..] } else { unsafe { core::slice::from_raw_parts_mut(t as *mut u32, 16384) } };
         Stream::new(words)
     }
 
@@ -289,7 +349,8 @@ impl Gpu {
             let c = [seed as u32, (seed >> 32) as u32, u as u32, k as u32, chunk_end as u32, 0, 0, 0];
             let mut s = self.stream();
             let len = s
-                .constants(&c)
+                .bind_shader(SHADER)
+                .and_then(|s| s.constants(&c))
                 .and_then(|s| s.shader_buffer(0, OUT, 0, bytes))
                 .and_then(|s| s.launch([SUM_BLOCK, 1, 1], [blocks, 1, 1]))
                 .and_then(|s| s.barrier())
@@ -348,7 +409,7 @@ impl Gpu {
             return Ok(());
         }
         let mut left = self.npend - self.got;
-        let end = timer::now_us() + WAIT_US;
+        let end = timer::now_us() + self.wait_us;
         while left > 0 {
             match self.q.pop(&Phys)? {
                 Some(_) => {
@@ -731,6 +792,52 @@ impl Backend for CpuDev {
 fn us(ns: u64) {
     put_dec((ns / 1000) as u32);
     puts(" us");
+}
+
+/// Generatore dello sfondo per la scrivania (`haiku_desk::desk::WallGen`): con il 3D virgl lo
+/// calcola la GPU, altrimenti la CPU. Scrive nel log chi l'ha fatto e in quanto tempo.
+pub fn wallpaper(w: i32, h: i32, hour16: i32, px: &mut [u32]) {
+    let t0 = timer::now_ns();
+    let mut on_gpu = false;
+    if let Some(g) = gpu().filter(|g| g.three.is_some()) {
+        match g.wallpaper(w, h, hour16, px) {
+            Ok(()) => on_gpu = true,
+            Err(e) => {
+                fail("sfondo", e);
+                g.three = None; // niente più 3D: lo sfondo torna alla CPU
+            }
+        }
+    }
+    if !on_gpu {
+        px.copy_from_slice(&haiku_desk::art::wallpaper(w, h, hour16).px);
+    }
+    puts("[desk] sfondo ");
+    put_dec(w as u32);
+    puts("x");
+    put_dec(h as u32);
+    puts(if on_gpu { " calcolato dalla GPU in " } else { " calcolato dalla CPU in " });
+    us(timer::now_ns() - t0);
+    puts("\n");
+}
+
+/// Prova all'avvio: lo sfondo della GPU è uguale, pixel per pixel, a quello della CPU (giorno e notte).
+pub fn wallpaper_selftest() {
+    let Some(g) = gpu().filter(|g| g.three.is_some()) else { return };
+    let (w, h) = (160, 100);
+    let mut px = alloc::vec![0u32; (w * h) as usize];
+    let mut same = true;
+    for hour16 in [12 * 16, 2 * 16] {
+        if let Err(e) = g.wallpaper(w, h, hour16, &mut px) {
+            fail("sfondo", e);
+            g.three = None;
+            return;
+        }
+        same &= px == haiku_desk::art::wallpaper(w, h, hour16).px;
+    }
+    puts(if same { "[gpu] sfondo 160x100: uguale alla CPU, giorno e notte\n" } else { "[gpu] sfondo 160x100: DIVERSO dalla CPU\n" });
+    if !same {
+        g.three = None;
+    }
 }
 
 /// Prova all'avvio. Con il 3D: la GPU calcola davvero, poi fusion divide un lavoro tra GPU e

@@ -14,7 +14,7 @@ pub mod kernels;
 pub mod tgsi;
 
 /// Registri per programma.
-pub const REGS: usize = 96;
+pub const REGS: usize = 255;
 /// Buffer per programma.
 pub const BUFS: usize = 4;
 /// Parametri (costanti del lancio) per programma.
@@ -49,6 +49,16 @@ pub enum Op {
     Shr(R, R, R),
     Lt(R, R, R),
     Ge(R, R, R),
+    /// Divisione senza segno; per zero dà `!0`.
+    Div(R, R, R),
+    /// Divisione con segno (troncata verso zero); per zero dà `!0`.
+    IDiv(R, R, R),
+    /// Confronti con segno.
+    ILt(R, R, R),
+    IGe(R, R, R),
+    /// Minimo e massimo con segno.
+    IMin(R, R, R),
+    IMax(R, R, R),
     Load(R, u8, R),
     Store(u8, R, R),
     Loop,
@@ -78,6 +88,7 @@ pub struct Program<const N: usize> {
     ops: [Op; N],
     len: usize,
     regs: u8,
+    top: u8,
     /// Fili per blocco.
     pub block: u32,
     bad: bool,
@@ -91,16 +102,25 @@ impl<const N: usize> Default for Program<N> {
 
 impl<const N: usize> Program<N> {
     pub const fn new() -> Self {
-        Program { ops: [Op::Loop; N], len: 0, regs: 0, block: 64, bad: false }
+        Program { ops: [Op::Loop; N], len: 0, regs: 0, top: 0, block: 64, bad: false }
     }
 
     pub fn ops(&self) -> &[Op] {
         &self.ops[..self.len]
     }
 
-    /// Registri usati.
+    /// Registri usati (il massimo, contando quelli riusati).
     pub fn regs(&self) -> usize {
-        self.regs as usize
+        self.top as usize
+    }
+
+    /// Segno per riusare i registri: dopo `release(m)` quelli creati dopo `mark` tornano liberi.
+    /// Un valore che serve dopo va copiato con `set` in un registro creato prima del segno.
+    pub fn mark(&self) -> u8 {
+        self.regs
+    }
+    pub fn release(&mut self, m: u8) {
+        self.regs = m.min(self.regs);
     }
 
     fn push(&mut self, op: Op) {
@@ -120,6 +140,7 @@ impl<const N: usize> Program<N> {
             return R(0);
         }
         self.regs += 1;
+        self.top = self.top.max(self.regs);
         R(self.regs - 1)
     }
 
@@ -173,6 +194,24 @@ impl<const N: usize> Program<N> {
     }
     pub fn ge(&mut self, a: R, b: R) -> R {
         self.op1(|d| Op::Ge(d, a, b))
+    }
+    pub fn div(&mut self, a: R, b: R) -> R {
+        self.op1(|d| Op::Div(d, a, b))
+    }
+    pub fn idiv(&mut self, a: R, b: R) -> R {
+        self.op1(|d| Op::IDiv(d, a, b))
+    }
+    pub fn ilt(&mut self, a: R, b: R) -> R {
+        self.op1(|d| Op::ILt(d, a, b))
+    }
+    pub fn ige(&mut self, a: R, b: R) -> R {
+        self.op1(|d| Op::IGe(d, a, b))
+    }
+    pub fn imin(&mut self, a: R, b: R) -> R {
+        self.op1(|d| Op::IMin(d, a, b))
+    }
+    pub fn imax(&mut self, a: R, b: R) -> R {
+        self.op1(|d| Op::IMax(d, a, b))
     }
     pub fn load(&mut self, buf: u8, addr: R) -> R {
         self.op1(|d| Op::Load(d, buf, addr))

@@ -68,6 +68,8 @@ Misurato in QEMU (TCG; l'host fa girare la GPU con Mesa llvmpipe su 4 core), 4 1
 
 Somma sempre corretta. Fusion divide in base alle misure e di solito batte entrambi; una volta su tre è stata più lenta della GPU da sola (la sonda ha stimato male). In un avvio il TSC è stato tarato a 8,4 GHz sotto il carico di OpenGL: quei tempi sono scartati. **Da verificare** con una GPU vera: llvmpipe è una GPU emulata sulla CPU dell'host.
 
+Con il 3D la GPU calcola anche lo **sfondo della scrivania** (2560×1600 in 0,10 s invece di 2,2–3,0 s della CPU emulata, pixel uguali): vedi [gpu-api.md](gpu-api.md) §5.
+
 Senza 3D (`virtio-gpu-pci`) la GPU non calcola: fusion le dà solo lavori di riempimento e copia di risorse 2D, la somma la fa la CPU.
 
 ## 5. Pari al driver ufficiale?
@@ -99,7 +101,7 @@ Per le GPU vere (Intel, AMD, NVIDIA) "pari al driver installato" vuol dire 3D, s
 ## 7. Prossimi passi (**da verificare**)
 
 - **API nostra** in Rust: la lingua dei programmi c'è ([gpu-api.md](gpu-api.md)); mancano dispositivi, buffer, immagini e code con fence.
-- **Compositore sulla GPU:** riempimenti, copie e fusioni delle superfici con comandi virgl (CLEAR_TEXTURE, BLIT, RESOURCE_COPY_REGION) invece della CPU.
+- **Compositore sulla GPU:** lo sfondo è fatto; restano vetro smerigliato, ombre, riempimenti, copie e fusioni.
 - **venus (Vulkan):** QEMU 8.2 non lo offre; serve un QEMU più recente.
 - **APIC e MSI-X:** interrupt al posto del polling (tocca il lavoro SMP).
 
@@ -112,4 +114,4 @@ cd virtio && cargo test
 cd x86 && ./scripts/build.sh && ./scripts/test-virtio-gpu.sh
 ```
 
-Lo script fa quattro avvii. Tre a 512 MB sulla scrivania vettoriale: VGA più virtio-gpu (driver attivo, misure, fusion, schermata dell'host), solo VGA (ripiego su VBE, fotogrammi per il confronto), solo virtio-gpu (scrivania senza VBE). Il quarto usa il 3D virgl: calcolo sulla GPU e fusion GPU + CPU. Dura circa 6 minuti in TCG.
+Lo script fa quattro avvii. Tre a 512 MB sulla scrivania vettoriale: VGA più virtio-gpu (driver attivo, misure, fusion, schermata dell'host), solo VGA (ripiego su VBE, fotogrammi per il confronto), solo virtio-gpu (scrivania senza VBE). Il quarto (512 MB) usa il 3D virgl: calcolo sulla GPU, fusion GPU + CPU, sfondo della scrivania calcolato dalla GPU. Dura circa 6 minuti in TCG.

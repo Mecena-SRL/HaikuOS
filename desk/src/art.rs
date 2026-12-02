@@ -74,9 +74,20 @@ fn sky_at(hour16: i32) -> (u32, u32, u32) {
     (lerpc(a.1, b.1, t), lerpc(a.2, b.2, t), lerpc(a.3, b.3, t))
 }
 
-/// Sfondo dinamico: cielo dell'ora, sole o luna, quattro file di colline con prospettiva aerea.
-pub fn wallpaper(w: i32, h: i32, hour16: i32) -> Bitmap {
-    let mut b = Bitmap::new(w, h, 0);
+/// Parti dello sfondo che dipendono solo dall'ora: colori, sole o luna (posizione e raggio).
+#[derive(Clone, Copy, Debug)]
+pub struct WallSetup {
+    pub top: u32,
+    pub horizon: u32,
+    pub hill: u32,
+    pub day: bool,
+    pub sx: i32,
+    pub sy: i32,
+    pub sr: i32,
+    pub sun_col: u32,
+}
+
+pub fn wall_setup(w: i32, h: i32, hour16: i32) -> WallSetup {
     let (top, horizon, hill) = sky_at(hour16);
     let day = (6 * 16..20 * 16).contains(&hour16.rem_euclid(384));
     // Sole: arco da est a ovest tra le 6 e le 20; luna altrimenti.
@@ -85,6 +96,14 @@ pub fn wallpaper(w: i32, h: i32, hour16: i32) -> Bitmap {
     let sy = h * 62 / 100 - (sin1024(arc.clamp(0, 1024) / 2) * h * 40 / 100) / 1024;
     let sr = (h / 22).max(3);
     let sun_col = if day { 0xFFF1C9 } else { 0xE8ECF7 };
+    WallSetup { top, horizon, hill, day, sx, sy, sr, sun_col }
+}
+
+/// Sfondo dinamico: cielo dell'ora, sole o luna, quattro file di colline con prospettiva aerea.
+/// Lo stesso calcolo, nella lingua GPU, è in `art_gpu` (deve restare uguale pixel per pixel).
+pub fn wallpaper(w: i32, h: i32, hour16: i32) -> Bitmap {
+    let mut b = Bitmap::new(w, h, 0);
+    let WallSetup { top, horizon, hill, day, sx, sy, sr, sun_col } = wall_setup(w, h, hour16);
     let layers = 4;
     for y in 0..h {
         let v = y * 1024 / h;

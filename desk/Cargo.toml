@@ -8,6 +8,7 @@ build = "build.rs"
 # barra, dock, spazi, app di sistema. no_std + alloc; testabile sull'host.
 [dependencies]
 haiku-gui = { path = "../gui", features = ["wide-font"] }
+haiku-gpu = { path = "../hgpu" }
 
 [workspace]
 

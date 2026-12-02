@@ -10,9 +10,9 @@
 
 ## 2. La lingua
 
-- Registri a 32 bit (`R`), al massimo 96 per programma. Ogni operazione crea un registro nuovo. `set` ricopia un valore (variabili che cambiano in un ciclo).
+- Registri a 32 bit (`R`), al massimo 255 per programma. Ogni operazione crea un registro nuovo. `set` ricopia un valore (variabili che cambiano in un ciclo). `mark`/`release` rendono di nuovo liberi i registri temporanei di un calcolo.
 - Interi senza segno a 32 bit, con avvolgimento. Confronti: `!0` vero, `0` falso.
-- Operazioni: `konst`, `param` (16 costanti del lancio), `gid` (indice globale del filo), `add`, `sub`, `mul`, `mul_hi`, `mad`, `and`, `or`, `xor`, `shl`, `shr` (conteggio mascherato a 31), `lt`, `ge`.
+- Operazioni: `konst`, `param` (16 costanti del lancio), `gid` (indice globale del filo), `add`, `sub`, `mul`, `mul_hi`, `mad`, `and`, `or`, `xor`, `shl`, `shr` (conteggio mascherato a 31), `lt`, `ge`. Con segno: `idiv`, `ilt`, `ige`, `imin`, `imax`. Divisione senza segno: `div`. La divisione per zero nell'interprete dà `!0`, sulla GPU non è definita: i programmi la evitano.
 - Memoria: 4 buffer, `load`/`store` a indirizzi in byte allineati a 4.
 - Controllo: `begin_loop`/`break_if`/`end_loop`, `begin_if`/`end_if`, annidamento fino a 8.
 - Fili per blocco: `block` (64 di base). Il lancio arrotonda i fili al blocco intero.
@@ -46,16 +46,36 @@ Regole: `no_std`, niente heap, dimensioni fisse. Il kernel traduce i programmi a
 - Sull'host, l'interprete dà le stesse somme di `haiku_fusion::unit_value` (test `splitmix_come_fusion`).
 - In QEMU con virgl, il driver traduce il programma all'avvio e la GPU dà la somma corretta (`x86/scripts/test-virtio-gpu.sh`, quarto avvio).
 
-## 5. Prossimi passi (**da verificare**)
+## 5. Secondo uso: lo sfondo della scrivania sulla GPU
+
+Profilo della scrivania (host, 2560×1600, due finestre aperte): lo **sfondo dinamico** è il 78% delle istruzioni del disegno, le finestre il 16% (vetro smerigliato e ombre). Lo sfondo si rigenera ogni mezz'ora e a ogni cambio di risoluzione.
+
+`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 750 operazioni, 132 registri, circa 38 KB di TGSI. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `vgpu::wallpaper`, che usa la GPU se c'è il 3D virgl, altrimenti la CPU.
+
+- I pixel sono **uguali** a quelli della CPU: test sull'host (5 misure, giorno e notte) e prova all'avvio in QEMU (160×100, giorno e notte).
+- La GPU scrive direttamente nei pixel dello sfondo: una risorsa temporanea appoggiata su quella memoria, lanci da al massimo 65 535 blocchi, una copia indietro.
+
+Misurato in QEMU (TCG; GPU dell'host = Mesa llvmpipe sulla CPU dell'host):
+
+| Sfondo 2560×1600 | Tempo |
+|---|---|
+| CPU (emulata) | 2,2–3,0 s |
+| GPU virgl | 0,10–0,11 s |
+
+Il primo fotogramma della scrivania scende da 3,1–4,2 s a 1,2 s. **Da verificare** con KVM e con una GPU vera: qui la CPU è emulata e la GPU è llvmpipe.
+
+## 6. Prossimi passi (**da verificare**)
 
 - Risorse dell'API: dispositivi, buffer, code con fence, sopra virtio-gpu e la CPU.
-- Più lavoro sulla GPU: compositore (riempimenti, copie, fusioni), poi calcolo generale (ordinamenti, compressione, ricerca).
+- Il resto del disegno della scrivania: vetro smerigliato e ombre delle finestre (il 16% che resta), poi riempimenti, copie e fusioni.
+- Calcolo generale: ordinamenti, compressione, ricerca.
 - Tipi nuovi nella lingua quando servono: virgola mobile a 32 bit, vettori.
 - Traduttore SPIR-V → lingua nostra, se servirà portare programmi esistenti.
 
-## 6. Come provarlo
+## 7. Come provarlo
 
 ```
 cd hgpu && cargo test
+cd desk && cargo test --lib art_gpu
 cd x86 && ./scripts/build.sh && ./scripts/test-virtio-gpu.sh
 ```
