@@ -36,7 +36,10 @@ mod imu;
 #[path = "../../sim/src/radio_fm.rs"]
 mod radio_fm;
 
+mod fb;
+
 use baseband::LinkBaseband;
+use haiku_strumenti::{Canale, Punto, Strumenti};
 use radio::{Radio, RadioError, State};
 use sim7600::{AtPort, Sim7600, Voce};
 
@@ -213,19 +216,45 @@ extern "C" fn kmain() -> ! {
     gpio_alt(3, 0b100); // SCL1
     Pl011::init();
 
+    let mut schermo = fb::Schermo::init(PERI);
+    log!("[schermo] {}", if schermo.is_some() { "480x800" } else { "assente" });
+    let mut st = Strumenti::new();
+
     // Sensori e radio: presenti solo sulla scheda vera (in QEMU l'I2C non c'è).
     let mut bus = bsc::Bsc::new(Mm(BSC1), CORE_HZ);
-    match imu::Icm20948::init(&mut bus, imu::ADDR) {
-        Ok(mut s) => match s.leggi(&mut bus) {
-            Ok(m) => log!("[imu] acc {:?} mg, gyro {:?} m°/s, verso {:?}", m.acc_mg, m.gyro_mdps, imu::verso(m.acc_mg)),
-            Err(e) => log!("[imu] lettura: {:?}", e),
-        },
-        Err(e) => log!("[imu] assente ({:?})", e),
-    }
-    match radio_fm::Si4735::accendi(&mut bus, radio_fm::ADDR, radio_fm::Banda::Fm) {
-        Ok(_) => log!("[fm] ricevitore acceso"),
-        Err(e) => log!("[fm] assente ({:?})", e),
-    }
+    let mut imu = match imu::Icm20948::init(&mut bus, imu::ADDR) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log!("[imu] assente ({:?})", e);
+            None
+        }
+    };
+    let mut fm = match radio_fm::Si4735::accendi(&mut bus, radio_fm::ADDR, radio_fm::Banda::Fm) {
+        Ok(mut r) => {
+            let mut l = [radio_fm::Stazione::default(); 16];
+            let n = r.scansione(&mut bus, &mut l).unwrap_or(0);
+            let mut c = [Canale::default(); 16];
+            for (d, s) in c.iter_mut().zip(&l[..n]) {
+                *d = Canale { freq: s.freq, rssi: s.rssi };
+            }
+            st.stazioni(&c[..n]);
+            if let Some(s) = l[..n].iter().max_by_key(|s| s.rssi) {
+                if let Ok(s) = r.sintonizza(&mut bus, s.freq) {
+                    (st.freq, st.rssi) = (s.freq, s.rssi);
+                }
+            }
+            st.radio_presente = true;
+            log!("[fm] {} stazioni", n);
+            Some(r)
+        }
+        Err(e) => {
+            log!("[fm] assente ({:?})", e);
+            None
+        }
+    };
+    let mut ruotata = false;
+    let mut ridisegna = true;
+    let mut t_sensori = 0;
 
     let mut radio = Radio::new(LinkBaseband::new(Sim7600::new(Pl011)));
     log!("[modem] accensione");
@@ -236,6 +265,39 @@ extern "C" fn kmain() -> ! {
     let mut azioni_fatte = false;
     let t0 = ms();
     loop {
+        // Sensori ogni 200 ms: bussola, verso dello schermo; nome RDS della stazione.
+        if ms() - t_sensori > 200 {
+            t_sensori = ms();
+            if let Some(Ok(m)) = imu.as_mut().map(|s| s.leggi(&mut bus)) {
+                st.acc = m.acc_mg;
+                st.mag = m.mag_dut;
+                let r = match imu::verso(m.acc_mg) {
+                    imu::Verso::OrizzontaleSinistra | imu::Verso::OrizzontaleDestra => true,
+                    imu::Verso::Verticale | imu::Verso::Capovolto => false,
+                    imu::Verso::Piatto => ruotata,
+                };
+                ridisegna |= r != ruotata || st.pagina == haiku_strumenti::Pagina::Bussola;
+                ruotata = r;
+            }
+            if let Some(r) = fm.as_mut() {
+                if r.leggi_rds(&mut bus).is_ok() {
+                    if let Some(n) = r.rds.nome() {
+                        ridisegna |= !st.nome_ok;
+                        st.nome.copy_from_slice(n);
+                        st.nome_ok = true;
+                    }
+                }
+            }
+        }
+        if ridisegna {
+            ridisegna = false;
+            if let Some(s) = schermo.as_mut() {
+                let (w, h) = if ruotata { (fb::H, fb::W) } else { (fb::W, fb::H) };
+                st.disegna(&mut s.tela(ruotata), w as i32, h as i32);
+                s.mostra(ruotata);
+                log!("[schermo] {:?}{}", st.pagina, if st.ultimo.is_some() { " con fix" } else { "" });
+            }
+        }
         radio.pump();
         if radio.state() != stato {
             stato = radio.state();
@@ -245,7 +307,10 @@ extern "C" fn kmain() -> ! {
         while let Some(v) = modem.poll_voce() {
             match v {
                 Voce::Squillo(n) => log!("[voce] squillo da {}", testo(n.as_bytes())),
-                Voce::InCorso => log!("[voce] in corso"),
+                Voce::InCorso => {
+                    log!("[voce] in corso");
+                    let _ = modem.audio(false, 4); // cuffie sul jack del modulo
+                }
                 Voce::Fine => log!("[voce] fine"),
                 Voce::SmsInviato => {
                     log!("[sms] inviato");
@@ -257,7 +322,11 @@ extern "C" fn kmain() -> ! {
                 Voce::Sms { da, testo: t } => log!("[sms] da {}: {}", testo(da.as_bytes()), testo(t.as_bytes())),
                 Voce::Dati => log!("[dati] connesso"),
                 Voce::DatiFallito => log!("[dati] fallito"),
-                Voce::Posizione(f) => log!("[gps] {} {} quota {:?} cm", f.lat_e7, f.lon_e7, f.quota_cm),
+                Voce::Posizione(f) => {
+                    log!("[gps] {} {} quota {:?} cm", f.lat_e7, f.lon_e7, f.quota_cm);
+                    st.posizione(Punto { lat_e7: f.lat_e7, lon_e7: f.lon_e7, quota_cm: f.quota_cm, velocita_cms: f.velocita_cms, sats: f.sats });
+                    ridisegna = st.pagina == haiku_strumenti::Pagina::Posizione;
+                }
                 Voce::Operatore { nome, codice, .. } => log!("[rete] {} {}", testo(nome.as_bytes()), testo(codice.as_bytes())),
             }
         }

@@ -50,4 +50,4 @@ while True:
             tx('\r\nOK\r\n'); tx('\r\nVOICE CALL: BEGIN\r\n', 0.3); tx('\r\nVOICE CALL: END: 000002\r\n', 0.5)
             threading.Thread(target=chiamata_in_arrivo, daemon=True).start()
         else:
-            tx('\r\nOK\r\n')
+            tx('\r\nOK\r\n')  # CSDVC, CLVL e altri

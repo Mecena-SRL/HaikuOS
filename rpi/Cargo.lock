@@ -11,6 +11,18 @@ name = "haiku-elfload"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-engine"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-gui"
+version = "0.1.0"
+dependencies = [
+ "haiku-engine",
+ "sysapps",
+]
+
+[[package]]
 name = "haiku-mk"
 version = "0.1.0"
 dependencies = [
@@ -22,5 +34,18 @@ dependencies = [
 name = "haiku-rpi"
 version = "0.1.0"
 dependencies = [
+ "haiku-gui",
  "haiku-mk",
+ "haiku-strumenti",
 ]
+
+[[package]]
+name = "haiku-strumenti"
+version = "0.1.0"
+dependencies = [
+ "haiku-gui",
+]
+
+[[package]]
+name = "sysapps"
+version = "0.1.0"
