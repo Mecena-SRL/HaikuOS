@@ -1,0 +1,32 @@
+# Modem SIM7600G-H (scheda Waveshare): documentazione di lavoro
+
+> Stato: scelta di Ivan (card, 2026-12-02). Scheda da acquistare da Ivan, non ancora in mano. Tutto ciò che non è letto dalla fonte ufficiale è **da verificare**.
+> Legato a [telefono-radio-sim.md](telefono-radio-sim.md) (regole: nessun AT grezzo fuori dal modulo) e a `sim/src/baseband.rs` (`Link` e frame).
+
+## 1. Cosa si sa (da verificare sulla scheda)
+
+| Voce | Valore | Fonte |
+|---|---|---|
+| Produttore scheda | Waveshare, HAT per Raspberry Pi, banda globale | waveshare.com (SIM7600G-H 4G HAT) |
+| Modem | SIMCom SIM7600G-H, LTE Cat-4, 4G/3G/2G, GNSS | Scheda Waveshare |
+| Collegamento | USB e UART (da confermare sulla scheda) | **da verificare** |
+| Comandi | AT (set proprietario del modem) | **da verificare** sul manuale SIMCom |
+| Firmware | Chiuso, di SIMCom. Non nel repo | Regola in `telefono-radio-sim.md` |
+| Prezzo | **da verificare** | — |
+
+## 2. Come lo colleghiamo
+
+- Il sistema **non** vede mai un comando AT. Il modulo parla AT solo dentro la corazza confinata (scelta da confermare con Ivan).
+- Dalla corazza entrano solo frame tipizzati (`sim/src/baseband.rs`): 2 byte, codice e argomento, da un `Link` (UART o USB).
+- Il `Link` reale del SIM7600 è da scrivere quando la scheda è in mano e il manuale è letto.
+
+## 3. Test
+
+- Host: il collegamento finto è in `sim/tests/telefono_modem.rs`. Nessun AT nei test host.
+- Collaudo: da fare sulla scheda, con uno script in `arm64/` o nel PC di Ivan. **Da verificare** con la scheda vera.
+
+## 4. Da verificare
+
+- Collegamento fisico (USB o UART) e alimentazione della scheda.
+- Set AT usato per accensione, registrazione e chiamata. Da leggere sul manuale.
+- Prezzo e disponibilità.
