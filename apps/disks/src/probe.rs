@@ -1,4 +1,5 @@
 //! Riconoscimento del contenuto di una partizione (come `blkid`) e lettura dell'occupazione.
+use crate::prelude::*;
 
 use crate::gpt::Part;
 use crate::sector::{self, Dev, PartDev, SECTOR, SPB};
@@ -74,8 +75,12 @@ fn trim(b: &[u8]) -> String {
     String::from_utf8_lossy(b).trim_end_matches([' ', '\0']).to_string()
 }
 
-pub fn part_dev(d: &Dev, p: &Part) -> PartDev {
-    PartDev { dev: d.clone(), start: p.first / SPB, blocks: p.sectors() / SPB }
+/// La partizione come dispositivo a blocchi (`None` se non è allineata a 4 KiB).
+pub fn part_dev(d: &Dev, p: &Part) -> Option<PartDev> {
+    if p.first % SPB != 0 || p.sectors() < SPB {
+        return None;
+    }
+    Some(PartDev { dev: d.clone(), start: p.first / SPB, blocks: p.sectors() / SPB })
 }
 
 /// Riconosce il file system dalle firme note nei primi 64 KiB.
@@ -136,8 +141,8 @@ pub fn probe(d: &Dev, p: &Part) -> Volume {
         }
         Fs::ExFat | Fs::Ntfs => {}
         Fs::Kintsugi => {
-            let pd = part_dev(d, p);
-            if let Ok(mut pool) = Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"dischi") {
+            let pool = part_dev(d, p).and_then(|pd| Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"dischi").ok());
+            if let Some(mut pool) = pool {
                 let (free, total) = pool.space();
                 v.used = Some(total - free);
                 let infos = pool.datasets();

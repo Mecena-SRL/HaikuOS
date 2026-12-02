@@ -1,6 +1,7 @@
 //! Tabella delle partizioni GUID (UEFI 2.10, cap. 5): lettura, scrittura, verifica e riparazione.
 //! MBR protettiva in LBA 0, intestazione primaria in LBA 1, 128 voci da 128 byte da LBA 2,
 //! copia di riserva (voci e intestazione) in fondo al disco. CRC32 su intestazione e voci.
+use crate::prelude::*;
 
 use crate::sector::{self, Dev, SECTOR};
 
@@ -27,7 +28,7 @@ impl Guid {
         }
         let mut raw = [0u8; 16];
         for i in 0..16 {
-            raw[i] = u8::from_str_radix(std::str::from_utf8(&h[2 * i..2 * i + 2]).ok()?, 16).ok()?;
+            raw[i] = u8::from_str_radix(core::str::from_utf8(&h[2 * i..2 * i + 2]).ok()?, 16).ok()?;
         }
         let mut g = raw;
         g[0..4].reverse();

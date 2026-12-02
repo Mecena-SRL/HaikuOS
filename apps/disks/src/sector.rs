@@ -1,9 +1,10 @@
 //! Accesso a settori da 512 byte sopra un dispositivo a blocchi da 4 KiB (`kintsugi::BlockDevice`).
 //! Le tabelle delle partizioni ragionano in settori; i dischi del sistema in blocchi.
+use crate::prelude::*;
 
 use kintsugi::{BlockDevice, BS};
-use std::cell::RefCell;
-use std::rc::Rc;
+use alloc::rc::Rc;
+use core::cell::RefCell;
 
 pub const SECTOR: u64 = 512;
 pub const SPB: u64 = BS as u64 / SECTOR;
@@ -50,40 +51,5 @@ pub fn flush(d: &Dev) -> Result<(), ()> {
     d.borrow_mut().flush().map_err(|_| ())
 }
 
-/// Vista di una partizione come dispositivo a blocchi: serve per formattare e montare Kintsugi
-/// dentro una partizione. Inizio e lunghezza in blocchi da 4 KiB (partizioni allineate a 1 MiB).
-pub struct PartDev {
-    pub dev: Dev,
-    pub start: u64,
-    pub blocks: u64,
-}
-
-impl BlockDevice for PartDev {
-    fn blocks(&self) -> u64 {
-        self.blocks
-    }
-    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), kintsugi::dev::DevError> {
-        if lba + (buf.len() / BS) as u64 > self.blocks {
-            return Err(kintsugi::dev::DevError);
-        }
-        self.dev.borrow_mut().read(self.start + lba, buf)
-    }
-    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), kintsugi::dev::DevError> {
-        if lba + (buf.len() / BS) as u64 > self.blocks {
-            return Err(kintsugi::dev::DevError);
-        }
-        self.dev.borrow_mut().write(self.start + lba, buf)
-    }
-    fn flush(&mut self) -> Result<(), kintsugi::dev::DevError> {
-        self.dev.borrow_mut().flush()
-    }
-    fn discard(&mut self, lba: u64, n: u64) -> Result<(), kintsugi::dev::DevError> {
-        if lba + n > self.blocks {
-            return Err(kintsugi::dev::DevError);
-        }
-        self.dev.borrow_mut().discard(self.start + lba, n)
-    }
-    fn rotational(&self) -> bool {
-        self.dev.borrow().rotational()
-    }
-}
+/// Una partizione vista come dispositivo a blocchi (per formattare e montare Kintsugi).
+pub use kintsugi::part::Slice as PartDev;

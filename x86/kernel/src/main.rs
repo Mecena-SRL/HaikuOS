@@ -7,6 +7,7 @@ extern crate alloc;
 mod console;
 mod chessmode;
 mod studiomode;
+mod diskmode;
 mod ata;
 mod fb;
 mod input;
@@ -188,6 +189,9 @@ pub extern "C" fn kmain() -> ! {
             // Haiku Studio a schermo intero (F6). Lo stato resta tra un'apertura e l'altra.
             let mut studio: Option<alloc::boxed::Box<studiomode::Studio>> = None;
             let mut studio_open = false;
+            // App Dischi a schermo intero (F7).
+            let mut disks: Option<alloc::boxed::Box<diskmode::Disks>> = None;
+            let mut disks_open = false;
             let mut pointer = input::Pointer::new(f.w, f.h);
             let mut clock = (u8::MAX, u8::MAX);
             let mut clock_tz = u8::MAX;
@@ -205,6 +209,13 @@ pub extern "C" fn kmain() -> ! {
                     dirty = true;
                 }
                 let polled = ps2.poll().and_then(|e| match (game.as_mut(), chess.as_mut(), cards.as_mut()) {
+                    (None, None, _) if disks_open => {
+                        if disks.as_mut().is_some_and(|d| d.input(e)) {
+                            disks_open = false;
+                            dirty = true;
+                        }
+                        None
+                    }
                     (None, None, _) if studio_open => {
                         if studio.as_mut().is_some_and(|s| s.input(e)) {
                             studio_open = false;
@@ -228,6 +239,14 @@ pub extern "C" fn kmain() -> ! {
                     _ => Some(e),
                 });
                 match polled {
+                    Some(input::Input::Disks) => {
+                        if game.is_none() && chess.is_none() && !cards_open && !studio_open {
+                            disks_open = true;
+                            // Si riapre ogni volta: dischi e partizioni riletti dal vero.
+                            kprintln!("[ok] dischi aperto");
+                            disks = Some(diskmode::Disks::new(f.w, f.h));
+                        }
+                    }
                     Some(input::Input::Studio) => {
                         if game.is_none() && chess.is_none() && !cards_open {
                             studio_open = true;
@@ -317,7 +336,9 @@ pub extern "C" fn kmain() -> ! {
                     if t > next_frame + FRAME_US as u64 {
                         next_frame = t + FRAME_US as u64; // in ritardo: riparte dal tick corrente
                     }
-                    if let (true, Some(st)) = (studio_open, studio.as_mut()) {
+                    if let (true, Some(d)) = (disks_open, disks.as_mut()) {
+                        d.frame(&f, shell.theme as usize);
+                    } else if let (true, Some(st)) = (studio_open, studio.as_mut()) {
                         st.frame(&f);
                     } else if let Some(c) = chess.as_mut() {
                         c.frame(&f);

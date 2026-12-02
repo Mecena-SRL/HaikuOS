@@ -1,6 +1,6 @@
 # Dischi: app per dischi, partizioni e volumi
 
-Stato: app completa sull'host, `apps/disks/` (crate `haiku-disks`), 11 test verdi. Non è ancora collegata alla scrivania del kernel: vedi «Collegamento al sistema». Data: 2026-12-01.
+Stato: `apps/disks/` (crate `haiku-disks`, `no_std` + `alloc`), 11 test verdi; nel kernel x86-64 si apre con **F7** sui dischi veri (IDE, AHCI, NVMe) del file system di sistema. Data: 2026-12-02.
 
 Prende il meglio di **Utility Disco** di Apple:
 - barra laterale dei dispositivi;
@@ -21,7 +21,9 @@ E il meglio di **GParted**:
 | Operazioni in coda (anteprima) | ![](../design/screens/disks/disks_queue_480x272.png) | ![](../design/screens/disks/disks_queue_1920x1080.png) |
 | Primo soccorso | ![](../design/screens/disks/disks_firstaid_480x272.png) | ![](../design/screens/disks/disks_firstaid_1920x1080.png) |
 
-Altre: `design/screens/disks/` (1280×800, conferma, chiavetta USB vergine). Si rigenerano con `cargo run --release --example preview -- <cartella>` in `apps/disks`.
+Nel kernel vero, in QEMU (disco SATA con GPT e pool di sistema, SSD NVMe): `design/screens/disks/disks_qemu_kernel_1920x1080.png`.
+
+Altre: `design/screens/disks/` (1280×800, conferma, chiavetta USB vergine). Le anteprime usano esattamente i colori del tema 0 del kernel. Si rigenerano con `cargo run --release --example preview -- <cartella>` in `apps/disks`.
 
 ## Cosa fa
 
@@ -82,16 +84,31 @@ Altre: `design/screens/disks/` (1280×800, conferma, chiavetta USB vergine). Si 
 - **Primo soccorso** dall'app su una GPT danneggiata.
 - **Disegno** di ogni stato e finestra a quattro risoluzioni.
 
-## Collegamento al sistema (prossimi passi)
+## Collegamento al sistema
 
-1. **Dischi veri nell'app:** i driver (`blkdev`, #402) e il pool di sistema dentro le partizioni sono collegati a Kintsugi (`kfs`). Resta da passare all'app la lista dei dischi (modello, bus, flag rotazionale) e le partizioni del pool di sistema come protette.
-2. **Scrivania:** voce «Dischi» nelle app di sistema del kernel, finestra con lo stesso `draw`. Il backend `Canvas` del kernel ha già `blend` e `rect_rounded`.
-3. **Volumi montati:** montaggio e smontaggio dei volumi Kintsugi e FAT32 nel file manager; espulsione sicura delle chiavette.
-4. **Pool su più dischi:** vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi.
-5. **Altri formati:** exFAT in scrittura, salute SMART (NVMe log page 02h, ATA SMART), immagini disco, clonazione.
+Fatto:
+
+- **Avvio:** F7 dalla scrivania apre Dischi a schermo intero, a piena risoluzione (`x86/kernel/src/diskmode.rs`). F7 o Esc chiude.
+- **Comandi:**
+  - mouse sui pulsanti, sulla mappa e sulla lista;
+  - frecce per le righe, Tab per cambiare disco;
+  - nelle finestre: Invio conferma, Esc annulla, frecce cambiano la taglia, tastiera per i nomi.
+- **Dischi:** sono gli stessi dispositivi del file system di sistema (`kfs::disks()`), condivisi e non copiati, con il modello da IDENTIFY e il bus.
+- **Protezioni del pool di sistema montato:**
+  - le sue partizioni sono protette: niente eliminazione, formattazione, cambio di tipo o ridimensionamento;
+  - lo stesso vale per il primo soccorso, perché un secondo montaggio dello stesso pool lo corromperebbe;
+  - un pool di sistema su disco intero blocca «Inizializza» su quel disco.
+
+Prossimi passi:
+
+1. Voce «Dischi» nel menu delle app e nella scrivania, oltre a F7.
+2. Volumi montati: montaggio e smontaggio dei volumi Kintsugi e FAT32 nel file manager; espulsione sicura delle chiavette.
+3. Pool su più dischi: vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi.
+4. Altri formati: exFAT in scrittura, salute SMART (NVMe log page 02h, ATA SMART), immagini disco, clonazione.
 
 ## Limiti
 
 - Ridimensiona solo Kintsugi. FAT32, NTFS, ext4 e gli altri si vedono e si possono eliminare o formattare, non ridimensionare.
 - Solo tabelle GPT: un disco MBR si vede come "non inizializzato" e si può solo inizializzare.
 - Un pool Kintsugi su più dischi non si ridimensiona da questa vista.
+- Il disco di avvio (IDE master) non compare: lo gestisce ancora il vecchio caricatore.

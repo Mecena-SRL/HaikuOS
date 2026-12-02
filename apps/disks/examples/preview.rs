@@ -50,14 +50,14 @@ impl BlockDevice for Sparse {
 
 const GB: u64 = 2048 * 1024;
 
+/// Tema 0 del kernel (`x86/kernel/src/fb.rs`, THEMES[0]): le schermate sono quelle vere.
 fn color(t: Tok) -> u32 {
     match t {
-        Tok::T0 => 0x1B_1F_2A,
-        Tok::T1 => 0x2A_31_40,
-        Tok::T2 => 0xF2_F2_F2,
-        Tok::T3 => 0x3A_5A_8C,
-        Tok::A(9) => 0xD4_AF_37, // oro kintsugi
-        Tok::A(k) => ACCENTS[k as usize],
+        Tok::T0 => 0x08_10_31,
+        Tok::T1 => 0xFF_FF_FF,
+        Tok::T2 => 0xFF_84_00,
+        Tok::T3 => 0x00_A5_FF,
+        Tok::A(k) => ACCENTS[k as usize % ACCENTS.len()],
     }
 }
 

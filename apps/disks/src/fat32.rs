@@ -1,6 +1,7 @@
 //! Formattazione FAT32 secondo la specifica Microsoft (fatgen103): cluster dimensionati sulla
 //! taglia del volume, FSInfo, copia del settore di avvio, etichetta. Per chiavette e schede SD
 //! da leggere anche su altri sistemi.
+use crate::prelude::*;
 
 use crate::gpt::Part;
 use crate::sector::{self, Dev, SECTOR};

@@ -10,6 +10,19 @@
 //! - `ops`: coda di operazioni, validazione e applicazione;
 //! - `app`, `layout`, `draw`: interfaccia vettoriale da 480×272 in su.
 
+#![no_std]
+
+extern crate alloc;
+
+/// Tipi di `alloc` usati ovunque (l'app gira anche nel kernel, senza `std`).
+pub(crate) mod prelude {
+    pub use alloc::boxed::Box;
+    pub use alloc::format;
+    pub use alloc::string::{String, ToString};
+    pub use alloc::vec;
+    pub use alloc::vec::Vec;
+}
+
 pub mod app;
 pub mod draw;
 pub mod fat32;

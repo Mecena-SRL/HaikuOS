@@ -19,6 +19,7 @@ haiku-ps2 = { path = "../../ps2" }
 kintsugi = { path = "../../kintsugi" }
 haiku-profile = { path = "../../profile" }
 haiku-blk = { path = "../../blk" }
+haiku-disks = { path = "../../apps/disks" }
 
 [features]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.

@@ -1,5 +1,6 @@
 //! Stato dell'app e azioni dell'utente. Nessun disegno qui: `layout` traduce clic e tasti in
 //! [`Action`], `draw` disegna lo stato. Tutto è testabile senza schermo.
+use crate::prelude::*;
 
 use crate::gpt::{Guid, Health, Kind, Table, ALIGN};
 use crate::ops::{self, Format, Op, View};
@@ -7,7 +8,7 @@ use crate::probe::Fs;
 use crate::sector::{Dev, SECTOR};
 use kintsugi::crypto::Rng;
 use kintsugi::{BlockDevice, Pool};
-use std::collections::BTreeSet;
+use alloc::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bus {
@@ -53,6 +54,12 @@ impl Disk {
     pub fn new(info: DiskInfo, dev: Dev, protected: BTreeSet<Guid>) -> Disk {
         let (view, health) = View::load(&dev, protected);
         Disk { info, dev, view, health, ops: Vec::new() }
+    }
+
+    /// Disco occupato per intero dal pool di sistema (senza tabella delle partizioni).
+    pub fn busy(mut self) -> Disk {
+        self.view.busy = true;
+        self
     }
     pub fn bytes(&self) -> u64 {
         self.view.sectors * SECTOR
@@ -317,7 +324,7 @@ impl App {
     }
 
     fn dialog_action(&mut self, a: Action) {
-        let mut dlg = std::mem::replace(&mut self.dialog, Dialog::None);
+        let mut dlg = core::mem::replace(&mut self.dialog, Dialog::None);
         let mut keep = true;
         match (&mut dlg, a) {
             (_, Action::Cancel) => keep = false,
@@ -393,11 +400,12 @@ impl App {
         let mut s = self.seed.clone();
         s.extend_from_slice(&self.rng.bytes::<16>());
         let Some(d) = self.disks.get_mut(self.disk) else { return };
-        let ops = std::mem::take(&mut d.ops);
+        let ops = core::mem::take(&mut d.ops);
         let n = ops.len();
         let res = ops::apply(&d.dev, &d.view, &ops, &s);
+        let busy = d.view.busy;
         let (view, health) = View::load(&d.dev, d.view.protected.clone());
-        d.view = view;
+        d.view = View { busy, ..view };
         d.health = health;
         match res {
             Ok(_) => self.info(if n == 1 { "1 operazione applicata".to_string() } else { format!("{n} operazioni applicate") }),
@@ -425,16 +433,27 @@ impl App {
             )),
             Err(_) => out.push("Nessuna tabella delle partizioni leggibile".into()),
         }
+        let busy = d.view.busy;
         let (view, health) = View::load(&d.dev, d.view.protected.clone());
-        d.view = view;
+        d.view = View { busy, ..view };
         d.health = health;
+        if busy {
+            out.push("Disco in uso per intero dal pool di sistema: verificato all'avvio".into());
+        }
         if let Some(t) = d.view.table.clone() {
             for p in &t.parts {
                 let v = &d.view.vols[&p.guid];
                 let label = if p.name.is_empty() { v.fs.name().to_string() } else { p.name.clone() };
+                if d.view.is_protected(p.guid) {
+                    out.push(format!("{label}: in uso dal sistema, verificato all'avvio"));
+                    continue;
+                }
                 match v.fs {
                     Fs::Kintsugi => {
-                        let pd = crate::probe::part_dev(&d.dev, p);
+                        let Some(pd) = crate::probe::part_dev(&d.dev, p) else {
+                            out.push(format!("{label}: partizione non allineata a 4 KiB"));
+                            continue;
+                        };
                         match Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"dischi") {
                             Ok(mut pool) => {
                                 let s = pool.scrub();

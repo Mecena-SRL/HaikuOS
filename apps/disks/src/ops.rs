@@ -2,13 +2,14 @@
 //! disco (`simulate`) e solo alla fine si applicano (`apply`), una alla volta e nell'ordine sicuro.
 //! Ogni operazione è prima validata: niente sovrapposizioni, allineamento a 1 MiB, partizioni
 //! di sistema protette, nessuna riduzione sotto lo spazio occupato.
+use crate::prelude::*;
 
 use crate::fat32;
 use crate::gpt::{Guid, Kind, Part, Table, ALIGN};
 use crate::probe::{self, Fs, Volume};
 use crate::sector::{self, Dev, SECTOR, SPB};
 use kintsugi::{BlockDevice, FsOpts, Pool};
-use std::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet};
 
 /// Taglia minima di una partizione: 8 MiB.
 pub const MIN_SECTORS: u64 = 8 * ALIGN;
@@ -104,7 +105,11 @@ pub struct View {
     pub sectors: u64,
     pub table: Option<Table>,
     pub vols: BTreeMap<Guid, Volume>,
+    /// Partizioni in uso dal sistema (pool di avvio montato): niente operazioni distruttive,
+    /// niente ridimensionamento né verifica da qui (il pool è già aperto dal sistema).
     pub protected: BTreeSet<Guid>,
+    /// Il disco intero è in uso dal sistema (pool senza tabella delle partizioni).
+    pub busy: bool,
 }
 
 impl View {
@@ -121,14 +126,14 @@ impl View {
                 vols.insert(p.guid, probe::probe(d, p));
             }
         }
-        (View { sectors, table, vols, protected }, health)
+        (View { sectors, table, vols, protected, busy: false }, health)
     }
 
     pub fn part(&self, g: Guid) -> Option<&Part> {
         self.table.as_ref()?.parts.iter().find(|p| p.guid == g)
     }
 
-    fn is_protected(&self, g: Guid) -> bool {
+    pub fn is_protected(&self, g: Guid) -> bool {
         self.protected.contains(&g) || self.part(g).map(|p| p.attrs & crate::gpt::ATTR_REQUIRED != 0).unwrap_or(false)
     }
 
@@ -193,6 +198,9 @@ pub fn step(v: &View, op: &Op) -> Result<View, OpError> {
     let mut n = v.clone();
     match op {
         Op::NewTable { disk_guid } => {
+            if v.busy {
+                return Err(OpError::Protected);
+            }
             if let Some(t) = &v.table {
                 if t.parts.iter().any(|p| v.is_protected(p.guid)) {
                     return Err(OpError::Protected);
@@ -243,10 +251,12 @@ pub fn step(v: &View, op: &Op) -> Result<View, OpError> {
             if *sectors > v.max_sectors(*guid).ok_or(OpError::NotFound)? {
                 return Err(OpError::Overlap);
             }
+            if v.is_protected(*guid) {
+                // Il pool di sistema è montato: un secondo montaggio per ridimensionarlo lo
+                // corromperebbe. Si ridimensiona dal sistema, non da qui.
+                return Err(OpError::Protected);
+            }
             if *sectors < p.sectors() {
-                if v.is_protected(*guid) {
-                    return Err(OpError::Protected);
-                }
                 if *sectors < v.min_sectors(*guid)? {
                     return Err(OpError::DataLoss);
                 }
@@ -318,7 +328,7 @@ fn do_format(d: &Dev, p: &Part, f: &Format, seed: &[u8]) -> Result<(), OpError> 
             fat32::format(d, p, label, id).map_err(|e| OpError::Fs(format!("{e:?}")))
         }
         Format::Kintsugi { compress, passphrase } => {
-            let pd = probe::part_dev(d, p);
+            let pd = probe::part_dev(d, p).ok_or(OpError::Misaligned)?;
             let mut pool = Pool::format(vec![Box::new(pd) as Box<dyn BlockDevice>], seed).map_err(|e| OpError::Fs(format!("{e:?}")))?;
             if let Some(pass) = passphrase {
                 let opts = FsOpts { props: kintsugi::Props { compress: *compress, ..Default::default() }, passphrase: Some(pass.as_bytes()), kdf: None };
@@ -333,7 +343,7 @@ fn do_format(d: &Dev, p: &Part, f: &Format, seed: &[u8]) -> Result<(), OpError> 
 fn resize_pool(d: &Dev, p: &Part, new_sectors: u64) -> Result<(), OpError> {
     let mut big = p.clone();
     big.last = big.first + new_sectors.max(p.sectors()) - 1;
-    let pd = probe::part_dev(d, &big);
+    let pd = probe::part_dev(d, &big).ok_or(OpError::Misaligned)?;
     let mut pool = Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"dischi").map_err(|e| OpError::Fs(format!("{e:?}")))?;
     pool.resize_device(0, new_sectors / SPB).map_err(|e| match e {
         kintsugi::Error::NoSpace | kintsugi::Error::Busy => OpError::DataLoss,

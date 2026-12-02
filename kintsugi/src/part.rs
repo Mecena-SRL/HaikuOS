@@ -18,6 +18,8 @@ pub const KINTSUGI_TYPE: [u8; 16] = [0x54, 0x4E, 0x49, 0x4B, 0x55, 0x53, 0x49, 0
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Partition {
     pub type_guid: [u8; 16],
+    /// GUID univoco della partizione.
+    pub guid: [u8; 16],
     pub first: u64,
     /// Settori da 512 byte.
     pub sectors: u64,
@@ -97,7 +99,9 @@ fn copy(d: &mut dyn BlockDevice, lba: u64) -> Option<Vec<Partition>> {
         }
         let mut t = [0u8; 16];
         t.copy_from_slice(&e[..16]);
-        out.push(Partition { type_guid: t, first, sectors: last + 1 - first });
+        let mut g = [0u8; 16];
+        g.copy_from_slice(&e[16..32]);
+        out.push(Partition { type_guid: t, guid: g, first, sectors: last + 1 - first });
     }
     Some(out)
 }

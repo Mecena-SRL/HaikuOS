@@ -1,5 +1,6 @@
 //! Disposizione a schermo, da 480×272 in su. Una sola fonte per disegno e clic: `regions`
 //! elenca le zone attive con la loro azione; `draw` usa gli stessi rettangoli.
+use crate::prelude::*;
 
 use crate::app::{Action, App, Dialog, Field, Tool};
 use haiku_gui::layout::Rect;
@@ -154,12 +155,14 @@ pub fn table_rows(s: Screen, n: usize) -> Vec<Rect> {
 pub fn columns(s: Screen) -> Vec<(&'static str, i32, i32)> {
     let t = table(s);
     let m = metrics(s);
+    // Il nome parte dopo il quadratino del colore (largo metà riga).
+    let nx = (m.row_h / 2).max(8) + 14;
     if m.compact {
         let w = t.w;
-        vec![("Nome", 22, w * 45 / 100), ("File system", w * 50 / 100, w * 25 / 100), ("Dimensione", w * 76 / 100, w * 24 / 100)]
+        vec![("Nome", nx, w * 45 / 100), ("File system", w * 50 / 100, w * 25 / 100), ("Dimensione", w * 76 / 100, w * 24 / 100)]
     } else {
         let w = t.w;
-        vec![("Nome", 34, w * 28 / 100), ("File system", w * 31 / 100, w * 16 / 100), ("Dimensione", w * 48 / 100, w * 13 / 100), ("Usato", w * 62 / 100, w * 13 / 100), ("Tipo", w * 76 / 100, w * 24 / 100)]
+        vec![("Nome", nx, w * 28 / 100), ("File system", w * 31 / 100, w * 16 / 100), ("Dimensione", w * 48 / 100, w * 13 / 100), ("Usato", w * 62 / 100, w * 13 / 100), ("Tipo", w * 76 / 100, w * 24 / 100)]
     }
 }
 

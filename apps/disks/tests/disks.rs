@@ -179,6 +179,10 @@ fn simulation_rejects_bad_operations() {
     assert_eq!(ops::step(&p, &Op::Delete { guid: a }), Err(OpError::Protected));
     assert_eq!(ops::step(&p, &Op::Format { guid: a, format: Format::Wipe }), Err(OpError::Protected));
     assert_eq!(ops::step(&p, &Op::NewTable { disk_guid: Guid::ZERO }), Err(OpError::Protected));
+    assert_eq!(ops::step(&p, &Op::Resize { guid: a, sectors: 64 * MB }), Err(OpError::Protected));
+    let mut busy = v.clone();
+    busy.busy = true;
+    assert_eq!(ops::step(&busy, &Op::NewTable { disk_guid: Guid::ZERO }), Err(OpError::Protected));
     // FAT32 non si ridimensiona da qui.
     let v3 = ops::step(&v2, &Op::Format { guid: b, format: Format::Fat32 { label: "A".into() } }).unwrap();
     assert!(matches!(ops::step(&v3, &Op::Resize { guid: b, sectors: 50 * MB }), Err(OpError::Unsupported(_))));
@@ -216,7 +220,7 @@ fn full_scenario_kintsugi_resize_with_data() {
     // Dati veri nel pool della partizione.
     let p = v1.part(sys).unwrap().clone();
     {
-        let mut pool = Pool::mount(vec![Some(Box::new(haiku_disks::probe::part_dev(&d, &p)) as Box<dyn BlockDevice>)], b"t").unwrap();
+        let mut pool = Pool::mount(vec![Some(Box::new(haiku_disks::probe::part_dev(&d, &p).unwrap()) as Box<dyn BlockDevice>)], b"t").unwrap();
         let fs = pool.find("root").unwrap();
         for i in 0..20 {
             pool.write_file(fs, &format!("/f{i}"), &pat(300_000, i)).unwrap();
@@ -238,7 +242,7 @@ fn full_scenario_kintsugi_resize_with_data() {
     let (v4, h) = View::load(&d, BTreeSet::new());
     assert!(h.unwrap().ok());
     let p = v4.part(sys).unwrap().clone();
-    let mut pool = Pool::mount(vec![Some(Box::new(haiku_disks::probe::part_dev(&d, &p)) as Box<dyn BlockDevice>)], b"t").unwrap();
+    let mut pool = Pool::mount(vec![Some(Box::new(haiku_disks::probe::part_dev(&d, &p).unwrap()) as Box<dyn BlockDevice>)], b"t").unwrap();
     assert_eq!(pool.devices()[0].1, 250 * 1024 * 1024);
     let fs = pool.find("root").unwrap();
     for i in 0..20 {
@@ -264,7 +268,7 @@ fn format_wipes_old_pool_signatures() {
     let v1 = ops::apply(&d, &v, &[Op::Create { guid: a, first: 2048, sectors: 100 * MB, kind: Kind::Kintsugi, name: "A".into(), format: Format::Kintsugi { compress: false, passphrase: None } }], b"1").unwrap();
     let p = v1.part(a).unwrap().clone();
     {
-        let mut pool = Pool::mount(vec![Some(Box::new(haiku_disks::probe::part_dev(&d, &p)) as Box<dyn BlockDevice>)], b"t").unwrap();
+        let mut pool = Pool::mount(vec![Some(Box::new(haiku_disks::probe::part_dev(&d, &p).unwrap()) as Box<dyn BlockDevice>)], b"t").unwrap();
         let fs = pool.find("root").unwrap();
         pool.write_file(fs, "/vecchio", b"dato vecchio").unwrap();
         for _ in 0..20 {
@@ -272,7 +276,7 @@ fn format_wipes_old_pool_signatures() {
         }
     }
     let v2 = ops::apply(&d, &v1, &[Op::Format { guid: a, format: Format::Kintsugi { compress: true, passphrase: None } }], b"2").unwrap();
-    let mut pool = Pool::mount(vec![Some(Box::new(haiku_disks::probe::part_dev(&d, &p)) as Box<dyn BlockDevice>)], b"t").unwrap();
+    let mut pool = Pool::mount(vec![Some(Box::new(haiku_disks::probe::part_dev(&d, &p).unwrap()) as Box<dyn BlockDevice>)], b"t").unwrap();
     let fs = pool.find("root").unwrap();
     assert_eq!(pool.lookup(fs, "/vecchio"), Err(kintsugi::Error::NotFound));
     let _ = v2;
