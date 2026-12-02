@@ -5,7 +5,12 @@ SECTIONS
     . = 0x100000;
 
     .text : { KEEP(*(.text.boot)) *(.text .text.*) }
+    /* Pagine da 4 KB separate per W^X (paging.rs): testo RX, rodata R, il resto RW e NX. */
+    . = ALIGN(4096);
+    __text_end = .;
     .rodata : ALIGN(16) { *(.rodata .rodata.*) }
+    . = ALIGN(4096);
+    __rodata_end = .;
     .data : ALIGN(16) { *(.data .data.*) }
 
     .bss (NOLOAD) : ALIGN(16) {

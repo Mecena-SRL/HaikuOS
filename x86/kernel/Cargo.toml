@@ -34,6 +34,8 @@ haiku-blk = { path = "../../blk" }
 haiku-disks = { path = "../../apps/disks" }
 
 [features]
+# Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
+prova-wx = []
 # Prova di rete in QEMU: scarica manifest e immagine da http://10.0.2.2:8080 al boot.
 net-test = []
 # Hotspot: condivide la prima scheda con indirizzo sulla prima senza (rete 192.168.77.0/24).

@@ -38,6 +38,7 @@ mod hotspot;
 mod rng;
 mod vpn;
 mod netio;
+mod paging;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -80,6 +81,20 @@ pub extern "C" fn kmain() -> ! {
     unsafe {
         // Prova voluta: lettura da un indirizzo non mappato (oltre 4 GB), deve dare #PF leggibile.
         core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
+    }
+    match paging::harden() {
+        Ok(true) => kprintln!("[ok] W^X: codice in sola lettura, dati non eseguibili (NX)"),
+        Ok(false) => kprintln!("[ok] W^X: codice in sola lettura (CPU senza NX: dati eseguibili)"),
+        Err(e) => {
+            console::puts("[avviso] W^X non attivo: ");
+            console::puts(e);
+            console::puts("\n");
+        }
+    }
+    #[cfg(feature = "prova-wx")]
+    unsafe {
+        // Prova voluta: scrittura sul codice del kernel, deve dare #PF "violazione di protezione, scrittura".
+        core::ptr::write_volatile(kmain as usize as *mut u8, 0xC3);
     }
     mem::init_heap();
     {
