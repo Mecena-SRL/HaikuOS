@@ -13,6 +13,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `mk/src/ring.rs` | host, no_std | `mk` | Coda SPSC in memoria condivisa (`Ring`, `Link`), campanello; usata dal canale nei kernel |
 | `mk/src/supervisor.rs` | host, no_std | `mk` | Guasti dei driver: watchdog, riavvio con limite, stop, `Fault::encode` |
 | `mk/src/selftest.rs` | x86-64, ARM64 | `mk` | Prova del canale all'avvio; righe `[ok] canale mk` nei test QEMU |
+| `mk/src/sandbox.rs` | host, no_std | `mk` | Layer di sandbox delle app: permessi (`haiku-caps`), revoca, tetto, quota dinamica via `ledger::Quota`, messaggi neutri 12 byte; test in `mk/tests/sandbox.rs`, `docs/app-sandbox.md` |
 | `caps/` | host, no_std | - | promesse per processo a bit, solo restringibili (kernel-study riga 15), test inline |
 | `sched/` | host, no_std | - | quote fisse per CPU, round robin, interi (kernel-study riga 16), test inline |
 | `setup/` | OS, `no_std` | - | logica primo avvio |
