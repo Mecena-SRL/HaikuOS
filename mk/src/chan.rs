@@ -15,6 +15,7 @@
 
 use crate::ring::Link;
 use crate::supervisor::{Fault, Reason, Supervisor, Verdict};
+use crate::Stats;
 
 /// Codici riservati dal canale. I driver usano i codici `1..=0xEF` per le proprie operazioni.
 pub const POST: u8 = 0xF0;
@@ -23,6 +24,8 @@ pub const RX: u8 = 0xF2;
 
 /// Errore del canale (non del dispositivo).
 pub const CHAN_ERR: u32 = u32::MAX;
+/// Quota di banda del periodo finita: il monolite l'ha ridotta (`Revoke`) o il driver l'ha consumata.
+pub const QUOTA_ERR: u32 = u32::MAX - 1;
 
 const EP: u8 = 1;
 const NONE: u8 = 0xFF;
@@ -85,6 +88,11 @@ pub struct Chan<D, const S: usize, const N: usize> {
     sup: Supervisor<2>,
     /// Ultimo guasto, per il monolite.
     pub fault: Option<Fault>,
+    /// Uso per il monolite (`Usage`): chiamate e byte del periodo, rifiuti.
+    pub stats: Stats,
+    pub bytes: u64,
+    /// Byte concessi per periodo (`None` = senza limite). Lo decide solo il monolite.
+    budget: Option<u64>,
 }
 
 impl<D: Device, const S: usize, const N: usize> Chan<D, S, N> {
@@ -92,7 +100,29 @@ impl<D: Device, const S: usize, const N: usize> Chan<D, S, N> {
         assert!(N < GRANT as usize && S <= u16::MAX as usize);
         let mut sup = Supervisor::new(u32::MAX, 2);
         sup.watch(EP, 0);
-        Self { dev, link: Link::new(), buf: [[0; S]; N], owner: [Owner::Free; N], posted: NONE, ready: None, grant: Grant::None, sup, fault: None }
+        Self { dev, link: Link::new(), buf: [[0; S]; N], owner: [Owner::Free; N], posted: NONE, ready: None, grant: Grant::None, sup, fault: None, stats: Stats::default(), bytes: 0, budget: None }
+    }
+
+    /// Monolite: quota di banda per periodo (`Revoke` la abbassa, `Grant` la alza).
+    pub fn set_budget(&mut self, bytes: Option<u64>) {
+        self.budget = bytes;
+    }
+
+    /// Monolite: nuovo periodo, i contatori ripartono.
+    pub fn new_period(&mut self) {
+        self.bytes = 0;
+        self.stats = Stats::default();
+    }
+
+    /// Conta `n` byte; `false` se oltre la quota del periodo.
+    fn spend(&mut self, n: usize) -> bool {
+        if self.budget.is_some_and(|b| self.bytes + n as u64 > b) {
+            self.stats.rejected += 1;
+            return false;
+        }
+        self.bytes += n as u64;
+        self.stats.accepted += 1;
+        true
     }
 
     pub fn stopped(&self) -> bool {
@@ -186,6 +216,9 @@ impl<D: Device, const S: usize, const N: usize> Chan<D, S, N> {
         if self.stopped() || input.len() > S || code >= POST {
             return Err(CHAN_ERR);
         }
+        if !self.spend(input.len().max(out.len())) {
+            return Err(QUOTA_ERR);
+        }
         let b = self.alloc().ok_or(CHAN_ERR)?;
         self.buf[b as usize][..input.len()].copy_from_slice(input);
         if !self.give(code, b, input.len(), arg) {
@@ -220,6 +253,13 @@ impl<D: Device, const S: usize, const N: usize> Chan<D, S, N> {
     fn granted(&mut self, code: u8, arg: u64, g: Grant) -> Result<usize, u32> {
         if self.stopped() || code >= POST {
             return Err(CHAN_ERR);
+        }
+        let n = match g {
+            Grant::Rw(_, n) | Grant::Ro(_, n) => n,
+            Grant::None => 0,
+        };
+        if !self.spend(n) {
+            return Err(QUOTA_ERR);
         }
         let sent = {
             let ((mut tx, _), _) = self.link.split();
@@ -377,6 +417,18 @@ mod tests {
     fn troppo_grande() {
         let mut c = Chan::<Fake, 8, 4>::new(Fake::default());
         assert_eq!(c.call(1, 0, &[0; 9], &mut []), Err(CHAN_ERR));
+        assert!(c.fault.is_none());
+    }
+
+    #[test]
+    fn quota_di_banda() {
+        let mut c = Chan::<Fake, 8, 4>::new(Fake::default());
+        c.set_budget(Some(6000));
+        assert_eq!(c.call_rw(4, 1, &mut [0; 4096]), Ok(4096));
+        assert_eq!(c.call_rw(4, 1, &mut [0; 4096]), Err(QUOTA_ERR)); // revoca: niente oltre la quota
+        assert_eq!((c.stats.accepted, c.stats.rejected, c.bytes), (1, 1, 4096));
+        c.new_period();
+        assert_eq!(c.call_rw(4, 1, &mut [0; 4096]), Ok(4096));
         assert!(c.fault.is_none());
     }
 

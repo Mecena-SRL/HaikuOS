@@ -149,10 +149,10 @@ global_asm!(
     "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
     ".balign 4",
     "app_good_end:",
-    // Prova a leggere il kernel (0x4008_0000): abort dati da EL0.
+    // Prova a leggere il kernel (0x4020_0000): abort dati da EL0.
     ".global app_peek", ".global app_peek_end",
     "app_peek:",
-    "mov x2, #0x40080000", "ldr x3, [x2]", "brk #1",
+    "mov x2, #0x40200000", "ldr x3, [x2]", "brk #1",
     "app_peek_end:",
     // Registro di sistema da EL0: istruzione non permessa.
     ".global app_priv", ".global app_priv_end",
@@ -162,7 +162,7 @@ global_asm!(
     // Passa al kernel un suo puntatore: rifiutato senza leggerlo. Salva l'esito, esce.
     ".global app_badptr", ".global app_badptr_end",
     "app_badptr:",
-    "mov x0, #0x40080000", "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "mov x0, #0x40200000", "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
     "mov x2, #0x1020", "movk x2, #0x8000, lsl #16", "str x0, [x2]",
     "adr x0, 2f", "mov x1, #0x1010", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
     "brk #1",

@@ -13,6 +13,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `mk/src/proto.rs` | host + kernel, no_std | `mk` | Messaggi fissi monolite <-> driver/app: Request, Grant, Revoke, Usage, Release, Deny, Fault |
 | `mk/src/ring.rs` | host, no_std | `mk` | Coda SPSC in memoria condivisa (`Ring`, `Link`), campanello; usata dal canale nei kernel |
 | `mk/src/chan.rs` | host, no_std | `mk` | Canale verso un driver: pool di buffer con proprietario, `Device`, guasti; concessioni `call_rw`/`call_ro`; usato da `nic.rs`, `vgpu.rs`, `blkdev.rs` (`MkBlock`), `ac97.rs` (`MkAudio`) |
+| `mk/src/fdt.rs` | host, no_std | `mk` | Device tree minimo: RAM totale; usato da `arm64/src/main.rs` (`dtb_ram_kb`) |
 | `docs/gpu-nvdriver-studio.md` | doc | - | Studio di nvdriver: cosa prendiamo (idee) e cosa scartiamo (codice, sblocchi) |
 | `mk/src/supervisor.rs` | host, no_std | `mk` | Guasti dei driver: watchdog, riavvio con limite, stop, `Fault::encode` |
 | `mk/src/selftest.rs` | x86-64, ARM64 | `mk` | Prova del canale all'avvio; righe `[ok] canale mk` nei test QEMU |
