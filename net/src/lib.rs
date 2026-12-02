@@ -320,6 +320,8 @@ impl<N: Nic> Link<N> {
 
 /// Operazioni bloccanti su un socket TCP: girano `poll` finché serve o scade `timeout_ms`.
 /// `clock` restituisce i millisecondi correnti.
+pub mod ppp;
+
 pub mod block {
     use super::*;
 
