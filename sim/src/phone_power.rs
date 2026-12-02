@@ -24,13 +24,20 @@ pub enum Wake {
 pub struct PhonePower {
     state: PowerState,
     last_activity: u64,
+    screen_off_ms: u64,
+    suspend_ms: u64,
     /// Blocchi attivi: finché ce n'è uno il telefono non si spegne (es. chiamata in corso).
     locks: u8,
 }
 
 impl PhonePower {
     pub fn new(now: u64) -> Self {
-        PhonePower { state: PowerState::Awake, last_activity: now, locks: 0 }
+        Self::with_timeouts(now, SCREEN_OFF_MS, SUSPEND_MS)
+    }
+
+    /// Tempi propri del dispositivo (es. tablet). Stessa logica, altri valori.
+    pub fn with_timeouts(now: u64, screen_off_ms: u64, suspend_ms: u64) -> Self {
+        PhonePower { state: PowerState::Awake, last_activity: now, screen_off_ms, suspend_ms, locks: 0 }
     }
 
     pub fn state(&self) -> PowerState {
@@ -66,9 +73,9 @@ impl PhonePower {
             return self.state;
         }
         // Lo stato dipende solo dall'inattività: anche dopo un blocco lungo si passa direttamente.
-        self.state = if idle >= SCREEN_OFF_MS + SUSPEND_MS {
+        self.state = if idle >= self.screen_off_ms + self.suspend_ms {
             PowerState::Suspended
-        } else if idle >= SCREEN_OFF_MS {
+        } else if idle >= self.screen_off_ms {
             PowerState::ScreenOff
         } else {
             PowerState::Awake
@@ -76,3 +83,7 @@ impl PhonePower {
         self.state
     }
 }
+
+/// Tablet (**da verificare**): più tempo prima di spegnere lo schermo, tipico di chi legge.
+pub const TABLET_SCREEN_OFF_MS: u64 = 120_000;
+pub const TABLET_SUSPEND_MS: u64 = 300_000;
