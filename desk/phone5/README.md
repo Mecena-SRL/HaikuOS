@@ -52,3 +52,8 @@ Stile ricavato dalle app esistenti, da completare in un design system vero.
 ## Revisione 4
 - Barra in basso a pillola flottante, cerchio sulla voce attiva (One UI 8.5, iOS 26). Le voci inattive non hanno etichetta: **da verificare** la leggibilità.
 - Ricerca dei brand: vedi `RICERCA.md`.
+
+## Revisione 5
+- Telefono: preferiti in cima, cronologia unica (in arrivo, in uscita, persi), tastierino a pulsante sotto (`02b-tastierino`).
+- Chiamata in arrivo (`07`): slider rispondi/rifiuta, messaggio e promemoria.
+- Fonti letterali: Google (preferiti, cronologia, slider) e Apple (cronologia unica). Huawei, Vivo, OnePlus, Fairphone, Sony, HMD: pagine senza dati su telefono, messaggi o rubrica (vedi RICERCA.md).

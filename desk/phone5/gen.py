@@ -355,9 +355,75 @@ def screen_settings():
     return s
 
 
+def screen_dialer_home():
+    """Telefono: preferiti in cima, cronologia unica sotto, tastierino a FAB."""
+    s = Scene()
+    s.rect(0, 0, BASE_W, BASE_H, BG)
+    status_bar(s)
+    large_title(s, "Telefono")
+    favs = [("AB", "Anna", AVATAR[0]), ("MR", "Mario", AVATAR[1]), ("333", "Sara", AVATAR[2]), ("777", "Luca", AVATAR[3])]
+    for i, (ini, label, col) in enumerate(favs):
+        cx = M + 88 + i * 232
+        avatar(s, cx, 350, 80, ini, col)
+        s.text(cx, 470, label, 30, anchor="middle", weight=500)
+    s.text(M, 548, "Recenti", 30, fill=SUB, weight=600)
+    calls = [
+        ("Anna Bianchi", "phone", BADGE, "In arrivo, perso", "10:32"),
+        ("Mario Rossi", "phone", ACC_HI, "In uscita", "ieri"),
+        ("+39 111 222 333", "phone", SUB, "In arrivo", "lun"),
+        ("+39 555 666 777", "phone", SUB, "In uscita", "28/11"),
+    ]
+    y = 590
+    for name, ic, col, sub, when in calls:
+        s.icon(ic, M + 24, y + 62, 36, col)
+        s.text(M + 80, y + 66, name, 42, weight=500, fill=BADGE if col == BADGE else TXT)
+        s.text(M + 80, y + 110, sub, 30, fill=SUB)
+        s.text(BASE_W - M, y + 66, when, 30, fill=SUB, anchor="end")
+        s.rect(M + 80, y + 140, BASE_W - 2 * M - 80, 2, DIV)
+        y += 150
+    s.circle(540, 1608, 64, CALL)
+    s.icon("phone", 540, 1608, 52, DARK)
+    tab_bar(s, 0)
+    return s
+
+
+def screen_keypad():
+    s = screen_dialer()
+    return s
+
+
+def screen_incoming():
+    """Chiamata in arrivo: slider rispondi/rifiuta."""
+    s = Scene()
+    s.raw('<defs><linearGradient id="bgc" x1="0" y1="0" x2="0" y2="1">'
+          '<stop offset="0" stop-color="#2a3a5e"/><stop offset="1" stop-color="#1b1f2a"/>'
+          '</linearGradient></defs>')
+    s.rect(0, 0, BASE_W, BASE_H, "url(#bgc)")
+    status_bar(s, transparent=True)
+    avatar(s, 540, 560, 150, "AB", AVATAR[0])
+    s.text(540, 840, "Anna Bianchi", 72, anchor="middle", weight=600)
+    s.text(540, 904, "Chiamata in arrivo · cellulare", 36, fill=SUB, anchor="middle")
+    s.rect(M, 1380, BASE_W - 2 * M, 150, PANEL, r=75)
+    s.circle(M + 75, 1455, 66, CALL)
+    s.icon("phone", M + 75, 1455, 56, DARK)
+    s.circle(BASE_W - M - 75, 1455, 66, "#e5484d")
+    s.raw(f'<g transform="translate({BASE_W - M - 75},1455) rotate(135) scale(1.8) translate(-12,-12)" '
+          f'fill="{TXT}" stroke="{TXT}">{ICONS["phone"]}</g>')
+    s.text(540, 1346, "Scorri per rispondere", 36, fill=SUB, anchor="middle")
+    s.text(M + 75, 1610, "Rispondi", 32, fill=TXT, anchor="middle", weight=600)
+    s.text(BASE_W - M - 75, 1610, "Rifiuta", 32, fill=TXT, anchor="middle", weight=600)
+    s.rect(M, 1680, 460, 100, PANEL, r=50)
+    s.text(M + 230, 1743, "Messaggio", 34, anchor="middle")
+    s.rect(BASE_W - M - 460, 1680, 460, 100, PANEL, r=50)
+    s.text(BASE_W - M - 230, 1743, "Promemoria", 34, anchor="middle")
+    return s
+
+
 SCREENS = {
     "01-home": screen_home,
-    "02-telefono": screen_dialer,
+    "02-telefono": screen_dialer_home,
+    "02b-tastierino": screen_keypad,
+    "07-chiamata-in-arrivo": screen_incoming,
     "03-messaggi-lista": screen_messages_list,
     "04-messaggi-tastiera": screen_messages_keyboard,
     "05-rubrica": screen_contacts,
