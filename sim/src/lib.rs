@@ -91,6 +91,7 @@ pub mod tcp;
 pub mod deferred;
 pub mod hid;
 pub mod i2c;
+pub mod bsc;
 pub mod gnss;
 pub mod imu;
 pub mod radio_fm;

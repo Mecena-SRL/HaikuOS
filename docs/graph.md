@@ -37,6 +37,8 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `sim/src/gnss.rs` | host, no_std | — | Posizione: NMEA RMC/GGA e `+CGPSINFO` del SIM7600, solo interi; doc `docs/sensori-radio.md` |
 | `sim/src/imu.rs` | host, no_std | `sim/i2c` | ICM-20948 + bussola AK09916: accelerazione, rotazione, campo magnetico, verso dello schermo, scossa |
 | `sim/src/radio_fm.rs` | host, no_std | `sim/i2c` | Si4732/Si4735: FM con RDS, onde medie/lunghe/corte, ricerca e scansione; test `sim/tests/sensori.rs` |
+| `sim/src/bsc.rs` | host, no_std | `sim/i2c` | Controller I2C del Raspberry Pi (BSC) dietro `Mmio`; test `sim/tests/bsc.rs` |
+| `rpi/` | Raspberry Pi 3/4, no_std | `sim7600`, `radio`, `bsc`, `imu`, `radio_fm` | Kernel del telefono vero: console mini UART, modem su PL011, I2C1; `rpi/scripts/test-rpi.sh` (QEMU raspi3b + modem finto); doc `docs/raspberry-pi.md` |
 | `sim/src/radio.rs` | host, no_std | `mk` | Radio telefono: macchina a stati di attach dietro `Baseband` (modem filtrato, nessun AT), test in `sim/tests/telefono.rs` |
 | `sim/src/call_audio.rs` | host, no_std | `audio` | Audio chiamata: voce su canale proprio, musica a zero in chiamata, test in `sim/tests/telefono_audio.rs` |
 | `sim/src/display.rs` | host, no_std | `mk` | Schermo telefono: profilo 480x800, memoria framebuffer, rotazione, bersagli touch (48 px, da verificare), test in `sim/tests/telefono_schermo.rs` |
