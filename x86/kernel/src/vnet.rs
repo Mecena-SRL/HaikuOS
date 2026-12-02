@@ -80,6 +80,25 @@ pub struct Net {
     tx: Ring,
     _data: Dma,
     pub mac: [u8; 6],
+    /// Voce 0 della tabella MSI-X (interrupt della coda RX), se la scheda la offre.
+    msix: Option<usize>,
+}
+
+/// Capacità MSI-X (PCI id 0x11) nella configurazione: indirizzo della tabella, già mappato.
+fn msix_table(d: pci::Dev, cfg: &[u8; 256]) -> Option<(u8, usize)> {
+    let mut p = cfg[0x34] as usize & 0xFC;
+    for _ in 0..48 {
+        if p < 0x40 {
+            return None;
+        }
+        if cfg[p] == 0x11 {
+            let t = u32::from_le_bytes(cfg[p + 4..p + 8].try_into().ok()?);
+            let a = bar(d, (t & 7) as u8) + (t & !7) as u64;
+            return mapped(a, 16).then_some((p as u8, a as usize));
+        }
+        p = cfg[p + 1] as usize & 0xFC;
+    }
+    None
 }
 
 /// Indirizzo fisico di una BAR di memoria (32 o 64 bit).
@@ -157,12 +176,30 @@ impl Net {
         for (i, b) in mac.iter_mut().enumerate() {
             *b = unsafe { read_volatile((dev_cfg + i) as *const u8) };
         }
+        // MSI-X attivo con la voce 0 mascherata: la coda RX la usa, il core di rete la indirizza
+        // a sé (`route_irq`). Nessun interrupt per i cambi di configurazione.
+        let msix = msix_table(d, &cfg).map(|(cap, table)| {
+            unsafe { write_volatile((table + 12) as *mut u32, 1) };
+            let ctl = pci::read(d.bus, d.dev, d.func, cap);
+            pci::write(d.bus, d.dev, d.func, cap, ctl | 1 << 31);
+            r.w16(0x10, 0xFFFF);
+            table
+        });
         let rx = setup_queue(r, RX, notify, &caps)?;
+        let msix = msix.filter(|_| {
+            r.w16(cc::Q_SELECT, RX);
+            r.w16(cc::Q_MSIX, 0);
+            r.r16(cc::Q_MSIX) == 0
+        });
+        if msix.is_some() {
+            // La coda RX deve chiedere interrupt: via il flag "nessun interrupt" del driver.
+            Phys.w16(rx.q.addrs().1, 0);
+        }
         let tx = setup_queue(r, TX, notify, &caps)?;
         r.w8(cc::STATUS, st::ACK | st::DRIVER | st::FEATURES_OK | st::DRIVER_OK);
         // Buffer: QN voci RX da BUF byte, poi il buffer TX (64 KB in tutto).
         let data = Dma::new(4).ok_or(Error::QueueSize)?;
-        let mut n = Net { rx, tx, _data: data, mac };
+        let mut n = Net { rx, tx, _data: data, mac, msix };
         let base = n._data.phys;
         for i in 0..QN {
             n.rx_push(base + (i * BUF) as u64)?;
@@ -217,6 +254,19 @@ impl Net {
             }
             core::hint::spin_loop();
         }
+    }
+
+    /// Manda l'interrupt della coda RX al core con ID APIC `apic`, vettore `vec`. Falso senza MSI-X.
+    pub fn route_irq(&mut self, apic: u32, vec: u8) -> bool {
+        let Some(t) = self.msix else { return false };
+        // SAFETY: tabella MSI-X mappata (msix_table); voce 0: indirizzo, dati, controllo.
+        unsafe {
+            write_volatile(t as *mut u32, 0xFEE0_0000 | apic << 12);
+            write_volatile((t + 4) as *mut u32, 0);
+            write_volatile((t + 8) as *mut u32, vec as u32);
+            write_volatile((t + 12) as *mut u32, 0);
+        }
+        true
     }
 
     fn tx_addr(&self) -> u64 {

@@ -40,6 +40,10 @@ check "$R" "[avviso] nuovo dispositivo sull'hotspot: MAC 52:54:00:aa:bb:cc"
 check "$C" "[ok] aggiornamento: build 3, 200000 byte, firma e SHA-256 verificati"
 if [ $SMP = 8 ]; then check "$R" "[ok] rete: gira sul core di sistema 1"; fi
 if [ $SMP = 8 ]; then check "$R" "[ok] rete: core di rete a riposo il"; grep -a "a riposo il" "$R"; fi
+if [ $SMP = 8 ]; then
+  check "$R" "[ok] rete: schede che svegliano il core da sole: 1"
+  if grep -aqE "interrupt dalle schede: [1-9]" "$R"; then echo "OK    interrupt MSI-X della virtio-net arrivati"; else echo "FALLITO nessun interrupt MSI-X"; fail=1; fi
+fi
 for L in "$R" "$C"; do if grep -qE "PANIC|ECCEZIONE" "$L"; then echo "FALLITO eccezione in $L"; fail=1; fi; done
 done
 kill "$srv" 2>/dev/null
