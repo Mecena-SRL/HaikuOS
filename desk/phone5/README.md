@@ -38,3 +38,13 @@ Stile ricavato dalle app esistenti, da completare in un design system vero.
 - Rubrica: avatar a colori per contatto, pulsante "+", ricerca.
 - Griglia 8 px, margine laterale 40 px. Home e impostazioni invariati.
 - Icone: il simbolo del telefono dipende dal font di sistema. **Da verificare**.
+
+## Revisione 3
+- Icone vettoriali (SVG, griglia 24 px) per app, tab, impostazioni e tastiera. Niente più lettere segnaposto.
+- Barra di stato 88 px con ora, segnale, Wi-Fi e batteria sulla stessa linea.
+- Margine 48 px, titoli 88 px, tab bar 200 px. Proporzioni ricalcolate sul 1080×1920.
+- Telefono: tastierino circolare 192 px, chiama verde con icona.
+- Messaggi: filtri (Tutti, Non letti, Gruppi), ricerca, avatar con iniziali, ora, pallino non letto.
+- Rubrica: indice alfabetico laterale, ricerca, pulsante "+".
+- Riferimenti: Material 3 Expressive (Google Messages), One UI (Samsung), iOS 26 (Apple). Ricerca solo su 3 fonti, non sui 15 brand. **Da completare**.
+- Gli SVG sono la fonte; i PNG sono il render. Il desktop nel progetto è solo PNG (nessun sorgente vettoriale nel repo).
