@@ -434,3 +434,19 @@ impl<'a> Canvas for Scaled<'a> {
         }
     }
 }
+
+/// VRAM della scheda in KB, letta dal registro Bochs/QEMU (`VBE_DISPI_INDEX_VIDEO_MEMORY_64K`).
+/// `None` se la scheda non è compatibile (hardware vero: da leggere dal BAR, **da verificare**).
+pub fn vram_kb() -> Option<u32> {
+    use crate::io::{inw, outw};
+    // SAFETY: porte VBE DISPI, solo lettura di registri di identità e memoria.
+    unsafe {
+        outw(0x1CE, 0);
+        if inw(0x1CF) & 0xFFF0 != 0xB0C0 {
+            return None;
+        }
+        outw(0x1CE, 0x0A);
+        let n = inw(0x1CF) as u32;
+        (n > 0).then_some(n * 64)
+    }
+}
