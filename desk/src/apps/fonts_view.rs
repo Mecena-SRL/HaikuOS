@@ -78,7 +78,7 @@ impl App for FontsView {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         self.r = r;
         let th = cx.th;
-        let (body, bar) = r.split_bottom(BAR_H);
+        let (bar, body) = r.split_bottom(BAR_H);
         let (list, side) = body.split_left(LIST_W);
         p.fill(list, th.sidebar);
         let groups = self.lib.families();
@@ -120,7 +120,7 @@ impl App for FontsView {
         }
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
-        let (body, bar) = self.r.split_bottom(BAR_H);
+        let (bar, body) = self.r.split_bottom(BAR_H);
         let (list, _) = body.split_left(LIST_W);
         if bar.contains(x, y) {
             let w = bar.w / ACTIONS.len() as i32;
