@@ -179,6 +179,18 @@ dispi_try:
     mov dx, 0x01CF
     mov ax, 32
     out dx, ax
+    mov dx, 0x01CE              ; virt width/height: QEMU li usa per lo stride (senza, resta 1280)
+    mov ax, 6
+    out dx, ax
+    mov dx, 0x01CF
+    mov ax, DW
+    out dx, ax
+    mov dx, 0x01CE
+    mov ax, 7
+    out dx, ax
+    mov dx, 0x01CF
+    mov ax, DH
+    out dx, ax
     mov dx, 0x01CE
     mov ax, 4
     out dx, ax
