@@ -260,6 +260,7 @@ macro_rules! ctx {
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
             screen: ($s.w, $s.h),
             has_password: $s.guard.has_password(),
+            time: $s.time,
         }
     };
 }
@@ -508,6 +509,10 @@ impl Desk {
             AppKind::Studio | AppKind::Disks | AppKind::About => Box::new(apps::about::About),
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
             AppKind::Browser => Box::new(apps::web::Web::new()),
+            AppKind::Calendar => Box::new(apps::calendar::Calendar::new()),
+            AppKind::Clock => Box::new(apps::clock::Clock::new()),
+            AppKind::Contacts => Box::new(apps::contacts::Contacts::new()),
+            AppKind::Mail => Box::new(apps::mail::Mail::new()),
         }
     }
 
@@ -4719,6 +4724,10 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Disks => "Partizioni e volumi",
         AppKind::Fonts => "Famiglie e stili",
         AppKind::Browser => "Siti e pagine",
+        AppKind::Calendar => "Mese e promemoria",
+        AppKind::Clock => "Ora, cronometro, timer",
+        AppKind::Contacts => "Rubrica",
+        AppKind::Mail => "Arrivo e in uscita",
     }
 }
 

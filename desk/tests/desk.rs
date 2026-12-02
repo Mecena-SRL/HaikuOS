@@ -450,3 +450,58 @@ fn browser_opens_home_and_reports_missing_network() {
     d.frame(&mut buf, 1280);
     assert!(buf.iter().any(|&p| p != 0));
 }
+
+#[test]
+fn minimal_base_apps_work() {
+    use haiku_desk::apps::{calendar::Calendar, clock::{mmss, Clock}, contacts::Contacts, mail::Mail};
+    // Calendario: mesi a cavallo d'anno e promemoria per giorno.
+    let mut c = Calendar::new();
+    c.ym = (2026, 12);
+    c.sel = 31;
+    c.input.set("Cenone");
+    c.add();
+    c.shift(1);
+    assert_eq!((c.ym, c.sel), ((2027, 1), 31));
+    c.shift(1);
+    assert_eq!((c.ym, c.sel), ((2027, 2), 28));
+    c.shift(-14);
+    assert_eq!(c.ym, (2025, 12));
+    assert_eq!(c.events.len(), 1);
+    // Orologio: cronometro e timer.
+    let mut k = Clock::new();
+    k.toggle_sw(1000);
+    k.toggle_sw(3500);
+    assert_eq!(mmss(k.stopwatch(9999)), "00:02,5");
+    k.toggle_timer(0);
+    assert_eq!(k.left(60_000), 4 * 60_000);
+    assert_eq!(k.left(400_000), 0);
+    // Contatti: ordine alfabetico, numero pulito, ricerca.
+    let mut r = Contacts::new();
+    for (n, t) in [("zeno", "+39 333 x1"), ("Anna", "02 1234")] {
+        r.fields[1].set(n);
+        r.fields[2].set(t);
+        assert!(r.add());
+    }
+    assert_eq!(r.list[0], ("Anna".into(), "02 1234".into()));
+    assert_eq!(r.list[1].1, "+39 333 1");
+    r.fields[0].set("ze");
+    assert_eq!(r.shown(), vec![1]);
+    // Posta: senza @ non si mette in uscita.
+    let mut m = Mail::new();
+    assert_eq!(m.boxes[0].len(), 1);
+    m.compose = Some((Default::default(), 0));
+    assert!(!m.queue());
+    if let Some((f, _)) = &mut m.compose {
+        f[0].set("ivan@example.org");
+        f[1].set("Ciao");
+    }
+    assert!(m.queue());
+    assert_eq!(m.boxes[1][0].subject, "Ciao");
+    // Tutte si aprono e si disegnano nella scrivania.
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    for a in [AppKind::Calendar, AppKind::Clock, AppKind::Contacts, AppKind::Mail] {
+        d.open(a, None);
+        d.frame(&mut buf, 1280);
+    }
+}

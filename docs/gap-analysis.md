@@ -52,7 +52,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 |---|---|---|---|
 | File, Terminale, Testo, Impostazioni, Calcolatrice, Foto, Musica, Anteprima, Dizionario, Caratteri, Dischi | Sì, nella scrivania | Sì | Collegarle ai file veri (Kintsugi) dove ancora in memoria |
 | Browser | ✅ Nella scrivania (lanciatore, dock, ricerca). Rete solo http verso IPv4 letterale; niente JavaScript | Browser completo | DNS e TLS nel kernel, poi immagini |
-| Posta, Calendario, Contatti, Orologio | Modelli in `sim/`, nessuna app sulla scrivania | Sì | Calendario e Orologio (semplici), poi Posta |
+| Posta, Calendario, Contatti, Orologio | ✅ Versioni minime sulla scrivania: mese e promemoria, ora/cronometro/timer, rubrica con ricerca, posta con arrivo e in uscita. Tutto in memoria, la posta non invia | Sì | Salvataggio su Kintsugi; account posta (IMAP/SMTP su TLS) |
 | Office | Lettura/scrittura DOCX, ODT, XLSX, PPTX, PDF in `office/` | Suite completa | App Documenti sulla scrivania |
 | Negozio app / pacchetti | `hdev` e package manager sull'host | App Store, Microsoft Store, apt | Pacchetti firmati installabili dal sistema |
 
@@ -85,5 +85,5 @@ Fatto il 2 dicembre 2026: aggiornamenti firmati (#451), password allo sblocco (#
 
 1. Sicurezza strutturale: ring 3 + `memiso` (vero isolamento delle app), poi permessi per programma, avvio verificato.
 2. Hardware: IOAPIC, SMP, Intel HDA, xHCI.
-3. App: calendario, orologio, posta; lettore PNG; DNS e TLS per il browser.
+3. App: salvare su disco calendario, contatti e posta; lettore PNG; DNS e TLS per il browser.
 5. Forme: scrivania su ARM64, poi tablet in modalità tocco.
