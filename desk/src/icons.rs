@@ -21,6 +21,8 @@ pub enum AppIcon {
     Browser,
     Clock,
     Chess,
+    /// Haiku Studio: croce direzionale e pulsanti su carta.
+    Studio,
     Logo,
     Video,
     // Tipi di file
@@ -333,6 +335,15 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 ln(&mut p, r, 50, 50, 64, 58, 4, rgb(0x1C1C1E));
                 ln(&mut p, r, 50, 54, 50, 24, 1, rgb(0xFF9F0A));
                 circ(&mut p, r, 50, 50, 3, rgb(0xFF9F0A));
+            }
+            AppIcon::Studio => {
+                let r = plate(&mut p, n, 0x3E7BFA, 0x1E3F9A);
+                // Controller: corpo, croce direzionale e due pulsanti.
+                rr(&mut p, r, 14, 34, 72, 36, 18, white);
+                rr(&mut p, r, 24, 48, 20, 8, 2, rgb(0x2A2F3A));
+                rr(&mut p, r, 30, 42, 8, 20, 2, rgb(0x2A2F3A));
+                circ(&mut p, r, 64, 46, 6, rgb(0xFF5F57));
+                circ(&mut p, r, 74, 56, 6, rgb(0x28C840));
             }
             AppIcon::Chess => {
                 let r = plate(&mut p, n, 0xD9B38C, 0x9A6A3F);

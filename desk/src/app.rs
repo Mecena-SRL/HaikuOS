@@ -21,10 +21,13 @@ pub enum AppKind {
     Settings,
     Editor,
     Calculator,
+    /// Haiku Studio: editor di giochi a schermo intero, gestito dal kernel (vedi `Desk::take_external`).
+    Studio,
     About,
 }
 
-pub const ALL_APPS: [AppKind; 8] = [AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator];
+pub const ALL_APPS: [AppKind; 9] =
+    [AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Studio];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -37,6 +40,7 @@ impl AppKind {
             AppKind::Settings => "Impostazioni",
             AppKind::Editor => "Testo",
             AppKind::Calculator => "Calcolatrice",
+            AppKind::Studio => "Haiku Studio",
             AppKind::About => "Informazioni",
         }
     }
@@ -50,6 +54,7 @@ impl AppKind {
             AppKind::Settings => AppIcon::Settings,
             AppKind::Editor => AppIcon::Editor,
             AppKind::Calculator => AppIcon::Calculator,
+            AppKind::Studio => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
         }
     }
@@ -67,6 +72,7 @@ impl AppKind {
             AppKind::Settings => "impostazioni preferenze sistema aspetto dock",
             AppKind::Editor => "testo editor note scrivere",
             AppKind::Calculator => "calcolatrice conti numeri",
+            AppKind::Studio => "studio giochi editor videogiochi mappe kart creature strategia",
             AppKind::About => "informazioni haikuos versione",
         }
     }

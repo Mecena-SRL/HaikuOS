@@ -233,6 +233,8 @@ pub struct Desk {
     reqs: Vec<Req>,
     /// Ultimo frame durato (ms), per diagnostica.
     pub frame_ms: u32,
+    /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio), da prendere con `take_external`.
+    external: Option<AppKind>,
 }
 
 macro_rules! ctx {
@@ -308,11 +310,12 @@ impl Desk {
             expose: None,
             last_click: (0, 0, 0, 0),
             drag: Drag::None,
-            pinned: vec![AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Settings],
+            pinned: vec![AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Studio, AppKind::Settings],
             bounce: Vec::new(),
             mru: Vec::new(),
             switch_sel: 0,
             launcher_cat: 0,
+            external: None,
             lp: ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).map(LpItem::App).collect(),
             lp_open: None,
             lp_rename: None,
@@ -479,12 +482,27 @@ impl Desk {
             AppKind::Settings => Box::new(apps::settings::Settings::new()),
             AppKind::Editor => Box::new(apps::editor::Editor::new(fs, file)),
             AppKind::Calculator => Box::new(apps::calc::Calc::new()),
-            AppKind::About => Box::new(apps::about::About),
+            // Lo studio non ha finestra: `open` lo passa al kernel.
+            AppKind::Studio | AppKind::About => Box::new(apps::about::About),
         }
     }
 
     /// Apre una finestra di `k` (con un file, se dato). Ritorna l'id.
+    /// App a schermo intero chiesta dall'utente (dock, Attività, ricerca): la esegue il kernel,
+    /// poi la scrivania riprende e si ridisegna.
+    pub fn take_external(&mut self) -> Option<AppKind> {
+        let k = self.external.take();
+        if k.is_some() {
+            self.scene_ok = false;
+        }
+        k
+    }
+
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
+        if k == AppKind::Studio {
+            self.external = Some(k);
+            return 0;
+        }
         if let Some(f) = file {
             self.fs.touch_recent(f);
         }
@@ -4559,6 +4577,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Settings => "Impostazioni di sistema",
         AppKind::Editor => "Editor di testo",
         AppKind::Calculator => "Calcoli e conversioni",
+        AppKind::Studio => "Crea e gioca videogiochi",
         AppKind::About => "Versione e sistema",
     }
 }
@@ -4594,7 +4613,7 @@ impl Desk {
             let apps: Vec<AppKind> = match self.launcher_cat {
                 0 => self.pinned.clone(),
                 1 => ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).collect(),
-                2 => vec![AppKind::Photos, AppKind::Music, AppKind::Preview],
+                2 => vec![AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Studio],
                 3 => vec![AppKind::Editor, AppKind::Calculator],
                 4 => vec![AppKind::Files, AppKind::Terminal, AppKind::Settings, AppKind::About],
                 _ => Vec::new(),

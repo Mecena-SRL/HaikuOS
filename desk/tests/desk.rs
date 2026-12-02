@@ -55,6 +55,13 @@ fn open_focus_close_windows() {
 fn windows_fit_the_minimum_screen() {
     let mut d = desk(480, 272);
     for k in haiku_desk::app::ALL_APPS {
+        if k == AppKind::Studio {
+            // Lo studio è a schermo intero: niente finestra, lo prende il kernel.
+            assert_eq!(d.open(k, None), 0);
+            assert_eq!(d.take_external(), Some(AppKind::Studio));
+            assert_eq!(d.take_external(), None);
+            continue;
+        }
         let id = d.open(k, None);
         let f = d.frame_of(id).unwrap();
         assert!(f.x >= 0 && f.r() <= 480 && f.y >= 0 && f.b() <= 272, "{:?} fuori schermo: {:?}", k, f);

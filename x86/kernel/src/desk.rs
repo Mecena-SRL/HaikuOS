@@ -115,6 +115,10 @@ pub fn run(f: &Fb) -> ! {
                 if let Event::Key(..) = e {}
             }
         }
+        if d.take_external().is_some() {
+            studio(f, &mut dec);
+            moved = true;
+        }
         let now = timer::now_us();
         if now < next {
             continue;
@@ -138,5 +142,77 @@ pub fn run(f: &Fb) -> ! {
                 console::puts(" ms\n");
             }
         }
+    }
+}
+
+/// Haiku Studio a schermo intero, aperto dal dock o dalle Attività. Lo stato resta tra
+/// un'apertura e l'altra; F6 o "Esci" tornano alla scrivania.
+fn studio(f: &Fb, dec: &mut Ps2) {
+    use crate::input::Input;
+    use crate::studiomode::Studio;
+    use haiku_desk::input::Key;
+    use haiku_gui::Key as G;
+    static mut STUDIO: Option<alloc::boxed::Box<Studio>> = None;
+    // SAFETY: kernel a thread singolo, usato solo da qui.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(STUDIO) };
+    let st = slot.get_or_insert_with(|| {
+        console::puts("[ok] haiku studio aperto dalla scrivania\n");
+        Studio::new(f.w, f.h)
+    });
+    let mut left = false;
+    loop {
+        for _ in 0..64 {
+            let s = unsafe { inb(STATUS) };
+            if s & 1 == 0 {
+                break;
+            }
+            let b = unsafe { inb(DATA) };
+            let mut evs: [Option<Event>; 3] = [None; 3];
+            if s & 0x20 != 0 {
+                dec.mouse(b, &mut evs);
+            } else {
+                evs[0] = dec.key(b);
+            }
+            for e in evs.into_iter().flatten() {
+                let i = match e {
+                    Event::Key(k, m) => match k {
+                        Key::F(6) => Some(Input::Studio),
+                        Key::F(5) => Some(Input::Cards),
+                        Key::F(4) => Some(Input::Key { key: Some(G::B), ch: 0 }),
+                        Key::F(10) => Some(Input::Key { key: Some(G::Menu), ch: 0 }),
+                        Key::Up => Some(Input::Key { key: Some(G::Up), ch: 0 }),
+                        Key::Down => Some(Input::Key { key: Some(G::Down), ch: 0 }),
+                        Key::Left => Some(Input::Key { key: Some(G::Left), ch: 0 }),
+                        Key::Right => Some(Input::Key { key: Some(G::Right), ch: 0 }),
+                        Key::Home => Some(Input::Key { key: Some(G::Home), ch: 0 }),
+                        Key::End => Some(Input::Key { key: Some(G::End), ch: 0 }),
+                        Key::PgUp => Some(Input::Key { key: Some(G::PgUp), ch: 0 }),
+                        Key::PgDn => Some(Input::Key { key: Some(G::PgDn), ch: 0 }),
+                        Key::Enter => Some(Input::Key { key: None, ch: 0x0D }),
+                        Key::Esc => Some(Input::Key { key: None, ch: 0x1B }),
+                        Key::Tab => Some(Input::Key { key: None, ch: 0x09 }),
+                        Key::Backspace => Some(Input::Key { key: None, ch: 0x08 }),
+                        Key::Delete => Some(Input::Key { key: None, ch: 0x7F }),
+                        Key::Char(c) if m.ctrl && c.is_ascii_alphabetic() => Some(Input::Key { key: None, ch: (c.to_ascii_lowercase() as u8) & 0x1F }),
+                        Key::Char(c) if (c as u32) < 0x80 => Some(Input::Key { key: None, ch: c as u8 }),
+                        _ => None,
+                    },
+                    // La scrivania dà y verso il basso, lo studio la vuole verso l'alto (PS/2).
+                    Event::Motion(dx, dy) => Some(Input::Mouse { dx, dy: -dy, left }),
+                    Event::Button { left: l, .. } => {
+                        left = l;
+                        Some(Input::Mouse { dx: 0, dy: 0, left })
+                    }
+                    _ => None,
+                };
+                if let Some(i) = i {
+                    if st.input(i) {
+                        console::puts("[ok] haiku studio chiuso\n");
+                        return;
+                    }
+                }
+            }
+        }
+        st.frame(f);
     }
 }
