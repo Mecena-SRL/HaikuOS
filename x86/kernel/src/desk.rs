@@ -146,13 +146,17 @@ pub fn run(f: &Fb) -> ! {
         if dirty || moved {
             let t0 = timer::now_us();
             let r = d.frame(f.back_px(), f.w as usize);
+            let t1 = timer::now_us();
             f.flush_rect(r.x, r.y, r.w, r.h);
+            let sent = timer::now_us() - t1;
             moved = false;
             frames += 1;
-            if dirty && frames % 30 == 1 {
+            if frames % 30 == 1 {
                 console::puts("[desk] fotogramma ");
                 console::put_dec(((timer::now_us() - t0) / 1000) as u32);
-                console::puts(" ms\n");
+                console::puts(" ms, flush ");
+                console::put_dec(sent as u32);
+                console::puts(" us\n");
             }
         }
     }

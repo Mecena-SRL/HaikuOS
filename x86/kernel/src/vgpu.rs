@@ -98,6 +98,10 @@ pub struct Gpu {
     cmd: Dma,
     scratch: Dma,
     fence: u64,
+    /// Gruppo in volo: comando e fence per slot, quanti, quanti già tornati.
+    pend: [(Cmd, u64); SLOTS],
+    npend: usize,
+    got: usize,
     scanout: u32,
     pub display: Rect,
     /// Risorsa dello schermo legata al buffer di lavoro: (larghezza, altezza).
@@ -188,6 +192,9 @@ impl Gpu {
             cmd: Dma::new(0).ok_or(Error::QueueSize)?,
             scratch: Dma::new(6).ok_or(Error::QueueSize)?,
             fence: 0,
+            pend: [(Cmd::DisplayInfo, 0); SLOTS],
+            npend: 0,
+            got: 0,
             scanout: 0,
             display: Rect::default(),
             screen: None,
@@ -209,52 +216,75 @@ impl Gpu {
         unsafe { core::slice::from_raw_parts(at as *const u8, gpu::DISPLAY_INFO_LEN) }
     }
 
-    /// Esegue un gruppo di comandi (al massimo `SLOTS`), ognuno con la sua fence: un solo
-    /// campanello, poi attesa in polling di tutte le risposte entro `WAIT_US`.
-    fn run(&mut self, cmds: &[Cmd]) -> Result<(), Error> {
+    /// Mette in coda un gruppo di comandi (al massimo `SLOTS`), ognuno con la sua fence, e suona
+    /// il campanello una volta. Non aspetta: le risposte le raccoglie `wait`.
+    fn submit(&mut self, cmds: &[Cmd]) -> Result<(), Error> {
+        self.wait()?;
         if cmds.len() > SLOTS || !self.running {
             self.stats.rejected += 1;
             return Err(Error::Full);
         }
         let base = self.cmd.phys;
-        let mut fences = [0u64; SLOTS];
         for (i, c) in cmds.iter().enumerate() {
             self.fence += 1;
-            fences[i] = self.fence;
             let at = base + i as u64 * 1024;
             let buf = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, 1024) };
             let n = c.encode(self.fence, buf);
             buf[512..512 + gpu::HDR].fill(0);
             let segs = [Seg { addr: at, len: n as u32, write: false }, Seg { addr: at + 512, len: c.reply_len() as u32, write: true }];
             self.q.push(&mut Phys, &segs)?;
+            self.pend[i] = (*c, self.fence);
+            self.npend = i + 1;
             self.stats.accepted += 1;
         }
         unsafe { write_volatile(self.bell as *mut u16, 0) };
-        let mut left = cmds.len();
+        Ok(())
+    }
+
+    /// Aspetta (polling, al massimo `WAIT_US`) le risposte del gruppo in volo e le controlla.
+    fn wait(&mut self) -> Result<(), Error> {
+        if self.npend == 0 {
+            return Ok(());
+        }
+        let mut left = self.npend - self.got;
         let end = timer::now_us() + WAIT_US;
         while left > 0 {
             match self.q.pop(&Phys)? {
-                Some(_) => left -= 1,
+                Some(_) => {
+                    left -= 1;
+                    self.got += 1;
+                }
                 None if timer::now_us() > end => return Err(Error::Timeout),
                 None => core::hint::spin_loop(),
             }
         }
-        self.stats.completed += cmds.len() as u32;
-        for (i, c) in cmds.iter().enumerate() {
-            c.check(fences[i], self.reply(i))?;
+        let n = core::mem::take(&mut self.npend);
+        self.got = 0;
+        self.stats.completed += n as u32;
+        for i in 0..n {
+            let (c, f) = self.pend[i];
+            c.check(f, self.reply(i))?;
         }
         Ok(())
     }
 
-    /// Manda all'host il rettangolo (in pixel della risorsa) e lo mostra: due comandi, un campanello.
+    /// Gruppo sincrono: invio e attesa.
+    fn run(&mut self, cmds: &[Cmd]) -> Result<(), Error> {
+        self.submit(cmds)?;
+        self.wait()
+    }
+
+    /// Manda all'host il rettangolo (in pixel della risorsa) e lo mostra: due comandi, un
+    /// campanello, senza attesa (come il driver Linux). L'attesa la fa `sync` prima del disegno.
     fn present(&mut self, id: u32, r: Rect, pitch: u32) -> Result<(), Error> {
-        self.run(&[Cmd::Transfer { id, r, offset: r.offset(pitch) }, Cmd::Flush { id, r }])
+        self.submit(&[Cmd::Transfer { id, r, offset: r.offset(pitch) }, Cmd::Flush { id, r }])
     }
 
     fn stop(&mut self) {
         self.regs.w8(cc::STATUS, 0);
         self.running = false;
         self.screen = None;
+        self.npend = 0;
     }
 }
 
@@ -341,7 +371,8 @@ pub fn bind(vbe: Option<fb::Fb>) -> Option<fb::Fb> {
             Cmd::Attach { id: SCREEN, addr: fb::BACK as u64, len: w * h * 4 },
             Cmd::Scanout { scanout: g.scanout, id: SCREEN, r },
         ])
-        .and_then(|_| g.present(SCREEN, r, w * 4));
+        .and_then(|_| g.present(SCREEN, r, w * 4))
+        .and_then(|_| g.wait());
     match ok {
         Ok(()) => {
             g.screen = Some((w, h));
@@ -376,6 +407,17 @@ pub fn flush(x: i32, y: i32, w: i32, h: i32) -> bool {
     true
 }
 
+/// Aspetta che il dispositivo abbia letto l'ultimo flush: va chiamata prima di ridisegnare il
+/// buffer di lavoro (lo fa `Fb::back_px`). Senza flush in volo non costa nulla.
+pub fn sync() {
+    let Some(g) = gpu() else { return };
+    if let Err(e) = g.wait() {
+        fail("attesa", e);
+        g.stop();
+        puts("[mk] gpu-virtio: fermo, ripiego su VBE\n");
+    }
+}
+
 /// Stato e contatori per il monolite (quote e permessi, niente scelte).
 pub fn status() -> (Status, Stats) {
     match unsafe { (*core::ptr::addr_of!(GPU)).as_ref() } {
@@ -396,46 +438,55 @@ pub fn report() {
     puts("\n");
 }
 
-/// Media in µs di `n` chiamate di `f`.
-fn avg_us(n: u32, mut f: impl FnMut()) -> u32 {
-    let t0 = timer::now_ns();
-    for _ in 0..n {
-        f();
+/// Media in µs su 16 prove: (tempo fino allo schermo, tempo di CPU per l'invio).
+fn avg_us(mut send: impl FnMut()) -> (u32, u32) {
+    let (mut all, mut cpu) = (0, 0);
+    for _ in 0..16 {
+        let t0 = timer::now_ns();
+        send();
+        let t1 = timer::now_ns();
+        sync();
+        all += timer::now_ns() - t0;
+        cpu += t1 - t0;
     }
-    ((timer::now_ns() - t0) / n as u64 / 1000) as u32
+    ((all / 16_000) as u32, (cpu / 16_000) as u32)
 }
 
-fn line(what: &str, w: i32, h: i32, full: u32, small: u32) {
+fn line(what: &str, w: i32, h: i32, full: (u32, u32), small: (u32, u32)) {
     puts("[profilo] flush ");
     puts(what);
     puts(" ");
     put_dec(w as u32);
     puts("x");
     put_dec(h as u32);
-    puts(": pieno ");
-    put_dec(full);
-    puts(" us, 64x64 ");
-    put_dec(small);
-    puts(" us (media di 16, misurato)\n");
+    for (name, (all, cpu)) in [(": pieno ", full), (", 64x64 ", small)] {
+        puts(name);
+        put_dec(all);
+        puts(" us (CPU ");
+        put_dec(cpu);
+        puts(" us)");
+    }
+    puts(", media di 16, misurato\n");
 }
 
 /// Misure per il profilo macchina: flush a schermo pieno e di un rettangolo 64×64, virtio-gpu
-/// contro copia nella VRAM VBE (se c'è). Stesso buffer di lavoro, stesso disegno.
+/// contro copia nella VRAM VBE (se c'è). Per virtio "CPU" è il solo invio: il resto lo fa l'host
+/// mentre la CPU disegna il fotogramma dopo.
 pub fn bench(f: &fb::Fb) {
     if gpu().and_then(|g| g.screen).is_none() {
         return;
     }
     let (w, h) = (f.w, f.h);
-    let full = avg_us(16, || {
+    let full = avg_us(|| {
         flush(0, 0, w, h);
     });
-    let small = avg_us(16, || {
+    let small = avg_us(|| {
         flush(w / 2, h / 2, 64, 64);
     });
     line("virtio-gpu", w, h, full, small);
     if f.has_vram() {
-        let full = avg_us(16, || f.flush_with(0));
-        let small = avg_us(16, || f.vram_rect(w / 2, h / 2, 64, 64));
+        let full = avg_us(|| f.flush_with(0));
+        let small = avg_us(|| f.vram_rect(w / 2, h / 2, 64, 64));
         line("VBE", w, h, full, small);
     }
 }
