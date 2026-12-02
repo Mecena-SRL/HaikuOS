@@ -1,5 +1,10 @@
 //! App di sistema della scrivania.
 pub mod about;
+pub mod calendar;
+pub mod clock;
+pub mod contacts;
+pub mod mail;
+pub mod mini;
 pub mod calc;
 pub mod dict;
 pub mod editor;

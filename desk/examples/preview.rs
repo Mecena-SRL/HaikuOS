@@ -42,6 +42,13 @@ fn main() {
         d.open(AppKind::Browser, None);
         shot(&mut d, &dir, "desk_browser");
     }
+    for (n, k) in [("calendario", AppKind::Calendar), ("orologio", AppKind::Clock), ("contatti", AppKind::Contacts), ("posta", AppKind::Mail)] {
+        if want(n) {
+            let mut d = new(10);
+            d.open(k, None);
+            shot(&mut d, &dir, &format!("desk_{n}"));
+        }
+    }
     if want("desktop") {
         let mut d = new(10);
         let f = d.open(AppKind::Files, None);
