@@ -5,11 +5,20 @@ use alloc::collections::BTreeMap;
 use haiku_gui::ttf::Font;
 
 static MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf");
+static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime-Regular.ttf");
+static COMIC: &[u8] = include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf");
+static SCRIPT: &[u8] = include_bytes!("../../fonts/Caveat/Caveat-Variable.ttf");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
     Ui,
     Mono,
+    /// Macchina da scrivere (Courier Prime, OFL).
+    Typewriter,
+    /// Fumetto (Comic Neue, OFL).
+    Comic,
+    /// Corsivo a mano (Caveat, OFL).
+    Script,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,6 +37,9 @@ pub struct Glyph {
 pub struct Fonts {
     ui: Option<Font>,
     mono: Option<Font>,
+    typewriter: Option<Font>,
+    comic: Option<Font>,
+    script: Option<Font>,
     cache: BTreeMap<u64, Glyph>,
 }
 
@@ -39,13 +51,23 @@ impl Default for Fonts {
 
 impl Fonts {
     pub fn new() -> Fonts {
-        Fonts { ui: haiku_gui::fonts_test::ui_font(), mono: Font::parse(MONO), cache: BTreeMap::new() }
+        Fonts {
+            ui: haiku_gui::fonts_test::ui_font(),
+            mono: Font::parse(MONO),
+            typewriter: Font::parse(TYPEWRITER),
+            comic: Font::parse(COMIC),
+            script: Font::parse(SCRIPT),
+            cache: BTreeMap::new(),
+        }
     }
 
     fn font(&self, f: Face) -> Option<&Font> {
         match f {
             Face::Ui => self.ui.as_ref(),
             Face::Mono => self.mono.as_ref().or(self.ui.as_ref()),
+            Face::Typewriter => self.typewriter.as_ref().or(self.ui.as_ref()),
+            Face::Comic => self.comic.as_ref().or(self.ui.as_ref()),
+            Face::Script => self.script.as_ref().or(self.ui.as_ref()),
         }
     }
 

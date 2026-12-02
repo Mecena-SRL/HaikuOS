@@ -6,15 +6,27 @@ use crate::fs::Fs;
 use crate::geom::*;
 use crate::input::Mods;
 use crate::paint::Painter;
-use crate::text::Weight;
+use crate::text::{Face, Weight};
 use alloc::format;
 use alloc::string::String;
 
 /// Famiglie di sistema (vedi `fonts/README.md`): nome e file vettoriale.
-const SYSTEM: [&str; 10] = [
+const SYSTEM: [&str; 13] = [
     "Inter", "Noto Sans", "Source Sans 3", "Noto Serif", "Source Serif 4",
     "JetBrains Mono", "Noto Sans Mono", "Source Code Pro", "Space Mono", "Atkinson Hyperlegible",
+    "Courier Prime", "Comic Neue", "Caveat",
 ];
+
+/// Faccia di disegno per nome di famiglia (le altre usano Inter).
+fn face_of(family: &str) -> Face {
+    match family {
+        "Courier Prime" => Face::Typewriter,
+        "Comic Neue" => Face::Comic,
+        "Caveat" => Face::Script,
+        "JetBrains Mono" | "Noto Sans Mono" | "Source Code Pro" | "Space Mono" => Face::Mono,
+        _ => Face::Ui,
+    }
+}
 const ACTIONS: [&str; 5] = ["Attiva", "Di sistema", "Rimuovi", "A−", "A+"];
 const ROW_H: i32 = 28;
 const LIST_W: i32 = 180;
@@ -22,7 +34,7 @@ const BAR_H: i32 = 36;
 
 pub struct FontsView {
     lib: Library,
-    sel: usize,
+    pub sel: usize,
     last: Option<String>,
     r: Rect,
 }
@@ -106,8 +118,9 @@ impl App for FontsView {
             p.text(side.x + 16, side.y + 12 + th.fs + 8, th.fs_small, status, th.text2);
             let px = self.lib.size() as i32;
             let sample = "Il veloce cacciatore bianco salta sopra il cane pigro 0123456789";
-            p.text(side.x + 16, side.y + 70, px, sample, th.text);
-            p.text(side.x + 16, side.y + 70 + px * 2, px, "ABCDEFGHIJKLM abcdefghijklm", th.text);
+            let fc = face_of(&f.family);
+            p.text_ex(side.x + 16, side.y + 70, px, sample, th.text, fc, Weight::Regular);
+            p.text_ex(side.x + 16, side.y + 70 + px * 2, px, "ABCDEFGHIJKLM abcdefghijklm", th.text, fc, Weight::Regular);
         }
         if let Some(e) = &self.last {
             p.text(side.x + 16, side.b() - 24, th.fs_small, e, th.red);
