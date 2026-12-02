@@ -50,6 +50,7 @@ Regole di flusso:
 | Rete dietro il canale: virtio-net, e1000, usb-net (`MkPort`), frame per concessione (nessuna copia; host: 1,7x più veloce della copia, 12 KB in meno per scheda) | `x86/kernel/src/nic.rs` | DHCP e aggiornamento firmato verdi in QEMU |
 | ARM64: schermo (ramfb), suono (virtio-sound), tocco (virtio-input) dietro il canale | `arm64/src/mkdev.rs` | tutti i test QEMU ARM64 verdi |
 | IOMMU VT-d: dominio di base (identità 0..4 GB) e dominio isolato per dispositivo; guasti letti | `mk/src/vtd.rs` (formati, 2 test host), `x86/kernel/src/iommu.rs` | `test-iommu.sh` (q35): DMA AHCI fuori zona bloccato. Feature `iommu`, spenta di default |
+| Campanello tra core: driver sul core 1, monolite sul core 0. Polling, IPI a ogni messaggio, adattivo (gira a vuoto ~2000 giri, poi `hlt`; IPI solo se dorme) | `x86/kernel/src/mkbell.rs`, `Rx::recv_ready` | QEMU TCG: polling 1,3 µs, IPI 69 µs, adattivo 1,3 µs. **da verificare** su hardware |
 | GPU dietro il canale: flush e attesa (`GpuDev`) | `x86/kernel/src/vgpu.rs` | QEMU virtio-gpu |
 | Concessione: buffer del chiamante prestato per una sola chiamata (`call_rw`, `call_ro` in sola lettura), senza copia | `mk/src/chan.rs` | test host |
 | Dischi dietro il canale: IDE, AHCI, NVMe (`MkBlock`), letture/scritture per concessione | `x86/kernel/src/blkdev.rs` | `test-storage.sh` verde, prestazioni invariate **da verificare** su hardware |
@@ -91,6 +92,6 @@ Regole di flusso:
 ## 7. Da verificare
 
 - Dimensione del messaggio (64 byte) e della coda sulla GBA (RAM 288 KB).
-- Notifica dal driver al canale: interrupt o polling, e costo su ARM64 e x86-64.
+- Notifica dal driver al canale: scelto l'adattivo (vedi tabella). Costo dell'IPI su hardware vero e su ARM64 (SGI) **da verificare**.
 - Come l'IOMMU limita il DMA dei driver separati. Design: [firmware-sandbox.md](firmware-sandbox.md).
 - Effetto reale del clock basso e degli stati di riposo sull'energia.
