@@ -10,6 +10,30 @@ use alloc::string::{String, ToString};
 pub const BUILD: u32 = 1;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Manifest pubblicato con ogni release GitHub (`build = N` e `sha256 = hex`, una riga per chiave).
+pub const MANIFEST_URL: &str = "https://github.com/Mecena-SRL/HaikuOS/releases/latest/download/manifest.txt";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Manifest {
+    pub build: u32,
+    pub sha256: String,
+}
+
+/// Legge il manifest della release. `None` se manca una chiave o il numero non è valido.
+pub fn parse_manifest(text: &str) -> Option<Manifest> {
+    let (mut build, mut sha256) = (None, None);
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            match k.trim() {
+                "build" => build = v.trim().parse().ok(),
+                "sha256" => sha256 = Some(v.trim().to_string()),
+                _ => {}
+            }
+        }
+    }
+    Some(Manifest { build: build?, sha256: sha256? })
+}
+
 /// Slot di avvio. Il sistema parte sempre dallo slot indicato dal puntatore.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Slot {
@@ -141,6 +165,14 @@ mod tests {
             self.booted.push(slot);
             self.boot_ok
         }
+    }
+
+    #[test]
+    fn manifest_round_trip() {
+        let m = parse_manifest("# release\nbuild = 7\nsha256 = ab12\n").unwrap();
+        assert_eq!(m, Manifest { build: 7, sha256: "ab12".to_string() });
+        assert!(parse_manifest("build = 7\n").is_none(), "manca sha256");
+        assert!(parse_manifest("build = x\nsha256 = ab\n").is_none());
     }
 
     #[test]

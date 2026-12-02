@@ -14,6 +14,7 @@ pub mod graph;
 pub mod ide;
 pub mod install;
 pub mod pm;
+pub mod release;
 pub mod project;
 pub mod manifest;
 pub mod pkg;
