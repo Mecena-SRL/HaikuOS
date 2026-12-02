@@ -33,6 +33,7 @@ mod nvme;
 mod vgpu;
 mod vnet;
 mod e1000;
+mod corelock;
 mod nic;
 mod hotspot;
 mod rng;
@@ -130,6 +131,7 @@ pub extern "C" fn kmain() -> ! {
     console::puts("\n");
     console::puts(if smp::selftest(cores) { "[ok] core secondari: GDT, TSS e IDT propri\n" } else { "[ERRORE] core secondari: GDT/TSS\n" });
     console::puts(if smp::heap_selftest(cores) { "[ok] heap e pagine fisiche: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
+    nic::start_core(cores);
     // Monolite: quote per app sulle risorse vere. VRAM: misurata dalla scheda, se no il framebuffer.
     let vram_kb = match fb::vram_kb() {
         Some(k) => {

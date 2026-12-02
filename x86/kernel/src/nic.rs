@@ -4,6 +4,8 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 
+use crate::corelock::{core_id, CoreLock};
+
 use haiku_net::{Link, MTU as FRAME_MAX};
 use haiku_router::eth::{Arp, ARP_LEN};
 
@@ -228,6 +230,7 @@ fn has_route(i: &Iface) -> bool {
 /// Rete in uscita: la prima scheda sana con un gateway (in ordine di scoperta); se nessuna
 /// risulta sana, la prima con un gateway. Le connessioni già aperte restano dove sono.
 pub fn uplink() -> Option<usize> {
+    let _g = NET.enter();
     let now = now_ms();
     let ifs = ifaces();
     ifs.iter()
@@ -237,33 +240,21 @@ pub fn uplink() -> Option<usize> {
 
 /// Esegue `f` sulla scheda `n`.
 pub fn with<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
-    let _g = Busy::enter();
+    let _g = NET.enter();
     ifaces().get_mut(n).map(f)
 }
 
-/// Codice di rete in corso nel ciclo principale (profondità): l'interrupt non deve entrare.
-static DEPTH: AtomicU32 = AtomicU32::new(0);
+/// Lock delle interfacce tra i core (rientrante sullo stesso core). L'interrupt del timer entra
+/// solo se è libero.
+static NET: CoreLock = CoreLock::new();
+/// Core di sistema dedicato alla rete (ID APIC + 1), 0 se la rete gira sul core di avvio.
+static NET_CORE: AtomicU32 = AtomicU32::new(0);
 /// Ultimo giro completo delle interfacce (ms), da qualunque parte.
 static LAST_POLL: AtomicI64 = AtomicI64::new(i64::MIN / 2);
 /// Giro dall'interrupt attivo (dopo `init`).
 static BACKGROUND: AtomicBool = AtomicBool::new(false);
 /// Giri fatti dall'interrupt: diagnostica.
 static BG_POLLS: AtomicU32 = AtomicU32::new(0);
-
-struct Busy;
-
-impl Busy {
-    fn enter() -> Busy {
-        DEPTH.fetch_add(1, Ordering::Relaxed);
-        Busy
-    }
-}
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        DEPTH.fetch_sub(1, Ordering::Relaxed);
-    }
-}
 
 /// Senza giri del ciclo principale per più di questo, la rete gira dall'interrupt del timer.
 const STALL_MS: i64 = 10;
@@ -272,14 +263,48 @@ const STALL_MS: i64 = 10;
 /// è fermo (fotogramma lungo, app che calcola) e se nessuno sta usando heap, console o rete:
 /// così DHCP, hotspot, NAT e connessioni non dipendono dalla scrivania.
 pub fn background_tick() {
-    if !BACKGROUND.load(Ordering::Relaxed) || DEPTH.load(Ordering::Relaxed) != 0 || crate::mem::heap_busy() || crate::console::busy() {
+    if !BACKGROUND.load(Ordering::Relaxed) || NET_CORE.load(Ordering::Relaxed) != 0 || crate::mem::heap_busy() || crate::console::busy() {
         return;
     }
     if now_ms() - LAST_POLL.load(Ordering::Relaxed) < STALL_MS {
         return;
     }
+    let Some(g) = NET.try_enter() else { return };
     BG_POLLS.fetch_add(1, Ordering::Relaxed);
-    poll_all();
+    poll_locked();
+    drop(g);
+}
+
+/// Se c'è un core di sistema oltre il core di avvio (da 8 core in su, vedi governor::split),
+/// la rete gira lì in un ciclo continuo e l'interrupt del timer smette di occuparsene.
+pub fn start_core(cores: u32) {
+    if !BACKGROUND.load(Ordering::Relaxed) {
+        return;
+    }
+    let sys = haiku_sched::governor::split(cores as usize).0.mask;
+    let Some(c) = (1..32).rev().find(|c| sys & (1 << c) != 0) else { return };
+    if crate::smp::POOL.submit(c, net_loop, 0) {
+        crate::smp::wake();
+        puts("[ok] rete: gira sul core di sistema ");
+        put_dec(c as u32);
+        puts("\n");
+    }
+}
+
+/// Il lavoro del core di rete: giri continui, con una pausa breve tra uno e l'altro.
+/// Consumo di un core sempre sveglio: **da verificare** (prossimo passo: dormire con un IPI).
+fn net_loop(_: usize) -> usize {
+    NET_CORE.store(core_id() + 1, Ordering::Release);
+    loop {
+        {
+            let _g = NET.enter();
+            poll_locked();
+        }
+        let t = timer::now_us() + 200;
+        while timer::now_us() < t {
+            core::hint::spin_loop();
+        }
+    }
 }
 
 /// Giri fatti dall'interrupt dall'avvio.
@@ -295,7 +320,16 @@ pub fn with_default<R>(f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
 /// Fa girare tutte le interfacce (timer TCP, rinnovo DHCP, inoltro dell'hotspot, sonde ARP).
 /// Da chiamare nel ciclo principale.
 pub fn poll_all() {
-    let _g = Busy::enter();
+    // Con il core di rete attivo ci pensa lui: gli altri non contendono il lock.
+    let nc = NET_CORE.load(Ordering::Acquire);
+    if nc != 0 && nc != core_id() + 1 {
+        return;
+    }
+    let _g = NET.enter();
+    poll_locked();
+}
+
+fn poll_locked() {
     let now = now_ms();
     LAST_POLL.store(now, Ordering::Relaxed);
     for i in ifaces().iter_mut() {

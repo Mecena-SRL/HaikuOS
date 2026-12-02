@@ -70,18 +70,17 @@ unsafe fn newline() {
     }
 }
 
-/// Scritture in corso sulla console: la rete in sottofondo non scrive a metà di un'altra riga.
-static PUTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Console condivisa tra i core (il core di rete stampa gli avvisi). Rientrante sullo stesso core.
+static LOCK: crate::corelock::CoreLock = crate::corelock::CoreLock::new();
 
+/// Vero se qualcuno sta scrivendo: la rete in sottofondo non scrive a metà di un'altra riga.
 pub fn busy() -> bool {
-    PUTS.load(core::sync::atomic::Ordering::Relaxed) != 0
+    LOCK.held()
 }
 
 pub fn puts(s: &str) {
-    use core::sync::atomic::Ordering::Relaxed;
-    PUTS.fetch_add(1, Relaxed);
+    let _g = LOCK.enter();
     puts_raw(s);
-    PUTS.fetch_sub(1, Relaxed);
 }
 
 fn puts_raw(s: &str) {
