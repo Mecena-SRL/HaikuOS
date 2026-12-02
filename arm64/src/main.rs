@@ -16,6 +16,7 @@ mod multitouch;
 #[path = "../../sim/src/virtio_input.rs"]
 mod virtio_input;
 mod vinput;
+mod fb;
 mod gic;
 mod mmu;
 mod timer;
@@ -300,6 +301,8 @@ pub extern "C" fn kmain() -> ! {
         halt();
     }
     vectors_init();
+    // SIMD/FP abilitati (CPACR_EL1.FPEN = 0b11): il compilatore può usarli per le copie.
+    unsafe { asm!("msr cpacr_el1, {}", "isb", in(reg) 3u64 << 20) };
     unsafe { asm!("brk #0") };
     if BRKS.load(Ordering::Relaxed) == 1 {
         puts("[ok] vettori di eccezione: BRK gestito e ripreso\n");
@@ -332,11 +335,24 @@ pub extern "C" fn kmain() -> ! {
         unsafe { asm!("wfi") }
     }
     puts("[ok] timer con interrupt: 3 tick da 100 ms\n");
+    let schermo = fb::init();
+    if schermo {
+        fb::fill(0x0020_2020);
+        puts("[ok] ramfb: schermo attivo\n");
+    } else {
+        puts("[info] nessun ramfb\n");
+    }
     match vinput::init(640, 480) {
         Some(mut tablet) => {
             puts("[ok] virtio-input: tablet trovato\n");
             loop {
-                tablet.poll();
+                tablet.poll(&mut |c| {
+                    if let multitouch::Contact::Down { x, y, .. } | multitouch::Contact::Move { x, y, .. } = *c {
+                        if schermo {
+                            fb::dot(x, y, 0x00FF_FFFF);
+                        }
+                    }
+                });
                 unsafe { asm!("wfi") }
             }
         }
