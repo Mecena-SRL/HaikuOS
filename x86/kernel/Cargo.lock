@@ -22,6 +22,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-dhcp"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-disks"
 version = "0.1.0"
 dependencies = [
@@ -56,6 +60,7 @@ dependencies = [
  "chess",
  "haiku-blk",
  "haiku-desk",
+ "haiku-dhcp",
  "haiku-disks",
  "haiku-engine",
  "haiku-fusion",

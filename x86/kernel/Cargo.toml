@@ -12,6 +12,7 @@ haiku-memcore = { path = "../../memcore" }
 haiku-vram = { path = "../../vram" }
 haiku-mk = { path = "../../mk" }
 haiku-virtio = { path = "../../virtio" }
+haiku-dhcp = { path = "../../dhcp" }
 haiku-fusion = { path = "../../fusion" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }

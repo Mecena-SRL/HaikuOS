@@ -159,6 +159,8 @@ pub fn boot() -> Boot {
     } else {
         puts("[mk] gpu-virtio non attivo: schermo VBE\n");
     }
+    // virtio-net: DHCP al boot, fuori dal registro dei microkernel (vedi vnet.rs).
+    crate::vnet::init();
     puts("[ok] microkernel: ");
     put_dec(ready);
     puts(" attivi su ");
