@@ -9,7 +9,7 @@ fail=0
 KERNEL_FEATURES=dns-test ./scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }
 D=build/updtest; rm -rf "$D"; mkdir -p "$D"
 head -c 20000 /dev/urandom > "$D/haiku.img"
-printf '07%.0s' $(seq 32) | cargo run -q --manifest-path ../devtools/Cargo.toml --bin devtools -- sign 2 "$D/haiku.img" > "$D/manifest.txt" || { echo "FALLITO firma"; exit 1; }
+printf '07%.0s' $(seq 32) | HAIKU_TEST_SIGN=1 cargo run -q --manifest-path ../devtools/Cargo.toml --bin devtools -- sign 2 "$D/haiku.img" > "$D/manifest.txt" || { echo "FALLITO firma"; exit 1; }
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "$D" >/dev/null 2>&1 &
 srv=$!
 python3 - > build/dns-server.log 2>&1 <<'PY' &

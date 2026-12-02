@@ -12,7 +12,7 @@ KERNEL_FEATURES=net-test ./scripts/build.sh >/dev/null 2>&1 && cp build/haikuos.
 D=build/updtest; rm -rf "$D"; mkdir -p "$D"
 head -c 200000 /dev/urandom > "$D/haiku.img"
 # Firma con il seme di prova pubblico (updfetch::TEST_SEED = [7; 32]), accettato solo da net-test.
-printf '07%.0s' $(seq 32) | cargo run -q --manifest-path ../devtools/Cargo.toml --bin devtools -- sign 3 "$D/haiku.img" > "$D/manifest.txt" || { echo "FALLITO firma"; exit 1; }
+printf '07%.0s' $(seq 32) | HAIKU_TEST_SIGN=1 cargo run -q --manifest-path ../devtools/Cargo.toml --bin devtools -- sign 3 "$D/haiku.img" > "$D/manifest.txt" || { echo "FALLITO firma"; exit 1; }
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "$D" >/dev/null 2>&1 &
 srv=$!
 # Due giri: router a 1 core (rete dall'interrupt del timer quando la scrivania è lenta) e a 8 core
