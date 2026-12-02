@@ -49,6 +49,12 @@ fn main() {
         d.pointer(lw / 2, lh - 40);
         shot(&mut d, &dir, "desk_desktop");
     }
+    if want("caratteri") {
+        let mut d = new(10);
+        d.open(AppKind::Fonts, None);
+        d.pointer(d.w / 2, d.h - 40);
+        shot(&mut d, &dir, "caratteri");
+    }
     if want("dizionario") {
         let mut d = new(10);
         let id = d.open(AppKind::Dictionary, None);
