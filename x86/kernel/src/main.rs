@@ -133,11 +133,16 @@ pub extern "C" fn kmain() -> ! {
     console::puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     console::puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
     sched_bench(cores);
-    console::puts(match user::selftest(total) {
-        Some(true) => "[ok] app in ring 3: quote dal monolite, kernel non raggiungibile, guasti isolati\n",
-        Some(false) => "[ERRORE] app in ring 3\n",
-        None => "[avviso] ring 3 non attivo (W^X spento)\n",
-    });
+    match user::selftest(total) {
+        Some((true, n)) => {
+            console::puts("[ok] app in ring 3: quote dal monolite, kernel non raggiungibile, guasti isolati\n");
+            console::puts("[ok] app a piu' thread in ring 3: ");
+            console::put_dec(n as u32);
+            console::puts(" thread concessi dal monolite, spazio di memoria proprio\n");
+        }
+        Some((false, _)) => console::puts("[ERRORE] app in ring 3\n"),
+        None => console::puts("[avviso] ring 3 non attivo (W^X spento)\n"),
+    }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);

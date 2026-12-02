@@ -7,12 +7,22 @@ use crate::ledger::{Ledger, Res};
 use crate::sandbox::{AppManifest, Call, Deny, Reply, Sandboxes, CALL_BYTES};
 
 pub const PAGE: usize = 4096;
-/// Slot dell'app (una alla volta per ora).
+/// Slot dell'app di prova a un solo thread.
 pub const APP: u8 = 1;
+/// App insieme (slot `1..MAX_APPS`; lo slot 0 è il monolite).
+pub const MAX_APPS: usize = 4;
+/// Thread per app: uno stack a testa.
+pub const MAX_THREADS: usize = 4;
+/// Pagine di un'app: codice, dati, uno stack per thread.
+pub const PAGES: usize = 2 + MAX_THREADS;
 /// Esito di un'app uscita da sola. Un guasto dà `1 + codice` dell'architettura.
 pub const EXITED: u64 = 0;
 /// Esito di una chiamata con puntatori fuori dall'app: rifiutata senza leggere.
 pub const EFAULT: u64 = u64::MAX;
+/// Numero della chiamata di sistema (registro dell'architettura): messaggio alla sandbox.
+pub const SYS_MSG: u64 = 0;
+/// Fine del thread: l'app resta viva con le sue quote, il core torna al kernel.
+pub const SYS_THREAD_END: u64 = 1;
 
 #[repr(C, align(4096))]
 pub struct Page(pub [u8; PAGE]);
@@ -21,11 +31,10 @@ impl Page {
     pub const ZERO: Page = Page([0; PAGE]);
 }
 
-/// Memoria dell'app vista dal kernel: una pagina di codice a `base`, due di dati/stack dopo.
+/// Memoria dell'app vista dal kernel: codice a `base`, dati dopo, poi uno stack per thread.
 pub struct Space<'a> {
     pub base: u64,
-    pub code: &'a mut Page,
-    pub data: &'a mut [Page; 2],
+    pub pages: &'a mut [Page; PAGES],
 }
 
 impl Space<'_> {
@@ -33,40 +42,31 @@ impl Space<'_> {
         self.base + PAGE as u64
     }
 
-    pub fn stack_top(&self) -> u64 {
-        self.base + 3 * PAGE as u64
+    /// Cima dello stack del thread `t` (`< MAX_THREADS`).
+    pub fn stack_top(&self, t: usize) -> u64 {
+        self.base + ((3 + t.min(MAX_THREADS - 1)) * PAGE) as u64
     }
 
-    /// Byte dell'app in `[va, va+len)`; `write` ammesso solo nei dati. `None` se esce dall'app.
+    /// Byte dell'app in `[va, va+len)`, dentro una sola pagina; `write` vietato sul codice.
+    /// `None` se esce dall'app.
     pub fn bytes(&mut self, va: u64, len: usize, write: bool) -> Option<&mut [u8]> {
-        let off = va.checked_sub(self.base)? as usize;
-        let end = off.checked_add(len)?;
-        if end > 3 * PAGE || (write && off < PAGE) {
+        let off = usize::try_from(va.checked_sub(self.base)?).ok()?;
+        let (p, o) = (off / PAGE, off % PAGE);
+        if p >= PAGES || o.checked_add(len)? > PAGE || (write && p == 0) {
             return None;
         }
-        if end <= PAGE {
-            return Some(&mut self.code.0[off..end]);
-        }
-        if off < PAGE {
-            return None; // a cavallo tra codice e dati
-        }
-        let (d, e) = (off - PAGE, end - PAGE);
-        let (a, b) = self.data.split_at_mut(1);
-        match (d < PAGE, e <= PAGE) {
-            (true, true) => Some(&mut a[0].0[d..e]),
-            (false, _) => Some(&mut b[0].0[d - PAGE..e - PAGE]),
-            _ => None,
-        }
+        Some(&mut self.pages[p].0[o..o + len])
     }
 
-    /// Carica il programma (resto della pagina = `fill`, istruzione che fa guasto) e azzera i dati.
+    /// Carica il programma (resto della pagina = `fill`, istruzione che fa guasto) e azzera il resto.
     pub fn load(&mut self, prog: &[u8], fill: &[u8]) {
-        for (i, b) in self.code.0.iter_mut().enumerate() {
+        let (code, rest) = self.pages.split_at_mut(1);
+        for (i, b) in code[0].0.iter_mut().enumerate() {
             *b = fill[i % fill.len()];
         }
         let n = prog.len().min(PAGE);
-        self.code.0[..n].copy_from_slice(&prog[..n]);
-        for p in self.data.iter_mut() {
+        code[0].0[..n].copy_from_slice(&prog[..n]);
+        for p in rest.iter_mut() {
             p.0 = [0; PAGE];
         }
     }
@@ -84,14 +84,19 @@ impl Monolith {
         Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4) }
     }
 
-    /// Avvia l'app col minimo. Falso se il registro o il manifest la rifiutano.
-    pub fn launch(&mut self, m: &AppManifest) -> bool {
-        self.sb.launch(&mut self.q, &mut self.bus, APP, m).is_ok()
+    /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
+    pub fn launch(&mut self, app: u8, m: &AppManifest) -> bool {
+        self.sb.launch(&mut self.q, &mut self.bus, app, m).is_ok()
+    }
+
+    /// Quota in vigore dell'app.
+    pub fn grant(&self, app: u8) -> Option<Res> {
+        self.sb.grant(app)
     }
 
     /// Chiamata di sistema: `msg` e `reply` sono indirizzi dell'app. Restituisce l'esito per l'app
     /// e `true` se l'app è uscita (il kernel non deve tornare all'app).
-    pub fn call(&mut self, sp: &mut Space, msg: u64, reply: u64) -> (u64, bool) {
+    pub fn call(&mut self, app: u8, sp: &mut Space, msg: u64, reply: u64) -> (u64, bool) {
         let mut buf = [0u8; CALL_BYTES];
         match sp.bytes(msg, CALL_BYTES, false) {
             Some(b) => buf.copy_from_slice(b),
@@ -102,7 +107,7 @@ impl Monolith {
         }
         let call = Call::decode(&buf);
         let r = match call {
-            Some(c) => self.sb.handle(&mut self.q, APP, c),
+            Some(c) => self.sb.handle(&mut self.q, app, c),
             None => Reply::Denied(Deny::BadCall),
         };
         if let Some(out) = sp.bytes(reply, CALL_BYTES, true) {
@@ -112,8 +117,8 @@ impl Monolith {
     }
 
     /// Guasto dell'app: si ferma, le risorse tornano al sistema.
-    pub fn fault(&mut self) {
-        self.sb.handle(&mut self.q, APP, Call::Exit);
+    pub fn fault(&mut self, app: u8) {
+        self.sb.handle(&mut self.q, app, Call::Exit);
     }
 
     /// Nessuna risorsa concessa ad app: dopo un'uscita o un guasto deve valere.
@@ -159,39 +164,58 @@ pub fn data_u64(sp: &mut Space, off: u64) -> u64 {
     sp.bytes(sp.data_va() + off, 8, false).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()))
 }
 
+/// Lavoro dei thread di prova: somma di splitmix64 su `WORK_LEN` numeri da `t * WORK_LEN`.
+/// Ogni thread scrive il suo risultato nei dati a `WORK_OFF + 8 * t`.
+pub const WORK_LEN: u64 = 1 << 16;
+pub const WORK_OFF: u64 = 0x100;
+
+/// Risultato atteso del thread `t` (stesso calcolo del codice dell'app).
+pub fn work(t: u64) -> u64 {
+    let mut acc = 0u64;
+    for i in t * WORK_LEN..(t + 1) * WORK_LEN {
+        let mut z = i.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        acc = acc.wrapping_add(z ^ (z >> 31));
+    }
+    acc
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn puntatori_fuori_dall_app_rifiutati() {
-        let (mut c, mut d) = (Page::ZERO, [Page::ZERO, Page::ZERO]);
-        let mut sp = Space { base: 0x1000_0000, code: &mut c, data: &mut d };
+        let mut pages = [const { Page::ZERO }; PAGES];
+        let mut sp = Space { base: 0x1000_0000, pages: &mut pages };
         assert!(sp.bytes(0x1000_0000, 12, false).is_some());
         assert!(sp.bytes(0x1000_0000, 12, true).is_none(), "codice in sola lettura");
         assert!(sp.bytes(0x0fff_fff8, 12, false).is_none());
         assert!(sp.bytes(0x1000_0ffc, 12, false).is_none(), "a cavallo codice/dati");
-        assert!(sp.bytes(0x1000_2ffc, 8, true).is_none(), "oltre lo stack");
-        assert!(sp.bytes(0x1000_1ffc, 8, true).is_none(), "a cavallo tra le pagine dati");
-        assert!(sp.bytes(0x1000_2ff8, 8, true).is_some());
+        let end = 0x1000_0000 + (PAGES * PAGE) as u64;
+        assert!(sp.bytes(end - 4, 8, true).is_none(), "oltre l'ultimo stack");
+        assert!(sp.bytes(0x1000_1ffc, 8, true).is_none(), "a cavallo tra due pagine");
+        assert!(sp.bytes(end - 8, 8, true).is_some());
+        assert_eq!(sp.stack_top(MAX_THREADS - 1), end);
         assert!(sp.bytes(u64::MAX - 4, 12, false).is_none());
     }
 
     #[test]
     fn chiamata_esce_e_restituisce_tutto() {
-        let (mut c, mut d) = (Page::ZERO, [Page::ZERO, Page::ZERO]);
-        let mut sp = Space { base: 0x1000_0000, code: &mut c, data: &mut d };
+        let mut pages = [const { Page::ZERO }; PAGES];
+        let mut sp = Space { base: 0x1000_0000, pages: &mut pages };
         let mut prog = [0u8; 32];
         prog[..12].copy_from_slice(&WANT_MSG);
         prog[16..28].copy_from_slice(&EXIT_MSG);
         sp.load(&prog, &[0xCC]);
         let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
-        assert!(m.launch(&TEST_APP));
-        assert_eq!(m.call(&mut sp, 0x1000_0000, 0x1000_1000), (0, false));
-        assert_eq!(m.call(&mut sp, 0x1000_0010, 0x1000_1010), (0, true));
+        assert!(m.launch(APP, &TEST_APP));
+        assert_eq!(m.call(APP, &mut sp, 0x1000_0000, 0x1000_1000), (0, false));
+        assert_eq!(m.call(APP, &mut sp, 0x1000_0010, 0x1000_1010), (0, true));
         assert!(good_reply(&mut sp));
         assert!(m.idle());
-        assert_eq!(m.call(&mut sp, 0x4000, 0x1000_1000).0, EFAULT);
-        assert_eq!(m.call(&mut sp, 0x1000_0000, 0x1000_0000).0, EFAULT, "risposta nel codice");
+        assert_eq!(m.call(APP, &mut sp, 0x4000, 0x1000_1000).0, EFAULT);
+        assert_eq!(m.call(APP, &mut sp, 0x1000_0000, 0x1000_0000).0, EFAULT, "risposta nel codice");
     }
 }

@@ -23,10 +23,13 @@ static mut PDPT: Table = EMPTY;
 static mut PD0: Table = EMPTY;
 static mut PD3: Table = EMPTY;
 static mut PT: [Table; NPT] = [EMPTY; NPT];
-/// Zona delle app (ring 3): PML4[1], 512 GB. Solo qui le pagine hanno il bit utente.
-static mut UPDPT: Table = EMPTY;
-static mut UPD: Table = EMPTY;
-static mut UPT: Table = EMPTY;
+/// Zona delle app (ring 3): PML4[1], 512 GB, solo nelle tabelle di ogni app. Le tabelle del
+/// kernel non la mappano: ogni app ha il suo CR3 (copia del kernel senza bit utente + la sua zona).
+const MAX_APPS: usize = haiku_mk::userland::MAX_APPS;
+static mut APML4: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
+static mut AUPDPT: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
+static mut AUPD: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
+static mut AUPT: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
 static mut ACTIVE_NX: Option<u64> = None;
 const U: u64 = 4;
 /// Inizio della zona delle app.
@@ -93,31 +96,37 @@ pub fn harden() -> Result<bool, &'static str> {
     Ok(has_nx)
 }
 
-/// Mappa le pagine di un'app da `USER_BASE`: `code` eseguibile in sola lettura, `data` scrivibili
-/// e non eseguibili. Il resto (kernel compreso) resta senza bit utente: il ring 3 non lo tocca.
-/// Le pagine fisiche sono memoria del kernel (identità). Solo dopo `harden`.
-pub fn map_user(code: &[u64], data: &[u64]) -> Result<(), &'static str> {
-    // SAFETY: un solo core; le tabelle sono quelle in CR3 dopo `harden`.
+/// Spazio dell'app `app`: `pages[0]` codice (sola lettura, eseguibile), il resto dati e stack
+/// (scrivibili, non eseguibili), da `USER_BASE`. Il kernel resta senza bit utente: il ring 3 non lo
+/// tocca. Pagine fisiche = memoria del kernel (identità). Restituisce il CR3 dell'app. Dopo `harden`.
+pub fn app_space(app: usize, pages: &[u64]) -> Result<u64, &'static str> {
+    // SAFETY: tabelle dell'app `app`, mai in uso mentre si riscrivono (l'app non gira).
     unsafe {
         let nx = (*addr_of_mut!(ACTIVE_NX)).ok_or("W^X non attivo")?;
-        let (pml4, updpt, upd, upt) = (&mut *addr_of_mut!(PML4), &mut *addr_of_mut!(UPDPT), &mut *addr_of_mut!(UPD), &mut *addr_of_mut!(UPT));
-        if code.len() + data.len() > 512 || code.iter().chain(data).any(|&a| a & 0xfff != 0) {
-            return Err("pagine utente non valide");
+        if app >= MAX_APPS || pages.is_empty() || pages.len() > 512 || pages.iter().any(|&a| a & 0xfff != 0) {
+            return Err("spazio utente non valido");
         }
+        let (pml4, updpt, upd, upt) = (
+            &mut (*addr_of_mut!(APML4))[app],
+            &mut (*addr_of_mut!(AUPDPT))[app],
+            &mut (*addr_of_mut!(AUPD))[app],
+            &mut (*addr_of_mut!(AUPT))[app],
+        );
         upt.0 = [0; 512];
-        for (i, &a) in code.iter().enumerate() {
-            upt.0[i] = a | P | U;
+        for (i, &a) in pages.iter().enumerate() {
+            upt.0[i] = a | P | U | if i == 0 { 0 } else { W | nx };
         }
-        for (i, &a) in data.iter().enumerate() {
-            upt.0[code.len() + i] = a | P | W | U | nx;
-        }
+        upd.0 = [0; 512];
         upd.0[0] = upt as *const Table as u64 | P | W | U;
+        updpt.0 = [0; 512];
         updpt.0[0] = upd as *const Table as u64 | P | W | U;
+        pml4.0 = (*addr_of_mut!(PML4)).0;
         pml4.0[1] = updpt as *const Table as u64 | P | W | U;
-        // Ricarica CR3: svuota il TLB delle pagine utente di un'app precedente.
-        let cr3: u64;
-        asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
-        asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+        Ok(pml4 as *const Table as u64)
     }
-    Ok(())
+}
+
+/// CR3 del kernel (senza zona delle app).
+pub fn kernel_cr3() -> u64 {
+    addr_of_mut!(PML4) as u64
 }
