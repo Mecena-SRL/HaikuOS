@@ -13,6 +13,7 @@ haiku-vram = { path = "../../vram" }
 haiku-mk = { path = "../../mk" }
 haiku-virtio = { path = "../../virtio" }
 haiku-fusion = { path = "../../fusion" }
+haiku-gpu = { path = "../../hgpu" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
 napoletane = { path = "../../games/napoletane" }

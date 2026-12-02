@@ -14,3 +14,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-hsgrra: `virtio/` (nuovo crate: trasporto virtio 1.x, virtqueue, comandi GPU 2D), `x86/kernel/src/vgpu.rs` (driver virtio-gpu, microkernel `gpu-virtio`, backend fusion), `x86/scripts/test-virtio-gpu.sh`, `docs/virtio-gpu.md`.
 - PR virgl: `virtio/src/virgl.rs` (comandi Gallium, shader di calcolo TGSI), `x86/kernel/src/vgpu.rs` (contesto 3D, `gpu_sum`, `CpuDev`).
 - Ramo claude/project-thread-khsfva: `desk/src/updates.rs` (stato aggiornamenti, `Source`, comandi WhatsApp con mittenti autorizzati), pannello "Aggiornamenti" in `desk/src/apps/settings.rs`.
+- Ramo claude/project-thread-hsgrra: `hgpu/` (nuovo crate `haiku-gpu`: lingua GPU dentro Rust, interprete CPU, traduttore TGSI, `kernels::splitmix_sum`), `docs/gpu-api.md`; `x86/kernel/src/vgpu.rs` usa lo shader tradotto.

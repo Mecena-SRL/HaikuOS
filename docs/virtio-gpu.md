@@ -52,9 +52,9 @@ Backend fusion (sonda vera con il timer): lancio di un comando 83–248 µs, cop
 
 ## 4. Calcolo sulla GPU (3D virgl) e fusion
 
-Con `virtio-gpu-gl-pci` l'host offre la feature `VIRGL`. Il driver crea un contesto 3D, un buffer di shader da 64 KB e uno **shader di calcolo** in testo TGSI (`virtio/src/virgl.rs`, `SUM_TGSI`), compilato dall'host una volta all'avvio. La GPU calcola davvero: ogni filo fa K unità del lavoro di prova di fusion (splitmix64) e scrive una somma parziale. La CPU legge i parziali (TRANSFER_FROM_HOST_3D) e li somma.
+Con `virtio-gpu-gl-pci` l'host offre la feature `VIRGL`. Il driver crea un contesto 3D, un buffer di shader da 64 KB e uno **shader di calcolo** scritto nella lingua GPU nostra ([gpu-api.md](gpu-api.md), `haiku_gpu::kernels::splitmix_sum`), tradotto in TGSI e compilato dall'host una volta all'avvio. La GPU calcola davvero: ogni filo fa K unità del lavoro di prova di fusion (splitmix64) e scrive una somma parziale. La CPU legge i parziali (TRANSFER_FROM_HOST_3D) e li somma.
 
-TGSI in virgl non ha interi a 64 bit: prodotti e scorrimenti sono fatti a metà da 32 bit. Lo stesso algoritmo in Rust (`unit_mirror`) è provato sull'host contro quello a 64 bit.
+TGSI in virgl non ha interi a 64 bit: prodotti e scorrimenti sono fatti a metà da 32 bit. Lo stesso programma, eseguito dall'interprete CPU di `haiku_gpu`, è provato sull'host contro `haiku_fusion::unit_value`.
 
 `vgpu::FusionDev` (la GPU) e `vgpu::CpuDev` (la CPU) implementano `haiku_fusion::Backend`. La sonda misura con il timer: lancio = lavoro di un'unità, costo per unità = lavoro di riferimento.
 
@@ -98,7 +98,7 @@ Per le GPU vere (Intel, AMD, NVIDIA) "pari al driver installato" vuol dire 3D, s
 
 ## 7. Prossimi passi (**da verificare**)
 
-- **API nostra** in Rust, simile a Vulkan ma piccola: dispositivi, buffer, immagini, programmi, code con fence. Backend: CPU (sempre), virgl, poi GPU native. La lingua degli shader è una scelta di Ivan.
+- **API nostra** in Rust: la lingua dei programmi c'è ([gpu-api.md](gpu-api.md)); mancano dispositivi, buffer, immagini e code con fence.
 - **Compositore sulla GPU:** riempimenti, copie e fusioni delle superfici con comandi virgl (CLEAR_TEXTURE, BLIT, RESOURCE_COPY_REGION) invece della CPU.
 - **venus (Vulkan):** QEMU 8.2 non lo offre; serve un QEMU più recente.
 - **APIC e MSI-X:** interrupt al posto del polling (tocca il lavoro SMP).
