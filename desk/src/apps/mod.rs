@@ -1,6 +1,7 @@
 //! App di sistema della scrivania.
 pub mod about;
 pub mod calc;
+pub mod dict;
 pub mod editor;
 pub mod files;
 pub mod music;
