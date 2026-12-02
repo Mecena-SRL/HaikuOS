@@ -77,6 +77,17 @@ impl<const E: usize, const Q: usize> Bus<E, Q> {
         Ok(())
     }
 
+    /// Riavvio di un driver: torna attivo con la coda vuota. Lo chiama il monolite dopo un guasto.
+    pub fn restart(&mut self, ep: u8) -> Result<(), BusError> {
+        let e = ep as usize;
+        if e >= E {
+            return Err(BusError::UnknownEndpoint);
+        }
+        while self.inbox[e].pop().is_some() {}
+        self.stopped[e] = false;
+        Ok(())
+    }
+
     /// Invia `payload` da `from` a `to`. Controlli in ordine: id, regola, dimensione, stato (mittente
     /// o destinatario fermi), coda.
     pub fn send(&mut self, from: u8, to: u8, payload: &[u8]) -> Result<(), BusError> {
