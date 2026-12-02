@@ -302,7 +302,7 @@ impl App for Settings {
                 let g = group!(1);
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Disposizione", "Barra, pannello, finestre e panoramica");
                 let k = cfg.dock == DockPos::Panel && cfg.status_pill && !cfg.global_menu;
-                self.choice(p, cx, Rect::new(c.x - 150, c.y, c.w + 150, c.h), &[("HaikuOS", 90, k), ("macOS", 91, cfg.global_menu), ("GNOME", 92, cfg.dock == DockPos::Floating && !cfg.global_menu), ("KDE", 93, cfg.buttons == ButtonStyle::Boxed)]);
+                self.choice(p, cx, Rect::new(c.x - 60, c.y, c.w + 60, c.h), &[("HaikuOS", 90, k), ("macOS", 91, cfg.global_menu), ("GNOME", 92, cfg.dock == DockPos::Floating && !cfg.global_menu), ("KDE", 93, cfg.buttons == ButtonStyle::Boxed)]);
                 let g = group!(3);
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Colore d'accento", "");
                 let n = ACCENTS.len() as i32;
