@@ -39,12 +39,39 @@ global_asm!(
     "lock inc qword ptr [rip + APIC_TICKS]",
     "mov rax, [rip + APIC_EOI_ADDR]",
     "mov dword ptr [rax], 0",
+    // Registri salvati dal chiamante, poi il lavoro in Rust. Pila: 5 parole della CPU + 9 qui
+    // = 112 byte dall'allineamento a 16, quindi allineata per la `call`. Niente zona rossa nel kernel.
+    "push rcx",
+    "push rdx",
+    "push rsi",
+    "push rdi",
+    "push r8",
+    "push r9",
+    "push r10",
+    "push r11",
+    "cld",
+    "call apic_tick_rust",
+    "pop r11",
+    "pop r10",
+    "pop r9",
+    "pop r8",
+    "pop rdi",
+    "pop rsi",
+    "pop rdx",
+    "pop rcx",
     "pop rax",
     "iretq",
     ".global apic_spurious_isr",
     "apic_spurious_isr:",
     "iretq",
 );
+
+/// Lavoro periodico dal timer, con gli interrupt disabilitati: deve restare breve e non
+/// toccare stato del ciclo principale senza le sue guardie.
+#[no_mangle]
+extern "C" fn apic_tick_rust() {
+    crate::nic::background_tick();
+}
 
 extern "C" {
     fn apic_timer_isr();

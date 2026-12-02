@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Hotspot in QEMU con due macchine. Router: e1000 su rete utente (WAN) + virtio-net su un cavo
 # virtuale (LAN). Client: solo virtio-net sul cavo; prende l'indirizzo dal DHCP del router e
-# scarica l'aggiornamento da 10.0.2.2:8080 (host) passando per il NAT del router.
+# scarica l'aggiornamento da 10.0.2.2:8080 (host) passando per il NAT del router. Il router ha la
+# scrivania attiva: l'inoltro gira dal ciclo principale e, quando questo è lento, dall'interrupt.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 fail=0
-KERNEL_FEATURES=hotspot-test ./scripts/build.sh >/dev/null 2>&1 && cp build/haikuos.img build/router.img || { echo "FALLITO build router"; exit 1; }
+KERNEL_FEATURES=hotspot ./scripts/build.sh >/dev/null 2>&1 && cp build/haikuos.img build/router.img || { echo "FALLITO build router"; exit 1; }
 KERNEL_FEATURES=net-test ./scripts/build.sh >/dev/null 2>&1 && cp build/haikuos.img build/client.img || { echo "FALLITO build client"; exit 1; }
 D=build/updtest; rm -rf "$D"; mkdir -p "$D"
 head -c 200000 /dev/urandom > "$D/haiku.img"
