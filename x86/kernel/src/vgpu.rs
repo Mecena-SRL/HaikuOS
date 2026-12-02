@@ -12,7 +12,8 @@ use core::ptr::{read_volatile, write_volatile};
 use haiku_fusion::{unit_value, Backend, DevClass, DeviceSpec, FromDevice, Measure, ToDevice};
 use haiku_mk::{Error as MkError, Kind, Manifest, Microkernel, Queue as MkQueue, Stats, Status};
 use haiku_virtio::gpu::{self, Cmd, Rect};
-use haiku_virtio::virgl::{Stream, SUM_BLOCK, SUM_TGSI};
+use haiku_gpu::{kernels, tgsi, Program};
+use haiku_virtio::virgl::Stream;
 use haiku_virtio::{common as cc, negotiate, status as st, Caps, Error, Mem, Queue, Seg};
 
 use crate::blkdev::{mapped, Dma};
@@ -97,6 +98,8 @@ struct Three {
     out: Dma,
 }
 
+/// Fili per blocco dello shader di calcolo.
+const SUM_BLOCK: u32 = 64;
 const CTX: u32 = 1;
 const OUT: u32 = 3;
 const OUT_BYTES: u32 = 64 * 1024;
@@ -248,8 +251,15 @@ impl Gpu {
             Cmd::Attach { id: OUT, addr: out, len: OUT_BYTES },
             Cmd::CtxAttach { ctx: CTX, id: OUT },
         ])?;
+        // Lo shader è scritto nella lingua GPU nostra (`haiku_gpu`) e tradotto in TGSI qui, all'avvio.
+        let mut p = Program::<128>::new();
+        p.block = SUM_BLOCK;
+        kernels::splitmix_sum(&mut p);
+        let mut text = alloc::vec![0u8; 8192];
+        let len = tgsi::emit(&p, &mut text).map_err(|_| Error::Full)?;
+        let text = core::str::from_utf8(&text[..len]).map_err(|_| Error::Full)?;
         let mut s = self.stream();
-        let n = s.compute_shader(SHADER, SUM_TGSI).and_then(|s| s.bind_shader(SHADER)).ok_or(Error::Full)?.bytes();
+        let n = s.compute_shader(SHADER, text).and_then(|s| s.bind_shader(SHADER)).ok_or(Error::Full)?.bytes();
         self.run(&[Cmd::Submit { ctx: CTX, bytes: n }])
     }
 
@@ -585,7 +595,7 @@ pub fn bench(f: &fb::Fb) {
 // ---------------------------------------------------------------- backend fusion
 
 /// Il dispositivo come lo vede il coordinatore fusion.
-/// - Con il 3D virgl **calcola davvero**: lo shader `SUM_TGSI` fa le unità del lavoro di prova.
+/// - Con il 3D virgl **calcola davvero**: lo shader `haiku_gpu::kernels::splitmix_sum` fa le unità del lavoro di prova.
 /// - Senza 3D sa solo riempire e copiare risorse 2D: la CPU riempie, il dispositivo copia
 ///   sull'host con fence, la somma la fa la CPU.
 pub const SPEC: DeviceSpec =
