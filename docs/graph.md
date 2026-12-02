@@ -17,6 +17,8 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `sim/src/call_audio.rs` | host, no_std | `audio` | Audio chiamata: voce su canale proprio, musica a zero in chiamata, test in `sim/tests/telefono_audio.rs` |
 | `sim/src/display.rs` | host, no_std | `mk` | Schermo telefono: profilo 480x800, memoria framebuffer, rotazione, bersagli touch (48 px, da verificare), test in `sim/tests/telefono_schermo.rs` |
 | `sim/src/touch.rs` | host, no_std | - | Tocco telefono: contatti grezzi in tocco, pressione lunga, scorrimento; soglie da verificare, test in `sim/tests/telefono_tocco.rs` |
+| `sim/src/phone_power.rs` | host, no_std | - | Alimentazione telefono: schermo spento, sospensione, sveglia, blocco per chiamata; tempi da verificare, test in `sim/tests/telefono_alimentazione.rs` |
+| `sim/src/touch.rs` | host, no_std | - | Tocco telefono: tocco, pressione lunga, scorrimento; soglie da verificare, test in `sim/tests/telefono_tocco.rs` |
 | `ps2/` | `no_std` lib, test host | - | decoder PS/2 puro, `ByteSource` + `pump`, replay host |
 | `trace/` | `no_std` lib | - | buffer circolare fisso per tracce |
 | `discovery/` | `no_std` lib | - | FDT compatible e RSDP ACPI, senza I/O |
