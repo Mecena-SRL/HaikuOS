@@ -3,18 +3,19 @@
 //! - parla col monolite solo con `svc #0`: x8 = numero (`SYS_MSG`, `SYS_THREAD_END`),
 //!   x0 = messaggio da 12 byte, x1 = risposta, esito in x0;
 //! - più thread per app, quanti ne concede il monolite, sui core del dominio pesante;
-//! - un guasto dell'app ferma solo l'app: le risorse tornano al sistema.
-//! - prelazione (core 0): con `run_slice` il timer interrompe l'app in EL0 (`el0_irq`), il contesto
-//!   si salva per (app, thread) e il turno dopo `user_resume` lo riprende. Con `run_thread` gli
-//!   interrupt restano mascherati.
+//! - un guasto o un'uscita chiudono l'app intera: gli altri thread si fermano alla prossima trappola
+//!   o tick, e pagine, tabelle e quote tornano al sistema solo a zero thread vivi (`userland::Life`);
+//! - il timer interrompe l'app in EL0 su ogni core (`el0_irq`): il contesto completo, registri
+//!   vettoriali compresi, si salva per (app, thread) e `user_resume` lo riprende; nessuna app tiene
+//!   un core per sempre. Ogni ingresso in EL0 parte coi registri a zero.
 
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use haiku_mk::ledger::Res;
 use haiku_mk::sandbox::AppManifest;
-use haiku_mk::userland::{self, Monolith, Page, Space, EXITED, MAX_APPS, MAX_THREADS, PAGE, PAGES, SYS_MSG, SYS_THREAD_END, TEST_APP};
+use haiku_mk::userland::{self, Life, Monolith, Page, Space, EXITED, KILLED, MAX_APPS, MAX_THREADS, PAGE, PAGES, SYS_MSG, SYS_THREAD_END, TEST_APP};
 
 use crate::mmu::{self, USER_BASE};
 
@@ -47,22 +48,62 @@ fn space(app: u8) -> Space<'static> {
 }
 
 global_asm!(
-    // Salva i registri del kernel e la maschera degli interrupt (l'uscita passa da un'eccezione, che
-    // la cambia) sullo stack del chiamante, la SP in [ktop-8] (ktop in x3), poi stack del thread.
+    // Salva i registri del kernel (x19..x30 e d8..d15, da preservare per l'ABI) e la maschera degli
+    // interrupt (l'uscita passa da un'eccezione, che la cambia) sullo stack del chiamante, la SP in
+    // [ktop-8] (ktop in x3), poi passa allo stack del thread.
     ".macro KSAVE",
     "stp x19, x20, [sp, #-16]!", "stp x21, x22, [sp, #-16]!", "stp x23, x24, [sp, #-16]!",
     "stp x25, x26, [sp, #-16]!", "stp x27, x28, [sp, #-16]!", "stp x29, x30, [sp, #-16]!",
+    "stp d8, d9, [sp, #-16]!", "stp d10, d11, [sp, #-16]!", "stp d12, d13, [sp, #-16]!", "stp d14, d15, [sp, #-16]!",
     "mrs x5, daif", "stp x5, xzr, [sp, #-16]!",
     "mov x5, sp", "stur x5, [x3, #-8]",
     "sub x5, x3, #32", "mov sp, x5",
     ".endm",
-    // user_enter(pc, sp, arg, ktop, spsr) -> esito: scende a EL0 con x0 = arg.
+    // Contesto completo dell'app (`Frame`, 800 byte): x0..x30, ELR, SPSR, SP_EL0, FPCR, FPSR, q0..q31.
+    // Salvato a ogni ingresso da EL0: il kernel usa NEON e i suoi valori non devono arrivare all'app.
+    ".macro USAVE",
+    "sub sp, sp, #800",
+    "stp x0, x1, [sp, #0]", "stp x2, x3, [sp, #16]", "stp x4, x5, [sp, #32]",
+    "stp x6, x7, [sp, #48]", "stp x8, x9, [sp, #64]", "stp x10, x11, [sp, #80]",
+    "stp x12, x13, [sp, #96]", "stp x14, x15, [sp, #112]", "stp x16, x17, [sp, #128]",
+    "stp x18, x19, [sp, #144]", "stp x20, x21, [sp, #160]", "stp x22, x23, [sp, #176]",
+    "stp x24, x25, [sp, #192]", "stp x26, x27, [sp, #208]", "stp x28, x29, [sp, #224]",
+    "mrs x0, elr_el1", "stp x30, x0, [sp, #240]",
+    "mrs x0, spsr_el1", "mrs x1, sp_el0", "stp x0, x1, [sp, #256]",
+    "mrs x0, fpcr", "mrs x1, fpsr", "stp x0, x1, [sp, #272]",
+    "stp q0, q1, [sp, #288]", "stp q2, q3, [sp, #320]", "stp q4, q5, [sp, #352]", "stp q6, q7, [sp, #384]",
+    "stp q8, q9, [sp, #416]", "stp q10, q11, [sp, #448]", "stp q12, q13, [sp, #480]", "stp q14, q15, [sp, #512]",
+    "stp q16, q17, [sp, #544]", "stp q18, q19, [sp, #576]", "stp q20, q21, [sp, #608]", "stp q22, q23, [sp, #640]",
+    "stp q24, q25, [sp, #672]", "stp q26, q27, [sp, #704]", "stp q28, q29, [sp, #736]", "stp q30, q31, [sp, #768]",
+    ".endm",
+    // Ricarica il contesto da \b (sp o x0), x0 e x1 per ultimi.
+    ".macro ULOAD b",
+    "ldp x2, x3, [\\b, #248]", "msr elr_el1, x2", "msr spsr_el1, x3",
+    "ldp x2, x3, [\\b, #264]", "msr sp_el0, x2", "msr fpcr, x3",
+    "ldr x2, [\\b, #280]", "msr fpsr, x2",
+    "ldp q0, q1, [\\b, #288]", "ldp q2, q3, [\\b, #320]", "ldp q4, q5, [\\b, #352]", "ldp q6, q7, [\\b, #384]",
+    "ldp q8, q9, [\\b, #416]", "ldp q10, q11, [\\b, #448]", "ldp q12, q13, [\\b, #480]", "ldp q14, q15, [\\b, #512]",
+    "ldp q16, q17, [\\b, #544]", "ldp q18, q19, [\\b, #576]", "ldp q20, q21, [\\b, #608]", "ldp q22, q23, [\\b, #640]",
+    "ldp q24, q25, [\\b, #672]", "ldp q26, q27, [\\b, #704]", "ldp q28, q29, [\\b, #736]", "ldp q30, q31, [\\b, #768]",
+    "ldp x2, x3, [\\b, #16]", "ldp x4, x5, [\\b, #32]", "ldp x6, x7, [\\b, #48]",
+    "ldp x8, x9, [\\b, #64]", "ldp x10, x11, [\\b, #80]", "ldp x12, x13, [\\b, #96]",
+    "ldp x14, x15, [\\b, #112]", "ldp x16, x17, [\\b, #128]", "ldp x18, x19, [\\b, #144]",
+    "ldp x20, x21, [\\b, #160]", "ldp x22, x23, [\\b, #176]", "ldp x24, x25, [\\b, #192]",
+    "ldp x26, x27, [\\b, #208]", "ldp x28, x29, [\\b, #224]", "ldr x30, [\\b, #240]",
+    "ldp x0, x1, [\\b, #0]",
+    ".endm",
+    // user_enter(pc, sp, arg, ktop, spsr) -> esito: scende a EL0 con x0 = arg, tutto il resto a zero
+    // (registri generali, vettoriali, FPCR, FPSR): niente valori del kernel o di altre app.
     ".global user_enter",
     "user_enter:",
     "KSAVE",
     "msr sp_el0, x1",
     "msr elr_el1, x0",
     "msr spsr_el1, x4",
+    "msr fpcr, xzr", "msr fpsr, xzr",
+    ".irp r, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
+    "movi v\\r\\().2d, #0",
+    ".endr",
     "mov x0, x2",
     ".irp r, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30",
     "mov x\\r, xzr",
@@ -72,65 +113,35 @@ global_asm!(
     ".global user_resume",
     "user_resume:",
     "KSAVE",
-    "ldr x2, [x0, #248]", "msr elr_el1, x2",
-    "ldr x2, [x0, #256]", "msr spsr_el1, x2",
-    "ldr x2, [x0, #264]", "msr sp_el0, x2",
-    "ldp x2, x3, [x0, #16]", "ldp x4, x5, [x0, #32]", "ldp x6, x7, [x0, #48]",
-    "ldp x8, x9, [x0, #64]", "ldp x10, x11, [x0, #80]", "ldp x12, x13, [x0, #96]",
-    "ldp x14, x15, [x0, #112]", "ldp x16, x17, [x0, #128]", "ldp x18, x19, [x0, #144]",
-    "ldp x20, x21, [x0, #160]", "ldp x22, x23, [x0, #176]", "ldp x24, x25, [x0, #192]",
-    "ldp x26, x27, [x0, #208]", "ldp x28, x29, [x0, #224]", "ldr x30, [x0, #240]",
-    "ldp x0, x1, [x0, #0]",
+    "ULOAD x0",
     "eret",
     // user_leave(esito): dallo stack del kernel del thread risale a [cima-8] e torna da `user_enter`.
     ".global user_leave",
     "user_leave:",
     "mov x1, sp", "orr x1, x1, #{mask}", "add x1, x1, #1", "ldur x1, [x1, #-8]", "mov sp, x1",
     "ldp x1, xzr, [sp], #16", "msr daif, x1",
+    "msr fpcr, xzr", // il kernel riparte con l'arrotondamento di sempre, non con quello dell'app
+    "ldp d14, d15, [sp], #16", "ldp d12, d13, [sp], #16", "ldp d10, d11, [sp], #16", "ldp d8, d9, [sp], #16",
     "ldp x29, x30, [sp], #16", "ldp x27, x28, [sp], #16", "ldp x25, x26, [sp], #16",
     "ldp x23, x24, [sp], #16", "ldp x21, x22, [sp], #16", "ldp x19, x20, [sp], #16",
     "ret",
-    // Eccezione sincrona da EL0: salva x0..x30, Rust decide (chiamata o guasto), eret.
+    // Eccezione sincrona da EL0: salva il contesto, Rust decide (chiamata o guasto), eret.
     ".global el0_sync",
     "el0_sync:",
-    "sub sp, sp, #256",
-    "stp x0, x1, [sp, #0]", "stp x2, x3, [sp, #16]", "stp x4, x5, [sp, #32]",
-    "stp x6, x7, [sp, #48]", "stp x8, x9, [sp, #64]", "stp x10, x11, [sp, #80]",
-    "stp x12, x13, [sp, #96]", "stp x14, x15, [sp, #112]", "stp x16, x17, [sp, #128]",
-    "stp x18, x19, [sp, #144]", "stp x20, x21, [sp, #160]", "stp x22, x23, [sp, #176]",
-    "stp x24, x25, [sp, #192]", "stp x26, x27, [sp, #208]", "stp x28, x29, [sp, #224]",
-    "str x30, [sp, #240]",
+    "USAVE",
     "mov x0, sp",
     "bl user_trap",
-    "ldp x0, x1, [sp, #0]", "ldp x2, x3, [sp, #16]", "ldp x4, x5, [sp, #32]",
-    "ldp x6, x7, [sp, #48]", "ldp x8, x9, [sp, #64]", "ldp x10, x11, [sp, #80]",
-    "ldp x12, x13, [sp, #96]", "ldp x14, x15, [sp, #112]", "ldp x16, x17, [sp, #128]",
-    "ldp x18, x19, [sp, #144]", "ldp x20, x21, [sp, #160]", "ldp x22, x23, [sp, #176]",
-    "ldp x24, x25, [sp, #192]", "ldp x26, x27, [sp, #208]", "ldp x28, x29, [sp, #224]",
-    "ldr x30, [sp, #240]",
-    "add sp, sp, #256",
+    "ULOAD sp",
+    "add sp, sp, #800",
     "eret",
-    // IRQ da EL0 (solo con `run_slice`): salva x0..x30, ELR, SPSR, SP_EL0; Rust decide se riprendere.
+    // IRQ da EL0: salva il contesto; Rust riprende l'app o la ferma a fine turno.
     ".global el0_irq",
     "el0_irq:",
-    "sub sp, sp, #272",
-    "stp x0, x1, [sp, #0]", "stp x2, x3, [sp, #16]", "stp x4, x5, [sp, #32]",
-    "stp x6, x7, [sp, #48]", "stp x8, x9, [sp, #64]", "stp x10, x11, [sp, #80]",
-    "stp x12, x13, [sp, #96]", "stp x14, x15, [sp, #112]", "stp x16, x17, [sp, #128]",
-    "stp x18, x19, [sp, #144]", "stp x20, x21, [sp, #160]", "stp x22, x23, [sp, #176]",
-    "stp x24, x25, [sp, #192]", "stp x26, x27, [sp, #208]", "stp x28, x29, [sp, #224]",
-    "mrs x0, elr_el1", "stp x30, x0, [sp, #240]",
-    "mrs x0, spsr_el1", "mrs x1, sp_el0", "stp x0, x1, [sp, #256]",
+    "USAVE",
     "mov x0, sp",
     "bl user_irq",
-    "ldp x0, x1, [sp, #256]", "msr spsr_el1, x0", "msr sp_el0, x1",
-    "ldp x30, x0, [sp, #240]", "msr elr_el1, x0",
-    "ldp x0, x1, [sp, #0]", "ldp x2, x3, [sp, #16]", "ldp x4, x5, [sp, #32]",
-    "ldp x6, x7, [sp, #48]", "ldp x8, x9, [sp, #64]", "ldp x10, x11, [sp, #80]",
-    "ldp x12, x13, [sp, #96]", "ldp x14, x15, [sp, #112]", "ldp x16, x17, [sp, #128]",
-    "ldp x18, x19, [sp, #144]", "ldp x20, x21, [sp, #160]", "ldp x22, x23, [sp, #176]",
-    "ldp x24, x25, [sp, #192]", "ldp x26, x27, [sp, #208]", "ldp x28, x29, [sp, #224]",
-    "add sp, sp, #272",
+    "ULOAD sp",
+    "add sp, sp, #800",
     "eret",
     mask = const KSTACK - 1,
 );
@@ -204,6 +215,21 @@ global_asm!(
     "mov x1, #0x1000", "movk x1, #0x8000, lsl #16",
     "3: ldr x2, [x1]", "add x2, x2, #1", "str x2, [x1]", "b 3b",
     "app_spin_end:",
+    // Controlla di partire pulita: OR di x1..x30, v0..v31, FPSR e FPCR in dati + 0 (deve essere 0),
+    // poi 1 in dati + 8; finisce il thread.
+    ".global app_vec", ".global app_vec_end",
+    "app_vec:",
+    ".irp r, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30",
+    "orr x0, x0, x\\r",
+    ".endr",
+    ".irp r, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
+    "orr v0.16b, v0.16b, v\\r\\().16b",
+    ".endr",
+    "umov x1, v0.d[0]", "umov x2, v0.d[1]", "orr x0, x0, x1", "orr x0, x0, x2",
+    "mrs x1, fpsr", "mrs x2, fpcr", "orr x0, x0, x1", "orr x0, x0, x2",
+    "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "mov x2, #1", "stp x0, x2, [x1]",
+    "mov x8, #1", "svc #0",
+    "app_vec_end:",
     ".text",
 );
 
@@ -226,17 +252,34 @@ extern "C" {
     static app_par_end: u8;
     static app_spin: u8;
     static app_spin_end: u8;
+    static app_vec: u8;
+    static app_vec_end: u8;
 }
 
-/// Registri di un thread interrotto, nell'ordine di `el0_irq`: x0..x30, ELR, SPSR, SP_EL0.
-type Frame = [u64; 34];
+/// Contesto di un thread interrotto, come lo salva `USAVE`: x0..x30, ELR, SPSR, SP_EL0, FPCR, FPSR,
+/// q0..q31.
+type Frame = [u64; 100];
 static mut CTX: [[Option<Frame>; MAX_THREADS]; MAX_APPS] = [[None; MAX_THREADS]; MAX_APPS];
 /// Esito di `run_slice`: il thread ha finito il suo turno e va ripreso.
 pub const PREEMPTED: u64 = u64::MAX - 1;
-static mut PREEMPTIONS: u32 = 0;
-/// SPSR per EL0: DAIF tutti mascherati (`run_thread`) o IRQ aperti (`run_slice`).
-const SPSR_MASKED: u64 = 0x3c0;
+static PREEMPTIONS: AtomicU32 = AtomicU32::new(0);
+/// SPSR per EL0: IRQ aperti (il timer può interrompere), D, A, F mascherati.
 const SPSR_IRQ: u64 = 0x340;
+static LIFE: Life = Life::new();
+
+/// Chiude l'app; se nessun suo thread è vivo, la libera subito.
+fn close(app: u8) {
+    if LIFE.kill(app) {
+        free(app);
+    }
+}
+
+/// Libera l'app chiusa, a zero thread vivi: contesti dimenticati, quote e slot al sistema.
+fn free(app: u8) {
+    // SAFETY: nessun thread dell'app è vivo.
+    unsafe { (*addr_of_mut!(CTX))[app as usize] = [None; MAX_THREADS] };
+    with_mono(|m| m.fault(app));
+}
 
 /// (app, thread) in corso, scritti da `enter` in cima al suo stack del kernel.
 fn current() -> (u8, usize) {
@@ -249,17 +292,21 @@ fn current() -> (u8, usize) {
     }
 }
 
-/// IRQ arrivato mentre l'app girava in un turno: col tick del timer il turno finisce.
+/// IRQ arrivato mentre l'app girava: col tick del timer il turno finisce (o il thread si ferma, se
+/// l'app è in chiusura).
 #[no_mangle]
 extern "C" fn user_irq(f: *const Frame) {
     if crate::irq_handler() != crate::timer::IRQ {
         return;
     }
     let (app, t) = current();
-    // SAFETY: core 0, `f` è il frame di `el0_irq`; si torna in `run_slice`.
+    // SAFETY: `f` è il frame di `el0_irq`; (app, t) gira solo su questo core; si torna in `enter`.
     unsafe {
+        if LIFE.dying(app) {
+            user_leave(KILLED)
+        }
         (*addr_of_mut!(CTX))[app as usize][t] = Some(*f);
-        *addr_of_mut!(PREEMPTIONS) += 1;
+        PREEMPTIONS.fetch_add(1, Ordering::Relaxed);
         user_leave(PREEMPTED)
     }
 }
@@ -276,12 +323,22 @@ extern "C" fn user_trap(regs: *mut u64) {
     }
     let ec = (esr >> 26) & 0x3f;
     let app = current().0;
+    if LIFE.dying(app) {
+        // SAFETY: si arriva qui solo da EL0, quindi dopo `user_enter`.
+        unsafe { user_leave(KILLED) };
+    }
     if ec == 0x15 {
         // SAFETY: `regs` punta al frame salvato da `el0_sync`.
         let (nr, msg, reply) = unsafe { (*regs.add(8), *regs, *regs.add(1)) };
         let (r, exited) = match nr {
             SYS_THREAD_END => (EXITED, true),
-            SYS_MSG => with_mono(|m| m.call(app, &mut space(app), msg, reply)),
+            SYS_MSG => match with_mono(|m| m.call(app, &mut space(app), msg, reply)) {
+                (r, true) => {
+                    close(app); // `Exit`: l'app intera
+                    (r, true)
+                }
+                other => other,
+            },
             _ => (userland::EFAULT, false),
         };
         if exited {
@@ -292,7 +349,7 @@ extern "C" fn user_trap(regs: *mut u64) {
         unsafe { *regs = r };
         return;
     }
-    with_mono(|m| m.fault(app));
+    close(app);
     crate::puts("[sandbox] app fermata: EC ");
     crate::put_hex(ec);
     crate::puts(" elr=");
@@ -307,9 +364,12 @@ extern "C" fn user_trap(regs: *mut u64) {
 }
 
 /// Porta il thread `t` dell'app in EL0 (TTBR0 dell'app): riprende il contesto salvato, se c'è,
-/// altrimenti parte da `pc`.
-fn enter(app: u8, t: usize, pc: u64, spsr: u64) -> u64 {
+/// altrimenti parte da `pc`. Fino alla fine, al guasto o al tick del timer (`PREEMPTED`).
+fn enter(app: u8, t: usize, pc: u64) -> u64 {
     let (a, t) = (app as usize, t.min(MAX_THREADS - 1));
+    if !LIFE.enter(app) {
+        return KILLED;
+    }
     // SAFETY: stack e tabelle dell'app; ogni (app, thread) gira su un solo core alla volta.
     unsafe {
         let top = addr_of!((*addr_of!(KSTACKS))[a][t]) as u64 + KSTACK as u64;
@@ -318,29 +378,40 @@ fn enter(app: u8, t: usize, pc: u64, spsr: u64) -> u64 {
         mmu::switch((*addr_of!(TTBRS))[a]);
         let r = match (*addr_of_mut!(CTX))[a][t].take() {
             Some(ctx) => user_resume(&ctx, 0, 0, top),
-            None => user_enter(pc, space(app).stack_top(t), t as u64, top, spsr),
+            None => user_enter(pc, space(app).stack_top(t), t as u64, top, SPSR_IRQ),
         };
         mmu::switch(mmu::kernel_ttbr());
+        if LIFE.leave(app) {
+            free(app);
+        }
         r
     }
 }
 
-/// Esegue il thread `t` dell'app `app` da `pc` fino alla fine o al guasto, interrupt mascherati.
+/// Esegue il thread `t` dell'app `app` da `pc` fino alla fine, al guasto o alla chiusura dell'app.
+/// Il timer lo interrompe a ogni tick anche sui core secondari: tra un turno e l'altro il kernel
+/// riprende il core, e un'app chiusa si ferma.
 pub fn run_thread(app: u8, t: usize, pc: u64) -> u64 {
-    enter(app, t, pc, SPSR_MASKED)
+    let ap = crate::core_id() != 0;
+    let r = loop {
+        if ap {
+            crate::timer::arm_tick(crate::TICK_MS.load(Ordering::Relaxed));
+        }
+        match enter(app, t, pc) {
+            PREEMPTED => continue,
+            r => break r,
+        }
+    };
+    if ap {
+        crate::timer::stop();
+    }
+    r
 }
 
 /// Un turno del thread (core 0): fino al prossimo tick del timer, poi `PREEMPTED`; il turno dopo
-/// riprende da dove era. Esito: `EXITED`, guasto (`1 + EC`) o `PREEMPTED`.
+/// riprende da dove era. Esito: `EXITED`, guasto (`1 + EC`), `KILLED` o `PREEMPTED`.
 pub fn run_slice(app: u8, t: usize, pc: u64) -> u64 {
-    enter(app, t, pc, SPSR_IRQ)
-}
-
-/// Ferma l'app: thread interrotti dimenticati, quote restituite.
-fn kill(app: u8) {
-    // SAFETY: l'app non gira.
-    unsafe { (*addr_of_mut!(CTX))[app as usize] = [None; MAX_THREADS] };
-    with_mono(|m| m.fault(app));
+    enter(app, t, pc)
 }
 
 /// Prelazione: due app che non finiscono mai, a turni sul core 0, interrupt del kernel attivi.
@@ -354,8 +425,7 @@ pub fn preempt_selftest() -> Option<u32> {
     if !load(A, &TEST_APP, code) || !load(B, &TEST_APP, code) {
         return None;
     }
-    // SAFETY: lettura del contatore.
-    let before = unsafe { *addr_of!(PREEMPTIONS) };
+    let before = PREEMPTIONS.load(Ordering::Relaxed);
     let mut ok = true;
     for _ in 0..ROUNDS {
         for app in [A, B] {
@@ -364,15 +434,17 @@ pub fn preempt_selftest() -> Option<u32> {
     }
     let count = |app| userland::data_u64(&mut space(app), 0);
     ok &= count(A) > 0 && count(B) > 0;
-    kill(A);
-    kill(B);
-    // SAFETY: come sopra.
-    let turns = unsafe { *addr_of!(PREEMPTIONS) } - before;
+    close(A);
+    close(B);
+    let turns = PREEMPTIONS.load(Ordering::Relaxed) - before;
     (ok && turns == 2 * ROUNDS && with_mono(|m| m.idle())).then_some(turns)
 }
 
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
 fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
+    if !LIFE.reuse(app) {
+        return false; // un thread della vecchia app gira ancora
+    }
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco.
     space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0x20, 0x00, 0x20, 0xd4]); // brk #1
@@ -399,6 +471,47 @@ const PAR_APP: AppManifest = AppManifest {
     max: Res { cpu_threads: MAX_THREADS as u16, gpu_pct: 0, ram_kb: 4096, vram_kb: 0 },
 };
 const PAR: u8 = 2;
+
+fn spin_job(_: usize) -> usize {
+    run_thread(PAR, 0, USER_BASE) as usize
+}
+
+/// Sicurezza: (1) un'app parte coi registri a zero anche se il kernel ha appena usato NEON;
+/// (2) un'app in ciclo infinito su un core secondario si ferma quando il monolite la chiude, e lo
+/// slot si riusa solo dopo. Dopo `smp::start`.
+pub fn guard_selftest() -> bool {
+    use crate::smp::POOL;
+    // SAFETY: simboli delle app definiti sopra.
+    let (vec, spin) = unsafe { ((&app_vec, &app_vec_end), (&app_spin, &app_spin_end)) };
+    if !load(userland::APP, &TEST_APP, vec) {
+        return false;
+    }
+    // SAFETY: valori del kernel nei registri vettoriali: non devono arrivare all'app.
+    unsafe { asm!("movi v0.16b, #0x55", "movi v31.16b, #0xaa", out("v0") _, out("v31") _) };
+    let clean = run_thread(userland::APP, 0, USER_BASE) == EXITED
+        && userland::data_u64(&mut space(userland::APP), 0) == 0
+        && userland::data_u64(&mut space(userland::APP), 8) == 1;
+    close(userland::APP);
+    if !load(PAR, &TEST_APP, spin) {
+        return false;
+    }
+    while !POOL.submit(1, spin_job, 0) {}
+    // SAFETY: sveglia i core in `wfe`.
+    unsafe { asm!("dsb ish", "sev", options(nostack)) };
+    // Il contatore dell'app sale: gira sul core 1. Lo slot non si può riusare.
+    while userland::data_u64(&mut space(PAR), 0) == 0 {
+        core::hint::spin_loop();
+    }
+    let busy = !LIFE.reuse(PAR);
+    close(PAR);
+    let r = loop {
+        if let Some(v) = POOL.take(1) {
+            break v as u64;
+        }
+        core::hint::spin_loop();
+    };
+    clean && busy && r == KILLED && LIFE.reuse(PAR) && with_mono(|m| m.idle())
+}
 
 fn worker_job(t: usize) -> usize {
     run_thread(PAR, t, USER_BASE + WORKER) as usize
@@ -442,7 +555,7 @@ fn parallel(online: usize) -> Option<(usize, u32)> {
     }
     let mut sp = space(PAR);
     ok &= (0..n as u64).all(|t| userland::data_u64(&mut sp, userland::WORK_OFF + 8 * t) == userland::work(t));
-    with_mono(|m| m.fault(PAR)); // fine dell'app: quote restituite
+    close(PAR); // fine dell'app: quote restituite
     (ok && with_mono(|m| m.idle())).then_some((n, mask))
 }
 

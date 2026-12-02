@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
 /// Periodo del tick in ms (100; più corto durante la prova di prelazione).
-static TICK_MS: AtomicU64 = AtomicU64::new(100);
+pub static TICK_MS: AtomicU64 = AtomicU64::new(100);
 
 // Sorgenti condivisi con il simulatore: alcune parti non servono al kernel.
 #[allow(dead_code)]
@@ -105,13 +105,23 @@ extern "C" {
     static vectors: u8;
 }
 
+/// Indice del core (MPIDR Aff0 su QEMU virt).
+pub fn core_id() -> u64 {
+    let m: u64;
+    // SAFETY: lettura di un registro di sistema.
+    unsafe { asm!("mrs {}, mpidr_el1", out(reg) m, options(nomem, nostack)) };
+    m & 0xff
+}
+
 /// Gestisce un IRQ e ne restituisce il numero.
 #[no_mangle]
 pub extern "C" fn irq_handler() -> u32 {
     let iar = gic::ack();
     let id = iar & 0x3FF;
     if id == timer::IRQ {
-        TICKS.fetch_add(1, Ordering::Relaxed);
+        if core_id() == 0 {
+            TICKS.fetch_add(1, Ordering::Relaxed); // orologio del sistema: solo il core 0
+        }
         timer::arm_tick(TICK_MS.load(Ordering::Relaxed));
     }
     if id == uart::IRQ {
@@ -435,6 +445,11 @@ pub extern "C" fn kmain() -> ! {
         None => puts("[ERRORE] prelazione in EL0\n"),
     }
     TICK_MS.store(100, Ordering::Relaxed);
+    puts(if user::guard_selftest() {
+        "[ok] app sicure in EL0: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n"
+    } else {
+        "[ERRORE] sicurezza app in EL0\n"
+    });
     puts(if user::elf_selftest() {
         "[ok] app da file ELF in EL0: apps/ciao, quota chiesta, finestra disegnata, calcolo, uscita\n"
     } else {

@@ -38,3 +38,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - arm64/src/heap.rs: heap kernel ARM64 (memcore + lock spin), prova da tutti i core
 - Ramo claude/project-thread-h2s1ai: `sandbox::Screen`/`draw_with_data` (pixel di `Draw` dalla pagina dati), `userland::Windows` (finestre 64x32 nel monolite, `Monolith.win`), `apps/ciao` disegna la sua finestra.
 - haiku_vram: limite VRAM per app (set_limit/alloc_as/Quota) legato al registro del monolite
+- Ramo claude/project-thread-h2s1ai: `userland::Life`/`KILLED` (app chiusa solo a zero thread vivi), ARM64 `USAVE`/`ULOAD` (contesto con q0-q31), `gic::cpu_init`, `timer::stop`, `core_id`; x86 `Fpu`/`fpu_save`/`fpu_load` (xsave); `guard_selftest` su entrambe.

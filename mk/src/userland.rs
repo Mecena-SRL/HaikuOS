@@ -2,6 +2,8 @@
 //! Ogni architettura mette solo: pagine e mappatura, ingresso/uscita, trappola. Qui: controllo dei
 //! puntatori, copia dei messaggi, sandbox e registro. Regole in docs/app-sandbox.md.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use crate::bus::Bus;
 use crate::ledger::{Ledger, Res};
 use crate::sandbox::{draw_with_data, AppManifest, Call, Deny, Reply, Sandboxes, Screen, CALL_BYTES};
@@ -91,6 +93,48 @@ impl Space<'_> {
             dst[n..].fill(0);
         }
         (img.entry.checked_sub(self.base)? < PAGE as u64).then_some(img.entry)
+    }
+}
+
+/// Esito di un thread fermato perché la sua app è in chiusura.
+pub const KILLED: u64 = u64::MAX - 2;
+
+/// Thread vivi di ogni app e chiusura. Un guasto o un'uscita chiudono l'app intera, ma pagine,
+/// tabelle e slot si riusano solo a zero thread vivi: gli altri thread si fermano alla prossima
+/// trappola o al prossimo tick del timer.
+pub struct Life([AtomicU32; MAX_APPS]);
+
+const DYING: u32 = 1 << 31;
+
+impl Life {
+    pub const fn new() -> Self {
+        Self([const { AtomicU32::new(0) }; MAX_APPS])
+    }
+
+    /// Un thread entra nell'app. Falso se l'app è in chiusura.
+    pub fn enter(&self, app: u8) -> bool {
+        let s = &self.0[app as usize];
+        s.fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| (v & DYING == 0).then_some(v + 1)).is_ok()
+    }
+
+    /// Un thread esce. Vero se era l'ultimo di un'app in chiusura: ora va liberata.
+    pub fn leave(&self, app: u8) -> bool {
+        self.0[app as usize].fetch_sub(1, Ordering::AcqRel) == DYING | 1
+    }
+
+    /// Mette l'app in chiusura. Vero se nessun thread è vivo: va liberata subito.
+    pub fn kill(&self, app: u8) -> bool {
+        self.0[app as usize].fetch_or(DYING, Ordering::AcqRel) == 0
+    }
+
+    pub fn dying(&self, app: u8) -> bool {
+        self.0[app as usize].load(Ordering::Acquire) & DYING != 0
+    }
+
+    /// Prepara lo slot per una nuova app. Falso se un thread della vecchia è ancora vivo.
+    pub fn reuse(&self, app: u8) -> bool {
+        let s = &self.0[app as usize];
+        s.fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| (v & !DYING == 0).then_some(0)).is_ok()
     }
 }
 
@@ -282,6 +326,21 @@ mod tests {
         assert!(m.idle());
         assert_eq!(m.call(APP, &mut sp, 0x4000, 0x1000_1000).0, EFAULT);
         assert_eq!(m.call(APP, &mut sp, 0x1000_0000, 0x1000_0000).0, EFAULT, "risposta nel codice");
+    }
+
+    #[test]
+    fn app_liberata_solo_a_zero_thread() {
+        let l = Life::new();
+        assert!(l.enter(1) && l.enter(1));
+        assert!(!l.kill(1), "due thread vivi");
+        assert!(!l.enter(1), "in chiusura: nessun nuovo thread");
+        assert!(!l.reuse(1), "slot occupato");
+        assert!(!l.leave(1));
+        assert!(l.leave(1), "l'ultimo libera");
+        assert!(l.reuse(1) && l.enter(1) && !l.dying(1));
+        assert!(!l.leave(1), "app viva: niente da liberare");
+        assert!(l.kill(1), "nessun thread: libera subito");
+        assert!(!l.kill(1), "una volta sola");
     }
 
     #[test]
