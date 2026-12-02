@@ -238,6 +238,7 @@ pub extern "C" fn kmain() -> ! {
     // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
     // La calibrazione delle copie serve solo con una VRAM VBE.
     profile::init(fbo.as_ref().filter(|f| f.has_vram()), cpu_mhz);
+    smp::sync_simd(cores);
     // virtio-gpu (docs/virtio-gpu.md): misure del flush contro VBE e prova del backend fusion.
     if let Some(f) = &fbo {
         vgpu::bench(f);

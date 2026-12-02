@@ -126,7 +126,7 @@ impl<const N: usize> Ledger<N> {
     /// `on_shrink(app, nuova_quota)` riceve ogni restringimento: il chiamante manda `Revoke`.
     pub fn tick(&mut self, mut on_shrink: impl FnMut(u8, Res)) {
         for (id, s) in self.apps.iter_mut().enumerate().filter(|(_, s)| s.live) {
-            let low = (0..R).all(|i| s.used[i] * 2 <= s.held[i]);
+            let low = (0..R).all(|i| s.used[i] as u64 * 2 <= s.held[i] as u64);
             let target = Self::target(s);
             if !low || target == s.held {
                 s.calm = 0;
@@ -148,7 +148,7 @@ impl<const N: usize> Ledger<N> {
 
     /// Quota verso cui restringere: uso + 25%, mai sotto minimo e quota fissa, mai sopra l'attuale.
     fn target(s: &Slot) -> [u32; R] {
-        core::array::from_fn(|i| (s.used[i] + s.used[i] / 4).max(s.min[i]).max(s.pin[i]).min(s.held[i]))
+        core::array::from_fn(|i| s.used[i].saturating_add(s.used[i] / 4).max(s.min[i]).max(s.pin[i]).min(s.held[i]))
     }
 
     fn free_arr(&self) -> [u32; R] {
@@ -211,10 +211,14 @@ impl<const N: usize> Quota for Ledger<N> {
 }
 
 impl<const N: usize> Ledger<N> {
-    /// Il monolite applica un messaggio ricevuto su endpoint 0 e restituisce la risposta, se c'è.
-    pub fn handle(&mut self, m: crate::proto::Msg) -> Option<crate::proto::Msg> {
+    /// Il monolite applica un messaggio ricevuto su endpoint 0 da `from` e restituisce la risposta.
+    /// Request e Release valgono solo per l'app mittente: nessuno chiede o libera la quota di altri.
+    /// Usage può arrivare anche da un driver o dallo scheduler (il canale decide chi può scrivere).
+    pub fn handle(&mut self, from: u8, m: crate::proto::Msg) -> Option<crate::proto::Msg> {
         use crate::proto::Msg::*;
         match m {
+            Request { req, app, .. } if app != from => Some(Deny { req, app, reason: QuotaError::UnknownApp as u8 }),
+            Release { app } if app != from => None,
             Request { req, app, want } => Some(match self.request(app, want) {
                 Ok(got) => Grant { req, app, got },
                 Err(e) => Deny { req, app, reason: e as u8 },
@@ -252,7 +256,7 @@ pub fn selftest(total: Res) -> bool {
         let _ = bus.send(app, 0, &b[..n]);
     }
     while let Some(m) = bus.recv(0) {
-        if let Some(r) = Msg::decode(m.payload()).ok().and_then(|x| l.handle(x)) {
+        if let Some(r) = Msg::decode(m.payload()).ok().and_then(|x| l.handle(m.from, x)) {
             let n = r.encode(&mut b);
             let _ = bus.send(0, m.from, &b[..n]);
         }

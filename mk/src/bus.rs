@@ -22,7 +22,7 @@ pub struct Msg {
 impl Msg {
     /// Contenuto utile del messaggio.
     pub fn payload(&self) -> &[u8] {
-        &self.data[..self.len as usize]
+        &self.data[..(self.len as usize).min(MSG_BYTES)]
     }
 }
 
