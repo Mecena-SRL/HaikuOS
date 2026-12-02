@@ -98,3 +98,10 @@ Verificato con `find` e `grep` sul repo. Numeri esatti.
 1. Aggiungere `apps/fontmgr` al workspace o escluderlo.
 2. Font manager in `desk/` (lista famiglie, anteprima, stili raggruppati, dimensioni): non iniziato.
 3. Font 8×8 di archivio per GBA da Spleen: non iniziato.
+
+## 11. Font 8×8 per GBA (02/12/2026)
+
+- `gba/src/font8.rs`: 95 glifi ASCII 0x20..0x7E, 8 byte ciascuno = **760 byte** di tabella statica.
+- Origine: Spleen 5×8 (BSD-2), centrato in 8×8 (1 colonna vuota a sinistra, 2 a destra). Generato da `x86/kernel/src/font.rs`.
+- Test host: 2 (spazio e fuori intervallo, trattino): verdi.
+- **Non misurato**: ROM con build GBA (la crate `gba` non compila su main: manca `gba/src/office_text.rs`, errore preesistente); leggibilità a 240×160 in emulatore (mGBA non disponibile); leggibilità a 480×272 PSP (**da verificare**).
