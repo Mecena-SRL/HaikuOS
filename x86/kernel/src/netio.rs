@@ -1,44 +1,48 @@
-//! Rete del kernel: socket TCP sopra virtio-net (crate `haiku-netstack`) e download degli
+//! Rete del kernel: client HTTP sopra i socket TCP di `haiku-net` (smoltcp) e download degli
 //! aggiornamenti (crate `haiku-updfetch`). Solo http: https richiede il client TLS nel kernel,
-//! non ancora collegato (vedi docs/rete-aggiornamenti.md).
+//! non ancora collegato (vedi docs/rete-architettura.md).
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
-use haiku_netstack::{Link, NetError, Socket, FRAME_MAX};
+use haiku_net::{block, Handle, NetError};
 use haiku_updfetch::fetch;
 use web::http::{Client, Connector, HttpError, Stream};
 
 use crate::console::{put_dec, puts};
-use crate::{timer, vnet};
+use crate::nic;
 
-/// Trasporto: il driver virtio-net del kernel.
-struct Wire;
-
-impl Link for Wire {
-    fn send(&mut self, frame: &[u8]) -> bool {
-        vnet::with_net(|n| n.send_frame(frame)).unwrap_or(false)
-    }
-    fn recv(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
-        vnet::with_net(|n| n.recv_frame(out, us)).flatten()
-    }
-    fn now_us(&self) -> u64 {
-        timer::now_us()
-    }
-}
+const TIMEOUT_MS: i64 = 15_000;
 
 fn err(e: NetError) -> HttpError {
     HttpError::Transport(format!("{:?}", e))
 }
 
-/// Un socket TCP come flusso per `web::http::Client`.
-struct KStream(Socket);
+fn clock() -> i64 {
+    nic::now_ms()
+}
+
+fn no_net() -> HttpError {
+    HttpError::Transport(String::from("rete non attiva"))
+}
+
+/// Un socket TCP dell'interfaccia predefinita come flusso per `web::http::Client`.
+struct KStream(Handle);
 
 impl Stream for KStream {
     fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError> {
-        self.0.send_all(&mut Wire, data).map_err(err)
+        let h = self.0;
+        nic::with_default(|i| block::write_all(&mut i.link, h, data, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
     }
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
-        self.0.recv(&mut Wire, buf).map_err(err)
+        let h = self.0;
+        nic::with_default(|i| block::read(&mut i.link, h, buf, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
+    }
+}
+
+impl Drop for KStream {
+    fn drop(&mut self) {
+        let h = self.0;
+        nic::with_default(|i| i.link.tcp_remove(h));
     }
 }
 
@@ -53,10 +57,19 @@ impl Connector for KConnector {
             return Err(HttpError::Certificate(String::from("TLS nel kernel non ancora collegato")));
         }
         let ip = parse_ip(host).ok_or_else(|| HttpError::Transport(String::from("serve un IPv4 letterale")))?;
-        let h = vnet::with_net(|n| n.host()).flatten().ok_or_else(|| HttpError::Transport(String::from("rete non attiva")))?;
         self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
-        let s = Socket::connect(&mut Wire, h, ip, port, self.next_port).map_err(err)?;
-        Ok(Box::new(KStream(s)))
+        let local = self.next_port;
+        let h = nic::with_default(|i| -> Result<Handle, NetError> {
+            let h = i.link.tcp_connect(ip, port, local)?;
+            if let Err(e) = block::established(&mut i.link, h, &clock, TIMEOUT_MS) {
+                i.link.tcp_remove(h);
+                return Err(e);
+            }
+            Ok(h)
+        })
+        .ok_or_else(no_net)?
+        .map_err(err)?;
+        Ok(Box::new(KStream(h)))
     }
 }
 

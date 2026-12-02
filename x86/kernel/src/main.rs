@@ -32,6 +32,8 @@ mod blkdev;
 mod nvme;
 mod vgpu;
 mod vnet;
+mod e1000;
+mod nic;
 mod netio;
 
 use core::arch::asm;
