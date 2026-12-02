@@ -37,7 +37,8 @@ pub fn test_key() -> [u8; 32] {
 /// Senza variabile: `None`, e il sistema non accetta nessun aggiornamento.
 pub fn release_key() -> Option<[u8; 32]> {
     let mut k = [0u8; 32];
-    unhex(option_env!("HAIKU_RELEASE_PUBKEY")?, &mut k).then_some(k)
+    // La chiave di prova non vale mai come chiave di rilascio.
+    unhex(option_env!("HAIKU_RELEASE_PUBKEY")?, &mut k).then_some(k).filter(|k| *k != test_key())
 }
 
 /// Messaggio firmato: lega numero di build e digest (niente scambi né build vecchie riusate).

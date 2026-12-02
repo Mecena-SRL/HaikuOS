@@ -317,21 +317,15 @@ pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
     unsafe { user_leave(1 + vector) }
 }
 
-/// Esegue il thread `t` dell'app `app` da `rip` (in ring 3, CR3 dell'app) fino alla fine o al guasto.
-/// Il core chiamante deve avere GDT con segmenti utente, il suo TSS e l'IDT (`idt::init_ap`).
+/// Esegue il thread `t` dell'app `app` da `rip` fino alla fine o al guasto, sempre con il timer
+/// attivo: un ciclo infinito nell'app non tiene il core per sempre. Sul core 0 i turni si
+/// ripetono; sui core secondari torna `PREEMPTED` se il monolite chiede il core (`smp::preempt`).
 pub fn run_thread(app: u8, t: usize, rip: u64) -> u64 {
-    let (a, t) = (app as usize, t.min(MAX_THREADS - 1));
-    // SAFETY: stack e CR3 dell'app; ogni (app, thread) gira su un solo core alla volta.
-    unsafe {
-        let top = addr_of!((*addr_of!(KSTACKS))[a][t]) as u64 + KSTACK as u64;
-        *((top - 16) as *mut u64) = app as u64;
-        *((top - 24) as *mut u64) = t as u64;
-        idt::set_rsp0(top - 32);
-        let sp = Space { base: USER_BASE, pages: &mut (*addr_of_mut!(APAGES))[a] }.stack_top(t);
-        asm!("mov cr3, {}", in(reg) (*addr_of!(CR3S))[a], options(nostack));
-        let r = user_enter(rip, sp, t as u64, top, 0x2);
-        asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
-        r
+    loop {
+        let r = run_slice(app, t, rip);
+        if r != PREEMPTED || idt::cpu() != 0 {
+            return r;
+        }
     }
 }
 
