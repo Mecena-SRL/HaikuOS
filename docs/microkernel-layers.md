@@ -59,7 +59,7 @@ Regole di flusso:
 - **Driver GPU e rete come microkernel separati.** Oggi la rete gira nel kernel e la GPU ha il coordinatore solo in simulazione. Il passo è spostarli dietro il contratto `mk` e il canale.
 - **Isolamento.** Le app girano ancora in ring 0 (secondo il lavoro in corso su APIC/hlt #461 e W^X #459). Il passo successivo è ring 3 con memoria separata. Senza questo, il layer di app è solo convenzione.
 - **Layer di app.** Non esiste. Va definito il set minimo di messaggi (apri file, disegna, rete, audio) con dimensione fissa.
-- **Background e clock basso.** Da definire. Ipotesi: la CPU va a frequenza minima quando tutti i processi sono fermi (`hlt` già usato); i task in background hanno quota di tempo bassa dal monolite (`sched/`, `quota/`). **da verificare** il guadagno di energia su hardware vero.
+- **Background e clock basso.** Da definire. Ipotesi: la CPU va a frequenza minima quando tutti i processi sono fermi (`hlt` già usato); i task in background hanno quota di tempo bassa dal monolite (`sched/`, `mk/src/ledger.rs`). **da verificare** il guadagno di energia su hardware vero.
 - **DNS e rete per le app.** Il DNS del router ha cache e IPv6 ancora da fare (`docs/rete-architettura.md`). Il layer di rete per le app va dopo.
 
 ## 5. Regole del canale (`mk/src/bus.rs`)
