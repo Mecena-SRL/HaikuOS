@@ -340,6 +340,9 @@ pub extern "C" fn kmain() -> ! {
     }
     puts("[ok] timer con interrupt: 3 tick da 100 ms\n");
     puts(if haiku_mk::selftest::run().ok() { "[ok] canale mk: code condivise, guasti, watchdog\n" } else { "[ERRORE] canale mk\n" });
+    // Monolite: quote per app. RAM fissa come in test-qemu.sh (-m 128M): la lettura dal DTB è da fare.
+    let total = haiku_mk::ledger::Res { cpu_threads: 1, gpu_pct: 100, ram_kb: 128 * 1024, vram_kb: 0 };
+    puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
     let schermo = fb::init();
     if schermo {

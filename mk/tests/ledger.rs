@@ -164,3 +164,10 @@ fn monolite_risponde_sul_canale() {
     assert_eq!(got, Msg::Grant { req: 1, app: 1, got: res(4, 30, 200_000, 40_000) });
     assert_eq!(bus.recv(2), None);
 }
+
+#[test]
+fn prova_di_avvio() {
+    assert!(haiku_mk::ledger::selftest(TOTAL));
+    // Macchina piccola (1 thread, poca RAM, niente VRAM) come QEMU.
+    assert!(haiku_mk::ledger::selftest(res(1, 100, 128 * 1024, 0)));
+}
