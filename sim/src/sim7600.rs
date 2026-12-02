@@ -130,21 +130,33 @@ impl<P: AtPort> Sim7600<P> {
         &mut self.port
     }
 
+    /// Riga di comando libera? Mentre un SMS aspetta il prompt `> `, ogni byte diventerebbe testo.
+    fn libera(&self) -> Result<(), RadioError> {
+        if self.sms_out.is_some() {
+            Err(RadioError::Full)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Chiama un numero.
     pub fn dial(&mut self, numero: &[u8]) -> Result<(), RadioError> {
         if !numero_ok(numero) {
             return Err(RadioError::Transition);
         }
+        self.libera()?;
         self.port.write(b"ATD")?;
         self.port.write(numero)?;
         self.port.write(b";\r")
     }
 
     pub fn answer(&mut self) -> Result<(), RadioError> {
+        self.libera()?;
         self.port.write(b"ATA\r")
     }
 
     pub fn hangup(&mut self) -> Result<(), RadioError> {
+        self.libera()?;
         self.squilla = false;
         self.port.write(b"AT+CHUP\r")
     }
@@ -172,6 +184,7 @@ impl<P: AtPort> Sim7600<P> {
         if apn.is_empty() || apn.len() > 63 || !apn.iter().all(ok) {
             return Err(RadioError::Transition);
         }
+        self.libera()?;
         self.port.write(b"AT+CGDCONT=1,\"IP\",\"")?;
         self.port.write(apn)?;
         self.port.write(b"\"\r")?;
@@ -181,11 +194,13 @@ impl<P: AtPort> Sim7600<P> {
 
     /// GPS del modulo (antenna GNSS sul connettore dedicato): acceso con un fix ogni 2 s.
     pub fn gps(&mut self, acceso: bool) -> Result<(), RadioError> {
+        self.libera()?;
         self.port.write(if acceso { b"AT+CGPS=1;+CGPSINFO=2\r" } else { b"AT+CGPSINFO=0;+CGPS=0\r" })
     }
 
     /// Elenco delle reti visibili (come la scelta manuale dell'operatore). Lento: fino a 3 minuti.
     pub fn operatori(&mut self) -> Result<(), RadioError> {
+        self.libera()?;
         self.port.write(b"AT+COPS=?\r")
     }
 
