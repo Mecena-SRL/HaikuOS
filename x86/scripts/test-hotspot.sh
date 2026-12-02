@@ -12,7 +12,7 @@ KERNEL_FEATURES=net-test ./scripts/build.sh >/dev/null 2>&1 && cp build/haikuos.
 D=build/updtest; rm -rf "$D"; mkdir -p "$D"
 head -c 200000 /dev/urandom > "$D/haiku.img"
 # Firma con il seme di prova pubblico (updfetch::TEST_SEED = [7; 32]), accettato solo da net-test.
-printf '07%.0s' $(seq 32) | cargo run -q --manifest-path ../devtools/Cargo.toml --bin devtools -- sign 3 "$D/haiku.img" > "$D/manifest.txt" || { echo "FALLITO firma"; exit 1; }
+printf '07%.0s' $(seq 32) | HAIKU_TEST_SIGN=1 cargo run -q --manifest-path ../devtools/Cargo.toml --bin devtools -- sign 3 "$D/haiku.img" > "$D/manifest.txt" || { echo "FALLITO firma"; exit 1; }
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "$D" >/dev/null 2>&1 &
 srv=$!
 # Due giri: router a 1 core (rete dall'interrupt del timer quando la scrivania è lenta) e a 8 core
@@ -39,6 +39,7 @@ check "$C" "[ok] DHCP: ip 192.168.77.100 router 192.168.77.1 dns 10.0.2.3 (virti
 check "$R" "[avviso] nuovo dispositivo sull'hotspot: MAC 52:54:00:aa:bb:cc"
 check "$C" "[ok] aggiornamento: build 3, 200000 byte, firma e SHA-256 verificati"
 if [ $SMP = 8 ]; then check "$R" "[ok] rete: gira sul core di sistema 1"; fi
+if [ $SMP = 8 ]; then check "$R" "[ok] rete: core di rete a riposo il"; grep -a "a riposo il" "$R"; fi
 for L in "$R" "$C"; do if grep -qE "PANIC|ECCEZIONE" "$L"; then echo "FALLITO eccezione in $L"; fail=1; fi; done
 done
 kill "$srv" 2>/dev/null

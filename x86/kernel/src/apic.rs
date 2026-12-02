@@ -80,6 +80,7 @@ global_asm!(
 #[no_mangle]
 extern "C" fn apic_tick_rust() {
     crate::nic::background_tick();
+    crate::nic::kick_core();
 }
 
 extern "C" {

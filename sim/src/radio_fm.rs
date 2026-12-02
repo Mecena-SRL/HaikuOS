@@ -22,6 +22,7 @@ const ERR: u8 = 0x40;
 const STCINT: u8 = 0x01;
 const OPMODE_ANALOG: u8 = 0x05;
 const RX_VOLUME: u16 = 0x4000;
+const RX_HARD_MUTE: u16 = 0x4001;
 const FM_BAND: [u16; 3] = [0x1400, 0x1401, 0x1402];
 const AM_BAND: [u16; 3] = [0x3400, 0x3401, 0x3402];
 const FM_RDS_INT_SOURCE: u16 = 0x1500;
@@ -128,6 +129,11 @@ impl Si4735 {
 
     pub fn volume(&self, bus: &mut dyn I2c, v: u8) -> Result<(), I2cError> {
         self.prop(bus, RX_VOLUME, v.min(63) as u16)
+    }
+
+    /// Silenzia l'uscita audio (destra e sinistra).
+    pub fn muto(&self, bus: &mut dyn I2c, muto: bool) -> Result<(), I2cError> {
+        self.prop(bus, RX_HARD_MUTE, if muto { 3 } else { 0 })
     }
 
     pub fn banda(&self) -> Banda {

@@ -1,0 +1,12 @@
+[package]
+name = "haiku-strumenti"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Schermate di posizione (GPS), radio FM/AM e bussola del telefono; no_std, solo trait Canvas"
+
+[dependencies]
+haiku-gui = { path = "../../gui" }
+
+# Crate a sé, come apps/phone: non fa parte del workspace principale.
+[workspace]

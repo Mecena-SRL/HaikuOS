@@ -230,6 +230,8 @@ fn fm_accensione_sintonia_e_scansione() {
     assert_eq!(out[..n].iter().map(|s| s.freq).collect::<Vec<_>>(), vec![8890, 10110, 10550]);
     r.volume(&mut b, 200).unwrap();
     assert_eq!(b.fm.as_ref().unwrap().props[&0x4000], 63);
+    r.muto(&mut b, true).unwrap();
+    assert_eq!(b.fm.as_ref().unwrap().props[&0x4001], 3);
 }
 
 #[test]
