@@ -177,3 +177,14 @@ fn reti_visibili() {
         vec![("TIM".into(), "22201".into(), 2, 7), ("vodafone IT".into(), "22210".into(), 1, 7), ("Iliad".into(), "22250".into(), 3, 2)]
     );
 }
+
+#[test]
+fn audio_della_chiamata() {
+    let mut m = modem();
+    m.audio(true, 9).unwrap();
+    assert_eq!(inviato(&mut m), "AT+CSDVC=3;+CLVL=5\r");
+    m.audio(false, 2).unwrap();
+    assert_eq!(inviato(&mut m), "AT+CSDVC=1;+CLVL=2\r");
+    m.microfono_muto(true).unwrap();
+    assert_eq!(inviato(&mut m), "AT+CMUT=1\r");
+}

@@ -7,6 +7,8 @@ edition = "2021"
 
 [dependencies]
 haiku-mk = { path = "../mk" }
+haiku-gui = { path = "../gui" }
+haiku-strumenti = { path = "../apps/strumenti" }
 
 [profile.release]
 panic = "abort"

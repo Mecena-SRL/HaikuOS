@@ -192,6 +192,20 @@ impl<P: AtPort> Sim7600<P> {
         Ok(())
     }
 
+    /// Audio della chiamata sul jack del modulo: `vivavoce` (altoparlante) o cuffie/cornetta,
+    /// volume 0-5. Comandi SIMCom `AT+CSDVC` e `AT+CLVL` (da verificare sulla scheda).
+    pub fn audio(&mut self, vivavoce: bool, volume: u8) -> Result<(), RadioError> {
+        self.libera()?;
+        self.port.write(if vivavoce { b"AT+CSDVC=3;+CLVL=" } else { b"AT+CSDVC=1;+CLVL=" })?;
+        self.port.write(&[b'0' + volume.min(5), b'\r'])
+    }
+
+    /// Microfono muto durante la chiamata (`AT+CMUT`, 3GPP).
+    pub fn microfono_muto(&mut self, muto: bool) -> Result<(), RadioError> {
+        self.libera()?;
+        self.port.write(if muto { b"AT+CMUT=1\r" } else { b"AT+CMUT=0\r" })
+    }
+
     /// GPS del modulo (antenna GNSS sul connettore dedicato): acceso con un fix ogni 2 s.
     pub fn gps(&mut self, acceso: bool) -> Result<(), RadioError> {
         self.libera()?;
