@@ -6,6 +6,11 @@ use core::ptr::addr_of_mut;
 struct Table([u64; 512]);
 
 static mut L1: Table = Table([0; 512]);
+/// Zona delle app (EL0): L1[2] = 2..3 GB, pagine da 4 KB. Solo qui le pagine sono accessibili da EL0.
+static mut UL2: Table = Table([0; 512]);
+static mut UL3: Table = Table([0; 512]);
+/// Inizio della zona delle app.
+pub const USER_BASE: u64 = 0x8000_0000;
 
 const BLOCK: u64 = 0b01;
 const AF: u64 = 1 << 10;
@@ -19,7 +24,8 @@ pub fn enable() -> bool {
         // Attributo 0: device nGnRnE (0x00). Attributo 1: normale write-back (0xFF).
         // Blocco 0: device, no shareability. Blocco 1 (RAM): normale, inner shareable.
         *l1.add(0) = 0x0 | BLOCK | AF | UXN_PXN;
-        *l1.add(1) = 0x4000_0000 | BLOCK | AF | SH_INNER | (1 << 2); // RAM eseguibile dal kernel (PXN=0)
+        // RAM eseguibile solo dal kernel (PXN=0, UXN=1): EL0 non la esegue né la legge (AP=00).
+        *l1.add(1) = 0x4000_0000 | BLOCK | AF | SH_INNER | (1 << 2) | (1 << 54);
         let mair: u64 = 0xFF00;
         // T0SZ=25 (39 bit), TG0=4 KB, IRGN0/ORGN0=WB, SH0=inner, EPD1=1, IPS=40 bit.
         let tcr: u64 = 25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23) | (2 << 32);
@@ -34,5 +40,41 @@ pub fn enable() -> bool {
         let now: u64;
         asm!("mrs {}, sctlr_el1", out(reg) now);
         now & 1 == 1
+    }
+}
+
+/// Mappa le pagine di un'app da `USER_BASE`: `code` in sola lettura ed eseguibile da EL0, `data`
+/// scrivibili e non eseguibili. Il resto resta AP=00 (solo EL1). Pagine fisiche = statiche del kernel.
+pub fn map_user(code: u64, data: [u64; 2]) {
+    const TABLE: u64 = 0b11;
+    const PAGE: u64 = 0b11;
+    const NORMAL: u64 = 1 << 2;
+    const AP_EL0_RW: u64 = 0b01 << 6;
+    const AP_RO: u64 = 0b11 << 6;
+    const PXN: u64 = 1 << 53;
+    const UXN: u64 = 1 << 54;
+    // SAFETY: un solo core modifica le tabelle; gli altri non usano la zona delle app.
+    unsafe {
+        let (l1, l2, l3) = (addr_of_mut!(L1) as *mut u64, addr_of_mut!(UL2) as *mut u64, addr_of_mut!(UL3) as *mut u64);
+        *l3 = code | PAGE | AF | SH_INNER | NORMAL | AP_RO | PXN;
+        for (i, d) in data.iter().enumerate() {
+            *l3.add(1 + i) = d | PAGE | AF | SH_INNER | NORMAL | AP_EL0_RW | PXN | UXN;
+        }
+        *l2 = l3 as u64 | TABLE;
+        *l1.add(2) = l2 as u64 | TABLE;
+        asm!("dsb ishst", "tlbi vmalle1is", "dsb ish", "isb");
+    }
+}
+
+/// Rende visibile alle istruzioni il codice appena scritto in `[a, a+len)` (cache dati → istruzioni).
+pub fn sync_icache(a: u64, len: u64) {
+    // SAFETY: solo manutenzione della cache su memoria del kernel.
+    unsafe {
+        let mut p = a & !63;
+        while p < a + len {
+            asm!("dc cvau, {}", in(reg) p);
+            p += 64;
+        }
+        asm!("dsb ish", "ic ialluis", "dsb ish", "isb");
     }
 }

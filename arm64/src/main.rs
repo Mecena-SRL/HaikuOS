@@ -26,6 +26,7 @@ mod mmu;
 mod smp;
 mod timer;
 mod uart;
+mod user;
 
 
 // Tabella dei vettori EL1 (2 KB, voci da 128 byte). Solo IRQ da SP_EL1 (voce 0x280) è usata.
@@ -41,6 +42,10 @@ global_asm!(
     ".balign 0x80", "b irq_entry",  // 0x280 IRQ SPx
     ".balign 0x80", "b .",          // 0x300 FIQ SPx
     ".balign 0x80", "b exc_serror", // 0x380 SError SPx
+    ".balign 0x80", "b el0_sync",   // 0x400 sincrono da EL0 (app, user.rs)
+    ".balign 0x80", "b .",          // 0x480 IRQ da EL0: mascherati mentre l'app gira
+    ".balign 0x80", "b .",          // 0x500 FIQ da EL0
+    ".balign 0x80", "b el0_sync",   // 0x580 SError da EL0: guasto dell'app
     // Eccezioni sincrone e SError: salva x0..x30, chiama Rust (che può riprendere), eret.
     ".macro EXC_ENTRY name, kind",
     "\\name:",
@@ -349,6 +354,7 @@ pub extern "C" fn kmain() -> ! {
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 128 * 1024, vram_kb: 0 };
     puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
+    puts(if user::selftest(total) { "[ok] app in EL0: quote dal monolite, kernel non raggiungibile, guasti isolati\n" } else { "[ERRORE] app in EL0\n" });
     let schermo = fb::init();
     if schermo {
         fb::fill(0x0020_2020);

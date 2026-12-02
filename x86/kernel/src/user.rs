@@ -10,47 +10,37 @@
 use core::arch::global_asm;
 use core::ptr::{addr_of, addr_of_mut};
 
-use haiku_mk::bus::Bus;
-use haiku_mk::ledger::{Ledger, Res};
-use haiku_mk::sandbox::{AppManifest, Call, Deny, Reply, Sandboxes, CALL_BYTES};
-use haiku_caps::Caps;
+use haiku_mk::ledger::Res;
+use haiku_mk::userland::{self, Monolith, Page, Space, EXITED, TEST_APP};
 
 use crate::idt;
 use crate::paging::{self, USER_BASE};
 
-const PAGE: u64 = 4096;
-/// Pagine dell'app: 1 di codice, poi dati e stack.
-const CODE: u64 = USER_BASE;
-const DATA: u64 = USER_BASE + PAGE;
-const STACK_TOP: u64 = USER_BASE + 3 * PAGE;
-/// Endpoint/slot dell'app di prova.
-const APP: u8 = 1;
-/// Esito di `enter`: l'app è uscita da sola.
-const EXITED: u64 = 0;
-
-#[repr(C, align(4096))]
-struct Page([u8; 4096]);
-static mut UCODE: Page = Page([0; 4096]);
-static mut UDATA: [Page; 2] = [Page([0; 4096]), Page([0; 4096])];
+static mut UCODE: Page = Page::ZERO;
+static mut UDATA: [Page; 2] = [Page::ZERO, Page::ZERO];
 #[repr(C, align(16))]
 struct KStack([u8; 16 * 1024]);
 static mut KSTACK: KStack = KStack([0; 16 * 1024]);
 /// RSP del kernel salvato da `user_enter`, ripreso da `user_leave`.
 #[no_mangle]
 static mut USER_KSAVE: u64 = 0;
-
-struct Monolith {
-    q: Ledger<4>,
-    sb: Sandboxes<4>,
-    bus: Bus<4, 4>,
-}
 static mut MONO: Option<Monolith> = None;
+
+/// Monolite e memoria dell'app. Un solo core esegue app, interrupt spenti mentre gira.
+fn state() -> (&'static mut Monolith, Space<'static>) {
+    // SAFETY: un solo chiamante alla volta (vedi sopra); inizializzato in `selftest`.
+    unsafe {
+        ((*addr_of_mut!(MONO)).as_mut().expect("monolite"), Space { base: USER_BASE, code: &mut *addr_of_mut!(UCODE), data: &mut *addr_of_mut!(UDATA) })
+    }
+}
 
 global_asm!(
     // user_enter(rip, rsp) -> esito. Salva i registri del kernel e salta in ring 3.
     ".global user_enter",
     "user_enter:",
     "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+    // RFLAGS del kernel (IF): l'uscita passa da un interrupt, che spegne IF.
+    "pushfq", "sub rsp, 8",
     "mov [rip + USER_KSAVE], rsp",
     "push {uds}", "push rsi", "push 0x2", "push {ucs}", "push rdi",
     "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx", "xor esi, esi", "xor edi, edi", "xor ebp, ebp",
@@ -62,6 +52,7 @@ global_asm!(
     "mov rax, rdi",
     "mov rsp, [rip + USER_KSAVE]",
     "mov cx, {kds}", "mov ss, cx",
+    "add rsp, 8", "popfq",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
     "ret",
     // int 0x80: rdi = messaggio, rsi = risposta. Esito in rax. 40 + 64 + 8 = 112: allineato.
@@ -127,59 +118,20 @@ extern "C" {
     static app_badptr_end: u8;
 }
 
-/// Errore restituito in rax per un messaggio rifiutato prima di leggerlo.
-const EFAULT: u64 = u64::MAX;
-
-/// Vero se `[a, a+len)` sta tutto nelle pagine dati dell'app.
-fn user_range(a: u64, len: u64) -> bool {
-    a >= DATA.min(CODE) && a.checked_add(len).is_some_and(|e| e <= STACK_TOP)
-}
-
-fn monolith() -> &'static mut Monolith {
-    // SAFETY: un solo core, interrupt spenti mentre l'app gira; inizializzato in `selftest`.
-    unsafe { (*addr_of_mut!(MONO)).as_mut().expect("monolite") }
-}
-
-/// Copia dentro dalla memoria dell'app. Il codice e i dati dell'app sono nel kernel (identità).
-fn user_ptr(a: u64) -> *mut u8 {
-    // SAFETY dell'uso: `a` è già controllato da `user_range`; le pagine utente sono le statiche.
-    unsafe {
-        if a < DATA {
-            (addr_of_mut!(UCODE) as *mut u8).add((a - CODE) as usize)
-        } else {
-            (addr_of_mut!(UDATA) as *mut u8).add((a - DATA) as usize)
-        }
-    }
-}
-
 #[no_mangle]
 extern "C" fn user_call(msg: u64, reply: u64) -> u64 {
-    let n = CALL_BYTES as u64;
-    if !user_range(msg, n) || !user_range(reply, n) || reply < DATA {
-        return EFAULT;
-    }
-    let mut buf = [0u8; CALL_BYTES];
-    // SAFETY: intervalli controllati sopra.
-    unsafe { core::ptr::copy_nonoverlapping(user_ptr(msg), buf.as_mut_ptr(), CALL_BYTES) };
-    let m = monolith();
-    let call = Call::decode(&buf);
-    let r = match call {
-        Some(c) => m.sb.handle(&mut m.q, APP, c),
-        None => Reply::Denied(Deny::BadCall),
-    };
-    // SAFETY: come sopra.
-    unsafe { core::ptr::copy_nonoverlapping(r.encode().as_ptr(), user_ptr(reply), CALL_BYTES) };
-    if call == Some(Call::Exit) {
+    let (m, mut sp) = state();
+    let (r, exited) = m.call(&mut sp, msg, reply);
+    if exited {
         // SAFETY: `user_enter` ha salvato lo stato del kernel.
         unsafe { user_leave(EXITED) };
     }
-    0
+    r
 }
 
 /// Chiamata da `idt::exception_entry` per un guasto in ring 3: l'app si ferma, le risorse tornano.
 pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
-    let m = monolith();
-    m.sb.handle(&mut m.q, APP, Call::Exit);
+    state().0.fault();
     crate::console::puts("[sandbox] app fermata: vettore ");
     crate::console::put_dec(vector as u32);
     crate::console::puts(" rip=");
@@ -193,70 +145,37 @@ pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
     unsafe { user_leave(1 + vector) }
 }
 
-/// Carica `code` nella pagina dell'app, la avvia col minimo e la esegue fino all'uscita o al guasto.
-fn run(m: &AppManifest, code: (&u8, &u8)) -> Option<u64> {
-    let (start, end) = (code.0 as *const u8, code.1 as *const u8);
-    let len = end as usize - start as usize;
-    // SAFETY: un solo core; nessuna app in esecuzione mentre si riscrivono le pagine.
-    unsafe {
-        let c = &mut *addr_of_mut!(UCODE);
-        c.0 = [0xCC; 4096]; // int3 dove non c'è codice
-        core::ptr::copy_nonoverlapping(start, c.0.as_mut_ptr(), len.min(4096));
-        for p in (*addr_of_mut!(UDATA)).iter_mut() {
-            p.0 = [0; 4096];
-        }
+/// Carica il programma, avvia l'app col minimo, la esegue fino all'uscita o al guasto.
+fn run(code: (&u8, &u8)) -> Option<u64> {
+    let (m, mut sp) = state();
+    let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
+    // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
+    sp.load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0xCC]); // int3 dove non c'è codice
+    if !m.launch(&TEST_APP) {
+        return None;
     }
-    let mono = monolith();
-    mono.sb.launch(&mut mono.q, &mut mono.bus, APP, m).ok()?;
+    let top = sp.stack_top();
     // SAFETY: pagine e gate pronti; `user_enter` ritorna con `user_leave`.
-    Some(unsafe { user_enter(CODE, STACK_TOP) })
-}
-
-fn data_reply(off: usize) -> Option<Reply> {
-    // SAFETY: lettura della pagina dati dopo che l'app è ferma.
-    let d = unsafe { &(*addr_of!(UDATA))[0].0 };
-    Reply::decode(&d[off..off + CALL_BYTES])
-}
-
-fn data_u64(off: usize) -> u64 {
-    // SAFETY: come sopra.
-    let d = unsafe { &(*addr_of!(UDATA))[0].0 };
-    u64::from_le_bytes(d[off..off + 8].try_into().unwrap())
+    Some(unsafe { user_enter(USER_BASE, top) })
 }
 
 /// Prova all'avvio: quattro app in ring 3. `total` sono le risorse vere del monolite.
-/// Ritorna `None` se il ring 3 non è disponibile (W^X non attivo), altrimenti l'esito.
+/// `None` se il ring 3 non è disponibile (W^X non attivo), altrimenti l'esito.
 pub fn selftest(total: Res) -> Option<bool> {
     // Indirizzi delle statiche del kernel (identità fisico = virtuale).
-    let (code, data) = (addr_of!(UCODE) as u64, [addr_of!(UDATA) as u64, addr_of!(UDATA) as u64 + PAGE]);
+    let (code, data) = (addr_of!(UCODE) as u64, [addr_of!(UDATA) as u64, addr_of!(UDATA) as u64 + 4096]);
     paging::map_user(&[code], &data).ok()?;
+    idt::set_user_gate(0x80, user_int80 as *const () as u64);
+    idt::set_rsp0(addr_of!(KSTACK) as u64 + core::mem::size_of::<KStack>() as u64);
     // SAFETY: un solo core, prima di qualsiasi app.
-    unsafe {
-        idt::set_user_gate(0x80, user_int80 as *const () as u64);
-        idt::set_rsp0(addr_of!(KSTACK) as u64 + core::mem::size_of::<KStack>() as u64);
-        *addr_of_mut!(MONO) = Some(Monolith { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4) });
-    }
-    let m = AppManifest {
-        name: "prova-ring3",
-        caps: Caps::DISPLAY.union(Caps::INPUT),
-        min: Res { cpu_threads: 0, gpu_pct: 0, ram_kb: 64, vram_kb: 0 },
-        max: Res { cpu_threads: 4, gpu_pct: 50, ram_kb: 4096, vram_kb: 0 },
-    };
+    unsafe { *addr_of_mut!(MONO) = Some(Monolith::new(total)) };
     // SAFETY: simboli delle app di prova definiti sopra.
     let (good, peek, cli, bad) = unsafe {
         ((&app_good, &app_good_end), (&app_peek, &app_peek_end), (&app_cli, &app_cli_end), (&app_badptr, &app_badptr_end))
     };
-
-    // 1. Chiede di più e lo riceve (entro tetto e riserva), poi esce: tutto torna al sistema.
-    let ok_good = run(&m, good) == Some(EXITED)
-        && matches!(data_reply(0), Some(Reply::Granted(g)) if g.ram_kb == 1024 && g.cpu_threads <= 4 && g.gpu_pct == 40)
-        && data_reply(16) == Some(Reply::Granted(Res::default()))
-        && monolith().q.granted() == Res::default();
-    // 2. Legge il kernel: #PF, solo l'app si ferma.
-    let ok_peek = run(&m, peek) == Some(1 + 14) && monolith().q.granted() == Res::default();
-    // 3. Istruzione privilegiata: #GP.
-    let ok_cli = run(&m, cli) == Some(1 + 13) && monolith().q.granted() == Res::default();
-    // 4. Puntatore nel kernel: rifiutato senza leggerlo, l'app continua ed esce.
-    let ok_bad = run(&m, bad) == Some(EXITED) && data_u64(0x20) == EFAULT;
+    let ok_good = run(good) == Some(EXITED) && userland::good_reply(&mut state().1) && state().0.idle();
+    let ok_peek = run(peek) == Some(1 + 14) && state().0.idle(); // #PF
+    let ok_cli = run(cli) == Some(1 + 13) && state().0.idle(); // #GP
+    let ok_bad = run(bad) == Some(EXITED) && userland::data_u64(&mut state().1, 0x20) == userland::EFAULT;
     Some(ok_good && ok_peek && ok_cli && ok_bad)
 }

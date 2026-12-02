@@ -23,3 +23,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-0ssc1r: `x86/kernel/src/smp.rs` (core secondari INIT-SIPI, trampolino 0x6000), `apic::base`, `idt::load_idt`.
 - Ramo claude/project-thread-0ssc1r: `arm64/src/smp.rs` (core secondari con PSCI CPU_ON, MMU con i registri del core di avvio).
 - Ramo claude/project-thread-h2s1ai: `x86/kernel/src/user.rs` (app in ring 3, `int 0x80`, guasti isolati), `paging::map_user`, GDT utente e `set_user_gate`/`set_rsp0` in `idt.rs`.
+- Ramo claude/project-thread-h2s1ai: `mk/src/userland.rs` (parte comune app isolate), `arm64/src/user.rs` (app in EL0, `svc #0`), `mmu::map_user`/`sync_icache`, vettori EL0; `x86/kernel/src/user.rs` ora sopra `userland`, ripristino di IF all'uscita.

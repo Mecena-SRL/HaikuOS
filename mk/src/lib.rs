@@ -11,6 +11,7 @@ pub mod ledger;
 pub mod proto;
 pub mod ring;
 pub mod sandbox;
+pub mod userland;
 pub mod selftest;
 pub mod supervisor;
 
