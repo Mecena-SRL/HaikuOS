@@ -31,7 +31,7 @@ Comando (da `x86/`):
 
 - **QEMU (BIOS):** `qemu-system-x86_64 -cdrom build/haikuos.iso -m 256M -vga std`
 - **QEMU (UEFI):** `qemu-system-x86_64 -machine q35 -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=OVARS.fd -cdrom build/haikuos.iso -m 512M -vga std` (`OVARS.fd` è una copia di `OVMF_VARS_4M.fd`)
-- **VirtualBox:** nuova VM, tipo "Other / Unknown (64-bit)", 256 MB RAM, grafica VBoxVGA o VMSVGA, collega `haikuos.iso` come CD e avvia.
+- **VirtualBox:** nuova VM, tipo "Other / Unknown (64-bit)", 512 MB RAM, grafica VBoxVGA o VMSVGA, collega `haikuos.iso` come CD e avvia.
 - **Controllo automatico:** `./scripts/test-iso.sh` (QEMU headless, seriale in `build/iso_serial.log`, screenshot in `build/iso_screen.ppm`).
 
 ## Note
@@ -41,7 +41,7 @@ Comando (da `x86/`):
 
 ## VirtualBox
 
-`x86/scripts/vbox-create.sh` crea la VM "HaikuOS" (BIOS, 256 MB, VGA 1280x800) con `build/haikuos.iso` nel lettore DVD. Poi: `VBoxManage startvm HaikuOS`.
+`x86/scripts/vbox-create.sh` crea la VM "HaikuOS" (BIOS, 512 MB, VGA 1280x800) con `build/haikuos.iso` nel lettore DVD. Poi: `VBoxManage startvm HaikuOS`.
 
 Stato: la VM viene creata e registrata (verificato). L'avvio non è verificato: nell'ambiente di sviluppo VirtualBox è installato ma senza modulo kernel (`vboxdrv`) e senza KVM, quindi non può far partire VM.
 

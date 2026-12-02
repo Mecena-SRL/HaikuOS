@@ -6,7 +6,7 @@ cd "$ROOT"
 rm -f build/iso_serial.log build/iso_screen.ppm build/qmp.sock
 
 timeout 25 qemu-system-x86_64 \
-  -cdrom build/haikuos.iso -m 256M -vga std -display none -no-reboot \
+  -cdrom build/haikuos.iso -m 512M -vga std -display none -no-reboot \
   -serial file:build/iso_serial.log \
   -qmp unix:build/qmp.sock,server,nowait &
 QEMU_PID=$!
