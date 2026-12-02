@@ -75,6 +75,8 @@ L=build/vgpu1.log
 boot $L build/vgpu1.ppm "${VGA[@]}" -device virtio-gpu-pci,id=vgpu
 check $L "[ok] virtio-gpu: schermo legato al buffer di lavoro"
 check $L "VBE resta di riserva"
+check $L "calcolato dalla CPU"
+grep -F "[desk] sfondo" $L
 check $L "[profilo] flush virtio-gpu "
 check $L "[profilo] flush VBE "
 check $L "[fusion] sonda virtio-gpu"
@@ -110,15 +112,18 @@ else
   pgrep -x Xvfb >/dev/null || { Xvfb :9 -screen 0 1920x1200x24 >/dev/null 2>&1 & sleep 1; }
   rm -f $L
   DISPLAY=${DISPLAY:-:9} timeout 120 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
-    -m 128M -display gtk,gl=on -no-reboot -serial file:$L "${VGA[@]}" -device virtio-gpu-gl-pci >/dev/null 2>&1 &
+    -m 512M -display gtk,gl=on -no-reboot -serial file:$L "${VGA[@]}" -device virtio-gpu-gl-pci >/dev/null 2>&1 &
   pid=$!
-  for _ in $(seq 1 200); do grep -qF -e "[mk] gpu-virtio" -e "[PANIC]" $L 2>/dev/null && break; sleep 0.5; done
+  # Fino al primo fotogramma della scrivania: lo sfondo lo calcola la GPU.
+  for _ in $(seq 1 400); do grep -qF -e "[desk] sfondo" -e "[PANIC]" $L 2>/dev/null && break; sleep 0.5; done
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
-  grep -F -e "virtio-gpu 3D" -e "[gpu]" -e "[fusion]" $L
+  grep -F -e "virtio-gpu 3D" -e "[gpu]" -e "[fusion]" -e "[desk] sfondo" $L
   check $L "[ok] virtio-gpu 3D: contesto virgl"
   check $L "[gpu] calcolo virgl: 65536 unita' splitmix64, somma corretta"
   check $L "[fusion] solo GPU: "
   check $L "[fusion] GPU + CPU: "
+  check $L "[gpu] sfondo 160x100: uguale alla CPU"
+  check $L "calcolato dalla GPU"
   absent $L "ERRATA"
   absent $L ": errore"
 fi

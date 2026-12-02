@@ -54,6 +54,12 @@ pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32
                 Op::Shr(_, a, b) => g(a) >> (g(b) & 31),
                 Op::Lt(_, a, b) => if g(a) < g(b) { !0 } else { 0 },
                 Op::Ge(_, a, b) => if g(a) >= g(b) { !0 } else { 0 },
+                Op::Div(_, a, b) => g(a).checked_div(g(b)).unwrap_or(!0),
+                Op::IDiv(_, a, b) => if g(b) == 0 { !0 } else { (g(a) as i32).wrapping_div(g(b) as i32) as u32 },
+                Op::ILt(_, a, b) => if (g(a) as i32) < g(b) as i32 { !0 } else { 0 },
+                Op::IGe(_, a, b) => if g(a) as i32 >= g(b) as i32 { !0 } else { 0 },
+                Op::IMin(_, a, b) => (g(a) as i32).min(g(b) as i32) as u32,
+                Op::IMax(_, a, b) => (g(a) as i32).max(g(b) as i32) as u32,
                 Op::Load(_, b, a) => *word(bufs, b, g(a))?,
                 Op::Store(b, a, v) => {
                     *word(bufs, b, g(a))? = g(v);
@@ -90,7 +96,8 @@ pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32
             };
             if let Op::Const(d, _) | Op::Param(d, _) | Op::Gid(d) | Op::Mov(d, _) | Op::Add(d, ..) | Op::Sub(d, ..)
             | Op::Mul(d, ..) | Op::MulHi(d, ..) | Op::Mad(d, ..) | Op::And(d, ..) | Op::Or(d, ..) | Op::Xor(d, ..)
-            | Op::Shl(d, ..) | Op::Shr(d, ..) | Op::Lt(d, ..) | Op::Ge(d, ..) | Op::Load(d, ..) = ops[pc]
+            | Op::Shl(d, ..) | Op::Shr(d, ..) | Op::Lt(d, ..) | Op::Ge(d, ..) | Op::Load(d, ..) | Op::Div(d, ..)
+            | Op::IDiv(d, ..) | Op::ILt(d, ..) | Op::IGe(d, ..) | Op::IMin(d, ..) | Op::IMax(d, ..) = ops[pc]
             {
                 r[d.0 as usize] = v;
             }
@@ -175,5 +182,20 @@ mod tests {
         let mut out = [0u32; 5];
         run(&p, &[3, 0xFFFF_FFFF], &mut [&mut out], 1).unwrap();
         assert_eq!(out, [4, 2, 3 >> 31, 3 << 31, !0]);
+    }
+
+    #[test]
+    fn divisioni_e_segno() {
+        let mut p = Program::<40>::new();
+        p.block = 1;
+        let (a, b, z) = (p.param(0), p.param(1), p.konst(0));
+        let v = [p.div(a, b), p.idiv(a, b), p.ilt(a, b), p.ige(a, b), p.imin(a, b), p.imax(a, b), p.div(a, z), p.idiv(a, z)];
+        for (k, r) in v.into_iter().enumerate() {
+            let at = p.konst(4 * k as u32);
+            p.store(0, at, r);
+        }
+        let mut out = [0u32; 8];
+        run(&p, &[-7i32 as u32, 2], &mut [&mut out], 1).unwrap();
+        assert_eq!(out, [(-7i32 as u32) / 2, -3i32 as u32, !0, 0, -7i32 as u32, 2, !0, !0]);
     }
 }

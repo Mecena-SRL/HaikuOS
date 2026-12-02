@@ -82,6 +82,7 @@ pub fn run(f: &Fb) -> ! {
     let mut dec = Ps2::new();
     dec.wheel = wheel;
     let mut d = Desk::new(f.w, f.h, scale);
+    d.set_wall_gen(Some(crate::vgpu::wallpaper));
     d.set_time(now_time());
     d.lock();
     splash(f, 100);

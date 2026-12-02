@@ -6,11 +6,16 @@ version = 4
 name = "haiku-desk"
 version = "0.1.0"
 dependencies = [
+ "haiku-gpu",
  "haiku-gui",
 ]
 
 [[package]]
 name = "haiku-engine"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-gpu"
 version = "0.1.0"
 
 [[package]]
