@@ -19,9 +19,9 @@ parallelo, VPN. Stato del lavoro già fatto: `docs/rete-aggiornamenti.md`.
 | Livello | Pezzo | Stato |
 |---|---|---|
 | Schede | virtio-net (QEMU, cloud), e1000/82574L (VirtualBox, QEMU) | provati in QEMU |
-| Schede | USB CDC-ECM/NCM/RNDIS (chiavette, tethering Android) | da fare, sopra `xhci/` |
+| Schede | USB CDC-ECM (chiavette, tethering) su xHCI: `usbnet.rs` | provato in QEMU (`qemu-xhci` + `usb-net`); NCM/RNDIS e chip ASIX/Realtek: da fare |
 | Schede | Realtek RTL8111/8125, Intel I219/I225/I226 (schede madri) | da fare, solo hardware vero |
-| Schede | Wi-Fi: Atheros AR9271 (firmware aperto) per primo | da fare: aperti preferiti, chiusi solo dentro la corazza |
+| Schede | Wi-Fi: sicurezza WPA2-Personal e CCMP pronta (`wifi/`, vettori IEEE); driver Atheros AR9271 (firmware aperto) per primo | driver: serve una chiavetta vera per provarlo; WPA3 (SAE): da fare |
 | Schede | Bluetooth PAN | ultimo: poco utile per la rete (1-2 Mbit/s, molto codice) |
 | Registro | `nic.rs`: tutte le schede, DHCP per ognuna, interfaccia predefinita | fatto |
 | Nucleo | IPv4/IPv6, TCP (CUBIC), UDP, ICMP, DHCP, DNS: `smoltcp` | nel kernel, crate `net/`; DHCP provato in QEMU su 2 schede |

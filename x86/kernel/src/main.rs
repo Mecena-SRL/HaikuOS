@@ -37,6 +37,7 @@ mod nic;
 mod hotspot;
 mod rng;
 mod vpn;
+mod usbnet;
 mod netio;
 
 use core::arch::asm;
