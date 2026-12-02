@@ -12,6 +12,7 @@ pub mod input;
 pub mod keyboard;
 pub mod paint;
 pub mod raster;
+pub mod rcache;
 pub mod text;
 pub mod theme;
 pub mod app;

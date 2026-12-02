@@ -227,6 +227,7 @@ pub struct Desk {
     desk_sel: Option<Id>,
     wall: Option<(i32, i32, i32, Bitmap)>,
     wall_gen: Option<WallGen>,
+    walls_made: u32,
     scene: Vec<u32>,
     scene_ok: bool,
     cursor_drawn: Rect,
@@ -346,6 +347,7 @@ impl Desk {
             desk_sel: None,
             wall: None,
             wall_gen: None,
+            walls_made: 0,
             scene: Vec::new(),
             scene_ok: false,
             cursor_drawn: Rect::default(),
@@ -3117,6 +3119,41 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Cache dei disegni su disco (`rcache`): sfondo e miniature generate, compressi.
+    pub fn cache_save(&self) -> Vec<u8> {
+        let mut e: Vec<([u32; 6], &Bitmap)> = Vec::new();
+        if let Some((w, h, k, b)) = &self.wall {
+            if *k >= 0 {
+                e.push(([0, *w as u32, *h as u32, *k as u32, 0, 0], b));
+            }
+        }
+        e.extend(self.thumbs.export(&self.fs));
+        let list: Vec<(&[u32; 6], u32, u32, &[u32])> = e.iter().map(|(k, b)| (k, b.w as u32, b.h as u32, &b.px[..])).collect();
+        crate::rcache::save(&list)
+    }
+
+    /// Ricarica la cache dei disegni; restituisce quanti disegni sono stati rimessi.
+    pub fn cache_load(&mut self, data: &[u8]) -> usize {
+        let mut n = 0;
+        for e in crate::rcache::load(data) {
+            let b = Bitmap { w: e.w as i32, h: e.h as i32, px: e.px };
+            if e.key[0] == 0 {
+                self.wall = Some((e.key[1] as i32, e.key[2] as i32, e.key[3] as i32, b));
+                self.scene_ok = false;
+                n += 1;
+            } else if self.thumbs.import(&self.fs, &e.key, b) {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene
+    /// salvare di nuovo la cache.
+    pub fn cache_gen(&self) -> u32 {
+        self.thumbs.made.wrapping_add(self.walls_made)
+    }
+
     fn wallpaper(&mut self) -> &Bitmap {
         let hour16 = match self.cfg.wallpaper {
             Wallpaper::Dynamic => (self.time.hour * 16 + self.time.min * 16 / 60) as i32,
@@ -3126,6 +3163,7 @@ impl Desk {
         let key = hour16 / 8; // si rigenera ogni mezz'ora
         let stale = !matches!(&self.wall, Some((w, h, k, _)) if *w == self.dw && *h == self.dh && *k == key);
         if stale {
+            self.walls_made = self.walls_made.wrapping_add(1);
             let b = if hour16 < 0 {
                 Bitmap::new(self.dw, self.dh, if self.th.dark { 0xFF1C2433 } else { 0xFF5D7FA6 })
             } else if let Some(gen) = self.wall_gen {
