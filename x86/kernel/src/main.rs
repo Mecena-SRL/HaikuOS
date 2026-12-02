@@ -43,6 +43,7 @@ mod netio;
 mod paging;
 mod apic;
 mod smp;
+mod user;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -131,6 +132,11 @@ pub extern "C" fn kmain() -> ! {
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: (mem::usable() >> 10) as u32, vram_kb };
     console::puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     console::puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
+    console::puts(match user::selftest(total) {
+        Some(true) => "[ok] app in ring 3: quote dal monolite, kernel non raggiungibile, guasti isolati\n",
+        Some(false) => "[ERRORE] app in ring 3\n",
+        None => "[avviso] ring 3 non attivo (W^X spento)\n",
+    });
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);

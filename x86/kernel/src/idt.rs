@@ -17,6 +17,9 @@ use crate::console::puts;
 pub const KERNEL_CS: u16 = 0x08;
 pub const KERNEL_DS: u16 = 0x10;
 const TSS_SEL: u16 = 0x18;
+/// Selettori dell'app in ring 3 (RPL 3): dati a 0x28, codice a 64 bit a 0x30.
+pub const USER_DS: u16 = 0x28 | 3;
+pub const USER_CS: u16 = 0x30 | 3;
 
 #[repr(C, packed)]
 struct Tss {
@@ -35,8 +38,8 @@ struct Stack([u8; 16 * 1024]);
 static mut DF_STACK: Stack = Stack([0; 16 * 1024]);
 static mut TSS: Tss = Tss { _r0: 0, rsp: [0; 3], _r1: 0, ist: [0; 7], _r2: 0, _r3: 0, iomap: 104 };
 
-/// null, codice 64 bit, dati, TSS (16 byte).
-static mut GDT: [u64; 5] = [0, 0x00af_9a00_0000_ffff, 0x00cf_9200_0000_ffff, 0, 0];
+/// null, codice 64 bit, dati, TSS (16 byte), dati utente, codice utente 64 bit (DPL 3).
+static mut GDT: [u64; 7] = [0, 0x00af_9a00_0000_ffff, 0x00cf_9200_0000_ffff, 0, 0, 0x00cf_f200_0000_ffff, 0x00af_fa00_0000_ffff];
 
 #[repr(C, packed)]
 struct Pointer {
@@ -58,7 +61,8 @@ struct Gate {
 
 const MISSING: Gate = Gate { off_lo: 0, sel: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, _r: 0 };
 /// 32 eccezioni + interrupt dell'APIC (apic.rs): timer a 32, spurio a 47.
-const NGATES: usize = 48;
+/// Fino a 0x80: chiamata di sistema delle app in ring 3 (user.rs).
+const NGATES: usize = 0x81;
 static mut IDT: [Gate; NGATES] = [MISSING; NGATES];
 
 // Stub per vettore: chi non ha codice d'errore ne spinge uno finto (0), così il frame è uguale
@@ -197,6 +201,12 @@ fn field(name: &str, v: u64) {
 #[no_mangle]
 extern "C" fn exception_entry(f: &mut Frame) {
     let v = f.vector;
+    if f.cs & 3 == 3 {
+        // Guasto di un'app in ring 3: si ferma solo l'app, il sistema continua.
+        let cr2: u64;
+        unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack)) };
+        crate::user::fault(v, f.rip, cr2);
+    }
     if resumable(v) {
         unsafe { *addr_of_mut!(BREAKPOINTS) += 1 };
         puts("[exc] ");
@@ -256,7 +266,7 @@ pub fn init() {
             | ((limit >> 16) & 0xf) << 48
             | ((base >> 24) & 0xff) << 56;
         gdt[4] = base >> 32;
-        let gp = Pointer { limit: (core::mem::size_of::<[u64; 5]>() - 1) as u16, base: gdt.as_ptr() as u64 };
+        let gp = Pointer { limit: (core::mem::size_of::<[u64; 7]>() - 1) as u16, base: gdt.as_ptr() as u64 };
         asm!(
             "lgdt [{gp}]",
             // Ricarica CS con un ritorno lontano, poi i segmenti dati.
@@ -311,6 +321,20 @@ pub fn set_irq(v: usize, h: u64) {
     // SAFETY: un solo core; il gate si scrive prima di abilitare la sorgente dell'interrupt.
     unsafe {
         (*addr_of_mut!(IDT))[v] = Gate { off_lo: h as u16, sel: KERNEL_CS, ist: 0, attr: 0x8E, off_mid: (h >> 16) as u16, off_hi: (h >> 32) as u32, _r: 0 };
+    }
+}
+
+/// Stack del kernel usato quando un'app in ring 3 entra nel kernel (TSS.RSP0).
+pub fn set_rsp0(top: u64) {
+    // SAFETY: un solo core; letto dalla CPU solo al passaggio ring 3 → ring 0.
+    unsafe { (*addr_of_mut!(TSS)).rsp[0] = top };
+}
+
+/// Gate chiamabile dal ring 3 (DPL 3, interrupt gate: interrupt disattivati nel gestore).
+pub fn set_user_gate(v: usize, h: u64) {
+    // SAFETY: un solo core; scritto prima che un'app possa girare.
+    unsafe {
+        (*addr_of_mut!(IDT))[v] = Gate { off_lo: h as u16, sel: KERNEL_CS, ist: 0, attr: 0xEE, off_mid: (h >> 16) as u16, off_hi: (h >> 32) as u32, _r: 0 };
     }
 }
 

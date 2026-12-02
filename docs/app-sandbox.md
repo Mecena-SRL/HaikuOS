@@ -60,8 +60,9 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Lo
 
 ## 6. Cosa manca
 
-- **Isolamento vero.** Senza ring 3 e memoria separata (`memiso`) il layer è convenzione. Vedi [gap-analysis.md](gap-analysis.md).
+- **Isolamento vero: fatto su x86-64 per un'app di prova** (`x86/kernel/src/user.rs`). L'app gira in ring 3 e vede solo le sue pagine: codice in sola lettura, dati non eseguibili. Il kernel non è mappato per lei. Parla col monolite solo con `int 0x80` (puntatore al messaggio da 12 byte e alla risposta; il kernel controlla e copia). Un guasto ferma solo l'app e le risorse tornano al sistema. Prova all'avvio con quattro app: chiede e riceve, legge il kernel (#PF), usa `cli` (#GP), passa un puntatore del kernel (rifiutato). Mancano: più app insieme (una tabella di pagine per app, `memiso`), prelazione col timer, caricamento da file ELF, ARM64 (EL0).
 - **Applicazione nel kernel.** Lo scheduler (`sched/`) deve rispettare i thread concessi; la memoria deve fermarsi alla RAM concessa. **da verificare**.
 - **GPU %.** Serve un modo per dividere i core GPU per app (code o fette di tempo). **da verificare** su virtio-gpu e hardware vero.
+- **Riserva del 90%.** La decide il monolite (`ledger`), non la sandbox: la sandbox taglia solo a permessi e tetto.
 - **Chi chiede.** Oggi l'app chiede da sola. Ipotesi: il monolite misura il carico e propone. **da verificare**.
-- **Prova in QEMU.** Fatta come autotest all'avvio (`sandbox::selftest`, riga `[ok] sandbox app` in `x86/scripts/test-qemu.sh` e `arm64/scripts/test-qemu.sh`). Gira dentro il kernel, non ancora con un'app vera in un processo separato.
+- **Prova in QEMU.** Righe `[ok] sandbox app` (x86-64, ARM64) e `[ok] app in ring 3` (x86-64) in `test-qemu.sh`.
