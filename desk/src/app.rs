@@ -21,6 +21,7 @@ pub enum AppKind {
     Settings,
     Editor,
     Calculator,
+    Dictionary,
     /// Haiku Studio: editor di giochi a schermo intero, gestito dal kernel (vedi `Desk::take_external`).
     Studio,
     About,
@@ -29,8 +30,8 @@ pub enum AppKind {
     Disks,
 }
 
-pub const ALL_APPS: [AppKind; 10] =
-    [AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Studio, AppKind::Disks];
+pub const ALL_APPS: [AppKind; 11] =
+    [AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -43,6 +44,7 @@ impl AppKind {
             AppKind::Settings => "Impostazioni",
             AppKind::Editor => "Testo",
             AppKind::Calculator => "Calcolatrice",
+            AppKind::Dictionary => "Dizionario",
             AppKind::Studio => "Haiku Studio",
             AppKind::About => "Informazioni",
             AppKind::Disks => "Dischi",
@@ -58,6 +60,7 @@ impl AppKind {
             AppKind::Settings => AppIcon::Settings,
             AppKind::Editor => AppIcon::Editor,
             AppKind::Calculator => AppIcon::Calculator,
+            AppKind::Dictionary => AppIcon::Editor,
             AppKind::Studio => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disk,
@@ -70,6 +73,7 @@ impl AppKind {
     pub fn keywords(self) -> &'static str {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
+            AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
             AppKind::Photos => "foto immagini galleria album",
             AppKind::Music => "musica audio video lettore player brani",
             AppKind::Preview => "anteprima visualizzatore immagini",

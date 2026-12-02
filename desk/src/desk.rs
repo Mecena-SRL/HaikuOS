@@ -489,6 +489,7 @@ impl Desk {
             AppKind::Settings => Box::new(apps::settings::Settings::new()),
             AppKind::Editor => Box::new(apps::editor::Editor::new(fs, file)),
             AppKind::Calculator => Box::new(apps::calc::Calc::new()),
+            AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.
             AppKind::Studio | AppKind::Disks | AppKind::About => Box::new(apps::about::About),
         }
@@ -4603,6 +4604,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Settings => "Impostazioni di sistema",
         AppKind::Editor => "Editor di testo",
         AppKind::Calculator => "Calcoli e conversioni",
+        AppKind::Dictionary => "Parole e traduzioni",
         AppKind::Studio => "Crea e gioca videogiochi",
         AppKind::About => "Versione e sistema",
         AppKind::Disks => "Partizioni e volumi",
