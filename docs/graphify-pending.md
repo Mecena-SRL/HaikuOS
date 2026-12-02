@@ -30,4 +30,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-h2s1ai: ARM64 `mmu::app_space`/`switch` (TTBR0 per app), `arm64/src/user.rs` con `run_thread` sui core di `smp::POOL`.
 - Ramo claude/project-thread-0ssc1r: lock spin del heap in `x86/kernel/src/mem.rs` (tra core), `smp::heap_selftest`.
 - Ramo claude/project-thread-h2s1ai: prelazione x86-64 (`user_preempt`/`user_timer`/`user_resume`/`run_slice`, aggancio in `apic_timer_isr`), prova `preempt_selftest`.
+- Ramo claude/project-thread-h2s1ai: prelazione ARM64 (`el0_irq` al vettore 0x480, `user_irq`/`user_resume`/`run_slice`, `irq_handler` restituisce il numero, `TICK_MS`), prova `preempt_selftest`.
 - Ramo claude/project-thread-0ssc1r: timer di prelazione per core (`smp::slice_timer`, vettore 49, `smp::preempt`/`PREEMPT`, `ap_slice_isr` → `user_preempt`), `run_slice` su qualunque core, `user::migrate_selftest`; lock delle pagine fisiche (`mem::with_phys`).
