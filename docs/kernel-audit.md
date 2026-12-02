@@ -71,7 +71,7 @@ Test: `cd sim && cargo test` (tutte le suite passano), `cargo build --no-default
 2. **Panic con messaggio e posizione** (`PanicInfo::location`, `message`).
 3. **Collegare il contratto ai kernel reali**: `resource` è già `no_std`. Primo candidato: input PS/2 (`ps2/`) e disco (`ata.rs`, `ahci.rs`) come `Microkernel`, attivati con `plan` all'avvio.
 4. **Portare memoria, storage, GPU, swap e audio a `no_std`** (array a capacità fissa al posto di `Vec`), così girano anche su GBA.
-5. **W^X e NX**: tabelle di pagina del kernel costruite in Rust con sezioni separate (testo RX, dati RW NX).
+5. ~~**W^X e NX**~~: **fatto** (`x86/kernel/src/paging.rs`, 2 dicembre 2026): testo RX, rodata R, dati/bss/stack RW+NX, resto RW+NX; CR0.WP attivo. Provato in QEMU: con la feature `prova-wx` la scrittura sul codice dà `#PF violazione di protezione, scrittura`; avvio normale fino alla scrivania.
 6. **Checksum del kernel nel boot** (CRC-32C nello stage 2), poi firma.
 7. **Interrupt**: APIC/IOAPIC su x86-64 per timer e tastiera, al posto del polling.
 8. **Unificare i due kernel x86**: tenere x86-64 e spostare la shell e il primo avvio di `kernel/` lì.
