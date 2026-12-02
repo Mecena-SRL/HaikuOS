@@ -9,6 +9,7 @@
 |---|---|---|---|
 | SIM (UICC) | `sim/src/simcard.rs` | APDU ISO 7816-4 in forma corta, lettura file, PIN, ICCID e IMSI | `sim/tests/telefono.rs` |
 | Radio | `sim/src/radio.rs` | Macchina a stati di attach e registrazione dietro il trait `Baseband` | `sim/tests/telefono.rs` |
+| Audio chiamata | `sim/src/call_audio.rs` | Voce su canale proprio del mixer, musica a zero in chiamata, ripristino al riaggancio | `sim/tests/telefono_audio.rs` |
 
 Nel contratto comune (`mk/`) ci sono due nuove risorse: `Kind::Sim` e `Kind::Radio`.
 
