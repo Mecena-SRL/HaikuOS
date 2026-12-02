@@ -68,21 +68,21 @@ pub struct Ac97 {
 pub fn probe() -> Option<Ac97> {
     let mut found = None;
     pci::scan(|d| {
-        let id = pci::read(0, d.dev, d.func, 0) >> 16;
+        let id = pci::read(d.bus, d.dev, d.func, 0) >> 16;
         if found.is_none() && ((d.vendor == 0x8086 && id == 0x2415) || (d.class == 0x04 && d.sub == 0x01)) {
             found = Some(d);
         }
     });
     let d = found?;
-    let nam = (pci::read(0, d.dev, d.func, 0x10) & 0xFFFC) as u16;
-    let nabm = (pci::read(0, d.dev, d.func, 0x14) & 0xFFFC) as u16;
+    let nam = (pci::read(d.bus, d.dev, d.func, 0x10) & 0xFFFC) as u16;
+    let nabm = (pci::read(d.bus, d.dev, d.func, 0x14) & 0xFFFC) as u16;
     if nam == 0 || nabm == 0 {
         console::puts("[audio] AC97 senza porte I/O\n");
         return None;
     }
     // Spazio I/O (bit 0) e bus master (bit 2).
-    let cmd = pci::read(0, d.dev, d.func, 0x04);
-    pci::write(d.dev, d.func, 0x04, cmd | 0b101);
+    let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
+    pci::write(d.bus, d.dev, d.func, 0x04, cmd | 0b101);
     unsafe {
         // Fuori dal reset a freddo, poi si aspetta il codec (al massimo 200 ms).
         outl(nabm + GLOB_CNT, 0x2);

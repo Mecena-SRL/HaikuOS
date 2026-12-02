@@ -563,11 +563,11 @@ impl Ecm {
 }
 
 fn bar0(d: pci::Dev) -> Option<u64> {
-    let lo = pci::read(0, d.dev, d.func, 0x10);
+    let lo = pci::read(d.bus, d.dev, d.func, 0x10);
     if lo & 1 != 0 {
         return None;
     }
-    let hi = if lo & 0x6 == 0x4 { pci::read(0, d.dev, d.func, 0x14) } else { 0 };
+    let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, 0x14) } else { 0 };
     Some((hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64)
 }
 
@@ -585,6 +585,6 @@ pub fn probe() -> Option<UsbNet> {
         puts("[usb-net] BAR0 fuori dalla mappa: non avviato\n");
         return None;
     }
-    pci::write(d.dev, d.func, 0x04, pci::read(0, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
+    pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
     UsbNet::init(base as usize)
 }

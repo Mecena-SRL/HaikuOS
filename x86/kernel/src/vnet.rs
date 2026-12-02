@@ -85,8 +85,8 @@ pub struct Net {
 /// Indirizzo fisico di una BAR di memoria (32 o 64 bit).
 fn bar(d: pci::Dev, n: u8) -> u64 {
     let reg = 0x10 + 4 * n;
-    let lo = pci::read(0, d.dev, d.func, reg);
-    let hi = if lo & 0x6 == 0x4 { pci::read(0, d.dev, d.func, reg + 4) } else { 0 };
+    let lo = pci::read(d.bus, d.dev, d.func, reg);
+    let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, reg + 4) } else { 0 };
     (hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64
 }
 
@@ -111,14 +111,14 @@ impl Net {
     fn probe() -> Result<Net, Error> {
         let mut found = None;
         pci::scan(|d| {
-            if d.vendor == haiku_virtio::VENDOR && matches!(pci::read(0, d.dev, d.func, 0) >> 16, 0x1000 | 0x1041) {
+            if d.vendor == haiku_virtio::VENDOR && matches!(pci::read(d.bus, d.dev, d.func, 0) >> 16, 0x1000 | 0x1041) {
                 found.get_or_insert(d);
             }
         });
         let d = found.ok_or(Error::NoCaps)?;
         let mut cfg = [0u8; 256];
         for (i, w) in cfg.chunks_exact_mut(4).enumerate() {
-            w.copy_from_slice(&pci::read(0, d.dev, d.func, 4 * i as u8).to_le_bytes());
+            w.copy_from_slice(&pci::read(d.bus, d.dev, d.func, 4 * i as u8).to_le_bytes());
         }
         let caps = Caps::parse(&cfg)?;
         let at = |c: haiku_virtio::Cap, len: u64| {
@@ -128,7 +128,7 @@ impl Net {
         let common = at(caps.common, 0x38).ok_or(Error::NoCaps)?;
         let notify = at(caps.notify, caps.notify.length as u64).ok_or(Error::NoCaps)?;
         let dev_cfg = caps.device.and_then(|c| at(c, 6)).ok_or(Error::NoCaps)?;
-        pci::write(d.dev, d.func, 0x04, pci::read(0, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
+        pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
         let r = Regs(common);
         r.w8(cc::STATUS, 0);
         if !crate::blkdev::wait_until(200_000, || r.r8(cc::STATUS) == 0) {
