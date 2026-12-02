@@ -233,7 +233,7 @@ pub struct Desk {
     reqs: Vec<Req>,
     /// Ultimo frame durato (ms), per diagnostica.
     pub frame_ms: u32,
-    /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio), da prendere con `take_external`.
+    /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, Dischi), da prendere con `take_external`.
     external: Option<AppKind>,
 }
 
@@ -378,6 +378,11 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Schermata di blocco attiva: niente app di sistema prima dell'accesso.
+    pub fn locked(&self) -> bool {
+        self.overlay == Overlay::Lock
+    }
+
     // ---------------------------------------------------------------- finestre
 
     fn fullscreen_active(&self) -> bool {
@@ -483,7 +488,7 @@ impl Desk {
             AppKind::Editor => Box::new(apps::editor::Editor::new(fs, file)),
             AppKind::Calculator => Box::new(apps::calc::Calc::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.
-            AppKind::Studio | AppKind::About => Box::new(apps::about::About),
+            AppKind::Studio | AppKind::Disks | AppKind::About => Box::new(apps::about::About),
         }
     }
 
@@ -499,7 +504,7 @@ impl Desk {
     }
 
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
-        if k == AppKind::Studio {
+        if matches!(k, AppKind::Studio | AppKind::Disks) {
             self.external = Some(k);
             return 0;
         }
@@ -4579,6 +4584,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Calculator => "Calcoli e conversioni",
         AppKind::Studio => "Crea e gioca videogiochi",
         AppKind::About => "Versione e sistema",
+        AppKind::Disks => "Partizioni e volumi",
     }
 }
 
@@ -4615,7 +4621,7 @@ impl Desk {
                 1 => ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).collect(),
                 2 => vec![AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Studio],
                 3 => vec![AppKind::Editor, AppKind::Calculator],
-                4 => vec![AppKind::Files, AppKind::Terminal, AppKind::Settings, AppKind::About],
+                4 => vec![AppKind::Files, AppKind::Terminal, AppKind::Disks, AppKind::Settings, AppKind::About],
                 _ => Vec::new(),
             };
             v.extend(apps.into_iter().map(LEntry::App));

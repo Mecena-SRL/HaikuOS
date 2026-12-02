@@ -9,14 +9,17 @@
 //!
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
-use crate::{ata, rtc, timer};
+use crate::{ata, blkdev, rtc, timer};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use sysapps::vfs::{Vfs, ROOT};
 use alloc::vec::Vec;
 use kintsugi::dev::DevError;
+use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
+use core::cell::RefCell;
+use alloc::rc::Rc;
 
 const SPB: u64 = (BS / 512) as u64;
 /// Cartella dei documenti dell'utente mostrata nel file manager.
@@ -25,14 +28,42 @@ pub const PREFS: &str = "/sistema/impostazioni";
 /// Testo massimo per documento passato alla scrivania.
 const DOC_MAX: usize = 8192;
 
+/// Bus del disco (per l'app Dischi).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bus {
+    Ide,
+    Ahci,
+    Nvme,
+}
+
+/// Un disco noto al file system di sistema, condiviso con l'app Dischi.
+pub struct Entry {
+    pub name: String,
+    pub model: String,
+    pub bus: Bus,
+    pub dev: part::Shared,
+    /// GUID delle partizioni usate dal pool di sistema (protette).
+    pub protected: Vec<[u8; 16]>,
+    /// Il pool di sistema occupa il disco intero.
+    pub busy: bool,
+}
+
+struct Pending {
+    name: &'static str,
+    model: String,
+    bus: Bus,
+    dev: Box<dyn BlockDevice>,
+}
+
 struct State {
     pool: Option<Pool>,
     fs: DsId,
     fresh: bool,
-    pending: Vec<(&'static str, Box<dyn BlockDevice>)>,
+    pending: Vec<Pending>,
+    disks: Vec<Entry>,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new() };
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new() };
 
 fn st() -> &'static mut State {
     // SAFETY: kernel a thread singolo, nessuna interruzione usa questo stato.
@@ -40,8 +71,13 @@ fn st() -> &'static mut State {
 }
 
 /// Registra un disco per il file system di sistema (da chiamare prima di [`boot`]).
-pub fn register(name: &'static str, dev: Box<dyn BlockDevice>) {
-    st().pending.push((name, dev));
+pub fn register(name: &'static str, model: String, bus: Bus, dev: Box<dyn BlockDevice>) {
+    st().pending.push(Pending { name, model, bus, dev });
+}
+
+/// Dischi noti (per l'app Dischi): dispositivo condiviso, partizioni di sistema protette.
+pub fn disks() -> &'static [Entry] {
+    &st().disks
 }
 
 /// Disco ATA (canale primario) visto a blocchi da 4 KB.
@@ -49,13 +85,17 @@ pub struct AtaDisk {
     slave: bool,
     blocks: u64,
     rotational: bool,
+    pub model: String,
 }
 
 impl AtaDisk {
     pub fn probe(slave: bool) -> Option<AtaDisk> {
-        // La classe (SSD/HDD) arriverà dal registro dei dischi `blkdev` (IDENTIFY decodificato).
         let sectors = ata::sectors(slave)?;
-        Some(AtaDisk { slave, blocks: sectors as u64 / SPB, rotational: false })
+        // Classe SSD/HDD dalla parola 217 di IDENTIFY (non dichiarata: come SSD).
+        let id = ata::identify(slave).map(|id| haiku_blk::ata::identify(&id));
+        let rotational = id.as_ref().map(|i| i.rotational == Some(true)).unwrap_or(false);
+        let model = id.map(|i| String::from(i.model.as_str().trim())).unwrap_or_else(|| String::from("Disco IDE"));
+        Some(AtaDisk { slave, blocks: sectors as u64 / SPB, rotational, model })
     }
 }
 
@@ -90,6 +130,50 @@ impl BlockDevice for AtaDisk {
     }
 }
 
+/// Un disco del registro `blkdev` (NVMe, AHCI) come dispositivo di Kintsugi: blocchi da 4 KiB
+/// tradotti in settori logici (512 o 4096 byte), TRIM se il disco lo dichiara.
+pub struct BlkDisk {
+    dev: Box<dyn haiku_blk::Block>,
+    per_block: u64,
+    blocks: u64,
+}
+
+impl BlkDisk {
+    pub fn new(dev: Box<dyn haiku_blk::Block>) -> Option<BlkDisk> {
+        let ss = dev.info().sector_size as u64;
+        if ss == 0 || BS as u64 % ss != 0 {
+            return None;
+        }
+        let per_block = BS as u64 / ss;
+        let blocks = dev.info().sectors / per_block;
+        Some(BlkDisk { dev, per_block, blocks })
+    }
+}
+
+impl BlockDevice for BlkDisk {
+    fn blocks(&self) -> u64 {
+        self.blocks
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), DevError> {
+        self.dev.read(lba * self.per_block, buf).map_err(|_| DevError)
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError> {
+        self.dev.write(lba * self.per_block, buf).map_err(|_| DevError)
+    }
+    fn flush(&mut self) -> Result<(), DevError> {
+        self.dev.flush().map_err(|_| DevError)
+    }
+    fn discard(&mut self, lba: u64, n: u64) -> Result<(), DevError> {
+        if !self.dev.info().trim {
+            return Ok(());
+        }
+        self.dev.discard(lba * self.per_block, n * self.per_block).map_err(|_| DevError)
+    }
+    fn rotational(&self) -> bool {
+        self.dev.info().rotational == Some(true)
+    }
+}
+
 fn seed() -> Vec<u8> {
     let (h, m) = rtc::time();
     let mut s = Vec::from(timer::now_us().to_le_bytes());
@@ -113,29 +197,106 @@ fn blank(d: &mut dyn BlockDevice) -> bool {
     true
 }
 
-/// Monta (o crea, sui soli dischi vuoti) il pool di sistema.
+/// Ruolo di un dispositivo (disco intero o partizione) per il pool di sistema.
+enum Role {
+    /// Contiene già un pool Kintsugi.
+    Member(Box<dyn BlockDevice>),
+    /// Vuoto: si può formattare.
+    Blank(Box<dyn BlockDevice>),
+    /// Dati sconosciuti: non si tocca.
+    Foreign,
+}
+
+/// Dove sta un dispositivo candidato: disco (indice in `disks`) e partizione (GUID) o disco intero.
+type Place = (usize, Option<[u8; 16]>);
+
+/// Esamina un disco: partizioni Kintsugi della GPT, oppure disco intero.
+fn classify(idx: usize, e: &Entry, out: &mut Vec<(String, Place, Role)>) {
+    let gpt = part::read_gpt(&mut **e.dev.borrow_mut());
+    if let Some(parts) = gpt {
+        for (i, p) in parts.iter().enumerate().filter(|(_, p)| p.is_kintsugi()) {
+            let Some(mut s) = Slice::new(e.dev.clone(), p) else { continue };
+            let label = format!("{}p{}", e.name, i + 1);
+            let place = (idx, Some(p.guid));
+            if part::has_pool(&mut s) {
+                out.push((label, place, Role::Member(Box::new(s))));
+            } else if blank(&mut s) {
+                out.push((label, place, Role::Blank(Box::new(s))));
+            } else {
+                out.push((label, place, Role::Foreign));
+            }
+        }
+        return;
+    }
+    let blocks = e.dev.borrow().blocks();
+    let mut s = Slice { dev: e.dev.clone(), start: 0, blocks };
+    let place = (idx, None);
+    if part::has_pool(&mut s) {
+        out.push((e.name.clone(), place, Role::Member(Box::new(s))));
+    } else if blank(&mut s) {
+        out.push((e.name.clone(), place, Role::Blank(Box::new(s))));
+    } else {
+        out.push((e.name.clone(), place, Role::Foreign));
+    }
+}
+
+/// Monta il pool di sistema dai dispositivi che ne fanno parte. Se non c'è, lo crea su **un**
+/// solo dispositivo vuoto (gli altri si aggiungono dall'app Dischi, scegliendo la ridondanza).
+/// Dischi o partizioni con dati sconosciuti non vengono mai scritti.
 pub fn boot() {
     if let Some(d) = AtaDisk::probe(true) {
-        register("ata-slave", Box::new(d));
+        let model = d.model.clone();
+        register("ide1", model, Bus::Ide, Box::new(d));
+    }
+    for (name, dev) in blkdev::take_for_fs() {
+        let model = String::from(dev.info().model.as_str().trim());
+        let bus = if dev.info().kind == haiku_blk::Kind::Nvme { Bus::Nvme } else { Bus::Ahci };
+        match BlkDisk::new(dev) {
+            Some(b) => register(Box::leak(name.into_boxed_str()), model, bus, Box::new(b)),
+            None => kprintln!(&format!("[avviso] Kintsugi: {} ha settori non adatti, ignorato", name)),
+        }
     }
     let s = st();
-    if s.pending.is_empty() {
+    for p in core::mem::take(&mut s.pending) {
+        let dev: part::Shared = Rc::new(RefCell::new(p.dev));
+        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: false });
+    }
+    if s.disks.is_empty() {
         kprintln!("[avviso] Kintsugi: nessun disco dati");
         return;
     }
-    let devs = core::mem::take(&mut s.pending);
-    let n = devs.len();
-    let total: u64 = devs.iter().map(|d| d.1.blocks()).sum::<u64>() * BS as u64 >> 20;
     let t0 = timer::now_us();
-    let mut devs = devs;
-    let blanks: Vec<bool> = devs.iter_mut().map(|d| blank(d.1.as_mut())).collect();
-    let all: Vec<Box<dyn BlockDevice>> = devs.into_iter().map(|d| d.1).collect();
-    let res = if blanks.iter().all(|b| *b) {
-        // Solo dischi vuoti: nuovo pool su tutti.
-        Pool::format(all, &seed()).map(|p| (p, true))
+    let mut roles = Vec::new();
+    for (i, e) in s.disks.iter().enumerate() {
+        classify(i, e, &mut roles);
+    }
+    let names = |want: fn(&Role) -> bool, roles: &[(String, Place, Role)]| roles.iter().filter(|r| want(&r.2)).map(|r| r.0.clone()).collect::<Vec<_>>().join(", ");
+    let foreign = names(|r| matches!(r, Role::Foreign), &roles);
+    if !foreign.is_empty() {
+        kprintln!(&format!("[avviso] Kintsugi: {} con dati sconosciuti, non li tocco", foreign));
+    }
+    let member_names = names(|r| matches!(r, Role::Member(_)), &roles);
+    let mut members = Vec::new();
+    let mut member_places = Vec::new();
+    let mut blanks = Vec::new();
+    for (name, place, r) in roles {
+        match r {
+            Role::Member(d) => {
+                members.push(Some(d));
+                member_places.push(place);
+            }
+            Role::Blank(d) => blanks.push((name, place, d)),
+            Role::Foreign => {}
+        }
+    }
+    let (res, where_, used) = if !members.is_empty() {
+        let n = members.len();
+        (Pool::mount(members, &seed()).map(|p| (p, false)), format!("{} ({} dispositivi)", member_names, n), member_places)
+    } else if let Some((name, place, d)) = blanks.into_iter().next() {
+        (Pool::format(alloc::vec![d], &seed()).map(|p| (p, true)), name, alloc::vec![place])
     } else {
-        // Un disco vuoto accanto a un pool esistente non entra da solo nel pool.
-        Pool::mount(all.into_iter().map(Some).collect(), &seed()).map(|p| (p, false))
+        kprintln!("[avviso] Kintsugi: nessun pool e nessun disco vuoto: file system di sistema spento");
+        return;
     };
     match res.and_then(|(mut p, fresh)| {
         let fs = p.find("root").ok_or(Error::NotFound)?;
@@ -155,10 +316,11 @@ pub fn boot() {
     }) {
         Ok((p, fs, fresh, boots, blocks)) => {
             let ms = (timer::now_us() - t0) / 1000;
+            let (_, total) = p.space();
             kprintln!(&format!(
-                "[ok] Kintsugi: pool di sistema su {} dischi ({} MB) {}, avvio n. {} (txg {}, {} blocchi verificati, {} ms)",
-                n,
-                total,
+                "[ok] Kintsugi: pool di sistema su {} ({} MB) {}, avvio n. {} (txg {}, {} blocchi verificati, {} ms)",
+                where_,
+                total >> 20,
                 if fresh { "creato" } else { "montato" },
                 boots,
                 p.txg(),
@@ -169,9 +331,13 @@ pub fn boot() {
             s.pool = Some(p);
             s.fs = fs;
             s.fresh = fresh;
-        }
-        Err(Error::NotFound) if blanks.iter().any(|b| !b) => {
-            kprintln!("[avviso] Kintsugi: i dischi contengono dati sconosciuti, non li formatto");
+            // Le parti del disco usate dal sistema diventano protette nell'app Dischi.
+            for (i, g) in used {
+                match g {
+                    Some(g) => s.disks[i].protected.push(g),
+                    None => s.disks[i].busy = true,
+                }
+            }
         }
         Err(e) => kprintln!(&format!("[errore] Kintsugi: {:?}", e)),
     }

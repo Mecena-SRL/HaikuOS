@@ -110,14 +110,27 @@ pub fn run(f: &Fb) -> ! {
                     moved = true;
                 }
             } else if let Some(e) = dec.key(b) {
+                // F7: Dischi da qualunque punto della scrivania.
+                if let (Event::Key(haiku_desk::input::Key::F(7), _), false) = (e, d.locked()) {
+                    disks(f, &mut dec);
+                    d.invalidate();
+                    moved = true;
+                    continue;
+                }
                 d.event(e);
                 moved = true;
-                if let Event::Key(..) = e {}
             }
         }
-        if d.take_external().is_some() {
-            studio(f, &mut dec);
-            moved = true;
+        match d.take_external() {
+            Some(haiku_desk::app::AppKind::Studio) => {
+                studio(f, &mut dec);
+                moved = true;
+            }
+            Some(haiku_desk::app::AppKind::Disks) => {
+                disks(f, &mut dec);
+                moved = true;
+            }
+            _ => {}
         }
         let now = timer::now_us();
         if now < next {
@@ -145,13 +158,74 @@ pub fn run(f: &Fb) -> ! {
     }
 }
 
+/// Traduce un evento della scrivania nell'input delle app a schermo intero (studio, Dischi).
+fn to_input(e: Event, left: &mut bool) -> Option<crate::input::Input> {
+    use crate::input::Input;
+    use haiku_desk::input::Key;
+    use haiku_gui::Key as G;
+    match e {
+        Event::Key(k, m) => match k {
+            Key::F(6) => Some(Input::Studio),
+            Key::F(7) => Some(Input::Disks),
+            Key::F(5) => Some(Input::Cards),
+            Key::F(4) => Some(Input::Key { key: Some(G::B), ch: 0 }),
+            Key::F(10) => Some(Input::Key { key: Some(G::Menu), ch: 0 }),
+            Key::Up => Some(Input::Key { key: Some(G::Up), ch: 0 }),
+            Key::Down => Some(Input::Key { key: Some(G::Down), ch: 0 }),
+            Key::Left => Some(Input::Key { key: Some(G::Left), ch: 0 }),
+            Key::Right => Some(Input::Key { key: Some(G::Right), ch: 0 }),
+            Key::Home => Some(Input::Key { key: Some(G::Home), ch: 0 }),
+            Key::End => Some(Input::Key { key: Some(G::End), ch: 0 }),
+            Key::PgUp => Some(Input::Key { key: Some(G::PgUp), ch: 0 }),
+            Key::PgDn => Some(Input::Key { key: Some(G::PgDn), ch: 0 }),
+            Key::Enter => Some(Input::Key { key: None, ch: 0x0D }),
+            Key::Esc => Some(Input::Key { key: None, ch: 0x1B }),
+            Key::Tab => Some(Input::Key { key: Some(G::Select), ch: 0x09 }),
+            Key::Backspace => Some(Input::Key { key: None, ch: 0x08 }),
+            Key::Delete => Some(Input::Key { key: None, ch: 0x7F }),
+            Key::Char(c) if m.ctrl && c.is_ascii_alphabetic() => Some(Input::Key { key: None, ch: (c.to_ascii_lowercase() as u8) & 0x1F }),
+            Key::Char(c) if (c as u32) < 0x80 => Some(Input::Key { key: None, ch: c as u8 }),
+            _ => None,
+        },
+        // La scrivania dà y verso il basso, le app a schermo intero la vogliono verso l'alto (PS/2).
+        Event::Motion(dx, dy) => Some(Input::Mouse { dx, dy: -dy, left: *left }),
+        Event::Button { left: l, .. } => {
+            *left = l;
+            Some(Input::Mouse { dx: 0, dy: 0, left: l })
+        }
+        _ => None,
+    }
+}
+
+/// Legge gli eventi PS/2 in attesa e li passa a `f` già tradotti; `f` ritorna vero per chiudere.
+fn pump(dec: &mut Ps2, left: &mut bool, f: &mut dyn FnMut(crate::input::Input) -> bool) -> bool {
+    for _ in 0..64 {
+        let s = unsafe { inb(STATUS) };
+        if s & 1 == 0 {
+            break;
+        }
+        let b = unsafe { inb(DATA) };
+        let mut evs: [Option<Event>; 3] = [None; 3];
+        if s & 0x20 != 0 {
+            dec.mouse(b, &mut evs);
+        } else {
+            evs[0] = dec.key(b);
+        }
+        for e in evs.into_iter().flatten() {
+            if let Some(i) = to_input(e, left) {
+                if f(i) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Haiku Studio a schermo intero, aperto dal dock o dalle Attività. Lo stato resta tra
 /// un'apertura e l'altra; F6 o "Esci" tornano alla scrivania.
 fn studio(f: &Fb, dec: &mut Ps2) {
-    use crate::input::Input;
     use crate::studiomode::Studio;
-    use haiku_desk::input::Key;
-    use haiku_gui::Key as G;
     static mut STUDIO: Option<alloc::boxed::Box<Studio>> = None;
     // SAFETY: kernel a thread singolo, usato solo da qui.
     let slot = unsafe { &mut *core::ptr::addr_of_mut!(STUDIO) };
@@ -161,58 +235,25 @@ fn studio(f: &Fb, dec: &mut Ps2) {
     });
     let mut left = false;
     loop {
-        for _ in 0..64 {
-            let s = unsafe { inb(STATUS) };
-            if s & 1 == 0 {
-                break;
-            }
-            let b = unsafe { inb(DATA) };
-            let mut evs: [Option<Event>; 3] = [None; 3];
-            if s & 0x20 != 0 {
-                dec.mouse(b, &mut evs);
-            } else {
-                evs[0] = dec.key(b);
-            }
-            for e in evs.into_iter().flatten() {
-                let i = match e {
-                    Event::Key(k, m) => match k {
-                        Key::F(6) => Some(Input::Studio),
-                        Key::F(5) => Some(Input::Cards),
-                        Key::F(4) => Some(Input::Key { key: Some(G::B), ch: 0 }),
-                        Key::F(10) => Some(Input::Key { key: Some(G::Menu), ch: 0 }),
-                        Key::Up => Some(Input::Key { key: Some(G::Up), ch: 0 }),
-                        Key::Down => Some(Input::Key { key: Some(G::Down), ch: 0 }),
-                        Key::Left => Some(Input::Key { key: Some(G::Left), ch: 0 }),
-                        Key::Right => Some(Input::Key { key: Some(G::Right), ch: 0 }),
-                        Key::Home => Some(Input::Key { key: Some(G::Home), ch: 0 }),
-                        Key::End => Some(Input::Key { key: Some(G::End), ch: 0 }),
-                        Key::PgUp => Some(Input::Key { key: Some(G::PgUp), ch: 0 }),
-                        Key::PgDn => Some(Input::Key { key: Some(G::PgDn), ch: 0 }),
-                        Key::Enter => Some(Input::Key { key: None, ch: 0x0D }),
-                        Key::Esc => Some(Input::Key { key: None, ch: 0x1B }),
-                        Key::Tab => Some(Input::Key { key: None, ch: 0x09 }),
-                        Key::Backspace => Some(Input::Key { key: None, ch: 0x08 }),
-                        Key::Delete => Some(Input::Key { key: None, ch: 0x7F }),
-                        Key::Char(c) if m.ctrl && c.is_ascii_alphabetic() => Some(Input::Key { key: None, ch: (c.to_ascii_lowercase() as u8) & 0x1F }),
-                        Key::Char(c) if (c as u32) < 0x80 => Some(Input::Key { key: None, ch: c as u8 }),
-                        _ => None,
-                    },
-                    // La scrivania dà y verso il basso, lo studio la vuole verso l'alto (PS/2).
-                    Event::Motion(dx, dy) => Some(Input::Mouse { dx, dy: -dy, left }),
-                    Event::Button { left: l, .. } => {
-                        left = l;
-                        Some(Input::Mouse { dx: 0, dy: 0, left })
-                    }
-                    _ => None,
-                };
-                if let Some(i) = i {
-                    if st.input(i) {
-                        console::puts("[ok] haiku studio chiuso\n");
-                        return;
-                    }
-                }
-            }
+        if pump(dec, &mut left, &mut |i| st.input(i)) {
+            console::puts("[ok] haiku studio chiuso\n");
+            return;
         }
         st.frame(f);
+    }
+}
+
+/// Dischi a schermo intero (dock, Attività, ricerca o F7). Si riapre ogni volta per rileggere
+/// dischi e partizioni; F7 o Esc tornano alla scrivania.
+fn disks(f: &Fb, dec: &mut Ps2) {
+    let mut app = crate::diskmode::Disks::new(f.w, f.h);
+    console::puts("[ok] dischi aperto dalla scrivania\n");
+    let mut left = false;
+    loop {
+        if pump(dec, &mut left, &mut |i| app.input(i)) {
+            console::puts("[ok] dischi chiuso\n");
+            return;
+        }
+        app.frame(f, 0);
     }
 }

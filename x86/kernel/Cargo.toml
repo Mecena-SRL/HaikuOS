@@ -21,6 +21,7 @@ kintsugi = { path = "../../kintsugi" }
 sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
 haiku-blk = { path = "../../blk" }
+haiku-disks = { path = "../../apps/disks" }
 
 [features]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.

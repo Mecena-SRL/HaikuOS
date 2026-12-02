@@ -24,10 +24,13 @@ pub enum AppKind {
     /// Haiku Studio: editor di giochi a schermo intero, gestito dal kernel (vedi `Desk::take_external`).
     Studio,
     About,
+    /// Dischi: partizioni e volumi a schermo intero, gestito dal kernel come lo studio.
+    /// In fondo all'elenco: i numeri delle app salvati nella configurazione non cambiano.
+    Disks,
 }
 
-pub const ALL_APPS: [AppKind; 9] =
-    [AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Studio];
+pub const ALL_APPS: [AppKind; 10] =
+    [AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Studio, AppKind::Disks];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -42,6 +45,7 @@ impl AppKind {
             AppKind::Calculator => "Calcolatrice",
             AppKind::Studio => "Haiku Studio",
             AppKind::About => "Informazioni",
+            AppKind::Disks => "Dischi",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -56,6 +60,7 @@ impl AppKind {
             AppKind::Calculator => AppIcon::Calculator,
             AppKind::Studio => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
+            AppKind::Disks => AppIcon::Disk,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -74,6 +79,7 @@ impl AppKind {
             AppKind::Calculator => "calcolatrice conti numeri",
             AppKind::Studio => "studio giochi editor videogiochi mappe kart creature strategia",
             AppKind::About => "informazioni haikuos versione",
+            AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
     }
 }
