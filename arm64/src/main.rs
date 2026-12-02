@@ -18,6 +18,9 @@ mod virtio_input;
 mod vinput;
 mod fb;
 mod vsound;
+#[allow(dead_code)]
+#[path = "../../sim/src/phone_power.rs"]
+mod phone_power;
 mod gic;
 mod mmu;
 mod timer;
@@ -344,17 +347,48 @@ pub extern "C" fn kmain() -> ! {
         puts("[info] nessun ramfb\n");
     }
     vsound::play_tone();
+    // Alimentazione: schermo spento e sospensione dopo inattività. Con `prova-alim` i tempi sono brevi.
+    let (off_ms, susp_ms) = if cfg!(feature = "prova-alim") {
+        (1000, 2000)
+    } else {
+        (phone_power::SCREEN_OFF_MS, phone_power::SUSPEND_MS)
+    };
+    let now = || TICKS.load(Ordering::Relaxed) as u64 * 100;
+    let mut pw = phone_power::PhonePower::with_timeouts(now(), off_ms, susp_ms);
+    const SFONDO: u32 = 0x0020_2020;
     match vinput::init(640, 480) {
         Some(mut tablet) => {
             puts("[ok] virtio-input: tablet trovato\n");
             loop {
+                let t = now();
                 tablet.poll(&mut |c| {
                     if let multitouch::Contact::Down { x, y, .. } | multitouch::Contact::Move { x, y, .. } = *c {
+                        if pw.state() != phone_power::PowerState::Awake {
+                            puts("[alim] sveglio: tocco\n");
+                            if schermo {
+                                fb::fill(SFONDO);
+                            }
+                        }
+                        pw.wake(t, phone_power::Wake::Touch);
                         if schermo {
                             fb::dot(x, y, 0x00FF_FFFF);
                         }
                     }
                 });
+                let prima = pw.state();
+                let dopo = pw.tick(now());
+                if dopo != prima {
+                    match dopo {
+                        phone_power::PowerState::ScreenOff => {
+                            puts("[alim] schermo spento\n");
+                            if schermo {
+                                fb::fill(0);
+                            }
+                        }
+                        phone_power::PowerState::Suspended => puts("[alim] sospeso\n"),
+                        phone_power::PowerState::Awake => {}
+                    }
+                }
                 unsafe { asm!("wfi") }
             }
         }
