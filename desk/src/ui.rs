@@ -91,7 +91,7 @@ pub fn slider_value(r: Rect, x: i32) -> i32 {
 }
 
 pub fn sidebar_header(p: &mut Painter, x: i32, y: i32, label: &str, th: &Theme) {
-    p.text_m(x, y, th.fs_small, label, th.text3);
+    p.text_m(x, y, th.fs_small, label, th.text2);
 }
 
 pub fn sidebar_item(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, label: &str, sel: bool, th: &Theme) {
