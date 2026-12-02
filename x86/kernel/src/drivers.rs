@@ -181,7 +181,12 @@ pub fn boot() -> Boot {
                 crate::nic::put_ip(ip);
                 crate::console::puts("\n");
             }
-            crate::netio::update_test("http://aggiornamenti.haiku.test:8080");
+            if cfg!(feature = "tls-test") {
+                crate::netio::update_test("https://aggiornamenti.haiku.test:8443");
+                crate::netio::tls_reject_test("https://aggiornamenti.haiku.test:8444/manifest.txt");
+            } else {
+                crate::netio::update_test("http://aggiornamenti.haiku.test:8080");
+            }
         } else {
             crate::netio::update_test("http://10.0.2.2:8080");
         }
