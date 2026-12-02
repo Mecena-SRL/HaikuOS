@@ -23,6 +23,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `sim/src/virtio_input.rs` | host, no_std | `multitouch`, `touch` | Input virtio (QEMU ARM64 virt): decodifica eventi Linux in contatti di tocco, protocollo MT-B e tocco singolo; test in `sim/tests/virtio_input.rs` |
 | `arm64/src/vinput.rs` | OS, ARM64 | `sim/virtio_input`, `sim/multitouch` | Tablet virtio-input su QEMU virt (virtio-mmio v2, polling): stampa i contatti di tocco; test `arm64/scripts/test-virtio-input.sh` (QMP) |
 | `arm64/src/fb.rs` | OS, ARM64 | - | Schermo su QEMU virt: framebuffer XRGB8888 consegnato con `ramfb` (fw_cfg DMA); tocco disegnato a schermo; test `arm64/scripts/test-display.sh` (screendump QMP) |
+| `arm64/src/vsound.rs` | OS, ARM64 | - | Audio su QEMU virt: virtio-sound (uscita PCM S16 48 kHz stereo, onda quadra); test `arm64/scripts/test-audio.sh` (backend wav) |
 | `sim/src/phone_power.rs` (tablet) | host, no_std | - | Tempi di alimentazione per dispositivo (`with_timeouts`), tablet 120 s e 300 s da verificare; test in `sim/tests/tablet_integrazione.rs` |
 | `ps2/` | `no_std` lib, test host | - | decoder PS/2 puro, `ByteSource` + `pump`, replay host |
 | `trace/` | `no_std` lib | - | buffer circolare fisso per tracce |
