@@ -4,7 +4,9 @@
 //! Solo QEMU (virtio è virtuale): hardware vero non esiste per questo driver.
 use core::ptr::{read_volatile, write_volatile};
 
+use haiku_dhcp::Lease;
 use haiku_virtio::net::{self, F_MAC, FRAME_MAX};
+use haiku_netstack::Host;
 use haiku_virtio::{common as cc, negotiate, status as st, Caps, Error, Mem, Queue, Seg};
 
 use crate::blkdev::{mapped, Dma};
@@ -82,6 +84,7 @@ pub struct Net {
     tx: Ring,
     _data: Dma,
     pub mac: [u8; 6],
+    lease: Option<Lease>,
 }
 
 static mut NET: Option<Net> = None;
@@ -166,7 +169,7 @@ impl Net {
         r.w8(cc::STATUS, st::ACK | st::DRIVER | st::FEATURES_OK | st::DRIVER_OK);
         // Buffer: QN voci RX da BUF byte, poi il buffer TX (64 KB in tutto).
         let data = Dma::new(4).ok_or(Error::QueueSize)?;
-        let mut n = Net { rx, tx, _data: data, mac };
+        let mut n = Net { rx, tx, _data: data, mac, lease: None };
         let base = n._data.phys;
         for i in 0..QN {
             n.rx_push(base + (i * BUF) as u64)?;
@@ -267,6 +270,7 @@ pub fn init() -> bool {
             puts(" dns ");
             put_ip(l.dns);
             puts("\n");
+            n.lease = Some(l);
             unsafe { *core::ptr::addr_of_mut!(NET) = Some(n) };
             true
         }
@@ -302,6 +306,26 @@ fn dhcp(n: &mut Net) -> Option<haiku_dhcp::Lease> {
         }
     }
     Some(l)
+}
+
+/// Accesso al driver dopo l'avvio: `None` se non è partito o non ha un indirizzo.
+pub fn with_net<R>(f: impl FnOnce(&mut Net) -> R) -> Option<R> {
+    // SAFETY: kernel a un solo core; il driver si usa solo dal ciclo principale.
+    unsafe { (*core::ptr::addr_of_mut!(NET)).as_mut().map(f) }
+}
+
+impl Net {
+    pub fn send_frame(&mut self, f: &[u8]) -> bool {
+        self.send(f).is_ok()
+    }
+    pub fn recv_frame(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
+        self.recv(out, us)
+    }
+    /// Indirizzi IPv4 ottenuti dal DHCP, per il socket.
+    pub fn host(&self) -> Option<Host> {
+        let l = self.lease?;
+        Some(Host { mac: self.mac, ip: l.ip, mask: l.mask, router: l.router })
+    }
 }
 
 fn put_hex(b: u8) {

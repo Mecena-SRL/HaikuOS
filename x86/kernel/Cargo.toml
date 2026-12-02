@@ -13,6 +13,9 @@ haiku-vram = { path = "../../vram" }
 haiku-mk = { path = "../../mk" }
 haiku-virtio = { path = "../../virtio" }
 haiku-dhcp = { path = "../../dhcp" }
+haiku-netstack = { path = "../../netstack" }
+haiku-updfetch = { path = "../../updfetch" }
+web = { path = "../../web" }
 haiku-fusion = { path = "../../fusion" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
@@ -28,6 +31,8 @@ haiku-blk = { path = "../../blk" }
 haiku-disks = { path = "../../apps/disks" }
 
 [features]
+# Prova di rete in QEMU: scarica manifest e immagine da http://10.0.2.2:8080 al boot.
+net-test = []
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
 
