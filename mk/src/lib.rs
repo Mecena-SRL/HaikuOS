@@ -7,6 +7,8 @@
 use core::ops::{Deref, DerefMut};
 
 pub mod bus;
+pub mod ledger;
+pub mod proto;
 
 /// Capacità massima di una coda, se non specificata. Ogni coda occupa questo spazio fisso.
 pub const QUEUE_MAX: usize = 32;
