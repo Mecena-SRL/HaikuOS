@@ -5,12 +5,12 @@ Stato dei pezzi, in ordine di percorso dei dati. Tutto ciò che è testato è te
 | Pezzo | Dove | Stato |
 |---|---|---|
 | Framing virtio-net (intestazione 12 byte, MAC) | `virtio/src/net.rs` | testato sull'host |
-| DHCP: DISCOVER, REQUEST, lettura OFFER/ACK | `dhcp/` | testato sull'host |
+| DHCP | `net/` (smoltcp) | provato in QEMU, anche con due schede |
 | Client HTTP/1.1 | `web/src/http.rs` | già su main |
 | Client TLS 1.3 (embedded-tls, webpki) | `tls/` | su main (PR #419), test verdi |
 | Download manifest + immagine, SHA-256 | `updfetch/` | testato sull'host con connettore finto |
 | Driver virtio-net nel kernel, DHCP al boot | `x86/kernel/src/vnet.rs` | **provato in QEMU** (`x86/scripts/test-virtio-net.sh`) |
-| Stack TCP/ARP e socket bloccante | `netstack/` | test sull'host, incluso peer TCP in memoria |
+| Stack TCP/IP e socket bloccante | `net/` (smoltcp) | test sull'host e in QEMU |
 | Download http dal kernel, verifica SHA-256 | `x86/kernel/src/netio.rs`, `updfetch/` | **provato in QEMU** verso server locale (`x86/scripts/test-update-net.sh`) |
 | Connettore TLS nel kernel per `web::http::Connector` | — | **non fatto** (oggi solo http) |
 | Collegamento a `desk::updates::Source` e scrittura slot | `desk/src/updates.rs` | **non fatto** |

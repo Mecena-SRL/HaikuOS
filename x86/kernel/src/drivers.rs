@@ -159,8 +159,8 @@ pub fn boot() -> Boot {
     } else {
         puts("[mk] gpu-virtio non attivo: schermo VBE\n");
     }
-    // virtio-net: DHCP al boot, fuori dal registro dei microkernel (vedi vnet.rs).
-    if crate::vnet::init() && cfg!(feature = "net-test") {
+    // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
+    if crate::nic::init() > 0 && cfg!(feature = "net-test") {
         crate::netio::update_test("http://10.0.2.2:8080");
     }
     puts("[ok] microkernel: ");

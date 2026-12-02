@@ -12,8 +12,7 @@ haiku-memcore = { path = "../../memcore" }
 haiku-vram = { path = "../../vram" }
 haiku-mk = { path = "../../mk" }
 haiku-virtio = { path = "../../virtio" }
-haiku-dhcp = { path = "../../dhcp" }
-haiku-netstack = { path = "../../netstack" }
+haiku-net = { path = "../../net" }
 haiku-updfetch = { path = "../../updfetch" }
 web = { path = "../../web" }
 haiku-fusion = { path = "../../fusion" }

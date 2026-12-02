@@ -1,16 +1,14 @@
 //! Driver virtio-net (docs/rete-aggiornamenti.md): code RX (0) e TX (1), polling con budget.
-//! Registri qui, framing nel crate `haiku-virtio` (net), DHCP nel crate `haiku-dhcp`.
+//! Registri qui, framing nel crate `haiku-virtio` (net), IP/DHCP nel crate `haiku-net` (smoltcp).
 //! Al boot fa DHCP da solo e stampa il contratto di rete: prova che i frame escono e tornano.
 //! Solo QEMU (virtio è virtuale): hardware vero non esiste per questo driver.
 use core::ptr::{read_volatile, write_volatile};
 
-use haiku_dhcp::Lease;
 use haiku_virtio::net::{self, F_MAC, FRAME_MAX};
-use haiku_netstack::Host;
 use haiku_virtio::{common as cc, negotiate, status as st, Caps, Error, Mem, Queue, Seg};
 
 use crate::blkdev::{mapped, Dma};
-use crate::console::{put_dec, puts};
+use crate::console::puts;
 use crate::{pci, timer};
 
 /// ID PCI di virtio-net: 0x1000 transizionale (default di QEMU), 0x1041 moderno.
@@ -20,8 +18,6 @@ const QN: usize = 16;
 const BUF: usize = 2048;
 const RX: u16 = 0;
 const TX: u16 = 1;
-/// Attesa di DHCP in µs (polling).
-const DHCP_US: u64 = 5_000_000;
 
 /// Indirizzo fisico = virtuale (mappa identità): accessi volatili.
 struct Phys;
@@ -84,10 +80,7 @@ pub struct Net {
     tx: Ring,
     _data: Dma,
     pub mac: [u8; 6],
-    lease: Option<Lease>,
 }
-
-static mut NET: Option<Net> = None;
 
 /// Indirizzo fisico di una BAR di memoria (32 o 64 bit).
 fn bar(d: pci::Dev, n: u8) -> u64 {
@@ -169,7 +162,7 @@ impl Net {
         r.w8(cc::STATUS, st::ACK | st::DRIVER | st::FEATURES_OK | st::DRIVER_OK);
         // Buffer: QN voci RX da BUF byte, poi il buffer TX (64 KB in tutto).
         let data = Dma::new(4).ok_or(Error::QueueSize)?;
-        let mut n = Net { rx, tx, _data: data, mac, lease: None };
+        let mut n = Net { rx, tx, _data: data, mac };
         let base = n._data.phys;
         for i in 0..QN {
             n.rx_push(base + (i * BUF) as u64)?;
@@ -234,14 +227,11 @@ impl Net {
     }
 }
 
-/// Avvio: probe, DHCP, stampa. `true` se il driver è pronto.
-pub fn init() -> bool {
-    let mut n = match Net::probe() {
-        Ok(n) => n,
-        Err(Error::NoCaps) => {
-            puts("[vnet] nessun dispositivo o capability mancanti\n");
-            return false;
-        }
+/// Avvio del dispositivo virtio-net, se c'è. DHCP e registro in `nic.rs`.
+pub fn probe() -> Option<Net> {
+    match Net::probe() {
+        Ok(n) => Some(n),
+        Err(Error::NoCaps) => None,
         Err(e) => {
             puts("[vnet] avvio: ");
             puts(match e {
@@ -250,94 +240,7 @@ pub fn init() -> bool {
                 _ => "errore",
             });
             puts("\n");
-            return false;
+            None
         }
-    };
-    puts("[ok] virtio-net: MAC ");
-    for (i, b) in n.mac.iter().enumerate() {
-        if i > 0 {
-            puts(":");
-        }
-        put_hex(*b);
-    }
-    puts("\n");
-    match dhcp(&mut n) {
-        Some(l) => {
-            puts("[ok] DHCP: ip ");
-            put_ip(l.ip);
-            puts(" router ");
-            put_ip(l.router);
-            puts(" dns ");
-            put_ip(l.dns);
-            puts("\n");
-            n.lease = Some(l);
-            unsafe { *core::ptr::addr_of_mut!(NET) = Some(n) };
-            true
-        }
-        None => {
-            puts("[vnet] DHCP: nessuna risposta\n");
-            false
-        }
-    }
-}
-
-fn dhcp(n: &mut Net) -> Option<haiku_dhcp::Lease> {
-    let xid = 0x4841_4B55;
-    let mut f = [0u8; haiku_dhcp::FRAME_LEN];
-    let len = haiku_dhcp::discover(&n.mac, xid, &mut f)?;
-    n.send(&f[..len]).ok()?;
-    let mut rx = [0u8; FRAME_MAX];
-    let end = timer::now_us() + DHCP_US;
-    let mut lease = None;
-    while timer::now_us() < end {
-        let Some(k) = n.recv(&mut rx, 500_000) else { continue };
-        if let Some((haiku_dhcp::Kind::Offer, l)) = haiku_dhcp::parse(&rx[..k], xid) {
-            let len = haiku_dhcp::request(&n.mac, xid, &l, &mut f)?;
-            n.send(&f[..len]).ok()?;
-            lease = Some(l);
-            break;
-        }
-    }
-    let l = lease?;
-    while timer::now_us() < end {
-        let Some(k) = n.recv(&mut rx, 500_000) else { continue };
-        if let Some((haiku_dhcp::Kind::Ack, a)) = haiku_dhcp::parse(&rx[..k], xid) {
-            return Some(a);
-        }
-    }
-    Some(l)
-}
-
-/// Accesso al driver dopo l'avvio: `None` se non è partito o non ha un indirizzo.
-pub fn with_net<R>(f: impl FnOnce(&mut Net) -> R) -> Option<R> {
-    // SAFETY: kernel a un solo core; il driver si usa solo dal ciclo principale.
-    unsafe { (*core::ptr::addr_of_mut!(NET)).as_mut().map(f) }
-}
-
-impl Net {
-    pub fn send_frame(&mut self, f: &[u8]) -> bool {
-        self.send(f).is_ok()
-    }
-    pub fn recv_frame(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
-        self.recv(out, us)
-    }
-    /// Indirizzi IPv4 ottenuti dal DHCP, per il socket.
-    pub fn host(&self) -> Option<Host> {
-        let l = self.lease?;
-        Some(Host { mac: self.mac, ip: l.ip, mask: l.mask, router: l.router })
-    }
-}
-
-fn put_hex(b: u8) {
-    const H: &[u8; 16] = b"0123456789abcdef";
-    puts(core::str::from_utf8(&[H[(b >> 4) as usize], H[(b & 15) as usize]]).unwrap_or("??"));
-}
-
-fn put_ip(ip: [u8; 4]) {
-    for (i, b) in ip.iter().enumerate() {
-        if i > 0 {
-            puts(".");
-        }
-        put_dec(*b as u32);
     }
 }
