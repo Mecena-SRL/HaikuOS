@@ -46,8 +46,13 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Lo
 | `1` | `Want` | quota totale: thread u16, GPU % u8, RAM KB u32, VRAM KB u32 |
 | `2` | `Idle` | — |
 | `3` | `Exit` | — |
+| `4` | `Draw` | x, y, w, h (u16): permesso `DISPLAY`, w e h tra 1 e 4096 |
+| `5` | `Read` | file u32, len u16: permesso `FS_READ`, len tra 1 e 4096 |
+| `6` | `Send` | len u16: permesso `NET`, len tra 1 e 1500 |
+| `7` | `Play` | ms u32: permesso `AUDIO`, ms tra 1 e 60000 |
 | `0x81` | `Granted` | quota ora in vigore (stesso formato) |
-| `0x82` | `Denied` | motivo: `0` app sconosciuta, `1` messaggio non valido, `2` quota negata |
+| `0x82` | `Denied` | motivo: `0` app sconosciuta, `1` messaggio non valido, `2` quota negata, `3` permesso mancante |
+| `0x83` | `Ok` | chiamata di contenuto accettata (il dato passa dal buffer del canale: da fare) |
 
 `Want` è la quota totale desiderata, non un incremento: chiedere meno restringe.
 
