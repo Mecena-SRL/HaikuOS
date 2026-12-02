@@ -26,6 +26,12 @@ static mut APIC_EOI_ADDR: u64 = 0;
 static APIC_TICKS: AtomicU64 = AtomicU64::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
 static BASE: AtomicU64 = AtomicU64::new(0);
+static PER_TICK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Conteggio del timer APIC per 1 ms (calibrato sul core 0, uguale sugli altri core).
+pub fn per_tick() -> u32 {
+    PER_TICK.load(Ordering::Relaxed)
+}
 
 /// Base MMIO dell'APIC locale, 0 se non attivo.
 pub fn base() -> u64 {
@@ -115,6 +121,7 @@ pub fn init() -> bool {
         *core::ptr::addr_of_mut!(APIC_EOI_ADDR) = base + EOI as u64;
         reg(base, LVT_TIMER).write_volatile(TIMER_VEC as u32 | 1 << 17); // periodico
         reg(base, INIT_COUNT).write_volatile(per_tick);
+        PER_TICK.store(per_tick, Ordering::Relaxed);
         asm!("sti", options(nomem, nostack));
     }
     BASE.store(base, Ordering::Relaxed);
