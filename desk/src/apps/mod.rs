@@ -17,3 +17,4 @@ pub mod preview;
 pub mod settings;
 pub mod terminal;
 pub mod web;
+pub mod tools;
