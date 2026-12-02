@@ -49,7 +49,7 @@ fn accensione_manda_cfun_e_abilita_creg() {
     porta(&mut r).modem_says("OK\r\n");
     r.pump();
     assert_eq!(state_dopo_pump(&mut r), State::Searching);
-    assert!(porta(&mut r).tx.ends_with(b"AT+CREG=1\r"));
+    assert!(porta(&mut r).tx.ends_with(b"AT+CREG=1;+CLIP=1;+CMGF=1;+CNMI=1,2,0,0,0\r"));
 }
 
 fn state_dopo_pump(r: &mut Radio<LinkBaseband<Sim7600<FakePort>>>) -> State {

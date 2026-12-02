@@ -499,6 +499,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-elfload"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-engine"
 version = "0.1.0"
 
@@ -533,6 +537,7 @@ dependencies = [
  "haiku-caps",
  "haiku-desk",
  "haiku-disks",
+ "haiku-elfload",
  "haiku-engine",
  "haiku-fusion",
  "haiku-gpu",
@@ -569,6 +574,7 @@ name = "haiku-mk"
 version = "0.1.0"
 dependencies = [
  "haiku-caps",
+ "haiku-elfload",
 ]
 
 [[package]]

@@ -2,16 +2,21 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
+/// Periodo del tick in ms (100; più corto durante la prova di prelazione).
+static TICK_MS: AtomicU64 = AtomicU64::new(100);
 
 // Sorgenti condivisi con il simulatore: alcune parti non servono al kernel.
 #[allow(dead_code)]
 #[path = "../../sim/src/multitouch.rs"]
 mod multitouch;
+mod heap;
 #[allow(dead_code)]
 #[path = "../../sim/src/virtio_input.rs"]
 mod virtio_input;
@@ -43,7 +48,7 @@ global_asm!(
     ".balign 0x80", "b .",          // 0x300 FIQ SPx
     ".balign 0x80", "b exc_serror", // 0x380 SError SPx
     ".balign 0x80", "b el0_sync",   // 0x400 sincrono da EL0 (app, user.rs)
-    ".balign 0x80", "b .",          // 0x480 IRQ da EL0: mascherati mentre l'app gira
+    ".balign 0x80", "b el0_irq",    // 0x480 IRQ da EL0: prelazione (user.rs)
     ".balign 0x80", "b .",          // 0x500 FIQ da EL0
     ".balign 0x80", "b el0_sync",   // 0x580 SError da EL0: guasto dell'app
     // Eccezioni sincrone e SError: salva x0..x30, chiama Rust (che può riprendere), eret.
@@ -99,13 +104,14 @@ extern "C" {
     static vectors: u8;
 }
 
+/// Gestisce un IRQ e ne restituisce il numero.
 #[no_mangle]
-extern "C" fn irq_handler() {
+pub extern "C" fn irq_handler() -> u32 {
     let iar = gic::ack();
     let id = iar & 0x3FF;
     if id == timer::IRQ {
         TICKS.fetch_add(1, Ordering::Relaxed);
-        timer::arm_tick(100);
+        timer::arm_tick(TICK_MS.load(Ordering::Relaxed));
     }
     if id == uart::IRQ {
         uart::read_all(|c| {
@@ -116,6 +122,7 @@ extern "C" fn irq_handler() {
         uart::clear_irq();
     }
     gic::eoi(iar);
+    id
 }
 
 /// Installa la tabella dei vettori. Presto, prima di MMU e interrupt.
@@ -292,6 +299,30 @@ fn put_dec(mut n: u64) {
     }
 }
 
+/// RAM dal device tree. QEMU virt mette il blob all'inizio della RAM per i kernel ELF;
+/// senza blob valido resta il minimo sicuro di 128 MB.
+fn dtb_ram_kb() -> u32 {
+    const DTB: usize = 0x4000_0000;
+    // SAFETY: inizio della RAM, mappato; si legge solo, con la lunghezza dichiarata dall'intestazione.
+    let head = unsafe { core::slice::from_raw_parts(DTB as *const u8, 40) };
+    let kb = haiku_mk::fdt::total_size(head)
+        .filter(|n| *n <= 1 << 20)
+        .and_then(|n| haiku_mk::fdt::ram_bytes(unsafe { core::slice::from_raw_parts(DTB as *const u8, n) }))
+        .map(|b| (b >> 10) as u32);
+    match kb {
+        Some(k) => {
+            puts("[ok] RAM dal device tree: ");
+            put_dec(k as u64 >> 10);
+            puts(" MB\n");
+            k
+        }
+        None => {
+            puts("[avviso] device tree assente: RAM 128 MB\n");
+            128 * 1024
+        }
+    }
+}
+
 fn halt() -> ! {
     loop {
         unsafe { asm!("wfe") }
@@ -372,12 +403,14 @@ pub extern "C" fn kmain() -> ! {
     }
     puts("[ok] timer con interrupt: 3 tick da 100 ms\n");
     puts(if haiku_mk::selftest::run().ok() { "[ok] canale mk: code condivise, guasti, watchdog\n" } else { "[ERRORE] canale mk\n" });
+    heap::init();
     let cores = smp::start();
     puts("[ok] core attivi: ");
     putc(b'0' + cores as u8);
     puts("\n");
     // Monolite: quote per app. RAM fissa come in test-qemu.sh (-m 128M): la lettura dal DTB è da fare.
-    let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 128 * 1024, vram_kb: 0 };
+    let ram_kb = dtb_ram_kb();
+    let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb, vram_kb: 0 };
     puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
     let (ok, n, mask) = user::selftest(total);
@@ -391,6 +424,22 @@ pub extern "C" fn kmain() -> ! {
     } else {
         puts("[ERRORE] app in EL0\n");
     }
+    TICK_MS.store(5, Ordering::Relaxed);
+    match user::preempt_selftest() {
+        Some(n) => {
+            puts("[ok] prelazione in EL0: 2 app infinite a turni sul core 0, ");
+            put_dec(n as u64);
+            puts(" turni dal timer\n");
+        }
+        None => puts("[ERRORE] prelazione in EL0\n"),
+    }
+    TICK_MS.store(100, Ordering::Relaxed);
+    puts(if user::elf_selftest() {
+        "[ok] app da file ELF in EL0: apps/ciao, quota chiesta, finestra disegnata, calcolo, uscita\n"
+    } else {
+        "[ERRORE] app da file ELF\n"
+    });
+    puts(if heap::selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
     sched_bench(cores);
     let schermo = fb::init();
     if schermo {

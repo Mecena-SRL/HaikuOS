@@ -1,0 +1,60 @@
+# Firmware originale in sandbox (design)
+
+> Stato: design, nessun codice. Le ipotesi non provate sono segnate **da verificare**.
+> Legato a [microkernel-layers.md](microkernel-layers.md), [resource-microkernels.md](resource-microkernels.md), [modem-sim7600.md](modem-sim7600.md), [gpu-nvdriver-studio.md](gpu-nvdriver-studio.md).
+
+## Obiettivo
+
+Usare il firmware del produttore solo per far funzionare l'hardware. Il firmware non deve:
+- leggere memoria che non gli abbiamo dato;
+- parlare con l'esterno (rete, radio, disco) se non per la funzione del dispositivo;
+- cambiare regole o stato del sistema.
+
+Non aggiriamo protezioni, firme o licenze del produttore. Usiamo solo firmware ridistribuibile.
+
+## Due tipi di firmware
+
+| Tipo | Esempi | Dove gira | Cosa possiamo fare |
+|---|---|---|---|
+| **A. Sul processore del dispositivo** | GSP delle GPU, Wi-Fi, modem, controller NVMe | Chip del dispositivo | Lo carichiamo e basta. Non lo vediamo girare: **lo confiniamo da fuori** |
+| **B. Sulla nostra CPU** | ACPI (AML), option ROM, servizi UEFI, driver binari | CPU di sistema | **Lo eseguiamo noi** in una gabbia: spazio di indirizzi proprio o interprete |
+
+## Regole comuni
+
+1. **Elenco chiuso.** Ogni blob ha nome, versione, impronta BLAKE2 e licenza in un elenco nel sistema. Impronta diversa → non si carica.
+2. **Sola lettura.** Il blob sta in pagine non scrivibili. Il driver lo copia nel dispositivo e basta.
+3. **Solo il canale.** Il driver che ospita il firmware parla solo con `mk/src/chan.rs`: messaggi, buffer posseduti, concessioni. Nessun'altra capacità (niente rete, niente file).
+4. **Guasto = stop.** Messaggio strano, timeout, DMA fuori zona → `supervisor` lo riavvia, poi lo ferma.
+5. **Registro.** Ogni caricamento e ogni guasto finisce nel registro del monolite.
+
+## Tipo A: confinare dal di fuori
+
+- **DMA.** Con IOMMU (VT-d su x86, SMMU su ARM64) il dispositivo vede solo le pagine dei buffer del canale. **da verificare** su ogni piattaforma.
+- **Senza IOMMU** (molti telefoni, GBA): buffer in una zona dedicata e copia ("bounce"). Il dispositivo è segnato **non fidato** e il monolite lo dice all'utente.
+- **Interrupt e registri.** Solo quelli del dispositivo, mappati nel driver e in nessun altro.
+- **Rete e radio.** Il firmware Wi-Fi o del modem può trasmettere da solo: non lo possiamo impedire del tutto. Riduciamo il rischio:
+  - preferire chip **SoftMAC** (i frame li costruiamo noi) ai FullMAC;
+  - comandi al modem filtrati da un elenco (già fatto per il SIM7600: [modem-sim7600.md](modem-sim7600.md));
+  - il traffico passa dal nostro stack e dal firewall: il firmware non riceve mai dati di app in chiaro se c'è cifratura sopra (TLS, WireGuard).
+- **GPU.** Il firmware GSP gira nella GPU. Vede solo la VRAM e le code del contesto aperto. VRAM azzerata tra un'app e l'altra.
+
+## Tipo B: eseguire in gabbia
+
+- **Spazio proprio.** Il codice gira in ring 3 / EL0 (già esiste per le app: `mk/userland`). Niente pagine del kernel.
+- **I/O su elenco.** Porte e MMIO consentiti solo quelli del dispositivo. Ogni altro accesso → guasto.
+- **Interprete quando si può.** ACPI AML va interpretato, non eseguito: l'interprete decide ogni accesso.
+- **Nessuna chiamata di sistema** oltre a quelle del canale.
+
+## Ordine di lavoro
+
+1. Elenco dei blob con impronta e licenza (formato e controllo all'avvio).
+2. IOMMU su x86 (VT-d) in QEMU (`-device intel-iommu`): dispositivi limitati ai buffer del canale.
+3. SMMU su ARM64 in QEMU (`virt,iommu=smmuv3`).
+4. Primo firmware vero di tipo A: Wi-Fi con firmware ridistribuibile (**da verificare** quale chip).
+5. Interprete AML minimo per lo spegnimento e le batterie.
+
+## Cosa non facciamo
+
+- Modificare, decompilare o sbloccare firmware chiuso.
+- Caricare firmware non nell'elenco o con licenza che vieta la ridistribuzione.
+- Dare al firmware accesso a rete, file o memoria di altri.

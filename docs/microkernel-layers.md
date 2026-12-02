@@ -49,6 +49,11 @@ Regole di flusso:
 | Canale verso un driver: buffer con proprietario (controllo DMA software), messaggi da 12 byte, guasto → riavvio/stop | `mk/src/chan.rs` | 3 test host |
 | Rete dietro il canale: virtio-net, e1000, usb-net (`MkPort`) | `x86/kernel/src/nic.rs` | DHCP verde in QEMU |
 | GPU dietro il canale: flush e attesa (`GpuDev`) | `x86/kernel/src/vgpu.rs` | QEMU virtio-gpu |
+| Concessione: buffer del chiamante prestato per una sola chiamata (`call_rw`, `call_ro` in sola lettura), senza copia | `mk/src/chan.rs` | test host |
+| Dischi dietro il canale: IDE, AHCI, NVMe (`MkBlock`), letture/scritture per concessione | `x86/kernel/src/blkdev.rs` | `test-storage.sh` verde, prestazioni invariate **da verificare** su hardware |
+| Audio dietro il canale: AC97 (`MkAudio`), coda software di 170 ms | `x86/kernel/src/ac97.rs` | `shots-studio.py --audio`: suono registrato |
+| Quota di banda per driver (`set_budget`, `new_period`, `QUOTA_ERR`) e contatori per `Usage` | `mk/src/chan.rs` | test host |
+| Autoconfigurazione: RAM ARM64 dal device tree, VRAM x86 dal registro della scheda | `mk/src/fdt.rs`, `arm64/src/main.rs`, `x86/kernel/src/fb.rs` | QEMU: 128/512 MB, VRAM 64 MB |
 | Prova del canale all'avvio (code, guasti, watchdog, isolamento) | `mk/src/selftest.rs` | verde in QEMU x86-64 e ARM64 |
 | Monolite simulato: registro, quote, allowlist messaggi | `sim/src/lib.rs` (`Monolith`) | fatto, testato in simulatore |
 | Coordinatore GPU (fusion): messaggi `ToDevice`/`FromDevice`, fence, furto di lavoro | `fusion/` | fatto, simulato (3 GPU + 1 CPU finte) |
@@ -85,5 +90,5 @@ Regole di flusso:
 
 - Dimensione del messaggio (64 byte) e della coda sulla GBA (RAM 288 KB).
 - Notifica dal driver al canale: interrupt o polling, e costo su ARM64 e x86-64.
-- Come l'IOMMU limita il DMA dei driver separati.
+- Come l'IOMMU limita il DMA dei driver separati. Design: [firmware-sandbox.md](firmware-sandbox.md).
 - Effetto reale del clock basso e degli stati di riposo sull'energia.

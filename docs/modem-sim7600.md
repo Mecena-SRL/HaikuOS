@@ -31,3 +31,21 @@
 - Collegamento fisico (USB o UART) e alimentazione della scheda.
 - Set AT usato per accensione, registrazione e chiamata. Da leggere sul manuale.
 - Prezzo e disponibilità.
+
+## Dati (internet)
+
+Dopo `AT+CGDCONT=1,"IP","<apn>"` e `ATD*99#` il modem risponde `CONNECT` e la linea parla PPP.
+Il client è `net/src/ppp.rs`: HDLC con FCS-16, LCP (MRU, ACCM, Magic; niente compressione),
+PAP se richiesto (CHAP: proponiamo PAP), IPCP con indirizzo e DNS. `PppNic` lo collega a smoltcp.
+Collaudo: test unitari in `net/tests/ppp.rs`; interop con un server PPP indipendente (`slirp ppp`)
+in `net/tests/ppp_slirp.rs` (`cargo test -- --ignored`): negozia e scarica una pagina HTTP.
+
+## Chiamate e SMS
+
+All'accensione: `AT+CREG=1;+CLIP=1;+CMGF=1;+CNMI=1,2,0,0,0` (registrazione, numero chiamante,
+SMS di testo consegnati subito come `+CMT:`). Chiamata: `ATD<numero>;`, risposta `ATA`, chiusura
+`AT+CHUP`; `VOICE CALL: BEGIN/END`, `NO CARRIER`, `BUSY`, `NO ANSWER` diventano `InCorso`/`Fine`.
+SMS: `AT+CMGS="<numero>"`, al prompt `> ` il testo e Ctrl-Z; `+CMGS:` = inviato, `+CMS ERROR` = fallito.
+Sicurezza: numeri (cifre, `+` in testa, `*`, `#`, max 24) e testi (ASCII stampabile, max 160)
+sono validati prima di entrare in una riga AT, così né Ctrl-Z né `;` possono iniettare comandi.
+Da verificare sulla scheda: SMS con accenti (UCS2), SMS lunghi (concatenati), audio sul jack.

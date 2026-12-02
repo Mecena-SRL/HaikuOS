@@ -179,6 +179,18 @@ global_asm!(
     "movabs rbx, 0x8000001000",
     "3: inc qword ptr [rbx]", "jmp 3b",
     "app_spin_end:",
+    // Thread 0 conta senza fine (dati + 0); gli altri thread fanno poco lavoro e finiscono.
+    // Serve al monolite per vedere l'uso calare e restringere la quota da solo.
+    ".global app_mixed", ".global app_mixed_end",
+    "app_mixed:",
+    "test rdi, rdi", "jz 4f",
+    "mov ecx, 200000",
+    "2: dec ecx", "jnz 2b",
+    "mov eax, 1", "int 0x80",
+    "ud2",
+    "4: movabs rbx, 0x8000001000",
+    "3: inc qword ptr [rbx]", "jmp 3b",
+    "app_mixed_end:",
     ".text",
 );
 
@@ -202,6 +214,8 @@ extern "C" {
     static app_par_end: u8;
     static app_spin: u8;
     static app_spin_end: u8;
+    static app_mixed: u8;
+    static app_mixed_end: u8;
 }
 
 /// Registri di un thread interrotto dal timer, nell'ordine di `user_preempt`.
@@ -226,18 +240,24 @@ static mut SLICE_LEFT: u32 = 0;
 /// Prelazioni fatte (per la prova).
 static mut PREEMPTIONS: u32 = 0;
 
-/// Timer APIC con un thread in ring 3 (solo sul core 0, l'unico con il timer).
+/// Timer con un thread in ring 3. Core 0: timer APIC del sistema, turni da `SLICE_TICKS`.
+/// Core secondari: timer di prelazione (`smp::slice_timer`), il thread si ferma solo quando il
+/// monolite rivuole il core (`smp::preempt`): il core resta dedicato all'app finché serve.
 #[no_mangle]
 extern "C" fn user_timer(f: *const UFrame) {
     extern "C" {
         fn apic_tick_rust();
     }
-    // SAFETY: lavoro periodico del kernel, come nel gestore normale.
-    unsafe { apic_tick_rust() };
-    // SAFETY: un solo core ha il timer; interrupt spenti nel gestore.
+    let c = idt::cpu();
+    // SAFETY: interrupt spenti nel gestore; SLICE_LEFT è solo del core 0.
     unsafe {
-        if *addr_of!(SLICE_LEFT) > 1 {
-            *addr_of_mut!(SLICE_LEFT) -= 1;
+        if c == 0 {
+            apic_tick_rust(); // lavoro periodico del kernel, come nel gestore normale
+            if *addr_of!(SLICE_LEFT) > 1 {
+                *addr_of_mut!(SLICE_LEFT) -= 1;
+                return;
+            }
+        } else if !crate::smp::PREEMPT[c].swap(false, Ordering::SeqCst) {
             return;
         }
         let top = ktop_here();
@@ -314,12 +334,19 @@ pub fn run_thread(app: u8, t: usize, rip: u64) -> u64 {
     }
 }
 
-/// Un turno del thread `t` dell'app `app` sul core 0, con il timer attivo: parte da `rip` o riprende
-/// da dove il timer l'aveva fermato. Esito: `EXITED`, guasto (`1 + vettore`) o `PREEMPTED`.
+/// Un turno del thread `t` dell'app `app`, con il timer attivo: parte da `rip` o riprende da dove
+/// il timer l'aveva fermato, anche se allora girava su un altro core. Sul core 0 il turno dura
+/// `SLICE_TICKS`; sui core secondari finché il monolite non chiede il core (`smp::preempt`).
+/// Esito: `EXITED`, guasto (`1 + vettore`) o `PREEMPTED`.
 pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
     let (a, t) = (app as usize, t.min(MAX_THREADS - 1));
-    // SAFETY: core 0, thread non in esecuzione altrove; stack e tabelle dell'app.
-    unsafe {
+    let ap = idt::cpu() != 0;
+    if ap {
+        crate::smp::PREEMPT[idt::cpu()].store(false, Ordering::SeqCst);
+        crate::smp::slice_timer(true);
+    }
+    // SAFETY: thread non in esecuzione altrove; stack e tabelle dell'app.
+    let r = unsafe {
         let top = addr_of!((*addr_of!(KSTACKS))[a][t]) as u64 + KSTACK as u64;
         *((top - 16) as *mut u64) = app as u64;
         *((top - 24) as *mut u64) = t as u64;
@@ -335,11 +362,15 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
         };
         asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
         r
+    };
+    if ap {
+        crate::smp::slice_timer(false);
     }
+    r
 }
 
 /// Ferma l'app: thread interrotti dimenticati, quote restituite.
-fn kill(app: u8) {
+pub(crate) fn kill(app: u8) {
     // SAFETY: l'app non gira.
     unsafe { (*addr_of_mut!(CTX))[app as usize] = [None; MAX_THREADS] };
     with_mono(|m| m.fault(app));
@@ -373,8 +404,60 @@ pub fn preempt_selftest() -> Option<u32> {
     (ok && turns == 2 * ROUNDS && with_mono(|m| m.idle())).then_some(turns)
 }
 
+fn slice_job(_: usize) -> usize {
+    run_slice(1, 0, USER_BASE) as usize
+}
+
+/// Prelazione tra core: un'app infinita gira sul core `a` finché il monolite non rivuole il core,
+/// poi riprende sul core `b` da dove era. Restituisce i passi fatti su `a` e su `b`, se tornano.
+pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
+    use crate::smp::{preempt, wake, POOL};
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_spin, &app_spin_end) };
+    if !load(1, &TEST_APP, code) {
+        return None;
+    }
+    let count = || userland::data_u64(&mut space(1), 0);
+    let mut ok = true;
+    let mut steps = [0u64; 2];
+    for (i, c) in [a, b].into_iter().enumerate() {
+        while !POOL.submit(c, slice_job, 0) {}
+        wake();
+        let t0 = crate::timer::now_us();
+        while crate::timer::now_us() < t0 + 2_000 {}
+        preempt(c);
+        let r = loop {
+            if let Some(v) = POOL.take(c) {
+                break v as u64;
+            }
+            core::hint::spin_loop();
+        };
+        ok &= r == PREEMPTED;
+        steps[i] = count();
+    }
+    kill(1);
+    (ok && steps[0] > 0 && steps[1] > steps[0] && with_mono(|m| m.idle())).then_some((steps[0], steps[1] - steps[0]))
+}
+
+/// Codice dell'app che conta senza fine (dati + 0), per le prove di prelazione.
+pub(crate) fn spin_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_spin, &app_spin_end) }
+}
+
+/// Codice dell'app mista: thread 0 senza fine, gli altri finiscono presto.
+pub(crate) fn mixed_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_mixed, &app_mixed_end) }
+}
+
+/// Contatore dell'app che conta.
+pub(crate) fn spin_count(app: u8) -> u64 {
+    userland::data_u64(&mut space(app), 0)
+}
+
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
-fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
+pub(crate) fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
     space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0xCC]); // int3 dove non c'è codice
@@ -470,4 +553,33 @@ pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
     let par = parallel(total.cpu_threads as usize);
     let (n, mask) = par.unwrap_or((0, 0));
     Some((ok_good && ok_peek && ok_cli && ok_bad && par.is_some(), n, mask))
+}
+
+/// Prima app fuori dal kernel (`apps/ciao`, `apps/build.sh`): ELF64 caricato nel suo spazio.
+static CIAO: &[u8] = include_bytes!("../../../apps/bin/ciao-x86_64.elf");
+
+/// Carica `apps/ciao` dal file ELF, la esegue in ring 3, controlla la sua pagina dati e la sua
+/// finestra (stampata sul seriale).
+pub fn elf_selftest() -> bool {
+    use userland::APP;
+    // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+    if !load(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }) {
+        return false;
+    }
+    let Some(entry) = space(APP).load_elf(CIAO, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
+    let ok = run_thread(APP, 0, entry) == EXITED && with_mono(|m| userland::ciao_ok(m, APP, &mut space(APP)) && m.idle());
+    if ok {
+        // Finestra disegnata dall'app, una riga ogni due: '#' testo, '.' bordo.
+        with_mono(|m| {
+            for row in m.win.0[APP as usize].chunks(userland::WIN_W).step_by(2) {
+                let mut line = [b' '; userland::WIN_W + 1];
+                for (c, &p) in line.iter_mut().zip(row) {
+                    *c = b" #."[p.min(2) as usize];
+                }
+                line[userland::WIN_W] = b'\n';
+                crate::console::puts(core::str::from_utf8(&line).unwrap_or(""));
+            }
+        });
+    }
+    ok
 }

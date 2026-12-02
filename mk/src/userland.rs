@@ -4,7 +4,7 @@
 
 use crate::bus::Bus;
 use crate::ledger::{Ledger, Res};
-use crate::sandbox::{AppManifest, Call, Deny, Reply, Sandboxes, CALL_BYTES};
+use crate::sandbox::{draw_with_data, AppManifest, Call, Deny, Reply, Sandboxes, Screen, CALL_BYTES};
 
 pub const PAGE: usize = 4096;
 /// Slot dell'app di prova a un solo thread.
@@ -70,18 +70,63 @@ impl Space<'_> {
             p.0 = [0; PAGE];
         }
     }
+    /// Carica un eseguibile ELF64 per `machine`: codice (non scrivibile) nella prima pagina, dati
+    /// (non eseguibili) nella seconda; ogni segmento sta in una pagina. Restituisce l'ingresso.
+    pub fn load_elf(&mut self, elf: &[u8], machine: u16, fill: &[u8]) -> Option<u64> {
+        use haiku_elfload::{parse64, PF_W, PF_X};
+        let img = parse64(elf, machine).ok()?;
+        self.load(&[], fill);
+        for seg in img.segments() {
+            let seg = seg.ok()?;
+            let off = usize::try_from(seg.vaddr.checked_sub(self.base)?).ok()?;
+            let (p, o) = (off / PAGE, off % PAGE);
+            let len = usize::try_from(seg.memsz).ok()?;
+            let ok_page = if p == 0 { seg.flags & PF_W == 0 } else { p == 1 && seg.flags & PF_X == 0 };
+            if !ok_page || o.checked_add(len)? > PAGE {
+                return None;
+            }
+            let dst = &mut self.pages[p].0[o..o + len];
+            let n = seg.file.len();
+            dst[..n].copy_from_slice(seg.file);
+            dst[n..].fill(0);
+        }
+        (img.entry.checked_sub(self.base)? < PAGE as u64).then_some(img.entry)
+    }
 }
 
-/// Monolite visto dalle app: registro delle quote, sandbox, canale.
+/// Finestra di un'app: `WIN_W` x `WIN_H` pixel, un indice di colore per pixel.
+pub const WIN_W: usize = 64;
+pub const WIN_H: usize = 32;
+
+/// Finestre delle app tenute dal monolite: il compositore le legge, solo `Draw` le scrive.
+pub struct Windows(pub [[u8; WIN_W * WIN_H]; MAX_APPS]);
+
+impl Screen for Windows {
+    fn draw(&mut self, app: u8, x: u16, y: u16, w: u16, h: u16, px: &[u8]) -> bool {
+        let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
+        let Some(win) = self.0.get_mut(app as usize) else { return false };
+        if x + w > WIN_W || y + h > WIN_H {
+            return false;
+        }
+        for (r, row) in px.chunks(w).enumerate() {
+            let o = (y + r) * WIN_W + x;
+            win[o..o + w].copy_from_slice(row);
+        }
+        true
+    }
+}
+
+/// Monolite visto dalle app: registro delle quote, sandbox, canale, finestre.
 pub struct Monolith {
     pub q: Ledger<4>,
     pub sb: Sandboxes<4>,
     pub bus: Bus<4, 4>,
+    pub win: Windows,
 }
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4) }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]) }
     }
 
     /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
@@ -107,6 +152,10 @@ impl Monolith {
         }
         let call = Call::decode(&buf);
         let r = match call {
+            Some(c @ Call::Draw { .. }) => {
+                let page = sp.bytes(sp.data_va(), PAGE, false).unwrap_or(&mut []);
+                draw_with_data(&self.sb, &mut self.win, app, c, page)
+            }
             Some(c) => self.sb.handle(&mut self.q, app, c),
             None => Reply::Denied(Deny::BadCall),
         };
@@ -160,6 +209,22 @@ pub fn good_reply(sp: &mut Space) -> bool {
 }
 
 /// Valore a 64 bit scritto dall'app nella pagina dati a `off`.
+/// Pixel della finestra di `apps/ciao` all'inizio della sua pagina dati; poi le risposte.
+pub const CIAO_PX: u64 = (WIN_W * WIN_H) as u64;
+
+/// Esito di `apps/ciao`: risposte a `Want` (1 thread, 64 KB), `Draw` ed `Exit` dopo i pixel,
+/// calcolo `work(0)`; la finestra nel monolite è quella disegnata dall'app e non è vuota.
+pub fn ciao_ok(m: &Monolith, app: u8, sp: &mut Space) -> bool {
+    let reply = |sp: &mut Space, k: u64| sp.bytes(sp.data_va() + CIAO_PX + 16 * k, CALL_BYTES, false).and_then(|b| Reply::decode(b));
+    let win = &m.win.0[app as usize];
+    matches!(reply(sp, 0), Some(Reply::Granted(g)) if g.cpu_threads == 1 && g.ram_kb == 64)
+        && reply(sp, 1) == Some(Reply::Ok)
+        && reply(sp, 2) == Some(Reply::Granted(Res::default()))
+        && data_u64(sp, CIAO_PX + 48) == work(0)
+        && sp.bytes(sp.data_va(), win.len(), false) == Some(&mut win.clone()[..])
+        && win.iter().any(|&p| p != 0)
+}
+
 pub fn data_u64(sp: &mut Space, off: u64) -> u64 {
     sp.bytes(sp.data_va() + off, 8, false).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()))
 }
@@ -217,5 +282,47 @@ mod tests {
         assert!(m.idle());
         assert_eq!(m.call(APP, &mut sp, 0x4000, 0x1000_1000).0, EFAULT);
         assert_eq!(m.call(APP, &mut sp, 0x1000_0000, 0x1000_0000).0, EFAULT, "risposta nel codice");
+    }
+
+    #[test]
+    fn draw_copia_i_pixel_nella_finestra() {
+        let mut pages = [const { Page::ZERO }; PAGES];
+        let mut sp = Space { base: 0x1000_0000, pages: &mut pages };
+        let draw = |x: u16, w: u16, h: u16| Call::Draw { x, y: 1, w, h }.encode();
+        let mut prog = [0u8; 32];
+        prog[..12].copy_from_slice(&draw(2, 3, 2));
+        prog[16..28].copy_from_slice(&draw(62, 3, 2));
+        sp.load(&prog, &[0xCC]);
+        sp.pages[1].0[..6].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        assert!(m.launch(APP, &TEST_APP));
+        let reply = |sp: &mut Space| Reply::decode(sp.bytes(0x1000_1800, CALL_BYTES, false).unwrap());
+        m.call(APP, &mut sp, 0x1000_0000, 0x1000_1800);
+        assert_eq!(reply(&mut sp), Some(Reply::Ok));
+        let w = &m.win.0[APP as usize];
+        assert_eq!((&w[WIN_W + 2..WIN_W + 5], &w[2 * WIN_W + 2..2 * WIN_W + 5]), (&[1, 2, 3][..], &[4, 5, 6][..]));
+        m.call(APP, &mut sp, 0x1000_0010, 0x1000_1800);
+        assert_eq!(reply(&mut sp), Some(Reply::Denied(Deny::BadCall)), "fuori dalla finestra");
+    }
+
+    #[test]
+    fn app_elf_nelle_sue_pagine() {
+        use haiku_elfload::{EM_AARCH64, EM_X86_64};
+        let mut pages = [const { Page::ZERO }; PAGES];
+        let x86 = include_bytes!("../../apps/bin/ciao-x86_64.elf");
+        let arm = include_bytes!("../../apps/bin/ciao-aarch64.elf");
+        let mut sp = Space { base: 0x80_0000_0000, pages: &mut pages };
+        assert_eq!(sp.load_elf(x86, EM_X86_64, &[0xCC]), Some(0x80_0000_0000));
+        assert_eq!(sp.load_elf(arm, EM_X86_64, &[0xCC]), None, "macchina sbagliata");
+        assert_eq!(data_u64(&mut sp, CIAO_PX + 48), 1, "dati iniziali copiati");
+        let mut sp = Space { base: 0x8000_0000, pages: sp.pages };
+        assert_eq!(sp.load_elf(arm, EM_AARCH64, &[0]), Some(0x8000_0000));
+        assert_eq!(sp.load_elf(x86, EM_AARCH64, &[0]), None);
+        // Dati scrivibili spostati nella pagina del codice: rifiutato.
+        let mut bad = arm.to_vec();
+        let ph = u64::from_le_bytes(bad[32..40].try_into().unwrap()) as usize;
+        let data = ph + 56; // secondo PT_LOAD (RW)
+        bad[data + 16..data + 24].copy_from_slice(&0x8000_0100u64.to_le_bytes());
+        assert_eq!(sp.load_elf(&bad, EM_AARCH64, &[0]), None);
     }
 }

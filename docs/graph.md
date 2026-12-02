@@ -12,8 +12,10 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `sched/src/cores.rs` | host + x86-64 + ARM64, no_std | `sched` | Una casella di lavoro per core senza lock; `pick` sceglie i core dal dominio di clock e dalla quota del monolite; usato da `smp::run` nei due kernel |
 | `mk/src/proto.rs` | host + kernel, no_std | `mk` | Messaggi fissi monolite <-> driver/app: Request, Grant, Revoke, Usage, Release, Deny, Fault |
 | `mk/src/ring.rs` | host, no_std | `mk` | Coda SPSC in memoria condivisa (`Ring`, `Link`), campanello; usata dal canale nei kernel |
-| `mk/src/chan.rs` | host, no_std | `mk` | Canale verso un driver: pool di buffer con proprietario, `Device`, guasti; usato da `nic.rs` e `vgpu.rs` |
+| `mk/src/chan.rs` | host, no_std | `mk` | Canale verso un driver: pool di buffer con proprietario, `Device`, guasti; concessioni `call_rw`/`call_ro`; usato da `nic.rs`, `vgpu.rs`, `blkdev.rs` (`MkBlock`), `ac97.rs` (`MkAudio`) |
+| `mk/src/fdt.rs` | host, no_std | `mk` | Device tree minimo: RAM totale; usato da `arm64/src/main.rs` (`dtb_ram_kb`) |
 | `docs/gpu-nvdriver-studio.md` | doc | - | Studio di nvdriver: cosa prendiamo (idee) e cosa scartiamo (codice, sblocchi) |
+| `docs/firmware-sandbox.md` | doc | - | Design: firmware del produttore confinato (tipo A, sul dispositivo) o in gabbia (tipo B, sulla CPU); elenco chiuso, IOMMU |
 | `mk/src/supervisor.rs` | host, no_std | `mk` | Guasti dei driver: watchdog, riavvio con limite, stop, `Fault::encode` |
 | `mk/src/selftest.rs` | x86-64, ARM64 | `mk` | Prova del canale all'avvio; righe `[ok] canale mk` nei test QEMU |
 | `mk/src/sandbox.rs` | host, no_std | `mk` | Layer di sandbox delle app: permessi (`haiku-caps`), revoca, tetto, quota dinamica via `ledger::Quota`, messaggi neutri 12 byte; test in `mk/tests/sandbox.rs`, `docs/app-sandbox.md` |
@@ -26,7 +28,8 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `sim/` | host | - | simulatore monolite, agente, filtro messaggi |
 | `sim/src/simcard.rs` | host, no_std | `mk` | SIM (UICC): APDU ISO 7816, lettura file, PIN, ICCID/IMSI, test in `sim/tests/telefono.rs`, `docs/telefono-radio-sim.md` |
 | `sim/src/baseband.rs` | host, no_std | `sim/radio` | Driver astratto del modem: frame da un `Link` a byte verso `Baseband`, nessun AT; test `sim/tests/telefono_modem.rs` |
-| `sim/src/sim7600.rs` | host, no_std | `sim/baseband` | Livello AT confinato del SIM7600G-H: `Link` verso `baseband.rs`, comandi CFUN/CREG/CPIN; test `sim/tests/telefono_sim7600.rs` |
+| `sim/src/sim7600.rs` | host, no_std | `sim/baseband` | Livello AT confinato del SIM7600G-H: `Link` verso `baseband.rs`, CFUN/CREG/CPIN, chiamate (ATD, ATA, CHUP, CLIP), SMS (CMGS, CMT), dati (CGDCONT, ATD*99# verso PPP); eventi tipizzati `Voce`, `Modem` dell'app in `apps/phone/src/telephony.rs`. Test `telefono_sim7600.rs`, `telefono_voce.rs` |
+| `net/src/ppp.rs` | host, no_std | `net` (Nic) | Client PPP per i dati del modem (dopo `ATD*99#`): HDLC/FCS, LCP, PAP, IPCP con DNS; `PppNic` collega smoltcp. Test `net/tests/ppp.rs`, interop reale con slirp in `net/tests/ppp_slirp.rs` |
 | `sim/src/radio.rs` | host, no_std | `mk` | Radio telefono: macchina a stati di attach dietro `Baseband` (modem filtrato, nessun AT), test in `sim/tests/telefono.rs` |
 | `sim/src/call_audio.rs` | host, no_std | `audio` | Audio chiamata: voce su canale proprio, musica a zero in chiamata, test in `sim/tests/telefono_audio.rs` |
 | `sim/src/display.rs` | host, no_std | `mk` | Schermo telefono: profilo 480x800, memoria framebuffer, rotazione, bersagli touch (48 px, da verificare), test in `sim/tests/telefono_schermo.rs` |

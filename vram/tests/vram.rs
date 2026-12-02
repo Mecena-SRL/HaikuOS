@@ -176,3 +176,30 @@ fn stress_contents_survive_every_operation() {
     }
     assert!(v.stats.compactions > 0 && v.stats.evictions > 0 && v.stats.spills > 0 && v.stats.promotions > 0, "{:?}", v.stats);
 }
+
+#[test]
+fn owner_limit_from_monolith() {
+    // App 1 con 8 KiB di VRAM: separato → Quota oltre il limite; unificato → in RAM.
+    let mut v = vram();
+    v.set_limit(1, 8 * 1024);
+    let a = v.alloc_as(1, 32, 32, 4, false).unwrap(); // 4 KiB
+    let b = v.alloc_as(1, 32, 32, 4, true).unwrap();
+    assert_eq!(v.owned(1, Tier::Vram), 8 * 1024);
+    assert_eq!(v.alloc_as(1, 1, 1, 4, false), Err(Error::Quota));
+    assert_eq!(v.alloc_as(9, 1, 1, 4, false), Err(Error::Quota));
+    v.alloc(32, 32, 4, false).unwrap(); // il sistema non ha limite
+    v.set_mode(Mode::Unified);
+    let c = v.alloc_as(1, 32, 32, 4, false).unwrap();
+    assert_eq!(v.get(c).unwrap().tier, Tier::Ram);
+    // Revoke a 0: sfrattata la rigenerabile, l'altra va in RAM.
+    assert_eq!(v.set_limit(1, 0), 0);
+    assert!(v.get(b).is_none());
+    assert_eq!(v.get(a).unwrap().tier, Tier::Ram);
+    assert_eq!(v.moves().len(), 1);
+    v.clear_moves();
+    // Con il limite a 0 rebalance non la riporta in VRAM; con il limite di nuovo sì.
+    assert_eq!(v.rebalance(4), 0);
+    v.set_limit(1, 8 * 1024);
+    assert_eq!(v.rebalance(4), 2);
+    assert_eq!(v.owned(1, Tier::Vram), 8 * 1024);
+}
