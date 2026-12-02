@@ -64,8 +64,10 @@ pub const MAX_DRAW: u16 = 4096;
 pub enum Reply {
     /// Quota ora in vigore (può essere minore di quanto chiesto).
     Granted(Res),
-    /// Chiamata di contenuto accettata (il dato, se c'è, arriva dal buffer del canale).
+    /// Chiamata di contenuto accettata, senza dati.
     Ok,
+    /// Lettura riuscita: `n` byte copiati nella pagina dati dell'app, dall'inizio.
+    Data(u16),
     Denied(Deny),
 }
 
@@ -187,6 +189,10 @@ impl Reply {
                 put_res(&mut b, r);
             }
             Reply::Ok => b[0] = 0x83,
+            Reply::Data(n) => {
+                b[0] = 0x84;
+                b[1..3].copy_from_slice(&n.to_le_bytes());
+            }
             Reply::Denied(d) => {
                 b[0] = 0x82;
                 b[1] = d as u8;
@@ -206,8 +212,47 @@ impl Reply {
             (0x82, 2) => Some(Reply::Denied(Deny::Quota)),
             (0x82, 3) => Some(Reply::Denied(Deny::NoPerm)),
             (0x83, _) => Some(Reply::Ok),
+            (0x84, _) => Some(Reply::Data(u16::from_le_bytes([b[1], b[2]]))),
             _ => None,
         }
+    }
+}
+
+/// Dimensione della pagina dati dell'app: qui il monolite copia ciò che la lettura restituisce.
+pub const DATA_BYTES: usize = 4096;
+
+/// Fonte dei dati nel monolite (file, rete, audio). Scrive solo nella pagina dell'app passata.
+pub trait Source {
+    /// Copia il file `file` in `out` e ritorna quanti byte ha scritto, o `None` se non esiste.
+    fn read(&mut self, app: u8, file: u32, out: &mut [u8]) -> Option<usize>;
+}
+
+/// Chiamate di contenuto con i dati: la lettura copia nella pagina dell'app, le altre danno solo `Ok`.
+/// `page` è la pagina dati di `app`, sempre di `DATA_BYTES`.
+pub fn content_with_data<S: Source, const N: usize>(
+    sb: &Sandboxes<N>,
+    src: &mut S,
+    app: u8,
+    call: Call,
+    page: &mut [u8],
+) -> Reply {
+    let Some(Some(s)) = sb.slots.get(app as usize) else {
+        return Reply::Denied(Deny::UnknownApp);
+    };
+    match content(s.caps, call) {
+        Reply::Ok => match call {
+            Call::Read { file, len } => {
+                let Some(out) = page.get_mut(..len as usize) else {
+                    return Reply::Denied(Deny::BadCall);
+                };
+                match src.read(app, file, out) {
+                    Some(n) if n <= len as usize => Reply::Data(n as u16),
+                    _ => Reply::Denied(Deny::BadCall),
+                }
+            }
+            _ => Reply::Ok,
+        },
+        other => other,
     }
 }
 

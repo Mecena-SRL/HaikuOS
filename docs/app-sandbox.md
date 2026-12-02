@@ -52,7 +52,8 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Lo
 | `7` | `Play` | ms u32: permesso `AUDIO`, ms tra 1 e 60000 |
 | `0x81` | `Granted` | quota ora in vigore (stesso formato) |
 | `0x82` | `Denied` | motivo: `0` app sconosciuta, `1` messaggio non valido, `2` quota negata, `3` permesso mancante |
-| `0x83` | `Ok` | chiamata di contenuto accettata (il dato passa dal buffer del canale: da fare) |
+| `0x83` | `Ok` | chiamata di contenuto accettata, senza dati |
+| `0x84` | `Data` | lettura riuscita: `n` u16 byte copiati dal monolite nella pagina dati dell'app, dall'inizio (4096 byte) |
 
 `Want` è la quota totale desiderata, non un incremento: chiedere meno restringe.
 
