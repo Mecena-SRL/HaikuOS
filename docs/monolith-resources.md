@@ -14,7 +14,7 @@
 | Canale `mk` (code, campanello, guasti, watchdog) | sì | sì | polling, non interrupt |
 | **Registro quote del monolite** (`mk/src/ledger.rs`) | sì, prova all'avvio | sì, prova all'avvio | nuovo, PR #475 e seguente |
 | Scheduler a quote (`sched/`) collegato al kernel | **no** | **no** | crate solo host |
-| Più core (SMP) | **no**, un core | **no**, un core | limite principale per "4 core a un'app" |
+| Più core (SMP) | sì, core contati e fermi (`smp.rs`) | **no**, un core | lo scheduler sui core secondari manca |
 | App in ring 3 / EL0 | **no** | **no** | le quote oggi sono contabilità, non isolamento |
 | RAM vera letta all'avvio | sì (E820) | **no** (128 MB fissi) | ARM64: leggere il DTB |
 | VRAM vera | solo framebuffer | 0 | misura da fare |
