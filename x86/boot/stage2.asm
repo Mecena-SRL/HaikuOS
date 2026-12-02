@@ -5,6 +5,14 @@
 [bits 16]
 [org 0x7E00]
 
+%ifdef PHONE
+%define DW 720             ; profilo telefono 5", verticale 720p (build con -DPHONE)
+%define DH 1280
+%else
+%define DW 1280
+%define DH 800
+%endif
+
 %define LOAD  0x1000      ; segmento reale: il kernel viene letto a 0x10000
 %define KDEST 0x100000    ; indirizzo fisico finale del kernel
 
@@ -81,6 +89,10 @@ stage2:
     ; poi VGA Bochs 1280x800, poi 640x480 (0x142, 0x112).
     ; esito a 0x0600: magic(4) base(4) w(4) h(4) pitch(4) bpp(4); magic 0 = niente grafica
     mov dword [0x0600], 0
+%ifdef PHONE
+    call dispi_try              ; profilo telefono: prima il modo VGA Bochs a DW x DH
+    je .vbe_done
+%endif
     call vbe_scan
     cmp dword [0x0600], 0x56424531
     je .vbe_done
@@ -153,13 +165,13 @@ dispi_try:
     mov ax, 1
     out dx, ax
     mov dx, 0x01CF
-    mov ax, 1280
+    mov ax, DW
     out dx, ax
     mov dx, 0x01CE
     mov ax, 2
     out dx, ax
     mov dx, 0x01CF
-    mov ax, 800
+    mov ax, DH
     out dx, ax
     mov dx, 0x01CE
     mov ax, 3
@@ -174,9 +186,9 @@ dispi_try:
     mov ax, 0x41                ; ENABLE | LFB
     out dx, ax
     mov dword [0x0600], 0x56424531
-    mov dword [0x060C], 1280
-    mov dword [0x0610], 800
-    mov dword [0x0614], 5120
+    mov dword [0x060C], DW
+    mov dword [0x0610], DH
+    mov dword [0x0614], DW*4
     mov dword [0x0618], 32
     mov byte [0x061C], 16       ; canali BGRX a 32 bit: rpos, rsize, gpos, gsize, bpos, bsize
     mov byte [0x061D], 8
