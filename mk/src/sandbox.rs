@@ -256,6 +256,27 @@ pub fn content_with_data<S: Source, const N: usize>(
     }
 }
 
+/// Finestra delle app nel compositore: riceve i pixel di `Draw`.
+pub trait Screen {
+    /// Copia `px` (`w*h` byte, un indice di colore per pixel, riga dopo riga) in (x, y) della
+    /// finestra di `app`. Falso se esce dalla finestra.
+    fn draw(&mut self, app: u8, x: u16, y: u16, w: u16, h: u16, px: &[u8]) -> bool;
+}
+
+/// `Draw` coi pixel: dopo permesso e limiti, i pixel sono all'inizio della pagina dati dell'app.
+pub fn draw_with_data<D: Screen, const N: usize>(sb: &Sandboxes<N>, scr: &mut D, app: u8, call: Call, page: &[u8]) -> Reply {
+    let Some(Some(s)) = sb.slots.get(app as usize) else {
+        return Reply::Denied(Deny::UnknownApp);
+    };
+    match (content(s.caps, call), call) {
+        (Reply::Ok, Call::Draw { x, y, w, h }) => match page.get(..w as usize * h as usize) {
+            Some(px) if scr.draw(app, x, y, w, h, px) => Reply::Ok,
+            _ => Reply::Denied(Deny::BadCall),
+        },
+        (r, _) => r,
+    }
+}
+
 /// Chiamate di contenuto: prima il permesso, poi i limiti fissi. Non tocca il registro.
 fn content(caps: Caps, c: Call) -> Reply {
     let (need, ok) = match c {

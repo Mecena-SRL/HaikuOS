@@ -173,7 +173,7 @@ pub extern "C" fn kmain() -> ! {
         None => console::puts("[ERRORE] prelazione delle app\n"),
     }
     console::puts(if user::elf_selftest() {
-        "[ok] app da file ELF in ring 3: apps/ciao, quota chiesta, calcolo, uscita\n"
+        "[ok] app da file ELF in ring 3: apps/ciao, quota chiesta, finestra disegnata, calcolo, uscita\n"
     } else {
         "[ERRORE] app da file ELF\n"
     });

@@ -468,7 +468,8 @@ pub fn selftest(total: Res) -> (bool, usize, u32) {
 /// Prima app fuori dal kernel (`apps/ciao`, `apps/build.sh`): ELF64 caricato nel suo spazio.
 static CIAO: &[u8] = include_bytes!("../../apps/bin/ciao-aarch64.elf");
 
-/// Carica `apps/ciao` dal file ELF, la esegue in EL0 e controlla la sua pagina dati.
+/// Carica `apps/ciao` dal file ELF, la esegue in EL0, controlla la sua pagina dati e la sua
+/// finestra (stampata sul seriale).
 pub fn elf_selftest() -> bool {
     use userland::APP;
     // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
@@ -480,5 +481,19 @@ pub fn elf_selftest() -> bool {
     };
     // SAFETY: indirizzo della pagina del codice (identità fisico = virtuale).
     mmu::sync_icache(unsafe { addr_of!((*addr_of!(APAGES))[APP as usize][0]) as u64 }, PAGE as u64);
-    run_thread(APP, 0, entry) == EXITED && userland::ciao_ok(&mut space(APP)) && with_mono(|m| m.idle())
+    let ok = run_thread(APP, 0, entry) == EXITED && with_mono(|m| userland::ciao_ok(m, APP, &mut space(APP)) && m.idle());
+    if ok {
+        // Finestra disegnata dall'app, una riga ogni due: '#' testo, '.' bordo.
+        with_mono(|m| {
+            for row in m.win.0[APP as usize].chunks(userland::WIN_W).step_by(2) {
+                let mut line = [b' '; userland::WIN_W + 1];
+                for (c, &p) in line.iter_mut().zip(row) {
+                    *c = b" #."[p.min(2) as usize];
+                }
+                line[userland::WIN_W] = b'\n';
+                crate::puts(core::str::from_utf8(&line).unwrap_or(""));
+            }
+        });
+    }
+    ok
 }

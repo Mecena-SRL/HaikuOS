@@ -36,4 +36,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-0ssc1r: `x86/kernel/src/elastic.rs` (quote elastiche: il registro restringe e riallarga i core di un'app mentre gira), `user::spin_code`/`spin_count`, `load`/`kill` pub(crate).
 - elastic::auto_selftest: quota ristretta dal monolite con l'uso misurato (ledger::report + tick)
 - arm64/src/heap.rs: heap kernel ARM64 (memcore + lock spin), prova da tutti i core
+- Ramo claude/project-thread-h2s1ai: `sandbox::Screen`/`draw_with_data` (pixel di `Draw` dalla pagina dati), `userland::Windows` (finestre 64x32 nel monolite, `Monolith.win`), `apps/ciao` disegna la sua finestra.
 - haiku_vram: limite VRAM per app (set_limit/alloc_as/Quota) legato al registro del monolite
