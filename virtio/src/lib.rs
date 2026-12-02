@@ -11,6 +11,7 @@
 pub mod gpu;
 pub mod net;
 pub mod queue;
+pub mod virgl;
 
 pub use queue::{Mem, Queue, Seg};
 

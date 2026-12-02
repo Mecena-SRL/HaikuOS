@@ -12,4 +12,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-ucaf90: `apps/phone/` (app telefono, nucleo host) e `docs/phone.md`.
 - Ramo corrente: `gui/src/shell.rs` (`mount_store`, `fs_dirty`), `x86/kernel/src/kfs.rs` (`load`/`save` tra `/kintsugi` e `/utente` su Kintsugi), test `gui/tests/store.rs`.
 - Ramo claude/project-thread-hsgrra: `virtio/` (nuovo crate: trasporto virtio 1.x, virtqueue, comandi GPU 2D), `x86/kernel/src/vgpu.rs` (driver virtio-gpu, microkernel `gpu-virtio`, backend fusion), `x86/scripts/test-virtio-gpu.sh`, `docs/virtio-gpu.md`.
+- PR virgl: `virtio/src/virgl.rs` (comandi Gallium, shader di calcolo TGSI), `x86/kernel/src/vgpu.rs` (contesto 3D, `gpu_sum`, `CpuDev`).
 - Ramo claude/project-thread-khsfva: `desk/src/updates.rs` (stato aggiornamenti, `Source`, comandi WhatsApp con mittenti autorizzati), pannello "Aggiornamenti" in `desk/src/apps/settings.rs`.

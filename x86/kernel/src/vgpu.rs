@@ -12,6 +12,7 @@ use core::ptr::{read_volatile, write_volatile};
 use haiku_fusion::{unit_value, Backend, DevClass, DeviceSpec, FromDevice, Measure, ToDevice};
 use haiku_mk::{Error as MkError, Kind, Manifest, Microkernel, Queue as MkQueue, Stats, Status};
 use haiku_virtio::gpu::{self, Cmd, Rect};
+use haiku_virtio::virgl::{Stream, SUM_BLOCK, SUM_TGSI};
 use haiku_virtio::{common as cc, negotiate, status as st, Caps, Error, Mem, Queue, Seg};
 
 use crate::blkdev::{mapped, Dma};
@@ -90,6 +91,19 @@ impl Regs {
     }
 }
 
+/// Memoria del contesto 3D: flusso di comandi (16 KB) e buffer dei risultati (64 KB).
+struct Three {
+    stream: Dma,
+    out: Dma,
+}
+
+const CTX: u32 = 1;
+const OUT: u32 = 3;
+const OUT_BYTES: u32 = 64 * 1024;
+const SHADER: u32 = 1;
+/// Fili al massimo per lancio: uno slot da 8 byte ciascuno nel buffer dei risultati.
+const MAX_THREADS: u64 = (OUT_BYTES / 8) as u64;
+
 pub struct Gpu {
     regs: Regs,
     bell: usize,
@@ -97,6 +111,8 @@ pub struct Gpu {
     _qmem: Dma,
     cmd: Dma,
     scratch: Dma,
+    /// Contesto 3D virgl, se l'host lo offre: comandi Gallium e buffer dei risultati.
+    three: Option<Three>,
     fence: u64,
     /// Gruppo in volo: comando e fence per slot, quanti, quanti già tornati.
     pend: [(Cmd, u64); SLOTS],
@@ -160,7 +176,7 @@ impl Gpu {
             r.w32(cc::DF_SELECT, sel);
             r.r32(cc::DF) as u64
         };
-        let ok = negotiate(feat(0) | feat(1) << 32, 0).inspect_err(|_| r.w8(cc::STATUS, st::FAILED))?;
+        let ok = negotiate(feat(0) | feat(1) << 32, gpu::F_VIRGL).inspect_err(|_| r.w8(cc::STATUS, st::FAILED))?;
         for sel in 0..2 {
             r.w32(cc::GF_SELECT, sel);
             r.w32(cc::GF, (ok >> (32 * sel)) as u32);
@@ -191,6 +207,7 @@ impl Gpu {
             _qmem: qmem,
             cmd: Dma::new(0).ok_or(Error::QueueSize)?,
             scratch: Dma::new(6).ok_or(Error::QueueSize)?,
+            three: None,
             fence: 0,
             pend: [(Cmd::DisplayInfo, 0); SLOTS],
             npend: 0,
@@ -208,7 +225,73 @@ impl Gpu {
         let a = g.scratch.phys;
         g.run(&[Cmd::Create2d { id: SCRATCH, w: SCR_W, h: SCR_W }, Cmd::Attach { id: SCRATCH, addr: a, len: SCR_BYTES as u32 }])?;
         g.run(&[Cmd::Transfer { id: SCRATCH, r: scr, offset: 0 }])?;
+        if ok & gpu::F_VIRGL != 0 {
+            match g.init_3d() {
+                Ok(()) => puts("[ok] virtio-gpu 3D: contesto virgl, shader di calcolo compilato dall'host\n"),
+                Err(e) => {
+                    g.three = None;
+                    fail("3D", e);
+                }
+            }
+        }
         Ok(g)
+    }
+
+    /// Contesto virgl, buffer dei risultati e shader di calcolo (compilato una volta sola).
+    fn init_3d(&mut self) -> Result<(), Error> {
+        let t = Three { stream: Dma::new(2).ok_or(Error::QueueSize)?, out: Dma::new(4).ok_or(Error::QueueSize)? };
+        let out = t.out.phys;
+        self.three = Some(t);
+        self.run(&[
+            Cmd::CtxCreate { ctx: CTX },
+            Cmd::Buffer3d { id: OUT, bytes: OUT_BYTES },
+            Cmd::Attach { id: OUT, addr: out, len: OUT_BYTES },
+            Cmd::CtxAttach { ctx: CTX, id: OUT },
+        ])?;
+        let mut s = self.stream();
+        let n = s.compute_shader(SHADER, SUM_TGSI).and_then(|s| s.bind_shader(SHADER)).ok_or(Error::Full)?.bytes();
+        self.run(&[Cmd::Submit { ctx: CTX, bytes: n }])
+    }
+
+    /// Scrittore sul flusso di comandi 3D (vuoto).
+    fn stream(&mut self) -> Stream<'static> {
+        let t = self.three.as_ref().map_or(0, |t| t.stream.phys as usize);
+        // SAFETY: 16 KB presi all'avvio, usati solo dal driver; senza 3D il flusso è vuoto.
+        let words = if t == 0 { &mut [][..] } else { unsafe { core::slice::from_raw_parts_mut(t as *mut u32, 4096) } };
+        Stream::new(words)
+    }
+
+    /// Somma di `unit_value(seed, u)` per `u` in `start..end`, calcolata dalla GPU: ogni filo fa
+    /// K unità e scrive una somma parziale; la CPU somma i parziali (uno ogni K unità).
+    fn gpu_sum(&mut self, seed: u64, start: u64, end: u64) -> Result<u64, Error> {
+        if self.three.is_none() || end > u32::MAX as u64 {
+            return Err(Error::NoCaps);
+        }
+        let mut sum = 0u64;
+        let mut u = start;
+        while u < end {
+            let n = end - u;
+            let k = n.div_ceil(MAX_THREADS).max(64);
+            let threads = n.div_ceil(k);
+            let blocks = threads.div_ceil(SUM_BLOCK as u64) as u32;
+            let bytes = blocks * SUM_BLOCK * 8;
+            let chunk_end = (u + threads * k).min(end);
+            let c = [seed as u32, (seed >> 32) as u32, u as u32, k as u32, chunk_end as u32, 0, 0, 0];
+            let mut s = self.stream();
+            let len = s
+                .constants(&c)
+                .and_then(|s| s.shader_buffer(0, OUT, 0, bytes))
+                .and_then(|s| s.launch([SUM_BLOCK, 1, 1], [blocks, 1, 1]))
+                .and_then(|s| s.barrier())
+                .ok_or(Error::Full)?
+                .bytes();
+            self.run(&[Cmd::Submit { ctx: CTX, bytes: len }, Cmd::FromHost3d { ctx: CTX, id: OUT, bytes }])?;
+            let out = self.three.as_ref().map_or(0, |t| t.out.phys);
+            let parts = unsafe { core::slice::from_raw_parts(out as *const u64, (bytes / 8) as usize) };
+            sum = parts.iter().fold(sum, |a, &p| a.wrapping_add(p));
+            u = chunk_end;
+        }
+        Ok(sum)
     }
 
     fn reply(&self, slot: usize) -> &[u8] {
@@ -231,8 +314,16 @@ impl Gpu {
             let buf = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, 1024) };
             let n = c.encode(self.fence, buf);
             buf[512..512 + gpu::HDR].fill(0);
-            let segs = [Seg { addr: at, len: n as u32, write: false }, Seg { addr: at + 512, len: c.reply_len() as u32, write: true }];
-            self.q.push(&mut Phys, &segs)?;
+            let cmd = Seg { addr: at, len: n as u32, write: false };
+            let reply = Seg { addr: at + 512, len: c.reply_len() as u32, write: true };
+            match (c, &self.three) {
+                // Il flusso virgl va in un pezzo a parte della catena.
+                (Cmd::Submit { bytes, .. }, Some(t)) => {
+                    self.q.push(&mut Phys, &[cmd, Seg { addr: t.stream.phys, len: *bytes, write: false }, reply])?
+                }
+                (Cmd::Submit { .. }, None) => return Err(Error::NoCaps),
+                _ => self.q.push(&mut Phys, &[cmd, reply])?,
+            };
             self.pend[i] = (*c, self.fence);
             self.npend = i + 1;
             self.stats.accepted += 1;
@@ -493,20 +584,47 @@ pub fn bench(f: &fb::Fb) {
 
 // ---------------------------------------------------------------- backend fusion
 
-/// Il dispositivo come lo vede il coordinatore fusion. Niente 3D: non calcola. Sa solo
-/// **riempire e copiare** risorse 2D: la CPU riempie la memoria di appoggio, il dispositivo la
-/// copia sull'host (TRANSFER_TO_HOST_2D) con fence. La somma di controllo la fa la CPU sui
-/// valori che manda.
+/// Il dispositivo come lo vede il coordinatore fusion.
+/// - Con il 3D virgl **calcola davvero**: lo shader `SUM_TGSI` fa le unità del lavoro di prova.
+/// - Senza 3D sa solo riempire e copiare risorse 2D: la CPU riempie, il dispositivo copia
+///   sull'host con fence, la somma la fa la CPU.
 pub const SPEC: DeviceSpec =
     DeviceSpec { name: "virtio-gpu", class: DevClass::Integrated, compute_units: 1, vram_mb: 0, copy_engine: false };
+pub const CPU_SPEC: DeviceSpec =
+    DeviceSpec { name: "cpu", class: DevClass::Cpu, compute_units: 1, vram_mb: 0, copy_engine: false };
 
-pub struct FusionDev {
-    out: MkQueue<(u64, FromDevice), 8>,
+/// Coda delle risposte: il lavoro si fa subito, l'evento porta il tempo misurato.
+pub struct Answers(MkQueue<(u64, FromDevice), 8>);
+
+impl Answers {
+    fn push(&mut self, now: u64, t0: u64, ev: FromDevice) -> Result<(), MkError> {
+        self.0.push((now + (timer::now_ns() - t0), ev))
+    }
+    fn poll(&mut self, now: u64) -> Option<FromDevice> {
+        let &(at, ev) = self.0.peek()?;
+        (at <= now).then(|| {
+            self.0.pop();
+            ev
+        })
+    }
+    fn next(&self) -> Option<u64> {
+        self.0.peek().map(|e| e.0)
+    }
 }
+
+pub struct FusionDev(Answers);
+/// La CPU come dispositivo fusion: stesso lavoro, codice Rust.
+pub struct CpuDev(Answers);
 
 impl FusionDev {
     pub fn new() -> FusionDev {
-        FusionDev { out: MkQueue::new(8) }
+        FusionDev(Answers(MkQueue::new(8)))
+    }
+}
+
+impl CpuDev {
+    pub fn new() -> CpuDev {
+        CpuDev(Answers(MkQueue::new(8)))
     }
 }
 
@@ -532,100 +650,134 @@ fn fill_copy(g: &mut Gpu, seed: u64, start: u64, end: u64, bpu: usize) -> Result
     Ok(sum)
 }
 
-impl Backend for FusionDev {
-    fn send(&mut self, now: u64, msg: ToDevice) -> Result<(), MkError> {
-        let g = gpu().ok_or(MkError::Stopped)?;
-        if self.out.is_full() {
-            return Err(MkError::Full);
-        }
-        let t0 = timer::now_ns();
-        let ev = match msg {
-            ToDevice::Probe => {
-                // Lancio: un comando minimo con fence. Banda: risorsa intera. Unità di
-                // riferimento: il lavoro vero (riempi e copia) con 8 byte per unità.
-                let units = (SCR_BYTES / 8) as u64;
-                let a = timer::now_ns();
-                let one = g.run(&[Cmd::Flush { id: SCRATCH, r: Rect { x: 0, y: 0, w: 1, h: 1 } }]);
-                let b = timer::now_ns();
-                let all = g.run(&[Cmd::Transfer { id: SCRATCH, r: Rect { x: 0, y: 0, w: SCR_W, h: SCR_W }, offset: 0 }]);
-                let c = timer::now_ns();
-                let work = fill_copy(g, 1, 0, units, 8);
-                let d = timer::now_ns();
-                if one.is_err() || all.is_err() || work.is_err() {
-                    return Err(MkError::Stopped);
-                }
-                FromDevice::Measured(Measure {
-                    ps_per_unit: ((d - c) * 1000 / units).max(1),
-                    launch_ns: b - a,
-                    // Banda con il lancio incluso: stima prudente.
-                    link_mb_s: (SCR_BYTES as u64 * 1000 / (c - b).max(1)).clamp(1, u32::MAX as u64) as u32,
-                    local_gb_s: (SCR_BYTES as u64 / (d - c).max(1)) as u32,
-                    // Potenza: non misurabile in una VM (da verificare su hardware vero).
-                    power_mw: 0,
-                })
-            }
-            ToDevice::Run { seq, seed, start, end, bytes_per_unit } => {
-                match fill_copy(g, seed, start, end, bytes_per_unit as usize) {
-                    Ok(sum) => FromDevice::Done { seq, sum, start_ns: now, end_ns: now + (timer::now_ns() - t0) },
-                    Err(_) => FromDevice::Failed { seq },
-                }
-            }
-        };
-        // Tempo del coordinatore: quello misurato davvero.
-        self.out.push((now + (timer::now_ns() - t0), ev))
-    }
-
-    fn poll(&mut self, now: u64) -> Option<FromDevice> {
-        let &(at, ev) = self.out.peek()?;
-        (at <= now).then(|| {
-            self.out.pop();
-            ev
-        })
-    }
-
-    fn next_event(&self) -> Option<u64> {
-        self.out.peek().map(|e| e.0)
+/// Lavoro di un dispositivo: GPU 3D, GPU 2D (riempi e copia) o CPU.
+fn work(g: Option<&mut Gpu>, seed: u64, start: u64, end: u64, bpu: u32) -> Result<u64, Error> {
+    match g {
+        Some(g) if g.three.is_some() => g.gpu_sum(seed, start, end),
+        Some(g) => fill_copy(g, seed, start, end, bpu as usize),
+        None => Ok(haiku_fusion::range_sum(seed, start, end)),
     }
 }
 
-/// Prova all'avvio: il coordinatore fusion sonda il dispositivo e gli fa fare un lavoro di
-/// riempimento e copia; la somma deve tornare.
+/// Sonda: lancio = lavoro di un'unità; costo per unità = lavoro di riferimento misurato.
+fn probe(mut g: Option<&mut Gpu>) -> Option<Measure> {
+    let units: u64 = if g.as_ref().is_some_and(|g| g.three.is_some()) { 1 << 20 } else { (SCR_BYTES / 8) as u64 };
+    let a = timer::now_ns();
+    work(g.as_deref_mut(), 1, 0, 1, 8).ok()?;
+    let b = timer::now_ns();
+    work(g.as_deref_mut(), 1, 0, units, 8).ok()?;
+    let c = timer::now_ns();
+    Some(Measure {
+        ps_per_unit: ((c - b) * 1000 / units).max(1),
+        launch_ns: b - a,
+        // I dati del lavoro nascono sul dispositivo: niente copia per unità.
+        link_mb_s: 0,
+        local_gb_s: 0,
+        // Potenza: non misurabile in una VM (da verificare su hardware vero).
+        power_mw: 0,
+    })
+}
+
+fn answer(q: &mut Answers, g: Option<&mut Gpu>, now: u64, msg: ToDevice) -> Result<(), MkError> {
+    if q.0.is_full() {
+        return Err(MkError::Full);
+    }
+    let t0 = timer::now_ns();
+    let ev = match msg {
+        ToDevice::Probe => FromDevice::Measured(probe(g).ok_or(MkError::Stopped)?),
+        ToDevice::Run { seq, seed, start, end, bytes_per_unit } => match work(g, seed, start, end, bytes_per_unit) {
+            Ok(sum) => FromDevice::Done { seq, sum, start_ns: now, end_ns: now + (timer::now_ns() - t0) },
+            Err(_) => FromDevice::Failed { seq },
+        },
+    };
+    q.push(now, t0, ev)
+}
+
+impl Backend for FusionDev {
+    fn send(&mut self, now: u64, msg: ToDevice) -> Result<(), MkError> {
+        let g = gpu().ok_or(MkError::Stopped)?;
+        answer(&mut self.0, Some(g), now, msg)
+    }
+    fn poll(&mut self, now: u64) -> Option<FromDevice> {
+        self.0.poll(now)
+    }
+    fn next_event(&self) -> Option<u64> {
+        self.0.next()
+    }
+}
+
+impl Backend for CpuDev {
+    fn send(&mut self, now: u64, msg: ToDevice) -> Result<(), MkError> {
+        answer(&mut self.0, None, now, msg)
+    }
+    fn poll(&mut self, now: u64) -> Option<FromDevice> {
+        self.0.poll(now)
+    }
+    fn next_event(&self) -> Option<u64> {
+        self.0.next()
+    }
+}
+
+fn us(ns: u64) {
+    put_dec((ns / 1000) as u32);
+    puts(" us");
+}
+
+/// Prova all'avvio. Con il 3D: la GPU calcola davvero, poi fusion divide un lavoro tra GPU e
+/// CPU in base alle misure; le somme devono tornare. Senza 3D: riempimento e copia 2D.
 pub fn fusion_selftest() {
     use haiku_fusion::{range_sum, Coordinator, FusionError, Grant, Job};
-    if !active() {
-        return;
+    let Some(g) = gpu() else { return };
+    let three = g.three.is_some();
+    if three {
+        let t0 = timer::now_ns();
+        let ok = g.gpu_sum(7, 0, 65536).ok() == Some(range_sum(7, 0, 65536));
+        puts(if ok { "[gpu] calcolo virgl: 65536 unita' splitmix64, somma corretta in " } else { "[gpu] calcolo virgl: somma ERRATA in " });
+        us(timer::now_ns() - t0);
+        puts("\n");
+        if !ok {
+            return;
+        }
     }
-    let mut dev = FusionDev::new();
+    let (mut dev, mut cpu) = (FusionDev::new(), CpuDev::new());
     let mut c = alloc::boxed::Box::new(Coordinator::new());
     let _ = c.attach(0, SPEC);
+    let _ = c.attach(1, CPU_SPEC);
     c.set_grant(Grant::all(u32::MAX));
-    if c.probe(&mut [&mut dev]) != 1 {
-        puts("[fusion] virtio-gpu: sonda fallita\n");
+    if c.probe(&mut [&mut dev, &mut cpu]) != 2 {
+        puts("[fusion] sonda fallita\n");
         return;
     }
-    let m = c.measure(0).unwrap_or_default();
-    puts("[fusion] virtio-gpu sondato: lancio ");
-    put_dec((m.launch_ns / 1000) as u32);
-    puts(" us, copia verso l'host ");
-    put_dec(m.link_mb_s);
-    puts(" MB/s (misurato)\n");
-    let mut job = Job::new(65536, 64);
-    job.seed = 7;
-    let _ = c.submit(job);
-    match c.run_next(&mut [&mut dev]) {
-        Some(Ok(r)) => {
-            puts("[fusion] virtio-gpu: 65536 unita' da 64 byte riempite e copiate in ");
-            put_dec((r.makespan_ns / 1000) as u32);
-            puts(if r.sum == range_sum(7, 0, 65536) { " us, somma corretta\n" } else { " us, somma ERRATA\n" });
+    for (id, name) in [(0, "[fusion] sonda virtio-gpu: lancio "), (1, "[fusion] sonda cpu: lancio ")] {
+        let m = c.measure(id).unwrap_or_default();
+        puts(name);
+        us(m.launch_ns);
+        puts(", ");
+        put_dec(m.ps_per_unit.min(u32::MAX as u64) as u32);
+        puts(" ps per unita' (misurato)\n");
+    }
+    let units: u64 = if three { 1 << 22 } else { 65536 };
+    for (mask, what) in [(0b01u8, "solo GPU"), (0b10, "solo CPU"), (0b11, "GPU + CPU")] {
+        c.set_grant(Grant { devices: mask, power_cap_mw: u32::MAX });
+        let mut job = Job::new(units, 64);
+        job.seed = 7;
+        let _ = c.submit(job);
+        puts("[fusion] ");
+        puts(what);
+        puts(": ");
+        match c.run_next(&mut [&mut dev, &mut cpu]) {
+            Some(Ok(r)) => {
+                put_dec(units as u32);
+                puts(" unita' in ");
+                us(r.makespan_ns);
+                puts(", GPU ");
+                put_dec((r.units[0] * 100 / units) as u32);
+                puts("% delle unita'");
+                puts(if r.sum == range_sum(7, 0, units) { ", somma corretta\n" } else { ", somma ERRATA\n" });
+            }
+            Some(Err(FusionError::Plan(_))) => puts("piano fallito\n"),
+            Some(Err(FusionError::AllDown { .. })) => puts("dispositivo guasto o in ritardo\n"),
+            _ => puts("fallito\n"),
         }
-        Some(Err(e)) => {
-            puts("[fusion] virtio-gpu: lavoro fallito: ");
-            puts(match e {
-                FusionError::Plan(_) => "piano\n",
-                FusionError::AllDown { .. } => "dispositivo guasto o in ritardo\n",
-                _ => "altro\n",
-            });
-        }
-        None => puts("[fusion] virtio-gpu: nessun lavoro\n"),
     }
 }

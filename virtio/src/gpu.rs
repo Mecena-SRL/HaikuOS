@@ -11,6 +11,13 @@ pub const SET_SCANOUT: u32 = 0x0103;
 pub const RESOURCE_FLUSH: u32 = 0x0104;
 pub const TRANSFER_TO_HOST_2D: u32 = 0x0105;
 pub const RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+pub const CTX_CREATE: u32 = 0x0200;
+pub const CTX_ATTACH_RESOURCE: u32 = 0x0202;
+pub const RESOURCE_CREATE_3D: u32 = 0x0204;
+pub const TRANSFER_FROM_HOST_3D: u32 = 0x0206;
+pub const SUBMIT_3D: u32 = 0x0207;
+/// Feature: contesti 3D virgl.
+pub const F_VIRGL: u64 = 1;
 pub const OK_NODATA: u32 = 0x1100;
 pub const OK_DISPLAY_INFO: u32 = 0x1101;
 /// Il comando porta una fence: il dispositivo risponde solo a lavoro finito.
@@ -22,7 +29,7 @@ pub const HDR: usize = 24;
 /// Risposta di GET_DISPLAY_INFO: intestazione e 16 schermi da 24 byte.
 pub const DISPLAY_INFO_LEN: usize = HDR + 16 * 24;
 /// Comando più lungo (TRANSFER_TO_HOST_2D).
-pub const CMD_MAX: usize = 56;
+pub const CMD_MAX: usize = 96;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -57,6 +64,15 @@ pub enum Cmd {
     Transfer { id: u32, r: Rect, offset: u64 },
     Flush { id: u32, r: Rect },
     Unref { id: u32 },
+    /// Contesto 3D virgl (`ctx` da 1).
+    CtxCreate { ctx: u32 },
+    CtxAttach { ctx: u32, id: u32 },
+    /// Buffer 3D di `bytes` byte, usabile come buffer di shader (SSBO).
+    Buffer3d { id: u32, bytes: u32 },
+    /// Copia dall'host alla memoria di appoggio i primi `bytes` byte di un buffer 3D.
+    FromHost3d { ctx: u32, id: u32, bytes: u32 },
+    /// Esegue `bytes` byte di comandi virgl (in un pezzo a parte della catena).
+    Submit { ctx: u32, bytes: u32 },
 }
 
 struct W<'a> {
@@ -90,6 +106,19 @@ impl Cmd {
             Cmd::Transfer { .. } => TRANSFER_TO_HOST_2D,
             Cmd::Flush { .. } => RESOURCE_FLUSH,
             Cmd::Unref { .. } => RESOURCE_UNREF,
+            Cmd::CtxCreate { .. } => CTX_CREATE,
+            Cmd::CtxAttach { .. } => CTX_ATTACH_RESOURCE,
+            Cmd::Buffer3d { .. } => RESOURCE_CREATE_3D,
+            Cmd::FromHost3d { .. } => TRANSFER_FROM_HOST_3D,
+            Cmd::Submit { .. } => SUBMIT_3D,
+        }
+    }
+
+    /// Contesto 3D del comando (0 = nessuno).
+    fn ctx(&self) -> u32 {
+        match *self {
+            Cmd::CtxCreate { ctx } | Cmd::CtxAttach { ctx, .. } | Cmd::FromHost3d { ctx, .. } | Cmd::Submit { ctx, .. } => ctx,
+            _ => 0,
         }
     }
 
@@ -100,7 +129,8 @@ impl Cmd {
         w.u32(self.code());
         w.u32(if fence != 0 { FLAG_FENCE } else { 0 });
         w.u64(fence);
-        w.u64(0); // ctx_id, ring_idx, riempimento
+        w.u32(self.ctx());
+        w.u32(0); // ring_idx, riempimento
         match *self {
             Cmd::DisplayInfo => {}
             Cmd::Create2d { id, w: rw, h } => {
@@ -131,8 +161,33 @@ impl Cmd {
                 w.u32(id);
                 w.u32(0);
             }
-            Cmd::Unref { id } => {
+            Cmd::Unref { id } | Cmd::CtxAttach { id, .. } => {
                 w.u32(id);
+                w.u32(0);
+            }
+            Cmd::CtxCreate { .. } => {
+                // nlen, context_init (0 = virgl), nome vuoto da 64 byte.
+                for _ in 0..18 {
+                    w.u32(0);
+                }
+            }
+            Cmd::Buffer3d { id, bytes } => {
+                // target PIPE_BUFFER, formato R8_UNORM, bind SHADER_BUFFER, larghezza in byte.
+                for v in [id, 0, 64, 1 << 14, bytes, 1, 1, 1, 0, 0, 0, 0] {
+                    w.u32(v);
+                }
+            }
+            Cmd::FromHost3d { id, bytes, .. } => {
+                for v in [0, 0, 0, bytes, 1, 1] {
+                    w.u32(v); // box x, y, z, w, h, d
+                }
+                w.u64(0);
+                for v in [id, 0, 0, 0] {
+                    w.u32(v); // risorsa, livello, stride, layer_stride
+                }
+            }
+            Cmd::Submit { bytes, .. } => {
+                w.u32(bytes);
                 w.u32(0);
             }
         }
@@ -198,9 +253,16 @@ mod tests {
         assert_eq!(enc(Cmd::Create2d { id: 1, w: 8, h: 8 }, 0).len(), 40);
         assert_eq!(enc(Cmd::Attach { id: 1, addr: 0, len: 0 }, 0).len(), 48);
         assert_eq!(enc(Cmd::Scanout { scanout: 0, id: 1, r }, 0).len(), 48);
-        assert_eq!(enc(Cmd::Transfer { id: 1, r, offset: 0 }, 0).len(), CMD_MAX);
+        assert_eq!(enc(Cmd::Transfer { id: 1, r, offset: 0 }, 0).len(), 56);
         assert_eq!(enc(Cmd::Flush { id: 1, r }, 0).len(), 48);
         assert_eq!(enc(Cmd::Unref { id: 1 }, 0).len(), 32);
+        assert_eq!(enc(Cmd::CtxCreate { ctx: 1 }, 0).len(), 96);
+        assert_eq!(enc(Cmd::CtxAttach { ctx: 1, id: 2 }, 0).len(), 32);
+        assert_eq!(enc(Cmd::Buffer3d { id: 1, bytes: 8 }, 0).len(), 72);
+        assert_eq!(enc(Cmd::FromHost3d { ctx: 1, id: 1, bytes: 8 }, 0).len(), 72);
+        assert_eq!(enc(Cmd::Submit { ctx: 1, bytes: 8 }, 0).len(), 32);
+        let b = enc(Cmd::Submit { ctx: 3, bytes: 40 }, 0);
+        assert_eq!([u32_at(&b, 0), u32_at(&b, 16), u32_at(&b, 24)], [SUBMIT_3D, 3, 40]);
     }
 
     #[test]

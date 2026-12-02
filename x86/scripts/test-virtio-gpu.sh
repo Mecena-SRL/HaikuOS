@@ -3,7 +3,8 @@
 # 512 MB: serve l'heap grande della scrivania configurata. VGA con 16 MB: schermo fino a 1920x1200.
 # 1) VGA + virtio-gpu-pci: driver attivo, misure, fusion, scrivania sull'host;
 # 2) solo VGA: ripiego su VBE, stessa scrivania (confronto dei fotogrammi);
-# 3) solo virtio-gpu (niente VBE): scrivania disegnata solo dal driver.
+# 3) solo virtio-gpu (niente VBE): scrivania disegnata solo dal driver;
+# 4) virtio-gpu con 3D virgl (Xvfb + Mesa nell'host): calcolo vero sulla GPU e fusion GPU + CPU.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -76,7 +77,9 @@ check $L "[ok] virtio-gpu: schermo legato al buffer di lavoro"
 check $L "VBE resta di riserva"
 check $L "[profilo] flush virtio-gpu "
 check $L "[profilo] flush VBE "
-check $L "somma corretta"
+check $L "[fusion] sonda virtio-gpu"
+check $L "[fusion] GPU + CPU: "
+absent $L "ERRATA"
 check $L "[mk] gpu-virtio pronto"
 check $L "[ok] scrivania configurata"
 absent $L ": errore"
@@ -99,4 +102,24 @@ check $L "[ok] scrivania configurata"
 absent $L ": errore"
 desk_avg $L "solo virtio-gpu"
 shot_ok build/vgpu3.ppm
+echo "--- 4: virtio-gpu con 3D (virgl) ---"
+L=build/vgpu4.log
+if ! command -v Xvfb >/dev/null; then
+  echo "FALLITO Xvfb mancante (apt-get install xvfb libgl1-mesa-dri libegl-mesa0)"; fail=1
+else
+  pgrep -x Xvfb >/dev/null || { Xvfb :9 -screen 0 1920x1200x24 >/dev/null 2>&1 & sleep 1; }
+  rm -f $L
+  DISPLAY=${DISPLAY:-:9} timeout 120 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
+    -m 128M -display gtk,gl=on -no-reboot -serial file:$L "${VGA[@]}" -device virtio-gpu-gl-pci >/dev/null 2>&1 &
+  pid=$!
+  for _ in $(seq 1 200); do grep -qF -e "[mk] gpu-virtio" -e "[PANIC]" $L 2>/dev/null && break; sleep 0.5; done
+  kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  grep -F -e "virtio-gpu 3D" -e "[gpu]" -e "[fusion]" $L
+  check $L "[ok] virtio-gpu 3D: contesto virgl"
+  check $L "[gpu] calcolo virgl: 65536 unita' splitmix64, somma corretta"
+  check $L "[fusion] solo GPU: "
+  check $L "[fusion] GPU + CPU: "
+  absent $L "ERRATA"
+  absent $L ": errore"
+fi
 exit $fail
