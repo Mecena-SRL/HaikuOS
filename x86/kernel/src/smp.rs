@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use haiku_sched::cores::{Cores, Job};
 
 const BASE: usize = 0x6000; // vettore SIPI 0x06; pagina libera (mem.rs: tabelle 0x1000..0x5000)
-const MAX_AP: usize = 15;
+const MAX_AP: usize = crate::idt::CPUS - 1;
 const STACK: usize = 16 * 1024;
 
 #[no_mangle]
@@ -109,8 +109,8 @@ extern "C" {
 
 #[no_mangle]
 extern "C" fn ap_main(id: u32) -> ! {
-    crate::idt::load_idt();
     let me = id as usize + 1;
+    crate::idt::init_ap(me);
     // SAFETY: APIC locale di questo core (stessa base); SVR: abilitato, vettore spurio 47.
     unsafe { ((APIC + 0xF0) as *mut u32).write_volatile(0x100 | 47) };
     READY.fetch_add(1, Ordering::SeqCst);
@@ -148,6 +148,8 @@ pub fn run(mask: u32, job: Job, len: usize) -> usize {
         at += l;
     }
     wake();
+    // Il core di avvio esegue da sé la sua parte (con 1 core il dominio pesante è il core 0).
+    POOL.poll(0);
     (0..32).filter(|c| mask & (1 << c) != 0).fold(0usize, |acc, c| loop {
         if let Some(v) = POOL.take(c) {
             break acc.wrapping_add(v);
@@ -217,4 +219,9 @@ pub fn start() -> u32 {
         last = n;
     }
     1 + READY.load(Ordering::SeqCst)
+}
+
+/// Prova: ogni core secondario ha la sua GDT (con il suo TSS) e la riconosce come propria.
+pub fn selftest(cores: u32) -> bool {
+    (1..cores as usize).all(|c| run(1 << c, |_| crate::idt::cpu(), 0) == c)
 }
