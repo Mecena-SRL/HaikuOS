@@ -33,6 +33,9 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `sim/src/baseband.rs` | host, no_std | `sim/radio` | Driver astratto del modem: frame da un `Link` a byte verso `Baseband`, nessun AT; test `sim/tests/telefono_modem.rs` |
 | `sim/src/sim7600.rs` | host, no_std | `sim/baseband` | Livello AT confinato del SIM7600G-H: `Link` verso `baseband.rs`, CFUN/CREG/CPIN, chiamate (ATD, ATA, CHUP, CLIP), SMS (CMGS, CMT), dati (CGDCONT, ATD*99# verso PPP); eventi tipizzati `Voce`, `Modem` dell'app in `apps/phone/src/telephony.rs`. Test `telefono_sim7600.rs`, `telefono_voce.rs` |
 | `net/src/ppp.rs` | host, no_std | `net` (Nic) | Client PPP per i dati del modem (dopo `ATD*99#`): HDLC/FCS, LCP, PAP, IPCP con DNS; `PppNic` collega smoltcp. Test `net/tests/ppp.rs`, interop reale con slirp in `net/tests/ppp_slirp.rs` |
+| `sim/src/gnss.rs` | host, no_std | — | Posizione: NMEA RMC/GGA e `+CGPSINFO` del SIM7600, solo interi; doc `docs/sensori-radio.md` |
+| `sim/src/imu.rs` | host, no_std | `sim/i2c` | ICM-20948 + bussola AK09916: accelerazione, rotazione, campo magnetico, verso dello schermo, scossa |
+| `sim/src/radio_fm.rs` | host, no_std | `sim/i2c` | Si4732/Si4735: FM con RDS, onde medie/lunghe/corte, ricerca e scansione; test `sim/tests/sensori.rs` |
 | `sim/src/radio.rs` | host, no_std | `mk` | Radio telefono: macchina a stati di attach dietro `Baseband` (modem filtrato, nessun AT), test in `sim/tests/telefono.rs` |
 | `sim/src/call_audio.rs` | host, no_std | `audio` | Audio chiamata: voce su canale proprio, musica a zero in chiamata, test in `sim/tests/telefono_audio.rs` |
 | `sim/src/display.rs` | host, no_std | `mk` | Schermo telefono: profilo 480x800, memoria framebuffer, rotazione, bersagli touch (48 px, da verificare), test in `sim/tests/telefono_schermo.rs` |
