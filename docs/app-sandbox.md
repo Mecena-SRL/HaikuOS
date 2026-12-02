@@ -46,8 +46,14 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Lo
 | `1` | `Want` | quota totale: thread u16, GPU % u8, RAM KB u32, VRAM KB u32 |
 | `2` | `Idle` | — |
 | `3` | `Exit` | — |
+| `4` | `Draw` | x, y, w, h (u16): permesso `DISPLAY`, w e h tra 1 e 4096 |
+| `5` | `Read` | file u32, len u16: permesso `FS_READ`, len tra 1 e 4096 |
+| `6` | `Send` | len u16: permesso `NET`, len tra 1 e 1500 |
+| `7` | `Play` | ms u32: permesso `AUDIO`, ms tra 1 e 60000 |
 | `0x81` | `Granted` | quota ora in vigore (stesso formato) |
-| `0x82` | `Denied` | motivo: `0` app sconosciuta, `1` messaggio non valido, `2` quota negata |
+| `0x82` | `Denied` | motivo: `0` app sconosciuta, `1` messaggio non valido, `2` quota negata, `3` permesso mancante |
+| `0x83` | `Ok` | chiamata di contenuto accettata, senza dati |
+| `0x84` | `Data` | lettura riuscita: `n` u16 byte copiati dal monolite nella pagina dati dell'app, dall'inizio (4096 byte) |
 
 `Want` è la quota totale desiderata, non un incremento: chiedere meno restringe.
 
@@ -60,9 +66,9 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Lo
 
 ## 6. Cosa manca
 
-- **Isolamento vero: fatto per un'app di prova su x86-64 (ring 3) e ARM64 (EL0).** Parte comune in `mk/src/userland.rs` (controllo puntatori, copia messaggi, sandbox, registro); per architettura solo pagine, ingresso/uscita e trappola (`x86/kernel/src/user.rs`, `arm64/src/user.rs`). L'app vede solo le sue pagine: codice in sola lettura, dati non eseguibili, kernel non accessibile. Unica porta verso il monolite: `int 0x80` / `svc #0` con puntatore al messaggio da 12 byte e alla risposta. Un guasto ferma solo l'app e le risorse tornano al sistema. Prova all'avvio con quattro app: chiede e riceve; legge il kernel (#PF / abort dati); usa un'istruzione privilegiata (#GP / istruzione non permessa); passa un puntatore del kernel (rifiutato). Mancano: più app insieme (una tabella di pagine per app), prelazione col timer, caricamento da file ELF.
+- **Isolamento vero: fatto per un'app di prova su x86-64 (ring 3) e ARM64 (EL0).** Parte comune in `mk/src/userland.rs` (controllo puntatori, copia messaggi, sandbox, registro); per architettura solo pagine, ingresso/uscita e trappola (`x86/kernel/src/user.rs`, `arm64/src/user.rs`). L'app vede solo le sue pagine: codice in sola lettura, dati non eseguibili, kernel non accessibile. Unica porta verso il monolite: `int 0x80` / `svc #0` con puntatore al messaggio da 12 byte e alla risposta. Un guasto ferma solo l'app e le risorse tornano al sistema. Prova all'avvio con quattro app: chiede e riceve; legge il kernel (#PF / abort dati); usa un'istruzione privilegiata (#GP / istruzione non permessa); passa un puntatore del kernel (rifiutato). Ogni app ha ora il suo spazio di memoria (CR3 su x86-64 con `paging::app_space`, TTBR0 su ARM64 con `mmu::app_space`) e più thread: il principale chiede i thread, il monolite ne concede quanti ne entrano (riserva compresa), lo scheduler li mette sui core del dominio pesante e girano in parallelo in ring 3 / EL0 (QEMU, 4 core: 3 thread su 3 core su entrambe le architetture). Chiamate: `SYS_MSG` (messaggio alla sandbox) e `SYS_THREAD_END` (rax su x86-64, x8 su ARM64). Mancano: prelazione col timer, caricamento da file ELF, app vere (la scrivania) portate fuori dal kernel.
 - **Applicazione nel kernel.** Lo scheduler (`sched/`) deve rispettare i thread concessi; la memoria deve fermarsi alla RAM concessa. **da verificare**.
 - **GPU %.** Serve un modo per dividere i core GPU per app (code o fette di tempo). **da verificare** su virtio-gpu e hardware vero.
 - **Riserva del 90%.** La decide il monolite (`ledger`), non la sandbox: la sandbox taglia solo a permessi e tetto.
 - **Chi chiede.** Oggi l'app chiede da sola. Ipotesi: il monolite misura il carico e propone. **da verificare**.
-- **Prova in QEMU.** Righe `[ok] sandbox app`, `[ok] app in ring 3` (x86-64) e `[ok] app in EL0` (ARM64) in `test-qemu.sh`.
+- **Prova in QEMU.** Righe `[ok] sandbox app`, `[ok] app in ring 3` e `[ok] app a piu' thread in ring 3` (x86-64), `[ok] app in EL0` e `[ok] app a piu' thread in EL0` (ARM64) in `test-qemu.sh`.

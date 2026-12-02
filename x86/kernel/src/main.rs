@@ -127,17 +127,26 @@ pub extern "C" fn kmain() -> ! {
     console::puts("[ok] core attivi: ");
     console::put_dec(cores);
     console::puts("\n");
+    console::puts(if smp::selftest(cores) { "[ok] core secondari: GDT, TSS e IDT propri\n" } else { "[ERRORE] core secondari: GDT/TSS\n" });
+    console::puts(if smp::heap_selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
     // Monolite: quote per app sulle risorse vere. VRAM: solo il framebuffer noto, da misurare.
     let vram_kb = boot.fb.as_ref().map_or(0, |f| (f.w * f.h * 4 / 1024) as u32);
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: (mem::usable() >> 10) as u32, vram_kb };
     console::puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     console::puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
     sched_bench(cores);
-    console::puts(match user::selftest(total) {
-        Some(true) => "[ok] app in ring 3: quote dal monolite, kernel non raggiungibile, guasti isolati\n",
-        Some(false) => "[ERRORE] app in ring 3\n",
-        None => "[avviso] ring 3 non attivo (W^X spento)\n",
-    });
+    match user::selftest(total) {
+        Some((true, n, mask)) => {
+            console::puts("[ok] app in ring 3: quote dal monolite, kernel non raggiungibile, guasti isolati\n");
+            console::puts("[ok] app a piu' thread in ring 3: ");
+            console::put_dec(n as u32);
+            console::puts(" thread concessi dal monolite su ");
+            console::put_dec(mask.count_ones());
+            console::puts(" core, spazio di memoria proprio\n");
+        }
+        Some((false, ..)) => console::puts("[ERRORE] app in ring 3\n"),
+        None => console::puts("[avviso] ring 3 non attivo (W^X spento)\n"),
+    }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);

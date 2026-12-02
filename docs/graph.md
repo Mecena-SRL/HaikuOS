@@ -18,6 +18,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `mk/src/selftest.rs` | x86-64, ARM64 | `mk` | Prova del canale all'avvio; righe `[ok] canale mk` nei test QEMU |
 | `mk/src/sandbox.rs` | host, no_std | `mk` | Layer di sandbox delle app: permessi (`haiku-caps`), revoca, tetto, quota dinamica via `ledger::Quota`, messaggi neutri 12 byte; test in `mk/tests/sandbox.rs`, `docs/app-sandbox.md` |
 | `sched/src/governor.rs` | host, no_std | - | Politica multicore: core meno carico sotto il 90%, clock a livelli alzato solo con coda lunga, occupazione = tempo occupato/finestra; domini di clock Sistema (circa 1/4 dei core, tetto 1200 MHz) e Pesante (il resto, base 2000 MHz), `split(n)`; test inline |
+| `mk/src/sandbox.rs` (contenuto) | host, no_std | `mk` | Chiamate di contenuto dell'app: disegno, lettura file, rete, audio; permesso prima, limiti fissi poi; test in `mk/tests/app_calls.rs`, dati in `mk/tests/app_data.rs` |
 | `caps/` | host, no_std | - | promesse per processo a bit, solo restringibili (kernel-study riga 15), test inline |
 | `sched/` | host, no_std | - | quote fisse per CPU, round robin, interi (kernel-study riga 16), test inline |
 | `setup/` | OS, `no_std` | - | logica primo avvio |
@@ -69,9 +70,9 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `games/gwent/` | `no_std` core + host std | gui | Gwent a console: regole, mazzi, IA, render 1920×1080 e 800×480, test inline |
 | `studio/` | `no_std` + alloc, host std (CLI, MCP) | `haiku-engine` (raster), `haiku-gui` (vfont) | Haiku Studio: editor di giochi stile RPG Maker, formato `.hgame`, motore (eventi, battaglie turni/ATB/mostri, kart Mode 7, strategia iso), arte vettoriale con autotile, stili d'epoca, mascotte, synth chiptune, italiano naturale e procedure guidate, server MCP, giocatore automatico; demo in `games/` (faro, mostri, kart, citta). Vedi `docs/game-editor-architecture.md` |
 | `engine/src/raster.rs` | `no_std` | - | rasterizzatore vettoriale AA (spostato da `games/chess`, che lo riesporta) |
-| `x86/kernel/src/paging.rs` | OS | linker (`__text_end`, `__rodata_end`) | W^X e NX: tabelle di pagina del kernel rifatte (4 KB per l'immagine, 2 MB per il resto), EFER.NXE, CR0.WP; prova con feature `prova-wx`; `map_user` per la zona delle app (PML4[1]) |
-| `x86/kernel/src/user.rs` | OS x86-64 | `mk::userland`, `paging::map_user`, `idt` (GDT utente, gate 0x80, RSP0) | App in ring 3 dietro la sandbox: `int 0x80` con messaggi da 12 byte, guasti isolati; prova all'avvio con 4 app |
-| `arm64/src/user.rs` | OS ARM64 | `mk::userland`, `mmu::map_user`, vettori EL0 in `main.rs` | App in EL0 dietro la sandbox: `svc #0`, guasti isolati; prova all'avvio con 4 app |
+| `x86/kernel/src/paging.rs` | OS | linker (`__text_end`, `__rodata_end`) | W^X e NX: tabelle di pagina del kernel rifatte (4 KB per l'immagine, 2 MB per il resto), EFER.NXE, CR0.WP; prova con feature `prova-wx`; `app_space`: CR3 per app (copia del kernel + PML4[1] utente) |
+| `x86/kernel/src/user.rs` | OS x86-64 | `mk::userland`, `paging::app_space`, `idt` (gate 0x80, RSP0 per core), `smp::POOL` | App in ring 3 dietro la sandbox: `int 0x80` con messaggi da 12 byte, guasti isolati; thread di app sui core pesanti (`run_thread`); prova all'avvio con 4 app + 1 app a più thread |
+| `arm64/src/user.rs` | OS ARM64 | `mk::userland`, `mmu::app_space`/`switch`, vettori EL0 in `main.rs`, `smp::POOL` | App in EL0 dietro la sandbox: `svc #0`, TTBR0 per app, thread sui core pesanti; prova all'avvio con 4 app + 1 app a più thread |
 | `mk/src/userland.rs` | host, no_std | `mk::sandbox`, `mk::ledger` | Parte comune delle app isolate: `Space` (puntatori controllati), `Monolith` (chiamata, guasto), app di prova; 2 test |
 | `x86/kernel/src/apic.rs` | OS | `idt` (`set_irq`), `timer` | APIC locale: PIC mascherato, timer periodico 1000 Hz calibrato sul TSC, `idle()` con `hlt` nel ciclo della scrivania |
 | `x86/kernel/src/ac97.rs` | OS | PCI | Driver audio AC97: 48 kHz stereo, anello DMA senza interrupt |

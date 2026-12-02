@@ -6,9 +6,13 @@ use core::ptr::addr_of_mut;
 struct Table([u64; 512]);
 
 static mut L1: Table = Table([0; 512]);
-/// Zona delle app (EL0): L1[2] = 2..3 GB, pagine da 4 KB. Solo qui le pagine sono accessibili da EL0.
-static mut UL2: Table = Table([0; 512]);
-static mut UL3: Table = Table([0; 512]);
+/// Zona delle app (EL0): L1[2] = 2..3 GB, pagine da 4 KB, solo nelle tabelle di ogni app. Ogni app
+/// ha il suo TTBR0: copia del kernel (AP=00, EL0 non accede) + la sua zona.
+const MAX_APPS: usize = haiku_mk::userland::MAX_APPS;
+const EMPTY: Table = Table([0; 512]);
+static mut AL1: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
+static mut AL2: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
+static mut AL3: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
 /// Inizio della zona delle app.
 pub const USER_BASE: u64 = 0x8000_0000;
 
@@ -43,9 +47,9 @@ pub fn enable() -> bool {
     }
 }
 
-/// Mappa le pagine di un'app da `USER_BASE`: `code` in sola lettura ed eseguibile da EL0, `data`
-/// scrivibili e non eseguibili. Il resto resta AP=00 (solo EL1). Pagine fisiche = statiche del kernel.
-pub fn map_user(code: u64, data: [u64; 2]) {
+/// Spazio dell'app `app`: `pages[0]` codice (sola lettura, eseguibile da EL0), il resto dati e
+/// stack (scrivibili, non eseguibili), da `USER_BASE`. Restituisce il TTBR0 dell'app.
+pub fn app_space(app: usize, pages: &[u64]) -> Option<u64> {
     const TABLE: u64 = 0b11;
     const PAGE: u64 = 0b11;
     const NORMAL: u64 = 1 << 2;
@@ -53,17 +57,34 @@ pub fn map_user(code: u64, data: [u64; 2]) {
     const AP_RO: u64 = 0b11 << 6;
     const PXN: u64 = 1 << 53;
     const UXN: u64 = 1 << 54;
-    // SAFETY: un solo core modifica le tabelle; gli altri non usano la zona delle app.
-    unsafe {
-        let (l1, l2, l3) = (addr_of_mut!(L1) as *mut u64, addr_of_mut!(UL2) as *mut u64, addr_of_mut!(UL3) as *mut u64);
-        *l3 = code | PAGE | AF | SH_INNER | NORMAL | AP_RO | PXN;
-        for (i, d) in data.iter().enumerate() {
-            *l3.add(1 + i) = d | PAGE | AF | SH_INNER | NORMAL | AP_EL0_RW | PXN | UXN;
-        }
-        *l2 = l3 as u64 | TABLE;
-        *l1.add(2) = l2 as u64 | TABLE;
-        asm!("dsb ishst", "tlbi vmalle1is", "dsb ish", "isb");
+    if app >= MAX_APPS || pages.is_empty() || pages.len() > 512 {
+        return None;
     }
+    // SAFETY: tabelle dell'app `app`, mai in uso mentre si riscrivono (l'app non gira).
+    unsafe {
+        let (l1, l2, l3) = (&mut (*addr_of_mut!(AL1))[app], &mut (*addr_of_mut!(AL2))[app], &mut (*addr_of_mut!(AL3))[app]);
+        l3.0 = [0; 512];
+        for (i, &a) in pages.iter().enumerate() {
+            l3.0[i] = a | PAGE | AF | SH_INNER | NORMAL | PXN | if i == 0 { AP_RO } else { AP_EL0_RW | UXN };
+        }
+        l2.0 = [0; 512];
+        l2.0[0] = l3 as *const Table as u64 | TABLE;
+        l1.0 = (*addr_of_mut!(L1)).0;
+        l1.0[2] = l2 as *const Table as u64 | TABLE;
+        asm!("dsb ish");
+        Some(l1 as *const Table as u64)
+    }
+}
+
+/// TTBR0 del kernel (senza zona delle app).
+pub fn kernel_ttbr() -> u64 {
+    addr_of_mut!(L1) as u64
+}
+
+/// Carica `ttbr` in TTBR0 e svuota il TLB di questo core (niente ASID).
+pub fn switch(ttbr: u64) {
+    // SAFETY: `ttbr` è il kernel o uno spazio d'app che mappa anche il kernel.
+    unsafe { asm!("dsb ish", "msr ttbr0_el1, {}", "isb", "tlbi vmalle1", "dsb nsh", "isb", in(reg) ttbr) };
 }
 
 /// Rende visibile alle istruzioni il codice appena scritto in `[a, a+len)` (cache dati → istruzioni).

@@ -6,6 +6,7 @@ version = 4
 name = "haiku-arm64"
 version = "0.1.0"
 dependencies = [
+ "haiku-caps",
  "haiku-mk",
  "haiku-profile",
  "haiku-sched",
