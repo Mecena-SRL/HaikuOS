@@ -176,10 +176,15 @@ pub fn boot() -> Boot {
         if cfg!(feature = "dns-test") {
             // Server DNS di prova sull'host (10.0.2.2): il DNS di QEMU qui non esce in rete.
             crate::nic::with_default(|i| i.link.set_dns(&[[10, 0, 2, 2]]));
-            if let Some(ip) = crate::netio::resolve("aggiornamenti.haiku.test") {
+            if let Some((ip, path)) = crate::netio::resolve_info("aggiornamenti.haiku.test") {
                 crate::console::puts("[ok] dns: aggiornamenti.haiku.test -> ");
                 crate::nic::put_ip(ip);
-                crate::console::puts("\n");
+                crate::console::puts(match path {
+                    crate::netio::DnsPath::Tls => " (cifrato, tls)\n",
+                    crate::netio::DnsPath::Https => " (cifrato, https)\n",
+                    crate::netio::DnsPath::Plain => " (in chiaro)\n",
+                    crate::netio::DnsPath::Known => "\n",
+                });
             }
             if cfg!(feature = "tls-test") {
                 crate::netio::update_test("https://aggiornamenti.haiku.test:8443");
