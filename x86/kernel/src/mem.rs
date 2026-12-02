@@ -132,7 +132,15 @@ pub fn init_heap() {
             (core::ptr::addr_of_mut!(HEAP_MEM) as usize, HEAP_SIZE)
         };
         (*core::ptr::addr_of_mut!(HEAP)).init(start, size);
+        HEAP_TOTAL = size;
     }
+}
+
+static mut HEAP_TOTAL: usize = 0;
+
+/// Byte occupati nel heap del kernel.
+pub fn heap_used() -> usize {
+    unsafe { HEAP_TOTAL }.saturating_sub(heap_free())
 }
 
 /// True se è attivo l'heap grande.

@@ -84,6 +84,9 @@ pub fn run(f: &Fb) -> ! {
     let mut d = Desk::new(f.w, f.h, scale);
     d.set_wall_gen(Some(crate::vgpu::wallpaper));
     d.set_time(now_time());
+    // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
+    let mut saved = cache_load(&mut d);
+    let mut last_save = timer::now_us();
     d.lock();
     splash(f, 100);
     console::puts("[ok] scrivania configurata: ");
@@ -112,6 +115,11 @@ pub fn run(f: &Fb) -> ! {
                 }
             } else if let Some(e) = dec.key(b) {
                 // F7: Dischi da qualunque punto della scrivania.
+                if let (Event::Key(haiku_desk::input::Key::F(12), _), false) = (e, d.locked()) {
+                    tour(f, &mut d);
+                    moved = true;
+                    continue;
+                }
                 if let (Event::Key(haiku_desk::input::Key::F(7), _), false) = (e, d.locked()) {
                     disks(f, &mut dec);
                     d.invalidate();
@@ -152,6 +160,18 @@ pub fn run(f: &Fb) -> ! {
             let sent = timer::now_us() - t1;
             moved = false;
             frames += 1;
+            if frames == 1 {
+                console::puts("[desk] scrivania pronta a ");
+                console::put_dec((timer::now_us() / 1000) as u32);
+                console::puts(" ms dall'accensione, memoria usata ");
+                console::put_dec((crate::mem::heap_used() >> 20) as u32);
+                console::puts(" MB\n");
+            }
+            // Disegni nuovi (sfondo, miniature): la cache su disco si aggiorna, al massimo ogni 5 s.
+            if d.cache_gen() != saved && timer::now_us() > last_save + 5_000_000 {
+                saved = cache_save(&d);
+                last_save = timer::now_us();
+            }
             if frames % 30 == 1 {
                 console::puts("[desk] fotogramma ");
                 console::put_dec(((timer::now_us() - t0) / 1000) as u32);
@@ -160,6 +180,105 @@ pub fn run(f: &Fb) -> ! {
                 console::puts(" us\n");
             }
         }
+    }
+}
+
+/// File della cache dei disegni (docs/render-cache.md).
+const CACHE: &str = "/sistema/cache-disegni";
+
+/// Ricarica la cache dei disegni dal disco; restituisce il contatore dei disegni generati.
+fn cache_load(d: &mut Desk) -> u32 {
+    if !crate::kfs::ready() {
+        console::puts("[cache] nessun disco: i disegni restano solo in memoria\n");
+        return d.cache_gen();
+    }
+    let t0 = timer::now_us();
+    match crate::kfs::read(CACHE) {
+        Some(data) => {
+            let n = d.cache_load(&data);
+            console::puts("[cache] ");
+            console::put_dec(n as u32);
+            console::puts(" disegni ricaricati dal disco (");
+            console::put_dec((data.len() / 1024) as u32);
+            console::puts(" KB) in ");
+            console::put_dec(((timer::now_us() - t0) / 1000) as u32);
+            console::puts(" ms\n");
+        }
+        None => console::puts("[cache] vuota: primo avvio, i disegni si generano\n"),
+    }
+    d.cache_gen()
+}
+
+/// Salva la cache dei disegni; restituisce il contatore salvato.
+fn cache_save(d: &Desk) -> u32 {
+    let g = d.cache_gen();
+    if !crate::kfs::ready() {
+        return g;
+    }
+    let t0 = timer::now_us();
+    let data = d.cache_save();
+    let ok = crate::kfs::write(CACHE, &data);
+    console::puts(if ok { "[cache] salvati " } else { "[cache] errore di scrittura: " });
+    console::put_dec((data.len() / 1024) as u32);
+    console::puts(" KB in ");
+    console::put_dec(((timer::now_us() - t0) / 1000) as u32);
+    console::puts(" ms\n");
+    g
+}
+
+/// Giro delle app (F12): ognuna si apre, si disegna e si chiude, due volte. Il primo giro
+/// misura la prima apertura, il secondo la riapertura con i disegni già in cache.
+fn tour(f: &Fb, d: &mut Desk) {
+    use haiku_desk::app::AppKind as A;
+    const APPS: [(A, &str); 9] = [
+        (A::Files, "File"),
+        (A::Photos, "Foto"),
+        (A::Music, "Musica"),
+        (A::Preview, "Anteprima"),
+        (A::Terminal, "Terminale"),
+        (A::Settings, "Impostazioni"),
+        (A::Editor, "Editor"),
+        (A::Calculator, "Calcolatrice"),
+        (A::About, "Informazioni"),
+    ];
+    for (pass, what) in [(0, "apertura"), (1, "riapertura")] {
+        let mut total = 0u64;
+        for (k, name) in APPS {
+            let id = d.open(k, None);
+            // Si aspetta la fine dell'animazione d'apertura (non misurata), poi si misura il
+            // disegno della scrivania con la finestra completa.
+            settle(d, 600);
+            let t0 = timer::now_us();
+            d.invalidate();
+            let r = d.frame(f.back_px(), f.w as usize);
+            f.flush_rect(r.x, r.y, r.w, r.h);
+            let ms = (timer::now_us() - t0) / 1000;
+            total += ms;
+            console::puts("[giro] ");
+            console::puts(name);
+            console::puts(": ");
+            console::puts(what);
+            console::puts(" ");
+            console::put_dec(ms as u32);
+            console::puts(" ms\n");
+            if pass == 0 {
+                settle(d, 1500); // la finestra resta visibile: c'è tempo per una schermata
+            }
+            d.close(id);
+            settle(d, 600);
+        }
+        console::puts(if pass == 0 { "[giro] totale apertura " } else { "[giro] totale riapertura " });
+        console::put_dec(total as u32);
+        console::puts(" ms\n");
+    }
+    d.invalidate();
+}
+
+/// Fa passare `ms` millisecondi veri alle animazioni della scrivania, senza disegnare.
+fn settle(d: &mut Desk, ms: u64) {
+    let end = timer::now_us() + ms * 1000;
+    while timer::now_us() < end {
+        d.tick((timer::now_us() / 1000) as u32);
     }
 }
 

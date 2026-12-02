@@ -139,6 +139,20 @@ pub enum Req {
 #[derive(Default)]
 pub struct Thumbs {
     map: BTreeMap<(Id, i32, i32, i32), Bitmap>,
+    /// Miniature generate (non lette dalla cache): serve a sapere quando salvare la cache.
+    pub made: u32,
+}
+
+/// Impronta dei parametri che generano la miniatura di `id` (foto, video, copertina generati);
+/// `None` per le istantanee e gli altri file (non vanno nella cache su disco).
+fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
+    let (k, scene, seed) = match fs.get(id).map(|n| &n.kind)? {
+        Kind::Image { scene, seed, cap: 0, .. } => (1u32, *scene as u32, *seed),
+        Kind::Video { scene, seed, cap: 0, .. } => (2, *scene as u32, *seed),
+        Kind::Audio { seed, .. } => (3, 0, *seed),
+        _ => return None,
+    };
+    Some(k | scene << 4 | seed.wrapping_mul(0x9E37_79B1) << 12)
 }
 
 impl Thumbs {
@@ -152,6 +166,9 @@ impl Thumbs {
             self.map.clear();
         }
         let (w, h) = (w.clamp(1, 2400), h.clamp(1, 1600));
+        if !self.map.contains_key(&(id, w, h, t)) {
+            self.made = self.made.wrapping_add(1);
+        }
         self.map.entry((id, w, h, t)).or_insert_with(|| match fs.get(id).map(|n| &n.kind) {
             Some(Kind::Image { cap, .. }) if *cap > 0 => fs.captures.get(*cap as usize - 1).map(|b| b.downscale(w, h)).unwrap_or_default(),
             Some(Kind::Video { cap, frames, .. }) if *cap > 0 => {
@@ -167,6 +184,24 @@ impl Thumbs {
 
     pub fn len(&self) -> usize {
         self.map.len()
+    }
+
+    /// Miniature generate da salvare nella cache su disco: (chiave, immagine).
+    pub fn export(&self, fs: &Fs) -> Vec<([u32; 6], &Bitmap)> {
+        self.map
+            .iter()
+            .filter_map(|(&(id, w, h, t), b)| Some(([1, id as u32, w as u32, h as u32, t as u32, gen_tag(fs, id)?], b)))
+            .collect()
+    }
+
+    /// Rimette una miniatura letta dalla cache, se il file `id` la genera ancora allo stesso modo.
+    pub fn import(&mut self, fs: &Fs, key: &[u32; 6], b: Bitmap) -> bool {
+        let id = key[1] as Id;
+        let ok = key[0] == 1 && gen_tag(fs, id) == Some(key[5]) && b.w == key[2] as i32 && b.h == key[3] as i32;
+        if ok && self.map.len() < 260 {
+            self.map.insert((id, key[2] as i32, key[3] as i32, key[4] as i32), b);
+        }
+        ok
     }
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()

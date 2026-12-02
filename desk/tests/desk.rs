@@ -359,3 +359,35 @@ fn files_like_dolphin_and_finder() {
     render(&mut d);
     assert_eq!(d.overlay, Overlay::None, "F4 nel File non apre il Launchpad");
 }
+
+#[test]
+fn render_cache_survives_restart() {
+    // Primo avvio: sfondo e miniature generati, poi salvati. Secondo avvio: ricaricati, niente
+    // da rigenerare, stessi pixel.
+    let (w, h) = (480, 272);
+    let mut a = desk(w, h);
+    a.event(Event::Key(Key::Enter, Mods::NONE));
+    a.open(AppKind::Photos, None);
+    for t in 0..40 {
+        a.tick(2000 + t * 20);
+    }
+    let mut out_a = vec![0u32; (w * h) as usize];
+    a.frame(&mut out_a, w as usize);
+    let made = a.cache_gen();
+    assert!(made >= 2, "sfondo e almeno una miniatura generati");
+    let file = a.cache_save();
+    assert!(file.len() < (w * h * 4) as usize, "file piccolo: {} byte", file.len());
+
+    let mut b = desk(w, h);
+    b.event(Event::Key(Key::Enter, Mods::NONE));
+    assert!(b.cache_load(&file) >= 2);
+    let before = b.cache_gen();
+    b.open(AppKind::Photos, None);
+    for t in 0..40 {
+        b.tick(2000 + t * 20);
+    }
+    let mut out_b = vec![0u32; (w * h) as usize];
+    b.frame(&mut out_b, w as usize);
+    assert_eq!(b.cache_gen(), before, "niente rigenerato");
+    assert_eq!(out_a, out_b);
+}
