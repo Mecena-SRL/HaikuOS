@@ -42,7 +42,7 @@
 
 ## Prossimi tre passi
 
-1. **x86-64 in modalità lunga:** il kernel è ancora a 32 bit ([x86-boot.md](x86-boot.md)).
+1. **Tastiera e mouse USB:** sui PC con solo USB (MacBook, molti desktop in UEFI) oggi manca l'input; il kernel è x86-64 da tempo.
 2. **Salvataggio su disco:** collegare la configurazione e lo store al file system reale.
 3. **Desktop collegato:** file manager, terminale e impostazioni fatti; restano browser, editor e lettore sul file system della scrivania e il salvataggio dei file.
 

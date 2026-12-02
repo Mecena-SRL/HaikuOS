@@ -14,7 +14,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 
 | Area | Oggi | Stato dell'arte | Prossimo passo |
 |---|---|---|---|
-| Processi separati | No: app e driver vivono nel kernel x86-64, ring 0 | Processi in ring 3 con memoria propria (tutti e tre) | Ring 3 + `memiso` attivo (CR3 per programma) |
+| Processi separati | No: app e driver vivono nel kernel x86-64, ring 0 | Processi in ring 3 con memoria propria (tutti e tre) | Ring 3 con CR3 per programma (`paging::app_space`) |
 | Chiamate di sistema | No | `syscall` con tabella fissa | `syscall`/`sysret` con una porta sola verso il monolite |
 | Interrupt | ✅ Timer APIC a 1000 Hz e `hlt` nel ciclo della scrivania: in QEMU CPU dal 100% al 12–15% (PR #461). Input ancora in polling | APIC/MSI-X, CPU ferma quando non c'è lavoro | IOAPIC per tastiera e mouse, MSI-X per i driver |
 | Multi-core (SMP) | Un solo core | Tutti i core | Avvio degli AP via ACPI MADT, poi `sched` per CPU |
@@ -69,7 +69,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 
 | Area | Oggi | Stato dell'arte | Prossimo passo |
 |---|---|---|---|
-| Isolamento delle app | Prima app di prova isolata dietro la sandbox: ring 3 su x86-64, EL0 su ARM64 (`user.rs`, `docs/app-sandbox.md`); le app della scrivania sono ancora nel kernel | Sandbox per app (macOS, Windows AppContainer, Snap/AppArmor) | Ring 3 + `memiso` |
+| Isolamento delle app | Prima app di prova isolata dietro la sandbox: ring 3 su x86-64, EL0 su ARM64 (`user.rs`, `docs/app-sandbox.md`); le app della scrivania sono ancora nel kernel | Sandbox per app (macOS, Windows AppContainer, Snap/AppArmor) | Ring 3 con spazio proprio per app |
 | Permessi delle app | `caps/` esiste ma non è applicato: le app sono compilate nel kernel, un controllo oggi sarebbe solo di facciata | Permessi per app con richiesta all'utente | Dopo ring 3: manifest di permessi per programma, controllati dal monolite |
 | Accesso | ✅ La schermata di blocco chiede la password (PBKDF2), con attesa crescente dopo gli errori; si imposta in Impostazioni (PR #455). Prima entrava con Invio | Password, biometria | Chiederla al primo avvio della scrivania |
 | Aggiornamenti | ✅ Firmati Ed25519 con chiave fissata a compilazione, niente build vecchie (PR #451). Prima solo SHA-256 | Firmati (tutti e tre) | Generare la chiave di rilascio vera fuori dal repo (`devtools pubkey`) |
@@ -83,7 +83,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 
 Fatto il 2 dicembre 2026: aggiornamenti firmati (#451), password allo sblocco (#455), W^X/NX (#459), APIC e CPU a riposo (#461), browser nella scrivania.
 
-1. Sicurezza strutturale: ring 3 + `memiso` (vero isolamento delle app), poi permessi per programma, avvio verificato.
+1. Sicurezza strutturale: ring 3 con spazio proprio per app (fatto per le app di prova), poi permessi per programma, avvio verificato.
 2. Hardware: IOAPIC, SMP, Intel HDA, xHCI.
 3. App: salvare su disco calendario, contatti e posta; lettore PNG; DNS e TLS per il browser.
 5. Forme: scrivania su ARM64, poi tablet in modalità tocco.

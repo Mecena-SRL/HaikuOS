@@ -1,27 +1,30 @@
 # HaikuOS
 
-Codice del sistema. Documentazione di progetto: [docs/architecture.md](docs/architecture.md).
+Codice del sistema. Documentazione: [docs/architecture.md](docs/architecture.md), stato: [docs/status.md](docs/status.md).
 
 ## Struttura
 
-- `setup/`: logica del primo avvio (nome host, lingua, fuso orario, utente admin, hash password). Senza dipendenze di hardware, testabile sull'host.
-- `kernel/`: kernel x86 a 32 bit, avviato da GRUB via Multiboot2. Oggi esegue solo il primo avvio su seriale COM1.
-- `desk/`: scrivania configurata (compositore, dock, finestre, app). Vedi [docs/desk.md](docs/desk.md).
-- `tools/`: script di build (`make-iso.sh`) e di prova in QEMU (`test-first-boot.py`).
+- `x86/`: kernel x86-64 (`x86/kernel`), loader Multiboot2 e script di avvio e prova in QEMU.
+- `arm64/`: kernel ARM64 (QEMU virt) e avvio UEFI (`arm64/uefi`).
+- `gba/`: Game Boy Advance.
+- `mk/`: monolite, quote, canale dei microkernel, app isolate. `sched/`: core e domini.
+- `desk/`: scrivania (compositore, dock, finestre, app). Vedi [docs/desk.md](docs/desk.md).
+- `setup/`: primo avvio (nome host, lingua, utente, hash password), testabile sull'host.
 
 ## Comandi
 
 ```sh
-cargo test                  # test della logica di setup (host)
-sh tools/make-iso.sh        # crea target/haiku.iso
-python3 tools/test-first-boot.py   # avvia in QEMU e percorre il primo avvio
-sh tools/build-pkgs.sh gba <dir>...   # compila pacchetti (haiku.toml) con hdev, in ordine di dipendenza
+cargo test                       # logica sull'host
+x86/scripts/build.sh             # kernel x86-64 e immagine disco
+x86/scripts/test-qemu.sh         # avvio in QEMU con controllo del seriale
+x86/scripts/mkiso.sh             # ISO avviabile (BIOS e UEFI): x86/build/haikuos.iso
+arm64/scripts/test-qemu.sh       # kernel ARM64 in QEMU virt
+sh tools/build-pkgs.sh gba <dir>...   # pacchetti (haiku.toml) con hdev
 ```
 
-Requisiti: Rust con target `i686-unknown-linux-gnu`, `grub-mkrescue` (con `xorriso`), `qemu-system-i386`.
+Requisiti: Rust con target `x86_64-unknown-none` e `aarch64-unknown-none`, `nasm`, `qemu-system-x86`, `qemu-system-arm`, per la ISO `grub-mkrescue` (con `xorriso`, `mtools`, `grub-efi-amd64-bin`).
 
 ## Note
 
 - La password non viene mai salvata in chiaro: solo PBKDF2-HMAC-SHA256 (600.000 iterazioni) con sale da RDRAND.
-- La configurazione viene stampata su seriale. Il salvataggio su disco non c'è ancora: manca un driver disco e un filesystem.
-- Il kernel è a 32 bit per semplicità di avvio. Il passaggio a x86_64 (modalità lunga) è il prossimo passo.
+- Tutto ciò che non è provato su hardware vero è **da verificare** (vedi [docs/hardware-compatibility.md](docs/hardware-compatibility.md)).

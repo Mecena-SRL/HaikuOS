@@ -54,7 +54,6 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 use haiku_gui::anim::{Budget, FRAME_US};
 use haiku_gui::settings::PREFS_LEN;
-use haiku_gui::render::Canvas;
 
 
 

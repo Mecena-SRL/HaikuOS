@@ -339,11 +339,6 @@ pub fn kick_core() {
     }
 }
 
-/// Giri fatti dall'interrupt dall'avvio.
-pub fn background_polls() -> u32 {
-    BG_POLLS.load(Ordering::Relaxed)
-}
-
 /// Esegue `f` sulla rete in uscita.
 pub fn with_default<R>(f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
     with(uplink()?, f)

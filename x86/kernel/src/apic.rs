@@ -95,7 +95,7 @@ fn reg(base: u64, off: usize) -> *mut u32 {
 /// Attiva l'APIC locale e il timer. Falso se la CPU non ha APIC o la base non è mappata.
 pub fn init() -> bool {
     // CPUID 1, EDX bit 9: APIC presente.
-    if unsafe { core::arch::x86_64::__cpuid(1).edx } & (1 << 9) == 0 {
+    if core::arch::x86_64::__cpuid(1).edx & (1 << 9) == 0 {
         return false;
     }
     let (lo, hi): (u32, u32);
@@ -117,8 +117,8 @@ pub fn init() -> bool {
         outb(0xA1, 0xFF);
         // MSR APIC_BASE: bit 11 = APIC abilitato.
         asm!("wrmsr", in("ecx") 0x1Bu32, in("eax") lo | 1 << 11, in("edx") hi, options(nomem, nostack));
-        crate::idt::set_irq(TIMER_VEC, apic_timer_isr as usize as u64);
-        crate::idt::set_irq(SPURIOUS_VEC, apic_spurious_isr as usize as u64);
+        crate::idt::set_irq(TIMER_VEC, apic_timer_isr as *const () as u64);
+        crate::idt::set_irq(SPURIOUS_VEC, apic_spurious_isr as *const () as u64);
         reg(base, SVR).write_volatile(0x100 | SPURIOUS_VEC as u32);
         reg(base, DIVIDE).write_volatile(0b0011); // divisore 16
         // Calibrazione: conteggio libero per 10 ms misurati con il TSC.
@@ -137,11 +137,6 @@ pub fn init() -> bool {
     BASE.store(base, Ordering::Relaxed);
     ON.store(true, Ordering::Relaxed);
     true
-}
-
-/// Tick del timer (1 ms) dall'attivazione.
-pub fn ticks() -> u64 {
-    APIC_TICKS.load(Ordering::Relaxed)
 }
 
 /// Niente da fare: ferma la CPU fino al prossimo interrupt (≤ 1 ms). Senza APIC gira a vuoto.
