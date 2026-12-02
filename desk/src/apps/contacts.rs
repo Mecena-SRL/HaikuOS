@@ -8,37 +8,36 @@ use crate::paint::Painter;
 use crate::ui::TextField;
 use alloc::string::String;
 use alloc::vec::Vec;
+use haiku_phonecore::contacts::{Book, Contact};
 
 pub struct Contacts {
-    pub list: Vec<(String, String)>,
+    pub book: Book,
     /// Campo attivo: 0 ricerca, 1 nome, 2 numero.
     pub focus: u8,
     pub fields: [TextField; 3],
-    pub sel: Option<usize>,
+    pub sel: Option<u32>,
     hits: Hits,
 }
 
 impl Contacts {
     pub fn new() -> Contacts {
-        Contacts { list: Vec::new(), focus: 1, fields: Default::default(), sel: None, hits: Hits::default() }
+        Contacts { book: Book::new(), focus: 1, fields: Default::default(), sel: None, hits: Hits::default() }
     }
-    /// Aggiunge il contatto dai campi; il numero accetta solo cifre, spazi e +.
+    /// Aggiunge il contatto dai campi (stessa rubrica e stessi controlli del telefono).
     pub fn add(&mut self) -> bool {
-        let name = self.fields[1].text.trim();
-        let num: String = self.fields[2].text.chars().filter(|c| c.is_ascii_digit() || *c == '+' || *c == ' ').collect();
-        if name.is_empty() {
-            return false;
+        let num: String = self.fields[2].text.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
+        let ok = self.book.add(self.fields[1].text.trim(), &[num.as_str()], &[]).is_ok();
+        if ok {
+            self.fields[1].set("");
+            self.fields[2].set("");
         }
-        let c = (String::from(name), String::from(num.trim()));
-        let at = self.list.partition_point(|x| crate::fs::lower(&x.0) < crate::fs::lower(&c.0));
-        self.list.insert(at, c);
-        self.fields[1].set("");
-        self.fields[2].set("");
-        true
+        ok
     }
-    pub fn shown(&self) -> Vec<usize> {
+    pub fn shown(&self) -> Vec<&Contact> {
         let q = crate::fs::lower(&self.fields[0].text);
-        (0..self.list.len()).filter(|&i| q.is_empty() || crate::fs::lower(&self.list[i].0).contains(&q) || self.list[i].1.contains(&q)).collect()
+        let mut v: Vec<&Contact> = self.book.search("");
+        v.retain(|c| q.is_empty() || crate::fs::lower(&c.name).contains(&q) || c.phones.iter().any(|p| p.contains(&q)));
+        v
     }
 }
 
@@ -61,14 +60,14 @@ impl App for Contacts {
         mini::field(p, &th, sr, &self.fields[0].text, "Cerca", self.focus == 0);
         self.hits.area(sr, 10);
         let mut yy = sr.b() + 8;
-        let shown = self.shown();
+        let shown: Vec<(u32, String, String)> = self.shown().iter().map(|c| (c.id, c.name.clone(), c.phones.first().cloned().unwrap_or_default())).collect();
         if shown.is_empty() {
             p.text(r.x + 22, yy + 6, th.fs_small, "Nessun contatto", th.text3);
         }
-        for i in shown {
+        for (id, name, num) in shown {
             let rr = Rect::new(r.x + 12, yy, lw - 12, th.fs * 3);
-            mini::row(p, &th, rr, &self.list[i].0, &self.list[i].1, self.sel == Some(i));
-            self.hits.area(rr, 100 + i as u16);
+            mini::row(p, &th, rr, &name, &num, self.sel == Some(id));
+            self.hits.area(rr, 100 + id as u16);
             yy += rr.h + 2;
             if yy > r.b() {
                 break;
@@ -91,7 +90,7 @@ impl App for Contacts {
                 self.add();
             }
             Some(id @ 10..=12) => self.focus = (id - 10) as u8,
-            Some(id) if id >= 100 => self.sel = Some((id - 100) as usize),
+            Some(id) if id >= 100 => self.sel = Some((id - 100) as u32),
             _ => {}
         }
     }

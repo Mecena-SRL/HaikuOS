@@ -8,7 +8,10 @@ use crate::geom::*;
 use crate::paint::Painter;
 use alloc::format;
 use alloc::string::String;
-use haiku_strumenti::{rotta, sen_cos, Pagina, Strumenti};
+use alloc::vec::Vec;
+use haiku_strumenti::{rotta, sen_cos, Fase, Pagina, Strumenti};
+
+const PAGES: [Pagina; 4] = [Pagina::Posizione, Pagina::Radio, Pagina::Bussola, Pagina::Rete];
 
 pub struct Tools {
     pub st: Strumenti,
@@ -39,8 +42,8 @@ impl App for Tools {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         self.hits.clear();
-        for (i, n) in ["Posizione", "Radio", "Bussola"].iter().enumerate() {
-            let w = (r.w - 24) / 3;
+        for (i, n) in ["Posizione", "Radio", "Bussola", "Rete"].iter().enumerate() {
+            let w = (r.w - 24) / 4;
             self.hits.button(p, &th, Rect::new(r.x + 12 + i as i32 * w, r.y + 10, w - 6, 28), n, i == self.st.pagina as usize, i as u16);
         }
         let (x, mut y) = (r.x + 16, r.y + 56);
@@ -62,6 +65,20 @@ impl App for Tools {
                     }
                     if let Some(s) = f.sats {
                         p.text(x, y, th.fs, &format!("Satelliti {}", s), th.text2);
+                        y += line;
+                    }
+                    // Mappa: traccia scalata (nord in alto), stessa scala sui due assi.
+                    let a = Rect::new(x, y + 4, r.w - 32, r.b() - y - 16);
+                    p.rrect(a, 6, th.field);
+                    let t = self.st.traccia();
+                    let (la, lo): (Vec<i32>, Vec<i32>) = t.iter().cloned().unzip();
+                    let (l0, l1, o0, o1) = (*la.iter().min().unwrap(), *la.iter().max().unwrap(), *lo.iter().min().unwrap(), *lo.iter().max().unwrap());
+                    let span = ((l1 - l0) as i64).max((o1 - o0) as i64).max(1);
+                    let side = (a.w.min(a.h) - 24) as i64;
+                    for (k, &(la, lo)) in t.iter().enumerate() {
+                        let px = a.x + a.w / 2 + ((lo as i64 - (o0 as i64 + o1 as i64) / 2) * side / span) as i32;
+                        let py = a.y + a.h / 2 - ((la as i64 - (l0 as i64 + l1 as i64) / 2) * side / span) as i32;
+                        p.circle(px, py, if k + 1 == t.len() { 6 } else { 2 }, if k + 1 == t.len() { th.red } else { th.text3 });
                     }
                 }
             },
@@ -90,13 +107,24 @@ impl App for Tools {
                     // L'ago punta al nord: -rotta rispetto all'alto.
                     let (s, co) = sen_cos((360 - g as i32) % 360);
                     p.line(c.0, c.1, c.0 + rad * s / 1000, c.1 - rad * co / 1000, 3 << 4, th.red);
+                    p.text(x + 90, y + 6, th.fs, &format!("Inclinazione {} {} mg", self.st.acc[0], self.st.acc[1]), th.text2);
                 }
             },
+            Pagina::Rete => {
+                let n = &self.st.rete;
+                p.text(x, y, th.fs_title, ["Spenta", "Connessione...", "Attiva"][n.fase as usize], if n.fase == Fase::Attiva { th.green } else { th.text });
+                p.text(x, y + line + 8, th.fs, &format!("APN {}", n.apn()), th.text2);
+                for (k, (l, a)) in [("IP", n.ip), ("DNS", n.dns)].into_iter().enumerate() {
+                    if let Some([a, b, c, d]) = a {
+                        p.text(x, y + (k as i32 + 2) * line + 8, th.fs, &format!("{} {}.{}.{}.{}", l, a, b, c, d), th.text2);
+                    }
+                }
+            }
         }
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: crate::input::Mods) {
         if let Some(i) = self.hits.at(x, y) {
-            self.st.pagina = [Pagina::Posizione, Pagina::Radio, Pagina::Bussola][i as usize % 3];
+            self.st.pagina = PAGES[i as usize % 4];
         }
     }
 }

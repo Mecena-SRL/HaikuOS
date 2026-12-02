@@ -31,20 +31,7 @@ pub enum MailError {
     NotFound,
 }
 
-/// Controllo minimo: una sola `@`, parte locale e dominio non vuoti, dominio con `.`.
-pub fn valid_address(addr: &str) -> bool {
-    let mut parts = addr.split('@');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(local), Some(domain), None) => {
-            !local.is_empty()
-                && !domain.is_empty()
-                && domain.contains('.')
-                && !domain.starts_with('.')
-                && !domain.ends_with('.')
-        }
-        _ => false,
-    }
-}
+pub use haiku_phonecore::contacts::valid_address;
 
 #[derive(Debug, Default)]
 pub struct Mailbox {

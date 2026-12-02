@@ -73,5 +73,15 @@ Test: `cd apps/phone && cargo test` (8 test, tutti ok).
 
 ## 7. Vista scrivania
 
-- Posizione, radio e bussola: stessa logica `apps/strumenti`, vista scrivania in `desk/src/apps/tools.rs` (app Strumenti).
-- Da fare: Telefono e Messaggi sulla scrivania (`apps/phone` dipende da `sim`, non `no_std`; serve separare il modello dati), rete e permessi nelle Impostazioni.
+Dati e logica sono in un solo posto, telefono e scrivania cambiano solo il disegno:
+
+| App | Logica condivisa | Telefono | Scrivania |
+|---|---|---|---|
+| Telefono, Messaggi, Rubrica | `apps/phonecore` (`no_std`: `Phone`, `Modem`, `Book`) | `apps/phone` | `desk/src/apps/phone.rs`, `contacts.rs` |
+| Posizione/mappa (traccia GPS), Radio, Bussola, Sensori (inclinazione), Rete (APN, IP, DNS) | `apps/strumenti` | schede in `rpi` | `desk/src/apps/tools.rs` |
+
+- `sim` riusa `phonecore` (`contacts`, `valid_address`). `AtModem` (in `apps/phone/src/at.rs`) collega `Sim7600` a `Modem`.
+- Rete: `Rete` tiene APN (stessa regola di `Sim7600::dati`), fase, IP e DNS; il kernel la riempie da `net::ppp` (`Phase::Open`, `local_ip`, `dns`). Il collegamento al kernel e' da fare.
+- Mappa: solo traccia dei punti, senza tessere (nessuna cartografia offline).
+- Sensori: accelerometro e bussola coperti; il giroscopio non e' ancora mostrato (`sim/src/imu.rs` lo legge).
+- Da fare: il telefono vero usa ancora `SimModem`; rubrica e SMS condivisi tra le finestre della scrivania (oggi ogni app ha la sua copia).
