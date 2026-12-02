@@ -2,4 +2,6 @@
 target = "x86_64-unknown-none"
 
 [target.x86_64-unknown-none]
-rustflags = ["-C", "relocation-model=static"]
+# Il kernel non usa SSE: le librerie di crittografia vanno nella versione software
+# (con le istruzioni vettoriali il compilatore si blocca su questo target).
+rustflags = ["-C", "relocation-model=static", "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "poly1305_force_soft", "--cfg", "chacha20_force_soft", "--cfg", 'curve25519_dalek_backend="serial"']

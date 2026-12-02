@@ -1,6 +1,5 @@
-//! Rete del kernel: client HTTP sopra i socket TCP di `haiku-net` (smoltcp) e download degli
-//! aggiornamenti (crate `haiku-updfetch`). Solo http: https richiede il client TLS nel kernel,
-//! non ancora collegato (vedi docs/rete-architettura.md).
+//! Rete del kernel: client HTTP e HTTPS (`tlsio`) sopra i socket TCP di `haiku-net` (smoltcp),
+//! nomi risolti con il DNS, download degli aggiornamenti (crate `haiku-updfetch`).
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -68,9 +67,6 @@ struct KConnector {
 
 impl Connector for KConnector {
     fn connect(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
-        if tls {
-            return Err(HttpError::Certificate(String::from("TLS nel kernel non ancora collegato")));
-        }
         let ip = resolve(host).ok_or_else(|| HttpError::Transport(format!("nome non risolto: {host}")))?;
         self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
         let local = self.next_port;
@@ -85,6 +81,9 @@ impl Connector for KConnector {
         })
         .ok_or_else(no_net)?
         .map_err(err)?;
+        if tls {
+            return crate::tlsio::wrap(host, n, h);
+        }
         Ok(Box::new(KStream(n, h)))
     }
 }
@@ -143,5 +142,16 @@ pub fn update_test(base: &str) {
             puts(" byte, firma e SHA-256 verificati\n");
         }
         Err(e) => puts(&format!("[avviso] aggiornamento: {:?}\n", e)),
+    }
+}
+
+/// Prova: un server con certificato di una CA non fidata deve essere rifiutato.
+pub fn tls_reject_test(url: &str) {
+    let mut client = Client::new(KConnector { next_port: 60000 });
+    let Ok(u) = web::url::Url::parse(url) else { return };
+    match client.get(&u) {
+        Err(HttpError::Certificate(_)) => puts("[ok] tls: certificato non fidato rifiutato\n"),
+        Err(e) => puts(&format!("[avviso] tls: errore inatteso {e:?}\n")),
+        Ok(_) => puts("[avviso] tls: certificato non fidato ACCETTATO\n"),
     }
 }
