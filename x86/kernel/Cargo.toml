@@ -18,6 +18,7 @@ haiku-engine = { path = "../../engine" }
 haiku-ps2 = { path = "../../ps2" }
 haiku-desk = { path = "../../desk" }
 kintsugi = { path = "../../kintsugi" }
+sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
 haiku-blk = { path = "../../blk" }
 

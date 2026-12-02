@@ -13,6 +13,7 @@ use crate::{ata, rtc, timer};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+use sysapps::vfs::{Vfs, ROOT};
 use alloc::vec::Vec;
 use kintsugi::dev::DevError;
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
@@ -227,4 +228,33 @@ pub fn documents() -> &'static [(&'static str, &'static str)] {
         out.push((Box::leak(e.name.into_boxed_str()), Box::leak(text.into_boxed_str())));
     }
     Box::leak(out.into_boxed_slice())
+}
+
+/// Riporta su Kintsugi la cartella `/disco` del file manager (i documenti di `DOCS`):
+/// scrive i file nuovi o cambiati, rimuove quelli cancellati. Le sottocartelle non si salvano.
+pub fn save_docs<const N: usize>(v: &Vfs<N>) {
+    let Some(d) = v.resolve(ROOT, "/disco") else { return };
+    let s = st();
+    let fs = s.fs;
+    let Some(p) = s.pool.as_mut() else { return };
+    let want: Vec<(String, &'static str)> = v
+        .children(d)
+        .filter(|&id| !v.is_dir(id))
+        .map(|id| (String::from(v.name(id)), v.body(id)))
+        .collect();
+    let _ = p.mkdir_all(fs, DOCS);
+    let Ok(list) = p.readdir(fs, DOCS) else { return };
+    for e in list.iter().filter(|e| e.ftype == kintsugi::FileType::File) {
+        if !want.iter().any(|(w, _)| *w == e.name) {
+            let _ = p.unlink(fs, &format!("{}/{}", DOCS, e.name));
+        }
+    }
+    for (name, body) in &want {
+        let path = format!("{}/{}", DOCS, name);
+        if p.read_file(fs, &path).ok().as_deref() == Some(body.as_bytes()) {
+            continue;
+        }
+        let _ = p.write_file(fs, &path, body.as_bytes());
+    }
+    let _ = p.sync();
 }
