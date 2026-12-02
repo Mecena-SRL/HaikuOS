@@ -25,6 +25,12 @@ pub enum AppIcon {
     Studio,
     Logo,
     Video,
+    /// Telefono (cornetta su verde).
+    Phone,
+    /// Messaggi (bolla su blu).
+    Messages,
+    /// Rubrica (persona su viola).
+    Contacts,
     // Tipi di file
     Folder,
     FolderSys,
@@ -275,6 +281,23 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                         circ(&mut p, r, 26 + i * 16, 48 + j * 15, 6, c);
                     }
                 }
+            }
+            AppIcon::Phone => {
+                let r = plate(&mut p, n, 0x5BE38A, 0x1F9D55);
+                shape(&mut p, r, &[Seg::M(28.0, 20.0), Seg::L(40.0, 20.0), Seg::L(46.0, 36.0), Seg::L(38.0, 42.0), Seg::L(44.0, 56.0), Seg::L(58.0, 70.0), Seg::L(64.0, 62.0), Seg::L(80.0, 70.0), Seg::L(80.0, 82.0), Seg::L(70.0, 88.0), Seg::L(48.0, 84.0), Seg::L(26.0, 62.0), Seg::L(20.0, 38.0), Seg::Z], white);
+            }
+            AppIcon::Messages => {
+                let r = plate(&mut p, n, 0x5AA9FF, 0x1F6FE5);
+                rr(&mut p, r, 18, 24, 64, 46, 14, white);
+                shape(&mut p, r, &[Seg::M(30.0, 66.0), Seg::L(30.0, 82.0), Seg::L(48.0, 66.0), Seg::Z], white);
+                circ(&mut p, r, 34, 47, 5, rgb(0x1F6FE5));
+                circ(&mut p, r, 50, 47, 5, rgb(0x1F6FE5));
+                circ(&mut p, r, 66, 47, 5, rgb(0x1F6FE5));
+            }
+            AppIcon::Contacts => {
+                let r = plate(&mut p, n, 0xB59CFF, 0x7A4BDB);
+                circ(&mut p, r, 50, 38, 14, white);
+                rr(&mut p, r, 26, 58, 48, 28, 14, white);
             }
             AppIcon::Editor => {
                 let r = plate(&mut p, n, 0xFFFFFF, 0xE4E4E9);
@@ -772,4 +795,42 @@ fn render_sym(s: Sym, n: i32) -> Mask {
 
 fn b_px_mut<'a, 'b>(p: &'a mut Painter<'b>) -> &'a mut [u32] {
     &mut *p.buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icone_telefono_messaggi_rubrica_disegnate() {
+        let mut icons = Icons::new();
+        for ic in [AppIcon::Phone, AppIcon::Messages, AppIcon::Contacts] {
+            let b = icons.app(ic, 128);
+            assert!(b.px.iter().any(|&p| p >> 24 != 0), "{ic:?} vuota");
+        }
+    }
+
+    #[test]
+    fn dump_icone_temp() {
+        let mut icons = Icons::new();
+        let mut out = alloc::string::String::from("P6\n384 128\n255\n");
+        let mut rows = [[0u8; 3]; 384 * 128];
+        for (k, ic) in [AppIcon::Phone, AppIcon::Messages, AppIcon::Contacts].iter().enumerate() {
+            let b = icons.app(*ic, 128);
+            for y in 0..128usize {
+                for x in 0..128usize {
+                    let p = b.px[y * 128 + x];
+                    let a = (p >> 24) as u32;
+                    let c = [(p >> 16) as u32 & 255, (p >> 8) as u32 & 255, p as u32 & 255];
+                    let bg = 0x1b1f2au32;
+                    let bgc = [(bg >> 16) & 255, (bg >> 8) & 255, bg & 255];
+                    let px = [0, 1, 2].map(|i| ((c[i] * a + bgc[i] * (255 - a)) / 255) as u8);
+                    rows[y * 384 + k * 128 + x] = px;
+                }
+            }
+        }
+        let mut bytes = out.into_bytes();
+        for r in rows.iter() { bytes.extend_from_slice(r); }
+        std::fs::write("/tmp/claude/icone.ppm", bytes).unwrap();
+    }
 }
