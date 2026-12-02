@@ -1,0 +1,472 @@
+//! Controller USB xHCI: anelli, eventi, comandi, indirizzo e richieste di controllo di un
+//! dispositivo. Polling senza interrupt. Lo usano la rete USB (`usbnet.rs`) e tastiera e mouse
+//! (`usbhid.rs`): un controller ha un solo padrone, gli altri lo saltano (`claim`).
+use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{fence, AtomicU64, Ordering};
+
+use crate::blkdev::{mapped, wait_until, Dma};
+use crate::pci;
+
+// Memoria del controller (32 KB).
+const DCBAA: usize = 0x0000;
+const ERST: usize = 0x0800;
+const CMD_RING: usize = 0x1000;
+const EVT_RING: usize = 0x2000;
+const IN_CTX: usize = 0x3000;
+const CTRL_BUF: usize = 0x4000;
+// Memoria di un dispositivo (16 KB): contesto d'uscita, buffer, EP0 e due anelli di endpoint.
+pub const DEV_BUF: usize = 0x0800;
+const EP0_RING: usize = 0x1000;
+pub const EP_RING: [usize; 2] = [0x2000, 0x3000];
+
+/// 255 TRB utili per anello (l'ultimo è il collegamento).
+pub const RING: usize = 256;
+
+pub const TRB_NORMAL: u32 = 1;
+const TRB_SETUP: u32 = 2;
+const TRB_DATA: u32 = 3;
+const TRB_STATUS: u32 = 4;
+const TRB_LINK: u32 = 6;
+const TRB_ENABLE_SLOT: u32 = 9;
+const TRB_DISABLE_SLOT: u32 = 10;
+const TRB_ADDRESS: u32 = 11;
+const TRB_CONFIGURE: u32 = 12;
+const TRB_EVALUATE: u32 = 13;
+pub const EVT_TRANSFER: u32 = 32;
+const EVT_COMMAND: u32 = 33;
+
+pub const IOC: u32 = 1 << 5;
+const IDT: u32 = 1 << 6;
+pub const ISP: u32 = 1 << 2;
+
+/// Un anello di TRB scritto dal driver (comandi o trasferimenti), con il bit di ciclo.
+pub struct Ring {
+    base: usize,
+    next: usize,
+    cycle: u32,
+}
+
+impl Ring {
+    pub fn new(base: usize) -> Ring {
+        // Collegamento in fondo che torna all'inizio e inverte il ciclo.
+        let link = base + (RING - 1) * 16;
+        unsafe {
+            write_volatile(link as *mut u64, base as u64);
+            write_volatile((link + 8) as *mut u32, 0);
+            write_volatile((link + 12) as *mut u32, TRB_LINK << 10 | 1 << 1);
+        }
+        Ring { base, next: 0, cycle: 1 }
+    }
+
+    /// Accoda un TRB; ritorna il suo indirizzo fisico.
+    pub fn push(&mut self, param: u64, status: u32, control: u32) -> u64 {
+        let at = self.base + self.next * 16;
+        unsafe {
+            write_volatile(at as *mut u64, param);
+            write_volatile((at + 8) as *mut u32, status);
+            fence(Ordering::SeqCst);
+            write_volatile((at + 12) as *mut u32, control | self.cycle);
+        }
+        self.next += 1;
+        if self.next == RING - 1 {
+            let link = self.base + (RING - 1) * 16;
+            unsafe {
+                let c = read_volatile((link + 12) as *const u32);
+                write_volatile((link + 12) as *mut u32, (c & !1) | self.cycle);
+            }
+            self.next = 0;
+            self.cycle ^= 1;
+        }
+        at as u64
+    }
+
+    pub fn base(&self) -> usize {
+        self.base
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Event {
+    pub param: u64,
+    pub status: u32,
+    pub control: u32,
+}
+
+impl Event {
+    pub fn kind(&self) -> u32 {
+        (self.control >> 10) & 0x3F
+    }
+    pub fn code(&self) -> u32 {
+        self.status >> 24
+    }
+    pub fn slot(&self) -> u8 {
+        (self.control >> 24) as u8
+    }
+    pub fn ep(&self) -> u32 {
+        (self.control >> 16) & 0x1F
+    }
+}
+
+/// Un dispositivo con indirizzo: slot, memoria propria, EP0.
+pub struct Dev {
+    pub slot: u8,
+    pub mem: Dma,
+    ep0: Ring,
+}
+
+impl Dev {
+    pub fn at(&self, off: usize) -> usize {
+        self.mem.phys as usize + off
+    }
+}
+
+/// Basi dei controller già presi (0 = libero).
+static CLAIMED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+pub struct Hc {
+    base: u64,
+    op: usize,
+    rt: usize,
+    db: usize,
+    mem: Dma,
+    _scratch: Option<(Dma, Dma)>,
+    ctx: usize,
+    evt_next: usize,
+    evt_cycle: u32,
+    cmd: Ring,
+    pub ports: usize,
+}
+
+impl Hc {
+    fn at(&self, off: usize) -> usize {
+        self.mem.phys as usize + off
+    }
+    fn opr(&self, o: usize) -> u32 {
+        unsafe { read_volatile((self.op + o) as *const u32) }
+    }
+    fn opw(&self, o: usize, v: u32) {
+        unsafe { write_volatile((self.op + o) as *mut u32, v) }
+    }
+    fn opw64(&self, o: usize, v: u64) {
+        self.opw(o, v as u32);
+        self.opw(o + 4, (v >> 32) as u32);
+    }
+    pub fn ring_db(&self, slot: u8, target: u32) {
+        fence(Ordering::SeqCst);
+        unsafe { write_volatile((self.db + 4 * slot as usize) as *mut u32, target) }
+    }
+
+    /// Controller xHCI liberi, in ordine PCI: `f` ne riceve la base MMIO.
+    pub fn each(mut f: impl FnMut(u64) -> bool) {
+        let mut list = [None; 8];
+        let mut n = 0;
+        pci::scan(|d| {
+            if d.class == 0x0C && d.sub == 0x03 && d.prog_if == 0x30 && n < list.len() {
+                list[n] = Some(d);
+                n += 1;
+            }
+        });
+        for d in list.into_iter().flatten() {
+            let lo = pci::read(d.bus, d.dev, d.func, 0x10);
+            if lo & 1 != 0 {
+                continue;
+            }
+            let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, 0x14) } else { 0 };
+            let base = (hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64;
+            if base == 0 || !mapped(base, 0x1_0000) || CLAIMED.iter().any(|c| c.load(Ordering::Relaxed) == base) {
+                continue;
+            }
+            // Memoria e bus master.
+            pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
+            if f(base) {
+                return;
+            }
+        }
+    }
+
+    /// Prende il controller a `base`: lo toglie al firmware, lo reimposta e lo avvia.
+    pub fn init(base: u64) -> Option<Hc> {
+        let b = base as usize;
+        let cap = |o: usize| unsafe { read_volatile((b + o) as *const u32) };
+        let (caplen, hcs1, hcs2, hcc1) = (cap(0) & 0xFF, cap(0x04), cap(0x08), cap(0x10));
+        legacy_handoff(b, hcc1);
+        let mem = Dma::new(3)?;
+        let mut u = Hc {
+            base,
+            op: b + caplen as usize,
+            rt: b + (cap(0x18) & !0x1F) as usize,
+            db: b + (cap(0x14) & !0x3) as usize,
+            ctx: if hcc1 & 1 << 2 != 0 { 64 } else { 32 },
+            cmd: Ring::new(mem.phys as usize + CMD_RING),
+            mem,
+            _scratch: None,
+            evt_next: 0,
+            evt_cycle: 1,
+            ports: (hcs1 >> 24) as usize,
+        };
+        // Ferma e reimposta il controller.
+        u.opw(0, u.opr(0) & !1);
+        if !wait_until(100_000, || u.opr(4) & 1 != 0) {
+            return None;
+        }
+        u.opw(0, 1 << 1);
+        if !wait_until(500_000, || u.opr(0) & 1 << 1 == 0 && u.opr(4) & 1 << 11 == 0) {
+            return None;
+        }
+        u.opw(0x38, (hcs1 & 0xFF).min(8));
+        // Pagine di appoggio chieste dal controller (scratchpad).
+        let n_scratch = ((hcs2 >> 27) & 0x1F | ((hcs2 >> 21) & 0x1F) << 5) as usize;
+        if n_scratch > 0 {
+            if n_scratch > 64 {
+                return None;
+            }
+            let arr = Dma::new(0)?;
+            let pages = Dma::new(6)?;
+            for i in 0..n_scratch {
+                unsafe { write_volatile((arr.phys as usize + 8 * i) as *mut u64, pages.phys + 4096 * i as u64) };
+            }
+            unsafe { write_volatile(u.at(DCBAA) as *mut u64, arr.phys) };
+            u._scratch = Some((arr, pages));
+        }
+        u.opw64(0x30, u.at(DCBAA) as u64);
+        u.opw64(0x18, u.at(CMD_RING) as u64 | 1);
+        // Anello degli eventi: un segmento.
+        unsafe {
+            write_volatile(u.at(ERST) as *mut u64, u.at(EVT_RING) as u64);
+            write_volatile((u.at(ERST) + 8) as *mut u32, RING as u32);
+            write_volatile((u.rt + 0x28) as *mut u32, 1);
+            write_volatile((u.rt + 0x38) as *mut u32, u.at(EVT_RING) as u32);
+            write_volatile((u.rt + 0x3C) as *mut u32, (u.at(EVT_RING) as u64 >> 32) as u32);
+            write_volatile((u.rt + 0x30) as *mut u32, u.at(ERST) as u32);
+            write_volatile((u.rt + 0x34) as *mut u32, (u.at(ERST) as u64 >> 32) as u32);
+            write_volatile((u.rt + 0x20) as *mut u32, 0);
+        }
+        u.opw(0, 1);
+        if !wait_until(100_000, || u.opr(4) & 1 == 0) {
+            return None;
+        }
+        let slot = CLAIMED.iter().find(|c| c.compare_exchange(0, base, Ordering::SeqCst, Ordering::SeqCst).is_ok());
+        slot.map(|_| u)
+    }
+
+    /// Prossimo evento, se c'è.
+    pub fn event(&mut self) -> Option<Event> {
+        let at = self.at(EVT_RING) + self.evt_next * 16;
+        let control = unsafe { read_volatile((at + 12) as *const u32) };
+        if control & 1 != self.evt_cycle {
+            return None;
+        }
+        fence(Ordering::SeqCst);
+        let e = unsafe { Event { param: read_volatile(at as *const u64), status: read_volatile((at + 8) as *const u32), control } };
+        self.evt_next += 1;
+        if self.evt_next == RING {
+            self.evt_next = 0;
+            self.evt_cycle ^= 1;
+        }
+        let erdp = (self.at(EVT_RING) + self.evt_next * 16) as u64 | 1 << 3;
+        unsafe {
+            write_volatile((self.rt + 0x38) as *mut u32, erdp as u32);
+            write_volatile((self.rt + 0x3C) as *mut u32, (erdp >> 32) as u32);
+        }
+        Some(e)
+    }
+
+    /// Aspetta un evento che soddisfa `ok`; gli altri si scartano (solo durante la configurazione).
+    fn wait(&mut self, us: u64, ok: impl Fn(&Event) -> bool) -> Option<Event> {
+        let end = crate::timer::now_us() + us;
+        loop {
+            match self.event() {
+                Some(e) if ok(&e) => return Some(e),
+                Some(_) => continue,
+                None if crate::timer::now_us() > end => return None,
+                None => core::hint::spin_loop(),
+            }
+        }
+    }
+
+    fn command(&mut self, param: u64, control: u32) -> Option<Event> {
+        self.cmd.push(param, 0, control);
+        self.ring_db(0, 0);
+        let e = self.wait(500_000, |e| e.kind() == EVT_COMMAND)?;
+        (e.code() == 1).then_some(e)
+    }
+
+    /// Richiesta di controllo su EP0 di `d`. `len` byte di dati (IN se `rt & 0x80`) nel buffer di
+    /// controllo (`ctrl_buf`). Byte trasferiti.
+    pub fn control(&mut self, d: &mut Dev, rt: u8, req: u8, value: u16, index: u16, len: u16) -> Option<usize> {
+        let setup = rt as u64 | (req as u64) << 8 | (value as u64) << 16 | (index as u64) << 32 | (len as u64) << 48;
+        let input = rt & 0x80 != 0;
+        let trt = if len == 0 { 0 } else if input { 3 } else { 2 };
+        d.ep0.push(setup, 8, TRB_SETUP << 10 | IDT | trt << 16);
+        if len > 0 {
+            d.ep0.push(self.at(CTRL_BUF) as u64, len as u32, TRB_DATA << 10 | (input as u32) << 16 | ISP);
+        }
+        let dir = if len > 0 && input { 0 } else { 1 };
+        let status = d.ep0.push(0, 0, TRB_STATUS << 10 | dir << 16 | IOC);
+        self.ring_db(d.slot, 1);
+        // Con ISP il dato corto genera un evento a parte: si aspetta quello dello stato.
+        let slot = d.slot;
+        let mut got = len as usize;
+        loop {
+            let e = self.wait(500_000, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == 1)?;
+            match e.code() {
+                1 if e.param == status => return Some(got),
+                1 => {}
+                13 => got = (len as usize).saturating_sub((e.status & 0xFF_FFFF) as usize),
+                _ => return None,
+            }
+        }
+    }
+
+    pub fn ctrl_buf(&self, n: usize) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(self.at(CTRL_BUF) as *const u8, n.min(4096)) }
+    }
+
+    /// Scrive un contesto (8 dword) nel contesto di ingresso, all'indice `i` (0 = controllo).
+    fn in_ctx(&self, i: usize, dw: [u32; 8]) {
+        let at = self.at(IN_CTX) + i * self.ctx;
+        for (k, v) in dw.iter().enumerate() {
+            unsafe { write_volatile((at + 4 * k) as *mut u32, *v) };
+        }
+    }
+
+    fn clear_in_ctx(&self) {
+        unsafe { core::ptr::write_bytes(self.at(IN_CTX) as *mut u8, 0, 33 * self.ctx) };
+    }
+
+    /// Porta `p` (da 1): reset, slot, indirizzo, pacchetto massimo di EP0 dal dispositivo.
+    pub fn address(&mut self, p: usize) -> Option<Dev> {
+        let at = 0x400 + 0x10 * (p - 1);
+        // Bit che si azzerano scrivendo 1 (PED compreso): non riscriverli per sbaglio.
+        const RW1C: u32 = 0x00FE_0002;
+        let sc = self.opr(at);
+        if sc & 1 == 0 {
+            return None;
+        }
+        if sc & 2 == 0 {
+            self.opw(at, (sc & !RW1C) | 1 << 4);
+            if !wait_until(500_000, || self.opr(at) & 1 << 21 != 0) {
+                return None;
+            }
+        }
+        let sc = self.opr(at);
+        self.opw(at, (sc & !RW1C) | 0x00FE_0000);
+        if sc & 2 == 0 {
+            return None;
+        }
+        let speed = (sc >> 10) & 0xF;
+        let e = self.command(0, TRB_ENABLE_SLOT << 10)?;
+        let mem = Dma::new(2)?;
+        let mut d = Dev { slot: e.slot(), ep0: Ring::new(mem.phys as usize + EP0_RING), mem };
+        unsafe { write_volatile((self.at(DCBAA) + 8 * d.slot as usize) as *mut u64, d.mem.phys) };
+        let mps0 = match speed {
+            2 => 8,
+            4.. => 512,
+            _ => 64,
+        };
+        self.clear_in_ctx();
+        self.in_ctx(0, [0, 0b11, 0, 0, 0, 0, 0, 0]);
+        self.in_ctx(1, [speed << 20 | 1 << 27, (p as u32) << 16, 0, 0, 0, 0, 0, 0]);
+        let deq = d.at(EP0_RING) as u64 | 1;
+        self.in_ctx(2, [0, 3 << 1 | 4 << 3 | mps0 << 16, deq as u32, (deq >> 32) as u32, 8, 0, 0, 0]);
+        if self.command(self.at(IN_CTX) as u64, TRB_ADDRESS << 10 | (d.slot as u32) << 24).is_none() {
+            self.disable(d);
+            return None;
+        }
+        // Full speed: molte tastiere hanno EP0 da 8 byte, non 64. Si legge e si corregge.
+        if speed == 1 {
+            let real = match self.control(&mut d, 0x80, 6, 0x0100, 0, 8) {
+                Some(8) => self.ctrl_buf(8)[7] as u32,
+                _ => {
+                    self.disable(d);
+                    return None;
+                }
+            };
+            if real != mps0 && matches!(real, 8 | 16 | 32) {
+                self.clear_in_ctx();
+                self.in_ctx(0, [0, 0b10, 0, 0, 0, 0, 0, 0]);
+                self.in_ctx(2, [0, 3 << 1 | 4 << 3 | real << 16, deq as u32, (deq >> 32) as u32, 8, 0, 0, 0]);
+                if self.command(self.at(IN_CTX) as u64, TRB_EVALUATE << 10 | (d.slot as u32) << 24).is_none() {
+                    self.disable(d);
+                    return None;
+                }
+            }
+        }
+        Some(d)
+    }
+
+    /// Libera lo slot del dispositivo (non lo si usa): il controller non scrive più nella sua memoria.
+    pub fn disable(&mut self, d: Dev) {
+        let _ = self.command(0, TRB_DISABLE_SLOT << 10 | (d.slot as u32) << 24);
+        unsafe { write_volatile((self.at(DCBAA) + 8 * d.slot as usize) as *mut u64, 0) };
+    }
+
+    /// Configurazione `n` intera (descrittori). `None` se non arriva.
+    pub fn config_desc(&mut self, d: &mut Dev, n: u8) -> Option<usize> {
+        self.control(d, 0x80, 6, 0x0200 | n as u16, 0, 9)?;
+        let total = u16::from_le_bytes([self.ctrl_buf(4)[2], self.ctrl_buf(4)[3]]).clamp(9, 1024);
+        self.control(d, 0x80, 6, 0x0200 | n as u16, 0, total).map(|got| got.min(total as usize))
+    }
+
+    /// Attiva gli endpoint `eps` = (indirizzo, tipo xHCI, pacchetto max, intervallo, anello) e la
+    /// configurazione `config`. Tipi: 2 bulk OUT, 6 bulk IN, 7 interrupt IN.
+    pub fn configure(&mut self, d: &mut Dev, config: u8, eps: &[(u8, u32, u32, u32, u64)]) -> bool {
+        let dci = |addr: u8| 2 * (addr & 0xF) as u32 + (addr >> 7) as u32;
+        self.clear_in_ctx();
+        let add = eps.iter().fold(1u32, |m, e| m | 1 << dci(e.0));
+        let last = eps.iter().map(|e| dci(e.0)).max().unwrap_or(1);
+        self.in_ctx(0, [0, add, 0, 0, 0, 0, 0, 0]);
+        // Slot: copia dal contesto di uscita, con più voci.
+        let slot0 = unsafe { read_volatile(d.at(0) as *const u32) };
+        let slot1 = unsafe { read_volatile((d.at(0) + 4) as *const u32) };
+        self.in_ctx(1, [(slot0 & !(0x1F << 27)) | last << 27, slot1, 0, 0, 0, 0, 0, 0]);
+        for &(addr, kind, mps, interval, ring) in eps {
+            let avg = if kind == 7 { 8 | mps << 16 } else { 1024 };
+            let deq = ring | 1;
+            self.in_ctx(1 + dci(addr) as usize, [interval << 16, 3 << 1 | kind << 3 | mps << 16, deq as u32, (deq >> 32) as u32, avg, 0, 0, 0]);
+        }
+        self.command(self.at(IN_CTX) as u64, TRB_CONFIGURE << 10 | (d.slot as u32) << 24).is_some()
+            && self.control(d, 0x00, 9, config as u16, 0, 0).is_some()
+    }
+}
+
+impl Drop for Hc {
+    /// Controller fermo prima di liberare la sua memoria: niente DMA in pagine riusate.
+    fn drop(&mut self) {
+        self.opw(0, self.opr(0) & !1);
+        wait_until(100_000, || self.opr(4) & 1 != 0);
+        if let Some(c) = CLAIMED.iter().find(|c| c.load(Ordering::Relaxed) == self.base) {
+            c.store(0, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Il firmware usa il controller per la tastiera del BIOS (USB legacy): lo si chiede (bit OS) e si
+/// spengono i suoi SMI. Senza, sui PC veri il firmware continua a scrivere nei registri.
+fn legacy_handoff(b: usize, hcc1: u32) {
+    let mut off = ((hcc1 >> 16) as usize) << 2;
+    while off != 0 {
+        let at = b + off;
+        let v = unsafe { read_volatile(at as *const u32) };
+        if v & 0xFF == 1 {
+            unsafe { write_volatile(at as *mut u32, v | 1 << 24) };
+            wait_until(1_000_000, || unsafe { read_volatile(at as *const u32) } & 1 << 16 == 0);
+            // SMI spenti, eventi già segnalati azzerati (scrivendo 1).
+            unsafe { write_volatile((at + 4) as *mut u32, 0xE000_0000) };
+            return;
+        }
+        let next = ((v >> 8) & 0xFF) as usize;
+        off = if next == 0 { 0 } else { off + (next << 2) };
+    }
+}
+
+/// Intervallo xHCI (esponente, unità 125 µs) da `bInterval` del descrittore.
+pub fn interval(speed_hs: bool, b_interval: u8) -> u32 {
+    if speed_hs {
+        (b_interval.clamp(1, 16) - 1) as u32
+    } else {
+        // Full/low speed: millisecondi → 125 µs, poi log2.
+        let units = (b_interval.max(1) as u32) * 8;
+        (31 - units.leading_zeros()).clamp(3, 10)
+    }
+}

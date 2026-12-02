@@ -39,6 +39,8 @@ mod hotspot;
 mod rng;
 mod vpn;
 mod usbnet;
+mod usbhid;
+mod xhci;
 mod tlsio;
 mod netio;
 mod paging;

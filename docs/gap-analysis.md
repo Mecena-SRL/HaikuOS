@@ -28,7 +28,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 | CPU | 1 core; ✅ riposo con `hlt` | Tutti i core, stati C/P | SMP, poi stati P |
 | GPU | virtio-gpu 2D/3D (solo QEMU) e framebuffer | Driver Intel/AMD/NVIDIA, Vulkan/Metal/DirectX | Intel integrata (documentazione pubblica), **da verificare** |
 | Audio | AC97 (solo emulatori e PC vecchi) | Intel HDA, USB Audio, Bluetooth | Driver Intel HDA (PCI 0x0403, già riconosciuto) |
-| USB | Solo strutture xHCI e parser HID, nessun driver | xHCI, tastiere, chiavette, telefoni | Driver xHCI con tastiera e mouse HID |
+| USB | ✅ xHCI comune (`xhci.rs`): tastiere e mouse HID boot (`usbhid.rs`), rete CDC-ECM. Niente hub, un controller ha un solo padrone | xHCI, hub, chiavette, telefoni | Hub USB, archiviazione di massa |
 | Dischi | ATA, AHCI, NVMe | Uguale | Prove su SATA/NVMe reali |
 | Rete cablata | e1000, virtio-net, DHCP, NAT, WireGuard | Uguale e altro | Driver Realtek/Intel moderni, **da verificare** |
 | Wi-Fi, Bluetooth | No | Sì | Un chip con firmware libero redistribuibile, **da verificare** |

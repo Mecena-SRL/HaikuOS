@@ -81,6 +81,7 @@ pub fn run(f: &Fb) -> ! {
     let wheel = init_ps2();
     let mut dec = Ps2::new();
     dec.wheel = wheel;
+    crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     let mut d = Desk::new(f.w, f.h, scale);
     d.set_wall_gen(Some(crate::vgpu::wallpaper));
@@ -103,12 +104,8 @@ pub fn run(f: &Fb) -> ! {
     loop {
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
-            let st = unsafe { inb(STATUS) };
-            if st & 1 == 0 {
-                break;
-            }
-            let b = unsafe { inb(DATA) };
-            if st & 0x20 != 0 {
+            let Some((b, mouse)) = crate::input::byte() else { break };
+            if mouse {
                 let mut out = [None; 3];
                 dec.mouse(b, &mut out);
                 for e in out.into_iter().flatten() {
@@ -359,13 +356,9 @@ fn to_input(e: Event, left: &mut bool) -> Option<crate::input::Input> {
 /// Legge gli eventi PS/2 in attesa e li passa a `f` già tradotti; `f` ritorna vero per chiudere.
 fn pump(dec: &mut Ps2, left: &mut bool, f: &mut dyn FnMut(crate::input::Input) -> bool) -> bool {
     for _ in 0..64 {
-        let s = unsafe { inb(STATUS) };
-        if s & 1 == 0 {
-            break;
-        }
-        let b = unsafe { inb(DATA) };
+        let Some((b, mouse)) = crate::input::byte() else { break };
         let mut evs: [Option<Event>; 3] = [None; 3];
-        if s & 0x20 != 0 {
+        if mouse {
             dec.mouse(b, &mut evs);
         } else {
             evs[0] = dec.key(b);
