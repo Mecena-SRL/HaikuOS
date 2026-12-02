@@ -9,6 +9,7 @@ use core::ops::{Deref, DerefMut};
 pub mod bus;
 pub mod ledger;
 pub mod proto;
+pub mod chan;
 pub mod ring;
 pub mod sandbox;
 pub mod userland;

@@ -46,6 +46,9 @@ Regole di flusso:
 | GPU simulata dietro il canale | `mk/tests/bus_gpu.rs` | 3 test host |
 | Coda SPSC in memoria condivisa + campanello (`Link` = `down` + `up`) | `mk/src/ring.rs` | 2 test host (uno a due thread) |
 | Guasti: watchdog, riavvio con limite, poi stop; messaggio `[0xFF, ep, motivo, riavvii]` | `mk/src/supervisor.rs` | 2 test host |
+| Canale verso un driver: buffer con proprietario (controllo DMA software), messaggi da 12 byte, guasto → riavvio/stop | `mk/src/chan.rs` | 3 test host |
+| Rete dietro il canale: virtio-net, e1000, usb-net (`MkPort`) | `x86/kernel/src/nic.rs` | DHCP verde in QEMU |
+| GPU dietro il canale: flush e attesa (`GpuDev`) | `x86/kernel/src/vgpu.rs` | QEMU virtio-gpu |
 | Prova del canale all'avvio (code, guasti, watchdog, isolamento) | `mk/src/selftest.rs` | verde in QEMU x86-64 e ARM64 |
 | Monolite simulato: registro, quote, allowlist messaggi | `sim/src/lib.rs` (`Monolith`) | fatto, testato in simulatore |
 | Coordinatore GPU (fusion): messaggi `ToDevice`/`FromDevice`, fence, furto di lavoro | `fusion/` | fatto, simulato (3 GPU + 1 CPU finte) |
@@ -74,7 +77,7 @@ Regole di flusso:
 ## 6. Prossimi passi
 
 1. ~~Collegare un driver GPU simulato al monolite con il canale.~~ Fatto in `mk/tests/bus_gpu.rs` (3 test host): richieste monolite→GPU, risultati GPU→monolite, GPU fermo, rete senza regola verso la GPU. Il payload è 12 byte (id + op), non ancora `ToDevice`/`FromDevice` di `fusion/`.
-2. Spostare la rete dietro un driver separato (scheda → canale → stack), senza cambiare `smoltcp`.
+2. ~~Spostare la rete dietro il canale.~~ Fatto: scheda → `chan` → stack, `smoltcp` invariato. Studio GPU: [gpu-nvdriver-studio.md](gpu-nvdriver-studio.md).
 3. Ring 3 e memoria separata per una app di prova (dipende dal lavoro su APIC/W^X).
 4. ~~Definire il layer di app con il set minimo di messaggi.~~ Quote e permessi fatti in `mk/src/sandbox.rs` (10 test host); file, disegno, rete e audio da aggiungere.
 
