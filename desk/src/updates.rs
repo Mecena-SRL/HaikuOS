@@ -1,23 +1,39 @@
-//! Aggiornamenti di sistema: stato, controllo, installazione e comandi via WhatsApp.
-//! Le operazioni reali passano dal trait `Source` (rete o disco). Finché non c'è una sorgente
-//! collegata, lo stato è `Unconfigured`: nessuna API esterna viene simulata.
-//! Il monolite non decide nulla qui: l'autorizzazione è solo una lista fissa di mittenti.
+//! Aggiornamenti di sistema da GitHub, con installazione atomica a due slot (A/B).
+//! La build nuova viene scritta nello slot inattivo e verificata (SHA-256 nel manifest,
+//! controllo fatto dalla `Source`). Solo se è intera si cambia lo slot di avvio, con una
+//! sola scrittura atomica del puntatore. Se qualcosa fallisce, resta lo slot attuale.
+//! Senza una `Source` collegata lo stato è `Unconfigured`: nessuna rete viene simulata.
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::vec::Vec;
 
 /// Build di questo sistema (da verificare: schema di numerazione delle build).
 pub const BUILD: u32 = 1;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Numero massimo di mittenti WhatsApp autorizzati (limite fisso).
-pub const MAX_SENDERS: usize = 4;
 
-/// Sorgente degli aggiornamenti. Implementata dal sistema reale quando esisterà.
+/// Slot di avvio. Il sistema parte sempre dallo slot indicato dal puntatore.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Slot {
+    A,
+    B,
+}
+
+impl Slot {
+    pub fn other(self) -> Slot {
+        match self {
+            Slot::A => Slot::B,
+            Slot::B => Slot::A,
+        }
+    }
+}
+
+/// Sorgente degli aggiornamenti (GitHub Releases, da collegare).
 pub trait Source {
-    /// Build più recente disponibile; `None` se la sorgente non risponde.
+    /// Build più recente nel manifest; `None` se la sorgente non risponde.
     fn latest(&mut self) -> Option<u32>;
-    /// Installa la build indicata; `true` se riuscito.
-    fn install(&mut self, build: u32) -> bool;
+    /// Scarica la build nello slot `into` e ne verifica il digest. `true` solo se intera.
+    fn stage(&mut self, build: u32, into: Slot) -> bool;
+    /// Scrive il puntatore di avvio in modo atomico (un solo rename). `true` se riuscito.
+    fn set_boot(&mut self, slot: Slot) -> bool;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -25,38 +41,21 @@ pub enum Status {
     Idle,
     UpToDate,
     Available(u32),
-    /// Installato: serve un riavvio.
+    /// Nuova build pronta nello slot inattivo: serve un riavvio.
     Reboot,
     Failed,
     /// Nessuna sorgente collegata.
     Unconfigured,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Cmd {
-    Status,
-    Check,
-    Install,
-}
-
-/// Riconosce un comando in italiano: "stato", "controlla", "installa".
-pub fn parse(msg: &str) -> Option<Cmd> {
-    match msg.trim().to_lowercase().as_str() {
-        "stato" => Some(Cmd::Status),
-        "controlla" => Some(Cmd::Check),
-        "installa" => Some(Cmd::Install),
-        _ => None,
-    }
-}
-
-/// Testo di stato per l'utente (pannello e risposte WhatsApp).
+/// Testo di stato per l'utente.
 pub fn describe(s: Status) -> String {
     match s {
         Status::Idle => "Nessun controllo ancora fatto".to_string(),
         Status::UpToDate => format!("Aggiornato (build {BUILD})"),
         Status::Available(b) => format!("Disponibile la build {b}"),
-        Status::Reboot => "Installato: riavvia per completare".to_string(),
-        Status::Failed => "Errore durante il controllo o l'installazione".to_string(),
+        Status::Reboot => "Pronto: riavvia per completare".to_string(),
+        Status::Failed => "Errore: nessuna modifica applicata".to_string(),
         Status::Unconfigured => "Nessuna sorgente di aggiornamento collegata".to_string(),
     }
 }
@@ -65,9 +64,8 @@ pub struct Updates {
     pub status: Status,
     /// Controllo automatico in background (da verificare: intervallo).
     pub auto: bool,
-    /// Comandi da WhatsApp attivi. Spenti di default.
-    pub whatsapp: bool,
-    senders: Vec<String>,
+    /// Slot da cui si avvia ora.
+    pub boot: Slot,
 }
 
 impl Default for Updates {
@@ -78,10 +76,10 @@ impl Default for Updates {
 
 impl Updates {
     pub fn new() -> Updates {
-        Updates { status: Status::Idle, auto: true, whatsapp: false, senders: Vec::new() }
+        Updates { status: Status::Idle, auto: true, boot: Slot::A }
     }
 
-    /// Controlla la sorgente e aggiorna lo stato.
+    /// Controlla il manifest e aggiorna lo stato.
     pub fn check(&mut self, src: Option<&mut dyn Source>) -> Status {
         self.status = match src {
             None => Status::Unconfigured,
@@ -94,12 +92,15 @@ impl Updates {
         self.status
     }
 
-    /// Installa la build disponibile. Senza `Available` non fa nulla.
+    /// Installa in modo atomico: stage nello slot inattivo, poi cambio puntatore.
+    /// Se un passo fallisce, il puntatore non cambia e lo slot attuale resta valido.
     pub fn install(&mut self, src: Option<&mut dyn Source>) -> Status {
         self.status = match (src, self.status) {
             (None, _) => Status::Unconfigured,
             (Some(s), Status::Available(b)) => {
-                if s.install(b) {
+                let target = self.boot.other();
+                if s.stage(b, target) && s.set_boot(target) {
+                    self.boot = target;
                     Status::Reboot
                 } else {
                     Status::Failed
@@ -109,66 +110,37 @@ impl Updates {
         };
         self.status
     }
-
-    /// Autorizza un mittente WhatsApp. `false` se la lista è piena o il numero c'è già.
-    pub fn allow(&mut self, sender: &str) -> bool {
-        if self.senders.len() >= MAX_SENDERS || self.is_listed(sender) {
-            return false;
-        }
-        self.senders.push(sender.to_string());
-        true
-    }
-
-    pub fn revoke(&mut self, sender: &str) {
-        self.senders.retain(|s| s != sender);
-    }
-
-    pub fn senders(&self) -> usize {
-        self.senders.len()
-    }
-
-    fn is_listed(&self, sender: &str) -> bool {
-        self.senders.iter().any(|s| s == sender)
-    }
-
-    /// Gestisce un messaggio WhatsApp in arrivo. Ritorna il testo di risposta da inviare.
-    /// Ignora tutto se i comandi sono spenti o il mittente non è autorizzato.
-    pub fn handle(&mut self, sender: &str, msg: &str, src: Option<&mut dyn Source>) -> Option<String> {
-        if !self.whatsapp || !self.is_listed(sender) {
-            return None;
-        }
-        match parse(msg)? {
-            Cmd::Status => {}
-            Cmd::Check => {
-                self.check(src);
-            }
-            Cmd::Install => {
-                self.install(src);
-            }
-        }
-        Some(describe(self.status))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
-    struct Fake(Option<u32>, bool);
-    impl Source for Fake {
-        fn latest(&mut self) -> Option<u32> {
-            self.0
-        }
-        fn install(&mut self, _b: u32) -> bool {
-            self.1
+    struct Fake {
+        latest: Option<u32>,
+        stage_ok: bool,
+        boot_ok: bool,
+        staged: Vec<Slot>,
+        booted: Vec<Slot>,
+    }
+    impl Fake {
+        fn new(latest: Option<u32>, stage_ok: bool, boot_ok: bool) -> Fake {
+            Fake { latest, stage_ok, boot_ok, staged: Vec::new(), booted: Vec::new() }
         }
     }
-
-    #[test]
-    fn parses_commands() {
-        assert_eq!(parse("  Controlla "), Some(Cmd::Check));
-        assert_eq!(parse("installa"), Some(Cmd::Install));
-        assert_eq!(parse("ciao"), None);
+    impl Source for Fake {
+        fn latest(&mut self) -> Option<u32> {
+            self.latest
+        }
+        fn stage(&mut self, _b: u32, into: Slot) -> bool {
+            self.staged.push(into);
+            self.stage_ok
+        }
+        fn set_boot(&mut self, slot: Slot) -> bool {
+            self.booted.push(slot);
+            self.boot_ok
+        }
     }
 
     #[test]
@@ -179,40 +151,41 @@ mod tests {
     }
 
     #[test]
-    fn check_then_install() {
+    fn atomic_install_switches_inactive_slot() {
         let mut u = Updates::new();
-        let mut f = Fake(Some(BUILD + 1), true);
+        let mut f = Fake::new(Some(BUILD + 1), true, true);
         assert_eq!(u.check(Some(&mut f)), Status::Available(BUILD + 1));
         assert_eq!(u.install(Some(&mut f)), Status::Reboot);
+        assert_eq!(f.staged, [Slot::B]);
+        assert_eq!(f.booted, [Slot::B]);
+        assert_eq!(u.boot, Slot::B);
+    }
+
+    #[test]
+    fn failed_stage_keeps_current_slot() {
+        let mut u = Updates::new();
+        let mut f = Fake::new(Some(BUILD + 1), false, true);
+        u.check(Some(&mut f));
+        assert_eq!(u.install(Some(&mut f)), Status::Failed);
+        assert!(f.booted.is_empty(), "il puntatore non deve cambiare");
+        assert_eq!(u.boot, Slot::A);
+    }
+
+    #[test]
+    fn failed_pointer_switch_keeps_current_slot() {
+        let mut u = Updates::new();
+        let mut f = Fake::new(Some(BUILD + 1), true, false);
+        u.check(Some(&mut f));
+        assert_eq!(u.install(Some(&mut f)), Status::Failed);
+        assert_eq!(u.boot, Slot::A);
     }
 
     #[test]
     fn install_needs_available() {
         let mut u = Updates::new();
-        let mut f = Fake(Some(BUILD), true);
+        let mut f = Fake::new(Some(BUILD), true, true);
         assert_eq!(u.check(Some(&mut f)), Status::UpToDate);
         assert_eq!(u.install(Some(&mut f)), Status::UpToDate);
-    }
-
-    #[test]
-    fn whatsapp_only_for_allowed_senders() {
-        let mut u = Updates::new();
-        assert!(u.allow("+390000"));
-        assert_eq!(u.handle("+390000", "stato", None), None, "comandi spenti");
-        u.whatsapp = true;
-        assert!(u.handle("+391111", "stato", None).is_none(), "mittente non autorizzato");
-        assert!(u.handle("+390000", "stato", None).is_some());
-        u.revoke("+390000");
-        assert!(u.handle("+390000", "stato", None).is_none());
-    }
-
-    #[test]
-    fn sender_list_is_bounded() {
-        let mut u = Updates::new();
-        for i in 0..MAX_SENDERS {
-            assert!(u.allow(&format!("+39{i}")));
-        }
-        assert!(!u.allow("+39999"));
-        assert!(!u.allow("+390"), "duplicato");
+        assert!(f.staged.is_empty());
     }
 }

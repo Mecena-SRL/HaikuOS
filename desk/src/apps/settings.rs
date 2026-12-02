@@ -101,7 +101,7 @@ impl Settings {
 
     /// Applica un controllo (id) alla configurazione.
     fn apply(&mut self, cx: &mut Ctx, id: u16) {
-        // Aggiornamenti: nessuna sorgente è ancora collegata, quindi il controllo è "non configurato".
+        // Aggiornamenti: nessuna sorgente GitHub è ancora collegata: il controllo risulta "non configurato".
         match id {
             110 => {
                 self.updates.check(None);
@@ -113,10 +113,6 @@ impl Settings {
             }
             112 => {
                 self.updates.auto = !self.updates.auto;
-                return;
-            }
-            113 => {
-                self.updates.whatsapp = !self.updates.whatsapp;
                 return;
             }
             _ => {}
@@ -465,12 +461,9 @@ impl App for Settings {
                 let rc = Rect::new(ri.x - 104, c.cy() - 13, 96, 26);
                 ui::button(p, rc, "Controlla", false, &th);
                 self.hits.push((rc, 110));
-                let g = group!(2);
+                let g = group!(1);
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Aggiornamenti automatici", "Controllo in background");
                 self.toggle_at(p, cx, c, self.updates.auto, 112);
-                let sub = format!("Solo {} di {} numeri autorizzati", self.updates.senders(), updates::MAX_SENDERS);
-                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Aggiorna da WhatsApp", &sub);
-                self.toggle_at(p, cx, c, self.updates.whatsapp, 113);
             }
             Pane::Configurator => {
                 p.text(area.x, y, th.fs_small, "Scelte del configuratore incorporate (design/configurator/defaults.json)", th.text2);
