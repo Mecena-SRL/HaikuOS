@@ -13,6 +13,9 @@ haiku-vram = { path = "../../vram" }
 haiku-mk = { path = "../../mk" }
 haiku-virtio = { path = "../../virtio" }
 haiku-net = { path = "../../net" }
+haiku-router = { path = "../../router" }
+haiku-wg = { path = "../../wg" }
+blake2 = { version = "0.10", default-features = false }
 haiku-updfetch = { path = "../../updfetch" }
 web = { path = "../../web" }
 haiku-fusion = { path = "../../fusion" }
@@ -33,6 +36,12 @@ haiku-disks = { path = "../../apps/disks" }
 [features]
 # Prova di rete in QEMU: scarica manifest e immagine da http://10.0.2.2:8080 al boot.
 net-test = []
+# Hotspot: condivide la prima scheda con indirizzo sulla prima senza (rete 192.168.77.0/24).
+hotspot = []
+# Prova in QEMU: dopo l'avvio fa solo da router per 120 s (in QEMU la scrivania rallenta il ciclo).
+hotspot-test = ["hotspot"]
+# Prova in QEMU: tunnel WireGuard verso il peer di prova sull'host (10.0.2.2:51820) e ping.
+vpn-test = []
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
 

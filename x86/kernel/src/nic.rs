@@ -46,18 +46,27 @@ impl Port for e1000::E1000 {
     }
 }
 
-/// Una scheda vista da smoltcp: ricezione senza attesa.
-pub struct PortNic(pub Box<dyn Port>);
+/// Una scheda vista da smoltcp: ricezione senza attesa. `idx`: posizione nel registro.
+/// I frame passano prima dall'hotspot, che si tiene quelli da inoltrare.
+pub struct PortNic {
+    pub port: Box<dyn Port>,
+    pub idx: usize,
+}
 
 impl haiku_net::Nic for PortNic {
     fn mac(&self) -> [u8; 6] {
-        self.0.mac()
+        self.port.mac()
     }
     fn tx(&mut self, frame: &[u8]) -> bool {
-        self.0.tx(frame)
+        self.port.tx(frame)
     }
     fn rx(&mut self, out: &mut [u8; FRAME_MAX]) -> Option<usize> {
-        self.0.rx(out, 0)
+        loop {
+            let n = self.port.rx(out, 0)?;
+            if !crate::hotspot::filter(self.idx, &mut out[..n]) {
+                return Some(n);
+            }
+        }
     }
 }
 
@@ -95,8 +104,9 @@ pub fn init() -> usize {
         put_mac(p.mac());
         puts("\n");
         let name = p.name();
-        // Seme per ISN e porte: contatore di cicli. CSPRNG vero (RDRAND/virtio-rng): da fare.
-        let mut link = Link::new(PortNic(p), now_ms(), timer::cycles() ^ 0x9E37_79B9_7F4A_7C15);
+        // Seme per ISN e porte (RFC 6528/6056).
+        let idx = ifaces().len();
+        let mut link = Link::new(PortNic { port: p, idx }, now_ms(), crate::rng::u64());
         link.start_dhcp();
         ifaces().push(Iface { name, link });
     }
@@ -136,15 +146,21 @@ pub fn with_default<R>(f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
     ifaces().iter_mut().find(|i| i.link.lease.is_some()).map(f)
 }
 
-/// Fa girare tutte le interfacce (timer TCP, rinnovo DHCP). Da chiamare nel ciclo principale.
-#[allow(dead_code)]
+/// Fa girare tutte le interfacce (timer TCP, rinnovo DHCP, inoltro dell'hotspot).
+/// Da chiamare nel ciclo principale.
 pub fn poll_all() {
     for i in ifaces().iter_mut() {
         i.link.poll(now_ms());
     }
+    crate::hotspot::flush(ifaces());
 }
 
-fn put_mac(m: [u8; 6]) {
+/// Tutte le interfacce (per l'hotspot).
+pub fn all() -> &'static mut Vec<Iface> {
+    ifaces()
+}
+
+pub fn put_mac(m: [u8; 6]) {
     const H: &[u8; 16] = b"0123456789abcdef";
     for (i, b) in m.iter().enumerate() {
         if i > 0 {
@@ -155,7 +171,7 @@ fn put_mac(m: [u8; 6]) {
     }
 }
 
-fn put_ip(ip: [u8; 4]) {
+pub fn put_ip(ip: [u8; 4]) {
     for (i, b) in ip.iter().enumerate() {
         if i > 0 {
             puts(".");

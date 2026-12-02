@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Hotspot in QEMU con due macchine. Router: e1000 su rete utente (WAN) + virtio-net su un cavo
+# virtuale (LAN). Client: solo virtio-net sul cavo; prende l'indirizzo dal DHCP del router e
+# scarica l'aggiornamento da 10.0.2.2:8080 (host) passando per il NAT del router.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+fail=0
+KERNEL_FEATURES=hotspot-test ./scripts/build.sh >/dev/null 2>&1 && cp build/haikuos.img build/router.img || { echo "FALLITO build router"; exit 1; }
+KERNEL_FEATURES=net-test ./scripts/build.sh >/dev/null 2>&1 && cp build/haikuos.img build/client.img || { echo "FALLITO build client"; exit 1; }
+D=build/updtest; rm -rf "$D"; mkdir -p "$D"
+head -c 200000 /dev/urandom > "$D/haiku.img"
+printf 'build = 3\nsha256 = %s\n' "$(sha256sum "$D/haiku.img" | cut -d' ' -f1)" > "$D/manifest.txt"
+python3 -m http.server 8080 --bind 127.0.0.1 --directory "$D" >/dev/null 2>&1 &
+srv=$!
+PORT=$((20000 + RANDOM % 20000))
+R=build/hs-router.log; C=build/hs-client.log; rm -f "$R" "$C"
+vm() { # $1 immagine, $2 log, $3 secondi, resto = dispositivi
+  local img=$1 log=$2 t=$3; shift 3
+  timeout "$t" qemu-system-x86_64 -snapshot -drive file="$img",format=raw,if=ide,index=0,media=disk \
+    -m 512M -display none -no-reboot -serial file:"$log" -device VGA,vgamem_mb=16 "$@" >/dev/null 2>&1
+}
+vm build/router.img "$R" 200 -netdev user,id=w -device e1000,netdev=w \
+  -netdev socket,id=l,listen=127.0.0.1:$PORT -device virtio-net-pci,netdev=l &
+router=$!
+for _ in $(seq 120); do grep -qF "[ok] hotspot:" "$R" 2>/dev/null && break; sleep 1; done
+vm build/client.img "$C" 150 -netdev socket,id=l,connect=127.0.0.1:$PORT -device virtio-net-pci,netdev=l,mac=52:54:00:aa:bb:cc
+kill "$router" "$srv" 2>/dev/null; wait 2>/dev/null
+check() { if grep -qF "$2" "$1"; then echo "OK    $2"; else echo "FALLITO $2 ($1)"; fail=1; fi; }
+check "$R" "[ok] hotspot: e1000 -> virtio-net, rete 192.168.77.0/24"
+check "$R" "[avviso] rete nuova: gateway 10.0.2.2"
+check "$C" "[ok] DHCP: ip 192.168.77.100 router 192.168.77.1 dns 10.0.2.3 (virtio-net)"
+check "$R" "[avviso] nuovo dispositivo sull'hotspot: MAC 52:54:00:aa:bb:cc"
+check "$C" "[ok] aggiornamento: build 3, 200000 byte, SHA-256 verificato"
+for L in "$R" "$C"; do if grep -qE "PANIC|ECCEZIONE" "$L"; then echo "FALLITO eccezione in $L"; fail=1; fi; done
+exit $fail

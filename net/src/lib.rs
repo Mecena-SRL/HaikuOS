@@ -9,7 +9,7 @@ extern crate alloc;
 use alloc::vec;
 use smoltcp::iface::{Config, Interface, PollResult, SocketHandle, SocketSet};
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
-use smoltcp::socket::{dhcpv4, tcp};
+use smoltcp::socket::{dhcpv4, icmp, tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv4Cidr};
 
@@ -21,11 +21,18 @@ pub const MTU: usize = 1514;
 /// Buffer di un socket TCP, per verso. 64 KB: finestra piena su LAN e VM.
 pub const TCP_BUF: usize = 64 * 1024;
 
+/// MTU dentro un tunnel WireGuard (1500 - 80 di incapsulamento).
+pub const TUN_MTU: usize = 1420;
+
 /// Una scheda di rete: invio e ricezione di frame, senza bloccare.
+/// `ip_only`: niente Ethernet, pacchetti IP nudi (tunnel VPN).
 pub trait Nic {
     fn mac(&self) -> [u8; 6];
     fn tx(&mut self, frame: &[u8]) -> bool;
     fn rx(&mut self, out: &mut [u8; MTU]) -> Option<usize>;
+    fn ip_only(&self) -> bool {
+        false
+    }
 }
 
 impl<T: Nic + ?Sized> Nic for alloc::boxed::Box<T> {
@@ -37,6 +44,9 @@ impl<T: Nic + ?Sized> Nic for alloc::boxed::Box<T> {
     }
     fn rx(&mut self, out: &mut [u8; MTU]) -> Option<usize> {
         (**self).rx(out)
+    }
+    fn ip_only(&self) -> bool {
+        (**self).ip_only()
     }
 }
 
@@ -77,8 +87,13 @@ impl<N: Nic + ?Sized> Device for Dev<'_, N> {
     }
     fn capabilities(&self) -> DeviceCapabilities {
         let mut c = DeviceCapabilities::default();
-        c.medium = Medium::Ethernet;
-        c.max_transmission_unit = MTU;
+        if self.nic.ip_only() {
+            c.medium = Medium::Ip;
+            c.max_transmission_unit = TUN_MTU;
+        } else {
+            c.medium = Medium::Ethernet;
+            c.max_transmission_unit = MTU;
+        }
         c
     }
 }
@@ -118,7 +133,8 @@ fn v4(a: [u8; 4]) -> Ipv4Address {
 impl<N: Nic> Link<N> {
     /// `seed`: casualità per ISN e porte (RFC 6528/6056); dal generatore del sistema.
     pub fn new(mut nic: N, now_ms: i64, seed: u64) -> Self {
-        let mut cfg = Config::new(HardwareAddress::Ethernet(EthernetAddress(nic.mac())));
+        let hw = if nic.ip_only() { HardwareAddress::Ip } else { HardwareAddress::Ethernet(EthernetAddress(nic.mac())) };
+        let mut cfg = Config::new(hw);
         cfg.random_seed = seed;
         let iface = Interface::new(cfg, &mut Dev { nic: &mut nic, rx: [0; MTU] }, Instant::from_millis(now_ms));
         Link { nic, iface, sockets: SocketSet::new(vec![]), dhcp: None, lease: None }
@@ -200,6 +216,61 @@ impl<N: Nic> Link<N> {
         self.sockets.get_mut::<tcp::Socket>(h).abort();
         self.sockets.remove(h);
     }
+
+    /// Socket UDP sulla porta locale `port`.
+    pub fn udp_bind(&mut self, port: u16) -> Result<SocketHandle, NetError> {
+        let meta = || vec![udp::PacketMetadata::EMPTY; 16];
+        let s = udp::Socket::new(udp::PacketBuffer::new(meta(), vec![0; 16 * 1536]), udp::PacketBuffer::new(meta(), vec![0; 16 * 1536]));
+        let h = self.sockets.add(s);
+        self.sockets.get_mut::<udp::Socket>(h).bind(port).map_err(|_| NetError::Invalid)?;
+        Ok(h)
+    }
+
+    pub fn udp_send(&mut self, h: SocketHandle, ip: [u8; 4], port: u16, data: &[u8]) -> Result<(), NetError> {
+        self.sockets.get_mut::<udp::Socket>(h).send_slice(data, (IpAddress::Ipv4(v4(ip)), port)).map_err(|_| NetError::Invalid)
+    }
+
+    /// Un datagramma ricevuto: lunghezza, mittente e porta.
+    pub fn udp_recv(&mut self, h: SocketHandle, buf: &mut [u8]) -> Option<(usize, [u8; 4], u16)> {
+        let (n, m) = self.sockets.get_mut::<udp::Socket>(h).recv_slice(buf).ok()?;
+        match m.endpoint.addr {
+            IpAddress::Ipv4(a) => Some((n, a.octets(), m.endpoint.port)),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    /// Socket per il ping (eco ICMP) con identificatore `ident`.
+    pub fn icmp_bind(&mut self, ident: u16) -> Result<SocketHandle, NetError> {
+        let meta = || vec![icmp::PacketMetadata::EMPTY; 4];
+        let s = icmp::Socket::new(icmp::PacketBuffer::new(meta(), vec![0; 2048]), icmp::PacketBuffer::new(meta(), vec![0; 2048]));
+        let h = self.sockets.add(s);
+        self.sockets.get_mut::<icmp::Socket>(h).bind(icmp::Endpoint::Ident(ident)).map_err(|_| NetError::Invalid)?;
+        Ok(h)
+    }
+
+    /// Manda una richiesta di eco a `ip`.
+    pub fn ping(&mut self, h: SocketHandle, ip: [u8; 4], ident: u16, seq: u16) -> Result<(), NetError> {
+        let mut p = [8, 0, 0, 0, 0, 0, 0, 0, b'h', b'a', b'i', b'k', b'u', b'!', b'!', b'!'];
+        p[4..6].copy_from_slice(&ident.to_be_bytes());
+        p[6..8].copy_from_slice(&seq.to_be_bytes());
+        let mut s = 0u32;
+        for w in p.chunks(2) {
+            s += u16::from_be_bytes([w[0], w[1]]) as u32;
+        }
+        while s >> 16 != 0 {
+            s = (s & 0xffff) + (s >> 16);
+        }
+        p[2..4].copy_from_slice(&(!(s as u16)).to_be_bytes());
+        self.sockets.get_mut::<icmp::Socket>(h).send_slice(&p, IpAddress::Ipv4(v4(ip))).map_err(|_| NetError::Invalid)
+    }
+
+    /// Numero di sequenza di una risposta di eco arrivata, se c'è.
+    pub fn pong(&mut self, h: SocketHandle) -> Option<u16> {
+        let mut b = [0u8; 64];
+        let (n, _) = self.sockets.get_mut::<icmp::Socket>(h).recv_slice(&mut b).ok()?;
+        (n >= 8 && b[0] == 0).then(|| u16::from_be_bytes([b[6], b[7]]))
+    }
 }
 
 /// Operazioni bloccanti su un socket TCP: girano `poll` finché serve o scade `timeout_ms`.
@@ -271,6 +342,7 @@ mod tests {
         mac: [u8; 6],
         out: Q,
         inp: Q,
+        ip: bool,
     }
 
     impl Nic for Wire {
@@ -286,17 +358,60 @@ mod tests {
             out[..f.len()].copy_from_slice(&f);
             Some(f.len())
         }
+        fn ip_only(&self) -> bool {
+            self.ip
+        }
     }
 
     fn pair() -> (Link<Wire>, Link<Wire>) {
+        pair_of(false)
+    }
+
+    fn pair_of(ip: bool) -> (Link<Wire>, Link<Wire>) {
         let (ab, ba): (Q, Q) = Default::default();
-        let a = Wire { mac: [2, 0, 0, 0, 0, 1], out: ab.clone(), inp: ba.clone() };
-        let b = Wire { mac: [2, 0, 0, 0, 0, 2], out: ba, inp: ab };
+        let a = Wire { mac: [2, 0, 0, 0, 0, 1], out: ab.clone(), inp: ba.clone(), ip };
+        let b = Wire { mac: [2, 0, 0, 0, 0, 2], out: ba, inp: ab, ip };
         let mut la = Link::new(a, 0, 1);
         let mut lb = Link::new(b, 0, 2);
         la.set_static(Lease { ip: [10, 0, 0, 1], prefix: 24, router: None, dns: None });
         lb.set_static(Lease { ip: [10, 0, 0, 2], prefix: 24, router: None, dns: None });
         (la, lb)
+    }
+
+    #[test]
+    fn udp_e_ping_anche_senza_ethernet() {
+        for ip in [false, true] {
+            let (mut a, mut b) = pair_of(ip);
+            let ua = a.udp_bind(5000).unwrap();
+            let ub = b.udp_bind(6000).unwrap();
+            let pa = a.icmp_bind(7).unwrap();
+            let pb = b.icmp_bind(7).unwrap();
+            let (mut got, mut echo, mut pong) = (None, None, None);
+            let mut buf = [0u8; 64];
+            for t in (0..3000).step_by(10) {
+                if t == 10 {
+                    a.udp_send(ua, [10, 0, 0, 2], 6000, b"ciao").unwrap();
+                }
+                // Come un ping vero: si ripete (il primo può perdersi mentre si risolve l'ARP).
+                if t % 500 == 20 && echo.is_none() {
+                    a.ping(pa, [10, 0, 0, 2], 7, 1).unwrap();
+                }
+                a.poll(t);
+                b.poll(t);
+                if let Some(r) = b.udp_recv(ub, &mut buf) {
+                    got = Some((buf[..r.0].to_vec(), r.1, r.2));
+                }
+                if let Ok((n, _)) = b.sockets.get_mut::<icmp::Socket>(pb).recv_slice(&mut buf) {
+                    echo = Some(buf[..n].to_vec());
+                }
+                pong = pong.or(a.pong(pa));
+            }
+            assert_eq!(got, Some((b"ciao".to_vec(), [10, 0, 0, 1], 5000)), "ip_only={ip}");
+            let e = echo.expect("eco ricevuto");
+            assert_eq!((e[0], &e[4..8]), (8, &[0, 7, 0, 1][..]));
+            // Profilo minimo: nessuna risposta automatica ai ping.
+            assert_eq!(pong, None);
+        }
     }
 
     #[test]

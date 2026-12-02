@@ -1,0 +1,10 @@
+[package]
+name = "haiku-router"
+version = "0.1.0"
+edition = "2021"
+description = "Router sans-io: NAT44 con firewall a stato, server DHCP, ARP, MAC per rete"
+
+[dependencies]
+blake2 = { version = "0.10", default-features = false }
+
+[workspace]
