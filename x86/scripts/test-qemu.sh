@@ -8,14 +8,20 @@ cp build/haikuos.img build/sata.img
 [ -f build/kintsugi.img ] || truncate -s 64M build/kintsugi.img
 rm -f build/serial.log build/screen.ppm build/qmp.sock
 
-timeout 20 qemu-system-x86_64 \
+timeout 120 qemu-system-x86_64 \
   -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -drive file=build/kintsugi.img,format=raw,if=ide,index=1,media=disk -device ahci,id=ahci0 -drive file=build/sata.img,format=raw,if=none,id=sata0 -device ide-hd,drive=sata0,bus=ahci0.0 \
   -m 128M -display none -device VGA,vgamem_mb=64 -no-reboot \
   -serial file:build/serial.log \
   -qmp unix:build/qmp.sock,server,nowait &
 QEMU_PID=$!
 
-sleep 4
+# Attende la fine dell'avvio (riga del desktop o del ripiego a testo) invece di un tempo fisso:
+# senza KVM la calibrazione del profilo macchina può superare di molto i 4 secondi di prima.
+for _ in $(seq 1 180); do
+  grep -qF -e "[ok] framebuffer VBE con desktop" -e "Sistema fermo" -e "[ECCEZIONE]" -e "[PANIC]" build/serial.log 2>/dev/null && break
+  sleep 0.5
+done
+sleep 1
 python3 - <<'EOF'
 import json, socket, time
 s = socket.socket(socket.AF_UNIX); s.connect("build/qmp.sock")
