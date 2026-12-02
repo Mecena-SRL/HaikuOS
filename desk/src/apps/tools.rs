@@ -108,6 +108,8 @@ impl App for Tools {
                     let (s, co) = sen_cos((360 - g as i32) % 360);
                     p.line(c.0, c.1, c.0 + rad * s / 1000, c.1 - rad * co / 1000, 3 << 4, th.red);
                     p.text(x + 90, y + 6, th.fs, &format!("Inclinazione {} {} mg", self.st.acc[0], self.st.acc[1]), th.text2);
+                    let g = self.st.giro;
+                    p.text(x + 90, y + 6 + line, th.fs, &format!("Giroscopio {} {} {} gradi/s", g[0] / 1000, g[1] / 1000, g[2] / 1000), th.text2);
                 }
             },
             Pagina::Rete => {

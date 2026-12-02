@@ -103,3 +103,13 @@ fn rete_apn_e_pagina() {
     assert_eq!(s.tocco(450, 780, 480, 800), Some(Azione::Pagina(Pagina::Rete)));
     assert_eq!(s.rete.apn(), "ibox.tim.it");
 }
+
+#[test]
+fn rete_segue_il_ppp() {
+    use haiku_net::ppp::{Phase, Ppp};
+    let ppp = Ppp::new();
+    let fase = if ppp.phase() == Phase::Open { Fase::Attiva } else { Fase::Spenta };
+    let mut s = Strumenti::new();
+    s.rete.aggiorna(fase, ppp.local_ip(), ppp.dns());
+    assert_eq!((s.rete.fase, s.rete.ip, s.rete.dns), (Fase::Spenta, None, None));
+}
