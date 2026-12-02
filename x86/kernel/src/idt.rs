@@ -57,7 +57,9 @@ struct Gate {
 }
 
 const MISSING: Gate = Gate { off_lo: 0, sel: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, _r: 0 };
-static mut IDT: [Gate; 32] = [MISSING; 32];
+/// 32 eccezioni + interrupt dell'APIC (apic.rs): timer a 32, spurio a 47.
+const NGATES: usize = 48;
+static mut IDT: [Gate; NGATES] = [MISSING; NGATES];
 
 // Stub per vettore: chi non ha codice d'errore ne spinge uno finto (0), così il frame è uguale
 // per tutti. Poi il numero di vettore e il salto alla parte comune.
@@ -276,7 +278,7 @@ pub fn init() {
 
         let table = &*addr_of!(exc_stub_table);
         let idt = &mut *addr_of_mut!(IDT);
-        for (v, gate) in idt.iter_mut().enumerate() {
+        for (v, gate) in idt.iter_mut().enumerate().take(32) {
             let h = table[v];
             *gate = Gate {
                 off_lo: h as u16,
@@ -289,8 +291,17 @@ pub fn init() {
                 _r: 0,
             };
         }
-        let ip = Pointer { limit: (core::mem::size_of::<[Gate; 32]>() - 1) as u16, base: idt.as_ptr() as u64 };
+        let ip = Pointer { limit: (core::mem::size_of::<[Gate; NGATES]>() - 1) as u16, base: idt.as_ptr() as u64 };
         asm!("lidt [{}]", in(reg) &ip, options(nostack));
+    }
+}
+
+/// Installa un gestore di interrupt (vettori 32..47), DPL 0, stack corrente.
+pub fn set_irq(v: usize, h: u64) {
+    assert!((32..NGATES).contains(&v));
+    // SAFETY: un solo core; il gate si scrive prima di abilitare la sorgente dell'interrupt.
+    unsafe {
+        (*addr_of_mut!(IDT))[v] = Gate { off_lo: h as u16, sel: KERNEL_CS, ist: 0, attr: 0x8E, off_mid: (h >> 16) as u16, off_hi: (h >> 32) as u32, _r: 0 };
     }
 }
 

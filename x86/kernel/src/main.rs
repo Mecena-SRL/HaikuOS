@@ -39,6 +39,7 @@ mod rng;
 mod vpn;
 mod netio;
 mod paging;
+mod apic;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -111,6 +112,12 @@ pub extern "C" fn kmain() -> ! {
     kprintln!("[ok] seriale COM1 e VGA attivi");
     // Driver hardware: pianificati e attivati con il contratto dei microkernel.
     let boot = drivers::boot();
+    // Dopo il TSC (calibrazione del timer APIC): da qui la CPU può riposare con `hlt`.
+    if apic::init() {
+        kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");
+    } else {
+        kprintln!("[avviso] APIC assente: ciclo in attesa attiva");
+    }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);

@@ -54,6 +54,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `studio/` | `no_std` + alloc, host std (CLI, MCP) | `haiku-engine` (raster), `haiku-gui` (vfont) | Haiku Studio: editor di giochi stile RPG Maker, formato `.hgame`, motore (eventi, battaglie turni/ATB/mostri, kart Mode 7, strategia iso), arte vettoriale con autotile, stili d'epoca, mascotte, synth chiptune, italiano naturale e procedure guidate, server MCP, giocatore automatico; demo in `games/` (faro, mostri, kart, citta). Vedi `docs/game-editor-architecture.md` |
 | `engine/src/raster.rs` | `no_std` | - | rasterizzatore vettoriale AA (spostato da `games/chess`, che lo riesporta) |
 | `x86/kernel/src/paging.rs` | OS | linker (`__text_end`, `__rodata_end`) | W^X e NX: tabelle di pagina del kernel rifatte (4 KB per l'immagine, 2 MB per il resto), EFER.NXE, CR0.WP; prova con feature `prova-wx` |
+| `x86/kernel/src/apic.rs` | OS | `idt` (`set_irq`), `timer` | APIC locale: PIC mascherato, timer periodico 1000 Hz calibrato sul TSC, `idle()` con `hlt` nel ciclo della scrivania |
 | `x86/kernel/src/ac97.rs` | OS | PCI | Driver audio AC97: 48 kHz stereo, anello DMA senza interrupt |
 | `x86/kernel/src/studiomode.rs` | OS | `studio` | Haiku Studio a schermo intero (F6 o app della scrivania via `desk.rs`), 4 demo (Ctrl+O), salva su `kfs.rs` in `/documenti`, audio via `ac97.rs` (`x86/scripts/shots-studio.py`, `shots-desk-studio.py`) |
 
