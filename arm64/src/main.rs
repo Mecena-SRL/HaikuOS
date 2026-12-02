@@ -253,12 +253,12 @@ fn puts(s: &str) {
 /// Monolite → scheduler → core, come su x86-64 (x86/kernel/src/main.rs `sched_bench`).
 fn sched_bench(cores: u32) {
     use haiku_mk::ledger::{Ledger, Quota, Res};
-    use haiku_sched::{cores::{mix_work, pick}, governor::HEAVY};
+    use haiku_sched::{cores::{mix_work, pick}, governor::split};
     const N: usize = 16_000_000;
     let mut l: Ledger<2> = Ledger::new(Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 1024, vram_kb: 0 }, 10, Res::default());
     let _ = l.admit(1, Res { cpu_threads: 1, ..Res::default() });
     let grant = l.request(1, Res { cpu_threads: 4, ..Res::default() }).map_or(1, |g| g.cpu_threads as usize);
-    let mask = pick(&HEAVY, cores as usize, grant);
+    let mask = pick(&split(cores as usize).1, cores as usize, grant);
     let ms = |t: u64| t * 1000 / timer::freq();
     let t0 = timer::count();
     let one = mix_work(N);

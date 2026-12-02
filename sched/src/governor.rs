@@ -81,15 +81,33 @@ pub struct Domain {
     pub max: usize,
 }
 
-/// Core 0-1 per il sistema, clock fino a 1200 MHz (livello 1).
-pub const SYSTEM: Domain = Domain { mask: 0b0000_0011, min: 0, max: 1 };
-/// Core 2-7 per il carico pesante, clock di base 2000 MHz (livello 2), fino a 3000 MHz.
-pub const HEAVY: Domain = Domain { mask: 0b1111_1100, min: 2, max: 3 };
+/// Divisione dei core tra i due domini, in base al numero di core online.
+/// Il sistema prende circa un quarto dei core (almeno 1); il pesante il resto.
+/// Con 1 solo core i due domini condividono il core 0. Con 0 core, nessun dominio.
+pub fn split(online: usize) -> (Domain, Domain) {
+    let n = online.min(32);
+    let all: u32 = if n == 0 { 0 } else if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
+    match n {
+        0 => (Domain { mask: 0, ..SYSTEM_LIMITS }, Domain { mask: 0, ..HEAVY_LIMITS }),
+        1 => (Domain { mask: 1, ..SYSTEM_LIMITS }, Domain { mask: 1, ..HEAVY_LIMITS }),
+        _ => {
+            let s = (n / 4).max(1);
+            let sys = (1u32 << s) - 1;
+            (Domain { mask: sys, ..SYSTEM_LIMITS }, Domain { mask: all & !sys, ..HEAVY_LIMITS })
+        }
+    }
+}
 
-pub fn domain_of(c: Class) -> Domain {
+/// Limiti di clock del dominio di sistema: non sale oltre il livello 1 (1200 MHz).
+const SYSTEM_LIMITS: Domain = Domain { mask: 0, min: 0, max: 1 };
+/// Limiti di clock del dominio pesante: base livello 2 (2000 MHz), fino al livello 3.
+const HEAVY_LIMITS: Domain = Domain { mask: 0, min: 2, max: 3 };
+
+pub fn domain_of(c: Class, online: usize) -> Domain {
+    let (sys, heavy) = split(online);
     match c {
-        Class::System => SYSTEM,
-        Class::Heavy => HEAVY,
+        Class::System => sys,
+        Class::Heavy => heavy,
     }
 }
 
@@ -121,7 +139,6 @@ mod tests {
 
     #[test]
     fn occupazione_non_dipende_dal_clock() {
-        // 10.000 cicli in una finestra di 10 µs: a 1 GHz il core è al 100%, a 2 GHz al 50%.
         assert_eq!(utilization_pct(busy_us(10_000, 1000), 10), 100);
         assert_eq!(utilization_pct(busy_us(10_000, 2000), 10), 50);
         assert_eq!(utilization_pct(0, 100), 0);
@@ -141,8 +158,7 @@ mod tests {
 
     #[test]
     fn salta_i_core_oltre_il_margine() {
-        let cores = [c(0, 95), c(2, 30)];
-        assert_eq!(place(&cores), Some(1));
+        assert_eq!(place(&[c(0, 95), c(2, 30)]), Some(1));
         assert_eq!(place(&[c(0, 90), c(0, 91)]), None);
     }
 
@@ -152,46 +168,62 @@ mod tests {
         assert_eq!(next_level(&lento), 0);
         let coda = Core { queue: QUEUE_UP + 1, level: 0, busy_pct: 80 };
         assert_eq!(next_level(&coda), 1);
-        let al_massimo = Core { queue: 100, level: LEVELS_MHZ.len() - 1, busy_pct: 90 };
-        assert_eq!(next_level(&al_massimo), LEVELS_MHZ.len() - 1);
+        let max = Core { queue: 100, level: LEVELS_MHZ.len() - 1, busy_pct: 90 };
+        assert_eq!(next_level(&max), LEVELS_MHZ.len() - 1);
     }
 
     #[test]
     fn coda_vuota_torna_al_livello_basso() {
-        let c = Core { queue: 0, level: 3, busy_pct: 0 };
-        assert_eq!(next_level(&c), 0);
+        assert_eq!(next_level(&Core { queue: 0, level: 3, busy_pct: 0 }), 0);
     }
 
     #[test]
-    fn sistema_resta_sui_suoi_core() {
-        let cores = [c(0, 0), c(0, 0), c(0, 0), c(0, 0)];
-        let i = place_in(&cores, &domain_of(Class::System)).unwrap();
-        assert!(i < 2);
-        // Tutti i core di sistema pieni: il lavoro di sistema non scappa sui core pesanti.
-        let pieni = [c(0, 95), c(0, 95), c(0, 0), c(0, 0)];
-        assert_eq!(place_in(&pieni, &domain_of(Class::System)), None);
+    fn divisione_proporzionale_ai_core() {
+        let (s8, h8) = split(8);
+        assert_eq!(s8.mask, 0b11);
+        assert_eq!(h8.mask, 0b1111_1100);
+        let (s4, h4) = split(4);
+        assert_eq!(s4.mask, 0b1);
+        assert_eq!(h4.mask, 0b1110);
     }
 
     #[test]
-    fn domini_disgiunti() {
-        assert_eq!(SYSTEM.mask & HEAVY.mask, 0);
-        assert_eq!(SYSTEM.mask | HEAVY.mask, 0xFF);
+    fn due_core_non_restano_senza_pesante() {
+        let (s, h) = split(2);
+        assert_eq!(s.mask, 0b01);
+        assert_eq!(h.mask, 0b10);
+        assert_eq!(place_in(&[c(0, 0), c(0, 0)], &h), Some(1));
+    }
+
+    #[test]
+    fn un_core_condivide_i_domini() {
+        let (s, h) = split(1);
+        assert_eq!(s.mask, 1);
+        assert_eq!(h.mask, 1);
+        assert_eq!(split(0).0.mask, 0);
+    }
+
+    #[test]
+    fn domini_disgiunti_con_piu_core() {
+        for n in 2..=32 {
+            let (s, h) = split(n);
+            assert_eq!(s.mask & h.mask, 0, "n={n}");
+            let all = if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
+            assert_eq!((s.mask | h.mask) & all, all, "n={n}");
+        }
     }
 
     #[test]
     fn sistema_non_sale_oltre_il_suo_tetto() {
         let coda = Core { queue: 1000, level: 0, busy_pct: 100 };
-        assert_eq!(next_level_in(&coda, &SYSTEM), SYSTEM.max);
-        assert_eq!(next_level_in(&coda, &SYSTEM), 1);
+        assert_eq!(next_level_in(&coda, &domain_of(Class::System, 8)), 1);
     }
 
     #[test]
     fn pesante_parte_dal_clock_di_base() {
-        let vuoto = Core { queue: 0, level: 3, busy_pct: 0 };
-        assert_eq!(next_level_in(&vuoto, &HEAVY), HEAVY.min);
-        let poco = Core { queue: 1, level: 0, busy_pct: 30 };
-        assert_eq!(next_level_in(&poco, &HEAVY), HEAVY.min);
-        let coda = Core { queue: 50, level: 3, busy_pct: 99 };
-        assert_eq!(next_level_in(&coda, &HEAVY), HEAVY.max);
+        let h = domain_of(Class::Heavy, 8);
+        assert_eq!(next_level_in(&Core { queue: 0, level: 3, busy_pct: 0 }, &h), 2);
+        assert_eq!(next_level_in(&Core { queue: 1, level: 0, busy_pct: 30 }, &h), 2);
+        assert_eq!(next_level_in(&Core { queue: 50, level: 3, busy_pct: 99 }, &h), 3);
     }
 }

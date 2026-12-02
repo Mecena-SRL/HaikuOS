@@ -540,12 +540,12 @@ fn content_only(shell: &haiku_gui::Shell, before: u64, dmg: &mut haiku_gui::dama
 /// entrano, lo scheduler li prende dal dominio pesante e divide il lavoro. Misura contro 1 core.
 fn sched_bench(cores: u32) {
     use haiku_mk::ledger::{Ledger, Quota, Res};
-    use haiku_sched::{cores::{mix_work, pick}, governor::HEAVY};
+    use haiku_sched::{cores::{mix_work, pick}, governor::split};
     const N: usize = 16_000_000;
     let mut l: Ledger<2> = Ledger::new(Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 1024, vram_kb: 0 }, 10, Res::default());
     let _ = l.admit(1, Res { cpu_threads: 1, ..Res::default() });
     let grant = l.request(1, Res { cpu_threads: 4, ..Res::default() }).map_or(1, |g| g.cpu_threads as usize);
-    let mask = pick(&HEAVY, cores as usize, grant);
+    let mask = pick(&split(cores as usize).1, cores as usize, grant);
     let t0 = timer::now_us();
     let one = mix_work(N);
     let t1 = timer::now_us();

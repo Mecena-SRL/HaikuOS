@@ -1,5 +1,5 @@
 use haiku_sched::cores::{mix_work, pick, Cores};
-use haiku_sched::governor::{HEAVY, SYSTEM};
+use haiku_sched::governor::split;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -18,12 +18,15 @@ fn casella_libera_in_coda_fatto() {
 
 #[test]
 fn domini_e_quota() {
-    // 4 core: sistema 0-1, pesante 2-3. Quota di 2 thread all'app pesante.
-    assert_eq!(pick(&HEAVY, 4, 2), 0b1100);
-    assert_eq!(pick(&HEAVY, 4, 1), 0b0100);
-    assert_eq!(pick(&SYSTEM, 4, 8), 0b0011);
-    // Un core solo: il dominio pesante è vuoto, il chiamante ripiega sul core di avvio.
-    assert_eq!(pick(&HEAVY, 1, 4), 0);
+    // 4 core: sistema 1 core (0), pesante 3 core (1-3). Quota di 2 thread all'app pesante.
+    let (sys, heavy) = split(4);
+    assert_eq!(pick(&heavy, 4, 2), 0b0110);
+    assert_eq!(pick(&heavy, 4, 1), 0b0010);
+    assert_eq!(pick(&sys, 4, 8), 0b0001);
+    // Un core solo: i due domini condividono il core 0.
+    let (sys1, heavy1) = split(1);
+    assert_eq!(pick(&heavy1, 1, 4), 0b1);
+    assert_eq!(pick(&sys1, 1, 4), 0b1);
 }
 
 #[test]
