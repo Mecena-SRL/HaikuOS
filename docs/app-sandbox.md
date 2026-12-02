@@ -1,6 +1,6 @@
 # App in sandbox con risorse dinamiche
 
-> Stato: prototipo host (`mk/src/sandbox.rs`, 10 test in `mk/tests/sandbox.rs`). Le quote vere le decide il registro del monolite (`mk/src/ledger.rs`); i test usano quello vero. Le ipotesi non verificate sono segnate **da verificare**.
+> Stato: prototipo host (`mk/src/sandbox.rs`, 11 test in `mk/tests/sandbox.rs`, prova all'avvio in QEMU x86-64 e ARM64). Le quote vere le decide il registro del monolite (`mk/src/ledger.rs`); i test usano quello vero. Le ipotesi non verificate sono segnate **da verificare**.
 > Livello 4 di [microkernel-layers.md](microkernel-layers.md).
 
 ## 1. L'idea
@@ -64,4 +64,4 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Lo
 - **Applicazione nel kernel.** Lo scheduler (`sched/`) deve rispettare i thread concessi; la memoria deve fermarsi alla RAM concessa. **da verificare**.
 - **GPU %.** Serve un modo per dividere i core GPU per app (code o fette di tempo). **da verificare** su virtio-gpu e hardware vero.
 - **Chi chiede.** Oggi l'app chiede da sola. Ipotesi: il monolite misura il carico e propone. **da verificare**.
-- **Prova in QEMU.** Non ancora: serve prima il canale nel kernel (thread microkernel di risorsa).
+- **Prova in QEMU.** Fatta come autotest all'avvio (`sandbox::selftest`, riga `[ok] sandbox app` in `x86/scripts/test-qemu.sh` e `arm64/scripts/test-qemu.sh`). Gira dentro il kernel, non ancora con un'app vera in un processo separato.

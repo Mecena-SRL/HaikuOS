@@ -153,3 +153,8 @@ fn codifica_neutra_andata_e_ritorno() {
     }
     assert_eq!(Call::decode(&[1, 0, 0]), None);
 }
+
+#[test]
+fn prova_di_avvio_passa() {
+    assert!(haiku_mk::sandbox::selftest());
+}
