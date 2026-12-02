@@ -63,6 +63,54 @@ pub fn next_level(c: &Core) -> usize {
     }
 }
 
+/// Classe di carico. Le app di sistema non salgono mai di clock oltre il loro dominio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// Shell, desktop, servizi di sistema: pochi core dedicati, clock limitato.
+    System,
+    /// Multimedia, giochi, calcolo pesante: gruppo di core a clock di base più alto.
+    Heavy,
+}
+
+/// Dominio di clock: insieme di core (bitmask) e livelli minimo e massimo consentiti.
+/// Il massimo è il tetto: il carico non lo supera, neanche con coda enorme (autolimitante).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Domain {
+    pub mask: u32,
+    pub min: usize,
+    pub max: usize,
+}
+
+/// Core 0-1 per il sistema, clock fino a 1200 MHz (livello 1).
+pub const SYSTEM: Domain = Domain { mask: 0b0000_0011, min: 0, max: 1 };
+/// Core 2-7 per il carico pesante, clock di base 2000 MHz (livello 2), fino a 3000 MHz.
+pub const HEAVY: Domain = Domain { mask: 0b1111_1100, min: 2, max: 3 };
+
+pub fn domain_of(c: Class) -> Domain {
+    match c {
+        Class::System => SYSTEM,
+        Class::Heavy => HEAVY,
+    }
+}
+
+/// Come `place`, ma solo tra i core del dominio. `None` se il dominio è pieno o fuori dai core.
+pub fn place_in(cores: &[Core], d: &Domain) -> Option<usize> {
+    cores
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| d.mask & (1 << i) != 0 && c.busy_pct < CEILING_PCT)
+        .min_by_key(|(i, c)| (c.queue, c.busy_pct, *i))
+        .map(|(i, _)| i)
+}
+
+/// Livello di clock dentro il dominio: coda vuota → `min`, altrimenti `next_level` limitato a [min, max].
+pub fn next_level_in(c: &Core, d: &Domain) -> usize {
+    if c.queue == 0 {
+        return d.min;
+    }
+    next_level(c).clamp(d.min, d.max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +160,38 @@ mod tests {
     fn coda_vuota_torna_al_livello_basso() {
         let c = Core { queue: 0, level: 3, busy_pct: 0 };
         assert_eq!(next_level(&c), 0);
+    }
+
+    #[test]
+    fn sistema_resta_sui_suoi_core() {
+        let cores = [c(0, 0), c(0, 0), c(0, 0), c(0, 0)];
+        let i = place_in(&cores, &domain_of(Class::System)).unwrap();
+        assert!(i < 2);
+        // Tutti i core di sistema pieni: il lavoro di sistema non scappa sui core pesanti.
+        let pieni = [c(0, 95), c(0, 95), c(0, 0), c(0, 0)];
+        assert_eq!(place_in(&pieni, &domain_of(Class::System)), None);
+    }
+
+    #[test]
+    fn domini_disgiunti() {
+        assert_eq!(SYSTEM.mask & HEAVY.mask, 0);
+        assert_eq!(SYSTEM.mask | HEAVY.mask, 0xFF);
+    }
+
+    #[test]
+    fn sistema_non_sale_oltre_il_suo_tetto() {
+        let coda = Core { queue: 1000, level: 0, busy_pct: 100 };
+        assert_eq!(next_level_in(&coda, &SYSTEM), SYSTEM.max);
+        assert_eq!(next_level_in(&coda, &SYSTEM), 1);
+    }
+
+    #[test]
+    fn pesante_parte_dal_clock_di_base() {
+        let vuoto = Core { queue: 0, level: 3, busy_pct: 0 };
+        assert_eq!(next_level_in(&vuoto, &HEAVY), HEAVY.min);
+        let poco = Core { queue: 1, level: 0, busy_pct: 30 };
+        assert_eq!(next_level_in(&poco, &HEAVY), HEAVY.min);
+        let coda = Core { queue: 50, level: 3, busy_pct: 99 };
+        assert_eq!(next_level_in(&coda, &HEAVY), HEAVY.max);
     }
 }
