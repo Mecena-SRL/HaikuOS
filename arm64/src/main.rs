@@ -380,7 +380,17 @@ pub extern "C" fn kmain() -> ! {
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 128 * 1024, vram_kb: 0 };
     puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
-    puts(if user::selftest(total) { "[ok] app in EL0: quote dal monolite, kernel non raggiungibile, guasti isolati\n" } else { "[ERRORE] app in EL0\n" });
+    let (ok, n, mask) = user::selftest(total);
+    if ok {
+        puts("[ok] app in EL0: quote dal monolite, kernel non raggiungibile, guasti isolati\n");
+        puts("[ok] app a piu' thread in EL0: ");
+        put_dec(n as u64);
+        puts(" thread concessi dal monolite su ");
+        put_dec(mask.count_ones() as u64);
+        puts(" core, spazio di memoria proprio\n");
+    } else {
+        puts("[ERRORE] app in EL0\n");
+    }
     sched_bench(cores);
     let schermo = fb::init();
     if schermo {
