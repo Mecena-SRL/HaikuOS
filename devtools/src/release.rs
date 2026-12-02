@@ -1,9 +1,38 @@
-//! Release: manifest con build e SHA-256 dell'immagine, da allegare alla GitHub Release.
-//! Formato letto dal sistema in `desk/src/updates.rs` (`parse_manifest`).
+//! Release: manifest con build, SHA-256 dell'immagine e firma Ed25519, da allegare alla
+//! GitHub Release. Formato letto da `updfetch` (`parse_manifest`, `signed_message`).
+//! Il seme della chiave di rilascio vive solo sulla macchina che firma: mai nel repo.
 use crate::pkg;
+use ed25519_compact::{KeyPair, Seed};
 
-pub fn manifest(build: u32, image: &[u8]) -> String {
-    format!("build = {build}\nsha256 = {}\n", pkg::sha256_hex(image))
+/// Manifest firmato. `seed` = 32 byte della chiave segreta.
+pub fn manifest(build: u32, image: &[u8], seed: &[u8; 32]) -> String {
+    let sha = pkg::sha256_hex(image);
+    let kp = KeyPair::from_seed(Seed::new(*seed));
+    // Stesso testo di `updfetch::signed_message`.
+    let msg = format!("haiku-update v1\nbuild = {build}\nsha256 = {sha}\n");
+    format!("build = {build}\nsha256 = {sha}\nsig = {}\n", hex(&kp.sk.sign(msg, None)[..]))
+}
+
+/// Chiave pubblica (esadecimale) del seme: va in `HAIKU_RELEASE_PUBKEY` alla build del sistema.
+pub fn public_key(seed: &[u8; 32]) -> String {
+    hex(&KeyPair::from_seed(Seed::new(*seed)).pk[..])
+}
+
+/// Seme da 64 cifre esadecimali.
+pub fn parse_seed(s: &str) -> Result<[u8; 32], String> {
+    let s = s.trim();
+    let mut out = [0u8; 32];
+    if s.len() != 64 {
+        return Err("seme: servono 64 cifre esadecimali".into());
+    }
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| "seme: cifra non valida")?;
+    }
+    Ok(out)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 #[cfg(test)]
@@ -11,8 +40,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manifest_has_build_and_digest() {
-        let m = manifest(7, b"abc");
+    fn manifest_firmato_verificabile() {
+        let seed = [7u8; 32];
+        let m = manifest(7, b"abc", &seed);
         assert!(m.starts_with("build = 7\nsha256 = ba7816bf"));
+        let sig = m.lines().find_map(|l| l.strip_prefix("sig = ")).unwrap();
+        assert_eq!(sig.len(), 128);
+        let kp = KeyPair::from_seed(Seed::new(seed));
+        let msg = format!("haiku-update v1\nbuild = 7\nsha256 = {}\n", pkg::sha256_hex(b"abc"));
+        let mut s = [0u8; 64];
+        for i in 0..64 {
+            s[i] = u8::from_str_radix(&sig[2 * i..2 * i + 2], 16).unwrap();
+        }
+        assert!(kp.pk.verify(msg, &ed25519_compact::Signature::new(s)).is_ok());
+        assert_eq!(public_key(&seed), hex(&kp.pk[..]));
+    }
+
+    #[test]
+    fn seme_valido_e_no() {
+        assert_eq!(parse_seed(&"07".repeat(32)).unwrap(), [7u8; 32]);
+        assert!(parse_seed("07").is_err());
+        assert!(parse_seed(&"zz".repeat(32)).is_err());
     }
 }

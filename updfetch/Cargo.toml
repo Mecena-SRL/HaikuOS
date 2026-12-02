@@ -3,10 +3,11 @@ name = "haiku-updfetch"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Aggiornamenti: scarica manifest.txt e l'immagine via HTTPS (web::http), verifica SHA-256. no_std + alloc."
+description = "Aggiornamenti: scarica manifest.txt e l'immagine via HTTPS (web::http), verifica firma Ed25519 e SHA-256. no_std + alloc."
 
 [dependencies]
 web = { path = "../web" }
 sha2 = { version = "0.10", default-features = false }
+ed25519-compact = { version = "2", default-features = false }
 
 [workspace]
