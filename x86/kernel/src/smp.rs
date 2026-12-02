@@ -129,6 +129,8 @@ extern "C" fn ap_main(id: u32) -> ! {
     crate::idt::init_ap(me);
     // SAFETY: APIC locale di questo core (stessa base); SVR: abilitato, vettore spurio 47.
     unsafe { ((APIC + 0xF0) as *mut u32).write_volatile(0x100 | 47) };
+    // ID APIC di questo core: sui PC veri non segue il numero logico (es. 0, 2, 4 con HT).
+    APIC_IDS[me].store(unsafe { ((APIC + 0x20) as *const u32).read_volatile() } >> 24, Ordering::SeqCst);
     READY.fetch_add(1, Ordering::SeqCst);
     loop {
         // cli → controllo → sti; hlt: l'IPI arrivato dopo il controllo sveglia comunque `hlt`.
@@ -198,7 +200,12 @@ pub fn run(mask: u32, job: Job, len: usize) -> usize {
 }
 
 /// Sveglia un solo core (ID APIC `dest`) con l'IPI di risveglio. Sicuro dentro un interrupt.
-pub fn wake_one(dest: u32) {
+/// ID APIC di ogni core logico (dal core stesso all'avvio).
+static APIC_IDS: [AtomicU32; MAX_AP + 1] = [const { AtomicU32::new(0) }; MAX_AP + 1];
+
+/// Sveglia solo il core logico `core`.
+pub fn wake_one(core: u32) {
+    let Some(dest) = APIC_IDS.get(core as usize).map(|a| a.load(Ordering::Relaxed)) else { return };
     // SAFETY: APIC attivo se ci sono core secondari; scrittura ICR come in `icr`.
     let apic = unsafe { APIC };
     if apic == 0 {
@@ -250,6 +257,7 @@ pub fn start() -> u32 {
         AP_CR4 = cr4 as u32;
         AP_EFER = lo & !(1 << 10); // LMA è in sola lettura
         APIC = apic;
+        APIC_IDS[0].store(((apic + 0x20) as *const u32).read_volatile() >> 24, Ordering::SeqCst);
     }
     // INIT a tutti tranne sé (shorthand 0b11), poi due SIPI (Intel MP spec).
     icr(apic, 0x000C_4500);
