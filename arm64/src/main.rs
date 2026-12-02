@@ -16,6 +16,11 @@ mod multitouch;
 #[path = "../../sim/src/virtio_input.rs"]
 mod virtio_input;
 mod vinput;
+mod fb;
+mod vsound;
+#[allow(dead_code)]
+#[path = "../../sim/src/phone_power.rs"]
+mod phone_power;
 mod gic;
 mod mmu;
 mod timer;
@@ -300,6 +305,8 @@ pub extern "C" fn kmain() -> ! {
         halt();
     }
     vectors_init();
+    // SIMD/FP abilitati (CPACR_EL1.FPEN = 0b11): il compilatore può usarli per le copie.
+    unsafe { asm!("msr cpacr_el1, {}", "isb", in(reg) 3u64 << 20) };
     unsafe { asm!("brk #0") };
     if BRKS.load(Ordering::Relaxed) == 1 {
         puts("[ok] vettori di eccezione: BRK gestito e ripreso\n");
@@ -332,11 +339,58 @@ pub extern "C" fn kmain() -> ! {
         unsafe { asm!("wfi") }
     }
     puts("[ok] timer con interrupt: 3 tick da 100 ms\n");
-    match vinput::init(640, 480) {
+    let schermo = fb::init();
+    if schermo {
+        fb::fill(0x0020_2020);
+        puts("[ok] ramfb: schermo attivo\n");
+    } else {
+        puts("[info] nessun ramfb\n");
+    }
+    vsound::play_tone();
+    // Alimentazione: schermo spento e sospensione dopo inattività. Con `prova-alim` i tempi sono brevi.
+    let (off_ms, susp_ms) = if cfg!(feature = "prova-alim") {
+        (1000, 2000)
+    } else if cfg!(feature = "tablet") {
+        (phone_power::TABLET_SCREEN_OFF_MS, phone_power::TABLET_SUSPEND_MS)
+    } else {
+        (phone_power::SCREEN_OFF_MS, phone_power::SUSPEND_MS)
+    };
+    let now = || TICKS.load(Ordering::Relaxed) as u64 * 100;
+    let mut pw = phone_power::PhonePower::with_timeouts(now(), off_ms, susp_ms);
+    const SFONDO: u32 = 0x0020_2020;
+    match vinput::init(fb::W as u32, fb::H as u32) {
         Some(mut tablet) => {
             puts("[ok] virtio-input: tablet trovato\n");
             loop {
-                tablet.poll();
+                let t = now();
+                tablet.poll(&mut |c| {
+                    if let multitouch::Contact::Down { x, y, .. } | multitouch::Contact::Move { x, y, .. } = *c {
+                        if pw.state() != phone_power::PowerState::Awake {
+                            puts("[alim] sveglio: tocco\n");
+                            if schermo {
+                                fb::fill(SFONDO);
+                            }
+                        }
+                        pw.wake(t, phone_power::Wake::Touch);
+                        if schermo {
+                            fb::dot(x, y, 0x00FF_FFFF);
+                        }
+                    }
+                });
+                let prima = pw.state();
+                let dopo = pw.tick(now());
+                if dopo != prima {
+                    match dopo {
+                        phone_power::PowerState::ScreenOff => {
+                            puts("[alim] schermo spento\n");
+                            if schermo {
+                                fb::fill(0);
+                            }
+                        }
+                        phone_power::PowerState::Suspended => puts("[alim] sospeso\n"),
+                        phone_power::PowerState::Awake => {}
+                    }
+                }
                 unsafe { asm!("wfi") }
             }
         }

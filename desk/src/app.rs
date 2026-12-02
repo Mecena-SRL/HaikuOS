@@ -30,10 +30,12 @@ pub enum AppKind {
     Disks,
     /// Caratteri: gestore dei font. Fuori da `ALL_APPS` finché non entra nel lanciatore.
     Fonts,
+    /// Browser (motore `web`). In fondo: i numeri salvati non cambiano.
+    Browser,
 }
 
-pub const ALL_APPS: [AppKind; 11] =
-    [AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks];
+pub const ALL_APPS: [AppKind; 12] =
+    [AppKind::Browser, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -51,6 +53,7 @@ impl AppKind {
             AppKind::About => "Informazioni",
             AppKind::Disks => "Dischi",
             AppKind::Fonts => "Caratteri",
+            AppKind::Browser => "Browser",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -68,6 +71,7 @@ impl AppKind {
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disk,
             AppKind::Fonts => AppIcon::Editor,
+            AppKind::Browser => AppIcon::Browser,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -88,6 +92,7 @@ impl AppKind {
             AppKind::Studio => "studio giochi editor videogiochi mappe kart creature strategia",
             AppKind::About => "informazioni haikuos versione",
             AppKind::Fonts => "caratteri font gestore tipi carattere",
+            AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
     }
@@ -138,6 +143,8 @@ pub enum Req {
     Restyle,
     /// Riproduzione iniziata o fermata (per Centro di controllo).
     NowPlaying,
+    /// Nuova password della schermata di blocco (`None` = toglierla).
+    SetPassword(Option<String>),
 }
 
 /// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza).
@@ -252,6 +259,8 @@ pub struct Ctx<'a> {
     pub now_min: u32,
     /// Dimensione logica dello schermo.
     pub screen: (i32, i32),
+    /// C'è una password per la schermata di blocco.
+    pub has_password: bool,
 }
 
 #[derive(Clone, Debug)]

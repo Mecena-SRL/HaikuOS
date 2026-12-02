@@ -47,6 +47,20 @@ impl Drop for KStream {
     }
 }
 
+/// Porta locale dell'ultima connessione del browser della scrivania.
+static mut DESK_PORT: u16 = 40000;
+
+/// Rete per il browser della scrivania (`haiku_desk::apps::web::set_net`): stesse regole di
+/// `KConnector`, porte locali 40000..48999 per non incrociare gli aggiornamenti.
+pub fn desk_connect(host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
+    // SAFETY: un solo core, chiamata solo dal ciclo della scrivania.
+    let p = unsafe {
+        DESK_PORT = if DESK_PORT >= 48999 { 40000 } else { DESK_PORT + 1 };
+        DESK_PORT
+    };
+    KConnector { next_port: p - 1 }.connect(host, port, tls)
+}
+
 /// Apre connessioni TCP verso un IPv4 letterale (senza DNS). Porte del client a rotazione.
 struct KConnector {
     next_port: u16,

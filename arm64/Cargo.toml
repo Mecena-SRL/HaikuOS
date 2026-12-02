@@ -11,6 +11,10 @@ haiku-profile = { path = "../profile" }
 [features]
 # Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
+# Prova in QEMU: tempi di alimentazione brevi (schermo spento dopo 1 s, sospensione dopo 3 s).
+prova-alim = []
+# Profilo tablet: schermo 1280x800 e tempi di alimentazione del tablet (da verificare).
+tablet = []
 
 [profile.release]
 panic = "abort"

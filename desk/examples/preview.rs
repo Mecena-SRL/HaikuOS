@@ -37,6 +37,11 @@ fn main() {
         d.tick(1000);
         d
     };
+    if want("browser") {
+        let mut d = new(10);
+        d.open(AppKind::Browser, None);
+        shot(&mut d, &dir, "desk_browser");
+    }
     if want("desktop") {
         let mut d = new(10);
         let f = d.open(AppKind::Files, None);

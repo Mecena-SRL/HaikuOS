@@ -1,5 +1,7 @@
 # Stato del progetto
 
+> Analisi aggiornata delle carenze rispetto a macOS, Windows e Ubuntu: [gap-analysis.md](gap-analysis.md) (2 dicembre 2026).
+
 > Fotografia di `main` (PR #262). Tutto ciò che non è stato provato su hardware è **da verificare**. Dettagli nei documenti linkati: questa pagina non li ripete.
 
 ## Funziona (verificato in simulatore o test host)

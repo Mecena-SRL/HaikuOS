@@ -22,6 +22,10 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `sim/src/multitouch.rs` | host, no_std | - | Multi-tocco fino a 10 dita: pizzico, rotazione, scorrimento a più dita, tocco e pressione lunga; atan e radice approssimate; test in `sim/tests/multitocco.rs` |
 | `sim/src/virtio_input.rs` | host, no_std | `multitouch`, `touch` | Input virtio (QEMU ARM64 virt): decodifica eventi Linux in contatti di tocco, protocollo MT-B e tocco singolo; test in `sim/tests/virtio_input.rs` |
 | `arm64/src/vinput.rs` | OS, ARM64 | `sim/virtio_input`, `sim/multitouch` | Tablet virtio-input su QEMU virt (virtio-mmio v2, polling): stampa i contatti di tocco; test `arm64/scripts/test-virtio-input.sh` (QMP) |
+| `arm64/src/fb.rs` | OS, ARM64 | - | Schermo su QEMU virt: framebuffer XRGB8888 consegnato con `ramfb` (fw_cfg DMA); tocco disegnato a schermo; test `arm64/scripts/test-display.sh` (screendump QMP) |
+| `arm64/src/vsound.rs` | OS, ARM64 | - | Audio su QEMU virt: virtio-sound (uscita PCM S16 48 kHz stereo, onda quadra); test `arm64/scripts/test-audio.sh` (backend wav) |
+| `arm64/src/fb.rs` (tablet) | OS, ARM64 | `sim/display` | Profilo tablet su QEMU virt (feature `tablet`): schermo 1280x800 orizzontale, tempi tablet 120 s / 300 s; test `arm64/scripts/test-tablet.sh` (screendump QMP) |
+| `arm64/src/main.rs` (alimentazione) | OS, ARM64 | `sim/phone_power` | Alimentazione su QEMU virt: schermo spento e sospensione dopo inattività, sveglia col tocco; test `arm64/scripts/test-alimentazione.sh` (feature `prova-alim`, screendump QMP) |
 | `sim/src/phone_power.rs` (tablet) | host, no_std | - | Tempi di alimentazione per dispositivo (`with_timeouts`), tablet 120 s e 300 s da verificare; test in `sim/tests/tablet_integrazione.rs` |
 | `ps2/` | `no_std` lib, test host | - | decoder PS/2 puro, `ByteSource` + `pump`, replay host |
 | `trace/` | `no_std` lib | - | buffer circolare fisso per tracce |
@@ -43,12 +47,16 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `elfload/` | `no_std` lib | - | caricatore ELF32 i386 (ET_EXEC): valida intestazione e PT_LOAD, copia in memoria. Test host. Il salto all'entry è nel kernel (da fare) |
 | `memiso/` | `no_std` lib | - | isolamento per programma (i686, 2 livelli): mappe utente per pagina, nessuna sovrapposizione, niente spazio kernel. Test host. Non ancora attivo (CR3) |
 | `updfetch/` | `no_std` lib | `web`, `sha2`, `ed25519-compact` | aggiornamenti: manifest firmato Ed25519 (chiave fissata a compilazione, `HAIKU_RELEASE_PUBKEY`), niente build vecchie, SHA-256 dell'immagine; firma con `devtools sign` |
+| `desk/src/lock.rs` | `no_std` | `haiku-setup` (PBKDF2) | password della schermata di blocco: hash, attesa crescente dopo 3 errori (fino a 5 min); pannello "Password e sicurezza" in Impostazioni; il kernel salva l'hash in `/sistema/password` su Kintsugi |
+| `desk/src/apps/web.rs` | `no_std` | `haiku-browser`, `web` | Browser nella scrivania: schede, indirizzi, pagine interne; rete dal kernel con `set_net` (`netio::desk_connect`, solo http e IPv4 letterale finché mancano DNS e TLS nel kernel) |
 | `tls/` | host, no_std | RustCrypto `hkdf`, `sha2` | TLS 1.3 passo 1: HKDF, HkdfLabel, Derive-Secret; test RFC 5869. Handshake e RFC 8448 da fare |
 | `tools/recompiler/` | host, std | serde_json | ricompilatore C -> Rust via LLM, verifica con `cargo test`; vedi `docs/recompiler.md` |
 | `games/napoletane/` | host, no_std | `haiku-gui` (feature `view`) | carte napoletane: Scopa, Scopone, Briscola, Asso piglia tutto; IA a livelli, gioco a turni, rete host/client, vista vettoriale. Vedi `docs/napoletane.md` |
 | `games/gwent/` | `no_std` core + host std | gui | Gwent a console: regole, mazzi, IA, render 1920×1080 e 800×480, test inline |
 | `studio/` | `no_std` + alloc, host std (CLI, MCP) | `haiku-engine` (raster), `haiku-gui` (vfont) | Haiku Studio: editor di giochi stile RPG Maker, formato `.hgame`, motore (eventi, battaglie turni/ATB/mostri, kart Mode 7, strategia iso), arte vettoriale con autotile, stili d'epoca, mascotte, synth chiptune, italiano naturale e procedure guidate, server MCP, giocatore automatico; demo in `games/` (faro, mostri, kart, citta). Vedi `docs/game-editor-architecture.md` |
 | `engine/src/raster.rs` | `no_std` | - | rasterizzatore vettoriale AA (spostato da `games/chess`, che lo riesporta) |
+| `x86/kernel/src/paging.rs` | OS | linker (`__text_end`, `__rodata_end`) | W^X e NX: tabelle di pagina del kernel rifatte (4 KB per l'immagine, 2 MB per il resto), EFER.NXE, CR0.WP; prova con feature `prova-wx` |
+| `x86/kernel/src/apic.rs` | OS | `idt` (`set_irq`), `timer` | APIC locale: PIC mascherato, timer periodico 1000 Hz calibrato sul TSC, `idle()` con `hlt` nel ciclo della scrivania |
 | `x86/kernel/src/ac97.rs` | OS | PCI | Driver audio AC97: 48 kHz stereo, anello DMA senza interrupt |
 | `x86/kernel/src/studiomode.rs` | OS | `studio` | Haiku Studio a schermo intero (F6 o app della scrivania via `desk.rs`), 4 demo (Ctrl+O), salva su `kfs.rs` in `/documenti`, audio via `ac97.rs` (`x86/scripts/shots-studio.py`, `shots-desk-studio.py`) |
 

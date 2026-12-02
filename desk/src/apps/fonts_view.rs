@@ -35,6 +35,8 @@ const BAR_H: i32 = 36;
 pub struct FontsView {
     lib: Library,
     pub sel: usize,
+    /// Prima riga visibile dell'elenco (scorrimento).
+    top: usize,
     last: Option<String>,
     r: Rect,
 }
@@ -46,7 +48,7 @@ impl FontsView {
             let _ = lib.install(f, "Regular", true);
         }
         let _ = lib.set_system(0);
-        FontsView { lib, sel: 0, last: None, r: Rect::new(0, 0, 0, 0) }
+        FontsView { lib, sel: 0, top: 0, last: None, r: Rect::new(0, 0, 0, 0) }
     }
 
     fn act(&mut self, n: usize) {
@@ -94,8 +96,16 @@ impl App for FontsView {
         let (list, side) = body.split_left(LIST_W);
         p.fill(list, th.sidebar);
         let groups = self.lib.families();
-        for (i, (name, idx)) in groups.iter().enumerate() {
-            let row = Rect::new(list.x, list.y + i as i32 * ROW_H, list.w, ROW_H);
+        let rows = (list.h / ROW_H).max(1) as usize;
+        let max_top = groups.len().saturating_sub(rows);
+        self.top = self.top.min(max_top);
+        if self.sel < self.top {
+            self.top = self.sel;
+        } else if self.sel >= self.top + rows {
+            self.top = self.sel + 1 - rows;
+        }
+        for (i, (name, idx)) in groups.iter().enumerate().skip(self.top).take(rows) {
+            let row = Rect::new(list.x, list.y + (i - self.top) as i32 * ROW_H, list.w, ROW_H);
             let first = idx[0];
             if first == self.sel {
                 p.rrect(row.inset(3), th.radius, th.sel_soft);
@@ -132,6 +142,14 @@ impl App for FontsView {
             p.text_center(b, th.fs_small, a, th.text, Weight::Regular);
         }
     }
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        let (_, body) = self.r.split_bottom(BAR_H);
+        let (list, _) = body.split_left(LIST_W);
+        if list.contains(x, y) {
+            let max = self.lib.families().len().saturating_sub(1);
+            self.top = if d > 0 { self.top.saturating_sub(1) } else { (self.top + 1).min(max) };
+        }
+    }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         let (bar, body) = self.r.split_bottom(BAR_H);
         let (list, _) = body.split_left(LIST_W);
@@ -142,7 +160,7 @@ impl App for FontsView {
                 self.act(n);
             }
         } else if list.contains(x, y) {
-            let i = ((y - list.y) / ROW_H) as usize;
+            let i = self.top + ((y - list.y) / ROW_H) as usize;
             if let Some((_, idx)) = self.lib.families().get(i) {
                 self.sel = idx[0];
                 self.last = None;

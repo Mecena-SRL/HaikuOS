@@ -85,6 +85,5 @@ Super+W chiude, Super+M riduce, Ctrl+Super+Q blocca. Ctrl funziona come Super ne
 3. **Immagini vere: niente decodificatori JPEG/PNG.** Foto, copertine e video sono generati.
    Il codice `inflate` esiste già (`web/`, `office/`): un lettore PNG è il passo naturale.
 4. **Il file system della scrivania è in memoria**: le modifiche non sopravvivono al riavvio.
-5. **Accesso senza verifica**: la schermata di blocco entra con Invio; la password del primo
-   avvio (PBKDF2) non è ancora collegata.
+5. **Accesso**: la schermata di blocco chiede la password se impostata (Impostazioni → Password e sicurezza); hash PBKDF2 in `/sistema/password`. In QEMU senza KVM la verifica (600.000 iterazioni) può durare decine di secondi: **da verificare**.
 6. **Hardware reale**: provato solo in QEMU e sull'host.
