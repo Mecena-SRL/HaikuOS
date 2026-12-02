@@ -28,6 +28,8 @@ pub enum AppKind {
     /// Dischi: partizioni e volumi a schermo intero, gestito dal kernel come lo studio.
     /// In fondo all'elenco: i numeri delle app salvati nella configurazione non cambiano.
     Disks,
+    /// Caratteri: gestore dei font. Fuori da `ALL_APPS` finché non entra nel lanciatore.
+    Fonts,
 }
 
 pub const ALL_APPS: [AppKind; 11] =
@@ -48,6 +50,7 @@ impl AppKind {
             AppKind::Studio => "Haiku Studio",
             AppKind::About => "Informazioni",
             AppKind::Disks => "Dischi",
+            AppKind::Fonts => "Caratteri",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -64,6 +67,7 @@ impl AppKind {
             AppKind::Studio => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disk,
+            AppKind::Fonts => AppIcon::Editor,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -83,6 +87,7 @@ impl AppKind {
             AppKind::Calculator => "calcolatrice conti numeri",
             AppKind::Studio => "studio giochi editor videogiochi mappe kart creature strategia",
             AppKind::About => "informazioni haikuos versione",
+            AppKind::Fonts => "caratteri font gestore tipi carattere",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
     }

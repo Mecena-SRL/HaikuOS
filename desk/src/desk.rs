@@ -318,7 +318,7 @@ impl Desk {
             switch_sel: 0,
             launcher_cat: 0,
             external: None,
-            lp: ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).map(LpItem::App).collect(),
+            lp: ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).map(LpItem::App).collect(),
             lp_open: None,
             lp_rename: None,
             cap_mode: CapMode::Area,
@@ -494,6 +494,7 @@ impl Desk {
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.
             AppKind::Studio | AppKind::Disks | AppKind::About => Box::new(apps::about::About),
+            AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
         }
     }
 
@@ -2542,7 +2543,7 @@ impl Desk {
 
     fn launchpad_apps(&self) -> Vec<AppKind> {
         let q = crate::fs::lower(&self.query.text);
-        ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).filter(|a| q.is_empty() || crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str())).collect()
+        ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).filter(|a| q.is_empty() || crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str())).collect()
     }
 
     fn lp_grid(&self, n: usize, area: Rect, cols: i32) -> Vec<Rect> {
@@ -4646,6 +4647,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Studio => "Crea e gioca videogiochi",
         AppKind::About => "Versione e sistema",
         AppKind::Disks => "Partizioni e volumi",
+        AppKind::Fonts => "Famiglie e stili",
     }
 }
 
