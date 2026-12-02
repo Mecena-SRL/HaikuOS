@@ -8,6 +8,7 @@ pub mod display;
 pub mod gfx;
 pub mod apps;
 pub mod compose;
+pub mod damage;
 pub mod appmenu;
 pub mod console;
 pub mod files;

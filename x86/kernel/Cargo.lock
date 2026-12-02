@@ -57,6 +57,7 @@ dependencies = [
  "haiku-profile",
  "haiku-ps2",
  "haiku-studio",
+ "haiku-vram",
  "kintsugi",
  "napoletane",
  "sysapps",
@@ -90,6 +91,10 @@ dependencies = [
  "haiku-engine",
  "haiku-gui",
 ]
+
+[[package]]
+name = "haiku-vram"
+version = "0.1.0"
 
 [[package]]
 name = "kintsugi"

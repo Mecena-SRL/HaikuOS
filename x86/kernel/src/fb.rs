@@ -23,9 +23,9 @@ pub const THEMES: [[u32; 4]; 3] = [
 ];
 
 /// Buffer di lavoro in RAM (32 bit per pixel): ogni quadro si disegna qui e poi si copia tutto insieme.
-const BACK: usize = 0x0400_0000;
+pub const BACK: usize = 0x0400_0000;
 /// Copia massima del buffer di lavoro: 3840×2160×4 byte (4K, circa 32 MB, da 0x0400_0000 a ~0x0610_0000).
-const BACK_MAX: usize = 3840 * 2160 * 4;
+pub const BACK_MAX: usize = 3840 * 2160 * 4;
 
 pub struct Fb {
     base: usize,
@@ -93,6 +93,18 @@ impl Fb {
     /// Canvas a pixel fisici (scala 1): per i giochi che si impaginano da soli (carte napoletane).
     pub fn canvas_px(&self, theme: usize) -> Scaled<'_> {
         Scaled { fb: self, s: 1, lw: self.w, lh: self.h, pal: &THEMES[theme] }
+    }
+
+    /// Stesso schermo, ma il disegno va in una superficie fuori schermo di `w`×`h` pixel a
+    /// `addr` (32 bit, passo = larghezza): per il compositore (`comp.rs`). Non va mai copiata
+    /// sulla scheda con `flush`.
+    pub fn offscreen(&self, addr: usize, w: i32, h: i32) -> Fb {
+        Fb { base: 0, back: addr, pitch: w as usize * 4, bpp: 32, w, h, scale: self.scale, rgb: self.rgb }
+    }
+
+    /// Indirizzo del buffer di lavoro.
+    pub fn back_addr(&self) -> usize {
+        self.back
     }
 
     /// Buffer di lavoro a piena risoluzione (u32 per pixel, passo = larghezza).

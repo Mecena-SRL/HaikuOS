@@ -112,6 +112,16 @@ fn ram_covers(a: usize, b: usize) -> bool {
     }
 }
 
+/// Memoria per le superfici del compositore della scrivania classica (`comp.rs`): la zona
+/// dell'heap grande, libera quando l'heap grande non c'è (poca RAM). La misura più grande fra
+/// 128, 96, 64, 48 e 32 MB coperta dalla RAM; `None` se nessuna.
+pub fn surface_pool() -> Option<(usize, usize)> {
+    if big_heap() {
+        return None;
+    }
+    [128usize, 96, 64, 48, 32].iter().map(|mb| mb << 20).find(|&n| ram_covers(BIG_HEAP, BIG_HEAP + n)).map(|n| (BIG_HEAP, n))
+}
+
 /// Inizializza il heap globale. Va chiamata una volta, prima di qualsiasi `alloc`.
 /// Con abbastanza RAM usa l'heap grande (scrivania a colori), altrimenti i 2 MB in .bss.
 pub fn init_heap() {
