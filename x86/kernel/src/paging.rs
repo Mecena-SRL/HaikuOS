@@ -23,6 +23,14 @@ static mut PDPT: Table = EMPTY;
 static mut PD0: Table = EMPTY;
 static mut PD3: Table = EMPTY;
 static mut PT: [Table; NPT] = [EMPTY; NPT];
+/// Zona delle app (ring 3): PML4[1], 512 GB. Solo qui le pagine hanno il bit utente.
+static mut UPDPT: Table = EMPTY;
+static mut UPD: Table = EMPTY;
+static mut UPT: Table = EMPTY;
+static mut ACTIVE_NX: Option<u64> = None;
+const U: u64 = 4;
+/// Inizio della zona delle app.
+pub const USER_BASE: u64 = 1 << 39;
 
 extern "C" {
     static __text_end: u8;
@@ -80,5 +88,36 @@ pub fn harden() -> Result<bool, &'static str> {
         asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
         asm!("mov cr0, {}", in(reg) cr0 | 1 << 16, options(nostack)); // WP
     }
+    // SAFETY: un solo core.
+    unsafe { *addr_of_mut!(ACTIVE_NX) = Some(nx) };
     Ok(has_nx)
+}
+
+/// Mappa le pagine di un'app da `USER_BASE`: `code` eseguibile in sola lettura, `data` scrivibili
+/// e non eseguibili. Il resto (kernel compreso) resta senza bit utente: il ring 3 non lo tocca.
+/// Le pagine fisiche sono memoria del kernel (identità). Solo dopo `harden`.
+pub fn map_user(code: &[u64], data: &[u64]) -> Result<(), &'static str> {
+    // SAFETY: un solo core; le tabelle sono quelle in CR3 dopo `harden`.
+    unsafe {
+        let nx = (*addr_of_mut!(ACTIVE_NX)).ok_or("W^X non attivo")?;
+        let (pml4, updpt, upd, upt) = (&mut *addr_of_mut!(PML4), &mut *addr_of_mut!(UPDPT), &mut *addr_of_mut!(UPD), &mut *addr_of_mut!(UPT));
+        if code.len() + data.len() > 512 || code.iter().chain(data).any(|&a| a & 0xfff != 0) {
+            return Err("pagine utente non valide");
+        }
+        upt.0 = [0; 512];
+        for (i, &a) in code.iter().enumerate() {
+            upt.0[i] = a | P | U;
+        }
+        for (i, &a) in data.iter().enumerate() {
+            upt.0[code.len() + i] = a | P | W | U | nx;
+        }
+        upd.0[0] = upt as *const Table as u64 | P | W | U;
+        updpt.0[0] = upd as *const Table as u64 | P | W | U;
+        pml4.0[1] = updpt as *const Table as u64 | P | W | U;
+        // Ricarica CR3: svuota il TLB delle pagine utente di un'app precedente.
+        let cr3: u64;
+        asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
+        asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+    }
+    Ok(())
 }
