@@ -17,7 +17,7 @@
 | Più core (SMP) | sì, INIT-SIPI (`smp.rs`), 4 core in QEMU | sì, PSCI (`smp.rs`), 4 core in QEMU | i core secondari eseguono lavoro (`sched/src/cores.rs`) |
 | App in ring 3 / EL0 | **no** | **no** | le quote oggi sono contabilità, non isolamento |
 | RAM vera letta all'avvio | sì (E820) | **no** (128 MB fissi) | ARM64: leggere il DTB |
-| VRAM vera | solo framebuffer | 0 | misura da fare |
+| VRAM vera | misurata (64 MB in QEMU), limite per app | 0 (ramfb) | |
 
 Cosa è vecchio:
 - `sim/src/lib.rs` `Monolith` usa `Vec` e solo byte di RAM. Il registro nuovo è `no_std`, quattro risorse, e gira nei kernel veri. Il simulatore resta come banco di prova, non come riferimento.
@@ -71,7 +71,7 @@ Primo byte = tag, poi campi little-endian, al massimo 17 byte su 64.
    - il monolite decide da solo (`elastic::auto_selftest`): l'app riceve 3 core, 2 thread finiscono, l'uso misurato va a `ledger::report`, dopo 4 tick `ledger::tick` restringe la quota a 1 (4 ms in QEMU).
    Manca: ARM64 (thread sandbox), clock per dominio su hardware.
 3. ~~Ring 3 / EL0~~ fatto (thread sandbox, x86-64 e ARM64).
-4. **RAM dal DTB** su ARM64; **VRAM vera** da virtio-gpu.
+4. ~~RAM dal DTB su ARM64, VRAM misurata~~ fatto (#507). VRAM come limite vero: `haiku_vram` ha un limite per app (`set_limit`, `alloc_as`, errore `Quota`; in modo unificato l'eccesso va in RAM); la Revoke del registro sfratta o sposta in RAM le superfici (`comp::quota_selftest`, x86-64). GPU %: ancora solo contabilità, nessuna app manda lavoro alla GPU.
 5. **Contratto `mk` su ARM64** (`plan`/`activate`) come su x86-64.
 6. Driver che mandano `Usage` e rispettano `Revoke` (lavoro del thread microkernel di risorsa).
 

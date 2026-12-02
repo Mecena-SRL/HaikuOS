@@ -142,6 +142,14 @@ pub extern "C" fn kmain() -> ! {
     };
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: (mem::usable() >> 10) as u32, vram_kb };
     console::puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
+    match comp::quota_selftest(total) {
+        Some(k) => {
+            console::puts("[ok] VRAM limitata dal monolite: ");
+            console::put_dec(k);
+            console::puts(" KB concessi, oltre rifiutata, revoca libera la VRAM\n");
+        }
+        None => console::puts("[ERRORE] VRAM limitata dal monolite\n"),
+    }
     console::puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
     sched_bench(cores);
     match user::selftest(total) {
