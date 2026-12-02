@@ -350,13 +350,15 @@ pub extern "C" fn kmain() -> ! {
     // Alimentazione: schermo spento e sospensione dopo inattività. Con `prova-alim` i tempi sono brevi.
     let (off_ms, susp_ms) = if cfg!(feature = "prova-alim") {
         (1000, 2000)
+    } else if cfg!(feature = "tablet") {
+        (phone_power::TABLET_SCREEN_OFF_MS, phone_power::TABLET_SUSPEND_MS)
     } else {
         (phone_power::SCREEN_OFF_MS, phone_power::SUSPEND_MS)
     };
     let now = || TICKS.load(Ordering::Relaxed) as u64 * 100;
     let mut pw = phone_power::PhonePower::with_timeouts(now(), off_ms, susp_ms);
     const SFONDO: u32 = 0x0020_2020;
-    match vinput::init(640, 480) {
+    match vinput::init(fb::W as u32, fb::H as u32) {
         Some(mut tablet) => {
             puts("[ok] virtio-input: tablet trovato\n");
             loop {
