@@ -89,6 +89,9 @@ fn sms_in_uscita_col_prompt() {
     m.send_sms(b"+393331234567", b"Ciao da HaikuOS!").unwrap();
     assert_eq!(inviato(&mut m), "AT+CMGS=\"+393331234567\"\r");
     assert_eq!(m.send_sms(b"123", b"altro"), Err(RadioError::Full));
+    // Prima del prompt nessun altro comando: diventerebbe testo dell'SMS.
+    assert_eq!(m.dial(b"112"), Err(RadioError::Full));
+    assert_eq!(m.gps(true), Err(RadioError::Full));
     dice(&mut m, "\r\n> ");
     assert!(eventi(&mut m).is_empty());
     assert_eq!(inviato(&mut m), "Ciao da HaikuOS!\u{1a}");

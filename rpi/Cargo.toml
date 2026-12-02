@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "haiku-rpi"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+haiku-mk = { path = "../mk" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+debug = false
+
+[profile.dev]
+panic = "abort"
+
+[features]
+# Raspberry Pi 4 (BCM2711): periferiche a 0xFE000000.
+pi4 = []
+# Prova in QEMU contro un modem finto: GPS, SMS e chiamata appena in rete.
+prova-modem = []
