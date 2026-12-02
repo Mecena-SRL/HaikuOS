@@ -46,6 +46,8 @@ mod apic;
 mod smp;
 mod elastic;
 mod user;
+#[cfg(feature = "iommu")]
+mod iommu;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -235,6 +237,12 @@ pub extern "C" fn kmain() -> ! {
     vgpu::report();
     // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.
     blkdev::selftest();
+    #[cfg(feature = "iommu")]
+    console::puts(match blkdev::iommu_selftest() {
+        Some(true) => "[ok] IOMMU: VT-d attivo, DMA del disco fuori zona bloccato, dentro la zona ok\n",
+        Some(false) => "[ERRORE] IOMMU: isolamento del DMA\n",
+        None => "[avviso] IOMMU: VT-d o disco AHCI assente\n",
+    });
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.

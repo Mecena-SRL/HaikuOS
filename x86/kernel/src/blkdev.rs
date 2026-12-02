@@ -626,3 +626,37 @@ pub fn fail(what: &str, e: Error) {
     log(&format!("[errore] {}: {:?}", what, e));
 }
 
+
+/// Prova dell'IOMMU: il disco AHCI isolato non può scrivere in una pagina vietata.
+/// `None` = niente VT-d o niente AHCI.
+#[cfg(feature = "iommu")]
+pub fn iommu_selftest() -> Option<bool> {
+    if !crate::iommu::init() {
+        return None;
+    }
+    let mut bdf = None;
+    crate::pci::scan(|d| {
+        if d.class == 1 && d.sub == 6 && bdf.is_none() {
+            bdf = Some((d.dev, d.func));
+        }
+    });
+    let (dev, func) = bdf?;
+    let d = reg().disks.iter_mut().find(|d| d.dev.info().kind == Kind::Ahci)?;
+    let (mut bad, mut good) = (Dma::new(0)?, Dma::new(0)?);
+    bad.bytes().fill(0xAB);
+    while crate::iommu::take_fault().is_some() {}
+    if !crate::iommu::isolate(dev, func, bad.phys, 4096) {
+        return Some(false);
+    }
+    let _ = d.dev.read(0, &mut bad.bytes()[..512]);
+    let untouched = bad.bytes()[..512].iter().all(|b| *b == 0xAB);
+    let src = (dev as u16) << 3 | func as u16;
+    let fault = crate::iommu::take_fault();
+    let blocked = matches!(fault, Some((s, _, a, true)) if s == src && a == bad.phys);
+    let inside = d.dev.read(0, &mut good.bytes()[..512]).is_ok() && good.bytes()[510..512] == [0x55, 0xAA];
+    crate::iommu::isolate(dev, func, 0, 0);
+    if !(untouched && blocked && inside) {
+        log(&format!("[iommu] intatta {} guasto {:?} dentro {}", untouched, fault, inside));
+    }
+    Some(untouched && blocked && inside)
+}

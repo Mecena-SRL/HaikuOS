@@ -48,7 +48,7 @@ Non aggiriamo protezioni, firme o licenze del produttore. Usiamo solo firmware r
 ## Ordine di lavoro
 
 1. Elenco dei blob con impronta e licenza (formato e controllo all'avvio).
-2. IOMMU su x86 (VT-d) in QEMU (`-device intel-iommu`): dispositivi limitati ai buffer del canale.
+2. ~~IOMMU su x86 (VT-d) in QEMU.~~ Primo passo fatto: `x86/kernel/src/iommu.rs`, prova `test-iommu.sh`. Manca: dominio per driver con solo i buffer concessi (mappa e smappa a ogni concessione, costo **da verificare**).
 3. SMMU su ARM64 in QEMU (`virt,iommu=smmuv3`).
 4. Primo firmware vero di tipo A: Wi-Fi con firmware ridistribuibile (**da verificare** quale chip).
 5. Interprete AML minimo per lo spegnimento e le batterie.

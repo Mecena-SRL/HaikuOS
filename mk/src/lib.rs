@@ -16,6 +16,7 @@ pub mod sandbox;
 pub mod userland;
 pub mod selftest;
 pub mod supervisor;
+pub mod vtd;
 
 /// Capacità massima di una coda, se non specificata. Ogni coda occupa questo spazio fisso.
 pub const QUEUE_MAX: usize = 32;
