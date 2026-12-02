@@ -4,9 +4,11 @@
 
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
+/// Periodo del tick in ms (100; più corto durante la prova di prelazione).
+static TICK_MS: AtomicU64 = AtomicU64::new(100);
 
 // Sorgenti condivisi con il simulatore: alcune parti non servono al kernel.
 #[allow(dead_code)]
@@ -43,7 +45,7 @@ global_asm!(
     ".balign 0x80", "b .",          // 0x300 FIQ SPx
     ".balign 0x80", "b exc_serror", // 0x380 SError SPx
     ".balign 0x80", "b el0_sync",   // 0x400 sincrono da EL0 (app, user.rs)
-    ".balign 0x80", "b .",          // 0x480 IRQ da EL0: mascherati mentre l'app gira
+    ".balign 0x80", "b el0_irq",    // 0x480 IRQ da EL0: prelazione (user.rs)
     ".balign 0x80", "b .",          // 0x500 FIQ da EL0
     ".balign 0x80", "b el0_sync",   // 0x580 SError da EL0: guasto dell'app
     // Eccezioni sincrone e SError: salva x0..x30, chiama Rust (che può riprendere), eret.
@@ -99,13 +101,14 @@ extern "C" {
     static vectors: u8;
 }
 
+/// Gestisce un IRQ e ne restituisce il numero.
 #[no_mangle]
-extern "C" fn irq_handler() {
+pub extern "C" fn irq_handler() -> u32 {
     let iar = gic::ack();
     let id = iar & 0x3FF;
     if id == timer::IRQ {
         TICKS.fetch_add(1, Ordering::Relaxed);
-        timer::arm_tick(100);
+        timer::arm_tick(TICK_MS.load(Ordering::Relaxed));
     }
     if id == uart::IRQ {
         uart::read_all(|c| {
@@ -116,6 +119,7 @@ extern "C" fn irq_handler() {
         uart::clear_irq();
     }
     gic::eoi(iar);
+    id
 }
 
 /// Installa la tabella dei vettori. Presto, prima di MMU e interrupt.
@@ -391,6 +395,16 @@ pub extern "C" fn kmain() -> ! {
     } else {
         puts("[ERRORE] app in EL0\n");
     }
+    TICK_MS.store(5, Ordering::Relaxed);
+    match user::preempt_selftest() {
+        Some(n) => {
+            puts("[ok] prelazione in EL0: 2 app infinite a turni sul core 0, ");
+            put_dec(n as u64);
+            puts(" turni dal timer\n");
+        }
+        None => puts("[ERRORE] prelazione in EL0\n"),
+    }
+    TICK_MS.store(100, Ordering::Relaxed);
     sched_bench(cores);
     let schermo = fb::init();
     if schermo {
