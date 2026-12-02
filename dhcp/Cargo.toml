@@ -1,0 +1,9 @@
+[package]
+name = "haiku-dhcp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Client DHCP (RFC 2131) minimo: DISCOVER/REQUEST in frame Ethernet e lettura di OFFER/ACK. no_std, senza heap."
+
+# Crate puro: test sull'host con `cargo test`.
+[workspace]
