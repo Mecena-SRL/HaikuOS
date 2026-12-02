@@ -62,6 +62,7 @@ pub mod call_audio;
 pub mod display;
 pub mod multitouch;
 pub mod phone_power;
+pub mod baseband;
 pub mod radio;
 pub mod touch;
 pub mod virtio_input;
