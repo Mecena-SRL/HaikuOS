@@ -217,6 +217,13 @@ pub struct Desk {
     ctx_target: u8,
     pub query: ui::TextField,
     search_sel: usize,
+    /// Password della schermata di blocco (hash) e attesa dopo gli errori.
+    guard: crate::lock::Guard,
+    /// Sale per la prossima password: lo fornisce il kernel (RDRAND) con `set_entropy`.
+    salt: [u8; 16],
+    /// La password è cambiata: il kernel la salva (`take_password_change`).
+    pw_changed: bool,
+    lock_msg: &'static str,
     // Centro di controllo
     pub wifi: bool,
     pub bt: bool,
@@ -252,6 +259,7 @@ macro_rules! ctx {
             now_ms: $s.now,
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
             screen: ($s.w, $s.h),
+            has_password: $s.guard.has_password(),
         }
     };
 }
@@ -338,6 +346,10 @@ impl Desk {
             ctx_target: 0,
             query: ui::TextField::default(),
             search_sel: 0,
+            guard: crate::lock::Guard::default(),
+            salt: [0; 16],
+            pw_changed: false,
+            lock_msg: "",
             wifi: true,
             bt: true,
             focus_mode: false,
@@ -771,7 +783,40 @@ impl Desk {
     pub fn lock(&mut self) {
         self.overlay = Overlay::Lock;
         self.query.set("");
+        self.lock_msg = "";
         self.scene_ok = false;
+    }
+
+    /// Casualità per il sale della prossima password (dal kernel: RDRAND).
+    pub fn set_entropy(&mut self, salt: [u8; 16]) {
+        self.salt = salt;
+    }
+
+    /// Carica l'hash salvato su disco. Falso se non valido (resta senza password).
+    pub fn load_password(&mut self, enc: &str) -> bool {
+        self.guard.load(enc)
+    }
+
+    pub fn has_password(&self) -> bool {
+        self.guard.has_password()
+    }
+
+    /// Imposta o toglie la password. Per i test: `iterations` basse.
+    pub fn set_password_with(&mut self, pw: Option<&str>, iterations: u32) {
+        self.guard.set_with(pw, &self.salt, iterations);
+        // Un sale non si riusa: il prossimo deriva da questo (il kernel ne darà uno nuovo).
+        for (i, b) in self.salt.iter_mut().enumerate() {
+            *b = b.wrapping_mul(31).wrapping_add(i as u8 + 1);
+        }
+        self.pw_changed = true;
+    }
+
+    /// Password cambiata dall'ultima chiamata: `Some(hash)` da salvare, `Some("")` se tolta.
+    pub fn take_password_change(&mut self) -> Option<String> {
+        if !core::mem::take(&mut self.pw_changed) {
+            return None;
+        }
+        Some(self.guard.encoded().unwrap_or_default())
     }
 
     fn process_reqs(&mut self) {
@@ -794,6 +839,11 @@ impl Desk {
                     }
                 }
                 Req::Restyle => self.restyle(),
+                Req::SetPassword(pw) => {
+                    self.set_password_with(pw.as_deref(), haiku_setup::password::ITERATIONS);
+                    let body = if self.guard.has_password() { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
+                    self.notify(AppKind::Settings, if self.guard.has_password() { "Password impostata" } else { "Password rimossa" }, body);
+                }
                 Req::NowPlaying => {
                     if !self.media.title.is_empty() && self.media.playing {
                         let (t, a) = (self.media.title.clone(), self.media.artist.clone());
@@ -813,7 +863,8 @@ impl Desk {
         let dt = now_ms.wrapping_sub(self.now);
         self.now = now_ms;
         let dur = self.cfg.anim_ms.max(1);
-        let mut busy = false;
+        // Conto alla rovescia sulla schermata di blocco dopo troppi errori.
+        let mut busy = self.overlay == Overlay::Lock && self.guard.wait(now_ms) > 0;
         let now = self.now;
         // Animazioni delle finestre.
         let mut gone = Vec::new();
@@ -1763,10 +1814,18 @@ impl Desk {
 
     pub fn key(&mut self, k: Key, m: Mods) {
         self.scene_ok = false;
-        // Schermata di blocco: Invio entra.
+        // Schermata di blocco: Invio prova la password (senza password entra).
         if self.overlay == Overlay::Lock {
             if k == Key::Enter {
-                self.overlay = Overlay::None;
+                match self.guard.try_unlock(&self.query.text, self.now) {
+                    Ok(()) => {
+                        self.overlay = Overlay::None;
+                        self.lock_msg = "";
+                    }
+                    Err(crate::lock::Refused::Wrong) => self.lock_msg = "Password errata",
+                    Err(crate::lock::Refused::Wait(_)) => self.lock_msg = "Troppi tentativi: attendi",
+                }
+                self.query.set("");
             } else {
                 self.query.key(k, m);
             }
@@ -4510,8 +4569,18 @@ impl Desk {
         let fr = Rect::new(self.w / 2 - 90, cy + 18, 180, 28);
         p.frost(fr, 14, rgba(0xFFFFFF, 70));
         let dots: String = self.query.text.chars().map(|_| '•').collect();
+        let wait = self.guard.wait(self.now);
+        let hint = if wait > 0 {
+            format!("Riprova tra {} s", (wait + 999) / 1000)
+        } else if !self.lock_msg.is_empty() {
+            self.lock_msg.into()
+        } else if self.guard.has_password() {
+            "Password".into()
+        } else {
+            "Premi Invio per entrare".into()
+        };
         if dots.is_empty() {
-            p.text_center(fr, th.fs_small, "Premi Invio per entrare", rgba(0xFFFFFF, 190), Weight::Regular);
+            p.text_center(fr, th.fs_small, &hint, rgba(0xFFFFFF, 190), Weight::Regular);
         } else {
             p.text_center(fr, th.fs, &dots, rgb(0xFFFFFF), Weight::Regular);
         }

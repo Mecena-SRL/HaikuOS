@@ -87,6 +87,7 @@ pub fn run(f: &Fb) -> ! {
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
     let mut saved = cache_load(&mut d);
     let mut last_save = timer::now_us();
+    password_load(&mut d);
     d.lock();
     splash(f, 100);
     console::puts("[ok] scrivania configurata: ");
@@ -167,6 +168,7 @@ pub fn run(f: &Fb) -> ! {
                 console::put_dec((crate::mem::heap_used() >> 20) as u32);
                 console::puts(" MB\n");
             }
+            password_save(&mut d);
             // Disegni nuovi (sfondo, miniature): la cache su disco si aggiorna, al massimo ogni 5 s.
             if d.cache_gen() != saved && timer::now_us() > last_save + 5_000_000 {
                 saved = cache_save(&d);
@@ -185,6 +187,36 @@ pub fn run(f: &Fb) -> ! {
 
 /// File della cache dei disegni (docs/render-cache.md).
 const CACHE: &str = "/sistema/cache-disegni";
+/// Hash PBKDF2 della password di accesso (mai la password in chiaro).
+const PASSWORD: &str = "/sistema/password";
+
+fn salt() -> [u8; 16] {
+    let mut s = [0u8; 16];
+    s.copy_from_slice(&crate::rng::bytes32()[..16]);
+    s
+}
+
+fn password_load(d: &mut Desk) {
+    d.set_entropy(salt());
+    if !crate::kfs::ready() {
+        return;
+    }
+    if let Some(enc) = crate::kfs::read(PASSWORD).filter(|v| !v.is_empty()) {
+        let ok = core::str::from_utf8(&enc).is_ok_and(|s| d.load_password(s));
+        console::puts(if ok { "[ok] password di accesso caricata\n" } else { "[avviso] password di accesso illeggibile\n" });
+    }
+}
+
+fn password_save(d: &mut Desk) {
+    if let Some(enc) = d.take_password_change() {
+        d.set_entropy(salt());
+        if crate::kfs::ready() && crate::kfs::write(PASSWORD, enc.as_bytes()) {
+            console::puts("[ok] password di accesso salvata\n");
+        } else {
+            console::puts("[avviso] password di accesso non salvata: disco non pronto\n");
+        }
+    }
+}
 
 /// Ricarica la cache dei disegni dal disco; restituisce il contatore dei disegni generati.
 fn cache_load(d: &mut Desk) -> u32 {
