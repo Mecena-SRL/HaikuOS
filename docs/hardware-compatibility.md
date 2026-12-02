@@ -74,7 +74,7 @@ Provato solo in QEMU: su hardware vero tutto è **da verificare**.
 |---|---|---|---|---|---|---|
 | VM (QEMU, VirtualBox) | ISO BIOS e UEFI | VBE/GOP, virtio-gpu | PS/2, USB, virtio | virtio-net, e1000, USB | ATA, AHCI, NVMe | niente di essenziale |
 | Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP (niente accelerazione NVIDIA) | PS/2 e USB (xHCI, senza hub) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
-| MacBook Pro 16" 2019 | ISO UEFI, Secure Boot spento (chip T2) | GOP | USB esterni (porte Thunderbolt); interni via T2: no | adattatore USB CDC-ECM | NVMe Apple dietro T2: no | tastiera e trackpad interni, Wi-Fi, disco interno |
+| MacBook Pro 16" 2019 | ISO UEFI, Secure Boot spento (chip T2) | GOP | USB esterni (porte Thunderbolt); interni via T2: no | adattatore USB CDC-ECM | NVMe Apple T2 con le correzioni note (**da verificare**) | tastiera e trackpad interni, Wi-Fi |
 | Nexus 7 2013 | kernel ARMv7 in QEMU (passo 1) | da fare | da fare | da fare | da fare | seriale MSM, timer Krait, `boot.img` fastboot |
 | Android vecchi (ARMv7) | come Nexus 7 | da fare | da fare | da fare | da fare | per SoC: seriale, timer, schermo |
 
