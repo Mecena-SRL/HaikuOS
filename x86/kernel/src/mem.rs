@@ -155,30 +155,40 @@ pub fn heap_free() -> usize {
 
 struct KHeap;
 
-/// Vero mentre il heap è a metà di un'operazione: il lavoro in interrupt (rete in sottofondo)
-/// non deve allocare in quel momento.
+/// Lock del heap, condiviso tra i core (spin). Vero anche mentre il heap è a metà di
+/// un'operazione: il lavoro in interrupt (rete in sottofondo) non deve allocare in quel momento,
+/// altrimenti sullo stesso core aspetterebbe sé stesso.
 static HEAP_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 pub fn heap_busy() -> bool {
     HEAP_BUSY.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+fn heap_lock() {
+    use core::sync::atomic::Ordering::{Acquire, Relaxed};
+    while HEAP_BUSY.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
+        core::hint::spin_loop();
+    }
+}
+
+fn heap_unlock() {
+    HEAP_BUSY.store(false, core::sync::atomic::Ordering::Release);
+}
+
 unsafe impl core::alloc::GlobalAlloc for KHeap {
     unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
-        use core::sync::atomic::Ordering::Relaxed;
-        HEAP_BUSY.store(true, Relaxed);
+        heap_lock();
         let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
         let p = heap.alloc(l.size(), l.align()).map_or(core::ptr::null_mut(), |a| a as *mut u8);
-        HEAP_BUSY.store(false, Relaxed);
+        heap_unlock();
         p
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: core::alloc::Layout) {
-        use core::sync::atomic::Ordering::Relaxed;
-        HEAP_BUSY.store(true, Relaxed);
+        heap_lock();
         let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
         unsafe { heap.dealloc(p as usize, l.size()) };
-        HEAP_BUSY.store(false, Relaxed);
+        heap_unlock();
     }
 }
 

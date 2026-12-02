@@ -225,3 +225,19 @@ pub fn start() -> u32 {
 pub fn selftest(cores: u32) -> bool {
     (1..cores as usize).all(|c| run(1 << c, |_| crate::idt::cpu(), 0) == c)
 }
+
+/// Allocazioni da tutti i core insieme: con il lock del heap i conti tornano e niente si rompe.
+pub fn heap_selftest(cores: u32) -> bool {
+    fn churn(_: usize) -> usize {
+        let mut sum = 0usize;
+        for i in 0..3000usize {
+            let v = alloc::vec![i as u8; 16 + i % 300];
+            sum = sum.wrapping_add(v[v.len() - 1] as usize);
+        }
+        sum
+    }
+    let before = crate::mem::heap_used();
+    let mask = if cores >= 32 { u32::MAX } else { (1u32 << cores) - 1 };
+    let got = run(mask, churn, 0);
+    got == churn(0).wrapping_mul(cores as usize) && crate::mem::heap_used() == before
+}
