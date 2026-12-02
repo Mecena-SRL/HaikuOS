@@ -61,7 +61,7 @@ pub fn init() -> Option<Fb> {
             return None;
         }
         Some(Fb {
-            base: rd(8) as usize,
+            base: ((rd(0x24) as u64) << 32 | rd(8) as u64) as usize,
             back: BACK,
             w,
             h,
@@ -71,6 +71,11 @@ pub fn init() -> Option<Fb> {
             rgb,
         })
     }
+}
+
+/// Zona fisica del framebuffer (base, byte), per mapparla in `paging::map_fb`.
+pub fn span() -> Option<(u64, u64)> {
+    init().filter(|f| f.base != 0).map(|f| (f.base as u64, (f.pitch * f.h as usize) as u64))
 }
 
 impl Fb {

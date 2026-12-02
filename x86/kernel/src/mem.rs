@@ -2,12 +2,15 @@
 const COUNT: usize = 0x0A00;
 const ENTRIES: usize = 0x0A10;
 
+/// Voci della mappa lette (il loader ne copia al massimo 63, fino a 0x1000).
+const MAX_ENTRIES: usize = 63;
+
 /// Byte di RAM utilizzabile (tipo 1, voci della mappa BIOS).
 pub fn usable() -> u64 {
     let mut usable = 0u64;
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
-        for i in 0..n.min(16) {
+        for i in 0..n.min(MAX_ENTRIES) {
             let e = ENTRIES + i * 24;
             let len = core::ptr::read_volatile((e + 8) as *const u64);
             let kind = core::ptr::read_volatile((e + 16) as *const u32);
@@ -47,7 +50,7 @@ pub fn init_phys() -> usize {
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
         let phys = &mut *core::ptr::addr_of_mut!(PHYS);
-        for i in 0..n.min(16) {
+        for i in 0..n.min(MAX_ENTRIES) {
             let e = ENTRIES + i * 24;
             let base = core::ptr::read_volatile(e as *const u64);
             let len = core::ptr::read_volatile((e + 8) as *const u64);
@@ -110,7 +113,7 @@ const BIG_HEAP_SIZE: usize = 160 << 20;
 fn ram_covers(a: usize, b: usize) -> bool {
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
-        (0..n.min(16)).any(|i| {
+        (0..n.min(MAX_ENTRIES)).any(|i| {
             let e = ENTRIES + i * 24;
             let base = core::ptr::read_volatile(e as *const u64) as usize;
             let len = core::ptr::read_volatile((e + 8) as *const u64) as usize;

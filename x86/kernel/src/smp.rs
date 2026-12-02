@@ -301,6 +301,7 @@ pub fn heap_selftest(cores: u32) -> bool {
 /// `profile` dopo `start`: senza, una copia SSE/AVX su un altro core darebbe #UD.
 pub fn sync_simd(cores: u32) {
     fn copy(_: usize) -> usize {
+        crate::paging::pat_wc();
         // SAFETY: stessi bit del core 0, che li ha verificati con CPUID.
         unsafe {
             asm!("mov cr0, {}", in(reg) SIMD[0], options(nostack));
