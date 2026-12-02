@@ -10,6 +10,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use crate::text::Weight;
 use crate::ui;
+use crate::updates::{self, Status, Updates};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -23,16 +24,18 @@ pub enum Pane {
     Spaces,
     Display,
     Keys,
+    Updates,
     Configurator,
 }
 
-const PANES: [(Pane, Sym, &str, u32); 7] = [
+const PANES: [(Pane, Sym, &str, u32); 8] = [
     (Pane::Appearance, Sym::Brush, "Aspetto", 0x0A84FF),
     (Pane::Dock, Sym::Dock, "Scrivania e Dock", 0x5E5CE6),
     (Pane::Windows, Sym::Window, "Finestre", 0x30B0C7),
     (Pane::Spaces, Sym::Spaces, "Scrivanie virtuali", 0x34C759),
     (Pane::Display, Sym::Display, "Schermo e testo", 0xFF9F0A),
     (Pane::Keys, Sym::Keyboard, "Tastiera e scorciatoie", 0x636366),
+    (Pane::Updates, Sym::Download, "Aggiornamenti", 0x32ADE6),
     (Pane::Configurator, Sym::Sliders, "Configuratore", 0x8E8E93),
 ];
 
@@ -88,15 +91,36 @@ pub struct Settings {
     scroll: i32,
     view: Rect,
     content_h: i32,
+    pub updates: Updates,
 }
 
 impl Settings {
     pub fn new() -> Settings {
-        Settings { pane: Pane::Appearance, side: Vec::new(), hits: Vec::new(), sliders: Vec::new(), drag: None, scroll: 0, view: Rect::default(), content_h: 0 }
+        Settings { pane: Pane::Appearance, side: Vec::new(), hits: Vec::new(), sliders: Vec::new(), drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new() }
     }
 
     /// Applica un controllo (id) alla configurazione.
     fn apply(&mut self, cx: &mut Ctx, id: u16) {
+        // Aggiornamenti: nessuna sorgente è ancora collegata, quindi il controllo è "non configurato".
+        match id {
+            110 => {
+                self.updates.check(None);
+                return;
+            }
+            111 => {
+                self.updates.install(None);
+                return;
+            }
+            112 => {
+                self.updates.auto = !self.updates.auto;
+                return;
+            }
+            113 => {
+                self.updates.whatsapp = !self.updates.whatsapp;
+                return;
+            }
+            _ => {}
+        }
         let c = &mut *cx.cfg;
         match id {
             1 => c.mode = Mode::Light,
@@ -425,6 +449,28 @@ impl App for Settings {
                 ui::slider(p, sr, (cfg.text_pct - 100) * 10, &th);
                 self.sliders.push((sr, 102));
                 self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata");
+            }
+            Pane::Updates => {
+                let g = group!(3);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Versione attuale", "");
+                let s = format!("{} · build {}", updates::VERSION, updates::BUILD);
+                let sw = p.text_w(th.fs, &s);
+                p.text(c.r() - sw, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, &s, th.text2);
+                let st = updates::describe(self.updates.status);
+                self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Stato", &st);
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Verifica e installa", "");
+                let ri = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                ui::button(p, ri, "Installa", matches!(self.updates.status, Status::Available(_)), &th);
+                self.hits.push((ri, 111));
+                let rc = Rect::new(ri.x - 104, c.cy() - 13, 96, 26);
+                ui::button(p, rc, "Controlla", false, &th);
+                self.hits.push((rc, 110));
+                let g = group!(2);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Aggiornamenti automatici", "Controllo in background");
+                self.toggle_at(p, cx, c, self.updates.auto, 112);
+                let sub = format!("Solo {} di {} numeri autorizzati", self.updates.senders(), updates::MAX_SENDERS);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Aggiorna da WhatsApp", &sub);
+                self.toggle_at(p, cx, c, self.updates.whatsapp, 113);
             }
             Pane::Configurator => {
                 p.text(area.x, y, th.fs_small, "Scelte del configuratore incorporate (design/configurator/defaults.json)", th.text2);

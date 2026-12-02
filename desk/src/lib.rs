@@ -17,5 +17,6 @@ pub mod apps;
 pub mod desk;
 pub mod fs;
 pub mod ui;
+pub mod updates;
 
 pub use desk::{Desk, Overlay, Time};
