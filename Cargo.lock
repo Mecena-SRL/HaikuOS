@@ -468,6 +468,7 @@ name = "haiku-mk"
 version = "0.1.0"
 dependencies = [
  "haiku-caps",
+ "haiku-elfload",
 ]
 
 [[package]]

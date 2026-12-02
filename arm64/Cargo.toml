@@ -8,6 +8,7 @@ edition = "2021"
 [dependencies]
 haiku-profile = { path = "../profile" }
 haiku-mk = { path = "../mk" }
+haiku-elfload = { path = "../elfload" }
 haiku-caps = { path = "../caps" }
 haiku-sched = { path = "../sched" }
 

@@ -464,3 +464,21 @@ pub fn selftest(total: Res) -> (bool, usize, u32) {
     let (n, mask) = par.unwrap_or((0, 0));
     (ok_good && ok_peek && ok_priv && ok_bad && par.is_some(), n, mask)
 }
+
+/// Prima app fuori dal kernel (`apps/ciao`, `apps/build.sh`): ELF64 caricato nel suo spazio.
+static CIAO: &[u8] = include_bytes!("../../apps/bin/ciao-aarch64.elf");
+
+/// Carica `apps/ciao` dal file ELF, la esegue in EL0 e controlla la sua pagina dati.
+pub fn elf_selftest() -> bool {
+    use userland::APP;
+    // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+    if !load(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }) {
+        return false;
+    }
+    let Some(entry) = space(APP).load_elf(CIAO, haiku_elfload::EM_AARCH64, &[0x20, 0x00, 0x20, 0xd4]) else {
+        return false;
+    };
+    // SAFETY: indirizzo della pagina del codice (identità fisico = virtuale).
+    mmu::sync_icache(unsafe { addr_of!((*addr_of!(APAGES))[APP as usize][0]) as u64 }, PAGE as u64);
+    run_thread(APP, 0, entry) == EXITED && userland::ciao_ok(&mut space(APP)) && with_mono(|m| m.idle())
+}

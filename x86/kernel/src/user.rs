@@ -523,3 +523,17 @@ pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
     let (n, mask) = par.unwrap_or((0, 0));
     Some((ok_good && ok_peek && ok_cli && ok_bad && par.is_some(), n, mask))
 }
+
+/// Prima app fuori dal kernel (`apps/ciao`, `apps/build.sh`): ELF64 caricato nel suo spazio.
+static CIAO: &[u8] = include_bytes!("../../../apps/bin/ciao-x86_64.elf");
+
+/// Carica `apps/ciao` dal file ELF, la esegue in ring 3 e controlla la sua pagina dati.
+pub fn elf_selftest() -> bool {
+    use userland::APP;
+    // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+    if !load(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }) {
+        return false;
+    }
+    let Some(entry) = space(APP).load_elf(CIAO, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
+    run_thread(APP, 0, entry) == EXITED && userland::ciao_ok(&mut space(APP)) && with_mono(|m| m.idle())
+}

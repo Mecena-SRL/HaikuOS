@@ -66,7 +66,7 @@ pub fn run_program() -> bool {
     // SAFETY: lo slot è usato solo qui, a paginazione già attiva; la mappa è quella di self_test.
     unsafe {
         let mem: &mut [u8] = &mut (*addr_of_mut!(SLOT)).0;
-        let Ok(entry) = haiku_elfload::load(&img, USER_VIRT, mem) else { return false };
+        let Ok(entry) = haiku_elfload::load(&img, USER_VIRT as u64, mem) else { return false };
         let f: extern "C" fn() = core::mem::transmute(entry as usize);
         f();
         read_volatile((addr_of!(SLOT) as *const u8).add(PROGRAM_MARK)) == 0x42

@@ -70,6 +70,28 @@ impl Space<'_> {
             p.0 = [0; PAGE];
         }
     }
+    /// Carica un eseguibile ELF64 per `machine`: codice (non scrivibile) nella prima pagina, dati
+    /// (non eseguibili) nella seconda; ogni segmento sta in una pagina. Restituisce l'ingresso.
+    pub fn load_elf(&mut self, elf: &[u8], machine: u16, fill: &[u8]) -> Option<u64> {
+        use haiku_elfload::{parse64, PF_W, PF_X};
+        let img = parse64(elf, machine).ok()?;
+        self.load(&[], fill);
+        for seg in img.segments() {
+            let seg = seg.ok()?;
+            let off = usize::try_from(seg.vaddr.checked_sub(self.base)?).ok()?;
+            let (p, o) = (off / PAGE, off % PAGE);
+            let len = usize::try_from(seg.memsz).ok()?;
+            let ok_page = if p == 0 { seg.flags & PF_W == 0 } else { p == 1 && seg.flags & PF_X == 0 };
+            if !ok_page || o.checked_add(len)? > PAGE {
+                return None;
+            }
+            let dst = &mut self.pages[p].0[o..o + len];
+            let n = seg.file.len();
+            dst[..n].copy_from_slice(seg.file);
+            dst[n..].fill(0);
+        }
+        (img.entry.checked_sub(self.base)? < PAGE as u64).then_some(img.entry)
+    }
 }
 
 /// Monolite visto dalle app: registro delle quote, sandbox, canale.
@@ -160,6 +182,16 @@ pub fn good_reply(sp: &mut Space) -> bool {
 }
 
 /// Valore a 64 bit scritto dall'app nella pagina dati a `off`.
+/// Esito di `apps/ciao` nella sua pagina dati: risposte a `Want` (1 thread, 64 KB) e `Exit` a +0 e
+/// +16, calcolo `work(0)` a +32.
+pub fn ciao_ok(sp: &mut Space) -> bool {
+    let want = sp.bytes(sp.data_va(), CALL_BYTES, false).and_then(|b| Reply::decode(b));
+    let exit = sp.bytes(sp.data_va() + 16, CALL_BYTES, false).and_then(|b| Reply::decode(b));
+    matches!(want, Some(Reply::Granted(g)) if g.cpu_threads == 1 && g.ram_kb == 64)
+        && exit == Some(Reply::Granted(Res::default()))
+        && data_u64(sp, 32) == work(0)
+}
+
 pub fn data_u64(sp: &mut Space, off: u64) -> u64 {
     sp.bytes(sp.data_va() + off, 8, false).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()))
 }
@@ -217,5 +249,26 @@ mod tests {
         assert!(m.idle());
         assert_eq!(m.call(APP, &mut sp, 0x4000, 0x1000_1000).0, EFAULT);
         assert_eq!(m.call(APP, &mut sp, 0x1000_0000, 0x1000_0000).0, EFAULT, "risposta nel codice");
+    }
+
+    #[test]
+    fn app_elf_nelle_sue_pagine() {
+        use haiku_elfload::{EM_AARCH64, EM_X86_64};
+        let mut pages = [const { Page::ZERO }; PAGES];
+        let x86 = include_bytes!("../../apps/bin/ciao-x86_64.elf");
+        let arm = include_bytes!("../../apps/bin/ciao-aarch64.elf");
+        let mut sp = Space { base: 0x80_0000_0000, pages: &mut pages };
+        assert_eq!(sp.load_elf(x86, EM_X86_64, &[0xCC]), Some(0x80_0000_0000));
+        assert_eq!(sp.load_elf(arm, EM_X86_64, &[0xCC]), None, "macchina sbagliata");
+        assert_eq!(data_u64(&mut sp, 32), 1, "dati iniziali copiati");
+        let mut sp = Space { base: 0x8000_0000, pages: sp.pages };
+        assert_eq!(sp.load_elf(arm, EM_AARCH64, &[0]), Some(0x8000_0000));
+        assert_eq!(sp.load_elf(x86, EM_AARCH64, &[0]), None);
+        // Dati scrivibili spostati nella pagina del codice: rifiutato.
+        let mut bad = arm.to_vec();
+        let ph = u64::from_le_bytes(bad[32..40].try_into().unwrap()) as usize;
+        let data = ph + 56; // secondo PT_LOAD (RW)
+        bad[data + 16..data + 24].copy_from_slice(&0x8000_0100u64.to_le_bytes());
+        assert_eq!(sp.load_elf(&bad, EM_AARCH64, &[0]), None);
     }
 }

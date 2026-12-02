@@ -405,6 +405,11 @@ pub extern "C" fn kmain() -> ! {
         None => puts("[ERRORE] prelazione in EL0\n"),
     }
     TICK_MS.store(100, Ordering::Relaxed);
+    puts(if user::elf_selftest() {
+        "[ok] app da file ELF in EL0: apps/ciao, quota chiesta, calcolo, uscita\n"
+    } else {
+        "[ERRORE] app da file ELF\n"
+    });
     sched_bench(cores);
     let schermo = fb::init();
     if schermo {
