@@ -11,3 +11,4 @@ pub mod photos;
 pub mod preview;
 pub mod settings;
 pub mod terminal;
+pub mod web;

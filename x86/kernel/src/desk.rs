@@ -81,6 +81,7 @@ pub fn run(f: &Fb) -> ! {
     let wheel = init_ps2();
     let mut dec = Ps2::new();
     dec.wheel = wheel;
+    haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     let mut d = Desk::new(f.w, f.h, scale);
     d.set_wall_gen(Some(crate::vgpu::wallpaper));
     d.set_time(now_time());

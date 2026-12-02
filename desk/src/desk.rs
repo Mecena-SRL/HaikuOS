@@ -507,6 +507,7 @@ impl Desk {
             // Lo studio non ha finestra: `open` lo passa al kernel.
             AppKind::Studio | AppKind::Disks | AppKind::About => Box::new(apps::about::About),
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
+            AppKind::Browser => Box::new(apps::web::Web::new()),
         }
     }
 
@@ -4717,6 +4718,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::About => "Versione e sistema",
         AppKind::Disks => "Partizioni e volumi",
         AppKind::Fonts => "Famiglie e stili",
+        AppKind::Browser => "Siti e pagine",
     }
 }
 
