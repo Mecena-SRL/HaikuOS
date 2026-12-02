@@ -101,6 +101,7 @@ impl<P: AtPort> Modem for Sim7600<P> {
                 Voce::Fine => Event::Ended,
                 Voce::Sms { da, testo } => Event::Sms { from: s(da.as_bytes()), text: s(testo.as_bytes()) },
                 Voce::SmsInviato | Voce::SmsFallito | Voce::Dati | Voce::DatiFallito => continue,
+                Voce::Posizione(_) | Voce::Operatore { .. } => continue,
             });
         }
     }

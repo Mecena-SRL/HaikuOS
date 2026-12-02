@@ -280,10 +280,10 @@ pub fn draw_with_data<D: Screen, const N: usize>(sb: &Sandboxes<N>, scr: &mut D,
 /// Chiamate di contenuto: prima il permesso, poi i limiti fissi. Non tocca il registro.
 fn content(caps: Caps, c: Call) -> Reply {
     let (need, ok) = match c {
-        Call::Draw { w, h, .. } => (Caps::DISPLAY, w >= 1 && h >= 1 && w <= MAX_DRAW && h <= MAX_DRAW),
-        Call::Read { len, .. } => (Caps::FS_READ, len >= 1 && len <= MAX_READ),
-        Call::Send { len } => (Caps::NET, len >= 1 && len <= MAX_SEND),
-        Call::Play { ms } => (Caps::AUDIO, ms >= 1 && ms <= MAX_PLAY_MS),
+        Call::Draw { w, h, .. } => (Caps::DISPLAY, (1..=MAX_DRAW).contains(&w) && (1..=MAX_DRAW).contains(&h)),
+        Call::Read { len, .. } => (Caps::FS_READ, (1..=MAX_READ).contains(&len)),
+        Call::Send { len } => (Caps::NET, (1..=MAX_SEND).contains(&len)),
+        Call::Play { ms } => (Caps::AUDIO, (1..=MAX_PLAY_MS).contains(&ms)),
         _ => return Reply::Denied(Deny::BadCall),
     };
     if !caps.has(need) {

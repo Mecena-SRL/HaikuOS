@@ -70,6 +70,10 @@ name = "haiku-caps"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-elfload"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-engine"
 version = "0.1.0"
 
@@ -94,6 +98,7 @@ name = "haiku-mk"
 version = "0.1.0"
 dependencies = [
  "haiku-caps",
+ "haiku-elfload",
 ]
 
 [[package]]

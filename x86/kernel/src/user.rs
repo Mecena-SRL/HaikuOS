@@ -6,7 +6,8 @@
 //! - più thread per app, uno stack utente e uno stack del kernel a testa; quanti, lo decide la
 //!   quota concessa dal monolite (`cpu_threads`);
 //! - un guasto ferma solo l'app: le sue risorse tornano al sistema.
-//! Interrupt spenti mentre un thread gira: niente prelazione ancora.
+//! - prelazione: con `run_slice` il timer ferma il thread a fine turno e il contesto si salva per
+//!   (app, thread); con `run_thread` gli interrupt restano spenti.
 
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};

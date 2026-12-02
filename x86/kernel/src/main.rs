@@ -46,6 +46,9 @@ mod apic;
 mod smp;
 mod elastic;
 mod user;
+mod mkbell;
+#[cfg(feature = "iommu")]
+mod iommu;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -154,6 +157,15 @@ pub extern "C" fn kmain() -> ! {
     }
     console::puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
     sched_bench(cores);
+    if let Some((poll, ipi, adapt)) = mkbell::bench(cores) {
+        console::puts("[ok] campanello tra core: polling ");
+        console::put_dec(poll as u32);
+        console::puts(" ns, IPI ");
+        console::put_dec(ipi as u32);
+        console::puts(" ns, adattivo ");
+        console::put_dec(adapt as u32);
+        console::puts(" ns per andata e ritorno\n");
+    }
     match user::selftest(total) {
         Some((true, n, mask)) => {
             console::puts("[ok] app in ring 3: quote dal monolite, kernel non raggiungibile, guasti isolati\n");
@@ -236,6 +248,12 @@ pub extern "C" fn kmain() -> ! {
     vgpu::report();
     // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.
     blkdev::selftest();
+    #[cfg(feature = "iommu")]
+    console::puts(match blkdev::iommu_selftest() {
+        Some(true) => "[ok] IOMMU: VT-d attivo, DMA del disco fuori zona bloccato, dentro la zona ok\n",
+        Some(false) => "[ERRORE] IOMMU: isolamento del DMA\n",
+        None => "[avviso] IOMMU: VT-d o disco AHCI assente\n",
+    });
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
