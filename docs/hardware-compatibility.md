@@ -84,3 +84,8 @@ quote del monolite con riserva 5-10%. In QEMU senza KVM la scrivania è pronta i
 Tastiera interna del Mac (`x86/kernel/src/bce.rs`, dal driver FreeBSD apple_bce): BCE del T2 (106b:1801) in polling,
 senza MSI. Righe del log: `[bce] ...` dice il passo fermo e lo stato; `[bce] VHCI: porte ..., collegate [...]`, poi una
 riga per porta; `[ok] Apple T2: tastiera interna` se è andata. Se si ferma sulla prima attesa, provare con MSI attivo.
+
+## 8. Stato GTX 1060 e gesti Mac (2/12/2026)
+
+- **GTX 1060 (GP106, Pascal):** nessun percorso aperto per accelerazione o cambio di frequenza. Il firmware NVIDIA è firmato e non ridistribuibile nel progetto; senza di esso resta GOP e grafica software sulla CPU. Scelta da confermare (decisione aperta): solo open source, firmware NVIDIA confinato (cambia la regola firmware), oppure rinvio.
+- **Gesti Mac:** il driver T2 in `bce.rs` usa solo il protocollo HID boot (pulsanti, X, Y). I dati delle dita non arrivano al sistema. Passo successivo: leggere il descrittore HID del trackpad (richiesta GET_DESCRIPTOR tipo 0x22) e loggarlo. Verifica solo su Mac vero (nessuna emulazione del T2). **Da verificare.**
