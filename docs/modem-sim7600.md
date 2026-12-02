@@ -31,3 +31,11 @@
 - Collegamento fisico (USB o UART) e alimentazione della scheda.
 - Set AT usato per accensione, registrazione e chiamata. Da leggere sul manuale.
 - Prezzo e disponibilità.
+
+## Dati (internet)
+
+Dopo `AT+CGDCONT=1,"IP","<apn>"` e `ATD*99#` il modem risponde `CONNECT` e la linea parla PPP.
+Il client è `net/src/ppp.rs`: HDLC con FCS-16, LCP (MRU, ACCM, Magic; niente compressione),
+PAP se richiesto (CHAP: proponiamo PAP), IPCP con indirizzo e DNS. `PppNic` lo collega a smoltcp.
+Collaudo: test unitari in `net/tests/ppp.rs`; interop con un server PPP indipendente (`slirp ppp`)
+in `net/tests/ppp_slirp.rs` (`cargo test -- --ignored`): negozia e scarica una pagina HTTP.
