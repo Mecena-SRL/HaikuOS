@@ -74,3 +74,27 @@ Ordine di sicurezza: il font di sistema è sempre attivo, quindi l'interfaccia n
 - Boot: installa "Sistema 3x5", lo imposta di sistema e disegna "FONT OK" con il font 3×5 di `glyph.rs` (y=136, sotto gli slot).
 - Misure (build release, nightly, su main attuale): ROM 25176 → 25816 B (+640 B). RAM del registro: non superiore a 128 B (asserito nel test host).
 - **Da verificare**: l'anteprima non è stata vista in mGBA (libmgba non installata qui). Il font 8×8 bitmap di archivio non esiste ancora: l'unico font in ROM è il 3×5.
+
+## 8. Censimento (02/12/2026, main a #440)
+
+Verificato con `find` e `grep` sul repo. Numeri esatti.
+
+- **Famiglie di sistema: 10, non 5.** Tutte TrueType (`.ttf`), tutte OFL. Elenco in `fonts/README.md`.
+- **Vettoriali: 10 su 10.** Zero font bitmap nel repo.
+- **Stili: solo Regular.** Nessun corsivo, grassetto o altro stile come file separato. Unica eccezione: Inter-Variable.ttf (asse peso, da verificare se l'asse è letto).
+- **Font per GBA: 1.** Solo il 3×5 maiuscolo in `gba/src/font.rs` (+ `fontmgr.rs` a 4 slot). Nessun 8×8 di archivio.
+- **Font per x86/PSP: 1.** `x86/kernel/src/font.rs`, Spleen 5×8 (BSD-2, licenza in `LICENSE-spleen.txt`).
+- **Gestore dei font: prototipo, non app di desk.** `apps/fontmgr` (CLI host) e `gba/src/apps/caratteri.rs` (riepilogo). Nessuna app in `desk/`.
+- **Test:** `sim` tests `fonts` e `opentype` passano (7/7). `apps/fontmgr` non compila come pacchetto a sé: non è nel workspace (**da correggere**).
+
+## 9. Candidati per GBA e PSP
+
+- **Spleen** (BSD-2, pixel font, già in repo a 5×8): candidato per 8×8 su GBA e per PSP. Le versioni 8×16 e 12×24 vanno importate dal sorgente BDF (**da verificare**).
+- Font stile Pokémon/Zelda: non verificato. Nessuna licenza chiara trovata qui (**da verificare**).
+- Leggibilità a 240×160 (GBA) e 480×272 (PSP): non misurata (**da verificare**).
+
+## 10. Da fare
+
+1. Aggiungere `apps/fontmgr` al workspace o escluderlo.
+2. Font manager in `desk/` (lista famiglie, anteprima, stili raggruppati, dimensioni): non iniziato.
+3. Font 8×8 di archivio per GBA da Spleen: non iniziato.
