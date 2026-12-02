@@ -1,0 +1,13 @@
+[package]
+name = "haiku-fusion"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Fusion GPU: più dispositivi di calcolo (GPU discrete, integrate, CPU) usati insieme a livello di lavori. no_std, solo interi."
+
+# Crate puro, come `profile/`: workspace proprio, test sull'host con `cargo test`.
+[workspace]
+
+[dependencies]
+haiku-mk = { path = "../mk" }
+haiku-profile = { path = "../profile" }
