@@ -48,3 +48,7 @@ Stile ricavato dalle app esistenti, da completare in un design system vero.
 - Rubrica: indice alfabetico laterale, ricerca, pulsante "+".
 - Riferimenti: Material 3 Expressive (Google Messages), One UI (Samsung), iOS 26 (Apple). Ricerca solo su 3 fonti, non sui 15 brand. **Da completare**.
 - Gli SVG sono la fonte; i PNG sono il render. Il desktop nel progetto è solo PNG (nessun sorgente vettoriale nel repo).
+
+## Revisione 4
+- Barra in basso a pillola flottante, cerchio sulla voce attiva (One UI 8.5, iOS 26). Le voci inattive non hanno etichetta: **da verificare** la leggibilità.
+- Ricerca dei brand: vedi `RICERCA.md`.

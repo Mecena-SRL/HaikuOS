@@ -137,8 +137,9 @@ def chips(s, y, items):
 
 
 def tab_bar(s, active, unread=2):
-    top = BASE_H - TABH
-    s.rect(0, top, BASE_W, TABH, BAR)
+    """Barra flottante a pillola (iOS 26 / One UI 8.5): icone, etichetta sotto la voce attiva."""
+    y = BASE_H - 188
+    s.rect(M, y, BASE_W - 2 * M, 124, BAR, r=62)
     labels = ["Telefono", "Messaggi", "Rubrica"]
     icons = ["phone", "chat", "person"]
     for i, lab in enumerate(labels):
@@ -146,12 +147,13 @@ def tab_bar(s, active, unread=2):
         on = i == active
         col = ACC_HI if on else SUB
         if on:
-            s.rect(cx - 64, top + 22, 128, 64, PILL, r=32)
-        s.icon(icons[i], cx, top + 54, 40, col)
-        s.text(cx, BASE_H - 40, lab, 30, fill=col, anchor="middle", weight=600 if on else 400)
+            s.circle(cx, y + 62, 46, PILL)
+        s.icon(icons[i], cx, y + 62, 40, col)
+        if on:
+            s.text(cx, BASE_H - 26, lab, 28, fill=ACC_HI, anchor="middle", weight=600)
         if i == 1 and not on and unread:
-            s.circle(cx + 36, top + 30, 16, BADGE)
-            s.text(cx + 36, top + 37, str(unread), 20, fill=DARK, anchor="middle", weight=700)
+            s.circle(cx + 36, y + 24, 16, BADGE)
+            s.text(cx + 36, y + 31, str(unread), 20, fill=DARK, anchor="middle", weight=700)
 
 
 def avatar(s, cx, cy, r, initials, color):
