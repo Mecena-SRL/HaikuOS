@@ -144,6 +144,8 @@ pub fn run(f: &Fb) -> ! {
         }
         let now = timer::now_us();
         if now < next {
+            // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
+            crate::apic::idle();
             continue;
         }
         next = now + 16_000;
