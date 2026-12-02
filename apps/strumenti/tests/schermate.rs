@@ -71,7 +71,7 @@ fn radio_comandi_e_lista_stazioni() {
     s.freq = 657;
     assert!(tela(&s).testi.iter().any(|x| x == "Onde medie  657 kHz"));
     // Barra in basso: cambio pagina.
-    assert_eq!(s.tocco(400, 780, 480, 800), Some(Azione::Pagina(Pagina::Bussola)));
+    assert_eq!(s.tocco(300, 780, 480, 800), Some(Azione::Pagina(Pagina::Bussola)));
 }
 
 #[test]
@@ -91,4 +91,15 @@ fn bussola_e_trigonometria_intera() {
     assert!(tela(&s).testi.iter().any(|t| t.contains("non collegato")));
     s.mag = Some([0, -300, -400]);
     assert!(tela(&s).testi.iter().any(|t| t == "90 gradi E"), "{:?}", tela(&s).testi);
+}
+
+#[test]
+fn rete_apn_e_pagina() {
+    let mut s = Strumenti::new();
+    assert!(!s.rete.imposta_apn(b"web;ATH"));
+    assert!(s.rete.imposta_apn(b"ibox.tim.it"));
+    s.rete.fase = haiku_strumenti::Fase::Attiva;
+    s.rete.ip = Some([10, 0, 0, 2]);
+    assert_eq!(s.tocco(450, 780, 480, 800), Some(Azione::Pagina(Pagina::Rete)));
+    assert_eq!(s.rete.apn(), "ibox.tim.it");
 }

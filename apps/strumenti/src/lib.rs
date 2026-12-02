@@ -18,6 +18,7 @@ pub enum Pagina {
     Posizione,
     Radio,
     Bussola,
+    Rete,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,6 +64,49 @@ impl Banda {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fase {
+    #[default]
+    Spenta,
+    Connessione,
+    Attiva,
+}
+
+/// Dati mobili: APN scelto e stato del collegamento (il kernel lo ricava da `net::ppp`:
+/// `Phase::Open` = Attiva, indirizzi da `local_ip` e `dns`).
+#[derive(Clone, Copy, Debug)]
+pub struct Rete {
+    pub fase: Fase,
+    apn: [u8; 63],
+    n_apn: usize,
+    pub ip: Option<[u8; 4]>,
+    pub dns: Option<[u8; 4]>,
+}
+
+impl Rete {
+    pub const fn new() -> Self {
+        Rete { fase: Fase::Spenta, apn: [0; 63], n_apn: 0, ip: None, dns: None }
+    }
+    /// Stesso controllo di `Sim7600::dati`: 1-63 caratteri tra lettere, cifre, `.`, `-`, `_`.
+    pub fn imposta_apn(&mut self, apn: &[u8]) -> bool {
+        let ok = !apn.is_empty() && apn.len() <= 63 && apn.iter().all(|c| c.is_ascii_alphanumeric() || b".-_".contains(c));
+        if ok {
+            self.apn[..apn.len()].copy_from_slice(apn);
+            self.n_apn = apn.len();
+        }
+        ok
+    }
+    pub fn apn(&self) -> &str {
+        core::str::from_utf8(&self.apn[..self.n_apn]).unwrap_or("")
+    }
+}
+
+impl Default for Rete {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Cosa chiede l'utente toccando lo schermo; il kernel lo passa ai driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Azione {
@@ -78,6 +122,7 @@ pub struct Strumenti {
     traccia: [(i32, i32); TRACCIA],
     n_traccia: usize,
     pub ultimo: Option<Punto>,
+    pub rete: Rete,
     // Radio
     pub radio_presente: bool,
     pub banda: Banda,
@@ -105,6 +150,7 @@ impl Strumenti {
             traccia: [(0, 0); TRACCIA],
             n_traccia: 0,
             ultimo: None,
+            rete: Rete::new(),
             radio_presente: false,
             banda: Banda::Fm,
             freq: 0,
@@ -134,6 +180,11 @@ impl Strumenti {
         self.stazioni[..self.n_stazioni].copy_from_slice(&l[..self.n_stazioni]);
     }
 
+    /// Punti della traccia GPS, dal più vecchio.
+    pub fn traccia(&self) -> &[(i32, i32)] {
+        &self.traccia[..self.n_traccia]
+    }
+
     /// Stazioni trovate dall'ultima scansione.
     pub fn lista(&self) -> &[Canale] {
         &self.stazioni[..self.n_stazioni]
@@ -142,7 +193,7 @@ impl Strumenti {
     /// Tocco in (x, y) su schermo `w`×`h`.
     pub fn tocco(&mut self, x: i32, y: i32, w: i32, h: i32) -> Option<Azione> {
         if y >= h - BARRA {
-            let p = [Pagina::Posizione, Pagina::Radio, Pagina::Bussola][(x * 3 / w.max(1)).clamp(0, 2) as usize];
+            let p = [Pagina::Posizione, Pagina::Radio, Pagina::Bussola, Pagina::Rete][(x * 4 / w.max(1)).clamp(0, 3) as usize];
             self.pagina = p;
             return Some(Azione::Pagina(p));
         }
@@ -173,9 +224,10 @@ impl Strumenti {
             Pagina::Posizione => self.pag_posizione(c, w, h),
             Pagina::Radio => self.pag_radio(c, w, h),
             Pagina::Bussola => self.pag_bussola(c, w, h),
+            Pagina::Rete => self.pag_rete(c),
         }
-        for (i, nome) in ["Posizione", "Radio", "Bussola"].iter().enumerate() {
-            let (x0, x1) = (w * i as i32 / 3, w * (i as i32 + 1) / 3);
+        for (i, nome) in ["Posizione", "Radio", "Bussola", "Rete"].iter().enumerate() {
+            let (x0, x1) = (w * i as i32 / 4, w * (i as i32 + 1) / 4);
             let attiva = i == self.pagina as usize;
             c.fill(Rect { x: x0 + 2, y: h - BARRA + 2, w: x1 - x0 - 4, h: BARRA - 4 }, if attiva { Tok::T3 } else { Tok::T1 });
             c.text(x0 + 12, h - BARRA + 20, nome, Tok::T0);
@@ -263,6 +315,24 @@ impl Strumenti {
             b.s("   segnale ");
             b.n(s.rssi as i64);
             c.text(16, y + 4, b.str(), if s.freq == self.freq { Tok::T3 } else { Tok::T1 });
+        }
+    }
+
+    fn pag_rete<C: Canvas>(&self, c: &mut C) {
+        c.text(16, 16, "Rete dati", Tok::T3);
+        let r = &self.rete;
+        c.text(16, 16 + RIGA * 2, ["Spenta", "Connessione...", "Attiva"][r.fase as usize], Tok::T1);
+        let mut b = Buf::new();
+        b.s("APN ");
+        b.s(r.apn());
+        c.text(16, 16 + RIGA * 3, b.str(), Tok::T1);
+        for (k, (n, a)) in [("IP ", r.ip), ("DNS ", r.dns)].into_iter().enumerate() {
+            if let Some(a) = a {
+                let mut b = Buf::new();
+                b.s(n);
+                b.ip(a);
+                c.text(16, 16 + RIGA * (4 + k as i32), b.str(), Tok::T1);
+            }
         }
     }
 
@@ -388,6 +458,14 @@ impl Buf {
         }
     }
     /// Gradi decimali con 5 cifre: 45.45980 N.
+    pub fn ip(&mut self, a: [u8; 4]) {
+        for (i, v) in a.iter().enumerate() {
+            if i > 0 {
+                self.s(".");
+            }
+            self.n(*v as i64);
+        }
+    }
     fn gradi(&mut self, e7: i32, pos: char, neg: char) {
         let a = e7.unsigned_abs() as i64;
         self.n(a / 10_000_000);
