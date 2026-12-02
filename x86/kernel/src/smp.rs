@@ -24,6 +24,10 @@ static READY: AtomicU32 = AtomicU32::new(0);
 /// Una casella di lavoro per core (indice logico: 0 = core di avvio).
 pub static POOL: Cores<{ MAX_AP + 1 }> = Cores::new();
 const WAKE_VEC: usize = 48;
+/// Timer di prelazione dei core secondari (acceso solo mentre gira un thread di app).
+pub const PREEMPT_VEC: usize = 49;
+/// Richiesta di prelazione per core: il prossimo tick del timer ferma il thread di app in corso.
+pub static PREEMPT: [core::sync::atomic::AtomicBool; MAX_AP + 1] = [const { core::sync::atomic::AtomicBool::new(false) }; MAX_AP + 1];
 static mut APIC: u64 = 0;
 #[repr(align(16))]
 struct Stacks([[u8; STACK]; MAX_AP]);
@@ -91,6 +95,17 @@ global_asm!(
 );
 
 global_asm!(
+    // Timer di prelazione dei core secondari: EOI; se ha interrotto un'app in ring 3 passa alla
+    // prelazione comune (user.rs `user_preempt`, che si aspetta rax già sulla pila).
+    ".global ap_slice_isr",
+    "ap_slice_isr:",
+    "push rax",
+    "mov rax, [rip + APIC_EOI_ADDR]",
+    "mov dword ptr [rax], 0",
+    "test byte ptr [rsp + 16], 3",
+    "jnz user_preempt",
+    "pop rax",
+    "iretq",
     // IPI di risveglio: solo EOI (APIC locale di questo core, stesso indirizzo MMIO).
     ".global ap_wake_isr",
     "ap_wake_isr:",
@@ -102,6 +117,7 @@ global_asm!(
 );
 
 extern "C" {
+    fn ap_slice_isr();
     fn ap_wake_isr();
     static ap_tramp_start: u8;
     static ap_tramp_end: u8;
@@ -121,6 +137,29 @@ extern "C" fn ap_main(id: u32) -> ! {
             continue;
         }
         unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+    }
+}
+
+/// Timer APIC di questo core: periodico a 1 ms sul vettore di prelazione (`on`), o mascherato.
+pub fn slice_timer(on: bool) {
+    // SAFETY: APIC locale di questo core; LVT timer 0x320, conteggio iniziale 0x380, divisore 0x3E0.
+    unsafe {
+        let r = |o: u64| (APIC + o) as *mut u32;
+        if on {
+            r(0x3E0).write_volatile(0b0011);
+            r(0x320).write_volatile(PREEMPT_VEC as u32 | 1 << 17);
+            r(0x380).write_volatile(crate::apic::per_tick());
+        } else {
+            r(0x320).write_volatile(1 << 16);
+            r(0x380).write_volatile(0);
+        }
+    }
+}
+
+/// Chiede di fermare il thread di app sul core `c` al prossimo tick.
+pub fn preempt(c: usize) {
+    if let Some(f) = PREEMPT.get(c) {
+        f.store(true, Ordering::SeqCst);
     }
 }
 
@@ -180,6 +219,7 @@ pub fn start() -> u32 {
         return 1;
     }
     crate::idt::set_irq(WAKE_VEC, ap_wake_isr as usize as u64);
+    crate::idt::set_irq(PREEMPT_VEC, ap_slice_isr as usize as u64);
     // SAFETY: pagina 0x6000 libera e mappata identica; registri letti dal core di avvio.
     unsafe {
         let (src, end) = (&ap_tramp_start as *const u8, &ap_tramp_end as *const u8);
@@ -226,13 +266,28 @@ pub fn selftest(cores: u32) -> bool {
     (1..cores as usize).all(|c| run(1 << c, |_| crate::idt::cpu(), 0) == c)
 }
 
-/// Allocazioni da tutti i core insieme: con il lock del heap i conti tornano e niente si rompe.
+/// Allocazioni da tutti i core insieme (heap e pagine fisiche): con i lock i conti tornano.
 pub fn heap_selftest(cores: u32) -> bool {
     fn churn(_: usize) -> usize {
         let mut sum = 0usize;
         for i in 0..3000usize {
             let v = alloc::vec![i as u8; 16 + i % 300];
             sum = sum.wrapping_add(v[v.len() - 1] as usize);
+        }
+        // Pagine fisiche: ogni core scrive il suo numero nella pagina avuta e lo rilegge.
+        let me = crate::idt::cpu() as u64 + 1;
+        for _ in 0..500 {
+            let Some(p) = crate::mem::alloc_pages(0) else { return usize::MAX };
+            // SAFETY: pagina appena data a questo core (mappa identità sotto 1 GB).
+            let ok = unsafe {
+                let q = p as *mut u64;
+                q.write_volatile(me);
+                (0..50).all(|_| q.read_volatile() == me)
+            };
+            crate::mem::free_pages(p, 0);
+            if !ok {
+                return usize::MAX;
+            }
         }
         sum
     }

@@ -67,20 +67,28 @@ pub fn init_phys() -> usize {
     pages
 }
 
+/// Lock delle pagine fisiche, condiviso tra i core (spin). Mai preso in un interrupt.
+static PHYS_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn with_phys<R>(f: impl FnOnce(&mut Phys) -> R) -> R {
+    use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+    while PHYS_LOCK.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
+        core::hint::spin_loop();
+    }
+    // SAFETY: accesso esclusivo grazie a PHYS_LOCK.
+    let r = f(unsafe { &mut *core::ptr::addr_of_mut!(PHYS) });
+    PHYS_LOCK.store(false, Release);
+    r
+}
+
 /// Alloca 2^order pagine fisiche; restituisce l'indirizzo fisico della prima.
 pub fn alloc_pages(order: usize) -> Option<u64> {
-    unsafe {
-        let phys = &mut *core::ptr::addr_of_mut!(PHYS);
-        phys.alloc(order).map(|p| (p as u64) << 12)
-    }
+    with_phys(|p| p.alloc(order).map(|p| (p as u64) << 12))
 }
 
 /// Libera 2^order pagine partendo dall'indirizzo fisico `addr` (allineato a 4 KB).
 pub fn free_pages(addr: u64, order: usize) {
-    unsafe {
-        let phys = &mut *core::ptr::addr_of_mut!(PHYS);
-        phys.free((addr >> 12) as usize, order);
-    }
+    with_phys(|p| p.free((addr >> 12) as usize, order));
 }
 
 /// Heap del kernel: 2 MB in .bss, gestito da `haiku_memcore::Heap` (first-fit, con fusione).

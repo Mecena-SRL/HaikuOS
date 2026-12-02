@@ -226,18 +226,24 @@ static mut SLICE_LEFT: u32 = 0;
 /// Prelazioni fatte (per la prova).
 static mut PREEMPTIONS: u32 = 0;
 
-/// Timer APIC con un thread in ring 3 (solo sul core 0, l'unico con il timer).
+/// Timer con un thread in ring 3. Core 0: timer APIC del sistema, turni da `SLICE_TICKS`.
+/// Core secondari: timer di prelazione (`smp::slice_timer`), il thread si ferma solo quando il
+/// monolite rivuole il core (`smp::preempt`): il core resta dedicato all'app finché serve.
 #[no_mangle]
 extern "C" fn user_timer(f: *const UFrame) {
     extern "C" {
         fn apic_tick_rust();
     }
-    // SAFETY: lavoro periodico del kernel, come nel gestore normale.
-    unsafe { apic_tick_rust() };
-    // SAFETY: un solo core ha il timer; interrupt spenti nel gestore.
+    let c = idt::cpu();
+    // SAFETY: interrupt spenti nel gestore; SLICE_LEFT è solo del core 0.
     unsafe {
-        if *addr_of!(SLICE_LEFT) > 1 {
-            *addr_of_mut!(SLICE_LEFT) -= 1;
+        if c == 0 {
+            apic_tick_rust(); // lavoro periodico del kernel, come nel gestore normale
+            if *addr_of!(SLICE_LEFT) > 1 {
+                *addr_of_mut!(SLICE_LEFT) -= 1;
+                return;
+            }
+        } else if !crate::smp::PREEMPT[c].swap(false, Ordering::SeqCst) {
             return;
         }
         let top = ktop_here();
@@ -314,12 +320,19 @@ pub fn run_thread(app: u8, t: usize, rip: u64) -> u64 {
     }
 }
 
-/// Un turno del thread `t` dell'app `app` sul core 0, con il timer attivo: parte da `rip` o riprende
-/// da dove il timer l'aveva fermato. Esito: `EXITED`, guasto (`1 + vettore`) o `PREEMPTED`.
+/// Un turno del thread `t` dell'app `app`, con il timer attivo: parte da `rip` o riprende da dove
+/// il timer l'aveva fermato, anche se allora girava su un altro core. Sul core 0 il turno dura
+/// `SLICE_TICKS`; sui core secondari finché il monolite non chiede il core (`smp::preempt`).
+/// Esito: `EXITED`, guasto (`1 + vettore`) o `PREEMPTED`.
 pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
     let (a, t) = (app as usize, t.min(MAX_THREADS - 1));
-    // SAFETY: core 0, thread non in esecuzione altrove; stack e tabelle dell'app.
-    unsafe {
+    let ap = idt::cpu() != 0;
+    if ap {
+        crate::smp::PREEMPT[idt::cpu()].store(false, Ordering::SeqCst);
+        crate::smp::slice_timer(true);
+    }
+    // SAFETY: thread non in esecuzione altrove; stack e tabelle dell'app.
+    let r = unsafe {
         let top = addr_of!((*addr_of!(KSTACKS))[a][t]) as u64 + KSTACK as u64;
         *((top - 16) as *mut u64) = app as u64;
         *((top - 24) as *mut u64) = t as u64;
@@ -335,7 +348,11 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
         };
         asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
         r
+    };
+    if ap {
+        crate::smp::slice_timer(false);
     }
+    r
 }
 
 /// Ferma l'app: thread interrotti dimenticati, quote restituite.
@@ -371,6 +388,41 @@ pub fn preempt_selftest() -> Option<u32> {
     // SAFETY: come sopra.
     let turns = unsafe { *addr_of!(PREEMPTIONS) } - before;
     (ok && turns == 2 * ROUNDS && with_mono(|m| m.idle())).then_some(turns)
+}
+
+fn slice_job(_: usize) -> usize {
+    run_slice(1, 0, USER_BASE) as usize
+}
+
+/// Prelazione tra core: un'app infinita gira sul core `a` finché il monolite non rivuole il core,
+/// poi riprende sul core `b` da dove era. Restituisce i passi fatti su `a` e su `b`, se tornano.
+pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
+    use crate::smp::{preempt, wake, POOL};
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_spin, &app_spin_end) };
+    if !load(1, &TEST_APP, code) {
+        return None;
+    }
+    let count = || userland::data_u64(&mut space(1), 0);
+    let mut ok = true;
+    let mut steps = [0u64; 2];
+    for (i, c) in [a, b].into_iter().enumerate() {
+        while !POOL.submit(c, slice_job, 0) {}
+        wake();
+        let t0 = crate::timer::now_us();
+        while crate::timer::now_us() < t0 + 2_000 {}
+        preempt(c);
+        let r = loop {
+            if let Some(v) = POOL.take(c) {
+                break v as u64;
+            }
+            core::hint::spin_loop();
+        };
+        ok &= r == PREEMPTED;
+        steps[i] = count();
+    }
+    kill(1);
+    (ok && steps[0] > 0 && steps[1] > steps[0] && with_mono(|m| m.idle())).then_some((steps[0], steps[1] - steps[0]))
 }
 
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.

@@ -128,7 +128,7 @@ pub extern "C" fn kmain() -> ! {
     console::put_dec(cores);
     console::puts("\n");
     console::puts(if smp::selftest(cores) { "[ok] core secondari: GDT, TSS e IDT propri\n" } else { "[ERRORE] core secondari: GDT/TSS\n" });
-    console::puts(if smp::heap_selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
+    console::puts(if smp::heap_selftest(cores) { "[ok] heap e pagine fisiche: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
     // Monolite: quote per app sulle risorse vere. VRAM: solo il framebuffer noto, da misurare.
     let vram_kb = boot.fb.as_ref().map_or(0, |f| (f.w * f.h * 4 / 1024) as u32);
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: (mem::usable() >> 10) as u32, vram_kb };
@@ -154,6 +154,18 @@ pub extern "C" fn kmain() -> ! {
             console::puts(" turni dal timer\n");
         }
         None => console::puts("[ERRORE] prelazione delle app\n"),
+    }
+    if cores >= 3 {
+        match user::migrate_selftest(1, 2) {
+            Some((a, b)) => {
+                console::puts("[ok] prelazione tra core: app fermata sul core 1 dopo ");
+                console::put_dec(a as u32);
+                console::puts(" passi, ripresa sul core 2 per altri ");
+                console::put_dec(b as u32);
+                console::puts("\n");
+            }
+            None => console::puts("[ERRORE] prelazione tra core\n"),
+        }
     }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
