@@ -115,6 +115,7 @@ pub extern "C" fn kmain() -> ! {
     // Driver hardware: pianificati e attivati con il contratto dei microkernel.
     let boot = drivers::boot();
     console::puts(if haiku_mk::selftest::run().ok() { "[ok] canale mk: code condivise, guasti, watchdog\n" } else { "[ERRORE] canale mk\n" });
+    console::puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
     // Dopo il TSC (calibrazione del timer APIC): da qui la CPU può riposare con `hlt`.
     if apic::init() {
         kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");

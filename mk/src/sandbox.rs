@@ -292,3 +292,33 @@ impl AppLayer {
         Some(r)
     }
 }
+
+/// Prova all'avvio, uguale su x86-64 e ARM64: un'app parte col minimo, cresce, resta sotto la
+/// riserva, va in attesa, perde un permesso ed esce. Nessun hardware coinvolto.
+pub fn selftest() -> bool {
+    use crate::ledger::Ledger;
+    let r = |c, g, ram, v| Res { cpu_threads: c, gpu_pct: g, ram_kb: ram, vram_kb: v };
+    let mut q = Ledger::<4>::new(r(8, 100, 1 << 20, 1 << 19), 10, Res::default());
+    let mut bus = Bus::<4, 4>::new(4);
+    let mut sb = Sandboxes::<4>::default();
+    let m = AppManifest {
+        name: "prova",
+        caps: Caps::DISPLAY.union(Caps::INPUT),
+        min: r(1, 0, 4096, 0),
+        max: r(8, 100, 1 << 20, 1 << 19),
+    };
+    let Ok(g) = sb.launch(&mut q, &mut bus, 1, &m) else { return false };
+    let mut app = AppLayer::new(1, g);
+    let mut ask = |sb: &mut Sandboxes<4>, q: &mut Ledger<4>, bus: &mut Bus<4, 4>, c| {
+        app.call(bus, c).ok()?;
+        sb.serve(q, bus);
+        app.poll(bus).map(|_| app.machine)
+    };
+    let started = g == m.min;
+    let grown = ask(&mut sb, &mut q, &mut bus, Call::Want(r(4, 40, 1 << 16, 1 << 16))) == Some(r(4, 40, 1 << 16, 1 << 16));
+    let capped = ask(&mut sb, &mut q, &mut bus, Call::Want(m.max)).is_some_and(|x| x.cpu_threads == 7 && x.gpu_pct == 90);
+    let idle = ask(&mut sb, &mut q, &mut bus, Call::Idle) == Some(m.min);
+    let revoked = sb.revoke(&mut q, 1, Caps::DISPLAY) == Some(m.min) && !sb.caps(1).is_some_and(|c| c.has(Caps::DISPLAY));
+    let gone = ask(&mut sb, &mut q, &mut bus, Call::Exit) == Some(Res::default()) && q.granted() == Res::default();
+    started && grown && capped && idle && revoked && gone
+}
