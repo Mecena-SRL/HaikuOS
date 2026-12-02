@@ -30,6 +30,7 @@ mod drivers;
 mod profile;
 mod blkdev;
 mod nvme;
+mod vgpu;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -97,7 +98,14 @@ pub extern "C" fn kmain() -> ! {
         splash(f, 0, "AVVIO IN CORSO");
     }
     // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
-    profile::init(fbo.as_ref(), cpu_mhz);
+    // La calibrazione delle copie serve solo con una VRAM VBE.
+    profile::init(fbo.as_ref().filter(|f| f.has_vram()), cpu_mhz);
+    // virtio-gpu (docs/virtio-gpu.md): misure del flush contro VBE e prova del backend fusion.
+    if let Some(f) = &fbo {
+        vgpu::bench(f);
+    }
+    vgpu::fusion_selftest();
+    vgpu::report();
     // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.
     blkdev::selftest();
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.

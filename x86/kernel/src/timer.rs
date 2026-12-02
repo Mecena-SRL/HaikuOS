@@ -60,6 +60,12 @@ pub fn cycles() -> u64 {
 }
 
 /// Microsecondi dall'avvio del TSC (u64: non si azzera per ore).
+/// Nanosecondi dall'accensione (TSC).
+pub fn now_ns() -> u64 {
+    let hz = unsafe { TSC_HZ } as u128;
+    (rdtsc() as u128 * 1_000_000_000 / hz.max(1)) as u64
+}
+
 pub fn now_us() -> u64 {
     let hz = unsafe { TSC_HZ } as u128;
     (rdtsc() as u128 * 1_000_000 / hz) as u64
