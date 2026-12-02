@@ -505,3 +505,37 @@ fn minimal_base_apps_work() {
         d.frame(&mut buf, 1280);
     }
 }
+
+#[test]
+fn partial_redraw_matches_full_redraw() {
+    // Spostare una finestra e i secondi dell'orologio ridisegnano solo una zona: il risultato
+    // deve essere identico a un ridisegno completo (fuori dal puntatore).
+    use haiku_desk::input::Event;
+    for (w, h, s) in [(1280, 800, 256), (2560, 1600, 512)] {
+        let mut d = Desk::new(w, h, s);
+        d.tick(1000);
+        d.open(AppKind::Files, None);
+        let a = d.open(AppKind::Terminal, None);
+        d.settle();
+        let mut out = vec![0u32; (w * h) as usize];
+        d.frame(&mut out, w as usize);
+        let f = d.frame_of(a).unwrap();
+        let (x, y) = (f.x + f.w / 2, f.y + 12);
+        d.pointer(x, y);
+        d.event(Event::Button { left: true, right: false, middle: false });
+        for k in 1..=4 {
+            d.pointer(x - 40 * k, y + 25 * k);
+            let r = d.frame(&mut out, w as usize);
+            assert!(k == 1 || r.w < w || r.h < h, "ridisegno parziale atteso al passo {k}: {r:?}");
+        }
+        let mut full = vec![0u32; (w * h) as usize];
+        d.draw_scene(&mut full, w as usize);
+        let (px, py) = ((x - 160) * s / 256, (y + 100) * s / 256);
+        let bad: Vec<(i32, i32)> = (0..h).flat_map(|yy| (0..w).map(move |xx| (xx, yy)))
+            .filter(|&(xx, yy)| (xx - px).abs() > 80 || (yy - py).abs() > 80)
+            .filter(|&(xx, yy)| out[(yy * w + xx) as usize] != full[(yy * w + xx) as usize])
+            .collect();
+        let bb = bad.iter().fold(Rect::new(0, 0, 0, 0), |r, &(x, y)| r.union(&Rect::new(x, y, 1, 1)));
+        assert!(bad.is_empty(), "{w}x{h}: {} pixel diversi dal ridisegno completo in {bb:?}", bad.len());
+    }
+}

@@ -130,18 +130,23 @@ pub const fn luma(c: Color) -> u32 {
     (((c >> 16) & 255) * 54 + ((c >> 8) & 255) * 183 + (c & 255) * 19) >> 8
 }
 
-/// Radice quadrata intera.
+/// Radice quadrata intera (per difetto), a bit: al massimo 16 giri, nessuna divisione.
+/// Gira per pixel nelle ombre e negli angoli arrotondati.
 pub fn isqrt(v: u32) -> u32 {
-    if v < 2 {
-        return v;
+    let (mut op, mut res, mut one) = (v, 0u32, 1u32 << 30);
+    while one > op {
+        one >>= 2;
     }
-    let mut x = v;
-    let mut y = (x + 1) / 2;
-    while y < x {
-        x = y;
-        y = (x + v / x) / 2;
+    while one != 0 {
+        if op >= res + one {
+            op -= res + one;
+            res = (res >> 1) + one;
+        } else {
+            res >>= 1;
+        }
+        one >>= 2;
     }
-    x
+    res
 }
 
 /// Radice quadrata per f32 senza libm (Newton, sufficiente per la grafica).
@@ -191,4 +196,15 @@ pub fn cos1024(turn: i32) -> i32 {
 pub fn sinf(turn: f32) -> f32 {
     // turn in giri
     sin1024((turn * 1024.0) as i32) as f32 / 1024.0
+}
+
+#[cfg(test)]
+mod isqrt_test {
+    #[test]
+    fn floor_sqrt() {
+        for v in (0..200_000u32).chain([u32::MAX, u32::MAX - 1, 1 << 30, (1 << 30) - 1]) {
+            let r = super::isqrt(v) as u64;
+            assert!(r * r <= v as u64 && (r + 1) * (r + 1) > v as u64, "{v}");
+        }
+    }
 }

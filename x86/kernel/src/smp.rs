@@ -328,3 +328,8 @@ pub fn sync_simd(cores: u32) {
 }
 
 static mut SIMD: [u64; 3] = [0; 3];
+
+/// Il core `c` è acceso (0 = avvio; i secondari hanno i numeri 1..=core partiti).
+pub fn online(c: usize) -> bool {
+    c == 0 || c <= READY.load(Ordering::SeqCst) as usize
+}

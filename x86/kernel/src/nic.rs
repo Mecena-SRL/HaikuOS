@@ -296,19 +296,18 @@ pub fn start_core(cores: u32) {
     }
 }
 
-/// Il lavoro del core di rete: giri continui, con una pausa breve tra uno e l'altro.
-/// Consumo di un core sempre sveglio: **da verificare** (prossimo passo: dormire con un IPI).
+/// Il lavoro del core di rete: un giro ogni millisecondo, in mezzo il core dorme (`hlt` fino al
+/// timer di questo core): niente core sempre acceso a vuoto (batteria dei portatili).
 fn net_loop(_: usize) -> usize {
     NET_CORE.store(core_id() + 1, Ordering::Release);
+    crate::smp::slice_timer(true);
     loop {
         {
             let _g = NET.enter();
             poll_locked();
         }
-        let t = timer::now_us() + 200;
-        while timer::now_us() < t {
-            core::hint::spin_loop();
-        }
+        // SAFETY: il timer di questo core (o un IPI) sveglia; il gestore fa solo EOI.
+        unsafe { core::arch::asm!("sti", "hlt", options(nomem, nostack)) };
     }
 }
 

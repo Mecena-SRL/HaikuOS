@@ -1622,7 +1622,7 @@ impl App for Files {
                     MenuItem::new("Terminale", "F4", 141).on(self.term.is_some()),
                     MenuItem::new("Modifica percorso", "Cmd L", 142),
                     MenuItem::sep(),
-                    MenuItem::new("Dividi la vista", "", 124).on(self.split()),
+                    MenuItem::new("Dividi la vista", "", 138).on(self.split()),
                     MenuItem::new("Pannello informazioni", "Cmd I", 125).on(self.info),
                     MenuItem::sep(),
                     MenuItem::new("Ordina per nome", "", 126).on(self.sort == Sort::Name),
@@ -1699,7 +1699,7 @@ impl App for Files {
                 self.term_focus = true;
             }
             142 => self.edit_location(cx.fs),
-            124 => self.toggle_split(),
+            138 => self.toggle_split(),
             125 => self.info = !self.info,
             126..=129 => self.sort = [Sort::Name, Sort::Date, Sort::Size, Sort::Kind][(id - 126) as usize],
             130 => self.back(),

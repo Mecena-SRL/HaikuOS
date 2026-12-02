@@ -604,10 +604,12 @@ pub fn guard_selftest() -> Option<bool> {
         && userland::data_u64(&mut space(userland::APP), 0) == 0
         && userland::data_u64(&mut space(userland::APP), 8) == 1;
     close(userland::APP);
+    // Primo core secondario libero (il core 1 può avere il lavoro fisso della rete).
+    let Some(c) = (1..crate::idt::CPUS).find(|&c| crate::smp::online(c) && !POOL.busy(c)) else { return Some(clean) };
     if !load(PAR, &TEST_APP, spin) {
         return Some(false);
     }
-    while !POOL.submit(1, spin_job, 0) {}
+    while !POOL.submit(c, spin_job, 0) {}
     wake();
     // Il contatore dell'app sale: gira sul core 1. Lo slot non si può riusare.
     while userland::data_u64(&mut space(PAR), 0) == 0 {
@@ -616,7 +618,7 @@ pub fn guard_selftest() -> Option<bool> {
     let busy = !LIFE.reuse(PAR);
     close(PAR);
     let r = loop {
-        if let Some(v) = POOL.take(1) {
+        if let Some(v) = POOL.take(c) {
             break v as u64;
         }
         core::hint::spin_loop();
