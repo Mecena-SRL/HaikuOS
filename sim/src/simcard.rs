@@ -23,6 +23,7 @@ pub const OFFSET_MAX: usize = 0x7FFF;
 
 pub const CLA: u8 = 0x00;
 pub const INS_VERIFY: u8 = 0x20;
+pub const INS_UNBLOCK: u8 = 0x2C;
 pub const INS_SELECT: u8 = 0xA4;
 pub const INS_READ_BINARY: u8 = 0xB0;
 pub const INS_GET_RESPONSE: u8 = 0xC0;
@@ -54,6 +55,9 @@ pub enum SimError {
     /// PIN errato: tentativi rimasti.
     PinWrong(u8),
     PinBlocked,
+    /// PUK errato: tentativi rimasti.
+    PukWrong(u8),
+    PukBlocked,
     /// PIN fuori da 4..=8 cifre.
     BadPin,
     /// ICCID o IMSI malformati, o parametri fuori limite.
@@ -295,14 +299,8 @@ impl<T: Transport> Uicc<T> {
         if !(4..=8).contains(&pin.len()) || pin.iter().any(|&d| d > 9) {
             return Err(SimError::BadPin);
         }
-        let mut data = [0xFFu8; 8];
-        for (i, &d) in pin.iter().enumerate() {
-            if i % 2 == 0 {
-                data[i / 2] = (data[i / 2] & 0x0F) | (d << 4);
-            } else {
-                data[i / 2] = (data[i / 2] & 0xF0) | d;
-            }
-        }
+        let mut data = [0u8; 8];
+        pack(pin, &mut data);
         let mut buf = [0u8; RESP_MAX];
         let c = Command { cla: CLA, ins: INS_VERIFY, p1: 0, p2: 1, data: &data, le: None };
         match self.exchange(&c, &mut buf)?.1 {
@@ -310,6 +308,39 @@ impl<T: Transport> Uicc<T> {
             0x6983 => Err(SimError::PinBlocked),
             s if s & 0xFFF0 == 0x63C0 => Err(SimError::PinWrong((s & 0x0F) as u8)),
             s => Err(SimError::Status(s)),
+        }
+    }
+
+    /// UNBLOCK CHV1 (PUK): PUK di 8 cifre seguito dal nuovo PIN. Riapre il PIN bloccato.
+    pub fn unblock_pin(&mut self, puk: &[u8], new_pin: &[u8]) -> Result<(), SimError> {
+        if puk.len() != 8 || puk.iter().any(|&d| d > 9) {
+            return Err(SimError::BadPin);
+        }
+        if !(4..=8).contains(&new_pin.len()) || new_pin.iter().any(|&d| d > 9) {
+            return Err(SimError::BadPin);
+        }
+        let mut data = [0u8; 16];
+        pack(puk, &mut data[..8]);
+        pack(new_pin, &mut data[8..]);
+        let mut buf = [0u8; RESP_MAX];
+        let c = Command { cla: CLA, ins: INS_UNBLOCK, p1: 0, p2: 1, data: &data, le: None };
+        match self.exchange(&c, &mut buf)?.1 {
+            0x9000 => Ok(()),
+            0x6983 => Err(SimError::PukBlocked),
+            s if s & 0xFFF0 == 0x63C0 => Err(SimError::PukWrong((s & 0x0F) as u8)),
+            s => Err(SimError::Status(s)),
+        }
+    }
+}
+
+/// Cifre decimali in nibble BCD, riempimento `F`, nel buffer `out` (la metà di cifre è `out.len()*2`).
+fn pack(digits: &[u8], out: &mut [u8]) {
+    out.fill(0xFF);
+    for (i, &d) in digits.iter().enumerate() {
+        if i % 2 == 0 {
+            out[i / 2] = (out[i / 2] & 0x0F) | (d << 4);
+        } else {
+            out[i / 2] = (out[i / 2] & 0xF0) | d;
         }
     }
 }

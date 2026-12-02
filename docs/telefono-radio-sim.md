@@ -35,6 +35,7 @@ Qualsiasi stato acceso --PowerOff--> Off
 - Comando: classe `00`, forma corta. Lc fino a 255, Le fino a 256 (codificato `00`).
 - Lettura: `read_file(percorso, buffer)` seleziona le cartelle poi il file, e legge a blocchi di 256 byte. Gestisce `6Cxx` (Le errato), `6B00` (fine file) e `6282`.
 - PIN: `VERIFY` con cifre in nibble BCD e riempimento `F`. Tre errori bloccano (`6983`).
+- PUK: `UNBLOCK CHV1` (`INS 2C`): PUK di 8 cifre più nuovo PIN. Dieci errori bloccano (`6983`). Il PIN sbloccato riparte da tre tentativi.
 - ICCID (`2FE2`): 10 byte BCD con nibble invertiti. IMSI (`6F07`): byte di tipo `001`, bit di parità, cifre a coppie.
 
 ## 5. Da verificare

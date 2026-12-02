@@ -4,7 +4,7 @@
 use haiku_alloc_sim::radio::{Event, FakeBaseband, Radio, Reg, RadioError, State, RADIO_MANIFEST};
 use haiku_alloc_sim::simcard::{
     decode_iccid, decode_imsi, encode, parse, ApduError, Command, SimError, Transport, Uicc, EF_ICCID, EF_IMSI,
-    FID_DF_GSM, FID_MF, INS_READ_BINARY, INS_SELECT, INS_VERIFY, SIM_MANIFEST,
+    FID_DF_GSM, FID_MF, INS_READ_BINARY, INS_SELECT, INS_UNBLOCK, INS_VERIFY, SIM_MANIFEST,
 };
 use haiku_mk::{ordered, plan, Arch, Kind, Microkernel, Status, Target};
 
@@ -18,12 +18,14 @@ struct Card {
     sel: Option<u16>,
     pin: Vec<u8>,
     tries: u8,
+    puk: Vec<u8>,
+    puk_tries: u8,
     log: Vec<Vec<u8>>,
 }
 
 impl Card {
     fn new(files: Vec<(u16, Vec<u8>)>, pin: &[u8]) -> Self {
-        Card { files, sel: None, pin: pin.to_vec(), tries: 3, log: Vec::new() }
+        Card { files, sel: None, pin: pin.to_vec(), tries: 3, puk: vec![0x12, 0x34, 0x56, 0x78, 0xFF, 0xFF, 0xFF, 0xFF], puk_tries: 10, log: Vec::new() }
     }
 }
 
@@ -75,6 +77,19 @@ impl Transport for Card {
                 } else {
                     self.tries -= 1;
                     (0x63C0 | u16::from(self.tries), vec![])
+                }
+            }
+            INS_UNBLOCK => {
+                if self.puk_tries == 0 {
+                    (0x6983, vec![])
+                } else if data[..8] == self.puk[..] {
+                    self.tries = 3;
+                    self.puk_tries = 10;
+                    self.pin = data[8..].to_vec();
+                    (0x9000, vec![])
+                } else {
+                    self.puk_tries -= 1;
+                    (0x63C0 | u16::from(self.puk_tries), vec![])
                 }
             }
             _ => (0x6D00, vec![]),
@@ -206,6 +221,37 @@ fn pin_bloccato_dopo_tre_errori() {
     assert_eq!(uicc.verify_pin(&[0, 0, 0, 0]), Err(SimError::PinWrong(1)));
     assert_eq!(uicc.verify_pin(&[0, 0, 0, 0]), Err(SimError::PinWrong(0)));
     assert_eq!(uicc.verify_pin(&[1, 2, 3, 4]), Err(SimError::PinBlocked));
+}
+
+#[test]
+fn pin_sbloccato_con_puk() {
+    let mut uicc = Uicc::new(Card::new(vec![], &[0x12, 0x34, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]));
+    for _ in 0..3 {
+        let _ = uicc.verify_pin(&[0, 0, 0, 0]);
+    }
+    assert_eq!(uicc.verify_pin(&[1, 2, 3, 4]), Err(SimError::PinBlocked));
+    assert_eq!(uicc.unblock_pin(&[9, 9, 9, 9, 9, 9, 9, 9], &[5, 6, 7, 8]), Err(SimError::PukWrong(9)));
+    assert_eq!(uicc.unblock_pin(&[1, 2, 3, 4, 5, 6, 7, 8], &[5, 6, 7, 8]), Ok(()));
+    // Dopo lo sblocco il nuovo PIN è quello valido, e il contatore torna a tre.
+    assert_eq!(uicc.verify_pin(&[1, 2, 3, 4]), Err(SimError::PinWrong(2)));
+    assert_eq!(uicc.verify_pin(&[5, 6, 7, 8]), Ok(()));
+}
+
+#[test]
+fn puk_bloccato_dopo_dieci_errori() {
+    let mut uicc = Uicc::new(Card::new(vec![], &[0x12, 0x34, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]));
+    for k in (0..10).rev() {
+        assert_eq!(uicc.unblock_pin(&[0; 8], &[5, 6, 7, 8]), Err(SimError::PukWrong(k)));
+    }
+    assert_eq!(uicc.unblock_pin(&[1, 2, 3, 4, 5, 6, 7, 8], &[5, 6, 7, 8]), Err(SimError::PukBlocked));
+}
+
+#[test]
+fn unblock_rifiuta_input_malformati() {
+    let mut uicc = Uicc::new(Card::new(vec![], &[0x12, 0x34, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]));
+    assert_eq!(uicc.unblock_pin(&[1, 2, 3], &[5, 6, 7, 8]), Err(SimError::BadPin));
+    assert_eq!(uicc.unblock_pin(&[1; 8], &[5, 6]), Err(SimError::BadPin));
+    assert_eq!(uicc.unblock_pin(&[1, 2, 3, 4, 5, 6, 7, 10], &[5, 6, 7, 8]), Err(SimError::BadPin));
 }
 
 // ---- Radio ----
