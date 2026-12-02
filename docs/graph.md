@@ -17,6 +17,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `arm64/src/mkdev.rs` | ARM64 | `arm64` | Schermo, suono e tocco come `chan::Device`; usati da `main.rs` |
 | `mk/src/vtd.rs` | host, no_std | `mk` | Formati VT-d: radice, contesto, tabelle di secondo livello, guasti |
 | `x86/kernel/src/iommu.rs` | x86-64 | `x86/kernel` | IOMMU VT-d: DMAR da ACPI, dominio di base, `isolate`, `take_fault`; feature `iommu`; prova `scripts/test-iommu.sh` |
+| `x86/kernel/src/mkbell.rs` | x86-64 | `x86/kernel` | Campanello tra core: misura polling/IPI/adattivo all'avvio, riga `[ok] campanello tra core` |
 | `docs/gpu-nvdriver-studio.md` | doc | - | Studio di nvdriver: cosa prendiamo (idee) e cosa scartiamo (codice, sblocchi) |
 | `docs/firmware-sandbox.md` | doc | - | Design: firmware del produttore confinato (tipo A, sul dispositivo) o in gabbia (tipo B, sulla CPU); elenco chiuso, IOMMU |
 | `mk/src/supervisor.rs` | host, no_std | `mk` | Guasti dei driver: watchdog, riavvio con limite, stop, `Fault::encode` |

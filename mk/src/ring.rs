@@ -115,6 +115,11 @@ impl<const N: usize> Rx<'_, N> {
         Some(s)
     }
 
+    /// C'è un messaggio da leggere (senza toglierlo).
+    pub fn recv_ready(&self) -> bool {
+        self.0.head.load(Relaxed) != self.0.tail.load(Acquire)
+    }
+
     /// `true` se il produttore ha suonato dall'ultima volta. Lo abbassa.
     pub fn take_bell(&mut self) -> bool {
         self.0.bell.swap(0, AcqRel) != 0
