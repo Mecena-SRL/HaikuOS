@@ -20,6 +20,9 @@ const ADMIN_Q: u16 = 32;
 const IO_Q: u16 = 64;
 /// Richieste in volo al massimo: una pagina di lista PRP per ognuna.
 const MAX_TAGS: u8 = 32;
+/// CID delle richieste I/O = tag + IO_CID; i comandi admin usano 0..ADMIN_Q. Mai uguali: i controller
+/// Apple col T2 si spengono se admin e I/O usano lo stesso CID (quirk "shared tags" di Linux).
+const IO_CID: u16 = ADMIN_Q;
 
 /// Una coppia SQ/CQ in memoria: anelli logici dal crate, memoria e doorbell qui.
 struct Pair {
@@ -28,16 +31,19 @@ struct Pair {
     cq: Cq,
     sq_mem: Dma,
     cq_mem: Dma,
+    /// Voce della SQ = 1 << shift byte: 64 standard, 128 sulle code I/O Apple T2.
+    shift: u32,
 }
 
 impl Pair {
-    fn new(qid: u16, size: u16) -> Option<Pair> {
-        Some(Pair { qid, sq: Sq::new(size), cq: Cq::new(size), sq_mem: Dma::new(0)?, cq_mem: Dma::new(0)? })
+    fn new(qid: u16, size: u16, shift: u32) -> Option<Pair> {
+        let order = ((size as usize) << shift).div_ceil(4096).next_power_of_two().trailing_zeros() as usize;
+        Some(Pair { qid, sq: Sq::new(size), cq: Cq::new(size), sq_mem: Dma::new(order)?, cq_mem: Dma::new(0)?, shift })
     }
 
     fn push(&mut self, regs: Mmio, dstrd: u8, c: &Sqe) -> Result<(), Error> {
         let i = self.sq.push().ok_or(Error::Full)? as u64;
-        let at = self.sq_mem.phys + i * 64;
+        let at = self.sq_mem.phys + (i << self.shift);
         for (k, w) in c.iter().enumerate() {
             mem_w32(at + 4 * k as u64, *w);
         }
@@ -85,7 +91,7 @@ pub struct Nvme {
 impl Nvme {
     /// Comando admin sincrono.
     fn admin(&mut self, mut c: Sqe) -> Result<(), Error> {
-        self.cid = self.cid.wrapping_add(1);
+        self.cid = (self.cid + 1) % ADMIN_Q;
         c[0] = c[0] & 0xFFFF | (self.cid as u32) << 16;
         let (regs, dstrd, cid) = (self.regs, self.dstrd, self.cid);
         self.admin.push(regs, dstrd, &c)?;
@@ -105,7 +111,8 @@ impl Nvme {
         res.unwrap_or(Err(Error::Timeout))
     }
 
-    fn init(regs: Mmio) -> Result<Nvme, Error> {
+    /// `apple`: controller del chip T2 (106b:2005): voci I/O da 128 byte, niente Identify CNS 2.
+    fn init(regs: Mmio, apple: bool) -> Result<Nvme, Error> {
         let cap = nvme::cap(regs.r64(nvme::REG_CAP));
         if !cap.nvm || cap.mps_min != 0 {
             return Err(Error::Controller);
@@ -117,7 +124,7 @@ impl Nvme {
             return Err(Error::Timeout);
         }
         let aq = ADMIN_Q.min(cap.mqes.min(4096) as u16);
-        let admin = Pair::new(0, aq).ok_or(Error::Controller)?;
+        let admin = Pair::new(0, aq, 6).ok_or(Error::Controller)?;
         regs.w32(nvme::REG_AQA, nvme::aqa(aq, aq));
         regs.w64(nvme::REG_ASQ, admin.sq_mem.phys);
         regs.w64(nvme::REG_ACQ, admin.cq_mem.phys);
@@ -129,7 +136,7 @@ impl Nvme {
             return Err(Error::Controller);
         }
         let qs = IO_Q.min(cap.mqes.min(4096) as u16);
-        let io = Pair::new(1, qs).ok_or(Error::Controller)?;
+        let io = Pair::new(1, qs, if apple { 7 } else { 6 }).ok_or(Error::Controller)?;
         let prp_lists = Dma::new(5).ok_or(Error::Controller)?;
         let empty = haiku_blk::Text::empty();
         let mut d = Nvme {
@@ -149,7 +156,7 @@ impl Nvme {
         d.admin(nvme::identify(0, 1, 0, pb))?;
         let ctrl = nvme::ctrl((&*page.bytes()).try_into().map_err(|_| Error::Controller)?);
         page.bytes().fill(0);
-        if d.admin(nvme::identify(0, 2, 0, pb)).is_ok() {
+        if !apple && d.admin(nvme::identify(0, 2, 0, pb)).is_ok() {
             let n = nvme::first_ns((&*page.bytes()).try_into().map_err(|_| Error::Controller)?);
             if n != 0 {
                 d.nsid = n;
@@ -205,7 +212,7 @@ impl Engine for Io<'_> {
         let list = unsafe { core::slice::from_raw_parts_mut(lp as *mut u64, PRP_PER_PAGE) };
         let bytes = r.count as usize * d.info.sector_size as usize;
         let p = prp(self.base + r.offset as u64, bytes, list, lp)?;
-        let c = nvme::rw(r.write, r.tag as u16, d.nsid, r.lba, r.count, p.prp1, p.prp2);
+        let c = nvme::rw(r.write, r.tag as u16 + IO_CID, d.nsid, r.lba, r.count, p.prp1, p.prp2);
         d.io.push(d.regs, d.dstrd, &c)?;
         self.watch.progress();
         Ok(())
@@ -215,7 +222,7 @@ impl Engine for Io<'_> {
         let d = &mut *self.d;
         let mut done = Done::default();
         d.io.drain(d.regs, d.dstrd, |c| {
-            done.mask |= 1u64 << (c.cid & 63);
+            done.mask |= 1u64 << (c.cid.wrapping_sub(IO_CID) & 63);
             if let Err(e) = c.result() {
                 done.error.get_or_insert(e);
             }
@@ -275,7 +282,8 @@ impl Block for Nvme {
 
 impl Nvme {
     /// Un comando sulla coda I/O, sincrono (nessun trasferimento in volo in quel momento).
-    fn io_sync(&mut self, c: Sqe) -> Result<(), Error> {
+    fn io_sync(&mut self, mut c: Sqe) -> Result<(), Error> {
+        c[0] = c[0] & 0xFFFF | (IO_CID as u32) << 16;
         let (regs, dstrd) = (self.regs, self.dstrd);
         self.io.push(regs, dstrd, &c)?;
         let mut res = None;
@@ -313,7 +321,9 @@ pub fn probe() -> u32 {
         // Memoria e bus master; interrupt INTx spenti (si lavora in polling).
         let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
         pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | 0b110 | 1 << 10);
-        match Nvme::init(Mmio(bar as usize)) {
+        // Apple T2 (ANS2): quirk da Linux (nvme-pci, 2019) e FreeBSD. **da verificare** sul MacBook.
+        let apple = pci::read(d.bus, d.dev, d.func, 0) == 0x2005_106B;
+        match Nvme::init(Mmio(bar as usize), apple) {
             Ok(nv) => {
                 blkdev::register(Box::new(nv));
                 ready += 1;

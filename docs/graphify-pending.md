@@ -45,3 +45,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-0ssc1r: `x86/kernel/src/xhci.rs` (Hc, Dev, Ring, Event: controller xHCI comune), `usbhid.rs` (tastiere e mouse USB → byte PS/2), `usbnet.rs` sopra `xhci::Hc`, `input::byte` (PS/2 o USB, stato 0xFF = niente PS/2).
 - Ramo claude/project-thread-0ssc1r: `armv7/` (kernel ARMv7 a 32 bit: `_start`, vettori, `mmu::init` a sezioni, `heap`), `docs/armv7.md`, `armv7/scripts/test-qemu.sh`.
 - Ramo claude/project-thread-0ssc1r: `armv7/src/board.rs` (QEMU virt o Nexus 7 `flo`: putc, screen, Fb), `armv7/flo.ld`, `armv7/build.rs`, `armv7/scripts/{build-flo.sh,mkboot.py}`, `docs/nexus7.md`.
+- Ramo claude/project-thread-0ssc1r: `x86/kernel/src/nvme.rs` quirk Apple T2 (106b:2005): `Pair.shift` (voci I/O 128 byte), `IO_CID` (CID admin e I/O separati), niente Identify CNS 2.
