@@ -43,3 +43,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-cqu9wr: `apps/phonecore/` (nuovo crate no_std: Phone, Modem, Book; spostati da `apps/phone` e `sim/src/contacts.rs`), `apps/phone/src/at.rs`, `apps/strumenti` (Rete, Pagina::Rete, `traccia`), `desk/src/apps/phone.rs`, `desk/src/apps/contacts.rs` su `Book`.
 - Ramo claude/project-thread-cqu9wr: `apps/strumenti` (`giro`, `Rete::aggiorna`, test con `net::ppp`), `rpi/src/main.rs` (giroscopio), `apps/fontmgr/Cargo.toml` (workspace a sé).
 - Ramo claude/project-thread-0ssc1r: `x86/kernel/src/xhci.rs` (Hc, Dev, Ring, Event: controller xHCI comune), `usbhid.rs` (tastiere e mouse USB → byte PS/2), `usbnet.rs` sopra `xhci::Hc`, `input::byte` (PS/2 o USB, stato 0xFF = niente PS/2).
+- Ramo claude/project-thread-0ssc1r: `armv7/` (kernel ARMv7 a 32 bit: `_start`, vettori, `mmu::init` a sezioni, `heap`), `docs/armv7.md`, `armv7/scripts/test-qemu.sh`.
