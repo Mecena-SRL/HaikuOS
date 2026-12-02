@@ -32,6 +32,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-h2s1ai: prelazione x86-64 (`user_preempt`/`user_timer`/`user_resume`/`run_slice`, aggancio in `apic_timer_isr`), prova `preempt_selftest`.
 - Ramo claude/project-thread-h2s1ai: prelazione ARM64 (`el0_irq` al vettore 0x480, `user_irq`/`user_resume`/`run_slice`, `irq_handler` restituisce il numero, `TICK_MS`), prova `preempt_selftest`.
 - Ramo claude/project-thread-0ssc1r: timer di prelazione per core (`smp::slice_timer`, vettore 49, `smp::preempt`/`PREEMPT`, `ap_slice_isr` → `user_preempt`), `run_slice` su qualunque core, `user::migrate_selftest`; lock delle pagine fisiche (`mem::with_phys`).
+- Ramo claude/project-thread-h2s1ai: `haiku-elfload::parse64` (ELF64 x86-64/AArch64, `Segment.flags`), `userland::Space::load_elf`/`ciao_ok`, `apps/ciao` (prima app fuori dal kernel, `apps/build.sh` → `apps/bin/`), `user::elf_selftest` su x86-64 e ARM64.
 - Ramo claude/project-thread-0ssc1r: `x86/kernel/src/elastic.rs` (quote elastiche: il registro restringe e riallarga i core di un'app mentre gira), `user::spin_code`/`spin_count`, `load`/`kill` pub(crate).
 - elastic::auto_selftest: quota ristretta dal monolite con l'uso misurato (ledger::report + tick)
 - arm64/src/heap.rs: heap kernel ARM64 (memcore + lock spin), prova da tutti i core

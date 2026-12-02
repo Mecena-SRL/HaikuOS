@@ -7,6 +7,7 @@ name = "haiku-arm64"
 version = "0.1.0"
 dependencies = [
  "haiku-caps",
+ "haiku-elfload",
  "haiku-memcore",
  "haiku-mk",
  "haiku-profile",
@@ -18,6 +19,10 @@ name = "haiku-caps"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-elfload"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-memcore"
 version = "0.1.0"
 
@@ -26,6 +31,7 @@ name = "haiku-mk"
 version = "0.1.0"
 dependencies = [
  "haiku-caps",
+ "haiku-elfload",
 ]
 
 [[package]]

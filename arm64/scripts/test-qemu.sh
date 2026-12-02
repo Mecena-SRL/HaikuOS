@@ -10,7 +10,7 @@ rm -f "$LOG"
   -kernel target/aarch64-unknown-none/release/haiku-arm64 > "$LOG" 2>&1
 echo "--- seriale ---"; cat "$LOG"
 fail=0
-for pat in "HaikuOS 0.1 - kernel ARM64" "EL1" "vettori di eccezione: BRK gestito" "timer generico: [0-9]* Hz" "MMU attiva" "profilo\\] core Arm Cortex-A72 r0p3, isa: .*asimd" "GIC e UART RX" "RX:K" "timer con interrupt: 3 tick" "canale mk: code condivise, guasti, watchdog" "RAM dal device tree: 128 MB" "core attivi: 4" "heap: allocazioni da tutti i core insieme" "scheduler: 3 core pesanti" "monolite: quote, riserva 10%, revoca" "sandbox app: minimo, crescita, riserva, revoca" "app in EL0: quote dal monolite, kernel non raggiungibile, guasti isolati" "app a piu' thread in EL0: " "prelazione in EL0: 2 app infinite a turni sul core 0, 20 turni dal timer"; do
+for pat in "HaikuOS 0.1 - kernel ARM64" "EL1" "vettori di eccezione: BRK gestito" "timer generico: [0-9]* Hz" "MMU attiva" "profilo\\] core Arm Cortex-A72 r0p3, isa: .*asimd" "GIC e UART RX" "RX:K" "timer con interrupt: 3 tick" "canale mk: code condivise, guasti, watchdog" "RAM dal device tree: 128 MB" "core attivi: 4" "heap: allocazioni da tutti i core insieme" "scheduler: 3 core pesanti" "monolite: quote, riserva 10%, revoca" "sandbox app: minimo, crescita, riserva, revoca" "app in EL0: quote dal monolite, kernel non raggiungibile, guasti isolati" "app a piu' thread in EL0: " "prelazione in EL0: 2 app infinite a turni sul core 0, 20 turni dal timer" "app da file ELF in EL0"; do
   if grep -qE "$pat" "$LOG"; then echo "OK    $pat"; else echo "FALLITO $pat"; fail=1; fi
 done
 exit $fail
