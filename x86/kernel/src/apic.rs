@@ -39,6 +39,9 @@ global_asm!(
     "lock inc qword ptr [rip + APIC_TICKS]",
     "mov rax, [rip + APIC_EOI_ADDR]",
     "mov dword ptr [rax], 0",
+    // Interrotta un'app in ring 3 (CS con RPL 3): decide la prelazione (user.rs).
+    "test byte ptr [rsp + 16], 3",
+    "jnz user_preempt",
     // Registri salvati dal chiamante, poi il lavoro in Rust. Pila: 5 parole della CPU + 9 qui
     // = 112 byte dall'allineamento a 16, quindi allineata per la `call`. Niente zona rossa nel kernel.
     "push rcx",
