@@ -90,6 +90,10 @@ pub mod swap;
 pub mod tcp;
 pub mod deferred;
 pub mod hid;
+pub mod i2c;
+pub mod gnss;
+pub mod imu;
+pub mod radio_fm;
 pub use agent::{Agent, GreedyAgent, Proposal, QuotaRequest};
 
 // Limiti di partenza: docs/architecture.md, sezione 6. Tutti da verificare.

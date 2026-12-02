@@ -140,3 +140,37 @@ fn connessione_dati_fino_a_ppp() {
     dice(&mut m, "\r\nOK\r\n\r\nNO CARRIER\r\n");
     assert_eq!(eventi(&mut m), vec![Voce::DatiFallito]);
 }
+
+#[test]
+fn gps_del_modulo() {
+    let mut m = modem();
+    m.gps(true).unwrap();
+    assert_eq!(inviato(&mut m), "AT+CGPS=1;+CGPSINFO=2\r");
+    dice(&mut m, "\r\n+CGPSINFO: ,,,,,,,,\r\n\r\n+CGPSINFO: 4527.588000,N,00911.130000,E,021226,140005.0,122.1,1.5,90.0\r\n");
+    let e = eventi(&mut m);
+    let [Voce::Posizione(f)] = e[..] else { panic!("{e:?}") };
+    assert_eq!((f.lat_e7, f.lon_e7, f.quota_cm, f.velocita_cms), (454_598_000, 91_855_000, Some(12_210), Some(77)));
+    m.gps(false).unwrap();
+    assert_eq!(inviato(&mut m), "AT+CGPSINFO=0;+CGPS=0\r");
+}
+
+#[test]
+fn reti_visibili() {
+    let mut m = modem();
+    m.operatori().unwrap();
+    assert_eq!(inviato(&mut m), "AT+COPS=?\r");
+    dice(&mut m, "\r\n+COPS: (2,\"TIM\",\"TIM\",\"22201\",7),(1,\"vodafone IT\",\"voda IT\",\"22210\",7),(3,\"Iliad\",\"Iliad\",\"22250\",2),,(0,1,2,3,4),(0,1,2)\r\n\r\nOK\r\n");
+    let e: Vec<_> = eventi(&mut m)
+        .into_iter()
+        .map(|v| match v {
+            Voce::Operatore { nome, codice, stato, tecnologia } => {
+                (String::from_utf8_lossy(nome.as_bytes()).into_owned(), String::from_utf8_lossy(codice.as_bytes()).into_owned(), stato, tecnologia)
+            }
+            x => panic!("{x:?}"),
+        })
+        .collect();
+    assert_eq!(
+        e,
+        vec![("TIM".into(), "22201".into(), 2, 7), ("vodafone IT".into(), "22210".into(), 1, 7), ("Iliad".into(), "22250".into(), 3, 2)]
+    );
+}

@@ -4,6 +4,7 @@
 //! **da verificare** sul manuale SIMCom. Nessun heap.
 
 use crate::baseband::Link;
+use crate::gnss::{cgpsinfo, Fix};
 use crate::radio::RadioError;
 
 /// Porta a byte verso il modulo (UART o USB, da scegliere sulla scheda).
@@ -31,7 +32,7 @@ const OUT: usize = 32;
 pub const NUM: usize = 24;
 /// SMS in un solo segmento, testo ASCII stampabile.
 pub const SMS: usize = 160;
-const EVQ: usize = 4;
+const EVQ: usize = 8;
 
 /// Eventi di chiamate e SMS, tipizzati: il sistema non vede le righe AT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +49,11 @@ pub enum Voce {
     /// `CONNECT` alla chiamata dati: da qui la porta parla PPP (`net/src/ppp.rs`), non più AT.
     Dati,
     DatiFallito,
+    /// Fix GPS (con `gps(true)` arriva ogni 2 s).
+    Posizione(Fix),
+    /// Una rete visibile, da `operatori()`. `stato`: 1 disponibile, 2 in uso, 3 vietata.
+    /// `tecnologia`: 0 GSM, 2 UMTS, 7 LTE (3GPP TS 27.007).
+    Operatore { nome: Testo<NUM>, codice: Testo<8>, stato: u8, tecnologia: u8 },
 }
 
 /// Testo a lunghezza fissa, senza heap.
@@ -173,6 +179,16 @@ impl<P: AtPort> Sim7600<P> {
         Ok(())
     }
 
+    /// GPS del modulo (antenna GNSS sul connettore dedicato): acceso con un fix ogni 2 s.
+    pub fn gps(&mut self, acceso: bool) -> Result<(), RadioError> {
+        self.port.write(if acceso { b"AT+CGPS=1;+CGPSINFO=2\r" } else { b"AT+CGPSINFO=0;+CGPS=0\r" })
+    }
+
+    /// Elenco delle reti visibili (come la scelta manuale dell'operatore). Lento: fino a 3 minuti.
+    pub fn operatori(&mut self) -> Result<(), RadioError> {
+        self.port.write(b"AT+COPS=?\r")
+    }
+
     /// Fine del PPP (Terminate fatto): la porta torna ai comandi AT.
     pub fn fine_dati(&mut self) {
         self.dati = 0;
@@ -239,6 +255,24 @@ impl<P: AtPort> Sim7600<P> {
             self.sms_attesa = false;
             self.sms_out = None;
             self.push_voce(Voce::SmsFallito);
+        } else if let Some(r) = riga.strip_prefix(b"+CGPSINFO: ") {
+            if let Some(f) = cgpsinfo(r) {
+                self.push_voce(Voce::Posizione(f));
+            }
+        } else if let Some(r) = riga.strip_prefix(b"+COPS: (") {
+            // (stato,"nome lungo","nome corto","22201",tecnologia),(...),,(modi),(formati)
+            for g in r.split(|&c| c == b'(') {
+                let mut f = g.split(|&c| c == b',');
+                let stato = f.next().and_then(|x| x.first()).map(|c| c.wrapping_sub(b'0'));
+                let nome = f.next().unwrap_or(&[]);
+                let _corto = f.next();
+                let codice = f.next().unwrap_or(&[]);
+                let tec = f.next().and_then(|x| x.first()).map(|c| c.wrapping_sub(b'0'));
+                if let (Some(stato @ 0..=3), Some(tec @ 0..=9), Some(b'"')) = (stato, tec, nome.first()) {
+                    let (nome, codice) = (Testo::da(tra_virgolette(nome)), Testo::da(tra_virgolette(codice)));
+                    self.push_voce(Voce::Operatore { nome, codice, stato, tecnologia: tec });
+                }
+            }
         } else if let Some(r) = riga.strip_prefix(b"+CMT: ") {
             self.sms_da = Some(Testo::da(tra_virgolette(r)));
         } else if riga == b"OK" {
