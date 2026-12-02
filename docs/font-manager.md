@@ -105,3 +105,10 @@ Verificato con `find` e `grep` sul repo. Numeri esatti.
 - Origine: Spleen 5×8 (BSD-2), centrato in 8×8 (1 colonna vuota a sinistra, 2 a destra). Generato da `x86/kernel/src/font.rs`.
 - Test host: 2 (spazio e fuori intervallo, trattino): verdi.
 - **Non misurato**: ROM con build GBA (la crate `gba` non compila su main: manca `gba/src/office_text.rs`, errore preesistente); leggibilità a 240×160 in emulatore (mGBA non disponibile); leggibilità a 480×272 PSP (**da verificare**).
+
+## 12. Set alternativi 8×8 per GBA (macchina da scrivere e fumetto)
+
+- `gba/src/font8_alt.rs`: due tabelle da 760 byte (`TYPEWRITER`, `COMIC`), disegnate a mano, 8×8.
+- Leggibili a 240×160: verificato su anteprima generata dal codice (`/mnt/project-files/fonts-app/`), **non** in emulatore (**da verificare**).
+- Non disegnati (vuoti): `# $ % & * < > @ [ \ ] ^ _ ` { | } ~`.
+- Il font GBA di default resta Spleen (`gba/src/font8.rs`).
