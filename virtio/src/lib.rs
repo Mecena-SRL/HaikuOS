@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod gpu;
+pub mod net;
 pub mod queue;
 
 pub use queue::{Mem, Queue, Seg};
