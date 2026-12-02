@@ -17,7 +17,7 @@
 | Più core (SMP) | sì, INIT-SIPI (`smp.rs`), 4 core in QEMU | sì, PSCI (`smp.rs`), 4 core in QEMU | i core secondari eseguono lavoro (`sched/src/cores.rs`) |
 | App in ring 3 / EL0 | **no** | **no** | le quote oggi sono contabilità, non isolamento |
 | RAM vera letta all'avvio | sì (E820) | **no** (128 MB fissi) | ARM64: leggere il DTB |
-| VRAM vera | solo framebuffer | 0 | misura da fare |
+| VRAM vera | misurata (64 MB in QEMU), limite per app | 0 (ramfb) | |
 
 Cosa è vecchio:
 - `sim/src/lib.rs` `Monolith` usa `Vec` e solo byte di RAM. Il registro nuovo è `no_std`, quattro risorse, e gira nei kernel veri. Il simulatore resta come banco di prova, non come riferimento.
