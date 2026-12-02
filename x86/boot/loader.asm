@@ -77,6 +77,8 @@ _start:
     jne .next
     mov eax, [esi + 8]                             ; layout di fb.rs: base @8, w @12, h @16, pitch @20, bpp @24
     mov [0x608], eax
+    mov eax, [esi + 12]                            ; base sopra 4 GB (GPU con BAR a 64 bit): parte alta @0x24
+    mov [0x624], eax
     mov eax, [esi + 20]
     mov [0x60C], eax
     mov eax, [esi + 24]
@@ -104,9 +106,9 @@ _start:
     xor edx, edx
     mov ecx, 24
     div ecx                                        ; eax = numero di voci
-    cmp eax, 16
+    cmp eax, 63                                    ; UEFI dà molte voci: 63 entrano fino a 0x1000
     jbe .mmap_n
-    mov eax, 16
+    mov eax, 63
 .mmap_n:
     mov [0x0A00], eax                              ; COUNT
     mov ecx, eax

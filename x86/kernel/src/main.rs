@@ -93,8 +93,12 @@ pub extern "C" fn kmain() -> ! {
         core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
     }
     match paging::harden() {
-        Ok(true) => kprintln!("[ok] W^X: codice in sola lettura, dati non eseguibili (NX)"),
-        Ok(false) => kprintln!("[ok] W^X: codice in sola lettura (CPU senza NX: dati eseguibili)"),
+        Ok(nx) => {
+            kprintln!(if nx { "[ok] W^X: codice in sola lettura, dati non eseguibili (NX)" } else { "[ok] W^X: codice in sola lettura (CPU senza NX: dati eseguibili)" });
+            if let Some((b, n)) = fb::span() {
+                kprintln!(if paging::map_fb(b, n) { "[ok] schermo: mappato in write-combining" } else { "[avviso] schermo fuori mappa" });
+            }
+        }
         Err(e) => {
             console::puts("[avviso] W^X non attivo: ");
             console::puts(e);
