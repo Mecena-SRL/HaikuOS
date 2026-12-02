@@ -120,6 +120,7 @@ global_asm!(
     "user_leave:",
     "mov x1, sp", "orr x1, x1, #{mask}", "add x1, x1, #1", "ldur x1, [x1, #-8]", "mov sp, x1",
     "ldp x1, xzr, [sp], #16", "msr daif, x1",
+    "msr fpcr, xzr", // il kernel riparte con l'arrotondamento di sempre, non con quello dell'app
     "ldp d14, d15, [sp], #16", "ldp d12, d13, [sp], #16", "ldp d10, d11, [sp], #16", "ldp d8, d9, [sp], #16",
     "ldp x29, x30, [sp], #16", "ldp x27, x28, [sp], #16", "ldp x25, x26, [sp], #16",
     "ldp x23, x24, [sp], #16", "ldp x21, x22, [sp], #16", "ldp x19, x20, [sp], #16",
