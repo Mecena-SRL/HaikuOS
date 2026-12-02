@@ -4,14 +4,19 @@
 //!
 //! Manopole:
 //! - `blit`: copia di una riga dal buffer di lavoro alla scheda video (ogni quadro).
-//!   0 = `copy_nonoverlapping` (base), 1 = `rep movsd`, 2 = `rep movsq`.
+//!   0 = `copy_nonoverlapping` (base), 1 = `rep movsd`, 2 = `rep movsq`,
+//!   3 = SSE2 con scritture non temporali, 4 = AVX con scritture non temporali.
 //! - `fill`: riempimento di pixel nel buffer di lavoro.
-//!   0 = `slice::fill` (base), 1 = `rep stosd`, 2 = `rep stosq`.
+//!   0 = `slice::fill` (base), 1 = `rep stosd`, 2 = `rep stosq`, 3 = SSE2, 4 = AVX.
+//!
+//! Le varianti 3 e 4 esistono solo se la CPU ha le istruzioni e il kernel le ha abilitate
+//! (`enable_simd`); altrimenti sono segnate non disponibili e non si misurano.
 use core::arch::asm;
 use core::cell::UnsafeCell;
 
 use haiku_profile::hw::{cpuid, pci as pcid, Arch, Gpu, Hw};
 use haiku_profile::intent::{place, Intent};
+use haiku_profile::isa;
 use haiku_profile::text;
 use haiku_profile::tune::{KnobId, Tuner};
 
@@ -37,6 +42,9 @@ struct State {
     grant: u64,
     frames: u32,
     saved: [u8; 2],
+    /// SSE e AVX abilitati da `enable_simd`.
+    sse: bool,
+    avx: bool,
 }
 
 struct Global(UnsafeCell<State>);
@@ -51,6 +59,8 @@ static S: Global = Global(UnsafeCell::new(State {
     grant: 0,
     frames: 0,
     saved: [0; 2],
+    sse: false,
+    avx: false,
 }));
 
 fn st() -> &'static mut State {
@@ -63,17 +73,58 @@ fn cpuid(leaf: u32, sub: u32) -> (u32, u32, u32, u32) {
     (r.eax, r.ebx, r.ecx, r.edx)
 }
 
+/// Abilita SSE e, se la CPU ha XSAVE e AVX, anche AVX. Torna (sse, avx).
+///
+/// Il codice Rust del kernel è compilato senza SSE (soft-float): i registri vettoriali li usano
+/// solo le varianti in assembly di questo file. Un solo core e nessun cambio di contesto: per ora
+/// non serve salvarli. Con il multitasking servirà XSAVE per ogni task (docs/machine-profile.md).
+fn enable_simd(max: u32, c1: u32, d1: u32) -> (bool, bool) {
+    if d1 & (1 << 26) == 0 {
+        return (false, false);
+    }
+    // XCR0 deve poter contenere lo stato AVX (bit 2), da CPUID foglia 0xD.
+    let xcr0_avx = max >= 0xD && cpuid(0xD, 0).0 & 0b111 == 0b111;
+    let avx = c1 & (1 << 26) != 0 && c1 & (1 << 28) != 0 && xcr0_avx;
+    unsafe {
+        let mut cr0: u64;
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        cr0 = (cr0 & !(1 << 2)) | (1 << 1); // EM = 0 (niente emulazione), MP = 1
+        asm!("mov cr0, {}", in(reg) cr0, options(nostack, preserves_flags));
+        let mut cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+        cr4 |= (1 << 9) | (1 << 10); // OSFXSR, OSXMMEXCPT
+        if avx {
+            cr4 |= 1 << 18; // OSXSAVE
+        }
+        asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
+        if avx {
+            // XCR0 = x87 | SSE | AVX.
+            asm!("xsetbv", in("ecx") 0u32, in("eax") 0b111u32, in("edx") 0u32, options(nostack, preserves_flags));
+        }
+    }
+    (true, avx)
+}
+
 /// Scoperta: CPU da CPUID, RAM dal loader, GPU dal bus PCI 0.
 pub fn discover() -> Hw {
     let mut hw = Hw::new(Arch::X86_64);
     let (max, vb, vc, vd) = cpuid(0, 0);
-    let (_, b1, c1, d1) = cpuid(1, 0);
+    let (_, _, c1, d1) = cpuid(1, 0);
+    let (sse, avx) = enable_simd(max, c1, d1);
+    {
+        let s = st();
+        (s.sse, s.avx) = (sse, avx);
+    }
+    // Riletta dopo l'abilitazione: ora OSXSAVE è acceso se XSAVE è attivo.
+    let (a1, b1, c1, d1) = cpuid(1, 0);
     let (_, b7, _, d7) = if max >= 7 { cpuid(7, 0) } else { (0, 0, 0, 0) };
+    let (ext_max, ..) = cpuid(0x8000_0000, 0);
+    let ext1_ecx = if ext_max >= 0x8000_0001 { cpuid(0x8000_0001, 0).2 } else { 0 };
     hw.simd = cpuid::simd(c1, d1, b7);
+    hw.isa = isa::x86(isa::X86Regs { l1_ecx: c1, l1_edx: d1, l7_ebx: b7, l7_edx: d7, ext1_ecx });
     hw.perf_cores = cpuid::logical(b1, d1);
     // Cache: foglia 4 (Intel) o 0x8000_001D (AMD), stesso formato.
     let amd = (vb, vd, vc) == (0x6874_7541, 0x6974_6E65, 0x444D_4163);
-    let (ext_max, ..) = cpuid(0x8000_0000, 0);
     let leaf = if amd && ext_max >= 0x8000_001D { Some(0x8000_001D) } else if !amd && max >= 4 { Some(4) } else { None };
     if let Some(leaf) = leaf {
         for sub in 0..8 {
@@ -112,6 +163,24 @@ pub fn discover() -> Hw {
     puts(" KB, RAM ");
     put_dec(hw.ram_mb);
     puts(" MB\n");
+    let (fam, model, step) = isa::x86_signature(a1);
+    puts("[profilo] isa ");
+    puts(isa::x86_level(hw.isa).name());
+    puts(" (famiglia ");
+    put_dec(fam);
+    puts(" modello ");
+    put_dec(model);
+    puts(" rev ");
+    put_dec(step);
+    puts("):");
+    for n in hw.isa.names() {
+        puts(" ");
+        puts(n);
+    }
+    puts("\n[ok] SSE ");
+    puts(if sse { "abilitato" } else { "assente" });
+    puts(", AVX ");
+    puts(if avx { "abilitato\n" } else { "assente o non abilitabile\n" });
     if cpuid::hybrid(d7) {
         // Senza avvio degli altri core si conosce solo il tipo del core di avvio.
         puts("[profilo] CPU ibrida: tipi dei core da verificare (serve SMP)\n");
@@ -207,10 +276,16 @@ pub fn init(f: Option<&fb::Fb>, cpu_mhz: u32) {
     s.fp = blkdev::fingerprint(hw.fingerprint());
     s.grant = cpu_mhz as u64 * 1_000_000 / 50;
     s.t.grant(s.grant);
+    // Varianti vettoriali non eseguibili su questa macchina: 3 (SSE2) e 4 (AVX).
+    let missing = if !s.sse { 0b1_1000 } else if !s.avx { 0b1_0000 } else { 0 };
     if f.is_some_and(|f| f.std32()) {
-        s.blit = s.t.add("blit", 3).ok();
+        s.blit = s.t.add("blit", 5).ok();
     }
-    s.fill = s.t.add("fill", 3).ok();
+    s.fill = s.t.add("fill", 5).ok();
+    for id in [s.blit, s.fill].into_iter().flatten() {
+        s.t.unavailable(id, missing);
+    }
+    self_test(&mut s.t, s.blit, s.fill);
     blkdev::knobs(&mut s.t);
     puts("[profilo] impronta ");
     put_hex16((s.fp >> 16) as u16);
@@ -242,12 +317,12 @@ pub fn init(f: Option<&fb::Fb>, cpu_mhz: u32) {
         if let (Some(id), Some(f)) = (s.blit, f) {
             let base = core::cell::Cell::new(0u64);
             let c = s.t.calibrate(id, budget, |v| measure(&base, || blit_check(f, v)));
-            log_calib("blit", c, &["copy", "rep movsd", "rep movsq"]);
+            log_calib("blit", c, &BLIT_NAMES);
         }
         if let Some(id) = s.fill {
             let base = core::cell::Cell::new(0u64);
             let c = s.t.calibrate(id, budget, |v| measure(&base, || fill_check(v)));
-            log_calib("fill", c, &["slice fill", "rep stosd", "rep stosq"]);
+            log_calib("fill", c, &FILL_NAMES);
         }
         // Storage: 1 s di letture verificate per manopola, solo nell'area di prova.
         blkdev::calibrate(&mut s.t, 1_000_000);
@@ -305,11 +380,66 @@ fn save(s: &mut State) {
 }
 
 /// Copia tutto il buffer di lavoro sulla scheda con la variante `v` e verifica tre righe.
+/// Righe dello schermo usate per misurare `blit`: abbastanza per una misura stabile, poche
+/// abbastanza da provare tutte le varianti nel budget anche sotto emulazione.
+const BLIT_ROWS: usize = 64;
+
+/// Copia una striscia del buffer di lavoro sulla scheda con la variante `v` e la verifica.
 fn blit_check(f: &fb::Fb, v: u8) -> Option<u64> {
     let t0 = timer::cycles();
-    f.flush_with(v);
+    f.flush_rows(v, BLIT_ROWS);
     let dt = timer::cycles() - t0;
-    f.rows_match().then_some(dt)
+    f.rows_match(BLIT_ROWS).then_some(dt)
+}
+
+/// Autotest delle varianti in RAM, prima di ogni misura: lunghezze 0..=40 e 1003, destinazione
+/// spostata di 0..=7 pixel (allineamenti diversi). Una variante che sbaglia si scarta.
+fn self_test(t: &mut Tuner, blit: Option<KnobId>, fill: Option<KnobId>) {
+    let mut src = alloc::vec![0u32; 1024];
+    for (i, x) in src.iter_mut().enumerate() {
+        *x = (i as u32).wrapping_mul(0x9E37_79B9);
+    }
+    let mut dst = alloc::vec![0u32; 1024 + 16];
+    let lens = (0..=40).chain([1003]);
+    for (id, is_blit) in [(blit, true), (fill, false)] {
+        let Some(id) = id else { continue };
+        let (mut ok, mut tried) = (0, 0);
+        for v in 0..t.variants(id) {
+            if t.dead(id) & (1 << v) != 0 {
+                continue;
+            }
+            tried += 1;
+            let good = lens.clone().all(|n| {
+                (0..8).all(|off| {
+                    dst.fill(0xDEAD_BEEF);
+                    let inside = {
+                        let d = &mut dst[off..off + n];
+                        if is_blit {
+                            unsafe { blit_row(v, d.as_mut_ptr(), src.as_ptr(), n) };
+                            *d == src[..n]
+                        } else {
+                            fill_with(v, d, 0x0102_0304);
+                            d.iter().all(|x| *x == 0x0102_0304)
+                        }
+                    };
+                    // Nessuna scrittura fuori dal tratto.
+                    inside && dst[..off].iter().chain(&dst[off + n..]).all(|x| *x == 0xDEAD_BEEF)
+                })
+            });
+            if good {
+                ok += 1;
+            } else {
+                t.report(id, v, None);
+            }
+        }
+        puts("[profilo] autotest ");
+        puts(t.name(id));
+        puts(": ");
+        put_dec(ok);
+        puts(" su ");
+        put_dec(tried);
+        puts(" varianti corrette\n");
+    }
 }
 
 /// Riempie 64 KB con la variante `v` e verifica ogni valore.
@@ -352,6 +482,9 @@ pub fn blit_report(v: u8, cycles: u64) {
     }
 }
 
+const BLIT_NAMES: [&str; 5] = ["copy", "rep movsd", "rep movsq", "sse2 nt", "avx nt"];
+const FILL_NAMES: [&str; 5] = ["slice fill", "rep stosd", "rep stosq", "sse2", "avx"];
+
 /// Riempie `p` con la variante scelta per `fill`.
 pub fn fill(p: &mut [u32], c: u32) {
     let s = st();
@@ -372,6 +505,40 @@ fn fill_with(v: u8, p: &mut [u32], c: u32) {
                     *d.add(n - 1) = c;
                 }
             }
+            // Blocchi da 16 pixel (64 byte) con registri vettoriali, poi il resto uno a uno.
+            3 | 4 => {
+                let blocks = n / 16;
+                if blocks > 0 && v == 3 {
+                    asm!(
+                        "movd xmm0, eax",
+                        "pshufd xmm0, xmm0, 0",
+                        "2:",
+                        "movdqu [rdi], xmm0",
+                        "movdqu [rdi + 16], xmm0",
+                        "movdqu [rdi + 32], xmm0",
+                        "movdqu [rdi + 48], xmm0",
+                        "add rdi, 64",
+                        "dec rcx",
+                        "jnz 2b",
+                        inout("rcx") blocks => _, inout("rdi") d => _, in("eax") c, options(nostack),
+                    );
+                } else if blocks > 0 {
+                    asm!(
+                        "vmovd xmm0, eax",
+                        "vpshufd xmm0, xmm0, 0",
+                        "vinsertf128 ymm0, ymm0, xmm0, 1",
+                        "2:",
+                        "vmovdqu [rdi], ymm0",
+                        "vmovdqu [rdi + 32], ymm0",
+                        "add rdi, 64",
+                        "dec rcx",
+                        "jnz 2b",
+                        "vzeroupper",
+                        inout("rcx") blocks => _, inout("rdi") d => _, in("eax") c, options(nostack),
+                    );
+                }
+                p[blocks * 16..].fill(c);
+            }
             _ => p.fill(c),
         }
     }
@@ -389,6 +556,56 @@ pub unsafe fn blit_row(v: u8, dst: *mut u32, src: *const u32, n: usize) {
             if n % 2 == 1 {
                 core::ptr::write_volatile(dst.add(n - 1), core::ptr::read(src.add(n - 1)));
             }
+        }
+        // Scritture non temporali: vanno dritte alla memoria della scheda senza sporcare la cache.
+        // Testa fino all'allineamento (16 o 32 byte), blocchi da 64 byte, poi la coda.
+        3 | 4 => {
+            let align = if v == 3 { 16 } else { 32 };
+            let mut i = 0;
+            while i < n && (dst.add(i) as usize) % align != 0 {
+                core::ptr::write_volatile(dst.add(i), core::ptr::read(src.add(i)));
+                i += 1;
+            }
+            let blocks = (n - i) / 16;
+            if blocks > 0 && v == 3 {
+                asm!(
+                    "2:",
+                    "movdqu xmm0, [rsi]",
+                    "movdqu xmm1, [rsi + 16]",
+                    "movdqu xmm2, [rsi + 32]",
+                    "movdqu xmm3, [rsi + 48]",
+                    "movntdq [rdi], xmm0",
+                    "movntdq [rdi + 16], xmm1",
+                    "movntdq [rdi + 32], xmm2",
+                    "movntdq [rdi + 48], xmm3",
+                    "add rsi, 64",
+                    "add rdi, 64",
+                    "dec rcx",
+                    "jnz 2b",
+                    inout("rcx") blocks => _, inout("rsi") src.add(i) => _, inout("rdi") dst.add(i) => _, options(nostack),
+                );
+            } else if blocks > 0 {
+                asm!(
+                    "2:",
+                    "vmovdqu ymm0, [rsi]",
+                    "vmovdqu ymm1, [rsi + 32]",
+                    "vmovntdq [rdi], ymm0",
+                    "vmovntdq [rdi + 32], ymm1",
+                    "add rsi, 64",
+                    "add rdi, 64",
+                    "dec rcx",
+                    "jnz 2b",
+                    "vzeroupper",
+                    inout("rcx") blocks => _, inout("rsi") src.add(i) => _, inout("rdi") dst.add(i) => _, options(nostack),
+                );
+            }
+            i += blocks * 16;
+            while i < n {
+                core::ptr::write_volatile(dst.add(i), core::ptr::read(src.add(i)));
+                i += 1;
+            }
+            // Le scritture non temporali diventano visibili in ordine prima di proseguire.
+            asm!("sfence", options(nostack, preserves_flags));
         }
         _ => core::ptr::copy_nonoverlapping(src, dst, n),
     }

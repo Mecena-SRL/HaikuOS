@@ -8,6 +8,7 @@
 - Ogni classe di hardware è una **risorsa** con il suo microkernel (vedi resource-microkernels.md §4.1).
 - Ogni risorsa ha **un driver generico** che usa solo standard (la base che fa girare quasi tutto) e **driver specifici** caricati solo se il rilevamento li trova.
 - Il rilevamento usa gli standard di bus e firmware (ACPI, PCI/PCIe, USB, device tree su ARM): niente liste di modelli nel nucleo.
+- Istruzioni della CPU, livelli di compatibilità e cosa è realistico per i driver "che si autoassemblano": [hardware-vocabulary.md](hardware-vocabulary.md).
 - Se manca un driver specifico, il sistema resta utilizzabile con il generico, oppure dichiara la periferica "non supportata" nel log. Mai un blocco silenzioso.
 
 ## 2. Matrice per classe
