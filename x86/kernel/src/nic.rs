@@ -67,24 +67,29 @@ impl Port for usbnet::UsbNet {
 
 /// Codice del canale per l'invio di un frame.
 const TX: u8 = 1;
+const RX: u8 = 2;
 
-/// La scheda vera, lato driver: vede solo il buffer che il canale le presta.
+/// La scheda vera, lato driver: vede solo il frame concesso per la chiamata in corso (nessuna copia).
 struct PortDev(Box<dyn Port>);
 
 impl haiku_mk::chan::Device for PortDev {
-    fn call(&mut self, code: u8, _: u64, buf: &mut [u8], len: usize) -> Result<usize, u32> {
-        (code == TX && self.0.tx(&buf[..len])).then_some(0).ok_or(1)
+    fn call(&mut self, code: u8, _: u64, buf: &mut [u8], _: usize) -> Result<usize, u32> {
+        if code != RX {
+            return Err(1);
+        }
+        self.0.rx(buf.try_into().map_err(|_| 1u32)?, 0).ok_or(0)
     }
-    fn poll(&mut self, buf: &mut [u8]) -> Option<usize> {
-        self.0.rx(buf.try_into().ok()?, 0)
+    fn call_ro(&mut self, code: u8, _: u64, frame: &[u8]) -> Result<usize, u32> {
+        (code == TX && self.0.tx(frame)).then_some(0).ok_or(1)
     }
 }
 
 /// Scheda dietro il canale mk: lo stack manda messaggi, non tocca la scheda. docs/microkernel-layers.md.
+/// I frame passano per concessione: il pool resta minimo (solo messaggi senza dati).
 struct MkPort {
     name: &'static str,
     mac: [u8; 6],
-    ch: Box<haiku_mk::chan::Chan<PortDev, FRAME_MAX, 8>>,
+    ch: Box<haiku_mk::chan::Chan<PortDev, 8, 1>>,
 }
 
 impl Port for MkPort {
@@ -95,10 +100,10 @@ impl Port for MkPort {
         self.mac
     }
     fn tx(&mut self, frame: &[u8]) -> bool {
-        self.ch.call(TX, 0, frame, &mut []).is_ok()
+        self.ch.call_ro(TX, 0, frame).is_ok()
     }
     fn rx(&mut self, out: &mut [u8; FRAME_MAX], _: u64) -> Option<usize> {
-        self.ch.poll(out)
+        self.ch.call_rw(RX, 0, out).ok()
     }
 }
 

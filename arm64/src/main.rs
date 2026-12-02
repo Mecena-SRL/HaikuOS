@@ -16,6 +16,7 @@ static TICK_MS: AtomicU64 = AtomicU64::new(100);
 #[allow(dead_code)]
 #[path = "../../sim/src/multitouch.rs"]
 mod multitouch;
+mod mkdev;
 mod heap;
 #[allow(dead_code)]
 #[path = "../../sim/src/virtio_input.rs"]
@@ -441,14 +442,23 @@ pub extern "C" fn kmain() -> ! {
     });
     puts(if heap::selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
     sched_bench(cores);
+    use haiku_mk::chan::Chan;
+    use mkdev::{dot_arg, DOT, FILL, POLL, TONE};
     let schermo = fb::init();
+    let mut scr = Chan::<mkdev::Screen, 8, 1>::new(mkdev::Screen);
+    let mut draw = |code, arg| {
+        if schermo {
+            let _ = scr.call(code, arg, &[], &mut []);
+        }
+    };
     if schermo {
-        fb::fill(0x0020_2020);
+        draw(FILL, 0x0020_2020);
         puts("[ok] ramfb: schermo attivo\n");
     } else {
         puts("[info] nessun ramfb\n");
     }
-    vsound::play_tone();
+    let _ = Chan::<mkdev::Sound, 8, 1>::new(mkdev::Sound).call(TONE, 0, &[], &mut []);
+    puts("[ok] schermo, suono e tocco dietro il canale mk\n");
     // Alimentazione: schermo spento e sospensione dopo inattività. Con `prova-alim` i tempi sono brevi.
     let (off_ms, susp_ms) = if cfg!(feature = "prova-alim") {
         (1000, 2000)
@@ -461,33 +471,30 @@ pub extern "C" fn kmain() -> ! {
     let mut pw = phone_power::PhonePower::with_timeouts(now(), off_ms, susp_ms);
     const SFONDO: u32 = 0x0020_2020;
     match vinput::init(fb::W as u32, fb::H as u32) {
-        Some(mut tablet) => {
+        Some(tablet) => {
             puts("[ok] virtio-input: tablet trovato\n");
+            let mut touch = Chan::<mkdev::Touch, 8, 1>::new(mkdev::Touch(tablet));
+            let mut ev = [0u8; 16 * mkdev::C_BYTES];
             loop {
                 let t = now();
-                tablet.poll(&mut |c| {
-                    if let multitouch::Contact::Down { x, y, .. } | multitouch::Contact::Move { x, y, .. } = *c {
+                let n = touch.call_rw(POLL, 0, &mut ev).unwrap_or(0);
+                for c in ev[..n].chunks_exact(mkdev::C_BYTES).filter_map(|b| mkdev::contact(b, t)) {
+                    if let multitouch::Contact::Down { x, y, .. } | multitouch::Contact::Move { x, y, .. } = c {
                         if pw.state() != phone_power::PowerState::Awake {
                             puts("[alim] sveglio: tocco\n");
-                            if schermo {
-                                fb::fill(SFONDO);
-                            }
+                            draw(FILL, SFONDO as u64);
                         }
                         pw.wake(t, phone_power::Wake::Touch);
-                        if schermo {
-                            fb::dot(x, y, 0x00FF_FFFF);
-                        }
+                        draw(DOT, dot_arg(x, y, 0x00FF_FFFF));
                     }
-                });
+                }
                 let prima = pw.state();
                 let dopo = pw.tick(now());
                 if dopo != prima {
                     match dopo {
                         phone_power::PowerState::ScreenOff => {
                             puts("[alim] schermo spento\n");
-                            if schermo {
-                                fb::fill(0);
-                            }
+                            draw(FILL, 0);
                         }
                         phone_power::PowerState::Suspended => puts("[alim] sospeso\n"),
                         phone_power::PowerState::Awake => {}

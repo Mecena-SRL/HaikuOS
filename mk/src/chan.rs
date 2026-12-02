@@ -170,12 +170,13 @@ impl<D: Device, const S: usize, const N: usize> Chan<D, S, N> {
         rx.take_bell();
         while let Some(m) = rx.recv() {
             let Some((code, b, len, arg)) = dec(m.payload()) else { bad = true; break };
+            let mut cap = S;
             let r = if b == GRANT {
                 // SAFETY: la concessione vale finché `call_rw`/`call_ro` non torna; un solo uso.
                 match core::mem::replace(grant, Grant::None) {
-                    Grant::Rw(p, n) => dev.call(code, arg, unsafe { core::slice::from_raw_parts_mut(p, n) }, n),
-                    Grant::Ro(p, n) => dev.call_ro(code, arg, unsafe { core::slice::from_raw_parts(p, n) }),
-                    Grant::None => {
+                    Grant::Rw(p, n) if { cap = n; true } => dev.call(code, arg, unsafe { core::slice::from_raw_parts_mut(p, n) }, n),
+                    Grant::Ro(p, n) if { cap = n; true } => dev.call_ro(code, arg, unsafe { core::slice::from_raw_parts(p, n) }),
+                    _ => {
                         bad = true;
                         break;
                     }
@@ -191,7 +192,7 @@ impl<D: Device, const S: usize, const N: usize> Chan<D, S, N> {
                 dev.call(code, arg, &mut buf[b as usize], len)
             };
             let out = match r {
-                Ok(n) => enc(DONE, b, n.min(if b == GRANT { u16::MAX as usize } else { S }), 0),
+                Ok(n) => enc(DONE, b, n.min(cap).min(u16::MAX as usize), 0),
                 Err(e) => enc(DONE, b, 0, 1 << 32 | e as u64),
             };
             if tx.send(&out).is_err() {
@@ -420,6 +421,35 @@ mod tests {
         assert!(c.fault.is_none());
     }
 
+    /// `cargo test --release -- --ignored --nocapture banda`: copia nel pool contro concessione.
+    #[test]
+    #[ignore]
+    fn banda_copia_contro_concessione() {
+        extern crate std;
+        /// Stesso lavoro nei due casi: legge l'ultimo byte del frame.
+        struct Nic;
+        impl Device for Nic {
+            fn call(&mut self, _: u8, _: u64, b: &mut [u8], n: usize) -> Result<usize, u32> {
+                Ok(b[n - 1] as usize)
+            }
+            fn call_ro(&mut self, _: u8, _: u64, b: &[u8]) -> Result<usize, u32> {
+                Ok(b[b.len() - 1] as usize)
+            }
+        }
+        let mut c = Chan::<Nic, 1514, 4>::new(Nic);
+        let f = [7u8; 1514];
+        let t = std::time::Instant::now();
+        for _ in 0..200_000 {
+            let _ = c.call(5, 0, &f, &mut []);
+        }
+        let copy = t.elapsed();
+        let t = std::time::Instant::now();
+        for _ in 0..200_000 {
+            let _ = c.call_ro(5, 0, &f);
+        }
+        std::println!("200k frame da 1514 B: copia {:?}, concessione {:?}", copy, t.elapsed());
+    }
+
     #[test]
     fn quota_di_banda() {
         let mut c = Chan::<Fake, 8, 4>::new(Fake::default());
@@ -438,7 +468,7 @@ mod tests {
         let mut big = [0u8; 4096];
         assert_eq!(c.call_rw(4, 9, &mut big), Ok(4096));
         assert!(big.iter().all(|b| *b == 9));
-        assert_eq!(c.call_ro(4, 0, &[1, 2, 3]), Ok(6));
+        assert_eq!(c.call_ro(4, 0, &[1, 2, 3]), Ok(3)); // il driver dice 6: tagliato alla concessione
         // Concessione forgiata (nessuna in corso): guasto.
         let ((mut tx, _), _) = c.link.split();
         tx.send(&enc(4, GRANT, 0, 0)).unwrap();
