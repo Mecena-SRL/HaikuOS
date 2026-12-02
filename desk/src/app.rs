@@ -138,6 +138,8 @@ pub enum Req {
     Restyle,
     /// Riproduzione iniziata o fermata (per Centro di controllo).
     NowPlaying,
+    /// Nuova password della schermata di blocco (`None` = toglierla).
+    SetPassword(Option<String>),
 }
 
 /// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza).
@@ -252,6 +254,8 @@ pub struct Ctx<'a> {
     pub now_min: u32,
     /// Dimensione logica dello schermo.
     pub screen: (i32, i32),
+    /// C'è una password per la schermata di blocco.
+    pub has_password: bool,
 }
 
 #[derive(Clone, Debug)]
