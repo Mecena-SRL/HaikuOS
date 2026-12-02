@@ -43,6 +43,7 @@ mod netio;
 mod paging;
 mod apic;
 mod smp;
+mod elastic;
 mod user;
 
 use core::arch::asm;
@@ -165,6 +166,18 @@ pub extern "C" fn kmain() -> ! {
                 console::puts("\n");
             }
             None => console::puts("[ERRORE] prelazione tra core\n"),
+        }
+        match elastic::selftest(cores) {
+            Some((a, b, c)) => {
+                console::puts("[ok] quote elastiche: app su ");
+                console::put_dec(a);
+                console::puts(" core, ristretta a ");
+                console::put_dec(b);
+                console::puts(", riallargata a ");
+                console::put_dec(c);
+                console::puts(" mentre gira\n");
+            }
+            None => console::puts("[ERRORE] quote elastiche\n"),
         }
     }
     let cpu_mhz = boot.cpu_mhz;

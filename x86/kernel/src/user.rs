@@ -356,7 +356,7 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
 }
 
 /// Ferma l'app: thread interrotti dimenticati, quote restituite.
-fn kill(app: u8) {
+pub(crate) fn kill(app: u8) {
     // SAFETY: l'app non gira.
     unsafe { (*addr_of_mut!(CTX))[app as usize] = [None; MAX_THREADS] };
     with_mono(|m| m.fault(app));
@@ -425,8 +425,19 @@ pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
     (ok && steps[0] > 0 && steps[1] > steps[0] && with_mono(|m| m.idle())).then_some((steps[0], steps[1] - steps[0]))
 }
 
+/// Codice dell'app che conta senza fine (dati + 0), per le prove di prelazione.
+pub(crate) fn spin_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_spin, &app_spin_end) }
+}
+
+/// Contatore dell'app che conta.
+pub(crate) fn spin_count(app: u8) -> u64 {
+    userland::data_u64(&mut space(app), 0)
+}
+
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
-fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
+pub(crate) fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
     space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0xCC]); // int3 dove non c'è codice
