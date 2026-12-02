@@ -37,6 +37,7 @@ mod nic;
 mod hotspot;
 mod rng;
 mod vpn;
+mod usbnet;
 mod netio;
 mod paging;
 mod apic;

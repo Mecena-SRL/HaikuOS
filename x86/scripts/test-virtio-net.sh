@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rete in QEMU (user networking): 1) virtio-net da sola; 2) e1000 (VirtualBox/QEMU) e virtio-net
-# insieme su due reti diverse, DHCP su entrambe. Richiede build/haikuos.img (scripts/build.sh).
+# insieme su due reti diverse, DHCP su entrambe; 3) adattatore USB CDC-ECM su xHCI. Richiede build/haikuos.img (scripts/build.sh).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -27,6 +27,14 @@ boot $L -netdev user,id=n0 -device e1000,netdev=n0 -netdev user,id=n1,net=10.0.3
 check $L "[ok] e1000: MAC"
 check $L "[ok] DHCP: ip 10.0.2.15 router 10.0.2.2 dns 10.0.2.3 (e1000)"
 check $L "[ok] DHCP: ip 10.0.3.15 router 10.0.3.2 dns 10.0.3.3 (virtio-net)"
+check $L "[ok] scrivania configurata"
+clean $L
+
+echo "--- 3: adattatore USB (CDC-ECM) su xHCI ---"
+L=build/usbnet.log
+boot $L -device qemu-xhci,id=xhci -netdev user,id=n0 -device usb-net,netdev=n0,bus=xhci.0
+check $L "[ok] usb-net: MAC"
+check $L "[ok] DHCP: ip 10.0.2.15 router 10.0.2.2 dns 10.0.2.3 (usb-net)"
 check $L "[ok] scrivania configurata"
 clean $L
 exit $fail
