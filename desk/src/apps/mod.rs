@@ -3,6 +3,7 @@ pub mod about;
 pub mod calc;
 pub mod dict;
 pub mod editor;
+pub mod fonts;
 pub mod files;
 pub mod music;
 pub mod photos;
