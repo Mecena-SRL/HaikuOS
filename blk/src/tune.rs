@@ -40,7 +40,7 @@ mod tests {
     use crate::{Kind, Text};
 
     fn info(kind: Kind, depth: u8, req: u32, ss: u32) -> Info {
-        Info { kind, sectors: 1 << 20, sector_size: ss, max_depth: depth, max_req: req, model: Text::empty(), serial: Text::empty(), rotational: None, trim: false }
+        Info { kind, sectors: 1 << 20, sector_size: ss, max_depth: depth, max_req: req, model: Text::empty(), serial: Text::empty(), rotational: None, trim: false, trim_zeroes: false }
     }
 
     #[test]

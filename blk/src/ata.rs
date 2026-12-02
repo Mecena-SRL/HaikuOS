@@ -9,6 +9,7 @@ pub const WRITE_DMA_EXT: u8 = 0x35;
 pub const READ_FPDMA: u8 = 0x60;
 pub const WRITE_FPDMA: u8 = 0x61;
 pub const FLUSH_EXT: u8 = 0xEA;
+pub const DSM: u8 = 0x06;
 
 /// Bit del registro di stato ATA (IDE: porta 0x1F7; AHCI: PxTFD bit 0..7).
 pub const ST_ERR: u8 = 0x01;
@@ -55,6 +56,10 @@ pub struct Identify {
     pub rotational: Option<bool>,
     /// Parola 169 bit 0: DATA SET MANAGEMENT con TRIM.
     pub trim: bool,
+    /// Parola 69 bit 5: dopo il TRIM si rileggono zeri (con bit 14, lettura deterministica).
+    pub trim_zeroes: bool,
+    /// Parola 105: blocchi da 512 byte di intervalli per comando TRIM (almeno 1).
+    pub trim_blocks: u16,
 }
 
 fn word(id: &[u8; 512], w: usize) -> u16 {
@@ -104,6 +109,11 @@ pub fn identify(id: &[u8; 512]) -> Identify {
             _ => None,
         },
         trim: word(id, 169) & 1 != 0,
+        trim_zeroes: word(id, 69) & (1 << 14 | 1 << 5) == 1 << 14 | 1 << 5,
+        trim_blocks: match word(id, 105) {
+            0 | 0xFFFF => 1,
+            n => n,
+        },
     }
 }
 
@@ -139,6 +149,31 @@ pub fn fis_dma(write: bool, lba: u64, count: u16) -> [u8; 20] {
 /// bit 7..3 di "count".
 pub fn fis_ncq(write: bool, tag: u8, lba: u64, count: u16) -> [u8; 20] {
     fis_h2d(if write { WRITE_FPDMA } else { READ_FPDMA }, lba, ((tag & 0x1F) as u16) << 3, count, 0x40)
+}
+
+/// Settori al massimo in una voce di intervallo TRIM (campo a 16 bit).
+pub const TRIM_RANGE_MAX: u64 = 0xFFFF;
+/// Voci di intervallo in un blocco da 512 byte.
+pub const TRIM_PER_BLOCK: usize = 64;
+
+/// Voci di intervallo TRIM (LBA nei bit 0..47, settori nei bit 48..63) per `sectors` settori da
+/// `lba`. Riempie `out` finché basta; torna (voci scritte, settori coperti). Il resto si manda
+/// con un altro comando. Le voci non usate vanno lasciate a zero (lunghezza 0 = ignorata).
+pub fn trim_ranges(lba: u64, sectors: u64, out: &mut [u64]) -> (usize, u64) {
+    let (mut at, mut left, mut n) = (lba, sectors, 0);
+    while left > 0 && n < out.len() {
+        let c = left.min(TRIM_RANGE_MAX);
+        out[n] = (at & 0xFFFF_FFFF_FFFF) | c << 48;
+        at += c;
+        left -= c;
+        n += 1;
+    }
+    (n, sectors - left)
+}
+
+/// DATA SET MANAGEMENT con TRIM: `blocks` blocchi da 512 byte di intervalli nel buffer (DMA).
+pub fn fis_trim(blocks: u16) -> [u8; 20] {
+    fis_h2d(DSM, 0, blocks, 1, 0x40)
 }
 
 /// Registro CAP dell'HBA AHCI.
@@ -225,6 +260,28 @@ mod tests {
         assert_eq!((i.rotational, i.trim), (Some(false), true));
         put(&mut id, 217, 7200);
         assert_eq!(identify(&id).rotational, Some(true));
+        assert_eq!((identify(&id).trim_zeroes, identify(&id).trim_blocks), (false, 1));
+        put(&mut id, 69, 1 << 14 | 1 << 5);
+        put(&mut id, 105, 8);
+        assert_eq!((identify(&id).trim_zeroes, identify(&id).trim_blocks), (true, 8));
+        put(&mut id, 69, 1 << 5);
+        assert!(!identify(&id).trim_zeroes);
+    }
+
+    #[test]
+    fn intervalli_trim() {
+        let mut r = [0u64; 4];
+        assert_eq!(trim_ranges(0x1234, 8, &mut r), (1, 8));
+        assert_eq!(r[0], 0x1234 | 8 << 48);
+        // 3 voci piene e un resto; con 2 voci il resto resta per il comando dopo.
+        let mut r = [0u64; 4];
+        assert_eq!(trim_ranges(100, 3 * 0xFFFF + 5, &mut r), (4, 3 * 0xFFFF + 5));
+        assert_eq!((r[1] & 0xFFFF_FFFF_FFFF, r[3] >> 48), (100 + 0xFFFF, 5));
+        let mut r2 = [0u64; 2];
+        assert_eq!(trim_ranges(0, 3 * 0xFFFF, &mut r2), (2, 2 * 0xFFFF));
+        assert_eq!(trim_ranges(0, 0, &mut r2), (0, 0));
+        let f = fis_trim(1);
+        assert_eq!((f[2], f[3], f[7], f[12]), (DSM, 1, 0x40, 1));
     }
 
     #[test]

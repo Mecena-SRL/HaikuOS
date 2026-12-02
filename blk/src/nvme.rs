@@ -20,6 +20,7 @@ pub const ADM_IDENTIFY: u8 = 0x06;
 pub const IO_FLUSH: u8 = 0x00;
 pub const IO_WRITE: u8 = 0x01;
 pub const IO_READ: u8 = 0x02;
+pub const IO_DSM: u8 = 0x09;
 
 /// Registro CAP decodificato.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +117,32 @@ pub fn flush(cid: u16, nsid: u32) -> Sqe {
     sqe(IO_FLUSH, cid, nsid, 0, 0)
 }
 
+/// Intervalli al massimo in un comando Dataset Management (una pagina da 4 KB).
+pub const DSM_MAX_RANGES: usize = 256;
+
+/// Voci di intervallo Dataset Management (16 byte: attributi, blocchi, LBA iniziale) per
+/// `blocks` blocchi da `lba`. Torna (voci scritte, blocchi coperti).
+pub fn dsm_ranges(lba: u64, blocks: u64, out: &mut [[u32; 4]]) -> (usize, u64) {
+    let (mut at, mut left, mut n) = (lba, blocks, 0);
+    let out_len = out.len().min(DSM_MAX_RANGES);
+    while left > 0 && n < out_len {
+        let c = left.min(u32::MAX as u64);
+        out[n] = [0, c as u32, at as u32, (at >> 32) as u32];
+        at += c;
+        left -= c;
+        n += 1;
+    }
+    (n, blocks - left)
+}
+
+/// Dataset Management con Deallocate (AD) per `ranges` voci nel buffer `prp1` (una pagina).
+pub fn dsm(cid: u16, nsid: u32, ranges: usize, prp1: u64) -> Sqe {
+    let mut c = sqe(IO_DSM, cid, nsid, prp1, 0);
+    c[10] = (ranges as u32 - 1) & 0xFF;
+    c[11] = 1 << 2;
+    c
+}
+
 /// Completamento decodificato (dword 2 e 3 della voce CQ).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cqe {
@@ -197,6 +224,8 @@ pub struct Ns {
     pub block_size: u32,
     /// Metadati per blocco nel formato in uso (deve essere 0 per questo driver).
     pub meta: u16,
+    /// DLFEAT bit 0..2 = 001b: un blocco deallocato si rilegge a zeri.
+    pub dealloc_zeroes: bool,
 }
 
 pub fn ns(b: &[u8; 4096]) -> Ns {
@@ -204,7 +233,7 @@ pub fn ns(b: &[u8; 4096]) -> Ns {
     let idx = ((flbas & 0xF) | ((flbas >> 5) & 0x3) << 4) as usize;
     let f = 128 + 4 * idx.min(63);
     let lbads = b[f + 2];
-    Ns { blocks: le64(b, 0), block_size: if (9..=16).contains(&lbads) { 1 << lbads } else { 0 }, meta: le16(b, f) }
+    Ns { blocks: le64(b, 0), block_size: if (9..=16).contains(&lbads) { 1 << lbads } else { 0 }, meta: le16(b, f), dealloc_zeroes: b[33] & 0x7 == 1 }
 }
 
 /// Primo namespace attivo dalla lista (CNS 2): 0 se vuota.
@@ -247,6 +276,19 @@ mod tests {
         assert_eq!((r[8], r[9]), (0, 0x5000));
         assert_eq!(rw(true, 0, 1, 0, 1, 0, 0)[0] & 0xFF, 0x01);
         assert_eq!(flush(3, 1)[0], 0x0003_0000);
+        let d = dsm(4, 1, 3, 0x6000);
+        assert_eq!((d[0], d[1], d[6], d[10], d[11]), (0x0004_0009, 1, 0x6000, 2, 4));
+    }
+
+    #[test]
+    fn intervalli_dsm() {
+        let mut r = [[0u32; 4]; 2];
+        assert_eq!(dsm_ranges(0x1_0000_0010, 64, &mut r), (1, 64));
+        assert_eq!(r[0], [0, 64, 0x10, 1]);
+        let big = 2 * u32::MAX as u64 + 7;
+        assert_eq!(dsm_ranges(0, big, &mut r), (2, 2 * u32::MAX as u64));
+        let mut many = [[0u32; 4]; 300];
+        assert_eq!(dsm_ranges(0, 10, &mut many).0, 1);
     }
 
     #[test]
@@ -282,7 +324,9 @@ mod tests {
         n[26] = 1; // formato 1
         n[128 + 4 + 2] = 12; // 4096 byte
         n[128 + 2] = 9;
-        assert_eq!(ns(&n), Ns { blocks: 65536, block_size: 4096, meta: 0 });
+        assert_eq!(ns(&n), Ns { blocks: 65536, block_size: 4096, meta: 0, dealloc_zeroes: false });
+        n[33] = 0x9;
+        assert!(ns(&n).dealloc_zeroes);
         n[26] = 0;
         assert_eq!(ns(&n).block_size, 512);
         n[128 + 2] = 3;
