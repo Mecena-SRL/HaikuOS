@@ -123,6 +123,10 @@ impl Fb {
 
     /// Buffer di lavoro a piena risoluzione (u32 per pixel, passo = larghezza).
     pub fn back_px(&self) -> &mut [u32] {
+        // virtio-gpu può ancora leggere l'ultimo flush: si aspetta prima di ridisegnare.
+        if self.back == BACK {
+            crate::vgpu::sync();
+        }
         // SAFETY: area di lavoro riservata al framebuffer, w*h pixel da 32 bit.
         unsafe { core::slice::from_raw_parts_mut(self.back as *mut u32, self.w as usize * self.h as usize) }
     }

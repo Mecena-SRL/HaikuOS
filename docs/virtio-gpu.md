@@ -17,6 +17,7 @@ Il crate `virtio/` è puro: `no_std`, niente heap, niente registri. 13 test sull
 ## 2. Come funziona
 
 - **Schermo senza copie della CPU.** La risorsa 2D dello schermo è appoggiata direttamente sul buffer di lavoro del kernel (`fb::BACK`). Il compositore disegna lì come prima. Un flush manda al dispositivo solo il rettangolo cambiato: TRANSFER_TO_HOST_2D più RESOURCE_FLUSH, due comandi e un solo campanello.
+- **Flush asincrono, come il driver Linux.** Il flush mette i comandi in coda, suona il campanello e torna subito. L'attesa della fence avviene solo prima di ridisegnare il buffer di lavoro (`Fb::back_px`), così l'host copia mentre la CPU prepara il fotogramma dopo e non si vedono pixel a metà.
 - **Fence su ogni comando.** La risposta deve riportare la stessa fence, altrimenti è un errore.
 - **Interrupt: polling con budget.** Il dispositivo offre MSI-X, ma il kernel non ha ancora APIC: il driver aspetta al massimo 200 ms per gruppo di comandi. Niente interrupt nell'anello (`NO_INTERRUPT`).
 - **Memoria presa all'avvio.** Coda (4 KB), comandi (4 KB), risorsa di prova (256 KB). Nessuna allocazione nel percorso dei comandi.
@@ -25,17 +26,28 @@ Il crate `virtio/` è puro: `no_std`, niente heap, niente registri. 13 test sull
 
 ## 3. Numeri misurati
 
-QEMU 8.2 TCG, `-m 128M`, media di 16 flush. Lo schermo VBE scelto dal caricatore è 3840×2160.
+QEMU 8.2 TCG (senza KVM), `-m 512M`, scrivania vettoriale (`desk`). "CPU" è il tempo che la CPU passa nel flush; il resto lo fa l'host in parallelo.
 
-| Prova | virtio-gpu | VBE (copia in VRAM) |
-|---|---|---|
-| Schermo pieno 3840×2160 | 3,4–4,2 ms | 214–256 ms |
-| Rettangolo 64×64 | 66–91 µs | 130–231 µs |
-| Schermo pieno 1280×800 (solo virtio) | 0,48–0,55 ms | — |
+**Prova del profilo** (media di 16):
 
-Intervalli da tre o quattro avvii. Il vantaggio grande a schermo pieno viene dall'host: in TCG la copia della CPU nella VRAM emulata è lenta, mentre virtio fa copiare l'host. **Da verificare** con KVM, dove la copia VBE sarà molto più veloce.
+| Schermo | virtio-gpu, a schermo | virtio-gpu, CPU | VBE (copia in VRAM) |
+|---|---|---|---|
+| 2560×1600 pieno | 1,6 ms | 89 µs | 126 ms |
+| 2560×1600, riquadro 64×64 | 59 µs | 16 µs | 199 µs |
+| 3840×2160 pieno | 3,4–4,2 ms | 71 µs | 214–256 ms |
+| 1280×800 pieno (solo virtio) | 0,56 ms | 138 µs | — |
 
-Backend fusion (sonda vera con il timer): lancio di un comando 83–248 µs, copia verso l'host 1–2 GB/s; 65 536 unità da 64 byte riempite e copiate in 3,9–6,7 ms, somma corretta.
+**Scrivania vettoriale** (sblocco, Applicazioni animate, puntatore in movimento; flush del rettangolo cambiato per fotogramma):
+
+| Avvio | Flush per fotogramma |
+|---|---|
+| VGA + virtio-gpu, 2560×1600 | 75 µs |
+| Solo VGA (VBE), 2560×1600 | 104 ms |
+| Solo virtio-gpu, 1280×800 | 81 µs |
+
+Il disegno del fotogramma resta lento in TCG (0,4–3 s: la CPU è emulata). Con virtio il flush non pesa più sul fotogramma. Pochi campioni (il log scrive un fotogramma ogni 30). **Da verificare** con KVM, dove la copia VBE sarà molto più veloce.
+
+Backend fusion (sonda vera con il timer): lancio di un comando 83–248 µs, copia verso l'host 1–2 GB/s; 65 536 unità da 64 byte riempite e copiate in 1,6–6,7 ms, somma corretta.
 
 ## 4. Fusion: cosa si può dividere
 
@@ -46,18 +58,34 @@ Backend fusion (sonda vera con il timer): lancio di un comando 83–248 µs, cop
 
 Limite onesto: **senza 3D virtio-gpu non calcola.** Sa solo spostare e mostrare pixel. Con il 2D si possono dividere solo lavori di **copia e riempimento** di risorse 2D (composizione di superfici, upload di immagini). Il calcolo resta alla CPU. La potenza è 0: in una VM non si misura (**da verificare** su hardware vero).
 
-## 5. Limiti
+## 5. Pari al driver ufficiale?
+
+Per lo stesso dispositivo (virtio-gpu 2D) il confronto giusto è il driver `virtio_gpu` di Linux.
+
+| Cosa | Linux | HaikuOS |
+|---|---|---|
+| Rettangoli cambiati, senza copia della CPU | sì | sì |
+| Flush asincrono con fence | sì | sì |
+| Interrupt (MSI-X) | sì | no: polling (manca l'APIC) |
+| Più schermi, EDID, cursore hardware | sì | no |
+| 3D (virgl, venus), blob resources | sì | no (piano sotto) |
+
+Per il 2D il percorso dei pixel è lo stesso. Il tempo di Linux sulla stessa macchina non è misurato: **da verificare**.
+
+Per le GPU vere (Intel, AMD, NVIDIA) "pari al driver installato" vuol dire 3D, shader, video e gestione dell'energia. È il lavoro più grande del progetto: servono hardware vero per provarlo e, per NVIDIA, firmware firmato. Qui c'è solo QEMU.
+
+## 6. Limiti
 
 - Solo QEMU. virtio-gpu esiste solo nelle macchine virtuali.
 - Una coda (controlq), comandi sincroni a gruppi di 4. Nessuna cursorq: il cursore lo disegna il compositore.
 - Ordine dei comandi in un gruppo: QEMU li esegue in ordine. Altri host virtio (crosvm, cloud-hypervisor) **da verificare**.
 - Il dispositivo deve stare nella mappa identità del kernel (0–1 GB, 3–4 GB). In QEMU la BAR è sotto i 4 GB; con molta RAM potrebbe salire sopra (**da verificare**).
-- Niente MSI-X finché il kernel non ha APIC. Il polling consuma CPU solo durante un flush.
+- Niente MSI-X finché il kernel non ha APIC. Il polling consuma CPU solo se si ridisegna prima che l'host abbia finito.
 - Niente EDID, niente ridimensionamento a caldo, un solo schermo.
 
-## 6. 3D: solo piano (**da verificare**)
+## 7. 3D: solo piano (**da verificare**)
 
-Nessun codice. Due strade:
+Nessun codice. In questo ambiente QEMU non può fare 3D (`virtio-gpu-gl-pci`: "opengl is not available", niente `/dev/dri`). Due strade:
 
 | Strada | Cosa serve | Pro | Contro |
 |---|---|---|---|
@@ -66,11 +94,11 @@ Nessun codice. Due strade:
 
 Ordine proposto: prima APIC e MSI-X, poi blob resources (memoria condivisa), poi venus solo per compute, così fusion avrebbe un dispositivo che calcola davvero. Tutto **da verificare**: stato di venus in QEMU, dimensione del codice, licenze dei pezzi riusabili di Mesa.
 
-## 7. Come provarlo
+## 8. Come provarlo
 
 ```
 cd virtio && cargo test
 cd x86 && ./scripts/build.sh && ./scripts/test-virtio-gpu.sh
 ```
 
-Lo script fa tre avvii: VGA più virtio-gpu (driver attivo, misure, fusion, schermata dell'host non vuota), solo VGA (ripiego su VBE), solo virtio-gpu (schermo senza VBE).
+Lo script fa tre avvii a 512 MB sulla scrivania vettoriale: VGA più virtio-gpu (driver attivo, misure, fusion, schermata dell'host), solo VGA (ripiego su VBE, fotogrammi per il confronto), solo virtio-gpu (scrivania senza VBE). Dura circa 6 minuti in TCG.
