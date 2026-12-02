@@ -49,11 +49,15 @@ fn main() {
         d.pointer(lw / 2, lh - 40);
         shot(&mut d, &dir, "desk_desktop");
     }
-    if want("caratteri") {
+    if want("caratteri") || want("caratteri_corsivo") {
         let mut d = new(10);
-        d.open(AppKind::Fonts, None);
+        let id = d.open(AppKind::Fonts, None);
+        let sel = if want("caratteri_corsivo") { 12 } else { 0 };
+        let a = d.app_of(id).unwrap();
+        let v = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::fonts_view::FontsView) };
+        v.sel = sel;
         d.pointer(d.w / 2, d.h - 40);
-        shot(&mut d, &dir, "caratteri");
+        shot(&mut d, &dir, if sel == 0 { "caratteri" } else { "caratteri_corsivo" });
     }
     if want("dizionario") {
         let mut d = new(10);
