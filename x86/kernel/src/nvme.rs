@@ -303,16 +303,16 @@ pub fn probe() -> u32 {
     });
     let mut ready = 0;
     for d in devs.iter().flatten() {
-        let lo = pci::read(0, d.dev, d.func, 0x10);
-        let hi = if lo & 0x6 == 0x4 { pci::read(0, d.dev, d.func, 0x14) } else { 0 };
+        let lo = pci::read(d.bus, d.dev, d.func, 0x10);
+        let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, 0x14) } else { 0 };
         let bar = (hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64;
         if bar == 0 || !blkdev::mapped(bar, 0x2000) {
             blkdev::fail("nvme: BAR0 fuori dalla mappa del kernel", Error::Controller);
             continue;
         }
         // Memoria e bus master; interrupt INTx spenti (si lavora in polling).
-        let cmd = pci::read(0, d.dev, d.func, 0x04);
-        pci::write(d.dev, d.func, 0x04, cmd & 0xFFFF | 0b110 | 1 << 10);
+        let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
+        pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | 0b110 | 1 << 10);
         match Nvme::init(Mmio(bar as usize)) {
             Ok(nv) => {
                 blkdev::register(Box::new(nv));

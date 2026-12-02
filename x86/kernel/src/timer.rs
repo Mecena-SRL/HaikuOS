@@ -27,29 +27,46 @@ fn pit_now() -> u16 {
 }
 
 /// Attende il ricaricamento del PIT: il contatore scende e un salto in su segna un periodo.
-fn wait_reload() {
+/// Falso se il PIT è fermo (PC recenti lo spengono): niente attesa infinita all'avvio.
+fn wait_reload() -> bool {
     let mut prev = pit_now();
-    loop {
+    for _ in 0..200_000 {
         let v = pit_now();
         if v > prev {
-            return;
+            return true;
         }
         prev = v;
     }
+    false
 }
 
-/// Calibra il TSC: programma il PIT a 10 ms e misura i TSC per un periodo intero. Ritorna MHz.
+/// Frequenza del TSC dalla CPU (CPUID 0x15, poi 0x16), se la dichiara.
+fn cpuid_hz() -> Option<u64> {
+    use core::arch::x86_64::__cpuid;
+    let max = unsafe { __cpuid(0) }.eax;
+    let l15 = if max >= 0x15 { unsafe { __cpuid(0x15) } } else { return None };
+    if l15.eax != 0 && l15.ebx != 0 && l15.ecx != 0 {
+        return Some(l15.ecx as u64 * l15.ebx as u64 / l15.eax as u64);
+    }
+    let mhz = if max >= 0x16 { unsafe { __cpuid(0x16) }.eax & 0xFFFF } else { 0 };
+    (mhz != 0).then_some(mhz as u64 * 1_000_000)
+}
+
+/// Calibra il TSC sul PIT (10 ms); se il PIT è fermo usa la CPU, al peggio 2 GHz. Ritorna MHz.
 pub fn init() -> u32 {
     unsafe {
         outb(0x43, 0x34); // canale 0, lo/hi, modo 2 (rigenerazione), binario
         outb(0x40, (CAL_COUNT & 0xFF) as u8);
         outb(0x40, (CAL_COUNT >> 8) as u8);
     }
-    wait_reload();
-    let t0 = rdtsc();
-    wait_reload();
-    let t1 = rdtsc();
-    let hz = (t1 - t0) * PIT_HZ / CAL_COUNT as u64;
+    let pit = || {
+        if !wait_reload() {
+            return None;
+        }
+        let t0 = rdtsc();
+        wait_reload().then(|| (rdtsc() - t0) * PIT_HZ / CAL_COUNT as u64)
+    };
+    let hz = pit().or_else(cpuid_hz).unwrap_or(2_000_000_000);
     unsafe { TSC_HZ = hz.max(1) };
     (hz / 1_000_000) as u32
 }

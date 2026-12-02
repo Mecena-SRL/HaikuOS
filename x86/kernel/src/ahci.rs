@@ -282,10 +282,10 @@ pub fn probe() -> u32 {
         return 0;
     };
     // BAR5 (ABAR): registri del controller, in memoria.
-    let abar = (pci::read(0, d.dev, d.func, 0x24) & 0xFFFF_FFF0) as usize;
+    let abar = (pci::read(d.bus, d.dev, d.func, 0x24) & 0xFFFF_FFF0) as usize;
     // Abilita memoria (bit 1) e bus master (bit 2); interrupt INTx spenti (bit 10).
-    let cmd = pci::read(0, d.dev, d.func, 0x04);
-    pci::write(d.dev, d.func, 0x04, cmd & 0xFFFF | 0b110 | 1 << 10);
+    let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
+    pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | 0b110 | 1 << 10);
     if abar == 0 || !blkdev::mapped(abar as u64, 0x1100) {
         console::puts("[ahci] BAR5 non valido\n");
         return 0;

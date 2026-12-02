@@ -147,8 +147,8 @@ fn gpu() -> Option<&'static mut Gpu> {
 /// Indirizzo fisico di una BAR di memoria (32 o 64 bit).
 fn bar(d: pci::Dev, n: u8) -> u64 {
     let reg = 0x10 + 4 * n;
-    let lo = pci::read(0, d.dev, d.func, reg);
-    let hi = if lo & 0x6 == 0x4 { pci::read(0, d.dev, d.func, reg + 4) } else { 0 };
+    let lo = pci::read(d.bus, d.dev, d.func, reg);
+    let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, reg + 4) } else { 0 };
     (hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64
 }
 
@@ -156,14 +156,14 @@ impl Gpu {
     fn probe() -> Result<Gpu, Error> {
         let mut found = None;
         pci::scan(|d| {
-            if d.vendor == haiku_virtio::VENDOR && pci::read(0, d.dev, d.func, 0) >> 16 == haiku_virtio::DEV_GPU as u32 {
+            if d.vendor == haiku_virtio::VENDOR && pci::read(d.bus, d.dev, d.func, 0) >> 16 == haiku_virtio::DEV_GPU as u32 {
                 found.get_or_insert(d);
             }
         });
         let d = found.ok_or(Error::NoCaps)?;
         let mut cfg = [0u8; 256];
         for (i, w) in cfg.chunks_exact_mut(4).enumerate() {
-            w.copy_from_slice(&pci::read(0, d.dev, d.func, 4 * i as u8).to_le_bytes());
+            w.copy_from_slice(&pci::read(d.bus, d.dev, d.func, 4 * i as u8).to_le_bytes());
         }
         let caps = Caps::parse(&cfg)?;
         if caps.msix {
@@ -176,7 +176,7 @@ impl Gpu {
         let common = at(caps.common, 0x38).ok_or(Error::NoCaps)?;
         let notify = at(caps.notify, caps.notify.length as u64).ok_or(Error::NoCaps)?;
         // Memoria e bus master accesi.
-        pci::write(d.dev, d.func, 0x04, pci::read(0, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
+        pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
         let r = Regs(common);
         r.w8(cc::STATUS, 0);
         if !crate::blkdev::wait_until(WAIT_US, || r.r8(cc::STATUS) == 0) {
@@ -506,7 +506,7 @@ pub fn init() -> bool {
 /// C'è un dispositivo virtio-gpu sul bus (anche se non è partito)?
 fn present() -> bool {
     let mut p = false;
-    pci::scan(|d| p |= d.vendor == haiku_virtio::VENDOR && pci::read(0, d.dev, d.func, 0) >> 16 == haiku_virtio::DEV_GPU as u32);
+    pci::scan(|d| p |= d.vendor == haiku_virtio::VENDOR && pci::read(d.bus, d.dev, d.func, 0) >> 16 == haiku_virtio::DEV_GPU as u32);
     p
 }
 

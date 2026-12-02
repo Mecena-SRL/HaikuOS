@@ -99,6 +99,12 @@ pub fn init() -> bool {
     }
     let (lo, hi): (u32, u32);
     unsafe { asm!("rdmsr", in("ecx") 0x1Bu32, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
+    // Firmware con x2APIC acceso (frequente su PC recenti): l'MMIO non risponde. Si torna a
+    // xAPIC passando da APIC spento (Intel SDM 10.12.5), altrimenti timer e IPI tacciono.
+    if lo & 1 << 10 != 0 {
+        unsafe { asm!("wrmsr", in("ecx") 0x1Bu32, in("eax") lo & !(3 << 10), in("edx") hi, options(nomem, nostack)) };
+    }
+    let lo = lo & !(1 << 10);
     let base = ((hi as u64) << 32 | lo as u64) & 0xF_FFFF_F000;
     // Solo 3..4 GB è mappato sopra 1 GB (vedi blkdev::mapped).
     if !crate::blkdev::mapped(base, 0x1000) {

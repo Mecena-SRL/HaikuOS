@@ -196,11 +196,11 @@ impl E1000 {
 
 /// Indirizzo fisico della BAR0 di memoria (32 o 64 bit). `None` se è una BAR di I/O.
 fn bar0(d: pci::Dev) -> Option<u64> {
-    let lo = pci::read(0, d.dev, d.func, 0x10);
+    let lo = pci::read(d.bus, d.dev, d.func, 0x10);
     if lo & 1 != 0 {
         return None;
     }
-    let hi = if lo & 0x6 == 0x4 { pci::read(0, d.dev, d.func, 0x14) } else { 0 };
+    let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, 0x14) } else { 0 };
     Some((hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64)
 }
 
@@ -208,7 +208,7 @@ fn bar0(d: pci::Dev) -> Option<u64> {
 pub fn probe() -> Option<E1000> {
     let mut found = None;
     pci::scan(|d| {
-        let id = (pci::read(0, d.dev, d.func, 0) >> 16) as u16;
+        let id = (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16;
         if d.vendor == 0x8086 && IDS.contains(&id) {
             found.get_or_insert((d, id));
         }
@@ -219,7 +219,7 @@ pub fn probe() -> Option<E1000> {
         puts("[e1000] BAR0 fuori dalla mappa: non avviato\n");
         return None;
     }
-    pci::write(d.dev, d.func, 0x04, pci::read(0, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
+    pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
     let e = E1000::init(base as usize, id == 0x10D3);
     if e.is_none() {
         puts("[e1000] avvio fallito\n");

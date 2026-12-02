@@ -1,4 +1,4 @@
-// Enumerazione PCI (bus 0) via porte di configurazione legacy 0xCF8/0xCFC.
+// Enumerazione PCI (bus 0 e i bus dietro i bridge) via porte di configurazione legacy 0xCF8/0xCFC.
 // Serve a rilevare le schede prima di caricare i driver: nessuna lista di modelli.
 use crate::console;
 use crate::io::{inl, outl};
@@ -18,9 +18,9 @@ pub fn read(bus: u8, dev: u8, func: u8, reg: u8) -> u32 {
     }
 }
 
-/// Scrive un registro di configurazione (32 bit) del bus 0.
-pub fn write(dev: u8, func: u8, reg: u8, val: u32) {
-    let addr = 0x8000_0000u32 | (dev as u32 & 0x1F) << 11 | (func as u32 & 0x7) << 8 | (reg as u32 & 0xFC);
+/// Scrive un registro di configurazione (32 bit).
+pub fn write(bus: u8, dev: u8, func: u8, reg: u8, val: u32) {
+    let addr = 0x8000_0000u32 | (bus as u32) << 16 | (dev as u32 & 0x1F) << 11 | (func as u32 & 0x7) << 8 | (reg as u32 & 0xFC);
     unsafe {
         outl(ADDR, addr);
         outl(DATA, val);
@@ -30,6 +30,7 @@ pub fn write(dev: u8, func: u8, reg: u8, val: u32) {
 /// Un dispositivo trovato: classe e sottoclasse PCI (es. 0x01/0x06 = AHCI).
 #[derive(Clone, Copy)]
 pub struct Dev {
+    pub bus: u8,
     pub dev: u8,
     pub func: u8,
     pub vendor: u16,
@@ -38,29 +39,38 @@ pub struct Dev {
     pub prog_if: u8,
 }
 
-/// Scansiona il bus 0 e chiama `f` per ogni funzione presente.
+/// Scansiona il bus 0 e, dietro ogni bridge, il bus secondario (NVMe, USB Thunderbolt e schede
+/// sui PC veri non stanno sul bus 0). Chiama `f` per ogni funzione presente.
 pub fn scan(mut f: impl FnMut(Dev)) {
+    let mut seen = [0u64; 4];
+    scan_bus(0, &mut seen, &mut f);
+}
+
+fn scan_bus(bus: u8, seen: &mut [u64; 4], f: &mut impl FnMut(Dev)) {
+    if seen[bus as usize / 64] & 1 << (bus % 64) != 0 {
+        return;
+    }
+    seen[bus as usize / 64] |= 1 << (bus % 64);
     for dev in 0..32u8 {
-        let id = read(0, dev, 0, 0);
-        if id & 0xFFFF == 0xFFFF {
+        if read(bus, dev, 0, 0) & 0xFFFF == 0xFFFF {
             continue;
         }
-        let multi = (read(0, dev, 0, 0x0C) >> 16) & 0x80 != 0;
-        let funcs = if multi { 8 } else { 1 };
-        for func in 0..funcs {
-            let id = read(0, dev, func, 0);
+        let multi = (read(bus, dev, 0, 0x0C) >> 16) & 0x80 != 0;
+        for func in 0..if multi { 8 } else { 1 } {
+            let id = read(bus, dev, func, 0);
             if id & 0xFFFF == 0xFFFF {
                 continue;
             }
-            let cls = read(0, dev, func, 0x08);
-            f(Dev {
-                dev,
-                func,
-                vendor: (id & 0xFFFF) as u16,
-                class: (cls >> 24) as u8,
-                sub: (cls >> 16) as u8,
-                prog_if: (cls >> 8) as u8,
-            });
+            let cls = read(bus, dev, func, 0x08);
+            let d = Dev { bus, dev, func, vendor: (id & 0xFFFF) as u16, class: (cls >> 24) as u8, sub: (cls >> 16) as u8, prog_if: (cls >> 8) as u8 };
+            f(d);
+            // Bridge PCI-PCI (intestazione tipo 1): bus secondario nel byte 1 del registro 0x18.
+            if (read(bus, dev, func, 0x0C) >> 16) & 0x7F == 1 {
+                let sec = (read(bus, dev, func, 0x18) >> 8) as u8;
+                if sec > bus {
+                    scan_bus(sec, seen, f);
+                }
+            }
         }
     }
 }
