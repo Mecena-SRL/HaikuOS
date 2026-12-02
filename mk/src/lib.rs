@@ -34,6 +34,10 @@ pub enum Kind {
     Input,
     Power,
     Crypto,
+    /// Modem radio del telefono: attach e registrazione, dietro un modem filtrato.
+    Radio,
+    /// SIM / UICC: APDU ISO 7816 e file.
+    Sim,
 }
 
 /// Dichiarazione di un microkernel: cosa è, dove gira, quanto costa.
