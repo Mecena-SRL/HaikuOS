@@ -137,7 +137,7 @@ impl Nvme {
             dstrd: cap.dstrd,
             nsid: 1,
             vwc: false,
-            info: Info { kind: Kind::Nvme, sectors: 0, sector_size: 512, max_depth: 1, max_req: 4096, model: empty, serial: haiku_blk::Text::empty(), rotational: Some(false), trim: false },
+            info: Info { kind: Kind::Nvme, sectors: 0, sector_size: 512, max_depth: 1, max_req: 4096, model: empty, serial: haiku_blk::Text::empty(), rotational: Some(false), trim: false, trim_zeroes: false },
             tuning: Tuning::BASE,
             admin,
             io,
@@ -176,6 +176,7 @@ impl Nvme {
             serial: ctrl.serial,
             rotational: Some(false),
             trim: ctrl.dsm,
+            trim_zeroes: ctrl.dsm && ns.dealloc_zeroes,
         };
         d.tuning = d.info.clamp(Tuning::BASE);
         Ok(d)
@@ -248,8 +249,35 @@ impl Block for Nvme {
         if !self.vwc {
             return Ok(());
         }
+        self.io_sync(nvme::flush(0, self.nsid))
+    }
+
+    /// Dataset Management con Deallocate, 256 intervalli per comando. Senza ONCS bit 2 non invia nulla.
+    fn discard(&mut self, lba: u64, sectors: u64) -> Result<(), Error> {
+        let bytes = usize::try_from(sectors.saturating_mul(self.info.sector_size as u64)).map_err(|_| Error::OutOfRange)?;
+        self.info.check(lba, bytes)?;
+        if !self.info.trim || sectors == 0 {
+            return Ok(());
+        }
+        let page = Dma::new(0).ok_or(Error::Controller)?;
+        let ranges = unsafe { core::slice::from_raw_parts_mut(page.phys as *mut [u32; 4], nvme::DSM_MAX_RANGES) };
+        let (mut at, mut left) = (lba, sectors);
+        while left > 0 {
+            ranges.fill([0; 4]);
+            let (n, done) = nvme::dsm_ranges(at, left, ranges);
+            self.io_sync(nvme::dsm(0, self.nsid, n, page.phys))?;
+            at += done;
+            left -= done;
+        }
+        Ok(())
+    }
+}
+
+impl Nvme {
+    /// Un comando sulla coda I/O, sincrono (nessun trasferimento in volo in quel momento).
+    fn io_sync(&mut self, c: Sqe) -> Result<(), Error> {
         let (regs, dstrd) = (self.regs, self.dstrd);
-        self.io.push(regs, dstrd, &nvme::flush(0, self.nsid))?;
+        self.io.push(regs, dstrd, &c)?;
         let mut res = None;
         let io = &mut self.io;
         if !wait_until(blkdev::IO_TIMEOUT_US, || {

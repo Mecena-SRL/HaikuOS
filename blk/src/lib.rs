@@ -128,8 +128,10 @@ pub struct Info {
     pub serial: Text<20>,
     /// Disco a piatti rotanti: `Some(true)`, a stato solido: `Some(false)`, non dichiarato: `None`.
     pub rotational: Option<bool>,
-    /// Il dispositivo accetta lo scarto di blocchi (TRIM ATA, Deallocate NVMe).
+    /// Il driver invia lo scarto di blocchi al disco (TRIM ATA, Deallocate NVMe).
     pub trim: bool,
+    /// Dopo uno scarto il disco garantisce di rileggere zeri (ATA parola 69 bit 5, NVMe DLFEAT).
+    pub trim_zeroes: bool,
 }
 
 impl Info {
@@ -170,8 +172,8 @@ pub trait Block {
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error>;
     /// Svuota la cache di scrittura del disco.
     fn flush(&mut self) -> Result<(), Error>;
-    /// Segnala settori non più usati (TRIM). È solo un consiglio al disco: il default non invia
-    /// nulla e va sempre bene. I dati scartati, riletti, non sono garantiti.
+    /// Segnala settori non più usati (TRIM). È un consiglio al disco: il default non invia nulla
+    /// e va sempre bene. Il contenuto riletto dopo uno scarto è garantito solo con `trim_zeroes`.
     fn discard(&mut self, lba: u64, sectors: u64) -> Result<(), Error> {
         let _ = (lba, sectors);
         Ok(())
@@ -194,7 +196,7 @@ mod tests {
     use super::*;
 
     fn info() -> Info {
-        Info { kind: Kind::Nvme, sectors: 100, sector_size: 512, max_depth: 8, max_req: 65536, model: Text::empty(), serial: Text::empty(), rotational: None, trim: false }
+        Info { kind: Kind::Nvme, sectors: 100, sector_size: 512, max_depth: 8, max_req: 65536, model: Text::empty(), serial: Text::empty(), rotational: None, trim: false, trim_zeroes: false }
     }
 
     #[test]

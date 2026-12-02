@@ -154,10 +154,20 @@ impl Studio {
             Some(Request::Play(l)) => self.play = Some(Play::at(&self.ed.proj, l)),
             Some(Request::PlayStart) => self.play = Some(Play::new(&self.ed.proj)),
             Some(Request::Save) => {
-                crate::console::puts("[studio] gioco .hgame:\n");
-                crate::console::puts(&format::write(&self.ed.proj));
+                // Sul disco (Kintsugi, /documenti/NOME.hgame); senza disco resta la seriale.
+                let text = format::write(&self.ed.proj);
+                let path = save_path(self.demo);
+                if crate::kfs::ready() && crate::kfs::write(&path, text.as_bytes()) {
+                    self.ed.status = alloc::format!("Salvato in {path}");
+                    crate::console::puts("[ok] studio: salvato ");
+                    crate::console::puts(&path);
+                    crate::console::puts("\n");
+                } else {
+                    crate::console::puts("[studio] nessun disco, gioco .hgame sulla seriale:\n");
+                    crate::console::puts(&text);
+                    self.ed.status = "Nessun disco: gioco scritto sulla seriale.".into();
+                }
                 self.ed.dirty = false;
-                self.ed.status = "Gioco scritto sulla seriale (file su disco: da fare).".into();
                 self.refresh_issues();
             }
             Some(Request::Quit) => return true,
@@ -221,9 +231,23 @@ impl Studio {
     }
 }
 
-/// Editor con il gioco demo `i`.
+/// Nomi dei file dei giochi demo in `/documenti` (stesso ordine di `DEMOS`).
+const NAMES: [&str; 4] = ["faro", "mostri", "kart", "citta"];
+
+fn save_path(i: usize) -> alloc::string::String {
+    alloc::format!("{}/{}.hgame", crate::kfs::DOCS, NAMES[i % NAMES.len()])
+}
+
+/// Editor con il gioco demo `i`: la copia salvata su disco se c'è, altrimenti quella incorporata.
 fn editor(i: usize, w: i32, h: i32) -> Editor {
-    let proj = format::parse(DEMOS[i]).or_else(|_| format::parse(&presets::starter("Nuovo gioco"))).unwrap_or_default();
+    let saved = if crate::kfs::ready() { crate::kfs::read(&save_path(i)).and_then(|b| alloc::string::String::from_utf8(b).ok()) } else { None };
+    let proj = saved
+        .as_deref()
+        .and_then(|t| format::parse(t).ok())
+        .filter(|p| !p.maps.is_empty())
+        .or_else(|| format::parse(DEMOS[i]).ok())
+        .or_else(|| format::parse(&presets::starter("Nuovo gioco")).ok())
+        .unwrap_or_default();
     let mut ed = Editor::new(proj);
     // Ogni passo di annulla è una copia del progetto: nel heap da 2 MB ne teniamo pochi.
     ed.undo_max = 6;

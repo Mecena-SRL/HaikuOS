@@ -12,7 +12,7 @@ Regola: **la logica nel crate, il kernel solo I/O.**
 
 ## 2. Atomi (crate `blk/`, `haiku-blk`)
 
-`no_std`, senza heap, solo interi. 41 test sull'host: `cd blk && cargo test`.
+`no_std`, senza heap, solo interi. 43 test sull'host: `cd blk && cargo test`.
 
 | Atomo | File | Cosa fa | Chi lo usa |
 |---|---|---|---|
@@ -20,8 +20,8 @@ Regola: **la logica nel crate, il kernel solo I/O.**
 | Coppia SQ/CQ | `ring.rs` | Coda di invio (piena se tail+1 = head) e di completamento (bit di fase). Offset dei doorbell. | NVMe; AHCI usa lo stesso schema con PxSACT/PxCI (`tags::ahci_done`) |
 | Motore delle richieste | `pump.rs` | Spezza un trasferimento in richieste da N byte e ne tiene D in volo. Dopo un errore non invia più nulla e aspetta quelle in volo. | tutti |
 | DMA | `dma.rs` | Liste PRP (NVMe, una pagina di lista per richiesta) e tabelle PRDT (AHCI, voci fino a 4 MB). | NVMe, AHCI |
-| IDENTIFY ATA | `ata.rs` | Modello, serie, LBA28/48, settore logico, NCQ, rotazione (parola 217), TRIM (parola 169). FIS H2D, NCQ, intestazioni AHCI. | IDE, AHCI |
-| NVMe | `nvme.rs` | Registri CAP/CC/CSTS, comandi admin e I/O (64 byte), completamenti, IDENTIFY controller e namespace, MDTS. | NVMe |
+| IDENTIFY ATA | `ata.rs` | Modello, serie, LBA28/48, settore logico, NCQ, rotazione (parola 217), TRIM (parola 169), zeri dopo TRIM (parola 69), blocchi per TRIM (parola 105). FIS H2D, NCQ, TRIM, intestazioni AHCI. Intervalli TRIM (8 byte, fino a 65535 settori). | IDE, AHCI |
+| NVMe | `nvme.rs` | Registri CAP/CC/CSTS, comandi admin e I/O (64 byte), completamenti, IDENTIFY controller e namespace, MDTS. Dataset Management con Deallocate (fino a 256 intervalli), ONCS, DLFEAT. | NVMe |
 | Area di prova | `area.rs` | Marcatore nell'ultimo settore, schema di dati per settore e seme, verifica. | prova e calibrazione |
 | Manopole | `tune.rs` | Varianti di profondità (1, 4, 16, 32) e di dimensione (4, 16, 64, 128 KB), entro i limiti del disco. | profilo macchina |
 | Interfaccia | `lib.rs` | Trait `Block`: `info`, `read`, `write`, `flush`, `discard`, `tuning`/`set_tuning`. Errori comuni (`Error`). | tutti |
@@ -48,6 +48,23 @@ Memoria: il kernel ha la mappa identità su 0–1 GB e 3–4 GB. Indirizzo fisic
 - Il marcatore si mette con `x86/scripts/blk-area.py immagine START [COUNT]`.
 - `test-storage.sh` controlla con sha256 che fuori dalle aree non cambi un byte, e che un disco senza marcatore resti identico.
 
+## 4b. TRIM (`Block::discard`)
+
+| Controller | Comando | Quando si invia | Zeri garantiti (`Info::trim_zeroes`) |
+|---|---|---|---|
+| NVMe | Dataset Management (0x09) con Deallocate, fino a 256 intervalli per comando | ONCS bit 2 | DLFEAT = 001b nel namespace |
+| AHCI | DATA SET MANAGEMENT (0x06) con TRIM, intervalli in DMA, `parola 105` blocchi per comando (al massimo 8) | IDENTIFY parola 169 bit 0 | parola 69 bit 14 e bit 5 |
+| IDE | nessuno | mai | no |
+
+`Info::trim` vale vero solo se il driver invia davvero il comando. Senza supporto `discard` torna `Ok` e non fa nulla: è un consiglio al disco, non un obbligo. Lo scarto è sincrono, con nessun'altra richiesta in volo.
+
+Prova: dopo la verifica dell'area si scarta 1 MB e si fa flush. Se il disco garantisce gli zeri, si rilegge e si controlla. In `test-storage.sh` (con `discard=unmap`) si controlla anche dal lato dell'ospite: il MB scartato è a zeri nel file, il settore dopo ha ancora i dati.
+
+```text
+[blk] ahci0: TRIM di 1024 KB riuscito in 5024 us (zeri non garantiti: nessuna verifica)
+[blk] nvme0: TRIM di 1024 KB riuscito in 3627 us, rilettura a zeri ok
+```
+
 ## 5. Manopole nel profilo
 
 Due manopole per famiglia: `nvme.coda`, `nvme.blocco`, `ahci.coda`, `ahci.blocco`. L'IDE resta sempre sulla base (PIO, un settore alla volta).
@@ -69,7 +86,7 @@ Esempio misurato (QEMU 8.2, TCG, contenitore senza KVM, 8 MB per disco, 256 KB p
 ```text
 [profilo] calibrazione nvme.blocco: 4 varianti provate, scelta 128 KB, scartate 0
 [profilo] calibrazione nvme.coda: 4 varianti provate, scelta 16, scartate 0 (su nvme0, 4096 KB letti per prova)
-[blk] ide0: area di prova 256 KB a LBA 8192: scrittura 6.0 MB/s, lettura 6.6 MB/s, verifica ok (coda 1, richieste 64 KB)
+[blk] ide0: area di prova 256 KB a LBA 16384 (prima di dicembre: 8192): scrittura 6.0 MB/s, lettura 6.6 MB/s, verifica ok (coda 1, richieste 64 KB)
 [blk] ahci0: area di prova 8192 KB a LBA 2048: scrittura 421.3 MB/s, lettura 4914.0 MB/s, verifica ok (coda 32, richieste 128 KB)
 [blk] nvme0: area di prova 8192 KB a LBA 2048: scrittura 481.1 MB/s, lettura 3816.7 MB/s, verifica ok (coda 16, richieste 128 KB)
 ```
@@ -85,7 +102,8 @@ Anche i test esistenti passano: `test-qemu.sh` (dischi senza area: solo letture)
 - NVMe: un solo namespace (il primo attivo), una coppia di code I/O, pagine da 4 KB (MPSMIN deve essere 0), niente metadati per blocco.
 - AHCI: solo LBA48; nessuna gestione di moltiplicatori di porta, hot-plug, ATAPI.
 - IDE: canale primario, LBA28, PIO (invariato).
-- `discard` (TRIM) è dichiarato in `Info::trim` ma non invia ancora comandi: è un consiglio al disco, quindi non farlo è corretto. **Da fare** DATA SET MANAGEMENT (ATA) e Deallocate (NVMe).
+- IDE: `discard` non invia nulla (`Info::trim = false`): `ata.rs` resta PIO e invariato.
+- AHCI: TRIM provato solo con QEMU, che non dichiara gli zeri dopo lo scarto (parola 69): lì il contenuto riletto non si verifica. Dischi reali: **da verificare**.
 - Le manopole si calibrano su letture; per le scritture la stessa scelta è un'ipotesi **da verificare**.
 - Nessun adattamento durante l'uso (solo calibrazione): non c'è ancora I/O continuo su cui misurare.
 - Bus PCI 0 soltanto; BAR sopra 4 GB non supportati.

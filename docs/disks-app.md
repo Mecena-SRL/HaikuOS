@@ -1,6 +1,6 @@
 # Dischi: app per dischi, partizioni e volumi
 
-Stato: `apps/disks/` (crate `haiku-disks`, `no_std` + `alloc`), 11 test verdi; nel kernel x86-64 si apre con **F7** sui dischi veri (IDE, AHCI, NVMe) del file system di sistema. Data: 2026-12-02.
+Stato: `apps/disks/` (crate `haiku-disks`, `no_std` + `alloc`), 11 test verdi; nel kernel x86-64 si apre dalla scrivania (Attività → Sistema, ricerca «dischi», «partizioni»…) o con **F7**, sui dischi veri (IDE, AHCI, NVMe) del file system di sistema. Data: 2026-12-02.
 
 Prende il meglio di **Utility Disco** di Apple:
 - barra laterale dei dispositivi;
@@ -88,7 +88,11 @@ Altre: `design/screens/disks/` (1280×800, conferma, chiavetta USB vergine). Le 
 
 Fatto:
 
-- **Avvio:** F7 dalla scrivania apre Dischi a schermo intero, a piena risoluzione (`x86/kernel/src/diskmode.rs`). F7 o Esc chiude.
+- **Avvio:**
+  - nella nuova scrivania (`haiku-desk`) Dischi è un'app di sistema: Attività → Sistema, oppure ricerca per «dischi», «partizioni», «formatta», «ssd» e simili;
+  - F7 la apre da qualunque punto, ma non dalla schermata di blocco;
+  - il kernel la esegue a schermo intero, a piena risoluzione (`x86/kernel/src/diskmode.rs`, `desk.rs`);
+  - F7 o Esc torna alla scrivania.
 - **Comandi:**
   - mouse sui pulsanti, sulla mappa e sulla lista;
   - frecce per le righe, Tab per cambiare disco;
@@ -101,10 +105,9 @@ Fatto:
 
 Prossimi passi:
 
-1. Voce «Dischi» nel menu delle app e nella scrivania, oltre a F7.
-2. Volumi montati: montaggio e smontaggio dei volumi Kintsugi e FAT32 nel file manager; espulsione sicura delle chiavette.
-3. Pool su più dischi: vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi.
-4. Altri formati: exFAT in scrittura, salute SMART (NVMe log page 02h, ATA SMART), immagini disco, clonazione.
+1. Volumi montati: montaggio e smontaggio dei volumi Kintsugi e FAT32 nel file manager; espulsione sicura delle chiavette.
+2. Pool su più dischi: vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi.
+3. Altri formati: exFAT in scrittura, salute SMART (NVMe log page 02h, ATA SMART), immagini disco, clonazione.
 
 ## Limiti
 

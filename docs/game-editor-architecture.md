@@ -192,7 +192,7 @@ Registrazione in Claude Code: `claude mcp add haiku-studio -- /percorso/studio/t
   - **Editor:**
     - Ctrl+1…8 (o F1-F8, tranne F5) cambiano scheda; F5 o il pulsante Gioca giocano dal cursore.
     - Ctrl+G o il pulsante "+ Crea" aprono le procedure guidate; Ctrl+L apre "Scrivi in italiano"; Ctrl+U o il pulsante Suoni aprono i Suoni.
-    - Ctrl+S salva (per ora sulla seriale); Ctrl+Z e Ctrl+Y annullano e ripetono.
+    - Ctrl+S salva in `/documenti/NOME.hgame` su Kintsugi (senza disco: sulla seriale); Ctrl+Z e Ctrl+Y annullano e ripetono.
     - Nella scheda Mappa: B passa ai blocchi, L cambia livello, I mostra l'anteprima isometrica.
   - **In gioco:** frecce per muoversi; Invio = Ok; Backspace = Annulla; Esc = menu; F4 torna all'editor.
   - **Prove:** gli script `x86/scripts/shots-studio.py` (con `--audio OUT.wav`) e `run-qemu.sh` (`AUDIO_WAV=`, `AUDIO=`).
@@ -200,7 +200,7 @@ Registrazione in Claude Code: `claude mcp add haiku-studio -- /percorso/studio/t
 
 ## 7. Limiti e passi successivi
 
-- **Salvataggio nel kernel:** manca il file system utente, per ora il salvataggio va sulla seriale.
+- **Scrivania:** con 512 MB o più Studio è un'app della scrivania (dock, Attività, ricerca "studio"); F6 torna alla scrivania. Il kernel ha 1 MB di stack: con 256 KB scrivania + Studio lo superavano (`x86/scripts/shots-desk-studio.py`).
 - **F9 dal kernel:** la tastiera PS/2 del kernel non manda F9 né il rilascio dei tasti. Le corse simulano la tenuta dei tasti con un timeout.
 - **Velocità in QEMU:** senza KVM, a 4K un fotogramma costa circa 1 s. Va misurata su hardware reale.
 - **GBA:** il GBA non ha `alloc`, quindi servirà un esportatore binario.

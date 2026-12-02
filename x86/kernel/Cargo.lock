@@ -15,6 +15,13 @@ name = "haiku-blk"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-desk"
+version = "0.1.0"
+dependencies = [
+ "haiku-gui",
+]
+
+[[package]]
 name = "haiku-disks"
 version = "0.1.0"
 dependencies = [
@@ -40,6 +47,7 @@ version = "0.1.0"
 dependencies = [
  "chess",
  "haiku-blk",
+ "haiku-desk",
  "haiku-disks",
  "haiku-engine",
  "haiku-gui",
@@ -51,6 +59,7 @@ dependencies = [
  "haiku-studio",
  "kintsugi",
  "napoletane",
+ "sysapps",
  "wilkanoid",
 ]
 

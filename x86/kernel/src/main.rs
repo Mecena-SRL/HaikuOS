@@ -22,6 +22,7 @@ mod ahci;
 mod ac97;
 mod timer;
 mod storage;
+mod desk;
 mod kfs;
 mod idt;
 mod drivers;
@@ -151,6 +152,10 @@ pub extern "C" fn kmain() -> ! {
     match fbo {
         Some(f) => {
             kprintln!("[ok] framebuffer VBE con desktop");
+            // Con l'heap grande parte la scrivania configurata; altrimenti quella classica.
+            if mem::big_heap() {
+                desk::run(&f);
+            }
             let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);
             let (lw, lh) = (f.w / f.scale, f.h / f.scale);
             let mut shell = haiku_gui::Shell::new(&ICONS, lw, lh);
@@ -201,6 +206,10 @@ pub extern "C" fn kmain() -> ! {
             let mut reported = 0;
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
+                if shell.fs_dirty {
+                    shell.fs_dirty = false;
+                    kfs::save_docs(&shell.fs);
+                }
                 let now = rtc::time();
                 if now != clock || shell.prefs.tz != clock_tz {
                     clock = now;

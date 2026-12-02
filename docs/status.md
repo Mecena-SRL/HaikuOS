@@ -4,6 +4,8 @@
 
 ## Funziona (verificato in simulatore o test host)
 
+- **Scrivania configurata (`desk/`):** l'ambiente scelto con il configuratore (104 risposte) gira nel kernel x86 in QEMU con 512 MB: barra dei menu, dock fluttuante, finestre con semafori, tiling, scrivanie virtuali, Mission Control, Spotlight, Cmd+Tab, Centro di controllo, notifiche; app File, Foto, Musica, Anteprima, Terminale, Testo, Calcolatrice, Impostazioni. Compositore software, nessuna GPU (vedi [desk.md](desk.md)).
+
 - **Avvio x86-64 in QEMU:** controllo CPU, schermo a 800×600×24 e 1280×800×32 (vedi [architecture.md](architecture.md) §12).
 - **ARM64 in QEMU virt:** avvio UEFI, GOP, desktop con 9 icone, launcher, app CALC, file system FAT, rete minima con HTTP GET (vedi [architecture.md](architecture.md) §12).
 - **App di sistema native x86 (QEMU):** file manager, terminale e impostazioni con salvataggio su disco ATA; menu dell'app, ridimensionamento finestre. Screenshot con `x86/scripts/shots-apps.py` (QEMU senza KVM: verificato il comportamento, non i tempi) (vedi [gui-system.md](gui-system.md)).
@@ -22,7 +24,7 @@
 
 ## Solo mockup o piano
 
-- Mockup HD di desktop, app e icone: non ancora collegati a un'interfaccia reale.
+- Mockup HD di desktop, app e icone: superati dalla scrivania configurata (`desk/`).
 - Compatibilità hardware per classe: piano, senza driver nuovi ([hardware-compatibility.md](hardware-compatibility.md)).
 - Desktop options e bibbia grafica: decisioni, non implementazione ([desktop-options.md](desktop-options.md), [graphic-bible.md](graphic-bible.md)).
 - Ricompilatore C→Rust: design e prototipo ([recompiler.md](recompiler.md)).

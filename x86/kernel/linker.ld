@@ -15,7 +15,8 @@ SECTIONS
     }
 
     .stack (NOLOAD) : ALIGN(16) {
-        . += 256K;
+        /* 1 MB: scrivania + Haiku Studio superano 256 KB (sotto c'e' la BSS). */
+        . += 1024K;
         __stack_top = .;
     }
 

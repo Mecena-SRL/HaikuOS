@@ -146,7 +146,7 @@ impl Ide {
         if sectors == 0 {
             return None;
         }
-        let info = Info { kind: Kind::Ide, sectors, sector_size: 512, max_depth: 1, max_req: 64 * 1024, model: id.model, serial: id.serial, rotational: id.rotational, trim: id.trim };
+        let info = Info { kind: Kind::Ide, sectors, sector_size: 512, max_depth: 1, max_req: 64 * 1024, model: id.model, serial: id.serial, rotational: id.rotational, trim: false, trim_zeroes: false }; // ata.rs (PIO) non manda TRIM
         Some(Ide { slave, info })
     }
 }
@@ -258,7 +258,7 @@ pub fn register(dev: Box<dyn Block>) {
             Some(false) => "stato solido",
             None => "rotazione non dichiarata",
         },
-        if i.trim { ", TRIM" } else { "" }
+        if i.trim_zeroes { ", TRIM (rilegge zeri)" } else if i.trim { ", TRIM" } else { "" }
     ));
     r.disks.push(Disk { name, name_len: len, dev });
 }
@@ -427,6 +427,40 @@ fn speed(bytes: u64, us: u64) -> alloc::string::String {
     format!("{}.{} MB/s", v / 10, v % 10)
 }
 
+/// TRIM nell'area di prova, già scritta e verificata: scarta fino a 1 MB da `start`, poi
+/// rilegge. Se il disco garantisce zeri dopo lo scarto, li controlla. `buf` è un buffer DMA.
+fn trim_test(dev: &mut dyn Block, name: &str, start: u64, buf: &mut [u8]) -> bool {
+    let ss = dev.info().sector_size as usize;
+    let len = buf.len().min(1 << 20) / ss * ss;
+    let sectors = (len / ss) as u64;
+    let t0 = timer::now_us();
+    let r = dev.discard(start, sectors).and_then(|_| dev.flush());
+    let dt = timer::now_us() - t0;
+    if let Err(e) = r {
+        log(&format!("[errore] {}: TRIM nell'area di prova: {:?}", name, e));
+        return false;
+    }
+    if !dev.info().trim_zeroes {
+        log(&format!("[blk] {}: TRIM di {} KB riuscito in {} us (zeri non garantiti: nessuna verifica)", name, len / 1024, dt));
+        return true;
+    }
+    buf[..len].fill(0xA5);
+    if let Err(e) = dev.read(start, &mut buf[..len]) {
+        log(&format!("[errore] {}: rilettura dopo TRIM: {:?}", name, e));
+        return false;
+    }
+    match buf[..len].iter().position(|b| *b != 0) {
+        None => {
+            log(&format!("[blk] {}: TRIM di {} KB riuscito in {} us, rilettura a zeri ok", name, len / 1024, dt));
+            true
+        }
+        Some(off) => {
+            log(&format!("[errore] {}: dopo TRIM byte {} non a zero", name, off));
+            false
+        }
+    }
+}
+
 /// Prova ogni disco: con area di prova scrive, rilegge, verifica e misura; senza, legge il
 /// settore 0 e basta.
 pub fn selftest() {
@@ -481,6 +515,10 @@ pub fn selftest() {
                         tu.depth,
                         tu.req_bytes / 1024
                     ));
+                    let name = alloc::string::String::from(d.name());
+                    if info.trim && !trim_test(&mut *d.dev, &name, a.start, &mut rb.bytes()[..n]) {
+                        ok -= 1;
+                    }
                 }
             },
         }

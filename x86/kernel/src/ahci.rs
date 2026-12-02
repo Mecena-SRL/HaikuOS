@@ -47,6 +47,8 @@ pub struct Port {
     p: Mmio,
     mem: Dma,
     ncq: bool,
+    /// Blocchi da 512 byte di intervalli per comando TRIM (al massimo una pagina).
+    trim_blocks: u16,
     issued: u32,
     info: Info,
     tuning: Tuning,
@@ -80,8 +82,9 @@ impl Port {
             p,
             mem,
             ncq: false,
+            trim_blocks: 1,
             issued: 0,
-            info: Info { kind: Kind::Ahci, sectors: 0, sector_size: 512, max_depth: 1, max_req: 4096, model: empty, serial: haiku_blk::Text::empty(), rotational: None, trim: false },
+            info: Info { kind: Kind::Ahci, sectors: 0, sector_size: 512, max_depth: 1, max_req: 4096, model: empty, serial: haiku_blk::Text::empty(), rotational: None, trim: false, trim_zeroes: false },
             tuning: Tuning::BASE,
         };
         if !port.stop() {
@@ -164,7 +167,8 @@ impl Port {
         let depth = if self.ncq { id.ncq_depth.min(slots).min(32) } else { 1 };
         // PRDT_MAX voci da 4 MB al massimo; i comandi ATA a 48 bit fino a 65535 settori.
         let max = (atom::MAX_SECTORS_48 as u64 * id.sector_size as u64).min(4 << 20);
-        self.info = Info { kind: Kind::Ahci, sectors: id.sectors, sector_size: id.sector_size, max_depth: depth, max_req: max as u32, model: id.model, serial: id.serial, rotational: id.rotational, trim: id.trim };
+        self.info = Info { kind: Kind::Ahci, sectors: id.sectors, sector_size: id.sector_size, max_depth: depth, max_req: max as u32, model: id.model, serial: id.serial, rotational: id.rotational, trim: id.trim, trim_zeroes: id.trim && id.trim_zeroes };
+        self.trim_blocks = id.trim_blocks.clamp(1, 8);
         self.tuning = self.info.clamp(Tuning::BASE);
         Ok(())
     }
@@ -238,6 +242,29 @@ impl Block for Port {
     }
     fn flush(&mut self) -> Result<(), Error> {
         self.sync(&atom::fis_h2d(atom::FLUSH_EXT, 0, 0, 0, 0x40), false, 0, 0)
+    }
+
+    /// DATA SET MANAGEMENT con TRIM: intervalli in una pagina DMA, `trim_blocks` blocchi per
+    /// comando. Senza IDENTIFY 169 bit 0 non invia nulla.
+    fn discard(&mut self, lba: u64, sectors: u64) -> Result<(), Error> {
+        let bytes = usize::try_from(sectors.saturating_mul(self.info.sector_size as u64)).map_err(|_| Error::OutOfRange)?;
+        self.info.check(lba, bytes)?;
+        if !self.info.trim || sectors == 0 {
+            return Ok(());
+        }
+        let page = Dma::new(0).ok_or(Error::Controller)?;
+        let per = self.trim_blocks as usize * atom::TRIM_PER_BLOCK;
+        let ranges = unsafe { core::slice::from_raw_parts_mut(page.phys as *mut u64, per) };
+        let (mut at, mut left) = (lba, sectors);
+        while left > 0 {
+            ranges.fill(0);
+            let (n, done) = atom::trim_ranges(at, left, ranges);
+            let blocks = n.div_ceil(atom::TRIM_PER_BLOCK);
+            self.sync(&atom::fis_trim(blocks as u16), true, page.phys, blocks * 512)?;
+            at += done;
+            left -= done;
+        }
+        Ok(())
     }
 }
 
