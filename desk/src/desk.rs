@@ -2818,14 +2818,6 @@ impl Desk {
         }
     }
 
-    fn launchpad_click(&mut self, x: i32, y: i32) {
-        self.launchpad_press(x, y);
-        if let Drag::Lp { folder, i, .. } = self.drag {
-            self.drag = Drag::None;
-            self.launchpad_release(folder, i, false, x, y);
-        }
-    }
-
     fn paint_lp_icon(&mut self, p: &mut Painter, item: &LpItem, ir: Rect) {
         match item {
             LpItem::App(a) => draw_app(p, &mut self.icons, a.icon(), ir),

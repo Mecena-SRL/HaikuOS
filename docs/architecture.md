@@ -189,8 +189,8 @@ Regola: ogni architettura dichiara ciò che supporta. Ciò che manca si rifiuta 
 
 ## Caricatore di programmi: regola di sicurezza (v1)
 
-- `elfload` valida e copia un ELF32 i386, ma non esegue nulla da solo.
+- `elfload` valida e copia ELF32 i386 ed ELF64; le app ELF64 girano isolate (vedi [app-sandbox.md](app-sandbox.md)).
 - Il salto all'entry passa da `entry_checked` con `Isolation::Memory`. Oggi nessun chiamante lo usa: serve prima la gestione della memoria che isola il programma.
 - Hermes e le app non vengono eseguiti finché questa regola non cambia.
 - `memiso` (v1): struttura di tabella di pagine per un programma (pagine utente, niente sovrapposizioni, niente spazio kernel). Non è ancora attiva: il kernel dovrà caricarla in CR3 e provarla in QEMU prima di concedere `Isolation::Memory`.
-- Prova in QEMU (`kernel/src/paging.rs`): il kernel accende la paginazione con identità 0..4 MiB e una pagina utente a 0x00400000 che punta a uno slot. Una scrittura utente arriva allo slot. `tools/test-first-boot.py` verifica `paging: OK`. Isolation::Memory resta non concessa: nessun programma gira ancora nella pagina utente.
+- Isolamento della memoria: app in ring 3 / EL0 con spazio proprio (`x86/kernel/src/paging.rs`, `arm64/src/mmu.rs`, vedi [app-sandbox.md](app-sandbox.md)).

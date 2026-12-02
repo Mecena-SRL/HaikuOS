@@ -240,8 +240,8 @@ pub fn start() -> u32 {
     if apic == 0 {
         return 1;
     }
-    crate::idt::set_irq(WAKE_VEC, ap_wake_isr as usize as u64);
-    crate::idt::set_irq(PREEMPT_VEC, ap_slice_isr as usize as u64);
+    crate::idt::set_irq(WAKE_VEC, ap_wake_isr as *const () as u64);
+    crate::idt::set_irq(PREEMPT_VEC, ap_slice_isr as *const () as u64);
     // SAFETY: pagina 0x6000 libera e mappata identica; registri letti dal core di avvio.
     unsafe {
         let (src, end) = (&ap_tramp_start as *const u8, &ap_tramp_end as *const u8);

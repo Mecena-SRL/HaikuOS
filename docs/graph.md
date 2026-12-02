@@ -6,7 +6,6 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 
 | Modulo | Tipo | Dipende da | Ruolo |
 |---|---|---|---|
-| `kernel/` | OS, x86 32 bit | - | kernel Multiboot2, primo avvio su COM1 |
 | `mk/src/bus.rs` | host, no_std | `mk` | Canale tra microkernel e monolite: regole fisse, messaggi 64 byte, coda per endpoint, stop; test in `mk/tests/bus.rs`, `docs/microkernel-layers.md` |
 | `mk/src/ledger.rs` | host + x86-64 + ARM64, no_std | `mk` | Registro quote del monolite: CPU/GPU/RAM/VRAM per app, riserva 5-10%, quota fissa, revoca; prova all'avvio nei due kernel; test `mk/tests/ledger.rs`, `docs/monolith-resources.md` |
 | `sched/src/cores.rs` | host + x86-64 + ARM64, no_std | `sched` | Una casella di lavoro per core senza lock; `pick` sceglie i core dal dominio di clock e dalla quota del monolite; usato da `smp::run` nei due kernel |

@@ -487,6 +487,7 @@ dependencies = [
  "haiku-gpu",
  "haiku-gui",
  "haiku-setup",
+ "haiku-strumenti",
  "web",
 ]
 
@@ -613,6 +614,13 @@ version = "0.1.0"
 dependencies = [
  "pbkdf2",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "haiku-strumenti"
+version = "0.1.0"
+dependencies = [
+ "haiku-gui",
 ]
 
 [[package]]
