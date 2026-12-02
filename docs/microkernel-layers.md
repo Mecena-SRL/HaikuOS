@@ -90,5 +90,5 @@ Regole di flusso:
 
 - Dimensione del messaggio (64 byte) e della coda sulla GBA (RAM 288 KB).
 - Notifica dal driver al canale: interrupt o polling, e costo su ARM64 e x86-64.
-- Come l'IOMMU limita il DMA dei driver separati.
+- Come l'IOMMU limita il DMA dei driver separati. Design: [firmware-sandbox.md](firmware-sandbox.md).
 - Effetto reale del clock basso e degli stati di riposo sull'energia.
