@@ -9,15 +9,19 @@
 <rect x="938" y="20" width="84" height="36" rx="8" fill="none" stroke="#f2f4f8" stroke-width="3"/>
 <rect x="948" y="28" width="56" height="20" rx="4" fill="#f2f4f8"/>
 <rect x="1024" y="30" width="6" height="16" rx="2" fill="#f2f4f8"/>
-<rect x="0" y="64" width="1080" height="136" rx="0" fill="#2e3545"/>
-<text x="48" y="154.0" font-size="64" fill="#f2f4f8" text-anchor="start" font-weight="400">←</text>
-<text x="130" y="150.0" font-size="60" fill="#f2f4f8" text-anchor="start" font-weight="600">+39555666777</text>
-<rect x="48" y="260" width="560" height="120" rx="32" fill="#2e3545"/>
-<text x="80" y="334" font-size="44" fill="#f2f4f8" text-anchor="start" font-weight="400">Ciao, ci vediamo?</text>
-<rect x="472" y="420" width="560" height="120" rx="32" fill="#3a5a8c"/>
-<text x="504" y="494" font-size="44" fill="#f2f4f8" text-anchor="start" font-weight="400">Sì, alle 18</text>
-<rect x="24" y="1020" width="880" height="110" rx="55" fill="#2e3545"/>
-<text x="70" y="1090" font-size="40" fill="#aab3c5" text-anchor="start" font-weight="400">Scrivi un messaggio</text>
+<rect x="0" y="64" width="1080" height="136" rx="0" fill="#222837"/>
+<path d="M 86 108 L 60 132 L 86 156" fill="none" stroke="#f2f4f8" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="170" cy="132" r="46" fill="#3a5a8c"/>
+<text x="170" y="148.56" font-size="36" fill="#f2f4f8" text-anchor="middle" font-weight="600">555</text>
+<text x="240" y="146" font-size="44" fill="#f2f4f8" text-anchor="start" font-weight="600">+39 555 666 777</text>
+<rect x="40" y="260" width="600" height="120" rx="40" fill="#2e3545"/>
+<text x="76" y="334" font-size="44" fill="#f2f4f8" text-anchor="start" font-weight="400">Ciao, ci vediamo?</text>
+<text x="76" y="404" font-size="28" fill="#aab3c5" text-anchor="start" font-weight="400">10:30</text>
+<rect x="480" y="440" width="560" height="120" rx="40" fill="#3a5a8c"/>
+<text x="516" y="514" font-size="44" fill="#f2f4f8" text-anchor="start" font-weight="400">Sì, alle 18</text>
+<text x="1004" y="584" font-size="28" fill="#aab3c5" text-anchor="end" font-weight="400">10:32 ✓✓</text>
+<rect x="40" y="1020" width="880" height="110" rx="55" fill="#2e3545"/>
+<text x="80" y="1090" font-size="40" fill="#aab3c5" text-anchor="start" font-weight="400">Messaggio</text>
 <circle cx="980" cy="1075" r="55" fill="#3a5a8c"/>
 <polygon points="958,1043 1010,1075 958,1107" fill="#f2f4f8"/>
 <rect x="0" y="1160" width="1080" height="760" rx="0" fill="#232836"/>

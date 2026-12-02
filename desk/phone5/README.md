@@ -28,3 +28,13 @@ Anteprima: `overview.png`. Rigenerare: `python3 gen.py .` poi `node render.js sv
 - Icone home: segnaposto a lettera, da disegnare.
 - Dati di esempio (numeri, nomi, "Ci vediamo alle 18") sono fittizi.
 - Nessuna prova su telefono reale né in QEMU.
+
+## Revisione 2: app telefono, messaggi, rubrica
+Stile ricavato dalle app esistenti, da completare in un design system vero.
+- Titoli grandi (84 px, grassetto), ricerca in pillola, card a 40 px di raggio.
+- Tasti del tastierino circolari (168 px), con lettere sotto i numeri. Chiama verde con simbolo scuro.
+- Barra in basso con icone geometriche; tab attiva con pillola `#2c3d62`.
+- Messaggi: avatar con iniziali, ora, pallino non letto, bolle con orario e spunte.
+- Rubrica: avatar a colori per contatto, pulsante "+", ricerca.
+- Griglia 8 px, margine laterale 40 px. Home e impostazioni invariati.
+- Icone: il simbolo del telefono dipende dal font di sistema. **Da verificare**.

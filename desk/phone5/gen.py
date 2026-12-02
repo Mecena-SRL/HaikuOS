@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Schermate vettoriali (SVG) per telefono da 5 pollici, verticale.
 
-Base di progetto 1080x1920 (≈441 PPI). Variante 720x1280 (≈294 PPI).
-Stessa dimensione fisica: il 720 è la base scalata di 2/3 (vedi README).
+Base di progetto 1080x1920 (≈441 PPI). Variante 720x1280 (≈294 PPI),
+stessa dimensione fisica: il 720 è la base scalata di 2/3 (vedi README).
 Uso: python3 gen.py <cartella_output>
 """
 import os
@@ -11,17 +11,25 @@ import sys
 BASE_W, BASE_H = 1080, 1920
 VARIANTS = [(1080, 1920), (720, 1280)]
 
-BG = "#1b1f2a"
-PANEL = "#2e3545"
-ACC = "#3a5a8c"
-CALL = "#3ddc84"
-BADGE = "#ff8c42"
+# --- Design tokens (ricavati dalle app esistenti: phone-preview, check-app-sistema) ---
+BG = "#1b1f2a"        # sfondo
+PANEL = "#2e3545"     # superfici (card, tasti, input)
+BAR = "#222837"       # barra di navigazione
+ACC = "#3a5a8c"       # accento primario
+ACC_HI = "#8fb0ef"    # accento su sfondo scuro (icona/testo attivo)
+PILL = "#2c3d62"      # indicatore tab attiva
+CALL = "#3ddc84"      # chiama
+BADGE = "#ff8c42"     # notifiche
 TXT = "#f2f4f8"
 SUB = "#aab3c5"
+DIV = "#2a3042"
 KEYBG = "#232836"
 KEY = "#3b4256"
-DIV = "#262c3a"
 DARK = "#0f1a14"
+AVATAR = ["#3a5a8c", "#6b4f9e", "#2f7d6d", "#a0566b", "#8a6a2f"]
+RADIUS_CARD = 40
+RADIUS_KEY = 22
+MARGIN = 40           # margine laterale, griglia 8 px
 FONT = "Inter, 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif"
 
 
@@ -41,8 +49,14 @@ class Scene:
     def circle(self, cx, cy, r, fill):
         self.parts.append(f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="{fill}"/>')
 
-    def poly(self, pts, fill):
-        self.parts.append(f'<polygon points="{pts}" fill="{fill}"/>')
+    def line(self, x1, y1, x2, y2, stroke, sw=6):
+        self.parts.append(
+            f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{stroke}" '
+            f'stroke-width="{sw}" stroke-linecap="round"/>')
+
+    def path(self, d, fill="none", stroke=None, sw=6):
+        st = f' stroke="{stroke}" stroke-width="{sw}" stroke-linecap="round" stroke-linejoin="round"' if stroke else ""
+        self.parts.append(f'<path d="{d}" fill="{fill}"{st}/>')
 
     def text(self, x, y, s, size, fill=TXT, anchor="start", weight=400):
         self.parts.append(
@@ -55,44 +69,72 @@ class Scene:
                 f'viewBox="0 0 {BASE_W} {BASE_H}" font-family="{FONT}">\n{body}\n</svg>\n')
 
 
+# --- Componenti ---
+
 def status_bar(s, clock="10:40"):
     s.rect(0, 0, BASE_W, 64, BG)
-    s.text(48, 44, clock, 32, weight=600)
-    for i in range(4):  # segnale
+    s.text(MARGIN + 8, 44, clock, 32, weight=600)
+    for i in range(4):
         h = 10 + i * 6
         s.rect(860 + i * 18, 44 - h, 12, h, TXT, r=2)
-    s.rect(938, 20, 84, 36, "none", r=8, stroke=TXT, sw=3)  # batteria
+    s.rect(938, 20, 84, 36, "none", r=8, stroke=TXT, sw=3)
     s.rect(948, 28, 56, 20, TXT, r=4)
     s.rect(1024, 30, 6, 16, TXT, r=2)
 
 
-def header(s, title, back=False, y=64, h=136, fill=BG):
-    s.rect(0, y, BASE_W, h, fill)
-    x = 48
-    if back:
-        s.text(48, y + h / 2 + 22, "←", 64, weight=400)
-        x = 130
-    s.text(x, y + h / 2 + 18, title, 60, weight=600)
+def large_title(s, title, y=170, trailing=None):
+    s.text(MARGIN, y, title, 84, weight=700)
+    if trailing == "plus":  # pulsante "+" circolare
+        s.circle(1000, y - 40, 40, ACC)
+        s.rect(980, y - 42, 40, 4, TXT, r=2)
+        s.rect(998, y - 60, 4, 40, TXT, r=2)
+
+
+def search_bar(s, y=210, label="Cerca"):
+    s.rect(MARGIN, y, BASE_W - 2 * MARGIN, 100, PANEL, r=50)
+    s.circle(MARGIN + 60, y + 50, 16, "none")
+    s.parts[-1] = f'<circle cx="{MARGIN + 60}" cy="{y + 46}" r="16" fill="none" stroke="{SUB}" stroke-width="4"/>'
+    s.line(MARGIN + 72, y + 60, MARGIN + 84, y + 72, SUB, 4)
+    s.text(MARGIN + 112, y + 62, label, 40, fill=SUB)
 
 
 def tab_bar(s, active):
+    """Barra in basso: Telefono, Messaggi, Rubrica. Icone geometriche."""
+    s.rect(0, 1720, BASE_W, 200, BAR)
     labels = ["Telefono", "Messaggi", "Rubrica"]
-    s.rect(0, 1760, BASE_W, 160, PANEL)
     for i, lab in enumerate(labels):
-        x = i * 360
-        if i == active:
-            s.rect(x, 1760, 360, 160, ACC)
-        s.text(x + 180, 1856, lab, 46, anchor="middle")
+        cx = 180 + i * 360
+        on = i == active
+        col = ACC_HI if on else SUB
+        if on:
+            s.rect(cx - 70, 1738, 140, 64, PILL, r=32)
+        ix, iy = cx, 1770
+        if i == 0:  # tastierino: 3x3 punti
+            for r in range(3):
+                for c in range(3):
+                    s.circle(ix - 16 + c * 16, iy - 16 + r * 16, 4.5, col)
+        elif i == 1:  # bolla messaggio
+            s.rect(ix - 22, iy - 18, 44, 30, col, r=12)
+            s.parts.append(f'<polygon points="{ix - 14},{iy + 12} {ix - 14},{iy + 24} {ix + 2},{iy + 12}" fill="{col}"/>')
+        else:  # persona
+            s.circle(ix, iy - 8, 10, col)
+            s.path(f"M {ix - 22} {iy + 20} Q {ix - 22} {iy + 2} {ix} {iy + 2} Q {ix + 22} {iy + 2} {ix + 22} {iy + 20}", stroke=col, sw=6)
+        s.text(cx, 1876, lab, 32, fill=ACC_HI if on else SUB, anchor="middle", weight=600 if on else 400)
     if active != 1:  # pallino non letti su Messaggi (dato fittizio)
-        s.circle(640, 1790, 20, BADGE)
-        s.text(640, 1798, "2", 26, fill=DARK, anchor="middle", weight=700)
+        s.circle(540 + 60, 1750, 16, BADGE)
+        s.text(540 + 60, 1756, "2", 20, fill=DARK, anchor="middle", weight=700)
 
 
-def icon(s, x, y, size, glyph):
-    s.rect(x, y, size, size, PANEL, r=int(size * 0.23))
-    s.text(x + size / 2, y + size / 2 + size * 0.18, glyph, int(size * 0.44),
-           anchor="middle", weight=600)
+def avatar(s, cx, cy, r, initials, color):
+    s.circle(cx, cy, r, color)
+    s.text(cx, cy + r * 0.36, initials, int(r * 0.8), anchor="middle", weight=600)
 
+
+def back_arrow(s, x, y):
+    s.path(f"M {x + 26} {y - 24} L {x} {y} L {x + 26} {y + 24}", stroke=TXT, sw=6)
+
+
+# --- Schermate ---
 
 def screen_home():
     s = Scene()
@@ -107,12 +149,14 @@ def screen_home():
     for i, (g, name) in enumerate(apps):
         cx = cols[i % 4]
         top = rows[i // 4]
-        icon(s, cx - 86, top, 172, g)
+        s.rect(cx - 86, top, 172, 172, PANEL, r=40)
+        s.text(cx, top + 172 / 2 + 80, g, 76, anchor="middle", weight=600)
         s.text(cx, top + 172 + 56, name, 40, anchor="middle")
-    # dock: Telefono, Messaggi, Rubrica, Impostazioni
     s.rect(40, 1600, 1000, 240, PANEL, r=56)
     for i, (g, _) in enumerate(apps[:4]):
-        icon(s, 165 + i * 250 - 75, 1640, 150, g)
+        cx = 165 + i * 250
+        s.rect(cx - 75, 1645, 150, 150, BG, r=34)
+        s.text(cx, 1645 + 75 + 32, g, 60, anchor="middle", weight=600)
     return s
 
 
@@ -120,19 +164,23 @@ def screen_dialer():
     s = Scene()
     s.rect(0, 0, BASE_W, BASE_H, BG)
     status_bar(s)
-    s.rect(0, 64, BASE_W, 200, PANEL)
-    s.text(48, 150, "Pronto", 40, fill=SUB)
-    s.text(48, 236, "+3912", 84)
-    s.rect(792, 164, 240, 120, CALL, r=20)
-    s.text(912, 240, "Chiama", 44, fill=DARK, anchor="middle", weight=600)
-    keys = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["*", "0", "#"]]
-    kw, kh, gap = 318, 343, 15
-    for r, row in enumerate(keys):
-        for c, k in enumerate(row):
-            x = 48 + c * (kw + gap)
-            y = 300 + r * (kh + gap)
-            s.rect(x, y, kw, kh, PANEL, r=24)
-            s.text(x + kw / 2, y + kh / 2 + 36, k, 110, anchor="middle")
+    s.text(BASE_W / 2, 250, "Nuovo numero", 36, fill=SUB, anchor="middle")
+    s.text(BASE_W / 2, 350, "+39 12", 96, anchor="middle", weight=400)
+    letters = ["", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", ""]
+    digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"]
+    xs = [240, 540, 840]
+    ys = [520, 710, 900, 1090]
+    for idx, d in enumerate(digits):
+        cx, cy = xs[idx % 3], ys[idx // 3]
+        s.circle(cx, cy, 84, PANEL)
+        s.text(cx, cy + 22, d, 68, anchor="middle", weight=500)
+        if letters[idx]:
+            s.text(cx, cy + 50, letters[idx], 20, fill=SUB, anchor="middle", weight=600)
+    # chiama (verde, testo scuro per contrasto)
+    s.circle(540, 1300, 100, CALL)
+    s.text(540, 1332, "✆", 96, fill=DARK, anchor="middle")
+    # cancella
+    s.text(840, 1312, "⌫", 60, fill=SUB, anchor="middle")
     tab_bar(s, 0)
     return s
 
@@ -141,18 +189,24 @@ def screen_messages_list():
     s = Scene()
     s.rect(0, 0, BASE_W, BASE_H, BG)
     status_bar(s)
-    header(s, "Conversazioni")
-    rows = [("+39555666777", "Ci vediamo alle 18", "2"), ("+39111222333", "Ok, grazie", None)]
-    y = 200
-    for num, prev, badge in rows:
-        s.rect(0, y, BASE_W, 168, PANEL)
-        s.rect(0, y + 168, BASE_W, 4, DIV)
-        s.text(48, y + 74, num, 52)
-        s.text(48, y + 130, prev, 38, fill=SUB)
-        if badge:
-            s.circle(1000, y + 84, 28, BADGE)
-            s.text(1000, y + 96, badge, 34, fill=DARK, anchor="middle", weight=700)
-        y += 172
+    large_title(s, "Messaggi")
+    search_bar(s)
+    rows = [
+        ("+39 555 666 777", "Ci vediamo alle 18", "10:32", True),
+        ("+39 111 222 333", "Ok, grazie", "ieri", False),
+    ]
+    y = 350
+    for i, (who, prev, when, unread) in enumerate(rows):
+        s.circle(MARGIN + 64, y + 88, 64, AVATAR[i])
+        s.text(MARGIN + 64, y + 88 + 16, who[-3:], 36, anchor="middle", weight=600)
+        s.text(MARGIN + 160, y + 78, who, 46, weight=600)
+        s.text(MARGIN + 160, y + 130, prev, 38, fill=SUB)
+        s.text(BASE_W - MARGIN, y + 74, when, 30, fill=ACC_HI if unread else SUB, anchor="end",
+               weight=600 if unread else 400)
+        if unread:
+            s.circle(BASE_W - MARGIN - 8, y + 128, 12, BADGE)
+        s.rect(MARGIN + 160, y + 168, BASE_W - MARGIN - 160 - MARGIN, 2, DIV)
+        y += 176
     tab_bar(s, 1)
     return s
 
@@ -166,24 +220,29 @@ def screen_messages_keyboard():
     s = Scene()
     s.rect(0, 0, BASE_W, BASE_H, BG)
     status_bar(s)
-    header(s, "+39555666777", back=True, fill=PANEL)
-    # bolle messaggi
-    s.rect(48, 260, 560, 120, PANEL, r=32)
-    s.text(80, 334, "Ciao, ci vediamo?", 44)
-    s.rect(472, 420, 560, 120, ACC, r=32)
-    s.text(504, 494, "Sì, alle 18", 44)
-    # barra di input
-    s.rect(24, 1020, 880, 110, PANEL, r=55)
-    s.text(70, 1090, "Scrivi un messaggio", 40, fill=SUB)
+    s.rect(0, 64, BASE_W, 136, BAR)
+    back_arrow(s, 60, 132)
+    avatar(s, 170, 132, 46, "555", AVATAR[0])
+    s.text(240, 146, "+39 555 666 777", 44, weight=600)
+    # bolle
+    s.rect(MARGIN, 260, 600, 120, PANEL, r=40)
+    s.text(MARGIN + 36, 334, "Ciao, ci vediamo?", 44)
+    s.text(MARGIN + 36, 404, "10:30", 28, fill=SUB)
+    s.rect(BASE_W - MARGIN - 560, 440, 560, 120, ACC, r=40)
+    s.text(BASE_W - MARGIN - 524, 514, "Sì, alle 18", 44)
+    s.text(BASE_W - MARGIN - 36, 584, "10:32 ✓✓", 28, fill=SUB, anchor="end")
+    # input
+    s.rect(MARGIN, 1020, 880, 110, PANEL, r=55)
+    s.text(MARGIN + 40, 1090, "Messaggio", 40, fill=SUB)
     s.circle(980, 1075, 55, ACC)
-    s.poly("958,1043 1010,1075 958,1107", TXT)
+    s.parts.append('<polygon points="958,1043 1010,1075 958,1107" fill="' + TXT + '"/>')
     # tastiera QWERTY italiana, 10 unità per riga
     s.rect(0, 1160, BASE_W, 760, KEYBG)
     gap = 12
-    unit = (BASE_W - 24 - 9 * gap) / 10  # larghezza unità (≈94.8 px)
+    unit = (BASE_W - 24 - 9 * gap) / 10
     p = unit + gap
     rows = [
-        (1190, 0, [(1, "Q"), (1, "W"), (1, "E"), (1, "R"), (1, "T"), (1, "Y"), (1, "U"), (1, "I"), (1, "O"), (1, "P")]),
+        (1190, 0, [(1, c) for c in "QWERTYUIOP"]),
         (1356, 0.5, [(1, c) for c in "ASDFGHJKL"]),
         (1522, 0, [(1.5, "Maiusc")] + [(1, c) for c in "ZXCVBNM"] + [(1.5, "Canc")]),
         (1688, 0, [(1.5, "?123"), (1, ","), (4.5, "spazio"), (1, "."), (2, "Invio")]),
@@ -203,17 +262,19 @@ def screen_contacts():
     s = Scene()
     s.rect(0, 0, BASE_W, BASE_H, BG)
     status_bar(s)
-    header(s, "Rubrica")
-    y = 200
-    for letter, name, initials in [("A", "Anna Bianchi", "AB"), ("M", "Mario Rossi", "MR")]:
-        s.text(48, y + 56, letter, 40, fill=SUB, weight=600)
-        y += 80
-        s.rect(0, y, BASE_W, 160, PANEL)
-        s.rect(0, y + 160, BASE_W, 4, DIV)
-        s.circle(130, y + 80, 60, ACC)
-        s.text(130, y + 92, initials, 40, anchor="middle", weight=600)
-        s.text(230, y + 96, name, 52)
-        y += 164
+    large_title(s, "Rubrica", trailing="plus")
+    search_bar(s)
+    contacts = [("A", "Anna Bianchi", "AB"), ("M", "Mario Rossi", "MR")]
+    y = 350
+    for n, (letter, name, ini) in enumerate(contacts):
+        s.text(MARGIN, y + 30, letter, 34, fill=ACC_HI, weight=700)
+        y += 56
+        s.circle(MARGIN + 60, y + 80, 60, AVATAR[n + 2])
+        s.text(MARGIN + 60, y + 80 + 14, ini, 40, anchor="middle", weight=600)
+        s.text(MARGIN + 160, y + 74, name, 48, weight=500)
+        s.text(MARGIN + 160, y + 124, "Mobile", 34, fill=SUB)
+        s.rect(MARGIN + 160, y + 152, BASE_W - 2 * MARGIN - 160, 2, DIV)
+        y += 176
     tab_bar(s, 2)
     return s
 
@@ -222,7 +283,9 @@ def screen_settings():
     s = Scene()
     s.rect(0, 0, BASE_W, BASE_H, BG)
     status_bar(s)
-    header(s, "Impostazioni", back=True)
+    s.rect(0, 64, BASE_W, 136, BG)
+    back_arrow(s, 60, 132)
+    s.text(130, 150, "Impostazioni", 60, weight=600)
     items = [
         ("Rete", "Wi-Fi e dati mobili"),
         ("SIM", "Operatore e PIN"),
