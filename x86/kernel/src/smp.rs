@@ -197,6 +197,21 @@ pub fn run(mask: u32, job: Job, len: usize) -> usize {
     })
 }
 
+/// Sveglia un solo core (ID APIC `dest`) con l'IPI di risveglio. Sicuro dentro un interrupt.
+pub fn wake_one(dest: u32) {
+    // SAFETY: APIC attivo se ci sono core secondari; scrittura ICR come in `icr`.
+    let apic = unsafe { APIC };
+    if apic == 0 {
+        return;
+    }
+    let r = |off: u64| (apic + off) as *mut u32;
+    unsafe {
+        while r(0x300).read_volatile() & (1 << 12) != 0 {}
+        r(0x310).write_volatile(dest << 24);
+        r(0x300).write_volatile(1 << 14 | WAKE_VEC as u32);
+    }
+}
+
 fn icr(apic: u64, lo: u32) {
     let r = |off: u64| (apic + off) as *mut u32;
     // SAFETY: base APIC mappata (apic::init l'ha verificata).

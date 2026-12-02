@@ -39,6 +39,7 @@ check "$C" "[ok] DHCP: ip 192.168.77.100 router 192.168.77.1 dns 10.0.2.3 (virti
 check "$R" "[avviso] nuovo dispositivo sull'hotspot: MAC 52:54:00:aa:bb:cc"
 check "$C" "[ok] aggiornamento: build 3, 200000 byte, firma e SHA-256 verificati"
 if [ $SMP = 8 ]; then check "$R" "[ok] rete: gira sul core di sistema 1"; fi
+if [ $SMP = 8 ]; then check "$R" "[ok] rete: core di rete a riposo il"; grep -a "a riposo il" "$R"; fi
 for L in "$R" "$C"; do if grep -qE "PANIC|ECCEZIONE" "$L"; then echo "FALLITO eccezione in $L"; fail=1; fi; done
 done
 kill "$srv" 2>/dev/null

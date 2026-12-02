@@ -128,6 +128,7 @@ impl haiku_net::Nic for PortNic {
     fn rx(&mut self, out: &mut [u8; FRAME_MAX]) -> Option<usize> {
         loop {
             let n = self.port.rx(out, 0)?;
+            FRAMES.fetch_add(1, Ordering::Relaxed);
             if let Some(a) = Arp::parse(&out[..n]) {
                 if a.op == 2 && Some(a.sender_ip) == self.gw {
                     self.gw_seen_ms = now_ms();
@@ -256,6 +257,10 @@ static NET: CoreLock = CoreLock::new();
 static NET_CORE: AtomicU32 = AtomicU32::new(0);
 /// Ultimo giro completo delle interfacce (ms), da qualunque parte.
 static LAST_POLL: AtomicI64 = AtomicI64::new(i64::MIN / 2);
+/// Frame ricevuti da tutte le schede: dice al core di rete se c'è traffico.
+static FRAMES: AtomicU32 = AtomicU32::new(0);
+/// Tempo del core di rete a riposo e in totale (µs), per la misura del consumo.
+static IDLE_US: AtomicI64 = AtomicI64::new(0);
 /// Giro dall'interrupt attivo (dopo `init`).
 static BACKGROUND: AtomicBool = AtomicBool::new(false);
 /// Giri fatti dall'interrupt: diagnostica.
@@ -296,19 +301,41 @@ pub fn start_core(cores: u32) {
     }
 }
 
-/// Il lavoro del core di rete: giri continui, con una pausa breve tra uno e l'altro.
-/// Consumo di un core sempre sveglio: **da verificare** (prossimo passo: dormire con un IPI).
+/// Il lavoro del core di rete. Con traffico gira senza sosta; senza traffico dorme (`hlt`) fino
+/// al prossimo IPI: il core di avvio ne manda uno a ogni tick del timer (1 ms), quindi a riposo la
+/// rete risponde entro 1 ms. Sveglia dagli interrupt delle schede (MSI): da fare.
 fn net_loop(_: usize) -> usize {
     NET_CORE.store(core_id() + 1, Ordering::Release);
+    let start = timer::now_us();
+    let mut reported = false;
     loop {
-        {
+        let before = FRAMES.load(Ordering::Relaxed);
+        let changed = {
             let _g = NET.enter();
-            poll_locked();
+            poll_locked()
+        };
+        if changed || FRAMES.load(Ordering::Relaxed) != before {
+            continue;
         }
-        let t = timer::now_us() + 200;
-        while timer::now_us() < t {
-            core::hint::spin_loop();
+        let t = timer::now_us();
+        // SAFETY: interrupt abilitati solo per l'attesa: l'IPI di risveglio fa solo EOI.
+        unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        IDLE_US.fetch_add((timer::now_us() - t) as i64, Ordering::Relaxed);
+        if !reported && timer::now_us() - start >= 30_000_000 {
+            reported = true;
+            let pct = IDLE_US.load(Ordering::Relaxed) as u64 * 100 / (timer::now_us() - start);
+            puts("[ok] rete: core di rete a riposo il ");
+            put_dec(pct as u32);
+            puts("% del tempo nei primi 30 s\n");
         }
+    }
+}
+
+/// Dal timer del core di avvio: sveglia il core di rete (se c'è) una volta per tick.
+pub fn kick_core() {
+    let nc = NET_CORE.load(Ordering::Relaxed);
+    if nc != 0 {
+        crate::smp::wake_one(nc - 1);
     }
 }
 
@@ -334,14 +361,17 @@ pub fn poll_all() {
     poll_locked();
 }
 
-fn poll_locked() {
+/// Un giro; vero se qualche socket ha cambiato stato.
+fn poll_locked() -> bool {
     let now = now_ms();
     LAST_POLL.store(now, Ordering::Relaxed);
+    let mut changed = false;
     for i in ifaces().iter_mut() {
-        i.link.poll(now);
+        changed |= i.link.poll(now);
         probe(i, now);
     }
     crate::hotspot::flush(ifaces());
+    changed
 }
 
 /// Chiede al gateway "chi sei?" ogni 2 s: la risposta dice che la rete funziona davvero
