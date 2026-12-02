@@ -9,11 +9,13 @@ extern crate alloc;
 use alloc::vec;
 use smoltcp::iface::{Config, Interface, PollResult, SocketHandle, SocketSet};
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
-use smoltcp::socket::{dhcpv4, icmp, tcp, udp};
+use smoltcp::socket::{dhcpv4, dns, icmp, tcp, udp};
+use smoltcp::wire::DnsQueryType;
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv4Cidr};
 
 pub use smoltcp::iface::SocketHandle as Handle;
+pub use smoltcp::socket::dns::QueryHandle;
 pub use smoltcp::socket::tcp::State as TcpState;
 
 /// Frame Ethernet massimo (MTU 1500 + intestazione).
@@ -123,6 +125,7 @@ pub struct Link<N: Nic> {
     iface: Interface,
     sockets: SocketSet<'static>,
     dhcp: Option<SocketHandle>,
+    dns: Option<SocketHandle>,
     pub lease: Option<Lease>,
 }
 
@@ -137,7 +140,7 @@ impl<N: Nic> Link<N> {
         let mut cfg = Config::new(hw);
         cfg.random_seed = seed;
         let iface = Interface::new(cfg, &mut Dev { nic: &mut nic, rx: [0; MTU] }, Instant::from_millis(now_ms));
-        Link { nic, iface, sockets: SocketSet::new(vec![]), dhcp: None, lease: None }
+        Link { nic, iface, sockets: SocketSet::new(vec![]), dhcp: None, dns: None, lease: None }
     }
 
     /// Chiede un indirizzo con DHCP (il risultato arriva con `poll`).
@@ -162,6 +165,43 @@ impl<N: Nic> Link<N> {
             let _ = self.iface.routes_mut().add_default_ipv4_route(v4(r));
         }
         self.lease = l;
+        if let Some(d) = l.and_then(|l| l.dns) {
+            self.set_dns(&[d]);
+        }
+    }
+
+    /// Server DNS da usare (di solito quello del DHCP).
+    pub fn set_dns(&mut self, servers: &[[u8; 4]]) {
+        let list: alloc::vec::Vec<IpAddress> = servers.iter().map(|s| IpAddress::Ipv4(v4(*s))).collect();
+        match self.dns {
+            Some(h) => self.sockets.get_mut::<dns::Socket>(h).update_servers(&list),
+            None => self.dns = Some(self.sockets.add(dns::Socket::new(&list, vec![None, None, None, None]))),
+        }
+    }
+
+    /// Avvia la risoluzione di un nome (record A).
+    pub fn resolve_start(&mut self, name: &str) -> Result<QueryHandle, NetError> {
+        let h = self.dns.ok_or(NetError::Invalid)?;
+        let cx = self.iface.context();
+        self.sockets.get_mut::<dns::Socket>(h).start_query(cx, name, DnsQueryType::A).map_err(|_| NetError::Invalid)
+    }
+
+    /// Risultato della risoluzione: `None` finché è in corso.
+    pub fn resolve_poll(&mut self, q: QueryHandle) -> Option<Result<[u8; 4], NetError>> {
+        let h = self.dns?;
+        match self.sockets.get_mut::<dns::Socket>(h).get_query_result(q) {
+            Err(dns::GetQueryResultError::Pending) => None,
+            Err(dns::GetQueryResultError::Failed) => Some(Err(NetError::Closed)),
+            Ok(list) => Some(
+                list.iter()
+                    .find_map(|a| match a {
+                        IpAddress::Ipv4(v) => Some(v.octets()),
+                        #[allow(unreachable_patterns)]
+                        _ => None,
+                    })
+                    .ok_or(NetError::Closed),
+            ),
+        }
     }
 
     /// Un giro: frame in ingresso e in uscita, timer, DHCP. `true` se qualcosa è cambiato.
@@ -282,6 +322,21 @@ impl<N: Nic> Link<N> {
 /// `clock` restituisce i millisecondi correnti.
 pub mod block {
     use super::*;
+
+    /// Risolve un nome in un IPv4 (bloccante).
+    pub fn resolve<N: Nic>(l: &mut Link<N>, name: &str, clock: &dyn Fn() -> i64, timeout_ms: i64) -> Result<[u8; 4], NetError> {
+        let q = l.resolve_start(name)?;
+        let end = clock() + timeout_ms;
+        loop {
+            l.poll(clock());
+            if let Some(r) = l.resolve_poll(q) {
+                return r;
+            }
+            if clock() > end {
+                return Err(NetError::Timeout);
+            }
+        }
+    }
 
     pub fn established<N: Nic>(l: &mut Link<N>, h: SocketHandle, clock: &dyn Fn() -> i64, timeout_ms: i64) -> Result<(), NetError> {
         let end = clock() + timeout_ms;
@@ -417,6 +472,44 @@ mod tests {
             // Profilo minimo: nessuna risposta automatica ai ping.
             assert_eq!(pong, None);
         }
+    }
+
+    /// Risposta DNS minima a una domanda A: stesso id e domanda, un record.
+    fn dns_answer(q: &[u8], ip: [u8; 4]) -> Vec<u8> {
+        let mut end = 12;
+        while q[end] != 0 {
+            end += 1 + q[end] as usize;
+        }
+        end += 5; // zero finale, tipo, classe
+        let mut r = q[..end].to_vec();
+        r[2..4].copy_from_slice(&[0x81, 0x80]);
+        r[6..8].copy_from_slice(&[0, 1]);
+        r.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+        r.extend_from_slice(&ip);
+        r
+    }
+
+    #[test]
+    fn dns_risolve_un_nome() {
+        let (mut a, mut b) = pair();
+        a.set_dns(&[[10, 0, 0, 2]]);
+        let srv = b.udp_bind(53).unwrap();
+        let q = a.resolve_start("aggiornamenti.haiku.test").unwrap();
+        let mut res = None;
+        let mut buf = [0u8; 512];
+        for t in (0..3000).step_by(10) {
+            a.poll(t);
+            b.poll(t);
+            if let Some((n, ip, port)) = b.udp_recv(srv, &mut buf) {
+                assert!(buf[12..n].windows(14).any(|w| w == b"\x0daggiornamenti"));
+                b.udp_send(srv, ip, port, &dns_answer(&buf[..n], [93, 184, 216, 34])).unwrap();
+            }
+            if let Some(r) = a.resolve_poll(q) {
+                res = Some(r);
+                break;
+            }
+        }
+        assert_eq!(res, Some(Ok([93, 184, 216, 34])));
     }
 
     #[test]
