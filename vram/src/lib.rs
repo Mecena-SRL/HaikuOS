@@ -19,6 +19,8 @@
 pub const ALIGN: usize = 256;
 /// Spostamenti registrati in attesa di esecuzione.
 pub const MOVES: usize = 64;
+/// Proprietari (app) con un limite di VRAM: 0 = sistema. Il limite viene dal registro del monolite.
+pub const OWNERS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
@@ -44,6 +46,8 @@ pub enum Error {
     BadSize,
     /// Handle scaduto (superficie liberata o sfrattata).
     BadHandle,
+    /// Oltre il limite di VRAM del proprietario (modo separato) o proprietario fuori tabella.
+    Quota,
     /// Troppi spostamenti in attesa: eseguire `take_moves` prima.
     MovesPending,
 }
@@ -73,6 +77,8 @@ pub struct Surface {
     pub h: u32,
     pub bpp: u32,
     pub bytes: usize,
+    /// App proprietaria (0 = sistema).
+    pub owner: u8,
     /// Contenuto ridisegnabile: può essere sfrattata.
     pub purgeable: bool,
     /// Ultimo fotogramma in cui è stata usata (`touch`).
@@ -118,6 +124,7 @@ pub struct Vram<const N: usize> {
     frame: u32,
     moves: [Move; MOVES],
     nmoves: usize,
+    limit: [usize; OWNERS],
     pub stats: Stats,
 }
 
@@ -147,6 +154,7 @@ impl<const N: usize> Vram<N> {
             frame: 0,
             moves: [Move { src: 0, dst: 0, len: 0 }; MOVES],
             nmoves: 0,
+            limit: [usize::MAX; OWNERS],
             stats: Stats { allocs: 0, evictions: 0, compactions: 0, spills: 0, promotions: 0, moved_bytes: 0 },
         }
     }
@@ -339,6 +347,13 @@ impl<const N: usize> Vram<N> {
 
     /// Nuova superficie `w`×`h` da `bpp` byte per pixel. `purgeable`: contenuto ridisegnabile.
     pub fn alloc(&mut self, w: u32, h: u32, bpp: u32, purgeable: bool) -> Result<Handle, Error> {
+        self.alloc_as(0, w, h, bpp, purgeable)
+    }
+
+    /// Come `alloc`, per l'app `owner`: in VRAM solo entro il suo limite (`set_limit`); oltre,
+    /// in modo unificato va in RAM, in modo separato `Quota`.
+    pub fn alloc_as(&mut self, owner: u8, w: u32, h: u32, bpp: u32, purgeable: bool) -> Result<Handle, Error> {
+        let lim = *self.limit.get(owner as usize).ok_or(Error::Quota)?;
         let bytes = (w as usize).checked_mul(h as usize).and_then(|p| p.checked_mul(bpp as usize)).ok_or(Error::BadSize)?;
         if bytes == 0 {
             return Err(Error::BadSize);
@@ -347,7 +362,11 @@ impl<const N: usize> Vram<N> {
             return Err(Error::BadSize);
         }
         let i = self.slots.iter().position(|s| s.surf.is_none()).ok_or(Error::Full)?;
-        let (tier, addr) = match self.place(Tier::Vram, bytes)? {
+        let fits = self.owned(owner, Tier::Vram) + align_up(bytes) <= lim;
+        if !fits && self.mode == Mode::Separate {
+            return Err(Error::Quota);
+        }
+        let (tier, addr) = match if fits { self.place(Tier::Vram, bytes)? } else { None } {
             Some(a) => (Tier::Vram, a),
             None if self.mode == Mode::Unified => match self.place(Tier::Ram, bytes)? {
                 Some(a) => {
@@ -359,9 +378,48 @@ impl<const N: usize> Vram<N> {
             None => return Err(Error::NoSpace),
         };
         // Lo sfratto può aver liberato lo slot scelto o altri: lo slot `i` era già libero.
-        self.slots[i].surf = Some(Surface { tier, addr, w, h, bpp, bytes, purgeable, last_use: self.frame });
+        self.slots[i].surf = Some(Surface { tier, addr, w, h, bpp, bytes, owner, purgeable, last_use: self.frame });
         self.stats.allocs += 1;
         Ok(Handle::new(i, self.slots[i].gen))
+    }
+
+    /// Byte del livello tenuti da `owner`.
+    pub fn owned(&self, owner: u8, t: Tier) -> usize {
+        self.slots.iter().filter_map(|s| s.surf).filter(|s| s.owner == owner && s.tier == t).map(|s| align_up(s.bytes)).sum()
+    }
+
+    /// Limite di VRAM di `owner` (Grant o Revoke del monolite). Se è sopra: sfratta le sue superfici
+    /// rigenerabili meno usate, poi in modo unificato sposta le altre in RAM. Ritorna i byte ancora
+    /// oltre il limite (0 = rispettato).
+    pub fn set_limit(&mut self, owner: u8, bytes: usize) -> usize {
+        let Some(l) = self.limit.get_mut(owner as usize) else { return 0 };
+        *l = bytes;
+        while self.owned(owner, Tier::Vram) > bytes {
+            let f = self.frame;
+            let mine = |purge: bool| {
+                self.slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| s.surf.map(|x| (i, x)))
+                    .filter(|(_, x)| x.owner == owner && x.tier == Tier::Vram && x.purgeable == purge)
+                    .max_by_key(|(_, x)| f.wrapping_sub(x.last_use))
+            };
+            if let Some((i, _)) = mine(true) {
+                self.release(i);
+                self.stats.evictions += 1;
+                continue;
+            }
+            let Some((i, x)) = mine(false) else { break };
+            if self.mode != Mode::Unified || self.nmoves >= MOVES {
+                break;
+            }
+            let Ok(Some(dst)) = self.place(Tier::Ram, x.bytes) else { break };
+            self.moves[self.nmoves] = Move { src: x.addr, dst, len: x.bytes };
+            self.nmoves += 1;
+            self.stats.moved_bytes += x.bytes;
+            self.slots[i].surf = Some(Surface { tier: Tier::Ram, addr: dst, ..x });
+        }
+        self.owned(owner, Tier::Vram).saturating_sub(bytes)
     }
 
     pub fn free(&mut self, h: Handle) -> Result<(), Error> {
@@ -388,7 +446,7 @@ impl<const N: usize> Vram<N> {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, s)| s.surf.map(|x| (i, x)))
-                .filter(|(_, x)| x.tier == Tier::Ram)
+                .filter(|(_, x)| x.tier == Tier::Ram && self.owned(x.owner, Tier::Vram) + align_up(x.bytes) <= self.limit[x.owner as usize])
                 .min_by_key(|(_, x)| f.wrapping_sub(x.last_use));
             let Some((i, s)) = cand else { break };
             // Solo spazio già libero: la promozione non sfratta e non compatta.
