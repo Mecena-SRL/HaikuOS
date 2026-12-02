@@ -1,0 +1,89 @@
+# Carenze di HaikuOS rispetto a macOS, Windows e Ubuntu
+
+> Fotografia di `main` al 2 dicembre 2026 (dopo la PR #447). Letto il codice, non solo i documenti.
+> "Oggi" vale per HaikuOS. La colonna "Stato dell'arte" descrive macOS, Windows e Ubuntu a memoria:
+> dove non c'è una fonte è **da verificare**. Le voci chiuse il 2 dicembre 2026 sono segnate ✅.
+
+## 1. In una frase
+
+HaikuOS ha una scrivania ricca e tante app, ma è provato solo in QEMU, usa un solo core e
+tiene tutto il codice nel kernel (nessun programma separato). La distanza più grande non è
+l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso dell'hardware**.
+
+## 2. Kernel
+
+| Area | Oggi | Stato dell'arte | Prossimo passo |
+|---|---|---|---|
+| Processi separati | No: app e driver vivono nel kernel x86-64, ring 0 | Processi in ring 3 con memoria propria (tutti e tre) | Ring 3 + `memiso` attivo (CR3 per programma) |
+| Chiamate di sistema | No | `syscall` con tabella fissa | `syscall`/`sysret` con una porta sola verso il monolite |
+| Interrupt | ✅ Timer APIC a 1000 Hz e `hlt` nel ciclo della scrivania: in QEMU CPU dal 100% al 12–15% (PR #461). Input ancora in polling | APIC/MSI-X, CPU ferma quando non c'è lavoro | IOAPIC per tastiera e mouse, MSI-X per i driver |
+| Multi-core (SMP) | Un solo core | Tutti i core | Avvio degli AP via ACPI MADT, poi `sched` per CPU |
+| Due kernel x86 | `kernel/` (i686) e `x86/kernel` | Uno | Spostare il primo avvio in x86-64, eliminare i686 |
+| Microkernel per risorsa | Contratto nel kernel per 6 driver | n/a (scelta nostra) | Collegare i driver nuovi (rete, GPU, audio) al contratto |
+
+## 3. Uso dell'hardware
+
+| Classe | Oggi | Stato dell'arte | Prossimo passo |
+|---|---|---|---|
+| CPU | 1 core; ✅ riposo con `hlt` | Tutti i core, stati C/P | SMP, poi stati P |
+| GPU | virtio-gpu 2D/3D (solo QEMU) e framebuffer | Driver Intel/AMD/NVIDIA, Vulkan/Metal/DirectX | Intel integrata (documentazione pubblica), **da verificare** |
+| Audio | AC97 (solo emulatori e PC vecchi) | Intel HDA, USB Audio, Bluetooth | Driver Intel HDA (PCI 0x0403, già riconosciuto) |
+| USB | Solo strutture xHCI e parser HID, nessun driver | xHCI, tastiere, chiavette, telefoni | Driver xHCI con tastiera e mouse HID |
+| Dischi | ATA, AHCI, NVMe | Uguale | Prove su SATA/NVMe reali |
+| Rete cablata | e1000, virtio-net, DHCP, NAT, WireGuard | Uguale e altro | Driver Realtek/Intel moderni, **da verificare** |
+| Wi-Fi, Bluetooth | No | Sì | Un chip con firmware libero redistribuibile, **da verificare** |
+| Alimentazione | No (niente ACPI: spegnimento, sospensione, batteria) | Sospensione, ibernazione, batteria | Parser ACPI (FADT) per spegnere, poi S3 |
+| Più schermi, EDID | No | Sì | EDID via virtio-gpu, poi GOP |
+| Hardware reale | Mai provato | — | Un PC di prova con avvio da chiavetta |
+
+## 4. Interfaccia
+
+| Area | Oggi | Stato dell'arte | Prossimo passo |
+|---|---|---|---|
+| Scrivania | Barra, dock, finestre, tiling, scrivanie virtuali, Mission Control, ricerca, notifiche, centro di controllo | Uguale | Sostanzialmente alla pari |
+| Accelerazione | Compositore software; sfondo su GPU | Composizione su GPU | Composizione finestre su virtio-gpu |
+| Immagini vere | Nessun decodificatore PNG/JPEG: le foto sono generate | Tutti i formati | Lettore PNG (inflate già presente) |
+| Accessibilità | Nessuna (lettore schermo, contrasto, ingrandimento) | Completa | Ingrandimento e contrasto alto, poi lettore schermo |
+| Lingue | Italiano | Decine | Tabelle di testo per lingua |
+
+## 5. App di base
+
+| App | Oggi | Stato dell'arte | Prossimo passo |
+|---|---|---|---|
+| File, Terminale, Testo, Impostazioni, Calcolatrice, Foto, Musica, Anteprima, Dizionario, Caratteri, Dischi | Sì, nella scrivania | Sì | Collegarle ai file veri (Kintsugi) dove ancora in memoria |
+| Browser | ✅ Nella scrivania (lanciatore, dock, ricerca). Rete solo http verso IPv4 letterale; niente JavaScript | Browser completo | DNS e TLS nel kernel, poi immagini |
+| Posta, Calendario, Contatti, Orologio | Modelli in `sim/`, nessuna app sulla scrivania | Sì | Calendario e Orologio (semplici), poi Posta |
+| Office | Lettura/scrittura DOCX, ODT, XLSX, PPTX, PDF in `office/` | Suite completa | App Documenti sulla scrivania |
+| Negozio app / pacchetti | `hdev` e package manager sull'host | App Store, Microsoft Store, apt | Pacchetti firmati installabili dal sistema |
+
+## 6. Desktop, tablet, telefono
+
+| Forma | Oggi | Stato dell'arte | Prossimo passo |
+|---|---|---|---|
+| Desktop x86-64 | Funziona in QEMU | macOS, Windows, Ubuntu | Hardware reale |
+| Desktop ARM64 | Interfaccia semplice via UEFI in QEMU, non la scrivania | macOS (Apple Silicon), Windows ARM | Portare `desk/` su ARM64 |
+| Tablet | Profilo schermo 1280×800, multi-tocco, tastiera virtuale: solo logica | iPadOS, Android | Scrivania in modalità tocco su ARM64 virt con input virtio |
+| Telefono | App telefono, SIM, radio: solo logica sull'host | iOS, Android | Avvio su un telefono con bootloader sbloccabile, **da verificare** |
+
+## 7. Sicurezza
+
+| Area | Oggi | Stato dell'arte | Prossimo passo |
+|---|---|---|---|
+| Isolamento delle app | Nessuno (tutto ring 0) | Sandbox per app (macOS, Windows AppContainer, Snap/AppArmor) | Ring 3 + `memiso` |
+| Permessi delle app | `caps/` esiste ma non è applicato: le app sono compilate nel kernel, un controllo oggi sarebbe solo di facciata | Permessi per app con richiesta all'utente | Dopo ring 3: manifest di permessi per programma, controllati dal monolite |
+| Accesso | ✅ La schermata di blocco chiede la password (PBKDF2), con attesa crescente dopo gli errori; si imposta in Impostazioni (PR #455). Prima entrava con Invio | Password, biometria | Chiederla al primo avvio della scrivania |
+| Aggiornamenti | ✅ Firmati Ed25519 con chiave fissata a compilazione, niente build vecchie (PR #451). Prima solo SHA-256 | Firmati (tutti e tre) | Generare la chiave di rilascio vera fuori dal repo (`devtools pubkey`) |
+| Avvio verificato | No: il boot carica il kernel senza controlli | Secure Boot, catena firmata | Checksum CRC-32C, poi firma del kernel |
+| W^X / NX | ✅ Codice in sola lettura, dati non eseguibili, CR0.WP (PR #459) | W^X, ASLR, CFI | ASLR del kernel, poi CFI |
+| Cifratura disco | Kintsugi cifrato con Argon2id | FileVault, BitLocker, LUKS | Già pari sulla carta, **da verificare** su hardware |
+| Firewall, VPN | NAT con firewall a stato, WireGuard | Sì | Pari sulla carta |
+| Multi-utente | Un solo utente admin | Più utenti, permessi file | Utenti e proprietari dei file su Kintsugi |
+
+## 8. Ordine di lavoro
+
+Fatto il 2 dicembre 2026: aggiornamenti firmati (#451), password allo sblocco (#455), W^X/NX (#459), APIC e CPU a riposo (#461), browser nella scrivania.
+
+1. Sicurezza strutturale: ring 3 + `memiso` (vero isolamento delle app), poi permessi per programma, avvio verificato.
+2. Hardware: IOAPIC, SMP, Intel HDA, xHCI.
+3. App: calendario, orologio, posta; lettore PNG; DNS e TLS per il browser.
+5. Forme: scrivania su ARM64, poi tablet in modalità tocco.
