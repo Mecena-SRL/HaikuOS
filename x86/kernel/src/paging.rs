@@ -23,7 +23,7 @@ static mut PDPT: Table = EMPTY;
 static mut PD0: Table = EMPTY;
 static mut PD3: Table = EMPTY;
 static mut PT: [Table; NPT] = [EMPTY; NPT];
-/// Tabelle per un framebuffer fuori da 0..1 e 3..4 GB (GOP a 2 GB, GPU sopra 4 GB): 2 GB al massimo.
+/// Tabelle per framebuffer e MMIO fuori da 0..1 e 3..4 GB (GOP a 2 GB, GPU sopra 4 GB): 2 GB al massimo.
 static mut FBPD: [Table; 2] = [EMPTY; 2];
 /// Zona delle app (ring 3): PML4[1], 512 GB, solo nelle tabelle di ogni app. Le tabelle del
 /// kernel non la mappano: ogni app ha il suo CR3 (copia del kernel senza bit utente + la sua zona).
@@ -142,7 +142,20 @@ pub fn pat_wc() {
 /// Mappa il framebuffer `[base, base+len)` in write-combining, ovunque sia sotto 512 GB: le copie
 /// verso lo schermo vanno 10-20 volte più veloci che non in cache disattivata (PC veri). Dopo `harden`.
 pub fn map_fb(base: u64, len: u64) -> bool {
-    const PWT: u64 = 1 << 3;
+    pat_wc();
+    map(base, len, PWT)
+}
+
+/// Mappa registri MMIO fuori da 0..1 e 3..4 GB (BAR del T2) con cache disattivata. Dopo `harden`.
+pub fn map_mmio(base: u64, len: u64) -> bool {
+    map(base, len, PCD | PWT)
+}
+
+const PWT: u64 = 1 << 3;
+const PCD: u64 = 1 << 4;
+
+/// Mappa `[base, base+len)` a pagine da 2 MB con i bit di cache `cache`, ovunque sia sotto 512 GB.
+fn map(base: u64, len: u64, cache: u64) -> bool {
     // SAFETY: un solo core (prima di `smp::start`); tabelle del kernel, identità fisico = virtuale.
     unsafe {
         let Some(nx) = *addr_of_mut!(ACTIVE_NX) else { return false };
@@ -151,7 +164,6 @@ pub fn map_fb(base: u64, len: u64) -> bool {
         if len == 0 || end > 512 << 30 {
             return false;
         }
-        pat_wc();
         let mut free = 0;
         let mut a = start;
         while a < end {
@@ -164,9 +176,9 @@ pub fn map_fb(base: u64, len: u64) -> bool {
             let pd = (pdpt.0[gb] & 0x000F_FFFF_FFFF_F000) as *mut Table;
             let i = ((a >> 21) & 511) as usize;
             if gb == 0 && i < NPT {
-                return false; // dentro l'immagine del kernel: non è un framebuffer
+                return false; // dentro l'immagine del kernel
             }
-            (*pd).0[i] = a | P | W | PS | PWT | nx;
+            (*pd).0[i] = a | P | W | PS | cache | nx;
             a += MB2;
         }
         asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));

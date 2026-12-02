@@ -168,6 +168,8 @@ pub fn boot() -> Boot {
         put_dec(n as u32);
         puts(" tra tastiere e mouse\n");
     }
+    // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
+    crate::bce::init();
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
     let up = crate::nic::init();
     if up > 0 && cfg!(feature = "hotspot") {

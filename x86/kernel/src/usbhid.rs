@@ -2,6 +2,7 @@
 //! sui PC e sui Mac senza PS/2. I rapporti diventano byte PS/2 (set 1 e pacchetti mouse), così
 //! la decodifica resta una sola (`input::byte`). Polling dal core 0. Niente hub: solo dispositivi
 //! sulle porte del controller. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
+//! Accetta anche i rapporti della tastiera e del trackpad interni dei Mac col T2 (`feed`, `bce.rs`).
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
@@ -55,6 +56,10 @@ const SET1: [u8; 98] = [
 const MODS: [u8; 8] = [0x1D, 0x2A, 0x38, 0xDB, 0x9D, 0x36, 0xB8, 0xDC];
 
 impl State {
+    fn new(hosts: Vec<Host>) -> State {
+        State { hosts, q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8] }
+    }
+
     fn key(&mut self, code: u8, up: bool) {
         if code & 0x80 != 0 {
             self.q.push_back((0xE0, false));
@@ -105,35 +110,40 @@ impl State {
     }
 }
 
+/// Interfacce HID boot (al massimo 2) di un descrittore di configurazione:
+/// (interfaccia, mouse, endpoint interrupt IN, pacchetto max, bInterval). Serve anche a `bce.rs`.
+pub fn boot_ifs(c: &[u8]) -> Vec<(u8, bool, u8, u32, u8)> {
+    let mut ifs = Vec::new();
+    let (mut i, mut cur) = (0, None);
+    while i + 2 <= c.len() && ifs.len() < 2 {
+        let len = c[i] as usize;
+        if len < 2 || i + len > c.len() {
+            break;
+        }
+        let x = &c[i..i + len];
+        match x[1] {
+            4 if len >= 9 => cur = (x[5] == 3 && x[6] == 1 && matches!(x[7], 1 | 2)).then_some((x[2], x[7] == 2)),
+            5 if len >= 7 && x[2] & 0x80 != 0 && x[3] & 3 == 3 => {
+                if let Some((intf, mouse)) = cur.take() {
+                    let mps = (u16::from_le_bytes([x[4], x[5]]) & 0x7FF).clamp(1, 64) as u32;
+                    ifs.push((intf, mouse, x[2], mps, x[6]));
+                }
+            }
+            _ => {}
+        }
+        i += len;
+    }
+    ifs
+}
+
 /// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse). `None` se non ne ha.
 fn attach(hc: &mut Hc, p: usize) -> Option<(Dev, Vec<Ep>)> {
     let mut d = hc.address(p)?;
     let found = (|| {
         let n = hc.config_desc(&mut d, 0)?;
         let c = hc.ctrl_buf(n);
-        let config = c[5];
-        // (interfaccia, mouse, endpoint, pacchetto max, bInterval)
-        let mut ifs: Vec<(u8, bool, u8, u32, u8)> = Vec::new();
-        let (mut i, mut cur) = (0, None);
-        while i + 2 <= c.len() && ifs.len() < 2 {
-            let len = c[i] as usize;
-            if len < 2 || i + len > c.len() {
-                break;
-            }
-            let x = &c[i..i + len];
-            match x[1] {
-                4 if len >= 9 => cur = (x[5] == 3 && x[6] == 1 && matches!(x[7], 1 | 2)).then_some((x[2], x[7] == 2)),
-                5 if len >= 7 && x[2] & 0x80 != 0 && x[3] & 3 == 3 => {
-                    if let Some((intf, mouse)) = cur.take() {
-                        let mps = (u16::from_le_bytes([x[4], x[5]]) & 0x7FF).clamp(1, 64) as u32;
-                        ifs.push((intf, mouse, x[2], mps, x[6]));
-                    }
-                }
-                _ => {}
-            }
-            i += len;
-        }
-        (!ifs.is_empty()).then_some((config, ifs))
+        let ifs = boot_ifs(c);
+        (!ifs.is_empty()).then_some((c[5], ifs))
     })();
     let Some((config, ifs)) = found else {
         hc.disable(d);
@@ -176,9 +186,25 @@ pub fn init() -> usize {
         false
     });
     if !hosts.is_empty() {
-        unsafe { STATE = Some(State { hosts, q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8] }) };
+        unsafe { STATE = Some(State::new(hosts)) };
     }
     n
+}
+
+/// Rapporto boot da un altro driver (tastiera e trackpad del T2, `bce.rs`). Crea lo stato se
+/// non c'erano dispositivi xHCI.
+pub fn feed(mouse: bool, r: &[u8]) {
+    // SAFETY: solo il core 0 legge l'ingresso.
+    let s = unsafe { (*core::ptr::addr_of_mut!(STATE)).get_or_insert_with(|| State::new(Vec::new())) };
+    match (mouse, r.len()) {
+        (_, 0..=2) => {}
+        (true, _) => s.mouse(r),
+        (false, n) => {
+            let mut k = [0u8; 8];
+            k[..n.min(8)].copy_from_slice(&r[..n.min(8)]);
+            s.keyboard(k);
+        }
+    }
 }
 
 /// Il decodificatore della scrivania vuole pacchetti mouse da 4 byte.
@@ -190,11 +216,13 @@ pub fn set_wheel(on: bool) {
 
 /// Prossimo byte PS/2 dai dispositivi USB: `(byte, mouse)`.
 pub fn byte() -> Option<(u8, bool)> {
-    let s = state()?;
-    if s.q.is_empty() {
-        poll(s);
+    if state().is_none_or(|s| s.q.is_empty()) {
+        crate::bce::poll();
+        if let Some(s) = state() {
+            poll(s);
+        }
     }
-    s.q.pop_front()
+    state()?.q.pop_front()
 }
 
 fn poll(s: &mut State) {
