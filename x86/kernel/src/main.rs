@@ -132,6 +132,7 @@ pub extern "C" fn kmain() -> ! {
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: (mem::usable() >> 10) as u32, vram_kb };
     console::puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     console::puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
+    sched_bench(cores);
     console::puts(match user::selftest(total) {
         Some(true) => "[ok] app in ring 3: quote dal monolite, kernel non raggiungibile, guasti isolati\n",
         Some(false) => "[ERRORE] app in ring 3\n",
@@ -533,6 +534,32 @@ fn content_only(shell: &haiku_gui::Shell, before: u64, dmg: &mut haiku_gui::dama
         Some(w) if !shell.desk && haiku_gui::damage::layout_sig(shell) == before => dmg.window(w.app, w.frame),
         _ => *dirty = true,
     }
+}
+
+/// Monolite → scheduler → core: un'app pesante chiede 4 thread, il registro ne concede quanti ne
+/// entrano, lo scheduler li prende dal dominio pesante e divide il lavoro. Misura contro 1 core.
+fn sched_bench(cores: u32) {
+    use haiku_mk::ledger::{Ledger, Quota, Res};
+    use haiku_sched::{cores::{mix_work, pick}, governor::HEAVY};
+    const N: usize = 16_000_000;
+    let mut l: Ledger<2> = Ledger::new(Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 1024, vram_kb: 0 }, 10, Res::default());
+    let _ = l.admit(1, Res { cpu_threads: 1, ..Res::default() });
+    let grant = l.request(1, Res { cpu_threads: 4, ..Res::default() }).map_or(1, |g| g.cpu_threads as usize);
+    let mask = pick(&HEAVY, cores as usize, grant);
+    let t0 = timer::now_us();
+    let one = mix_work(N);
+    let t1 = timer::now_us();
+    let many = smp::run(mask, mix_work, N);
+    let t2 = timer::now_us();
+    console::puts(if one == many { "[ok] scheduler: " } else { "[ERRORE] scheduler: " });
+    console::put_dec(mask.count_ones());
+    console::puts(" core pesanti (quota ");
+    console::put_dec(grant as u32);
+    console::puts("), ");
+    console::put_dec(((t2 - t1) / 1000) as u32);
+    console::puts(" ms contro ");
+    console::put_dec(((t1 - t0) / 1000) as u32);
+    console::puts(" ms su 1 core\n");
 }
 
 fn halt() -> ! {

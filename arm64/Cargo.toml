@@ -8,6 +8,7 @@ edition = "2021"
 [dependencies]
 haiku-profile = { path = "../profile" }
 haiku-mk = { path = "../mk" }
+haiku-sched = { path = "../sched" }
 
 [features]
 # Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.

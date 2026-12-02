@@ -14,7 +14,7 @@
 | Canale `mk` (code, campanello, guasti, watchdog) | sì | sì | polling, non interrupt |
 | **Registro quote del monolite** (`mk/src/ledger.rs`) | sì, prova all'avvio | sì, prova all'avvio | nuovo, PR #475 e seguente |
 | Scheduler a quote (`sched/`) collegato al kernel | **no** | **no** | crate solo host |
-| Più core (SMP) | sì, INIT-SIPI (`smp.rs`), 4 core in QEMU | sì, PSCI (`smp.rs`), 4 core in QEMU | i core secondari sono contati e fermi: manca lo scheduler che li usa |
+| Più core (SMP) | sì, INIT-SIPI (`smp.rs`), 4 core in QEMU | sì, PSCI (`smp.rs`), 4 core in QEMU | i core secondari eseguono lavoro (`sched/src/cores.rs`) |
 | App in ring 3 / EL0 | **no** | **no** | le quote oggi sono contabilità, non isolamento |
 | RAM vera letta all'avvio | sì (E820) | **no** (128 MB fissi) | ARM64: leggere il DTB |
 | VRAM vera | solo framebuffer | 0 | misura da fare |
@@ -55,7 +55,14 @@ Primo byte = tag, poi campi little-endian, al massimo 17 byte su 64.
 
 ## 4. Cosa manca, in ordine
 
-1. ~~SMP~~ fatto (x86-64 e ARM64). Ora: **scheduler sui core secondari**, così "4 core a un'app" diventa tempo di CPU dedicato.
+1. ~~SMP e lavoro sui core~~ fatto. Catena: l'app chiede 4 thread → il registro ne concede 3 (riserva 10%) → lo scheduler prende i core del dominio pesante (2 e 3, `governor::HEAVY`) → il lavoro si divide. Misura in QEMU (4 CPU, TCG, prova `mix_work` da 16 milioni):
+
+   | Kernel | 1 core | 2 core pesanti |
+   |---|---|---|
+   | x86-64 | 34 ms | 20 ms |
+   | ARM64 | 293 ms | 127 ms |
+
+   Su ARM64 il guadagno sopra 2× viene probabilmente dalla prima traduzione del codice in QEMU: **da verificare** su hardware vero. Manca: dividere i thread di un'app in ring 3 sui core (oggi il lavoro è una funzione del kernel), clock per dominio sull'hardware.
 2. **Collegare `sched/`** al timer APIC / generico: i thread concessi diventano tempo di CPU vero.
 3. **Ring 3 / EL0** per una app di prova (lavoro del thread sandbox): le quote diventano limiti veri.
 4. **RAM dal DTB** su ARM64; **VRAM vera** da virtio-gpu.

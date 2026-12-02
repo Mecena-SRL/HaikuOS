@@ -1,8 +1,10 @@
 //! Core secondari (SMP): INIT-SIPI-SIPI a tutti, trampolino a 0x6000, poi modo a 64 bit con le
-//! stesse tabelle di pagina del core di avvio. I core si contano e restano fermi (`cli; hlt`):
-//! il monolite li conta nel registro quote; lo scheduler che li usa è il passo successivo.
+//! stesse tabelle di pagina del core di avvio. Ogni core dorme con `hlt` e si sveglia con un IPI
+//! (`wake`) per eseguire il lavoro della sua casella in `POOL` (haiku_sched::cores).
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU32, Ordering};
+
+use haiku_sched::cores::{Cores, Job};
 
 const BASE: usize = 0x6000; // vettore SIPI 0x06; pagina libera (mem.rs: tabelle 0x1000..0x5000)
 const MAX_AP: usize = 15;
@@ -19,6 +21,10 @@ static mut AP_EFER: u32 = 0;
 #[no_mangle]
 static AP_TICKET: AtomicU32 = AtomicU32::new(0);
 static READY: AtomicU32 = AtomicU32::new(0);
+/// Una casella di lavoro per core (indice logico: 0 = core di avvio).
+pub static POOL: Cores<{ MAX_AP + 1 }> = Cores::new();
+const WAKE_VEC: usize = 48;
+static mut APIC: u64 = 0;
 #[repr(align(16))]
 struct Stacks([[u8; STACK]; MAX_AP]);
 #[no_mangle]
@@ -84,19 +90,70 @@ global_asm!(
     stack = const STACK,
 );
 
+global_asm!(
+    // IPI di risveglio: solo EOI (APIC locale di questo core, stesso indirizzo MMIO).
+    ".global ap_wake_isr",
+    "ap_wake_isr:",
+    "push rax",
+    "mov rax, [rip + APIC_EOI_ADDR]",
+    "mov dword ptr [rax], 0",
+    "pop rax",
+    "iretq",
+);
+
 extern "C" {
+    fn ap_wake_isr();
     static ap_tramp_start: u8;
     static ap_tramp_end: u8;
 }
 
 #[no_mangle]
-extern "C" fn ap_main(_id: u32) -> ! {
+extern "C" fn ap_main(id: u32) -> ! {
     crate::idt::load_idt();
+    let me = id as usize + 1;
+    // SAFETY: APIC locale di questo core (stessa base); SVR: abilitato, vettore spurio 47.
+    unsafe { ((APIC + 0xF0) as *mut u32).write_volatile(0x100 | 47) };
     READY.fetch_add(1, Ordering::SeqCst);
     loop {
-        // SAFETY: core fermo senza interrupt; solo INIT/NMI lo svegliano.
-        unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
+        // cli → controllo → sti; hlt: l'IPI arrivato dopo il controllo sveglia comunque `hlt`.
+        unsafe { asm!("cli", options(nomem, nostack)) };
+        if POOL.poll(me) {
+            continue;
+        }
+        unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
     }
+}
+
+/// Sveglia tutti i core secondari (IPI fisso, tutti tranne sé).
+pub fn wake() {
+    // SAFETY: APIC attivo (start ha avuto successo se ci sono core secondari).
+    let apic = unsafe { APIC };
+    if apic != 0 {
+        icr(apic, 3 << 18 | 1 << 14 | WAKE_VEC as u32);
+    }
+}
+
+/// Divide `job` su `len` elementi tra i core di `mask` (bit = core logico). `arg` = inizio << 32 | n.
+/// Maschera vuota: tutto sul core di avvio. Restituisce la somma (wrapping) dei risultati.
+pub fn run(mask: u32, job: Job, len: usize) -> usize {
+    let n = mask.count_ones() as usize;
+    if n == 0 {
+        return job(len);
+    }
+    let (part, mut at, mut k) = (len / n, 0, 0);
+    for c in (0..32).filter(|c| mask & (1 << c) != 0) {
+        k += 1;
+        let l = if k == n { len - at } else { part };
+        while !POOL.submit(c, job, at << 32 | l) {}
+        at += l;
+    }
+    wake();
+    (0..32).filter(|c| mask & (1 << c) != 0).fold(0usize, |acc, c| loop {
+        if let Some(v) = POOL.take(c) {
+            break acc.wrapping_add(v);
+        }
+        core::hint::spin_loop();
+    })
 }
 
 fn icr(apic: u64, lo: u32) {
@@ -120,6 +177,7 @@ pub fn start() -> u32 {
     if apic == 0 {
         return 1;
     }
+    crate::idt::set_irq(WAKE_VEC, ap_wake_isr as usize as u64);
     // SAFETY: pagina 0x6000 libera e mappata identica; registri letti dal core di avvio.
     unsafe {
         let (src, end) = (&ap_tramp_start as *const u8, &ap_tramp_end as *const u8);
@@ -134,6 +192,7 @@ pub fn start() -> u32 {
         AP_CR3 = cr3 as u32;
         AP_CR4 = cr4 as u32;
         AP_EFER = lo & !(1 << 10); // LMA è in sola lettura
+        APIC = apic;
     }
     // INIT a tutti tranne sé (shorthand 0b11), poi due SIPI (Intel MP spec).
     icr(apic, 0x000C_4500);
