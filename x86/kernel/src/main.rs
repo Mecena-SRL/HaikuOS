@@ -113,6 +113,7 @@ pub extern "C" fn kmain() -> ! {
     kprintln!("[ok] seriale COM1 e VGA attivi");
     // Driver hardware: pianificati e attivati con il contratto dei microkernel.
     let boot = drivers::boot();
+    console::puts(if haiku_mk::selftest::run().ok() { "[ok] canale mk: code condivise, guasti, watchdog\n" } else { "[ERRORE] canale mk\n" });
     // Dopo il TSC (calibrazione del timer APIC): da qui la CPU può riposare con `hlt`.
     if apic::init() {
         kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");
