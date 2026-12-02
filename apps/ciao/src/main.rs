@@ -29,8 +29,8 @@ struct Out {
     reply: [[u8; 16]; 3],
     work: u64,
 }
-#[link_section = ".data.app"]
-static mut OUT: Out = Out { px: [0; W * H], reply: [[0; 16]; 3], work: 1 };
+#[link_section = ".bss.app"]
+static mut OUT: Out = Out { px: [0; W * H], reply: [[0; 16]; 3], work: 0 };
 
 fn call(msg: &[u8; 12], reply: &mut [u8; 16]) -> u64 {
     let (m, r, out) = (msg.as_ptr(), reply.as_mut_ptr(), SYS_MSG);

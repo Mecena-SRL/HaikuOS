@@ -458,7 +458,7 @@ pub fn selftest(total: Res) -> (bool, usize, u32) {
     let idle = || with_mono(|m| m.idle());
     let ok_good = run(good) == Some(EXITED) && userland::good_reply(&mut space(userland::APP)) && idle();
     let ok_peek = run(peek) == Some(1 + 0x24) && idle(); // abort dati da EL0
-    let ok_priv = run(privileged) == Some(1 + 0x00) && idle(); // istruzione non permessa
+    let ok_priv = run(privileged) == Some(1) && idle(); // EC 0: istruzione non permessa
     let ok_bad = run(bad) == Some(EXITED) && userland::data_u64(&mut space(userland::APP), 0x20) == userland::EFAULT;
     let par = parallel(total.cpu_threads as usize);
     let (n, mask) = par.unwrap_or((0, 0));

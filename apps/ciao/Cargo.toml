@@ -11,3 +11,4 @@ publish = false
 [profile.release]
 panic = "abort"
 opt-level = "s"
+strip = true
