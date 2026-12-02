@@ -237,6 +237,8 @@ pub struct Desk {
     walls_made: u32,
     scene: Vec<u32>,
     scene_ok: bool,
+    /// Zona da ridisegnare (pixel del dispositivo) con la scena ancora valida altrove.
+    dirty: Rect,
     cursor_drawn: Rect,
     pub cursor: Cursor,
     reqs: Vec<Req>,
@@ -363,6 +365,7 @@ impl Desk {
             walls_made: 0,
             scene: Vec::new(),
             scene_ok: false,
+            dirty: Rect::new(0, 0, 0, 0),
             cursor_drawn: Rect::default(),
             cursor: Cursor::Arrow,
             reqs: Vec::new(),
@@ -377,8 +380,11 @@ impl Desk {
         if hour_changed {
             self.restyle();
         }
-        if min_changed || matches!(self.cfg.clock, Clock::Seconds) {
+        if min_changed {
             self.scene_ok = false;
+        } else if matches!(self.cfg.clock, Clock::Seconds) {
+            // Solo i secondi: si ridisegna la barra, non lo schermo intero.
+            self.damage(Rect::new(0, 0, self.w, self.th.bar_h));
         }
     }
 
@@ -939,7 +945,7 @@ impl Desk {
         if busy || any {
             self.scene_ok = false;
         }
-        !self.scene_ok || self.rec.is_some()
+        !self.scene_ok || !self.dirty.is_empty() || self.rec.is_some()
     }
 
     // ---------------------------------------------------------------- dock
@@ -1558,7 +1564,14 @@ impl Desk {
     }
 
     fn drag_to(&mut self, x: i32, y: i32) {
-        self.scene_ok = false;
+        // Spostare una finestra ridisegna solo la zona vecchia e nuova (con l'ombra), non lo schermo.
+        let moving = match self.drag {
+            Drag::Move { id, .. } => self.index(id).filter(|&i| self.wins[i].saved.is_none()).map(|i| (i, self.wins[i].frame, self.snap_preview)),
+            _ => None,
+        };
+        if moving.is_none() {
+            self.scene_ok = false;
+        }
         match self.drag {
             Drag::Move { id, dx, dy } => {
                 if let Some(i) = self.index(id) {
@@ -1651,6 +1664,14 @@ impl Desk {
                 }
             }
             _ => {}
+        }
+        if let Some((i, old, snap)) = moving {
+            if self.snap_preview != snap {
+                self.scene_ok = false;
+            } else if let Some(w) = self.wins.get(i) {
+                let f = w.frame;
+                self.damage(old.union(&f).inset(-48));
+            }
         }
     }
 
@@ -3247,12 +3268,18 @@ impl Desk {
 
     /// Disegna la scena (senza puntatore) in `buf` (dispositivo `dw`×`dh`, passo `stride`).
     pub fn draw_scene(&mut self, buf: &mut [u32], stride: usize) {
+        self.draw_scene_in(buf, stride, Rect::new(0, 0, self.dw, self.dh));
+    }
+
+    /// Ridisegna la scena solo dentro `clip` (pixel del dispositivo).
+    fn draw_scene_in(&mut self, buf: &mut [u32], stride: usize, clip: Rect) {
         // Sfondo: copia diretta riga per riga.
         {
-            let (dw, dh) = (self.dw as usize, self.dh as usize);
+            let dw = self.dw as usize;
+            let (x0, x1) = (clip.x as usize, clip.r() as usize);
             let wall = self.wallpaper();
-            for y in 0..dh {
-                buf[y * stride..y * stride + dw].copy_from_slice(&wall.px[y * dw..y * dw + dw]);
+            for y in clip.y as usize..clip.b() as usize {
+                buf[y * stride + x0..y * stride + x1].copy_from_slice(&wall.px[y * dw + x0..y * dw + x1]);
             }
         }
         let scale = self.scale;
@@ -3260,6 +3287,7 @@ impl Desk {
         let mut fonts = core::mem::take(&mut self.fonts);
         {
             let mut p = Painter::new(buf, dw, dh, stride, scale, Some(&mut fonts));
+            p.set_clip_dev(clip);
             self.paint(&mut p);
         }
         self.fonts = fonts;
@@ -4656,6 +4684,29 @@ impl Desk {
         Rect::new(x - r, y - r, 2 * r + 4, 2 * r + 4).intersect(&Rect::new(0, 0, self.dw, self.dh))
     }
 
+    /// Segna da ridisegnare la zona `r` (punti logici). Le parti con vetro smerigliato (barra, dock)
+    /// si ridisegnano intere: il loro sfocato legge i pixel intorno.
+    fn damage(&mut self, r: Rect) {
+        if !self.scene_ok {
+            return;
+        }
+        // Anche le finestre toccate (alcune hanno barre laterali smerigliate) si ridisegnano intere.
+        let mut r = r;
+        let bar = Rect::new(0, 0, self.w, self.th.bar_h);
+        let dock = self.dock_layout().1.inset(-24);
+        for _ in 0..3 {
+            let wins = self.wins.iter().filter(|w| w.space == self.space && !w.min).map(|w| w.frame.inset(-48));
+            for z in [bar, dock].into_iter().chain(wins) {
+                if !r.intersect(&z).is_empty() {
+                    r = r.union(&z);
+                }
+            }
+        }
+        let s = self.scale;
+        let d = Rect::new((r.x * s) >> 8, (r.y * s) >> 8, ((r.r() * s) >> 8) - ((r.x * s) >> 8) + 1, ((r.b() * s) >> 8) - ((r.y * s) >> 8) + 1);
+        self.dirty = self.dirty.union(&d.intersect(&Rect::new(0, 0, self.dw, self.dh)));
+    }
+
     /// Fotogramma completo in `out`: ridisegna la scena solo se è cambiata, poi il puntatore.
     /// Ritorna la zona modificata (pixel del dispositivo) da copiare sullo schermo.
     pub fn frame(&mut self, out: &mut [u32], stride: usize) -> Rect {
@@ -4666,7 +4717,25 @@ impl Desk {
         }
         let dw = self.dw as usize;
         let damage;
-        if !self.scene_ok {
+        if self.scene_ok && !self.dirty.is_empty() {
+            let d = core::mem::replace(&mut self.dirty, Rect::new(0, 0, 0, 0));
+            let mut scene = core::mem::take(&mut self.scene);
+            self.draw_scene_in(&mut scene, dw, d);
+            self.scene = scene;
+            for y in d.y as usize..d.b() as usize {
+                let (a, o) = (y * dw + d.x as usize, y * stride + d.x as usize);
+                out[o..o + d.w as usize].copy_from_slice(&self.scene[a..a + d.w as usize]);
+            }
+            // Il puntatore vecchio fuori dalla zona torna com'era.
+            let r = self.cursor_drawn;
+            for y in r.y..r.b() {
+                let (a, b) = (y as usize * dw + r.x as usize, y as usize * dw + r.r() as usize);
+                let o = y as usize * stride + r.x as usize;
+                out[o..o + (b - a)].copy_from_slice(&self.scene[a..b]);
+            }
+            damage = d.union(&r);
+        } else if !self.scene_ok {
+            self.dirty = Rect::new(0, 0, 0, 0);
             let mut scene = core::mem::take(&mut self.scene);
             self.draw_scene(&mut scene, dw);
             self.scene = scene;
