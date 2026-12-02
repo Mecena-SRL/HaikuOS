@@ -18,3 +18,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-hsgrra: `desk/src/art_gpu.rs` (sfondo nella lingua GPU), `Desk::set_wall_gen`, `art::wall_setup`; `hgpu` con divisione, confronti con segno, `mark`/`release`; `vgpu::wallpaper` e `wallpaper_selftest`.
 - Ramo claude/project-thread-g3vpjs: `desk/src/keyboard.rs` (tastiera virtuale, 3 forme), `desk/examples/keyboard.rs`, `docs/tastiere.md`, `docs/revisione-telefono.md`.
 - Ramo claude/project-thread-hsgrra: `desk/src/rcache.rs` (cache dei disegni su disco, RLE), `Desk::cache_save`/`cache_load`, `Thumbs::export`/`import`, `desk/build.rs` (ART_HASH); kernel `desk.rs` (cache su Kintsugi, giro delle app F12), `mem::heap_used`; `x86/scripts/test-cache-psp.sh`, `docs/render-cache.md`.
+- Ramo claude/project-thread-h2s1ai: `mk/src/sandbox.rs` (sandbox app, quote dinamiche, revoca permessi), `caps` nel workspace con `Caps::without`, `docs/app-sandbox.md`.
