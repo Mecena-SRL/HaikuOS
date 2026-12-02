@@ -385,7 +385,9 @@ fn net_loop(_: usize) -> usize {
 /// Se tutte le schede svegliano il core da sole, basta un colpo ogni 10 ms per i tempi dei protocolli.
 pub fn kick_core() {
     let nc = NET_CORE.load(Ordering::Relaxed);
-    if nc != 0 && (!ALL_IRQ.load(Ordering::Relaxed) || crate::apic::ticks() % 10 == 0) {
+    static TICK: AtomicU32 = AtomicU32::new(0);
+    let t = TICK.fetch_add(1, Ordering::Relaxed);
+    if nc != 0 && (!ALL_IRQ.load(Ordering::Relaxed) || t % 10 == 0) {
         crate::smp::wake_one(nc - 1);
     }
 }
