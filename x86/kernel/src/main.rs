@@ -40,6 +40,7 @@ mod rng;
 mod vpn;
 mod usbnet;
 mod usbhid;
+mod bce;
 mod xhci;
 mod tlsio;
 mod netio;
