@@ -65,13 +65,13 @@ fn handshake_completo_e_chiave_di_gruppo() {
     // L'AP calcola la stessa PTK dallo SNonce e verifica il messaggio 2.
     let snonce = Key2(&out[..r]).snonce();
     let p = wpa::ptk(&pm, AA, SPA, &anonce, &snonce);
-    assert_eq!(ap::verify(&out[..r], &p.kck), Some([0x5a; 32]));
+    assert_eq!(ap::verify(&out[..r], &p), Some([0x5a; 32]));
     let n = ap::msg3(&mut m, 2, &anonce, &p, &gtk);
     match s.receive(&m[..n], &mut out).unwrap() {
-        Install::Keys { reply, tk, gtk: g } => {
+        Install::Keys { reply, tk, gtk: g, .. } => {
             assert_eq!(tk, p.tk);
             assert_eq!(g, gtk);
-            assert!(ap::verify(&out[..reply], &p.kck).is_some());
+            assert!(ap::verify(&out[..reply], &p).is_some());
         }
         x => panic!("{x:?}"),
     }
