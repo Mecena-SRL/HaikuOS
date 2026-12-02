@@ -49,6 +49,14 @@ fn main() {
         d.pointer(lw / 2, lh - 40);
         shot(&mut d, &dir, "desk_desktop");
     }
+    if want("dizionario") {
+        let mut d = new(10);
+        let id = d.open(AppKind::Dictionary, None);
+        let a = d.app_of(id).unwrap();
+        let dict = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::dict::Dict) };
+        dict.query = "ca".into();
+        shot(&mut d, &dir, "dizionario");
+    }
     if want("files") {
         for (v, name) in [(View::Icons, "icone"), (View::List, "elenco"), (View::Columns, "colonne"), (View::Gallery, "galleria")] {
             let mut d = new(10);
