@@ -162,7 +162,7 @@ fn abs_max(base: u64, axis: u8) -> u32 {
 
 impl VInput {
     /// Legge gli eventi completati, li decodifica e stampa i contatti di tocco. Ritorna quanti eventi.
-    pub fn poll(&mut self) -> usize {
+    pub fn poll(&mut self, on: &mut dyn FnMut(&Contact)) -> usize {
         barrier();
         let mut n = 0;
         loop {
@@ -180,6 +180,7 @@ impl VInput {
                 let k = self.dec.sync(0, &mut out);
                 for c in &out[..k] {
                     report(c);
+                    on(c);
                 }
             } else {
                 self.dec.push(ev);
