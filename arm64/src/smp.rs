@@ -88,6 +88,8 @@ pub fn run(mask: u32, job: haiku_sched::cores::Job, len: usize) -> usize {
     }
     // SAFETY: barriera, poi evento a tutti i core.
     unsafe { asm!("dsb ish", "sev", options(nostack)) };
+    // Il core di avvio esegue da sé la sua parte (con 1 core il dominio pesante è il core 0).
+    POOL.poll(0);
     (0..32).filter(|c| mask & (1 << c) != 0).fold(0usize, |acc, c| loop {
         if let Some(v) = POOL.take(c) {
             break acc.wrapping_add(v);

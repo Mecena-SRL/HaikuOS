@@ -43,13 +43,29 @@ pub enum Call {
     Idle,
     /// L'app termina: tutto torna al sistema.
     Exit,
+    /// Disegna un rettangolo sullo schermo. Richiede `DISPLAY`.
+    Draw { x: u16, y: u16, w: u16, h: u16 },
+    /// Legge `len` byte dal file `file`. Richiede `FS_READ`.
+    Read { file: u32, len: u16 },
+    /// Invia `len` byte di rete. Richiede `NET`. Il contenuto passa dal buffer del canale (da fare).
+    Send { len: u16 },
+    /// Suona per `ms` millisecondi. Richiede `AUDIO`.
+    Play { ms: u32 },
 }
+
+/// Limiti fissi delle chiamate di contenuto. Il monolite li ricontrolla sempre.
+pub const MAX_READ: u16 = 4096;
+pub const MAX_SEND: u16 = 1500;
+pub const MAX_PLAY_MS: u32 = 60_000;
+pub const MAX_DRAW: u16 = 4096;
 
 /// Risposte monolite → app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
     /// Quota ora in vigore (può essere minore di quanto chiesto).
     Granted(Res),
+    /// Chiamata di contenuto accettata (il dato, se c'è, arriva dal buffer del canale).
+    Ok,
     Denied(Deny),
 }
 
@@ -61,6 +77,8 @@ pub enum Deny {
     BadCall,
     /// Il registro ha rifiutato (es. nemmeno il minimo è disponibile).
     Quota,
+    /// L'app non ha il permesso richiesto (es. `DISPLAY` per disegnare).
+    NoPerm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +132,26 @@ impl Call {
             }
             Call::Idle => b[0] = 2,
             Call::Exit => b[0] = 3,
+            Call::Draw { x, y, w, h } => {
+                b[0] = 4;
+                b[1..3].copy_from_slice(&x.to_le_bytes());
+                b[3..5].copy_from_slice(&y.to_le_bytes());
+                b[5..7].copy_from_slice(&w.to_le_bytes());
+                b[7..9].copy_from_slice(&h.to_le_bytes());
+            }
+            Call::Read { file, len } => {
+                b[0] = 5;
+                b[1..5].copy_from_slice(&file.to_le_bytes());
+                b[5..7].copy_from_slice(&len.to_le_bytes());
+            }
+            Call::Send { len } => {
+                b[0] = 6;
+                b[1..3].copy_from_slice(&len.to_le_bytes());
+            }
+            Call::Play { ms } => {
+                b[0] = 7;
+                b[1..5].copy_from_slice(&ms.to_le_bytes());
+            }
         }
         b
     }
@@ -123,6 +161,18 @@ impl Call {
             (CALL_BYTES, 1) => Some(Call::Want(get_res(b))),
             (CALL_BYTES, 2) => Some(Call::Idle),
             (CALL_BYTES, 3) => Some(Call::Exit),
+            (CALL_BYTES, 4) => Some(Call::Draw {
+                x: u16::from_le_bytes([b[1], b[2]]),
+                y: u16::from_le_bytes([b[3], b[4]]),
+                w: u16::from_le_bytes([b[5], b[6]]),
+                h: u16::from_le_bytes([b[7], b[8]]),
+            }),
+            (CALL_BYTES, 5) => Some(Call::Read {
+                file: u32::from_le_bytes([b[1], b[2], b[3], b[4]]),
+                len: u16::from_le_bytes([b[5], b[6]]),
+            }),
+            (CALL_BYTES, 6) => Some(Call::Send { len: u16::from_le_bytes([b[1], b[2]]) }),
+            (CALL_BYTES, 7) => Some(Call::Play { ms: u32::from_le_bytes([b[1], b[2], b[3], b[4]]) }),
             _ => None,
         }
     }
@@ -136,6 +186,7 @@ impl Reply {
                 b[0] = 0x81;
                 put_res(&mut b, r);
             }
+            Reply::Ok => b[0] = 0x83,
             Reply::Denied(d) => {
                 b[0] = 0x82;
                 b[1] = d as u8;
@@ -153,8 +204,28 @@ impl Reply {
             (0x82, 0) => Some(Reply::Denied(Deny::UnknownApp)),
             (0x82, 1) => Some(Reply::Denied(Deny::BadCall)),
             (0x82, 2) => Some(Reply::Denied(Deny::Quota)),
+            (0x82, 3) => Some(Reply::Denied(Deny::NoPerm)),
+            (0x83, _) => Some(Reply::Ok),
             _ => None,
         }
+    }
+}
+
+/// Chiamate di contenuto: prima il permesso, poi i limiti fissi. Non tocca il registro.
+fn content(caps: Caps, c: Call) -> Reply {
+    let (need, ok) = match c {
+        Call::Draw { w, h, .. } => (Caps::DISPLAY, w >= 1 && h >= 1 && w <= MAX_DRAW && h <= MAX_DRAW),
+        Call::Read { len, .. } => (Caps::FS_READ, len >= 1 && len <= MAX_READ),
+        Call::Send { len } => (Caps::NET, len >= 1 && len <= MAX_SEND),
+        Call::Play { ms } => (Caps::AUDIO, ms >= 1 && ms <= MAX_PLAY_MS),
+        _ => return Reply::Denied(Deny::BadCall),
+    };
+    if !caps.has(need) {
+        Reply::Denied(Deny::NoPerm)
+    } else if !ok {
+        Reply::Denied(Deny::BadCall)
+    } else {
+        Reply::Ok
     }
 }
 
@@ -221,6 +292,9 @@ impl<const N: usize> Sandboxes<N> {
                 q.release(app);
                 self.slots[app as usize] = None;
                 return Reply::Granted(Res::default());
+            }
+            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } => {
+                return content(s.caps, call);
             }
         };
         match r {
