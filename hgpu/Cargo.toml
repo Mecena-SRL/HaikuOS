@@ -1,0 +1,11 @@
+[package]
+name = "haiku-gpu"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "API GPU di HaikuOS: lingua dei programmi dentro Rust, interprete CPU, traduttore TGSI (virgl). no_std, senza heap."
+
+# Crate puro, come `virtio/` e `fusion/`: workspace proprio, test sull'host con `cargo test`.
+[workspace]
+
+[dependencies]

@@ -1,0 +1,51 @@
+[workspace]
+
+[package]
+name = "haiku-kernel"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+haiku-gui = { path = "../../gui", features = ["wide-font"] }
+haiku-office = { path = "../../office" }
+haiku-memcore = { path = "../../memcore" }
+haiku-vram = { path = "../../vram" }
+haiku-mk = { path = "../../mk" }
+haiku-virtio = { path = "../../virtio" }
+haiku-net = { path = "../../net" }
+haiku-updfetch = { path = "../../updfetch" }
+web = { path = "../../web" }
+haiku-fusion = { path = "../../fusion" }
+haiku-gpu = { path = "../../hgpu" }
+wilkanoid = { path = "../../games/wilkanoid" }
+chess = { path = "../../games/chess", default-features = false }
+napoletane = { path = "../../games/napoletane" }
+haiku-studio = { path = "../../studio", default-features = false }
+haiku-engine = { path = "../../engine" }
+haiku-ps2 = { path = "../../ps2" }
+haiku-desk = { path = "../../desk" }
+kintsugi = { path = "../../kintsugi" }
+sysapps = { path = "../../sysapps" }
+haiku-profile = { path = "../../profile" }
+haiku-blk = { path = "../../blk" }
+haiku-disks = { path = "../../apps/disks" }
+
+[features]
+# Prova di rete in QEMU: scarica manifest e immagine da http://10.0.2.2:8080 al boot.
+net-test = []
+# Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.
+prova-eccezione = []
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+
+# Lo studio è grande: ottimizzato per dimensione (il kernel deve stare sotto i 3 MB).
+[profile.release.package.haiku-studio]
+opt-level = "z"

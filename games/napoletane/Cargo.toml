@@ -1,0 +1,18 @@
+[package]
+name = "napoletane"
+version = "0.2.0"
+edition = "2021"
+description = "Giochi di carte napoletane: Scopa, Scopone, Briscola, Asso piglia tutto"
+
+[dependencies]
+# Solo per la vista grafica (`view`): il motore regole non dipende da nulla.
+haiku-gui = { path = "../../gui", features = ["wide-font"], optional = true }
+
+[features]
+default = ["view"]
+view = ["dep:haiku-gui"]
+
+[workspace]
+
+[profile.release]
+opt-level = 3

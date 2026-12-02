@@ -1,0 +1,72 @@
+# Grafo del progetto (Graphify)
+
+Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
+
+## Moduli
+
+| Modulo | Tipo | Dipende da | Ruolo |
+|---|---|---|---|
+| `kernel/` | OS, x86 32 bit | - | kernel Multiboot2, primo avvio su COM1 |
+| `caps/` | host, no_std | - | promesse per processo a bit, solo restringibili (kernel-study riga 15), test inline |
+| `sched/` | host, no_std | - | quote fisse per CPU, round robin, interi (kernel-study riga 16), test inline |
+| `setup/` | OS, `no_std` | - | logica primo avvio |
+| `sysapps/` | OS, `no_std` | - | browser ed editor di script |
+| `sim/` | host | - | simulatore monolite, agente, filtro messaggi |
+| `sim/src/simcard.rs` | host, no_std | `mk` | SIM (UICC): APDU ISO 7816, lettura file, PIN, ICCID/IMSI, test in `sim/tests/telefono.rs`, `docs/telefono-radio-sim.md` |
+| `sim/src/radio.rs` | host, no_std | `mk` | Radio telefono: macchina a stati di attach dietro `Baseband` (modem filtrato, nessun AT), test in `sim/tests/telefono.rs` |
+| `sim/src/call_audio.rs` | host, no_std | `audio` | Audio chiamata: voce su canale proprio, musica a zero in chiamata, test in `sim/tests/telefono_audio.rs` |
+| `sim/src/display.rs` | host, no_std | `mk` | Schermo telefono: profilo 480x800, memoria framebuffer, rotazione, bersagli touch (48 px, da verificare), test in `sim/tests/telefono_schermo.rs` |
+| `sim/src/touch.rs` | host, no_std | - | Tocco telefono: contatti grezzi in tocco, pressione lunga, scorrimento; soglie da verificare, test in `sim/tests/telefono_tocco.rs` |
+| `sim/src/phone_power.rs` | host, no_std | - | Alimentazione telefono: schermo spento, sospensione, sveglia, blocco per chiamata; tempi da verificare, test in `sim/tests/telefono_alimentazione.rs` |
+| `sim/src/display.rs` (tablet) | host, no_std | `mk` | Profilo tablet 1280x800 orizzontale, stesse regole del telefono; test in `sim/tests/tablet_schermo.rs` |
+| `sim/src/multitouch.rs` | host, no_std | - | Multi-tocco fino a 10 dita: pizzico, rotazione, scorrimento a più dita, tocco e pressione lunga; atan e radice approssimate; test in `sim/tests/multitocco.rs` |
+| `ps2/` | `no_std` lib, test host | - | decoder PS/2 puro, `ByteSource` + `pump`, replay host |
+| `trace/` | `no_std` lib | - | buffer circolare fisso per tracce |
+| `discovery/` | `no_std` lib | - | FDT compatible e RSDP ACPI, senza I/O |
+| `gba/` | OS, Game Boy Advance | - | ROM GBA |
+| `games/kart/` | `no_std` lib + host | - | kart 3D: fisica, giri, IA, render a prospettiva (`render.rs`), `docs/kart-3d.md` |
+| `x86/` | OS, x86-64 | - | loader Multiboot2 (CPUID, framebuffer 15/16/24/32 bit), kernel `no_std`, test QEMU |
+| `arm64/uefi/` | OS, ARM64 UEFI | - | app UEFI (`BOOTAA64.EFI`), GOP, stampa su ConOut, test QEMU_EFI + ramfb |
+| `arm64/` | OS, ARM64 | - | kernel `no_std` su QEMU virt: EL1, seriale PL011, timer generico (polling), MMU identità (2 GB, blocchi da 1 GB) |
+| `gui/` | host | - | desktop e window manager |
+| `memcore/` | host, no_std | - | buddy su bitmap, pool a slot fissi, W^X (kernel-study righe 12-14), test inline |
+| `office/src/ods.rs` | host, no_std | formats | ODS in sola lettura, test inline |
+| `sim/` (formati) | - | - | rimossi: duplicavano `office/` |
+| `office/src/snappy.rs` | host, no_std | - | Snappy a blocchi, test inline |
+| `office/src/pages.rs` | host, no_std | snappy, zip | testo Pages da IWA, **da verificare** |
+| `devtools/` | host, std | - | manifest, ordine di build, build runner, package manager, installazione da sorgente (`install.rs`), nucleo IDE, progetto, SHA-256, CLI `hdev` |
+| `packages/hermes/` | host, pacchetto | `devtools` | Hermes Agent pinnato (NousResearch/hermes-agent), venv in `<prefix>/lib/hermes` |
+| `shell/` | `no_std` lib | - | shell minima: comandi `help`, `version`, `echo`; `hdev`/`hermes` rispondono non disponibili. Test host. Il kernel la chiama dopo il primo avvio |
+| `elfload/` | `no_std` lib | - | caricatore ELF32 i386 (ET_EXEC): valida intestazione e PT_LOAD, copia in memoria. Test host. Il salto all'entry è nel kernel (da fare) |
+| `memiso/` | `no_std` lib | - | isolamento per programma (i686, 2 livelli): mappe utente per pagina, nessuna sovrapposizione, niente spazio kernel. Test host. Non ancora attivo (CR3) |
+| `tls/` | host, no_std | RustCrypto `hkdf`, `sha2` | TLS 1.3 passo 1: HKDF, HkdfLabel, Derive-Secret; test RFC 5869. Handshake e RFC 8448 da fare |
+| `tools/recompiler/` | host, std | serde_json | ricompilatore C -> Rust via LLM, verifica con `cargo test`; vedi `docs/recompiler.md` |
+| `games/napoletane/` | host, no_std | `haiku-gui` (feature `view`) | carte napoletane: Scopa, Scopone, Briscola, Asso piglia tutto; IA a livelli, gioco a turni, rete host/client, vista vettoriale. Vedi `docs/napoletane.md` |
+| `games/gwent/` | `no_std` core + host std | gui | Gwent a console: regole, mazzi, IA, render 1920×1080 e 800×480, test inline |
+| `studio/` | `no_std` + alloc, host std (CLI, MCP) | `haiku-engine` (raster), `haiku-gui` (vfont) | Haiku Studio: editor di giochi stile RPG Maker, formato `.hgame`, motore (eventi, battaglie turni/ATB/mostri, kart Mode 7, strategia iso), arte vettoriale con autotile, stili d'epoca, mascotte, synth chiptune, italiano naturale e procedure guidate, server MCP, giocatore automatico; demo in `games/` (faro, mostri, kart, citta). Vedi `docs/game-editor-architecture.md` |
+| `engine/src/raster.rs` | `no_std` | - | rasterizzatore vettoriale AA (spostato da `games/chess`, che lo riesporta) |
+| `x86/kernel/src/ac97.rs` | OS | PCI | Driver audio AC97: 48 kHz stereo, anello DMA senza interrupt |
+| `x86/kernel/src/studiomode.rs` | OS | `studio` | Haiku Studio a schermo intero (F6 o app della scrivania via `desk.rs`), 4 demo (Ctrl+O), salva su `kfs.rs` in `/documenti`, audio via `ac97.rs` (`x86/scripts/shots-studio.py`, `shots-desk-studio.py`) |
+
+## Stato
+
+- `x86/`: CPU (long mode, SSE2) e framebuffer generico (#204 unita). 16 bit non verificato in QEMU.
+- `arm64/`: avvio EL1, seriale PL011 (#205 unita). Timer generico (polling), MMU identità (#206 unita). GICv2 e interrupt UART per la tastiera (#207 unita). `arm64/uefi/`: app UEFI verificata in QEMU: questa PR. Timer con interrupt (PPI 30) (#209 unita). GOP (#210 unita). `arm64/uefi/src/gfx.rs`: formato pixel generico (RGB8, BGR8, maschere 16/24/32 bit), desktop con etichette (font da `gba/src/font.rs`, #212 unita). `input.rs`: tastiera UEFI, launcher (#213 unita). `calc.rs`: calcolatrice (#214 unita). `term.rs`: terminale a riga (#215 unita). `rtc.rs`: orologio PL031 (#216 unita). Temi e app SET (#217 unita). `docs.rs` e `editor.rs`: testi incorporati, editor; FILE, READ, DOC, EDIT, WEB: questa PR. `fs.rs`: file system UEFI (FAT sulla ESP), FILE/READ/EDIT con salvataggio: questa PR. `net.rs`: scheda di rete SNP del firmware (MAC, collegamento), WEB mostra lo stato: questa PR. `tcp.rs`: stack minimo ARP, IPv4, TCP client, HTTP/1.0 GET; WEB con `G`: questa PR. Non ancora: DNS, HTTPS, hardware reale.
+- `devtools/`: manifest, ordine di build, verifica SHA-256 (#158 unita).
+- Build runner: `build.rs` + `hdev` (#162 unita).
+- Package manager: `pm.rs` (indice, risoluzione, installazione atomica; questa PR).
+- IDE: nucleo `ide.rs` (buffer con annulla) e `project.rs` (file e load/save; questa PR). GUI da fare: la finestra la fornisce il desktop.
+
+## Suite office (`office/`, `no_std`, solo `core`)
+
+| Modulo | Dipende da | Ruolo |
+|---|---|---|
+| `text.rs` | - | testo a dimensione fissa, formato `.txt` |
+| `inflate.rs` | - | DEFLATE senza allocazioni |
+| `zip.rs` | `inflate` | ZIP in lettura (stored, DEFLATE) e scrittura (stored) |
+| `formats.rs` | `zip` | testo di docx e odt, scrittura docx e odt |
+| `pdf.rs` | `inflate` | PDF in sola lettura (font semplici e Identity-H) |
+| `sheet.rs` | `zip`, `formats` | fogli: CSV, xlsx, formule |
+| `slides.rs` | `zip`, `formats` | presentazioni: formato nativo, lettura e scrittura pptx |
+
+Stato: tappe 1-3 unite (#121, #171, #174). Scrittura pptx minima verificata con LibreOffice. Rinviato: `.pages`.

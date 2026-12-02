@@ -1,0 +1,10 @@
+[package]
+name = "haiku-kernel"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+haiku-setup = { path = "../setup" }
+haiku-shell = { path = "../shell" }
+haiku-memiso = { path = "../memiso" }
+haiku-elfload = { path = "../elfload" }

@@ -1,0 +1,16 @@
+[package]
+name = "haiku-disks"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Dischi: gestione di dischi, partizioni GPT, volumi e pool Kintsugi di HaikuOS (stile Utility Disco / GParted)"
+
+[dependencies]
+kintsugi = { path = "../../kintsugi" }
+haiku-gui = { path = "../../gui" }
+
+[dev-dependencies]
+haiku-alloc-sim = { path = "../../sim" }
+
+# Crate a sé, come apps/phone: non fa parte del workspace principale.
+[workspace]

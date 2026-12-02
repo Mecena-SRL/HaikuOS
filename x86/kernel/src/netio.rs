@@ -1,0 +1,100 @@
+//! Rete del kernel: client HTTP sopra i socket TCP di `haiku-net` (smoltcp) e download degli
+//! aggiornamenti (crate `haiku-updfetch`). Solo http: https richiede il client TLS nel kernel,
+//! non ancora collegato (vedi docs/rete-architettura.md).
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use haiku_net::{block, Handle, NetError};
+use haiku_updfetch::fetch;
+use web::http::{Client, Connector, HttpError, Stream};
+
+use crate::console::{put_dec, puts};
+use crate::nic;
+
+const TIMEOUT_MS: i64 = 15_000;
+
+fn err(e: NetError) -> HttpError {
+    HttpError::Transport(format!("{:?}", e))
+}
+
+fn clock() -> i64 {
+    nic::now_ms()
+}
+
+fn no_net() -> HttpError {
+    HttpError::Transport(String::from("rete non attiva"))
+}
+
+/// Un socket TCP dell'interfaccia predefinita come flusso per `web::http::Client`.
+struct KStream(Handle);
+
+impl Stream for KStream {
+    fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError> {
+        let h = self.0;
+        nic::with_default(|i| block::write_all(&mut i.link, h, data, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
+    }
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
+        let h = self.0;
+        nic::with_default(|i| block::read(&mut i.link, h, buf, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
+    }
+}
+
+impl Drop for KStream {
+    fn drop(&mut self) {
+        let h = self.0;
+        nic::with_default(|i| i.link.tcp_remove(h));
+    }
+}
+
+/// Apre connessioni TCP verso un IPv4 letterale (senza DNS). Porte del client a rotazione.
+struct KConnector {
+    next_port: u16,
+}
+
+impl Connector for KConnector {
+    fn connect(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
+        if tls {
+            return Err(HttpError::Certificate(String::from("TLS nel kernel non ancora collegato")));
+        }
+        let ip = parse_ip(host).ok_or_else(|| HttpError::Transport(String::from("serve un IPv4 letterale")))?;
+        self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
+        let local = self.next_port;
+        let h = nic::with_default(|i| -> Result<Handle, NetError> {
+            let h = i.link.tcp_connect(ip, port, local)?;
+            if let Err(e) = block::established(&mut i.link, h, &clock, TIMEOUT_MS) {
+                i.link.tcp_remove(h);
+                return Err(e);
+            }
+            Ok(h)
+        })
+        .ok_or_else(no_net)?
+        .map_err(err)?;
+        Ok(Box::new(KStream(h)))
+    }
+}
+
+fn parse_ip(s: &str) -> Option<[u8; 4]> {
+    let mut out = [0u8; 4];
+    let mut parts = s.split('.');
+    for b in out.iter_mut() {
+        *b = parts.next()?.parse().ok()?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+/// Prova di download: manifest e immagine da `base` (http), digest verificato.
+pub fn update_test(base: &str) {
+    let mut client = Client::new(KConnector { next_port: 49152 });
+    let m = format!("{base}/manifest.txt");
+    let i = format!("{base}/haiku.img");
+    match fetch(&mut client, &m, &i) {
+        Ok((man, img)) => {
+            puts("[ok] aggiornamento: build ");
+            put_dec(man.build);
+            puts(", ");
+            put_dec(img.len() as u32);
+            puts(" byte, SHA-256 verificato\n");
+        }
+        Err(e) => puts(&format!("[avviso] aggiornamento: {:?}\n", e)),
+    }
+}

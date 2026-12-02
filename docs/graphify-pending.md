@@ -1,0 +1,20 @@
+# Da aggiornare in Graphify
+
+Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò che va riportato quando è accessibile.
+
+- PR #222: `docs/hardware-compatibility.md` (piano per classe hardware).
+- PR #223: `x86/kernel/src/pci.rs` (enumerazione PCI bus 0).
+- Ramo corrente: `x86/kernel/src/ahci.rs` (rilevamento porte AHCI, solo lettura registri), `scripts/test-qemu.sh` (disco SATA di prova in QEMU).
+- Ramo corrente: `x86/kernel/src/fb.rs` (limite 4K, riempimento a span), `x86/scripts/grub.cfg` (ordine modi 4K, 1080p).
+- Ramo corrente: `gui/src/genicon.rs` (icone generative, cartella L0-L2, cache), `docs/vector-generative.md`, `gui/examples/gen_icon.rs`, `design/screens/gen_folder_*.png`.
+- Ramo corrente: `games/gwent/` (nuovo crate, regole Gwent, render, host).
+- Ramo corrente: `appeditor/` (nuovo crate, modello app/tabelle/viste, formato `.happ`, parser a regole, CLI), `docs/app-editor.md`.
+- Ramo claude/project-thread-ucaf90: `apps/phone/` (app telefono, nucleo host) e `docs/phone.md`.
+- Ramo corrente: `gui/src/shell.rs` (`mount_store`, `fs_dirty`), `x86/kernel/src/kfs.rs` (`load`/`save` tra `/kintsugi` e `/utente` su Kintsugi), test `gui/tests/store.rs`.
+- Ramo claude/project-thread-hsgrra: `virtio/` (nuovo crate: trasporto virtio 1.x, virtqueue, comandi GPU 2D), `x86/kernel/src/vgpu.rs` (driver virtio-gpu, microkernel `gpu-virtio`, backend fusion), `x86/scripts/test-virtio-gpu.sh`, `docs/virtio-gpu.md`.
+- PR virgl: `virtio/src/virgl.rs` (comandi Gallium, shader di calcolo TGSI), `x86/kernel/src/vgpu.rs` (contesto 3D, `gpu_sum`, `CpuDev`).
+- Ramo claude/project-thread-khsfva: `desk/src/updates.rs` (stato aggiornamenti, `Source`, comandi WhatsApp con mittenti autorizzati), pannello "Aggiornamenti" in `desk/src/apps/settings.rs`.
+- Ramo claude/project-thread-hsgrra: `hgpu/` (nuovo crate `haiku-gpu`: lingua GPU dentro Rust, interprete CPU, traduttore TGSI, `kernels::splitmix_sum`), `docs/gpu-api.md`; `x86/kernel/src/vgpu.rs` usa lo shader tradotto.
+- Ramo claude/project-thread-hsgrra: `desk/src/art_gpu.rs` (sfondo nella lingua GPU), `Desk::set_wall_gen`, `art::wall_setup`; `hgpu` con divisione, confronti con segno, `mark`/`release`; `vgpu::wallpaper` e `wallpaper_selftest`.
+- Ramo claude/project-thread-g3vpjs: `desk/src/keyboard.rs` (tastiera virtuale, 3 forme), `desk/examples/keyboard.rs`, `docs/tastiere.md`, `docs/revisione-telefono.md`.
+- Ramo claude/project-thread-hsgrra: `desk/src/rcache.rs` (cache dei disegni su disco, RLE), `Desk::cache_save`/`cache_load`, `Thumbs::export`/`import`, `desk/build.rs` (ART_HASH); kernel `desk.rs` (cache su Kintsugi, giro delle app F12), `mem::heap_used`; `x86/scripts/test-cache-psp.sh`, `docs/render-cache.md`.

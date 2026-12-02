@@ -1,0 +1,248 @@
+//! Anteprime della scrivania sull'host: `preview <larghezza> <altezza> <cartella>`.
+//! Scrive una PNG per scena (desktop, file, foto, musica, impostazioni, overlay).
+#[path = "common/png.rs"]
+mod png;
+use haiku_desk::app::AppKind;
+use haiku_desk::apps::files::{Files, View};
+use haiku_desk::input::{Key, Mods};
+use haiku_desk::{Desk, Overlay, Time};
+
+fn shot(d: &mut Desk, dir: &str, name: &str) {
+    d.settle();
+    let (w, h) = (d.dw as usize, d.dh as usize);
+    let mut buf = vec![0u32; w * h];
+    let t0 = std::time::Instant::now();
+    d.frame(&mut buf, w);
+    let ms = t0.elapsed().as_millis();
+    png::write(&format!("{}/{}_{}x{}.png", dir, name, w, h), w, h, &buf);
+    eprintln!("{name}: {ms} ms");
+}
+
+fn files_of(d: &mut Desk, id: u32) -> &mut Files {
+    let a = d.app_of(id).unwrap();
+    unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut Files) }
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let w: i32 = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(1920);
+    let h: i32 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(1080);
+    let dir = a.get(3).cloned().unwrap_or("/tmp".into());
+    let only = a.get(4).cloned();
+    let scale = if w >= 2560 { 512 } else { 256 };
+    let want = |n: &str| only.as_deref().map_or(true, |o| o == n);
+    let new = |hour: u32| {
+        let mut d = Desk::new(w, h, scale);
+        d.set_time(Time { year: 2026, month: 12, day: 1, hour, min: 30, sec: 0 });
+        d.tick(1000);
+        d
+    };
+    if want("desktop") {
+        let mut d = new(10);
+        let f = d.open(AppKind::Files, None);
+        let p = d.open(AppKind::Photos, None);
+        let (lw, lh) = (d.w, d.h);
+        if lw >= 900 {
+            d.set_frame(p, haiku_desk::geom::Rect::new(lw / 2 - 40, 60, lw / 2 - 20, lh * 6 / 10));
+            d.set_frame(f, haiku_desk::geom::Rect::new(40, lh / 4, lw / 2 + 40, lh / 2));
+        }
+        d.pointer(lw / 2, lh - 40);
+        shot(&mut d, &dir, "desk_desktop");
+    }
+    if want("dizionario") {
+        let mut d = new(10);
+        let id = d.open(AppKind::Dictionary, None);
+        let a = d.app_of(id).unwrap();
+        let dict = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::dict::Dict) };
+        dict.query = "ca".into();
+        shot(&mut d, &dir, "dizionario");
+    }
+    if want("files") {
+        for (v, name) in [(View::Icons, "icone"), (View::List, "elenco"), (View::Columns, "colonne"), (View::Gallery, "galleria")] {
+            let mut d = new(10);
+            let id = d.open(AppKind::Files, None);
+            let pics = d.fs.pictures;
+            let first = d.fs.sorted(pics, haiku_desk::fs::Sort::Name, false)[2];
+            {
+                let f = files_of(&mut d, id);
+                f.go(pics);
+                f.set_view(v);
+                if v != View::Icons {
+                    f.info = v == View::List;
+                }
+            }
+            let _ = first;
+            d.key(Key::Right, Mods::NONE);
+            d.key(Key::Right, Mods::NONE);
+            d.key(Key::Right, Mods::NONE);
+            d.zoom(id);
+            shot(&mut d, &dir, &format!("desk_file_{}", name));
+        }
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        {
+            let f = files_of(&mut d, id);
+            f.toggle_split();
+            f.set_view(View::List);
+        }
+        d.zoom(id);
+        shot(&mut d, &dir, "desk_file_divisa");
+    }
+    if want("photos") {
+        let mut d = new(10);
+        let id = d.open(AppKind::Photos, None);
+        d.zoom(id);
+        shot(&mut d, &dir, "desk_foto");
+        let first = {
+            let ph = d.app_of(id).unwrap();
+            let ph = unsafe { &mut *(ph.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::photos::Photos) };
+            let fsr: *const haiku_desk::fs::Fs = &d.fs;
+            let l = ph.photos(unsafe { &*fsr });
+            ph.show(l[3]);
+            ph.info = true;
+            ph.editing = true;
+            l[3]
+        };
+        let _ = first;
+        shot(&mut d, &dir, "desk_foto_visore");
+    }
+    if want("music") {
+        let mut d = new(21);
+        let song = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[2];
+        let id = d.open(AppKind::Music, Some(song));
+        d.zoom(id);
+        d.tick(5000);
+        d.tick(40000);
+        shot(&mut d, &dir, "desk_musica");
+        let vid = d.fs.all_of(d.fs.movies, |k| matches!(k, haiku_desk::fs::Kind::Video { .. }))[1];
+        d.open(AppKind::Music, Some(vid));
+        d.tick(45000);
+        d.tick(47000);
+        shot(&mut d, &dir, "desk_video");
+    }
+    if want("settings") {
+        let mut d = new(10);
+        let id = d.open(AppKind::Settings, None);
+        shot(&mut d, &dir, "desk_impostazioni");
+        let _ = id;
+    }
+    if want("overlays") {
+        let mut d = new(10);
+        d.open(AppKind::Files, None);
+        d.open(AppKind::Terminal, None);
+        d.open(AppKind::Music, None);
+        d.open(AppKind::Calculator, None);
+        d.show(Overlay::Mission);
+        shot(&mut d, &dir, "desk_mission");
+        d.type_text("fo");
+        shot(&mut d, &dir, "desk_attivita_ricerca");
+        d.query.set("");
+        d.overlay = Overlay::None;
+        d.show(Overlay::Launcher);
+        shot(&mut d, &dir, "desk_menu_app");
+        d.show(Overlay::None);
+        d.show(Overlay::Spotlight);
+        d.type_text("foto");
+        shot(&mut d, &dir, "desk_spotlight");
+        d.overlay = Overlay::None;
+        d.show(Overlay::Control);
+        shot(&mut d, &dir, "desk_controllo");
+        d.overlay = Overlay::None;
+        d.notify(AppKind::Files, "Cestino svuotato", "3 elementi eliminati");
+        d.notify(AppKind::Music, "In riproduzione", "Neve sul lago — Lumen Trio");
+        d.show(Overlay::Notifications);
+        shot(&mut d, &dir, "desk_notifiche");
+        d.overlay = Overlay::None;
+        d.show(Overlay::Launchpad);
+        shot(&mut d, &dir, "desk_applicazioni");
+        d.overlay = Overlay::None;
+        d.key(Key::Tab, Mods::CMD);
+        shot(&mut d, &dir, "desk_cmdtab");
+        d.overlay = Overlay::None;
+        d.lock();
+        shot(&mut d, &dir, "desk_blocco");
+    }
+    if want("nuovo") {
+        // File alla Dolphin: dettagli ad albero, terminale integrato, filtro.
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        {
+            let f = files_of(&mut d, id);
+            f.set_view(View::List);
+        }
+        d.zoom(id);
+        d.settle();
+        let w = d.frame_of(id).unwrap();
+        // apri l'albero su Documenti con un clic sul triangolo
+        let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+        d.frame(&mut buf, d.dw as usize);
+        let _ = w;
+        d.key(Key::F(4), Mods::NONE);
+        d.type_text("ls -l");
+        d.key(Key::Enter, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        shot(&mut d, &dir, "desk_file_dolphin");
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        let pics = d.fs.pictures;
+        {
+            let f = files_of(&mut d, id);
+            f.go(pics);
+            f.set_view(View::Compact);
+        }
+        d.zoom(id);
+        shot(&mut d, &dir, "desk_file_compatta");
+        // Anteprima rapida con Spazio.
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        {
+            let f = files_of(&mut d, id);
+            f.go(pics);
+        }
+        d.settle();
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Char(' '), Mods::NONE);
+        shot(&mut d, &dir, "desk_anteprima_rapida");
+        // Spotlight nei documenti, con anteprima.
+        let mut d = new(10);
+        d.show(Overlay::Spotlight);
+        d.type_text("monolite");
+        shot(&mut d, &dir, "desk_spotlight_contenuti");
+        // Launchpad con una cartella aperta.
+        let mut d = new(10);
+        d.show(Overlay::Launchpad);
+        let (a, b) = (d.lp_cell(1), d.lp_cell(2));
+        d.drag_mouse(a.cx(), a.cy() - 10, b.cx(), b.cy() - 10);
+        shot(&mut d, &dir, "desk_launchpad_cartella_creata");
+        let c = d.lp_cell(1);
+        d.click(c.cx(), c.cy() - 10);
+        shot(&mut d, &dir, "desk_launchpad_cartella");
+        // Barra Istantanea (Cmd+Maiusc+5).
+        let mut d = new(10);
+        d.open(AppKind::Photos, None);
+        d.settle();
+        d.start_capture(haiku_desk::desk::CapMode::Area, true);
+        shot(&mut d, &dir, "desk_istantanea");
+        // Impostazioni del dock e scorciatoie.
+        let mut d = new(10);
+        d.open_settings("dock");
+        let id = *d.window_ids().last().unwrap();
+        d.zoom(id);
+        shot(&mut d, &dir, "desk_impostazioni_dock");
+        d.open_settings("tasti");
+        shot(&mut d, &dir, "desk_scorciatoie");
+        // Dock a sinistra, allineato all'inizio, indicatore a linea (configurazione KDE).
+        let mut d = new(10);
+        d.cfg.dock = haiku_desk::config::DockPos::Left;
+        d.cfg.task_line = true;
+        d.open(AppKind::Terminal, None);
+        shot(&mut d, &dir, "desk_dock_sinistra");
+    }
+    if want("night") {
+        let mut d = new(22);
+        d.open(AppKind::Terminal, None);
+        d.right(d.w / 2 + 200, d.h / 2 + 100);
+        shot(&mut d, &dir, "desk_notte");
+    }
+}

@@ -1,0 +1,520 @@
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+#[macro_use]
+mod console;
+mod chessmode;
+mod studiomode;
+mod diskmode;
+mod ata;
+mod fb;
+mod comp;
+mod input;
+mod rtc;
+mod boot;
+mod docs;
+mod fs;
+mod mem;
+mod io;
+mod pci;
+mod ahci;
+mod ac97;
+mod timer;
+mod storage;
+mod desk;
+mod kfs;
+mod idt;
+mod drivers;
+mod profile;
+mod blkdev;
+mod nvme;
+mod vgpu;
+mod vnet;
+mod e1000;
+mod nic;
+mod netio;
+
+use core::arch::asm;
+use core::panic::PanicInfo;
+use haiku_gui::anim::{Budget, FRAME_US};
+use haiku_gui::settings::PREFS_LEN;
+use haiku_gui::render::Canvas;
+
+
+
+/// Schermata di avvio: titolo, testo di stato e barra di avanzamento (pct 0..=100).
+fn splash(f: &fb::Fb, pct: i32, what: &str) {
+    use haiku_gui::layout::{Rect, FONT_W};
+    use haiku_gui::palette::Tok::{T0, T1, T2, T3};
+    use haiku_gui::render::Canvas;
+    let mut c = f.canvas(0);
+    let (w, h) = (f.w / f.scale, f.h / f.scale);
+    let (cx, cy) = (w / 2, h / 2);
+    c.fill(Rect::new(0, 0, w, h), T0);
+    let cw = FONT_W + 1;
+    c.text(cx - 7 * cw / 2, cy - 14, "HAIKUOS", T3);
+    c.text(cx - what.len() as i32 * cw / 2, cy + 2, what, T1);
+    let bw = w / 3;
+    let (bx, by) = (cx - bw / 2, cy + 12);
+    c.fill(Rect::new(bx - 1, by - 1, bw + 2, 6), T1);
+    c.fill(Rect::new(bx, by, bw, 4), T0);
+    c.fill(Rect::new(bx, by, bw * pct / 100, 4), T2);
+    f.flush();
+}
+
+#[no_mangle]
+pub extern "C" fn kmain() -> ! {
+    console::init();
+    idt::init();
+    if idt::self_test() {
+        kprintln!("[ok] IDT: 32 eccezioni, double fault su stack proprio (IST)");
+    } else {
+        kprintln!("[errore] IDT: il breakpoint di prova non e' tornato");
+    }
+    #[cfg(feature = "prova-eccezione")]
+    unsafe {
+        // Prova voluta: lettura da un indirizzo non mappato (oltre 4 GB), deve dare #PF leggibile.
+        core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
+    }
+    mem::init_heap();
+    {
+        let v = alloc::vec![7u8; 4096];
+        let ok = v.iter().all(|b| *b == 7);
+        drop(v);
+        if ok {
+            console::puts("[ok] heap: Vec da 4 KB allocato e liberato, byte liberi ");
+            console::put_dec(mem::heap_free() as u32);
+            console::puts("\n");
+        }
+    }
+    kprintln!("HaikuOS 0.1 - kernel x86-64 avviato in long mode");
+    kprintln!("[ok] seriale COM1 e VGA attivi");
+    // Driver hardware: pianificati e attivati con il contratto dei microkernel.
+    let boot = drivers::boot();
+    let cpu_mhz = boot.cpu_mhz;
+    console::puts("[ok] frame ");
+    console::put_dec(FRAME_US);
+    console::puts(" us\n");
+    let fbo = boot.fb;
+    if let Some(f) = &fbo {
+        splash(f, 0, "AVVIO IN CORSO");
+    }
+    // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
+    // La calibrazione delle copie serve solo con una VRAM VBE.
+    profile::init(fbo.as_ref().filter(|f| f.has_vram()), cpu_mhz);
+    // virtio-gpu (docs/virtio-gpu.md): misure del flush contro VBE e prova del backend fusion.
+    if let Some(f) = &fbo {
+        vgpu::bench(f);
+    }
+    vgpu::fusion_selftest();
+    vgpu::wallpaper_selftest();
+    vgpu::report();
+    // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.
+    blkdev::selftest();
+    // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
+    kfs::boot();
+    // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
+    let mut prefs_buf = [0u8; PREFS_LEN];
+    let storage_ok = {
+        use haiku_gui::settings::Prefs;
+        use storage::Storage;
+        let mut d = storage::Disk;
+        let mut b = [0u8; 512];
+        // Le impostazioni stanno nel file system di sistema; senza, nel vecchio settore fisso.
+        let n = match kfs::read(kfs::PREFS) {
+            Some(v) => {
+                let n = v.len().min(b.len());
+                b[..n].copy_from_slice(&v[..n]);
+                n
+            }
+            None => d.load(&mut b),
+        };
+        let (mut prefs, theme) = match Prefs::decode(&b[..n]) {
+            Some(pt) => pt,
+            None => {
+                // Vecchio formato: solo il contatore (u32).
+                let mut p = Prefs::new();
+                if n == 4 {
+                    p.boots = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                }
+                (p, 0)
+            }
+        };
+        prefs.boots += 1;
+        prefs.encode(theme, &mut prefs_buf);
+        let saved = if kfs::ready() { kfs::write(kfs::PREFS, &prefs_buf) } else { d.save(&prefs_buf) };
+        console::puts(if kfs::ready() { "[ok] impostazioni su Kintsugi: avvio n. " } else { "[ok] storage: avvio n. " });
+        console::put_dec(prefs.boots);
+        console::puts(if saved { " salvato\n" } else { " NON salvato\n" });
+        saved
+    };
+
+    let disk = boot.disk;
+    if !disk {
+        kprintln!("[avviso] nessun disco: uso dati incorporati");
+    } else if fs::show_root() {
+        kprintln!("[ok] file system HAIKUFS1 letto");
+    } else {
+        kprintln!("[errore] file system HAIKUFS1 non trovato");
+    }
+    if let Some(f) = &fbo {
+        splash(f, 30, if disk { "LETTURA DISCO" } else { "NESSUN DISCO: DATI INCORPORATI" });
+    }
+
+    match fbo {
+        Some(f) => {
+            kprintln!("[ok] framebuffer VBE con desktop");
+            // Con l'heap grande parte la scrivania configurata; altrimenti quella classica.
+            if mem::big_heap() {
+                desk::run(&f);
+            }
+            let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);
+            let (lw, lh) = (f.w / f.scale, f.h / f.scale);
+            let mut shell = haiku_gui::Shell::new(&ICONS, lw, lh);
+            splash(&f, 60, "CARICO DOCUMENTI");
+            shell.docs = docs::load();
+            // Documenti dal file system di sistema; al primo avvio si importano da HAIKUFS1.
+            let boot_files = if disk { fs::list() } else { &[] };
+            if kfs::ready() && kfs::fresh() && !boot_files.is_empty() {
+                let n = kfs::import(boot_files);
+                kprintln!(&alloc::format!("[ok] Kintsugi: {} documenti importati da HAIKUFS1", n));
+            }
+            let files = if kfs::ready() { kfs::documents() } else { boot_files };
+            shell.mount_files(files);
+            shell.load_prefs(&prefs_buf);
+            shell.sys = haiku_gui::settings::SysInfo {
+                screen_w: lw,
+                screen_h: lh,
+                scale: f.scale,
+                ram_mb: (mem::usable() >> 20) as u32,
+                cpu_mhz,
+                disk: !files.is_empty(),
+                storage: storage_ok,
+            };
+            // Compositore: superfici fuori schermo in memoria riservata (docs/vram.md).
+            let mut comp = comp::Comp::new(&f);
+            match &comp {
+                Some(c) => {
+                    console::puts("[ok] compositore: superfici ");
+                    console::put_dec((c.pool_bytes() >> 20) as u32);
+                    console::puts(" MB\n");
+                }
+                None => kprintln!("[avviso] compositore: memoria insufficiente, disegno diretto"),
+            }
+            let mut dmg = haiku_gui::damage::Damage::new();
+            let mut prev_cursor = (0, 0);
+            splash(&f, 100, "PRONTO");
+            let (mut cx, mut cy) = (lw / 2, lh / 2); // cursore in unità logiche
+            let mut left_prev = false;
+            let mut acc = (0i32, 0i32);
+            let mut dirty = true;
+            let mut game: Option<alloc::boxed::Box<wilkanoid::Game>> = None;
+            // Scacchi a schermo intero, aperti dall'icona SCACCHI (app 11), chiusi con F4.
+            let mut chess: Option<alloc::boxed::Box<chessmode::Chess>> = None;
+            // Carte napoletane a schermo intero (F5). Lo stato resta tra un'apertura e l'altra.
+            let mut cards: Option<alloc::boxed::Box<napoletane::app::App>> = None;
+            let mut cards_open = false;
+            let mut cards_sig = (0u32, 0u8, false);
+            // Haiku Studio a schermo intero (F6). Lo stato resta tra un'apertura e l'altra.
+            let mut studio: Option<alloc::boxed::Box<studiomode::Studio>> = None;
+            let mut studio_open = false;
+            // App Dischi a schermo intero (F7).
+            let mut disks: Option<alloc::boxed::Box<diskmode::Disks>> = None;
+            let mut disks_open = false;
+            let mut pointer = input::Pointer::new(f.w, f.h);
+            let mut clock = (u8::MAX, u8::MAX);
+            let mut clock_tz = u8::MAX;
+            let mut bud = Budget::new(FRAME_US);
+            // Fotogrammi solo ricomposti (puntatore, trascinamento, animazione), misurati a parte.
+            let mut bud_c = Budget::new(FRAME_US);
+            let mut next_frame = timer::now_us();
+            let mut next_report = next_frame + 1_000_000;
+            let mut reported = 0;
+            loop {
+                shell.tick((timer::now_us() / 1000) as u32);
+                if shell.fs_dirty {
+                    shell.fs_dirty = false;
+                    kfs::save_docs(&shell.fs);
+                }
+                let now = rtc::time();
+                if now != clock || shell.prefs.tz != clock_tz {
+                    clock = now;
+                    clock_tz = shell.prefs.tz;
+                    shell.set_clock_utc(now.0, now.1);
+                    dirty = true;
+                }
+                let polled = ps2.poll().and_then(|e| match (game.as_mut(), chess.as_mut(), cards.as_mut()) {
+                    (None, None, _) if disks_open => {
+                        if disks.as_mut().is_some_and(|d| d.input(e)) {
+                            disks_open = false;
+                            dirty = true;
+                        }
+                        None
+                    }
+                    (None, None, _) if studio_open => {
+                        if studio.as_mut().is_some_and(|s| s.input(e)) {
+                            studio_open = false;
+                            dirty = true;
+                        }
+                        None
+                    }
+                    (Some(g), _, _) => input::route_game(g, &mut pointer, e, f.w, f.h),
+                    (None, Some(c), _) => {
+                        if c.input(e) {
+                            chess = None;
+                            dirty = true;
+                        }
+                        None
+                    }
+                    (None, None, Some(a)) if cards_open => {
+                        let r = input::route_cards(a, &mut pointer, e, f.w, f.h);
+                        dirty = true;
+                        r
+                    }
+                    _ => Some(e),
+                });
+                match polled {
+                    Some(input::Input::Disks) => {
+                        if game.is_none() && chess.is_none() && !cards_open && !studio_open {
+                            disks_open = true;
+                            // Si riapre ogni volta: dischi e partizioni riletti dal vero.
+                            kprintln!("[ok] dischi aperto");
+                            disks = Some(diskmode::Disks::new(f.w, f.h));
+                        }
+                    }
+                    Some(input::Input::Studio) => {
+                        if game.is_none() && chess.is_none() && !cards_open {
+                            studio_open = true;
+                            if studio.is_none() {
+                                kprintln!("[ok] haiku studio aperto");
+                                studio = Some(studiomode::Studio::new(f.w, f.h));
+                            }
+                        }
+                    }
+                    Some(input::Input::Cards) => {
+                        if game.is_none() && chess.is_none() {
+                            cards_open = !cards_open;
+                            if cards.is_none() {
+                                cards = Some(alloc::boxed::Box::new(napoletane::app::App::new(timer::now_us() as u32 | 1)));
+                            }
+                            pointer = input::Pointer::new(f.w, f.h);
+                            dirty = true;
+                        }
+                    }
+                    Some(input::Input::Game) => {
+                        game = if game.is_some() {
+                            None
+                        } else {
+                            Some(alloc::boxed::Box::new(wilkanoid::Game::new(timer::now_us() as u32)))
+                        };
+                        pointer = input::Pointer::new(f.w, f.h);
+                        dirty = true;
+                    }
+                    Some(input::Input::Key { key, ch }) => {
+                        let sig = haiku_gui::damage::layout_sig(&shell);
+                        if let Some(k) = key {
+                            shell.key(k);
+                        }
+                        if ch != 0 {
+                            shell.text(ch);
+                        }
+                        content_only(&shell, sig, &mut dmg, &mut dirty);
+                    }
+                    Some(input::Input::Theme) => {
+                        // F2: rinomina nel file manager, altrove tema successivo.
+                        let sig = haiku_gui::damage::layout_sig(&shell);
+                        shell.f2();
+                        content_only(&shell, sig, &mut dmg, &mut dirty);
+                    }
+                    Some(input::Input::Super) => {
+                        shell.toggle_menu();
+                        dirty = true;
+                    }
+                    Some(input::Input::Mouse { dx, dy, left }) => {
+                        let (ox, oy) = (cx, cy);
+                        let moving = shell.dragging().and_then(|(app, _)| shell.wm.find_app(app)).and_then(|i| shell.wm.get(i)).map(|w| w.frame);
+                        acc.0 += dx;
+                        acc.1 -= dy;
+                        let div = shell.prefs.mouse_div();
+                        cx = (cx + acc.0 / div).clamp(0, lw - 1);
+                        cy = (cy + acc.1 / div).clamp(0, lh - 1);
+                        acc = (acc.0 % div, acc.1 % div);
+                        let left_prev_frame = left_prev;
+                        if left && !left_prev {
+                            shell.press(cx, cy);
+                        } else if left {
+                            shell.drag(cx, cy);
+                        } else if left_prev {
+                            shell.release();
+                        }
+                        left_prev = left;
+                        // Pulsante cambiato: ridisegno completo. Solo movimento: si ricompone la zona
+                        // del puntatore e, se si trascina una finestra, la sua vecchia e nuova posizione.
+                        if left != left_prev_frame {
+                            dirty = true;
+                        } else {
+                            dmg.pointer((ox, oy), (cx, cy));
+                            if let (Some(from), Some(to)) = (moving, shell.dragging().and_then(|(app, _)| shell.wm.find_app(app)).and_then(|i| shell.wm.get(i)).map(|w| w.frame)) {
+                                dmg.moved(from, to);
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                if let Some(i) = shell.wm.find_app(11) {
+                    // L'icona SCACCHI apre il gioco completo al posto della finestra.
+                    shell.wm.close(i);
+                    kprintln!("[ok] scacchi aperti");
+                    chess = Some(chessmode::Chess::new(f.w, f.h));
+                }
+                if shell.take_save() {
+                    use storage::Storage;
+                    let mut b = [0u8; PREFS_LEN];
+                    let n = shell.prefs_bytes(&mut b);
+                    let ok = if kfs::ready() { kfs::write(kfs::PREFS, &b[..n]) } else { storage::Disk.save(&b[..n]) };
+                    shell.saved(ok);
+                    console::puts(if ok { "[ok] impostazioni salvate\n" } else { "[errore] impostazioni non salvate\n" });
+                    dirty = true;
+                }
+                // Un frame per tick: si disegna solo allo scoccare del tick e solo se sporco.
+                let t = timer::now_us();
+                if t >= next_frame {
+                    next_frame += FRAME_US as u64;
+                    if t > next_frame + FRAME_US as u64 {
+                        next_frame = t + FRAME_US as u64; // in ritardo: riparte dal tick corrente
+                    }
+                    if let (true, Some(d)) = (disks_open, disks.as_mut()) {
+                        d.frame(&f, shell.theme as usize);
+                    } else if let (true, Some(st)) = (studio_open, studio.as_mut()) {
+                        st.frame(&f);
+                    } else if let Some(c) = chess.as_mut() {
+                        c.frame(&f);
+                    } else if let Some(g) = game.as_mut() {
+                        g.tick();
+                        wilkanoid::render::render(g, f.back_px(), f.w as usize, f.h as usize);
+                        f.flush();
+                    } else if let (true, Some(a)) = (cards_open, cards.as_mut()) {
+                        a.tick((t / 1000) as u32);
+                        // Si ridisegna solo se qualcosa è cambiato: input, animazione, mossa o messaggio.
+                        let sig = (a.last_move, a.screen as u8, a.banner.is_some());
+                        if dirty || a.animating() || sig != cards_sig {
+                            cards_sig = sig;
+                            let mut c = f.canvas_px(0);
+                            napoletane::view::draw(&mut c, a, f.w, f.h);
+                            haiku_gui::render::pointer(&mut c, pointer.x, pointer.y);
+                            f.flush();
+                            bud.record((timer::now_us() - t) as u32);
+                            dirty = false;
+                        }
+                    } else {
+                        if dirty {
+                            dmg.everything();
+                        }
+                        dirty = false;
+                        let plan = dmg.take(&shell);
+                        if plan != haiku_gui::damage::Repaint::None {
+                            // Compositore se c'è memoria; altrimenti disegno diretto di tutto.
+                            let done = comp.as_mut().is_some_and(|c| c.frame(&f, &shell, plan, (cx, cy), prev_cursor));
+                            if !done {
+                                let mut c = f.canvas(shell.theme as usize);
+                                haiku_gui::render::draw_live(&mut c, &shell);
+                                haiku_gui::render::pointer(&mut c, cx, cy);
+                                f.flush();
+                            }
+                            prev_cursor = (cx, cy);
+                            let us = (timer::now_us() - t) as u32;
+                            if done && !matches!(plan, haiku_gui::damage::Repaint::Full) {
+                                bud_c.record(us);
+                            } else {
+                                bud.record(us);
+                            }
+                        }
+                    }
+                    if t >= next_report {
+                        next_report += 1_000_000;
+                        if bud.frames + bud_c.frames != reported {
+                            reported = bud.frames + bud_c.frames;
+                            if bud_c.frames > 0 {
+                                console::puts("[budget] ricomposti ");
+                                console::put_dec(bud_c.frames);
+                                console::puts(" medio ");
+                                console::put_dec(bud_c.avg_us());
+                                console::puts(" us max ");
+                                console::put_dec(bud_c.max_us);
+                                console::puts(" us\n");
+                            }
+                            console::puts("[budget] frame ");
+                            console::put_dec(bud.frames);
+                            console::puts(" sforati ");
+                            console::put_dec(bud.over);
+                            console::puts(" medio ");
+                            console::put_dec(bud.avg_us());
+                            console::puts(" us max ");
+                            console::put_dec(bud.max_us);
+                            console::puts(" us\n");
+                        }
+                    }
+                }
+            }
+        }
+        None => kprintln!("[avviso] nessun framebuffer VBE, resto a testo"),
+    }
+
+    kprintln!("Sistema fermo.");
+    halt()
+}
+
+// App di sistema: FILE, terminale, calcolatrice, browser, editor, impostazioni, orologio, lettore. Titoli in maiuscole per il font 3×5.
+static ICONS: [haiku_gui::Icon; 11] = [
+    haiku_gui::Icon { label: "FILE", app: 1, title: "FILE", w: 300, h: 180 },
+    haiku_gui::Icon { label: "TERM", app: 2, title: "TERMINALE", w: 240, h: 150 },
+    haiku_gui::Icon { label: "CALC", app: 3, title: "CALCOLATRICE", w: 80, h: 80 },
+    haiku_gui::Icon { label: "WEB", app: 4, title: "BROWSER", w: 120, h: 80 },
+    haiku_gui::Icon { label: "EDIT", app: 5, title: "EDITOR", w: 120, h: 80 },
+    haiku_gui::Icon { label: "SET", app: 6, title: "IMPOSTAZIONI", w: 280, h: 170 },
+    haiku_gui::Icon { label: "ORA", app: 7, title: "ORA", w: 80, h: 80 },
+    haiku_gui::Icon { label: "READ", app: 8, title: "LETTORE", w: 120, h: 80 },
+    haiku_gui::Icon { label: "IDE", app: 9, title: "IDE", w: 160, h: 120 },
+    haiku_gui::Icon { label: "DOC", app: 10, title: "DOCUMENTI", w: 120, h: 80 },
+    haiku_gui::Icon { label: "SCACCHI", app: 11, title: "SCACCHI", w: 120, h: 100 },
+];
+
+/// Dopo un tasto: se fuori dalle finestre non è cambiato nulla, basta ridisegnare la finestra
+/// attiva (compositore); altrimenti ridisegno completo.
+fn content_only(shell: &haiku_gui::Shell, before: u64, dmg: &mut haiku_gui::damage::Damage, dirty: &mut bool) {
+    match shell.wm.top() {
+        Some(w) if !shell.desk && haiku_gui::damage::layout_sig(shell) == before => dmg.window(w.app, w.frame),
+        _ => *dirty = true,
+    }
+}
+
+fn halt() -> ! {
+    loop {
+        unsafe { asm!("hlt", options(nomem, nostack)) };
+    }
+}
+
+/// Scrive `core::fmt` sulla console: serve al panic per stampare il messaggio.
+struct Out;
+
+impl core::fmt::Write for Out {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        console::puts(s);
+        Ok(())
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    use core::fmt::Write;
+    unsafe { asm!("cli", options(nomem, nostack)) };
+    let mut o = Out;
+    let _ = write!(o, "\n[PANIC] {}", info.message());
+    if let Some(l) = info.location() {
+        let _ = write!(o, "\n[PANIC] in {}:{}:{}", l.file(), l.line(), l.column());
+    }
+    kprintln!("\n[PANIC] sistema fermo");
+    halt()
+}

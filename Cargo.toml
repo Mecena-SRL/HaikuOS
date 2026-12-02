@@ -1,3 +1,8 @@
 [workspace]
+members = ["appeditor", "mk", "kintsugi", "sysapps", "setup", "kernel", "devtools", "engine", "editor", "games/rpg", "tls", "shell", "elfload", "memiso", "web", "games/cards"]
+exclude = ["sim", "gba", "office"]
 resolver = "2"
-members = ["editor", "games/chess"]
+
+[profile.release]
+opt-level = 3
+panic = "abort"

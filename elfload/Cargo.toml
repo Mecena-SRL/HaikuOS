@@ -1,0 +1,5 @@
+[package]
+name = "haiku-elfload"
+version = "0.1.0"
+edition = "2021"
+description = "Caricatore ELF32 i386 (ET_EXEC) minimo, no_std: valida i segmenti PT_LOAD e li copia in memoria"
