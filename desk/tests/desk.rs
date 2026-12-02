@@ -500,7 +500,7 @@ fn minimal_base_apps_work() {
     // Tutte si aprono e si disegnano nella scrivania.
     let mut d = desk(1280, 800);
     let mut buf = vec![0u32; 1280 * 800];
-    for a in [AppKind::Calendar, AppKind::Clock, AppKind::Contacts, AppKind::Mail] {
+    for a in [AppKind::Calendar, AppKind::Clock, AppKind::Contacts, AppKind::Mail, AppKind::Tools] {
         d.open(a, None);
         d.frame(&mut buf, 1280);
     }

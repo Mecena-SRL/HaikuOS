@@ -134,6 +134,11 @@ impl Strumenti {
         self.stazioni[..self.n_stazioni].copy_from_slice(&l[..self.n_stazioni]);
     }
 
+    /// Stazioni trovate dall'ultima scansione.
+    pub fn lista(&self) -> &[Canale] {
+        &self.stazioni[..self.n_stazioni]
+    }
+
     /// Tocco in (x, y) su schermo `w`×`h`.
     pub fn tocco(&mut self, x: i32, y: i32, w: i32, h: i32) -> Option<Azione> {
         if y >= h - BARRA {
