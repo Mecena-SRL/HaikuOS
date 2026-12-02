@@ -61,7 +61,7 @@ pub fn desk_connect(host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>,
     KConnector { next_port: p - 1 }.connect(host, port, tls)
 }
 
-/// Apre connessioni TCP verso un IPv4 letterale (senza DNS). Porte del client a rotazione.
+/// Apre connessioni TCP verso un nome o un IPv4. Porte del client a rotazione.
 struct KConnector {
     next_port: u16,
 }
@@ -71,7 +71,7 @@ impl Connector for KConnector {
         if tls {
             return Err(HttpError::Certificate(String::from("TLS nel kernel non ancora collegato")));
         }
-        let ip = parse_ip(host).ok_or_else(|| HttpError::Transport(String::from("serve un IPv4 letterale")))?;
+        let ip = resolve(host).ok_or_else(|| HttpError::Transport(format!("nome non risolto: {host}")))?;
         self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
         let local = self.next_port;
         let n = nic::uplink().ok_or_else(no_net)?;
@@ -87,6 +87,31 @@ impl Connector for KConnector {
         .map_err(err)?;
         Ok(Box::new(KStream(n, h)))
     }
+}
+
+/// Nomi già risolti: (nome, IPv4, scadenza in ms). smoltcp non espone il TTL: 5 minuti fissi.
+static mut DNS_CACHE: alloc::vec::Vec<(String, [u8; 4], i64)> = alloc::vec::Vec::new();
+const DNS_TTL_MS: i64 = 300_000;
+
+/// Da nome (o IPv4 letterale) a indirizzo: prima la cache, poi il DNS della rete in uscita.
+pub fn resolve(host: &str) -> Option<[u8; 4]> {
+    if let Some(ip) = parse_ip(host) {
+        return Some(ip);
+    }
+    // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
+    let cache = unsafe { &mut *core::ptr::addr_of_mut!(DNS_CACHE) };
+    let now = clock();
+    cache.retain(|e| e.2 > now);
+    if let Some(e) = cache.iter().find(|e| e.0.eq_ignore_ascii_case(host)) {
+        return Some(e.1);
+    }
+    let n = nic::uplink()?;
+    let ip = nic::with(n, |i| block::resolve(&mut i.link, host, &clock, 5000))?.ok()?;
+    if cache.len() >= 64 {
+        cache.remove(0);
+    }
+    cache.push((String::from(host), ip, now + DNS_TTL_MS));
+    Some(ip)
 }
 
 fn parse_ip(s: &str) -> Option<[u8; 4]> {

@@ -173,7 +173,18 @@ pub fn boot() -> Boot {
         crate::vpn::test();
     }
     if up > 0 && cfg!(feature = "net-test") {
-        crate::netio::update_test("http://10.0.2.2:8080");
+        if cfg!(feature = "dns-test") {
+            // Server DNS di prova sull'host (10.0.2.2): il DNS di QEMU qui non esce in rete.
+            crate::nic::with_default(|i| i.link.set_dns(&[[10, 0, 2, 2]]));
+            if let Some(ip) = crate::netio::resolve("aggiornamenti.haiku.test") {
+                crate::console::puts("[ok] dns: aggiornamenti.haiku.test -> ");
+                crate::nic::put_ip(ip);
+                crate::console::puts("\n");
+            }
+            crate::netio::update_test("http://aggiornamenti.haiku.test:8080");
+        } else {
+            crate::netio::update_test("http://10.0.2.2:8080");
+        }
     }
     puts("[ok] microkernel: ");
     put_dec(ready);

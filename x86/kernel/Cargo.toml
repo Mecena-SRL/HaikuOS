@@ -46,6 +46,8 @@ hotspot-test = ["hotspot"]
 vpn-test = []
 # Prova in QEMU: riserva automatica fra due reti (lo script stacca la prima).
 uplink-test = []
+# Come net-test, ma l'indirizzo del server arriva dal DNS (server di prova sull'host).
+dns-test = ["net-test"]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
 
