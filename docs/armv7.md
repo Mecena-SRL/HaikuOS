@@ -8,6 +8,9 @@ Cartella `armv7/`, target `armv7a-none-eabihf`. Prova: `armv7/scripts/test-qemu.
 - Heap da 1 MB (`haiku_memcore`, come ARM64). Monolite, canale mk e sandbox comuni (`mk/`): stesse prove di x86-64 e ARM64.
 - Kernel di circa 90 KB.
 
+## Passo 2: Nexus 7
+- Feature `flo`: link a 0x80208000, seriale UART-DM (0x16640000), schermo lasciato dal bootloader (MDP4 DMA_P), barre di prova. Prova: [nexus7.md](nexus7.md).
+
 ## Prossimi passi
 1. RAM dal device tree (`r2` all'avvio), tick con interrupt (GIC), app in modo User.
 2. Schermo: framebuffer lasciato dal bootloader, poi la scrivania comune (`desk/`).
