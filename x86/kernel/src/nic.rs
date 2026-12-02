@@ -70,8 +70,8 @@ const TX: u8 = 1;
 struct PortDev(Box<dyn Port>);
 
 impl haiku_mk::chan::Device for PortDev {
-    fn call(&mut self, code: u8, _: u64, buf: &mut [u8], len: usize) -> Option<usize> {
-        (code == TX && self.0.tx(&buf[..len])).then_some(0)
+    fn call(&mut self, code: u8, _: u64, buf: &mut [u8], len: usize) -> Result<usize, u32> {
+        (code == TX && self.0.tx(&buf[..len])).then_some(0).ok_or(1)
     }
     fn poll(&mut self, buf: &mut [u8]) -> Option<usize> {
         self.0.rx(buf.try_into().ok()?, 0)
@@ -93,7 +93,7 @@ impl Port for MkPort {
         self.mac
     }
     fn tx(&mut self, frame: &[u8]) -> bool {
-        self.ch.call(TX, 0, frame, &mut []).is_some()
+        self.ch.call(TX, 0, frame, &mut []).is_ok()
     }
     fn rx(&mut self, out: &mut [u8; FRAME_MAX], _: u64) -> Option<usize> {
         self.ch.poll(out)

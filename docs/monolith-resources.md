@@ -62,9 +62,15 @@ Primo byte = tag, poi campi little-endian, al massimo 17 byte su 64.
    | x86-64 | 34-47 ms | 20 ms |
    | ARM64 | 47-293 ms | 21-127 ms |
 
-   Due giri per kernel. QEMU senza KVM è rumoroso (traduzione del codice, carico della macchina): guadagno tra 1,7× e 2,3× con 2 core. **da verificare** su hardware vero. Manca: dividere i thread di un'app in ring 3 sui core (oggi il lavoro è una funzione del kernel), clock per dominio sull'hardware.
-2. **Collegare `sched/`** al timer APIC / generico: i thread concessi diventano tempo di CPU vero.
-3. **Ring 3 / EL0** per una app di prova (lavoro del thread sandbox): le quote diventano limiti veri.
+   Due giri per kernel. QEMU senza KVM è rumoroso (traduzione del codice, carico della macchina): guadagno tra 1,7× e 2,3× con 2 core. **da verificare** su hardware vero.
+2. ~~App isolate sui core, prelazione, quote elastiche~~ fatto su x86-64 (#494, #495, #496, #498, #500 e seguente):
+   - ogni core ha GDT, TSS e IDT propri; heap e pagine fisiche hanno un lock tra i core;
+   - i thread di un'app in ring 3 vanno sui core pesanti concessi dal registro;
+   - prelazione: core 0 a turni (5 ms); core secondari dedicati all'app finché il monolite non li rivuole (`smp::preempt`); un thread fermato riprende anche su un altro core;
+   - quote elastiche (`x86/kernel/src/elastic.rs`): app su 3 core → il registro la restringe a 1 mentre gira (2 thread fermati, core liberi) → riallargata a 3 (thread ripresi da dove erano).
+   - il monolite decide da solo (`elastic::auto_selftest`): l'app riceve 3 core, 2 thread finiscono, l'uso misurato va a `ledger::report`, dopo 4 tick `ledger::tick` restringe la quota a 1 (4 ms in QEMU).
+   Manca: ARM64 (thread sandbox), clock per dominio su hardware.
+3. ~~Ring 3 / EL0~~ fatto (thread sandbox, x86-64 e ARM64).
 4. **RAM dal DTB** su ARM64; **VRAM vera** da virtio-gpu.
 5. **Contratto `mk` su ARM64** (`plan`/`activate`) come su x86-64.
 6. Driver che mandano `Usage` e rispettano `Revoke` (lavoro del thread microkernel di risorsa).

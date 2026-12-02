@@ -5,6 +5,9 @@
 //! sono rapidi, grandi quando un disegno lento lascia la scheda sola a lungo.
 //! Se la scheda non c'è `probe` ritorna `None` e lo studio resta muto.
 
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
 use crate::console;
 use crate::io::{inb, inl, inw, outb, outl, outw};
 use crate::pci;
@@ -155,5 +158,78 @@ impl Ac97 {
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------- canale mk
+
+/// Codici del canale audio: quanti campioni servono, poi i campioni (concessione in sola lettura).
+const NEED: u8 = 1;
+const PLAY: u8 = 2;
+/// Coda software del driver: 8192 coppie L,R (~170 ms a 48 kHz). Latenza **da verificare**.
+const FIFO: usize = 16384;
+
+/// La scheda vera, lato driver: riceve solo campioni dal canale.
+struct AudioDev {
+    card: Ac97,
+    fifo: [i16; FIFO],
+    head: usize,
+    len: usize,
+}
+
+impl haiku_mk::chan::Device for AudioDev {
+    fn call(&mut self, code: u8, _: u64, buf: &mut [u8], _: usize) -> Result<usize, u32> {
+        if code != NEED {
+            return Err(1);
+        }
+        buf[..4].copy_from_slice(&((FIFO - self.len) as u32).to_le_bytes());
+        Ok(4)
+    }
+    fn call_ro(&mut self, code: u8, _: u64, pcm: &[u8]) -> Result<usize, u32> {
+        if code != PLAY {
+            return Err(1);
+        }
+        for c in pcm.chunks_exact(2).take(FIFO - self.len) {
+            self.fifo[(self.head + self.len) % FIFO] = i16::from_le_bytes([c[0], c[1]]);
+            self.len += 1;
+        }
+        let Self { card, fifo, head, len } = self;
+        card.pump(|b| {
+            for x in b {
+                // Senza dati: silenzio, mai dati vecchi.
+                *x = if *len > 0 { fifo[*head] } else { 0 };
+                if *len > 0 {
+                    *head = (*head + 1) % FIFO;
+                    *len -= 1;
+                }
+            }
+        });
+        Ok(0)
+    }
+}
+
+/// Scheda audio dietro il canale mk: chi suona non tocca la scheda né il suo DMA.
+pub struct MkAudio {
+    ch: Box<haiku_mk::chan::Chan<AudioDev, 8, 2>>,
+    pcm: Vec<i16>,
+}
+
+impl MkAudio {
+    pub fn new(card: Ac97) -> MkAudio {
+        console::puts("[ok] audio AC97: dietro il canale mk\n");
+        MkAudio { ch: Box::new(haiku_mk::chan::Chan::new(AudioDev { card, fifo: [0; FIFO], head: 0, len: 0 })), pcm: Vec::new() }
+    }
+
+    /// Come `Ac97::pump`: `fill` riceve coppie L,R da riempire.
+    pub fn pump(&mut self, fill: impl FnOnce(&mut [i16])) {
+        let mut o = [0u8; 4];
+        let need = self.ch.call(NEED, 0, &[], &mut o).map_or(0, |_| u32::from_le_bytes(o) as usize) & !1;
+        self.pcm.resize(need, 0);
+        if need > 0 {
+            fill(&mut self.pcm);
+        }
+        // SAFETY: i16 senza buchi; x86-64 e ARM64 sono little endian come `from_le_bytes` nel driver.
+        let bytes = unsafe { core::slice::from_raw_parts(self.pcm.as_ptr() as *const u8, self.pcm.len() * 2) };
+        let _ = self.ch.call_ro(PLAY, 0, bytes);
     }
 }

@@ -179,6 +179,18 @@ global_asm!(
     "movabs rbx, 0x8000001000",
     "3: inc qword ptr [rbx]", "jmp 3b",
     "app_spin_end:",
+    // Thread 0 conta senza fine (dati + 0); gli altri thread fanno poco lavoro e finiscono.
+    // Serve al monolite per vedere l'uso calare e restringere la quota da solo.
+    ".global app_mixed", ".global app_mixed_end",
+    "app_mixed:",
+    "test rdi, rdi", "jz 4f",
+    "mov ecx, 200000",
+    "2: dec ecx", "jnz 2b",
+    "mov eax, 1", "int 0x80",
+    "ud2",
+    "4: movabs rbx, 0x8000001000",
+    "3: inc qword ptr [rbx]", "jmp 3b",
+    "app_mixed_end:",
     ".text",
 );
 
@@ -202,6 +214,8 @@ extern "C" {
     static app_par_end: u8;
     static app_spin: u8;
     static app_spin_end: u8;
+    static app_mixed: u8;
+    static app_mixed_end: u8;
 }
 
 /// Registri di un thread interrotto dal timer, nell'ordine di `user_preempt`.
@@ -356,7 +370,7 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
 }
 
 /// Ferma l'app: thread interrotti dimenticati, quote restituite.
-fn kill(app: u8) {
+pub(crate) fn kill(app: u8) {
     // SAFETY: l'app non gira.
     unsafe { (*addr_of_mut!(CTX))[app as usize] = [None; MAX_THREADS] };
     with_mono(|m| m.fault(app));
@@ -425,8 +439,25 @@ pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
     (ok && steps[0] > 0 && steps[1] > steps[0] && with_mono(|m| m.idle())).then_some((steps[0], steps[1] - steps[0]))
 }
 
+/// Codice dell'app che conta senza fine (dati + 0), per le prove di prelazione.
+pub(crate) fn spin_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_spin, &app_spin_end) }
+}
+
+/// Codice dell'app mista: thread 0 senza fine, gli altri finiscono presto.
+pub(crate) fn mixed_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_mixed, &app_mixed_end) }
+}
+
+/// Contatore dell'app che conta.
+pub(crate) fn spin_count(app: u8) -> u64 {
+    userland::data_u64(&mut space(app), 0)
+}
+
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
-fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
+pub(crate) fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
     space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0xCC]); // int3 dove non c'è codice

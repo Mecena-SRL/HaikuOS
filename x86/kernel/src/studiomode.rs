@@ -39,14 +39,14 @@ pub struct Studio {
     /// Prossimo disegno ammesso: dopo un fotogramma lento si lascia altrettanto tempo all'input.
     next_draw: u64,
     audio: Audio,
-    card: Option<crate::ac97::Ac97>,
+    card: Option<crate::ac97::MkAudio>,
     /// Gioco demo caricato (indice in `DEMOS`).
     demo: usize,
 }
 
 impl Studio {
     pub fn new(w: i32, h: i32) -> Box<Studio> {
-        let (audio, card) = (Audio::new(crate::ac97::RATE), crate::ac97::probe());
+        let (audio, card) = (Audio::new(crate::ac97::RATE), crate::ac97::probe().map(crate::ac97::MkAudio::new));
         let mut s = Box::new(Studio { ed: editor(0, w, h), play: None, mx: w / 2, my: h / 2, left: false, acc: (0, 0), w, h, dirty: true, last: timer::now_us(), next_draw: 0, demo: 0, audio, card });
         s.refresh_issues();
         s

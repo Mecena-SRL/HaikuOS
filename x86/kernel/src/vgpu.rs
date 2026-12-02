@@ -590,14 +590,14 @@ const SYNC: u8 = 2;
 struct GpuDev;
 
 impl haiku_mk::chan::Device for GpuDev {
-    fn call(&mut self, code: u8, a: u64, _: &mut [u8], _: usize) -> Option<usize> {
+    fn call(&mut self, code: u8, a: u64, _: &mut [u8], _: usize) -> Result<usize, u32> {
         let v = |k: u32| (a >> (16 * k)) as u16 as i16 as i32;
         let ok = match code {
             FLUSH => flush_hw(v(0), v(1), v(2), v(3)),
             SYNC => sync_hw(),
             _ => false,
         };
-        ok.then_some(0)
+        ok.then_some(0).ok_or(1)
     }
 }
 
@@ -614,7 +614,7 @@ pub fn flush(x: i32, y: i32, w: i32, h: i32) -> bool {
         return false;
     }
     let a = [x, y, w, h].iter().enumerate().fold(0u64, |a, (k, v)| a | ((*v as i16 as u16 as u64) << (16 * k)));
-    ch().call(FLUSH, a, &[], &mut []).is_some()
+    ch().call(FLUSH, a, &[], &mut []).is_ok()
 }
 
 /// Attende la fine del lavoro della GPU, passando dal canale mk.
