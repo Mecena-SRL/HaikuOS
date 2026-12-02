@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-caps",
  "haiku-elfload",
+ "haiku-memcore",
  "haiku-mk",
  "haiku-profile",
  "haiku-sched",
@@ -19,6 +20,10 @@ version = "0.1.0"
 
 [[package]]
 name = "haiku-elfload"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-memcore"
 version = "0.1.0"
 
 [[package]]

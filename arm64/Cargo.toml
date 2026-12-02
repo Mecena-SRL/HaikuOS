@@ -11,6 +11,7 @@ haiku-mk = { path = "../mk" }
 haiku-elfload = { path = "../elfload" }
 haiku-caps = { path = "../caps" }
 haiku-sched = { path = "../sched" }
+haiku-memcore = { path = "../memcore" }
 
 [features]
 # Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.

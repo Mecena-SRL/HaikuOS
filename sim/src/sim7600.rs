@@ -1,5 +1,6 @@
 //! Livello AT del SIM7600G-H, confinato: è un `Link` verso `baseband.rs`. Il sistema non vede mai
-//! un comando AT: dal modulo escono solo frame tipizzati. Comandi AT standard (3GPP TS 27.007),
+//! un comando AT: dal modulo escono solo frame ed eventi tipizzati (`Voce`); numeri e testi
+//! sono validati prima di entrare in una riga AT. Comandi AT standard (3GPP TS 27.007),
 //! **da verificare** sul manuale SIMCom. Nessun heap.
 
 use crate::baseband::Link;
@@ -24,8 +25,68 @@ const EV_LOST: u8 = 0x17;
 const CMD_OFF: u8 = 0x00;
 const CMD_ON: u8 = 0x01;
 
-const LINE: usize = 96;
+const LINE: usize = 200;
 const OUT: usize = 32;
+/// Numero di telefono: cifre, `+`, `*`, `#`.
+pub const NUM: usize = 24;
+/// SMS in un solo segmento, testo ASCII stampabile.
+pub const SMS: usize = 160;
+const EVQ: usize = 4;
+
+/// Eventi di chiamate e SMS, tipizzati: il sistema non vede le righe AT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Voce {
+    /// Chiamata in arrivo dal numero (vuoto se nascosto).
+    Squillo(Testo<NUM>),
+    /// Chiamata iniziata (in uscita o risposta).
+    InCorso,
+    /// Chiamata finita, rifiutata, occupato o senza risposta.
+    Fine,
+    SmsInviato,
+    SmsFallito,
+    Sms { da: Testo<NUM>, testo: Testo<SMS> },
+    /// `CONNECT` alla chiamata dati: da qui la porta parla PPP (`net/src/ppp.rs`), non più AT.
+    Dati,
+    DatiFallito,
+}
+
+/// Testo a lunghezza fissa, senza heap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Testo<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Testo<N> {
+    fn da(b: &[u8]) -> Self {
+        let len = b.len().min(N);
+        let mut buf = [0; N];
+        buf[..len].copy_from_slice(&b[..len]);
+        Testo { buf, len }
+    }
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+/// Numero valido: 1..NUM caratteri tra cifre, `+` (solo in testa), `*`, `#`.
+fn numero_ok(n: &[u8]) -> bool {
+    !n.is_empty()
+        && n.len() <= NUM
+        && n.iter().enumerate().all(|(i, &c)| c.is_ascii_digit() || c == b'*' || c == b'#' || (c == b'+' && i == 0))
+}
+
+/// Testo SMS valido: 1..SMS caratteri ASCII stampabili (niente Ctrl-Z, ESC o a capo AT).
+fn testo_ok(t: &[u8]) -> bool {
+    !t.is_empty() && t.len() <= SMS && t.iter().all(|&c| (0x20..0x7f).contains(&c))
+}
+
+/// Primo campo tra virgolette: `+CLIP: "123",145` -> `123`.
+fn tra_virgolette(r: &[u8]) -> &[u8] {
+    let mut p = r.splitn(3, |&c| c == b'"');
+    p.next();
+    p.next().unwrap_or(&[])
+}
 
 pub struct Sim7600<P: AtPort> {
     port: P,
@@ -39,15 +100,96 @@ pub struct Sim7600<P: AtPort> {
     sim_missing: bool,
     /// Attesa della risposta a AT+CFUN=1 / 0: quale frame emettere dopo `OK`.
     power_cmd: Option<u8>,
+    /// Eventi di voce e SMS in coda.
+    voce: [Option<Voce>; EVQ],
+    /// Squillo già segnalato per la chiamata in arrivo.
+    squilla: bool,
+    /// SMS in uscita: testo da spedire al prompt `> `.
+    sms_out: Option<Testo<SMS>>,
+    /// AT+CMGS spedito: attesa di `+CMGS` o errore.
+    sms_attesa: bool,
+    /// Mittente di un `+CMT:`: la riga seguente è il testo.
+    sms_da: Option<Testo<NUM>>,
+    /// Chiamata dati: 1 = attesa OK di CGDCONT, 2 = attesa CONNECT, 3 = PPP (porta non letta).
+    dati: u8,
 }
 
 impl<P: AtPort> Sim7600<P> {
     pub fn new(port: P) -> Self {
-        Sim7600 { port, line: [0; LINE], len: 0, out: [0; OUT], out_len: 0, sim_missing: false, power_cmd: None }
+        Sim7600 { port, line: [0; LINE], len: 0, out: [0; OUT], out_len: 0, sim_missing: false, power_cmd: None,
+            voce: [None; EVQ], squilla: false, sms_out: None, sms_attesa: false, sms_da: None, dati: 0 }
     }
 
     pub fn port_mut(&mut self) -> &mut P {
         &mut self.port
+    }
+
+    /// Chiama un numero.
+    pub fn dial(&mut self, numero: &[u8]) -> Result<(), RadioError> {
+        if !numero_ok(numero) {
+            return Err(RadioError::Transition);
+        }
+        self.port.write(b"ATD")?;
+        self.port.write(numero)?;
+        self.port.write(b";\r")
+    }
+
+    pub fn answer(&mut self) -> Result<(), RadioError> {
+        self.port.write(b"ATA\r")
+    }
+
+    pub fn hangup(&mut self) -> Result<(), RadioError> {
+        self.squilla = false;
+        self.port.write(b"AT+CHUP\r")
+    }
+
+    /// Spedisce un SMS (modo testo). L'esito arriva come `SmsInviato` o `SmsFallito`.
+    pub fn send_sms(&mut self, a: &[u8], testo: &[u8]) -> Result<(), RadioError> {
+        if !numero_ok(a) || !testo_ok(testo) {
+            return Err(RadioError::Transition);
+        }
+        if self.sms_out.is_some() || self.sms_attesa {
+            return Err(RadioError::Full);
+        }
+        self.port.write(b"AT+CMGS=\"")?;
+        self.port.write(a)?;
+        self.port.write(b"\"\r")?;
+        self.sms_out = Some(Testo::da(testo));
+        Ok(())
+    }
+
+    /// Apre la connessione dati sull'APN dell'operatore (es. `web`, `ibox.tim.it`).
+    /// Dopo `Voce::Dati` la porta va al client PPP (`port_mut`) e qui non viene più letta,
+    /// fino a `fine_dati`.
+    pub fn dati(&mut self, apn: &[u8]) -> Result<(), RadioError> {
+        let ok = |c: &u8| c.is_ascii_alphanumeric() || b".-_".contains(c);
+        if apn.is_empty() || apn.len() > 63 || !apn.iter().all(ok) {
+            return Err(RadioError::Transition);
+        }
+        self.port.write(b"AT+CGDCONT=1,\"IP\",\"")?;
+        self.port.write(apn)?;
+        self.port.write(b"\"\r")?;
+        self.dati = 1;
+        Ok(())
+    }
+
+    /// Fine del PPP (Terminate fatto): la porta torna ai comandi AT.
+    pub fn fine_dati(&mut self) {
+        self.dati = 0;
+    }
+
+    /// Prossimo evento di voce o SMS.
+    pub fn poll_voce(&mut self) -> Option<Voce> {
+        self.pump();
+        let e = self.voce[0].take();
+        self.voce.rotate_left(1);
+        e
+    }
+
+    fn push_voce(&mut self, e: Voce) {
+        if let Some(slot) = self.voce.iter_mut().find(|s| s.is_none()) {
+            *slot = Some(e);
+        }
     }
 
     fn push_frame(&mut self, code: u8, arg: u8) {
@@ -60,12 +202,52 @@ impl<P: AtPort> Sim7600<P> {
 
     /// Una riga completa dal modulo (senza CR/LF). Solo le risposte che servono al radio.
     fn on_line(&mut self, riga: &[u8]) {
-        if riga == b"OK" {
+        if let Some(da) = self.sms_da.take() {
+            self.push_voce(Voce::Sms { da, testo: Testo::da(riga) });
+            return;
+        }
+        if riga.is_empty() {
+            return;
+        }
+        if self.dati == 1 && riga == b"OK" {
+            self.dati = 2;
+            let _ = self.port.write(b"ATD*99#\r");
+        } else if self.dati > 0 && (riga.starts_with(b"CONNECT") || riga == b"ERROR" || riga == b"NO CARRIER") {
+            let ok = riga.starts_with(b"CONNECT");
+            self.dati = if ok { 3 } else { 0 };
+            self.push_voce(if ok { Voce::Dati } else { Voce::DatiFallito });
+        } else if let Some(r) = riga.strip_prefix(b"+CLIP: ") {
+            if !self.squilla {
+                self.squilla = true;
+                self.push_voce(Voce::Squillo(Testo::da(tra_virgolette(r))));
+            }
+        } else if let Some(r) = riga.strip_prefix(b"VOICE CALL:") {
+            let r = r.trim_ascii_start();
+            if r.starts_with(b"BEGIN") {
+                self.push_voce(Voce::InCorso);
+            } else if r.starts_with(b"END") {
+                self.squilla = false;
+                self.push_voce(Voce::Fine);
+            }
+        } else if riga == b"NO CARRIER" || riga == b"BUSY" || riga == b"NO ANSWER" {
+            self.squilla = false;
+            self.push_voce(Voce::Fine);
+        } else if riga.starts_with(b"+CMGS: ") && self.sms_attesa {
+            self.sms_attesa = false;
+            self.push_voce(Voce::SmsInviato);
+        } else if (riga == b"ERROR" || riga.starts_with(b"+CMS ERROR")) && (self.sms_attesa || self.sms_out.is_some()) {
+            self.sms_attesa = false;
+            self.sms_out = None;
+            self.push_voce(Voce::SmsFallito);
+        } else if let Some(r) = riga.strip_prefix(b"+CMT: ") {
+            self.sms_da = Some(Testo::da(tra_virgolette(r)));
+        } else if riga == b"OK" {
             match self.power_cmd.take() {
                 Some(CMD_ON) => {
-                    // Modulo acceso: abilita le notifiche di registrazione e di SIM.
+                    // Modulo acceso: notifiche di registrazione, numero chiamante, SMS di testo
+                    // consegnati subito (+CMT), fine chiamata con AT+CHUP.
                     self.push_frame(EV_POWER_ON, 0);
-                    let _ = self.port.write(b"AT+CREG=1\r");
+                    let _ = self.port.write(b"AT+CREG=1;+CLIP=1;+CMGF=1;+CNMI=1,2,0,0,0\r");
                 }
                 Some(_) => self.push_frame(EV_POWER_OFF, 0),
                 None => {}
@@ -95,6 +277,9 @@ impl<P: AtPort> Sim7600<P> {
 
     /// Legge la porta, spezza le righe e le traduce in frame.
     fn pump(&mut self) {
+        if self.dati == 3 {
+            return; // La porta appartiene al PPP.
+        }
         let mut tmp = [0u8; 32];
         loop {
             let n = self.port.read(&mut tmp);
@@ -102,7 +287,15 @@ impl<P: AtPort> Sim7600<P> {
                 break;
             }
             for &b in &tmp[..n] {
-                if b == b'\n' {
+                if self.len == 1 && b == b' ' && self.line[0] == b'>' && self.sms_out.is_some() {
+                    // Prompt dell'SMS: testo e Ctrl-Z.
+                    if let Some(t) = self.sms_out.take() {
+                        let _ = self.port.write(t.as_bytes());
+                        let _ = self.port.write(&[0x1A]);
+                        self.sms_attesa = true;
+                    }
+                    self.len = 0;
+                } else if b == b'\n' {
                     let riga = self.line;
                     let k = self.len;
                     self.on_line(&riga[..k]);
