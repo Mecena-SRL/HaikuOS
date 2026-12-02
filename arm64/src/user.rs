@@ -1,54 +1,73 @@
 //! App in EL0 dietro la sandbox (docs/app-sandbox.md), come `x86/kernel/src/user.rs`:
-//! - l'app vede solo le sue pagine (`mmu::map_user`): codice in sola lettura, dati non eseguibili;
-//!   il kernel è AP=00 e UXN: EL0 non lo legge né lo esegue;
-//! - parla col monolite solo con `svc #0`: x0 = messaggio da 12 byte, x1 = risposta, esito in x0;
+//! - ogni app ha il suo TTBR0 (`mmu::app_space`): vede solo le sue pagine; il kernel è AP=00 e UXN;
+//! - parla col monolite solo con `svc #0`: x8 = numero (`SYS_MSG`, `SYS_THREAD_END`),
+//!   x0 = messaggio da 12 byte, x1 = risposta, esito in x0;
+//! - più thread per app, quanti ne concede il monolite, sui core del dominio pesante;
 //! - un guasto dell'app ferma solo l'app: le risorse tornano al sistema.
-//! Un'app alla volta, interrupt mascherati mentre gira.
+//! Interrupt mascherati mentre un thread gira: niente prelazione ancora.
 
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use haiku_mk::ledger::Res;
-use haiku_mk::userland::{self, Monolith, Page, Space, EXITED, PAGE, TEST_APP};
+use haiku_mk::sandbox::AppManifest;
+use haiku_mk::userland::{self, Monolith, Page, Space, EXITED, MAX_APPS, MAX_THREADS, PAGE, PAGES, SYS_MSG, SYS_THREAD_END, TEST_APP};
 
 use crate::mmu::{self, USER_BASE};
 
-static mut UCODE: Page = Page::ZERO;
-static mut UDATA: [Page; 2] = [Page::ZERO, Page::ZERO];
-/// SP del kernel salvato da `user_enter`, ripreso da `user_leave`.
-#[no_mangle]
-static mut USER_KSAVE: u64 = 0;
+static mut APAGES: [[Page; PAGES]; MAX_APPS] = [const { [const { Page::ZERO }; PAGES] }; MAX_APPS];
+static mut TTBRS: [u64; MAX_APPS] = [0; MAX_APPS];
+const KSTACK: usize = 16 * 1024;
+/// Stack del kernel di un thread di app, allineato alla sua dimensione: dalla SP si trova la cima.
+/// In cima: `[top-8]` SP salvato da `user_enter`, `[top-16]` app. Sotto, le trappole da EL0.
+#[repr(C, align(16384))]
+struct KStack([u8; KSTACK]);
+static mut KSTACKS: [[KStack; MAX_THREADS]; MAX_APPS] = [const { [const { KStack([0; KSTACK]) }; MAX_THREADS] }; MAX_APPS];
+static LOCK: AtomicBool = AtomicBool::new(false);
 static mut MONO: Option<Monolith> = None;
 
-fn state() -> (&'static mut Monolith, Space<'static>) {
-    // SAFETY: un solo core esegue app, interrupt mascherati; inizializzato in `selftest`.
-    unsafe {
-        ((*addr_of_mut!(MONO)).as_mut().expect("monolite"), Space { base: USER_BASE, code: &mut *addr_of_mut!(UCODE), data: &mut *addr_of_mut!(UDATA) })
+/// Monolite sotto lucchetto: i thread delle app lo chiamano da più core.
+fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
+    while LOCK.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        core::hint::spin_loop();
     }
+    // SAFETY: accesso esclusivo grazie a LOCK; inizializzato in `selftest`.
+    let r = f(unsafe { (*addr_of_mut!(MONO)).as_mut().expect("monolite") });
+    LOCK.store(false, Ordering::Release);
+    r
+}
+
+/// Memoria dell'app vista dal kernel. Va usata sotto LOCK o con l'app ferma.
+fn space(app: u8) -> Space<'static> {
+    // SAFETY: vedi sopra; `app < MAX_APPS` garantito dai chiamanti.
+    Space { base: USER_BASE, pages: unsafe { &mut (*addr_of_mut!(APAGES))[app as usize] } }
 }
 
 global_asm!(
-    // user_enter(pc, sp) -> esito. Salva i registri del kernel e scende a EL0 (DAIF mascherati).
+    // user_enter(pc, sp, arg, ktop) -> esito. Salva i registri del kernel sullo stack del chiamante,
+    // la SP in [ktop-8], passa allo stack del thread (ktop-16) e scende a EL0 con x0 = arg.
     ".global user_enter",
     "user_enter:",
     "stp x19, x20, [sp, #-16]!", "stp x21, x22, [sp, #-16]!", "stp x23, x24, [sp, #-16]!",
     "stp x25, x26, [sp, #-16]!", "stp x27, x28, [sp, #-16]!", "stp x29, x30, [sp, #-16]!",
     // Maschera degli interrupt del kernel: l'uscita passa da un'eccezione, che la cambia.
-    "mrs x2, daif", "stp x2, xzr, [sp, #-16]!",
-    "mov x2, sp",
-    "adrp x3, USER_KSAVE", "str x2, [x3, :lo12:USER_KSAVE]",
+    "mrs x4, daif", "stp x4, xzr, [sp, #-16]!",
+    "mov x4, sp", "stur x4, [x3, #-8]",
+    "sub x4, x3, #16", "mov sp, x4",
     "msr sp_el0, x1",
     "msr elr_el1, x0",
-    "mov x2, #0x3c0",
-    "msr spsr_el1, x2",
-    ".irp r, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30",
+    "mov x4, #0x3c0",
+    "msr spsr_el1, x4",
+    "mov x0, x2",
+    ".irp r, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30",
     "mov x\\r, xzr",
     ".endr",
     "eret",
-    // user_leave(esito): torna dopo `user_enter` con lo stack e i registri del kernel.
+    // user_leave(esito): dallo stack del kernel del thread risale a [cima-8] e torna da `user_enter`.
     ".global user_leave",
     "user_leave:",
-    "adrp x1, USER_KSAVE", "ldr x1, [x1, :lo12:USER_KSAVE]", "mov sp, x1",
+    "mov x1, sp", "orr x1, x1, #{mask}", "add x1, x1, #1", "ldur x1, [x1, #-8]", "mov sp, x1",
     "ldp x1, xzr, [sp], #16", "msr daif, x1",
     "ldp x29, x30, [sp], #16", "ldp x27, x28, [sp], #16", "ldp x25, x26, [sp], #16",
     "ldp x23, x24, [sp], #16", "ldp x21, x22, [sp], #16", "ldp x19, x20, [sp], #16",
@@ -73,6 +92,7 @@ global_asm!(
     "ldr x30, [sp, #240]",
     "add sp, sp, #256",
     "eret",
+    mask = const KSTACK - 1,
 );
 
 // App di prova, codice indipendente dalla posizione. Dati a USER_BASE + 0x1000 = 0x8000_1000.
@@ -82,8 +102,8 @@ global_asm!(
     // Chiede 4 thread, 40% GPU, 1 MB RAM; poi esce.
     ".global app_good", ".global app_good_end",
     "app_good:",
-    "adr x0, 1f", "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "svc #0",
-    "adr x0, 2f", "mov x1, #0x1010", "movk x1, #0x8000, lsl #16", "svc #0",
+    "adr x0, 1f", "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "adr x0, 2f", "mov x1, #0x1010", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
     "brk #1",
     "1: .byte 1, 4, 0, 40, 0x00, 0x04, 0, 0, 0, 0, 0, 0",
     "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
@@ -102,18 +122,50 @@ global_asm!(
     // Passa al kernel un suo puntatore: rifiutato senza leggerlo. Salva l'esito, esce.
     ".global app_badptr", ".global app_badptr_end",
     "app_badptr:",
-    "mov x0, #0x40080000", "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "svc #0",
+    "mov x0, #0x40080000", "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
     "mov x2, #0x1020", "movk x2, #0x8000, lsl #16", "str x0, [x2]",
-    "adr x0, 2f", "mov x1, #0x1010", "movk x1, #0x8000, lsl #16", "svc #0",
+    "adr x0, 2f", "mov x1, #0x1010", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
     "brk #1",
     "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
     ".balign 4",
     "app_badptr_end:",
+    // App a più thread. Principale (offset 0): chiede 4 thread e 1 MB, poi finisce il suo thread.
+    // Lavoratore (offset 0x200, x0 = indice t): somma splitmix64 su 65536 numeri da t*65536,
+    // scrive il risultato a dati + 0x100 + 8t, finisce il thread.
+    ".balign 512",
+    ".global app_par", ".global app_par_end",
+    "app_par:",
+    "adr x0, 1f", "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "mov x8, #1", "svc #0",
+    "brk #1",
+    "1: .byte 1, 4, 0, 0, 0x00, 0x04, 0, 0, 0, 0, 0, 0",
+    ".balign 512",
+    "mov x9, x0",
+    "lsl x10, x0, #16",
+    "add x11, x10, #0x10000",
+    "mov x12, #0",
+    "movz x13, #0x7C15", "movk x13, #0x7F4A, lsl #16", "movk x13, #0x79B9, lsl #32", "movk x13, #0x9E37, lsl #48",
+    "movz x15, #0xE5B9", "movk x15, #0x1CE4, lsl #16", "movk x15, #0x476D, lsl #32", "movk x15, #0xBF58, lsl #48",
+    "movz x16, #0x11EB", "movk x16, #0x1331, lsl #16", "movk x16, #0x49BB, lsl #32", "movk x16, #0x94D0, lsl #48",
+    "2:",
+    "add x14, x10, x13",
+    "eor x14, x14, x14, lsr #30", "mul x14, x14, x15",
+    "eor x14, x14, x14, lsr #27", "mul x14, x14, x16",
+    "eor x14, x14, x14, lsr #31",
+    "add x12, x12, x14",
+    "add x10, x10, #1", "cmp x10, x11", "b.lo 2b",
+    "mov x1, #0x1100", "movk x1, #0x8000, lsl #16", "str x12, [x1, x9, lsl #3]",
+    "mov x8, #1", "svc #0",
+    "brk #1",
+    "app_par_end:",
     ".text",
 );
 
+/// Offset dell'ingresso dei lavoratori in `app_par`.
+const WORKER: u64 = 0x200;
+
 extern "C" {
-    fn user_enter(pc: u64, sp: u64) -> u64;
+    fn user_enter(pc: u64, sp: u64, arg: u64, ktop: u64) -> u64;
     fn user_leave(code: u64) -> !;
     static app_good: u8;
     static app_good_end: u8;
@@ -123,6 +175,18 @@ extern "C" {
     static app_priv_end: u8;
     static app_badptr: u8;
     static app_badptr_end: u8;
+    static app_par: u8;
+    static app_par_end: u8;
+}
+
+/// App del thread in corso, scritta da `run_thread` in cima al suo stack del kernel.
+fn current_app() -> u8 {
+    let sp: u64;
+    // SAFETY: si chiama solo da trappole di EL0, sullo stack del kernel del thread.
+    unsafe {
+        asm!("mov {}, sp", out(reg) sp, options(nomem, nostack));
+        *(((sp | (KSTACK as u64 - 1)) + 1 - 16) as *const u64) as u8
+    }
 }
 
 /// Eccezione da EL0. `regs` = x0..x30 salvati: per `svc` si scrive l'esito in x0 e si torna all'app.
@@ -136,19 +200,24 @@ extern "C" fn user_trap(regs: *mut u64) {
         asm!("mrs {}, far_el1", out(reg) far);
     }
     let ec = (esr >> 26) & 0x3f;
-    let (m, mut sp) = state();
+    let app = current_app();
     if ec == 0x15 {
         // SAFETY: `regs` punta al frame salvato da `el0_sync`.
-        let (r, exited) = unsafe { m.call(&mut sp, *regs, *regs.add(1)) };
+        let (nr, msg, reply) = unsafe { (*regs.add(8), *regs, *regs.add(1)) };
+        let (r, exited) = match nr {
+            SYS_THREAD_END => (EXITED, true),
+            SYS_MSG => with_mono(|m| m.call(app, &mut space(app), msg, reply)),
+            _ => (userland::EFAULT, false),
+        };
         if exited {
-            // SAFETY: `user_enter` ha salvato lo stato del kernel.
+            // SAFETY: `user_enter` ha salvato lo stato del kernel in cima a questo stack.
             unsafe { user_leave(EXITED) };
         }
         // SAFETY: come sopra.
         unsafe { *regs = r };
         return;
     }
-    m.fault();
+    with_mono(|m| m.fault(app));
     crate::puts("[sandbox] app fermata: EC ");
     crate::put_hex(ec);
     crate::puts(" elr=");
@@ -162,33 +231,111 @@ extern "C" fn user_trap(regs: *mut u64) {
     unsafe { user_leave(1 + ec) }
 }
 
-fn run(code: (&u8, &u8)) -> Option<u64> {
-    let (m, mut sp) = state();
-    let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
-    // SAFETY: intervallo tra due etichette dello stesso blocco.
-    sp.load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0x20, 0x00, 0x20, 0xd4]); // brk #1
-    mmu::sync_icache(addr_of!(UCODE) as u64, PAGE as u64);
-    if !m.launch(&TEST_APP) {
-        return None;
+/// Esegue il thread `t` dell'app `app` da `pc` (EL0, TTBR0 dell'app) fino alla fine o al guasto.
+pub fn run_thread(app: u8, t: usize, pc: u64) -> u64 {
+    let (a, t) = (app as usize, t.min(MAX_THREADS - 1));
+    // SAFETY: stack e tabelle dell'app; ogni (app, thread) gira su un solo core alla volta.
+    unsafe {
+        let top = addr_of!((*addr_of!(KSTACKS))[a][t]) as u64 + KSTACK as u64;
+        *((top - 16) as *mut u64) = app as u64;
+        let sp = space(app).stack_top(t);
+        mmu::switch((*addr_of!(TTBRS))[a]);
+        let r = user_enter(pc, sp, t as u64, top);
+        mmu::switch(mmu::kernel_ttbr());
+        r
     }
-    let top = sp.stack_top();
-    // SAFETY: pagine mappate; `user_enter` ritorna con `user_leave`.
-    Some(unsafe { user_enter(USER_BASE, top) })
 }
 
-/// Prova all'avvio: quattro app in EL0. Dopo `mmu::enable`.
-pub fn selftest(total: Res) -> bool {
-    let d = addr_of!(UDATA) as u64;
-    mmu::map_user(addr_of!(UCODE) as u64, [d, d + PAGE as u64]);
+/// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
+fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
+    let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
+    // SAFETY: intervallo tra due etichette dello stesso blocco.
+    space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0x20, 0x00, 0x20, 0xd4]); // brk #1
+    let mut pa = [0u64; PAGES];
+    for (i, p) in pa.iter_mut().enumerate() {
+        // SAFETY: indirizzo di una statica del kernel (identità fisico = virtuale).
+        *p = unsafe { addr_of!((*addr_of!(APAGES))[app as usize][i]) as u64 };
+    }
+    mmu::sync_icache(pa[0], PAGE as u64);
+    let Some(ttbr) = mmu::app_space(app as usize, &pa) else { return false };
+    // SAFETY: l'app non gira mentre si scrive il suo TTBR0.
+    unsafe { (*addr_of_mut!(TTBRS))[app as usize] = ttbr };
+    with_mono(|mono| mono.launch(app, m))
+}
+
+fn run(code: (&u8, &u8)) -> Option<u64> {
+    load(userland::APP, &TEST_APP, code).then(|| run_thread(userland::APP, 0, USER_BASE))
+}
+
+const PAR_APP: AppManifest = AppManifest {
+    name: "prova-thread",
+    caps: haiku_caps::Caps::INPUT,
+    min: Res { cpu_threads: 0, gpu_pct: 0, ram_kb: 64, vram_kb: 0 },
+    max: Res { cpu_threads: MAX_THREADS as u16, gpu_pct: 0, ram_kb: 4096, vram_kb: 0 },
+};
+const PAR: u8 = 2;
+
+fn worker_job(t: usize) -> usize {
+    run_thread(PAR, t, USER_BASE + WORKER) as usize
+}
+
+/// App a più thread sui core del dominio pesante, quanti ne concede il monolite (almeno 1).
+/// Restituisce (thread, maschera dei core), se i risultati tornano.
+fn parallel(online: usize) -> Option<(usize, u32)> {
+    use crate::smp::POOL;
+    use haiku_sched::{cores::pick, governor::split};
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_par, &app_par_end) };
+    if !load(PAR, &PAR_APP, code) || run_thread(PAR, 0, USER_BASE) != EXITED {
+        return None;
+    }
+    let n = (with_mono(|m| m.grant(PAR))?.cpu_threads as usize).clamp(1, MAX_THREADS);
+    let mask = pick(&split(online).1, online, n);
+    let mut cores = [0usize; MAX_THREADS];
+    let mut it = (0..32).filter(|b| mask & (1 << b) != 0);
+    for c in cores.iter_mut().take(n) {
+        *c = it.next().unwrap_or(0); // senza core liberi: core 0
+    }
+    for (t, &c) in cores.iter().enumerate().take(n).filter(|&(_, &c)| c != 0) {
+        while !POOL.submit(c, worker_job, t) {}
+    }
+    // SAFETY: sveglia i core in `wfe`.
+    unsafe { asm!("dsb ish", "sev", options(nostack)) };
+    let mut ok = true;
+    for (t, &c) in cores.iter().enumerate().take(n) {
+        let r = if c == 0 {
+            worker_job(t)
+        } else {
+            loop {
+                if let Some(v) = POOL.take(c) {
+                    break v;
+                }
+                core::hint::spin_loop();
+            }
+        };
+        ok &= r as u64 == EXITED;
+    }
+    let mut sp = space(PAR);
+    ok &= (0..n as u64).all(|t| userland::data_u64(&mut sp, userland::WORK_OFF + 8 * t) == userland::work(t));
+    with_mono(|m| m.fault(PAR)); // fine dell'app: quote restituite
+    (ok && with_mono(|m| m.idle())).then_some((n, mask))
+}
+
+/// Prova all'avvio: quattro app in EL0, poi un'app a più thread. Dopo `mmu::enable` e `smp::start`.
+/// Restituisce l'esito, i thread e la maschera dei core.
+pub fn selftest(total: Res) -> (bool, usize, u32) {
     // SAFETY: un solo core, prima di qualsiasi app.
     unsafe { *addr_of_mut!(MONO) = Some(Monolith::new(total)) };
     // SAFETY: simboli delle app di prova definiti sopra.
     let (good, peek, privileged, bad) = unsafe {
         ((&app_good, &app_good_end), (&app_peek, &app_peek_end), (&app_priv, &app_priv_end), (&app_badptr, &app_badptr_end))
     };
-    let ok_good = run(good) == Some(EXITED) && userland::good_reply(&mut state().1) && state().0.idle();
-    let ok_peek = run(peek) == Some(1 + 0x24) && state().0.idle(); // abort dati da EL0
-    let ok_priv = run(privileged) == Some(1 + 0x00) && state().0.idle(); // istruzione non permessa
-    let ok_bad = run(bad) == Some(EXITED) && userland::data_u64(&mut state().1, 0x20) == userland::EFAULT;
-    ok_good && ok_peek && ok_priv && ok_bad
+    let idle = || with_mono(|m| m.idle());
+    let ok_good = run(good) == Some(EXITED) && userland::good_reply(&mut space(userland::APP)) && idle();
+    let ok_peek = run(peek) == Some(1 + 0x24) && idle(); // abort dati da EL0
+    let ok_priv = run(privileged) == Some(1 + 0x00) && idle(); // istruzione non permessa
+    let ok_bad = run(bad) == Some(EXITED) && userland::data_u64(&mut space(userland::APP), 0x20) == userland::EFAULT;
+    let par = parallel(total.cpu_threads as usize);
+    let (n, mask) = par.unwrap_or((0, 0));
+    (ok_good && ok_peek && ok_priv && ok_bad && par.is_some(), n, mask)
 }

@@ -72,7 +72,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `engine/src/raster.rs` | `no_std` | - | rasterizzatore vettoriale AA (spostato da `games/chess`, che lo riesporta) |
 | `x86/kernel/src/paging.rs` | OS | linker (`__text_end`, `__rodata_end`) | W^X e NX: tabelle di pagina del kernel rifatte (4 KB per l'immagine, 2 MB per il resto), EFER.NXE, CR0.WP; prova con feature `prova-wx`; `app_space`: CR3 per app (copia del kernel + PML4[1] utente) |
 | `x86/kernel/src/user.rs` | OS x86-64 | `mk::userland`, `paging::app_space`, `idt` (gate 0x80, RSP0 per core), `smp::POOL` | App in ring 3 dietro la sandbox: `int 0x80` con messaggi da 12 byte, guasti isolati; thread di app sui core pesanti (`run_thread`); prova all'avvio con 4 app + 1 app a più thread |
-| `arm64/src/user.rs` | OS ARM64 | `mk::userland`, `mmu::map_user`, vettori EL0 in `main.rs` | App in EL0 dietro la sandbox: `svc #0`, guasti isolati; prova all'avvio con 4 app |
+| `arm64/src/user.rs` | OS ARM64 | `mk::userland`, `mmu::app_space`/`switch`, vettori EL0 in `main.rs`, `smp::POOL` | App in EL0 dietro la sandbox: `svc #0`, TTBR0 per app, thread sui core pesanti; prova all'avvio con 4 app + 1 app a più thread |
 | `mk/src/userland.rs` | host, no_std | `mk::sandbox`, `mk::ledger` | Parte comune delle app isolate: `Space` (puntatori controllati), `Monolith` (chiamata, guasto), app di prova; 2 test |
 | `x86/kernel/src/apic.rs` | OS | `idt` (`set_irq`), `timer` | APIC locale: PIC mascherato, timer periodico 1000 Hz calibrato sul TSC, `idle()` con `hlt` nel ciclo della scrivania |
 | `x86/kernel/src/ac97.rs` | OS | PCI | Driver audio AC97: 48 kHz stereo, anello DMA senza interrupt |
