@@ -3,7 +3,14 @@
 
 use core::ptr::{addr_of, addr_of_mut, read_volatile as rv, write_volatile as wv};
 
+// Profilo tablet (feature `tablet`): 1280x800 orizzontale; altrimenti 640x480.
+#[cfg(feature = "tablet")]
+pub const W: usize = 1280;
+#[cfg(feature = "tablet")]
+pub const H: usize = 800;
+#[cfg(not(feature = "tablet"))]
 pub const W: usize = 640;
+#[cfg(not(feature = "tablet"))]
 pub const H: usize = 480;
 const FWCFG: u64 = 0x0902_0000;
 const FW_CFG_FILE_DIR: u16 = 0x19;
