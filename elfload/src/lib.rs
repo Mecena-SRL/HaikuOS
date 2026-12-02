@@ -1,4 +1,5 @@
-//! Caricatore ELF32 i386 minimo, `no_std`, senza allocazione.
+//! Caricatore ELF minimo, `no_std`, senza allocazione: ELF32 i386 (`parse`) ed ELF64
+//! x86-64 / AArch64 (`parse64`).
 //! Valida l'intestazione e i segmenti PT_LOAD di un eseguibile statico (ET_EXEC)
 //! e copia i segmenti in un buffer che rappresenta la memoria a partire da `base`.
 //! Non esegue nulla: il salto all'entry è compito del kernel.
@@ -9,6 +10,13 @@ extern crate std;
 
 const EI_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 const ELFCLASS32: u8 = 1;
+const ELFCLASS64: u8 = 2;
+/// Macchine ELF64 accettate da `parse64`.
+pub const EM_X86_64: u16 = 62;
+pub const EM_AARCH64: u16 = 183;
+/// Permessi di un segmento (`p_flags`).
+pub const PF_X: u32 = 1;
+pub const PF_W: u32 = 2;
 const ELFDATA2LSB: u8 = 1;
 const ET_EXEC: u16 = 2;
 const EM_386: u16 = 3;
@@ -23,7 +31,7 @@ pub enum Error {
     Truncated,
     /// Non è un ELF.
     BadMagic,
-    /// Non è ELF32, little-endian, i386.
+    /// Classe, ordine dei byte o macchina diversi da quelli chiesti.
     Unsupported,
     /// Tipo diverso da ET_EXEC (niente PIE, niente oggetti).
     NotExec,
@@ -50,16 +58,19 @@ pub struct Image<'a> {
     data: &'a [u8],
     phoff: usize,
     phnum: usize,
+    wide: bool,
     /// Indirizzo di ingresso (e_entry).
-    pub entry: u32,
+    pub entry: u64,
 }
 
 /// Un segmento PT_LOAD: bytes da copiare dal file, e dimensione in memoria (con bss).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Segment<'a> {
-    pub vaddr: u32,
+    pub vaddr: u64,
     pub file: &'a [u8],
-    pub memsz: u32,
+    pub memsz: u64,
+    /// `PF_X`, `PF_W`, lettura.
+    pub flags: u32,
 }
 
 fn u16_at(d: &[u8], o: usize) -> Result<u16, Error> {
@@ -70,42 +81,61 @@ fn u32_at(d: &[u8], o: usize) -> Result<u32, Error> {
     d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or(Error::Truncated)
 }
 
-/// Valida l'intestazione ELF e restituisce l'immagine.
+fn u64_at(d: &[u8], o: usize) -> Result<u64, Error> {
+    Ok(u32_at(d, o)? as u64 | (u32_at(d, o + 4)? as u64) << 32)
+}
+
+/// Valida un ELF32 i386 e restituisce l'immagine.
 pub fn parse(data: &[u8]) -> Result<Image<'_>, Error> {
-    if data.len() < EHDR_SIZE {
+    parse_as(data, false, EM_386)
+}
+
+/// Valida un ELF64 per la macchina `machine` (`EM_X86_64`, `EM_AARCH64`).
+pub fn parse64(data: &[u8], machine: u16) -> Result<Image<'_>, Error> {
+    parse_as(data, true, machine)
+}
+
+fn parse_as(data: &[u8], wide: bool, machine: u16) -> Result<Image<'_>, Error> {
+    let (ehdr, phdr) = if wide { (64, 56) } else { (EHDR_SIZE, PHDR_SIZE) };
+    if data.len() < ehdr {
         return Err(Error::Truncated);
     }
     if data[0..4] != EI_MAGIC {
         return Err(Error::BadMagic);
     }
-    if data[4] != ELFCLASS32 || data[5] != ELFDATA2LSB {
+    if data[4] != if wide { ELFCLASS64 } else { ELFCLASS32 } || data[5] != ELFDATA2LSB {
         return Err(Error::Unsupported);
     }
-    if u16_at(data, 18)? != EM_386 {
+    if u16_at(data, 18)? != machine {
         return Err(Error::Unsupported);
     }
     if u16_at(data, 16)? != ET_EXEC {
         return Err(Error::NotExec);
     }
-    let entry = u32_at(data, 24)?;
-    let phoff = u32_at(data, 28)? as usize;
-    let phentsize = u16_at(data, 42)? as usize;
-    let phnum = u16_at(data, 44)? as usize;
-    if phentsize != PHDR_SIZE || phnum > MAX_PHNUM {
+    let (entry, phoff, ph) = if wide {
+        (u64_at(data, 24)?, u64_at(data, 32)?, 54)
+    } else {
+        (u32_at(data, 24)? as u64, u32_at(data, 28)? as u64, 42)
+    };
+    let phoff = usize::try_from(phoff).map_err(|_| Error::Truncated)?;
+    let phentsize = u16_at(data, ph)? as usize;
+    let phnum = u16_at(data, ph + 2)? as usize;
+    if phentsize != phdr || phnum > MAX_PHNUM {
         return Err(Error::BadSegment);
     }
-    let end = phoff.checked_add(phnum * PHDR_SIZE).ok_or(Error::Truncated)?;
+    let end = phoff.checked_add(phnum * phdr).ok_or(Error::Truncated)?;
     if end > data.len() {
         return Err(Error::Truncated);
     }
-    Ok(Image { data, phoff, phnum, entry })
+    Ok(Image { data, phoff, phnum, wide, entry })
 }
 
 impl<'a> Image<'a> {
     /// Segmenti PT_LOAD, nell'ordine del file. Ogni elemento è validato.
     pub fn segments(&self) -> impl Iterator<Item = Result<Segment<'a>, Error>> + '_ {
+        let size = if self.wide { 56 } else { PHDR_SIZE };
         (0..self.phnum).filter_map(move |i| {
-            let o = self.phoff + i * PHDR_SIZE;
+            let o = self.phoff + i * size;
             let ty = match u32_at(self.data, o) {
                 Ok(t) => t,
                 Err(e) => return Some(Err(e)),
@@ -118,32 +148,36 @@ impl<'a> Image<'a> {
     }
 
     fn segment(&self, o: usize) -> Result<Segment<'a>, Error> {
-        let off = u32_at(self.data, o + 4)? as usize;
-        let vaddr = u32_at(self.data, o + 8)?;
-        let filesz = u32_at(self.data, o + 16)? as usize;
-        let memsz = u32_at(self.data, o + 20)?;
-        if filesz > memsz as usize {
+        let d = self.data;
+        let (off, vaddr, filesz, memsz, flags) = if self.wide {
+            (u64_at(d, o + 8)?, u64_at(d, o + 16)?, u64_at(d, o + 32)?, u64_at(d, o + 40)?, u32_at(d, o + 4)?)
+        } else {
+            let w = |k| u32_at(d, o + k).map(u64::from);
+            (w(4)?, w(8)?, w(16)?, w(20)?, u32_at(d, o + 24)?)
+        };
+        if filesz > memsz {
             return Err(Error::BadSegment);
         }
-        let end = off.checked_add(filesz).ok_or(Error::OutOfRange)?;
-        let file = self.data.get(off..end).ok_or(Error::OutOfRange)?;
-        Ok(Segment { vaddr, file, memsz })
+        let off = usize::try_from(off).map_err(|_| Error::OutOfRange)?;
+        let end = usize::try_from(filesz).ok().and_then(|n| off.checked_add(n)).ok_or(Error::OutOfRange)?;
+        let file = d.get(off..end).ok_or(Error::OutOfRange)?;
+        Ok(Segment { vaddr, file, memsz, flags })
     }
 }
 
 /// Copia i segmenti in `mem`, che rappresenta la memoria a partire da `base`.
 /// Il resto del segmento (bss) viene azzerato. Restituisce l'entry.
-pub fn load(image: &Image<'_>, base: u32, mem: &mut [u8]) -> Result<u32, Error> {
+pub fn load(image: &Image<'_>, base: u64, mem: &mut [u8]) -> Result<u64, Error> {
     for seg in image.segments() {
         let seg = seg?;
-        let start = seg.vaddr.checked_sub(base).ok_or(Error::OutOfRange)? as usize;
-        let end = start.checked_add(seg.memsz as usize).ok_or(Error::OutOfRange)?;
+        let start = usize::try_from(seg.vaddr.checked_sub(base).ok_or(Error::OutOfRange)?).map_err(|_| Error::OutOfRange)?;
+        let end = usize::try_from(seg.memsz).ok().and_then(|n| start.checked_add(n)).ok_or(Error::OutOfRange)?;
         let dst = mem.get_mut(start..end).ok_or(Error::OutOfRange)?;
         let n = seg.file.len();
         dst[..n].copy_from_slice(seg.file);
         dst[n..].fill(0);
     }
-    if image.entry < base || image.entry as u64 >= base as u64 + mem.len() as u64 {
+    if image.entry < base || image.entry - base >= mem.len() as u64 {
         return Err(Error::OutOfRange);
     }
     Ok(image.entry)
@@ -151,7 +185,7 @@ pub fn load(image: &Image<'_>, base: u32, mem: &mut [u8]) -> Result<u32, Error> 
 
 /// Carica e restituisce l'entry solo se l'isolamento richiesto è `Isolation::Memory`.
 /// Senza isolamento il programma viene validato e copiato, ma il salto è negato.
-pub fn entry_checked(image: &Image<'_>, base: u32, mem: &mut [u8], iso: Isolation) -> Result<u32, Error> {
+pub fn entry_checked(image: &Image<'_>, base: u64, mem: &mut [u8], iso: Isolation) -> Result<u64, Error> {
     let entry = load(image, base, mem)?;
     match iso {
         Isolation::Memory => Ok(entry),
@@ -237,6 +271,41 @@ mod tests {
         let img = parse(&img_bytes).unwrap();
         let mut mem = [0u8; 16];
         assert_eq!(load(&img, 0x1000, &mut mem), Err(Error::OutOfRange));
+    }
+
+    /// ELF64 con un PT_LOAD eseguibile `code` a `vaddr`.
+    fn elf64(machine: u16, vaddr: u64, code: &[u8], memsz: u64) -> Vec<u8> {
+        let mut b = vec![0u8; 64 + 56];
+        b[0..4].copy_from_slice(&EI_MAGIC);
+        b[4] = ELFCLASS64;
+        b[5] = ELFDATA2LSB;
+        b[16..18].copy_from_slice(&ET_EXEC.to_le_bytes());
+        b[18..20].copy_from_slice(&machine.to_le_bytes());
+        b[24..32].copy_from_slice(&vaddr.to_le_bytes());
+        b[32..40].copy_from_slice(&64u64.to_le_bytes());
+        b[54..56].copy_from_slice(&56u16.to_le_bytes());
+        b[56..58].copy_from_slice(&1u16.to_le_bytes());
+        b[64..68].copy_from_slice(&PT_LOAD.to_le_bytes());
+        b[68..72].copy_from_slice(&(PF_X | 4).to_le_bytes());
+        b[72..80].copy_from_slice(&120u64.to_le_bytes());
+        b[80..88].copy_from_slice(&vaddr.to_le_bytes());
+        b[96..104].copy_from_slice(&(code.len() as u64).to_le_bytes());
+        b[104..112].copy_from_slice(&memsz.to_le_bytes());
+        b.extend_from_slice(code);
+        b
+    }
+
+    #[test]
+    fn elf64_loads_and_checks_machine() {
+        let b = elf64(EM_AARCH64, 0x8000_0000, &[1, 2, 3, 4], 8);
+        assert_eq!(parse64(&b, EM_X86_64).err(), Some(Error::Unsupported));
+        assert_eq!(parse(&b).err(), Some(Error::Unsupported));
+        let img = parse64(&b, EM_AARCH64).unwrap();
+        let s = img.segments().next().unwrap().unwrap();
+        assert_eq!((s.vaddr, s.memsz, s.flags), (0x8000_0000, 8, PF_X | 4));
+        let mut mem = [0xffu8; 16];
+        assert_eq!(load(&img, 0x8000_0000, &mut mem), Ok(0x8000_0000));
+        assert_eq!(&mem[..9], &[1, 2, 3, 4, 0, 0, 0, 0, 0xff]);
     }
 
     #[test]
