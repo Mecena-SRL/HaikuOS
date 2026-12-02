@@ -435,7 +435,7 @@ pub extern "C" fn kmain() -> ! {
     }
     TICK_MS.store(100, Ordering::Relaxed);
     puts(if user::elf_selftest() {
-        "[ok] app da file ELF in EL0: apps/ciao, quota chiesta, calcolo, uscita\n"
+        "[ok] app da file ELF in EL0: apps/ciao, quota chiesta, finestra disegnata, calcolo, uscita\n"
     } else {
         "[ERRORE] app da file ELF\n"
     });

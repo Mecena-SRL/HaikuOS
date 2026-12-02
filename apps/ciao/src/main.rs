@@ -1,37 +1,50 @@
 //! Prima app fuori dal kernel. Stesso sorgente per x86-64 e ARM64: parla col monolite solo con
-//! messaggi da 12 byte (docs/app-sandbox.md). Chiede 1 thread e 64 KB, fa un calcolo, esce.
+//! messaggi da 12 byte (docs/app-sandbox.md). Chiede 1 thread e 64 KB, disegna "CIAO" nella sua
+//! finestra (64x32), fa un calcolo, esce.
 #![no_std]
 #![no_main]
 
 use core::arch::asm;
 
 const SYS_MSG: u64 = 0;
+const W: usize = 64;
+const H: usize = 32;
 /// `Want`: 1 thread, 0% GPU, 64 KB RAM, 0 VRAM.
 const WANT: [u8; 12] = [1, 1, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0];
+/// `Draw` di tutta la finestra: x 0, y 0, w 64, h 32.
+const DRAW: [u8; 12] = [4, 0, 0, 0, 0, W as u8, 0, H as u8, 0, 0, 0, 0];
 const EXIT: [u8; 12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// Lettere 5x7, una riga per byte (bit 4 = colonna sinistra).
+const FONT: [[u8; 7]; 4] = [
+    [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E], // C
+    [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E], // I
+    [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11], // A
+    [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E], // O
+];
 
-/// Inizio della pagina dati, letto dal kernel nella prova: risposte a `Want` e `Exit`, calcolo.
+/// Pagina dati: i pixel all'inizio (li legge `Draw`), poi le risposte e il calcolo.
 #[repr(C)]
 struct Out {
-    reply: [u8; 16],
-    bye: [u8; 16],
+    px: [u8; W * H],
+    reply: [[u8; 16]; 3],
     work: u64,
 }
 #[link_section = ".data.app"]
-static mut OUT: Out = Out { reply: [0; 16], bye: [0; 16], work: 1 };
+static mut OUT: Out = Out { px: [0; W * H], reply: [[0; 16]; 3], work: 1 };
 
-fn call(msg: &[u8; 12], reply: *mut u8) -> u64 {
-    let r;
+fn call(msg: &[u8; 12], reply: &mut [u8; 16]) -> u64 {
+    let (m, r, out) = (msg.as_ptr(), reply.as_mut_ptr(), SYS_MSG);
+    let res;
     // SAFETY: unica porta verso il monolite; il kernel controlla i puntatori.
     #[cfg(target_arch = "x86_64")]
     unsafe {
-        asm!("int 0x80", inlateout("rax") SYS_MSG => r, in("rdi") msg.as_ptr(), in("rsi") reply, options(nostack))
+        asm!("int 0x80", inlateout("rax") out => res, in("rdi") m, in("rsi") r, options(nostack))
     };
     #[cfg(target_arch = "aarch64")]
     unsafe {
-        asm!("svc #0", inlateout("x0") msg.as_ptr() => r, in("x1") reply, in("x8") SYS_MSG, options(nostack))
+        asm!("svc #0", inlateout("x0") m => res, in("x1") r, in("x8") out, options(nostack))
     };
-    r
+    res
 }
 
 /// Somma splitmix64 dei primi 65536 numeri (come `haiku_mk::userland::work(0)`).
@@ -44,16 +57,29 @@ fn work() -> u64 {
     })
 }
 
+/// Bordo (colore 2) e "CIAO" a doppia grandezza (colore 1) al centro.
+fn paint(px: &mut [u8; W * H]) {
+    for y in 0..H {
+        for x in 0..W {
+            let edge = x == 0 || y == 0 || x == W - 1 || y == H - 1;
+            let (cx, cy) = (x.wrapping_sub(8), y.wrapping_sub(9));
+            let (ch, col, row) = (cx / 12, cx % 12 / 2, cy / 2);
+            let on = ch < 4 && col < 5 && row < 7 && FONT[ch][row] >> (4 - col) & 1 != 0;
+            px[y * W + x] = if edge { 2 } else { on as u8 };
+        }
+    }
+}
+
 #[no_mangle]
 #[link_section = ".text._start"]
 extern "C" fn _start() -> ! {
     // SAFETY: un solo thread; `OUT` è nella pagina dati dell'app.
-    unsafe {
-        let out = &mut *core::ptr::addr_of_mut!(OUT);
-        call(&WANT, out.reply.as_mut_ptr());
-        out.work = work();
-        call(&EXIT, out.bye.as_mut_ptr());
-    }
+    let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
+    call(&WANT, &mut out.reply[0]);
+    paint(&mut out.px);
+    call(&DRAW, &mut out.reply[1]);
+    out.work = work();
+    call(&EXIT, &mut out.reply[2]);
     loop {}
 }
 
