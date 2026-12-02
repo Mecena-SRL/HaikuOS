@@ -4,7 +4,7 @@
 use crate::ata::{read_sector, write_sector};
 use haiku_memcore::save::{checksum, header, parse};
 
-pub const SAVE_LBA: u32 = 8000;
+pub const SAVE_LBA: u32 = 15000;
 const DATA_SECTORS: usize = 63;
 /// Profilo macchina (docs/machine-profile.md): subito dopo l'area dei salvataggi, un settore di dati.
 pub const PROFILE: Area = Area { lba: SAVE_LBA + 1 + DATA_SECTORS as u32, sectors: 1 };

@@ -6,6 +6,7 @@ Codice del sistema. Documentazione di progetto: [docs/architecture.md](docs/arch
 
 - `setup/`: logica del primo avvio (nome host, lingua, fuso orario, utente admin, hash password). Senza dipendenze di hardware, testabile sull'host.
 - `kernel/`: kernel x86 a 32 bit, avviato da GRUB via Multiboot2. Oggi esegue solo il primo avvio su seriale COM1.
+- `desk/`: scrivania configurata (compositore, dock, finestre, app). Vedi [docs/desk.md](docs/desk.md).
 - `tools/`: script di build (`make-iso.sh`) e di prova in QEMU (`test-first-boot.py`).
 
 ## Comandi

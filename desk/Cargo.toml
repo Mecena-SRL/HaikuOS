@@ -1,0 +1,15 @@
+[package]
+name = "haiku-desk"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+# Ambiente grafico configurato (design/configurator/defaults.json): compositore RGBA,
+# barra, dock, spazi, app di sistema. no_std + alloc; testabile sull'host.
+[dependencies]
+haiku-gui = { path = "../gui", features = ["wide-font"] }
+
+[workspace]
+
+[profile.release]
+opt-level = 3

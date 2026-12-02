@@ -576,6 +576,10 @@ impl Play {
     // ------------------------------------------------------------ tempo
 
     pub fn tick(&mut self) {
+        if self.ents.is_empty() || self.proj.maps.is_empty() {
+            self.quit = true;
+            return;
+        }
         self.frame = self.frame.wrapping_add(1);
         self.shake = self.shake.saturating_sub(1);
         match &mut self.mode {

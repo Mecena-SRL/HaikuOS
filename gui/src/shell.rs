@@ -84,6 +84,8 @@ pub struct Shell {
     pub calc: Calc,
     /// File system in memoria condiviso da FILE e TERMINALE.
     pub fs: Vfs<FS_N>,
+    /// Vero dopo ogni azione che può cambiare `fs`: il kernel lo salva su Kintsugi.
+    pub fs_dirty: bool,
     /// Terminale (scrollback, cronologia, cartella corrente).
     pub con: Console,
     /// File manager (cartella, selezione, appunti).
@@ -140,6 +142,7 @@ impl Shell {
             opening: None,
             calc: Calc::new(),
             fs: Vfs::new(),
+            fs_dirty: false,
             con: Console::new(),
             fm: Fm::new(),
             prefs: Prefs::new(),
@@ -419,6 +422,7 @@ impl Shell {
     }
 
     fn app_text(&mut self, app: u8, c: u8) {
+        self.fs_dirty = true;
         match app {
             11 if c == 0x0D => self.chess_enter(),
             APP_FILE => {
@@ -478,6 +482,7 @@ impl Shell {
 
     /// Frecce nell'app FILE: scelgono il file.
     fn app_key(&mut self, app: u8, k: Key) {
+        self.fs_dirty = true;
         if app == APP_TERM {
             let rows = self.rows_of(app);
             self.con.key(k, rows);
@@ -790,6 +795,7 @@ impl Shell {
 
     /// Clic nel contenuto dell'app (coordinate relative al contenuto).
     fn app_tap(&mut self, app: u8, x: i32, y: i32) {
+        self.fs_dirty = true;
         if app == APP_FILE {
             let a = self.area_of(app);
             self.fm.tap(x, y, &mut self.fs, a);
@@ -863,6 +869,7 @@ impl Shell {
 
     /// Esegue un'azione del menu sull'app attiva.
     pub fn run(&mut self, act: Act) -> Event {
+        self.fs_dirty = true;
         self.amenu = None;
         let Some(i) = self.wm.active() else { return Event::None };
         let Some(w) = self.wm.get(i) else { return Event::None };

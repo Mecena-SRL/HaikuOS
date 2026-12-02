@@ -36,7 +36,8 @@ Il compositore legge le superfici (sfondo, una per finestra) con comandi `Copy`/
 
 ## 5. Kernel x86 (`x86/kernel/src/comp.rs`)
 
-- Con VBE non c'è una GPU da programmare: la "VRAM" è RAM riservata con l'allocatore di pagine (il blocco più grande fino a 128 MB, almeno uno schermo e mezzo), modo separato. I comandi del compositore si eseguono sulla CPU (`compose::run`). Il buffer di lavoro a 0x0400_0000 ora è escluso dall'allocatore di pagine (prima no).
+- Con VBE non c'è una GPU da programmare: la "VRAM" è RAM riservata, modo separato. I comandi del compositore si eseguono sulla CPU (`compose::run`).
+- Memoria: la zona sopra 128 MB (`mem::surface_pool`), che con poca RAM non serve all'heap grande della scrivania `desk/`: la misura più grande fra 128 e 32 MB coperta dalla RAM, se basta per uno schermo e mezzo. Con l'heap grande parte la scrivania `desk/` e questo compositore non si usa.
 - Superfici: sfondo (barra e icone), riga d'ombra, una per finestra visibile; le finestre ridotte a icona diventano rigenerabili.
 - Piano di ogni fotogramma da `gui/src/damage.rs`:
   - puntatore che si muove, finestra trascinata, apertura animata: si **ricompone** solo la zona, senza ridisegnare, e si copia sulla scheda solo quella (`Fb::flush_rect`);
@@ -44,7 +45,7 @@ Il compositore legge le superfici (sfondo, una per finestra) con comandi `Copy`/
   - tutto il resto (clic, menu, tema, orologio, finestre aperte o chiuse): ridisegno completo.
 - Memoria insufficiente (es. 128 MB a 3840×2160): disegno diretto come prima.
 
-Misure in QEMU senza KVM, 3840×2160, 256 MB (`x86/scripts/drag-qemu.py`, confronto con `128M` che disegna diretto):
+Misure in QEMU senza KVM, 3840×2160, 256 MB (`x86/scripts/drag-qemu.py`, confronto con `128M`, dove la memoria non basta e si disegna diretto):
 
 | Fotogramma | Disegno diretto | Compositore |
 |---|---|---|

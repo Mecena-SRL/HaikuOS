@@ -107,25 +107,6 @@ impl Fb {
         self.back
     }
 
-    /// Copia sulla scheda solo il rettangolo fisico `r` (formato 32 bit standard; altrimenti tutto).
-    pub fn flush_rect(&self, x: i32, y: i32, w: i32, h: i32) {
-        let (x0, y0) = (x.max(0), y.max(0));
-        let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
-        if x0 >= x1 || y0 >= y1 {
-            return;
-        }
-        if !self.std32() {
-            return self.flush();
-        }
-        let n = (x1 - x0) as usize;
-        for py in y0 as usize..y1 as usize {
-            let src = (self.back + (py * self.w as usize + x0 as usize) * 4) as *const u32;
-            let dst = (self.base + py * self.pitch + x0 as usize * 4) as *mut u32;
-            // SAFETY: righe dentro il buffer di lavoro e dentro la scheda (ritagliate sopra).
-            unsafe { crate::profile::blit_row(0, dst, src, n) };
-        }
-    }
-
     /// Buffer di lavoro a piena risoluzione (u32 per pixel, passo = larghezza).
     pub fn back_px(&self) -> &mut [u32] {
         // SAFETY: area di lavoro riservata al framebuffer, w*h pixel da 32 bit.
@@ -175,6 +156,37 @@ impl Fb {
             let p = (self.back + (py as usize * self.w as usize + x0 as usize) * 4) as *mut u32;
             // Buffer di lavoro in RAM (non MMIO): variante scelta dal profilo macchina.
             crate::profile::fill(unsafe { core::slice::from_raw_parts_mut(p, (x1 - x0) as usize) }, c)
+        }
+    }
+
+    /// Copia sulla scheda video solo il rettangolo (x, y, w, h) del buffer di lavoro.
+    pub fn flush_rect(&self, x: i32, y: i32, w: i32, h: i32) {
+        let x0 = x.clamp(0, self.w) as usize;
+        let x1 = (x + w).clamp(0, self.w) as usize;
+        let y0 = y.clamp(0, self.h) as usize;
+        let y1 = (y + h).clamp(0, self.h) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let fw = self.w as usize;
+        let nb = (self.bpp + 7) / 8;
+        let std32 = self.bpp == 32 && self.rgb == [16, 8, 8, 8, 0, 8];
+        unsafe {
+            for yy in y0..y1 {
+                let src = (self.back + (yy * fw + x0) * 4) as *const u32;
+                let dst = self.base + yy * self.pitch + x0 * nb;
+                if std32 {
+                    core::ptr::copy_nonoverlapping(src, dst as *mut u32, x1 - x0);
+                    continue;
+                }
+                for x in 0..x1 - x0 {
+                    let v = pack(&self.rgb, core::ptr::read_volatile(src.add(x)));
+                    let p = dst + x * nb;
+                    for i in 0..nb {
+                        core::ptr::write_volatile((p + i) as *mut u8, (v >> (8 * i)) as u8);
+                    }
+                }
+            }
         }
     }
 

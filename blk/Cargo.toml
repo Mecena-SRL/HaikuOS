@@ -1,0 +1,11 @@
+[package]
+name = "haiku-blk"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Atomi dello storage a blocchi (docs/storage-atoms.md): no_std, senza heap, solo interi.
+# Ogni controller (IDE, AHCI, NVMe) nel kernel si compone da questi pezzi. Test sull'host.
+[dependencies]
+
+[workspace]

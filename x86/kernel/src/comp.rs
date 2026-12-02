@@ -27,24 +27,17 @@ pub struct Comp {
 }
 
 impl Comp {
-    /// Riserva la memoria delle superfici: almeno uno schermo e mezzo (sfondo più finestre),
-    /// il blocco più grande disponibile fino a 128 MB.
+    /// Memoria delle superfici: la zona libera sopra 128 MB (`mem::surface_pool`), se basta
+    /// per almeno uno schermo e mezzo (sfondo più finestre).
     pub fn new(f: &Fb) -> Option<Comp> {
         let screen = f.w as usize * f.h as usize * 4;
-        let mut order = 15; // 2^15 pagine = 128 MB
-        while order >= 10 {
-            let bytes = 4096usize << order;
-            if bytes < screen + screen / 2 {
-                return None;
-            }
-            if let Some(a) = mem::alloc_pages(order) {
-                let mut vm = Vram::new();
-                vm.set_pool(Tier::Vram, a as usize, bytes);
-                return Some(Comp { vm, pool: (a as usize, a as usize + bytes), bg: None, shade: None, wins: [None; MAX_WIN], theme: 0 });
-            }
-            order -= 1;
+        let (base, bytes) = mem::surface_pool()?;
+        if bytes < screen + screen / 2 {
+            return None;
         }
-        None
+        let mut vm = Vram::new();
+        vm.set_pool(Tier::Vram, base, bytes);
+        Some(Comp { vm, pool: (base, base + bytes), bg: None, shade: None, wins: [None; MAX_WIN], theme: 0 })
     }
 
     /// Byte riservati.

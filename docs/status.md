@@ -4,6 +4,8 @@
 
 ## Funziona (verificato in simulatore o test host)
 
+- **Scrivania configurata (`desk/`):** l'ambiente scelto con il configuratore (104 risposte) gira nel kernel x86 in QEMU con 512 MB: barra dei menu, dock fluttuante, finestre con semafori, tiling, scrivanie virtuali, Mission Control, Spotlight, Cmd+Tab, Centro di controllo, notifiche; app File, Foto, Musica, Anteprima, Terminale, Testo, Calcolatrice, Impostazioni. Compositore software, nessuna GPU (vedi [desk.md](desk.md)).
+
 - **Avvio x86-64 in QEMU:** controllo CPU, schermo a 800×600×24 e 1280×800×32 (vedi [architecture.md](architecture.md) §12).
 - **ARM64 in QEMU virt:** avvio UEFI, GOP, desktop con 9 icone, launcher, app CALC, file system FAT, rete minima con HTTP GET (vedi [architecture.md](architecture.md) §12).
 - **App di sistema native x86 (QEMU):** file manager, terminale e impostazioni con salvataggio su disco ATA; menu dell'app, ridimensionamento finestre. Screenshot con `x86/scripts/shots-apps.py` (QEMU senza KVM: verificato il comportamento, non i tempi) (vedi [gui-system.md](gui-system.md)).
@@ -17,11 +19,12 @@
 - **Scacchi (`games/chess`):** regole complete con perft verificato, motore a 8 livelli, SAN/PGN/FEN, orologio, interfaccia vettoriale. Test sull'host; aperto dalla scrivania x86 e provato in QEMU (vedi [chess.md](chess.md)).
 
 - **File system Kintsugi:** copy-on-write con albero di Merkle (BLAKE3), snapshot, cloni, reflink, deduplica, compressione, cifratura, mirror e RAID Reed-Solomon (parità 1-3) auto-riparanti su dischi di taglie diverse, tiering SSD/HDD, TRIM, rimozione e ridimensionamento dei dischi a caldo, Argon2id, lavoro parallelo, invio incrementale; test di crash e a modello sull'host, avvio nel kernel x86-64 in QEMU (vedi [kintsugi.md](kintsugi.md)).
+- **App Dischi (`apps/disks`):** partizioni GPT, formattazione (Kintsugi, Kintsugi cifrato, FAT32), ridimensionamento a caldo di Kintsugi, primo soccorso, operazioni in coda con anteprima; GPT verificata con sgdisk e parted, FAT32 con fsck.fat; schermate da 480×272 a 1920×1080; nel kernel con F7 sui dischi veri, pool di sistema protetto (vedi [disks-app.md](disks-app.md)).
 - **Motore web, logica:** URL WHATWG, HTTP/1.1 con HTTPS verificato, HTML5 completo, CSS (selettori, cascata). Nessun layout visibile ancora; JavaScript fuori scope (vedi [browser-roadmap.md](browser-roadmap.md)).
 
 ## Solo mockup o piano
 
-- Mockup HD di desktop, app e icone: non ancora collegati a un'interfaccia reale.
+- Mockup HD di desktop, app e icone: superati dalla scrivania configurata (`desk/`).
 - Compatibilità hardware per classe: piano, senza driver nuovi ([hardware-compatibility.md](hardware-compatibility.md)).
 - Desktop options e bibbia grafica: decisioni, non implementazione ([desktop-options.md](desktop-options.md), [graphic-bible.md](graphic-bible.md)).
 - Ricompilatore C→Rust: design e prototipo ([recompiler.md](recompiler.md)).
