@@ -42,7 +42,7 @@ Motivo: il desktop generico (primo uso, vedi `docs/architecture.md` §8) non ric
 |---|---|---|
 | 0 | Schermo via GOP, pixel e testo | Desktop statico in QEMU x86-64 e ARM64 |
 | 1 | Blit, fill, rettangoli e rasterizzazione vettoriale con SIMD | Benchmark di riempimento a 640×480 e 1920×1080 (da verificare) |
-| 2 | Driver virtio-gpu 2D | Desktop in QEMU con flush su host |
+| 2 | Driver virtio-gpu 2D | Desktop in QEMU con flush su host. **Fatto**: [virtio-gpu.md](virtio-gpu.md) |
 | 3 | Driver Intel iGPU, solo 2D (blitter) | Stesso desktop su un PC Intel reale |
 | 4 | Eventuale 3D o altre famiglie | Da decidere dopo la fase 3 |
 
