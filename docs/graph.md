@@ -15,6 +15,8 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `mk/src/chan.rs` | host, no_std | `mk` | Canale verso un driver: pool di buffer con proprietario, `Device`, guasti; concessioni `call_rw`/`call_ro`; usato da `nic.rs`, `vgpu.rs`, `blkdev.rs` (`MkBlock`), `ac97.rs` (`MkAudio`) |
 | `mk/src/fdt.rs` | host, no_std | `mk` | Device tree minimo: RAM totale; usato da `arm64/src/main.rs` (`dtb_ram_kb`) |
 | `arm64/src/mkdev.rs` | ARM64 | `arm64` | Schermo, suono e tocco come `chan::Device`; usati da `main.rs` |
+| `mk/src/vtd.rs` | host, no_std | `mk` | Formati VT-d: radice, contesto, tabelle di secondo livello, guasti |
+| `x86/kernel/src/iommu.rs` | x86-64 | `x86/kernel` | IOMMU VT-d: DMAR da ACPI, dominio di base, `isolate`, `take_fault`; feature `iommu`; prova `scripts/test-iommu.sh` |
 | `docs/gpu-nvdriver-studio.md` | doc | - | Studio di nvdriver: cosa prendiamo (idee) e cosa scartiamo (codice, sblocchi) |
 | `docs/firmware-sandbox.md` | doc | - | Design: firmware del produttore confinato (tipo A, sul dispositivo) o in gabbia (tipo B, sulla CPU); elenco chiuso, IOMMU |
 | `mk/src/supervisor.rs` | host, no_std | `mk` | Guasti dei driver: watchdog, riavvio con limite, stop, `Fault::encode` |

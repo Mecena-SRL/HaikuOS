@@ -49,6 +49,7 @@ Regole di flusso:
 | Canale verso un driver: buffer con proprietario (controllo DMA software), messaggi da 12 byte, guasto → riavvio/stop | `mk/src/chan.rs` | 3 test host |
 | Rete dietro il canale: virtio-net, e1000, usb-net (`MkPort`), frame per concessione (nessuna copia; host: 1,7x più veloce della copia, 12 KB in meno per scheda) | `x86/kernel/src/nic.rs` | DHCP e aggiornamento firmato verdi in QEMU |
 | ARM64: schermo (ramfb), suono (virtio-sound), tocco (virtio-input) dietro il canale | `arm64/src/mkdev.rs` | tutti i test QEMU ARM64 verdi |
+| IOMMU VT-d: dominio di base (identità 0..4 GB) e dominio isolato per dispositivo; guasti letti | `mk/src/vtd.rs` (formati, 2 test host), `x86/kernel/src/iommu.rs` | `test-iommu.sh` (q35): DMA AHCI fuori zona bloccato. Feature `iommu`, spenta di default |
 | GPU dietro il canale: flush e attesa (`GpuDev`) | `x86/kernel/src/vgpu.rs` | QEMU virtio-gpu |
 | Concessione: buffer del chiamante prestato per una sola chiamata (`call_rw`, `call_ro` in sola lettura), senza copia | `mk/src/chan.rs` | test host |
 | Dischi dietro il canale: IDE, AHCI, NVMe (`MkBlock`), letture/scritture per concessione | `x86/kernel/src/blkdev.rs` | `test-storage.sh` verde, prestazioni invariate **da verificare** su hardware |
