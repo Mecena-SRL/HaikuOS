@@ -120,6 +120,7 @@ pub extern "C" fn kmain() -> ! {
     let vram_kb = boot.fb.as_ref().map_or(0, |f| (f.w * f.h * 4 / 1024) as u32);
     let total = haiku_mk::ledger::Res { cpu_threads: 1, gpu_pct: 100, ram_kb: (mem::usable() >> 10) as u32, vram_kb };
     console::puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
+    console::puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
     // Dopo il TSC (calibrazione del timer APIC): da qui la CPU può riposare con `hlt`.
     if apic::init() {
         kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");
