@@ -218,7 +218,7 @@ pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
 }
 
 /// Esegue il thread `t` dell'app `app` da `rip` (in ring 3, CR3 dell'app) fino alla fine o al guasto.
-/// Il core chiamante deve avere GDT con segmenti utente, il suo TSS e l'IDT.
+/// Il core chiamante deve avere GDT con segmenti utente, il suo TSS e l'IDT (`idt::init_ap`).
 pub fn run_thread(app: u8, t: usize, rip: u64) -> u64 {
     let (a, t) = (app as usize, t.min(MAX_THREADS - 1));
     // SAFETY: stack e CR3 dell'app; ogni (app, thread) gira su un solo core alla volta.
@@ -263,29 +263,58 @@ const PAR_APP: AppManifest = AppManifest {
 };
 const PAR: u8 = 2;
 
+fn worker_job(t: usize) -> usize {
+    run_thread(PAR, t, USER_BASE + WORKER) as usize
+}
+
 /// App a più thread: il principale chiede 4 thread; ne partono quanti ne concede il monolite
-/// (almeno 1), uno alla volta su questo core. Restituisce i thread eseguiti, se i risultati tornano.
-fn parallel() -> Option<usize> {
+/// (almeno 1), ognuno su un core del dominio pesante scelto dallo scheduler, in parallelo.
+/// `online` = core attivi. Restituisce (thread, core usati), se i risultati tornano.
+fn parallel(online: usize) -> Option<(usize, u32)> {
+    use crate::smp::POOL;
+    use haiku_sched::{cores::pick, governor::split};
     // SAFETY: simboli dell'app definiti sopra.
     let code = unsafe { (&app_par, &app_par_end) };
     if !load(PAR, &PAR_APP, code) || run_thread(PAR, 0, USER_BASE) != EXITED {
         return None;
     }
     let n = (with_mono(|m| m.grant(PAR))?.cpu_threads as usize).clamp(1, MAX_THREADS);
-    for t in 0..n {
-        if run_thread(PAR, t, USER_BASE + WORKER) != EXITED {
-            return None;
+    let mask = pick(&split(online).1, online, n);
+    let cores: [usize; MAX_THREADS] = {
+        let mut c = [0usize; MAX_THREADS];
+        let mut it = (0..32).filter(|b| mask & (1 << b) != 0);
+        for x in c.iter_mut().take(n) {
+            *x = it.next().unwrap_or(0); // senza core liberi: core 0
         }
+        c
+    };
+    for (t, &c) in cores.iter().enumerate().take(n).filter(|&(_, &c)| c != 0) {
+        while !POOL.submit(c, worker_job, t) {}
+    }
+    crate::smp::wake();
+    let mut ok = true;
+    for (t, &c) in cores.iter().enumerate().take(n) {
+        let r = if c == 0 {
+            worker_job(t)
+        } else {
+            loop {
+                if let Some(v) = POOL.take(c) {
+                    break v;
+                }
+                core::hint::spin_loop();
+            }
+        };
+        ok &= r as u64 == EXITED;
     }
     let mut sp = space(PAR);
-    let ok = (0..n as u64).all(|t| userland::data_u64(&mut sp, userland::WORK_OFF + 8 * t) == userland::work(t));
+    ok &= (0..n as u64).all(|t| userland::data_u64(&mut sp, userland::WORK_OFF + 8 * t) == userland::work(t));
     with_mono(|m| m.fault(PAR)); // fine dell'app: quote restituite
-    (ok && with_mono(|m| m.idle())).then_some(n)
+    (ok && with_mono(|m| m.idle())).then_some((n, mask))
 }
 
 /// Prova all'avvio. `total` sono le risorse vere del monolite. `None` se il ring 3 non è
-/// disponibile (W^X non attivo); altrimenti l'esito e i thread eseguiti dall'app a più thread.
-pub fn selftest(total: Res) -> Option<(bool, usize)> {
+/// disponibile (W^X non attivo); altrimenti l'esito, i thread dell'app a più thread e i core usati.
+pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
     paging::app_space(0, &[0]).ok()?; // W^X attivo?
     idt::set_user_gate(0x80, user_int80 as *const () as u64);
     // SAFETY: un solo core, prima di qualsiasi app.
@@ -299,6 +328,7 @@ pub fn selftest(total: Res) -> Option<(bool, usize)> {
     let ok_peek = run(peek) == Some(1 + 14) && idle(); // #PF
     let ok_cli = run(cli) == Some(1 + 13) && idle(); // #GP
     let ok_bad = run(bad) == Some(EXITED) && userland::data_u64(&mut space(userland::APP), 0x20) == userland::EFAULT;
-    let par = parallel();
-    Some((ok_good && ok_peek && ok_cli && ok_bad && par.is_some(), par.unwrap_or(0)))
+    let par = parallel(total.cpu_threads as usize);
+    let (n, mask) = par.unwrap_or((0, 0));
+    Some((ok_good && ok_peek && ok_cli && ok_bad && par.is_some(), n, mask))
 }

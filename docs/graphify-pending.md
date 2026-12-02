@@ -26,3 +26,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-h2s1ai: `mk/src/userland.rs` (parte comune app isolate), `arm64/src/user.rs` (app in EL0, `svc #0`), `mmu::map_user`/`sync_icache`, vettori EL0; `x86/kernel/src/user.rs` ora sopra `userland`, ripristino di IF all'uscita.
 - Ramo claude/project-thread-0ssc1r: `sched/src/cores.rs` (casella di lavoro per core, `pick` per dominio e quota, `mix_work`), `smp::run`/`POOL` su x86-64 (IPI di risveglio) e ARM64 (sev/wfe), `sched_bench` all'avvio.
 - Ramo claude/project-thread-0ssc1r: `idt::init_ap`/`idt::cpu` (GDT e TSS per core), `set_rsp0` per core, `smp::selftest`; `smp::run` esegue la parte del core 0.
+- Ramo claude/project-thread-h2s1ai: `paging::app_space` (CR3 per app), `user::run_thread` (thread di app in ring 3 sui core di `smp::POOL`), `userland` con `PAGES`/`MAX_THREADS`/`SYS_THREAD_END`/`work`.
