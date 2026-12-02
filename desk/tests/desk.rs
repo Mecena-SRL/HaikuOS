@@ -391,3 +391,43 @@ fn render_cache_survives_restart() {
     assert_eq!(b.cache_gen(), before, "niente rigenerato");
     assert_eq!(out_a, out_b);
 }
+
+#[test]
+fn lock_screen_requires_the_password() {
+    let mut d = desk(1280, 800);
+    let typed = |d: &mut Desk, s: &str| {
+        for c in s.chars() {
+            d.key(Key::Char(c), Mods::default());
+        }
+        d.key(Key::Enter, Mods::default());
+    };
+    // Senza password: Invio entra (comportamento di prima).
+    d.lock();
+    d.key(Key::Enter, Mods::default());
+    assert_eq!(d.overlay, Overlay::None);
+    // Con password: quella sbagliata non entra, quella giusta sì.
+    d.set_entropy([9; 16]);
+    d.set_password_with(Some("fudino"), 10);
+    let enc = d.take_password_change().unwrap();
+    assert!(enc.starts_with("pbkdf2-sha256$10$") && !enc.contains("fudino"));
+    assert_eq!(d.take_password_change(), None);
+    d.lock();
+    typed(&mut d, "sbagliata");
+    assert_eq!(d.overlay, Overlay::Lock);
+    d.key(Key::Enter, Mods::default());
+    assert_eq!(d.overlay, Overlay::Lock, "Invio vuoto non entra più");
+    typed(&mut d, "fudino");
+    assert_eq!(d.overlay, Overlay::None);
+    // L'hash salvato si ricarica in una scrivania nuova.
+    let mut e = desk(1280, 800);
+    assert!(e.load_password(&enc));
+    e.lock();
+    typed(&mut e, "fudino");
+    assert_eq!(e.overlay, Overlay::None);
+    // Tolta la password, si torna a Invio.
+    e.set_password_with(None, 10);
+    assert_eq!(e.take_password_change().as_deref(), Some(""));
+    e.lock();
+    e.key(Key::Enter, Mods::default());
+    assert_eq!(e.overlay, Overlay::None);
+}

@@ -25,10 +25,11 @@ pub enum Pane {
     Display,
     Keys,
     Updates,
+    Security,
     Configurator,
 }
 
-const PANES: [(Pane, Sym, &str, u32); 8] = [
+const PANES: [(Pane, Sym, &str, u32); 9] = [
     (Pane::Appearance, Sym::Brush, "Aspetto", 0x0A84FF),
     (Pane::Dock, Sym::Dock, "Scrivania e Dock", 0x5E5CE6),
     (Pane::Windows, Sym::Window, "Finestre", 0x30B0C7),
@@ -36,6 +37,7 @@ const PANES: [(Pane, Sym, &str, u32); 8] = [
     (Pane::Display, Sym::Display, "Schermo e testo", 0xFF9F0A),
     (Pane::Keys, Sym::Keyboard, "Tastiera e scorciatoie", 0x636366),
     (Pane::Updates, Sym::Download, "Aggiornamenti", 0x32ADE6),
+    (Pane::Security, Sym::Lock, "Password e sicurezza", 0xFF3B30),
     (Pane::Configurator, Sym::Sliders, "Configuratore", 0x8E8E93),
 ];
 
@@ -92,11 +94,13 @@ pub struct Settings {
     view: Rect,
     content_h: i32,
     pub updates: Updates,
+    /// Nuova password (mostrata a pallini).
+    pub pw: ui::TextField,
 }
 
 impl Settings {
     pub fn new() -> Settings {
-        Settings { pane: Pane::Appearance, side: Vec::new(), hits: Vec::new(), sliders: Vec::new(), drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new() }
+        Settings { pane: Pane::Appearance, side: Vec::new(), hits: Vec::new(), sliders: Vec::new(), drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw: ui::TextField::default() }
     }
 
     /// Applica un controllo (id) alla configurazione.
@@ -113,6 +117,16 @@ impl Settings {
             }
             112 => {
                 self.updates.auto = !self.updates.auto;
+                return;
+            }
+            120 if !self.pw.text.is_empty() => {
+                cx.reqs.push(Req::SetPassword(Some(core::mem::take(&mut self.pw.text))));
+                self.pw.set("");
+                return;
+            }
+            121 => {
+                cx.reqs.push(Req::SetPassword(None));
+                self.pw.set("");
                 return;
             }
             _ => {}
@@ -465,6 +479,28 @@ impl App for Settings {
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Aggiornamenti automatici", "Controllo in background");
                 self.toggle_at(p, cx, c, self.updates.auto, 112);
             }
+            Pane::Security => {
+                let g = group!(2);
+                let st = if cx.has_password { "Impostata: serve per sbloccare lo schermo" } else { "Nessuna: lo schermo si sblocca con Invio" };
+                self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Password di accesso", st);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Nuova password", "Scrivi e premi Invio o Imposta");
+                let fr = Rect::new(c.x - 120, c.cy() - 13, 200, 26);
+                p.rrect(fr, 6, th.sep);
+                let dots: String = self.pw.text.chars().map(|_| '•').collect();
+                p.text_fit(fr.x + 8, fr.y + (26 - th.fs * 5 / 4) / 2, th.fs, &dots, th.text, fr.w - 16, Weight::Regular);
+                let ri = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                ui::button(p, ri, "Imposta", !self.pw.text.is_empty(), &th);
+                self.hits.push((ri, 120));
+                if cx.has_password {
+                    let g = group!(1);
+                    let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Togli la password", "Sconsigliato");
+                    let rr = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                    ui::button(p, rr, "Togli", false, &th);
+                    self.hits.push((rr, 121));
+                }
+                p.text(area.x, y, th.fs_small, "Solo l'hash PBKDF2 va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", th.text2);
+                y += th.fs + 12;
+            }
             Pane::Configurator => {
                 p.text(area.x, y, th.fs_small, "Scelte del configuratore incorporate (design/configurator/defaults.json)", th.text2);
                 y += th.fs + 12;
@@ -517,7 +553,14 @@ impl App for Settings {
         let max = (self.content_h - self.view.h).max(0);
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, _m: Mods) -> bool {
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if self.pane == Pane::Security && !matches!(k, Key::Up | Key::Down) {
+            if k == Key::Enter {
+                self.apply(cx, 120);
+                return true;
+            }
+            return self.pw.key(k, m);
+        }
         let i = PANES.iter().position(|p| p.0 == self.pane).unwrap_or(0);
         match k {
             Key::Down => self.pane = PANES[(i + 1) % PANES.len()].0,
@@ -534,6 +577,7 @@ impl App for Settings {
             "scrivanie" => Pane::Spaces,
             "schermo" => Pane::Display,
             "tasti" => Pane::Keys,
+            "sicurezza" | "password" => Pane::Security,
             _ => Pane::Appearance,
         };
         self.scroll = 0;

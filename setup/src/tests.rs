@@ -50,6 +50,17 @@ fn hash_verifies_and_hides_password() {
 }
 
 #[test]
+fn hash_decode_roundtrip_and_rejects() {
+    let h = Hash::new(b"correct horse 9", &SALT, FAST);
+    let enc = h.encode();
+    assert!(Hash::decode(enc.as_str()) == Some(h));
+    for bad in ["", "md5$1$00$00", "pbkdf2-sha256$0$00$00", "pbkdf2-sha256$10$zz$00"] {
+        assert!(Hash::decode(bad).is_none(), "{bad}");
+    }
+    assert!(Hash::decode(&std::format!("{}$00", enc.as_str())).is_none(), "campo in più");
+}
+
+#[test]
 fn same_password_different_salt_differs() {
     let a = Hash::new(b"correct horse 9", &[1; 16], FAST);
     let b = Hash::new(b"correct horse 9", &[2; 16], FAST);
