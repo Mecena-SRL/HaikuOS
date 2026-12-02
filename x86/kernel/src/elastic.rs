@@ -77,3 +77,47 @@ pub fn selftest(cores: u32) -> Option<(u32, u32, u32)> {
     (ok && c0 > 0 && c1 > c0 && c2 > c1 && l.granted() == Res::default())
         .then_some((wide.count_ones(), narrow.count_ones(), again.count_ones()))
 }
+
+/// Il monolite decide da solo. App mista su 3 core: 2 thread finiscono presto, uno resta.
+/// Ogni ms il kernel conta i core davvero occupati dall'app e lo manda al registro (`report`);
+/// `ledger::tick` vede l'uso basso e restringe la quota senza che nessuno lo chieda.
+/// Restituisce (core concessi all'inizio, core concessi alla fine, ms per accorgersene).
+pub fn auto_selftest(cores: u32) -> Option<(u32, u32, u32)> {
+    let online = cores as usize;
+    let heavy = split(online).1;
+    let mut l: Ledger<2> = Ledger::new(Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 1024, vram_kb: 0 }, 10, Res::default());
+    l.admit(APP, Res { cpu_threads: 1, ..Res::default() }).ok()?;
+    if !user::load(APP, &TEST_APP, user::mixed_code()) {
+        return None;
+    }
+    let first = l.request(APP, Res { cpu_threads: 4, ..Res::default() }).ok()?.cpu_threads as u32;
+    let mut mask = pick(&heavy, online, first as usize);
+    start(mask, mask);
+    let mut ok = true;
+    let mut shrunk_at = 0;
+    for ms in 1..=50u32 {
+        wait_ms(1);
+        // Thread finiti: core di nuovo liberi.
+        let cur = mask;
+        for c in (0..32).filter(|c| cur & (1 << c) != 0) {
+            if let Some(v) = POOL.take(c) {
+                ok &= v as u64 == haiku_mk::userland::EXITED;
+                mask &= !(1 << c);
+            }
+        }
+        let _ = l.report(APP, Res { cpu_threads: mask.count_ones() as u16, ..Res::default() });
+        l.tick(|_, r| {
+            if shrunk_at == 0 && (r.cpu_threads as u32) < first {
+                shrunk_at = ms;
+            }
+        });
+        if shrunk_at != 0 {
+            break;
+        }
+    }
+    let last = l.held(APP)?.cpu_threads as u32;
+    ok &= stop(mask);
+    user::kill(APP);
+    l.release(APP);
+    (ok && shrunk_at != 0 && last == mask.count_ones()).then_some((first, last, shrunk_at))
+}

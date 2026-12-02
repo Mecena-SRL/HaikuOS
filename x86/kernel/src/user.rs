@@ -179,6 +179,18 @@ global_asm!(
     "movabs rbx, 0x8000001000",
     "3: inc qword ptr [rbx]", "jmp 3b",
     "app_spin_end:",
+    // Thread 0 conta senza fine (dati + 0); gli altri thread fanno poco lavoro e finiscono.
+    // Serve al monolite per vedere l'uso calare e restringere la quota da solo.
+    ".global app_mixed", ".global app_mixed_end",
+    "app_mixed:",
+    "test rdi, rdi", "jz 4f",
+    "mov ecx, 200000",
+    "2: dec ecx", "jnz 2b",
+    "mov eax, 1", "int 0x80",
+    "ud2",
+    "4: movabs rbx, 0x8000001000",
+    "3: inc qword ptr [rbx]", "jmp 3b",
+    "app_mixed_end:",
     ".text",
 );
 
@@ -202,6 +214,8 @@ extern "C" {
     static app_par_end: u8;
     static app_spin: u8;
     static app_spin_end: u8;
+    static app_mixed: u8;
+    static app_mixed_end: u8;
 }
 
 /// Registri di un thread interrotto dal timer, nell'ordine di `user_preempt`.
@@ -429,6 +443,12 @@ pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
 pub(crate) fn spin_code() -> (&'static u8, &'static u8) {
     // SAFETY: simboli dell'app definiti sopra.
     unsafe { (&app_spin, &app_spin_end) }
+}
+
+/// Codice dell'app mista: thread 0 senza fine, gli altri finiscono presto.
+pub(crate) fn mixed_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_mixed, &app_mixed_end) }
 }
 
 /// Contatore dell'app che conta.

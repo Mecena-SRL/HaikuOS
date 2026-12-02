@@ -179,6 +179,18 @@ pub extern "C" fn kmain() -> ! {
             }
             None => console::puts("[ERRORE] quote elastiche\n"),
         }
+        match elastic::auto_selftest(cores) {
+            Some((a, b, ms)) => {
+                console::puts("[ok] monolite dall'uso: ");
+                console::put_dec(a);
+                console::puts(" core concessi, l'app ne usa ");
+                console::put_dec(b);
+                console::puts(", quota ristretta da sola in ");
+                console::put_dec(ms);
+                console::puts(" ms\n");
+            }
+            None => console::puts("[ERRORE] monolite dall'uso\n"),
+        }
     }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");

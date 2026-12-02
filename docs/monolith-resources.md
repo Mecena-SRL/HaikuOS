@@ -68,7 +68,8 @@ Primo byte = tag, poi campi little-endian, al massimo 17 byte su 64.
    - i thread di un'app in ring 3 vanno sui core pesanti concessi dal registro;
    - prelazione: core 0 a turni (5 ms); core secondari dedicati all'app finché il monolite non li rivuole (`smp::preempt`); un thread fermato riprende anche su un altro core;
    - quote elastiche (`x86/kernel/src/elastic.rs`): app su 3 core → il registro la restringe a 1 mentre gira (2 thread fermati, core liberi) → riallargata a 3 (thread ripresi da dove erano).
-   Manca: decidere da solo quando restringere (oggi lo chiede la prova; il passo è usare `Usage` e `ledger::tick`), ARM64 (thread sandbox), clock per dominio su hardware.
+   - il monolite decide da solo (`elastic::auto_selftest`): l'app riceve 3 core, 2 thread finiscono, l'uso misurato va a `ledger::report`, dopo 4 tick `ledger::tick` restringe la quota a 1 (4 ms in QEMU).
+   Manca: ARM64 (thread sandbox), clock per dominio su hardware.
 3. ~~Ring 3 / EL0~~ fatto (thread sandbox, x86-64 e ARM64).
 4. **RAM dal DTB** su ARM64; **VRAM vera** da virtio-gpu.
 5. **Contratto `mk` su ARM64** (`plan`/`activate`) come su x86-64.

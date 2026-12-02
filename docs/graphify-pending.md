@@ -33,3 +33,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-h2s1ai: prelazione ARM64 (`el0_irq` al vettore 0x480, `user_irq`/`user_resume`/`run_slice`, `irq_handler` restituisce il numero, `TICK_MS`), prova `preempt_selftest`.
 - Ramo claude/project-thread-0ssc1r: timer di prelazione per core (`smp::slice_timer`, vettore 49, `smp::preempt`/`PREEMPT`, `ap_slice_isr` → `user_preempt`), `run_slice` su qualunque core, `user::migrate_selftest`; lock delle pagine fisiche (`mem::with_phys`).
 - Ramo claude/project-thread-0ssc1r: `x86/kernel/src/elastic.rs` (quote elastiche: il registro restringe e riallarga i core di un'app mentre gira), `user::spin_code`/`spin_count`, `load`/`kill` pub(crate).
+- elastic::auto_selftest: quota ristretta dal monolite con l'uso misurato (ledger::report + tick)
