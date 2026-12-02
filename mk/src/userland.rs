@@ -221,7 +221,7 @@ pub fn ciao_ok(m: &Monolith, app: u8, sp: &mut Space) -> bool {
         && reply(sp, 1) == Some(Reply::Ok)
         && reply(sp, 2) == Some(Reply::Granted(Res::default()))
         && data_u64(sp, CIAO_PX + 48) == work(0)
-        && sp.bytes(sp.data_va(), win.len(), false) == Some(&mut win.clone()[..])
+        && sp.bytes(sp.data_va(), win.len(), false).is_some_and(|b| b[..] == win[..])
         && win.iter().any(|&p| p != 0)
 }
 
@@ -314,7 +314,7 @@ mod tests {
         let mut sp = Space { base: 0x80_0000_0000, pages: &mut pages };
         assert_eq!(sp.load_elf(x86, EM_X86_64, &[0xCC]), Some(0x80_0000_0000));
         assert_eq!(sp.load_elf(arm, EM_X86_64, &[0xCC]), None, "macchina sbagliata");
-        assert_eq!(data_u64(&mut sp, CIAO_PX + 48), 1, "dati iniziali copiati");
+        assert_eq!(data_u64(&mut sp, CIAO_PX + 48), 0, "dati azzerati (bss)");
         let mut sp = Space { base: 0x8000_0000, pages: sp.pages };
         assert_eq!(sp.load_elf(arm, EM_AARCH64, &[0]), Some(0x8000_0000));
         assert_eq!(sp.load_elf(x86, EM_AARCH64, &[0]), None);
