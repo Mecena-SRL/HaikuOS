@@ -116,6 +116,11 @@ pub extern "C" fn kmain() -> ! {
     // Driver hardware: pianificati e attivati con il contratto dei microkernel.
     let boot = drivers::boot();
     console::puts(if haiku_mk::selftest::run().ok() { "[ok] canale mk: code condivise, guasti, watchdog\n" } else { "[ERRORE] canale mk\n" });
+    // Monolite: quote per app sulle risorse vere. Un solo core attivo (niente SMP ancora).
+    // VRAM: solo il framebuffer noto, la memoria video reale è da misurare.
+    let vram_kb = boot.fb.as_ref().map_or(0, |f| (f.w * f.h * 4 / 1024) as u32);
+    let total = haiku_mk::ledger::Res { cpu_threads: 1, gpu_pct: 100, ram_kb: (mem::usable() >> 10) as u32, vram_kb };
+    console::puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     // Dopo il TSC (calibrazione del timer APIC): da qui la CPU può riposare con `hlt`.
     if apic::init() {
         kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");
