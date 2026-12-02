@@ -42,7 +42,8 @@ Regole di flusso:
 | Pezzo | Dove | Stato |
 |---|---|---|
 | Contratto per risorsa: manifest, stato, coda fissa, `plan`/`activate` | `mk/src/lib.rs` | fatto, testato |
-| Canale fisso con regole, stop, coda per endpoint | `mk/src/bus.rs` | **nuovo in questa PR**, 7 test host |
+| Canale fisso con regole, stop, coda per endpoint | `mk/src/bus.rs` | 7 test host |
+| GPU simulata dietro il canale | `mk/tests/bus_gpu.rs` | 3 test host |
 | Monolite simulato: registro, quote, allowlist messaggi | `sim/src/lib.rs` (`Monolith`) | fatto, testato in simulatore |
 | Coordinatore GPU (fusion): messaggi `ToDevice`/`FromDevice`, fence, furto di lavoro | `fusion/` | fatto, simulato (3 GPU + 1 CPU finte) |
 | GPU: lingua dei programmi, interprete CPU, backend TGSI per virtio-gpu | `hgpu/`, `docs/gpu-api.md`, `docs/virtio-gpu.md` | interprete e TGSI fatti; GPU native da fare |
@@ -69,7 +70,7 @@ Regole di flusso:
 
 ## 6. Prossimi passi
 
-1. Collegare un driver GPU simulato al monolite con il canale (`sim/`), usando `ToDevice`/`FromDevice` di `fusion/` come payload.
+1. ~~Collegare un driver GPU simulato al monolite con il canale.~~ Fatto in `mk/tests/bus_gpu.rs` (3 test host): richieste monolite→GPU, risultati GPU→monolite, GPU fermo, rete senza regola verso la GPU. Il payload è 12 byte (id + op), non ancora `ToDevice`/`FromDevice` di `fusion/`.
 2. Spostare la rete dietro un driver separato (scheda → canale → stack), senza cambiare `smoltcp`.
 3. Ring 3 e memoria separata per una app di prova (dipende dal lavoro su APIC/W^X).
 4. Definire il layer di app con il set minimo di messaggi.
