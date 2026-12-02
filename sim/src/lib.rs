@@ -60,6 +60,7 @@ pub mod lzss;
 pub mod net;
 pub mod call_audio;
 pub mod radio;
+pub mod touch;
 pub mod simcard;
 #[cfg(feature = "std")]
 pub mod memory;
