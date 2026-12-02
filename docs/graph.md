@@ -7,6 +7,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | Modulo | Tipo | Dipende da | Ruolo |
 |---|---|---|---|
 | `kernel/` | OS, x86 32 bit | - | kernel Multiboot2, primo avvio su COM1 |
+| `mk/src/bus.rs` | host, no_std | `mk` | Canale tra microkernel e monolite: regole fisse, messaggi 64 byte, coda per endpoint, stop; test in `mk/tests/bus.rs`, `docs/microkernel-layers.md` |
 | `caps/` | host, no_std | - | promesse per processo a bit, solo restringibili (kernel-study riga 15), test inline |
 | `sched/` | host, no_std | - | quote fisse per CPU, round robin, interi (kernel-study riga 16), test inline |
 | `setup/` | OS, `no_std` | - | logica primo avvio |

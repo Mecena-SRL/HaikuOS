@@ -1,0 +1,82 @@
+# Livelli dei microkernel e app in sandbox
+
+> Stato: bozza di design. Il primo pezzo di codice è il canale `mk/src/bus.rs` (host, 7 test). Le ipotesi non verificate sono segnate **da verificare**.
+> Legato a [resource-microkernels.md](resource-microkernels.md) (contratto per risorsa), [process-management.md](process-management.md) (processi e messaggi), [fusion-gpu.md](fusion-gpu.md), [rete-architettura.md](rete-architettura.md).
+
+## 1. Il modello in breve
+
+Cinque livelli, dal basso verso l'alto:
+
+1. **Driver di risorsa (microkernel hardware).** Uno per classe di dispositivo: CPU, GPU, memoria, storage, rete, audio, input, schermo, alimentazione. Parlano con l'hardware (registri, DMA, interrupt) e con nessun altro.
+2. **Microkernel di comunicazione.** Instradano i messaggi tra driver e verso il monolite. Non decidono risorse: applicano solo le regole concesse.
+3. **Monolite.** Decide quote (memoria, tempo di CPU, banda), priorità, avvio e stop dei driver. È l'unico che cambia regole e stato.
+4. **Microkernel di app (layer di sandbox).** Sta tra ogni app e il monolite. Dà all'app un'interfaccia "nativa" e traduce le sue chiamate in richieste al monolite.
+5. **App.** Non sanno su quale architettura girano né quante risorse hanno davvero.
+
+Conseguenza pratica: l'app non viene compilata per 32, 64 bit o ARM. Il layer di app parla con il monolite in forma neutra (messaggi a dimensione fissa). Il codice specifico dell'architettura sta solo nei driver.
+
+## 2. Diagramma (testo)
+
+```
+ App A        App B        App C          <- 5 app (sandbox, nessun accesso diretto)
+  |            |            |
+ [layer A]    [layer B]    [layer C]      <- 4 microkernel di app (una per app)
+  \            |           /
+   +----- canale (bus) ---+               <- 2 comunicazione: regole fisse, messaggi 64 byte
+            |
+      MONOLITE  (quote, priorità, stop)   <- 3 decide; unico che cambia regole
+            |
+   +--------+---------+---------+
+ [CPU]   [GPU]    [RETE]    [STORAGE] ... <- 1 driver di risorsa (uno per dispositivo)
+   |        |         |          |
+  hw       hw        hw         hw
+```
+
+Regole di flusso:
+- App → layer di app → monolite. Mai app → driver.
+- Driver → monolite (stato, completamenti, errori). Driver → driver solo con una regola del monolite, tramite il canale.
+- Il monolite non manda dati di app ai driver senza una concessione esplicita (pagine o quota).
+
+## 3. Cosa esiste oggi (verificato nel repo, `origin/main`)
+
+| Pezzo | Dove | Stato |
+|---|---|---|
+| Contratto per risorsa: manifest, stato, coda fissa, `plan`/`activate` | `mk/src/lib.rs` | fatto, testato |
+| Canale fisso con regole, stop, coda per endpoint | `mk/src/bus.rs` | **nuovo in questa PR**, 7 test host |
+| Monolite simulato: registro, quote, allowlist messaggi | `sim/src/lib.rs` (`Monolith`) | fatto, testato in simulatore |
+| Coordinatore GPU (fusion): messaggi `ToDevice`/`FromDevice`, fence, furto di lavoro | `fusion/` | fatto, simulato (3 GPU + 1 CPU finte) |
+| GPU: lingua dei programmi, interprete CPU, backend TGSI per virtio-gpu | `hgpu/`, `docs/gpu-api.md`, `docs/virtio-gpu.md` | interprete e TGSI fatti; GPU native da fare |
+| Rete: schede (virtio-net, e1000, USB CDC-ECM), `smoltcp` nel kernel, NAT, WireGuard | `net/`, `nic.rs`, `router/`, `wg/`, `docs/rete-architettura.md` | provati in QEMU; **non ancora driver separati dal kernel** |
+| Processi: tabella fissa, messaggi a 64 byte solo tramite monolite | `docs/process-management.md`, `sim/src/process.rs` | simulato |
+
+## 4. Cosa manca
+
+- **Canale reale nel kernel.** `bus.rs` è host. Nel kernel mancano: mappatura della coda in memoria, notifica (interrupt o polling), errore se un driver muore. **da verificare** su x86-64 e ARM64.
+- **Driver GPU e rete come microkernel separati.** Oggi la rete gira nel kernel e la GPU ha il coordinatore solo in simulazione. Il passo è spostarli dietro il contratto `mk` e il canale.
+- **Isolamento.** Le app girano ancora in ring 0 (secondo il lavoro in corso su APIC/hlt #461 e W^X #459). Il passo successivo è ring 3 con memoria separata. Senza questo, il layer di app è solo convenzione.
+- **Layer di app.** Non esiste. Va definito il set minimo di messaggi (apri file, disegna, rete, audio) con dimensione fissa.
+- **Background e clock basso.** Da definire. Ipotesi: la CPU va a frequenza minima quando tutti i processi sono fermi (`hlt` già usato); i task in background hanno quota di tempo bassa dal monolite (`sched/`, `quota/`). **da verificare** il guadagno di energia su hardware vero.
+- **DNS e rete per le app.** Il DNS del router ha cache e IPv6 ancora da fare (`docs/rete-architettura.md`). Il layer di rete per le app va dopo.
+
+## 5. Regole del canale (`mk/src/bus.rs`)
+
+1. Endpoint `0` = monolite, gli altri hanno id fissi decisi dal monolite.
+2. Solo il monolite aggiunge regole `from -> to` (`allow`). Un messaggio non concede né modifica diritti.
+3. Messaggio a dimensione fissa: `MSG_BYTES` = 64. **da verificare** sul profilo GBA.
+4. Coda fissa per endpoint. Coda piena → `Full`, il mittente decide se riprovare.
+5. Endpoint fermo (`stop`) → `Stopped` in invio, sia come mittente sia come destinatario. Il suo residuo si legge ancora.
+6. Errore o stop di un driver non tocca gli altri (test `fermo_di_un_driver_non_tocca_gli_altri`).
+
+## 6. Prossimi passi
+
+1. Collegare un driver GPU simulato al monolite con il canale (`sim/`), usando `ToDevice`/`FromDevice` di `fusion/` come payload.
+2. Spostare la rete dietro un driver separato (scheda → canale → stack), senza cambiare `smoltcp`.
+3. Ring 3 e memoria separata per una app di prova (dipende dal lavoro su APIC/W^X).
+4. Definire il layer di app con il set minimo di messaggi.
+
+## 7. Da verificare
+
+- Dimensione del messaggio (64 byte) e della coda sulla GBA (RAM 288 KB).
+- Notifica dal driver al canale: interrupt o polling, e costo su ARM64 e x86-64.
+- Come l'IOMMU limita il DMA dei driver separati.
+- Effetto reale del clock basso e degli stati di riposo sull'energia.
