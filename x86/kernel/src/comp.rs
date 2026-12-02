@@ -222,3 +222,25 @@ impl Comp {
         true
     }
 }
+
+/// Prova all'avvio: la VRAM di un'app segue il registro del monolite. Grant → limite nel gestore
+/// VRAM; oltre il limite → `Quota`; uso basso → `tick` restringe → Revoke → superfici fuori.
+/// Solo contabilità di indirizzi: non tocca la VRAM vera. Ritorna i KB concessi all'inizio.
+pub fn quota_selftest(total: haiku_mk::ledger::Res) -> Option<u32> {
+    use haiku_mk::ledger::{Ledger, Quota, Res, IDLE_TICKS};
+    let mut l: Ledger<2> = Ledger::new(total, 10, Res::default());
+    l.admit(1, Res::default()).ok()?;
+    let got = l.request(1, Res { vram_kb: 1024, ..Res::default() }).ok()?.vram_kb;
+    let mut v: Vram<4> = Vram::new();
+    v.set_pool(Tier::Vram, 0, (total.vram_kb as usize) << 10);
+    v.set_limit(1, (got as usize) << 10);
+    let a = v.alloc_as(1, 512, 512, 4, true).ok()?; // 1 MB
+    let over = v.alloc_as(1, 1, 1, 4, false) == Err(haiku_vram::Error::Quota);
+    let _ = l.report(1, Res::default());
+    let mut to = None;
+    for _ in 0..IDLE_TICKS {
+        l.tick(|_, r| to = Some(r.vram_kb));
+    }
+    let left = v.set_limit(1, (to? as usize) << 10);
+    (got == 1024 && over && left == 0 && v.get(a).is_none()).then_some(got)
+}
