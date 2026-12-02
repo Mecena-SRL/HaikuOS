@@ -21,7 +21,7 @@ o x509 -req -in "$T/srv.csr" -CA "$T/bad.pem" -CAkey "$T/bad.key" -CAcreateseria
 KERNEL_FEATURES=tls-test ./scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }
 D=build/updtest; rm -rf "$D"; mkdir -p "$D"
 head -c 20000 /dev/urandom > "$D/haiku.img"
-printf '07%.0s' $(seq 32) | cargo run -q --manifest-path ../devtools/Cargo.toml --bin devtools -- sign 2 "$D/haiku.img" > "$D/manifest.txt" || { echo "FALLITO firma"; exit 1; }
+printf '07%.0s' $(seq 32) | HAIKU_TEST_SIGN=1 cargo run -q --manifest-path ../devtools/Cargo.toml --bin devtools -- sign 2 "$D/haiku.img" > "$D/manifest.txt" || { echo "FALLITO firma"; exit 1; }
 (cd "$D" && exec openssl s_server -accept 127.0.0.1:8443 -cert ../tlstest/srv.pem -key ../tlstest/srv.key -WWW -quiet) > build/tls-server.log 2>&1 &
 srv=$!
 (cd "$D" && exec openssl s_server -accept 127.0.0.1:8444 -cert ../tlstest/srv-bad.pem -key ../tlstest/srv.key -WWW -quiet) > build/tls-server-bad.log 2>&1 &
