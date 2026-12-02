@@ -28,7 +28,7 @@ parallelo, VPN. Stato del lavoro già fatto: `docs/rete-aggiornamenti.md`.
 | Sicurezza | casualità RDRAND + BLAKE2s (`rng.rs`), ISN e porte casuali (smoltcp), anti-spoofing e limiti per dispositivo nel NAT | SYN cookie, virtio-rng: da fare |
 | Router | hotspot: NAT44 con firewall a stato, server DHCP, ARP (`router/`, `hotspot.rs`) | provato in QEMU con due macchine; DNS con cache e IPv6: da fare |
 | VPN | WireGuard nel kernel (`wg/`, `vpn.rs`): tunnel IP su UDP, provato in QEMU contro boringtun | aggancio PSK post-quantum: da fare |
-| Multi-rete | tabelle per uplink, controllo di salute, riserva attiva, poi bilanciamento per flusso | da fare |
+| Multi-rete | rete in uscita scelta per salute (sonda ARP al gateway ogni 2 s), riserva automatica e ritorno; connessioni aperte restano sulla loro scheda; la VPN segue la rete | provato in QEMU (`test-uplink.sh`); bilanciamento per flusso: da fare |
 | IPv6 | RA/SLAAC/RDNSS, indirizzi privati RFC 7217 e RFC 8981 | da fare |
 | DNS cifrato | DNS su TLS | da fare |
 

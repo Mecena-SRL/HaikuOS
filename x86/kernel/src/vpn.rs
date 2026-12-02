@@ -40,6 +40,8 @@ impl Nic for Tun {
 pub struct Vpn {
     peer: Peer,
     pub link: Link<Tun>,
+    /// Scheda e socket UDP in uso: seguono la rete predefinita (WireGuard ammette il cambio).
+    idx: usize,
     udp: Handle,
     endpoint: ([u8; 4], u16),
     last_init_ms: Option<u64>,
@@ -56,12 +58,13 @@ fn now_ms() -> u64 {
 impl Vpn {
     /// Prepara il tunnel; l'handshake parte al primo `poll`.
     pub fn new(private: [u8; 32], peer_public: [u8; 32], psk: Option<[u8; 32]>, endpoint: ([u8; 4], u16), ip: [u8; 4], prefix: u8) -> Option<Vpn> {
-        let udp = nic::with_default(|i| i.link.udp_bind(PORT))?.ok()?;
+        let idx = nic::uplink()?;
+        let udp = nic::with(idx, |i| i.link.udp_bind(PORT))?.ok()?;
         let mut link = Link::new(Tun::default(), now_ms() as i64, rng::u64());
         link.set_static(Lease { ip, prefix, router: None, dns: None });
         let peer = Peer::new(private, peer_public, psk, rng::u64() as u32);
         let epoch_us = (rtc::unix() * 1_000_000).saturating_sub(timer::now_us());
-        Some(Vpn { peer, link, udp, endpoint, last_init_ms: None, epoch_us })
+        Some(Vpn { peer, link, idx, udp, endpoint, last_init_ms: None, epoch_us })
     }
 
     pub fn established(&self) -> bool {
@@ -70,16 +73,38 @@ impl Vpn {
 
     fn send(&self, d: &[u8]) {
         let (ip, port) = self.endpoint;
-        let _ = nic::with_default(|i| i.link.udp_send(self.udp, ip, port, d));
+        let _ = nic::with(self.idx, |i| i.link.udp_send(self.udp, ip, port, d));
+    }
+
+    /// Se la rete predefinita è cambiata, sposta il socket UDP sulla nuova scheda. La sessione
+    /// resta valida: il peer aggiorna l'indirizzo al primo pacchetto autenticato.
+    fn roam(&mut self) {
+        let Some(n) = nic::uplink() else { return };
+        if n == self.idx {
+            return;
+        }
+        if let Some(Ok(h)) = nic::with(n, |i| i.link.udp_bind(PORT)) {
+            let (old, oh) = (self.idx, self.udp);
+            nic::with(old, |i| i.link.udp_remove(oh));
+            self.idx = n;
+            self.udp = h;
+            // Keepalive subito, così il peer impara il nuovo indirizzo.
+            let mut out = [0u8; 64];
+            if let Ok(k) = self.peer.encrypt(now_ms(), &[], &mut out) {
+                let m = out[..k].to_vec();
+                self.send(&m);
+            }
+        }
     }
 
     /// Un giro: datagrammi in arrivo, handshake, pacchetti del tunnel in uscita.
     pub fn poll(&mut self) {
         let now = now_ms();
         nic::poll_all();
+        self.roam();
         let mut buf = [0u8; 2048];
         let mut out = [0u8; 2048];
-        while let Some(Some((n, ip, port))) = nic::with_default(|i| i.link.udp_recv(self.udp, &mut buf)) {
+        while let Some(Some((n, ip, port))) = nic::with(self.idx, |i| i.link.udp_recv(self.udp, &mut buf)) {
             if (ip, port) != self.endpoint {
                 continue;
             }

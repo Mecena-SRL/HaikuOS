@@ -42,6 +42,8 @@ hotspot = []
 hotspot-test = ["hotspot"]
 # Prova in QEMU: tunnel WireGuard verso il peer di prova sull'host (10.0.2.2:51820) e ping.
 vpn-test = []
+# Prova in QEMU: riserva automatica fra due reti (lo script stacca la prima).
+uplink-test = []
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
 

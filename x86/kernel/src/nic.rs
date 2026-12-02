@@ -4,6 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use haiku_net::{Link, MTU as FRAME_MAX};
+use haiku_router::eth::{Arp, ARP_LEN};
 
 use crate::console::{put_dec, puts};
 use crate::{e1000, timer, vnet};
@@ -51,6 +52,10 @@ impl Port for e1000::E1000 {
 pub struct PortNic {
     pub port: Box<dyn Port>,
     pub idx: usize,
+    /// Controllo di salute: gateway e ultima risposta ARP ricevuta da lui.
+    pub gw: Option<[u8; 4]>,
+    pub gw_seen_ms: i64,
+    probe_ms: i64,
 }
 
 impl haiku_net::Nic for PortNic {
@@ -63,6 +68,11 @@ impl haiku_net::Nic for PortNic {
     fn rx(&mut self, out: &mut [u8; FRAME_MAX]) -> Option<usize> {
         loop {
             let n = self.port.rx(out, 0)?;
+            if let Some(a) = Arp::parse(&out[..n]) {
+                if a.op == 2 && Some(a.sender_ip) == self.gw {
+                    self.gw_seen_ms = now_ms();
+                }
+            }
             if !crate::hotspot::filter(self.idx, &mut out[..n]) {
                 return Some(n);
             }
@@ -106,7 +116,7 @@ pub fn init() -> usize {
         let name = p.name();
         // Seme per ISN e porte (RFC 6528/6056).
         let idx = ifaces().len();
-        let mut link = Link::new(PortNic { port: p, idx }, now_ms(), crate::rng::u64());
+        let mut link = Link::new(PortNic { port: p, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
         link.start_dhcp();
         ifaces().push(Iface { name, link });
     }
@@ -141,18 +151,78 @@ pub fn init() -> usize {
     up
 }
 
-/// Interfaccia predefinita: la prima con un indirizzo.
-pub fn with_default<R>(f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
-    ifaces().iter_mut().find(|i| i.link.lease.is_some()).map(f)
+/// Una scheda è sana se il suo gateway ha risposto all'ARP negli ultimi 7 s (sonda ogni 2 s).
+const PROBE_MS: i64 = 2000;
+const HEALTHY_MS: i64 = 7000;
+
+fn has_route(i: &Iface) -> bool {
+    i.link.lease.is_some_and(|l| l.router.is_some())
 }
 
-/// Fa girare tutte le interfacce (timer TCP, rinnovo DHCP, inoltro dell'hotspot).
+/// Rete in uscita: la prima scheda sana con un gateway (in ordine di scoperta); se nessuna
+/// risulta sana, la prima con un gateway. Le connessioni già aperte restano dove sono.
+pub fn uplink() -> Option<usize> {
+    let now = now_ms();
+    let ifs = ifaces();
+    ifs.iter()
+        .position(|i| has_route(i) && now - i.link.nic.gw_seen_ms < HEALTHY_MS)
+        .or_else(|| ifs.iter().position(has_route))
+}
+
+/// Esegue `f` sulla scheda `n`.
+pub fn with<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
+    ifaces().get_mut(n).map(f)
+}
+
+/// Esegue `f` sulla rete in uscita.
+pub fn with_default<R>(f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
+    with(uplink()?, f)
+}
+
+/// Fa girare tutte le interfacce (timer TCP, rinnovo DHCP, inoltro dell'hotspot, sonde ARP).
 /// Da chiamare nel ciclo principale.
 pub fn poll_all() {
+    let now = now_ms();
     for i in ifaces().iter_mut() {
-        i.link.poll(now_ms());
+        i.link.poll(now);
+        probe(i, now);
     }
     crate::hotspot::flush(ifaces());
+}
+
+/// Chiede al gateway "chi sei?" ogni 2 s: la risposta dice che la rete funziona davvero
+/// (oltre il cavo), anche quando la scheda crede di essere collegata.
+fn probe(i: &mut Iface, now: i64) {
+    let Some(l) = i.link.lease else { return };
+    let Some(gw) = l.router else { return };
+    let nic = &mut i.link.nic;
+    if nic.gw != Some(gw) {
+        nic.gw = Some(gw);
+        nic.gw_seen_ms = now; // appena configurata via DHCP: il gateway ha appena risposto
+    }
+    if now - nic.probe_ms >= PROBE_MS {
+        nic.probe_ms = now;
+        let mut f = [0u8; ARP_LEN];
+        Arp::request(nic.port.mac(), l.ip, gw).write(&mut f);
+        nic.port.tx(&f);
+    }
+}
+
+/// Prova in QEMU: per 120 s segue la rete in uscita e stampa ogni cambio (lo script stacca e
+/// riattacca il cavo virtuale della prima scheda).
+pub fn uplink_test() {
+    let end = now_ms() + 120_000;
+    let mut cur = None;
+    while now_ms() < end {
+        poll_all();
+        let u = uplink();
+        if u != cur {
+            cur = u;
+            puts("[ok] uplink: ");
+            puts(u.map_or("nessuna", |n| ifaces()[n].name));
+            puts("\n");
+        }
+    }
 }
 
 /// Tutte le interfacce (per l'hotspot).

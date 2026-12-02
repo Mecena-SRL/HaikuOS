@@ -166,6 +166,9 @@ pub fn boot() -> Boot {
             crate::hotspot::serve(120_000);
         }
     }
+    if up > 0 && cfg!(feature = "uplink-test") {
+        crate::nic::uplink_test();
+    }
     if up > 0 && cfg!(feature = "vpn-test") {
         crate::vpn::test();
     }

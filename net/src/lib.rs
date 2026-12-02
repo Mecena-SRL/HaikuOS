@@ -240,6 +240,11 @@ impl<N: Nic> Link<N> {
         }
     }
 
+    pub fn udp_remove(&mut self, h: SocketHandle) {
+        self.sockets.get_mut::<udp::Socket>(h).close();
+        self.sockets.remove(h);
+    }
+
     /// Socket per il ping (eco ICMP) con identificatore `ident`.
     pub fn icmp_bind(&mut self, ident: u16) -> Result<SocketHandle, NetError> {
         let meta = || vec![icmp::PacketMetadata::EMPTY; 4];

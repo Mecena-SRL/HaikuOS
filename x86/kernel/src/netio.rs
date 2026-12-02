@@ -25,24 +25,25 @@ fn no_net() -> HttpError {
     HttpError::Transport(String::from("rete non attiva"))
 }
 
-/// Un socket TCP dell'interfaccia predefinita come flusso per `web::http::Client`.
-struct KStream(Handle);
+/// Un socket TCP come flusso per `web::http::Client`. Resta sulla scheda dove è nato:
+/// se cambia la rete predefinita, le connessioni aperte non si spostano.
+struct KStream(usize, Handle);
 
 impl Stream for KStream {
     fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError> {
-        let h = self.0;
-        nic::with_default(|i| block::write_all(&mut i.link, h, data, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
+        let (n, h) = (self.0, self.1);
+        nic::with(n, |i| block::write_all(&mut i.link, h, data, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
     }
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
-        let h = self.0;
-        nic::with_default(|i| block::read(&mut i.link, h, buf, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
+        let (n, h) = (self.0, self.1);
+        nic::with(n, |i| block::read(&mut i.link, h, buf, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
     }
 }
 
 impl Drop for KStream {
     fn drop(&mut self) {
-        let h = self.0;
-        nic::with_default(|i| i.link.tcp_remove(h));
+        let (n, h) = (self.0, self.1);
+        nic::with(n, |i| i.link.tcp_remove(h));
     }
 }
 
@@ -59,7 +60,8 @@ impl Connector for KConnector {
         let ip = parse_ip(host).ok_or_else(|| HttpError::Transport(String::from("serve un IPv4 letterale")))?;
         self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
         let local = self.next_port;
-        let h = nic::with_default(|i| -> Result<Handle, NetError> {
+        let n = nic::uplink().ok_or_else(no_net)?;
+        let h = nic::with(n, |i| -> Result<Handle, NetError> {
             let h = i.link.tcp_connect(ip, port, local)?;
             if let Err(e) = block::established(&mut i.link, h, &clock, TIMEOUT_MS) {
                 i.link.tcp_remove(h);
@@ -69,7 +71,7 @@ impl Connector for KConnector {
         })
         .ok_or_else(no_net)?
         .map_err(err)?;
-        Ok(Box::new(KStream(h)))
+        Ok(Box::new(KStream(n, h)))
     }
 }
 
