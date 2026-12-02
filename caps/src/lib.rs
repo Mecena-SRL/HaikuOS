@@ -42,6 +42,11 @@ impl Caps {
         Caps(self.0 & keep.0)
     }
 
+    /// Toglie i permessi di `c`. Come `restrict`, non può allargare.
+    pub const fn without(self, c: Caps) -> Caps {
+        Caps(self.0 & !c.0)
+    }
+
     pub fn require(self, c: Caps) -> Result<(), Denied> {
         if self.has(c) { Ok(()) } else { Err(Denied) }
     }
@@ -64,6 +69,13 @@ mod tests {
         assert!(!figlio.has(Caps::DISPLAY));
         // Anche chiedendo tutto, il figlio non supera il padre.
         assert_eq!(figlio.restrict(Caps::all()), figlio);
+    }
+
+    #[test]
+    fn without_toglie_solo_quel_permesso() {
+        let c = Caps::DISPLAY.union(Caps::NET).without(Caps::DISPLAY);
+        assert_eq!(c, Caps::NET);
+        assert_eq!(Caps::none().without(Caps::NET), Caps::none());
     }
 
     #[test]
