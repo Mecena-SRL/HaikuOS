@@ -8,6 +8,14 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
+// Sorgenti condivisi con il simulatore: alcune parti non servono al kernel.
+#[allow(dead_code)]
+#[path = "../../sim/src/multitouch.rs"]
+mod multitouch;
+#[allow(dead_code)]
+#[path = "../../sim/src/virtio_input.rs"]
+mod virtio_input;
+mod vinput;
 mod gic;
 mod mmu;
 mod timer;
@@ -324,6 +332,16 @@ pub extern "C" fn kmain() -> ! {
         unsafe { asm!("wfi") }
     }
     puts("[ok] timer con interrupt: 3 tick da 100 ms\n");
+    match vinput::init(640, 480) {
+        Some(mut tablet) => {
+            puts("[ok] virtio-input: tablet trovato\n");
+            loop {
+                tablet.poll();
+                unsafe { asm!("wfi") }
+            }
+        }
+        None => puts("[info] nessun tablet virtio-input\n"),
+    }
     loop {
         unsafe { asm!("wfi") }
     }

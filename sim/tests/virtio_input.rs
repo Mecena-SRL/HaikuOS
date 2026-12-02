@@ -91,3 +91,11 @@ fn pizzico_dagli_eventi_grezzi_va_al_multitocco() {
         g => panic!("atteso pizzico, ottenuto {g:?}"),
     }
 }
+
+#[test]
+fn pulsante_sinistro_di_qemu_e_tocco() {
+    use haiku_alloc_sim::virtio_input::BTN_LEFT;
+    let mut d = Decoder::new(MAP);
+    let down = frame(&mut d, &[ev(EV_KEY, BTN_LEFT, 1), ev(EV_ABS, ABS_X, 300), ev(EV_ABS, ABS_Y, 200), syn()], 1);
+    assert_eq!(down, vec![Contact::Down { id: 0, x: 300, y: 200, at: 1 }]);
+}

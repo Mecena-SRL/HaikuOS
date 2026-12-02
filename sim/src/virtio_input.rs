@@ -13,6 +13,8 @@ pub const SYN_REPORT: u16 = 0x00;
 pub const ABS_X: u16 = 0x00;
 pub const ABS_Y: u16 = 0x01;
 pub const BTN_TOUCH: u16 = 0x14a;
+/// QEMU virtio-tablet emula il tocco con il pulsante sinistro.
+pub const BTN_LEFT: u16 = 0x110;
 pub const ABS_MT_SLOT: u16 = 0x2f;
 pub const ABS_MT_POSITION_X: u16 = 0x35;
 pub const ABS_MT_POSITION_Y: u16 = 0x36;
@@ -101,7 +103,7 @@ impl Decoder {
             // Protocollo a tocco singolo: uno slot solo, lo slot 0.
             (EV_ABS, ABS_X) => self.pos_x(0, e.value),
             (EV_ABS, ABS_Y) => self.pos_y(0, e.value),
-            (EV_KEY, BTN_TOUCH) => {
+            (EV_KEY, BTN_TOUCH) | (EV_KEY, BTN_LEFT) => {
                 self.slots[0].pending = if e.value != 0 { Pending::Down(0) } else { Pending::Lift };
             }
             _ => {}
