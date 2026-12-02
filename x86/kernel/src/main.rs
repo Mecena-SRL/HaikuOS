@@ -33,6 +33,7 @@ mod nvme;
 mod vgpu;
 mod vnet;
 mod e1000;
+mod corelock;
 mod nic;
 mod hotspot;
 mod rng;
@@ -129,6 +130,7 @@ pub extern "C" fn kmain() -> ! {
     console::puts("\n");
     console::puts(if smp::selftest(cores) { "[ok] core secondari: GDT, TSS e IDT propri\n" } else { "[ERRORE] core secondari: GDT/TSS\n" });
     console::puts(if smp::heap_selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
+    nic::start_core(cores);
     // Monolite: quote per app sulle risorse vere. VRAM: solo il framebuffer noto, da misurare.
     let vram_kb = boot.fb.as_ref().map_or(0, |f| (f.w * f.h * 4 / 1024) as u32);
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: (mem::usable() >> 10) as u32, vram_kb };
