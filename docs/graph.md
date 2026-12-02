@@ -20,6 +20,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `sim/src/phone_power.rs` | host, no_std | - | Alimentazione telefono: schermo spento, sospensione, sveglia, blocco per chiamata; tempi da verificare, test in `sim/tests/telefono_alimentazione.rs` |
 | `sim/src/display.rs` (tablet) | host, no_std | `mk` | Profilo tablet 1280x800 orizzontale, stesse regole del telefono; test in `sim/tests/tablet_schermo.rs` |
 | `sim/src/multitouch.rs` | host, no_std | - | Multi-tocco fino a 10 dita: pizzico, rotazione, scorrimento a più dita, tocco e pressione lunga; atan e radice approssimate; test in `sim/tests/multitocco.rs` |
+| `sim/src/phone_power.rs` (tablet) | host, no_std | - | Tempi di alimentazione per dispositivo (`with_timeouts`), tablet 120 s e 300 s da verificare; test in `sim/tests/tablet_integrazione.rs` |
 | `ps2/` | `no_std` lib, test host | - | decoder PS/2 puro, `ByteSource` + `pump`, replay host |
 | `trace/` | `no_std` lib | - | buffer circolare fisso per tracce |
 | `discovery/` | `no_std` lib | - | FDT compatible e RSDP ACPI, senza I/O |
