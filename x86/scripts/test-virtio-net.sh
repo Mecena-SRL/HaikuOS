@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rete in QEMU (user networking): 1) virtio-net da sola; 2) e1000 (VirtualBox/QEMU) e virtio-net
-# insieme su due reti diverse, DHCP su entrambe; 3) adattatore USB CDC-ECM su xHCI. Richiede build/haikuos.img (scripts/build.sh).
+# insieme su due reti diverse, DHCP su entrambe; 3) adattatore USB CDC-ECM su xHCI, con tastiera e mouse USB. Richiede build/haikuos.img (scripts/build.sh).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -34,7 +34,10 @@ clean $L
 
 echo "--- 3: adattatore USB (CDC-ECM) su xHCI ---"
 L=build/usbnet.log
-boot $L -device qemu-xhci,id=xhci -netdev user,id=n0 -device usb-net,netdev=n0,bus=xhci.0
+# Tastiera e mouse USB su un altro controller: li prende usbhid, la rete resta a usbnet.
+boot $L -device qemu-xhci,id=hid -device usb-kbd,bus=hid.0 -device usb-mouse,bus=hid.0 \
+  -device qemu-xhci,id=xhci -netdev user,id=n0 -device usb-net,netdev=n0,bus=xhci.0
+check $L "[ok] USB HID: 2 tra tastiere e mouse"
 check $L "[ok] usb-net: MAC"
 check $L "[ok] usb-net: dietro il canale mk"
 check $L "[ok] DHCP: ip 10.0.2.15 router 10.0.2.2 dns 10.0.2.3 (usb-net)"

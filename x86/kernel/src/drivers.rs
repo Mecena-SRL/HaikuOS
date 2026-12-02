@@ -161,6 +161,13 @@ pub fn boot() -> Boot {
     } else {
         puts("[mk] gpu-virtio non attivo: schermo VBE\n");
     }
+    // Tastiere e mouse USB: dopo la memoria, prima della rete USB (un controller ha un solo padrone).
+    let n = crate::usbhid::init();
+    if n > 0 {
+        puts("[ok] USB HID: ");
+        put_dec(n as u32);
+        puts(" tra tastiere e mouse\n");
+    }
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
     let up = crate::nic::init();
     if up > 0 && cfg!(feature = "hotspot") {
