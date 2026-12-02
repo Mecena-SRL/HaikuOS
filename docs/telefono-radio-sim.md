@@ -9,6 +9,7 @@
 |---|---|---|---|
 | SIM (UICC) | `sim/src/simcard.rs` | APDU ISO 7816-4 in forma corta, lettura file, PIN, ICCID e IMSI | `sim/tests/telefono.rs` |
 | Radio | `sim/src/radio.rs` | Macchina a stati di attach e registrazione dietro il trait `Baseband` | `sim/tests/telefono.rs` |
+| Driver modem astratto | `sim/src/baseband.rs` | Frame di 2 byte da un `Link` (UART/USB) verso `Baseband`; nessun AT | `sim/tests/telefono_modem.rs` |
 | Audio chiamata | `sim/src/call_audio.rs` | Voce su canale proprio del mixer, musica a zero in chiamata, ripristino al riaggancio | `sim/tests/telefono_audio.rs` |
 
 Nel contratto comune (`mk/`) ci sono due nuove risorse: `Kind::Sim` e `Kind::Radio`.
@@ -39,6 +40,8 @@ Qualsiasi stato acceso --PowerOff--> Off
 - ICCID (`2FE2`): 10 byte BCD con nibble invertiti. IMSI (`6F07`): byte di tipo `001`, bit di parità, cifre a coppie.
 
 ## 5. Da verificare
+
+- Modem reale: il `Link` e il formato dei frame sono nostri e astratti. Il chip scelto dovrà implementare `Link` con il suo formato (da verificare sulla scheda scelta).
 
 - Chiamate di emergenza senza SIM.
 - Quale modem e quale scheda 4G (decisione di Ivan in `phone.md`): il driver reale implementa `Baseband`.
