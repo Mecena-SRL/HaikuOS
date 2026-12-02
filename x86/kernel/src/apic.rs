@@ -25,6 +25,12 @@ static mut APIC_EOI_ADDR: u64 = 0;
 #[no_mangle]
 static APIC_TICKS: AtomicU64 = AtomicU64::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
+static BASE: AtomicU64 = AtomicU64::new(0);
+
+/// Base MMIO dell'APIC locale, 0 se non attivo.
+pub fn base() -> u64 {
+    BASE.load(Ordering::Relaxed)
+}
 
 global_asm!(
     ".global apic_timer_isr",
@@ -84,6 +90,7 @@ pub fn init() -> bool {
         reg(base, INIT_COUNT).write_volatile(per_tick);
         asm!("sti", options(nomem, nostack));
     }
+    BASE.store(base, Ordering::Relaxed);
     ON.store(true, Ordering::Relaxed);
     true
 }

@@ -306,6 +306,15 @@ pub fn init() {
     }
 }
 
+/// Core secondari: stessa IDT del core di avvio (la GDT del trampolino ha gli stessi selettori).
+pub fn load_idt() {
+    unsafe {
+        let idt = &*addr_of!(IDT);
+        let ip = Pointer { limit: (core::mem::size_of::<[Gate; NGATES]>() - 1) as u16, base: idt.as_ptr() as u64 };
+        asm!("lidt [{}]", in(reg) &ip, options(nostack));
+    }
+}
+
 /// Installa un gestore di interrupt (vettori 32..47), DPL 0, stack corrente.
 pub fn set_irq(v: usize, h: u64) {
     assert!((32..NGATES).contains(&v));

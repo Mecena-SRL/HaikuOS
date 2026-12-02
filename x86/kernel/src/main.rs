@@ -42,6 +42,7 @@ mod tlsio;
 mod netio;
 mod paging;
 mod apic;
+mod smp;
 mod user;
 
 use core::arch::asm;
@@ -116,10 +117,19 @@ pub extern "C" fn kmain() -> ! {
     // Driver hardware: pianificati e attivati con il contratto dei microkernel.
     let boot = drivers::boot();
     console::puts(if haiku_mk::selftest::run().ok() { "[ok] canale mk: code condivise, guasti, watchdog\n" } else { "[ERRORE] canale mk\n" });
-    // Monolite: quote per app sulle risorse vere. Un solo core attivo (niente SMP ancora).
-    // VRAM: solo il framebuffer noto, la memoria video reale è da misurare.
+    // Dopo il TSC (calibrazione del timer APIC): da qui la CPU può riposare con `hlt`.
+    if apic::init() {
+        kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");
+    } else {
+        kprintln!("[avviso] APIC assente: ciclo in attesa attiva");
+    }
+    let cores = smp::start();
+    console::puts("[ok] core attivi: ");
+    console::put_dec(cores);
+    console::puts("\n");
+    // Monolite: quote per app sulle risorse vere. VRAM: solo il framebuffer noto, da misurare.
     let vram_kb = boot.fb.as_ref().map_or(0, |f| (f.w * f.h * 4 / 1024) as u32);
-    let total = haiku_mk::ledger::Res { cpu_threads: 1, gpu_pct: 100, ram_kb: (mem::usable() >> 10) as u32, vram_kb };
+    let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: (mem::usable() >> 10) as u32, vram_kb };
     console::puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     console::puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
     console::puts(match user::selftest(total) {
@@ -127,12 +137,6 @@ pub extern "C" fn kmain() -> ! {
         Some(false) => "[ERRORE] app in ring 3\n",
         None => "[avviso] ring 3 non attivo (W^X spento)\n",
     });
-    // Dopo il TSC (calibrazione del timer APIC): da qui la CPU può riposare con `hlt`.
-    if apic::init() {
-        kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");
-    } else {
-        kprintln!("[avviso] APIC assente: ciclo in attesa attiva");
-    }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);
