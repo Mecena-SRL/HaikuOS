@@ -58,6 +58,8 @@ pub mod keys;
 #[cfg(feature = "std")]
 pub mod lzss;
 pub mod net;
+pub mod radio;
+pub mod simcard;
 #[cfg(feature = "std")]
 pub mod memory;
 #[cfg(feature = "std")]

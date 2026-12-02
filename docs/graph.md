@@ -12,6 +12,8 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `setup/` | OS, `no_std` | - | logica primo avvio |
 | `sysapps/` | OS, `no_std` | - | browser ed editor di script |
 | `sim/` | host | - | simulatore monolite, agente, filtro messaggi |
+| `sim/src/simcard.rs` | host, no_std | `mk` | SIM (UICC): APDU ISO 7816, lettura file, PIN, ICCID/IMSI, test in `sim/tests/telefono.rs`, `docs/telefono-radio-sim.md` |
+| `sim/src/radio.rs` | host, no_std | `mk` | Radio telefono: macchina a stati di attach dietro `Baseband` (modem filtrato, nessun AT), test in `sim/tests/telefono.rs` |
 | `ps2/` | `no_std` lib, test host | - | decoder PS/2 puro, `ByteSource` + `pump`, replay host |
 | `trace/` | `no_std` lib | - | buffer circolare fisso per tracce |
 | `discovery/` | `no_std` lib | - | FDT compatible e RSDP ACPI, senza I/O |
