@@ -71,8 +71,9 @@ class Scene:
 
 # --- Componenti ---
 
-def status_bar(s, clock="10:40"):
-    s.rect(0, 0, BASE_W, 64, BG)
+def status_bar(s, clock="10:40", bg=BG):
+    if bg:
+        s.rect(0, 0, BASE_W, 64, bg)
     s.text(MARGIN + 8, 44, clock, 32, weight=600)
     for i in range(4):
         h = 10 + i * 6
@@ -136,12 +137,26 @@ def back_arrow(s, x, y):
 
 # --- Schermate ---
 
+def wallpaper(s):
+    """Sfondo del desktop (stesse tinte: cielo azzurro, colline verdi)."""
+    s.parts.append(
+        '<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0" stop-color="#418ddf"/><stop offset="0.55" stop-color="#b9d6ea"/>'
+        '<stop offset="0.62" stop-color="#85a8a9"/></linearGradient>'
+        '<linearGradient id="hill" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0" stop-color="#5d7c77"/><stop offset="1" stop-color="#2a4238"/>'
+        '</linearGradient></defs>')
+    s.rect(0, 0, BASE_W, BASE_H, "url(#sky)")
+    s.path("M0 1150 Q 300 1000 600 1100 T 1080 1080 L1080 1920 L0 1920 Z", fill="url(#hill)")
+    s.path("M0 1400 Q 400 1260 700 1380 T 1080 1350 L1080 1920 L0 1920 Z", fill="#2f5a46")
+
+
 def screen_home():
     s = Scene()
-    s.rect(0, 0, BASE_W, BASE_H, BG)
-    status_bar(s)
-    s.text(BASE_W / 2, 270, "10:40", 150, anchor="middle", weight=300)
-    s.text(BASE_W / 2, 340, "mercoledì 2 dicembre", 44, fill=SUB, anchor="middle")
+    wallpaper(s)
+    status_bar(s, bg=None)
+    s.text(BASE_W / 2, 270, "10:40", 150, anchor="middle", weight=500)
+    s.text(BASE_W / 2, 340, "mercoledì 2 dicembre", 44, fill=TXT, anchor="middle")
     apps = [("T", "Telefono"), ("M", "Messaggi"), ("R", "Rubrica"), ("S", "Impostazioni"),
             ("F", "File"), (">_", "Terminale")]
     cols = [135, 405, 675, 945]
