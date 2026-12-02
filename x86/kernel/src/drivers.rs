@@ -160,7 +160,16 @@ pub fn boot() -> Boot {
         puts("[mk] gpu-virtio non attivo: schermo VBE\n");
     }
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
-    if crate::nic::init() > 0 && cfg!(feature = "net-test") {
+    let up = crate::nic::init();
+    if up > 0 && cfg!(feature = "hotspot") {
+        if crate::hotspot::start() && cfg!(feature = "hotspot-test") {
+            crate::hotspot::serve(120_000);
+        }
+    }
+    if up > 0 && cfg!(feature = "vpn-test") {
+        crate::vpn::test();
+    }
+    if up > 0 && cfg!(feature = "net-test") {
         crate::netio::update_test("http://10.0.2.2:8080");
     }
     puts("[ok] microkernel: ");

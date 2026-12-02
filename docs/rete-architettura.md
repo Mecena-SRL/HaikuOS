@@ -25,9 +25,9 @@ parallelo, VPN. Stato del lavoro già fatto: `docs/rete-aggiornamenti.md`.
 | Schede | Bluetooth PAN | ultimo: poco utile per la rete (1-2 Mbit/s, molto codice) |
 | Registro | `nic.rs`: tutte le schede, DHCP per ognuna, interfaccia predefinita | fatto |
 | Nucleo | IPv4/IPv6, TCP (CUBIC), UDP, ICMP, DHCP, DNS: `smoltcp` | nel kernel, crate `net/`; DHCP provato in QEMU su 2 schede |
-| Sicurezza | ISN RFC 6528, porte RFC 6056, SYN cookie, ACK di sfida RFC 5961, filtro iniziale | da fare |
-| Router | inoltro, firewall con stato (ingresso negato), NAT44, server DHCP, DNS con cache | da fare |
-| VPN | WireGuard sans-io (X25519, ChaCha20-Poly1305, BLAKE2s), aggancio PSK per post-quantum | crate `wg/`: handshake e dati compatibili con boringtun; manca l'aggancio al kernel |
+| Sicurezza | casualità RDRAND + BLAKE2s (`rng.rs`), ISN e porte casuali (smoltcp), anti-spoofing e limiti per dispositivo nel NAT | SYN cookie, virtio-rng: da fare |
+| Router | hotspot: NAT44 con firewall a stato, server DHCP, ARP (`router/`, `hotspot.rs`) | provato in QEMU con due macchine; DNS con cache e IPv6: da fare |
+| VPN | WireGuard nel kernel (`wg/`, `vpn.rs`): tunnel IP su UDP, provato in QEMU contro boringtun | aggancio PSK post-quantum: da fare |
 | Multi-rete | tabelle per uplink, controllo di salute, riserva attiva, poi bilanciamento per flusso | da fare |
 | IPv6 | RA/SLAAC/RDNSS, indirizzi privati RFC 7217 e RFC 8981 | da fare |
 | DNS cifrato | DNS su TLS | da fare |
@@ -56,10 +56,12 @@ parallelo, VPN. Stato del lavoro già fatto: `docs/rete-aggiornamenti.md`.
   - Limite: la radio può trasmettere da sola; con IOMMU e cifratura end-to-end non ha dati
     del sistema né traffico in chiaro da inviare.
 
-## Decisioni aperte (per Ivan)
-- "Mostrarsi come un altro sistema operativo": la ricerca sconsiglia l'imitazione completa
-  (ogni incoerenza tra livelli rende più riconoscibili, non meno). Proposta: profilo privacy
-  uniforme e minimale di default. Imitazione di un altro OS: solo se Ivan lo conferma, con lo scopo.
+## Privacy (deciso 2026-12-02)
+- Niente imitazione di altri sistemi operativi: servirebbe ad aggirare i controlli di chi
+  gestisce la rete. Si fa invece:
+- MAC diverso per ogni rete, stabile sulla stessa (`router/src/privacy.rs`).
+- Profilo che rivela il minimo: il client DHCP non manda nome né versione del sistema.
+- Avvisi: rete mai vista (dal MAC del gateway) e dispositivo nuovo sull'hotspot.
 
 ## Fonti principali
 smoltcp 0.13 (docs.rs/smoltcp), WireGuard (wireguard.com/protocol), RFC 6528, 6056, 5961, 4987,
