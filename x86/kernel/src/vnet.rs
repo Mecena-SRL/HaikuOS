@@ -202,7 +202,7 @@ impl Net {
         loop {
             if let Ok(Some((head, written))) = self.rx.q.pop(&Phys) {
                 let addr = self.rx.addr[head as usize];
-                let raw = unsafe { core::slice::from_raw_parts(addr as *const u8, written as usize) };
+                let raw = unsafe { core::slice::from_raw_parts(addr as *const u8, (written as usize).min(BUF)) };
                 let n = net::decode_rx(raw).map(|f| {
                     out[..f.len()].copy_from_slice(f);
                     f.len()

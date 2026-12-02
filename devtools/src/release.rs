@@ -28,6 +28,10 @@ pub fn parse_seed(s: &str) -> Result<[u8; 32], String> {
     for (i, o) in out.iter_mut().enumerate() {
         *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| "seme: cifra non valida")?;
     }
+    // Il seme di prova è pubblico: solo con HAIKU_TEST_SIGN=1 (prove di rete in QEMU).
+    if out == [7; 32] && std::env::var_os("HAIKU_TEST_SIGN").is_none() {
+        return Err("seme: è quello di prova (HAIKU_TEST_SIGN=1 solo per le prove)".into());
+    }
     Ok(out)
 }
 
@@ -58,7 +62,8 @@ mod tests {
 
     #[test]
     fn seme_valido_e_no() {
-        assert_eq!(parse_seed(&"07".repeat(32)).unwrap(), [7u8; 32]);
+        assert_eq!(parse_seed(&"08".repeat(32)).unwrap(), [8u8; 32]);
+        assert!(parse_seed(&"07".repeat(32)).is_err());
         assert!(parse_seed("07").is_err());
         assert!(parse_seed(&"zz".repeat(32)).is_err());
     }

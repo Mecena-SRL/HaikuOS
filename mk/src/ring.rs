@@ -27,7 +27,7 @@ pub struct Slot {
 
 impl Slot {
     pub fn payload(&self) -> &[u8] {
-        &self.data[..self.len as usize]
+        &self.data[..(self.len as usize).min(MSG_BYTES)]
     }
 }
 

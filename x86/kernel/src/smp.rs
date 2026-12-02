@@ -296,3 +296,34 @@ pub fn heap_selftest(cores: u32) -> bool {
     let got = run(mask, churn, 0);
     got == churn(0).wrapping_mul(cores as usize) && crate::mem::heap_used() == before
 }
+
+/// Copia sui core secondari liberi lo stato SIMD del core 0 (CR0, CR4, XCR0), deciso da
+/// `profile` dopo `start`: senza, una copia SSE/AVX su un altro core darebbe #UD.
+pub fn sync_simd(cores: u32) {
+    fn copy(_: usize) -> usize {
+        // SAFETY: stessi bit del core 0, che li ha verificati con CPUID.
+        unsafe {
+            asm!("mov cr0, {}", in(reg) SIMD[0], options(nostack));
+            asm!("mov cr4, {}", in(reg) SIMD[1], options(nostack));
+            if SIMD[1] & 1 << 18 != 0 {
+                asm!("xsetbv", in("ecx") 0u32, in("eax") SIMD[2] as u32, in("edx") (SIMD[2] >> 32) as u32, options(nostack));
+            }
+        }
+        0
+    }
+    // SAFETY: registri del core 0, scritti prima di mandare il lavoro agli altri.
+    unsafe {
+        asm!("mov {}, cr0", out(reg) SIMD[0], options(nomem, nostack));
+        asm!("mov {}, cr4", out(reg) SIMD[1], options(nomem, nostack));
+        if SIMD[1] & 1 << 18 != 0 {
+            let (lo, hi): (u32, u32);
+            asm!("xgetbv", in("ecx") 0u32, out("eax") lo, out("edx") hi, options(nomem, nostack));
+            SIMD[2] = (hi as u64) << 32 | lo as u64;
+        }
+    }
+    // I core con un lavoro fisso (rete, `nic::start_core`) non usano SIMD: si saltano.
+    let mask = (1..cores.min(32)).filter(|&c| !POOL.busy(c as usize)).fold(0u32, |m, c| m | 1 << c);
+    run(mask, copy, 0);
+}
+
+static mut SIMD: [u64; 3] = [0; 3];

@@ -172,8 +172,8 @@ impl UsbNet {
         }
         if e.kind() == EVT_TRANSFER && e.slot() == self.slot && self.slot != 0 {
             if e.ep() == self.dci_in {
-                let idx = (e.param as usize - self.at(RX_RING)) / 16;
-                let len = BUF - (e.status & 0xFF_FFFF) as usize;
+                let idx = (e.param as usize).wrapping_sub(self.at(RX_RING)) / 16;
+                let len = BUF.saturating_sub((e.status & 0xFF_FFFF) as usize);
                 if e.code() == 1 || e.code() == 13 {
                     self.ready.push_back((idx % N_RX, len));
                 } else {
@@ -391,10 +391,8 @@ impl UsbNet {
                 continue;
             }
             let total = u16::from_le_bytes([self.ctrl_buf(4)[2], self.ctrl_buf(4)[3]]).min(1024);
-            if self.control(0x80, 6, 0x0200 | c as u16, 0, total).is_none() {
-                continue;
-            }
-            if let Some(f) = Ecm::parse(self.ctrl_buf(total as usize)) {
+            let Some(n) = self.control(0x80, 6, 0x0200 | c as u16, 0, total) else { continue };
+            if let Some(f) = Ecm::parse(self.ctrl_buf(n.min(total as usize))) {
                 return self.configure(f);
             }
         }
@@ -515,6 +513,10 @@ struct Ecm {
 
 impl Ecm {
     fn parse(d: &[u8]) -> Option<Ecm> {
+        // Descrittore dal dispositivo: lunghezze e campi non fidati.
+        if d.len() < 9 {
+            return None;
+        }
         let mut f = Ecm { config: d[5], ..Default::default() };
         let (mut is_comm, mut is_data, mut ecm) = (false, false, false);
         let mut i = 0;
@@ -541,7 +543,7 @@ impl Ecm {
                     }
                 }
                 0x24 if is_comm && len >= 4 && x[2] == 0x0F => f.mac_index = x[3],
-                5 if is_data && len >= 7 && x[3] & 3 == 2 => {
+                5 if is_data && len >= 7 && x[3] & 3 == 2 && x[2] & 0xF != 0 && u16::from_le_bytes([x[4], x[5]]) & 0x7FF != 0 => {
                     let mps = u16::from_le_bytes([x[4], x[5]]) & 0x7FF;
                     if x[2] & 0x80 != 0 {
                         f.ep_in = x[2];

@@ -155,7 +155,7 @@ fn monolite_risponde_sul_canale() {
     let n = Msg::Fault { ep: 2, reason: 1, restarts: 0 }.encode(&mut b);
     bus.send(2, 0, &b[..n]).unwrap();
     while let Some(m) = bus.recv(0) {
-        if let Some(reply) = l.handle(Msg::decode(m.payload()).unwrap()) {
+        if let Some(reply) = l.handle(m.from, Msg::decode(m.payload()).unwrap()) {
             let n = reply.encode(&mut b);
             bus.send(0, m.from, &b[..n]).unwrap();
         }
@@ -170,4 +170,15 @@ fn prova_di_avvio() {
     assert!(haiku_mk::ledger::selftest(TOTAL));
     // Macchina piccola (1 thread, poca RAM, niente VRAM) come QEMU.
     assert!(haiku_mk::ledger::selftest(res(1, 100, 128 * 1024, 0)));
+}
+
+#[test]
+fn no_app_touches_another_quota() {
+    let mut l = ledger();
+    l.admit(1, res(1, 0, 4_000, 0)).unwrap();
+    l.admit(2, res(1, 0, 4_000, 0)).unwrap();
+    let r = l.handle(2, Msg::Request { req: 9, app: 1, want: res(4, 0, 200_000, 0) });
+    assert!(matches!(r, Some(Msg::Deny { req: 9, app: 1, .. })));
+    assert_eq!(l.handle(2, Msg::Release { app: 1 }), None);
+    assert_eq!(l.held(1), Some(res(1, 0, 4_000, 0)));
 }
