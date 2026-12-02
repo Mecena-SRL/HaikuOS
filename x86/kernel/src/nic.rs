@@ -2,6 +2,7 @@
 //! interfaccia predefinita per il traffico in uscita. Base per multi-rete e router.
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 
 use haiku_net::{Link, MTU as FRAME_MAX};
 use haiku_router::eth::{Arp, ARP_LEN};
@@ -169,6 +170,12 @@ pub fn init() -> usize {
     up
 }
 
+/// Da qui la rete gira anche dall'interrupt del timer. Dopo l'avvio di hotspot e prove, che
+/// toccano lo stato di rete senza guardie.
+pub fn start_background() {
+    BACKGROUND.store(!ifaces().is_empty(), Ordering::Relaxed);
+}
+
 /// Una scheda è sana se il suo gateway ha risposto all'ARP negli ultimi 7 s (sonda ogni 2 s).
 const PROBE_MS: i64 = 2000;
 const HEALTHY_MS: i64 = 7000;
@@ -189,7 +196,54 @@ pub fn uplink() -> Option<usize> {
 
 /// Esegue `f` sulla scheda `n`.
 pub fn with<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
+    let _g = Busy::enter();
     ifaces().get_mut(n).map(f)
+}
+
+/// Codice di rete in corso nel ciclo principale (profondità): l'interrupt non deve entrare.
+static DEPTH: AtomicU32 = AtomicU32::new(0);
+/// Ultimo giro completo delle interfacce (ms), da qualunque parte.
+static LAST_POLL: AtomicI64 = AtomicI64::new(i64::MIN / 2);
+/// Giro dall'interrupt attivo (dopo `init`).
+static BACKGROUND: AtomicBool = AtomicBool::new(false);
+/// Giri fatti dall'interrupt: diagnostica.
+static BG_POLLS: AtomicU32 = AtomicU32::new(0);
+
+struct Busy;
+
+impl Busy {
+    fn enter() -> Busy {
+        DEPTH.fetch_add(1, Ordering::Relaxed);
+        Busy
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        DEPTH.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Senza giri del ciclo principale per più di questo, la rete gira dall'interrupt del timer.
+const STALL_MS: i64 = 10;
+
+/// Dal gestore del timer (1 kHz, interrupt disabilitati). Fa girare la rete se il ciclo principale
+/// è fermo (fotogramma lungo, app che calcola) e se nessuno sta usando heap, console o rete:
+/// così DHCP, hotspot, NAT e connessioni non dipendono dalla scrivania.
+pub fn background_tick() {
+    if !BACKGROUND.load(Ordering::Relaxed) || DEPTH.load(Ordering::Relaxed) != 0 || crate::mem::heap_busy() || crate::console::busy() {
+        return;
+    }
+    if now_ms() - LAST_POLL.load(Ordering::Relaxed) < STALL_MS {
+        return;
+    }
+    BG_POLLS.fetch_add(1, Ordering::Relaxed);
+    poll_all();
+}
+
+/// Giri fatti dall'interrupt dall'avvio.
+pub fn background_polls() -> u32 {
+    BG_POLLS.load(Ordering::Relaxed)
 }
 
 /// Esegue `f` sulla rete in uscita.
@@ -200,7 +254,9 @@ pub fn with_default<R>(f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
 /// Fa girare tutte le interfacce (timer TCP, rinnovo DHCP, inoltro dell'hotspot, sonde ARP).
 /// Da chiamare nel ciclo principale.
 pub fn poll_all() {
+    let _g = Busy::enter();
     let now = now_ms();
+    LAST_POLL.store(now, Ordering::Relaxed);
     for i in ifaces().iter_mut() {
         i.link.poll(now);
         probe(i, now);

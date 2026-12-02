@@ -70,7 +70,21 @@ unsafe fn newline() {
     }
 }
 
+/// Scritture in corso sulla console: la rete in sottofondo non scrive a metà di un'altra riga.
+static PUTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+pub fn busy() -> bool {
+    PUTS.load(core::sync::atomic::Ordering::Relaxed) != 0
+}
+
 pub fn puts(s: &str) {
+    use core::sync::atomic::Ordering::Relaxed;
+    PUTS.fetch_add(1, Relaxed);
+    puts_raw(s);
+    PUTS.fetch_sub(1, Relaxed);
+}
+
+fn puts_raw(s: &str) {
     for b in s.bytes() {
         if b == b'\n' {
             serial_byte(b'\r');

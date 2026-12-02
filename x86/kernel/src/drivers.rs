@@ -162,9 +162,7 @@ pub fn boot() -> Boot {
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
     let up = crate::nic::init();
     if up > 0 && cfg!(feature = "hotspot") {
-        if crate::hotspot::start() && cfg!(feature = "hotspot-test") {
-            crate::hotspot::serve(120_000);
-        }
+        crate::hotspot::start();
     }
     if up > 0 && cfg!(feature = "uplink-test") {
         crate::nic::uplink_test();
@@ -191,6 +189,7 @@ pub fn boot() -> Boot {
             crate::netio::update_test("http://10.0.2.2:8080");
         }
     }
+    crate::nic::start_background();
     puts("[ok] microkernel: ");
     put_dec(ready);
     puts(" attivi su ");

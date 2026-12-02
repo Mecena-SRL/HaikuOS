@@ -80,15 +80,6 @@ pub fn start() -> bool {
     true
 }
 
-/// Fa solo da router per `ms` millisecondi (prove). Nel sistema vero l'inoltro gira nel ciclo
-/// principale; con la scrivania lenta (QEMU senza accelerazione) un compito di rete dedicato è da fare.
-pub fn serve(ms: u64) {
-    let end = now_ms() + ms;
-    while now_ms() < end {
-        nic::poll_all();
-    }
-}
-
 /// Esamina un frame ricevuto dalla scheda `idx`. `true` se l'hotspot lo prende (non va a smoltcp).
 pub fn filter(idx: usize, f: &mut [u8]) -> bool {
     let Some(h) = state() else { return false };
