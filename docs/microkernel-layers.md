@@ -42,7 +42,11 @@ Regole di flusso:
 | Pezzo | Dove | Stato |
 |---|---|---|
 | Contratto per risorsa: manifest, stato, coda fissa, `plan`/`activate` | `mk/src/lib.rs` | fatto, testato |
-| Canale fisso con regole, stop, coda per endpoint | `mk/src/bus.rs` | **nuovo in questa PR**, 7 test host |
+| Canale fisso con regole, stop, coda per endpoint | `mk/src/bus.rs` | 7 test host |
+| GPU simulata dietro il canale | `mk/tests/bus_gpu.rs` | 3 test host |
+| Coda SPSC in memoria condivisa + campanello (`Link` = `down` + `up`) | `mk/src/ring.rs` | 2 test host (uno a due thread) |
+| Guasti: watchdog, riavvio con limite, poi stop; messaggio `[0xFF, ep, motivo, riavvii]` | `mk/src/supervisor.rs` | 2 test host |
+| Prova del canale all'avvio (code, guasti, watchdog, isolamento) | `mk/src/selftest.rs` | verde in QEMU x86-64 e ARM64 |
 | Monolite simulato: registro, quote, allowlist messaggi | `sim/src/lib.rs` (`Monolith`) | fatto, testato in simulatore |
 | Coordinatore GPU (fusion): messaggi `ToDevice`/`FromDevice`, fence, furto di lavoro | `fusion/` | fatto, simulato (3 GPU + 1 CPU finte) |
 | GPU: lingua dei programmi, interprete CPU, backend TGSI per virtio-gpu | `hgpu/`, `docs/gpu-api.md`, `docs/virtio-gpu.md` | interprete e TGSI fatti; GPU native da fare |
@@ -51,10 +55,10 @@ Regole di flusso:
 
 ## 4. Cosa manca
 
-- **Canale reale nel kernel.** `bus.rs` è host. Nel kernel mancano: mappatura della coda in memoria, notifica (interrupt o polling), errore se un driver muore. **da verificare** su x86-64 e ARM64.
+- **Canale nel kernel: fatto a metà.** Code, campanello e guasti girano nei due kernel (QEMU). Mancano: la mappatura della coda in due spazi di indirizzi (serve ring 3) e la notifica con interrupt (oggi polling). **da verificare** il costo di IPI/SGI.
 - **Driver GPU e rete come microkernel separati.** Oggi la rete gira nel kernel e la GPU ha il coordinatore solo in simulazione. Il passo è spostarli dietro il contratto `mk` e il canale.
 - **Isolamento.** Le app girano ancora in ring 0 (secondo il lavoro in corso su APIC/hlt #461 e W^X #459). Il passo successivo è ring 3 con memoria separata. Senza questo, il layer di app è solo convenzione.
-- **Layer di app.** Non esiste. Va definito il set minimo di messaggi (apri file, disegna, rete, audio) con dimensione fissa.
+- **Layer di app.** Prototipo per le quote e i permessi: [app-sandbox.md](app-sandbox.md), `mk/src/sandbox.rs`. Mancano i messaggi per file, disegno, rete, audio.
 - **Background e clock basso.** Da definire. Ipotesi: la CPU va a frequenza minima quando tutti i processi sono fermi (`hlt` già usato); i task in background hanno quota di tempo bassa dal monolite (`sched/`, `quota/`). **da verificare** il guadagno di energia su hardware vero.
 - **DNS e rete per le app.** Il DNS del router ha cache e IPv6 ancora da fare (`docs/rete-architettura.md`). Il layer di rete per le app va dopo.
 
@@ -69,10 +73,10 @@ Regole di flusso:
 
 ## 6. Prossimi passi
 
-1. Collegare un driver GPU simulato al monolite con il canale (`sim/`), usando `ToDevice`/`FromDevice` di `fusion/` come payload.
+1. ~~Collegare un driver GPU simulato al monolite con il canale.~~ Fatto in `mk/tests/bus_gpu.rs` (3 test host): richieste monolite→GPU, risultati GPU→monolite, GPU fermo, rete senza regola verso la GPU. Il payload è 12 byte (id + op), non ancora `ToDevice`/`FromDevice` di `fusion/`.
 2. Spostare la rete dietro un driver separato (scheda → canale → stack), senza cambiare `smoltcp`.
 3. Ring 3 e memoria separata per una app di prova (dipende dal lavoro su APIC/W^X).
-4. Definire il layer di app con il set minimo di messaggi.
+4. ~~Definire il layer di app con il set minimo di messaggi.~~ Quote e permessi fatti in `mk/src/sandbox.rs` (10 test host); file, disegno, rete e audio da aggiungere.
 
 ## 7. Da verificare
 

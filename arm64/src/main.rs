@@ -339,6 +339,7 @@ pub extern "C" fn kmain() -> ! {
         unsafe { asm!("wfi") }
     }
     puts("[ok] timer con interrupt: 3 tick da 100 ms\n");
+    puts(if haiku_mk::selftest::run().ok() { "[ok] canale mk: code condivise, guasti, watchdog\n" } else { "[ERRORE] canale mk\n" });
     let schermo = fb::init();
     if schermo {
         fb::fill(0x0020_2020);

@@ -434,6 +434,10 @@ name = "haiku-appeditor"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-caps"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-editor"
 version = "0.1.0"
 
@@ -462,6 +466,9 @@ version = "0.1.0"
 [[package]]
 name = "haiku-mk"
 version = "0.1.0"
+dependencies = [
+ "haiku-caps",
+]
 
 [[package]]
 name = "haiku-setup"

@@ -6,7 +6,19 @@ version = 4
 name = "haiku-arm64"
 version = "0.1.0"
 dependencies = [
+ "haiku-mk",
  "haiku-profile",
+]
+
+[[package]]
+name = "haiku-caps"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-mk"
+version = "0.1.0"
+dependencies = [
+ "haiku-caps",
 ]
 
 [[package]]
