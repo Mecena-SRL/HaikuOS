@@ -23,7 +23,8 @@ static mut APAGES: [[Page; PAGES]; MAX_APPS] = [const { [const { Page::ZERO }; P
 static mut CR3S: [u64; MAX_APPS] = [0; MAX_APPS];
 const KSTACK: usize = 16 * 1024;
 /// Stack del kernel di un thread di app, allineato alla sua dimensione: dalla RSP si trova la cima.
-/// In cima: `[top-8]` RSP salvato da `user_enter`, `[top-16]` app. Sotto, le trappole dal ring 3.
+/// In cima: `[top-8]` RSP salvato da `user_enter`, `[top-16]` app, `[top-24]` thread. Sotto, le
+/// trappole dal ring 3.
 #[repr(C, align(16384))]
 struct KStack([u8; KSTACK]);
 static mut KSTACKS: [[KStack; MAX_THREADS]; MAX_APPS] = [const { [const { KStack([0; KSTACK]) }; MAX_THREADS] }; MAX_APPS];
@@ -48,18 +49,43 @@ fn space(app: u8) -> Space<'static> {
 }
 
 global_asm!(
-    // user_enter(rip, rsp, arg, ktop) -> esito. Salva i registri del kernel in fondo allo stack
-    // del chiamante, l'RSP in [ktop-8], e salta in ring 3 con rdi = arg.
+    // user_enter(rip, rsp, arg, ktop, rflags) -> esito. Salva i registri del kernel in fondo allo
+    // stack del chiamante, l'RSP in [ktop-8], e salta in ring 3 con rdi = arg.
     ".global user_enter",
     "user_enter:",
     "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
     // RFLAGS del kernel (IF): l'uscita passa da un interrupt, che spegne IF.
     "pushfq", "sub rsp, 8",
     "mov [rcx - 8], rsp",
-    "push {uds}", "push rsi", "push 0x2", "push {ucs}", "push rdi",
+    "push {uds}", "push rsi", "push r8", "push {ucs}", "push rdi",
     "mov rdi, rdx",
     "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx", "xor esi, esi", "xor ebp, ebp",
     "xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d", "xor r12d, r12d", "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d",
+    "iretq",
+    // user_resume(ctx, ktop) -> esito. Come user_enter, ma riprende un thread interrotto: copia i
+    // 20 registri salvati (`UFrame`) sotto [ktop-32] e torna in ring 3 con `iretq`.
+    ".global user_resume",
+    "user_resume:",
+    "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+    "pushfq", "sub rsp, 8",
+    "mov [rsi - 8], rsp",
+    "lea rsp, [rsi - 32 - 160]",
+    "mov rax, rdi", "mov rdi, rsp", "mov rsi, rax", "mov ecx, 20", "cld", "rep movsq",
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
+    "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
+    "iretq",
+    // Dal timer APIC con un'app interrotta (rax già sulla pila): salva i registri come `UFrame`,
+    // Rust decide se riprendere (ritorna) o fermare il thread per il suo turno (`user_leave`).
+    ".global user_preempt",
+    "user_preempt:",
+    "pop rax",
+    "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
+    "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+    "mov rdi, rsp",
+    "cld",
+    "call user_timer",
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
+    "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "iretq",
     // user_leave(esito): dallo stack del kernel del thread risale a [cima-8] e torna da `user_enter`.
     ".global user_leave",
@@ -147,6 +173,12 @@ global_asm!(
     "mov eax, 1", "int 0x80",
     "ud2",
     "app_par_end:",
+    // App che non finisce mai: conta all'infinito nei dati. Senza prelazione bloccherebbe il core.
+    ".global app_spin", ".global app_spin_end",
+    "app_spin:",
+    "movabs rbx, 0x8000001000",
+    "3: inc qword ptr [rbx]", "jmp 3b",
+    "app_spin_end:",
     ".text",
 );
 
@@ -154,7 +186,8 @@ global_asm!(
 const WORKER: u64 = 0x200;
 
 extern "C" {
-    fn user_enter(rip: u64, rsp: u64, arg: u64, ktop: u64) -> u64;
+    fn user_enter(rip: u64, rsp: u64, arg: u64, ktop: u64, rflags: u64) -> u64;
+    fn user_resume(ctx: *const UFrame, ktop: u64) -> u64;
     fn user_leave(code: u64) -> !;
     fn user_int80();
     static app_good: u8;
@@ -167,6 +200,58 @@ extern "C" {
     static app_badptr_end: u8;
     static app_par: u8;
     static app_par_end: u8;
+    static app_spin: u8;
+    static app_spin_end: u8;
+}
+
+/// Registri di un thread interrotto dal timer, nell'ordine di `user_preempt`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UFrame {
+    gpr: [u64; 15],
+    rip: u64,
+    cs: u64,
+    rflags: u64,
+    rsp: u64,
+    ss: u64,
+}
+
+/// Thread fermati a metà dal timer: da riprendere con `user_resume`.
+static mut CTX: [[Option<UFrame>; MAX_THREADS]; MAX_APPS] = [[None; MAX_THREADS]; MAX_APPS];
+/// Esito di `run_slice`: il thread ha finito il suo turno e va ripreso.
+pub const PREEMPTED: u64 = u64::MAX - 1;
+/// Tick del timer (1 ms) per turno.
+const SLICE_TICKS: u32 = 5;
+static mut SLICE_LEFT: u32 = 0;
+/// Prelazioni fatte (per la prova).
+static mut PREEMPTIONS: u32 = 0;
+
+/// Timer con un thread in ring 3. Core 0: timer APIC del sistema, turni da `SLICE_TICKS`.
+/// Core secondari: timer di prelazione (`smp::slice_timer`), il thread si ferma solo quando il
+/// monolite rivuole il core (`smp::preempt`): il core resta dedicato all'app finché serve.
+#[no_mangle]
+extern "C" fn user_timer(f: *const UFrame) {
+    extern "C" {
+        fn apic_tick_rust();
+    }
+    let c = idt::cpu();
+    // SAFETY: interrupt spenti nel gestore; SLICE_LEFT è solo del core 0.
+    unsafe {
+        if c == 0 {
+            apic_tick_rust(); // lavoro periodico del kernel, come nel gestore normale
+            if *addr_of!(SLICE_LEFT) > 1 {
+                *addr_of_mut!(SLICE_LEFT) -= 1;
+                return;
+            }
+        } else if !crate::smp::PREEMPT[c].swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let top = ktop_here();
+        let (a, t) = (*((top - 16) as *const u64) as usize, *((top - 24) as *const u64) as usize);
+        (*addr_of_mut!(CTX))[a][t] = Some(*f);
+        *addr_of_mut!(PREEMPTIONS) += 1;
+        user_leave(PREEMPTED)
+    }
 }
 
 /// Cima dello stack del kernel del thread in corso (stack allineati a `KSTACK`).
@@ -225,13 +310,119 @@ pub fn run_thread(app: u8, t: usize, rip: u64) -> u64 {
     unsafe {
         let top = addr_of!((*addr_of!(KSTACKS))[a][t]) as u64 + KSTACK as u64;
         *((top - 16) as *mut u64) = app as u64;
-        idt::set_rsp0(top - 16);
+        *((top - 24) as *mut u64) = t as u64;
+        idt::set_rsp0(top - 32);
         let sp = Space { base: USER_BASE, pages: &mut (*addr_of_mut!(APAGES))[a] }.stack_top(t);
         asm!("mov cr3, {}", in(reg) (*addr_of!(CR3S))[a], options(nostack));
-        let r = user_enter(rip, sp, t as u64, top);
+        let r = user_enter(rip, sp, t as u64, top, 0x2);
         asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
         r
     }
+}
+
+/// Un turno del thread `t` dell'app `app`, con il timer attivo: parte da `rip` o riprende da dove
+/// il timer l'aveva fermato, anche se allora girava su un altro core. Sul core 0 il turno dura
+/// `SLICE_TICKS`; sui core secondari finché il monolite non chiede il core (`smp::preempt`).
+/// Esito: `EXITED`, guasto (`1 + vettore`) o `PREEMPTED`.
+pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
+    let (a, t) = (app as usize, t.min(MAX_THREADS - 1));
+    let ap = idt::cpu() != 0;
+    if ap {
+        crate::smp::PREEMPT[idt::cpu()].store(false, Ordering::SeqCst);
+        crate::smp::slice_timer(true);
+    }
+    // SAFETY: thread non in esecuzione altrove; stack e tabelle dell'app.
+    let r = unsafe {
+        let top = addr_of!((*addr_of!(KSTACKS))[a][t]) as u64 + KSTACK as u64;
+        *((top - 16) as *mut u64) = app as u64;
+        *((top - 24) as *mut u64) = t as u64;
+        idt::set_rsp0(top - 32);
+        *addr_of_mut!(SLICE_LEFT) = SLICE_TICKS;
+        asm!("mov cr3, {}", in(reg) (*addr_of!(CR3S))[a], options(nostack));
+        let r = match (*addr_of_mut!(CTX))[a][t].take() {
+            Some(ctx) => user_resume(&ctx, top),
+            None => {
+                let sp = Space { base: USER_BASE, pages: &mut (*addr_of_mut!(APAGES))[a] }.stack_top(t);
+                user_enter(rip, sp, t as u64, top, 0x202) // IF: il timer può interrompere
+            }
+        };
+        asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
+        r
+    };
+    if ap {
+        crate::smp::slice_timer(false);
+    }
+    r
+}
+
+/// Ferma l'app: thread interrotti dimenticati, quote restituite.
+fn kill(app: u8) {
+    // SAFETY: l'app non gira.
+    unsafe { (*addr_of_mut!(CTX))[app as usize] = [None; MAX_THREADS] };
+    with_mono(|m| m.fault(app));
+}
+
+/// Prelazione: due app che non finiscono mai, a turni sul core 0. Senza timer la prima
+/// bloccherebbe il core per sempre. Dopo `apic::init`. Restituisce i turni fatti, se tornano.
+pub fn preempt_selftest() -> Option<u32> {
+    const A: u8 = 1;
+    const B: u8 = 3;
+    const ROUNDS: u32 = 10;
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_spin, &app_spin_end) };
+    if !load(A, &TEST_APP, code) || !load(B, &TEST_APP, code) {
+        return None;
+    }
+    // SAFETY: lettura del contatore.
+    let before = unsafe { *addr_of!(PREEMPTIONS) };
+    let mut ok = true;
+    for _ in 0..ROUNDS {
+        for app in [A, B] {
+            ok &= run_slice(app, 0, USER_BASE) == PREEMPTED;
+        }
+    }
+    let count = |app| userland::data_u64(&mut space(app), 0);
+    ok &= count(A) > 0 && count(B) > 0;
+    kill(A);
+    kill(B);
+    // SAFETY: come sopra.
+    let turns = unsafe { *addr_of!(PREEMPTIONS) } - before;
+    (ok && turns == 2 * ROUNDS && with_mono(|m| m.idle())).then_some(turns)
+}
+
+fn slice_job(_: usize) -> usize {
+    run_slice(1, 0, USER_BASE) as usize
+}
+
+/// Prelazione tra core: un'app infinita gira sul core `a` finché il monolite non rivuole il core,
+/// poi riprende sul core `b` da dove era. Restituisce i passi fatti su `a` e su `b`, se tornano.
+pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
+    use crate::smp::{preempt, wake, POOL};
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_spin, &app_spin_end) };
+    if !load(1, &TEST_APP, code) {
+        return None;
+    }
+    let count = || userland::data_u64(&mut space(1), 0);
+    let mut ok = true;
+    let mut steps = [0u64; 2];
+    for (i, c) in [a, b].into_iter().enumerate() {
+        while !POOL.submit(c, slice_job, 0) {}
+        wake();
+        let t0 = crate::timer::now_us();
+        while crate::timer::now_us() < t0 + 2_000 {}
+        preempt(c);
+        let r = loop {
+            if let Some(v) = POOL.take(c) {
+                break v as u64;
+            }
+            core::hint::spin_loop();
+        };
+        ok &= r == PREEMPTED;
+        steps[i] = count();
+    }
+    kill(1);
+    (ok && steps[0] > 0 && steps[1] > steps[0] && with_mono(|m| m.idle())).then_some((steps[0], steps[1] - steps[0]))
 }
 
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.

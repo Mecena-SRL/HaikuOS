@@ -1,5 +1,5 @@
 //! Rete del kernel: client HTTP e HTTPS (`tlsio`) sopra i socket TCP di `haiku-net` (smoltcp),
-//! nomi risolti con il DNS, download degli aggiornamenti (crate `haiku-updfetch`).
+//! nomi risolti con il DNS cifrato (DNS su TLS) o, in ripiego, con quello della rete; download degli aggiornamenti (crate `haiku-updfetch`).
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -88,29 +88,169 @@ impl Connector for KConnector {
     }
 }
 
-/// Nomi già risolti: (nome, IPv4, scadenza in ms). smoltcp non espone il TTL: 5 minuti fissi.
+/// Nomi già risolti: (nome, IPv4, scadenza in ms). Con il DNS cifrato vale il TTL della
+/// risposta (tra 1 minuto e 1 ora); in chiaro smoltcp non lo espone: 5 minuti fissi.
 static mut DNS_CACHE: alloc::vec::Vec<(String, [u8; 4], i64)> = alloc::vec::Vec::new();
 const DNS_TTL_MS: i64 = 300_000;
 
-/// Da nome (o IPv4 letterale) a indirizzo: prima la cache, poi il DNS della rete in uscita.
+/// Server DNS cifrati: IPv4 e nome atteso nel certificato. Quad9 (fondazione svizzera, niente log
+/// degli indirizzi) per primo, poi Cloudflare. In prova: il server sull'host.
+/// Escalation (scelta di Ivan): 1) DNS su TLS, porta 853 (RFC 7858); 2) se la rete la blocca,
+/// DNS su HTTPS, porta 443 (RFC 8484); 3) solo se anche questo fallisce, il DNS della rete in
+/// chiaro, con un avviso. Nessun mascheramento del traffico.
+#[cfg(not(feature = "dns-test"))]
+const DOT_SERVERS: &[([u8; 4], &str)] = &[([9, 9, 9, 9], "dns.quad9.net"), ([1, 1, 1, 1], "cloudflare-dns.com")];
+#[cfg(feature = "dns-test")]
+const DOT_SERVERS: &[([u8; 4], &str)] = &[([10, 0, 2, 2], "dns.haiku.test")];
+/// Falso: se nessun server cifrato risponde si ripiega sul DNS della rete, con un avviso.
+const DOT_STRICT: bool = false;
+
+/// Come è stato risolto un nome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DnsPath {
+    /// Letterale o già in cache.
+    Known,
+    Tls,
+    Https,
+    Plain,
+}
+const DOT_CONNECT_MS: i64 = 3000;
+static mut DOT_PORT: u16 = 39000;
+static mut PLAIN_WARNED: bool = false;
+
+/// Da nome (o IPv4 letterale) a indirizzo: prima la cache, poi il DNS cifrato, poi (se ammesso)
+/// il DNS della rete in uscita.
 pub fn resolve(host: &str) -> Option<[u8; 4]> {
+    resolve_info(host).map(|r| r.0)
+}
+
+/// Come `resolve`, più la strada seguita.
+pub fn resolve_info(host: &str) -> Option<([u8; 4], DnsPath)> {
     if let Some(ip) = parse_ip(host) {
-        return Some(ip);
+        return Some((ip, DnsPath::Known));
     }
     // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
     let cache = unsafe { &mut *core::ptr::addr_of_mut!(DNS_CACHE) };
     let now = clock();
     cache.retain(|e| e.2 > now);
     if let Some(e) = cache.iter().find(|e| e.0.eq_ignore_ascii_case(host)) {
-        return Some(e.1);
+        return Some((e.1, DnsPath::Known));
     }
-    let n = nic::uplink()?;
-    let ip = nic::with(n, |i| block::resolve(&mut i.link, host, &clock, 5000))?.ok()?;
+    let enc = DOT_SERVERS
+        .iter()
+        .find_map(|&(ip, name)| dot_query(ip, name, host).map(|r| (r, DnsPath::Tls)))
+        .or_else(|| DOT_SERVERS.iter().find_map(|&(ip, name)| doh_query(ip, name, host).map(|r| (r, DnsPath::Https))));
+    let (ip, ttl_ms, path) = match enc {
+        Some(((ip, ttl), path)) => (ip, (ttl.clamp(60, 3600) as i64) * 1000, path),
+        None if DOT_STRICT => return None,
+        None => {
+            // SAFETY: come sopra.
+            if !unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(PLAIN_WARNED), true) } {
+                puts("[avviso] dns: i server cifrati non rispondono su questa rete, nomi risolti in chiaro\n");
+            }
+            let n = nic::uplink()?;
+            (nic::with(n, |i| block::resolve(&mut i.link, host, &clock, 5000))?.ok()?, DNS_TTL_MS, DnsPath::Plain)
+        }
+    };
+    if path != DnsPath::Plain {
+        // SAFETY: come sopra. Torna a funzionare: un nuovo ripiego verrà segnalato di nuovo.
+        unsafe { *core::ptr::addr_of_mut!(PLAIN_WARNED) = false };
+    }
     if cache.len() >= 64 {
         cache.remove(0);
     }
-    cache.push((String::from(host), ip, now + DNS_TTL_MS));
-    Some(ip)
+    cache.push((String::from(host), ip, now + ttl_ms));
+    Some((ip, path))
+}
+
+/// Porta locale per le connessioni del DNS cifrato: 39000..39999.
+fn dns_port() -> u16 {
+    // SAFETY: un solo core, ciclo principale.
+    unsafe {
+        DOT_PORT = if DOT_PORT >= 39999 { 39000 } else { DOT_PORT + 1 };
+        DOT_PORT
+    }
+}
+
+/// TCP verso `ip:port` con attesa breve, poi TLS verificato per `name`.
+fn dns_tls(ip: [u8; 4], port: u16, name: &str) -> Option<Box<dyn Stream>> {
+    let local = dns_port();
+    let n = nic::uplink()?;
+    let h = nic::with(n, |i| -> Result<Handle, NetError> {
+        let h = i.link.tcp_connect(ip, port, local)?;
+        if let Err(e) = block::established(&mut i.link, h, &clock, DOT_CONNECT_MS) {
+            i.link.tcp_remove(h);
+            return Err(e);
+        }
+        Ok(h)
+    })?
+    .ok()?;
+    crate::tlsio::wrap(name, n, h).ok()
+}
+
+/// Connessioni del DNS su HTTPS: sempre verso il server scelto, mai altrove (niente redirect).
+struct DohConnector {
+    ip: [u8; 4],
+    name: &'static str,
+}
+
+impl Connector for DohConnector {
+    fn connect(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
+        if !tls || port != 443 || !host.eq_ignore_ascii_case(self.name) {
+            return Err(HttpError::Transport(String::from("dns su https: destinazione inattesa")));
+        }
+        dns_tls(self.ip, 443, self.name).ok_or_else(|| HttpError::Transport(String::from("dns su https non raggiungibile")))
+    }
+}
+
+/// Una domanda A con DNS su HTTPS (POST, `application/dns-message`, identificativo 0 come
+/// chiede RFC 8484). Intestazioni minime: niente User-Agent che riveli il sistema.
+fn doh_query(ip: [u8; 4], name: &'static str, host: &str) -> Option<([u8; 4], u32)> {
+    let mut q = [0u8; 512];
+    let len = haiku_net::dnsmsg::query(0, host, &mut q)?;
+    let url = web::url::Url::parse(&format!("https://{name}/dns-query")).ok()?;
+    let mut req = web::http::Request::get(url);
+    req.method = String::from("POST");
+    req.body = q[..len].to_vec();
+    req.headers.set("Content-Type", "application/dns-message");
+    req.headers.set("Accept", "application/dns-message");
+    req.headers.set("Accept-Encoding", "identity");
+    req.headers.set("User-Agent", "");
+    req.headers.set("Connection", "close");
+    let mut c = Client::new(DohConnector { ip, name });
+    c.max_redirects = 0;
+    let r = c.send(req).ok()?;
+    if r.status != 200 {
+        return None;
+    }
+    haiku_net::dnsmsg::answer_a(&r.body, 0)
+}
+
+/// Una domanda A al server DNS su TLS `ip` (certificato per `name`). `None` se non risponde,
+/// se il certificato non torna o se il nome non esiste.
+fn dot_query(ip: [u8; 4], name: &str, host: &str) -> Option<([u8; 4], u32)> {
+    let id = crate::rng::u64() as u16;
+    let mut q = [0u8; 514];
+    let len = haiku_net::dnsmsg::query(id, host, &mut q[2..])?;
+    q[..2].copy_from_slice(&(len as u16).to_be_bytes());
+    let mut s = dns_tls(ip, haiku_net::dnsmsg::DOT_PORT, name)?;
+    s.write_all(&q[..2 + len]).ok()?;
+    let mut l = [0u8; 2];
+    read_exact(&mut *s, &mut l)?;
+    let mut r = alloc::vec![0u8; u16::from_be_bytes(l) as usize];
+    read_exact(&mut *s, &mut r)?;
+    haiku_net::dnsmsg::answer_a(&r, id)
+}
+
+fn read_exact(s: &mut dyn Stream, mut buf: &mut [u8]) -> Option<()> {
+    while !buf.is_empty() {
+        let n = s.read(buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf = &mut buf[n..];
+    }
+    Some(())
 }
 
 fn parse_ip(s: &str) -> Option<[u8; 4]> {

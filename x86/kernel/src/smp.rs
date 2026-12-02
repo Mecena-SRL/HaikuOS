@@ -95,6 +95,17 @@ global_asm!(
 );
 
 global_asm!(
+    // Timer di prelazione dei core secondari: EOI; se ha interrotto un'app in ring 3 passa alla
+    // prelazione comune (user.rs `user_preempt`, che si aspetta rax già sulla pila).
+    ".global ap_slice_isr",
+    "ap_slice_isr:",
+    "push rax",
+    "mov rax, [rip + APIC_EOI_ADDR]",
+    "mov dword ptr [rax], 0",
+    "test byte ptr [rsp + 16], 3",
+    "jnz user_preempt",
+    "pop rax",
+    "iretq",
     // IPI di risveglio: solo EOI (APIC locale di questo core, stesso indirizzo MMIO).
     ".global ap_wake_isr",
     "ap_wake_isr:",
@@ -106,6 +117,7 @@ global_asm!(
 );
 
 extern "C" {
+    fn ap_slice_isr();
     fn ap_wake_isr();
     static ap_tramp_start: u8;
     static ap_tramp_end: u8;
@@ -207,6 +219,7 @@ pub fn start() -> u32 {
         return 1;
     }
     crate::idt::set_irq(WAKE_VEC, ap_wake_isr as usize as u64);
+    crate::idt::set_irq(PREEMPT_VEC, ap_slice_isr as usize as u64);
     // SAFETY: pagina 0x6000 libera e mappata identica; registri letti dal core di avvio.
     unsafe {
         let (src, end) = (&ap_tramp_start as *const u8, &ap_tramp_end as *const u8);

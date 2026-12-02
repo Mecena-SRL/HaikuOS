@@ -147,6 +147,26 @@ pub extern "C" fn kmain() -> ! {
         Some((false, ..)) => console::puts("[ERRORE] app in ring 3\n"),
         None => console::puts("[avviso] ring 3 non attivo (W^X spento)\n"),
     }
+    match user::preempt_selftest() {
+        Some(n) => {
+            console::puts("[ok] prelazione: 2 app infinite a turni sul core 0, ");
+            console::put_dec(n);
+            console::puts(" turni dal timer\n");
+        }
+        None => console::puts("[ERRORE] prelazione delle app\n"),
+    }
+    if cores >= 3 {
+        match user::migrate_selftest(1, 2) {
+            Some((a, b)) => {
+                console::puts("[ok] prelazione tra core: app fermata sul core 1 dopo ");
+                console::put_dec(a as u32);
+                console::puts(" passi, ripresa sul core 2 per altri ");
+                console::put_dec(b as u32);
+                console::puts("\n");
+            }
+            None => console::puts("[ERRORE] prelazione tra core\n"),
+        }
+    }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);

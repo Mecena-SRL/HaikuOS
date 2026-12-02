@@ -14,6 +14,8 @@ use smoltcp::wire::DnsQueryType;
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv4Cidr};
 
+pub mod dnsmsg;
+
 pub use smoltcp::iface::SocketHandle as Handle;
 pub use smoltcp::socket::dns::QueryHandle;
 pub use smoltcp::socket::tcp::State as TcpState;
