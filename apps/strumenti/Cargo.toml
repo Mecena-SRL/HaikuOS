@@ -8,5 +8,8 @@ description = "Schermate di posizione (GPS), radio FM/AM e bussola del telefono;
 [dependencies]
 haiku-gui = { path = "../../gui" }
 
+[dev-dependencies]
+haiku-net = { path = "../../net" }
+
 # Crate a sé, come apps/phone: non fa parte del workspace principale.
 [workspace]

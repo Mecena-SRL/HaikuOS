@@ -266,7 +266,14 @@ pub fn run(ops: &[Op], vram: &mut [u8]) -> bool {
                 // Sorgente letta prima di scrivere: a blocchi, se le zone si sovrappongono si
                 // procede nel verso che non rilegge byte già scritti.
                 let blend = |s: u8, d: u8| ((s as u32 * a + d as u32 * (255 - a) + 127) / 255) as u8;
-                if dst <= src {
+                if dst + len <= src || src + len <= dst {
+                    // Zone separate (il caso comune): senza controlli per byte, vettorizzabile.
+                    let (lo, hi) = vram.split_at_mut(dst.max(src));
+                    let (s, d) = if src < dst { (&lo[src..src + len], &mut hi[..len]) } else { (&hi[..len], &mut lo[dst..dst + len]) };
+                    for (d, &s) in d.iter_mut().zip(s) {
+                        *d = blend(s, *d);
+                    }
+                } else if dst <= src {
                     for k in 0..len {
                         vram[dst + k] = blend(vram[src + k], vram[dst + k]);
                     }

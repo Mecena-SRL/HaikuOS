@@ -38,7 +38,7 @@ extern "C" {
 /// Senza questo limite la mappa BIOS li dichiara "utilizzabili" e il primo `alloc_pages`
 /// potrebbe restituire la PML4 o il codice del kernel.
 fn first_free_page() -> usize {
-    let end = unsafe { core::ptr::addr_of!(__stack_top) as usize };
+    let end = core::ptr::addr_of!(__stack_top) as usize;
     end.max(0x10_0000).div_ceil(4096)
 }
 

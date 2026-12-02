@@ -477,15 +477,16 @@ fn minimal_base_apps_work() {
     assert_eq!(k.left(400_000), 0);
     // Contatti: ordine alfabetico, numero pulito, ricerca.
     let mut r = Contacts::new();
-    for (n, t) in [("zeno", "+39 333 x1"), ("Anna", "02 1234")] {
+    for (n, t) in [("zeno", "+39 333 x1"), ("Anna", "021234")] {
         r.fields[1].set(n);
         r.fields[2].set(t);
         assert!(r.add());
     }
-    assert_eq!(r.list[0], ("Anna".into(), "02 1234".into()));
-    assert_eq!(r.list[1].1, "+39 333 1");
+    let l = r.shown();
+    assert_eq!((l[0].name.as_str(), l[0].phones[0].as_str()), ("Anna", "021234"));
+    assert_eq!(l[1].phones[0], "+393331");
     r.fields[0].set("ze");
-    assert_eq!(r.shown(), vec![1]);
+    assert_eq!(r.shown().len(), 1);
     // Posta: senza @ non si mette in uscita.
     let mut m = Mail::new();
     assert_eq!(m.boxes[0].len(), 1);
@@ -500,8 +501,60 @@ fn minimal_base_apps_work() {
     // Tutte si aprono e si disegnano nella scrivania.
     let mut d = desk(1280, 800);
     let mut buf = vec![0u32; 1280 * 800];
-    for a in [AppKind::Calendar, AppKind::Clock, AppKind::Contacts, AppKind::Mail] {
+    for a in [AppKind::Calendar, AppKind::Clock, AppKind::Contacts, AppKind::Mail, AppKind::Tools, AppKind::Phone] {
         d.open(a, None);
         d.frame(&mut buf, 1280);
     }
+}
+
+#[test]
+fn partial_redraw_matches_full_redraw() {
+    // Spostare una finestra e i secondi dell'orologio ridisegnano solo una zona: il risultato
+    // deve essere identico a un ridisegno completo (fuori dal puntatore).
+    use haiku_desk::input::Event;
+    for (w, h, s) in [(1280, 800, 256), (2560, 1600, 512)] {
+        let mut d = Desk::new(w, h, s);
+        d.tick(1000);
+        d.open(AppKind::Files, None);
+        let a = d.open(AppKind::Terminal, None);
+        d.settle();
+        let mut out = vec![0u32; (w * h) as usize];
+        d.frame(&mut out, w as usize);
+        let f = d.frame_of(a).unwrap();
+        let (x, y) = (f.x + f.w / 2, f.y + 12);
+        d.pointer(x, y);
+        d.event(Event::Button { left: true, right: false, middle: false });
+        for k in 1..=4 {
+            d.pointer(x - 40 * k, y + 25 * k);
+            let r = d.frame(&mut out, w as usize);
+            assert!(k == 1 || r.w < w || r.h < h, "ridisegno parziale atteso al passo {k}: {r:?}");
+        }
+        let mut full = vec![0u32; (w * h) as usize];
+        d.draw_scene(&mut full, w as usize);
+        let (px, py) = ((x - 160) * s / 256, (y + 100) * s / 256);
+        let bad: Vec<(i32, i32)> = (0..h).flat_map(|yy| (0..w).map(move |xx| (xx, yy)))
+            .filter(|&(xx, yy)| (xx - px).abs() > 80 || (yy - py).abs() > 80)
+            .filter(|&(xx, yy)| out[(yy * w + xx) as usize] != full[(yy * w + xx) as usize])
+            .collect();
+        let bb = bad.iter().fold(Rect::new(0, 0, 0, 0), |r, &(x, y)| r.union(&Rect::new(x, y, 1, 1)));
+        assert!(bad.is_empty(), "{w}x{h}: {} pixel diversi dal ridisegno completo in {bb:?}", bad.len());
+    }
+}
+
+#[test]
+fn phone_and_tools_share_the_phone_logic() {
+    use haiku_desk::apps::{phone::PhoneApp, tools::Tools};
+    use haiku_phonecore::{phone::CallState, telephony::Event};
+    let mut a = PhoneApp::new();
+    for c in "+39123".chars() {
+        a.phone.press(c);
+    }
+    a.phone.call().unwrap();
+    a.phone.modem.push(Event::Sms { from: "+39123".into(), text: "ciao".into() });
+    a.phone.poll();
+    assert_eq!((a.phone.call.clone(), a.phone.unread()), (CallState::Dialing("+39123".into()), 1));
+    let mut t = Tools::new();
+    assert!(t.st.rete.imposta_apn(b"web"));
+    t.st.posizione(haiku_strumenti::Punto { lat_e7: 450_000_000, lon_e7: 90_000_000, ..Default::default() });
+    assert_eq!(t.st.traccia().len(), 1);
 }

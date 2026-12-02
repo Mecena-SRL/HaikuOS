@@ -7,6 +7,7 @@ description = "App telefono, messaggi e rubrica di HaikuOS per schermo piccolo (
 
 [dependencies]
 haiku-alloc-sim = { path = "../../sim" }
+haiku-phonecore = { path = "../phonecore" }
 haiku-gui = { path = "../../gui" }
 
 # Crate a sé, come apps/browser: non fa parte del workspace principale.

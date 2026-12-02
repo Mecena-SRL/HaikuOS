@@ -60,7 +60,7 @@ pub fn harden() -> Result<bool, &'static str> {
         return Err("immagine del kernel oltre 16 MB");
     }
     // CPUID 0x80000001, EDX bit 20: NX disponibile.
-    let has_nx = unsafe { core::arch::x86_64::__cpuid(0x8000_0001).edx } & (1 << 20) != 0;
+    let has_nx = core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20) != 0;
     let nx = if has_nx { NX } else { 0 };
     // SAFETY: un solo core, nessun altro usa queste tabelle prima del caricamento di CR3.
     unsafe {

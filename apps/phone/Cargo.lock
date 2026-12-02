@@ -63,6 +63,7 @@ dependencies = [
  "ascon-aead",
  "haiku-fusion",
  "haiku-mk",
+ "haiku-phonecore",
 ]
 
 [[package]]
@@ -107,7 +108,12 @@ version = "0.1.0"
 dependencies = [
  "haiku-alloc-sim",
  "haiku-gui",
+ "haiku-phonecore",
 ]
+
+[[package]]
+name = "haiku-phonecore"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-profile"

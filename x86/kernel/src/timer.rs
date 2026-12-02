@@ -43,12 +43,12 @@ fn wait_reload() -> bool {
 /// Frequenza del TSC dalla CPU (CPUID 0x15, poi 0x16), se la dichiara.
 fn cpuid_hz() -> Option<u64> {
     use core::arch::x86_64::__cpuid;
-    let max = unsafe { __cpuid(0) }.eax;
-    let l15 = if max >= 0x15 { unsafe { __cpuid(0x15) } } else { return None };
+    let max = __cpuid(0).eax;
+    let l15 = if max >= 0x15 { __cpuid(0x15) } else { return None };
     if l15.eax != 0 && l15.ebx != 0 && l15.ecx != 0 {
         return Some(l15.ecx as u64 * l15.ebx as u64 / l15.eax as u64);
     }
-    let mhz = if max >= 0x16 { unsafe { __cpuid(0x16) }.eax & 0xFFFF } else { 0 };
+    let mhz = if max >= 0x16 { __cpuid(0x16).eax & 0xFFFF } else { 0 };
     (mhz != 0).then_some(mhz as u64 * 1_000_000)
 }
 

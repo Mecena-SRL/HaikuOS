@@ -51,15 +51,15 @@ fn eco(arg: usize) -> usize {
 
 /// Nanosecondi per andata e ritorno: (polling, IPI a ogni messaggio, adattivo). `None` con un solo core.
 pub fn bench(cores: u32) -> Option<(u64, u64, u64)> {
-    if cores < 2 {
-        return None;
-    }
-    // SAFETY: un solo `split`; la metà del driver va al core 1, l'altra resta qui.
+    // Primo core secondario libero: con 8 o più core il core 1 può avere già il lavoro fisso della
+    // rete (`nic::start_core`), e aspettarlo bloccherebbe l'avvio.
+    let c = (1..cores.min(32) as usize).find(|&c| !smp::POOL.busy(c))?;
+    // SAFETY: un solo `split`; la metà del driver va al core `c`, l'altra resta qui.
     let ((mut tx, mut rx), drv) = unsafe { (*core::ptr::addr_of_mut!(LINK)).split() };
     unsafe { DRV = Some(drv) };
     let mut run = |spin: usize| {
         SPIN.store(spin, SeqCst);
-        while !smp::POOL.submit(1, eco, N) {}
+        while !smp::POOL.submit(c, eco, N) {}
         smp::wake();
         let t0 = timer::now_us();
         for i in 0..N {
@@ -75,7 +75,7 @@ pub fn bench(cores: u32) -> Option<(u64, u64, u64)> {
             }
         }
         let t = timer::now_us() - t0;
-        while smp::POOL.take(1).is_none() {}
+        while smp::POOL.take(c).is_none() {}
         t * 1000 / N as u64
     };
     Some((run(usize::MAX), run(0), run(ADAPT)))

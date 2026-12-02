@@ -54,7 +54,6 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 use haiku_gui::anim::{Budget, FRAME_US};
 use haiku_gui::settings::PREFS_LEN;
-use haiku_gui::render::Canvas;
 
 
 
@@ -196,7 +195,11 @@ pub extern "C" fn kmain() -> ! {
         "[ERRORE] app da file ELF\n"
     });
     if cores >= 3 {
-        match user::migrate_selftest(1, 2) {
+        // Due core del dominio pesante: quelli di sistema possono avere lavori fissi (rete).
+        let heavy = haiku_sched::governor::split(cores as usize).1.mask & !1;
+        let a = heavy.trailing_zeros() as usize;
+        let b = (heavy & !(1 << a)).trailing_zeros() as usize;
+        match user::migrate_selftest(a, b) {
             Some((a, b)) => {
                 console::puts("[ok] prelazione tra core: app fermata sul core 1 dopo ");
                 console::put_dec(a as u32);

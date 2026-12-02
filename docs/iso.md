@@ -10,7 +10,7 @@ Stato: avvio verificato in QEMU 8.2 con BIOS e con firmware UEFI (OVMF), seriale
 - Suite documenti: DOCUMENTI (DOC), sola lettura. Con ←/→ scegli tra quattro documenti inclusi (`office/tests/fixtures/`): `sample.docx`, `sample.pdf` (testo), `sample.pptx` (diapositive separate da `---`), `sample.xlsx` (come CSV). Scorrimento con ↑/↓.
 - Giochi: SCACCHI (gioco a due, cursore con le frecce, Invio per muovere). Regole da `gba/src/chess.rs`: niente arrocco né en passant, promozione automatica a donna.
 - Non incluso: modifica dei documenti, scrittura nei formati office, apertura di file scelti dall'utente (nella ISO non c'è un disco).
-- Kernel: circa 100 KB. Il disco di prova (`build.sh`) carica il kernel a blocchi da 32 KB, quindi il limite è 1 MB.
+- Kernel: circa 6,5 MB. Nella ISO GRUB lo carica come modulo e il loader (a 24 MB) lo copia a 1 MB: nessun limite pratico. Nel disco di prova (`build.sh`) il limite è circa 7 MB (`mkimage.py`, `FS_LBA`).
 
 ## Come si crea
 

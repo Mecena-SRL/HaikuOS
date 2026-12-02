@@ -70,3 +70,20 @@ Test: `cd apps/phone && cargo test` (8 test, tutti ok).
 1. Telefono reale: modello da decidere in seguito.
 2. Schermo reale: dimensioni e densità. Il profilo 480x800 è solo una stima.
 3. SMS in multi-parte oltre 160 caratteri: si supporta o si rifiuta? Scelta attuale: rifiuto.
+
+## 7. Vista scrivania
+
+Dati e logica sono in un solo posto, telefono e scrivania cambiano solo il disegno:
+
+| App | Logica condivisa | Telefono | Scrivania |
+|---|---|---|---|
+| Telefono, Messaggi, Rubrica | `apps/phonecore` (`no_std`: `Phone`, `Modem`, `Book`) | `apps/phone` | `desk/src/apps/phone.rs`, `contacts.rs` |
+| Posizione/mappa (traccia GPS), Radio, Bussola, Sensori (inclinazione), Rete (APN, IP, DNS) | `apps/strumenti` | schede in `rpi` | `desk/src/apps/tools.rs` |
+
+- `sim` riusa `phonecore` (`contacts`, `valid_address`). `AtModem` (in `apps/phone/src/at.rs`) collega `Sim7600` a `Modem`.
+- Rete: `Rete` tiene APN (stessa regola di `Sim7600::dati`), fase, IP e DNS; il kernel la riempie da `net::ppp` (`Phase::Open`, `local_ip`, `dns`). Il collegamento al kernel e' da fare.
+- Telefono: le schede Posizione (mappa a traccia) e Rete sono in `apps/strumenti` (barra a 4 schede, 480x800); Rete si aggiorna con `Rete::aggiorna` dallo stato di `net::ppp` (test sull'host con `Ppp` vero). Mancano il driver che avvia il PPP sul modem e la chiamata nel kernel (serve la scheda).
+- Giroscopio: `giro` (milligradi/s dall'IMU) mostrato nella scheda Bussola e nell'app Strumenti.
+- Mappa: solo traccia dei punti, senza tessere (nessuna cartografia offline).
+- Sensori: accelerometro e bussola coperti; anche il giroscopio.
+- Da fare: il telefono vero usa ancora `SimModem`; rubrica e SMS condivisi tra le finestre della scrivania (oggi ogni app ha la sua copia).
