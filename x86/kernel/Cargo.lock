@@ -530,7 +530,6 @@ dependencies = [
  "chess",
  "getrandom",
  "haiku-blk",
- "haiku-caps",
  "haiku-desk",
  "haiku-disks",
  "haiku-engine",

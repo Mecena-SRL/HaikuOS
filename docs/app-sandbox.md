@@ -60,9 +60,9 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Lo
 
 ## 6. Cosa manca
 
-- **Isolamento vero: fatto su x86-64 per un'app di prova** (`x86/kernel/src/user.rs`). L'app gira in ring 3 e vede solo le sue pagine: codice in sola lettura, dati non eseguibili. Il kernel non è mappato per lei. Parla col monolite solo con `int 0x80` (puntatore al messaggio da 12 byte e alla risposta; il kernel controlla e copia). Un guasto ferma solo l'app e le risorse tornano al sistema. Prova all'avvio con quattro app: chiede e riceve, legge il kernel (#PF), usa `cli` (#GP), passa un puntatore del kernel (rifiutato). Mancano: più app insieme (una tabella di pagine per app, `memiso`), prelazione col timer, caricamento da file ELF, ARM64 (EL0).
+- **Isolamento vero: fatto per un'app di prova su x86-64 (ring 3) e ARM64 (EL0).** Parte comune in `mk/src/userland.rs` (controllo puntatori, copia messaggi, sandbox, registro); per architettura solo pagine, ingresso/uscita e trappola (`x86/kernel/src/user.rs`, `arm64/src/user.rs`). L'app vede solo le sue pagine: codice in sola lettura, dati non eseguibili, kernel non accessibile. Unica porta verso il monolite: `int 0x80` / `svc #0` con puntatore al messaggio da 12 byte e alla risposta. Un guasto ferma solo l'app e le risorse tornano al sistema. Prova all'avvio con quattro app: chiede e riceve; legge il kernel (#PF / abort dati); usa un'istruzione privilegiata (#GP / istruzione non permessa); passa un puntatore del kernel (rifiutato). Mancano: più app insieme (una tabella di pagine per app), prelazione col timer, caricamento da file ELF.
 - **Applicazione nel kernel.** Lo scheduler (`sched/`) deve rispettare i thread concessi; la memoria deve fermarsi alla RAM concessa. **da verificare**.
 - **GPU %.** Serve un modo per dividere i core GPU per app (code o fette di tempo). **da verificare** su virtio-gpu e hardware vero.
 - **Riserva del 90%.** La decide il monolite (`ledger`), non la sandbox: la sandbox taglia solo a permessi e tetto.
 - **Chi chiede.** Oggi l'app chiede da sola. Ipotesi: il monolite misura il carico e propone. **da verificare**.
-- **Prova in QEMU.** Righe `[ok] sandbox app` (x86-64, ARM64) e `[ok] app in ring 3` (x86-64) in `test-qemu.sh`.
+- **Prova in QEMU.** Righe `[ok] sandbox app`, `[ok] app in ring 3` (x86-64) e `[ok] app in EL0` (ARM64) in `test-qemu.sh`.
