@@ -1,6 +1,6 @@
 # virtio-gpu: primo driver GPU di HaikuOS
 
-> Fase 2 di [graphics-acceleration.md](graphics-acceleration.md). Solo 2D, solo QEMU. I numeri sono misurati in QEMU senza KVM (TCG) su una macchina cloud: valgono come confronto, non come valori assoluti. Ciò che non è misurato è segnato **da verificare**.
+> Fase 2 di [graphics-acceleration.md](graphics-acceleration.md). Schermo in 2D, calcolo in 3D virgl, solo QEMU. I numeri sono misurati in QEMU senza KVM (TCG) su una macchina cloud: valgono come confronto, non come valori assoluti. Ciò che non è misurato è segnato **da verificare**.
 
 ## 1. Cosa c'è
 
@@ -9,10 +9,11 @@
 | Trasporto virtio 1.x | `virtio/src/lib.rs` | Capability PCI (common, notify, isr, device, MSI-X), negoziazione: solo `VERSION_1`. |
 | Virtqueue split | `virtio/src/queue.rs` | Coda a dimensione fissa, lista dei liberi tenuta dal driver (un dispositivo che sbaglia non la rompe). |
 | Comandi GPU 2D | `virtio/src/gpu.rs` | GET_DISPLAY_INFO, RESOURCE_CREATE_2D, ATTACH_BACKING, SET_SCANOUT, TRANSFER_TO_HOST_2D, RESOURCE_FLUSH, con fence. |
+| Comandi 3D virgl | `virtio/src/gpu.rs`, `virtio/src/virgl.rs` | Contesto, buffer 3D, SUBMIT_3D, lettura dall'host; shader di calcolo TGSI, costanti, buffer di shader, lancio. |
 | Driver | `x86/kernel/src/vgpu.rs` | Registri, memoria DMA, polling, microkernel `gpu-virtio`, backend fusion. |
-| Prova | `x86/scripts/test-virtio-gpu.sh` | Tre avvii in QEMU (sotto). |
+| Prova | `x86/scripts/test-virtio-gpu.sh` | Quattro avvii in QEMU (sotto). |
 
-Il crate `virtio/` è puro: `no_std`, niente heap, niente registri. 13 test sull'host con una memoria finta e un dispositivo finto (`cargo test` in `virtio/`).
+Il crate `virtio/` è puro: `no_std`, niente heap, niente registri. 17 test sull'host con una memoria finta e un dispositivo finto (`cargo test` in `virtio/`).
 
 ## 2. Come funziona
 
@@ -49,14 +50,25 @@ Il disegno del fotogramma resta lento in TCG (0,4–3 s: la CPU è emulata). Con
 
 Backend fusion (sonda vera con il timer): lancio di un comando 83–248 µs, copia verso l'host 1–2 GB/s; 65 536 unità da 64 byte riempite e copiate in 1,6–6,7 ms, somma corretta.
 
-## 4. Fusion: cosa si può dividere
+## 4. Calcolo sulla GPU (3D virgl) e fusion
 
-`vgpu::FusionDev` implementa `haiku_fusion::Backend`.
+Con `virtio-gpu-gl-pci` l'host offre la feature `VIRGL`. Il driver crea un contesto 3D, un buffer di shader da 64 KB e uno **shader di calcolo** in testo TGSI (`virtio/src/virgl.rs`, `SUM_TGSI`), compilato dall'host una volta all'avvio. La GPU calcola davvero: ogni filo fa K unità del lavoro di prova di fusion (splitmix64) e scrive una somma parziale. La CPU legge i parziali (TRANSFER_FROM_HOST_3D) e li somma.
 
-- **Probe:** misura vera. Lancio = un comando minimo con fence. Banda = trasferimento della risorsa di prova intera. Costo per unità = il lavoro vero (riempi e copia) con 8 byte per unità.
-- **Run:** la CPU riempie la memoria di appoggio con i valori delle unità, il dispositivo la copia sull'host con TRANSFER_TO_HOST_2D e fence. La somma di controllo la calcola la CPU sui valori che manda.
+TGSI in virgl non ha interi a 64 bit: prodotti e scorrimenti sono fatti a metà da 32 bit. Lo stesso algoritmo in Rust (`unit_mirror`) è provato sull'host contro quello a 64 bit.
 
-Limite onesto: **senza 3D virtio-gpu non calcola.** Sa solo spostare e mostrare pixel. Con il 2D si possono dividere solo lavori di **copia e riempimento** di risorse 2D (composizione di superfici, upload di immagini). Il calcolo resta alla CPU. La potenza è 0: in una VM non si misura (**da verificare** su hardware vero).
+`vgpu::FusionDev` (la GPU) e `vgpu::CpuDev` (la CPU) implementano `haiku_fusion::Backend`. La sonda misura con il timer: lancio = lavoro di un'unità, costo per unità = lavoro di riferimento.
+
+Misurato in QEMU (TCG; l'host fa girare la GPU con Mesa llvmpipe su 4 core), 4 194 304 unità, tre avvii con il TSC tarato a ~2,1 GHz:
+
+| Chi | Tempo | Unità alla GPU |
+|---|---|---|
+| Solo GPU | 3,3–3,6 ms | 100% |
+| Solo CPU | 5,1–5,5 ms | 0% |
+| GPU + CPU (fusion) | 2,8–3,8 ms | 54–67% |
+
+Somma sempre corretta. Fusion divide in base alle misure e di solito batte entrambi; una volta su tre è stata più lenta della GPU da sola (la sonda ha stimato male). In un avvio il TSC è stato tarato a 8,4 GHz sotto il carico di OpenGL: quei tempi sono scartati. **Da verificare** con una GPU vera: llvmpipe è una GPU emulata sulla CPU dell'host.
+
+Senza 3D (`virtio-gpu-pci`) la GPU non calcola: fusion le dà solo lavori di riempimento e copia di risorse 2D, la somma la fa la CPU.
 
 ## 5. Pari al driver ufficiale?
 
@@ -68,7 +80,8 @@ Per lo stesso dispositivo (virtio-gpu 2D) il confronto giusto è il driver `virt
 | Flush asincrono con fence | sì | sì |
 | Interrupt (MSI-X) | sì | no: polling (manca l'APIC) |
 | Più schermi, EDID, cursore hardware | sì | no |
-| 3D (virgl, venus), blob resources | sì | no (piano sotto) |
+| Calcolo 3D virgl (shader di calcolo) | sì | sì: uno shader, lavoro di prova |
+| Disegno 3D virgl, venus, blob resources | sì | no (piano sotto) |
 
 Per il 2D il percorso dei pixel è lo stesso. Il tempo di Linux sulla stessa macchina non è misurato: **da verificare**.
 
@@ -83,16 +96,14 @@ Per le GPU vere (Intel, AMD, NVIDIA) "pari al driver installato" vuol dire 3D, s
 - Niente MSI-X finché il kernel non ha APIC. Il polling consuma CPU solo se si ridisegna prima che l'host abbia finito.
 - Niente EDID, niente ridimensionamento a caldo, un solo schermo.
 
-## 7. 3D: solo piano (**da verificare**)
+## 7. Prossimi passi (**da verificare**)
 
-Nessun codice. In questo ambiente QEMU non può fare 3D (`virtio-gpu-gl-pci`: "opengl is not available", niente `/dev/dri`). Due strade:
+- **API nostra** in Rust, simile a Vulkan ma piccola: dispositivi, buffer, immagini, programmi, code con fence. Backend: CPU (sempre), virgl, poi GPU native. La lingua degli shader è una scelta di Ivan.
+- **Compositore sulla GPU:** riempimenti, copie e fusioni delle superfici con comandi virgl (CLEAR_TEXTURE, BLIT, RESOURCE_COPY_REGION) invece della CPU.
+- **venus (Vulkan):** QEMU 8.2 non lo offre; serve un QEMU più recente.
+- **APIC e MSI-X:** interrupt al posto del polling (tocca il lavoro SMP).
 
-| Strada | Cosa serve | Pro | Contro |
-|---|---|---|---|
-| virgl | Feature `VIRGL`, contesti 3D, comandi Gallium serializzati | Supportato da QEMU da anni | Serve un compilatore di shader TGSI lato guest: molto codice |
-| venus (Vulkan) | Feature `CONTEXT_INIT`, blob resources, protocollo Venus | API moderna, compute vero | Richiede host recente con virglrenderer e Vulkan; protocollo grande |
-
-Ordine proposto: prima APIC e MSI-X, poi blob resources (memoria condivisa), poi venus solo per compute, così fusion avrebbe un dispositivo che calcola davvero. Tutto **da verificare**: stato di venus in QEMU, dimensione del codice, licenze dei pezzi riusabili di Mesa.
+Per provare il 3D serve OpenGL nell'host: `Xvfb` più Mesa (`apt-get install xvfb libgl1-mesa-dri libegl-mesa0`) e QEMU con `-display gtk,gl=on -device virtio-gpu-gl-pci`. Con `-display sdl,gl=on` QEMU 8.2 si ferma (libepoxy senza contesto). `egl-headless` richiede `/dev/dri`, che qui non c'è.
 
 ## 8. Come provarlo
 
@@ -101,4 +112,4 @@ cd virtio && cargo test
 cd x86 && ./scripts/build.sh && ./scripts/test-virtio-gpu.sh
 ```
 
-Lo script fa tre avvii a 512 MB sulla scrivania vettoriale: VGA più virtio-gpu (driver attivo, misure, fusion, schermata dell'host), solo VGA (ripiego su VBE, fotogrammi per il confronto), solo virtio-gpu (scrivania senza VBE). Dura circa 6 minuti in TCG.
+Lo script fa quattro avvii. Tre a 512 MB sulla scrivania vettoriale: VGA più virtio-gpu (driver attivo, misure, fusion, schermata dell'host), solo VGA (ripiego su VBE, fotogrammi per il confronto), solo virtio-gpu (scrivania senza VBE). Il quarto usa il 3D virgl: calcolo sulla GPU e fusion GPU + CPU. Dura circa 6 minuti in TCG.
