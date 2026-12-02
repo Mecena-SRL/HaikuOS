@@ -64,7 +64,7 @@ Primo byte = tag, poi campi little-endian, al massimo 17 byte su 64.
 
    Due giri per kernel. QEMU senza KVM è rumoroso (traduzione del codice, carico della macchina): guadagno tra 1,7× e 2,3× con 2 core. **da verificare** su hardware vero.
 2. ~~App isolate sui core, prelazione, quote elastiche~~ fatto su x86-64 (#494, #495, #496, #498, #500 e seguente):
-   - ogni core ha GDT, TSS e IDT propri; heap e pagine fisiche hanno un lock tra i core;
+   - ogni core ha GDT, TSS e IDT propri; heap e pagine fisiche hanno un lock tra i core (ARM64: heap 1 MB con lock, `arm64/src/heap.rs`);
    - i thread di un'app in ring 3 vanno sui core pesanti concessi dal registro;
    - prelazione: core 0 a turni (5 ms); core secondari dedicati all'app finché il monolite non li rivuole (`smp::preempt`); un thread fermato riprende anche su un altro core;
    - quote elastiche (`x86/kernel/src/elastic.rs`): app su 3 core → il registro la restringe a 1 mentre gira (2 thread fermati, core liberi) → riallargata a 3 (thread ripresi da dove erano).

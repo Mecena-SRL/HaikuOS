@@ -2,6 +2,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -14,6 +16,7 @@ static TICK_MS: AtomicU64 = AtomicU64::new(100);
 #[allow(dead_code)]
 #[path = "../../sim/src/multitouch.rs"]
 mod multitouch;
+mod heap;
 #[allow(dead_code)]
 #[path = "../../sim/src/virtio_input.rs"]
 mod virtio_input;
@@ -376,6 +379,7 @@ pub extern "C" fn kmain() -> ! {
     }
     puts("[ok] timer con interrupt: 3 tick da 100 ms\n");
     puts(if haiku_mk::selftest::run().ok() { "[ok] canale mk: code condivise, guasti, watchdog\n" } else { "[ERRORE] canale mk\n" });
+    heap::init();
     let cores = smp::start();
     puts("[ok] core attivi: ");
     putc(b'0' + cores as u8);
@@ -405,6 +409,7 @@ pub extern "C" fn kmain() -> ! {
         None => puts("[ERRORE] prelazione in EL0\n"),
     }
     TICK_MS.store(100, Ordering::Relaxed);
+    puts(if heap::selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
     sched_bench(cores);
     let schermo = fb::init();
     if schermo {

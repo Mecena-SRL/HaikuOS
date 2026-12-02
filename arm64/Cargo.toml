@@ -10,6 +10,7 @@ haiku-profile = { path = "../profile" }
 haiku-mk = { path = "../mk" }
 haiku-caps = { path = "../caps" }
 haiku-sched = { path = "../sched" }
+haiku-memcore = { path = "../memcore" }
 
 [features]
 # Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.
