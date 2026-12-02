@@ -296,6 +296,30 @@ fn put_dec(mut n: u64) {
     }
 }
 
+/// RAM dal device tree. QEMU virt mette il blob all'inizio della RAM per i kernel ELF;
+/// senza blob valido resta il minimo sicuro di 128 MB.
+fn dtb_ram_kb() -> u32 {
+    const DTB: usize = 0x4000_0000;
+    // SAFETY: inizio della RAM, mappato; si legge solo, con la lunghezza dichiarata dall'intestazione.
+    let head = unsafe { core::slice::from_raw_parts(DTB as *const u8, 40) };
+    let kb = haiku_mk::fdt::total_size(head)
+        .filter(|n| *n <= 1 << 20)
+        .and_then(|n| haiku_mk::fdt::ram_bytes(unsafe { core::slice::from_raw_parts(DTB as *const u8, n) }))
+        .map(|b| (b >> 10) as u32);
+    match kb {
+        Some(k) => {
+            puts("[ok] RAM dal device tree: ");
+            put_dec(k as u64 >> 10);
+            puts(" MB\n");
+            k
+        }
+        None => {
+            puts("[avviso] device tree assente: RAM 128 MB\n");
+            128 * 1024
+        }
+    }
+}
+
 fn halt() -> ! {
     loop {
         unsafe { asm!("wfe") }
@@ -381,7 +405,8 @@ pub extern "C" fn kmain() -> ! {
     putc(b'0' + cores as u8);
     puts("\n");
     // Monolite: quote per app. RAM fissa come in test-qemu.sh (-m 128M): la lettura dal DTB è da fare.
-    let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 128 * 1024, vram_kb: 0 };
+    let ram_kb = dtb_ram_kb();
+    let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb, vram_kb: 0 };
     puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
     let (ok, n, mask) = user::selftest(total);
