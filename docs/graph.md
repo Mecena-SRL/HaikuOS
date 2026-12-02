@@ -15,6 +15,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `sim/` | host | - | simulatore monolite, agente, filtro messaggi |
 | `sim/src/simcard.rs` | host, no_std | `mk` | SIM (UICC): APDU ISO 7816, lettura file, PIN, ICCID/IMSI, test in `sim/tests/telefono.rs`, `docs/telefono-radio-sim.md` |
 | `sim/src/baseband.rs` | host, no_std | `sim/radio` | Driver astratto del modem: frame da un `Link` a byte verso `Baseband`, nessun AT; test `sim/tests/telefono_modem.rs` |
+| `sim/src/sim7600.rs` | host, no_std | `sim/baseband` | Livello AT confinato del SIM7600G-H: `Link` verso `baseband.rs`, comandi CFUN/CREG/CPIN; test `sim/tests/telefono_sim7600.rs` |
 | `sim/src/radio.rs` | host, no_std | `mk` | Radio telefono: macchina a stati di attach dietro `Baseband` (modem filtrato, nessun AT), test in `sim/tests/telefono.rs` |
 | `sim/src/call_audio.rs` | host, no_std | `audio` | Audio chiamata: voce su canale proprio, musica a zero in chiamata, test in `sim/tests/telefono_audio.rs` |
 | `sim/src/display.rs` | host, no_std | `mk` | Schermo telefono: profilo 480x800, memoria framebuffer, rotazione, bersagli touch (48 px, da verificare), test in `sim/tests/telefono_schermo.rs` |

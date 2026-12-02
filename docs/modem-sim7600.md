@@ -18,11 +18,12 @@
 
 - Il sistema **non** vede mai un comando AT. Il modulo parla AT solo dentro la corazza confinata (scelta da confermare con Ivan).
 - Dalla corazza entrano solo frame tipizzati (`sim/src/baseband.rs`): 2 byte, codice e argomento, da un `Link` (UART o USB).
-- Il `Link` reale del SIM7600 è da scrivere quando la scheda è in mano e il manuale è letto.
+- Il livello AT è in `sim/src/sim7600.rs`: un `Link` confinato. Traduce `CFUN`, `CREG` e `CPIN` in frame. Test host in `sim/tests/telefono_sim7600.rs`.
+- La porta reale (UART o USB) implementa `AtPort`. Da scrivere con la scheda in mano.
 
 ## 3. Test
 
-- Host: il collegamento finto è in `sim/tests/telefono_modem.rs`. Nessun AT nei test host.
+- Host: porta finta in `sim/tests/telefono_sim7600.rs`. Gli AT esistono solo dentro questo livello.
 - Collaudo: da fare sulla scheda, con uno script in `arm64/` o nel PC di Ivan. **Da verificare** con la scheda vera.
 
 ## 4. Da verificare

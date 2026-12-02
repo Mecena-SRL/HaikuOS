@@ -63,6 +63,7 @@ pub mod display;
 pub mod multitouch;
 pub mod phone_power;
 pub mod baseband;
+pub mod sim7600;
 pub mod radio;
 pub mod touch;
 pub mod virtio_input;
