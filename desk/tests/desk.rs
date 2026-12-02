@@ -431,3 +431,22 @@ fn lock_screen_requires_the_password() {
     e.key(Key::Enter, Mods::default());
     assert_eq!(e.overlay, Overlay::None);
 }
+
+#[test]
+fn browser_opens_home_and_reports_missing_network() {
+    use haiku_desk::apps::web::Web;
+    use haiku_desk::app::App;
+    let mut w = Web::new();
+    assert_eq!(w.page_text(), "about:home");
+    assert!(w.app.browser.tab().page.is_some(), "la pagina interna si impagina senza rete");
+    // Senza rete: errore chiaro, nessun panico.
+    w.go("http://example.org/");
+    assert!(w.app.browser.tab().page.is_some());
+    assert_eq!(w.kind(), AppKind::Browser);
+    // Nella scrivania: si apre dal lanciatore e si disegna.
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Browser, None);
+    let mut buf = vec![0u32; 1280 * 800];
+    d.frame(&mut buf, 1280);
+    assert!(buf.iter().any(|&p| p != 0));
+}

@@ -266,12 +266,22 @@ name = "haiku-blk"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-browser"
+version = "0.1.0"
+dependencies = [
+ "haiku-gui",
+ "web",
+]
+
+[[package]]
 name = "haiku-desk"
 version = "0.1.0"
 dependencies = [
+ "haiku-browser",
  "haiku-gpu",
  "haiku-gui",
  "haiku-setup",
+ "web",
 ]
 
 [[package]]

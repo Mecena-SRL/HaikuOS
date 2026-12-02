@@ -9,6 +9,8 @@ build = "build.rs"
 [dependencies]
 haiku-gui = { path = "../gui", features = ["wide-font"] }
 haiku-gpu = { path = "../hgpu" }
+haiku-browser = { path = "../apps/browser" }
+web = { path = "../web" }
 haiku-setup = { path = "../setup" }
 
 [workspace]

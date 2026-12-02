@@ -47,6 +47,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `memiso/` | `no_std` lib | - | isolamento per programma (i686, 2 livelli): mappe utente per pagina, nessuna sovrapposizione, niente spazio kernel. Test host. Non ancora attivo (CR3) |
 | `updfetch/` | `no_std` lib | `web`, `sha2`, `ed25519-compact` | aggiornamenti: manifest firmato Ed25519 (chiave fissata a compilazione, `HAIKU_RELEASE_PUBKEY`), niente build vecchie, SHA-256 dell'immagine; firma con `devtools sign` |
 | `desk/src/lock.rs` | `no_std` | `haiku-setup` (PBKDF2) | password della schermata di blocco: hash, attesa crescente dopo 3 errori (fino a 5 min); pannello "Password e sicurezza" in Impostazioni; il kernel salva l'hash in `/sistema/password` su Kintsugi |
+| `desk/src/apps/web.rs` | `no_std` | `haiku-browser`, `web` | Browser nella scrivania: schede, indirizzi, pagine interne; rete dal kernel con `set_net` (`netio::desk_connect`, solo http e IPv4 letterale finché mancano DNS e TLS nel kernel) |
 | `tls/` | host, no_std | RustCrypto `hkdf`, `sha2` | TLS 1.3 passo 1: HKDF, HkdfLabel, Derive-Secret; test RFC 5869. Handshake e RFC 8448 da fare |
 | `tools/recompiler/` | host, std | serde_json | ricompilatore C -> Rust via LLM, verifica con `cargo test`; vedi `docs/recompiler.md` |
 | `games/napoletane/` | host, no_std | `haiku-gui` (feature `view`) | carte napoletane: Scopa, Scopone, Briscola, Asso piglia tutto; IA a livelli, gioco a turni, rete host/client, vista vettoriale. Vedi `docs/napoletane.md` |
