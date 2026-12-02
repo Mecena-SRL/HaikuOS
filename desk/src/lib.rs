@@ -9,6 +9,7 @@ pub mod config;
 pub mod geom;
 pub mod icons;
 pub mod input;
+pub mod keyboard;
 pub mod paint;
 pub mod raster;
 pub mod text;

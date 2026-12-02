@@ -16,3 +16,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-khsfva: `desk/src/updates.rs` (stato aggiornamenti, `Source`, comandi WhatsApp con mittenti autorizzati), pannello "Aggiornamenti" in `desk/src/apps/settings.rs`.
 - Ramo claude/project-thread-hsgrra: `hgpu/` (nuovo crate `haiku-gpu`: lingua GPU dentro Rust, interprete CPU, traduttore TGSI, `kernels::splitmix_sum`), `docs/gpu-api.md`; `x86/kernel/src/vgpu.rs` usa lo shader tradotto.
 - Ramo claude/project-thread-hsgrra: `desk/src/art_gpu.rs` (sfondo nella lingua GPU), `Desk::set_wall_gen`, `art::wall_setup`; `hgpu` con divisione, confronti con segno, `mark`/`release`; `vgpu::wallpaper` e `wallpaper_selftest`.
+- Ramo claude/project-thread-g3vpjs: `desk/src/keyboard.rs` (tastiera virtuale, 3 forme), `desk/examples/keyboard.rs`, `docs/tastiere.md`, `docs/revisione-telefono.md`.
