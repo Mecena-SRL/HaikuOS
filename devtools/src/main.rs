@@ -5,7 +5,7 @@ use devtools::{build, graph, install, manifest::{Manifest, Package}};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const USO: &str = "uso: hdev build <arch> <dir>... | hdev install <repo-git|cartella> <prefix> [haiku.toml] | hdev deepseek key (chiave letta da stdin)";
+const USO: &str = "uso: hdev build <arch> <dir>... | hdev install <repo-git|cartella> <prefix> [haiku.toml] | hdev deepseek key (chiave letta da stdin) | hdev sign <build> <immagine> (seme hex da stdin) | hdev pubkey (seme hex da stdin)";
 
 fn main() {
     if let Err(e) = real_main() {
@@ -19,6 +19,8 @@ fn real_main() -> Result<(), String> {
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["build", arch, dirs @ ..] if !dirs.is_empty() => build_cmd(arch, dirs),
         ["deepseek", "key"] => deepseek_key_cmd(),
+        ["sign", build, image] => sign_cmd(build, image),
+        ["pubkey"] => seed_stdin().map(|s| println!("{}", devtools::release::public_key(&s))),
         ["install", src, prefix] => install_cmd(src, prefix, None),
         ["install", src, prefix, manifest] => install_cmd(src, prefix, Some(manifest)),
         _ => Err(USO.into()),
@@ -37,6 +39,20 @@ fn build_cmd(arch: &str, dirs: &[&str]) -> Result<(), String> {
     let steps = build::plan(&pkgs, &order, arch)?;
     let n = build::run(&steps, build::exec_shell)?;
     println!("hdev: {n} passi completati per {arch}");
+    Ok(())
+}
+
+/// Seme della chiave di rilascio da stdin: non resta nella cronologia della shell.
+fn seed_stdin() -> Result<[u8; 32], String> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    devtools::release::parse_seed(&line)
+}
+
+fn sign_cmd(build: &str, image: &str) -> Result<(), String> {
+    let build: u32 = build.parse().map_err(|_| "build: numero non valido")?;
+    let img = std::fs::read(image).map_err(|e| format!("{image}: {e}"))?;
+    print!("{}", devtools::release::manifest(build, &img, &seed_stdin()?));
     Ok(())
 }
 

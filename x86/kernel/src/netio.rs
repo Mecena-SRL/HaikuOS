@@ -82,18 +82,24 @@ fn parse_ip(s: &str) -> Option<[u8; 4]> {
     parts.next().is_none().then_some(out)
 }
 
-/// Prova di download: manifest e immagine da `base` (http), digest verificato.
+/// Prova di download: manifest e immagine da `base` (http), firma e digest verificati.
+/// La feature `net-test` accetta la chiave di prova; altrimenti serve `HAIKU_RELEASE_PUBKEY`.
 pub fn update_test(base: &str) {
+    let key = if cfg!(feature = "net-test") { Some(haiku_updfetch::test_key()) } else { haiku_updfetch::release_key() };
+    let Some(key) = key else {
+        puts("[avviso] aggiornamento: nessuna chiave di rilascio, aggiornamenti disattivati\n");
+        return;
+    };
     let mut client = Client::new(KConnector { next_port: 49152 });
     let m = format!("{base}/manifest.txt");
     let i = format!("{base}/haiku.img");
-    match fetch(&mut client, &m, &i) {
+    match fetch(&mut client, &m, &i, &key, 0) {
         Ok((man, img)) => {
             puts("[ok] aggiornamento: build ");
             put_dec(man.build);
             puts(", ");
             put_dec(img.len() as u32);
-            puts(" byte, SHA-256 verificato\n");
+            puts(" byte, firma e SHA-256 verificati\n");
         }
         Err(e) => puts(&format!("[avviso] aggiornamento: {:?}\n", e)),
     }
