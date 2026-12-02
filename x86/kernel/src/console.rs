@@ -90,7 +90,40 @@ fn puts_raw(s: &str) {
         }
         serial_byte(b);
         vga_byte(b);
+        keep(b);
     }
+}
+
+/// Righe dei driver che sullo schermo UEFI non si vedrebbero (niente VGA testo, niente seriale sui
+/// Mac): `[bce]` e `[ok] Apple`. `main` le mostra prima della scrivania.
+static mut LINE: ([u8; 96], usize) = ([0; 96], 0);
+static mut KEPT: ([u8; 1536], usize) = ([0; 1536], 0);
+
+fn keep(b: u8) {
+    // SAFETY: chiamato sotto LOCK.
+    let (line, kept) = unsafe { (&mut *core::ptr::addr_of_mut!(LINE), &mut *core::ptr::addr_of_mut!(KEPT)) };
+    if b != b'\n' {
+        if line.1 < line.0.len() {
+            line.0[line.1] = b;
+            line.1 += 1;
+        }
+        return;
+    }
+    let l = &line.0[..line.1];
+    if (l.starts_with(b"[bce]") || l.starts_with(b"[ok] Apple")) && kept.1 + l.len() < kept.0.len() {
+        kept.0[kept.1..kept.1 + l.len()].copy_from_slice(l);
+        kept.0[kept.1 + l.len()] = b'\n';
+        kept.1 += l.len() + 1;
+    }
+    line.1 = 0;
+}
+
+/// Righe tenute da `keep` (testo ASCII, una per riga).
+pub fn kept() -> &'static str {
+    let _g = LOCK.enter();
+    // SAFETY: solo byte ASCII dalle stringhe dei driver; si scrive solo all'avvio.
+    let k = unsafe { &*core::ptr::addr_of!(KEPT) };
+    core::str::from_utf8(&k.0[..k.1]).unwrap_or("")
 }
 
 pub fn put_dec(mut n: u32) {
