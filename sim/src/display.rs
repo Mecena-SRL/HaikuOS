@@ -18,6 +18,8 @@ pub const DISPLAY_MANIFEST: Manifest = Manifest {
 pub const BYTES_PER_PIXEL: usize = 2;
 /// Lato minimo di un bersaglio touch, in pixel (**da verificare**).
 pub const TOUCH_MIN_PX: u32 = 48;
+/// Profilo del tablet orizzontale da 10 pollici (**da verificare**: dimensioni reali).
+pub const TABLET_LANDSCAPE: Mode = Mode { width: 1280, height: 800, orientation: Orientation::Landscape };
 /// Profilo del telefono verticale da 5 pollici (**da verificare**: dimensioni reali).
 pub const PHONE_PORTRAIT: Mode = Mode { width: 480, height: 800, orientation: Orientation::Portrait };
 
