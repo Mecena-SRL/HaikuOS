@@ -8,7 +8,7 @@ cp build/haikuos.img build/sata.img
 [ -f build/kintsugi.img ] || truncate -s 64M build/kintsugi.img
 rm -f build/serial.log build/screen.ppm build/qmp.sock
 
-timeout 120 qemu-system-x86_64 \
+timeout 120 qemu-system-x86_64 -smp 4 \
   -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -drive file=build/kintsugi.img,format=raw,if=ide,index=1,media=disk -device ahci,id=ahci0 -drive file=build/sata.img,format=raw,if=none,id=sata0 -device ide-hd,drive=sata0,bus=ahci0.0 \
   -m 128M -display none -device VGA,vgamem_mb=64 -no-reboot \
   -serial file:build/serial.log \
@@ -38,7 +38,7 @@ echo "--- seriale ---"
 cat build/serial.log
 echo "--- verifica ---"
 fail=0
-for pat in "[ok] IDT" "[ok] microkernel: 6 attivi" "[ok] canale mk: code condivise, guasti, watchdog" "[ok] monolite: quote, riserva 10%, revoca" "[ok] sandbox app: minimo, crescita, riserva, revoca" "HaikuOS 0.1" "firma 0x55AA presente" "file system HAIKUFS1 letto" "Benvenuto in HaikuOS" "PCI: " "AHCI: " "[profilo] impronta" "[profilo] isa x86-64-" "[profilo] autotest blit" "[profilo] intento interattivo" "[ok] Kintsugi: pool"; do
+for pat in "[ok] IDT" "[ok] microkernel: 6 attivi" "[ok] canale mk: code condivise, guasti, watchdog" "[ok] core attivi: 4" "[ok] monolite: quote, riserva 10%, revoca" "[ok] sandbox app: minimo, crescita, riserva, revoca" "HaikuOS 0.1" "firma 0x55AA presente" "file system HAIKUFS1 letto" "Benvenuto in HaikuOS" "PCI: " "AHCI: " "[profilo] impronta" "[profilo] isa x86-64-" "[profilo] autotest blit" "[profilo] intento interattivo" "[ok] Kintsugi: pool"; do
   if grep -qF "$pat" build/serial.log; then echo "OK    $pat"; else echo "FALLITO $pat"; fail=1; fi
 done
 exit $fail
