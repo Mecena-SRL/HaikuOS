@@ -543,6 +543,7 @@ dependencies = [
  "haiku-profile",
  "haiku-ps2",
  "haiku-router",
+ "haiku-sched",
  "haiku-studio",
  "haiku-updfetch",
  "haiku-virtio",
@@ -594,6 +595,10 @@ version = "0.1.0"
 dependencies = [
  "blake2",
 ]
+
+[[package]]
+name = "haiku-sched"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-setup"

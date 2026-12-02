@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-mk",
  "haiku-profile",
+ "haiku-sched",
 ]
 
 [[package]]
@@ -23,4 +24,8 @@ dependencies = [
 
 [[package]]
 name = "haiku-profile"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-sched"
 version = "0.1.0"

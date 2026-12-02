@@ -1,6 +1,7 @@
 //! Core secondari (SMP) con PSCI CPU_ON (QEMU virt: chiamata `hvc`). Ogni core entra a EL1 con
 //! MMU spenta, prende stack e vettori, accende la MMU con i registri del core di avvio, poi si
-//! conta e resta fermo (`wfe`). Lo scheduler che li usa è il passo successivo.
+//! conta ed esegue il lavoro della sua casella in `POOL` (haiku_sched::cores); dorme con `wfe`,
+//! si sveglia con `sev`.
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -16,6 +17,8 @@ struct Stacks([[u8; STACK]; MAX_AP]);
 #[no_mangle]
 static mut AP_STACKS: Stacks = Stacks([[0; STACK]; MAX_AP]);
 static READY: AtomicU32 = AtomicU32::new(0);
+/// Una casella di lavoro per core (indice logico: 0 = core di avvio).
+pub static POOL: haiku_sched::cores::Cores<{ MAX_AP + 1 }> = haiku_sched::cores::Cores::new();
 
 global_asm!(
     ".text",
@@ -59,12 +62,38 @@ extern "C" {
 }
 
 #[no_mangle]
-extern "C" fn ap_main(_id: u64) -> ! {
+extern "C" fn ap_main(id: u64) -> ! {
+    let me = id as usize + 1;
     READY.fetch_add(1, Ordering::SeqCst);
     loop {
-        // SAFETY: interrupt mascherati (DAIF all'ingresso); il core resta fermo.
-        unsafe { asm!("wfe", options(nomem, nostack)) };
+        if !POOL.poll(me) {
+            // SAFETY: `wfe` non perde un `sev` arrivato dopo il controllo (registro di evento).
+            unsafe { asm!("wfe", options(nomem, nostack)) };
+        }
     }
+}
+
+/// Divide `job` su `len` elementi tra i core di `mask`. Vedi x86/kernel/src/smp.rs `run`.
+pub fn run(mask: u32, job: haiku_sched::cores::Job, len: usize) -> usize {
+    let n = mask.count_ones() as usize;
+    if n == 0 {
+        return job(len);
+    }
+    let (part, mut at, mut k) = (len / n, 0, 0);
+    for c in (0..32).filter(|c| mask & (1 << c) != 0) {
+        k += 1;
+        let l = if k == n { len - at } else { part };
+        while !POOL.submit(c, job, at << 32 | l) {}
+        at += l;
+    }
+    // SAFETY: barriera, poi evento a tutti i core.
+    unsafe { asm!("dsb ish", "sev", options(nostack)) };
+    (0..32).filter(|c| mask & (1 << c) != 0).fold(0usize, |acc, c| loop {
+        if let Some(v) = POOL.take(c) {
+            break acc.wrapping_add(v);
+        }
+        core::hint::spin_loop();
+    })
 }
 
 fn psci(f: u64, a: u64, b: u64, c: u64) -> i64 {
