@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Terzo livello del DNS: niente server cifrati raggiungibili (853 e 443 chiuse), ripiego in chiaro con avviso.
 # DNS in QEMU: un server DNS di prova sull'host (10.0.2.2:53 per l'ospite) risponde 10.0.2.2 a ogni
 # nome; il kernel risolve aggiornamenti.haiku.test e scarica l'aggiornamento da quel nome.
 set -uo pipefail
@@ -34,7 +35,8 @@ timeout 240 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=ra
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1
 kill "$srv" "$dns" 2>/dev/null
 check() { if grep -qaF "$2" "$L"; then echo "OK    $2"; else echo "FALLITO $2"; fail=1; fi; }
-check "$L" "[ok] dns: aggiornamenti.haiku.test -> 10.0.2.2"
+check "$L" "[ok] dns: aggiornamenti.haiku.test -> 10.0.2.2 (in chiaro)"
+check "$L" "[avviso] dns: i server cifrati non rispondono su questa rete, nomi risolti in chiaro"
 check "$L" "[ok] aggiornamento: build 2, 20000 byte, firma e SHA-256 verificati"
 if grep -qaE "PANIC|ECCEZIONE" "$L"; then echo "FALLITO eccezione"; fail=1; fi
 exit $fail

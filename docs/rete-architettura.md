@@ -33,7 +33,7 @@ parallelo, VPN. Stato del lavoro già fatto: `docs/rete-aggiornamenti.md`.
 | IPv6 | RA/SLAAC/RDNSS, indirizzi privati RFC 7217 e RFC 8981 | da fare |
 | DNS | risoluzione nel kernel (smoltcp) con cache di 5 minuti; netio accetta nomi | provato in QEMU (`test-dns.sh`, server di prova sull'host) |
 | TLS | rustls 0.23 (TLS 1.2/1.3) con crittografia RustCrypto e radici Mozilla, tutto Rust: niente C né SSE (`tlsio.rs`) | provato in QEMU (`test-tls.sh`); provider RustCrypto ancora alfa: **da verificare** |
-| DNS cifrato | DNS su TLS | da fare |
+| DNS cifrato | escalation a 3 livelli (scelta di Ivan): DNS su TLS (853), poi DNS su HTTPS (443), poi DNS della rete in chiaro con avviso. Server: Quad9, poi Cloudflare. Domande riempite a 128 byte, TTL vero in cache, niente User-Agent, niente mascheramento (`netio.rs`, `net/src/dnsmsg.rs`) | provato in QEMU: `test-tls.sh` (TLS e HTTPS), `test-dns.sh` (ripiego); IPv6 (AAAA) e DNSSEC: da fare |
 
 ## Scelte motivate dalla ricerca
 - **Non scriviamo un TCP nostro per il kernel.** smoltcp ha già CUBIC, window scaling,
