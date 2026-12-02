@@ -1,0 +1,103 @@
+//! Core secondari (SMP) con PSCI CPU_ON (QEMU virt: chiamata `hvc`). Ogni core entra a EL1 con
+//! MMU spenta, prende stack e vettori, accende la MMU con i registri del core di avvio, poi si
+//! conta e resta fermo (`wfe`). Lo scheduler che li usa è il passo successivo.
+use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+const MAX_AP: usize = 7;
+const STACK: usize = 16 * 1024;
+const CPU_ON: u64 = 0xC400_0003;
+
+/// MAIR, TCR, TTBR0, SCTLR del core di avvio. Letti dai core secondari a MMU spenta.
+#[no_mangle]
+static mut AP_REGS: [u64; 4] = [0; 4];
+#[repr(align(16))]
+struct Stacks([[u8; STACK]; MAX_AP]);
+#[no_mangle]
+static mut AP_STACKS: Stacks = Stacks([[0; STACK]; MAX_AP]);
+static READY: AtomicU32 = AtomicU32::new(0);
+
+global_asm!(
+    ".text",
+    ".global ap_entry",
+    "ap_entry:",
+    // x0 = indice del core secondario (0..), contesto di CPU_ON. Niente stack prima della MMU.
+    "adrp x1, AP_STACKS",
+    "add x1, x1, :lo12:AP_STACKS",
+    "mov x3, #{stack}",
+    "add x2, x0, #1",
+    "madd x1, x2, x3, x1",
+    "mov sp, x1",
+    "mov x4, #(3 << 20)",
+    "msr cpacr_el1, x4",
+    "adrp x4, vectors",
+    "add x4, x4, :lo12:vectors",
+    "msr vbar_el1, x4",
+    "adrp x5, AP_REGS",
+    "add x5, x5, :lo12:AP_REGS",
+    "ldp x6, x7, [x5]",
+    "ldp x8, x9, [x5, #16]",
+    "msr mair_el1, x6",
+    "msr tcr_el1, x7",
+    "msr ttbr0_el1, x8",
+    "dsb ish",
+    "tlbi vmalle1",
+    "dsb ish",
+    "ic iallu",
+    "dsb sy",
+    "isb",
+    "msr sctlr_el1, x9",
+    "isb",
+    "bl ap_main",
+    "1: wfe",
+    "b 1b",
+    stack = const STACK,
+);
+
+extern "C" {
+    fn ap_entry();
+}
+
+#[no_mangle]
+extern "C" fn ap_main(_id: u64) -> ! {
+    READY.fetch_add(1, Ordering::SeqCst);
+    loop {
+        // SAFETY: interrupt mascherati (DAIF all'ingresso); il core resta fermo.
+        unsafe { asm!("wfe", options(nomem, nostack)) };
+    }
+}
+
+fn psci(f: u64, a: u64, b: u64, c: u64) -> i64 {
+    let r: i64;
+    // SAFETY: chiamata PSCI al firmware (QEMU virt senza EL2: conduit hvc).
+    unsafe { asm!("hvc #0", inout("x0") f as i64 => r, in("x1") a, in("x2") b, in("x3") c, options(nostack)) };
+    r
+}
+
+/// Accende i core secondari. Restituisce i core attivi, compreso quello di avvio. Dopo `mmu::enable`.
+pub fn start() -> u32 {
+    // SAFETY: registri di sistema del core di avvio; AP_REGS pulito dalla cache per chi legge a MMU spenta.
+    unsafe {
+        let r = &mut *core::ptr::addr_of_mut!(AP_REGS);
+        asm!("mrs {}, mair_el1", out(reg) r[0]);
+        asm!("mrs {}, tcr_el1", out(reg) r[1]);
+        asm!("mrs {}, ttbr0_el1", out(reg) r[2]);
+        asm!("mrs {}, sctlr_el1", out(reg) r[3]);
+        asm!("dc civac, {}", "dsb sy", in(reg) r.as_ptr());
+    }
+    let mut asked = 0;
+    for id in 1..=MAX_AP as u64 {
+        // MPIDR su QEMU virt: Aff0 = indice del core (fino a 8 per cluster).
+        if psci(CPU_ON, id, ap_entry as usize as u64, id - 1) != 0 {
+            break;
+        }
+        asked += 1;
+    }
+    for _ in 0..1_000_000 {
+        if READY.load(Ordering::SeqCst) >= asked {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    1 + READY.load(Ordering::SeqCst)
+}

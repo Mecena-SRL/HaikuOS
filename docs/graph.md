@@ -14,6 +14,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `mk/src/supervisor.rs` | host, no_std | `mk` | Guasti dei driver: watchdog, riavvio con limite, stop, `Fault::encode` |
 | `mk/src/selftest.rs` | x86-64, ARM64 | `mk` | Prova del canale all'avvio; righe `[ok] canale mk` nei test QEMU |
 | `mk/src/sandbox.rs` | host, no_std | `mk` | Layer di sandbox delle app: permessi (`haiku-caps`), revoca, tetto, quota dinamica via `ledger::Quota`, messaggi neutri 12 byte; test in `mk/tests/sandbox.rs`, `docs/app-sandbox.md` |
+| `sched/src/governor.rs` | host, no_std | - | Politica multicore: core meno carico sotto il 90%, clock a livelli alzato solo con coda lunga, occupazione = tempo occupato/finestra; test inline |
 | `caps/` | host, no_std | - | promesse per processo a bit, solo restringibili (kernel-study riga 15), test inline |
 | `sched/` | host, no_std | - | quote fisse per CPU, round robin, interi (kernel-study riga 16), test inline |
 | `setup/` | OS, `no_std` | - | logica primo avvio |
