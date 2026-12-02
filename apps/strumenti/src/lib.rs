@@ -96,6 +96,11 @@ impl Rete {
         }
         ok
     }
+    /// Riporta lo stato di `net::ppp::Ppp`: `Open` = Attiva, `Dead`/`Terminated` = Spenta, il
+    /// resto = Connessione; indirizzi da `local_ip()` e `dns()`. Chiamata dal kernel a ogni giro.
+    pub fn aggiorna(&mut self, fase: Fase, ip: Option<[u8; 4]>, dns: Option<[u8; 4]>) {
+        (self.fase, self.ip, self.dns) = (fase, ip, dns);
+    }
     pub fn apn(&self) -> &str {
         core::str::from_utf8(&self.apn[..self.n_apn]).unwrap_or("")
     }
@@ -135,6 +140,8 @@ pub struct Strumenti {
     // Sensori
     pub mag: Option<[i32; 3]>,
     pub acc: [i32; 3],
+    /// Rotazione in milligradi/s (giroscopio).
+    pub giro: [i32; 3],
 }
 
 impl Default for Strumenti {
@@ -161,6 +168,7 @@ impl Strumenti {
             n_stazioni: 0,
             mag: None,
             acc: [0, 0, 1000],
+            giro: [0; 3],
         }
     }
 
@@ -367,6 +375,14 @@ impl Strumenti {
         b.n(self.acc[1] as i64);
         b.s(" mg");
         c.text(16, 16 + RIGA * 3, b.str(), Tok::T1);
+        let mut b = Buf::new();
+        b.s("Giroscopio ");
+        for v in self.giro {
+            b.n(v as i64 / 1000);
+            b.s(" ");
+        }
+        b.s("gradi/s");
+        c.text(16, h - BARRA - RIGA - 8, b.str(), Tok::T1);
     }
 }
 

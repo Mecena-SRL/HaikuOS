@@ -270,6 +270,7 @@ extern "C" fn kmain() -> ! {
             t_sensori = ms();
             if let Some(Ok(m)) = imu.as_mut().map(|s| s.leggi(&mut bus)) {
                 st.acc = m.acc_mg;
+                st.giro = m.gyro_mdps;
                 st.mag = m.mag_dut;
                 let r = match imu::verso(m.acc_mg) {
                     imu::Verso::OrizzontaleSinistra | imu::Verso::OrizzontaleDestra => true,
