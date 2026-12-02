@@ -17,6 +17,7 @@ mod multitouch;
 mod virtio_input;
 mod vinput;
 mod fb;
+mod vsound;
 mod gic;
 mod mmu;
 mod timer;
@@ -342,6 +343,7 @@ pub extern "C" fn kmain() -> ! {
     } else {
         puts("[info] nessun ramfb\n");
     }
+    vsound::play_tone();
     match vinput::init(640, 480) {
         Some(mut tablet) => {
             puts("[ok] virtio-input: tablet trovato\n");
