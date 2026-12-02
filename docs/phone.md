@@ -70,3 +70,8 @@ Test: `cd apps/phone && cargo test` (8 test, tutti ok).
 1. Telefono reale: modello da decidere in seguito.
 2. Schermo reale: dimensioni e densità. Il profilo 480x800 è solo una stima.
 3. SMS in multi-parte oltre 160 caratteri: si supporta o si rifiuta? Scelta attuale: rifiuto.
+
+## 7. Vista scrivania
+
+- Posizione, radio e bussola: stessa logica `apps/strumenti`, vista scrivania in `desk/src/apps/tools.rs` (app Strumenti).
+- Da fare: Telefono e Messaggi sulla scrivania (`apps/phone` dipende da `sim`, non `no_std`; serve separare il modello dati), rete e permessi nelle Impostazioni.
