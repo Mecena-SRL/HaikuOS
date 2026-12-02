@@ -80,6 +80,27 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
     f.flush();
 }
 
+/// Righe del driver T2 sullo schermo per 10 s: sui Mac è l'unico modo di leggerle.
+fn hw_lines(f: &fb::Fb) {
+    use haiku_gui::layout::Rect;
+    use haiku_gui::palette::Tok::{T0, T3};
+    use haiku_gui::render::Canvas;
+    let log = console::kept();
+    if log.is_empty() {
+        return;
+    }
+    let mut c = f.canvas(0);
+    c.fill(Rect::new(0, 0, f.w / f.scale, f.h / f.scale), T0);
+    for (i, l) in log.lines().enumerate() {
+        c.text(8, 8 + 10 * i as i32, &l.to_ascii_uppercase(), T3);
+    }
+    f.flush();
+    let end = timer::now_us() + 10_000_000;
+    while timer::now_us() < end {
+        core::hint::spin_loop();
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
     console::init();
@@ -243,6 +264,7 @@ pub extern "C" fn kmain() -> ! {
     console::puts(" us\n");
     let fbo = boot.fb;
     if let Some(f) = &fbo {
+        hw_lines(f);
         splash(f, 0, "AVVIO IN CORSO");
     }
     // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
