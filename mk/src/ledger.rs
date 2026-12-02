@@ -229,3 +229,43 @@ impl<const N: usize> Ledger<N> {
         }
     }
 }
+
+/// Prova all'avvio, uguale su x86-64 e ARM64, sulle risorse vere della macchina: due app sul
+/// canale, crescita, concessione parziale, riserva intatta, restringimento con `Revoke`, rilascio.
+pub fn selftest(total: Res) -> bool {
+    use crate::bus::{Bus, MSG_BYTES};
+    use crate::proto::Msg;
+    // Slot 0 libero: gli id coincidono con gli endpoint del canale (0 = monolite).
+    let mut l: Ledger<3> = Ledger::new(total, 10, Res::default());
+    let mut bus: Bus<3, 4> = Bus::new(4);
+    for (f, t) in [(1, 0), (2, 0), (0, 1), (0, 2)] {
+        let _ = bus.allow(f, t);
+    }
+    let min = Res { cpu_threads: 0, gpu_pct: 0, ram_kb: 64, vram_kb: 0 };
+    if l.admit(1, min).is_err() || l.admit(2, min).is_err() {
+        return false;
+    }
+    let mut b = [0u8; MSG_BYTES];
+    // Entrambe chiedono tutto: la prima prende il libero, la seconda il resto (zero), mai la riserva.
+    for app in [1u8, 2] {
+        let n = Msg::Request { req: app as u32, app, want: total }.encode(&mut b);
+        let _ = bus.send(app, 0, &b[..n]);
+    }
+    while let Some(m) = bus.recv(0) {
+        if let Some(r) = Msg::decode(m.payload()).ok().and_then(|x| l.handle(x)) {
+            let n = r.encode(&mut b);
+            let _ = bus.send(0, m.from, &b[..n]);
+        }
+    }
+    let granted = matches!(bus.recv(1).map(|m| Msg::decode(m.payload())), Some(Ok(Msg::Grant { .. })));
+    let no_overdraw = l.free() == Res::default() && l.reserve().arr().iter().zip(total.arr()).all(|(r, t)| t == 0 || *r > 0);
+    // La prima app usa poco: dopo IDLE_TICKS il monolite restringe e libera.
+    let _ = l.report(1, min);
+    let mut revoked = false;
+    for _ in 0..IDLE_TICKS {
+        l.tick(|app, _| revoked |= app == 1);
+    }
+    l.release(1);
+    l.release(2);
+    granted && no_overdraw && revoked && l.granted() == Res::default()
+}
