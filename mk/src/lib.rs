@@ -7,6 +7,8 @@
 use core::ops::{Deref, DerefMut};
 
 pub mod bus;
+pub mod ledger;
+pub mod proto;
 pub mod ring;
 pub mod selftest;
 pub mod supervisor;
