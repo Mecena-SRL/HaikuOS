@@ -14,7 +14,7 @@
 | Canale `mk` (code, campanello, guasti, watchdog) | sì | sì | polling, non interrupt |
 | **Registro quote del monolite** (`mk/src/ledger.rs`) | sì, prova all'avvio | sì, prova all'avvio | nuovo, PR #475 e seguente |
 | Scheduler a quote (`sched/`) collegato al kernel | **no** | **no** | crate solo host |
-| Più core (SMP) | sì, core contati e fermi (`smp.rs`) | **no**, un core | lo scheduler sui core secondari manca |
+| Più core (SMP) | sì, INIT-SIPI (`smp.rs`), 4 core in QEMU | sì, PSCI (`smp.rs`), 4 core in QEMU | i core secondari sono contati e fermi: manca lo scheduler che li usa |
 | App in ring 3 / EL0 | **no** | **no** | le quote oggi sono contabilità, non isolamento |
 | RAM vera letta all'avvio | sì (E820) | **no** (128 MB fissi) | ARM64: leggere il DTB |
 | VRAM vera | solo framebuffer | 0 | misura da fare |
@@ -55,7 +55,7 @@ Primo byte = tag, poi campi little-endian, al massimo 17 byte su 64.
 
 ## 4. Cosa manca, in ordine
 
-1. **SMP** su x86-64 (INIT-SIPI) e ARM64 (PSCI): senza, "4 core a un'app" resta un numero nel registro.
+1. ~~SMP~~ fatto (x86-64 e ARM64). Ora: **scheduler sui core secondari**, così "4 core a un'app" diventa tempo di CPU dedicato.
 2. **Collegare `sched/`** al timer APIC / generico: i thread concessi diventano tempo di CPU vero.
 3. **Ring 3 / EL0** per una app di prova (lavoro del thread sandbox): le quote diventano limiti veri.
 4. **RAM dal DTB** su ARM64; **VRAM vera** da virtio-gpu.
