@@ -31,6 +31,8 @@ mod profile;
 mod blkdev;
 mod nvme;
 mod vgpu;
+mod vnet;
+mod netio;
 
 use core::arch::asm;
 use core::panic::PanicInfo;

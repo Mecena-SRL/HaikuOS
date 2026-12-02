@@ -16,3 +16,5 @@ default = ["std"]
 std = ["dep:ascon-aead"]
 # Scrittura FAT32 (solo simulatore). Spenta di default: `cargo test --features fat32-write`.
 fat32-write = []
+# TCP con segmenti da 1460 byte (rete reale). Spenta: il profilo GBA resta a 128.
+wide-mss = []
