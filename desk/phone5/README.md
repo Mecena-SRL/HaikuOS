@@ -1,0 +1,30 @@
+# Telefono 5 pollici, verticale: layout
+
+Schermate vettoriali (SVG) e PNG. Base 1080×1920, variante 720×1280.
+
+| # | Schermata | SVG 1080 | PNG 1080 | PNG 720 |
+|---|---|---|---|---|
+| 1 | Home (app + dock) | svg-1080x1920/01-home.svg | png-1080x1920/01-home.png | png-720x1280/01-home.png |
+| 2 | Telefono (tastierino) | …/02-telefono | …/02-telefono.png | …/02-telefono.png |
+| 3 | Messaggi, lista | …/03-messaggi-lista | … | … |
+| 4 | Messaggi, chat + tastiera virtuale | …/04-messaggi-tastiera | … | … |
+| 5 | Rubrica | …/05-rubrica | … | … |
+| 6 | Impostazioni | …/06-impostazioni | … | … |
+
+Anteprima: `overview.png`. Rigenerare: `python3 gen.py .` poi `node render.js svg-1080x1920 png-1080x1920 1080 1920` (idem per 720×1280).
+
+## Scala fisica
+- 5", rapporto 9:16: circa 62 × 111 mm.
+- 1080×1920 ≈ 441 PPI. 720×1280 ≈ 294 PPI. Il 720 è la base × 2/3: stessa dimensione fisica (calcolo, nessuna misura su hardware).
+
+## Scelte
+- Riuso delle app esistenti: Telefono, Messaggi, Rubrica (`phone-preview`), Impostazioni, File, Terminale (`check-app-sistema`). Nessuna app nuova.
+- Colori dai preview esistenti: sfondo `#1b1f2a`, pannello `#2e3545`, attivo `#3a5a8c`, chiama `#3ddc84`, badge `#ff8c42`.
+- Contrasto (calcolato WCAG): testo su pannello 11,1:1. Testo secondario 5,8:1 (sopra 4,5:1, risolve il problema 1,33:1 di FILE nel report). "Chiama" con testo scuro 10,0:1.
+- Tab bar a 3 voci da 360 px (il preview ne ha 3 da 160 su 480).
+
+## Da verificare
+- Tasti tastiera: 94,8 px ≈ 5,5 mm di larghezza, sotto il minimo di 9 mm per il tocco. Servono digitazione a scorrimento o barra predittiva. **Da verificare** su hardware.
+- Icone home: segnaposto a lettera, da disegnare.
+- Dati di esempio (numeri, nomi, "Ci vediamo alle 18") sono fittizi.
+- Nessuna prova su telefono reale né in QEMU.
