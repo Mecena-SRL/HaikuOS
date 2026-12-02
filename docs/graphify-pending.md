@@ -40,3 +40,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - haiku_vram: limite VRAM per app (set_limit/alloc_as/Quota) legato al registro del monolite
 - Ramo claude/project-thread-h2s1ai: `userland::Life`/`KILLED` (app chiusa solo a zero thread vivi), ARM64 `USAVE`/`ULOAD` (contesto con q0-q31), `gic::cpu_init`, `timer::stop`, `core_id`; x86 `Fpu`/`fpu_save`/`fpu_load` (xsave); `guard_selftest` su entrambe.
 - Ramo claude/project-thread-cqu9wr: `desk/src/apps/tools.rs` (app Strumenti: vista scrivania di `apps/strumenti`), `Strumenti::lista`, `AppKind::Tools`.
+- Ramo claude/project-thread-cqu9wr: `apps/phonecore/` (nuovo crate no_std: Phone, Modem, Book; spostati da `apps/phone` e `sim/src/contacts.rs`), `apps/phone/src/at.rs`, `apps/strumenti` (Rete, Pagina::Rete, `traccia`), `desk/src/apps/phone.rs`, `desk/src/apps/contacts.rs` su `Book`.
+- Ramo claude/project-thread-cqu9wr: `apps/strumenti` (`giro`, `Rete::aggiorna`, test con `net::ppp`), `rpi/src/main.rs` (giroscopio), `apps/fontmgr/Cargo.toml` (workspace a sé).

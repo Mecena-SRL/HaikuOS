@@ -1,8 +1,10 @@
 //! Logica dell'app Telefono: tastiera, stato chiamata, SMS e rubrica.
 //! Nessun disegno: la UI legge lo stato e usa `layout` per le posizioni.
 
+use crate::contacts::Book;
 use crate::telephony::{Event, Modem, ModemError};
-use haiku_alloc_sim::contacts::Book;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 /// Lunghezza massima del numero composto.
 pub const MAX_DIAL: usize = 20;
@@ -199,6 +201,7 @@ impl<M: Modem> Phone<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     use crate::telephony::SimModem;
 
     fn phone() -> Phone<SimModem> {

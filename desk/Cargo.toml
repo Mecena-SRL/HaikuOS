@@ -12,6 +12,7 @@ haiku-gpu = { path = "../hgpu" }
 haiku-browser = { path = "../apps/browser" }
 web = { path = "../web" }
 haiku-setup = { path = "../setup" }
+haiku-phonecore = { path = "../apps/phonecore" }
 haiku-strumenti = { path = "../apps/strumenti" }
 
 [workspace]

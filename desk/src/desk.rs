@@ -520,6 +520,7 @@ impl Desk {
             AppKind::Contacts => Box::new(apps::contacts::Contacts::new()),
             AppKind::Mail => Box::new(apps::mail::Mail::new()),
             AppKind::Tools => Box::new(apps::tools::Tools::new()),
+            AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
         }
     }
 
@@ -4790,7 +4791,8 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Clock => "Ora, cronometro, timer",
         AppKind::Contacts => "Rubrica",
         AppKind::Mail => "Arrivo e in uscita",
-        AppKind::Tools => "GPS, radio, bussola",
+        AppKind::Tools => "GPS, mappa, radio, bussola, rete",
+        AppKind::Phone => "Chiamate e SMS",
     }
 }
 

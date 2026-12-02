@@ -38,10 +38,11 @@ pub enum AppKind {
     Mail,
     /// Posizione, radio e bussola: stessa logica del telefono (`haiku-strumenti`).
     Tools,
+    Phone,
 }
 
-pub const ALL_APPS: [AppKind; 17] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools];
+pub const ALL_APPS: [AppKind; 18] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -65,6 +66,7 @@ impl AppKind {
             AppKind::Contacts => "Contatti",
             AppKind::Mail => "Posta",
             AppKind::Tools => "Strumenti",
+            AppKind::Phone => "Telefono",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -88,6 +90,7 @@ impl AppKind {
             AppKind::Contacts => AppIcon::Contacts,
             AppKind::Mail => AppIcon::Messages,
             AppKind::Tools => AppIcon::Settings,
+            AppKind::Phone => AppIcon::Phone,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -111,6 +114,7 @@ impl AppKind {
             AppKind::Calendar => "calendario agenda promemoria eventi date mese",
             AppKind::Clock => "orologio ora cronometro timer sveglia",
             AppKind::Contacts => "contatti rubrica numeri telefono persone",
+            AppKind::Phone => "telefono chiamate sms messaggi tastierino numeri",
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
