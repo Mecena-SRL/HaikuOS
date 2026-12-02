@@ -2,7 +2,7 @@
 //! interfaccia predefinita per il traffico in uscita. Base per multi-rete e router.
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use crate::corelock::{core_id, CoreLock};
 
@@ -18,6 +18,11 @@ pub trait Port {
     fn mac(&self) -> [u8; 6];
     fn tx(&mut self, frame: &[u8]) -> bool;
     fn rx(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize>;
+    /// Manda gli interrupt di ricezione al core `apic` con vettore `vec` (MSI/MSI-X). Falso se la
+    /// scheda non lo sa fare: allora la sveglia resta il timer.
+    fn route_irq(&mut self, _apic: u32, _vec: u8) -> bool {
+        false
+    }
 }
 
 impl Port for vnet::Net {
@@ -32,6 +37,9 @@ impl Port for vnet::Net {
     }
     fn rx(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
         self.recv(out, us)
+    }
+    fn route_irq(&mut self, apic: u32, vec: u8) -> bool {
+        vnet::Net::route_irq(self, apic, vec)
     }
 }
 
@@ -68,6 +76,8 @@ impl Port for usbnet::UsbNet {
 /// Codice del canale per l'invio di un frame.
 const TX: u8 = 1;
 const RX: u8 = 2;
+/// Indirizza gli interrupt di ricezione: argomento = ID APIC << 8 | vettore.
+const ROUTE: u8 = 3;
 
 /// La scheda vera, lato driver: vede solo il frame concesso per la chiamata in corso (nessuna copia).
 struct PortDev(Box<dyn Port>);
@@ -79,8 +89,12 @@ impl haiku_mk::chan::Device for PortDev {
         }
         self.0.rx(buf.try_into().map_err(|_| 1u32)?, 0).ok_or(0)
     }
-    fn call_ro(&mut self, code: u8, _: u64, frame: &[u8]) -> Result<usize, u32> {
-        (code == TX && self.0.tx(frame)).then_some(0).ok_or(1)
+    fn call_ro(&mut self, code: u8, arg: u64, frame: &[u8]) -> Result<usize, u32> {
+        match code {
+            TX => self.0.tx(frame).then_some(0).ok_or(1),
+            ROUTE => self.0.route_irq((arg >> 8) as u32, arg as u8).then_some(0).ok_or(1),
+            _ => Err(1),
+        }
     }
 }
 
@@ -104,6 +118,9 @@ impl Port for MkPort {
     }
     fn rx(&mut self, out: &mut [u8; FRAME_MAX], _: u64) -> Option<usize> {
         self.ch.call_rw(RX, 0, out).ok()
+    }
+    fn route_irq(&mut self, apic: u32, vec: u8) -> bool {
+        self.ch.call_ro(ROUTE, (apic as u64) << 8 | vec as u64, &[]).is_ok()
     }
 }
 
@@ -257,6 +274,29 @@ static NET: CoreLock = CoreLock::new();
 static NET_CORE: AtomicU32 = AtomicU32::new(0);
 /// Ultimo giro completo delle interfacce (ms), da qualunque parte.
 static LAST_POLL: AtomicI64 = AtomicI64::new(i64::MIN / 2);
+/// Vettore degli interrupt di ricezione delle schede (MSI-X) verso il core di rete.
+const NET_VEC: usize = 50;
+/// Interrupt arrivati dalle schede (conta il gestore in assembly).
+#[no_mangle]
+static NET_IRQS: AtomicU64 = AtomicU64::new(0);
+/// Tutte le schede svegliano il core da sole: il timer serve solo per i tempi di TCP, DHCP, ARP.
+static ALL_IRQ: AtomicBool = AtomicBool::new(false);
+
+core::arch::global_asm!(
+    ".global net_irq_isr",
+    "net_irq_isr:",
+    "push rax",
+    "lock inc qword ptr [rip + NET_IRQS]",
+    "mov rax, [rip + APIC_EOI_ADDR]",
+    "mov dword ptr [rax], 0",
+    "pop rax",
+    "iretq",
+);
+
+extern "C" {
+    fn net_irq_isr();
+}
+
 /// Frame ricevuti da tutte le schede: dice al core di rete se c'è traffico.
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 /// Tempo del core di rete a riposo e in totale (µs), per la misura del consumo.
@@ -293,6 +333,7 @@ pub fn start_core(cores: u32) {
     }
     let sys = haiku_sched::governor::split(cores as usize).0.mask;
     let Some(c) = (1..32).rev().find(|c| sys & (1 << c) != 0) else { return };
+    crate::idt::set_irq(NET_VEC, net_irq_isr as usize as u64);
     if crate::smp::POOL.submit(c, net_loop, 0) {
         crate::smp::wake();
         puts("[ok] rete: gira sul core di sistema ");
@@ -305,7 +346,17 @@ pub fn start_core(cores: u32) {
 /// al prossimo IPI: il core di avvio ne manda uno a ogni tick del timer (1 ms), quindi a riposo la
 /// rete risponde entro 1 ms. Sveglia dagli interrupt delle schede (MSI): da fare.
 fn net_loop(_: usize) -> usize {
-    NET_CORE.store(core_id() + 1, Ordering::Release);
+    let me = core_id();
+    // Gli interrupt di ricezione arrivano qui, dove la rete gira.
+    let routed = {
+        let _g = NET.enter();
+        let ifs = ifaces();
+        let n = ifs.iter_mut().map(|i| i.link.nic.port.route_irq(me, NET_VEC as u8)).filter(|&ok| ok).count();
+        ALL_IRQ.store(n == ifs.len(), Ordering::Relaxed);
+        n
+    };
+    NET_CORE.store(me + 1, Ordering::Release);
+    puts(&alloc::format!("[ok] rete: schede che svegliano il core da sole: {routed}\n"));
     let start = timer::now_us();
     let mut reported = false;
     loop {
@@ -324,17 +375,19 @@ fn net_loop(_: usize) -> usize {
         if !reported && timer::now_us() - start >= 30_000_000 {
             reported = true;
             let pct = IDLE_US.load(Ordering::Relaxed) as u64 * 100 / (timer::now_us() - start);
-            puts("[ok] rete: core di rete a riposo il ");
-            put_dec(pct as u32);
-            puts("% del tempo nei primi 30 s\n");
+            let irqs = NET_IRQS.load(Ordering::Relaxed);
+            puts(&alloc::format!("[ok] rete: core di rete a riposo il {pct}% del tempo nei primi 30 s, interrupt dalle schede: {irqs}\n"));
         }
     }
 }
 
 /// Dal timer del core di avvio: sveglia il core di rete (se c'è) una volta per tick.
+/// Se tutte le schede svegliano il core da sole, basta un colpo ogni 10 ms per i tempi dei protocolli.
 pub fn kick_core() {
     let nc = NET_CORE.load(Ordering::Relaxed);
-    if nc != 0 {
+    static TICK: AtomicU32 = AtomicU32::new(0);
+    let t = TICK.fetch_add(1, Ordering::Relaxed);
+    if nc != 0 && (!ALL_IRQ.load(Ordering::Relaxed) || t % 10 == 0) {
         crate::smp::wake_one(nc - 1);
     }
 }
