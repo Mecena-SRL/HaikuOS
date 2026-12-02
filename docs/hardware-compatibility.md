@@ -65,3 +65,18 @@ Ogni passo parte dalla **lettura** della specifica ufficiale (UEFI, ACPI, PCI, N
 - Quanta RAM serve per il driver GPU generico su ARM64 e x86-64.
 - Licenze dei firmware Wi-Fi e GPU.
 - Se IOMMU è sempre presente per il DMA; senza, il driver storage resta in user space solo logico.
+
+## 7. Le macchine di Ivan (controllo del 2/12/2026)
+
+Provato solo in QEMU: su hardware vero tutto è **da verificare**.
+
+| Macchina | Avvio | Schermo | Tastiera e mouse | Rete | Disco | Manca |
+|---|---|---|---|---|---|---|
+| VM (QEMU, VirtualBox) | ISO BIOS e UEFI | VBE/GOP, virtio-gpu | PS/2, USB, virtio | virtio-net, e1000, USB | ATA, AHCI, NVMe | niente di essenziale |
+| Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP (niente accelerazione NVIDIA) | PS/2 e USB (xHCI, senza hub) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
+| MacBook Pro 16" 2019 | ISO UEFI, Secure Boot spento (chip T2) | GOP | USB esterni (porte Thunderbolt); interni via T2: no | adattatore USB CDC-ECM | NVMe Apple dietro T2: no | tastiera e trackpad interni, Wi-Fi, disco interno |
+| Nexus 7 2013 | kernel ARMv7 in QEMU (passo 1) | da fare | da fare | da fare | da fare | seriale MSM, timer Krait, `boot.img` fastboot |
+| Android vecchi (ARMv7) | come Nexus 7 | da fare | da fare | da fare | da fare | per SoC: seriale, timer, schermo |
+
+Prestazioni: kernel con LTO, scrivania con ridisegno parziale (solo la zona cambiata), schermo in write-combining,
+quote del monolite con riserva 5-10%. In QEMU senza KVM la scrivania è pronta in circa 5 s; su hardware **da verificare**.
