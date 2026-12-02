@@ -556,7 +556,7 @@ pub fn bind(vbe: Option<fb::Fb>) -> Option<fb::Fb> {
 
 /// Flush di un rettangolo del buffer di lavoro sullo schermo virtio. Falso se il driver non è
 /// attivo (il chiamante copia allora sulla VRAM VBE). Un errore ferma il driver: ripiego su VBE.
-pub fn flush(x: i32, y: i32, w: i32, h: i32) -> bool {
+fn flush_hw(x: i32, y: i32, w: i32, h: i32) -> bool {
     let Some(g) = gpu() else { return false };
     let Some((sw, sh)) = g.screen else { return false };
     let Some(r) = Rect::clip(x, y, w, h, sw, sh) else { return true };
@@ -571,12 +571,56 @@ pub fn flush(x: i32, y: i32, w: i32, h: i32) -> bool {
 
 /// Aspetta che il dispositivo abbia letto l'ultimo flush: va chiamata prima di ridisegnare il
 /// buffer di lavoro (lo fa `Fb::back_px`). Senza flush in volo non costa nulla.
-pub fn sync() {
-    let Some(g) = gpu() else { return };
+fn sync_hw() -> bool {
+    let Some(g) = gpu() else { return false };
     if let Err(e) = g.wait() {
         fail("attesa", e);
         g.stop();
         puts("[mk] gpu-virtio: fermo, ripiego su VBE\n");
+        return false;
+    }
+    true
+}
+
+/// Codici del canale GPU: disegno su schermo di un rettangolo, attesa della fine del lavoro.
+const FLUSH: u8 = 1;
+const SYNC: u8 = 2;
+
+/// Lato driver: riceve solo messaggi dal canale mk. Il rettangolo sta nell'argomento (4 x i16).
+struct GpuDev;
+
+impl haiku_mk::chan::Device for GpuDev {
+    fn call(&mut self, code: u8, a: u64, _: &mut [u8], _: usize) -> Option<usize> {
+        let v = |k: u32| (a >> (16 * k)) as u16 as i16 as i32;
+        let ok = match code {
+            FLUSH => flush_hw(v(0), v(1), v(2), v(3)),
+            SYNC => sync_hw(),
+            _ => false,
+        };
+        ok.then_some(0)
+    }
+}
+
+static mut CH: Option<haiku_mk::chan::Chan<GpuDev, 8, 2>> = None;
+
+fn ch() -> &'static mut haiku_mk::chan::Chan<GpuDev, 8, 2> {
+    // SAFETY: kernel a un solo core; lo schermo si usa solo dal ciclo principale.
+    unsafe { (*core::ptr::addr_of_mut!(CH)).get_or_insert_with(|| haiku_mk::chan::Chan::new(GpuDev)) }
+}
+
+/// Copia un rettangolo sullo schermo, passando dal canale mk. `false` = driver fermo o assente.
+pub fn flush(x: i32, y: i32, w: i32, h: i32) -> bool {
+    if !active() {
+        return false;
+    }
+    let a = [x, y, w, h].iter().enumerate().fold(0u64, |a, (k, v)| a | ((*v as i16 as u16 as u64) << (16 * k)));
+    ch().call(FLUSH, a, &[], &mut []).is_some()
+}
+
+/// Attende la fine del lavoro della GPU, passando dal canale mk.
+pub fn sync() {
+    if active() {
+        let _ = ch().call(SYNC, 0, &[], &mut []);
     }
 }
 

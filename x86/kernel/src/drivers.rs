@@ -155,6 +155,8 @@ pub fn boot() -> Boot {
         if !vgpu::active() {
             b.status[vi] = Status::Stopped;
             ready -= 1;
+        } else {
+            puts("[ok] gpu-virtio: schermo dietro il canale mk\n");
         }
     } else {
         puts("[mk] gpu-virtio non attivo: schermo VBE\n");

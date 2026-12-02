@@ -62,6 +62,43 @@ impl Port for usbnet::UsbNet {
     }
 }
 
+/// Codice del canale per l'invio di un frame.
+const TX: u8 = 1;
+
+/// La scheda vera, lato driver: vede solo il buffer che il canale le presta.
+struct PortDev(Box<dyn Port>);
+
+impl haiku_mk::chan::Device for PortDev {
+    fn call(&mut self, code: u8, _: u64, buf: &mut [u8], len: usize) -> Option<usize> {
+        (code == TX && self.0.tx(&buf[..len])).then_some(0)
+    }
+    fn poll(&mut self, buf: &mut [u8]) -> Option<usize> {
+        self.0.rx(buf.try_into().ok()?, 0)
+    }
+}
+
+/// Scheda dietro il canale mk: lo stack manda messaggi, non tocca la scheda. docs/microkernel-layers.md.
+struct MkPort {
+    name: &'static str,
+    mac: [u8; 6],
+    ch: Box<haiku_mk::chan::Chan<PortDev, FRAME_MAX, 8>>,
+}
+
+impl Port for MkPort {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+    fn tx(&mut self, frame: &[u8]) -> bool {
+        self.ch.call(TX, 0, frame, &mut []).is_some()
+    }
+    fn rx(&mut self, out: &mut [u8; FRAME_MAX], _: u64) -> Option<usize> {
+        self.ch.poll(out)
+    }
+}
+
 /// Una scheda vista da smoltcp: ricezione senza attesa. `idx`: posizione nel registro.
 /// I frame passano prima dall'hotspot, che si tiene quelli da inoltrare.
 pub struct PortNic {
@@ -132,6 +169,10 @@ pub fn init() -> usize {
         put_mac(p.mac());
         puts("\n");
         let name = p.name();
+        let p: Box<dyn Port> = Box::new(MkPort { name, mac: p.mac(), ch: Box::new(haiku_mk::chan::Chan::new(PortDev(p))) });
+        puts("[ok] ");
+        puts(name);
+        puts(": dietro il canale mk\n");
         // Seme per ISN e porte (RFC 6528/6056).
         let idx = ifaces().len();
         let mut link = Link::new(PortNic { port: p, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());

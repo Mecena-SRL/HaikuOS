@@ -17,6 +17,7 @@ echo "--- 1: virtio-net ---"
 L=build/vnet.log
 boot $L -netdev user,id=n0 -device virtio-net-pci,netdev=n0
 check $L "[ok] virtio-net: MAC 52:54:00:12:34:56"
+check $L "[ok] virtio-net: dietro il canale mk"
 check $L "[ok] DHCP: ip 10.0.2.15 router 10.0.2.2 dns 10.0.2.3 (virtio-net)"
 check $L "[ok] scrivania configurata"
 clean $L
@@ -25,6 +26,7 @@ echo "--- 2: e1000 + virtio-net su due reti ---"
 L=build/net2.log
 boot $L -netdev user,id=n0 -device e1000,netdev=n0 -netdev user,id=n1,net=10.0.3.0/24 -device virtio-net-pci,netdev=n1
 check $L "[ok] e1000: MAC"
+check $L "[ok] e1000: dietro il canale mk"
 check $L "[ok] DHCP: ip 10.0.2.15 router 10.0.2.2 dns 10.0.2.3 (e1000)"
 check $L "[ok] DHCP: ip 10.0.3.15 router 10.0.3.2 dns 10.0.3.3 (virtio-net)"
 check $L "[ok] scrivania configurata"
@@ -34,6 +36,7 @@ echo "--- 3: adattatore USB (CDC-ECM) su xHCI ---"
 L=build/usbnet.log
 boot $L -device qemu-xhci,id=xhci -netdev user,id=n0 -device usb-net,netdev=n0,bus=xhci.0
 check $L "[ok] usb-net: MAC"
+check $L "[ok] usb-net: dietro il canale mk"
 check $L "[ok] DHCP: ip 10.0.2.15 router 10.0.2.2 dns 10.0.2.3 (usb-net)"
 check $L "[ok] scrivania configurata"
 clean $L
