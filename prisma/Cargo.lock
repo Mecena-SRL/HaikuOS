@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "nagare"
+name = "prisma"
 version = "0.1.0"

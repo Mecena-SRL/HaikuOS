@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Verifica con PIL i file scritti da `NAGARE_DUMP=dir cargo test -- --ignored dump`.
+# Verifica con PIL i file scritti da `PRISMA_DUMP=dir cargo test -- --ignored dump`.
 import sys, os, numpy as np
 from PIL import Image
 

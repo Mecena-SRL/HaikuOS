@@ -373,7 +373,7 @@ impl Desk {
         }
     }
 
-    /// Collega una scheda audio (stereo i16 a `rate` Hz): Musica e Kanade cominciano a suonare.
+    /// Collega una scheda audio (stereo i16 a `rate` Hz): Musica e Diapason cominciano a suonare.
     pub fn attach_audio(&mut self, rate: u32) {
         self.media.out.attach(rate);
     }
@@ -512,7 +512,13 @@ impl Desk {
     pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
         match k {
             AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.node(f).is_dir()).unwrap_or(fs.home), fs)),
-            AppKind::Photos => Box::new(apps::photos::Photos::new(fs)),
+            AppKind::Photos => {
+                let mut ph = apps::photos::Photos::new(fs);
+                if let Some(f) = file {
+                    ph.show(f);
+                }
+                Box::new(ph)
+            }
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
@@ -530,9 +536,10 @@ impl Desk {
             AppKind::Mail => Box::new(apps::mail::Mail::new()),
             AppKind::Tools => Box::new(apps::tools::Tools::new()),
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
-            AppKind::Kanade => Box::new(apps::kanade::Kanade::new(fs, file)),
-            AppKind::Utsushi => Box::new(apps::utsushi::Utsushi::new(fs, file)),
-            AppKind::Shiori => Box::new(apps::shiori::Shiori::new(fs, file)),
+            AppKind::Diapason => Box::new(apps::diapason::Diapason::new(fs, file)),
+            AppKind::Moviola => Box::new(apps::moviola::Moviola::new(fs, file)),
+            AppKind::Biblioteca => Box::new(apps::biblioteca::Biblioteca::new(fs, file)),
+            AppKind::Lumen => Box::new(apps::lumen::Lumen::new(fs, file)),
         }
     }
 
@@ -2690,8 +2697,8 @@ impl Desk {
     /// Nome proposto per una nuova cartella, dalla categoria delle due app.
     fn lp_folder_name(a: AppKind, b: AppKind) -> String {
         let cat = |k: AppKind| match k {
-            AppKind::Photos | AppKind::Music | AppKind::Preview | AppKind::Kanade | AppKind::Utsushi => "Multimedia",
-            AppKind::Shiori => "Produttività",
+            AppKind::Photos | AppKind::Lumen | AppKind::Music | AppKind::Preview | AppKind::Diapason | AppKind::Moviola => "Multimedia",
+            AppKind::Biblioteca => "Produttività",
             AppKind::Editor | AppKind::Calculator => "Produttività",
             _ => "Utility",
         };
@@ -4789,7 +4796,7 @@ enum LEntry {
 fn app_desc(k: AppKind) -> &'static str {
     match k {
         AppKind::Files => "Gestore di file",
-        AppKind::Photos => "Foto e ritocco",
+        AppKind::Photos => "Album, ricordi e ritocchi",
         AppKind::Music => "Lettore audio e video",
         AppKind::Preview => "Visualizzatore di immagini",
         AppKind::Terminal => "Riga di comando",
@@ -4808,9 +4815,10 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Mail => "Arrivo e in uscita",
         AppKind::Tools => "GPS, mappa, radio, bussola, rete",
         AppKind::Phone => "Chiamate e SMS",
-        AppKind::Kanade => "Componi e registra musica",
-        AppKind::Utsushi => "Montaggio video",
-        AppKind::Shiori => "Libri e documenti",
+        AppKind::Diapason => "Componi e registra musica",
+        AppKind::Moviola => "Montaggio video",
+        AppKind::Biblioteca => "Libri e manuali",
+        AppKind::Lumen => "Sviluppo fotografico",
     }
 }
 

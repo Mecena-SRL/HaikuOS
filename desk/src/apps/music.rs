@@ -1,7 +1,7 @@
 //! Musica: lettore multimediale per audio e video. Libreria per brani, album e artisti,
 //! coda, riproduzione casuale e ripetizione, barra di avanzamento trascinabile, volume,
 //! visualizzatore. I video mostrano i fotogrammi generati.
-//! I file audio veri (`Kind::Blob`: WAV, AIFF, FLAC) li decodifica nagare e suonano
+//! I file audio veri (`Kind::Blob`: WAV, AIFF, FLAC) li decodifica prisma e suonano
 //! sull'uscita comune (`audio::Out`, con `suite::audio::Feeder`); i brani di esempio senza
 //! byte avanzano solo con l'orologio.
 use crate::app::*;
@@ -51,16 +51,16 @@ pub struct Music {
     claimed: bool,
 }
 
-/// File audio vero che nagare sa decodificare (MP3 e Ogg si riconoscono ma non si suonano).
+/// File audio vero che prisma sa decodificare (MP3 e Ogg si riconoscono ma non si suonano).
 fn real(k: &Kind) -> bool {
-    use nagare::audio::Format::*;
-    matches!(k, Kind::Blob(b) if matches!(nagare::audio::sniff(b), Some(Wav | Aiff | Flac)))
+    use prisma::audio::Format::*;
+    matches!(k, Kind::Blob(b) if matches!(prisma::audio::sniff(b), Some(Wav | Aiff | Flac)))
 }
 
 fn secs(fs: &Fs, id: Id) -> u32 {
     match fs.get(id).map(|n| &n.kind) {
         Some(Kind::Audio { secs, .. }) | Some(Kind::Video { secs, .. }) => *secs,
-        Some(Kind::Blob(b)) => nagare::probe::probe(b).map_or(0, |i| i.ms.div_ceil(1000) as u32),
+        Some(Kind::Blob(b)) => prisma::probe::probe(b).map_or(0, |i| i.ms.div_ceil(1000) as u32),
         _ => 0,
     }
 }
@@ -196,7 +196,7 @@ impl Music {
             return;
         }
         if self.feed.as_ref().is_none_or(|f| f.0 != c) {
-            let pcm = cx.fs.bytes(c).and_then(|b| nagare::audio::decode(b).ok()).unwrap_or_default();
+            let pcm = cx.fs.bytes(c).and_then(|b| prisma::audio::decode(b).ok()).unwrap_or_default();
             self.feed = Some((c, suite::audio::Feeder::new(pcm)));
             self.claimed = false;
         }

@@ -1,5 +1,5 @@
 //! Uscita audio della scrivania: l'unica implementazione di `suite::audio::Sink`.
-//! Musica e Kanade ci scrivono dai loro `tick`; il kernel la svuota verso la scheda con
+//! Musica e Diapason ci scrivono dai loro `tick`; il kernel la svuota verso la scheda con
 //! `Desk::audio_fill`. Una sola app alla volta suona: chi parte per ultimo prende l'uscita.
 use crate::app::AppKind;
 use alloc::collections::VecDeque;

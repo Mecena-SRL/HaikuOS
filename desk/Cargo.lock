@@ -79,7 +79,7 @@ dependencies = [
  "haiku-phonecore",
  "haiku-setup",
  "haiku-strumenti",
- "nagare",
+ "prisma",
  "suite",
  "web",
 ]
@@ -144,10 +144,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "nagare"
-version = "0.1.0"
-
-[[package]]
 name = "pbkdf2"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -156,6 +152,10 @@ dependencies = [
  "digest",
  "hmac",
 ]
+
+[[package]]
+name = "prisma"
+version = "0.1.0"
 
 [[package]]
 name = "sha2"
@@ -172,7 +172,7 @@ dependencies = [
 name = "suite"
 version = "0.1.0"
 dependencies = [
- "nagare",
+ "prisma",
 ]
 
 [[package]]

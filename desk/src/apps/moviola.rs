@@ -1,9 +1,9 @@
-//! Utsushi: montaggio video. Il progetto è `suite::utsushi::Project` (lo stesso degli agenti
+//! Moviola: montaggio video. Il progetto è `suite::moviola::Project` (lo stesso degli agenti
 //! MCP): una sequenza di clip, ciascuna un intervallo di un filmato della cartella Inizio.
 //! Qui: i miei media a sinistra (clic: aggiunge la clip in fondo), anteprima del fotogramma
 //! sotto la testina, linea temporale a pellicola proporzionale alle durate, riproduzione.
 //! Clic sulla linea: seleziona la clip e sposta la testina. Spazio: riproduci/pausa.
-//! ←/→ con Cmd: sposta la clip. Canc: toglie. Cmd Z: annulla. Il `.utsushi` si salva a ogni
+//! ←/→ con Cmd: sposta la clip. Canc: toglie. Cmd Z: annulla. Il `.moviola` si salva a ogni
 //! modifica. Esportare il filmato: non ancora.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
@@ -14,13 +14,13 @@ use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use crate::ui;
 use alloc::{format, string::String, vec, vec::Vec};
-use suite::utsushi::{Clip, Project};
+use suite::moviola::{Clip, Project};
 
 /// Larghezza del pannello dei media.
 const MEDIA: i32 = 220;
 const HUES: [u32; 5] = [0x3B82F6, 0x10B981, 0xF59E0B, 0xEC4899, 0x8B5CF6];
 
-pub struct Utsushi {
+pub struct Moviola {
     pub file: Option<Id>,
     pub doc: Project,
     sel: Option<usize>,
@@ -48,7 +48,7 @@ fn find(fs: &Fs, path: &str) -> Option<Id> {
 fn len_ms(fs: &Fs, id: Id) -> u32 {
     match &fs.node(id).kind {
         Kind::Video { secs, .. } => secs * 1000,
-        Kind::Blob(b) => nagare::probe::probe(b).map_or(0, |i| i.ms.min(u32::MAX as u64) as u32),
+        Kind::Blob(b) => prisma::probe::probe(b).map_or(0, |i| i.ms.min(u32::MAX as u64) as u32),
         _ => 0,
     }
 }
@@ -57,10 +57,10 @@ fn mmss(ms: u32) -> String {
     format!("{}:{:02}", ms / 60_000, ms / 1000 % 60)
 }
 
-impl Utsushi {
-    pub fn new(fs: &Fs, file: Option<Id>) -> Utsushi {
+impl Moviola {
+    pub fn new(fs: &Fs, file: Option<Id>) -> Moviola {
         let doc = file.and_then(|f| fs.text(f)).and_then(|t| Project::from_text(t).ok()).unwrap_or_default();
-        Utsushi { file, doc, sel: None, head: 0, playing: None, clips: Vec::new(), line: Rect::default(), media: Vec::new(), tool: Vec::new(), ids: Vec::new(), ids_gen: u32::MAX, undo: Vec::new(), redo: Vec::new() }
+        Moviola { file, doc, sel: None, head: 0, playing: None, clips: Vec::new(), line: Rect::default(), media: Vec::new(), tool: Vec::new(), ids: Vec::new(), ids_gen: u32::MAX, undo: Vec::new(), redo: Vec::new() }
     }
 
     fn save(&self, fs: &mut Fs) {
@@ -133,12 +133,12 @@ fn frame_at(fs: &Fs, f: Id, ms: u32) -> i32 {
     if rec { (ms / 200) as i32 * 16 } else { (ms / 500 % 16) as i32 * 64 }
 }
 
-impl App for Utsushi {
+impl App for Moviola {
     fn kind(&self) -> AppKind {
-        AppKind::Utsushi
+        AppKind::Moviola
     }
     fn title(&self, fs: &Fs) -> String {
-        self.file.filter(|&f| fs.exists(f)).map_or_else(|| "Utsushi".into(), |f| {
+        self.file.filter(|&f| fs.exists(f)).map_or_else(|| "Moviola".into(), |f| {
             let n = &fs.node(f).name;
             n.rsplit_once('.').map_or(n.as_str(), |x| x.0).into()
         })

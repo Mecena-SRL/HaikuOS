@@ -1,6 +1,6 @@
-//! Uscita audio comune: Kanade e Musica scrivono su un `Sink`, la scrivania ne ha uno solo
+//! Uscita audio comune: Diapason e Musica scrivono su un `Sink`, la scrivania ne ha uno solo
 //! (`desk::audio::Out`) che il kernel svuota verso la scheda. Formato fisso: stereo i16.
-use nagare::Pcm;
+use prisma::Pcm;
 
 /// Destinazione del suono: coppie L,R interlacciate alla frequenza `rate`.
 pub trait Sink {

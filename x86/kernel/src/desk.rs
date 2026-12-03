@@ -84,7 +84,7 @@ pub fn run(f: &Fb) -> ! {
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     let mut d = Desk::new(f.w, f.h, scale);
-    // Scheda audio: Musica e Kanade scrivono sull'uscita della scrivania, qui la si svuota.
+    // Scheda audio: Musica e Diapason scrivono sull'uscita della scrivania, qui la si svuota.
     let mut card = crate::ac97::probe().map(crate::ac97::MkAudio::new);
     if card.is_some() {
         d.attach_audio(crate::ac97::RATE);

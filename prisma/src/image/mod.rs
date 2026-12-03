@@ -246,13 +246,13 @@ mod tests {
         assert_eq!(decode(&e).unwrap(), op);
     }
 
-    /// `NAGARE_DUMP=dir cargo test -- --ignored dump`: scrive file da verificare con
+    /// `PRISMA_DUMP=dir cargo test -- --ignored dump`: scrive file da verificare con
     /// decodificatori esterni (tests/data/check_image.py).
     #[test]
     #[ignore]
     fn dump() {
         extern crate std;
-        let dir = std::env::var("NAGARE_DUMP").unwrap();
+        let dir = std::env::var("PRISMA_DUMP").unwrap();
         let img = testutil::pattern(97, 61, true);
         let op = testutil::pattern(97, 61, false);
         for (name, im, f, q) in [
@@ -304,14 +304,14 @@ mod tests {
         std::fs::write(alloc::format!("{dir}/big.png"), encode(&testutil::pattern(1500, 1000, false), Format::Png, 60).unwrap()).unwrap();
     }
 
-    /// `NAGARE_BENCH=file cargo test --release -- --ignored bench --nocapture`:
+    /// `PRISMA_BENCH=file cargo test --release -- --ignored bench --nocapture`:
     /// tempi di decodifica e di codifica PNG/GIF/QOI di un file.
     #[test]
     #[ignore]
     fn bench() {
         extern crate std;
         use std::time::Instant;
-        let b = std::fs::read(std::env::var("NAGARE_BENCH").unwrap()).unwrap();
+        let b = std::fs::read(std::env::var("PRISMA_BENCH").unwrap()).unwrap();
         let t = Instant::now();
         let img = decode(&b).unwrap();
         std::println!("decode {}x{} {:?}", img.w, img.h, t.elapsed());

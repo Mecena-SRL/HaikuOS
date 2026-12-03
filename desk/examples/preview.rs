@@ -130,7 +130,7 @@ fn main() {
         let _ = first;
         shot(&mut d, &dir, "desk_foto_visore");
     }
-    for (n, k, file) in [("kanade", AppKind::Kanade, "Prima.kanade"), ("utsushi", AppKind::Utsushi, "Vacanze.utsushi"), ("shiori", AppKind::Shiori, "Il quaderno.md"), ("shiori_scaffale", AppKind::Shiori, "")] {
+    for (n, k, file) in [("diapason", AppKind::Diapason, "Prima.diapason"), ("moviola", AppKind::Moviola, "Vacanze.moviola"), ("biblioteca", AppKind::Biblioteca, "Il quaderno.md"), ("biblioteca_scaffale", AppKind::Biblioteca, ""), ("lumen", AppKind::Lumen, "Sfumatura.png")] {
         if want(n) {
             let mut d = new(10);
             let f = d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == file);
@@ -182,7 +182,7 @@ fn main() {
         shot(&mut d, &dir, "desk_controllo");
         d.overlay = Overlay::None;
         d.notify(AppKind::Files, "Cestino svuotato", "3 elementi eliminati");
-        d.notify(AppKind::Music, "In riproduzione", "Neve sul lago — Lumen Trio");
+        d.notify(AppKind::Music, "In riproduzione", "Neve sul lago — Trio Aurora");
         d.show(Overlay::Notifications);
         shot(&mut d, &dir, "desk_notifiche");
         d.overlay = Overlay::None;

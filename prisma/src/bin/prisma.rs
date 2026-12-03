@@ -1,7 +1,7 @@
-//! `nagare`: un piccolo ffmpeg per l'host.
-//!   nagare info FILE...
-//!   nagare convert IN OUT [-q QUALITÀ]   (formato di uscita dall'estensione)
-use nagare::{audio, image, probe};
+//! `prisma`: un piccolo ffmpeg per l'host.
+//!   prisma info FILE...
+//!   prisma convert IN OUT [-q QUALITÀ]   (formato di uscita dall'estensione)
+use prisma::{audio, image, probe};
 use std::{env, fs, process::exit};
 
 fn main() {
@@ -10,10 +10,10 @@ fn main() {
         ["info", ref files @ ..] if !files.is_empty() => files.iter().try_for_each(|f| info(f)),
         ["convert", i, o] => convert(i, o, 90),
         ["convert", i, o, "-q", q] => q.parse().map_err(|_| "qualità non valida".into()).and_then(|q| convert(i, o, q)),
-        _ => Err("uso: nagare info FILE... | nagare convert IN OUT [-q 1..100]".into()),
+        _ => Err("uso: prisma info FILE... | prisma convert IN OUT [-q 1..100]".into()),
     };
     if let Err(e) = r {
-        eprintln!("nagare: {e}");
+        eprintln!("prisma: {e}");
         exit(1);
     }
 }
@@ -47,7 +47,7 @@ fn info(f: &str) -> Result<(), String> {
 fn convert(i: &str, o: &str, q: u8) -> Result<(), String> {
     let b = read(i)?;
     let ext = o.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    let err = |e: nagare::Error| format!("{i} → {o}: {e:?}");
+    let err = |e: prisma::Error| format!("{i} → {o}: {e:?}");
     use image::Format as F;
     let img = match ext.as_str() {
         "png" => Some(F::Png),
@@ -79,7 +79,7 @@ fn convert(i: &str, o: &str, q: u8) -> Result<(), String> {
     } else if let Some(f) = snd {
         audio::encode(&audio::decode(&b).map_err(err)?, f).map_err(err)?
     } else if matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "avi" | "mov") {
-        return Err(format!("{o}: demux/remux video non ancora disponibile in nagare"));
+        return Err(format!("{o}: demux/remux video non ancora disponibile in prisma"));
     } else {
         return Err(format!("{o}: estensione di uscita sconosciuta"));
     };

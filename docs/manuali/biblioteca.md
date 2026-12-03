@@ -1,4 +1,4 @@
-# Shiori (栞) — libri e documenti
+# Biblioteca — libri e manuali
 
 ## Nella scrivania
 Si apre con un `.md`, `.pdf` o `.epub` (esempio: `Documenti/Il quaderno.md`); dal dock
@@ -11,10 +11,10 @@ mostra lo **scaffale** dei libri trovati nella cartella Inizio.
 ## Per gli agenti (MCP)
 | Strumento | Cosa fa |
 |---|---|
-| `shiori_add {path, title?}` | mette il libro sullo scaffale (titolo dal primo `#`) |
-| `shiori_read {path, page?}` | legge una pagina di 30 righe e la ricorda |
-| `shiori_mark {path, page?}` | mette/toglie un segnalibro |
-| `shiori_show` | lo scaffale con pagine e segnalibri |
+| `biblioteca_add {path, title?}` | mette il libro sullo scaffale (titolo dal primo `#`) |
+| `biblioteca_read {path, page?}` | legge una pagina di 30 righe e la ricorda |
+| `biblioteca_mark {path, page?}` | mette/toglie un segnalibro |
+| `biblioteca_show` | lo scaffale con pagine e segnalibri |
 
 ## Cosa manca
 PDF ed EPUB non si leggono ancora (mostra un avviso). Pagina e segnalibri della finestra

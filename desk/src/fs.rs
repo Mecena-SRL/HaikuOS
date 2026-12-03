@@ -22,14 +22,14 @@ pub enum Kind {
     Archive,
     App(u8),
     /// File vero: i suoi byte. Il genere si ricava dall'estensione (`genre`), il formato
-    /// dal contenuto (`nagare::probe`).
+    /// dal contenuto (`prisma::probe`).
     Blob(Vec<u8>),
 }
 
 impl Kind {
     /// File vero che contiene un'immagine decodificabile.
     pub fn is_real_image(&self) -> bool {
-        matches!(self, Kind::Blob(b) if nagare::image::sniff(b).is_some())
+        matches!(self, Kind::Blob(b) if prisma::image::sniff(b).is_some())
     }
 }
 
@@ -39,11 +39,11 @@ pub enum Genre {
     Image,
     Audio,
     Video,
-    /// Brano di Kanade.
+    /// Brano di Diapason.
     Song,
-    /// Progetto di Utsushi.
+    /// Progetto di Moviola.
     Movie,
-    /// Libro o documento da leggere in Shiori.
+    /// Libro o documento da leggere in Biblioteca.
     Book,
     Other,
 }
@@ -58,9 +58,9 @@ pub fn genre(name: &str) -> Genre {
         Genre::Audio
     } else if is(&["mp4", "m4v", "mkv", "webm", "avi", "mov", "ogv"]) {
         Genre::Video
-    } else if is(&["kanade"]) {
+    } else if is(&["diapason"]) {
         Genre::Song
-    } else if is(&["utsushi"]) {
+    } else if is(&["moviola"]) {
         Genre::Movie
     } else if is(&["pdf", "epub", "md"]) {
         Genre::Book
@@ -103,8 +103,8 @@ impl Node {
                 Genre::Image => "Immagine",
                 Genre::Audio => "Audio",
                 Genre::Video => "Filmato",
-                Genre::Song => "Brano di Kanade",
-                Genre::Movie => "Progetto di Utsushi",
+                Genre::Song => "Brano di Diapason",
+                Genre::Movie => "Progetto di Moviola",
                 Genre::Book => "Libro",
                 Genre::Other => "Documento",
             },
@@ -227,20 +227,20 @@ pub fn date_str(mins: u32, now: u32) -> String {
 
 /// PNG 320×200: sfumatura diagonale dal blu del logo al rosa del tramonto.
 fn demo_png() -> Vec<u8> {
-    let mut img = nagare::Image::new(320, 200);
+    let mut img = prisma::Image::new(320, 200);
     for (i, p) in img.px.iter_mut().enumerate() {
         let (x, y) = ((i % 320) as u32, (i / 320) as u32);
         let t = (x * 2 + y * 3) * 255 / (319 * 2 + 199 * 3);
         *p = 0xFF00_0000 | (0x1B + (0xE0 - 0x1B) * t / 255) << 16 | (0x2A + (0x7A - 0x2A) * t / 255) << 8 | (0x4A + (0x5F - 0x4A) * t / 255);
     }
-    nagare::image::encode(&img, nagare::image::Format::Png, 10).unwrap_or_default()
+    prisma::image::encode(&img, prisma::image::Format::Png, 10).unwrap_or_default()
 }
 
-/// Brano d'esempio per Kanade: arpeggio di Do, Fa e Sol, poi la melodia.
+/// Brano d'esempio per Diapason: arpeggio di Do, Fa e Sol, poi la melodia.
 const PRIMA: &str = "bpm 108\n0 2 60 96\n2 2 64 80\n4 2 67 80\n6 2 72 90\n8 2 65 96\n10 2 69 80\n12 2 72 80\n14 2 77 90\n16 2 67 96\n18 2 71 80\n20 2 74 80\n22 2 79 90\n24 8 72 110\n24 8 64 70\n";
-/// Sequenza d'esempio per Utsushi (filmati della cartella Filmati).
+/// Sequenza d'esempio per Moviola (filmati della cartella Filmati).
 const VACANZE: &str = "Onde.mp4\t2000\t14000\nTramonto sul mare.mp4\t0\t9000\nAurora boreale.mp4\t5000\t20000\n";
-/// Libro d'esempio per Shiori.
+/// Libro d'esempio per Biblioteca.
 const QUADERNO: &str = "# Il quaderno\n\n## I. Il treno delle sei\n\nIl quaderno era rimasto sul sedile di fronte, con la copertina blu un po' consumata agli angoli e un elastico che non teneva più niente. Marta lo notò soltanto a Bologna, quando il vagone si svuotò di colpo e restò lei sola, con il rumore regolare delle rotaie e la luce bassa di novembre che entrava di traverso dai finestrini.\n\nNon c'era un nome sulla prima pagina. C'era invece una data, scritta con cura, e sotto una riga sola: \"Tre cose belle al giorno, anche piccole, anche storte.\"\n\n## II. Le cose piccole\n\nLe pagine seguivano tutte lo stesso schema. Tre righe, a volte quattro, mai di più. Il caffè bevuto in piedi al bancone, caldo al punto giusto. Un bambino che salutava il treno dal passaggio a livello. La neve vista dall'alto, sulle cime, mentre in pianura pioveva.\n\nMarta lesse piano, come si legge una lettera che non è indirizzata a noi. Alcune righe erano allegre, altre stanche, qualcuna cancellata e riscritta. In una pagina di febbraio c'era scritto soltanto: \"Oggi niente. Domani di più.\" E il giorno dopo, infatti, le righe erano cinque.\n\n## III. La fermata\n\nA Firenze il treno rallentò e Marta chiuse il quaderno. Pensò di lasciarlo al capotreno, poi di portarlo all'ufficio oggetti smarriti, poi di non fare niente. Alla fine lo tenne sulle ginocchia fino all'ultima stazione, senza aprirlo più.\n\nScendendo, lo consegnò allo sportello. L'impiegato le chiese se sapeva di chi fosse. Lei disse di no, e mentre lo diceva si accorse che non era del tutto vero: sapeva come quella persona guardava le cose, e forse era abbastanza.\n\n## IV. Tre righe\n\nQuella sera, a casa, Marta prese un quaderno qualsiasi dal cassetto della scrivania. Scrisse la data in alto, con cura, e poi si fermò a lungo con la penna sospesa.\n\nLa prima riga fu facile: il treno, la luce di traverso. La seconda le costò un po' di più. La terza la scrisse il mattino dopo, al bancone, con il caffè caldo al punto giusto.\n";
 
 /// FLAC stereo di 2 s: La a 440 Hz che sfuma (seno per ricorrenza, niente libm).
@@ -255,7 +255,7 @@ fn demo_flac() -> Vec<u8> {
         data.extend_from_slice(&[s, s / 2]);
         (a, b) = (k * a - b, a);
     }
-    nagare::audio::encode(&nagare::Pcm { rate, channels: 2, data }, nagare::audio::Format::Flac).unwrap_or_default()
+    prisma::audio::encode(&prisma::Pcm { rate, channels: 2, data }, prisma::audio::Format::Flac).unwrap_or_default()
 }
 
 impl Default for Fs {
@@ -320,15 +320,15 @@ impl Fs {
         }
         // Musica.
         let tracks = [
-            ("Haiku d'inverno", "Lumen Trio", "Stagioni"),
-            ("Neve sul lago", "Lumen Trio", "Stagioni"),
+            ("Haiku d'inverno", "Trio Aurora", "Stagioni"),
+            ("Neve sul lago", "Trio Aurora", "Stagioni"),
             ("Ciliegi", "Mare Calmo", "Primavera"),
             ("Vento di marzo", "Mare Calmo", "Primavera"),
             ("Luce lenta", "Orsa Minore", "Notturni"),
             ("Faro", "Orsa Minore", "Notturni"),
             ("Treno delle sei", "Città Aperta", "Pendolari"),
             ("Pioggia sui tetti", "Città Aperta", "Pendolari"),
-            ("Cinque sette cinque", "Lumen Trio", "Stagioni"),
+            ("Cinque sette cinque", "Trio Aurora", "Stagioni"),
             ("Ultima corsa", "Città Aperta", "Pendolari"),
         ];
         for (i, (t, a, al)) in tracks.iter().enumerate() {
@@ -363,13 +363,13 @@ impl Fs {
         // Scrivania.
         fs.add(fs.desktop, "Benvenuto.txt", Kind::Text(BENVENUTO.into()), BENVENUTO.len() as u64, now - 60);
         fs.add(fs.desktop, "Cartolina.jpg", Kind::Image { scene: Scene::Sunset, seed: 3, w: 2400, h: 1600, cap: 0 }, 1_200_000, now - 2 * 60);
-        // File veri, fatti dai codificatori di nagare: le app li decodificano davvero.
+        // File veri, fatti dai codificatori di prisma: le app li decodificano davvero.
         let png = demo_png();
         fs.add(fs.pictures, "Sfumatura.png", Kind::Blob(png.clone()), png.len() as u64, now - 30);
         let flac = demo_flac();
         fs.add(fs.music, "La 440.flac", Kind::Blob(flac.clone()), flac.len() as u64, now - 30);
         // Documenti delle app della suite (stessi formati del server MCP).
-        for (dir, name, t) in [(fs.music, "Prima.kanade", PRIMA), (fs.movies, "Vacanze.utsushi", VACANZE), (fs.docs, "Il quaderno.md", QUADERNO)] {
+        for (dir, name, t) in [(fs.music, "Prima.diapason", PRIMA), (fs.movies, "Vacanze.moviola", VACANZE), (fs.docs, "Il quaderno.md", QUADERNO)] {
             fs.add(dir, name, Kind::Blob(t.as_bytes().to_vec()), t.len() as u64, now - 20);
         }
         let t = fs.lookup(fs.docs, "Leggimi.txt").unwrap();

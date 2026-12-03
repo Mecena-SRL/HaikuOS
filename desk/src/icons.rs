@@ -31,12 +31,14 @@ pub enum AppIcon {
     Messages,
     /// Rubrica (persona su viola).
     Contacts,
-    /// Kanade: chitarra su arancio.
-    Kanade,
-    /// Utsushi: ciak con stella su indaco.
-    Utsushi,
-    /// Shiori: libro aperto con segnalibro su verde acqua.
-    Shiori,
+    /// Diapason: diapason e croma su arancio.
+    Diapason,
+    /// Moviola: ciak con stella su indaco.
+    Moviola,
+    /// Biblioteca: libro aperto con segnalibro su verde acqua.
+    Biblioteca,
+    /// Lumen: obiettivo col diaframma aperto sulla luce, su grafite.
+    Lumen,
     // Tipi di file
     Folder,
     FolderSys,
@@ -306,20 +308,42 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 circ(&mut p, r, 50, 38, 14, white);
                 rr(&mut p, r, 26, 58, 48, 28, 14, white);
             }
-            AppIcon::Kanade => {
+            AppIcon::Diapason => {
                 let r = plate(&mut p, n, 0xFFB85C, 0xE8590C);
-                // Chitarra in diagonale: manico, paletta, cassa a due lobi, foro e corde.
-                ln(&mut p, r, 50, 52, 74, 26, 7, rgb(0x5B3A1E));
-                rr(&mut p, r, 70, 16, 14, 14, 4, rgb(0x3B2412));
-                circ(&mut p, r, 38, 66, 19, white);
-                circ(&mut p, r, 52, 52, 13, white);
-                circ(&mut p, r, 43, 60, 6, rgb(0x3B2412));
-                ln(&mut p, r, 30, 74, 36, 68, 5, rgb(0x5B3A1E));
-                for k in [-1, 1] {
-                    ln(&mut p, r, 33 + k, 71 + k, 77 + k, 23 + k, 1, rgba(0xD9D9D9, 200));
-                }
+                // Diapason: rebbi a U e gambo, onde a sinistra; a destra una croma.
+                let u = [Seg::M(30.0, 16.0), Seg::L(37.0, 16.0), Seg::L(37.0, 50.0), Seg::Q(37.0, 55.0, 42.0, 55.0), Seg::Q(47.0, 55.0, 47.0, 50.0), Seg::L(47.0, 16.0), Seg::L(54.0, 16.0), Seg::L(54.0, 50.0), Seg::Q(54.0, 62.0, 42.0, 62.0), Seg::Q(30.0, 62.0, 30.0, 50.0), Seg::Z];
+                shape(&mut p, r, &u, white);
+                rr(&mut p, r, 39, 60, 6, 26, 3, white);
+                ln(&mut p, r, 22, 20, 22, 34, 3, rgba(0xFFFFFF, 170));
+                ln(&mut p, r, 16, 23, 16, 31, 3, rgba(0xFFFFFF, 110));
+                circ(&mut p, r, 68, 70, 8, white);
+                rr(&mut p, r, 71, 30, 5, 41, 2, white);
+                shape(&mut p, r, &[Seg::M(76.0, 30.0), Seg::Q(78.0, 40.0, 87.0, 44.0), Seg::L(85.0, 50.0), Seg::Q(80.0, 45.0, 76.0, 42.0), Seg::Z], white);
             }
-            AppIcon::Utsushi => {
+            AppIcon::Lumen => {
+                let r = plate(&mut p, n, 0x3A3F4B, 0x101218);
+                // Obiettivo visto di fronte: ghiera, sei lamelle del diaframma e la luce al centro.
+                let pt = |rad: i32, a: i32| ((50 + cos1024(a) * rad / 1024) as f32, (50 + sin1024(a) * rad / 1024) as f32);
+                circ(&mut p, r, 50, 50, 33, rgb(0xC9CED6));
+                circ(&mut p, r, 50, 50, 28, rgb(0x15171C));
+                for i in 0..6 {
+                    let (a0, a1) = (i * 1024 / 6, (i + 1) * 1024 / 6);
+                    let ([v0, v1], [o1, o0]) = ([pt(11, a0), pt(11, a1)], [pt(27, a1 + 60), pt(27, a0 + 60)]);
+                    let c = if i % 2 == 0 { 0x4A505C } else { 0x3A3F4A };
+                    shape(&mut p, r, &[Seg::M(v0.0, v0.1), Seg::L(v1.0, v1.1), Seg::L(o1.0, o1.1), Seg::L(o0.0, o0.1), Seg::Z], rgb(c));
+                }
+                let mut hex = [Seg::Z; 7];
+                for (i, sg) in hex.iter_mut().take(6).enumerate() {
+                    let (x, y) = pt(11, i as i32 * 1024 / 6);
+                    *sg = if i == 0 { Seg::M(x, y) } else { Seg::L(x, y) };
+                }
+                shape(&mut p, r, &hex, rgb(0xFFD36B));
+                circ(&mut p, r, 50, 50, 6, rgb(0xFFF6D8));
+                circ(&mut p, r, 82, 18, 3, white);
+                ln(&mut p, r, 82, 11, 82, 25, 1, white);
+                ln(&mut p, r, 75, 18, 89, 18, 1, white);
+            }
+            AppIcon::Moviola => {
                 let r = plate(&mut p, n, 0x7D7AFF, 0x2E1F8F);
                 // Ciak: asta a strisce inclinata, tavoletta e stella.
                 shape(&mut p, r, &[Seg::M(18.0, 34.0), Seg::L(78.0, 20.0), Seg::L(80.0, 30.0), Seg::L(20.0, 44.0), Seg::Z], rgb(0x1C1C24));
@@ -338,7 +362,7 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 }
                 shape(&mut p, r, &star, rgb(0xFFC83D));
             }
-            AppIcon::Shiori => {
+            AppIcon::Biblioteca => {
                 let r = plate(&mut p, n, 0x4FD8B8, 0x0E7C6B);
                 // Libro aperto: due pagine con righe di testo e un nastro rosso.
                 shape(&mut p, r, &[Seg::M(14.0, 30.0), Seg::L(48.0, 36.0), Seg::L(48.0, 80.0), Seg::L(14.0, 74.0), Seg::Z], white);

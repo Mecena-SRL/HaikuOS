@@ -2,7 +2,7 @@
 //! Il protocollo sta qui (no_std, testabile); il trasporto stdio in `bin/suite-mcp.rs`.
 //! Ogni app registra i suoi strumenti con `tools()` nel proprio modulo.
 use crate::json::{self, obj, Value};
-use crate::{hikari, kanade, shiori, utsushi};
+use crate::{biblioteca, diapason, kairos, lumen, moviola};
 use alloc::{format, string::String, vec, vec::Vec};
 
 /// Versione del protocollo MCP preferita; le altre si accettano se il client le chiede.
@@ -12,10 +12,10 @@ const PROTOCOLS: [&str; 3] = [PROTOCOL, "2025-03-26", "2024-11-05"];
 /// Un documento aperto per ciascuna app, più l'accesso ai file (sull'host: `std::fs`).
 #[derive(Clone)]
 pub struct State {
-    pub library: hikari::Library,
-    pub song: kanade::Song,
-    pub project: utsushi::Project,
-    pub shelf: shiori::Shelf,
+    pub library: kairos::Library,
+    pub song: diapason::Song,
+    pub project: moviola::Project,
+    pub shelf: biblioteca::Shelf,
     pub load: fn(&str) -> Option<Vec<u8>>,
     pub save: fn(&str, &[u8]) -> bool,
 }
@@ -55,7 +55,7 @@ pub struct Tool {
 
 /// Tutti gli strumenti delle app.
 pub fn tools() -> impl Iterator<Item = &'static Tool> {
-    [hikari::tools(), kanade::tools(), utsushi::tools(), shiori::tools()].into_iter().flatten()
+    [kairos::tools(), lumen::tools(), diapason::tools(), moviola::tools(), biblioteca::tools()].into_iter().flatten()
 }
 
 #[derive(Default)]
@@ -115,7 +115,7 @@ fn initialize(params: &Value) -> Value {
         ("protocolVersion", (*v).into()),
         ("capabilities", obj([("tools", obj([("listChanged", false.into())]))])),
         ("serverInfo", obj([("name", "haiku-suite".into()), ("title", "HaikuOS Suite".into()), ("version", env!("CARGO_PKG_VERSION").into())])),
-        ("instructions", "Suite di HaikuOS: Hikari (foto), Kanade (musica), Utsushi (video), Shiori (libri). / HaikuOS creative apps: photos, music, video, books.".into()),
+        ("instructions", "Suite di HaikuOS: Kairos (album foto), Lumen (sviluppo foto), Diapason (musica), Moviola (video), Biblioteca (libri). / HaikuOS creative apps: photo album, photo editing, music, video, books.".into()),
     ])
 }
 
@@ -137,7 +137,7 @@ mod tests {
             assert!(json::parse(t.schema).is_ok(), "{}", t.name);
             assert_eq!(tools().filter(|u| u.name == t.name).count(), 1, "{}", t.name);
         }
-        for app in ["hikari_", "kanade_", "utsushi_", "shiori_"] {
+        for app in ["kairos_", "diapason_", "moviola_", "biblioteca_"] {
             assert!(tools().any(|t| t.name.starts_with(app)), "{app}");
         }
     }

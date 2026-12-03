@@ -1,4 +1,4 @@
-//! Shiori: lettore di libri e documenti. Lo scaffale è `suite::shiori::Shelf` (pagina e
+//! Biblioteca: lettore di libri e documenti. Lo scaffale è `suite::biblioteca::Shelf` (pagina e
 //! segnalibri per libro, come per gli agenti MCP). Legge testi e Markdown: titoli `#` e
 //! `##` più grandi, a capo sulle parole, pagine sull'altezza della finestra.
 //! Barra: Libreria (torna allo scaffale), indice, dimensione del testo, segnalibro.
@@ -12,7 +12,7 @@ use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use crate::ui;
 use alloc::{format, string::String, vec::Vec};
-use suite::shiori::{Book, Shelf};
+use suite::biblioteca::{Book, Shelf};
 
 /// Riga impaginata: testo, livello (0 corpo, 1 `#`, 2 `##`), altezza.
 struct Line {
@@ -30,7 +30,7 @@ struct Layout {
     toc: Vec<(String, u32)>,
 }
 
-pub struct Shiori {
+pub struct Biblioteca {
     pub file: Option<Id>,
     pub doc: Shelf,
     /// Si mostra lo scaffale (anche con un libro aperto prima).
@@ -97,9 +97,9 @@ fn cover_color(t: &str) -> u32 {
     C[t.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) as usize % C.len()]
 }
 
-impl Shiori {
-    pub fn new(fs: &Fs, file: Option<Id>) -> Shiori {
-        let mut s = Shiori { file: None, doc: Shelf::default(), shelf: true, scale: 100, toc: false, lay: None, page_r: Rect::default(), list: Vec::new(), tool: Vec::new(), toc_r: Vec::new() };
+impl Biblioteca {
+    pub fn new(fs: &Fs, file: Option<Id>) -> Biblioteca {
+        let mut s = Biblioteca { file: None, doc: Shelf::default(), shelf: true, scale: 100, toc: false, lay: None, page_r: Rect::default(), list: Vec::new(), tool: Vec::new(), toc_r: Vec::new() };
         if let Some(f) = file {
             s.open(fs, f);
         }
@@ -109,7 +109,7 @@ impl Shiori {
     fn open(&mut self, fs: &Fs, f: Id) {
         let path = fs.path(f);
         if !self.doc.books.iter().any(|b| b.path == path) {
-            let title = suite::shiori::title(&fs.node(f).name, fs.text(f).unwrap_or(""));
+            let title = suite::biblioteca::title(&fs.node(f).name, fs.text(f).unwrap_or(""));
             self.doc.books.push(Book { path, title, ..Default::default() });
         }
         (self.file, self.shelf, self.toc) = (Some(f), false, false);
@@ -168,7 +168,7 @@ impl Shiori {
             }
             let n = cx.fs.node(id).name.clone();
             let text = cx.fs.text(id);
-            let title = suite::shiori::title(&n, text.unwrap_or(""));
+            let title = suite::biblioteca::title(&n, text.unwrap_or(""));
             let old = p.opacity;
             if text.is_none() {
                 p.opacity = 110;
@@ -202,16 +202,16 @@ impl Shiori {
     }
 }
 
-impl App for Shiori {
+impl App for Biblioteca {
     fn kind(&self) -> AppKind {
-        AppKind::Shiori
+        AppKind::Biblioteca
     }
     fn title(&self, fs: &Fs) -> String {
         if !self.reading() {
             return "Libreria".into();
         }
         let path = self.file.filter(|&f| fs.exists(f)).map(|f| fs.path(f));
-        self.doc.books.iter().find(|b| Some(&b.path) == path.as_ref()).map_or_else(|| "Shiori".into(), |b| b.title.clone())
+        self.doc.books.iter().find(|b| Some(&b.path) == path.as_ref()).map_or_else(|| "Biblioteca".into(), |b| b.title.clone())
     }
     fn size(&self) -> (i32, i32) {
         (720, 760)

@@ -1,4 +1,4 @@
-//! Utsushi (映): montaggio video. Documento: il progetto, una sequenza di clip (file e
+//! Moviola: montaggio video. Documento: il progetto, una sequenza di clip (file e
 //! intervallo in ms). Per ora si monta la lista; il rendering del filmato non c'è ancora.
 use crate::json::Value;
 use crate::mcp::{field, int, text, State, Tool};
@@ -44,7 +44,7 @@ fn index(s: &State, a: &Value) -> Result<usize, String> {
 
 fn add(s: &mut State, a: &Value) -> Result<String, String> {
     let path = field(text(a, "path")?, "")?;
-    let len = (s.load)(path).and_then(|b| nagare::probe::probe(&b)).map(|i| i.ms as u32);
+    let len = (s.load)(path).and_then(|b| prisma::probe::probe(&b)).map(|i| i.ms as u32);
     let from = int(a, "from").unwrap_or(0).max(0) as u32;
     let to = int(a, "to").map(|t| t.clamp(0, u32::MAX as i64) as u32).or(len).ok_or("manca 'to' e il file non dà la durata / missing 'to'")?;
     if to <= from {
@@ -90,11 +90,11 @@ fn show(s: &mut State, _: &Value) -> Result<String, String> {
 /// Strumenti MCP di questa app.
 pub fn tools() -> &'static [Tool] {
     &[
-        Tool { name: "utsushi_add", desc: "Aggiunge una clip in fondo (from/to in ms; senza 'to' usa la durata del file) / Append a clip", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"from":{"type":"integer"},"to":{"type":"integer"}},"required":["path"]}"#, run: add },
-        Tool { name: "utsushi_trim", desc: "Cambia inizio e fine di una clip / Trim a clip", schema: r#"{"type":"object","properties":{"index":{"type":"integer"},"from":{"type":"integer"},"to":{"type":"integer"}},"required":["index"]}"#, run: trim },
-        Tool { name: "utsushi_move", desc: "Sposta una clip in un'altra posizione / Reorder a clip", schema: r#"{"type":"object","properties":{"index":{"type":"integer"},"to":{"type":"integer"}},"required":["index","to"]}"#, run: moveto },
-        Tool { name: "utsushi_remove", desc: "Toglie una clip / Remove a clip", schema: r#"{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]}"#, run: remove },
-        Tool { name: "utsushi_show", desc: "Mostra la sequenza / Show the timeline", schema: r#"{"type":"object","properties":{}}"#, run: show },
+        Tool { name: "moviola_add", desc: "Aggiunge una clip in fondo (from/to in ms; senza 'to' usa la durata del file) / Append a clip", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"from":{"type":"integer"},"to":{"type":"integer"}},"required":["path"]}"#, run: add },
+        Tool { name: "moviola_trim", desc: "Cambia inizio e fine di una clip / Trim a clip", schema: r#"{"type":"object","properties":{"index":{"type":"integer"},"from":{"type":"integer"},"to":{"type":"integer"}},"required":["index"]}"#, run: trim },
+        Tool { name: "moviola_move", desc: "Sposta una clip in un'altra posizione / Reorder a clip", schema: r#"{"type":"object","properties":{"index":{"type":"integer"},"to":{"type":"integer"}},"required":["index","to"]}"#, run: moveto },
+        Tool { name: "moviola_remove", desc: "Toglie una clip / Remove a clip", schema: r#"{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]}"#, run: remove },
+        Tool { name: "moviola_show", desc: "Mostra la sequenza / Show the timeline", schema: r#"{"type":"object","properties":{}}"#, run: show },
     ]
 }
 

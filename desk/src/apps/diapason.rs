@@ -1,8 +1,8 @@
-//! Kanade: componi musica su un rullo di pianoforte. Il brano è `suite::kanade::Song`
+//! Diapason: componi musica su un rullo di pianoforte. Il brano è `suite::diapason::Song`
 //! (lo stesso degli agenti MCP); qui il disegno, i clic e la riproduzione sull'uscita audio
 //! comune. Clic su una casella: mette o toglie una nota di un ottavo; clic sul righello:
 //! sposta la testina. Barra in alto: trasporto, display (battuta.tempo, bpm, durata) e
-//! tempo con − e +. Rotella o frecce: scorre le ottave. Il file `.kanade` si salva a ogni
+//! tempo con − e +. Rotella o frecce: scorre le ottave. Il file `.diapason` si salva a ogni
 //! modifica; Cmd Z annulla.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
@@ -14,7 +14,7 @@ use crate::text::{Face, Weight};
 use crate::ui;
 use alloc::{format, string::String, vec, vec::Vec};
 use suite::audio::Feeder;
-use suite::kanade::{name, Note, Song, MAX_STEPS};
+use suite::diapason::{name, Note, Song, MAX_STEPS};
 
 /// Righe che si vorrebbero vedere (due ottave e la nota in cima) e altezza minima di riga.
 const ROWS: i32 = 25;
@@ -22,7 +22,7 @@ const ROW_MIN: i32 = 14;
 /// Altezza del righello delle battute.
 const RULER: i32 = 18;
 
-pub struct Kanade {
+pub struct Diapason {
     pub file: Option<Id>,
     pub doc: Song,
     /// Riproduzione: inizio (ms dell'orologio) e suono, se c'è una scheda.
@@ -41,11 +41,11 @@ pub struct Kanade {
     redo: Vec<Song>,
 }
 
-impl Kanade {
-    pub fn new(fs: &Fs, file: Option<Id>) -> Kanade {
+impl Diapason {
+    pub fn new(fs: &Fs, file: Option<Id>) -> Diapason {
         let doc = file.and_then(|f| fs.text(f)).and_then(|t| Song::from_text(t).ok()).unwrap_or_default();
         let lo = doc.notes.iter().map(|n| n.key).min().map_or(60, |k| k / 12 * 12);
-        Kanade { file, doc, play: None, pos: 0, start: 0, grid: Rect::default(), ruler: Rect::default(), tool: Vec::new(), lo, rows: ROWS, steps: 32, undo: Vec::new(), redo: Vec::new() }
+        Diapason { file, doc, play: None, pos: 0, start: 0, grid: Rect::default(), ruler: Rect::default(), tool: Vec::new(), lo, rows: ROWS, steps: 32, undo: Vec::new(), redo: Vec::new() }
     }
 
     fn save(&self, fs: &mut Fs) {
@@ -88,12 +88,12 @@ impl Kanade {
 
     fn toggle(&mut self, cx: &mut Ctx) {
         if self.play.take().is_some() {
-            cx.media.out.release(AppKind::Kanade);
+            cx.media.out.release(AppKind::Diapason);
             return;
         }
         let at = self.step_ms(self.start);
         let feed = cx.media.out.live().then(|| {
-            cx.media.out.claim(AppKind::Kanade);
+            cx.media.out.claim(AppKind::Diapason);
             let mut f = Feeder::new(self.doc.render(suite::audio::Sink::rate(&cx.media.out)));
             f.seek(at);
             f
@@ -105,14 +105,14 @@ impl Kanade {
     /// Esporta il brano in WAV accanto al file (sovrascrive l'esportazione precedente).
     fn export(&self, cx: &mut Ctx) {
         let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) else { return };
-        let Ok(b) = nagare::audio::encode(&self.doc.render(44100), nagare::audio::Format::Wav) else { return };
+        let Ok(b) = prisma::audio::encode(&self.doc.render(44100), prisma::audio::Format::Wav) else { return };
         let (dir, n) = (cx.fs.node(f).parent, format!("{}.wav", stem(&cx.fs.node(f).name)));
         let id = match cx.fs.children(dir).into_iter().find(|&c| cx.fs.node(c).name == n) {
             Some(id) => id,
             None => cx.fs.add(dir, &n, Kind::Blob(Vec::new()), 0, cx.now_min),
         };
         cx.fs.write(id, b);
-        cx.reqs.push(Req::Notify { app: AppKind::Kanade, title: "Esportato".into(), body: n });
+        cx.reqs.push(Req::Notify { app: AppKind::Diapason, title: "Esportato".into(), body: n });
     }
 }
 
@@ -121,12 +121,12 @@ fn stem(n: &str) -> &str {
     n.rsplit_once('.').map_or(n, |x| x.0)
 }
 
-impl App for Kanade {
+impl App for Diapason {
     fn kind(&self) -> AppKind {
-        AppKind::Kanade
+        AppKind::Diapason
     }
     fn title(&self, fs: &Fs) -> String {
-        self.file.filter(|&f| fs.exists(f)).map_or_else(|| "Kanade".into(), |f| stem(&fs.node(f).name).into())
+        self.file.filter(|&f| fs.exists(f)).map_or_else(|| "Diapason".into(), |f| stem(&fs.node(f).name).into())
     }
     fn size(&self) -> (i32, i32) {
         (960, 640)
@@ -311,12 +311,12 @@ impl App for Kanade {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         let Some((t0, feed)) = &mut self.play else { return false };
         self.pos = cx.now_ms.wrapping_sub(*t0);
-        if let (Some(f), Some(out)) = (feed, cx.media.out.sink(AppKind::Kanade)) {
+        if let (Some(f), Some(out)) = (feed, cx.media.out.sink(AppKind::Diapason)) {
             f.feed(out, cx.media.volume);
         }
         if self.head_ms() > self.doc.ms() + 200 {
             self.play = None;
-            cx.media.out.release(AppKind::Kanade);
+            cx.media.out.release(AppKind::Diapason);
         }
         true
     }

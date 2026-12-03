@@ -1,6 +1,7 @@
-//! Foto: libreria raggruppata per mese, album dalle cartelle, preferiti, zoom della griglia,
-//! visore con frecce, cuore, pannello informazioni, rotazione, regolazioni (esposizione,
-//! saturazione, calore) e presentazione con dissolvenza.
+//! Kairos: l'album fotografico di sistema. Libreria raggruppata per mese, album dalle
+//! cartelle, preferiti, zoom della griglia, visore con frecce, cuore, pannello informazioni,
+//! rotazione, ritocchi veloci (esposizione, saturazione, calore) e presentazione con
+//! dissolvenza. «Modifica» apre la foto in Lumen per lo sviluppo completo.
 use crate::app::*;
 use crate::fs::{date_of, Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
@@ -256,7 +257,7 @@ impl Photos {
 fn shot_info(fs: &Fs, id: Id) -> String {
     let n = fs.node(id);
     if let Some(e) = match &n.kind {
-        Kind::Blob(b) => nagare::image::jpeg::exif(b),
+        Kind::Blob(b) => prisma::image::jpeg::exif(b),
         _ => None,
     } {
         let mut v: Vec<String> = Vec::new();
@@ -378,6 +379,13 @@ impl App for Photos {
             }
             self.tool.push((br, id));
         }
+        if self.open.is_some() {
+            let w = p.text_w(th.fs, "Modifica") + 20;
+            rx -= w + 6;
+            let br = Rect::new(rx, y, w, b);
+            ui::button(p, br, "Modifica", true, &th);
+            self.tool.push((br, 15));
+        }
         if self.open.is_none() && self.narrow {
             // al posto della barra laterale: Libreria, Preferiti, Video, Album
             let sel = match self.src {
@@ -421,6 +429,7 @@ impl App for Photos {
                 }
                 self.slideshow = if self.slideshow.is_some() { None } else { Some(cx.now_ms) };
             }
+            15 => self.edit_in_lumen(cx),
             20 => self.cell = 60 + ui::slider_value(r, x) * 180 / 1000,
             30..=33 => {
                 self.src = [Source::Library, Source::Favorites, Source::Videos, Source::Album(cx.fs.pictures)][id as usize - 30];
@@ -617,6 +626,7 @@ impl App for Photos {
             Key::Left if self.open.is_some() => self.step(cx.fs, -1),
             Key::Right | Key::Char(' ') if self.open.is_some() => self.step(cx.fs, 1),
             Key::Char('r') if m.cmd() => self.rotate = (self.rotate + 3) % 4,
+            Key::Char('e') if m.cmd() && self.open.is_some() => self.edit_in_lumen(cx),
             Key::Char('.') => {
                 if let Some(o) = self.open {
                     let f = cx.fs.node(o).fav;
@@ -650,7 +660,7 @@ impl App for Photos {
 
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         vec![
-            ("Immagine", vec![MenuItem::new("Ruota a sinistra", "Cmd R", 400), MenuItem::new("Preferito", ".", 401), MenuItem::new("Regola", "", 402).on(self.editing), MenuItem::new("Presentazione", "", 403)]),
+            ("Immagine", vec![MenuItem::new("Ruota a sinistra", "Cmd R", 400), MenuItem::new("Preferito", ".", 401), MenuItem::new("Regola", "", 402).on(self.editing), MenuItem::new("Presentazione", "", 403), MenuItem::new("Modifica in Lumen", "Cmd E", 404).enabled(self.open.is_some())]),
             ("Vista", vec![MenuItem::new("Ingrandisci miniature", "Cmd +", 410), MenuItem::new("Riduci miniature", "Cmd -", 411), MenuItem::new("Informazioni", "", 412).on(self.info)]),
         ]
     }
@@ -671,6 +681,7 @@ impl App for Photos {
                 }
                 self.slideshow = Some(cx.now_ms);
             }
+            404 => self.edit_in_lumen(cx),
             410 => self.cell = (self.cell + 30).min(240),
             411 => self.cell = (self.cell - 30).max(60),
             412 => self.info = !self.info,
@@ -683,6 +694,13 @@ impl Photos {
     fn view_rect_viewer(&self) -> Rect {
         // La griglia non è visibile nel visore: usa l'ultima area disegnata come riferimento.
         self.view
+    }
+
+    /// «Modifica»: la foto aperta passa a Lumen.
+    fn edit_in_lumen(&self, cx: &mut Ctx) {
+        if let Some(o) = self.open {
+            cx.reqs.push(Req::OpenWith(AppKind::Lumen, o));
+        }
     }
 
     /// Per i test: apre una foto nel visore.

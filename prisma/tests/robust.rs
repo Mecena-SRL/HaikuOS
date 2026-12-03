@@ -1,7 +1,7 @@
 //! Robustezza: ogni file di prova, troncato o rovinato a caso, passa per tutti i
 //! decodificatori senza panic, in tempi e memoria limitati; le "bombe" note
 //! (file minuscoli che chiederebbero gigabyte o minuti) vengono rifiutate in fretta.
-use nagare::{audio, image, probe};
+use prisma::{audio, image, probe};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -144,7 +144,7 @@ fn bombs() {
     d.extend([0xFF, 0xD9]);
     all.push(("jpeg scansioni", d));
     // FLAC: intestazione con 2^36 fotogrammi; poi false sincronie a raffica
-    let pcm = nagare::Pcm { rate: 44100, channels: 2, data: vec![0; 8] };
+    let pcm = prisma::Pcm { rate: 44100, channels: 2, data: vec![0; 8] };
     let mut f = audio::encode(&pcm, audio::Format::Flac).unwrap();
     f.truncate(42);
     f[21] |= 0x0F;

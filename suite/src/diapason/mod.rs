@@ -1,10 +1,10 @@
-//! Kanade (奏): composizione musicale. Documento: il brano (tempo e note su una griglia
+//! Diapason: composizione musicale. Documento: il brano (tempo e note su una griglia
 //! di sedicesimi). `render` lo suona con un sintetizzatore a onda triangolare; il risultato
 //! va a un `audio::Sink` (vedi `audio::Feeder`) o in un WAV.
 use crate::json::Value;
 use crate::mcp::{int, text, State, Tool};
 use alloc::{format, string::String, vec, vec::Vec};
-use nagare::Pcm;
+use prisma::Pcm;
 
 /// Lunghezza massima del brano in sedicesimi (256 battute): tiene `render` e la
 /// griglia entro limiti sensati qualunque cosa arrivi da file o da MCP.
@@ -142,7 +142,7 @@ fn clear(s: &mut State, _: &Value) -> Result<String, String> {
 
 fn export(s: &mut State, a: &Value) -> Result<String, String> {
     let out = text(a, "out")?;
-    let b = nagare::audio::encode(&s.song.render(44100), nagare::audio::Format::Wav).map_err(|e| format!("{e:?}"))?;
+    let b = prisma::audio::encode(&s.song.render(44100), prisma::audio::Format::Wav).map_err(|e| format!("{e:?}"))?;
     if !(s.save)(out, &b) {
         return Err(format!("scrittura fallita / cannot write {out}"));
     }
@@ -152,11 +152,11 @@ fn export(s: &mut State, a: &Value) -> Result<String, String> {
 /// Strumenti MCP di questa app.
 pub fn tools() -> &'static [Tool] {
     &[
-        Tool { name: "kanade_tempo", desc: "Imposta il tempo in battiti al minuto / Set tempo (bpm)", schema: r#"{"type":"object","properties":{"bpm":{"type":"integer"}},"required":["bpm"]}"#, run: tempo },
-        Tool { name: "kanade_note", desc: "Aggiunge una nota: inizio e durata in sedicesimi, altezza MIDI, intensità / Add a note", schema: r#"{"type":"object","properties":{"at":{"type":"integer"},"len":{"type":"integer"},"key":{"type":"integer"},"vel":{"type":"integer"}},"required":["at","len","key"]}"#, run: note },
-        Tool { name: "kanade_show", desc: "Mostra il brano / Show the song", schema: r#"{"type":"object","properties":{}}"#, run: show },
-        Tool { name: "kanade_clear", desc: "Cancella tutte le note / Remove all notes", schema: r#"{"type":"object","properties":{}}"#, run: clear },
-        Tool { name: "kanade_export", desc: "Suona il brano e lo salva in WAV / Render the song to WAV", schema: r#"{"type":"object","properties":{"out":{"type":"string"}},"required":["out"]}"#, run: export },
+        Tool { name: "diapason_tempo", desc: "Imposta il tempo in battiti al minuto / Set tempo (bpm)", schema: r#"{"type":"object","properties":{"bpm":{"type":"integer"}},"required":["bpm"]}"#, run: tempo },
+        Tool { name: "diapason_note", desc: "Aggiunge una nota: inizio e durata in sedicesimi, altezza MIDI, intensità / Add a note", schema: r#"{"type":"object","properties":{"at":{"type":"integer"},"len":{"type":"integer"},"key":{"type":"integer"},"vel":{"type":"integer"}},"required":["at","len","key"]}"#, run: note },
+        Tool { name: "diapason_show", desc: "Mostra il brano / Show the song", schema: r#"{"type":"object","properties":{}}"#, run: show },
+        Tool { name: "diapason_clear", desc: "Cancella tutte le note / Remove all notes", schema: r#"{"type":"object","properties":{}}"#, run: clear },
+        Tool { name: "diapason_export", desc: "Suona il brano e lo salva in WAV / Render the song to WAV", schema: r#"{"type":"object","properties":{"out":{"type":"string"}},"required":["out"]}"#, run: export },
     ]
 }
 

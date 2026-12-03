@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Rigenera le immagini di prova di nagare::image con PIL, ImageMagick e ffmpeg.
+# Rigenera le immagini di prova di prisma::image con PIL, ImageMagick e ffmpeg.
 # Per ogni file X scrive X.rgba = attesa decodificata da PIL:
 #   u32le w, u32le h, u32le n, poi n volte (u32le ritardo_ms, w*h*4 byte RGBA).
 import os, struct, subprocess, numpy as np

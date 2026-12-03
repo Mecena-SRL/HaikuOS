@@ -14,7 +14,7 @@ web = { path = "../web" }
 haiku-setup = { path = "../setup" }
 haiku-phonecore = { path = "../apps/phonecore" }
 haiku-strumenti = { path = "../apps/strumenti" }
-nagare = { path = "../nagare" }
+prisma = { path = "../prisma" }
 suite = { path = "../suite" }
 
 [workspace]

@@ -40,12 +40,14 @@ pub enum AppKind {
     Tools,
     Phone,
     /// Suite creativa (logica in `suite`). In fondo: i numeri salvati non cambiano.
-    Kanade,
-    Utsushi,
-    Shiori,
+    Diapason,
+    Moviola,
+    Biblioteca,
+    /// Lumen: sviluppo fotografico professionale. In fondo: i numeri salvati non cambiano.
+    Lumen,
 }
 
-pub const ALL_APPS: [AppKind; 21] = [
+pub const ALL_APPS: [AppKind; 22] = [
     AppKind::Browser,
     AppKind::Mail,
     AppKind::Calendar,
@@ -64,16 +66,17 @@ pub const ALL_APPS: [AppKind; 21] = [
     AppKind::Disks,
     AppKind::Tools,
     AppKind::Phone,
-    AppKind::Kanade,
-    AppKind::Utsushi,
-    AppKind::Shiori,
+    AppKind::Diapason,
+    AppKind::Moviola,
+    AppKind::Biblioteca,
+    AppKind::Lumen,
 ];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
         match self {
             AppKind::Files => "File",
-            AppKind::Photos => "Hikari",
+            AppKind::Photos => "Kairos",
             AppKind::Music => "Musica",
             AppKind::Preview => "Anteprima",
             AppKind::Terminal => "Terminale",
@@ -92,9 +95,10 @@ impl AppKind {
             AppKind::Mail => "Posta",
             AppKind::Tools => "Strumenti",
             AppKind::Phone => "Telefono",
-            AppKind::Kanade => "Kanade",
-            AppKind::Utsushi => "Utsushi",
-            AppKind::Shiori => "Shiori",
+            AppKind::Diapason => "Diapason",
+            AppKind::Moviola => "Moviola",
+            AppKind::Biblioteca => "Biblioteca",
+            AppKind::Lumen => "Lumen",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -119,9 +123,10 @@ impl AppKind {
             AppKind::Mail => AppIcon::Messages,
             AppKind::Tools => AppIcon::Settings,
             AppKind::Phone => AppIcon::Phone,
-            AppKind::Kanade => AppIcon::Kanade,
-            AppKind::Utsushi => AppIcon::Utsushi,
-            AppKind::Shiori => AppIcon::Shiori,
+            AppKind::Diapason => AppIcon::Diapason,
+            AppKind::Moviola => AppIcon::Moviola,
+            AppKind::Biblioteca => AppIcon::Biblioteca,
+            AppKind::Lumen => AppIcon::Lumen,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -132,7 +137,7 @@ impl AppKind {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
-            AppKind::Photos => "hikari foto immagini galleria album ritocco fotoritocco filtri",
+            AppKind::Photos => "kairos foto immagini galleria album ricordi libreria preferiti",
             AppKind::Music => "musica audio video lettore player brani",
             AppKind::Preview => "anteprima visualizzatore immagini",
             AppKind::Terminal => "terminale shell console comandi",
@@ -150,9 +155,10 @@ impl AppKind {
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
-            AppKind::Kanade => "kanade musica comporre brani tracce strumenti chitarra pianoforte tastiera registrare mixer",
-            AppKind::Utsushi => "utsushi video montaggio filmati clip film effetti transizioni",
-            AppKind::Shiori => "shiori libri lettura ebook epub pdf markdown documenti segnalibri",
+            AppKind::Diapason => "diapason musica comporre brani tracce strumenti chitarra pianoforte tastiera registrare mixer",
+            AppKind::Moviola => "moviola video montaggio filmati clip film effetti transizioni",
+            AppKind::Biblioteca => "biblioteca libri lettura ebook epub pdf markdown documenti segnalibri manuali",
+            AppKind::Lumen => "lumen foto sviluppo modifica fotoritocco ritocco raw esposizione colore regolazioni aperture lightroom",
         }
     }
 }
@@ -164,12 +170,12 @@ pub fn app_for(k: &Kind, name: &str) -> AppKind {
         Kind::Blob(_) => match genre(name) {
             Genre::Image => AppKind::Photos,
             Genre::Audio | Genre::Video => AppKind::Music,
-            Genre::Song => AppKind::Kanade,
-            Genre::Movie => AppKind::Utsushi,
-            Genre::Book => AppKind::Shiori,
+            Genre::Song => AppKind::Diapason,
+            Genre::Movie => AppKind::Moviola,
+            Genre::Book => AppKind::Biblioteca,
             Genre::Other => AppKind::Preview,
         },
-        Kind::Doc if genre(name) == Genre::Book => AppKind::Shiori,
+        Kind::Doc if genre(name) == Genre::Book => AppKind::Biblioteca,
         Kind::Folder => AppKind::Files,
         Kind::Image { .. } => AppKind::Preview,
         Kind::Audio { .. } | Kind::Video { .. } => AppKind::Music,
@@ -200,9 +206,9 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
             crate::fs::Genre::Image => AppIcon::Image,
             crate::fs::Genre::Audio => AppIcon::Audio,
             crate::fs::Genre::Video => AppIcon::Movie,
-            crate::fs::Genre::Song => AppIcon::Kanade,
-            crate::fs::Genre::Movie => AppIcon::Utsushi,
-            crate::fs::Genre::Book => AppIcon::Shiori,
+            crate::fs::Genre::Song => AppIcon::Diapason,
+            crate::fs::Genre::Movie => AppIcon::Moviola,
+            crate::fs::Genre::Book => AppIcon::Biblioteca,
             crate::fs::Genre::Other => AppIcon::Doc,
         },
     }
@@ -274,7 +280,7 @@ impl Thumbs {
             Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
             Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
-            Some(Kind::Blob(b)) => nagare::image::decode(b).map_or_else(|_| Bitmap::new(w, h, 0xFF808080), |m| Bitmap { w: m.w as i32, h: m.h as i32, px: m.px }.downscale(w, h)),
+            Some(Kind::Blob(b)) => prisma::image::decode(b).map_or_else(|_| Bitmap::new(w, h, 0xFF808080), |m| Bitmap { w: m.w as i32, h: m.h as i32, px: m.px }.downscale(w, h)),
             _ => Bitmap::new(w, h, 0xFF808080),
         })
     }
@@ -311,7 +317,7 @@ pub fn aspect(fs: &Fs, id: Id) -> (i32, i32) {
         Some(Kind::Image { w, h, .. }) => (*w as i32, *h as i32),
         Some(Kind::Video { cap, .. }) if *cap > 0 => fs.captures.get(*cap as usize - 1).map_or((16, 9), |b| (b.w, b.h)),
         Some(Kind::Video { .. }) => (16, 9),
-        Some(Kind::Blob(b)) => nagare::probe::probe(b).filter(|i| i.w > 0 && i.h > 0).map_or((1, 1), |i| (i.w as i32, i.h as i32)),
+        Some(Kind::Blob(b)) => prisma::probe::probe(b).filter(|i| i.w > 0 && i.h > 0).map_or((1, 1), |i| (i.w as i32, i.h as i32)),
         _ => (1, 1),
     }
 }
@@ -330,7 +336,7 @@ pub struct Media {
     pub volume: i32,
     /// Comando dal Centro di controllo: 1 = play/pausa, 2 = successivo, 3 = precedente.
     pub cmd: u8,
-    /// Uscita audio comune (Musica, Kanade).
+    /// Uscita audio comune (Musica, Diapason).
     pub out: crate::audio::Out,
 }
 

@@ -7,16 +7,17 @@ server MCP `suite-mcp`. Qui c'è solo quello che esiste davvero; ogni manuale ch
 
 | App | Manuale | Finestra | Logica |
 |---|---|---|---|
-| Hikari (光), foto | [hikari.md](hikari.md) | `desk/src/apps/photos.rs` | `suite/src/hikari` |
-| Kanade (奏), musica | [kanade.md](kanade.md) | `desk/src/apps/kanade.rs` | `suite/src/kanade` |
-| Utsushi (映), video | [utsushi.md](utsushi.md) | `desk/src/apps/utsushi.rs` | `suite/src/utsushi` |
-| Shiori (栞), libri | [shiori.md](shiori.md) | `desk/src/apps/shiori.rs` | `suite/src/shiori` |
+| Kairos, album foto | [kairos.md](kairos.md) | `desk/src/apps/photos.rs` | `suite/src/kairos` |
+| Lumen, sviluppo foto | [lumen.md](lumen.md) | `desk/src/apps/lumen.rs` | `suite/src/lumen` |
+| Diapason, musica | [diapason.md](diapason.md) | `desk/src/apps/diapason.rs` | `suite/src/diapason` |
+| Moviola, video | [moviola.md](moviola.md) | `desk/src/apps/moviola.rs` | `suite/src/moviola` |
+| Biblioteca, libri e manuali | [biblioteca.md](biblioteca.md) | `desk/src/apps/biblioteca.rs` | `suite/src/biblioteca` |
 | Musica, lettore | [musica.md](musica.md) | `desk/src/apps/music.rs` | — |
 | Server MCP | [mcp.md](mcp.md) | — | `suite/src/mcp.rs` |
 
-**Audio.** Kanade e Musica suonano sulla stessa uscita: il tratto `suite::audio::Sink`
+**Audio.** Diapason e Musica suonano sulla stessa uscita: il tratto `suite::audio::Sink`
 (stereo i16) con l'unica implementazione della scrivania, `desk/src/audio.rs`. Il kernel x86
 la svuota verso la scheda AC'97 (`Desk::audio_fill`). Suona una sola app per volta: quella
 partita per ultima. Senza scheda le app restano mute e avanzano con l'orologio.
 
-Codec: tutti da `nagare/` (immagini PNG, JPEG, GIF, WebP, BMP, QOI…; audio WAV, AIFF, FLAC).
+Codec: tutti da `prisma/` (immagini PNG, JPEG, GIF, WebP, BMP, QOI…; audio WAV, AIFF, FLAC).

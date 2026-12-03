@@ -3,12 +3,12 @@
 version = 4
 
 [[package]]
-name = "nagare"
+name = "prisma"
 version = "0.1.0"
 
 [[package]]
 name = "suite"
 version = "0.1.0"
 dependencies = [
- "nagare",
+ "prisma",
 ]

@@ -1,4 +1,4 @@
-//! Shiori (栞): lettura. Documento: lo scaffale (libri, pagina corrente, segnalibri).
+//! Biblioteca: libri e manuali. Documento: lo scaffale (libri, pagina corrente, segnalibri).
 //! Si leggono testi e Markdown, impaginati a righe; PDF ed EPUB non ancora.
 use crate::json::Value;
 use crate::mcp::{field, int, text, State, Tool};
@@ -117,10 +117,10 @@ fn show(s: &mut State, _: &Value) -> Result<String, String> {
 /// Strumenti MCP di questa app.
 pub fn tools() -> &'static [Tool] {
     &[
-        Tool { name: "shiori_add", desc: "Mette un libro (testo o Markdown) sullo scaffale / Add a book", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"}},"required":["path"]}"#, run: add },
-        Tool { name: "shiori_read", desc: "Legge una pagina (da 0; senza 'page' la corrente) e la ricorda / Read a page", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"page":{"type":"integer"}},"required":["path"]}"#, run: read },
-        Tool { name: "shiori_mark", desc: "Mette o toglie un segnalibro (senza 'page' sulla corrente) / Toggle a bookmark", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"page":{"type":"integer"}},"required":["path"]}"#, run: mark },
-        Tool { name: "shiori_show", desc: "Mostra lo scaffale / Show the shelf", schema: r#"{"type":"object","properties":{}}"#, run: show },
+        Tool { name: "biblioteca_add", desc: "Mette un libro (testo o Markdown) sullo scaffale / Add a book", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"}},"required":["path"]}"#, run: add },
+        Tool { name: "biblioteca_read", desc: "Legge una pagina (da 0; senza 'page' la corrente) e la ricorda / Read a page", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"page":{"type":"integer"}},"required":["path"]}"#, run: read },
+        Tool { name: "biblioteca_mark", desc: "Mette o toglie un segnalibro (senza 'page' sulla corrente) / Toggle a bookmark", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"page":{"type":"integer"}},"required":["path"]}"#, run: mark },
+        Tool { name: "biblioteca_show", desc: "Mostra lo scaffale / Show the shelf", schema: r#"{"type":"object","properties":{}}"#, run: show },
     ]
 }
 

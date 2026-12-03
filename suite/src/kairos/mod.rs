@@ -1,10 +1,10 @@
-//! Hikari (光): libreria foto. Documento: la raccolta, con modifiche non distruttive
+//! Kairos: album fotografico. Documento: la raccolta, con modifiche non distruttive
 //! (stelle, esposizione, rotazione, etichette) applicate solo all'esportazione.
 use crate::json::Value;
 use crate::mcp::{field, int, text, State, Tool};
 use alloc::{format, string::String, vec::Vec};
-use nagare::image::{self, ops, Format};
-use nagare::Image;
+use prisma::image::{self, ops, Format};
+use prisma::Image;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Photo {
@@ -66,7 +66,7 @@ impl Library {
 fn add(s: &mut State, a: &Value) -> Result<String, String> {
     let path = field(text(a, "path")?, "")?;
     // solo le intestazioni: niente decodifica completa per stampare le dimensioni
-    let info = (s.load)(path).and_then(|b| nagare::probe::probe(&b)).filter(|i| i.w > 0).map_or(String::new(), |i| format!(" ({}×{})", i.w, i.h));
+    let info = (s.load)(path).and_then(|b| prisma::probe::probe(&b)).filter(|i| i.w > 0).map_or(String::new(), |i| format!(" ({}×{})", i.w, i.h));
     if s.library.photos.iter().all(|p| p.path != path) {
         s.library.photos.push(Photo { path: path.into(), ..Default::default() });
     }
@@ -123,11 +123,11 @@ fn remove(s: &mut State, a: &Value) -> Result<String, String> {
 /// Strumenti MCP di questa app.
 pub fn tools() -> &'static [Tool] {
     &[
-        Tool { name: "hikari_add", desc: "Aggiunge una foto alla libreria / Add a photo to the library", schema: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#, run: add },
-        Tool { name: "hikari_list", desc: "Elenca le foto, filtrabili per stelle minime ed etichetta / List photos", schema: r#"{"type":"object","properties":{"stars":{"type":"integer"},"tag":{"type":"string"}}}"#, run: list },
-        Tool { name: "hikari_edit", desc: "Stelle (0-5), esposizione (centesimi di stop), rotazione (gradi, multipli di 90), etichetta / Rate, expose, rotate, tag", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"stars":{"type":"integer"},"exposure":{"type":"integer"},"rotate":{"type":"integer"},"tag":{"type":"string"}},"required":["path"]}"#, run: edit },
-        Tool { name: "hikari_export", desc: "Esporta la foto con le modifiche in PNG o JPEG / Export the edited photo", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"out":{"type":"string"}},"required":["path","out"]}"#, run: export },
-        Tool { name: "hikari_remove", desc: "Toglie una foto dalla libreria (il file resta) / Remove from library", schema: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#, run: remove },
+        Tool { name: "kairos_add", desc: "Aggiunge una foto alla libreria / Add a photo to the library", schema: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#, run: add },
+        Tool { name: "kairos_list", desc: "Elenca le foto, filtrabili per stelle minime ed etichetta / List photos", schema: r#"{"type":"object","properties":{"stars":{"type":"integer"},"tag":{"type":"string"}}}"#, run: list },
+        Tool { name: "kairos_edit", desc: "Stelle (0-5), esposizione (centesimi di stop), rotazione (gradi, multipli di 90), etichetta / Rate, expose, rotate, tag", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"stars":{"type":"integer"},"exposure":{"type":"integer"},"rotate":{"type":"integer"},"tag":{"type":"string"}},"required":["path"]}"#, run: edit },
+        Tool { name: "kairos_export", desc: "Esporta la foto con le modifiche in PNG o JPEG / Export the edited photo", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"out":{"type":"string"}},"required":["path","out"]}"#, run: export },
+        Tool { name: "kairos_remove", desc: "Toglie una foto dalla libreria (il file resta) / Remove from library", schema: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#, run: remove },
     ]
 }
 

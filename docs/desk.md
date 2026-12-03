@@ -49,17 +49,18 @@ partono da 480×272 e salgono a 1920×1080.
 | Scrivanie virtuali | Ctrl+←/→, Ctrl+1…9, scorrimento animato, Mission Control con miniature vere e trascinamento delle finestre tra scrivanie | `desk.rs` |
 | Overlay | Spotlight (Cmd+Spazio: app, file, calcoli), Cmd+Tab, Centro di controllo, centro notifiche con calendario, notifiche a comparsa, Applicazioni (F4), schermata di blocco | `desk.rs` |
 | File | Schede, vista divisa, icone/elenco/colonne/galleria, miniature vere, pannello informazioni, etichette, ricerca, cestino con ripristino, trascinamento, selezione a riquadro, copia/taglia/incolla, rinomina in linea, anteprima rapida | `apps/files.rs` |
-| Hikari (Foto) | Libreria per mese, album, preferiti, video, zoom della griglia, visore con regolazioni (esposizione, saturazione, calore), rotazione, presentazione; immagini vere decodificate da nagare | `apps/photos.rs` |
+| Kairos (album foto) | Libreria per mese, album, preferiti, video, zoom della griglia, visore con ritocchi veloci (esposizione, saturazione, calore), rotazione, presentazione; «Modifica» apre Lumen; immagini vere decodificate da prisma | `apps/photos.rs` |
+| Lumen | Sviluppo fotografico: foto al centro e pannello delle regolazioni della ricetta (`suite::lumen::Recipe`); per ora una bozza | `apps/lumen.rs` |
 | Musica | Brani, album, artisti, video; coda, casuale, ripeti, avanzamento trascinabile, volume, fotogrammi video; WAV/AIFF/FLAC veri suonano sull'uscita audio | `apps/music.rs` |
-| Kanade | Rullo di pianoforte del file `.kanade`: clic mette/toglie note, Spazio suona sull'uscita audio, +/− tempo | `apps/kanade.rs` |
-| Utsushi | Sequenza del file `.utsushi`: anteprima sotto la testina, linea temporale, riordino e rimozione delle clip | `apps/utsushi.rs` |
-| Shiori | Lettore di testi e Markdown impaginati sulla finestra, segnalibri, scaffale dei libri | `apps/shiori.rs` |
-| Uscita audio | Unica implementazione di `suite::audio::Sink` (stereo i16, ≤ 1 s): la usano Musica e Kanade, il kernel la svuota sull'AC'97 | `audio.rs` |
+| Diapason | Rullo di pianoforte del file `.diapason`: clic mette/toglie note, Spazio suona sull'uscita audio, +/− tempo | `apps/diapason.rs` |
+| Moviola | Sequenza del file `.moviola`: anteprima sotto la testina, linea temporale, riordino e rimozione delle clip | `apps/moviola.rs` |
+| Biblioteca | Lettore di testi e Markdown impaginati sulla finestra, segnalibri, scaffale dei libri | `apps/biblioteca.rs` |
+| Uscita audio | Unica implementazione di `suite::audio::Sink` (stereo i16, ≤ 1 s): la usano Musica e Diapason, il kernel la svuota sull'AC'97 | `audio.rs` |
 | Anteprima | Immagini, testi e codice; zoom, trascinamento, rotazione, miniature della cartella | `apps/preview.rs` |
 | Altre | Terminale (ls, cd, cat, mkdir, mv, cp, rm, open…), Testo, Calcolatrice, Impostazioni, Informazioni | `apps/` |
 | Kernel x86 | Con ≥ 512 MB di RAM: heap grande a 128 MB, input PS/2 completo (modificatori, tastiera italiana, rotella), ridisegno solo se la scena cambia, altrimenti si ricopia solo il puntatore | `x86/kernel/src/desk.rs`, `mem.rs` |
 
-Manuali delle app della suite (Hikari, Kanade, Utsushi, Shiori, Musica, server MCP):
+Manuali delle app della suite (Kairos, Lumen, Diapason, Moviola, Biblioteca, Musica, server MCP):
 [`manuali/`](manuali/README.md).
 
 Risoluzione minima 480×272 (prima PSP), poi 1280×800 e 1920×1080; con schermi ≥ 2560 px la
@@ -89,7 +90,7 @@ Super+W chiude, Super+M riduce, Ctrl+Super+Q blocca. Ctrl funziona come Super ne
    impiega 20–40 ms. Prossimi passi: zone sporche per finestra, SSE2 per riempimenti e
    composizione, poi virtio-gpu (vedi `graphics-acceleration.md`).
 2. **Audio: solo AC'97, non provato in QEMU.** Il kernel collega la scheda all'uscita della scrivania (`Desk::attach_audio`, `audio_fill`); sull'host i test verificano che il suono arrivi. MP3/Ogg non si decodificano.
-3. **Immagini vere: solo i file `Kind::Blob`.** nagare decodifica PNG, JPEG e gli altri formati; foto, copertine e video d'esempio restano generati.
+3. **Immagini vere: solo i file `Kind::Blob`.** prisma decodifica PNG, JPEG e gli altri formati; foto, copertine e video d'esempio restano generati.
 4. **Il file system della scrivania è in memoria**: le modifiche non sopravvivono al riavvio.
 5. **Accesso**: la schermata di blocco chiede la password se impostata (Impostazioni → Password e sicurezza); hash PBKDF2 in `/sistema/password`. In QEMU senza KVM la verifica (600.000 iterazioni) può durare decine di secondi: **da verificare**.
 6. **Hardware reale**: provato solo in QEMU e sull'host.

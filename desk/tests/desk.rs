@@ -153,13 +153,13 @@ fn file_types_open_in_the_right_app() {
     let png = fs.lookup(fs.pictures, "Sfumatura.png").unwrap();
     let flac = fs.lookup(fs.music, "La 440.flac").unwrap();
     assert_eq!((app(png), app(flac)), (AppKind::Photos, AppKind::Music));
-    let im = nagare::image::decode(fs.bytes(png).unwrap()).unwrap();
+    let im = prisma::image::decode(fs.bytes(png).unwrap()).unwrap();
     assert_eq!((im.w, im.h), (320, 200));
-    let pcm = nagare::audio::decode(fs.bytes(flac).unwrap()).unwrap();
+    let pcm = prisma::audio::decode(fs.bytes(flac).unwrap()).unwrap();
     assert_eq!((pcm.rate, pcm.channels, pcm.frames()), (44100, 2, 88200));
     let peak = pcm.data.iter().map(|s| s.unsigned_abs()).max().unwrap();
     assert!((11000..=12500).contains(&peak), "{peak}");
-    for (name, want) in [("a.kanade", AppKind::Kanade), ("b.utsushi", AppKind::Utsushi), ("c.epub", AppKind::Shiori), ("d.md", AppKind::Shiori), ("e.mkv", AppKind::Music)] {
+    for (name, want) in [("a.diapason", AppKind::Diapason), ("b.moviola", AppKind::Moviola), ("c.epub", AppKind::Biblioteca), ("d.md", AppKind::Biblioteca), ("e.mkv", AppKind::Music)] {
         assert_eq!(haiku_desk::app::app_for(&Kind::Blob(Vec::new()), name), want, "{name}");
     }
 }
@@ -573,9 +573,9 @@ fn phone_and_tools_share_the_phone_logic() {
     assert_eq!(t.st.traccia().len(), 1);
 }
 
-/// Musica e Kanade suonano sulla stessa uscita (`suite::audio::Sink`); l'ultima che parte la prende.
+/// Musica e Diapason suonano sulla stessa uscita (`suite::audio::Sink`); l'ultima che parte la prende.
 #[test]
-fn music_and_kanade_share_the_audio_out() {
+fn music_and_diapason_share_the_audio_out() {
     let mut d = desk(1280, 800);
     let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
     let mut buf = vec![0i16; 4800];
@@ -589,49 +589,64 @@ fn music_and_kanade_share_the_audio_out() {
     d.tick(1200);
     d.audio_fill(&mut buf);
     assert!(buf.iter().any(|&s| s.abs() > 1000), "il La della FLAC esce");
-    // Kanade parte: prende l'uscita, il brano suona.
-    let k = d.open(AppKind::Kanade, Some(find(&d, "Prima.kanade")));
+    // Diapason parte: prende l'uscita, il brano suona.
+    let k = d.open(AppKind::Diapason, Some(find(&d, "Prima.diapason")));
     d.key(Key::Char(' '), Mods::default());
     d.tick(1300);
     let peak = |b: &[i16]| b.iter().map(|s| s.unsigned_abs()).max().unwrap();
     d.audio_fill(&mut buf);
     assert!(peak(&buf) > 1000);
-    // Una nota aggiunta col clic finisce nel file .kanade.
-    let before = d.fs.text(find(&d, "Prima.kanade")).unwrap().lines().count();
+    // Una nota aggiunta col clic finisce nel file .diapason.
+    let before = d.fs.text(find(&d, "Prima.diapason")).unwrap().lines().count();
     d.zoom(k);
     let mut px = vec![0u32; 1280 * 800];
     d.frame(&mut px, 1280);
     d.pointer(300, 300);
     d.event(Event::Button { left: true, right: false, middle: false });
     d.event(Event::Button { left: false, right: false, middle: false });
-    assert_ne!(d.fs.text(find(&d, "Prima.kanade")).unwrap().lines().count(), before);
+    assert_ne!(d.fs.text(find(&d, "Prima.diapason")).unwrap().lines().count(), before);
 }
 
 #[test]
-fn utsushi_and_shiori_read_their_documents() {
+fn moviola_and_biblioteca_read_their_documents() {
     let mut d = desk(1280, 800);
     let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
-    let u = find(&d, "Vacanze.utsushi");
-    let p = suite::utsushi::Project::from_text(d.fs.text(u).unwrap()).unwrap();
+    let u = find(&d, "Vacanze.moviola");
+    let p = suite::moviola::Project::from_text(d.fs.text(u).unwrap()).unwrap();
     assert_eq!((p.clips.len(), p.ms()), (3, 36_000));
     let b = find(&d, "Il quaderno.md");
-    assert_eq!(haiku_desk::app::app_for(&d.fs.node(b).kind, "Il quaderno.md"), AppKind::Shiori);
-    let id = d.open(AppKind::Shiori, Some(b));
+    assert_eq!(haiku_desk::app::app_for(&d.fs.node(b).kind, "Il quaderno.md"), AppKind::Biblioteca);
+    let id = d.open(AppKind::Biblioteca, Some(b));
     let mut px = vec![0u32; 1280 * 800];
     d.frame(&mut px, 1280);
     let _ = id;
     use haiku_desk::app::App;
-    assert_eq!(haiku_desk::apps::shiori::Shiori::new(&d.fs, Some(b)).title(&d.fs), "Il quaderno");
+    assert_eq!(haiku_desk::apps::biblioteca::Biblioteca::new(&d.fs, Some(b)).title(&d.fs), "Il quaderno");
 }
 
-/// Documenti ostili e annulla: nota enorme da file, clic, Cmd Z e scaffale di Shiori.
+/// Kairos: «Modifica» (Cmd E) apre la foto in Lumen, con la ricetta sul file giusto.
+#[test]
+fn kairos_edit_opens_lumen() {
+    use haiku_desk::app::App;
+    let mut d = desk(1280, 800);
+    let f = d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == "Sfumatura.png").unwrap();
+    d.open(AppKind::Photos, Some(f));
+    d.key(Key::Char('e'), Mods::CMD);
+    let w = d.wins.iter().find(|w| w.app.kind() == AppKind::Lumen).expect("Lumen aperta");
+    assert_eq!(w.app.title(&d.fs), "Sfumatura.png");
+    assert!(haiku_desk::apps::lumen::Lumen::new(&d.fs, Some(f)).doc.path.ends_with("/Sfumatura.png"));
+    let mut px = vec![0u32; 1280 * 800];
+    d.frame(&mut px, 1280);
+}
+
+/// Documenti ostili e annulla: nota enorme da file, clic, Cmd Z e scaffale di Biblioteca.
 #[test]
 fn suite_apps_hostile_docs_and_undo() {
     let mut d = desk(480, 272);
     let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
-    let k = find(&d, "Prima.kanade");
+    let k = find(&d, "Prima.diapason");
     d.fs.write(k, b"bpm 120\n4294967290 16 60 100\n".to_vec());
-    let id = d.open(AppKind::Kanade, Some(k));
+    let id = d.open(AppKind::Diapason, Some(k));
     d.zoom(id);
     let mut px = vec![0u32; 480 * 272];
     d.frame(&mut px, 480);
@@ -646,7 +661,7 @@ fn suite_apps_hostile_docs_and_undo() {
     // tutte le app della suite si disegnano strette e larghe senza panic
     for (w, h) in [(480, 272), (1280, 800)] {
         let mut d = desk(w, h);
-        for (kind, f) in [(AppKind::Utsushi, "Vacanze.utsushi"), (AppKind::Shiori, "Il quaderno.md"), (AppKind::Shiori, "manuale.pdf"), (AppKind::Music, "Prima.kanade")] {
+        for (kind, f) in [(AppKind::Moviola, "Vacanze.moviola"), (AppKind::Biblioteca, "Il quaderno.md"), (AppKind::Biblioteca, "manuale.pdf"), (AppKind::Music, "Prima.diapason")] {
             let f = find(&d, f);
             let id = d.open(kind, Some(f));
             d.zoom(id);
