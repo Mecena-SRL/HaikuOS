@@ -39,6 +39,9 @@ pub fn probe(b: &[u8]) -> Option<Info> {
             Mp3 => "mp3",
             Ogg => ogg_codec(b),
         };
+        if let Some((r, c, ms)) = (f == Ogg).then(|| crate::container::ogg::info(b)).flatten() {
+            (i.rate, i.channels, i.ms) = (r, c, ms);
+        }
         if let Ok(m) = audio::meta(b) {
             (i.rate, i.channels, i.ms) = (m.rate, m.channels, m.ms());
         }
@@ -121,6 +124,7 @@ fn video(b: &[u8], i: &mut Info) -> Option<&'static str> {
     let f = match b {
         [_, _, _, _, b'f', b't', b'y', b'p', ..] => {
             mp4(b, i, 0);
+            audio_track(b, i);
             if i.w == 0 && b.get(8..11) == Some(b"M4A") {
                 i.kind = Kind::Audio;
                 "m4a"
@@ -145,12 +149,35 @@ fn video(b: &[u8], i: &mut Info) -> Option<&'static str> {
             "avi"
         }
         [b'O', b'g', b'g', b'S', ..] if b[..b.len().min(512)].windows(7).any(|w| w == b"\x80theora") => "ogv",
+        [b'D', b'K', b'I', b'F', ..] => {
+            let le = |o: usize, n: usize| crate::container::le(b, o, n);
+            (i.w, i.h) = (le(12, 2) as u32, le(14, 2) as u32);
+            i.ms = (le(24, 4) * le(20, 4)).saturating_mul(1000).checked_div(le(16, 4)).unwrap_or(0);
+            "ivf"
+        }
+        [b'Y', b'U', b'V', b'4', b'M', b'P', b'E', b'G', b'2', ..] => {
+            if let Ok(y) = crate::container::y4m::header(b) {
+                // fotogrammi senza parametri: "FRAME\n" + piani
+                let frames = (b.len() - y.at) / (y.n + 6);
+                (i.w, i.h, i.ms) = (y.w as u32, y.h as u32, (frames as u64 * y.fps.1 as u64).saturating_mul(1000) / y.fps.0 as u64);
+            }
+            "y4m"
+        }
         [b'F', b'L', b'V', 1, ..] => "flv",
         [0x47, ..] if b.get(188) == Some(&0x47) && b.get(376).is_none_or(|&x| x == 0x47) => "ts",
         [0, 0, 1, 0xBA, ..] => "mpeg",
         _ => return None,
     };
     Some(f)
+}
+
+/// Frequenza e canali della prima traccia audio, dal `moov` letto da `container`.
+fn audio_track(b: &[u8], i: &mut Info) {
+    if let Ok(r) = crate::container::Reader::open(b.len() as u64, &mut crate::container::from_slice(b)) {
+        if let Some(t) = r.tracks.iter().find(|t| !t.video) {
+            (i.rate, i.channels) = (t.rate, t.channels);
+        }
+    }
 }
 
 /// Scatole MP4: durata da `mvhd`, dimensioni dalla prima traccia con `tkhd` non nulla.
