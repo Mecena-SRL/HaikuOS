@@ -95,8 +95,7 @@ pub fn slider(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
     p.rrect(tr, 2, if th.dark { rgb(0x48484C) } else { rgb(0xD8D8DC) });
     let x = r.x + r.w * v.clamp(0, 1000) / 1000;
     p.rrect(Rect::new(r.x, cy - 2, x - r.x, 4), 2, th.accent);
-    p.shadow(Rect::new(x - 8, cy - 8, 16, 16), 8, 3, 1, rgba(0, 70));
-    p.circle(x, cy, 8, rgb(0xFFFFFF));
+    thumb(p, x, cy, th);
 }
 
 /// Slider a due versi: `v` -500..=500, riempito dal centro, con tacca sullo zero.
@@ -106,8 +105,14 @@ pub fn slider_bipolar(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
     p.fill(Rect::new(mid, cy - 6, 1, 12), th.text3);
     let x = mid + r.w * v.clamp(-500, 500) / 1000;
     p.rrect(Rect::new(x.min(mid), cy - 2, (x - mid).abs(), 4), 2, th.accent);
-    p.shadow(Rect::new(x - 8, cy - 8, 16, 16), 8, 3, 1, rgba(0, 70));
+    thumb(p, x, cy, th);
+}
+
+/// Manopola bianca con bordo: si vede anche su un pannello bianco.
+fn thumb(p: &mut Painter, x: i32, cy: i32, th: &Theme) {
+    p.shadow(Rect::new(x - 8, cy - 7, 16, 16), 8, 4, 1, rgba(0, 90));
     p.circle(x, cy, 8, rgb(0xFFFFFF));
+    p.ring(x, cy, 8, 1, if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0, 45) });
 }
 
 pub fn slider_value(r: Rect, x: i32) -> i32 {

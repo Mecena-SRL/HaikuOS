@@ -417,7 +417,7 @@ pub const PRESETS: [(&str, &str, &str); 14] = [
     ("Colore", "Freddo", "temperatura -30\nchiarezza 10\n"),
     ("Pellicola", "Portra", "temperatura 12\nsaturazione -12\nluci -25\nombre 18\ncurva 0,10 128,132 255,248\ngrana 18\n"),
     ("Pellicola", "Kodachrome", "contrasto 30\nsaturazione 18\ncolore rossi 0 20 -10\ncolore blu -10 25 -15\nneri -15\ngrana 12\n"),
-    ("Pellicola", "Dissolvenza", "contrasto -20\nsaturazione -25\ncurva 0,40 128,130 255,238\n"),
+    ("Pellicola", "Sbiadito", "contrasto -20\nsaturazione -25\ncurva 0,40 128,130 255,238\n"),
     ("Pellicola", "Vintage", "temperatura 25\nsaturazione -30\ncurva-blu 0,40 255,215\ncurva 0,22 255,242\nvignetta -35\ngrana 30\n"),
     ("Pellicola", "Cromo", "contrasto 25\nsaturazione 15\nchiarezza 20\nluci -15\nvignetta -20\n"),
     ("Bianco e nero", "B&N Neutro", "bianconero 1\ncontrasto 15\nchiarezza 10\n"),

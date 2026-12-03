@@ -277,7 +277,7 @@ fn main() {
                     l.live.set_aspect(4, 4032, 3024);
                     l.live.set(lm::STRAIGHTEN, 18);
                 }
-                "lumen-esporta" => l.export = Some((lm::Export::default(), 1)),
+                "lumen-esporta" => l.export = Some((lm::Export::default(), 0)),
                 "lumen-vuota" => l.mode = Mode::Loupe,
                 "lumen-scuro" => l.mode = Mode::Compare,
                 _ => {}

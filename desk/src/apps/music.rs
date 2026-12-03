@@ -2385,6 +2385,9 @@ impl App for Music {
     fn sidebar(&self) -> i32 {
         if self.side && !self.mini && self.full == Full::None { 216 } else { 0 }
     }
+    fn modal(&self) -> bool {
+        self.sheet != Sheet::None
+    }
     fn has_toolbar(&self) -> bool {
         true
     }

@@ -81,7 +81,7 @@ la freccia ↺ per ripristinarla.
 ## Preset
 Nella scheda **Preset** vedi la tua foto già trasformata da ogni stile, in miniatura:
 - *Colore*: Naturale, Vivido, Teal & Orange, Caldo, Freddo.
-- *Pellicola*: Portra, Kodachrome, Dissolvenza, Vintage, Cromo.
+- *Pellicola*: Portra, Kodachrome, Sbiadito, Vintage, Cromo.
 - *Bianco e nero*: B&N Neutro, B&N Noir, B&N Morbido, Seppia.
 
 Un clic applica il preset. Cambia l'aspetto ma lascia stare ritaglio e rotazione. Il

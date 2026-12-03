@@ -127,6 +127,7 @@ enum Hit {
     ExportGo,
     Cancel,
     NewTrack(u8),
+    NewTrackGo,
     Block,
     Pad,
 }
@@ -223,6 +224,9 @@ pub struct Diapason {
     waves: BTreeMap<(u16, i8, u32, u8), Vec<u8>>,
     export: Option<u8>,
     new_track: bool,
+    /// Tipo scelto nel foglio Nuova traccia e posizione del puntatore (per l'evidenza).
+    nt: u8,
+    mouse: (i32, i32),
     meters: (Vec<[f32; 2]>, [f32; 2]),
     /// Geometria dell'ultimo disegno per i gesti.
     lanes: Rect,
@@ -287,6 +291,8 @@ impl Diapason {
             waves: BTreeMap::new(),
             export: None,
             new_track: false,
+            nt: 0,
+            mouse: (0, 0),
             meters: (Vec::new(), [-90.0; 2]),
             lanes: Rect::default(),
             roll: Rect::default(),
@@ -640,16 +646,15 @@ impl Diapason {
     /// Esporta il mixdown accanto al progetto nel formato scelto.
     fn export(&mut self, cx: &mut Ctx, fmt: u8) {
         self.export = None;
-        let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) else { return };
+        let fail = |cx: &mut Ctx, body: &str| cx.reqs.push(Req::Notify { app: AppKind::Diapason, title: "Esportazione non riuscita".into(), body: body.into() });
+        let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) else { return fail(cx, "Salva prima il progetto.") };
         let (ext, format) = [("wav", prisma::audio::Format::Wav), ("flac", prisma::audio::Format::Flac), ("aiff", prisma::audio::Format::Aiff)][fmt as usize % 3];
-        let Ok(b) = prisma::audio::encode(&sound::render_song(&self.doc), format) else { return };
-        let (dir, n) = (cx.fs.node(f).parent, format!("{}.{ext}", stem(&cx.fs.node(f).name)));
+        let Ok(b) = prisma::audio::encode(&sound::render_song(&self.doc), format) else { return fail(cx, "Codifica fallita.") };
+        // nome libero: un'esportazione precedente non si sovrascrive
+        let dir = cx.fs.node(f).parent;
+        let n = cx.fs.free_name(dir, &format!("{}.{ext}", stem(&cx.fs.node(f).name)));
         let size = b.len() as u64;
-        let id = match cx.fs.children(dir).into_iter().find(|&c| cx.fs.node(c).name == n) {
-            Some(id) => id,
-            None => cx.fs.add(dir, &n, FsKind::Blob(Vec::new()), size, cx.now_min),
-        };
-        cx.fs.write(id, b);
+        cx.fs.add(dir, &n, FsKind::Blob(b), size, cx.now_min);
         let ms = self.doc.len_ms();
         cx.reqs.push(Req::Notify { app: AppKind::Diapason, title: "Brano esportato".into(), body: format!("{n} · {}:{:02}", ms / 60000, ms / 1000 % 60) });
     }
@@ -745,6 +750,12 @@ fn seg_dark(p: &mut Painter, r: Rect, items: &[&str], sel: usize, fs: i32) {
 }
 
 /// Fader verticale con il misuratore accanto; `v` 0..=100.
+/// Tema scuro per i pannelli, i fogli e la barra: GarageBand è scuro dappertutto.
+fn dark(th: &Theme) -> Theme {
+    let (sep, soft) = (rgba(0xFFFFFF, 26), rgba(0xFFFFFF, 30));
+    Theme { dark: true, window: PANEL, sidebar: PANEL, toolbar: HDR, text: TX, text2: TX2, text3: TX3, sep, sel_soft: soft, hover: rgba(0xFFFFFF, 20), control: PANEL2, control_hi: PANEL2, field: rgb(0x1E1E20), glass: PANEL, glass_border: soft, ..*th }
+}
+
 fn fader(p: &mut Painter, r: Rect, v: u8, meter: [f32; 2]) {
     let track = Rect::new(r.x + r.w / 2 - 2, r.y, 4, r.h);
     p.rrect(track, 2, rgb(0x141416));
@@ -761,7 +772,8 @@ fn fader(p: &mut Painter, r: Rect, v: u8, meter: [f32; 2]) {
         p.rrect_grad(mr, 1, if *db > -3.0 { rgb(0xFFD60A) } else { rgb(0x63E06A) }, rgb(0x2EA043));
     }
     let y = r.b() - r.h * v.min(100) as i32 / 100;
-    let th = Rect::new(r.x + r.w / 2 - 13, y - 7, 26, 14);
+    let tw = (r.w * 2 / 3).max(26);
+    let th = Rect::new(r.x + r.w / 2 - tw / 2, y - 8, tw, 16);
     p.shadow(th, 3, 3, 1, rgba(0, 120));
     p.rrect_grad(th, 3, rgb(0xEDEDF0), rgb(0x9C9CA2));
     p.fill(Rect::new(th.x + 3, th.cy(), th.w - 6, 1), rgb(0x3A3A3C));
@@ -881,11 +893,13 @@ impl Diapason {
     }
 
     fn draw_library(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, overlay: bool) {
-        let th = *cx.th;
+        let th = dark(cx.th);
         if overlay {
             p.shadow(r, 10, 18, 4, rgba(0, 110));
             p.rrect(r, 10, th.sidebar | 0xFF00_0000);
             self.at(r, Hit::Block);
+        } else {
+            p.fill(r, th.sidebar);
         }
         let x = r.x + 12;
         let w = r.w - 24;
@@ -1220,7 +1234,8 @@ impl Diapason {
     fn draw_mixer(&mut self, cx: &mut Ctx, p: &mut Painter, a: Rect) {
         let th = *cx.th;
         p.fill(a, WS);
-        let sw = if self.compact { 66 } else { 96 };
+        // le strisce si allargano a riempire la finestra (come il mixer di GarageBand)
+        let sw = if self.compact { 66 } else { ((a.w - 16) / (self.doc.tracks.len() as i32 + 1)).clamp(96, 140) };
         let rows: Vec<usize> = (0..self.doc.tracks.len()).collect();
         let fs = if self.compact { th.fs_small * 9 / 10 } else { th.fs_small };
         let draw_strip = |me: &mut Diapason, p: &mut Painter, ic: &mut Icons, s: Rect, ti: usize| {
@@ -1254,8 +1269,8 @@ impl Diapason {
                     ui::knob(p, kr, *v as i32 * 10, rgb(0x5AC8FA), &Theme { dark: true, ..th });
                     me.at(kr, Hit::MixSend(ti, i as u8));
                 }
-                p.text_center(Rect::new(s.x, row.b(), s.w / 2, fs * 5 / 4), fs * 9 / 10, "Riv.", TX3, Weight::Regular);
-                p.text_center(Rect::new(s.cx(), row.b(), s.w / 2, fs * 5 / 4), fs * 9 / 10, "Eco", TX3, Weight::Regular);
+                p.text_center(Rect::new(s.x, row.b(), s.w / 2, fs * 5 / 4), fs * 9 / 10, "Riverbero", TX2, Weight::Regular);
+                p.text_center(Rect::new(s.cx(), row.b(), s.w / 2, fs * 5 / 4), fs * 9 / 10, "Eco", TX2, Weight::Regular);
                 y += kk + fs + 8;
                 let pr = Rect::new(s.cx() - kk / 2, y, kk, kk);
                 ui::knob(p, pr, (t.pan as i32 + 50) * 10, YELLOW, &Theme { dark: true, ..th });
@@ -1264,7 +1279,8 @@ impl Diapason {
             }
             // fader
             let bottom = s.b() - if me.compact { 26 } else { 58 };
-            let fr = Rect::new(s.cx() - 16, y + 6, 40, (bottom - y - 12).max(20));
+            let fw = (s.w / 3).max(40);
+            let fr = Rect::new(s.cx() - fw / 2 + 4, y + 6, fw, (bottom - y - 12).max(20));
             let m = if ti == MASTER { me.meters.1 } else { me.meters.0.get(ti).copied().unwrap_or([-90.0; 2]) };
             fader(p, fr, t.vol, m);
             me.at(Rect::new(s.x, fr.y - 8, s.w, fr.h + 16), Hit::MixFader(ti));
@@ -1369,7 +1385,7 @@ impl Diapason {
                     let kr = Rect::new(col.cx() - ks / 2, col.y + (col.h - ks - th.fs * 3) / 2, ks, ks);
                     ui::knob(p, kr, *v as i32 * 10, th.accent, &dark);
                     p.text_center(Rect::new(col.x, kr.b() + 6, col.w, th.fs * 5 / 4), th.fs_small, lbl, TX, Weight::Medium);
-                    p.text_center(Rect::new(col.x, kr.b() + 6 + th.fs * 5 / 4, col.w, th.fs * 5 / 4), th.fs_small, &format!("{v}"), TX3, Weight::Regular);
+                    p.text_center(Rect::new(col.x, kr.b() + 6 + th.fs * 5 / 4, col.w, th.fs * 5 / 4), th.fs_small.max(11), &format!("{v}"), TX2, Weight::Regular);
                     self.at(kr.inset(-6), Hit::Knob(i as u8));
                 }
             }
@@ -1659,7 +1675,7 @@ impl Diapason {
         let w = p.text_w(fs, "Complesso");
         p.text(xy.r() - w - 8, xy.cy() - fs, fs, "Complesso", TX2);
         p.text_center(Rect::new(xy.x, xy.y + 4, xy.w, fs * 5 / 4), fs, "Forte", TX2, Weight::Regular);
-        p.text_center(Rect::new(xy.x, xy.b() - fs * 5 / 4 - 4, xy.w, fs * 5 / 4), fs, "Piano", TX2, Weight::Regular);
+        p.text_center(Rect::new(xy.x, xy.b() - fs * 5 / 4 - 4, xy.w, fs * 5 / 4), fs, "Morbido", TX2, Weight::Regular);
         let (px, py) = (xy.x + 10 + (xy.w - 20) * g.x as i32 / 100, xy.b() - 10 - (xy.h - 20) * g.y as i32 / 100);
         p.circle(px, py, 18, fade(YELLOW, 60));
         p.shadow(Rect::new(px - 10, py - 10, 20, 20), 10, 4, 2, rgba(0, 140));
@@ -1804,7 +1820,7 @@ impl Diapason {
     }
 
     fn draw_loops(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, overlay: bool) {
-        let th = *cx.th;
+        let th = dark(cx.th);
         if overlay {
             p.shadow(r, 10, 18, 4, rgba(0, 110));
         }
@@ -1895,17 +1911,18 @@ impl Diapason {
     }
 
     fn draw_export(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, fmt: u8) {
-        let th = *cx.th;
+        let th = dark(cx.th);
         p.fill(r, rgba(0, 90));
         self.at(r, Hit::Block);
         let w = (r.w - 40).min(420);
-        let h = if self.compact { 170 } else { 230 };
-        let s = Rect::new(r.cx() - w / 2, r.y + (r.h - h) / 3, w, h);
+        let pad = if self.compact { 12 } else { 22 };
+        // alto quanto il contenuto: titolo, riassunto, formato, nota, destinazione, pulsanti
+        let h = pad * 2 + 34 + th.fs * 2 + 34 + th.fs_small * 3 + 16 + 28 + 12;
+        let s = Rect::new(r.cx() - w / 2, r.y + 8, w, h);
         p.shadow(s, 12, 30, 10, rgba(0, 120));
         p.rrect(s, 12, th.window);
         p.stroke(s, 12, 1, th.sep);
         self.at(s, Hit::Block);
-        let pad = if self.compact { 12 } else { 22 };
         let mut y = s.y + pad;
         draw_sym(p, cx.icons, Sym::Share, Rect::new(s.x + pad, y, 22, 22), th.accent);
         p.text_ex(s.x + pad + 32, y + 2, th.fs + 2, "Esporta brano su disco", th.text, Face::Ui, Weight::Bold);
@@ -1923,6 +1940,16 @@ impl Diapason {
         y += 34;
         let q = ["44,1 kHz · 16 bit · stereo, senza perdita", "44,1 kHz · 16 bit · compresso senza perdita", "44,1 kHz · 16 bit · stereo, per Mac"][fmt as usize % 3];
         p.text(s.x + pad + 86, y, th.fs_small, q, th.text2);
+        y += th.fs_small * 3 / 2 + 8;
+        // dove finisce, prima di premere: mai sovrascrivere in silenzio
+        let to = match self.file.filter(|&f| cx.fs.exists(f)) {
+            Some(f) => {
+                let dir = cx.fs.node(f).parent;
+                format!("Salva in «{}» come «{}»", cx.fs.node(dir).name, cx.fs.free_name(dir, &format!("{name}.{}", ["wav", "flac", "aiff"][fmt as usize % 3])))
+            }
+            None => "Salva prima il progetto: il brano va nella sua cartella".into(),
+        };
+        p.text_fit(s.x + pad, y, th.fs_small, &to, th.text, s.w - 2 * pad, Weight::Regular);
         let bw = 100;
         let go = Rect::new(s.r() - pad - bw, s.b() - pad - 28, bw, 28);
         ui::button(p, go, "Esporta", true, &th);
@@ -1933,7 +1960,7 @@ impl Diapason {
     }
 
     fn draw_new_track(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let th = *cx.th;
+        let th = dark(cx.th);
         p.fill(r, rgba(0, 90));
         self.at(r, Hit::Block);
         let w = (r.w - 30).min(560);
@@ -1944,12 +1971,16 @@ impl Diapason {
         self.at(s, Hit::Block);
         let pad = if self.compact { 10 } else { 22 };
         p.text_ex(s.x + pad, s.y + pad, th.fs + 2, "Scegli un tipo di traccia", th.text, Face::Ui, Weight::Bold);
-        let opts = [(0usize, "Strumento software", "Suona con la tastiera"), (6, "Audio", "Voce, chitarra, loop blu"), (5, "Batterista", "Un batterista virtuale")];
+        let opts = [(0usize, "Strumento software", "Suona con la tastiera"), (6, "Audio", "Loop e file audio (microfono in arrivo)"), (5, "Batterista", "Un batterista virtuale")];
         let cw = (s.w - 2 * pad - 24) / 3;
         let top = s.y + pad + th.fs * 2 + 8;
         for (i, (cat, t, d)) in opts.iter().enumerate() {
             let c = Rect::new(s.x + pad + i as i32 * (cw + 12), top, cw, s.b() - pad - top - 36);
-            p.rrect(c, 10, th.sel_soft);
+            let on = self.nt as usize == i;
+            p.rrect(c, 10, if on { fade(th.accent, 70) } else if c.contains(self.mouse.0, self.mouse.1) { rgba(0xFFFFFF, 40) } else { th.sel_soft });
+            if on {
+                p.stroke(c, 10, 2, th.accent);
+            }
             let k = (c.h - th.fs * 3 - 10).min(64).max(20);
             tile(p, cx.icons, Rect::new(c.cx() - k / 2, c.y + 8, k, k), *cat);
             p.text_center(Rect::new(c.x, c.y + k + 14, c.w, th.fs * 5 / 4), th.fs_small, t, th.text, Weight::Medium);
@@ -1958,7 +1989,10 @@ impl Diapason {
             }
             self.at(c, Hit::NewTrack(i as u8));
         }
-        let no = Rect::new(s.r() - pad - 90, s.b() - pad - 26, 90, 26);
+        let go = Rect::new(s.r() - pad - 90, s.b() - pad - 26, 90, 26);
+        ui::button(p, go, "Crea", true, &th);
+        self.at(go, Hit::NewTrackGo);
+        let no = Rect::new(go.x - 100, go.y, 90, 26);
         ui::button(p, no, "Annulla", false, &th);
         self.at(no, Hit::Cancel);
     }
@@ -2012,6 +2046,12 @@ impl App for Diapason {
             0
         }
     }
+    fn modal(&self) -> bool {
+        self.export.is_some() || self.new_track
+    }
+    fn bar(&self) -> Option<Color> {
+        (!self.chooser).then_some(HDR)
+    }
     fn has_toolbar(&self) -> bool {
         true
     }
@@ -2059,7 +2099,7 @@ impl App for Diapason {
     }
 
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let th = *cx.th;
+        let th = dark(cx.th);
         self.tool.clear();
         if self.chooser {
             p.text_center(r, th.fs, "Nuovo progetto", th.text, Weight::Bold);
@@ -2348,7 +2388,13 @@ impl App for Diapason {
                 s.markers.push(suite::diapason::Marker { at: end, len: 8, name: SECTIONS[k].into() });
             }),
             Hit::AddTrack => self.new_track = true,
-            Hit::NewTrack(i) => self.add_track(cx, [Kind::Inst, Kind::Audio, Kind::Drummer][i as usize % 3]),
+            Hit::NewTrack(i) => {
+                self.nt = i;
+                if clicks >= 2 {
+                    self.add_track(cx, [Kind::Inst, Kind::Audio, Kind::Drummer][i as usize % 3]);
+                }
+            }
+            Hit::NewTrackGo => self.add_track(cx, [Kind::Inst, Kind::Audio, Kind::Drummer][self.nt as usize % 3]),
             Hit::Tab(pn) => self.panel = pn,
             Hit::SmartTab(i) => self.smart_tab = i,
             Hit::Knob(i) => {
@@ -2742,6 +2788,7 @@ impl App for Diapason {
     }
 
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        self.mouse = (x, y);
         match self.hit(x, y) {
             Some(Hit::Edge(..)) => Cursor::ResizeH,
             Some(Hit::LoopSearch) => Cursor::Text,
@@ -2778,6 +2825,7 @@ impl App for Diapason {
                     let f = self.export.unwrap_or(0);
                     self.export(cx, f);
                 }
+                Key::Enter => self.add_track(cx, [Kind::Inst, Kind::Audio, Kind::Drummer][self.nt as usize % 3]),
                 _ => {}
             }
             return true;

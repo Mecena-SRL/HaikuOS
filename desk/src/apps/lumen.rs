@@ -408,17 +408,27 @@ impl Lumen {
     // ---------------------------------------------------------------- anteprime
 
     /// Sviluppa la foto aperta per dw×dh pixel (in modalità ritaglio senza ritaglio).
+    /// Ricetta in vista: quella attuale, o col preset sotto il puntatore (anteprima alla Lightroom).
+    fn shown(&self) -> lm::Recipe {
+        let mut r = self.live.clone();
+        if let Some(&(_, Hit::Preset(k))) = self.hits.iter().rev().find(|(h, _)| self.hot(*h)) {
+            r.apply_preset(lm::PRESETS[k].2);
+        }
+        r
+    }
+
     fn render(&mut self, cx: &mut Ctx, id: Id, dw: i32, dh: i32, crop: bool) {
-        let (sw, sh, scale) = source_size(cx.fs, id, &self.live, dw, dh, crop);
+        let live = self.shown();
+        let (sw, sh, scale) = source_size(cx.fs, id, &live, dw, dh, crop);
         let c = &mut self.cache;
         if c.src != (id, sw, sh) {
             c.src = (id, sw, sh);
             c.src_img = to_img(cx.thumbs.get(cx.fs, id, sw, sh));
             c.geo = None;
         }
-        let gk = (id, sw, sh, gkey(&self.live, crop), crop);
+        let gk = (id, sw, sh, gkey(&live, crop), crop);
         if c.geo != Some(gk) {
-            let mut g = self.live.clone();
+            let mut g = live.clone();
             if crop {
                 g.v[lm::CROP..lm::CROP + 4].copy_from_slice(&FULL);
             }
@@ -427,13 +437,13 @@ impl Lumen {
             c.geo = Some(gk);
             c.dev = None;
         }
-        if c.dev.as_ref() != Some(&self.live) {
+        if c.dev.as_ref() != Some(&live) {
             let mut o = c.geo_img.clone();
-            lm::tone(&mut o, &self.live, scale);
+            lm::tone(&mut o, &live, scale);
             let h = ops::histogram(&o);
             c.hist = [h.r, h.g, h.b];
             c.dev_bmp = to_bmp(o);
-            c.dev = Some(self.live.clone());
+            c.dev = Some(live);
         }
     }
 
@@ -765,7 +775,9 @@ impl Lumen {
         let cw = h * 4 / 3;
         let gap = 8;
         let cur = self.file.and_then(|f| list.iter().position(|&x| x == f)).unwrap_or(0) as i32;
-        let x0 = (r.cx() - cw / 2 - cur * (cw + gap)).min(r.x + 12).max(r.r() - 12 - list.len() as i32 * (cw + gap) + gap).min(r.x + 12);
+        let total = list.len() as i32 * (cw + gap) - gap;
+        // corta: centrata; lunga: la foto corrente al centro, senza vuoti ai lati
+        let x0 = if total <= r.w - 24 { r.cx() - total / 2 } else { (r.cx() - cw / 2 - cur * (cw + gap)).min(r.x + 12).max(r.r() - 12 - total) };
         let old = p.clip_to(r);
         for (k, &id) in list.iter().enumerate() {
             let cell = Rect::new(x0 + k as i32 * (cw + gap), r.y + 11, cw, h);
@@ -788,6 +800,16 @@ impl Lumen {
                 draw_sym(p, cx.icons, Sym::Sliders, Rect::new(ir.r() - 12, ir.b() - 12, 8, 8), rgb(0xFFFFFF));
             }
             self.hit(cell, Hit::Photo(id));
+        }
+        // sfumature ai bordi dove la pellicola continua
+        for k in 0..32i32 {
+            let c = fade(th.window, (32 - k) as u32 * 255 / 32);
+            if x0 < r.x {
+                p.fill(Rect::new(r.x + k, r.y + 1, 1, r.h - 1), c);
+            }
+            if x0 + total > r.r() {
+                p.fill(Rect::new(r.r() - 1 - k, r.y + 1, 1, r.h - 1), c);
+            }
         }
         p.restore(old);
     }
@@ -1040,12 +1062,14 @@ impl Lumen {
             let mut r = self.live.clone();
             r.apply_preset(text);
             let sel = r == self.live;
-            let b = self.presets.as_ref().map(|p| p.1[k].clone()).unwrap_or_default();
             p.rrect(cell, 6, if th.dark { rgb(0x111113) } else { rgb(0xE8E8EB) });
-            let ir = fit(cell, b.w.max(1), b.h.max(1));
-            let old = p.clip_to(cell);
-            p.image(&b, ir, 0);
-            p.restore(old);
+            if let Some(b) = self.presets.as_ref().map(|p| &p.1[k]) {
+                // da bordo a bordo: si giudica il colore, non le proporzioni
+                let s = (cell.w as f32 / b.w.max(1) as f32).max(cell.h as f32 / b.h.max(1) as f32);
+                let old = p.clip_to(cell);
+                p.image(b, cell.centered((b.w as f32 * s) as i32 + 1, (b.h as f32 * s) as i32 + 1), 0);
+                p.restore(old);
+            }
             if sel {
                 p.stroke(cell.inset(-3), 8, 2, th.accent);
             } else if self.hot(cell) {
@@ -1155,9 +1179,8 @@ impl Lumen {
         p.text_fit(x, y, th.fs_title, &format!("Esporta «{}»", cx.fs.node(id).name), th.text, iw, Weight::Bold);
         y += th.fs_title + if compact { 10 } else { 14 };
         let lw = if compact { (iw * 30 / 100).max(80) } else { 0 };
-        let (w0, h0) = shape_of(cx.fs, id, &self.live, false);
-        let sizes: Vec<String> = lm::SIZES.iter().map(|z| if z.1 == 0 { format!("{w0}×{h0}") } else { format!("{}", z.1) }).collect();
-        for (k, t) in ["Formato", "Qualità JPEG", "Lato lungo", "Nitidezza schermo"].into_iter().enumerate() {
+        let sizes: Vec<String> = lm::SIZES.iter().map(|z| z.0.split(" · ").next().unwrap_or(z.0).into()).collect();
+        for (k, t) in ["Formato", "Qualità JPEG", "Dimensione", "Nitidezza"].into_iter().enumerate() {
             if compact {
                 p.text_fit(x, y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, t, th.text2, lw - 6, Weight::Regular);
             } else {
@@ -1681,8 +1704,10 @@ impl App for Lumen {
         let main = Rect::new(r.x + sb + (sb > 0) as i32, r.y, r.w - sb - (sb > 0) as i32, r.h);
         self.areas[0] = Rect::default();
         self.areas[2] = Rect::default();
+        // nessuna foto aperta ma la libreria non è vuota: si sceglie dalla griglia
+        let empty = self.photos(cx.fs).is_empty();
         match self.file {
-            _ if self.mode == Mode::Browse => self.draw_browser(cx, p, main),
+            _ if self.mode == Mode::Browse || (self.file.is_none() && !empty) => self.draw_browser(cx, p, main),
             None => self.empty_state(cx, p, main),
             Some(id) => {
                 let iw = if self.narrow { (main.w * 46 / 100).clamp(170, 250) } else { INSP };

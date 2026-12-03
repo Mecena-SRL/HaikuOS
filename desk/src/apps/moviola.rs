@@ -2151,6 +2151,9 @@ impl App for Moviola {
             0
         }
     }
+    fn modal(&self) -> bool {
+        !matches!(self.sheet, Sheet::None)
+    }
     fn has_toolbar(&self) -> bool {
         true
     }

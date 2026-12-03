@@ -80,6 +80,8 @@ enum Hit {
     Crop(u8),
     Slider(u8),
     Seg(u8),
+    /// Schede di Modifica: Regola, Filtri, Ritaglia.
+    Tab(u8),
     Btn(u8),
     Suggest(usize),
     Chip(Field, usize),
@@ -184,6 +186,8 @@ pub struct Photos {
     list: Vec<usize>,
     pub sel: Vec<usize>,
     pub panel: Panel,
+    /// Scheda di Modifica (0 Regola, 1 Filtri, 2 Ritaglia).
+    edit_tab: u8,
     panel_scroll: i32,
     /// Zoom del visore in % dell'adattato e spostamento.
     vz: i32,
@@ -310,6 +314,7 @@ impl Photos {
             list: Vec::new(),
             sel: Vec::new(),
             panel: Panel::None,
+            edit_tab: 0,
             panel_scroll: 0,
             vz: 100,
             pan: (0, 0),
@@ -759,11 +764,13 @@ impl Photos {
                         match g.items.len() {
                             1 | 2 => {
                                 let n = g.items.len() as i32;
-                                let cw = ((w - 4 * (n - 1)) / n).min(if n == 1 { 620 } else { 420 });
+                                // tutta la larghezza, ritagliate a riempire come in Giorni di Foto
+                                let cw = (w - 4 * (n - 1)) / n;
+                                let ch = (cw * 2 / 3).min(if n == 1 { 420 } else { 300 });
                                 for (k, &i) in g.items.iter().enumerate() {
-                                    l.t.push((Rect::new(x + k as i32 * (cw + 4), l.h, cw, cw * 2 / 3), Tile::Pic(i)));
+                                    l.t.push((Rect::new(x + k as i32 * (cw + 4), l.h, cw, ch), Tile::Pic(i)));
                                 }
-                                l.h += cw * 2 / 3 + 4;
+                                l.h += ch + 4;
                             }
                             _ => self.mosaic(&mut l, &g.items, x, w, cell * 3 / 4, 3),
                         }
@@ -974,10 +981,11 @@ impl Photos {
             if let Some(&(_, Tile::Pic(i))) = lay.t.iter().find(|(r, _)| r.b() + oy > area.y + 20) {
                 let ph = self.photo(i);
                 let (t, s) = (k::fmt_month(ph.date), ph.place.clone());
-                p.rrect_grad(Rect::new(area.x, area.y, area.w, 64), 0, rgba(0, 120), rgba(0, 0));
+                p.rrect_grad(Rect::new(area.x, area.y, area.w, 84), 0, rgba(0, 165), rgba(0, 0));
                 let w = p.text_b(area.x + 18, area.y + 10, th.fs_title + 4, &t, rgb(0xFFFFFF));
                 if !s.is_empty() && !self.narrow {
-                    p.text(area.x + 28 + w, area.y + 14 + (th.fs_title - th.fs) , th.fs, &s, rgba(0xFFFFFF, 220));
+                    // stessa linea di base del mese
+                    p.text(area.x + 28 + w, area.y + 10 + (th.fs_title + 4 - th.fs) * 9 / 10, th.fs, &s, rgba(0xFFFFFF, 220));
                 }
             }
         }
@@ -1091,6 +1099,15 @@ impl Photos {
         let (mut la0, mut la1, mut lo0, mut lo1) = if g.is_empty() { (36.4f32, 47.3f32, 6.4f32, 18.7f32) } else { (90f32, -90f32, 180f32, -180f32) };
         for (a, b) in g {
             (la0, la1, lo0, lo1) = (la0.min(a - 0.8), la1.max(a + 1.6), lo0.min(b - 1.0), lo1.max(b + 1.0));
+        }
+        // un luogo solo: almeno 5° × 6°, se no resta una striscia di costa irriconoscibile
+        if la1 - la0 < 5.0 {
+            let c = (la0 + la1) / 2.0;
+            (la0, la1) = (c - 2.5, c + 2.5);
+        }
+        if lo1 - lo0 < 6.0 {
+            let c = (lo0 + lo1) / 2.0;
+            (lo0, lo1) = (c - 3.0, c + 3.0);
         }
         let s = (r.w as f32 / ((lo1 - lo0) * 0.74)).min(r.h as f32 / (la1 - la0)) * 0.94;
         let at = proj(r, ((la0 + la1) / 2.0, (lo0 + lo1) / 2.0), s);
@@ -1722,7 +1739,7 @@ impl Photos {
             _ => 300.min(r.w / 2),
         };
         let main = Rect::new(r.x, r.y, r.w - pw, r.h);
-        let film = if self.narrow || self.list.len() < 2 { 0 } else { 64 };
+        let film = if self.narrow || self.list.len() < 2 || self.panel == Panel::Edit { 0 } else { 64 };
         if main.w > 40 {
             let area = Rect::new(main.x, main.y, main.w, main.h - film).inset(if self.narrow { 6 } else { 18 });
             let ph = self.lib.photos[i].clone();
@@ -2008,67 +2025,77 @@ impl Photos {
         draw_sym(p, cx.icons, Sym::Wand, Rect::new(ar.cx() - lw / 2, ar.cy() - th.fs / 2, th.fs, th.fs), c);
         p.text_ex(ar.cx() - lw / 2 + th.fs + 10, ar.y + (ar.h - th.fs * 5 / 4) / 2, th.fs, "Migliora automaticamente", c, crate::text::Face::Ui, Weight::Medium);
         self.hits.push((ar, Hit::Btn(B_AUTO)));
-        y = ar.b() + 6;
-        // filtri
-        Self::section(p, x, &mut y, "Filtri", &th);
-        let cols = (w / 84).clamp(3, 6);
-        let fw = (w - (cols - 1) * 10) / cols;
-        for (n, (name, _)) in FILTERS.iter().enumerate() {
-            let (c, row) = (n as i32 % cols, n as i32 / cols);
-            let fr = Rect::new(x + c * (fw + 10), y + row * (fw + th.fs_small + 16), fw, fw);
-            let mut alt = ph.clone();
-            alt.look = n as u8;
-            let d = p.dev(fr);
-            let b = self.pic(cx, i, &alt, d.w, d.h, true);
-            p.image(b, fr, 6);
-            if ph.look as usize == n {
-                p.stroke(fr.inset(-3), 8, 2, th.accent);
-            } else if self.hot == Some(Hit::Look(n as u8)) {
-                p.stroke(fr.inset(-3), 8, 2, th.sep);
-            }
-            p.text_center(Rect::new(fr.x - 4, fr.b() + 4, fr.w + 8, th.fs_small + 4), th.fs_small, name, if ph.look as usize == n { th.accent } else { th.text2 }, Weight::Medium);
-            self.hits.push((fr, Hit::Look(n as u8)));
+        y = ar.b() + 12;
+        // schede come in Foto: una cosa per volta
+        let sr = Rect::new(x, y, w, th.fs + 12);
+        ui::segmented_text(p, sr, &["Regola", "Filtri", "Ritaglia"], self.edit_tab as usize, &th);
+        for n in 0..3 {
+            self.hits.push((ui::seg_rect(sr, 3, n), Hit::Tab(n as u8)));
         }
-        y += (FILTERS.len() as i32 + cols - 1) / cols * (fw + th.fs_small + 16);
-        // ritaglio e rotazione
-        Self::section(p, x, &mut y, "Ritaglio", &th);
-        let h = th.fs + 12;
-        let mut cx0 = x;
-        for (n, (name, _, _)) in CROPS.iter().enumerate().chain([(CROPS.len(), &("Ruota", 0, 0))]) {
-            let tw = p.text_w(th.fs_small, name) + if n == CROPS.len() { 38 } else { 24 };
-            if cx0 + tw > x + w {
-                cx0 = x;
-                y += h + 6;
+        y = sr.b() + 6;
+        let tab = self.edit_tab;
+        if tab == 1 {
+            Self::section(p, x, &mut y, "Filtri", &th);
+            let cols = (w / 84).clamp(3, 6);
+            let fw = (w - (cols - 1) * 10) / cols;
+            for (n, (name, _)) in FILTERS.iter().enumerate() {
+                let (c, row) = (n as i32 % cols, n as i32 / cols);
+                let fr = Rect::new(x + c * (fw + 10), y + row * (fw + th.fs_small + 16), fw, fw);
+                let mut alt = ph.clone();
+                alt.look = n as u8;
+                let d = p.dev(fr);
+                let b = self.pic(cx, i, &alt, d.w, d.h, true);
+                p.image(b, fr, 6);
+                if ph.look as usize == n {
+                    p.stroke(fr.inset(-3), 8, 2, th.accent);
+                } else if self.hot == Some(Hit::Look(n as u8)) {
+                    p.stroke(fr.inset(-3), 8, 2, th.sep);
+                }
+                p.text_center(Rect::new(fr.x - 4, fr.b() + 4, fr.w + 8, th.fs_small + 4), th.fs_small, name, if ph.look as usize == n { th.accent } else { th.text2 }, Weight::Medium);
+                self.hits.push((fr, Hit::Look(n as u8)));
             }
-            let cr = Rect::new(cx0, y, tw, h);
-            let on = n == ph.crop as usize;
-            let hit = if n == CROPS.len() { Hit::Btn(B_ROT) } else { Hit::Crop(n as u8) };
-            p.rrect(cr, h / 2, if on { th.accent } else if self.hot == Some(hit) { th.hover } else { th.sel_soft });
-            let tc = if on { rgb(0xFFFFFF) } else { th.text };
-            if n == CROPS.len() {
-                draw_sym(p, cx.icons, Sym::Rotate, Rect::new(cr.x + 10, cr.cy() - 6, 12, 12), tc);
-                p.text(cr.x + 28, cr.y + (h - th.fs_small * 5 / 4) / 2, th.fs_small, name, tc);
-            } else {
-                p.text_center(cr, th.fs_small, name, tc, Weight::Medium);
-            }
-            self.hits.push((cr, hit));
-            cx0 += tw + 6;
+            y += (FILTERS.len() as i32 + cols - 1) / cols * (fw + th.fs_small + 16);
         }
-        y += h + 4;
-        // luce, colore, calore
-        Self::section(p, x, &mut y, "Regolazioni", &th);
-        for (n, label, v, k5) in [(1u8, "Luce", ph.exposure, 5 / 2), (2, "Colore", ph.saturation, 5), (3, "Calore", ph.warmth, 5)] {
-            let _ = k5;
-            p.text_m(x, y, th.fs_small, label, th.text);
-            let val = format!("{:+}", v);
-            let vw = p.text_w(th.fs_small, &val);
-            p.text(x + w - vw, y, th.fs_small, &val, th.text2);
-            y += th.fs + 2;
-            let sr = Rect::new(x + 6, y, w - 12, 20);
-            let sv = if n == 1 { v * 5 / 2 } else { v * 5 };
-            ui::slider_bipolar(p, sr, sv, &th);
-            self.hits.push((sr.inset_xy(-4, -4), Hit::Slider(n)));
-            y += 32;
+        if tab == 2 {
+            Self::section(p, x, &mut y, "Ritaglio", &th);
+            let h = th.fs + 12;
+            let mut cx0 = x;
+            for (n, (name, _, _)) in CROPS.iter().enumerate().chain([(CROPS.len(), &("Ruota", 0, 0))]) {
+                let tw = p.text_w(th.fs_small, name) + if n == CROPS.len() { 38 } else { 24 };
+                if cx0 + tw > x + w {
+                    cx0 = x;
+                    y += h + 6;
+                }
+                let cr = Rect::new(cx0, y, tw, h);
+                let on = n == ph.crop as usize;
+                let hit = if n == CROPS.len() { Hit::Btn(B_ROT) } else { Hit::Crop(n as u8) };
+                p.rrect(cr, h / 2, if on { th.accent } else if self.hot == Some(hit) { th.hover } else { th.sel_soft });
+                let tc = if on { rgb(0xFFFFFF) } else { th.text };
+                if n == CROPS.len() {
+                    draw_sym(p, cx.icons, Sym::Rotate, Rect::new(cr.x + 10, cr.cy() - 6, 12, 12), tc);
+                    p.text(cr.x + 28, cr.y + (h - th.fs_small * 5 / 4) / 2, th.fs_small, name, tc);
+                } else {
+                    p.text_center(cr, th.fs_small, name, tc, Weight::Medium);
+                }
+                self.hits.push((cr, hit));
+                cx0 += tw + 6;
+            }
+            y += h + 4;
+        }
+        if tab == 0 {
+            Self::section(p, x, &mut y, "Regolazioni", &th);
+            for (n, label, v) in [(1u8, "Luce", ph.exposure), (2, "Colore", ph.saturation), (3, "Calore", ph.warmth)] {
+                p.text_m(x, y, th.fs_small, label, th.text);
+                let val = format!("{:+}", v);
+                let vw = p.text_w(th.fs_small, &val);
+                p.text(x + w - vw, y, th.fs_small, &val, th.text2);
+                y += th.fs + 2;
+                let sr = Rect::new(x + 6, y, w - 12, 20);
+                let sv = if n == 1 { v * 5 / 2 } else { v * 5 };
+                ui::slider_bipolar(p, sr, sv, &th);
+                self.hits.push((sr.inset_xy(-4, -4), Hit::Slider(n)));
+                y += 32;
+            }
         }
         // in fondo: ripristina e Lumen
         y += 8;
@@ -2162,6 +2189,10 @@ impl Photos {
                     self.slider = Some((r.inset_xy(4, 4), n));
                     self.drag(cx, x, y);
                 }
+            }
+            Hit::Tab(n) => {
+                self.edit_tab = n;
+                self.panel_scroll = 0;
             }
             Hit::Seg(n) => {
                 self.zoom = [Zoom::Years, Zoom::Months, Zoom::Days, Zoom::All][n as usize];
@@ -2333,7 +2364,8 @@ impl Photos {
         let cols = ((w - 32 + 6) / (cell + 6)).max(1);
         let rows = ((c.len() as i32 + cols - 1) / cols).clamp(1, if self.narrow { 1 } else { 3 });
         let h = (18 + th.fs_title * 5 / 4 + 6 + th.fs_small * 5 / 4 + 14 + rows * (cell + 6) + 10 + th.fs + 14 + 16).min(r.h - 16);
-        let s = Rect::new(r.cx() - w / 2, r.y + (r.h - h) / 2, w, h);
+        // in alto come un foglio di macOS
+        let s = Rect::new(r.cx() - w / 2, r.y + 8, w, h);
         p.shadow(s, 14, 24, 8, rgba(0, 90));
         p.rrect(s, 14, th.window);
         p.stroke(s, 14, 1, th.sep);
@@ -2419,6 +2451,12 @@ impl App for Photos {
             212
         }
     }
+    fn modal(&self) -> bool {
+        self.importing
+    }
+    fn bar(&self) -> Option<Color> {
+        self.show.is_some().then_some(rgb(0))
+    }
     fn has_toolbar(&self) -> bool {
         true
     }
@@ -2455,9 +2493,8 @@ impl App for Photos {
                 p.text_fit(x, y0 + th.fs * 5 / 4, th.fs_small, s, th.text2, maxw, Weight::Regular);
             }
         };
+        // presentazione: barra nera e vuota sopra il palco
         if self.show.is_some() {
-            let t = self.show.as_ref().and_then(|s| s.title.as_ref().map(|t| t.0.clone())).unwrap_or_else(|| "Presentazione".into());
-            two_lines(p, x + 4, r.w / 2, &t, "");
             return;
         }
         if let Some(i) = self.open {
@@ -2557,7 +2594,10 @@ impl App for Photos {
                 _ => format!("{n} elementi"),
             };
             let tw = (rx - x - segw - 24).max(60);
-            two_lines(p, x + 4, tw.min(if segw > 0 { 240 } else { tw }), &self.view_name(self.view), &sub);
+            // come in Foto: il titolo in barra solo quando quello grande è uscito di vista
+            if self.view == View::Library || self.scroll > 56 {
+                two_lines(p, x + 4, tw.min(if segw > 0 { 240 } else { tw }), &self.view_name(self.view), &sub);
+            }
             x += tw.min(if segw > 0 { 240 } else { tw }) + 16;
         }
         if segw > 0 {
@@ -2612,7 +2652,7 @@ impl App for Photos {
             self.draw_picker(cx, p, area);
         }
         if self.importing {
-            self.draw_import(cx, p, area);
+            self.draw_import(cx, p, r);
         }
         if let Some((t, t0)) = &self.toast {
             let age = cx.now_ms.wrapping_sub(*t0);

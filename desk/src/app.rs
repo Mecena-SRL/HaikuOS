@@ -2,7 +2,7 @@
 use crate::art;
 use crate::config::Config;
 use crate::fs::{Fs, Id, Kind};
-use crate::geom::Rect;
+use crate::geom::{Color, Rect};
 use crate::icons::{AppIcon, Icons, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::{Bitmap, Painter};
@@ -457,6 +457,15 @@ pub trait App {
     }
     /// L'app disegna la propria barra degli strumenti nella barra del titolo.
     fn has_toolbar(&self) -> bool {
+        false
+    }
+    /// Colore della barra del titolo, se l'app la vuole diversa dalla finestra
+    /// (presentazione nera, In riproduzione tinta).
+    fn bar(&self) -> Option<Color> {
+        None
+    }
+    /// Un foglio modale è aperto: la scrivania scurisce anche la barra del titolo.
+    fn modal(&self) -> bool {
         false
     }
     /// Disegna la barra degli strumenti fusa nella barra del titolo (q001).
