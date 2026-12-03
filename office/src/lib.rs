@@ -12,3 +12,4 @@ pub mod ods;
 pub mod snappy;
 pub mod pages;
 pub mod slides;
+pub mod rich;

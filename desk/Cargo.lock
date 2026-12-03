@@ -76,6 +76,7 @@ dependencies = [
  "haiku-browser",
  "haiku-gpu",
  "haiku-gui",
+ "haiku-office",
  "haiku-phonecore",
  "haiku-setup",
  "haiku-strumenti",
@@ -99,6 +100,10 @@ dependencies = [
  "haiku-engine",
  "sysapps",
 ]
+
+[[package]]
+name = "haiku-office"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-phonecore"

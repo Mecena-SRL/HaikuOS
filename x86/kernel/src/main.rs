@@ -31,6 +31,9 @@ mod profile;
 mod blkdev;
 mod nvme;
 mod vgpu;
+mod nvgpu;
+#[cfg(feature = "nv-ce")]
+mod fwbox;
 mod vnet;
 mod e1000;
 mod corelock;
@@ -80,7 +83,7 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
     f.flush();
 }
 
-/// Righe del driver T2 sullo schermo per 10 s: sui Mac è l'unico modo di leggerle.
+/// Righe dei driver T2 e NVIDIA sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
 fn hw_lines(f: &fb::Fb) {
     use haiku_gui::layout::Rect;
     use haiku_gui::palette::Tok::{T0, T3};
@@ -162,8 +165,8 @@ pub extern "C" fn kmain() -> ! {
     console::puts(if smp::selftest(cores) { "[ok] core secondari: GDT, TSS e IDT propri\n" } else { "[ERRORE] core secondari: GDT/TSS\n" });
     console::puts(if smp::heap_selftest(cores) { "[ok] heap e pagine fisiche: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
     nic::start_core(cores);
-    // Monolite: quote per app sulle risorse vere. VRAM: misurata dalla scheda, se no il framebuffer.
-    let vram_kb = match fb::vram_kb() {
+    // Monolite: quote per app sulle risorse vere. VRAM: misurata dalla scheda (NVIDIA o VBE), se no il framebuffer.
+    let vram_kb = match nvgpu::vram_kb().or_else(fb::vram_kb) {
         Some(k) => {
             console::puts("[ok] VRAM misurata: ");
             console::put_dec(k >> 10);

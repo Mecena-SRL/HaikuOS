@@ -18,6 +18,10 @@ pub enum Kind {
     Video { scene: Scene, seed: u32, secs: u32, cap: u32, frames: u32 },
     Text(String),
     Code(String),
+    /// Documento di Documenti (formato nativo, vedi `apps::documents`).
+    Rich(String),
+    /// Pacchetto Office (docx o odt) esportato da Documenti.
+    Office(Vec<u8>),
     Doc,
     Archive,
     App(u8),
@@ -100,6 +104,8 @@ impl Node {
             Kind::Video { .. } => "Filmato",
             Kind::Text(_) => "Testo",
             Kind::Code(_) => "Codice sorgente",
+            Kind::Rich(_) => "Documento",
+            Kind::Office(_) => "Documento Office",
             Kind::Doc => "Documento",
             Kind::Archive => "Archivio",
             Kind::App(_) => "Applicazione",
