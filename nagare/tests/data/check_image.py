@@ -13,11 +13,19 @@ for f in sorted(os.listdir(d)):
     raw = os.path.join(d, f + '.raw')
     if not os.path.exists(raw):
         n = getattr(im, 'n_frames', 1)
-        durs = []
+        info = []
         for k in range(n):
             im.seek(k)
-            durs.append(im.info.get('duration'))
-        print(f, im.format, im.size, n, 'frames', durs)
+            fr = np.array(im.convert('RGBA')).astype(int)
+            rp = os.path.join(d, f'{f}.{k}.raw')
+            err = None
+            if os.path.exists(rp):
+                a = np.frombuffer(open(rp, 'rb').read(), '>u4').reshape(fr.shape[:2]).astype(np.int64)
+                w = np.stack([(a >> 16) & 255, (a >> 8) & 255, a & 255, a >> 24], -1)
+                vis = w[..., 3] >= 128
+                err = np.abs(fr - w)[vis][:, :3].mean().round(2)
+            info.append((im.info.get('duration'), err))
+        print(f, im.format, im.size, n, 'frames (ritardo, errore medio)', info)
         continue
     a = np.frombuffer(open(raw, 'rb').read(), '>u4').reshape(got.shape[:2]).astype(np.int64)
     want = np.stack([(a >> 16) & 255, (a >> 8) & 255, a & 255, a >> 24], -1)

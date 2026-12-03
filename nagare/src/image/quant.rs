@@ -91,9 +91,11 @@ pub fn nearest(pal: &[u32], p: [i32; 3]) -> u8 {
 
 /// Mappa i pixel sulla palette. I pixel con alfa < 128 diventano `transp` se dato.
 pub fn remap(px: &[u32], w: usize, pal: &[u32], transp: Option<u8>, dither: bool) -> Vec<u8> {
-    // cache esatta: voce = rgb << 8 | indice, inizializzata col nero già risolto
+    // cache: voce = rgb << 8 | indice, inizializzata col nero già risolto. Esatta
+    // senza retinatura; con la retinatura basta il centro della cella 6:6:6.
     let mut cache = vec![nearest(pal, [0; 3]) as u32; 1 << 18];
     let mut look = |p: [i32; 3]| {
+        let p = if dither { p.map(|v| v & !3 | 2) } else { p };
         let rgb = (p[0] << 16 | p[1] << 8 | p[2]) as u32;
         let k = ((p[0] >> 2) << 12 | (p[1] >> 2) << 6 | p[2] >> 2) as usize;
         if cache[k] >> 8 != rgb {

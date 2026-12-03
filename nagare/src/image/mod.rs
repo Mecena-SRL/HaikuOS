@@ -101,7 +101,7 @@ pub fn decode_frames(b: &[u8]) -> Result<Vec<Frame>> {
 /// Codifica. `quality` 0..=100: qualità per JPEG, sforzo di compressione per PNG,
 /// retinatura (>0) per GIF; ignorata altrove.
 pub fn encode(img: &Image, f: Format, quality: u8) -> Result<Vec<u8>> {
-    if img.px.len() != (img.w as usize) * (img.h as usize) {
+    if img.px.len() != (img.w as usize) * (img.h as usize) || img.px.is_empty() {
         return Err(Error::Corrupt);
     }
     match f {
@@ -236,6 +236,89 @@ mod tests {
         assert_eq!(decode(&e).unwrap(), op);
     }
 
+    /// File corrotti o troncati: mai un panic, solo errori (o immagini sbagliate).
+    #[test]
+    fn fuzz_no_panic() {
+        let all: [&[u8]; 54] = [
+            fixture!("bmp1.bmp").0,
+            fixture!("bmp15.bmp").0,
+            fixture!("bmp16.bmp").0,
+            fixture!("bmp24.bmp").0,
+            fixture!("bmp32.bmp").0,
+            fixture!("bmp32_ff.bmp").0,
+            fixture!("bmp4.bmp").0,
+            fixture!("bmp4_rle.bmp").0,
+            fixture!("bmp8.bmp").0,
+            fixture!("bmp8_rle.bmp").0,
+            fixture!("gif_anim.gif").0,
+            fixture!("gif_anim_im.gif").0,
+            fixture!("gif_few_i.gif").0,
+            fixture!("gif_photo.gif").0,
+            fixture!("ico_bmp.ico").0,
+            fixture!("ico_im.ico").0,
+            fixture!("ico_png.ico").0,
+            fixture!("png_anim.png").0,
+            fixture!("png_g1.png").0,
+            fixture!("png_g16_i.png").0,
+            fixture!("png_g2.png").0,
+            fixture!("png_g4.png").0,
+            fixture!("png_g_trns.png").0,
+            fixture!("png_ga.png").0,
+            fixture!("png_pal.png").0,
+            fixture!("png_rgb16.png").0,
+            fixture!("png_rgb_i.png").0,
+            fixture!("png_rgb_trns.png").0,
+            fixture!("png_rgba.png").0,
+            fixture!("png_rgba16_i.png").0,
+            fixture!("pnm_p1.pbm").0,
+            fixture!("pnm_p2.pgm").0,
+            fixture!("pnm_p3.ppm").0,
+            fixture!("pnm_p4.pbm").0,
+            fixture!("pnm_p5.pgm").0,
+            fixture!("pnm_p6.ppm").0,
+            fixture!("pnm_p6_16.ppm").0,
+            fixture!("pnm_rgba.pam").0,
+            fixture!("qoi_photo.qoi").0,
+            fixture!("qoi_rgba.qoi").0,
+            fixture!("tga16_ff.tga").0,
+            fixture!("tga24_ff.tga").0,
+            fixture!("tga32.tga").0,
+            fixture!("tga32_rle.tga").0,
+            fixture!("tga_gray_rle.tga").0,
+            fixture!("tga_pal.tga").0,
+            fixture!("webp_anim.webp").0,
+            fixture!("webp_few.webp").0,
+            fixture!("webp_ff.webp").0,
+            fixture!("webp_gray.webp").0,
+            fixture!("webp_photo.webp").0,
+            fixture!("webp_photo_fast.webp").0,
+            fixture!("webp_rgba.webp").0,
+            fixture!("webp_two.webp").0,
+        ];
+        let mut s = 0x2545_F491u32;
+        let mut rnd = |n: usize| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            s as usize % n.max(1)
+        };
+        for f in all {
+            for k in 0..200 {
+                let mut b = f.to_vec();
+                if k % 4 == 0 {
+                    b.truncate(rnd(f.len()));
+                } else {
+                    for _ in 0..1 + rnd(4) {
+                        let i = if k % 2 == 0 { rnd(64.min(b.len())) } else { rnd(b.len()) };
+                        b[i] = rnd(256) as u8;
+                    }
+                }
+                let _ = decode(&b);
+                let _ = decode_frames(&b);
+            }
+        }
+    }
+
     /// `NAGARE_DUMP=dir cargo test -- --ignored dump`: scrive file da verificare con
     /// decodificatori esterni (tests/data/check_image.py).
     #[test]
@@ -266,6 +349,10 @@ mod tests {
             .collect();
         for (name, f) in [("anim.png", Format::Png), ("anim.gif", Format::Gif)] {
             std::fs::write(alloc::format!("{dir}/{name}"), encode_frames(&frames, f, 50).unwrap()).unwrap();
+            for (k, fr) in frames.iter().enumerate() {
+                let raw: Vec<u8> = fr.img.px.iter().flat_map(|p| p.to_be_bytes()).collect();
+                std::fs::write(alloc::format!("{dir}/{name}.{k}.raw"), raw).unwrap();
+            }
         }
         // operazioni sulla foto di prova, da confrontare a occhio o con PIL
         let photo = decode(fixture!("webp_photo.webp").0).unwrap();
@@ -288,5 +375,36 @@ mod tests {
             std::fs::write(alloc::format!("{dir}/{n}"), encode(&im, Format::Png, 50).unwrap()).unwrap();
         }
         std::fs::write(alloc::format!("{dir}/big.png"), encode(&testutil::pattern(1500, 1000, false), Format::Png, 60).unwrap()).unwrap();
+    }
+
+    /// `NAGARE_BENCH=file cargo test --release -- --ignored bench --nocapture`:
+    /// tempi di decodifica e di codifica PNG/GIF/QOI di un file.
+    #[test]
+    #[ignore]
+    fn bench() {
+        extern crate std;
+        use std::time::Instant;
+        let b = std::fs::read(std::env::var("NAGARE_BENCH").unwrap()).unwrap();
+        let t = Instant::now();
+        let img = decode(&b).unwrap();
+        std::println!("decode {}x{} {:?}", img.w, img.h, t.elapsed());
+        for (f, q) in [(Format::Png, 0), (Format::Png, 50), (Format::Png, 100), (Format::Gif, 80), (Format::Qoi, 0)] {
+            let t = Instant::now();
+            let e = encode(&img, f, q).unwrap();
+            let te = t.elapsed();
+            let t = Instant::now();
+            decode(&e).unwrap();
+            std::println!("{f:?} q{q}: {} byte, enc {te:?}, dec {:?}", e.len(), t.elapsed());
+        }
+        let t = Instant::now();
+        let _ = ops::resize(&img, img.w / 3, img.h / 3, ops::Filter::Lanczos3);
+        std::println!("lanczos 1/3 {:?}", t.elapsed());
+        let mut x = img.clone();
+        let t = Instant::now();
+        ops::gaussian_blur(&mut x, 8.0);
+        std::println!("gauss 8 {:?}", t.elapsed());
+        let t = Instant::now();
+        ops::adjust(&mut x, &ops::Adjust { exposure: 0.5, contrast: 0.2, shadows: 0.3, vibrance: 0.2, ..Default::default() });
+        std::println!("adjust {:?}", t.elapsed());
     }
 }

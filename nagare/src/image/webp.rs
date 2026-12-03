@@ -151,7 +151,7 @@ pub fn vp8l(d: &[u8]) -> Result<Image> {
             }
             Tr::SubGreen => px.iter_mut().for_each(|p| {
                 let g = (*p >> 8) & 255;
-                *p = *p & 0xFF00_FF00 | (((*p >> 16) + g) & 255) << 16 | ((*p + g) & 255);
+                *p = *p & 0xFF00_FF00 | (((*p >> 16) + g) & 255) << 16 | ((*p & 255) + g) & 255;
             }),
             Tr::Index { pal, xbits, w } => {
                 let (bpp, ppb) = (8 >> xbits, 1usize << xbits);

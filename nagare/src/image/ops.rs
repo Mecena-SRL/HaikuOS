@@ -927,6 +927,33 @@ mod tests {
     }
 
     #[test]
+    fn tiny_images() {
+        for (w, h) in [(1, 1), (1, 5), (5, 1), (2, 2)] {
+            let img = pattern(w, h, true);
+            for f in [Filter::Nearest, Filter::Bilinear, Filter::Lanczos3] {
+                assert_eq!(resize(&img, 3, 1, f).px.len(), 3);
+                assert_eq!(resize(&img, 1, 1, f).px.len(), 1);
+            }
+            let _ = (rotate(&img, 33.0), straighten(&img, -7.0), rotate90(&img), crop(&img, 5, 5, 1, 1));
+            let mut x = img.clone();
+            gaussian_blur(&mut x, 1.0);
+            gaussian_blur(&mut x, 9.0);
+            box_blur(&mut x, 4);
+            sharpen(&mut x, 1.0, 2.0, 3);
+            vignette(&mut x, -0.5, 0.3, 0.5);
+            auto_enhance(&mut x);
+            flip_v(&mut x);
+            preset(&mut x, Preset::Noir);
+        }
+        let empty = Image::default();
+        assert_eq!(resize(&empty, 4, 4, Filter::Lanczos3).px.len(), 16);
+        let mut e = empty.clone();
+        gaussian_blur(&mut e, 2.0);
+        auto_enhance(&mut e);
+        assert_eq!(rotate90(&empty), empty);
+    }
+
+    #[test]
     fn effects() {
         let img = pattern(30, 20, false);
         let mut v = img.clone();

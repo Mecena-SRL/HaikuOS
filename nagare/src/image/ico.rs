@@ -13,7 +13,8 @@ pub fn decode(b: &[u8]) -> Result<Image> {
     for i in 0..n {
         let e = 6 + 16 * i;
         let dim = |v: u8| if v == 0 { 256 } else { v as u32 };
-        let (w, h) = (dim(*b.get(e).ok_or(Error::Eof)?), dim(b[e + 1]));
+        let wh = b.get(e..e + 2).ok_or(Error::Eof)?;
+        let (w, h) = (dim(wh[0]), dim(wh[1]));
         let bpp = u16le(b, e + 6)?;
         let (size, off) = (u32le(b, e + 8)? as usize, u32le(b, e + 12)? as usize);
         let Some(d) = b.get(off..off.saturating_add(size)) else { continue };

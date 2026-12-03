@@ -461,7 +461,8 @@ fn dist_code(d: usize) -> usize {
 }
 
 /// LZ77 su tutto l'input: token = letterale (byte) o MATCH|dist<<9|len.
-fn lz77(d: &[u8], level: u8) -> Vec<u32> {
+fn lz77(d: &[u8], level: u8, filtered: bool) -> Vec<u32> {
+    let min = if filtered { 6 } else { 3 };
     let (chain, nice, lazy) = match level {
         1 => (4, 16, false),
         2 => (8, 32, false),
@@ -518,7 +519,8 @@ fn lz77(d: &[u8], level: u8) -> Vec<u32> {
             c = p;
             n -= 1;
         }
-        if bl >= 3 { (bl, bd) } else { (0, 0) }
+        // come zlib: un match di 3 troppo lontano costa più dei letterali
+        if bl >= min && (bl > 3 || bd <= 4096) { (bl, bd) } else { (0, 0) }
     };
     let mut t = Vec::with_capacity(d.len() / 2);
     let mut i = 0;
@@ -550,13 +552,14 @@ fn lz77(d: &[u8], level: u8) -> Vec<u32> {
 }
 
 /// Comprime in deflate grezzo. `level` 0 = solo stored, 1..9 come zlib.
-pub fn deflate(d: &[u8], level: u8) -> Vec<u8> {
+/// `filtered` (dati già filtrati, es. righe PNG): solo match lunghi, come Z_FILTERED.
+pub fn deflate(d: &[u8], level: u8, filtered: bool) -> Vec<u8> {
     let mut o = Out { v: Vec::with_capacity(d.len() / 2 + 64), buf: 0, n: 0 };
     if level == 0 || d.is_empty() {
         stored(&mut o, d, true);
         return o.v;
     }
-    let toks = lz77(d, level);
+    let toks = lz77(d, level, filtered);
     let (mut pos, mut k) = (0usize, 0usize);
     const BLOCK: usize = 1 << 15;
     while k < toks.len() {
@@ -693,12 +696,12 @@ fn write_block(o: &mut Out, toks: &[u32], raw: &[u8], last: bool) {
 }
 
 /// Comprime in formato zlib (header, deflate, Adler-32).
-pub fn compress(d: &[u8], level: u8) -> Vec<u8> {
+pub fn compress(d: &[u8], level: u8, filtered: bool) -> Vec<u8> {
     let lv = match level { 0..=1 => 0, 2..=5 => 1, 6 => 2, _ => 3 };
     let h = 0x7800u16 | lv << 6;
     let h = h + 31 - h % 31;
     let mut v = h.to_be_bytes().to_vec();
-    v.extend_from_slice(&deflate(d, level));
+    v.extend_from_slice(&deflate(d, level, filtered));
     v.extend_from_slice(&adler32(1, d).to_be_bytes());
     v
 }
@@ -740,12 +743,12 @@ mod tests {
         for n in [0, 1, 2, 3, 100, 70000, 200_000] {
             let d = sample(n);
             for lv in [0, 1, 4, 6, 9] {
-                let c = compress(&d, lv);
+                let c = compress(&d, lv, lv % 2 == 0);
                 assert_eq!(decompress(&c, 0).unwrap(), d, "n={n} lv={lv}");
             }
         }
         let z = vec![0u8; 100_000];
-        let c = compress(&z, 6);
+        let c = compress(&z, 6, false);
         assert!(c.len() < 300);
         assert_eq!(decompress(&c, 0).unwrap(), z);
     }
@@ -753,7 +756,7 @@ mod tests {
     #[test]
     fn compresses_text() {
         let t: Vec<u8> = b"the quick brown fox jumps over the lazy dog. ".repeat(500);
-        let c = compress(&t, 9);
+        let c = compress(&t, 9, false);
         assert!(c.len() < 200, "{}", c.len());
     }
 
@@ -770,7 +773,7 @@ mod tests {
     #[test]
     fn corrupt_is_error() {
         let d = sample(5000);
-        let mut c = compress(&d, 6);
+        let mut c = compress(&d, 6, false);
         assert!(decompress(&c[..c.len() / 2], 0).is_err());
         let n = c.len();
         c[n / 2] ^= 0x55;

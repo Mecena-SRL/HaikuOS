@@ -67,6 +67,10 @@ pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool) -> Result<Image> {
     let mut img = Image { w, h, px: vec![0; wu * hu] };
     let row_y = |r: usize| if top_down { r } else { hu - 1 - r };
     if comp == 1 || comp == 2 {
+        // anche con i salti (escape 2) l'RLE non comprime oltre ~16000:1
+        if wu * hu > (data.len() << 14) + 65536 {
+            return Err(Error::Corrupt);
+        }
         let idx = rle(data, wu, hu, comp == 2)?;
         for r in 0..hu {
             for x in 0..wu {

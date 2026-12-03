@@ -451,7 +451,7 @@ pub fn encode(img: &Image, quality: u8) -> Vec<u8> {
     }
     let (raw, rl, bpp) = raw_rows(img, ctype, depth, &pal);
     let f = filter(&raw, rl, bpp, ctype != 3);
-    chunk(&mut out, b"IDAT", &zlib::compress(&f, level(quality)));
+    chunk(&mut out, b"IDAT", &zlib::compress(&f, level(quality), ctype != 3));
     chunk(&mut out, b"IEND", &[]);
     out
 }
@@ -480,7 +480,7 @@ pub fn encode_frames(frames: &[Frame], quality: u8) -> Result<Vec<u8>> {
         chunk(&mut out, b"fcTL", &fc);
         seq += 1;
         let (raw, rl, bpp) = raw_rows(&f.img, 6, 8, &[]);
-        let z = zlib::compress(&filter(&raw, rl, bpp, true), level(quality));
+        let z = zlib::compress(&filter(&raw, rl, bpp, true), level(quality), true);
         if i == 0 {
             chunk(&mut out, b"IDAT", &z);
         } else {
