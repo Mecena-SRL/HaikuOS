@@ -31,14 +31,17 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `sim/` | host | - | simulatore monolite, agente, filtro messaggi |
 | `sim/src/simcard.rs` | host, no_std | `mk` | SIM (UICC): APDU ISO 7816, lettura file, PIN, ICCID/IMSI, test in `sim/tests/telefono.rs`, `docs/telefono-radio-sim.md` |
 | `sim/src/baseband.rs` | host, no_std | `sim/radio` | Driver astratto del modem: frame da un `Link` a byte verso `Baseband`, nessun AT; test `sim/tests/telefono_modem.rs` |
-| `sim/src/sim7600.rs` | host, no_std | `sim/baseband` | Livello AT confinato del SIM7600G-H: `Link` verso `baseband.rs`, CFUN/CREG/CPIN, chiamate (ATD, ATA, CHUP, CLIP), SMS (CMGS, CMT), dati (CGDCONT, ATD*99# verso PPP); eventi tipizzati `Voce`, `Modem` dell'app in `apps/phone/src/telephony.rs`. Test `telefono_sim7600.rs`, `telefono_voce.rs` |
+| `sim/src/sim7600.rs` | host, no_std | `sim/baseband` | Livello AT confinato del SIM7600G-H: `Link` verso `baseband.rs`, CFUN/CREG/CPIN, chiamate (ATD, ATA, CHUP, CLIP), SMS (CMGS, CMT), dati (CGDCONT, ATD*99# verso PPP); eventi tipizzati `Voce`, `Modem` dell'app in `apps/phonecore/src/telephony.rs` (`AtModem` in `apps/phone/src/at.rs`). Test `telefono_sim7600.rs`, `telefono_voce.rs` |
 | `net/src/ppp.rs` | host, no_std | `net` (Nic) | Client PPP per i dati del modem (dopo `ATD*99#`): HDLC/FCS, LCP, PAP, IPCP con DNS; `PppNic` collega smoltcp. Test `net/tests/ppp.rs`, interop reale con slirp in `net/tests/ppp_slirp.rs` |
 | `sim/src/gnss.rs` | host, no_std | — | Posizione: NMEA RMC/GGA e `+CGPSINFO` del SIM7600, solo interi; doc `docs/sensori-radio.md` |
 | `sim/src/imu.rs` | host, no_std | `sim/i2c` | ICM-20948 + bussola AK09916: accelerazione, rotazione, campo magnetico, verso dello schermo, scossa |
 | `sim/src/radio_fm.rs` | host, no_std | `sim/i2c` | Si4732/Si4735: FM con RDS, onde medie/lunghe/corte, ricerca e scansione; test `sim/tests/sensori.rs` |
 | `sim/src/bsc.rs` | host, no_std | `sim/i2c` | Controller I2C del Raspberry Pi (BSC) dietro `Mmio`; test `sim/tests/bsc.rs` |
 | `rpi/` | Raspberry Pi 3/4, no_std | `sim7600`, `radio`, `bsc`, `imu`, `radio_fm` | Kernel del telefono vero: console mini UART, modem su PL011, I2C1, schermo 480×800 (mailbox) con `apps/strumenti`, rotazione; `rpi/scripts/test-rpi.sh` (QEMU raspi3b + modem finto); doc `docs/raspberry-pi.md` |
-| `apps/strumenti/` | host, no_std | `haiku-gui` (Canvas) | Schermate posizione (traccia GPS), radio (scansione, RDS), bussola (atan2 intero); test `apps/strumenti/tests/schermate.rs` |
+| `apps/strumenti/` | host, no_std | `haiku-gui` (Canvas) | Schermate posizione/mappa (traccia GPS), radio (scansione, RDS), bussola con inclinazione e giroscopio (atan2 intero), rete dati (`Rete`: APN, IP, DNS); test `apps/strumenti/tests/schermate.rs` |
+| `apps/phonecore/` | host, no_std + alloc | - | Logica di Telefono, Messaggi, Rubrica: `Phone`, `Modem`, `SimModem`, `Book`; usata da `apps/phone`, `sim` e `desk`; test nei moduli |
+| `sim/src/dati.rs` | host, std | `sim7600`, `net/ppp`, `apps/strumenti` | Dati mobili: APN sul modem, poi PPP, stato in `Rete`; test `sim/tests/dati_ppp.rs` (modem finto). Manca il collegamento nel kernel `rpi` |
+| `desk/src/apps/{phone,tools}.rs` | host + kernel, no_std + alloc | `phonecore`, `apps/strumenti` | Telefono/SMS e Strumenti (mappa, radio, bussola, giroscopio, rete) sulla scrivania; Contatti su `Book` |
 | `sim/src/radio.rs` | host, no_std | `mk` | Radio telefono: macchina a stati di attach dietro `Baseband` (modem filtrato, nessun AT), test in `sim/tests/telefono.rs` |
 | `sim/src/call_audio.rs` | host, no_std | `audio` | Audio chiamata: voce su canale proprio, musica a zero in chiamata, test in `sim/tests/telefono_audio.rs` |
 | `sim/src/display.rs` | host, no_std | `mk` | Schermo telefono: profilo 480x800, memoria framebuffer, rotazione, bersagli touch (48 px, da verificare), test in `sim/tests/telefono_schermo.rs` |

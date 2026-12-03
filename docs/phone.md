@@ -82,7 +82,7 @@ Dati e logica sono in un solo posto, telefono e scrivania cambiano solo il diseg
 
 - `sim` riusa `phonecore` (`contacts`, `valid_address`). `AtModem` (in `apps/phone/src/at.rs`) collega `Sim7600` a `Modem`.
 - Rete: `Rete` tiene APN (stessa regola di `Sim7600::dati`), fase, IP e DNS; il kernel la riempie da `net::ppp` (`Phase::Open`, `local_ip`, `dns`). Il collegamento al kernel e' da fare.
-- Telefono: le schede Posizione (mappa a traccia) e Rete sono in `apps/strumenti` (barra a 4 schede, 480x800); Rete si aggiorna con `Rete::aggiorna` dallo stato di `net::ppp` (test sull'host con `Ppp` vero). Mancano il driver che avvia il PPP sul modem e la chiamata nel kernel (serve la scheda).
+- Telefono: le schede Posizione (mappa a traccia) e Rete sono in `apps/strumenti` (barra a 4 schede, 480x800); Rete si aggiorna con `Rete::aggiorna` dallo stato di `net::ppp` (test sull'host con `Ppp` vero). Il driver `sim/src/dati.rs` (APN, `CONNECT`, PPP, `Rete`) e' provato con un modem finto (`sim/tests/dati_ppp.rs`). Con la scheda vera mancano: la chiamata in `rpi` (la PL011 passa da AT a PPP, serve anche un heap per `net`), la prova su una SIM con dati e il passaggio dei pacchetti IP allo stack TCP/IP.
 - Giroscopio: `giro` (milligradi/s dall'IMU) mostrato nella scheda Bussola e nell'app Strumenti.
 - Mappa: solo traccia dei punti, senza tessere (nessuna cartografia offline).
 - Sensori: accelerometro e bussola coperti; anche il giroscopio.

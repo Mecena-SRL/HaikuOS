@@ -64,6 +64,8 @@ pub mod multitouch;
 pub mod phone_power;
 pub mod baseband;
 pub mod sim7600;
+#[cfg(feature = "std")]
+pub mod dati;
 pub mod radio;
 pub mod touch;
 pub mod virtio_input;
