@@ -1,0 +1,545 @@
+//! Musica: lettore multimediale per audio e video. Libreria per brani, album e artisti,
+//! coda, riproduzione casuale e ripetizione, barra di avanzamento trascinabile, volume,
+//! visualizzatore. I video mostrano i fotogrammi generati.
+//! Limite onesto: nessun driver audio nel kernel, quindi il suono non esce (docs/desk.md).
+use crate::app::*;
+use crate::fs::{Fs, Id, Kind};
+use crate::geom::*;
+use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
+use crate::input::{Key, Mods};
+use crate::paint::Painter;
+use crate::text::Weight;
+use crate::ui;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Section {
+    Songs,
+    Albums,
+    Artists,
+    Videos,
+}
+
+pub struct Music {
+    pub section: Section,
+    pub queue: Vec<Id>,
+    pub idx: usize,
+    pub playing: bool,
+    pub pos: u32,
+    pub shuffle: bool,
+    pub repeat: bool,
+    last_ms: u32,
+    scroll: i32,
+    sel: Option<Id>,
+    album: Option<String>,
+    rows: Vec<(Id, Rect)>,
+    side: Vec<(Rect, Section)>,
+    ctrl: Vec<(Rect, u8)>,
+    seek: Rect,
+    vol: Rect,
+    dragging: u8,
+    view: Rect,
+    content_h: i32,
+    albums_r: Vec<(Rect, String)>,
+}
+
+fn secs(fs: &Fs, id: Id) -> u32 {
+    match fs.get(id).map(|n| &n.kind) {
+        Some(Kind::Audio { secs, .. }) | Some(Kind::Video { secs, .. }) => *secs,
+        _ => 0,
+    }
+}
+
+pub fn meta(fs: &Fs, id: Id) -> (String, String, String) {
+    match fs.get(id).map(|n| &n.kind) {
+        Some(Kind::Audio { title, artist, album, .. }) => (title.clone(), artist.clone(), album.clone()),
+        Some(Kind::Video { .. }) => {
+            let n = &fs.node(id).name;
+            (n.trim_end_matches(".mp4").into(), "Video".into(), "Filmati".into())
+        }
+        _ => (String::new(), String::new(), String::new()),
+    }
+}
+
+fn mmss(ms: u32) -> String {
+    let s = ms / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+impl Music {
+    pub fn new(fs: &Fs, file: Option<Id>) -> Music {
+        let mut m = Music {
+            section: Section::Songs,
+            queue: Vec::new(),
+            idx: 0,
+            playing: false,
+            pos: 0,
+            shuffle: false,
+            repeat: false,
+            last_ms: 0,
+            scroll: 0,
+            sel: None,
+            album: None,
+            rows: Vec::new(),
+            side: Vec::new(),
+            ctrl: Vec::new(),
+            seek: Rect::default(),
+            vol: Rect::default(),
+            dragging: 0,
+            view: Rect::default(),
+            content_h: 0,
+            albums_r: Vec::new(),
+        };
+        if let Some(f) = file {
+            m.play_file(fs, f);
+        }
+        m
+    }
+
+    pub fn list(&self, fs: &Fs) -> Vec<Id> {
+        let mut v = match self.section {
+            Section::Videos => fs.all_of(fs.home, |k| matches!(k, Kind::Video { .. })),
+            _ => fs.all_of(fs.home, |k| matches!(k, Kind::Audio { .. })),
+        };
+        v.sort_by(|a, b| {
+            let (ma, mb) = (meta(fs, *a), meta(fs, *b));
+            match self.section {
+                Section::Artists => ma.1.cmp(&mb.1).then(ma.2.cmp(&mb.2)).then(fs.node(*a).name.cmp(&fs.node(*b).name)),
+                _ => ma.2.cmp(&mb.2).then(fs.node(*a).name.cmp(&fs.node(*b).name)),
+            }
+        });
+        if let Some(al) = &self.album {
+            v.retain(|&i| &meta(fs, i).2 == al);
+        }
+        v
+    }
+
+    pub fn current(&self) -> Option<Id> {
+        self.queue.get(self.idx).copied()
+    }
+
+    pub fn play_file(&mut self, fs: &Fs, f: Id) {
+        let is_video = matches!(fs.node(f).kind, Kind::Video { .. });
+        self.section = if is_video { Section::Videos } else { Section::Songs };
+        self.album = None;
+        self.queue = self.list(fs);
+        self.idx = self.queue.iter().position(|&x| x == f).unwrap_or(0);
+        if self.queue.is_empty() {
+            self.queue = vec![f];
+        }
+        self.pos = 0;
+        self.playing = true;
+        self.sel = Some(f);
+    }
+
+    fn next(&mut self, fs: &Fs, d: i32) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let n = self.queue.len() as i32;
+        let step = if self.shuffle && d > 0 { 1 + (fs.gen as i32 * 7 + self.idx as i32 * 13) % (n.max(2) - 1) } else { d };
+        self.idx = ((self.idx as i32 + step).rem_euclid(n)) as usize;
+        self.pos = 0;
+    }
+
+    fn sync(&self, cx: &mut Ctx) {
+        let cur = self.current();
+        let (t, a, _) = cur.map(|c| meta(cx.fs, c)).unwrap_or_default();
+        let m = &mut cx.media;
+        let changed = m.track != cur || m.playing != self.playing;
+        m.track = cur;
+        m.title = t;
+        m.artist = a;
+        m.playing = self.playing;
+        m.pos = self.pos;
+        m.dur = cur.map(|c| secs(cx.fs, c) * 1000).unwrap_or(0);
+        if changed && self.playing {
+            cx.reqs.push(Req::NowPlaying);
+        }
+    }
+
+    fn toggle(&mut self, fs: &Fs) {
+        if self.queue.is_empty() {
+            let l = self.list(fs);
+            if let Some(&f) = l.first() {
+                self.play_file(fs, f);
+            }
+            return;
+        }
+        self.playing = !self.playing;
+    }
+}
+
+impl App for Music {
+    fn kind(&self) -> AppKind {
+        AppKind::Music
+    }
+    fn title(&self, fs: &Fs) -> String {
+        match self.current() {
+            Some(c) if self.playing => meta(fs, c).0,
+            _ => "Musica".into(),
+        }
+    }
+    fn size(&self) -> (i32, i32) {
+        (900, 580)
+    }
+    fn sidebar(&self) -> i32 {
+        180
+    }
+
+    fn has_toolbar(&self) -> bool {
+        true
+    }
+    fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let th = *cx.th;
+        let t = match self.section {
+            Section::Songs => "Brani",
+            Section::Albums => "Album",
+            Section::Artists => "Artisti",
+            Section::Videos => "Video",
+        };
+        let t = match &self.album {
+            Some(a) => a.clone(),
+            None => t.into(),
+        };
+        p.text_b(r.x + 12, r.y + (r.h - th.fs_title * 5 / 4) / 2, th.fs_title, &t, th.text);
+    }
+
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
+        let th = *cx.th;
+        // Comandi dal Centro di controllo.
+        match core::mem::take(&mut cx.media.cmd) {
+            1 => self.toggle(cx.fs),
+            2 => self.next(cx.fs, 1),
+            3 => self.next(cx.fs, -1),
+            9 => {
+                if let Some(t) = cx.media.track {
+                    self.play_file(cx.fs, t);
+                }
+            }
+            _ => {}
+        }
+        let win_top = r.y - th.title_h;
+        let sb = if r.w < 520 { 0 } else { 180 };
+        self.side.clear();
+        if sb > 0 {
+            let mut y = win_top + th.title_h + 6;
+            ui::sidebar_header(p, r.x + 14, y + 6, "Libreria", &th);
+            y += th.fs_small + 20;
+            for (s, label, sec) in [(Sym::Music, "Brani", Section::Songs), (Sym::Gallery, "Album", Section::Albums), (Sym::User, "Artisti", Section::Artists), (Sym::Film, "Video", Section::Videos)] {
+                let ir = Rect::new(r.x + 8, y, sb - 16, th.row_h);
+                ui::sidebar_item(p, cx.icons, ir, s, label, self.section == sec, &th);
+                self.side.push((ir, sec));
+                y += th.row_h;
+            }
+        }
+        let bar_h = 76.min(r.h / 3);
+        let body = Rect::new(r.x + sb + 1, r.y, r.w - sb - 1, r.h - bar_h);
+        let bar = Rect::new(r.x + sb + 1, r.b() - bar_h, r.w - sb - 1, bar_h);
+        self.view = body;
+        let old = p.clip_to(body);
+        self.rows.clear();
+        self.albums_r.clear();
+        let cur = self.current();
+        // Video in riproduzione: fotogramma grande.
+        let video_playing = cur.map_or(false, |c| matches!(cx.fs.node(c).kind, Kind::Video { .. })) && self.section == Section::Videos;
+        if video_playing {
+            let c = cur.unwrap();
+            let area = body.inset(16);
+            let (w, h) = { let k = (area.w * 1024 / 16).min((area.h - 60) * 1024 / 9); (16 * k / 1024, 9 * k / 1024) };
+            let vr = Rect::new(area.x + (area.w - w) / 2, area.y, w, h);
+            p.rrect(vr.inset(-1), 8, rgb(0));
+            let d = p.dev(vr);
+            // Registrazioni dello schermo: 5 fotogrammi al secondo; video generati: 8.
+            let rec = matches!(cx.fs.node(c).kind, Kind::Video { cap, .. } if cap > 0);
+            let frame = if rec { (self.pos / 200) as i32 * 16 } else { ((self.pos / 125) % 64) as i32 * 16 };
+            let b = cx.thumbs.frame(cx.fs, c, d.w.min(720), d.h.min(405), frame).clone();
+            p.image(&b, vr, 8);
+            let (t, _, _) = meta(cx.fs, c);
+            p.text_b(vr.x, vr.b() + 10, th.fs_title, &t, th.text);
+            let list = self.list(cx.fs);
+            let mut x = vr.x;
+            for &id in list.iter() {
+                let tr = Rect::new(x, vr.b() + 40, 96, 54);
+                if tr.b() > body.b() {
+                    break;
+                }
+                let d = p.dev(tr);
+                let b = cx.thumbs.get(cx.fs, id, d.w, d.h).clone();
+                p.image(&b, tr, 5);
+                if Some(id) == cur {
+                    p.stroke(tr.inset(-2), 6, 2, th.accent);
+                }
+                self.rows.push((id, tr));
+                x += 104;
+            }
+        } else if self.section == Section::Albums && self.album.is_none() {
+            let list = self.list(cx.fs);
+            let mut albums: Vec<(String, String, Id)> = Vec::new();
+            for &id in &list {
+                let (_, a, al) = meta(cx.fs, id);
+                if !albums.iter().any(|x| x.0 == al) {
+                    albums.push((al, a, id));
+                }
+            }
+            let cw = 170;
+            let cols = ((body.w - 24) / cw).max(1);
+            for (i, (al, ar, id)) in albums.iter().enumerate() {
+                let x = body.x + 16 + (i as i32 % cols) * cw;
+                let y = body.y + 16 + (i as i32 / cols) * (cw + 40) - self.scroll;
+                let ar_r = Rect::new(x, y, cw - 20, cw - 20);
+                let d = p.dev(ar_r);
+                let b = cx.thumbs.get(cx.fs, *id, d.w, d.h).clone();
+                p.shadow(ar_r, 8, 10, 4, rgba(0, 60));
+                p.image(&b, ar_r, 8);
+                p.text_fit(x, ar_r.b() + 6, th.fs, al, th.text, cw - 20, Weight::Medium);
+                p.text_fit(x, ar_r.b() + 8 + th.fs, th.fs_small, ar, th.text2, cw - 20, Weight::Regular);
+                self.albums_r.push((ar_r, al.clone()));
+            }
+            self.content_h = ((albums.len() as i32 + cols - 1) / cols) * (cw + 40) + 30;
+        } else {
+            let list = self.list(cx.fs);
+            let rh = th.row_h + 6;
+            // Intestazione
+            let hdr = Rect::new(body.x, body.y, body.w, rh);
+            let cols = [("Titolo", 0), ("Artista", 45), ("Album", 70), ("Durata", 90)];
+            for (label, pct) in cols {
+                p.text(hdr.x + 16 + (hdr.w - 32) * pct / 100, hdr.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text3);
+            }
+            p.fill(Rect::new(body.x + 12, hdr.b() - 1, body.w - 24, 1), th.sep);
+            for (i, &id) in list.iter().enumerate() {
+                let row = Rect::new(body.x + 6, hdr.b() + 2 + i as i32 * rh - self.scroll, body.w - 12, rh);
+                self.rows.push((id, row));
+                if row.b() < hdr.b() || row.y > body.b() {
+                    continue;
+                }
+                let sel = self.sel == Some(id);
+                if sel {
+                    p.rrect(row, 6, th.accent);
+                } else if i % 2 == 1 {
+                    p.rrect(row, 6, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
+                }
+                let fg = if sel { rgb(0xFFFFFF) } else { th.text };
+                let fg2 = if sel { rgba(0xFFFFFF, 200) } else { th.text2 };
+                let (t, a, al) = meta(cx.fs, id);
+                let w = row.w - 20;
+                let ty = row.y + (rh - th.fs * 5 / 4) / 2;
+                let k = rh - 10;
+                let art = Rect::new(row.x + 8, row.y + 5, k, k);
+                let d = p.dev(art);
+                let b = cx.thumbs.get(cx.fs, id, d.w, d.h).clone();
+                p.image(&b, art, 3);
+                if Some(id) == cur && self.playing {
+                    // Barrette animate al posto della copertina.
+                    p.rrect(art, 3, rgba(0, 120));
+                    for k2 in 0..3 {
+                        let hgt = 3 + ((sin1024((self.pos / 4) as i32 + k2 * 300).abs() * (art.h - 8)) / 1024);
+                        p.fill(Rect::new(art.x + 4 + k2 * (art.w - 8) / 3, art.b() - 4 - hgt, (art.w - 8) / 3 - 2, hgt), rgb(0xFFFFFF));
+                    }
+                }
+                p.text_fit(row.x + 14 + k, ty, th.fs, &t, if Some(id) == cur && !sel { th.accent } else { fg }, w * 45 / 100 - k - 10, Weight::Medium);
+                p.text_fit(row.x + 10 + w * 45 / 100, ty, th.fs_small, &a, fg2, w * 25 / 100 - 8, Weight::Regular);
+                p.text_fit(row.x + 10 + w * 70 / 100, ty, th.fs_small, &al, fg2, w * 20 / 100 - 8, Weight::Regular);
+                p.text(row.x + 10 + w * 90 / 100, ty, th.fs_small, &mmss(secs(cx.fs, id) * 1000), fg2);
+            }
+            self.content_h = list.len() as i32 * rh + rh + 10;
+            if list.is_empty() {
+                p.text_center(body, th.fs_title, "Nessun elemento", th.text3, Weight::Medium);
+            }
+        }
+        ui::scrollbar(p, body.inset(2), self.content_h, body.h, self.scroll, &th);
+        p.restore(old);
+        // Barra di riproduzione.
+        p.fill(bar, th.toolbar);
+        p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
+        self.ctrl.clear();
+        let k = bar.h - 20;
+        let art = Rect::new(bar.x + 12, bar.y + 10, k, k);
+        if let Some(c) = cur {
+            let d = p.dev(art);
+            let b = cx.thumbs.get(cx.fs, c, d.w, d.h).clone();
+            p.image(&b, art, 6);
+            let (t, a, _) = meta(cx.fs, c);
+            p.text_fit(art.r() + 12, art.y + 4, th.fs, &t, th.text, bar.w / 4, Weight::Bold);
+            p.text_fit(art.r() + 12, art.y + 8 + th.fs, th.fs_small, &a, th.text2, bar.w / 4, Weight::Regular);
+        } else {
+            draw_app(p, cx.icons, AppIcon::Music, art);
+            p.text(art.r() + 12, art.cy() - th.fs / 2, th.fs, "Nessun brano", th.text2);
+        }
+        let cxm = bar.x + bar.w / 2;
+        let bs = 18;
+        let cy = bar.y + 22;
+        for (s, dx, id, on) in [
+            (Sym::Shuffle, -100, 5u8, self.shuffle),
+            (Sym::Prev, -50, 3, false),
+            (if self.playing { Sym::Pause } else { Sym::Play }, 0, 1, false),
+            (Sym::Next, 50, 2, false),
+            (Sym::Repeat, 100, 6, self.repeat),
+        ] {
+            let sz = if id == 1 { bs + 6 } else if id >= 5 { bs - 4 } else { bs };
+            let br = Rect::new(cxm + dx - sz / 2, cy - sz / 2, sz, sz);
+            draw_sym(p, cx.icons, s, br, if on { th.accent } else { th.text });
+            self.ctrl.push((br.inset(-6), id));
+        }
+        let dur = cur.map(|c| secs(cx.fs, c) * 1000).unwrap_or(0).max(1);
+        let sk = Rect::new(cxm - (bar.w / 5).min(220), bar.b() - 26, 2 * (bar.w / 5).min(220), 14);
+        p.text(sk.x - 48, sk.y - 1, th.fs_small, &mmss(self.pos), th.text2);
+        p.text(sk.r() + 10, sk.y - 1, th.fs_small, &mmss(dur), th.text2);
+        p.rrect(Rect::new(sk.x, sk.cy() - 2, sk.w, 4), 2, th.sel_soft);
+        p.rrect(Rect::new(sk.x, sk.cy() - 2, (sk.w as i64 * self.pos as i64 / dur as i64) as i32, 4), 2, th.text2);
+        self.seek = sk;
+        let vr = Rect::new(bar.r() - 130, bar.cy() - 10, 100, 20);
+        draw_sym(p, cx.icons, Sym::Volume, Rect::new(vr.x - 24, vr.cy() - 8, 16, 16), th.text2);
+        if vr.x - 30 > sk.r() + 50 {
+            ui::slider(p, vr, cx.media.volume, &th);
+            self.vol = vr;
+        } else {
+            self.vol = Rect::default();
+        }
+        self.sync(cx);
+    }
+
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, _m: Mods) {
+        if let Some(&(_, s)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
+            self.section = s;
+            self.album = None;
+            self.scroll = 0;
+            return;
+        }
+        if let Some(&(_, id)) = self.ctrl.iter().find(|(r, _)| r.contains(x, y)) {
+            match id {
+                1 => self.toggle(cx.fs),
+                2 => self.next(cx.fs, 1),
+                3 => {
+                    if self.pos > 3000 {
+                        self.pos = 0
+                    } else {
+                        self.next(cx.fs, -1)
+                    }
+                }
+                5 => self.shuffle = !self.shuffle,
+                6 => self.repeat = !self.repeat,
+                _ => {}
+            }
+            return;
+        }
+        if self.seek.inset(-4).contains(x, y) {
+            self.dragging = 1;
+            self.drag(cx, x, y);
+            return;
+        }
+        if self.vol.inset(-4).contains(x, y) {
+            self.dragging = 2;
+            self.drag(cx, x, y);
+            return;
+        }
+        if let Some((_, al)) = self.albums_r.iter().find(|(r, _)| r.contains(x, y)) {
+            self.album = Some(al.clone());
+            return;
+        }
+        if let Some(&(id, _)) = self.rows.iter().find(|(_, r)| r.contains(x, y)) {
+            self.sel = Some(id);
+            if clicks >= 2 || self.section == Section::Videos {
+                let sec = self.section;
+                let al = self.album.clone();
+                self.queue = self.list(cx.fs);
+                self.idx = self.queue.iter().position(|&q| q == id).unwrap_or(0);
+                self.pos = 0;
+                self.playing = true;
+                self.section = sec;
+                self.album = al;
+            }
+        }
+    }
+
+    fn drag(&mut self, cx: &mut Ctx, x: i32, _y: i32) {
+        match self.dragging {
+            1 => {
+                let dur = self.current().map(|c| secs(cx.fs, c) * 1000).unwrap_or(0);
+                self.pos = (ui::slider_value(self.seek, x) as u32 * dur / 1000).min(dur);
+            }
+            2 => cx.media.volume = ui::slider_value(self.vol, x),
+            _ => {}
+        }
+    }
+
+    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
+        self.dragging = 0;
+    }
+
+    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        let max = (self.content_h - self.view.h).max(0);
+        self.scroll = (self.scroll - d * 16).clamp(0, max);
+    }
+
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        match k {
+            Key::Char(' ') => self.toggle(cx.fs),
+            Key::Right if m.cmd() => self.next(cx.fs, 1),
+            Key::Left if m.cmd() => self.next(cx.fs, -1),
+            Key::Up if m.cmd() => cx.media.volume = (cx.media.volume + 100).min(1000),
+            Key::Down if m.cmd() => cx.media.volume = (cx.media.volume - 100).max(0),
+            Key::Enter => {
+                if let Some(s) = self.sel {
+                    self.play_file(cx.fs, s);
+                }
+            }
+            Key::Esc if self.album.is_some() => self.album = None,
+            _ => return false,
+        }
+        true
+    }
+
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        let dt = cx.now_ms.wrapping_sub(self.last_ms).min(500);
+        self.last_ms = cx.now_ms;
+        if !self.playing {
+            return cx.media.cmd != 0;
+        }
+        self.pos += dt;
+        let dur = self.current().map(|c| secs(cx.fs, c) * 1000).unwrap_or(0);
+        if self.pos >= dur {
+            if self.repeat || self.idx + 1 < self.queue.len() {
+                self.next(cx.fs, 1);
+            } else {
+                self.playing = false;
+                self.pos = 0;
+            }
+        }
+        cx.media.pos = self.pos;
+        true
+    }
+
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        vec![(
+            "Controlli",
+            vec![
+                MenuItem::new(if self.playing { "Pausa" } else { "Riproduci" }, "Spazio", 500),
+                MenuItem::new("Successivo", "Cmd →", 501),
+                MenuItem::new("Precedente", "Cmd ←", 502),
+                MenuItem::sep(),
+                MenuItem::new("Casuale", "", 503).on(self.shuffle),
+                MenuItem::new("Ripeti", "", 504).on(self.repeat),
+                MenuItem::sep(),
+                MenuItem::new("Alza volume", "Cmd ↑", 505),
+                MenuItem::new("Abbassa volume", "Cmd ↓", 506),
+            ],
+        )]
+    }
+
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        match id {
+            500 => self.toggle(cx.fs),
+            501 => self.next(cx.fs, 1),
+            502 => self.next(cx.fs, -1),
+            503 => self.shuffle = !self.shuffle,
+            504 => self.repeat = !self.repeat,
+            505 => cx.media.volume = (cx.media.volume + 100).min(1000),
+            506 => cx.media.volume = (cx.media.volume - 100).max(0),
+            _ => {}
+        }
+    }
+}

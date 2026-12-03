@@ -1,0 +1,396 @@
+//! Interfaccia tra la scrivania e le app: contesto condiviso, richieste, menu, cache miniature.
+use crate::art;
+use crate::config::Config;
+use crate::fs::{Fs, Id, Kind};
+use crate::geom::Rect;
+use crate::icons::{AppIcon, Icons, Sym};
+use crate::input::{Key, Mods};
+use crate::paint::{Bitmap, Painter};
+use crate::theme::Theme;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub enum AppKind {
+    Files,
+    Photos,
+    Music,
+    Preview,
+    Terminal,
+    Settings,
+    Editor,
+    Calculator,
+    Dictionary,
+    /// Haiku Studio: editor di giochi a schermo intero, gestito dal kernel (vedi `Desk::take_external`).
+    Studio,
+    About,
+    /// Dischi: partizioni e volumi a schermo intero, gestito dal kernel come lo studio.
+    /// In fondo all'elenco: i numeri delle app salvati nella configurazione non cambiano.
+    Disks,
+    /// Caratteri: gestore dei font. Fuori da `ALL_APPS` finché non entra nel lanciatore.
+    Fonts,
+    /// Browser (motore `web`). In fondo: i numeri salvati non cambiano.
+    Browser,
+    Calendar,
+    Clock,
+    Contacts,
+    Mail,
+    /// Posizione, radio e bussola: stessa logica del telefono (`haiku-strumenti`).
+    Tools,
+    Phone,
+}
+
+pub const ALL_APPS: [AppKind; 18] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone];
+
+impl AppKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            AppKind::Files => "File",
+            AppKind::Photos => "Foto",
+            AppKind::Music => "Musica",
+            AppKind::Preview => "Anteprima",
+            AppKind::Terminal => "Terminale",
+            AppKind::Settings => "Impostazioni",
+            AppKind::Editor => "Testo",
+            AppKind::Calculator => "Calcolatrice",
+            AppKind::Dictionary => "Dizionario",
+            AppKind::Studio => "Haiku Studio",
+            AppKind::About => "Informazioni",
+            AppKind::Disks => "Dischi",
+            AppKind::Fonts => "Caratteri",
+            AppKind::Browser => "Browser",
+            AppKind::Calendar => "Calendario",
+            AppKind::Clock => "Orologio",
+            AppKind::Contacts => "Contatti",
+            AppKind::Mail => "Posta",
+            AppKind::Tools => "Strumenti",
+            AppKind::Phone => "Telefono",
+        }
+    }
+    pub fn icon(self) -> AppIcon {
+        match self {
+            AppKind::Files => AppIcon::Files,
+            AppKind::Photos => AppIcon::Photos,
+            AppKind::Music => AppIcon::Music,
+            AppKind::Preview => AppIcon::Preview,
+            AppKind::Terminal => AppIcon::Terminal,
+            AppKind::Settings => AppIcon::Settings,
+            AppKind::Editor => AppIcon::Editor,
+            AppKind::Calculator => AppIcon::Calculator,
+            AppKind::Dictionary => AppIcon::Editor,
+            AppKind::Studio => AppIcon::Studio,
+            AppKind::About => AppIcon::Logo,
+            AppKind::Disks => AppIcon::Disk,
+            AppKind::Fonts => AppIcon::Editor,
+            AppKind::Browser => AppIcon::Browser,
+            AppKind::Calendar => AppIcon::Clock,
+            AppKind::Clock => AppIcon::Clock,
+            AppKind::Contacts => AppIcon::Contacts,
+            AppKind::Mail => AppIcon::Messages,
+            AppKind::Tools => AppIcon::Settings,
+            AppKind::Phone => AppIcon::Phone,
+        }
+    }
+    pub fn from_index(i: u8) -> AppKind {
+        ALL_APPS[(i as usize).min(ALL_APPS.len() - 1)]
+    }
+    /// Parole chiave per la ricerca.
+    pub fn keywords(self) -> &'static str {
+        match self {
+            AppKind::Files => "file finder cartelle archivio dolphin",
+            AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
+            AppKind::Photos => "foto immagini galleria album",
+            AppKind::Music => "musica audio video lettore player brani",
+            AppKind::Preview => "anteprima visualizzatore immagini",
+            AppKind::Terminal => "terminale shell console comandi",
+            AppKind::Settings => "impostazioni preferenze sistema aspetto dock",
+            AppKind::Editor => "testo editor note scrivere",
+            AppKind::Calculator => "calcolatrice conti numeri",
+            AppKind::Studio => "studio giochi editor videogiochi mappe kart creature strategia",
+            AppKind::About => "informazioni haikuos versione",
+            AppKind::Fonts => "caratteri font gestore tipi carattere",
+            AppKind::Calendar => "calendario agenda promemoria eventi date mese",
+            AppKind::Clock => "orologio ora cronometro timer sveglia",
+            AppKind::Contacts => "contatti rubrica numeri telefono persone",
+            AppKind::Phone => "telefono chiamate sms messaggi tastierino numeri",
+            AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
+            AppKind::Mail => "posta email mail messaggi lettere",
+            AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
+            AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
+        }
+    }
+}
+
+/// App che apre un file per tipo.
+pub fn app_for(k: &Kind) -> AppKind {
+    match k {
+        Kind::Folder => AppKind::Files,
+        Kind::Image { .. } => AppKind::Preview,
+        Kind::Audio { .. } | Kind::Video { .. } => AppKind::Music,
+        Kind::Text(_) | Kind::Code(_) => AppKind::Editor,
+        Kind::App(i) => AppKind::from_index(*i),
+        Kind::Doc | Kind::Archive => AppKind::Preview,
+    }
+}
+
+pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
+    match k {
+        Kind::Folder => AppIcon::Folder,
+        Kind::Image { .. } => AppIcon::Image,
+        Kind::Audio { .. } => AppIcon::Audio,
+        Kind::Video { .. } => AppIcon::Movie,
+        Kind::Text(_) => AppIcon::Text,
+        Kind::Code(_) => AppIcon::Code,
+        Kind::Archive => {
+            if name.ends_with(".bin") || name.ends_with(".iso") {
+                AppIcon::Disk
+            } else {
+                AppIcon::Archive
+            }
+        }
+        Kind::Doc => AppIcon::Doc,
+        Kind::App(i) => AppKind::from_index(*i).icon(),
+    }
+}
+
+/// Richieste delle app alla scrivania.
+#[derive(Clone, Debug)]
+pub enum Req {
+    Open(Id),
+    OpenWith(AppKind, Id),
+    Launch(AppKind),
+    QuickLook(Id),
+    Notify { app: AppKind, title: String, body: String },
+    CloseMe,
+    /// La configurazione è cambiata: ricalcolare tema e sfondo.
+    Restyle,
+    /// Riproduzione iniziata o fermata (per Centro di controllo).
+    NowPlaying,
+    /// Nuova password della schermata di blocco (`None` = toglierla).
+    SetPassword(Option<String>),
+}
+
+/// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza).
+#[derive(Default)]
+pub struct Thumbs {
+    map: BTreeMap<(Id, i32, i32, i32), Bitmap>,
+    /// Miniature generate (non lette dalla cache): serve a sapere quando salvare la cache.
+    pub made: u32,
+}
+
+/// Impronta dei parametri che generano la miniatura di `id` (foto, video, copertina generati);
+/// `None` per le istantanee e gli altri file (non vanno nella cache su disco).
+fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
+    let (k, scene, seed) = match fs.get(id).map(|n| &n.kind)? {
+        Kind::Image { scene, seed, cap: 0, .. } => (1u32, *scene as u32, *seed),
+        Kind::Video { scene, seed, cap: 0, .. } => (2, *scene as u32, *seed),
+        Kind::Audio { seed, .. } => (3, 0, *seed),
+        _ => return None,
+    };
+    Some(k | scene << 4 | seed.wrapping_mul(0x9E37_79B1) << 12)
+}
+
+impl Thumbs {
+    pub fn get(&mut self, fs: &Fs, id: Id, w: i32, h: i32) -> &Bitmap {
+        self.frame(fs, id, w, h, 0)
+    }
+
+    /// Fotogramma `t` (video) o immagine fissa.
+    pub fn frame(&mut self, fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> &Bitmap {
+        if self.map.len() > 260 {
+            self.map.clear();
+        }
+        let (w, h) = (w.clamp(1, 2400), h.clamp(1, 1600));
+        if !self.map.contains_key(&(id, w, h, t)) {
+            self.made = self.made.wrapping_add(1);
+        }
+        self.map.entry((id, w, h, t)).or_insert_with(|| match fs.get(id).map(|n| &n.kind) {
+            Some(Kind::Image { cap, .. }) if *cap > 0 => fs.captures.get(*cap as usize - 1).map(|b| b.downscale(w, h)).unwrap_or_default(),
+            Some(Kind::Video { cap, frames, .. }) if *cap > 0 => {
+                let k = (*cap as usize - 1) + (t / 16).max(0) as usize % (*frames).max(1) as usize;
+                fs.captures.get(k).map(|b| b.downscale(w, h)).unwrap_or_default()
+            }
+            Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
+            Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
+            Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
+            _ => Bitmap::new(w, h, 0xFF808080),
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// Miniature generate da salvare nella cache su disco: (chiave, immagine).
+    pub fn export(&self, fs: &Fs) -> Vec<([u32; 6], &Bitmap)> {
+        self.map
+            .iter()
+            .filter_map(|(&(id, w, h, t), b)| Some(([1, id as u32, w as u32, h as u32, t as u32, gen_tag(fs, id)?], b)))
+            .collect()
+    }
+
+    /// Rimette una miniatura letta dalla cache, se il file `id` la genera ancora allo stesso modo.
+    pub fn import(&mut self, fs: &Fs, key: &[u32; 6], b: Bitmap) -> bool {
+        let id = key[1] as Id;
+        let ok = key[0] == 1 && gen_tag(fs, id) == Some(key[5]) && b.w == key[2] as i32 && b.h == key[3] as i32;
+        if ok && self.map.len() < 260 {
+            self.map.insert((id, key[2] as i32, key[3] as i32, key[4] as i32), b);
+        }
+        ok
+    }
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+/// Proporzioni (larghezza, altezza) di un file immagine o video.
+pub fn aspect(fs: &Fs, id: Id) -> (i32, i32) {
+    match fs.get(id).map(|n| &n.kind) {
+        Some(Kind::Image { w, h, .. }) => (*w as i32, *h as i32),
+        Some(Kind::Video { cap, .. }) if *cap > 0 => fs.captures.get(*cap as usize - 1).map_or((16, 9), |b| (b.w, b.h)),
+        Some(Kind::Video { .. }) => (16, 9),
+        _ => (1, 1),
+    }
+}
+
+/// Stato della riproduzione condiviso tra Musica, Centro di controllo e notifiche.
+#[derive(Clone, Debug, Default)]
+pub struct Media {
+    pub track: Option<Id>,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    /// Posizione e durata in ms.
+    pub pos: u32,
+    pub dur: u32,
+    /// Volume 0..=1000.
+    pub volume: i32,
+    /// Comando dal Centro di controllo: 1 = play/pausa, 2 = successivo, 3 = precedente.
+    pub cmd: u8,
+}
+
+pub struct Ctx<'a> {
+    pub fs: &'a mut Fs,
+    pub media: &'a mut Media,
+    pub th: &'a Theme,
+    pub cfg: &'a mut Config,
+    pub icons: &'a mut Icons,
+    pub thumbs: &'a mut Thumbs,
+    pub reqs: &'a mut Vec<Req>,
+    pub now_ms: u32,
+    /// Minuti dal 1/1/2026 (data dei file).
+    pub now_min: u32,
+    /// Dimensione logica dello schermo.
+    pub screen: (i32, i32),
+    /// C'è una password per la schermata di blocco.
+    pub has_password: bool,
+    /// Data e ora locali.
+    pub time: crate::desk::Time,
+}
+
+#[derive(Clone, Debug)]
+pub struct MenuItem {
+    pub label: String,
+    pub key: &'static str,
+    pub id: u16,
+    pub enabled: bool,
+    pub checked: bool,
+    pub sym: Option<Sym>,
+}
+
+impl MenuItem {
+    pub fn new(label: &str, key: &'static str, id: u16) -> MenuItem {
+        MenuItem { label: label.into(), key, id, enabled: true, checked: false, sym: None }
+    }
+    pub fn sep() -> MenuItem {
+        MenuItem { label: String::new(), key: "", id: 0, enabled: false, checked: false, sym: None }
+    }
+    pub fn sym(mut self, s: Sym) -> MenuItem {
+        self.sym = Some(s);
+        self
+    }
+    pub fn on(mut self, c: bool) -> MenuItem {
+        self.checked = c;
+        self
+    }
+    pub fn enabled(mut self, e: bool) -> MenuItem {
+        self.enabled = e;
+        self
+    }
+    pub fn is_sep(&self) -> bool {
+        self.label.is_empty()
+    }
+}
+
+pub type Menu = (&'static str, Vec<MenuItem>);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cursor {
+    Arrow,
+    Text,
+    Hand,
+    ResizeH,
+    ResizeV,
+    ResizeD1,
+    ResizeD2,
+}
+
+pub trait App {
+    fn kind(&self) -> AppKind;
+    fn title(&self, fs: &Fs) -> String;
+    /// Dimensione iniziale preferita e minima (q018: ricavata dal contenuto).
+    fn size(&self) -> (i32, i32);
+    fn min_size(&self) -> (i32, i32) {
+        (320, 220)
+    }
+    /// Larghezza della barra laterale a tutta altezza (0 = nessuna).
+    fn sidebar(&self) -> i32 {
+        0
+    }
+    /// L'app disegna la propria barra degli strumenti nella barra del titolo.
+    fn has_toolbar(&self) -> bool {
+        false
+    }
+    /// Disegna la barra degli strumenti fusa nella barra del titolo (q001).
+    fn toolbar(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
+    /// Clic nella barra degli strumenti: true se consumato (altrimenti trascina la finestra).
+    fn toolbar_down(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) -> bool {
+        false
+    }
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool);
+    fn down(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, _clicks: u8, _m: Mods) {}
+    fn drag(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {}
+    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {}
+    fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
+        Cursor::Arrow
+    }
+    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, _d: i32) {}
+    fn key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) -> bool {
+        false
+    }
+    /// Avanza le animazioni. True se serve ridisegnare.
+    fn tick(&mut self, _cx: &mut Ctx) -> bool {
+        false
+    }
+    /// Menu dell'app nella barra (dopo il menu con il nome dell'app).
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        Vec::new()
+    }
+    fn menu(&mut self, _cx: &mut Ctx, _id: u16) {}
+    /// Menu contestuale al clic destro in (x, y).
+    fn context(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) -> Option<Vec<MenuItem>> {
+        None
+    }
+    /// Porta l'app a una sezione (es. pannello delle Impostazioni).
+    fn goto(&mut self, _what: &str) {}
+    /// File selezionato (per l'anteprima rapida con Spazio).
+    fn selected(&self) -> Option<Id> {
+        None
+    }
+    /// Il fuoco è in un campo di testo (i tasti non vanno alle scorciatoie a lettera singola).
+    fn typing(&self) -> bool {
+        false
+    }
+}

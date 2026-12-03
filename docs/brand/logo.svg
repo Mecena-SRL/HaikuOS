@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>HaikuOS</title>
+  <defs>
+    <linearGradient id="notte" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1B2A4A"/>
+      <stop offset="1" stop-color="#34507F"/>
+    </linearGradient>
+  </defs>
+  <!-- Quadrato arrotondato (raggio 23%) -->
+  <rect x="0" y="0" width="1024" height="1024" rx="236" fill="url(#notte)"/>
+  <!-- Tre versi 5-7-5, allineati a sinistra come su un foglio -->
+  <rect x="225" y="348" width="307" height="92" rx="46" fill="#F4EFE6"/>
+  <rect x="225" y="512" width="471" height="92" rx="46" fill="#F4EFE6"/>
+  <rect x="225" y="676" width="307" height="92" rx="46" fill="#F2CC8F"/>
+  <!-- Il sigillo: sole e timbro dell'autore -->
+  <circle cx="717" cy="369" r="102" fill="#E07A5F"/>
+</svg>

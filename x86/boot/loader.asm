@@ -1,0 +1,289 @@
+; Loader Multiboot2 per la ISO: GRUB carica questo ELF e il kernel come modulo.
+; Copia il kernel a 0x100000, scrive le info grafiche a 0x600 (formato di fb.rs),
+; copia l'eventuale modulo firmware "nvfw" (solo ISO di prova nv-ce) a FW_DST con info a 0x630,
+; attiva paging identità (1 GB + 3..4 GB per il framebuffer) e long mode, salta al kernel.
+bits 32
+
+FW_DST equ 0x03000000                              ; firmware a 48 MB (mem.rs non lo dà all'allocatore)
+FW_MAX equ 0x00400000
+
+section .text
+align 8
+mb2_start:
+    dd 0xE85250D6                                  ; magic Multiboot2
+    dd 0                                           ; architettura i386
+    dd mb2_end - mb2_start
+    dd -(0xE85250D6 + 0 + (mb2_end - mb2_start))
+    align 8
+    dw 5, 1                                        ; framebuffer (opzionale): richiesta 1920x1080x32 (GRUB 2.12 ignora gfxpayload con 0,0,0)
+    dd 20
+    dd 1920, 1080, 32
+    align 8
+    dw 0, 0                                        ; fine tag
+    dd 8
+mb2_end:
+
+global _start
+_start:
+    cli
+    mov esp, 0x90000
+    push ebx                                       ; ebx = info Multiboot, la CPUID lo sovrascrive
+    ; Controllo CPU: CPUID presente, long mode (LM) e SSE2. Altrimenti messaggio e stop.
+    pushfd
+    pop eax
+    mov ecx, eax
+    xor eax, 1 << 21                               ; il bit ID deve poter cambiare
+    push eax
+    popfd
+    pushfd
+    pop eax
+    push ecx
+    popfd
+    xor eax, ecx
+    jz nocpu
+    mov eax, 0x80000000
+    cpuid
+    cmp eax, 0x80000001                            ; foglia estesa massima
+    jb nocpu
+    mov eax, 0x80000001
+    cpuid
+    test edx, 1 << 29                              ; LM
+    jz nocpu
+    mov eax, 1
+    cpuid
+    test edx, 1 << 26                              ; SSE2
+    jz nocpu
+    pop ebx
+    mov esi, ebx                                   ; ebx = puntatore alle info Multiboot
+    add esi, 8                                     ; salta total_size e reserved
+    mov edi, [ebx]
+    add edi, ebx                                   ; fine delle info
+    xor ebp, ebp                                   ; ebp = 1 se trovato il modulo
+    mov dword [0x600], 0                           ; niente grafica finché non trovata
+    mov dword [0x630], 0                           ; niente firmware finché non copiato
+    mov dword [fw_start], 0
+    mov dword [fw_end], 0
+.tag:
+    cmp esi, edi
+    jae .tags_done
+    mov eax, [esi]
+    cmp eax, 0
+    je .tags_done
+    cmp eax, 6                                     ; mappa memoria: copiata a 0x0A00 in formato E820 (UEFI)
+    je .mmap
+    cmp eax, 3                                     ; modulo: start @8, end @12, nome @16
+    jne .not_mod
+    cmp ebp, 1                                     ; il primo modulo è il kernel
+    je .fw_mod
+    mov eax, [esi + 8]
+    mov [mod_start], eax
+    mov eax, [esi + 12]
+    mov [mod_end], eax
+    mov ebp, 1
+    jmp .next
+.fw_mod:
+    cmp dword [esi + 16], 'nvfw'                   ; modulo firmware: nome esatto "nvfw"
+    jne .next
+    cmp byte [esi + 20], 0
+    jne .next
+    mov eax, [esi + 8]
+    mov [fw_start], eax
+    mov eax, [esi + 12]
+    mov [fw_end], eax
+    jmp .next
+.not_mod:
+    cmp eax, 8                                     ; framebuffer: addr @8, pitch @16, w @20, h @24, bpp @28
+    jne .next
+    mov eax, [esi + 8]                             ; layout di fb.rs: base @8, w @12, h @16, pitch @20, bpp @24
+    mov [0x608], eax
+    mov eax, [esi + 12]                            ; base sopra 4 GB (GPU con BAR a 64 bit): parte alta @0x24
+    mov [0x624], eax
+    mov eax, [esi + 20]
+    mov [0x60C], eax
+    mov eax, [esi + 24]
+    mov [0x610], eax
+    mov eax, [esi + 16]
+    mov [0x614], eax
+    movzx eax, byte [esi + 28]
+    mov [0x618], eax
+    mov al, [esi + 29]                             ; tipo: 1 = RGB (fb.rs accetta solo questo)
+    mov [0x622], al
+    mov eax, [esi + 32]                            ; rpos, rsize, gpos, gsize (0x61C..0x61F)
+    mov [0x61C], eax
+    mov ax, [esi + 36]                             ; bpos, bsize (0x620..0x621)
+    mov [0x620], ax
+    mov dword [0x600], 0x56424531                 ; magic VBE (riconosciuto da fb.rs)
+    jmp .next
+; tag 6: entry_size @8 (24), voci da @16 (base u64, len u64, tipo u32, riservato u32)
+.mmap:
+    push edi
+    push esi
+    cmp dword [esi + 8], 24
+    jne .mmap_end
+    mov eax, [esi + 4]
+    sub eax, 16
+    xor edx, edx
+    mov ecx, 24
+    div ecx                                        ; eax = numero di voci
+    cmp eax, 63                                    ; UEFI dà molte voci: 63 entrano fino a 0x1000
+    jbe .mmap_n
+    mov eax, 63
+.mmap_n:
+    mov [0x0A00], eax                              ; COUNT
+    mov ecx, eax
+    imul ecx, ecx, 24
+    lea esi, [esi + 16]
+    mov edi, 0x0A10
+    rep movsb
+.mmap_end:
+    pop esi
+    pop edi
+.next:
+    mov eax, [esi + 4]
+    add eax, 7
+    and eax, 0xFFFFFFF8
+    add esi, eax
+    jmp .tag
+.tags_done:
+    cmp ebp, 1
+    jne halt
+
+    ; firmware prima del kernel (la copia del kernel può coprirne l'origine), solo se la
+    ; destinazione non tocca l'origine del kernel; info a 0x630: 'NVFW', indirizzo, byte
+    mov esi, [fw_start]
+    mov ecx, [fw_end]
+    sub ecx, esi
+    jbe .nofw
+    cmp ecx, FW_MAX
+    ja .nofw
+    lea eax, [ecx + FW_DST]
+    cmp eax, [mod_start]
+    jbe .fw_copy
+    cmp dword [mod_end], FW_DST
+    ja .nofw
+.fw_copy:
+    mov [0x638], ecx
+    mov edi, FW_DST
+    call memmove
+    mov dword [0x634], FW_DST
+    mov dword [0x630], 'NVFW'
+.nofw:
+    ; copia del kernel: da mod_start a 0x100000
+    mov esi, [mod_start]
+    mov edi, 0x100000
+    mov ecx, [mod_end]
+    sub ecx, esi                                   ; ecx = dimensione
+    call memmove
+
+    ; tabelle di pagina: PML4 0x1000, PDPT 0x2000, PD 0x3000..0x6FFF.
+    ; Identità su 0..4 GB con pagine da 2 MB (copre il framebuffer, es. QEMU/OVMF a 0x80000000).
+    mov edi, 0x1000
+    mov ecx, 6144                  ; 6 pagine da 4 KB, in dword
+    xor eax, eax
+    rep stosd
+    mov dword [0x1000], 0x2003
+    mov dword [0x2000], 0x3003
+    mov dword [0x2008], 0x4003
+    mov dword [0x2010], 0x5003
+    mov dword [0x2018], 0x6003
+    mov edi, 0x3000
+    mov eax, 0x83                  ; presente, scrivibile, pagina da 2 MB
+    mov ecx, 2048
+.pd:
+    mov [edi], eax
+    add eax, 0x200000
+    add edi, 8
+    loop .pd
+
+    lgdt [gdt_desc]
+    jmp 0x08:reload
+reload:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov eax, 0x1000
+    mov cr3, eax
+    mov eax, cr4
+    or eax, 0x20                                   ; PAE
+    mov cr4, eax
+    mov ecx, 0xC0000080
+    rdmsr
+    or eax, 0x100                                  ; LME
+    wrmsr
+    mov eax, cr0
+    or eax, 0x80000000                             ; PG
+    mov cr0, eax
+    jmp 0x18:lm64
+
+halt:
+    hlt
+    jmp halt
+
+; copia ecx byte da esi a edi, all'indietro se le aree si sovrappongono
+memmove:
+    cmp edi, esi
+    jbe .fwd
+    lea eax, [esi + ecx]
+    cmp edi, eax
+    jae .fwd
+    lea esi, [esi + ecx - 1]
+    lea edi, [edi + ecx - 1]
+    std
+    rep movsb
+    cld
+    ret
+.fwd:
+    cld
+    rep movsb
+    ret
+
+nocpu:                                            ; messaggio su VGA testo e seriale COM1, poi stop
+    mov edi, 0xB8000
+    mov esi, nocpu_msg
+.pr:
+    lodsb
+    test al, al
+    jz halt
+    mov bl, al
+    mov ah, 0x4F
+    stosw
+    mov dx, 0x3FD                                  ; attende THR libero (LSR bit 5)
+.w:
+    in al, dx
+    test al, 0x20
+    jz .w
+    mov al, bl
+    mov dx, 0x3F8
+    out dx, al
+    jmp .pr
+
+bits 64
+lm64:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov rsp, 0x90000
+    mov rax, 0x100000
+    jmp rax
+
+section .data
+nocpu_msg: db "HAIKUOS: CPU NON SUPPORTATA (serve x86-64 con SSE2)", 0
+align 8
+gdt:
+    dq 0
+    dq 0x00CF9A000000FFFF                          ; 0x08: codice 32 bit
+    dq 0x00CF92000000FFFF                          ; 0x10: dati piatti
+    dq 0x00AF9A000000FFFF                          ; 0x18: codice 64 bit
+gdt_end:
+gdt_desc:
+    dw gdt_end - gdt - 1
+    dd gdt
+
+section .bss
+align 4
+mod_start: resd 1
+mod_end:   resd 1
+fw_start:  resd 1
+fw_end:    resd 1

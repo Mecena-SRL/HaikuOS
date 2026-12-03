@@ -1,0 +1,74 @@
+# App in sandbox con risorse dinamiche
+
+> Stato: prototipo host (`mk/src/sandbox.rs`, 11 test in `mk/tests/sandbox.rs`, prova all'avvio in QEMU x86-64 e ARM64). Le quote vere le decide il registro del monolite (`mk/src/ledger.rs`); i test usano quello vero. Le ipotesi non verificate sono segnate **da verificare**.
+> Livello 4 di [microkernel-layers.md](microkernel-layers.md).
+
+## 1. L'idea
+
+Ogni app crede di girare da sola su una macchina sua. Quella macchina è la sua quota: thread CPU, percentuale di GPU, RAM, VRAM.
+
+- All'avvio riceve solo il **minimo** dichiarato nel manifest.
+- Quando le serve potenza, **chiede** una quota totale. Il monolite concede tutto o una parte.
+- Non supera mai il **tetto** del manifest, anche con la macchina libera.
+- Quando è in attesa, il monolite si riprende la parte non fissa.
+- Il sistema tiene sempre libera una **riserva** (5-10% di CPU, GPU, RAM, VRAM; almeno 1 thread). Nessuna app può prenderla.
+- Una quota **fissa** (`pin`) resta all'app anche se vuota, pronta all'uso.
+
+Esempio: un gioco parte con 1 thread e 5% di GPU, chiede 4 thread e 40% di GPU, li ottiene se ci sono, torna a 1 thread in pausa.
+
+## 2. Due metà, per fiducia
+
+| Metà | Dove gira | Cosa fa |
+|---|---|---|
+| `AppLayer` | dentro l'app | Vede la `Machine`, manda chiamate, legge risposte. **Non fidato.** |
+| `Sandboxes` | nel monolite | Tiene permessi, tetto e quota di ogni app. Taglia ogni richiesta prima del registro. |
+| `Quota` (ledger) | nel monolite | Concede le risorse vere e difende la riserva. Thread del monolite. |
+
+Ogni controllo si fa nel monolite. Se l'app manomette il proprio layer, ottiene comunque solo ciò che le spetta.
+
+## 3. Permessi
+
+Insieme a bit di `haiku-caps`: `DISPLAY`, `INPUT`, `AUDIO`, `FS_READ`, `FS_WRITE`, `NET`, `SPAWN`.
+
+- Fissati all'avvio dal manifest.
+- **Revoca**: il monolite toglie un permesso (`revoke`). Non si riaggiungono.
+- Le risorse seguono i permessi: senza `DISPLAY` niente GPU né VRAM. Revocando `DISPLAY`, GPU e VRAM tornano al sistema.
+- Se il permesso tolto serve al minimo dell'app (es. un gioco che parte con GPU), l'app non può girare: viene chiusa e tutto torna al sistema.
+- Un manifest che chiede GPU nel minimo senza `DISPLAY` viene rifiutato.
+- Un'app parla solo col monolite: nessuna regola app → app né app → driver sul bus.
+
+## 4. Contratto di traduzione
+
+Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Lo stesso binario di app funziona su GBA, ARM64 e x86-64: cambia solo il layer sotto. **da verificare** quando esisterà un binario di app portabile (oggi le app sono compilate per architettura).
+
+| Byte 0 | Nome | Resto |
+|---|---|---|
+| `1` | `Want` | quota totale: thread u16, GPU % u8, RAM KB u32, VRAM KB u32 |
+| `2` | `Idle` | — |
+| `3` | `Exit` | — |
+| `4` | `Draw` | x, y, w, h (u16): permesso `DISPLAY`, w e h tra 1 e 4096. Pixel (`w*h` byte, un indice di colore ciascuno) all'inizio della pagina dati: il monolite li copia nella finestra dell'app (`userland::Windows`, 64x32), fuori finestra `Denied` |
+| `5` | `Read` | file u32, len u16: permesso `FS_READ`, len tra 1 e 4096 |
+| `6` | `Send` | len u16: permesso `NET`, len tra 1 e 1500 |
+| `7` | `Play` | ms u32: permesso `AUDIO`, ms tra 1 e 60000 |
+| `0x81` | `Granted` | quota ora in vigore (stesso formato) |
+| `0x82` | `Denied` | motivo: `0` app sconosciuta, `1` messaggio non valido, `2` quota negata, `3` permesso mancante |
+| `0x83` | `Ok` | chiamata di contenuto accettata, senza dati |
+| `0x84` | `Data` | lettura riuscita: `n` u16 byte copiati dal monolite nella pagina dati dell'app, dall'inizio (4096 byte) |
+
+`Want` è la quota totale desiderata, non un incremento: chiedere meno restringe.
+
+## 5. Passi
+
+1. `launch`: controlla id e manifest, apre solo il canale app ↔ monolite, chiede il minimo al registro.
+2. `serve`: il monolite legge i messaggi, taglia a permessi e tetto, chiama il registro, risponde.
+3. `poll`: l'app aggiorna la propria `Machine`.
+4. `Exit`: tutto torna al sistema, l'id si libera.
+
+## 6. Cosa manca
+
+- **Isolamento vero: fatto per un'app di prova su x86-64 (ring 3) e ARM64 (EL0).** Parte comune in `mk/src/userland.rs` (controllo puntatori, copia messaggi, sandbox, registro); per architettura solo pagine, ingresso/uscita e trappola (`x86/kernel/src/user.rs`, `arm64/src/user.rs`). L'app vede solo le sue pagine: codice in sola lettura, dati non eseguibili, kernel non accessibile. Unica porta verso il monolite: `int 0x80` / `svc #0` con puntatore al messaggio da 12 byte e alla risposta. Un guasto ferma solo l'app e le risorse tornano al sistema. Prova all'avvio con quattro app: chiede e riceve; legge il kernel (#PF / abort dati); usa un'istruzione privilegiata (#GP / istruzione non permessa); passa un puntatore del kernel (rifiutato). Ogni app ha ora il suo spazio di memoria (CR3 su x86-64 con `paging::app_space`, TTBR0 su ARM64 con `mmu::app_space`) e più thread: il principale chiede i thread, il monolite ne concede quanti ne entrano (riserva compresa), lo scheduler li mette sui core del dominio pesante e girano in parallelo in ring 3 / EL0 (QEMU, 4 core: 3 thread su 3 core su entrambe le architetture). Chiamate: `SYS_MSG` (messaggio alla sandbox) e `SYS_THREAD_END` (rax su x86-64, x8 su ARM64). Prelazione (x86-64, core 0): il timer APIC interrompe l'app in ring 3 (`user_preempt`), il contesto si salva per (app, thread) e `run_slice` la riprende al turno dopo (`user_resume`); prova: due app infinite a turni, 20 turni. Stessa cosa su ARM64 (core 0): IRQ da EL0 al vettore 0x480 (`el0_irq` → `user_irq`), ripresa con `user_resume`. Prelazione sui core secondari su x86-64: thread del monolite (#500). **App da file ELF**: `apps/ciao` è la prima app fuori dal kernel, un solo sorgente Rust compilato da `apps/build.sh` in ELF64 per x86-64 e AArch64 (`apps/bin/`); `Space::load_elf` (`haiku-elfload::parse64`) mette il codice nella pagina in sola lettura e i dati in quella non eseguibile, e rifiuta segmenti scrivibili nel codice, eseguibili nei dati o fuori pagina. `apps/ciao` disegna anche la sua finestra ("CIAO" col bordo) con `Draw`; il kernel la stampa sul seriale. **Sicurezza** (controllo del 02/12): ogni ingresso in EL0 / ring 3 parte coi registri generali e vettoriali a zero; la prelazione salva anche i vettoriali (q0-q31, FPCR, FPSR su ARM64; x87/SSE/AVX con `xsave` su x86-64) e il kernel riparte dal suo stato FPU; un guasto o un'uscita chiudono l'app intera, gli altri thread si fermano alla prossima trappola o tick e lo slot si riusa solo a zero thread vivi (`userland::Life`); il timer interrompe le app su tutti i core (ARM64 compreso). Prova: `[ok] app sicure in ring 3` / `in EL0`. Mancano: app più grandi di una pagina di codice e una di dati; la finestra dell'app nel compositore della scrivania (`comp.rs`) e gli eventi d'ingresso verso l'app, per portare fuori dal kernel le app vere della scrivania. **da verificare**.
+- **Applicazione nel kernel.** Lo scheduler (`sched/`) deve rispettare i thread concessi; la memoria deve fermarsi alla RAM concessa. **da verificare**.
+- **GPU %.** Serve un modo per dividere i core GPU per app (code o fette di tempo). **da verificare** su virtio-gpu e hardware vero.
+- **Riserva del 90%.** La decide il monolite (`ledger`), non la sandbox: la sandbox taglia solo a permessi e tetto.
+- **Chi chiede.** Oggi l'app chiede da sola. Ipotesi: il monolite misura il carico e propone. **da verificare**.
+- **Prova in QEMU.** Righe `[ok] sandbox app`, `[ok] app in ring 3` e `[ok] app a piu' thread in ring 3`, `[ok] app da file ELF in ring 3` (x86-64), `[ok] app in EL0` e `[ok] app a piu' thread in EL0`, `[ok] prelazione in EL0`, `[ok] app da file ELF in EL0` (ARM64) in `test-qemu.sh`.
