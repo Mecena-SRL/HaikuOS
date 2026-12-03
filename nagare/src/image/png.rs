@@ -1,6 +1,6 @@
 //! PNG e APNG: tutti i tipi colore e profondità (1..16 bit), Adam7, palette, tRNS.
 //! La codifica sceglie da sé grigi/palette/RGB(A) e il filtro per riga.
-use super::{argb, check_dims, u32be, zlib, Frame};
+use super::{argb, check_dims, check_frames, u32be, zlib, Frame};
 use crate::{Error, Image, Result};
 use alloc::{vec, vec::Vec};
 
@@ -143,6 +143,7 @@ pub fn decode_frames(b: &[u8]) -> Result<Vec<Frame>> {
         return Ok(vec![Frame { img: pixels(&p.h, p.h.w, p.h.h, &p.idat)?, delay_ms: 0 }]);
     }
     let (cw, ch) = (p.h.w, p.h.h);
+    check_frames(p.frames.len(), cw, ch)?;
     let mut canvas = Image { w: cw, h: ch, px: vec![0; (cw * ch) as usize] };
     let mut out = Vec::with_capacity(p.frames.len());
     for (i, f) in p.frames.iter().enumerate() {
@@ -360,6 +361,9 @@ fn raw_rows(img: &Image, ctype: u8, depth: u8, pal: &[u32]) -> (Vec<u8>, usize, 
     let ch = [1, 0, 3, 1, 2, 0, 4][ctype as usize];
     let rl = (w * ch * depth as usize).div_ceil(8);
     let mut out = vec![0u8; rl * img.h as usize];
+    // palette ordinata per colore: ricerca binaria invece di 256 confronti a pixel
+    let mut look: Vec<(u32, u8)> = pal.iter().enumerate().map(|(i, &c)| (c, i as u8)).collect();
+    look.sort_unstable();
     for (y, row) in img.px.chunks(w).enumerate() {
         let o = &mut out[y * rl..(y + 1) * rl];
         for (x, &p) in row.iter().enumerate() {
@@ -370,7 +374,7 @@ fn raw_rows(img: &Image, ctype: u8, depth: u8, pal: &[u32]) -> (Vec<u8>, usize, 
                 2 => o[3 * x..3 * x + 3].copy_from_slice(&[r, g, b]),
                 6 => o[4 * x..4 * x + 4].copy_from_slice(&[r, g, b, a]),
                 _ => {
-                    let i = pal.iter().position(|&c| c == p).unwrap_or(0) as u8;
+                    let i = look.binary_search_by_key(&p, |e| e.0).map_or(0, |k| look[k].1);
                     let d = depth as usize;
                     o[x * d / 8] |= i << (8 - d - (x * d) % 8);
                 }

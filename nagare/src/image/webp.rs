@@ -1,7 +1,7 @@
 //! WebP lossless (VP8L, RFC 9649): tutte le trasformazioni (predittore, colore,
 //! sottrazione del verde, palette con impacchettamento), cache colori, codici
 //! prefisso multipli e animazioni lossless. Il VP8 lossy non è supportato.
-use super::{check_dims, png::over, u32le, zlib::{Bits, Huff}, Frame};
+use super::{check_dims, check_frames, png::over, u32le, zlib::{Bits, Huff}, Frame};
 use crate::{Error, Image, Result};
 use alloc::{vec, vec::Vec};
 
@@ -47,6 +47,9 @@ fn frames(b: &[u8], first_only: bool) -> Result<Vec<Frame>> {
             }
             b"ANMF" => {
                 let c = canvas.as_mut().ok_or(Error::Corrupt)?;
+                if !first_only {
+                    check_frames(out.len() + 1, c.w, c.h)?;
+                }
                 let (fx, fy, fw, fh) = (u24(d, 0)? * 2, u24(d, 3)? * 2, u24(d, 6)? + 1, u24(d, 9)? + 1);
                 let (dur, flags) = (u24(d, 12)?, *d.get(15).ok_or(Error::Eof)?);
                 let (id, data) = chunks(&d[16..]).find(|(i, _)| matches!(*i, b"VP8L" | b"VP8 ")).ok_or(Error::Corrupt)?;
@@ -64,10 +67,10 @@ fn frames(b: &[u8], first_only: bool) -> Result<Vec<Frame>> {
                         *o = if flags & 2 != 0 { s } else { over(s, *o) };
                     }
                 }
-                out.push(Frame { img: c.clone(), delay_ms: dur });
                 if first_only {
-                    return Ok(out);
+                    return Ok(vec![Frame { img: canvas.take().unwrap(), delay_ms: dur }]);
                 }
+                out.push(Frame { img: c.clone(), delay_ms: dur });
                 if flags & 1 != 0 {
                     for y in fy..fy + fh {
                         c.px[(y * c.w + fx) as usize..(y * c.w + fx + fw) as usize].fill(0);
@@ -324,13 +327,23 @@ fn image(b: &mut Bits, w: usize, h: usize, main: bool) -> Result<Vec<u32>> {
     }
     let groups = meta.iter().map(|&m| (m >> 8) & 0xFFFF).max().unwrap_or(0) as usize + 1;
     let cache_n = if cache_bits > 0 { 1 << cache_bits } else { 0 };
-    let mut codes = Vec::with_capacity(groups);
-    for _ in 0..groups {
+    // fino a 65536 gruppi dichiarati: si tengono solo quelli usati dalla meta-immagine
+    let mut used = vec![meta.is_empty(); groups];
+    meta.iter().for_each(|&m| used[((m >> 8) & 0xFFFF) as usize] = true);
+    let mut codes = Vec::with_capacity(groups.min(meta.len().max(1)));
+    let mut slot = vec![0u32; groups];
+    for (k, &u) in used.iter().enumerate() {
         let mut g = Vec::with_capacity(5);
         for n in [256 + 24 + cache_n, 256, 256, 256, 40] {
             g.push(prefix_code(b, n)?);
         }
-        codes.push(g);
+        if b.over() {
+            return Err(Error::Eof);
+        }
+        if u {
+            slot[k] = codes.len() as u32;
+            codes.push(g);
+        }
     }
     let mut cache = vec![0u32; cache_n.max(1)];
     let mw = div(w, meta_bits);
@@ -342,7 +355,7 @@ fn image(b: &mut Bits, w: usize, h: usize, main: bool) -> Result<Vec<u32>> {
             return Err(Error::Eof);
         }
         let i = px.len();
-        let g = if meta.is_empty() { &codes[0] } else { &codes[((meta[((i / w) >> meta_bits) * mw + ((i % w) >> meta_bits)] >> 8) & 0xFFFF) as usize] };
+        let g = if meta.is_empty() { &codes[0] } else { &codes[slot[((meta[((i / w) >> meta_bits) * mw + ((i % w) >> meta_bits)] >> 8) & 0xFFFF) as usize] as usize] };
         let s = g[0].read(b)? as usize;
         if s < 256 {
             let (r, bl, a) = (g[1].read(b)? as u32, g[2].read(b)? as u32, g[3].read(b)? as u32);

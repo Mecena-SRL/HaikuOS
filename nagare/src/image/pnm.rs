@@ -40,7 +40,8 @@ impl Rd<'_> {
     }
 }
 
-pub fn decode(b: &[u8]) -> Result<Image> {
+/// Intestazione: (tipo 1..=7, larghezza, altezza, canali, valore massimo, lettore).
+fn header(b: &[u8]) -> Result<(u8, u32, u32, u32, u32, Rd<'_>)> {
     let kind = match b.get(..2) {
         Some([b'P', k @ b'1'..=b'7']) => k - b'0',
         _ => return Err(Error::Format),
@@ -68,57 +69,70 @@ pub fn decode(b: &[u8]) -> Result<Image> {
         let m = if kind == 1 || kind == 4 { 1 } else { r.num()? };
         (w, h, [1, 1, 3, 1, 1, 3][kind as usize - 1], m)
     };
+    Ok((kind, w, h, depth, max, r))
+}
+
+/// Solo le dimensioni, dall'intestazione.
+pub fn dims(b: &[u8]) -> Option<(u32, u32)> {
+    header(b).ok().map(|h| (h.1, h.2))
+}
+
+pub fn decode(b: &[u8]) -> Result<Image> {
+    let (kind, w, h, depth, max, mut r) = header(b)?;
     check_dims(w, h)?;
     if !(1..=4).contains(&depth) || max == 0 || max > 65535 {
         return Err(Error::Corrupt);
     }
-    r.p += 1; // un solo spazio prima dei dati binari
-    let n = (w * h) as usize;
-    let ch = depth as usize;
-    let mut s: Vec<u32> = Vec::with_capacity(n * ch);
-    match kind {
+    let (n, ch) = ((w * h) as usize, depth as usize);
+    let sc = |v: u32| ((v.min(max) * 255 + max / 2) / max) as u8;
+    let pix = |c: &[u32]| match ch {
+        1 => argb(255, sc(c[0]), sc(c[0]), sc(c[0])),
+        2 => argb(sc(c[1]), sc(c[0]), sc(c[0]), sc(c[0])),
+        3 => argb(255, sc(c[0]), sc(c[1]), sc(c[2])),
+        _ => argb(sc(c[3]), sc(c[0]), sc(c[1]), sc(c[2])),
+    };
+    let px: Vec<u32> = match kind {
         1..=3 => {
-            r.p -= 1;
-            for _ in 0..n * ch {
-                if kind == 1 {
-                    r.ws();
-                    let c = *b.get(r.p).ok_or(Error::Eof)?;
-                    r.p += 1;
-                    s.push(if c == b'1' { 0 } else { 1 });
-                } else {
-                    s.push(r.num()?);
-                }
+            // ogni campione ASCII occupa almeno un byte: niente allocazioni oltre il file
+            if n * ch > b.len() {
+                return Err(Error::Eof);
             }
+            let mut px = Vec::with_capacity(n);
+            let mut c = [0u32; 4];
+            for _ in 0..n {
+                for v in &mut c[..ch] {
+                    *v = if kind == 1 {
+                        r.ws();
+                        let d = *b.get(r.p).ok_or(Error::Eof)?;
+                        r.p += 1;
+                        (d != b'1') as u32
+                    } else {
+                        r.num()?
+                    };
+                }
+                px.push(pix(&c));
+            }
+            px
         }
         4 => {
             let rl = (w as usize).div_ceil(8);
-            let d = b.get(r.p..r.p + rl * h as usize).ok_or(Error::Eof)?;
-            for y in 0..h as usize {
-                for x in 0..w as usize {
-                    s.push(!(d[y * rl + x / 8] >> (7 - x % 8)) as u32 & 1);
-                }
-            }
+            let d = b.get(r.p + 1..r.p + 1 + rl * h as usize).ok_or(Error::Eof)?;
+            (0..n).map(|i| pix(&[!(d[i / w as usize * rl + i % w as usize / 8] >> (7 - i % w as usize % 8)) as u32 & 1])).collect()
         }
         _ => {
             let bs = if max > 255 { 2 } else { 1 };
-            let d = b.get(r.p..r.p + n * ch * bs).ok_or(Error::Eof)?;
-            if bs == 1 {
-                s.extend(d.iter().map(|&v| v as u32));
-            } else {
-                s.extend(d.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]]) as u32));
-            }
+            let d = b.get(r.p + 1..r.p + 1 + n * ch * bs).ok_or(Error::Eof)?;
+            let mut c = [0u32; 4];
+            d.chunks_exact(ch * bs)
+                .map(|t| {
+                    for (k, v) in c[..ch].iter_mut().enumerate() {
+                        *v = if bs == 1 { t[k] as u32 } else { u16::from_be_bytes([t[2 * k], t[2 * k + 1]]) as u32 };
+                    }
+                    pix(&c)
+                })
+                .collect()
         }
-    }
-    let sc = |v: u32| ((v.min(max) * 255 + max / 2) / max) as u8;
-    let px = s
-        .chunks(ch)
-        .map(|c| match ch {
-            1 => argb(255, sc(c[0]), sc(c[0]), sc(c[0])),
-            2 => argb(sc(c[1]), sc(c[0]), sc(c[0]), sc(c[0])),
-            3 => argb(255, sc(c[0]), sc(c[1]), sc(c[2])),
-            _ => argb(sc(c[3]), sc(c[0]), sc(c[1]), sc(c[2])),
-        })
-        .collect();
+    };
     Ok(Image { w, h, px })
 }
 

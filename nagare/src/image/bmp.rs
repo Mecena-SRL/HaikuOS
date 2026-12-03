@@ -64,9 +64,13 @@ pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool) -> Result<Image> {
     let data = d.get(off.unwrap_or(p)..).ok_or(Error::Eof)?;
     let (wu, hu) = (w as usize, h as usize);
     let stride = (wu * bpp as usize).div_ceil(32) * 4;
+    let uncompressed = comp != 1 && comp != 2;
+    if uncompressed && data.len() < stride * hu {
+        return Err(Error::Eof);
+    }
     let mut img = Image { w, h, px: vec![0; wu * hu] };
     let row_y = |r: usize| if top_down { r } else { hu - 1 - r };
-    if comp == 1 || comp == 2 {
+    if !uncompressed {
         // anche con i salti (escape 2) l'RLE non comprime oltre ~16000:1
         if wu * hu > (data.len() << 14) + 65536 {
             return Err(Error::Corrupt);
@@ -79,9 +83,6 @@ pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool) -> Result<Image> {
             }
         }
         return Ok(img);
-    }
-    if data.len() < stride * hu {
-        return Err(Error::Eof);
     }
     for r in 0..hu {
         let row = &data[r * stride..r * stride + stride];

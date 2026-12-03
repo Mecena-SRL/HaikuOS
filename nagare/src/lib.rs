@@ -1,14 +1,13 @@
 //! Nagare (流れ): motore media di HaikuOS, l'equivalente interno di ffmpeg/VLC.
-//! Tutto in Rust `no_std` + `alloc`: codec immagine, audio, video e contenitori,
-//! in lettura e scrittura dove ha senso. Le app (Hikari, Kanade, Utsushi, Shiori,
+//! Tutto in Rust `no_std` + `alloc`: codec immagine e audio, riconoscimento dei
+//! contenitori video (`probe`); i codec video verranno dopo. Lettura e scrittura
+//! dove ha senso. Le app (Hikari, Kanade, Utsushi, Shiori,
 //! Musica) usano solo i tipi comuni qui sotto.
 #![no_std]
 extern crate alloc;
 
 pub mod image;
 pub mod audio;
-pub mod container;
-pub mod video;
 pub mod probe;
 
 use alloc::vec::Vec;

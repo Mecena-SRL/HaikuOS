@@ -54,8 +54,10 @@ pub fn decode(b: &[u8]) -> Result<Image> {
     let ps = (bpp as usize).div_ceil(8);
     let n = (w * h) as usize;
     // pixel grezzi (dopo l'eventuale RLE) in ordine di file
-    let raw: Vec<u8> = if ty >= 9 {
-        let mut v = Vec::with_capacity(n * ps);
+    let rle;
+    let raw: &[u8] = if ty >= 9 {
+        // un pacchetto RLE di 1 + ps byte vale al più 128 pixel
+        let mut v = Vec::with_capacity((n * ps).min(b.len() * 128));
         while v.len() < n * ps {
             let c = *b.get(p).ok_or(Error::Eof)?;
             let k = (c & 127) as usize + 1;
@@ -72,9 +74,10 @@ pub fn decode(b: &[u8]) -> Result<Image> {
             }
         }
         v.truncate(n * ps);
-        v
+        rle = v;
+        &rle
     } else {
-        b.get(p..p + n * ps).ok_or(Error::Eof)?.to_vec()
+        b.get(p..p + n * ps).ok_or(Error::Eof)?
     };
     let (wu, hu) = (w as usize, h as usize);
     let mut px = vec![0u32; n];

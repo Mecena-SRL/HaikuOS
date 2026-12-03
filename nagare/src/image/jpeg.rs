@@ -7,7 +7,7 @@
 //! Non gestiti (Unsupported): codifica aritmetica, lossless, 12 bit, DNL.
 
 use crate::{Error, Image, Result};
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec, vec::Vec};
 
 /// Posizione naturale (riga*8+colonna) dell'indice zigzag k.
 const ZZ: [u8; 64] = [
@@ -119,6 +119,8 @@ struct Bits<'a> {
     p: usize,
     acc: u64,
     n: u32,
+    /// byte di zeri inventati dopo la fine dei dati (marker o EOF)
+    pad: u32,
 }
 
 impl Bits<'_> {
@@ -132,7 +134,11 @@ impl Bits<'_> {
                 } else if self.d.get(self.p + 1) == Some(&0) {
                     b = 0xFF;
                     self.p += 2;
+                } else {
+                    self.pad += 1;
                 }
+            } else {
+                self.pad += 1;
             }
             self.acc |= (b as u64) << (56 - self.n);
             self.n += 8;
@@ -178,9 +184,16 @@ impl Bits<'_> {
 
     /// Riallinea dopo un intervallo di restart: salta fino al marker RSTn
     /// (anche oltre dati rovinati) senza superare altri marker.
+    /// Dati finiti: oltre 8 byte di zeri inventati già consumati (il buffer ne tiene 8)
+    /// e nessun restart più avanti. Il resto della scansione sarebbe solo lavoro a vuoto.
+    fn dry(&self) -> bool {
+        self.pad > 16 && !matches!(self.d.get(self.p..self.p + 2), Some([0xFF, 0xD0..=0xD7]))
+    }
+
     fn restart(&mut self) {
         self.acc = 0;
         self.n = 0;
+        self.pad = 0;
         while let Some(i) = self.d[self.p.min(self.d.len())..].iter().position(|&c| c == 0xFF) {
             self.p += i;
             match self.d.get(self.p + 1) {
@@ -270,6 +283,8 @@ pub fn decode(d: &[u8]) -> Result<Image> {
             0xDD => j.ri = be16(s, 0)?,
             0xE0 => j.jfif |= s.starts_with(b"JFIF\0"),
             0xEE if s.starts_with(b"Adobe") && s.len() >= 12 => j.adobe = Some(s[11]),
+            // un JPEG progressivo ne usa una decina: oltre è solo un modo di far girare a vuoto
+            0xDA if j.scans >= 64 => break,
             0xDA => p = j.sos(d, s, p)?,
             _ => {}
         }
@@ -289,9 +304,7 @@ impl Dec {
             return Err(Error::Unsupported);
         }
         let (h, w, n) = (be16(s, 1)?, be16(s, 3)?, s[5] as usize);
-        if w == 0 || h == 0 || w * h > 1 << 28 {
-            return Err(Error::Unsupported);
-        }
+        super::check_dims(w as u32, h as u32)?;
         if n == 0 || n > 4 || s.len() < 6 + 3 * n {
             return Err(Error::Corrupt);
         }
@@ -374,10 +387,13 @@ impl Dec {
             (self.w.div_ceil(8 * self.hm), self.h.div_ceil(8 * self.vm))
         };
         self.scans += 1;
-        let mut b = Bits { d, p, acc: 0, n: 0 };
+        let mut b = Bits { d, p, acc: 0, n: 0, pad: 0 };
         // un errore nei dati salta i blocchi fino al prossimo restart (come libjpeg)
         let (mut left, mut eob, mut bad) = (self.ri, 0u32, false);
         for y in 0..my {
+            if b.dry() {
+                break;
+            }
             for x in 0..mx {
                 if self.ri > 0 {
                     if left == 0 {
@@ -418,37 +434,53 @@ impl Dec {
         if self.scans == 0 {
             return Err(Error::Eof);
         }
-        let mut full = Vec::with_capacity(self.comps.len());
-        for c in &mut self.comps {
-            if self.prog {
+        if self.prog {
+            for c in &mut self.comps {
                 flush(c, &self.qt, 0, c.bh);
             }
-            full.push(upsample(&c.pl, c.bw * 8, (c.h, self.hm), (c.v, self.vm), w, h));
         }
+        // piani a piena risoluzione letti sul posto (con il loro passo), gli altri ricampionati
+        let full: Vec<(Cow<[u8]>, usize)> = self
+            .comps
+            .iter()
+            .map(|c| match (c.h, c.v) == (self.hm, self.vm) {
+                true => (Cow::Borrowed(&c.pl[..]), c.bw * 8),
+                false => (Cow::Owned(upsample(&c.pl, c.bw * 8, (c.h, self.hm), (c.v, self.vm), w, h)), w),
+            })
+            .collect();
         let ids: Vec<u8> = self.comps.iter().map(|c| c.id).collect();
         let rgb = self.adobe == Some(0) || (self.adobe.is_none() && !self.jfif && ids == b"RGB");
-        let argb = |r: u8, g: u8, b: u8| 0xFF00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
-        let px = match &full[..] {
-            [y, cb, cr] if !rgb => y.iter().zip(cb).zip(cr).map(|((&y, &cb), &cr)| ycc(y, cb, cr)).map(|(r, g, b)| argb(r, g, b)).collect(),
-            [r, g, b] => r.iter().zip(g).zip(b).map(|((&r, &g), &b)| argb(r, g, b)).collect(),
-            [c, m, y, k] => (0..w * h)
-                .map(|i| {
-                    let (mut v, k) = ([c[i], m[i], y[i]], k[i] as u32);
-                    if self.adobe == Some(2) {
-                        let (r, g, b) = ycc(v[0], v[1], v[2]);
-                        v = [255 - r, 255 - g, 255 - b];
-                    }
-                    // Adobe salva CMYK invertito
-                    let f = |x: u8| match self.adobe {
-                        Some(_) => ((x as u32 * k + 127) / 255) as u8,
-                        None => (((255 - x as u32) * (255 - k) + 127) / 255) as u8,
-                    };
-                    argb(f(v[0]), f(v[1]), f(v[2]))
-                })
-                .collect(),
-            [g, ..] => g.iter().map(|&g| argb(g, g, g)).collect(),
-            [] => Vec::new(),
+        let argb = |(r, g, b): (u8, u8, u8)| 0xFF00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
+        let adobe = self.adobe;
+        let cmyk = |c: u8, m: u8, y: u8, k: u8| {
+            let (mut v, k) = ([c, m, y], k as u32);
+            if adobe == Some(2) {
+                let (r, g, b) = ycc(v[0], v[1], v[2]);
+                v = [255 - r, 255 - g, 255 - b];
+            }
+            // Adobe salva CMYK invertito
+            let f = |x: u8| match adobe {
+                Some(_) => ((x as u32 * k + 127) / 255) as u8,
+                None => (((255 - x as u32) * (255 - k) + 127) / 255) as u8,
+            };
+            argb((f(v[0]), f(v[1]), f(v[2])))
         };
+        let mut px = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let r = |k: usize| &full[k].0[y * full[k].1..][..w];
+            match full.len() {
+                3 => {
+                    let it = r(0).iter().zip(r(1)).zip(r(2));
+                    if rgb {
+                        px.extend(it.map(|((&r, &g), &b)| argb((r, g, b))));
+                    } else {
+                        px.extend(it.map(|((&y, &cb), &cr)| argb(ycc(y, cb, cr))));
+                    }
+                }
+                4 => px.extend(r(0).iter().zip(r(1)).zip(r(2)).zip(r(3)).map(|(((&c, &m), &y), &k)| cmyk(c, m, y, k))),
+                _ => px.extend(r(0).iter().map(|&g| argb((g, g, g)))),
+            }
+        }
         Ok(Image { w: w as u32, h: h as u32, px })
     }
 }
@@ -633,9 +665,6 @@ fn axis(n: usize, f: usize, fm: usize, lim: usize) -> Vec<(usize, usize, u32)> {
 /// Porta un piano (passo `pw`) alla risoluzione piena w×h, con interpolazione
 /// bilineare se il componente è sottocampionato.
 fn upsample(pl: &[u8], pw: usize, (fx, mx): (usize, usize), (fy, my): (usize, usize), w: usize, h: usize) -> Vec<u8> {
-    if fx == mx && fy == my {
-        return pl.chunks(pw).take(h).flat_map(|r| &r[..w]).copied().collect();
-    }
     let xs = axis(w, fx, mx, (w * fx).div_ceil(mx));
     let ys = axis(h, fy, my, (h * fy).div_ceil(my));
     let (dx, dy) = (2 * mx as u32, 2 * my as u32);

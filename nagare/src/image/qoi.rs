@@ -20,7 +20,8 @@ pub fn decode(b: &[u8]) -> Result<Image> {
     let (w, h) = (u32be(b, 4)?, u32be(b, 8)?);
     check_dims(w, h)?;
     let n = (w * h) as usize;
-    let mut px = Vec::with_capacity(n);
+    // un byte di QOI_OP_RUN vale al più 62 pixel
+    let mut px = Vec::with_capacity(n.min(b.len() * 62));
     let mut seen = [[0u8; 4]; 64];
     let mut p = [0u8, 0, 0, 255];
     let mut i = 14;

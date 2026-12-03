@@ -68,7 +68,20 @@ pub fn probe(b: &[u8]) -> Option<Info> {
         Gif => (le(6) & 0xFFFF, le(8) & 0xFFFF),
         Bmp => (le(18), (le(22) as i32).unsigned_abs()),
         Jpeg => jpeg_dims(b),
-        _ => image::decode(b).map_or((0, 0), |m| (m.w, m.h)),
+        Tga => (le(12) & 0xFFFF, le(14) & 0xFFFF),
+        Ppm | Pgm | Pam => image::pnm::dims(b).unwrap_or((0, 0)),
+        WebP => match b.get(12..16) {
+            Some(b"VP8L") => ((le(21) & 0x3FFF) + 1, (le(21) >> 14 & 0x3FFF) + 1),
+            Some(b"VP8X") => ((le(24) & 0xFF_FFFF) + 1, (le(27) & 0xFF_FFFF) + 1),
+            Some(b"VP8 ") => (le(26) & 0x3FFF, le(28) & 0x3FFF),
+            _ => (0, 0),
+        },
+        // la voce più grande della directory, come sceglie `ico::decode`
+        Ico => (0..(le(4) & 0xFFFF) as usize)
+            .filter_map(|k| b.get(6 + 16 * k..8 + 16 * k))
+            .map(|e| (if e[0] == 0 { 256 } else { e[0] as u32 }, if e[1] == 0 { 256 } else { e[1] as u32 }))
+            .max_by_key(|&(w, h)| w * h)
+            .unwrap_or((0, 0)),
     };
     Some(i)
 }
@@ -107,7 +120,7 @@ fn ogg_codec(b: &[u8]) -> &'static str {
 fn video(b: &[u8], i: &mut Info) -> Option<&'static str> {
     let f = match b {
         [_, _, _, _, b'f', b't', b'y', b'p', ..] => {
-            mp4(b, i);
+            mp4(b, i, 0);
             if i.w == 0 && b.get(8..11) == Some(b"M4A") {
                 i.kind = Kind::Audio;
                 "m4a"
@@ -141,7 +154,11 @@ fn video(b: &[u8], i: &mut Info) -> Option<&'static str> {
 }
 
 /// Scatole MP4: durata da `mvhd`, dimensioni dalla prima traccia con `tkhd` non nulla.
-fn mp4(b: &[u8], i: &mut Info) {
+/// `moov/trak/tkhd` sta a profondità 2: oltre 8 è un file ostile (pila del kernel).
+fn mp4(b: &[u8], i: &mut Info, depth: u32) {
+    if depth > 8 {
+        return;
+    }
     let mut p = 0;
     while p + 8 <= b.len() {
         let mut len = u32::from_be_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]) as usize;
@@ -159,7 +176,7 @@ fn mp4(b: &[u8], i: &mut Info) {
         let be = |k: usize| c.get(k..k + 4).map_or(0, |s| u32::from_be_bytes([s[0], s[1], s[2], s[3]])) as u64;
         let v1 = c.first() == Some(&1);
         match &b[p + 4..p + 8] {
-            b"moov" | b"trak" => mp4(c, i),
+            b"moov" | b"trak" => mp4(c, i, depth + 1),
             b"mvhd" => {
                 let (ts, d) = if v1 { (be(20), be(24) << 32 | be(28)) } else { (be(12), be(16)) };
                 i.ms = d.saturating_mul(1000).checked_div(ts).unwrap_or(0);
@@ -252,6 +269,19 @@ mod tests {
                 assert!(i.ms.abs_diff(ms) <= 30, "{n} {}", i.ms);
             }
         }
+        // le dimensioni lette dalle intestazioni coincidono con quelle decodificate
+        for n in ["tga32.tga", "tga_pal.tga", "pnm_p1.pbm", "pnm_p3.ppm", "pnm_p6.ppm", "pnm_rgba.pam", "webp_rgba.webp", "webp_anim.webp", "ico_png.ico", "qoi_rgba.qoi", "bmp24.bmp"] {
+            let b = f(n);
+            let (i, m) = (probe(&b).unwrap(), image::decode(&b).unwrap());
+            assert_eq!((i.w, i.h), (m.w, m.h), "{n}");
+        }
+        // MP4 annidato all'infinito: nessuna ricorsione profonda
+        let mut b = std::vec![0, 0, 0, 16, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm', 0, 0, 0, 0];
+        for k in (1..=100_000u32).rev() {
+            b.extend((k * 8).to_be_bytes());
+            b.extend(b"moov");
+        }
+        assert_eq!(probe(&b).unwrap().format, "mp4");
         assert!(probe(b"hello world").is_none());
         // Intestazioni rovinate: nessun panico.
         let mut s = 1u32;

@@ -85,9 +85,11 @@ pub fn decode(b: &[u8]) -> Result<Pcm> {
     if m.rate == 0 {
         return Err(Error::Corrupt);
     }
-    let mut out = Vec::with_capacity((m.frames.min(1 << 26) * m.channels as u64) as usize);
+    // tetto: i fotogrammi dichiarati, comunque non oltre 1<<27 campioni (256 MB)
+    let max = if m.frames > 0 { m.frames * m.channels as u64 } else { 1 << 27 }.min(1 << 27) as usize;
+    let mut out = Vec::with_capacity(max.min(b.len() * 2));
     let mut p = start;
-    while p + 2 <= b.len() {
+    while p + 2 <= b.len() && out.len() < max {
         if b[p] != 0xFF || b[p + 1] & 0xFE != 0xF8 {
             p += 1;
             continue;
@@ -103,13 +105,12 @@ pub fn decode(b: &[u8]) -> Result<Pcm> {
             }
         }
     }
-    if m.frames > 0 {
-        out.truncate((m.frames * m.channels as u64) as usize);
-    }
+    out.truncate(max);
     Ok(Pcm { rate: m.rate, channels: m.channels, data: out })
 }
 
 fn frame(r: &mut Bits, m: &Meta, out: &mut Vec<i16>) -> Result<()> {
+    let start = r.pos / 8;
     let h = r.get(32)?;
     let (bsc, rc, ca, ssc) = (h >> 12 & 15, h >> 8 & 15, h >> 4 & 15, h >> 1 & 7);
     // Numero di fotogramma/campione in UTF-8 esteso: lo si salta.
@@ -141,7 +142,10 @@ fn frame(r: &mut Bits, m: &Meta, out: &mut Vec<i16>) -> Result<()> {
         7 => 32,
         _ => return Err(Error::Corrupt),
     };
-    r.get(8)?; // CRC-8
+    // CRC dell'intestazione: scarta subito le false sincronie senza decodificarle
+    if r.get(8)? as u8 != crc8(&r.b[start..r.pos / 8 - 1]) {
+        return Err(Error::Corrupt);
+    }
     let nch = if ca < 8 { ca as usize + 1 } else if ca < 11 { 2 } else { return Err(Error::Corrupt) };
     if nch != m.channels as usize {
         return Err(Error::Corrupt);
@@ -166,7 +170,9 @@ fn frame(r: &mut Bits, m: &Meta, out: &mut Vec<i16>) -> Result<()> {
         }
     }
     r.pos = r.pos.div_ceil(8) * 8;
-    r.get(16)?; // CRC-16
+    if r.get(16)? as u16 != crc16(&r.b[start..r.pos / 8 - 2]) {
+        return Err(Error::Corrupt);
+    }
     let sh = bps as i32 - 16;
     for i in 0..bs {
         for c in &ch {
@@ -277,11 +283,11 @@ impl W {
 }
 
 /// Scelta per un sottofotogramma: costante, verbatim o fisso con ordine,
-/// ordine di partizione e parametri di Rice.
+/// ordine di partizione, parametri di Rice e residui già calcolati.
 enum Sub {
     Const,
     Verbatim,
-    Fixed(usize, u32, Vec<u8>),
+    Fixed(usize, u32, Vec<u8>, Vec<u32>),
 }
 
 const BLOCK: usize = 4096;
@@ -314,7 +320,7 @@ fn plan(x: &[i32], bps: u32) -> (u64, Sub) {
     }
     let mut best = (8 + n as u64 * bps as u64, Sub::Verbatim);
     for o in 0..=4.min(n - 1) {
-        let u = fixed_residual(x, o);
+        let (u, mut won) = (fixed_residual(x, o), None);
         for po in 0..=8u32 {
             let part = n >> po;
             if part << po != n || part <= o || (po > 0 && part < 16) {
@@ -328,8 +334,11 @@ fn plan(x: &[i32], bps: u32) -> (u64, Sub) {
                 ks.push(p);
             }
             if bits < best.0 {
-                best = (bits, Sub::Fixed(o, po, ks));
+                (best.0, won) = (bits, Some((po, ks)));
             }
+        }
+        if let Some((po, ks)) = won {
+            best.1 = Sub::Fixed(o, po, ks, u);
         }
     }
     best
@@ -345,12 +354,11 @@ fn write_sub(w: &mut W, x: &[i32], bps: u32, s: &Sub) {
             w.put(8, 2);
             x.iter().for_each(|&v| w.put(bps, v as u64));
         }
-        Sub::Fixed(o, po, ks) => {
+        Sub::Fixed(o, po, ks, u) => {
             w.put(8, (8 + *o as u64) << 1);
             x[..*o].iter().for_each(|&v| w.put(bps, v as u64));
             w.put(2, 0);
             w.put(4, *po as u64);
-            let u = fixed_residual(x, *o);
             let part = x.len() >> po;
             for (k, &p) in ks.iter().enumerate() {
                 w.put(4, p as u64);

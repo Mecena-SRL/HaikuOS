@@ -1,8 +1,8 @@
 //! GIF 87a/89a: decodifica con animazione (ritardi, trasparenza, smaltimento 1/2/3,
 //! interlacciamento) e codifica LZW, anche animata, con quantizzazione median cut.
-use super::{check_dims, quant, u16le, zlib::Bits, Frame};
+use super::{check_dims, check_frames, quant, u16le, zlib::Bits, Frame};
 use crate::{Error, Image, Result};
-use alloc::{vec, vec::Vec};
+use alloc::{borrow::Cow, vec, vec::Vec};
 
 /// Primo fotogramma.
 pub fn decode(b: &[u8]) -> Result<Image> {
@@ -70,8 +70,12 @@ fn frames(b: &[u8], first_only: bool) -> Result<Vec<Frame>> {
                 let min = *b.get(p).ok_or(Error::Eof)?;
                 p += 1;
                 let data = blocks(b, &mut p)?;
-                if min > 11 || fw as u64 * fh as u64 > 1 << 28 {
+                // un riquadro più grande dell'intera tela è solo un modo di sprecare memoria
+                if min > 11 || fw as u64 * fh as u64 > cw as u64 * ch as u64 {
                     return Err(Error::Corrupt);
+                }
+                if !first_only {
+                    check_frames(out.len() + 1, cw, ch)?;
                 }
                 let mut idx = lzw_decode(&data, min, (fw * fh) as usize)?;
                 if flags & 0x40 != 0 {
@@ -86,10 +90,10 @@ fn frames(b: &[u8], first_only: bool) -> Result<Vec<Frame>> {
                         }
                     }
                 }
-                out.push(Frame { img: Image { w: cw, h: ch, px: canvas.clone() }, delay_ms: delay });
                 if first_only {
-                    return Ok(out);
+                    return Ok(vec![Frame { img: Image { w: cw, h: ch, px: canvas }, delay_ms: delay }]);
                 }
+                out.push(Frame { img: Image { w: cw, h: ch, px: canvas.clone() }, delay_ms: delay });
                 match dispose {
                     2 => {
                         for y in fy.min(ch)..(fy + fh).min(ch) {
@@ -270,19 +274,19 @@ fn quantize(img: &Image, dither: bool) -> (Vec<u8>, Vec<u32>, Option<u8>) {
 
 /// Codifica un'immagine fissa. `quality` > 0 attiva la retinatura.
 pub fn encode(img: &Image, quality: u8) -> Result<Vec<u8>> {
-    write(&[Frame { img: img.clone(), delay_ms: 0 }], quality, false)
+    write(&[(img, 0)], quality, false)
 }
 
 /// Codifica un'animazione (ripetuta all'infinito). I fotogrammi devono avere le
 /// dimensioni del primo; senza trasparenze si scrive solo il rettangolo cambiato.
 pub fn encode_frames(frames: &[Frame], quality: u8) -> Result<Vec<u8>> {
-    write(frames, quality, true)
+    write(&frames.iter().map(|f| (&f.img, f.delay_ms)).collect::<Vec<_>>(), quality, true)
 }
 
-fn write(frames: &[Frame], quality: u8, anim: bool) -> Result<Vec<u8>> {
-    let first = &frames.first().ok_or(Error::Corrupt)?.img;
+fn write(frames: &[(&Image, u32)], quality: u8, anim: bool) -> Result<Vec<u8>> {
+    let first = frames.first().ok_or(Error::Corrupt)?.0;
     let (w, h) = (first.w, first.h);
-    if w > 65535 || h > 65535 || frames.iter().any(|f| (f.img.w, f.img.h) != (w, h) || f.img.px.len() != (w * h) as usize) {
+    if w > 65535 || h > 65535 || frames.iter().any(|f| (f.0.w, f.0.h) != (w, h) || f.0.px.len() != (w * h) as usize) {
         return Err(Error::Unsupported);
     }
     let mut o = b"GIF89a".to_vec();
@@ -292,13 +296,13 @@ fn write(frames: &[Frame], quality: u8, anim: bool) -> Result<Vec<u8>> {
     if anim {
         o.extend_from_slice(b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00");
     }
-    let opaque = frames.iter().all(|f| super::opaque(&f.img));
-    for (k, f) in frames.iter().enumerate() {
+    let opaque = frames.iter().all(|f| super::opaque(f.0));
+    for (k, &(img, delay)) in frames.iter().enumerate() {
         // rettangolo cambiato rispetto al fotogramma precedente (solo se opachi)
         let (mut x0, mut y0, mut x1, mut y1) = (0, 0, w, h);
         if anim && opaque && k > 0 {
-            let prev = &frames[k - 1].img.px;
-            let diff = |x: u32, y: u32| prev[(y * w + x) as usize] != f.img.px[(y * w + x) as usize];
+            let prev = &frames[k - 1].0.px;
+            let diff = |x: u32, y: u32| prev[(y * w + x) as usize] != img.px[(y * w + x) as usize];
             (x0, y0, x1, y1) = (w, h, 0, 0);
             for y in 0..h {
                 for x in 0..w {
@@ -311,11 +315,11 @@ fn write(frames: &[Frame], quality: u8, anim: bool) -> Result<Vec<u8>> {
                 (x0, y0, x1, y1) = (0, 0, 1, 1);
             }
         }
-        let sub = if (x0, y0, x1, y1) == (0, 0, w, h) { f.img.clone() } else { super::ops::crop(&f.img, x0, y0, x1 - x0, y1 - y0) };
+        let sub = if (x0, y0, x1, y1) == (0, 0, w, h) { Cow::Borrowed(img) } else { Cow::Owned(super::ops::crop(img, x0, y0, x1 - x0, y1 - y0)) };
         let (idx, pal, t) = quantize(&sub, quality > 0);
         if anim || t.is_some() {
             let disp = if opaque { 1 } else { 2 };
-            let d = ((f.delay_ms + 5) / 10).min(65535) as u16;
+            let d = ((delay + 5) / 10).min(65535) as u16;
             o.extend_from_slice(&[0x21, 0xF9, 4, disp << 2 | t.is_some() as u8]);
             o.extend_from_slice(&d.to_le_bytes());
             o.extend_from_slice(&[t.unwrap_or(0), 0]);

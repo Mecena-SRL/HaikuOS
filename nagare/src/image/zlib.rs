@@ -104,10 +104,11 @@ impl<'a> Bits<'a> {
 
 const FAST: u32 = 10;
 
-/// Decodificatore Huffman canonico (codici fino a 15 bit): tabella diretta a 10 bit
-/// più ricerca canonica per i codici lunghi.
+/// Decodificatore Huffman canonico (codici fino a 15 bit): tabella diretta fino a
+/// 10 bit (non più lunga del codice più lungo) più ricerca canonica per i codici lunghi.
 pub(crate) struct Huff {
     fast: Vec<u16>,
+    bits: u32,
     count: [u16; 16],
     sym: Vec<u16>,
     single: Option<u16>,
@@ -149,14 +150,16 @@ impl Huff {
         let n: usize = count.iter().map(|&c| c as usize).sum();
         sym.truncate(n);
         let single = if n == 1 && zero_single { Some(sym[0]) } else { None };
-        let mut fast = vec![0u16; 1 << FAST];
+        // VP8L può avere migliaia di gruppi di codici: tabelle piccole per alfabeti piccoli
+        let bits = if single.is_some() { 0 } else { (1..=FAST).rev().find(|&l| count[l as usize] > 0).unwrap_or(0) };
+        let mut fast = vec![0u16; 1 << bits];
         let (mut code, mut i) = (0u32, 0usize);
-        for l in 1..=FAST {
+        for l in 1..=bits {
             for _ in 0..count[l as usize] {
                 let r = code.reverse_bits() >> (32 - l);
                 let e = sym[i] << 4 | l as u16;
                 let mut k = r;
-                while k < 1 << FAST {
+                while k < 1 << bits {
                     fast[k as usize] = e;
                     k += 1 << l;
                 }
@@ -165,7 +168,7 @@ impl Huff {
             }
             code <<= 1;
         }
-        Ok(Huff { fast, count, sym, single })
+        Ok(Huff { fast, bits, count, sym, single })
     }
 
     #[inline]
@@ -173,7 +176,7 @@ impl Huff {
         if let Some(s) = self.single {
             return Ok(s); // VP8L: un solo simbolo = codice di lunghezza zero
         }
-        let e = self.fast[b.peek(FAST) as usize];
+        let e = self.fast[b.peek(self.bits) as usize];
         if e != 0 {
             b.skip((e & 15) as u32);
             return Ok(e >> 4);
@@ -217,14 +220,15 @@ fn fixed_lens() -> ([u8; 288], [u8; 30]) {
     (l, [5u8; 30])
 }
 
-/// Decomprime un flusso deflate grezzo. `hint` = dimensione attesa (0 se ignota).
-pub fn inflate(data: &[u8], hint: usize) -> Result<Vec<u8>> {
-    inflate_at(data, hint).map(|(v, _)| v)
+/// Decomprime un flusso deflate grezzo di al più `max` byte (oltre: `Corrupt`,
+/// niente bombe di decompressione).
+pub fn inflate(data: &[u8], max: usize) -> Result<Vec<u8>> {
+    inflate_at(data, max).map(|(v, _)| v)
 }
 
 /// Come `inflate`, restituisce anche i byte consumati.
-fn inflate_at(data: &[u8], hint: usize) -> Result<(Vec<u8>, usize)> {
-    let mut out = Vec::with_capacity(hint);
+fn inflate_at(data: &[u8], max: usize) -> Result<(Vec<u8>, usize)> {
+    let mut out = Vec::with_capacity(max.min(data.len().saturating_mul(4)));
     let mut b = Bits::new(data);
     loop {
         let last = b.get(1);
@@ -237,12 +241,15 @@ fn inflate_at(data: &[u8], hint: usize) -> Result<(Vec<u8>, usize)> {
                     return Err(Error::Corrupt);
                 }
                 let s = data.get(p + 4..p + 4 + len as usize).ok_or(Error::Eof)?;
+                if out.len() + s.len() > max {
+                    return Err(Error::Corrupt);
+                }
                 out.extend_from_slice(s);
                 b.seek(p + 4 + len as usize);
             }
             1 => {
                 let (l, d) = fixed_lens();
-                block(&mut b, &mut out, &Huff::new(&l)?, &Huff::new(&d)?)?;
+                block(&mut b, &mut out, &Huff::new(&l)?, &Huff::new(&d)?, max)?;
             }
             2 => {
                 let hlit = b.get(5) as usize + 257;
@@ -273,12 +280,15 @@ fn inflate_at(data: &[u8], hint: usize) -> Result<(Vec<u8>, usize)> {
                 if lens[256] == 0 {
                     return Err(Error::Corrupt);
                 }
-                block(&mut b, &mut out, &Huff::new(&lens[..hlit])?, &Huff::new(&lens[hlit..])?)?;
+                block(&mut b, &mut out, &Huff::new(&lens[..hlit])?, &Huff::new(&lens[hlit..])?, max)?;
             }
             _ => return Err(Error::Corrupt),
         }
         if b.over() {
             return Err(Error::Eof);
+        }
+        if out.len() > max {
+            return Err(Error::Corrupt);
         }
         if last == 1 {
             return Ok((out, b.align()));
@@ -286,10 +296,13 @@ fn inflate_at(data: &[u8], hint: usize) -> Result<(Vec<u8>, usize)> {
     }
 }
 
-fn block(b: &mut Bits, out: &mut Vec<u8>, lit: &Huff, dist: &Huff) -> Result<()> {
+fn block(b: &mut Bits, out: &mut Vec<u8>, lit: &Huff, dist: &Huff, max: usize) -> Result<()> {
     loop {
         if b.over() {
             return Err(Error::Eof);
+        }
+        if out.len() > max {
+            return Err(Error::Corrupt);
         }
         let s = lit.read(b)? as usize;
         if s < 256 {
@@ -320,15 +333,15 @@ fn block(b: &mut Bits, out: &mut Vec<u8>, lit: &Huff, dist: &Huff) -> Result<()>
     }
 }
 
-/// Decomprime un flusso zlib verificando l'Adler-32.
-pub fn decompress(data: &[u8], hint: usize) -> Result<Vec<u8>> {
+/// Decomprime un flusso zlib (al più `max` byte) verificando l'Adler-32.
+pub fn decompress(data: &[u8], max: usize) -> Result<Vec<u8>> {
     if data.len() < 6 || data[0] & 15 != 8 || !(data[0] as u16 * 256 + data[1] as u16).is_multiple_of(31) {
         return Err(Error::Format);
     }
     if data[1] & 0x20 != 0 {
         return Err(Error::Unsupported); // dizionario preimpostato
     }
-    let (out, n) = inflate_at(&data[2..], hint)?;
+    let (out, n) = inflate_at(&data[2..], max)?;
     let a = data.get(2 + n..6 + n).ok_or(Error::Eof)?;
     if u32::from_be_bytes([a[0], a[1], a[2], a[3]]) != adler32(1, &out) {
         return Err(Error::Corrupt);
@@ -744,13 +757,13 @@ mod tests {
             let d = sample(n);
             for lv in [0, 1, 4, 6, 9] {
                 let c = compress(&d, lv, lv % 2 == 0);
-                assert_eq!(decompress(&c, 0).unwrap(), d, "n={n} lv={lv}");
+                assert_eq!(decompress(&c, usize::MAX).unwrap(), d, "n={n} lv={lv}");
             }
         }
         let z = vec![0u8; 100_000];
         let c = compress(&z, 6, false);
         assert!(c.len() < 300);
-        assert_eq!(decompress(&c, 0).unwrap(), z);
+        assert_eq!(decompress(&c, usize::MAX).unwrap(), z);
     }
 
     #[test]
@@ -767,16 +780,16 @@ mod tests {
             0x78, 0xda, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x40, 0x27, 0x01, 0x68, 0x03, 0x08,
             0xb1,
         ];
-        assert_eq!(decompress(&z, 0).unwrap(), b"hello hello hello hello");
+        assert_eq!(decompress(&z, usize::MAX).unwrap(), b"hello hello hello hello");
     }
 
     #[test]
     fn corrupt_is_error() {
         let d = sample(5000);
         let mut c = compress(&d, 6, false);
-        assert!(decompress(&c[..c.len() / 2], 0).is_err());
+        assert!(decompress(&c[..c.len() / 2], usize::MAX).is_err());
         let n = c.len();
         c[n / 2] ^= 0x55;
-        assert!(decompress(&c, 0).is_err());
+        assert!(decompress(&c, usize::MAX).is_err());
     }
 }
