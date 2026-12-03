@@ -2,7 +2,9 @@
 //! ridimensionamento bilineare/Lanczos3), toni e colore (esposizione, contrasto,
 //! luci/ombre, saturazione/vividezza, bilanciamento del bianco, curve, livelli),
 //! nitidezza, sfocature, vignettatura, istogramma, miglioramento automatico,
-//! bianco e nero e preset pellicola. Lavora su pixel 0xAARRGGBB non premoltiplicati.
+//! bianco e nero e preset pellicola; per lo sviluppo (Lumen) bianchi/neri, chiarezza,
+//! miscelatore HSL, viraggio diviso, riduzione del rumore e grana. Lavora su pixel
+//! 0xAARRGGBB non premoltiplicati.
 use crate::Image;
 use alloc::{vec, vec::Vec};
 use core::f32::consts::{FRAC_PI_2, LN_2, LOG2_E, PI, SQRT_2, TAU};
@@ -766,6 +768,174 @@ pub fn preset(img: &mut Image, p: Preset) {
     }
 }
 
+// ---------------------------------------------------------------- sviluppo (Lumen)
+
+/// LUT di bianchi e neri (-1..1): sposta gli estremi della scala tonale. Bianchi > 0
+/// porta le luci a bruciare, < 0 le spegne; neri < 0 chiude le ombre, > 0 le solleva.
+pub fn whites_blacks(whites: f32, blacks: f32) -> [u8; 256] {
+    core::array::from_fn(|i| {
+        let x = i as f32 / 255.0;
+        let y = x + whites * 0.3 * x * x * x + blacks * 0.3 * (1.0 - x) * (1.0 - x) * (1.0 - x);
+        (y.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+    })
+}
+
+/// Composizione di LUT: prima `a`, poi `b`.
+pub fn compose(a: &[u8; 256], b: &[u8; 256]) -> [u8; 256] {
+    core::array::from_fn(|i| b[a[i] as usize])
+}
+
+/// Chiarezza: contrasto locale sui mezzitoni (`amount` -1..1), dettaglio rispetto a
+/// una sfocatura ampia (`radius` in pixel).
+pub fn clarity(img: &mut Image, amount: f32, radius: f32) {
+    if amount == 0.0 || img.px.is_empty() {
+        return;
+    }
+    let mut blur = img.clone();
+    gaussian_blur(&mut blur, radius.max(1.0));
+    for (p, &b) in img.px.iter_mut().zip(&blur.px) {
+        let c = rgb(*p);
+        let l = luma(c);
+        let l2 = (l + amount * 1.6 * (l - luma(rgb(b))) * 4.0 * l * (1.0 - l)).clamp(0.0, 1.0);
+        *p = pack(*p, if l > 1e-3 { c.map(|v| v * l2 / l) } else { [l2; 3] });
+    }
+}
+
+/// Centri (gradi) delle otto tinte del miscelatore: rossi, arancioni, gialli, verdi,
+/// acqua, blu, viola, magenta.
+pub const HUES: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 270.0, 300.0];
+
+/// Colore da tinta (gradi), saturazione e valore (0..1), opaco.
+pub fn hsv(h: f32, s: f32, v: f32) -> u32 {
+    pack(0xFF00_0000, hsv_rgb(h, s, v))
+}
+
+fn hsv_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+    let h = (h - 360.0 * m::floor(h / 360.0)) / 60.0;
+    let f = h - m::floor(h);
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    match h as u32 {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
+}
+
+fn rgb_hsv(c: [f32; 3]) -> (f32, f32, f32) {
+    let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    let d = mx - mn;
+    if d < 1e-5 {
+        return (0.0, 0.0, mx);
+    }
+    let h = if mx == c[0] { (c[1] - c[2]) / d } else if mx == c[1] { 2.0 + (c[2] - c[0]) / d } else { 4.0 + (c[0] - c[1]) / d };
+    ((h * 60.0 + 360.0) % 360.0, d / mx, mx)
+}
+
+/// Miscelatore HSL: per ciascuna delle otto tinte `[tinta, saturazione, luminanza]`
+/// in -1..1 (la tinta sposta fino a ±30°). Fra due centri i pesi si interpolano.
+pub fn hsl(img: &mut Image, adj: &[[f32; 3]; 8]) {
+    if adj.iter().all(|a| *a == [0.0; 3]) {
+        return;
+    }
+    // tabella per grado: niente ricerca dei vicini per ogni pixel
+    let lut: Vec<[f32; 3]> = (0..360)
+        .map(|d| {
+            let d = d as f32;
+            let i = (0..8).rev().find(|&i| HUES[i] <= d).unwrap_or(0);
+            let (a, b) = (HUES[i], if i == 7 { 360.0 } else { HUES[i + 1] });
+            let t = (d - a) / (b - a);
+            let (x, y) = (adj[i], adj[(i + 1) % 8]);
+            [0, 1, 2].map(|k| x[k] + (y[k] - x[k]) * t)
+        })
+        .collect();
+    map(img, |c| {
+        let (h, s, v) = rgb_hsv(c);
+        if s < 1e-3 {
+            return c;
+        }
+        let a = lut[(h as usize).min(359)];
+        let l0 = luma(c);
+        let o = hsv_rgb(h + a[0] * 30.0, (s * (1.0 + a[1])).clamp(0.0, 1.0), v);
+        // luminanza: proporzionale alla saturazione (i grigi non si muovono)
+        let l1 = (l0 * (1.0 + a[2] * 0.6 * s)).clamp(0.0, 1.0);
+        let l = luma(o);
+        if l > 1e-3 { o.map(|x| x * l1 / l) } else { o }
+    });
+}
+
+/// Viraggio diviso: tinta (gradi) e intensità (0..1) per luci e ombre; `balance`
+/// (-1..1) sposta il confine verso le ombre o verso le luci.
+pub fn split_tone(img: &mut Image, hi: (f32, f32), sh: (f32, f32), balance: f32) {
+    if hi.1 <= 0.0 && sh.1 <= 0.0 {
+        return;
+    }
+    let tint = |(h, s): (f32, f32)| {
+        let c = hsv_rgb(h, 1.0, 1.0);
+        let l = luma(c);
+        c.map(|v| (v - l) * s * 0.35)
+    };
+    let (th, ts) = (tint(hi), tint(sh));
+    let mid = 0.5 - balance * 0.35;
+    map(img, |c| {
+        let w = smoothstep(mid - 0.35, mid + 0.35, luma(c));
+        [0, 1, 2].map(|k| c[k] + th[k] * w + ts[k] * (1.0 - w))
+    });
+}
+
+/// Riduzione del rumore (`amount` 0..1): filtro sigma, cioè media con i vicini solo
+/// dove la differenza è piccola; i bordi netti restano.
+pub fn denoise(img: &mut Image, amount: f32, radius: f32) {
+    if amount <= 0.0 {
+        return;
+    }
+    let mut blur = img.clone();
+    gaussian_blur(&mut blur, radius.max(0.5));
+    let t = 6.0 + 40.0 * amount;
+    let k = (amount * 1.5).min(1.0);
+    for (p, &b) in img.px.iter_mut().zip(&blur.px) {
+        let q = *p;
+        let mut o = q & 0xFF00_0000;
+        for s in [16, 8, 0] {
+            let (v, bv) = (((q >> s) & 255) as f32, ((b >> s) & 255) as f32);
+            let w = 1.0 - smoothstep(t * 0.5, t, (v - bv).abs());
+            o |= (((v + (bv - v) * w * k).clamp(0.0, 255.0) + 0.5) as u32) << s;
+        }
+        *p = o;
+    }
+}
+
+/// Grana da pellicola: rumore di luminanza a celle di `size` pixel, interpolato,
+/// più forte nei mezzitoni. Deterministica (`seed`).
+pub fn grain(img: &mut Image, amount: f32, size: f32, seed: u32) {
+    if amount <= 0.0 {
+        return;
+    }
+    let size = size.max(1.0);
+    let noise = |x: i32, y: i32| {
+        let mut h = (x as u32).wrapping_mul(0x8DA6_B343) ^ (y as u32).wrapping_mul(0xD816_3841) ^ seed.wrapping_mul(0xCB1A_B31F);
+        h ^= h >> 13;
+        h = h.wrapping_mul(0x5BD1_E995);
+        h ^= h >> 15;
+        (h & 0xFFFF) as f32 / 32768.0 - 1.0
+    };
+    let w = img.w.max(1) as usize;
+    for (i, p) in img.px.iter_mut().enumerate() {
+        let (fx, fy) = ((i % w) as f32 / size, (i / w) as f32 / size);
+        let (x0, y0) = (fx as i32, fy as i32);
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let a = noise(x0, y0) + (noise(x0 + 1, y0) - noise(x0, y0)) * tx;
+        let b = noise(x0, y0 + 1) + (noise(x0 + 1, y0 + 1) - noise(x0, y0 + 1)) * tx;
+        let n = a + (b - a) * ty;
+        let c = rgb(*p);
+        let l = luma(c);
+        let d = n * amount * 0.22 * (0.35 + 2.6 * l * (1.0 - l));
+        *p = pack(*p, c.map(|v| v + d));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -976,5 +1146,39 @@ mod tests {
         auto_enhance(&mut dull);
         let h = histogram(&dull);
         assert!(Histogram::percentile(&h.luma, 0.01) < 30 && Histogram::percentile(&h.luma, 0.99) > 200);
+    }
+    #[test]
+    fn develop_ops() {
+        let img = pattern(32, 24, false);
+        let wb = whites_blacks(0.5, -0.5);
+        assert!(wb[255] == 255 && wb[0] == 0 && wb[200] > 200 && wb[30] < 30);
+        assert_eq!(compose(&curve(&[(0, 0), (255, 255)]), &wb), wb);
+        let mut a = img.clone();
+        clarity(&mut a, 0.0, 4.0);
+        assert_eq!(a, img);
+        clarity(&mut a, 0.8, 4.0);
+        assert_ne!(a, img);
+        // rosso più saturo e verso l'arancio; il grigio non si muove
+        let mut r = Image::new(2, 1);
+        r.px = vec![0xFFC0_4040, 0xFF80_8080];
+        let mut adj = [[0.0; 3]; 8];
+        adj[0] = [0.5, 0.5, 0.0];
+        hsl(&mut r, &adj);
+        assert_eq!(r.px[1], 0xFF80_8080);
+        assert!((r.px[0] >> 8) & 255 > (r.px[0] & 255) + 0x20 && r.px[0] & 255 < 0x40, "{:08X}", r.px[0]);
+        assert_eq!(hsv(120.0, 1.0, 1.0), 0xFF00_FF00);
+        let mut g = Image::new(4, 1);
+        g.px = vec![0xFF20_2020, 0xFF80_8080, 0xFFE0_E0E0, 0xFF80_8080];
+        split_tone(&mut g, (40.0, 1.0), (220.0, 1.0), 0.0);
+        assert!(g.px[0] & 255 > (g.px[0] >> 16) & 255, "ombre fredde");
+        assert!(g.px[2] & 255 < (g.px[2] >> 16) & 255, "luci calde");
+        let mut n = img.clone();
+        grain(&mut n, 0.5, 2.0, 7);
+        assert_ne!(n, img);
+        let mut m2 = img.clone();
+        grain(&mut m2, 0.5, 2.0, 7);
+        assert_eq!(n, m2, "deterministica");
+        denoise(&mut n, 0.8, 1.0);
+        assert_eq!((n.w, n.h), (32, 24));
     }
 }
