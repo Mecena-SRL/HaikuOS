@@ -37,6 +37,17 @@ fn main() {
         d.tick(1000);
         d
     };
+    if want("documenti") {
+        let mut d = new(10);
+        let docs = d.fs.docs;
+        let body = haiku_desk::apps::documents::encode(
+            &["Relazione di prova".into(), "Testo normale di prova, con più parole per vedere come va a capo.".into(), "Riga centrata".into(), "Riga in grassetto".into(), "Sezione".into()],
+            &[haiku_office::rich::Fmt::new(1, 0, false, false), haiku_office::rich::Fmt::new(0, 0, false, false), haiku_office::rich::Fmt::new(0, 1, false, false), haiku_office::rich::Fmt::new(0, 0, true, false), haiku_office::rich::Fmt::new(2, 0, false, false)],
+        );
+        let f = d.fs.add(docs, "Relazione.hdoc", haiku_desk::fs::Kind::Rich(body), 200, 0);
+        d.open(AppKind::Documents, Some(f));
+        shot(&mut d, &dir, "desk_documenti");
+    }
     if want("browser") {
         let mut d = new(10);
         d.open(AppKind::Browser, None);
