@@ -8,13 +8,14 @@
 use haiku_mk::{ordered, plan, Arch, Kind, Manifest, Status, Target};
 
 use crate::console::{put_dec, puts};
-use crate::{ahci, ata, blkdev, fb, input, mem, nvme, pci, timer, vgpu};
+use crate::{ahci, ata, blkdev, fb, input, mem, nvgpu, nvme, pci, timer, vgpu};
 
 const X86: &[Arch] = &[Arch::X86_64];
 
 /// Driver del kernel, in ordine di dichiarazione (non di attivazione: quello lo decide `plan`).
-pub const MANIFESTS: [Manifest; 8] = [
+pub const MANIFESTS: [Manifest; 9] = [
     vgpu::MANIFEST,
+    nvgpu::MANIFEST,
     Manifest { name: "gpu-vbe", kind: Kind::Gpu, archs: X86, required: false, bytes: 4096, queue_depth: 0, deps: &[Kind::Memory] },
     Manifest { name: "storage-ahci", kind: Kind::Storage, archs: X86, required: false, bytes: 8192, queue_depth: 32, deps: &[Kind::Memory] },
     Manifest { name: "storage-nvme", kind: Kind::Storage, archs: X86, required: false, bytes: 16384, queue_depth: 32, deps: &[Kind::Memory] },
@@ -73,6 +74,8 @@ fn activate(name: &str, b: &mut Boot) -> bool {
         }
         // Si attiva prima di gpu-vbe (ordine di dichiarazione); lo schermo si lega dopo, in `boot`.
         "gpu-virtio" => vgpu::init(),
+        // Solo prova in lettura: lo schermo resta a GOP/VBE.
+        "gpu-nvidia" => nvgpu::init(),
         "storage-ata" => {
             let mut mbr = [0u8; 512];
             b.disk = ata::read_sector(0, &mut mbr) && mbr[510] == 0x55 && mbr[511] == 0xAA;
