@@ -1,1 +1,183 @@
-//! TODO
+//! Codec audio: riconoscimento, decodifica in `Pcm` i16 e codifica.
+//! WAV, AIFF/AIFC e FLAC in lettura e scrittura; MP3 e Ogg solo riconosciuti.
+pub mod aiff;
+pub mod flac;
+pub mod wav;
+
+use crate::{Error, Pcm, Result};
+use alloc::vec::Vec;
+
+/// Formati audio noti.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Wav,
+    Aiff,
+    Flac,
+    Mp3,
+    /// Ogg (Vorbis, Opus o FLAC dentro).
+    Ogg,
+}
+
+/// Caratteristiche lette dall'intestazione, senza decodificare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Meta {
+    pub rate: u32,
+    pub channels: u16,
+    /// Bit per campione nel file.
+    pub bits: u16,
+    /// Fotogrammi totali (0 se ignoti).
+    pub frames: u64,
+}
+
+impl Meta {
+    /// Durata in millisecondi (0 se ignota).
+    pub fn ms(&self) -> u64 {
+        if self.rate == 0 { 0 } else { self.frames * 1000 / self.rate as u64 }
+    }
+}
+
+/// Riconosce il formato dai primi byte.
+pub fn sniff(b: &[u8]) -> Option<Format> {
+    Some(match b {
+        [b'R', b'I', b'F', b'F' | b'6', _, _, _, _, b'W', b'A', b'V', b'E', ..] => Format::Wav,
+        [b'F', b'O', b'R', b'M', _, _, _, _, b'A', b'I', b'F', b'F' | b'C', ..] => Format::Aiff,
+        [b'f', b'L', b'a', b'C', ..] => Format::Flac,
+        [b'O', b'g', b'g', b'S', ..] => Format::Ogg,
+        [b'I', b'D', b'3', ..] => Format::Mp3,
+        [0xFF, x, ..] if x & 0xE0 == 0xE0 && x & 0x06 != 0 => Format::Mp3,
+        _ => return None,
+    })
+}
+
+/// Decodifica tutto il file in PCM i16.
+pub fn decode(b: &[u8]) -> Result<Pcm> {
+    match sniff(b).ok_or(Error::Format)? {
+        Format::Wav => wav::decode(b),
+        Format::Aiff => aiff::decode(b),
+        Format::Flac => flac::decode(b),
+        Format::Mp3 | Format::Ogg => Err(Error::Unsupported),
+    }
+}
+
+/// Legge solo l'intestazione.
+pub fn meta(b: &[u8]) -> Result<Meta> {
+    match sniff(b).ok_or(Error::Format)? {
+        Format::Wav => wav::meta(b),
+        Format::Aiff => aiff::meta(b),
+        Format::Flac => flac::meta(b),
+        Format::Mp3 | Format::Ogg => Err(Error::Unsupported),
+    }
+}
+
+/// Codifica a 16 bit.
+pub fn encode(p: &Pcm, f: Format) -> Result<Vec<u8>> {
+    if p.channels == 0 || p.rate == 0 || !p.data.len().is_multiple_of(p.channels as usize) {
+        return Err(Error::Corrupt);
+    }
+    match f {
+        Format::Wav => Ok(wav::encode(p)),
+        Format::Aiff => Ok(aiff::encode(p)),
+        Format::Flac => flac::encode(p),
+        Format::Mp3 | Format::Ogg => Err(Error::Unsupported),
+    }
+}
+
+/// Campioni interi di `bits` bit (allineati a sinistra in byte interi) → i16.
+/// `le`: little endian; `unsigned8`: gli 8 bit sono senza segno (WAV).
+pub(crate) fn to_i16(d: &[u8], bits: u16, le: bool, unsigned8: bool) -> Result<Vec<i16>> {
+    let n = bits.div_ceil(8) as usize;
+    match n {
+        1 => Ok(d.iter().map(|&x| if unsigned8 { (x as i16 - 128) << 8 } else { (x as i8 as i16) << 8 }).collect()),
+        2..=4 => Ok(d
+            .chunks_exact(n)
+            .map(|s| if le { i16::from_le_bytes([s[n - 2], s[n - 1]]) } else { i16::from_be_bytes([s[0], s[1]]) })
+            .collect()),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn tone(rate: u32, channels: u16, frames: usize) -> Pcm {
+    // Due sinusoidi approssimate (parabole) e un po' di rumore deterministico.
+    let mut s = 1u32;
+    let mut data = Vec::new();
+    for i in 0..frames {
+        for c in 0..channels as usize {
+            let t = ((i * (3 + c) * 7) % 400) as i32 - 200;
+            s = s.wrapping_mul(1103515245).wrapping_add(12345);
+            data.push(((200 * 200 - t * t) / 2 - 10000 + (s >> 22) as i32 - 512) as i16);
+        }
+    }
+    Pcm { rate, channels, data }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_all() {
+        for ch in [1u16, 2, 3] {
+            let p = tone(44100, ch, 10001);
+            for f in [Format::Wav, Format::Aiff, Format::Flac] {
+                let b = encode(&p, f).unwrap();
+                assert_eq!(sniff(&b), Some(f));
+                assert_eq!(decode(&b).unwrap(), p, "{f:?} {ch}");
+                let m = meta(&b).unwrap();
+                assert_eq!((m.rate, m.channels, m.frames), (44100, ch, 10001));
+            }
+        }
+    }
+
+    #[test]
+    fn flac_compresses() {
+        let p = tone(48000, 2, 48000);
+        let b = encode(&p, Format::Flac).unwrap();
+        assert!(b.len() < p.data.len() * 2 * 85 / 100, "{}", b.len());
+    }
+
+    #[test]
+    fn bad_input() {
+        let p = tone(22050, 2, 3000);
+        for f in [Format::Wav, Format::Aiff, Format::Flac] {
+            let b = encode(&p, f).unwrap();
+            let mut s = 7u32;
+            for k in 0..2000 {
+                let mut x = b.clone();
+                if k % 3 == 0 {
+                    x.truncate(k * 7 % b.len());
+                } else {
+                    for _ in 0..4 {
+                        s = s.wrapping_mul(1103515245).wrapping_add(12345);
+                        let i = (s >> 8) as usize % x.len();
+                        x[i] ^= (s >> 3) as u8;
+                    }
+                }
+                let _ = decode(&x);
+                let _ = meta(&x);
+            }
+        }
+    }
+
+    /// File prodotti da ffmpeg, confrontati con la sua decodifica in s16.
+    #[test]
+    fn ffmpeg_fixtures() {
+        let raw = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tone.s16"));
+        let want: Vec<i16> = raw.chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let files: [&[u8]; 6] = [
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tone16.wav")),
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tone24.wav")),
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tonef32.wav")),
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tone.aiff")),
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tone16.flac")),
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tone24.flac")),
+        ];
+        for (k, f) in files.iter().enumerate() {
+            let p = decode(f).unwrap();
+            assert_eq!((p.rate, p.channels), (44100, 2), "file {k}");
+            assert_eq!(p.data.len(), want.len(), "file {k}");
+            let bad = p.data.iter().zip(&want).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 1).count();
+            assert_eq!(bad, 0, "file {k}");
+        }
+    }
+}

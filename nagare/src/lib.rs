@@ -9,6 +9,7 @@ pub mod image;
 pub mod audio;
 pub mod container;
 pub mod video;
+pub mod probe;
 
 use alloc::vec::Vec;
 
