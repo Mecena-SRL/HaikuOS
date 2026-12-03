@@ -30,3 +30,7 @@ Requisiti: Rust con target `x86_64-unknown-none` e `aarch64-unknown-none`, `nasm
 
 - La password non viene mai salvata in chiaro: solo PBKDF2-HMAC-SHA256 (600.000 iterazioni) con sale da RDRAND.
 - Tutto ciò che non è provato su hardware vero è **da verificare** (vedi [docs/hardware-compatibility.md](docs/hardware-compatibility.md)).
+
+## Licenza
+
+A scelta tra [MIT](LICENSE-MIT) e [Apache 2.0](LICENSE-APACHE). Firmware di terze parti (es. NVIDIA) restano con la loro licenza, non modificati, con la licenza accanto.

@@ -72,7 +72,7 @@ Molti sono collegamenti (`Link:` in `WHENCE`) a `gp102/` o `gm200/`: vanno presi
 | `gr/fecs_data.bin`, `gr/fecs_sig.bin`, `gr/gpccs_data.bin`, `gr/gpccs_sig.bin` | `gp106/gr/` (propri) |
 | `nvdec/scrubber.bin` | `gp102/nvdec/` |
 
-Licenza: `LICENCE.nvidia` ("Redistributable"). Ridistribuzione permessa **solo** per sistemi con licenza open source approvata OSI, file non modificati e copia della licenza allegata; vietati reverse engineering e traduzione. Il repository oggi non ha un file di licenza: prima di includere i blob serve una licenza OSI (**da decidere**). Senza, Ivan può copiarli da sé sulla sua macchina (uso personale, punto 2.1.1).
+Licenza: `LICENCE.nvidia` ("Redistributable"). Ridistribuzione permessa **solo** per sistemi con licenza open source approvata OSI, file non modificati e copia della licenza allegata; vietati reverse engineering e traduzione. HaikuOS è MIT o Apache 2.0 (scelta di Ivan, 03/12/2026): i blob si possono includere, non modificati, con `LICENCE.nvidia` accanto.
 
 ## (d) Verso la lingua GPU (`hgpu/`)
 
