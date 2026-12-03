@@ -74,7 +74,7 @@ fn activate(name: &str, b: &mut Boot) -> bool {
         }
         // Si attiva prima di gpu-vbe (ordine di dichiarazione); lo schermo si lega dopo, in `boot`.
         "gpu-virtio" => vgpu::init(),
-        // Solo prova in lettura: lo schermo resta a GOP/VBE.
+        // Prova in lettura, poi (solo Pascal) motore di copia per il flush; lo schermo resta GOP/VBE.
         "gpu-nvidia" => nvgpu::init(),
         "storage-ata" => {
             let mut mbr = [0u8; 512];
