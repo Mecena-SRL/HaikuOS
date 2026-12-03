@@ -3,9 +3,9 @@
 #![no_std]
 #![no_main]
 
+mod font8;
 #[allow(dead_code)]
 #[path = "../../office/src/text.rs"]
-mod font8;
 mod office_text;
 mod alloc;
 mod apps;
