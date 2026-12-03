@@ -148,7 +148,7 @@ mod tests {
     use crate::audio::synth::{sampler, Instrument};
 
     fn dir() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sfz")
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sfz")
     }
 
     #[test]

@@ -67,10 +67,10 @@ def wav(path, data):
 
 
 def sfz():
-    os.makedirs(os.path.join(D, "sfz"), exist_ok=True)
-    wav(os.path.join(D, "sfz", "low.wav"), tone(220.0, 2205))
-    wav(os.path.join(D, "sfz", "high.wav"), tone(440.0, 2205, 6000))
-    open(os.path.join(D, "sfz", "tiny.sfz"), "w").write("""// SFZ minuscolo: strati di intensità e giro
+    os.makedirs(os.path.join(D, "..", "sfz"), exist_ok=True)
+    wav(os.path.join(D, "..", "sfz", "low.wav"), tone(220.0, 2205))
+    wav(os.path.join(D, "..", "sfz", "high.wav"), tone(440.0, 2205, 6000))
+    open(os.path.join(D, "..", "sfz", "tiny.sfz"), "w").write("""// SFZ minuscolo: strati di intensità e giro
 <control> default_path=./
 <global> ampeg_release=0.3 loop_mode=no_loop
 <group> lokey=c2 hikey=b3 pitch_keycenter=a3
