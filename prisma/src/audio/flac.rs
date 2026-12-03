@@ -146,7 +146,13 @@ fn frame(r: &mut Bits, m: &Meta, out: &mut Vec<i16>) -> Result<()> {
     if r.get(8)? as u8 != crc8(&r.b[start..r.pos / 8 - 1]) {
         return Err(Error::Corrupt);
     }
-    let nch = if ca < 8 { ca as usize + 1 } else if ca < 11 { 2 } else { return Err(Error::Corrupt) };
+    let nch = if ca < 8 {
+        ca as usize + 1
+    } else if ca < 11 {
+        2
+    } else {
+        return Err(Error::Corrupt);
+    };
     if nch != m.channels as usize {
         return Err(Error::Corrupt);
     }

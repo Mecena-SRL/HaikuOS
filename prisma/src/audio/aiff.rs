@@ -32,7 +32,9 @@ fn parse(b: &[u8]) -> Result<(Meta, bool, &[u8])> {
                 };
                 comm = Some((m, le));
             }
-            b"SSND" if c.len() >= 8 => ssnd = Some(&c[(8 + u32::from_be_bytes([c[0], c[1], c[2], c[3]]) as usize).min(c.len())..]),
+            b"SSND" if c.len() >= 8 => {
+                ssnd = Some(&c[(8 + u32::from_be_bytes([c[0], c[1], c[2], c[3]]) as usize).min(c.len())..])
+            }
             _ => {}
         }
         i += 8 + len + (len & 1);

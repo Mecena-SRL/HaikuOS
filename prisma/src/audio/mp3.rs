@@ -296,7 +296,7 @@ impl State {
 }
 
 /// f32 in [-1, 1] → i16 arrotondato e saturato.
-fn pcm16(x: f32) -> i16 {
+pub(crate) fn pcm16(x: f32) -> i16 {
     let v = x * 32768.0;
     (if v >= 0.0 { v + 0.5 } else { v - 0.5 }).clamp(-32768.0, 32767.0) as i16
 }
@@ -1058,7 +1058,7 @@ fn text(enc: u8, d: &[u8]) -> (String, usize) {
 }
 
 /// Cifre iniziali come numero (0 se non ce ne sono).
-fn num(s: &str) -> u32 {
+pub(crate) fn num(s: &str) -> u32 {
     s.trim()
         .bytes()
         .take_while(u8::is_ascii_digit)
@@ -1343,13 +1343,12 @@ pub(crate) mod tests {
     use super::*;
     use crate::audio::flac;
 
-    /// Decodifica con `audio::decode` e confronta con il riferimento di ffmpeg (FLAC a 12 bit
-    /// significativi): stessa lunghezza e rapporto segnale/rumore oltre `min_db`.
-    pub(crate) fn check(name: &str, file: &[u8], reference: &[u8], min_db: f64) {
+    /// Confronto con il riferimento di ffmpeg (FLAC a 12 bit significativi): rapporto
+    /// segnale/rumore oltre `min_db` sulla parte comune; `same_len`: anche la stessa lunghezza.
+    pub(crate) fn check(name: &str, got: &Pcm, reference: &[u8], min_db: f64, same_len: bool) {
         let want = flac::decode(reference).unwrap();
-        let got = crate::audio::decode(file).unwrap();
         assert_eq!((got.rate, got.channels), (want.rate, want.channels), "{name}");
-        assert_eq!(got.data.len(), want.data.len(), "{name}");
+        assert!(!same_len || got.data.len() == want.data.len(), "{name}");
         let (mut s, mut n) = (0f64, 0f64);
         for (&a, &b) in got.data.iter().zip(&want.data) {
             s += b as f64 * b as f64;
@@ -1387,7 +1386,7 @@ pub(crate) mod tests {
     #[test]
     fn ffmpeg_fixtures() {
         for (n, f, r) in FILES {
-            check(n, f, r, 40.0);
+            check(n, &crate::audio::decode(f).unwrap(), r, 40.0, true);
             // a fotogrammi come in un colpo solo; la durata senza decodificare torna
             let mut d = Mp3Decoder::new(f).unwrap();
             let mut all = Vec::new();
