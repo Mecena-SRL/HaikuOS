@@ -12,7 +12,7 @@ pub mod sound;
 pub mod tools;
 
 pub use gen::{drummers, loops, Drummer, Loop, Template, TEMPLATES};
-pub use sound::{render_song, Engine, Knob, Patch, Voice, CATS, PATCHES};
+pub use sound::{render_at, render_song, Engine, Knob, Patch, Voice, CATS, PATCHES};
 pub use tools::tools;
 
 use alloc::{format, string::String, vec, vec::Vec};

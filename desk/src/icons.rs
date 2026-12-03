@@ -161,6 +161,19 @@ pub enum Sym {
     Amp,
     Strings,
     Synth,
+    // Moviola
+    /// Tachimetro (velocità).
+    Gauge,
+    /// Tre cerchi sovrapposti (filtri).
+    Circles,
+    /// «T» dei titoli.
+    TextT,
+    /// Farfallino delle transizioni.
+    Bowtie,
+    /// Mano ferma (stabilizzazione).
+    Steady,
+    /// Ciak (progetti).
+    Clapper,
 }
 
 pub struct Icons {
@@ -1153,6 +1166,68 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 l(&mut p, 48, 78, 62, 50);
                 l(&mut p, 62, 50, 62, 24);
                 l(&mut p, 62, 24, 92, 24);
+            }
+            Sym::Gauge => {
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, 0, n, k(66)));
+                ring(&mut p, 50, 60, 40);
+                p.restore(old);
+                l(&mut p, 10, 66, 22, 66);
+                l(&mut p, 78, 66, 90, 66);
+                l(&mut p, 50, 60, 70, 34);
+                circ(&mut p, r, 50, 60, 7, c);
+            }
+            Sym::Circles => {
+                ring(&mut p, 50, 34, 22);
+                ring(&mut p, 34, 62, 22);
+                ring(&mut p, 66, 62, 22);
+            }
+            Sym::TextT => {
+                l(&mut p, 18, 18, 82, 18);
+                l(&mut p, 50, 18, 50, 84);
+                l(&mut p, 38, 84, 62, 84);
+                l(&mut p, 18, 18, 18, 28);
+                l(&mut p, 82, 18, 82, 28);
+            }
+            Sym::Bowtie => {
+                shape(
+                    &mut p,
+                    r,
+                    &[
+                        Seg::M(10.0, 22.0),
+                        Seg::L(50.0, 50.0),
+                        Seg::L(10.0, 78.0),
+                        Seg::Z,
+                    ],
+                    c,
+                );
+                l(&mut p, 90, 22, 50, 50);
+                l(&mut p, 50, 50, 90, 78);
+                l(&mut p, 90, 22, 90, 78);
+            }
+            Sym::Steady => {
+                rbox(&mut p, 22, 22, 56, 56, 10);
+                l(&mut p, 8, 36, 8, 64);
+                l(&mut p, 92, 36, 92, 64);
+                l(&mut p, 36, 8, 64, 8);
+                l(&mut p, 36, 92, 64, 92);
+                circ(&mut p, r, 50, 50, 8, c);
+            }
+            Sym::Clapper => {
+                rbox(&mut p, 10, 40, 80, 48, 8);
+                shape(
+                    &mut p,
+                    r,
+                    &[
+                        Seg::M(8.0, 30.0),
+                        Seg::L(86.0, 12.0),
+                        Seg::L(89.0, 24.0),
+                        Seg::L(11.0, 42.0),
+                        Seg::Z,
+                    ],
+                    c,
+                );
+                l(&mut p, 10, 40, 90, 40);
             }
         }
     }

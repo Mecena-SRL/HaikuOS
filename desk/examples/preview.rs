@@ -383,10 +383,109 @@ fn main() {
         d.open(AppKind::Terminal, None);
         shot(&mut d, &dir, "desk_dock_sinistra");
     }
+    if want("moviola") || only.as_deref().is_some_and(|o| o.starts_with("moviola-")) {
+        moviola(w, h, &dir, &want);
+    }
     if want("night") {
         let mut d = new(22);
         d.open(AppKind::Terminal, None);
         d.right(d.w / 2 + 200, d.h / 2 + 100);
         shot(&mut d, &dir, "desk_notte");
+    }
+}
+
+/// Moviola: progetti, montaggio, trailer, titoli, regolazioni, esportazione.
+fn moviola(w: i32, h: i32, dir: &str, want: &dyn Fn(&str) -> bool) {
+    use haiku_desk::apps::moviola::{Moviola, Sel, Sheet, Tab, Tool, TrailerTab, View};
+    use suite::moviola::trailer;
+    let scale = if w >= 2560 { 512 } else { 256 };
+    let open = |file: &str| {
+        let mut d = Desk::new(w, h, scale);
+        d.set_time(Time { year: 2026, month: 12, day: 1, hour: 10, min: 30, sec: 0 });
+        d.tick(1000);
+        let f = d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == file);
+        let id = d.open(AppKind::Moviola, f);
+        d.zoom(id);
+        (d, id)
+    };
+    fn mv(d: &mut Desk, id: u32) -> &mut Moviola {
+        let a = d.app_of(id).unwrap();
+        unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut Moviola) }
+    }
+    // Arricchisce Vacanze: foto con Ken Burns, titolo, PiP, effetti sonori, musica.
+    let rich = |d: &mut Desk, id: u32| {
+        let photo = d.fs.node(d.fs.all_of(d.fs.pictures, |k| matches!(k, haiku_desk::fs::Kind::Image { .. }))[2]).name.clone();
+        let m = mv(d, id);
+        let p = &mut m.doc;
+        let i = p.push(suite::moviola::Clip::new(&photo, 0, 6000));
+        p.clips[i].set("kb", "0,0,1000,1000,150,120,700,700").unwrap();
+        p.clips[1].set("tr", "dissolve").unwrap();
+        p.clips[2].set("tr", "slide").unwrap();
+        p.clips[i].set("tr", "cube").unwrap();
+        p.clips[2].set("filter", "vivid").unwrap();
+        p.title(1500, 4000, 0, "Vacanze d'estate", "Liguria 2026");
+        p.title(24000, 3500, 5, "Tramonto", "");
+        p.connect(31000, "gen:bokeh", 0, 4000, 1);
+        p.sound(13500, "sfx:whoosh", 0, 900, 0);
+        p.sound(26000, "sfx:ding", 0, 1200, 0);
+        p.set("music", "music:sereno").unwrap();
+        m.head = 2600;
+        m.sel = Sel::Clip(1);
+    };
+    if want("moviola-progetti") || want("moviola") {
+        let (mut d, id) = open("");
+        mv(&mut d, id).view = View::Projects;
+        shot(&mut d, dir, "moviola_progetti");
+        mv(&mut d, id).sheet = Sheet::New;
+        shot(&mut d, dir, "moviola_nuovo");
+        mv(&mut d, id).sheet = Sheet::Templates(4);
+        shot(&mut d, dir, "moviola_modelli");
+    }
+    if want("moviola-editor") || want("moviola") {
+        let (mut d, id) = open("Vacanze.moviola");
+        rich(&mut d, id);
+        shot(&mut d, dir, "moviola_montaggio");
+        mv(&mut d, id).browse = true;
+        shot(&mut d, dir, "moviola_browser");
+        mv(&mut d, id).browse = false;
+        let m = mv(&mut d, id);
+        m.tool = Tool::Color;
+        m.tab = Tab::Transitions;
+        shot(&mut d, dir, "moviola_colore");
+        let m = mv(&mut d, id);
+        m.tool = Tool::Filter;
+        m.tab = Tab::Audio;
+        shot(&mut d, dir, "moviola_filtri");
+        let m = mv(&mut d, id);
+        m.tool = Tool::Info;
+        m.tab = Tab::Titles;
+        m.sel = Sel::Title(0);
+        shot(&mut d, dir, "moviola_titoli");
+        let m = mv(&mut d, id);
+        m.tool = Tool::Info;
+        m.sel = Sel::Over(0);
+        m.head = 32000;
+        m.tab = Tab::Backgrounds;
+        shot(&mut d, dir, "moviola_collegati");
+        let m = mv(&mut d, id);
+        m.sel = Sel::Clip(2);
+        m.tool = Tool::Speed;
+        shot(&mut d, dir, "moviola_velocita");
+        mv(&mut d, id).sheet = Sheet::Export(1, false, true, 1);
+        shot(&mut d, dir, "moviola_esporta");
+    }
+    if want("moviola-trailer") || want("moviola") {
+        let (mut d, id) = open("");
+        let m = mv(&mut d, id);
+        m.doc = trailer::build("Il grande viaggio", 0, vec!["Il grande viaggio".into(), "Studio Haiku".into(), "Estate 2027".into(), "Marta".into(), "Ivan".into()]);
+        m.view = View::Editor;
+        m.ttab = TrailerTab::Outline;
+        shot(&mut d, dir, "moviola_trailer_schema");
+        let m = mv(&mut d, id);
+        m.ttab = TrailerTab::Storyboard;
+        m.head = 5200;
+        shot(&mut d, dir, "moviola_trailer_storyboard");
+        mv(&mut d, id).ttab = TrailerTab::Shots;
+        shot(&mut d, dir, "moviola_trailer_inquadrature");
     }
 }

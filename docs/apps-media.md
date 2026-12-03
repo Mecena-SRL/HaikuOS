@@ -24,6 +24,33 @@
 | 8 | Lettore video | Riproduzione video | GPU/video, audio, storage | da definire | **No** | Logica linea temporale: `gba/src/apps/player_video.rs` (test host). Decoder da fare, solo ARM64/x86 |
 | 9 | Memo vocali | Registrazione e riproduzione | audio (ingresso e uscita), storage | PCM | **No** (microfono assente sul GBA: **da verificare**) | Da fare |
 
+## Moviola
+
+Montaggio video alla maniera di iMovie, sulla scrivania (`desk/src/apps/moviola.rs`) e per
+gli agenti (MCP). Il modello sta in `suite/src/moviola/` e lo usano tutti e due, così
+finestra, server MCP ed esportazione danno lo stesso fotogramma. Manuale:
+[manuali/moviola.md](manuali/moviola.md).
+
+| Parte | File | Cosa fa |
+|---|---|---|
+| Modello | `suite/src/moviola/mod.rs` | trama magnetica, elementi collegati a una clip (titoli, video, suoni), musica con abbassamento, annulla/ripeti, testo `.moviola 2` (legge anche il formato vecchio) |
+| Disegno | `render.rs` | `frame(p, t, w, h)` esatto al millisecondo: velocità, al contrario, fermo immagine, Ken Burns, colore e filtri (`prisma::image::ops`), 7 transizioni centrate sul taglio, 6 modi dei video collegati (anche chiave verde/blu), 10 stili di titolo; `audio(p)` è il mixer (dissolvenze, abbassamento, limitatore morbido) |
+| Generati | `gen.rs`, `font.rs` | clip e sfondi, 8 effetti sonori, 4 musiche, segnaposto delle inquadrature; carattere a tratti per i titoli (no_std, senza file) |
+| Trailer | `trailer.rs` | 6 modelli (cartelli animati, inquadrature, musica), schema a 5 campi |
+| Esportazione | `export.rs` | video HKV (`prisma::video::HkvEncoder`) in MKV o MP4, audio FLAC o PCM, a passi (barra d'avanzamento); test di andata e ritorno con `demux` |
+| MCP | `tools.rs` | 23 strumenti `moviola_*` |
+
+Scelte:
+
+- **Una sola fonte del fotogramma.** La finestra passa i suoi media con il tratto `Media`
+  (filmati finti della scrivania, foto di Kairos, brani di Diapason); il server MCP usa
+  `Library`, che legge i file veri con prisma.
+- **Elementi collegati per id di clip, non per tempo.** Se la trama si sposta, titoli e
+  suoni la seguono. Nel file si scrive l'indice della clip, che è leggibile.
+- **Annulla a istantanee di testo.** È corto e sicuro; un progetto pesa pochi KB.
+
+Da verificare: velocità d'esportazione a 720p e 1080p sul ferro.
+
 ## Prototipi (sull'host)
 
 1. **Scacchi** (`sim/src/chess.rs`): mosse pseudo-legali e legali, scacco, matto, stallo, promozione automatica a donna. Arrocco ed en passant **da fare** nel prototipo; l'app completa con tutte le regole è `games/chess` ([chess.md](chess.md)). Test perft: 400, 8902, 197 281 alla profondità 2, 3, 4 (`sim/tests/media.rs`).
