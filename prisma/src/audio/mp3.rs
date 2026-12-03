@@ -834,8 +834,9 @@ fn stereo(h: &Hdr, g: &Gr, sf: &[u8; 40], ill: &[u8; 40], xr: &mut [[f32; 576]; 
 
 /// Decodificatore a fotogrammi: `next_frame` dà i campioni i16 interlacciati del
 /// fotogramma successivo, già senza il ritardo e il riempimento dell'encoder.
-pub struct Mp3Decoder<'a> {
-    b: &'a [u8],
+/// `B` è chi tiene i byte: `&[u8]` in prestito o `Vec<u8>` per un flusso che vive da solo.
+pub struct Mp3Decoder<B: AsRef<[u8]>> {
+    b: B,
     pos: usize,
     /// Dove ci si aspetta il prossimo fotogramma (sincronia agganciata).
     next: usize,
@@ -846,15 +847,18 @@ pub struct Mp3Decoder<'a> {
     /// Campioni per canale da scartare all'inizio e ancora da emettere.
     skip: usize,
     left: u64,
+    /// Stato subito dopo `new`, da cui riparte `seek`: (pos, next, skip, left).
+    start: (usize, usize, usize, u64),
     st: Option<Box<State>>,
     out: Vec<i16>,
 }
 
-impl<'a> Mp3Decoder<'a> {
-    pub fn new(b: &'a [u8]) -> Result<Mp3Decoder<'a>> {
+impl<B: AsRef<[u8]>> Mp3Decoder<B> {
+    pub fn new(data: B) -> Result<Mp3Decoder<B>> {
+        let pos = id3v2_end(data.as_ref());
         let mut d = Mp3Decoder {
-            b,
-            pos: id3v2_end(b),
+            b: data,
+            pos,
             next: usize::MAX,
             rate: 0,
             channels: 0,
@@ -862,12 +866,13 @@ impl<'a> Mp3Decoder<'a> {
             free: 0,
             skip: 0,
             left: u64::MAX,
+            start: (0, 0, 0, 0),
             st: None,
             out: Vec::new(),
         };
         let (h, p, len) = d.frame().ok_or(Error::Format)?;
         (d.rate, d.channels) = (RATES[h.sr], h.nch() as u16);
-        match xing(&h, &b[p..p + len]) {
+        match xing(&h, &d.b.as_ref()[p..p + len]) {
             // il fotogramma Xing/Info non contiene audio
             Some((frames, Some((start, end)))) => {
                 d.skip = start + 529;
@@ -878,13 +883,27 @@ impl<'a> Mp3Decoder<'a> {
             Some(_) => {}
             None => (d.pos, d.next) = (p, p),
         }
+        d.start = (d.pos, d.next, d.skip, d.left);
         Ok(d)
+    }
+
+    /// Riparte dal campione `t` (per canale): i fotogrammi prima si saltano leggendo solo
+    /// le intestazioni; gli ultimi, che riempiono riserva di bit e sintesi, si decodificano
+    /// e si scartano.
+    pub fn seek(&mut self, mut t: u64) {
+        (self.pos, self.next, self.skip, self.left) = self.start;
+        self.st = None;
+        while t >= 3 * 1152 {
+            let Some((h, ..)) = self.frame() else { break };
+            t -= self.trim(h.spf()).1 as u64;
+        }
+        self.skip += t as usize;
     }
 
     /// Prossimo fotogramma valido (intestazione, inizio, lunghezza); la posizione avanza oltre.
     /// Fuori sincronia un'intestazione vale solo se ne segue un'altra dello stesso flusso.
     fn frame(&mut self) -> Option<(Hdr, usize, usize)> {
-        let b = self.b;
+        let b = self.b.as_ref();
         let mut p = self.pos;
         while p + 4 <= b.len() {
             if let Some(h) = Hdr::parse(&b[p..]).filter(|_| self.key == 0 || key(&b[p..]) == self.key) {
@@ -929,7 +948,7 @@ impl<'a> Mp3Decoder<'a> {
             let st = self.st.get_or_insert_with(State::new);
             let mut pcm = vec![0f32; spf * nch];
             let mut sb = [[[0f32; 32]; 36]; 2];
-            let f = &self.b[p..p + len];
+            let f = &self.b.as_ref()[p..p + len];
             if h.layer == 3 {
                 st.layer3(&h, f, &mut sb, &mut pcm);
             } else {

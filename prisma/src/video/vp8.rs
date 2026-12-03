@@ -717,13 +717,12 @@ impl Vp8Decoder {
             }
             let np = parts.len();
             let b = &mut parts[r % np];
-            for c in 0..self.mbw {
+            for (c, a) in above.iter_mut().enumerate() {
                 let i = (r + 1) * st + c + 1;
                 let mut m = self.mbs[i];
                 let mut co = [0i16; 400];
-                m.coded = !m.skip && self.tokens(b, &m, &mut co, &mut above[c], &mut left);
+                m.coded = !m.skip && self.tokens(b, &m, &mut co, a, &mut left);
                 if m.skip {
-                    let a = &mut above[c];
                     a[..8].fill(0);
                     left[..8].fill(0);
                     if m.ymode != BPRED && m.ymode != SPLIT {

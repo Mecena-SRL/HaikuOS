@@ -1,7 +1,7 @@
 //! Robustezza: ogni file di prova, troncato o rovinato a caso, passa per tutti i
-//! decodificatori senza panic, in tempi e memoria limitati; le "bombe" note
+//! decodificatori e i separatori (audio, immagini, video, contenitori) senza panic, in tempi e memoria limitati; le "bombe" note
 //! (file minuscoli che chiederebbero gigabyte o minuti) vengono rifiutate in fretta.
-use prisma::{audio, image, probe};
+use prisma::{audio, container, image, probe, video};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -37,6 +37,29 @@ fn run(b: &[u8]) -> (Duration, usize) {
     let _ = audio::decode(b);
     let _ = audio::meta(b);
     let _ = probe::probe(b);
+    let _ = audio::tags(b);
+    if let Ok(mut s) = audio::Stream::open(b) {
+        for k in 0..6 {
+            if k == 3 {
+                s.seek(s.frames / 2);
+            }
+            let _ = s.next_frame();
+        }
+    }
+    let _ = container::demux(b);
+    let mut read = container::from_slice(b);
+    if let Ok(mut r) = container::Reader::open(b.len() as u64, &mut read) {
+        (0..10_000).map_while(|_| r.next(&mut read).ok().flatten()).for_each(drop);
+    }
+    if let Ok(mut m) = video::Movie::open(b) {
+        for t in [m.ms, 0, m.ms / 2] {
+            let _ = m.frame(t);
+        }
+    }
+    let _ = video::ivf(b);
+    let _ = video::hkv::demux(b);
+    let _ = video::Vp8Decoder::new().decode(b);
+    let _ = video::HkvDecoder::new().decode(b);
     (t.elapsed(), TOP.load(Relaxed) - base)
 }
 

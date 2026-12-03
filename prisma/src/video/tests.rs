@@ -355,3 +355,31 @@ fn bench_video() {
     }
     std::eprintln!("hkv 1280x720: {} fotogrammi, codifica {te:?}, decodifica {:?}, {} byte", pk.len(), t.elapsed(), pk.iter().map(|p| p.len()).sum::<usize>());
 }
+
+/// `Movie` in avanti, indietro e a salti dà sempre l'immagine di una decodifica da capo;
+/// vale per VP8 (IVF, WebM), MJPEG (AVI), PNG (MKV), I420 (Y4M) e per l'HKV in MKV.
+#[test]
+fn movie_any_order() {
+    let hkv = {
+        let d = container::demux(&fixture("vp8_clip.ivf")).unwrap();
+        let mut dec = Decoder::new(&d.tracks[0]).unwrap();
+        let mut enc = HkvEncoder::new(80);
+        let ps: Vec<Packet> = (d.packets.iter())
+            .filter_map(|p| {
+                let data = enc.encode(&dec.frame(&p.data).unwrap()?).unwrap();
+                Some(Packet { key: data[0] & 1 == 0, data, ..p.clone() })
+            })
+            .collect();
+        let t = Track { codec: Codec::Hkv, tag: *b"HKV1", ..d.tracks[0].clone() };
+        container::mux_mkv(&[t], &ps, &d.meta).unwrap()
+    };
+    for (n, b) in [("vp8_clip.ivf", fixture("vp8_clip.ivf")), ("ct_vp8_opus.webm", fixture("ct_vp8_opus.webm")), ("ct_mjpeg_pcm.avi", fixture("ct_mjpeg_pcm.avi")), ("ct_png_flac.mkv", fixture("ct_png_flac.mkv")), ("ct_raw.y4m", fixture("ct_raw.y4m")), ("hkv", hkv)] {
+        let mut m = Movie::open(&b).unwrap();
+        assert!(m.ms > 0 && (m.w, m.h) == (64, 48), "{n}");
+        let fresh = |t: u64| Movie::open(&b).unwrap().frame(t).cloned().expect(n);
+        for t in [0, 100, 101, 300, 40, 0, 450, 200, 10_000] {
+            assert!(m.frame(t) == Some(&fresh(t)), "{n} @{t}");
+        }
+        assert!(fresh(0) != fresh(m.ms), "{n}: fotogrammi tutti uguali");
+    }
+}

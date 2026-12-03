@@ -231,10 +231,15 @@ pub enum Req {
     SetPassword(Option<String>),
 }
 
+/// Filmato vero in riproduzione: file, decodifica in avanti, ultima richiesta (w, h, t)
+/// e il suo fotogramma (fuori dalla cache).
+type Playing = (Id, Option<prisma::video::Movie>, (i32, i32, i32), Bitmap);
+
 /// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza).
 #[derive(Default)]
 pub struct Thumbs {
     map: BTreeMap<(Id, i32, i32, i32), Bitmap>,
+    movie: Option<Playing>,
     /// Miniature generate (non lette dalla cache): serve a sapere quando salvare la cache.
     pub made: u32,
 }
@@ -262,12 +267,24 @@ impl Thumbs {
         self.frame(fs, id, w, h, 0)
     }
 
-    /// Fotogramma `t` (video) o immagine fissa.
+    /// Fotogramma `t` (video; per i filmati veri in passi di 40 ms) o immagine fissa.
     pub fn frame(&mut self, fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> &Bitmap {
         if self.map.len() > 260 {
             self.map.clear();
         }
         let (w, h) = (w.clamp(1, 2400), h.clamp(1, 1600));
+        // filmato vero: i fotogrammi grandi (riproduzione) fuori dalla cache, i piccoli
+        // (pellicola di Moviola) dentro
+        if let Some(Kind::Blob(b)) = fs.get(id).map(|n| &n.kind).filter(|k| k.is_real_video() && t > 0) {
+            if w * h > 240 * 135 {
+                return self.playing(b, id, w, h, t);
+            }
+            if !self.map.contains_key(&(id, w, h, t)) {
+                let f = self.playing(b, id, w, h, t).clone();
+                self.map.insert((id, w, h, t), f);
+            }
+            return &self.map[&(id, w, h, t)];
+        }
         if !self.map.contains_key(&(id, w, h, t)) {
             self.made = self.made.wrapping_add(1);
         }
@@ -280,9 +297,28 @@ impl Thumbs {
             Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
             Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
-            Some(Kind::Blob(b)) => prisma::image::decode(b).map_or_else(|_| Bitmap::new(w, h, 0xFF808080), |m| Bitmap { w: m.w as i32, h: m.h as i32, px: m.px }.downscale(w, h)),
+            Some(Kind::Blob(b)) => {
+                let m = prisma::image::decode(b).ok().or_else(|| prisma::video::Movie::open(b).ok()?.frame(0).cloned());
+                m.map_or_else(|| Bitmap::new(w, h, 0xFF808080), |m| Bitmap { w: m.w as i32, h: m.h as i32, px: m.px }.downscale(w, h))
+            }
             _ => Bitmap::new(w, h, 0xFF808080),
         })
+    }
+
+    /// Fotogramma di un filmato vero che sta suonando: uno solo alla volta, decodificato
+    /// in avanti dal `Movie` aperto (le miniature, `t` = 0, restano nella cache).
+    fn playing(&mut self, b: &[u8], id: Id, w: i32, h: i32, t: i32) -> &Bitmap {
+        if self.movie.as_ref().is_none_or(|m| m.0 != id) {
+            self.movie = Some((id, prisma::video::Movie::open(b).ok(), (0, 0, -1), Bitmap::new(w, h, 0xFF000000)));
+        }
+        let m = self.movie.as_mut().unwrap();
+        if m.2 != (w, h, t) {
+            m.2 = (w, h, t);
+            if let Some(i) = m.1.as_mut().and_then(|v| v.frame(t as u64 * 40)) {
+                m.3 = Bitmap { w: i.w as i32, h: i.h as i32, px: i.px.clone() }.downscale(w, h);
+            }
+        }
+        &m.3
     }
 
     pub fn len(&self) -> usize {

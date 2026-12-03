@@ -12,30 +12,29 @@ use core::f32::consts::{FRAC_PI_2, PI};
 
 // ---------------------------------------------------------------- Ogg
 
-/// Pagina Ogg: (serial, flag, granule, lacing, dati).
-type Page<'a> = (u32, u8, i64, &'a [u8], &'a [u8]);
+/// Pagina Ogg: (serial, flag, granule, inizio del lacing, segmenti).
+type Page = (u32, u8, i64, usize, usize);
 
-/// Pacchetti di un flusso logico Ogg.
+/// Pacchetti di un flusso logico Ogg; tiene solo posizioni, i byte li passa chi chiama.
 #[derive(Clone)]
-pub(crate) struct Ogg<'a> {
-    b: &'a [u8],
+pub(crate) struct Ogg {
     next: usize,
     serial: u32,
-    lace: &'a [u8],
-    data: &'a [u8],
+    /// Pagina corrente: inizio e lunghezza del lacing (i dati seguono).
+    lace: (usize, usize),
     seg: usize,
     off: usize,
     granule: i64,
     pub(crate) eos: bool,
 }
 
-impl<'a> Ogg<'a> {
+impl Ogg {
     /// Il flusso la cui pagina iniziale comincia con `magic`.
-    pub(crate) fn new(b: &'a [u8], magic: &[u8]) -> Option<Ogg<'a>> {
-        let mut o = Ogg { b, next: 0, serial: 0, lace: &[], data: &[], seg: 0, off: 0, granule: -1, eos: false };
+    pub(crate) fn new(b: &[u8], magic: &[u8]) -> Option<Ogg> {
+        let mut o = Ogg { next: 0, serial: 0, lace: (0, 0), seg: 0, off: 0, granule: -1, eos: false };
         loop {
-            let (serial, flags, _, _, data) = o.page()?;
-            if flags & 2 != 0 && data.starts_with(magic) {
+            let (serial, flags, _, l, n) = o.page(b)?;
+            if flags & 2 != 0 && b.get(l + n..).is_some_and(|d| d.starts_with(magic)) {
                 o.serial = serial;
                 o.next = 0;
                 return Some(o);
@@ -44,8 +43,7 @@ impl<'a> Ogg<'a> {
     }
 
     /// Pagina successiva di qualunque flusso.
-    fn page(&mut self) -> Option<Page<'a>> {
-        let b = self.b;
+    fn page(&mut self, b: &[u8]) -> Option<Page> {
         loop {
             let p = self.next;
             let h = b.get(p..p + 27)?;
@@ -55,49 +53,47 @@ impl<'a> Ogg<'a> {
                 continue;
             }
             let lace = b.get(p + 27..p + 27 + h[26] as usize)?;
-            let start = p + 27 + lace.len();
-            let len = lace.iter().map(|&x| x as usize).sum::<usize>();
-            self.next = start + len;
+            self.next = p + 27 + lace.len() + lace.iter().map(|&x| x as usize).sum::<usize>();
             let le = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
             let g = (le(10) as i64) << 32 | le(6) as i64;
-            return Some((le(14), h[5], g, lace, &b[start.min(b.len())..self.next.min(b.len())]));
+            return Some((le(14), h[5], g, p + 27, lace.len()));
         }
     }
 
     /// Prossimo pacchetto e, se è l'ultimo che si chiude nella sua pagina, la granule di questa.
-    pub(crate) fn packet(&mut self) -> Option<(Vec<u8>, Option<i64>)> {
+    pub(crate) fn packet(&mut self, b: &[u8]) -> Option<(Vec<u8>, Option<i64>)> {
         let mut pk = Vec::new();
         loop {
-            while self.seg == self.lace.len() {
+            while self.seg == self.lace.1 {
                 if self.eos {
                     return None;
                 }
-                let (serial, flags, g, lace, data) = self.page()?;
+                let (serial, flags, g, l, n) = self.page(b)?;
                 if serial != self.serial {
                     continue;
                 }
                 if flags & 1 == 0 {
                     pk.clear();
                 }
-                (self.lace, self.data, self.seg, self.off, self.granule, self.eos) =
-                    (lace, data, 0, 0, g, flags & 4 != 0);
+                (self.lace, self.seg, self.off, self.granule, self.eos) = ((l, n), 0, l + n, g, flags & 4 != 0);
             }
-            let l = self.lace[self.seg] as usize;
+            let lace = &b[self.lace.0..self.lace.0 + self.lace.1];
+            let l = lace[self.seg] as usize;
             self.seg += 1;
-            pk.extend_from_slice(self.data.get(self.off..self.off + l)?);
+            pk.extend_from_slice(b.get(self.off..self.off + l)?);
             self.off += l;
             if l < 255 {
-                let last = self.lace[self.seg..].iter().all(|&x| x == 255);
+                let last = lace[self.seg..].iter().all(|&x| x == 255);
                 return Some((pk, last.then_some(self.granule)));
             }
         }
     }
 
     /// Granule dell'ultima pagina del flusso.
-    fn last_granule(&self) -> i64 {
+    fn last_granule(&self, b: &[u8]) -> i64 {
         let mut o = self.clone();
         let mut g = -1;
-        while let Some((s, _, x, ..)) = o.page() {
+        while let Some((s, _, x, ..)) = o.page(b) {
             if s == self.serial && x >= 0 {
                 g = x;
             }
@@ -982,8 +978,10 @@ const ORDER: [[usize; 8]; 8] = [
 ];
 
 /// Decodificatore a pacchetti: `next_frame` dà i campioni i16 interlacciati (ordine WAV).
-pub struct VorbisDecoder<'a> {
-    ogg: Ogg<'a>,
+/// `B` è chi tiene i byte: `&[u8]` in prestito o `Vec<u8>` per un flusso che vive da solo.
+pub struct VorbisDecoder<B: AsRef<[u8]>> {
+    b: B,
+    ogg: Ogg,
     pub rate: u32,
     pub channels: u16,
     pub tags: Tags,
@@ -991,30 +989,36 @@ pub struct VorbisDecoder<'a> {
     d: Dsp,
     /// Granule del prossimo campione: le negative si scartano (ritardo dell'encoder).
     pos: i64,
+    /// Primo granule da emettere: 0, o dove ha chiesto `seek`.
+    from: i64,
+    /// Inizio dell'audio (per `seek`) e fotogrammi in tutto.
+    start: (Ogg, i64),
+    total: u64,
     out: Vec<i16>,
 }
 
-impl<'a> VorbisDecoder<'a> {
-    pub fn new(b: &'a [u8]) -> Result<VorbisDecoder<'a>> {
+impl<B: AsRef<[u8]>> VorbisDecoder<B> {
+    pub fn new(data: B) -> Result<VorbisDecoder<B>> {
+        let b = data.as_ref();
         // altri codec in Ogg (Opus, FLAC): non ancora
         let mut ogg = Ogg::new(b, b"\x01vorbis").ok_or(Error::Unsupported)?;
-        let id = ogg.packet().ok_or(Error::Eof)?.0;
+        let id = ogg.packet(b).ok_or(Error::Eof)?.0;
         if id.len() < 30 || id[7..11] != [0; 4] {
             return Err(Error::Corrupt);
         }
         let rate = u32::from_le_bytes([id[12], id[13], id[14], id[15]]);
         let mut tags = Tags::default();
-        match ogg.packet() {
+        match ogg.packet(b) {
             Some((c, _)) if c.starts_with(b"\x03vorbis") => comments(&c[7..], &mut tags),
             _ => return Err(Error::Corrupt),
         }
-        let s = Box::new(setup(&id, &ogg.packet().ok_or(Error::Eof)?.0).ok_or(Error::Corrupt)?);
+        let s = Box::new(setup(&id, &ogg.packet(b).ok_or(Error::Eof)?.0).ok_or(Error::Corrupt)?);
         if rate == 0 {
             return Err(Error::Corrupt);
         }
         // la granule della prima pagina audio contro i campioni che ne escono dà il taglio iniziale
         let (mut o, mut n, mut prev, mut pos) = (ogg.clone(), 0i64, 0, 0);
-        while let Some((pk, g)) = o.packet() {
+        while let Some((pk, g)) = o.packet(b) {
             if let Some(x) = s.blocksize(&pk) {
                 n += if prev > 0 { (prev / 4 + x / 4) as i64 } else { 0 };
                 prev = x;
@@ -1025,27 +1029,54 @@ impl<'a> VorbisDecoder<'a> {
                 break;
             }
         }
+        let total = (ogg.last_granule(b) - pos.max(0)).max(0) as u64;
         let ch = s.ch;
         let d = Dsp { prev: vec![Vec::new(); ch], pn: 0, pcm: vec![Vec::new(); ch] };
-        Ok(VorbisDecoder { ogg, rate, channels: ch as u16, tags, s, d, pos, out: Vec::new() })
+        Ok(VorbisDecoder { start: (ogg.clone(), pos), ogg, rate, channels: ch as u16, tags, s, d, pos, from: 0, total, out: Vec::new(), b: data })
     }
 
     /// Fotogrammi in tutto, dalla granule dell'ultima pagina.
     pub fn frames(&self) -> u64 {
-        (self.ogg.last_granule() - self.pos.max(0)).max(0) as u64
+        self.total
+    }
+
+    /// Riparte dal fotogramma `t`: salta i pacchetti contandone i campioni e decodifica
+    /// solo l'ultimo prima, che serve alla sovrapposizione.
+    pub fn seek(&mut self, t: u64) {
+        let b = self.b.as_ref();
+        (self.ogg, self.pos) = self.start.clone();
+        let target = (t.min(1 << 40) as i64) + self.pos.max(0);
+        self.from = target;
+        self.d.pn = 0;
+        self.d.prev.iter_mut().for_each(Vec::clear);
+        let (mut prev, mut back) = (0, self.ogg.clone());
+        loop {
+            let here = self.ogg.clone();
+            let Some((pk, _)) = self.ogg.packet(b) else { break };
+            let Some(x) = self.s.blocksize(&pk) else { continue };
+            let n = if prev > 0 { (prev / 4 + x / 4) as i64 } else { 0 };
+            if self.pos + n > target {
+                // questo pacchetto dà campioni utili: si riparte dal precedente (0 campioni)
+                self.ogg = back;
+                break;
+            }
+            (prev, back) = (x, here);
+            self.pos += n;
+        }
     }
 
     /// Campioni interlacciati del prossimo pacchetto; `None` alla fine.
     pub fn next_frame(&mut self) -> Option<&[i16]> {
+        let b = self.b.as_ref();
         loop {
-            let (pk, g) = self.ogg.packet()?;
+            let (pk, g) = self.ogg.packet(b)?;
             let Some(n) = self.s.audio(&pk, &mut self.d) else { continue };
             let (start, mut end) = (self.pos, self.pos + n as i64);
             self.pos = end;
             if let (Some(g), true) = (g, self.ogg.eos) {
                 end = end.min(g);
             }
-            let (a, b) = ((-start).clamp(0, n as i64) as usize, (end - start).clamp(0, n as i64) as usize);
+            let (a, b) = ((self.from - start).clamp(0, n as i64) as usize, (end - start).clamp(0, n as i64) as usize);
             if a >= b {
                 continue;
             }

@@ -16,7 +16,7 @@ pub mod vorbis;
 pub mod wav;
 
 use crate::{Error, Pcm, Result};
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 /// Formati audio noti.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub struct Meta {
 impl Meta {
     /// Durata in millisecondi (0 se ignota).
     pub fn ms(&self) -> u64 {
-        if self.rate == 0 { 0 } else { self.frames * 1000 / self.rate as u64 }
+        if self.rate == 0 { 0 } else { self.frames.saturating_mul(1000) / self.rate as u64 }
     }
 }
 
@@ -114,6 +114,65 @@ pub fn encode(p: &Pcm, f: Format) -> Result<Vec<u8>> {
         Format::Aiff => Ok(aiff::encode(p)),
         Format::Flac => flac::encode(p),
         Format::Mp3 | Format::Ogg => Err(Error::Unsupported),
+    }
+}
+
+/// Lettura a pezzi per suonare senza decodificare tutto: MP3 e Vorbis un fotogramma
+/// alla volta, gli altri formati decodificati all'apertura e dati a blocchi.
+/// `B` tiene i byte del file (`&[u8]`, oppure `Vec<u8>` per un flusso indipendente).
+pub struct Stream<B: AsRef<[u8]>> {
+    pub rate: u32,
+    pub channels: u16,
+    /// Fotogrammi in tutto (0 se ignoti).
+    pub frames: u64,
+    src: Src<B>,
+}
+
+enum Src<B: AsRef<[u8]>> {
+    Mp3(Box<mp3::Mp3Decoder<B>>),
+    Vorbis(Box<vorbis::VorbisDecoder<B>>),
+    /// PCM già decodificato e prossimo fotogramma.
+    Pcm(Vec<i16>, usize),
+}
+
+impl<B: AsRef<[u8]>> Stream<B> {
+    pub fn open(b: B) -> Result<Stream<B>> {
+        let m = meta(b.as_ref())?;
+        let src = match sniff(b.as_ref()) {
+            Some(Format::Mp3) => Src::Mp3(Box::new(mp3::Mp3Decoder::new(b)?)),
+            Some(Format::Ogg) => Src::Vorbis(Box::new(vorbis::VorbisDecoder::new(b)?)),
+            _ => return Ok(Stream::pcm(decode(b.as_ref())?)),
+        };
+        Ok(Stream { rate: m.rate, channels: m.channels, frames: m.frames, src })
+    }
+
+    /// Flusso da PCM già in memoria.
+    pub fn pcm(p: Pcm) -> Stream<B> {
+        Stream { rate: p.rate, channels: p.channels, frames: p.frames() as u64, src: Src::Pcm(p.data, 0) }
+    }
+
+    /// Prossimi campioni interlacciati; `None` alla fine.
+    pub fn next_frame(&mut self) -> Option<&[i16]> {
+        let ch = self.channels.max(1) as usize;
+        match &mut self.src {
+            Src::Mp3(d) => d.next_frame(),
+            Src::Vorbis(d) => d.next_frame(),
+            Src::Pcm(d, i) => {
+                let a = (*i * ch).min(d.len());
+                let b = (a + 4096 * ch).min(d.len());
+                *i += 4096;
+                (a < b).then(|| &d[a..b])
+            }
+        }
+    }
+
+    /// Riparte dal fotogramma `t`.
+    pub fn seek(&mut self, t: u64) {
+        match &mut self.src {
+            Src::Mp3(d) => d.seek(t),
+            Src::Vorbis(d) => d.seek(t),
+            Src::Pcm(_, i) => *i = t.min(usize::MAX as u64 / 2) as usize,
+        }
     }
 }
 
@@ -213,6 +272,39 @@ mod tests {
             assert_eq!(p.data.len(), want.len(), "file {k}");
             let bad = p.data.iter().zip(&want).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 1).count();
             assert_eq!(bad, 0, "file {k}");
+        }
+    }
+
+    /// Il flusso dà gli stessi campioni della decodifica intera, anche dopo `seek`
+    /// (MP3: a meno di qualche unità, la riserva di bit riparte da zero).
+    #[test]
+    fn stream_and_seek() {
+        extern crate std;
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
+        for n in ["m3_cbr44.mp3", "m3_vbr48.mp3", "m3_lsf22m.mp3", "m2_48.mp2", "vo_lib44.ogg", "vo_lib51.ogg", "vo_lib8m.ogg"] {
+            let b = std::fs::read(alloc::format!("{dir}{n}")).unwrap();
+            let all = decode(&b).unwrap();
+            let mut s = Stream::open(b.clone()).unwrap();
+            assert_eq!((s.rate, s.channels, s.frames), (all.rate, all.channels, all.frames() as u64), "{n}");
+            let mut got = Vec::new();
+            while let Some(x) = s.next_frame() {
+                got.extend_from_slice(x);
+            }
+            assert!(got == all.data, "{n}");
+            let ch = all.channels as usize;
+            for t in [0, 1, 1000, 5000, all.frames() as u64 * 2 / 3, all.frames() as u64 + 9] {
+                s.seek(t);
+                let mut got = Vec::new();
+                while got.len() < 3000 * ch {
+                    let Some(x) = s.next_frame() else { break };
+                    got.extend_from_slice(x);
+                }
+                let want = &all.data[(t as usize * ch).min(all.data.len())..];
+                let n2 = got.len().min(want.len());
+                assert!(n2 >= want.len().min(3000 * ch), "{n} @{t}");
+                let err = got[..n2].iter().zip(want).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap_or(0);
+                assert!(err <= 2, "{n} @{t}: {err}");
+            }
         }
     }
 }

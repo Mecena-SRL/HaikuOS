@@ -51,7 +51,7 @@ partono da 480×272 e salgono a 1920×1080.
 | File | Schede, vista divisa, icone/elenco/colonne/galleria, miniature vere, pannello informazioni, etichette, ricerca, cestino con ripristino, trascinamento, selezione a riquadro, copia/taglia/incolla, rinomina in linea, anteprima rapida | `apps/files.rs` |
 | Kairos (album foto) | Libreria per mese, album, preferiti, video, zoom della griglia, visore con ritocchi veloci (esposizione, saturazione, calore), rotazione, presentazione; «Modifica» apre Lumen; immagini vere decodificate da prisma | `apps/photos.rs` |
 | Lumen | Sviluppo fotografico: foto al centro e pannello delle regolazioni della ricetta (`suite::lumen::Recipe`); per ora una bozza | `apps/lumen.rs` |
-| Musica | Brani, album, artisti, video; coda, casuale, ripeti, avanzamento trascinabile, volume, fotogrammi video; WAV/AIFF/FLAC veri suonano sull'uscita audio | `apps/music.rs` |
+| Musica | Brani, album, artisti, video; coda, casuale, ripeti, avanzamento trascinabile, volume, fotogrammi video; WAV/AIFF/FLAC/MP3/Ogg veri suonano a flusso sull'uscita audio; filmati veri (MP4, MKV/WebM, AVI, IVF: VP8, MJPEG, HKV) decodificati da prisma | `apps/music.rs` |
 | Diapason | Rullo di pianoforte del file `.diapason`: clic mette/toglie note, Spazio suona sull'uscita audio, +/− tempo | `apps/diapason.rs` |
 | Moviola | Sequenza del file `.moviola`: anteprima sotto la testina, linea temporale, riordino e rimozione delle clip | `apps/moviola.rs` |
 | Biblioteca | Lettore di testi e Markdown impaginati sulla finestra, segnalibri, scaffale dei libri | `apps/biblioteca.rs` |

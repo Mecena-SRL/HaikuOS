@@ -1,9 +1,11 @@
 //! Musica: lettore multimediale per audio e video. Libreria per brani, album e artisti,
 //! coda, riproduzione casuale e ripetizione, barra di avanzamento trascinabile, volume,
-//! visualizzatore. I video mostrano i fotogrammi generati.
-//! I file audio veri (`Kind::Blob`: WAV, AIFF, FLAC) li decodifica prisma e suonano
-//! sull'uscita comune (`audio::Out`, con `suite::audio::Feeder`); i brani di esempio senza
-//! byte avanzano solo con l'orologio.
+//! visualizzatore. I video generati mostrano i loro fotogrammi, quelli veri (MP4, MKV/WebM,
+//! AVI, IVF con VP8, MJPEG, HKV...) li decodifica prisma (`video::Movie`, via `Thumbs`).
+//! I file audio veri (`Kind::Blob`: WAV, AIFF, FLAC, MP3, Ogg Vorbis) suonano a flusso
+//! sull'uscita comune (`audio::Out`, con `suite::audio::Feeder` su `prisma::audio::Stream`):
+//! MP3 e Vorbis si decodificano un fotogramma alla volta. I brani di esempio senza byte
+//! avanzano solo con l'orologio.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
@@ -51,10 +53,14 @@ pub struct Music {
     claimed: bool,
 }
 
-/// File audio vero che prisma sa decodificare (MP3 e Ogg si riconoscono ma non si suonano).
+/// File audio vero che prisma sa decodificare.
 fn real(k: &Kind) -> bool {
-    use prisma::audio::Format::*;
-    matches!(k, Kind::Blob(b) if matches!(prisma::audio::sniff(b), Some(Wav | Aiff | Flac)))
+    matches!(k, Kind::Blob(b) if prisma::audio::sniff(b).is_some())
+}
+
+/// Video generato o vero.
+fn video(k: &Kind) -> bool {
+    matches!(k, Kind::Video { .. }) || k.is_real_video()
 }
 
 fn secs(fs: &Fs, id: Id) -> u32 {
@@ -68,9 +74,9 @@ fn secs(fs: &Fs, id: Id) -> u32 {
 pub fn meta(fs: &Fs, id: Id) -> (String, String, String) {
     match fs.get(id).map(|n| &n.kind) {
         Some(Kind::Audio { title, artist, album, .. }) => (title.clone(), artist.clone(), album.clone()),
-        Some(Kind::Video { .. }) => {
+        Some(k) if video(k) => {
             let n = &fs.node(id).name;
-            (n.trim_end_matches(".mp4").into(), "Video".into(), "Filmati".into())
+            (n.rsplit_once('.').map_or(n.as_str(), |x| x.0).into(), "Video".into(), "Filmati".into())
         }
         Some(k) if real(k) => {
             let n = &fs.node(id).name;
@@ -129,7 +135,7 @@ impl Music {
 
     pub fn list(&self, fs: &Fs) -> Vec<Id> {
         let mut v = match self.section {
-            Section::Videos => fs.all_of(fs.home, |k| matches!(k, Kind::Video { .. })),
+            Section::Videos => fs.all_of(fs.home, video),
             _ => fs.all_of(fs.home, |k| matches!(k, Kind::Audio { .. }) || real(k)),
         };
         v.sort_by(|a, b| {
@@ -150,7 +156,7 @@ impl Music {
     }
 
     pub fn play_file(&mut self, fs: &Fs, f: Id) {
-        let is_video = matches!(fs.node(f).kind, Kind::Video { .. });
+        let is_video = video(&fs.node(f).kind);
         self.section = if is_video { Section::Videos } else { Section::Songs };
         self.album = None;
         self.queue = self.list(fs);
@@ -196,8 +202,8 @@ impl Music {
             return;
         }
         if self.feed.as_ref().is_none_or(|f| f.0 != c) {
-            let pcm = cx.fs.bytes(c).and_then(|b| prisma::audio::decode(b).ok()).unwrap_or_default();
-            self.feed = Some((c, suite::audio::Feeder::new(pcm)));
+            let s = cx.fs.bytes(c).and_then(|b| prisma::audio::Stream::open(b.to_vec()).ok());
+            self.feed = Some((c, s.map_or_else(|| suite::audio::Feeder::new(Default::default()), suite::audio::Feeder::stream)));
             self.claimed = false;
         }
         if !self.claimed {
@@ -286,7 +292,7 @@ impl App for Music {
         self.albums_r.clear();
         let cur = self.current();
         // Video in riproduzione: fotogramma grande.
-        let video_playing = cur.map_or(false, |c| matches!(cx.fs.node(c).kind, Kind::Video { .. })) && self.section == Section::Videos;
+        let video_playing = cur.is_some_and(|c| video(&cx.fs.node(c).kind)) && self.section == Section::Videos;
         if video_playing {
             let c = cur.unwrap();
             // finestra bassa: il fotogramma prende tutto, titolo sopra su velo scuro;
@@ -299,9 +305,12 @@ impl App for Music {
             let vr = Rect::new(area.x + (area.w - w) / 2, area.y + if tiny { (area.h - h) / 2 } else { 0 }, w, h);
             p.rrect(vr.inset(-1), 8, rgb(0));
             let d = p.dev(vr);
-            // Registrazioni dello schermo: 5 fotogrammi al secondo; video generati: 8.
-            let rec = matches!(cx.fs.node(c).kind, Kind::Video { cap, .. } if cap > 0);
-            let frame = if rec { (self.pos / 200) as i32 * 16 } else { ((self.pos / 125) % 64) as i32 * 16 };
+            // Registrazioni dello schermo: 5 fotogrammi al secondo; video generati: 8; veri: 25.
+            let frame = match cx.fs.node(c).kind {
+                Kind::Video { cap, .. } if cap > 0 => (self.pos / 200) as i32 * 16,
+                Kind::Video { .. } => ((self.pos / 125) % 64) as i32 * 16,
+                _ => (self.pos / 40) as i32,
+            };
             p.image(cx.thumbs.frame(cx.fs, c, d.w.min(720), d.h.min(405), frame), vr, 8);
             let (t, _, _) = meta(cx.fs, c);
             if tiny {

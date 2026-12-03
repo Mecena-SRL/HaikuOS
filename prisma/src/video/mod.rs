@@ -6,6 +6,8 @@
 //! - [`animation`]: GIF, APNG e WebP animati come sequenza di fotogrammi.
 //! - HKV ([`hkv`]): il nostro formato di esportazione, codifica e decodifica.
 //! - [`yuv`]: conversioni YUV ↔ RGB (BT.601/709, gamma limitata o piena).
+//! - [`Decoder`]: il decoder giusto per una traccia di `container::demux`.
+//! - [`Movie`]: un file video (qualunque contenitore) come fotogrammi per tempo.
 //!
 //! Tutti i decoder restituiscono [`Frame`]; `to_image` lo porta in ARGB.
 
@@ -18,6 +20,7 @@ pub use hkv::{HkvDecoder, HkvEncoder};
 pub use vp8::Vp8Decoder;
 pub use yuv::{Colors, Matrix};
 
+use crate::container::{self, Codec, Packet, Track};
 use crate::{image, Error, Image, Result};
 use alloc::vec::Vec;
 
@@ -104,6 +107,102 @@ pub fn animation(b: &[u8]) -> Result<Vec<image::Frame>> {
     match image::sniff(b) {
         Some(image::Format::Gif | image::Format::Png | image::Format::WebP) => image::decode_frames(b),
         _ => Err(Error::Format),
+    }
+}
+
+/// Decoder di una traccia video: VP8, HKV, MJPEG/PNG (un'immagine per pacchetto)
+/// e grezzo I420.
+pub enum Decoder {
+    Vp8(alloc::boxed::Box<Vp8Decoder>),
+    Hkv(alloc::boxed::Box<HkvDecoder>),
+    Still,
+    I420(u32, u32),
+}
+
+impl Decoder {
+    pub fn new(t: &Track) -> Result<Decoder> {
+        Ok(match t.codec {
+            Codec::Vp8 => Decoder::Vp8(Default::default()),
+            Codec::Hkv => Decoder::Hkv(alloc::boxed::Box::new(HkvDecoder::new())),
+            Codec::Mjpeg | Codec::Png => Decoder::Still,
+            Codec::Raw if &t.tag == b"I420" => Decoder::I420(t.w, t.h),
+            _ => return Err(Error::Unsupported),
+        })
+    }
+
+    /// Fotogramma YUV del pacchetto; `None` se non va mostrato (altref di VP8).
+    pub fn frame(&mut self, p: &[u8]) -> Result<Option<Frame>> {
+        Ok(match self {
+            Decoder::Vp8(d) => Some(d.decode(p)?).filter(|f| f.shown).cloned(),
+            Decoder::Hkv(d) => Some(d.decode(p)?.clone()),
+            Decoder::Still => Some(Frame::from_image(&image::decode(p)?, Colors { matrix: Matrix::Bt601, full: true })),
+            &mut Decoder::I420(w, h) => {
+                let (n, c) = ((w * h) as usize, (w.div_ceil(2) * h.div_ceil(2)) as usize);
+                let p = p.get(..n + 2 * c).ok_or(Error::Eof)?;
+                Some(Frame { w, h, y: p[..n].to_vec(), u: p[n..n + c].to_vec(), v: p[n + c..].to_vec(), colors: Colors::default(), key: true, shown: true })
+            }
+        })
+    }
+
+    /// Lo stesso in ARGB, senza passare per YUV quando il pacchetto è già un'immagine.
+    pub fn image(&mut self, p: &[u8]) -> Result<Option<Image>> {
+        match self {
+            Decoder::Still => image::decode(p).map(Some),
+            Decoder::Vp8(d) => d.decode(p).map(|f| f.shown.then(|| f.to_image())),
+            _ => Ok(self.frame(p)?.map(|f| f.to_image())),
+        }
+    }
+}
+
+/// Un file video come sequenza di immagini nel tempo: la prima traccia video che sappiamo
+/// decodificare. `frame(ms)` decodifica in avanti dal punto giusto (dal fotogramma chiave
+/// precedente se si salta indietro o lontano), così la riproduzione costa un pacchetto
+/// per fotogramma.
+pub struct Movie {
+    pub w: u32,
+    pub h: u32,
+    /// Durata in millisecondi.
+    pub ms: u64,
+    pub track: Track,
+    packets: Vec<Packet>,
+    dec: Decoder,
+    /// Prossimo pacchetto da decodificare e ultima immagine uscita.
+    next: usize,
+    img: Option<Image>,
+}
+
+impl Movie {
+    pub fn open(b: &[u8]) -> Result<Movie> {
+        let d = container::demux(b)?;
+        let (track, dec) = d.tracks.into_iter().filter(|t| t.video).find_map(|t| Decoder::new(&t).ok().map(|d| (t, d))).ok_or(Error::Unsupported)?;
+        let packets: Vec<Packet> = d.packets.into_iter().filter(|p| p.track == track.id).collect();
+        if packets.is_empty() {
+            return Err(Error::Eof);
+        }
+        let last = packets.iter().map(|p| p.pts).max().unwrap_or(0);
+        let ms = track.duration_ms.max(Movie::at(&track, last));
+        Ok(Movie { w: track.w, h: track.h, ms, track, packets, dec, next: 0, img: None })
+    }
+
+    fn at(t: &Track, pts: i64) -> u64 {
+        (pts.max(0) as u64).saturating_mul(1000) / t.timescale.max(1) as u64
+    }
+
+    /// Immagine da mostrare all'istante `ms`; `None` se nessun fotogramma si decodifica.
+    pub fn frame(&mut self, ms: u64) -> Option<&Image> {
+        let t = &self.track;
+        let want = self.packets.iter().rposition(|p| Movie::at(t, p.pts) <= ms).unwrap_or(0);
+        let key = self.packets[..=want].iter().rposition(|p| p.key).unwrap_or(0);
+        if want + 1 < self.next || key >= self.next {
+            self.next = key;
+        }
+        while self.next <= want && self.next < self.packets.len() {
+            if let Ok(Some(i)) = self.dec.image(&self.packets[self.next].data) {
+                self.img = Some(i);
+            }
+            self.next += 1;
+        }
+        self.img.as_ref()
     }
 }
 

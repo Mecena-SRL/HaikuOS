@@ -116,11 +116,13 @@ struct Dec<'a> {
     d: &'a [u8],
     code: u32,
     range: u32,
+    /// Byte chiesti oltre la fine: un pacchetto tronco o ostile si ferma presto.
+    over: usize,
 }
 
 impl<'a> Dec<'a> {
     fn new(d: &'a [u8]) -> Dec<'a> {
-        let mut x = Dec { d, code: 0, range: u32::MAX };
+        let mut x = Dec { d, code: 0, range: u32::MAX, over: 0 };
         for _ in 0..5 {
             x.code = x.code << 8 | x.byte();
         }
@@ -128,7 +130,10 @@ impl<'a> Dec<'a> {
     }
 
     fn byte(&mut self) -> u32 {
-        let Some((&b, r)) = self.d.split_first() else { return 0 };
+        let Some((&b, r)) = self.d.split_first() else {
+            self.over += 1;
+            return 0;
+        };
         self.d = r;
         b as u32
     }
@@ -575,8 +580,8 @@ impl HkvEncoder {
         for y in 0..mbh {
             for x in 0..mbw {
                 let mut cur = [[0u8; 64]; 6];
-                for b in 0..4 {
-                    src[0].block(x * 16 + (b & 1) * 8, y * 16 + (b >> 1) * 8, 8, &mut cur[b]);
+                for (b, c) in cur[..4].iter_mut().enumerate() {
+                    src[0].block(x * 16 + (b & 1) * 8, y * 16 + (b >> 1) * 8, 8, c);
                 }
                 src[1].block(x * 8, y * 8, 8, &mut cur[4]);
                 src[2].block(x * 8, y * 8, 8, &mut cur[5]);
@@ -746,6 +751,9 @@ impl HkvDecoder {
         let mut z = [[0i32; 64]; 6];
         let bad = Error::Corrupt;
         for y in 0..mbh {
+            if d.over > 8 {
+                return Err(Error::Eof);
+            }
             for x in 0..mbw {
                 let i = y * mbw + x;
                 let Some(r) = &refp else {

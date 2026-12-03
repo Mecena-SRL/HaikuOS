@@ -31,6 +31,10 @@ impl Kind {
     pub fn is_real_image(&self) -> bool {
         matches!(self, Kind::Blob(b) if prisma::image::sniff(b).is_some())
     }
+    /// File vero in un contenitore video (MP4, MKV/WebM, AVI, IVF, Y4M...), non solo audio.
+    pub fn is_real_video(&self) -> bool {
+        matches!(self, Kind::Blob(b) if prisma::container::sniff(b).is_some() && prisma::audio::sniff(b).is_none())
+    }
 }
 
 /// Genere di un file vero, dall'estensione.

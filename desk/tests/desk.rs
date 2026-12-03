@@ -607,6 +607,31 @@ fn music_and_diapason_share_the_audio_out() {
     assert_ne!(d.fs.text(find(&d, "Prima.diapason")).unwrap().lines().count(), before);
 }
 
+/// MP3 e Ogg veri suonano a flusso in Musica; i filmati veri danno i fotogrammi di prisma.
+#[test]
+fn music_plays_real_mp3_ogg_and_video() {
+    let mut d = desk(1280, 800);
+    let data = |n: &str| std::fs::read(format!("{}/../prisma/tests/data/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    d.attach_audio(48_000);
+    let mut buf = vec![0i16; 4800];
+    for (i, n) in ["m3_cbr44.mp3", "vo_lib44.ogg"].into_iter().enumerate() {
+        let id = d.fs.add(d.fs.music, n, Kind::Blob(data(n)), 1, 0);
+        d.open(AppKind::Music, Some(id));
+        d.tick(2000 + i as u32 * 1000);
+        d.audio_fill(&mut buf);
+        assert!(buf.iter().any(|&s| s.abs() > 500), "{n} suona");
+    }
+    let b = data("ct_vp8_opus.webm");
+    let id = d.fs.add(d.fs.movies, "clip.webm", Kind::Blob(b.clone()), 1, 0);
+    assert!(d.fs.node(id).kind.is_real_video());
+    let mut m = prisma::video::Movie::open(&b).unwrap();
+    let mut th = haiku_desk::app::Thumbs::default();
+    for t in [0, 5, 10, 2] {
+        let want = m.frame(t as u64 * 40).unwrap().px.clone();
+        assert!(th.frame(&d.fs, id, 64, 48, t).px == want, "fotogramma {t}");
+    }
+}
+
 #[test]
 fn moviola_and_biblioteca_read_their_documents() {
     let mut d = desk(1280, 800);

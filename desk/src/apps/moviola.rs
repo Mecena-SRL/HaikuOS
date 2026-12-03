@@ -41,7 +41,7 @@ pub struct Moviola {
 /// Il file della clip: per nome, ovunque nella cartella Inizio.
 fn find(fs: &Fs, path: &str) -> Option<Id> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    fs.all_of(fs.home, |k| matches!(k, Kind::Video { .. } | Kind::Blob(_))).into_iter().find(|&i| fs.node(i).name == name)
+    fs.all_of(fs.home, |k| matches!(k, Kind::Video { .. }) || k.is_real_video()).into_iter().find(|&i| fs.node(i).name == name)
 }
 
 /// Durata in ms di un filmato.
@@ -129,8 +129,12 @@ impl Moviola {
 
 /// Fotogramma di un filmato a `ms`: un indice ogni mezzo secondo (pochi in cache).
 fn frame_at(fs: &Fs, f: Id, ms: u32) -> i32 {
-    let rec = matches!(fs.node(f).kind, Kind::Video { cap, .. } if cap > 0);
-    if rec { (ms / 200) as i32 * 16 } else { (ms / 500 % 16) as i32 * 64 }
+    match fs.node(f).kind {
+        Kind::Video { cap, .. } if cap > 0 => (ms / 200) as i32 * 16,
+        Kind::Video { .. } => (ms / 500 % 16) as i32 * 64,
+        // filmato vero: passi di 40 ms (vedi `Thumbs::frame`)
+        _ => (ms / 40) as i32,
+    }
 }
 
 impl App for Moviola {
@@ -185,7 +189,7 @@ impl App for Moviola {
         if sb > 0 {
             ui::sidebar_header(p, r.x + 14, r.y + 10, "I miei media", &th);
             let mut y = r.y + 16 + th.fs_small;
-            for id in cx.fs.all_of(cx.fs.home, |k| matches!(k, Kind::Video { .. })) {
+            for id in cx.fs.all_of(cx.fs.home, |k| matches!(k, Kind::Video { .. }) || k.is_real_video()) {
                 let row = Rect::new(r.x + 8, y, sb - 16, 44);
                 if row.b() > r.b() {
                     break;
