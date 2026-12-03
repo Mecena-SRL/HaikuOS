@@ -1,0 +1,86 @@
+//! Sandbox del firmware originale (docs/firmware-sandbox.md, tipo A), solo immagine `nv-ce`.
+//!
+//! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati e
+//! `LICENCE.nvidia` accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore.
+//! Elenco chiuso: ogni file ha driver, misura e impronta BLAKE2s-256. Solo il suo driver lo
+//! riceve, in sola lettura (`&[u8]`); la CPU non lo esegue mai, lo copia nella GPU e basta.
+
+use alloc::format;
+use alloc::string::String;
+
+use blake2::{Blake2s256, Digest};
+
+const NV: &str = "gpu-nvidia";
+
+/// (driver, percorso sotto `nvidia/`, byte, BLAKE2s-256). Fonte: linux-firmware, file veri dietro
+/// i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
+const LIST: [(&str, &str, usize, &str); 20] = [
+    (NV, "gm200/gr/fecs_bl.bin", 576, "37c95ed4c0833e203e8f801bd4497c1d347d572dd04d681de6a1fcb4800b4ffd"),
+    (NV, "gm200/gr/gpccs_bl.bin", 576, "a18dab9e2ffebb7a599e0970ce64d886ff89cc75119d525f516362f94073a548"),
+    (NV, "gp102/acr/bl.bin", 1280, "43952cb09daae998ffa40b215960130b27000b50712c4b97c947a5b1233013d0"),
+    (NV, "gp102/acr/ucode_load.bin", 17152, "19c1a42ff984729a0b5be59fa678350e18ca77eb81cf50deea908d365b89ad08"),
+    (NV, "gp102/acr/ucode_unload.bin", 3328, "8954485085141b5d8c071b94a30500cea55cb67d1887c4b8f23d301f816daf09"),
+    (NV, "gp102/acr/unload_bl.bin", 1280, "57821ea53a0968a2b7e0caa3eb68bbec1eb1d6a16f6264c2e2d3485f41e7d80f"),
+    (NV, "gp102/gr/fecs_inst.bin", 20927, "fd33e99a986e4fcfc9fb3b85dda08de88e45b7ee5391dfbe4b0ffef2367c0625"),
+    (NV, "gp102/gr/gpccs_inst.bin", 13307, "1cbfd1c2ac1ab3713c0efd3562fe8056fb68894c27bdf680227d1999efeed003"),
+    (NV, "gp102/gr/sw_bundle_init.bin", 7680, "3dbca01bf0c529a75953de5c123abe9abbb4c2e5169dd4e601528ae77a9a60e1"),
+    (NV, "gp102/gr/sw_ctx.bin", 6216, "39add5e43270000b8c74b33f4fef956d784200d19d48a668852af0c2ec84bb94"),
+    (NV, "gp102/gr/sw_method_init.bin", 12288, "c0b3006f84d8956af2655e0db46477f352dd0ef01b955568f788830e48d71539"),
+    (NV, "gp102/gr/sw_nonctx.bin", 2496, "b2c527f5f4c385d1990edf79af8db7089f7de7dec4ef06830f9a7e0468b903cf"),
+    (NV, "gp102/nvdec/scrubber.bin", 3840, "013abb25d07f5945c28dc9d3b3002b597b93b22365d688a48d8d129218871095"),
+    (NV, "gp102/sec2/desc-1.bin", 656, "5fe23a67c17572c69c4e8298c429ca4cccf87c46fa168908f475fd5be5bd07f1"),
+    (NV, "gp102/sec2/image-1.bin", 109568, "2aacee56732287a6b4876cf9d2843df72f43109f9ebd51fcf95b6168beec7998"),
+    (NV, "gp102/sec2/sig-1.bin", 192, "adc6c5e04a9cbee7e9ff4e5374777a196211a7fbed95127bb8630c9e5f074933"),
+    (NV, "gp106/gr/fecs_data.bin", 2256, "e0337258d5a87724371c7ebf7bb3e9aa64f7c6c881385e6ffca1f76528fd58de"),
+    (NV, "gp106/gr/fecs_sig.bin", 192, "969fcc6f389c1cdf7494d85a773bada9b57dbe56ad53b1787c3d4668e0b88762"),
+    (NV, "gp106/gr/gpccs_data.bin", 1832, "abf57dd5adc57bea429715aa7bf155e4d4832c305637a9810a02431c06886c21"),
+    (NV, "gp106/gr/gpccs_sig.bin", 192, "f16db4d7abeff7a14ded71f76a9ae1a5b4a1bce698c0216c126e293b3c27e7a4"),
+];
+
+fn archive() -> Option<&'static [u8]> {
+    let (base, len) = crate::mem::fw_module()?;
+    // SAFETY: zona copiata dal loader e tolta all'allocatore (`mem::init_phys`): nessuno ci scrive.
+    Some(unsafe { core::slice::from_raw_parts(base as *const u8, len) })
+}
+
+/// Contenuto del file `name` nel tar (ustar, solo il campo nome da 100 byte, file regolari).
+fn find(tar: &'static [u8], name: &str) -> Option<&'static [u8]> {
+    let mut o = 0;
+    while o + 512 <= tar.len() && tar[o] != 0 {
+        let h = &tar[o..o + 512];
+        let nm = &h[..h[..100].iter().position(|&c| c == 0).unwrap_or(100)];
+        let size = h[124..136].iter().filter(|c| (b'0'..=b'7').contains(c)).fold(0usize, |n, &c| n.saturating_mul(8) + (c - b'0') as usize);
+        let data = tar.get(o + 512..(o + 512).checked_add(size)?)?;
+        if matches!(h[156], b'0' | 0) && nm == name.as_bytes() {
+            return Some(data);
+        }
+        o += 512 + size.div_ceil(512) * 512;
+    }
+    None
+}
+
+/// Blob `path` (sotto `nvidia/`) per `driver`: in elenco, suo, con misura e impronta giuste.
+pub fn get(driver: &str, path: &str) -> Result<&'static [u8], String> {
+    let &(owner, _, size, hash) = LIST.iter().find(|e| e.1 == path).ok_or_else(|| format!("{}: non in elenco", path))?;
+    if owner != driver {
+        return Err(format!("{}: e' di {}, non di {}", path, owner, driver));
+    }
+    let tar = archive().ok_or("modulo nvfw assente (solo nella ISO di prova)")?;
+    // Licenza: i blob si usano solo se la copia di LICENCE.nvidia viaggia con loro.
+    find(tar, "nvidia/LICENCE.nvidia").ok_or("LICENCE.nvidia assente nel modulo")?;
+    let b = find(tar, &format!("nvidia/{}", path)).ok_or_else(|| format!("{}: assente nel modulo", path))?;
+    if b.len() != size {
+        return Err(format!("{}: {} byte invece di {}", path, b.len(), size));
+    }
+    let d = Blake2s256::digest(b);
+    if !d.iter().zip(hash.as_bytes().chunks(2)).all(|(x, h)| format!("{:02x}", x).as_bytes() == h) {
+        return Err(format!("{}: impronta BLAKE2s diversa", path));
+    }
+    Ok(b)
+}
+
+/// Controllo all'avvio di tutti i blob di `driver`: (file, byte). `None` se il modulo non c'è.
+pub fn check(driver: &str) -> Option<Result<(usize, usize), String>> {
+    archive()?;
+    Some(LIST.iter().filter(|e| e.0 == driver).try_fold((0, 0), |(n, b), e| get(driver, e.1).map(|x| (n + 1, b + x.len()))))
+}
