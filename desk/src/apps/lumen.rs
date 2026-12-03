@@ -107,7 +107,7 @@ enum Drag {
 struct Cache {
     src: (Id, i32, i32),
     src_img: Image,
-    geo: Option<(Id, i32, i32, [i32; 9], bool)>,
+    geo: Option<(Id, i32, i32, [i32; 11], bool)>,
     geo_img: Image,
     dev: Option<Recipe>,
     dev_bmp: Bitmap,
@@ -130,7 +130,7 @@ pub struct Lumen {
     pub tab: Tab,
     pub src: Source,
     /// Sezioni dell'ispettore chiuse.
-    pub folded: [bool; 10],
+    pub folded: [bool; 11],
     pub hsl_mode: u8,
     pub channel: u8,
     /// Divisore del confronto, 0..=1000.
@@ -160,7 +160,7 @@ pub struct Lumen {
     cache: Cache,
     recipes: BTreeMap<Id, Recipe>,
     thumbs: BTreeMap<Id, (Recipe, i32, Bitmap)>,
-    presets: Option<((Id, [i32; 9], i32), Vec<Bitmap>)>,
+    presets: Option<((Id, [i32; 11], i32), Vec<Bitmap>)>,
 }
 
 fn is_photo(k: &Kind) -> bool {
@@ -176,8 +176,8 @@ fn to_bmp(i: Image) -> Bitmap {
 }
 
 /// Regolazioni della geometria (le proporzioni no: contano solo per il ritaglio).
-fn gkey(r: &Recipe, crop: bool) -> [i32; 9] {
-    let mut k: [i32; 9] = r.v[lm::STRAIGHTEN..].try_into().unwrap();
+fn gkey(r: &Recipe, crop: bool) -> [i32; 11] {
+    let mut k: [i32; 11] = r.v[lm::STRAIGHTEN..].try_into().unwrap();
     k[8] = 0;
     if crop {
         k[4..8].copy_from_slice(&FULL);
@@ -249,7 +249,7 @@ impl Lumen {
             mode: if file.is_some() { Mode::Loupe } else { Mode::Browse },
             tab: Tab::Adjust,
             src: Source::All,
-            folded: [false, false, false, false, false, true, true, true, true, false],
+            folded: [false, false, false, false, false, true, true, true, true, true, false],
             hsl_mode: 1,
             channel: 0,
             split: 500,

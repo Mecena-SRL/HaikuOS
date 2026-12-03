@@ -261,6 +261,108 @@ fn export_tool(s: &mut State, a: &Value) -> Result<String, String> {
     Ok(format!("{out}: {}×{} {}, {} byte", img.w, img.h, if png { "PNG" } else { "JPEG" }, b.len()))
 }
 
+/// Numero 0..1 di `a` in decimillesimi.
+fn frac(a: &Value, k: &str) -> Option<i32> {
+    a.get(k).num().map(|v| (v * 10000.0) as i32)
+}
+
+fn mask(s: &mut State, a: &Value) -> Result<String, String> {
+    let act = a.get("action").str().unwrap_or("add");
+    step(s, a, "Maschera", |_, r| {
+        let idx = int(a, "index").map(|i| i as usize).filter(|&i| i >= 1 && i <= r.masks.len()).map(|i| i - 1);
+        match act {
+            "list" => {}
+            "clear" => r.masks.clear(),
+            "delete" => _ = r.masks.remove(idx.ok_or("manca 'index' valido (da 1) / missing index")?),
+            "add" | "set" => {
+                let m = if act == "add" {
+                    let k = a.get("kind").str().unwrap_or("radiale");
+                    r.masks.push(Mask::new(MASK_KINDS.iter().position(|x| *x == k).ok_or_else(|| format!("tipo: {} / bad kind", MASK_KINDS.join(", ")))? as u8));
+                    r.masks.last_mut().unwrap()
+                } else {
+                    &mut r.masks[idx.ok_or("manca 'index' valido (da 1) / missing index")?]
+                };
+                for (i, k) in ["x", "y", "x2", "y2"].iter().enumerate() {
+                    if let Some(v) = frac(a, k) {
+                        m.g[i] = v;
+                    }
+                }
+                if let Some(v) = frac(a, "rx") {
+                    m.g[2] = v;
+                }
+                if let Some(v) = frac(a, "ry") {
+                    m.g[3] = v;
+                }
+                m.feather = int(a, "feather").map_or(m.feather, |v| v.clamp(0, 100) as i32);
+                m.size = frac(a, "size").map_or(m.size, |v| v.clamp(10, 5000));
+                if let Some(Value::Bool(b)) = Some(a.get("invert")) {
+                    m.invert = *b;
+                }
+                if let Some(pts) = a.get("points").arr() {
+                    for p in pts {
+                        let q = p.arr().filter(|q| q.len() == 2).ok_or("points: [[x,y],...] 0..1")?;
+                        m.brush.push(((q[0].num().unwrap_or(0.0) * 10000.0) as i32, (q[1].num().unwrap_or(0.0) * 10000.0) as i32));
+                    }
+                }
+                if let Value::Obj(kv) = a.get("settings") {
+                    for (k, v) in kv {
+                        let i = MASK_ADJ.iter().position(|&i| PARAMS[i].key == k).ok_or_else(|| format!("regolazioni locali: {} / local keys", MASK_ADJ.map(|i| PARAMS[i].key).join(", ")))?;
+                        let p = &PARAMS[MASK_ADJ[i]];
+                        m.adj[i] = (v.num().unwrap_or(0.0) as i32).clamp(p.min, p.max);
+                    }
+                }
+            }
+            _ => return Err(format!("azione sconosciuta / unknown action: {act}")),
+        }
+        Ok(())
+    })
+}
+
+fn spot(s: &mut State, a: &Value) -> Result<String, String> {
+    let act = a.get("action").str().unwrap_or("add");
+    step(s, a, "Correttivo", |s, r| {
+        match act {
+            "clear" => r.spots.clear(),
+            "add" => {
+                let (x, y) = (frac(a, "x").ok_or("manca 'x' (0..1) / missing x")?, frac(a, "y").ok_or("manca 'y' (0..1) / missing y")?);
+                let rad = frac(a, "radius").unwrap_or(300).clamp(10, 3000);
+                let (sx, sy) = match (frac(a, "source_x"), frac(a, "source_y")) {
+                    (Some(sx), Some(sy)) => (sx, sy),
+                    _ => {
+                        let img = original(s, text(a, "photo")?)?;
+                        let mut g = r.clone();
+                        g.spots.clear();
+                        auto_source(&geometry(&img, &g), x, y, rad)
+                    }
+                };
+                r.spots.push(Spot { x, y, r: rad, sx, sy, clone: a.get("mode").str() == Some("clona") });
+            }
+            _ => return Err(format!("azione sconosciuta / unknown action: {act}")),
+        }
+        Ok(())
+    })
+}
+
+fn export_batch(s: &mut State, a: &Value) -> Result<String, String> {
+    let photos = a.get("photos").arr().ok_or("manca 'photos' (elenco) / missing photos")?;
+    let folder = text(a, "folder")?.trim_end_matches('/');
+    let png = a.get("format").str() == Some("png");
+    let e = Export { jpeg: !png, quality: int(a, "quality").unwrap_or(90).clamp(1, 100) as u8, long_edge: int(a, "size").unwrap_or(0).max(0) as u32, sharpen: int(a, "sharpen").unwrap_or(0).clamp(0, 2) as u8 };
+    let suffix = a.get("suffix").str().unwrap_or(" (Lumen)");
+    let mut o = String::new();
+    for p in photos {
+        let photo = p.str().ok_or("'photos': percorsi / paths")?;
+        let r = doc(s, photo)?.recipe().clone();
+        let (_, b) = export(&original(s, photo)?, &r, &e)?;
+        let out = format!("{folder}/{}", export_name(photo, suffix, e.jpeg));
+        if !(s.save)(&out, &b) {
+            return Err(format!("scrittura fallita / cannot write {out}"));
+        }
+        o += &format!("{out}: {} byte\n", b.len());
+    }
+    Ok(o)
+}
+
 fn histogram(s: &mut State, a: &Value) -> Result<String, String> {
     let photo = text(a, "photo")?;
     let r = doc(s, photo)?.recipe().clone();
@@ -302,12 +404,15 @@ pub fn tools() -> &'static [Tool] {
         Tool { name: "lumen_preset", desc: "Applica un preset (aspetto; la geometria resta) / Apply a preset", schema: schema!(r#""name":{"type":"string"}"#), run: apply_preset },
         Tool { name: "lumen_auto", desc: "Regolazione automatica di esposizione, bianchi, neri / Auto tone", schema: schema!(), run: auto_tool },
         Tool { name: "lumen_white_balance", desc: "Contagocce: rende neutro il punto x,y (0..1) dell'originale / White balance eyedropper", schema: schema!(r#""x":{"type":"number"}"#, r#""y":{"type":"number"}"#), run: eyedropper },
-        Tool { name: "lumen_reset", desc: "Ripristina una sezione (base, presenza, bianco, curva, colore, viraggio, dettaglio, effetti, bianconero, ritaglio) o tutto / Reset", schema: schema!(r#""section":{"type":"string"}"#), run: reset },
+        Tool { name: "lumen_reset", desc: "Ripristina una sezione (base, presenza, bianco, curva, colore, viraggio, dettaglio, effetti, bianconero, obiettivo, ritaglio, maschere, correttivo) o tutto / Reset", schema: schema!(r#""section":{"type":"string"}"#), run: reset },
         Tool { name: "lumen_history", desc: "Cronologia: list, undo, redo, goto (step da 1) / History, undo, redo", schema: schema!(r#""action":{"type":"string","enum":["list","undo","redo","goto"]}"#, r#""step":{"type":"integer"}"#), run: history },
         Tool { name: "lumen_snapshot", desc: "Istantanee: list, save, restore, delete (per nome) / Snapshots", schema: schema!(r#""action":{"type":"string","enum":["list","save","restore","delete"]}"#, r#""name":{"type":"string"}"#), run: snapshot },
         Tool { name: "lumen_version", desc: "Versioni (copie virtuali): list, duplicate, new, select, rename, delete (index da 1) / Virtual copies", schema: schema!(r#""action":{"type":"string","enum":["list","duplicate","new","select","rename","delete"]}"#, r#""index":{"type":"integer"}"#, r#""name":{"type":"string"}"#), run: version },
         Tool { name: "lumen_copy", desc: "Copia le impostazioni di una foto su altre (geometry: anche il ritaglio) / Copy-paste settings", schema: r#"{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"array","items":{"type":"string"}},"geometry":{"type":"boolean"}},"required":["from","to"]}"#, run: copy },
         Tool { name: "lumen_export", desc: "Esporta la foto sviluppata: format jpeg|png, quality 1-100, size lato lungo (0 = originale), sharpen 0-2 per lo schermo / Export", schema: schema!(r#""out":{"type":"string"}"#, r#""format":{"type":"string","enum":["jpeg","png"]}"#, r#""quality":{"type":"integer"}"#, r#""size":{"type":"integer"}"#, r#""sharpen":{"type":"integer"}"#), run: export_tool },
+        Tool { name: "lumen_mask", desc: "Regolazioni locali: add (kind radiale|lineare|pennello), set, delete, clear, list (index da 1). Posizioni 0..1: radiale x,y,rx,ry; lineare x,y→x2,y2; pennello points [[x,y]], size. settings: esposizione, contrasto, ombre, saturazione, temperatura, chiarezza; feather 0-100, invert / Local adjustment masks", schema: schema!(r#""action":{"type":"string","enum":["add","set","delete","clear","list"]}"#, r#""index":{"type":"integer"}"#, r#""kind":{"type":"string","enum":["radiale","lineare","pennello"]}"#, r#""x":{"type":"number"}"#, r#""y":{"type":"number"}"#, r#""x2":{"type":"number"}"#, r#""y2":{"type":"number"}"#, r#""rx":{"type":"number"}"#, r#""ry":{"type":"number"}"#, r#""size":{"type":"number"}"#, r#""feather":{"type":"integer"}"#, r#""invert":{"type":"boolean"}"#, r#""points":{"type":"array"}"#, r#""settings":{"type":"object","additionalProperties":{"type":"number"}}"#), run: mask },
+        Tool { name: "lumen_spot", desc: "Correttivo: add un punto x,y (0..1) di raggio radius (frazione del lato lungo), mode ripara|clona, sorgente source_x/source_y o automatica; clear / Spot healing and clone", schema: schema!(r#""action":{"type":"string","enum":["add","clear"]}"#, r#""x":{"type":"number"}"#, r#""y":{"type":"number"}"#, r#""radius":{"type":"number"}"#, r#""mode":{"type":"string","enum":["ripara","clona"]}"#, r#""source_x":{"type":"number"}"#, r#""source_y":{"type":"number"}"#), run: spot },
+        Tool { name: "lumen_export_batch", desc: "Esporta più foto sviluppate in una cartella: «nome (Lumen).jpg» (suffix), format, quality, size, sharpen / Batch export", schema: r#"{"type":"object","properties":{"photos":{"type":"array","items":{"type":"string"}},"folder":{"type":"string"},"suffix":{"type":"string"},"format":{"type":"string","enum":["jpeg","png"]},"quality":{"type":"integer"},"size":{"type":"integer"},"sharpen":{"type":"integer"}},"required":["photos","folder"]}"#, run: export_batch },
         Tool { name: "lumen_histogram", desc: "Istogramma della foto sviluppata: medie, percentili, tagli / Histogram summary", schema: schema!(), run: histogram },
     ]
 }
@@ -357,6 +462,12 @@ mod tests {
         ok(&mut s, "lumen_copy", r#"{"from":"Foto/a.png","to":["Foto/b.png"]}"#);
         assert!(FILES.with(|f| f.borrow().contains_key("Foto/.b.png.lumen")));
         assert!(ok(&mut s, "lumen_export", r#"{"photo":"Foto/a.png","out":"Foto/a.jpg","size":4,"sharpen":1}"#).contains("4×4 JPEG"));
+        assert!(ok(&mut s, "lumen_mask", r#"{"photo":"Foto/a.png","kind":"radiale","x":0.5,"y":0.4,"settings":{"esposizione":40}}"#).contains("maschera radiale 5000 4000 2500 2500 50 0 600 40"));
+        ok(&mut s, "lumen_mask", r#"{"photo":"Foto/a.png","kind":"pennello","points":[[0.1,0.1],[0.2,0.2]],"settings":{"saturazione":-50}}"#);
+        assert!(ok(&mut s, "lumen_mask", r#"{"photo":"Foto/a.png","action":"set","index":2,"invert":true}"#).contains("pennellata 1000,1000 2000,2000"));
+        assert!(!call(&mut s, "lumen_mask", r#"{"photo":"Foto/a.png","settings":{"luci":3}}"#).0);
+        assert!(ok(&mut s, "lumen_spot", r#"{"photo":"Foto/a.png","x":0.5,"y":0.5,"radius":0.1}"#).contains("toppa 5000 5000 1000"));
+        assert!(ok(&mut s, "lumen_export_batch", r#"{"photos":["Foto/a.png"],"folder":"Esportate/","format":"png"}"#).contains("Esportate/a (Lumen).png"));
         assert!(ok(&mut s, "lumen_histogram", r#"{"photo":"Foto/a.png"}"#).contains("percentili"));
         assert!(!call(&mut s, "lumen_set", r#"{"photo":"Foto/a.png","settings":{"boh":1}}"#).0);
         assert!(!call(&mut s, "lumen_version", r#"{"photo":"Foto/a.png","action":"delete","index":9}"#).0);

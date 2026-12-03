@@ -171,7 +171,7 @@ fn edit(s: &mut State, a: &Value) -> Result<String, String> {
     if let Some(i) = pick("crop", &CROPS.map(|c| c.0))? {
         p.crop = i;
     }
-    if let Some(i) = pick("filter", &FILTERS.map(|c| c.0))? {
+    if let Some(i) = pick("filter", &FILTERS)? {
         p.look = i;
     }
     for (k, f) in [("auto", &mut p.auto), ("fav", &mut p.fav), ("hidden", &mut p.hidden)] {
@@ -266,6 +266,27 @@ fn smart(s: &mut State, a: &Value) -> Result<String, String> {
     Ok(format!("{}: {}\n{}", sm.name, sm.rules.join(if sm.any { " o " } else { " e " }), lines(s, &s.library.smart_items(&sm))))
 }
 
+fn memory_style(s: &mut State, a: &Value) -> Result<String, String> {
+    let title = text(a, "title")?;
+    let l = &mut s.library;
+    if !l.memories().iter().any(|m| m.title == title) {
+        return Err(format!("ricordo sconosciuto / unknown memory: {title}"));
+    }
+    let mut st = l.style(title);
+    if let Some(t) = a.get("transition").str() {
+        st.fx = TRANSITIONS.iter().position(|x| x.eq_ignore_ascii_case(t)).ok_or_else(|| format!("transizioni: {} / transitions", TRANSITIONS.join(", ")))? as u8;
+    }
+    if let Some(m) = a.get("music").str() {
+        st.song = match m {
+            "tema" | "theme" => String::new(),
+            "nessuna" | "none" => "-".into(),
+            p => p.into(),
+        };
+    }
+    l.set_style(title, st.clone());
+    Ok(format!("{title}: {} · {}", TRANSITIONS[st.fx as usize], match st.song.as_str() { "" => "Tema di Kairos", "-" => "senza musica", p => p }))
+}
+
 fn memories(s: &mut State, _: &Value) -> Result<String, String> {
     let m = s.library.memories();
     Ok(if m.is_empty() { "nessun ricordo / no memories".into() } else { m.iter().map(|m| format!("{} — {} ({} foto)\n", m.title, m.sub, m.items.len())).collect() })
@@ -339,7 +360,7 @@ pub fn tools() -> &'static [Tool] {
         Tool {
             name: "kairos_edit",
             desc: "Stelle, preferita, nascosta, didascalia, luogo, data, parole chiave, persone e ritocchi veloci (esposizione, saturazione, calore, rotazione, ritaglio, filtro, auto) / Rate, tag, caption and quick-edit",
-            schema: r#"{"type":"object","properties":{"path":{"type":"string"},"stars":{"type":"integer"},"fav":{"type":"boolean"},"hidden":{"type":"boolean"},"caption":{"type":"string"},"place":{"type":"string"},"date":{"type":"integer"},"tag":{"type":"array","items":{"type":"string"}},"untag":{"type":"array","items":{"type":"string"}},"person":{"type":"array","items":{"type":"string"}},"unperson":{"type":"array","items":{"type":"string"}},"exposure":{"type":"integer","description":"centesimi di stop, -200..200"},"saturation":{"type":"integer"},"warmth":{"type":"integer"},"rotate":{"type":"integer","description":"gradi, multipli di 90"},"crop":{"type":"string","enum":["Originale","Quadrato","4:3","3:2","16:9","4:5"]},"filter":{"type":"string","enum":["Originale","Vivido","Caldo","Freddo","Portra","Cromo","Sbiadito","Vintage","Mono","Noir","Seppia"]},"auto":{"type":"boolean"},"reset":{"type":"boolean"}},"required":["path"]}"#,
+            schema: r#"{"type":"object","properties":{"path":{"type":"string"},"stars":{"type":"integer"},"fav":{"type":"boolean"},"hidden":{"type":"boolean"},"caption":{"type":"string"},"place":{"type":"string"},"date":{"type":"integer"},"tag":{"type":"array","items":{"type":"string"}},"untag":{"type":"array","items":{"type":"string"}},"person":{"type":"array","items":{"type":"string"}},"unperson":{"type":"array","items":{"type":"string"}},"exposure":{"type":"integer","description":"centesimi di stop, -200..200"},"saturation":{"type":"integer"},"warmth":{"type":"integer"},"rotate":{"type":"integer","description":"gradi, multipli di 90"},"crop":{"type":"string","enum":["Originale","Quadrato","4:3","3:2","16:9","4:5"]},"filter":{"type":"string","description":"un preset di Lumen (lumen_params) o Originale"},"auto":{"type":"boolean"},"reset":{"type":"boolean"}},"required":["path"]}"#,
             run: edit,
         },
         Tool { name: "kairos_delete", desc: "Sposta in Eliminati di recente (30 giorni) / Move to Recently Deleted", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"now":{"type":"integer"}},"required":["path"]}"#, run: delete },
@@ -353,6 +374,7 @@ pub fn tools() -> &'static [Tool] {
             run: smart,
         },
         Tool { name: "kairos_memories", desc: "Ricordi generati per luogo, persona, mese e preferite / Generated memories", schema: r#"{"type":"object","properties":{}}"#, run: memories },
+        Tool { name: "kairos_memory_style", desc: "Film di un ricordo: transition (Ken Burns, Dissolvenza, Scorrimento, Zoom) e music (tema, nessuna o percorso di un brano) / Memory movie style", schema: r#"{"type":"object","properties":{"title":{"type":"string"},"transition":{"type":"string"},"music":{"type":"string"}},"required":["title"]}"#, run: memory_style },
         Tool { name: "kairos_places", desc: "Luoghi con foto e coordinate / Places", schema: r#"{"type":"object","properties":{}}"#, run: places },
         Tool { name: "kairos_people", desc: "Persone e animali con foto / People and pets", schema: r#"{"type":"object","properties":{}}"#, run: people },
         Tool { name: "kairos_export", desc: "Esporta con i ritocchi (jpg, png, gif, bmp, qoi, tga, ppm), lato lungo massimo opzionale / Export the edited photo", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"out":{"type":"string"},"quality":{"type":"integer"},"max":{"type":"integer"}},"required":["path","out"]}"#, run: export },
@@ -380,8 +402,8 @@ mod tests {
         s.save = |p, b| p.starts_with("/out/") && !b.is_empty();
         assert!(call(&mut s, "kairos_add", r#"{"path":"/f/exif.jpg"}"#).unwrap().contains("6 maggio 2024"));
         call(&mut s, "kairos_add", r#"{"path":"/f/a.png","date":202610121030}"#).unwrap();
-        let e = call(&mut s, "kairos_edit", r#"{"path":"/f/a.png","stars":4,"fav":true,"caption":"Rifugio\tall'alba","place":"Cortina d'Ampezzo","tag":["neve","sci"],"person":"Anna","filter":"Mono","crop":"Quadrato","rotate":90}"#).unwrap();
-        assert!(e.contains("didascalia=Rifugio all'alba") && e.contains("filtro=8") && e.contains("persone=Anna"), "{e}");
+        let e = call(&mut s, "kairos_edit", r#"{"path":"/f/a.png","stars":4,"fav":true,"caption":"Rifugio\tall'alba","place":"Cortina d'Ampezzo","tag":["neve","sci"],"person":"Anna","filter":"B&N Noir","crop":"Quadrato","rotate":90}"#).unwrap();
+        assert!(e.contains("didascalia=Rifugio all'alba") && e.contains("filtro=B&N Noir") && e.contains("persone=Anna"), "{e}");
         assert!(call(&mut s, "kairos_edit", r#"{"path":"/f/a.png","filter":"Lomo"}"#).is_err());
         call(&mut s, "kairos_edit", r#"{"path":"/f/a.png","untag":["sci"]}"#).unwrap();
         assert_eq!(s.library.photos[1].tags, vec![String::from("neve")]);
@@ -397,6 +419,7 @@ mod tests {
         assert!(call(&mut s, "kairos_people", "{}").unwrap().starts_with("Anna"));
         assert!(call(&mut s, "kairos_places", "{}").unwrap().contains("Cortina"));
         call(&mut s, "kairos_memories", "{}").unwrap();
+        assert!(call(&mut s, "kairos_memory_style", r#"{"title":"Boh"}"#).is_err());
         assert!(call(&mut s, "kairos_export", r#"{"path":"/f/a.png","out":"/out/a.jpg","max":2}"#).unwrap().contains("byte"));
         assert!(call(&mut s, "kairos_export", r#"{"path":"/f/a.png","out":"/out/a.webp"}"#).is_err());
         call(&mut s, "kairos_delete", r#"{"path":"/f/a.png"}"#).unwrap();

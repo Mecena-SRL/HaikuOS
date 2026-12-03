@@ -1199,6 +1199,7 @@ fn id3v2(ver: u8, flags: u8, body: &[u8], t: &mut Tags, cover_type: &mut Option<
             b"TALB" | b"TAL" => t.album = txt(),
             b"TYER" | b"TYE" | b"TDRC" => t.year = num(&txt()),
             b"TRCK" | b"TRK" => t.track = num(&txt()),
+            b"TPOS" | b"TPA" => t.disc = num(&txt()),
             b"TCON" | b"TCO" => t.genre = genre(&txt()),
             b"APIC" | b"PIC" => {
                 // codifica, MIME (o formato di 3 lettere), tipo, descrizione, immagine

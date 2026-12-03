@@ -90,6 +90,8 @@ pub struct Tags {
     pub album: String,
     pub year: u32,
     pub track: u32,
+    /// Numero del disco (0 = non indicato).
+    pub disc: u32,
     pub genre: String,
     /// Copertina così com'è nel file (JPEG o PNG).
     pub cover: Option<Vec<u8>>,

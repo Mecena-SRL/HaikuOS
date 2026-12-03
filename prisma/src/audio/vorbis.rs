@@ -120,6 +120,7 @@ pub(crate) fn comments(p: &[u8], t: &mut Tags) {
             "ALBUM" => t.album = v.into(),
             "DATE" | "YEAR" => t.year = super::mp3::num(v),
             "TRACKNUMBER" => t.track = super::mp3::num(v),
+            "DISCNUMBER" => t.disc = super::mp3::num(v),
             "GENRE" => t.genre = v.into(),
             "METADATA_BLOCK_PICTURE" => {
                 if let Some((ty, img)) = picture(&base64(v)) {

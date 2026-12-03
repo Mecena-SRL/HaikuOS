@@ -6,7 +6,7 @@
 //!
 //! Le date sono numeri `AAAAMMGGhhmm` (si ordinano da sole e si leggono nel file di testo).
 use alloc::{format, string::{String, ToString}, vec::Vec};
-use prisma::image::ops::{self, Preset};
+use prisma::image::ops;
 use prisma::Image;
 
 mod tools;
@@ -14,20 +14,10 @@ mod views;
 pub use tools::{format_of, render, tools};
 pub use views::*;
 
-/// Filtri rapidi: nome e preset di prisma (il primo è l'originale).
-pub const FILTERS: [(&str, Option<Preset>); 11] = [
-    ("Originale", None),
-    ("Vivido", Some(Preset::Vivid)),
-    ("Caldo", Some(Preset::Warm)),
-    ("Freddo", Some(Preset::Cool)),
-    ("Portra", Some(Preset::Portra)),
-    ("Cromo", Some(Preset::Chrome)),
-    ("Sbiadito", Some(Preset::Fade)),
-    ("Vintage", Some(Preset::Vintage)),
-    ("Mono", Some(Preset::Mono)),
-    ("Noir", Some(Preset::Noir)),
-    ("Seppia", Some(Preset::Sepia)),
-];
+/// Filtri rapidi: gli stessi preset di Lumen (`lumen::PRESETS`), dopo «Originale».
+pub const FILTERS: [&str; 15] = ["Originale", "Naturale", "Vivido", "Teal & Orange", "Caldo", "Freddo", "Portra", "Kodachrome", "Sbiadito", "Vintage", "Cromo", "B&N Neutro", "B&N Noir", "B&N Morbido", "Seppia"];
+/// I filtri di prima (numeri nel file della libreria) con il nome che hanno ora.
+const OLD_FILTERS: [&str; 11] = ["Originale", "Vivido", "Caldo", "Freddo", "Portra", "Cromo", "Sbiadito", "Vintage", "B&N Neutro", "B&N Noir", "Seppia"];
 
 /// Ritagli rapidi: nome e proporzioni (0 = originale).
 pub const CROPS: [(&str, u32, u32); 6] = [("Originale", 0, 0), ("Quadrato", 1, 1), ("4:3", 4, 3), ("3:2", 3, 2), ("16:9", 16, 9), ("4:5", 4, 5)];
@@ -134,8 +124,8 @@ impl Photo {
             let a = ops::Adjust { exposure: self.exposure as f32 / 100.0, saturation: self.saturation as f32 / 100.0, temperature: self.warmth as f32 / 100.0, ..Default::default() };
             ops::adjust(&mut o, &a);
         }
-        if let Some((_, Some(p))) = FILTERS.get(self.look as usize) {
-            ops::preset(&mut o, *p);
+        if let Some(t) = FILTERS.get(self.look as usize).and_then(|n| crate::lumen::preset(n)).filter(|_| self.look > 0) {
+            crate::lumen::tone(&mut o, &crate::lumen::Recipe::from_text(t).unwrap_or_default(), 1.0);
         }
         o
     }
@@ -161,7 +151,7 @@ impl Photo {
         kv("calore", format!("{}", self.warmth), self.warmth != 0);
         kv("giri", format!("{}", self.turns), self.turns != 0);
         kv("ritaglio", format!("{}", self.crop), self.crop != 0);
-        kv("filtro", format!("{}", self.look), self.look != 0);
+        kv("filtro", FILTERS[self.look as usize % FILTERS.len()].into(), self.look != 0);
         kv("auto", String::new(), self.auto);
         kv("preferita", String::new(), self.fav);
         kv("nascosta", String::new(), self.hidden);
@@ -194,7 +184,10 @@ impl Photo {
                 "calore" => p.warmth = n()?.clamp(-100, 100) as i32,
                 "giri" => p.turns = n()?.rem_euclid(4) as u8,
                 "ritaglio" => p.crop = (n()? as usize).min(CROPS.len() - 1) as u8,
-                "filtro" => p.look = (n()? as usize).min(FILTERS.len() - 1) as u8,
+                "filtro" => {
+                    let name = v.parse::<usize>().ok().map_or(v, |i| OLD_FILTERS[i.min(OLD_FILTERS.len() - 1)]);
+                    p.look = FILTERS.iter().position(|f| *f == name).unwrap_or(0) as u8;
+                }
                 "auto" => p.auto = true,
                 "preferita" => p.fav = true,
                 "nascosta" => p.hidden = true,
@@ -235,6 +228,19 @@ pub struct Library {
     pub photos: Vec<Photo>,
     pub albums: Vec<Album>,
     pub smart: Vec<Smart>,
+    /// Stile dei film dei ricordi, per titolo: transizione (`TRANSITIONS`) e musica.
+    pub styles: Vec<(String, Style)>,
+}
+
+/// Transizioni dei film dei ricordi e delle presentazioni.
+pub const TRANSITIONS: [&str; 4] = ["Ken Burns", "Dissolvenza", "Scorrimento", "Zoom"];
+
+/// Come suona e scorre il film di un ricordo.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Style {
+    pub fx: u8,
+    /// "" = tema di Kairos, "-" = senza musica, altrimenti il percorso del brano.
+    pub song: String,
 }
 
 impl Library {
@@ -300,6 +306,17 @@ impl Library {
         v
     }
 
+    /// Stile del ricordo `title` (quello predefinito se non è mai stato scelto).
+    pub fn style(&self, title: &str) -> Style {
+        self.styles.iter().find(|s| s.0 == title).map(|s| s.1.clone()).unwrap_or_default()
+    }
+    pub fn set_style(&mut self, title: &str, st: Style) {
+        self.styles.retain(|s| s.0 != title);
+        if st != Style::default() {
+            self.styles.push((clean(title, ""), Style { fx: st.fx.min(TRANSITIONS.len() as u8 - 1), song: clean(&st.song, "") }));
+        }
+    }
+
     /// File di testo: intestazione, una riga per foto, album e album smart.
     pub fn to_text(&self) -> String {
         let mut s = String::from("kairos 2\n");
@@ -314,6 +331,9 @@ impl Library {
             a.rules.iter().for_each(|p| s.push_str(&format!("\t{p}")));
             s.push('\n');
         }
+        for (t, st) in &self.styles {
+            s.push_str(&format!("ricordo\t{t}\t{}\t{}\n", TRANSITIONS[st.fx as usize % TRANSITIONS.len()], st.song));
+        }
         s
     }
 
@@ -326,6 +346,10 @@ impl Library {
             match f[0] {
                 "foto" => l.photos.push(Photo::from_fields(f.get(1).ok_or_else(bad)?, &f[2..])?),
                 "album" => l.albums.push(Album { name: f.get(1).ok_or_else(bad)?.to_string(), photos: f[2..].iter().map(|x| String::from(*x)).collect() }),
+                "ricordo" if f.len() >= 3 => {
+                    let fx = TRANSITIONS.iter().position(|t| *t == f[2]).unwrap_or(0) as u8;
+                    l.styles.push((f[1].into(), Style { fx, song: f.get(3).unwrap_or(&"").to_string() }));
+                }
                 "smart" if f.len() >= 3 => l.smart.push(Smart { name: f[1].into(), any: f[2] == "una", rules: f[3..].iter().map(|x| String::from(*x)).collect() }),
                 _ => {
                     let n = |i: usize| f.get(i).and_then(|x| x.parse::<i32>().ok()).ok_or_else(bad);
@@ -572,6 +596,18 @@ mod tests {
         l.smart.push(Smart { name: "Belle".into(), any: false, rules: alloc::vec!["stelle>=3".into()] });
         let t = l.to_text();
         assert_eq!(Library::from_text(&t).unwrap(), l);
+        assert!(t.contains("\tfiltro=Teal & Orange"));
+        l.set_style("Cortina", Style { fx: 3, song: "-".into() });
+        l.set_style("Mare", Style::default());
+        let t2 = l.to_text();
+        assert!(t2.ends_with("ricordo\tCortina\tZoom\t-\n"));
+        assert_eq!(Library::from_text(&t2).unwrap(), l);
+        assert_eq!(l.style("Mare"), Style::default());
+        // i filtri di prima erano numeri: «8» era Mono
+        assert_eq!(Library::from_text("foto\tx\tfiltro=8\n").unwrap().photos[0].look, 11);
+        for (i, f) in FILTERS.iter().enumerate().skip(1) {
+            assert_eq!(crate::lumen::PRESETS[i - 1].1, *f);
+        }
         let old = Library::from_text("a.png\t4\t100\t1\tmare\n").unwrap();
         assert_eq!((old.photos[0].stars, old.photos[0].turns, old.photos[0].tags.len()), (4, 1, 1));
         assert!(Library::from_text("foto\tx\tstelle=tre\n").is_err());
@@ -603,7 +639,7 @@ mod tests {
         assert!(p.gps.is_some() && !p.place.is_empty());
         let mut img = Image::new(8, 4);
         img.px.iter_mut().for_each(|x| *x = 0xFF40_4040);
-        (p.turns, p.crop, p.exposure, p.look) = (1, 1, 100, 8);
+        (p.turns, p.crop, p.exposure, p.look) = (1, 1, 100, 11);
         let o = p.develop(&img);
         assert_eq!((o.w, o.h), (4, 4));
         let c = o.px[5];

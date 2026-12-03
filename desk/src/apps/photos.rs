@@ -2018,10 +2018,10 @@ impl Photos {
         y = sr.b() + 6;
         let tab = self.edit_tab;
         if tab == 1 {
-            Self::section(p, x, &mut y, "Filtri", &th);
+            Self::section(p, x, &mut y, "Filtri · gli stessi preset di Lumen", &th);
             let cols = (w / 84).clamp(3, 6);
             let fw = (w - (cols - 1) * 10) / cols;
-            for (n, (name, _)) in FILTERS.iter().enumerate() {
+            for (n, name) in FILTERS.iter().enumerate() {
                 let (c, row) = (n as i32 % cols, n as i32 / cols);
                 let fr = Rect::new(x + c * (fw + 10), y + row * (fw + th.fs_small + 16), fw, fw);
                 let mut alt = ph.clone();

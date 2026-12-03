@@ -936,6 +936,62 @@ pub fn grain(img: &mut Image, amount: f32, size: f32, seed: u32) {
     }
 }
 
+/// Riduzione del rumore separata, come negli sviluppatori RAW: la luminanza si leviga solo
+/// dove le differenze sono piccole (i bordi restano), la crominanza (macchie di colore, più
+/// larghe) si sfoca di più. `luma`, `chroma` 0..=1; `radius` in pixel.
+pub fn denoise_ycc(img: &mut Image, luma: f32, chroma: f32, radius: f32) {
+    if luma <= 0.0 && chroma <= 0.0 {
+        return;
+    }
+    // Y, Cb, Cr in 0..255 (Cb e Cr spostati di 128) dentro un'immagine, per le sfocature
+    let ycc = |p: u32| {
+        let c = rgb(p).map(|v| v * 255.0);
+        let y = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        [y, (c[2] - y) * 0.564 + 128.0, (c[0] - y) * 0.713 + 128.0]
+    };
+    let q = |v: f32| (v.clamp(0.0, 255.0) + 0.5) as u32;
+    let mut a = Image { w: img.w, h: img.h, px: img.px.iter().map(|&p| { let v = ycc(p); 0xFF00_0000 | q(v[0]) << 16 | q(v[1]) << 8 | q(v[2]) }).collect() };
+    let orig = a.clone();
+    let mut yb = a.clone();
+    gaussian_blur(&mut yb, (radius * (1.0 + luma)).max(0.5));
+    gaussian_blur(&mut a, (radius * (2.0 + 6.0 * chroma)).max(0.5));
+    let t = 4.0 + 36.0 * luma;
+    for (i, p) in img.px.iter_mut().enumerate() {
+        let (o, yv, cv) = (orig.px[i], yb.px[i], a.px[i]);
+        let ch = |v: u32, s: u32| ((v >> s) & 255) as f32;
+        let (y0, y1) = (ch(o, 16), ch(yv, 16));
+        let w = (1.0 - smoothstep(t * 0.5, t, (y0 - y1).abs())) * (luma * 1.3).min(1.0);
+        let y = y0 + (y1 - y0) * w;
+        let k = chroma.min(1.0);
+        let cb = ch(o, 8) + (ch(cv, 8) - ch(o, 8)) * k - 128.0;
+        let cr = ch(o, 0) + (ch(cv, 0) - ch(o, 0)) * k - 128.0;
+        let c = [y + 1.402 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.772 * cb];
+        *p = pack(*p, c.map(|v| v / 255.0));
+    }
+}
+
+/// Correzioni dell'obiettivo. `distortion` > 0 raddrizza il barilotto (le linee che si
+/// curvano verso l'esterno), < 0 il cuscinetto; i bordi non restano mai vuoti. `vignette`
+/// 0..=1 schiarisce gli angoli scuriti dall'obiettivo.
+pub fn lens(img: &Image, distortion: f32, vignette: f32) -> Image {
+    let (w, h) = (img.w as f32, img.h as f32);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let diag = m::sqrt(cx * cx + cy * cy).max(1.0);
+    let a = distortion * 0.25;
+    let s = 1.0 / (1.0 - a).max(1.0);
+    let mut out = Image { w: img.w, h: img.h, px: Vec::with_capacity(img.px.len()) };
+    for y in 0..img.h {
+        for x in 0..img.w {
+            let (dx, dy) = ((x as f32 + 0.5 - cx) / diag, (y as f32 + 0.5 - cy) / diag);
+            let r2 = dx * dx + dy * dy;
+            let k = if a == 0.0 { 1.0 } else { (1.0 - a * r2) * s };
+            let p = if k == 1.0 { img.px[(y * img.w + x) as usize] } else { unpm(bilinear(img, cx + dx * k * diag - 0.5, cy + dy * k * diag - 0.5)) | 0xFF00_0000 };
+            out.px.push(if vignette > 0.0 { pack(p, rgb(p).map(|v| v * (1.0 + vignette * 0.9 * r2 * r2 * 1.6))) } else { p });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1181,4 +1237,29 @@ mod tests {
         denoise(&mut n, 0.8, 1.0);
         assert_eq!((n.w, n.h), (32, 24));
     }
+    #[test]
+    fn denoise_ycc_and_lens() {
+        // rumore di colore su un grigio: la crominanza sparisce, la luminanza resta vicina
+        let mut img = Image::new(32, 32);
+        for (i, p) in img.px.iter_mut().enumerate() {
+            let n = (i as u32).wrapping_mul(2654435761) >> 27;
+            *p = 0xFF00_0000 | (110 + n) << 16 | 120 << 8 | (130 - n);
+        }
+        let spread = |im: &Image| im.px.iter().map(|p| ((p >> 16) & 255) as i32 - (p & 255) as i32).fold((i32::MAX, i32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        let before = spread(&img);
+        denoise_ycc(&mut img, 0.3, 1.0, 1.0);
+        let after = spread(&img);
+        assert!(after.1 - after.0 < (before.1 - before.0) / 2, "{before:?} {after:?}");
+        // obiettivo: neutro senza correzioni, angoli più chiari con la vignetta, niente buchi
+        let g = pattern(40, 30, false);
+        assert_eq!(lens(&g, 0.0, 0.0), g);
+        let mut grey = Image::new(40, 30);
+        grey.px.iter_mut().for_each(|p| *p = 0xFF80_8080);
+        let v = lens(&grey, 0.0, 1.0);
+        assert!(v.px[0] & 255 > 0xA0 && v.px[15 * 40 + 20] & 255 < 0x84);
+        for d in [-1.0, 1.0] {
+            assert!(lens(&grey, d, 0.0).px.iter().all(|&p| p >> 24 == 0xFF && (p & 255) > 0x70), "{d}");
+        }
+    }
+
 }

@@ -267,7 +267,7 @@ fn main() {
             let l = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut Lumen) };
             match n {
                 "lumen-colore" => {
-                    l.folded = [true, true, true, true, false, false, true, true, true, true];
+                    l.folded = [true, true, true, true, false, false, true, true, true, true, true];
                     l.hsl_mode = 1;
                     l.live.hsl[5] = [-20, 35, -15];
                     l.live.hsl[3] = [10, -30, 0];
@@ -275,7 +275,7 @@ fn main() {
                     l.live.set(lm::SPLIT + 3, 45);
                 }
                 "lumen-curva" => {
-                    l.folded = [true, true, true, false, true, true, false, false, true, true];
+                    l.folded = [true, true, true, false, true, true, false, false, true, true, true];
                     l.channel = 3;
                     l.live.curves[3] = vec![(0, 12), (90, 80), (180, 196), (255, 240)];
                     l.live.set(lm::SHARPEN, 60);

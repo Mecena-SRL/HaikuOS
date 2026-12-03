@@ -48,7 +48,8 @@ pub const PARAMS: [Param; N] = [
     p("viraggio-bilanciamento", "Bilanciamento", -100, 100, 0),
     p("nitidezza", "Nitidezza", 0, 150, 0),
     p("nitidezza-raggio", "Raggio", 5, 30, 10),
-    p("rumore", "Riduzione rumore", 0, 100, 0),
+    p("rumore", "Rumore luminanza", 0, 100, 0),
+    p("rumore-colore", "Rumore colore", 0, 100, 0),
     p("vignetta", "Vignettatura", -100, 100, 0),
     p("vignetta-centro", "Punto medio", 0, 100, 50),
     p("grana", "Grana", 0, 100, 0),
@@ -63,8 +64,10 @@ pub const PARAMS: [Param; N] = [
     p("ritaglio-l", "Larghezza", 1, 10000, 10000),
     p("ritaglio-a", "Altezza", 1, 10000, 10000),
     p("proporzione", "Proporzioni", 0, 7, 0),
+    p("obiettivo-distorsione", "Distorsione", -100, 100, 0),
+    p("obiettivo-vignetta", "Vignettatura dell'obiettivo", 0, 100, 0),
 ];
-pub const N: usize = 34;
+pub const N: usize = 37;
 
 pub const EXPOSURE: usize = 0;
 pub const CONTRAST: usize = 1;
@@ -81,29 +84,33 @@ pub const TINT: usize = 11;
 pub const SPLIT: usize = 12;
 pub const SHARPEN: usize = 17;
 pub const NOISE: usize = 19;
-pub const VIGNETTE: usize = 20;
-pub const GRAIN: usize = 22;
-pub const MONO: usize = 24;
-pub const STRAIGHTEN: usize = 25;
-pub const ROTATE: usize = 26;
-pub const FLIP_H: usize = 27;
-pub const FLIP_V: usize = 28;
-pub const CROP: usize = 29;
-pub const ASPECT: usize = 33;
+pub const NOISE_COLOR: usize = 20;
+pub const VIGNETTE: usize = 21;
+pub const GRAIN: usize = 23;
+pub const MONO: usize = 25;
+/// Da qui in poi la geometria e l'obiettivo: restano quando si applica un preset.
+pub const STRAIGHTEN: usize = 26;
+pub const ROTATE: usize = 27;
+pub const FLIP_H: usize = 28;
+pub const FLIP_V: usize = 29;
+pub const CROP: usize = 30;
+pub const ASPECT: usize = 34;
+pub const LENS: usize = 35;
 
 /// Sezioni dell'ispettore: chiave (per `lumen_reset`), titolo, regolazioni.
 /// «curva» e «colore» non hanno regolazioni in `v` (curve e miscelatore a parte).
-pub const SECTIONS: [(&str, &str, core::ops::Range<usize>); 10] = [
+pub const SECTIONS: [(&str, &str, core::ops::Range<usize>); 11] = [
     ("base", "Base", 0..7),
     ("presenza", "Presenza", 7..10),
     ("bianco", "Bilanciamento del bianco", 10..12),
     ("curva", "Curva tonale", 0..0),
     ("colore", "Colore", 0..0),
     ("viraggio", "Viraggio diviso", 12..17),
-    ("dettaglio", "Dettaglio", 17..20),
-    ("effetti", "Effetti", 20..24),
-    ("bianconero", "Bianco e nero", 24..25),
-    ("ritaglio", "Ritaglio", 25..34),
+    ("dettaglio", "Dettaglio", 17..21),
+    ("effetti", "Effetti", 21..25),
+    ("bianconero", "Bianco e nero", 25..26),
+    ("obiettivo", "Correzioni obiettivo", 35..37),
+    ("ritaglio", "Ritaglio", 26..35),
 ];
 
 /// Tinte del miscelatore (righe `colore <tinta> t s l`).
@@ -115,6 +122,115 @@ pub const MONO_NAMES: [&str; 5] = ["Spento", "Neutro", "Filtro rosso", "Filtro v
 /// Proporzioni del ritaglio: nome, larghezza, altezza (0 = libera, 1:0 = originale).
 pub const ASPECTS: [(&str, u32, u32); 8] = [("Libera", 0, 0), ("Originale", 1, 0), ("1:1", 1, 1), ("4:3", 4, 3), ("3:2", 3, 2), ("16:9", 16, 9), ("5:4", 5, 4), ("4:5", 4, 5)];
 
+/// Tipi di maschera per le regolazioni locali.
+pub const MASK_KINDS: [&str; 3] = ["radiale", "lineare", "pennello"];
+/// Regolazioni di una maschera (indici in `PARAMS`).
+pub const MASK_ADJ: [usize; 6] = [EXPOSURE, CONTRAST, SHADOWS, SATURATION, TEMP, CLARITY];
+
+/// Regolazione locale: dove (forma in decimillesimi della foto sviluppata) e cosa.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Mask {
+    /// 0 radiale, 1 lineare (sfuma da `g[0..2]` a `g[2..4]`), 2 pennello.
+    pub kind: u8,
+    /// Radiale: centro x, y e raggi x, y; lineare: punto pieno e punto nullo.
+    pub g: [i32; 4],
+    /// Sfumatura del bordo 0..=100 (radiale e pennello).
+    pub feather: i32,
+    pub invert: bool,
+    /// Pennello: raggio in decimillesimi del lato lungo e i punti delle pennellate.
+    pub size: i32,
+    pub brush: Vec<(i32, i32)>,
+    /// Valori delle regolazioni `MASK_ADJ`.
+    pub adj: [i32; 6],
+}
+
+impl Mask {
+    pub fn new(kind: u8) -> Mask {
+        let g = match kind {
+            0 => [5000, 5000, 2500, 2500],
+            1 => [5000, 0, 5000, 5000],
+            _ => [0; 4],
+        };
+        Mask { kind: kind.min(2), g, feather: 50, size: 600, ..Default::default() }
+    }
+
+    /// Peso 0..=1 della maschera su ogni pixel di un'immagine w×h.
+    pub fn weights(&self, w: u32, h: u32) -> Vec<f32> {
+        let (fw, fh) = (w as f32, h as f32);
+        let px = |v: i32, n: f32| v as f32 * n / 10000.0;
+        let f = (self.feather as f32 / 100.0).clamp(0.02, 1.0);
+        let ss = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let mut o = alloc::vec![0.0f32; (w * h) as usize];
+        match self.kind {
+            0 => {
+                let (cx, cy, rx, ry) = (px(self.g[0], fw), px(self.g[1], fh), px(self.g[2], fw).max(1.0), px(self.g[3], fh).max(1.0));
+                for (i, v) in o.iter_mut().enumerate() {
+                    let (x, y) = ((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5);
+                    let d = ops::m::sqrt(((x - cx) / rx) * ((x - cx) / rx) + ((y - cy) / ry) * ((y - cy) / ry));
+                    *v = 1.0 - ss(1.0 - f, 1.0, d);
+                }
+            }
+            1 => {
+                let (ax, ay, bx, by) = (px(self.g[0], fw), px(self.g[1], fh), px(self.g[2], fw), px(self.g[3], fh));
+                let (dx, dy) = (bx - ax, by - ay);
+                let l2 = (dx * dx + dy * dy).max(1.0);
+                for (i, v) in o.iter_mut().enumerate() {
+                    let (x, y) = ((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5);
+                    *v = 1.0 - ss(0.0, 1.0, ((x - ax) * dx + (y - ay) * dy) / l2);
+                }
+            }
+            _ => {
+                let r = (self.size as f32 * fw.max(fh) / 10000.0).max(1.0);
+                for &(bx, by) in &self.brush {
+                    let (cx, cy) = (px(bx, fw), px(by, fh));
+                    let (x0, x1) = (((cx - r).max(0.0)) as u32, ((cx + r + 1.0) as u32).min(w));
+                    let (y0, y1) = (((cy - r).max(0.0)) as u32, ((cy + r + 1.0) as u32).min(h));
+                    for y in y0..y1 {
+                        for x in x0..x1 {
+                            let (ddx, ddy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                            let k = 1.0 - ss(1.0 - f, 1.0, ops::m::sqrt(ddx * ddx + ddy * ddy) / r);
+                            let v = &mut o[(y * w + x) as usize];
+                            *v = v.max(k);
+                        }
+                    }
+                }
+            }
+        }
+        if self.invert {
+            o.iter_mut().for_each(|v| *v = 1.0 - *v);
+        }
+        o
+    }
+
+    /// Riga del testo della ricetta.
+    fn text(&self) -> String {
+        let mut s = format!("maschera {} {} {} {} {} {} {} {}", MASK_KINDS[self.kind as usize], self.g[0], self.g[1], self.g[2], self.g[3], self.feather, self.invert as u8, self.size);
+        for a in self.adj {
+            s += &format!(" {a}");
+        }
+        s += "\n";
+        if !self.brush.is_empty() {
+            s += &format!("pennellata {}\n", self.brush.iter().map(|(x, y)| format!("{x},{y}")).collect::<Vec<_>>().join(" "));
+        }
+        s
+    }
+}
+
+/// Correttivo: copia (o ripara, adattando il colore) il disco di centro `x, y` e raggio `r`
+/// prendendolo da `sx, sy`. Decimillesimi della foto sviluppata (`r` del lato lungo).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub x: i32,
+    pub y: i32,
+    pub r: i32,
+    pub sx: i32,
+    pub sy: i32,
+    pub clone: bool,
+}
+
 /// Ricetta di sviluppo.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recipe {
@@ -123,11 +239,14 @@ pub struct Recipe {
     pub hsl: [[i32; 3]; 8],
     /// Punti delle curve (ingresso, uscita); vuota = identità.
     pub curves: [Vec<(u8, u8)>; 4],
+    /// Regolazioni locali e correttivi (della foto: restano con i preset).
+    pub masks: Vec<Mask>,
+    pub spots: Vec<Spot>,
 }
 
 impl Default for Recipe {
     fn default() -> Recipe {
-        Recipe { v: PARAMS.map(|p| p.def), hsl: [[0; 3]; 8], curves: Default::default() }
+        Recipe { v: PARAMS.map(|p| p.def), hsl: [[0; 3]; 8], curves: Default::default(), masks: Vec::new(), spots: Vec::new() }
     }
 }
 
@@ -157,7 +276,7 @@ impl Recipe {
     pub fn changes(&self) -> usize {
         let moved = |i: usize| self.v[i] != PARAMS[i].def;
         let v = (0..N).filter(|&i| !(CROP..CROP + 4).contains(&i) && moved(i)).count() + (CROP..CROP + 4).any(moved) as usize;
-        v + self.hsl.iter().filter(|h| **h != [0; 3]).count() + self.curves.iter().filter(|c| !c.is_empty()).count()
+        v + self.hsl.iter().filter(|h| **h != [0; 3]).count() + self.curves.iter().filter(|c| !c.is_empty()).count() + self.masks.len() + self.spots.len()
     }
     /// Regolazioni di una sezione ancora al neutro.
     pub fn section_default(&self, s: usize) -> bool {
@@ -175,6 +294,9 @@ impl Recipe {
             *self = d;
             return Ok(());
         }
+        if self.reset_local(key) {
+            return Ok(());
+        }
         let s = SECTIONS.iter().find(|s| s.0 == key).ok_or_else(|| format!("sezione sconosciuta / unknown section: {key}"))?;
         match key {
             "curva" => self.curves = d.curves,
@@ -183,17 +305,25 @@ impl Recipe {
         }
         Ok(())
     }
+    /// Toglie tutte le maschere (`"maschere"`) o tutti i correttivi (`"correttivo"`).
+    pub fn reset_local(&mut self, key: &str) -> bool {
+        match key {
+            "maschere" => self.masks.clear(),
+            "correttivo" => self.spots.clear(),
+            _ => return false,
+        }
+        true
+    }
     /// L'aspetto (tutto tranne la geometria): per copiare/incollare e per i preset.
     pub fn look(&self, from: &Recipe) -> Recipe {
         let mut o = from.clone();
         o.v[STRAIGHTEN..].copy_from_slice(&self.v[STRAIGHTEN..]);
+        (o.masks, o.spots) = (self.masks.clone(), self.spots.clone());
         o
     }
     /// Applica un preset: l'aspetto torna neutro, poi le righe del preset; la geometria resta.
     pub fn apply_preset(&mut self, text: &str) {
-        let mut p = Recipe::from_text(text).unwrap_or_default();
-        p.v[STRAIGHTEN..].copy_from_slice(&self.v[STRAIGHTEN..]);
-        *self = p;
+        *self = self.look(&Recipe::from_text(text).unwrap_or_default());
     }
 
     /// Una riga per ogni regolazione diversa dal neutro.
@@ -214,6 +344,12 @@ impl Recipe {
                 s += &format!("{k} {}\n", points_text(c));
             }
         }
+        for m in &self.masks {
+            s += &m.text();
+        }
+        for p in &self.spots {
+            s += &format!("toppa {} {} {} {} {} {}\n", p.x, p.y, p.r, p.sx, p.sy, p.clone as u8);
+        }
         s
     }
     pub fn from_text(s: &str) -> Result<Recipe, String> {
@@ -230,6 +366,24 @@ impl Recipe {
             self.set(i, v.trim().parse().ok()?);
         } else if let Some(i) = CURVES.iter().position(|c| *c == k) {
             self.curves[i] = parse_points(v)?;
+        } else if k == "maschera" {
+            let mut f = v.split_whitespace();
+            let name = f.next()?;
+            let kind = MASK_KINDS.iter().position(|m| *m == name)? as u8;
+            let mut n: Vec<i32> = f.map(|x| x.parse().ok()).collect::<Option<_>>()?;
+            n.resize(13, 0);
+            let c = |v: i32| v.clamp(-20000, 30000);
+            self.masks.push(Mask { kind, g: [c(n[0]), c(n[1]), c(n[2]), c(n[3])], feather: n[4].clamp(0, 100), invert: n[5] != 0, size: n[6].clamp(10, 5000), brush: Vec::new(), adj: core::array::from_fn(|i| n[7 + i].clamp(PARAMS[MASK_ADJ[i]].min, PARAMS[MASK_ADJ[i]].max)) });
+        } else if k == "pennellata" {
+            let m = self.masks.last_mut()?;
+            for p in v.split_whitespace() {
+                let (x, y) = p.split_once(',')?;
+                m.brush.push((x.parse().ok()?, y.parse().ok()?));
+            }
+        } else if k == "toppa" {
+            let n: Vec<i32> = v.split_whitespace().map(|x| x.parse().ok()).collect::<Option<_>>()?;
+            let [x, y, r, sx, sy, c] = n[..] else { return None };
+            self.spots.push(Spot { x, y, r: r.clamp(10, 3000), sx, sy, clone: c != 0 });
         } else if k == "colore" {
             let mut f = v.split_whitespace();
             let name = f.next()?;
@@ -316,6 +470,13 @@ pub fn show(i: usize, v: i32) -> String {
 /// Geometria: rotazione a quarti, riflessi, raddrizzamento e ritaglio.
 pub fn geometry(img: &Image, r: &Recipe) -> Image {
     let v = &r.v;
+    let lensed;
+    let img = if v[LENS] != 0 || v[LENS + 1] != 0 {
+        lensed = ops::lens(img, v[LENS] as f32 / 100.0, v[LENS + 1] as f32 / 100.0);
+        &lensed
+    } else {
+        img
+    };
     let mut o = match v[ROTATE] {
         1 => ops::rotate90(img),
         3 => ops::rotate270(img),
@@ -343,6 +504,7 @@ pub fn geometry(img: &Image, r: &Recipe) -> Image {
 /// Toni, colore, dettaglio ed effetti. `scale`: pixel di quest'immagine per pixel
 /// dell'originale (le anteprime sono più piccole: i raggi si riducono con loro).
 pub fn tone(img: &mut Image, r: &Recipe, scale: f32) {
+    heal(img, &r.spots);
     let f = |i: usize| r.v[i] as f32 / 100.0;
     let b = f(BRILLIANCE);
     let a = Adjust {
@@ -364,13 +526,16 @@ pub fn tone(img: &mut Image, r: &Recipe, scale: f32) {
         ops::apply_luts(img, &ops::compose(&m, &lut(1)), &ops::compose(&m, &lut(2)), &ops::compose(&m, &lut(3)));
     }
     let side = img.w.max(img.h) as f32;
+    for m in r.masks.iter().filter(|m| m.adj != [0; 6]) {
+        local(img, m, side);
+    }
     ops::clarity(img, f(CLARITY) + b * 0.25, side * 0.012);
     ops::hsl(img, &r.hsl.map(|a| a.map(|v| v as f32 / 100.0)));
     ops::split_tone(img, (r.v[SPLIT] as f32, f(SPLIT + 1)), (r.v[SPLIT + 2] as f32, f(SPLIT + 3)), f(SPLIT + 4));
     if r.v[MONO] > 0 {
         ops::black_white(img, [ops::BW_NEUTRAL, ops::BW_RED, ops::BW_GREEN, ops::BW_BLUE][r.v[MONO] as usize - 1]);
     }
-    ops::denoise(img, f(NOISE), (1.5 * scale).max(0.5));
+    ops::denoise_ycc(img, f(NOISE), f(NOISE_COLOR), (1.5 * scale).max(0.5));
     if r.v[SHARPEN] > 0 {
         ops::sharpen(img, f(SHARPEN), (r.v[SHARPEN + 1] as f32 / 10.0 * scale).max(0.5), 2);
     }
@@ -380,6 +545,115 @@ pub fn tone(img: &mut Image, r: &Recipe, scale: f32) {
     // nelle riduzioni la grana resta della sua misura e si attenua come farebbe la media
     let gs = r.v[GRAIN + 1] as f32 / 10.0 * scale;
     ops::grain(img, f(GRAIN) * gs.min(1.0), gs.max(1.0), 0x1F35);
+}
+
+/// Una regolazione locale: la copia regolata si mescola all'immagine col peso della maschera.
+fn local(img: &mut Image, m: &Mask, side: f32) {
+    let a = |k: usize| m.adj[k] as f32 / 100.0;
+    let mut o = img.clone();
+    ops::adjust(&mut o, &Adjust { exposure: a(0), contrast: a(1) * 0.5, shadows: a(2), saturation: a(3), temperature: a(4), ..Default::default() });
+    ops::clarity(&mut o, a(5), side * 0.012);
+    for ((p, q), w) in img.px.iter_mut().zip(&o.px).zip(m.weights(img.w, img.h)) {
+        if w > 0.002 {
+            let mix = |s: u32| {
+                let (x, y) = (((*p >> s) & 255) as f32, ((q >> s) & 255) as f32);
+                ((x + (y - x) * w + 0.5) as u32).min(255) << s
+            };
+            *p = *p & 0xFF00_0000 | mix(16) | mix(8) | mix(0);
+        }
+    }
+}
+
+/// Media del colore sull'anello tra `r0` e `r1` pixel attorno a (cx, cy).
+fn ring_mean(img: &Image, cx: f32, cy: f32, r0: f32, r1: f32) -> [f32; 3] {
+    let (mut s, mut n) = ([0.0f32; 3], 0.0f32);
+    let (x0, x1) = ((cx - r1).max(0.0) as u32, ((cx + r1 + 1.0) as u32).min(img.w));
+    let (y0, y1) = ((cy - r1).max(0.0) as u32, ((cy + r1 + 1.0) as u32).min(img.h));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let d2 = dx * dx + dy * dy;
+            if d2 >= r0 * r0 && d2 <= r1 * r1 {
+                let p = img.px[(y * img.w + x) as usize];
+                for (k, sh) in [16, 8, 0].into_iter().enumerate() {
+                    s[k] += ((p >> sh) & 255) as f32;
+                }
+                n += 1.0;
+            }
+        }
+    }
+    s.map(|v| v / n.max(1.0))
+}
+
+/// Correttivi: ogni disco prende i pixel dalla sua sorgente, con il bordo sfumato; in
+/// «ripara» il colore si adatta a quello attorno al punto.
+pub fn heal(img: &mut Image, spots: &[Spot]) {
+    if spots.is_empty() || img.px.is_empty() {
+        return;
+    }
+    let (fw, fh) = (img.w as f32, img.h as f32);
+    let side = fw.max(fh);
+    for sp in spots {
+        let src = img.clone();
+        let (cx, cy, r) = (sp.x as f32 * fw / 10000.0, sp.y as f32 * fh / 10000.0, (sp.r as f32 * side / 10000.0).max(1.0));
+        let (ox, oy) = (sp.sx as f32 * fw / 10000.0 - cx, sp.sy as f32 * fh / 10000.0 - cy);
+        let off = if sp.clone {
+            [0.0; 3]
+        } else {
+            let (a, b) = (ring_mean(&src, cx, cy, r, r * 1.35), ring_mean(&src, cx + ox, cy + oy, r, r * 1.35));
+            [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+        };
+        let (x0, x1) = ((cx - r).max(0.0) as u32, ((cx + r + 1.0) as u32).min(img.w));
+        let (y0, y1) = ((cy - r).max(0.0) as u32, ((cy + r + 1.0) as u32).min(img.h));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                let d = ops::m::sqrt(dx * dx + dy * dy) / r;
+                if d >= 1.0 {
+                    continue;
+                }
+                let t = ((d - 0.55) / 0.45).clamp(0.0, 1.0);
+                let w = 1.0 - t * t * (3.0 - 2.0 * t);
+                let (sx, sy) = (((x as f32 + ox) as i32).clamp(0, img.w as i32 - 1), ((y as f32 + oy) as i32).clamp(0, img.h as i32 - 1));
+                let q = src.px[(sy as u32 * img.w + sx as u32) as usize];
+                let p = &mut img.px[(y * img.w + x) as usize];
+                let mut o = *p & 0xFF00_0000;
+                for (k, sh) in [16, 8, 0].into_iter().enumerate() {
+                    let (a, b) = (((*p >> sh) & 255) as f32, ((q >> sh) & 255) as f32 + off[k]);
+                    o |= ((a + (b - a) * w).clamp(0.0, 255.0) as u32) << sh;
+                }
+                *p = o;
+            }
+        }
+    }
+}
+
+/// Sorgente automatica per un correttivo in (x, y) di raggio r (decimillesimi): tra otto
+/// direzioni, il disco vicino dentro la foto col colore più simile all'intorno del punto.
+pub fn auto_source(img: &Image, x: i32, y: i32, r: i32) -> (i32, i32) {
+    let (fw, fh) = (img.w.max(1) as f32, img.h.max(1) as f32);
+    let rp = (r as f32 * fw.max(fh) / 10000.0).max(1.0);
+    let (cx, cy) = (x as f32 * fw / 10000.0, y as f32 * fh / 10000.0);
+    let want = ring_mean(img, cx, cy, rp, rp * 1.35);
+    let mut best = (f32::MAX, (x, y));
+    for k in 0..8 {
+        let a = k as f32 * core::f32::consts::FRAC_PI_4;
+        let (sx, sy) = (cx + ops::m::cos(a) * rp * 2.4, cy + ops::m::sin(a) * rp * 2.4);
+        if sx - rp < 0.0 || sy - rp < 0.0 || sx + rp > fw || sy + rp > fh {
+            continue;
+        }
+        let m = ring_mean(img, sx, sy, 0.0, rp);
+        let d = (0..3).map(|i| (m[i] - want[i]).abs()).sum::<f32>();
+        if d < best.0 {
+            best = (d, ((sx * 10000.0 / fw) as i32, (sy * 10000.0 / fh) as i32));
+        }
+    }
+    if best.0 == f32::MAX {
+        // punto vicino al bordo: verso il centro
+        let dx = if x > 5000 { -1 } else { 1 };
+        best.1 = (x + dx * (r * 24 / 10) * (fw.max(fh) / fw) as i32, y);
+    }
+    best.1
 }
 
 /// Sviluppo completo di `img` (originale o sua riduzione, `scale` come in `tone`).
@@ -458,6 +732,12 @@ impl Default for Export {
 
 /// Lati lunghi proposti: nome e pixel (0 = originale).
 pub const SIZES: [(&str, u32); 4] = [("Originale", 0), ("Grande · 2048", 2048), ("Schermo · 1080", 1080), ("Piccola · 640", 640)];
+
+/// Nome del file esportato: il nome della foto senza estensione, `suffix`, l'estensione.
+pub fn export_name(photo: &str, suffix: &str, jpeg: bool) -> String {
+    let n = photo.rsplit('/').next().unwrap_or(photo);
+    format!("{}{suffix}.{}", n.rsplit_once('.').map_or(n, |x| x.0), if jpeg { "jpg" } else { "png" })
+}
 
 /// Sviluppa l'originale e lo codifica: geometria a piena risoluzione, poi la riduzione
 /// (Lanczos), poi toni ed effetti alla misura finale.
@@ -725,6 +1005,51 @@ mod tests {
         let (o, b) = export(&photo(), &r, &Export { long_edge: 20, sharpen: 1, ..Default::default() }).unwrap();
         assert_eq!((o.w, o.h), (20, 15));
         assert_eq!(image::sniff(&b), Some(Format::Jpeg));
+    }
+
+    #[test]
+    fn masks_spots_lens() {
+        let img = photo();
+        let mut r = Recipe::default();
+        let mut m = Mask::new(0);
+        m.adj[0] = 100;
+        r.masks.push(m.clone());
+        let mut l = Mask::new(1);
+        (l.adj[3], l.invert) = (-100, true);
+        r.masks.push(l);
+        let mut b = Mask::new(2);
+        b.brush = alloc::vec![(1000, 1000), (1500, 1200)];
+        b.adj[4] = 50;
+        r.masks.push(b);
+        r.spots.push(Spot { x: 5000, y: 5000, r: 800, sx: 2000, sy: 5000, clone: false });
+        r.set(LENS, 30);
+        r.set(NOISE_COLOR, 40);
+        let t = r.to_text();
+        assert!(t.contains("maschera radiale 5000 5000 2500 2500 50 0 600 100 0 0 0 0 0\n") && t.contains("pennellata 1000,1000 1500,1200\n") && t.contains("toppa 5000 5000 800 2000 5000 0\n"), "{t}");
+        assert_eq!(Recipe::from_text(&t).unwrap(), r);
+        assert_eq!(r.changes(), 6);
+        // il centro della maschera radiale si schiarisce, gli angoli no
+        let w = m.weights(40, 30);
+        assert!(w[15 * 40 + 20] > 0.99 && w[0] < 0.01);
+        let mut only = Recipe::default();
+        only.masks.push(m);
+        let o = develop(&img, &only, 1.0);
+        let lum = |p: u32| (p >> 16 & 255) + (p >> 8 & 255) + (p & 255);
+        assert!(lum(o.px[15 * 40 + 20]) > lum(img.px[15 * 40 + 20]) + 30 && o.px[0] == img.px[0]);
+        // i preset e le impostazioni incollate tengono maschere e correttivi
+        let mut q = r.clone();
+        q.apply_preset(preset("Vivido").unwrap());
+        assert_eq!((q.masks.len(), q.spots.len(), q.v[LENS]), (3, 1, 30));
+        assert!(q.reset_local("maschere") && q.masks.is_empty());
+        // correttivo: una macchia scura sparisce
+        let mut sp = Image::new(40, 40);
+        sp.px.iter_mut().for_each(|p| *p = 0xFF80_9070);
+        sp.px[20 * 40 + 20] = 0xFF00_0000;
+        let src = auto_source(&sp, 5000, 5000, 600);
+        assert_ne!(src, (5000, 5000));
+        heal(&mut sp, &[Spot { x: 5000, y: 5000, r: 600, sx: src.0, sy: src.1, clone: false }]);
+        assert!(sp.px[20 * 40 + 20] & 0xFF_FFFF == 0x80_9070, "{:08X}", sp.px[20 * 40 + 20]);
+        develop(&img, &r, 0.5);
     }
 
     #[test]

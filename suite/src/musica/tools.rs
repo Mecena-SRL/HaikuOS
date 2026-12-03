@@ -126,6 +126,7 @@ fn edit(s: &mut State, a: &Value) -> Result<String, String> {
     }
     x.year = int(a, "year").map_or(x.year, |v| v as u32);
     x.track = int(a, "track").map_or(x.track, |v| v as u32);
+    x.disc = int(a, "disc").map_or(x.disc, |v| v as u32);
     x.stars = int(a, "stars").map_or(x.stars, |v| v.clamp(0, 5) as u8);
     x.loved = flag(a, "loved").unwrap_or(x.loved);
     Ok(line(x))
@@ -407,7 +408,8 @@ fn convert_tool(s: &mut State, a: &Value) -> Result<String, String> {
 
 fn subtitles(s: &mut State, a: &Value) -> Result<String, String> {
     let b = load(s, a)?;
-    let c = srt(&String::from_utf8_lossy(&b));
+    let t = String::from_utf8_lossy(&b);
+    let c = if text(a, "path")?.to_lowercase().ends_with(".lrc") { lrc(&t) } else { srt(&t) };
     if c.is_empty() {
         return Err("nessun sottotitolo / no subtitles".into());
     }
@@ -458,7 +460,7 @@ pub fn tools() -> &'static [Tool] {
         Tool { name: "musica_import", desc: "Aggiunge file audio o video alla libreria leggendo i tag (now: minuti dal 1/1/2026) / Import files", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"now":{"type":"integer"}}}"#, run: import },
         Tool { name: "musica_list", desc: "Elenca brani, album, artisti, generi, compositori, video, aggiunti di recente o playlist; con 'name' il contenuto / List the library", schema: r#"{"type":"object","properties":{"view":{"type":"string","enum":["songs","albums","artists","genres","composers","videos","recent","playlists"]},"name":{"type":"string"}}}"#, run: list },
         Tool { name: "musica_search", desc: "Cerca per titolo, artista, album, genere, compositore / Search", schema: r#"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#, run: search },
-        Tool { name: "musica_edit", desc: "Modifica le informazioni di un brano, preferito e stelle / Edit song info, love, rating", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"},"artist":{"type":"string"},"album":{"type":"string"},"genre":{"type":"string"},"composer":{"type":"string"},"year":{"type":"integer"},"track":{"type":"integer"},"stars":{"type":"integer"},"loved":{"type":"boolean"}},"required":["path"]}"#, run: edit },
+        Tool { name: "musica_edit", desc: "Modifica le informazioni di un brano, preferito e stelle / Edit song info, love, rating", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"},"artist":{"type":"string"},"album":{"type":"string"},"genre":{"type":"string"},"composer":{"type":"string"},"year":{"type":"integer"},"track":{"type":"integer"},"disc":{"type":"integer"},"stars":{"type":"integer"},"loved":{"type":"boolean"}},"required":["path"]}"#, run: edit },
         Tool { name: "musica_play", desc: "Suona un brano (path), un album, un artista, un genere o una playlist, anche in casuale / Play", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"album":{"type":"string"},"artist":{"type":"string"},"genre":{"type":"string"},"playlist":{"type":"string"},"shuffle":{"type":"boolean"},"now":{"type":"integer"}}}"#, run: play },
         Tool { name: "musica_control", desc: "Comandi: play, pause, toggle, next, prev, seek (ms), stop / Transport", schema: r#"{"type":"object","properties":{"action":{"type":"string","enum":["play","pause","toggle","next","prev","seek","stop"]},"ms":{"type":"integer"}},"required":["action"]}"#, run: control },
         Tool { name: "musica_queue", desc: "Coda «Prossimi»: show, next (suona dopo), later (in fondo), remove, move, jump, clear / Up Next", schema: r#"{"type":"object","properties":{"action":{"type":"string","enum":["show","next","later","remove","move","jump","clear"]},"path":{"type":"string"},"index":{"type":"integer"},"to":{"type":"integer"}}}"#, run: queue },
@@ -468,7 +470,7 @@ pub fn tools() -> &'static [Tool] {
         Tool { name: "musica_smart", desc: "Crea o cambia una playlist smart. Regole: genere=X, artista=X, testo=X, preferiti, video, audio, ascolti>=N, stelle>=N, aggiunti<=giorni, ascoltati<=giorni / Smart playlist", schema: r#"{"type":"object","properties":{"name":{"type":"string"},"rules":{"type":"array","items":{"type":"string"}},"match":{"type":"string","enum":["all","any"]},"order":{"type":"string","enum":["titolo","ascolti","recenti","aggiunti"]},"limit":{"type":"integer"}},"required":["name","rules"]}"#, run: smart },
         Tool { name: "musica_status", desc: "Cosa suona e con quali opzioni / Now playing and options", schema: r#"{"type":"object","properties":{}}"#, run: status },
         Tool { name: "musica_convert", desc: "Converte: audio in flac, wav, aiff; video in mkv, mp4, avi, ogg senza ricodificare / Convert", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"format":{"type":"string","enum":["flac","wav","aiff","mkv","mp4","avi","ogg"]},"out":{"type":"string"}},"required":["path","format"]}"#, run: convert_tool },
-        Tool { name: "musica_subtitles", desc: "Legge un file SRT; con 'ms' il sottotitolo in quel momento / Read SRT subtitles", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"ms":{"type":"integer"}},"required":["path"]}"#, run: subtitles },
+        Tool { name: "musica_subtitles", desc: "Legge sottotitoli SRT o testi sincronizzati LRC; con 'ms' la riga in quel momento / Read SRT subtitles or LRC lyrics", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"ms":{"type":"integer"}},"required":["path"]}"#, run: subtitles },
         Tool { name: "musica_loudness", desc: "Misura la loudness (LUFS) e il guadagno Sound Check / Measure loudness", schema: PATH, run: loud },
         Tool { name: "musica_info", desc: "Formato, durata, tag e copertina di un file / File info", schema: PATH, run: info },
     ]

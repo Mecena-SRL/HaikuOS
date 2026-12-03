@@ -23,6 +23,8 @@ pub struct Song {
     pub composer: String,
     pub year: u32,
     pub track: u32,
+    /// Disco dell'album (0 = non indicato).
+    pub disc: u32,
     pub ms: u32,
     pub video: bool,
     /// Minuti dal 1/1/2026: aggiunto e ultimo ascolto (0 = mai).
@@ -38,12 +40,16 @@ impl Song {
     pub fn new(path: &str) -> Song {
         let name = path.rsplit('/').next().unwrap_or(path);
         let title = name.rsplit_once('.').map_or(name, |x| x.0);
-        // «03 Titolo» → traccia 3
-        let (track, title) = match title.split_once(' ') {
-            Some((n, t)) if n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()) => (n.parse().unwrap_or(0), t),
-            _ => (0, title),
+        // «03 Titolo» → traccia 3; «2-05 Titolo» → disco 2, traccia 5
+        let (disc, track, title) = match title.split_once(' ') {
+            Some((n, t)) if n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()) => (0, n.parse().unwrap_or(0), t),
+            Some((n, t)) => match n.split_once('-') {
+                Some((d, k)) if d.len() <= 2 && k.len() <= 3 && !k.is_empty() && (d.to_string() + k).bytes().all(|b| b.is_ascii_digit()) => (d.parse().unwrap_or(0), k.parse().unwrap_or(0), t),
+                _ => (0, 0, title),
+            },
+            _ => (0, 0, title),
         };
-        Song { path: path.into(), title: title.into(), track, ..Default::default() }
+        Song { path: path.into(), title: title.into(), track, disc, ..Default::default() }
     }
 
     /// Titolo, artista, album, anno, traccia e genere dai tag (ID3, commenti Vorbis), durata
@@ -65,6 +71,7 @@ impl Song {
         set(&mut self.genre, &t.genre);
         self.year = if t.year > 0 { t.year } else { self.year };
         self.track = if t.track > 0 { t.track } else { self.track };
+        self.disc = if t.disc > 0 { t.disc } else { self.disc };
         if self.video {
             if let Ok(d) = prisma::container::demux(b) {
                 set(&mut self.title, &d.meta.title);
@@ -321,7 +328,7 @@ impl Library {
             }
         }
         for x in &mut g {
-            x.songs.sort_by_key(|&i| (self.songs[i].track, lower(&self.songs[i].title)));
+            x.songs.sort_by_key(|&i| (self.songs[i].disc, self.songs[i].track, lower(&self.songs[i].title)));
         }
         // gli sconosciuti in fondo
         g.sort_by_key(|x| (x.name.ends_with(" sconosciuto"), lower(&x.name)));
@@ -408,8 +415,8 @@ impl Library {
         let mut o = String::from("musica 1\n");
         for s in &self.songs {
             o += &format!(
-                "S\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                s.path, s.title, s.artist, s.album, s.genre, s.composer, s.year, s.track, s.ms, s.video as u8, s.added, s.last, s.plays, s.loved as u8, s.stars
+                "S\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                s.path, s.title, s.artist, s.album, s.genre, s.composer, s.year, s.track, s.ms, s.video as u8, s.added, s.last, s.plays, s.loved as u8, s.stars, s.disc
             );
         }
         for p in &self.playlists {
@@ -452,6 +459,7 @@ impl Library {
                     plays: num(13)?,
                     loved: num(14)? == 1,
                     stars: num(15)?.min(5) as u8,
+                    disc: num(16).unwrap_or(0),
                 }),
                 "P" if f.len() >= 2 => l.playlists.push(Playlist { name: f[1].into(), songs: Vec::new() }),
                 "+" if f.len() >= 2 => l.playlists.last_mut().ok_or_else(bad)?.songs.push(f[1].into()),
@@ -733,6 +741,35 @@ pub fn srt(t: &str) -> Vec<Cue> {
     out
 }
 
+/// Testo sincronizzato LRC: righe `[mm:ss.cc]testo` (anche più tempi per riga), `[offset:±ms]`;
+/// le altre etichette (`[ar:...]`) si ignorano. Ogni riga dura fino alla successiva.
+pub fn lrc(t: &str) -> Vec<Cue> {
+    let mut v: Vec<(u32, String)> = Vec::new();
+    let mut off = 0i64;
+    for line in t.trim_start_matches('\u{feff}').lines() {
+        let mut rest = line.trim();
+        let mut times = Vec::new();
+        while let Some(end) = rest.strip_prefix('[').and_then(|r| r.find(']')) {
+            let tag = &rest[1..end + 1];
+            rest = rest[end + 2..].trim_start();
+            if let Some(o) = tag.strip_prefix("offset:") {
+                off = o.trim().parse().unwrap_or(0);
+            } else if let Some((m, s)) = tag.split_once(':') {
+                let (s, c) = s.split_once(['.', ':']).unwrap_or((s, "0"));
+                if let (Ok(m), Ok(s)) = (m.parse::<u32>(), s.parse::<u32>()) {
+                    times.push(m * 60_000 + s * 1000 + format!("{c:0<3}")[..3].parse::<u32>().unwrap_or(0));
+                }
+            }
+        }
+        for t in times {
+            v.push(((t as i64 - off).max(0) as u32, rest.into()));
+        }
+    }
+    v.sort_by_key(|x| x.0);
+    let n = v.len();
+    (0..n).map(|i| Cue { from: v[i].0, to: v.get(i + 1).map_or(v[i].0 + 6000, |x| x.0), text: v[i].1.clone() }).filter(|c| !c.text.is_empty()).collect()
+}
+
 /// Sottotitolo visibile al tempo `ms`.
 pub fn cue_at(c: &[Cue], ms: u32) -> Option<&Cue> {
     c.iter().find(|c| (c.from..c.to).contains(&ms))
@@ -770,7 +807,7 @@ mod tests {
         let mut l = Library::new();
         for (i, (t, a, al, g)) in [("Uno", "A", "Primo", "Jazz"), ("Due", "A", "Primo", "Jazz"), ("Tre", "B", "Secondo", "Rock")].iter().enumerate() {
             let mut s = Song::new(&format!("/m/{t}.flac"));
-            (s.artist, s.album, s.genre, s.ms, s.track, s.added) = (a.to_string(), al.to_string(), g.to_string(), 60_000, i as u32 + 1, i as u32 * 100);
+            (s.artist, s.album, s.genre, s.ms, s.track, s.added, s.disc) = (a.to_string(), al.to_string(), g.to_string(), 60_000, i as u32 + 1, i as u32 * 100, (i == 1) as u32);
             l.upsert(s);
         }
         l
@@ -857,5 +894,12 @@ mod tests {
         assert_eq!(c[1].from, 60_250);
         assert_eq!(cue_at(&c, 2000).unwrap().text, "Ciao\nmondo");
         assert!(cue_at(&c, 3000).is_none());
+        let l = lrc("[ar:Trio]\n[offset:+200]\n[00:01.50][00:20.00]Neve\n[00:05.1]sul lago\n[00:09.00]\n");
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0], Cue { from: 1300, to: 4900, text: "Neve".into() });
+        assert_eq!((l[1].to, l[2].from, l[2].text.as_str()), (8800, 19800, "Neve"));
+        let s = Song::new("/m/2-05 Canone.flac");
+        assert_eq!((s.disc, s.track, s.title.as_str()), (2, 5, "Canone"));
+        assert_eq!(Song::new("/m/A-ha live.mp3").title, "A-ha live");
     }
 }
