@@ -11,7 +11,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_office::rich::{Fmt, CENTER, RIGHT};
+use haiku_office::rich::{read_docx_fmt, read_odt_fmt, write_docx_fmt, write_odt_fmt, Fmt, CENTER, RIGHT};
+use haiku_office::zip;
 
 const CODE: u32 = 0x40;
 
@@ -44,6 +45,43 @@ pub fn decode(text: &str) -> (Vec<String>, Vec<Fmt>) {
     (lines, fmts)
 }
 
+/// Pacchetto docx (o odt) del testo. None se non entra nei buffer.
+pub fn package(lines: &[String], fmts: &[Fmt], odt: bool) -> Option<Vec<u8>> {
+    let text = lines.join("\n");
+    let f: Vec<u8> = fmts.iter().map(|f| f.0).collect();
+    let cap = text.len() * 8 + lines.len() * 256 + 16 * 1024;
+    let mut xml = vec![0u8; cap];
+    let mut z = vec![0u8; cap];
+    let n = if odt { write_odt_fmt(text.as_bytes(), &f, &mut xml, &mut z) } else { write_docx_fmt(text.as_bytes(), &f, &mut xml, &mut z) }.ok()?;
+    z.truncate(n);
+    Some(z)
+}
+
+/// Legge un docx o un odt esportato o ricevuto. None se il file non è leggibile.
+pub fn unpack(data: &[u8], odt: bool) -> Option<(Vec<String>, Vec<Fmt>)> {
+    const CAP: usize = 256 * 1024;
+    let mut xml = vec![0u8; CAP];
+    let mut out = vec![0u8; CAP];
+    let mut fm = vec![0u8; CAP];
+    let (k, lines) = if odt {
+        let d = zip::extract(data, b"content.xml", &mut xml).ok()?;
+        read_odt_fmt(&xml[..d], &mut out, &mut fm).ok()?
+    } else {
+        let d = zip::extract(data, b"word/document.xml", &mut xml).ok()?;
+        read_docx_fmt(&xml[..d], &mut out, &mut fm).ok()?
+    };
+    let text = core::str::from_utf8(&out[..k]).ok()?;
+    let mut lines_out: Vec<String> = text.split('\n').map(String::from).collect();
+    lines_out.truncate(lines.max(1));
+    let fmts: Vec<Fmt> = (0..lines_out.len()).map(|i| Fmt(fm[i])).collect();
+    Some((lines_out, fmts))
+}
+
+/// Nome senza estensione.
+fn stem(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(s, _)| s)
+}
+
 fn size_of(th: &crate::theme::Theme, f: Fmt) -> i32 {
     match f.heading() {
         1 => th.fs * 2,
@@ -73,8 +111,10 @@ pub struct Documents {
 
 impl Documents {
     pub fn new(fs: &Fs, file: Option<Id>) -> Documents {
-        let (lines, fmts) = match file.and_then(|f| fs.get(f)).map(|n| &n.kind) {
-            Some(Kind::Rich(t)) => decode(t),
+        let node = file.and_then(|f| fs.get(f));
+        let (lines, fmts) = match node.map(|n| (&n.kind, n.name.as_str())) {
+            Some((Kind::Rich(t), _)) => decode(t),
+            Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or((vec![String::new()], vec![Fmt(0)])),
             _ => (vec![String::new()], vec![Fmt(0)]),
         };
         Documents { file, lines, fmts, row: 0, col: 0, dirty: false, scroll: 0, geo: Vec::new(), tool: Vec::new(), left: 0 }
@@ -117,10 +157,13 @@ impl Documents {
 
     pub fn save(&mut self, cx: &mut Ctx) {
         let text = encode(&self.lines, &self.fmts);
-        let f = match self.file {
-            Some(f) if cx.fs.exists(f) => f,
-            _ => {
-                let n = cx.fs.free_name(cx.fs.docs, "Senza titolo.hdoc");
+        // Un file Word/ODT aperto si salva come nuovo documento .hdoc, senza sovrascriverlo.
+        let own = self.file.filter(|&f| cx.fs.exists(f) && matches!(cx.fs.node(f).kind, Kind::Rich(_)));
+        let f = match own {
+            Some(f) => f,
+            None => {
+                let base = self.file.filter(|&f| cx.fs.exists(f)).map_or("Senza titolo".into(), |f| String::from(stem(&cx.fs.node(f).name)));
+                let n = cx.fs.free_name(cx.fs.docs, &format!("{}.hdoc", base));
                 let docs = cx.fs.docs;
                 let f = cx.fs.add(docs, &n, Kind::Rich(String::new()), 0, cx.now_min);
                 self.file = Some(f);
@@ -132,6 +175,17 @@ impl Documents {
         node.mtime = cx.now_min;
         node.kind = Kind::Rich(text);
         self.dirty = false;
+    }
+
+    /// Esporta come nuovo file docx o odt nella cartella Documenti.
+    fn export(&mut self, cx: &mut Ctx, odt: bool) {
+        let Some(data) = package(&self.lines, &self.fmts, odt) else { return };
+        let base = self.file.filter(|&f| cx.fs.exists(f)).map_or("Senza titolo".into(), |f| String::from(stem(&cx.fs.node(f).name)));
+        let ext = if odt { "odt" } else { "docx" };
+        let n = cx.fs.free_name(cx.fs.docs, &format!("{}.{}", base, ext));
+        let docs = cx.fs.docs;
+        let size = data.len() as u64;
+        cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
     }
 
     /// Righe visibili a partire da `scroll`, con la posizione in pagina.
@@ -234,7 +288,9 @@ impl App for Documents {
                 RIGHT => x0 + cw - w,
                 _ => x0,
             };
+            p.slant = if f.italic() { 200 } else { 0 };
             p.text_ex(x, y, size, l, rgb(0x1D1D1F), Face::Ui, wt);
+            p.slant = 0;
             if i == self.row && focus && (cx.now_ms / 530) % 2 == 0 {
                 let pre: String = l.chars().take(self.col).collect();
                 let cwid = p.text_w_ex(size, &pre, Face::Ui, wt);
@@ -354,7 +410,15 @@ impl App for Documents {
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let f = self.fmts[self.row];
         vec![
-            ("Archivio", vec![MenuItem::new("Nuovo", "Cmd N", 800), MenuItem::new("Salva", "Cmd S", 801)]),
+            (
+                "Archivio",
+                vec![
+                    MenuItem::new("Nuovo", "Cmd N", 800),
+                    MenuItem::new("Salva", "Cmd S", 801),
+                    MenuItem::new("Esporta come Word (.docx)", "", 808),
+                    MenuItem::new("Esporta come OpenDocument (.odt)", "", 809),
+                ],
+            ),
             (
                 "Formato",
                 vec![
@@ -372,6 +436,8 @@ impl App for Documents {
         match id {
             800 => cx.reqs.push(Req::Launch(AppKind::Documents)),
             801 => self.save(cx),
+            808 => self.export(cx, false),
+            809 => self.export(cx, true),
             802..=807 => self.apply(cx, (id - 801) as u8),
             _ => {}
         }
@@ -397,5 +463,19 @@ mod tests {
         let (l, f) = decode("");
         assert_eq!(l, vec![String::new()]);
         assert_eq!(f, vec![Fmt(0)]);
+    }
+
+    #[test]
+    fn esporta_e_rileggi_docx_e_odt() {
+        let lines: Vec<String> = ["Titolo", "Centro grassetto", "Riga & <fine>"].iter().map(|s| String::from(*s)).collect();
+        let fmts = [Fmt::new(1, 0, false, false), Fmt::new(0, CENTER, true, false), Fmt::new(0, 0, false, false)];
+        for odt in [false, true] {
+            let data = package(&lines, &fmts, odt).unwrap();
+            let (l2, f2) = unpack(&data, odt).unwrap();
+            assert_eq!(l2, lines);
+            assert_eq!(f2[0].heading(), 1);
+            assert_eq!(f2[1].align(), CENTER);
+            assert!(f2[1].bold());
+        }
     }
 }

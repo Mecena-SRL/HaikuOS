@@ -135,7 +135,7 @@ pub fn app_for(k: &Kind) -> AppKind {
         Kind::Image { .. } => AppKind::Preview,
         Kind::Audio { .. } | Kind::Video { .. } => AppKind::Music,
         Kind::Text(_) | Kind::Code(_) => AppKind::Editor,
-        Kind::Rich(_) => AppKind::Documents,
+        Kind::Rich(_) | Kind::Office(_) => AppKind::Documents,
         Kind::App(i) => AppKind::from_index(*i),
         Kind::Doc | Kind::Archive => AppKind::Preview,
     }
@@ -149,7 +149,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Video { .. } => AppIcon::Movie,
         Kind::Text(_) => AppIcon::Text,
         Kind::Code(_) => AppIcon::Code,
-        Kind::Rich(_) => AppIcon::Doc,
+        Kind::Rich(_) | Kind::Office(_) => AppIcon::Doc,
         Kind::Archive => {
             if name.ends_with(".bin") || name.ends_with(".iso") {
                 AppIcon::Disk
