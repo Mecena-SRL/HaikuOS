@@ -91,12 +91,14 @@ pub struct Painter<'a> {
     pub opacity: u32,
     /// Destinazione con alfa (cache di icone): composizione completa.
     pub alpha_dst: bool,
+    /// Inclinazione del testo (corsivo sintetico) in 1/1000: 0 = dritto, 200 = circa 11°.
+    pub slant: i32,
     pub fonts: Option<&'a mut Fonts>,
 }
 
 impl<'a> Painter<'a> {
     pub fn new(buf: &'a mut [u32], w: i32, h: i32, stride: usize, s: i32, fonts: Option<&'a mut Fonts>) -> Painter<'a> {
-        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, alpha_dst: false, fonts }
+        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, alpha_dst: false, slant: 0, fonts }
     }
 
     // ---- trasformazione ----
@@ -522,7 +524,13 @@ impl<'a> Painter<'a> {
                         let my = (yy - y0 - m.oy) as usize;
                         let o = yy as usize * self.stride;
                         for xx in r.x..r.r() {
-                            let a = m.a[my * m.w as usize + (xx - gx - m.ox) as usize] as u32;
+                            // Corsivo: la riga più alta si sposta a destra, quella di base resta ferma.
+                            let shift = (y0 + px - yy) * self.slant / 1000;
+                            let sx = xx - gx - m.ox - shift;
+                            if sx < 0 || sx >= m.w {
+                                continue;
+                            }
+                            let a = m.a[my * m.w as usize + sx as usize] as u32;
                             if a > 0 {
                                 let cov = if self.opacity < 255 { a * self.opacity / 255 } else { a };
                                 if self.alpha_dst {
