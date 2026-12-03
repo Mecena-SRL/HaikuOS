@@ -1,11 +1,14 @@
 //! Codec audio: riconoscimento, decodifica in `Pcm` i16 e codifica.
-//! WAV, AIFF/AIFC e FLAC in lettura e scrittura; MP3 e Ogg solo riconosciuti.
+//! WAV, AIFF/AIFC e FLAC in lettura e scrittura; MP1/MP2/MP3 e Ogg Vorbis in lettura,
+//! con i tag (`tags`).
 pub mod aiff;
 pub mod flac;
+pub mod mp3;
+pub mod vorbis;
 pub mod wav;
 
 use crate::{Error, Pcm, Result};
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
 /// Formati audio noti.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +58,8 @@ pub fn decode(b: &[u8]) -> Result<Pcm> {
         Format::Wav => wav::decode(b),
         Format::Aiff => aiff::decode(b),
         Format::Flac => flac::decode(b),
-        Format::Mp3 | Format::Ogg => Err(Error::Unsupported),
+        Format::Mp3 => mp3::decode(b),
+        Format::Ogg => vorbis::decode(b),
     }
 }
 
@@ -65,7 +69,30 @@ pub fn meta(b: &[u8]) -> Result<Meta> {
         Format::Wav => wav::meta(b),
         Format::Aiff => aiff::meta(b),
         Format::Flac => flac::meta(b),
-        Format::Mp3 | Format::Ogg => Err(Error::Unsupported),
+        Format::Mp3 => mp3::meta(b),
+        Format::Ogg => vorbis::meta(b),
+    }
+}
+
+/// Tag del brano (ID3, commenti Vorbis); stringhe vuote e 0 dove mancano.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Tags {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub year: u32,
+    pub track: u32,
+    pub genre: String,
+    /// Copertina così com'è nel file (JPEG o PNG).
+    pub cover: Option<Vec<u8>>,
+}
+
+/// Tag del brano; vuoti per i formati che non ne hanno.
+pub fn tags(b: &[u8]) -> Tags {
+    match sniff(b) {
+        Some(Format::Mp3) => mp3::tags(b),
+        Some(Format::Ogg) => vorbis::tags(b),
+        _ => Tags::default(),
     }
 }
 
