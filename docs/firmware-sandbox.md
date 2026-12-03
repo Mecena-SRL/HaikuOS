@@ -1,6 +1,6 @@
 # Firmware originale in sandbox (design)
 
-> Stato: design, nessun codice. Le ipotesi non provate sono segnate **da verificare**.
+> Stato: design; primo codice per il firmware NVIDIA (`x86/kernel/src/fwbox.rs`, solo immagine `nv-ce`, vedi [gpu-nvidia.md](gpu-nvidia.md) passo (c)). Le ipotesi non provate sono segnate **da verificare**.
 > Legato a [microkernel-layers.md](microkernel-layers.md), [resource-microkernels.md](resource-microkernels.md), [modem-sim7600.md](modem-sim7600.md), [gpu-nvdriver-studio.md](gpu-nvdriver-studio.md).
 
 ## Obiettivo
@@ -47,7 +47,7 @@ Non aggiriamo protezioni, firme o licenze del produttore. Usiamo solo firmware r
 
 ## Ordine di lavoro
 
-1. Elenco dei blob con impronta e licenza (formato e controllo all'avvio).
+1. Elenco dei blob con impronta e licenza (formato e controllo all'avvio). Primo passo fatto per NVIDIA: `fwbox.rs` (tar dal modulo GRUB `nvfw`, BLAKE2s, misura, driver proprietario, `LICENCE.nvidia` obbligatoria). Manca: pagine in sola lettura, elenco per gli altri driver.
 2. ~~IOMMU su x86 (VT-d) in QEMU.~~ Primo passo fatto: `x86/kernel/src/iommu.rs`, prova `test-iommu.sh`. Manca: dominio per driver con solo i buffer concessi (mappa e smappa a ogni concessione, costo **da verificare**).
 3. SMMU su ARM64 in QEMU (`virt,iommu=smmuv3`).
 4. Primo firmware vero di tipo A: Wi-Fi con firmware ridistribuibile (**da verificare** quale chip).

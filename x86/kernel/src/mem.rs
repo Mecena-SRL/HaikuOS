@@ -42,11 +42,25 @@ fn first_free_page() -> usize {
     end.max(0x10_0000).div_ceil(4096)
 }
 
+/// Archivio firmware (modulo GRUB "nvfw", solo ISO): il loader lo copia a 48 MB e lascia a
+/// 0x630 'NVFW', indirizzo e byte. Le sue pagine restano fuori dall'allocatore.
+const FW_BASE: usize = 0x0300_0000;
+const FW_MAX: usize = 0x0040_0000;
+
+/// (indirizzo, byte) dell'archivio firmware, se il loader l'ha lasciato.
+pub fn fw_module() -> Option<(usize, usize)> {
+    // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
+    let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
+    let len = rd(0x638);
+    (rd(0x630) == 0x5746_564e && rd(0x634) == FW_BASE && len > 0 && len <= FW_MAX).then_some((FW_BASE, len))
+}
+
 /// Riempie l'allocatore con le regioni utili della mappa BIOS (pagine da 4 KB), escluse le
-/// pagine in uso (vedi `first_free_page`). Solo la RAM sotto 256 MB, il resto viene ignorato.
+/// pagine in uso (vedi `first_free_page`) e l'archivio firmware. Solo la RAM sotto 256 MB.
 pub fn init_phys() -> usize {
     let mut pages = 0usize;
     let low = first_free_page();
+    let (hole_lo, hole_hi) = fw_module().map_or((0, 0), |(b, n)| (b / 4096, (b + n).div_ceil(4096)));
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
         let phys = &mut *core::ptr::addr_of_mut!(PHYS);
@@ -61,9 +75,12 @@ pub fn init_phys() -> usize {
             let first = (base as usize).div_ceil(4096).max(low);
             // Sopra 64 MB: buffer di lavoro del framebuffer e heap grande della scrivania.
             let end = ((base + len) as usize / 4096).min(Phys::PAGES).min(PHYS_TOP / 4096);
-            if end > first {
-                phys.release(first, end - first);
-                pages += end - first;
+            // Sotto e sopra l'archivio firmware (senza archivio il buco è (0, 0)).
+            for (a, b) in [(first, end.min(hole_lo)), (first.max(hole_hi), end)] {
+                if b > a {
+                    phys.release(a, b - a);
+                    pages += b - a;
+                }
             }
         }
     }
