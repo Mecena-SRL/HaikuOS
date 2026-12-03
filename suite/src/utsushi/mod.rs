@@ -1,7 +1,7 @@
 //! Utsushi (映): montaggio video. Documento: il progetto, una sequenza di clip (file e
 //! intervallo in ms). Per ora si monta la lista; il rendering del filmato non c'è ancora.
 use crate::json::Value;
-use crate::mcp::{int, text, State, Tool};
+use crate::mcp::{field, int, text, State, Tool};
 use alloc::{format, string::String, vec::Vec};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -43,10 +43,10 @@ fn index(s: &State, a: &Value) -> Result<usize, String> {
 }
 
 fn add(s: &mut State, a: &Value) -> Result<String, String> {
-    let path = text(a, "path")?;
+    let path = field(text(a, "path")?, "")?;
     let len = (s.load)(path).and_then(|b| nagare::probe::probe(&b)).map(|i| i.ms as u32);
     let from = int(a, "from").unwrap_or(0).max(0) as u32;
-    let to = int(a, "to").map(|t| t as u32).or(len).ok_or("manca 'to' e il file non dà la durata / missing 'to'")?;
+    let to = int(a, "to").map(|t| t.clamp(0, u32::MAX as i64) as u32).or(len).ok_or("manca 'to' e il file non dà la durata / missing 'to'")?;
     if to <= from {
         return Err("intervallo vuoto / empty range".into());
     }
@@ -57,7 +57,8 @@ fn add(s: &mut State, a: &Value) -> Result<String, String> {
 fn trim(s: &mut State, a: &Value) -> Result<String, String> {
     let i = index(s, a)?;
     let c = &mut s.project.clips[i];
-    let (from, to) = (int(a, "from").map_or(c.from, |v| v.max(0) as u32), int(a, "to").map_or(c.to, |v| v.max(0) as u32));
+    let ms = |k: &str, d: u32| int(a, k).map_or(d, |v| v.clamp(0, u32::MAX as i64) as u32);
+    let (from, to) = (ms("from", c.from), ms("to", c.to));
     if to <= from {
         return Err("intervallo vuoto / empty range".into());
     }

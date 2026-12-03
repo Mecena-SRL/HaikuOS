@@ -31,6 +31,15 @@ pub fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
     a.get(k).str().ok_or_else(|| format!("manca '{k}' / missing '{k}'"))
 }
 
+/// Testo da salvare in un campo dei documenti a righe e tabulazioni: niente
+/// separatori dentro (né `extra`, es. la virgola delle liste).
+pub fn field<'a>(s: &'a str, extra: &str) -> Result<&'a str, String> {
+    match s.chars().find(|&c| matches!(c, '\t' | '\n' | '\r') || extra.contains(c)) {
+        Some(c) => Err(format!("carattere non ammesso / forbidden character {c:?}")),
+        None => Ok(s),
+    }
+}
+
 /// Argomento numerico intero (facoltativo).
 pub fn int(a: &Value, k: &str) -> Option<i64> {
     a.get(k).num().map(|n| n as i64)

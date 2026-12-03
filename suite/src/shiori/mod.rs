@@ -1,7 +1,7 @@
 //! Shiori (栞): lettura. Documento: lo scaffale (libri, pagina corrente, segnalibri).
 //! Si leggono testi e Markdown, impaginati a righe; PDF ed EPUB non ancora.
 use crate::json::Value;
-use crate::mcp::{int, text, State, Tool};
+use crate::mcp::{field, int, text, State, Tool};
 use alloc::{format, string::String, vec::Vec};
 
 /// Righe per pagina quando legge un agente (la scrivania impagina sull'altezza della finestra).
@@ -56,17 +56,17 @@ impl Shelf {
     pub fn to_text(&self) -> String {
         self.books.iter().map(|b| format!("{}\t{}\t{}\t{}\n", b.path, b.title, b.page, b.marks.iter().map(|m| format!("{m}")).collect::<Vec<_>>().join(","))).collect()
     }
-    pub fn from_text(s: &str) -> Result<Shelf, String> {
+    /// Le righe rotte si saltano: un libro illeggibile non deve costare tutto lo scaffale.
+    pub fn from_text(s: &str) -> Shelf {
         let book = |l: &str| {
-            let bad = || format!("riga rotta / bad line: {l}");
             let f: Vec<&str> = l.split('\t').collect();
-            if f.len() != 4 {
-                return Err(bad());
-            }
-            let marks = f[3].split(',').filter(|m| !m.is_empty()).map(|m| m.parse().map_err(|_| bad())).collect::<Result<_, _>>()?;
-            Ok(Book { path: f[0].into(), title: f[1].into(), page: f[2].parse().map_err(|_| bad())?, marks })
+            let [path, title, page, marks] = f[..] else { return None };
+            let mut marks: Vec<u32> = marks.split(',').filter_map(|m| m.parse().ok()).collect();
+            marks.sort_unstable();
+            marks.dedup();
+            Some(Book { path: path.into(), title: title.into(), page: page.parse().ok()?, marks })
         };
-        Ok(Shelf { books: s.lines().filter(|l| !l.is_empty()).map(book).collect::<Result<_, _>>()? })
+        Shelf { books: s.lines().filter_map(book).collect() }
     }
 }
 
@@ -79,9 +79,9 @@ fn load(s: &State, path: &str) -> Result<String, String> {
 }
 
 fn add(s: &mut State, a: &Value) -> Result<String, String> {
-    let path = text(a, "path")?;
+    let path = field(text(a, "path")?, "")?;
     let t = load(s, path).unwrap_or_default();
-    let title = a.get("title").str().map_or_else(|| title(path, &t), String::from);
+    let title = a.get("title").str().map_or_else(|| title(path, &t), String::from).replace(['\t', '\n', '\r'], " ");
     if s.shelf.find(path).is_err() {
         s.shelf.books.push(Book { path: path.into(), title: title.clone(), ..Default::default() });
     }
@@ -143,7 +143,11 @@ mod tests {
         mark(&mut s, &parse(r#"{"path":"l.md"}"#).unwrap()).unwrap();
         mark(&mut s, &parse(r#"{"path":"l.md","page":0}"#).unwrap()).unwrap();
         assert_eq!(s.shelf.books[0].marks, [0, 2]);
-        assert_eq!(Shelf::from_text(&s.shelf.to_text()).unwrap(), s.shelf);
+        assert_eq!(Shelf::from_text(&s.shelf.to_text()), s.shelf);
+        // righe rotte saltate, segnalibri riordinati
+        let sh = Shelf::from_text("rotta\na.md\tA\t1\t5,2,5\n");
+        assert_eq!((sh.books.len(), &sh.books[0].marks[..]), (1, &[2, 5][..]));
+        assert!(add(&mut s, &parse(r#"{"path":"a\tb.md"}"#).unwrap()).is_err());
         assert!(read(&mut s, &parse(r#"{"path":"l.pdf"}"#).unwrap()).is_err());
     }
 }

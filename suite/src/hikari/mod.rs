@@ -1,7 +1,7 @@
 //! Hikari (光): libreria foto. Documento: la raccolta, con modifiche non distruttive
 //! (stelle, esposizione, rotazione, etichette) applicate solo all'esportazione.
 use crate::json::Value;
-use crate::mcp::{int, text, State, Tool};
+use crate::mcp::{field, int, text, State, Tool};
 use alloc::{format, string::String, vec::Vec};
 use nagare::image::{self, ops, Format};
 use nagare::Image;
@@ -64,8 +64,9 @@ impl Library {
 }
 
 fn add(s: &mut State, a: &Value) -> Result<String, String> {
-    let path = text(a, "path")?;
-    let info = (s.load)(path).and_then(|b| image::decode(&b).ok()).map_or(String::new(), |i| format!(" ({}×{})", i.w, i.h));
+    let path = field(text(a, "path")?, "")?;
+    // solo le intestazioni: niente decodifica completa per stampare le dimensioni
+    let info = (s.load)(path).and_then(|b| nagare::probe::probe(&b)).filter(|i| i.w > 0).map_or(String::new(), |i| format!(" ({}×{})", i.w, i.h));
     if s.library.photos.iter().all(|p| p.path != path) {
         s.library.photos.push(Photo { path: path.into(), ..Default::default() });
     }
@@ -84,6 +85,7 @@ fn edit(s: &mut State, a: &Value) -> Result<String, String> {
         p.turns = ((p.turns as i64 + n / 90).rem_euclid(4)) as u8;
     }
     if let Some(t) = a.get("tag").str() {
+        let t = field(t, ",")?;
         if !p.tags.iter().any(|x| x == t) {
             p.tags.push(t.into());
         }
