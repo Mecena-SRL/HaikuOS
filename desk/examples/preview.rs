@@ -160,6 +160,60 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, &format!("kairos-{n}"));
     }
+    // Musica: una scena per vista, con un MP3 vero (tag e copertina), un WebM VP8+Vorbis
+    // e i suoi sottotitoli SRT.
+    let musica: [(&str, &str, u32); 23] = [
+        ("recenti", "recenti", 10),
+        ("album", "album", 10),
+        ("album-dettaglio", "suona:Stagioni|album:Stagioni", 10),
+        ("brani", "suona:Notturni|brani|sel:Faro", 10),
+        ("artisti", "artisti", 10),
+        ("generi", "generi", 10),
+        ("compositori", "compositori", 10),
+        ("video", "video", 10),
+        ("playlist", "suona:Notturni|playlist:Sera tranquilla", 10),
+        ("smart", "smart:Più ascoltati", 10),
+        ("cerca", "cerca:luce", 10),
+        ("in-riproduzione", "file:brano.mp3|ora", 10),
+        ("prossimi", "tutti|album:Pendolari|prossimi", 10),
+        ("testo", "file:clip.webm|video|testo|pos:4200|pausa", 10),
+        ("lettore-video", "file:clip.webm|pos:4200|pausa|hud", 10),
+        ("lettore-video-ab", "file:clip.webm|ab|pos:7000|pausa|hud", 22),
+        ("equalizzatore", "suona:Primavera|album:Primavera|eq", 10),
+        ("opzioni", "file:brano.mp3|brani|opzioni", 10),
+        ("converti", "brani|converti:brano.mp3", 10),
+        ("nuova-smart", "nuova-smart", 10),
+        ("mini", "file:brano.mp3|mini", 10),
+        ("notte", "suona:Pendolari|album:Pendolari", 22),
+        ("notte-ora", "suona:Primavera|ora", 22),
+    ];
+    for (n, what, hour) in musica {
+        if !(want("musica") || want(&format!("musica-{n}"))) {
+            continue;
+        }
+        let mut d = new(hour);
+        let data = |f: &str| std::fs::read(format!("{}/examples/data/musica/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let (mu, mo) = (d.fs.music, d.fs.movies);
+        for (dir, f) in [(mu, "brano.mp3"), (mo, "clip.webm")] {
+            let b = data(f);
+            d.fs.add(dir, f, haiku_desk::fs::Kind::Blob(b.clone()), b.len() as u64, 1000);
+        }
+        let srt = String::from_utf8(data("clip.srt")).unwrap();
+        d.fs.add(mo, "clip.srt", haiku_desk::fs::Kind::Text(srt), 300, 1000);
+        let id = d.open(AppKind::Music, None);
+        if n == "mini" && d.w >= 900 {
+            d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 2 - 170, 120, 340, 400));
+        } else {
+            d.zoom(id);
+        }
+        d.settle();
+        d.app_of(id).unwrap().goto(what);
+        for k in 0..12 {
+            d.tick(1500 + k * 500);
+        }
+        d.pointer(d.w - 4, d.h / 2);
+        shot(&mut d, &dir, &format!("musica-{n}"));
+    }
     for (n, k, file) in [("diapason", AppKind::Diapason, "Prima.diapason"), ("moviola", AppKind::Moviola, "Vacanze.moviola")] {
         if want(n) {
             let mut d = new(10);

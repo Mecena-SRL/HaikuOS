@@ -74,6 +74,52 @@ Lettore di libri come Libri del Mac: `desk/src/apps/biblioteca.rs` (finestra) e
 
 Limiti: niente caratteri con grazie né corsivo vero (inclinato a mano), PDF solo testo.
 
+## Musica (libreria e lettore, sulla scrivania)
+
+Musica unisce una libreria come quella di Apple Music e un lettore come VLC. Sostituisce i
+punti 4 e 8 della tabella sulla scrivania (ARM64/x86); non gira sul GBA.
+Manuale: [manuali/musica.md](manuali/musica.md).
+
+- **Logica** `suite/src/musica/` (`no_std` + `alloc`, test sull'host):
+  - `mod.rs`: brani letti da probe, tag e contenitore, libreria con album, artisti,
+    generi, compositori, recenti e più ascoltati. Ha le playlist e le playlist smart
+    (regole, ordine, limite) e salva su file di testo (`musica 1`). Contiene anche la coda
+    con casuale reversibile e ripeti, le opzioni (EQ, dissolvenza, Sound Check, velocità,
+    A-B, timer), il lettore SRT e la conversione.
+  - `engine.rs`: motore di ascolto, a flusso con `prisma::audio::Stream`. Ricampiona
+    all'uscita e fa la dissolvenza incrociata a potenza costante. Passa al brano dopo
+    senza pause, campione per campione. Applica l'EQ a 10 bande e il time-stretch
+    (`prisma::audio::dsp`) e calcola la loudness per Sound Check (−16 LUFS). Tiene un anello
+    di campioni per il visualizzatore (Goertzel su bande logaritmiche). Per i filmati
+    estrae l'audio dal contenitore. Sintetizza anche i brani d'esempio con
+    `prisma::audio::synth`.
+  - `tools.rs`: 18 strumenti MCP:
+    - libreria e file: `musica_open`, `musica_save`, `musica_import`, `musica_list`,
+      `musica_search`, `musica_edit`, `musica_info`;
+    - ascolto: `musica_play`, `musica_control`, `musica_queue`, `musica_options`,
+      `musica_eq`, `musica_status`;
+    - playlist: `musica_playlist`, `musica_smart`;
+    - utilità: `musica_convert`, `musica_subtitles`, `musica_loudness`.
+- **Vista** `desk/src/apps/music.rs`:
+  - barra laterale, griglia degli album con le copertine vere dei tag (o generate),
+    elenchi, In riproduzione con visualizzatore, Prossimi modificabile, testo e
+    sottotitoli;
+  - lettore video con i comandi a scomparsa, mini player e i fogli equalizzatore,
+    opzioni, converti e playlist smart;
+  - a 480×272 la barra laterale diventa una fila di pulsanti.
+- **A/V**: l'immagine segue la posizione dell'audio. Se l'audio finisce prima, segue
+  l'orologio.
+- **Uscita**: la stessa di Diapason (`suite::audio::Sink`). Il motore riempie 250 ms in
+  anticipo; la posizione mostrata toglie la latenza dell'uscita.
+- **Anteprime**: `cargo run --release --example preview 1280 800 <dir> musica` (anche
+  `480 272`). Le scene sono `musica-<vista>`.
+- **Test**:
+  - `cd suite && cargo test musica` (logica, motore, strumenti);
+  - `cd desk && cargo test music` (un MP3 vero suona, il video avanza, la FLAC viene
+    creata).
+- **Manca**: audio Opus e AAC, video H.264, testi dei brani (LRC), modifica delle
+  copertine. Suono reale in QEMU **da verificare**.
+
 ## Prototipi (sull'host)
 
 1. **Scacchi** (`sim/src/chess.rs`): mosse pseudo-legali e legali, scacco, matto, stallo, promozione automatica a donna. Arrocco ed en passant **da fare** nel prototipo; l'app completa con tutte le regole è `games/chess` ([chess.md](chess.md)). Test perft: 400, 8902, 197 281 alla profondità 2, 3, 4 (`sim/tests/media.rs`).

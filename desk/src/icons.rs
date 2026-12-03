@@ -183,6 +183,22 @@ pub enum Sym {
     Pen,
     Note,
     BookmarkFull,
+    // Musica
+    Album,
+    Playlist,
+    RepeatOne,
+    Lyrics,
+    Queue,
+    Eq,
+    Speed,
+    Captions,
+    MiniPlayer,
+    Back10,
+    Fwd10,
+    More,
+    Convert,
+    Genres,
+    Score,
 }
 
 pub struct Icons {
@@ -1284,6 +1300,109 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 l(&mut p, 30, 66, 54, 66);
             }
             Sym::BookmarkFull => shape(&mut p, r, &[Seg::M(24.0, 8.0), Seg::L(76.0, 8.0), Seg::L(76.0, 92.0), Seg::L(50.0, 70.0), Seg::L(24.0, 92.0), Seg::Z], c),
+            // Musica
+            Sym::Album => {
+                rbox(&mut p, 10, 10, 80, 80, 12);
+                ring(&mut p, 50, 50, 20);
+                circ(&mut p, r, 50, 50, 5, c);
+            }
+            Sym::Playlist => {
+                for (y, x1) in [(18, 70), (40, 70), (62, 44)] {
+                    l(&mut p, 10, y, x1, y);
+                }
+                l(&mut p, 80, 26, 80, 76);
+                l(&mut p, 80, 26, 92, 32);
+                circ(&mut p, r, 70, 78, 11, c);
+            }
+            Sym::RepeatOne => {
+                l(&mut p, 16, 58, 16, 42);
+                l(&mut p, 16, 42, 30, 28);
+                l(&mut p, 30, 28, 74, 28);
+                l(&mut p, 84, 42, 84, 58);
+                l(&mut p, 84, 58, 70, 72);
+                l(&mut p, 70, 72, 26, 72);
+                shape(&mut p, r, &[Seg::M(72.0, 14.0), Seg::L(90.0, 28.0), Seg::L(72.0, 42.0), Seg::Z], c);
+                shape(&mut p, r, &[Seg::M(28.0, 58.0), Seg::L(10.0, 72.0), Seg::L(28.0, 86.0), Seg::Z], c);
+                l(&mut p, 46, 44, 52, 40);
+                l(&mut p, 52, 40, 52, 60);
+            }
+            Sym::Lyrics => {
+                shape(&mut p, r, &[Seg::M(18.0, 12.0), Seg::L(82.0, 12.0), Seg::C(88.0, 12.0, 92.0, 16.0, 92.0, 22.0), Seg::L(92.0, 62.0), Seg::C(92.0, 68.0, 88.0, 72.0, 82.0, 72.0), Seg::L(40.0, 72.0), Seg::L(20.0, 90.0), Seg::L(22.0, 72.0), Seg::L(18.0, 72.0), Seg::C(12.0, 72.0, 8.0, 68.0, 8.0, 62.0), Seg::L(8.0, 22.0), Seg::C(8.0, 16.0, 12.0, 12.0, 18.0, 12.0), Seg::Z], c);
+            }
+            Sym::Queue => {
+                shape(&mut p, r, &[Seg::M(8.0, 14.0), Seg::L(32.0, 28.0), Seg::L(8.0, 42.0), Seg::Z], c);
+                l(&mut p, 44, 28, 92, 28);
+                l(&mut p, 10, 56, 92, 56);
+                l(&mut p, 10, 80, 92, 80);
+            }
+            Sym::Eq => {
+                for (x, y) in [(20, 64), (40, 30), (60, 56), (80, 40)] {
+                    l(&mut p, x, 10, x, 90);
+                    rr(&mut p, r, x - 10, y - 6, 20, 12, 4, c);
+                }
+            }
+            Sym::Speed => {
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, 0, n, k(70)));
+                ring(&mut p, 50, 62, 40);
+                p.restore(old);
+                l(&mut p, 50, 62, 72, 34);
+                circ(&mut p, r, 50, 62, 8, c);
+            }
+            Sym::Captions => {
+                rbox(&mut p, 6, 18, 88, 64, 12);
+                for x in [24, 56] {
+                    l(&mut p, x + 16, 38, x + 4, 38);
+                    l(&mut p, x + 4, 38, x + 4, 62);
+                    l(&mut p, x + 4, 62, x + 16, 62);
+                }
+            }
+            Sym::MiniPlayer => {
+                rbox(&mut p, 6, 14, 88, 72, 10);
+                rr(&mut p, r, 46, 46, 38, 30, 5, c);
+            }
+            Sym::Back10 | Sym::Fwd10 => {
+                // cerchio aperto in alto, con la freccia nel varco; dentro «10»
+                let k = |v: i32| v * n / 100;
+                let ww = (n * w / 100).max(1);
+                let (g0, g1) = if s == Sym::Back10 { (k(30), k(50)) } else { (k(50), k(70)) };
+                for cl in [Rect::new(0, k(30), n, n), Rect::new(0, 0, g0, k(30)), Rect::new(g1, 0, n - g1, k(30))] {
+                    let old = p.clip_to(cl);
+                    p.stroke(Rect::new(k(12), k(14), k(76), k(76)), k(38), ww, c);
+                    p.restore(old);
+                }
+                let (a, b) = if s == Sym::Back10 { (50.0, 32.0) } else { (50.0, 68.0) };
+                shape(&mut p, r, &[Seg::M(a, 4.0), Seg::L(b, 14.0), Seg::L(a, 24.0), Seg::Z], c);
+                l(&mut p, 34, 44, 40, 40);
+                l(&mut p, 40, 40, 40, 66);
+                rbox(&mut p, 50, 40, 16, 26, 8);
+            }
+            Sym::More => {
+                for x in [20, 50, 80] {
+                    circ(&mut p, r, x, 50, 8, c);
+                }
+            }
+            Sym::Convert => {
+                l(&mut p, 14, 34, 82, 34);
+                l(&mut p, 66, 18, 82, 34);
+                l(&mut p, 86, 66, 18, 66);
+                l(&mut p, 34, 82, 18, 66);
+            }
+            Sym::Genres => {
+                rbox(&mut p, 26, 8, 66, 66, 10);
+                l(&mut p, 10, 26, 10, 84);
+                l(&mut p, 10, 92, 74, 92);
+                shape(&mut p, r, &[Seg::M(50.0, 24.0), Seg::L(72.0, 40.0), Seg::L(50.0, 56.0), Seg::Z], c);
+            }
+            Sym::Score => {
+                for y in [22, 40, 58, 76] {
+                    l(&mut p, 6, y, 94, y);
+                }
+                circ(&mut p, r, 40, 64, 11, c);
+                l(&mut p, 49, 64, 49, 14);
+                circ(&mut p, r, 70, 46, 11, c);
+                l(&mut p, 79, 46, 79, 8);
+            }
         }
     }
     // Alfa → maschera.

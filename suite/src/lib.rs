@@ -6,6 +6,7 @@
 //!  - Diapason: musica, tracce e strumenti
 //!  - Moviola: montaggio video
 //!  - Biblioteca: libri e documenti (PDF, EPUB, Markdown)
+//!  - Musica: lettore e libreria di brani e video
 //!
 //! `audio::Sink` è l'uscita audio comune a Diapason e Musica.
 #![no_std]
@@ -21,5 +22,6 @@ pub mod kairos;
 pub mod lumen;
 pub mod mcp;
 pub mod moviola;
+pub mod musica;
 
 pub use prisma;
