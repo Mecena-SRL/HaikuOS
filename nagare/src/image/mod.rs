@@ -267,6 +267,26 @@ mod tests {
         for (name, f) in [("anim.png", Format::Png), ("anim.gif", Format::Gif)] {
             std::fs::write(alloc::format!("{dir}/{name}"), encode_frames(&frames, f, 50).unwrap()).unwrap();
         }
+        // operazioni sulla foto di prova, da confrontare a occhio o con PIL
+        let photo = decode(fixture!("webp_photo.webp").0).unwrap();
+        let mut outs = alloc::vec![
+            ("ops_lanczos.png", ops::resize(&photo, 37, 23, ops::Filter::Lanczos3)),
+            ("ops_bilinear.png", ops::resize(&photo, 37, 23, ops::Filter::Bilinear)),
+            ("ops_up.png", ops::resize(&photo, 300, 200, ops::Filter::Lanczos3)),
+            ("ops_rot.png", ops::rotate(&photo, 20.0)),
+            ("ops_straight.png", ops::straighten(&photo, 5.0)),
+        ];
+        for (n, p) in [("ops_noir.png", ops::Preset::Noir), ("ops_vintage.png", ops::Preset::Vintage), ("ops_portra.png", ops::Preset::Portra)] {
+            let mut x = photo.clone();
+            ops::preset(&mut x, p);
+            outs.push((n, x));
+        }
+        let mut x = photo.clone();
+        ops::gaussian_blur(&mut x, 4.0);
+        outs.push(("ops_blur.png", x));
+        for (n, im) in outs {
+            std::fs::write(alloc::format!("{dir}/{n}"), encode(&im, Format::Png, 50).unwrap()).unwrap();
+        }
         std::fs::write(alloc::format!("{dir}/big.png"), encode(&testutil::pattern(1500, 1000, false), Format::Png, 60).unwrap()).unwrap();
     }
 }

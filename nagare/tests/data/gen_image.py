@@ -185,5 +185,10 @@ mk('ico_im.ico', lambda o: run('convert', f'{T}/few.png', '-resize', '16x16!', o
 for f in files:
     expect(f)
     assert os.path.getsize(f) < 60000 and os.path.getsize(f + '.rgba') < 60000, f
+# ridimensionamenti di riferimento (PIL) della foto, per ops::resize
+for name, flt, size in [('lanczos', Image.LANCZOS, (37, 23)), ('bilinear', Image.BILINEAR, (37, 23)), ('up', Image.LANCZOS, (150, 100))]:
+    r = photo.resize(size, flt).convert('RGBA')
+    with open(f'resize_{name}.rgba', 'wb') as f:
+        f.write(struct.pack('<IIII', size[0], size[1], 1, 0) + r.tobytes())
 subprocess.run(['rm', '-rf', T])
 print(len(files), 'files')
