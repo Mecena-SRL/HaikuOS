@@ -48,3 +48,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-0ssc1r: `x86/kernel/src/nvme.rs` quirk Apple T2 (106b:2005): `Pair.shift` (voci I/O 128 byte), `IO_CID` (CID admin e I/O separati), niente Identify CNS 2.
 - Ramo bce-local: `x86/kernel/src/bce.rs` (BCE del T2 + VHCI in polling: tastiera e trackpad interni dei Mac), `usbhid::feed`/`boot_ifs`, `paging::map_mmio`.
 - Ramo nv-local: `x86/kernel/src/nvgpu.rs` (microkernel `gpu-nvidia`: GPU NVIDIA Pascal in sola lettura, chip, VRAM al monolite, temperatura, VBIOS, PCIe), `docs/gpu-nvidia.md` (piano GTX 1060: copy engine, ACR/SEC2 con firmware firmato, `hgpu`).
+- Ramo nv2-local: `x86/kernel/src/nvgpu.rs` passo (b) (motore di copia Pascal senza firmware: PRAMIN, MMU GP100, BAR1 in identità, canale GPFIFO, `copy`/`copy_rect`/`screen`), `fb.rs` (`nv_rect` nel flush), `docs/gpu-nvidia.md`.
