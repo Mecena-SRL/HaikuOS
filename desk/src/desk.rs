@@ -509,6 +509,7 @@ impl Desk {
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
             AppKind::Settings => Box::new(apps::settings::Settings::new()),
             AppKind::Editor => Box::new(apps::editor::Editor::new(fs, file)),
+            AppKind::Documents => Box::new(apps::documents::Documents::new(fs, file)),
             AppKind::Calculator => Box::new(apps::calc::Calc::new()),
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.
@@ -2679,7 +2680,7 @@ impl Desk {
     fn lp_folder_name(a: AppKind, b: AppKind) -> String {
         let cat = |k: AppKind| match k {
             AppKind::Photos | AppKind::Music | AppKind::Preview => "Multimedia",
-            AppKind::Editor | AppKind::Calculator => "Produttività",
+            AppKind::Editor | AppKind::Documents | AppKind::Calculator => "Produttività",
             _ => "Utility",
         };
         if cat(a) == cat(b) { cat(a).into() } else { "Cartella".into() }
@@ -4780,6 +4781,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Terminal => "Riga di comando",
         AppKind::Settings => "Impostazioni di sistema",
         AppKind::Editor => "Editor di testo",
+        AppKind::Documents => "Documenti con titoli e stili",
         AppKind::Calculator => "Calcoli e conversioni",
         AppKind::Dictionary => "Parole e traduzioni",
         AppKind::Studio => "Crea e gioca videogiochi",

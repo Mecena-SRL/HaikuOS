@@ -39,10 +39,12 @@ pub enum AppKind {
     /// Posizione, radio e bussola: stessa logica del telefono (`haiku-strumenti`).
     Tools,
     Phone,
+    /// Documenti: editor di testo ricco (titoli, allineamento, stili). In fondo: i numeri salvati non cambiano.
+    Documents,
 }
 
-pub const ALL_APPS: [AppKind; 18] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone];
+pub const ALL_APPS: [AppKind; 19] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -67,6 +69,7 @@ impl AppKind {
             AppKind::Mail => "Posta",
             AppKind::Tools => "Strumenti",
             AppKind::Phone => "Telefono",
+            AppKind::Documents => "Documenti",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -91,6 +94,7 @@ impl AppKind {
             AppKind::Mail => AppIcon::Messages,
             AppKind::Tools => AppIcon::Settings,
             AppKind::Phone => AppIcon::Phone,
+            AppKind::Documents => AppIcon::Editor,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -115,6 +119,7 @@ impl AppKind {
             AppKind::Clock => "orologio ora cronometro timer sveglia",
             AppKind::Contacts => "contatti rubrica numeri telefono persone",
             AppKind::Phone => "telefono chiamate sms messaggi tastierino numeri",
+            AppKind::Documents => "documenti word pages docs testo titoli office",
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
@@ -130,6 +135,7 @@ pub fn app_for(k: &Kind) -> AppKind {
         Kind::Image { .. } => AppKind::Preview,
         Kind::Audio { .. } | Kind::Video { .. } => AppKind::Music,
         Kind::Text(_) | Kind::Code(_) => AppKind::Editor,
+        Kind::Rich(_) => AppKind::Documents,
         Kind::App(i) => AppKind::from_index(*i),
         Kind::Doc | Kind::Archive => AppKind::Preview,
     }
@@ -143,6 +149,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Video { .. } => AppIcon::Movie,
         Kind::Text(_) => AppIcon::Text,
         Kind::Code(_) => AppIcon::Code,
+        Kind::Rich(_) => AppIcon::Doc,
         Kind::Archive => {
             if name.ends_with(".bin") || name.ends_with(".iso") {
                 AppIcon::Disk
