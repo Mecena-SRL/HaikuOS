@@ -250,6 +250,19 @@ impl Recipe {
     pub fn oriented(&self, w: u32, h: u32) -> (u32, u32) {
         if self.v[ROTATE] % 2 == 1 { (h, w) } else { (w, h) }
     }
+    /// Ruota di un quarto (`d` = 1 orario, -1 antiorario), ritaglio compreso.
+    pub fn turn(&mut self, d: i32) {
+        self.v[ROTATE] = (self.v[ROTATE] + d).rem_euclid(4);
+        let c = &mut self.v[CROP..CROP + 4];
+        let n = if d > 0 { [10000 - c[1] - c[3], c[0], c[3], c[2]] } else { [c[1], 10000 - c[0] - c[2], c[3], c[2]] };
+        c.copy_from_slice(&n);
+    }
+    /// Rifletti (orizzontale) o capovolgi, ritaglio compreso.
+    pub fn flip(&mut self, horizontal: bool) {
+        let (f, i) = if horizontal { (FLIP_H, 0) } else { (FLIP_V, 1) };
+        self.v[f] ^= 1;
+        self.v[CROP + i] = 10000 - self.v[CROP + i] - self.v[CROP + i + 2];
+    }
     /// Proporzioni bloccate (larghezza, altezza) su una foto orientata w×h; `None` = libere.
     /// Sulle foto verticali i formati orizzontali si girano.
     pub fn aspect_ratio(&self, w: u32, h: u32) -> Option<(u32, u32)> {
@@ -652,6 +665,14 @@ mod tests {
         let img = photo();
         let mut r = Recipe::default();
         assert_eq!(develop(&img, &r, 1.0), img);
+        r.set_aspect(4, 40, 30);
+        r.turn(1);
+        assert_eq!(r.v[ROTATE..ROTATE + 1].iter().chain(&r.v[CROP..CROP + 4]).copied().collect::<alloc::vec::Vec<_>>(), [1, 556, 0, 8888, 10000]);
+        r.turn(-1);
+        r.flip(true);
+        r.flip(true);
+        assert_eq!(r.v[CROP..CROP + 4], [0, 556, 10000, 8888]);
+        r.reset("ritaglio").unwrap();
         r.set(ROTATE, 1);
         r.set_aspect(2, 30, 40);
         let o = develop(&img, &r, 1.0);

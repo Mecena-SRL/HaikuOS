@@ -104,12 +104,12 @@ fn curve(s: &mut State, a: &Value) -> Result<String, String> {
 
 fn crop(s: &mut State, a: &Value) -> Result<String, String> {
     step(s, a, "Ritaglio", |s, r| {
-        if let Some(q) = int(a, "rotate") {
-            r.v[ROTATE] = (r.v[ROTATE] as i64 + q / 90).rem_euclid(4) as i32;
+        for _ in 0..(int(a, "rotate").unwrap_or(0) / 90).rem_euclid(4) {
+            r.turn(1);
         }
         match a.get("flip").str() {
-            Some("h") => r.v[FLIP_H] ^= 1,
-            Some("v") => r.v[FLIP_V] ^= 1,
+            Some("h") => r.flip(true),
+            Some("v") => r.flip(false),
             Some(f) => return Err(format!("flip: h o v / bad flip {f}")),
             None => {}
         }

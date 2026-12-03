@@ -140,14 +140,14 @@ fn main() {
         }
     }
     // Lumen: alcune foto già sviluppate (documenti accanto alle foto, come li salva l'app).
-    let lumen_scenes = ["lumen-libreria", "lumen-regola", "lumen-colore", "lumen-curva", "lumen-confronto", "lumen-preset", "lumen-ritaglio", "lumen-esporta", "lumen-vuota"];
+    let lumen_scenes = ["lumen-libreria", "lumen-regola", "lumen-colore", "lumen-curva", "lumen-confronto", "lumen-preset", "lumen-ritaglio", "lumen-esporta", "lumen-vuota", "lumen-scuro"];
     for n in lumen_scenes {
         if !want(n) && !want("lumen") {
             continue;
         }
         use haiku_desk::apps::lumen::{Lumen, Mode, Tab};
         use suite::lumen as lm;
-        let mut d = new(10);
+        let mut d = new(if n == "lumen-scuro" { 22 } else { 10 });
         let edits = [("Dolomiti 1.jpg", "esposizione 35\ncontrasto 18\nluci -40\nombre 30\nchiarezza 22\nvividezza 28\ntemperatura 8\ncurva 0,0 70,58 190,206 255,255\nvignetta -22\n"), ("Milano di notte 2.jpg", "bianconero 2\ncontrasto 45\nneri -30\nvignetta -45\ngrana 20\n"), ("Spiaggia 4.jpg", "temperatura 12\nsaturazione -12\nluci -25\nombre 18\ncurva 0,10 128,132 255,248\ngrana 18\n"), ("Aurora 8.jpg", "contrasto 20\nvividezza 40\nsaturazione 12\nchiarezza 15\nneri -10\n")];
         let all = d.fs.all_of(d.fs.home, |_| true);
         let find = |d: &haiku_desk::Desk, name: &str| all.iter().copied().find(|&i| d.fs.node(i).name == name);
@@ -195,6 +195,7 @@ fn main() {
                 }
                 "lumen-esporta" => l.export = Some((lm::Export::default(), 1)),
                 "lumen-vuota" => l.mode = Mode::Loupe,
+                "lumen-scuro" => l.mode = Mode::Compare,
                 _ => {}
             }
         }

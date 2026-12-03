@@ -175,8 +175,14 @@ fn to_bmp(i: Image) -> Bitmap {
     Bitmap { w: i.w as i32, h: i.h as i32, px: i.px }
 }
 
-fn gkey(r: &Recipe) -> [i32; 9] {
-    r.v[lm::STRAIGHTEN..].try_into().unwrap()
+/// Regolazioni della geometria (le proporzioni no: contano solo per il ritaglio).
+fn gkey(r: &Recipe, crop: bool) -> [i32; 9] {
+    let mut k: [i32; 9] = r.v[lm::STRAIGHTEN..].try_into().unwrap();
+    k[8] = 0;
+    if crop {
+        k[4..8].copy_from_slice(&FULL);
+    }
+    k
 }
 
 /// Documento nascosto accanto alla foto.
@@ -285,19 +291,23 @@ impl Lumen {
 
     /// Foto della sorgente scelta, più recenti prima, filtrate dalla ricerca.
     pub fn photos(&mut self, fs: &Fs) -> Vec<Id> {
-        let mut v = match self.src {
+        let q = lower(&self.query);
+        self.list(fs, self.src, &q)
+    }
+
+    fn list(&mut self, fs: &Fs, src: Source, q: &str) -> Vec<Id> {
+        let mut v = match src {
             Source::Album(d) => fs.children(d).into_iter().filter(|&i| is_photo(&fs.node(i).kind)).collect(),
             _ => fs.all_of(fs.home, is_photo),
         };
         v.sort_by(|a, b| fs.node(*b).mtime.cmp(&fs.node(*a).mtime));
-        match self.src {
+        match src {
             Source::Favorites => v.retain(|&i| fs.node(i).fav),
             Source::Edited => v.retain(|&i| !self.recipe_of(fs, i).is_default()),
             _ => {}
         }
-        if !self.query.is_empty() {
-            let q = lower(&self.query);
-            v.retain(|&i| lower(&fs.node(i).name).contains(&q));
+        if !q.is_empty() {
+            v.retain(|&i| lower(&fs.node(i).name).contains(q));
         }
         v
     }
@@ -386,11 +396,7 @@ impl Lumen {
     }
 
     fn rotate(&mut self, cx: &mut Ctx, d: i32) {
-        self.live.v[lm::ROTATE] = (self.live.v[lm::ROTATE] + d).rem_euclid(4);
-        // il ritaglio è nello spazio orientato: si gira con la foto
-        let c = self.live.v[lm::CROP..lm::CROP + 4].to_vec();
-        let n = if d > 0 { [10000 - c[1] - c[3], c[0], c[3], c[2]] } else { [c[1], 10000 - c[0] - c[2], c[3], c[2]] };
-        self.live.v[lm::CROP..lm::CROP + 4].copy_from_slice(&n);
+        self.live.turn(d);
         self.commit(cx, if d > 0 { "Ruota a destra" } else { "Ruota a sinistra" });
     }
 
@@ -410,7 +416,7 @@ impl Lumen {
             c.src_img = to_img(cx.thumbs.get(cx.fs, id, sw, sh));
             c.geo = None;
         }
-        let gk = (id, sw, sh, gkey(&self.live), crop);
+        let gk = (id, sw, sh, gkey(&self.live, crop), crop);
         if c.geo != Some(gk) {
             let mut g = self.live.clone();
             if crop {
@@ -452,7 +458,7 @@ impl Lumen {
 
     /// Anteprime dei preset sulla foto aperta (con la sua geometria).
     fn preset_thumbs(&mut self, cx: &mut Ctx, id: Id, side: i32) {
-        let key = (id, gkey(&self.live), side);
+        let key = (id, gkey(&self.live, false), side);
         if self.presets.as_ref().is_some_and(|p| p.0 == key) {
             return;
         }
@@ -520,6 +526,9 @@ impl Lumen {
                 p.rrect(ir, 6, th.hover);
             }
             ui::sidebar_item(p, cx.icons, ir, s, &label, self.src == src && self.mode == Mode::Browse, &th);
+            let n = format!("{}", self.list(cx.fs, src, "").len());
+            let nw = p.text_w(th.fs_small, &n);
+            p.text(ir.r() - 8 - nw, ir.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, &n, th.text3);
             self.hit(ir, Hit::Src(src));
             y += rh;
         }
@@ -708,10 +717,10 @@ impl Lumen {
             p.image(&self.cache.dev_bmp, ir, 0);
         }
         if crop {
-            self.crop_overlay(p, ir, &th);
+            self.crop_overlay(p, ir);
         }
-        let hint = if self.picking { Some("Fai clic su un punto che dovrebbe essere grigio neutro") } else { None };
-        if let Some(t) = hint {
+        if self.picking {
+            let t = "Fai clic su un punto che dovrebbe essere grigio neutro";
             let tw = (p.text_w(th.fs_small, t) + 40).min(r.w - 20);
             let hr = Rect::new(r.cx() - tw / 2, r.y + 10, tw, th.fs_small + 14);
             p.rrect(hr, hr.h / 2, rgba(0, 150));
@@ -720,7 +729,7 @@ impl Lumen {
         }
     }
 
-    fn crop_overlay(&mut self, p: &mut Painter, ir: Rect, th: &Theme) {
+    fn crop_overlay(&mut self, p: &mut Painter, ir: Rect) {
         let c: [i32; 4] = self.live.v[lm::CROP..lm::CROP + 4].try_into().unwrap();
         let cr = sub(ir, c);
         let dim = rgba(0, 150);
@@ -745,7 +754,6 @@ impl Lumen {
             let hor = y == cr.y || y == cr.b();
             p.fill(if hor { Rect::new(x - 10, y - 2, 20, 3) } else { Rect::new(x - 2, y - 10, 3, 20) }, rgb(0xFFFFFF));
         }
-        let _ = th;
     }
 
     fn draw_strip(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
@@ -1350,11 +1358,12 @@ impl Lumen {
     fn curve_drag(&mut self, k: usize, a: Rect, x: i32, y: i32) {
         let ch = self.channel as usize;
         let mut pts = self.points(ch);
-        let Some(&(i0, _)) = pts.get(k) else { return };
+        if k >= pts.len() {
+            return;
+        }
         let lo = if k == 0 { 0 } else { pts[k - 1].0 as i32 + 4 };
         let hi = if k + 1 == pts.len() { 255 } else { pts[k + 1].0 as i32 - 4 };
-        let i = if k == 0 || k + 1 == pts.len() { ((x - a.x) * 255 / a.w.max(1)).clamp(lo, hi) } else { ((x - a.x) * 255 / a.w.max(1)).clamp(lo, hi.max(lo)) };
-        let _ = i0;
+        let i = ((x - a.x) * 255 / a.w.max(1)).clamp(lo, hi.max(lo));
         pts[k] = (i as u8, ((a.b() - y) * 255 / a.h.max(1)).clamp(0, 255) as u8);
         self.live.curves[ch] = if pts == [(0, 0), (255, 255)] { Vec::new() } else { pts };
     }
@@ -1438,9 +1447,7 @@ impl Lumen {
             }
             Hit::Rotate(d) => self.rotate(cx, d),
             Hit::Flip(hor) => {
-                let (f, i, n) = if hor { (lm::FLIP_H, 0, 2) } else { (lm::FLIP_V, 1, 3) };
-                self.live.v[f] ^= 1;
-                self.live.v[lm::CROP + i] = 10000 - self.live.v[lm::CROP + i] - self.live.v[lm::CROP + n];
+                self.live.flip(hor);
                 self.commit(cx, if hor { "Rifletti" } else { "Capovolgi" });
             }
             Hit::Grid => self.grid = !self.grid,
@@ -1736,10 +1743,7 @@ impl App for Lumen {
                 self.commit(cx, &l);
             }
             Some(Drag::Point(..)) => self.commit(cx, "Curva tonale"),
-            Some(Drag::Crop(..)) => {
-                self.live.v[lm::ASPECT] = self.live.v[lm::ASPECT].max(0);
-                self.commit(cx, "Ritaglio");
-            }
+            Some(Drag::Crop(..)) => self.commit(cx, "Ritaglio"),
             _ => {}
         }
     }
