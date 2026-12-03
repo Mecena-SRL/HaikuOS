@@ -142,12 +142,14 @@ fn main() {
         ("eliminati", "eliminati"),
         ("importa", "importa"),
         ("condivisi", "condivisi"),
+        ("notte", "ricordi"),
+        ("notte-info", "info:/Utenti/utente/Immagini/Portofino.jpg"),
     ];
     for (n, what) in kairos {
         if !(want("kairos") || want(&format!("kairos-{n}"))) {
             continue;
         }
-        let mut d = new(10);
+        let mut d = new(if n.starts_with("notte") { 22 } else { 10 });
         let jpg = include_bytes!("data/portofino.jpg").to_vec();
         let (pics, dl) = (d.fs.pictures, d.fs.downloads);
         d.fs.add(if n == "importa" { dl } else { pics }, "Portofino.jpg", haiku_desk::fs::Kind::Blob(jpg.clone()), jpg.len() as u64, 1000);

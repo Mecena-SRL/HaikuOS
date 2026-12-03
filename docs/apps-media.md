@@ -38,6 +38,18 @@ Test: `cd sim && cargo test --test media` (15 test, tutti passati; circa 35 s in
 - **Ebook:** solo testo semplice. Niente EPUB (zip e XML sono troppo grandi per il GBA). EPUB su ARM64/x86 **da verificare**.
 - **Audio:** niente decodifica (mp3, ogg, flac). Il decodificatore è un passo successivo, da scegliere fuori dal GBA. Canali del mixer: massimo 4, come da `resource-microkernels.md`.
 
+## Kairos (libreria fotografica)
+
+App del desk (`desk/src/apps/photos.rs`), logica pura in `suite/src/kairos/` (test sull'host). Manuale: [manuali/kairos.md](manuali/kairos.md).
+
+- **Viste:** Libreria per anni, mesi, giorni e tutte; Ricordi (film con Ken Burns e musica); Persone e animali (nomi a mano, niente riconoscimento dei volti); Luoghi su mappa dai GPS EXIF; Preferite, Recenti, Video, Importazioni, Nascoste, Eliminate di recente (30 giorni, ripristino); album, album smart con regole, Condivisi (segnaposto).
+- **Visore:** zoom e spostamento, striscia di miniature, pannello info (EXIF e istogramma), ritocchi rapidi (esposizione, saturazione, calore, rotazione, ritaglio, 11 filtri, auto), stelle, parole chiave, didascalie, "Modifica in Lumen".
+- **Importa, esporta, presentazione** con tre transizioni. Annulla (Cmd Z) per eliminazione e nascondi.
+- **Dati:** `/Sistema/kairos.libreria`, testo `kairos 2` (`Library::to_text`/`from_text`); le modifiche sono non distruttive.
+- **MCP:** 17 strumenti `kairos_*` in `suite/src/kairos/tools.rs`.
+- **Schermo piccolo:** a 480×272 la barra laterale diventa un menu a comparsa.
+- **Da fare:** riconoscimento dei volti, condivisione vera, decodifica video, mappa oltre l'Italia (dizionario di 40 luoghi).
+
 ## Da verificare
 
 - Quanta RAM serve per una partita di scacchi con storico mosse sul GBA.

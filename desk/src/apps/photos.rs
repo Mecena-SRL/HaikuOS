@@ -146,7 +146,8 @@ enum Tile {
     Card(Hit, Option<usize>, String, String, u8),
     /// Persona: indice, copertina, nome, quante foto.
     Face(usize, Option<usize>, String, usize),
-    Map,
+    /// Carta dei luoghi (o di uno solo).
+    Map(Option<usize>),
     /// Riquadro informativo con pulsanti: testo, pulsanti.
     Bar(String, Vec<(u8, &'static str)>),
     Suggest(usize, String),
@@ -800,7 +801,7 @@ impl Photos {
             }
             View::Places => {
                 let mh = if self.narrow { 150 } else { (self.area.h * 55 / 100).max(240) };
-                l.t.push((Rect::new(0, 0, w + 2 * pad, mh), Tile::Map));
+                l.t.push((Rect::new(0, 0, w + 2 * pad, mh), Tile::Map(None)));
                 l.h = mh + 16;
                 head(&mut l, "Luoghi".into(), format!("{} luoghi", self.places.len()), th.fs_title + 4);
                 let cards = self.places.iter().enumerate().map(|(i, pl)| (Hit::Card(View::Place(i)), self.lib.key_photo(&pl.items), pl.name.clone(), count(pl.items.len()))).collect();
@@ -830,7 +831,7 @@ impl Photos {
             }
             View::Shared => {
                 head(&mut l, "Album condivisi".into(), String::new(), big);
-                l.t.push((Rect::new(x, l.h, w, eh(&l)), Tile::Empty(Sym::Cloud, "Condividi con chi vuoi", "Gli album condivisi arriveranno con l'account HaikuOS: per ora esporta le foto (Archivio ▸ Esporta) e mandale come preferisci.")));
+                l.t.push((Rect::new(x, l.h, w, eh(&l)), Tile::Empty(Sym::Cloud, "Condividi con chi vuoi", "Gli album condivisi arriveranno con l'account HaikuOS: per ora esporta le foto dal menu Archivio e mandale come preferisci.")));
                 l.h += eh(&l);
             }
             View::Search => {
@@ -866,7 +867,7 @@ impl Photos {
                     View::Recents => (Sym::Clock, "Niente di recente", "Le foto che apri compaiono qui."),
                     View::Videos => (Sym::Film, "Nessun video", "I filmati della libreria compaiono qui."),
                     View::Hidden => (Sym::EyeSlash, "Nessuna foto nascosta", "Le foto nascoste (Cmd L) non compaiono nella libreria né nei ricordi."),
-                    View::Album(_) => (Sym::Albums, "Album vuoto", "Aggiungi foto con il clic destro ▸ «Aggiungi a…»."),
+                    View::Album(_) => (Sym::Albums, "Album vuoto", "Aggiungi foto con il clic destro, «Aggiungi a…»."),
                     _ => (Sym::Photo, "Nessuna foto", "Importa foto e video con il pulsante +."),
                 };
                 let sub = match v {
@@ -882,6 +883,11 @@ impl Photos {
                     l.t.push((Rect::new(x, l.h, w, hero), Tile::Card(Hit::Play(m), self.lib.key_photo(&items), self.view_name(v), sub, 4)));
                     l.h += hero + 20;
                 } else {
+                    if let View::Place(n) = v {
+                        let mh = if self.narrow { 110 } else { 200 };
+                        l.t.push((Rect::new(x, l.h, w, mh), Tile::Map(Some(n))));
+                        l.h += mh + 16;
+                    }
                     head(&mut l, self.view_name(v), sub, big);
                 }
                 if items.is_empty() {
@@ -930,7 +936,7 @@ impl Photos {
                     p.text_center(Rect::new(r.x, cr.b() + 8 + th.fs + 2, r.w, th.fs_small + 4), th.fs_small, &format!("{c} foto"), th.text2, Weight::Regular);
                     self.hits.push((r, Hit::Card(View::Person(*n))));
                 }
-                Tile::Map => self.draw_map(cx, p, r),
+                Tile::Map(f) => self.draw_map(cx, p, r, *f),
                 Tile::Bar(text, btns) => {
                     let bw: Vec<i32> = btns.iter().map(|b| p.text_w(th.fs, b.1) + 24).collect();
                     let tw = r.w - 32 - bw.iter().map(|w| w + 8).sum::<i32>();
@@ -1077,9 +1083,10 @@ impl Photos {
 
     /// Mappa dei luoghi: l'Italia stilizzata e le spille con la foto e il numero; i luoghi
     /// vicini sulla carta si uniscono in una spilla sola (si apre il più fotografato).
-    fn draw_map(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+    fn draw_map(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: Option<usize>) {
         let th = *cx.th;
-        let g: Vec<(f32, f32)> = self.places.iter().filter_map(|p| p.gps).map(|(a, b)| (a as f32 / 1e6, b as f32 / 1e6)).collect();
+        let only = |n: usize| focus.is_none_or(|f| f == n);
+        let g: Vec<(f32, f32)> = self.places.iter().enumerate().filter(|(n, _)| only(*n)).filter_map(|(_, p)| p.gps).map(|(a, b)| (a as f32 / 1e6, b as f32 / 1e6)).collect();
         let (mut la0, mut la1, mut lo0, mut lo1) = if g.is_empty() { (36.4f32, 47.3f32, 6.4f32, 18.7f32) } else { (90f32, -90f32, 180f32, -180f32) };
         for (a, b) in g {
             (la0, la1, lo0, lo1) = (la0.min(a - 0.8), la1.max(a + 1.6), lo0.min(b - 1.0), lo1.max(b + 1.0));
@@ -1090,7 +1097,7 @@ impl Photos {
         let d = if self.narrow { 30 } else { 46 };
         // gruppi: (x, y, luogo principale, foto)
         let mut pins: Vec<(i32, i32, usize, usize)> = Vec::new();
-        for (n, pl) in self.places.iter().enumerate() {
+        for (n, pl) in self.places.iter().enumerate().filter(|(n, _)| only(*n)) {
             let Some((la, lo)) = pl.gps else { continue };
             let (x, y) = at(la as f32 / 1e6, lo as f32 / 1e6);
             match pins.iter_mut().find(|q| (q.0 - x as i32).abs() < d && (q.1 - y as i32).abs() < d) {
@@ -1099,6 +1106,9 @@ impl Photos {
             }
         }
         let old = p.clip_to(r);
+        if focus.is_some() {
+            p.stroke(r, 0, 1, th.sep);
+        }
         for &(x, y, n, c) in pins.iter().rev() {
             let b = Rect::new(x - d / 2, y - d - 8, d, d);
             let hot = self.hot == Some(Hit::Card(View::Place(n)));
