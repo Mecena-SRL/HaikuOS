@@ -147,30 +147,30 @@ pub struct Adsr {
 
 /// Inviluppo: attacco lineare, decadimento e rilascio esponenziali (-60 dB nel tempo dato).
 #[derive(Clone, Copy, Debug, Default)]
-struct Env {
-    st: u8,
-    v: f32,
+pub(crate) struct Env {
+    pub(crate) st: u8,
+    pub(crate) v: f32,
     ai: f32,
     dk: f32,
     s: f32,
-    rk: f32,
+    pub(crate) rk: f32,
 }
 
 impl Env {
-    fn new(p: Adsr, rate: f32) -> Self {
+    pub(crate) fn new(p: Adsr, rate: f32) -> Self {
         let k = |t: f32| exp(-6.9 / (t * rate).max(1.0));
         Env { st: 0, v: 0.0, ai: 1.0 / (p.a * rate).max(1.0), dk: k(p.d), s: p.s.clamp(0.0, 1.0), rk: k(p.r) }
     }
-    fn on(&mut self) {
+    pub(crate) fn on(&mut self) {
         self.st = 1;
     }
-    fn off(&mut self) {
+    pub(crate) fn off(&mut self) {
         if self.st != 0 {
             self.st = 4;
         }
     }
     #[inline]
-    fn next(&mut self) -> f32 {
+    pub(crate) fn next(&mut self) -> f32 {
         match self.st {
             1 => {
                 self.v += self.ai;
@@ -208,7 +208,7 @@ pub enum Wave {
 
 /// Correzione PolyBLEP di un gradino in `t` (fase 0..1, passo `dt`).
 #[inline]
-fn blep(t: f32, dt: f32) -> f32 {
+pub(crate) fn blep(t: f32, dt: f32) -> f32 {
     if t < dt {
         let t = t / dt;
         2.0 * t - t * t - 1.0
@@ -233,7 +233,7 @@ fn osc(w: Wave, t: f32, dt: f32, pw: f32, rng: &mut Rng) -> f32 {
 
 /// Filtro a variabili di stato TPT (Simper): stabile anche modulato.
 #[derive(Clone, Copy, Debug, Default)]
-struct Svf {
+pub(crate) struct Svf {
     s1: f32,
     s2: f32,
     k: f32,
@@ -243,7 +243,7 @@ struct Svf {
 }
 
 impl Svf {
-    fn set(&mut self, fc: f32, q: f32, rate: f32) {
+    pub(crate) fn set(&mut self, fc: f32, q: f32, rate: f32) {
         let g = tan(core::f32::consts::PI * fc.clamp(10.0, rate * 0.45) / rate);
         self.k = 1.0 / q.max(0.1);
         self.a1 = 1.0 / (1.0 + g * (g + self.k));
@@ -252,7 +252,7 @@ impl Svf {
     }
     /// (passa-basso, passa-banda, passa-alto)
     #[inline]
-    fn tick(&mut self, x: f32) -> (f32, f32, f32) {
+    pub(crate) fn tick(&mut self, x: f32) -> (f32, f32, f32) {
         let v3 = x - self.s2;
         let v1 = self.a1 * self.s1 + self.a2 * v3;
         let v2 = self.s2 + self.a2 * self.s1 + self.a3 * v3;
@@ -262,7 +262,7 @@ impl Svf {
     }
 }
 
-fn vel(v: u8) -> f32 {
+pub(crate) fn vel(v: u8) -> f32 {
     v.min(127) as f32 / 127.0
 }
 
@@ -1041,68 +1041,127 @@ impl Voice for StringsVoice {
 // ------------------------------------------------------------ campionatore
 
 /// Una zona del campionatore: il suono, la nota in cui suona intonato,
-/// l'estensione di tastiera, il loop opzionale (fotogrammi, fine esclusa).
+/// l'estensione di tastiera e di intensità, il giro (round robin: posizione da 1
+/// su `seq.1` colpi; `(0, 0)` = sempre), accordatura fine (semitoni), guadagno,
+/// panorama (-1..1), il loop opzionale (fotogrammi, fine esclusa) e l'inviluppo.
 #[derive(Clone)]
 pub struct Sample {
     pub pcm: Arc<Pcm>,
     pub root: u8,
     pub lo: u8,
     pub hi: u8,
+    pub vlo: u8,
+    pub vhi: u8,
+    pub seq: (u8, u8),
+    pub tune: f32,
+    pub gain: f32,
+    pub pan: f32,
     pub looped: Option<(u64, u64)>,
     pub adsr: Adsr,
 }
 
 impl Sample {
     pub fn new(pcm: Arc<Pcm>, root: u8) -> Self {
-        Sample { pcm, root, lo: 0, hi: 127, looped: None, adsr: Adsr { a: 0.002, d: 0.1, s: 1.0, r: 0.2 } }
+        Sample { pcm, root, lo: 0, hi: 127, vlo: 0, vhi: 127, seq: (0, 0), tune: 0.0, gain: 1.0, pan: 0.0, looped: None, adsr: Adsr { a: 0.002, d: 0.1, s: 1.0, r: 0.2 } }
     }
+    fn fits(&self, pitch: u8, v: u8, rr: u32) -> bool {
+        (self.lo..=self.hi).contains(&pitch) && (self.vlo..=self.vhi).contains(&v) && (self.seq.1 <= 1 || rr % self.seq.1 as u32 + 1 == self.seq.0 as u32)
+    }
+}
+
+/// Una lettura di zona dentro la voce (due per le coppie stereo e gli strati).
+#[derive(Clone, Copy, Default)]
+struct Tap {
+    z: usize,
+    pos: f64,
+    step: f64,
+    g: [f32; 2],
+    on: bool,
 }
 
 pub struct SamplerVoice {
     rate: f32,
     zones: Arc<[Sample]>,
-    z: usize,
-    pos: f64,
-    step: f64,
+    /// Contatore comune del round robin (uno per strumento).
+    rr: Arc<core::sync::atomic::AtomicU32>,
+    taps: [Tap; 2],
     env: Env,
     vel: f32,
+    key: u8,
 }
 
 impl SamplerVoice {
+    /// Nota che sta suonando.
+    pub fn key(&self) -> u8 {
+        if self.env.st != 0 { self.key } else { 255 }
+    }
+    /// Zittisce in 10 ms (charleston aperto chiuso dal pedale).
+    pub fn choke(&mut self) {
+        self.env.rk = exp(-6.9 / (0.01 * self.rate));
+        self.env.off();
+    }
     pub fn new(rate: f32, zones: Arc<[Sample]>) -> Self {
-        SamplerVoice { rate, zones, z: 0, pos: 0.0, step: 0.0, env: Env::default(), vel: 0.0 }
+        Self::shared(rate, zones, Arc::new(core::sync::atomic::AtomicU32::new(0)))
     }
+    fn shared(rate: f32, zones: Arc<[Sample]>, rr: Arc<core::sync::atomic::AtomicU32>) -> Self {
+        SamplerVoice { rate, zones, rr, taps: [Tap::default(); 2], env: Env::default(), vel: 0.0, key: 0 }
+    }
+}
 
-    /// Campione `i` del canale `c`, con il loop e i bordi.
-    #[inline]
-    fn at(&self, i: i64, c: usize) -> f32 {
-        let s = &self.zones[self.z];
-        let ch = s.pcm.channels.max(1) as usize;
-        let frames = (s.pcm.data.len() / ch) as i64;
-        let mut i = i;
-        if let Some((a, b)) = s.looped {
-            if i >= b as i64 && b > a {
-                i = a as i64 + (i - a as i64) % (b - a) as i64;
-            }
+/// Campione `i` del canale `c` della zona, con il loop e i bordi.
+#[inline]
+fn smp(s: &Sample, i: i64, c: usize) -> f32 {
+    let ch = s.pcm.channels.max(1) as usize;
+    let frames = (s.pcm.data.len() / ch) as i64;
+    let mut i = i;
+    if let Some((a, b)) = s.looped {
+        if i >= b as i64 && b > a {
+            i = a as i64 + (i - a as i64) % (b - a) as i64;
         }
-        if i < 0 || i >= frames {
-            return 0.0;
-        }
-        s.pcm.data[i as usize * ch + c.min(ch - 1)] as f32 * (1.0 / 32768.0)
     }
+    if i < 0 || i >= frames {
+        return 0.0;
+    }
+    s.pcm.data[i as usize * ch + c.min(ch - 1)] as f32 * (1.0 / 32768.0)
 }
 
 impl Voice for SamplerVoice {
     fn start(&mut self, pitch: u8, v: u8) {
-        let near = |s: &Sample| (s.root as i32 - pitch as i32).abs();
-        let Some(z) = (0..self.zones.len()).find(|&i| (self.zones[i].lo..=self.zones[i].hi).contains(&pitch)).or_else(|| (0..self.zones.len()).min_by_key(|&i| near(&self.zones[i]))) else {
-            return;
-        };
-        let s = &self.zones[z];
-        self.step = exp2((pitch as f32 - s.root as f32) / 12.0) as f64 * s.pcm.rate as f64 / self.rate as f64;
+        let rr = self.rr.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let n = self.zones.len();
+        // zone che rispondono: fino a due (coppia stereo o strati); se nessuna, la più vicina
+        let mut found = [usize::MAX; 2];
+        let mut k = 0;
+        for i in 0..n {
+            if k < 2 && self.zones[i].fits(pitch, v, rr) {
+                found[k] = i;
+                k += 1;
+            }
+        }
+        if k == 0 {
+            let near = |s: &Sample| (s.root as i32 - pitch as i32).abs() * 256 + (s.vlo as i32 - v as i32).abs().min(s.vhi as i32 - v as i32).abs();
+            let Some(z) = (0..n).min_by_key(|&i| near(&self.zones[i])) else { return };
+            found[0] = z;
+            k = 1;
+        }
+        for (t, &z) in self.taps.iter_mut().zip(&found) {
+            t.on = z != usize::MAX;
+            if !t.on {
+                continue;
+            }
+            let s = &self.zones[z];
+            let p = s.pan.clamp(-1.0, 1.0);
+            let (l, r) = (cos(p.max(0.0) * core::f32::consts::FRAC_PI_2), cos((-p).max(0.0) * core::f32::consts::FRAC_PI_2));
+            t.step = exp2((pitch as f32 - s.root as f32 + s.tune) / 12.0) as f64 * s.pcm.rate as f64 / self.rate as f64;
+            (t.z, t.pos, t.g) = (z, 0.0, [l * s.gain, r * s.gain]);
+        }
+        let s = &self.zones[found[0]];
+        self.key = pitch;
         self.env = Env::new(s.adsr, self.rate);
         self.env.on();
-        (self.z, self.pos, self.vel) = (z, 0.0, vel(v));
+        // curva d'intensità morbida (quasi quadratica) come un pianoforte vero
+        let x = vel(v);
+        self.vel = x * (0.35 + 0.65 * x) * if k == 2 { 0.75 } else { 1.0 };
     }
     fn release(&mut self) {
         self.env.off();
@@ -1114,31 +1173,53 @@ impl Voice for SamplerVoice {
         self.env.v
     }
     fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
-        let s = &self.zones[self.z];
-        let frames = (s.pcm.data.len() / s.pcm.channels.max(1) as usize) as f64;
-        let lp = s.looped.filter(|(a, b)| b > a && (*b as f64) <= frames);
-        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
-            if lp.is_none() && self.pos >= frames {
+        let zones = &self.zones;
+        let n = l.len();
+        // inviluppo una volta per blocco in un piccolo buffer sullo stack
+        let mut env = [0f32; 256];
+        let mut off = 0;
+        while off < n {
+            let m = (n - off).min(256);
+            for e in env[..m].iter_mut() {
+                *e = self.env.next() * self.vel;
+            }
+            let mut alive = false;
+            for t in self.taps.iter_mut().filter(|t| t.on) {
+                let s = &zones[t.z];
+                let ch = s.pcm.channels.max(1) as usize;
+                let frames = (s.pcm.data.len() / ch) as f64;
+                let lp = s.looped.filter(|(a, b)| b > a && (*b as f64) <= frames);
+                for j in 0..m {
+                    if lp.is_none() && t.pos >= frames {
+                        t.on = false;
+                        break;
+                    }
+                    let i = t.pos as i64;
+                    let x = (t.pos - i as f64) as f32;
+                    let g = env[j];
+                    for c in 0..2 {
+                        // Hermite cubica su quattro punti.
+                        let (y0, y1, y2, y3) = (smp(s, i - 1, c), smp(s, i, c), smp(s, i + 1, c), smp(s, i + 2, c));
+                        let c1 = 0.5 * (y2 - y0);
+                        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+                        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+                        let y = (((c3 * x + c2) * x + c1) * x + y1) * g * t.g[c];
+                        if c == 0 { l[off + j] += y } else { r[off + j] += y }
+                    }
+                    t.pos += t.step;
+                    if let Some((a0, b0)) = lp {
+                        if t.pos >= b0 as f64 {
+                            t.pos -= (b0 - a0) as f64;
+                        }
+                    }
+                }
+                alive |= t.on;
+            }
+            if !alive {
                 self.env = Env::default();
                 return;
             }
-            let i = self.pos as i64;
-            let t = (self.pos - i as f64) as f32;
-            let g = self.env.next() * self.vel;
-            for (c, o) in [a, b].into_iter().enumerate() {
-                // Hermite cubica su quattro punti.
-                let (y0, y1, y2, y3) = (self.at(i - 1, c), self.at(i, c), self.at(i + 1, c), self.at(i + 2, c));
-                let c1 = 0.5 * (y2 - y0);
-                let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
-                let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
-                *o += (((c3 * t + c2) * t + c1) * t + y1) * g;
-            }
-            self.pos += self.step;
-            if let Some((a0, b0)) = lp {
-                if self.pos >= b0 as f64 {
-                    self.pos -= (b0 - a0) as f64;
-                }
-            }
+            off += m;
         }
     }
 }
@@ -1166,8 +1247,13 @@ pub fn strings(rate: f32) -> Poly<StringsVoice> {
 }
 
 pub fn sampler(rate: f32, zones: Vec<Sample>, voices: usize) -> Poly<SamplerVoice> {
-    let z: Arc<[Sample]> = zones.into();
-    Poly::new(voices, || SamplerVoice::new(rate, z.clone()))
+    shared_sampler(rate, zones.into(), voices)
+}
+
+/// Campionatore su zone già condivise (stessa memoria fra tracce e motori).
+pub fn shared_sampler(rate: f32, zones: Arc<[Sample]>, voices: usize) -> Poly<SamplerVoice> {
+    let rr = Arc::new(core::sync::atomic::AtomicU32::new(0));
+    Poly::new(voices, || SamplerVoice::shared(rate, zones.clone(), rr.clone()))
 }
 
 // ------------------------------------------------------------ parte

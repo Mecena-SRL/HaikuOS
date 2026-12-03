@@ -10,8 +10,12 @@ pub mod flac;
 pub mod math;
 pub mod mix;
 pub mod mp3;
+pub mod phys;
 pub mod resample;
+pub mod sf2;
+pub mod sfz;
 pub mod synth;
+pub mod tune;
 pub mod vorbis;
 pub mod wav;
 
