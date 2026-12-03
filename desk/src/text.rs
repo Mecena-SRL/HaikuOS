@@ -93,7 +93,8 @@ impl Fonts {
 
     pub fn glyph(&mut self, face: Face, ch: char, px: i32, weight: Weight) -> Option<&Glyph> {
         let px = px.clamp(4, 400);
-        let key = ((ch as u64) << 24) | ((px as u64) << 4) | ((weight as u64) << 1) | (face as u64);
+        // chiave: carattere | corpo | peso (2 bit) | faccia (3 bit), senza collisioni
+        let key = ((ch as u64) << 24) | ((px as u64) << 5) | ((weight as u64) << 3) | (face as u64);
         if !self.cache.contains_key(&key) {
             let g = self.render(face, ch, px, weight)?;
             self.cache.insert(key, g);
