@@ -32,6 +32,20 @@
 
 Test: `cd sim && cargo test --test media` (15 test, tutti passati; circa 35 s in debug per il perft a profondità 4).
 
+## Diapason (studio musicale)
+
+Studio alla GarageBand per la scrivania. Manuale: [manuali/diapason.md](manuali/diapason.md).
+
+- **Logica** in `suite/src/diapason/` (nessuna interfaccia):
+  - `mod.rs`: modello del brano (tracce, regioni MIDI, audio e batterista, marcatori, automazione, effetti, master) e formato testo `.diapason` (`diapason 2`; i vecchi file `bpm N` si leggono ancora).
+  - `sound.rs`: libreria di 30 suoni in 8 categorie e motore unico per l'ascolto in tempo reale e per il mixdown. Usa `prisma::audio::{synth, mix, dsp}`: mandate a riverbero ed eco, EQ, compressore, Amp Designer, limitatore sul master, metronomo e conteggio.
+  - `gen.rs`: 6 batteristi (pad XY, pezzi, rullate, swing), 60 loop generati (6 generi × 7 strumenti, adattati a tempo e tonalità) e 7 modelli di progetto.
+  - `tools.rs`: 23 strumenti MCP `diapason_*`, che coprono tutto quello che fa l'utente.
+- **Interfaccia** in `desk/src/apps/diapason.rs`: scelta del progetto, tracce e regioni colorate (MIDI verde, audio blu, batterista giallo), righello con ciclo e testina, display LCD, libreria, browser dei loop, piano roll, editor della forma d'onda, Smart Drummer, Smart Controls (EQ con curva, effetti), tastiera e tastiera musicale, automazione, master, marcatori, mixer, esportazione in WAV, FLAC o AIFF. Funziona da 480×272.
+- **Suono**: `render_song(&Song) -> Pcm` offline a 44,1 kHz. I test controllano che non sia muto, che non saturi e che sia deterministico. Il tempo reale va verso `desk/src/audio.rs` circa 1/8 s avanti.
+- **Test**: `cd suite && cargo test diapason`. Anteprime: `cd desk && cargo run --release --example preview 1280 800 /tmp diapason-<vista>`, con vista = chooser, tracks, library, loops, editor, drummer, audio, smart, eq, fx, mixer, keys, automation, master, export o newtrack.
+- **Limiti**: niente ingresso microfono (le tracce audio usano i loop) e niente MIDI esterno. Il desk non manda il rilascio dei tasti, quindi le note suonate dalla tastiera durano 400 ms.
+
 ## Scelte
 
 - **Scacchi:** niente arrocco ed en passant nel prototipo per tenerlo corto. Promozione sempre a donna. Su hardware la logica va portata a `no_std` + array fisso (oggi usa `Vec`).

@@ -230,3 +230,25 @@ impl TextField {
         p.restore(old);
     }
 }
+
+/// Manopola alla GarageBand: `v` 0..=1000 su un arco di 270°, valore in `accent`.
+pub fn knob(p: &mut Painter, r: Rect, v: i32, accent: Color, th: &Theme) {
+    let d = r.w.min(r.h);
+    let (cx, cy, rad) = (r.cx(), r.cy(), d / 2);
+    // arco: da 135° (in basso a sinistra) per 270°, in giri da 1024
+    let at = |t: i32, k: i32| (cx + cos1024(384 + t * 768 / 1000) * k / 1024, cy + sin1024(384 + t * 768 / 1000) * k / 1024);
+    let track = if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0x000000, 40) };
+    let v = v.clamp(0, 1000);
+    for i in 0..24 {
+        let (a, b) = (i * 1000 / 24, (i + 1) * 1000 / 24);
+        let ((x0, y0), (x1, y1)) = (at(a, rad - 1), at(b, rad - 1));
+        p.line(x0, y0, x1, y1, 40, if b <= v || a < v { accent } else { track });
+    }
+    let body = Rect::new(cx - rad * 72 / 100, cy - rad * 72 / 100, rad * 144 / 100, rad * 144 / 100);
+    p.shadow(body, body.w / 2, 4, 2, rgba(0, 90));
+    p.rrect_grad(body, body.w / 2, rgb(0xF4F4F6), rgb(0xA9A9AE));
+    p.rrect_grad(body.inset(2), body.w / 2, rgb(0xD9D9DD), rgb(0xEDEDF0));
+    let (x0, y0) = at(v, rad * 22 / 100);
+    let (x1, y1) = at(v, rad * 62 / 100);
+    p.line(x0, y0, x1, y1, 40, rgb(0x3A3A3C));
+}

@@ -1,188 +1,701 @@
-//! Diapason: composizione musicale. Documento: il brano (tempo e note su una griglia
-//! di sedicesimi). `render` lo suona con un sintetizzatore a onda triangolare; il risultato
-//! va a un `audio::Sink` (vedi `audio::Feeder`) o in un WAV.
-use crate::json::Value;
-use crate::mcp::{int, text, State, Tool};
-use alloc::{format, string::String, vec, vec::Vec};
-use prisma::Pcm;
+//! Diapason: lo studio musicale alla GarageBand, senza interfaccia. Il documento è il brano
+//! (`Song`): tempo, tonalità, metrica, tracce (strumento, batterista, audio) con regioni,
+//! effetti, automazione, marcatori di arrangiamento e ciclo. `sound` lo fa suonare con
+//! `prisma::audio::{synth, mix, dsp}` (in tempo reale con `Engine`, offline con `render_song`),
+//! `gen` crea modelli, batterista e loop, `tools` lo espone agli agenti MCP.
+//!
+//! Tempo in tick: `TPQ` per semiminima (un sedicesimo = 6, si possono fare le terzine).
+//! Formato `.diapason`: righe di testo, vedi `Song::to_text`; si legge anche il vecchio
+//! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
+pub mod gen;
+pub mod sound;
+pub mod tools;
 
-/// Lunghezza massima del brano in sedicesimi (256 battute): tiene `render` e la
-/// griglia entro limiti sensati qualunque cosa arrivi da file o da MCP.
-pub const MAX_STEPS: u32 = 1 << 12;
+pub use gen::{drummers, loops, Drummer, Loop, Template, TEMPLATES};
+pub use sound::{render_song, Engine, Knob, Patch, Voice, CATS, PATCHES};
+pub use tools::tools;
+
+use alloc::{format, string::String, vec, vec::Vec};
+
+/// Tick per semiminima.
+pub const TPQ: u32 = 24;
+/// Brano più lungo: 256 battute di 4/4 (tiene sotto controllo file e agenti).
+pub const MAX_BARS: u32 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Note {
-    /// Inizio e durata in sedicesimi.
+    /// Inizio (dalla regione) e durata in tick.
     pub at: u32,
     pub len: u32,
-    /// Altezza MIDI (60 = Do centrale) e intensità 1..=127.
+    /// Altezza MIDI (60 = Do4) e intensità 1..=127.
     pub key: u8,
     pub vel: u8,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Song {
-    pub bpm: u32,
-    pub notes: Vec<Note>,
-}
-
 impl Note {
-    /// Nota con inizio, durata, altezza e intensità riportati nei limiti.
     pub fn new(at: i64, len: i64, key: i64, vel: i64) -> Note {
-        let at = at.clamp(0, MAX_STEPS as i64 - 1);
-        Note { at: at as u32, len: len.clamp(1, MAX_STEPS as i64 - at) as u32, key: key.clamp(0, 127) as u8, vel: vel.clamp(1, 127) as u8 }
+        let max = (MAX_BARS * 4 * TPQ) as i64;
+        let at = at.clamp(0, max - 1);
+        Note { at: at as u32, len: len.clamp(1, max - at) as u32, key: key.clamp(0, 127) as u8, vel: vel.clamp(1, 127) as u8 }
     }
     pub fn end(&self) -> u32 {
         self.at + self.len
     }
 }
 
-impl Default for Song {
-    fn default() -> Song {
-        Song { bpm: 120, notes: Vec::new() }
+/// Batterista di una regione gialla: chi suona e come (piano XY e pezzi).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Groove {
+    /// Indice in `drummers()`.
+    pub who: u8,
+    /// Piano XY: semplice → complesso, piano → forte (0..=100).
+    pub x: u8,
+    pub y: u8,
+    /// Pezzi: `KICK` (cassa e rullante), `HATS` (charleston e piatti), `TOMS`, `PERC`.
+    pub parts: u8,
+    /// Quantità di rullate e swing, 0..=100.
+    pub fill: u8,
+    pub swing: u8,
+}
+
+pub const KICK: u8 = 1;
+pub const HATS: u8 = 2;
+pub const TOMS: u8 = 4;
+pub const PERC: u8 = 8;
+
+impl Default for Groove {
+    fn default() -> Groove {
+        Groove { who: 0, x: 40, y: 55, parts: KICK | HATS | TOMS, fill: 40, swing: 0 }
     }
 }
 
-const NAMES: [&str; 12] = ["Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"];
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    /// Regione MIDI (verde): note relative all'inizio.
+    Midi(Vec<Note>),
+    /// Regione del batterista (gialla).
+    Drums(Groove),
+    /// Loop della libreria (`loops()`): verde se MIDI, blu se audio; si ripete sulla regione.
+    Loop(u16),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Region {
+    /// Inizio e lunghezza in tick.
+    pub at: u32,
+    pub len: u32,
+    pub name: String,
+    pub body: Body,
+    /// Regioni audio: guadagno (dB), dissolvenze in tick, trasposizione in semitoni.
+    pub gain: i8,
+    pub fade_in: u32,
+    pub fade_out: u32,
+    pub shift: i8,
+}
+
+impl Region {
+    pub fn new(at: u32, len: u32, name: &str, body: Body) -> Region {
+        Region { at, len: len.max(1), name: name.into(), body, gain: 0, fade_in: 0, fade_out: 0, shift: 0 }
+    }
+    pub fn end(&self) -> u32 {
+        self.at + self.len
+    }
+    pub fn notes(&self) -> &[Note] {
+        match &self.body {
+            Body::Midi(n) => n,
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Strumento software (regioni verdi).
+    Inst,
+    /// Batterista (regioni gialle).
+    Drummer,
+    /// Audio (regioni blu).
+    Audio,
+    /// Traccia master: solo volume, effetti e automazione.
+    Master,
+}
+
+/// Amp Designer: modello (0 pulito, 1 crunch, 2 solista, 3 basso) e manopole 0..=100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Amp {
+    pub model: u8,
+    pub gain: u8,
+    pub bass: u8,
+    pub mid: u8,
+    pub treble: u8,
+    pub presence: u8,
+    pub master: u8,
+}
+
+pub const AMPS: [&str; 4] = ["Pulito", "Crunch", "Solista", "Basso"];
+
+impl Amp {
+    pub fn new(model: u8) -> Amp {
+        Amp { model: model.min(3), gain: [20, 55, 75, 35][model.min(3) as usize], bass: 50, mid: 50, treble: 55, presence: 50, master: 60 }
+    }
+}
+
+/// Effetti di una traccia (o del master): EQ a 4 bande, compressore, mandate a riverbero e
+/// eco (bus comuni), amplificatore. 0 = spento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fx {
+    pub eq_on: bool,
+    /// Bassi (100 Hz, shelf), medio-bassi (400 Hz), medio-alti (2,5 kHz), alti (8 kHz, shelf), dB.
+    pub eq: [i8; 4],
+    pub comp: u8,
+    pub reverb: u8,
+    pub echo: u8,
+    pub amp: Option<Amp>,
+}
+
+impl Default for Fx {
+    fn default() -> Fx {
+        Fx { eq_on: false, eq: [0; 4], comp: 0, reverb: 0, echo: 0, amp: None }
+    }
+}
+
+pub const EQ_HZ: [f32; 4] = [100.0, 400.0, 2500.0, 8000.0];
+pub const EQ_NAMES: [&str; 4] = ["Bassi", "Medio-bassi", "Medio-alti", "Alti"];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    pub name: String,
+    pub kind: Kind,
+    /// Suono: indice in `PATCHES`.
+    pub patch: u16,
+    /// Volume 0..=100 (80 = 0 dB) e panorama -50..=50.
+    pub vol: u8,
+    pub pan: i8,
+    pub mute: bool,
+    pub solo: bool,
+    /// Pronta a registrare.
+    pub arm: bool,
+    /// Smart Controls (0..=100): le prime manopole del suono (le altre sono le mandate).
+    pub knobs: [u8; 4],
+    pub fx: Fx,
+    /// Automazione: (tick, volume 0..=100) e (tick, panorama -50..=50), in ordine.
+    pub auto_vol: Vec<(u32, u8)>,
+    pub auto_pan: Vec<(u32, i8)>,
+    /// Corsia di automazione visibile.
+    pub show_auto: bool,
+    pub regions: Vec<Region>,
+}
+
+impl Track {
+    pub fn new(kind: Kind, patch: u16) -> Track {
+        let p = &PATCHES[(patch as usize).min(PATCHES.len() - 1)];
+        let mut t = Track {
+            name: p.name.into(),
+            kind,
+            patch,
+            vol: 80,
+            pan: 0,
+            mute: false,
+            solo: false,
+            arm: false,
+            knobs: [50; 4],
+            fx: p.fx(),
+            auto_vol: Vec::new(),
+            auto_pan: Vec::new(),
+            show_auto: false,
+            regions: Vec::new(),
+        };
+        if kind == Kind::Master {
+            t.name = "Master".into();
+            t.vol = 70;
+            t.fx = Fx::default();
+        }
+        t
+    }
+    pub fn patch(&self) -> &'static Patch {
+        &PATCHES[(self.patch as usize).min(PATCHES.len() - 1)]
+    }
+    /// Cambia suono: nome e effetti del preset, manopole al centro.
+    pub fn set_patch(&mut self, i: u16) {
+        let old = self.patch().name;
+        self.patch = i.min(PATCHES.len() as u16 - 1);
+        if self.name == old {
+            self.name = self.patch().name.into();
+        }
+        let (rev, echo) = (self.fx.reverb, self.fx.echo);
+        self.fx = Fx { reverb: rev, echo, ..self.patch().fx() };
+        self.knobs = [50; 4];
+    }
+    /// Valore della manopola `i` degli Smart Controls (le mandate leggono gli effetti).
+    pub fn knob(&self, i: usize) -> u8 {
+        match self.patch().knobs[i] {
+            Knob::Room => self.fx.reverb,
+            Knob::Echo => self.fx.echo,
+            _ => self.knobs[i],
+        }
+    }
+    pub fn set_knob(&mut self, i: usize, v: u8) {
+        let v = v.min(100);
+        match self.patch().knobs[i] {
+            Knob::Room => self.fx.reverb = v,
+            Knob::Echo => self.fx.echo = v,
+            _ => self.knobs[i] = v,
+        }
+    }
+    pub fn end(&self) -> u32 {
+        self.regions.iter().map(Region::end).max().unwrap_or(0)
+    }
+    /// Volume (0..=100) al tick `t`: automazione interpolata o fader.
+    pub fn vol_at(&self, t: u32) -> u8 {
+        lerp(&self.auto_vol, t).map_or(self.vol, |v| v as u8)
+    }
+    pub fn pan_at(&self, t: u32) -> i8 {
+        lerp(&self.auto_pan, t).map_or(self.pan, |v| v as i8)
+    }
+}
+
+fn lerp<T: Copy + Into<i32>>(pts: &[(u32, T)], t: u32) -> Option<i32> {
+    let i = pts.partition_point(|p| p.0 <= t);
+    let (a, b) = (pts.get(i.wrapping_sub(1)), pts.get(i));
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.1.into() + (b.1.into() - a.1.into()) * (t - a.0) as i32 / (b.0 - a.0).max(1) as i32),
+        (Some(p), None) | (None, Some(p)) => Some(p.1.into()),
+        _ => None,
+    }
+}
+
+/// Sezione dell'arrangiamento (Intro, Strofa...): inizio e lunghezza in battute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marker {
+    pub at: u32,
+    pub len: u32,
+    pub name: String,
+}
+
+pub const SECTIONS: [&str; 6] = ["Intro", "Strofa", "Ritornello", "Bridge", "Assolo", "Finale"];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Song {
+    pub bpm: u32,
+    /// Tonalità: tonica 0..=11 (0 = Do) e modo.
+    pub key: u8,
+    pub minor: bool,
+    /// Metrica: battiti per battuta e unità (4 o 8).
+    pub sig: (u8, u8),
+    pub tracks: Vec<Track>,
+    pub master: Track,
+    pub markers: Vec<Marker>,
+    /// Ciclo in battute [da, a) e se è attivo.
+    pub cycle: (u32, u32),
+    pub cycle_on: bool,
+    /// Metronomo e conteggio di una battuta prima di registrare.
+    pub click: bool,
+    pub count_in: bool,
+    /// Eco del master: ritardo in sedicesimi e ripetizioni (0..=90 %).
+    pub echo_time: u8,
+    pub echo_fb: u8,
+}
+
+impl Default for Song {
+    fn default() -> Song {
+        Song {
+            bpm: 120,
+            key: 0,
+            minor: false,
+            sig: (4, 4),
+            tracks: Vec::new(),
+            master: Track::new(Kind::Master, 0),
+            markers: Vec::new(),
+            cycle: (0, 4),
+            cycle_on: false,
+            click: false,
+            count_in: true,
+            echo_time: 3,
+            echo_fb: 35,
+        }
+    }
+}
+
+const NAMES: [&str; 12] = ["Do", "Do#", "Re", "Mib", "Mi", "Fa", "Fa#", "Sol", "Lab", "La", "Sib", "Si"];
 
 /// Nome italiano della nota MIDI, con l'ottava (60 → "Do4").
 pub fn name(key: u8) -> String {
     format!("{}{}", NAMES[key as usize % 12], key as i32 / 12 - 1)
 }
 
-/// Frequenza in millesimi di Hz (temperamento equabile, La4 = 440 Hz).
-fn mhz(key: u8) -> u64 {
-    const SEMI: [u64; 12] = [261_626, 277_183, 293_665, 311_127, 329_628, 349_228, 369_994, 391_995, 415_305, 440_000, 466_164, 493_883];
-    let o = key as i32 / 12 - 5;
-    let f = SEMI[key as usize % 12];
-    if o >= 0 { f << o } else { f >> -o }
+/// Tonalità leggibile: "Do magg.", "La min.".
+pub fn key_name(key: u8, minor: bool) -> String {
+    format!("{} {}", NAMES[key as usize % 12], if minor { "min." } else { "magg." })
+}
+
+/// Tonica da nome italiano ("Do", "fa#", "Sib").
+pub fn parse_key(s: &str) -> Option<u8> {
+    let s = s.trim().to_lowercase();
+    let alt = ["do", "do#", "re", "re#", "mi", "fa", "fa#", "sol", "sol#", "la", "la#", "si"];
+    (0..12u8).find(|&i| NAMES[i as usize].to_lowercase() == s || alt[i as usize] == s)
 }
 
 impl Song {
-    /// Durata di un sedicesimo in fotogrammi.
-    fn step(&self, rate: u32) -> u64 {
-        rate as u64 * 15 / self.bpm.max(1) as u64
+    /// Tick per battuta e per battito.
+    pub fn bar(&self) -> u32 {
+        self.sig.0.max(1) as u32 * TPQ * 4 / self.sig.1.max(1) as u32
     }
-    /// Fine dell'ultima nota, in sedicesimi.
+    pub fn beat(&self) -> u32 {
+        TPQ * 4 / self.sig.1.max(1) as u32
+    }
+    /// Fine dell'ultima regione, in tick.
     pub fn end(&self) -> u32 {
-        self.notes.iter().map(Note::end).max().unwrap_or(0)
+        self.tracks.iter().map(Track::end).max().unwrap_or(0)
     }
-    pub fn ms(&self) -> u32 {
-        (self.end() as u64 * 15_000 / self.bpm.max(1) as u64) as u32
+    /// Battute occupate (almeno una).
+    pub fn bars(&self) -> u32 {
+        self.end().div_ceil(self.bar()).max(1)
+    }
+    /// Tick → ms e viceversa.
+    pub fn ms(&self, t: u32) -> u64 {
+        t as u64 * 60_000 / (self.bpm.max(1) as u64 * TPQ as u64)
+    }
+    pub fn tick_at(&self, ms: u64) -> u32 {
+        (ms * self.bpm as u64 * TPQ as u64 / 60_000).min(u32::MAX as u64) as u32
+    }
+    pub fn len_ms(&self) -> u64 {
+        self.ms(self.end())
+    }
+    /// Posizione "battuta.battito.sedicesimo" (da 1), come il display di GarageBand.
+    pub fn bbt(&self, t: u32) -> (u32, u32, u32) {
+        let (bar, beat) = (self.bar(), self.beat());
+        (t / bar + 1, t % bar / beat + 1, t % beat / (TPQ / 4).max(1) + 1)
+    }
+    /// Scala del brano (7 note dalla tonica, in semitoni).
+    pub fn scale(&self) -> [u8; 7] {
+        if self.minor { [0, 2, 3, 5, 7, 8, 10] } else { [0, 2, 4, 5, 7, 9, 11] }
+    }
+    pub fn solo_any(&self) -> bool {
+        self.tracks.iter().any(|t| t.solo)
     }
 
-    /// Sintesi mono (l'uscita audio duplica i canali): triangolo con attacco e
-    /// rilascio brevi, note sommate e limitate.
-    pub fn render(&self, rate: u32) -> Pcm {
-        let st = self.step(rate);
-        let mut mix = vec![0i16; (self.end() as u64 * st) as usize];
-        let ramp = rate as u64 / 200;
-        for n in &self.notes {
-            let (a, len) = (n.at as u64 * st, n.len as u64 * st);
-            let inc = ((mhz(n.key) << 32) / (rate as u64 * 1000)) as u32;
-            let mut ph = 0u32;
-            for i in 0..len {
-                let tri = ((ph >> 15) as i32 - 65536).abs() - 32768; // -32768..32768
-                let env = (i.min(len - i).min(ramp) * 1024 / ramp.max(1)) as i32;
-                let m = &mut mix[(a + i) as usize];
-                *m = (*m as i32 + tri * n.vel as i32 / 512 * env / 1024).clamp(-32767, 32767) as i16;
-                ph = ph.wrapping_add(inc);
-            }
+    /// Nuova traccia del tipo dato con il suo suono predefinito; ritorna l'indice.
+    pub fn add_track(&mut self, kind: Kind, patch: Option<u16>) -> usize {
+        let p = patch.unwrap_or(match kind {
+            Kind::Drummer => sound::patch("Batteria Studio"),
+            Kind::Audio => sound::patch("Voce pulita"),
+            _ => sound::patch("Piano elettrico"),
+        });
+        self.tracks.push(Track::new(kind, p));
+        self.tracks.len() - 1
+    }
+
+    /// Sposta una sezione: il marcatore e tutte le regioni che ci cominciano.
+    pub fn move_marker(&mut self, i: usize, to_bar: u32) {
+        let Some(m) = self.markers.get(i).cloned() else { return };
+        let to = to_bar.min(MAX_BARS - m.len.max(1));
+        let bar = self.bar();
+        let (a, b, d) = (m.at * bar, (m.at + m.len) * bar, to as i64 - m.at as i64);
+        for r in self.tracks.iter_mut().flat_map(|t| t.regions.iter_mut()).filter(|r| (a..b).contains(&r.at)) {
+            r.at = (r.at as i64 + d * bar as i64).max(0) as u32;
         }
-        Pcm { rate, channels: 1, data: mix }
+        self.markers[i].at = to;
+        self.markers.sort_by_key(|m| m.at);
     }
 
-    /// `bpm N`, poi una riga per nota: inizio, durata, altezza, intensità.
+    /// Quantizza le note di una regione MIDI alla griglia `grid` (tick), con forza 0..=100.
+    pub fn quantize(&mut self, t: usize, r: usize, grid: u32, strength: u8) {
+        let g = grid.max(1);
+        if let Some(Body::Midi(n)) = self.tracks.get_mut(t).and_then(|t| t.regions.get_mut(r)).map(|r| &mut r.body) {
+            for n in n.iter_mut() {
+                let q = (n.at + g / 2) / g * g;
+                n.at = (n.at as i64 + (q as i64 - n.at as i64) * strength.min(100) as i64 / 100) as u32;
+            }
+            n.sort_by_key(|n| (n.at, n.key));
+        }
+    }
+
+    /// Traspone una regione: note MIDI o loop audio, in semitoni.
+    pub fn transpose(&mut self, t: usize, r: usize, semis: i32) {
+        let Some(reg) = self.tracks.get_mut(t).and_then(|t| t.regions.get_mut(r)) else { return };
+        match &mut reg.body {
+            Body::Midi(n) => n.iter_mut().for_each(|n| n.key = (n.key as i32 + semis).clamp(0, 127) as u8),
+            _ => reg.shift = (reg.shift as i32 + semis).clamp(-24, 24) as i8,
+        }
+    }
+
+    /// Note suonate da una regione (MIDI, loop o batterista), relative al suo inizio.
+    pub fn region_notes(&self, r: &Region) -> Vec<Note> {
+        gen::notes(self, r)
+    }
+
+    // ---------------------------------------------------------------- testo
+
+    /// Una riga per voce: impostazioni del brano, poi ogni traccia con i suoi effetti,
+    /// l'automazione, le regioni e le loro note (`n inizio durata altezza intensità`).
     pub fn to_text(&self) -> String {
-        let mut s = format!("bpm {}\n", self.bpm);
-        for n in &self.notes {
-            s += &format!("{} {} {} {}\n", n.at, n.len, n.key, n.vel);
+        let mut s = format!(
+            "diapason 2\ntempo {}\ntonalita {} {}\nmetrica {} {}\nciclo {} {} {}\nmetronomo {}\nconteggio {}\neco {} {}\n",
+            self.bpm, self.key, if self.minor { "min" } else { "magg" }, self.sig.0, self.sig.1, self.cycle.0, self.cycle.1, self.cycle_on as u8, self.click as u8, self.count_in as u8, self.echo_time, self.echo_fb
+        );
+        for m in &self.markers {
+            s += &format!("marcatore {} {} {}\n", m.at, m.len, m.name);
+        }
+        for t in core::iter::once(&self.master).chain(&self.tracks) {
+            let k = ["strumento", "batterista", "audio", "master"][t.kind as usize];
+            let fl = [(t.mute, 'm'), (t.solo, 's'), (t.arm, 'r'), (t.show_auto, 'a')].iter().map(|&(on, c)| if on { c } else { '-' }).collect::<String>();
+            s += &format!("traccia {k} {} {} {} {fl} {}\n", t.patch().name.replace(' ', "_"), t.vol, t.pan, t.name);
+            s += &format!("manopole {} {} {} {}\n", t.knobs[0], t.knobs[1], t.knobs[2], t.knobs[3]);
+            let f = &t.fx;
+            s += &format!("effetti {} {} {} {} {} {} {} {}\n", f.eq_on as u8, f.eq[0], f.eq[1], f.eq[2], f.eq[3], f.comp, f.reverb, f.echo);
+            if let Some(a) = f.amp {
+                s += &format!("amp {} {} {} {} {} {} {}\n", a.model, a.gain, a.bass, a.mid, a.treble, a.presence, a.master);
+            }
+            if !t.auto_vol.is_empty() {
+                s += "auto volume";
+                t.auto_vol.iter().for_each(|p| s += &format!(" {}:{}", p.0, p.1));
+                s += "\n";
+            }
+            if !t.auto_pan.is_empty() {
+                s += "auto pan";
+                t.auto_pan.iter().for_each(|p| s += &format!(" {}:{}", p.0, p.1));
+                s += "\n";
+            }
+            for r in &t.regions {
+                let body = match &r.body {
+                    Body::Midi(_) => String::from("midi"),
+                    Body::Drums(g) => format!("batterista {} {} {} {} {} {}", g.who, g.x, g.y, g.parts, g.fill, g.swing),
+                    Body::Loop(id) => format!("loop {id}"),
+                };
+                s += &format!("regione {} {} {} {} {} {} {body} | {}\n", r.at, r.len, r.gain, r.fade_in, r.fade_out, r.shift, r.name);
+                for n in r.notes() {
+                    s += &format!("n {} {} {} {}\n", n.at, n.len, n.key, n.vel);
+                }
+            }
         }
         s
     }
+
     pub fn from_text(s: &str) -> Result<Song, String> {
+        let bad = |l: &str| format!("riga rotta / bad line: {l}");
         let mut song = Song::default();
-        for l in s.lines().filter(|l| !l.trim().is_empty()) {
-            let v: Vec<u32> = l.trim_start_matches("bpm").split_whitespace().map(|x| x.parse().map_err(|_| format!("riga rotta / bad line: {l}"))).collect::<Result<_, _>>()?;
-            match v[..] {
-                [b] if l.starts_with("bpm") => song.bpm = b.clamp(20, 400),
-                [at, len, key, vel] => song.notes.push(Note::new(at as i64, len as i64, key as i64, vel as i64)),
-                _ => return Err(format!("riga rotta / bad line: {l}")),
+        if !s.trim_start().starts_with("diapason") {
+            return old(s);
+        }
+        // traccia corrente: None = master, Some(i) = tracks[i]
+        let mut cur: Option<Option<usize>> = None;
+        for l in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let (w, rest) = l.split_once(' ').unwrap_or((l, ""));
+            let nums = || rest.split_whitespace().map(|x| x.parse::<i64>()).collect::<Result<Vec<_>, _>>();
+            let n = |i: usize, v: &[i64], lo: i64, hi: i64| v.get(i).copied().unwrap_or(lo).clamp(lo, hi);
+            fn track(song: &mut Song, cur: Option<Option<usize>>) -> Option<&mut Track> {
+                match cur? {
+                    None => Some(&mut song.master),
+                    Some(i) => song.tracks.get_mut(i),
+                }
+            }
+            match w {
+                "diapason" => {}
+                "tempo" => song.bpm = n(0, &nums().map_err(|_| bad(l))?, 30, 300) as u32,
+                "tonalita" => {
+                    let mut it = rest.split_whitespace();
+                    song.key = it.next().and_then(|k| k.parse::<u8>().ok()).ok_or_else(|| bad(l))? % 12;
+                    song.minor = it.next() == Some("min");
+                }
+                "metrica" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    song.sig = (n(0, &v, 1, 12) as u8, if n(1, &v, 4, 8) == 8 { 8 } else { 4 });
+                }
+                "ciclo" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    let a = n(0, &v, 0, MAX_BARS as i64 - 1) as u32;
+                    song.cycle = (a, (n(1, &v, 0, MAX_BARS as i64) as u32).max(a + 1));
+                    song.cycle_on = n(2, &v, 0, 1) == 1;
+                }
+                "metronomo" => song.click = rest.trim() == "1",
+                "conteggio" => song.count_in = rest.trim() == "1",
+                "eco" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    (song.echo_time, song.echo_fb) = (n(0, &v, 1, 16) as u8, n(1, &v, 0, 90) as u8);
+                }
+                "marcatore" => {
+                    let mut it = rest.splitn(3, ' ');
+                    let mut num = || it.next().and_then(|x| x.parse::<u32>().ok()).ok_or_else(|| bad(l));
+                    let (at, len) = (num()?.min(MAX_BARS - 1), num()?.clamp(1, MAX_BARS));
+                    song.markers.push(Marker { at, len, name: it.next().unwrap_or("Sezione").into() });
+                }
+                "traccia" => {
+                    let mut it = rest.splitn(6, ' ');
+                    let kind = match it.next() {
+                        Some("batterista") => Kind::Drummer,
+                        Some("audio") => Kind::Audio,
+                        Some("master") => Kind::Master,
+                        _ => Kind::Inst,
+                    };
+                    let patch = sound::patch(&it.next().unwrap_or("").replace('_', " "));
+                    let mut t = Track::new(kind, patch);
+                    t.vol = it.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(80).clamp(0, 100) as u8;
+                    t.pan = it.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0).clamp(-50, 50) as i8;
+                    let fl = it.next().unwrap_or("");
+                    (t.mute, t.solo, t.arm, t.show_auto) = (fl.contains('m'), fl.contains('s'), fl.contains('r'), fl.contains('a'));
+                    if let Some(nm) = it.next().filter(|s| !s.is_empty()) {
+                        t.name = nm.into();
+                    }
+                    if kind == Kind::Master {
+                        song.master = t;
+                        cur = Some(None);
+                    } else if song.tracks.len() < 64 {
+                        song.tracks.push(t);
+                        cur = Some(Some(song.tracks.len() - 1));
+                    } else {
+                        cur = None;
+                    }
+                }
+                "manopole" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    if let Some(t) = track(&mut song, cur) {
+                        t.knobs = core::array::from_fn(|i| n(i, &v, 0, 100) as u8);
+                    }
+                }
+                "effetti" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    if let Some(t) = track(&mut song, cur) {
+                        let amp = t.fx.amp;
+                        t.fx = Fx { eq_on: n(0, &v, 0, 1) == 1, eq: core::array::from_fn(|i| n(i + 1, &v, -24, 24) as i8), comp: n(5, &v, 0, 100) as u8, reverb: n(6, &v, 0, 100) as u8, echo: n(7, &v, 0, 100) as u8, amp };
+                    }
+                }
+                "amp" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    let k = |i| n(i, &v, 0, 100) as u8;
+                    if let Some(t) = track(&mut song, cur) {
+                        t.fx.amp = Some(Amp { model: n(0, &v, 0, 3) as u8, gain: k(1), bass: k(2), mid: k(3), treble: k(4), presence: k(5), master: k(6) });
+                    }
+                }
+                "auto" => {
+                    let (what, pts) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let mut v = Vec::new();
+                    for p in pts.split_whitespace() {
+                        let (a, b) = p.split_once(':').ok_or_else(|| bad(l))?;
+                        v.push((a.parse::<u32>().map_err(|_| bad(l))?.min(MAX_BARS * 96), b.parse::<i32>().map_err(|_| bad(l))?));
+                    }
+                    v.sort_by_key(|p| p.0);
+                    v.truncate(1024);
+                    if let Some(t) = track(&mut song, cur) {
+                        match what {
+                            "pan" => t.auto_pan = v.iter().map(|p| (p.0, p.1.clamp(-50, 50) as i8)).collect(),
+                            _ => t.auto_vol = v.iter().map(|p| (p.0, p.1.clamp(0, 100) as u8)).collect(),
+                        }
+                    }
+                }
+                "regione" => {
+                    let (head, nm) = rest.split_once('|').unwrap_or((rest, ""));
+                    let v: Vec<&str> = head.split_whitespace().collect();
+                    let num = |i: usize| v.get(i).and_then(|x| x.parse::<i64>().ok()).ok_or_else(|| bad(l));
+                    let max = (MAX_BARS * 4 * TPQ) as i64;
+                    let at = num(0)?.clamp(0, max - 1);
+                    let len = num(1)?.clamp(1, max - at);
+                    let body = match v.get(6).copied() {
+                        Some("batterista") => {
+                            let g = |i: usize| num(i).map(|x| x.clamp(0, 100) as u8);
+                            Body::Drums(Groove { who: g(7)?.min(drummers().len() as u8 - 1), x: g(8)?, y: g(9)?, parts: g(10)? & 15, fill: g(11)?, swing: g(12)? })
+                        }
+                        Some("loop") => Body::Loop(num(7)?.clamp(0, loops().len() as i64 - 1) as u16),
+                        _ => Body::Midi(Vec::new()),
+                    };
+                    let mut r = Region::new(at as u32, len as u32, nm.trim(), body);
+                    (r.gain, r.fade_in, r.fade_out, r.shift) = (num(2)?.clamp(-24, 12) as i8, num(3)?.clamp(0, len) as u32, num(4)?.clamp(0, len) as u32, num(5)?.clamp(-24, 24) as i8);
+                    match track(&mut song, cur) {
+                        Some(t) if t.kind != Kind::Master && t.regions.len() < 512 => t.regions.push(r),
+                        _ => {}
+                    }
+                }
+                "n" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    if v.len() != 4 {
+                        return Err(bad(l));
+                    }
+                    if let Some(Body::Midi(notes)) = track(&mut song, cur).and_then(|t| t.regions.last_mut()).map(|r| &mut r.body) {
+                        if notes.len() < 4096 {
+                            notes.push(Note::new(v[0], v[1], v[2], v[3]));
+                        }
+                    }
+                }
+                _ => return Err(bad(l)),
             }
         }
         Ok(song)
     }
 }
 
-fn tempo(s: &mut State, a: &Value) -> Result<String, String> {
-    s.song.bpm = int(a, "bpm").ok_or("manca 'bpm' / missing 'bpm'")?.clamp(20, 400) as u32;
-    Ok(format!("{} bpm", s.song.bpm))
-}
-
-fn note(s: &mut State, a: &Value) -> Result<String, String> {
-    let need = |k: &str| int(a, k).ok_or_else(|| format!("manca '{k}' / missing '{k}'"));
-    let n = Note::new(need("at")?, need("len")?, need("key")?, int(a, "vel").unwrap_or(100));
-    s.song.notes.push(n);
-    s.song.notes.sort_by_key(|n| (n.at, n.key));
-    Ok(format!("{} a {} per {} sedicesimi / added", name(n.key), n.at, n.len))
-}
-
-fn show(s: &mut State, _: &Value) -> Result<String, String> {
-    let mut o = format!("{} bpm, {} note, {} ms\n", s.song.bpm, s.song.notes.len(), s.song.ms());
-    for n in &s.song.notes {
-        o += &format!("{}\t{}+{}\tvel {}\n", name(n.key), n.at, n.len, n.vel);
+/// Vecchio formato: `bpm N`, poi `inizio durata altezza intensità` in sedicesimi.
+fn old(s: &str) -> Result<Song, String> {
+    let mut song = Song::default();
+    let mut notes = Vec::new();
+    for l in s.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Vec<u32> = l.trim_start_matches("bpm").split_whitespace().map(|x| x.parse().map_err(|_| format!("riga rotta / bad line: {l}"))).collect::<Result<_, _>>()?;
+        match v[..] {
+            [b] if l.starts_with("bpm") => song.bpm = b.clamp(30, 300),
+            [at, len, key, vel] => notes.push(Note::new(at as i64 * 6, len as i64 * 6, key as i64, vel as i64)),
+            _ => return Err(format!("riga rotta / bad line: {l}")),
+        }
     }
-    Ok(o)
+    notes.sort_by_key(|n| (n.at, n.key));
+    let i = song.add_track(Kind::Inst, None);
+    let end = notes.iter().map(Note::end).max().unwrap_or(0);
+    let len = end.div_ceil(song.bar()).max(1) * song.bar();
+    song.tracks[i].regions.push(Region::new(0, len, "Melodia", Body::Midi(notes)));
+    Ok(song)
 }
 
-fn clear(s: &mut State, _: &Value) -> Result<String, String> {
-    s.song.notes.clear();
-    Ok("brano vuoto / song cleared".into())
-}
-
-fn export(s: &mut State, a: &Value) -> Result<String, String> {
-    let out = text(a, "out")?;
-    let b = prisma::audio::encode(&s.song.render(44100), prisma::audio::Format::Wav).map_err(|e| format!("{e:?}"))?;
-    if !(s.save)(out, &b) {
-        return Err(format!("scrittura fallita / cannot write {out}"));
-    }
-    Ok(format!("{out}: {} ms, {} byte", s.song.ms(), b.len()))
-}
-
-/// Strumenti MCP di questa app.
-pub fn tools() -> &'static [Tool] {
-    &[
-        Tool { name: "diapason_tempo", desc: "Imposta il tempo in battiti al minuto / Set tempo (bpm)", schema: r#"{"type":"object","properties":{"bpm":{"type":"integer"}},"required":["bpm"]}"#, run: tempo },
-        Tool { name: "diapason_note", desc: "Aggiunge una nota: inizio e durata in sedicesimi, altezza MIDI, intensità / Add a note", schema: r#"{"type":"object","properties":{"at":{"type":"integer"},"len":{"type":"integer"},"key":{"type":"integer"},"vel":{"type":"integer"}},"required":["at","len","key"]}"#, run: note },
-        Tool { name: "diapason_show", desc: "Mostra il brano / Show the song", schema: r#"{"type":"object","properties":{}}"#, run: show },
-        Tool { name: "diapason_clear", desc: "Cancella tutte le note / Remove all notes", schema: r#"{"type":"object","properties":{}}"#, run: clear },
-        Tool { name: "diapason_export", desc: "Suona il brano e lo salva in WAV / Render the song to WAV", schema: r#"{"type":"object","properties":{"out":{"type":"string"}},"required":["out"]}"#, run: export },
-    ]
+/// Regione MIDI vuota lunga `bars` battute, per registrare o disegnare.
+pub fn empty_region(song: &Song, at: u32, bars: u32) -> Region {
+    Region::new(at, bars.max(1) * song.bar(), "Regione MIDI", Body::Midi(vec![]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json::parse;
 
     #[test]
-    fn notes_text_and_render() {
-        let mut s = State::default();
-        note(&mut s, &parse(r#"{"at":4,"len":4,"key":69}"#).unwrap()).unwrap();
-        note(&mut s, &parse(r#"{"at":0,"len":4,"key":60,"vel":80}"#).unwrap()).unwrap();
-        assert_eq!(s.song.notes[0].key, 60);
-        assert_eq!(s.song.ms(), 1000);
-        assert_eq!(Song::from_text(&s.song.to_text()).unwrap(), s.song);
-        assert_eq!(name(69), "La4");
-        let p = s.song.render(48000);
-        assert_eq!(p.frames(), 48000);
-        // Il La a 440 Hz: ~440 passaggi per lo zero verso l'alto in mezzo secondo × 2.
-        let up = p.data[24000..48000].windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
-        assert!((218..=222).contains(&up), "{up}");
+    fn text_round_trip_and_old_format() {
+        for t in &TEMPLATES {
+            let s = (t.make)();
+            let back = Song::from_text(&s.to_text()).unwrap();
+            assert_eq!(back, s, "{}", t.name);
+        }
+        let s = Song::from_text("bpm 108\n0 2 60 96\n24 8 72 110\n").unwrap();
+        assert_eq!(s.bpm, 108);
+        let r = &s.tracks[0].regions[0];
+        assert_eq!(r.notes()[1], Note { at: 144, len: 48, key: 72, vel: 110 });
+        assert_eq!(r.len, 2 * 96);
         assert!(Song::from_text("1 2").is_err());
-        // inizi e durate enormi restano nel brano massimo, senza overflow
-        let big = Song::from_text("bpm 120\n4294967290 16 60 100\n").unwrap();
-        assert_eq!(big.end(), MAX_STEPS);
-        assert_eq!(big.render(8000).frames(), MAX_STEPS as usize * 1000);
+        assert!(Song::from_text("diapason 2\nboh 3").is_err());
+        // limiti: numeri enormi restano nel brano
+        let s = Song::from_text("diapason 2\ntraccia strumento x 999 -999 msra A\nregione 99999999 99999999 0 0 0 0 midi | R\nn 4294967290 16 300 0\n").unwrap();
+        let t = &s.tracks[0];
+        assert_eq!((t.vol, t.pan, t.mute, t.solo), (100, -50, true, true));
+        assert!(t.regions[0].end() <= MAX_BARS * 96);
+        assert_eq!(t.regions[0].notes()[0].key, 127);
+    }
+
+    #[test]
+    fn positions_quantize_markers() {
+        let mut s = Song { bpm: 120, ..Song::default() };
+        assert_eq!(s.bbt(0), (1, 1, 1));
+        assert_eq!(s.bbt(96 + 24 + 6), (2, 2, 2));
+        assert_eq!(s.ms(96), 2000);
+        s.sig = (6, 8);
+        assert_eq!(s.bar(), 72);
+        s.sig = (4, 4);
+        let i = s.add_track(Kind::Inst, None);
+        s.tracks[i].regions.push(Region::new(0, 96, "A", Body::Midi(vec![Note::new(7, 6, 60, 90), Note::new(20, 6, 62, 90)])));
+        s.quantize(i, 0, 6, 100);
+        assert_eq!(s.tracks[i].regions[0].notes().iter().map(|n| n.at).collect::<Vec<_>>(), [6, 18]);
+        s.transpose(i, 0, 12);
+        assert_eq!(s.tracks[i].regions[0].notes()[0].key, 72);
+        s.markers = vec![Marker { at: 0, len: 1, name: "Intro".into() }, Marker { at: 1, len: 1, name: "Strofa".into() }];
+        s.move_marker(0, 4);
+        assert_eq!((s.markers[1].at, s.tracks[i].regions[0].at), (4, 4 * 96));
+        assert_eq!(key_name(9, true), "La min.");
+        assert_eq!(parse_key("fa#"), Some(6));
+        let mut t = Track::new(Kind::Inst, 0);
+        t.auto_vol = vec![(0, 0), (100, 100)];
+        assert_eq!(t.vol_at(50), 50);
+        assert_eq!(t.vol_at(500), 100);
     }
 }
