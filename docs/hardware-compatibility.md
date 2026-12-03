@@ -73,7 +73,7 @@ Provato solo in QEMU: su hardware vero tutto è **da verificare**.
 | Macchina | Avvio | Schermo | Tastiera e mouse | Rete | Disco | Manca |
 |---|---|---|---|---|---|---|
 | VM (QEMU, VirtualBox) | ISO BIOS e UEFI | VBE/GOP, virtio-gpu | PS/2, USB, virtio | virtio-net, e1000, USB | ATA, AHCI, NVMe | niente di essenziale |
-| Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP (niente accelerazione NVIDIA) | PS/2 e USB (xHCI, senza hub) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
+| Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP; GTX 1060 solo letta (`nvgpu.rs`: chip, VRAM, temperatura), accelerazione in [gpu-nvidia.md](gpu-nvidia.md) | PS/2 e USB (xHCI, senza hub) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
 | MacBook Pro 16" 2019 | ISO UEFI, Secure Boot spento (chip T2) | GOP | USB esterni (porte Thunderbolt); interni via T2 con `bce.rs`: tastiera HID boot, trackpad solo se ha un'interfaccia mouse boot (**da verificare**) | adattatore USB CDC-ECM | NVMe Apple T2 con le correzioni note (**da verificare**) | gesti del trackpad, Touch Bar, Wi-Fi |
 | Nexus 7 2013 | kernel ARMv7 in QEMU (passo 1) | da fare | da fare | da fare | da fare | seriale MSM, timer Krait, `boot.img` fastboot |
 | Android vecchi (ARMv7) | come Nexus 7 | da fare | da fare | da fare | da fare | per SoC: seriale, timer, schermo |
@@ -87,5 +87,5 @@ riga per porta; `[ok] Apple T2: tastiera interna` se è andata. Se si ferma sull
 
 ## 8. Stato GTX 1060 e gesti Mac (2/12/2026)
 
-- **GTX 1060 (GP106, Pascal):** nessun percorso aperto per accelerazione o cambio di frequenza. Il firmware NVIDIA è firmato e non ridistribuibile nel progetto; senza di esso resta GOP e grafica software sulla CPU. Scelta da confermare (decisione aperta): solo open source, firmware NVIDIA confinato (cambia la regola firmware), oppure rinvio.
+- **GTX 1060 (GP106, Pascal):** decisione presa il 3/12/2026: firmware NVIDIA firmato ammesso dentro la sandbox firmware. Frequenze ferme a quelle di avvio (firmware PMU mai pubblicato). Piano e stato: [gpu-nvidia.md](gpu-nvidia.md).
 - **Gesti Mac:** il driver T2 in `bce.rs` usa solo il protocollo HID boot (pulsanti, X, Y). I dati delle dita non arrivano al sistema. Passo successivo: leggere il descrittore HID del trackpad (richiesta GET_DESCRIPTOR tipo 0x22) e loggarlo. Verifica solo su Mac vero (nessuna emulazione del T2). **Da verificare.**
