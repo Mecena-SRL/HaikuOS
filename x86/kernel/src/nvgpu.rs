@@ -4,6 +4,7 @@
 //! VBIOS, e dalla configurazione PCI il collegamento PCIe. Niente clock: lo schermo resta GOP.
 //! (b) Sul primo Pascal: motore di copia senza firmware (MMU, BAR1, canale GPFIFO, in polling),
 //! prova RAM→VRAM→RAM e poi flush dello schermo GOP se sta su questa scheda.
+//! (c) Solo `nv-ce`, in `nvgpu/acr.rs`: firmware firmato, ACR su SEC2, FECS e GPCCS.
 //! Registri e flusso ripresi da nouveau (Linux, licenza MIT).
 
 use alloc::format;
@@ -17,6 +18,9 @@ use haiku_mk::{Arch, Kind, Manifest};
 use crate::blkdev::{mapped, Dma};
 use crate::console::puts;
 use crate::{fb, paging, pci, timer};
+
+#[cfg(feature = "nv-ce")]
+mod acr;
 
 pub const MANIFEST: Manifest = Manifest {
     name: "gpu-nvidia",
@@ -249,6 +253,13 @@ fn probe(d: pci::Dev) -> bool {
 
 /// Prova tutte le schede video NVIDIA (classe PCI 0x03). Senza schede: nessuna riga.
 pub fn init() -> bool {
+    // Immagine di prova: firmware della sandbox controllato all'avvio, anche senza scheda.
+    #[cfg(feature = "nv-ce")]
+    match crate::fwbox::check(MANIFEST.name) {
+        Some(Ok((n, b))) => log(&format!("[ok] firmware NVIDIA: {} file verificati (BLAKE2s), {} KB, modulo nvfw", n, b >> 10)),
+        Some(Err(e)) => log(&format!("[nv] firmware: {}", e)),
+        None => {}
+    }
     let mut found = Vec::new();
     pci::scan(|d| {
         if d.vendor == 0x10de && d.class == 0x03 {
@@ -278,6 +289,8 @@ const IDENT: u64 = 256 << 20;
 /// Zona privata in VRAM: gli ultimi 2 MB dell'identità, lontano dal framebuffer GOP (che stia
 /// libera è **da verificare**). Primo MB: tabelle; secondo: buffer di prova.
 const AREA: u64 = IDENT - MB2;
+/// I 2 MB sotto la zona privata: WPR del passo (c) (ombra + regione). Lo schermo GOP deve stare sotto.
+const LOW: u64 = AREA - MB2;
 const IB_BAR1: u64 = 0x0000;
 const IB_CHAN: u64 = 0x1000;
 /// PD3, PD2, PD1, PD0 (formato GP100: 2+9+9+8 bit, poi 9 bit di pagine da 4 KB).
@@ -669,10 +682,10 @@ impl Ce {
 /// Ogni guasto ferma il canale e rimette BAR1 come prima: lo schermo GOP resta.
 fn start(d: pci::Dev, r: Bar0, vram_mb: u32) {
     let bar1 = bar1_base(d);
-    // Framebuffer GOP dentro BAR1 di questa scheda: deve stare sotto la zona privata, che con
+    // Framebuffer GOP dentro BAR1 di questa scheda: deve stare sotto le zone private, che con
     // BAR1 virtuale resta in identità. Il flush lo copia il motore solo a 32 bit standard.
     let on = fb::span().filter(|&(b, _)| bar1 != 0 && b >= bar1 && b < bar1 + ((vram_mb as u64) << 20)).map(|(b, n)| (b - bar1, n));
-    if let Some((o, n)) = on.filter(|&(o, n)| o + n > AREA) {
+    if let Some((o, n)) = on.filter(|&(o, n)| o + n > LOW) {
         return log(&format!("[nv] framebuffer GOP a {:#x}+{:#x} in BAR1, oltre la zona privata: motore di copia non avviato", o, n));
     }
     let screen = on.filter(|_| fb::init().is_some_and(|f| f.std32())).map(|s| s.0);
@@ -687,6 +700,8 @@ fn start(d: pci::Dev, r: Bar0, vram_mb: u32) {
     match c.up(vram_mb).and_then(|_| c.selftest()) {
         Ok(mbs) => {
             log(&format!("[ok] NVIDIA: motore di copia, {} MB/s", mbs));
+            #[cfg(feature = "nv-ce")]
+            acr::run(&mut c);
             if c.screen.is_none() {
                 log("[nv] schermo GOP non su questa scheda (o non a 32 bit): motore di copia spento");
                 return c.stop();
@@ -719,8 +734,8 @@ pub fn copy_rect(src_phys: u64, sp: u32, dst_vram_off: u64, dp: u32, line: u32, 
     let Some(c) = ce() else { return false };
     let span = |p: u32| rows.saturating_sub(1) as u64 * p as u64 + line as u64;
     let Some(src) = c.sys_va(src_phys, span(sp)) else { return false };
-    // Solo VRAM sotto la zona privata (il framebuffer GOP).
-    if rows == 0 || dst_vram_off + span(dp) > AREA {
+    // Solo VRAM sotto le zone private (il framebuffer GOP).
+    if rows == 0 || dst_vram_off + span(dp) > LOW {
         return false;
     }
     let Err(e) = c.copy(src, dst_vram_off, line, rows, sp, dp) else { return true };
