@@ -174,6 +174,15 @@ pub enum Sym {
     Steady,
     /// Ciak (progetti).
     Clapper,
+    /// Biblioteca: libro aperto, pila di libri, finito, da leggere, evidenziatore, nota,
+    /// segnalibro pieno.
+    Book,
+    Books,
+    Done,
+    Glasses,
+    Pen,
+    Note,
+    BookmarkFull,
 }
 
 pub struct Icons {
@@ -1229,6 +1238,52 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 );
                 l(&mut p, 10, 40, 90, 40);
             }
+            Sym::Book => {
+                for k in [-1, 1] {
+                    let x = |v: i32| 50 + k * v;
+                    l(&mut p, x(0), 26, x(20), 18);
+                    l(&mut p, x(20), 18, x(42), 20);
+                    l(&mut p, x(42), 20, x(42), 80);
+                    l(&mut p, x(42), 80, x(20), 78);
+                    l(&mut p, x(20), 78, x(0), 86);
+                }
+                l(&mut p, 50, 26, 50, 86);
+            }
+            Sym::Books => {
+                rbox(&mut p, 10, 20, 18, 66, 4);
+                rbox(&mut p, 34, 12, 18, 74, 4);
+                l(&mut p, 58, 26, 74, 22);
+                l(&mut p, 74, 22, 90, 82);
+                l(&mut p, 90, 82, 74, 86);
+                l(&mut p, 74, 86, 58, 26);
+            }
+            Sym::Done => {
+                ring(&mut p, 50, 50, 40);
+                l(&mut p, 32, 52, 45, 65);
+                l(&mut p, 45, 65, 68, 38);
+            }
+            Sym::Glasses => {
+                ring(&mut p, 28, 58, 18);
+                ring(&mut p, 72, 58, 18);
+                l(&mut p, 44, 54, 56, 54);
+                l(&mut p, 11, 52, 18, 30);
+                l(&mut p, 89, 52, 82, 30);
+            }
+            Sym::Pen => {
+                l(&mut p, 60, 14, 86, 40);
+                l(&mut p, 86, 40, 46, 80);
+                l(&mut p, 46, 80, 20, 54);
+                l(&mut p, 20, 54, 60, 14);
+                shape(&mut p, r, &[Seg::M(22.0, 60.0), Seg::L(40.0, 78.0), Seg::L(26.0, 88.0), Seg::L(12.0, 74.0), Seg::Z], c);
+                l(&mut p, 8, 92, 30, 92);
+            }
+            Sym::Note => {
+                rbox(&mut p, 14, 12, 72, 76, 10);
+                l(&mut p, 30, 34, 70, 34);
+                l(&mut p, 30, 50, 70, 50);
+                l(&mut p, 30, 66, 54, 66);
+            }
+            Sym::BookmarkFull => shape(&mut p, r, &[Seg::M(24.0, 8.0), Seg::L(76.0, 8.0), Seg::L(76.0, 92.0), Seg::L(50.0, 70.0), Seg::L(24.0, 92.0), Seg::Z], c),
         }
     }
     // Alfa → maschera.

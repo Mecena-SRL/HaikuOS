@@ -51,6 +51,29 @@ Scelte:
 
 Da verificare: velocità d'esportazione a 720p e 1080p sul ferro.
 
+## Biblioteca (scrivania)
+
+Lettore di libri come Libri del Mac: `desk/src/apps/biblioteca.rs` (finestra) e
+`suite/src/biblioteca/` (documento, formati, MCP). Manuale: [biblioteca.md](manuali/biblioteca.md).
+
+- **Formati.** `doc.rs`: Markdown → blocchi (titoli con ancore, elenchi, tabelle, codice,
+  citazioni, immagini). `epub.rs`: zip, OPF, spina, indice nav/NCX, copertina, XHTML →
+  blocchi. `pdf.rs`: oggetti anche in /ObjStm, ToUnicode, testo per pagina, titoli dal corpo.
+  Decompressione e immagini da prisma.
+- **Posizioni.** Un numero di carattere globale (`Doc::at`): segnalibri, sottolineature e
+  avanzamento non dipendono dall'impaginazione, che si rifà a ogni cambio di corpo o finestra.
+- **Raccolte.** Manuali di HaikuOS (tutti i `docs/manuali/*.md` con `include_str!`; un test
+  verifica che l'elenco sia completo), Libri, PDF, Da leggere, Finiti e quelle dell'utente.
+- **Lettura.** Due pagine affiancate oltre 860 punti, pagina scorsa o arricciata, 7 temi,
+  2 caratteri, 7 corpi, 3 spaziature, indice, segnalibri, sottolineature in 5 colori con nota,
+  ricerca, tempo che resta. Funziona fino a 480×272.
+- **Stato.** `Shelf::to_text`/`from_text`, salvato in `~/.biblioteca`.
+- **MCP.** 12 strumenti `biblioteca_*` (elenco nel manuale).
+- **Esempi.** `demo/pinocchio.epub` e `demo/cantico.pdf`, incorporati.
+- **Scene.** `cargo run --release --example preview -- 1280 800 DIR biblioteca`.
+
+Limiti: niente caratteri con grazie né corsivo vero (inclinato a mano), PDF solo testo.
+
 ## Prototipi (sull'host)
 
 1. **Scacchi** (`sim/src/chess.rs`): mosse pseudo-legali e legali, scacco, matto, stallo, promozione automatica a donna. Arrocco ed en passant **da fare** nel prototipo; l'app completa con tutte le regole è `games/chess` ([chess.md](chess.md)). Test perft: 400, 8902, 197 281 alla profondità 2, 3, 4 (`sim/tests/media.rs`).

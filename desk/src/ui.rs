@@ -296,3 +296,42 @@ pub fn knob(p: &mut Painter, r: Rect, v: i32, accent: Color, th: &Theme) {
     let (x1, y1) = at(v, rad * 62 / 100);
     p.line(x0, y0, x1, y1, 40, rgb(0x3A3A3C));
 }
+
+/// Testo corsivo: i glifi del carattere dritto inclinati di circa 12° (i font della
+/// scrivania non hanno il corsivo vero). Stessi argomenti e stesso ritorno di `text_ex`.
+pub fn text_italic(p: &mut Painter, x: i32, y: i32, size: i32, s: &str, c: Color, face: crate::text::Face, wt: Weight) -> i32 {
+    use crate::raster::Mask;
+    let px = ((size * p.s) >> 8).max(4);
+    let (x0, y0) = (p.dx(x), p.dy(y) + (px / 10).max(0));
+    let Some(fonts) = p.fonts.take() else { return 0 };
+    let asc = fonts.ascent(face, px);
+    let mut pen = x0 * 64;
+    let mut out: alloc::vec::Vec<(i32, Mask)> = alloc::vec::Vec::new();
+    for ch in s.chars() {
+        let Some(g) = fonts.glyph(face, ch, px, wt) else { continue };
+        let m = &g.mask;
+        if !m.a.is_empty() && pen / 64 < p.clip_dev().r() {
+            // spostamento in 1/256 di pixel per riga: 0,21 px per pixel sopra la linea di base
+            let sh = |row: i32| (asc - m.oy - row) * 54;
+            let (lo, hi) = (sh(m.h - 1).min(0) >> 8, (sh(0).max(0) >> 8) + 1);
+            let w = m.w + hi - lo;
+            let mut a = alloc::vec![0u8; (w * m.h) as usize];
+            for row in 0..m.h {
+                let (si, f) = ((sh(row) >> 8) - lo, (sh(row) & 255) as u32);
+                for col in 0..m.w {
+                    let v = m.a[(row * m.w + col) as usize] as u32;
+                    let o = (row * w + col + si) as usize;
+                    a[o] = (a[o] as u32 + v * (256 - f) / 256).min(255) as u8;
+                    a[o + 1] = (a[o + 1] as u32 + v * f / 256).min(255) as u8;
+                }
+            }
+            out.push(((pen + 32) / 64, Mask { ox: m.ox + lo, oy: m.oy, w, h: m.h, a }));
+        }
+        pen += g.adv64;
+    }
+    p.fonts = Some(fonts);
+    for (gx, m) in &out {
+        p.mask_dev(m, *gx, y0, c);
+    }
+    p.logical((pen - x0 * 64 + 32) / 64)
+}
