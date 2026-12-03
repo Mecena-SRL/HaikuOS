@@ -153,6 +153,12 @@ impl Recipe {
     pub fn is_default(&self) -> bool {
         *self == Recipe::default()
     }
+    /// Regolazioni spostate dal neutro (il ritaglio conta una volta), per «N modifiche».
+    pub fn changes(&self) -> usize {
+        let moved = |i: usize| self.v[i] != PARAMS[i].def;
+        let v = (0..N).filter(|&i| !(CROP..CROP + 4).contains(&i) && moved(i)).count() + (CROP..CROP + 4).any(moved) as usize;
+        v + self.hsl.iter().filter(|h| **h != [0; 3]).count() + self.curves.iter().filter(|c| !c.is_empty()).count()
+    }
     /// Regolazioni di una sezione ancora al neutro.
     pub fn section_default(&self, s: usize) -> bool {
         let d = Recipe::default();

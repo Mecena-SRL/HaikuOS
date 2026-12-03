@@ -18,7 +18,7 @@ ti piace.
   - Con una foto aperta compaiono anche *Versioni*, *Istantanee* e *Cronologia*.
 - **Barra degli strumenti**, da sinistra a destra:
   - nome della foto, con sotto la versione e quante modifiche ha;
-  - le tre viste: Libreria, Lente, Prima e dopo;
+  - le tre viste: Libreria, Foto singola, Prima e dopo;
   - Annulla, Ripeti, Auto (bacchetta);
   - la ricerca e il pulsante **Esporta**.
 - **Ispettore** (a destra): tre schede, *Regola*, *Preset* e *Ritaglia*.
@@ -30,7 +30,7 @@ la pellicola si nasconde e l'ispettore si stringe. Tutto il resto funziona ugual
 
 ## Passo per passo: sviluppare una foto
 1. Nella **Libreria** fai clic su una foto per sceglierla, doppio clic (o Invio) per
-   aprirla nella **Lente**.
+   aprirla in **Foto singola**.
 2. Nella scheda **Regola**, guarda l'**istogramma** in alto: le tre curve colorate sono
    rosso, verde e blu, e si aggiornano mentre lavori.
 3. Prova **Auto** (nella sezione Base, o la bacchetta nella barra): Lumen sceglie
@@ -133,7 +133,7 @@ notifica lo conferma. L'originale resta com'era.
 ## Scorciatoie
 | Tasto | Azione |
 |---|---|
-| G / E / Y | Libreria / Lente / Prima e dopo |
+| G / E / Y | Libreria / Foto singola / Prima e dopo |
 | \ | Prima e dopo, avanti e indietro |
 | A / P / R | Regola / Preset / Ritaglia |
 | W | Contagocce del bianco |

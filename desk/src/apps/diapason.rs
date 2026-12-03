@@ -1322,7 +1322,7 @@ impl Diapason {
         p.fill(Rect::new(a.x, head.b(), a.w, 1), rgba(0, 140));
         let body = Rect::new(a.x, head.b() + 1, a.w, a.b() - head.b() - 1);
         // schede del pannello
-        let tabs = [(Panel::Smart, "Smart Controls", Sym::Knob), (Panel::Editor, "Editor", Sym::Scissors), (Panel::Keys, "Tastiera", Sym::Piano)];
+        let tabs = [(Panel::Smart, "Controlli rapidi", Sym::Knob), (Panel::Editor, "Editor", Sym::Scissors), (Panel::Keys, "Tastiera", Sym::Piano)];
         let tw = if self.compact { 28 } else { 132 };
         let mut x = a.x + 8;
         for (pn, lbl, s) in tabs {
@@ -3006,7 +3006,7 @@ impl App for Diapason {
             ]),
             ("Vista", vec![
                 MenuItem::new("Libreria", "Y", 740).on(self.lib),
-                MenuItem::new("Smart Controls", "B", 741).on(self.panel == Panel::Smart),
+                MenuItem::new("Controlli rapidi", "B", 741).on(self.panel == Panel::Smart),
                 MenuItem::new("Editor", "E", 742).on(self.panel == Panel::Editor),
                 MenuItem::new("Tastiera musicale", "Cmd K", 743).on(self.panel == Panel::Keys),
                 MenuItem::new("Browser dei loop", "O", 744).on(self.loops),

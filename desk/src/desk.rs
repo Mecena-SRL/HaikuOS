@@ -323,7 +323,7 @@ impl Desk {
             expose: None,
             last_click: (0, 0, 0, 0),
             drag: Drag::None,
-            pinned: vec![AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Studio, AppKind::Settings],
+            pinned: vec![AppKind::Files, AppKind::Photos, AppKind::Lumen, AppKind::Music, AppKind::Diapason, AppKind::Moviola, AppKind::Biblioteca, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Studio, AppKind::Settings],
             bounce: Vec::new(),
             mru: Vec::new(),
             switch_sel: 0,
@@ -2163,7 +2163,8 @@ impl Desk {
                 MenuItem::new("Mission Control", "F3", 922),
             ],
         ));
-        v.push(("Aiuto", vec![MenuItem::new("Scorciatoie da tastiera", "", 40), MenuItem::new("Leggimi", "", 41)]));
+        let man = manual(self.active_app()).1;
+        v.push(("Aiuto", vec![MenuItem::new(&format!("Manuale di {man}"), "", 42), MenuItem::new("Scorciatoie da tastiera", "", 40), MenuItem::new("Leggimi", "", 41)]));
         v
     }
 
@@ -2442,6 +2443,18 @@ impl Desk {
             40 | 41 => {
                 if let Some(f) = self.fs.lookup(self.fs.docs, "Leggimi.txt") {
                     self.open(AppKind::Editor, Some(f));
+                }
+            }
+            // il manuale dell'app in primo piano, aperto in Biblioteca
+            42 => {
+                let file = manual(self.active_app()).0;
+                let id = match self.wins.iter().find(|w| w.app.kind() == AppKind::Biblioteca) {
+                    Some(w) => w.id,
+                    None => self.open(AppKind::Biblioteca, None),
+                };
+                self.focus_id(id);
+                if let Some(a) = self.app_of(id) {
+                    a.goto(&format!("leggi:{}manuali/{file}", suite::biblioteca::BUILTIN));
                 }
             }
             900 => {
@@ -5609,5 +5622,18 @@ impl Desk {
             v.push(MenuItem::new(a.name(), "", 980 + i as u16));
         }
         self.open_context(v, self.w / 2 - 120, self.h / 3, None);
+    }
+}
+
+/// Manuale di un'app in Biblioteca: (file in docs/manuali, nome nel menu Aiuto).
+fn manual(k: Option<AppKind>) -> (&'static str, &'static str) {
+    match k {
+        Some(AppKind::Photos) => ("kairos.md", "Kairos"),
+        Some(AppKind::Lumen) => ("lumen.md", "Lumen"),
+        Some(AppKind::Music) => ("musica.md", "Musica"),
+        Some(AppKind::Diapason) => ("diapason.md", "Diapason"),
+        Some(AppKind::Moviola) => ("moviola.md", "Moviola"),
+        Some(AppKind::Biblioteca) => ("biblioteca.md", "Biblioteca"),
+        _ => ("haikuos.md", "HaikuOS"),
     }
 }

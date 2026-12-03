@@ -1662,7 +1662,7 @@ impl App for Lumen {
         let sub = match self.file {
             Some(_) if self.mode != Mode::Browse => {
                 let v = self.doc.version();
-                let n = v.at;
+                let n = self.live.changes();
                 format!("{} · {}", v.name, if n == 0 { "nessuna modifica".into() } else if n == 1 { "1 modifica".into() } else { format!("{n} modifiche") })
             }
             _ => "Libreria".into(),
@@ -1893,7 +1893,7 @@ impl App for Lumen {
                 ],
             ),
             (
-                "Sviluppo",
+                "Regolazioni",
                 vec![
                     MenuItem::new("Annulla", "Cmd Z", 910).sym(Sym::Undo).enabled(has),
                     MenuItem::new("Ripeti", "Maiusc Cmd Z", 911).sym(Sym::Redo).enabled(has),
@@ -1910,7 +1910,7 @@ impl App for Lumen {
                 "Vista",
                 vec![
                     MenuItem::new("Libreria", "G", 920).sym(Sym::Grid).on(self.mode == Mode::Browse),
-                    MenuItem::new("Lente", "E", 921).sym(Sym::Photo).on(self.mode == Mode::Loupe).enabled(has),
+                    MenuItem::new("Foto singola", "E", 921).sym(Sym::Photo).on(self.mode == Mode::Loupe).enabled(has),
                     MenuItem::new("Prima e dopo", "Y", 922).sym(Sym::Compare).on(self.mode == Mode::Compare).enabled(has),
                     MenuItem::sep(),
                     MenuItem::new("Regola", "A", 923).on(self.tab == Tab::Adjust).enabled(has),

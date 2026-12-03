@@ -22,14 +22,14 @@ Per tornare qui: **Archivio ▸ Nuovo da modello…** (Cmd N). A sinistra trovi 
 
 ## 2. La finestra
 
-- **Barra in alto**: Libreria, Smart Controls, Editor; poi riavvolgi, suona, registra, ciclo;
+- **Barra in alto**: Libreria, Controlli rapidi, Editor; poi riavvolgi, suona, registra, ciclo;
   al centro il **display LCD** (battuta.battito, tempo, tonalità, metrica); a destra metronomo,
   conteggio, vista tracce o mixer, browser dei loop.
 - **Righello**: battute e battiti; sopra, i **marcatori** di sezione (Intro, Strofa…).
 - **Tracce**: a sinistra le intestazioni (icona, nome, muto, solo, registrazione, volume);
   a destra le regioni. I colori sono quelli di GarageBand:
   **verde** = MIDI, **blu** = audio, **giallo** = batterista.
-- **Pannello in basso**: Smart Controls, Editor o Tastiera.
+- **Pannello in basso**: Controlli rapidi, Editor o Tastiera.
 
 Diapason funziona anche su schermi piccoli (fino a 480×272): i pannelli si stringono e
 librerie e loop si aprono sopra le tracce.
@@ -95,7 +95,7 @@ Seleziona una regione e premi **E**.
 3. ▶ ascolta l'anteprima; **+** aggiunge il loop alla testina, oppure trascinalo sulle tracce.
    I loop si adattano a tempo e tonalità del brano.
 
-## 9. Smart Controls (B)
+## 9. Controlli rapidi (B)
 
 - **Controlli**: quattro manopole per strumento (per esempio Tono, Tremolo, Chorus, Ambiente).
 - **EQ**: curva visiva a quattro bande (Bassi, Medio-bassi, Medio-alti, Alti); trascina i
@@ -150,7 +150,7 @@ indicatori di livello, muto e solo. A destra la striscia **Master**.
 | K | metronomo |
 | + / − | tempo |
 | Y | libreria |
-| B | Smart Controls |
+| B | Controlli rapidi |
 | E | editor |
 | O | loop |
 | X | mixer |
@@ -195,7 +195,7 @@ Le tracce si contano da 0; la traccia **−1** è il master.
 | `diapason_track_add {kind, patch, name}` | nuova traccia (strumento, batterista, audio) |
 | `diapason_track_set {track, name, patch, vol, pan, mute, solo, arm}` | modifica una traccia |
 | `diapason_track_remove {track}` | elimina una traccia |
-| `diapason_knob {track, knob, value}` | manopole Smart Controls |
+| `diapason_knob {track, knob, value}` | manopole Controlli rapidi |
 | `diapason_fx {track, eq_on, eq, comp, reverb, echo, amp, gain, bass, mid, treble, presence, master}` | EQ, compressore, riverbero, eco, Amp Designer |
 | `diapason_automation {track, what, points}` | automazione volume o pan |
 | `diapason_region_add {track, at, bars, type, loop, name}` | nuova regione MIDI, batterista o loop |
