@@ -152,7 +152,9 @@ fn detach(s: &mut State, a: &Value) -> Result<String, String> {
 
 fn set(s: &mut State, a: &Value) -> Result<String, String> {
     let what = text(a, "what")?;
-    let Value::Obj(props) = a.get("props") else { return Err("manca 'props' (oggetto) / missing 'props' object".into()) };
+    let Value::Obj(props) = a.get("props") else {
+        return Err("manca 'props' (oggetto) / missing 'props' object".into());
+    };
     let mut p = s.project.clone();
     for (k, v) in props {
         let v = as_text(v).ok_or_else(|| format!("{k}: valore non valido / bad value"))?;

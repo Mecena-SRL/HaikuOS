@@ -23,7 +23,8 @@ pub const CLIPS: [(&str, &str); 13] = [
     ("bg-ink", "Inchiostro"),
     ("bg-ocean", "Oceano"),
 ];
-pub const SFX: [(&str, &str); 8] = [("whoosh", "Fruscio"), ("ding", "Campanello"), ("pop", "Pop"), ("drum", "Tamburo"), ("applause", "Applausi"), ("rain", "Pioggia"), ("riser", "Crescendo"), ("boom", "Boato")];
+pub const SFX: [(&str, &str); 8] =
+    [("whoosh", "Fruscio"), ("ding", "Campanello"), ("pop", "Pop"), ("drum", "Tamburo"), ("applause", "Applausi"), ("rain", "Pioggia"), ("riser", "Crescendo"), ("boom", "Boato")];
 pub const MUSIC: [(&str, &str); 4] = [("sereno", "Sereno"), ("allegro", "Allegro"), ("epico", "Epico"), ("notturno", "Notturno")];
 /// Frequenza dei suoni generati e del missaggio.
 pub const RATE: u32 = 48_000;
@@ -88,7 +89,15 @@ pub fn frame(name: &str, ms: u32, w: u32, h: u32) -> Option<Image> {
     Some(match name {
         "bars" => {
             const C: [u32; 7] = [0xFFC0C0C0, 0xFFC0C000, 0xFF00C0C0, 0xFF00C000, 0xFFC000C0, 0xFFC00000, 0xFF0000C0];
-            let mut img = each(w, h, |u, v| if v < 0.67 { C[((u * 7.0) as usize).min(6)] } else if v < 0.75 { C[6 - ((u * 7.0) as usize).min(6)] } else { lerp(0xFF101010, 0xFFF0F0F0, u) });
+            let mut img = each(w, h, |u, v| {
+                if v < 0.67 {
+                    C[((u * 7.0) as usize).min(6)]
+                } else if v < 0.75 {
+                    C[6 - ((u * 7.0) as usize).min(6)]
+                } else {
+                    lerp(0xFF101010, 0xFFF0F0F0, u)
+                }
+            });
             let tc = format!("00:00:{:02}:{:02}", ms / 1000 % 60, ms / 40 % 25);
             let ink = Ink { size: k * 0.9, weight: 0.13, track: 0.12 };
             let x = (w as f32 - font::width(&tc, ink)) / 2.0;
@@ -191,7 +200,18 @@ pub fn shot(kind: &str, w: u32, h: u32) -> Option<Image> {
         // testa e spalle, piedi sulla linea di terra
         let head = circle(x, ground - s * 0.86, s * 0.12, 20);
         font::stroke(img, &head, line, col, 0.0);
-        font::stroke(img, &[[x - s * 0.2, ground, x - s * 0.2, ground - s * 0.55], [x - s * 0.2, ground - s * 0.55, x, ground - s * 0.7], [x, ground - s * 0.7, x + s * 0.2, ground - s * 0.55], [x + s * 0.2, ground - s * 0.55, x + s * 0.2, ground]], line, col, 0.0);
+        font::stroke(
+            img,
+            &[
+                [x - s * 0.2, ground, x - s * 0.2, ground - s * 0.55],
+                [x - s * 0.2, ground - s * 0.55, x, ground - s * 0.7],
+                [x, ground - s * 0.7, x + s * 0.2, ground - s * 0.55],
+                [x + s * 0.2, ground - s * 0.55, x + s * 0.2, ground],
+            ],
+            line,
+            col,
+            0.0,
+        );
     };
     match i {
         0 => {
@@ -202,7 +222,17 @@ pub fn shot(kind: &str, w: u32, h: u32) -> Option<Image> {
         2 => {
             let s = fh * 0.95;
             font::stroke(&mut img, &circle(fw / 2.0, fh * 0.45, s * 0.2, 32), line * 1.3, col, 0.0);
-            font::stroke(&mut img, &[[fw / 2.0 - s * 0.45, fh, fw / 2.0 - s * 0.25, fh * 0.75], [fw / 2.0 - s * 0.25, fh * 0.75, fw / 2.0 + s * 0.25, fh * 0.75], [fw / 2.0 + s * 0.25, fh * 0.75, fw / 2.0 + s * 0.45, fh]], line * 1.3, col, 0.0);
+            font::stroke(
+                &mut img,
+                &[
+                    [fw / 2.0 - s * 0.45, fh, fw / 2.0 - s * 0.25, fh * 0.75],
+                    [fw / 2.0 - s * 0.25, fh * 0.75, fw / 2.0 + s * 0.25, fh * 0.75],
+                    [fw / 2.0 + s * 0.25, fh * 0.75, fw / 2.0 + s * 0.45, fh],
+                ],
+                line * 1.3,
+                col,
+                0.0,
+            );
         }
         3 => {
             for (x, s) in [(0.35, 0.4), (0.5, 0.46), (0.65, 0.4)] {
@@ -217,7 +247,13 @@ pub fn shot(kind: &str, w: u32, h: u32) -> Option<Image> {
             }
         }
         _ => {
-            font::stroke(&mut img, &[[0.0, ground, fw * 0.25, fh * 0.4], [fw * 0.25, fh * 0.4, fw * 0.45, fh * 0.6], [fw * 0.45, fh * 0.6, fw * 0.7, fh * 0.3], [fw * 0.7, fh * 0.3, fw, ground]], line, col, 0.0);
+            font::stroke(
+                &mut img,
+                &[[0.0, ground, fw * 0.25, fh * 0.4], [fw * 0.25, fh * 0.4, fw * 0.45, fh * 0.6], [fw * 0.45, fh * 0.6, fw * 0.7, fh * 0.3], [fw * 0.7, fh * 0.3, fw, ground]],
+                line,
+                col,
+                0.0,
+            );
             font::stroke(&mut img, &circle(fw * 0.8, fh * 0.18, fh * 0.06, 20), line, col, 0.0);
         }
     }
@@ -322,6 +358,26 @@ pub fn sfx(name: &str) -> Option<Pcm> {
     Some(Pcm { rate: RATE, channels: 1, data })
 }
 
+/// Suono d'ambiente di `secs` secondi (mono, a `RATE`): rumore filtrato che sale e scende
+/// come la risacca, con un ritmo che dipende da `seed`. Serve ai filmati senza audio vero.
+pub fn ambient(seed: u32, secs: u32) -> Pcm {
+    let n = (secs.clamp(1, 600) * RATE) as usize;
+    let per = 4.0 + (seed % 5) as f32 * 0.9;
+    let (mut lo, mut lo2) = (0.0f32, 0.0f32);
+    let data = (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let x = rnd(i as u32 ^ seed.wrapping_mul(0x9E37_79B9)) - 0.5;
+            lo += (x - lo) * 0.08;
+            lo2 += (lo - lo2) * 0.3;
+            let s = 0.5 + 0.5 * sin(t / per * core::f32::consts::TAU + seed as f32);
+            let env = 0.25 + 0.75 * s * s * (0.8 + 0.2 * sin(t * 0.37 + seed as f32 * 1.7));
+            (lo2 * env * 90_000.0).clamp(-32767.0, 32767.0) as i16
+        })
+        .collect();
+    Pcm { rate: RATE, channels: 1, data }
+}
+
 fn lowpass_hint(t: f32) -> f32 {
     1.0 - (t - 0.5).abs() * 2.0
 }
@@ -402,6 +458,16 @@ mod tests {
             let p = music(n).unwrap();
             assert!(p.frames() > RATE as usize * 6 && p.data.iter().any(|&s| s.abs() > 10_000), "{n}");
         }
+    }
+
+    #[test]
+    fn ambient_swells() {
+        let a = ambient(3, 10);
+        assert_eq!(a.frames(), 10 * RATE as usize);
+        // risacca: l'energia per secondo sale e scende
+        let e: Vec<u64> = a.data.chunks(RATE as usize).map(|c| c.iter().map(|s| s.unsigned_abs() as u64).sum()).collect();
+        let (lo, hi) = (*e.iter().min().unwrap(), *e.iter().max().unwrap());
+        assert!(lo > 0 && hi > lo * 2, "{e:?}");
     }
 
     #[test]

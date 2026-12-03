@@ -683,7 +683,21 @@ mod tests {
         for mode in 0..6u8 {
             let mut p = Project::new("t");
             p.push(Clip::new("gen:bg-ink", 0, 3000));
-            p.connect(0, if mode >= 4 { if mode == 4 { "gen:green" } else { "gen:blue" } } else { "gen:bg-mist" }, 0, 3000, mode);
+            p.connect(
+                0,
+                if mode >= 4 {
+                    if mode == 4 {
+                        "gen:green"
+                    } else {
+                        "gen:blue"
+                    }
+                } else {
+                    "gen:bg-mist"
+                },
+                0,
+                3000,
+                mode,
+            );
             let f = frame(&p, 1500, 160, 90, m);
             assert!(f.px.iter().any(|&q| (q >> 16) & 255 > 140), "modo {mode}");
             if mode >= 4 {

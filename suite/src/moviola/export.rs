@@ -85,7 +85,13 @@ impl Exporter {
             }
         }
         // in ordine di tempo, video e audio mescolati
-        let at = |q: &Packet| if q.track == 1 { q.pts * 1000 } else { q.pts * 1_000_000 / gen::RATE as i64 };
+        let at = |q: &Packet| {
+            if q.track == 1 {
+                q.pts * 1000
+            } else {
+                q.pts * 1_000_000 / gen::RATE as i64
+            }
+        };
         packets.append(&mut self.video);
         packets.sort_by_key(|q| at(q));
         let meta = Meta { title: p.name.clone(), comment: "Moviola".into(), ..Meta::default() };

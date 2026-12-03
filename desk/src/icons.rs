@@ -119,6 +119,27 @@ pub enum Sym {
     Fullscreen,
     Eye,
     Bookmark,
+    // Moviola
+    /// Bacchetta magica (miglioramento automatico).
+    Wand,
+    /// Tachimetro (velocità).
+    Gauge,
+    /// Tre cerchi sovrapposti (filtri).
+    Circles,
+    /// «T» dei titoli.
+    TextT,
+    /// Farfallino delle transizioni.
+    Bowtie,
+    Scissors,
+    /// Forma d'onda (audio).
+    Wave,
+    Mic,
+    /// Mano ferma (stabilizzazione).
+    Steady,
+    /// Ciak (progetti).
+    Clapper,
+    Undo,
+    Redo,
 }
 
 pub struct Icons {
@@ -874,6 +895,121 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 l(&mut p, 74, 10, 74, 90);
                 l(&mut p, 26, 90, 50, 68);
                 l(&mut p, 74, 90, 50, 68);
+            }
+            Sym::Wand => {
+                l(&mut p, 14, 86, 62, 38);
+                for (x0, y0, x1, y1) in [
+                    (74, 10, 74, 30),
+                    (64, 20, 84, 20),
+                    (40, 18, 40, 28),
+                    (35, 23, 45, 23),
+                    (82, 46, 82, 56),
+                    (77, 51, 87, 51),
+                ] {
+                    l(&mut p, x0, y0, x1, y1);
+                }
+            }
+            Sym::Gauge => {
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, 0, n, k(66)));
+                ring(&mut p, 50, 60, 40);
+                p.restore(old);
+                l(&mut p, 10, 66, 22, 66);
+                l(&mut p, 78, 66, 90, 66);
+                l(&mut p, 50, 60, 70, 34);
+                circ(&mut p, r, 50, 60, 7, c);
+            }
+            Sym::Circles => {
+                ring(&mut p, 50, 34, 22);
+                ring(&mut p, 34, 62, 22);
+                ring(&mut p, 66, 62, 22);
+            }
+            Sym::TextT => {
+                l(&mut p, 18, 18, 82, 18);
+                l(&mut p, 50, 18, 50, 84);
+                l(&mut p, 38, 84, 62, 84);
+                l(&mut p, 18, 18, 18, 28);
+                l(&mut p, 82, 18, 82, 28);
+            }
+            Sym::Bowtie => {
+                shape(
+                    &mut p,
+                    r,
+                    &[
+                        Seg::M(10.0, 22.0),
+                        Seg::L(50.0, 50.0),
+                        Seg::L(10.0, 78.0),
+                        Seg::Z,
+                    ],
+                    c,
+                );
+                l(&mut p, 90, 22, 50, 50);
+                l(&mut p, 50, 50, 90, 78);
+                l(&mut p, 90, 22, 90, 78);
+            }
+            Sym::Scissors => {
+                ring(&mut p, 26, 74, 14);
+                ring(&mut p, 74, 74, 14);
+                l(&mut p, 36, 64, 72, 10);
+                l(&mut p, 64, 64, 28, 10);
+            }
+            Sym::Wave => {
+                for (x, hh) in [(12, 16), (27, 40), (42, 64), (57, 30), (72, 50), (87, 20)] {
+                    l(&mut p, x, 50 - hh / 2, x, 50 + hh / 2);
+                }
+            }
+            Sym::Mic => {
+                rbox(&mut p, 36, 8, 28, 50, 14);
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, k(40), n, n));
+                ring(&mut p, 50, 40, 28);
+                p.restore(old);
+                l(&mut p, 50, 68, 50, 88);
+                l(&mut p, 34, 88, 66, 88);
+            }
+            Sym::Steady => {
+                rbox(&mut p, 22, 22, 56, 56, 10);
+                l(&mut p, 8, 36, 8, 64);
+                l(&mut p, 92, 36, 92, 64);
+                l(&mut p, 36, 8, 64, 8);
+                l(&mut p, 36, 92, 64, 92);
+                circ(&mut p, r, 50, 50, 8, c);
+            }
+            Sym::Clapper => {
+                rbox(&mut p, 10, 40, 80, 48, 8);
+                shape(
+                    &mut p,
+                    r,
+                    &[
+                        Seg::M(8.0, 30.0),
+                        Seg::L(86.0, 12.0),
+                        Seg::L(89.0, 24.0),
+                        Seg::L(11.0, 42.0),
+                        Seg::Z,
+                    ],
+                    c,
+                );
+                l(&mut p, 10, 40, 90, 40);
+            }
+            Sym::Undo | Sym::Redo => {
+                // mezzo anello in alto, punta verso il basso all'estremo di partenza
+                let f = |x: i32| if s == Sym::Undo { x } else { 100 - x };
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, 0, n, k(60)));
+                ring(&mut p, f(56), 62, 32);
+                p.restore(old);
+                l(&mut p, f(88), 60, f(88), 78);
+                shape(
+                    &mut p,
+                    r,
+                    &[
+                        Seg::M(f(8) as f32, 54.0),
+                        Seg::L(f(40) as f32, 54.0),
+                        Seg::L(f(24) as f32, 76.0),
+                        Seg::Z,
+                    ],
+                    c,
+                );
             }
         }
     }

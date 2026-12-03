@@ -9,8 +9,8 @@
 //! Sorgenti: un nome di file (cercato dal `render::Media` di chi disegna), oppure generate:
 //! `gen:<nome>` (clip e sfondi), `shot:<tipo>` (segnaposto del trailer), `sfx:<nome>` ed
 //! `music:<nome>` (suoni). Testo `.moviola`: righe a tabulazioni, vedi `to_text`.
-mod font;
 pub mod export;
+mod font;
 pub mod gen;
 pub mod render;
 mod tools;
@@ -18,11 +18,25 @@ pub mod trailer;
 
 pub use tools::tools;
 
-use alloc::{format, string::{String, ToString}, vec::Vec};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 
 /// Nomi (per il file e gli agenti) ed etichette (per la finestra).
-pub const TRANSITIONS: [(&str, &str); 8] = [("none", "Nessuna"), ("dissolve", "Dissolvenza incrociata"), ("black", "Dissolvenza al nero"), ("white", "Dissolvenza al bianco"), ("slide", "Scorrimento"), ("wipe", "Tendina"), ("cube", "Cubo"), ("zoom", "Zoom")];
-pub const MODES: [(&str, &str); 6] = [("cutaway", "Stacco"), ("pip", "Immagine nell'immagine"), ("split", "Schermo diviso"), ("side", "Fianco a fianco"), ("green", "Schermo verde"), ("blue", "Schermo blu")];
+pub const TRANSITIONS: [(&str, &str); 8] = [
+    ("none", "Nessuna"),
+    ("dissolve", "Dissolvenza incrociata"),
+    ("black", "Dissolvenza al nero"),
+    ("white", "Dissolvenza al bianco"),
+    ("slide", "Scorrimento"),
+    ("wipe", "Tendina"),
+    ("cube", "Cubo"),
+    ("zoom", "Zoom"),
+];
+pub const MODES: [(&str, &str); 6] =
+    [("cutaway", "Stacco"), ("pip", "Immagine nell'immagine"), ("split", "Schermo diviso"), ("side", "Fianco a fianco"), ("green", "Schermo verde"), ("blue", "Schermo blu")];
 pub const STYLES: [(&str, &str); 10] = [
     ("center", "Centrato"),
     ("lower", "Terzo inferiore"),
@@ -101,7 +115,24 @@ pub struct Clip {
 
 impl Clip {
     pub fn new(src: &str, from: u32, to: u32) -> Clip {
-        Clip { id: 0, src: src.into(), from, to: to.max(from + 1), speed: 100, rev: false, vol: 100, fin: 0, fout: 0, mute: false, stab: false, look: Look::default(), kb: None, tr: 0, trms: 1000, shot: 0 }
+        Clip {
+            id: 0,
+            src: src.into(),
+            from,
+            to: to.max(from + 1),
+            speed: 100,
+            rev: false,
+            vol: 100,
+            fin: 0,
+            fout: 0,
+            mute: false,
+            stab: false,
+            look: Look::default(),
+            kb: None,
+            tr: 0,
+            trms: 1000,
+            shot: 0,
+        }
     }
     /// Durata sulla linea del tempo.
     pub fn dur(&self) -> u32 {
@@ -207,7 +238,19 @@ pub struct Project {
 
 impl Default for Project {
     fn default() -> Project {
-        Project { name: String::new(), trailer: None, clips: Vec::new(), overs: Vec::new(), titles: Vec::new(), sounds: Vec::new(), music: String::new(), music_vol: 60, duck: 25, next: 1, hist: Hist::default() }
+        Project {
+            name: String::new(),
+            trailer: None,
+            clips: Vec::new(),
+            overs: Vec::new(),
+            titles: Vec::new(),
+            sounds: Vec::new(),
+            music: String::new(),
+            music_vol: 60,
+            duck: 25,
+            next: 1,
+            hist: Hist::default(),
+        }
     }
 }
 
@@ -326,7 +369,9 @@ impl Over {
             "vol" | "volume" => self.vol = u16v(k, v, 400)?,
             "pip" => {
                 let n: Vec<u16> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                let [x, y, w] = n[..] else { return Err(format!("pip: x,y,w ({v})")) };
+                let [x, y, w] = n[..] else {
+                    return Err(format!("pip: x,y,w ({v})"));
+                };
                 self.pip = [x.min(1000), y.min(1000), w.clamp(100, 1000)];
             }
             _ => return Err(format!("proprietà sconosciuta / unknown property: {k}")),
@@ -424,7 +469,9 @@ impl Project {
     }
     /// Testo del trailer con i campi dello schema al posto di `{titolo}`, `{studio}`...
     pub fn fill(&self, s: &str) -> String {
-        let Some(tr) = &self.trailer else { return s.into() };
+        let Some(tr) = &self.trailer else {
+            return s.into();
+        };
         let mut o = String::from(s);
         for (i, (k, _)) in trailer::FIELDS.iter().enumerate() {
             let pat = format!("{{{k}}}");
@@ -457,7 +504,9 @@ impl Project {
     /// Annulla (`back`) o ripete; falso se non c'è niente.
     pub fn undo(&mut self, back: bool) -> bool {
         let s = if back { self.hist.undo.pop() } else { self.hist.redo.pop() };
-        let Some(s) = s.and_then(|s| Project::from_text(&s).ok()) else { return false };
+        let Some(s) = s.and_then(|s| Project::from_text(&s).ok()) else {
+            return false;
+        };
         let mut h = core::mem::take(&mut self.hist);
         (if back { &mut h.redo } else { &mut h.undo }).push(self.to_text());
         *self = Project { hist: h, ..s };
@@ -512,7 +561,13 @@ impl Project {
         self.clips[i] = a;
         let j = self.insert(i + 1, b);
         let new = self.clips[j].id;
-        for (an, off) in self.overs.iter_mut().map(|o| (&mut o.anchor, &mut o.off)).chain(self.titles.iter_mut().map(|o| (&mut o.anchor, &mut o.off))).chain(self.sounds.iter_mut().map(|o| (&mut o.anchor, &mut o.off))) {
+        for (an, off) in self
+            .overs
+            .iter_mut()
+            .map(|o| (&mut o.anchor, &mut o.off))
+            .chain(self.titles.iter_mut().map(|o| (&mut o.anchor, &mut o.off)))
+            .chain(self.sounds.iter_mut().map(|o| (&mut o.anchor, &mut o.off)))
+        {
             if *an == old && *off >= local {
                 (*an, *off) = (new, *off - local);
             }
@@ -612,7 +667,12 @@ impl Project {
             let f: Vec<&str> = l.split('\t').collect();
             let bad = || format!("riga rotta / bad line: {l}");
             let n = |i: usize| f.get(i).and_then(|x| x.parse::<u32>().ok()).ok_or_else(bad);
-            let id = |i: usize| -> Result<u32, String> { Ok(match n(i)? as usize { 0 => 0, k => p.clips.get(k - 1).ok_or_else(bad)?.id }) };
+            let id = |i: usize| -> Result<u32, String> {
+                Ok(match n(i)? as usize {
+                    0 => 0,
+                    k => p.clips.get(k - 1).ok_or_else(bad)?.id,
+                })
+            };
             match f[0] {
                 _ if l.starts_with("moviola ") => {}
                 "name" => p.name = f.get(1).unwrap_or(&"").to_string(),
@@ -641,7 +701,8 @@ impl Project {
                     p.titles.push(t);
                 }
                 "sound" => {
-                    let mut v = Sound { anchor: id(1)?, off: n(2)?, src: f.get(3).ok_or_else(bad)?.to_string(), from: n(4)?, to: n(5)?.max(n(4)? + 1), vol: 100, fin: 0, fout: 0, duck: false, kind: 0 };
+                    let mut v =
+                        Sound { anchor: id(1)?, off: n(2)?, src: f.get(3).ok_or_else(bad)?.to_string(), from: n(4)?, to: n(5)?.max(n(4)? + 1), vol: 100, fin: 0, fout: 0, duck: false, kind: 0 };
                     for (k, x) in attrs(&f[6..]) {
                         v.set(k, x)?;
                     }
