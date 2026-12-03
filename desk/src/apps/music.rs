@@ -10,7 +10,7 @@ use crate::geom::*;
 use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
-use crate::text::Weight;
+use crate::text::{Face, Weight};
 use crate::ui;
 use alloc::format;
 use alloc::string::String;
@@ -51,9 +51,10 @@ pub struct Music {
     claimed: bool,
 }
 
-/// File audio vero (byte riconosciuti da nagare).
+/// File audio vero che nagare sa decodificare (MP3 e Ogg si riconoscono ma non si suonano).
 fn real(k: &Kind) -> bool {
-    matches!(k, Kind::Blob(b) if nagare::audio::sniff(b).is_some())
+    use nagare::audio::Format::*;
+    matches!(k, Kind::Blob(b) if matches!(nagare::audio::sniff(b), Some(Wav | Aiff | Flac)))
 }
 
 fn secs(fs: &Fs, id: Id) -> u32 {
@@ -73,9 +74,19 @@ pub fn meta(fs: &Fs, id: Id) -> (String, String, String) {
         }
         Some(k) if real(k) => {
             let n = &fs.node(id).name;
-            (n.rsplit_once('.').map_or(n.as_str(), |x| x.0).into(), "Sconosciuto".into(), "File".into())
+            (n.rsplit_once('.').map_or(n.as_str(), |x| x.0).into(), "Artista sconosciuto".into(), String::new())
         }
         _ => (String::new(), String::new(), String::new()),
+    }
+}
+
+/// Copertina, o per i file senza (audio veri) una nota su un riquadro neutro.
+fn cover(p: &mut Painter, cx: &mut Ctx, id: Id, r: Rect, d: Rect, rad: i32) {
+    if real(&cx.fs.node(id).kind) {
+        p.rrect(r, rad, cx.th.control);
+        draw_sym(p, cx.icons, Sym::Music, r.centered(r.w / 2, r.h / 2), cx.th.text3);
+    } else {
+        p.image(cx.thumbs.get(cx.fs, id, d.w, d.h), r, rad);
     }
 }
 
@@ -252,18 +263,6 @@ impl App for Music {
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        // Comandi dal Centro di controllo.
-        match core::mem::take(&mut cx.media.cmd) {
-            1 => self.toggle(cx.fs),
-            2 => self.next(cx.fs, 1),
-            3 => self.next(cx.fs, -1),
-            9 => {
-                if let Some(t) = cx.media.track {
-                    self.play_file(cx.fs, t);
-                }
-            }
-            _ => {}
-        }
         let win_top = r.y - th.title_h;
         let sb = if r.w < 520 { 0 } else { 180 };
         self.side.clear();
@@ -290,28 +289,39 @@ impl App for Music {
         let video_playing = cur.map_or(false, |c| matches!(cx.fs.node(c).kind, Kind::Video { .. })) && self.section == Section::Videos;
         if video_playing {
             let c = cur.unwrap();
-            let area = body.inset(16);
-            let (w, h) = { let k = (area.w * 1024 / 16).min((area.h - 60) * 1024 / 9); (16 * k / 1024, 9 * k / 1024) };
-            let vr = Rect::new(area.x + (area.w - w) / 2, area.y, w, h);
+            // finestra bassa: il fotogramma prende tutto, titolo sopra su velo scuro;
+            // altrimenti sotto restano titolo e striscia degli altri video
+            let tiny = body.h < 200;
+            self.content_h = 0;
+            let area = if tiny { body.inset(8) } else { body.inset(16) };
+            let room = if tiny { area.h } else { area.h - 120 };
+            let (w, h) = { let k = (area.w * 1024 / 16).min(room.max(9) * 1024 / 9); (16 * k / 1024, 9 * k / 1024) };
+            let vr = Rect::new(area.x + (area.w - w) / 2, area.y + if tiny { (area.h - h) / 2 } else { 0 }, w, h);
             p.rrect(vr.inset(-1), 8, rgb(0));
             let d = p.dev(vr);
             // Registrazioni dello schermo: 5 fotogrammi al secondo; video generati: 8.
             let rec = matches!(cx.fs.node(c).kind, Kind::Video { cap, .. } if cap > 0);
             let frame = if rec { (self.pos / 200) as i32 * 16 } else { ((self.pos / 125) % 64) as i32 * 16 };
-            let b = cx.thumbs.frame(cx.fs, c, d.w.min(720), d.h.min(405), frame).clone();
-            p.image(&b, vr, 8);
+            p.image(cx.thumbs.frame(cx.fs, c, d.w.min(720), d.h.min(405), frame), vr, 8);
             let (t, _, _) = meta(cx.fs, c);
-            p.text_b(vr.x, vr.b() + 10, th.fs_title, &t, th.text);
+            if tiny {
+                let s = Rect::new(vr.x, vr.b() - th.fs * 2 - 8, vr.w, th.fs * 2 + 8);
+                let old = p.clip_to(vr);
+                p.rrect_grad(s, 0, rgba(0, 0), rgba(0, 150));
+                p.restore(old);
+                p.text_fit(vr.x + 10, vr.b() - th.fs * 3 / 2 - 4, th.fs, &t, rgb(0xFFFFFF), vr.w - 20, Weight::Bold);
+            } else {
+                p.text_b(vr.x, vr.b() + 10, th.fs_title, &t, th.text);
+            }
             let list = self.list(cx.fs);
-            let mut x = vr.x;
-            for &id in list.iter() {
-                let tr = Rect::new(x, vr.b() + 40, 96, 54);
-                if tr.b() > body.b() {
+            let (mut x, ty) = (vr.x, vr.b() + 22 + th.fs_title);
+            for &id in list.iter().filter(|_| !tiny) {
+                let tr = Rect::new(x, ty, 96, 54);
+                if tr.r() > body.r() - 8 || tr.b() > body.b() {
                     break;
                 }
                 let d = p.dev(tr);
-                let b = cx.thumbs.get(cx.fs, id, d.w, d.h).clone();
-                p.image(&b, tr, 5);
+                p.image(cx.thumbs.get(cx.fs, id, d.w, d.h), tr, 5);
                 if Some(id) == cur {
                     p.stroke(tr.inset(-2), 6, 2, th.accent);
                 }
@@ -349,7 +359,8 @@ impl App for Music {
             let hdr = Rect::new(body.x, body.y, body.w, rh);
             let cols = [("Titolo", 0), ("Artista", 45), ("Album", 70), ("Durata", 90)];
             for (label, pct) in cols {
-                p.text(hdr.x + 16 + (hdr.w - 32) * pct / 100, hdr.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text3);
+                let x = if pct == 90 { hdr.r() - 22 - p.text_w_ex(th.fs_small, label, Face::Ui, Weight::Medium) } else { hdr.x + 16 + (hdr.w - 32) * pct / 100 };
+                p.text_ex(x, hdr.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text2, Face::Ui, Weight::Medium);
             }
             p.fill(Rect::new(body.x + 12, hdr.b() - 1, body.w - 24, 1), th.sep);
             for (i, &id) in list.iter().enumerate() {
@@ -372,8 +383,7 @@ impl App for Music {
                 let k = rh - 10;
                 let art = Rect::new(row.x + 8, row.y + 5, k, k);
                 let d = p.dev(art);
-                let b = cx.thumbs.get(cx.fs, id, d.w, d.h).clone();
-                p.image(&b, art, 3);
+                cover(p, cx, id, art, d, 3);
                 if Some(id) == cur && self.playing {
                     // Barrette animate al posto della copertina.
                     p.rrect(art, 3, rgba(0, 120));
@@ -383,9 +393,11 @@ impl App for Music {
                     }
                 }
                 p.text_fit(row.x + 14 + k, ty, th.fs, &t, if Some(id) == cur && !sel { th.accent } else { fg }, w * 45 / 100 - k - 10, Weight::Medium);
-                p.text_fit(row.x + 10 + w * 45 / 100, ty, th.fs_small, &a, fg2, w * 25 / 100 - 8, Weight::Regular);
-                p.text_fit(row.x + 10 + w * 70 / 100, ty, th.fs_small, &al, fg2, w * 20 / 100 - 8, Weight::Regular);
-                p.text(row.x + 10 + w * 90 / 100, ty, th.fs_small, &mmss(secs(cx.fs, id) * 1000), fg2);
+                p.text_fit(row.x + 10 + w * 45 / 100, ty, th.fs, &a, fg2, w * 25 / 100 - 8, Weight::Regular);
+                p.text_fit(row.x + 10 + w * 70 / 100, ty, th.fs, &al, fg2, w * 20 / 100 - 8, Weight::Regular);
+                let dur = mmss(secs(cx.fs, id) * 1000);
+                let dw = p.text_w(th.fs, &dur);
+                p.text(row.r() - dw - 16, ty, th.fs, &dur, fg2);
             }
             self.content_h = list.len() as i32 * rh + rh + 10;
             if list.is_empty() {
@@ -400,46 +412,54 @@ impl App for Music {
         self.ctrl.clear();
         let k = bar.h - 20;
         let art = Rect::new(bar.x + 12, bar.y + 10, k, k);
+        // stretta: solo precedente/play/successivo a destra e avanzamento a filo del bordo
+        let compact = bar.w < 560;
+        let tw = if compact { bar.r() - 150 - art.r() } else { bar.w / 4 };
         if let Some(c) = cur {
             let d = p.dev(art);
-            let b = cx.thumbs.get(cx.fs, c, d.w, d.h).clone();
-            p.image(&b, art, 6);
+            cover(p, cx, c, art, d, 6);
             let (t, a, _) = meta(cx.fs, c);
-            p.text_fit(art.r() + 12, art.y + 4, th.fs, &t, th.text, bar.w / 4, Weight::Bold);
-            p.text_fit(art.r() + 12, art.y + 8 + th.fs, th.fs_small, &a, th.text2, bar.w / 4, Weight::Regular);
+            p.text_fit(art.r() + 12, art.y + 4, th.fs, &t, th.text, tw, Weight::Bold);
+            p.text_fit(art.r() + 12, art.y + 8 + th.fs, th.fs_small, &a, th.text2, tw, Weight::Regular);
         } else {
             draw_app(p, cx.icons, AppIcon::Music, art);
             p.text(art.r() + 12, art.cy() - th.fs / 2, th.fs, "Nessun brano", th.text2);
         }
-        let cxm = bar.x + bar.w / 2;
         let bs = 18;
-        let cy = bar.y + 22;
-        for (s, dx, id, on) in [
-            (Sym::Shuffle, -100, 5u8, self.shuffle),
-            (Sym::Prev, -50, 3, false),
-            (if self.playing { Sym::Pause } else { Sym::Play }, 0, 1, false),
-            (Sym::Next, 50, 2, false),
-            (Sym::Repeat, 100, 6, self.repeat),
-        ] {
-            let sz = if id == 1 { bs + 6 } else if id >= 5 { bs - 4 } else { bs };
+        let play = if self.playing { Sym::Pause } else { Sym::Play };
+        let (cxm, cy) = if compact { (bar.r() - 74, bar.cy()) } else { (bar.x + bar.w / 2, bar.y + 22) };
+        let full = [(Sym::Shuffle, -100, 5u8, self.shuffle), (Sym::Prev, -50, 3, false), (play, 0, 1, false), (Sym::Next, 50, 2, false), (Sym::Repeat, 100, 6, self.repeat)];
+        for &(s, dx, id, on) in if compact { &full[1..4] } else { &full[..] } {
+            let dx = if compact { dx * 44 / 50 } else { dx };
+            let sz = if id == 1 { bs + 6 } else { bs };
             let br = Rect::new(cxm + dx - sz / 2, cy - sz / 2, sz, sz);
             draw_sym(p, cx.icons, s, br, if on { th.accent } else { th.text });
             self.ctrl.push((br.inset(-6), id));
         }
         let dur = cur.map(|c| secs(cx.fs, c) * 1000).unwrap_or(0).max(1);
-        let sk = Rect::new(cxm - (bar.w / 5).min(220), bar.b() - 26, 2 * (bar.w / 5).min(220), 14);
-        p.text(sk.x - 48, sk.y - 1, th.fs_small, &mmss(self.pos), th.text2);
-        p.text(sk.r() + 10, sk.y - 1, th.fs_small, &mmss(dur), th.text2);
-        p.rrect(Rect::new(sk.x, sk.cy() - 2, sk.w, 4), 2, th.sel_soft);
-        p.rrect(Rect::new(sk.x, sk.cy() - 2, (sk.w as i64 * self.pos as i64 / dur as i64) as i32, 4), 2, th.text2);
-        self.seek = sk;
-        let vr = Rect::new(bar.r() - 130, bar.cy() - 10, 100, 20);
-        draw_sym(p, cx.icons, Sym::Volume, Rect::new(vr.x - 24, vr.cy() - 8, 16, 16), th.text2);
-        if vr.x - 30 > sk.r() + 50 {
-            ui::slider(p, vr, cx.media.volume, &th);
-            self.vol = vr;
-        } else {
+        let done = |w: i32| (w as i64 * self.pos as i64 / dur as i64) as i32;
+        if compact {
+            p.fill(Rect::new(bar.x, bar.y, bar.w, 3), th.sel_soft);
+            p.fill(Rect::new(bar.x, bar.y, done(bar.w), 3), th.accent);
+            self.seek = Rect::new(bar.x, bar.y, bar.w, 6);
             self.vol = Rect::default();
+        } else {
+            let sk = Rect::new(cxm - (bar.w / 5).min(220), bar.b() - 26, 2 * (bar.w / 5).min(220), 14);
+            let t = mmss(self.pos);
+            let tw = p.text_w(th.fs_small, &t);
+            p.text(sk.x - 10 - tw, sk.y - 1, th.fs_small, &t, th.text2);
+            p.text(sk.r() + 10, sk.y - 1, th.fs_small, &mmss(dur), th.text2);
+            p.rrect(Rect::new(sk.x, sk.cy() - 2, sk.w, 4), 2, th.sel_soft);
+            p.rrect(Rect::new(sk.x, sk.cy() - 2, done(sk.w), 4), 2, th.text2);
+            self.seek = sk;
+            let vr = Rect::new(bar.r() - 130, bar.cy() - 10, 100, 20);
+            if vr.x - 30 > sk.r() + 50 {
+                draw_sym(p, cx.icons, Sym::Volume, Rect::new(vr.x - 24, vr.cy() - 8, 16, 16), th.text2);
+                ui::slider(p, vr, cx.media.volume, &th);
+                self.vol = vr;
+            } else {
+                self.vol = Rect::default();
+            }
         }
         self.sync(cx);
     }
@@ -536,13 +556,27 @@ impl App for Music {
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        // Comandi dal Centro di controllo: qui e non in `draw`, così barra del titolo e
+        // contenuto vedono già lo stesso stato.
+        let cmd = core::mem::take(&mut cx.media.cmd);
+        match cmd {
+            1 => self.toggle(cx.fs),
+            2 => self.next(cx.fs, 1),
+            3 => self.next(cx.fs, -1),
+            9 => {
+                if let Some(t) = cx.media.track {
+                    self.play_file(cx.fs, t);
+                }
+            }
+            _ => {}
+        }
         let dt = cx.now_ms.wrapping_sub(self.last_ms).min(500);
         self.last_ms = cx.now_ms;
         if !self.playing {
             if core::mem::take(&mut self.claimed) {
                 cx.media.out.release(AppKind::Music);
             }
-            return cx.media.cmd != 0;
+            return cmd != 0;
         }
         self.pos += dt;
         self.sound(cx);

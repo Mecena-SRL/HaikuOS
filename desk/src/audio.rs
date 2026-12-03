@@ -41,9 +41,11 @@ impl Out {
     }
     /// Coppie L,R per la scheda; silenzio dove mancano dati.
     pub fn fill(&mut self, lr: &mut [i16]) {
-        for x in lr {
-            *x = self.buf.pop_front().unwrap_or(0);
+        let n = lr.len().min(self.buf.len());
+        for (d, s) in lr.iter_mut().zip(self.buf.drain(..n)) {
+            *d = s;
         }
+        lr[n..].fill(0);
     }
 }
 

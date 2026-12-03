@@ -49,15 +49,23 @@ pub enum Genre {
 }
 
 pub fn genre(name: &str) -> Genre {
-    let ext = name.rsplit_once('.').map_or(String::new(), |e| e.1.to_ascii_lowercase());
-    match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "qoi" | "tga" | "ppm" | "pgm" | "pam" | "webp" | "ico" => Genre::Image,
-        "wav" | "flac" | "aif" | "aiff" | "mp3" | "ogg" | "opus" | "m4a" => Genre::Audio,
-        "mp4" | "m4v" | "mkv" | "webm" | "avi" | "mov" | "ogv" => Genre::Video,
-        "kanade" => Genre::Song,
-        "utsushi" => Genre::Movie,
-        "pdf" | "epub" | "md" => Genre::Book,
-        _ => Genre::Other,
+    // si chiama a ogni fotogramma per ogni file in elenco: niente allocazioni
+    let ext = name.rsplit_once('.').map_or("", |e| e.1);
+    let is = |l: &[&str]| l.iter().any(|x| x.eq_ignore_ascii_case(ext));
+    if is(&["png", "jpg", "jpeg", "gif", "bmp", "qoi", "tga", "ppm", "pgm", "pam", "webp", "ico"]) {
+        Genre::Image
+    } else if is(&["wav", "flac", "aif", "aiff", "mp3", "ogg", "opus", "m4a"]) {
+        Genre::Audio
+    } else if is(&["mp4", "m4v", "mkv", "webm", "avi", "mov", "ogv"]) {
+        Genre::Video
+    } else if is(&["kanade"]) {
+        Genre::Song
+    } else if is(&["utsushi"]) {
+        Genre::Movie
+    } else if is(&["pdf", "epub", "md"]) {
+        Genre::Book
+    } else {
+        Genre::Other
     }
 }
 
@@ -233,7 +241,7 @@ const PRIMA: &str = "bpm 108\n0 2 60 96\n2 2 64 80\n4 2 67 80\n6 2 72 90\n8 2 65
 /// Sequenza d'esempio per Utsushi (filmati della cartella Filmati).
 const VACANZE: &str = "Onde.mp4\t2000\t14000\nTramonto sul mare.mp4\t0\t9000\nAurora boreale.mp4\t5000\t20000\n";
 /// Libro d'esempio per Shiori.
-const QUADERNO: &str = "# Il quaderno\n\nShiori legge testi e Markdown: i titoli con il cancelletto diventano grassetti, le righe lunghe vanno a capo sulle parole e le pagine seguono l'altezza della finestra.\n\n## Come si legge\n\nFreccia a destra, Spazio o un clic sulla metà destra della pagina: pagina successiva. Freccia a sinistra o un clic sulla metà sinistra: pagina precedente. Il tasto B mette o toglie un segnalibro sulla pagina, e un nastro rosso in alto lo ricorda.\n\n## Gli agenti\n\nLo stesso scaffale si usa dal server MCP della suite: shiori_add mette un libro sullo scaffale, shiori_read legge una pagina, shiori_mark mette un segnalibro.\n\n## Cosa manca\n\nPDF ed EPUB non si leggono ancora: servono un interprete PDF e un lettore ZIP con XHTML. Le note a margine e la ricerca nel testo verranno dopo.\n";
+const QUADERNO: &str = "# Il quaderno\n\n## I. Il treno delle sei\n\nIl quaderno era rimasto sul sedile di fronte, con la copertina blu un po' consumata agli angoli e un elastico che non teneva più niente. Marta lo notò soltanto a Bologna, quando il vagone si svuotò di colpo e restò lei sola, con il rumore regolare delle rotaie e la luce bassa di novembre che entrava di traverso dai finestrini.\n\nNon c'era un nome sulla prima pagina. C'era invece una data, scritta con cura, e sotto una riga sola: \"Tre cose belle al giorno, anche piccole, anche storte.\"\n\n## II. Le cose piccole\n\nLe pagine seguivano tutte lo stesso schema. Tre righe, a volte quattro, mai di più. Il caffè bevuto in piedi al bancone, caldo al punto giusto. Un bambino che salutava il treno dal passaggio a livello. La neve vista dall'alto, sulle cime, mentre in pianura pioveva.\n\nMarta lesse piano, come si legge una lettera che non è indirizzata a noi. Alcune righe erano allegre, altre stanche, qualcuna cancellata e riscritta. In una pagina di febbraio c'era scritto soltanto: \"Oggi niente. Domani di più.\" E il giorno dopo, infatti, le righe erano cinque.\n\n## III. La fermata\n\nA Firenze il treno rallentò e Marta chiuse il quaderno. Pensò di lasciarlo al capotreno, poi di portarlo all'ufficio oggetti smarriti, poi di non fare niente. Alla fine lo tenne sulle ginocchia fino all'ultima stazione, senza aprirlo più.\n\nScendendo, lo consegnò allo sportello. L'impiegato le chiese se sapeva di chi fosse. Lei disse di no, e mentre lo diceva si accorse che non era del tutto vero: sapeva come quella persona guardava le cose, e forse era abbastanza.\n\n## IV. Tre righe\n\nQuella sera, a casa, Marta prese un quaderno qualsiasi dal cassetto della scrivania. Scrisse la data in alto, con cura, e poi si fermò a lungo con la penna sospesa.\n\nLa prima riga fu facile: il treno, la luce di traverso. La seconda le costò un po' di più. La terza la scrisse il mattino dopo, al bancone, con il caffè caldo al punto giusto.\n";
 
 /// FLAC stereo di 2 s: La a 440 Hz che sfuma (seno per ricorrenza, niente libm).
 fn demo_flac() -> Vec<u8> {

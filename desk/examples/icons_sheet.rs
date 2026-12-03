@@ -16,7 +16,7 @@ fn main() {
         let y = 20 + (i as i32 / 12) * 100;
         draw_app(&mut p, &mut ic, *a, Rect::new(x, y, 80, 80));
     }
-    let syms = [Sym::Back, Sym::Forward, Sym::Grid, Sym::List, Sym::Columns, Sym::Gallery, Sym::Search, Sym::Plus, Sym::Play, Sym::Pause, Sym::Next, Sym::Prev, Sym::Shuffle, Sym::Repeat, Sym::Volume, Sym::Wifi, Sym::Bluetooth, Sym::Battery, Sym::Moon, Sym::Sun, Sym::Control, Sym::Heart, Sym::HeartFull, Sym::Info, Sym::Rotate, Sym::Trash, Sym::Home, Sym::Desktop, Sym::Doc, Sym::Download, Sym::Photo, Sym::Music, Sym::Film, Sym::Clock, Sym::Disk, Sym::Tag, Sym::Folder, Sym::Share, Sym::Split, Sym::Tabs, Sym::Check, Sym::Bell, Sym::Airplane, Sym::Keyboard, Sym::User, Sym::Brush, Sym::Dock, Sym::Window, Sym::Spaces, Sym::Lock, Sym::Power, Sym::Star, Sym::Slideshow, Sym::Crop, Sym::Sliders, Sym::Fullscreen, Sym::Eye];
+    let syms = [Sym::Back, Sym::Forward, Sym::Grid, Sym::List, Sym::Columns, Sym::Gallery, Sym::Search, Sym::Plus, Sym::Play, Sym::Pause, Sym::Next, Sym::Prev, Sym::Shuffle, Sym::Repeat, Sym::Volume, Sym::Wifi, Sym::Bluetooth, Sym::Battery, Sym::Moon, Sym::Sun, Sym::Control, Sym::Heart, Sym::HeartFull, Sym::Info, Sym::Rotate, Sym::Trash, Sym::Home, Sym::Desktop, Sym::Doc, Sym::Download, Sym::Photo, Sym::Music, Sym::Film, Sym::Clock, Sym::Disk, Sym::Tag, Sym::Folder, Sym::Share, Sym::Split, Sym::Tabs, Sym::Check, Sym::Bell, Sym::Airplane, Sym::Keyboard, Sym::User, Sym::Brush, Sym::Dock, Sym::Window, Sym::Spaces, Sym::Lock, Sym::Power, Sym::Star, Sym::Slideshow, Sym::Crop, Sym::Sliders, Sym::Fullscreen, Sym::Eye, Sym::Bookmark];
     p.frost(Rect::new(10, 230, 1180, 150), 16, rgba(0xF6F6F8, 160));
     for (i, s) in syms.iter().enumerate() {
         let x = 24 + (i as i32 % 29) * 40;

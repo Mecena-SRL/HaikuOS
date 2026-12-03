@@ -25,8 +25,21 @@ pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: boo
     if active {
         p.rrect(r, 6, th.sel_soft);
     }
-    let k = r.h * 55 / 100;
-    draw_sym(p, ic, s, r.centered(k, k), if active { th.text } else { th.text2 });
+    let k = r.h * 60 / 100;
+    draw_sym(p, ic, s, r.centered(k, k), th.text);
+}
+
+/// Controllo segmentato a etichette.
+pub fn segmented_text(p: &mut Painter, r: Rect, items: &[&str], sel: usize, th: &Theme) {
+    p.rrect(r, 7, th.sel_soft);
+    for (i, s) in items.iter().enumerate() {
+        let sr = seg_rect(r, items.len(), i);
+        if i == sel {
+            p.shadow(sr.inset(2), 5, 3, 1, rgba(0, 40));
+            p.rrect(sr.inset(2), 5, if th.dark { rgb(0x5A5A5E) } else { rgb(0xFFFFFF) });
+        }
+        p.text_center(sr, th.fs_small, s, th.text, if i == sel { Weight::Medium } else { Weight::Regular });
+    }
 }
 
 /// Controllo segmentato a icone. Ritorna i rettangoli dei segmenti tramite `seg_rect`.
@@ -82,6 +95,17 @@ pub fn slider(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
     p.rrect(tr, 2, if th.dark { rgb(0x48484C) } else { rgb(0xD8D8DC) });
     let x = r.x + r.w * v.clamp(0, 1000) / 1000;
     p.rrect(Rect::new(r.x, cy - 2, x - r.x, 4), 2, th.accent);
+    p.shadow(Rect::new(x - 8, cy - 8, 16, 16), 8, 3, 1, rgba(0, 70));
+    p.circle(x, cy, 8, rgb(0xFFFFFF));
+}
+
+/// Slider a due versi: `v` -500..=500, riempito dal centro, con tacca sullo zero.
+pub fn slider_bipolar(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
+    let (cy, mid) = (r.cy(), r.x + r.w / 2);
+    p.rrect(Rect::new(r.x, cy - 2, r.w, 4), 2, if th.dark { rgb(0x48484C) } else { rgb(0xD8D8DC) });
+    p.fill(Rect::new(mid, cy - 6, 1, 12), th.text3);
+    let x = mid + r.w * v.clamp(-500, 500) / 1000;
+    p.rrect(Rect::new(x.min(mid), cy - 2, (x - mid).abs(), 4), 2, th.accent);
     p.shadow(Rect::new(x - 8, cy - 8, 16, 16), 8, 3, 1, rgba(0, 70));
     p.circle(x, cy, 8, rgb(0xFFFFFF));
 }

@@ -623,3 +623,37 @@ fn utsushi_and_shiori_read_their_documents() {
     use haiku_desk::app::App;
     assert_eq!(haiku_desk::apps::shiori::Shiori::new(&d.fs, Some(b)).title(&d.fs), "Il quaderno");
 }
+
+/// Documenti ostili e annulla: nota enorme da file, clic, Cmd Z e scaffale di Shiori.
+#[test]
+fn suite_apps_hostile_docs_and_undo() {
+    let mut d = desk(480, 272);
+    let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
+    let k = find(&d, "Prima.kanade");
+    d.fs.write(k, b"bpm 120\n4294967290 16 60 100\n".to_vec());
+    let id = d.open(AppKind::Kanade, Some(k));
+    d.zoom(id);
+    let mut px = vec![0u32; 480 * 272];
+    d.frame(&mut px, 480);
+    let before = d.fs.text(k).unwrap().to_string();
+    d.pointer(200, 200);
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_ne!(d.fs.text(k).unwrap(), before);
+    d.key(Key::Char('z'), Mods::CMD);
+    // annullato: torna la nota di prima, riportata nei limiti del brano
+    assert_eq!(d.fs.text(k).unwrap(), "bpm 120\n4095 1 60 100\n");
+    // tutte le app della suite si disegnano strette e larghe senza panic
+    for (w, h) in [(480, 272), (1280, 800)] {
+        let mut d = desk(w, h);
+        for (kind, f) in [(AppKind::Utsushi, "Vacanze.utsushi"), (AppKind::Shiori, "Il quaderno.md"), (AppKind::Shiori, "manuale.pdf"), (AppKind::Music, "Prima.kanade")] {
+            let f = find(&d, f);
+            let id = d.open(kind, Some(f));
+            d.zoom(id);
+            let mut px = vec![0u32; (w * h) as usize];
+            d.frame(&mut px, w as usize);
+            d.key(Key::Esc, Mods::NONE);
+            d.frame(&mut px, w as usize);
+        }
+    }
+}

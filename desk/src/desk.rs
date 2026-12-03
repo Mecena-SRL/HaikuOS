@@ -3486,6 +3486,11 @@ impl Desk {
             let mut cx = ctx!(self);
             // Barra del titolo (q001-q004).
             let band = Rect::new(f.x + sb, f.y, f.w - sb, tbh);
+            // Prima il contenuto: l'app sa già la propria disposizione (stretta o no)
+            // quando disegna la barra degli strumenti.
+            let oc = p.clip_to(content);
+            self.wins[i].app.draw(&mut cx, p, content, focus);
+            p.restore(oc);
             match cfg.title {
                 TitleAlign::Toolbar | TitleAlign::Center if has_tool => {
                     let tr = if cfg.buttons_left && sb < lights_w { Rect::new(f.x + lights_w, f.y, f.w - lights_w, tbh) } else if cfg.buttons_left { band } else { Rect::new(band.x, band.y, band.w - lights_w, tbh) };
@@ -3504,9 +3509,6 @@ impl Desk {
             if !(matches!(cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && has_tool) || cfg.title == TitleAlign::Center {
                 p.fill(Rect::new(f.x + sb, f.y + tbh - 1, f.w - sb, 1), th.sep);
             }
-            let oc = p.clip_to(content);
-            self.wins[i].app.draw(&mut cx, p, content, focus);
-            p.restore(oc);
             p.restore(old);
         }
         // Angoli: ripristina lo sfondo fuori dal raggio (il contenuto è rettangolare).

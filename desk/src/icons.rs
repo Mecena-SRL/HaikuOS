@@ -116,6 +116,7 @@ pub enum Sym {
     Sliders,
     Fullscreen,
     Eye,
+    Bookmark,
 }
 
 pub struct Icons {
@@ -585,8 +586,15 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 l(&mut p, 76, 82, 86, 72);
             }
             Sym::Repeat => {
-                rbox(&mut p, 12, 26, 76, 48, 20);
-                shape(&mut p, r, &[Seg::M(56.0, 14.0), Seg::L(72.0, 26.0), Seg::L(56.0, 38.0), Seg::Z], c);
+                // due archi aperti con le frecce in alto a destra e in basso a sinistra
+                l(&mut p, 16, 58, 16, 42);
+                l(&mut p, 16, 42, 30, 28);
+                l(&mut p, 30, 28, 74, 28);
+                l(&mut p, 84, 42, 84, 58);
+                l(&mut p, 84, 58, 70, 72);
+                l(&mut p, 70, 72, 26, 72);
+                shape(&mut p, r, &[Seg::M(72.0, 14.0), Seg::L(90.0, 28.0), Seg::L(72.0, 42.0), Seg::Z], c);
+                shape(&mut p, r, &[Seg::M(28.0, 58.0), Seg::L(10.0, 72.0), Seg::L(28.0, 86.0), Seg::Z], c);
             }
             Sym::Volume => {
                 shape(&mut p, r, &[Seg::M(10.0, 38.0), Seg::L(28.0, 38.0), Seg::L(50.0, 18.0), Seg::L(50.0, 82.0), Seg::L(28.0, 62.0), Seg::L(10.0, 62.0), Seg::Z], c);
@@ -835,6 +843,13 @@ fn render_sym(s: Sym, n: i32) -> Mask {
             }
             Sym::Eye => {
                 shape(&mut p, r, &[Seg::M(6.0, 50.0), Seg::C(30.0, 14.0, 70.0, 14.0, 94.0, 50.0), Seg::C(70.0, 86.0, 30.0, 86.0, 6.0, 50.0), Seg::Z], c);
+            }
+            Sym::Bookmark => {
+                l(&mut p, 26, 10, 74, 10);
+                l(&mut p, 26, 10, 26, 90);
+                l(&mut p, 74, 10, 74, 90);
+                l(&mut p, 26, 90, 50, 68);
+                l(&mut p, 74, 90, 50, 68);
             }
         }
     }

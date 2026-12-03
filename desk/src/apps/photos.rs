@@ -36,6 +36,10 @@ pub struct Photos {
     pub saturation: i32,
     pub warmth: i32,
     pub editing: bool,
+    /// Regolazione mostrata nel foglio in basso delle finestre strette (1..=3).
+    edit_k: u8,
+    /// Finestra stretta (senza barra laterale né pannello a destra), dall'ultimo `draw`.
+    narrow: bool,
     pub slideshow: Option<u32>,
     prev_slide: Option<(Id, u32)>,
     cells: Vec<(Id, Rect)>,
@@ -61,6 +65,8 @@ impl Photos {
             saturation: 0,
             warmth: 0,
             editing: false,
+            edit_k: 1,
+            narrow: false,
             slideshow: None,
             prev_slide: None,
             cells: Vec::new(),
@@ -138,7 +144,21 @@ impl Photos {
         self.view = r;
         let th = *cx.th;
         p.fill(r, if th.dark { rgb(0x111113) } else { rgb(0xF2F2F4) });
-        let (main, side) = if (self.info || self.editing) && r.w > 560 { r.split_left(r.w - 250) } else { (r, Rect::default()) };
+        // stretta: niente pannello a destra, le regolazioni in un foglio in basso
+        self.narrow = r.w <= 560;
+        let none = Rect::default();
+        let (main, side, sheet) = match (self.narrow, self.editing) {
+            (true, true) => {
+                let (m, s) = r.split_top(r.h - 92);
+                (m, none, s)
+            }
+            (true, false) => (r, none, none),
+            _ if self.info || self.editing => {
+                let (m, s) = r.split_left(r.w - 250);
+                (m, s, none)
+            }
+            _ => (r, none, none),
+        };
         let (mut aw, mut ah) = aspect(cx.fs, id);
         if self.rotate % 2 == 1 {
             core::mem::swap(&mut aw, &mut ah);
@@ -151,8 +171,7 @@ impl Photos {
         // Dissolvenza della presentazione.
         if let Some((prev, t)) = self.prev_slide {
             if t < 1024 && cx.fs.exists(prev) {
-                let b = cx.thumbs.get(cx.fs, prev, d.w, d.h).clone();
-                p.image(&b, ir, 0);
+                p.image(cx.thumbs.get(cx.fs, prev, d.w, d.h), ir, 0);
             }
         }
         let b = self.adjusted(cx, id, d.w.max(1), d.h.max(1));
@@ -182,27 +201,82 @@ impl Photos {
             let (dd, m, yy, hh, mi) = date_of(n.mtime);
             p.text(side.x + 16, y, th.fs_small, &format!("{} {} {}, {:02}:{:02}", dd, MONTHS_LONG[m as usize], yy, hh, mi), th.text2);
             y += th.fs + 4;
-            if let Kind::Image { w, h, .. } = n.kind {
+            let (w, h) = aspect(cx.fs, id);
+            if w > 1 {
                 p.text(side.x + 16, y, th.fs_small, &format!("{} × {} — {}", w, h, crate::fs::human_size(n.size)), th.text2);
                 y += th.fs + 4;
             }
-            p.text(side.x + 16, y, th.fs_small, "HaikuCam 12 MP — f/1.8 — ISO 100", th.text3);
+            p.text_fit(side.x + 16, y, th.fs_small, &shot_info(cx.fs, id), th.text3, side.w - 32, Weight::Regular);
             y += th.fs + 16;
             if self.editing {
                 for (k, label, v) in [(1u8, "Esposizione", self.exposure), (2, "Saturazione", self.saturation), (3, "Calore", self.warmth)] {
                     p.text_m(side.x + 16, y, th.fs_small, label, th.text);
+                    let val = format!("{:+}", v / 5);
+                    let vw = p.text_w(th.fs_small, &val);
+                    p.text(side.r() - 16 - vw, y, th.fs_small, &val, th.text2);
                     y += th.fs + 4;
                     let sr = Rect::new(side.x + 20, y, side.w - 40, 20);
-                    ui::slider(p, sr, (v + 500).clamp(0, 1000), &th);
+                    ui::slider_bipolar(p, sr, v, &th);
                     self.sliders.push((sr, k));
                     y += 34;
                 }
-                let br = Rect::new(side.x + 16, y, side.w - 32, 28);
-                ui::button(p, br, "Ripristina", false, &th);
-                self.sliders.push((br, 9));
+                self.reset_link(p, side.x + 16, y, &th);
             }
         }
+        if !sheet.is_empty() {
+            p.fill(sheet, th.window);
+            p.fill(Rect::new(sheet.x, sheet.y, sheet.w, 1), th.sep);
+            let seg = Rect::new(sheet.x + 12, sheet.y + 10, sheet.w - 24, 26);
+            ui::segmented_text(p, seg, &["Esposizione", "Saturazione", "Calore"], self.edit_k as usize - 1, &th);
+            for i in 0..3 {
+                self.sliders.push((ui::seg_rect(seg, 3, i), 21 + i as u8));
+            }
+            let v = [self.exposure, self.saturation, self.warmth][self.edit_k as usize - 1];
+            let y = seg.b() + 14;
+            let lw = p.text_w(th.fs_small, "Ripristina");
+            let sr = Rect::new(sheet.x + 20, y, sheet.w - lw - 90, 20);
+            ui::slider_bipolar(p, sr, v, &th);
+            self.sliders.push((sr, self.edit_k));
+            p.text(sr.r() + 14, sr.cy() - th.fs_small * 5 / 8, th.fs_small, &format!("{:+}", v / 5), th.text2);
+            self.reset_link(p, sheet.r() - 12 - lw, sr.cy() - th.fs_small * 5 / 8, &th);
+        }
     }
+
+    /// "Ripristina" come collegamento di testo, spento se non c'è nulla da annullare.
+    fn reset_link(&mut self, p: &mut Painter, x: i32, y: i32, th: &crate::theme::Theme) {
+        let on = self.exposure != 0 || self.saturation != 0 || self.warmth != 0;
+        let w = p.text_ex(x, y, th.fs_small, "Ripristina", if on { th.accent } else { th.text3 }, crate::text::Face::Ui, Weight::Medium);
+        if on {
+            self.sliders.push((Rect::new(x - 4, y - 4, w + 8, th.fs_small + 10), 9));
+        }
+    }
+}
+
+/// Riga sullo scatto: EXIF se c'è (fotocamera, diaframma, ISO), altrimenti tipo e cartella.
+fn shot_info(fs: &Fs, id: Id) -> String {
+    let n = fs.node(id);
+    if let Some(e) = match &n.kind {
+        Kind::Blob(b) => nagare::image::jpeg::exif(b),
+        _ => None,
+    } {
+        let mut v: Vec<String> = Vec::new();
+        let cam = format!("{} {}", e.make.trim(), e.model.trim());
+        if !cam.trim().is_empty() {
+            v.push(cam.trim().into());
+        }
+        if let Some((a, b)) = e.fnumber.filter(|f| f.1 > 0) {
+            v.push(format!("f/{}.{}", a / b, a * 10 / b % 10));
+        }
+        if let Some(i) = e.iso {
+            v.push(format!("ISO {i}"));
+        }
+        if !v.is_empty() {
+            return v.join(" · ");
+        }
+    }
+    let ext = n.name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_uppercase());
+    let dir = if n.parent == fs.pictures { "Immagini".into() } else { fs.display_name(n.parent) };
+    format!("{ext} · {dir}")
 }
 
 fn rotate(b: &Bitmap, q: u8) -> Bitmap {
@@ -273,7 +347,7 @@ impl App for Photos {
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         self.tool.clear();
-        let b = (th.title_h * 6 / 10).max(14);
+        let b = (th.title_h * 7 / 10).max(18);
         let y = r.y + (r.h - b) / 2;
         let mut x = r.x + 8;
         if self.open.is_some() {
@@ -287,7 +361,11 @@ impl App for Photos {
         let mut rx = r.r() - 10;
         let buttons: Vec<(Sym, u8, bool)> = if let Some(id) = self.open {
             let fav = cx.fs.exists(id) && cx.fs.node(id).fav;
-            vec![(Sym::Info, 10, self.info), (Sym::Sliders, 11, self.editing), (Sym::Rotate, 12, false), (if fav { Sym::HeartFull } else { Sym::Heart }, 13, fav), (Sym::Slideshow, 14, self.slideshow.is_some())]
+            let mut v = vec![(Sym::Info, 10, self.info), (Sym::Sliders, 11, self.editing), (Sym::Rotate, 12, false), (if fav { Sym::HeartFull } else { Sym::Heart }, 13, fav), (Sym::Slideshow, 14, self.slideshow.is_some())];
+            if self.narrow {
+                v.remove(0); // il pannello informazioni non ci sta
+            }
+            v
         } else {
             vec![(Sym::Slideshow, 14, false)]
         };
@@ -296,11 +374,24 @@ impl App for Photos {
             let br = Rect::new(rx, y, b, b);
             ui::icon_button(p, cx.icons, br, s, on, &th);
             if s == Sym::HeartFull {
-                draw_sym(p, cx.icons, s, br.centered(b * 55 / 100, b * 55 / 100), rgb(0xFF375F));
+                draw_sym(p, cx.icons, s, br.centered(b * 60 / 100, b * 60 / 100), rgb(0xFF375F));
             }
             self.tool.push((br, id));
         }
-        if self.open.is_none() {
+        if self.open.is_none() && self.narrow {
+            // al posto della barra laterale: Libreria, Preferiti, Video, Album
+            let sel = match self.src {
+                Source::Library | Source::Recent => 0,
+                Source::Favorites => 1,
+                Source::Videos => 2,
+                Source::Album(_) => 3,
+            };
+            let sr = Rect::new(rx - 8 - 4 * (b + 8), y, 4 * (b + 8), b);
+            ui::segmented(p, cx.icons, sr, &[Sym::Photo, Sym::Heart, Sym::Film, Sym::Folder], sel, &th);
+            for i in 0..4 {
+                self.tool.push((ui::seg_rect(sr, 4, i), 30 + i as u8));
+            }
+        } else if self.open.is_none() {
             let zr = Rect::new(rx - 110, y, 96, b);
             ui::slider(p, zr, (self.cell - 60) * 1000 / 180, &th);
             self.tool.push((zr, 20));
@@ -331,6 +422,10 @@ impl App for Photos {
                 self.slideshow = if self.slideshow.is_some() { None } else { Some(cx.now_ms) };
             }
             20 => self.cell = 60 + ui::slider_value(r, x) * 180 / 1000,
+            30..=33 => {
+                self.src = [Source::Library, Source::Favorites, Source::Videos, Source::Album(cx.fs.pictures)][id as usize - 30];
+                self.scroll = 0;
+            }
             _ => {}
         }
         true
@@ -344,7 +439,8 @@ impl App for Photos {
         }
         self.open = None;
         let win_top = r.y - th.title_h;
-        let sb = if r.w < 520 { 0 } else { self.sidebar() };
+        self.narrow = r.w < 520;
+        let sb = if self.narrow { 0 } else { self.sidebar() };
         self.side.clear();
         if sb > 0 {
             let mut y = win_top + th.title_h + 6;
@@ -414,9 +510,16 @@ impl App for Photos {
                     draw_sym(p, cx.icons, Sym::HeartFull, Rect::new(cell.x + 6, cell.b() - 20, 14, 14), rgb(0xFFFFFF));
                 }
                 if let Kind::Video { secs, .. } = n.kind {
+                    // velo in fondo alla cella, icona della pellicola e durata (come Foto di Apple)
+                    let oc = p.clip_to(cell);
+                    p.rrect_grad(Rect::new(cell.x, cell.b() - 24, cell.w, 24), 0, rgba(0, 0), rgba(0, 110));
+                    p.restore(oc);
                     let s = format!("{}:{:02}", secs / 60, secs % 60);
-                    let sw = p.text_w(th.fs_small, &s);
-                    p.text(cell.r() - sw - 6, cell.b() - th.fs_small - 8, th.fs_small, &s, rgb(0xFFFFFF));
+                    let sw = p.text_w_ex(th.fs_small, &s, crate::text::Face::Ui, Weight::Medium);
+                    let ty = cell.b() - th.fs_small - 8;
+                    p.text_ex(cell.r() - sw - 6, ty, th.fs_small, &s, rgb(0xFFFFFF), crate::text::Face::Ui, Weight::Medium);
+                    let k = th.fs_small;
+                    draw_sym(p, cx.icons, Sym::Film, Rect::new(cell.r() - sw - 10 - k, ty + 1, k, k), rgb(0xFFFFFF));
                 }
             }
             self.cells.push((id, cell));
@@ -443,6 +546,8 @@ impl App for Photos {
             if let Some(&(r, k)) = self.sliders.iter().find(|(r, _)| r.inset(-4).contains(x, y)) {
                 if k == 9 {
                     self.reset_adjust();
+                } else if k > 20 {
+                    self.edit_k = k - 20;
                 } else {
                     self.drag_slider = Some(k);
                     let v = ui::slider_value(r, x) - 500;

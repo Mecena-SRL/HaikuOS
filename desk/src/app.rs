@@ -240,8 +240,12 @@ fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
         Kind::Image { scene, seed, cap: 0, .. } => (1u32, *scene as u32, *seed),
         Kind::Video { scene, seed, cap: 0, .. } => (2, *scene as u32, *seed),
         Kind::Audio { seed, .. } => (3, 0, *seed),
-        // File vero: impronta FNV di lunghezza, testa e coda.
-        Kind::Blob(b) => (4, 0, b.iter().take(4096).chain(b.iter().rev().take(4096)).fold(b.len() as u32, |h, &x| (h ^ x as u32).wrapping_mul(0x0100_0193))),
+        // File vero: impronta di tutto il contenuto, a parole di 8 byte (una modifica in
+        // mezzo al file deve cambiare la miniatura). Serve solo a salvare/rileggere la cache.
+        Kind::Blob(b) => {
+            let w = b.chunks(8).fold(b.len() as u64, |h, c| (h ^ c.iter().fold(0u64, |a, &x| a << 8 | x as u64)).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(23));
+            (4, 0, (w ^ w >> 32) as u32)
+        }
         _ => return None,
     };
     Some(k | scene << 4 | seed.wrapping_mul(0x9E37_79B1) << 12)
