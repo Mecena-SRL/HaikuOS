@@ -130,7 +130,7 @@ fn main() {
         let _ = first;
         shot(&mut d, &dir, "desk_foto_visore");
     }
-    for (n, k, file) in [("diapason", AppKind::Diapason, "Prima.diapason"), ("moviola", AppKind::Moviola, "Vacanze.moviola"), ("biblioteca", AppKind::Biblioteca, "Il quaderno.md"), ("biblioteca_scaffale", AppKind::Biblioteca, ""), ("lumen", AppKind::Lumen, "Sfumatura.png")] {
+    for (n, k, file) in [("diapason", AppKind::Diapason, "Prima.diapason"), ("moviola", AppKind::Moviola, "Vacanze.moviola"), ("lumen", AppKind::Lumen, "Sfumatura.png")] {
         if want(n) {
             let mut d = new(10);
             let f = d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == file);
@@ -139,6 +139,7 @@ fn main() {
             shot(&mut d, &dir, &format!("desk_{n}"));
         }
     }
+    biblioteca(&new, &want, &dir);
     if want("music") {
         let mut d = new(21);
         let song = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[2];
@@ -277,5 +278,85 @@ fn main() {
         d.open(AppKind::Terminal, None);
         d.right(d.w / 2 + 200, d.h / 2 + 100);
         shot(&mut d, &dir, "desk_notte");
+    }
+}
+
+/// Biblioteca: una scena per vista (`biblioteca-<vista>`), con libri già iniziati.
+fn biblioteca(new: &dyn Fn(u32) -> Desk, want: &dyn Fn(&str) -> bool, dir: &str) {
+    const PIN: &str = "biblioteca:Le avventure di Pinocchio.epub";
+    const CAN: &str = "biblioteca:Cantico delle creature.pdf";
+    const MAN: &str = "biblioteca:manuali/haikuos.md";
+    let scenes: [(&str, u32, &[&str]); 17] = [
+        ("home", 10, &["home"]),
+        ("home-notte", 22, &["home"]),
+        ("libreria", 10, &["sezione:1"]),
+        ("elenco", 10, &["sezione:1", "elenco"]),
+        ("manuali", 10, &["sezione:6"]),
+        ("info", 10, &["sezione:1", "info:biblioteca:Le avventure di Pinocchio.epub", "info_t"]),
+        ("vuota", 10, &["raccolta:Viaggi", "sezione:8"]),
+        ("lettura", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:900", "evidenzia:un pezzo di legno da caminetto|0|Il legno parla!", "evidenzia:Figuratevi come rimase|3|", "segno"]),
+        ("indice", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:3000", "indice:0"]),
+        ("note", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:3000", "evidenzia:Questo legno è capitato a tempo|1|Inizia tutto qui", "evidenzia:Non mi picchiar tanto forte|0|", "segno", "indice:2"]),
+        ("aspetto", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:900", "tema:2", "aspetto"]),
+        ("cerca", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:900", "cerca:legno"]),
+        ("evidenzia", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:900", "seleziona:si rallegrò tutto"]),
+        ("nota", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:900", "evidenzia:si rallegrò tutto|2|", "nota:0"]),
+        ("notte", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:5200", "tema:6", "giustifica"]),
+        ("pdf", 10, &["leggi:biblioteca:Cantico delle creature.pdf"]),
+        ("manuale", 10, &["leggi:biblioteca:manuali/haikuos.md", "pos:1500", "tema:0"]),
+    ];
+    let prepare = |d: &mut Desk, id: u32| {
+        // libri già iniziati per «Continua a leggere»
+        let q = d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == "Il quaderno.md").map(|i| d.fs.path(i)).unwrap();
+        let a = d.app_of(id).unwrap();
+        for (p, pos) in [(CAN, 300), (MAN, 2500), (q.as_str(), 1800), (PIN, 4200)] {
+            a.goto(&format!("leggi:{p}"));
+            a.goto(&format!("pos:{pos}"));
+        }
+        a.goto("da_leggere:biblioteca:manuali/lumen.md");
+        a.goto("da_leggere:biblioteca:manuali/diapason.md");
+        a.goto("finito:biblioteca:manuali/mcp.md");
+        a.goto("raccolta:Estate");
+        a.goto("home");
+    };
+    for (name, hour, steps) in scenes {
+        let n = format!("biblioteca-{name}");
+        if !want(&n) && !want("biblioteca") {
+            continue;
+        }
+        let mut d = new(hour);
+        let id = d.open(AppKind::Biblioteca, None);
+        d.zoom(id);
+        prepare(&mut d, id);
+        for s in steps {
+            d.app_of(id).unwrap().goto(s);
+        }
+        d.pointer(d.w - 4, d.h - 4);
+        shot(&mut d, dir, &n);
+    }
+    // voltapagina a metà: scorrimento e arricciata
+    for (name, curl) in [("scorri", false), ("arriccia", true)] {
+        let n = format!("biblioteca-{name}");
+        if !want(&n) && !want("biblioteca") {
+            continue;
+        }
+        let mut d = new(10);
+        let id = d.open(AppKind::Biblioteca, None);
+        d.zoom(id);
+        let a = d.app_of(id).unwrap();
+        a.goto(&format!("leggi:{PIN}"));
+        a.goto("pos:2500");
+        if curl {
+            a.goto("arriccia");
+        }
+        d.settle();
+        let (w, h) = (d.dw as usize, d.dh as usize);
+        let mut buf = vec![0u32; w * h];
+        d.frame(&mut buf, w);
+        d.app_of(id).unwrap().goto("voltando:150");
+        let t = d.now;
+        d.tick(t);
+        d.frame(&mut buf, w);
+        png::write(&format!("{}/{}_{}x{}.png", dir, n, w, h), w, h, &buf);
     }
 }
