@@ -167,6 +167,14 @@ mk('webp_photo_fast.webp', lambda o: photo.save(o, lossless=True, quality=0, met
 mk('webp_few.webp', lambda o: fewi.save(o, lossless=True, exact=True))
 mk('webp_two.webp', lambda o: gray.point(lambda v: 255 if v > 120 else 0).convert('RGB').save(o, lossless=True))
 mk('webp_gray.webp', lambda o: gray.convert('RGB').save(o, lossless=True, method=4))
+def webp_anim(o):
+    fr = []
+    for k in range(3):
+        f = rgba.copy()
+        f.paste((255, 255, 255, 255), (k * 8, 4, k * 8 + 8, 12))
+        fr.append(f)
+    fr[0].save(o, save_all=True, append_images=fr[1:], duration=[70, 80, 90], loop=0, lossless=True, exact=True)
+mk('webp_anim.webp', webp_anim)
 mk('webp_ff.webp', lambda o: run('ffmpeg', '-y', '-i', f'{T}/rgba.png', '-c:v', 'libwebp', '-lossless', '1', o))
 
 # ICO

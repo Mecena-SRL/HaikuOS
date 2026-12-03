@@ -88,11 +88,12 @@ pub fn decode(b: &[u8]) -> Result<Image> {
     }
 }
 
-/// Decodifica tutti i fotogrammi (GIF e PNG animati); per gli altri formati uno solo.
+/// Decodifica tutti i fotogrammi (GIF, APNG e WebP animati); per gli altri formati uno solo.
 pub fn decode_frames(b: &[u8]) -> Result<Vec<Frame>> {
     match sniff(b) {
         Some(Format::Gif) => gif::decode_frames(b),
         Some(Format::Png) => png::decode_frames(b),
+        Some(Format::WebP) => webp::decode_frames(b),
         _ => Ok(vec![Frame { img: decode(b)?, delay_ms: 0 }]),
     }
 }
