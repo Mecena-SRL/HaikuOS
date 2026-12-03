@@ -1,7 +1,15 @@
 //! Codec audio: riconoscimento, decodifica in `Pcm` i16 e codifica.
 //! WAV, AIFF/AIFC e FLAC in lettura e scrittura; MP3 e Ogg solo riconosciuti.
+//! Sopra i codec il motore per DAW e lettore: `math` (funzioni f32 senza libm),
+//! `resample`, `dsp` (filtri ed effetti), `mix` (mixer in tempo reale) e
+//! `synth` (strumenti virtuali), tutti a blocchi e senza allocare mentre suonano.
 pub mod aiff;
+pub mod dsp;
 pub mod flac;
+pub mod math;
+pub mod mix;
+pub mod resample;
+pub mod synth;
 pub mod wav;
 
 use crate::{Error, Pcm, Result};
