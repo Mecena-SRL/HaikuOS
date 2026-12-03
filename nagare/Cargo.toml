@@ -1,0 +1,13 @@
+[package]
+name = "nagare"
+version = "0.1.0"
+edition = "2021"
+
+# Nagare (流れ): motore media di HaikuOS. Codec immagine/audio/video e contenitori
+# in Rust puro, lettura e scrittura. no_std + alloc; testabile sull'host.
+[dependencies]
+
+[workspace]
+
+[profile.release]
+opt-level = 3
