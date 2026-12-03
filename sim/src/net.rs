@@ -19,6 +19,7 @@ pub const NET_MANIFEST: Manifest = Manifest {
     required: true,
     bytes: 8 * 1024,
     queue_depth: 16,
+    deps: &[],
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,31 @@ pub enum NetError {
     NoSpace,
     /// Link giù.
     Down,
+    /// MAC sorgente multicast o broadcast: non valido su ethernet (IEEE 802.3).
+    BadSource,
+    /// Tabella dei gruppi multicast piena.
+    NoGroup,
+}
+
+/// Gruppi multicast iscrivibili insieme (es. IPv6 all-nodes, solicited-node, mDNS).
+pub const MAX_GROUPS: usize = 4;
+
+fn is_multicast(mac: &[u8; 6]) -> bool {
+    mac[0] & 1 != 0
+}
+
+/// Contatori del link: il monitor di rete e il monolite li leggono senza toccare le code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkCounters {
+    pub rx_ok: u32,
+    /// Frame non per noi (altro MAC o gruppo non iscritto).
+    pub rx_filtered: u32,
+    /// Frame malformati o con sorgente non valida.
+    pub rx_bad: u32,
+    /// Frame validi persi per coda piena.
+    pub rx_full: u32,
+    pub tx_ok: u32,
+    pub tx_full: u32,
 }
 
 pub use crate::csum::internet_checksum;
@@ -140,12 +166,48 @@ pub struct NetLink {
     up: bool,
     rx: Ring,
     tx: Ring,
+    groups: [Option<[u8; 6]>; MAX_GROUPS],
+    counters: LinkCounters,
 }
 
 impl NetLink {
     /// `depth` è il numero massimo di frame per coda; lo spazio in byte è `LINK_BYTES`.
     pub fn new(mac: [u8; 6], depth: usize) -> Self {
-        Self { mac, up: true, rx: Ring::new(depth), tx: Ring::new(depth) }
+        Self {
+            mac,
+            up: true,
+            rx: Ring::new(depth),
+            tx: Ring::new(depth),
+            groups: [None; MAX_GROUPS],
+            counters: LinkCounters::default(),
+        }
+    }
+
+    pub fn counters(&self) -> LinkCounters {
+        self.counters
+    }
+
+    /// Iscrive il link a un gruppo multicast. Iscriversi due volte non occupa due posti.
+    pub fn join(&mut self, group: [u8; 6]) -> Result<(), NetError> {
+        if !is_multicast(&group) || group == BROADCAST {
+            return Err(NetError::BadSource);
+        }
+        if self.groups.contains(&Some(group)) {
+            return Ok(());
+        }
+        let free = self.groups.iter_mut().find(|g| g.is_none()).ok_or(NetError::NoGroup)?;
+        *free = Some(group);
+        Ok(())
+    }
+
+    pub fn leave(&mut self, group: [u8; 6]) {
+        for g in self.groups.iter_mut().filter(|g| **g == Some(group)) {
+            *g = None;
+        }
+    }
+
+    fn accepts(&self, dst: &[u8; 6]) -> bool {
+        *dst == self.mac || *dst == BROADCAST || (is_multicast(dst) && self.groups.contains(&Some(*dst)))
     }
 
     pub fn set_link(&mut self, up: bool) {
@@ -157,22 +219,50 @@ impl NetLink {
         if !self.up {
             return Err(NetError::Down);
         }
+        if is_multicast(src) {
+            return Err(NetError::BadSource);
+        }
         let mut buf = [0u8; FRAME_MAX];
         let n = encode_frame(&mut buf, dst, src, ethertype, payload)?;
-        self.tx.push(&buf[..n])
+        let r = self.tx.push(&buf[..n]);
+        match r {
+            Ok(()) => self.counters.tx_ok += 1,
+            Err(_) => self.counters.tx_full += 1,
+        }
+        r
     }
 
-    /// Riceve un frame grezzo. Accetta solo il proprio MAC o il broadcast. Ritorna true se accettato.
+    /// Riceve un frame grezzo. Accetta il proprio MAC, il broadcast e i gruppi iscritti.
+    /// Ritorna true se accettato.
     pub fn receive(&mut self, raw: &[u8]) -> Result<bool, NetError> {
         if !self.up {
             return Err(NetError::Down);
         }
-        let f = FrameRef::parse(raw)?;
-        if f.dst != self.mac && f.dst != BROADCAST {
+        let f = match FrameRef::parse(raw) {
+            Ok(f) => f,
+            Err(e) => {
+                self.counters.rx_bad += 1;
+                return Err(e);
+            }
+        };
+        if is_multicast(&f.src) {
+            self.counters.rx_bad += 1;
+            return Err(NetError::BadSource);
+        }
+        if !self.accepts(&f.dst) {
+            self.counters.rx_filtered += 1;
             return Ok(false);
         }
-        self.rx.push(raw)?;
-        Ok(true)
+        match self.rx.push(raw) {
+            Ok(()) => {
+                self.counters.rx_ok += 1;
+                Ok(true)
+            }
+            Err(e) => {
+                self.counters.rx_full += 1;
+                Err(e)
+            }
+        }
     }
 
     /// Estrae il prossimo frame ricevuto in `out`; ritorna la sua lunghezza.
@@ -192,5 +282,65 @@ impl Microkernel for NetLink {
     }
     fn status(&self) -> Status {
         if self.up { Status::Ready } else { Status::Stopped }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ME: [u8; 6] = [2, 0, 0, 0, 0, 1];
+    const PEER: [u8; 6] = [2, 0, 0, 0, 0, 2];
+    const MDNS: [u8; 6] = [0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb];
+
+    fn frame(dst: [u8; 6], src: [u8; 6]) -> ([u8; FRAME_MAX], usize) {
+        let mut b = [0u8; FRAME_MAX];
+        let n = encode_frame(&mut b, &dst, &src, 0x0800, &[1, 2, 3]).unwrap();
+        (b, n)
+    }
+
+    #[test]
+    fn sorgente_multicast_rifiutata() {
+        let mut l = NetLink::new(ME, 4);
+        let (b, n) = frame(ME, MDNS);
+        assert_eq!(l.receive(&b[..n]), Err(NetError::BadSource));
+        assert_eq!(l.send(&PEER, &BROADCAST, 0x0800, &[]), Err(NetError::BadSource));
+        assert_eq!(l.counters().rx_bad, 1);
+    }
+
+    #[test]
+    fn multicast_solo_se_iscritti() {
+        let mut l = NetLink::new(ME, 4);
+        let (b, n) = frame(MDNS, PEER);
+        assert_eq!(l.receive(&b[..n]), Ok(false));
+        l.join(MDNS).unwrap();
+        l.join(MDNS).unwrap(); // idempotente
+        assert_eq!(l.receive(&b[..n]), Ok(true));
+        l.leave(MDNS);
+        assert_eq!(l.receive(&b[..n]), Ok(false));
+        let c = l.counters();
+        assert_eq!((c.rx_ok, c.rx_filtered), (1, 2));
+    }
+
+    #[test]
+    fn tabella_gruppi_limitata() {
+        let mut l = NetLink::new(ME, 4);
+        for i in 0..MAX_GROUPS as u8 {
+            l.join([0x33, 0x33, 0, 0, 0, i]).unwrap();
+        }
+        assert_eq!(l.join([0x33, 0x33, 0, 0, 0, 99]), Err(NetError::NoGroup));
+        assert_eq!(l.join(PEER), Err(NetError::BadSource)); // unicast non è un gruppo
+    }
+
+    #[test]
+    fn contatori_coda_piena() {
+        let mut l = NetLink::new(ME, 1);
+        let (b, n) = frame(ME, PEER);
+        l.receive(&b[..n]).unwrap();
+        assert_eq!(l.receive(&b[..n]), Err(NetError::Full));
+        l.send(&PEER, &ME, 0x0800, &[]).unwrap();
+        assert_eq!(l.send(&PEER, &ME, 0x0800, &[]), Err(NetError::Full));
+        let c = l.counters();
+        assert_eq!((c.rx_ok, c.rx_full, c.tx_ok, c.tx_full), (1, 1, 1, 1));
     }
 }

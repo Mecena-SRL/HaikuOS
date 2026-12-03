@@ -58,3 +58,18 @@ deps = ["ui"]
 ```sh
 cd devtools && cargo test
 ```
+
+## 7. Installazione da sorgente (v1)
+
+```sh
+hdev install <repo-git|cartella> <prefix> [haiku.toml]
+```
+
+- Sorgente: repo git (clone shallow) oppure cartella con `haiku.toml`.
+- Il manifest deve avere `bin` (file prodotto dalla build). `build` è opzionale.
+- `rev` (opzionale): sha esatto del commit. Se HEAD non corrisponde, lo recupera; se non coincide, si ferma.
+- La build riceve `HDEV_PREFIX` (prefisso di installazione): i pacchetti Python ci creano il venv dentro, così restano funzionanti.
+- Terzo argomento: manifest esterno, per repo di terzi senza `haiku.toml` (solo per repo clonati).
+- Il file finisce in `<prefix>/bin/<name>` con permessi 755, con copia temporanea e rinomina (atomica).
+- Se la build fallisce, non viene installato nulla.
+- Fuori scope ora: rete nativa (serve TCP/IP + TLS, passo 2), aggiornamenti da impostazioni, traduzione Rust di repo importati.

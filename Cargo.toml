@@ -1,6 +1,6 @@
 [workspace]
-members = ["sysapps", "setup", "kernel", "devtools"]
-exclude = ["sim", "gba"]
+members = ["appeditor", "mk", "caps", "kintsugi", "sysapps", "setup", "devtools", "engine", "editor", "games/rpg", "tls", "elfload", "web", "games/cards"]
+exclude = ["sim", "gba", "office"]
 resolver = "2"
 
 [profile.release]

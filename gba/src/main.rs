@@ -3,6 +3,7 @@
 #![no_std]
 #![no_main]
 
+mod font8;
 #[allow(dead_code)]
 #[path = "../../office/src/text.rs"]
 mod office_text;

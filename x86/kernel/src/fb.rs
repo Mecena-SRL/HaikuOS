@@ -23,9 +23,9 @@ pub const THEMES: [[u32; 4]; 3] = [
 ];
 
 /// Buffer di lavoro in RAM (32 bit per pixel): ogni quadro si disegna qui e poi si copia tutto insieme.
-const BACK: usize = 0x0400_0000;
+pub const BACK: usize = 0x0400_0000;
 /// Copia massima del buffer di lavoro: 3840×2160×4 byte (4K, circa 32 MB, da 0x0400_0000 a ~0x0610_0000).
-const BACK_MAX: usize = 3840 * 2160 * 4;
+pub const BACK_MAX: usize = 3840 * 2160 * 4;
 
 pub struct Fb {
     base: usize,
@@ -61,7 +61,7 @@ pub fn init() -> Option<Fb> {
             return None;
         }
         Some(Fb {
-            base: rd(8) as usize,
+            base: ((rd(0x24) as u64) << 32 | rd(8) as u64) as usize,
             back: BACK,
             w,
             h,
@@ -70,6 +70,25 @@ pub fn init() -> Option<Fb> {
             scale: scale_for(w),
             rgb,
         })
+    }
+}
+
+/// Zona fisica del framebuffer (base, byte), per mapparla in `paging::map_fb`.
+pub fn span() -> Option<(u64, u64)> {
+    init().filter(|f| f.base != 0).map(|f| (f.base as u64, (f.pitch * f.h as usize) as u64))
+}
+
+impl Fb {
+    /// Schermo senza VRAM (solo virtio-gpu): si disegna nel buffer di lavoro e il driver lo manda
+    /// all'host. 32 bit, canali standard.
+    pub fn gpu_only(w: i32, h: i32) -> Option<Fb> {
+        let ok = w > 0 && h > 0 && (w as usize) * (h as usize) * 4 <= BACK_MAX;
+        ok.then(|| Fb { base: 0, back: BACK, pitch: w as usize * 4, bpp: 32, w, h, scale: scale_for(w), rgb: [16, 8, 8, 8, 0, 8] })
+    }
+
+    /// C'è una VRAM VBE dove copiare (falso per lo schermo solo virtio-gpu).
+    pub fn has_vram(&self) -> bool {
+        self.base != 0
     }
 }
 
@@ -87,7 +106,34 @@ pub fn scale_for(w: i32) -> i32 {
 impl Fb {
     /// Canvas logico: w/scale × h/scale, pixel fisici moltiplicati per scale.
     pub fn canvas(&self, theme: usize) -> Scaled<'_> {
-        Scaled { fb: self, lw: self.w / self.scale, lh: self.h / self.scale, pal: &THEMES[theme] }
+        Scaled { fb: self, s: self.scale, lw: self.w / self.scale, lh: self.h / self.scale, pal: &THEMES[theme] }
+    }
+
+    /// Canvas a pixel fisici (scala 1): per i giochi che si impaginano da soli (carte napoletane).
+    pub fn canvas_px(&self, theme: usize) -> Scaled<'_> {
+        Scaled { fb: self, s: 1, lw: self.w, lh: self.h, pal: &THEMES[theme] }
+    }
+
+    /// Stesso schermo, ma il disegno va in una superficie fuori schermo di `w`×`h` pixel a
+    /// `addr` (32 bit, passo = larghezza): per il compositore (`comp.rs`). Non va mai copiata
+    /// sulla scheda con `flush`.
+    pub fn offscreen(&self, addr: usize, w: i32, h: i32) -> Fb {
+        Fb { base: 0, back: addr, pitch: w as usize * 4, bpp: 32, w, h, scale: self.scale, rgb: self.rgb }
+    }
+
+    /// Indirizzo del buffer di lavoro.
+    pub fn back_addr(&self) -> usize {
+        self.back
+    }
+
+    /// Buffer di lavoro a piena risoluzione (u32 per pixel, passo = larghezza).
+    pub fn back_px(&self) -> &mut [u32] {
+        // virtio-gpu può ancora leggere l'ultimo flush: si aspetta prima di ridisegnare.
+        if self.back == BACK {
+            crate::vgpu::sync();
+        }
+        // SAFETY: area di lavoro riservata al framebuffer, w*h pixel da 32 bit.
+        unsafe { core::slice::from_raw_parts_mut(self.back as *mut u32, self.w as usize * self.h as usize) }
     }
 
     pub fn bpp(&self) -> usize {
@@ -106,6 +152,22 @@ impl Fb {
         unsafe { core::ptr::write_volatile(p as *mut u32, c) }
     }
 
+    /// Mescola il colore `c` sul pixel esistente con copertura `a` (antialiasing dei vettoriali).
+    fn mix(&self, x: i32, y: i32, a: u8, c: u32) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        let p = (self.back + (y as usize * self.w as usize + x as usize) * 4) as *mut u32;
+        let old = unsafe { core::ptr::read_volatile(p) };
+        let a = a as u32;
+        let ch = |sh: u32| {
+            let (o, n) = ((old >> sh) & 0xFF, (c >> sh) & 0xFF);
+            (o * (255 - a) + n * a) / 255
+        };
+        let out = (ch(16) << 16) | (ch(8) << 8) | ch(0);
+        unsafe { core::ptr::write_volatile(p, out) }
+    }
+
     /// Riempie un rettangolo fisico (ritagliato) nel buffer di lavoro, riga per riga.
     fn span(&self, x: i32, y: i32, w: i32, h: i32, c: u32) {
         let x0 = x.max(0);
@@ -115,23 +177,113 @@ impl Fb {
         }
         for py in y.max(0)..(y + h).min(self.h) {
             let p = (self.back + (py as usize * self.w as usize + x0 as usize) * 4) as *mut u32;
-            // Buffer di lavoro in RAM (non MMIO): scrittura normale, LLVM la vettorizza.
-            unsafe { core::slice::from_raw_parts_mut(p, (x1 - x0) as usize).fill(c) }
+            // Buffer di lavoro in RAM (non MMIO): variante scelta dal profilo macchina.
+            crate::profile::fill(unsafe { core::slice::from_raw_parts_mut(p, (x1 - x0) as usize) }, c)
         }
     }
 
-    /// Copia il buffer di lavoro sulla scheda video in un solo passo (niente sfarfallio).
-    pub fn flush(&self) {
-        let (w, h) = (self.w as usize, self.h as usize);
+    /// Mostra solo il rettangolo (x, y, w, h) del buffer di lavoro: virtio-gpu se attivo, poi il
+    /// motore di copia NVIDIA, altrimenti copia la CPU nella VRAM VBE.
+    pub fn flush_rect(&self, x: i32, y: i32, w: i32, h: i32) {
+        if self.back == BACK && crate::vgpu::flush(x, y, w, h) || self.nv_rect(x, y, w, h) {
+            return;
+        }
+        self.vram_rect(x, y, w, h);
+    }
+
+    /// Rettangolo copiato dal motore di copia NVIDIA (`nvgpu`), se lo schermo GOP sta su quella
+    /// scheda: la CPU non tocca i pixel. Falso = copia la CPU.
+    fn nv_rect(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        let Some(off) = crate::nvgpu::screen() else { return false };
+        let (x0, x1) = (x.clamp(0, self.w) as usize, (x + w).clamp(0, self.w) as usize);
+        let (y0, y1) = (y.clamp(0, self.h) as usize, (y + h).clamp(0, self.h) as usize);
+        if x0 >= x1 || y0 >= y1 {
+            return true;
+        }
+        if self.back != BACK || !self.std32() {
+            return false;
+        }
+        let (fw, p, line) = (self.w as usize * 4, self.pitch, (x1 - x0) * 4);
+        let (src, dst) = ((BACK + y0 * fw + x0 * 4) as u64, off + (y0 * p + x0 * 4) as u64);
+        if line == fw && fw == p {
+            crate::nvgpu::copy(src, dst, (line * (y1 - y0)) as u32)
+        } else {
+            crate::nvgpu::copy_rect(src, fw as u32, dst, p as u32, line as u32, (y1 - y0) as u32)
+        }
+    }
+
+    /// Copia il rettangolo nella VRAM VBE.
+    pub fn vram_rect(&self, x: i32, y: i32, w: i32, h: i32) {
+        let x0 = x.clamp(0, self.w) as usize;
+        let x1 = (x + w).clamp(0, self.w) as usize;
+        let y0 = y.clamp(0, self.h) as usize;
+        let y1 = (y + h).clamp(0, self.h) as usize;
+        if x0 >= x1 || y0 >= y1 || self.base == 0 {
+            return;
+        }
+        let fw = self.w as usize;
         let nb = (self.bpp + 7) / 8;
-        // Percorso veloce: 32 bit con canali standard (B, G, R).
         let std32 = self.bpp == 32 && self.rgb == [16, 8, 8, 8, 0, 8];
+        unsafe {
+            for yy in y0..y1 {
+                let src = (self.back + (yy * fw + x0) * 4) as *const u32;
+                let dst = self.base + yy * self.pitch + x0 * nb;
+                if std32 {
+                    core::ptr::copy_nonoverlapping(src, dst as *mut u32, x1 - x0);
+                    continue;
+                }
+                for x in 0..x1 - x0 {
+                    let v = pack(&self.rgb, core::ptr::read_volatile(src.add(x)));
+                    let p = dst + x * nb;
+                    for i in 0..nb {
+                        core::ptr::write_volatile((p + i) as *mut u8, (v >> (8 * i)) as u8);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Formato a 32 bit con canali standard (B, G, R): si copia senza conversione.
+    pub fn std32(&self) -> bool {
+        self.bpp == 32 && self.rgb == [16, 8, 8, 8, 0, 8]
+    }
+
+    /// Copia il buffer di lavoro sulla scheda video in un solo passo (niente sfarfallio).
+    /// La variante di copia la sceglie il profilo macchina, che riceve il costo misurato.
+    pub fn flush(&self) {
+        if self.back == BACK && crate::vgpu::flush(0, 0, self.w, self.h) || self.nv_rect(0, 0, self.w, self.h) {
+            return;
+        }
+        match crate::profile::blit_pick() {
+            Some(v) => {
+                let t0 = crate::timer::cycles();
+                self.flush_with(v);
+                crate::profile::blit_report(v, crate::timer::cycles() - t0);
+            }
+            None => self.flush_with(0),
+        }
+    }
+
+    /// Copia con una variante precisa di `blit` (vedi profile.rs). Solo il formato 32 bit
+    /// standard usa le varianti; gli altri formati convertono pixel per pixel.
+    pub fn flush_with(&self, v: u8) {
+        self.flush_rows(v, self.h as usize);
+    }
+
+    /// Copia solo le prime `rows` righe (calibrazione su una striscia dello schermo).
+    pub fn flush_rows(&self, v: u8, rows: usize) {
+        let (w, h) = (self.w as usize, (self.h as usize).min(rows));
+        if self.base == 0 {
+            return;
+        }
+        let nb = (self.bpp + 7) / 8;
+        let std32 = self.std32();
         unsafe {
             for y in 0..h {
                 let src = (self.back + y * w * 4) as *const u32;
                 let dst = self.base + y * self.pitch;
                 if std32 {
-                    core::ptr::copy_nonoverlapping(src, dst as *mut u32, w);
+                    crate::profile::blit_row(v, dst as *mut u32, src, w);
                     continue;
                 }
                 for x in 0..w {
@@ -144,10 +296,25 @@ impl Fb {
             }
         }
     }
+
+    /// Verifica una copia: prima, ultima e riga centrale della scheda uguali al buffer di lavoro.
+    pub fn rows_match(&self, rows: usize) -> bool {
+        let (w, h) = (self.w as usize, (self.h as usize).min(rows));
+        if self.base == 0 {
+            return false;
+        }
+        [0, h / 2, h.saturating_sub(1)].iter().all(|&y| (0..w).all(|x| unsafe {
+            let a = core::ptr::read_volatile((self.back as *const u32).add(y * w + x));
+            let b = core::ptr::read_volatile(((self.base + y * self.pitch) as *const u32).add(x));
+            a == b
+        }))
+    }
 }
 
 pub struct Scaled<'a> {
     fb: &'a Fb,
+    /// Pixel fisici per pixel logico (di solito `fb.scale`; 1 per i giochi a piena risoluzione).
+    s: i32,
     lw: i32,
     lh: i32,
     pal: &'a [u32; 4],
@@ -173,9 +340,9 @@ fn inside_plate(px: i32, py: i32, k: i32, r: i32) -> bool {
 
 impl<'a> Scaled<'a> {
     fn block(&self, x: i32, y: i32, c: u32) {
-        for dy in 0..self.fb.scale {
-            for dx in 0..self.fb.scale {
-                self.fb.put(x * self.fb.scale + dx, y * self.fb.scale + dy, c);
+        for dy in 0..self.s {
+            for dx in 0..self.s {
+                self.fb.put(x * self.s + dx, y * self.s + dy, c);
             }
         }
     }
@@ -187,6 +354,56 @@ impl<'a> Canvas for Scaled<'a> {
         true
     }
 
+    /// Backend antialiasato: vfont e angoli usano `blend`.
+    fn smooth(&self) -> bool {
+        true
+    }
+
+    /// Pixel logico con copertura `a`, mescolato sul buffer (ogni pixel logico è `scale`×`scale`).
+    fn blend(&mut self, x: i32, y: i32, a: u8, t: Tok) {
+        let c = col(self.pal, t);
+        let s = self.s;
+        for dy in 0..s {
+            for dx in 0..s {
+                self.fb.mix(x * s + dx, y * s + dy, a, c);
+            }
+        }
+    }
+
+    /// Rettangolo con angoli di raggio `radius` (logici), bordi antialiasati a due livelli.
+    fn rect_rounded(&mut self, r: Rect, radius: i32, t: Tok) {
+        let rad = radius.clamp(0, r.w.min(r.h) / 2);
+        if rad == 0 {
+            return self.fill(r, t);
+        }
+        // Corpo pieno (le fasce tra gli angoli), poi i quattro angoli pixel per pixel.
+        self.fill(Rect::new(r.x, r.y + rad, r.w, r.h - 2 * rad), t);
+        self.fill(Rect::new(r.x + rad, r.y, r.w - 2 * rad, rad), t);
+        self.fill(Rect::new(r.x + rad, r.y + r.h - rad, r.w - 2 * rad, rad), t);
+        let (rr, r2, ri2) = (rad * rad, rad * rad, (rad - 1) * (rad - 1));
+        for j in 0..rad {
+            for i in 0..rad {
+                // Centro del cerchio d'angolo; distanza al quadrato del centro del pixel (×4).
+                let (cx, cy) = (rad * 2 - 1, rad * 2 - 1);
+                let (dx, dy) = (2 * i + 1 - cx, 2 * j + 1 - cy);
+                let d2 = (dx * dx + dy * dy) / 4;
+                let a = if d2 <= ri2 { 255 } else if d2 <= r2 { 128 } else { 0 };
+                let _ = rr;
+                if a == 0 {
+                    continue;
+                }
+                for (px, py) in [
+                    (r.x + i, r.y + j),
+                    (r.x + r.w - 1 - i, r.y + j),
+                    (r.x + i, r.y + r.h - 1 - j),
+                    (r.x + r.w - 1 - i, r.y + r.h - 1 - j),
+                ] {
+                    self.blend(px, py, a as u8, t);
+                }
+            }
+        }
+    }
+
     fn rich(&self) -> bool {
         true
     }
@@ -194,8 +411,8 @@ impl<'a> Canvas for Scaled<'a> {
     /// Icona vera: piatto colorato con angoli smussati, poi i segni dell'icona (32 px per cella 16 logica).
     /// Con cella 8×8 (titoli) la scala è 16 px. Coordinate dei segni: griglia 32, scalate su `k`.
     fn icon(&mut self, cell: Rect, label: &str, app: u8) {
-        let k = cell.w * self.fb.scale;
-        let (ox, oy) = (cell.x * self.fb.scale, cell.y * self.fb.scale);
+        let k = cell.w * self.s;
+        let (ox, oy) = (cell.x * self.s, cell.y * self.s);
         let r = k / 8;
         let plate = col(self.pal, Tok::A(app));
         for py in 0..k {
@@ -215,7 +432,7 @@ impl<'a> Canvas for Scaled<'a> {
     /// Riempimento a span: ogni riga logica è una sola scrittura contigua nel buffer (vettorizzata da LLVM).
     fn fill(&mut self, r: Rect, t: Tok) {
         let c = col(self.pal, t);
-        let s = self.fb.scale;
+        let s = self.s;
         let (x0, x1) = (r.x.max(0), (r.x + r.w).min(self.lw));
         if x0 >= x1 {
             return;
@@ -241,5 +458,21 @@ impl<'a> Canvas for Scaled<'a> {
                 }
             }
         }
+    }
+}
+
+/// VRAM della scheda in KB, letta dal registro Bochs/QEMU (`VBE_DISPI_INDEX_VIDEO_MEMORY_64K`).
+/// `None` se la scheda non è compatibile (hardware vero: da leggere dal BAR, **da verificare**).
+pub fn vram_kb() -> Option<u32> {
+    use crate::io::{inw, outw};
+    // SAFETY: porte VBE DISPI, solo lettura di registri di identità e memoria.
+    unsafe {
+        outw(0x1CE, 0);
+        if inw(0x1CF) & 0xFFF0 != 0xB0C0 {
+            return None;
+        }
+        outw(0x1CE, 0x0A);
+        let n = inw(0x1CF) as u32;
+        (n > 0).then_some(n * 64)
     }
 }

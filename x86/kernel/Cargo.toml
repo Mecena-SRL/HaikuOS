@@ -9,7 +9,61 @@ edition = "2021"
 haiku-gui = { path = "../../gui", features = ["wide-font"] }
 haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
+haiku-vram = { path = "../../vram" }
+haiku-mk = { path = "../../mk" }
+haiku-elfload = { path = "../../elfload" }
+haiku-caps = { path = "../../caps" }
+haiku-sched = { path = "../../sched" }
+haiku-virtio = { path = "../../virtio" }
+haiku-net = { path = "../../net" }
+haiku-router = { path = "../../router" }
+haiku-wg = { path = "../../wg" }
+# TLS 1.2/1.3 nel kernel: rustls con crittografia RustCrypto (tutto Rust, niente C né SSE),
+# radici Mozilla per verificare i certificati. getrandom prende casualità da rng.rs.
+rustls = { version = "0.23", default-features = false }
+rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }
+webpki-roots = "1"
+getrandom = { version = "0.2", default-features = false, features = ["custom"] }
+blake2 = { version = "0.10", default-features = false }
+haiku-updfetch = { path = "../../updfetch" }
+web = { path = "../../web" }
+haiku-fusion = { path = "../../fusion" }
+haiku-gpu = { path = "../../hgpu" }
+wilkanoid = { path = "../../games/wilkanoid" }
+chess = { path = "../../games/chess", default-features = false }
+napoletane = { path = "../../games/napoletane" }
+haiku-studio = { path = "../../studio", default-features = false }
+haiku-engine = { path = "../../engine" }
 haiku-ps2 = { path = "../../ps2" }
+haiku-desk = { path = "../../desk" }
+kintsugi = { path = "../../kintsugi" }
+sysapps = { path = "../../sysapps" }
+haiku-profile = { path = "../../profile" }
+haiku-blk = { path = "../../blk" }
+haiku-disks = { path = "../../apps/disks" }
+
+[features]
+# GTX 1060 (Pascal): motore di copia senza firmware e flush dello schermo (immagine di prova).
+nv-ce = []
+# IOMMU VT-d (q35 + intel-iommu in QEMU): dominio di base e prova di isolamento del DMA AHCI.
+iommu = []
+# Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
+prova-wx = []
+# Prova di rete in QEMU: scarica manifest e immagine da http://10.0.2.2:8080 al boot.
+net-test = []
+# Hotspot: condivide la prima scheda con indirizzo sulla prima senza (rete 192.168.77.0/24).
+hotspot = []
+# Prova in QEMU: dopo l'avvio fa solo da router per 120 s (in QEMU la scrivania rallenta il ciclo).
+# Prova in QEMU: tunnel WireGuard verso il peer di prova sull'host (10.0.2.2:51820) e ping.
+vpn-test = []
+# Prova in QEMU: riserva automatica fra due reti (lo script stacca la prima).
+uplink-test = []
+# Come net-test, ma l'indirizzo del server arriva dal DNS (server di prova sull'host).
+dns-test = ["net-test"]
+# Prova in QEMU: https verso openssl s_server sull'host, con una CA di prova in più.
+tls-test = ["dns-test"]
+# Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.
+prova-eccezione = []
 
 [profile.dev]
 panic = "abort"
@@ -20,3 +74,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 debug = false
+
+# Lo studio è grande: ottimizzato per dimensione (il kernel deve stare sotto i 3 MB).
+[profile.release.package.haiku-studio]
+opt-level = "z"

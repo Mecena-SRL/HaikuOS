@@ -24,6 +24,10 @@ pub fn busy_wait_ms(ms: u64) -> u64 {
 /// Timer fisico EL1 con interrupt (PPI 30): scatta ogni `ms` millisecondi finché non si riarma.
 pub const IRQ: u32 = 30;
 
+pub fn stop() {
+    unsafe { asm!("msr cntp_ctl_el0, {}", in(reg) 0u64) };
+}
+
 pub fn arm_tick(ms: u64) {
     unsafe {
         asm!("msr cntp_tval_el0, {}", in(reg) freq() / 1000 * ms);

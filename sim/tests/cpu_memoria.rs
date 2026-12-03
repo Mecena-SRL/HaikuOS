@@ -20,7 +20,7 @@ fn cpu_senza_mmu_rifiuta_isolamento_hardware() {
 #[test]
 fn memoria_quota_rispettata() {
     let mut m = MemoryKernel::new(4, 2, 16, 2);
-    m.set_quota(0, 1);
+    m.set_quota(0, 1).unwrap();
     assert!(m.alloc(0, Pool::Ram).is_ok());
     assert_eq!(m.alloc(0, Pool::Ram), Err(MemError::OverQuota));
     // il secondo proprietario non ha quota
@@ -30,7 +30,7 @@ fn memoria_quota_rispettata() {
 #[test]
 fn vram_e_pool_separato_dalla_ram() {
     let mut m = MemoryKernel::new(1, 1, 16, 1);
-    m.set_quota(0, 2);
+    m.set_quota(0, 2).unwrap();
     let r = m.alloc(0, Pool::Ram).unwrap();
     // la RAM è piena, la VRAM no
     assert_eq!(m.alloc(0, Pool::Ram), Err(MemError::NoSpace));
@@ -41,8 +41,8 @@ fn vram_e_pool_separato_dalla_ram() {
 #[test]
 fn revoca_azzera_prima_del_riuso() {
     let mut m = MemoryKernel::new(1, 0, 4, 2);
-    m.set_quota(0, 1);
-    m.set_quota(1, 1);
+    m.set_quota(0, 1).unwrap();
+    m.set_quota(1, 1).unwrap();
     let h = m.alloc(0, Pool::Ram).unwrap();
     m.write(h, 0, 0, &[1, 2, 3, 4]).unwrap();
     m.revoke(h, 0).unwrap();
@@ -54,7 +54,7 @@ fn revoca_azzera_prima_del_riuso() {
 #[test]
 fn altro_proprietario_non_legge_ne_revoca() {
     let mut m = MemoryKernel::new(2, 0, 4, 2);
-    m.set_quota(0, 1);
+    m.set_quota(0, 1).unwrap();
     let h = m.alloc(0, Pool::Ram).unwrap();
     assert_eq!(m.read(h, 1), Err(MemError::NotOwner));
     assert_eq!(m.revoke(h, 1), Err(MemError::NotOwner));
@@ -64,7 +64,7 @@ fn altro_proprietario_non_legge_ne_revoca() {
 #[test]
 fn scrittura_fuori_blocco_rifiutata() {
     let mut m = MemoryKernel::new(1, 0, 4, 1);
-    m.set_quota(0, 1);
+    m.set_quota(0, 1).unwrap();
     let h = m.alloc(0, Pool::Ram).unwrap();
     assert_eq!(m.write(h, 0, 2, &[1, 2, 3]), Err(MemError::BadHandle));
 }

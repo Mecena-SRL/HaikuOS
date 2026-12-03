@@ -1,5 +1,6 @@
 ; Stage 2: carica il kernel (LBA 33 = intestazione con dimensione, LBA 34.. = kernel)
-; direttamente a 0x10000, lo copia a 0x100000 in modo protetto, attiva long mode
+; a blocchi da 32 KB in 0x10000 e copia ogni blocco a 0x100000+ con INT 15h/87h
+; (nessun limite dei 640 KB: il kernel con il font TTF supera 1 MB), attiva long mode
 ; (paging identità sul primo GB) e salta al kernel.
 [bits 16]
 [org 0x7E00]
@@ -39,6 +40,7 @@ stage2:
     mov [krem], eax
     mov dword [klba], 34
     mov word [kseg], LOAD
+    mov dword [kdst], KDEST
 .kload:
     mov ecx, [krem]
     test ecx, ecx
@@ -52,10 +54,24 @@ stage2:
     mov dx, [kseg]
     mov cx, [kchk]
     call read_disk
+    ; copia il blocco da 0x10000 a [kdst] (sopra 1 MB) con il BIOS: INT 15h, AH=87h
+    mov eax, [kdst]
+    mov [mv_dst + 2], ax
+    shr eax, 16
+    mov [mv_dst + 4], al
+    mov [mv_dst + 7], ah
+    mov cx, [kchk]
+    shl cx, 8                   ; parole da 16 bit: 256 per settore
+    xor ax, ax
+    mov es, ax
+    mov si, mv_gdt
+    mov ah, 0x87
+    int 0x15
+    jc disk_fail
     mov eax, [kchk]
     add [klba], eax
-    shl eax, 5                  ; 32 paragrafi (512 byte) per settore
-    add [kseg], ax
+    shl eax, 9
+    add [kdst], eax
     mov ecx, [kchk]
     sub [krem], ecx
     jmp .kload
@@ -78,7 +94,7 @@ stage2:
     mov cx, 0x0112
     call vbe_try
 .vbe_done:
-    ; ---- mappa memoria BIOS (E820): conteggio a 0x0A00, voci da 0x0A10 (24 byte), max 16
+    ; ---- mappa memoria BIOS (E820): conteggio a 0x0A00, voci da 0x0A10 (24 byte), max 63
     xor ax, ax
     mov es, ax
     mov dword [0x0A00], 0
@@ -96,7 +112,7 @@ stage2:
     add di, 24
     test ebx, ebx
     jz .e820_done
-    cmp dword [0x0A00], 16
+    cmp dword [0x0A00], 63
     jb .e820
 .e820_done:
     xor ax, ax
@@ -158,6 +174,7 @@ dispi_try:
     mov ax, 0x41                ; ENABLE | LFB
     out dx, ax
     mov dword [0x0600], 0x56424531
+    mov dword [0x0624], 0
     mov dword [0x060C], 1280
     mov dword [0x0610], 800
     mov dword [0x0614], 5120
@@ -277,6 +294,7 @@ vbe_try:
     mov [0x0621], al
     mov byte [0x0622], 1
     mov dword [0x0600], 0x56424531
+    mov dword [0x0624], 0
 .fail:
     ret
 
@@ -321,11 +339,7 @@ pm32:
     mov gs, ax
     mov esp, 0x90000
 
-    ; copia del kernel da 0x10000 a 0x100000
-    mov esi, 0x10000
-    mov edi, KDEST
-    mov ecx, [ksize]
-    rep movsb
+    ; il kernel è già a KDEST (copiato a blocchi in modo reale)
 
     ; tabelle di pagina a 0x1000 (PML4), 0x2000 (PDPT), 0x3000 (PD)
     mov edi, 0x1000
@@ -384,6 +398,14 @@ krem:     dd 0
 klba:     dd 0
 kseg:     dw 0
 kchk:     dd 0
+kdst:     dd 0
+; GDT per INT 15h/87h: 2 descrittori nulli, sorgente (0x10000), destinazione, 2 per il BIOS.
+mv_gdt:   times 16 db 0
+mv_src:   dw 0xFFFF, 0x0000
+          db 0x01, 0x93, 0x00, 0x00
+mv_dst:   dw 0xFFFF, 0x0000
+          db 0x00, 0x93, 0x00, 0x00
+          times 16 db 0
 msg_disk: db "Errore disco (stage2)", 0
 
 rd_dap:

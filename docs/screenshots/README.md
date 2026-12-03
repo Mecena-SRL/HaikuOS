@@ -33,3 +33,15 @@ Non ancora presenti nel codice: browser, mail, mappe, musica, foto, compressione
 ## Interfaccia (ui-*.png)
 
 `ui-00_home` … `ui-10_util`: desktop e una finestra per ogni icona (File, Term, Calc, Note, Orologio, Impostazioni, Scacchi, Lettore, Promemoria, Utility), ingranditi 3x. Render dal framebuffer del desktop (test host `paint`), non da libmgba: libmgba non è disponibile nel container. File e Note si aprono a tutto schermo, quindi mostrano il desktop. **Da verificare** con il render libmgba.
+
+# Browser (motore `web`)
+
+`browser-*.png` sono render software del crate `apps/browser` (nessuna rete: il sito dimostrativo
+è servito da un connettore finto). Viewport minimo di progetto 480×272, poi 1280×800 e 1920×1080;
+`-http` mostra l'avviso «Non sicuro», `-scroll` la pagina scorsa.
+
+```sh
+cd apps/browser
+cargo run --example preview -- /tmp/prev     # scrive i PPM
+python3 -c "from PIL import Image; import glob; [Image.open(f).save(f[:-4]+'.png') for f in glob.glob('/tmp/prev/*.ppm')]"
+```

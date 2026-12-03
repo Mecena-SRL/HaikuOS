@@ -28,6 +28,10 @@ pub mod exfat;
 #[cfg(feature = "std")]
 pub mod fonts;
 #[cfg(feature = "std")]
+pub mod fusion;
+#[cfg(feature = "std")]
+pub mod offload;
+#[cfg(feature = "std")]
 pub mod opentype;
 #[cfg(feature = "std")]
 pub mod raster;
@@ -36,6 +40,8 @@ pub mod fence;
 pub mod geom;
 #[cfg(feature = "std")]
 pub mod gpu;
+#[cfg(feature = "std")]
+pub mod fusion_gpu;
 pub mod gpu_ring;
 #[cfg(feature = "std")]
 pub mod virtio_blk;
@@ -52,6 +58,18 @@ pub mod keys;
 #[cfg(feature = "std")]
 pub mod lzss;
 pub mod net;
+pub mod call_audio;
+pub mod display;
+pub mod multitouch;
+pub mod phone_power;
+pub mod baseband;
+pub mod sim7600;
+#[cfg(feature = "std")]
+pub mod dati;
+pub mod radio;
+pub mod touch;
+pub mod virtio_input;
+pub mod simcard;
 #[cfg(feature = "std")]
 pub mod memory;
 #[cfg(feature = "std")]
@@ -61,7 +79,8 @@ pub mod power;
 pub mod reminders;
 #[cfg(feature = "std")]
 pub mod process;
-pub mod resource;
+/// Contratto comune: vive nel crate `haiku-mk`, così lo usano anche i kernel reali.
+pub use haiku_mk as resource;
 #[cfg(feature = "std")]
 pub mod slot;
 #[cfg(feature = "std")]
@@ -71,6 +90,13 @@ pub mod storage;
 #[cfg(feature = "std")]
 pub mod swap;
 pub mod tcp;
+pub mod deferred;
+pub mod hid;
+pub mod i2c;
+pub mod bsc;
+pub mod gnss;
+pub mod imu;
+pub mod radio_fm;
 pub use agent::{Agent, GreedyAgent, Proposal, QuotaRequest};
 
 // Limiti di partenza: docs/architecture.md, sezione 6. Tutti da verificare.

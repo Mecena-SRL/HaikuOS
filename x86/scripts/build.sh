@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 mkdir -p build
 
-(cd kernel && cargo build --release)
+(cd kernel && cargo build --release ${KERNEL_FEATURES:+--features "$KERNEL_FEATURES"})
 nasm -f bin boot/stage1.asm -o build/stage1.bin
 nasm -f bin boot/stage2.asm -o build/stage2.bin
 objcopy -O binary kernel/target/x86_64-unknown-none/release/haiku-kernel build/kernel.bin

@@ -40,3 +40,47 @@ fn dst(y: u32, mo: u32, d: u32, h: u32) -> bool {
         _ => false,
     }
 }
+
+/// Data e ora locali: (anno, mese 1..12, giorno, ore, minuti, secondi).
+pub fn datetime() -> (u32, u32, u32, u32, u32, u32) {
+    let bin = read(0x0B) & 0x04 != 0;
+    let dec = |v: u8| if bin { v } else { (v >> 4) * 10 + (v & 0x0F) };
+    let (s, mi, h) = (dec(read(0x00)) as u32, dec(read(0x02)) as u32, dec(read(0x04)) as u32);
+    let (mut d, mut mo, mut y) = (dec(read(0x07)) as u32, dec(read(0x08)) as u32, 2000 + dec(read(0x09)) as u32);
+    let off = if dst(y, mo, d, h) { 2 } else { 1 };
+    let mut h = h + off;
+    if h >= 24 {
+        h -= 24;
+        d += 1;
+        let dim = match mo {
+            2 => if y % 4 == 0 { 29 } else { 28 },
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        if d > dim {
+            d = 1;
+            mo += 1;
+            if mo > 12 {
+                mo = 1;
+                y += 1;
+            }
+        }
+    }
+    (y, mo.clamp(1, 12), d.max(1), h, mi, s)
+}
+
+/// Secondi Unix (UTC) dall'RTC. Serve al timestamp dell'handshake WireGuard.
+pub fn unix() -> u64 {
+    let bin = read(0x0B) & 0x04 != 0;
+    let dec = |v: u8| if bin { v } else { (v >> 4) * 10 + (v & 0x0F) };
+    let (s, mi, h) = (dec(read(0x00)) as u64, dec(read(0x02)) as u64, dec(read(0x04)) as u64);
+    let (d, mo, y) = (dec(read(0x07)) as u64, dec(read(0x08)).clamp(1, 12) as u64, 2000 + dec(read(0x09)) as u64);
+    // Giorni dal 1970-01-01 (algoritmo di Howard Hinnant).
+    let (y, mo) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * mo + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * 86_400 + h * 3600 + mi * 60 + s
+}

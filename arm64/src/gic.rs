@@ -16,6 +16,17 @@ pub fn enable_irq(id: u32) {
     }
 }
 
+/// Interfaccia CPU di un core secondario e un suo interrupt privato (PPI, registri del distributore
+/// replicati per core): serve al timer che ferma le app in EL0 su quel core.
+pub fn cpu_init(ppi: u32) {
+    unsafe {
+        wr((GICD + 0x100) as *mut u32, 1 << ppi); // ISENABLER0 di questo core
+        wr((GICD + 0x400 + ppi as usize) as *mut u8, 0x80);
+        wr((GICC) as *mut u32, 1);
+        wr((GICC + 0x04) as *mut u32, 0xFF);
+    }
+}
+
 /// Legge l'id dell'interrupt attivo (IAR). Va chiuso con `eoi`.
 pub fn ack() -> u32 {
     unsafe { rd((GICC + 0x0C) as *const u32) }

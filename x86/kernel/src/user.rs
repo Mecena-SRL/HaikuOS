@@ -1,0 +1,730 @@
+//! App in ring 3 dietro la sandbox (docs/app-sandbox.md). Isolamento fatto dalla CPU:
+//! - ogni app ha il suo CR3 (`paging::app_space`): vede solo le sue pagine (codice in sola lettura,
+//!   dati e stack non eseguibili); il kernel e le altre app non sono raggiungibili;
+//! - parla con il monolite solo con `int 0x80`: rax = numero (`SYS_MSG`, `SYS_THREAD_END`),
+//!   rdi = messaggio da 12 byte, rsi = risposta. Il kernel controlla i puntatori e copia;
+//! - più thread per app, uno stack utente e uno stack del kernel a testa; quanti, lo decide la
+//!   quota concessa dal monolite (`cpu_threads`);
+//! - un guasto o un'uscita chiudono l'app intera: gli altri thread si fermano alla prossima trappola
+//!   o tick, e pagine, tabelle e quote tornano al sistema solo a zero thread vivi (`userland::Life`);
+//! - prelazione: il timer ferma il thread a fine turno e il contesto si salva per (app, thread),
+//!   x87/SSE/AVX compresi (`xsave`); ogni ingresso in ring 3 parte coi registri a zero e all'uscita
+//!   il kernel torna allo stato FPU pulito.
+
+use core::arch::{asm, global_asm};
+use core::ptr::{addr_of, addr_of_mut};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use haiku_mk::ledger::Res;
+use haiku_mk::sandbox::AppManifest;
+use haiku_mk::userland::{self, Life, Monolith, Page, Space, EXITED, KILLED, MAX_APPS, MAX_THREADS, PAGES, SYS_MSG, SYS_THREAD_END, TEST_APP};
+
+use crate::idt;
+use crate::paging::{self, USER_BASE};
+
+static mut APAGES: [[Page; PAGES]; MAX_APPS] = [const { [const { Page::ZERO }; PAGES] }; MAX_APPS];
+static mut CR3S: [u64; MAX_APPS] = [0; MAX_APPS];
+const KSTACK: usize = 16 * 1024;
+/// Stack del kernel di un thread di app, allineato alla sua dimensione: dalla RSP si trova la cima.
+/// In cima: `[top-8]` RSP salvato da `user_enter`, `[top-16]` app, `[top-24]` thread. Sotto, le
+/// trappole dal ring 3.
+#[repr(C, align(16384))]
+struct KStack([u8; KSTACK]);
+static mut KSTACKS: [[KStack; MAX_THREADS]; MAX_APPS] = [const { [const { KStack([0; KSTACK]) }; MAX_THREADS] }; MAX_APPS];
+static LOCK: AtomicBool = AtomicBool::new(false);
+static mut MONO: Option<Monolith> = None;
+
+/// Monolite sotto lucchetto: i thread delle app possono chiamarlo da più core.
+fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
+    while LOCK.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        core::hint::spin_loop();
+    }
+    // SAFETY: accesso esclusivo grazie a LOCK; inizializzato in `selftest`.
+    let r = f(unsafe { (*addr_of_mut!(MONO)).as_mut().expect("monolite") });
+    LOCK.store(false, Ordering::Release);
+    r
+}
+
+/// Memoria dell'app vista dal kernel. Va usata sotto LOCK o con l'app ferma.
+fn space(app: u8) -> Space<'static> {
+    // SAFETY: vedi sopra; `app < MAX_APPS` garantito dai chiamanti.
+    Space { base: USER_BASE, pages: unsafe { &mut (*addr_of_mut!(APAGES))[app as usize] } }
+}
+
+global_asm!(
+    // user_enter(rip, rsp, arg, ktop, rflags) -> esito. Salva i registri del kernel in fondo allo
+    // stack del chiamante, l'RSP in [ktop-8], e salta in ring 3 con rdi = arg.
+    ".global user_enter",
+    "user_enter:",
+    "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+    // RFLAGS del kernel (IF): l'uscita passa da un interrupt, che spegne IF.
+    "pushfq", "sub rsp, 8",
+    "mov [rcx - 8], rsp",
+    "push {uds}", "push rsi", "push r8", "push {ucs}", "push rdi",
+    "mov rdi, rdx",
+    "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx", "xor esi, esi", "xor ebp, ebp",
+    "xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d", "xor r12d, r12d", "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d",
+    "iretq",
+    // user_resume(ctx, ktop) -> esito. Come user_enter, ma riprende un thread interrotto: copia i
+    // 20 registri salvati (`UFrame`) sotto [ktop-32] e torna in ring 3 con `iretq`.
+    ".global user_resume",
+    "user_resume:",
+    "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+    "pushfq", "sub rsp, 8",
+    "mov [rsi - 8], rsp",
+    "lea rsp, [rsi - 32 - 160]",
+    "mov rax, rdi", "mov rdi, rsp", "mov rsi, rax", "mov ecx, 20", "cld", "rep movsq",
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
+    "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
+    "iretq",
+    // Dal timer APIC con un'app interrotta (rax già sulla pila): salva i registri come `UFrame`,
+    // Rust decide se riprendere (ritorna) o fermare il thread per il suo turno (`user_leave`).
+    ".global user_preempt",
+    "user_preempt:",
+    "pop rax",
+    "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
+    "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+    "mov rdi, rsp",
+    "cld",
+    "call user_timer",
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
+    "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
+    "iretq",
+    // user_leave(esito): dallo stack del kernel del thread risale a [cima-8] e torna da `user_enter`.
+    ".global user_leave",
+    "user_leave:",
+    "mov rax, rdi",
+    "mov rcx, rsp", "or rcx, {mask}", "mov rsp, [rcx - 7]",
+    "mov cx, {kds}", "mov ss, cx",
+    "add rsp, 8", "popfq",
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
+    "ret",
+    // int 0x80: rax = numero, rdi = messaggio, rsi = risposta. Esito in rax. 40 + 64 + 8 = 112.
+    ".global user_int80",
+    "user_int80:",
+    "push rcx", "push rdx", "push rsi", "push rdi", "push r8", "push r9", "push r10", "push r11",
+    "sub rsp, 8",
+    "cld",
+    "mov rdx, rax",
+    "call user_call",
+    "add rsp, 8",
+    "pop r11", "pop r10", "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx",
+    "iretq",
+    uds = const idt::USER_DS as u64,
+    ucs = const idt::USER_CS as u64,
+    kds = const idt::KERNEL_DS as u64,
+    mask = const KSTACK - 1,
+);
+
+// App di prova, codice indipendente dalla posizione. Dati a USER_BASE + 0x1000 = 0x80_0000_1000.
+global_asm!(
+    ".section .rodata",
+    // Chiede 4 thread, 40% GPU, 1 MB RAM; poi esce.
+    ".global app_good", ".global app_good_end",
+    "app_good:",
+    "lea rdi, [rip + 1f]", "movabs rsi, 0x8000001000", "xor eax, eax", "int 0x80",
+    "lea rdi, [rip + 2f]", "movabs rsi, 0x8000001010", "xor eax, eax", "int 0x80",
+    "ud2",
+    "1: .byte 1, 4, 0, 40, 0x00, 0x04, 0, 0, 0, 0, 0, 0",
+    "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
+    "app_good_end:",
+    // Prova a leggere il kernel: deve dare #PF.
+    ".global app_peek", ".global app_peek_end",
+    "app_peek:",
+    "mov rax, qword ptr [0x100000]", "ud2",
+    "app_peek_end:",
+    // Istruzione privilegiata: deve dare #GP.
+    ".global app_cli", ".global app_cli_end",
+    "app_cli:",
+    "cli", "ud2",
+    "app_cli_end:",
+    // Passa al kernel un puntatore nel kernel: rifiutato senza leggerlo. Salva l'esito, esce.
+    ".global app_badptr", ".global app_badptr_end",
+    "app_badptr:",
+    "mov edi, 0x100000", "movabs rsi, 0x8000001000", "xor eax, eax", "int 0x80",
+    "movabs rcx, 0x8000001020", "mov [rcx], rax",
+    "lea rdi, [rip + 2f]", "movabs rsi, 0x8000001010", "xor eax, eax", "int 0x80",
+    "ud2",
+    "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
+    "app_badptr_end:",
+    // App a più thread. Principale (offset 0): chiede 4 thread e 1 MB, poi finisce il suo thread.
+    // Lavoratore (offset 0x200, rdi = indice t): somma splitmix64 su 65536 numeri da t*65536,
+    // scrive il risultato a dati + 0x100 + 8t, finisce il thread.
+    ".balign 512",
+    ".global app_par", ".global app_par_end",
+    "app_par:",
+    "lea rdi, [rip + 1f]", "movabs rsi, 0x8000001000", "xor eax, eax", "int 0x80",
+    "mov eax, 1", "int 0x80",
+    "ud2",
+    "1: .byte 1, 4, 0, 0, 0x00, 0x04, 0, 0, 0, 0, 0, 0",
+    ".balign 512",
+    "mov r8, rdi",
+    "mov rcx, rdi", "shl rcx, 16",
+    "lea rdx, [rcx + 0x10000]",
+    "xor r9d, r9d",
+    "movabs r10, 0x9E3779B97F4A7C15",
+    "movabs r11, 0xBF58476D1CE4E5B9",
+    "movabs rbx, 0x94D049BB133111EB",
+    "2:",
+    "mov rax, rcx", "add rax, r10",
+    "mov rsi, rax", "shr rsi, 30", "xor rax, rsi", "imul rax, r11",
+    "mov rsi, rax", "shr rsi, 27", "xor rax, rsi", "imul rax, rbx",
+    "mov rsi, rax", "shr rsi, 31", "xor rax, rsi",
+    "add r9, rax",
+    "inc rcx", "cmp rcx, rdx", "jb 2b",
+    "movabs rax, 0x8000001100", "mov [rax + r8 * 8], r9",
+    "mov eax, 1", "int 0x80",
+    "ud2",
+    "app_par_end:",
+    // App che non finisce mai: conta all'infinito nei dati. Senza prelazione bloccherebbe il core.
+    ".global app_spin", ".global app_spin_end",
+    "app_spin:",
+    "movabs rbx, 0x8000001000",
+    "3: inc qword ptr [rbx]", "jmp 3b",
+    "app_spin_end:",
+    // Thread 0 conta senza fine (dati + 0); gli altri thread fanno poco lavoro e finiscono.
+    // Serve al monolite per vedere l'uso calare e restringere la quota da solo.
+    ".global app_mixed", ".global app_mixed_end",
+    "app_mixed:",
+    "test rdi, rdi", "jz 4f",
+    "mov ecx, 200000",
+    "2: dec ecx", "jnz 2b",
+    "mov eax, 1", "int 0x80",
+    "ud2",
+    "4: movabs rbx, 0x8000001000",
+    "3: inc qword ptr [rbx]", "jmp 3b",
+    "app_mixed_end:",
+    // Controlla di partire pulita: OR di tutti i registri generali e di xmm0..xmm15 in dati + 0
+    // (deve essere 0), poi 1 in dati + 8; finisce il thread. Solo con SSE acceso.
+    ".global app_vec", ".global app_vec_end",
+    "app_vec:",
+    "or rdi, rax", "or rdi, rbx", "or rdi, rcx", "or rdi, rdx", "or rdi, rsi", "or rdi, rbp",
+    "or rdi, r8", "or rdi, r9", "or rdi, r10", "or rdi, r11", "or rdi, r12", "or rdi, r13", "or rdi, r14", "or rdi, r15",
+    "por xmm0, xmm1", "por xmm0, xmm2", "por xmm0, xmm3", "por xmm0, xmm4", "por xmm0, xmm5", "por xmm0, xmm6",
+    "por xmm0, xmm7", "por xmm0, xmm8", "por xmm0, xmm9", "por xmm0, xmm10", "por xmm0, xmm11", "por xmm0, xmm12",
+    "por xmm0, xmm13", "por xmm0, xmm14", "por xmm0, xmm15",
+    "movq rax, xmm0", "or rdi, rax", "punpckhqdq xmm0, xmm0", "movq rax, xmm0", "or rdi, rax",
+    "movabs rbx, 0x8000001000", "mov [rbx], rdi", "mov qword ptr [rbx + 8], 1",
+    "mov eax, 1", "int 0x80",
+    "app_vec_end:",
+    ".text",
+);
+
+/// Offset dell'ingresso dei lavoratori in `app_par`.
+const WORKER: u64 = 0x200;
+
+extern "C" {
+    fn user_enter(rip: u64, rsp: u64, arg: u64, ktop: u64, rflags: u64) -> u64;
+    fn user_resume(ctx: *const UFrame, ktop: u64) -> u64;
+    fn user_leave(code: u64) -> !;
+    fn user_int80();
+    static app_good: u8;
+    static app_good_end: u8;
+    static app_peek: u8;
+    static app_peek_end: u8;
+    static app_cli: u8;
+    static app_cli_end: u8;
+    static app_badptr: u8;
+    static app_badptr_end: u8;
+    static app_par: u8;
+    static app_par_end: u8;
+    static app_spin: u8;
+    static app_spin_end: u8;
+    static app_mixed: u8;
+    static app_mixed_end: u8;
+    static app_vec: u8;
+    static app_vec_end: u8;
+}
+
+/// Registri di un thread interrotto dal timer, nell'ordine di `user_preempt`: 15 generali, poi
+/// rip, cs, rflags, rsp, ss.
+type Regs = [u64; 20];
+
+/// Thread interrotto: registri (letti da `user_resume`) e stato FPU.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UFrame {
+    regs: Regs,
+    fpu: Fpu,
+}
+
+/// Stato x87/SSE/AVX in formato `xsave` (512 legacy + 64 intestazione + 256 alte di YMM).
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+struct Fpu([u8; 832]);
+
+/// Stato FPU pulito: tutto a zero, controllo x87 0x37F, MXCSR 0x1F80 (valori di reset).
+static CLEAN: Fpu = {
+    let mut b = [0u8; 832];
+    (b[0], b[1], b[24], b[25]) = (0x7F, 0x03, 0x80, 0x1F);
+    Fpu(b)
+};
+
+/// `xsave` acceso (CR4.OSXSAVE, da `profile::enable_simd`); altrimenti `fxsave`.
+fn xsave_on() -> bool {
+    let cr4: u64;
+    // SAFETY: lettura di CR4 a ring 0.
+    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    cr4 & 1 << 18 != 0
+}
+
+/// Salva lo stato FPU del thread in corso.
+fn fpu_save(f: &mut Fpu) {
+    // SAFETY: area allineata a 64 e grande quanto le componenti di XCR0 (x87, SSE, AVX).
+    unsafe {
+        if xsave_on() {
+            asm!("xsave64 [{}]", in(reg) f.0.as_mut_ptr(), in("eax") 7u32, in("edx") 0u32, options(nostack));
+        } else {
+            asm!("fxsave64 [{}]", in(reg) f.0.as_mut_ptr(), options(nostack));
+        }
+    }
+}
+
+/// Carica uno stato FPU salvato (o `CLEAN`).
+fn fpu_load(f: &Fpu) {
+    // SAFETY: come `fpu_save`; l'area viene da `fpu_save` o è `CLEAN` (intestazione a zero).
+    unsafe {
+        if xsave_on() {
+            asm!("xrstor64 [{}]", in(reg) f.0.as_ptr(), in("eax") 7u32, in("edx") 0u32, options(nostack));
+        } else {
+            asm!("fxrstor64 [{}]", in(reg) f.0.as_ptr(), options(nostack));
+        }
+    }
+}
+
+/// Thread fermati a metà dal timer: da riprendere con `user_resume`.
+static mut CTX: [[Option<UFrame>; MAX_THREADS]; MAX_APPS] = [[None; MAX_THREADS]; MAX_APPS];
+/// Esito di `run_slice`: il thread ha finito il suo turno e va ripreso.
+pub const PREEMPTED: u64 = u64::MAX - 1;
+/// Tick del timer (1 ms) per turno.
+const SLICE_TICKS: u32 = 5;
+static mut SLICE_LEFT: u32 = 0;
+/// Prelazioni fatte (per la prova).
+static PREEMPTIONS: AtomicU32 = AtomicU32::new(0);
+static LIFE: Life = Life::new();
+
+/// Chiude l'app; se nessun suo thread è vivo, la libera subito.
+fn close(app: u8) {
+    if LIFE.kill(app) {
+        free(app);
+    }
+}
+
+/// Libera l'app chiusa, a zero thread vivi: contesti dimenticati, quote e slot al sistema.
+fn free(app: u8) {
+    // SAFETY: nessun thread dell'app è vivo.
+    unsafe { (*addr_of_mut!(CTX))[app as usize] = [None; MAX_THREADS] };
+    with_mono(|m| m.fault(app));
+}
+
+/// Timer con un thread in ring 3. Core 0: timer APIC del sistema, turni da `SLICE_TICKS`.
+/// Core secondari: timer di prelazione (`smp::slice_timer`), il thread si ferma solo quando il
+/// monolite rivuole il core (`smp::preempt`): il core resta dedicato all'app finché serve.
+#[no_mangle]
+extern "C" fn user_timer(f: *const Regs) {
+    extern "C" {
+        fn apic_tick_rust();
+    }
+    let c = idt::cpu();
+    let top = ktop_here();
+    // SAFETY: interrupt spenti nel gestore; SLICE_LEFT è solo del core 0; cima dello stack del thread.
+    unsafe {
+        let (a, t) = (*((top - 16) as *const u64) as usize, *((top - 24) as *const u64) as usize);
+        if c == 0 {
+            apic_tick_rust();
+        }
+        if LIFE.dying(a as u8) {
+            user_leave(KILLED);
+        }
+        if c == 0 {
+            if *addr_of!(SLICE_LEFT) > 1 {
+                *addr_of_mut!(SLICE_LEFT) -= 1;
+                return;
+            }
+        } else if !crate::smp::PREEMPT[c].swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let mut ctx = UFrame { regs: *f, fpu: CLEAN };
+        fpu_save(&mut ctx.fpu);
+        (*addr_of_mut!(CTX))[a][t] = Some(ctx);
+        PREEMPTIONS.fetch_add(1, Ordering::Relaxed);
+        user_leave(PREEMPTED)
+    }
+}
+
+/// Cima dello stack del kernel del thread in corso (stack allineati a `KSTACK`).
+fn ktop_here() -> u64 {
+    let sp: u64;
+    // SAFETY: lettura di RSP.
+    unsafe { asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack)) };
+    (sp | (KSTACK as u64 - 1)) + 1
+}
+
+/// App del thread in corso, scritta da `run_thread` in cima al suo stack del kernel.
+fn current_app() -> u8 {
+    // SAFETY: si chiama solo da trappole del ring 3, sullo stack del kernel del thread.
+    unsafe { *((ktop_here() - 16) as *const u64) as u8 }
+}
+
+#[no_mangle]
+extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
+    match nr {
+        // SAFETY: `user_enter` ha salvato lo stato del kernel in cima a questo stack.
+        SYS_THREAD_END => unsafe { user_leave(EXITED) },
+        SYS_MSG => {}
+        _ => return userland::EFAULT,
+    }
+    let app = current_app();
+    if LIFE.dying(app) {
+        // SAFETY: come sopra.
+        unsafe { user_leave(KILLED) };
+    }
+    let (r, exited) = with_mono(|m| m.call(app, &mut space(app), msg, reply));
+    if exited {
+        close(app); // `Exit`: l'app intera
+        // SAFETY: come sopra.
+        unsafe { user_leave(EXITED) };
+    }
+    r
+}
+
+/// Chiamata da `idt::exception_entry` per un guasto in ring 3: l'app si ferma, le risorse tornano.
+pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
+    let app = current_app();
+    close(app);
+    crate::console::puts("[sandbox] app fermata: vettore ");
+    crate::console::put_dec(vector as u32);
+    crate::console::puts(" rip=");
+    idt::put_hex(rip);
+    if vector == 14 {
+        crate::console::puts(" indirizzo=");
+        idt::put_hex(addr);
+    }
+    crate::console::puts("\n");
+    // SAFETY: si arriva qui solo da ring 3, quindi dopo `user_enter`.
+    unsafe { user_leave(1 + vector) }
+}
+
+/// Esegue il thread `t` dell'app `app` da `rip` fino alla fine o al guasto, sempre con il timer
+/// attivo: un ciclo infinito nell'app non tiene il core per sempre. Sul core 0 i turni si
+/// ripetono; sui core secondari torna `PREEMPTED` se il monolite chiede il core (`smp::preempt`).
+pub fn run_thread(app: u8, t: usize, rip: u64) -> u64 {
+    loop {
+        let r = run_slice(app, t, rip);
+        if r != PREEMPTED || idt::cpu() != 0 {
+            return r;
+        }
+    }
+}
+
+/// Un turno del thread `t` dell'app `app`, con il timer attivo: parte da `rip` o riprende da dove
+/// il timer l'aveva fermato, anche se allora girava su un altro core. Sul core 0 il turno dura
+/// `SLICE_TICKS`; sui core secondari finché il monolite non chiede il core (`smp::preempt`).
+/// Esito: `EXITED`, guasto (`1 + vettore`) o `PREEMPTED`.
+pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
+    let (a, t) = (app as usize, t.min(MAX_THREADS - 1));
+    if !LIFE.enter(app) {
+        return KILLED;
+    }
+    let ap = idt::cpu() != 0;
+    if ap {
+        // La richiesta del monolite (`smp::preempt`) non si azzera qui: può arrivare prima che il
+        // core prenda il lavoro, e perderla lascerebbe il thread sul core per sempre.
+        crate::smp::slice_timer(true);
+    }
+    // SAFETY: thread non in esecuzione altrove; stack e tabelle dell'app.
+    let r = unsafe {
+        let top = addr_of!((*addr_of!(KSTACKS))[a][t]) as u64 + KSTACK as u64;
+        *((top - 16) as *mut u64) = app as u64;
+        *((top - 24) as *mut u64) = t as u64;
+        idt::set_rsp0(top - 32);
+        *addr_of_mut!(SLICE_LEFT) = SLICE_TICKS;
+        asm!("mov cr3, {}", in(reg) (*addr_of!(CR3S))[a], options(nostack));
+        let r = match (*addr_of_mut!(CTX))[a][t].take() {
+            Some(ctx) => {
+                fpu_load(&ctx.fpu);
+                user_resume(&ctx, top)
+            }
+            None => {
+                fpu_load(&CLEAN); // niente valori del kernel o di altre app nei registri FPU
+                let sp = Space { base: USER_BASE, pages: &mut (*addr_of_mut!(APAGES))[a] }.stack_top(t);
+                user_enter(rip, sp, t as u64, top, 0x202) // IF: il timer può interrompere
+            }
+        };
+        fpu_load(&CLEAN); // il kernel riparte da MXCSR e controllo x87 di sempre
+        asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
+        r
+    };
+    if ap {
+        crate::smp::slice_timer(false);
+        if r != PREEMPTED {
+            crate::smp::PREEMPT[idt::cpu()].store(false, Ordering::SeqCst); // finito prima: richiesta vecchia
+        }
+    }
+    if LIFE.leave(app) {
+        free(app);
+    }
+    r
+}
+
+/// Chiude l'app: thread interrotti dimenticati, quote restituite (subito se nessun thread gira).
+pub(crate) fn kill(app: u8) {
+    close(app);
+}
+
+/// Prelazione: due app che non finiscono mai, a turni sul core 0. Senza timer la prima
+/// bloccherebbe il core per sempre. Dopo `apic::init`. Restituisce i turni fatti, se tornano.
+pub fn preempt_selftest() -> Option<u32> {
+    const A: u8 = 1;
+    const B: u8 = 3;
+    const ROUNDS: u32 = 10;
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_spin, &app_spin_end) };
+    if !load(A, &TEST_APP, code) || !load(B, &TEST_APP, code) {
+        return None;
+    }
+    let before = PREEMPTIONS.load(Ordering::Relaxed);
+    let mut ok = true;
+    for _ in 0..ROUNDS {
+        for app in [A, B] {
+            ok &= run_slice(app, 0, USER_BASE) == PREEMPTED;
+        }
+    }
+    let count = |app| userland::data_u64(&mut space(app), 0);
+    ok &= count(A) > 0 && count(B) > 0;
+    kill(A);
+    kill(B);
+    let turns = PREEMPTIONS.load(Ordering::Relaxed) - before;
+    (ok && turns == 2 * ROUNDS && with_mono(|m| m.idle())).then_some(turns)
+}
+
+fn slice_job(_: usize) -> usize {
+    run_slice(1, 0, USER_BASE) as usize
+}
+
+/// Prelazione tra core: un'app infinita gira sul core `a` finché il monolite non rivuole il core,
+/// poi riprende sul core `b` da dove era. Restituisce i passi fatti su `a` e su `b`, se tornano.
+pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
+    use crate::smp::{preempt, wake, POOL};
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_spin, &app_spin_end) };
+    if !load(1, &TEST_APP, code) {
+        return None;
+    }
+    let count = || userland::data_u64(&mut space(1), 0);
+    let mut ok = true;
+    let mut steps = [0u64; 2];
+    for (i, c) in [a, b].into_iter().enumerate() {
+        while !POOL.submit(c, slice_job, 0) {}
+        wake();
+        let t0 = crate::timer::now_us();
+        while crate::timer::now_us() < t0 + 2_000 {}
+        preempt(c);
+        let r = loop {
+            if let Some(v) = POOL.take(c) {
+                break v as u64;
+            }
+            core::hint::spin_loop();
+        };
+        ok &= r == PREEMPTED;
+        steps[i] = count();
+    }
+    kill(1);
+    (ok && steps[0] > 0 && steps[1] > steps[0] && with_mono(|m| m.idle())).then_some((steps[0], steps[1] - steps[0]))
+}
+
+/// Codice dell'app che conta senza fine (dati + 0), per le prove di prelazione.
+pub(crate) fn spin_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_spin, &app_spin_end) }
+}
+
+/// Codice dell'app mista: thread 0 senza fine, gli altri finiscono presto.
+pub(crate) fn mixed_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_mixed, &app_mixed_end) }
+}
+
+/// Contatore dell'app che conta.
+pub(crate) fn spin_count(app: u8) -> u64 {
+    userland::data_u64(&mut space(app), 0)
+}
+
+/// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
+pub(crate) fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
+    if !LIFE.reuse(app) {
+        return false; // un thread della vecchia app gira ancora
+    }
+    let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
+    // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
+    space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0xCC]); // int3 dove non c'è codice
+    let mut pa = [0u64; PAGES];
+    for (i, p) in pa.iter_mut().enumerate() {
+        // SAFETY: indirizzo di una statica del kernel (identità fisico = virtuale).
+        *p = unsafe { addr_of!((*addr_of!(APAGES))[app as usize][i]) as u64 };
+    }
+    let Ok(cr3) = paging::app_space(app as usize, &pa) else { return false };
+    // SAFETY: l'app non gira mentre si scrive il suo CR3.
+    unsafe { (*addr_of_mut!(CR3S))[app as usize] = cr3 };
+    with_mono(|mono| mono.launch(app, m))
+}
+
+fn run(code: (&u8, &u8)) -> Option<u64> {
+    load(userland::APP, &TEST_APP, code).then(|| run_thread(userland::APP, 0, USER_BASE))
+}
+
+/// Manifest dell'app a più thread: fino a 4 thread, 4 MB.
+const PAR_APP: AppManifest = AppManifest {
+    name: "prova-thread",
+    caps: haiku_caps::Caps::INPUT,
+    min: Res { cpu_threads: 0, gpu_pct: 0, ram_kb: 64, vram_kb: 0 },
+    max: Res { cpu_threads: MAX_THREADS as u16, gpu_pct: 0, ram_kb: 4096, vram_kb: 0 },
+};
+const PAR: u8 = 2;
+
+fn spin_job(_: usize) -> usize {
+    run_thread(PAR, 0, USER_BASE) as usize
+}
+
+/// Sicurezza: (1) con SSE acceso, un'app parte coi registri a zero anche se il kernel ha appena
+/// usato xmm; (2) un'app in ciclo infinito sul core 1 si ferma quando il monolite la chiude, e lo
+/// slot si riusa solo dopo. Dopo `smp::sync_simd`. `None` se manca SSE (prova dei registri saltata).
+pub fn guard_selftest() -> Option<bool> {
+    use crate::smp::{wake, POOL};
+    let cr4: u64;
+    // SAFETY: lettura di CR4 a ring 0.
+    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    if cr4 & 1 << 9 == 0 {
+        return None;
+    }
+    // SAFETY: simboli delle app definiti sopra.
+    let (vec, spin) = unsafe { ((&app_vec, &app_vec_end), (&app_spin, &app_spin_end)) };
+    if !load(userland::APP, &TEST_APP, vec) {
+        return Some(false);
+    }
+    // SAFETY: SSE acceso (CR4.OSFXSR); valori del kernel in xmm: non devono arrivare all'app.
+    unsafe { asm!("pcmpeqd xmm0, xmm0", "pcmpeqd xmm15, xmm15", out("xmm0") _, out("xmm15") _) };
+    let clean = run_thread(userland::APP, 0, USER_BASE) == EXITED
+        && userland::data_u64(&mut space(userland::APP), 0) == 0
+        && userland::data_u64(&mut space(userland::APP), 8) == 1;
+    close(userland::APP);
+    // Primo core secondario libero (il core 1 può avere il lavoro fisso della rete).
+    let Some(c) = (1..crate::idt::CPUS).find(|&c| crate::smp::online(c) && !POOL.busy(c)) else { return Some(clean) };
+    if !load(PAR, &TEST_APP, spin) {
+        return Some(false);
+    }
+    while !POOL.submit(c, spin_job, 0) {}
+    wake();
+    // Il contatore dell'app sale: gira sul core 1. Lo slot non si può riusare.
+    while userland::data_u64(&mut space(PAR), 0) == 0 {
+        core::hint::spin_loop();
+    }
+    let busy = !LIFE.reuse(PAR);
+    close(PAR);
+    let r = loop {
+        if let Some(v) = POOL.take(c) {
+            break v as u64;
+        }
+        core::hint::spin_loop();
+    };
+    Some(clean && busy && r == KILLED && LIFE.reuse(PAR) && with_mono(|m| m.idle()))
+}
+
+fn worker_job(t: usize) -> usize {
+    run_thread(PAR, t, USER_BASE + WORKER) as usize
+}
+
+/// App a più thread: il principale chiede 4 thread; ne partono quanti ne concede il monolite
+/// (almeno 1), ognuno su un core del dominio pesante scelto dallo scheduler, in parallelo.
+/// `online` = core attivi. Restituisce (thread, core usati), se i risultati tornano.
+fn parallel(online: usize) -> Option<(usize, u32)> {
+    use crate::smp::POOL;
+    use haiku_sched::{cores::pick, governor::split};
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_par, &app_par_end) };
+    if !load(PAR, &PAR_APP, code) || run_thread(PAR, 0, USER_BASE) != EXITED {
+        return None;
+    }
+    let n = (with_mono(|m| m.grant(PAR))?.cpu_threads as usize).clamp(1, MAX_THREADS);
+    let mask = pick(&split(online).1, online, n);
+    let cores: [usize; MAX_THREADS] = {
+        let mut c = [0usize; MAX_THREADS];
+        let mut it = (0..32).filter(|b| mask & (1 << b) != 0);
+        for x in c.iter_mut().take(n) {
+            *x = it.next().unwrap_or(0); // senza core liberi: core 0
+        }
+        c
+    };
+    for (t, &c) in cores.iter().enumerate().take(n).filter(|&(_, &c)| c != 0) {
+        while !POOL.submit(c, worker_job, t) {}
+    }
+    crate::smp::wake();
+    let mut ok = true;
+    for (t, &c) in cores.iter().enumerate().take(n) {
+        let r = if c == 0 {
+            worker_job(t)
+        } else {
+            loop {
+                if let Some(v) = POOL.take(c) {
+                    break v;
+                }
+                core::hint::spin_loop();
+            }
+        };
+        ok &= r as u64 == EXITED;
+    }
+    let mut sp = space(PAR);
+    ok &= (0..n as u64).all(|t| userland::data_u64(&mut sp, userland::WORK_OFF + 8 * t) == userland::work(t));
+    close(PAR); // fine dell'app: quote restituite
+    (ok && with_mono(|m| m.idle())).then_some((n, mask))
+}
+
+/// Prova all'avvio. `total` sono le risorse vere del monolite. `None` se il ring 3 non è
+/// disponibile (W^X non attivo); altrimenti l'esito, i thread dell'app a più thread e i core usati.
+pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
+    paging::app_space(0, &[0]).ok()?; // W^X attivo?
+    idt::set_user_gate(0x80, user_int80 as *const () as u64);
+    // SAFETY: un solo core, prima di qualsiasi app.
+    unsafe { *addr_of_mut!(MONO) = Some(Monolith::new(total)) };
+    // SAFETY: simboli delle app di prova definiti sopra.
+    let (good, peek, cli, bad) = unsafe {
+        ((&app_good, &app_good_end), (&app_peek, &app_peek_end), (&app_cli, &app_cli_end), (&app_badptr, &app_badptr_end))
+    };
+    let idle = || with_mono(|m| m.idle());
+    let ok_good = run(good) == Some(EXITED) && userland::good_reply(&mut space(userland::APP)) && idle();
+    let ok_peek = run(peek) == Some(1 + 14) && idle(); // #PF
+    let ok_cli = run(cli) == Some(1 + 13) && idle(); // #GP
+    let ok_bad = run(bad) == Some(EXITED) && userland::data_u64(&mut space(userland::APP), 0x20) == userland::EFAULT;
+    let par = parallel(total.cpu_threads as usize);
+    let (n, mask) = par.unwrap_or((0, 0));
+    Some((ok_good && ok_peek && ok_cli && ok_bad && par.is_some(), n, mask))
+}
+
+/// Prima app fuori dal kernel (`apps/ciao`, `apps/build.sh`): ELF64 caricato nel suo spazio.
+static CIAO: &[u8] = include_bytes!("../../../apps/bin/ciao-x86_64.elf");
+
+/// Carica `apps/ciao` dal file ELF, la esegue in ring 3, controlla la sua pagina dati e la sua
+/// finestra (stampata sul seriale).
+pub fn elf_selftest() -> bool {
+    use userland::APP;
+    // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+    if !load(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }) {
+        return false;
+    }
+    let Some(entry) = space(APP).load_elf(CIAO, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
+    let ok = run_thread(APP, 0, entry) == EXITED && with_mono(|m| userland::ciao_ok(m, APP, &mut space(APP)) && m.idle());
+    if ok {
+        // Finestra disegnata dall'app, una riga ogni due: '#' testo, '.' bordo.
+        with_mono(|m| {
+            for row in m.win.0[APP as usize].chunks(userland::WIN_W).step_by(2) {
+                let mut line = [b' '; userland::WIN_W + 1];
+                for (c, &p) in line.iter_mut().zip(row) {
+                    *c = b" #."[p.min(2) as usize];
+                }
+                line[userland::WIN_W] = b'\n';
+                crate::console::puts(core::str::from_utf8(&line).unwrap_or(""));
+            }
+        });
+    }
+    ok
+}

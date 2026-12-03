@@ -39,8 +39,11 @@ Il framebuffer x86 è a 32 bit: i quattro token restano il tema (T0..T3), ma si 
 |---|---|---|
 | A(1)..A(8) | Titolo di ogni app (FILE, TERM, CALC, WEB, EDIT, SET, ORA, READ) | giallo, verde acqua, arancio, blu, lilla, grigio azzurro, rosa, verde |
 | A(9), A(10), A(11) | Pulsanti riduci, massimizza, chiudi | giallo, verde, rosso |
+| A(12), A(13) | Giochi di carte: panno del tavolo, legno (seme di bastoni) | verde scuro, marrone |
 
 Su GBA `A(_)` vale T2: il GBA non usa mai questi token e resta a 4 colori. Testo sugli accenti: T0.
+
+Carte napoletane (`games/napoletane/src/art.rs`): i semi usano solo accenti esistenti (denari A(1), coppe A(11), spade A(4), foglie A(8)) più A(13); il tavolo è A(12). Testo sul panno: T1. **Da verificare** a schermo reale.
 
 Temi alternativi (`apps/settings.rs`, `PALETTES`): restano varianti, il tema 0 è il riferimento. **Da verificare** la leggibilità di ciascuno.
 
@@ -129,6 +132,12 @@ Decisi con Ivan. Non si applicano al GBA, che resta a finestra piena.
 - Fase 5 (x86, `gui/src/render.rs`, `x86/kernel/src/fb.rs`): accenti a 32 bit, icone vere 32×32, titoli colorati con icona, pulsanti colorati. Mouse: PS/2 in polling, verificato con `x86/scripts/mouse-qemu.py` (clic su FILE apre la finestra; posizione calibrata a mano, **da verificare** su hardware). Font: Spleen 5×8 (BSD-2, `x86/kernel/LICENSE-spleen.txt`), **da verificare** a schermo con altri font. Da verificare: contrasto del testo T0 sugli accenti A(1..8) su schermo reale.
 - Fase 1 (icone, `gui/src/icons.rs`): glifi 16×16 per GBA e x86. Da fare: versione 32×32 x86; `gba/host` screenshot. **Da verificare**.
 - Da verificare su hardware GBA: leggibilità del 3×5 su schermo reale, contrasto T2 su T1, tempi di ridisegno.
+
+- Fase 6 (x86, app di sistema): file manager, terminale, impostazioni; barra di scorrimento sottile senza frecce, campi di testo con riquadro sottile T2, pallini di scelta e interruttore nei soli token; menu dell'app sotto l'icona del titolo (fondo T1, voce scelta T2, scorciatoie T3); maniglia di ridimensionamento (tre tacche T3); apertura morbida in 5 passi. **Da verificare** a schermo reale.
+
+### 11.1 Risoluzione minima
+
+L'interfaccia si progetta da **480×272 punti logici** (prima PSP) verso l'alto (`gui/src/layout.rs`, `SCREEN_MIN_W/H`). Anteprime e screenshot di riferimento: almeno 480×272 più una ad alta risoluzione (es. `design/screens/sys_*_480x272.png` e `_1920x1080.png`). Il GBA (240×160) non è più il riferimento per le schermate: resta target per kernel e logica.
 
 ## 12. Logo
 

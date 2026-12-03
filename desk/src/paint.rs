@@ -1,0 +1,586 @@
+//! Il pittore: primitive con antialiasing su un buffer 32 bit. Tutte le coordinate sono in
+//! punti logici; `s` (1/256) li porta in pixel del dispositivo. Le miniature di Mission Control
+//! sono lo stesso disegno con `s` più piccolo: nessun codice duplicato per scalare.
+use crate::geom::*;
+use crate::raster::{path_mask, Mask, Seg};
+use crate::text::{Face, Fonts, Weight};
+use alloc::vec;
+use alloc::vec::Vec;
+
+/// Immagine ARGB (alfa non premoltiplicato).
+#[derive(Clone, Debug, Default)]
+pub struct Bitmap {
+    pub w: i32,
+    pub h: i32,
+    pub px: Vec<u32>,
+}
+
+impl Bitmap {
+    pub fn new(w: i32, h: i32, fill: u32) -> Bitmap {
+        Bitmap { w, h, px: vec![fill; (w.max(0) * h.max(0)) as usize] }
+    }
+
+    /// Riduzione di qualità (media d'area) a `w`×`h`: per le miniature.
+    pub fn downscale(&self, w: i32, h: i32) -> Bitmap {
+        let (w, h) = (w.max(1), h.max(1));
+        if w >= self.w || h >= self.h {
+            return self.resample(w, h);
+        }
+        let mut out = Bitmap::new(w, h, 0);
+        for y in 0..h {
+            let sy0 = y * self.h / h;
+            let sy1 = ((y + 1) * self.h / h).max(sy0 + 1);
+            for x in 0..w {
+                let sx0 = x * self.w / w;
+                let sx1 = ((x + 1) * self.w / w).max(sx0 + 1);
+                let (mut a, mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+                for sy in sy0..sy1 {
+                    for sx in sx0..sx1 {
+                        let p = self.px[(sy * self.w + sx) as usize];
+                        a += p >> 24;
+                        r += (p >> 16) & 255;
+                        g += (p >> 8) & 255;
+                        b += p & 255;
+                        n += 1;
+                    }
+                }
+                out.px[(y * w + x) as usize] = ((a / n) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n);
+            }
+        }
+        out
+    }
+
+    /// Ricampionamento bilineare.
+    pub fn resample(&self, w: i32, h: i32) -> Bitmap {
+        let mut out = Bitmap::new(w, h, 0);
+        for y in 0..h {
+            for x in 0..w {
+                out.px[(y * w + x) as usize] = self.sample(((x * 2 + 1) * self.w * 128) / w - 128, ((y * 2 + 1) * self.h * 128) / h - 128);
+            }
+        }
+        out
+    }
+
+    /// Campione bilineare in coordinate 24.8.
+    pub fn sample(&self, fx: i32, fy: i32) -> u32 {
+        let x0 = (fx >> 8).clamp(0, self.w - 1);
+        let y0 = (fy >> 8).clamp(0, self.h - 1);
+        let x1 = (x0 + 1).min(self.w - 1);
+        let y1 = (y0 + 1).min(self.h - 1);
+        let tx = (fx & 255) as u32;
+        let ty = (fy & 255) as u32;
+        let p = |x: i32, y: i32| self.px[(y * self.w + x) as usize];
+        let top = mix(p(x0, y0), p(x1, y0), tx);
+        let bot = mix(p(x0, y1), p(x1, y1), tx);
+        mix(top, bot, ty)
+    }
+}
+
+pub struct Painter<'a> {
+    pub buf: &'a mut [u32],
+    pub stride: usize,
+    /// Dimensioni del dispositivo in pixel.
+    pub w: i32,
+    pub h: i32,
+    clip: Rect,
+    /// Scala in 1/256: 256 = un punto per pixel, 512 = HiDPI.
+    pub s: i32,
+    pub ox: i32,
+    pub oy: i32,
+    /// Opacità globale 0..=255 (dissolvenze).
+    pub opacity: u32,
+    /// Destinazione con alfa (cache di icone): composizione completa.
+    pub alpha_dst: bool,
+    pub fonts: Option<&'a mut Fonts>,
+}
+
+impl<'a> Painter<'a> {
+    pub fn new(buf: &'a mut [u32], w: i32, h: i32, stride: usize, s: i32, fonts: Option<&'a mut Fonts>) -> Painter<'a> {
+        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, alpha_dst: false, fonts }
+    }
+
+    // ---- trasformazione ----
+    #[inline]
+    pub fn d(&self, v: i32) -> i32 {
+        (v * self.s) >> 8
+    }
+    #[inline]
+    pub fn dx(&self, x: i32) -> i32 {
+        self.ox + ((x * self.s) >> 8)
+    }
+    #[inline]
+    pub fn dy(&self, y: i32) -> i32 {
+        self.oy + ((y * self.s) >> 8)
+    }
+    pub fn dev(&self, r: Rect) -> Rect {
+        let x0 = self.dx(r.x);
+        let y0 = self.dy(r.y);
+        Rect::new(x0, y0, self.dx(r.r()) - x0, self.dy(r.b()) - y0)
+    }
+    /// Da pixel del dispositivo a punti logici.
+    pub fn logical(&self, px: i32) -> i32 {
+        px * 256 / self.s.max(1)
+    }
+
+    /// Imposta il ritaglio (logico, intersecato con quello corrente). Ritorna il precedente.
+    pub fn clip_to(&mut self, r: Rect) -> Rect {
+        let old = self.clip;
+        self.clip = self.clip.intersect(&self.dev(r));
+        old
+    }
+    pub fn restore(&mut self, old: Rect) {
+        self.clip = old;
+    }
+    pub fn clip_dev(&self) -> Rect {
+        self.clip
+    }
+    pub fn set_clip_dev(&mut self, r: Rect) {
+        self.clip = r.intersect(&Rect::new(0, 0, self.w, self.h));
+    }
+
+    #[inline]
+    fn put(&mut self, i: usize, c: Color, cov: u32) {
+        let cov = if self.opacity < 255 { cov * self.opacity / 255 } else { cov };
+        if self.alpha_dst {
+            let d = self.buf[i];
+            let sa = (c >> 24) * cov / 255;
+            if sa == 0 {
+                return;
+            }
+            let da = d >> 24;
+            let oa = sa + da * (255 - sa) / 255;
+            if oa == 0 {
+                return;
+            }
+            let ch = |s: u32, dd: u32| (s * sa + dd * da * (255 - sa) / 255) / oa;
+            let r = ch((c >> 16) & 255, (d >> 16) & 255);
+            let g = ch((c >> 8) & 255, (d >> 8) & 255);
+            let b = ch(c & 255, d & 255);
+            self.buf[i] = (oa << 24) | (r << 16) | (g << 8) | b;
+        } else {
+            self.buf[i] = over(self.buf[i], c, cov);
+        }
+    }
+
+    /// Riga piena (dispositivo, già ritagliata).
+    #[inline]
+    fn span(&mut self, x0: i32, x1: i32, y: i32, c: Color) {
+        if x1 <= x0 {
+            return;
+        }
+        let o = y as usize * self.stride;
+        if alpha(c) == 255 && self.opacity == 255 && !self.alpha_dst {
+            self.buf[o + x0 as usize..o + x1 as usize].fill(c);
+        } else {
+            for x in x0..x1 {
+                self.put(o + x as usize, c, 255);
+            }
+        }
+    }
+
+    // ---- primitive ----
+    pub fn fill(&mut self, r: Rect, c: Color) {
+        let d = self.dev(r).intersect(&self.clip);
+        for y in d.y..d.b() {
+            self.span(d.x, d.r(), y, c);
+        }
+    }
+
+    /// Riempie tutto il ritaglio corrente.
+    pub fn clear(&mut self, c: Color) {
+        let d = self.clip;
+        for y in d.y..d.b() {
+            self.span(d.x, d.r(), y, c);
+        }
+    }
+
+    /// Copertura 0..=255 del pixel (x, y) per il rettangolo arrotondato `r` (dispositivo) di raggio `rad`.
+    #[inline]
+    fn rr_cov(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
+        if x < r.x || y < r.y || x >= r.r() || y >= r.b() {
+            return 0;
+        }
+        if rad <= 0 {
+            return 255;
+        }
+        let cx = if x < r.x + rad {
+            r.x + rad
+        } else if x >= r.r() - rad {
+            r.r() - rad
+        } else {
+            return 255;
+        };
+        let cy = if y < r.y + rad {
+            r.y + rad
+        } else if y >= r.b() - rad {
+            r.b() - rad
+        } else {
+            return 255;
+        };
+        let dx = cx * 16 - (x * 16 + 8);
+        let dy = cy * 16 - (y * 16 + 8);
+        let d = isqrt((dx * dx + dy * dy) as u32) as i32;
+        ((rad * 16 - d + 8).clamp(0, 16) * 255 / 16) as u32
+    }
+
+    pub fn rrect(&mut self, r: Rect, rad: i32, c: Color) {
+        self.rrect_grad(r, rad, c, c);
+    }
+
+    /// Rettangolo arrotondato con gradiente verticale da `c0` (alto) a `c1` (basso).
+    pub fn rrect_grad(&mut self, r: Rect, rad: i32, c0: Color, c1: Color) {
+        let d = self.dev(r);
+        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
+        let cl = d.intersect(&self.clip);
+        for y in cl.y..cl.b() {
+            let c = if c0 == c1 { c0 } else { mix(c0, c1, ((y - d.y) * 255 / d.h.max(1)) as u32) };
+            let corner = y < d.y + rad || y >= d.b() - rad;
+            if !corner {
+                self.span(cl.x, cl.r(), y, c);
+                continue;
+            }
+            let o = y as usize * self.stride;
+            let x_in0 = (d.x + rad).max(cl.x);
+            let x_in1 = (d.r() - rad).min(cl.r());
+            for x in cl.x..x_in0.min(cl.r()) {
+                let cov = Self::rr_cov(x, y, &d, rad);
+                if cov > 0 {
+                    self.put(o + x as usize, c, cov);
+                }
+            }
+            self.span(x_in0, x_in1, y, c);
+            for x in x_in1.max(cl.x)..cl.r() {
+                let cov = Self::rr_cov(x, y, &d, rad);
+                if cov > 0 {
+                    self.put(o + x as usize, c, cov);
+                }
+            }
+        }
+    }
+
+    /// Bordo di spessore `w` (logico, minimo un pixel) di un rettangolo arrotondato.
+    pub fn stroke(&mut self, r: Rect, rad: i32, w: i32, c: Color) {
+        let d = self.dev(r);
+        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
+        let wd = self.d(w).max(1);
+        let inner = d.inset(wd);
+        let irad = (rad - wd).max(0);
+        let cl = d.intersect(&self.clip);
+        let band = rad.max(wd) + 1;
+        for y in cl.y..cl.b() {
+            let o = y as usize * self.stride;
+            let full = y < d.y + band || y >= d.b() - band;
+            let mut x = cl.x;
+            while x < cl.r() {
+                if !full && x >= d.x + band && x < d.r() - band {
+                    x = d.r() - band;
+                    continue;
+                }
+                let a = Self::rr_cov(x, y, &d, rad);
+                let b = Self::rr_cov(x, y, &inner, irad);
+                if a > b {
+                    self.put(o + x as usize, c, a - b);
+                }
+                x += 1;
+            }
+        }
+    }
+
+    pub fn circle(&mut self, cx: i32, cy: i32, rad: i32, c: Color) {
+        self.rrect(Rect::new(cx - rad, cy - rad, rad * 2, rad * 2), rad, c);
+    }
+
+    pub fn ring(&mut self, cx: i32, cy: i32, rad: i32, w: i32, c: Color) {
+        self.stroke(Rect::new(cx - rad, cy - rad, rad * 2, rad * 2), rad, w, c);
+    }
+
+    /// Ombra morbida di un rettangolo arrotondato: sfocatura `blur`, spostata di `dy` in basso.
+    /// L'interno del rettangolo (coperto dalla finestra) è saltato.
+    pub fn shadow(&mut self, r: Rect, rad: i32, blur: i32, dy: i32, c: Color) {
+        let d = self.dev(r.offset(0, dy));
+        let skip = self.dev(r).inset(self.d(rad) + 1);
+        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
+        let b = self.d(blur).max(1);
+        let area = Rect::new(d.x - b, d.y - b, d.w + 2 * b, d.h + 2 * b).intersect(&self.clip);
+        let (hx, hy) = (d.w * 8 - rad * 16, d.h * 8 - rad * 16); // semiassi interni in 1/16
+        let (cx, cy) = (d.x * 16 + d.w * 8, d.y * 16 + d.h * 8);
+        let a0 = alpha(c);
+        let col = c & 0xFF_FFFF;
+        for y in area.y..area.b() {
+            let o = y as usize * self.stride;
+            let qy = ((y * 16 + 8 - cy).abs() - hy).max(0);
+            let mut x = area.x;
+            while x < area.r() {
+                if y >= skip.y && y < skip.b() && x >= skip.x && x < skip.r() {
+                    x = skip.r();
+                    continue;
+                }
+                let qx = ((x * 16 + 8 - cx).abs() - hx).max(0);
+                let dist = isqrt((qx * qx + qy * qy) as u32) as i32 - rad * 16; // 1/16 px, >0 fuori
+                let t = (dist + b * 8).clamp(0, b * 16); // centro dell'ombra sul bordo
+                let k = (b * 16 - t) as u32 * 255 / (b * 16) as u32; // 255 dentro, 0 fuori
+                let a = a0 * k * k / (255 * 255);
+                if a > 0 {
+                    self.put(o + x as usize, col | (a << 24), 255);
+                }
+                x += 1;
+            }
+        }
+    }
+
+    /// Materiale sfocato: sfoca ciò che c'è sotto `r` e lo tinge con `tint` (alfa = forza).
+    pub fn frost(&mut self, r: Rect, rad: i32, tint: Color) {
+        let d = self.dev(r);
+        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
+        let cl = d.intersect(&self.clip);
+        if cl.is_empty() || self.alpha_dst {
+            self.rrect(r, rad, tint);
+            return;
+        }
+        let f = (8 * self.s / 256).clamp(3, 16);
+        // Griglia ridotta con un margine di una cella.
+        let gx0 = cl.x - f;
+        let gy0 = cl.y - f;
+        let gw = (cl.w + 2 * f) / f + 2;
+        let gh = (cl.h + 2 * f) / f + 2;
+        let mut g = vec![0u32; (gw * gh) as usize];
+        for j in 0..gh {
+            for i in 0..gw {
+                let (mut r_, mut g_, mut b_, mut n) = (0u32, 0u32, 0u32, 0u32);
+                let mut yy = gy0 + j * f;
+                while yy < gy0 + (j + 1) * f {
+                    let mut xx = gx0 + i * f;
+                    if yy >= 0 && yy < self.h {
+                        while xx < gx0 + (i + 1) * f {
+                            if xx >= 0 && xx < self.w {
+                                let p = self.buf[yy as usize * self.stride + xx as usize];
+                                r_ += (p >> 16) & 255;
+                                g_ += (p >> 8) & 255;
+                                b_ += p & 255;
+                                n += 1;
+                            }
+                            xx += 2;
+                        }
+                    }
+                    yy += 2;
+                }
+                let n = n.max(1);
+                g[(j * gw + i) as usize] = 0xFF00_0000 | ((r_ / n) << 16) | ((g_ / n) << 8) | (b_ / n);
+            }
+        }
+        // Due passate di sfocatura 3×3 sulla griglia.
+        for _ in 0..2 {
+            let src = g.clone();
+            for j in 0..gh {
+                for i in 0..gw {
+                    let (mut r_, mut g_, mut b_) = (0u32, 0u32, 0u32);
+                    for (dj, di) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)] {
+                        let p = src[((j + dj).clamp(0, gh - 1) * gw + (i + di).clamp(0, gw - 1)) as usize];
+                        r_ += (p >> 16) & 255;
+                        g_ += (p >> 8) & 255;
+                        b_ += p & 255;
+                    }
+                    g[(j * gw + i) as usize] = 0xFF00_0000 | ((r_ / 9) << 16) | ((g_ / 9) << 8) | (b_ / 9);
+                }
+            }
+        }
+        let bmp = Bitmap { w: gw, h: gh, px: g };
+        let ta = alpha(tint);
+        for y in cl.y..cl.b() {
+            let o = y as usize * self.stride;
+            let fy = ((y - gy0) * 256 - 128 * f) / f;
+            for x in cl.x..cl.r() {
+                let cov = Self::rr_cov(x, y, &d, rad);
+                if cov == 0 {
+                    continue;
+                }
+                let fx = ((x - gx0) * 256 - 128 * f) / f;
+                let blurred = bmp.sample(fx, fy);
+                let tinted = mix(blurred, tint | 0xFF00_0000, ta);
+                self.put(o + x as usize, tinted, cov);
+            }
+        }
+    }
+
+    /// Maschera alfa in pixel del dispositivo, colore `c`.
+    pub fn mask_dev(&mut self, m: &Mask, x: i32, y: i32, c: Color) {
+        let r = Rect::new(x + m.ox, y + m.oy, m.w, m.h).intersect(&self.clip);
+        for yy in r.y..r.b() {
+            let my = (yy - y - m.oy) as usize;
+            let o = yy as usize * self.stride;
+            for xx in r.x..r.r() {
+                let a = m.a[my * m.w as usize + (xx - x - m.ox) as usize] as u32;
+                if a > 0 {
+                    self.put(o + xx as usize, c, a);
+                }
+            }
+        }
+    }
+
+    /// Tracciato in un riquadro unitario `unit`×`unit`, disegnato dentro `r` (logico).
+    pub fn path(&mut self, r: Rect, unit: f32, segs: &[Seg], c: Color) {
+        let d = self.dev(r);
+        let sx = d.w as f32 / unit;
+        let sy = d.h as f32 / unit;
+        if let Some(m) = path_mask(segs, sx, sy, d.x as f32, d.y as f32) {
+            self.mask_dev(&m, 0, 0, c);
+        }
+    }
+
+    /// Segmento con estremi arrotondati, spessore `w` (logico, frazioni con `w16` in 1/16).
+    pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, w16: i32, c: Color) {
+        let s = self.s as f32 / 256.0;
+        let (ax, ay) = (self.ox as f32 + x0 as f32 * s, self.oy as f32 + y0 as f32 * s);
+        let (bx, by) = (self.ox as f32 + x1 as f32 * s, self.oy as f32 + y1 as f32 * s);
+        self.line_dev(ax, ay, bx, by, (w16 as f32 / 16.0 * s).max(1.0), c);
+    }
+
+    pub fn line_dev(&mut self, ax: f32, ay: f32, bx: f32, by: f32, w: f32, c: Color) {
+        let (dx, dy) = (bx - ax, by - ay);
+        let len = sqrtf(dx * dx + dy * dy).max(0.001);
+        let (nx, ny) = (-dy / len * w / 2.0, dx / len * w / 2.0);
+        let (ex, ey) = (dx / len * w / 2.0, dy / len * w / 2.0);
+        let segs = [
+            Seg::M(ax + nx - ex, ay + ny - ey),
+            Seg::L(bx + nx + ex, by + ny + ey),
+            Seg::L(bx - nx + ex, by - ny + ey),
+            Seg::L(ax - nx - ex, ay - ny - ey),
+            Seg::Z,
+        ];
+        if let Some(m) = path_mask(&segs, 1.0, 1.0, 0.0, 0.0) {
+            self.mask_dev(&m, 0, 0, c);
+        }
+    }
+
+    /// Immagine scalata nel rettangolo `r` (bilineare), con raggio degli angoli `rad`.
+    pub fn image(&mut self, b: &Bitmap, r: Rect, rad: i32) {
+        if b.w <= 0 || b.h <= 0 {
+            return;
+        }
+        let d = self.dev(r);
+        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
+        let cl = d.intersect(&self.clip);
+        let one_to_one = d.w == b.w && d.h == b.h;
+        for y in cl.y..cl.b() {
+            let o = y as usize * self.stride;
+            let fy = ((y - d.y) * 2 + 1) * b.h * 128 / d.h.max(1) - 128;
+            for x in cl.x..cl.r() {
+                let p = if one_to_one {
+                    b.px[((y - d.y) * b.w + (x - d.x)) as usize]
+                } else {
+                    let fx = ((x - d.x) * 2 + 1) * b.w * 128 / d.w.max(1) - 128;
+                    b.sample(fx, fy)
+                };
+                let cov = if rad > 0 { Self::rr_cov(x, y, &d, rad) } else { 255 };
+                if cov > 0 {
+                    self.put(o + x as usize, p, cov);
+                }
+            }
+        }
+    }
+
+    // ---- testo ----
+    /// Dimensione del testo in pixel del dispositivo.
+    fn tpx(&self, size: i32) -> i32 {
+        ((size * self.s) >> 8).max(4)
+    }
+
+    pub fn text(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color) -> i32 {
+        self.text_ex(x, y, size, s, c, Face::Ui, Weight::Regular)
+    }
+    pub fn text_b(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color) -> i32 {
+        self.text_ex(x, y, size, s, c, Face::Ui, Weight::Bold)
+    }
+    pub fn text_m(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color) -> i32 {
+        self.text_ex(x, y, size, s, c, Face::Ui, Weight::Medium)
+    }
+
+    /// Testo con il bordo alto della riga in `y`. Ritorna la larghezza in punti logici.
+    pub fn text_ex(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, face: Face, wt: Weight) -> i32 {
+        let px = self.tpx(size);
+        let x0 = self.dx(x);
+        let y0 = self.dy(y) + (px / 10).max(0);
+        let clip = self.clip;
+        let mut pen = x0 * 64;
+        let Some(fonts) = self.fonts.take() else { return 0 };
+        for ch in s.chars() {
+            if pen / 64 > clip.r() {
+                // Il resto non si vede: conta solo l'avanzo.
+                if let Some(g) = fonts.glyph(face, ch, px, wt) {
+                    pen += g.adv64;
+                }
+                continue;
+            }
+            if let Some(g) = fonts.glyph(face, ch, px, wt) {
+                let adv = g.adv64;
+                if !g.mask.a.is_empty() {
+                    let gx = (pen + 32) / 64;
+                    // Disegno diretto (evita di prendere in prestito `self` due volte).
+                    let m = &g.mask;
+                    let r = Rect::new(gx + m.ox, y0 + m.oy, m.w, m.h).intersect(&clip);
+                    for yy in r.y..r.b() {
+                        let my = (yy - y0 - m.oy) as usize;
+                        let o = yy as usize * self.stride;
+                        for xx in r.x..r.r() {
+                            let a = m.a[my * m.w as usize + (xx - gx - m.ox) as usize] as u32;
+                            if a > 0 {
+                                let cov = if self.opacity < 255 { a * self.opacity / 255 } else { a };
+                                if self.alpha_dst {
+                                    let d = self.buf[o + xx as usize];
+                                    let sa = (c >> 24) * cov / 255;
+                                    let na = sa + (d >> 24) * (255 - sa) / 255;
+                                    self.buf[o + xx as usize] = (na << 24) | (c & 0xFF_FFFF);
+                                } else {
+                                    self.buf[o + xx as usize] = over(self.buf[o + xx as usize], c, cov);
+                                }
+                            }
+                        }
+                    }
+                }
+                pen += adv;
+            }
+        }
+        self.fonts = Some(fonts);
+        self.logical((pen - x0 * 64 + 32) / 64)
+    }
+
+    /// Larghezza del testo in punti logici.
+    pub fn text_w(&mut self, size: i32, s: &str) -> i32 {
+        self.text_w_ex(size, s, Face::Ui, Weight::Regular)
+    }
+    pub fn text_w_ex(&mut self, size: i32, s: &str, face: Face, wt: Weight) -> i32 {
+        let px = self.tpx(size);
+        let w = match self.fonts.as_mut() {
+            Some(f) => f.width(face, px, wt, s),
+            None => 0,
+        };
+        self.logical(w)
+    }
+
+    /// Testo troncato con "…" se più largo di `maxw`.
+    pub fn text_fit(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32, wt: Weight) -> i32 {
+        if self.text_w_ex(size, s, Face::Ui, wt) <= maxw {
+            return self.text_ex(x, y, size, s, c, Face::Ui, wt);
+        }
+        let mut buf = alloc::string::String::new();
+        for ch in s.chars() {
+            buf.push(ch);
+            buf.push('…');
+            if self.text_w_ex(size, &buf, Face::Ui, wt) > maxw {
+                buf.pop();
+                buf.pop();
+                break;
+            }
+            buf.pop();
+        }
+        buf.push('…');
+        self.text_ex(x, y, size, &buf, c, Face::Ui, wt)
+    }
+
+    /// Testo centrato orizzontalmente nel rettangolo `r` (verticalmente sulla riga).
+    pub fn text_center(&mut self, r: Rect, size: i32, s: &str, c: Color, wt: Weight) {
+        let w = self.text_w_ex(size, s, Face::Ui, wt).min(r.w);
+        let y = r.y + (r.h - size * 5 / 4) / 2;
+        self.text_fit(r.x + (r.w - w) / 2, y, size, s, c, r.w, wt);
+    }
+}

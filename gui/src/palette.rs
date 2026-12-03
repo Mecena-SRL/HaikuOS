@@ -7,12 +7,13 @@ pub enum Tok {
     T1,
     T2,
     T3,
-    /// Accento per indice (`ACCENTS`): titolo di app 1..8, pulsanti 9 (riduci), 10 (massimizza), 11 (chiudi).
+    /// Accento per indice (`ACCENTS`): titolo di app 1..8, pulsanti 9 (riduci), 10 (massimizza), 11 (chiudi),
+    /// 12 panno e 13 legno (giochi di carte).
     A(u8),
 }
 
 /// Accenti x86 a 32 bit (0xRRGGBB). Indice = id app per i titoli, 9..11 per i pulsanti.
-pub const ACCENTS: [u32; 12] = [
+pub const ACCENTS: [u32; 14] = [
     0x00_00_00, // 0: non usato
     0xF2_C1_4E, // 1 FILE: giallo cartella
     0x4E_CD_C4, // 2 TERM: verde acqua
@@ -25,6 +26,8 @@ pub const ACCENTS: [u32; 12] = [
     0xFF_D6_0A, // 9 riduci
     0x3D_DC_84, // 10 massimizza
     0xFF_5F_57, // 11 chiudi
+    0x1E_5C_3A, // 12 panno del tavolo da gioco (carte napoletane)
+    0x8A_5A_2B, // 13 legno (seme di bastoni)
 ];
 
 impl Tok {

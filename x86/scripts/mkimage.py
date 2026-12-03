@@ -6,7 +6,7 @@ Layout (settori da 512 byte):
   LBA 1-32    stage 2
   LBA 33      intestazione kernel (u32 dimensione in byte)
   LBA 34..    kernel (binario piatto caricato a 0x100000)
-  LBA 2048    superblocco HAIKUFS1 (file system minimale di prova)
+  LBA 14336   superblocco HAIKUFS1 (file system minimale di prova)
   LBA 2049..  dati dei file
 Uso: mkimage.py stage1.bin stage2.bin kernel.bin out.img
 """
@@ -14,8 +14,9 @@ import struct
 import sys
 
 SECTOR = 512
-IMG_SIZE = 2 * 1024 * 1024
-FS_LBA = 2048
+IMG_SIZE = 8 * 1024 * 1024
+FS_LBA = 14336  # il kernel (studio, font TTF, scrivania vettoriale) supera i 4 MB: spazio fino a 7 MB
+SAVE_LBA = 15000  # area salvataggi (vedi kernel/src/storage.rs): i file devono finire prima
 
 s1_path, s2_path, k_path, out_path = sys.argv[1:5]
 img = bytearray(IMG_SIZE)
@@ -52,7 +53,7 @@ for i, (name, data) in enumerate(files):
     e = 16 + i * 32                                    # entry: nome[16], lba, dimensione
     sb[e:e + len(name)] = name
     struct.pack_into("<II", sb, e + 16, lba, len(data))
-    assert lba * SECTOR + len(data) <= IMG_SIZE, "disco pieno"
+    assert lba * SECTOR + len(data) <= SAVE_LBA * SECTOR, "disco pieno"
     img[lba * SECTOR:lba * SECTOR + len(data)] = data
     lba += (len(data) + SECTOR - 1) // SECTOR
 img[FS_LBA * SECTOR:(FS_LBA + 1) * SECTOR] = sb

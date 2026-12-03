@@ -30,6 +30,10 @@ Tipi di supporto: `Rect` e `Tok` (token colore della palette). Layout condiviso 
 | `icon_vec(cell, rects, t)` | icona da rettangoli precompilati su griglia 16×16 (implementata) | icone scalabili, nessun PNG a runtime |
 | `menu(r, rows, sel)` | menu a righe, riga `sel` evidenziata (implementata) | menu app e contestuali |
 
+Parti della scrivania (per il compositore, `gui/src/compose.rs`): `draw_desktop` (sfondo, barra, icone), `draw_window` (una finestra, senza ombra), `draw_overlays` (menu e banner); `draw_motion` le disegna in sequenza. `anim::Shifted` inoltra anche `vtext`, `blend` e `poly`, così una finestra si disegna nella propria superficie.
+
+Componenti in `render.rs` costruiti sulle primitive: `scrollbar` (sottile, senza frecce), campo di testo, pulsante con fuoco, pallino di scelta, interruttore.
+
 Regola: ogni primitiva ha un fallback sul GBA (es. `rect_rounded` diventa `fill`). Un gioco scritto con le primitive base gira ovunque.
 
 ## 4. Regole per i giochi
@@ -96,7 +100,7 @@ Tutto a interi (ms, permille, µs), no_std, senza allocazione nel frame.
 | `Shifted<C>` | vista di un `Canvas` spostata di `(dx, dy)`: si disegna una schermata come sempre |
 | `Budget` | registra µs per frame, conta gli sforamenti di `FRAME_US` (16 667 µs = 60 Hz) |
 
-Scrivania animata (`render::draw_motion` con `Motion { win_dy, sel }`; `draw` resta fermo per GBA):
+Scrivania animata (`render::draw_motion` con `Motion { win_dy, sel }`; `draw` resta fermo per GBA). Il kernel x86 usa `render::draw_live`, che prende gli spostamenti da `Shell::motion` (apertura delle finestre in 5 passi, `Shell::tick` in ms):
 
 ```sh
 cd gui && cargo run --release --features wide-font --example desktop_vector -- 1920 1080 out.ppm 120 open

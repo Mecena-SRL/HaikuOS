@@ -7,8 +7,17 @@ pub mod anim;
 pub mod display;
 pub mod gfx;
 pub mod apps;
+pub mod compose;
+pub mod damage;
+pub mod appmenu;
+pub mod console;
+pub mod files;
+pub mod settings;
 #[path = "../../gba/src/chess.rs"]
 pub mod chess;
+/// Città-impero: logica di gioco (la vista è nel crate del gioco).
+#[path = "../../games/citybuilder/src/logica.rs"]
+pub mod citybuilder;
 pub mod genicon;
 pub mod icons;
 mod icon_vec_data;
@@ -19,6 +28,7 @@ pub mod render;
 pub mod vfont;
 mod fonts;
 pub mod ttf;
+pub mod engine_canvas;
 pub mod shell;
 pub mod wm;
 

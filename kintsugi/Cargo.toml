@@ -1,0 +1,15 @@
+[package]
+name = "kintsugi"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Kintsugi: file system copy-on-write di HaikuOS con albero di Merkle, snapshot, cloni, cifratura, compressione, deduplica, mirror auto-riparante (no_std + alloc)"
+
+[features]
+# Thread del sistema ospite per il lavoro parallelo (`par::Threads`).
+std = []
+
+[dependencies]
+
+[dev-dependencies]
+kintsugi = { path = ".", features = ["std"] }

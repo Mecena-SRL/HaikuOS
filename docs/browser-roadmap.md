@@ -1,0 +1,77 @@
+# Browser: stato e roadmap
+
+> Obiettivo dichiarato: un browser "al livello di Firefox e Safari". È un lavoro di anni e di
+> squadre grandi: **non è raggiunto e questo documento non lo dichiara**. Qui c'è la base che
+> esiste, verificata da test, e l'elenco onesto di ciò che manca.
+
+Codice: crate `web/` (`no_std` + `alloc`, nessun I/O proprio). Il vecchio browser a righe resta in
+`sysapps/src/browser.rs` finché il nuovo motore non è collegato all'interfaccia.
+
+## Cosa c'è (verificato con `cargo test -p web` e `cargo test -p tls`)
+
+| Area | Modulo | Stato |
+|---|---|---|
+| URL | `web::url` | Parser WHATWG completo (macchina a stati, IPv4/IPv6, `file:`, relativi, percent-encoding), Punycode. |
+| Compressione | `web::inflate` | DEFLATE, zlib, gzip con checksum e limite di output. |
+| HTTP | `web::http` | HTTP/1.1 sans-IO: chunked, Content-Length, keep-alive con ritentativo, redirect 301–308, gzip/deflate, flag `secure`/`downgraded`. Test su socket reali. |
+| TLS | `tls/tests/https_web.rs` | HTTPS end-to-end con TLS 1.3 (embedded-tls + webpki) contro `openssl s_server`: CA giusta → risposta; CA sbagliata → `HttpError::Certificate`. |
+| HTML | `web::html` | Tokenizer con tutti gli stati della specifica, 2231 entità, tree builder con tutte le modalità di inserimento, adoption agency, foster parenting, SVG/MathML, template, quirks. |
+| DOM | `web::dom` | Arena di nodi, attraversamenti, `title`, `getElementById`, dump nel formato html5lib. |
+| CSS sintassi | `web::css::syntax` | Tokenizer e parser CSS Syntax 3 con recupero degli errori. |
+| Selettori | `web::css::selector` | Level 3 + `:is`/`:where`/`:not`, An+B, specificità, stati hover/focus. |
+| Cascata | `web::css::cascade` | Origini e `!important`, specificità, ereditarietà, shorthand, `var()`, `calc()` lineare, `@media`, foglio UA. |
+| Layout | `web::layout` | Blocchi (margini auto, collasso tra fratelli, box-sizing, min/max), righe inline con a capo e `white-space`, liste, inline-block, flexbox, tabelle da min/max-content, segnaposto per immagini e form. |
+| Browser | `web::browser` | Schede, avanti/indietro/ricarica, segnalibri, cronologia, pagine `about:`, scorrimento, clic sui link, https per primo, indicatore di sicurezza, contenuto misto bloccato per i CSS. |
+| Immagini | `web::image` | Decodificatore PNG completo, cache per pagina. |
+| App | `apps/browser` | Chrome (schede, barra indirizzi con lucchetto o «Non sicuro», segnalibro) e disegno della pagina con i colori veri su framebuffer a 32 bit. Anteprime in `docs/screenshots/browser-*.png`. |
+
+I test sono scritti a mano prendendo i casi dalle specifiche (RFC 3986/5869/1951/1952, esempi WHATWG,
+html5lib-tests, Selectors 3/4). **Non** girano ancora le suite ufficiali (html5lib-tests, WPT):
+serve accesso di rete a quei repository o una copia nel repo.
+
+## Cosa manca, per priorità
+
+### 1. Portare il browser nel sistema (prossimi passi)
+- **Lanciatore**: l'app `apps/browser` non è ancora collegata al desktop di `gui` (eventi reali di mouse e tastiera, finestra ridimensionabile). Va fatto quando l'interfaccia del sistema si stabilizza.
+- **Rete reale**: connettore TCP/TLS sopra lo stack ARM64 (`arm64/uefi/src/tcp.rs`, oggi solo HTTP/1.0 verso un IP noto) e un **risolutore DNS**.
+- **Layout fatto in questo giro**: collasso dei margini genitore/figlio, float con testo che scorre attorno e `clear`, contesti di formattazione a blocco che contengono i float, posizionamento assoluto (e `right`/`bottom`), ancore `#frammento` con scorrimento.
+- **Layout ancora mancante**: `position: fixed` resta ancorato alla pagina e non alla finestra durante lo scorrimento, `sticky` è come `relative`, niente `z-index` (gli assoluti si disegnano sopra in ordine), margini dei blocchi vuoti che collassano attraverso se stessi, grid (oggi come flex), baseline tipografica vera, `overflow` con ritaglio e barre di scorrimento interne, float dentro le righe (si posizionano all'inizio della riga corrente).
+- **Testo**: corsivo vero (oggi dritto), grassetto sintetico, monospazio simulato su griglia; nessuno shaping né testo bidirezionale.
+- Il chrome a token funziona su tutti i backend; il disegno della pagina con colori veri richiede il framebuffer a 32 bit (su GBA servirebbe una riduzione a 4 toni).
+
+### 2. Sicurezza (prima di aprire siti veri)
+- Verifica dei certificati già fatta nel test; manca un **archivio di CA radice** nel sistema, un orologio affidabile per la scadenza, OCSP/CRL, Certificate Transparency.
+- **Avviso su HTTP non cifrato** e sul declassamento https→http: il dato c'è (`Response::secure`, `downgraded`), manca l'interfaccia.
+- HSTS, mixed content, politica della stessa origine, CORS, CSP, sandbox degli iframe, isolamento dei processi per sito.
+- Cookie (RFC 6265bis) con `Secure`/`HttpOnly`/`SameSite`: non implementati.
+- Solo `Aes128GcmSha256` nel test TLS: servono altre suite e la ripresa di sessione.
+
+### 3. Rete
+- HTTP/2 e HTTP/3 (QUIC), cache HTTP, richieste condizionali, `br`/`zstd`, proxy, autenticazione, pipelining, download in streaming verso il disco, gestione dei tempi di attesa.
+- Codifiche diverse da UTF-8 (sniffing di `<meta charset>`, windows-1252, legacy CJK).
+- IDNA completo (tabella UTS #46 e NFC): oggi solo minuscole + Punycode.
+
+### 4. HTML/DOM
+- Parsing di frammenti (`innerHTML`), `document.write`, parsing incrementale durante il download.
+- Eventi DOM, form (invio, validazione, controlli interattivi), `<iframe>`, media (`<video>`, `<audio>`), `<canvas>`.
+
+### 5. CSS
+- Pseudo-elementi `::before`/`::after` con `content`, `:has()`, contatori, `@font-face`, web font.
+- Layout mancanti: **float**, posizionamento assoluto/fisso/sticky, **grid** (oggi trattato come flex), tabelle complete, multicolonna, `writing-mode`, testo bidirezionale.
+- Trasformazioni, transizioni, animazioni, filtri, ombre, gradienti, `z-index` e contesti di impilamento completi.
+- Shaping del testo (HarfBuzz o equivalente), font di sistema con metriche reali, sillabazione, emoji.
+
+### 6. Immagini
+- **PNG fatto** (`web::image::png`: tutti i tipi di colore e profondità, tRNS, Adam7, CRC; vettori in `web/testdata/png` da `tools/gen-png-tests.py`). Le immagini vengono scaricate (max 64 per pagina, contenuto misto bloccato), usate per le dimensioni intrinseche e disegnate con alfa.
+- Mancano JPEG, GIF, WebP, SVG (restano segnaposto), gamma e profili colore, scalatura con filtro (oggi al pixel più vicino), `background-image`, caricamento progressivo.
+
+### 7. JavaScript — **fuori scope per ora**
+Nessun motore JS. Molti siti moderni senza JS mostrano poco o nulla. Un motore JS conforme (con JIT,
+GC, DOM bindings, Web API) è il lavoro più grande di tutti: va pianificato a parte. Il tree builder
+lavora già con "scripting disattivato" (`<noscript>` viene mostrato).
+
+### 8. Qualità e prestazioni
+- Suite ufficiali: html5lib-tests, WPT (URL, CSS, HTML), Acid2 come traguardo intermedio.
+- Fuzzing continuo di tokenizer HTML/CSS, URL e inflate.
+- Misure di memoria e tempo su hardware reale; invalidazione incrementale di stile e layout.
+- Accessibilità (albero di accessibilità, lettori di schermo), stampa, zoom.

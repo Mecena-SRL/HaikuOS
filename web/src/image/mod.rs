@@ -1,0 +1,48 @@
+//! Immagini decodificate in RGBA a 8 bit (alfa non premoltiplicato).
+
+pub mod png;
+
+use alloc::vec::Vec;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    /// Pixel `0xAARRGGBB`, riga per riga.
+    pub pixels: Vec<u32>,
+}
+
+impl Image {
+    pub fn get(&self, x: u32, y: u32) -> u32 {
+        self.pixels[(y * self.width + x) as usize]
+    }
+}
+
+/// Limite di pixel per immagine (difesa contro le "bombe" di dimensioni).
+pub const MAX_PIXELS: u64 = 32 * 1024 * 1024;
+
+/// Decodifica in base alla firma dei byte. Solo PNG per ora (JPEG, GIF, WebP: roadmap).
+pub fn decode(data: &[u8]) -> Option<Image> {
+    if data.starts_with(&png::SIGNATURE) {
+        return png::decode(data).ok();
+    }
+    None
+}
+
+/// Immagini decodificate di un documento, per URL risolto.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ImageCache {
+    pub entries: Vec<(alloc::string::String, Image)>,
+}
+
+impl ImageCache {
+    pub fn get(&self, url: &str) -> Option<&Image> {
+        self.entries.iter().find(|(u, _)| u == url).map(|(_, i)| i)
+    }
+
+    pub fn insert(&mut self, url: alloc::string::String, img: Image) {
+        if self.get(&url).is_none() {
+            self.entries.push((url, img));
+        }
+    }
+}

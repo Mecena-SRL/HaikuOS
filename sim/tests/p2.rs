@@ -78,6 +78,9 @@ fn swap_esaurito_e_pagina_casuale_troppo_grande() {
     sw.page_out(&vec![0u8; PAGE_BYTES]).unwrap();
     assert_eq!(sw.page_out(&vec![0u8; PAGE_BYTES]), Err(SwapError::NoFreeBlock));
     let random: Vec<u8> = (0..PAGE_BYTES).map(|i| (i as u32).wrapping_mul(2654435761) as u8).collect();
+    // Anche una pagina incomprimibile entra: il blocco è dimensionato sul caso peggiore.
     let mut sw2 = Swap::new(1, Vault::new([3; 16], 1, 512));
-    assert_eq!(sw2.page_out(&random), Err(SwapError::TooLarge));
+    let b = sw2.page_out(&random).unwrap();
+    assert_eq!(sw2.page_in(b).unwrap(), random);
+    assert_eq!(sw2.page_out(&vec![0u8; PAGE_BYTES + 1]), Err(SwapError::TooLarge));
 }

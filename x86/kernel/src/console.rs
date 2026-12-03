@@ -70,14 +70,60 @@ unsafe fn newline() {
     }
 }
 
+/// Console condivisa tra i core (il core di rete stampa gli avvisi). Rientrante sullo stesso core.
+static LOCK: crate::corelock::CoreLock = crate::corelock::CoreLock::new();
+
+/// Vero se qualcuno sta scrivendo: la rete in sottofondo non scrive a metà di un'altra riga.
+pub fn busy() -> bool {
+    LOCK.held()
+}
+
 pub fn puts(s: &str) {
+    let _g = LOCK.enter();
+    puts_raw(s);
+}
+
+fn puts_raw(s: &str) {
     for b in s.bytes() {
         if b == b'\n' {
             serial_byte(b'\r');
         }
         serial_byte(b);
         vga_byte(b);
+        keep(b);
     }
+}
+
+/// Righe dei driver che sullo schermo UEFI non si vedrebbero (niente VGA testo, niente seriale sui
+/// Mac, PC con UEFI): `[bce]`, `[ok] Apple`, `[nv]`, `[ok] NVIDIA`. `main` le mostra prima della scrivania.
+static mut LINE: ([u8; 96], usize) = ([0; 96], 0);
+static mut KEPT: ([u8; 1536], usize) = ([0; 1536], 0);
+
+fn keep(b: u8) {
+    // SAFETY: chiamato sotto LOCK.
+    let (line, kept) = unsafe { (&mut *core::ptr::addr_of_mut!(LINE), &mut *core::ptr::addr_of_mut!(KEPT)) };
+    if b != b'\n' {
+        if line.1 < line.0.len() {
+            line.0[line.1] = b;
+            line.1 += 1;
+        }
+        return;
+    }
+    let l = &line.0[..line.1];
+    if [&b"[bce]"[..], b"[ok] Apple", b"[nv]", b"[ok] NVIDIA"].iter().any(|p| l.starts_with(p)) && kept.1 + l.len() < kept.0.len() {
+        kept.0[kept.1..kept.1 + l.len()].copy_from_slice(l);
+        kept.0[kept.1 + l.len()] = b'\n';
+        kept.1 += l.len() + 1;
+    }
+    line.1 = 0;
+}
+
+/// Righe tenute da `keep` (testo ASCII, una per riga).
+pub fn kept() -> &'static str {
+    let _g = LOCK.enter();
+    // SAFETY: solo byte ASCII dalle stringhe dei driver; si scrive solo all'avvio.
+    let k = unsafe { &*core::ptr::addr_of!(KEPT) };
+    core::str::from_utf8(&k.0[..k.1]).unwrap_or("")
 }
 
 pub fn put_dec(mut n: u32) {

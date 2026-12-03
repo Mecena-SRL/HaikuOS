@@ -32,6 +32,20 @@ impl Hash {
         diff == 0
     }
 
+    /// Legge il formato di `encode`. `None` se il testo non è valido.
+    pub fn decode(s: &str) -> Option<Self> {
+        let mut it = s.trim().split('$');
+        if it.next()? != "pbkdf2-sha256" {
+            return None;
+        }
+        let iterations: u32 = it.next()?.parse().ok().filter(|&n| n > 0)?;
+        let (mut salt, mut digest) = ([0u8; SALT_LEN], [0u8; DIGEST_LEN]);
+        if !unhex(it.next()?, &mut salt) || !unhex(it.next()?, &mut digest) || it.next().is_some() {
+            return None;
+        }
+        Some(Self { iterations, salt, digest })
+    }
+
     /// Formato: `pbkdf2-sha256$<iterazioni>$<sale hex>$<digest hex>`.
     pub fn encode(&self) -> Text<128> {
         let mut out = [0u8; 128];
@@ -66,6 +80,21 @@ impl Hash {
         }
         Text::from_bytes(&out[..n]).unwrap_or_else(Text::empty)
     }
+}
+
+fn unhex(s: &str, out: &mut [u8]) -> bool {
+    let b = s.as_bytes();
+    if b.len() != out.len() * 2 {
+        return false;
+    }
+    let nib = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    for (i, o) in out.iter_mut().enumerate() {
+        match (nib(b[2 * i]), nib(b[2 * i + 1])) {
+            (Some(h), Some(l)) => *o = h << 4 | l,
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn hex_byte(b: u8, out: &mut [u8; 2]) {
