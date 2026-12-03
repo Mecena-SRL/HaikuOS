@@ -49,19 +49,21 @@ partono da 480×272 e salgono a 1920×1080.
 | Scrivanie virtuali | Ctrl+←/→, Ctrl+1…9, scorrimento animato, Mission Control con miniature vere e trascinamento delle finestre tra scrivanie | `desk.rs` |
 | Overlay | Spotlight (Cmd+Spazio: app, file, calcoli), Cmd+Tab, Centro di controllo, centro notifiche con calendario, notifiche a comparsa, Applicazioni (F4), schermata di blocco | `desk.rs` |
 | File | Schede, vista divisa, icone/elenco/colonne/galleria, miniature vere, pannello informazioni, etichette, ricerca, cestino con ripristino, trascinamento, selezione a riquadro, copia/taglia/incolla, rinomina in linea, anteprima rapida | `apps/files.rs` |
-| Kairos (album foto) | Libreria per mese, album, preferiti, video, zoom della griglia, visore con ritocchi veloci (esposizione, saturazione, calore), rotazione, presentazione; «Modifica» apre Lumen; immagini vere decodificate da prisma | `apps/photos.rs` |
-| Lumen | Sviluppo fotografico: foto al centro e pannello delle regolazioni della ricetta (`suite::lumen::Recipe`); per ora una bozza | `apps/lumen.rs` |
-| Musica | Brani, album, artisti, video; coda, casuale, ripeti, avanzamento trascinabile, volume, fotogrammi video; WAV/AIFF/FLAC/MP3/Ogg veri suonano a flusso sull'uscita audio; filmati veri (MP4, MKV/WebM, AVI, IVF: VP8, MJPEG, HKV) decodificati da prisma | `apps/music.rs` |
-| Diapason | Rullo di pianoforte del file `.diapason`: clic mette/toglie note, Spazio suona sull'uscita audio, +/− tempo | `apps/diapason.rs` |
-| Moviola | Sequenza del file `.moviola`: anteprima sotto la testina, linea temporale, riordino e rimozione delle clip | `apps/moviola.rs` |
-| Biblioteca | Lettore di testi e Markdown impaginati sulla finestra, segnalibri, scaffale dei libri | `apps/biblioteca.rs` |
+| Kairos (album foto) | Libreria per anni, mesi, giorni e tutte; Ricordi in film con musica; Persone e animali, Luoghi su mappa dal GPS EXIF, album e album smart, ricerca per categorie; visore con info EXIF e istogramma, ritocchi non distruttivi e 11 filtri; eliminati di recente (30 giorni); «Modifica in Lumen» (Cmd E); libreria in `/Sistema/kairos.libreria` | `apps/photos.rs` |
+| Lumen | Sviluppo fotografico non distruttivo (`.<nome>.lumen` accanto alla foto): base, presenza, bilanciamento con contagocce, curve, mixer colore, viraggio, dettaglio, effetti, bianco e nero; ritaglio e raddrizza; 14 preset; versioni, istantanee e cronologia; libreria, lente, prima/dopo; esportazione JPEG/PNG | `apps/lumen.rs` |
+| Musica | Libreria (recenti, artisti, album, brani, video, generi, compositori), playlist e playlist smart, coda modificabile, senza pause e dissolvenza incrociata, Sound Check, EQ a 10 bande, velocità, A-B, timer; MP3/FLAC/WAV/AIFF/Ogg a flusso; video MKV/WebM/MP4/AVI (VP8, MJPEG, HKV) con sottotitoli SRT; conversione | `apps/music.rs` |
+| Diapason | Studio alla GarageBand: tracce MIDI, audio e batterista, rullo di pianoforte, editor d'onda, Smart Drummer, 60 loop, 30 suoni, Smart Controls, EQ, effetti e Amp Designer, automazione, mixer, master, tastiera e digitazione musicale; esporta WAV/FLAC/AIFF | `apps/diapason.rs` |
+| Moviola | Montaggio alla iMovie: progetti e trailer (6 modelli), browser dei media, trama magnetica, clip collegate (PiP, schermo diviso, chiave verde/blu), 7 transizioni, titoli animati, velocità, colore e filtri, musica con abbassamento; esporta HKV in MKV/MP4 | `apps/moviola.rs` |
+| Biblioteca | Lettore alla Libri del Mac: Markdown, EPUB e PDF (testo); home, libreria e raccolte (anche i manuali di HaikuOS), due pagine affiancate, pagina arricciata, temi, indice, segnalibri, sottolineature con note, ricerca | `apps/biblioteca.rs` |
 | Uscita audio | Unica implementazione di `suite::audio::Sink` (stereo i16, ≤ 1 s): la usano Musica e Diapason, il kernel la svuota sull'AC'97 | `audio.rs` |
 | Anteprima | Immagini, testi e codice; zoom, trascinamento, rotazione, miniature della cartella | `apps/preview.rs` |
 | Altre | Terminale (ls, cd, cat, mkdir, mv, cp, rm, open…), Testo, Calcolatrice, Impostazioni, Informazioni | `apps/` |
 | Kernel x86 | Con ≥ 512 MB di RAM: heap grande a 128 MB, input PS/2 completo (modificatori, tastiera italiana, rotella), ridisegno solo se la scena cambia, altrimenti si ricopia solo il puntatore | `x86/kernel/src/desk.rs`, `mem.rs` |
 
-Manuali delle app della suite (Kairos, Lumen, Diapason, Moviola, Biblioteca, Musica, server MCP):
-[`manuali/`](manuali/README.md).
+Manuali delle app della suite (Kairos, Lumen, Diapason, Moviola, Biblioteca, Musica, server MCP,
+primi passi, prisma), leggibili anche in Biblioteca nella raccolta «Manuali di HaikuOS». Anteprime
+di ogni vista: `cd desk && cargo run --release --example preview 1280 800 <dir> <scena>`.
+Indice dei manuali: [`manuali/`](manuali/README.md).
 
 Risoluzione minima 480×272 (prima PSP), poi 1280×800 e 1920×1080; con schermi ≥ 2560 px la
 scala è 2×. Anteprime: `design/screens/desk/*_480x272.png` e `*_1920x1080.png`; schermate reali
