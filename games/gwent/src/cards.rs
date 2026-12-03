@@ -57,7 +57,7 @@ pub const DEFS: [Def; 25] = [
     def("Lupo alfa", Unit, Close, 5, 1, "Schieramento: pesca dal mazzo gli altri Lupi."),    // 6
     def("Lupo bianco", Unit, Close, 4, 1, "Schieramento: pesca dal mazzo gli altri Lupi."),  // 7
     def("Guaritore", Medic, Close, 0, 0, "Riporta in mano l'unita piu forte del cimitero."), // 8
-    def("Stendardo", Morale, Close, 2, 0, "Morale: +1 a ogni unita della sua fila."),        // 9
+    def("Stendardo", Morale, Close, 2, 0, "Potenza 2. Morale: +1 a ogni unita della sua fila."),        // 9
     def("Spia", Spy, Close, 2, 0, "Va nella fila avversaria. Pesca 2 carte. Punti a lui."),   // 10
     def("Arciere", Unit, Ranged, 4, 2, "Schieramento: pesca dal mazzo gli altri Arcieri."),  // 11
     def("Balestriere", Unit, Ranged, 5, 2, "Schieramento: pesca dal mazzo gli altri Arcieri."), // 12
@@ -65,7 +65,7 @@ pub const DEFS: [Def; 25] = [
     def("Mago", Unit, Ranged, 7, 0, "Solo potenza."),                                        // 14
     def("Catapulta", Unit, Ranged, 8, 0, "Solo potenza."),                                   // 15
     def("Novizio", Unit, Ranged, 1, 0, "Solo potenza."),                                     // 16
-    def("Trombettiere", Morale, Ranged, 2, 0, "Morale: +1 a ogni unita della sua fila."),    // 17
+    def("Trombettiere", Morale, Ranged, 2, 0, "Potenza 2. Morale: +1 a ogni unita della sua fila."),    // 17
     def("Esploratore", Spy, Ranged, 1, 0, "Va nella fila avversaria. Pesca 2 carte. Punti a lui."), // 18
     def("Guaritrice", Medic, Ranged, 0, 0, "Riporta in mano l'unita piu forte del cimitero."), // 19
     def("Gelo", Frost, Close, 0, 0, "Meteo: la fila vicina scende a potenza 1."),           // 20
