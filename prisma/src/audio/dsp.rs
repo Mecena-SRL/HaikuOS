@@ -680,7 +680,7 @@ impl Chorus {
         let n = (rate * 0.05) as usize;
         Chorus { l: Line::new(n), r: Line::new(n), rate, ph: 0.0, speed, base, depth, feedback, mix: 0.5 }
     }
-    pub fn chorus(rate: f32) -> Self {
+    pub fn new(rate: f32) -> Self {
         Self::with(rate, 0.8, 0.012, 0.006, 0.0)
     }
     pub fn flanger(rate: f32) -> Self {
@@ -1264,7 +1264,7 @@ impl Loudness {
     pub fn new(rate: u32, channels: usize) -> Self {
         let fs = rate as f32;
         // Pre-filtro (shelf acuto) e RLB (passa-alto), formule per qualsiasi frequenza.
-        let (f0, g, q) = (1681.974_5f32, 3.999_843_9f32, 0.707_175_25f32);
+        let (f0, g, q) = (1_681.974_5f32, 3.999_843_9f32, 0.707_175_25f32);
         let k = tan(PI * f0 / fs) as f64;
         let vh = db(g) as f64;
         let vb = pow(vh as f32, 0.499_666_77) as f64;
@@ -1561,7 +1561,7 @@ mod tests {
     #[test]
     fn modulation() {
         let x = sine(440.0, 0.5, 48000);
-        for fx in [&mut Chorus::chorus(FS) as &mut dyn Effect, &mut Chorus::flanger(FS), &mut Phaser::new(FS), &mut Tremolo::new(FS, 5.0, 0.5)] {
+        for fx in [&mut Chorus::new(FS) as &mut dyn Effect, &mut Chorus::flanger(FS), &mut Phaser::new(FS), &mut Tremolo::new(FS, 5.0, 0.5)] {
             let (l, r) = run(fx, &x, &x, 64);
             assert!(peak(&l) < 2.0 && peak(&l) > 0.1 && l != x && peak(&r) > 0.1);
         }
@@ -1572,7 +1572,7 @@ mod tests {
         let y = mono(&mut t, &vec![1.0; 48000]);
         assert!(y.iter().fold(1f32, |m, &v| m.min(v)) < 1e-3 && peak(&y) > 0.999);
         // Il chorus sposta l'intonazione di poco: resta vicino a 440 Hz.
-        let y = mono(&mut Chorus::chorus(FS), &x);
+        let y = mono(&mut Chorus::new(FS), &x);
         assert!(tone_at(&y[24000..], 440.0) > 0.2);
     }
 

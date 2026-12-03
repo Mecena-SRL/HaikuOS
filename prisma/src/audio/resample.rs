@@ -317,10 +317,10 @@ mod tests {
         let (mut got, mut i) = (Vec::new(), 0);
         let mut buf = [0f32; 64];
         while i < x.len() {
-            let n = ((g.next() % 300) as usize * 2).min(x.len() - i);
+            let n = ((g.bits() % 300) as usize * 2).min(x.len() - i);
             let mut part = &x[i..i + n];
             while !part.is_empty() {
-                let (c, o) = b.process(part, &mut buf[..(g.next() % 30 + 2) as usize * 2]);
+                let (c, o) = b.process(part, &mut buf[..(g.bits() % 30 + 2) as usize * 2]);
                 got.extend_from_slice(&buf[..o * 2]);
                 part = &part[c * 2..];
             }

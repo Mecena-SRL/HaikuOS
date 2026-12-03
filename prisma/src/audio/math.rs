@@ -5,7 +5,7 @@
 use core::f32::consts::{FRAC_PI_2, LN_2, LOG10_E, LOG2_E};
 
 pub fn floor(x: f32) -> f32 {
-    if !(x.abs() < 8_388_608.0) {
+    if x.is_nan() || x.abs() >= 8_388_608.0 {
         return x; // già intero, infinito o NaN
     }
     let i = x as i32 as f32;
@@ -22,8 +22,11 @@ pub fn fract(x: f32) -> f32 {
 }
 
 pub fn sqrt(x: f32) -> f32 {
-    if !(x > 0.0) || x == f32::INFINITY {
-        return if x == 0.0 || x == f32::INFINITY { x } else { f32::NAN };
+    if x == 0.0 || x == f32::INFINITY {
+        return x;
+    }
+    if x.is_nan() || x < 0.0 {
+        return f32::NAN;
     }
     let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FBD_1DF5);
     for _ in 0..3 {
@@ -54,7 +57,7 @@ pub fn exp2(x: f32) -> f32 {
 
 pub fn exp(x: f32) -> f32 {
     // Cody-Waite: x = k·ln2 + r, così l'errore non cresce con |x|.
-    if !(x.abs() < 88.8) {
+    if x.is_nan() || x.abs() >= 88.8 {
         return if x.is_nan() { x } else if x > 0.0 { f32::INFINITY } else { 0.0 };
     }
     let k = round(x * LOG2_E);
@@ -63,8 +66,11 @@ pub fn exp(x: f32) -> f32 {
 }
 
 pub fn ln(x: f32) -> f32 {
-    if !(x > 0.0) {
-        return if x == 0.0 { f32::NEG_INFINITY } else { f32::NAN };
+    if x == 0.0 {
+        return f32::NEG_INFINITY;
+    }
+    if x.is_nan() || x < 0.0 {
+        return f32::NAN;
     }
     if x == f32::INFINITY {
         return x;
@@ -171,7 +177,7 @@ pub fn midi_hz(p: f32) -> f32 {
 pub struct Rng(pub u32);
 
 impl Rng {
-    pub fn next(&mut self) -> u32 {
+    pub fn bits(&mut self) -> u32 {
         let mut x = self.0;
         x ^= x << 13;
         x ^= x >> 17;
@@ -181,7 +187,7 @@ impl Rng {
     }
     /// Uniforme in [-1, 1).
     pub fn f(&mut self) -> f32 {
-        (self.next() >> 8) as f32 * (2.0 / 16_777_216.0) - 1.0
+        (self.bits() >> 8) as f32 * (2.0 / 16_777_216.0) - 1.0
     }
 }
 
