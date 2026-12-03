@@ -1917,7 +1917,8 @@ impl Diapason {
         let w = (r.w - 40).min(420);
         let pad = if self.compact { 12 } else { 22 };
         // alto quanto il contenuto: titolo, riassunto, formato, nota, destinazione, pulsanti
-        let h = pad * 2 + 34 + th.fs * 2 + 34 + th.fs_small * 3 + 16 + 28 + 12;
+        let notes = if self.compact { 0 } else { th.fs_small * 3 + 16 };
+        let h = (pad * 2 + 34 + th.fs * 2 + 34 + notes + 28 + 12).min(r.h - 16);
         let s = Rect::new(r.cx() - w / 2, r.y + 8, w, h);
         p.shadow(s, 12, 30, 10, rgba(0, 120));
         p.rrect(s, 12, th.window);
@@ -1939,17 +1940,19 @@ impl Diapason {
         }
         y += 34;
         let q = ["44,1 kHz · 16 bit · stereo, senza perdita", "44,1 kHz · 16 bit · compresso senza perdita", "44,1 kHz · 16 bit · stereo, per Mac"][fmt as usize % 3];
-        p.text(s.x + pad + 86, y, th.fs_small, q, th.text2);
-        y += th.fs_small * 3 / 2 + 8;
         // dove finisce, prima di premere: mai sovrascrivere in silenzio
-        let to = match self.file.filter(|&f| cx.fs.exists(f)) {
-            Some(f) => {
-                let dir = cx.fs.node(f).parent;
-                format!("Salva in «{}» come «{}»", cx.fs.node(dir).name, cx.fs.free_name(dir, &format!("{name}.{}", ["wav", "flac", "aiff"][fmt as usize % 3])))
-            }
-            None => "Salva prima il progetto: il brano va nella sua cartella".into(),
-        };
-        p.text_fit(s.x + pad, y, th.fs_small, &to, th.text, s.w - 2 * pad, Weight::Regular);
+        if !self.compact {
+            p.text(s.x + pad + 86, y, th.fs_small, q, th.text2);
+            y += th.fs_small * 3 / 2 + 8;
+            let to = match self.file.filter(|&f| cx.fs.exists(f)) {
+                Some(f) => {
+                    let dir = cx.fs.node(f).parent;
+                    format!("Salva in «{}» come «{}»", cx.fs.node(dir).name, cx.fs.free_name(dir, &format!("{name}.{}", ["wav", "flac", "aiff"][fmt as usize % 3])))
+                }
+                None => "Salva prima il progetto: il brano va nella sua cartella".into(),
+            };
+            p.text_fit(s.x + pad, y, th.fs_small, &to, th.text, s.w - 2 * pad, Weight::Regular);
+        }
         let bw = 100;
         let go = Rect::new(s.r() - pad - bw, s.b() - pad - 28, bw, 28);
         ui::button(p, go, "Esporta", true, &th);
