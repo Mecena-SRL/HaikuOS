@@ -171,7 +171,7 @@ impl<B: AsRef<[u8]>> Stream<B> {
         match &mut self.src {
             Src::Mp3(d) => d.seek(t),
             Src::Vorbis(d) => d.seek(t),
-            Src::Pcm(_, i) => *i = t.min(usize::MAX as u64 / 2) as usize,
+            Src::Pcm(d, i) => *i = t.min((d.len() / self.channels.max(1) as usize) as u64) as usize,
         }
     }
 }

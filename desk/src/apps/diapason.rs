@@ -2891,9 +2891,7 @@ impl App for Diapason {
             };
             let room = out.room();
             let buffered = rate as usize - room.min(rate as usize);
-            let want = (rate as usize / 8).saturating_sub(buffered);
-            s.lag = buffered as u64;
-            want
+            (rate as usize / 8).saturating_sub(buffered)
         } else {
             let dt = cx.now_ms.wrapping_sub(s.ms).min(500);
             s.ms = cx.now_ms;
@@ -2907,10 +2905,7 @@ impl App for Diapason {
                 *x = (*x as i32 * v / 1000) as i16;
             }
             out.write(&buf);
-            s.lag += frames as u64;
-            s.lag = s.lag.min(rate as u64);
-            let room = out.room();
-            s.lag = (rate as usize - room.min(rate as usize)) as u64;
+            s.lag = (rate as usize).saturating_sub(out.room()) as u64;
         }
         self.meters = s.eng.meters();
         // fine del brano (senza ciclo): si ferma da solo

@@ -3,7 +3,7 @@
 //! FlateDecode, font semplici (WinAnsi) e con `ToUnicode` (anche Identity-H a 2 byte).
 //! Portato da `office/src/pdf.rs` con allocazioni. Niente cifratura, grafica né immagini.
 use super::doc::{Block, Doc, Kind, Span};
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{collections::{BTreeMap, BTreeSet}, string::String, vec::Vec};
 use prisma::image::zlib;
 
 const MAX: usize = 32 << 20;
@@ -474,11 +474,11 @@ fn pages(pdf: &[u8], o: &Objs) -> Vec<u32> {
     let root = find(pdf, b"/Root", 0).and_then(|p| rf(pdf, p + 5)).or_else(|| o.map.iter().find(|(_, b)| find(b, b"/Catalog", 0).is_some()).map(|(&n, _)| n));
     let mut out = Vec::new();
     let mut stack: Vec<u32> = root.map(|r| refs(o.get(r), b"/Pages")).unwrap_or_default();
-    let mut guard = 0;
+    // ogni nodo una volta sola: un /Kids che punta a sé stesso non deve esplodere
+    let mut seen = BTreeSet::new();
     while let Some(n) = stack.pop() {
-        guard += 1;
-        if guard > 100_000 {
-            break;
+        if !seen.insert(n) {
+            continue;
         }
         let b = o.get(n);
         let kids = refs(b, b"/Kids");
@@ -600,6 +600,14 @@ mod tests {
     fn hostile() {
         for t in [&b"%PDF"[..], b"%PDF 1 0 obj << /Root 1 0 R /Pages 1 0 R /Kids [1 0 R] >> endobj", b"%PDF 2 0 obj<</Contents 3 0 R>>endobj 3 0 obj<</Filter /FlateDecode>>stream\nxx\nendstream endobj", b"%PDF 9 0 obj ( ((( \\"] {
             let _ = read(t);
+        }
+        // /Kids che elenca sé stesso migliaia di volte: una visita per nodo
+        let kids = "1 0 R ".repeat(3000);
+        let t = alloc::format!("%PDF 9 0 obj<</Root 8 0 R>>endobj 8 0 obj<</Pages 1 0 R>>endobj 1 0 obj<</Kids [{kids}]>>endobj");
+        let _ = read(t.as_bytes());
+        // tag aperto in fondo, anche prima di un carattere multibyte
+        for s in ["a<", "a<è", "<"] {
+            let _ = super::super::epub::tokens(s).count();
         }
     }
 }

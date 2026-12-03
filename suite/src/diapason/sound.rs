@@ -442,9 +442,10 @@ impl Engine {
     }
 
     /// Riempie `out` (L,R interlacciati, i16) e avanza la testina.
-    pub fn render(&mut self, out: &mut [i16]) {
-        for o in out.chunks_mut(BLOCK * 2) {
-            let mut n = o.len() / 2;
+    /// Fine ciclo e fine conteggio accorciano il blocco e si riparte da lì, senza buchi.
+    pub fn render(&mut self, mut o: &mut [i16]) {
+        while o.len() >= 2 {
+            let mut n = (o.len() / 2).min(BLOCK);
             let pos = self.mix.pos();
             if self.count > 0 {
                 // conteggio: solo il metronomo, la testina sta ferma
@@ -474,7 +475,7 @@ impl Engine {
                 o[2 * i] = (self.l[i] * 32767.0).clamp(-32767.0, 32767.0) as i16;
                 o[2 * i + 1] = (self.r[i] * 32767.0).clamp(-32767.0, 32767.0) as i16;
             }
-            o[2 * n..].fill(0);
+            o = &mut o[2 * n..];
         }
     }
 

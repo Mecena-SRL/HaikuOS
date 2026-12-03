@@ -78,8 +78,8 @@ pub fn tokens(s: &str) -> impl Iterator<Item = Tok<'_>> {
             continue;
         }
         if r.starts_with('<') {
-            let e = r.find('>').unwrap_or(r.len() - 1);
-            i += e + 1;
+            let e = r.find('>').unwrap_or(r.len());
+            i += (e + 1).min(r.len());
             let body = &r[1..e];
             if let Some(n) = body.strip_prefix('/') {
                 return Some(Tok::Close(local(n.trim())));

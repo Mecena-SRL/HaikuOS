@@ -43,7 +43,7 @@ pub struct Frame {
 impl Frame {
     /// Fotogramma nero.
     pub fn new(w: u32, h: u32) -> Frame {
-        let (n, c) = ((w * h) as usize, (w.div_ceil(2) * h.div_ceil(2)) as usize);
+        let (n, c) = (w as usize * h as usize, w.div_ceil(2) as usize * h.div_ceil(2) as usize);
         Frame { w, h, y: alloc::vec![16; n], u: alloc::vec![128; c], v: alloc::vec![128; c], key: true, shown: true, ..Default::default() }
     }
 
@@ -125,7 +125,11 @@ impl Decoder {
             Codec::Vp8 => Decoder::Vp8(Default::default()),
             Codec::Hkv => Decoder::Hkv(alloc::boxed::Box::new(HkvDecoder::new())),
             Codec::Mjpeg | Codec::Png => Decoder::Still,
-            Codec::Raw if &t.tag == b"I420" => Decoder::I420(t.w, t.h),
+            // 12 bit per pixel: 4:2:0 a 8 bit (p10/p12 hanno campioni da 2 byte)
+            Codec::Raw if &t.tag == b"I420" && t.bits <= 12 => {
+                image::check_dims(t.w, t.h)?;
+                Decoder::I420(t.w, t.h)
+            }
             _ => return Err(Error::Unsupported),
         })
     }
@@ -137,11 +141,21 @@ impl Decoder {
             Decoder::Hkv(d) => Some(d.decode(p)?.clone()),
             Decoder::Still => Some(Frame::from_image(&image::decode(p)?, Colors { matrix: Matrix::Bt601, full: true })),
             &mut Decoder::I420(w, h) => {
-                let (n, c) = ((w * h) as usize, (w.div_ceil(2) * h.div_ceil(2)) as usize);
+                let (n, c) = (w as usize * h as usize, w.div_ceil(2) as usize * h.div_ceil(2) as usize);
                 let p = p.get(..n + 2 * c).ok_or(Error::Eof)?;
                 Some(Frame { w, h, y: p[..n].to_vec(), u: p[n..n + c].to_vec(), v: p[n + c..].to_vec(), colors: Colors::default(), key: true, shown: true })
             }
         })
+    }
+
+    /// Decodifica un pacchetto solo per aggiornare i riferimenti (VP8, HKV); le immagini
+    /// isolate non servono finché non si mostrano.
+    pub fn skip(&mut self, p: &[u8]) {
+        match self {
+            Decoder::Vp8(d) => _ = d.decode(p),
+            Decoder::Hkv(d) => _ = d.decode(p),
+            _ => {}
+        }
     }
 
     /// Lo stesso in ARGB, senza passare per YUV quando il pacchetto è già un'immagine.
@@ -165,6 +179,8 @@ pub struct Movie {
     pub ms: u64,
     pub track: Track,
     packets: Vec<Packet>,
+    /// Indici dei fotogrammi chiave (il primo pacchetto conta come chiave).
+    keys: Vec<usize>,
     dec: Decoder,
     /// Prossimo pacchetto da decodificare e ultima immagine uscita.
     next: usize,
@@ -175,13 +191,15 @@ impl Movie {
     pub fn open(b: &[u8]) -> Result<Movie> {
         let d = container::demux(b)?;
         let (track, dec) = d.tracks.into_iter().filter(|t| t.video).find_map(|t| Decoder::new(&t).ok().map(|d| (t, d))).ok_or(Error::Unsupported)?;
-        let packets: Vec<Packet> = d.packets.into_iter().filter(|p| p.track == track.id).collect();
+        let mut packets: Vec<Packet> = d.packets.into_iter().filter(|p| p.track == track.id).collect();
+        packets.sort_by_key(|p| p.pts);
         if packets.is_empty() {
             return Err(Error::Eof);
         }
         let last = packets.iter().map(|p| p.pts).max().unwrap_or(0);
         let ms = track.duration_ms.max(Movie::at(&track, last));
-        Ok(Movie { w: track.w, h: track.h, ms, track, packets, dec, next: 0, img: None })
+        let keys = (0..packets.len()).filter(|&i| i == 0 || packets[i].key).collect();
+        Ok(Movie { w: track.w, h: track.h, ms, track, packets, keys, dec, next: 0, img: None })
     }
 
     fn at(t: &Track, pts: i64) -> u64 {
@@ -189,16 +207,22 @@ impl Movie {
     }
 
     /// Immagine da mostrare all'istante `ms`; `None` se nessun fotogramma si decodifica.
+    /// I pacchetti intermedi si decodificano senza convertirli in ARGB.
     pub fn frame(&mut self, ms: u64) -> Option<&Image> {
         let t = &self.track;
-        let want = self.packets.iter().rposition(|p| Movie::at(t, p.pts) <= ms).unwrap_or(0);
-        let key = self.packets[..=want].iter().rposition(|p| p.key).unwrap_or(0);
+        let want = self.packets.partition_point(|p| Movie::at(t, p.pts) <= ms).saturating_sub(1);
+        let key = self.keys[self.keys.partition_point(|&k| k <= want).saturating_sub(1)];
         if want + 1 < self.next || key >= self.next {
             self.next = key;
         }
         while self.next <= want && self.next < self.packets.len() {
-            if let Ok(Some(i)) = self.dec.image(&self.packets[self.next].data) {
-                self.img = Some(i);
+            let d = &self.packets[self.next].data;
+            if self.next == want {
+                if let Ok(Some(i)) = self.dec.image(d) {
+                    self.img = Some(i);
+                }
+            } else {
+                self.dec.skip(d);
             }
             self.next += 1;
         }

@@ -547,6 +547,7 @@ impl Vp8Decoder {
         self.h = h;
         self.mbw = w.div_ceil(16);
         self.mbh = h.div_ceil(16);
+        self.ready = false;
         self.pics = vec![Pic::default(); 4];
         self.refs = [0, 0, 0];
         self.mbs = vec![Mb::default(); (self.mbw + 1) * (self.mbh + 1)];

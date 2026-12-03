@@ -332,8 +332,8 @@ impl Lumen {
         match side_file(cx.fs, id) {
             Some(s) => cx.fs.write(s, b),
             None => {
-                let n = cx.fs.node(id).clone();
-                cx.fs.add(n.parent, &format!(".{}.lumen", n.name), Kind::Blob(b.clone()), b.len() as u64, cx.now_min);
+                let (parent, name) = (cx.fs.node(id).parent, cx.fs.node(id).name.clone());
+                cx.fs.add(parent, &format!(".{name}.lumen"), Kind::Blob(b.clone()), b.len() as u64, cx.now_min);
             }
         }
         self.live = self.doc.recipe().clone();
@@ -641,7 +641,7 @@ impl Lumen {
             if sel {
                 p.stroke(cell, 8, 2, th.accent);
             }
-            let n = cx.fs.node(id).clone();
+            let (fav, name) = (cx.fs.node(id).fav, cx.fs.node(id).name.clone());
             let mut bx = ir.r() - 6;
             if !self.recipe_of(cx.fs, id).is_default() {
                 let br = Rect::new(bx - 20, ir.b() - 26, 20, 20);
@@ -649,12 +649,12 @@ impl Lumen {
                 draw_sym(p, cx.icons, Sym::Sliders, br.inset(5), rgb(0xFFFFFF));
                 bx -= 24;
             }
-            if n.fav {
+            if fav {
                 let br = Rect::new(bx - 20, ir.b() - 26, 20, 20);
                 p.circle(br.cx(), br.cy(), 10, rgba(0, 120));
                 draw_sym(p, cx.icons, Sym::HeartFull, br.inset(5), rgb(0xFFFFFF));
             }
-            p.text_fit(tile.x + 4, cell.b() + 6, th.fs_small, &n.name, if sel { th.text } else { th.text2 }, cw - 8, if sel { Weight::Medium } else { Weight::Regular });
+            p.text_fit(tile.x + 4, cell.b() + 6, th.fs_small, &name, if sel { th.text } else { th.text2 }, cw - 8, if sel { Weight::Medium } else { Weight::Regular });
             self.hit(tile, Hit::Photo(id));
         }
         let rows = (list.len() as i32 + cols - 1) / cols;

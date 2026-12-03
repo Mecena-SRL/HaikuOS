@@ -110,9 +110,12 @@ impl<K> Deck<K> {
                 let ch = s.channels.max(1) as usize;
                 match s.next_frame() {
                     Some(x) => {
+                        // 5.1 (L R C LFE Ls Rs) → stereo: L + 0,707·(C + Ls), senza LFE
+                        let k = |f: &[i16], i: usize| f[i] as f32 / 32768.0;
                         for f in x.chunks_exact(ch) {
-                            st.push(f[0] as f32 / 32768.0);
-                            st.push(f[1.min(ch - 1)] as f32 / 32768.0);
+                            let (c, sl, sr) = if ch >= 6 { (k(f, 2), k(f, 4), k(f, 5)) } else { (0.0, 0.0, 0.0) };
+                            st.push(k(f, 0) + 0.707 * (c + sl));
+                            st.push(k(f, 1.min(ch - 1)) + 0.707 * (c + sr));
                         }
                     }
                     None => self.end = true,
@@ -373,7 +376,8 @@ impl<K: Clone> Engine<K> {
                 }
             }
             k += got;
-            if got < want || (got == 0 && cur.end) {
+            // durata dichiarata troppo corta: finita la dissolvenza si cambia subito
+            if got < want || (got == 0 && cur.end) || (fading && left == 0) {
                 // fine del brano: passa al successivo, se c'è
                 match self.next.take() {
                     Some(nx) => {

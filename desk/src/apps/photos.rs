@@ -612,7 +612,8 @@ impl Photos {
     fn pic(&mut self, cx: &mut Ctx, i: usize, p: &Photo, w: i32, h: i32, fill: bool) -> &Bitmap {
         let key = (i, w, h, fill, edit_key(p));
         if !self.pics.contains_key(&key) {
-            if self.pics.len() > 360 {
+            // sopra le ~570 celle della griglia più fitta a 1920×1080, se no si svuota a ogni fotogramma
+            if self.pics.len() > 1200 {
                 self.pics.clear();
             }
             let b = self.render(cx, i, p, w.clamp(1, 2400), h.clamp(1, 1600), fill);

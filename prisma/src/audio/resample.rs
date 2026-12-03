@@ -3,7 +3,7 @@
 //! finestrato con Kaiser in tabella polifase (256 fasi interpolate), che in
 //! discesa si allarga per non lasciare passare l'aliasing. `Quality::Linear` è
 //! la via veloce a interpolazione lineare. Campioni f32 interleaved.
-use super::math::{sin, sqrt};
+use super::math::{round, sin, sqrt};
 use crate::{Error, Pcm, Result};
 use alloc::{vec, vec::Vec};
 use core::f32::consts::PI;
@@ -228,7 +228,7 @@ pub fn resample(p: &Pcm, rate: u32, q: Quality) -> Result<Pcm> {
         o += k;
     }
     out.truncate(o * ch);
-    let data = out.iter().map(|&x| (x * 32768.0 + 0.5).clamp(-32768.0, 32767.0) as i32 as i16).collect();
+    let data = out.iter().map(|&x| round(x * 32768.0).clamp(-32768.0, 32767.0) as i16).collect();
     Ok(Pcm { rate, channels: p.channels, data })
 }
 

@@ -52,10 +52,11 @@ pub fn to_image(f: &Frame) -> Image {
     let gu = fix(2.0 * kb * (1.0 - kb) / kg / sc);
     let gv = fix(2.0 * kr * (1.0 - kr) / kg / sc);
     let y0 = if f.colors.full { 0 } else { 16 };
-    let mut px_out = Vec::with_capacity(w * h);
+    // piani troppo corti (file ostile): immagine vuota, senza allocare w×h dichiarati
     if w == 0 || h == 0 || f.y.len() < w * h || f.u.len() < cw * h.div_ceil(2) || f.v.len() < cw * h.div_ceil(2) {
-        return Image { w: f.w, h: f.h, px: alloc::vec![0xFF00_0000; w * h] };
+        return Image { w: 0, h: 0, px: Vec::new() };
     }
+    let mut px_out = Vec::with_capacity(w * h);
     let ch = h.div_ceil(2);
     let (mut cu, mut cv) = (alloc::vec![0i32; cw], alloc::vec![0i32; cw]);
     for y in 0..h {

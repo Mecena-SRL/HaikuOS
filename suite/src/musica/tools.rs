@@ -134,9 +134,9 @@ fn edit(s: &mut State, a: &Value) -> Result<String, String> {
 fn status(s: &mut State, _a: &Value) -> Result<String, String> {
     let m = &s.music;
     let o = &m.opt;
-    let cur = m.queue.current().and_then(|p| m.lib.find(p)).map(|i| line(&m.lib.songs[i]));
+    let cur = m.queue.current().and_then(|p| m.lib.find(p)).map(|i| &m.lib.songs[i]);
     let mut r = match cur {
-        Some(c) => format!("{} {} / {}\t{}", if m.playing { "▶" } else { "❚❚" }, mmss(m.pos), mmss(m.lib.songs[m.lib.find(m.queue.current().unwrap()).unwrap()].ms), c),
+        Some(c) => format!("{} {} / {}\t{}", if m.playing { "▶" } else { "❚❚" }, mmss(m.pos), mmss(c.ms), line(c)),
         None => "fermo / stopped\n".into(),
     };
     r += &format!(

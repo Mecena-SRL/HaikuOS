@@ -52,7 +52,7 @@ fn run(b: &[u8]) -> (Duration, usize) {
         (0..10_000).map_while(|_| r.next(&mut read).ok().flatten()).for_each(drop);
     }
     if let Ok(mut m) = video::Movie::open(b) {
-        for t in [m.ms, 0, m.ms / 2] {
+        for t in [m.ms, 0, m.ms / 2, u64::MAX / 2] {
             let _ = m.frame(t);
         }
     }
@@ -188,6 +188,10 @@ fn bombs() {
         m.extend(b"moov");
     }
     all.push(("mp4 annidato", m));
+    // AVI I420 131072² (w·h trabocca u32) e VP8 con un fotogramma chiave rotto dopo il cambio di misura
+    for f in ["bomba_i420.avi", "bomba_vp8.ivf"] {
+        all.push((f, std::fs::read(format!("{}/tests/data/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()));
+    }
     for (name, b) in &all {
         let (t, mem) = run(b);
         assert!(t < Duration::from_secs(if cfg!(debug_assertions) { 20 } else { 2 }), "{name}: {t:?}");

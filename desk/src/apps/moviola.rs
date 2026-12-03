@@ -31,7 +31,7 @@ use alloc::{
     vec::Vec,
 };
 use prisma::{Image, Pcm};
-use suite::audio::Feeder;
+use suite::audio::{Feeder, Sink};
 use suite::moviola::{self as mv, export, gen, render, trailer, Clip, Project, FULL};
 
 const YELLOW: u32 = 0xFFD60A;
@@ -1836,14 +1836,14 @@ impl Moviola {
 
     fn draw_wave(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, src: &str, from: u32, to: u32, vol: u16, col: Color, sel: bool) {
         p.rrect(r, 4, fade(col, 90));
-        let w = self.wave(cx, src).to_vec();
+        let tl = self.tl;
+        let w = self.wave(cx, src);
         if !w.is_empty() {
             let n = (to - from) / 20;
             let mid = r.y + r.h / 2;
-            let x0 = r.x.max(self.tl.x);
-            for x in x0..r.r().min(self.tl.r()) {
+            for x in r.x.max(tl.x)..r.r().min(tl.r()) {
                 let k = ((from / 20) as u64 + (x - r.x) as u64 * n as u64 / r.w.max(1) as u64) as usize;
-                let v = w[k % w.len()] as i32 * vol.min(200) as i32 / 100;
+                let v = w[k.min(w.len() - 1)] as i32 * vol.min(200) as i32 / 100;
                 let a = (v * (r.h - 4) / 2 / 255).clamp(1, r.h / 2 - 1);
                 p.fill(Rect::new(x, mid - a, 1, 2 * a), col);
             }
@@ -2556,16 +2556,19 @@ impl App for Moviola {
         let dt = cx.now_ms.wrapping_sub(t0).min(500);
         self.playing = Some(cx.now_ms);
         match self.feed.as_mut() {
-            Some((_, f)) => {
-                if let Some(out) = cx.media.out.sink(AppKind::Moviola) {
+            Some((_, f)) => match cx.media.out.sink(AppKind::Moviola) {
+                Some(out) => {
                     f.feed(out, cx.media.volume);
+                    // si mostra ciò che si sente: meno quanto aspetta ancora nell'uscita
+                    let lat = (out.rate() as usize).saturating_sub(out.room()) as u64 * 1000 / out.rate().max(1) as u64;
+                    self.head = (f.ms().saturating_sub(lat as u32)).max(self.head);
+                    if f.done() && lat == 0 {
+                        self.head += dt;
+                    }
                 }
-                self.head = f.ms().max(self.head);
                 // l'uscita non c'è più (un'altra app ha preso l'audio): avanza con l'orologio
-                if cx.media.out.sink(AppKind::Moviola).is_none() {
-                    self.head += dt;
-                }
-            }
+                None => self.head += dt,
+            },
             None => self.head += dt,
         }
         if self.head >= self.doc.ms() {

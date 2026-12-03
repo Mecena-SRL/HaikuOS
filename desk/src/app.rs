@@ -269,7 +269,8 @@ impl Thumbs {
 
     /// Fotogramma `t` (video; per i filmati veri in passi di 40 ms) o immagine fissa.
     pub fn frame(&mut self, fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> &Bitmap {
-        if self.map.len() > 260 {
+        // più delle celle visibili nella griglia più fitta (~570 a 1920×1080)
+        if self.map.len() > 1200 {
             self.map.clear();
         }
         let (w, h) = (w.clamp(1, 2400), h.clamp(1, 1600));
