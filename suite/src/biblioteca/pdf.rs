@@ -112,12 +112,7 @@ impl Objs {
     }
     /// Dati decompressi del flusso nel corpo `b`.
     fn stream(&self, b: &[u8]) -> Option<Vec<u8>> {
-        let s = find(b, b"stream", 0)?;
-        let mut d = s + 6;
-        d += (b.get(d) == Some(&b'\r')) as usize;
-        d += (b.get(d) == Some(&b'\n')) as usize;
-        let e = find(b, b"endstream", d).unwrap_or(b.len());
-        let (dict, data) = (&b[..s], &b[d..e]);
+        let (dict, data) = raw(b)?;
         if find(dict, b"/Filter", 0).is_none() {
             return Some(data.to_vec());
         }
@@ -150,6 +145,16 @@ impl Objs {
         }
         rf(b, i).map(|n| self.get(n))
     }
+}
+
+/// Dizionario e byte grezzi di un flusso.
+fn raw(b: &[u8]) -> Option<(&[u8], &[u8])> {
+    let s = find(b, b"stream", 0)?;
+    let mut d = s + 6;
+    d += (b.get(d) == Some(&b'\r')) as usize;
+    d += (b.get(d) == Some(&b'\n')) as usize;
+    let e = find(b, b"endstream", d).unwrap_or(b.len());
+    Some((&b[..s], &b[d..e]))
 }
 
 fn int_after(b: &[u8], key: &[u8]) -> Option<usize> {
@@ -505,6 +510,64 @@ fn info(pdf: &[u8], key: &[u8]) -> String {
     }
     let e = find(pdf, b")", i).unwrap_or(i + 1);
     pdf[i + 1..e].iter().map(|&b| winansi(b)).collect::<String>().trim().into()
+}
+
+/// Immagini delle pagine (PDF di scansioni: fumetti, riviste): per pagina la più grande, già
+/// codificata. JPEG (DCTDecode) così com'è; Flate a 8 bit RGB o grigi come PNM. Le pagine
+/// senza immagini si saltano.
+pub fn images(pdf: &[u8]) -> Vec<Vec<u8>> {
+    if !pdf.starts_with(b"%PDF") || find(pdf, b"/Encrypt", 0).is_some() {
+        return Vec::new();
+    }
+    let o = Objs::scan(pdf);
+    let mut out = Vec::new();
+    for p in pages(pdf, &o) {
+        let mut node = o.get(p);
+        let mut best: Option<(usize, Vec<u8>)> = None;
+        for _ in 0..8 {
+            if let Some(xo) = o.dict(node, b"/Resources").and_then(|r| o.dict(r, b"/XObject")) {
+                let mut i = 0;
+                while let Some(q) = find(xo, b"/", i) {
+                    let mut e = q + 1;
+                    while e < xo.len() && !delim(xo[e]) {
+                        e += 1;
+                    }
+                    i = e;
+                    if let Some(im) = rf(xo, e).and_then(|n| image(&o, o.get(n))) {
+                        if best.as_ref().is_none_or(|b| im.0 > b.0) {
+                            best = Some(im);
+                        }
+                    }
+                }
+                break;
+            }
+            match refs(node, b"/Parent").first() {
+                Some(&p) => node = o.get(p),
+                None => break,
+            }
+        }
+        out.extend(best.map(|b| b.1));
+    }
+    out
+}
+
+/// Un'immagine XObject: (pixel, byte codificati).
+fn image(o: &Objs, b: &[u8]) -> Option<(usize, Vec<u8>)> {
+    let (dict, data) = raw(b)?;
+    find(dict, b"/Image", 0)?;
+    let (w, h) = (int_after(dict, b"/Width")?, int_after(dict, b"/Height")?);
+    if find(dict, b"/DCTDecode", 0).is_some() {
+        return Some((w * h, data.to_vec()));
+    }
+    if int_after(dict, b"/BitsPerComponent") != Some(8) || find(dict, b"/Predictor", 0).is_some() {
+        return None;
+    }
+    let gray = find(dict, b"/DeviceGray", 0).is_some();
+    let n = w.checked_mul(h)?.checked_mul(if gray { 1 } else { 3 })?;
+    let px = o.stream(b)?;
+    let mut v = alloc::format!("P{}\n{w} {h}\n255\n", if gray { 5 } else { 6 }).into_bytes();
+    v.extend_from_slice(px.get(..n)?);
+    Some((w * h, v))
 }
 
 /// Legge un PDF.

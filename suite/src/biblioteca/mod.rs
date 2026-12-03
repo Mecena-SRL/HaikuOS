@@ -1,5 +1,9 @@
 //! Biblioteca: libri e manuali, come Apple Books. Qui c'è tutto tranne il disegno:
-//!  - `doc`: modello a blocchi comune e Markdown; `epub`: EPUB 2/3; `pdf`: testo dei PDF;
+//!  - `doc`: modello a blocchi comune e Markdown; `epub`: EPUB 2/3 (e Word/OpenDocument);
+//!    `pdf`: testo e immagini dei PDF; `hyph`: sillabazione italiana;
+//!  - `comics`: fumetti e manga (CBZ, cartelle di immagini, ordine di lettura, rifilo);
+//!    `opds`: cataloghi in rete (OPDS, Komga, Kavita) e coda dei download;
+//!  - i cataloghi (Libri, Documenti, Fumetti e Manga, Riviste, Manuali) con ordine e filtri;
 //!  - lo scaffale (`Shelf`): libri, posizione, segnalibri, sottolineature con note, raccolte,
 //!    preferenze di lettura; si salva a righe (`to_text`/`from_text`);
 //!  - i libri compresi: i manuali di `docs/manuali/*.md` (sempre aggiornati: `include_str!`)
@@ -8,8 +12,11 @@
 //!
 //! Le posizioni sono caratteri del testo (`Doc::at`), non pagine: restano giuste a ogni
 //! dimensione della finestra e del testo.
+pub mod comics;
 pub mod doc;
 pub mod epub;
+pub mod hyph;
+pub mod opds;
 pub mod pdf;
 
 use crate::json::Value;
@@ -57,7 +64,58 @@ pub fn is_manual(path: &str) -> bool {
 }
 
 pub fn is_pdf(path: &str) -> bool {
-    path.len() > 4 && path[path.len() - 4..].eq_ignore_ascii_case(".pdf")
+    ext(path).eq_ignore_ascii_case("pdf")
+}
+
+/// Estensione del file (senza punto).
+pub fn ext(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path).rsplit_once('.').map_or("", |e| e.1)
+}
+
+/// Cataloghi della barra laterale, ognuno con la sua vista. Si riempiono da soli.
+pub const CATALOGS: [&str; 5] = ["Libri", "Documenti", "Fumetti e Manga", "Riviste", "Manuali di HaikuOS"];
+
+/// Catalogo di un file (indice in `CATALOGS`): manuali; tutto quello che sta in una cartella
+/// di fumetti (Fumetti, Manga…) e gli archivi CBZ/CBR; i PDF in una cartella «Riviste»;
+/// PDF, Word, OpenDocument e testi sono documenti; EPUB e Markdown libri.
+pub fn catalog(path: &str) -> usize {
+    let dirs = || path.split('/').rev().skip(1);
+    if is_manual(path) {
+        4
+    } else if comics::is_comic(path) || dirs().any(|d| comics::ROOTS.contains(&d)) {
+        2
+    } else if dirs().any(|d| d == "Riviste" || d == "Magazine") {
+        3
+    } else if ["pdf", "docx", "odt", "txt"].iter().any(|e| e.eq_ignore_ascii_case(ext(path))) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Ordini e filtri delle viste dei cataloghi.
+pub const SORTS: [&str; 4] = ["Recenti", "Titolo", "Autore", "Avanzamento"];
+pub const FILTERS: [&str; 4] = ["Tutti", "Da iniziare", "In corso", "Finiti"];
+
+/// Il libro passa il filtro `f` (indice in `FILTERS`)?
+pub fn keep(b: &Book, f: u8) -> bool {
+    match f {
+        1 => b.opened == 0 && !b.done,
+        2 => b.opened > 0 && !b.done,
+        3 => b.done,
+        _ => true,
+    }
+}
+
+/// Confronto per l'ordine `s` (indice in `SORTS`); a parità, il titolo in ordine naturale.
+pub fn order(a: &Book, b: &Book, s: u8) -> core::cmp::Ordering {
+    let t = || comics::natural(&a.title, &b.title);
+    match s {
+        1 => t(),
+        2 => comics::natural(&a.author, &b.author).then_with(t),
+        3 => b.progress().cmp(&a.progress()).then_with(t),
+        _ => b.opened.cmp(&a.opened).then_with(t),
+    }
 }
 
 /// Nome del file senza cartella né estensione.
@@ -70,8 +128,13 @@ pub fn stem(path: &str) -> &str {
 /// Apre un libro dai suoi byte: PDF, EPUB, Markdown o testo. `load` legge le immagini
 /// del Markdown (percorsi relativi al libro).
 pub fn open(path: &str, bytes: &[u8], load: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<Doc, String> {
+    if comics::is_comic(path) {
+        return Err("è un fumetto: si sfoglia a pagine (biblioteca_comic) / a comic".into());
+    }
     let mut d = if bytes.starts_with(b"%PDF") {
         pdf::read(bytes)?
+    } else if bytes.starts_with(b"PK") && matches!(ext(path), "docx" | "odt" | "DOCX" | "ODT") {
+        epub::office(bytes)?
     } else if bytes.starts_with(b"PK") {
         epub::read(bytes)?
     } else {
@@ -101,8 +164,8 @@ pub const FONTS: [&str; 2] = ["Source Serif", "Inter"];
 /// Corpi del testo (punti, a schermo normale).
 pub const SIZES: [i32; 7] = [13, 15, 17, 19, 22, 26, 30];
 pub const SPACINGS: [&str; 3] = ["Compatta", "Normale", "Ampia"];
-/// Raccolte fisse (le altre le crea chi legge).
-pub const COLLECTIONS: [&str; 5] = ["Manuali di HaikuOS", "Libri", "PDF", "Da leggere", "Finiti"];
+/// Raccolte fisse: i cataloghi, «Da leggere» e «Finiti» (le altre le crea chi legge).
+pub const COLLECTIONS: [&str; 7] = ["Libri", "Documenti", "Fumetti e Manga", "Riviste", "Manuali di HaikuOS", "Da leggere", "Finiti"];
 
 /// Sottolineatura (con nota facoltativa) tra due posizioni.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -170,12 +233,50 @@ pub struct Prefs {
     pub justify: bool,
     /// Voltapagina: arricciata invece che scorrimento.
     pub curl: bool,
+    /// A capo con il trattino (sillabazione italiana).
+    pub hyphen: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: 0, font: 0, size: 2, spacing: 1, justify: false, curl: false }
+        Prefs { theme: 0, font: 0, size: 2, spacing: 1, justify: false, curl: false, hyphen: true }
     }
+}
+
+/// Sfondi del lettore di fumetti.
+pub const BACKGROUNDS: [(&str, u32); 3] = [("Nero", 0x000000), ("Grigio", 0x2C2C2E), ("Bianco", 0xFFFFFF)];
+
+/// Preferenze del lettore di fumetti (valgono per tutte le serie che non ne hanno di proprie).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ComicPrefs {
+    /// Modo per i fumetti senza indicazioni (`comics::Mode`); i manga dichiarati vanno da destra
+    /// e le strisce lunghe in webtoon da soli.
+    pub mode: u8,
+    pub fit: u8,
+    /// Due pagine affiancate quando la finestra è larga.
+    pub double: bool,
+    /// A due pagine, la copertina da sola.
+    pub cover: bool,
+    /// Rifilo automatico dei margini bianchi.
+    pub crop: bool,
+    pub bg: u8,
+    /// Le pagine doppie (larghe) a tutta altezza, da scorrere.
+    pub zoom_wide: bool,
+}
+
+impl Default for ComicPrefs {
+    fn default() -> ComicPrefs {
+        ComicPrefs { mode: 1, fit: 0, double: true, cover: true, crop: true, bg: 0, zoom_wide: false }
+    }
+}
+
+/// Una serie di fumetti (la cartella dei capitoli): modo di lettura proprio e categorie.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Series {
+    pub key: String,
+    /// Modo di lettura (`comics::Mode`), `None` = automatico.
+    pub mode: Option<u8>,
+    pub cats: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -186,6 +287,12 @@ pub struct Shelf {
     pub colls: Vec<String>,
     /// Contatore delle aperture (per «Continua a leggere»).
     pub clock: u32,
+    pub comic: ComicPrefs,
+    /// Categorie dei fumetti (come Komikku) e serie con le loro scelte.
+    pub cats: Vec<String>,
+    pub series: Vec<Series>,
+    /// Fonti in rete: (tipo, nome, indirizzo) — vedi `opds::make`.
+    pub sources: Vec<(String, String, String)>,
 }
 
 /// Scappa tabulazioni, a capo e barre inverse (testo delle note).
@@ -238,11 +345,35 @@ impl Shelf {
             b.opened = c;
         }
     }
-    /// Il libro è nella raccolta `name` (fissa o creata da chi legge)?
+    /// La serie `key` (creata se manca).
+    pub fn series_mut(&mut self, key: &str) -> &mut Series {
+        match self.series.iter().position(|s| s.key == key) {
+            Some(i) => &mut self.series[i],
+            None => {
+                self.series.push(Series { key: key.into(), ..Default::default() });
+                self.series.last_mut().unwrap()
+            }
+        }
+    }
+    /// Mette o toglie una serie da una categoria (creata al volo).
+    pub fn set_category(&mut self, key: &str, cat: &str, on: bool) -> Result<(), String> {
+        field(cat, "|")?;
+        if on && !self.cats.iter().any(|c| c == cat) {
+            self.cats.push(cat.into());
+        }
+        let s = self.series_mut(key);
+        s.cats.retain(|c| c != cat);
+        if on {
+            s.cats.push(cat.into());
+        }
+        Ok(())
+    }
+    /// Il libro è nella raccolta `name` (catalogo, fissa o creata da chi legge)?
     pub fn in_collection(b: &Book, name: &str) -> bool {
+        if let Some(c) = CATALOGS.iter().position(|c| *c == name) {
+            return catalog(&b.path) == c;
+        }
         match name {
-            "Manuali di HaikuOS" => is_manual(&b.path),
-            "Libri" => !is_pdf(&b.path) && !is_manual(&b.path),
             "PDF" => is_pdf(&b.path),
             "Da leggere" => b.want,
             "Finiti" => b.done,
@@ -252,7 +383,7 @@ impl Shelf {
     /// Mette o toglie un libro da una raccolta. Le raccolte create si creano al volo.
     pub fn set_collection(&mut self, path: &str, name: &str, on: bool) -> Result<(), String> {
         field(name, "|")?;
-        if matches!(name, "Manuali di HaikuOS" | "Libri" | "PDF") {
+        if CATALOGS.contains(&name) || name == "PDF" {
             return Err(format!("«{name}» si riempie da sola / automatic collection"));
         }
         if !COLLECTIONS.contains(&name) && !self.colls.iter().any(|c| c == name) {
@@ -280,9 +411,20 @@ impl Shelf {
     /// Righe con tabulazioni: `prefs`, `coll`, `book` seguito dalle sue `note`.
     pub fn to_text(&self) -> String {
         let p = &self.prefs;
-        let mut s = format!("prefs\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", p.theme, p.font, p.size, p.spacing, p.justify as u8, p.curl as u8, self.clock);
+        let mut s = format!("prefs\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", p.theme, p.font, p.size, p.spacing, p.justify as u8, p.curl as u8, self.clock, p.hyphen as u8);
+        let c = &self.comic;
+        s += &format!("comic\t{}\t{}\t{}\t{}\n", c.mode, c.fit, c.double as u8 | (c.cover as u8) << 1 | (c.crop as u8) << 2 | (c.zoom_wide as u8) << 3, c.bg);
         for c in &self.colls {
             s += &format!("coll\t{c}\n");
+        }
+        for c in &self.cats {
+            s += &format!("cat\t{c}\n");
+        }
+        for x in &self.series {
+            s += &format!("serie\t{}\t{}\t{}\n", x.key, x.mode.map_or("-".into(), |m| format!("{m}")), x.cats.join("|"));
+        }
+        for (k, n, u) in &self.sources {
+            s += &format!("source\t{k}\t{n}\t{u}\n");
         }
         for b in &self.books {
             let marks: Vec<String> = b.marks.iter().map(|m| format!("{m}")).collect();
@@ -300,12 +442,19 @@ impl Shelf {
         for l in s.lines() {
             let f: Vec<&str> = l.split('\t').collect();
             match f[..] {
-                ["prefs", t, fo, si, sp, j, c, clock] => {
+                ["prefs", t, fo, si, sp, j, c, clock, ref more @ ..] => {
                     let b = |v: &str, max: usize| n(v).map_or(0, |x| x.min(max as u32 - 1) as u8);
-                    sh.prefs = Prefs { theme: b(t, THEMES.len()), font: b(fo, FONTS.len()), size: b(si, SIZES.len()), spacing: b(sp, SPACINGS.len()), justify: j == "1", curl: c == "1" };
+                    sh.prefs = Prefs { theme: b(t, THEMES.len()), font: b(fo, FONTS.len()), size: b(si, SIZES.len()), spacing: b(sp, SPACINGS.len()), justify: j == "1", curl: c == "1", hyphen: more.first() != Some(&"0") };
                     sh.clock = n(clock).unwrap_or(0);
                 }
+                ["comic", m, f, fl, bg] => {
+                    let fl = n(fl).unwrap_or(7);
+                    sh.comic = ComicPrefs { mode: n(m).unwrap_or(1).min(3) as u8, fit: n(f).unwrap_or(0).min(3) as u8, double: fl & 1 != 0, cover: fl & 2 != 0, crop: fl & 4 != 0, zoom_wide: fl & 8 != 0, bg: n(bg).unwrap_or(0).min(BACKGROUNDS.len() as u32 - 1) as u8 };
+                }
                 ["coll", c] if !c.is_empty() => sh.colls.push(c.into()),
+                ["cat", c] if !c.is_empty() => sh.cats.push(c.into()),
+                ["serie", key, m, cats] => sh.series.push(Series { key: key.into(), mode: n(m).map(|m| m.min(3) as u8), cats: cats.split('|').filter(|c| !c.is_empty()).map(String::from).collect() }),
+                ["source", k, nm, u] => sh.sources.push((k.into(), nm.into(), u.into())),
                 ["book", path, title, author, pos, len, flags, opened, marks, colls] => {
                     let (Some(pos), Some(len), Some(fl), Some(opened)) = (n(pos), n(len), n(flags), n(opened)) else { continue };
                     let mut marks: Vec<u32> = marks.split(',').filter_map(n).collect();
@@ -388,20 +537,27 @@ fn md(b: &Block) -> String {
 
 fn list(s: &mut State, a: &Value) -> Result<String, String> {
     let coll = a.get("collection").str();
-    let mut out = String::new();
+    let pick = |k: &str, names: &[&str]| -> Result<u8, String> {
+        match a.get(k).str() {
+            None => Ok(0),
+            Some(v) => names.iter().position(|n| n.eq_ignore_ascii_case(v)).map(|i| i as u8).ok_or_else(|| format!("{k}: {}", names.join(", "))),
+        }
+    };
+    let (sort, filter) = (pick("sort", &SORTS)?, pick("filter", &FILTERS)?);
     let paths = builtin().into_iter().chain(s.shelf.books.iter().map(|b| b.path.clone())).collect::<Vec<_>>();
-    for p in paths {
-        if s.shelf.get(&p).is_none() {
-            if let Ok(d) = load(s, &p) {
-                s.shelf.ensure(&p, &d);
+    for p in &paths {
+        if s.shelf.get(p).is_none() {
+            if let Ok(d) = load(s, p) {
+                s.shelf.ensure(p, &d);
             }
         }
-        let Some(b) = s.shelf.get(&p) else { continue };
-        if out.contains(&format!("{}\t", b.path)) || coll.is_some_and(|c| !Shelf::in_collection(b, c)) {
-            continue;
-        }
+    }
+    let mut books: Vec<&Book> = s.shelf.books.iter().filter(|b| coll.is_none_or(|c| Shelf::in_collection(b, c)) && keep(b, filter)).collect();
+    books.sort_by(|x, y| order(x, y, sort));
+    let mut out = String::new();
+    for b in books {
         let fl = [(b.want, " · da leggere"), (b.done, " · finito")].iter().filter(|f| f.0).map(|f| f.1).collect::<String>();
-        out += &format!("{}\t{} — {}\t{}%{fl}\n", b.path, b.title, b.author, b.progress());
+        out += &format!("{}\t{} — {}\t{}%{fl}\t{}\n", b.path, b.title, b.author, b.progress(), CATALOGS[catalog(&b.path)]);
     }
     let colls: Vec<&str> = COLLECTIONS.iter().copied().chain(s.shelf.colls.iter().map(|c| c.as_str())).collect();
     Ok(format!("{}raccolte / collections: {}", if out.is_empty() { "nessun libro / no books\n".into() } else { out }, colls.join(", ")))
@@ -569,7 +725,170 @@ fn prefs(s: &mut State, a: &Value) -> Result<String, String> {
     if let Some(t) = pick("turn", &["scorri", "arriccia"])? {
         p.curl = t == 1;
     }
-    Ok(format!("tema {}, carattere {}, corpo {} ({} pt), interlinea {}, giustificato {}, voltapagina {}", THEMES[p.theme as usize], FONTS[p.font as usize], p.size, SIZES[p.size as usize], SPACINGS[p.spacing as usize], p.justify, if p.curl { "arriccia" } else { "scorri" }))
+    if let Value::Bool(h) = a.get("hyphenate") {
+        p.hyphen = *h;
+    }
+    Ok(format!("tema {}, carattere {}, corpo {} ({} pt), interlinea {}, giustificato {}, voltapagina {}, sillabazione {}", THEMES[p.theme as usize], FONTS[p.font as usize], p.size, SIZES[p.size as usize], SPACINGS[p.spacing as usize], p.justify, if p.curl { "arriccia" } else { "scorri" }, p.hyphen))
+}
+
+// ---- fumetti
+
+fn comic_of(s: &State, path: &str) -> Result<comics::Comic, String> {
+    let b = (s.load)(path).ok_or_else(|| format!("file illeggibile / cannot read {path}"))?;
+    comics::open(path, &b)
+}
+
+/// Modo di lettura di un fumetto: della serie, dichiarato (manga), webtoon se le pagine sono
+/// strisce lunghe, altrimenti quello predefinito.
+pub fn mode_for(sh: &Shelf, path: &str, c: &comics::Comic) -> comics::Mode {
+    let key = comics::series_key(path);
+    if let Some(m) = sh.series.iter().find(|x| x.key == key).and_then(|x| x.mode) {
+        return comics::Mode::from(m);
+    }
+    let tall = c.pages.iter().take(4).filter_map(|p| comics::dims(p)).filter(|d| d.1 > d.0 * 2).count();
+    match c.rtl {
+        Some(true) => comics::Mode::Rtl,
+        _ if tall >= 2 || (tall == 1 && c.pages.len() == 1) => comics::Mode::Webtoon,
+        Some(false) => comics::Mode::Ltr,
+        None => comics::Mode::from(sh.comic.mode),
+    }
+}
+
+fn comic(s: &mut State, a: &Value) -> Result<String, String> {
+    let path = field(text(a, "path")?, "")?.to_string();
+    let c = comic_of(s, &path)?;
+    let n = c.pages.len() as u32;
+    if let Some(m) = a.get("mode").str() {
+        let i = comics::MODES.iter().position(|x| x.eq_ignore_ascii_case(m)).ok_or_else(|| format!("mode: {}", comics::MODES.join(", ")))?;
+        s.shelf.series_mut(&comics::series_key(&path)).mode = Some(i as u8);
+    }
+    let mode = mode_for(&s.shelf, &path, &c);
+    let d = Doc::named(&c.title, &c.writer);
+    s.shelf.ensure(&path, &d);
+    s.shelf.touch(&path);
+    let b = s.shelf.find(&path)?;
+    b.len = n;
+    if let Some(p) = int(a, "page") {
+        b.pos = p.clamp(0, n as i64 - 1) as u32;
+    }
+    if matches!(a.get("mark"), Value::Bool(true)) {
+        let at = b.pos;
+        b.toggle_mark(at);
+    }
+    b.pos = b.pos.min(n - 1);
+    if b.pos + 1 == n {
+        (b.done, b.want) = (true, false);
+    }
+    let pg = b.pos as usize;
+    let wide: Vec<bool> = c.pages.iter().map(|p| comics::dims(p).is_some_and(|d| d.0 > d.1)).collect();
+    let sp = comics::spreads(&wide, s.shelf.comic.double && mode.paged(), s.shelf.comic.cover);
+    let group = &sp[comics::spread_of(&sp, pg)];
+    let (w, h) = comics::dims(&c.pages[pg]).unwrap_or((0, 0));
+    let marks: Vec<String> = s.shelf.get(&path).map(|b| b.marks.iter().map(|m| format!("{}", m + 1)).collect()).unwrap_or_default();
+    Ok(format!(
+        "{}\npagina {}/{n} ({w}×{h}{}) · modo {} · a schermo {:?} (da sinistra) · segnalibri: {}",
+        comics::describe(&c),
+        pg + 1,
+        if wide[pg] { ", doppia" } else { "" },
+        comics::MODES[mode as usize],
+        comics::on_screen(group, mode).iter().map(|p| p + 1).collect::<Vec<_>>(),
+        if marks.is_empty() { "nessuno".into() } else { marks.join(", ") }
+    ))
+}
+
+fn series(s: &mut State, a: &Value) -> Result<String, String> {
+    if let (Some(k), Some(c)) = (a.get("series").str(), a.get("category").str()) {
+        s.shelf.set_category(k, c, !matches!(a.get("on"), Value::Bool(false)))?;
+    }
+    let mut keys: Vec<String> = s.shelf.books.iter().filter(|b| catalog(&b.path) == 2).map(|b| comics::series_key(&b.path)).collect();
+    keys.extend(s.shelf.series.iter().map(|x| x.key.clone()));
+    keys.sort_by(|a, b| comics::natural(a, b));
+    keys.dedup();
+    let mut o = String::new();
+    for k in keys {
+        let ch: Vec<&Book> = s.shelf.books.iter().filter(|b| catalog(&b.path) == 2 && comics::series_key(&b.path) == k).collect();
+        let cats = s.shelf.series.iter().find(|x| x.key == k).map_or(String::new(), |x| x.cats.join(", "));
+        o += &format!("{k}\t{} capitoli, {} da leggere\t{cats}\n", ch.len(), ch.iter().filter(|b| !b.done).count());
+        for b in ch {
+            o += &format!("  {}\t{}\t{}\n", b.path, b.title, if b.done { "letto".into() } else { format!("pag. {}/{}", b.pos + 1, b.len) });
+        }
+    }
+    Ok(o + &format!("categorie / categories: {}", s.shelf.cats.join(", ")))
+}
+
+fn source_of(s: &State, a: &Value) -> alloc::boxed::Box<dyn opds::Source> {
+    let kind = a.get("source").str().unwrap_or("Prova");
+    match s.shelf.sources.iter().find(|x| x.1 == kind) {
+        Some((k, n, u)) => opds::make(k, n, u),
+        None => opds::make(kind, kind, a.get("server").str().unwrap_or("")),
+    }
+}
+
+/// Il server MCP non va in rete: risponde solo il catalogo di prova.
+fn no_net(url: &str) -> Result<Vec<u8>, String> {
+    Err(format!("rete non disponibile da qui: {url} / no network"))
+}
+
+fn opds_browse(s: &mut State, a: &Value) -> Result<String, String> {
+    let src = source_of(s, a);
+    let mut url = a.get("url").str().map_or_else(|| src.start(), String::from);
+    let mut net = no_net;
+    if let Some(q) = a.get("query").str() {
+        url = src.feed(&url, &mut net)?.search(q).ok_or("il catalogo non ha la ricerca / no search")?;
+    }
+    let f = src.feed(&url, &mut net)?;
+    let mut o = format!("{} — {} voci\n", f.title, f.entries.len());
+    for e in &f.entries {
+        let what = match (e.acquisition(), e.navigation()) {
+            (Some(l), _) => format!("scarica: {}", l.href),
+            (None, Some(l)) => format!("apri: {}", l.href),
+            _ => String::new(),
+        };
+        o += &format!("{}{}\t{}\t{what}\n", e.title, if e.authors.is_empty() { String::new() } else { format!(" — {}", e.authors.join(", ")) }, e.categories.join(", "));
+    }
+    Ok(o + &f.next().map_or(String::new(), |n| format!("pagina dopo: {n}")))
+}
+
+fn download(s: &mut State, a: &Value) -> Result<String, String> {
+    let url = text(a, "url")?.to_string();
+    let src = source_of(s, a);
+    let dir = a.get("dir").str().unwrap_or("Fumetti").trim_end_matches('/').to_string();
+    let mut q = opds::Queue::default();
+    q.push(&url, &url);
+    let (save, mut path) = (s.save, String::new());
+    q.step(&*src, &mut no_net, &mut |p, b| {
+        path = format!("{dir}/{p}");
+        save(&path, b)
+    });
+    match &q.items[0].state {
+        opds::State::Done(n) => {
+            let c = comic_of(s, &path).ok();
+            let d = Doc::named(&c.as_ref().map_or_else(|| stem(&path).into(), |c| c.title.clone()), "");
+            s.shelf.ensure(&path, &d).len = c.map_or(0, |c| c.pages.len() as u32);
+            Ok(format!("scaricato in {path} ({} kB)", n / 1024))
+        }
+        opds::State::Failed(e) => Err(e.clone()),
+        opds::State::Waiting => Err("non partito".into()),
+    }
+}
+
+fn comic_prefs(s: &mut State, a: &Value) -> Result<String, String> {
+    let c = &mut s.shelf.comic;
+    let pick = |k: &str, names: &[&str]| -> Result<Option<u8>, String> {
+        match a.get(k).str() {
+            None => Ok(None),
+            Some(v) => names.iter().position(|n| n.eq_ignore_ascii_case(v)).map(|i| Some(i as u8)).ok_or_else(|| format!("{k}: {}", names.join(", "))),
+        }
+    };
+    c.mode = pick("mode", &comics::MODES)?.unwrap_or(c.mode);
+    c.fit = pick("fit", &comics::FITS)?.unwrap_or(c.fit);
+    c.bg = pick("background", &BACKGROUNDS.map(|b| b.0))?.unwrap_or(c.bg);
+    for (k, v) in [("double", &mut c.double), ("cover_alone", &mut c.cover), ("crop", &mut c.crop), ("landscape_zoom", &mut c.zoom_wide)] {
+        if let Value::Bool(b) = a.get(k) {
+            *v = *b;
+        }
+    }
+    Ok(format!("modo {}, adatta a {}, due pagine {}, copertina sola {}, rifilo margini {}, sfondo {}, pagine larghe a tutta altezza {}", comics::MODES[c.mode as usize], comics::FITS[c.fit as usize], c.double, c.cover, c.crop, BACKGROUNDS[c.bg as usize].0, c.zoom_wide))
 }
 
 macro_rules! schema {
@@ -579,7 +898,7 @@ macro_rules! schema {
 /// Strumenti MCP di questa app.
 pub fn tools() -> &'static [Tool] {
     &[
-        Tool { name: "biblioteca_list", desc: "Libri (compresi manuali ed esempi) con avanzamento e raccolte; 'collection' filtra / List books", schema: r#"{"type":"object","properties":{"collection":{"type":"string"}}}"#, run: list },
+        Tool { name: "biblioteca_list", desc: "Libri (compresi manuali ed esempi) con avanzamento e catalogo; 'collection' filtra per catalogo (Libri, Documenti, Fumetti e Manga, Riviste, Manuali di HaikuOS) o raccolta, 'sort' (Recenti, Titolo, Autore, Avanzamento), 'filter' (Tutti, Da iniziare, In corso, Finiti) / List books", schema: r#"{"type":"object","properties":{"collection":{"type":"string"},"sort":{"type":"string"},"filter":{"type":"string"}}}"#, run: list },
         Tool { name: "biblioteca_add", desc: "Mette un libro (EPUB, PDF, Markdown, testo) sullo scaffale / Add a book", schema: schema!(r#""title":{"type":"string"}"#, r#""author":{"type":"string"}"#), run: add },
         Tool { name: "biblioteca_remove", desc: "Toglie un libro dallo scaffale (il file resta) / Remove a book", schema: schema!(), run: remove },
         Tool { name: "biblioteca_read", desc: "Legge una pagina (da 0), una percentuale o un capitolo dell'indice e ricorda la posizione; senza argomenti la pagina corrente / Read", schema: schema!(r#""page":{"type":"integer"}"#, r#""percent":{"type":"number"}"#, r#""chapter":{"type":"integer"}"#), run: read },
@@ -590,7 +909,12 @@ pub fn tools() -> &'static [Tool] {
         Tool { name: "biblioteca_unhighlight", desc: "Toglie la sottolineatura numero 'index' / Remove highlight", schema: schema!(r#""index":{"type":"integer"}"#), run: unhighlight },
         Tool { name: "biblioteca_notes", desc: "Segnalibri, sottolineature e note del libro / Bookmarks, highlights, notes", schema: schema!(), run: notes },
         Tool { name: "biblioteca_collection", desc: "Raccolte: con 'path' mette/toglie il libro ('on'), senza crea/elimina la raccolta. Da leggere e Finiti comprese / Collections", schema: r#"{"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"},"on":{"type":"boolean"}},"required":["name"]}"#, run: collection },
-        Tool { name: "biblioteca_prefs", desc: "Aspetto della lettura: theme (Originale, Quieto, Carta, Deciso, Calmo, Concentrato, Notte), font, size 0-6, spacing (Compatta, Normale, Ampia), justify, turn (scorri, arriccia) / Reading appearance", schema: r#"{"type":"object","properties":{"theme":{"type":"string"},"font":{"type":"string"},"size":{"type":"integer"},"spacing":{"type":"string"},"justify":{"type":"boolean"},"turn":{"type":"string"}}}"#, run: prefs },
+        Tool { name: "biblioteca_comic", desc: "Apre un fumetto (CBZ, EPUB a immagini, PDF di scansioni): titolo, serie, pagine, modo di lettura e pagine a schermo; 'page' (da 0) sposta e ricorda, 'mode' (Da destra a sinistra, Da sinistra a destra, Verticale, Webtoon) vale per la serie, 'mark' mette/toglie il segnalibro / Open a comic", schema: schema!(r#""page":{"type":"integer"}"#, r#""mode":{"type":"string"}"#, r#""mark":{"type":"boolean"}"#), run: comic },
+        Tool { name: "biblioteca_series", desc: "Serie di fumetti con capitoli letti e da leggere e categorie; con 'series' e 'category' mette (o toglie con on=false) la serie nella categoria / Comic series", schema: r#"{"type":"object","properties":{"series":{"type":"string"},"category":{"type":"string"},"on":{"type":"boolean"}}}"#, run: series },
+        Tool { name: "biblioteca_opds", desc: "Sfoglia un catalogo OPDS: 'source' (Prova = catalogo di prova senza rete, OPDS, Komga, Kavita o il nome di una fonte salvata), 'url' del feed, 'query' per cercare. Niente siti pirata / Browse an OPDS catalog", schema: r#"{"type":"object","properties":{"source":{"type":"string"},"server":{"type":"string"},"url":{"type":"string"},"query":{"type":"string"}}}"#, run: opds_browse },
+        Tool { name: "biblioteca_download", desc: "Scarica un fumetto da un catalogo ('url' di acquisizione) nella cartella 'dir' (predefinita Fumetti), dentro la cartella della sua serie / Download", schema: r#"{"type":"object","properties":{"url":{"type":"string"},"source":{"type":"string"},"dir":{"type":"string"}},"required":["url"]}"#, run: download },
+        Tool { name: "biblioteca_comic_prefs", desc: "Lettore di fumetti: mode predefinito, fit (Schermo, Larghezza, Altezza, Originale), background (Nero, Grigio, Bianco), double, cover_alone, crop (rifilo dei margini), landscape_zoom / Comic reader prefs", schema: r#"{"type":"object","properties":{"mode":{"type":"string"},"fit":{"type":"string"},"background":{"type":"string"},"double":{"type":"boolean"},"cover_alone":{"type":"boolean"},"crop":{"type":"boolean"},"landscape_zoom":{"type":"boolean"}}}"#, run: comic_prefs },
+        Tool { name: "biblioteca_prefs", desc: "Aspetto della lettura (hyphenate = a capo con il trattino): theme (Originale, Quieto, Carta, Deciso, Calmo, Concentrato, Notte), font, size 0-6, spacing (Compatta, Normale, Ampia), justify, turn (scorri, arriccia) / Reading appearance", schema: r#"{"type":"object","properties":{"theme":{"type":"string"},"font":{"type":"string"},"size":{"type":"integer"},"spacing":{"type":"string"},"justify":{"type":"boolean"},"turn":{"type":"string"},"hyphenate":{"type":"boolean"}}}"#, run: prefs },
     ]
 }
 
@@ -655,7 +979,12 @@ mod tests {
     #[test]
     fn shelf_roundtrip() {
         let mut sh = Shelf::default();
-        sh.prefs = Prefs { theme: 2, font: 1, size: 4, spacing: 2, justify: true, curl: true };
+        sh.prefs = Prefs { theme: 2, font: 1, size: 4, spacing: 2, justify: true, curl: true, hyphen: false };
+        sh.comic = ComicPrefs { mode: 3, fit: 1, double: false, cover: true, crop: false, bg: 2, zoom_wide: true };
+        sh.set_category("/F/Nebbia", "Preferiti", true).unwrap();
+        sh.series_mut("/F/Nebbia").mode = Some(0);
+        sh.series_mut("/F/Pixel");
+        sh.sources.push(("Komga".into(), "Casa".into(), "http://nas:25600".into()));
         sh.colls.push("Estate".into());
         sh.books.push(Book { path: "a.md".into(), title: "A".into(), author: "Io".into(), pos: 5, len: 100, marks: alloc::vec![3, 9], want: true, opened: 4, colls: alloc::vec!["Estate".into()], ..Default::default() });
         sh.books[0].highlight(10, 20, 1);
@@ -671,6 +1000,86 @@ mod tests {
         assert!(sh.set_collection("a.md", "PDF", true).is_err());
         sh.set_collection("a.md", "Finiti", true).unwrap();
         assert!(sh.books[0].done && !sh.books[0].want && sh.books[0].progress() == 100);
+        // le righe vecchie (senza sillabazione) si leggono ancora
+        assert!(Shelf::from_text("prefs\t0\t0\t2\t1\t0\t0\t7\n").prefs.hyphen);
+    }
+
+    #[test]
+    fn catalogs_sort_filter() {
+        for (p, c) in [
+            ("biblioteca:manuali/kairos.md", 4),
+            ("/Inizio/Documenti/Fumetti/Gatto Nebbia/Capitolo 1.cbz", 2),
+            ("/Inizio/Scaricati/x.CBR", 2),
+            ("/Inizio/Documenti/Fumetti/Torre", 2),
+            ("/Inizio/Documenti/Manga/vol.pdf", 2),
+            ("/Inizio/Documenti/Riviste/Haiku 1.pdf", 3),
+            ("/Inizio/Scaricati/manuale.pdf", 1),
+            ("/Inizio/Documenti/Verbale.docx", 1),
+            ("/Inizio/Documenti/Leggimi.txt", 1),
+            ("/Inizio/Documenti/Il quaderno.md", 0),
+            ("biblioteca:Le avventure di Pinocchio.epub", 0),
+        ] {
+            assert_eq!(catalog(p), c, "{p}");
+        }
+        let b = |t: &str, a: &str, pos, opened, done| Book { path: t.into(), title: t.into(), author: a.into(), pos, len: 100, opened, done, ..Default::default() };
+        let v = [b("Cap 10", "B", 50, 3, false), b("Cap 2", "A", 0, 0, false), b("Zeta", "C", 100, 9, true)];
+        let names = |s: u8, f: u8| {
+            let mut x: Vec<&Book> = v.iter().filter(|b| keep(b, f)).collect();
+            x.sort_by(|a, b| order(a, b, s));
+            x.iter().map(|b| b.title.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(0, 0), ["Zeta", "Cap 10", "Cap 2"]);
+        assert_eq!(names(1, 0), ["Cap 2", "Cap 10", "Zeta"]);
+        assert_eq!(names(2, 0), ["Cap 2", "Cap 10", "Zeta"]);
+        assert_eq!(names(3, 0), ["Zeta", "Cap 10", "Cap 2"]);
+        assert_eq!((names(0, 1), names(0, 2), names(0, 3)), (alloc::vec!["Cap 2"], alloc::vec!["Cap 10"], alloc::vec!["Zeta"]));
+    }
+
+    #[test]
+    fn office_documents() {
+        let docx = br#"<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Verbale</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">Presenti: </w:t></w:r><w:r><w:t>Ivan &amp; Marta</w:t></w:r></w:p></w:body></w:document>"#;
+        let d = open("Verbale.docx", &comics::write_cbz(&[("word/document.xml", docx)]), &mut |_| None).unwrap();
+        assert_eq!((d.blocks[0].kind, d.blocks[1].text().as_str(), d.title.as_str()), (Kind::H(1), "Presenti: Ivan & Marta", "Verbale"));
+        let odt = br#"<office:document-content><office:body><office:text><text:h text:outline-level="2">Spesa</text:h><text:p>pane<text:s/>e <text:span>latte</text:span></text:p></office:text></office:body></office:document-content>"#;
+        let d = open("spesa.odt", &comics::write_cbz(&[("content.xml", odt)]), &mut |_| None).unwrap();
+        assert_eq!((d.blocks[0].kind, d.blocks[1].text().as_str()), (Kind::H(2), "pane e latte"));
+        assert!(open("x.odt", b"PK", &mut |_| None).is_err());
+        assert!(open("x.cbz", b"PK", &mut |_| None).unwrap_err().contains("fumetto"));
+    }
+
+    #[test]
+    fn comic_tools() {
+        let mut s = State::default();
+        s.load = |p| comics::DEMO.iter().chain(comics::DEMO_EXTRA).find(|d| p.ends_with(d.0.trim_start_matches("Fumetti/"))).map(|d| d.1.to_vec());
+        s.save = |p, b| p == "Fumetti/Gatto Nebbia/Capitolo 3.cbz" && b.starts_with(b"PK");
+        let p = r#"{"path":"/I/Fumetti/Gatto Nebbia/Capitolo 1.cbz"#;
+        let r = call(&mut s, "biblioteca_comic", &format!("{p}\"}}")).unwrap();
+        assert!(r.contains("Gatto Nebbia") && r.contains("pagina 1/5") && r.contains("Da destra a sinistra"), "{r}");
+        // a due pagine, manga: la seconda a sinistra della prima
+        let r = call(&mut s, "biblioteca_comic", &format!("{p}\",\"page\":1,\"mark\":true}}")).unwrap();
+        assert!(r.contains("[3, 2]") && r.contains("segnalibri: 2"), "{r}");
+        let r = call(&mut s, "biblioteca_comic", &format!("{p}\",\"page\":99}}")).unwrap();
+        assert!(r.contains("pagina 5/5"));
+        assert!(s.shelf.get("/I/Fumetti/Gatto Nebbia/Capitolo 1.cbz").unwrap().done);
+        // la serie, il modo proprio, le categorie
+        call(&mut s, "biblioteca_comic", r#"{"path":"/I/Fumetti/Gatto Nebbia/Capitolo 2.cbz","mode":"Webtoon"}"#).unwrap();
+        assert_eq!(s.shelf.series[0].mode, Some(3));
+        call(&mut s, "biblioteca_series", r#"{"series":"/I/Fumetti/Gatto Nebbia","category":"Preferiti"}"#).unwrap();
+        let r = call(&mut s, "biblioteca_series", "{}").unwrap();
+        assert!(r.contains("2 capitoli, 1 da leggere") && r.contains("Preferiti"), "{r}");
+        // catalogo di prova, ricerca, download
+        let r = call(&mut s, "biblioteca_opds", "{}").unwrap();
+        assert!(r.contains("Novità") && r.contains("apri: demo:sezione"), "{r}");
+        let r = call(&mut s, "biblioteca_opds", r#"{"query":"capitolo 3"}"#).unwrap();
+        assert!(r.contains("scarica: demo:fumetti/Gatto Nebbia/Capitolo 3.cbz"), "{r}");
+        assert!(call(&mut s, "biblioteca_opds", r#"{"source":"Komga","server":"http://nas"}"#).unwrap_err().contains("rete"));
+        let r = call(&mut s, "biblioteca_download", r#"{"url":"demo:fumetti/Gatto Nebbia/Capitolo 3.cbz"}"#).unwrap();
+        assert!(r.contains("Fumetti/Gatto Nebbia/Capitolo 3.cbz"), "{r}");
+        assert!(call(&mut s, "biblioteca_download", r#"{"url":"demo:fumetti/niente.cbz"}"#).is_err());
+        let r = call(&mut s, "biblioteca_comic_prefs", r#"{"fit":"larghezza","crop":false,"background":"Bianco"}"#).unwrap();
+        assert!(r.contains("Larghezza") && !s.shelf.comic.crop && s.shelf.comic.bg == 2, "{r}");
+        let r = call(&mut s, "biblioteca_list", r#"{"collection":"Fumetti e Manga","sort":"Titolo","filter":"Finiti"}"#).unwrap();
+        assert!(r.contains("Capitolo 1") && !r.contains("Capitolo 2"), "{r}");
     }
 
     #[test]
