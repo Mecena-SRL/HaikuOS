@@ -130,7 +130,7 @@ fn main() {
         let _ = first;
         shot(&mut d, &dir, "desk_foto_visore");
     }
-    for (n, k, file) in [("diapason", AppKind::Diapason, "Prima.diapason"), ("moviola", AppKind::Moviola, "Vacanze.moviola"), ("biblioteca", AppKind::Biblioteca, "Il quaderno.md"), ("biblioteca_scaffale", AppKind::Biblioteca, ""), ("lumen", AppKind::Lumen, "Sfumatura.png")] {
+    for (n, k, file) in [("diapason", AppKind::Diapason, "Prima.diapason"), ("moviola", AppKind::Moviola, "Vacanze.moviola"), ("biblioteca", AppKind::Biblioteca, "Il quaderno.md"), ("biblioteca_scaffale", AppKind::Biblioteca, "")] {
         if want(n) {
             let mut d = new(10);
             let f = d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == file);
@@ -138,6 +138,70 @@ fn main() {
             d.zoom(id);
             shot(&mut d, &dir, &format!("desk_{n}"));
         }
+    }
+    // Lumen: alcune foto già sviluppate (documenti accanto alle foto, come li salva l'app).
+    let lumen_scenes = ["lumen-libreria", "lumen-regola", "lumen-colore", "lumen-curva", "lumen-confronto", "lumen-preset", "lumen-ritaglio", "lumen-esporta", "lumen-vuota"];
+    for n in lumen_scenes {
+        if !want(n) && !want("lumen") {
+            continue;
+        }
+        use haiku_desk::apps::lumen::{Lumen, Mode, Tab};
+        use suite::lumen as lm;
+        let mut d = new(10);
+        let edits = [("Dolomiti 1.jpg", "esposizione 35\ncontrasto 18\nluci -40\nombre 30\nchiarezza 22\nvividezza 28\ntemperatura 8\ncurva 0,0 70,58 190,206 255,255\nvignetta -22\n"), ("Milano di notte 2.jpg", "bianconero 2\ncontrasto 45\nneri -30\nvignetta -45\ngrana 20\n"), ("Spiaggia 4.jpg", "temperatura 12\nsaturazione -12\nluci -25\nombre 18\ncurva 0,10 128,132 255,248\ngrana 18\n"), ("Aurora 8.jpg", "contrasto 20\nvividezza 40\nsaturazione 12\nchiarezza 15\nneri -10\n")];
+        let all = d.fs.all_of(d.fs.home, |_| true);
+        let find = |d: &haiku_desk::Desk, name: &str| all.iter().copied().find(|&i| d.fs.node(i).name == name);
+        for (name, recipe) in edits {
+            let Some(id) = find(&d, name) else { continue };
+            let mut doc = lm::Doc::new(&d.fs.path(id));
+            let r = lm::Recipe::from_text(recipe).unwrap();
+            doc.version_mut().commit("Esposizione +0,35", r.clone());
+            let mut r2 = r.clone();
+            r2.set(lm::VIGNETTE, -30);
+            doc.version_mut().commit("Vignettatura −30", r2);
+            doc.version_mut().snaps.push(("Prima prova".into(), r));
+            let parent = d.fs.node(id).parent;
+            let t = doc.to_text();
+            d.fs.add(parent, &format!(".{name}.lumen"), haiku_desk::fs::Kind::Blob(t.as_bytes().to_vec()), t.len() as u64, 0);
+        }
+        let photo = if n == "lumen-libreria" || n == "lumen-vuota" { None } else { find(&d, "Dolomiti 1.jpg") };
+        let id = d.open(AppKind::Lumen, photo);
+        d.zoom(id);
+        {
+            let a = d.app_of(id).unwrap();
+            let l = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut Lumen) };
+            match n {
+                "lumen-colore" => {
+                    l.folded = [true, true, true, true, false, false, true, true, true, true];
+                    l.hsl_mode = 1;
+                    l.live.hsl[5] = [-20, 35, -15];
+                    l.live.hsl[3] = [10, -30, 0];
+                    l.live.set(lm::SPLIT + 1, 30);
+                    l.live.set(lm::SPLIT + 3, 45);
+                }
+                "lumen-curva" => {
+                    l.folded = [true, true, true, false, true, true, false, false, true, true];
+                    l.channel = 3;
+                    l.live.curves[3] = vec![(0, 12), (90, 80), (180, 196), (255, 240)];
+                    l.live.set(lm::SHARPEN, 60);
+                    l.live.set(lm::GRAIN, 25);
+                }
+                "lumen-confronto" => l.mode = Mode::Compare,
+                "lumen-preset" => l.tab = Tab::Presets,
+                "lumen-ritaglio" => {
+                    l.tab = Tab::Crop;
+                    l.live.set_aspect(4, 4032, 3024);
+                    l.live.set(lm::STRAIGHTEN, 18);
+                }
+                "lumen-esporta" => l.export = Some((lm::Export::default(), 1)),
+                "lumen-vuota" => l.mode = Mode::Loupe,
+                _ => {}
+            }
+        }
+        if n == "lumen-libreria" {
+            d.pointer(d.w / 2, d.h / 2);
+        }
+        shot(&mut d, &dir, &format!("desk_{n}"));
     }
     if want("music") {
         let mut d = new(21);

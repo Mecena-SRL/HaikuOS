@@ -250,16 +250,21 @@ impl Recipe {
     pub fn oriented(&self, w: u32, h: u32) -> (u32, u32) {
         if self.v[ROTATE] % 2 == 1 { (h, w) } else { (w, h) }
     }
+    /// Proporzioni bloccate (larghezza, altezza) su una foto orientata w×h; `None` = libere.
+    /// Sulle foto verticali i formati orizzontali si girano.
+    pub fn aspect_ratio(&self, w: u32, h: u32) -> Option<(u32, u32)> {
+        match ASPECTS[self.v[ASPECT].clamp(0, 7) as usize] {
+            (_, 0, _) => None,
+            (_, _, 0) => Some((w, h)),
+            (_, x, y) if w < h && x > y => Some((y, x)),
+            (_, x, y) => Some((x, y)),
+        }
+    }
     /// Imposta le proporzioni `a` (indice in `ASPECTS`) sul ritaglio centrato più grande,
     /// per una foto orientata w×h.
     pub fn set_aspect(&mut self, a: usize, w: u32, h: u32) {
         self.v[ASPECT] = a.min(7) as i32;
-        let (aw, ah) = match ASPECTS[a.min(7)] {
-            (_, 0, _) => return,
-            (_, _, 0) => (w, h),
-            (_, x, y) if w < h && x != y && a != 7 => (y, x), // foto verticale: proporzioni girate
-            (_, x, y) => (x, y),
-        };
+        let Some((aw, ah)) = self.aspect_ratio(w, h) else { return };
         // in decimillesimi: l/a = (aw/ah) * (h/w)
         let k = aw as u64 * h as u64 * 10000 / (ah as u64 * w as u64).max(1);
         let (cw, ch) = if k <= 10000 { (k as i32, 10000) } else { (10000, (10000 * 10000 / k) as i32) };
@@ -353,7 +358,9 @@ pub fn tone(img: &mut Image, r: &Recipe, scale: f32) {
     if r.v[VIGNETTE] != 0 {
         ops::vignette(img, f(VIGNETTE), f(VIGNETTE + 1), 0.7);
     }
-    ops::grain(img, f(GRAIN), (r.v[GRAIN + 1] as f32 / 10.0 * scale).max(1.0), 0x1F35);
+    // nelle riduzioni la grana resta della sua misura e si attenua come farebbe la media
+    let gs = r.v[GRAIN + 1] as f32 / 10.0 * scale;
+    ops::grain(img, f(GRAIN) * gs.min(1.0), gs.max(1.0), 0x1F35);
 }
 
 /// Sviluppo completo di `img` (originale o sua riduzione, `scale` come in `tone`).

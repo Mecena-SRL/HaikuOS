@@ -659,7 +659,7 @@ fn kairos_edit_opens_lumen() {
     d.key(Key::Char('e'), Mods::CMD);
     let w = d.wins.iter().find(|w| w.app.kind() == AppKind::Lumen).expect("Lumen aperta");
     assert_eq!(w.app.title(&d.fs), "Sfumatura.png");
-    assert!(haiku_desk::apps::lumen::Lumen::new(&d.fs, Some(f)).doc.path.ends_with("/Sfumatura.png"));
+    assert!(haiku_desk::apps::lumen::Lumen::new(&d.fs, Some(f)).doc.photo.ends_with("/Sfumatura.png"));
     let mut px = vec![0u32; 1280 * 800];
     d.frame(&mut px, 1280);
 }

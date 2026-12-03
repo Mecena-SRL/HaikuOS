@@ -119,6 +119,18 @@ pub enum Sym {
     Fullscreen,
     Eye,
     Bookmark,
+    // Lumen
+    Wand,
+    Dropper,
+    Undo,
+    Redo,
+    RotateCw,
+    FlipH,
+    FlipV,
+    Stack,
+    Camera,
+    Swatch,
+    Compare,
 }
 
 pub struct Icons {
@@ -867,6 +879,65 @@ fn render_sym(s: Sym, n: i32) -> Mask {
             }
             Sym::Eye => {
                 shape(&mut p, r, &[Seg::M(6.0, 50.0), Seg::C(30.0, 14.0, 70.0, 14.0, 94.0, 50.0), Seg::C(70.0, 86.0, 30.0, 86.0, 6.0, 50.0), Seg::Z], c);
+            }
+            Sym::Wand => {
+                l(&mut p, 14, 86, 60, 40);
+                l(&mut p, 76, 8, 76, 34);
+                l(&mut p, 63, 21, 89, 21);
+                circ(&mut p, r, 90, 48, 5, c);
+                circ(&mut p, r, 50, 12, 5, c);
+            }
+            Sym::Dropper => {
+                circ(&mut p, r, 76, 24, 15, c);
+                l(&mut p, 52, 34, 66, 48);
+                l(&mut p, 58, 42, 24, 76);
+                l(&mut p, 24, 76, 14, 86);
+            }
+            Sym::Undo | Sym::Redo => {
+                let mut pts = [(34, 36), (62, 36), (74, 40), (82, 50), (82, 62), (74, 72), (62, 76), (30, 76)];
+                let mut head = [(34, 36, 48, 22), (34, 36, 48, 50)];
+                if s == Sym::Redo {
+                    pts.iter_mut().for_each(|q| q.0 = 100 - q.0);
+                    head.iter_mut().for_each(|h| (h.0, h.2) = (100 - h.0, 100 - h.2));
+                }
+                pts.windows(2).for_each(|w| l(&mut p, w[0].0, w[0].1, w[1].0, w[1].1));
+                head.iter().for_each(|h| l(&mut p, h.0, h.1, h.2, h.3));
+            }
+            Sym::RotateCw => {
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, k(30), n, n));
+                ring(&mut p, 50, 54, 32);
+                p.restore(old);
+                shape(&mut p, r, &[Seg::M(94.0, 40.0), Seg::L(64.0, 40.0), Seg::L(80.0, 62.0), Seg::Z], c);
+            }
+            Sym::FlipH | Sym::FlipV => {
+                // pieno a sinistra, contorno a destra (FlipV: trasposto)
+                let t = |x: i32, y: i32| if s == Sym::FlipH { (x, y) } else { (y, x) };
+                let f = |q: (i32, i32)| (q.0 as f32, q.1 as f32);
+                let (a, b, c2) = (f(t(40, 20)), f(t(40, 80)), f(t(6, 80)));
+                shape(&mut p, r, &[Seg::M(a.0, a.1), Seg::L(b.0, b.1), Seg::L(c2.0, c2.1), Seg::Z], c);
+                let tri = [t(60, 24), t(60, 80), t(92, 80), t(60, 24)];
+                tri.windows(2).for_each(|w| l(&mut p, w[0].0, w[0].1, w[1].0, w[1].1));
+            }
+            Sym::Stack => {
+                rbox(&mut p, 10, 34, 62, 56, 8);
+                l(&mut p, 26, 20, 84, 20);
+                l(&mut p, 84, 20, 84, 74);
+            }
+            Sym::Camera => {
+                rbox(&mut p, 8, 28, 84, 58, 10);
+                ring(&mut p, 50, 57, 15);
+                shape(&mut p, r, &[Seg::M(32.0, 30.0), Seg::L(39.0, 16.0), Seg::L(61.0, 16.0), Seg::L(68.0, 30.0), Seg::Z], c);
+            }
+            Sym::Swatch => {
+                ring(&mut p, 36, 38, 24);
+                ring(&mut p, 64, 38, 24);
+                ring(&mut p, 50, 64, 24);
+            }
+            Sym::Compare => {
+                rbox(&mut p, 8, 16, 84, 68, 8);
+                shape(&mut p, r, &[Seg::M(12.0, 20.0), Seg::L(50.0, 20.0), Seg::L(50.0, 80.0), Seg::L(12.0, 80.0), Seg::Z], c);
+                l(&mut p, 50, 8, 50, 92);
             }
             Sym::Bookmark => {
                 l(&mut p, 26, 10, 74, 10);
