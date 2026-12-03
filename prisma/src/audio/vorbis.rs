@@ -4,7 +4,7 @@
 //! come fa libvorbis; canali nell'ordine WAV (come ffmpeg). Commenti come tag, con la
 //! copertina METADATA_BLOCK_PICTURE.
 use super::{Meta, Tags};
-use crate::audio::mp3::Tree;
+use crate::audio::mp3::{reserve, Tree, MAX_SAMPLES};
 use crate::image::ops::m;
 use crate::{Error, Pcm, Result};
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
@@ -996,7 +996,8 @@ pub struct VorbisDecoder<'a> {
 
 impl<'a> VorbisDecoder<'a> {
     pub fn new(b: &'a [u8]) -> Result<VorbisDecoder<'a>> {
-        let mut ogg = Ogg::new(b, b"\x01vorbis").ok_or(Error::Format)?;
+        // altri codec in Ogg (Opus, FLAC): non ancora
+        let mut ogg = Ogg::new(b, b"\x01vorbis").ok_or(Error::Unsupported)?;
         let id = ogg.packet().ok_or(Error::Eof)?.0;
         if id.len() < 30 || id[7..11] != [0; 4] {
             return Err(Error::Corrupt);
@@ -1029,6 +1030,11 @@ impl<'a> VorbisDecoder<'a> {
         Ok(VorbisDecoder { ogg, rate, channels: ch as u16, tags, s, d, pos, out: Vec::new() })
     }
 
+    /// Fotogrammi in tutto, dalla granule dell'ultima pagina.
+    pub fn frames(&self) -> u64 {
+        (self.ogg.last_granule() - self.pos.max(0)).max(0) as u64
+    }
+
     /// Campioni interlacciati del prossimo pacchetto; `None` alla fine.
     pub fn next_frame(&mut self) -> Option<&[i16]> {
         loop {
@@ -1059,12 +1065,12 @@ impl<'a> VorbisDecoder<'a> {
 
 pub fn decode(b: &[u8]) -> Result<Pcm> {
     let mut d = VorbisDecoder::new(b)?;
-    let mut data = Vec::new();
+    let mut data = reserve(d.frames() * d.channels as u64, b.len());
     while let Some(f) = d.next_frame() {
-        data.extend_from_slice(f);
-        if data.len() > 1 << 27 {
+        if data.len() + f.len() > MAX_SAMPLES {
             break;
         }
+        data.extend_from_slice(f);
     }
     Ok(Pcm { rate: d.rate, channels: d.channels, data })
 }
@@ -1072,8 +1078,7 @@ pub fn decode(b: &[u8]) -> Result<Pcm> {
 /// Durata dalla granule dell'ultima pagina, senza decodificare.
 pub fn meta(b: &[u8]) -> Result<Meta> {
     let d = VorbisDecoder::new(b)?;
-    let frames = (d.ogg.last_granule() - d.pos.max(0)).max(0) as u64;
-    Ok(Meta { rate: d.rate, channels: d.channels, bits: 16, frames })
+    Ok(Meta { rate: d.rate, channels: d.channels, bits: 16, frames: d.frames() })
 }
 
 pub fn tags(b: &[u8]) -> Tags {

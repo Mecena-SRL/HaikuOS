@@ -190,7 +190,7 @@ struct State {
     cs: [f32; 8],
     ca: [f32; 8],
     /// Banco di sintesi: coseni della matrice e finestra D.
-    dct: [[f32; 32]; 32],
+    dct: [[f32; 16]; 32],
     d: [f32; 512],
     v: [[f32; 1024]; 2],
     voff: usize,
@@ -210,7 +210,7 @@ impl State {
             win: [[0.0; 36]; 4],
             cs: [0.0; 8],
             ca: [0.0; 8],
-            dct: [[0.0; 32]; 32],
+            dct: [[0.0; 16]; 32],
             d: [0.0; 512],
             v: [[0.0; 1024]; 2],
             voff: 0,
@@ -255,7 +255,7 @@ impl State {
             (s.cs[i], s.ca[i]) = (1.0 / r, c / r);
         }
         for j in 0..32 {
-            for k in 0..32 {
+            for k in 0..16 {
                 s.dct[j][k] = m::cos(PI / 64.0 * (j * (2 * k + 1)) as f32);
             }
         }
@@ -271,9 +271,14 @@ impl State {
 
     /// Un passo del banco di sintesi polifase: 32 sottobande → 32 campioni.
     fn synth(&mut self, ch: usize, x: &[f32; 32], out: &mut [f32]) {
-        let mut a = [0f32; 33];
+        // cos((2k+1)jπ/64) cambia segno con j dispari scambiando k e 31−k: metà prodotti
+        let (mut sum, mut dif, mut a) = ([0f32; 16], [0f32; 16], [0f32; 33]);
+        for k in 0..16 {
+            (sum[k], dif[k]) = (x[k] + x[31 - k], x[k] - x[31 - k]);
+        }
         for (j, r) in self.dct.iter().enumerate() {
-            a[j] = r.iter().zip(x).map(|(c, x)| c * x).sum();
+            let v = if j & 1 == 0 { &sum } else { &dif };
+            a[j] = r.iter().zip(v).map(|(c, x)| c * x).sum();
         }
         let o = (self.voff + 1024 - 64) & 1023;
         let v = &mut self.v[ch];
@@ -742,10 +747,19 @@ impl State {
         for s in 0..32 {
             let x = &xr[s * 18..s * 18 + 18];
             let mut y = [0f32; 36];
-            if s < long {
+            if x.iter().all(|&v| v == 0.0) {
+                // sottobanda muta: resta solo la sovrapposizione
+            } else if s < long {
+                // y[17−i] = −y[i] e y[53−i] = y[i]: bastano metà delle uscite
                 let bt = if g.bt == 2 { 0 } else { g.bt as usize };
-                for (i, y) in y.iter_mut().enumerate() {
-                    *y = self.c36[i].iter().zip(x).map(|(c, x)| c * x).sum::<f32>() * self.win[bt][i];
+                for i in (0..9).chain(18..27) {
+                    y[i] = self.c36[i].iter().zip(x).map(|(c, x)| c * x).sum();
+                }
+                for i in 9..18 {
+                    (y[i], y[i + 18]) = (-y[17 - i], y[35 - i]);
+                }
+                for (y, w) in y.iter_mut().zip(&self.win[bt]) {
+                    *y *= w;
                 }
             } else {
                 for w in 0..3 {
@@ -966,15 +980,23 @@ fn xing(h: &Hdr, f: &[u8]) -> Option<(u64, Option<(usize, usize)>)> {
     (f.get(36..40) == Some(b"VBRI")).then(|| (be(50) as u64, None))
 }
 
+/// Tetto della decodifica in un colpo solo, come per FLAC: 1<<27 campioni (256 MB).
+pub(crate) const MAX_SAMPLES: usize = 1 << 27;
+
+/// Spazio per `n` campioni senza raddoppi, ma non oltre ciò che `bytes` byte possono dare.
+pub(crate) fn reserve(n: u64, bytes: usize) -> Vec<i16> {
+    Vec::with_capacity((n as usize).min(bytes.saturating_mul(64)).min(MAX_SAMPLES))
+}
+
 pub fn decode(b: &[u8]) -> Result<Pcm> {
+    let m = meta(b)?;
     let mut d = Mp3Decoder::new(b)?;
-    let mut data = Vec::new();
-    // tetto come per FLAC: 1<<27 campioni (256 MB)
+    let mut data = reserve(m.frames * m.channels as u64, b.len());
     while let Some(f) = d.next_frame() {
-        data.extend_from_slice(f);
-        if data.len() > 1 << 27 {
+        if data.len() + f.len() > MAX_SAMPLES {
             break;
         }
+        data.extend_from_slice(f);
     }
     Ok(Pcm { rate: d.rate, channels: d.channels, data })
 }
@@ -1483,21 +1505,28 @@ pub(crate) mod tests {
     }
 
     /// Layer I: tre fotogrammi danno esattamente ciò che dà un fotogramma Layer II con gli
-    /// stessi campioni (sottobanda 2, 15 livelli) e lo stesso fattore di scala.
+    /// stessi campioni (sottobanda 2, 15 livelli) e lo stesso fattore di scala; e così anche
+    /// con il CRC e in formato libero.
     #[test]
     fn layer1_matches_layer2() {
         let code = |t: u32| (t * 7 + 3) % 15;
-        let mut l1 = Vec::new();
-        for f in 0..3 {
-            let (mut o, mut n) = (vec![0xFF, 0xFF, 0x14, 0xC0], 32);
-            for sb in 0..32 {
-                put(&mut o, &mut n, if sb == 2 { 3 } else { 0 }, 4);
+        let layer1 = |crc: bool, free: bool| {
+            let mut l1 = Vec::new();
+            for f in 0..3 {
+                let (mut o, mut n) = (vec![0xFF, 0xFF - crc as u8, if free { 0x04 } else { 0x14 }, 0xC0], 32);
+                if crc {
+                    put(&mut o, &mut n, 0xBEEF, 16);
+                }
+                for sb in 0..32 {
+                    put(&mut o, &mut n, if sb == 2 { 3 } else { 0 }, 4);
+                }
+                put(&mut o, &mut n, 6, 6);
+                (0..12).for_each(|t| put(&mut o, &mut n, code(12 * f + t), 4));
+                o.resize(32, 0);
+                l1.extend(o);
             }
-            put(&mut o, &mut n, 6, 6);
-            (0..12).for_each(|t| put(&mut o, &mut n, code(12 * f + t), 4));
-            o.resize(32, 0);
-            l1.extend(o);
-        }
+            decode(&l1).unwrap()
+        };
         let (mut o, mut n) = (vec![0xFF, 0xFD, 0x44, 0xC0], 32);
         for (sb, bits) in [4, 4, 4].into_iter().chain([4; 8]).chain([3; 12]).chain([2; 4]).enumerate() {
             put(&mut o, &mut n, if sb == 2 { 3 } else { 0 }, bits);
@@ -1506,10 +1535,12 @@ pub(crate) mod tests {
         put(&mut o, &mut n, 6, 6);
         (0..36).for_each(|t| put(&mut o, &mut n, code(t), 4));
         o.resize(192, 0);
-        let (a, b) = (decode(&l1).unwrap(), decode(&o).unwrap());
+        let a = decode(&o).unwrap();
         assert_eq!((a.rate, a.channels, a.data.len()), (48000, 1, 1152));
-        assert_eq!(a, b);
         assert!(a.data.iter().map(|&x| x.unsigned_abs() as u32).max().unwrap() > 3000);
+        for (crc, free) in [(false, false), (true, false), (false, true)] {
+            assert_eq!(layer1(crc, free), a, "crc {crc} libero {free}");
+        }
     }
 
     #[test]
