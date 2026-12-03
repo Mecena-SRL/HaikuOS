@@ -1,16 +1,15 @@
 //! Prisma: motore media di HaikuOS, l'equivalente interno di ffmpeg/VLC.
-//! Tutto in Rust `no_std` + `alloc`: codec immagine e audio, contenitori
-//! (`container`: demux e mux), riconoscimento rapido (`probe`); i codec video
-//! verranno dopo. Lettura e scrittura dove ha senso. Le app (Kairos, Lumen, Diapason, Moviola, Biblioteca,
+//! Tutto in Rust `no_std` + `alloc`: codec immagine, audio e video, contenitori
+//! (`container`: demux e mux), riconoscimento rapido (`probe`). Lettura e scrittura dove ha senso. Le app (Kairos, Lumen, Diapason, Moviola, Biblioteca,
 //! Musica) usano solo i tipi comuni qui sotto.
 #![no_std]
 extern crate alloc;
 
-pub mod image;
-pub mod video;
 pub mod audio;
 pub mod container;
+pub mod image;
 pub mod probe;
+pub mod video;
 
 use alloc::vec::Vec;
 

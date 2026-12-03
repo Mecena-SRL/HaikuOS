@@ -1,9 +1,17 @@
 //! Codec audio: riconoscimento, decodifica in `Pcm` i16 e codifica.
 //! WAV, AIFF/AIFC e FLAC in lettura e scrittura; MP1/MP2/MP3 e Ogg Vorbis in lettura,
 //! con i tag (`tags`).
+//! Sopra i codec il motore per DAW e lettore: `math` (funzioni f32 senza libm),
+//! `resample`, `dsp` (filtri ed effetti), `mix` (mixer in tempo reale) e
+//! `synth` (strumenti virtuali), tutti a blocchi e senza allocare mentre suonano.
 pub mod aiff;
+pub mod dsp;
 pub mod flac;
+pub mod math;
+pub mod mix;
 pub mod mp3;
+pub mod resample;
+pub mod synth;
 pub mod vorbis;
 pub mod wav;
 
