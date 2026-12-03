@@ -24,9 +24,8 @@ use suite::biblioteca::{self as lib, Doc, Kind, Shelf};
 
 /// File dello stato nella cartella Inizio.
 const STATE: &str = ".biblioteca";
-/// Caratteri del testo. Solo quelli che hanno tutti i pesi nella cache dei glifi senza
-/// scontrarsi con altri (vedi `text::Fonts::glyph`: la chiave mescola carattere e peso).
-const FACES: [Face; 2] = [Face::Ui, Face::Mono];
+/// Caratteri del testo: con grazie per leggere (il predefinito, come Libri) e Inter.
+const FACES: [Face; 2] = [Face::Serif, Face::Ui];
 /// Sezioni fisse della barra laterale: (simbolo, nome). Le raccolte proprie seguono.
 const SECTIONS: [(Sym, &str); 7] = [(Sym::Home, "Home"), (Sym::Books, "Tutti"), (Sym::Glasses, "Da leggere"), (Sym::Done, "Finiti"), (Sym::Book, "Libri"), (Sym::Doc, "PDF"), (Sym::Info, "Manuali di HaikuOS")];
 const TURN_MS: u32 = 320;
@@ -193,7 +192,8 @@ fn wrap(p: &mut Painter, spans: &[Span], at0: u32, size: i32, face: Face, wt: We
     let mut out: Vec<Vec<Frag>> = Vec::new();
     let (mut line, mut gid, mut x, mut ng) = (Vec::<Frag>::new(), Vec::<i32>::new(), 0, 0);
     let finish = |out: &mut Vec<Vec<Frag>>, line: &mut Vec<Frag>, gid: &mut Vec<i32>, x: i32, ng: i32, just: bool| {
-        if just && ng > 1 && x < w {
+        // oltre due spazi per buco la riga resta a bandiera: niente fiumi bianchi
+        if just && ng > 1 && x < w && (w - x) / (ng - 1) <= space * 2 {
             for (f, g) in line.iter_mut().zip(gid.iter()) {
                 f.x += (w - x) * g / (ng - 1);
             }
@@ -1029,11 +1029,9 @@ impl Biblioteca {
             draw_sym(p, cx.icons, Sym::Done, Rect::new(x, y3, th.fs_small + 1, th.fs_small + 1), th.green);
             p.text(x + th.fs_small + 5, y3, th.fs_small, "Finito", th.text2);
         } else if b.opened == 0 {
-            let t = "NUOVO";
-            let bw = p.text_w_ex(th.fs_small * 85 / 100, t, Face::Ui, Weight::Bold) + 10;
-            let br = Rect::new(x, y3, bw, th.fs_small + 3);
-            p.rrect(br, br.h / 2, th.accent);
-            p.text_center(br, th.fs_small * 85 / 100, t, rgb(0xFFFFFF), Weight::Bold);
+            // un punto, non una pillola: dieci pillole uguali sono rumore
+            p.circle(x + 4, y3 + th.fs_small * 5 / 8, 4, th.accent);
+            p.text(x + 12, y3, th.fs_small, "Nuovo", th.text2);
         } else {
             let pc = b.progress();
             let bar = Rect::new(x, y3 + th.fs_small / 2 - 1, (w - p.text_w(th.fs_small, "100%") - 8).min(60), 3);
@@ -1514,12 +1512,15 @@ impl Biblioteca {
         let sb = if self.toc && !self.narrow { self.sidebar() } else { 0 };
         let bar_h = if self.narrow { 22 } else { 34 };
         let a = Rect::new(r.x + sb + (sb > 0) as i32, r.y, r.w - sb - (sb > 0) as i32, r.h - bar_h);
-        let st = self.style(&th);
+        let path = self.open.clone().unwrap();
+        // un PDF resta una pagina per volta e senza giustificare: fedele all'originale
+        let pdf = lib::is_pdf(&path);
+        let mut st = self.style(&th);
+        st.justify &= !pdf;
         let s = st.size;
-        self.span = if a.w >= 860 && a.w * 10 > a.h * 13 { 2 } else { 1 };
+        self.span = if !pdf && a.w >= 860 && a.w * 10 > a.h * 13 { 2 } else { 1 };
         let colw = ((a.w / self.span as i32) - s * if self.narrow { 3 } else { 5 }).min(s * 36);
         let ph = a.h - margins(s, a.h).0 - margins(s, a.h).1;
-        let path = self.open.clone().unwrap();
         let key = (path.clone(), self.items[self.item(&path).unwrap()].sig, colw, ph, s, pr.font, pr.spacing, pr.justify);
         if self.lay.as_ref().is_none_or(|l| l.key != key) {
             self.lay = Some(layout(p, &doc, &st, colw, ph.max(s * 4), key));
@@ -1555,15 +1556,18 @@ impl Biblioteca {
                     let (under, over) = if dir > 0 { (self.page, from) } else { (from, self.page) };
                     let e = if dir > 0 { e } else { 1000 - e };
                     self.draw_pages(cx, p, a, under, &lk, &st, &doc, false);
-                    // il bordo destro si ripiega sulla pagina: piega a metà strada tra bordo e margine
-                    let edge = a.r() - a.w * e / 1000;
-                    let fold = (edge + a.r()) / 2;
+                    // il bordo destro si ripiega sulla pagina: piega a metà strada tra bordo e
+                    // margine; con due pagine si gira solo quella di destra
+                    let leaf = if self.span == 2 { Rect::new(a.cx(), a.y, a.r() - a.cx(), a.h) } else { a };
+                    let edge = leaf.r() - leaf.w * e / 1000;
+                    let fold = (edge + leaf.r()) / 2;
                     let o2 = p.clip_to(Rect::new(a.x, a.y, (edge - a.x).max(0), a.h));
                     self.draw_pages(cx, p, a, over, &lk, &st, &doc, false);
                     p.restore(o2);
-                    // ombra sulla pagina che resta sotto, oltre la piega
-                    for i in 0..20 {
-                        p.fill(Rect::new(fold + i, a.y, 1, a.h), rgba(0, (50 - i * 50 / 20) as u8));
+                    // ombra sulla pagina che resta sotto, oltre la piega: cala in curva
+                    for i in 0..24 {
+                        let k = 24 - i;
+                        p.fill(Rect::new(fold + i, a.y, 1, a.h), rgba(0, (k * k * 60 / 576) as u8));
                     }
                     // retro della pagina: chiaro al bordo, più scuro verso la piega che curva
                     let w = (fold - edge).max(0);
@@ -1608,12 +1612,14 @@ impl Biblioteca {
         let chap_end = doc.chapter(pos).and_then(|c| doc.toc.get(c + 1)).map_or(doc.len(), |t| doc.at(t.block as usize));
         let left = doc.minutes(pos, chap_end);
         let total = doc.minutes(pos, doc.len());
-        let pages_txt = format!("{} di {}", self.page + 1, lay.pages.len());
+        let n = lay.pages.len();
+        let pages_txt = if self.span == 2 && self.page + 1 < n { format!("{}–{} di {n}", self.page + 1, self.page + 2) } else { format!("{} di {n}", self.page + 1) };
+        let (fs, fc) = (th.fs_small.max(11), mix(lk.fg, lk.bg, 150));
         let tl = if self.page + self.span >= lay.pages.len() { "Fine del libro".into() } else if left == 0 { "Ultima pagina del capitolo".into() } else if self.narrow { format!("{left} min nel capitolo") } else { format!("{left} min rimasti nel capitolo · {total} min al termine") };
-        let fy = track.b() + (bar_h - 7 - th.fs_small * 5 / 4) / 2;
-        p.text_fit(track.x, fy, th.fs_small, &tl, lk.fg2, track.w * 3 / 4, Weight::Regular);
-        let pw = p.text_w(th.fs_small, &pages_txt);
-        p.text(track.r() - pw, fy, th.fs_small, &pages_txt, lk.fg2);
+        let fy = track.b() + (bar_h - 7 - fs * 5 / 4) / 2;
+        p.text_fit(track.x, fy, fs, &tl, fc, track.w * 3 / 4, Weight::Regular);
+        let pw = p.text_w(fs, &pages_txt);
+        p.text(track.r() - pw, fy, fs, &pages_txt, fc);
         // sugli schermi stretti l'indice copre la pagina
         if self.toc && self.narrow {
             p.fill(r, th.window);

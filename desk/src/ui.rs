@@ -8,7 +8,9 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use crate::text::Weight;
 use crate::theme::Theme;
-use alloc::string::String;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 pub fn button(p: &mut Painter, r: Rect, label: &str, primary: bool, th: &Theme) {
     if primary {
@@ -339,4 +341,21 @@ pub fn text_italic(p: &mut Painter, x: i32, y: i32, size: i32, s: &str, c: Color
         p.mask_dev(m, *gx, y0, c);
     }
     p.logical((pen - x0 * 64 + 32) / 64)
+}
+
+/// Parole che stanno in `w` punti, a righe.
+pub fn wrap(p: &mut Painter, s: &str, size: i32, w: i32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in s.split(' ') {
+        let t = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if p.text_w(size, &t) > w && !cur.is_empty() {
+            out.push(core::mem::take(&mut cur));
+            cur = word.into();
+        } else {
+            cur = t;
+        }
+    }
+    out.push(cur);
+    out
 }

@@ -274,23 +274,6 @@ fn is_media(k: &Kind) -> bool {
     matches!(k, Kind::Image { .. } | Kind::Video { .. }) || k.is_real_image() || k.is_real_video()
 }
 
-/// Parole che stanno in `w` punti, a righe.
-fn wrap(p: &mut Painter, s: &str, size: i32, w: i32) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for word in s.split(' ') {
-        let t = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-        if p.text_w(size, &t) > w && !cur.is_empty() {
-            out.push(core::mem::take(&mut cur));
-            cur = word.into();
-        } else {
-            cur = t;
-        }
-    }
-    out.push(cur);
-    out
-}
-
 impl Photos {
     pub fn new(_fs: &Fs) -> Photos {
         Photos {
@@ -948,7 +931,7 @@ impl Photos {
                 Tile::Bar(text, btns) => {
                     let bw: Vec<i32> = btns.iter().map(|b| p.text_w(th.fs, b.1) + 24).collect();
                     let tw = r.w - 32 - bw.iter().map(|w| w + 8).sum::<i32>();
-                    let lines = wrap(p, text, th.fs_small, tw.max(80));
+                    let lines = ui::wrap(p, text, th.fs_small, tw.max(80));
                     let h = (lines.len() as i32 * (th.fs_small + 5) + 22).max(th.fs + 26);
                     let br = Rect::new(r.x, r.y, r.w, h);
                     ui::group(p, br, &th);

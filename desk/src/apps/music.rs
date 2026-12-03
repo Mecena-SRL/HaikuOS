@@ -192,6 +192,8 @@ pub struct Music {
     pub full: Full,
     pub panel: Panel,
     pub sheet: Sheet,
+    /// Tinta della barra del titolo (In riproduzione e mini player), dal disegno.
+    bar_tint: Option<Color>,
     pub mini: bool,
     pub side: bool,
     pub q: Queue<Id>,
@@ -251,6 +253,7 @@ impl Music {
             full: Full::None,
             panel: Panel::None,
             sheet: Sheet::None,
+            bar_tint: None,
             mini: false,
             side: true,
             q: Queue::default(),
@@ -1564,20 +1567,20 @@ impl Music {
             p.text_center(Rect::new(r.x + 8, y + k + 18 + lh(th.fs_title) + lh(th.fs_small), r.w - 16, lh(th.fs_small)), th.fs_small, "Per i video: un file .srt accanto.", c2, Weight::Regular);
             return;
         }
-        let fs = th.fs_title;
-        let line = lh(fs) + th.u;
-        let cur = self.subs.1.iter().position(|q| q.to > self.pos).unwrap_or(self.subs.1.len());
-        let mut y = r.y + r.h / 3 - cur as i32 * line;
-        for (i, q) in self.subs.1.iter().enumerate() {
-            let on = q.from <= self.pos && self.pos < q.to;
-            for l in q.text.lines() {
-                if y > r.y - line && y < r.b() {
-                    p.text_fit(r.x + 16, y, fs, l, if on { c1 } else { c2 }, r.w - 32, if on { Weight::Bold } else { Weight::Medium });
+        // righe grandi e in grassetto come in Musica; quelle non attive più tenui
+        let fs = (r.w / 11).clamp(th.fs_title + 4, th.fs * 2 + 4);
+        // a capo invece di troncare (il grassetto è più largo: si misura con un margine)
+        let cues: Vec<(bool, Vec<String>)> = self.subs.1.iter().map(|q| (q.from <= self.pos && self.pos < q.to, q.text.lines().flat_map(|l| ui::wrap(p, l, fs, (r.w - 32) * 9 / 10)).collect())).collect();
+        let cur = self.subs.1.iter().position(|q| q.to > self.pos).unwrap_or(cues.len());
+        let mut y = r.y + r.h / 3 - cues[..cur].iter().map(|c| c.1.len() as i32 * lh(fs) + th.u).sum::<i32>();
+        for (on, ls) in cues {
+            for l in ls {
+                if y > r.y - lh(fs) && y < r.b() {
+                    p.text_fit(r.x + 16, y, fs, &l, if on { c1 } else { c2 }, r.w - 32, Weight::Bold);
                 }
                 y += lh(fs);
             }
             y += th.u;
-            let _ = i;
         }
     }
 
@@ -1593,14 +1596,17 @@ impl Music {
         };
         let t = self.tint(cx, c);
         p.rrect_grad(r, 0, mix(t, rgb(0x101014), 120), mix(t, rgb(0x050507), 215));
+        self.bar_tint = Some(mix(t, rgb(0x101014), 120));
         self.hit(r, Hit::Absorb);
         let s = self.song(c).cloned().unwrap_or_default();
         let cl = Rect::new(r.x + 12, r.y + 10, th.row_h + 4, th.row_h + 4);
         p.rrect(cl, cl.h / 2, white(if self.hot(cl) { 50 } else { 25 }));
         draw_sym(p, cx.icons, Sym::ChevronDown, cl.centered(th.fs, th.fs), white(230));
         self.hit(cl, Hit::Ctl(10));
+        // senza testo la copertina va al centro, non resta a sinistra accanto al vuoto
         let wide = r.w >= 640;
-        let (left, right) = if wide { (Rect::new(r.x, r.y, r.w * 48 / 100, r.h), Rect::new(r.x + r.w * 48 / 100, r.y, r.w * 52 / 100, r.h)) } else { (r, Rect::default()) };
+        let lyrics = wide && !self.subs.1.is_empty();
+        let (left, right) = if lyrics { (Rect::new(r.x, r.y, r.w * 48 / 100, r.h), Rect::new(r.x + r.w * 48 / 100, r.y, r.w * 52 / 100, r.h)) } else { (r, Rect::default()) };
         let b = th.row_h + 10;
         let ctl_h = 22 + lh(th.fs_title) + lh(th.fs) + th.u * 3 + 10 + lh(th.fs_small) + b + 14 + 16;
         let k = if wide { (left.w - th.u * 12).min(left.h - ctl_h - th.u * 6).max(60) } else { (r.h - 24).min(r.w * 2 / 5) };
@@ -1610,9 +1616,17 @@ impl Music {
         // colonna dei comandi: sotto la copertina (largo) o accanto (stretto)
         let col = if wide { Rect::new(art.x, art.b() + 22, art.w, ctl_h) } else { Rect::new(art.r() + 16, art.y, r.r() - art.r() - 32, art.h) };
         let mut y = col.y;
-        p.text_fit(col.x, y, th.fs_title, &s.title, white(245), col.w, Weight::Bold);
-        y += lh(th.fs_title);
-        p.text_fit(col.x, y, th.fs, &format!("{} — {}", s.artist(), s.album()), white(160), col.w, Weight::Regular);
+        if wide && !lyrics {
+            let big = th.fs_title * 3 / 2;
+            let tr = Rect::new(r.x + 16, y - th.u * 2, r.w - 32, lh(big));
+            p.text_center(tr, big, &s.title, white(245), Weight::Bold);
+            y += lh(big) - th.u * 2;
+            p.text_center(Rect::new(r.x + 16, y, r.w - 32, lh(th.fs)), th.fs, &format!("{} — {}", s.artist(), s.album()), white(160), Weight::Regular);
+        } else {
+            p.text_fit(col.x, y, th.fs_title, &s.title, white(245), col.w, Weight::Bold);
+            y += lh(th.fs_title);
+            p.text_fit(col.x, y, th.fs, &format!("{} — {}", s.artist(), s.album()), white(160), col.w, Weight::Regular);
+        }
         y += lh(th.fs) + th.u * 2;
         let dur = self.dur().max(1);
         let bar = Rect::new(col.x, y, col.w, 6);
@@ -1648,7 +1662,7 @@ impl Music {
             p.circle(vr.x + vr.w * cx.media.volume / 1000, vr.cy(), 6, white(255));
             self.hit(vr.inset(-4), Hit::Vol);
         }
-        if !wide {
+        if !lyrics {
             return;
         }
         // visualizzatore dai campioni veri e testo
@@ -1803,11 +1817,13 @@ impl Music {
         } else {
             let t = self.tint(cx, c);
             p.fill(r, mix(t, rgb(0), 120));
+            self.bar_tint = Some(mix(t, rgb(0), 120));
             self.cover(p, cx, c, art, 0);
         }
         let s = self.song(c).cloned().unwrap_or_default();
         let gh = lh(th.fs) + lh(th.fs_small) + th.row_h + 34;
-        p.rrect_grad(Rect::new(r.x, r.b() - gh - 20, r.w, gh + 20), 0, rgba(0, 0), rgba(0, 200));
+        // velo più alto e più scuro: il titolo non sta sulle righe della copertina
+        p.rrect_grad(Rect::new(r.x, r.b() - gh - 48, r.w, gh + 48), 0, rgba(0, 0), rgba(0, 225));
         let mut y = r.b() - gh;
         p.text_center(Rect::new(r.x + 12, y, r.w - 24, lh(th.fs)), th.fs, &s.title, white(250), Weight::Bold);
         y += lh(th.fs);
@@ -1854,10 +1870,12 @@ impl Music {
             _ => "Nuova playlist smart",
         };
         p.text_ex(s.x + pad, s.y + pad * 3 / 4, th.fs_title, title, th.text, Face::Ui, Weight::Bold);
-        let done = Rect::new(s.r() - pad - th.fs * 5, s.y + pad / 2, th.fs * 5, th.row_h + 2);
-        let primary = matches!(self.sheet, Sheet::Eq | Sheet::Options);
-        ui::button(p, done, if primary { "Fine" } else { "Annulla" }, primary, &th);
-        self.hit(done, Hit::Close);
+        // «Fine» in alto solo per i pannelli; gli altri fogli hanno Annulla accanto al primario
+        if matches!(self.sheet, Sheet::Eq | Sheet::Options) {
+            let done = Rect::new(s.r() - pad - th.fs * 5, s.y + pad / 2, th.fs * 5, th.row_h + 2);
+            ui::button(p, done, "Fine", true, &th);
+            self.hit(done, Hit::Close);
+        }
         let body = Rect::new(s.x + pad, s.y + hh + pad / 2, s.w - 2 * pad, s.h - hh - pad);
         let old = p.clip_to(Rect::new(s.x, body.y - 4, s.w, body.h + pad - 4));
         let b = Rect::new(body.x, body.y - self.sheet_scroll, body.w, body.h);
@@ -2049,6 +2067,7 @@ impl Music {
         let br = Rect::new(r.r() - th.fs * 7, y, th.fs * 7, th.row_h + 4);
         ui::button(p, br, "Converti", true, &th);
         self.hit(br, Hit::Convert);
+        self.cancel(p, br, &th);
         br.b()
     }
 
@@ -2103,7 +2122,15 @@ impl Music {
         let br = Rect::new(r.r() - th.fs * 7, y, th.fs * 7, th.row_h + 4);
         ui::button(p, br, if d.edit.is_some() { "Salva" } else { "Crea" }, true, &th);
         self.hit(br, Hit::Create);
+        self.cancel(p, br, &th);
         br.b()
+    }
+
+    /// «Annulla» a sinistra del pulsante primario `br`, come nei fogli di macOS.
+    fn cancel(&mut self, p: &mut Painter, br: Rect, th: &Theme) {
+        let c = Rect::new(br.x - 10 - br.w, br.y, br.w, br.h);
+        ui::button(p, c, "Annulla", false, th);
+        self.hit(c, Hit::Close);
     }
 
     fn draft_smart(&self) -> Smart {
@@ -2388,6 +2415,9 @@ impl App for Music {
     fn modal(&self) -> bool {
         self.sheet != Sheet::None
     }
+    fn bar(&self) -> Option<Color> {
+        self.bar_tint.or(self.mini.then_some(rgb(0x111113)))
+    }
     fn has_toolbar(&self) -> bool {
         true
     }
@@ -2407,8 +2437,8 @@ impl App for Music {
         let compact = self.compact(r.w + self.sidebar());
         let b = (r.h * 62 / 100).min(th.row_h + 6);
         let cy = r.cy();
-        if self.mini {
-            p.text_center(r, th.fs, "Mini player", th.text2, Weight::Medium);
+        // mini player e In riproduzione: la barra prende la tinta della copertina, vuota
+        if self.mini || self.bar_tint.is_some() {
             return;
         }
         if compact {
@@ -2476,6 +2506,7 @@ impl App for Music {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         self.now = cx.now_ms;
+        self.bar_tint = None;
         for w in core::mem::take(&mut self.pending) {
             self.preview(cx, &w);
         }

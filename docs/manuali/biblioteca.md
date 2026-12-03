@@ -64,7 +64,7 @@ Il pulsante **Aa** apre il pannello dell'aspetto:
 
 - **A piccola** e **A grande**: sette corpi del testo.
 - **Sette temi**: Originale, Quieto, Carta, Deciso, Calmo, Concentrato, Notte.
-- Il carattere: **Inter** o **JetBrains Mono**.
+- Il carattere: **Source Serif** (con grazie, il predefinito) o **Inter**.
 - La spaziatura delle righe: Compatta, Normale, Ampia.
 - **Giustifica il testo** e **Pagina arricciata**: la pagina si piega invece di scorrere.
 

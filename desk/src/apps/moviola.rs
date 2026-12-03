@@ -1415,10 +1415,11 @@ impl Moviola {
                 }
             }
             (Tool::Filter, Sel::Clip(i)) => {
+                // a capo invece di perdere i filtri che non stanno: la miniatura più grande che ci sta
                 let n = mv::FILTERS.len() as i32;
-                let tw = ((r.w - (n - 1) * 6) / n).clamp(30, 64);
-                let th2 = (tw * 9 / 16).min(r.h - th.fs_small - 6);
-                let tw = th2 * 16 / 9;
+                let rows = |tw: i32| (n + ((r.w + 6) / (tw + 6)).max(1) - 1) / ((r.w + 6) / (tw + 6)).max(1);
+                let tw = (48..=120).rev().step_by(4).find(|&t| rows(t) * (t * 9 / 16 + th.fs_small + 10) <= r.b() - y).unwrap_or(48);
+                let th2 = tw * 9 / 16;
                 let per = ((r.w + 6) / (tw + 6)).max(1);
                 let cur = self.doc.clips[i].look.filter;
                 let base = {
@@ -1429,17 +1430,14 @@ impl Moviola {
                 };
                 for (k, (key, l)) in mv::FILTERS.iter().enumerate() {
                     let k = k as i32;
-                    if k >= per {
-                        break;
-                    }
-                    let fr = Rect::new(r.x + k * (tw + 6), y, tw, th2);
+                    let fr = Rect::new(r.x + k % per * (tw + 6), y + k / per * (th2 + th.fs_small + 10), tw, th2);
                     let mut im = base.clone();
                     render::look(&mut im, &mv::Look { filter: k as u8, ..Default::default() }, 0);
                     p.image(&bmp(im), fr, 4);
                     if cur as i32 == k {
                         p.stroke(fr.inset(-2), 6, 2, rgb(YELLOW));
                     }
-                    p.text_fit(fr.x, fr.b() + 2, th.fs_small * 9 / 10, l, if cur as i32 == k { th.text } else { th.text2 }, tw, Weight::Regular);
+                    p.text_fit(fr.x, fr.b() + 2, th.fs_small, l, if cur as i32 == k { th.text } else { th.text2 }, tw, Weight::Regular);
                     self.hits.push((fr, Hit::Set("filter", (*key).into())));
                 }
             }
@@ -1542,8 +1540,8 @@ impl Moviola {
                 draw_sym(p, cx.icons, Sym::Film, Rect::new(vr.cx() - 16, vr.cy() - 30, 32, 32), rgb(0x5A5A60));
                 p.text_center(Rect::new(vr.x, vr.cy() + 8, vr.w, th.fs + 6), th.fs, msg, rgb(0x9A9AA0), Weight::Regular);
             } else {
-                let b = self.picture(cx, t, dw, dh).clone();
-                p.image(&b, vr, 4);
+                let b = self.picture(cx, t, dw, dh);
+                p.image(b, vr, 4);
             }
             // Ken Burns: riquadri d'inizio e fine sopra il visore
             if let (Tool::Crop, Sel::Clip(i)) = (self.tool, self.sel) {
@@ -1559,10 +1557,14 @@ impl Moviola {
         let ty = r.b() - trh;
         let tr = Rect::new(r.x, ty, r.w, trh);
         let short = r.h < 170;
-        let tm = if short { mv::mmss(self.head) } else { format!("{}  /  {}", mv::mmss(self.head), mv::mmss(self.doc.ms())) };
-        p.text_ex(tr.x + 14, tr.y + (trh - th.fs_small * 5 / 4) / 2, th.fs_small, &tm, th.text2, Face::Mono, Weight::Medium);
+        let tm = if short { mv::mmss(self.head) } else { format!("{} / {}", mv::mmss(self.head), mv::mmss(self.doc.ms())) };
         let b = trh - 8;
-        let px = if short { tr.x + 14 + p.text_w(th.fs_small, &tm) * 6 / 5 + b + 18 } else { tr.cx() - b / 2 };
+        let fs = if short { th.fs_small } else { th.fs };
+        let tw = p.text_w_ex(fs, &tm, Face::Ui, Weight::Medium);
+        let px = if short { tr.x + 14 + tw + b + 18 } else { tr.cx() - b / 2 };
+        // il tempo accanto ai comandi, non perso nell'angolo
+        let tx = if short { tr.x + 14 } else { px - b - 22 - tw };
+        p.text_ex(tx, tr.y + (trh - fs * 5 / 4) / 2, fs, &tm, th.text2, Face::Ui, Weight::Medium);
         let pr = Rect::new(px, tr.y + 4, b, b);
         ui::icon_button(p, cx.icons, pr, if self.playing.is_some() { Sym::Pause } else { Sym::Play }, false, &th);
         self.hits.push((pr, Hit::Play));
@@ -1624,7 +1626,7 @@ impl Moviola {
             y += h + 3;
             l
         };
-        let lt = lane(small(18));
+        let lt = lane(small(22));
         let lo = lane(if has_over { small(34) } else { small(8) });
         let lp = lane(small(66));
         let ls = lane(small(22));
@@ -1648,7 +1650,7 @@ impl Moviola {
             let x = self.tx(t);
             p.fill(Rect::new(x, body.y + ruler - 6, 1, 6), th.text3);
             let lab = if step < 1000 { format!("{},{}", t / 1000, t / 100 % 10) } else { mv::mmss(t) };
-            p.text(x + 3, body.y + 1, th.fs_small * 85 / 100, &lab, th.text3);
+            p.text(x + 3, body.y + 1, th.fs_small, &lab, th.text2);
             t += step;
         }
         self.hits.push((Rect::new(body.x, body.y, body.w, ruler), Hit::Ruler));
@@ -1766,18 +1768,26 @@ impl Moviola {
                 p.stroke(tr, 4, 2, rgb(YELLOW));
             }
             draw_sym(p, cx.icons, Sym::TextT, Rect::new(tr.x + 4, tr.y + (tr.h - 10) / 2, 10, 10), rgb(0xFFFFFF));
-            p.text_fit(tr.x + 18, tr.y + (tr.h - th.fs_small * 9 / 10 * 5 / 4) / 2, th.fs_small * 9 / 10, &self.doc.fill(&t.text), rgb(0xFFFFFF), tr.w - 22, Weight::Medium);
+            p.text_fit(tr.x + 18, tr.y + (tr.h - th.fs_small * 5 / 4) / 2, th.fs_small, &self.doc.fill(&t.text), rgb(0xFFFFFF), tr.w - 22, Weight::Medium);
             self.hits.push((tr, Hit::Title(i)));
         }
         // suoni
         for i in 0..self.doc.sounds.len() {
             let snd = self.doc.sounds[i].clone();
             let a = self.doc.abs(snd.anchor, snd.off);
-            let sr = Rect::new(self.tx(a), ls.y, (self.tx(a + snd.dur()) - self.tx(a)).max(4), ls.h);
+            // almeno 24 px con la campanella: un effetto breve non è una macchia senza nome
+            let sr = Rect::new(self.tx(a), ls.y, (self.tx(a + snd.dur()) - self.tx(a)).max(24), ls.h);
             let col = [BLUE, GREEN, TEAL, ORANGE][snd.kind as usize % 4];
             self.draw_wave(cx, p, sr, &snd.src, snd.from, snd.to, snd.vol, rgb(col), self.sel == Sel::Sound(i));
-            if !compact && sr.w > 40 {
-                p.text_fit(sr.x + 6, sr.y + 2, th.fs_small * 85 / 100, &label(&snd.src), rgb(0xFFFFFF), sr.w - 10, Weight::Bold);
+            draw_sym(p, cx.icons, Sym::Bell, Rect::new(sr.x + 4, sr.cy() - 5, 10, 10), rgb(0xFFFFFF));
+            let hot = sr.contains(self.mouse.0, self.mouse.1);
+            if !compact && (sr.w > 40 || hot) {
+                let n = label(&snd.src);
+                let w = if sr.w > 40 { sr.w - 22 } else { p.text_w(th.fs_small, &n) + 8 };
+                if sr.w <= 40 {
+                    p.rrect(Rect::new(sr.x + 16, sr.y - 2, w + 4, th.fs_small + 6), 4, rgb(col));
+                }
+                p.text_fit(sr.x + 18, sr.y + 1, th.fs_small, &n, rgb(0xFFFFFF), w, Weight::Bold);
             }
             if snd.duck {
                 p.fill(Rect::new(sr.x, sr.y - 2, sr.w, 2), rgb(ORANGE));
@@ -1796,7 +1806,7 @@ impl Moviola {
             p.text_fit(
                 mr.x + 22,
                 mr.y + (mr.h - th.fs_small * 5 / 4) / 2,
-                th.fs_small * 9 / 10,
+                th.fs_small,
                 &format!("Musica di sottofondo · {} · {}%", label(&self.doc.music), self.doc.music_vol),
                 rgb(0xFFFFFF),
                 mr.w - 30,
@@ -1806,7 +1816,7 @@ impl Moviola {
         } else if !compact && !self.doc.clips.is_empty() {
             let mr = Rect::new(body.x + pad, lm.y, (self.tx(self.doc.ms()) - body.x - pad).min(body.w - 2 * pad), lm.h);
             p.stroke(mr, 4, 1, th.sep);
-            p.text_fit(mr.x + 8, mr.y + (mr.h - th.fs_small * 5 / 4) / 2, th.fs_small * 9 / 10, "Musica di sottofondo: scegli un brano nella scheda Audio", th.text3, mr.w - 16, Weight::Regular);
+            p.text_fit(mr.x + 8, mr.y + (mr.h - th.fs_small * 5 / 4) / 2, th.fs_small, "Musica di sottofondo: scegli un brano nella scheda Audio", th.text3, mr.w - 16, Weight::Regular);
         }
         // trascinamento dal browser: dove cadrà
         if let Some(Drag::Media(_)) = self.drag {
@@ -1996,7 +2006,7 @@ impl Moviola {
             }
             let w = p.text_w(th.fs, "Annulla") + 28;
             let b = Rect::new(x - w, by, w, bh);
-            ui::button(p, b, if ok.is_some() { "Annulla" } else { "Chiudi" }, false, &th);
+            ui::button(p, b, if matches!(me.sheet, Sheet::Done(_)) { "Chiudi" } else { "Annulla" }, false, &th);
             me.hits.push((b, Hit::Btn(0)));
         };
         match &self.sheet {
@@ -2015,7 +2025,9 @@ impl Moviola {
                     p.circle(cr.cx(), cr.y + 14 + ic / 2, ic / 2 + 6, if k == 0 { th.accent } else { rgb(ORANGE) });
                     draw_sym(p, cx.icons, s, Rect::new(cr.cx() - ic / 3, cr.y + 14 + ic / 2 - ic / 3, ic * 2 / 3, ic * 2 / 3), rgb(0xFFFFFF));
                     p.text_center(Rect::new(cr.x, cr.y + 26 + ic, cr.w, th.fs + 4), th.fs, name, th.text, Weight::Bold);
-                    p.text_center(Rect::new(cr.x + 6, cr.y + 30 + ic + th.fs, cr.w - 12, th.fs_small + 4), th.fs_small, desc, th.text2, Weight::Regular);
+                    for (j, l) in ui::wrap(p, desc, th.fs_small, cr.w - 16).iter().enumerate() {
+                        p.text_center(Rect::new(cr.x + 6, cr.y + 30 + ic + th.fs + j as i32 * (th.fs_small + 4), cr.w - 12, th.fs_small + 4), th.fs_small, l, th.text2, Weight::Regular);
+                    }
                     self.hits.push((cr, Hit::Btn(2 + k as u8)));
                 }
                 buttons(self, p, None);
@@ -2038,6 +2050,11 @@ impl Moviola {
                     let key = (format!("tpl{k}"), if hot { cx.now_ms / 100 } else { 0 }, d.w, d.h);
                     if !self.small.contains_key(&key) {
                         let mut bg = gen::frame(&t.bg[4..], 0, d.w.max(2) as u32, d.h.max(2) as u32).unwrap();
+                        // titolo bianco: sui fondi chiari (Romantico, Famiglia) si scurisce lo sfondo
+                        let luma = bg.px.iter().map(|&c| ((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) as u64 / 10).sum::<u64>() / bg.px.len().max(1) as u64;
+                        if luma > 150 {
+                            bg.px.iter_mut().for_each(|c| *c = 0xFF00_0000 | ((*c >> 1) & 0x7F7F7F) + ((*c >> 3) & 0x1F1F1F));
+                        }
                         let ti = mv::Title { anchor: 0, off: 0, len: 3000, style: 2, text: String::new(), sub: String::new() };
                         let ms = if hot { (cx.now_ms % 2600) + 200 } else { 1500 };
                         render::title(&mut bg, &ti, t.label, "", ms);
@@ -2088,6 +2105,10 @@ impl Moviola {
                 let (_, w, h) = export::SIZES[size];
                 let kb = self.doc.ms() as u64 * (w * h) as u64 / 1000 * [1, 2, 4][q as usize] / 2400 + if flac { 120 } else { 190 } * self.doc.ms() as u64 / 1000;
                 p.text(tx, y + 2, th.fs_small, &format!("Video HKV {w}×{h} a 25 fotogrammi/s · circa {} MB", kb / 1000 + 1), th.text3);
+                if !low {
+                    // onestà prima di tutto: il codec è nostro
+                    p.text_fit(tx, y + th.fs_small + 8, th.fs_small, "Si apre solo su HaikuOS: telefoni e TV non leggono ancora il video HKV.", th.text, sr.w - 2 * pad, Weight::Medium);
+                }
                 buttons(self, p, Some("Esporta"));
             }
             Sheet::Exporting(e) => {

@@ -97,7 +97,7 @@ pub const COLORS: [(u32, &str); 5] = [(0xFFD60A, "giallo"), (0x34C759, "verde"),
 /// Temi di lettura (come Apple Books).
 pub const THEMES: [&str; 7] = ["Originale", "Quieto", "Carta", "Deciso", "Calmo", "Concentrato", "Notte"];
 /// Caratteri del testo (quelli della scrivania con tutti i pesi).
-pub const FONTS: [&str; 2] = ["Inter", "JetBrains Mono"];
+pub const FONTS: [&str; 2] = ["Source Serif", "Inter"];
 /// Corpi del testo (punti, a schermo normale).
 pub const SIZES: [i32; 7] = [13, 15, 17, 19, 22, 26, 30];
 pub const SPACINGS: [&str; 3] = ["Compatta", "Normale", "Ampia"];

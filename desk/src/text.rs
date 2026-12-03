@@ -8,6 +8,7 @@ static MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono/JetBrainsMono-Reg
 static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime-Regular.ttf");
 static COMIC: &[u8] = include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf");
 static SCRIPT: &[u8] = include_bytes!("../../fonts/Caveat/Caveat-Variable.ttf");
+static SERIF: &[u8] = include_bytes!("../../fonts/SourceSerif4/SourceSerif4-Regular.ttf");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
@@ -19,6 +20,8 @@ pub enum Face {
     Comic,
     /// Corsivo a mano (Caveat, OFL).
     Script,
+    /// Con grazie, per leggere (Source Serif 4, OFL).
+    Serif,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,6 +43,7 @@ pub struct Fonts {
     typewriter: Option<Font>,
     comic: Option<Font>,
     script: Option<Font>,
+    serif: Option<Font>,
     cache: BTreeMap<u64, Glyph>,
 }
 
@@ -57,6 +61,7 @@ impl Fonts {
             typewriter: Font::parse(TYPEWRITER),
             comic: Font::parse(COMIC),
             script: Font::parse(SCRIPT),
+            serif: Font::parse(SERIF),
             cache: BTreeMap::new(),
         }
     }
@@ -68,6 +73,7 @@ impl Fonts {
             Face::Typewriter => self.typewriter.as_ref().or(self.ui.as_ref()),
             Face::Comic => self.comic.as_ref().or(self.ui.as_ref()),
             Face::Script => self.script.as_ref().or(self.ui.as_ref()),
+            Face::Serif => self.serif.as_ref().or(self.ui.as_ref()),
         }
     }
 
