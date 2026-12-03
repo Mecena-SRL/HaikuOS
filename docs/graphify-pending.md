@@ -49,3 +49,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo bce-local: `x86/kernel/src/bce.rs` (BCE del T2 + VHCI in polling: tastiera e trackpad interni dei Mac), `usbhid::feed`/`boot_ifs`, `paging::map_mmio`.
 - Ramo nv-local: `x86/kernel/src/nvgpu.rs` (microkernel `gpu-nvidia`: GPU NVIDIA Pascal in sola lettura, chip, VRAM al monolite, temperatura, VBIOS, PCIe), `docs/gpu-nvidia.md` (piano GTX 1060: copy engine, ACR/SEC2 con firmware firmato, `hgpu`).
 - Graphify = `docs/graph.md` (mappa a mano, nessuno strumento esterno nel repo): aggiornata con phonecore, `sim/src/dati.rs`, app desk Telefono e Strumenti.
+- Ramo claude/project-thread-cqu9wr: `desk/phone5/` (mockup telefono 480x800, da #424).
