@@ -137,7 +137,7 @@ mod tests {
             assert!(json::parse(t.schema).is_ok(), "{}", t.name);
             assert_eq!(tools().filter(|u| u.name == t.name).count(), 1, "{}", t.name);
         }
-        for app in ["kairos_", "diapason_", "moviola_", "biblioteca_"] {
+        for app in ["kairos_", "lumen_", "diapason_", "moviola_", "biblioteca_"] {
             assert!(tools().any(|t| t.name.starts_with(app)), "{app}");
         }
     }

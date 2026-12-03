@@ -62,3 +62,48 @@ App del desk (`desk/src/apps/photos.rs`), logica pura in `suite/src/kairos/` (te
 1. Superficie per scacchi e ebook (disegno su buffer, senza logica nuova).
 2. Decodifica WAV nel lettore audio.
 3. Libreria musicale come elenco di file WAV.
+
+## Lumen (sviluppo fotografico)
+
+Sviluppo non distruttivo sul modello di Aperture e Lightroom. Manuale:
+[manuali/lumen.md](manuali/lumen.md).
+
+- **Dove:**
+  - logica (ricetta, versioni, cronologia, istantanee, preset, esportazione, strumenti MCP
+    `lumen_*`) in `suite/src/lumen/`;
+  - finestra in `desk/src/apps/lumen.rs`;
+  - operazioni d'immagine in `prisma/src/image/ops.rs`.
+- **Documento:** un file di testo nascosto accanto alla foto, `.<nome>.lumen`. Contiene le
+  versioni (copie virtuali); ognuna ha fino a 60 passi di cronologia, la posizione e le
+  istantanee. L'originale non si scrive mai.
+- **Regolazioni:**
+  - base (esposizione, contrasto, luci, ombre, bianchi, neri, brillantezza);
+  - presenza (chiarezza, vividezza, saturazione);
+  - bilanciamento del bianco con contagocce;
+  - curve RGB e per canale;
+  - miscelatore HSL a 8 tinte e viraggio diviso;
+  - nitidezza, riduzione del rumore, vignettatura, grana;
+  - bianco e nero con filtri;
+  - ritaglio con proporzioni, raddrizzamento, rotazioni e riflessi.
+- **Preset:** 14 preset (colore, pellicola, bianco e nero), con anteprime vive.
+- **Viste:** libreria a griglia, lente con pellicola, confronto prima/dopo a tendina.
+- **Ispettore:** istogramma RGB dal vivo.
+- **Anteprima e esportazione:** la lente sviluppa una riduzione alla misura della finestra.
+  La geometria e lo sviluppo sono in cache separate, così uno slider non ricalcola il
+  ritaglio. L'esportazione funziona così:
+  1. applica la geometria all'originale;
+  2. riduce al lato lungo scelto con Lanczos3;
+  3. sviluppa;
+  4. aggiunge, se richiesta, la nitidezza per lo schermo;
+  5. codifica in JPEG o PNG con prisma.
+- **Schermi piccoli:** sotto 760×420 punti spariscono la barra laterale e la pellicola,
+  e l'ispettore si stringe. Provato a 480×272.
+- **Test:**
+  - `cd suite && cargo test lumen`: ricetta, documento, sviluppo, esportazione, strumenti MCP;
+  - `cd prisma && cargo test ops`: le nuove operazioni;
+  - `cd desk && cargo test --test lumen`: tastiera, mouse, documento, esportazione, viste
+    compatte.
+- **Anteprime:** `cd desk && cargo run --release --example preview 1280 800 <cartella> lumen`.
+  Scene: `lumen-libreria`, `-regola`, `-colore`, `-curva`, `-confronto`, `-preset`,
+  `-ritaglio`, `-esporta`, `-vuota`, `-scuro`.
+- **Manca:** maschere e pennelli locali, RAW, zoom 1:1, selezione multipla, preset personali.

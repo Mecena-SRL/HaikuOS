@@ -257,3 +257,20 @@ pub fn empty_state(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, title: &str
         y += lh;
     }
 }
+
+/// Slider con la traccia a sfumatura (temperatura, tinta, tinte del colore): `v` 0..=1000,
+/// `stops` colori equidistanti da sinistra a destra.
+pub fn slider_gradient(p: &mut Painter, r: Rect, v: i32, stops: &[Color], th: &Theme) {
+    let (cy, n) = (r.cy(), stops.len().max(2) as i32 - 1);
+    let old = p.clip_to(Rect::new(r.x, cy - 2, r.w, 4));
+    for x in 0..r.w {
+        let t = x * n * 256 / r.w.max(1);
+        let i = (t >> 8).min(n - 1) as usize;
+        p.fill(Rect::new(r.x + x, cy - 2, 1, 4), mix(stops[i], stops[(i + 1).min(stops.len() - 1)], (t & 255) as u32));
+    }
+    p.restore(old);
+    let x = r.x + r.w * v.clamp(0, 1000) / 1000;
+    p.shadow(Rect::new(x - 8, cy - 8, 16, 16), 8, 3, 1, rgba(0, 70));
+    p.circle(x, cy, 8, rgb(0xFFFFFF));
+    p.ring(x, cy, 8, 1, th.sep);
+}
