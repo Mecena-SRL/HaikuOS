@@ -1,0 +1,292 @@
+//! DOM minimo ad arena: i nodi vivono in un `Vec` e si riferiscono per indice ([`NodeId`]).
+//! Niente conteggio dei riferimenti: un nodo staccato resta nell'arena finché vive il documento.
+
+use crate::html::tokenizer::Attribute;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+pub type NodeId = usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Namespace {
+    Html,
+    Svg,
+    MathMl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuirksMode {
+    NoQuirks,
+    LimitedQuirks,
+    Quirks,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Element {
+    pub name: String,
+    pub ns: Namespace,
+    pub attrs: Vec<Attribute>,
+    /// Per `<template>`: il frammento che ne contiene i figli.
+    pub template_contents: Option<NodeId>,
+}
+
+impl Element {
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|a| a.name == name).map(|a| a.value.as_str())
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        self.attr("id")
+    }
+
+    pub fn has_class(&self, class: &str) -> bool {
+        self.attr("class").map_or(false, |c| c.split_ascii_whitespace().any(|x| x == class))
+    }
+
+    pub fn is_html(&self, name: &str) -> bool {
+        self.ns == Namespace::Html && self.name == name
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeData {
+    Document,
+    DocumentFragment,
+    Doctype { name: String, public_id: String, system_id: String },
+    Element(Element),
+    Text(String),
+    Comment(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Node {
+    pub parent: Option<NodeId>,
+    pub children: Vec<NodeId>,
+    pub data: NodeData,
+}
+
+#[derive(Debug, Clone)]
+pub struct Document {
+    pub nodes: Vec<Node>,
+    pub quirks: QuirksMode,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Document {
+    pub const ROOT: NodeId = 0;
+
+    pub fn new() -> Self {
+        Self {
+            nodes: alloc::vec![Node { parent: None, children: Vec::new(), data: NodeData::Document }],
+            quirks: QuirksMode::NoQuirks,
+        }
+    }
+
+    pub fn create(&mut self, data: NodeData) -> NodeId {
+        self.nodes.push(Node { parent: None, children: Vec::new(), data });
+        self.nodes.len() - 1
+    }
+
+    pub fn node(&self, id: NodeId) -> &Node {
+        &self.nodes[id]
+    }
+
+    pub fn element(&self, id: NodeId) -> Option<&Element> {
+        match &self.nodes[id].data {
+            NodeData::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn element_mut(&mut self, id: NodeId) -> Option<&mut Element> {
+        match &mut self.nodes[id].data {
+            NodeData::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn children(&self, id: NodeId) -> &[NodeId] {
+        &self.nodes[id].children
+    }
+
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.nodes[id].parent
+    }
+
+    pub fn detach(&mut self, id: NodeId) {
+        if let Some(p) = self.nodes[id].parent.take() {
+            self.nodes[p].children.retain(|&c| c != id);
+        }
+    }
+
+    pub fn append(&mut self, parent: NodeId, child: NodeId) {
+        self.detach(child);
+        self.nodes[child].parent = Some(parent);
+        self.nodes[parent].children.push(child);
+    }
+
+    pub fn insert_before(&mut self, parent: NodeId, child: NodeId, before: NodeId) {
+        self.detach(child);
+        let pos = self.nodes[parent].children.iter().position(|&c| c == before).unwrap_or(self.nodes[parent].children.len());
+        self.nodes[child].parent = Some(parent);
+        self.nodes[parent].children.insert(pos, child);
+    }
+
+    /// Sposta tutti i figli di `from` in coda a `to`.
+    pub fn reparent_children(&mut self, from: NodeId, to: NodeId) {
+        let kids = core::mem::take(&mut self.nodes[from].children);
+        for k in kids {
+            self.nodes[k].parent = Some(to);
+            self.nodes[to].children.push(k);
+        }
+    }
+
+    /// Fratello elemento precedente (per i selettori CSS).
+    pub fn prev_element_sibling(&self, id: NodeId) -> Option<NodeId> {
+        let p = self.parent(id)?;
+        let kids = self.children(p);
+        let i = kids.iter().position(|&c| c == id)?;
+        kids[..i].iter().rev().copied().find(|&k| self.element(k).is_some())
+    }
+
+    pub fn next_element_sibling(&self, id: NodeId) -> Option<NodeId> {
+        let p = self.parent(id)?;
+        let kids = self.children(p);
+        let i = kids.iter().position(|&c| c == id)?;
+        kids[i + 1..].iter().copied().find(|&k| self.element(k).is_some())
+    }
+
+    /// Nodi in ordine di documento a partire da `root` (incluso).
+    pub fn descendants(&self, root: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = alloc::vec![root];
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            for &c in self.nodes[n].children.iter().rev() {
+                stack.push(c);
+            }
+        }
+        out
+    }
+
+    /// Primo elemento HTML con questo nome, in ordine di documento.
+    pub fn find(&self, name: &str) -> Option<NodeId> {
+        self.descendants(Self::ROOT).into_iter().find(|&n| self.element(n).map_or(false, |e| e.is_html(name)))
+    }
+
+    pub fn find_all(&self, name: &str) -> Vec<NodeId> {
+        self.descendants(Self::ROOT).into_iter().filter(|&n| self.element(n).map_or(false, |e| e.is_html(name))).collect()
+    }
+
+    pub fn get_element_by_id(&self, id: &str) -> Option<NodeId> {
+        self.descendants(Self::ROOT).into_iter().find(|&n| self.element(n).and_then(|e| e.id()) == Some(id))
+    }
+
+    /// Testo concatenato dei discendenti (come `textContent`).
+    pub fn text_content(&self, id: NodeId) -> String {
+        let mut s = String::new();
+        for n in self.descendants(id) {
+            if let NodeData::Text(t) = &self.nodes[n].data {
+                s.push_str(t);
+            }
+        }
+        s
+    }
+
+    /// Titolo del documento con gli spazi compressi.
+    pub fn title(&self) -> Option<String> {
+        let t = self.find("title")?;
+        let raw = self.text_content(t);
+        let mut out = String::new();
+        for w in raw.split_ascii_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(w);
+        }
+        Some(out)
+    }
+
+    /// Serializzazione nel formato degli alberi di html5lib-tests (`| <html>` ...).
+    pub fn dump(&self) -> String {
+        let mut out = String::new();
+        for &c in self.children(Self::ROOT) {
+            self.dump_node(c, 0, &mut out);
+        }
+        out
+    }
+
+    fn dump_node(&self, id: NodeId, depth: usize, out: &mut String) {
+        let pad = |out: &mut String, d: usize| {
+            out.push_str("| ");
+            for _ in 0..d {
+                out.push_str("  ");
+            }
+        };
+        pad(out, depth);
+        match &self.nodes[id].data {
+            NodeData::Document | NodeData::DocumentFragment => {}
+            NodeData::Doctype { name, public_id, system_id } => {
+                out.push_str("<!DOCTYPE ");
+                out.push_str(name);
+                if !public_id.is_empty() || !system_id.is_empty() {
+                    out.push_str(&alloc::format!(" \"{}\" \"{}\"", public_id, system_id));
+                }
+                out.push('>');
+            }
+            NodeData::Text(t) => {
+                out.push('"');
+                out.push_str(t);
+                out.push('"');
+            }
+            NodeData::Comment(c) => {
+                out.push_str("<!-- ");
+                out.push_str(c);
+                out.push_str(" -->");
+            }
+            NodeData::Element(e) => {
+                out.push('<');
+                match e.ns {
+                    Namespace::Svg => out.push_str("svg "),
+                    Namespace::MathMl => out.push_str("math "),
+                    Namespace::Html => {}
+                }
+                out.push_str(&e.name);
+                out.push('>');
+                let mut attrs: Vec<(String, &str)> = e
+                    .attrs
+                    .iter()
+                    .map(|a| {
+                        let n = match a.name.split_once(':') {
+                            Some((p @ ("xlink" | "xml" | "xmlns"), l)) if e.ns != Namespace::Html => alloc::format!("{p} {l}"),
+                            _ => a.name.clone(),
+                        };
+                        (n, a.value.as_str())
+                    })
+                    .collect();
+                attrs.sort();
+                for (n, v) in attrs {
+                    out.push('\n');
+                    pad(out, depth + 1);
+                    out.push_str(&alloc::format!("{}=\"{}\"", n, v));
+                }
+            }
+        }
+        out.push('\n');
+        if let Some(tc) = self.element(id).and_then(|e| e.template_contents) {
+            pad(out, depth + 1);
+            out.push_str("content\n");
+            for &c in self.children(tc) {
+                self.dump_node(c, depth + 2, out);
+            }
+        }
+        for &c in &self.nodes[id].children {
+            self.dump_node(c, depth + 1, out);
+        }
+    }
+}

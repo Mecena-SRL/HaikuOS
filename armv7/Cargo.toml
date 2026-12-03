@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "haiku-armv7"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+haiku-mk = { path = "../mk" }
+haiku-memcore = { path = "../memcore" }
+
+[features]
+# Nexus 7 2013 (flo, APQ8064): link a 0x80208000, seriale UART-DM, schermo dal bootloader.
+flo = []
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+
+[profile.dev]
+panic = "abort"

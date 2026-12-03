@@ -1,0 +1,411 @@
+//! Avvio della scrivania configurata (`haiku-desk`): logo con barra di avanzamento (q100),
+//! schermata di accesso (q102), poi barra, dock e app. Input PS/2 grezzo con modificatori e
+//! rotella; si ridisegna solo quando la scena cambia, altrimenti si sposta solo il puntatore.
+use crate::fb::Fb;
+use crate::io::{inb, outb};
+use crate::{console, rtc, timer};
+use haiku_desk::input::{Event, Ps2};
+use haiku_desk::{Desk, Time};
+
+const DATA: u16 = 0x60;
+const STATUS: u16 = 0x64;
+
+fn wait_write() {
+    for _ in 0..100_000 {
+        if unsafe { inb(STATUS) } & 2 == 0 {
+            return;
+        }
+    }
+}
+
+fn read_byte() -> Option<u8> {
+    for _ in 0..200_000 {
+        let st = unsafe { inb(STATUS) };
+        if st & 1 != 0 {
+            return Some(unsafe { inb(DATA) });
+        }
+    }
+    None
+}
+
+/// Comando al mouse (porta ausiliaria); ritorna la risposta (0xFA = ACK).
+fn mouse_cmd(b: u8) -> Option<u8> {
+    wait_write();
+    unsafe { outb(STATUS, 0xD4) };
+    wait_write();
+    unsafe { outb(DATA, b) };
+    read_byte()
+}
+
+/// Attiva mouse e, se c'è, la rotella IntelliMouse (sequenza 200, 100, 80, poi ID = 3).
+fn init_ps2() -> bool {
+    unsafe {
+        for _ in 0..32 {
+            if inb(STATUS) & 1 == 0 {
+                break;
+            }
+            inb(DATA);
+        }
+        wait_write();
+        outb(STATUS, 0xA8);
+    }
+    let mut wheel = false;
+    if mouse_cmd(0xF6) == Some(0xFA) {
+        for r in [200u8, 100, 80] {
+            mouse_cmd(0xF3);
+            mouse_cmd(r);
+        }
+        if mouse_cmd(0xF2) == Some(0xFA) {
+            wheel = read_byte() == Some(3);
+        }
+    }
+    mouse_cmd(0xF4);
+    wheel
+}
+
+fn now_time() -> Time {
+    let (year, month, day, hour, min, sec) = rtc::datetime();
+    Time { year, month, day, hour, min, sec }
+}
+
+/// Logo e barra di avanzamento direttamente sul framebuffer.
+pub fn splash(f: &Fb, pct: i32) {
+    let scale = if f.w >= 2560 { 512 } else { 256 };
+    haiku_desk::desk::splash(f.back_px(), f.w, f.h, f.w as usize, scale, pct);
+    f.flush();
+}
+
+pub fn run(f: &Fb) -> ! {
+    let scale = if f.w >= 2560 { 512 } else { 256 };
+    splash(f, 70);
+    let wheel = init_ps2();
+    let mut dec = Ps2::new();
+    dec.wheel = wheel;
+    crate::usbhid::set_wheel(wheel);
+    haiku_desk::apps::web::set_net(crate::netio::desk_connect);
+    let mut d = Desk::new(f.w, f.h, scale);
+    d.set_wall_gen(Some(crate::vgpu::wallpaper));
+    d.set_time(now_time());
+    // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
+    let mut saved = cache_load(&mut d);
+    let mut last_save = timer::now_us();
+    password_load(&mut d);
+    d.lock();
+    splash(f, 100);
+    console::puts("[ok] scrivania configurata: ");
+    console::put_dec(d.w as u32);
+    console::puts("x");
+    console::put_dec(d.h as u32);
+    console::puts(if wheel { " punti, rotella attiva\n" } else { " punti\n" });
+    let mut next = 0u64;
+    let mut last_sec = u32::MAX;
+    let mut moved = true;
+    let mut frames = 0u32;
+    loop {
+        // Tutti i byte in attesa, poi un solo fotogramma.
+        for _ in 0..64 {
+            let Some((b, mouse)) = crate::input::byte() else { break };
+            if mouse {
+                let mut out = [None; 3];
+                dec.mouse(b, &mut out);
+                for e in out.into_iter().flatten() {
+                    d.event(e);
+                    moved = true;
+                }
+            } else if let Some(e) = dec.key(b) {
+                // F7: Dischi da qualunque punto della scrivania.
+                if let (Event::Key(haiku_desk::input::Key::F(12), _), false) = (e, d.locked()) {
+                    tour(f, &mut d);
+                    moved = true;
+                    continue;
+                }
+                if let (Event::Key(haiku_desk::input::Key::F(7), _), false) = (e, d.locked()) {
+                    disks(f, &mut dec);
+                    d.invalidate();
+                    moved = true;
+                    continue;
+                }
+                d.event(e);
+                moved = true;
+            }
+        }
+        match d.take_external() {
+            Some(haiku_desk::app::AppKind::Studio) => {
+                studio(f, &mut dec);
+                moved = true;
+            }
+            Some(haiku_desk::app::AppKind::Disks) => {
+                disks(f, &mut dec);
+                moved = true;
+            }
+            _ => {}
+        }
+        let now = timer::now_us();
+        if now < next {
+            // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
+            crate::apic::idle();
+            continue;
+        }
+        next = now + 16_000;
+        let t = now_time();
+        if t.sec != last_sec {
+            last_sec = t.sec;
+            d.set_time(t);
+        }
+        let dirty = d.tick((now / 1000) as u32);
+        if dirty || moved {
+            let t0 = timer::now_us();
+            let r = d.frame(f.back_px(), f.w as usize);
+            let t1 = timer::now_us();
+            f.flush_rect(r.x, r.y, r.w, r.h);
+            let sent = timer::now_us() - t1;
+            moved = false;
+            frames += 1;
+            if frames == 1 {
+                console::puts("[desk] scrivania pronta a ");
+                console::put_dec((timer::now_us() / 1000) as u32);
+                console::puts(" ms dall'accensione, memoria usata ");
+                console::put_dec((crate::mem::heap_used() >> 20) as u32);
+                console::puts(" MB\n");
+            }
+            password_save(&mut d);
+            // Disegni nuovi (sfondo, miniature): la cache su disco si aggiorna, al massimo ogni 5 s.
+            if d.cache_gen() != saved && timer::now_us() > last_save + 5_000_000 {
+                saved = cache_save(&d);
+                last_save = timer::now_us();
+            }
+            if frames % 30 == 1 {
+                console::puts("[desk] fotogramma ");
+                console::put_dec(((timer::now_us() - t0) / 1000) as u32);
+                console::puts(" ms, flush ");
+                console::put_dec(sent as u32);
+                console::puts(" us\n");
+            }
+        }
+    }
+}
+
+/// File della cache dei disegni (docs/render-cache.md).
+const CACHE: &str = "/sistema/cache-disegni";
+/// Hash PBKDF2 della password di accesso (mai la password in chiaro).
+const PASSWORD: &str = "/sistema/password";
+
+fn salt() -> [u8; 16] {
+    let mut s = [0u8; 16];
+    s.copy_from_slice(&crate::rng::bytes32()[..16]);
+    s
+}
+
+fn password_load(d: &mut Desk) {
+    d.set_entropy(salt());
+    if !crate::kfs::ready() {
+        return;
+    }
+    if let Some(enc) = crate::kfs::read(PASSWORD).filter(|v| !v.is_empty()) {
+        let ok = core::str::from_utf8(&enc).is_ok_and(|s| d.load_password(s));
+        console::puts(if ok { "[ok] password di accesso caricata\n" } else { "[avviso] password di accesso illeggibile\n" });
+    }
+}
+
+fn password_save(d: &mut Desk) {
+    if let Some(enc) = d.take_password_change() {
+        d.set_entropy(salt());
+        if crate::kfs::ready() && crate::kfs::write(PASSWORD, enc.as_bytes()) {
+            console::puts("[ok] password di accesso salvata\n");
+        } else {
+            console::puts("[avviso] password di accesso non salvata: disco non pronto\n");
+        }
+    }
+}
+
+/// Ricarica la cache dei disegni dal disco; restituisce il contatore dei disegni generati.
+fn cache_load(d: &mut Desk) -> u32 {
+    if !crate::kfs::ready() {
+        console::puts("[cache] nessun disco: i disegni restano solo in memoria\n");
+        return d.cache_gen();
+    }
+    let t0 = timer::now_us();
+    match crate::kfs::read(CACHE) {
+        Some(data) => {
+            let n = d.cache_load(&data);
+            console::puts("[cache] ");
+            console::put_dec(n as u32);
+            console::puts(" disegni ricaricati dal disco (");
+            console::put_dec((data.len() / 1024) as u32);
+            console::puts(" KB) in ");
+            console::put_dec(((timer::now_us() - t0) / 1000) as u32);
+            console::puts(" ms\n");
+        }
+        None => console::puts("[cache] vuota: primo avvio, i disegni si generano\n"),
+    }
+    d.cache_gen()
+}
+
+/// Salva la cache dei disegni; restituisce il contatore salvato.
+fn cache_save(d: &Desk) -> u32 {
+    let g = d.cache_gen();
+    if !crate::kfs::ready() {
+        return g;
+    }
+    let t0 = timer::now_us();
+    let data = d.cache_save();
+    let ok = crate::kfs::write(CACHE, &data);
+    console::puts(if ok { "[cache] salvati " } else { "[cache] errore di scrittura: " });
+    console::put_dec((data.len() / 1024) as u32);
+    console::puts(" KB in ");
+    console::put_dec(((timer::now_us() - t0) / 1000) as u32);
+    console::puts(" ms\n");
+    g
+}
+
+/// Giro delle app (F12): ognuna si apre, si disegna e si chiude, due volte. Il primo giro
+/// misura la prima apertura, il secondo la riapertura con i disegni già in cache.
+fn tour(f: &Fb, d: &mut Desk) {
+    use haiku_desk::app::AppKind as A;
+    const APPS: [(A, &str); 9] = [
+        (A::Files, "File"),
+        (A::Photos, "Foto"),
+        (A::Music, "Musica"),
+        (A::Preview, "Anteprima"),
+        (A::Terminal, "Terminale"),
+        (A::Settings, "Impostazioni"),
+        (A::Editor, "Editor"),
+        (A::Calculator, "Calcolatrice"),
+        (A::About, "Informazioni"),
+    ];
+    for (pass, what) in [(0, "apertura"), (1, "riapertura")] {
+        let mut total = 0u64;
+        for (k, name) in APPS {
+            let id = d.open(k, None);
+            // Si aspetta la fine dell'animazione d'apertura (non misurata), poi si misura il
+            // disegno della scrivania con la finestra completa.
+            settle(d, 600);
+            let t0 = timer::now_us();
+            d.invalidate();
+            let r = d.frame(f.back_px(), f.w as usize);
+            f.flush_rect(r.x, r.y, r.w, r.h);
+            let ms = (timer::now_us() - t0) / 1000;
+            total += ms;
+            console::puts("[giro] ");
+            console::puts(name);
+            console::puts(": ");
+            console::puts(what);
+            console::puts(" ");
+            console::put_dec(ms as u32);
+            console::puts(" ms\n");
+            if pass == 0 {
+                settle(d, 1500); // la finestra resta visibile: c'è tempo per una schermata
+            }
+            d.close(id);
+            settle(d, 600);
+        }
+        console::puts(if pass == 0 { "[giro] totale apertura " } else { "[giro] totale riapertura " });
+        console::put_dec(total as u32);
+        console::puts(" ms\n");
+    }
+    d.invalidate();
+}
+
+/// Fa passare `ms` millisecondi veri alle animazioni della scrivania, senza disegnare.
+fn settle(d: &mut Desk, ms: u64) {
+    let end = timer::now_us() + ms * 1000;
+    while timer::now_us() < end {
+        d.tick((timer::now_us() / 1000) as u32);
+    }
+}
+
+/// Traduce un evento della scrivania nell'input delle app a schermo intero (studio, Dischi).
+fn to_input(e: Event, left: &mut bool) -> Option<crate::input::Input> {
+    use crate::input::Input;
+    use haiku_desk::input::Key;
+    use haiku_gui::Key as G;
+    match e {
+        Event::Key(k, m) => match k {
+            Key::F(6) => Some(Input::Studio),
+            Key::F(7) => Some(Input::Disks),
+            Key::F(5) => Some(Input::Cards),
+            Key::F(4) => Some(Input::Key { key: Some(G::B), ch: 0 }),
+            Key::F(10) => Some(Input::Key { key: Some(G::Menu), ch: 0 }),
+            Key::Up => Some(Input::Key { key: Some(G::Up), ch: 0 }),
+            Key::Down => Some(Input::Key { key: Some(G::Down), ch: 0 }),
+            Key::Left => Some(Input::Key { key: Some(G::Left), ch: 0 }),
+            Key::Right => Some(Input::Key { key: Some(G::Right), ch: 0 }),
+            Key::Home => Some(Input::Key { key: Some(G::Home), ch: 0 }),
+            Key::End => Some(Input::Key { key: Some(G::End), ch: 0 }),
+            Key::PgUp => Some(Input::Key { key: Some(G::PgUp), ch: 0 }),
+            Key::PgDn => Some(Input::Key { key: Some(G::PgDn), ch: 0 }),
+            Key::Enter => Some(Input::Key { key: None, ch: 0x0D }),
+            Key::Esc => Some(Input::Key { key: None, ch: 0x1B }),
+            Key::Tab => Some(Input::Key { key: Some(G::Select), ch: 0x09 }),
+            Key::Backspace => Some(Input::Key { key: None, ch: 0x08 }),
+            Key::Delete => Some(Input::Key { key: None, ch: 0x7F }),
+            Key::Char(c) if m.ctrl && c.is_ascii_alphabetic() => Some(Input::Key { key: None, ch: (c.to_ascii_lowercase() as u8) & 0x1F }),
+            Key::Char(c) if (c as u32) < 0x80 => Some(Input::Key { key: None, ch: c as u8 }),
+            _ => None,
+        },
+        // La scrivania dà y verso il basso, le app a schermo intero la vogliono verso l'alto (PS/2).
+        Event::Motion(dx, dy) => Some(Input::Mouse { dx, dy: -dy, left: *left }),
+        Event::Button { left: l, .. } => {
+            *left = l;
+            Some(Input::Mouse { dx: 0, dy: 0, left: l })
+        }
+        _ => None,
+    }
+}
+
+/// Legge gli eventi PS/2 in attesa e li passa a `f` già tradotti; `f` ritorna vero per chiudere.
+fn pump(dec: &mut Ps2, left: &mut bool, f: &mut dyn FnMut(crate::input::Input) -> bool) -> bool {
+    for _ in 0..64 {
+        let Some((b, mouse)) = crate::input::byte() else { break };
+        let mut evs: [Option<Event>; 3] = [None; 3];
+        if mouse {
+            dec.mouse(b, &mut evs);
+        } else {
+            evs[0] = dec.key(b);
+        }
+        for e in evs.into_iter().flatten() {
+            if let Some(i) = to_input(e, left) {
+                if f(i) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Haiku Studio a schermo intero, aperto dal dock o dalle Attività. Lo stato resta tra
+/// un'apertura e l'altra; F6 o "Esci" tornano alla scrivania.
+fn studio(f: &Fb, dec: &mut Ps2) {
+    use crate::studiomode::Studio;
+    static mut STUDIO: Option<alloc::boxed::Box<Studio>> = None;
+    // SAFETY: kernel a thread singolo, usato solo da qui.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(STUDIO) };
+    let st = slot.get_or_insert_with(|| {
+        console::puts("[ok] haiku studio aperto dalla scrivania\n");
+        Studio::new(f.w, f.h)
+    });
+    let mut left = false;
+    loop {
+        if pump(dec, &mut left, &mut |i| st.input(i)) {
+            console::puts("[ok] haiku studio chiuso\n");
+            return;
+        }
+        st.frame(f);
+    }
+}
+
+/// Dischi a schermo intero (dock, Attività, ricerca o F7). Si riapre ogni volta per rileggere
+/// dischi e partizioni; F7 o Esc tornano alla scrivania.
+fn disks(f: &Fb, dec: &mut Ps2) {
+    let mut app = crate::diskmode::Disks::new(f.w, f.h);
+    console::puts("[ok] dischi aperto dalla scrivania\n");
+    let mut left = false;
+    loop {
+        if pump(dec, &mut left, &mut |i| app.input(i)) {
+            console::puts("[ok] dischi chiuso\n");
+            return;
+        }
+        app.frame(f, 0);
+    }
+}

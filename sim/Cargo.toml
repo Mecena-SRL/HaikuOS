@@ -1,0 +1,21 @@
+[package]
+name = "haiku-alloc-sim"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+haiku-phonecore = { path = "../apps/phonecore", optional = true }
+haiku-mk = { path = "../mk" }
+# Fusion GPU: coordinatore di più dispositivi (docs/fusion-gpu.md).
+haiku-fusion = { path = "../fusion" }
+ascon-aead = { version = "0.6", optional = true }
+
+[features]
+# Simulazione completa (Vec, String, ascon). Senza, solo i moduli `no_std`: target ARM7.
+default = ["std"]
+std = ["dep:ascon-aead", "dep:haiku-phonecore"]
+# Scrittura FAT32 (solo simulatore). Spenta di default: `cargo test --features fat32-write`.
+fat32-write = []
+# TCP con segmenti da 1460 byte (rete reale). Spenta: il profilo GBA resta a 128.
+wide-mss = []

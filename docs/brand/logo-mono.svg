@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>HaikuOS (monocromatico)</title>
+  <rect x="225" y="348" width="307" height="92" rx="46" fill="currentColor"/>
+  <rect x="225" y="512" width="471" height="92" rx="46" fill="currentColor"/>
+  <rect x="225" y="676" width="307" height="92" rx="46" fill="currentColor"/>
+  <circle cx="717" cy="369" r="102" fill="currentColor"/>
+</svg>

@@ -1,0 +1,132 @@
+//! IOMMU Intel VT-d: tabelle che dicono a ogni dispositivo quale memoria può toccare con il DMA.
+//! Qui solo il formato (puro, testato sull'host); registri e memoria fisica stanno nel kernel x86.
+//!
+//! - Tabella radice (256 bus) → tabella di contesto (256 dev.fn) → tabelle di pagine di secondo
+//!   livello (formato IA-32e, 3 o 4 livelli). Indirizzo del dispositivo = indirizzo fisico (identità).
+//! - Un dominio senza una pagina mappata = il dispositivo non la vede: il DMA lì dà un guasto.
+//! Specifica: Intel VT-d, capitoli 9 (formati) e 10 (registri).
+
+/// Pagine di tabella: chi costruisce fornisce pagine azzerate da 4 KB.
+pub trait Pages {
+    /// Nuova pagina azzerata: indirizzo fisico.
+    fn alloc(&mut self) -> Option<u64>;
+    /// Le 512 voci della pagina all'indirizzo fisico `pa`.
+    fn table(&mut self, pa: u64) -> &mut [u64; 512];
+}
+
+pub const R: u64 = 1;
+pub const W: u64 = 2;
+const PS: u64 = 1 << 7;
+const ADDR: u64 = 0x000F_FFFF_FFFF_F000;
+const MB2: u64 = 1 << 21;
+const KB4: u64 = 1 << 12;
+
+/// Voce della tabella radice per un bus: punta alla tabella di contesto.
+pub fn root_entry(ctx: u64) -> [u64; 2] {
+    [ctx & ADDR | 1, 0]
+}
+
+/// Voce di contesto per un dispositivo: traduzione con tabelle di secondo livello `slpt`,
+/// larghezza `levels` (3 = 39 bit, 4 = 48 bit), dominio `did`.
+pub fn context_entry(slpt: u64, levels: u8, did: u16) -> [u64; 2] {
+    [slpt & ADDR | 1, (levels as u64 - 2) | (did as u64) << 8]
+}
+
+/// Mappa `[start, end)` in identità con permessi `perm`, pagine da 2 MB dove allineate (se
+/// `big`), da 4 KB altrove. `None` se mancano pagine di tabella.
+pub fn map(p: &mut impl Pages, top: u64, levels: u8, start: u64, end: u64, perm: u64, big: bool) -> Option<()> {
+    let mut a = start & !(KB4 - 1);
+    while a < end {
+        let large = big && a % MB2 == 0 && a + MB2 <= end;
+        let leaf_level = if large { 2 } else { 1 };
+        let mut t = top;
+        for lvl in (leaf_level + 1..=levels).rev() {
+            let i = (a >> (12 + 9 * (lvl as u64 - 1))) as usize & 511;
+            let e = p.table(t)[i];
+            t = if e & 3 == 0 {
+                let n = p.alloc()?;
+                p.table(t)[i] = n | R | W;
+                n
+            } else if e & PS != 0 {
+                return None; // già pagina grande: non si spezza qui
+            } else {
+                e & ADDR
+            };
+        }
+        let i = (a >> (12 + 9 * (leaf_level as u64 - 1))) as usize & 511;
+        p.table(t)[i] = a | perm | if large { PS } else { 0 };
+        a += if large { MB2 } else { KB4 };
+    }
+    Some(())
+}
+
+/// Traduzione come la farebbe l'IOMMU: `Some(fisico)` se mappato con almeno `perm`.
+pub fn walk(p: &mut impl Pages, top: u64, levels: u8, iova: u64, perm: u64) -> Option<u64> {
+    let mut t = top;
+    for lvl in (1..=levels).rev() {
+        let sh = 12 + 9 * (lvl as u64 - 1);
+        let e = p.table(t)[(iova >> sh) as usize & 511];
+        if e & perm != perm {
+            return None;
+        }
+        if lvl == 1 || e & PS != 0 {
+            return Some((e & ADDR & !((1 << sh) - 1)) | (iova & ((1 << sh) - 1)));
+        }
+        t = e & ADDR;
+    }
+    None
+}
+
+/// Registro di guasto (128 bit): (sorgente bus:dev.fn, motivo, indirizzo, scrittura).
+pub fn fault(lo: u64, hi: u64) -> Option<(u16, u8, u64, bool)> {
+    (hi >> 63 != 0).then_some((hi as u16, (hi >> 32) as u8, lo & !0xFFF, (hi >> 62) & 1 == 0))
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    /// Pagine finte: indirizzo fisico = (indice + 1) * 4096.
+    struct Arena(Vec<[u64; 512]>);
+    impl Pages for Arena {
+        fn alloc(&mut self) -> Option<u64> {
+            self.0.push([0; 512]);
+            Some(self.0.len() as u64 * 4096)
+        }
+        fn table(&mut self, pa: u64) -> &mut [u64; 512] {
+            &mut self.0[(pa / 4096 - 1) as usize]
+        }
+    }
+
+    #[test]
+    fn identita_con_buco() {
+        for levels in [3u8, 4] {
+            let mut a = Arena(Vec::new());
+            let top = a.alloc().unwrap();
+            let hole = 0x0040_3000;
+            map(&mut a, top, levels, 0, hole, R | W, true).unwrap();
+            map(&mut a, top, levels, hole + 4096, 64 << 20, R | W, true).unwrap();
+            assert_eq!(walk(&mut a, top, levels, 0x1234_5678 & 0x3FF_FFFF, R | W), Some(0x1234_5678 & 0x3FF_FFFF));
+            assert_eq!(walk(&mut a, top, levels, hole + 8, R), None); // il buco
+            assert_eq!(walk(&mut a, top, levels, hole + 4096, R | W), Some(hole + 4096));
+            assert_eq!(walk(&mut a, top, levels, 64 << 20, R), None); // oltre la fine
+            // Pagine grandi dove si può: poche tabelle.
+            assert!(a.0.len() < 8, "{} tabelle", a.0.len());
+        }
+    }
+
+    #[test]
+    fn sola_lettura_e_voci() {
+        let mut a = Arena(Vec::new());
+        let top = a.alloc().unwrap();
+        map(&mut a, top, 3, 0x1000, 0x2000, R, false).unwrap();
+        assert_eq!(walk(&mut a, top, 3, 0x1010, R), Some(0x1010));
+        assert_eq!(walk(&mut a, top, 3, 0x1010, R | W), None);
+        assert_eq!(context_entry(0x5000, 4, 7), [0x5001, 2 | 7 << 8]);
+        assert_eq!(root_entry(0x9000), [0x9001, 0]);
+        assert_eq!(fault(0x4_0123, 1 << 63 | 6 << 32 | 0x0010), Some((0x10, 6, 0x4_0000, true)));
+        assert_eq!(fault(0, 0), None);
+    }
+}
