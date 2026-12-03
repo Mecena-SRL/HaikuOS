@@ -2917,7 +2917,7 @@ impl Moviola {
             (Sheet::Export(s, m, f, q), _) => match b {
                 1 => {
                     let (_, w, h) = export::SIZES[*s];
-                    let o = export::Options { w, h, fps: 25, quality: [55, 80, 94][*q as usize], mp4: *m, flac: *f };
+                    let o = export::Options { w, h, fps: 25, quality: [55, 80, 94][*q as usize], mp4: *m, flac: *f, ..Default::default() };
                     self.sheet = Sheet::Exporting(alloc::boxed::Box::new(export::Exporter::new(&self.doc, o)));
                 }
                 10..=13 => *s = (b - 10) as usize,
