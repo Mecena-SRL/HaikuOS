@@ -176,15 +176,18 @@ impl Bits<'_> {
         Err(Error::Corrupt)
     }
 
-    /// Riallinea dopo un intervallo di restart, saltando il marker RSTn.
+    /// Riallinea dopo un intervallo di restart: salta fino al marker RSTn
+    /// (anche oltre dati rovinati) senza superare altri marker.
     fn restart(&mut self) {
         self.acc = 0;
         self.n = 0;
-        while self.d.get(self.p) == Some(&0xFF) && self.d.get(self.p + 1) == Some(&0xFF) {
-            self.p += 1;
-        }
-        if self.d.get(self.p) == Some(&0xFF) && matches!(self.d.get(self.p + 1), Some(0xD0..=0xD7)) {
-            self.p += 2;
+        while let Some(i) = self.d[self.p.min(self.d.len())..].iter().position(|&c| c == 0xFF) {
+            self.p += i;
+            match self.d.get(self.p + 1) {
+                Some(0xD0..=0xD7) => return self.p += 2,
+                Some(0 | 0xFF) => self.p += 1,
+                _ => return,
+            }
         }
     }
 }
@@ -372,14 +375,15 @@ impl Dec {
         };
         self.scans += 1;
         let mut b = Bits { d, p, acc: 0, n: 0 };
-        let (mut left, mut eob) = (self.ri, 0u32);
+        // un errore nei dati salta i blocchi fino al prossimo restart (come libjpeg)
+        let (mut left, mut eob, mut bad) = (self.ri, 0u32, false);
         for y in 0..my {
             for x in 0..mx {
                 if self.ri > 0 {
                     if left == 0 {
                         b.restart();
                         sc.iter().for_each(|&k| self.comps[k].pred = 0);
-                        (left, eob) = (self.ri, 0);
+                        (left, eob, bad) = (self.ri, 0, false);
                     }
                     left -= 1;
                 }
@@ -391,7 +395,7 @@ impl Dec {
                         for i in 0..nh {
                             let o = ((if self.prog { y * nv } else { 0 } + j) * c.bw + x * nh + i) * 64;
                             let z = &mut c.coef[o..o + 64];
-                            block(&mut b, dc, ac, &mut c.pred, &mut eob, z, ss, se, ah, al)?;
+                            bad = bad || block(&mut b, dc, ac, &mut c.pred, &mut eob, z, ss, se, ah, al).is_err();
                         }
                     }
                 }
@@ -866,27 +870,31 @@ pub fn encode_with(img: &Image, quality: u8, sub: bool, opt: bool) -> Result<Vec
     const AAN: [f32; 8] = [1.0, 1.3870399, 1.306563, 1.1758756, 1.0, 0.78569496, 0.5411961, 0.27589938];
     let div: [[f32; 64]; 2] = core::array::from_fn(|t| core::array::from_fn(|i| 1.0 / (qt[t][i] as f32 * AAN[i / 8] * AAN[i % 8] * 8.0)));
 
-    // blocchi quantizzati in ordine di MCU: (componente, coefficienti zigzag)
-    let mut blocks = Vec::new();
-    for my in 0..ph / m {
-        for mx in 0..pw / m {
-            for c in 0..nc {
-                let (n, stride) = if c == 0 && sub { (2, pw) } else { (1, if c == 0 { pw } else { cw }) };
-                for j in 0..n {
-                    for i in 0..n {
-                        blocks.push((c, fdct(&pl[c], stride, mx * n + i, my * n + j, &div[c.min(1)])));
+    // simboli Huffman di tutti i blocchi in ordine di MCU, senza tenerli in memoria
+    // (con l'Huffman ottimizzato si fa due volte: conteggio e scrittura)
+    let walk = |f: &mut dyn FnMut(usize, u8, u32, u32)| {
+        let mut pred = [0i32; 3];
+        for my in 0..ph / m {
+            for mx in 0..pw / m {
+                for c in 0..nc {
+                    let (n, stride) = if c == 0 && sub { (2, pw) } else { (1, if c == 0 { pw } else { cw }) };
+                    for j in 0..n {
+                        for i in 0..n {
+                            let z = fdct(&pl[c], stride, mx * n + i, my * n + j, &div[c.min(1)]);
+                            symbols(&z, &mut pred[c], 2 * c.min(1), f);
+                        }
                     }
                 }
             }
         }
-    }
+    };
 
     // tabelle Huffman: standard oppure costruite dalle frequenze reali
     let nt = if gray { 2 } else { 4 };
     let mut dht: Vec<u8> = Vec::new();
     if opt {
         let mut freq = vec![[0u32; 256]; nt];
-        walk(&blocks, |t, s, _, _| freq[t][s as usize] += 1);
+        walk(&mut |t, s, _, _| freq[t][s as usize] += 1);
         for (t, f) in freq.iter().enumerate() {
             dht.push(((t & 1) << 4 | t >> 1) as u8);
             dht.extend(opt_table(f));
@@ -946,7 +954,7 @@ pub fn encode_with(img: &Image, quality: u8, sub: bool, opt: bool) -> Result<Vec
             }
         }
     };
-    walk(&blocks, |t, s, v, k| {
+    walk(&mut |t, s, v, k| {
         let (c, l) = codes[t][s as usize];
         put(&mut o, c, l);
         put(&mut o, v, k);
@@ -1000,32 +1008,28 @@ fn mag(v: i32) -> (u8, u32) {
     (s as u8, if v < 0 { (v - 1) as u32 & ((1 << s) - 1) } else { v as u32 })
 }
 
-/// Percorre i simboli Huffman di tutti i blocchi: f(tabella, simbolo, bit, n. bit),
-/// tabella = 2*(croma) + (AC).
-fn walk(blocks: &[(usize, [i16; 64])], mut f: impl FnMut(usize, u8, u32, u32)) {
-    let mut pred = [0i32; 3];
-    for (c, z) in blocks {
-        let t = 2 * (*c).min(1);
-        let (s, v) = mag(z[0] as i32 - pred[*c]);
-        pred[*c] = z[0] as i32;
-        f(t, s, v, s as u32);
-        let mut run = 0;
-        for &x in &z[1..] {
-            if x == 0 {
-                run += 1;
-                continue;
-            }
-            while run >= 16 {
-                f(t + 1, 0xF0, 0, 0);
-                run -= 16;
-            }
-            let (s, v) = mag(x as i32);
-            f(t + 1, run << 4 | s, v, s as u32);
-            run = 0;
+/// Simboli Huffman di un blocco zigzag: f(tabella, simbolo, bit, n. bit), con
+/// tabella `t` per il DC e `t + 1` per gli AC.
+fn symbols(z: &[i16; 64], pred: &mut i32, t: usize, f: &mut dyn FnMut(usize, u8, u32, u32)) {
+    let (s, v) = mag(z[0] as i32 - *pred);
+    *pred = z[0] as i32;
+    f(t, s, v, s as u32);
+    let mut run = 0;
+    for &x in &z[1..] {
+        if x == 0 {
+            run += 1;
+            continue;
         }
-        if run > 0 {
-            f(t + 1, 0, 0, 0);
+        while run >= 16 {
+            f(t + 1, 0xF0, 0, 0);
+            run -= 16;
         }
+        let (s, v) = mag(x as i32);
+        f(t + 1, run << 4 | s, v, s as u32);
+        run = 0;
+    }
+    if run > 0 {
+        f(t + 1, 0, 0, 0);
     }
 }
 
@@ -1246,6 +1250,12 @@ mod tests {
         assert_eq!(decode(&j[..sos - 3]), Err(Error::Eof));
         let p = FIX[6].1; // progressivo troncato a metà: le prime scansioni bastano
         assert!(psnr(&decode(&p[..p.len() / 2]).unwrap(), FIX[6].2) > 15.0);
+        // dati rovinati in un intervallo di restart: si riparte dal marker successivo
+        let mut r = FIX[8].1.to_vec();
+        let i = r.windows(2).position(|w| w == [0xFF, 0xD1]).unwrap();
+        r[i - 12..i - 2].fill(0x5A);
+        let db = psnr(&decode(&r).unwrap(), FIX[8].2);
+        assert!((18.0..40.0).contains(&db), "{db:.1}");
         // file troncati e byte alterati: mai panic
         let mut seed = 0x1234_5678u32;
         for (_, j, _) in FIX {
