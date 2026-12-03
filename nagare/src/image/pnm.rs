@@ -13,7 +13,7 @@ impl Rd<'_> {
     fn ws(&mut self) {
         while let Some(&c) = self.b.get(self.p) {
             if c == b'#' {
-                while self.b.get(self.p).map_or(false, |&c| c != b'\n') {
+                while self.b.get(self.p).is_some_and(|&c| c != b'\n') {
                     self.p += 1;
                 }
             } else if c.is_ascii_whitespace() {
@@ -26,7 +26,7 @@ impl Rd<'_> {
     fn word(&mut self) -> &[u8] {
         self.ws();
         let s = self.p;
-        while self.b.get(self.p).map_or(false, |c| !c.is_ascii_whitespace()) {
+        while self.b.get(self.p).is_some_and(|c| !c.is_ascii_whitespace()) {
             self.p += 1;
         }
         &self.b[s..self.p]
@@ -91,7 +91,7 @@ pub fn decode(b: &[u8]) -> Result<Image> {
             }
         }
         4 => {
-            let rl = (w as usize + 7) / 8;
+            let rl = (w as usize).div_ceil(8);
             let d = b.get(r.p..r.p + rl * h as usize).ok_or(Error::Eof)?;
             for y in 0..h as usize {
                 for x in 0..w as usize {

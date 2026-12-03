@@ -18,7 +18,7 @@ pub fn decode(b: &[u8]) -> Result<Image> {
         let bpp = u16le(b, e + 6)?;
         let (size, off) = (u32le(b, e + 8)? as usize, u32le(b, e + 12)? as usize);
         let Some(d) = b.get(off..off.saturating_add(size)) else { continue };
-        if best.map_or(true, |(a, bb, _)| (w * h, bpp) > (a, bb)) {
+        if best.is_none_or(|(a, bb, _)| (w * h, bpp) > (a, bb)) {
             best = Some((w * h, bpp, d));
         }
     }

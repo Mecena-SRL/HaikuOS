@@ -46,12 +46,12 @@ pub fn decode(b: &[u8]) -> Result<Image> {
     let mut p = 18 + b[0] as usize;
     let mut pal = Vec::new();
     if b[1] == 1 {
-        let es = (ces as usize + 7) / 8;
+        let es = (ces as usize).div_ceil(8);
         let t = b.get(p..p + es * cm_len).ok_or(Error::Eof)?;
         p += es * cm_len;
         pal = t.chunks(es).map(|c| color(c, ces, 1)).collect();
     }
-    let ps = (bpp as usize + 7) / 8;
+    let ps = (bpp as usize).div_ceil(8);
     let n = (w * h) as usize;
     // pixel grezzi (dopo l'eventuale RLE) in ordine di file
     let raw: Vec<u8> = if ty >= 9 {

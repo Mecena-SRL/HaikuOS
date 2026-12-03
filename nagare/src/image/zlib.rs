@@ -322,7 +322,7 @@ fn block(b: &mut Bits, out: &mut Vec<u8>, lit: &Huff, dist: &Huff) -> Result<()>
 
 /// Decomprime un flusso zlib verificando l'Adler-32.
 pub fn decompress(data: &[u8], hint: usize) -> Result<Vec<u8>> {
-    if data.len() < 6 || data[0] & 15 != 8 || (data[0] as u16 * 256 + data[1] as u16) % 31 != 0 {
+    if data.len() < 6 || data[0] & 15 != 8 || !(data[0] as u16 * 256 + data[1] as u16).is_multiple_of(31) {
         return Err(Error::Format);
     }
     if data[1] & 0x20 != 0 {
@@ -386,8 +386,8 @@ fn code_lengths(freq: &[u32], limit: u32) -> Vec<u8> {
         let (mut li, mut ii) = (0, m);
         for next in m..2 * m - 1 {
             let mut pick = || {
-                let x = if li < m && (ii >= next || w[li] <= w[ii]) { li += 1; li - 1 } else { ii += 1; ii - 1 };
-                x
+                
+                if li < m && (ii >= next || w[li] <= w[ii]) { li += 1; li - 1 } else { ii += 1; ii - 1 }
             };
             let (a, b) = (pick(), pick());
             w.push(w[a] + w[b]);

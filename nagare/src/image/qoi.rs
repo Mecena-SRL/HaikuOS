@@ -54,7 +54,7 @@ pub fn decode(b: &[u8]) -> Result<Image> {
         }
         seen[hash(p)] = p;
         let v = super::argb(p[3], p[0], p[1], p[2]);
-        px.extend(core::iter::repeat(v).take(run.min(n - px.len())));
+        px.extend(core::iter::repeat_n(v, run.min(n - px.len())));
     }
     Ok(Image { w, h, px })
 }

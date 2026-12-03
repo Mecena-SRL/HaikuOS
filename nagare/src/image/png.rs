@@ -146,7 +146,7 @@ pub fn decode_frames(b: &[u8]) -> Result<Vec<Frame>> {
     let mut canvas = Image { w: cw, h: ch, px: vec![0; (cw * ch) as usize] };
     let mut out = Vec::with_capacity(p.frames.len());
     for (i, f) in p.frames.iter().enumerate() {
-        if f.w == 0 || f.h == 0 || f.x.checked_add(f.w).map_or(true, |r| r > cw) || f.y.checked_add(f.h).map_or(true, |r| r > ch) {
+        if f.w == 0 || f.h == 0 || f.x.checked_add(f.w).is_none_or(|r| r > cw) || f.y.checked_add(f.h).is_none_or(|r| r > ch) {
             return Err(Error::Corrupt);
         }
         let data = if i == 0 && p.default_in_anim { &p.idat } else { &f.data };
@@ -192,8 +192,8 @@ pub(crate) fn over(s: u32, d: u32) -> u32 {
 fn pixels(h: &Hdr, w: u32, hh: u32, z: &[u8]) -> Result<Image> {
     let ch = [1, 0, 3, 1, 2, 0, 4][h.ctype as usize];
     let bits = ch * h.depth as usize;
-    let bpp = (bits + 7) / 8;
-    let rowlen = |w: usize| (w * bits + 7) / 8;
+    let bpp = bits.div_ceil(8);
+    let rowlen = |w: usize| (w * bits).div_ceil(8);
     let (w, hh) = (w as usize, hh as usize);
     const ADAM: [(usize, usize, usize, usize); 7] =
         [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
@@ -282,7 +282,7 @@ fn sample(h: &Hdr, row: &[u8], x: usize) -> u32 {
     match h.ctype {
         0 => {
             let g = s(x);
-            let a = if h.key.map_or(false, |k| k[0] == g) { 0 } else { 255 };
+            let a = if h.key.is_some_and(|k| k[0] == g) { 0 } else { 255 };
             let g = to8(g);
             argb(a, g, g, g)
         }
@@ -358,7 +358,7 @@ fn choose(img: &Image) -> (u8, u8, Vec<u32>) {
 fn raw_rows(img: &Image, ctype: u8, depth: u8, pal: &[u32]) -> (Vec<u8>, usize, usize) {
     let w = img.w as usize;
     let ch = [1, 0, 3, 1, 2, 0, 4][ctype as usize];
-    let rl = (w * ch * depth as usize + 7) / 8;
+    let rl = (w * ch * depth as usize).div_ceil(8);
     let mut out = vec![0u8; rl * img.h as usize];
     for (y, row) in img.px.chunks(w).enumerate() {
         let o = &mut out[y * rl..(y + 1) * rl];
@@ -377,7 +377,7 @@ fn raw_rows(img: &Image, ctype: u8, depth: u8, pal: &[u32]) -> (Vec<u8>, usize, 
             }
         }
     }
-    (out, rl, (ch * depth as usize + 7) / 8)
+    (out, rl, (ch * depth as usize).div_ceil(8))
 }
 
 /// Filtra le righe: per palette e <8 bit nessun filtro, altrimenti il filtro con
@@ -504,7 +504,7 @@ mod tests {
         let rgba = pattern(61, 17, true);
         let rgb = pattern(61, 17, false);
         let mut gray = rgb.clone();
-        gray.px.iter_mut().for_each(|p| *p = *p & 0xFF00_0000 | (*p & 0xFF) * 0x01_0101);
+        gray.px.iter_mut().for_each(|p| *p = *p & 0xFF00_0000 | ((*p & 0xFF) * 0x01_0101));
         let mut ga = gray.clone();
         ga.px.iter_mut().enumerate().for_each(|(i, p)| *p = *p & 0xFF_FFFF | ((i % 256) as u32) << 24);
         let mut pal = Image::new(13, 9);

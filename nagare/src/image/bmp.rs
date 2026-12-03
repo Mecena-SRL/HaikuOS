@@ -46,8 +46,8 @@ pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool) -> Result<Image> {
     if comp == 3 || comp == 6 {
         let n = if comp == 6 { 4 } else { 3 };
         let at = if hs >= 52 { 40 } else { p += 4 * n; hs };
-        for i in 0..n.max(if hs >= 56 { 4 } else { 0 }) {
-            masks[i] = u32le(d, at + 4 * i)?;
+        for (i, m) in masks.iter_mut().enumerate().take(n.max(if hs >= 56 { 4 } else { 0 })) {
+            *m = u32le(d, at + 4 * i)?;
         }
     } else if comp != 0 && !(comp == 1 && bpp == 8) && !(comp == 2 && bpp == 4) {
         return Err(Error::Unsupported); // JPEG/PNG incorporati, Huffman 1D...
@@ -63,7 +63,7 @@ pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool) -> Result<Image> {
     };
     let data = d.get(off.unwrap_or(p)..).ok_or(Error::Eof)?;
     let (wu, hu) = (w as usize, h as usize);
-    let stride = (wu * bpp as usize + 31) / 32 * 4;
+    let stride = (wu * bpp as usize).div_ceil(32) * 4;
     let mut img = Image { w, h, px: vec![0; wu * hu] };
     let row_y = |r: usize| if top_down { r } else { hu - 1 - r };
     if comp == 1 || comp == 2 {
@@ -106,7 +106,7 @@ pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool) -> Result<Image> {
         // 32 bit con alfa tutta zero: vale la maschera AND, come per le profondità minori
         if bpp == 32 && img.px.iter().all(|&p| p >> 24 == 0) || bpp < 32 {
             img.px.iter_mut().for_each(|p| *p |= 0xFF00_0000);
-            let ms = (wu + 31) / 32 * 4;
+            let ms = wu.div_ceil(32) * 4;
             if let Some(m) = data.get(stride * hu..stride * hu + ms * hu) {
                 for r in 0..hu {
                     for x in 0..wu {
@@ -149,7 +149,7 @@ fn rle(d: &[u8], w: usize, h: usize, four: bool) -> Result<Vec<u16>> {
             }
             n => {
                 let n = n as usize;
-                let bytes = if four { (n + 1) / 2 } else { n };
+                let bytes = if four { n.div_ceil(2) } else { n };
                 let s = d.get(p..p + bytes).ok_or(Error::Eof)?;
                 for k in 0..n {
                     put(x + k, y, if four { if k % 2 == 0 { s[k / 2] >> 4 } else { s[k / 2] & 15 } } else { s[k] });

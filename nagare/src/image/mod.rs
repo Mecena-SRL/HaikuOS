@@ -189,11 +189,11 @@ pub(crate) mod testutil {
         let mut px = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
             for x in 0..w {
-                let r = (x * 255 / w.max(2).saturating_sub(1).max(1)) as u32;
-                let g = (y * 255 / h.max(2).saturating_sub(1).max(1)) as u32;
+                let r = x * 255 / (w - 1).max(1);
+                let g = y * 255 / (h - 1).max(1);
                 let b = if (x / 4 + y / 4) % 2 == 0 { 40 } else { 200 };
                 let a = if alpha { (x + y) * 255 / (w + h) } else { 255 };
-                px.push(a << 24 | r.min(255) << 16 | g.min(255) << 8 | b);
+                px.push(a << 24 | r << 16 | g << 8 | b);
             }
         }
         Image { w, h, px }
