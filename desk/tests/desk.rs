@@ -572,3 +572,54 @@ fn phone_and_tools_share_the_phone_logic() {
     t.st.posizione(haiku_strumenti::Punto { lat_e7: 450_000_000, lon_e7: 90_000_000, ..Default::default() });
     assert_eq!(t.st.traccia().len(), 1);
 }
+
+/// Musica e Kanade suonano sulla stessa uscita (`suite::audio::Sink`); l'ultima che parte la prende.
+#[test]
+fn music_and_kanade_share_the_audio_out() {
+    let mut d = desk(1280, 800);
+    let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
+    let mut buf = vec![0i16; 4800];
+    // Senza scheda: silenzio, ma l'orologio del lettore va avanti.
+    let flac = find(&d, "La 440.flac");
+    d.open(AppKind::Music, Some(flac));
+    d.tick(1100);
+    d.audio_fill(&mut buf);
+    assert!(buf.iter().all(|&s| s == 0));
+    d.attach_audio(48_000);
+    d.tick(1200);
+    d.audio_fill(&mut buf);
+    assert!(buf.iter().any(|&s| s.abs() > 1000), "il La della FLAC esce");
+    // Kanade parte: prende l'uscita, il brano suona.
+    let k = d.open(AppKind::Kanade, Some(find(&d, "Prima.kanade")));
+    d.key(Key::Char(' '), Mods::default());
+    d.tick(1300);
+    let peak = |b: &[i16]| b.iter().map(|s| s.unsigned_abs()).max().unwrap();
+    d.audio_fill(&mut buf);
+    assert!(peak(&buf) > 1000);
+    // Una nota aggiunta col clic finisce nel file .kanade.
+    let before = d.fs.text(find(&d, "Prima.kanade")).unwrap().lines().count();
+    d.zoom(k);
+    let mut px = vec![0u32; 1280 * 800];
+    d.frame(&mut px, 1280);
+    d.pointer(300, 300);
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_ne!(d.fs.text(find(&d, "Prima.kanade")).unwrap().lines().count(), before);
+}
+
+#[test]
+fn utsushi_and_shiori_read_their_documents() {
+    let mut d = desk(1280, 800);
+    let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
+    let u = find(&d, "Vacanze.utsushi");
+    let p = suite::utsushi::Project::from_text(d.fs.text(u).unwrap()).unwrap();
+    assert_eq!((p.clips.len(), p.ms()), (3, 36_000));
+    let b = find(&d, "Il quaderno.md");
+    assert_eq!(haiku_desk::app::app_for(&d.fs.node(b).kind, "Il quaderno.md"), AppKind::Shiori);
+    let id = d.open(AppKind::Shiori, Some(b));
+    let mut px = vec![0u32; 1280 * 800];
+    d.frame(&mut px, 1280);
+    let _ = id;
+    use haiku_desk::app::App;
+    assert_eq!(haiku_desk::apps::shiori::Shiori::new(&d.fs, Some(b)).title(&d.fs), "Il quaderno");
+}

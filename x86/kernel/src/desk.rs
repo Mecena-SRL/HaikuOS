@@ -84,6 +84,11 @@ pub fn run(f: &Fb) -> ! {
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     let mut d = Desk::new(f.w, f.h, scale);
+    // Scheda audio: Musica e Kanade scrivono sull'uscita della scrivania, qui la si svuota.
+    let mut card = crate::ac97::probe().map(crate::ac97::MkAudio::new);
+    if card.is_some() {
+        d.attach_audio(crate::ac97::RATE);
+    }
     d.set_wall_gen(Some(crate::vgpu::wallpaper));
     d.set_time(now_time());
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
@@ -139,6 +144,9 @@ pub fn run(f: &Fb) -> ! {
                 moved = true;
             }
             _ => {}
+        }
+        if let Some(c) = &mut card {
+            c.pump(|b| d.audio_fill(b));
         }
         let now = timer::now_us();
         if now < next {

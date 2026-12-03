@@ -373,6 +373,15 @@ impl Desk {
         }
     }
 
+    /// Collega una scheda audio (stereo i16 a `rate` Hz): Musica e Kanade cominciano a suonare.
+    pub fn attach_audio(&mut self, rate: u32) {
+        self.media.out.attach(rate);
+    }
+    /// Coppie L,R per la scheda (silenzio se nessuna app suona).
+    pub fn audio_fill(&mut self, lr: &mut [i16]) {
+        self.media.out.fill(lr);
+    }
+
     pub fn set_time(&mut self, t: Time) {
         let hour_changed = t.hour != self.time.hour;
         let min_changed = t.min != self.time.min;

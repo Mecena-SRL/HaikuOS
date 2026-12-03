@@ -5,11 +5,14 @@
 //!  - Kanade (奏): musica, tracce e strumenti
 //!  - Utsushi (映): montaggio video
 //!  - Shiori (栞): libri e documenti (PDF, EPUB, Markdown)
+//!
+//! `audio::Sink` è l'uscita audio comune a Kanade e Musica.
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "host")]
 extern crate std;
 
+pub mod audio;
 pub mod hikari;
 pub mod json;
 pub mod kanade;

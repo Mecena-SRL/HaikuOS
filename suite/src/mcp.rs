@@ -9,13 +9,31 @@ use alloc::{format, string::String, vec, vec::Vec};
 pub const PROTOCOL: &str = "2025-06-18";
 const PROTOCOLS: [&str; 3] = [PROTOCOL, "2025-03-26", "2024-11-05"];
 
-/// Un documento aperto per ciascuna app.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Un documento aperto per ciascuna app, più l'accesso ai file (sull'host: `std::fs`).
+#[derive(Clone)]
 pub struct State {
     pub library: hikari::Library,
     pub song: kanade::Song,
     pub project: utsushi::Project,
     pub shelf: shiori::Shelf,
+    pub load: fn(&str) -> Option<Vec<u8>>,
+    pub save: fn(&str, &[u8]) -> bool,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State { library: Default::default(), song: Default::default(), project: Default::default(), shelf: Default::default(), load: |_| None, save: |_, _| false }
+    }
+}
+
+/// Argomento testuale obbligatorio.
+pub fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
+    a.get(k).str().ok_or_else(|| format!("manca '{k}' / missing '{k}'"))
+}
+
+/// Argomento numerico intero (facoltativo).
+pub fn int(a: &Value, k: &str) -> Option<i64> {
+    a.get(k).num().map(|n| n as i64)
 }
 
 /// Strumento: nome, descrizione, schema JSON degli argomenti (testo) e corpo.
@@ -108,6 +126,10 @@ mod tests {
     fn schemas_are_json() {
         for t in tools() {
             assert!(json::parse(t.schema).is_ok(), "{}", t.name);
+            assert_eq!(tools().filter(|u| u.name == t.name).count(), 1, "{}", t.name);
+        }
+        for app in ["hikari_", "kanade_", "utsushi_", "shiori_"] {
+            assert!(tools().any(|t| t.name.starts_with(app)), "{app}");
         }
     }
 

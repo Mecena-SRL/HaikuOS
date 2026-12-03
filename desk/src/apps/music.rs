@@ -1,7 +1,9 @@
 //! Musica: lettore multimediale per audio e video. Libreria per brani, album e artisti,
 //! coda, riproduzione casuale e ripetizione, barra di avanzamento trascinabile, volume,
 //! visualizzatore. I video mostrano i fotogrammi generati.
-//! Limite onesto: nessun driver audio nel kernel, quindi il suono non esce (docs/desk.md).
+//! I file audio veri (`Kind::Blob`: WAV, AIFF, FLAC) li decodifica nagare e suonano
+//! sull'uscita comune (`audio::Out`, con `suite::audio::Feeder`); i brani di esempio senza
+//! byte avanzano solo con l'orologio.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
@@ -44,11 +46,20 @@ pub struct Music {
     view: Rect,
     content_h: i32,
     albums_r: Vec<(Rect, String)>,
+    /// Brano vero decodificato e se l'uscita audio è nostra.
+    feed: Option<(Id, suite::audio::Feeder)>,
+    claimed: bool,
+}
+
+/// File audio vero (byte riconosciuti da nagare).
+fn real(k: &Kind) -> bool {
+    matches!(k, Kind::Blob(b) if nagare::audio::sniff(b).is_some())
 }
 
 fn secs(fs: &Fs, id: Id) -> u32 {
     match fs.get(id).map(|n| &n.kind) {
         Some(Kind::Audio { secs, .. }) | Some(Kind::Video { secs, .. }) => *secs,
+        Some(Kind::Blob(b)) => nagare::probe::probe(b).map_or(0, |i| i.ms.div_ceil(1000) as u32),
         _ => 0,
     }
 }
@@ -59,6 +70,10 @@ pub fn meta(fs: &Fs, id: Id) -> (String, String, String) {
         Some(Kind::Video { .. }) => {
             let n = &fs.node(id).name;
             (n.trim_end_matches(".mp4").into(), "Video".into(), "Filmati".into())
+        }
+        Some(k) if real(k) => {
+            let n = &fs.node(id).name;
+            (n.rsplit_once('.').map_or(n.as_str(), |x| x.0).into(), "Sconosciuto".into(), "File".into())
         }
         _ => (String::new(), String::new(), String::new()),
     }
@@ -92,6 +107,8 @@ impl Music {
             view: Rect::default(),
             content_h: 0,
             albums_r: Vec::new(),
+            feed: None,
+            claimed: false,
         };
         if let Some(f) = file {
             m.play_file(fs, f);
@@ -102,7 +119,7 @@ impl Music {
     pub fn list(&self, fs: &Fs) -> Vec<Id> {
         let mut v = match self.section {
             Section::Videos => fs.all_of(fs.home, |k| matches!(k, Kind::Video { .. })),
-            _ => fs.all_of(fs.home, |k| matches!(k, Kind::Audio { .. })),
+            _ => fs.all_of(fs.home, |k| matches!(k, Kind::Audio { .. }) || real(k)),
         };
         v.sort_by(|a, b| {
             let (ma, mb) = (meta(fs, *a), meta(fs, *b));
@@ -159,6 +176,31 @@ impl Music {
         if changed && self.playing {
             cx.reqs.push(Req::NowPlaying);
         }
+    }
+
+    /// Suona il brano corrente, se è un file vero e c'è una scheda.
+    fn sound(&mut self, cx: &mut Ctx) {
+        let Some(c) = self.current().filter(|&c| real(&cx.fs.node(c).kind)) else { return };
+        if !cx.media.out.live() {
+            return;
+        }
+        if self.feed.as_ref().is_none_or(|f| f.0 != c) {
+            let pcm = cx.fs.bytes(c).and_then(|b| nagare::audio::decode(b).ok()).unwrap_or_default();
+            self.feed = Some((c, suite::audio::Feeder::new(pcm)));
+            self.claimed = false;
+        }
+        if !self.claimed {
+            self.claimed = true;
+            cx.media.out.claim(AppKind::Music);
+        }
+        let f = &mut self.feed.as_mut().unwrap().1;
+        let Some(out) = cx.media.out.sink(AppKind::Music) else { return };
+        // Fuori passo (salto, brano rifatto): si riparte da `pos`. Il sink tiene fino a 1 s.
+        if f.ms() < self.pos || f.ms() > self.pos + 1500 {
+            f.seek(self.pos);
+            out.claim(AppKind::Music);
+        }
+        f.feed(out, cx.media.volume);
     }
 
     fn toggle(&mut self, fs: &Fs) {
@@ -497,9 +539,13 @@ impl App for Music {
         let dt = cx.now_ms.wrapping_sub(self.last_ms).min(500);
         self.last_ms = cx.now_ms;
         if !self.playing {
+            if core::mem::take(&mut self.claimed) {
+                cx.media.out.release(AppKind::Music);
+            }
             return cx.media.cmd != 0;
         }
         self.pos += dt;
+        self.sound(cx);
         let dur = self.current().map(|c| secs(cx.fs, c) * 1000).unwrap_or(0);
         if self.pos >= dur {
             if self.repeat || self.idx + 1 < self.queue.len() {

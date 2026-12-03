@@ -61,15 +61,17 @@ fn main() {
         d.pointer(lw / 2, lh - 40);
         shot(&mut d, &dir, "desk_desktop");
     }
-    if want("caratteri") || want("caratteri_corsivo") {
+    for (n, sel) in [("caratteri", 0), ("caratteri_corsivo", 12)] {
+        if !want(n) {
+            continue;
+        }
         let mut d = new(10);
         let id = d.open(AppKind::Fonts, None);
-        let sel = if want("caratteri_corsivo") { 12 } else { 0 };
         let a = d.app_of(id).unwrap();
         let v = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::fonts_view::FontsView) };
         v.sel = sel;
         d.pointer(d.w / 2, d.h - 40);
-        shot(&mut d, &dir, if sel == 0 { "caratteri" } else { "caratteri_corsivo" });
+        shot(&mut d, &dir, n);
     }
     if want("dizionario") {
         let mut d = new(10);
@@ -128,10 +130,11 @@ fn main() {
         let _ = first;
         shot(&mut d, &dir, "desk_foto_visore");
     }
-    for (n, k) in [("kanade", AppKind::Kanade), ("utsushi", AppKind::Utsushi), ("shiori", AppKind::Shiori)] {
+    for (n, k, file) in [("kanade", AppKind::Kanade, "Prima.kanade"), ("utsushi", AppKind::Utsushi, "Vacanze.utsushi"), ("shiori", AppKind::Shiori, "Il quaderno.md"), ("shiori_scaffale", AppKind::Shiori, "")] {
         if want(n) {
             let mut d = new(10);
-            let id = d.open(k, None);
+            let f = d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == file);
+            let id = d.open(k, f);
             d.zoom(id);
             shot(&mut d, &dir, &format!("desk_{n}"));
         }

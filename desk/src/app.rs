@@ -326,6 +326,8 @@ pub struct Media {
     pub volume: i32,
     /// Comando dal Centro di controllo: 1 = play/pausa, 2 = successivo, 3 = precedente.
     pub cmd: u8,
+    /// Uscita audio comune (Musica, Kanade).
+    pub out: crate::audio::Out,
 }
 
 pub struct Ctx<'a> {

@@ -228,6 +228,13 @@ fn demo_png() -> Vec<u8> {
     nagare::image::encode(&img, nagare::image::Format::Png, 10).unwrap_or_default()
 }
 
+/// Brano d'esempio per Kanade: arpeggio di Do, Fa e Sol, poi la melodia.
+const PRIMA: &str = "bpm 108\n0 2 60 96\n2 2 64 80\n4 2 67 80\n6 2 72 90\n8 2 65 96\n10 2 69 80\n12 2 72 80\n14 2 77 90\n16 2 67 96\n18 2 71 80\n20 2 74 80\n22 2 79 90\n24 8 72 110\n24 8 64 70\n";
+/// Sequenza d'esempio per Utsushi (filmati della cartella Filmati).
+const VACANZE: &str = "Onde.mp4\t2000\t14000\nTramonto sul mare.mp4\t0\t9000\nAurora boreale.mp4\t5000\t20000\n";
+/// Libro d'esempio per Shiori.
+const QUADERNO: &str = "# Il quaderno\n\nShiori legge testi e Markdown: i titoli con il cancelletto diventano grassetti, le righe lunghe vanno a capo sulle parole e le pagine seguono l'altezza della finestra.\n\n## Come si legge\n\nFreccia a destra, Spazio o un clic sulla metà destra della pagina: pagina successiva. Freccia a sinistra o un clic sulla metà sinistra: pagina precedente. Il tasto B mette o toglie un segnalibro sulla pagina, e un nastro rosso in alto lo ricorda.\n\n## Gli agenti\n\nLo stesso scaffale si usa dal server MCP della suite: shiori_add mette un libro sullo scaffale, shiori_read legge una pagina, shiori_mark mette un segnalibro.\n\n## Cosa manca\n\nPDF ed EPUB non si leggono ancora: servono un interprete PDF e un lettore ZIP con XHTML. Le note a margine e la ricerca nel testo verranno dopo.\n";
+
 /// FLAC stereo di 2 s: La a 440 Hz che sfuma (seno per ricorrenza, niente libm).
 fn demo_flac() -> Vec<u8> {
     let (rate, n) = (44100u32, 88200usize);
@@ -353,6 +360,10 @@ impl Fs {
         fs.add(fs.pictures, "Sfumatura.png", Kind::Blob(png.clone()), png.len() as u64, now - 30);
         let flac = demo_flac();
         fs.add(fs.music, "La 440.flac", Kind::Blob(flac.clone()), flac.len() as u64, now - 30);
+        // Documenti delle app della suite (stessi formati del server MCP).
+        for (dir, name, t) in [(fs.music, "Prima.kanade", PRIMA), (fs.movies, "Vacanze.utsushi", VACANZE), (fs.docs, "Il quaderno.md", QUADERNO)] {
+            fs.add(dir, name, Kind::Blob(t.as_bytes().to_vec()), t.len() as u64, now - 20);
+        }
         let t = fs.lookup(fs.docs, "Leggimi.txt").unwrap();
         fs.node_mut(t).tags = 1;
         fs.gen = 0;
@@ -389,6 +400,22 @@ impl Fs {
             Kind::Blob(b) => Some(b),
             _ => None,
         }
+    }
+
+    /// Testo di un file: testi, codice o file veri in UTF-8.
+    pub fn text(&self, id: Id) -> Option<&str> {
+        match &self.get(id)?.kind {
+            Kind::Text(t) | Kind::Code(t) => Some(t),
+            Kind::Blob(b) => core::str::from_utf8(b).ok(),
+            _ => None,
+        }
+    }
+
+    /// Riscrive un file vero (i documenti delle app si salvano così).
+    pub fn write(&mut self, id: Id, b: Vec<u8>) {
+        let n = self.node_mut(id);
+        n.size = b.len() as u64;
+        n.kind = Kind::Blob(b);
     }
 
     pub fn children(&self, dir: Id) -> Vec<Id> {
