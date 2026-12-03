@@ -101,3 +101,8 @@ Licenza: `LICENCE.nvidia` ("Redistributable"). Ridistribuzione permessa **solo**
 2. Lancio con `PASCAL_COMPUTE_B` sul canale del passo (b); risultati letti col copy engine, come `gpu_sum` in `vgpu.rs`.
 3. Backend `fusion` come per virtio-gpu: `DeviceSpec` con VRAM vera e `copy_engine: true`.
 4. Poi 3D (`PASCAL_B`) per la scrivania, solo se il guadagno su GOP + CPU è misurabile.
+
+## Immagine di prova
+Il passo (b) scrive sulla scheda: gira solo con la feature `nv-ce`
+(`KERNEL_FEATURES=nv-ce bash x86/scripts/mkiso.sh`). L'immagine normale fa solo il passo (a), così se la
+prova blocca il PC basta riavviare con la chiavetta normale.

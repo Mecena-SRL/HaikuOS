@@ -236,7 +236,9 @@ fn probe(d: pci::Dev) -> bool {
     match (vram, temp, rom) {
         (Ok(mb), Ok(t), Ok(kb)) => {
             log(&format!("[ok] NVIDIA {}: VRAM {} MB, {} C, VBIOS ok ({} KB)", name, mb, t, kb));
-            if ce().is_none() {
+            // Passo (b) solo nell'immagine di prova (`nv-ce`): scrive sulla scheda, se si blocca
+            // all'avvio l'immagine normale deve restare usabile.
+            if cfg!(feature = "nv-ce") && ce().is_none() {
                 start(d, r, mb);
             }
             true
