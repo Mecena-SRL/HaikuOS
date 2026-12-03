@@ -2,7 +2,7 @@
 //! Il protocollo sta qui (no_std, testabile); il trasporto stdio in `bin/suite-mcp.rs`.
 //! Ogni app registra i suoi strumenti con `tools()` nel proprio modulo.
 use crate::json::{self, obj, Value};
-use crate::{biblioteca, diapason, kairos, lumen, moviola};
+use crate::{biblioteca, diapason, kairos, lumen, moviola, musica};
 use alloc::{format, string::String, vec, vec::Vec};
 
 /// Versione del protocollo MCP preferita; le altre si accettano se il client le chiede.
@@ -16,13 +16,14 @@ pub struct State {
     pub song: diapason::Song,
     pub project: moviola::Project,
     pub shelf: biblioteca::Shelf,
+    pub music: musica::Musica,
     pub load: fn(&str) -> Option<Vec<u8>>,
     pub save: fn(&str, &[u8]) -> bool,
 }
 
 impl Default for State {
     fn default() -> State {
-        State { library: Default::default(), song: Default::default(), project: Default::default(), shelf: Default::default(), load: |_| None, save: |_, _| false }
+        State { library: Default::default(), song: Default::default(), project: Default::default(), shelf: Default::default(), music: Default::default(), load: |_| None, save: |_, _| false }
     }
 }
 
@@ -55,7 +56,7 @@ pub struct Tool {
 
 /// Tutti gli strumenti delle app.
 pub fn tools() -> impl Iterator<Item = &'static Tool> {
-    [kairos::tools(), lumen::tools(), diapason::tools(), moviola::tools(), biblioteca::tools()].into_iter().flatten()
+    [kairos::tools(), lumen::tools(), diapason::tools(), moviola::tools(), biblioteca::tools(), musica::tools()].into_iter().flatten()
 }
 
 #[derive(Default)]
@@ -115,7 +116,7 @@ fn initialize(params: &Value) -> Value {
         ("protocolVersion", (*v).into()),
         ("capabilities", obj([("tools", obj([("listChanged", false.into())]))])),
         ("serverInfo", obj([("name", "haiku-suite".into()), ("title", "HaikuOS Suite".into()), ("version", env!("CARGO_PKG_VERSION").into())])),
-        ("instructions", "Suite di HaikuOS: Kairos (album foto), Lumen (sviluppo foto), Diapason (musica), Moviola (video), Biblioteca (libri). / HaikuOS creative apps: photo album, photo editing, music, video, books.".into()),
+        ("instructions", "Suite di HaikuOS: Kairos (album foto), Lumen (sviluppo foto), Diapason (musica), Moviola (video), Biblioteca (libri), Musica (lettore). / HaikuOS creative apps: photo album, photo editing, music, video, books.".into()),
     ])
 }
 
@@ -137,7 +138,7 @@ mod tests {
             assert!(json::parse(t.schema).is_ok(), "{}", t.name);
             assert_eq!(tools().filter(|u| u.name == t.name).count(), 1, "{}", t.name);
         }
-        for app in ["kairos_", "diapason_", "moviola_", "biblioteca_"] {
+        for app in ["kairos_", "diapason_", "moviola_", "biblioteca_", "musica_"] {
             assert!(tools().any(|t| t.name.starts_with(app)), "{app}");
         }
     }
