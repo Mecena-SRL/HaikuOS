@@ -182,13 +182,34 @@ impl Fb {
         }
     }
 
-    /// Mostra solo il rettangolo (x, y, w, h) del buffer di lavoro: virtio-gpu se attivo,
-    /// altrimenti copia nella VRAM VBE.
+    /// Mostra solo il rettangolo (x, y, w, h) del buffer di lavoro: virtio-gpu se attivo, poi il
+    /// motore di copia NVIDIA, altrimenti copia la CPU nella VRAM VBE.
     pub fn flush_rect(&self, x: i32, y: i32, w: i32, h: i32) {
-        if self.back == BACK && crate::vgpu::flush(x, y, w, h) {
+        if self.back == BACK && crate::vgpu::flush(x, y, w, h) || self.nv_rect(x, y, w, h) {
             return;
         }
         self.vram_rect(x, y, w, h);
+    }
+
+    /// Rettangolo copiato dal motore di copia NVIDIA (`nvgpu`), se lo schermo GOP sta su quella
+    /// scheda: la CPU non tocca i pixel. Falso = copia la CPU.
+    fn nv_rect(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        let Some(off) = crate::nvgpu::screen() else { return false };
+        let (x0, x1) = (x.clamp(0, self.w) as usize, (x + w).clamp(0, self.w) as usize);
+        let (y0, y1) = (y.clamp(0, self.h) as usize, (y + h).clamp(0, self.h) as usize);
+        if x0 >= x1 || y0 >= y1 {
+            return true;
+        }
+        if self.back != BACK || !self.std32() {
+            return false;
+        }
+        let (fw, p, line) = (self.w as usize * 4, self.pitch, (x1 - x0) * 4);
+        let (src, dst) = ((BACK + y0 * fw + x0 * 4) as u64, off + (y0 * p + x0 * 4) as u64);
+        if line == fw && fw == p {
+            crate::nvgpu::copy(src, dst, (line * (y1 - y0)) as u32)
+        } else {
+            crate::nvgpu::copy_rect(src, fw as u32, dst, p as u32, line as u32, (y1 - y0) as u32)
+        }
     }
 
     /// Copia il rettangolo nella VRAM VBE.
@@ -230,7 +251,7 @@ impl Fb {
     /// Copia il buffer di lavoro sulla scheda video in un solo passo (niente sfarfallio).
     /// La variante di copia la sceglie il profilo macchina, che riceve il costo misurato.
     pub fn flush(&self) {
-        if self.back == BACK && crate::vgpu::flush(0, 0, self.w, self.h) {
+        if self.back == BACK && crate::vgpu::flush(0, 0, self.w, self.h) || self.nv_rect(0, 0, self.w, self.h) {
             return;
         }
         match crate::profile::blit_pick() {

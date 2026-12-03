@@ -1,6 +1,6 @@
 # GPU NVIDIA Pascal (GTX 1060) nel microkernel GPU
 
-> Stato: passo (a) fatto, il resto è piano. Nessuna prova su hardware vero (né emulatore): tutto ciò che non è letto nei sorgenti è **da verificare**.
+> Stato: passo (a) fatto, passo (b) scritto (mai provato su scheda vera), il resto è piano. Nessuna prova su hardware vero (né emulatore): tutto ciò che non è letto nei sorgenti è **da verificare**.
 > Fonte: nouveau di Linux (`drivers/gpu/drm/nouveau`, licenza MIT; registri e flusso ripresi da lì, letti il 03/12/2026) e linux-firmware (`WHENCE`, `LICENSES/LICENCE.nvidia`).
 > Legato a [firmware-sandbox.md](firmware-sandbox.md), [gpu-nvdriver-studio.md](gpu-nvdriver-studio.md), [resource-microkernels.md](resource-microkernels.md), [virtio-gpu.md](virtio-gpu.md), [gpu-api.md](gpu-api.md).
 
@@ -23,7 +23,7 @@ Decisione di Ivan (03/12/2026): firmware NVIDIA firmato ammesso, solo dentro la 
 | VRAM | `0x100ce0`: (bit 9:4) << (bit 3:0 + 20) byte, ×15/16 se bit 30 | `gp102_fb_vidmem_size` |
 | Temperatura | `0x020460`: bit 29 valida, °C = (bit 16:3) >> 8 | `gp100_temp_get` |
 | VBIOS | PROM a `0x300000` (1 MB), firma 0xAA55, intestazione IFR "NVGI" se c'è | `shadowrom.c` |
-| Ombra ROM | `0x088050` bit 0 spento durante la lettura, poi rimesso: **unica scrittura** | `nvkm_pci_rom_shadow` |
+| Ombra ROM | `0x088050` bit 0 spento durante la lettura, poi rimesso: **unica scrittura** del passo (a) | `nvkm_pci_rom_shadow` |
 | PCIe | capacità PCI 0x10 (registri standard, non nouveau) | specifica PCIe |
 
 - Righe: `[nv] bb:dd.f 10de:xxxx: PMC_BOOT_0 ..., chipset ..., PCIe GenN xM` e poi `[ok] NVIDIA GP106: VRAM 6144 MB, 45 C, VBIOS ok (N KB)`; ogni guasto ha la sua riga `[nv] ...` col valore letto.
@@ -32,19 +32,40 @@ Decisione di Ivan (03/12/2026): firmware NVIDIA firmato ammesso, solo dentro la 
 - Valori `0xbadXXXXX` trattati come registro non leggibile: convenzione nota, **da verificare** su Pascal.
 - Nessuna lista di modelli: si guarda la classe PCI 0x03 e PMC_BOOT_0.
 
-## (b) Copie DMA senza firmware: MMU, canale, copy engine
+## (b) Copie DMA senza firmware: MMU, canale, copy engine — scritto, da provare
 
-Su Pascal FIFO e copy engine non chiedono firmware (`ce/gp102.c` e `fifo/gp100.c` non ne caricano). Passi:
+Su Pascal FIFO e copy engine non chiedono firmware (`ce/gp102.c` e `fifo/gp100.c` non ne caricano). Codice in `nvgpu.rs` (seconda metà), parte solo se il passo (a) ha letto per intero un Pascal; in QEMU non c'è NVIDIA e non parte.
 
-1. **Memoria d'istanza.** Finestra PRAMIN (`0x700000`, base in `0x001700` a blocchi da 64 KB, `shadowramin.c`) per scrivere in VRAM prima di avere BAR2.
-2. **MMU.** Tabelle di pagina nel formato GP100 (`mmu/gp100.c` → `vmmgp100.c`, indirizzi a 49 bit, **da verificare** livelli e bit). Uno spazio di indirizzi per contesto = la quota VRAM per app del monolite.
-3. **BAR1/BAR2.** Blocchi d'istanza in `0x001704` (BAR1) e `0x001714` (BAR2), bit 31 = valido (`bar/gf100.c`).
-4. **Canale host.** Gruppo `KEPLER_CHANNEL_GROUP_A` (0xa06c) e canale `PASCAL_CHANNEL_GPFIFO_A` (0xc06f), runlist come `gp100_runl`. GPFIFO + campanello = il nostro `mk/src/ring.rs` + `mk/src/chan.rs`.
-5. **Copy engine.** Classi `PASCAL_DMA_COPY_A/B` (0xc0b5/0xc1b5). Primi usi: flush dello schermo da `fb::BACK` (RAM) alla superficie GOP in VRAM, memcpy e riempimenti in VRAM.
-6. **Guasti.** Registri di fault MMU `0x002800 + 0x10·unità` (`gp100_fifo_intr_mmu_fault_unit`) → riga di log e stop del canale.
-7. **DMA confinato.** Dominio IOMMU (`iommu.rs`) con soli i buffer del canale. Prima in polling, MSI dopo.
+| Passo | Cosa scriviamo | Fonte nouveau |
+|---|---|---|
+| Motore | runlist del primo CE fuori dalla runlist di GR (tabella `0x022700`), PBDMA da `0x002390` | `gk104_top_parse`, `nvif_fifo_runlist_ce`, `gk104_runq_runm` |
+| PMC | `0x000200`: bit 8 (FIFO) spento e riacceso, bit di reset del CE acceso | `nvkm_mc_reset`, `gk104_mc_reset` |
+| FB | `0x100c10` pagina di flush in RAM; `0x100cc8/ccc/cc4` pagine di guasto MMU | `gf100_fb_sysmem_flush_page_init`, `gm200_fb_init` |
+| PRAMIN | `0x001700` = base >> 16, finestra 1 MB a `0x700000` | `nv50_instobj_wr32_slow` |
+| Tabelle | PD3→PD2→PD1→PD0; VRAM a pagine da 2 MB nel PD0, RAM a pagine da 4 KB (coerente + volatile) | `vmmgp100.c` |
+| Istanza | `+0x200` PDB con VER2 e 64 KB, `+0x208` limite | `gp100_vmm_join` |
+| TLB | `0x100cb8/0x100cec` PDB, `0x100cbc` = `0x80000001`, attesa su `0x100c80` | `gf100_vmm_invalidate` |
+| BAR1 | `0x001704` = valido + istanza, attesa `0x001710` | `gf100_bar_bar1_init`, `gm107_bar_bar1_wait` |
+| FIFO | `0x000204`, `0x002a04`, PBDMA `0x0401xx`, USERD in BAR1 `0x002254`, `0x002100/0x002140` | `gk104_fifo_init*`, `gk208_runq_init` |
+| Canale | RAMFC, runlist gruppo+canale, `0x800000` bind, `0x800004` bit 10 avvio, `0x002270/74` invio | `gk104_chan_ramfc_write`, `gk110_runl_insert_cgrp`, `gp100_runl_insert_chan`, `gk104_runl_commit` |
+| Comandi | GPFIFO 512 voci, GP_PUT in USERD `+0x8c` via BAR1; `SET_OBJECT 0xc1b5` sul sottocanale 4; copia `0x400..0x41c` + `LAUNCH_DMA 0x386`; semaforo host `0x10..0x1c` con WFI | `nvif_chan506f_*`, `nve0_bo_move_*`, `nvc0_fence_emit32` |
+| Stop | `0x800004` bit 11, preempt `0x002634`, runlist vuota, unbind, registri di prima | `gk104_chan_stop`, `gk110_cgrp_preempt`, `gk104_chan_unbind` |
 
-Rischio: che nouveau usi davvero il CE su GP10x senza firmware GR è **da verificare**.
+Scelte nostre (**da verificare** sulla scheda):
+- **Una sola mappa**: VRAM in identità sui primi 256 MB (VA = offset VRAM), usata sia dal canale sia da BAR1. Così con BAR1 virtuale (serve per USERD, che l'host legge da BAR1) il framebuffer GOP resta dov'era. Se la VBIOS ha già BAR1 virtuale (`0x001704` bit 31) non parte.
+- **Zona privata**: gli ultimi 2 MB dei primi 256 MB di VRAM (tabelle, istanze, runlist, USERD, buffer di prova). Che GOP e VBIOS non la usino è **da verificare**.
+- Canale 0, gruppo 0; PCI: bus master acceso, INTx spento (polling).
+- Classe `0xc1b5` per tutti i GP10x (nouveau `gp102_ce`, GP100 escluso già al passo (a)).
+
+Righe di avvio:
+- `[ok] NVIDIA: motore di copia, N MB/s`: prova RAM→VRAM→RAM su 512 KB riuscita; N conta i due versi.
+- `[ok] NVIDIA: flush dello schermo col motore di copia (runlist R)`: lo schermo GOP sta in BAR1 di questa scheda a 32 bit; `fb::flush`/`flush_rect` copiano da `fb::BACK` con `nvgpu::copy`/`copy_rect` (sincroni). Altrimenti `[nv] schermo GOP non su questa scheda ...: motore di copia spento` e flush con la CPU.
+- `[nv] <passo>: ...` + `[nv] motore di copia spento, schermo GOP com'era`: guasto in un passo (runlist, MMU, BAR1, `canale: SET_OBJECT`, `copia RAM->VRAM`, `prova: dati diversi`), con `PFIFO_INTR`, `GP_GET/PUT`, guasto MMU o PBDMA letti. Si ferma il canale e si rimettono BAR1, finestra PRAMIN, pagine MMU e comando PCI.
+- `[nv] copia: ...` + `ripiego sulla CPU`: un flush è fallito dopo l'avvio; da lì copia la CPU.
+
+Restano: guasti MMU in `0x002800 + 0x10·unità` solo letti nella riga d'errore; IOMMU (`iommu.rs`) non usato; MSI dopo; canale fuori dal canale mk (chiamate dirette, come primo passo).
+
+Rischio: che nouveau usi davvero il CE su GP10x senza firmware GR è **da verificare** (noi scegliamo un CE fuori dalla runlist di GR).
 
 ## (c) Firmware firmato: ACR su SEC2, poi GR
 
@@ -80,3 +101,8 @@ Licenza: `LICENCE.nvidia` ("Redistributable"). Ridistribuzione permessa **solo**
 2. Lancio con `PASCAL_COMPUTE_B` sul canale del passo (b); risultati letti col copy engine, come `gpu_sum` in `vgpu.rs`.
 3. Backend `fusion` come per virtio-gpu: `DeviceSpec` con VRAM vera e `copy_engine: true`.
 4. Poi 3D (`PASCAL_B`) per la scrivania, solo se il guadagno su GOP + CPU è misurabile.
+
+## Immagine di prova
+Il passo (b) scrive sulla scheda: gira solo con la feature `nv-ce`
+(`KERNEL_FEATURES=nv-ce bash x86/scripts/mkiso.sh`). L'immagine normale fa solo il passo (a), così se la
+prova blocca il PC basta riavviare con la chiavetta normale.
