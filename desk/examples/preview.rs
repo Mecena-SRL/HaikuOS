@@ -117,18 +117,46 @@ fn main() {
         let id = d.open(AppKind::Photos, None);
         d.zoom(id);
         shot(&mut d, &dir, "desk_foto");
-        let first = {
-            let ph = d.app_of(id).unwrap();
-            let ph = unsafe { &mut *(ph.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::photos::Photos) };
-            let fsr: *const haiku_desk::fs::Fs = &d.fs;
-            let l = ph.photos(unsafe { &*fsr });
-            ph.show(l[3]);
-            ph.info = true;
-            ph.editing = true;
-            l[3]
-        };
-        let _ = first;
+        d.app_of(id).unwrap().goto("info");
         shot(&mut d, &dir, "desk_foto_visore");
+    }
+    // Kairos: una scena per vista. La foto di Portofino è un JPEG vero con EXIF e GPS.
+    let kairos = [
+        ("libreria", "tutte"),
+        ("anni", "anni"),
+        ("mesi", "mesi"),
+        ("giorni", "giorni"),
+        ("ricordi", "ricordi"),
+        ("ricordo", "ricordo:0"),
+        ("film", "presentazione:0:0:2200"),
+        ("presentazione", "presentazione:x:3:400"),
+        ("persone", "persone"),
+        ("luoghi", "luoghi"),
+        ("luogo", "luogo"),
+        ("album", "album:Viaggi"),
+        ("smart", "smart:Le migliori"),
+        ("cerca", "cerca:mare"),
+        ("visore", "visore"),
+        ("info", "info:/Utenti/utente/Immagini/Portofino.jpg"),
+        ("modifica", "modifica"),
+        ("eliminati", "eliminati"),
+        ("importa", "importa"),
+        ("condivisi", "condivisi"),
+    ];
+    for (n, what) in kairos {
+        if !(want("kairos") || want(&format!("kairos-{n}"))) {
+            continue;
+        }
+        let mut d = new(10);
+        let jpg = include_bytes!("data/portofino.jpg").to_vec();
+        let (pics, dl) = (d.fs.pictures, d.fs.downloads);
+        d.fs.add(if n == "importa" { dl } else { pics }, "Portofino.jpg", haiku_desk::fs::Kind::Blob(jpg.clone()), jpg.len() as u64, 1000);
+        let id = d.open(AppKind::Photos, None);
+        d.zoom(id);
+        d.settle();
+        d.app_of(id).unwrap().goto(what);
+        d.settle();
+        shot(&mut d, &dir, &format!("kairos-{n}"));
     }
     for (n, k, file) in [("diapason", AppKind::Diapason, "Prima.diapason"), ("moviola", AppKind::Moviola, "Vacanze.moviola"), ("biblioteca", AppKind::Biblioteca, "Il quaderno.md"), ("biblioteca_scaffale", AppKind::Biblioteca, ""), ("lumen", AppKind::Lumen, "Sfumatura.png")] {
         if want(n) {

@@ -11,7 +11,7 @@ use prisma::Image;
 
 mod tools;
 mod views;
-pub use tools::tools;
+pub use tools::{format_of, render, tools};
 pub use views::*;
 
 /// Filtri rapidi: nome e preset di prisma (il primo è l'originale).

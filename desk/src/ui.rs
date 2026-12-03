@@ -230,3 +230,30 @@ impl TextField {
         p.restore(old);
     }
 }
+
+/// Stato vuoto curato: simbolo grande, titolo e spiegazione su più righe, al centro di `r`.
+pub fn empty_state(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, title: &str, body: &str, th: &Theme) {
+    let k = (th.fs * 4).min(r.h / 3).max(16);
+    let w = (r.w - 32).min(th.fs * 28);
+    let mut lines: alloc::vec::Vec<String> = alloc::vec::Vec::new();
+    for word in body.split(' ') {
+        match lines.last_mut() {
+            Some(l) if p.text_w(th.fs_small, &alloc::format!("{l} {word}")) <= w => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.into()),
+        }
+    }
+    let lh = th.fs_small * 5 / 4 + 2;
+    let h = k + 14 + th.fs_title * 5 / 4 + 8 + lines.len() as i32 * lh;
+    let mut y = r.y + (r.h - h) / 2;
+    draw_sym(p, ic, s, Rect::new(r.cx() - k / 2, y, k, k), th.text3);
+    y += k + 14;
+    p.text_center(Rect::new(r.x, y, r.w, th.fs_title * 5 / 4), th.fs_title, title, th.text, Weight::Bold);
+    y += th.fs_title * 5 / 4 + 8;
+    for l in lines {
+        p.text_center(Rect::new(r.x, y, r.w, lh), th.fs_small, &l, th.text2, Weight::Regular);
+        y += lh;
+    }
+}

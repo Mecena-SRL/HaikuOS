@@ -119,6 +119,21 @@ pub enum Sym {
     Fullscreen,
     Eye,
     Bookmark,
+    // Kairos
+    Memories,
+    People,
+    Pin,
+    Import,
+    EyeSlash,
+    Albums,
+    Gear,
+    Cloud,
+    Wand,
+    Filters,
+    Camera,
+    Paw,
+    Caption,
+    Map,
 }
 
 pub struct Icons {
@@ -874,6 +889,92 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 l(&mut p, 74, 10, 74, 90);
                 l(&mut p, 26, 90, 50, 68);
                 l(&mut p, 74, 90, 50, 68);
+            }
+            Sym::Memories => {
+                ring(&mut p, 50, 50, 40);
+                shape(&mut p, r, &[Seg::M(40.0, 32.0), Seg::L(68.0, 50.0), Seg::L(40.0, 68.0), Seg::Z], c);
+            }
+            Sym::People => {
+                circ(&mut p, r, 68, 30, 13, c);
+                shape(&mut p, r, &[Seg::M(52.0, 58.0), Seg::C(60.0, 46.0, 96.0, 46.0, 96.0, 78.0), Seg::L(66.0, 78.0), Seg::Z], c);
+                circ(&mut p, r, 36, 36, 16, c);
+                shape(&mut p, r, &[Seg::M(4.0, 90.0), Seg::C(4.0, 56.0, 68.0, 56.0, 68.0, 90.0), Seg::Z], c);
+            }
+            Sym::Pin => {
+                ring(&mut p, 50, 36, 26);
+                circ(&mut p, r, 50, 36, 9, c);
+                l(&mut p, 32, 56, 50, 92);
+                l(&mut p, 68, 56, 50, 92);
+            }
+            Sym::Import => {
+                l(&mut p, 50, 8, 50, 62);
+                l(&mut p, 30, 42, 50, 62);
+                l(&mut p, 70, 42, 50, 62);
+                l(&mut p, 12, 56, 12, 88);
+                l(&mut p, 12, 88, 88, 88);
+                l(&mut p, 88, 88, 88, 56);
+            }
+            Sym::EyeSlash => {
+                rbox(&mut p, 6, 28, 88, 44, 22);
+                circ(&mut p, r, 50, 50, 11, c);
+                l(&mut p, 16, 86, 84, 14);
+            }
+            Sym::Albums => {
+                rbox(&mut p, 8, 32, 84, 58, 10);
+                l(&mut p, 18, 20, 82, 20);
+                l(&mut p, 28, 9, 72, 9);
+            }
+            Sym::Gear => {
+                ring(&mut p, 50, 50, 27);
+                ring(&mut p, 50, 50, 9);
+                for i in 0..8 {
+                    let (cs, sn) = (cos1024(i * 128), sin1024(i * 128));
+                    let at = |k: i32| (50 + cs * k / 1024, 50 + sn * k / 1024);
+                    let ((x0, y0), (x1, y1)) = (at(30), at(42));
+                    ln(&mut p, r, x0, y0, x1, y1, 13, c);
+                }
+            }
+            Sym::Cloud => {
+                circ(&mut p, r, 34, 58, 18, c);
+                circ(&mut p, r, 56, 44, 24, c);
+                circ(&mut p, r, 74, 60, 16, c);
+                rr(&mut p, r, 16, 56, 74, 20, 10, c);
+            }
+            Sym::Wand => {
+                ln(&mut p, r, 12, 88, 60, 40, 12, c);
+                l(&mut p, 72, 8, 72, 36);
+                l(&mut p, 58, 22, 86, 22);
+                l(&mut p, 88, 46, 88, 62);
+                l(&mut p, 80, 54, 96, 54);
+                circ(&mut p, r, 40, 14, 5, c);
+            }
+            Sym::Filters => {
+                ring(&mut p, 36, 38, 24);
+                ring(&mut p, 64, 38, 24);
+                ring(&mut p, 50, 62, 24);
+            }
+            Sym::Camera => {
+                rbox(&mut p, 6, 28, 88, 60, 12);
+                ring(&mut p, 50, 58, 17);
+                rr(&mut p, r, 32, 16, 36, 14, 5, c);
+            }
+            Sym::Paw => {
+                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::C(68.0, 50.0, 82.0, 76.0, 74.0, 86.0), Seg::C(66.0, 94.0, 58.0, 86.0, 50.0, 86.0), Seg::C(42.0, 86.0, 34.0, 94.0, 26.0, 86.0), Seg::C(18.0, 76.0, 32.0, 50.0, 50.0, 50.0), Seg::Z], c);
+                for (x, y) in [(18, 44), (36, 24), (64, 24), (82, 44)] {
+                    circ(&mut p, r, x, y, 10, c);
+                }
+            }
+            Sym::Caption => {
+                rbox(&mut p, 8, 12, 84, 60, 14);
+                l(&mut p, 30, 72, 22, 90);
+                l(&mut p, 22, 90, 46, 72);
+                l(&mut p, 26, 34, 74, 34);
+                l(&mut p, 26, 50, 58, 50);
+            }
+            Sym::Map => {
+                for (a, b, c2, d) in [(8, 22, 36, 10), (36, 10, 64, 22), (64, 22, 92, 10), (92, 10, 92, 78), (92, 78, 64, 90), (64, 90, 36, 78), (36, 78, 8, 90), (8, 90, 8, 22), (36, 10, 36, 78), (64, 22, 64, 90)] {
+                    l(&mut p, a, b, c2, d);
+                }
             }
         }
     }
