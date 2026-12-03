@@ -39,16 +39,41 @@ pub enum AppKind {
     /// Posizione, radio e bussola: stessa logica del telefono (`haiku-strumenti`).
     Tools,
     Phone,
+    /// Suite creativa (logica in `suite`). In fondo: i numeri salvati non cambiano.
+    Kanade,
+    Utsushi,
+    Shiori,
 }
 
-pub const ALL_APPS: [AppKind; 18] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone];
+pub const ALL_APPS: [AppKind; 21] = [
+    AppKind::Browser,
+    AppKind::Mail,
+    AppKind::Calendar,
+    AppKind::Contacts,
+    AppKind::Clock,
+    AppKind::Files,
+    AppKind::Photos,
+    AppKind::Music,
+    AppKind::Preview,
+    AppKind::Terminal,
+    AppKind::Settings,
+    AppKind::Editor,
+    AppKind::Calculator,
+    AppKind::Dictionary,
+    AppKind::Studio,
+    AppKind::Disks,
+    AppKind::Tools,
+    AppKind::Phone,
+    AppKind::Kanade,
+    AppKind::Utsushi,
+    AppKind::Shiori,
+];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
         match self {
             AppKind::Files => "File",
-            AppKind::Photos => "Foto",
+            AppKind::Photos => "Hikari",
             AppKind::Music => "Musica",
             AppKind::Preview => "Anteprima",
             AppKind::Terminal => "Terminale",
@@ -67,6 +92,9 @@ impl AppKind {
             AppKind::Mail => "Posta",
             AppKind::Tools => "Strumenti",
             AppKind::Phone => "Telefono",
+            AppKind::Kanade => "Kanade",
+            AppKind::Utsushi => "Utsushi",
+            AppKind::Shiori => "Shiori",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -91,6 +119,9 @@ impl AppKind {
             AppKind::Mail => AppIcon::Messages,
             AppKind::Tools => AppIcon::Settings,
             AppKind::Phone => AppIcon::Phone,
+            AppKind::Kanade => AppIcon::Kanade,
+            AppKind::Utsushi => AppIcon::Utsushi,
+            AppKind::Shiori => AppIcon::Shiori,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -101,7 +132,7 @@ impl AppKind {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
-            AppKind::Photos => "foto immagini galleria album",
+            AppKind::Photos => "hikari foto immagini galleria album ritocco fotoritocco filtri",
             AppKind::Music => "musica audio video lettore player brani",
             AppKind::Preview => "anteprima visualizzatore immagini",
             AppKind::Terminal => "terminale shell console comandi",
@@ -119,13 +150,26 @@ impl AppKind {
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
+            AppKind::Kanade => "kanade musica comporre brani tracce strumenti chitarra pianoforte tastiera registrare mixer",
+            AppKind::Utsushi => "utsushi video montaggio filmati clip film effetti transizioni",
+            AppKind::Shiori => "shiori libri lettura ebook epub pdf markdown documenti segnalibri",
         }
     }
 }
 
-/// App che apre un file per tipo.
-pub fn app_for(k: &Kind) -> AppKind {
+/// App che apre un file per tipo (e, per i file veri, per estensione).
+pub fn app_for(k: &Kind, name: &str) -> AppKind {
+    use crate::fs::{genre, Genre};
     match k {
+        Kind::Blob(_) => match genre(name) {
+            Genre::Image => AppKind::Photos,
+            Genre::Audio | Genre::Video => AppKind::Music,
+            Genre::Song => AppKind::Kanade,
+            Genre::Movie => AppKind::Utsushi,
+            Genre::Book => AppKind::Shiori,
+            Genre::Other => AppKind::Preview,
+        },
+        Kind::Doc if genre(name) == Genre::Book => AppKind::Shiori,
         Kind::Folder => AppKind::Files,
         Kind::Image { .. } => AppKind::Preview,
         Kind::Audio { .. } | Kind::Video { .. } => AppKind::Music,
@@ -152,6 +196,15 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         }
         Kind::Doc => AppIcon::Doc,
         Kind::App(i) => AppKind::from_index(*i).icon(),
+        Kind::Blob(_) => match crate::fs::genre(name) {
+            crate::fs::Genre::Image => AppIcon::Image,
+            crate::fs::Genre::Audio => AppIcon::Audio,
+            crate::fs::Genre::Video => AppIcon::Movie,
+            crate::fs::Genre::Song => AppIcon::Kanade,
+            crate::fs::Genre::Movie => AppIcon::Utsushi,
+            crate::fs::Genre::Book => AppIcon::Shiori,
+            crate::fs::Genre::Other => AppIcon::Doc,
+        },
     }
 }
 
@@ -187,6 +240,8 @@ fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
         Kind::Image { scene, seed, cap: 0, .. } => (1u32, *scene as u32, *seed),
         Kind::Video { scene, seed, cap: 0, .. } => (2, *scene as u32, *seed),
         Kind::Audio { seed, .. } => (3, 0, *seed),
+        // File vero: impronta FNV di lunghezza, testa e coda.
+        Kind::Blob(b) => (4, 0, b.iter().take(4096).chain(b.iter().rev().take(4096)).fold(b.len() as u32, |h, &x| (h ^ x as u32).wrapping_mul(0x0100_0193))),
         _ => return None,
     };
     Some(k | scene << 4 | seed.wrapping_mul(0x9E37_79B1) << 12)
@@ -215,6 +270,7 @@ impl Thumbs {
             Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
             Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
+            Some(Kind::Blob(b)) => nagare::image::decode(b).map_or_else(|_| Bitmap::new(w, h, 0xFF808080), |m| Bitmap { w: m.w as i32, h: m.h as i32, px: m.px }.downscale(w, h)),
             _ => Bitmap::new(w, h, 0xFF808080),
         })
     }
@@ -251,6 +307,7 @@ pub fn aspect(fs: &Fs, id: Id) -> (i32, i32) {
         Some(Kind::Image { w, h, .. }) => (*w as i32, *h as i32),
         Some(Kind::Video { cap, .. }) if *cap > 0 => fs.captures.get(*cap as usize - 1).map_or((16, 9), |b| (b.w, b.h)),
         Some(Kind::Video { .. }) => (16, 9),
+        Some(Kind::Blob(b)) => nagare::probe::probe(b).filter(|i| i.w > 0 && i.h > 0).map_or((1, 1), |i| (i.w as i32, i.h as i32)),
         _ => (1, 1),
     }
 }

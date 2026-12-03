@@ -146,8 +146,22 @@ fn file_types_open_in_the_right_app() {
     let fs = Fs::new();
     let img = fs.all_of(fs.home, |k| matches!(k, Kind::Image { .. }))[0];
     let song = fs.all_of(fs.home, |k| matches!(k, Kind::Audio { .. }))[0];
-    assert_eq!(haiku_desk::app::app_for(&fs.node(img).kind), AppKind::Preview);
-    assert_eq!(haiku_desk::app::app_for(&fs.node(song).kind), AppKind::Music);
+    let app = |id| haiku_desk::app::app_for(&fs.node(id).kind, &fs.node(id).name);
+    assert_eq!(app(img), AppKind::Preview);
+    assert_eq!(app(song), AppKind::Music);
+    // File veri: per estensione, e i byte si decodificano davvero.
+    let png = fs.lookup(fs.pictures, "Sfumatura.png").unwrap();
+    let flac = fs.lookup(fs.music, "La 440.flac").unwrap();
+    assert_eq!((app(png), app(flac)), (AppKind::Photos, AppKind::Music));
+    let im = nagare::image::decode(fs.bytes(png).unwrap()).unwrap();
+    assert_eq!((im.w, im.h), (320, 200));
+    let pcm = nagare::audio::decode(fs.bytes(flac).unwrap()).unwrap();
+    assert_eq!((pcm.rate, pcm.channels, pcm.frames()), (44100, 2, 88200));
+    let peak = pcm.data.iter().map(|s| s.unsigned_abs()).max().unwrap();
+    assert!((11000..=12500).contains(&peak), "{peak}");
+    for (name, want) in [("a.kanade", AppKind::Kanade), ("b.utsushi", AppKind::Utsushi), ("c.epub", AppKind::Shiori), ("d.md", AppKind::Shiori), ("e.mkv", AppKind::Music)] {
+        assert_eq!(haiku_desk::app::app_for(&Kind::Blob(Vec::new()), name), want, "{name}");
+    }
 }
 
 #[test]

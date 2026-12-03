@@ -521,6 +521,9 @@ impl Desk {
             AppKind::Mail => Box::new(apps::mail::Mail::new()),
             AppKind::Tools => Box::new(apps::tools::Tools::new()),
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
+            AppKind::Kanade => Box::new(apps::kanade::Kanade::new(fs, file)),
+            AppKind::Utsushi => Box::new(apps::utsushi::Utsushi::new(fs, file)),
+            AppKind::Shiori => Box::new(apps::shiori::Shiori::new(fs, file)),
         }
     }
 
@@ -584,7 +587,7 @@ impl Desk {
 
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
-        let k = app_for(&self.fs.node(f).kind);
+        let k = app_for(&self.fs.node(f).kind, &self.fs.node(f).name);
         self.open(k, Some(f));
     }
 
@@ -2678,7 +2681,8 @@ impl Desk {
     /// Nome proposto per una nuova cartella, dalla categoria delle due app.
     fn lp_folder_name(a: AppKind, b: AppKind) -> String {
         let cat = |k: AppKind| match k {
-            AppKind::Photos | AppKind::Music | AppKind::Preview => "Multimedia",
+            AppKind::Photos | AppKind::Music | AppKind::Preview | AppKind::Kanade | AppKind::Utsushi => "Multimedia",
+            AppKind::Shiori => "Produttività",
             AppKind::Editor | AppKind::Calculator => "Produttività",
             _ => "Utility",
         };
@@ -4774,7 +4778,7 @@ enum LEntry {
 fn app_desc(k: AppKind) -> &'static str {
     match k {
         AppKind::Files => "Gestore di file",
-        AppKind::Photos => "Galleria fotografica",
+        AppKind::Photos => "Foto e ritocco",
         AppKind::Music => "Lettore audio e video",
         AppKind::Preview => "Visualizzatore di immagini",
         AppKind::Terminal => "Riga di comando",
@@ -4793,6 +4797,9 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Mail => "Arrivo e in uscita",
         AppKind::Tools => "GPS, mappa, radio, bussola, rete",
         AppKind::Phone => "Chiamate e SMS",
+        AppKind::Kanade => "Componi e registra musica",
+        AppKind::Utsushi => "Montaggio video",
+        AppKind::Shiori => "Libri e documenti",
     }
 }
 

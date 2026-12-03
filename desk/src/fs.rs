@@ -21,6 +21,44 @@ pub enum Kind {
     Doc,
     Archive,
     App(u8),
+    /// File vero: i suoi byte. Il genere si ricava dall'estensione (`genre`), il formato
+    /// dal contenuto (`nagare::probe`).
+    Blob(Vec<u8>),
+}
+
+impl Kind {
+    /// File vero che contiene un'immagine decodificabile.
+    pub fn is_real_image(&self) -> bool {
+        matches!(self, Kind::Blob(b) if nagare::image::sniff(b).is_some())
+    }
+}
+
+/// Genere di un file vero, dall'estensione.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Genre {
+    Image,
+    Audio,
+    Video,
+    /// Brano di Kanade.
+    Song,
+    /// Progetto di Utsushi.
+    Movie,
+    /// Libro o documento da leggere in Shiori.
+    Book,
+    Other,
+}
+
+pub fn genre(name: &str) -> Genre {
+    let ext = name.rsplit_once('.').map_or(String::new(), |e| e.1.to_ascii_lowercase());
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "qoi" | "tga" | "ppm" | "pgm" | "pam" | "webp" | "ico" => Genre::Image,
+        "wav" | "flac" | "aif" | "aiff" | "mp3" | "ogg" | "opus" | "m4a" => Genre::Audio,
+        "mp4" | "m4v" | "mkv" | "webm" | "avi" | "mov" | "ogv" => Genre::Video,
+        "kanade" => Genre::Song,
+        "utsushi" => Genre::Movie,
+        "pdf" | "epub" | "md" => Genre::Book,
+        _ => Genre::Other,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +91,15 @@ impl Node {
             Kind::Doc => "Documento",
             Kind::Archive => "Archivio",
             Kind::App(_) => "Applicazione",
+            Kind::Blob(_) => match genre(&self.name) {
+                Genre::Image => "Immagine",
+                Genre::Audio => "Audio",
+                Genre::Video => "Filmato",
+                Genre::Song => "Brano di Kanade",
+                Genre::Movie => "Progetto di Utsushi",
+                Genre::Book => "Libro",
+                Genre::Other => "Documento",
+            },
         }
     }
 }
@@ -170,6 +217,32 @@ pub fn date_str(mins: u32, now: u32) -> String {
     }
 }
 
+/// PNG 320×200: sfumatura diagonale dal blu del logo al rosa del tramonto.
+fn demo_png() -> Vec<u8> {
+    let mut img = nagare::Image::new(320, 200);
+    for (i, p) in img.px.iter_mut().enumerate() {
+        let (x, y) = ((i % 320) as u32, (i / 320) as u32);
+        let t = (x * 2 + y * 3) * 255 / (319 * 2 + 199 * 3);
+        *p = 0xFF00_0000 | (0x1B + (0xE0 - 0x1B) * t / 255) << 16 | (0x2A + (0x7A - 0x2A) * t / 255) << 8 | (0x4A + (0x5F - 0x4A) * t / 255);
+    }
+    nagare::image::encode(&img, nagare::image::Format::Png, 10).unwrap_or_default()
+}
+
+/// FLAC stereo di 2 s: La a 440 Hz che sfuma (seno per ricorrenza, niente libm).
+fn demo_flac() -> Vec<u8> {
+    let (rate, n) = (44100u32, 88200usize);
+    let w = 2.0 * core::f32::consts::PI * 440.0 / rate as f32;
+    let k = 2.0 * (1.0 - w * w / 2.0 + w * w * w * w / 24.0);
+    let (mut a, mut b) = (0f32, -w);
+    let mut data = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let s = (a * 12000.0 * (n - i) as f32 / n as f32) as i16;
+        data.extend_from_slice(&[s, s / 2]);
+        (a, b) = (k * a - b, a);
+    }
+    nagare::audio::encode(&nagare::Pcm { rate, channels: 2, data }, nagare::audio::Format::Flac).unwrap_or_default()
+}
+
 impl Default for Fs {
     fn default() -> Self {
         Self::new()
@@ -275,6 +348,11 @@ impl Fs {
         // Scrivania.
         fs.add(fs.desktop, "Benvenuto.txt", Kind::Text(BENVENUTO.into()), BENVENUTO.len() as u64, now - 60);
         fs.add(fs.desktop, "Cartolina.jpg", Kind::Image { scene: Scene::Sunset, seed: 3, w: 2400, h: 1600, cap: 0 }, 1_200_000, now - 2 * 60);
+        // File veri, fatti dai codificatori di nagare: le app li decodificano davvero.
+        let png = demo_png();
+        fs.add(fs.pictures, "Sfumatura.png", Kind::Blob(png.clone()), png.len() as u64, now - 30);
+        let flac = demo_flac();
+        fs.add(fs.music, "La 440.flac", Kind::Blob(flac.clone()), flac.len() as u64, now - 30);
         let t = fs.lookup(fs.docs, "Leggimi.txt").unwrap();
         fs.node_mut(t).tags = 1;
         fs.gen = 0;
@@ -303,6 +381,14 @@ impl Fs {
     }
     pub fn exists(&self, id: Id) -> bool {
         self.get(id).is_some()
+    }
+
+    /// Byte di un file vero (`Kind::Blob`).
+    pub fn bytes(&self, id: Id) -> Option<&[u8]> {
+        match &self.get(id)?.kind {
+            Kind::Blob(b) => Some(b),
+            _ => None,
+        }
     }
 
     pub fn children(&self, dir: Id) -> Vec<Id> {

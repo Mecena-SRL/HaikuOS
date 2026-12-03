@@ -128,6 +128,14 @@ fn main() {
         let _ = first;
         shot(&mut d, &dir, "desk_foto_visore");
     }
+    for (n, k) in [("kanade", AppKind::Kanade), ("utsushi", AppKind::Utsushi), ("shiori", AppKind::Shiori)] {
+        if want(n) {
+            let mut d = new(10);
+            let id = d.open(k, None);
+            d.zoom(id);
+            shot(&mut d, &dir, &format!("desk_{n}"));
+        }
+    }
     if want("music") {
         let mut d = new(21);
         let song = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[2];

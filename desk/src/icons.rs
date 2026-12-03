@@ -31,6 +31,12 @@ pub enum AppIcon {
     Messages,
     /// Rubrica (persona su viola).
     Contacts,
+    /// Kanade: chitarra su arancio.
+    Kanade,
+    /// Utsushi: ciak con stella su indaco.
+    Utsushi,
+    /// Shiori: libro aperto con segnalibro su verde acqua.
+    Shiori,
     // Tipi di file
     Folder,
     FolderSys,
@@ -298,6 +304,49 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 let r = plate(&mut p, n, 0xB59CFF, 0x7A4BDB);
                 circ(&mut p, r, 50, 38, 14, white);
                 rr(&mut p, r, 26, 58, 48, 28, 14, white);
+            }
+            AppIcon::Kanade => {
+                let r = plate(&mut p, n, 0xFFB85C, 0xE8590C);
+                // Chitarra in diagonale: manico, paletta, cassa a due lobi, foro e corde.
+                ln(&mut p, r, 50, 52, 74, 26, 7, rgb(0x5B3A1E));
+                rr(&mut p, r, 70, 16, 14, 14, 4, rgb(0x3B2412));
+                circ(&mut p, r, 38, 66, 19, white);
+                circ(&mut p, r, 52, 52, 13, white);
+                circ(&mut p, r, 43, 60, 6, rgb(0x3B2412));
+                ln(&mut p, r, 30, 74, 36, 68, 5, rgb(0x5B3A1E));
+                for k in [-1, 1] {
+                    ln(&mut p, r, 33 + k, 71 + k, 77 + k, 23 + k, 1, rgba(0xD9D9D9, 200));
+                }
+            }
+            AppIcon::Utsushi => {
+                let r = plate(&mut p, n, 0x7D7AFF, 0x2E1F8F);
+                // Ciak: asta a strisce inclinata, tavoletta e stella.
+                shape(&mut p, r, &[Seg::M(18.0, 34.0), Seg::L(78.0, 20.0), Seg::L(80.0, 30.0), Seg::L(20.0, 44.0), Seg::Z], rgb(0x1C1C24));
+                for i in 0..4 {
+                    let x = 26 + i * 14;
+                    ln(&mut p, r, x, 40 - i * 3, x + 8, 29 - i * 3, 4, white);
+                }
+                rr(&mut p, r, 18, 44, 64, 38, 5, white);
+                rr(&mut p, r, 18, 44, 64, 8, 2, rgb(0x1C1C24));
+                let mut star = [Seg::Z; 11];
+                for (i, sg) in star.iter_mut().take(10).enumerate() {
+                    let a = i as i32 * 1024 / 10 - 256;
+                    let rad = if i % 2 == 0 { 13 } else { 5 };
+                    let (x, y) = ((50 + cos1024(a) * rad / 1024) as f32, (67 + sin1024(a) * rad / 1024) as f32);
+                    *sg = if i == 0 { Seg::M(x, y) } else { Seg::L(x, y) };
+                }
+                shape(&mut p, r, &star, rgb(0xFFC83D));
+            }
+            AppIcon::Shiori => {
+                let r = plate(&mut p, n, 0x4FD8B8, 0x0E7C6B);
+                // Libro aperto: due pagine con righe di testo e un nastro rosso.
+                shape(&mut p, r, &[Seg::M(14.0, 30.0), Seg::L(48.0, 36.0), Seg::L(48.0, 80.0), Seg::L(14.0, 74.0), Seg::Z], white);
+                shape(&mut p, r, &[Seg::M(52.0, 36.0), Seg::L(86.0, 30.0), Seg::L(86.0, 74.0), Seg::L(52.0, 80.0), Seg::Z], rgb(0xF2F4F5));
+                for i in 0..4 {
+                    ln(&mut p, r, 20, 42 + i * 8, 42, 46 + i * 8, 2, rgba(0x9AA3AB, 220));
+                    ln(&mut p, r, 58, 46 + i * 8, 74, 43 + i * 8, 2, rgba(0x9AA3AB, 220));
+                }
+                shape(&mut p, r, &[Seg::M(70.0, 32.0), Seg::L(79.0, 30.5), Seg::L(79.0, 60.0), Seg::L(74.5, 55.0), Seg::L(70.0, 60.0), Seg::Z], rgb(0xE5383B));
             }
             AppIcon::Editor => {
                 let r = plate(&mut p, n, 0xFFFFFF, 0xE4E4E9);

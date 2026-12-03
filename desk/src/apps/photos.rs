@@ -76,10 +76,10 @@ impl Photos {
 
     pub fn photos(&self, fs: &Fs) -> Vec<Id> {
         let mut v = match self.src {
-            Source::Library | Source::Recent => fs.all_of(fs.home, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. })),
+            Source::Library | Source::Recent => fs.all_of(fs.home, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. }) || k.is_real_image()),
             Source::Favorites => fs.all_of(fs.home, |k| matches!(k, Kind::Image { .. })).into_iter().filter(|&i| fs.node(i).fav).collect(),
             Source::Videos => fs.all_of(fs.home, |k| matches!(k, Kind::Video { .. })),
-            Source::Album(d) => fs.children(d).into_iter().filter(|&i| matches!(fs.node(i).kind, Kind::Image { .. } | Kind::Video { .. })).collect(),
+            Source::Album(d) => fs.children(d).into_iter().filter(|&i| matches!(fs.node(i).kind, Kind::Image { .. } | Kind::Video { .. }) || fs.node(i).kind.is_real_image()).collect(),
         };
         v.sort_by(|a, b| fs.node(*b).mtime.cmp(&fs.node(*a).mtime));
         if self.src == Source::Recent {
