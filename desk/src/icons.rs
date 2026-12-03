@@ -144,6 +144,23 @@ pub enum Sym {
     Stack,
     Swatch,
     Compare,
+    // Diapason (studio musicale)
+    Sidebar,
+    Record,
+    Metronome,
+    Headphones,
+    Knob,
+    Piano,
+    Drum,
+    Guitar,
+    Mic,
+    Wave,
+    Loop,
+    Scissors,
+    Mixer,
+    Amp,
+    Strings,
+    Synth,
 }
 
 pub struct Icons {
@@ -1032,6 +1049,110 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 for (a, b, c2, d) in [(8, 22, 36, 10), (36, 10, 64, 22), (64, 22, 92, 10), (92, 10, 92, 78), (92, 78, 64, 90), (64, 90, 36, 78), (36, 78, 8, 90), (8, 90, 8, 22), (36, 10, 36, 78), (64, 22, 64, 90)] {
                     l(&mut p, a, b, c2, d);
                 }
+            }
+            Sym::Sidebar => {
+                rbox(&mut p, 8, 16, 84, 68, 10);
+                l(&mut p, 38, 16, 38, 84);
+                l(&mut p, 18, 32, 28, 32);
+                l(&mut p, 18, 46, 28, 46);
+            }
+            Sym::Record => circ(&mut p, r, 50, 50, 34, c),
+            Sym::Metronome => {
+                shape(&mut p, r, &[Seg::M(38.0, 10.0), Seg::L(62.0, 10.0), Seg::L(84.0, 90.0), Seg::L(16.0, 90.0), Seg::Z], c);
+                let mut m = Bitmap::new(n, n, 0);
+                {
+                    let mut q = Painter::new(&mut m.px, n, n, n as usize, 256, None);
+                    q.alpha_dst = true;
+                    shape(&mut q, r, &[Seg::M(42.0, 22.0), Seg::L(58.0, 22.0), Seg::L(72.0, 78.0), Seg::L(28.0, 78.0), Seg::Z], c);
+                }
+                for (d, s) in b_px_mut(&mut p).iter_mut().zip(m.px.iter()) {
+                    let a = (*d >> 24).saturating_sub(*s >> 24);
+                    *d = (a << 24) | (*d & 0xFF_FFFF);
+                }
+                l(&mut p, 50, 70, 74, 24);
+            }
+            Sym::Headphones => {
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, 0, n, k(58)));
+                ring(&mut p, 50, 56, 36);
+                p.restore(old);
+                rr(&mut p, r, 10, 54, 22, 34, 8, c);
+                rr(&mut p, r, 68, 54, 22, 34, 8, c);
+            }
+            Sym::Knob => {
+                ring(&mut p, 50, 50, 38);
+                l(&mut p, 50, 50, 30, 28);
+            }
+            Sym::Piano => {
+                rbox(&mut p, 8, 14, 84, 72, 8);
+                for x in [29, 50, 71] {
+                    l(&mut p, x, 52, x, 86);
+                }
+                for x in [22, 40, 62, 80] {
+                    rr(&mut p, r, x - 5, 14, 10, 38, 2, c);
+                }
+            }
+            Sym::Drum => {
+                rbox(&mut p, 12, 34, 76, 46, 12);
+                l(&mut p, 12, 46, 88, 46);
+                l(&mut p, 30, 30, 10, 8);
+                l(&mut p, 70, 30, 90, 8);
+            }
+            Sym::Guitar => {
+                circ(&mut p, r, 36, 66, 22, c);
+                circ(&mut p, r, 52, 50, 15, c);
+                l(&mut p, 50, 52, 84, 18);
+                rr(&mut p, r, 78, 8, 14, 16, 3, c);
+            }
+            Sym::Mic => {
+                rr(&mut p, r, 36, 8, 28, 50, 14, c);
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, k(44), n, n));
+                ring(&mut p, 50, 44, 26);
+                p.restore(old);
+                l(&mut p, 50, 70, 50, 88);
+                l(&mut p, 34, 90, 66, 90);
+            }
+            Sym::Wave => {
+                for (i, hgt) in [14, 30, 52, 76, 44, 64, 28, 16].iter().enumerate() {
+                    let x = 12 + i as i32 * 11;
+                    l(&mut p, x, 50 - hgt / 2, x, 50 + hgt / 2);
+                }
+            }
+            Sym::Loop => {
+                ring(&mut p, 32, 50, 22);
+                ring(&mut p, 68, 50, 22);
+            }
+            Sym::Scissors => {
+                ring(&mut p, 26, 72, 14);
+                ring(&mut p, 74, 72, 14);
+                l(&mut p, 34, 60, 70, 10);
+                l(&mut p, 66, 60, 30, 10);
+            }
+            Sym::Mixer => {
+                for (x, y) in [(22, 62), (50, 34), (78, 54)] {
+                    l(&mut p, x, 10, x, 90);
+                    rr(&mut p, r, x - 11, y - 7, 22, 14, 4, c);
+                }
+            }
+            Sym::Amp => {
+                rbox(&mut p, 8, 18, 84, 66, 8);
+                l(&mut p, 8, 38, 92, 38);
+                for x in [24, 40, 56] {
+                    circ(&mut p, r, x, 28, 5, c);
+                }
+                ring(&mut p, 50, 62, 14);
+            }
+            Sym::Strings => {
+                shape(&mut p, r, &[Seg::M(50.0, 8.0), Seg::C(30.0, 30.0, 34.0, 44.0, 40.0, 54.0), Seg::C(22.0, 66.0, 30.0, 92.0, 50.0, 92.0), Seg::C(70.0, 92.0, 78.0, 66.0, 60.0, 54.0), Seg::C(66.0, 44.0, 70.0, 30.0, 50.0, 8.0), Seg::Z], c);
+            }
+            Sym::Synth => {
+                l(&mut p, 8, 50, 20, 22);
+                l(&mut p, 20, 22, 34, 50);
+                l(&mut p, 34, 50, 48, 78);
+                l(&mut p, 48, 78, 62, 50);
+                l(&mut p, 62, 50, 62, 24);
+                l(&mut p, 62, 24, 92, 24);
             }
         }
     }

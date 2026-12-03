@@ -234,6 +234,22 @@ fn main() {
         }
         shot(&mut d, &dir, &format!("desk_{n}"));
     }
+    // Diapason: una scena per vista ("diapason-<vista>"), sui modelli di progetto
+    for (v, tpl) in [("chooser", ""), ("tracks", "Songwriter"), ("library", "Collezione tastiere"), ("loops", "Hip hop"), ("editor", "Songwriter"), ("drummer", "Songwriter"), ("audio", "Hip hop"), ("smart", "Collezione tastiere"), ("eq", "Voce"), ("fx", "Amp"), ("mixer", "Elettronica"), ("keys", "Collezione tastiere"), ("automation", "Elettronica"), ("master", "Elettronica"), ("export", "Songwriter"), ("newtrack", "Progetto vuoto")] {
+        let n = format!("diapason-{v}");
+        if want(&n) {
+            let mut d = new(10);
+            let f = suite::diapason::TEMPLATES.iter().find(|t| t.name == tpl).map(|t| {
+                let b = (t.make)().to_text().into_bytes();
+                let len = b.len() as u64;
+                d.fs.add(d.fs.music, &format!("{tpl}.diapason"), haiku_desk::fs::Kind::Blob(b), len, 0)
+            });
+            let id = d.open(AppKind::Diapason, f);
+            d.zoom(id);
+            d.app_of(id).unwrap().goto(v);
+            shot(&mut d, &dir, &format!("diapason_{v}"));
+        }
+    }
     if want("music") {
         let mut d = new(21);
         let song = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[2];

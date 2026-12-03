@@ -596,14 +596,16 @@ fn music_and_diapason_share_the_audio_out() {
     let peak = |b: &[i16]| b.iter().map(|s| s.unsigned_abs()).max().unwrap();
     d.audio_fill(&mut buf);
     assert!(peak(&buf) > 1000);
-    // Una nota aggiunta col clic finisce nel file .diapason.
+    // Una regione nuova (doppio clic sulla corsia vuota) finisce nel file .diapason.
     let before = d.fs.text(find(&d, "Prima.diapason")).unwrap().lines().count();
     d.zoom(k);
     let mut px = vec![0u32; 1280 * 800];
     d.frame(&mut px, 1280);
-    d.pointer(300, 300);
-    d.event(Event::Button { left: true, right: false, middle: false });
-    d.event(Event::Button { left: false, right: false, middle: false });
+    d.pointer(900, 150);
+    for _ in 0..2 {
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.event(Event::Button { left: false, right: false, middle: false });
+    }
     assert_ne!(d.fs.text(find(&d, "Prima.diapason")).unwrap().lines().count(), before);
 }
 
@@ -676,13 +678,17 @@ fn suite_apps_hostile_docs_and_undo() {
     let mut px = vec![0u32; 480 * 272];
     d.frame(&mut px, 480);
     let before = d.fs.text(k).unwrap().to_string();
-    d.pointer(200, 200);
+    // clic sul muto della traccia
+    d.pointer(50, 106);
     d.event(Event::Button { left: true, right: false, middle: false });
     d.event(Event::Button { left: false, right: false, middle: false });
     assert_ne!(d.fs.text(k).unwrap(), before);
     d.key(Key::Char('z'), Mods::CMD);
-    // annullato: torna la nota di prima, riportata nei limiti del brano
-    assert_eq!(d.fs.text(k).unwrap(), "bpm 120\n4095 1 60 100\n");
+    // annullato: traccia di nuovo udibile, la nota riportata nei limiti del brano
+    let back = suite::diapason::Song::from_text(d.fs.text(k).unwrap()).unwrap();
+    assert!(!back.tracks[0].mute);
+    assert!(back.end() <= 256 * back.bar());
+    assert_eq!(back.tracks[0].regions[0].notes().len(), 1);
     // tutte le app della suite si disegnano strette e larghe senza panic
     for (w, h) in [(480, 272), (1280, 800)] {
         let mut d = desk(w, h);
