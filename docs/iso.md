@@ -39,6 +39,20 @@ Comando (da `x86/`):
 - Nella ISO non c'è un disco ATA con il file system di prova `HAIKUFS1`: sul seriale compaiono due righe `[errore]`. Il desktop non le usa.
 - `grub.cfg` chiede il modo grafico 1280x800x32. Se la VM non lo supporta, il loader non trova il framebuffer e il desktop non parte.
 
+## UTM (Mac): grafica accelerata
+
+Prova automatica (QEMU con Mesa, senza schermo): `./x86/scripts/test-iso-gl.sh` (usa Xvfb se manca il display).
+
+Configurazione UTM equivalente:
+
+- Architettura x86_64, BIOS (non UEFI), 512 MB RAM.
+- Scheda grafica: **virtio-gpu con 3D (virgl)**. Niente VGA: senza VBE il kernel usa il solo virtio-gpu (640x480, scrivania disegnata dalla GPU, sfondo calcolato dalla GPU).
+- Equivalente QEMU: `-vga none -device virtio-gpu-gl-pci -display gtk,gl=on`.
+
+Verificato in QEMU (container, Mesa llvmpipe): BIOS con virtio-gpu-gl, senza VGA: driver 3D attivo, scrivania, fusion GPU+CPU (`test-iso-gl.sh`). Con VGA più virtio-gpu: scrivania 1920x1080 e driver 2D.
+
+**Limite noto (UEFI):** con OVMF la BAR del virtio-gpu finisce a 768 GB (`0xc000000000`), oltre la mappa del kernel (512 GB, `paging::map`, con la zona delle app in PML4[1]). Il driver si ferma con "errore capability o BAR non valide" e il desktop usa il framebuffer GOP (1920x1080, senza accelerazione). Da risolvere nel kernel (mappa MMIO sopra 512 GB). **Non verificato:** UTM vero su Mac (le voci della UI possono cambiare).
+
 ## VirtualBox
 
 `x86/scripts/vbox-create.sh` crea la VM "HaikuOS" (BIOS, 512 MB, VGA 1280x800) con `build/haikuos.iso` nel lettore DVD. Poi: `VBoxManage startvm HaikuOS`.
