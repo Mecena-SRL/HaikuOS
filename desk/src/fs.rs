@@ -70,7 +70,7 @@ pub fn genre(name: &str) -> Genre {
         Genre::Song
     } else if is(&["moviola"]) {
         Genre::Movie
-    } else if is(&["pdf", "epub", "md"]) {
+    } else if is(&["pdf", "epub", "md", "cbz", "cbr", "cb7"]) {
         Genre::Book
     } else {
         Genre::Other
@@ -381,6 +381,25 @@ impl Fs {
         // Documenti delle app della suite (stessi formati del server MCP).
         for (dir, name, t) in [(fs.music, "Prima.diapason", PRIMA), (fs.movies, "Vacanze.moviola", VACANZE), (fs.docs, "Il quaderno.md", QUADERNO)] {
             fs.add(dir, name, Kind::Blob(t.as_bytes().to_vec()), t.len() as u64, now - 20);
+        }
+        // Fumetti e una rivista d'esempio per Biblioteca: archivi CBZ veri, una cartella di
+        // immagini (webtoon), un PDF di pagine. Le date fanno le «Novità».
+        for (k, (p, b)) in suite::biblioteca::comics::DEMO.iter().enumerate() {
+            let (mut dir, mut parts) = (fs.docs, p.trim_end_matches('/').split('/').peekable());
+            let when = now - [9, 2, 20, 5, 1][k % 5] * 1440;
+            while let Some(name) = parts.next() {
+                if parts.peek().is_none() && !p.ends_with('/') {
+                    fs.add(dir, name, Kind::Blob(b.to_vec()), b.len() as u64, when);
+                    break;
+                }
+                dir = fs.lookup(dir, name).unwrap_or_else(|| fs.mk(dir, name, when));
+            }
+            if p.ends_with('/') {
+                for (name, img) in suite::biblioteca::comics::unpack(b) {
+                    let n = img.len() as u64;
+                    fs.add(dir, &name, Kind::Blob(img), n, when);
+                }
+            }
         }
         let t = fs.lookup(fs.docs, "Leggimi.txt").unwrap();
         fs.node_mut(t).tags = 1;

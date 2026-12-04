@@ -1,21 +1,41 @@
-# Biblioteca — libri e manuali
+# Biblioteca — libri, documenti, fumetti e manuali
 
-**Biblioteca** è il lettore di HaikuOS: libri **EPUB**, documenti **PDF**, testi **Markdown**
-e tutti i manuali del sistema, compreso questo. Somiglia a Libri del Mac: una Home con quello
-che stai leggendo, una libreria di copertine e una pagina pulita, senza distrazioni.
+**Biblioteca** è il lettore di HaikuOS: libri **EPUB** e **Markdown**, documenti **PDF**,
+**Word** e **OpenDocument**, **fumetti e manga** (CBZ, cartelle di immagini, EPUB a
+immagini), **riviste** in PDF e tutti i manuali del sistema, compreso questo. Somiglia a Libri
+del Mac per i libri e a Komikku[^komikku] per i fumetti: una Home con quello che stai
+leggendo, un catalogo per genere, una pagina pulita, senza distrazioni.
+
+[^komikku]: Komikku è il lettore di manga di GNOME. Da lui Biblioteca prende le idee (serie,
+capitoli, modi di lettura, cataloghi OPDS), non il codice.
 
 ## La Home
 
-Si apre dal Dock o con **Cmd Spazio** e «bib». La Home ha tre file:
+Si apre dal Dock o con **Cmd Spazio** e «bib». La Home ha queste file:
 
-- **Continua a leggere**: i libri aperti di recente, con la barra dell'avanzamento e i minuti
-  che mancano alla fine del capitolo. Un clic e riprendi dalla pagina giusta.
-- **Da leggere**: i libri che ti sei messo da parte.
-- **Manuali di HaikuOS** e **Dalla tua libreria**: il resto dello scaffale.
+- **Continua a leggere**: libri, documenti e capitoli aperti di recente, da tutti i
+  cataloghi, con la barra dell'avanzamento e i minuti che mancano alla fine del capitolo (o
+  le pagine, per i fumetti). Un clic e riprendi dalla pagina giusta.
+- **Fumetti e Manga**: il prossimo capitolo da leggere di ogni serie.
+- **Da leggere**, **Manuali di HaikuOS** e **Dalla tua libreria**: il resto dello scaffale.
 
-A sinistra c'è la barra laterale: **Home**, **Tutti**, **Da leggere**, **Finiti**, **Libri**,
-**PDF**, poi le raccolte (*Manuali di HaikuOS* e le tue). Sugli schermi stretti diventa una
-fila di icone in alto.
+## I cataloghi
+
+La barra laterale divide lo scaffale in **cataloghi**, ognuno con la sua vista:
+
+| Catalogo | Cosa ci va | Vista |
+|---|---|---|
+| **Libri** | EPUB e Markdown | copertine |
+| **Documenti** | PDF, Word (`.docx`), OpenDocument (`.odt`), note di testo | elenco |
+| **Fumetti e Manga** | CBZ, cartelle di immagini, EPUB a immagini dentro *Fumetti*, *Manga*, *Comics* o *Webtoon* | serie, come Komikku |
+| **Riviste** | i PDF della cartella *Riviste* | copertine grandi, sfogliate come una rivista |
+| **Manuali di HaikuOS** | i manuali del sistema e delle app, sempre aggiornati | copertine |
+
+Sotto ci sono **Tutti**, **Da leggere**, **Finiti** e le tue **raccolte**. Sugli schermi
+stretti la barra diventa una fila di icone in alto.
+
+Ogni catalogo ha in alto i **filtri** (Tutti, Da iniziare, In corso, Finiti) e il menu
+**Ordina** (Recenti, Titolo, Autore, Avanzamento): le scelte valgono per la vista aperta.
 
 ## La libreria
 
@@ -28,14 +48,15 @@ fila di icone in alto.
 - **Clic destro** su un libro: Apri, Informazioni, Da leggere, Segna come finito,
   Ricomincia da capo e le tue raccolte.
 
-Biblioteca trova da sola i file `.epub`, `.pdf` e `.md` della cartella **Inizio**;
-un doppio clic su uno di questi in **File** lo apre qui.
+Biblioteca trova da sola i file `.epub`, `.pdf`, `.md`, `.docx`, `.odt`, `.cbz` e le
+cartelle di immagini della cartella **Inizio**; un doppio clic su uno di questi in **File** lo
+apre qui.
 
 ## Le raccolte
 
 **+ Nuova raccolta** in fondo alla barra laterale crea una raccolta: scrivi il nome e premi
 Invio. Per metterci un libro usa il clic destro o il pannello **Informazioni**. *Da leggere*
-e *Finiti* funzionano allo stesso modo, *Libri*, *PDF* e *Manuali* si riempiono da sole.
+e *Finiti* funzionano allo stesso modo; i cataloghi si riempiono da soli.
 
 ## Leggere
 
@@ -58,6 +79,12 @@ In fondo alla pagina c'è la barra dell'avanzamento: quanti minuti restano nel c
 libro, e a che pagina sei. I link dentro i libri e i manuali funzionano: portano al capitolo
 o all'altro manuale.
 
+Un clic su un **richiamo di nota**[^nota] (il numerino sollevato) apre la nota a piè di
+pagina in un riquadro, senza perdere la pagina; un altro clic lo chiude.
+
+[^nota]: Proprio così: questa è una nota a piè di pagina. Nei Markdown si scrive `[^nome]`
+nel testo e `[^nome]: testo` a parte; negli EPUB funzionano i rimandi alle note del libro.
+
 ## L'aspetto
 
 Il pulsante **Aa** apre il pannello dell'aspetto:
@@ -66,7 +93,13 @@ Il pulsante **Aa** apre il pannello dell'aspetto:
 - **Sette temi**: Originale, Quieto, Carta, Deciso, Calmo, Concentrato, Notte.
 - Il carattere: **Source Serif** (con grazie, il predefinito) o **Inter**.
 - La spaziatura delle righe: Compatta, Normale, Ampia.
-- **Giustifica il testo** e **Pagina arricciata**: la pagina si piega invece di scorrere.
+- **Giustifica il testo**: righe allineate ai due margini, senza fiumi bianchi.
+- **A capo con il trattino**: le parole lunghe si spezzano in sillabe, con le regole
+  dell'italiano (ca-sa, gat-to, ac-qua, pa-sta, po-e-ta). Niente tagli nelle sigle, nei
+  nomi con l'apostrofo e nelle parole con cifre.
+- **Pagina arricciata**: la pagina si piega invece di scorrere.
+- **Leggi ad alta voce…**: per ora HaikuOS non ha una voce sintetica, e il pannello lo dice
+  chiaro invece di fingere.
 
 Le scelte valgono per tutti i libri e restano al prossimo avvio.
 
@@ -76,17 +109,85 @@ Le scelte valgono per tutti i libri e restano al prossimo avvio.
 2. Scegli un colore (giallo, verde, blu, rosa, viola): il tratto resta sottolineato.
 3. **Nota** apre un foglietto per scrivere un commento; **Fine** lo chiude.
 4. **Cerca** cerca le parole selezionate nel libro.
+5. **Dizionario** mostra la parola nel **Dizionario** italiano-inglese, con un
+   pulsante per aprirlo.
+
+Un **doppio clic** su una parola la seleziona subito, pronta per il menu.
 
 Un clic su una sottolineatura riapre il menu, per cambiare colore, scrivere la nota o
 toglierla con **Elimina**. Tutto si ritrova nella barra laterale, nella scheda **Note**, con
 la pagina: un clic e ci torni.
 
-## Formati
+## Fumetti e Manga
+
+La vista dei fumetti ha cinque schede, come Komikku:
+
+- **Libreria**: le **serie** (una cartella per serie, un file o una cartella di immagini per
+  capitolo) con la copertina, il pallino dei **capitoli da leggere** e le **categorie**
+  (Manga, Webtoon, le tue: il «+» ne crea una). Un fumetto da solo è una serie di un
+  capitolo.
+- **Novità**: i capitoli arrivati per ultimi, raggruppati per giorno.
+- **Cronologia**: gli ultimi capitoli letti, con la pagina a cui sei arrivato.
+- **Esplora**: i cataloghi **OPDS**, compresi i server **Komga** e **Kavita**. Il
+  **catalogo di prova** funziona senza rete: sezioni, ricerca, copertine e un capitolo nuovo
+  da scaricare. **Aggiungi** salva una fonte (nome e indirizzo).
+- **Download**: la coda dei download, un file per volta. I capitoli finiscono in
+  *Fumetti/<serie>* e compaiono subito nella libreria.
+
+Biblioteca non cerca né legge siti pirata: solo cataloghi OPDS che scegli tu e file tuoi.
+
+La **pagina della serie** mostra copertina, autore, generi, trama, il pulsante **Continua**
+(o **Inizia**), il modo di lettura della serie, le categorie e i **capitoli**: letti in
+grigio, la pagina a cui sei, il nastro se ci sono segnalibri. Clic destro su un capitolo:
+Segna come letto, **Segna come letti fin qui**, Ricomincia.
+
+### Leggere un fumetto
+
+| Modo | Per |
+|---|---|
+| **Manga** (da destra a sinistra) | manga giapponesi: si va avanti con **←**; riconosciuto da solo se il CBZ lo dice (`ComicInfo.xml`) |
+| **Fumetto** (da sinistra a destra) | fumetti occidentali e riviste |
+| **Verticale** | una pagina sotto l'altra, separate |
+| **Webtoon** | una striscia continua, senza spazi; riconosciuto dalle pagine molto alte |
+
+Il pulsante con i cursori apre le **impostazioni**: modo (per la serie o per tutti),
+adattamento (**Schermo**, **Larghezza**, **Altezza**, **Originale**), **zoom**, **sfondo**
+(nero, grigio, bianco), **due pagine** affiancate sugli schermi larghi (con la copertina da
+sola), **rifilo dei margini** bianchi o neri, **pagine larghe a tutta altezza** (le doppie
+pagine si vedono intere e si scorrono).
+
+| Per | Fai |
+|---|---|
+| Pagina avanti e indietro | clic sui lati, **←** **→** (secondo il modo), **Spazio**, **PgDn** |
+| Zoom | **+**, **−**, **0**; trascina per spostarti |
+| Segnalibro | **B** o il nastro |
+| Nascondere le barre | **F** o un clic al centro |
+| Tornare | **Esc** |
+
+In basso c'è l'**indicatore** con il cursore delle pagine (rovesciato nei manga) e i
+pulsanti del capitolo prima e dopo; all'ultima pagina si passa al capitolo seguente. Le
+pagine dopo si decodificano in anticipo.
+
+### Formati dei fumetti
+
+| Formato | |
+|---|---|
+| **CBZ** (zip) | sì, con `ComicInfo.xml` (titolo, serie, numero, autore, trama, generi, manga) |
+| **Cartella di immagini** | sì, in ordine naturale (2 prima di 10) |
+| **EPUB a immagini** | sì, nell'ordine del libro |
+| **PDF di scansioni** | sì, un'immagine per pagina (JPEG o immagini non compresse) |
+| **CBR** (rar) | no: il formato RAR è proprietario; convertilo in CBZ |
+| **CB7** (7-zip) | no |
+
+Immagini: JPEG, PNG, GIF, WebP senza perdita, BMP, QOI, PNM.
+
+## Formati dei libri
 
 | Formato | Cosa si vede |
 |---|---|
 | EPUB | capitoli, indice, copertina, immagini, corsivi, citazioni, elenchi, tabelle |
-| PDF | il testo pagina per pagina, titoli riconosciuti dal corpo, versi a capo |
+| PDF | il testo pagina per pagina, titoli riconosciuti dal corpo, versi a capo; se è solo immagini (scansioni, riviste) le pagine come in un fumetto |
+| Word, OpenDocument | il testo con titoli e paragrafi |
 | Markdown | titoli, elenchi, tabelle, codice, citazioni, immagini, link |
 | Testo (dagli agenti) | paragrafi |
 
@@ -99,7 +200,7 @@ del file; i manuali si chiamano `biblioteca:manuali/<nome>.md`.
 
 | Strumento | Cosa fa |
 |---|---|
-| `biblioteca_list {collection?}` | i libri con avanzamento e raccolte, anche filtrati |
+| `biblioteca_list {collection?, sort?, filter?}` | i libri con avanzamento e catalogo, filtrati e ordinati |
 | `biblioteca_add {path, title?, author?}` | mette un libro sullo scaffale |
 | `biblioteca_remove {path}` | lo toglie (il file resta) |
 | `biblioteca_read {path, page?, percent?, chapter?}` | legge una pagina e ricorda la posizione |
@@ -110,13 +211,24 @@ del file; i manuali si chiamano `biblioteca:manuali/<nome>.md`.
 | `biblioteca_unhighlight {path, index}` | toglie una sottolineatura |
 | `biblioteca_notes {path}` | segnalibri, sottolineature e note |
 | `biblioteca_collection {name, path?, on?}` | crea o elimina raccolte, ci mette o toglie libri |
-| `biblioteca_prefs {theme?, font?, size?, spacing?, justify?, turn?}` | l'aspetto della lettura |
+| `biblioteca_prefs {theme?, font?, size?, spacing?, justify?, turn?, hyphenate?}` | l'aspetto della lettura |
+| `biblioteca_comic {path, page?, mode?, mark?}` | apre un fumetto: serie, pagine, modo, pagine a schermo |
+| `biblioteca_series {series?, category?, on?}` | le serie con i capitoli letti; mette una serie in una categoria |
+| `biblioteca_opds {source?, server?, url?, query?}` | sfoglia un catalogo OPDS (o quello di prova) |
+| `biblioteca_download {url, source?, dir?}` | scarica un capitolo nella cartella della sua serie |
+| `biblioteca_comic_prefs {mode?, fit?, background?, double?, cover_alone?, crop?, landscape_zoom?}` | le impostazioni del lettore di fumetti |
 
-Lo stato sta nel file `~/.biblioteca`, una riga per voce: `prefs`, `coll`, `book`, `note`.
+Lo stato sta nel file `~/.biblioteca`, una riga per voce: `prefs`, `comic`, `coll`, `cat`,
+`serie`, `source`, `book`, `note`.
 
 ## Cosa manca
 
 - Niente caratteri con le grazie né corsivi veri: il corsivo è inclinato a mano.
-- I PDF mostrano solo il testo: niente immagini, disegni o impaginazione originale.
+- I PDF di testo mostrano solo il testo: niente disegni o impaginazione originale.
 - Senza appunti di sistema, «Copia» diventa **Cerca**.
-- Niente lettura ad alta voce né sincronizzazione tra dispositivi.
+- Niente lettura ad alta voce (manca una voce sintetica) né sincronizzazione.
+- Fumetti: niente CBR (RAR è proprietario) né CB7; WebP solo senza perdita.
+- Esplora: senza rete funziona solo il catalogo di prova; Komga e Kavita devono permettere
+  l'accesso senza password (Kavita vuole la chiave nell'indirizzo).
+- La sillabazione segue le regole, non un dizionario: qualche parola straniera si spezza
+  male (meglio spegnerla per i libri in inglese).

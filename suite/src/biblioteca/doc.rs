@@ -354,7 +354,14 @@ pub fn markdown(t: &str, img: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Doc {
         // definizione di una nota: `[^id]: testo`
         if let Some((id, text)) = tl.strip_prefix("[^").and_then(|r| r.split_once("]:")) {
             flush(&mut d, &mut para, kind);
-            notes.push((String::from(id), String::from(text.trim())));
+            let mut t = String::from(text.trim());
+            // le righe dopo, fino a una vuota, continuano la nota
+            while i < lines.len() && !lines[i].trim().is_empty() && !lines[i].trim_start().starts_with("[^") {
+                t.push(' ');
+                t.push_str(lines[i].trim());
+                i += 1;
+            }
+            notes.push((String::from(id), t));
             continue;
         }
         let hashes = tl.bytes().take_while(|&b| b == b'#').count();
@@ -424,11 +431,18 @@ pub fn markdown(t: &str, img: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Doc {
     flush(&mut d, &mut para, kind);
     // le note anche in fondo, per chi le cerca lì
     if !notes.is_empty() {
+        // i richiami diventano numeri, nell'ordine in cui compaiono
+        let mut num: BTreeMap<String, usize> = BTreeMap::new();
+        for sp in d.blocks.iter_mut().flat_map(|b| b.spans.iter_mut()).filter(|s| s.st & SUP != 0 && s.link.starts_with("#fn-")) {
+            let n = num.len() + 1;
+            sp.text = alloc::format!("{}", *num.entry(sp.link.clone()).or_insert(n));
+        }
         d.blocks.push(Block { kind: Kind::Rule, spans: Vec::new() });
         for (id, t) in notes {
             let a = alloc::format!("#fn-{id}");
             d.anchors.insert(a.clone(), d.blocks.len() as u32);
-            let mut spans = alloc::vec![Span { text: alloc::format!("{id}. "), st: BOLD, link: String::new() }];
+            let label = num.get(&a).map_or(id, |n| alloc::format!("{n}"));
+            let mut spans = alloc::vec![Span { text: alloc::format!("{label}. "), st: BOLD, link: String::new() }];
             spans.extend(inline(&t));
             d.notes.insert(a, t.replace(['*', '`'], ""));
             d.blocks.push(Block { kind: Kind::P, spans });
@@ -482,12 +496,13 @@ mod tests {
 
     #[test]
     fn footnotes() {
-        let d = markdown("# T\n\nKomikku[^1] e Libri[^x].\n\n[^1]: Un lettore di **fumetti**.\n[^x]: Di Apple.\n", &mut |_| None);
+        let d = markdown("# T\n\nKomikku[^1] e Libri[^x].\n\n[^1]: Un lettore di **fumetti**.\n[^x]: Di\nApple.\n", &mut |_| None);
         let r = &d.blocks[1].spans[1];
         assert_eq!((r.text.as_str(), r.st, r.link.as_str()), ("1", SUP, "#fn-1"));
         assert_eq!(d.footnote("#fn-1", "1").as_deref(), Some("Un lettore di fumetti."));
         assert_eq!(d.footnote("#fn-x", "x").as_deref(), Some("Di Apple."));
-        assert_eq!(d.blocks[d.anchors["#fn-x"] as usize].text(), "x. Di Apple.");
+        assert_eq!(d.blocks[1].spans[3].text, "2", "i richiami sono numerati");
+        assert_eq!(d.blocks[d.anchors["#fn-x"] as usize].text(), "2. Di Apple.");
         // un collegamento qualsiasi non è una nota
         let d = markdown("# A\n\n[vai](#a) e [2](#a)\n", &mut |_| None);
         assert_eq!(d.footnote("#a", "vai"), None);
