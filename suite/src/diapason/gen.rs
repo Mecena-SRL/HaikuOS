@@ -597,11 +597,15 @@ pub static TEMPLATES: [Template; 7] = [
         let t = track(&mut s, Kind::Inst, "Chitarra solista", "Chitarra solista", &[0, 1], |_, b| Body::Midi(part(3, 3, 4, true, b, 1).into_iter().map(|n| Note { key: n.key - 12, ..n }).collect()));
         s.tracks[t].pan = -20;
         track(&mut s, Kind::Inst, "Basso amplificato", "Basso", &[0], |_, b| Body::Midi(part(3, 1, 4, true, b, 0)));
+        // pedaliera: overdrive sulla ritmica, overdrive ed eco sulla solista
+        s.tracks[1].fxs = chain(&["drive on drive=35 tone=55 level=0"]);
+        s.tracks[2].fxs = chain(&["drive on drive=60 tone=65 level=-2", "chorus on speed=0.7 depth=40 mix=30", "delay on time=3 feedback=35 mix=25 tone=4000"]);
         s
     } },
     Template { name: "Voce", desc: "Una traccia voce con coro, piano e batteria leggera.", make: || {
         let mut s = base(90, 5, false, &[("Intro", 4), ("Strofa", 8), ("Ritornello", 8)]);
-        track(&mut s, Kind::Audio, "Voce pulita", "Voce", &[0], |_, _| lp(5, 6, 0));
+        let v = track(&mut s, Kind::Audio, "Voce pulita", "Voce", &[0], |_, _| lp(5, 6, 0));
+        s.tracks[v].fxs = chain(&["eq on lowcut=80 low=2 lowmid=-2 highmid=2 high=3 out=0", "comp on threshold=-20 ratio=3 attack=10 release=150 makeup=5"]);
         track(&mut s, Kind::Inst, "Piano elettrico", "Piano", &[], |_, b| Body::Midi(part(2, 2, 5, false, b, 0)));
         track(&mut s, Kind::Drummer, "Batteria Studio", "Batteria", &[0], |i, _| drums(1, 30, 30 + i as u8 * 15, KICK | HATS | PERC));
         s
@@ -619,7 +623,8 @@ pub static TEMPLATES: [Template; 7] = [
         let mut s = base(124, 5, true, &[("Intro", 8), ("Strofa", 8), ("Ritornello", 8), ("Finale", 4)]);
         track(&mut s, Kind::Drummer, "Batteria Elettronica", "Batteria", &[0], |i, _| drums(4, if i == 2 { 75 } else { 40 }, if i == 2 { 85 } else { 60 }, KICK | HATS | PERC));
         track(&mut s, Kind::Inst, "Basso sintetico", "Basso", &[0], |_, b| Body::Midi(part(1, 1, 5, true, b, 0)));
-        track(&mut s, Kind::Inst, "Pluck sintetico", "Arpeggio", &[], |_, b| Body::Midi(part(1, 3, 5, true, b, 0)));
+        let p = track(&mut s, Kind::Inst, "Pluck sintetico", "Arpeggio", &[], |_, b| Body::Midi(part(1, 3, 5, true, b, 0)));
+        s.tracks[p].fxs = chain(&["delay on time=3 feedback=40 mix=25 tone=5000", "stereo on width=150 gain=0"]);
         let t = track(&mut s, Kind::Inst, "Pad caldo", "Pad", &[1], |_, b| Body::Midi(part(5, 5, 5, true, b, 0)));
         // il pad entra piano nell'intro: automazione del volume
         s.tracks[t].auto_vol = vec![(0, 20), (8 * 96, 75)];
@@ -636,6 +641,11 @@ pub static TEMPLATES: [Template; 7] = [
         s
     } },
 ];
+
+/// Catena di plugin dalle righe di testo (come nel `.diapason`).
+fn chain(l: &[&str]) -> Vec<super::plugin::Slot> {
+    l.iter().filter_map(|t| super::plugin::Slot::from_text(t)).collect()
+}
 
 /// Nuovo brano da un modello per nome (o vuoto).
 pub fn template(name: &str) -> Song {

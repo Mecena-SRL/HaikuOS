@@ -29,6 +29,9 @@ use suite::diapason::gen::{self, loop_at, GENRES, INSTS, TEMPLATES};
 use suite::diapason::sound::{self, Engine, CATS, PATCHES};
 use suite::diapason::{drummers, key_name, name, Amp, Body, Kind, Note, Region, Song, Track, AMPS, EQ_HZ, EQ_NAMES, HATS, KICK, MAX_BARS, PERC, SECTIONS, TOMS, TPQ};
 
+mod studio;
+use studio::{S, SD};
+
 const LIB_W: i32 = 232;
 const LOOPS_W: i32 = 304;
 /// Traccia master nelle selezioni.
@@ -53,8 +56,8 @@ const YELLOW: Color = rgb(0xE9C440);
 const CYCLE: Color = rgb(0xE7B92B);
 const RED: Color = rgb(0xFF453A);
 /// Colori delle categorie della libreria (tasselli delle tracce).
-const CAT_COL: [(u32, u32); 9] = [(0x7D7AFF, 0x4B48D6), (0xFF6482, 0xD62E56), (0xFFB340, 0xE0780A), (0xC77DFF, 0x8E44C9), (0xC9A27A, 0x8C6A45), (0xFFD84D, 0xD9A400), (0x5AC8FA, 0x0A7AE0), (0xA0A0A8, 0x5E5E66), (0x9FA6B2, 0x5B6272)];
-const CAT_SYM: [Sym; 9] = [Sym::Piano, Sym::Synth, Sym::Guitar, Sym::Guitar, Sym::Strings, Sym::Drum, Sym::Mic, Sym::Amp, Sym::Mixer];
+const CAT_COL: [(u32, u32); 11] = [(0x7D7AFF, 0x4B48D6), (0x64D2FF, 0x0A84FF), (0xFF6482, 0xD62E56), (0xFFB340, 0xE0780A), (0xC77DFF, 0x8E44C9), (0xC9A27A, 0x8C6A45), (0x63E06A, 0x248A3D), (0xFFD84D, 0xD9A400), (0x5AC8FA, 0x0A7AE0), (0xA0A0A8, 0x5E5E66), (0x9FA6B2, 0x5B6272)];
+const CAT_SYM: [Sym; 11] = [Sym::Piano, Sym::Piano, Sym::Synth, Sym::Guitar, Sym::Guitar, Sym::Strings, Sym::Music, Sym::Drum, Sym::Mic, Sym::Amp, Sym::Mixer];
 /// Griglie del rullo: tick e nomi.
 const GRIDS: [(u32, &str); 5] = [(24, "1/4"), (12, "1/8"), (6, "1/16"), (3, "1/32"), (8, "1/8T")];
 /// Tastiera musicale: tasto → semitono dal Do dell'ottava scelta.
@@ -130,6 +133,7 @@ enum Hit {
     NewTrackGo,
     Block,
     Pad,
+    S(S),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -155,6 +159,7 @@ enum Drag {
     Key(u8),
     LoopDrop(u16),
     KeyVel,
+    S(SD),
 }
 
 /// Cosa sta suonando: il brano (anche in registrazione), l'ascolto di un loop o solo la
@@ -237,6 +242,7 @@ pub struct Diapason {
     eqr: Rect,
     compact: bool,
     now: u32,
+    st: studio::St,
 }
 
 fn stem(n: &str) -> &str {
@@ -302,6 +308,7 @@ impl Diapason {
             eqr: Rect::default(),
             compact: false,
             now: 0,
+            st: Default::default(),
         };
         d.cat = d.track().map_or(0, |t| t.patch().cat as usize);
         d
@@ -404,14 +411,14 @@ impl Diapason {
                 s.tracks.iter_mut().for_each(|t| t.regions.clear());
                 s
             }
-            _ => self.doc.clone(),
+            _ => self.playing_song(),
         };
         let live = match mode {
             Mode::Monitor => Some(0),
             Mode::Preview(_) => None,
             _ => self.live_track(),
         };
-        let mut eng = Engine::new(&song, rate, live);
+        let mut eng = self.engine(cx, &song, rate, live);
         if matches!(mode, Mode::Play | Mode::Rec) {
             eng.seek(self.head);
             if mode == Mode::Rec && self.doc.count_in {
@@ -547,6 +554,32 @@ impl Diapason {
         self.cat = self.track().map_or(0, |t| t.patch().cat as usize);
     }
 
+    /// Tipo scelto nel foglio Nuova traccia: strumento, audio, batterista, Session Player
+    /// (basso) o sequencer a passi.
+    fn add_track_of(&mut self, cx: &mut Ctx, i: u8) {
+        match i {
+            3 => {
+                self.edit(cx, |s| {
+                    suite::diapason::studio::add_session(s, 0);
+                });
+                self.sel = self.doc.tracks.len() - 1;
+                (self.region, self.panel, self.new_track) = (Some(0), Panel::Editor, false);
+            }
+            4 => {
+                self.edit(cx, |s| {
+                    let t = s.add_track(Kind::Drummer, None);
+                    let bar = s.bar();
+                    s.tracks[t].name = "Sequencer a passi".into();
+                    s.tracks[t].regions.push(Region::new(0, 4 * bar, "Passi", studio::new_body(Kind::Drummer, 7)));
+                });
+                self.sel = self.doc.tracks.len() - 1;
+                (self.region, self.panel, self.new_track) = (Some(0), Panel::Editor, false);
+            }
+            _ => self.add_track(cx, [Kind::Inst, Kind::Audio, Kind::Drummer][i as usize % 3]),
+        }
+        self.cat = self.track().map_or(0, |t| t.patch().cat as usize);
+    }
+
     fn delete(&mut self, cx: &mut Ctx) {
         if let Some(r) = self.region {
             if !self.notes_sel.is_empty() && self.panel == Panel::Editor {
@@ -649,7 +682,8 @@ impl Diapason {
         let fail = |cx: &mut Ctx, body: &str| cx.reqs.push(Req::Notify { app: AppKind::Diapason, title: "Esportazione non riuscita".into(), body: body.into() });
         let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) else { return fail(cx, "Salva prima il progetto.") };
         let (ext, format) = [("wav", prisma::audio::Format::Wav), ("flac", prisma::audio::Format::Flac), ("aiff", prisma::audio::Format::Aiff)][fmt as usize % 3];
-        let Ok(b) = prisma::audio::encode(&sound::render_song(&self.doc), format) else { return fail(cx, "Codifica fallita.") };
+        let pcm = self.mixdown(cx);
+        let Ok(b) = prisma::audio::encode(&pcm, format) else { return fail(cx, "Codifica fallita.") };
         // nome libero: un'esportazione precedente non si sovrascrive
         let dir = cx.fs.node(f).parent;
         let n = cx.fs.free_name(dir, &format!("{}.{ext}", stem(&cx.fs.node(f).name)));
@@ -689,7 +723,7 @@ impl Diapason {
         let q = self.loop_q.text.to_lowercase();
         gen::loops()
             .into_iter()
-            .filter(|l| self.genre.is_none_or(|g| g == l.genre) && self.inst.is_none_or(|i| i == l.inst))
+            .filter(|l| self.genre.is_none_or(|g| g == l.genre) && self.inst.is_none_or(|i| i == l.inst) && self.tags_ok(l))
             .filter(|l| q.split_whitespace().all(|w| format!("{} {} {}", l.name, GENRES[l.genre as usize], INSTS[l.inst as usize]).to_lowercase().contains(w)))
             .collect()
     }
@@ -698,17 +732,17 @@ impl Diapason {
 // ---------------------------------------------------------------- disegno: pezzi
 
 fn cat_of(t: &Track) -> usize {
-    if t.kind == Kind::Master { 8 } else { t.patch().cat as usize }
+    if t.kind == Kind::Master { 10 } else { t.patch().cat as usize }
 }
 
 /// Tassello dello strumento: gradiente della categoria e simbolo bianco.
 fn tile(p: &mut Painter, ic: &mut Icons, r: Rect, cat: usize) {
-    let (a, b) = CAT_COL[cat.min(8)];
+    let (a, b) = CAT_COL[cat.min(10)];
     p.shadow(r, r.w / 4, 3, 1, rgba(0, 60));
     p.rrect_grad(r, r.w / 4, rgb(a), rgb(b));
     p.stroke(r, r.w / 4, 1, rgba(0xFFFFFF, 50));
     let k = r.w * 58 / 100;
-    draw_sym(p, ic, CAT_SYM[cat.min(8)], r.centered(k, k), rgb(0xFFFFFF));
+    draw_sym(p, ic, CAT_SYM[cat.min(10)], r.centered(k, k), rgb(0xFFFFFF));
 }
 
 /// Pulsantino rotondo delle intestazioni (muto, solo, registra).
@@ -722,6 +756,8 @@ fn pill(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, on: bool, col: Color) 
 fn region_color(r: &Region) -> Color {
     match r.body {
         Body::Drums(_) => YELLOW,
+        Body::Session(_) => rgb(0xBF5AF2),
+        Body::Steps(_) => rgb(0xFF9F0A),
         _ if gen::is_audio(r) => BLUE,
         _ => GREEN,
     }
@@ -957,20 +993,27 @@ impl Diapason {
         p.fill(a, WS);
         let hw = if compact { 96 } else { 240 };
         let (mk, ru) = if compact { (14, 16) } else { (22, 24) };
+        let chh = if self.st.chords { if compact { 16 } else { 24 } } else { 0 };
         let rh = self.row_h();
         let bar = self.doc.bar();
-        let lanes = Rect::new(a.x + hw, a.y + mk + ru, a.w - hw, a.h - mk - ru);
+        let lanes = Rect::new(a.x + hw, a.y + mk + ru + chh, a.w - hw, a.h - mk - ru - chh);
         self.lanes = lanes;
         if self.px_bar == 0 {
             self.px_bar = (lanes.w / (self.doc.bars() as i32 + 1).max(4)).clamp(if compact { 14 } else { 24 }, 160);
         }
         // angolo in alto a sinistra: aggiungi traccia e parametro dell'automazione
-        let corner = Rect::new(a.x, a.y, hw, mk + ru);
+        let corner = Rect::new(a.x, a.y, hw, mk + ru + chh);
         p.fill(corner, HDR);
         let pb = Rect::new(corner.x + 8, corner.y + (corner.h - 20) / 2, 20, 20).inset(if compact { 2 } else { 0 });
         p.rrect(pb, 5, rgb(0x3A3A3D));
         draw_sym(p, cx.icons, Sym::Plus, pb.inset(5), TX);
         self.at(pb, Hit::AddTrack);
+        // traccia accordi: mostra/nascondi
+        let cb = Rect::new(pb.r() + 6, pb.y, pb.h + 4, pb.h);
+        p.rrect(cb, 5, if self.st.chords { rgb(0x5E5CE6) } else { rgb(0x3A3A3D) });
+        draw_sym(p, cx.icons, Sym::Music, cb.inset(4), TX);
+        self.at(cb, Hit::S(S::Chords));
+        let pb = cb;
         if !compact {
             label(p, Rect::new(pb.r() + 10, corner.y, 90, corner.h), th.fs_small, &format!("{} {}", self.doc.tracks.len(), if self.doc.tracks.len() == 1 { "traccia" } else { "tracce" }), TX2, Weight::Regular);
             if self.doc.tracks.iter().any(|t| t.show_auto) || self.doc.master.show_auto {
@@ -999,6 +1042,9 @@ impl Diapason {
         let rr = Rect::new(lanes.x, a.y + mk, lanes.w, ru);
         p.fill(rr, rgb(0x2E2E31));
         self.at(rr, Hit::Ruler);
+        if chh > 0 {
+            self.draw_chord_row(p, Rect::new(lanes.x, rr.b(), lanes.w, chh), if compact { th.fs_small * 9 / 10 } else { th.fs_small });
+        }
         if self.doc.cycle_on {
             let (x0, x1) = (self.x_of(self.doc.cycle.0 * bar), self.x_of(self.doc.cycle.1 * bar));
             let cr = Rect::new(x0, rr.y + 2, x1 - x0, ru / 2);
@@ -1171,7 +1217,10 @@ impl Diapason {
                 }
             }
             _ if gen::is_audio(reg) => {
-                let Body::Loop(id) = reg.body else { return p.restore(old) };
+                let Body::Loop(id) = reg.body else {
+                    self.draw_audio_region(p, inner, reg, ink);
+                    return p.restore(old);
+                };
                 let key = (id, reg.shift, self.doc.bpm, self.doc.key);
                 let doc = &self.doc;
                 let peaks = self.waves.entry(key).or_insert_with(|| gen::loop_peaks(doc, id, reg.shift, 256));
@@ -1260,6 +1309,7 @@ impl Diapason {
                 me.at(b, Hit::MixFx(ti, i as u8));
                 y += fs + 9;
             }
+            y = me.mix_slots(p, s, ti, &t, y, fs);
             // mandate e panorama
             let kk = if me.compact { 22 } else { 30 };
             if ti != MASTER {
@@ -1355,11 +1405,11 @@ impl Diapason {
         let Some(t) = self.track().cloned() else {
             return empty(p, cx.icons, a, Sym::Knob, "Nessuna traccia", "Aggiungi una traccia con + per avere i suoi controlli.", &th);
         };
-        let sw = if self.compact { 150 } else { 260 };
+        let sw = if self.compact { 200 } else { 340 };
         let sr = Rect::new(head.r() - sw, head.y + 4, sw, head.h - 8);
-        seg_dark(p, sr, &["Controlli", "EQ", "Effetti"], self.smart_tab as usize, th.fs_small);
-        for i in 0..3 {
-            self.at(ui::seg_rect(sr, 3, i), Hit::SmartTab(i as u8));
+        seg_dark(p, sr, &["Controlli", "EQ", "Effetti", "Plugin"], self.smart_tab as usize, th.fs_small);
+        for i in 0..4 {
+            self.at(ui::seg_rect(sr, 4, i), Hit::SmartTab(i as u8));
         }
         let info_w = if self.compact { 0 } else { 230 };
         if info_w > 0 {
@@ -1390,6 +1440,7 @@ impl Diapason {
                 }
             }
             1 => self.draw_eq(cx, p, c, &t),
+            3 => self.draw_plugins(cx, p, c, &t),
             _ => self.draw_fx(cx, p, c, &t),
         }
     }
@@ -1525,10 +1576,26 @@ impl Diapason {
             return empty(p, cx.icons, a, Sym::Scissors, "Nessuna regione selezionata", "Fai clic su una regione: verde per le note, blu per l'audio, gialla per il batterista.", &th);
         };
         label(p, Rect::new(head.x, head.y, head.w / 2, head.h), th.fs_small, &reg.name, TX, Weight::Medium);
-        match reg.body {
+        match &reg.body {
             Body::Drums(_) => self.draw_drummer(cx, p, a, &reg),
+            Body::Session(pl) => self.draw_session(cx, p, a, &reg, *pl),
+            Body::Steps(sq) => self.draw_steps(cx, p, a, head, &sq.clone()),
+            Body::Audio(_) => {
+                p.fill(a, rgb(0x1A2230));
+                let inner = a.inset(16);
+                self.draw_audio_region(p, inner, &reg, rgb(0x64B4FF));
+            }
             _ if gen::is_audio(&reg) => self.draw_wave(cx, p, a, head, &reg),
-            _ => self.draw_roll(cx, p, a, head, &reg),
+            Body::Midi(_) if self.st.score => {
+                self.score_button(cx, p, head);
+                self.draw_score(cx, p, a, &reg);
+            }
+            _ => {
+                if matches!(reg.body, Body::Midi(_)) {
+                    self.score_button(cx, p, head);
+                }
+                self.draw_roll(cx, p, a, head, &reg)
+            }
         }
     }
 
@@ -1612,6 +1679,9 @@ impl Diapason {
             let nr = Rect::new(xt(n.at) + 1, g.y + row * rh + 1, (xt(n.end()) - xt(n.at) - 1).max(3), rh - 2);
             p.rrect(nr, 3, if sel { rgb(0xFFFFFF) } else { c });
             p.stroke(nr, 3, 1, rgba(0, 120));
+            if nr.w > 34 && rh >= 12 {
+                p.text_fit(nr.x + 4, nr.y + (nr.h - th.fs_small * 8 / 10) / 2 - 1, th.fs_small * 8 / 10, &studio::note_name(n.key as u8), rgb(0x10301A), nr.w - 6, Weight::Medium);
+            }
         }
         // testina nella regione
         let pos = self.pos();
@@ -1638,24 +1708,27 @@ impl Diapason {
         let th = *cx.th;
         let Body::Drums(g) = reg.body else { return };
         let dark = Theme { dark: true, ..th };
-        let lw = if self.compact { 0 } else { 220 };
+        let lw = if self.compact { 0 } else if a.w > 1000 { 400 } else { 220 };
         if lw > 0 {
-            let mut y = a.y + 10;
-            let rh = ((a.h - 20) / 6).min(44);
+            // due colonne da sei batteristi (una sola se la finestra è stretta)
+            let cols = if lw > 300 { 2 } else { 1 };
+            let per = drummers().len().div_ceil(cols);
+            let rh = ((a.h - 20) / per as i32).min(44);
+            let cw = (lw - 20) / cols as i32;
             for (i, d) in drummers().iter().enumerate() {
-                let r = Rect::new(a.x + 10, y, lw - 20, rh - 4);
+                let y = a.y + 10 + (i % per) as i32 * rh;
+                let r = Rect::new(a.x + 10 + (i / per) as i32 * cw, y, cw - 4, rh - 4);
                 let sel = g.who as usize == i;
                 if sel {
                     p.rrect(r, 8, rgb(0x46464C));
                 }
                 let av = rh - 12;
-                let hue = [0xFF9F0A, 0xFF6482, 0x5AC8FA, 0xBF5AF2, 0x63E06A, 0xFFD60A][i];
+                let hue = [0xFF9F0A, 0xFF6482, 0x5AC8FA, 0xBF5AF2, 0x63E06A, 0xFFD60A][i % 6];
                 p.rrect_grad(Rect::new(r.x + 6, r.y + (r.h - av) / 2, av, av), av / 2, rgb(hue), mix(rgb(hue), rgb(0), 90));
                 p.text_center(Rect::new(r.x + 6, r.y + (r.h - av) / 2, av, av), th.fs_small, &d.name[..1], rgb(0xFFFFFF), Weight::Bold);
                 p.text_fit(r.x + av + 14, r.y + r.h / 2 - th.fs * 5 / 4 + 2, th.fs_small, d.name, TX, r.w - av - 20, Weight::Medium);
                 p.text_fit(r.x + av + 14, r.y + r.h / 2 + 1, th.fs_small * 9 / 10, d.genre, TX2, r.w - av - 20, Weight::Regular);
                 self.at(r, Hit::Drummer(i as u8));
-                y += rh;
             }
             p.fill(Rect::new(a.x + lw, a.y + 10, 1, a.h - 20), rgba(0xFFFFFF, 20));
         }
@@ -1866,6 +1939,9 @@ impl Diapason {
                 y += th.fs_small + 14;
             }
         }
+        if !self.compact && r.h > 560 {
+            y = self.draw_tags(p, r.x + pad, y - 6, r.w - 2 * pad, &th) + 6;
+        }
         p.fill(Rect::new(r.x, y, r.w, 1), th.sep);
         let list = self.loop_list();
         let rh = if self.compact { 26 } else { 40 };
@@ -1960,13 +2036,16 @@ impl Diapason {
         let no = Rect::new(go.x - bw - 10, go.y, bw, 28);
         ui::button(p, no, "Annulla", false, &th);
         self.at(no, Hit::Cancel);
+        let ma = Rect::new(s.x + pad, go.y, (no.x - s.x - pad - 10).min(130), 28);
+        ui::button(p, ma, "Mastering…", false, &th);
+        self.at(ma, Hit::S(S::MasterOpen));
     }
 
     fn draw_new_track(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = dark(cx.th);
         p.fill(r, rgba(0, 90));
         self.at(r, Hit::Block);
-        let w = (r.w - 30).min(560);
+        let w = (r.w - 30).min(720);
         let h = if self.compact { 150 } else { 250 };
         let s = Rect::new(r.cx() - w / 2, r.y + (r.h - h) / 3, w, h);
         p.shadow(s, 12, 30, 10, rgba(0, 120));
@@ -1974,8 +2053,8 @@ impl Diapason {
         self.at(s, Hit::Block);
         let pad = if self.compact { 10 } else { 22 };
         p.text_ex(s.x + pad, s.y + pad, th.fs + 2, "Scegli un tipo di traccia", th.text, Face::Ui, Weight::Bold);
-        let opts = [(0usize, "Strumento software", "Suona con la tastiera"), (6, "Audio", "Loop e file audio (microfono in arrivo)"), (5, "Batterista", "Un batterista virtuale")];
-        let cw = (s.w - 2 * pad - 24) / 3;
+        let opts = [(0usize, "Strumento", "Suona con la tastiera"), (8, "Audio", "Loop e file audio"), (7, "Batterista", "Un batterista virtuale"), (4, "Session Player", "Basso, tastiere o chitarra che seguono gli accordi"), (2, "Passi", "Sequencer a passi")];
+        let cw = (s.w - 2 * pad - 12 * 4) / 5;
         let top = s.y + pad + th.fs * 2 + 8;
         for (i, (cat, t, d)) in opts.iter().enumerate() {
             let c = Rect::new(s.x + pad + i as i32 * (cw + 12), top, cw, s.b() - pad - top - 36);
@@ -2050,7 +2129,7 @@ impl App for Diapason {
         }
     }
     fn modal(&self) -> bool {
-        self.export.is_some() || self.new_track
+        self.export.is_some() || self.new_track || self.st.sheet != 0
     }
     fn bar(&self) -> Option<Color> {
         (!self.chooser).then_some(HDR)
@@ -2083,6 +2162,32 @@ impl App for Diapason {
             "drummer" => pick(self, &|r| matches!(r.body, Body::Drums(_))),
             "audio" => pick(self, &|r| gen::is_audio(r)),
             "export" => self.export = Some(0),
+            "plugins" => {
+                self.panel = Panel::Smart;
+                self.smart_tab = 3;
+                self.sel = self.doc.tracks.iter().rposition(|t| !t.fxs.is_empty()).unwrap_or(0);
+                self.st.plug = 1;
+            }
+            "manager" => self.st.sheet = 1,
+            "mastering" => {
+                self.st.sheet = 2;
+                self.master_now();
+            }
+            "live" => {
+                self.st.live = true;
+                self.panel = Panel::None;
+                if self.doc.live.cells.is_empty() {
+                    self.doc.live = suite::diapason::Live::from_song(&self.doc);
+                }
+                self.st.active = (0..self.doc.tracks.len()).map(|t| self.doc.live.cell(t, 1).map(|_| 1)).collect();
+            }
+            "chords" => self.st.chords = true,
+            "score" => {
+                self.st.score = true;
+                pick(self, &|r| matches!(r.body, Body::Midi(_)));
+            }
+            "session" => pick(self, &|r| matches!(r.body, Body::Session(_))),
+            "steps" => pick(self, &|r| matches!(r.body, Body::Steps(_))),
             "newtrack" => self.new_track = true,
             "master" => {
                 self.show_master = true;
@@ -2170,12 +2275,14 @@ impl App for Diapason {
         self.tool.push((lb, Hit::Tool(20)));
         rx = lb.x - 8;
         if !narrow {
-            let sw = 2 * (b + 10);
+            let sw = 3 * (b + 10);
             let sr = Rect::new(rx - sw, y, sw, b);
             if sr.x > cxp + 4 {
-                ui::segmented(p, cx.icons, sr, &[Sym::List, Sym::Mixer], self.mixer as usize, &th);
-                self.tool.push((ui::seg_rect(sr, 2, 0), Hit::Tool(21)));
-                self.tool.push((ui::seg_rect(sr, 2, 1), Hit::Tool(22)));
+                let v = if self.mixer { 2 } else { self.st.live as usize };
+                ui::segmented(p, cx.icons, sr, &[Sym::List, Sym::Grid, Sym::Mixer], v, &th);
+                self.tool.push((ui::seg_rect(sr, 3, 0), Hit::Tool(21)));
+                self.tool.push((ui::seg_rect(sr, 3, 1), Hit::Tool(23)));
+                self.tool.push((ui::seg_rect(sr, 3, 2), Hit::Tool(22)));
             }
         }
     }
@@ -2214,8 +2321,14 @@ impl App for Diapason {
             15 => self.edit(cx, |s| s.click = !s.click),
             16 => self.edit(cx, |s| s.count_in = !s.count_in),
             20 => self.loops = !self.loops,
-            21 => self.mixer = false,
-            22 => self.mixer = true,
+            21 => (self.mixer, self.st.live) = (false, false),
+            22 => (self.mixer, self.st.live) = (true, false),
+            23 => {
+                (self.mixer, self.st.live) = (false, true);
+                if self.doc.live.cells.is_empty() {
+                    self.edit(cx, |s| s.live = suite::diapason::Live::from_song(s));
+                }
+            }
             _ => {}
         }
         true
@@ -2243,6 +2356,8 @@ impl App for Diapason {
         }
         if self.mixer {
             self.draw_mixer(cx, p, m);
+        } else if self.st.live {
+            self.draw_live(cx, p, m);
         } else {
             self.draw_tracks(cx, p, m);
         }
@@ -2260,6 +2375,11 @@ impl App for Diapason {
         }
         if let Some(f) = self.export {
             self.draw_export(cx, p, r, f);
+        }
+        match self.st.sheet {
+            1 => self.draw_manager(cx, p, r),
+            2 => self.draw_master_sheet(cx, p, r),
+            _ => {}
         }
     }
 
@@ -2394,10 +2514,10 @@ impl App for Diapason {
             Hit::NewTrack(i) => {
                 self.nt = i;
                 if clicks >= 2 {
-                    self.add_track(cx, [Kind::Inst, Kind::Audio, Kind::Drummer][i as usize % 3]);
+                    self.add_track_of(cx, i);
                 }
             }
-            Hit::NewTrackGo => self.add_track(cx, [Kind::Inst, Kind::Audio, Kind::Drummer][self.nt as usize % 3]),
+            Hit::NewTrackGo => self.add_track_of(cx, self.nt),
             Hit::Tab(pn) => self.panel = pn,
             Hit::SmartTab(i) => self.smart_tab = i,
             Hit::Knob(i) => {
@@ -2567,6 +2687,7 @@ impl App for Diapason {
                 }
             }
             Hit::Format(i) => self.export = Some(i),
+            Hit::S(h) => self.s_down(cx, h, x, y),
             Hit::ExportGo => {
                 let f = self.export.unwrap_or(0);
                 self.export(cx, f);
@@ -2574,6 +2695,7 @@ impl App for Diapason {
             Hit::Cancel => {
                 self.export = None;
                 self.new_track = false;
+                self.st.sheet = 0;
             }
             _ => {}
         }
@@ -2585,6 +2707,7 @@ impl App for Diapason {
         let lanes = self.lanes;
         let val = |y0: i32, v0: i32, lo: i32, hi: i32| (v0 + (y0 - y) * (hi - lo) / 150).clamp(lo, hi);
         match d {
+            Drag::S(d) => self.s_drag(cx, d, x, y),
             Drag::Move(t, r, grab) => {
                 let at = self.snap(self.t_of(x).saturating_sub(grab));
                 // si può spostare anche su un'altra traccia dello stesso tipo
@@ -2917,6 +3040,7 @@ impl App for Diapason {
                 s.eng.play(k, 0);
             }
         }
+        self.live_tick();
         // modifiche durante l'ascolto: si rimonta il motore (al massimo ogni 120 ms)
         if self.stale && self.playing() && cx.now_ms.wrapping_sub(self.rebuilt) > 120 {
             let (mode, pos) = (self.snd.as_ref().map_or(Mode::Play, |s| s.mode), self.pos());

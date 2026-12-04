@@ -739,7 +739,7 @@ fn audio_add(s: &mut State, a: &Value) -> Result<String, String> {
         Some(t) if t >= 0 && (t as usize) < s.song.tracks.len() => t as usize,
         _ => s.song.add_track(Kind::Audio, None),
     };
-    let r = super::AudioRef { path: path.into(), bpm: bpm.round() as u16, tune: int(a, "tune").unwrap_or(0).clamp(0, 100) as u8, flex };
+    let r = super::AudioRef { path: path.into(), bpm: (bpm + 0.5) as u16, tune: int(a, "tune").unwrap_or(0).clamp(0, 100) as u8, flex };
     let name = path.rsplit('/').next().unwrap_or(path);
     s.song.tracks[t].regions.push(Region::new(at, len.min(MAX_BARS * bar - at), name, Body::Audio(r)));
     s.song.tracks[t].regions.sort_by_key(|r| r.at);
