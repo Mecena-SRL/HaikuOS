@@ -373,7 +373,7 @@ fn run(p: &Project, items: &[Item], pcms: &[Option<Pcm>], total: u64, extra_db: 
     if keep && wn > 0 {
         meters.push(cur.map(level));
     }
-    Mix { pcm: Pcm { rate: gen::RATE, channels: 2, data }, meters, lufs: loud.integrated(), peak: to_db(loud.peak().max(1e-6)) }
+    Mix { pcm: Pcm { rate: gen::RATE, channels: 2, data }, meters, lufs: loud.integrated(), peak: loud.peak() }
 }
 
 #[cfg(test)]

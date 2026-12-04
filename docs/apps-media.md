@@ -182,7 +182,9 @@ finestra, server MCP ed esportazione danno lo stesso fotogramma. Manuale:
 | Generati | `gen.rs`, `font.rs` | clip e sfondi, 8 effetti sonori, 4 musiche, segnaposto delle inquadrature; carattere a tratti per i titoli (no_std, senza file) |
 | Trailer | `trailer.rs` | 6 modelli (cartelli animati, inquadrature, musica), schema a 5 campi |
 | Esportazione | `export.rs` | video HKV (`prisma::video::HkvEncoder`) in MKV o MP4, audio FLAC o PCM, a passi (barra d'avanzamento); test di andata e ritorno con `demux` |
-| MCP | `tools.rs` | 23 strumenti `moviola_*` |
+| Pro | `pro.rs`, `grade.rs`, `mixer.rs` | fotogrammi chiave con curve, marcatori, catalogo dei media, codice di tempo, ripple/roll/slip/slide, montaggio a tre e quattro punti, clip composte, multicamera, tracce (blocco, muto, solo); nodi colore (ruote, curva, qualificatore HSL, LUT `.cube` 3D) e strumenti di misura; mixer a bus con EQ, compressore, gate, LUFS (`prisma::audio::dsp`); testo `moviola 3` |
+| Pro sulla scrivania | `desk/src/apps/moviola/pro.rs` | modalità Pro scura con le pagine Media, Montaggio, Colore, Audio, Esporta (coda di lavori) |
+| MCP | `tools.rs` | 36 strumenti `moviola_*` |
 
 Scelte:
 

@@ -484,7 +484,7 @@ impl Project {
     pub fn switch(&mut self, t: u32, a: usize) -> Result<usize, String> {
         let (i, l) = self.at(t).ok_or("niente qui / nothing here")?;
         let mc = self.clips[i].mc;
-        let src = self.multicams.get(mc as usize - 1).and_then(|m| m.1.get(a)).cloned().ok_or("non è una clip multicamera o angolo mancante / not a multicam angle")?;
+        let src = (mc as usize).checked_sub(1).and_then(|k| self.multicams.get(k)).and_then(|m| m.1.get(a)).cloned().ok_or("non è una clip multicamera o angolo mancante / not a multicam angle")?;
         let j = if l < 100 { i } else { self.split(t)? };
         let c = &mut self.clips[j];
         (c.src, c.angle) = (src, a as u8);
@@ -643,6 +643,7 @@ mod tests {
     #[test]
     fn compound_multicam_and_text() {
         let mut p = three();
+        assert!(p.switch(500, 1).is_err(), "una clip normale non ha angoli");
         p.title(2500, 300, 0, "dentro", "");
         p.title(4500, 300, 0, "fuori", "");
         let i = p.compound(0, 1, "Inizio").unwrap();

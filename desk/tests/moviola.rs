@@ -107,10 +107,107 @@ fn moviola_split_undo_and_export() {
 #[test]
 fn manual_example_parses() {
     let m = include_str!("../../docs/manuali/moviola.md");
-    let a = m.find("```\nmoviola 2").unwrap() + 4;
+    let a = m.find("```\nmoviola 3").unwrap() + 4;
     let b = a + m[a..].find("```").unwrap();
     let p = Project::from_text(&m[a..b]).unwrap();
     assert_eq!((p.clips.len(), p.titles.len(), p.overs.len(), p.sounds.len()), (2, 1, 1, 1));
     assert!(p.clips[1].is_photo() && p.music == "music:sereno");
     assert_eq!(Project::from_text(&p.to_text()).unwrap(), p);
+}
+
+/// Pro: le cinque pagine si disegnano larghe e strette; entrata e uscita sulla linea del
+/// tempo con Maiusc Canc (taglio che chiude il buco); dal visore sorgente F10 sovrascrive;
+/// L e K muovono e fermano la sorgente; M mette un marcatore. Tutto finisce nel file.
+#[test]
+fn moviola_pro_pages_and_edits() {
+    for (w, h) in [(480, 272), (1280, 800)] {
+        let mut d = desk(w, h);
+        let f = find(&d, "Vacanze.moviola");
+        let id = d.open(AppKind::Moviola, Some(f));
+        d.zoom(id);
+        d.app_of(id).unwrap().goto("pro");
+        for pg in ["media", "montaggio", "colore", "audio", "esporta", "montaggio"] {
+            d.app_of(id).unwrap().goto(&format!("pagina:{pg}"));
+            draw(&mut d);
+        }
+        d.app_of(id).unwrap().goto("tracce");
+        draw(&mut d);
+    }
+    let mut d = desk(1280, 800);
+    let movies = d.fs.movies;
+    let f = d.fs.add(movies, "Breve.moviola", Kind::Blob(BREVE.as_bytes().to_vec()), BREVE.len() as u64, 0);
+    let id = d.open(AppKind::Moviola, Some(f));
+    d.zoom(id);
+    d.app_of(id).unwrap().goto("pro");
+    draw(&mut d);
+    let doc = |d: &Desk| Project::from_text(d.fs.text(f).unwrap()).unwrap();
+    assert_eq!(doc(&d).ms(), 1200);
+    // I a 200 ms, O a 600 ms, Maiusc Canc: via 400 ms e il buco si chiude
+    let step = |d: &mut Desk, n: usize| (0..n).for_each(|_| d.key(Key::Right, Mods::NONE));
+    step(&mut d, 5);
+    d.key(Key::Char('i'), Mods::NONE);
+    step(&mut d, 10);
+    d.key(Key::Char('o'), Mods::NONE);
+    d.key(Key::Delete, Mods { shift: true, ..Mods::NONE });
+    assert_eq!(doc(&d).ms(), 800);
+    // sorgente: entrata a 400, uscita a 800 (un fotogramma = 40 ms), F10 sovrascrive all'inizio
+    d.key(Key::Home, Mods::NONE);
+    d.app_of(id).unwrap().goto("sorgente:gen:sky");
+    step(&mut d, 10);
+    d.key(Key::Char('i'), Mods::NONE);
+    step(&mut d, 10);
+    d.key(Key::Char('o'), Mods::NONE);
+    d.key(Key::F(10), Mods::NONE);
+    let p = doc(&d);
+    assert_eq!((p.clips[0].src.as_str(), p.clips[0].from, p.clips[0].to), ("gen:sky", 400, 800), "{}", d.fs.text(f).unwrap());
+    assert_eq!(p.asset("gen:sky").map(|a| (a.inp, a.out)), Some((400, 800)), "i segni restano nel catalogo");
+    // L avanza la sorgente, K ferma; M mette un marcatore alla testina
+    d.app_of(id).unwrap().goto("sorgente:gen:sky");
+    d.key(Key::Char('l'), Mods::NONE);
+    d.tick(3000);
+    d.tick(3400);
+    d.key(Key::Char('k'), Mods::NONE);
+    draw(&mut d);
+    d.key(Key::Char('m'), Mods::NONE);
+    assert_eq!(doc(&d).markers.len(), 1);
+    // coda d'esportazione: solo audio WAV, poi sequenza PNG in una cartella
+    let mut t = 4000;
+    for (preset, name) in [("wav", "Breve.wav"), ("png", "Breve PNG")] {
+        if preset == "png" {
+            // solo l'intervallo tra entrata e uscita: due fotogrammi
+            d.key(Key::Char('q'), Mods::NONE);
+            d.key(Key::Home, Mods::NONE);
+            d.key(Key::Char('i'), Mods::NONE);
+            step(&mut d, 2);
+            d.key(Key::Char('o'), Mods::NONE);
+            d.app_of(id).unwrap().goto("intervallo");
+        }
+        d.app_of(id).unwrap().goto(&format!("preset:{preset}"));
+        d.key(Key::Char('e'), Mods { shift: true, ..Mods::CMD });
+        for _ in 0..400 {
+            t += 40;
+            d.tick(t);
+            if d.fs.lookup(movies, name).is_some() {
+                break;
+            }
+        }
+        draw(&mut d);
+        let out = d.fs.lookup(movies, name).unwrap_or_else(|| panic!("{name} esportato"));
+        match &d.fs.node(out).kind {
+            Kind::Blob(b) => {
+                let pcm = prisma::audio::decode(b).expect("WAV");
+                assert_eq!(pcm.data.len() / 2, 48 * 800, "800 ms a 48 kHz");
+            }
+            Kind::Folder => {
+                let frames = d.fs.children(out);
+                assert_eq!(frames.len(), 2, "80 ms a 25 fps");
+                let Kind::Blob(b) = &d.fs.node(frames[0]).kind else { panic!("png") };
+                assert!(prisma::image::sniff(b).is_some());
+            }
+            k => panic!("{k:?}"),
+        }
+    }
+    // e la modalità Semplice rilegge lo stesso progetto
+    d.app_of(id).unwrap().goto("semplice");
+    draw(&mut d);
 }

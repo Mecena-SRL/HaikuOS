@@ -10,6 +10,9 @@
 //! - **Trailer**: al posto della linea del tempo, Schema, Storyboard ed Elenco inquadrature.
 //! - **Esporta**: HKV in MKV o MP4 con audio FLAC o PCM, nella cartella Filmati.
 //!
+//! - **Pro** (un interruttore nella barra): le pagine Media, Montaggio, Colore, Audio ed
+//!   Esporta alla maniera di Resolve, Final Cut, Premiere e Avid; vedi `pro`.
+//!
 //! Scorciatoie: Spazio riproduci, ←/→ un fotogramma, Cmd B dividi, Alt Cmd B stacca audio,
 //! Canc elimina, Cmd Z/Maiusc Cmd Z annulla/ripeti, Cmd T titolo, Cmd E esporta,
 //! E aggiungi in fondo, Q collega, W inserisci alla testina, Cmd +/− zoom.
@@ -33,6 +36,9 @@ use alloc::{
 use prisma::{Image, Pcm};
 use suite::audio::{Feeder, Sink};
 use suite::moviola::{self as mv, export, gen, render, trailer, Clip, Project, FULL};
+
+mod pro;
+pub use pro::{Job, Page, PTool};
 
 const YELLOW: u32 = 0xFFD60A;
 const PURPLE: u32 = 0xA25BF5;
@@ -202,6 +208,9 @@ enum Hit {
     Shot(usize),
     /// Pulsanti dei fogli: 0 annulla, 1 conferma, 2 film, 3 trailer, 4.. opzioni.
     Btn(u8),
+    /// Interruttore Semplice/Pro e tutto ciò che è Pro.
+    Mode(bool),
+    P(pro::PHit),
 }
 
 enum Drag {
@@ -212,6 +221,7 @@ enum Drag {
     Item(u8, usize, i32, u32),
     Slider(&'static str, Rect, i32, i32),
     Media(usize),
+    P(pro::PDrag),
 }
 
 /// Sorgenti della scrivania: file per nome (finti generati da `art`, veri da prisma).
@@ -220,6 +230,9 @@ struct Src<'a> {
     names: &'a BTreeMap<String, Id>,
     movies: &'a mut BTreeMap<Id, Option<prisma::video::Movie>>,
     stills: &'a mut BTreeMap<(Id, i32, i32), Image>,
+    luts: &'a mut BTreeMap<String, Option<alloc::rc::Rc<mv::grade::Lut>>>,
+    /// Usa i proxy (`<nome>.proxy.mkv`) per le immagini, se ci sono.
+    proxy: bool,
 }
 
 /// Altezza utile delle corsie sotto la testata della linea del tempo.
@@ -237,6 +250,7 @@ fn bmp(i: Image) -> Bitmap {
 impl render::Media for Src<'_> {
     fn frame(&mut self, src: &str, ms: u32, w: u32, h: u32) -> Option<Image> {
         let id = *self.names.get(src)?;
+        let id = if self.proxy { self.names.get(&export::proxy_name(src)).copied().unwrap_or(id) } else { id };
         // le scene generate costano a pixel: bastano 960 punti
         let k = (960 * 1024 / w.max(1)).min(1024);
         let (w, h) = ((w * k / 1024).max(2) as i32, (h * k / 1024).max(2) as i32);
@@ -278,6 +292,13 @@ impl render::Media for Src<'_> {
             Kind::Blob(b) => prisma::probe::probe(b)?.ms.min(u32::MAX as u64) as u32,
             _ => return None,
         })
+    }
+    fn lut(&mut self, name: &str) -> Option<alloc::rc::Rc<mv::grade::Lut>> {
+        if !self.luts.contains_key(name) {
+            let l = self.names.get(name).and_then(|&id| self.fs.text(id)).and_then(|t| mv::grade::Lut::parse(t).ok()).map(alloc::rc::Rc::new);
+            self.luts.insert(name.into(), l);
+        }
+        self.luts[name].clone()
     }
 }
 
@@ -331,6 +352,10 @@ pub struct Moviola {
     feed: Option<(u32, Feeder)>,
     mix: Option<(u32, Pcm)>,
     items: Vec<Item>,
+    luts: BTreeMap<String, Option<alloc::rc::Rc<mv::grade::Lut>>>,
+    /// Modo Pro e il suo stato (pagine, visori, strumenti, coda di esportazione).
+    pub pro: bool,
+    pub ps: pro::State,
 }
 
 /// Durata leggibile: `0:12`, o `4,5 s` sotto i 10 secondi.
@@ -416,6 +441,9 @@ impl Moviola {
             feed: None,
             mix: None,
             items: Vec::new(),
+            luts: BTreeMap::new(),
+            pro: false,
+            ps: pro::State::new(),
         };
         if m.doc.trailer.is_some() {
             m.ttab = TrailerTab::Storyboard;
@@ -425,7 +453,9 @@ impl Moviola {
 
     /// Apre un progetto in questa finestra.
     pub fn open(&mut self, fs: &Fs, f: Id) {
-        *self = Moviola { tab: self.tab, lib: self.lib, ..Moviola::new(fs, Some(f)) };
+        let (queue, page) = (core::mem::take(&mut self.ps.queue), self.ps.page);
+        *self = Moviola { tab: self.tab, lib: self.lib, pro: self.pro, ..Moviola::new(fs, Some(f)) };
+        (self.ps.queue, self.ps.page) = (queue, page);
     }
 
     fn src<'a>(&'a mut self, fs: &'a Fs) -> Src<'a> {
@@ -435,14 +465,15 @@ impl Moviola {
                 self.names.entry(fs.node(id).name.clone()).or_insert(id);
             }
             self.names_gen = fs.gen;
+            self.luts.clear();
         }
-        Src { fs, names: &self.names, movies: &mut self.movies, stills: &mut self.stills }
+        Src { fs, names: &self.names, movies: &mut self.movies, stills: &mut self.stills, luts: &mut self.luts, proxy: self.ps.proxy }
     }
 
     fn save(&mut self, fs: &mut Fs) {
         self.rev = self.rev.wrapping_add(1);
         if let Some(f) = self.file.filter(|&f| fs.exists(f)) {
-            fs.write(f, self.doc.to_text().into_bytes());
+            fs.write(f, self.root().to_text().into_bytes());
         }
     }
 
@@ -849,10 +880,23 @@ impl Moviola {
     fn picture(&mut self, cx: &mut Ctx, t: u32, w: i32, h: i32) -> &Bitmap {
         let key = (self.rev, t, w, h);
         if self.frame.as_ref().is_none_or(|f| f.0 != key) {
-            let d = core::mem::take(&mut self.doc);
-            let i = render::frame(&d, t, w as u32, h as u32, &mut self.src(cx.fs));
-            self.doc = d;
-            self.frame = Some((key, bmp(i)));
+            // i fotogrammi visti da poco restano pronti: avanti e indietro non si ridisegna
+            let old = self.frame.take();
+            let hit = self.ps.recent.iter().position(|f| f.0 == key).map(|k| self.ps.recent.remove(k));
+            let f = hit.unwrap_or_else(|| {
+                let d = core::mem::take(&mut self.doc);
+                let i = render::frame(&d, t, w as u32, h as u32, &mut self.src(cx.fs));
+                self.doc = d;
+                (key, bmp(i))
+            });
+            if let Some(o) = old {
+                self.ps.recent.retain(|r| r.0 .0 == self.rev);
+                if self.ps.recent.len() >= 12 {
+                    self.ps.recent.remove(0);
+                }
+                self.ps.recent.push(o);
+            }
+            self.frame = Some(f);
         }
         &self.frame.as_ref().unwrap().1
     }
@@ -2178,8 +2222,14 @@ impl App for Moviola {
     fn has_toolbar(&self) -> bool {
         true
     }
+    fn bar(&self) -> Option<Color> {
+        (self.pro && self.view != View::Projects).then_some(rgb(0x19191C))
+    }
 
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        if self.pro && self.view != View::Projects {
+            return self.pro_toolbar(cx, p, r);
+        }
         let th = *cx.th;
         let b = (th.title_h * 7 / 10).max(18);
         let cy = r.y + (r.h - b) / 2;
@@ -2210,6 +2260,9 @@ impl App for Moviola {
             p.text(back.x + 20, back.y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, "Progetti", th.text);
         }
         self.hits.push((back, Hit::Back));
+        let mw = if narrow { 92 } else { 128 };
+        let mode = Rect::new(back.r() + 8, cy, mw, b);
+        self.mode_switch(p, mode, &th);
         let eb = Rect::new(r.r() - b - 10, cy, b, b);
         ui::icon_button(p, cx.icons, eb, Sym::Share, matches!(self.sheet, Sheet::Export(..)), &th);
         self.hits.push((eb, Hit::Export));
@@ -2221,7 +2274,7 @@ impl App for Moviola {
             self.hits.push((sr, Hit::Search));
             right = sr.x - 12;
         }
-        let left = back.r() + 10;
+        let left = mode.r() + 10;
         let labels = !narrow && right - left > 470;
         let n = TABS.len() as i32;
         let segw = if labels { 440 } else { (n * (b + 14)).min(right - left) };
@@ -2242,7 +2295,7 @@ impl App for Moviola {
         let Some(h) = self.hits.iter().rev().find(|(r, _)| r.contains(x, y) && r.y < self.tl.y.min(self.viewer.y).max(1) + 1000).map(|x| x.1.clone()) else {
             return false;
         };
-        if matches!(h, Hit::Back | Hit::Tab(_) | Hit::Search | Hit::Export | Hit::NewProject) {
+        if matches!(h, Hit::Back | Hit::Tab(_) | Hit::Search | Hit::Export | Hit::NewProject | Hit::Mode(_) | Hit::P(pro::PHit::Page(_))) {
             self.click(cx, h, x, y, 1, Mods::default());
             return true;
         }
@@ -2263,6 +2316,14 @@ impl App for Moviola {
                 self.file = None;
                 return self.draw(cx, p, r, _focus);
             }
+        }
+        if self.pro {
+            let dk = pro::dark(cx.th);
+            pro::with_dark(cx, &dk, |cx| {
+                self.draw_pro(cx, p, r);
+                self.draw_sheet(cx, p, r);
+            });
+            return;
         }
         p.fill(r, th.window);
         let narrow = self.narrow(r);
@@ -2321,6 +2382,9 @@ impl App for Moviola {
 
     fn drag(&mut self, cx: &mut Ctx, x: i32, y: i32) {
         self.mouse = (x, y);
+        if matches!(self.drag, Some(Drag::P(_))) {
+            return self.pdrag(cx, x, y);
+        }
         match self.drag {
             Some(Drag::Scrub) => {
                 self.head = self.xt(x);
@@ -2366,6 +2430,7 @@ impl App for Moviola {
 
     fn up(&mut self, cx: &mut Ctx, x: i32, y: i32) {
         match self.drag.take() {
+            Some(Drag::P(d)) => self.pup(cx, d),
             Some(Drag::Clip(i, _, true)) => {
                 // riordina: la clip va dove cade il mouse
                 let t = self.xt(x);
@@ -2419,7 +2484,9 @@ impl App for Moviola {
             }
             Some(Hit::Trim(..)) => Cursor::ResizeH,
             Some(Hit::Field(_) | Hit::Search) => Cursor::Text,
-            Some(Hit::Clip(_) | Hit::Over(_) | Hit::Title(_) | Hit::Sound(_) | Hit::Project(_) | Hit::Template(_) | Hit::Btn(_) | Hit::Set(..) | Hit::Tool(_) | Hit::Shot(_)) => Cursor::Hand,
+            Some(Hit::Clip(_) | Hit::Over(_) | Hit::Title(_) | Hit::Sound(_) | Hit::Project(_) | Hit::Template(_) | Hit::Btn(_) | Hit::Set(..) | Hit::Tool(_) | Hit::Shot(_) | Hit::Mode(_)) => Cursor::Hand,
+            Some(Hit::P(pro::PHit::Edge(..) | pro::PHit::Junction(_))) => Cursor::ResizeH,
+            Some(Hit::P(_)) => Cursor::Hand,
             _ => Cursor::Arrow,
         }
     }
@@ -2437,8 +2504,15 @@ impl App for Moviola {
         // campi di testo
         if let Some(f) = self.focus {
             if matches!(k, Key::Enter | Key::Esc | Key::Tab) {
+                if f >= 50 {
+                    self.pfield(cx, f, k == Key::Enter);
+                    self.field.text.clear();
+                }
                 self.focus = None;
                 return true;
+            }
+            if f >= 50 {
+                return self.field.key(k, m);
             }
             let tf = if f == 0 { &mut self.query } else { &mut self.field };
             if tf.key(k, m) {
@@ -2481,6 +2555,9 @@ impl App for Moviola {
                 }
                 _ => false,
             };
+        }
+        if self.pro && self.pkey(cx, k, m) {
+            return true;
         }
         match k {
             Key::Char(' ') => self.toggle(cx),
@@ -2576,9 +2653,13 @@ impl App for Moviola {
         if matches!(self.sheet, Sheet::Templates(_)) || matches!(self.tab, Tab::Titles | Tab::Transitions) || self.bskim.is_some() {
             dirty = true;
         }
+        dirty |= self.run_queue(cx);
         let Some(t0) = self.playing else { return dirty };
         let dt = cx.now_ms.wrapping_sub(t0).min(500);
         self.playing = Some(cx.now_ms);
+        if self.ptick(cx, dt) {
+            return true;
+        }
         match self.feed.as_mut() {
             Some((_, f)) => match cx.media.out.sink(AppKind::Moviola) {
                 Some(out) => {
@@ -2602,6 +2683,9 @@ impl App for Moviola {
         true
     }
 
+    fn goto(&mut self, what: &str) {
+        self.pgoto(what);
+    }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let ed = self.view == View::Editor;
         let clip = matches!(self.sel, Sel::Clip(_));
@@ -2640,6 +2724,11 @@ impl App for Moviola {
                     MenuItem::new("Velocità normale", "", 735).enabled(clip),
                     MenuItem::sep(),
                     MenuItem::new("Miglioramento automatico", "", 736).enabled(clip),
+                    MenuItem::sep(),
+                    MenuItem::new("Clip composta", "Alt Cmd G", 740).enabled(ed && self.pro && clip),
+                    MenuItem::new("Esci dalla sequenza", "", 741).enabled(ed && !self.ps.stack.is_empty()),
+                    MenuItem::new("Aggiungi marcatore", "M", 742).enabled(ed && self.pro),
+                    MenuItem::new("Togli entrata e uscita", "Alt X", 743).enabled(ed && self.pro),
                 ],
             ),
             (
@@ -2652,6 +2741,8 @@ impl App for Moviola {
                     MenuItem::sep(),
                     MenuItem::new("Ingrandisci la linea del tempo", "Cmd +", 724).enabled(ed),
                     MenuItem::new("Riduci la linea del tempo", "Cmd −", 725).enabled(ed),
+                    MenuItem::sep(),
+                    MenuItem::new(if self.pro { "Passa a Semplice" } else { "Passa a Pro" }, "", 744).enabled(ed),
                 ],
             ),
         ]
@@ -2683,6 +2774,14 @@ impl App for Moviola {
             724 => _ = self.key(cx, Key::Char('+'), Mods { ctrl: true, ..Mods::default() }),
             725 => _ = self.key(cx, Key::Char('-'), Mods { ctrl: true, ..Mods::default() }),
             730 => _ = self.key(cx, Key::Char('t'), Mods { ctrl: true, ..Mods::default() }),
+            740 => self.pclick(cx, pro::PHit::Compound, 0, 0, 1, Mods::default()),
+            741 => self.pclick(cx, pro::PHit::Exit, 0, 0, 1, Mods::default()),
+            742 => self.pclick(cx, pro::PHit::Marker, 0, 0, 1, Mods::default()),
+            743 => {
+                let m = self.ps.mon;
+                self.pclick(cx, pro::PHit::Clear(m), 0, 0, 1, Mods::default());
+            }
+            744 => self.click(cx, Hit::Mode(!self.pro), 0, 0, 1, Mods::default()),
             731..=736 => {
                 let (k, v) = [("speed", "50"), ("speed", "200"), ("freeze", "1"), ("rev", "1"), ("speed", "100"), ("auto", "1")][(id - 731) as usize];
                 self.doc.snap();
@@ -2788,7 +2887,11 @@ impl Moviola {
             },
             Hit::Item(i) => {
                 self.pick = Some(i);
-                if clicks > 1 {
+                let video = self.items.get(i).filter(|it| matches!(it.k, IK::Video | IK::Photo | IK::Audio)).map(|it| it.src.clone());
+                if clicks > 1 && self.pro && video.is_some() {
+                    // Pro: il doppio clic apre la clip nel visore sorgente
+                    self.load_source(cx, &video.unwrap());
+                } else if clicks > 1 {
                     self.use_item(cx, i, 0);
                 } else {
                     self.drag = Some(Drag::Media(i));
@@ -2805,9 +2908,15 @@ impl Moviola {
                 self.drag = Some(Drag::Slider(k, r, lo, hi));
                 self.drag(cx, x, y);
             }
+            Hit::Mode(b) => {
+                self.stop(cx);
+                self.pro = b;
+                self.sheet = Sheet::None;
+            }
+            Hit::P(h) => self.pclick(cx, h, x, y, clicks, _m),
             Hit::Set(k, v) => {
                 self.doc.snap();
-                if self.set(k, &v) {
+                if self.pset_str(k, &v) || self.set(k, &v) {
                     self.fix();
                     self.save(cx.fs);
                 }

@@ -183,7 +183,7 @@ impl Node {
                 let m = mask(&q, f);
                 if m > 0.0 {
                     let (h, sa, v) = to_hsv(f);
-                    let h = (h + q.dhue as f32).rem_euclid(360.0);
+                    let h = wrap(h + q.dhue as f32, 360.0);
                     let sa = (sa * (1.0 + q.dsat as f32 / 100.0)).clamp(0.0, 1.0);
                     let v = (v * pow(2.0, q.dexp as f32 / 50.0)).clamp(0.0, 1.0);
                     let o = from_hsv(h, sa, v);
@@ -222,13 +222,18 @@ pub fn matte(img: &Image, q: &Qual) -> Image {
     Image { w: img.w, h: img.h, px: px.collect() }
 }
 
+/// Resto sempre positivo (in `no_std` non c'è `rem_euclid` sui float).
+fn wrap(x: f32, m: f32) -> f32 {
+    x - floor(x / m) * m
+}
+
 pub fn to_hsv(f: [f32; 3]) -> (f32, f32, f32) {
     let (mx, mn) = (f[0].max(f[1]).max(f[2]), f[0].min(f[1]).min(f[2]));
     let d = mx - mn;
     let h = if d <= 1e-6 {
         0.0
     } else if mx == f[0] {
-        60.0 * ((f[1] - f[2]) / d).rem_euclid(6.0)
+        60.0 * wrap((f[1] - f[2]) / d, 6.0)
     } else if mx == f[1] {
         60.0 * ((f[2] - f[0]) / d + 2.0)
     } else {
@@ -239,7 +244,7 @@ pub fn to_hsv(f: [f32; 3]) -> (f32, f32, f32) {
 pub fn from_hsv(h: f32, s: f32, v: f32) -> [f32; 3] {
     let c = v * s;
     let hp = h / 60.0;
-    let x = c * (1.0 - (hp.rem_euclid(2.0) - 1.0).abs());
+    let x = c * (1.0 - (wrap(hp, 2.0) - 1.0).abs());
     let (r, g, b) = match hp as u32 {
         0 => (c, x, 0.0),
         1 => (x, c, 0.0),

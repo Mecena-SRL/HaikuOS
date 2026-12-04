@@ -1,8 +1,14 @@
 # Moviola — montaggio video
 
 Moviola è il programma per fare film e trailer con i tuoi filmati, le foto e la musica.
-Funziona come iMovie: scegli i pezzi nel browser, li metti in fila nella linea del tempo e
-li guardi nel visore. Il risultato è un vero file video, che puoi rivedere in Musica.
+Ha due modi, che si scambiano con l'interruttore **Semplice | Pro** in alto:
+
+- **Semplice** funziona come iMovie: scegli i pezzi nel browser, li metti in fila nella
+  linea del tempo magnetica e li guardi nel visore.
+- **Pro** apre le pagine dei programmi professionali (Media, Montaggio, Colore, Audio,
+  Esporta), sullo stesso progetto: puoi passare dall'uno all'altro quando vuoi.
+
+Il risultato è un vero file video, che puoi rivedere in Musica.
 
 ## Per cominciare
 
@@ -115,6 +121,104 @@ Clicca il tasto di condivisione in alto a destra (o **Cmd E**). Scegli:
 Premi **Esporta**. Una barra mostra l'avanzamento e un'anteprima. Il file finisce in
 **Filmati**, e da lì si apre in Musica e torna nel browser di Moviola.
 
+## Modalità Pro
+
+Clicca **Pro** in alto (o **Controlli ▸ Passa a Pro**). La finestra diventa scura e in
+basso compare la barra delle pagine, come in DaVinci Resolve. La linea del tempo resta
+magnetica: le clip della trama stanno sempre attaccate, il resto è collegato a loro.
+
+### Media
+
+- A sinistra la **Libreria** (tutti, preferiti, scartati, filmati, foto, audio), i tuoi
+  **Raccoglitori** (il **+** ne crea uno) e le **parole chiave**.
+- Al centro l'elenco dei media con durata, tipo e parole chiave. La stella dice che è
+  un preferito.
+- A destra il **visore sorgente** e i **metadati**: preferito o scartato, raccoglitore,
+  parole chiave (scrivi e premi Invio), entrata e uscita segnate.
+- **Crea proxy 480×270** prepara una copia leggera del filmato (`Nome.proxy.mkv` in
+  Filmati). Con **Usa i proxy** il montaggio legge le copie leggere; l'esportazione usa
+  sempre gli originali.
+
+Doppio clic su un filmato: si apre nel visore sorgente.
+
+### Montaggio
+
+In alto il browser, il **visore sorgente**, il **visore della linea del tempo** e
+l'**ispettore**. Sotto c'è la barra degli strumenti, poi la linea del tempo.
+
+- **Tre punti**: segna entrata (**I**) e uscita (**O**) nella sorgente, poi scegli dove
+  va: **Inserisci** (F9), **Sovrascrivi** (F10), **Sostituisci** (F11) o **Accoda**
+  (F12). Se segni anche entrata e uscita sulla linea del tempo (quattro punti) la clip
+  cambia velocità per starci esattamente.
+- **Strumenti**: **Selezione** (A), **Ritaglio** (T: ripple ai bordi, roll sul taglio
+  tra due clip), **Slip** (Y: sposta il contenuto senza muovere la clip), **Slide** (U:
+  sposta la clip tra le vicine), **Lama** (B: taglia dove clicchi).
+- **Tracce** mostra la stessa linea del tempo a tracce: T (titoli), V2... (video
+  collegati), V1 (la trama), A1 (l'audio della trama), A2... (suoni), Musica. Ogni
+  traccia si può **bloccare** (lucchetto), **spegnere** (occhio, o M per l'audio) e
+  mettere in **solo** (S).
+- **Aggancio** (N) fa attaccare tagli e testina; **Collegata** tiene insieme video e audio
+  e gli elementi collegati quando cancelli.
+- **Marcatore** (M) mette un segno colorato alla testina, con un nome («Marcatore 1»...);
+  M di nuovo sullo stesso punto lo toglie. Si vedono sul righello e nella barra del
+  visore. Colore e nota si cambiano con `moviola_marker`.
+- Il **codice di tempo** in alto a destra si può scrivere: `01:00:05:12`, `1:30`, o
+  `+15` / `-15` (fotogrammi avanti o indietro).
+- **J K L**: indietro, ferma, avanti; premuti più volte vanno più veloci (2×, 4×, 8×).
+  **Q** passa dal visore sorgente a quello della linea del tempo.
+- **Ispettore**: opacità, posizione, scala, rotazione e volume, con il rombo per mettere
+  un **fotogramma chiave** alla testina e le frecce per andare alla chiave prima e dopo.
+  La curva tra due chiavi è **Lineare**, **Morbida** o **Tenuta**. Sotto: velocità con
+  **rampa** (da una velocità all'altra), **taglio J** (l'audio parte prima) e **taglio
+  L** (l'audio finisce dopo).
+- **Clip composta** (Alt Cmd G, o menu Clip): le clip scelte diventano una sola clip che
+  contiene una **sequenza annidata**. Nell'ispettore **Apri la sequenza annidata** ci
+  entra; **‹** in basso a sinistra (o Clip ▸ Esci dalla sequenza) torna fuori.
+- **Multicamera**: una clip multicamera (si crea dal server MCP, `moviola_multicam`)
+  mostra gli angoli nel visore sorgente; premi **1–9** mentre suona per tagliare
+  passando a quell'angolo.
+- Maiusc Canc con entrata e uscita sulla linea del tempo toglie l'intervallo e chiude il
+  buco.
+
+### Colore
+
+In alto la striscia delle clip; al centro il visore. A destra i **nodi** in serie (ogni
+nodo lavora sul risultato del precedente: **+ Nodo**, **− Nodo**, **Spegni**, **Azzera**)
+e le **LUT 3D**: cinque incluse (Teal & Orange, Bleach bypass, Pellicola calda, Notte
+americana, Argento) più i file `.cube` che hai nelle tue cartelle.
+
+In basso tre schede:
+
+- **Ruote**: Lift (ombre), Gamma (toni medi) e Gain (luci). Trascina dentro la ruota per
+  spostare il colore, la barra sotto cambia la luce; doppio clic azzera. Accanto la
+  saturazione.
+- **Curva**: clic per aggiungere un punto, trascinalo; doppio clic lo toglie.
+- **Qualificatore**: scegli una gamma di tinta, saturazione e luce (**Mostra il
+  mascherino** fa vedere cosa è preso) e cambiane tinta, saturazione ed esposizione.
+
+A destra gli **strumenti di misura**, calcolati dal fotogramma vero: **forma d'onda**,
+**parata RGB**, **vettorscopio** e **istogramma**.
+
+### Audio
+
+In alto le tracce, in basso il **mixer** con quattro bus (Dialoghi, Musica, Effetti,
+Voce) e il Master. Ogni bus ha **equalizzatore** (bassi, medi, alti), **compressore**,
+**riduzione del rumore** (un gate morbido), **pan**, fader con misuratore, **M** (muto) e
+**S** (solo). I suoni vanno nel bus del loro tipo.
+
+A destra la **loudness** misurata come in TV (ITU BS.1770): LUFS integrati e picco.
+**Normalizza a** porta tutto il film a −14 (web), −16 (podcast) o −23 LUFS (TV).
+**Abbassamento** decide quanto scendono gli altri suoni quando parla una voce segnata
+«Abbassa gli altri».
+
+### Esporta
+
+Scegli una **preimpostazione** (Web 720p, Full HD 1080p, 4K UHD, Master quasi senza
+perdite con audio PCM, Anteprima 360p, Sequenza PNG, Solo audio WAV, Solo audio FLAC),
+**Tutto** o solo **Entrata – Uscita**, poi **Aggiungi alla coda** e **Avvia la coda**
+(Maiusc Cmd E fa tutte e due). La coda lavora mentre continui a montare e mostra
+l'avanzamento di ogni lavoro. La sequenza PNG finisce in una cartella dentro Filmati.
+
 ## Scorciatoie
 
 | Tasti | Azione |
@@ -133,6 +237,26 @@ Premi **Esporta**. Una barra mostra l'avanzamento e un'anteprima. Il file finisc
 | Cmd E | esporta |
 | Cmd N | nuovo progetto (dalla griglia) |
 | Esc | togli la selezione; di nuovo per tornare ai progetti |
+
+In modalità Pro, in più:
+
+| Tasti | Azione |
+|---|---|
+| J / K / L | indietro / ferma / avanti (ripetuti: più veloce) |
+| I / O | entrata / uscita nel visore attivo |
+| Alt X | togli entrata e uscita |
+| Q | visore sorgente ↔ linea del tempo |
+| ← / → | un fotogramma (nel visore attivo) |
+| F9 / F10 / F11 / F12 | inserisci / sovrascrivi / sostituisci / accoda dalla sorgente |
+| W / D / E | inserisci / sovrascrivi / accoda (con la sorgente caricata) |
+| Maiusc R | sostituisci |
+| A / T / Y / U / B | selezione / ritaglio / slip / slide / lama |
+| N | aggancio sì / no |
+| M | marcatore alla testina (di nuovo: lo toglie) |
+| 1–9 | taglia sull'angolo della multicamera |
+| Alt Cmd G | clip composta |
+| Maiusc Canc | togli l'intervallo e chiudi il buco |
+| Maiusc Cmd E | aggiungi alla coda d'esportazione e avvia |
 
 Il clic destro su una clip apre un menu con le stesse azioni.
 
@@ -164,27 +288,53 @@ Gli indici partono da 0, i tempi sono in millisecondi.
 | `moviola_fill {shot, src, from?}` | riempie un'inquadratura del trailer |
 | `moviola_undo {redo?}` | annulla o ripete |
 | `moviola_frame {t, out, w?, h?}` | salva un fotogramma in PNG o JPEG |
-| `moviola_export {out, w?, h?, fps?, mp4?, flac?, quality?}` | esporta in MKV o MP4 |
+| `moviola_export {out, preset?, w?, h?, fps?, quality?, audio?, from?, to?}` | esporta: MKV o MP4, sequenza PNG (`out` = cartella), solo WAV o FLAC; `preset` web, hd, uhd, master, preview, png, wav, flac |
+| `moviola_edit {src, src_in?, src_out?, rec_in?, rec_out?, how?}` | montaggio a tre o quattro punti: insert, overwrite, replace, append |
+| `moviola_tweak {op, index, delta, end?}` | ripple, roll, slip, slide, blade |
+| `moviola_range {from, to, mode?}` | toglie un intervallo: extract chiude il buco, lift lascia uno spazio |
+| `moviola_keyframe {what?, index, param, t?, value?, curve?, remove?}` | fotogrammi chiave su opacity, x, y, scale, rot, vol |
+| `moviola_marker {t, color?, note?, remove?}` | marcatori colorati con nota |
+| `moviola_media {src?, props?, bin?}` | catalogo: raccoglitori, parole chiave, preferiti, entrata e uscita |
+| `moviola_grade {index, node?, props?, remove?, reset?}` | nodi colore: ruote, saturazione, curva, qualificatore, LUT |
+| `moviola_scope {t?, kind?, out}` | forma d'onda, parata, vettorscopio o istogramma in PNG |
+| `moviola_mixer {target?, props?}` | bus e master; risponde con la loudness misurata |
+| `moviola_track {track, lock?, mute?, solo?}` | blocca, spegne o mette in solo una traccia |
+| `moviola_compound {from, to, name?}` | clip composta (sequenza annidata) |
+| `moviola_multicam {name?, angles?, t?, angle?}` | crea una multicamera o taglia su un angolo |
+| `moviola_proxy {src, out?}` | crea il proxy 480×270 di un filmato |
 
 ## Il formato `.moviola`
 
-Testo, una riga per elemento, campi separati da tabulazioni. La prima riga è `moviola 2`.
+Testo, una riga per elemento, campi separati da tabulazioni. La prima riga è `moviola 3`.
 
 ```
-moviola 2
+moviola 3
 name	Vacanze
 music	music:sereno	60
-clip	Onde.mp4	2000	14000	tr=dissolve	filter=vivid
-clip	Dune 3.jpg	0	6000	kb=0,0,1000,1000,150,120,700,700
+clip	Onde.mp4	2000	14000	filter=vivid	tr=dissolve	ramp=150	keys=scale:0:100:ease,scale:4000:120:linear	node=lift:-6,0,4,0;sat:10	node=lut:builtin:film
+clip	Dune 3.jpg	0	6000	kb=0,0,1000,1000,150,120,700,700	ain=500
 title	1	1500	4000	center	text=Vacanze d'estate	sub=Liguria 2026
 over	2	3000	gen:bokeh	0	4000	mode=pip	pip=960,60,340
 sound	1	11500	sfx:whoosh	0	900	kind=sfx
+bin	Girato
+asset	Onde.mp4	bin=Girato	kw=mare,estate	fav=1	in=2000	out=14000
+marker	4200	red	Inizio musica
+track	A2	2
+bus	dialog	gain=-20
+bus	music	comp=40
+master	lufs=-14
 ```
 
 Titoli, video collegati (`over`) e suoni sono attaccati a una clip della trama (il primo
 numero, da 1; 0 vuol dire l'inizio del film) e partono qualche millisecondo dopo il suo
 inizio. Le proprietà facoltative sono `chiave=valore`: sono le stesse di `moviola_set`.
-Moviola legge anche il formato vecchio, `file⇥inizio⇥fine`.
+Le righe Pro vengono dopo: `bin` (raccoglitore), `asset` (metadati di un media),
+`marker` (istante, colore, nota), `track` (traccia e bit: 1 bloccata, 2 spenta, 4 solo),
+`multicam` (nome e angoli), `bus` e `master` (mixer), `seq` (una sequenza annidata: nome
+e numero di righe, seguite da quelle righe). Nelle clip: `keys` (fotogrammi chiave
+`parametro:ms:valore:curva`), `node` (un nodo colore), `ramp` (velocità d'arrivo),
+`ain` e `aout` (tagli J e L in ms), `mc` e `angle` (multicamera).
+Moviola legge anche i formati vecchi: `moviola 2` e `file⇥inizio⇥fine`.
 
 ## Cosa manca
 
@@ -196,5 +346,15 @@ Moviola legge anche il formato vecchio, `file⇥inizio⇥fine`.
 - I filmati d'esempio della scrivania sono disegnati: il loro audio è un suono d'ambiente
   generato. I filmati veri (MKV, MP4, WebM, AVI, IVF letti da prisma) hanno immagine e
   audio veri.
-- L'esportazione usa solo il codec video HKV. Niente H.264.
+- L'esportazione usa solo il codec video HKV. Niente H.264 né ProRes: per un master
+  usa **Master** (HKV quasi senza perdite con audio PCM) o la sequenza PNG.
+- La stabilizzazione anche nella modalità Pro è solo un interruttore (vedi sopra).
+- I proxy sono anch'essi in HKV, più piccoli: alleggeriscono la decodifica, non la
+  cambiano di formato.
+- I misuratori del mixer sono a blocchi di 50 ms: bastano per il livello, non per i
+  picchi del singolo campione (quello lo dà la loudness).
+- La riduzione del rumore è un gate morbido, non un filtro spettrale.
+- La multicamera si crea dal server MCP; nella finestra si taglia tra gli angoli.
+- La nota dei marcatori non si scrive ancora dalla finestra: si cambia con
+  `moviola_marker`.
 - Niente sottotitoli, mappe animate o rilevamento dei volti.
