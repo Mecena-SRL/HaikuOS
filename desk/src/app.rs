@@ -41,10 +41,12 @@ pub enum AppKind {
     Phone,
     /// Documenti: editor di testo ricco (titoli, allineamento, stili). In fondo: i numeri salvati non cambiano.
     Documents,
+    /// Server: servizi, utenti e gruppi. In fondo: i numeri salvati non cambiano.
+    Server,
 }
 
-pub const ALL_APPS: [AppKind; 19] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone];
+pub const ALL_APPS: [AppKind; 20] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -70,6 +72,7 @@ impl AppKind {
             AppKind::Tools => "Strumenti",
             AppKind::Phone => "Telefono",
             AppKind::Documents => "Documenti",
+            AppKind::Server => "Server",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -95,6 +98,7 @@ impl AppKind {
             AppKind::Tools => AppIcon::Settings,
             AppKind::Phone => AppIcon::Phone,
             AppKind::Documents => AppIcon::Editor,
+            AppKind::Server => AppIcon::Disk,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -120,6 +124,7 @@ impl AppKind {
             AppKind::Contacts => "contatti rubrica numeri telefono persone",
             AppKind::Phone => "telefono chiamate sms messaggi tastierino numeri",
             AppKind::Documents => "documenti word pages docs testo titoli office",
+            AppKind::Server => "server nas rete servizi utenti gruppi condivisione cartelle vpn backup cloud synology",
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",

@@ -20,3 +20,4 @@ pub mod terminal;
 pub mod web;
 pub mod tools;
 pub mod phone;
+pub mod server;
