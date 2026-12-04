@@ -171,7 +171,7 @@ impl Gpu {
         }
         let at = |c: haiku_virtio::Cap, len: u64| {
             let a = bar(d, c.bar) + c.offset as u64;
-            (c.bar < 6 && a > c.offset as u64 && mapped(a, len)).then_some(a as usize)
+            (c.bar < 6 && a > c.offset as u64 && (mapped(a, len) || crate::paging::map_mmio(a, len))).then_some(a as usize)
         };
         let common = at(caps.common, 0x38).ok_or(Error::NoCaps)?;
         let notify = at(caps.notify, caps.notify.length as u64).ok_or(Error::NoCaps)?;

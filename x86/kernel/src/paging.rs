@@ -20,13 +20,15 @@ struct Table([u64; 512]);
 const EMPTY: Table = Table([0; 512]);
 static mut PML4: Table = EMPTY;
 static mut PDPT: Table = EMPTY;
+/// Secondo blocco da 512 GB del kernel (PML4[1] nelle tabelle del kernel): BAR a 512 GB+ (GPU in QEMU/UTM).
+static mut PDPT_HI: Table = EMPTY;
 static mut PD0: Table = EMPTY;
 static mut PD3: Table = EMPTY;
 static mut PT: [Table; NPT] = [EMPTY; NPT];
 /// Tabelle per framebuffer e MMIO fuori da 0..1 e 3..4 GB (GOP a 2 GB, GPU sopra 4 GB): 2 GB al massimo.
 static mut FBPD: [Table; 2] = [EMPTY; 2];
-/// Zona delle app (ring 3): PML4[1], 512 GB, solo nelle tabelle di ogni app. Le tabelle del
-/// kernel non la mappano: ogni app ha il suo CR3 (copia del kernel senza bit utente + la sua zona).
+/// Zona delle app (ring 3): PML4[1], 512 GB, solo nelle tabelle di ogni app. Le app sovrascrivono
+/// PML4[1] con la loro zona: il blocco alto del kernel (MMIO) non è visibile alle app.
 const MAX_APPS: usize = haiku_mk::userland::MAX_APPS;
 static mut APML4: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
 static mut AUPDPT: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
@@ -154,20 +156,26 @@ pub fn map_mmio(base: u64, len: u64) -> bool {
 const PWT: u64 = 1 << 3;
 const PCD: u64 = 1 << 4;
 
-/// Mappa `[base, base+len)` a pagine da 2 MB con i bit di cache `cache`, ovunque sia sotto 512 GB.
+/// Mappa `[base, base+len)` a pagine da 2 MB con i bit di cache `cache`, in uno dei due blocchi
+/// da 512 GB del kernel (0..512 GB, poi 512..1024 GB).
 fn map(base: u64, len: u64, cache: u64) -> bool {
     // SAFETY: un solo core (prima di `smp::start`); tabelle del kernel, identità fisico = virtuale.
     unsafe {
         let Some(nx) = *addr_of_mut!(ACTIVE_NX) else { return false };
-        let (pdpt, fbpd) = (&mut *addr_of_mut!(PDPT), &mut *addr_of_mut!(FBPD));
         let (start, end) = (base & !(MB2 - 1), base.saturating_add(len));
-        if len == 0 || end > 512 << 30 {
+        if len == 0 || end > 1 << 40 || start >> 39 != (end - 1) >> 39 {
             return false;
         }
+        let hi = start >> 39 == 1;
+        let pdpt = if hi { &mut *addr_of_mut!(PDPT_HI) } else { &mut *addr_of_mut!(PDPT) };
+        if hi && (*addr_of_mut!(PML4)).0[1] & P == 0 {
+            (*addr_of_mut!(PML4)).0[1] = pdpt as *const Table as u64 | P | W;
+        }
+        let fbpd = &mut *addr_of_mut!(FBPD);
         let mut free = 0;
         let mut a = start;
         while a < end {
-            let gb = (a >> 30) as usize;
+            let gb = ((a >> 30) & 511) as usize;
             if pdpt.0[gb] & P == 0 {
                 let Some(t) = fbpd.get_mut(free) else { return false };
                 free += 1;
@@ -175,7 +183,7 @@ fn map(base: u64, len: u64, cache: u64) -> bool {
             }
             let pd = (pdpt.0[gb] & 0x000F_FFFF_FFFF_F000) as *mut Table;
             let i = ((a >> 21) & 511) as usize;
-            if gb == 0 && i < NPT {
+            if !hi && gb == 0 && i < NPT {
                 return false; // dentro l'immagine del kernel
             }
             (*pd).0[i] = a | P | W | PS | cache | nx;
