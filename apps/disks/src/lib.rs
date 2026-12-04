@@ -29,5 +29,6 @@ pub mod fat32;
 pub mod gpt;
 pub mod layout;
 pub mod ops;
+pub mod pool;
 pub mod probe;
 pub mod sector;
