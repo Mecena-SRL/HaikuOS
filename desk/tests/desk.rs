@@ -501,7 +501,7 @@ fn minimal_base_apps_work() {
     // Tutte si aprono e si disegnano nella scrivania.
     let mut d = desk(1280, 800);
     let mut buf = vec![0u32; 1280 * 800];
-    for a in [AppKind::Calendar, AppKind::Clock, AppKind::Contacts, AppKind::Mail, AppKind::Tools, AppKind::Phone] {
+    for a in [AppKind::Calendar, AppKind::Clock, AppKind::Contacts, AppKind::Mail, AppKind::Tools, AppKind::Phone, AppKind::Server] {
         d.open(a, None);
         d.frame(&mut buf, 1280);
     }
@@ -557,4 +557,18 @@ fn phone_and_tools_share_the_phone_logic() {
     assert!(t.st.rete.imposta_apn(b"web"));
     t.st.posizione(haiku_strumenti::Punto { lat_e7: 450_000_000, lon_e7: 90_000_000, ..Default::default() });
     assert_eq!(t.st.traccia().len(), 1);
+}
+
+#[test]
+fn server_panel_users_and_services() {
+    use haiku_desk::apps::server::Server;
+    let mut s = Server::new();
+    // Un servizio non ancora scritto non si accende; uno pronto sì.
+    let idx = |id: &str| haiku_server::services::CATALOG.iter().position(|c| c.id == id).unwrap();
+    s.toggle_service(idx("smb"));
+    assert!(!s.reg.is_on("smb") && s.note.contains("non ancora"), "{}", s.note);
+    s.toggle_service(idx("vpn"));
+    assert!(s.reg.is_on("vpn"));
+    // L'ultimo amministratore non si può togliere.
+    assert!(s.acc.remove_user(s.actor).is_err());
 }

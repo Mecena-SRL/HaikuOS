@@ -53,7 +53,7 @@ fn main() {
         d.open(AppKind::Browser, None);
         shot(&mut d, &dir, "desk_browser");
     }
-    for (n, k) in [("calendario", AppKind::Calendar), ("orologio", AppKind::Clock), ("contatti", AppKind::Contacts), ("posta", AppKind::Mail)] {
+    for (n, k) in [("calendario", AppKind::Calendar), ("orologio", AppKind::Clock), ("contatti", AppKind::Contacts), ("posta", AppKind::Mail), ("server", AppKind::Server)] {
         if want(n) {
             let mut d = new(10);
             d.open(k, None);
