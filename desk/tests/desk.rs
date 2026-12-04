@@ -703,3 +703,31 @@ fn suite_apps_hostile_docs_and_undo() {
         }
     }
 }
+
+/// Le viste dello studio di Diapason (plugin, gestore, Live Loops, sessione, passi,
+/// partitura, accordi, mastering) si disegnano a ogni misura e la griglia suona.
+#[test]
+fn diapason_studio_views_draw_and_live_loops_play() {
+    for (w, h) in [(1280, 800), (480, 272)] {
+        let mut d = desk(w, h);
+        let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
+        let sf2 = std::fs::read(format!("{}/../prisma/tests/data/tiny.sf2", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let n = sf2.len() as u64;
+        d.fs.add(d.fs.music, "Tiny.sf2", Kind::Blob(sf2), n, 0);
+        let k = d.open(AppKind::Diapason, Some(find(&d, "Prima.diapason")));
+        d.zoom(k);
+        let mut px = vec![0u32; (w * h) as usize];
+        for v in ["plugins", "manager", "chords", "score", "steps", "session", "live"] {
+            d.app_of(k).unwrap().goto(v);
+            d.frame(&mut px, w as usize);
+        }
+        if w == 1280 {
+            d.attach_audio(48_000);
+            d.key(Key::Char(' '), Mods::default());
+            d.tick(1500);
+            let mut buf = vec![0i16; 4800];
+            d.audio_fill(&mut buf);
+            assert!(buf.iter().any(|&s| s.abs() > 300), "le celle della griglia suonano");
+        }
+    }
+}

@@ -3,13 +3,14 @@
 //! tempo reale (desk, a blocchi, con ciclo, metronomo, conteggio e tastiera dal vivo) e
 //! offline (`render_song`). Riverbero ed eco sono due bus comuni con mandate per traccia;
 //! sul master un limitatore a -1 dBFS: niente distorsione digitale.
-use super::{gen, Amp, Body, Fx, Kind, Song, Track, EQ_HZ, TPQ};
-use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+use super::{gen, plugin, Amp, Body, Fx, Kind, Song, Track, EQ_HZ, TPQ};
+use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use prisma::audio::dsp::{self, Band, Effect, Filter};
 use prisma::audio::math::db;
 use prisma::audio::mix::{Clip, Mixer, Source};
-use prisma::audio::synth::{self, Analog, Instrument, Note as SNote, Part, Pluck};
+use prisma::audio::phys;
+use prisma::audio::synth::{self, Analog, Instrument, Note as SNote, Part, Pluck, Sample};
 use prisma::Pcm;
 
 /// Manopole degli Smart Controls.
@@ -61,14 +62,31 @@ pub enum Voice {
     Organ(u8),
     /// 0 basso, 1 solista, 2 pad, 3 ottoni, 4 pluck.
     Analog(u8),
-    /// 0 chitarra, 1 basso, 2 arpa.
+    /// Karplus-Strong semplice: 0 chitarra, 1 basso, 2 arpa.
     Pluck(u8),
+    /// Archi sintetici (pad).
     Strings,
     /// Coro sintetico: pad con formanti "aah".
     Choir,
+    /// Batteria sintetica in tempo reale (General MIDI).
     Kit,
     /// Traccia audio: solo effetti.
     Audio,
+    /// Pianoforte a modi: campioni generati alla prima richiesta.
+    Piano,
+    /// Corda fisica: 0 acustica, 1 classica, 2 elettrica, 3 basso, 4 slap, 5 plettro,
+    /// 6 arpa, 7 pizzicato.
+    Guitar(u8),
+    /// Guida d'onda: 0 flauto, 1 clarinetto.
+    Wind(u8),
+    /// Ottoni ibridi: 0 sezione, 1 trombone, 2 corno, 3 sax.
+    Brass(u8),
+    /// Archi ad arco: numero di esecutori.
+    Bowed(u8),
+    /// Coro a formanti: 0 "aah", 1 "ooh".
+    Voices(u8),
+    /// Batteria a campioni generati: indice in `phys::KITS`.
+    Drums(u8),
 }
 
 /// Un suono della libreria: nome, categoria (`CATS`), generatore, Smart Controls, amp.
@@ -91,44 +109,72 @@ impl Patch {
 }
 
 /// Categorie della libreria, nell'ordine della barra laterale.
-pub const CATS: [&str; 8] = ["Tastiere", "Synth", "Chitarre", "Bassi", "Archi", "Batteria", "Voce", "Amp"];
+pub const CATS: [&str; 10] = ["Pianoforti", "Tastiere", "Synth", "Chitarre", "Bassi", "Archi", "Fiati", "Batteria", "Voce", "Amp"];
 
 use Knob::*;
 const fn p(name: &'static str, cat: u8, voice: Voice, knobs: [Knob; 4], amp: Option<u8>, eq: [i8; 4], comp: u8, reverb: u8) -> Patch {
     Patch { name, cat, voice, knobs, amp, eq, comp, reverb }
 }
 
-pub static PATCHES: [Patch; 30] = [
+const PIANO: [Knob; 4] = [Tone, Comp, Chorus, Room];
+const GTR: [Knob; 4] = [Bright, Sustain, Chorus, Room];
+const BASS: [Knob; 4] = [Bright, Sustain, Comp, Drive];
+const ORCH: [Knob; 4] = [Tone, Chorus, Comp, Room];
+const KIT: [Knob; 4] = [Comp, Drive, Tone, Room];
+
+pub static PATCHES: [Patch; 52] = [
+    p("Pianoforte a coda", 0, Voice::Piano, PIANO, None, [0; 4], 0, 25),
+    p("Pianoforte intimo", 0, Voice::Piano, PIANO, None, [1, 0, -3, -6], 10, 30),
+    p("Pianoforte pop", 0, Voice::Piano, PIANO, None, [0, -2, 2, 4], 30, 15),
     p("Piano elettrico", 0, Voice::EPiano, [Tone, Tremolo, Chorus, Room], None, [0; 4], 0, 20),
     p("Piano elettrico vintage", 0, Voice::EPiano, [Tone, Tremolo, Drive, Room], None, [2, 0, -2, -3], 20, 15),
-    p("Organo jazz", 0, Voice::Organ(0), [Tone, Chorus, Drive, Room], None, [0; 4], 0, 15),
-    p("Organo gospel", 0, Voice::Organ(1), [Tone, Chorus, Drive, Room], None, [0; 4], 10, 20),
-    p("Organo rock", 0, Voice::Organ(2), [Tone, Chorus, Drive, Room], None, [2, 0, 2, 0], 20, 10),
-    p("Flauto d'organo", 0, Voice::Organ(3), [Tone, Tremolo, Chorus, Room], None, [0; 4], 0, 30),
-    p("Basso sintetico", 1, Voice::Analog(0), [Cutoff, Reso, Release, Drive], None, [2, 0, 0, 0], 30, 0),
-    p("Solista sintetico", 1, Voice::Analog(1), [Cutoff, Reso, Attack, Echo], None, [0; 4], 0, 15),
-    p("Pad caldo", 1, Voice::Analog(2), [Cutoff, Attack, Release, Room], None, [0, 0, 0, -2], 0, 35),
-    p("Ottoni sintetici", 1, Voice::Analog(3), [Cutoff, Reso, Attack, Room], None, [0; 4], 10, 20),
-    p("Pluck sintetico", 1, Voice::Analog(4), [Cutoff, Reso, Release, Echo], None, [0; 4], 0, 20),
-    p("Chitarra acustica", 2, Voice::Pluck(0), [Bright, Sustain, Chorus, Room], None, [-2, 0, 2, 2], 20, 20),
-    p("Chitarra pulita", 2, Voice::Pluck(0), [Bright, Sustain, Chorus, Room], Some(0), [0; 4], 0, 20),
-    p("Chitarra crunch", 2, Voice::Pluck(0), [Bright, Sustain, Drive, Room], Some(1), [0; 4], 0, 15),
-    p("Chitarra solista", 2, Voice::Pluck(0), [Bright, Sustain, Echo, Room], Some(2), [0; 4], 0, 20),
-    p("Basso elettrico", 3, Voice::Pluck(1), [Bright, Sustain, Comp, Drive], None, [3, 0, 0, -2], 40, 0),
-    p("Basso amplificato", 3, Voice::Pluck(1), [Bright, Sustain, Comp, Drive], Some(3), [0; 4], 30, 0),
-    p("Basso sub", 3, Voice::Analog(0), [Cutoff, Reso, Release, Drive], None, [4, 0, -2, -4], 30, 0),
-    p("Archi", 4, Voice::Strings, [Tone, Chorus, Comp, Room], None, [0; 4], 0, 35),
-    p("Arpa", 4, Voice::Pluck(2), [Bright, Sustain, Chorus, Room], None, [0; 4], 0, 40),
-    p("Batteria Studio", 5, Voice::Kit, [Comp, Drive, Tone, Room], None, [0; 4], 30, 15),
-    p("Batteria Elettronica", 5, Voice::Kit, [Comp, Drive, Crush, Room], None, [4, 0, 0, 2], 40, 10),
-    p("Batteria Lo-fi", 5, Voice::Kit, [Comp, Crush, Tone, Room], None, [2, 0, -3, -6], 40, 10),
-    p("Voce pulita", 6, Voice::Audio, [Tone, Comp, Echo, Room], None, [-3, 0, 2, 2], 40, 20),
-    p("Voce radio", 6, Voice::Audio, [Tone, Comp, Drive, Room], None, [-12, 4, 6, -12], 50, 5),
-    p("Coro aah", 6, Voice::Choir, [Cutoff, Attack, Chorus, Room], None, [0; 4], 10, 45),
-    p("Amp Pulito", 7, Voice::Audio, [Tone, Comp, Echo, Room], Some(0), [0; 4], 0, 15),
-    p("Amp Crunch", 7, Voice::Audio, [Tone, Comp, Echo, Room], Some(1), [0; 4], 0, 10),
-    p("Amp Solista", 7, Voice::Audio, [Tone, Comp, Echo, Room], Some(2), [0; 4], 0, 15),
-    p("Amp Basso", 7, Voice::Audio, [Tone, Comp, Drive, Room], Some(3), [0; 4], 20, 0),
+    p("Organo jazz", 1, Voice::Organ(0), [Tone, Chorus, Drive, Room], None, [0; 4], 0, 15),
+    p("Organo gospel", 1, Voice::Organ(1), [Tone, Chorus, Drive, Room], None, [0; 4], 10, 20),
+    p("Organo rock", 1, Voice::Organ(2), [Tone, Chorus, Drive, Room], None, [2, 0, 2, 0], 20, 10),
+    p("Flauto d'organo", 1, Voice::Organ(3), [Tone, Tremolo, Chorus, Room], None, [0; 4], 0, 30),
+    p("Basso sintetico", 2, Voice::Analog(0), [Cutoff, Reso, Release, Drive], None, [2, 0, 0, 0], 30, 0),
+    p("Solista sintetico", 2, Voice::Analog(1), [Cutoff, Reso, Attack, Echo], None, [0; 4], 0, 15),
+    p("Pad caldo", 2, Voice::Analog(2), [Cutoff, Attack, Release, Room], None, [0, 0, 0, -2], 0, 35),
+    p("Ottoni sintetici", 2, Voice::Analog(3), [Cutoff, Reso, Attack, Room], None, [0; 4], 10, 20),
+    p("Pluck sintetico", 2, Voice::Analog(4), [Cutoff, Reso, Release, Echo], None, [0; 4], 0, 20),
+    p("Archi sintetici", 2, Voice::Strings, [Tone, Chorus, Comp, Room], None, [0; 4], 0, 35),
+    p("Chitarra acustica", 3, Voice::Guitar(0), GTR, None, [-2, 0, 2, 2], 20, 20),
+    p("Chitarra classica", 3, Voice::Guitar(1), GTR, None, [0, 0, 0, -1], 10, 25),
+    p("Chitarra pulita", 3, Voice::Guitar(2), GTR, Some(0), [0; 4], 0, 20),
+    p("Chitarra crunch", 3, Voice::Guitar(2), [Bright, Sustain, Drive, Room], Some(1), [0; 4], 0, 15),
+    p("Chitarra solista", 3, Voice::Guitar(2), [Bright, Sustain, Echo, Room], Some(2), [0; 4], 0, 20),
+    p("Chitarra jazz", 3, Voice::Guitar(2), GTR, Some(0), [2, 0, -2, -6], 10, 20),
+    p("Basso elettrico", 4, Voice::Guitar(3), BASS, None, [3, 0, 0, -2], 40, 0),
+    p("Basso slap", 4, Voice::Guitar(4), BASS, None, [3, -3, 2, 2], 40, 0),
+    p("Basso col plettro", 4, Voice::Guitar(5), BASS, None, [2, 0, 1, 0], 35, 0),
+    p("Basso amplificato", 4, Voice::Guitar(3), BASS, Some(3), [0; 4], 30, 0),
+    p("Basso sub", 4, Voice::Analog(0), [Cutoff, Reso, Release, Drive], None, [4, 0, -2, -4], 30, 0),
+    p("Archi", 5, Voice::Bowed(3), ORCH, None, [0; 4], 0, 35),
+    p("Archi da camera", 5, Voice::Bowed(2), ORCH, None, [0, 0, 1, 0], 0, 25),
+    p("Violoncello", 5, Voice::Bowed(1), ORCH, None, [1, 0, 0, -1], 0, 30),
+    p("Archi pizzicato", 5, Voice::Guitar(7), GTR, None, [0; 4], 0, 30),
+    p("Arpa", 5, Voice::Guitar(6), GTR, None, [0; 4], 0, 40),
+    p("Flauto", 6, Voice::Wind(0), ORCH, None, [0; 4], 0, 30),
+    p("Clarinetto", 6, Voice::Wind(1), ORCH, None, [0; 4], 0, 25),
+    p("Sezione fiati", 6, Voice::Brass(0), [Tone, Comp, Echo, Room], None, [0, 0, 1, 1], 20, 20),
+    p("Trombone", 6, Voice::Brass(1), [Tone, Comp, Echo, Room], None, [0; 4], 10, 20),
+    p("Corno", 6, Voice::Brass(2), [Tone, Comp, Echo, Room], None, [0; 4], 0, 30),
+    p("Sax contralto", 6, Voice::Brass(3), [Tone, Comp, Echo, Room], None, [0, 0, 1, 0], 20, 20),
+    p("Batteria Studio", 7, Voice::Drums(0), KIT, None, [0; 4], 30, 15),
+    p("Batteria Spazzole", 7, Voice::Drums(1), KIT, None, [0, 0, 0, -1], 10, 25),
+    p("Batteria Elettronica", 7, Voice::Drums(2), [Comp, Drive, Crush, Room], None, [4, 0, 0, 2], 40, 10),
+    p("Batteria 808", 7, Voice::Drums(3), [Comp, Drive, Crush, Room], None, [3, 0, 0, 0], 30, 5),
+    p("Batteria 909", 7, Voice::Drums(4), [Comp, Drive, Crush, Room], None, [2, 0, 0, 2], 35, 8),
+    p("Batteria Lo-fi", 7, Voice::Drums(0), [Comp, Crush, Tone, Room], None, [2, 0, -3, -6], 40, 10),
+    p("Voce pulita", 8, Voice::Audio, [Tone, Comp, Echo, Room], None, [-3, 0, 2, 2], 40, 20),
+    p("Voce radio", 8, Voice::Audio, [Tone, Comp, Drive, Room], None, [-12, 4, 6, -12], 50, 5),
+    p("Coro aah", 8, Voice::Voices(0), [Tone, Chorus, Echo, Room], None, [0; 4], 10, 45),
+    p("Coro ooh", 8, Voice::Voices(1), [Tone, Chorus, Echo, Room], None, [0; 4], 10, 45),
+    p("Coro sintetico", 8, Voice::Choir, [Cutoff, Attack, Chorus, Room], None, [0; 4], 10, 45),
+    p("Amp Pulito", 9, Voice::Audio, [Tone, Comp, Echo, Room], Some(0), [0; 4], 0, 15),
+    p("Amp Crunch", 9, Voice::Audio, [Tone, Comp, Echo, Room], Some(1), [0; 4], 0, 10),
+    p("Amp Solista", 9, Voice::Audio, [Tone, Comp, Echo, Room], Some(2), [0; 4], 0, 15),
+    p("Amp Basso", 9, Voice::Audio, [Tone, Comp, Drive, Room], Some(3), [0; 4], 20, 0),
 ];
 
 /// Indice del suono per nome (0 se non c'è).
@@ -141,10 +187,15 @@ fn k(v: u8) -> f32 {
     (v as f32 - 50.0) / 50.0
 }
 
-/// Lo strumento della traccia, con le manopole che toccano il generatore.
-pub fn instrument(t: &Track, rate: f32) -> Option<Box<dyn Instrument>> {
+/// Lo strumento della traccia, con le manopole che toccano il generatore. I suoni a
+/// campioni (pianoforte, batterie, campionatori da file) li dà la `Bank`.
+pub fn instrument(t: &Track, rate: f32, bank: &mut Bank) -> Option<Box<dyn Instrument>> {
+    if let Some(z) = t.sampler.as_deref().and_then(|n| bank.sampler(n)) {
+        return Some(if t.kind == Kind::Drummer { Box::new(phys::DrumKit::new(rate, z)) } else { Box::new(synth::shared_sampler(rate, z, 16)) });
+    }
     let p = t.patch();
     let knob = |kn: Knob| p.knobs.iter().position(|&x| x == kn).map(|i| k(t.knobs[i]));
+    let oct = |x: f32| prisma::audio::math::exp2(x);
     Some(match p.voice {
         Voice::EPiano => Box::new(synth::epiano(rate)),
         Voice::Organ(i) => Box::new(synth::organ(rate, synth::DRAWBARS[i as usize % 4].1)),
@@ -158,28 +209,212 @@ pub fn instrument(t: &Track, rate: f32) -> Option<Box<dyn Instrument>> {
                 (_, 3) => Analog::brass(),
                 _ => Analog::pluck(),
             };
-            let oct = |x: f32| prisma::audio::math::exp2(x * 2.0);
-            a.cutoff *= knob(Cutoff).map_or(1.0, oct);
+            a.cutoff *= knob(Cutoff).map_or(1.0, |x| oct(x * 2.0));
             a.reso = (a.reso + knob(Reso).unwrap_or(0.0) * 0.4).clamp(0.0, 0.95);
-            a.amp.a *= knob(Attack).map_or(1.0, |x| prisma::audio::math::exp2(x * 3.0));
-            a.amp.r *= knob(Release).map_or(1.0, |x| prisma::audio::math::exp2(x * 2.5));
+            a.amp.a *= knob(Attack).map_or(1.0, |x| oct(x * 3.0));
+            a.amp.r *= knob(Release).map_or(1.0, |x| oct(x * 2.5));
             Box::new(synth::analog(rate, a, if i == 0 && p.voice != Voice::Choir { 4 } else { 8 }))
         }
         Voice::Pluck(i) => {
             let mut pl = [Pluck::guitar(), Pluck::bass(), Pluck::harp()][i as usize % 3];
             pl.bright = (pl.bright + knob(Bright).unwrap_or(0.0) * 0.25).clamp(0.05, 0.98);
-            pl.decay *= knob(Sustain).map_or(1.0, |x| prisma::audio::math::exp2(x * 1.5));
+            pl.decay *= knob(Sustain).map_or(1.0, |x| oct(x * 1.5));
             Box::new(synth::pluck(rate, pl))
+        }
+        Voice::Guitar(i) => {
+            let mut g = [phys::Guitar::acoustic(), phys::Guitar::nylon(), phys::Guitar::electric(), phys::Guitar::bass(), phys::Guitar::slap(), phys::Guitar::picked_bass(), phys::Guitar::harp(), phys::Guitar::pizzicato()][i as usize % 8];
+            g.bright = (g.bright + knob(Bright).unwrap_or(0.0) * 0.3).clamp(0.05, 1.0);
+            g.damp = (g.damp - knob(Bright).unwrap_or(0.0) * 0.12).clamp(0.02, 0.8);
+            g.decay *= knob(Sustain).map_or(1.0, |x| oct(x * 1.5));
+            Box::new(phys::guitar(rate, g))
         }
         Voice::Strings => Box::new(synth::strings(rate)),
         Voice::Kit => Box::new(synth::Kit::new(rate)),
-        _ => return None,
+        Voice::Piano => Box::new(synth::shared_sampler(rate, bank.generated(0, rate as u32), 24)),
+        Voice::Drums(k) => Box::new(phys::DrumKit::new(rate, bank.generated(1 + k, rate as u32))),
+        Voice::Wind(i) => Box::new(phys::wind(rate, if i == 0 { phys::Wind::Flute } else { phys::Wind::Clarinet })),
+        Voice::Brass(i) => Box::new(phys::brass(rate, i)),
+        Voice::Bowed(n) => Box::new(phys::bowed(rate, n as usize)),
+        Voice::Voices(v) => Box::new(phys::choir(rate, v)),
+        Voice::Audio => return None,
     })
+}
+
+// ---------------------------------------------------------- banca dei campioni
+
+/// Cache dei suoni a campioni: pianoforte e batterie generati alla prima richiesta (per
+/// frequenza), strumenti caricati da file (SF2, SFZ, Quick Sampler) e file audio delle
+/// regioni (decodificati e poi adattati al brano: tempo, altezza, intonazione).
+#[derive(Default, Clone)]
+pub struct Bank {
+    gen: Vec<(u8, u32, Arc<[Sample]>)>,
+    user: Vec<(String, Arc<[Sample]>)>,
+    files: Vec<(String, Arc<Pcm>)>,
+    audio: Vec<(String, Arc<Pcm>)>,
+    /// File che non si sono trovati o letti (per avvisare chi usa l'app).
+    pub missing: Vec<String>,
+}
+
+impl Bank {
+    pub fn new() -> Bank {
+        Bank::default()
+    }
+
+    /// Campioni generati: 0 pianoforte, 1.. batterie (`phys::KITS`).
+    pub fn generated(&mut self, which: u8, rate: u32) -> Arc<[Sample]> {
+        if let Some(g) = self.gen.iter().find(|g| g.0 == which && g.1 == rate) {
+            return g.2.clone();
+        }
+        let z: Arc<[Sample]> = match which {
+            0 => phys::piano_bank(rate),
+            k => phys::kit_bank(phys::KITS[(k as usize - 1) % phys::KITS.len()].0, rate),
+        }
+        .into();
+        // al massimo tre frequenze per suono: la memoria resta piccola
+        if self.gen.iter().filter(|g| g.0 == which).count() >= 3 {
+            let i = self.gen.iter().position(|g| g.0 == which).unwrap_or(0);
+            self.gen.remove(i);
+        }
+        self.gen.push((which, rate, z.clone()));
+        z
+    }
+
+    pub fn sampler(&self, name: &str) -> Option<Arc<[Sample]>> {
+        self.user.iter().find(|u| u.0 == name).map(|u| u.1.clone())
+    }
+    pub fn add_sampler(&mut self, name: &str, zones: Vec<Sample>) {
+        self.user.retain(|u| u.0 != name);
+        self.user.push((name.into(), zones.into()));
+    }
+    pub fn file(&self, path: &str) -> Option<Arc<Pcm>> {
+        self.files.iter().find(|f| f.0 == path).map(|f| f.1.clone())
+    }
+    pub fn add_file(&mut self, path: &str, p: Pcm) {
+        self.files.retain(|f| f.0 != path);
+        self.audio.retain(|a| !a.0.starts_with(path));
+        self.files.push((path.into(), Arc::new(p)));
+    }
+
+    /// Carica quello che manca al brano: campionatori e file audio. `read` dà i byte di un
+    /// percorso (sull'host il disco, nella scrivania il file system).
+    pub fn prepare(&mut self, song: &Song, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) {
+        for s in &song.samplers {
+            if self.sampler(&s.name).is_some() {
+                continue;
+            }
+            match load_sampler(s, read) {
+                Some(z) => self.add_sampler(&s.name, z),
+                None => self.missing.push(s.path.clone()),
+            }
+        }
+        let paths: Vec<String> = song.tracks.iter().flat_map(|t| &t.regions).chain(song.live.cells.iter().map(|c| &c.region)).filter_map(|r| if let Body::Audio(a) = &r.body { Some(a.path.clone()) } else { None }).collect();
+        for p in paths {
+            if self.file(&p).is_none() {
+                match read(&p).and_then(|b| prisma::audio::decode(&b).ok()) {
+                    Some(pcm) => self.add_file(&p, pcm),
+                    None => self.missing.push(p),
+                }
+            }
+        }
+    }
+
+    /// Il file di una regione audio pronto per il motore: alla frequenza `rate`, adattato
+    /// al tempo del brano (Flex), trasposto e intonato. Calcolato una volta e tenuto.
+    pub fn region_audio(&mut self, song: &Song, a: &super::AudioRef, shift: i8, rate: u32) -> Option<Arc<Pcm>> {
+        let key = alloc::format!("{}|{rate}|{}|{}|{shift}|{}|{}|{}|{}", a.path, song.bpm, a.bpm, a.tune, a.flex as u8, song.key, song.minor as u8);
+        if let Some(x) = self.audio.iter().find(|x| x.0 == key) {
+            return Some(x.1.clone());
+        }
+        let src = self.file(&a.path)?;
+        let mut p = prisma::audio::resample::resample(&src, rate, prisma::audio::resample::Quality::Fast).ok()?;
+        if p.channels == 1 {
+            p = Pcm { rate, channels: 2, data: p.data.iter().flat_map(|&s| [s, s]).collect() };
+        }
+        if a.flex && a.bpm > 0 && a.bpm as u32 != song.bpm {
+            p = stretch(&p, song.bpm as f32 / a.bpm as f32);
+        }
+        if shift != 0 {
+            let mut ps = dsp::PitchShift::new(rate as f32, shift as f32);
+            p = process(&p, &mut ps);
+        }
+        if a.tune > 0 {
+            let mask = song.scale().iter().fold(0u16, |m, &s| m | 1 << s);
+            p = prisma::audio::tune::retune(&p, song.key, mask, a.tune as f32 / 100.0, 60.0 - a.tune as f32 * 0.55);
+        }
+        let p = Arc::new(p);
+        if self.audio.len() > 32 {
+            self.audio.remove(0);
+        }
+        self.audio.push((key, p.clone()));
+        Some(p)
+    }
+}
+
+/// Zone di un campionatore dai suoi file.
+pub fn load_sampler(s: &super::Sampler, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Option<Vec<Sample>> {
+    let low = s.path.to_lowercase();
+    if low.ends_with(".sf2") {
+        let p = prisma::audio::sf2::load(&read(&s.path)?).ok()?;
+        return p.into_iter().nth(s.preset as usize).map(|p| p.zones).filter(|z| !z.is_empty());
+    }
+    if low.ends_with(".sfz") {
+        let text = String::from_utf8(read(&s.path)?).ok()?;
+        let dir = s.path.rsplit_once('/').map_or(String::new(), |d| alloc::format!("{}/", d.0));
+        return prisma::audio::sfz::parse(&text, &mut |rel: &str| {
+            let rel = rel.trim_start_matches("./");
+            prisma::audio::decode(&read(&alloc::format!("{dir}{rel}"))?).ok()
+        })
+        .ok();
+    }
+    // Quick Sampler: un file audio diventa uno strumento su tutta la tastiera
+    let pcm = prisma::audio::tune::trim(&prisma::audio::decode(&read(&s.path)?).ok()?);
+    let root = if s.root > 0 { s.root } else { prisma::audio::tune::root(&pcm).unwrap_or(60) };
+    let looped = if s.looped { prisma::audio::tune::find_loop(&pcm) } else { None };
+    let mut z = Sample::new(Arc::new(pcm), root);
+    z.looped = looped;
+    z.adsr = synth::Adsr { a: 0.003, d: 0.2, s: 1.0, r: 0.25 };
+    Some(vec![z])
+}
+
+/// Tutto un `Pcm` attraverso un effetto.
+fn process(p: &Pcm, e: &mut dyn Effect) -> Pcm {
+    let fr = p.data.len() / 2;
+    let mut l: Vec<f32> = (0..fr).map(|i| p.data[2 * i] as f32 / 32768.0).collect();
+    let mut r: Vec<f32> = (0..fr).map(|i| p.data[2 * i + 1] as f32 / 32768.0).collect();
+    for (a, b) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+        e.process(a, b);
+    }
+    Pcm { rate: p.rate, channels: 2, data: l.iter().zip(&r).flat_map(|(a, b)| [(a * 32767.0).clamp(-32767.0, 32767.0) as i16, (b * 32767.0).clamp(-32767.0, 32767.0) as i16]).collect() }
+}
+
+/// Flex Time: cambia la durata (velocità `speed`, 2 = metà) senza cambiare l'altezza.
+pub fn stretch(p: &Pcm, speed: f32) -> Pcm {
+    let mut st = dsp::Stretch::new(2, p.rate, speed);
+    let input: Vec<f32> = p.data.iter().map(|&s| s as f32 / 32768.0).collect();
+    let mut out = Vec::with_capacity((input.len() as f32 / speed) as usize + 4096);
+    let mut buf = vec![0.0f32; 8192];
+    let mut at = 0;
+    while at < input.len() {
+        let (read, wrote) = st.process(&input[at..], &mut buf);
+        out.extend_from_slice(&buf[..wrote]);
+        at += read;
+        if read == 0 && wrote == 0 {
+            break;
+        }
+    }
+    loop {
+        let n = st.finish(&mut buf);
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Pcm { rate: p.rate, channels: 2, data: out.iter().map(|v| (v * 32767.0).clamp(-32767.0, 32767.0) as i16).collect() }
 }
 
 /// Catena d'effetti della traccia: manopole del suono, amp, EQ, compressore (le mandate a
 /// riverbero ed eco le fa il mixer).
-pub fn effects(t: &Track, rate: f32) -> Vec<Box<dyn Effect>> {
+pub fn effects(t: &Track, rate: f32, bpm: f32) -> Vec<Box<dyn Effect>> {
     let mut v: Vec<Box<dyn Effect>> = Vec::new();
     if t.kind != Kind::Master {
         for (i, &kn) in t.patch().knobs.iter().enumerate() {
@@ -226,6 +461,7 @@ pub fn effects(t: &Track, rate: f32) -> Vec<Box<dyn Effect>> {
         (c.threshold, c.ratio, c.makeup) = (-(f.comp as f32) * 0.3, 1.5 + f.comp as f32 / 20.0, f.comp as f32 * 0.1);
         v.push(Box::new(c));
     }
+    v.extend(plugin::effects(&t.fxs, rate, bpm));
     v
 }
 
@@ -331,9 +567,15 @@ pub struct Engine {
 const BLOCK: usize = 256;
 
 impl Engine {
-    /// Monta il brano: `live` è la traccia che riceve le note dalla tastiera.
+    /// Monta il brano: `live` è la traccia che riceve le note dalla tastiera. I suoni a
+    /// campioni si generano qui (una banca usa e getta): meglio `with` con una banca tenuta.
     pub fn new(song: &Song, rate: u32, live: Option<usize>) -> Engine {
+        Engine::with(song, rate, live, &mut Bank::new())
+    }
+
+    pub fn with(song: &Song, rate: u32, live: Option<usize>, bank: &mut Bank) -> Engine {
         let fr = rate as f32;
+        let bpm = song.bpm as f32;
         let mut mix = Mixer::new(rate, BLOCK);
         let to_f = |t: u32| t as u64 * rate as u64 * 60 / (song.bpm.max(1) as u64 * TPQ as u64);
         // bus 0: riverbero, bus 1: eco
@@ -352,11 +594,21 @@ impl Engine {
         for (ti, t) in song.tracks.iter().enumerate() {
             let i = mix.add_track();
             map.push(i);
-            let inst = instrument(t, fr);
+            let inst = instrument(t, fr, bank);
             let mut notes = Vec::new();
             // tracce mute (o escluse dal solo): niente da suonare
             let audible = !t.mute && (!song.solo_any() || t.solo);
             for r in t.regions.iter().filter(|_| audible) {
+                if let Body::Audio(a) = &r.body {
+                    // file audio (blu): adattato al brano e messo come clip
+                    let Some(pcm) = bank.region_audio(song, a, r.shift, rate) else { continue };
+                    let mut c = Clip::new(pcm, to_f(r.at));
+                    c.len = c.len.min(to_f(r.end()) - to_f(r.at));
+                    c.gain = db(r.gain as f32);
+                    (c.fade_in, c.fade_out) = (to_f(r.fade_in), to_f(r.fade_out).min(c.len));
+                    let _ = mix.add_clip(i, c);
+                    continue;
+                }
                 if gen::is_audio(r) {
                     // loop audio (blu): suonato una volta in PCM e ripetuto come clip
                     let Body::Loop(id) = r.body else { continue };
@@ -375,7 +627,7 @@ impl Engine {
                     }
                     continue;
                 }
-                for n in gen::notes(song, r) {
+                for n in plugin::midi(&t.fxs, song, gen::notes(song, r)) {
                     if n.at < r.len {
                         let end = n.end().min(r.len);
                         notes.push(SNote { pitch: n.key, vel: n.vel, start: to_f(r.at + n.at), len: (to_f(r.at + end) - to_f(r.at + n.at)).max(1) });
@@ -383,15 +635,16 @@ impl Engine {
                 }
             }
             let part = inst.map(|inst| Part::new(inst, notes));
-            let live_inst = (live == Some(ti)).then(|| instrument(t, fr)).flatten().map(|inst| {
+            let live_inst = (live == Some(ti)).then(|| instrument(t, fr, bank)).flatten().map(|inst| {
                 let q = Arc::new(Keys::new());
                 keys = Some(q.clone());
                 (inst, q)
             });
             let tr = &mut mix.tracks[i];
             tr.source = Some(Box::new(Lane { part, live: live_inst }));
-            tr.strip.fx = effects(t, fr);
-            tr.strip.gain = gain(t.vol);
+            tr.strip.fx = effects(t, fr, bpm);
+            let sg = super::studio::stack_gain(song, t);
+            tr.strip.gain = gain(t.vol) * sg;
             tr.pan = t.pan as f32 / 50.0;
             tr.strip.mute = t.mute;
             tr.solo = t.solo;
@@ -401,11 +654,11 @@ impl Engine {
                 let mut pts: Vec<u32> = t.auto_vol.iter().map(|p| p.0).chain(t.auto_pan.iter().map(|p| p.0)).collect();
                 pts.sort_unstable();
                 pts.dedup();
-                auto.push((i, pts.iter().map(|&p| (to_f(p), gain(t.vol_at(p)), t.pan_at(p) as f32 / 50.0)).collect()));
+                auto.push((i, pts.iter().map(|&p| (to_f(p), gain(t.vol_at(p)) * sg, t.pan_at(p) as f32 / 50.0)).collect()));
             }
         }
         let m = &song.master;
-        mix.master.fx = effects(m, fr);
+        mix.master.fx = effects(m, fr, bpm);
         mix.master.fx.push(Box::new(dsp::Limiter::new(fr, -1.0, 1.5, 80.0)));
         mix.master.gain = gain(m.vol);
         let master_auto = m.auto_vol.iter().map(|p| (to_f(p.0), gain(p.1))).collect();
@@ -543,8 +796,13 @@ pub fn render_song(song: &Song) -> Pcm {
 }
 
 pub fn render_at(song: &Song, rate: u32) -> Pcm {
+    render_with(song, rate, &mut Bank::new())
+}
+
+/// Mixdown con una banca dei campioni (campionatori da file, file audio, cache).
+pub fn render_with(song: &Song, rate: u32, bank: &mut Bank) -> Pcm {
     let s = Song { cycle_on: false, click: false, ..song.clone() };
-    let mut e = Engine::new(&s, rate, None);
+    let mut e = Engine::with(&s, rate, None, bank);
     let mut data = vec![0i16; length(&s, rate) as usize * 2];
     e.render(&mut data);
     Pcm { rate, channels: 2, data }
@@ -617,5 +875,30 @@ mod tests {
         let mut b = vec![0i16; 4000];
         e.render(&mut b);
         assert!(b.iter().any(|x| x.abs() > 300), "la tastiera suona");
+    }
+
+    /// Misura: `cargo test --release --features host cpu_four_tracks -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn cpu_four_tracks_eight_bars() {
+        extern crate std;
+        for tpl in 0..TEMPLATES.len() {
+            let mut s = (TEMPLATES[tpl].make)();
+            s.tracks.truncate(4);
+            if s.tracks.len() < 4 {
+                continue;
+            }
+            for t in s.tracks.iter_mut() {
+                t.regions.retain(|r| r.at < 8 * 96);
+                t.regions.iter_mut().for_each(|r| r.len = r.len.min(8 * 96 - r.at));
+            }
+            let mut bank = Bank::new();
+            let _ = render_with(&s, 44_100, &mut bank); // campioni generati la prima volta
+            let t0 = std::time::Instant::now();
+            let p = render_with(&s, 44_100, &mut bank);
+            let dt = t0.elapsed().as_secs_f64();
+            let secs = p.frames() as f64 / 44_100.0;
+            std::println!("{}: {} — {:.2} s di audio in {:.3} s = {:.1}% di un core ({:.0}× tempo reale)", TEMPLATES[tpl].name, s.tracks.iter().map(|t| t.patch().name).collect::<Vec<_>>().join(", "), secs, dt, dt / secs * 100.0, secs / dt);
+        }
     }
 }

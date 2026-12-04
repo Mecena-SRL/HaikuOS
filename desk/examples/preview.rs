@@ -338,12 +338,36 @@ fn main() {
         shot(&mut d, &dir, &format!("desk_{n}"));
     }
     // Diapason: una scena per vista ("diapason-<vista>"), sui modelli di progetto
-    for (v, tpl) in [("chooser", ""), ("tracks", "Songwriter"), ("library", "Collezione tastiere"), ("loops", "Hip hop"), ("editor", "Songwriter"), ("drummer", "Songwriter"), ("audio", "Hip hop"), ("smart", "Collezione tastiere"), ("eq", "Voce"), ("fx", "Amp"), ("mixer", "Elettronica"), ("keys", "Collezione tastiere"), ("automation", "Elettronica"), ("master", "Elettronica"), ("export", "Songwriter"), ("newtrack", "Progetto vuoto")] {
+    for (v, tpl) in [("chooser", ""), ("tracks", "Songwriter"), ("library", "Collezione tastiere"), ("loops", "Hip hop"), ("editor", "Songwriter"), ("drummer", "Songwriter"), ("audio", "Hip hop"), ("smart", "Collezione tastiere"), ("eq", "Voce"), ("fx", "Amp"), ("mixer", "Elettronica"), ("keys", "Collezione tastiere"), ("automation", "Elettronica"), ("master", "Elettronica"), ("export", "Songwriter"), ("newtrack", "Progetto vuoto"), ("plugins", "Amp"), ("manager", "Amp"), ("live", "Elettronica"), ("session", "Songwriter"), ("steps", "Elettronica"), ("score", "Collezione tastiere"), ("chords", "Songwriter"), ("mastering", "Elettronica")] {
         let n = format!("diapason-{v}");
         if want(&n) {
             let mut d = new(10);
+            if v == "manager" {
+                // strumenti a campioni in Musica: SoundFont, SFZ e un campione
+                let m = d.fs.music;
+                let sf2 = include_bytes!("../../prisma/tests/data/tiny.sf2").to_vec();
+                let wav = include_bytes!("../../prisma/tests/sfz/low.wav").to_vec();
+                for (nm, b) in [("Pianoforte GM.sf2", sf2), ("Campana.wav", wav)] {
+                    let len = b.len() as u64;
+                    d.fs.add(m, nm, haiku_desk::fs::Kind::Blob(b), len, 0);
+                }
+            }
             let f = suite::diapason::TEMPLATES.iter().find(|t| t.name == tpl).map(|t| {
-                let b = (t.make)().to_text().into_bytes();
+                let mut song = (t.make)();
+                match v {
+                    "session" | "chords" => {
+                        suite::diapason::studio::add_session(&mut song, 0);
+                        song.chords = suite::diapason::studio::parse_chords(&song, "1:Sol 3:Re 5:Mim 7:Do 9:Sol 11:Re 13:Do 15:Re 17:Mim 19:Do 21:Lam 23:Re 25:Sol 27:Re 29:Do 31:Re").unwrap_or_default();
+                    }
+                    "steps" => {
+                        let t = song.add_track(suite::diapason::Kind::Drummer, None);
+                        let bar = song.bar();
+                        song.tracks[t].name = "Sequencer a passi".into();
+                        song.tracks[t].regions.push(suite::diapason::Region::new(0, 8 * bar, "Passi", suite::diapason::Body::Steps(suite::diapason::Steps::drums())));
+                    }
+                    _ => {}
+                }
+                let b = song.to_text().into_bytes();
                 let len = b.len() as u64;
                 d.fs.add(d.fs.music, &format!("{tpl}.diapason"), haiku_desk::fs::Kind::Blob(b), len, 0)
             });

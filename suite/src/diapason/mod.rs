@@ -8,11 +8,15 @@
 //! Formato `.diapason`: righe di testo, vedi `Song::to_text`; si legge anche il vecchio
 //! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
 pub mod gen;
+pub mod plugin;
 pub mod sound;
+pub mod studio;
 pub mod tools;
 
 pub use gen::{drummers, loops, Drummer, Loop, Template, TEMPLATES};
-pub use sound::{render_at, render_song, Engine, Knob, Patch, Voice, CATS, PATCHES};
+pub use plugin::{Preset, Slot, PLUGINS};
+pub use sound::{render_at, render_song, render_with, Bank, Engine, Knob, Patch, Voice, CATS, PATCHES};
+pub use studio::{Cell, Chord, Live, Player, Sampler, Stack, Steps};
 pub use tools::tools;
 
 use alloc::{format, string::String, vec, vec::Vec};
@@ -77,6 +81,22 @@ pub enum Body {
     Drums(Groove),
     /// Loop della libreria (`loops()`): verde se MIDI, blu se audio; si ripete sulla regione.
     Loop(u16),
+    /// Session Player (basso, tastiere, chitarra) che segue la traccia accordi.
+    Session(Player),
+    /// Sequencer a passi: righe di note con un'intensità per passo.
+    Steps(Steps),
+    /// File audio (blu) con Smart Tempo, Flex e correzione dell'intonazione.
+    Audio(AudioRef),
+}
+
+/// Regione audio da file: percorso, tempo originale (0 = non seguire il brano),
+/// correzione dell'intonazione 0..=100 e Flex (adatta la durata al tempo del brano).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioRef {
+    pub path: String,
+    pub bpm: u16,
+    pub tune: u8,
+    pub flex: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -184,6 +204,12 @@ pub struct Track {
     /// Corsia di automazione visibile.
     pub show_auto: bool,
     pub regions: Vec<Region>,
+    /// Plugin in serie (MIDI prima dello strumento, effetti dopo quelli del suono).
+    pub fxs: Vec<Slot>,
+    /// Strumento a campioni del brano (`Song::samplers`) al posto del suono.
+    pub sampler: Option<String>,
+    /// Gruppo di tracce (Track Stack) a cui appartiene, 0 = nessuno.
+    pub stack: u8,
 }
 
 impl Track {
@@ -204,6 +230,9 @@ impl Track {
             auto_pan: Vec::new(),
             show_auto: false,
             regions: Vec::new(),
+            fxs: Vec::new(),
+            sampler: None,
+            stack: 0,
         };
         if kind == Kind::Master {
             t.name = "Master".into();
@@ -294,6 +323,14 @@ pub struct Song {
     /// Eco del master: ritardo in sedicesimi e ripetizioni (0..=90 %).
     pub echo_time: u8,
     pub echo_fb: u8,
+    /// Traccia accordi (per i Session Player e le strisce di accordi).
+    pub chords: Vec<Chord>,
+    /// Strumenti a campioni caricati da file (SF2, SFZ, Quick Sampler).
+    pub samplers: Vec<Sampler>,
+    /// Gruppi di tracce (Track Stack).
+    pub stacks: Vec<Stack>,
+    /// Griglia Live Loops: celle e scene.
+    pub live: Live,
 }
 
 impl Default for Song {
@@ -312,6 +349,10 @@ impl Default for Song {
             count_in: true,
             echo_time: 3,
             echo_fb: 35,
+            chords: Vec::new(),
+            samplers: Vec::new(),
+            stacks: Vec::new(),
+            live: Live::default(),
         }
     }
 }
@@ -436,6 +477,15 @@ impl Song {
         for m in &self.markers {
             s += &format!("marcatore {} {} {}\n", m.at, m.len, m.name);
         }
+        for c in &self.chords {
+            s += &format!("accordo {} {} {}\n", c.at, c.root, c.q);
+        }
+        for c in &self.samplers {
+            s += &format!("campionatore {} {} {} | {} | {}\n", c.preset, c.root, c.looped as u8, c.path, c.name);
+        }
+        for g in &self.stacks {
+            s += &format!("gruppo {} {} {} {}\n", g.id, g.open as u8, g.vol, g.name);
+        }
         for t in core::iter::once(&self.master).chain(&self.tracks) {
             let k = ["strumento", "batterista", "audio", "master"][t.kind as usize];
             let fl = [(t.mute, 'm'), (t.solo, 's'), (t.arm, 'r'), (t.show_auto, 'a')].iter().map(|&(on, c)| if on { c } else { '-' }).collect::<String>();
@@ -445,6 +495,15 @@ impl Song {
             s += &format!("effetti {} {} {} {} {} {} {} {}\n", f.eq_on as u8, f.eq[0], f.eq[1], f.eq[2], f.eq[3], f.comp, f.reverb, f.echo);
             if let Some(a) = f.amp {
                 s += &format!("amp {} {} {} {} {} {} {}\n", a.model, a.gain, a.bass, a.mid, a.treble, a.presence, a.master);
+            }
+            for sl in &t.fxs {
+                s += &format!("plugin {}\n", sl.to_text());
+            }
+            if let Some(c) = &t.sampler {
+                s += &format!("strumento {c}\n");
+            }
+            if t.stack > 0 {
+                s += &format!("nel_gruppo {}\n", t.stack);
             }
             if !t.auto_vol.is_empty() {
                 s += "auto volume";
@@ -457,15 +516,14 @@ impl Song {
                 s += "\n";
             }
             for r in &t.regions {
-                let body = match &r.body {
-                    Body::Midi(_) => String::from("midi"),
-                    Body::Drums(g) => format!("batterista {} {} {} {} {} {}", g.who, g.x, g.y, g.parts, g.fill, g.swing),
-                    Body::Loop(id) => format!("loop {id}"),
-                };
-                s += &format!("regione {} {} {} {} {} {} {body} | {}\n", r.at, r.len, r.gain, r.fade_in, r.fade_out, r.shift, r.name);
-                for n in r.notes() {
-                    s += &format!("n {} {} {} {}\n", n.at, n.len, n.key, n.vel);
-                }
+                s += &region_text(r);
+            }
+        }
+        if !self.live.cells.is_empty() || self.live != Live::default() {
+            s += &format!("live {} {}\n", self.live.quant, self.live.scenes);
+            for c in &self.live.cells {
+                s += &format!("cella {} {}\n", c.track, c.scene);
+                s += &region_text(&c.region);
             }
         }
         s
@@ -479,6 +537,8 @@ impl Song {
         }
         // traccia corrente: None = master, Some(i) = tracks[i]
         let mut cur: Option<Option<usize>> = None;
+        // cella Live Loops in attesa della sua regione, e se le note vanno alle celle
+        let (mut cell, mut in_live): (Option<(u8, u8)>, bool) = (None, false);
         for l in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let (w, rest) = l.split_once(' ').unwrap_or((l, ""));
             let nums = || rest.split_whitespace().map(|x| x.parse::<i64>()).collect::<Result<Vec<_>, _>>();
@@ -506,6 +566,70 @@ impl Song {
                     let a = n(0, &v, 0, MAX_BARS as i64 - 1) as u32;
                     song.cycle = (a, (n(1, &v, 0, MAX_BARS as i64) as u32).max(a + 1));
                     song.cycle_on = n(2, &v, 0, 1) == 1;
+                }
+                "accordo" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    if song.chords.len() < 1024 {
+                        song.chords.push(Chord { at: n(0, &v, 0, (MAX_BARS * 4 * TPQ) as i64) as u32, root: n(1, &v, 0, 11) as u8, q: n(2, &v, 0, studio::QUALITIES.len() as i64 - 1) as u8 });
+                    }
+                }
+                "campionatore" => {
+                    let mut it = rest.splitn(3, '|');
+                    let v: Vec<i64> = it.next().unwrap_or("").split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                    let (path, name) = (it.next().unwrap_or("").trim(), it.next().unwrap_or("").trim());
+                    if v.len() != 3 || name.is_empty() {
+                        return Err(bad(l));
+                    }
+                    song.samplers.push(Sampler { name: name.into(), path: path.into(), preset: v[0].clamp(0, 65535) as u16, root: v[1].clamp(0, 127) as u8, looped: v[2] == 1 });
+                }
+                "gruppo" => {
+                    let mut it = rest.splitn(4, ' ');
+                    let mut num = || it.next().and_then(|x| x.parse::<u8>().ok()).ok_or_else(|| bad(l));
+                    let (id, open, vol) = (num()?.max(1), num()? == 1, num()?.min(100));
+                    song.stacks.push(Stack { id, open, vol, name: it.next().unwrap_or("Gruppo").into() });
+                }
+                "plugin" => {
+                    let sl = Slot::from_text(rest).ok_or_else(|| bad(l))?;
+                    if let Some(t) = track(&mut song, cur).filter(|t| t.fxs.len() < 16) {
+                        t.fxs.push(sl);
+                    }
+                }
+                "strumento" => {
+                    if let Some(t) = track(&mut song, cur) {
+                        t.sampler = Some(rest.trim().into());
+                    }
+                }
+                "nel_gruppo" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    if let Some(t) = track(&mut song, cur) {
+                        t.stack = n(0, &v, 0, 255) as u8;
+                    }
+                }
+                "live" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    (song.live.quant, song.live.scenes) = (n(0, &v, 0, 2) as u8, n(1, &v, 1, 16) as u8);
+                }
+                "cella" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    cell = Some((n(0, &v, 0, 63) as u8, n(1, &v, 0, 15) as u8));
+                }
+                "file" => {
+                    let last = if in_live { song.live.cells.last_mut().map(|c| &mut c.region) } else { track(&mut song, cur).and_then(|t| t.regions.last_mut()) };
+                    if let Some(Body::Audio(a)) = last.map(|r| &mut r.body) {
+                        a.path = rest.trim().into();
+                    }
+                }
+                "riga" => {
+                    let mut it = rest.split_whitespace();
+                    let key = it.next().and_then(|x| x.parse::<u8>().ok()).ok_or_else(|| bad(l))?.min(127);
+                    let vels: Vec<u8> = it.next().unwrap_or("").as_bytes().chunks(2).filter_map(|c| core::str::from_utf8(c).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).map(|v| v.min(127)).collect();
+                    let last = if in_live { song.live.cells.last_mut().map(|c| &mut c.region) } else { track(&mut song, cur).and_then(|t| t.regions.last_mut()) };
+                    if let Some(Body::Steps(st)) = last.map(|r| &mut r.body) {
+                        if st.rows.len() < 32 {
+                            let len = st.len as usize;
+                            st.rows.push((key, (0..len).map(|i| vels.get(i).copied().unwrap_or(0)).collect()));
+                        }
+                    }
                 }
                 "metronomo" => song.click = rest.trim() == "1",
                 "conteggio" => song.count_in = rest.trim() == "1",
@@ -594,11 +718,25 @@ impl Song {
                             let g = |i: usize| num(i).map(|x| x.clamp(0, 100) as u8);
                             Body::Drums(Groove { who: g(7)?.min(drummers().len() as u8 - 1), x: g(8)?, y: g(9)?, parts: g(10)? & 15, fill: g(11)?, swing: g(12)? })
                         }
-                        Some("loop") => Body::Loop(num(7)?.clamp(0, loops().len() as i64 - 1) as u16),
+                        Some("loop") => Body::Loop(num(7)?.clamp(0, gen::LOOPS as i64 - 1) as u16),
+                        Some("sessione") => {
+                            let g = |i: usize| num(i).map(|x| x.clamp(0, 100) as u8);
+                            Body::Session(Player { kind: g(7)?.min(2), style: g(8)?.min(studio::STYLES.len() as u8 - 1), x: g(9)?, y: g(10)? })
+                        }
+                        Some("passi") => Body::Steps(Steps { grid: num(7)?.clamp(1, 24) as u8, len: num(8)?.clamp(1, 64) as u8, rows: Vec::new() }),
+                        Some("audio") => Body::Audio(AudioRef { path: String::new(), bpm: num(7)?.clamp(0, 300) as u16, tune: num(8)?.clamp(0, 100) as u8, flex: num(9)? == 1 }),
                         _ => Body::Midi(Vec::new()),
                     };
                     let mut r = Region::new(at as u32, len as u32, nm.trim(), body);
                     (r.gain, r.fade_in, r.fade_out, r.shift) = (num(2)?.clamp(-24, 12) as i8, num(3)?.clamp(0, len) as u32, num(4)?.clamp(0, len) as u32, num(5)?.clamp(-24, 24) as i8);
+                    if let Some((t, sc)) = cell.take() {
+                        if song.live.cells.len() < 512 {
+                            song.live.cells.push(Cell { track: t, scene: sc, region: r });
+                            in_live = true;
+                        }
+                        continue;
+                    }
+                    in_live = false;
                     match track(&mut song, cur) {
                         Some(t) if t.kind != Kind::Master && t.regions.len() < 512 => t.regions.push(r),
                         _ => {}
@@ -609,7 +747,8 @@ impl Song {
                     if v.len() != 4 {
                         return Err(bad(l));
                     }
-                    if let Some(Body::Midi(notes)) = track(&mut song, cur).and_then(|t| t.regions.last_mut()).map(|r| &mut r.body) {
+                    let last = if in_live { song.live.cells.last_mut().map(|c| &mut c.region) } else { track(&mut song, cur).and_then(|t| t.regions.last_mut()) };
+                    if let Some(Body::Midi(notes)) = last.map(|r| &mut r.body) {
                         if notes.len() < 4096 {
                             notes.push(Note::new(v[0], v[1], v[2], v[3]));
                         }
@@ -620,6 +759,32 @@ impl Song {
         }
         Ok(song)
     }
+}
+
+/// Una regione in testo: la riga `regione` e quelle del suo contenuto.
+fn region_text(r: &Region) -> String {
+    let body = match &r.body {
+        Body::Midi(_) => String::from("midi"),
+        Body::Drums(g) => format!("batterista {} {} {} {} {} {}", g.who, g.x, g.y, g.parts, g.fill, g.swing),
+        Body::Loop(id) => format!("loop {id}"),
+        Body::Session(p) => format!("sessione {} {} {} {}", p.kind, p.style, p.x, p.y),
+        Body::Steps(st) => format!("passi {} {}", st.grid, st.len),
+        Body::Audio(a) => format!("audio {} {} {}", a.bpm, a.tune, a.flex as u8),
+    };
+    let mut s = format!("regione {} {} {} {} {} {} {body} | {}\n", r.at, r.len, r.gain, r.fade_in, r.fade_out, r.shift, r.name);
+    match &r.body {
+        Body::Steps(st) => {
+            for (k, v) in &st.rows {
+                s += &format!("riga {k} {}\n", v.iter().map(|x| format!("{x:02x}")).collect::<String>());
+            }
+        }
+        Body::Audio(a) => s += &format!("file {}\n", a.path),
+        _ => {}
+    }
+    for n in r.notes() {
+        s += &format!("n {} {} {} {}\n", n.at, n.len, n.key, n.vel);
+    }
+    s
 }
 
 /// Vecchio formato: `bpm N`, poi `inizio durata altezza intensità` in sedicesimi.
