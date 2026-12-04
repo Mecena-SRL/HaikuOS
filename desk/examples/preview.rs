@@ -60,7 +60,7 @@ fn main() {
             shot(&mut d, &dir, &format!("desk_{n}"));
         }
     }
-    for (n, pane, acc) in [("server_rete", 2usize, false), ("server_utenti", 7, true)] {
+    for (n, pane, acc) in [("server_rete", 3usize, false), ("server_utenti", 8, true), ("server_condivisioni", 1, false)] {
         if want(n) {
             let mut d = new(10);
             let id = d.open(AppKind::Server, None);
