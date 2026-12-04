@@ -39,6 +39,13 @@ Comando (da `x86/`):
 - Nella ISO non c'è un disco ATA con il file system di prova `HAIKUFS1`: sul seriale compaiono due righe `[errore]`. Il desktop non le usa.
 - `grub.cfg` chiede il modo grafico 1280x800x32. Se la VM non lo supporta, il loader non trova il framebuffer e il desktop non parte.
 
+## UTM (Mac), UEFI
+
+- Il fix: senza `grub-efi-amd64-bin` la ISO era solo BIOS e UEFI non la trovava. Ora `mkiso.sh` si ferma se manca e verifica l'avvio UEFI nella ISO.
+- Verificato in QEMU con OVMF (q35, 512 MB, VGA): avvio fino al desktop 1920x1080. UTM: da verificare.
+- Impostazioni UTM: Architettura x86_64, Macchina q35, UEFI Boot attivo, CPU Default, RAM 2048 MB, Display VGA (non virtio-gpu: il driver virtio-gpu non parte), Drive: CD/DVD con `haikuos.iso` come primo (avvio da CD), nessun disco. Niente accelerazione grafica: il desktop va su framebuffer VBE.
+- Installer su disco: non c'è. `setup/` (haiku-setup) è solo la libreria della password, non è collegata al primo avvio.
+
 ## VirtualBox
 
 `x86/scripts/vbox-create.sh` crea la VM "HaikuOS" (BIOS, 512 MB, VGA 1280x800) con `build/haikuos.iso` nel lettore DVD. Poi: `VBoxManage startvm HaikuOS`.
