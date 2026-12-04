@@ -65,7 +65,7 @@ pub const PARAMS: [Param; N] = [
     p("ritaglio-a", "Altezza", 1, 10000, 10000),
     p("proporzione", "Proporzioni", 0, 7, 0),
     p("obiettivo-distorsione", "Distorsione", -100, 100, 0),
-    p("obiettivo-vignetta", "Vignettatura dell'obiettivo", 0, 100, 0),
+    p("obiettivo-vignetta", "Schiarisci angoli", 0, 100, 0),
 ];
 pub const N: usize = 37;
 

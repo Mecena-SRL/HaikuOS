@@ -76,7 +76,7 @@ la freccia ↺ per ripristinarla.
 - **Correzioni obiettivo**:
   - Distorsione: positiva raddrizza le linee curvate verso l'esterno (grandangolo, «a
     barile»), negativa quelle curvate verso l'interno. I bordi si riempiono da soli.
-  - Vignettatura dell'obiettivo: schiarisce gli angoli scuriti dall'obiettivo.
+  - Schiarisci angoli: schiarisce gli angoli scuriti dall'obiettivo.
 - **Effetti**:
   - Vignettatura: negativa scurisce i bordi, positiva li schiarisce; *Punto medio* dice
     dove comincia.
