@@ -23,7 +23,6 @@ use crate::text::{Face, Weight};
 use crate::ui::{self, TextField};
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec, vec::Vec};
 use suite::biblioteca::doc::{Span, BOLD, CELL, CODE, ITALIC, SUP};
-use suite::biblioteca::opds::{self, Source as _};
 use suite::biblioteca::{self as lib, Doc, Kind, Shelf};
 
 /// File dello stato nella cartella Inizio.
@@ -51,6 +50,7 @@ const S_WANT: usize = 7;
 const S_DONE: usize = 8;
 
 mod fumetti;
+mod sorgenti;
 const TURN_MS: u32 = 320;
 
 /// Libro della libreria: percorso (chiave), file o cartella sul disco, documento letto o
@@ -691,6 +691,15 @@ enum Hit {
     Get(usize),
     ClearDone,
     DlOpen(usize),
+    SrvOn(usize),
+    SrvOpen(usize),
+    SrvFlag(u8),
+    SrvLang(u8),
+    SrvSec(u8),
+    Follow,
+    GetAll,
+    Refresh,
+    FreshOpen(usize),
     CNav(i32),
     CSlider,
     CSet(u8, u8),
@@ -756,7 +765,7 @@ pub struct Biblioteca {
     cat: Option<String>,
     new_cat: Option<TextField>,
     cr: fumetti::Reader,
-    ex: fumetti::Explore,
+    ex: sorgenti::Explore,
 }
 
 fn sig(b: &[u8]) -> u64 {
@@ -2442,7 +2451,8 @@ impl Biblioteca {
                 self.panel = Panel::None;
             }
             Hit::CNav(_) | Hit::CSlider | Hit::CSet(..) => self.comic_hit(cx, h, x),
-            Hit::Series(_) | Hit::SeriesBack | Hit::Chapter(_) | Hit::Cat(_) | Hit::NewCat | Hit::SerCat(_) | Hit::SerMode(_) | Hit::ReadAll | Hit::Src(_) | Hit::SrcAdd | Hit::SrcKind(_) | Hit::SrcField(_) | Hit::SrcCancel | Hit::SrcSave | Hit::FeedBack | Hit::FeedSearch | Hit::Entry(_) | Hit::Get(_) | Hit::ClearDone | Hit::DlOpen(_) => self.comics_hit(cx, h),
+            Hit::Series(_) | Hit::SeriesBack | Hit::Chapter(_) | Hit::Cat(_) | Hit::NewCat | Hit::SerCat(_) | Hit::SerMode(_) | Hit::ReadAll => self.comics_hit(cx, h),
+            Hit::Src(_) | Hit::SrcAdd | Hit::SrcKind(_) | Hit::SrcField(_) | Hit::SrcCancel | Hit::SrcSave | Hit::FeedBack | Hit::FeedSearch | Hit::Entry(_) | Hit::Get(_) | Hit::ClearDone | Hit::DlOpen(_) | Hit::SrvOn(_) | Hit::SrvOpen(_) | Hit::SrvFlag(_) | Hit::SrvLang(_) | Hit::SrvSec(_) | Hit::Follow | Hit::GetAll | Hit::Refresh | Hit::FreshOpen(_) => self.sources_hit(cx, h),
             Hit::InfoShow => {
                 if let Some(id) = self.info.as_ref().and_then(|p| self.item(p)).and_then(|i| self.items[i].id) {
                     cx.reqs.push(Req::Open(cx.fs.node(id).parent));
@@ -3129,20 +3139,35 @@ impl App for Biblioteca {
             }
             "cdoppia" => self.doc.comic.double = v != "0",
             "cimpostazioni" => self.cr.settings = true,
+            // sorgenti: «esplora», «esplora:impostazioni», «esplora:mangadex», «manga:N» (voce della
+            // lista), «scarica:N» (capitolo della scheda), «registrate» (risposte registrate), «lingua:it»
             "esplora" => {
                 (self.sec, self.open, self.series, self.ctab, self.scroll) = (S_COMICS, None, None, 3, 0);
-                if self.ex.stack.is_empty() {
-                    let start = opds::Demo.start();
-                    self.open_feed(&start, false);
+                match v {
+                    "" => self.ex.view = 0,
+                    "impostazioni" => self.ex.view = 1,
+                    id => self.open_server(id),
                 }
-                if !v.is_empty() {
-                    self.open_feed(v, true);
+            }
+            "aperta" => self.ex.open = lib::servers::IDS.iter().position(|x| *x == v),
+            "registrate" => self.ex.recorded = true,
+            "lingua" => self.doc.lang = lib::Lang(v.into()),
+            "manga" => self.open_manga(v.parse().unwrap_or(0)),
+            "segui" => {
+                if let Some(m) = self.ex.manga.clone() {
+                    let ch = self.ex.chapters.clone();
+                    self.doc.follow(&self.ex.server.clone(), &m, true);
+                    if let Some(f) = self.doc.follows.last_mut() {
+                        f.update(&ch[..ch.len().saturating_sub(1)]);
+                        f.update(&ch);
+                    }
                 }
             }
             "scarica" => {
-                let e = v.parse::<usize>().ok().and_then(|k| self.ex.stack.last().and_then(|f| f.1.entries.get(k)).cloned());
-                if let Some(l) = e.as_ref().and_then(|e| e.acquisition()) {
-                    self.ex.queue.push(&e.as_ref().unwrap().title, &l.href);
+                if let Some(k) = v.parse::<usize>().ok().filter(|&k| k < self.ex.chapters.len()) {
+                    let m = self.ex.manga.clone().unwrap_or_default();
+                    let books = lib::servers::server(&self.ex.server).is_some_and(|s| s.info().books);
+                    self.ex.jobs.push(lib::servers::Job::new(&self.ex.server.clone(), &m, &self.ex.chapters[k], books));
                 }
             }
             "filtro" => self.filter = v.parse().unwrap_or(0),

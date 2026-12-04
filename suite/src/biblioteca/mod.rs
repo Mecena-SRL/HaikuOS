@@ -18,6 +18,7 @@ pub mod epub;
 pub mod hyph;
 pub mod opds;
 pub mod pdf;
+pub mod servers;
 
 use crate::json::Value;
 use crate::mcp::{field, int, text, State, Tool};
@@ -293,6 +294,22 @@ pub struct Shelf {
     pub series: Vec<Series>,
     /// Fonti in rete: (tipo, nome, indirizzo) — vedi `opds::make`.
     pub sources: Vec<(String, String, String)>,
+    /// Lingua del filtro delle sorgenti (italiano se non scelta).
+    pub lang: Lang,
+    /// Impostazioni delle sorgenti (`servers`), per id.
+    pub servers: Vec<(String, servers::Settings)>,
+    /// Serie seguite nelle sorgenti, per gli aggiornamenti.
+    pub follows: Vec<servers::Follow>,
+}
+
+/// Lingua preferita per sorgenti e capitoli: «it» se non scelta, vuota = tutte.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lang(pub String);
+
+impl Default for Lang {
+    fn default() -> Lang {
+        Lang("it".into())
+    }
 }
 
 /// Scappa tabulazioni, a capo e barre inverse (testo delle note).
@@ -317,6 +334,27 @@ fn unesc(s: &str) -> String {
 }
 
 impl Shelf {
+    /// Impostazioni di una sorgente (quelle predefinite, con la lingua scelta, se mai toccate).
+    pub fn settings(&self, id: &str) -> servers::Settings {
+        self.servers.iter().find(|s| s.0 == id).map(|s| s.1.clone()).unwrap_or_else(|| servers::Settings { lang: self.lang.0.clone(), ..Default::default() })
+    }
+    pub fn settings_mut(&mut self, id: &str) -> &mut servers::Settings {
+        if !self.servers.iter().any(|s| s.0 == id) {
+            let d = self.settings(id);
+            self.servers.push((id.into(), d));
+        }
+        &mut self.servers.iter_mut().find(|s| s.0 == id).unwrap().1
+    }
+    /// Segue (o smette di seguire) una serie di una sorgente.
+    pub fn follow(&mut self, server: &str, m: &servers::Manga, on: bool) {
+        self.follows.retain(|f| !(f.server == server && f.id == m.id));
+        if on {
+            self.follows.push(servers::Follow { server: server.into(), id: m.id.clone(), title: m.title.clone(), cover: m.cover.clone(), ..Default::default() });
+        }
+    }
+    pub fn follows(&self, server: &str, id: &str) -> bool {
+        self.follows.iter().any(|f| f.server == server && f.id == id)
+    }
     pub fn find(&mut self, path: &str) -> Result<&mut Book, String> {
         self.books.iter_mut().find(|b| b.path == path).ok_or_else(|| format!("libro assente / not on shelf: {path}"))
     }
@@ -426,6 +464,16 @@ impl Shelf {
         for (k, n, u) in &self.sources {
             s += &format!("source\t{k}\t{n}\t{u}\n");
         }
+        if self.lang != Lang::default() {
+            s += &format!("lingua\t{}\n", self.lang.0);
+        }
+        for (id, x) in &self.servers {
+            s += &format!("server\t{id}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", x.on as u8, esc(&x.lang), x.nsfw as u8, x.saver as u8, esc(&x.url), esc(&x.user), esc(&x.pass), esc(&x.key));
+        }
+        for f in &self.follows {
+            let seen: Vec<String> = f.seen.iter().map(|x| esc(x).replace('|', "\\p")).collect();
+            s += &format!("follow\t{}\t{}\t{}\t{}\t{}\n", f.server, esc(&f.id), esc(&f.title), esc(&f.cover), seen.join("|"));
+        }
         for b in &self.books {
             let marks: Vec<String> = b.marks.iter().map(|m| format!("{m}")).collect();
             s += &format!("book\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", b.path, b.title, b.author, b.pos, b.len, b.want as u8 | (b.done as u8) << 1, b.opened, marks.join(","), b.colls.join("|"));
@@ -455,6 +503,9 @@ impl Shelf {
                 ["cat", c] if !c.is_empty() => sh.cats.push(c.into()),
                 ["serie", key, m, cats] => sh.series.push(Series { key: key.into(), mode: n(m).map(|m| m.min(3) as u8), cats: cats.split('|').filter(|c| !c.is_empty()).map(String::from).collect() }),
                 ["source", k, nm, u] => sh.sources.push((k.into(), nm.into(), u.into())),
+                ["lingua", l] => sh.lang = Lang(l.into()),
+                ["server", id, on, lang, nsfw, saver, url, user, pass, key] => sh.servers.push((id.into(), servers::Settings { on: on != "0", lang: unesc(lang), nsfw: nsfw == "1", saver: saver == "1", url: unesc(url), user: unesc(user), pass: unesc(pass), key: unesc(key) })),
+                ["follow", sv, id, title, cover, seen] => sh.follows.push(servers::Follow { server: sv.into(), id: unesc(id), title: unesc(title), cover: unesc(cover), seen: seen.split('|').filter(|x| !x.is_empty()).map(|x| unesc(&x.replace("\\p", "|"))).collect(), fresh: Vec::new() }),
                 ["book", path, title, author, pos, len, flags, opened, marks, colls] => {
                     let (Some(pos), Some(len), Some(fl), Some(opened)) = (n(pos), n(len), n(flags), n(opened)) else { continue };
                     let mut marks: Vec<u32> = marks.split(',').filter_map(n).collect();
@@ -872,6 +923,143 @@ fn download(s: &mut State, a: &Value) -> Result<String, String> {
     }
 }
 
+// ---- sorgenti (servers) ----
+
+fn server_of(a: &Value) -> Result<alloc::boxed::Box<dyn servers::Server>, String> {
+    let id = a.get("server").str().unwrap_or("prova").to_lowercase();
+    servers::server(&id).ok_or_else(|| format!("sorgenti / sources: {}", servers::IDS.join(", ")))
+}
+
+fn manga_lines(o: &mut String, list: &[servers::Manga]) {
+    for m in list {
+        *o += &format!("{}\t{}{}\t{}\n", m.id, m.title, if m.authors.is_empty() { String::new() } else { format!(" — {}", m.authors.join(", ")) }, m.genres.join(", "));
+    }
+}
+
+fn sources(s: &mut State, a: &Value) -> Result<String, String> {
+    if let Some(l) = a.get("lang").str() {
+        s.shelf.lang = Lang(l.into());
+    }
+    let lang = s.shelf.lang.0.clone();
+    let mut o = format!("lingua / language: {}\n", if lang.is_empty() { "tutte" } else { lang.as_str() });
+    for srv in servers::all() {
+        let i = srv.info();
+        if !servers::speaks(&i, &lang) {
+            continue;
+        }
+        let st = s.shelf.settings(i.id);
+        let kind = match i.kind {
+            servers::Kind::Official => "ufficiale",
+            servers::Kind::Mine => "tuo server",
+            servers::Kind::Catalog => "catalogo OPDS",
+            servers::Kind::Demo => "prova",
+        };
+        o += &format!("{}\t{}\t{kind}\t{}\t{}{}{}\n", i.id, i.name, if st.on { "attiva" } else { "spenta" }, i.about, if i.needs_url { format!(" [indirizzo: {}]", if st.url.is_empty() { "da scrivere" } else { st.url.as_str() }) } else { String::new() }, if i.nsfw && st.nsfw { " [anche per adulti]" } else { "" });
+    }
+    Ok(o)
+}
+
+fn source_settings(s: &mut State, a: &Value) -> Result<String, String> {
+    let i = server_of(a)?.info();
+    let st = s.shelf.settings_mut(i.id);
+    if let Value::Bool(b) = a.get("on") {
+        st.on = *b;
+    }
+    if let Value::Bool(b) = a.get("nsfw") {
+        st.nsfw = *b;
+    }
+    if let Value::Bool(b) = a.get("data_saver") {
+        st.saver = *b;
+    }
+    for (k, f) in [("lang", &mut st.lang), ("url", &mut st.url), ("user", &mut st.user), ("password", &mut st.pass), ("key", &mut st.key)] {
+        if let Some(v) = a.get(k).str() {
+            *f = v.replace(['\t', '\n'], "");
+        }
+    }
+    Ok(format!("{}: {}, lingua {}, adulti {}, risparmio dati {}{}", i.name, if st.on { "attiva" } else { "spenta" }, if st.lang.is_empty() { "tutte" } else { st.lang.as_str() }, st.nsfw, st.saver, if st.url.is_empty() { String::new() } else { format!(", {}", st.url) }))
+}
+
+fn source_browse(s: &mut State, a: &Value) -> Result<String, String> {
+    let srv = server_of(a)?;
+    let st = s.shelf.settings(srv.info().id);
+    let page = a.get("page").num().unwrap_or(0.0) as u32;
+    let fetch = s.fetch;
+    let mut f = |g: &servers::Get| fetch(g);
+    let (what, list) = match a.get("query").str() {
+        Some(q) => (format!("«{q}»"), srv.search(&st, q, page, &mut f)?),
+        None => {
+            let name = a.get("section").str().unwrap_or("In italiano");
+            let sec = servers::SECTIONS.iter().find(|x| x.1.eq_ignore_ascii_case(name)).ok_or("section: In italiano, Popolari, Novità")?;
+            (String::from(sec.1), srv.browse(&st, sec.0, page, &mut f)?)
+        }
+    };
+    let mut o = format!("{} — {what}: {}\n", srv.info().name, list.len());
+    manga_lines(&mut o, &list);
+    Ok(o)
+}
+
+fn source_manga(s: &mut State, a: &Value) -> Result<String, String> {
+    let srv = server_of(a)?;
+    let i = srv.info();
+    let id = text(a, "id")?;
+    let st = s.shelf.settings(i.id);
+    let fetch = s.fetch;
+    let mut f = |g: &servers::Get| fetch(g);
+    let m = srv.details(&st, id, &mut f)?;
+    let ch = srv.chapters(&st, id, &mut f)?;
+    if let Value::Bool(on) = a.get("follow") {
+        s.shelf.follow(i.id, &m, *on);
+        if *on {
+            if let Some(fw) = s.shelf.follows.last_mut() {
+                fw.update(&ch);
+            }
+        }
+    }
+    let mut o = format!("{}\n{}\n{} {}\n{}\n{} capitoli{}\n", m.title, m.authors.join(", "), m.status, m.genres.join(", "), m.summary, ch.len(), if st.lang.is_empty() { String::new() } else { format!(" in {}", st.lang) });
+    for c in &ch {
+        o += &format!("{}\t{}\t{}\t{}{}\n", c.id, c.label(), c.date, c.group, if c.external.is_empty() { String::new() } else { format!(" (sul sito dell'editore: {})", c.external) });
+    }
+    if s.shelf.follows(i.id, id) {
+        o += "seguito: gli aggiornamenti arrivano nelle Novità\n";
+    }
+    Ok(o)
+}
+
+/// Scarica un capitolo da una sorgente, pagina per pagina, con le pause chieste dall'API.
+fn source_download(s: &mut State, a: &Value) -> Result<String, String> {
+    let srv = server_of(a)?;
+    let i = srv.info();
+    let (id, cid) = (text(a, "manga")?, text(a, "chapter")?);
+    let st = s.shelf.settings(i.id);
+    let (fetch, wait, save) = (s.fetch, s.wait, s.save);
+    let mut f = |g: &servers::Get| fetch(g);
+    let m = srv.details(&st, id, &mut f)?;
+    let ch = srv.chapters(&st, id, &mut f)?;
+    let c = ch.iter().find(|c| c.id == cid || c.number == cid).ok_or("capitolo non trovato / chapter not found")?;
+    let mut q = servers::Jobs::default();
+    q.push(servers::Job::new(i.id, &m, c, i.books));
+    let dir = if i.books { "Libri" } else { "Fumetti" };
+    let shelf = s.shelf.clone();
+    let (mut now, mut path) = (0u64, String::new());
+    while q.waiting() > 0 {
+        q.step(now, &|id| shelf.settings(id), &mut f, &mut |j, b| {
+            path = format!("{dir}/{}", j.dest);
+            save(&path, b)
+        });
+        wait(i.gap_ms as u64);
+        now += i.gap_ms as u64;
+    }
+    match &q.items[0].state {
+        servers::JobState::Done(n) => {
+            let d = Doc::named(&c.label(), &m.authors.join(", "));
+            s.shelf.ensure(&path, &d).len = c.pages;
+            Ok(format!("scaricato in {path} ({} kB)", n / 1024))
+        }
+        servers::JobState::Failed(e) => Err(e.clone()),
+        _ => Err("non finito".into()),
+    }
+}
+
 fn comic_prefs(s: &mut State, a: &Value) -> Result<String, String> {
     let c = &mut s.shelf.comic;
     let pick = |k: &str, names: &[&str]| -> Result<Option<u8>, String> {
@@ -914,6 +1102,11 @@ pub fn tools() -> &'static [Tool] {
         Tool { name: "biblioteca_opds", desc: "Sfoglia un catalogo OPDS: 'source' (Prova = catalogo di prova senza rete, OPDS, Komga, Kavita o il nome di una fonte salvata), 'url' del feed, 'query' per cercare. Niente siti pirata / Browse an OPDS catalog", schema: r#"{"type":"object","properties":{"source":{"type":"string"},"server":{"type":"string"},"url":{"type":"string"},"query":{"type":"string"}}}"#, run: opds_browse },
         Tool { name: "biblioteca_download", desc: "Scarica un fumetto da un catalogo ('url' di acquisizione) nella cartella 'dir' (predefinita Fumetti), dentro la cartella della sua serie / Download", schema: r#"{"type":"object","properties":{"url":{"type":"string"},"source":{"type":"string"},"dir":{"type":"string"}},"required":["url"]}"#, run: download },
         Tool { name: "biblioteca_comic_prefs", desc: "Lettore di fumetti: mode predefinito, fit (Schermo, Larghezza, Altezza, Originale), background (Nero, Grigio, Bianco), double, cover_alone, crop (rifilo dei margini), landscape_zoom / Comic reader prefs", schema: r#"{"type":"object","properties":{"mode":{"type":"string"},"fit":{"type":"string"},"background":{"type":"string"},"double":{"type":"boolean"},"cover_alone":{"type":"boolean"},"crop":{"type":"boolean"},"landscape_zoom":{"type":"boolean"}}}"#, run: comic_prefs },
+        Tool { name: "biblioteca_sources", desc: "Sorgenti di fumetti e manga (MangaDex, Komga, Kavita, Suwayomi, Project Gutenberg, OPDS, catalogo di prova) filtrate per lingua; 'lang' cambia il filtro (it predefinito, vuoto = tutte). Solo fornitori ufficiali o tuoi / Comic sources", schema: r#"{"type":"object","properties":{"lang":{"type":"string"}}}"#, run: sources },
+        Tool { name: "biblioteca_source_settings", desc: "Impostazioni di una sorgente: on, lang (lingua dei capitoli), nsfw, data_saver, url, user, password, key / Source settings", schema: r#"{"type":"object","properties":{"server":{"type":"string"},"on":{"type":"boolean"},"lang":{"type":"string"},"nsfw":{"type":"boolean"},"data_saver":{"type":"boolean"},"url":{"type":"string"},"user":{"type":"string"},"password":{"type":"string"},"key":{"type":"string"}},"required":["server"]}"#, run: source_settings },
+        Tool { name: "biblioteca_source_browse", desc: "Sfoglia una sorgente: 'section' (In italiano, Popolari, Novità) o 'query'; 'page' da 0. Dà id e titoli / Browse a source", schema: r#"{"type":"object","properties":{"server":{"type":"string"},"section":{"type":"string"},"query":{"type":"string"},"page":{"type":"integer"}},"required":["server"]}"#, run: source_browse },
+        Tool { name: "biblioteca_source_manga", desc: "Scheda di un manga di una sorgente con i capitoli nella lingua scelta; 'follow' lo segue per gli aggiornamenti / Manga details and chapters", schema: r#"{"type":"object","properties":{"server":{"type":"string"},"id":{"type":"string"},"follow":{"type":"boolean"}},"required":["server","id"]}"#, run: source_manga },
+        Tool { name: "biblioteca_source_download", desc: "Scarica un capitolo ('chapter': id o numero) di un manga in un CBZ nella cartella Fumetti/<serie> (i libri in Libri), rispettando i limiti della sorgente / Download a chapter", schema: r#"{"type":"object","properties":{"server":{"type":"string"},"manga":{"type":"string"},"chapter":{"type":"string"}},"required":["server","manga","chapter"]}"#, run: source_download },
         Tool { name: "biblioteca_prefs", desc: "Aspetto della lettura (hyphenate = a capo con il trattino): theme (Originale, Quieto, Carta, Deciso, Calmo, Concentrato, Notte), font, size 0-6, spacing (Compatta, Normale, Ampia), justify, turn (scorri, arriccia) / Reading appearance", schema: r#"{"type":"object","properties":{"theme":{"type":"string"},"font":{"type":"string"},"size":{"type":"integer"},"spacing":{"type":"string"},"justify":{"type":"boolean"},"turn":{"type":"string"},"hyphenate":{"type":"boolean"}}}"#, run: prefs },
     ]
 }
@@ -986,6 +1179,14 @@ mod tests {
         sh.series_mut("/F/Pixel");
         sh.sources.push(("Komga".into(), "Casa".into(), "http://nas:25600".into()));
         sh.colls.push("Estate".into());
+        assert_eq!(sh.settings("mangadex").lang, "it", "italiano se non scelto");
+        sh.lang = Lang("en".into());
+        sh.settings_mut("komga").url = "http://nas:25600".into();
+        sh.settings_mut("komga").pass = "a\tb".into();
+        sh.settings_mut("mangadex").nsfw = true;
+        assert_eq!(sh.settings("mangadex").lang, "en");
+        sh.follow("mangadex", &servers::Manga { id: "a1b2".into(), title: "Il gatto".into(), ..Default::default() }, true);
+        sh.follows[0].seen = alloc::vec!["c1".into(), "x|y".into()];
         sh.books.push(Book { path: "a.md".into(), title: "A".into(), author: "Io".into(), pos: 5, len: 100, marks: alloc::vec![3, 9], want: true, opened: 4, colls: alloc::vec!["Estate".into()], ..Default::default() });
         sh.books[0].highlight(10, 20, 1);
         sh.books[0].notes[0].text = "riga\tcon\\ tab\ne a capo".into();
@@ -1002,6 +1203,27 @@ mod tests {
         assert!(sh.books[0].done && !sh.books[0].want && sh.books[0].progress() == 100);
         // le righe vecchie (senza sillabazione) si leggono ancora
         assert!(Shelf::from_text("prefs\t0\t0\t2\t1\t0\t0\t7\n").prefs.hyphen);
+    }
+
+    #[test]
+    fn source_tools() {
+        let mut s = State::default();
+        let r = call(&mut s, "biblioteca_sources", "{}").unwrap();
+        assert!(r.starts_with("lingua / language: it") && r.contains("mangadex") && r.contains("prova"));
+        let r = call(&mut s, "biblioteca_source_browse", r#"{"server":"prova","section":"Popolari"}"#).unwrap();
+        assert!(r.contains("Manga"), "{r}");
+        assert!(call(&mut s, "biblioteca_source_browse", r#"{"server":"mangadex"}"#).unwrap_err().contains("Rete"));
+        let r = call(&mut s, "biblioteca_source_settings", r#"{"server":"komga","url":"http://nas:25600","user":"io","password":"x"}"#).unwrap();
+        assert!(r.contains("nas") && !r.contains("x,"));
+        assert_eq!(s.shelf.settings("komga").user, "io");
+        let manga = opds::resolve(opds::DEMO_URL, "demo:sezione/Manga");
+        let r = call(&mut s, "biblioteca_source_manga", &format!(r#"{{"server":"prova","id":"{manga}","follow":true}}"#)).unwrap();
+        assert!(r.contains("seguito") && s.shelf.follows.len() == 1 && !s.shelf.follows[0].seen.is_empty());
+        let saved = |p: &str, b: &[u8]| p.starts_with("Fumetti/") && b.starts_with(b"PK");
+        s.save = saved;
+        let first = r.lines().nth(5).unwrap().split('\t').next().unwrap().to_string();
+        let r = call(&mut s, "biblioteca_source_download", &format!(r#"{{"server":"prova","manga":"{manga}","chapter":"{first}"}}"#)).unwrap();
+        assert!(r.starts_with("scaricato in Fumetti/"), "{r}");
     }
 
     #[test]

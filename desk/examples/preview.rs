@@ -562,7 +562,7 @@ fn biblioteca(new: &dyn Fn(u32) -> Desk, want: &dyn Fn(&str) -> bool, dir: &str)
     const CAN: &str = "biblioteca:Cantico delle creature.pdf";
     const MAN: &str = "biblioteca:manuali/haikuos.md";
     const NEB: &str = "leggi:Fumetti/Gatto Nebbia/Capitolo 1.cbz";
-    let scenes: [(&str, u32, &[&str]); 39] = [
+    let scenes: [(&str, u32, &[&str]); 44] = [
         ("home", 10, &["home"]),
         ("home-notte", 22, &["home"]),
         ("libreria", 10, &["sezione:1"]),
@@ -590,11 +590,16 @@ fn biblioteca(new: &dyn Fn(u32) -> Desk, want: &dyn Fn(&str) -> bool, dir: &str)
         ("fumetti", 10, &["serie_categoria:Gatto Nebbia|Manga", "serie_categoria:Su per la torre|Webtoon", "fumetti:0"]),
         ("fumetti-categoria", 10, &["serie_categoria:Gatto Nebbia|Manga", "categoria:Manga", "fumetti:0"]),
         ("fumetti-serie", 10, &["serie_categoria:Gatto Nebbia|Manga", "serie:Gatto Nebbia"]),
-        ("fumetti-novita", 10, &["fumetti:1"]),
+        ("fumetti-novita", 10, &["registrate", "esplora:mangadex", "manga:0", "segui", "fumetti:1"]),
         ("fumetti-cronologia", 10, &["fumetti:2"]),
         ("fumetti-esplora", 10, &["esplora"]),
-        ("fumetti-esplora-manga", 10, &["esplora:demo:sezione/Manga"]),
-        ("fumetti-download", 10, &["esplora", "scarica:3", "fumetti:4"]),
+        ("fumetti-esplora-tutte", 22, &["lingua:", "esplora"]),
+        ("fumetti-sorgenti", 10, &["esplora:impostazioni", "aperta:mangadex"]),
+        ("fumetti-sorgenti-komga", 10, &["esplora:impostazioni", "aperta:komga"]),
+        ("fumetti-mangadex", 10, &["registrate", "esplora:mangadex"]),
+        ("fumetti-mangadex-manga", 10, &["registrate", "esplora:mangadex", "manga:0", "scarica:0"]),
+        ("fumetti-prova", 10, &["esplora:prova"]),
+        ("fumetti-download", 10, &["registrate", "esplora:mangadex", "manga:0", "scarica:0", "scarica:1", "fumetti:4"]),
         ("manga", 10, &[NEB, "cpagina:0"]),
         ("manga-doppia", 10, &[NEB, "cpagina:1"]),
         ("manga-impostazioni", 10, &[NEB, "cpagina:3", "cimpostazioni"]),

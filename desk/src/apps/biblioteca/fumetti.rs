@@ -9,10 +9,8 @@
 //!    decodificate in anticipo, capitolo dopo in fondo.
 //! La logica (formati, ordine di lettura, rifilo, OPDS) sta in `suite::biblioteca`.
 use super::*;
-use alloc::boxed::Box;
 use prisma::Image;
 use suite::biblioteca::comics::{self, Fit, Mode};
-use suite::biblioteca::opds::{self, Feed, Queue, Source};
 
 pub const TABS: [&str; 5] = ["Libreria", "Novità", "Cronologia", "Esplora", "Download"];
 /// Nomi corti dei modi per il pannello.
@@ -56,25 +54,6 @@ pub(super) struct Reader {
     pub total: i32,
     pub slider: Rect,
     pub decoded: BTreeMap<(String, usize), Decoded>,
-}
-
-/// Esplora: fonti, feed aperti, coda dei download.
-#[derive(Default)]
-pub(super) struct Explore {
-    pub src: usize,
-    pub stack: Vec<(String, Feed)>,
-    pub err: Option<String>,
-    pub queue: Queue,
-    pub thumbs: BTreeMap<String, Option<Bitmap>>,
-    /// Nuova fonte: tipo, nome, indirizzo, campo attivo.
-    pub form: Option<(u8, TextField, TextField, u8)>,
-    pub query: TextField,
-    pub typing: bool,
-}
-
-/// Rete: questa anteprima della scrivania non ne ha, e lo dice.
-fn no_net(url: &str) -> Result<Vec<u8>, String> {
-    Err(format!("Rete non disponibile: {url} non si raggiunge da qui."))
 }
 
 /// Testata di una rivista: il titolo senza il numero in fondo.
@@ -391,6 +370,9 @@ impl Biblioteca {
             list.sort_by_key(|&i| core::cmp::Reverse(self.items[i].mtime));
         }
         let mut y = a.y;
+        if !history {
+            y += self.draw_fresh(cx, p, a);
+        }
         if list.is_empty() {
             let (t, s) = if history { ("Niente letto, per ora", "I capitoli che apri compaiono qui, con la pagina a cui sei arrivato.") } else { ("Nessuna novità", "I capitoli nuovi delle tue serie arrivano qui.") };
             self.empty(cx, p, Rect::new(a.x, y, a.w, 260), if history { Sym::Clock } else { Sym::Bell }, t, s);
@@ -447,271 +429,6 @@ impl Biblioteca {
             y += rh + 4;
         }
         y - a.y
-    }
-
-    // ------------------------------------------------------------ esplora
-
-    fn source(&self) -> Box<dyn Source> {
-        match self.ex.src.checked_sub(1).and_then(|k| self.doc.sources.get(k)) {
-            Some((k, n, u)) => opds::make(k, n, u),
-            None => Box::new(opds::Demo),
-        }
-    }
-
-    /// Apre un feed della fonte scelta (`push`: dentro quello attuale).
-    pub(super) fn open_feed(&mut self, url: &str, push: bool) {
-        let src = self.source();
-        match src.feed(url, &mut no_net) {
-            Ok(f) => {
-                if !push {
-                    self.ex.stack.clear();
-                }
-                self.ex.stack.push((url.into(), f));
-                self.ex.err = None;
-            }
-            Err(e) => {
-                if !push {
-                    self.ex.stack.clear();
-                }
-                self.ex.err = Some(e);
-            }
-        }
-        self.scroll = 0;
-    }
-
-    fn thumb(&mut self, url: &str) -> Option<Bitmap> {
-        if !self.ex.thumbs.contains_key(url) {
-            let src = self.source();
-            let bm = src.get(url, &mut no_net).ok().and_then(|b| prisma::image::decode(&b).ok()).map(|im| to_bitmap(&im, 120, 180));
-            self.ex.thumbs.insert(url.into(), bm);
-        }
-        self.ex.thumbs.get(url).cloned().flatten()
-    }
-
-    fn draw_explore(&mut self, cx: &mut Ctx, p: &mut Painter, a: Rect) -> i32 {
-        let th = *cx.th;
-        let pad = if self.narrow { 12 } else { 28 };
-        let (x0, w) = (a.x + pad, a.w - 2 * pad);
-        let mut y = a.y;
-        if self.ex.stack.is_empty() && self.ex.err.is_none() {
-            let start = self.source().start();
-            self.open_feed(&start, false);
-        }
-        // fonti: pillole, poi «Aggiungi»
-        let names: Vec<String> = core::iter::once(String::from("Catalogo di prova")).chain(self.doc.sources.iter().map(|s| s.1.clone())).collect();
-        let mut x = x0;
-        for (k, n) in names.iter().enumerate() {
-            let on = self.ex.src == k;
-            let pw = p.text_w(th.fs, n) + 24;
-            let r = Rect::new(x, y, pw, th.row_h);
-            p.rrect(r, r.h / 2, if on { th.accent } else { th.sel_soft });
-            p.text_center(r, th.fs, n, if on { rgb(0xFFFFFF) } else { th.text }, Weight::Medium);
-            self.hits.push((r, Hit::Src(k)));
-            x += pw + 8;
-        }
-        let ar = Rect::new(x, y, p.text_w(th.fs, "Aggiungi fonte") + 34, th.row_h);
-        p.stroke(ar, ar.h / 2, 1, th.sep);
-        draw_sym(p, cx.icons, Sym::Plus, Rect::new(ar.x + 10, ar.y + (ar.h - 11) / 2, 11, 11), th.accent);
-        p.text(ar.x + 26, ar.y + (ar.h - th.fs * 5 / 4) / 2, th.fs, "Aggiungi fonte", th.accent);
-        self.hits.push((ar, Hit::SrcAdd));
-        y += th.row_h + 14;
-        // modulo della fonte nuova
-        if let Some((kind, name, url, focus)) = &self.ex.form {
-            let fr = Rect::new(x0, y, w.min(560), th.row_h * 4 + 92);
-            ui::group(p, fr, &th);
-            let mut fy = fr.y + 12;
-            let kinds = ["OPDS", "Komga", "Kavita"];
-            let sr = Rect::new(fr.x + 12, fy, 240, th.row_h);
-            ui::segmented_text(p, sr, &kinds, *kind as usize, &th);
-            for i in 0..3 {
-                self.hits.push((ui::seg_rect(sr, 3, i), Hit::SrcKind(i as u8)));
-            }
-            fy += th.row_h + 10;
-            let hint = ["https://esempio.org/opds", "http://nas:25600 (indirizzo di Komga)", "http://nas:5000 chiave-opds"][*kind as usize];
-            for (k, (lab, f)) in [("Nome", name), ("Indirizzo", url)].into_iter().enumerate() {
-                p.text(fr.x + 12, fy + (th.row_h - th.fs * 5 / 4) / 2, th.fs, lab, th.text2);
-                let r = Rect::new(fr.x + 100, fy, fr.w - 112, th.row_h);
-                f.draw(p, r, *focus == k as u8, &th);
-                if f.text.is_empty() && *focus != k as u8 {
-                    p.text(r.x + 8, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, if k == 0 { "Casa" } else { hint }, th.text3);
-                }
-                self.hits.push((r, Hit::SrcField(k as u8)));
-                fy += th.row_h + 8;
-            }
-            p.text_fit(fr.x + 12, fy + 2, th.fs_small, "Solo cataloghi aperti o tuoi: niente siti pirata. Komga e Kavita parlano OPDS.", th.text2, fr.w - 24, Weight::Regular);
-            let ok = Rect::new(fr.r() - 100, fr.b() - th.row_h - 10, 88, th.row_h + 2);
-            ui::button(p, ok, "Aggiungi", true, &th);
-            self.hits.push((ok, Hit::SrcSave));
-            let no = Rect::new(ok.x - 96, ok.y, 88, ok.h);
-            ui::button(p, no, "Annulla", false, &th);
-            self.hits.push((no, Hit::SrcCancel));
-            y = fr.b() + 16;
-        }
-        // errore (di solito: niente rete)
-        if let Some(e) = self.ex.err.clone() {
-            let r = Rect::new(x0, y, w, 96);
-            ui::group(p, r, &th);
-            draw_sym(p, cx.icons, Sym::Cloud, Rect::new(r.x + 18, r.y + 26, 40, 40), th.text3);
-            p.text_fit(r.x + 74, r.y + 22, th.fs, "Il catalogo non risponde", th.text, r.w - 90, Weight::Bold);
-            p.text_fit(r.x + 74, r.y + 26 + th.fs * 5 / 4, th.fs_small, &e, th.text2, r.w - 90, Weight::Regular);
-            p.text_fit(r.x + 74, r.y + 30 + th.fs * 5 / 4 + th.fs_small * 5 / 4, th.fs_small, "Il catalogo di prova funziona anche senza rete.", th.text2, r.w - 90, Weight::Regular);
-            return r.b() - a.y + 10;
-        }
-        let Some((_, feed)) = self.ex.stack.last().cloned() else { return y - a.y };
-        // briciole: i feed aperti, con l'ultimo in grassetto
-        let mut bx = x0;
-        let depth = self.ex.stack.len();
-        if depth > 1 {
-            let br = Rect::new(bx - 4, y, th.fs + 8, th.row_h);
-            draw_sym(p, cx.icons, Sym::Back, br.inset(5), th.accent);
-            self.hits.push((br, Hit::FeedBack));
-            bx += th.fs + 10;
-        }
-        p.text_ex(bx, y + (th.row_h - th.fs_title * 5 / 4) / 2, th.fs_title, &feed.title, th.text, Face::Ui, Weight::Bold);
-        // ricerca nel catalogo
-        if feed.search("x").is_some() {
-            let fw = 220.min(w / 2);
-            let fr = Rect::new(x0 + w - fw, y, fw, th.row_h);
-            ui::search_field(p, cx.icons, fr, &self.ex.query.text, self.ex.typing, "Cerca nel catalogo", &th);
-            self.hits.push((fr, Hit::FeedSearch));
-        }
-        y += th.row_h + 14;
-        if feed.entries.is_empty() {
-            p.text(x0, y, th.fs, "Nessuna voce in questo catalogo.", th.text2);
-            return y - a.y + 40;
-        }
-        let rh = 118;
-        for (k, e) in feed.entries.iter().enumerate() {
-            let row = Rect::new(x0 - 8, y, w + 16, if e.acquisition().is_some() { rh } else { th.row_h * 2 + 8 });
-            if row.contains(self.mouse.0, self.mouse.1) {
-                p.rrect(row, 10, th.hover);
-            }
-            let mut tx = x0;
-            if let Some(t) = e.thumbnail().map(|l| l.href.clone()) {
-                let tr = Rect::new(x0, row.y + 8, (rh - 16) * 2 / 3, rh - 16);
-                p.shadow(tr, 3, 6, 2, rgba(0, 50));
-                match self.thumb(&t) {
-                    Some(bm) => p.image(&bm, tr, 3),
-                    None => p.rrect(tr, 3, th.sel_soft),
-                }
-                tx = tr.r() + 14;
-            } else if e.navigation().is_some() {
-                let ir = Rect::new(x0, row.y + (row.h - 28) / 2, 28, 28);
-                p.rrect(ir, 7, fade(th.accent, 40));
-                draw_sym(p, cx.icons, Sym::Folder, ir.inset(6), th.accent);
-                tx = ir.r() + 12;
-            }
-            let tw = row.r() - tx - 140;
-            p.text_fit(tx, row.y + 10, th.fs, &e.title, th.text, tw, Weight::Bold);
-            let mut ty = row.y + 12 + th.fs * 5 / 4;
-            let sub = [e.authors.join(", "), e.categories.join(" · ")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" — ");
-            if !sub.is_empty() {
-                p.text_fit(tx, ty, th.fs_small, &sub, th.text2, tw, Weight::Regular);
-                ty += th.fs_small * 5 / 4 + 6;
-            }
-            if !e.summary.is_empty() {
-                let lines = if e.acquisition().is_some() { 2 } else { 1 };
-                for l in ui::wrap(p, &e.summary, th.fs_small, tw).iter().take(lines) {
-                    p.text(tx, ty, th.fs_small, l, th.text2);
-                    ty += th.fs_small * 5 / 4 + 2;
-                }
-            }
-            match (e.acquisition(), e.navigation()) {
-                (Some(l), _) => {
-                    let dest = opds::destination(&l.href);
-                    let have = self.items.iter().any(|it| it.path.ends_with(&dest));
-                    let queued = self.ex.queue.items.iter().find(|d| d.url == l.href).map(|d| d.state.clone());
-                    let (label, primary) = match (have, queued) {
-                        (true, _) | (_, Some(opds::State::Done(_))) => ("Apri", false),
-                        (_, Some(opds::State::Waiting)) => ("In coda…", false),
-                        (_, Some(opds::State::Failed(_))) => ("Riprova", true),
-                        _ => ("Scarica", true),
-                    };
-                    let br = Rect::new(row.r() - 118, row.y + (row.h - th.row_h) / 2, 104, th.row_h + 2);
-                    ui::button(p, br, label, primary, &th);
-                    if !primary && label == "Apri" {
-                        draw_sym(p, cx.icons, Sym::Check, Rect::new(br.x - 20, br.y + (br.h - 12) / 2, 12, 12), th.green);
-                    }
-                    self.hits.push((br, Hit::Get(k)));
-                }
-                (None, Some(_)) => {
-                    draw_sym(p, cx.icons, Sym::Chevron, Rect::new(row.r() - 26, row.y + (row.h - 12) / 2, 12, 12), th.text3);
-                    self.hits.push((row, Hit::Entry(k)));
-                }
-                _ => {}
-            }
-            y += row.h + 6;
-        }
-        y - a.y
-    }
-
-    fn draw_downloads(&mut self, cx: &mut Ctx, p: &mut Painter, a: Rect) -> i32 {
-        let th = *cx.th;
-        let pad = if self.narrow { 12 } else { 28 };
-        let (x0, w) = (a.x + pad, a.w - 2 * pad);
-        let mut y = a.y;
-        if self.ex.queue.items.is_empty() {
-            self.empty(cx, p, Rect::new(a.x, y, a.w, 260), Sym::Download, "Nessun download", "Scarica capitoli dai cataloghi in Esplora: arrivano in Documenti/Fumetti.");
-            return 260;
-        }
-        let done = self.ex.queue.items.iter().filter(|d| !matches!(d.state, opds::State::Waiting)).count();
-        p.text_ex(x0, y, th.fs_title, &format!("{} in coda · {done} finiti", self.ex.queue.waiting()), th.text, Face::Ui, Weight::Bold);
-        if done > 0 {
-            let t = "Togli i finiti";
-            let tw = p.text_w(th.fs, t);
-            let r = Rect::new(x0 + w - tw, y, tw, th.fs * 3 / 2);
-            p.text(r.x, r.y + 2, th.fs, t, th.accent);
-            self.hits.push((r, Hit::ClearDone));
-        }
-        y += th.fs_title * 2;
-        for (k, d) in self.ex.queue.items.clone().iter().enumerate() {
-            let row = Rect::new(x0 - 8, y, w + 16, th.row_h * 2 + 6);
-            if k % 2 == 1 {
-                p.rrect(row, 10, if th.dark { rgba(0xFFFFFF, 6) } else { rgba(0, 6) });
-            }
-            let (sym, col, state) = match &d.state {
-                opds::State::Waiting => (Sym::Clock, th.text2, String::from("In coda")),
-                opds::State::Done(n) => (Sym::Done, th.green, format!("Scaricato · {} kB · Documenti/Fumetti/{}", n / 1024, d.dest)),
-                opds::State::Failed(e) => (Sym::Info, th.red, format!("Non riuscito: {e}")),
-            };
-            draw_sym(p, cx.icons, sym, Rect::new(x0, row.y + (row.h - 20) / 2, 20, 20), col);
-            p.text_fit(x0 + 32, row.y + 8, th.fs, &d.title, th.text, w - 160, Weight::Medium);
-            p.text_fit(x0 + 32, row.y + 10 + th.fs * 5 / 4, th.fs_small, &state, th.text2, w - 160, Weight::Regular);
-            if matches!(d.state, opds::State::Done(_)) {
-                let br = Rect::new(row.r() - 96, row.y + (row.h - th.row_h) / 2, 84, th.row_h);
-                ui::button(p, br, "Leggi", false, &th);
-                self.hits.push((br, Hit::DlOpen(k)));
-            }
-            y += row.h + 6;
-        }
-        y - a.y
-    }
-
-    /// Un passo della coda: scarica un file e lo salva in Documenti/Fumetti/<serie>/.
-    pub(super) fn download_step(&mut self, fs: &mut Fs, now: u32) -> bool {
-        if self.ex.queue.waiting() == 0 {
-            return false;
-        }
-        let src = self.source();
-        let mut save = |dest: &str, b: &[u8]| {
-            let mut dir = fs.docs;
-            let mut parts = core::iter::once("Fumetti").chain(dest.split('/')).peekable();
-            while let Some(name) = parts.next() {
-                if parts.peek().is_none() {
-                    match fs.lookup(dir, name) {
-                        Some(f) => fs.write(f, b.to_vec()),
-                        None => _ = fs.add(dir, name, FKind::Blob(b.to_vec()), b.len() as u64, now),
-                    }
-                    return true;
-                }
-                dir = match fs.lookup(dir, name) {
-                    Some(d) => d,
-                    None => fs.add(dir, name, FKind::Folder, 0, now),
-                };
-            }
-            false
-        };
-        self.ex.queue.step(&*src, &mut no_net, &mut save)
     }
 
     // ------------------------------------------------------------ riviste
@@ -1380,72 +1097,8 @@ impl Biblioteca {
                     self.dirty = true;
                 }
             }
-            Hit::Src(k) => {
-                self.ex.src = k;
-                self.ex.thumbs.clear();
-                let s = self.source().start();
-                self.open_feed(&s, false);
-            }
-            Hit::SrcAdd => self.ex.form = Some((0, TextField::default(), TextField::default(), 0)),
-            Hit::SrcKind(k) => {
-                if let Some(f) = &mut self.ex.form {
-                    f.0 = k;
-                }
-            }
-            Hit::SrcField(k) => {
-                if let Some(f) = &mut self.ex.form {
-                    f.3 = k;
-                }
-            }
-            Hit::SrcCancel => self.ex.form = None,
-            Hit::SrcSave => self.save_source(),
-            Hit::FeedBack => {
-                self.ex.stack.pop();
-                self.scroll = 0;
-            }
-            Hit::FeedSearch => self.ex.typing = true,
-            Hit::Entry(k) => {
-                if let Some(u) = self.ex.stack.last().and_then(|f| f.1.entries.get(k)).and_then(|e| e.navigation()).map(|l| l.href.clone()) {
-                    self.open_feed(&u, true);
-                }
-            }
-            Hit::Get(k) => {
-                let Some(e) = self.ex.stack.last().and_then(|f| f.1.entries.get(k)).cloned() else { return };
-                let Some(l) = e.acquisition() else { return };
-                let dest = opds::destination(&l.href);
-                if let Some(i) = self.items.iter().position(|it| it.path.ends_with(&dest)) {
-                    return self.read(cx.fs, i);
-                }
-                self.ex.queue.push(&e.title, &l.href);
-            }
-            Hit::ClearDone => self.ex.queue.items.retain(|d| d.state == opds::State::Waiting),
-            Hit::DlOpen(k) => {
-                if let Some(d) = self.ex.queue.items.get(k) {
-                    let dest = d.dest.clone();
-                    self.refresh(cx.fs);
-                    if let Some(i) = self.items.iter().position(|it| it.path.ends_with(&dest)) {
-                        self.read(cx.fs, i);
-                    }
-                }
-            }
             _ => {}
         }
-    }
-
-    fn save_source(&mut self) {
-        let Some((k, name, url, _)) = self.ex.form.take() else { return };
-        let url = url.text.trim().replace(['\t', '\n'], "");
-        if url.is_empty() {
-            self.ex.form = Some((k, name, TextField::default(), 1));
-            return;
-        }
-        let kind = ["OPDS", "Komga", "Kavita"][k as usize % 3];
-        let name = if name.text.trim().is_empty() { String::from(kind) } else { name.text.trim().replace('\t', " ") };
-        self.doc.sources.push((kind.into(), name, url));
-        self.ex.src = self.doc.sources.len();
-        self.dirty = true;
-        let s = self.source().start();
-        self.open_feed(&s, false);
     }
 
     /// Tasti nei campi delle viste dei fumetti (categoria nuova, fonte, ricerca nel catalogo).
@@ -1466,33 +1119,13 @@ impl Biblioteca {
             }
             return true;
         }
-        if let Some(f) = self.ex.form.as_mut() {
-            match k {
-                Key::Esc => self.ex.form = None,
-                Key::Enter => self.save_source(),
-                Key::Tab => f.3 ^= 1,
-                _ => _ = if f.3 == 0 { f.1.key(k, m) } else { f.2.key(k, m) },
-            }
-            return true;
-        }
-        if self.ex.typing {
-            match k {
-                Key::Esc => self.ex.typing = false,
-                Key::Enter => {
-                    self.ex.typing = false;
-                    let q = self.ex.query.text.clone();
-                    if let Some(u) = self.ex.stack.last().and_then(|f| f.1.search(&q)) {
-                        self.open_feed(&u, true);
-                    }
-                }
-                _ => _ = self.ex.query.key(k, m),
-            }
+        if self.sources_typing(k, m) {
             return true;
         }
         false
     }
 
     pub(super) fn comics_typing_active(&self) -> bool {
-        self.new_cat.is_some() || self.ex.form.is_some() || self.ex.typing
+        self.new_cat.is_some() || self.ex.typing()
     }
 }

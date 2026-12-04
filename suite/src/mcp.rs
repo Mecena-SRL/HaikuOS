@@ -19,11 +19,15 @@ pub struct State {
     pub music: musica::Musica,
     pub load: fn(&str) -> Option<Vec<u8>>,
     pub save: fn(&str, &[u8]) -> bool,
+    /// Rete per le sorgenti di Biblioteca (senza: solo il catalogo di prova) e pausa in ms tra
+    /// le richieste, per rispettare i limiti delle API.
+    pub fetch: fn(&biblioteca::servers::Get) -> Result<Vec<u8>, String>,
+    pub wait: fn(u64),
 }
 
 impl Default for State {
     fn default() -> State {
-        State { library: Default::default(), song: Default::default(), project: Default::default(), shelf: Default::default(), music: Default::default(), load: |_| None, save: |_, _| false }
+        State { library: Default::default(), song: Default::default(), project: Default::default(), shelf: Default::default(), music: Default::default(), load: |_| None, save: |_, _| false, fetch: biblioteca::servers::offline, wait: |_| {} }
     }
 }
 

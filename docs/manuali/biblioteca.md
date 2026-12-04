@@ -128,13 +128,40 @@ La vista dei fumetti ha cinque schede, come Komikku:
   capitolo.
 - **Novità**: i capitoli arrivati per ultimi, raggruppati per giorno.
 - **Cronologia**: gli ultimi capitoli letti, con la pagina a cui sei arrivato.
-- **Esplora**: i cataloghi **OPDS**, compresi i server **Komga** e **Kavita**. Il
-  **catalogo di prova** funziona senza rete: sezioni, ricerca, copertine e un capitolo nuovo
-  da scaricare. **Aggiungi** salva una fonte (nome e indirizzo).
-- **Download**: la coda dei download, un file per volta. I capitoli finiscono in
-  *Fumetti/<serie>* e compaiono subito nella libreria.
+- **Esplora**: le **sorgenti** (vedi sotto), con il filtro per lingua.
+- **Download**: la coda dei capitoli, con le pagine scaricate. I capitoli finiscono in
+  *Documenti/Fumetti/<serie>* come CBZ (con i crediti dentro) e compaiono subito nella
+  libreria; i libri di Gutenberg in *Documenti/Libri*.
 
-Biblioteca non cerca né legge siti pirata: solo cataloghi OPDS che scegli tu e file tuoi.
+### Le sorgenti
+
+Come in Komikku, ogni sorgente ha le sue sezioni (**In italiano**, **Popolari**, **Novità**),
+la ricerca, la scheda del manga con i capitoli e il pulsante **Segui**: le serie seguite
+compaiono in cima alle **Novità**, con i capitoli nuovi (**Controlla** le aggiorna).
+
+| Sorgente | Cos'è | Cosa serve |
+|---|---|---|
+| **MangaDex** | manga tradotti dalla comunità, molti in italiano (API pubblica) | niente; rete |
+| **Catalogo di prova** | sezioni, ricerca e capitoli da scaricare | niente: funziona senza rete |
+| **Project Gutenberg** | libri di pubblico dominio in EPUB, anche italiani (OPDS) | rete |
+| **Komga** | il tuo server di fumetti (API REST) | indirizzo, utente e password o chiave API |
+| **Kavita** | il tuo server, dal suo catalogo OPDS | indirizzo e chiave API |
+| **Suwayomi** | la libreria del tuo server Suwayomi | indirizzo (utente e password se li chiede) |
+| **Catalogo OPDS** | qualsiasi catalogo OPDS | l'indirizzo del feed |
+
+L'**italiano** è la lingua predefinita: la lista delle sorgenti, le sezioni e i capitoli di
+MangaDex sono in italiano finché non scegli un'altra lingua (o **Tutte**) in alto. Il
+pulsante **Sorgenti** apre le impostazioni: accendere o spegnere ogni sorgente, la lingua
+dei capitoli, i **contenuti per adulti** (spenti di serie), il **risparmio dati** di
+MangaDex, indirizzo e credenziali dei tuoi server.
+
+MangaDex chiede rispetto: Biblioteca si presenta con il suo nome, fa al massimo quattro
+richieste al secondo e solo quando lo chiedi tu, e mostra i gruppi di traduzione di ogni
+capitolo. I capitoli che stanno solo sul sito dell'editore (per esempio MANGA Plus) restano
+lì: si vede «Sul sito dell'editore».
+
+Biblioteca non cerca né legge siti pirata o aggregatori di scan: solo editori ufficiali,
+archivi aperti, i tuoi server e i tuoi file.
 
 La **pagina della serie** mostra copertina, autore, generi, trama, il pulsante **Continua**
 (o **Inizia**), il modo di lettura della serie, le categorie e i **capitoli**: letti in
@@ -215,11 +242,16 @@ del file; i manuali si chiamano `biblioteca:manuali/<nome>.md`.
 | `biblioteca_comic {path, page?, mode?, mark?}` | apre un fumetto: serie, pagine, modo, pagine a schermo |
 | `biblioteca_series {series?, category?, on?}` | le serie con i capitoli letti; mette una serie in una categoria |
 | `biblioteca_opds {source?, server?, url?, query?}` | sfoglia un catalogo OPDS (o quello di prova) |
+| `biblioteca_sources {lang?}` | le sorgenti nella lingua scelta (italiano di serie) |
+| `biblioteca_source_settings {server, on?, lang?, nsfw?, data_saver?, url?, user?, password?, key?}` | le impostazioni di una sorgente |
+| `biblioteca_source_browse {server, section? o query?, page?}` | sezioni e ricerca di una sorgente |
+| `biblioteca_source_manga {server, id, follow?}` | scheda e capitoli; segue la serie |
+| `biblioteca_source_download {server, manga, chapter}` | scarica un capitolo in CBZ |
 | `biblioteca_download {url, source?, dir?}` | scarica un capitolo nella cartella della sua serie |
 | `biblioteca_comic_prefs {mode?, fit?, background?, double?, cover_alone?, crop?, landscape_zoom?}` | le impostazioni del lettore di fumetti |
 
 Lo stato sta nel file `~/.biblioteca`, una riga per voce: `prefs`, `comic`, `coll`, `cat`,
-`serie`, `source`, `book`, `note`.
+`serie`, `source`, `lingua`, `server`, `follow`, `book`, `note`.
 
 ## Cosa manca
 
@@ -228,7 +260,10 @@ Lo stato sta nel file `~/.biblioteca`, una riga per voce: `prefs`, `comic`, `col
 - Senza appunti di sistema, «Copia» diventa **Cerca**.
 - Niente lettura ad alta voce (manca una voce sintetica) né sincronizzazione.
 - Fumetti: niente CBR (RAR è proprietario) né CB7; WebP solo senza perdita.
-- Esplora: senza rete funziona solo il catalogo di prova; Komga e Kavita devono permettere
-  l'accesso senza password (Kavita vuole la chiave nell'indirizzo).
+- Sorgenti: senza rete funziona solo il catalogo di prova. La rete blocca la finestra
+  mentre carica una pagina della sorgente (le copertine e i download no). Le password dei
+  tuoi server restano in chiaro in `~/.biblioteca`.
+- Niente MANGA Plus (la sua API non è pubblica né documentata, e non ha l'italiano) né
+  Webtoon (nessuna API pubblica): i loro capitoli su MangaDex si aprono sul loro sito.
 - La sillabazione segue le regole, non un dizionario: qualche parola straniera si spezza
   male (meglio spegnerla per i libri in inglese).
