@@ -152,6 +152,8 @@ fn main() {
         ("modifica", "modifica"),
         ("eliminati", "eliminati"),
         ("importa", "importa"),
+        ("importa-avvio", "importa:avvio"),
+        ("esporta", "esporta"),
         ("condivisi", "condivisi"),
         ("notte", "ricordi"),
         ("notte-info", "info:/Utenti/utente/Immagini/Portofino.jpg"),
@@ -163,7 +165,15 @@ fn main() {
         let mut d = new(if n.starts_with("notte") { 22 } else { 10 });
         let jpg = include_bytes!("data/portofino.jpg").to_vec();
         let (pics, dl) = (d.fs.pictures, d.fs.downloads);
-        d.fs.add(if n == "importa" { dl } else { pics }, "Portofino.jpg", haiku_desk::fs::Kind::Blob(jpg.clone()), jpg.len() as u64, 1000);
+        d.fs.add(if n.starts_with("importa") { dl } else { pics }, "Portofino.jpg", haiku_desk::fs::Kind::Blob(jpg.clone()), jpg.len() as u64, 1000);
+        if n == "importa-avvio" {
+            // una cartella grande: l'importazione è ancora a metà
+            let dir = d.fs.mkdir(dl, "Vacanze 2026", 1000);
+            for i in 0..120 {
+                let sc = [haiku_desk::art::Scene::Sunset, haiku_desk::art::Scene::Flowers][i % 2];
+                d.fs.add(dir, &format!("IMG_{:04}.jpg", 3100 + i), haiku_desk::fs::Kind::Image { scene: sc, seed: i as u32, w: 4032, h: 3024, cap: 0 }, 2_000_000, 1000);
+            }
+        }
         let id = d.open(AppKind::Photos, None);
         d.zoom(id);
         d.settle();
@@ -173,7 +183,7 @@ fn main() {
     }
     // Musica: una scena per vista, con un MP3 vero (tag e copertina), un WebM VP8+Vorbis
     // e i suoi sottotitoli SRT.
-    let musica: [(&str, &str, u32); 23] = [
+    let musica: [(&str, &str, u32); 24] = [
         ("recenti", "recenti", 10),
         ("album", "album", 10),
         ("album-dettaglio", "suona:Stagioni|album:Stagioni", 10),
@@ -195,6 +205,7 @@ fn main() {
         ("converti", "brani|converti:brano.mp3", 10),
         ("nuova-smart", "nuova-smart", 10),
         ("mini", "file:brano.mp3|mini", 10),
+        ("testo-lrc", "file:brano.mp3|testo|pos:6200|pausa", 10),
         ("notte", "suona:Pendolari|album:Pendolari", 22),
         ("notte-ora", "suona:Primavera|ora", 22),
     ];
@@ -211,6 +222,9 @@ fn main() {
         }
         let srt = String::from_utf8(data("clip.srt")).unwrap();
         d.fs.add(mo, "clip.srt", haiku_desk::fs::Kind::Text(srt), 300, 1000);
+        // testo sincronizzato del brano (LRC)
+        let lrc = "[ti:Lanterne sul porto]\n[00:00.50]Si accendono le lanterne\n[00:02.80]una a una sul porto\n[00:05.10]il mare tiene il tempo\n[00:07.40]delle barche che tornano\n[00:09.70]e la sera si fa piano\n[00:12.00]una luce sola\n";
+        d.fs.add(mu, "brano.lrc", haiku_desk::fs::Kind::Text(lrc.into()), lrc.len() as u64, 1000);
         let id = d.open(AppKind::Music, None);
         if n == "mini" && d.w >= 900 {
             d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 2 - 170, 120, 340, 400));
@@ -235,7 +249,7 @@ fn main() {
         }
     }
     // Lumen: alcune foto già sviluppate (documenti accanto alle foto, come li salva l'app).
-    let lumen_scenes = ["lumen-libreria", "lumen-regola", "lumen-colore", "lumen-curva", "lumen-confronto", "lumen-preset", "lumen-ritaglio", "lumen-esporta", "lumen-vuota", "lumen-scuro"];
+    let lumen_scenes = ["lumen-libreria", "lumen-regola", "lumen-colore", "lumen-curva", "lumen-confronto", "lumen-preset", "lumen-ritaglio", "lumen-esporta", "lumen-vuota", "lumen-scuro", "lumen-ritocca", "lumen-pennello", "lumen-affiancata", "lumen-obiettivo"];
     for n in lumen_scenes {
         if !want(n) && !want("lumen") {
             continue;
@@ -290,6 +304,30 @@ fn main() {
                 }
                 "lumen-esporta" => l.export = Some((lm::Export::default(), 0)),
                 "lumen-vuota" => l.mode = Mode::Loupe,
+                "lumen-ritocca" | "lumen-pennello" => {
+                    l.tab = Tab::Local;
+                    let mut m = lm::Mask::new(0);
+                    (m.g, m.adj[0], m.adj[3]) = ([3200, 3600, 2200, 2600], 60, 25);
+                    let mut g = lm::Mask::new(1);
+                    (g.g, g.adj[0], g.adj[4]) = ([5000, 0, 5000, 4200], -55, -20);
+                    let mut b = lm::Mask::new(2);
+                    b.brush = (0..14).map(|k| (5600 + k * 220, 7000 + (k % 5) * 120)).collect();
+                    (b.size, b.adj[3]) = (500, -80);
+                    l.live.masks = vec![m, g, b];
+                    l.live.spots = vec![lm::Spot { x: 7200, y: 2500, r: 300, sx: 6400, sy: 2500, clone: false }];
+                    l.mask_sel = Some(if n == "lumen-ritocca" { 0 } else { 2 });
+                }
+                "lumen-affiancata" => {
+                    l.mode = Mode::Compare;
+                    l.side_by_side = true;
+                }
+                "lumen-obiettivo" => {
+                    l.folded = [true, true, true, true, true, true, true, false, true, true, true];
+                    l.live.set(lm::LENS, 35);
+                    l.live.set(lm::LENS + 1, 40);
+                    l.live.set(lm::NOISE, 30);
+                    l.live.set(lm::NOISE_COLOR, 50);
+                }
                 "lumen-scuro" => l.mode = Mode::Compare,
                 _ => {}
             }

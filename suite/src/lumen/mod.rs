@@ -48,7 +48,7 @@ pub const PARAMS: [Param; N] = [
     p("viraggio-bilanciamento", "Bilanciamento", -100, 100, 0),
     p("nitidezza", "Nitidezza", 0, 150, 0),
     p("nitidezza-raggio", "Raggio", 5, 30, 10),
-    p("rumore", "Rumore luminanza", 0, 100, 0),
+    p("rumore", "Riduci rumore", 0, 100, 0),
     p("rumore-colore", "Rumore colore", 0, 100, 0),
     p("vignetta", "Vignettatura", -100, 100, 0),
     p("vignetta-centro", "Punto medio", 0, 100, 50),
@@ -107,9 +107,9 @@ pub const SECTIONS: [(&str, &str, core::ops::Range<usize>); 11] = [
     ("colore", "Colore", 0..0),
     ("viraggio", "Viraggio diviso", 12..17),
     ("dettaglio", "Dettaglio", 17..21),
+    ("obiettivo", "Correzioni obiettivo", 35..37),
     ("effetti", "Effetti", 21..25),
     ("bianconero", "Bianco e nero", 25..26),
-    ("obiettivo", "Correzioni obiettivo", 35..37),
     ("ritaglio", "Ritaglio", 26..35),
 ];
 

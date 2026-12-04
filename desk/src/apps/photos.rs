@@ -23,7 +23,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use suite::kairos::{self as k, Library, Memory, Photo, Place, Zoom, CROPS, FILTERS};
+use suite::kairos::{self as k, Library, Memory, Photo, Place, Style, Zoom, CROPS, FILTERS, TRANSITIONS};
 
 /// Sezioni della barra laterale e pagine di dettaglio.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -88,6 +88,12 @@ enum Hit {
     Edit(Field),
     Scrim,
     Block,
+    /// Ricordo: transizione e musica (0 tema, 1.. brani, `u16::MAX` niente).
+    MemFx(u8),
+    MemSong(u16),
+    /// Importa: cartella sì/no; esporta: campo nome (0) o cartella (1).
+    ImportDir(Id),
+    ExField(u8),
 }
 
 // pulsanti (Hit::Btn)
@@ -118,13 +124,15 @@ const B_CLOSE: u8 = 24;
 const B_FX: u8 = 25;
 const B_SONG: u8 = 26;
 const B_RESTORE: u8 = 27;
+const B_EX_JPEG: u8 = 28;
+const B_EX_PNG: u8 = 29;
+const B_EX_GO: u8 = 30;
 
 /// Lato delle celle per livello di zoom (Cmd + / Cmd -).
 const LEVELS: [i32; 5] = [56, 84, 124, 176, 248];
 /// Durata di una diapositiva e della transizione (ms).
 const SLIDE: u32 = 3800;
 const FADE: u32 = 800;
-const TRANSITIONS: [&str; 3] = ["Ken Burns", "Dissolvenza", "Scorrimento"];
 
 /// Presentazione o ricordo in riproduzione.
 pub struct Show {
@@ -154,6 +162,16 @@ enum Tile {
     Bar(String, Vec<(u8, &'static str)>),
     Suggest(usize, String),
     Empty(Sym, &'static str, &'static str),
+    /// Stile del film di un ricordo: transizioni e musica.
+    Style(usize),
+}
+
+/// Foglio Esporta: JPEG o PNG, nome (con una foto sola), cartella, campo attivo.
+pub struct ExportSheet {
+    pub jpeg: bool,
+    pub name: TextField,
+    pub dir: TextField,
+    focus: u8,
 }
 
 #[derive(Default)]
@@ -199,6 +217,10 @@ pub struct Photos {
     edit: Option<(Field, TextField)>,
     pub show: Option<Show>,
     pub importing: bool,
+    /// Cartelle escluse dall'importazione e importazione in corso (file rimasti, quanti in tutto).
+    import_off: Vec<Id>,
+    job: Option<(Vec<Id>, usize)>,
+    pub exporting: Option<ExportSheet>,
     picker: bool,
     narrow: bool,
     hits: Vec<(Rect, Hit)>,
@@ -308,6 +330,9 @@ impl Photos {
             edit: None,
             show: None,
             importing: false,
+            import_off: Vec::new(),
+            job: None,
+            exporting: None,
             picker: false,
             narrow: false,
             hits: Vec::new(),
@@ -575,18 +600,50 @@ impl Photos {
         fs.all_of(fs.home, is_media).into_iter().filter(|&id| !self.ids.contains(&Some(id))).collect()
     }
 
-    fn import_all(&mut self, cx: &mut Ctx) {
-        let now = stamp_of(cx.now_min);
-        let c = self.candidates(cx.fs);
-        for &id in &c {
-            let p = Self::photo_of(cx.fs, id, now);
-            self.lib.add(p);
-            self.ids.push(Some(id));
+    /// Da importare, per cartella (Download, Scrivania, Documenti e le loro sottocartelle).
+    fn sources(&self, fs: &Fs) -> Vec<(Id, Vec<Id>)> {
+        let mut v: Vec<(Id, Vec<Id>)> = Vec::new();
+        for id in self.candidates(fs) {
+            let d = fs.node(id).parent;
+            match v.iter_mut().find(|x| x.0 == d) {
+                Some(x) => x.1.push(id),
+                None => v.push((d, vec![id])),
+            }
         }
-        self.importing = false;
-        self.changed(cx);
-        self.toast(format!("{} elementi importati", c.len()));
-        self.go(View::Imports);
+        v
+    }
+
+    /// Avvia l'importazione delle cartelle scelte: qualche file per fotogramma, con l'avanzamento.
+    fn import_all(&mut self, cx: &mut Ctx) {
+        let files: Vec<Id> = self.sources(cx.fs).into_iter().filter(|s| !self.import_off.contains(&s.0)).flat_map(|s| s.1).rev().collect();
+        if files.is_empty() {
+            self.importing = false;
+            return;
+        }
+        let n = files.len();
+        self.job = Some((files, n));
+    }
+
+    /// Un passo dell'importazione; alla fine la vista Importazioni.
+    fn import_step(&mut self, cx: &mut Ctx) {
+        let Some((mut files, n)) = self.job.take() else { return };
+        let now = stamp_of(cx.now_min);
+        for _ in 0..3 {
+            let Some(id) = files.pop() else { break };
+            if cx.fs.exists(id) {
+                let p = Self::photo_of(cx.fs, id, now);
+                self.lib.add(p);
+                self.ids.push(Some(id));
+            }
+        }
+        if files.is_empty() {
+            self.importing = false;
+            self.changed(cx);
+            self.toast(format!("{n} elementi importati"));
+            self.go(View::Imports);
+        } else {
+            self.job = Some((files, n));
+        }
     }
 
     fn toast(&mut self, s: String) {
@@ -771,7 +828,7 @@ impl Photos {
                     l.t.push((Rect::new(x, l.h, w, eh(&l)), Tile::Empty(Sym::Memories, "Ancora nessun ricordo", "Kairos crea i ricordi da sé quando ci sono abbastanza foto di un luogo, di una persona o di un mese.")));
                 } else {
                     let cards = self.mems.iter().enumerate().map(|(i, m)| (Hit::Card(View::Memory(i)), self.lib.key_photo(&m.items), m.title.clone(), m.sub.clone())).collect();
-                    self.cards(&mut l, cards, 2, x, w, if self.narrow { 180 } else { 260 }, (4, 5));
+                    self.cards(&mut l, cards, 2, x, w, if self.narrow { 180 } else { 260 }, if self.narrow { (4, 3) } else { (4, 5) });
                 }
             }
             View::People => {
@@ -872,7 +929,10 @@ impl Photos {
                 if let View::Memory(m) = v {
                     let hero = if self.narrow { 150 } else { 300 };
                     l.t.push((Rect::new(x, l.h, w, hero), Tile::Card(Hit::Play(m), self.lib.key_photo(&items), self.view_name(v), sub, 4)));
-                    l.h += hero + 20;
+                    l.h += hero + 14;
+                    let sh = 2 * (th.fs + 14) + 18 + if self.narrow { th.fs + 14 } else { 0 };
+                    l.t.push((Rect::new(x, l.h, w, sh), Tile::Style(m)));
+                    l.h += sh + 12;
                 } else {
                     if let View::Place(n) = v {
                         let mh = if self.narrow { 110 } else { 200 };
@@ -957,6 +1017,7 @@ impl Photos {
                     self.hits.push((r, Hit::Suggest(*n)));
                 }
                 Tile::Empty(sym, t, b) => ui::empty_state(p, cx.icons, r, *sym, t, b, &th),
+                Tile::Style(m) => self.draw_style(cx, p, r, *m),
             }
         }
         // data che scorre sopra la griglia di Tutte le foto (come Foto)
@@ -1073,6 +1134,146 @@ impl Photos {
         }
     }
 
+    /// Stile del film di un ricordo: chip delle transizioni e della musica (come in Foto).
+    fn draw_style(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, m: usize) {
+        let th = *cx.th;
+        let Some(title) = self.mems.get(m).map(|m| m.title.clone()) else { return };
+        let st = self.lib.style(&title);
+        let list = songs(cx.fs);
+        let cur = match st.song.as_str() {
+            "" => 0,
+            "-" => u16::MAX,
+            p => list.iter().position(|&id| cx.fs.path(id) == p).map_or(0, |i| i as u16 + 1),
+        };
+        let h = th.fs + 14;
+        let lw = if self.narrow { 0 } else { p.text_w_ex(th.fs_small, "Transizione", crate::text::Face::Ui, Weight::Bold) + 18 };
+        let mut y = r.y;
+        for row in 0..2 {
+            let label = ["Transizione", "Musica"][row];
+            if self.narrow {
+                p.text_ex(r.x, y, th.fs_small, label, th.text2, crate::text::Face::Ui, Weight::Bold);
+                y += th.fs_small + 6;
+            } else {
+                p.text_ex(r.x, y + (h - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text2, crate::text::Face::Ui, Weight::Bold);
+            }
+            let mut x = r.x + lw;
+            let chips: Vec<(String, Hit, bool)> = if row == 0 {
+                TRANSITIONS.iter().enumerate().map(|(i, t)| (String::from(*t), Hit::MemFx(i as u8), st.fx as usize == i)).collect()
+            } else {
+                let mut v = vec![(String::from("Tema di Kairos"), Hit::MemSong(0), cur == 0)];
+                v.extend(list.iter().enumerate().take(6).map(|(i, &id)| {
+                    let n = cx.fs.node(id).name.clone();
+                    (String::from(n.rsplit_once('.').map_or(n.as_str(), |x| x.0)), Hit::MemSong(i as u16 + 1), cur == i as u16 + 1)
+                }));
+                v.push((String::from("Nessuna"), Hit::MemSong(u16::MAX), cur == u16::MAX));
+                v
+            };
+            let old = p.clip_to(Rect::new(r.x, y, r.w, h));
+            for (t, hit, on) in chips {
+                let tw = (p.text_w(th.fs_small, &t) + 26).min(180);
+                if x + tw > r.r() {
+                    break;
+                }
+                let cr = Rect::new(x, y, tw, h);
+                p.rrect(cr, h / 2, if on { th.accent } else if self.hot == Some(hit) { th.hover } else { th.sel_soft });
+                if row == 1 && x == r.x + lw {
+                    draw_sym(p, cx.icons, Sym::Music, Rect::new(cr.x + 9, cr.cy() - 5, 10, 10), if on { rgb(0xFFFFFF) } else { th.text2 });
+                }
+                p.text_fit(cr.x + 13 + if row == 1 && x == r.x + lw { 8 } else { 0 }, cr.y + (h - th.fs_small * 5 / 4) / 2, th.fs_small, &t, if on { rgb(0xFFFFFF) } else { th.text }, tw - 20, Weight::Medium);
+                self.hits.push((cr, hit));
+                x += tw + 6;
+            }
+            p.restore(old);
+            y += h + 10;
+        }
+    }
+
+    /// Stile scelto per il ricordo `m` (transizione e brano per `Show`).
+    fn mem_style(&self, fs: &Fs, m: &Memory) -> (usize, Option<usize>) {
+        let st = self.lib.style(&m.title);
+        let song = match st.song.as_str() {
+            "" => Some(0),
+            "-" => None,
+            p => Some(songs(fs).iter().position(|&id| fs.path(id) == p).map_or(0, |i| i + 1)),
+        };
+        (st.fx as usize, song)
+    }
+
+    fn play_memory(&mut self, cx: &mut Ctx, m: usize) {
+        let Some(mm) = self.mems.get(m).cloned() else { return };
+        let (fx, song) = self.mem_style(cx.fs, &mm);
+        self.start_show(cx, mm.items, Some((mm.title, mm.sub)), fx);
+        if let Some(s) = &mut self.show {
+            s.song = song;
+        }
+    }
+
+    /// Salva transizione e musica del film in corso (se è un ricordo).
+    fn keep_style(&mut self, cx: &Ctx) {
+        let Some(s) = &self.show else { return };
+        let Some((t, _)) = &s.title else { return };
+        let song = match s.song {
+            None => String::from("-"),
+            Some(0) => String::new(),
+            Some(n) => songs(cx.fs).get(n - 1).map_or(String::new(), |&id| cx.fs.path(id)),
+        };
+        let t = t.clone();
+        self.lib.set_style(&t, Style { fx: s.fx as u8, song });
+    }
+
+    /// Foglio Esporta: formato, nome (una foto sola) e cartella; poi «Esporta».
+    fn draw_export(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let th = *cx.th;
+        let n = self.targets().len();
+        let Some(e) = &self.exporting else { return };
+        let (jpeg, focus) = (e.jpeg, e.focus);
+        let (name, dir) = (e.name.clone(), e.dir.clone());
+        p.fill(r, rgba(0, 70));
+        self.hits.push((r, Hit::Scrim));
+        let rh = th.fs + 12;
+        let gap = if self.narrow { 8 } else { 12 };
+        let w = (r.w - 24).min(420);
+        // stretto: il formato sale accanto al titolo, una riga in meno
+        let rows = if self.narrow { 2 } else { 3 };
+        let h = (th.fs_title + 30 + rows * (rh + gap) + rh + 20).min(r.h - 16);
+        let s = Rect::new(r.cx() - w / 2, r.y + 8, w, h);
+        p.shadow(s, 14, 24, 8, rgba(0, 90));
+        p.rrect(s, 14, th.window);
+        p.stroke(s, 14, 1, th.sep);
+        self.hits.push((s, Hit::Block));
+        let (x, iw) = (s.x + 18, w - 36);
+        let mut y = s.y + 14;
+        p.text_fit(x, y, th.fs_title + 2, &if n == 1 { String::from("Esporta la foto") } else { format!("Esporta {n} foto") }, th.text, if self.narrow { iw - 124 } else { iw }, Weight::Bold);
+        y += th.fs_title + 16;
+        let lw = p.text_w(th.fs_small, "Cartella") + 12;
+        let seg = if self.narrow { Rect::new(s.r() - 18 - 116, s.y + 10, 116, rh) } else { Rect::new(x + lw, y, iw - lw, rh) };
+        if !self.narrow {
+            p.text(x, y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, "Formato", th.text2);
+            y += rh + gap;
+        }
+        ui::segmented_text(p, seg, &["JPEG", "PNG"], (!jpeg) as usize, &th);
+        self.hits.push((ui::seg_rect(seg, 2, 0), Hit::Btn(B_EX_JPEG)));
+        self.hits.push((ui::seg_rect(seg, 2, 1), Hit::Btn(B_EX_PNG)));
+        for (k, (label, f)) in [("Nome", &name), ("Cartella", &dir)].into_iter().enumerate() {
+            p.text(x, y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text2);
+            let fr = Rect::new(x + lw, y, iw - lw, rh);
+            if k == 0 && n != 1 {
+                p.text_fit(fr.x + 4, fr.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, "il nome di ogni foto", th.text3, fr.w, Weight::Regular);
+            } else {
+                f.draw(p, fr, focus == k as u8, &th);
+                self.hits.push((fr, Hit::ExField(k as u8)));
+            }
+            y += rh + gap;
+        }
+        let bw = p.text_w(th.fs, "Annulla").max(p.text_w(th.fs, "Esporta")) + 28;
+        let go = Rect::new(s.r() - 18 - bw, s.b() - 14 - rh, bw, rh);
+        let no = Rect::new(go.x - 10 - bw, go.y, bw, rh);
+        ui::button(p, no, "Annulla", false, &th);
+        ui::button(p, go, "Esporta", true, &th);
+        self.hits.push((no, Hit::Btn(B_CANCEL)));
+        self.hits.push((go, Hit::Btn(B_EX_GO)));
+    }
+
     /// Mappa dei luoghi: l'Italia stilizzata e le spille con la foto e il numero; i luoghi
     /// vicini sulla carta si uniscono in una spilla sola (si apre il più fotografato).
     fn draw_map(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: Option<usize>) {
@@ -1101,9 +1302,12 @@ impl Photos {
         for (n, pl) in self.places.iter().enumerate().filter(|(n, _)| only(*n)) {
             let Some((la, lo)) = pl.gps else { continue };
             let (x, y) = at(la as f32 / 1e6, lo as f32 / 1e6);
-            match pins.iter_mut().find(|q| (q.0 - x as i32).abs() < d && (q.1 - y as i32).abs() < d) {
+            // la puntina resta tutta nella mappa, badge compreso
+            let x = (x as i32).clamp(r.x + d / 2 + 10, r.r() - d / 2 - 14);
+            let y = (y as i32).clamp(r.y + d + 8 + th.fs_small + 6, r.b() - 4);
+            match pins.iter_mut().find(|q| (q.0 - x).abs() < d * 6 / 5 && (q.1 - y).abs() < d * 6 / 5) {
                 Some(q) => q.3 += pl.items.len(),
-                None => pins.push((x as i32, y as i32, n, pl.items.len())),
+                None => pins.push((x, y, n, pl.items.len())),
             }
         }
         let old = p.clip_to(r);
@@ -1240,7 +1444,17 @@ impl Photos {
             "luogo" => self.go(View::Place(0)),
             "preferiti" => self.go(View::Favorites),
             "importazioni" => self.go(View::Imports),
-            "importa" => self.importing = true,
+            "importa" => {
+                self.importing = true;
+                if b == "avvio" {
+                    self.import_all(cx);
+                    self.import_step(cx);
+                }
+            }
+            "esporta" => {
+                self.sel = vec![0];
+                self.export(cx, prisma::image::Format::Jpeg);
+            }
             "eliminati" => {
                 let now = stamp_of(cx.now_min.saturating_sub(4 * 1440));
                 for i in self.lib.matching(|_| true).into_iter().take(3) {
@@ -1274,7 +1488,7 @@ impl Photos {
                 // presentazione:<ricordo o x>[:<diapositiva>:<ms>] (in pausa a quel punto)
                 let f: Vec<u32> = b.split(':').map(|x| x.parse().unwrap_or(u32::MAX)).collect();
                 match self.mems.get(f[0] as usize).cloned() {
-                    Some(mm) => self.start_show(cx, mm.items, Some((mm.title, mm.sub)), 0),
+                    Some(_) => self.play_memory(cx, f[0] as usize),
                     None => {
                         let l = self.items(cx.fs, View::Library);
                         self.start_show(cx, l, None, 1);
@@ -1407,9 +1621,28 @@ impl Photos {
     }
 
     /// Esporta i ritocchi in Download (JPEG o PNG), dall'originale se è un file vero.
+    /// Apre il foglio Esporta (nome della foto, cartella Download).
     fn export(&mut self, cx: &mut Ctx, f: prisma::image::Format) {
+        let t = self.targets();
+        if t.is_empty() {
+            return;
+        }
+        let name = if t.len() == 1 { String::from(self.lib.photos[t[0]].name()) } else { String::new() };
+        self.exporting = Some(ExportSheet { jpeg: f != prisma::image::Format::Png, name: TextField::new(&name), dir: TextField::new(&cx.fs.path(cx.fs.downloads)), focus: if t.len() == 1 { 0 } else { 1 } });
+    }
+
+    /// Esporta con i ritocchi nella cartella del foglio.
+    fn do_export(&mut self, cx: &mut Ctx) {
+        let Some(e) = &self.exporting else { return };
+        let (f, ext) = if e.jpeg { (prisma::image::Format::Jpeg, "jpg") } else { (prisma::image::Format::Png, "png") };
+        let path = String::from(e.dir.text.trim());
+        let Some(dir) = cx.fs.resolve(ROOT, &path).filter(|&d| cx.fs.node(d).is_dir()) else {
+            return self.toast(format!("Cartella inesistente: {path}"));
+        };
+        let typed = String::from(e.name.text.trim());
+        let t = self.targets();
         let mut n = 0;
-        for i in self.targets() {
+        for &i in &t {
             let Some(id) = self.id(i) else { continue };
             let ph = self.lib.photos[i].clone();
             let img = match &cx.fs.node(id).kind {
@@ -1422,14 +1655,14 @@ impl Photos {
                 to_image(cx.thumbs.get(cx.fs, id, w * s / 1024, h * s / 1024))
             });
             let Ok(b) = k::render(&ph, &img, f, 90, 2400) else { continue };
-            let ext = if f == prisma::image::Format::Png { "png" } else { "jpg" };
-            let dir = cx.fs.downloads;
-            let name = cx.fs.free_name(dir, &format!("{}.{ext}", ph.name()));
+            let base = if t.len() == 1 && !typed.is_empty() { typed.clone() } else { String::from(ph.name()) };
+            let name = cx.fs.free_name(dir, &format!("{base}.{ext}"));
             let len = b.len() as u64;
             cx.fs.add(dir, &name, Kind::Blob(b), len, cx.now_min);
             n += 1;
         }
-        self.toast(format!("{n} esportate in Download"));
+        self.exporting = None;
+        self.toast(format!("{n} esportate in «{}»", cx.fs.display_name(dir)));
     }
 
     fn add_to_album(&mut self, cx: &mut Ctx, a: usize) {
@@ -1558,7 +1791,9 @@ impl Photos {
             let d = p.dev(r);
             let b = self.pic(cx, i, &ph, d.w.min(2400), d.h.min(1600), false);
             let (bw, bh) = (b.w.max(1), b.h.max(1));
-            let s = (r.w * 1024 / bw).min(r.h * 1024 / bh);
+            // Zoom: la foto entra leggermente ingrandita e si assesta
+            let z = if fx == 3 { 1000 + (FADE - t.min(FADE)) as i32 * 120 / FADE as i32 } else { 1000 };
+            let s = (r.w * 1024 / bw).min(r.h * 1024 / bh) * z / 1000;
             let (w, h) = (bw * s / 1024, bh * s / 1024);
             let oc = p.clip_to(r);
             p.image(b, Rect::new(r.x + (r.w - w) / 2 + dx, r.y + (r.h - h) / 2, w, h), 0);
@@ -1592,7 +1827,7 @@ impl Photos {
             let a = (t.min(600) * 255 / 600).min(255 - (t.saturating_sub(SLIDE - 500)).min(500) * 255 / 500);
             p.rrect_grad(Rect::new(r.x, r.cy(), r.w, r.h / 2), 0, rgba(0, 0), rgba(0, (a * 170 / 255) as u8));
             let big = if self.narrow { th.fs * 2 } else { th.fs * 3 + 4 };
-            let y = if self.narrow { r.y + r.h / 3 } else { r.b() - r.h / 4 - big };
+            let y = if self.narrow { r.y + r.h / 4 } else { r.b() - r.h / 4 - big };
             p.text_center(Rect::new(r.x + 20, y, r.w - 40, big * 5 / 4), big, tt0, rgba(0xFFFFFF, a as u8), Weight::Bold);
             p.text_center(Rect::new(r.x + 20, y + big * 5 / 4 + 6, r.w - 40, th.fs * 5 / 4), th.fs + 2, &sub.to_uppercase(), rgba(0xFFFFFF, (a * 220 / 255) as u8), Weight::Medium);
         }
@@ -2139,9 +2374,31 @@ impl Photos {
                 self.scroll = 0;
             }
             Hit::Card(v) => self.go(v),
-            Hit::Play(m) => {
-                if let Some(mm) = self.mems.get(m).cloned() {
-                    self.start_show(cx, mm.items, Some((mm.title, mm.sub)), 0);
+            Hit::Play(m) => self.play_memory(cx, m),
+            Hit::MemFx(_) | Hit::MemSong(_) => {
+                let View::Memory(m) = self.view else { return };
+                let Some(title) = self.mems.get(m).map(|m| m.title.clone()) else { return };
+                let mut st = self.lib.style(&title);
+                match hit {
+                    Hit::MemFx(f) => st.fx = f,
+                    Hit::MemSong(0) => st.song = String::new(),
+                    Hit::MemSong(u16::MAX) => st.song = String::from("-"),
+                    Hit::MemSong(k) => st.song = songs(cx.fs).get(k as usize - 1).map_or(String::new(), |&id| cx.fs.path(id)),
+                    _ => {}
+                }
+                self.lib.set_style(&title, st);
+                self.save(cx.fs);
+            }
+            Hit::ImportDir(d) => {
+                if let Some(k) = self.import_off.iter().position(|&x| x == d) {
+                    self.import_off.remove(k);
+                } else {
+                    self.import_off.push(d);
+                }
+            }
+            Hit::ExField(f) => {
+                if let Some(e) = &mut self.exporting {
+                    e.focus = f;
                 }
             }
             Hit::Film(i) => {
@@ -2211,7 +2468,10 @@ impl Photos {
                 self.searching = false;
             }
             Hit::Scrim => {
-                self.importing = false;
+                if self.job.is_none() {
+                    self.importing = false;
+                }
+                self.exporting = None;
                 self.picker = false;
             }
             Hit::Block => {}
@@ -2244,7 +2504,10 @@ impl Photos {
             B_ZOUT => self.level = self.level.saturating_sub(1),
             B_IMPORT => self.importing = true,
             B_DO_IMPORT => self.import_all(cx),
-            B_CANCEL => self.importing = false,
+            B_CANCEL => {
+                self.importing = false;
+                self.exporting = None;
+            }
             B_SEARCH => {
                 self.searching = true;
                 self.edit = None;
@@ -2312,6 +2575,7 @@ impl Photos {
                 if let Some(s) = &mut self.show {
                     s.fx = (s.fx + 1) % TRANSITIONS.len();
                 }
+                self.keep_style(cx);
             }
             B_SONG => {
                 let n = songs(cx.fs).len() + 1;
@@ -2324,8 +2588,15 @@ impl Photos {
                     s.feed = None;
                     cx.media.out.release(AppKind::Photos);
                 }
+                self.keep_style(cx);
             }
             B_CLOSE => self.stop_show(cx),
+            B_EX_JPEG | B_EX_PNG => {
+                if let Some(e) = &mut self.exporting {
+                    e.jpeg = b == B_EX_JPEG;
+                }
+            }
+            B_EX_GO => self.do_export(cx),
             _ => {}
         }
     }
@@ -2336,17 +2607,18 @@ impl Photos {
 
     // ------------------------------------------------------------------ fogli sopra il contenuto
 
-    /// Foglio «Importa»: le foto nuove trovate fuori dalla libreria.
+    /// Foglio «Importa»: una riga per cartella con le foto nuove, da spuntare; poi l'avanzamento.
     fn draw_import(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         p.fill(r, rgba(0, 70));
         self.hits.push((r, Hit::Scrim));
-        let c = self.candidates(cx.fs);
-        let w = (r.w - 24).min(560);
-        let cell = if self.narrow { 54 } else { 92 };
-        let cols = ((w - 32 + 6) / (cell + 6)).max(1);
-        let rows = ((c.len() as i32 + cols - 1) / cols).clamp(1, if self.narrow { 1 } else { 3 });
-        let h = (18 + th.fs_title * 5 / 4 + 6 + th.fs_small * 5 / 4 + 14 + rows * (cell + 6) + 10 + th.fs + 14 + 16).min(r.h - 16);
+        let src = self.sources(cx.fs);
+        let w = (r.w - 24).min(600);
+        let rh = if self.narrow { 40 } else { 64 };
+        let rows = if self.job.is_some() { 1 } else { (src.len() as i32).clamp(1, if self.narrow { 3 } else { 5 }) };
+        let bh = th.fs + 14;
+        let foot = if self.job.is_some() { 0 } else { 14 + bh };
+        let h = (18 + th.fs_title * 5 / 4 + 6 + th.fs_small * 5 / 4 + 12 + rows * rh + foot + 16).min(r.h - 16);
         // in alto come un foglio di macOS
         let s = Rect::new(r.cx() - w / 2, r.y + 8, w, h);
         p.shadow(s, 14, 24, 8, rgba(0, 90));
@@ -2356,30 +2628,63 @@ impl Photos {
         let mut y = s.y + 18;
         p.text_b(s.x + 20, y, th.fs_title + 2, "Importa", th.text);
         y += th.fs_title * 5 / 4 + 6;
-        let sub = if c.is_empty() { "Nessuna foto nuova fuori dalla libreria.".to_string() } else { format!("{} foto e video in Download, Scrivania e Documenti", c.len()) };
+        let total: usize = src.iter().map(|x| x.1.len()).sum();
+        let sub = match &self.job {
+            Some((left, n)) => format!("Importazione di {} su {}…", n - left.len(), n),
+            None if src.is_empty() => "Nessuna foto nuova fuori dalla libreria.".to_string(),
+            None => format!("{total} foto e video nuovi in {} cartelle. Scegli quali importare.", src.len()),
+        };
         p.text_fit(s.x + 20, y, th.fs_small, &sub, th.text2, w - 40, Weight::Regular);
-        y += th.fs_small * 5 / 4 + 14;
-        let old = p.clip_to(Rect::new(s.x, y, s.w, rows * (cell + 6)));
-        for (n, &id) in c.iter().enumerate().take((rows * cols) as usize) {
-            let cr = Rect::new(s.x + 20 + (n as i32 % cols) * (cell + 6), y + (n as i32 / cols) * (cell + 6), cell, cell);
-            let d = p.dev(cr);
-            let (aw, ah) = aspect(cx.fs, id);
-            let k2 = (d.w * 1024 / aw.max(1)).max(d.h * 1024 / ah.max(1));
-            let b = cover(cx.thumbs.get(cx.fs, id, (aw * k2 / 1024).max(1), (ah * k2 / 1024).max(1)), d.w, d.h);
-            p.image(&b, cr, 6);
-            let ck = Rect::new(cr.r() - 22, cr.b() - 22, 16, 16);
-            p.circle(ck.cx(), ck.cy(), 9, rgb(0xFFFFFF));
-            p.circle(ck.cx(), ck.cy(), 8, th.accent);
-            draw_sym(p, cx.icons, Sym::Check, ck.inset(4), rgb(0xFFFFFF));
+        y += th.fs_small * 5 / 4 + 12;
+        let list = Rect::new(s.x + 12, y, s.w - 24, rows * rh);
+        if let Some((left, n)) = &self.job {
+            // barra d'avanzamento al posto dell'elenco
+            let pr = Rect::new(s.x + 20, list.cy() - 3, s.w - 40, 6);
+            p.rrect(pr, 3, rgba(0x787880, 60));
+            p.rrect(Rect::new(pr.x, pr.y, pr.w * (n - left.len()) as i32 / (*n).max(1) as i32, 6), 3, th.accent);
+        }
+        let old = p.clip_to(list);
+        for (k, (d, files)) in src.iter().enumerate().take(rows as usize) {
+            if self.job.is_some() {
+                break;
+            }
+            let rr = Rect::new(list.x, list.y + k as i32 * rh, list.w, rh);
+            if k > 0 {
+                p.fill(Rect::new(rr.x + 36, rr.y, rr.w - 44, 1), th.sep);
+            }
+            let on = !self.import_off.contains(d);
+            ui::checkbox(p, cx.icons, Rect::new(rr.x + 8, rr.y, 16, rr.h), on, &th);
+            self.hits.push((rr, Hit::ImportDir(*d)));
+            // miniature a destra, solo se c'è spazio
+            let cell = rh - 12;
+            let nt = if self.narrow { 0 } else { files.len().min(4) as i32 };
+            for (j, &id) in files.iter().take(nt as usize).enumerate() {
+                let cr = Rect::new(rr.r() - 8 - (nt - j as i32) * (cell + 4) + 4, rr.y + 6, cell, cell);
+                let dv = p.dev(cr);
+                let (aw, ah) = aspect(cx.fs, id);
+                let k2 = (dv.w * 1024 / aw.max(1)).max(dv.h * 1024 / ah.max(1));
+                let b = cover(cx.thumbs.get(cx.fs, id, (aw * k2 / 1024).max(1), (ah * k2 / 1024).max(1)), dv.w, dv.h);
+                p.opacity = if on { 255 } else { 110 };
+                p.image(&b, cr, 5);
+                p.opacity = 255;
+            }
+            let tw = rr.w - 44 - nt * (cell + 4) - 8;
+            let fs_t = if self.narrow { th.fs_small } else { th.fs };
+            let ty = rr.cy() - (fs_t * 5 / 4 + th.fs_small * 5 / 4) / 2;
+            p.text_fit(rr.x + 36, ty, fs_t, &format!("{} · {}", cx.fs.node(*d).name, files.len()), if on { th.text } else { th.text2 }, tw, Weight::Medium);
+            p.text_fit(rr.x + 36, ty + fs_t * 5 / 4, th.fs_small, &cx.fs.path(*d), th.text2, tw, Weight::Regular);
         }
         p.restore(old);
-        let bh = th.fs + 14;
-        let label = if c.is_empty() { "Fine".to_string() } else { format!("Importa {} elementi", c.len()) };
+        if self.job.is_some() {
+            return;
+        }
+        let sel: usize = src.iter().filter(|x| !self.import_off.contains(&x.0)).map(|x| x.1.len()).sum();
+        let label = if src.is_empty() { "Fine".to_string() } else { format!("Importa {sel} elementi") };
         let bw = p.text_w(th.fs, &label) + 28;
         let ir = Rect::new(s.r() - 20 - bw, s.b() - 16 - bh, bw, bh);
-        ui::button(p, ir, &label, true, &th);
-        self.hits.push((ir, Hit::Btn(if c.is_empty() { B_CANCEL } else { B_DO_IMPORT })));
-        if !c.is_empty() {
+        ui::button(p, ir, &label, sel > 0 || src.is_empty(), &th);
+        self.hits.push((ir, Hit::Btn(if src.is_empty() { B_CANCEL } else { B_DO_IMPORT })));
+        if !src.is_empty() {
             let cw = p.text_w(th.fs, "Annulla") + 28;
             let cr = Rect::new(ir.x - 10 - cw, ir.y, cw, bh);
             ui::button(p, cr, "Annulla", false, &th);
@@ -2620,6 +2925,9 @@ impl App for Photos {
         }
         if let Some(i) = self.open.filter(|&i| self.id(i).is_some() && i < self.lib.photos.len()) {
             self.draw_viewer(cx, p, r, i);
+            if self.exporting.is_some() {
+                self.draw_export(cx, p, r);
+            }
             return;
         }
         self.open = None;
@@ -2636,6 +2944,9 @@ impl App for Photos {
         }
         if self.importing {
             self.draw_import(cx, p, r);
+        }
+        if self.exporting.is_some() {
+            self.draw_export(cx, p, r);
         }
         if let Some((t, t0)) = &self.toast {
             let age = cx.now_ms.wrapping_sub(*t0);
@@ -2781,9 +3092,19 @@ impl App for Photos {
         }
         if self.importing {
             match k {
-                Key::Esc => self.importing = false,
-                Key::Enter => self.import_all(cx),
+                Key::Esc if self.job.is_none() => self.importing = false,
+                Key::Enter if self.job.is_none() => self.import_all(cx),
                 _ => return false,
+            }
+            return true;
+        }
+        if let Some(e) = &mut self.exporting {
+            match k {
+                Key::Esc => self.exporting = None,
+                Key::Enter => self.do_export(cx),
+                Key::Tab => e.focus = 1 - e.focus,
+                _ if e.focus == 0 => _ = e.name.key(k, m),
+                _ => _ = e.dir.key(k, m),
             }
             return true;
         }
@@ -2852,6 +3173,10 @@ impl App for Photos {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         self.prep(cx);
         let mut busy = core::mem::take(&mut self.hover_dirty);
+        if self.job.is_some() {
+            self.import_step(cx);
+            busy = true;
+        }
         if let Some((_, t0)) = &self.toast {
             if cx.now_ms.wrapping_sub(*t0) < 2700 {
                 busy = true;
@@ -3122,6 +3447,10 @@ mod tests {
         d.app_of(id).unwrap().goto("importa");
         d.frame(&mut px, 1280);
         d.key(Key::Enter, Mods::NONE);
+        // l'importazione procede a passi, con l'avanzamento
+        for k in 0..4 {
+            d.tick(2000 + k * 100);
+        }
         assert!(lib_text(&d).contains("/Download/foto-gruppo.jpg") && lib_text(&d).contains("/Scrivania/Cartolina.jpg"));
         // nuovo album, rinominato scrivendo
         d.key(Key::Char('n'), Mods::CMD);

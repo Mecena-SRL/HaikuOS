@@ -39,7 +39,12 @@ pub enum Tab {
     Adjust,
     Presets,
     Crop,
+    /// Ritocca: maschere locali e correttivo.
+    Local,
 }
+
+/// Schede dell'ispettore nell'ordine in cui si vedono.
+const TABS: [(Tab, &str); 4] = [(Tab::Adjust, "Regola"), (Tab::Local, "Ritocca"), (Tab::Presets, "Preset"), (Tab::Crop, "Ritaglia")];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
@@ -92,6 +97,20 @@ enum Hit {
     ExSharpen(u8),
     ExCancel,
     ExGo,
+    /// Campi del foglio di esportazione: 0 nome, 1 cartella; tutte le modificate.
+    ExField(u8),
+    ExAll,
+    Side(bool),
+    Mask(usize),
+    MaskAdd(u8),
+    MaskDel(usize),
+    MaskInvert,
+    MaskAdj(usize),
+    MaskFeather,
+    MaskSize,
+    SpotMode(bool),
+    SpotSize,
+    SpotClear,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,6 +120,17 @@ enum Drag {
     Divider(Rect),
     /// Maniglia (0-3 angoli, 4-7 lati, 8 sposta), ritaglio iniziale, punto iniziale.
     Crop(u8, [i32; 4], i32, i32),
+    /// Maschera: 0 sposta il centro, 1 raggi, 2 fine della sfumatura lineare, 3 pennello.
+    Mask(u8),
+}
+
+/// Foglio di esportazione: nome, cartella, tutte le modificate, campo attivo.
+#[derive(Default)]
+struct ExForm {
+    name: ui::TextField,
+    dir: ui::TextField,
+    all: bool,
+    focus: Option<u8>,
 }
 
 /// Anteprima della lente: originale ridotto, geometria applicata, sviluppo e istogramma.
@@ -142,6 +172,16 @@ pub struct Lumen {
     clip: Option<Recipe>,
     /// Foglio di esportazione: impostazioni e misura scelta.
     pub export: Option<(Export, usize)>,
+    ex: ExForm,
+    /// Esportazione in corso di più foto: impostazioni, cartella, foto rimaste, quante in tutto.
+    batch: Option<(Export, Id, Vec<Id>, usize)>,
+    /// Ritocca: maschera scelta (le altre si vedono appena), correttivo clona/ripara e misura.
+    pub mask_sel: Option<usize>,
+    pub spot_clone: bool,
+    pub spot_size: i32,
+    /// Confronto affiancato invece che diviso.
+    pub side_by_side: bool,
+    overlay: Option<(lm::Mask, i32, i32, Bitmap)>,
     toast: Option<(String, u32)>,
     /// Scorrimento e altezza del contenuto: ispettore, barra laterale, browser.
     scroll: [i32; 3],
@@ -259,6 +299,13 @@ impl Lumen {
             searching: false,
             clip: None,
             export: None,
+            ex: ExForm::default(),
+            batch: None,
+            mask_sel: None,
+            spot_clone: false,
+            spot_size: 250,
+            side_by_side: false,
+            overlay: None,
             toast: None,
             scroll: [0; 3],
             total: [0; 3],
@@ -286,6 +333,7 @@ impl Lumen {
             self.doc = load_doc(fs, id);
             self.live = self.doc.recipe().clone();
             self.picking = false;
+            self.mask_sel = None;
         }
     }
 
@@ -418,7 +466,11 @@ impl Lumen {
     }
 
     fn render(&mut self, cx: &mut Ctx, id: Id, dw: i32, dh: i32, crop: bool) {
-        let live = self.shown();
+        let mut live = self.shown();
+        if crop {
+            // maschere e correttivi stanno sulla foto ritagliata
+            (live.masks, live.spots) = (Vec::new(), Vec::new());
+        }
         let (sw, sh, scale) = source_size(cx.fs, id, &live, dw, dh, crop);
         let c = &mut self.cache;
         if c.src != (id, sw, sh) {
@@ -699,13 +751,39 @@ impl Lumen {
         let crop = self.tab == Tab::Crop;
         let (w, h) = shape_of(cx.fs, id, &self.live, crop);
         let pad = if self.narrow { 10 } else { 28 };
-        let ir = fit(r.inset(pad), w, h);
+        let side = self.mode == Mode::Compare && self.side_by_side && !crop;
+        let ctl = if self.mode == Mode::Compare && !crop { th.fs + 22 } else { 0 };
+        let area = Rect::new(r.x, r.y, r.w, r.h - ctl).inset(pad);
+        let (before_r, area) = if side {
+            let hw = (area.w - pad / 2) / 2;
+            (fit(Rect::new(area.x, area.y, hw, area.h), w, h), Rect::new(area.r() - hw, area.y, hw, area.h))
+        } else {
+            (Rect::default(), area)
+        };
+        let ir = fit(area, w, h);
         self.img_rect = ir;
         let d = p.dev(ir);
         self.render(cx, id, d.w.max(1), d.h.max(1), crop);
         p.shadow(ir, 0, 14, 4, rgba(0, if th.dark { 160 } else { 70 }));
         self.hit(ir, Hit::Canvas);
-        if self.mode == Mode::Compare && !crop {
+        if ctl > 0 {
+            let sw = (p.text_w(th.fs_small, "Affiancata") + 28) * 2;
+            let sr = Rect::new(r.cx() - sw / 2, r.b() - ctl + 2, sw, th.fs + 8);
+            ui::segmented_text(p, sr, &["Divisa", "Affiancata"], side as usize, &th);
+            self.hit(ui::seg_rect(sr, 2, 0), Hit::Side(false));
+            self.hit(ui::seg_rect(sr, 2, 1), Hit::Side(true));
+        }
+        if side {
+            p.shadow(before_r, 0, 14, 4, rgba(0, if th.dark { 160 } else { 70 }));
+            p.image(&self.cache.before, before_r, 0);
+            p.image(&self.cache.dev_bmp, ir, 0);
+            for (label, q) in [("Prima", before_r), ("Dopo", ir)] {
+                let lw = p.text_w_ex(th.fs_small, label, Face::Ui, Weight::Medium) + 16;
+                let lr = Rect::new(q.x + 10, q.y + 10, lw, th.fs_small + 10);
+                p.rrect(lr, lr.h / 2, rgba(0, 130));
+                p.text_center(lr, th.fs_small, label, rgb(0xFFFFFF), Weight::Medium);
+            }
+        } else if self.mode == Mode::Compare && !crop {
             let sx = ir.x + ir.w * self.split / 1000;
             p.image(&self.cache.dev_bmp, ir, 0);
             let old = p.clip_to(Rect::new(ir.x, ir.y, sx - ir.x, ir.h));
@@ -728,6 +806,9 @@ impl Lumen {
         }
         if crop {
             self.crop_overlay(p, ir);
+        }
+        if self.tab == Tab::Local {
+            self.local_overlay(p, ir);
         }
         if self.picking {
             let t = "Fai clic su un punto che dovrebbe essere grigio neutro";
@@ -854,9 +935,9 @@ impl Lumen {
         p.fill(Rect::new(r.x, r.y, 1, r.h), th.sep);
         let pad = if self.narrow { 10 } else { 14 };
         let tabs = Rect::new(r.x + pad, r.y + 10, r.w - 2 * pad, th.fs + 12);
-        ui::segmented_text(p, tabs, &["Regola", "Preset", "Ritaglia"], self.tab as usize, &th);
-        for (i, t) in [Tab::Adjust, Tab::Presets, Tab::Crop].into_iter().enumerate() {
-            self.hit(ui::seg_rect(tabs, 3, i), Hit::Tab(t));
+        ui::segmented_text(p, tabs, &TABS.map(|t| t.1), TABS.iter().position(|t| t.0 == self.tab).unwrap_or(0), &th);
+        for (i, t) in TABS.iter().enumerate() {
+            self.hit(ui::seg_rect(tabs, 4, i), Hit::Tab(t.0));
         }
         let body = Rect::new(r.x + 1, tabs.b() + 10, r.w - 1, r.b() - tabs.b() - 10);
         p.fill(Rect::new(r.x + 1, body.y - 1, r.w - 1, 1), th.sep);
@@ -868,6 +949,7 @@ impl Lumen {
             Tab::Adjust => y = self.adjust_panel(cx, p, x, y, w, id),
             Tab::Presets => y = self.presets_panel(cx, p, x, y, w, id),
             Tab::Crop => y = self.crop_panel(cx, p, x, y, w),
+            Tab::Local => y = self.local_panel(cx, p, x, y, w),
         }
         self.total[0] = y + self.scroll[0] - body.y + 16;
         ui::scrollbar(p, body, self.total[0], body.h, self.scroll[0], &th);
@@ -1156,19 +1238,239 @@ impl Lumen {
         y + b1.h + 10
     }
 
+    /// Ritocca: maschere (radiale, lineare, pennello) con le loro regolazioni, e il correttivo.
+    fn local_panel(&mut self, cx: &mut Ctx, p: &mut Painter, x: i32, mut y: i32, w: i32) -> i32 {
+        let th = *cx.th;
+        let label = |p: &mut Painter, y: &mut i32, s: &str| {
+            p.text_ex(x, *y, th.fs_small, s, th.text2, Face::Ui, Weight::Bold);
+            *y += th.fs_small + 10;
+        };
+        label(p, &mut y, "Maschere");
+        let gap = 6;
+        let bw = (w - 2 * gap) / 3;
+        let bh = th.fs + 16;
+        for (k, (s, t)) in [(Sym::Circles, "Radiale"), (Sym::Split, "Lineare"), (Sym::Brush, "Pennello")].into_iter().enumerate() {
+            let b = Rect::new(x + k as i32 * (bw + gap), y, bw, bh);
+            p.rrect(b, 7, if self.hot(b) { th.control_hi } else { th.control });
+            p.stroke(b, 7, 1, th.sep);
+            let tw = p.text_w(th.fs_small, t) + 18;
+            let bx = b.cx() - tw / 2;
+            draw_sym(p, cx.icons, s, Rect::new(bx, b.cy() - 6, 12, 12), th.accent);
+            p.text_fit(bx + 18, b.y + (bh - th.fs_small * 5 / 4) / 2, th.fs_small, t, th.text, b.w - 22, Weight::Medium);
+            self.hit(b, Hit::MaskAdd(k as u8));
+        }
+        y += bh + 10;
+        let rh = th.fs + 12;
+        let masks = self.live.masks.clone();
+        if masks.is_empty() {
+            p.text_fit(x, y, th.fs_small, "Schiarisci un viso, scurisci il cielo: aggiungi una maschera.", th.text3, w, Weight::Regular);
+            y += th.fs_small + 12;
+        }
+        for (i, m) in masks.iter().enumerate() {
+            let row = Rect::new(x - 4, y, w + 8, rh);
+            let sel = self.mask_sel == Some(i);
+            if sel || self.hot(row) {
+                p.rrect(row, 6, if sel { th.sel_soft } else { th.hover });
+            }
+            let n = masks[..i].iter().filter(|o| o.kind == m.kind).count() + 1;
+            let name = format!("{} {n}{}", ["Radiale", "Lineare", "Pennello"][m.kind as usize], if m.invert { " · invertita" } else { "" });
+            draw_sym(p, cx.icons, [Sym::Circles, Sym::Split, Sym::Brush][m.kind as usize], Rect::new(x + 2, row.cy() - 6, 12, 12), if sel { th.accent } else { th.text2 });
+            p.text_fit(x + 22, row.y + (rh - th.fs * 5 / 4) / 2, th.fs, &name, th.text, w - 52, if sel { Weight::Medium } else { Weight::Regular });
+            self.hit(row, Hit::Mask(i));
+            let del = Rect::new(row.r() - 26, row.cy() - 11, 22, 22);
+            if self.hot(row) || sel {
+                draw_sym(p, cx.icons, Sym::Trash, del.inset(5), th.text2);
+                self.hit(del, Hit::MaskDel(i));
+            }
+            y += rh;
+        }
+        if let Some(m) = self.mask_sel.and_then(|i| masks.get(i)).cloned() {
+            y += 6;
+            let hint = ["Trascina sulla foto per disegnare l'ellisse; prendi il centro per spostarla.", "Trascina sulla foto: pieno dove parti, nullo dove arrivi.", "Dipingi sulla foto dove vuoi la regolazione."][m.kind as usize];
+            for l in ui::wrap(p, hint, th.fs_small, w) {
+                p.text(x, y, th.fs_small, &l, th.text3);
+                y += th.fs_small + 4;
+            }
+            y += 6;
+            for (k, &i) in lm::MASK_ADJ.iter().enumerate() {
+                let pr = &PARAMS[i];
+                let v1000 = (m.adj[k] - pr.min) * 1000 / (pr.max - pr.min);
+                let stops = (i == lm::TEMP).then(|| vec![rgb(0x3F7FE8), rgb(0xD8DCE0), rgb(0xF0B53C)]);
+                y += self.slider_row(p, &th, x, y, w, pr.label, &lm::show(i, m.adj[k]), v1000, stops.as_deref(), true, Hit::MaskAdj(k));
+            }
+            if m.kind != 1 {
+                y += self.slider_row(p, &th, x, y, w, "Sfumatura", &format!("{}", m.feather), m.feather * 10, None, false, Hit::MaskFeather);
+            }
+            if m.kind == 2 {
+                y += self.slider_row(p, &th, x, y, w, "Pennello", &format!("{}", m.size / 10), (m.size - 100) * 1000 / 1900, None, false, Hit::MaskSize);
+            }
+            let ir = Rect::new(x, y + 4, w, th.fs + 14);
+            p.text(x, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, "Inverti", th.text);
+            ui::toggle(p, Rect::new(ir.r() - 34, ir.y, 34, ir.h), m.invert, &th);
+            self.hit(ir, Hit::MaskInvert);
+            y = ir.b() + 8;
+        }
+        p.fill(Rect::new(x, y + 4, w, 1), th.sep);
+        y += 16;
+        label(p, &mut y, "Correttivo");
+        let seg = Rect::new(x, y, w, th.fs + 10);
+        ui::segmented_text(p, seg, &["Ripara", "Clona"], self.spot_clone as usize, &th);
+        self.hit(ui::seg_rect(seg, 2, 0), Hit::SpotMode(false));
+        self.hit(ui::seg_rect(seg, 2, 1), Hit::SpotMode(true));
+        y = seg.b() + 6;
+        y += self.slider_row(p, &th, x, y, w, "Dimensione", &format!("{}", self.spot_size / 10), (self.spot_size - 50) * 1000 / 950, None, false, Hit::SpotSize);
+        let n = self.live.spots.len();
+        let hint = if self.mask_sel.is_some() { "Scegli «Ripara» o «Clona», poi fai clic su una macchia." } else { "Fai clic su una macchia o un granello: Lumen sceglie da dove copiare." };
+        for l in ui::wrap(p, hint, th.fs_small, w) {
+            p.text(x, y, th.fs_small, &l, th.text3);
+            y += th.fs_small + 4;
+        }
+        if n > 0 {
+            y += 6;
+            let b = Rect::new(x, y, w, th.fs + 14);
+            ui::button(p, b, &format!("Togli {} {}", n, if n == 1 { "correzione" } else { "correzioni" }), false, &th);
+            self.hit(b, Hit::SpotClear);
+            y = b.b();
+        }
+        y + 10
+    }
+
+    /// Punto della finestra in decimillesimi della foto mostrata.
+    fn frac(&self, x: i32, y: i32) -> (i32, i32) {
+        let ir = self.img_rect;
+        (((x - ir.x) as i64 * 10000 / ir.w.max(1) as i64) as i32, ((y - ir.y) as i64 * 10000 / ir.h.max(1) as i64) as i32)
+    }
+
+    /// Clic sulla foto in Ritocca: disegna la maschera scelta o aggiunge un correttivo.
+    fn local_down(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        let (fx, fy) = self.frac(x, y);
+        let Some(i) = self.mask_sel.filter(|&i| i < self.live.masks.len()) else {
+            let r = self.spot_size;
+            let (sx, sy) = lm::auto_source(&self.cache.geo_img, fx, fy, r);
+            self.live.spots.push(lm::Spot { x: fx, y: fy, r, sx, sy, clone: self.spot_clone });
+            return self.commit(cx, if self.spot_clone { "Clona" } else { "Ripara" });
+        };
+        let m = &mut self.live.masks[i];
+        let mode = match m.kind {
+            0 => {
+                let c = sub(self.img_rect, [m.g[0], m.g[1], 0, 0]);
+                if (c.x - x).abs() < 14 && (c.y - y).abs() < 14 {
+                    0
+                } else {
+                    (m.g[0], m.g[1]) = (fx, fy);
+                    1
+                }
+            }
+            1 => {
+                (m.g[0], m.g[1], m.g[2], m.g[3]) = (fx, fy, fx, fy + 1);
+                2
+            }
+            _ => {
+                m.brush.push((fx, fy));
+                3
+            }
+        };
+        self.drag = Some(Drag::Mask(mode));
+    }
+
+    fn local_drag(&mut self, mode: u8, x: i32, y: i32) {
+        let (fx, fy) = self.frac(x, y);
+        let ir = self.img_rect;
+        let Some(m) = self.mask_sel.and_then(|i| self.live.masks.get_mut(i)) else { return };
+        match mode {
+            0 => (m.g[0], m.g[1]) = (fx, fy),
+            1 => (m.g[2], m.g[3]) = ((fx - m.g[0]).abs().max(150), (fy - m.g[1]).abs().max(150)),
+            2 => (m.g[2], m.g[3]) = (fx, fy),
+            _ => {
+                // punti a un terzo di pennello l'uno dall'altro
+                let step = m.size as i64 * ir.w.max(ir.h) as i64 / 30000;
+                let far = m.brush.last().is_none_or(|&(px, py)| {
+                    let (dx, dy) = ((px - fx) as i64 * ir.w as i64 / 10000, (py - fy) as i64 * ir.h as i64 / 10000);
+                    dx * dx + dy * dy >= step * step
+                });
+                if far {
+                    m.brush.push((fx, fy));
+                }
+            }
+        }
+    }
+
+    /// Sopra la foto in Ritocca: la maschera scelta in rosso, le maniglie, i correttivi.
+    fn local_overlay(&mut self, p: &mut Painter, ir: Rect) {
+        let old = p.clip_to(ir);
+        if let Some(m) = self.mask_sel.and_then(|i| self.live.masks.get(i)).cloned() {
+            let d = p.dev(ir);
+            let (w, h) = ((d.w / 3).clamp(1, 360), (d.h / 3).clamp(1, 240));
+            if self.overlay.as_ref().is_none_or(|o| o.0 != m || (o.1, o.2) != (w, h)) {
+                let wt = m.weights(w as u32, h as u32);
+                let px = wt.iter().map(|&v| ((v * 110.0) as u32) << 24 | 0xFF3B30).collect();
+                self.overlay = Some((m.clone(), w, h, Bitmap { w, h, px }));
+            }
+            if let Some(o) = &self.overlay {
+                p.image(&o.3, ir, 0);
+            }
+            let at = |a: i32, b: i32| (ir.x + (a as i64 * ir.w as i64 / 10000) as i32, ir.y + (b as i64 * ir.h as i64 / 10000) as i32);
+            let white = rgb(0xFFFFFF);
+            match m.kind {
+                0 => {
+                    let (cx, cy) = at(m.g[0], m.g[1]);
+                    let (rx, ry) = ((m.g[2] as i64 * ir.w as i64 / 10000) as i32, (m.g[3] as i64 * ir.h as i64 / 10000) as i32);
+                    let n = 48;
+                    for k in 0..n {
+                        let (a0, a1) = (k as f32 * 6.2832 / n as f32, (k + 1) as f32 * 6.2832 / n as f32);
+                        let pt = |a: f32| (cx + (ops::m::cos(a) * rx as f32) as i32, cy + (ops::m::sin(a) * ry as f32) as i32);
+                        let (p0, p1) = (pt(a0), pt(a1));
+                        p.line(p0.0, p0.1, p1.0, p1.1, 24, white);
+                    }
+                    p.circle(cx, cy, 6, white);
+                    p.ring(cx, cy, 6, 1, rgba(0, 120));
+                }
+                1 => {
+                    let (a, b) = (at(m.g[0], m.g[1]), at(m.g[2], m.g[3]));
+                    let (dx, dy) = ((b.0 - a.0) as f32, (b.1 - a.1) as f32);
+                    let l = ops::m::sqrt(dx * dx + dy * dy).max(1.0);
+                    let (nx, ny) = ((-dy / l * 2000.0) as i32, (dx / l * 2000.0) as i32);
+                    for (q, wd) in [(a, 32), (b, 16)] {
+                        p.line(q.0 - nx, q.1 - ny, q.0 + nx, q.1 + ny, wd, white);
+                    }
+                    p.line(a.0, a.1, b.0, b.1, 12, rgba(0xFFFFFF, 160));
+                    p.circle(a.0, a.1, 5, white);
+                }
+                _ => {}
+            }
+        }
+        let side = ir.w.max(ir.h) as i64;
+        for s in self.live.spots.clone() {
+            let at = |a: i32, b: i32| (ir.x + (a as i64 * ir.w as i64 / 10000) as i32, ir.y + (b as i64 * ir.h as i64 / 10000) as i32);
+            let ((x, y), (sx, sy)) = (at(s.x, s.y), at(s.sx, s.sy));
+            let r = ((s.r as i64 * side / 10000) as i32).max(3);
+            p.line(x, y, sx, sy, 10, rgba(0xFFFFFF, 150));
+            p.ring(sx, sy, r, 1, rgba(0xFFFFFF, 150));
+            p.ring(x, y, r, 2, rgb(0xFFFFFF));
+        }
+        p.restore(old);
+    }
+
     fn draw_export(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         let (Some((e, size)), Some(id)) = (self.export, self.file) else { return };
+        if self.ex.dir.text.is_empty() {
+            let n = cx.fs.node(id);
+            let stem = n.name.rsplit_once('.').map_or(n.name.as_str(), |s| s.0);
+            self.ex.name = ui::TextField::new(&format!("{stem} (Lumen)"));
+            self.ex.dir = ui::TextField::new(&cx.fs.path(n.parent));
+        }
         self.hits.clear();
         self.sliders.clear();
         p.fill(r, rgba(0, 90));
-        // stretta: etichette a sinistra dei controlli
-        let compact = r.h < 340;
-        let w = (r.w - 16).min(400);
+        // stretta: i controlli a coppie, senza etichette sopra
+        let compact = r.h < 400;
+        let w = (r.w - 16).min(440);
         let rh = th.fs + 12;
-        let gap = if compact { 5 } else { 12 };
-        let row = if compact { rh + gap } else { th.fs_small + 6 + rh + gap };
-        let h = (th.fs_title + 18 + 4 * row + rh + 28).min(r.h - 8);
+        let gap = if compact { 6 } else { 12 };
+        let lab = if compact { 0 } else { th.fs_small + 6 };
+        let rows = if compact { 3 } else { 6 };
+        let h = (th.fs_title + 18 + rows * (lab + rh + gap) + rh + 28).min(r.h - 8);
         let s = r.centered(w, h);
         p.shadow(s, 12, 30, 10, rgba(0, 120));
         p.rrect(s, 12, th.window);
@@ -1176,18 +1478,34 @@ impl Lumen {
         let pad = if compact { 12 } else { 18 };
         let (x, iw) = (s.x + pad, w - 2 * pad);
         let mut y = s.y + if compact { 10 } else { 16 };
-        p.text_fit(x, y, th.fs_title, &format!("Esporta «{}»", cx.fs.node(id).name), th.text, iw, Weight::Bold);
+        let n_all = self.list(cx.fs, self.src, "").into_iter().filter(|&i| !self.recipe_of(cx.fs, i).is_default()).count();
+        let title = if self.ex.all { format!("Esporta {n_all} foto modificate") } else { format!("Esporta «{}»", cx.fs.node(id).name) };
+        p.text_fit(x, y, th.fs_title, &title, th.text, iw, Weight::Bold);
         y += th.fs_title + if compact { 10 } else { 14 };
-        let lw = if compact { (iw * 30 / 100).max(80) } else { 0 };
-        let sizes: Vec<String> = lm::SIZES.iter().map(|z| z.0.split(" · ").next().unwrap_or(z.0).into()).collect();
-        for (k, t) in ["Formato", "Qualità JPEG", "Dimensione", "Nitidezza"].into_iter().enumerate() {
-            if compact {
-                p.text_fit(x, y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, t, th.text2, lw - 6, Weight::Regular);
-            } else {
-                p.text(x, y, th.fs_small, t, th.text2);
-                y += th.fs_small + 6;
+        let sizes: Vec<&str> = if compact { vec!["Orig.", "2048", "1080", "640"] } else { lm::SIZES.iter().map(|z| z.0.split(" · ").next().unwrap_or(z.0)).collect() };
+        let half = (iw - 10) / 2;
+        // (etichetta, rettangolo) di ogni controllo
+        let place = |k: usize, y: &mut i32, p: &mut Painter| -> Rect {
+            let pair = compact;
+            let (cx0, cw) = if pair { (x + (k as i32 % 2) * (half + 10), half) } else { (x, iw) };
+            let label = ["Formato", "Qualità JPEG", "Dimensione", "Nitidezza per lo schermo", "Nome", "Cartella"][k];
+            if lab > 0 {
+                p.text(cx0, *y, th.fs_small, label, th.text2);
             }
-            let c = Rect::new(x + lw, y, iw - lw, rh);
+            let c = Rect::new(cx0, *y + lab, cw, rh);
+            if !pair || k % 2 == 1 {
+                *y += lab + rh + gap;
+            }
+            c
+        };
+        for k in 0..6 {
+            let mut c = place(k, &mut y, p);
+            if compact && k >= 4 {
+                let l = ["Nome", "In"][k - 4];
+                let lw = p.text_w(th.fs_small, l) + 8;
+                p.text(c.x, c.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, l, th.text2);
+                c = Rect::new(c.x + lw, c.y, c.w - lw, c.h);
+            }
             match k {
                 0 => {
                     ui::segmented_text(p, c, &["JPEG", "PNG"], (!e.jpeg) as usize, &th);
@@ -1204,65 +1522,131 @@ impl Lumen {
                     self.hit(c, Hit::ExQuality);
                     self.sliders.push((Hit::ExQuality, sr));
                 }
-                1 => _ = p.text(c.x, c.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, "Senza perdita: niente da regolare", th.text3),
+                1 => _ = p.text_fit(c.x + 4, c.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, "PNG: senza perdita", th.text3, c.w - 4, Weight::Regular),
                 2 => {
-                    let refs: Vec<&str> = sizes.iter().map(|s| s.as_str()).collect();
-                    ui::segmented_text(p, c, &refs, size, &th);
-                    for i in 0..refs.len() {
-                        self.hit(ui::seg_rect(c, refs.len(), i), Hit::ExSize(i));
+                    ui::segmented_text(p, c, &sizes, size, &th);
+                    for i in 0..sizes.len() {
+                        self.hit(ui::seg_rect(c, sizes.len(), i), Hit::ExSize(i));
                     }
                 }
-                _ => {
-                    ui::segmented_text(p, c, &["Nessuna", "Normale", "Alta"], e.sharpen as usize, &th);
+                3 => {
+                    ui::segmented_text(p, c, if compact { &["Nitid. no", "Normale", "Alta"] } else { &["Nessuna", "Normale", "Alta"] }, e.sharpen as usize, &th);
                     for i in 0..3 {
                         self.hit(ui::seg_rect(c, 3, i), Hit::ExSharpen(i as u8));
                     }
                 }
+                4 if self.ex.all => _ = p.text_fit(c.x + 4, c.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, &format!("nome della foto + «(Lumen)».{}", if e.jpeg { "jpg" } else { "png" }), th.text3, c.w - 4, Weight::Regular),
+                _ => {
+                    let f = if k == 4 { &self.ex.name } else { &self.ex.dir };
+                    f.draw(p, c, self.ex.focus == Some(k as u8 - 4), &th);
+                    if k == 4 {
+                        let ext = if e.jpeg { ".jpg" } else { ".png" };
+                        let nw = p.text_w(th.fs, &f.text);
+                        if nw + p.text_w(th.fs, ext) + 14 < c.w {
+                            p.text(c.x + 6 + nw, c.y + (rh - th.fs * 5 / 4) / 2, th.fs, ext, th.text3);
+                        }
+                    }
+                    self.hit(c, Hit::ExField(k as u8 - 4));
+                }
             }
-            y += rh + gap;
         }
         let bw = p.text_w(th.fs, "Annulla").max(p.text_w(th.fs, "Esporta")) + 28;
         let by = s.b() - rh - if compact { 10 } else { 16 };
         let go = Rect::new(s.r() - pad - bw, by, bw, rh);
         let no = Rect::new(go.x - 10 - bw, by, bw, rh);
-        let dest = format!("In «{}»", cx.fs.display_name(cx.fs.node(id).parent));
-        p.text_fit(x, by + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, &dest, th.text3, no.x - x - 8, Weight::Regular);
+        if n_all > 1 {
+            let tr = Rect::new(x, by, no.x - x - 8, rh);
+            ui::checkbox(p, cx.icons, Rect::new(x, by + (rh - 16) / 2, 16, 16), self.ex.all, &th);
+            p.text_fit(x + 22, by + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, &format!("Tutte le modificate ({n_all})"), th.text, tr.w - 22, Weight::Regular);
+            self.hit(tr, Hit::ExAll);
+        }
         ui::button(p, no, "Annulla", false, &th);
         ui::button(p, go, "Esporta", true, &th);
         self.hit(no, Hit::ExCancel);
         self.hit(go, Hit::ExGo);
     }
 
-    /// Esporta la versione attiva accanto all'originale: «nome (Lumen).jpg».
-    fn do_export(&mut self, cx: &mut Ctx) {
-        let (Some(id), Some((mut e, size))) = (self.file, self.export.take()) else { return };
-        e.long_edge = lm::SIZES[size].1;
-        let n = cx.fs.node(id).clone();
+    /// Apre il foglio di esportazione (nome e cartella proposti al primo disegno).
+    fn open_export(&mut self) {
+        if self.file.is_some() {
+            self.ex = ExForm::default();
+            self.export = Some((Export::default(), 0));
+        }
+    }
+
+    /// Originale da sviluppare per l'esportazione (piena risoluzione o quanto basta).
+    fn source(&mut self, cx: &mut Ctx, id: Id, r: &Recipe, long: u32) -> Option<Image> {
         let (w, h) = aspect(cx.fs, id);
-        // l'originale a piena risoluzione (o quanto basta per la misura scelta)
-        let (sw, sh) = match e.long_edge {
+        let (sw, sh) = match long {
             0 => (w, h),
             l => {
-                let (cw, ch) = shape_of(cx.fs, id, &self.live, false);
+                let (cw, ch) = shape_of(cx.fs, id, r, false);
                 let s = (l as f32 / cw.max(ch) as f32).min(1.0) * 1.15;
                 (((w as f32 * s) as i32).clamp(1, w), ((h as f32 * s) as i32).clamp(1, h))
             }
         };
-        let src = match &n.kind {
+        match &cx.fs.node(id).kind {
             Kind::Blob(b) => prisma::image::decode(b).ok(),
             Kind::Image { scene, seed, cap: 0, .. } => Some(to_img(&crate::art::photo(*scene, *seed, sw, sh, 0))),
             _ => Some(to_img(cx.thumbs.get(cx.fs, id, sw.min(2400), sh.min(1600)))),
+        }
+    }
+
+    /// Sviluppa e scrive una foto nella cartella `dir` col nome `name` (senza estensione).
+    fn write_one(&mut self, cx: &mut Ctx, id: Id, e: &Export, dir: Id, name: &str) -> Result<String, String> {
+        let r = self.recipe_of(cx.fs, id);
+        let src = self.source(cx, id, &r, e.long_edge).ok_or("Impossibile leggere l'originale")?;
+        let (img, bytes) = lm::export(&src, &r, e)?;
+        let name = cx.fs.free_name(dir, &format!("{}.{}", name.trim(), if e.jpeg { "jpg" } else { "png" }));
+        cx.fs.add(dir, &name, Kind::Blob(bytes.clone()), bytes.len() as u64, cx.now_min);
+        Ok(format!("{name} · {} × {}", img.w, img.h))
+    }
+
+    /// Esporta la foto aperta (o tutte le modificate, una per fotogramma) nella cartella scelta.
+    fn do_export(&mut self, cx: &mut Ctx) {
+        let (Some(id), Some((mut e, size))) = (self.file, self.export) else { return };
+        e.long_edge = lm::SIZES[size].1;
+        let path = String::from(self.ex.dir.text.trim());
+        let Some(dir) = cx.fs.resolve(crate::fs::ROOT, &path).filter(|&d| cx.fs.node(d).is_dir()) else {
+            self.ex.focus = Some(1);
+            return self.say(cx, &format!("Cartella inesistente: {path}"));
         };
-        let Some(src) = src else { return self.say(cx, "Impossibile leggere l'originale") };
-        match lm::export(&src, &self.live, &e) {
-            Ok((img, bytes)) => {
-                let stem = n.name.rsplit_once('.').map_or(n.name.as_str(), |s| s.0);
-                let name = cx.fs.free_name(n.parent, &format!("{stem} (Lumen).{}", if e.jpeg { "jpg" } else { "png" }));
-                cx.fs.add(n.parent, &name, Kind::Blob(bytes.clone()), bytes.len() as u64, cx.now_min);
-                self.say(cx, &format!("Esportata: {name}"));
-                cx.reqs.push(Req::Notify { app: AppKind::Lumen, title: "Foto esportata".into(), body: format!("{name} · {} × {}", img.w, img.h) });
+        let name = String::from(self.ex.name.text.trim().trim_end_matches(".jpg").trim_end_matches(".png"));
+        if !self.ex.all && name.is_empty() {
+            self.ex.focus = Some(0);
+            return self.say(cx, "Scrivi un nome per il file");
+        }
+        self.export = None;
+        if self.ex.all {
+            let list: Vec<Id> = self.list(cx.fs, self.src, "").into_iter().filter(|&i| !self.recipe_of(cx.fs, i).is_default()).rev().collect();
+            let n = list.len();
+            self.batch = Some((e, dir, list, n));
+            return self.say(cx, &format!("Esportazione di {n} foto…"));
+        }
+        match self.write_one(cx, id, &e, dir, &name) {
+            Ok(m) => {
+                self.say(cx, &format!("Esportata in «{}»", cx.fs.display_name(dir)));
+                cx.reqs.push(Req::Notify { app: AppKind::Lumen, title: "Foto esportata".into(), body: m });
             }
             Err(m) => self.say(cx, &m),
+        }
+    }
+
+    /// Un passo dell'esportazione di più foto.
+    fn batch_step(&mut self, cx: &mut Ctx) {
+        let Some((e, dir, mut list, n)) = self.batch.take() else { return };
+        if let Some(id) = list.pop().filter(|&i| cx.fs.exists(i)) {
+            let stem = cx.fs.node(id).name.rsplit_once('.').map_or(cx.fs.node(id).name.clone(), |s| s.0.into());
+            if let Err(m) = self.write_one(cx, id, &e, dir, &format!("{stem} (Lumen)")) {
+                self.say(cx, &m);
+            }
+        }
+        if list.is_empty() {
+            self.say(cx, &format!("{n} foto esportate in «{}»", cx.fs.display_name(dir)));
+            cx.reqs.push(Req::Notify { app: AppKind::Lumen, title: "Esportazione finita".into(), body: format!("{n} foto in {}", cx.fs.path(dir)) });
+        } else {
+            self.say(cx, &format!("Esportazione: {} di {n}…", n - list.len()));
+            self.batch = Some((e, dir, list, n));
         }
     }
 
@@ -1278,6 +1662,18 @@ impl Lumen {
                     e.quality = (40 + v * 60 / 1000) as u8;
                 }
             }
+            Hit::SpotSize => self.spot_size = 50 + v * 950 / 1000,
+            Hit::MaskAdj(_) | Hit::MaskFeather | Hit::MaskSize => {
+                let Some(m) = self.mask_sel.and_then(|i| self.live.masks.get_mut(i)) else { return };
+                match h {
+                    Hit::MaskAdj(k) => {
+                        let pr = &PARAMS[lm::MASK_ADJ[k]];
+                        m.adj[k] = pr.min + (v * (pr.max - pr.min) + 500) / 1000;
+                    }
+                    Hit::MaskFeather => m.feather = v / 10,
+                    _ => m.size = 100 + v * 1900 / 1000,
+                }
+            }
             _ => {}
         }
     }
@@ -1287,6 +1683,9 @@ impl Lumen {
         match h {
             Hit::Param(i) => format!("{} {}", PARAMS[i].label, self.live.show(i)),
             Hit::Hsl(k) => format!("{} {}", ["Tinta", "Saturazione", "Luminanza"][self.hsl_mode as usize], HUE_LABELS[k].to_lowercase()),
+            Hit::MaskAdj(k) => format!("Maschera: {}", PARAMS[lm::MASK_ADJ[k]].label.to_lowercase()),
+            Hit::MaskFeather => "Maschera: sfumatura".into(),
+            Hit::MaskSize => "Pennello".into(),
             _ => String::new(),
         }
     }
@@ -1420,12 +1819,17 @@ impl Lumen {
                 self.commit(cx, "Auto");
             }
             Hit::Pick => self.picking = !self.picking,
-            Hit::Param(_) | Hit::Hsl(_) | Hit::ExQuality => {
+            Hit::Param(_) | Hit::Hsl(_) | Hit::ExQuality | Hit::MaskAdj(_) | Hit::MaskFeather | Hit::MaskSize | Hit::SpotSize => {
                 let Some(&(_, sr)) = self.sliders.iter().find(|s| s.0 == h) else { return };
-                if clicks >= 2 && h != Hit::ExQuality {
+                if clicks >= 2 && matches!(h, Hit::Param(_) | Hit::Hsl(_) | Hit::MaskAdj(_)) {
                     match h {
                         Hit::Param(i) => self.live.v[i] = PARAMS[i].def,
                         Hit::Hsl(k) => self.live.hsl[k][self.hsl_mode as usize] = 0,
+                        Hit::MaskAdj(k) => {
+                            if let Some(m) = self.mask_sel.and_then(|i| self.live.masks.get_mut(i)) {
+                                m.adj[k] = 0;
+                            }
+                        }
                         _ => {}
                     }
                     let l = self.label_of(h);
@@ -1481,11 +1885,7 @@ impl Lumen {
             Hit::CropDone => self.tab = Tab::Adjust,
             Hit::Undo => self.undo(cx, false),
             Hit::Redo => self.undo(cx, true),
-            Hit::Export => {
-                if self.file.is_some() {
-                    self.export = Some((Export::default(), 0));
-                }
-            }
+            Hit::Export => self.open_export(),
             Hit::Search => self.searching = true,
             Hit::Divider => self.drag = Some(Drag::Divider(self.img_rect)),
             Hit::Canvas => {
@@ -1499,6 +1899,8 @@ impl Lumen {
                         self.commit(cx, "Bilanciamento del bianco");
                     }
                     self.picking = false;
+                } else if self.tab == Tab::Local {
+                    self.local_down(cx, x, y);
                 } else if self.tab == Tab::Crop {
                     if let Some(hd) = self.crop_handle(x, y) {
                         self.drag = Some(Drag::Crop(hd, self.live.v[lm::CROP..lm::CROP + 4].try_into().unwrap(), x, y));
@@ -1527,6 +1929,38 @@ impl Lumen {
             }
             Hit::ExCancel => self.export = None,
             Hit::ExGo => self.do_export(cx),
+            Hit::ExField(k) => self.ex.focus = Some(k),
+            Hit::ExAll => self.ex.all = !self.ex.all,
+            Hit::Side(b) => self.side_by_side = b,
+            Hit::Mask(i) => self.mask_sel = if self.mask_sel == Some(i) { None } else { Some(i) },
+            Hit::MaskAdd(k) => {
+                let mut m = lm::Mask::new(k);
+                m.adj[0] = if k == 1 { -40 } else { 40 };
+                self.live.masks.push(m);
+                self.mask_sel = Some(self.live.masks.len() - 1);
+                self.commit(cx, ["Maschera radiale", "Maschera lineare", "Pennello"][k as usize]);
+            }
+            Hit::MaskDel(i) => {
+                if i < self.live.masks.len() {
+                    self.live.masks.remove(i);
+                    self.mask_sel = None;
+                    self.commit(cx, "Elimina maschera");
+                }
+            }
+            Hit::MaskInvert => {
+                if let Some(m) = self.mask_sel.and_then(|i| self.live.masks.get_mut(i)) {
+                    m.invert = !m.invert;
+                    self.commit(cx, "Inverti maschera");
+                }
+            }
+            Hit::SpotMode(c) => {
+                self.spot_clone = c;
+                self.mask_sel = None;
+            }
+            Hit::SpotClear => {
+                self.live.spots.clear();
+                self.commit(cx, "Togli correttivi");
+            }
         }
     }
 
@@ -1559,8 +1993,12 @@ impl Lumen {
             920 => self.set_mode(Mode::Browse),
             921 => self.set_mode(Mode::Loupe),
             922 => self.set_mode(if self.mode == Mode::Compare { Mode::Loupe } else { Mode::Compare }),
-            923..=925 => {
-                self.tab = [Tab::Adjust, Tab::Presets, Tab::Crop][id as usize - 923];
+            928 => {
+                self.side_by_side = !self.side_by_side;
+                self.mode = if self.file.is_some() { Mode::Compare } else { self.mode };
+            }
+            923..=925 | 927 => {
+                self.tab = [Tab::Adjust, Tab::Presets, Tab::Crop, Tab::Local, Tab::Local][id as usize - 923];
                 if self.mode == Mode::Browse {
                     self.set_mode(Mode::Loupe);
                 }
@@ -1595,7 +2033,7 @@ impl App for Lumen {
         self.file
     }
     fn typing(&self) -> bool {
-        self.searching
+        self.searching || (self.export.is_some() && self.ex.focus.is_some())
     }
 
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
@@ -1757,6 +2195,7 @@ impl App for Lumen {
                 let (dx, dy) = ((x - x0) * 10000 / ir.w.max(1), (y - y0) * 10000 / ir.h.max(1));
                 self.crop_to(cx.fs, h, c, dx, dy);
             }
+            Some(Drag::Mask(m)) => self.local_drag(m, x, y),
             None => {}
         }
     }
@@ -1769,6 +2208,7 @@ impl App for Lumen {
             }
             Some(Drag::Point(..)) => self.commit(cx, "Curva tonale"),
             Some(Drag::Crop(..)) => self.commit(cx, "Ritaglio"),
+            Some(Drag::Mask(m)) => self.commit(cx, ["Sposta la maschera", "Maschera radiale", "Maschera lineare", "Pennello"][m as usize]),
             _ => {}
         }
     }
@@ -1777,7 +2217,7 @@ impl App for Lumen {
         self.mouse = (x, y);
         match self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|h| h.1) {
             Some(Hit::Divider) => Cursor::ResizeH,
-            Some(Hit::Canvas) if self.tab == Tab::Crop || self.picking || self.mode == Mode::Compare => Cursor::Hand,
+            Some(Hit::Canvas) if self.tab == Tab::Crop || self.tab == Tab::Local || self.picking || self.mode == Mode::Compare => Cursor::Hand,
             _ => Cursor::Arrow,
         }
     }
@@ -1805,9 +2245,12 @@ impl App for Lumen {
             return true;
         }
         if self.export.is_some() {
-            match k {
-                Key::Esc => self.export = None,
-                Key::Enter => self.do_export(cx),
+            match (k, self.ex.focus) {
+                (Key::Esc, _) => self.export = None,
+                (Key::Enter, _) => self.do_export(cx),
+                (Key::Tab, f) => self.ex.focus = Some(f.map_or(0, |f| 1 - f)),
+                (_, Some(0)) => _ = self.ex.name.key(k, m),
+                (_, Some(_)) => _ = self.ex.dir.key(k, m),
                 _ => {}
             }
             return true;
@@ -1835,6 +2278,7 @@ impl App for Lumen {
             (_, 'a') => 923,
             (_, 'p') => 924,
             (_, 'r') => 925,
+            (_, 'k') => 927,
             (_, 'w') => 913,
             (_, '.') => 905,
             (Key::Left, _) => {
@@ -1849,6 +2293,8 @@ impl App for Lumen {
             (Key::Esc, _) => {
                 if self.picking {
                     self.picking = false;
+                } else if self.tab == Tab::Local && self.mask_sel.is_some() {
+                    self.mask_sel = None;
                 } else if self.tab == Tab::Crop {
                     self.tab = Tab::Adjust;
                 } else if self.mode != Mode::Browse {
@@ -1865,6 +2311,10 @@ impl App for Lumen {
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        if self.batch.is_some() {
+            self.batch_step(cx);
+            return true;
+        }
         match &self.toast {
             Some((_, t0)) if cx.now_ms.wrapping_sub(*t0) > 2200 => {
                 self.toast = None;
@@ -1912,8 +2362,10 @@ impl App for Lumen {
                     MenuItem::new("Libreria", "G", 920).sym(Sym::Grid).on(self.mode == Mode::Browse),
                     MenuItem::new("Foto singola", "E", 921).sym(Sym::Photo).on(self.mode == Mode::Loupe).enabled(has),
                     MenuItem::new("Prima e dopo", "Y", 922).sym(Sym::Compare).on(self.mode == Mode::Compare).enabled(has),
+                    MenuItem::new("Prima e dopo affiancati", "", 928).on(self.side_by_side).enabled(has),
                     MenuItem::sep(),
                     MenuItem::new("Regola", "A", 923).on(self.tab == Tab::Adjust).enabled(has),
+                    MenuItem::new("Ritocca", "K", 927).sym(Sym::Brush).on(self.tab == Tab::Local).enabled(has),
                     MenuItem::new("Preset", "P", 924).on(self.tab == Tab::Presets).enabled(has),
                     MenuItem::new("Ritaglia", "R", 925).sym(Sym::Crop).on(self.tab == Tab::Crop).enabled(has),
                     MenuItem::sep(),

@@ -22,7 +22,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use suite::audio::Sink;
 use suite::musica::engine::{self, Engine, Src};
-use suite::musica::{cue_at, mmss, srt, summary, Cue, Group, Library, Options, Order, Playlist, Queue, Repeat, Rule, Smart, Song, SLEEPS, SPEEDS};
+use suite::musica::{cue_at, lrc, mmss, srt, summary, Cue, Group, Library, Options, Order, Playlist, Queue, Repeat, Rule, Smart, Song, SLEEPS, SPEEDS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Nav {
@@ -220,6 +220,8 @@ pub struct Music {
     now: u32,
     sel: Option<usize>,
     page: Vec<usize>,
+    /// File .m4a (AAC) trovati e non ancora riproducibili.
+    aac: usize,
     covers: BTreeMap<(u32, i32), Bitmap>,
     tag_cover: BTreeMap<Id, Option<Bitmap>>,
     sheet_scroll: i32,
@@ -280,6 +282,7 @@ impl Music {
             now: 0,
             sel: None,
             page: Vec::new(),
+            aac: 0,
             covers: BTreeMap::new(),
             tag_cover: BTreeMap::new(),
             sheet_scroll: 0,
@@ -332,6 +335,8 @@ impl Music {
     }
 
     fn rescan(&mut self, fs: &Fs) {
+        // AAC (.m4a) non si sa ancora decodificare: si dice quanti sono, invece di tacere
+        self.aac = fs.all_of(fs.home, |k| matches!(k, Kind::Blob(_))).iter().filter(|&&i| fs.node(i).name.to_ascii_lowercase().ends_with(".m4a")).count();
         let ids = fs.all_of(fs.home, |k| matches!(k, Kind::Audio { .. } | Kind::Video { .. }) || real_audio(k) || k.is_real_video());
         let mut keep = Vec::new();
         for &id in &ids {
@@ -376,6 +381,10 @@ impl Music {
                 s.last = if s.plays > 0 { now.saturating_sub(h % 9 * 1440 + h % 600) } else { 0 };
                 s.loved = h % 3 == 0;
                 s.stars = (h % 6) as u8;
+            }
+            // «Stagioni» d'esempio è un'edizione in due dischi
+            if s.album == "Stagioni" {
+                (s.disc, s.track) = if s.title == "Neve sul lago" { (2, 1) } else { (1, s.track) };
             }
         }
         let pick = |l: &Library, f: &dyn Fn(&Song) -> bool| l.music().into_iter().filter(|&i| f(&l.songs[i])).map(|i| l.songs[i].path.clone()).collect::<Vec<_>>();
@@ -518,19 +527,23 @@ impl Music {
         self.load_subs(cx, c);
     }
 
-    /// Sottotitoli: file .srt con lo stesso nome accanto al video.
+    /// Sottotitoli o testo: file .srt o .lrc con lo stesso nome accanto al brano.
     fn load_subs(&mut self, cx: &Ctx, id: Id) {
         if self.subs.0 == Some(id) {
             return;
         }
         let n = cx.fs.node(id);
         let base = n.name.rsplit_once('.').map_or(n.name.as_str(), |x| x.0);
-        let t = cx.fs.lookup(n.parent, &format!("{base}.srt")).and_then(|s| match &cx.fs.node(s).kind {
-            Kind::Text(t) => Some(t.clone()),
-            Kind::Blob(b) => Some(String::from_utf8_lossy(b).into_owned()),
-            _ => None,
-        });
-        self.subs = (Some(id), t.map(|t| srt(&t)).unwrap_or_default());
+        let read = |ext: &str| {
+            cx.fs.lookup(n.parent, &format!("{base}.{ext}")).and_then(|s| match &cx.fs.node(s).kind {
+                Kind::Text(t) => Some(t.clone()),
+                Kind::Blob(b) => Some(String::from_utf8_lossy(b).into_owned()),
+                _ => None,
+            })
+        };
+        // .srt per i video, .lrc (testo sincronizzato) per i brani
+        let cues = read("srt").map(|t| srt(&t)).or_else(|| read("lrc").map(|t| lrc(&t)));
+        self.subs = (Some(id), cues.unwrap_or_default());
     }
 
     pub fn seek(&mut self, cx: &mut Ctx, ms: u32) {
@@ -1102,7 +1115,11 @@ impl Music {
             }
             Nav::Songs => {
                 let v = l.music();
-                y = Self::heading(p, &th, r.x, y, "Brani", &summary(v.len(), v.iter().map(|&i| l.songs[i].ms as u64).sum()), r.w);
+                let mut sub = summary(v.len(), v.iter().map(|&i| l.songs[i].ms as u64).sum());
+                if self.aac > 0 {
+                    sub += &format!(" · {} file AAC (.m4a) non ancora supportati", self.aac);
+                }
+                y = Self::heading(p, &th, r.x, y, "Brani", &sub, r.w);
                 if v.is_empty() {
                     Self::empty(p, cx, body, Sym::Music, "Nessun brano", "I file audio della cartella Inizio compaiono qui.");
                 }
@@ -1154,12 +1171,16 @@ impl Music {
         self.hit(back, Hit::Back);
         let y = y + th.row_h + th.u;
         let small = r.w < 520;
-        let k = if small { (th.row_h * 4).min(r.w / 3) } else { (r.w * 28 / 100).clamp(140, 270) };
+        let k = if small { (lh(th.fs_title) * 2 + lh(th.fs_small) + 6).max(56).min(r.w / 3) } else { (r.w * 28 / 100).clamp(140, 270) };
         let art = Rect::new(r.x, y, k, k);
         p.shadow(art, 10, 18, 8, rgba(0, if th.dark { 120 } else { 60 }));
         self.group_cover(p, cx, &g, art, 10);
         let x = art.r() + th.u * 3;
-        let w = r.r() - x;
+        // stretto ma largo abbastanza: i due pulsanti a destra, sulla riga della copertina
+        let pw = |p: &mut Painter, l: &str| (p.text_w_ex(th.fs, l, Face::Ui, Weight::Medium) + th.fs * 3).max(th.fs * 8);
+        let side = small && r.w >= 400;
+        let pills = if side { pw(p, "Riproduci") + pw(p, "Casuale") + 10 } else { 0 };
+        let w = r.r() - x - if side { pills + 12 } else { 0 };
         let s0 = g.songs.first().map(|&i| self.lib.songs[i].clone()).unwrap_or_default();
         let big = if small { th.fs_title } else { th.fs * 2 };
         let mut ty = art.b() - lh(big) - lh(th.fs_title) - lh(th.fs_small) - th.row_h - 26;
@@ -1173,11 +1194,26 @@ impl Music {
         let info = [s0.genre.to_uppercase(), if g.year > 0 { g.year.to_string() } else { String::new() }].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
         p.text_fit(x, ty, th.fs_small, &info, th.text2, w, Weight::Medium);
         ty += lh(th.fs_small) + 14;
-        let bw = self.pill(p, cx, x, ty, Sym::Play, "Riproduci", Hit::PlayAll(false));
-        self.pill(p, cx, x + bw + 10, ty, Sym::Shuffle, "Casuale", Hit::PlayAll(true));
+        let (px, py) = if side { (r.r() - pills, art.cy() - (th.row_h + 4) / 2) } else { (x, ty) };
+        let bw = self.pill(p, cx, px, py, Sym::Play, "Riproduci", Hit::PlayAll(false));
+        self.pill(p, cx, px + bw + 10, py, Sym::Shuffle, "Casuale", Hit::PlayAll(true));
+        if side {
+            ty = art.b() - th.row_h - 4;
+        }
         self.page = g.songs.clone();
-        let y = art.b() + th.u * 3;
-        let y = self.table(p, cx, r, y, &g.songs, 1);
+        let mut y = art.b().max(ty + th.row_h + 4) + th.u * 3;
+        // più dischi: un'intestazione «Disco N» per ciascuno
+        let mut discs: Vec<u32> = g.songs.iter().map(|&i| self.lib.songs[i].disc).collect();
+        discs.dedup();
+        if discs.len() > 1 {
+            for d in discs {
+                p.text_b(r.x, y + 8, th.fs, &format!("Disco {}", d.max(1)), th.text2);
+                let part: Vec<usize> = g.songs.iter().copied().filter(|&i| self.lib.songs[i].disc == d).collect();
+                y = self.table(p, cx, r, y + lh(th.fs) + 12, &part, 1) + th.u * 2;
+            }
+        } else {
+            y = self.table(p, cx, r, y, &g.songs, 1);
+        }
         p.text(r.x, y + 14, th.fs_small, &summary(g.songs.len(), g.ms(&self.lib)), th.text2);
         y + 14 + lh(th.fs_small)
     }
@@ -1564,18 +1600,19 @@ impl Music {
             let s = self.song(c).cloned().unwrap_or_default();
             p.text_center(Rect::new(r.x + 8, y + k + 12, r.w - 16, lh(th.fs_title)), th.fs_title, "Testo non disponibile", c1, Weight::Bold);
             p.text_center(Rect::new(r.x + 8, y + k + 16 + lh(th.fs_title), r.w - 16, lh(th.fs_small)), th.fs_small, &format!("per «{}»", s.title), c2, Weight::Regular);
-            p.text_center(Rect::new(r.x + 8, y + k + 18 + lh(th.fs_title) + lh(th.fs_small), r.w - 16, lh(th.fs_small)), th.fs_small, "Per i video: un file .srt accanto.", c2, Weight::Regular);
+            p.text_center(Rect::new(r.x + 8, y + k + 18 + lh(th.fs_title) + lh(th.fs_small), r.w - 16, lh(th.fs_small)), th.fs_small, "Basta un file .lrc (o .srt) con lo stesso nome.", c2, Weight::Regular);
             return;
         }
         // righe grandi e in grassetto come in Musica; quelle non attive più tenui
-        let fs = (r.w / 11).clamp(th.fs_title + 4, th.fs * 2 + 4);
+        let fs = (r.w / 14).clamp(th.fs + 2, th.fs * 2 + 4);
         // a capo invece di troncare (il grassetto è più largo: si misura con un margine)
         let cues: Vec<(bool, Vec<String>)> = self.subs.1.iter().map(|q| (q.from <= self.pos && self.pos < q.to, q.text.lines().flat_map(|l| ui::wrap(p, l, fs, (r.w - 32) * 9 / 10)).collect())).collect();
         let cur = self.subs.1.iter().position(|q| q.to > self.pos).unwrap_or(cues.len());
         let mut y = r.y + r.h / 3 - cues[..cur].iter().map(|c| c.1.len() as i32 * lh(fs) + th.u).sum::<i32>();
+        // solo righe intere: niente mezze parole tagliate in cima
         for (on, ls) in cues {
             for l in ls {
-                if y > r.y - lh(fs) && y < r.b() {
+                if y >= r.y && y + lh(fs) <= r.b() {
                     p.text_fit(r.x + 16, y, fs, &l, if on { c1 } else { c2 }, r.w - 32, Weight::Bold);
                 }
                 y += lh(fs);
@@ -1807,31 +1844,53 @@ impl Music {
             self.hit(r, Hit::Ctl(12));
             return;
         };
-        let k = r.w.min(r.h);
-        // finestra alta: copertina in cima, comandi sotto
-        let art = Rect::new(r.x + (r.w - k) / 2, if r.h > r.w { r.y } else { r.y + (r.h - k) / 2 }, k, k);
-        if self.song(c).is_some_and(|s| s.video) {
-            let t = (self.pos / 40) as i32;
-            let d = p.dev(r);
-            p.image(cx.thumbs.frame(cx.fs, c, d.w, d.h, t), r, 0);
+        let b = th.row_h + 4;
+        // colonna dei comandi: titolo, artista, avanzamento con i tempi, tasti
+        let ph = 12 + lh(th.fs) + lh(th.fs_small) + 12 + 4 + lh(th.fs_small) + 6 + b + 12;
+        let video = self.song(c).is_some_and(|s| s.video);
+        let t = self.tint(cx, c);
+        let bg = mix(t, rgb(0x101014), 150);
+        p.fill(r, bg);
+        self.bar_tint = Some(bg);
+        // finestra alta: copertina sopra; bassa e larga: copertina a sinistra
+        let stack = r.h - ph >= r.w.min(r.h) * 55 / 100;
+        let (art, col) = if stack {
+            let k = (r.w - 32).min(r.h - ph - 16).max(40);
+            (Rect::new(r.cx() - k / 2, r.y + 16 + (r.h - ph - 16 - k) / 2, k, k), Rect::new(r.x + 16, r.b() - ph, r.w - 32, ph))
         } else {
-            let t = self.tint(cx, c);
-            p.fill(r, mix(t, rgb(0), 120));
-            self.bar_tint = Some(mix(t, rgb(0), 120));
-            self.cover(p, cx, c, art, 0);
+            let k = (r.h - 24).min(r.w * 2 / 5);
+            let art = Rect::new(r.x + 12, r.cy() - k / 2, k, k);
+            (art, Rect::new(art.r() + 16, r.cy() - ph / 2, r.r() - art.r() - 28, ph))
+        };
+        p.shadow(art, 10, 18, 6, rgba(0, 140));
+        if video {
+            let d = p.dev(art);
+            p.image(cx.thumbs.frame(cx.fs, c, d.w, d.h, (self.pos / 40) as i32), art, 10);
+        } else {
+            self.cover(p, cx, c, art, 10);
         }
         let s = self.song(c).cloned().unwrap_or_default();
-        let gh = lh(th.fs) + lh(th.fs_small) + th.row_h + 34;
-        // velo più alto e più scuro: il titolo non sta sulle righe della copertina
-        p.rrect_grad(Rect::new(r.x, r.b() - gh - 48, r.w, gh + 48), 0, rgba(0, 0), rgba(0, 225));
-        let mut y = r.b() - gh;
-        p.text_center(Rect::new(r.x + 12, y, r.w - 24, lh(th.fs)), th.fs, &s.title, white(250), Weight::Bold);
+        let mut y = col.y + 12;
+        p.text_center(Rect::new(col.x, y, col.w, lh(th.fs)), th.fs, &s.title, white(250), Weight::Bold);
         y += lh(th.fs);
-        p.text_center(Rect::new(r.x + 12, y, r.w - 24, lh(th.fs_small)), th.fs_small, s.artist(), white(180), Weight::Regular);
-        y += lh(th.fs_small) + 6;
-        let b = th.row_h + 4;
-        for (sy, dx, id) in [(Sym::Prev, -b - 12, 3u8), (if self.playing { Sym::Pause } else { Sym::Play }, 0, 1), (Sym::Next, b + 12, 2)] {
-            let br = Rect::new(r.cx() + dx - b / 2, y, b, b);
+        p.text_center(Rect::new(col.x, y, col.w, lh(th.fs_small)), th.fs_small, s.artist(), white(170), Weight::Regular);
+        y += lh(th.fs_small) + 12;
+        let dur = self.dur().max(1);
+        let bar = Rect::new(col.x, y, col.w, 4);
+        p.rrect(bar, 2, white(50));
+        p.rrect(Rect::new(bar.x, y, (bar.w as i64 * self.pos as i64 / dur as i64) as i32, 4), 2, white(230));
+        self.hit(bar.inset(-6), Hit::Seek);
+        y += 8;
+        p.text(col.x, y, th.fs_small, &mmss(self.pos), white(140));
+        let e = format!("-{}", mmss(dur.saturating_sub(self.pos)));
+        let ew = p.text_w(th.fs_small, &e);
+        p.text(col.r() - ew, y, th.fs_small, &e, white(140));
+        y += lh(th.fs_small) + 2;
+        for (sy, dx, id) in [(Sym::Prev, -b - 16, 3u8), (if self.playing { Sym::Pause } else { Sym::Play }, 0, 1), (Sym::Next, b + 16, 2)] {
+            let br = Rect::new(col.cx() + dx - b / 2, y, b, b);
+            if self.hot(br) {
+                p.rrect(br, b / 2, white(30));
+            }
             draw_sym(p, cx.icons, sy, br.centered(b * 6 / 10, b * 6 / 10), white(245));
             self.hit(br, Hit::Ctl(id));
         }
@@ -1839,10 +1898,6 @@ impl Music {
         p.rrect(ex, b / 2, rgba(0, 90));
         draw_sym(p, cx.icons, Sym::Fullscreen, ex.centered(b / 2, b / 2), white(230));
         self.hit(ex, Hit::Ctl(12));
-        let dur = self.dur().max(1);
-        p.fill(Rect::new(r.x, r.b() - 3, r.w, 3), white(40));
-        p.fill(Rect::new(r.x, r.b() - 3, (r.w as i64 * self.pos as i64 / dur as i64) as i32, 3), white(230));
-        self.hit(Rect::new(r.x, r.b() - 8, r.w, 8), Hit::Seek);
     }
 
     // ------------------------------------------------------------------ fogli
@@ -2573,6 +2628,12 @@ impl App for Music {
                 p.rrect(gr, 6, th.accent);
                 draw_sym(p, cx.icons, Sym::Music, Rect::new(gr.x + 8, gr.cy() - 6, 12, 12), rgb(0xFFFFFF));
                 p.text_fit(gr.x + 26, gr.y + (gr.h - lh(th.fs_small)) / 2, th.fs_small, &t, rgb(0xFFFFFF), w - 32, Weight::Medium);
+                // dove cadrà nella playlist: una linea sopra la riga
+                if matches!(self.nav, Nav::List(_)) {
+                    if let Some((row, _)) = self.hits.iter().rev().find(|(h, k)| matches!(k, Hit::Song(j) if *j != i) && h.contains(self.mx, self.my)) {
+                        p.rrect(Rect::new(row.x, row.y - 1, row.w, 3), 1, th.accent);
+                    }
+                }
             }
         }
         if self.sheet != Sheet::None {
@@ -2785,6 +2846,19 @@ impl App for Music {
                 self.lib.playlists[k].songs.push(p);
                 self.dirty = true;
                 self.toast = Some((format!("Aggiunto a «{name}»"), self.now.wrapping_add(2000)));
+            }
+            // in una playlist si riordina trascinando un brano su un altro
+            (Drag::Song(i, x0, y0), Some(Hit::Song(j))) if i != j && (x - x0).abs() + (y - y0).abs() > 6 => {
+                if let Nav::List(k) = self.nav {
+                    let (a, b) = (self.lib.songs[i].path.clone(), self.lib.songs[j].path.clone());
+                    let l = &mut self.lib.playlists[k].songs;
+                    if let (Some(from), Some(to)) = (l.iter().position(|p| *p == a), l.iter().position(|p| *p == b)) {
+                        let p = l.remove(from);
+                        l.insert(to, p);
+                        self.dirty = true;
+                        self.page.clear();
+                    }
+                }
             }
             (Drag::Up(from, _), Some(Hit::Up(to))) | (Drag::Up(from, _), Some(Hit::UpRemove(to))) if from != to => {
                 self.q.move_item(from, to);
