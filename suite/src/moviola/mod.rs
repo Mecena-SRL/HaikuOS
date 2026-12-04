@@ -12,6 +12,9 @@
 pub mod export;
 mod font;
 pub mod gen;
+pub mod grade;
+pub mod mixer;
+pub mod pro;
 pub mod render;
 mod tools;
 pub mod trailer;
@@ -111,6 +114,18 @@ pub struct Clip {
     pub trms: u16,
     /// Inquadratura del trailer (1 + indice in `trailer::SHOTS`), 0 se non è un trailer.
     pub shot: u8,
+    /// Rampa di velocità: velocità alla fine (percento), 0 = costante.
+    pub ramp: u16,
+    /// Fotogrammi chiave (opacità, posizione, scala, rotazione, volume).
+    pub keys: Vec<pro::Keyf>,
+    /// Nodi di correzione colore, in serie (pagina Colore).
+    pub grade: Vec<grade::Node>,
+    /// Taglio J e L: l'audio comincia `ain` ms prima del video e finisce `aout` ms dopo.
+    pub ain: u16,
+    pub aout: u16,
+    /// Multicamera: 1 + indice in `Project::multicams` (0 = no) e angolo in uso.
+    pub mc: u8,
+    pub angle: u8,
 }
 
 impl Clip {
@@ -132,15 +147,40 @@ impl Clip {
             tr: 0,
             trms: 1000,
             shot: 0,
+            ramp: 0,
+            keys: Vec::new(),
+            grade: Vec::new(),
+            ain: 0,
+            aout: 0,
+            mc: 0,
+            angle: 0,
         }
     }
-    /// Durata sulla linea del tempo.
+    /// Durata sulla linea del tempo (con la rampa: la velocità media).
     pub fn dur(&self) -> u32 {
         let len = self.to - self.from;
-        if self.speed == 0 {
-            len
-        } else {
-            (len as u64 * 100 / self.speed as u64).max(1) as u32
+        match (self.speed, self.ramp) {
+            (0, _) => len,
+            (a, 0) => (len as u64 * 100 / a as u64).max(1) as u32,
+            (a, b) => (len as u64 * 200 / (a as u64 + b as u64)).max(1) as u32,
+        }
+    }
+    /// Ms di sorgente percorsi dopo `local` ms sulla linea del tempo.
+    pub fn adv(&self, local: u32) -> u32 {
+        match (self.speed, self.ramp) {
+            (0, _) => 0,
+            (a, 0) => (local as u64 * a as u64 / 100) as u32,
+            (a, b) => {
+                let (a, b, t, n) = (a as f64, b as f64, local as f64, self.dur().max(1) as f64);
+                ((a * t + (b - a) * t * t / (2.0 * n)) / 100.0) as u32
+            }
+        }
+    }
+    /// Velocità (percento) a `local` ms: costante, o lungo la rampa.
+    pub fn speed_at(&self, local: u32) -> u16 {
+        match self.ramp {
+            0 => self.speed,
+            b => (self.speed as i64 + (b as i64 - self.speed as i64) * local as i64 / self.dur().max(1) as i64) as u16,
         }
     }
     /// Istante della sorgente a `local` ms dall'inizio della clip.
@@ -148,7 +188,7 @@ impl Clip {
         if self.speed == 0 {
             return self.from;
         }
-        let d = ((local as u64 * self.speed as u64 / 100) as u32).min(self.to - self.from - 1);
+        let d = self.adv(local).min(self.to - self.from - 1);
         if self.rev {
             self.to - 1 - d
         } else {
@@ -173,6 +213,9 @@ pub struct Over {
     pub vol: u16,
     /// Immagine nell'immagine: x, y, larghezza in millesimi del quadro.
     pub pip: [u16; 3],
+    /// Corsia (traccia V2 + `lane`) e fotogrammi chiave.
+    pub lane: u8,
+    pub keys: Vec<pro::Keyf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,6 +241,8 @@ pub struct Sound {
     /// Abbassa tutto il resto mentre suona.
     pub duck: bool,
     pub kind: u8,
+    /// Corsia (traccia A2 + `lane`).
+    pub lane: u8,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -234,6 +279,15 @@ pub struct Project {
     pub duck: u16,
     next: u32,
     pub hist: Hist,
+    /// Pro: marcatori, catalogo dei media, raccoglitori, stato delle tracce (nome, bit),
+    /// multicamera (nome, angoli), sequenze annidate, mixer.
+    pub markers: Vec<pro::Marker>,
+    pub assets: Vec<pro::Asset>,
+    pub bins: Vec<String>,
+    pub tracks: Vec<(String, u8)>,
+    pub multicams: Vec<(String, Vec<String>)>,
+    pub seqs: Vec<(String, Project)>,
+    pub mixer: mixer::Mixer,
 }
 
 impl Default for Project {
@@ -250,6 +304,13 @@ impl Default for Project {
             duck: 25,
             next: 1,
             hist: Hist::default(),
+            markers: Vec::new(),
+            assets: Vec::new(),
+            bins: Vec::new(),
+            tracks: Vec::new(),
+            multicams: Vec::new(),
+            seqs: Vec::new(),
+            mixer: mixer::Mixer::default(),
         }
     }
 }
@@ -334,6 +395,14 @@ impl Clip {
             "tr" | "transition" => self.tr = pick(&TRANSITIONS, v)?,
             "trms" | "transition_ms" => self.trms = u16v(k, v, 4000)?.max(100),
             "shot" => self.shot = u16v(k, v, trailer::SHOTS.len() as i64)? as u8,
+            "ramp" => self.ramp = u16v(k, v, 2000)?,
+            "keys" => self.keys = pro::parse_keys(v)?,
+            "node" => self.grade.push(grade::Node::parse(v)?),
+            "grade" if v == "none" => self.grade.clear(),
+            "ain" => self.ain = u16v(k, v, 10_000)?,
+            "aout" => self.aout = u16v(k, v, 10_000)?,
+            "mc" => self.mc = u16v(k, v, 255)? as u8,
+            "angle" => self.angle = u16v(k, v, 255)? as u8,
             _ if self.look.set(k, v)? => {}
             _ => return Err(format!("proprietà sconosciuta / unknown property: {k}")),
         }
@@ -355,6 +424,15 @@ impl Clip {
         kv(&mut o, "tr", TRANSITIONS[self.tr as usize].0, self.tr == 0);
         kv(&mut o, "trms", self.trms, self.trms == 1000);
         kv(&mut o, "shot", self.shot, self.shot == 0);
+        kv(&mut o, "ramp", self.ramp, self.ramp == 0);
+        kv(&mut o, "ain", self.ain, self.ain == 0);
+        kv(&mut o, "aout", self.aout, self.aout == 0);
+        kv(&mut o, "mc", self.mc, self.mc == 0);
+        kv(&mut o, "angle", self.angle, self.angle == 0);
+        kv(&mut o, "keys", pro::keys_text(&self.keys), self.keys.is_empty());
+        for n in &self.grade {
+            o += &format!("\tnode={}", n.text());
+        }
         o
     }
 }
@@ -374,6 +452,8 @@ impl Over {
                 };
                 self.pip = [x.min(1000), y.min(1000), w.clamp(100, 1000)];
             }
+            "lane" => self.lane = u16v(k, v, 8)? as u8,
+            "keys" => self.keys = pro::parse_keys(v)?,
             _ => return Err(format!("proprietà sconosciuta / unknown property: {k}")),
         }
         Ok(())
@@ -408,6 +488,7 @@ impl Sound {
             "fout" | "fade_out" => self.fout = u16v(k, v, 10_000)?,
             "duck" => self.duck = flag(v),
             "kind" => self.kind = pick(&SOUNDS, v)?,
+            "lane" => self.lane = u16v(k, v, 8)? as u8,
             _ => return Err(format!("proprietà sconosciuta / unknown property: {k}")),
         }
         Ok(())
@@ -544,9 +625,16 @@ impl Project {
             return Err("troppo vicino al bordo / too close to an edge".into());
         }
         let mut b = c.clone();
-        let d = (local as u64 * c.speed.max(1) as u64 / 100) as u32;
+        let d = c.adv(local);
         let cut = if c.rev { c.to - d } else { c.from + d };
         let (old, mut a) = (c.id, c.clone());
+        if c.ramp > 0 {
+            // la rampa continua: la prima metà finisce alla velocità del taglio, la seconda parte da lì
+            let v = c.speed_at(local).max(1);
+            (a.ramp, b.speed) = (v, v);
+        }
+        (a.keys, b.keys) = pro::split_keys(&c.keys, local);
+        (a.aout, b.ain) = (0, 0);
         match (c.speed, c.rev) {
             (0, _) => (a.to, b.to) = (a.from + local, b.from + (c.dur() - local)),
             (_, false) => (a.to, b.from) = (cut, cut),
@@ -580,14 +668,14 @@ impl Project {
         if c.mute || c.is_photo() || c.speed != 100 || c.rev {
             return Err("niente audio da staccare / no audio to detach".into());
         }
-        let s = Sound { anchor: c.id, off: 0, src: c.src.clone(), from: c.from, to: c.to, vol: c.vol, fin: c.fin, fout: c.fout, duck: false, kind: 0 };
+        let s = Sound { anchor: c.id, off: 0, src: c.src.clone(), from: c.from, to: c.to, vol: c.vol, fin: c.fin, fout: c.fout, duck: false, kind: 0, lane: 0 };
         self.clips[i].mute = true;
         self.sounds.push(s);
         Ok(self.sounds.len() - 1)
     }
     pub fn connect(&mut self, t: u32, src: &str, from: u32, to: u32, mode: u8) -> usize {
         let (anchor, off) = self.anchor(t);
-        self.overs.push(Over { anchor, off, src: src.into(), from, to: to.max(from + 1), mode, vol: if mode == 0 { 100 } else { 0 }, pip: [620, 60, 340] });
+        self.overs.push(Over { anchor, off, src: src.into(), from, to: to.max(from + 1), mode, vol: if mode == 0 { 100 } else { 0 }, pip: [620, 60, 340], lane: 0, keys: Vec::new() });
         self.overs.len() - 1
     }
     pub fn title(&mut self, t: u32, len: u32, style: u8, text: &str, sub: &str) -> usize {
@@ -597,7 +685,7 @@ impl Project {
     }
     pub fn sound(&mut self, t: u32, src: &str, from: u32, to: u32, kind: u8) -> usize {
         let (anchor, off) = self.anchor(t);
-        self.sounds.push(Sound { anchor, off, src: src.into(), from, to: to.max(from + 1), vol: 100, fin: 0, fout: 0, duck: kind == 3, kind });
+        self.sounds.push(Sound { anchor, off, src: src.into(), from, to: to.max(from + 1), vol: 100, fin: 0, fout: 0, duck: kind == 3, kind, lane: 0 });
         self.sounds.len() - 1
     }
     /// Proprietà del progetto (stesse chiavi del file).
@@ -614,9 +702,9 @@ impl Project {
 
     // ------------------------------------------------------------ testo
 
-    /// `moviola 2`, poi una riga per elemento; le ancore sono il numero della clip (da 1).
+    /// `moviola 3`, poi una riga per elemento (le righe Pro in fondo, vedi `pro`); le ancore sono il numero della clip (da 1).
     pub fn to_text(&self) -> String {
-        let mut o = String::from("moviola 2\n");
+        let mut o = String::from("moviola 3\n");
         if !self.name.is_empty() {
             o += &format!("name\t{}\n", self.name);
         }
@@ -642,6 +730,8 @@ impl Project {
             o += &format!("over\t{}\t{}\t{}\t{}\t{}\tmode={}", anc(v.anchor), v.off, v.src, v.from, v.to, MODES[v.mode as usize].0);
             kv(&mut o, "vol", v.vol, false);
             kv(&mut o, "pip", format!("{},{},{}", v.pip[0], v.pip[1], v.pip[2]), v.mode != 1);
+            kv(&mut o, "lane", v.lane, v.lane == 0);
+            kv(&mut o, "keys", pro::keys_text(&v.keys), v.keys.is_empty());
             o += "\n";
         }
         for t in &self.titles {
@@ -655,15 +745,24 @@ impl Project {
             kv(&mut o, "fin", s.fin, s.fin == 0);
             kv(&mut o, "fout", s.fout, s.fout == 0);
             kv(&mut o, "duck", 1, !s.duck);
+            kv(&mut o, "lane", s.lane, s.lane == 0);
             o += "\n";
         }
+        self.pro_text(&mut o);
         o
     }
 
     /// Legge anche il formato vecchio: `file⇥inizio⇥fine` per riga.
     pub fn from_text(s: &str) -> Result<Project, String> {
         let mut p = Project::default();
-        for l in s.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        let lines: Vec<&str> = s.lines().collect();
+        let mut li = 0;
+        while li < lines.len() {
+            let l = lines[li];
+            li += 1;
+            if l.trim().is_empty() || l.starts_with('#') {
+                continue;
+            }
             let f: Vec<&str> = l.split('\t').collect();
             let bad = || format!("riga rotta / bad line: {l}");
             let n = |i: usize| f.get(i).and_then(|x| x.parse::<u32>().ok()).ok_or_else(bad);
@@ -687,7 +786,7 @@ impl Project {
                     p.push(c);
                 }
                 "over" => {
-                    let mut v = Over { anchor: id(1)?, off: n(2)?, src: f.get(3).ok_or_else(bad)?.to_string(), from: n(4)?, to: n(5)?.max(n(4)? + 1), mode: 0, vol: 100, pip: [620, 60, 340] };
+                    let mut v = Over { anchor: id(1)?, off: n(2)?, src: f.get(3).ok_or_else(bad)?.to_string(), from: n(4)?, to: n(5)?.max(n(4)? + 1), mode: 0, vol: 100, pip: [620, 60, 340], lane: 0, keys: Vec::new() };
                     for (k, x) in attrs(&f[6..]) {
                         v.set(k, x)?;
                     }
@@ -702,12 +801,19 @@ impl Project {
                 }
                 "sound" => {
                     let mut v =
-                        Sound { anchor: id(1)?, off: n(2)?, src: f.get(3).ok_or_else(bad)?.to_string(), from: n(4)?, to: n(5)?.max(n(4)? + 1), vol: 100, fin: 0, fout: 0, duck: false, kind: 0 };
+                        Sound { anchor: id(1)?, off: n(2)?, src: f.get(3).ok_or_else(bad)?.to_string(), from: n(4)?, to: n(5)?.max(n(4)? + 1), vol: 100, fin: 0, fout: 0, duck: false, kind: 0, lane: 0 };
                     for (k, x) in attrs(&f[6..]) {
                         v.set(k, x)?;
                     }
                     p.sounds.push(v);
                 }
+                "seq" => {
+                    let k = n(2)? as usize;
+                    let body = lines.get(li..li + k).ok_or_else(bad)?.join("\n");
+                    li += k;
+                    p.seqs.push((f[1].to_string(), Project::from_text(&body)?));
+                }
+                _ if p.pro_line(&f)? => {}
                 // formato 1: file, inizio, fine
                 _ if f.len() == 3 => _ = p.push(Clip::new(f[0], n(1)?, n(2)?)),
                 _ => return Err(bad()),

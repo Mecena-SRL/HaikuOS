@@ -578,6 +578,110 @@ fn moviola(w: i32, h: i32, dir: &str, want: &dyn Fn(&str) -> bool) {
         mv(&mut d, id).sheet = Sheet::Export(1, false, true, 1);
         shot(&mut d, dir, "moviola_esporta");
     }
+    if want("moviola-pro") || want("moviola") {
+        use haiku_desk::apps::moviola::{Page, PTool};
+        use suite::moviola::{grade, pro as mp};
+        let (mut d, id) = open("Vacanze.moviola");
+        rich(&mut d, id);
+        let m = mv(&mut d, id);
+        m.pro = true;
+        let p = &mut m.doc;
+        // libreria: raccoglitori, parole chiave, preferiti
+        p.bins = vec!["Girato".into(), "Musiche".into()];
+        for (src, bin, kw, fav) in [("Onde.mp4", "Girato", "mare,estate", 1), ("Tramonto sul mare.mp4", "Girato", "mare,sera", 1), ("Aurora boreale.mp4", "", "notte", -1)] {
+            let a = p.asset_mut(src);
+            a.bin = bin.into();
+            a.kw = kw.split(',').map(String::from).collect();
+            a.fav = fav;
+            a.inp = 2000;
+            a.out = 8000;
+        }
+        // segni colorati e chiavi
+        p.marker(4200, 0, "Inizio musica");
+        p.marker(13000, 3, "Taglio da rivedere");
+        p.marker(27000, 5, "Titolo finale");
+        mp::set_key(&mut p.clips[1].keys, mp::Keyf { p: 3, t: 0, v: 100, curve: 1 });
+        mp::set_key(&mut p.clips[1].keys, mp::Keyf { p: 3, t: 4000, v: 125, curve: 1 });
+        mp::set_key(&mut p.clips[1].keys, mp::Keyf { p: 0, t: 0, v: 100, curve: 0 });
+        p.clips[2].ramp = 200;
+        p.clips[2].ain = 600;
+        // correzione colore: due nodi, il secondo con un LUT
+        let mut n = grade::Node::default();
+        n.set("lift", "-6,0,4,0").unwrap();
+        n.set("gain", "8,2,-6,4").unwrap();
+        n.set("sat", "15").unwrap();
+        n.set("curve", "0/0,64/52,192/210,255/255").unwrap();
+        p.clips[1].grade = vec![n, grade::Node { lut: "builtin:teal-orange".into(), ..Default::default() }];
+        p.mixer.set("dialog", "gain", "-20").unwrap();
+        p.mixer.set("music", "gain", "-60").unwrap();
+        p.mixer.set("music", "comp", "40").unwrap();
+        p.mixer.set("effects", "pan", "-30").unwrap();
+        p.mixer.set("master", "lufs", "-14").unwrap();
+        m.ps.src = Some("Tramonto sul mare.mp4".into());
+        m.ps.src_len = 9000;
+        m.ps.src_head = 3400;
+        (m.ps.src_in, m.ps.src_out) = (Some(2000), Some(6500));
+        m.ps.rec_in = Some(9000);
+        m.ps.pool = Some("Onde.mp4".into());
+        m.ps.page = Page::Media;
+        shot(&mut d, dir, "moviola_pro_media");
+        let m = mv(&mut d, id);
+        m.ps.page = Page::Edit;
+        m.head = 5200;
+        shot(&mut d, dir, "moviola_pro_montaggio");
+        let m = mv(&mut d, id);
+        m.ps.tracks = true;
+        m.ps.tool = PTool::Trim;
+        shot(&mut d, dir, "moviola_pro_tracce");
+        // multicamera: tre angoli in sincrono, il visore sorgente mostra la griglia
+        let m = mv(&mut d, id);
+        let (tracks, src) = (m.ps.tracks, m.ps.src.take());
+        let mut p = m.doc.clone();
+        p.clips.truncate(0);
+        (p.titles, p.overs, p.sounds, p.markers) = (vec![], vec![], vec![], vec![]);
+        p.multicam("Concerto", vec!["Onde.mp4".into(), "Tramonto sul mare.mp4".into(), "Aurora boreale.mp4".into(), "Città che dorme.mp4".into()], 12000).unwrap();
+        p.switch(4000, 1).unwrap();
+        p.switch(8000, 2).unwrap();
+        let keep = core::mem::replace(&mut m.doc, p);
+        m.ps.tracks = false;
+        m.head = 9000;
+        m.sel = Sel::Clip(2);
+        shot(&mut d, dir, "moviola_pro_multicamera");
+        let m = mv(&mut d, id);
+        (m.doc, m.ps.tracks, m.ps.src) = (keep, tracks, src);
+        let m = mv(&mut d, id);
+        m.ps.page = Page::Color;
+        m.head = 3000;
+        shot(&mut d, dir, "moviola_pro_colore");
+        let m = mv(&mut d, id);
+        m.ps.ctab = 1;
+        m.ps.scope = 1;
+        shot(&mut d, dir, "moviola_pro_curve");
+        let m = mv(&mut d, id);
+        m.ps.ctab = 2;
+        m.ps.scope = 2;
+        m.doc.clips[1].grade[0].set("qual", "30,30,20,20,90,30,10,-20,0").ok();
+        m.ps.matte = true;
+        shot(&mut d, dir, "moviola_pro_qualificatore");
+        let m = mv(&mut d, id);
+        m.ps.page = Page::Audio;
+        m.head = 14000;
+        shot(&mut d, dir, "moviola_pro_audio");
+        let m = mv(&mut d, id);
+        m.ps.page = Page::Deliver;
+        m.ps.preset = 1;
+        // coda: un lavoro finito, uno a metà, uno in attesa
+        use haiku_desk::apps::moviola::Job;
+        use suite::moviola::export;
+        for (name, k, state, frac) in [("Onde.proxy.mkv", 4, 2u8, 100u32), ("Vacanze.mkv", 1, 1, 42), ("Vacanze.wav", 6, 0, 0)] {
+            let pr = &export::PRESETS[k];
+            let mut ex = export::Exporter::new(&m.doc, pr.options());
+            ex.done = ex.total * frac / 100;
+            let label = if k == 4 { String::from("Proxy 480×270") } else { pr.label.into() };
+            m.ps.queue.push(Job { name: name.into(), label, doc: m.doc.clone(), ex: Some(Box::new(ex)), state, msg: if state == 2 { "fatto · 1.2 MB".into() } else { String::new() }, proxy: k == 4 });
+        }
+        shot(&mut d, dir, "moviola_pro_esporta");
+    }
     if want("moviola-trailer") || want("moviola") {
         let (mut d, id) = open("");
         let m = mv(&mut d, id);

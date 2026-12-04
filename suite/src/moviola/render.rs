@@ -3,8 +3,10 @@
 //! `audio` mescola il suono di tutto il filmato. Le sorgenti vere arrivano da un `Media`:
 //! la scrivania legge i suoi file, il server MCP e i test usano `Library`.
 use super::font::{self, Ink};
+use super::grade::{self, Lut};
+use super::pro::{self, value};
 use super::{gen, Clip, Look, Project, Title, FULL};
-use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
+use alloc::{collections::BTreeMap, rc::Rc, string::String, vec, vec::Vec};
 use prisma::image::ops::{self, Adjust, Preset};
 use prisma::{Image, Pcm};
 
@@ -16,6 +18,39 @@ pub trait Media {
     fn audio(&mut self, src: &str) -> Option<Pcm>;
     /// Durata in ms (0 per le foto) di `src`; `None` se non esiste.
     fn info(&mut self, src: &str) -> Option<u32>;
+    /// LUT 3D di un file `.cube` (le `builtin:` le fa `grade`).
+    fn lut(&mut self, _name: &str) -> Option<Rc<Lut>> {
+        None
+    }
+}
+
+/// Le sequenze annidate (`seq:<nome>`) di un progetto, sopra le sorgenti di chi disegna.
+struct Nest<'a, 'b> {
+    p: &'a Project,
+    m: &'a mut (dyn Media + 'b),
+}
+impl Media for Nest<'_, '_> {
+    fn frame(&mut self, src: &str, ms: u32, w: u32, h: u32) -> Option<Image> {
+        match src.strip_prefix("seq:") {
+            Some(n) => Some(frame(self.p.seq(n)?, ms, w, h, self.m)),
+            None => self.m.frame(src, ms, w, h),
+        }
+    }
+    fn audio(&mut self, src: &str) -> Option<Pcm> {
+        match src.strip_prefix("seq:") {
+            Some(n) => Some(audio(self.p.seq(n)?, self.m)),
+            None => self.m.audio(src),
+        }
+    }
+    fn info(&mut self, src: &str) -> Option<u32> {
+        match src.strip_prefix("seq:") {
+            Some(n) => Some(self.p.seq(n)?.ms()),
+            None => self.m.info(src),
+        }
+    }
+    fn lut(&mut self, name: &str) -> Option<Rc<Lut>> {
+        self.m.lut(name)
+    }
 }
 
 /// Fotogramma di una sorgente qualsiasi, generata o no.
@@ -24,6 +59,8 @@ pub fn source(m: &mut dyn Media, src: &str, ms: u32, w: u32, h: u32) -> Option<I
         gen::frame(n, ms, w, h)
     } else if let Some(n) = src.strip_prefix("shot:") {
         gen::shot(n, w, h)
+    } else if src == "gap" {
+        Some(Image { w: w.max(1), h: h.max(1), px: vec![0xFF00_0000; (w.max(1) * h.max(1)) as usize] })
     } else {
         m.frame(src, ms, w, h)
     }
@@ -33,6 +70,8 @@ pub fn source(m: &mut dyn Media, src: &str, ms: u32, w: u32, h: u32) -> Option<I
 pub fn length(m: &mut dyn Media, src: &str) -> Option<u32> {
     if let Some(n) = src.strip_prefix("gen:") {
         gen::CLIPS.iter().any(|c| c.0 == n).then_some(if n == "countdown" { 5000 } else { 0 })
+    } else if src == "gap" {
+        Some(0)
     } else if src.starts_with("sfx:") || src.starts_with("music:") {
         sound(m, src).map(|p| (p.frames() as u64 * 1000 / p.rate.max(1) as u64) as u32)
     } else {
@@ -46,7 +85,7 @@ pub fn sound(m: &mut dyn Media, src: &str) -> Option<Pcm> {
         gen::sfx(n)?
     } else if let Some(n) = src.strip_prefix("music:") {
         gen::music(n)?
-    } else if src.starts_with("gen:") || src.starts_with("shot:") {
+    } else if src.starts_with("gen:") || src.starts_with("shot:") || src == "gap" {
         return None;
     } else {
         m.audio(src)?
@@ -149,7 +188,55 @@ pub fn clip(c: &Clip, local: u32, w: u32, h: u32, m: &mut dyn Media) -> Image {
     if !c.look.is_neutral() {
         look(&mut img, &c.look, local);
     }
+    if !c.grade.is_empty() {
+        grade::apply_all(&mut img, &c.grade, |n| m.lut(n));
+    }
+    if !c.keys.is_empty() {
+        let k: [i32; 5] = core::array::from_fn(|p| value(&c.keys, p as u8, local));
+        if k != [100, 0, 0, 100, 0] {
+            let mut o = Image { w, h, px: vec![0xFF00_0000; (w * h) as usize] };
+            place(&mut o, &img, k[1], k[2], k[3], k[4], k[0]);
+            return o;
+        }
+    }
     img
+}
+
+/// Disegna `src` (grande quanto `dst`) su `dst`: spostata di `x`, `y` millesimi del quadro,
+/// scalata (percento), ruotata (gradi, in senso orario) e con opacità (percento).
+pub fn place(dst: &mut Image, src: &Image, x: i32, y: i32, scale: i32, rot: i32, opacity: i32) {
+    let (w, h) = (dst.w as f32, dst.h as f32);
+    let a = (opacity.clamp(0, 100) * 255 / 100) as u32;
+    if a == 0 || src.px.is_empty() {
+        return;
+    }
+    let s = (scale as f32 / 100.0).max(0.01);
+    let (sn, cs) = prisma::audio::math::sincos(-(rot as f32) * core::f32::consts::PI / 180.0);
+    let (cx, cy) = (w / 2.0 + x as f32 * w / 1000.0, h / 2.0 + y as f32 * h / 1000.0);
+    // il riquadro che contiene l'immagine ruotata
+    let r = (w * w + h * h) / 4.0;
+    let ext = prisma::audio::math::sqrt(r) * s + 1.0;
+    let (x0, x1) = ((cx - ext).max(0.0) as u32, ((cx + ext) as u32).min(dst.w));
+    let (y0, y1) = ((cy - ext).max(0.0) as u32, ((cy + ext) as u32).min(dst.h));
+    let (kx, ky) = (src.w as f32 / w, src.h as f32 / h);
+    let at = |x: i32, y: i32| src.px[(y.clamp(0, src.h as i32 - 1) as u32 * src.w + x.clamp(0, src.w as i32 - 1) as u32) as usize];
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+            let (u, v) = ((dx * cs - dy * sn) / s + w / 2.0, (dx * sn + dy * cs) / s + h / 2.0);
+            if u < 0.0 || v < 0.0 || u >= w || v >= h {
+                continue;
+            }
+            let (fx, fy) = (u * kx - 0.5, v * ky - 0.5);
+            let (xi, yi) = (prisma::audio::math::floor(fx), prisma::audio::math::floor(fy));
+            let (tx, ty) = (((fx - xi) * 255.0) as u32, ((fy - yi) * 255.0) as u32);
+            let (xi, yi) = (xi as i32, yi as i32);
+            let top = font::mix(at(xi, yi), at(xi + 1, yi), tx);
+            let bot = font::mix(at(xi, yi + 1), at(xi + 1, yi + 1), tx);
+            let d = &mut dst.px[(py * dst.w + px) as usize];
+            *d = font::mix(*d, font::mix(top, bot, ty), a);
+        }
+    }
 }
 
 /// Sorgente introvabile: grigio scuro a righe.
@@ -262,7 +349,18 @@ fn paste(dst: &mut Image, src: &Image, x: i32, y: i32, a: u32) {
 
 /// Il fotogramma del progetto all'istante `t` (ms), grande `w`×`h`.
 pub fn frame(p: &Project, t: u32, w: u32, h: u32, m: &mut dyn Media) -> Image {
+    if p.seqs.is_empty() {
+        frame_in(p, t, w, h, m)
+    } else {
+        frame_in(p, t, w, h, &mut Nest { p, m })
+    }
+}
+
+fn frame_in(p: &Project, t: u32, w: u32, h: u32, m: &mut dyn Media) -> Image {
     let (w, h) = (w.max(2), h.max(2));
+    if !p.audible("V1") {
+        return overlays(p, t, Image { w, h, px: vec![0xFF00_0000; (w * h) as usize] }, m);
+    }
     let s = p.starts();
     let mut img = None;
     // transizione a cavallo del taglio: metà prima, metà dopo
@@ -280,12 +378,19 @@ pub fn frame(p: &Project, t: u32, w: u32, h: u32, m: &mut dyn Media) -> Image {
             break;
         }
     }
-    let mut img = img.unwrap_or_else(|| match p.at(t) {
+    let img = img.unwrap_or_else(|| match p.at(t) {
         Some((i, l)) => clip(&p.clips[i], l, w, h, m),
         None => Image { w, h, px: vec![0xFF00_0000; (w * h) as usize] },
     });
-    // video collegati
-    for o in &p.overs {
+    overlays(p, t, img, m)
+}
+
+/// Video collegati (per corsia, la più alta sopra) e titoli.
+fn overlays(p: &Project, t: u32, mut img: Image, m: &mut dyn Media) -> Image {
+    let (w, h) = (img.w, img.h);
+    let mut order: Vec<usize> = (0..p.overs.len()).filter(|&i| p.audible(&pro::vtrack(p.overs[i].lane))).collect();
+    order.sort_by_key(|&i| p.overs[i].lane);
+    for o in order.into_iter().map(|i| &p.overs[i]) {
         let at = p.abs(o.anchor, o.off);
         if t < at || t >= at + o.dur() {
             continue;
@@ -332,11 +437,19 @@ pub fn frame(p: &Project, t: u32, w: u32, h: u32, m: &mut dyn Media) -> Image {
                 let s = pic(m, w, h);
                 key(&mut img, &s, o.mode == 5);
             }
+            _ if !o.keys.is_empty() => {
+                let s = pic(m, w, h);
+                let k: [i32; 5] = core::array::from_fn(|q| value(&o.keys, q as u8, l));
+                place(&mut img, &s, k[1], k[2], k[3], k[4], (k[0] as f32 * edge) as i32);
+            }
             _ => {
                 let s = pic(m, w, h);
                 paste(&mut img, &s, 0, 0, (edge * 255.0) as u32);
             }
         }
+    }
+    if !p.audible("T") {
+        return img;
     }
     for ti in &p.titles {
         let at = p.abs(ti.anchor, ti.off);
@@ -450,94 +563,19 @@ pub fn title(img: &mut Image, ti: &Title, text: &str, sub: &str, l: u32) {
 
 // ---------------------------------------------------------------- audio
 
-/// Mescola tutto il suono del progetto: stereo a `gen::RATE`, lungo quanto il filmato.
+/// Mescola tutto il suono del progetto: stereo a `gen::RATE`, lungo quanto il filmato
+/// (il mixer è in `mixer`: bus, effetti, loudness).
 pub fn audio(p: &Project, m: &mut dyn Media) -> Pcm {
-    let rate = gen::RATE as u64;
-    let total = p.ms() as u64 * rate / 1000;
-    let n = total as usize;
-    // due bus: chi abbassa gli altri (`duck`) e tutto il resto
-    let mut rest = vec![0f32; n * 2];
-    let mut top = vec![0f32; n * 2];
-    let mut duck = vec![false; n];
-    let mut cache: BTreeMap<String, Option<Pcm>> = BTreeMap::new();
-    let s = p.starts();
-    let mut get = |m: &mut dyn Media, src: &str| cache.entry(src.into()).or_insert_with(|| sound(m, src)).clone();
-    // (sorgente, inizio sulla linea, da, a, velocità, al contrario, volume, dentro, fuori, abbassa)
-    let mut items: Vec<(String, u64, u32, u32, u16, bool, u16, u16, u16, bool)> = Vec::new();
-    for (i, c) in p.clips.iter().enumerate() {
-        if !c.mute && c.vol > 0 && c.speed > 0 && !c.is_photo() {
-            items.push((c.src.clone(), s[i] as u64, c.from, c.to, c.speed, c.rev, c.vol, c.fin, c.fout, false));
-        }
+    mix(p, m).pcm
+}
+
+/// Il mix con i livelli e la loudness, per la pagina Audio.
+pub fn mix(p: &Project, m: &mut dyn Media) -> super::mixer::Mix {
+    if p.seqs.is_empty() {
+        super::mixer::mixdown(p, m)
+    } else {
+        super::mixer::mixdown(p, &mut Nest { p, m })
     }
-    for o in p.overs.iter().filter(|o| o.vol > 0) {
-        items.push((o.src.clone(), p.abs(o.anchor, o.off) as u64, o.from, o.to, 100, false, o.vol, 0, 0, false));
-    }
-    for o in &p.sounds {
-        items.push((o.src.clone(), p.abs(o.anchor, o.off) as u64, o.from, o.to, 100, false, o.vol, o.fin, o.fout, o.duck));
-    }
-    for (src, at, from, to, speed, rev, vol, fin, fout, ducks) in items {
-        let Some(pcm) = get(m, &src) else { continue };
-        let ch = pcm.channels.max(1) as usize;
-        let frames = pcm.frames() as u64;
-        let len = (to - from) as u64 * 100 / speed as u64;
-        let (a0, n0) = (at * rate / 1000, len * rate / 1000);
-        let (fi, fo) = (fin as u64 * rate / 1000, fout as u64 * rate / 1000);
-        let bus = if ducks { &mut top } else { &mut rest };
-        for k in 0..n0 {
-            let o = (a0 + k) as usize;
-            if o >= n {
-                break;
-            }
-            let d = k * speed as u64 / 100;
-            let sf = if rev { (to as u64 * rate / 1000).saturating_sub(d + 1) } else { from as u64 * rate / 1000 + d };
-            if sf >= frames {
-                continue;
-            }
-            let mut g = vol as f32 / 100.0;
-            if fi > 0 && k < fi {
-                g *= k as f32 / fi as f32;
-            }
-            if fo > 0 && n0 - k < fo {
-                g *= (n0 - k) as f32 / fo as f32;
-            }
-            let i = sf as usize * ch;
-            bus[2 * o] += pcm.data[i] as f32 * g;
-            bus[2 * o + 1] += pcm.data[i + (ch > 1) as usize] as f32 * g;
-            if ducks {
-                duck[o] = true;
-            }
-        }
-    }
-    // musica di sottofondo, ripetuta, con entrata e uscita morbide
-    if let Some(mu) = (!p.music.is_empty()).then(|| get(m, &p.music)).flatten() {
-        let ch = mu.channels.max(1) as usize;
-        let f = mu.frames().max(1);
-        let g = p.music_vol as f32 / 100.0;
-        let (fi, fo) = (rate as usize / 2, rate as usize * 3 / 2);
-        for o in 0..n {
-            let i = (o % f) * ch;
-            let e = g * (o as f32 / fi as f32).min(1.0) * ((n - o) as f32 / fo as f32).min(1.0);
-            rest[2 * o] += mu.data[i] as f32 * e;
-            rest[2 * o + 1] += mu.data[i + (ch > 1) as usize] as f32 * e;
-        }
-    }
-    // abbassamento con rampe di 150 ms
-    let ramp = 1.0 / (rate as f32 * 0.15);
-    let low = p.duck as f32 / 100.0;
-    let mut env = 1.0f32;
-    let mut data = Vec::with_capacity(n * 2);
-    for o in 0..n {
-        let want = if duck[o] || duck.get(o + rate as usize / 10).copied().unwrap_or(false) { low } else { 1.0 };
-        env += (want - env).clamp(-ramp, ramp);
-        for c in 0..2 {
-            let v = rest[2 * o + c] * env + top[2 * o + c];
-            // limitatore morbido sopra il 70%
-            let x = v / 32767.0;
-            let y = if x.abs() < 0.7 { x } else { x.signum() * (0.7 + 0.3 * prisma::audio::math::tanh((x.abs() - 0.7) / 0.3)) };
-            data.push((y * 32767.0) as i16);
-        }
-    }
-    Pcm { rate: gen::RATE, channels: 2, data }
 }
 
 // ---------------------------------------------------------------- sorgenti da file
@@ -550,11 +588,12 @@ pub struct Library {
     files: BTreeMap<String, Option<Vec<u8>>>,
     movies: BTreeMap<String, Option<prisma::video::Movie>>,
     stills: BTreeMap<String, Option<Image>>,
+    luts: BTreeMap<String, Option<Rc<Lut>>>,
 }
 
 impl Library {
     pub fn new(load: fn(&str) -> Option<Vec<u8>>) -> Library {
-        Library { load, files: BTreeMap::new(), movies: BTreeMap::new(), stills: BTreeMap::new() }
+        Library { load, files: BTreeMap::new(), movies: BTreeMap::new(), stills: BTreeMap::new(), luts: BTreeMap::new() }
     }
     fn bytes(&mut self, src: &str) -> Option<&Vec<u8>> {
         let load = self.load;
@@ -599,6 +638,13 @@ impl Media for Library {
         }
         let b = self.bytes(src)?;
         prisma::probe::probe(b).map(|i| i.ms.min(u32::MAX as u64) as u32)
+    }
+    fn lut(&mut self, name: &str) -> Option<Rc<Lut>> {
+        if !self.luts.contains_key(name) {
+            let l = self.bytes(name).and_then(|b| core::str::from_utf8(b).ok()).and_then(|s| Lut::parse(s).ok()).map(Rc::new);
+            self.luts.insert(name.into(), l);
+        }
+        self.luts[name].clone()
     }
 }
 
@@ -724,6 +770,48 @@ mod tests {
         let end = clip(&c, 3999, 70, 40, m);
         let px = end.px[20 * 70 + 35];
         assert!(((px >> 16) & 255).abs_diff(px & 255) < 20, "{px:x}");
+    }
+
+    #[test]
+    fn keyframes_grade_nesting_and_tracks() {
+        let m = &mut Nothing;
+        let mut p = Project::new("t");
+        p.push(Clip::new("gen:bg-mist", 0, 2000));
+        let plain = frame(&p, 1000, 64, 36, m);
+        // opacità a zero: nero; scala a metà: gli angoli neri, il centro no
+        p.clips[0].keys = super::super::pro::parse_keys("opacity:0:0").unwrap();
+        assert_eq!(avg(&frame(&p, 1000, 64, 36, m)), [0, 0, 0]);
+        p.clips[0].keys = super::super::pro::parse_keys("scale:0:50,rot:0:0,x:0:0").unwrap();
+        let near = |a: u32, b: u32| [16, 8, 0].iter().all(|s| ((a >> s) & 255).abs_diff((b >> s) & 255) < 12);
+        let f = frame(&p, 1000, 64, 36, m);
+        assert_eq!(f.px[0] & 0xFFFFFF, 0);
+        assert!(near(f.px[18 * 64 + 32], plain.px[18 * 64 + 32]));
+        // spostata tutta a destra: la metà sinistra è nera
+        p.clips[0].keys = super::super::pro::parse_keys("x:0:500").unwrap();
+        let f = frame(&p, 1000, 64, 36, m);
+        assert_eq!((f.px[18 * 64 + 10] & 0xFFFFFF, near(f.px[18 * 64 + 50], plain.px[18 * 64 + 18])), (0, true));
+        place(&mut Image::new(8, 8), &plain, 0, 0, 100, 45, 100);
+        // un nodo colore cambia il fotogramma; spento no
+        p.clips[0].keys.clear();
+        p.clips[0].set("node", "gain:-60,-60,-60,0").unwrap();
+        assert!(avg(&frame(&p, 1000, 64, 36, m))[1] < avg(&plain)[1]);
+        p.clips[0].grade[0].off = true;
+        assert_eq!(frame(&p, 1000, 64, 36, m).px, plain.px);
+        // sequenza annidata: stesso fotogramma di prima
+        let mut q = Project::new("q");
+        q.push(Clip::new("gen:bg-ink", 0, 1000));
+        q.push(Clip::new("gen:bg-mist", 0, 2000));
+        let want = frame(&q, 1500, 64, 36, m);
+        q.compound(0, 1, "Dentro").unwrap();
+        assert_eq!(frame(&q, 1500, 64, 36, m).px, want.px);
+        assert_eq!(audio(&q, m).frames(), 3000 * 48);
+        // V1 muta: nero
+        q.set_flag("V1", super::super::pro::MUTE, true);
+        assert_eq!(avg(&frame(&q, 1500, 32, 18, m)), [0, 0, 0]);
+        // lo spazio vuoto è nero
+        q.tracks.clear();
+        q.remove_range(0, 500, false);
+        assert_eq!(avg(&frame(&q, 200, 16, 9, m)), [0, 0, 0]);
     }
 
     #[test]
