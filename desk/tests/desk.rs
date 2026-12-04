@@ -572,3 +572,16 @@ fn server_panel_users_and_services() {
     // L'ultimo amministratore non si può togliere.
     assert!(s.acc.remove_user(s.actor).is_err());
 }
+
+#[test]
+fn server_panel_shares() {
+    use haiku_desk::apps::server::Server;
+    let mut s = Server::new();
+    s.show(1, false);
+    let n = s.shares.list().len();
+    assert!(n >= 2);
+    // Una condivisione appena creata è privata e senza duplicati.
+    s.shares.add(&s.acc, s.actor, "Nuova", "/dischi/x", false).unwrap();
+    assert_eq!(s.shares.list().len(), n + 1);
+    assert!(s.shares.add(&s.acc, s.actor, "Nuova", "/dischi/y", false).is_err());
+}

@@ -16,20 +16,27 @@ use alloc::string::String;
 use haiku_server::services::{self, Cat};
 use alloc::vec::Vec;
 use haiku_server::users::Error;
-use haiku_server::{Accounts, Registry, Uid};
+use haiku_server::shares::{Access, ShareError};
+use haiku_server::services::Who;
+use haiku_server::{Accounts, Registry, Shares, Uid};
 
-/// Pannelli della barra laterale: 0 panoramica, 1..=6 categorie, 7 utenti.
-const PANES: usize = 8;
-const PANE: u16 = 10; // 10..17
+/// Pannelli della barra laterale: 0 panoramica, 1 condivisioni, 2..=7 categorie, 8 utenti.
+const PANES: usize = 9;
+const PANE: u16 = 10; // 10..=18
 const SVC: u16 = 100; // 100..
 const USR: u16 = 200; // 200..
 const ADD: u16 = 3;
 const ADMIN: u16 = 4;
 const OFF: u16 = 5;
 const DEL: u16 = 6;
-const F_NAME: u16 = 7;
-const F_PW: u16 = 8;
 const NEWPW: u16 = 9;
+const GUEST: u16 = 20;
+const SH_DEL: u16 = 21;
+const SH_ADD: u16 = 22;
+const SH_DISK: u16 = 23;
+const F_BASE: u16 = 30; // 30..=33: nome utente, password, nome condivisione, percorso
+const ACC: u16 = 300; // 300..=599: utente * 3 + livello
+const SHR: u16 = 600; // 600..
 const COLORS: [u32; 6] = [0x0A84FF, 0x30B0C7, 0xFF9F0A, 0xBF5AF2, 0x34C759, 0xFF453A];
 
 pub struct Server {
@@ -40,7 +47,10 @@ pub struct Server {
     pane: usize,
     sel: Option<Uid>,
     focus: u8,
-    fields: [TextField; 2],
+    fields: [TextField; 4],
+    pub shares: Shares,
+    share_sel: Option<String>,
+    new_disk: bool,
     pub note: String,
     salts: u32,
     hits: Hits,
@@ -51,13 +61,21 @@ impl Server {
         let mut acc = Accounts::new();
         // Primo avvio: amministratore senza password, da proteggere subito dal pannello.
         let actor = acc.add_user_with("admin", "", &[0; 16], true, 1).unwrap_or(0);
-        Server { acc, reg: Registry::default(), actor, pane: 0, sel: Some(actor), focus: 0, fields: Default::default(), note: String::new(), salts: 1, hits: Hits::default() }
+        Server { acc, reg: Registry::default(), actor, pane: 0, sel: Some(actor), focus: 0, fields: Default::default(), shares: Shares::default(), share_sel: None, new_disk: false, note: String::new(), salts: 1, hits: Hits::default() }
     }
 
     /// Mostra un pannello (per le anteprime): con `demo` aggiunge utenti di prova.
     pub fn show(&mut self, pane: usize, demo: bool) {
         self.pane = pane.min(PANES - 1);
-        if demo {
+        if pane == 1 {
+            let _ = self.acc.add_user_with("mamma", "x", &[1; 16], false, 1);
+            let adm = self.actor;
+            let _ = self.shares.add(&self.acc, adm, "Foto di famiglia", "/dischi/dati/foto", false);
+            let _ = self.shares.add(&self.acc, adm, "Disco Film", "/dischi/media", true);
+            let m = self.acc.by_name("mamma").map(|u| u.uid).unwrap_or(0);
+            let _ = self.shares.set_access(&self.acc, adm, "Foto di famiglia", Who::User(m), Access::Read);
+            self.share_sel = Some("Foto di famiglia".into());
+        } else if demo {
             let _ = self.acc.add_user_with("mamma", "x", &[1; 16], false, 1);
             let _ = self.acc.add_user_with("ospite", "x", &[2; 16], false, 1);
         } else {
@@ -99,6 +117,35 @@ impl Server {
         self.say(r, "Utente creato");
     }
 
+    pub fn add_share(&mut self) {
+        let (n, p) = (self.fields[2].text.clone(), self.fields[3].text.clone());
+        self.note = match self.shares.add(&self.acc, self.actor, &n, &p, self.new_disk) {
+            Ok(()) => {
+                self.share_sel = Some(n.trim().into());
+                self.fields[2].set("");
+                self.fields[3].set("");
+                "Condivisione creata (privata: aggiungi chi può usarla)".into()
+            }
+            Err(ShareError::BadName) => "Nome non valido: niente / : , | =".into(),
+            Err(ShareError::BadPath) => "Percorso non valido: deve iniziare con /".into(),
+            Err(ShareError::Exists) => "Esiste già una condivisione con questo nome".into(),
+            Err(_) => "Non riuscito".into(),
+        };
+    }
+
+    /// Cicla l'accesso di un utente sulla condivisione scelta: dato il livello cliccato.
+    fn set_level(&mut self, idx: usize, level: usize) {
+        let (Some(name), Some(uid)) = (self.share_sel.clone(), self.acc.users().get(idx).map(|u| u.uid)) else { return };
+        let r = match level {
+            0 => self.shares.set_access(&self.acc, self.actor, &name, Who::User(uid), Access::None),
+            1 => self.shares.set_access(&self.acc, self.actor, &name, Who::User(uid), Access::Read),
+            _ => self.shares.set_access(&self.acc, self.actor, &name, Who::User(uid), Access::ReadWrite),
+        };
+        if r.is_err() {
+            self.note = "Non riuscito".into();
+        }
+    }
+
     pub fn toggle_service(&mut self, i: usize) {
         let Some(s) = services::CATALOG.get(i) else { return };
         let on = !self.reg.is_on(s.id);
@@ -130,9 +177,9 @@ impl Server {
     }
 }
 
-const NAMES: [&str; PANES] = ["Panoramica", "Condivisione file", "Rete", "Backup e dischi", "Media center", "Cloud personale", "Accesso remoto", "Utenti e gruppi"];
-const SYMS: [Sym; PANES] = [Sym::Home, Sym::Folder, Sym::Wifi, Sym::Disk, Sym::Film, Sym::Share, Sym::Display, Sym::User];
-const TILE: [u32; PANES] = [0x8E8E93, 0x0A84FF, 0x30B0C7, 0xFF9F0A, 0xFF453A, 0xBF5AF2, 0x34C759, 0x5E5CE6];
+const NAMES: [&str; PANES] = ["Panoramica", "Condivisioni", "Condivisione file", "Rete", "Backup e dischi", "Media center", "Cloud personale", "Accesso remoto", "Utenti e gruppi"];
+const SYMS: [Sym; PANES] = [Sym::Home, Sym::Share, Sym::Folder, Sym::Wifi, Sym::Disk, Sym::Film, Sym::Share, Sym::Display, Sym::User];
+const TILE: [u32; PANES] = [0x8E8E93, 0x34C759, 0x0A84FF, 0x30B0C7, 0xFF9F0A, 0xFF453A, 0xBF5AF2, 0x34C759, 0x5E5CE6];
 
 impl Server {
     fn pill(p: &mut Painter, th: &crate::theme::Theme, r: Rect, text: &str, col: Color) {
@@ -180,7 +227,7 @@ impl App for Server {
         p.text(r.x + 54, y + 8 + th.fs, th.fs_small, "Amministratore", th.text2);
         y += 50;
         for i in 0..PANES {
-            if i == 7 {
+            if i == 8 {
                 p.fill(Rect::new(r.x + 14, y, sb - 28, 1), th.sep);
                 y += 8;
             }
@@ -194,8 +241,8 @@ impl App for Server {
             p.rrect(ib, 5, rgb(TILE[i]));
             draw_sym(p, cx.icons, SYMS[i], ib.inset(k / 5), rgb(0xFFFFFF));
             p.text_fit(ib.r() + 8, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, NAMES[i], if on { rgb(0xFFFFFF) } else { th.text }, ir.w - k - 20, Weight::Regular);
-            if i >= 1 && i <= 6 {
-                let n = services::CATALOG.iter().filter(|s| s.cat == Cat::ALL[i - 1] && self.reg.is_on(s.id)).count();
+            if i >= 2 && i <= 7 {
+                let n = services::CATALOG.iter().filter(|s| s.cat == Cat::ALL[i - 2] && self.reg.is_on(s.id)).count();
                 if n > 0 {
                     p.circle(ir.r() - 14, ir.cy(), 4, if on { rgb(0xFFFFFF) } else { th.green });
                 }
@@ -257,8 +304,84 @@ impl App for Server {
                     p.text(g.x + 46, g.y + 10 + th.fs, th.fs_small, "Impostala in Utenti e gruppi prima di accendere i servizi.", th.text2);
                 }
             }
-            1..=6 => {
-                let cat = Cat::ALL[self.pane - 1];
+            1 => {
+                let n = self.shares.list().len() as i32;
+                if n == 0 {
+                    let g = Rect::new(area.x, y, area.w, rh * 2);
+                    ui::group(p, g, &th);
+                    p.text_center(g, th.fs, "Nessuna condivisione. Creane una qui sotto: un disco o una cartella.", th.text2, Weight::Regular);
+                    y += g.h + 16;
+                } else {
+                    let g = Rect::new(area.x, y, area.w, rh * n);
+                    ui::group(p, g, &th);
+                    for (k, sh) in self.shares.list().iter().enumerate() {
+                        let rr = Rect::new(g.x, g.y + k as i32 * rh, g.w, rh);
+                        if k > 0 {
+                            p.fill(Rect::new(rr.x + 14, rr.y, rr.w - 28, 1), th.sep);
+                        }
+                        if self.share_sel.as_deref() == Some(sh.name.as_str()) {
+                            p.rrect(rr.inset(3), 8, th.sel_soft);
+                        }
+                        let t = Rect::new(rr.x + 14, rr.cy() - 16, 32, 32);
+                        p.rrect(t, 8, rgb(if sh.disk { 0xFF9F0A } else { 0x0A84FF }));
+                        draw_sym(p, cx.icons, if sh.disk { Sym::Disk } else { Sym::Folder }, t.inset(7), rgb(0xFFFFFF));
+                        p.text_m(rr.x + 58, rr.y + 8, th.fs, &sh.name, th.text);
+                        p.text_fit(rr.x + 58, rr.y + 10 + th.fs, th.fs_small, &sh.path, th.text2, rr.w - 230, Weight::Regular);
+                        let people = sh.entries.iter().filter(|e| e.1 != Access::None).count();
+                        let txt = if sh.guest { format!("{people} + ospiti") } else { format!("{people} con accesso") };
+                        Self::pill(p, &th, Rect::new(rr.x, rr.y, rr.w - 14, rr.h), &txt, if sh.guest { rgb(0xFF9F0A) } else { th.text2 });
+                        self.hits.area(rr, SHR + k as u16);
+                    }
+                    y += g.h + 14;
+                }
+                // Chi può usare la condivisione scelta.
+                if let Some(name) = self.share_sel.clone().filter(|n| self.shares.get(n).is_some()) {
+                    let users: Vec<(String, u32)> = self.acc.users().iter().map(|u| (u.name.clone(), u.uid)).collect();
+                    let rh2 = 38;
+                    let g = Rect::new(area.x, y, area.w, 30 + rh2 * (users.len() as i32 + 1));
+                    ui::group(p, g, &th);
+                    p.text_m(g.x + 14, g.y + 10, th.fs_small, &format!("CHI PUÒ USARE «{}»", name.to_uppercase()), th.text2);
+                    for (k, (un, uid)) in users.iter().enumerate() {
+                        let rr = Rect::new(g.x, g.y + 30 + k as i32 * rh2, g.w, rh2);
+                        p.circle(rr.x + 28, rr.cy(), 11, rgb(COLORS[(*uid % 6) as usize]));
+                        p.text_center(Rect::new(rr.x + 17, rr.cy() - 11, 22, 22), th.fs_small, &un.chars().next().unwrap_or('?').to_ascii_uppercase().to_string(), rgb(0xFFFFFF), Weight::Bold);
+                        p.text(rr.x + 48, rr.cy() - th.fs * 5 / 8, th.fs, un, th.text);
+                        let cur = self.shares.explicit(&name, *uid);
+                        let w = 92;
+                        for (l, lab) in ["Nessuno", "Lettura", "Scrittura"].iter().enumerate() {
+                            let b = Rect::new(rr.r() - 14 - (3 - l as i32) * (w + 4), rr.cy() - 13, w, 26);
+                            let on = cur == Some([Access::None, Access::Read, Access::ReadWrite][l]);
+                            p.rrect(b, 6, if on { if l == 0 { th.red } else { th.accent } } else { th.control });
+                            p.text_center(b, th.fs_small, lab, if on { rgb(0xFFFFFF) } else { th.text }, Weight::Medium);
+                            self.hits.area(b, ACC + (k * 3 + l) as u16);
+                        }
+                    }
+                    let rr = Rect::new(g.x, g.y + 30 + users.len() as i32 * rh2, g.w, rh2);
+                    p.fill(Rect::new(rr.x + 14, rr.y, rr.w - 28, 1), th.sep);
+                    p.text(rr.x + 14, rr.cy() - th.fs * 5 / 8, th.fs, "Ospiti senza password (sola lettura)", th.text);
+                    let on = self.shares.get(&name).is_some_and(|s| s.guest);
+                    let tg = Rect::new(rr.r() - 52, rr.y, 38, rr.h);
+                    ui::toggle(p, tg, on, &th);
+                    self.hits.area(tg, GUEST);
+                    y += g.h + 10;
+                    self.hits.button(p, &th, Rect::new(area.r() - 170, y, 170, 28), "Rimuovi condivisione", false, SH_DEL);
+                    y += 40;
+                }
+                // Nuova condivisione.
+                let g = Rect::new(area.x, y, area.w, 116);
+                ui::group(p, g, &th);
+                p.text_m(g.x + 14, g.y + 10, th.fs_small, "NUOVA CONDIVISIONE", th.text2);
+                let fw = (g.w - 28 - 12) / 2;
+                for (k, hint) in [(2u8, "Nome"), (3, "Percorso, es. /dischi/dati")] {
+                    let fr = Rect::new(g.x + 14 + (k as i32 - 2) * (fw + 12), g.y + 34, fw, 30);
+                    mini::field(p, &th, fr, &self.fields[k as usize].text, hint, self.focus == k);
+                    self.hits.area(fr, F_BASE + k as u16);
+                }
+                self.hits.button(p, &th, Rect::new(g.x + 14, g.y + 76, 150, 28), if self.new_disk { "Disco intero" } else { "Cartella" }, false, SH_DISK);
+                self.hits.button(p, &th, Rect::new(g.r() - 14 - 150, g.y + 76, 150, 28), "Condividi", true, SH_ADD);
+            }
+            2..=7 => {
+                let cat = Cat::ALL[self.pane - 2];
                 let list: Vec<usize> = (0..services::CATALOG.len()).filter(|&i| services::CATALOG[i].cat == cat).collect();
                 let g = Rect::new(area.x, y, area.w, rh * list.len() as i32);
                 ui::group(p, g, &th);
@@ -334,7 +457,7 @@ impl App for Server {
                     let fr = Rect::new(g.x + 14 + k as i32 * (fw + 12), g.y + 34, fw, 30);
                     let shown: String = if k == 1 { "•".repeat(self.fields[1].text.chars().count()) } else { self.fields[0].text.clone() };
                     mini::field(p, &th, fr, &shown, hint, self.focus == k);
-                    self.hits.area(fr, F_NAME + k as u16);
+                    self.hits.area(fr, F_BASE + k as u16);
                 }
                 self.hits.button(p, &th, Rect::new(g.r() - 14 - 150, g.y + 76, 150, 28), "Crea utente", true, ADD);
                 self.hits.button(p, &th, Rect::new(g.r() - 14 - 150 - 160, g.y + 76, 150, 28), "Cambia password", false, NEWPW);
@@ -344,21 +467,43 @@ impl App for Server {
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         self.note.clear();
         match self.hits.at(x, y) {
-            Some(c @ 10..=17) => self.pane = (c - PANE) as usize,
+            Some(c @ 10..=18) => self.pane = (c - PANE) as usize,
             Some(ADD) => self.add_user(cx.now_ms),
             Some(a @ (ADMIN | OFF | DEL | NEWPW)) => self.user_action(a),
-            Some(f @ (F_NAME | F_PW)) => self.focus = (f - F_NAME) as u8,
+            Some(f @ 30..=33) => self.focus = (f - F_BASE) as u8,
+            Some(SH_ADD) => self.add_share(),
+            Some(SH_DISK) => self.new_disk = !self.new_disk,
+            Some(SH_DEL) => {
+                if let Some(n) = self.share_sel.take() {
+                    let r = self.shares.remove(&self.acc, self.actor, &n);
+                    self.note = if r.is_ok() { "Condivisione rimossa".into() } else { "Non riuscito".into() };
+                }
+            }
+            Some(GUEST) => {
+                if let Some(n) = self.share_sel.clone() {
+                    let on = self.shares.get(&n).is_some_and(|s| s.guest);
+                    let _ = self.shares.set_guest(&self.acc, self.actor, &n, !on);
+                }
+            }
+            Some(a @ 300..=599) => self.set_level(((a - ACC) / 3) as usize, ((a - ACC) % 3) as usize),
+            Some(h @ 600..=999) => self.share_sel = self.shares.list().get((h - SHR) as usize).map(|s| s.name.clone()),
             Some(s @ 100..=199) => self.toggle_service((s - SVC) as usize),
-            Some(u) if u >= USR => self.sel = Some(1000 + (u - USR) as u32),
+            Some(u @ 200..=299) => self.sel = Some(1000 + (u - USR) as u32),
             _ => {}
         }
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        if self.pane != 7 {
-            return false;
+        let (lo, hi) = match self.pane {
+            1 => (2u8, 4u8),
+            8 => (0, 2),
+            _ => return false,
+        };
+        if self.focus < lo || self.focus >= hi {
+            self.focus = lo;
         }
         match k {
-            Key::Tab => self.focus = (self.focus + 1) % 2,
+            Key::Tab => self.focus = if self.focus + 1 >= hi { lo } else { self.focus + 1 },
+            Key::Enter if self.pane == 1 => self.add_share(),
             Key::Enter => self.add_user(cx.now_ms),
             _ => return self.fields[self.focus as usize].key(k, m),
         }
