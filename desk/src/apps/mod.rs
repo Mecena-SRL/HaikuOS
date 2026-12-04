@@ -20,3 +20,7 @@ pub mod terminal;
 pub mod web;
 pub mod tools;
 pub mod phone;
+pub mod diapason;
+pub mod moviola;
+pub mod biblioteca;
+pub mod lumen;

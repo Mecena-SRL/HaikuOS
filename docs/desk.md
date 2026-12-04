@@ -42,18 +42,28 @@ partono da 480×272 e salgono a 1920×1080.
 
 | Parte | Contenuto | File |
 |---|---|---|
-| Compositore | Buffer 32 bit, antialiasing ad area esatta, rettangoli arrotondati, ombre morbide, materiale sfocato, gradienti, immagini bilineari, testo TrueType (Inter, JetBrains Mono) con cache dei glifi, scala HiDPI | `paint.rs`, `raster.rs`, `text.rs` |
+| Compositore | Buffer 32 bit, antialiasing ad area esatta, rettangoli arrotondati, ombre morbide, materiale sfocato, gradienti, immagini bilineari, testo TrueType (Inter, JetBrains Mono, Source Serif 4) con cache dei glifi, scala HiDPI | `paint.rs`, `raster.rs`, `text.rs` |
 | Barra dei menu | Logo, app attiva in grassetto, menu dell'app (clic apre, il passaggio sfoglia), stato con testo, scrivanie, orologio | `desk.rs` |
 | Dock | Fluttuante, ingrandimento graduale, puntino per le app aperte, rimbalzo all'avvio, finestre ridotte, cestino, menu al clic destro | `desk.rs` |
 | Finestre | Semafori a sinistra con simboli al passaggio, barra degli strumenti fusa nel titolo, ombre, ridimensionamento da tutti i bordi, zoom, schermo intero, tiling trascinando ai bordi, apertura dall'icona del dock, chiusura in scala, riduzione nel dock | `desk.rs` |
 | Scrivanie virtuali | Ctrl+←/→, Ctrl+1…9, scorrimento animato, Mission Control con miniature vere e trascinamento delle finestre tra scrivanie | `desk.rs` |
 | Overlay | Spotlight (Cmd+Spazio: app, file, calcoli), Cmd+Tab, Centro di controllo, centro notifiche con calendario, notifiche a comparsa, Applicazioni (F4), schermata di blocco | `desk.rs` |
 | File | Schede, vista divisa, icone/elenco/colonne/galleria, miniature vere, pannello informazioni, etichette, ricerca, cestino con ripristino, trascinamento, selezione a riquadro, copia/taglia/incolla, rinomina in linea, anteprima rapida | `apps/files.rs` |
-| Foto | Libreria per mese, album, preferiti, video, zoom della griglia, visore con regolazioni (esposizione, saturazione, calore), rotazione, presentazione | `apps/photos.rs` |
-| Musica | Brani, album, artisti, video; coda, casuale, ripeti, avanzamento trascinabile, volume, fotogrammi video | `apps/music.rs` |
+| Kairos (album foto) | Libreria per anni, mesi, giorni e tutte; Ricordi in film con musica; Persone e animali, Luoghi su mappa dal GPS EXIF, album e album smart, ricerca per categorie; visore con info EXIF e istogramma, ritocchi non distruttivi e 11 filtri; eliminati di recente (30 giorni); «Modifica in Lumen» (Cmd E); libreria in `/Sistema/kairos.libreria` | `apps/photos.rs` |
+| Lumen | Sviluppo fotografico non distruttivo (`.<nome>.lumen` accanto alla foto): base, presenza, bilanciamento con contagocce, curve, mixer colore, viraggio, dettaglio, effetti, bianco e nero; ritaglio e raddrizza; 14 preset; versioni, istantanee e cronologia; libreria, lente, prima/dopo; esportazione JPEG/PNG | `apps/lumen.rs` |
+| Musica | Libreria (recenti, artisti, album, brani, video, generi, compositori), playlist e playlist smart, coda modificabile, senza pause e dissolvenza incrociata, Sound Check, EQ a 10 bande, velocità, A-B, timer; MP3/FLAC/WAV/AIFF/Ogg a flusso; video MKV/WebM/MP4/AVI (VP8, MJPEG, HKV) con sottotitoli SRT; conversione | `apps/music.rs` |
+| Diapason | Studio alla GarageBand: tracce MIDI, audio e batterista, rullo di pianoforte, editor d'onda, Smart Drummer, 60 loop, 30 suoni, Smart Controls, EQ, effetti e Amp Designer, automazione, mixer, master, tastiera e digitazione musicale; esporta WAV/FLAC/AIFF | `apps/diapason.rs` |
+| Moviola | Montaggio alla iMovie: progetti e trailer (6 modelli), browser dei media, trama magnetica, clip collegate (PiP, schermo diviso, chiave verde/blu), 7 transizioni, titoli animati, velocità, colore e filtri, musica con abbassamento; esporta HKV in MKV/MP4 | `apps/moviola.rs` |
+| Biblioteca | Lettore alla Libri del Mac: Markdown, EPUB e PDF (testo); home, libreria e raccolte (anche i manuali di HaikuOS), due pagine affiancate, pagina arricciata, temi, indice, segnalibri, sottolineature con note, ricerca | `apps/biblioteca.rs` |
+| Uscita audio | Unica implementazione di `suite::audio::Sink` (stereo i16, ≤ 1 s): la usano Musica e Diapason, il kernel la svuota sull'AC'97 | `audio.rs` |
 | Anteprima | Immagini, testi e codice; zoom, trascinamento, rotazione, miniature della cartella | `apps/preview.rs` |
 | Altre | Terminale (ls, cd, cat, mkdir, mv, cp, rm, open…), Testo, Calcolatrice, Impostazioni, Informazioni | `apps/` |
 | Kernel x86 | Con ≥ 512 MB di RAM: heap grande a 128 MB, input PS/2 completo (modificatori, tastiera italiana, rotella), ridisegno solo se la scena cambia, altrimenti si ricopia solo il puntatore | `x86/kernel/src/desk.rs`, `mem.rs` |
+
+Manuali delle app della suite (Kairos, Lumen, Diapason, Moviola, Biblioteca, Musica, server MCP,
+primi passi, prisma), leggibili anche in Biblioteca nella raccolta «Manuali di HaikuOS». Anteprime
+di ogni vista: `cd desk && cargo run --release --example preview 1280 800 <dir> <scena>`.
+Indice dei manuali: [`manuali/`](manuali/README.md).
 
 Risoluzione minima 480×272 (prima PSP), poi 1280×800 e 1920×1080; con schermi ≥ 2560 px la
 scala è 2×. Anteprime: `design/screens/desk/*_480x272.png` e `*_1920x1080.png`; schermate reali
@@ -62,7 +72,7 @@ dal kernel in QEMU: `design/screens/desk/qemu_*.png`.
 ## 3. Comandi
 
 ```sh
-cd desk && cargo test --release                                   # 20 test
+cd desk && cargo test --release                                   # 60 test
 cd desk && cargo run --release --example preview -- 1920 1080 /tmp/anteprime
 cd x86 && bash scripts/build.sh && bash scripts/run-qemu.sh        # 512 MB: scrivania configurata
 CLASSICA=1 bash scripts/run-qemu.sh                                # 128 MB: scrivania classica
@@ -81,9 +91,8 @@ Super+W chiude, Super+M riduce, Ctrl+Super+Q blocca. Ctrl funziona come Super ne
    pura, virgola mobile software nel target `x86_64-unknown-none`). Sull'host lo stesso codice
    impiega 20–40 ms. Prossimi passi: zone sporche per finestra, SSE2 per riempimenti e
    composizione, poi virtio-gpu (vedi `graphics-acceleration.md`).
-2. **Audio: nessun driver.** Il lettore gestisce coda, tempo e volume, ma il suono non esce.
-3. **Immagini vere: niente decodificatori JPEG/PNG.** Foto, copertine e video sono generati.
-   Il codice `inflate` esiste già (`web/`, `office/`): un lettore PNG è il passo naturale.
+2. **Audio: solo AC'97, non provato in QEMU.** Il kernel collega la scheda all'uscita della scrivania (`Desk::attach_audio`, `audio_fill`); sull'host i test verificano che il suono arrivi. MP3/Ogg non si decodificano.
+3. **Immagini vere: solo i file `Kind::Blob`.** prisma decodifica PNG, JPEG e gli altri formati; foto, copertine e video d'esempio restano generati.
 4. **Il file system della scrivania è in memoria**: le modifiche non sopravvivono al riavvio.
 5. **Accesso**: la schermata di blocco chiede la password se impostata (Impostazioni → Password e sicurezza); hash PBKDF2 in `/sistema/password`. In QEMU senza KVM la verifica (600.000 iterazioni) può durare decine di secondi: **da verificare**.
 6. **Hardware reale**: provato solo in QEMU e sull'host.

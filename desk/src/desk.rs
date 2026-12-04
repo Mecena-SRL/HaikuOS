@@ -323,7 +323,7 @@ impl Desk {
             expose: None,
             last_click: (0, 0, 0, 0),
             drag: Drag::None,
-            pinned: vec![AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Studio, AppKind::Settings],
+            pinned: vec![AppKind::Files, AppKind::Photos, AppKind::Lumen, AppKind::Music, AppKind::Diapason, AppKind::Moviola, AppKind::Biblioteca, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Studio, AppKind::Settings],
             bounce: Vec::new(),
             mru: Vec::new(),
             switch_sel: 0,
@@ -371,6 +371,15 @@ impl Desk {
             reqs: Vec::new(),
             frame_ms: 0,
         }
+    }
+
+    /// Collega una scheda audio (stereo i16 a `rate` Hz): Musica e Diapason cominciano a suonare.
+    pub fn attach_audio(&mut self, rate: u32) {
+        self.media.out.attach(rate);
+    }
+    /// Coppie L,R per la scheda (silenzio se nessuna app suona).
+    pub fn audio_fill(&mut self, lr: &mut [i16]) {
+        self.media.out.fill(lr);
     }
 
     pub fn set_time(&mut self, t: Time) {
@@ -503,7 +512,13 @@ impl Desk {
     pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
         match k {
             AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.node(f).is_dir()).unwrap_or(fs.home), fs)),
-            AppKind::Photos => Box::new(apps::photos::Photos::new(fs)),
+            AppKind::Photos => {
+                let mut ph = apps::photos::Photos::new(fs);
+                if let Some(f) = file {
+                    ph.show(f);
+                }
+                Box::new(ph)
+            }
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
@@ -522,6 +537,10 @@ impl Desk {
             AppKind::Mail => Box::new(apps::mail::Mail::new()),
             AppKind::Tools => Box::new(apps::tools::Tools::new()),
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
+            AppKind::Diapason => Box::new(apps::diapason::Diapason::new(fs, file)),
+            AppKind::Moviola => Box::new(apps::moviola::Moviola::new(fs, file)),
+            AppKind::Biblioteca => Box::new(apps::biblioteca::Biblioteca::new(fs, file)),
+            AppKind::Lumen => Box::new(apps::lumen::Lumen::new(fs, file)),
         }
     }
 
@@ -585,7 +604,7 @@ impl Desk {
 
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
-        let k = app_for(&self.fs.node(f).kind);
+        let k = app_for(&self.fs.node(f).kind, &self.fs.node(f).name);
         self.open(k, Some(f));
     }
 
@@ -2145,7 +2164,8 @@ impl Desk {
                 MenuItem::new("Mission Control", "F3", 922),
             ],
         ));
-        v.push(("Aiuto", vec![MenuItem::new("Scorciatoie da tastiera", "", 40), MenuItem::new("Leggimi", "", 41)]));
+        let man = manual(self.active_app()).1;
+        v.push(("Aiuto", vec![MenuItem::new(&format!("Manuale di {man}"), "", 42), MenuItem::new("Scorciatoie da tastiera", "", 40), MenuItem::new("Leggimi", "", 41)]));
         v
     }
 
@@ -2426,6 +2446,18 @@ impl Desk {
                     self.open(AppKind::Editor, Some(f));
                 }
             }
+            // il manuale dell'app in primo piano, aperto in Biblioteca
+            42 => {
+                let file = manual(self.active_app()).0;
+                let id = match self.wins.iter().find(|w| w.app.kind() == AppKind::Biblioteca) {
+                    Some(w) => w.id,
+                    None => self.open(AppKind::Biblioteca, None),
+                };
+                self.focus_id(id);
+                if let Some(a) = self.app_of(id) {
+                    a.goto(&format!("leggi:{}manuali/{file}", suite::biblioteca::BUILTIN));
+                }
+            }
             900 => {
                 let k = AppKind::from_index(self.ctx_target);
                 let k = ALL_APPS.iter().copied().find(|a| *a as u8 == self.ctx_target).unwrap_or(k);
@@ -2679,7 +2711,8 @@ impl Desk {
     /// Nome proposto per una nuova cartella, dalla categoria delle due app.
     fn lp_folder_name(a: AppKind, b: AppKind) -> String {
         let cat = |k: AppKind| match k {
-            AppKind::Photos | AppKind::Music | AppKind::Preview => "Multimedia",
+            AppKind::Photos | AppKind::Lumen | AppKind::Music | AppKind::Preview | AppKind::Diapason | AppKind::Moviola => "Multimedia",
+            AppKind::Biblioteca => "Produttività",
             AppKind::Editor | AppKind::Documents | AppKind::Calculator => "Produttività",
             _ => "Utility",
         };
@@ -3474,6 +3507,16 @@ impl Desk {
             let mut cx = ctx!(self);
             // Barra del titolo (q001-q004).
             let band = Rect::new(f.x + sb, f.y, f.w - sb, tbh);
+            // Prima il contenuto: l'app sa già la propria disposizione (stretta o no)
+            // quando disegna la barra degli strumenti.
+            let oc = p.clip_to(content);
+            self.wins[i].app.draw(&mut cx, p, content, focus);
+            p.restore(oc);
+            if let Some(c) = self.wins[i].app.bar() {
+                let ob = p.clip_to(Rect::new(f.x, f.y, f.w, tbh));
+                p.rrect(f, rad, c);
+                p.restore(ob);
+            }
             match cfg.title {
                 TitleAlign::Toolbar | TitleAlign::Center if has_tool => {
                     let tr = if cfg.buttons_left && sb < lights_w { Rect::new(f.x + lights_w, f.y, f.w - lights_w, tbh) } else if cfg.buttons_left { band } else { Rect::new(band.x, band.y, band.w - lights_w, tbh) };
@@ -3492,9 +3535,11 @@ impl Desk {
             if !(matches!(cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && has_tool) || cfg.title == TitleAlign::Center {
                 p.fill(Rect::new(f.x + sb, f.y + tbh - 1, f.w - sb, 1), th.sep);
             }
-            let oc = p.clip_to(content);
-            self.wins[i].app.draw(&mut cx, p, content, focus);
-            p.restore(oc);
+            if self.wins[i].app.modal() {
+                let ob = p.clip_to(Rect::new(f.x, f.y, f.w, tbh));
+                p.rrect(f, rad, rgba(0, 70));
+                p.restore(ob);
+            }
             p.restore(old);
         }
         // Angoli: ripristina lo sfondo fuori dal raggio (il contenuto è rettangolare).
@@ -4775,7 +4820,7 @@ enum LEntry {
 fn app_desc(k: AppKind) -> &'static str {
     match k {
         AppKind::Files => "Gestore di file",
-        AppKind::Photos => "Galleria fotografica",
+        AppKind::Photos => "Album, ricordi e ritocchi",
         AppKind::Music => "Lettore audio e video",
         AppKind::Preview => "Visualizzatore di immagini",
         AppKind::Terminal => "Riga di comando",
@@ -4795,6 +4840,10 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Mail => "Arrivo e in uscita",
         AppKind::Tools => "GPS, mappa, radio, bussola, rete",
         AppKind::Phone => "Chiamate e SMS",
+        AppKind::Diapason => "Componi e registra musica",
+        AppKind::Moviola => "Montaggio video",
+        AppKind::Biblioteca => "Libri e manuali",
+        AppKind::Lumen => "Sviluppo fotografico",
     }
 }
 
@@ -5575,5 +5624,18 @@ impl Desk {
             v.push(MenuItem::new(a.name(), "", 980 + i as u16));
         }
         self.open_context(v, self.w / 2 - 120, self.h / 3, None);
+    }
+}
+
+/// Manuale di un'app in Biblioteca: (file in docs/manuali, nome nel menu Aiuto).
+fn manual(k: Option<AppKind>) -> (&'static str, &'static str) {
+    match k {
+        Some(AppKind::Photos) => ("kairos.md", "Kairos"),
+        Some(AppKind::Lumen) => ("lumen.md", "Lumen"),
+        Some(AppKind::Music) => ("musica.md", "Musica"),
+        Some(AppKind::Diapason) => ("diapason.md", "Diapason"),
+        Some(AppKind::Moviola) => ("moviola.md", "Moviola"),
+        Some(AppKind::Biblioteca) => ("biblioteca.md", "Biblioteca"),
+        _ => ("haikuos.md", "HaikuOS"),
     }
 }
