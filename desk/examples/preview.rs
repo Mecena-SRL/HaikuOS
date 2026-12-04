@@ -60,6 +60,16 @@ fn main() {
             shot(&mut d, &dir, &format!("desk_{n}"));
         }
     }
+    for (n, pane, acc) in [("server_rete", 2usize, false), ("server_utenti", 7, true)] {
+        if want(n) {
+            let mut d = new(10);
+            let id = d.open(AppKind::Server, None);
+            let a = d.app_of(id).unwrap();
+            let sv = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::server::Server) };
+            sv.show(pane, acc);
+            shot(&mut d, &dir, &format!("desk_{n}"));
+        }
+    }
     if want("desktop") {
         let mut d = new(10);
         let f = d.open(AppKind::Files, None);
