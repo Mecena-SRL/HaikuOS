@@ -295,6 +295,16 @@ impl App for Server {
                     }
                     y += g.h + 18;
                 }
+                {
+                    let g = Rect::new(area.x, y, area.w, rh);
+                    ui::group(p, g, &th);
+                    p.text_m(g.x + 14, g.y + 8, th.fs, "Nome host locale", th.text);
+                    p.text(g.x + 14, g.y + 10 + th.fs, th.fs_small, "Gli altri computer della rete raggiungono il server con questo nome", th.text2);
+                    let n = "haiku-server.local";
+                    let w = p.text_w(th.fs, n);
+                    p.text(g.r() - w - 14, g.cy() - th.fs * 5 / 8, th.fs, n, th.text2);
+                    y += g.h + 14;
+                }
                 if self.acc.users().iter().any(|u| u.admin && !u.has_password()) {
                     let g = Rect::new(area.x, y, area.w, rh);
                     ui::group(p, g, &th);
@@ -394,19 +404,22 @@ impl App for Server {
                     let t = Rect::new(rr.x + 14, rr.cy() - 16, 32, 32);
                     p.rrect(t, 8, rgb(if s.ready { TILE[self.pane] } else { 0xAEAEB2 }));
                     p.text_center(t, th.fs, &s.name.chars().next().unwrap_or(' ').to_string(), rgb(0xFFFFFF), Weight::Bold);
-                    p.text_m(rr.x + 58, rr.y + 8, th.fs, s.name, th.text);
-                    p.text_fit(rr.x + 58, rr.y + 10 + th.fs, th.fs_small, s.about, th.text2, rr.w - 220, Weight::Regular);
                     let on = self.reg.is_on(s.id);
-                    let tg = Rect::new(rr.r() - 52, rr.y, 38, rr.h);
+                    let port = self.reg.port(s.id);
+                    p.text_m(rr.x + 58, rr.y + 8, th.fs, s.name, th.text);
+                    let (dot, label) = if !s.ready { (th.text3, "In arrivo") } else if on { (th.green, "Attivo") } else { (th.red, "Non attivo") };
+                    p.circle(rr.x + 63, rr.y + 10 + th.fs + th.fs_small / 2 + 1, 4, dot);
+                    let st = if on && port != 0 { format!("{label} · porta {port} · {}", s.about) } else { format!("{label} · {}", s.about) };
+                    p.text_fit(rr.x + 74, rr.y + 10 + th.fs, th.fs_small, &st, th.text2, rr.w - 220, Weight::Regular);
+                    // Info (i) a destra, come nelle Impostazioni di Mac.
+                    let ic = Rect::new(rr.r() - 14 - 20, rr.cy() - 10, 20, 20);
+                    p.ring(ic.cx(), ic.cy(), 9, 1, th.text3);
+                    p.text_center(ic, th.fs_small, "i", th.text3, Weight::Medium);
                     if s.ready {
+                        let tg = Rect::new(ic.x - 52, rr.y, 38, rr.h);
                         ui::toggle(p, tg, on, &th);
-                        let port = self.reg.port(s.id);
-                        let label = if on { "Acceso" } else { "Spento" };
-                        let col = if on { th.green } else { th.text3 };
-                        Self::pill(p, &th, Rect::new(rr.x, rr.y, rr.w - 62, rr.h), &if port != 0 { format!("{label} · {port}") } else { label.into() }, col);
                         self.hits.area(tg, SVC + i as u16);
                     } else {
-                        Self::pill(p, &th, Rect::new(rr.x, rr.y, rr.w - 14, rr.h), "In arrivo", th.text3);
                         self.hits.area(rr, SVC + i as u16);
                     }
                 }
@@ -439,7 +452,15 @@ impl App for Server {
                     }
                     self.hits.area(rr, USR + (u.uid - 1000).min(700) as u16);
                 }
-                y += g.h + 18;
+                y += g.h + 10;
+                // Utente ospite: come su Mac, accesso senza password (qui: sola lettura nelle condivisioni).
+                let gr = Rect::new(area.x, y, area.w, rh);
+                ui::group(p, gr, &th);
+                p.circle(gr.x + 30, gr.cy(), 15, th.text3);
+                draw_sym(p, cx.icons, Sym::User, Rect::new(gr.x + 20, gr.cy() - 10, 20, 20), rgb(0xFFFFFF));
+                p.text_m(gr.x + 58, gr.y + 8, th.fs, "Utente ospite", th.text);
+                p.text(gr.x + 58, gr.y + 10 + th.fs, th.fs_small, "Non può entrare nel sistema: vede solo le condivisioni aperte agli ospiti", th.text2);
+                y += gr.h + 14;
                 // Azioni sull'utente scelto.
                 if let Some((adm, off)) = self.sel.and_then(|u| self.acc.user(u)).map(|u| (u.admin, u.disabled)) {
                     let bw = (area.w - 24) / 3;
