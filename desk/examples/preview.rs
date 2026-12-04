@@ -727,14 +727,18 @@ fn biblioteca(new: &dyn Fn(u32) -> Desk, want: &dyn Fn(&str) -> bool, dir: &str)
     const PIN: &str = "biblioteca:Le avventure di Pinocchio.epub";
     const CAN: &str = "biblioteca:Cantico delle creature.pdf";
     const MAN: &str = "biblioteca:manuali/haikuos.md";
-    let scenes: [(&str, u32, &[&str]); 17] = [
+    const NEB: &str = "leggi:Fumetti/Gatto Nebbia/Capitolo 1.cbz";
+    let scenes: [(&str, u32, &[&str]); 44] = [
         ("home", 10, &["home"]),
         ("home-notte", 22, &["home"]),
         ("libreria", 10, &["sezione:1"]),
-        ("elenco", 10, &["sezione:1", "elenco"]),
-        ("manuali", 10, &["sezione:6"]),
-        ("info", 10, &["sezione:1", "info:biblioteca:Le avventure di Pinocchio.epub", "info_t"]),
-        ("vuota", 10, &["raccolta:Viaggi", "sezione:8"]),
+        ("elenco", 10, &["sezione:6", "elenco"]),
+        ("manuali", 10, &["sezione:5"]),
+        ("documenti", 10, &["sezione:2"]),
+        ("riviste", 10, &["sezione:4"]),
+        ("filtro", 10, &["sezione:6", "filtro:1", "ordine:1"]),
+        ("info", 10, &["sezione:6", "info:biblioteca:Le avventure di Pinocchio.epub", "info_t"]),
+        ("vuota", 10, &["raccolta:Viaggi", "sezione:10"]),
         ("lettura", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:900", "evidenzia:un pezzo di legno da caminetto|0|Il legno parla!", "evidenzia:Figuratevi come rimase|3|", "segno"]),
         ("indice", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:3000", "indice:0"]),
         ("note", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:3000", "evidenzia:Questo legno è capitato a tempo|1|Inizia tutto qui", "evidenzia:Non mi picchiar tanto forte|0|", "segno", "indice:2"]),
@@ -743,8 +747,32 @@ fn biblioteca(new: &dyn Fn(u32) -> Desk, want: &dyn Fn(&str) -> bool, dir: &str)
         ("evidenzia", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:900", "seleziona:si rallegrò tutto"]),
         ("nota", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:900", "evidenzia:si rallegrò tutto|2|", "nota:0"]),
         ("notte", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:5200", "tema:6", "giustifica"]),
+        ("giustificato", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:2200", "tema:2", "giustifica"]),
+        ("dizionario", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:900", "dizionario:vecchio"]),
+        ("voce", 10, &["leggi:biblioteca:Le avventure di Pinocchio.epub", "pos:900", "voce"]),
+        ("piede", 10, &["leggi:biblioteca:manuali/biblioteca.md", "piede:richiamo di nota|nota"]),
         ("pdf", 10, &["leggi:biblioteca:Cantico delle creature.pdf"]),
         ("manuale", 10, &["leggi:biblioteca:manuali/haikuos.md", "pos:1500", "tema:0"]),
+        ("fumetti", 10, &["serie_categoria:Gatto Nebbia|Manga", "serie_categoria:Su per la torre|Webtoon", "fumetti:0"]),
+        ("fumetti-categoria", 10, &["serie_categoria:Gatto Nebbia|Manga", "categoria:Manga", "fumetti:0"]),
+        ("fumetti-serie", 10, &["serie_categoria:Gatto Nebbia|Manga", "serie:Gatto Nebbia"]),
+        ("fumetti-novita", 10, &["registrate", "esplora:mangadex", "manga:0", "segui", "fumetti:1"]),
+        ("fumetti-cronologia", 10, &["fumetti:2"]),
+        ("fumetti-esplora", 10, &["esplora"]),
+        ("fumetti-esplora-tutte", 22, &["lingua:", "esplora"]),
+        ("fumetti-sorgenti", 10, &["esplora:impostazioni", "aperta:mangadex"]),
+        ("fumetti-sorgenti-komga", 10, &["esplora:impostazioni", "aperta:komga"]),
+        ("fumetti-mangadex", 10, &["registrate", "esplora:mangadex"]),
+        ("fumetti-mangadex-manga", 10, &["registrate", "esplora:mangadex", "manga:0", "scarica:0"]),
+        ("fumetti-prova", 10, &["esplora:prova"]),
+        ("fumetti-download", 10, &["registrate", "esplora:mangadex", "manga:0", "scarica:0", "scarica:1", "fumetti:4"]),
+        ("manga", 10, &[NEB, "cpagina:0"]),
+        ("manga-doppia", 10, &[NEB, "cpagina:1"]),
+        ("manga-impostazioni", 10, &[NEB, "cpagina:3", "cimpostazioni"]),
+        ("fumetto-pixel", 10, &["leggi:Fumetti/Pixel e il faro.cbz", "cpagina:3"]),
+        ("webtoon", 10, &["leggi:Fumetti/Su per la torre", "cpagina:1"]),
+        ("rivista", 10, &["leggi:Riviste/Haiku Magazine 1.pdf", "cpagina:1"]),
+        ("rivista-notte", 22, &["sezione:4"]),
     ];
     let prepare = |d: &mut Desk, id: u32| {
         // libri già iniziati per «Continua a leggere»
@@ -754,6 +782,11 @@ fn biblioteca(new: &dyn Fn(u32) -> Desk, want: &dyn Fn(&str) -> bool, dir: &str)
             a.goto(&format!("leggi:{p}"));
             a.goto(&format!("pos:{pos}"));
         }
+        // un capitolo a metà e uno finito: badge, Cronologia e «Continua a leggere»
+        a.goto("leggi:Fumetti/Gatto Nebbia/Capitolo 1.cbz");
+        a.goto("pos:3");
+        a.goto("leggi:Fumetti/Pixel e il faro.cbz");
+        a.goto("pos:2");
         a.goto("da_leggere:biblioteca:manuali/lumen.md");
         a.goto("da_leggere:biblioteca:manuali/diapason.md");
         a.goto("finito:biblioteca:manuali/mcp.md");

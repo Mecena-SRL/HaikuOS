@@ -199,6 +199,10 @@ pub enum Sym {
     Convert,
     Genres,
     Score,
+    /// Biblioteca: fumetti (nuvoletta), riviste, lettura ad alta voce.
+    Comic,
+    Magazine,
+    Speak,
 }
 
 pub struct Icons {
@@ -1402,6 +1406,28 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 l(&mut p, 49, 64, 49, 14);
                 circ(&mut p, r, 70, 46, 11, c);
                 l(&mut p, 79, 46, 79, 8);
+            }
+            Sym::Comic => {
+                // nuvoletta con la coda e tre puntini
+                ring(&mut p, 50, 44, 38);
+                shape(&mut p, r, &[Seg::M(24.0, 70.0), Seg::L(16.0, 94.0), Seg::L(42.0, 78.0), Seg::Z], c);
+                for x in [32, 50, 68] {
+                    circ(&mut p, r, x, 44, 6, c);
+                }
+            }
+            Sym::Magazine => {
+                rbox(&mut p, 16, 8, 68, 84, 6);
+                rr(&mut p, r, 26, 18, 48, 22, 3, c);
+                for y in [52, 64, 76] {
+                    l(&mut p, 28, y, 72, y);
+                }
+            }
+            Sym::Speak => {
+                shape(&mut p, r, &[Seg::M(10.0, 38.0), Seg::L(28.0, 38.0), Seg::L(50.0, 18.0), Seg::L(50.0, 82.0), Seg::L(28.0, 62.0), Seg::L(10.0, 62.0), Seg::Z], c);
+                l(&mut p, 62, 36, 70, 50);
+                l(&mut p, 70, 50, 62, 64);
+                l(&mut p, 76, 24, 90, 50);
+                l(&mut p, 90, 50, 76, 76);
             }
         }
     }

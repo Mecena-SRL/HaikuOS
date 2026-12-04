@@ -11,6 +11,8 @@ pub const ITALIC: u8 = 2;
 pub const CODE: u8 = 4;
 /// Il tratto apre una nuova cella (righe di tabella).
 pub const CELL: u8 = 8;
+/// Apice (richiami delle note).
+pub const SUP: u8 = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Span {
@@ -73,6 +75,8 @@ pub struct Doc {
     pub cover: Option<u32>,
     /// Ancore dei collegamenti interni → blocco.
     pub anchors: BTreeMap<String, u32>,
+    /// Note a piè di pagina del Markdown (`[^1]`): ancora → testo.
+    pub notes: BTreeMap<String, String>,
     /// Posizione globale del primo carattere di ogni blocco (più la fine).
     starts: Vec<u32>,
 }
@@ -81,6 +85,10 @@ pub struct Doc {
 pub const WPM: u32 = 230;
 
 impl Doc {
+    /// Documento vuoto con titolo e autore (fumetti, scheletri).
+    pub fn named(title: &str, author: &str) -> Doc {
+        Doc { title: title.into(), author: author.into(), ..Default::default() }
+    }
     /// Chiude il documento: posizioni, indice dai titoli se manca.
     pub fn finish(mut self) -> Doc {
         self.blocks.retain(|b| !(matches!(b.kind, Kind::P | Kind::Quote | Kind::Item(..)) && b.text().trim().is_empty()));
@@ -173,6 +181,21 @@ impl Doc {
         }
         out
     }
+    /// Testo della nota a cui porta un richiamo (`link`, con l'etichetta `label`), per
+    /// mostrarla in un riquadro invece di saltare. Markdown: le note `[^1]`. EPUB: un
+    /// collegamento interno con etichetta corta (1, 2, *, †) verso un paragrafo breve.
+    pub fn footnote(&self, link: &str, label: &str) -> Option<String> {
+        if let Some(n) = self.notes.get(link) {
+            return Some(n.clone());
+        }
+        let l = label.trim();
+        if l.is_empty() || l.chars().count() > 3 || !l.chars().all(|c| c.is_ascii_digit() || "*†‡[]()".contains(c)) {
+            return None;
+        }
+        let b = self.blocks.get(*self.anchors.get(link)? as usize)?;
+        let t = b.text();
+        (matches!(b.kind, Kind::P | Kind::Item(..) | Kind::Quote) && t.chars().count() < 800).then_some(t)
+    }
     /// Testo tra due posizioni (citazioni delle sottolineature).
     pub fn slice(&self, from: u32, to: u32) -> String {
         let p = self.plain();
@@ -234,6 +257,15 @@ pub fn inline(s: &str) -> Vec<Span> {
                 i += 1;
                 continue;
             }
+            '[' if c.get(i + 1) == Some(&'^') => {
+                if let Some(e) = c[i..].iter().position(|&x| x == ']').map(|e| e + i) {
+                    push(&mut out, &mut cur, st, "");
+                    let id: String = c[i + 2..e].iter().collect();
+                    out.push(Span { link: alloc::format!("#fn-{id}"), text: id, st: st | SUP });
+                    i = e + 1;
+                    continue;
+                }
+            }
             '!' | '[' => {
                 let o = i + (c[i] == '!') as usize;
                 if c.get(o) == Some(&'[') {
@@ -288,6 +320,7 @@ pub fn markdown(t: &str, img: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Doc {
     let mut d = Doc::default();
     let mut para = String::new();
     let mut kind = Kind::P;
+    let mut notes: Vec<(String, String)> = Vec::new();
     let lines: Vec<&str> = t.lines().collect();
     let flush = |d: &mut Doc, para: &mut String, kind: Kind| {
         if !para.trim().is_empty() {
@@ -316,6 +349,19 @@ pub fn markdown(t: &str, img: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Doc {
         }
         if tl.is_empty() {
             flush(&mut d, &mut para, kind);
+            continue;
+        }
+        // definizione di una nota: `[^id]: testo`
+        if let Some((id, text)) = tl.strip_prefix("[^").and_then(|r| r.split_once("]:")) {
+            flush(&mut d, &mut para, kind);
+            let mut t = String::from(text.trim());
+            // le righe dopo, fino a una vuota, continuano la nota
+            while i < lines.len() && !lines[i].trim().is_empty() && !lines[i].trim_start().starts_with("[^") {
+                t.push(' ');
+                t.push_str(lines[i].trim());
+                i += 1;
+            }
+            notes.push((String::from(id), t));
             continue;
         }
         let hashes = tl.bytes().take_while(|&b| b == b'#').count();
@@ -383,6 +429,25 @@ pub fn markdown(t: &str, img: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Doc {
         para.push(if l.ends_with("  ") { '\n' } else { ' ' });
     }
     flush(&mut d, &mut para, kind);
+    // le note anche in fondo, per chi le cerca lì
+    if !notes.is_empty() {
+        // i richiami diventano numeri, nell'ordine in cui compaiono
+        let mut num: BTreeMap<String, usize> = BTreeMap::new();
+        for sp in d.blocks.iter_mut().flat_map(|b| b.spans.iter_mut()).filter(|s| s.st & SUP != 0 && s.link.starts_with("#fn-")) {
+            let n = num.len() + 1;
+            sp.text = alloc::format!("{}", *num.entry(sp.link.clone()).or_insert(n));
+        }
+        d.blocks.push(Block { kind: Kind::Rule, spans: Vec::new() });
+        for (id, t) in notes {
+            let a = alloc::format!("#fn-{id}");
+            d.anchors.insert(a.clone(), d.blocks.len() as u32);
+            let label = num.get(&a).map_or(id, |n| alloc::format!("{n}"));
+            let mut spans = alloc::vec![Span { text: alloc::format!("{label}. "), st: BOLD, link: String::new() }];
+            spans.extend(inline(&t));
+            d.notes.insert(a, t.replace(['*', '`'], ""));
+            d.blocks.push(Block { kind: Kind::P, spans });
+        }
+    }
     d.finish()
 }
 
@@ -430,8 +495,23 @@ mod tests {
     }
 
     #[test]
+    fn footnotes() {
+        let d = markdown("# T\n\nKomikku[^1] e Libri[^x].\n\n[^1]: Un lettore di **fumetti**.\n[^x]: Di\nApple.\n", &mut |_| None);
+        let r = &d.blocks[1].spans[1];
+        assert_eq!((r.text.as_str(), r.st, r.link.as_str()), ("1", SUP, "#fn-1"));
+        assert_eq!(d.footnote("#fn-1", "1").as_deref(), Some("Un lettore di fumetti."));
+        assert_eq!(d.footnote("#fn-x", "x").as_deref(), Some("Di Apple."));
+        assert_eq!(d.blocks[1].spans[3].text, "2", "i richiami sono numerati");
+        assert_eq!(d.blocks[d.anchors["#fn-x"] as usize].text(), "2. Di Apple.");
+        // un collegamento qualsiasi non è una nota
+        let d = markdown("# A\n\n[vai](#a) e [2](#a)\n", &mut |_| None);
+        assert_eq!(d.footnote("#a", "vai"), None);
+        assert_eq!(d.footnote("#a", "2"), None, "un titolo non è una nota");
+    }
+
+    #[test]
     fn hostile_markdown() {
-        for t in ["", "#", "**", "[x](", "![](", "|", "```", "> ", "1.", "- ", "`", "\\", "* * *", "#######  x"] {
+        for t in ["", "#", "**", "[^", "[^1]:", "[^]", "[x](", "![](", "|", "```", "> ", "1.", "- ", "`", "\\", "* * *", "#######  x"] {
             let d = markdown(t, &mut |_| None);
             assert!(d.len() <= 20);
         }

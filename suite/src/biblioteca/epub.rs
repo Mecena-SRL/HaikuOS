@@ -1,7 +1,7 @@
 //! EPUB 2 e 3: archivio zip (inflate di prisma), `META-INF/container.xml`, OPF (metadati,
 //! manifest, spine, copertina), indice da `nav` (EPUB 3) o NCX (EPUB 2), capitoli XHTML in
 //! blocchi del modello comune. CSS ignorato; niente DRM.
-use super::doc::{Block, Doc, Kind, Span, Toc, BOLD, CELL, CODE, ITALIC};
+use super::doc::{Block, Doc, Kind, Span, Toc, BOLD, CELL, CODE, ITALIC, SUP};
 use alloc::{format, string::String, vec::Vec};
 use prisma::image::zlib;
 
@@ -266,6 +266,7 @@ fn xhtml(d: &mut Doc, z: &Zip, file: &str) {
                     "br" => cur.push(Span { text: "\n".into(), st, link: link.clone() }),
                     "b" | "strong" => st |= BOLD,
                     "i" | "em" | "cite" => st |= ITALIC,
+                    "sup" => st |= SUP,
                     "code" | "tt" | "kbd" => st |= CODE,
                     "a" if !selfc => {
                         link = attr(a, "href").map_or_else(String::new, |h| if h.contains("://") || h.starts_with("mailto:") { h } else if let Some(f) = h.strip_prefix('#') { format!("{file}#{f}") } else { join(dir, &h) });
@@ -306,6 +307,7 @@ fn xhtml(d: &mut Doc, z: &Zip, file: &str) {
                 }
                 "b" | "strong" => st &= !BOLD,
                 "i" | "em" | "cite" => st &= !ITALIC,
+                "sup" => st &= !SUP,
                 "code" | "tt" | "kbd" => st &= !CODE,
                 "a" => link.clear(),
                 _ => {}
@@ -382,9 +384,18 @@ fn toc(z: &Zip, file: &str, ncx: bool) -> Vec<(u8, String, String)> {
     out
 }
 
-/// Legge un EPUB.
-pub fn read(data: &[u8]) -> Result<Doc, String> {
-    let z = Zip::open(data).ok_or("non è un archivio zip / not a zip")?;
+/// Pacchetto OPF: titolo, autore, manifest (id, percorso, tipo, proprietà), spine (percorsi
+/// dei capitoli in ordine), copertina e indice NCX dichiarati.
+pub struct Package {
+    pub title: String,
+    pub author: String,
+    pub manifest: Vec<(String, String, String, String)>,
+    pub spine: Vec<String>,
+    cover_id: Option<String>,
+    ncx_id: Option<String>,
+}
+
+pub fn package(z: &Zip) -> Result<Package, String> {
     let cont = z.text("META-INF/container.xml").ok_or("manca container.xml / missing container.xml")?;
     let opf_path = tokens(&cont).find_map(|t| match t {
         Tok::Open("rootfile", a, _) => attr(a, "full-path"),
@@ -392,25 +403,75 @@ pub fn read(data: &[u8]) -> Result<Doc, String> {
     }).ok_or("manca il file OPF / missing OPF")?;
     let opf = z.text(&opf_path).ok_or("OPF illeggibile / unreadable OPF")?;
     let dir = dir_of(&opf_path);
-    let mut d = Doc::default();
-    let (mut manifest, mut spine) = (Vec::<(String, String, String, String)>::new(), Vec::<String>::new());
-    let (mut field, mut cover_id, mut ncx_id) = (None::<&str>, None::<String>, None::<String>);
+    let mut p = Package { title: String::new(), author: String::new(), manifest: Vec::new(), spine: Vec::new(), cover_id: None, ncx_id: None };
+    let (mut field, mut spine) = (None::<&str>, Vec::<String>::new());
     for t in tokens(&opf) {
         match t {
             Tok::Open(n @ ("title" | "creator"), _, false) => field = Some(n),
             Tok::Close("title" | "creator") => field = None,
             Tok::Text(x) => match field {
-                Some("title") if d.title.is_empty() => d.title = entities(x.trim()),
-                Some("creator") if d.author.is_empty() => d.author = entities(x.trim()),
+                Some("title") if p.title.is_empty() => p.title = entities(x.trim()),
+                Some("creator") if p.author.is_empty() => p.author = entities(x.trim()),
                 _ => {}
             },
-            Tok::Open("item", a, _) => manifest.push((attr(a, "id").unwrap_or_default(), join(dir, &attr(a, "href").unwrap_or_default()), attr(a, "media-type").unwrap_or_default(), attr(a, "properties").unwrap_or_default())),
+            Tok::Open("item", a, _) => p.manifest.push((attr(a, "id").unwrap_or_default(), join(dir, &attr(a, "href").unwrap_or_default()), attr(a, "media-type").unwrap_or_default(), attr(a, "properties").unwrap_or_default())),
             Tok::Open("itemref", a, _) => spine.extend(attr(a, "idref")),
-            Tok::Open("spine", a, _) => ncx_id = attr(a, "toc"),
-            Tok::Open("meta", a, _) if attr(a, "name").is_some_and(|n| n == "cover") => cover_id = attr(a, "content"),
+            Tok::Open("spine", a, _) => p.ncx_id = attr(a, "toc"),
+            Tok::Open("meta", a, _) if attr(a, "name").is_some_and(|n| n == "cover") => p.cover_id = attr(a, "content"),
             _ => {}
         }
     }
+    p.spine = spine.iter().filter_map(|id| p.manifest.iter().find(|m| &m.0 == id)).map(|m| m.1.clone()).collect();
+    Ok(p)
+}
+
+/// Documenti di Word (.docx) e OpenDocument (.odt): paragrafi e titoli, senza stili.
+pub fn office(data: &[u8]) -> Result<Doc, String> {
+    let z = Zip::open(data).ok_or("non è un archivio zip / not a zip")?;
+    let (x, word) = match z.text("word/document.xml") {
+        Some(x) => (x, true),
+        None => (z.text("content.xml").ok_or("non è un documento docx o odt / not docx/odt")?, false),
+    };
+    let mut d = Doc::default();
+    let (mut cur, mut kind, mut in_p, mut in_t) = (String::new(), Kind::P, false, false);
+    for t in tokens(&x) {
+        match t {
+            Tok::Open("p", _, false) => (kind, in_p) = (Kind::P, true),
+            Tok::Open("h", a, false) => (kind, in_p) = (Kind::H(attr(a, "outline-level").and_then(|l| l.parse().ok()).unwrap_or(1).clamp(1, 6)), true),
+            // stile Word dei titoli: «Heading1», «Titolo1», «Title»
+            Tok::Open("pStyle", a, _) => {
+                let v = attr(a, "val").unwrap_or_default();
+                if let Some(n) = v.strip_prefix("Heading").or_else(|| v.strip_prefix("Titolo")) {
+                    kind = Kind::H(n.parse().unwrap_or(1u8).clamp(1, 6));
+                } else if v == "Title" {
+                    kind = Kind::H(1);
+                }
+            }
+            Tok::Open("t", _, false) => in_t = true,
+            Tok::Close("t") => in_t = false,
+            Tok::Open("tab" | "s", _, true) if in_p => cur.push(' '),
+            Tok::Open("br" | "line-break", ..) if in_p => cur.push('\n'),
+            Tok::Text(s) if in_p && (in_t || !word) => cur.push_str(&entities(s)),
+            Tok::Close("p" | "h") => {
+                if !cur.trim().is_empty() {
+                    d.blocks.push(Block { kind, spans: alloc::vec![Span { text: cur.trim().into(), st: 0, link: String::new() }] });
+                }
+                (cur, in_p) = (String::new(), false);
+            }
+            _ => {}
+        }
+    }
+    if d.blocks.is_empty() {
+        return Err("documento vuoto / empty document".into());
+    }
+    Ok(d.finish())
+}
+
+/// Legge un EPUB.
+pub fn read(data: &[u8]) -> Result<Doc, String> {
+    let z = Zip::open(data).ok_or("non è un archivio zip / not a zip")?;
+    let Package { title, author, manifest, spine, cover_id, ncx_id } = package(&z)?;
+    let mut d = Doc::named(&title, &author);
     let by_id = |id: &str| manifest.iter().find(|m| m.0 == id);
     // copertina: proprietà `cover-image` (EPUB 3) o meta name="cover" (EPUB 2)
     let cover = manifest.iter().find(|m| m.3.split(' ').any(|p| p == "cover-image")).or_else(|| cover_id.as_deref().and_then(by_id));
@@ -418,15 +479,13 @@ pub fn read(data: &[u8]) -> Result<Doc, String> {
         d.images.push(im);
         d.cover = Some(0);
     }
-    for id in &spine {
-        if let Some(m) = by_id(id) {
-            let before = d.blocks.len();
-            xhtml(&mut d, &z, &m.1);
-            // una pagina di sola copertina non serve: la copertina è già nella libreria
-            if d.cover.is_some() && before == 0 && d.blocks.len() <= 2 && d.blocks.iter().all(|b| matches!(b.kind, Kind::Image(_)) || b.text().trim().is_empty()) {
-                d.blocks.clear();
-                d.images.truncate(1);
-            }
+    for f in &spine {
+        let before = d.blocks.len();
+        xhtml(&mut d, &z, f);
+        // una pagina di sola copertina non serve: la copertina è già nella libreria
+        if d.cover.is_some() && before == 0 && d.blocks.len() <= 2 && d.blocks.iter().all(|b| matches!(b.kind, Kind::Image(_)) || b.text().trim().is_empty()) {
+            d.blocks.clear();
+            d.images.truncate(1);
         }
     }
     if d.blocks.is_empty() {

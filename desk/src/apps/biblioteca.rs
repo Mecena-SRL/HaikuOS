@@ -1,9 +1,12 @@
 //! Biblioteca, come Apple Books. La logica (documenti EPUB/PDF/Markdown, scaffale, note) sta in
 //! `suite::biblioteca`; qui il disegno.
-//!  - Libreria: barra laterale (Home, Tutti, Da leggere, Finiti, Libri, PDF, Manuali di HaikuOS,
-//!    raccolte proprie), griglia o elenco di copertine (vere per gli EPUB, disegnate per gli
-//!    altri), ricerca, pannello Informazioni, menu contestuale.
-//!  - Home: Continua a leggere, Da leggere, Manuali, Dalla tua libreria.
+//!  - Libreria: barra laterale con i cataloghi (Libri, Documenti, Fumetti e Manga, Riviste,
+//!    Manuali), Tutti, Da leggere, Finiti e le raccolte proprie; griglia o elenco di copertine
+//!    (vere per EPUB e fumetti, disegnate per gli altri), ordine e filtri, ricerca, pannello
+//!    Informazioni, menu contestuale.
+//!  - Home: Continua a leggere (di tutti i cataloghi), Da leggere, Fumetti, Manuali, il resto.
+//!  - Fumetti e manga (`fumetti`): serie, capitoli, lettore a pagine o a striscia, cataloghi
+//!    OPDS e download.
 //!  - Lettura: pagine impaginate sulla finestra (due affiancate se larga), sette temi, quattro
 //!    caratteri, corpo e interlinea, giustificato, voltapagina a scorrimento o arricciato,
 //!    indice/segnalibri/note nella barra laterale, ricerca, sottolineature colorate con note,
@@ -19,7 +22,7 @@ use crate::paint::{Bitmap, Painter};
 use crate::text::{Face, Weight};
 use crate::ui::{self, TextField};
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec, vec::Vec};
-use suite::biblioteca::doc::{Span, BOLD, CELL, CODE, ITALIC};
+use suite::biblioteca::doc::{Span, BOLD, CELL, CODE, ITALIC, SUP};
 use suite::biblioteca::{self as lib, Doc, Kind, Shelf};
 
 /// File dello stato nella cartella Inizio.
@@ -27,16 +30,39 @@ const STATE: &str = ".biblioteca";
 /// Caratteri del testo: con grazie per leggere (il predefinito, come Libri) e Inter.
 const FACES: [Face; 2] = [Face::Serif, Face::Ui];
 /// Sezioni fisse della barra laterale: (simbolo, nome). Le raccolte proprie seguono.
-const SECTIONS: [(Sym, &str); 7] = [(Sym::Home, "Home"), (Sym::Books, "Tutti"), (Sym::Glasses, "Da leggere"), (Sym::Done, "Finiti"), (Sym::Book, "Libri"), (Sym::Doc, "PDF"), (Sym::Info, "Manuali di HaikuOS")];
+const SECTIONS: [(Sym, &str); 9] = [
+    (Sym::Home, "Home"),
+    (Sym::Book, "Libri"),
+    (Sym::Doc, "Documenti"),
+    (Sym::Comic, "Fumetti e Manga"),
+    (Sym::Magazine, "Riviste"),
+    (Sym::Info, "Manuali di HaikuOS"),
+    (Sym::Books, "Tutti"),
+    (Sym::Glasses, "Da leggere"),
+    (Sym::Done, "Finiti"),
+];
+const S_DOCS: usize = 2;
+const S_COMICS: usize = 3;
+const S_MAGS: usize = 4;
+const S_MANUALS: usize = 5;
+const S_ALL: usize = 6;
+const S_WANT: usize = 7;
+const S_DONE: usize = 8;
+
+mod fumetti;
+mod sorgenti;
 const TURN_MS: u32 = 320;
 
-/// Libro della libreria: percorso (chiave), file sul disco, documento letto (o errore).
+/// Libro della libreria: percorso (chiave), file o cartella sul disco, documento letto o
+/// fumetto (o errore), data del file (per le Novità).
 struct Item {
     path: String,
     id: Option<Id>,
     sig: u64,
     doc: Option<Rc<Doc>>,
+    comic: Option<Rc<lib::comics::Comic>>,
     err: Option<String>,
+    mtime: u32,
 }
 
 /// Colori della pagina per tema.
@@ -126,7 +152,7 @@ impl Line {
 /// Impaginazione di un libro per una colonna: righe, pagine (prima riga) e posizione
 /// del primo carattere di ogni pagina.
 struct Lay {
-    key: (String, u64, i32, i32, i32, u8, u8, bool),
+    key: (String, u64, i32, i32, i32, u8, u8, u8),
     lines: Vec<Line>,
     pages: Vec<usize>,
     at: Vec<u32>,
@@ -144,6 +170,9 @@ impl Lay {
 fn face_of(st: u8, face: Face, size: i32, wt: Weight) -> (Face, i32, Weight) {
     if st & CODE != 0 {
         (Face::Mono, size * 88 / 100, Weight::Regular)
+    } else if st & SUP != 0 {
+        // richiamo di nota: piccolo, sollevato al disegno
+        (face, size * 62 / 100, if wt == Weight::Bold { wt } else { Weight::Medium })
     } else {
         let wt = if st & BOLD != 0 { Weight::Bold } else { wt };
         // il medio del monospaziato si scontra nella cache con un altro carattere
@@ -159,7 +188,7 @@ fn measure(p: &mut Painter, t: &str, st: u8, face: Face, size: i32, wt: Weight) 
 /// A capo sulle parole. Le parole attaccate (stili diversi senza spazio) non si separano.
 /// Ritorna le righe (frammenti con x relativa) e se ogni riga finisce il paragrafo.
 #[allow(clippy::too_many_arguments)]
-fn wrap(p: &mut Painter, spans: &[Span], at0: u32, size: i32, face: Face, wt: Weight, w: i32, justify: bool, center: bool) -> Vec<Vec<Frag>> {
+fn wrap(p: &mut Painter, spans: &[Span], at0: u32, size: i32, face: Face, wt: Weight, w: i32, justify: bool, center: bool, hyph: bool) -> Vec<Vec<Frag>> {
     // gruppi di frammenti senza spazi in mezzo; `true` = a capo forzato dopo
     let mut groups: Vec<(Vec<Frag>, bool)> = Vec::new();
     let (mut cur, mut word, mut at, mut wat) = (Vec::<Frag>::new(), String::new(), at0, at0);
@@ -205,9 +234,31 @@ fn wrap(p: &mut Painter, spans: &[Span], at0: u32, size: i32, face: Face, wt: We
         out.push(core::mem::take(line));
         gid.clear();
     };
-    for (g, br) in groups {
+    let dash = measure(p, "-", 0, face, size, wt);
+    for (mut g, br) in groups {
         let gw: i32 = g.iter().map(|f| f.w).sum();
         if !line.is_empty() && x + space + gw > w {
+            // a capo con il trattino: il pezzo più lungo che sta ancora nella riga
+            if hyph && g.len() == 1 && g[0].st & (CODE | SUP) == 0 && g[0].link.is_empty() {
+                let f = &g[0];
+                let chars: Vec<char> = f.text.chars().collect();
+                let cut = lib::hyph::points(&f.text).into_iter().rev().find_map(|k| {
+                    let pre: String = chars[..k].iter().collect();
+                    let pw = measure(p, &pre, f.st, face, size, wt);
+                    (x + space + pw + dash <= w).then_some((k, pre, pw))
+                });
+                if let Some((k, pre, pw)) = cut {
+                    let post: String = chars[k..].iter().collect();
+                    let (st, at, link) = (f.st, f.at, f.link.clone());
+                    line.push(Frag { x: x + space, w: pw, text: pre, st, at, link: link.clone() });
+                    line.push(Frag { x: x + space + pw, w: dash, text: "-".into(), st, at: at + k as u32, link: link.clone() });
+                    gid.push(ng);
+                    gid.push(ng);
+                    ng += 1;
+                    x += space + pw + dash;
+                    g = vec![Frag { x: 0, w: measure(p, &post, st, face, size, wt), text: post, st, at: at + k as u32, link }];
+                }
+            }
             finish(&mut out, &mut line, &mut gid, x, ng, justify);
             (x, ng) = (0, 0);
         }
@@ -238,10 +289,12 @@ struct Style {
     /// Interlinea in percento.
     lh: i32,
     justify: bool,
+    /// A capo con il trattino (sillabazione italiana).
+    hyph: bool,
 }
 
 /// Il libro in righe per una colonna larga `w`, poi in pagine alte `ph`.
-fn layout(p: &mut Painter, d: &Doc, st: &Style, w: i32, ph: i32, key: (String, u64, i32, i32, i32, u8, u8, bool)) -> Lay {
+fn layout(p: &mut Painter, d: &Doc, st: &Style, w: i32, ph: i32, key: (String, u64, i32, i32, i32, u8, u8, u8)) -> Lay {
     let s = st.size;
     let mut lines: Vec<Line> = Vec::new();
     let mut brk = false;
@@ -249,7 +302,7 @@ fn layout(p: &mut Painter, d: &Doc, st: &Style, w: i32, ph: i32, key: (String, u
     let text_lines = |p: &mut Painter, lines: &mut Vec<Line>, spans: &[Span], at: u32, size: i32, bold: bool, indent: i32, center: bool, just: bool| -> usize {
         let wt = if bold { Weight::Bold } else { st.wt };
         let first = lines.len();
-        for fr in wrap(p, spans, at, size, st.face, wt, w - indent, just, center) {
+        for fr in wrap(p, spans, at, size, st.face, wt, w - indent, just, center, st.hyph && !center && !bold) {
             let at = fr.first().map_or(at, |f| f.at);
             lines.push(Line { x: indent, size, bold, frags: fr, at, ..Line::new(size * st.lh / 100, at) });
         }
@@ -334,7 +387,7 @@ fn layout(p: &mut Painter, d: &Doc, st: &Style, w: i32, ph: i32, key: (String, u
                 }
                 let n = cells.len().max(1) as i32;
                 let (cw, pad, cs) = (w / n, s / 2, s * 92 / 100);
-                let wrapped: Vec<Vec<Vec<Frag>>> = cells.iter().map(|(sp, a)| wrap(p, sp, *a, cs, st.face, st.wt, cw - 2 * pad, false, false)).collect();
+                let wrapped: Vec<Vec<Vec<Frag>>> = cells.iter().map(|(sp, a)| wrap(p, sp, *a, cs, st.face, st.wt, cw - 2 * pad, false, false, false)).collect();
                 let rows = wrapped.iter().map(|c| c.len()).max().unwrap_or(1).max(1);
                 for r in 0..rows {
                     let mut l = Line { size: cs, deco: Deco::Row(head, r + 1 == rows, n as u8), ..Line::new(cs * 150 / 100 + if r + 1 == rows { pad } else { 0 }, at) };
@@ -522,6 +575,27 @@ fn to_bitmap(im: &prisma::Image, w: i32, h: i32) -> Bitmap {
     Bitmap { w: im.w as i32, h: im.h as i32, px: im.px.clone() }.downscale(w.max(1), h.max(1))
 }
 
+/// Tipo di file da mostrare.
+fn kind_of(path: &str, comic: bool) -> &'static str {
+    let e = lib::ext(path).to_ascii_lowercase();
+    match e.as_str() {
+        _ if lib::is_manual(path) => "Manuale",
+        "cbz" => "Fumetto CBZ",
+        "cbr" => "Fumetto CBR",
+        "cb7" => "Fumetto CB7",
+        "pdf" if comic => "PDF a immagini",
+        "pdf" => "PDF",
+        "epub" if comic => "EPUB a immagini",
+        "epub" => "EPUB",
+        "docx" => "Word",
+        "odt" => "OpenDocument",
+        "txt" => "Testo",
+        "md" => "Markdown",
+        _ if comic => "Cartella di immagini",
+        _ => "Documento",
+    }
+}
+
 /// Autore, o il tipo di documento se manca.
 fn byline(b: &lib::Book) -> &str {
     match (b.author.is_empty(), lib::is_pdf(&b.path)) {
@@ -554,6 +628,12 @@ enum Panel {
     Mark(Option<usize>),
     /// Nota della sottolineatura.
     Note(usize),
+    /// Nota a piè di pagina (testo in `foot`), vicino al punto del clic.
+    Foot(i32, i32),
+    /// Parola cercata nel Dizionario (`word`).
+    Dict,
+    /// Lettura ad alta voce: non c'è ancora, e lo si dice.
+    Speak,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -570,6 +650,9 @@ enum Hit {
     Size(i32),
     Spacing(u8),
     Justify,
+    Hyph,
+    Speak,
+    Close,
     Curl,
     Result(u32),
     Color(u8),
@@ -582,6 +665,44 @@ enum Hit {
     InfoRead,
     InfoClose,
     InfoShow,
+    Filter(u8),
+    SortMenu,
+    Sort(u8),
+    MarkDict,
+    DictOpen,
+    // fumetti
+    Series(usize),
+    SeriesBack,
+    Chapter(usize),
+    Cat(usize),
+    NewCat,
+    SerCat(usize),
+    SerMode(u8),
+    ReadAll,
+    Src(usize),
+    SrcAdd,
+    SrcKind(u8),
+    SrcField(u8),
+    SrcCancel,
+    SrcSave,
+    FeedBack,
+    FeedSearch,
+    Entry(usize),
+    Get(usize),
+    ClearDone,
+    DlOpen(usize),
+    SrvOn(usize),
+    SrvOpen(usize),
+    SrvFlag(u8),
+    SrvLang(u8),
+    SrvSec(u8),
+    Follow,
+    GetAll,
+    Refresh,
+    FreshOpen(usize),
+    CNav(i32),
+    CSlider,
+    CSet(u8, u8),
 }
 
 pub struct Biblioteca {
@@ -631,6 +752,20 @@ pub struct Biblioteca {
     words: Vec<(Rect, usize, usize)>,
     page_r: Rect,
     bmps: BTreeMap<(String, u32, i32, i32), Bitmap>,
+    /// Ordine e filtro delle viste dei cataloghi, menu dell'ordine aperto (e dove).
+    sort: u8,
+    filter: u8,
+    sort_menu: Option<Rect>,
+    /// Nota a piè di pagina e parola del dizionario mostrate.
+    foot: String,
+    word: String,
+    // fumetti: scheda, serie aperta, categoria scelta, categoria nuova, lettore, Esplora
+    ctab: u8,
+    series: Option<String>,
+    cat: Option<String>,
+    new_cat: Option<TextField>,
+    cr: fumetti::Reader,
+    ex: sorgenti::Explore,
 }
 
 fn sig(b: &[u8]) -> u64 {
@@ -639,14 +774,26 @@ fn sig(b: &[u8]) -> u64 {
 }
 
 fn bytes<'a>(fs: &'a Fs, it: &Item) -> Option<&'a [u8]> {
-    match it.id {
-        Some(id) => match &fs.get(id)?.kind {
-            FKind::Blob(b) => Some(b),
-            FKind::Text(t) | FKind::Code(t) => Some(t.as_bytes()),
-            _ => None,
-        },
-        None => None,
+    match &fs.get(it.id?)?.kind {
+        FKind::Blob(b) | FKind::Office(b) => Some(b),
+        FKind::Text(t) | FKind::Code(t) => Some(t.as_bytes()),
+        _ => None,
     }
+}
+
+/// Immagini dirette di una cartella (nome, byte): un capitolo di fumetto se sono almeno due.
+fn folder_images(fs: &Fs, dir: Id) -> Vec<(String, &[u8])> {
+    fs.children(dir).into_iter().filter_map(|c| match &fs.node(c).kind {
+        FKind::Blob(b) if lib::comics::is_image(&fs.node(c).name) => Some((fs.node(c).name.clone(), &b[..])),
+        _ => None,
+    }).collect()
+}
+
+/// Testi e documenti Office che Biblioteca legge come documenti (le note di testo incluse).
+fn is_doc_file(name: &str, k: &FKind) -> bool {
+    let e = lib::ext(name);
+    let is = |l: &[&str]| l.iter().any(|x| x.eq_ignore_ascii_case(e));
+    (is(&["txt"]) && matches!(k, FKind::Text(_) | FKind::Blob(_))) || (is(&["docx", "odt"]) && matches!(k, FKind::Blob(_) | FKind::Office(_)))
 }
 
 impl Biblioteca {
@@ -692,6 +839,17 @@ impl Biblioteca {
             words: Vec::new(),
             page_r: Rect::default(),
             bmps: BTreeMap::new(),
+            sort: 0,
+            filter: 0,
+            sort_menu: None,
+            foot: String::new(),
+            word: String::new(),
+            ctab: 0,
+            series: None,
+            cat: None,
+            new_cat: None,
+            cr: Default::default(),
+            ex: Default::default(),
         };
         s.refresh(fs);
         if let Some(f) = file {
@@ -704,7 +862,8 @@ impl Biblioteca {
         s
     }
 
-    /// Elenco dei libri: quelli compresi e i file della cartella Inizio (EPUB, PDF, Markdown).
+    /// Elenco dei libri: quelli compresi e i file della cartella Inizio (EPUB, PDF, Markdown,
+    /// fumetti CBZ/CBR, testi e documenti Office) più le cartelle di immagini dentro Fumetti.
     fn refresh(&mut self, fs: &Fs) {
         if self.seen_gen == fs.gen {
             return;
@@ -712,22 +871,28 @@ impl Biblioteca {
         self.seen_gen = fs.gen;
         let mut want: Vec<(String, Option<Id>)> = lib::builtin().into_iter().map(|p| (p, None)).collect();
         for id in fs.all_of(fs.home, |_| true) {
-            let n = &fs.node(id).name;
-            if genre(n) == Genre::Book && !n.starts_with('.') && !fs.is_within(id, fs.trash) {
+            let nd = fs.node(id);
+            if nd.name.starts_with('.') || fs.is_within(id, fs.trash) {
+                continue;
+            }
+            let chapter = matches!(nd.kind, FKind::Folder) && lib::catalog(&fs.path(id)) == 2 && folder_images(fs, id).len() >= 2;
+            if genre(&nd.name) == Genre::Book || is_doc_file(&nd.name, &nd.kind) || chapter {
                 want.push((fs.path(id), Some(id)));
             }
         }
         let mut old = core::mem::take(&mut self.items);
         for (path, id) in want {
             let it = old.iter().position(|o| o.path == path).map(|i| old.swap_remove(i));
-            let mut it = it.unwrap_or(Item { path, id, sig: 0, doc: None, err: None });
+            let mut it = it.unwrap_or(Item { path, id, sig: 0, doc: None, comic: None, err: None, mtime: 0 });
             it.id = id;
+            it.mtime = id.map_or(0, |i| fs.node(i).mtime);
             let sg = match id {
                 None => 1,
+                Some(d) if matches!(fs.node(d).kind, FKind::Folder) => folder_images(fs, d).iter().fold(7, |h, (n, b)| h ^ sig(b) ^ sig(n.as_bytes()).rotate_left(7)),
                 Some(_) => bytes(fs, &it).map_or(0, sig),
             };
             if sg != it.sig {
-                (it.sig, it.doc, it.err) = (sg, None, None);
+                (it.sig, it.doc, it.comic, it.err) = (sg, None, None, None);
             }
             self.items.push(it);
         }
@@ -739,7 +904,23 @@ impl Biblioteca {
 
     fn load(&mut self, fs: &Fs, i: usize) -> Option<Rc<Doc>> {
         let it = &self.items[i];
-        if it.doc.is_none() && it.err.is_none() {
+        // fumetti e riviste: pagine di immagini (i PDF di sola grafica anche altrove)
+        if it.doc.is_none() && it.comic.is_none() && it.err.is_none() {
+            let cat = lib::catalog(&it.path);
+            let folder = it.id.is_some_and(|d| matches!(fs.node(d).kind, FKind::Folder));
+            let comic = match (folder, cat) {
+                (true, _) => Some(Ok(lib::comics::from_images(&fs.node(it.id.unwrap()).name, folder_images(fs, it.id.unwrap()).into_iter().map(|(n, b)| (n, b.to_vec())).collect()))),
+                (_, 2 | 3) => bytes(fs, it).map(|b| lib::comics::open(&it.path, b)),
+                _ => None,
+            };
+            match comic {
+                Some(Ok(c)) => return self.set_comic(i, c),
+                Some(Err(e)) if lib::comics::is_comic(&it.path) => self.items[i].err = Some(e),
+                _ => {}
+            }
+        }
+        let it = &self.items[i];
+        if it.doc.is_none() && it.comic.is_none() && it.err.is_none() {
             let r = match it.id {
                 None => lib::builtin_bytes(&it.path).ok_or_else(|| String::from("assente")).and_then(|b| lib::open(&it.path, b, &mut |_| None)),
                 Some(_) => match bytes(fs, it) {
@@ -751,6 +932,14 @@ impl Biblioteca {
                 },
             };
             let path = it.path.clone();
+            // un PDF senza testo è fatto di immagini: si sfoglia come una rivista
+            let r = match r {
+                Err(e) if lib::is_pdf(&path) => match bytes(fs, &self.items[i]).map(|b| lib::comics::open(&path, b)) {
+                    Some(Ok(c)) => return self.set_comic(i, c),
+                    _ => Err(e),
+                },
+                r => r,
+            };
             match r {
                 Ok(d) => {
                     let before = self.doc.get(&path).map(|b| (b.title.clone(), b.len));
@@ -764,13 +953,25 @@ impl Biblioteca {
         self.items[i].doc.clone()
     }
 
+    /// Mette il fumetto letto nell'elemento `i` e sullo scaffale (pagine come lunghezza).
+    fn set_comic(&mut self, i: usize, c: lib::comics::Comic) -> Option<Rc<Doc>> {
+        let path = self.items[i].path.clone();
+        let before = self.doc.get(&path).map(|b| (b.title.clone(), b.len));
+        let b = self.doc.ensure(&path, &Doc::named(&c.title, &c.writer));
+        b.len = c.pages.len() as u32;
+        b.pos = b.pos.min(b.len.saturating_sub(1));
+        self.dirty |= before != Some((b.title.clone(), b.len));
+        self.items[i].comic = Some(Rc::new(c));
+        None
+    }
+
     fn item(&self, path: &str) -> Option<usize> {
         self.items.iter().position(|i| i.path == path)
     }
 
     /// Apre il libro `i` alla sua posizione.
     fn read(&mut self, fs: &Fs, i: usize) {
-        if self.load(fs, i).is_none() {
+        if self.load(fs, i).is_none() && self.items[i].comic.is_none() {
             self.info = Some(self.items[i].path.clone());
             return;
         }
@@ -781,6 +982,7 @@ impl Biblioteca {
         self.lay = None;
         self.results.clear();
         self.find = TextField::default();
+        self.open_comic();
     }
 
     fn close_book(&mut self) {
@@ -803,18 +1005,26 @@ impl Biblioteca {
         self.doc.find(&p).ok()
     }
 
-    /// Libri di una sezione, nell'ordine della libreria (ultimi letti prima).
+    /// Libri di una sezione; in quella mostrata con l'ordine e il filtro scelti, altrimenti
+    /// gli ultimi letti prima.
     fn shelf_of(&self, sec: usize) -> Vec<usize> {
         let name = self.section_name(sec);
         let q = crate::fs::lower(&self.query.text);
+        let (sort, filter) = if sec == self.sec { (self.sort, self.filter) } else { (0, 0) };
         let mut v: Vec<usize> = (0..self.items.len())
             .filter(|&i| {
-                let Some(b) = self.doc.get(&self.items[i].path) else { return self.items[i].err.is_some() && sec == 1 };
-                (sec <= 1 || Shelf::in_collection(b, &name)) && (q.is_empty() || crate::fs::lower(&b.title).contains(&q) || crate::fs::lower(&b.author).contains(&q))
+                let Some(b) = self.doc.get(&self.items[i].path) else { return self.items[i].err.is_some() && sec == S_ALL };
+                (sec == S_ALL || Shelf::in_collection(b, &name)) && lib::keep(b, filter) && (q.is_empty() || crate::fs::lower(&b.title).contains(&q) || crate::fs::lower(&b.author).contains(&q))
             })
             .collect();
-        v.sort_by_key(|&i| core::cmp::Reverse(self.doc.get(&self.items[i].path).map_or(0, |b| b.opened)));
+        let none = lib::Book::default();
+        v.sort_by(|&a, &b| lib::order(self.doc.get(&self.items[a].path).unwrap_or(&none), self.doc.get(&self.items[b].path).unwrap_or(&none), sort));
         v
+    }
+
+    /// Griglia o elenco: i Documenti partono in elenco, gli altri in griglia.
+    fn is_grid(&self) -> bool {
+        self.grid ^ (self.sec == S_DOCS)
     }
 
     fn sections(&self) -> usize {
@@ -850,7 +1060,7 @@ impl Biblioteca {
 
     fn style(&self, th: &crate::theme::Theme) -> Style {
         let pr = self.doc.prefs;
-        Style { size: lib::SIZES[pr.size as usize % lib::SIZES.len()] * th.fs / 13, face: FACES[pr.font as usize % FACES.len()], wt: look(pr.theme, th.dark).wt, lh: [128, 148, 172][pr.spacing as usize % 3], justify: pr.justify }
+        Style { size: lib::SIZES[pr.size as usize % lib::SIZES.len()] * th.fs / 13, face: FACES[pr.font as usize % FACES.len()], wt: look(pr.theme, th.dark).wt, lh: [128, 148, 172][pr.spacing as usize % 3], justify: pr.justify, hyph: pr.hyphen }
     }
 
     /// Va alla posizione `pos` del libro aperto (la pagina si ricalcola al disegno).
@@ -939,9 +1149,9 @@ impl Biblioteca {
         let rh = th.row_h;
         let n = self.sections();
         for s in 0..n {
-            if s == 1 || s == 6 {
+            if let Some(h) = [(1, "Cataloghi"), (S_ALL, "Libreria"), (SECTIONS.len(), "Raccolte")].iter().find(|h| h.0 == s) {
                 y += 8;
-                ui::sidebar_header(p, r.x + 14, y, if s == 1 { "Libreria" } else { "Raccolte" }, &th);
+                ui::sidebar_header(p, r.x + 14, y, h.1, &th);
                 y += th.fs_small + 8;
             }
             let ir = Rect::new(r.x + 8, y, sb - 16, rh);
@@ -951,7 +1161,7 @@ impl Biblioteca {
             }
             ui::sidebar_item(p, cx.icons, ir, sym, &name, self.sec == s && self.info.is_none(), &th);
             if s > 0 {
-                let c = self.shelf_of(s).len();
+                let c = if s == S_COMICS { self.series_list().len() } else { self.shelf_of(s).len() };
                 if c > 0 {
                     let t = format!("{c}");
                     let tw = p.text_w(th.fs_small, &t);
@@ -960,6 +1170,11 @@ impl Biblioteca {
             }
             self.hits.push((ir, Hit::Section(s)));
             y += rh;
+        }
+        if n == SECTIONS.len() {
+            y += 8;
+            ui::sidebar_header(p, r.x + 14, y, "Raccolte", &th);
+            y += th.fs_small + 8;
         }
         let ir = Rect::new(r.x + 8, y, sb - 16, rh);
         match &self.coll_name {
@@ -976,11 +1191,12 @@ impl Biblioteca {
     /// Una copertina nel riquadro `c` (allineata in basso), con ombra e sollevamento al passaggio.
     fn draw_book(&mut self, p: &mut Painter, i: usize, c: Rect, lift: bool) -> Rect {
         let it = &self.items[i];
-        let (path, doc) = (it.path.clone(), it.doc.clone());
+        let (path, doc, comic) = (it.path.clone(), it.doc.clone(), it.comic.clone());
         let b = self.doc.get(&path);
         let (title, author) = b.map_or_else(|| (String::from(lib::stem(&path)), String::new()), |b| (b.title.clone(), b.author.clone()));
-        // proporzioni: copertina vera, foglio A4 per i PDF, 2:3 per gli altri
-        let cover = doc.as_ref().and_then(|d| d.cover.map(|k| (d.images[k as usize].w as i32, d.images[k as usize].h as i32)));
+        // proporzioni: copertina vera (la prima pagina dei fumetti), A4 per i PDF, 2:3 gli altri
+        let first = comic.as_ref().and_then(|c| c.pages.first()).and_then(|p| lib::comics::dims(p)).map(|(w, h)| (w as i32, (h as i32).min(w as i32 * 2)));
+        let cover = first.or_else(|| doc.as_ref().and_then(|d| d.cover.map(|k| (d.images[k as usize].w as i32, d.images[k as usize].h as i32))));
         let (aw, ah) = if let Some(a) = cover { a } else if lib::is_pdf(&path) { (210, 297) } else { (2, 3) };
         let (mut w, mut h) = (c.w, c.w * ah / aw.max(1));
         if h > c.h {
@@ -994,6 +1210,7 @@ impl Biblioteca {
             p.opacity = 120;
         }
         match (cover, &doc) {
+            (Some(_), _) if comic.is_some() => self.draw_page_cover(p, &path, r),
             (Some(_), Some(d)) => {
                 let k = (path.clone(), u32::MAX, r.w, r.h);
                 if !self.bmps.contains_key(&k) {
@@ -1098,8 +1315,7 @@ impl Biblioteca {
             p.text_fit(cols[0], ty, th.fs, &b.title, th.text, if wide { cols[1] - cols[0] - 12 } else { cols[3] - cols[0] - 12 }, Weight::Medium);
             if wide {
                 p.text_fit(cols[1], ty, th.fs, byline(&b), th.text2, cols[2] - cols[1] - 12, Weight::Regular);
-                let kind = if lib::is_manual(&path) { "Manuale" } else if lib::is_pdf(&path) { "PDF" } else if path.ends_with(".epub") { "EPUB" } else { "Markdown" };
-                p.text(cols[2], ty, th.fs, kind, th.text2);
+                p.text(cols[2], ty, th.fs, kind_of(&path, self.items[i].comic.is_some()), th.text2);
             }
             let pr = if b.done { "Finito".into() } else if b.opened == 0 { "Nuovo".into() } else { format!("{}%", b.progress()) };
             p.text(cols[3], ty, th.fs, &pr, if b.opened == 0 && !b.done { th.accent } else { th.text2 });
@@ -1119,6 +1335,54 @@ impl Biblioteca {
         p.text_center(Rect::new(r.x + 20, y + k + 18 + th.fs_title * 3 / 2, r.w - 40, th.fs * 3 / 2), th.fs, sub, th.text2, Weight::Regular);
     }
 
+    /// Riga dei filtri (Tutti, Da iniziare, In corso, Finiti) e dell'ordine. Ritorna l'altezza.
+    fn draw_filters(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) -> i32 {
+        let th = *cx.th;
+        let pad = if self.narrow { 12 } else { 30 };
+        let fw = (r.w - 2 * pad - 150).clamp(200, 420);
+        let fr = Rect::new(r.x + pad, r.y, fw, th.row_h);
+        let names = if self.narrow { ["Tutti", "Nuovi", "In corso", "Finiti"] } else { lib::FILTERS };
+        ui::segmented_text(p, fr, &names, self.filter as usize, &th);
+        for i in 0..4 {
+            self.hits.push((ui::seg_rect(fr, 4, i), Hit::Filter(i as u8)));
+        }
+        let t = if self.narrow { String::from(lib::SORTS[self.sort as usize]) } else { format!("Ordina: {}", lib::SORTS[self.sort as usize]) };
+        let tw = p.text_w(th.fs, &t);
+        let sr = Rect::new(r.r() - pad - tw - 22, r.y, tw + 22, th.row_h);
+        if sr.x > fr.r() + 8 {
+            if sr.contains(self.mouse.0, self.mouse.1) || self.sort_menu.is_some() {
+                p.rrect(sr, 6, th.hover);
+            }
+            p.text(sr.x + 4, sr.y + (sr.h - th.fs * 5 / 4) / 2, th.fs, &t, th.text);
+            draw_sym(p, cx.icons, Sym::ChevronDown, Rect::new(sr.r() - 15, sr.y + (sr.h - 10) / 2, 10, 10), th.text2);
+            self.hits.push((sr, Hit::SortMenu));
+            if self.sort_menu.is_some() {
+                self.sort_menu = Some(sr);
+            }
+        }
+        r.h
+    }
+
+    /// Menu dell'ordine, sotto il suo pulsante.
+    fn draw_sort_menu(&mut self, cx: &mut Ctx, p: &mut Painter) {
+        let Some(a) = self.sort_menu else { return };
+        let th = *cx.th;
+        let w = 190;
+        let m = Rect::new(a.r() - w, a.b() + 4, w, lib::SORTS.len() as i32 * th.row_h + 12);
+        popover(p, m, &th);
+        for (i, s) in lib::SORTS.iter().enumerate() {
+            let row = Rect::new(m.x + 6, m.y + 6 + i as i32 * th.row_h, m.w - 12, th.row_h);
+            if row.contains(self.mouse.0, self.mouse.1) {
+                p.rrect(row, 6, th.hover);
+            }
+            if self.sort as usize == i {
+                draw_sym(p, cx.icons, Sym::Check, Rect::new(row.x + 8, row.y + (row.h - 12) / 2, 12, 12), th.accent);
+            }
+            p.text(row.x + 28, row.y + (row.h - th.fs * 5 / 4) / 2, th.fs, s, th.text);
+            self.hits.push((row, Hit::Sort(i as u8)));
+        }
+    }
+
     fn draw_home(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect) -> i32 {
         let th = *cx.th;
         let compact = area.w < 520;
@@ -1126,7 +1390,7 @@ impl Biblioteca {
         let mut y = area.y;
         let big = th.fs_title * 3 / 2;
         // Continua a leggere: schede larghe con copertina, titolo, avanzamento e tempo
-        let mut recent: Vec<usize> = (0..self.items.len()).filter(|&i| self.doc.get(&self.items[i].path).is_some_and(|b| b.opened > 0 && !b.done) && self.items[i].doc.is_some()).collect();
+        let mut recent: Vec<usize> = (0..self.items.len()).filter(|&i| self.doc.get(&self.items[i].path).is_some_and(|b| b.opened > 0 && !b.done) && (self.items[i].doc.is_some() || self.items[i].comic.is_some())).collect();
         recent.sort_by_key(|&i| core::cmp::Reverse(self.doc.get(&self.items[i].path).map_or(0, |b| b.opened)));
         p.text_ex(area.x + pad, y, big, "Continua a leggere", th.text, Face::Ui, Weight::Bold);
         y += big * 3 / 2;
@@ -1152,12 +1416,20 @@ impl Biblioteca {
                 let tx = cov.r() + 16;
                 let tw = r.r() - tx - 14;
                 let Some(b) = self.doc.get(&self.items[i].path).cloned() else { continue };
-                let doc = self.items[i].doc.clone().unwrap();
-                let chap = doc.chapter(b.pos).map(|c| doc.toc[c].title.clone()).unwrap_or_default();
+                // fumetti: la serie al posto dell'autore, le pagine al posto dei minuti
+                let (chap, left) = match (&self.items[i].doc, &self.items[i].comic) {
+                    (Some(doc), _) => (doc.chapter(b.pos).map(|c| doc.toc[c].title.clone()).unwrap_or_default(), doc.minutes(b.pos, doc.len())),
+                    (_, Some(c)) => (format!("Pagina {} di {}", b.pos + 1, c.pages.len()), u32::MAX),
+                    _ => continue,
+                };
+                let who = match &self.items[i].comic {
+                    Some(c) if !c.series.is_empty() => c.series.clone(),
+                    _ => String::from(byline(&b)),
+                };
                 let mut ty = r.y + 16;
                 p.text_fit(tx, ty, th.fs_title, &b.title, th.text, tw, Weight::Bold);
                 ty += th.fs_title * 5 / 4 + 2;
-                p.text_fit(tx, ty, th.fs, byline(&b), th.text2, tw, Weight::Regular);
+                p.text_fit(tx, ty, th.fs, &who, th.text2, tw, Weight::Regular);
                 if !compact && !chap.is_empty() {
                     ty += th.fs * 5 / 4 + 10;
                     p.text_fit(tx, ty, th.fs_small, &chap, th.text3, tw, Weight::Regular);
@@ -1167,9 +1439,17 @@ impl Biblioteca {
                 let bar = Rect::new(tx, by - 8, tw, 4);
                 p.rrect(bar, 2, th.sel_soft);
                 p.rrect(Rect::new(bar.x, bar.y, (bar.w * pc / 100).max(4), 4), 2, th.accent);
-                let left = doc.minutes(b.pos, doc.len());
                 p.text(tx, by, th.fs_small, &format!("{pc}%"), th.text2);
-                let lt = if left == 0 { "Quasi finito".into() } else if left >= 60 { format!("{} h {} min rimasti", left / 60, left % 60) } else { format!("{left} min rimasti") };
+                let lt = match left {
+                    u32::MAX => match b.len.saturating_sub(b.pos + 1) {
+                        0 => "Ultima pagina".into(),
+                        1 => "1 pagina rimasta".into(),
+                        n => format!("{n} pagine rimaste"),
+                    },
+                    0 => "Quasi finito".into(),
+                    60.. => format!("{} h {} min rimasti", left / 60, left % 60),
+                    _ => format!("{left} min rimasti"),
+                };
                 let lw = p.text_w(th.fs_small, &lt);
                 p.text(r.r() - 14 - lw, by, th.fs_small, &lt, th.text2);
                 self.hits.push((r, Hit::Book(i)));
@@ -1178,12 +1458,16 @@ impl Biblioteca {
             y += rows * (chh + 16) + big;
         }
         // scaffali: Da leggere, Manuali, Dalla tua libreria
-        for (sec, title) in [(2usize, "Da leggere"), (6, "Manuali di HaikuOS"), (1, "Dalla tua libreria")] {
+        for (sec, title) in [(S_WANT, "Da leggere"), (S_COMICS, "Fumetti e Manga"), (S_MANUALS, "Manuali di HaikuOS"), (S_ALL, "Dalla tua libreria")] {
             let mut books = self.shelf_of(sec);
-            if sec == 1 {
-                books.retain(|&i| !lib::is_manual(&self.items[i].path) && self.doc.get(&self.items[i].path).is_none_or(|b| b.opened == 0));
+            if sec == S_ALL {
+                books.retain(|&i| !matches!(lib::catalog(&self.items[i].path), 2 | 4) && self.doc.get(&self.items[i].path).is_none_or(|b| b.opened == 0));
             }
-            if books.is_empty() && sec != 2 {
+            if sec == S_COMICS {
+                // una copertina per serie, il primo capitolo da leggere
+                books = self.series_list().iter().map(|s| s.next).collect();
+            }
+            if books.is_empty() && sec != S_WANT {
                 continue;
             }
             p.text_ex(area.x + pad, y, th.fs_title * 5 / 4, title, th.text, Face::Ui, Weight::Bold);
@@ -1240,7 +1524,7 @@ impl Biblioteca {
         self.draw_book(p, i, c, false);
         let mut y = c.b() + 18;
         let title = if b.title.is_empty() { lib::stem(&path).into() } else { b.title.clone() };
-        for l in wrap(p, &[Span { text: title, st: 0, link: String::new() }], 0, th.fs_title * 6 / 5, Face::Ui, Weight::Bold, w, false, true).iter().take(3) {
+        for l in wrap(p, &[Span { text: title, st: 0, link: String::new() }], 0, th.fs_title * 6 / 5, Face::Ui, Weight::Bold, w, false, true, false).iter().take(3) {
             for f in l {
                 p.text_ex(x + f.x, y, th.fs_title * 6 / 5, &f.text, th.text, Face::Ui, Weight::Bold);
             }
@@ -1259,8 +1543,18 @@ impl Biblioteca {
         }
         p.fill(Rect::new(x, y, w, 1), th.sep);
         y += 12;
-        let kind = if lib::is_manual(&path) { "Manuale di HaikuOS" } else if lib::is_pdf(&path) { "PDF" } else if path.ends_with(".epub") { "EPUB" } else { "Markdown" };
+        let kind = kind_of(&path, self.items[i].comic.is_some());
         let mut rows: Vec<(&str, String)> = vec![("Formato", kind.into())];
+        if let Some(c) = &self.items[i].comic {
+            if !c.series.is_empty() {
+                rows.push(("Serie", c.series.clone()));
+            }
+            rows.push(("Pagine", format!("{}", c.pages.len())));
+            rows.push(("Avanzamento", if b.done { "Letto".into() } else if b.opened == 0 { "Non ancora aperto".into() } else { format!("Pagina {} di {}", b.pos + 1, c.pages.len()) }));
+            if !c.genres.is_empty() {
+                rows.push(("Generi", c.genres.join(", ")));
+            }
+        }
         if let Some(d) = &doc {
             let words = d.words(0, d.len());
             rows.push(("Lunghezza", format!("{} parole · circa {} min", words, d.minutes(0, d.len()))));
@@ -1317,27 +1611,39 @@ impl Biblioteca {
         let body = Rect::new(r.x + sb + 1, r.y, r.w - sb - 1 - iw, r.h);
         p.fill(body, th.window);
         let old = p.clip_to(body);
-        let top = body.y + if self.narrow { 10 } else { 18 } - self.scroll;
+        let mut top = body.y + if self.narrow { 10 } else { 18 } - self.scroll;
         let books = if self.sec == 0 { Vec::new() } else { self.shelf_of(self.sec) };
+        // ordine e filtro in cima alle viste dei cataloghi (i fumetti hanno la loro barra)
+        let bar = self.sec != 0 && self.sec != S_COMICS || !self.query.text.is_empty();
+        if bar {
+            top += self.draw_filters(cx, p, Rect::new(body.x, top, body.w, th.row_h + 16));
+        }
         let h = if self.sec == 0 && self.query.text.is_empty() {
             self.draw_home(cx, p, Rect::new(body.x, top, body.w, body.h))
+        } else if self.sec == S_COMICS && self.query.text.is_empty() {
+            self.draw_comics(cx, p, Rect::new(body.x, top, body.w, body.h))
         } else if books.is_empty() {
-            let (sym, t, s) = match (self.query.text.is_empty(), self.sec) {
-                (false, _) => (Sym::Search, format!("Nessun risultato per «{}»", self.query.text), "Prova con un'altra parola del titolo o dell'autore.".into()),
-                (_, 2) => (Sym::Glasses, "Niente da leggere".into(), String::from("Clic destro su un libro e «Da leggere» per metterlo qui.")),
-                (_, 3) => (Sym::Done, "Nessun libro finito".into(), String::from("I libri letti fino in fondo arrivano qui da soli.")),
-                (_, 5) => (Sym::Doc, "Nessun PDF".into(), String::from("Metti un file .pdf in una cartella di Inizio e apparirà qui.")),
+            let (sym, t, s) = match (self.query.text.is_empty(), self.filter, self.sec) {
+                (false, ..) => (Sym::Search, format!("Nessun risultato per «{}»", self.query.text), "Prova con un'altra parola del titolo o dell'autore.".into()),
+                (_, 1..=3, _) => (Sym::Filters, format!("Niente in «{}»", lib::FILTERS[self.filter as usize]), String::from("Scegli «Tutti» per vedere l'intero catalogo.")),
+                (_, _, S_WANT) => (Sym::Glasses, "Niente da leggere".into(), String::from("Clic destro su un libro e «Da leggere» per metterlo qui.")),
+                (_, _, S_DONE) => (Sym::Done, "Nessun libro finito".into(), String::from("I libri letti fino in fondo arrivano qui da soli.")),
+                (_, _, S_DOCS) => (Sym::Doc, "Nessun documento".into(), String::from("PDF, Word, OpenDocument e testi della cartella Inizio arrivano qui.")),
+                (_, _, S_MAGS) => (Sym::Magazine, "Nessuna rivista".into(), String::from("Metti i PDF delle riviste in una cartella «Riviste».")),
                 _ => (Sym::Books, "Raccolta vuota".into(), String::from("Aggiungi libri dal pannello Informazioni o dal clic destro.")),
             };
-            self.empty(cx, p, body, sym, &t, &s);
+            self.empty(cx, p, Rect::new(body.x, top, body.w, body.b() - top), sym, &t, &s);
             0
-        } else if self.grid {
+        } else if self.sec == S_MAGS && self.is_grid() {
+            self.draw_magazines(cx, p, Rect::new(body.x, top, body.w, body.h), &books)
+        } else if self.is_grid() {
             self.draw_grid(cx, p, Rect::new(body.x, top, body.w, body.h), &books)
         } else {
             self.draw_list(cx, p, Rect::new(body.x, top, body.w, body.h), &books)
-        };
+        } + if bar { th.row_h + 16 } else { 0 };
         self.content_h = h + 30;
         ui::scrollbar(p, body, self.content_h, body.h, self.scroll, &th);
+        self.draw_sort_menu(cx, p);
         p.restore(old);
         if iw > 0 {
             let ir = Rect::new(body.r(), r.y, r.r() - body.r(), r.h);
@@ -1468,7 +1774,8 @@ impl Biblioteca {
                 }
                 for f in &l.frags {
                     let (face, size, wt) = face_of(f.st, st.face, if l.size > 0 { l.size } else { s }, if l.bold { Weight::Bold } else { st.wt });
-                    let ty = y + (l.h - l.size.max(s) * 5 / 4) / 2 + if l.size > 0 { (l.size - size) * 3 / 4 } else { 0 };
+                    let base = if l.size > 0 { l.size } else { s };
+                    let ty = y + (l.h - l.size.max(s) * 5 / 4) / 2 + if f.st & SUP != 0 { -base / 8 } else if l.size > 0 { (l.size - size) * 3 / 4 } else { 0 };
                     let col = if !f.link.is_empty() { lk.link } else if l.dim { lk.fg2 } else { lk.fg };
                     if f.st & CODE != 0 && l.deco != Deco::Code {
                         p.rrect(Rect::new(lx + f.x - 2, y + 2, f.w + 4, l.h - 4), 4, mix(lk.bg, lk.fg, 18));
@@ -1517,11 +1824,12 @@ impl Biblioteca {
         let pdf = lib::is_pdf(&path);
         let mut st = self.style(&th);
         st.justify &= !pdf;
+        st.hyph &= !pdf;
         let s = st.size;
         self.span = if !pdf && a.w >= 860 && a.w * 10 > a.h * 13 { 2 } else { 1 };
         let colw = ((a.w / self.span as i32) - s * if self.narrow { 3 } else { 5 }).min(s * 36);
         let ph = a.h - margins(s, a.h).0 - margins(s, a.h).1;
-        let key = (path.clone(), self.items[self.item(&path).unwrap()].sig, colw, ph, s, pr.font, pr.spacing, pr.justify);
+        let key = (path.clone(), self.items[self.item(&path).unwrap()].sig, colw, ph, s, pr.font, pr.spacing, pr.justify as u8 | (pr.hyphen as u8) << 1);
         if self.lay.as_ref().is_none_or(|l| l.key != key) {
             self.lay = Some(layout(p, &doc, &st, colw, ph.max(s * 4), key));
             let pos = self.doc.get(&path).map_or(0, |b| b.pos);
@@ -1691,7 +1999,7 @@ impl Biblioteca {
                 }
                 for n in &book.notes {
                     let quote = doc.slice(n.from, n.to);
-                    let lines = wrap(p, &[Span { text: quote, st: 0, link: String::new() }], 0, th.fs_small, Face::Ui, Weight::Regular, w - 24, false, false);
+                    let lines = wrap(p, &[Span { text: quote, st: 0, link: String::new() }], 0, th.fs_small, Face::Ui, Weight::Regular, w - 24, false, false, false);
                     let nl = lines.len().min(3) as i32;
                     let extra = if n.text.is_empty() { 0 } else { th.fs * 3 / 2 };
                     let row = Rect::new(x, y, w, nl * th.fs_small * 5 / 4 + extra + th.fs_small * 2 + 14);
@@ -1722,6 +2030,17 @@ impl Biblioteca {
         p.restore(old);
     }
 
+    /// «Leggi ad alta voce…» nel pannello dell'aspetto.
+    fn speak_row(&mut self, cx: &mut Ctx, p: &mut Painter, vr: Rect) {
+        let th = *cx.th;
+        if vr.contains(self.mouse.0, self.mouse.1) {
+            p.rrect(vr, 6, th.hover);
+        }
+        draw_sym(p, cx.icons, Sym::Speak, Rect::new(vr.x + 4, vr.y + (vr.h - 16) / 2, 16, 16), th.text2);
+        p.text(vr.x + 28, vr.y + (vr.h - th.fs * 5 / 4) / 2, th.fs, "Leggi ad alta voce…", th.text);
+        self.hits.push((vr, Hit::Speak));
+    }
+
     fn draw_panel(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, doc: &Doc, lk: &Look) {
         let th = *cx.th;
         match self.panel {
@@ -1732,8 +2051,9 @@ impl Biblioteca {
                 let two = r.h < 360 && r.w >= 400;
                 let w = if two { (r.w - 16).min(560) } else { 300.min(r.w - 16) };
                 let tile_h = if self.narrow { 34 } else { 58 };
-                let left = 12 + th.row_h + 14 + 2 * (tile_h + 8) + 4;
-                let right = lib::FONTS.len() as i32 * th.row_h + 6 + th.row_h + 8 + 2 * (th.row_h + 2) + 10;
+                // la voce sta sotto i temi a due colonne, in fondo altrimenti
+                let left = 12 + th.row_h + 14 + 2 * (tile_h + 8) + 4 + if two { th.row_h + 4 } else { 0 };
+                let right = lib::FONTS.len() as i32 * th.row_h + 6 + th.row_h + 8 + (3 + !two as i32) * (th.row_h + 2) + 10;
                 let h = if two { left.max(right + 12) } else { left + right };
                 let pr_r = Rect::new(r.r() - w - 8, r.y + 6, w, h.min(r.h - 12));
                 popover(p, pr_r, &th);
@@ -1767,6 +2087,7 @@ impl Biblioteca {
                 }
                 y += 2 * (tile_h + 8) + 4;
                 if two {
+                    self.speak_row(cx, p, Rect::new(x, y, iw, th.row_h));
                     (x, y) = (x + iw + 12, pr_r.y + 12);
                 }
                 // caratteri
@@ -1786,11 +2107,14 @@ impl Biblioteca {
                     self.hits.push((ui::seg_rect(seg, 3, i), Hit::Spacing(i as u8)));
                 }
                 y += th.row_h + 8;
-                for (lab, on, h) in [("Giustifica il testo", pr.justify, Hit::Justify), ("Pagina arricciata", pr.curl, Hit::Curl)] {
+                for (lab, on, h) in [("Giustifica il testo", pr.justify, Hit::Justify), ("A capo con il trattino", pr.hyphen, Hit::Hyph), ("Pagina arricciata", pr.curl, Hit::Curl)] {
                     p.text(x + 4, y + (th.row_h - th.fs * 5 / 4) / 2, th.fs, lab, th.text);
                     ui::toggle(p, Rect::new(x + iw - 36, y, 36, th.row_h), on, &th);
                     self.hits.push((Rect::new(x, y, iw, th.row_h), h));
                     y += th.row_h + 2;
+                }
+                if !two {
+                    self.speak_row(cx, p, Rect::new(x, y, iw, th.row_h));
                 }
                 p.restore(old);
             }
@@ -1831,7 +2155,7 @@ impl Biblioteca {
                 let (ax, top, bot) = self.anchor(from, to);
                 let n = lib::COLORS.len() as i32;
                 let k = th.row_h;
-                let mut btns = vec![("Nota", Hit::MarkNote), ("Cerca", Hit::MarkCopy)];
+                let mut btns = vec![("Nota", Hit::MarkNote), ("Cerca", Hit::MarkCopy), ("Dizionario", Hit::MarkDict)];
                 if note.is_some() {
                     btns.push(("Elimina", Hit::MarkDel));
                 }
@@ -1863,12 +2187,92 @@ impl Biblioteca {
                     bx += bw;
                 }
             }
+            Panel::Foot(fx, fy) => {
+                let (fx, fy) = if fx < 0 { (r.cx(), r.y + r.h / 4) } else { (fx, fy) };
+                let w = 340.min(r.w - 16);
+                let lines = ui::wrap(p, &self.foot, th.fs, w - 28);
+                let shown = lines.len().min(12) as i32;
+                let h = 20 + th.fs_small * 3 / 2 + shown * th.fs * 3 / 2 + 8;
+                let x = (fx - w / 2).clamp(r.x + 8, r.r() - w - 8);
+                let y = if fy + 14 + h < r.b() { fy + 14 } else { (fy - h - 10).max(r.y + 6) };
+                let fr = Rect::new(x, y, w, h);
+                popover(p, fr, &th);
+                p.text(fr.x + 14, fr.y + 10, th.fs_small, "Nota", th.text3);
+                let mut ly = fr.y + 12 + th.fs_small * 3 / 2;
+                for (k, l) in lines.iter().take(12).enumerate() {
+                    let l = if k == 11 && lines.len() > 12 { format!("{l}…") } else { l.clone() };
+                    p.text(fr.x + 14, ly, th.fs, &l, th.text);
+                    ly += th.fs * 3 / 2;
+                }
+                self.hits.push((fr, Hit::Close));
+            }
+            Panel::Dict => {
+                // la parola, o la sua radice (vecchi → vecchio, case → casa)
+                let w = self.word.to_lowercase();
+                let stem: String = w.chars().take(w.chars().count().saturating_sub(1).max(3)).collect();
+                let mut found = crate::apps::dict::lookup(&w, true, 6);
+                if found.is_empty() {
+                    found = crate::apps::dict::lookup(&stem, true, 6);
+                }
+                let w = 320.min(r.w - 16);
+                let rows = found.len().max(1) as i32;
+                let h = 16 + th.fs_title * 3 / 2 + rows * (th.fs * 3 / 2 + 2) + 12 + th.row_h + 14;
+                let (ax, top, bot) = self.sel.map(|(a, b)| self.anchor(a.min(b), a.max(b))).unwrap_or((r.cx(), r.cy(), r.cy()));
+                let x = (ax - w / 2).clamp(r.x + 8, r.r() - w - 8);
+                let y = if bot + 10 + h < r.b() { bot + 10 } else { (top - h - 10).max(r.y + 6) };
+                let dr = Rect::new(x, y, w, h);
+                popover(p, dr, &th);
+                draw_sym(p, cx.icons, Sym::Book, Rect::new(dr.x + 14, dr.y + 14, 16, 16), th.accent);
+                p.text_ex(dr.x + 38, dr.y + 12, th.fs_title, &self.word, th.text, Face::Ui, Weight::Bold);
+                let mut ly = dr.y + 16 + th.fs_title * 3 / 2;
+                if found.is_empty() {
+                    p.text_fit(dr.x + 14, ly, th.fs, "Nessuna voce nel Dizionario.", th.text3, w - 28, Weight::Regular);
+                    ly += th.fs * 3 / 2 + 2;
+                }
+                for (it, en) in &found {
+                    let iw = p.text_w_ex(th.fs, it, Face::Ui, Weight::Medium);
+                    p.text_ex(dr.x + 14, ly, th.fs, it, th.text, Face::Ui, Weight::Medium);
+                    p.text_fit(dr.x + 14 + iw + 10, ly, th.fs, en, th.text2, w - iw - 38, Weight::Regular);
+                    ly += th.fs * 3 / 2 + 2;
+                }
+                let br = Rect::new(dr.x + 14, ly + 10, w - 28, th.row_h);
+                ui::button(p, br, "Apri il Dizionario", false, &th);
+                self.hits.push((dr, Hit::Close));
+                self.hits.push((br, Hit::DictOpen));
+            }
+            Panel::Speak => {
+                let w = 360.min(r.w - 16);
+                let body = "HaikuOS non ha ancora una voce sintetica, quindi Biblioteca non può leggere ad alta voce. Quando ci sarà, la lettura partirà da qui, dalla pagina aperta, e seguirà il testo evidenziandolo.";
+                let lines = ui::wrap(p, body, th.fs, w - 40);
+                let full = 24 + 36 + th.fs_title * 2 + lines.len() as i32 * th.fs * 3 / 2 + 16 + th.row_h + 18;
+                // senza l'icona se lo schermo è basso
+                let icon = full <= r.h - 12;
+                let h = if icon { full } else { full - 40 };
+                let sr = Rect::new(r.x + (r.w - w) / 2, r.y + ((r.h - h) / 3).max(6), w, h);
+                p.fill(r, rgba(0, 70));
+                popover(p, sr, &th);
+                let ic = Rect::new(sr.cx() - 18, sr.y + if icon { 20 } else { -20 }, 36, 36);
+                if icon {
+                    p.circle(ic.cx(), ic.cy(), 20, th.sel_soft);
+                    draw_sym(p, cx.icons, Sym::Speak, ic.inset(8), th.accent);
+                }
+                p.text_center(Rect::new(sr.x, ic.b() + 8, w, th.fs_title * 3 / 2), th.fs_title, "Lettura ad alta voce", th.text, Weight::Bold);
+                let mut ly = ic.b() + 10 + th.fs_title * 2;
+                for l in &lines {
+                    p.text_center(Rect::new(sr.x + 20, ly, w - 40, th.fs * 3 / 2), th.fs, l, th.text2, Weight::Regular);
+                    ly += th.fs * 3 / 2;
+                }
+                let br = Rect::new(sr.cx() - 70, ly + 14, 140, th.row_h);
+                ui::button(p, br, "Ho capito", true, &th);
+                self.hits.push((sr, Hit::Speak));
+                self.hits.push((br, Hit::Close));
+            }
             Panel::Note(i) => {
                 let Some(n) = self.cur().and_then(|(_, b)| b.notes.get(i).cloned()) else { return };
                 let w = 320.min(r.w - 16);
                 let quote = doc.slice(n.from, n.to);
-                let ql = wrap(p, &[Span { text: quote, st: ITALIC, link: String::new() }], 0, th.fs_small, Face::Ui, Weight::Regular, w - 40, false, false);
-                let tl = wrap(p, &[Span { text: format!("{}|", self.note.text), st: 0, link: String::new() }], 0, th.fs, Face::Ui, Weight::Regular, w - 32, false, false);
+                let ql = wrap(p, &[Span { text: quote, st: ITALIC, link: String::new() }], 0, th.fs_small, Face::Ui, Weight::Regular, w - 40, false, false, false);
+                let tl = wrap(p, &[Span { text: format!("{}|", self.note.text), st: 0, link: String::new() }], 0, th.fs, Face::Ui, Weight::Regular, w - 32, false, false, false);
                 let h = 40 + ql.len().min(3) as i32 * th.fs_small * 5 / 4 + tl.len().max(2) as i32 * th.fs * 3 / 2 + th.row_h + 24;
                 let nr = Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 3, w, h);
                 p.fill(r, rgba(0, 70));
@@ -1953,6 +2357,9 @@ impl Biblioteca {
             Hit::Size(d) => self.set_size(d),
             Hit::Spacing(s) => (self.doc.prefs.spacing, self.dirty) = (s, true),
             Hit::Justify => (self.doc.prefs.justify, self.dirty) = (!self.doc.prefs.justify, true),
+            Hit::Hyph => (self.doc.prefs.hyphen, self.dirty) = (!self.doc.prefs.hyphen, true),
+            Hit::Speak => self.panel = Panel::Speak,
+            Hit::Close => self.panel = Panel::None,
             Hit::Curl => (self.doc.prefs.curl, self.dirty) = (!self.doc.prefs.curl, true),
             Hit::Result(at) => {
                 let n = self.find.text.chars().count() as u32;
@@ -2026,6 +2433,26 @@ impl Biblioteca {
                 }
             }
             Hit::InfoClose => self.info = None,
+            Hit::Filter(f) => (self.filter, self.scroll) = (f, 0),
+            Hit::SortMenu => self.sort_menu = if self.sort_menu.is_some() { None } else { Some(Rect::default()) },
+            Hit::Sort(k) => (self.sort, self.sort_menu) = (k, None),
+            Hit::MarkDict => {
+                let rng = match self.panel {
+                    Panel::Mark(Some(i)) => self.cur().and_then(|(_, b)| b.notes.get(i).map(|n| (n.from, n.to))),
+                    _ => self.sel.map(|(a, b)| (a.min(b), a.max(b))),
+                };
+                if let (Some((a, b)), Some((d, _))) = (rng, self.cur()) {
+                    self.word = d.slice(a, b).trim_matches(|c: char| !c.is_alphanumeric()).into();
+                    self.panel = Panel::Dict;
+                }
+            }
+            Hit::DictOpen => {
+                cx.reqs.push(Req::Launch(AppKind::Dictionary));
+                self.panel = Panel::None;
+            }
+            Hit::CNav(_) | Hit::CSlider | Hit::CSet(..) => self.comic_hit(cx, h, x),
+            Hit::Series(_) | Hit::SeriesBack | Hit::Chapter(_) | Hit::Cat(_) | Hit::NewCat | Hit::SerCat(_) | Hit::SerMode(_) | Hit::ReadAll => self.comics_hit(cx, h),
+            Hit::Src(_) | Hit::SrcAdd | Hit::SrcKind(_) | Hit::SrcField(_) | Hit::SrcCancel | Hit::SrcSave | Hit::FeedBack | Hit::FeedSearch | Hit::Entry(_) | Hit::Get(_) | Hit::ClearDone | Hit::DlOpen(_) | Hit::SrvOn(_) | Hit::SrvOpen(_) | Hit::SrvFlag(_) | Hit::SrvLang(_) | Hit::SrvSec(_) | Hit::Follow | Hit::GetAll | Hit::Refresh | Hit::FreshOpen(_) => self.sources_hit(cx, h),
             Hit::InfoShow => {
                 if let Some(id) = self.info.as_ref().and_then(|p| self.item(p)).and_then(|i| self.items[i].id) {
                     cx.reqs.push(Req::Open(cx.fs.node(id).parent));
@@ -2045,11 +2472,11 @@ impl Biblioteca {
                 self.panel = if self.panel == Panel::Search { Panel::None } else { Panel::Search };
             }
             5 => self.toggle_mark(),
-            6 | 7 => self.grid = t == 6,
+            6 | 7 => self.grid = (t == 6) ^ (self.sec == S_DOCS),
             8 => self.focus_query = true,
-            20..=26 => {
-                (self.sec, self.scroll, self.info) = ([0, 1, 2, 3, 6, 4, 5][t as usize - 20], 0, None);
-            }
+            20..=25 => (self.sec, self.scroll, self.info, self.series) = (t as usize - 20, 0, None, None),
+            30..=34 => (self.ctab, self.scroll, self.series) = (t - 30, 0, None),
+            40..=60 => self.comic_tool(cx, t),
             _ => {}
         }
         let _ = cx;
@@ -2061,6 +2488,12 @@ impl Biblioteca {
         let hit = self.words.iter().find(|(r, ..)| r.contains(x, y)).map(|&(_, li, fi)| lay.lines[li].frags[fi].clone());
         if let Some(f) = &hit {
             if !f.link.is_empty() {
+                // nota a piè di pagina: in un riquadro, senza perdere la pagina
+                if let Some(t) = self.cur().and_then(|(d, _)| d.footnote(&f.link, &f.text)) {
+                    self.foot = t;
+                    self.panel = Panel::Foot(x, y);
+                    return;
+                }
                 return self.follow(cx, &f.link.clone());
             }
             let n = self.cur().and_then(|(_, b)| b.notes.iter().position(|n| n.from <= f.at && f.at < n.to));
@@ -2152,6 +2585,9 @@ impl App for Biblioteca {
             }
             s.hits.push((rr, Hit::Tool(id)));
         };
+        if self.comic_open() {
+            return self.comic_toolbar(cx, p, r);
+        }
         if self.reading() {
             let lk = look(self.doc.prefs.theme, th.dark);
             // barra nel colore della pagina, come un unico foglio
@@ -2187,15 +2623,13 @@ impl App for Biblioteca {
         }
         if self.narrow {
             // al posto della barra laterale: sezioni principali a icone
-            let items = [Sym::Home, Sym::Books, Sym::Glasses, Sym::Done, Sym::Info];
-            let map = [0usize, 1, 2, 3, 6];
-            let sel = map.iter().position(|&s| s == self.sec).unwrap_or(1);
+            let items = [Sym::Home, Sym::Book, Sym::Doc, Sym::Comic, Sym::Magazine, Sym::Info];
+            let sel = self.sec.min(5);
             let sw = (items.len() as i32 * (b + 10)).min(r.w - b - 40);
             let sr = Rect::new(x, y, sw, b);
             ui::segmented(p, cx.icons, sr, &items, sel, &th);
-            for (i, _) in items.iter().enumerate() {
-                let t = [20u8, 21, 22, 23, 24][i];
-                self.hits.push((ui::seg_rect(sr, items.len(), i), Hit::Tool(t)));
+            for i in 0..items.len() {
+                self.hits.push((ui::seg_rect(sr, items.len(), i), Hit::Tool(20 + i as u8)));
             }
             let fr = Rect::new(sr.r() + 8, y, rx - sr.r() - 8, b);
             ui::search_field(p, cx.icons, fr, &self.query.text, self.focus_query, "Cerca", &th);
@@ -2209,10 +2643,19 @@ impl App for Biblioteca {
         let fr = Rect::new(rx, y, fw, b);
         ui::search_field(p, cx.icons, fr, &self.query.text, self.focus_query, "Cerca", &th);
         self.hits.push((fr, Hit::Tool(8)));
-        if self.sec != 0 {
+        if self.sec == S_COMICS {
+            // le schede dei fumetti, al centro come in Komikku
+            let tabs = fumetti::TABS;
+            let tw = (tabs.len() as i32 * 92).min(rx - x - 180);
+            let tr = Rect::new((r.x + r.r() - tw) / 2, y, tw, b);
+            ui::segmented_text(p, tr, &tabs, self.ctab as usize, &th);
+            for i in 0..tabs.len() {
+                self.hits.push((ui::seg_rect(tr, tabs.len(), i), Hit::Tool(30 + i as u8)));
+            }
+        } else if self.sec != 0 {
             rx -= 2 * (b + 6) + 10;
             let sr = Rect::new(rx, y, 2 * (b + 6), b);
-            ui::segmented(p, cx.icons, sr, &[Sym::Grid, Sym::List], if self.grid { 0 } else { 1 }, &th);
+            ui::segmented(p, cx.icons, sr, &[Sym::Grid, Sym::List], if self.is_grid() { 0 } else { 1 }, &th);
             self.hits.push((ui::seg_rect(sr, 2, 0), Hit::Tool(6)));
             self.hits.push((ui::seg_rect(sr, 2, 1), Hit::Tool(7)));
         }
@@ -2234,7 +2677,15 @@ impl App for Biblioteca {
         self.now = cx.now_ms;
         self.refresh(cx.fs);
         self.hits.retain(|h| matches!(h.1, Hit::Tool(_)));
-        if self.reading() {
+        // aperto da uno script: il fumetto si carica qui, dove c'è il disco
+        if let Some(i) = self.open.as_ref().and_then(|p| self.item(p)) {
+            if self.items[i].doc.is_none() && self.items[i].comic.is_none() && self.items[i].err.is_none() {
+                self.load(cx.fs, i);
+            }
+        }
+        if self.comic_open() {
+            self.draw_comic(cx, p, r);
+        } else if self.reading() {
             self.draw_reader(cx, p, r);
         } else {
             self.draw_library(cx, p, r);
@@ -2245,7 +2696,13 @@ impl App for Biblioteca {
         self.now = cx.now_ms;
         let t = cx.now_min;
         self.save(cx.fs, t);
-        let mut redraw = self.anim.is_some_and(|(t0, ..)| self.now.wrapping_sub(t0) < TURN_MS + 40);
+        // un download o una pagina dopo per volta: la finestra resta pronta
+        let mut redraw = self.download_step(cx.fs, t);
+        if self.comic_open() {
+            // le pagine dopo non si vedono ancora: niente da ridisegnare
+            self.comic_preload();
+        }
+        redraw |= self.anim.is_some_and(|(t0, ..)| self.now.wrapping_sub(t0) < TURN_MS + 40);
         let target = if self.info.is_some() { 100 } else { 0 };
         if self.info_t != target {
             self.info_t = if target > self.info_t { (self.info_t + 25).min(100) } else { self.info_t.saturating_sub(25) };
@@ -2260,10 +2717,24 @@ impl App for Biblioteca {
             self.key(cx, Key::Enter, Mods::NONE);
         }
         self.focus_query = false;
+        if self.new_cat.is_some() && !matches!(self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|e| e.1), Some(Hit::NewCat)) {
+            self.comics_typing(Key::Enter, Mods::NONE);
+        }
+        self.ex.typing = false;
         let hit = self.hits.iter().rev().find(|(r, h)| !matches!(h, Hit::Tool(_)) && r.contains(x, y)).map(|e| e.1);
+        if self.sort_menu.is_some() && !matches!(hit, Some(Hit::Sort(_) | Hit::SortMenu)) {
+            self.sort_menu = None;
+            return;
+        }
         if let Some(h) = hit {
             // nei pannelli i clic restano nel pannello
             return self.click_hit(cx, h, x);
+        }
+        if self.comic_open() {
+            if self.cr.view.contains(x, y) {
+                (self.cr.press, self.cr.moved) = (Some((x, y, self.cr.panx, self.cr.scroll.max(0))), false);
+            }
+            return;
         }
         if !self.reading() {
             return;
@@ -2277,7 +2748,21 @@ impl App for Biblioteca {
             return;
         }
         self.flash = None;
-        if clicks >= 2 || m.shift {
+        if clicks >= 2 {
+            // doppio clic: la parola, pronta per nota, ricerca o Dizionario
+            let w = self.words.iter().find(|(r, ..)| r.contains(x, y)).and_then(|&(_, li, fi)| self.lay.as_ref().map(|l| l.lines[li].frags[fi].clone()));
+            if let Some(f) = w.filter(|f| f.link.is_empty()) {
+                let cs: Vec<char> = f.text.chars().collect();
+                let a = cs.iter().position(|c| c.is_alphanumeric()).unwrap_or(0);
+                let b = cs.iter().rposition(|c| c.is_alphanumeric()).map_or(cs.len(), |k| k + 1);
+                if b > a {
+                    (self.sel, self.press, self.dragging) = (Some((f.at + a as u32, f.at + b as u32)), None, false);
+                    self.panel = Panel::Mark(None);
+                }
+            }
+            return;
+        }
+        if m.shift {
             return;
         }
         // forse l'inizio di una selezione: si decide al rilascio
@@ -2286,12 +2771,21 @@ impl App for Biblioteca {
 
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         self.mouse = (x, y);
+        if self.comic_open() {
+            return self.comic_drag(x, y);
+        }
         if self.dragging {
             self.drag_to = Some((x, y));
         }
     }
 
     fn up(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        if let Some((_, _, px, _)) = self.cr.press.take() {
+            if px >= 0 && !self.cr.moved && self.comic_open() {
+                self.comic_click(x);
+            }
+            return;
+        }
         if !self.dragging {
             return;
         }
@@ -2317,13 +2811,16 @@ impl App for Biblioteca {
                 }
             }
         }
-        if self.hits.iter().any(|(r, h)| r.contains(x, y) && matches!(h, Hit::Book(_) | Hit::SeeAll(_) | Hit::Toc(_) | Hit::Result(_))) {
+        if self.hits.iter().any(|(r, h)| r.contains(x, y) && matches!(h, Hit::Book(_) | Hit::SeeAll(_) | Hit::Toc(_) | Hit::Result(_) | Hit::Series(_) | Hit::Chapter(_) | Hit::Entry(_) | Hit::SeriesBack)) {
             return Cursor::Hand;
         }
         Cursor::Arrow
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.comic_open() {
+            return self.comic_wheel(d);
+        }
         if self.reading() {
             if self.page_r.contains(x, y) && self.panel == Panel::None {
                 self.turn(if d > 0 { -1 } else { 1 });
@@ -2334,10 +2831,16 @@ impl App for Biblioteca {
     }
 
     fn typing(&self) -> bool {
-        self.focus_query || self.coll_name.is_some() || matches!(self.panel, Panel::Search | Panel::Note(_))
+        self.focus_query || self.coll_name.is_some() || matches!(self.panel, Panel::Search | Panel::Note(_)) || self.comics_typing_active()
     }
 
     fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if self.comics_typing(k, m) {
+            return true;
+        }
+        if self.comic_open() && !m.cmd() {
+            return self.comic_key(k, m);
+        }
         if let Some(f) = self.coll_name.as_mut() {
             match k {
                 Key::Enter => {
@@ -2529,6 +3032,18 @@ impl App for Biblioteca {
                     }
                 }
             }
+            906 => {
+                // il capitolo e tutti quelli prima, come in Komikku
+                let Some(i) = self.ctx_book else { return };
+                let key = lib::comics::series_key(&self.items[i].path);
+                if let Some(s) = self.series_list().into_iter().find(|s| s.key == key) {
+                    for &c in s.chapters.iter().take_while(|&&c| c != i).chain(core::iter::once(&i)) {
+                        let p = self.items[c].path.clone();
+                        let _ = self.doc.set_collection(&p, "Finiti", true);
+                    }
+                    self.dirty = true;
+                }
+            }
             910..=999 => {
                 if let (Some(path), Some(c)) = (self.ctx_book.map(|i| self.items[i].path.clone()), self.doc.colls.get(id as usize - 910).cloned()) {
                     let on = self.doc.get(&path).is_some_and(|b| !b.colls.contains(&c));
@@ -2542,7 +3057,7 @@ impl App for Biblioteca {
 
     fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
         let i = self.hits.iter().rev().find_map(|(r, h)| match h {
-            Hit::Book(i) if r.contains(x, y) => Some(*i),
+            Hit::Book(i) | Hit::Chapter(i) if r.contains(x, y) => Some(*i),
             _ => None,
         })?;
         self.ctx_book = Some(i);
@@ -2555,6 +3070,9 @@ impl App for Biblioteca {
             MenuItem::new(if b.done { "Segna come non finito" } else { "Segna come finito" }, "", 903).sym(Sym::Done),
             MenuItem::new("Ricomincia da capo", "", 905).enabled(b.opened > 0 || b.done),
         ];
+        if self.items[i].comic.is_some() && lib::catalog(&self.items[i].path) == 2 {
+            v.insert(5, MenuItem::new("Segna come letti fin qui", "", 906).sym(Sym::Done));
+        }
         if !self.doc.colls.is_empty() {
             v.push(MenuItem::sep());
             for (k, c) in self.doc.colls.iter().enumerate() {
@@ -2579,12 +3097,105 @@ impl App for Biblioteca {
             "info" => self.info = Some(v.into()),
             "info_t" => self.info_t = 100,
             "leggi" => {
-                if self.items.iter().any(|i| i.path == v) {
-                    self.open = Some(v.into());
+                // percorso intero o la sua fine («Fumetti/Pixel e il faro.cbz»)
+                let hit = self.items.iter().find(|i| i.path == v).or_else(|| self.items.iter().find(|i| i.path.ends_with(v))).map(|i| i.path.clone());
+                if let Some(v) = hit {
+                    self.open = Some(v.clone());
                     self.lay = None;
-                    self.doc.touch(v);
+                    self.doc.touch(&v);
+                    let page = self.doc.get(&v).map_or(0, |b| b.pos as usize);
+                    self.cr = fumetti::Reader { page, scroll: -1, zoom: 100, decoded: core::mem::take(&mut self.cr.decoded), ..Default::default() };
                 }
             }
+            // fumetti: «fumetti:scheda», «serie:nome», «categoria:nome», «cpagina:N», «cmodo:N»
+            // (0 manga, 1 fumetto, 2 verticale, 3 webtoon), «cdoppia:0|1», «cimpostazioni»,
+            // «esplora:url», «scarica:N» (voce del catalogo aperto)
+            "fumetti" => (self.sec, self.open, self.series, self.ctab, self.scroll) = (S_COMICS, None, None, v.parse().unwrap_or(0), 0),
+            "serie" => {
+                let key = self.all_series().into_iter().find(|s| s.title == v || s.key.ends_with(v)).map(|s| s.key);
+                (self.sec, self.open, self.ctab, self.series) = (S_COMICS, None, 0, key);
+            }
+            "categoria" => {
+                if !self.doc.cats.iter().any(|c| c == v) {
+                    self.doc.cats.push(v.into());
+                }
+                self.cat = Some(v.into());
+            }
+            "serie_categoria" => {
+                // «serie_categoria:nome serie|categoria»
+                let (sv, c) = v.split_once('|').unwrap_or((v, ""));
+                if let Some(key) = self.all_series().into_iter().find(|s| s.title == sv).map(|s| s.key) {
+                    if !self.doc.cats.iter().any(|x| x == c) {
+                        self.doc.cats.push(c.into());
+                    }
+                    let _ = self.doc.set_category(&key, c, true);
+                }
+            }
+            "cpagina" => (self.cr.page, self.cr.scroll) = (v.parse().unwrap_or(0), -1),
+            "cmodo" => {
+                if let Some(p) = self.open.clone() {
+                    self.doc.series_mut(&lib::comics::series_key(&p)).mode = v.parse().ok();
+                }
+            }
+            "cdoppia" => self.doc.comic.double = v != "0",
+            "cimpostazioni" => self.cr.settings = true,
+            // sorgenti: «esplora», «esplora:impostazioni», «esplora:mangadex», «manga:N» (voce della
+            // lista), «scarica:N» (capitolo della scheda), «registrate» (risposte registrate), «lingua:it»
+            "esplora" => {
+                (self.sec, self.open, self.series, self.ctab, self.scroll) = (S_COMICS, None, None, 3, 0);
+                match v {
+                    "" => self.ex.view = 0,
+                    "impostazioni" => self.ex.view = 1,
+                    id => self.open_server(id),
+                }
+            }
+            "aperta" => self.ex.open = lib::servers::IDS.iter().position(|x| *x == v),
+            "registrate" => self.ex.recorded = true,
+            "lingua" => self.doc.lang = lib::Lang(v.into()),
+            "manga" => self.open_manga(v.parse().unwrap_or(0)),
+            "segui" => {
+                if let Some(m) = self.ex.manga.clone() {
+                    let ch = self.ex.chapters.clone();
+                    self.doc.follow(&self.ex.server.clone(), &m, true);
+                    if let Some(f) = self.doc.follows.last_mut() {
+                        f.update(&ch[..ch.len().saturating_sub(1)]);
+                        f.update(&ch);
+                    }
+                }
+            }
+            "scarica" => {
+                if let Some(k) = v.parse::<usize>().ok().filter(|&k| k < self.ex.chapters.len()) {
+                    let m = self.ex.manga.clone().unwrap_or_default();
+                    let books = lib::servers::server(&self.ex.server).is_some_and(|s| s.info().books);
+                    self.ex.jobs.push(lib::servers::Job::new(&self.ex.server.clone(), &m, &self.ex.chapters[k], books));
+                }
+            }
+            "filtro" => self.filter = v.parse().unwrap_or(0),
+            "ordine" => self.sort = v.parse().unwrap_or(0),
+            "sillaba" => self.doc.prefs.hyphen = v != "0",
+            "piede" => {
+                // la prima nota a piè di pagina del libro, come dopo un clic sul richiamo
+                // «piede:frase|nota»: la pagina della frase, con il riquadro della nota aperto
+                let (v, id) = v.split_once('|').unwrap_or((v, ""));
+                if let Some(at) = self.cur().and_then(|(d, _)| d.find(v, 1).first().map(|r| r.0)) {
+                    if let Some(b) = self.book_mut() {
+                        b.pos = at;
+                    }
+                    self.lay = None;
+                }
+                if let Some(t) = self.cur().and_then(|(d, _)| d.notes.get(&format!("#fn-{id}")).or(d.notes.values().next()).cloned()) {
+                    self.foot = t;
+                    self.panel = Panel::Foot(-1, -1);
+                }
+            }
+            "dizionario" => {
+                if let Some(at) = self.cur().and_then(|(d, _)| d.find(v, 1).first().map(|r| r.0)) {
+                    self.sel = Some((at, at + v.chars().count() as u32));
+                }
+                self.word = v.into();
+                self.panel = Panel::Dict;
+            }
+            "voce" => self.panel = Panel::Speak,
             "pos" => {
                 if let (Some(n), Some(b)) = (v.parse().ok(), self.book_mut()) {
                     b.pos = n;

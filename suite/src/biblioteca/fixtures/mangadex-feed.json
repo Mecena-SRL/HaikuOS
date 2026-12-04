@@ -1,0 +1,5 @@
+{"result":"ok","response":"collection","data":[
+{"id":"ch1","type":"chapter","attributes":{"volume":"1","chapter":"1","title":"Il messaggio","translatedLanguage":"it","externalUrl":null,"publishAt":"2026-11-20T10:00:00+00:00","readableAt":"2026-11-20T10:00:00+00:00","pages":3,"version":1},"relationships":[{"id":"g1","type":"scanlation_group","attributes":{"name":"Nebbia Scans Italia"}},{"id":"m","type":"manga"}]},
+{"id":"ch15","type":"chapter","attributes":{"volume":"1","chapter":"1.5","title":"Extra","translatedLanguage":"it","externalUrl":null,"publishAt":"2026-11-25T10:00:00+00:00","pages":2},"relationships":[{"id":"g1","type":"scanlation_group","attributes":{"name":"Nebbia Scans Italia"}}]},
+{"id":"ch2","type":"chapter","attributes":{"volume":null,"chapter":"2","title":"","translatedLanguage":"it","externalUrl":"https://mangaplus.shueisha.co.jp/viewer/1","publishAt":"2026-11-30T10:00:00+00:00","pages":0},"relationships":[]}
+],"limit":500,"offset":0,"total":3}
