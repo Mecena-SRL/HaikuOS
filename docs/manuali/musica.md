@@ -33,6 +33,9 @@ Sullo schermo piccolo la barra laterale diventa una fila di pulsanti sotto il ti
 1. Clic su una copertina: si apre la pagina dell'album con l'elenco dei brani.
 2. **Riproduci** parte dal primo brano. **Casuale** mescola l'album.
 3. Doppio clic su un brano per farlo partire da lì.
+4. I brani sono in ordine di numero di traccia. Se l'album ha più dischi, ogni disco ha la
+   sua intestazione (**Disco 1**, **Disco 2**…). Il disco si legge dai tag (TPOS, DISCNUMBER)
+   o dal nome del file, per esempio `2-05 Titolo.mp3`.
 
 ### Cercare
 1. **Cmd F**, oppure clic sul campo **Cerca** in alto nella barra.
@@ -57,7 +60,11 @@ brano. Il volume si cambia anche dal **Centro di controllo**.
 ### In riproduzione (Cmd L)
 Clic sulla copertina piccola in alto, oppure **Cmd L**. Si apre una vista a tutto
 schermo con la copertina grande e i comandi. A fianco ci sono le barre del
-visualizzatore, che seguono il suono vero. Sotto c'è il testo del brano: se non c'è,
+visualizzatore, che seguono il suono vero. A destra c'è il testo del brano, con la riga
+in corso evidenziata.
+
+**Testi sincronizzati:** metti accanto al brano un file `.lrc` con lo stesso nome, per
+esempio `Faro.mp3` e `Faro.lrc`. Ogni riga è come `[01:02.50]Il testo`. Se non c'è,
 compare «Testo non disponibile».
 
 ### Prossimi (Cmd U)
@@ -69,8 +76,9 @@ compare «Testo non disponibile».
    - **Riproduci per ultimo** lo mette in fondo.
 
 ### Mini player (Cmd Maiusc M)
-Una finestrella con la copertina e i tre comandi. Il pulsante in alto a destra riapre la
-finestra intera.
+Una finestrella con la copertina, titolo e artista, la barra del brano con il tempo
+trascorso e quello che manca, e i tre comandi. Se la finestra è bassa e larga la copertina
+va a sinistra. Il pulsante in alto a destra riapre la finestra intera.
 
 ## 4. Playlist
 
@@ -78,6 +86,8 @@ finestra intera.
 2. Per aggiungere un brano, trascinalo sul nome della playlist nella barra laterale.
    Oppure clic destro sul brano e poi **Aggiungi a**.
 3. Doppio clic sul nome della playlist per rinominarla.
+4. Dentro una playlist, trascina un brano sopra un altro per cambiarne il posto: una linea
+   blu mostra dove andrà.
 
 ### Playlist smart (Cmd Maiusc N)
 Una playlist smart si riempie da sola seguendo delle regole.
@@ -143,7 +153,7 @@ agente fa tutto quello che fa la finestra.
 | `musica_open`, `musica_save` | Apre e salva la libreria (file di testo) |
 | `musica_import` | Aggiunge file audio e video leggendo i tag |
 | `musica_list`, `musica_search` | Elenca le viste e le playlist, cerca |
-| `musica_edit` | Titolo, artista, album, genere, compositore, anno, traccia, stelle, ♥ |
+| `musica_edit` | Titolo, artista, album, genere, compositore, anno, traccia, disco, stelle, ♥ |
 | `musica_info` | Formato, durata, tag e copertina di un file |
 | `musica_play`, `musica_control` | Suona brano, album, artista, genere o playlist; play, pausa, salto |
 | `musica_queue` | Prossimi: suona dopo, in fondo, togli, sposta, salta, svuota |
@@ -151,7 +161,7 @@ agente fa tutto quello che fa la finestra.
 | `musica_playlist`, `musica_smart` | Playlist normali e smart (regole come `genere=Jazz`, `ascolti>=3`) |
 | `musica_status` | Cosa suona e con quali opzioni |
 | `musica_convert` | Audio in FLAC, WAV o AIFF; video in MKV, MP4, AVI o Ogg |
-| `musica_subtitles`, `musica_loudness` | Legge un SRT; misura LUFS e guadagno Sound Check |
+| `musica_subtitles`, `musica_loudness` | Legge un SRT o un LRC; misura LUFS e guadagno Sound Check |
 
 ## Tutte le scorciatoie
 
@@ -180,10 +190,11 @@ agente fa tutto quello che fa la finestra.
 
 ## Cosa manca
 
-- **Audio Opus e AAC**: prisma non li decodifica ancora. I video con audio Opus o AAC si
+- **Audio Opus e AAC**: prisma non li decodifica ancora. I file `.m4a` non entrano nella
+  libreria: la pagina **Brani** dice quanti ne ha trovati. I video con audio Opus o AAC si
   vedono ma restano muti, e avanzano con l'orologio.
-- **Testi dei brani**: c'è solo il posto per il testo. I testi sincronizzati (LRC) e
-  quelli nei tag non si leggono ancora.
+- **Testi nei tag**: si leggono i file `.lrc`, non ancora i testi dentro i tag (USLT).
+- **Radio e podcast**: non ci sono, e non c'è un segnaposto finto.
 - **Video H.264**: non si decodifica, quindi gli MP4 con H.264 mostrano solo l'anteprima.
 - **Copertine**: si leggono dai tag (ID3, FLAC, Vorbis) ma non si possono ancora cambiare
   dalla finestra.

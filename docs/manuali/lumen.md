@@ -21,7 +21,9 @@ ti piace.
   - le tre viste: Libreria, Foto singola, Prima e dopo;
   - Annulla, Ripeti, Auto (bacchetta);
   - la ricerca e il pulsante **Esporta**.
-- **Ispettore** (a destra): tre schede, *Regola*, *Preset* e *Ritaglia*.
+- **Ispettore** (a destra): quattro schede, *Regola*, *Ritocca*, *Preset* e *Ritaglia*.
+- **Prima e dopo**: sotto la foto scegli **Divisa** (una tendina da trascinare) o
+  **Affiancata** (le due foto una accanto all'altra).
 - **Pellicola** (in basso, nella lente): le altre foto della vista scelta. Un clic ne apre
   una; un piccolo cursore sulla miniatura vuol dire che è già modificata.
 
@@ -69,7 +71,12 @@ la freccia ↺ per ripristinarla.
   ciascuna). Il *Bilanciamento* sposta il confine fra le due.
 - **Dettaglio**:
   - Nitidezza e Raggio.
-  - Riduzione rumore: leviga le zone uniformi e lascia stare i bordi.
+  - Riduci rumore: leviga la grana di luminosità nelle zone uniformi e lascia stare i bordi.
+  - Rumore colore: toglie le macchioline colorate tipiche delle foto di notte.
+- **Correzioni obiettivo**:
+  - Distorsione: positiva raddrizza le linee curvate verso l'esterno (grandangolo, «a
+    barile»), negativa quelle curvate verso l'interno. I bordi si riempiono da soli.
+  - Vignettatura dell'obiettivo: schiarisce gli angoli scuriti dall'obiettivo.
 - **Effetti**:
   - Vignettatura: negativa scurisce i bordi, positiva li schiarisce; *Punto medio* dice
     dove comincia.
@@ -78,13 +85,38 @@ la freccia ↺ per ripristinarla.
   o Blu (atmosfera). Il miscelatore Colore continua a funzionare: in bianco e nero schiarisce
   o scurisce le singole tinte.
 
+## Ritocca (K)
+Le regolazioni di *Regola* valgono per tutta la foto. In **Ritocca** le applichi solo a una
+parte.
+
+**Maschere.** Premi *Radiale*, *Lineare* o *Pennello*:
+1. *Radiale*: trascina sulla foto per disegnare l'ellisse; prendi il centro per spostarla.
+   Ottima per schiarire un viso o il soggetto.
+2. *Lineare*: trascina sulla foto; l'effetto è pieno dove parti e nullo dove arrivi. Ottima
+   per scurire un cielo.
+3. *Pennello*: dipingi sulla foto dove vuoi la regolazione; *Pennello* nel pannello cambia la
+   misura.
+
+La maschera scelta si vede in rosso sulla foto. Ogni maschera ha le sue sei regolazioni
+(Esposizione, Contrasto, Ombre, Saturazione, Temperatura, Chiarezza), la *Sfumatura* del bordo
+e *Inverti* (l'effetto va fuori invece che dentro). Il cestino accanto al nome la toglie.
+
+**Correttivo.** Per togliere polvere, macchie, brufoli o piccoli oggetti:
+1. Scegli *Ripara* (fonde i toni con quelli intorno) o *Clona* (copia tale e quale).
+2. Regola la *Dimensione*.
+3. Fai clic sulla macchia: Lumen sceglie da solo un punto pulito vicino da cui copiare.
+
+*Togli N correzioni* le cancella tutte. Anche maschere e correzioni sono passi della
+cronologia e si annullano con Cmd Z.
+
 ## Preset
 Nella scheda **Preset** vedi la tua foto già trasformata da ogni stile, in miniatura:
 - *Colore*: Naturale, Vivido, Teal & Orange, Caldo, Freddo.
 - *Pellicola*: Portra, Kodachrome, Sbiadito, Vintage, Cromo.
 - *Bianco e nero*: B&N Neutro, B&N Noir, B&N Morbido, Seppia.
 
-Un clic applica il preset. Cambia l'aspetto ma lascia stare ritaglio e rotazione. Il
+Un clic applica il preset. Cambia l'aspetto ma lascia stare ritaglio, rotazione, maschere e
+correzioni. Gli stessi preset sono i filtri di Kairos. Il
 preset in uso ha il bordo colorato. Dopo puoi ritoccare tutto con gli slider.
 
 **Copia e incolla le impostazioni**: con *Copia* (Maiusc Cmd C) prendi l'aspetto della
@@ -119,8 +151,12 @@ Premi **Esporta** (Cmd E) e scegli:
 - **Lato lungo**: le dimensioni originali, oppure 2048, 1080 o 640 pixel.
 - **Nitidezza schermo**: Nessuna, Normale o Alta, utile per le foto da guardare a video.
 
-Il file nasce nella stessa cartella della foto, con il nome «Foto (Lumen).jpg»; una
-notifica lo conferma. L'originale resta com'era.
+- **Nome** e **Cartella**: pronti come «Foto (Lumen)» nella cartella della foto, ma puoi
+  cambiarli (Tab passa da un campo all'altro). Se la cartella non esiste Lumen lo dice.
+- **Tutte le modificate (N)**: esporta in serie tutte le foto con modifiche, con le stesse
+  scelte, una dopo l'altra; una notifica mostra a che punto è.
+
+Una notifica conferma il file scritto. L'originale resta com'era.
 
 ## Cercare e sfogliare
 - **Cmd F** (o un clic su *Cerca*) filtra per nome la libreria e la pellicola; Esc
@@ -135,7 +171,7 @@ notifica lo conferma. L'originale resta com'era.
 |---|---|
 | G / E / Y | Libreria / Foto singola / Prima e dopo |
 | \ | Prima e dopo, avanti e indietro |
-| A / P / R | Regola / Preset / Ritaglia |
+| A / K / P / R | Regola / Ritocca / Preset / Ritaglia |
 | W | Contagocce del bianco |
 | ← → | Foto precedente / successiva |
 | Invio | Apri la foto scelta nella lente |
@@ -201,10 +237,14 @@ passo della cronologia della versione attiva. `photo` è il percorso della foto.
 | `lumen_copy {from, to, geometry?}` | copia le impostazioni su altre foto |
 | `lumen_export {photo, out, format?, quality?, size?, sharpen?}` | esporta JPEG o PNG |
 | `lumen_histogram {photo}` | medie, percentili e tagli della foto sviluppata |
+| `lumen_mask {photo, action, …}` | maschere locali: `add` (radiale `x,y,rx,ry`; lineare `x,y,x2,y2`; pennello `points`, `size`), `set`, `delete`, `clear`, `list`; `feather`, `invert`, `settings` (esposizione, contrasto, ombre, saturazione, temperatura, chiarezza) |
+| `lumen_spot {photo, action, x?, y?, radius?, mode?, source_x?, source_y?}` | correttivo: `add` (ripara o clona, sorgente automatica se manca), `clear` |
+| `lumen_export_batch {photos, folder?, suffix?, format?, quality?, size?, sharpen?}` | esporta più foto in una volta |
 
 ## Cosa manca
-- Maschere e pennelli locali (graduati, radiali, pennello di correzione), rimozione macchie.
-- Correzioni dell'obiettivo e prospettiva; dehaze.
+- Maschere automatiche (cielo, soggetto) e maschere a intervallo di colore o luminanza.
+- Profili degli obiettivi, aberrazione cromatica, prospettiva; dehaze.
+- Il correttivo lavora a cerchi; niente pennello di rimozione a forma libera.
 - File RAW: Lumen sviluppa JPEG, PNG e gli altri formati di prisma, non i RAW delle fotocamere.
 - Zoom 1:1 nella lente e navigazione col panning.
 - Selezione multipla nella libreria (oggi copia/incolla si fa foto per foto).

@@ -59,7 +59,8 @@ App del desk (`desk/src/apps/photos.rs`), logica pura in `suite/src/kairos/` (te
 - **Visore:** zoom e spostamento, striscia di miniature, pannello info (EXIF e istogramma), ritocchi rapidi (esposizione, saturazione, calore, rotazione, ritaglio, 11 filtri, auto), stelle, parole chiave, didascalie, "Modifica in Lumen".
 - **Importa, esporta, presentazione** con tre transizioni. Annulla (Cmd Z) per eliminazione e nascondi.
 - **Dati:** `/Sistema/kairos.libreria`, testo `kairos 2` (`Library::to_text`/`from_text`); le modifiche sono non distruttive.
-- **MCP:** 17 strumenti `kairos_*` in `suite/src/kairos/tools.rs`.
+- **MCP:** 18 strumenti `kairos_*` in `suite/src/kairos/tools.rs` (con `kairos_memory_style`).
+- **Importa** per cartelle, a passi con la barra d'avanzamento; **filtri** = i preset di Lumen; **Esporta** con nome e cartella; ogni ricordo ha transizione (Ken Burns, Dissolvenza, Scorrimento, Zoom) e musica.
 - **Schermo piccolo:** a 480×272 la barra laterale diventa un menu a comparsa.
 - **Da fare:** riconoscimento dei volti, condivisione vera, decodifica video, mappa oltre l'Italia (dizionario di 40 luoghi).
 
@@ -82,11 +83,15 @@ Sviluppo non distruttivo sul modello di Aperture e Lightroom. Manuale:
   - bilanciamento del bianco con contagocce;
   - curve RGB e per canale;
   - miscelatore HSL a 8 tinte e viraggio diviso;
-  - nitidezza, riduzione del rumore, vignettatura, grana;
+  - nitidezza, riduzione del rumore (luminanza e colore), vignettatura, grana;
+  - correzioni dell'obiettivo (distorsione, vignettatura);
+  - ritocchi locali (scheda Ritocca): maschere radiali, lineari e a pennello con sei
+    regolazioni ciascuna; correttivo «ripara» e «clona» a punti;
   - bianco e nero con filtri;
   - ritaglio con proporzioni, raddrizzamento, rotazioni e riflessi.
 - **Preset:** 14 preset (colore, pellicola, bianco e nero), con anteprime vive.
-- **Viste:** libreria a griglia, lente con pellicola, confronto prima/dopo a tendina.
+- **Viste:** libreria a griglia, lente con pellicola, confronto prima/dopo a tendina o affiancato.
+- **Esporta:** nome e cartella modificabili, oppure tutte le foto modificate in serie.
 - **Ispettore:** istogramma RGB dal vivo.
 - **Anteprima e esportazione:** la lente sviluppa una riduzione alla misura della finestra.
   La geometria e lo sviluppo sono in cache separate, così uno slider non ricalcola il
@@ -105,8 +110,8 @@ Sviluppo non distruttivo sul modello di Aperture e Lightroom. Manuale:
     compatte.
 - **Anteprime:** `cd desk && cargo run --release --example preview 1280 800 <cartella> lumen`.
   Scene: `lumen-libreria`, `-regola`, `-colore`, `-curva`, `-confronto`, `-preset`,
-  `-ritaglio`, `-esporta`, `-vuota`, `-scuro`.
-- **Manca:** maschere e pennelli locali, RAW, zoom 1:1, selezione multipla, preset personali.
+  `-ritaglio`, `-esporta`, `-vuota`, `-scuro`, `-ritocca`, `-pennello`, `-affiancata`, `-obiettivo`.
+- **Manca:** maschere automatiche (cielo, soggetto), RAW, zoom 1:1, selezione multipla, preset personali.
 
 ## Musica (libreria e lettore, sulla scrivania)
 
@@ -119,7 +124,8 @@ Manuale: [manuali/musica.md](manuali/musica.md).
     generi, compositori, recenti e più ascoltati. Ha le playlist e le playlist smart
     (regole, ordine, limite) e salva su file di testo (`musica 1`). Contiene anche la coda
     con casuale reversibile e ripeti, le opzioni (EQ, dissolvenza, Sound Check, velocità,
-    A-B, timer), il lettore SRT e la conversione.
+    A-B, timer), il lettore SRT e LRC (testi sincronizzati) e la conversione. I brani hanno
+    numero di traccia e di disco (album in più dischi).
   - `engine.rs`: motore di ascolto, a flusso con `prisma::audio::Stream`. Ricampiona
     all'uscita e fa la dissolvenza incrociata a potenza costante. Passa al brano dopo
     senza pause, campione per campione. Applica l'EQ a 10 bande e il time-stretch
@@ -151,7 +157,7 @@ Manuale: [manuali/musica.md](manuali/musica.md).
   - `cd suite && cargo test musica` (logica, motore, strumenti);
   - `cd desk && cargo test music` (un MP3 vero suona, il video avanza, la FLAC viene
     creata).
-- **Manca**: audio Opus e AAC, video H.264, testi dei brani (LRC), modifica delle
+- **Manca**: audio Opus e AAC (i file .m4a sono contati e segnalati in Brani), video H.264, modifica delle
   copertine. Suono reale in QEMU **da verificare**.
 
 ## Diapason (studio musicale)

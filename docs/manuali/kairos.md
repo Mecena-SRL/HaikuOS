@@ -64,8 +64,9 @@ Il pannello a destra mostra e fa modificare:
 Premi **Modifica**: a destra compaiono i ritocchi. Niente si perde: l'originale resta com'è e
 i ritocchi si applicano solo quando guardi o esporti.
 - **Migliora automaticamente**: livelli e colore sistemati in un clic.
-- **Filtri**: Originale, Vivido, Caldo, Freddo, Portra, Cromo, Sbiadito, Vintage, Mono, Noir,
-  Seppia, ognuno con l'anteprima sulla tua foto.
+- **Filtri**: Originale e gli stessi 14 preset di Lumen (Naturale, Vivido, i colori di
+  pellicola, i bianco e nero…), ognuno con l'anteprima sulla tua foto. Un filtro scelto in
+  Kairos dà lo stesso risultato del preset in Lumen.
 - **Ritaglio**: Originale, Quadrato, 4:3, 3:2, 16:9, 4:5 (centrato); **Ruota** gira di 90°.
 - **Regolazioni**: Luce, Colore, Calore, trascinando i cursori.
 - **Ripristina** toglie tutti i ritocchi; **Modifica in Lumen** (Cmd E) apre la foto in Lumen
@@ -78,8 +79,11 @@ foto, un mese con almeno sei, i preferiti. Ogni ricordo ha titolo e date.
 1. Apri **Ricordi** e scegli una copertina.
 2. Premi il grande **▶**: parte il film, con la cartolina del titolo, l'effetto **Ken Burns**
    (le foto si avvicinano piano) e la musica.
-3. In basso: indietro, pausa, avanti; la transizione (Ken Burns, Dissolvenza, Scorrimento);
-   la musica (il Tema di Kairos, i brani veri della cartella Musica, o senza musica); ✕ per uscire.
+3. In basso: indietro, pausa, avanti; la transizione (Ken Burns, Dissolvenza, Scorrimento,
+   Zoom); la musica (il Tema di Kairos, i brani veri della cartella Musica, o senza musica);
+   ✕ per uscire. Quello che scegli durante il film resta per quel ricordo.
+4. Nella pagina del ricordo, sotto la copertina, il riquadro **Stile** permette di scegliere
+   transizione e musica prima di guardarlo.
 
 Tasti: Spazio pausa, ← →, Esc esce. Il ricordo finisce da solo dopo l'ultima foto.
 
@@ -123,8 +127,10 @@ laterale. Esc svuota la ricerca.
 ## Importare
 
 Il pulsante **Importa** (freccia nel vassoio, o Cmd Maiusc I) mostra le foto e i video nuovi
-trovati in Download, Scrivania e Documenti. **Importa N elementi** li aggiunge (i file restano
-dove sono). Le foto messe nella cartella Immagini entrano da sole. In **Importazioni** le trovi
+trovati nella cartella Inizio (Download, Scrivania, Documenti e le loro sottocartelle), una
+riga per cartella con il percorso, quanti sono e qualche miniatura. Togli la spunta alle
+cartelle che non vuoi. **Importa N elementi** li aggiunge (i file restano dove sono); una barra
+mostra l'avanzamento («Importazione di 75 su 123…»). Le foto messe nella cartella Immagini entrano da sole. In **Importazioni** le trovi
 raggruppate per data d'importazione.
 
 ## Preferiti, nascoste, eliminate
@@ -138,8 +144,10 @@ raggruppate per data d'importazione.
 
 ## Esportare
 
-Clic destro › **Esporta in JPEG** o **Esporta in PNG** (o dal menu Archivio): Kairos applica
-i ritocchi e scrive il file nella cartella Download (lato lungo fino a 2400 punti; i file veri
+Clic destro › **Esporta in JPEG** o **Esporta in PNG** (o dal menu Archivio): si apre il
+foglio **Esporta** con il formato, il nome del file (con più foto ognuna tiene il suo) e la
+cartella, già pronta su Download ma modificabile. Se la cartella non esiste Kairos lo dice.
+Kairos applica i ritocchi e scrive il file (lato lungo fino a 2400 punti; i file veri
 partono dall'originale a piena risoluzione).
 
 ## Tasti
@@ -194,6 +202,7 @@ Gli strumenti lavorano sulla libreria in memoria del server `suite-mcp`; `kairos
 | `kairos_memories`, `kairos_places`, `kairos_people` | ricordi, luoghi (con coordinate), persone |
 | `kairos_export {path, out, quality?, max?}` | esporta con i ritocchi: jpg, png, gif, bmp, qoi, tga, ppm |
 | `kairos_remove {path}` | toglie subito dalla libreria (il file resta) |
+| `kairos_memory_style {title, transition?, music?}` | transizione (Ken Burns, Dissolvenza, Scorrimento, Zoom) e musica (`tema`, `nessuna` o il percorso di un brano) di un ricordo |
 
 ## Cosa manca
 
