@@ -23,6 +23,16 @@ fn files_of(d: &mut Desk, id: u32) -> &mut Files {
     unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut Files) }
 }
 
+fn type_in(d: &mut Desk, text: &str) {
+    for ch in text.chars() { d.key(Key::Char(ch), Mods::NONE); }
+}
+
+fn sample(d: &Desk, dir: &str, name: &str, out: &str) {
+    let id = d.fs.lookup(d.fs.docs, name).expect("File Office salvato");
+    let haiku_desk::fs::Kind::Office(data) = &d.fs.node(id).kind else { panic!("File Office atteso"); };
+    std::fs::write(format!("{dir}/{out}"), data).expect("Copia fixture nell'anteprima");
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let w: i32 = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(1920);
@@ -37,6 +47,52 @@ fn main() {
         d.tick(1000);
         d
     };
+    if want("griglia") {
+        let mut d = new(10);
+        let id = d.open(AppKind::Griglia, None);
+        d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 20, 52, d.w * 9 / 10, (d.h - 135).max(240)));
+        // A first frame sets the scroll viewport as when launched normally.
+        d.settle();
+        let stride = d.dw as usize;
+        let mut frame = vec![0u32; stride * d.dh as usize];
+        d.frame(&mut frame, stride);
+        for (row, fields) in [
+            ["Voce", "Costo"],
+            ["Ricerca", "1500"],
+            ["Riprese", "10000"],
+            ["Montaggio", "3000"],
+            ["Archivio", "800"],
+            ["Totale", "=SUM(B2:B5)"],
+        ].into_iter().enumerate() {
+            if row != 0 { d.key(Key::Home, Mods::NONE); }
+            type_in(&mut d, fields[0]);
+            d.key(Key::Tab, Mods::NONE);
+            type_in(&mut d, fields[1]);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.key(Key::Up, Mods::NONE);
+        d.key(Key::Char('s'), Mods::CMD);
+        sample(&d, &dir, "Senza titolo.xlsx", "Griglia-demo.xlsx");
+        shot(&mut d, &dir, "griglia");
+    }
+    if want("scena") {
+        let mut d = new(10);
+        let id = d.open(AppKind::Scena, None);
+        d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 20, 52, d.w * 9 / 10, (d.h - 135).max(240)));
+        type_in(&mut d, "Napoli a passo ridotto");
+        d.key(Key::Enter, Mods::NONE);
+        type_in(&mut d, "Un archivio in movimento");
+        d.key(Key::Enter, Mods::CMD);
+        type_in(&mut d, "L’archivio");
+        d.key(Key::Enter, Mods::NONE);
+        type_in(&mut d, "Fondo Salvatore Confessore");
+        d.key(Key::Char('s'), Mods::CMD);
+        d.key(Key::PgUp, Mods::NONE);
+        sample(&d, &dir, "Senza titolo.pptx", "Scena-demo.pptx");
+        shot(&mut d, &dir, "scena");
+        d.key(Key::F(5), Mods::NONE);
+        shot(&mut d, &dir, "scena_presenta");
+    }
     if want("carta") {
         use haiku_desk::geom::Rect;
         let mut d = new(10);

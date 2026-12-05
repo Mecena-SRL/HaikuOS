@@ -48,8 +48,8 @@ mostrate ma non collegate.
 
 Restano da collegare i font e le proprietà di pagina a un modello
 serializzabile, separare Modifica/Visualizzazione/Suggerimenti e misurare
-scrittura lunga e scambio file reali. I mockup Griglia e Scena non sono
-ancora interfacce native.
+scrittura lunga e scambio file reali. Le prime interfacce native di
+Griglia e Scena qui sotto sono più essenziali dei mockup.
 
 ```sh
 cargo test --manifest-path office/Cargo.toml
@@ -57,3 +57,41 @@ cargo test --manifest-path desk/Cargo.toml
 cargo run --manifest-path desk/Cargo.toml --example preview -- 1920 1080 /tmp carta
 (cd x86/kernel && cargo check --release --locked)
 ```
+
+## Griglia e Scena: app native essenziali
+
+Entrambe sono nel launcher **Ufficio**, in Spotlight e nel menu delle
+applicazioni. Un doppio clic su un file Office corrispondente lo assegna
+alla giusta app anche se l'estensione ha lettere maiuscole. Carta mantiene
+le associazioni DOCX/ODT e gli indici esistenti non vengono rinumerati.
+
+- **Griglia** apre CSV e il primo foglio XLSX. Griglia di 64 righe per
+  26 colonne, valori fino a 24 byte per cella. Tastiera o clic per
+  selezionare; F2 modifica, Invio conferma, Tab avanza. Barra della
+  formula e ricalcolo di operazioni locali, riferimenti e SUM/SOMMA.
+  Cmd/Ctrl+S salva una copia XLSX, Cmd/Ctrl+Maiusc+S una copia CSV.
+  Il nuovo XLSX distingue testo, numeri e formule supportate. Non è un
+  round-trip grafico: altre schede, formati, grafici e formule condivise
+  o matriciali non sono preservati. Le formule fuori dal sottoinsieme
+  non diventano formule attive nel nuovo XLSX.
+- **Scena** apre PPTX estraendo il testo nell'ordine delle relazioni del
+  documento. Titolo e corpo sono modificabili; Cmd/Ctrl+Invio aggiunge
+  una diapositiva. F5 presenta dentro la finestra, frecce o PagSu/PagGiù
+  navigano, Esc torna all'editor. Cmd/Ctrl+S salva una nuova copia PPTX
+  di testo. Limite attuale: otto diapositive, fino a 4 KiB di testo per
+  slide. Non conserva immagini, layout originario, animazioni o note.
+- Le due app non sovrascrivono mai un originale importato. I loro file
+  prodotti sono riapribili, con le associazioni corrette. Sul kernel x86
+  usano lo stesso archivio su disco di Carta e rispettano i suoi limiti.
+  Senza pool Kintsugi pronto la scrivania non finge di aver salvato.
+
+Prove riproducibili nell'editor nativo host:
+
+```sh
+cargo test --manifest-path desk/Cargo.toml --test office_workflows
+cargo run --manifest-path desk/Cargo.toml --example preview -- 1920 1080 /tmp griglia
+cargo run --manifest-path desk/Cargo.toml --example preview -- 1920 1080 /tmp scena
+```
+
+Gli esempi producono anche Griglia-demo.xlsx e Scena-demo.pptx tramite
+la stessa azione di salvataggio delle app.

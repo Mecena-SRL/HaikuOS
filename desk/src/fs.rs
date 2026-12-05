@@ -20,7 +20,7 @@ pub enum Kind {
     Code(String),
     /// Documento di Documenti (formato nativo, vedi `apps::documents`).
     Rich(String),
-    /// Pacchetto Office (docx o odt) esportato da Documenti.
+    /// File Office a byte: DOCX, ODT, XLSX, CSV o PPTX.
     Office(Vec<u8>),
     Doc,
     Archive,

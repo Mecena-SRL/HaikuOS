@@ -396,7 +396,8 @@ pub fn documents() -> &'static [(&'static str, &'static str)] {
     Box::leak(out.into_boxed_slice())
 }
 
-/// Spazio dedicato a Carta, separato dal ponte legacy a 8 KiB di /documenti.
+/// Spazio della suite Office, separato dal ponte legacy a 8 KiB di /documenti.
+/// Il percorso /carta resta per mantenere accessibili i documenti esistenti.
 /// Un file per documento, non un'immagine dell'intero file manager.
 const CARTA: &str = "/carta";
 const CARTA_MAX: u64 = 256 * 1024;
@@ -407,7 +408,7 @@ fn carta_name(name: &str) -> bool {
         && !name.starts_with('.')
         && !name.contains(['/', '\\'])
         && !name.chars().any(char::is_control)
-        && [".hdoc", ".docx", ".odt"].iter().any(|e| name.ends_with(e))
+        && [".hdoc", ".docx", ".odt", ".xlsx", ".csv", ".pptx"].iter().any(|e| name.ends_with(e))
 }
 
 pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
