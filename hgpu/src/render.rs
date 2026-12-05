@@ -59,6 +59,15 @@ impl<'a> Texture<'a> {
         })
     }
 
+    pub const fn extent(&self) -> [u16; 2] {
+        [self.width, self.height]
+    }
+
+    /// I soli texel della superficie dichiarata, senza l'eventuale coda del buffer.
+    pub const fn texels(&self) -> &'a [Rgba8] {
+        self.texels
+    }
+
     fn sample(&self, u: u16, v: u16) -> Rgba8 {
         let nearest = |p: u16, size: u16| (u32::from(p) * u32::from(size - 1) + 32_767) / 65_535;
         let x = nearest(u, self.width) as usize;
@@ -96,8 +105,16 @@ impl<'a> CpuPass<'a> {
 
     /// Svuota il colore e porta ogni pixel alla profondità più lontana.
     pub fn clear(&mut self, color: Rgba8) {
-        self.color.fill(color);
-        self.depth.fill(u16::MAX);
+        self.clear_attachments(Some(color), Some(u16::MAX));
+    }
+
+    pub(crate) fn clear_attachments(&mut self, color: Option<Rgba8>, depth: Option<u16>) {
+        if let Some(color) = color {
+            self.color.fill(color);
+        }
+        if let Some(depth) = depth {
+            self.depth.fill(depth);
+        }
     }
 
     /// Campiona al centro del pixel, con regola top-left: due triangoli adiacenti non

@@ -95,3 +95,22 @@ disegno su un futuro backend virgl. Il percorso virgl già presente resta il per
 questo pass non aggiunge draw hardware, un driver nativo o una prova su GPU fisiche.
 Test: `cargo test --manifest-path hgpu/Cargo.toml --test render`.
 Anteprima host: `cargo run --release --manifest-path hgpu/Cargo.toml --example render_ppm > triangle.ppm`.
+
+## 9. Registrazione e invio di un pass
+
+`haiku_gpu::commands` introduce tre fasi separate, senza heap:
+
+1. `Recorder` prende in prestito un buffer di comandi fornito dall'app. Il descrittore del
+   pass decide se conservare o inizializzare colore e profondità, indipendentemente.
+2. Una texture si associa per indice nella tabella del pass. Ogni draw non indicizzato
+   indica primo vertice e quantità: solo liste di triangoli complete. `finish()` rende la
+   lista immutabile. `validate()` controlla ogni comando e restituisce il primo errore con il
+   suo indice, prima di toccare colore o profondità.
+3. Il backend legge da `ValidatedPass` i draw ordinati e le risorse risolte. Il backend
+   CPU esegue in modo sincrono con `CpuPass::submit()` (oppure `execute()` con un pass
+   già validato). L'esempio `render_ppm` usa il percorso registrazione → invio.
+
+È un contratto Rust locale: gli array di risorse sono prestiti, non handle con permessi.
+Non ci sono ancora ABI tra processi, comandi hardware, fence, coda asincrona, shader di
+vertice/frammento o swapchain. Il backend virgl compute non è coinvolto in questo pass.
+Test del contratto: `cargo test --manifest-path hgpu/Cargo.toml --test commands`.

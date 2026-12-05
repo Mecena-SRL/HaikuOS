@@ -9,6 +9,7 @@
 //! Regole: niente heap, dimensioni fisse, ogni programma passa da `check` prima dell'uso.
 #![cfg_attr(not(test), no_std)]
 
+pub mod commands;
 pub mod cpu;
 pub mod kernels;
 pub mod render;
