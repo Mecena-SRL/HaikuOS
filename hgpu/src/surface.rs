@@ -74,6 +74,11 @@ impl<'a, T> View<'a, T> {
         (self.w, self.h)
     }
 
+    pub fn dense(&self) -> Option<&'a [T]> {
+        (self.h == 1 || self.stride == usize::from(self.w))
+            .then(|| &self.data[..usize::from(self.w) * usize::from(self.h)])
+    }
+
     pub fn row(&self, y: u16) -> Option<&'a [T]> {
         (y < self.h).then(|| {
             let at = usize::from(y) * self.stride;
@@ -97,6 +102,11 @@ impl<'a, T> ViewMut<'a, T> {
 
     pub const fn dimensions(&self) -> (u16, u16) {
         (self.w, self.h)
+    }
+
+    pub fn dense_mut(&mut self) -> Option<&mut [T]> {
+        (self.h == 1 || self.stride == usize::from(self.w))
+            .then(|| &mut self.data[..usize::from(self.w) * usize::from(self.h)])
     }
 
     pub fn row_mut(&mut self, y: u16) -> Option<&mut [T]> {

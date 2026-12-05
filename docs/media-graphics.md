@@ -189,3 +189,9 @@ conservare i dati; per l'export lossy si può spendere più tempo per ottenere
 miglior qualità a pari bitrate o un file più piccolo a pari qualità.
 Denoise/deblocking/super-resolution sono pass di restauro opzionali: non
 sono decodifica fedele e non ricostruiscono con certezza i dati perduti.
+
+`haiku_media` riespone `rgba32` e `rgba32_hybrid` per far elaborare
+superfici premoltiplicate già in luce lineare senza passare per 8 bit.
+L'entry point ibrido è condiviso col servizio grafico interno x86,
+non ancora un'ABI userland: su host e nelle app senza backend, il
+percorso resta CPU. Dettagli e limiti in [API grafica](gpu-api.md).

@@ -151,3 +151,42 @@ L'immagine opzionale `virgl-resize-test` verifica anche upload dei due
 ingressi, compute, fence e readback FP32. Il caso con frazioni binarie
 ha confronto esatto CPU, inclusi HDR numerico e alpha; non è una
 misura di throughput né la prova di un driver fisico.
+
+### Percorso ibrido per RGBA32F
+
+`rgba32_hybrid::source_over` è il punto di ingresso condiviso fra la
+libreria e il servizio grafico interno x86. Riceve superfici strided già
+lineari; aggrega le superfici dense senza copie nel router e rispetta il
+padding delle altre. Le policy sono CPU, GPU richiesta e selezione per
+costo. Auto confronta il tempo stimato della CPU con il tempo critico di
+GPU + CPU, includendo il costo fisso e per pixel di staging, trasferimenti
+e fence. Senza dispositivo, o se la stima non giustifica il lancio, esegue
+su CPU. Le stime sono del chiamante: non c'è ancora autotuning di questo
+pass in produzione.
+
+Il backend virgl x86 accoda upload dei due ingressi, compute e readback
+con una fence per comando. Fra l'invio e l'attesa, la CPU elabora la
+parte disgiunta. Si riusano lo shader e tre buffer di staging da 64 KiB
+(fino a 4.096 pixel per batch). Nessun DMA su memoria dell'app; su errore
+Auto ricalcola il batch fallito sulla CPU, senza usare un readback
+parziale e senza inviare altri batch di quel lavoro al dispositivo.
+Su timeout il driver ferma la coda e conserva i buffer ancora esposti
+al dispositivo. Input finiti; non si promette parità IEEE bit a bit
+per tutte le GPU, subnormali o contrazione FMA.
+
+L'immagine di verifica alterna nel kernel policy CPU, mista e GPU, con
+una soglia sintetica solo per esercitare entrambi i percorsi. In QEMU il
+pass misto confronta 9.514 pixel contro la CPU, poi riusa gli stessi
+buffer per un secondo fotogramma. La modalità CPU senza virgl verifica
+la degradazione automatica quando la capacità compute manca:
+
+```sh
+KERNEL_FEATURES=virgl-resize-test bash x86/scripts/build.sh
+bash x86/scripts/test-virgl-resize.sh
+VIRGL_CPU_ONLY=1 bash x86/scripts/test-virgl-resize.sh
+```
+
+Questo collegamento non è un'ABI GPU per processi non fidati: manca un
+servizio applicativo con quote/handle e import/export di risorse. Non
+aggiunge un backend compute fisico, superfici residenti fra più pass,
+distribuzione su più GPU o accelerazione dei codec.

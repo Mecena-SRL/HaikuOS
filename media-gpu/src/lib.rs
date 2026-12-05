@@ -16,6 +16,7 @@ use haiku_fusion::resize::{FrameSize, Options, Profile, Resize, ResizeError, Str
 use haiku_fusion::{Grant, MAX_DEV};
 
 pub use prisma::{audio, container, image, probe, video, Image, Pcm};
+pub use haiku_gpu::{rgba32, rgba32_hybrid};
 
 pub const CPU: usize = 0;
 
