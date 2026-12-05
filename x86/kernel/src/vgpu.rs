@@ -7,6 +7,7 @@
 //! nessuna allocazione nel percorso dei comandi. Provato solo in QEMU; hardware vero: non esiste
 //! (virtio è solo virtuale).
 
+use haiku_gpu::{rgba32::Premul, rgba32_hybrid::{self as hybrid, DeviceError}, surface::{View, ViewMut}};
 use core::ptr::{read_volatile, write_volatile};
 
 #[cfg(feature = "virgl-resize-test")]
@@ -135,6 +136,18 @@ const WAIT_LONG_US: u64 = 10_000_000;
 /// Fili al massimo per lancio: uno slot da 8 byte ciascuno nel buffer dei risultati.
 const MAX_THREADS: u64 = (OUT_BYTES / 8) as u64;
 
+const FP32_ORDER: usize = 4;
+const FP32_BYTES: u32 = 4096 << FP32_ORDER;
+const FP32_PIXELS: u32 = FP32_BYTES / haiku_gpu::rgba32::BYTES_PER_PIXEL;
+const FP32_IDS: [u32; 3] = [7, 8, 9];
+const FP32_SHADER: u32 = 4;
+
+struct Fp32 {
+    buffers: [Dma; 3],
+    ready: bool,
+    pending: Option<haiku_gpu::rgba32::Dispatch>,
+}
+
 pub struct Gpu {
     regs: Regs,
     bell: usize,
@@ -144,6 +157,10 @@ pub struct Gpu {
     scratch: Dma,
     /// Contesto 3D virgl, se l'host lo offre: comandi Gallium e buffer dei risultati.
     three: Option<Three>,
+    // Independent of the optional 3D context: failure may remove Three
+    // while host-owned resources can still reference attached staging.
+    fp32: Option<Fp32>,
+
     fence: u64,
     /// Gruppo in volo: comando e fence per slot, quanti, quanti già tornati.
     pend: [(Cmd, u64); SLOTS],
@@ -241,6 +258,7 @@ impl Gpu {
             cmd: Dma::new(0).ok_or(Error::QueueSize)?,
             scratch: Dma::new(6).ok_or(Error::QueueSize)?,
             three: None,
+            fp32: None,
             fence: 0,
             pend: [(Cmd::DisplayInfo, 0); SLOTS],
             npend: 0,
@@ -394,6 +412,94 @@ impl Gpu {
             *pixel = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
         }
         Ok(())
+    }
+
+    fn fp32_init(&mut self) -> Result<(), Error> {
+        if self.three.is_none() || !self.running { return Err(Error::NoCaps); }
+        if let Some(fp) = &self.fp32 {
+            return if fp.ready { Ok(()) } else { Err(Error::NoCaps) };
+        }
+        let buffers = [
+            Dma::new(FP32_ORDER).ok_or(Error::QueueSize)?,
+            Dma::new(FP32_ORDER).ok_or(Error::QueueSize)?,
+            Dma::new(FP32_ORDER).ok_or(Error::QueueSize)?,
+        ];
+        let addrs = [buffers[0].phys, buffers[1].phys, buffers[2].phys];
+        self.fp32 = Some(Fp32 { buffers, ready: false, pending: None });
+        for (id, addr) in FP32_IDS.into_iter().zip(addrs) {
+            self.run(&[
+                Cmd::Buffer3d { id, bytes: FP32_BYTES },
+                Cmd::Attach { id, addr, len: FP32_BYTES },
+                Cmd::CtxAttach { ctx: CTX, id },
+            ])?;
+        }
+        self.compile(FP32_SHADER, &haiku_gpu::rgba32::program(), &mut [0u8; 4096])?;
+        self.fp32.as_mut().unwrap().ready = true;
+        Ok(())
+    }
+
+    fn fp32_begin(&mut self, fg: &[Premul], bg: &[Premul]) -> Result<(), Error> {
+        let d = hybrid::batch(fg, bg, FP32_PIXELS).map_err(|_| Error::Full)?;
+        self.fp32_init()?;
+        if self.fp32.as_ref().unwrap().pending.is_some() {
+            return Err(Error::Full);
+        }
+        self.wait()?; // don't overwrite the virtio command stream with an older job in flight
+        let bytes = d.buffer_bytes();
+        let storage = self.fp32.as_mut().unwrap();
+        for (input, buffer) in [fg, bg].into_iter().zip(&mut storage.buffers[..2]) {
+            for (dst, px) in buffer.bytes()[..bytes as usize].chunks_exact_mut(16).zip(input) {
+                for (word, value) in dst.chunks_exact_mut(4).zip(px.0) {
+                    word.copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        let mut constants = [0; 8];
+        constants[0] = d.params()[0];
+        let block = 64;
+        let mut s = self.stream();
+        let submit_bytes = s.bind_shader(FP32_SHADER)
+            .and_then(|s| s.constants(&constants))
+            .and_then(|s| s.shader_buffer(0, FP32_IDS[0], 0, bytes))
+            .and_then(|s| s.shader_buffer(1, FP32_IDS[1], 0, bytes))
+            .and_then(|s| s.shader_buffer(2, FP32_IDS[2], 0, bytes))
+            .and_then(|s| s.launch([block, 1, 1], [d.pixels().div_ceil(block), 1, 1]))
+            .and_then(|s| s.barrier()).ok_or(Error::Full)?.bytes();
+        self.submit(&[
+            Cmd::ToHost3d { ctx: CTX, id: FP32_IDS[0], bytes },
+            Cmd::ToHost3d { ctx: CTX, id: FP32_IDS[1], bytes },
+            Cmd::Submit { ctx: CTX, bytes: submit_bytes },
+            Cmd::FromHost3d { ctx: CTX, id: FP32_IDS[2], bytes },
+        ])?;
+        self.fp32.as_mut().unwrap().pending = Some(d);
+        Ok(())
+    }
+
+    fn fp32_finish(&mut self, out: &mut [Premul]) -> Result<(), Error> {
+        let d = self.fp32.as_mut().and_then(|fp| fp.pending.take()).ok_or(Error::NoCaps)?;
+        self.wait()?;
+        if out.len() != d.pixels() as usize { return Err(Error::Full); }
+        let storage = self.fp32.as_mut().unwrap();
+        let bytes = storage.buffers[2].bytes();
+        for (dst, px) in out.iter_mut().zip(bytes[..d.buffer_bytes() as usize].chunks_exact(16)) {
+            for (v, word) in dst.0.iter_mut().zip(px.chunks_exact(4)) {
+                *v = f32::from_le_bytes(word.try_into().unwrap());
+            }
+        }
+        Ok(())
+    }
+
+    fn fp32_failed(&mut self, e: Error) -> DeviceError {
+        if let Some(fp) = &mut self.fp32 {
+            fp.ready = false;
+            fp.pending = None;
+        }
+        if self.npend != 0 {
+            // Unacknowledged DMA: disable the queue, retain Gpu and its buffers
+            // for the lifetime of this kernel instead of returning physical pages.
+            self.stop();
+        }
+        if matches!(e, Error::NoCaps) { DeviceError::Unavailable } else { DeviceError::DeviceLost }
     }
 
     /// Sfondo dinamico calcolato dalla GPU, scritto direttamente nei pixel `px` (`w`×`h`):
@@ -565,6 +671,42 @@ impl Gpu {
         self.screen = None;
         self.npend = 0;
     }
+}
+
+impl hybrid::Backend for Gpu {
+    fn max_pixels(&self) -> u32 {
+        if self.running && self.three.is_some() && self.fp32.as_ref().is_none_or(|f| f.ready) {
+            FP32_PIXELS
+        } else { 0 }
+    }
+
+    fn begin(&mut self, fg: &[Premul], bg: &[Premul]) -> Result<(), DeviceError> {
+        // A caller contract error must not disrupt an existing batch.
+        hybrid::batch(fg, bg, self.max_pixels())?;
+        if self.fp32.as_ref().is_some_and(|fp| fp.pending.is_some()) {
+            return Err(DeviceError::Unsupported);
+        }
+        self.fp32_begin(fg, bg).map_err(|e| self.fp32_failed(e))
+    }
+
+    fn finish(&mut self, out: &mut [Premul]) -> Result<(), DeviceError> {
+        if self.fp32.as_ref().is_none_or(|fp| fp.pending.is_none()) {
+            return Err(DeviceError::Unsupported);
+        }
+        self.fp32_finish(out).map_err(|e| self.fp32_failed(e))
+    }
+}
+
+/// Internal service entry point (BSP graphics thread only). Inputs are validated
+/// kernel views, never memory directly borrowed by DMA from untrusted apps.
+pub(crate) fn composite_fp32(
+    fg: &View<'_, Premul>, bg: &View<'_, Premul>, out: &mut ViewMut<'_, Premul>,
+    policy: hybrid::Policy,
+) -> Result<hybrid::Report, hybrid::Error> {
+    let backend = if policy == hybrid::Policy::CpuOnly { None } else {
+        gpu().map(|g| g as &mut dyn hybrid::Backend)
+    };
+    hybrid::source_over(fg, bg, out, policy, backend)
 }
 
 impl Microkernel for Gpu {
@@ -1043,6 +1185,48 @@ pub fn resize_selftest() {
     puts(", virgl ns (staging incluso) ");
     put_dec(gpu_ns.min(u64::from(u32::MAX)) as u32);
     puts("\n");
+}
+
+/// Compare two backend calls using the same staging. Forced vs modeled policies
+/// test functionality; the model here is deliberately synthetic, not a benchmark.
+#[cfg(feature = "virgl-resize-test")]
+pub fn fp32_selftest() {
+    const W: u16 = 67;
+    const H: u16 = 142; // 9514 pixels: multiple staging batches, partial last workgroup
+    let n = usize::from(W) * usize::from(H);
+    let fg: alloc::vec::Vec<_> = (0..n).map(|i|
+        Premul::from_straight([(i % 41) as f32 * 0.25, -2.0, 0.25, (i % 5) as f32 * 0.25])
+    ).collect();
+    let bg = alloc::vec![Premul::from_straight([4.0, -0.5, 1.0, 0.5]); n];
+    let mut dst = alloc::vec![Premul([f32::NAN; 4]); n];
+    let mut cpu = dst.clone();
+    let fg = View::new(&fg, W, H, W.into()).unwrap();
+    let bg = View::new(&bg, W, H, W.into()).unwrap();
+    let ref_cpu = composite_fp32(&fg, &bg, &mut ViewMut::new(&mut cpu, W, H, W.into()).unwrap(),
+        hybrid::Policy::CpuOnly);
+    if ref_cpu.is_err() { puts("[fp32] FALLO: riferimento CPU\n"); return; }
+    let policy = hybrid::Policy::Auto { cpu_ps_per_pixel: 1000, gpu_setup_ps: 2000, gpu_ps_per_pixel: 500 };
+    let available = gpu().is_some_and(|g| hybrid::Backend::max_pixels(g) != 0);
+    let mixed = composite_fp32(&fg, &bg, &mut ViewMut::new(&mut dst, W, H, W.into()).unwrap(), policy);
+    let Ok(r) = mixed else { puts("[fp32] FALLO: backend misto\n"); return; };
+    if !available && r.gpu_pixels == 0 && r.cpu_pixels == n as u64 && dst == cpu {
+        puts("[ok] fp32 CPU automatico: 9514 pixel, nessun dispositivo compute\n");
+        return;
+    }
+    if dst != cpu || r.gpu_pixels == 0 || r.concurrent_cpu_pixels == 0 || r.gpu_batches < 2
+        || r.device_error.is_some() {
+        puts("[fp32] FALLO: confronto CPU/GPU o nessun lavoro misto\n"); return;
+    }
+    let mut again = alloc::vec![Premul::default(); usize::from(W)];
+    let a = View::new(fg.row(1).unwrap(), W, 1, W.into()).unwrap();
+    let b = View::new(bg.row(1).unwrap(), W, 1, W.into()).unwrap();
+    let forced = composite_fp32(&a, &b, &mut ViewMut::new(&mut again, W, 1, W.into()).unwrap(),
+        hybrid::Policy::GpuOnly);
+    if !matches!(forced, Ok(r) if r.gpu_pixels == u64::from(W)) ||
+        again.as_slice() != &cpu[usize::from(W)..usize::from(W) * 2] {
+        puts("[fp32] FALLO: secondo fotogramma sullo stesso staging\n"); return;
+    }
+    puts("[ok] fp32 virgl ibrido: 9514 pixel, CPU mentre GPU in coda, staging riusato\n");
 }
 
 /// Prova all'avvio. Con il 3D: la GPU calcola davvero, poi fusion divide un lavoro tra GPU e

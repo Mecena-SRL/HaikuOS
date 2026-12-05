@@ -9,10 +9,15 @@
 //! Regole: niente heap, dimensioni fisse, ogni programma passa da `check` prima dell'uso.
 #![cfg_attr(not(test), no_std)]
 
+pub mod commands;
+pub mod composite;
 pub mod cpu;
 pub mod kernels;
 pub mod render;
+pub mod rgba32;
+pub mod rgba32_hybrid;
 pub mod resize;
+pub mod surface;
 pub mod tgsi;
 
 /// Registri per programma.
@@ -38,6 +43,9 @@ pub enum Op {
     Gid(R),
     Mov(R, R),
     Add(R, R, R),
+    /// Float IEEE binary32, conservato nel registro come bit grezzi.
+    FAdd(R, R, R),
+    FMul(R, R, R),
     Sub(R, R, R),
     Mul(R, R, R),
     /// Metà alta del prodotto a 64 bit.
@@ -163,6 +171,12 @@ impl<const N: usize> Program<N> {
     }
     pub fn add(&mut self, a: R, b: R) -> R {
         self.op1(|d| Op::Add(d, a, b))
+    }
+    pub(crate) fn fadd(&mut self, a: R, b: R) -> R {
+        self.op1(|d| Op::FAdd(d, a, b))
+    }
+    pub(crate) fn fmul(&mut self, a: R, b: R) -> R {
+        self.op1(|d| Op::FMul(d, a, b))
     }
     pub fn sub(&mut self, a: R, b: R) -> R {
         self.op1(|d| Op::Sub(d, a, b))

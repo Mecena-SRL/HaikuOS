@@ -14,6 +14,8 @@ pub enum RenderError {
     InvalidSize,
     /// Il buffer non contiene tutti i pixel dichiarati.
     BufferTooSmall,
+    /// Un peso reciproco prospettico è nullo o supera il limite del pass.
+    PerspectiveWeight,
 }
 
 /// Pixel RGBA8: da meno a più significativo, rosso, verde, blu, alfa.
@@ -31,6 +33,19 @@ pub struct Vertex {
     pub u: u16,
     pub v: u16,
 }
+
+/// Vertice già proiettato. `inv_w` rappresenta un multiplo comune di 1/w:
+/// contano i rapporti tra i pesi, non l'unità. La proiezione e il clipping
+/// omogeneo restano al chiamante. La profondità z è già quella di finestra.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PerspectiveVertex {
+    pub screen: Vertex,
+    pub inv_w: u16,
+}
+
+/// Limite scelto perché pesi, attributi e arrotondamento entrino in u64
+/// anche per i triangoli più grandi rappresentabili con coordinate i16.
+pub const MAX_INV_W: u16 = 16_384;
 
 fn len(width: u16, height: u16) -> Result<usize, RenderError> {
     if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
@@ -57,6 +72,15 @@ impl<'a> Texture<'a> {
             height,
             texels,
         })
+    }
+
+    pub const fn extent(&self) -> [u16; 2] {
+        [self.width, self.height]
+    }
+
+    /// I soli texel della superficie dichiarata, senza l'eventuale coda del buffer.
+    pub const fn texels(&self) -> &'a [Rgba8] {
+        self.texels
     }
 
     fn sample(&self, u: u16, v: u16) -> Rgba8 {
@@ -96,13 +120,45 @@ impl<'a> CpuPass<'a> {
 
     /// Svuota il colore e porta ogni pixel alla profondità più lontana.
     pub fn clear(&mut self, color: Rgba8) {
-        self.color.fill(color);
-        self.depth.fill(u16::MAX);
+        self.clear_attachments(Some(color), Some(u16::MAX));
+    }
+
+    pub(crate) fn clear_attachments(&mut self, color: Option<Rgba8>, depth: Option<u16>) {
+        if let Some(color) = color {
+            self.color.fill(color);
+        }
+        if let Some(depth) = depth {
+            self.depth.fill(depth);
+        }
     }
 
     /// Campiona al centro del pixel, con regola top-left: due triangoli adiacenti non
     /// lasciano buchi o disegnano due volte il bordo comune. Entrambi i versi sono accettati.
     pub fn draw_triangle(&mut self, vertices: [Vertex; 3], texture: &Texture<'_>) {
+        self.draw_inner::<false>(vertices, [1; 3], texture);
+    }
+
+    /// Interpolazione prospettica delle UV, non della profondità di finestra.
+    /// Tutti i pesi sono verificati prima di scrivere colore o profondità.
+    pub fn draw_triangle_perspective(&mut self, vertices: [PerspectiveVertex; 3], texture: &Texture<'_>)
+        -> Result<(), RenderError>
+    {
+        let w = vertices.map(|v| v.inv_w);
+        if w.iter().any(|&v| v == 0 || v > MAX_INV_W) { return Err(RenderError::PerspectiveWeight); }
+        self.draw_checked_perspective(vertices.map(|v| v.screen), w, texture);
+        Ok(())
+    }
+
+    pub(crate) fn draw_checked_perspective(&mut self, screen: [Vertex; 3], w: [u16; 3], texture: &Texture<'_>) {
+        if w[0] == w[1] && w[1] == w[2] {
+            self.draw_triangle(screen, texture);
+        } else {
+            self.draw_inner::<true>(screen, w, texture);
+        }
+    }
+
+    fn draw_inner<const PERSPECTIVE: bool>(&mut self, vertices: [Vertex; 3], mut inv_w: [u16; 3],
+                                          texture: &Texture<'_>) {
         let [a, mut b, mut c] = vertices;
         let mut area = Edge::new(a, b).at(i64::from(c.x) * 2, i64::from(c.y) * 2);
         if area == 0 {
@@ -110,6 +166,7 @@ impl<'a> CpuPass<'a> {
         }
         if area < 0 {
             core::mem::swap(&mut b, &mut c);
+            if PERSPECTIVE { inv_w.swap(1, 2); }
             area = -area;
         }
 
@@ -142,8 +199,19 @@ impl<'a> CpuPass<'a> {
                     let z = interp(a.z, b.z, c.z);
                     if z < self.depth[idx] {
                         self.depth[idx] = z;
-                        let u = interp(a.u, b.u, c.u);
-                        let v = interp(a.v, b.v, c.v);
+                        let (u, v) = if PERSPECTIVE {
+                            // Ogni w[i] è non negativo e la somma è area < 2^34.
+                            // 1/w <= 2^14; la somma pesata per un u16 e il
+                            // margine di arrotondamento restano sotto 2^64.
+                            let [wa, wb, wc] = core::array::from_fn(|i| w[i] as u64 * u64::from(inv_w[i]));
+                            let denom = wa + wb + wc;
+                            let attr = |x: u16, y: u16, z: u16| {
+                                ((wa * u64::from(x) + wb * u64::from(y) + wc * u64::from(z) + denom / 2) / denom) as u16
+                            };
+                            (attr(a.u, b.u, c.u), attr(a.v, b.v, c.v))
+                        } else {
+                            (interp(a.u, b.u, c.u), interp(a.v, b.v, c.v))
+                        };
                         self.color[idx] = texture.sample(u, v);
                     }
                 }
