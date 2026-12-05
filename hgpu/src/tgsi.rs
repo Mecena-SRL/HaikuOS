@@ -133,6 +133,8 @@ pub fn emit<const N: usize>(p: &Program<N>, out: &mut [u8]) -> Result<usize, Err
             }
             Op::Mov(d, a) => w.op("MOV", r(d), &[r(a)])?,
             Op::Add(d, a, b) => w.op("UADD", r(d), &[r(a), r(b)])?,
+            Op::FAdd(d, a, b) => w.op("ADD", r(d), &[r(a), r(b)])?,
+            Op::FMul(d, a, b) => w.op("MUL", r(d), &[r(a), r(b)])?,
             Op::Sub(d, a, b) => {
                 w.op("INEG", s, &[r(b)])?;
                 w.op("UADD", r(d), &[r(a), s])?;

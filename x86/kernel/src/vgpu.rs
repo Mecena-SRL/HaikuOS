@@ -101,6 +101,8 @@ struct Three {
     out: Dma,
     #[cfg(feature = "virgl-resize-test")]
     resize: Option<ResizeBuffers>,
+    #[cfg(feature = "virgl-resize-test")]
+    fp32_test: Option<[Dma; 3]>,
 }
 
 #[cfg(feature = "virgl-resize-test")]
@@ -278,6 +280,8 @@ impl Gpu {
             out: Dma::new(4).ok_or(Error::QueueSize)?,
             #[cfg(feature = "virgl-resize-test")]
             resize: None,
+            #[cfg(feature = "virgl-resize-test")]
+            fp32_test: None,
         };
         let out = t.out.phys;
         self.three = Some(t);
@@ -392,6 +396,73 @@ impl Gpu {
         }
         for (pixel, raw) in output.iter_mut().zip(self.resize_buffers()?.stripe.bytes()[..dst_bytes as usize].chunks_exact(4)) {
             *pixel = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "virgl-resize-test")]
+    fn fp32_test_dispatch(&mut self, fg: &[[f32; 4]], bg: &[[f32; 4]],
+                          out: &mut [[f32; 4]]) -> Result<(), Error> {
+        use haiku_gpu::rgba32;
+        const IDS: [u32; 3] = [7, 8, 9];
+        const SHADER: u32 = 4;
+        const PAGE: u32 = 4096;
+        let d = u32::try_from(fg.len()).ok().and_then(rgba32::Dispatch::new).ok_or(Error::Full)?;
+        let bytes = d.buffer_bytes();
+        if bg.len() != fg.len() || out.len() != fg.len() || bytes > PAGE {
+            return Err(Error::Full);
+        }
+        let t = self.three.as_mut().ok_or(Error::NoCaps)?;
+        // One-shot probe. Keep DMA alive on all failure paths after attachment.
+        if t.fp32_test.is_some() {
+            return Err(Error::NoCaps);
+        }
+        let [a, b, c] = [
+            Dma::new(0).ok_or(Error::QueueSize)?,
+            Dma::new(0).ok_or(Error::QueueSize)?,
+            Dma::new(0).ok_or(Error::QueueSize)?,
+        ];
+        let addrs = [a.phys, b.phys, c.phys];
+        t.fp32_test = Some([a, b, c]);
+        for (i, input) in [fg, bg].into_iter().enumerate() {
+            let buffer = &mut t.fp32_test.as_mut().unwrap()[i];
+            for (dst, px) in buffer.bytes()[..bytes as usize].chunks_exact_mut(16).zip(input) {
+                for (word, value) in dst.chunks_exact_mut(4).zip(px) {
+                    word.copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        for (id, addr) in IDS.into_iter().zip(addrs) {
+            self.run(&[
+                Cmd::Buffer3d { id, bytes: PAGE },
+                Cmd::Attach { id, addr, len: PAGE },
+                Cmd::CtxAttach { ctx: CTX, id },
+            ])?;
+        }
+        self.compile(SHADER, &rgba32::program(), &mut [0u8; 4096])?;
+        let mut constants = [0; 8];
+        constants[0] = d.params()[0];
+        let block = 64;
+        let mut s = self.stream();
+        let submit_bytes = s.bind_shader(SHADER)
+            .and_then(|s| s.constants(&constants))
+            .and_then(|s| s.shader_buffer(0, IDS[0], 0, bytes))
+            .and_then(|s| s.shader_buffer(1, IDS[1], 0, bytes))
+            .and_then(|s| s.shader_buffer(2, IDS[2], 0, bytes))
+            .and_then(|s| s.launch([block, 1, 1], [d.pixels().div_ceil(block), 1, 1]))
+            .and_then(|s| s.barrier()).ok_or(Error::Full)?.bytes();
+        self.run(&[
+            Cmd::ToHost3d { ctx: CTX, id: IDS[0], bytes },
+            Cmd::ToHost3d { ctx: CTX, id: IDS[1], bytes },
+            Cmd::Submit { ctx: CTX, bytes: submit_bytes },
+            Cmd::FromHost3d { ctx: CTX, id: IDS[2], bytes },
+        ])?;
+        let t = self.three.as_mut().ok_or(Error::NoCaps)?;
+        let storage = t.fp32_test.as_mut().ok_or(Error::NoCaps)?;
+        for (dst, px) in out.iter_mut().zip(storage[2].bytes()[..bytes as usize].chunks_exact(16)) {
+            for (v, word) in dst.iter_mut().zip(px.chunks_exact(4)) {
+                *v = f32::from_le_bytes(word.try_into().map_err(|_| Error::Full)?);
+            }
         }
         Ok(())
     }
@@ -1043,6 +1114,31 @@ pub fn resize_selftest() {
     puts(", virgl ns (staging incluso) ");
     put_dec(gpu_ns.min(u64::from(u32::MAX)) as u32);
     puts("\n");
+}
+
+/// Boot probe: partial workgroup, transparent/opaque inputs, negative and HDR values.
+#[cfg(feature = "virgl-resize-test")]
+pub fn fp32_selftest() {
+    use haiku_gpu::rgba32::Premul;
+    let Some(g) = gpu() else {
+        puts("[fp32] FALLO: virtio-gpu non disponibile\n");
+        return;
+    };
+    let fg: alloc::vec::Vec<_> = (0..67).map(|i|
+        Premul::from_straight([i as f32 * 0.25, -2.0, 0.25, (i % 5) as f32 * 0.25]).0
+    ).collect();
+    let bg = alloc::vec![Premul::from_straight([4.0, -0.5, 1.0, 0.5]).0; fg.len()];
+    let mut dst = alloc::vec![[f32::NAN; 4]; fg.len()];
+    if let Err(e) = g.fp32_test_dispatch(&fg, &bg, &mut dst) {
+        fail("fp32 run", e);
+        return;
+    }
+    // Binary-fraction fixture: the reference operations here are exact.
+    if dst.iter().zip(fg.iter().zip(&bg)).all(|(d, (a, b))| *d == Premul(*a).over(Premul(*b)).0) {
+        puts("[ok] fp32 virgl: 67 pixel RGBA uguali alla CPU\n");
+    } else {
+        puts("[fp32] FALLO: pixel diversi dal riferimento CPU\n");
+    }
 }
 
 /// Prova all'avvio. Con il 3D: la GPU calcola davvero, poi fusion divide un lavoro tra GPU e

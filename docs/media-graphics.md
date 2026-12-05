@@ -108,3 +108,65 @@ profili: al massimo una unità nel riferimento arrotondato a 16 bit.
 
 Specifiche: [layout video a 10 bit](https://learn.microsoft.com/en-us/windows/win32/medfound/10-bit-and-16-bit-yuv-video-formats),
 [ITU-R BT.709](https://www.itu.int/rec/R-REC-BT.709).
+
+## Precisione da post-produzione e copertura verificata
+
+Qui **32 bit** significa **32 bit float per canale**: una superficie RGBA32F
+usa 16 byte/pixel e mantiene componenti RGB negative o sopra il bianco
+nominale. Non è sinonimo di RGBA8 (32 bit totali per pixel) né di una
+profondità dichiarata dal codec. **4:4:4** significa croma a piena
+risoluzione; il quarto componente di **4:4:4:4** è l'alpha, che ha profondità
+e interpretazione proprie.
+
+| Percorso | Verificato | Non implica |
+| --- | --- | --- |
+| OpenEXR RGB(A) HALF/FLOAT | Lettura nativa Rust di file single-part scanline non compressi. Due file reali generati da FFmpeg, 1.024 pixel ciascuno, inclusi valori negativi, maggiori di 1 e alpha. | EXR ZIP/PIZ/DWA, tiled/deep, multilayer, scrittura o color management. |
+| Planare YUVA | Superfici già decodificate, 4:2:0/4:2:2/4:4:4, campioni 8/10/12/14/16 bit in parole native, alpha indipendente a piena risoluzione. Matrice CPU, preserva headroom e transfer; niente arrotondamento a otto bit. | Decodifica, EOTF, chroma siting sofisticato o compatibilità con qualsiasi profilo hardware. |
+| H.264 / H.265, ProRes 4444 | File sintetici decodificati da FFmpeg **fuori** da HaikuOS, rispettivamente planar 4:2:2 10 bit e YUVA 4:4:4 12 bit; ingestion e valori verificati nella libreria. FFV1 e MPEG-2 verificati allo stesso modo. | Codec installati su HaikuOS o validazione su una clip Sony XAVC. |
+| RAW Bayer | Demosaic bilineare CPU di campioni già spacchettati per quattro pattern, con livelli di nero/bianco per fase, uscita RGB float in primarie camera senza clipping. | Apertura di DNG, ARW, CR3, NEF, BRAW, ProRes RAW o R3D. Neppure white balance o una pipeline RAW di produzione. |
+| Compositing | Source-over RGBA32F lineare associato in Rust scalare e shader compute TGSI; QEMU virtio-vga-gl/Mesa llvmpipe verifica 67 pixel, incluse componenti negative e sopra 1, con CPU come riferimento. | Accelerazione nativa fisica, prova multi-GPU, benchmark, decode hardware o pass già collegato alle app. |
+
+Riferimenti controllati: in [Blender imbuf/OpenEXR](https://github.com/blender/blender/blob/main/source/blender/imbuf/intern/openexr/openexr_api.cpp)
+HALF e FLOAT sono scelte distinte; il [color management](https://github.com/blender/blender/blob/main/source/blender/imbuf/intern/colormanagement.cc)
+separa ingest, scena lineare e trasformazione di visione tramite OCIO.
+In FFmpeg, [pixdesc](https://github.com/FFmpeg/FFmpeg/blob/master/libavutil/pixdesc.c)
+descrive separatamente profondità, piano, ordine ed alpha;
+[proresdec](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/proresdec.c)
+separa le varianti con alpha; [hwcontext](https://github.com/FFmpeg/FFmpeg/blob/master/libavutil/hwcontext.h)
+separa dispositivi, pool, mapping e copie. Il reader usa il
+[layout OpenEXR](https://openexr.com/en/latest/OpenEXRFileLayout.html), senza
+importare codice dai progetti di riferimento.
+
+Per fare il passo successivo nei workflow creativi:
+
+1. Prima clip reale **Sony FX6 XAVC-I / H.264 4:2:2 10 bit**, con seek,
+   side data, timeline e confronto colorimetrico con riferimento. Sul ramo
+   foto: DNG non compresso, metadati camera e demosaic; su EXR: ZIP/ZIPS e
+   chromaticities. Tenere il decoder in un servizio sandboxato in userland.
+2. Descrivere i backend di decode/encode per **codec, profilo, formato
+   pixel, alpha, profondità e dimensione**. Usare l'engine video solo per
+   capacità provate. Usare compute GPU per conversione, scale, grade,
+   denoise e compositing quando conviene; fallback CPU senza abbassare
+   silenziosamente la precisione. Misurare l'intera tratta incluse copie e
+   sincronizzazione, e tenere gruppi di pass sul dispositivo che possiede
+   già le superfici. Nessuna somma virtuale delle VRAM.
+3. Per HDR e VFX: transfer e primarie espliciti, gestione ACES/OCIO o
+   equivalenti validati, alpha dichiarato, attach/import di superfici e
+   regolazione budget memoria. Esporre decode/compute senza assumerli
+   automaticamente compatibili: separati da demux, audio e sincronizzazione.
+4. Per codec e RAW proprietari, inventario separato per piattaforma e
+   licenze prima della distribuzione. Un eventuale adattatore del
+   [Blackmagic RAW SDK](https://www.blackmagicdesign.com/event/blackmagicrawinstaller)
+   non renderebbe il binario vendor un decoder Rust o universalmente
+   portabile. ProRes 4444 e ProRes RAW sono percorsi distinti. Priorità
+   a FATE/confronti su vecchi MPEG, DV e archivi AVI più una matrice per
+   AV1/VP9 e codec mezzanine, con decode/encode/remux disgiunti.
+
+Riproduzione su host Linux, con FFmpeg che espone libx264/libx265 e i
+codec di test. Non aggiunge FFmpeg come dipendenza di HaikuOS:
+
+```sh
+bash media-gpu/scripts/test-reference.sh
+KERNEL_FEATURES=virgl-resize-test bash x86/scripts/build.sh
+bash x86/scripts/test-virgl-resize.sh
+```

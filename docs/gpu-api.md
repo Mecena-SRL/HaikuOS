@@ -135,3 +135,19 @@ Test del contratto: `cargo test --manifest-path hgpu/Cargo.toml --test commands`
   successivo del driver deve preservare lo stesso contratto.
 
 [Riferimento source-over W3C](https://www.w3.org/TR/compositing-1/).
+
+### Compute RGBA32F per compositing
+
+`rgba32` contiene un pass source-over su RGBA lineare premoltiplicato.
+L'IR conserva il valore float come bit binary32, con operazioni ADD/MUL
+float distinte dalle operazioni intere. Il dispatch usa tre buffer distinti
+da 16 byte per pixel e protegge le lane eccedenti. L'interprete CPU e la
+traduzione TGSI condividono la definizione del pass; il percorso CPU diretto
+accetta stride e non alloca. Le primarie comuni e la linearizzazione sono
+responsabilità del chiamante. Il profilo di contratto non richiede parità
+bit per bit fra driver per subnormali, eccezioni o contrazione FMA.
+
+L'immagine opzionale `virgl-resize-test` verifica anche upload dei due
+ingressi, compute, fence e readback FP32. Il caso con frazioni binarie
+ha confronto esatto CPU, inclusi HDR numerico e alpha; non è una
+misura di throughput né la prova di un driver fisico.

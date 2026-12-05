@@ -6,6 +6,9 @@
 extern crate alloc;
 
 pub mod yuv10;
+pub mod frame;
+pub mod bayer;
+pub mod exr;
 
 use alloc::{vec, vec::Vec};
 
