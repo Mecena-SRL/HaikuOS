@@ -76,3 +76,35 @@ cargo test --locked --release --manifest-path hgpu/Cargo.toml
 cargo test --locked --release --manifest-path media-gpu/Cargo.toml
 cargo test --locked --release --manifest-path prisma/Cargo.toml
 ```
+
+## Superfici 10 bit e compositing ad alta precisione
+
+`haiku_media::yuv10` importa piani P010 (4:2:0) e P210 (4:2:2)
+**già decodificati**, con due stride e formati espliciti. La matrice lavora
+direttamente sui dieci bit del segnale, con coefficienti BT.601, BT.709 o
+BT.2020 a luminanza non costante e range pieno o limitato. L'uscita R'G'B'
+può mantenere valori con segno e oltre il bianco nominale, oppure essere
+limitata esplicitamente a 16 bit. La scelta del transfer (es. PQ o HLG)
+viene conservata, ma qui non si applicano EOTF, conversione di gamut,
+tone mapping o ricostruzione avanzata del croma. Non usare l'uscita
+codificata come se fosse già lineare per il compositing.
+
+Il compositing in luce lineare definito in [haiku-gpu](gpu-api.md) è un pass
+separato. Queste basi non aggiungono decoder XAVC/ProRes RAW, accelerazione
+nativa nelle app o una pipeline grading HDR completa.
+
+```sh
+cargo test --locked --release --manifest-path hgpu/Cargo.toml
+cargo test --locked --release --manifest-path media-gpu/Cargo.toml
+cargo run --locked --release --manifest-path media-gpu/Cargo.toml --example precision_4k
+```
+
+Il benchmark misura CPU e buffer già allocati, non playback, codec, latenza
+dell'applicazione o prestazioni della GPU. Un'esecuzione di riferimento
+sul runner x86-64 (3840×2160): circa 47,7 ms per source-over scalare e
+16,8 ms tramite il blit SSE2, con parità degli output verificata separatamente.
+Il confronto numerico della matrice YUV copre 24.576 triplette nei sei
+profili: al massimo una unità nel riferimento arrotondato a 16 bit.
+
+Specifiche: [layout video a 10 bit](https://learn.microsoft.com/en-us/windows/win32/medfound/10-bit-and-16-bit-yuv-video-formats),
+[ITU-R BT.709](https://www.itu.int/rec/R-REC-BT.709).

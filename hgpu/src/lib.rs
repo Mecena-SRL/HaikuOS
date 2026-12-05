@@ -10,10 +10,12 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod commands;
+pub mod composite;
 pub mod cpu;
 pub mod kernels;
 pub mod render;
 pub mod resize;
+pub mod surface;
 pub mod tgsi;
 
 /// Registri per programma.

@@ -5,7 +5,7 @@
 //! Contratto Rust locale, non un formato su filo né un ABI di sistema. I riferimenti
 //! restano prestati al chiamante: non sono handle GPU o un permesso d'accesso.
 
-use crate::render::{CpuPass, Rgba8, Texture, Vertex};
+use crate::render::{CpuPass, Rgba8, Texture, Vertex, MAX_INV_W};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadOp<T> {
@@ -43,6 +43,8 @@ pub enum Command {
     BindTexture(u16),
     /// Lista non indicizzata di triangoli; `count` deve essere un multiplo positivo di tre.
     Draw { first: u32, count: u32 },
+    /// I pesi reciproci sono una vista parallela alla tabella di vertici.
+    DrawPerspective { first: u32, count: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +104,8 @@ pub enum ErrorKind {
     TextureNotBound,
     InvalidVertexCount,
     VertexRangeOutOfBounds,
+    PerspectiveRangeOutOfBounds,
+    InvalidPerspectiveWeight,
 }
 
 impl<'a> RenderPass<'a> {
@@ -115,6 +119,15 @@ impl<'a> RenderPass<'a> {
         &self,
         resources: Bindings<'b>,
     ) -> Result<ValidatedPass<'a, 'b>, SubmitError> {
+        self.validate_with_perspective(resources, &[])
+    }
+
+    /// Valida anche la vista parallela dei pesi di prospettiva, se usata.
+    pub fn validate_with_perspective<'b>(
+        &self,
+        resources: Bindings<'b>,
+        inv_w: &'b [u16],
+    ) -> Result<ValidatedPass<'a, 'b>, SubmitError> {
         let mut bound = false;
         for (command, op) in self.commands.iter().enumerate() {
             let error = |kind| SubmitError { command, kind };
@@ -125,7 +138,7 @@ impl<'a> RenderPass<'a> {
                     }
                     bound = true;
                 }
-                Command::Draw { first, count } => {
+                Command::Draw { first, count } | Command::DrawPerspective { first, count } => {
                     if !bound {
                         return Err(error(ErrorKind::TextureNotBound));
                     }
@@ -135,6 +148,13 @@ impl<'a> RenderPass<'a> {
                     if vertex_slice(resources.vertices, first, count).is_none() {
                         return Err(error(ErrorKind::VertexRangeOutOfBounds));
                     }
+                    if matches!(op, Command::DrawPerspective { .. }) {
+                        let weights = vertex_slice(inv_w, first, count)
+                            .ok_or_else(|| error(ErrorKind::PerspectiveRangeOutOfBounds))?;
+                        if weights.iter().any(|&v| v == 0 || v > MAX_INV_W) {
+                            return Err(error(ErrorKind::InvalidPerspectiveWeight));
+                        }
+                    }
                 }
             }
         }
@@ -142,13 +162,14 @@ impl<'a> RenderPass<'a> {
             desc: self.desc,
             commands: self.commands,
             resources,
+            inv_w,
         })
     }
 }
 
 /// Usa addizione e conversioni controllate per mantenere la stessa semantica
 /// sui target a 32 bit e su quelli a 64 bit, anche per input al limite.
-fn vertex_slice(vertices: &[Vertex], first: u32, count: u32) -> Option<&[Vertex]> {
+fn vertex_slice<T>(vertices: &[T], first: u32, count: u32) -> Option<&[T]> {
     let end = usize::try_from(first.checked_add(count)?).ok()?;
     let first = usize::try_from(first).ok()?;
     vertices.get(first..end)
@@ -158,11 +179,14 @@ pub struct ValidatedPass<'a, 'b> {
     desc: PassDesc,
     commands: &'a [Command],
     resources: Bindings<'b>,
+    inv_w: &'b [u16],
 }
 
 pub struct Draw<'a> {
     /// Multiplo positivo di tre vertici, in ordine di disegno.
     pub vertices: &'a [Vertex],
+    /// None per il vecchio percorso affine.
+    pub inv_w: Option<&'a [u16]>,
     pub texture: &'a Texture<'a>,
 }
 
@@ -181,11 +205,17 @@ impl<'a, 'b> ValidatedPass<'a, 'b> {
                     texture = Some(&self.resources.textures[usize::from(i)]);
                     None
                 }
-                Command::Draw { first, count } => Some(Draw {
-                    vertices: vertex_slice(self.resources.vertices, first, count)
-                        .expect("validated vertex range"),
-                    texture: texture.expect("validated texture binding"),
-                }),
+                Command::Draw { first, count } | Command::DrawPerspective { first, count } => {
+                    Some(Draw {
+                        vertices: vertex_slice(self.resources.vertices, first, count)
+                            .expect("validated vertex range"),
+                        inv_w: matches!(command, Command::DrawPerspective { .. }).then(|| {
+                            vertex_slice(self.inv_w, first, count)
+                                .expect("validated perspective range")
+                        }),
+                        texture: texture.expect("validated texture binding"),
+                    })
+                }
             })
     }
 }
@@ -199,6 +229,16 @@ impl CpuPass<'_> {
         resources: Bindings<'_>,
     ) -> Result<(), SubmitError> {
         self.execute(&pass.validate(resources)?);
+        Ok(())
+    }
+
+    pub fn submit_with_perspective(
+        &mut self,
+        pass: &RenderPass<'_>,
+        resources: Bindings<'_>,
+        inv_w: &[u16],
+    ) -> Result<(), SubmitError> {
+        self.execute(&pass.validate_with_perspective(resources, inv_w)?);
         Ok(())
     }
 
@@ -216,8 +256,18 @@ impl CpuPass<'_> {
         };
         self.clear_attachments(as_option(desc.color), depth);
         for draw in pass.draws() {
-            for triangle in draw.vertices.chunks_exact(3) {
-                self.draw_triangle([triangle[0], triangle[1], triangle[2]], draw.texture);
+            if let Some(weights) = draw.inv_w {
+                for (triangle, w) in draw.vertices.chunks_exact(3).zip(weights.chunks_exact(3)) {
+                    self.draw_checked_perspective(
+                        [triangle[0], triangle[1], triangle[2]],
+                        [w[0], w[1], w[2]],
+                        draw.texture,
+                    );
+                }
+            } else {
+                for triangle in draw.vertices.chunks_exact(3) {
+                    self.draw_triangle([triangle[0], triangle[1], triangle[2]], draw.texture);
+                }
             }
         }
     }

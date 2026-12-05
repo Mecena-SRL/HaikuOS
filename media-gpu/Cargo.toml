@@ -11,5 +11,4 @@ description = "Pipeline media applicativa: codec Prisma, compute e pianificazion
 prisma = { path = "../prisma" }
 haiku-fusion = { path = "../fusion" }
 
-[dev-dependencies]
 haiku-gpu = { path = "../hgpu" }

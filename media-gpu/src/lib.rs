@@ -5,6 +5,8 @@
 #![no_std]
 extern crate alloc;
 
+pub mod yuv10;
+
 use alloc::{vec, vec::Vec};
 
 use haiku_fusion::resize::{FrameSize, Options, Profile, Resize, ResizeError, Stripe};

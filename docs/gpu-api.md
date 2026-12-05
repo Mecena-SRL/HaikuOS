@@ -114,3 +114,24 @@ Anteprima host: `cargo run --release --manifest-path hgpu/Cargo.toml --example r
 Non ci sono ancora ABI tra processi, comandi hardware, fence, coda asincrona, shader di
 vertice/frammento o swapchain. Il backend virgl compute non è coinvolto in questo pass.
 Test del contratto: `cargo test --manifest-path hgpu/Cargo.toml --test commands`.
+
+## Precisione e pass a risoluzione indipendente
+
+- `surface::{View, ViewMut}`: superfici prestate con dimensione e stride
+  verificati. Le righe di padding non vengono lette come pixel né scritte.
+- `commands::DrawPerspective`: rapporto 1/w esplicito, conservato in una
+  vista parallela ai vertici e verificato prima di clear e disegno. Le UV
+  sono corrette in prospettiva; z è già profondità di finestra. Clipping
+  omogeneo e proiezione restano a monte. Pesi uguali usano il percorso affine.
+- `composite::blit`: nearest o bilineare al centro del pixel, gain in luce
+  lineare, sostituzione o Porter–Duff source-over premoltiplicato. RGBA UNORM
+  16 per canale, **lineare SDR**, non f16/HDR. Il filtro dei pixel trasparenti
+  non incorpora RGB estraneo all'alpha. Il blit 1:1 evita i calcoli di
+  campionamento; source-over elabora due pixel per vettore su x86-64 quando
+  SSE2 è abilitato nel target. Il percorso scalare resta disponibile sugli
+  altri target ed è il riferimento bit per bit.
+- Tutti questi sono percorsi **CPU**. Questo non aggiunge una compatibilità API
+  Metal/Vulkan/OpenGL, né sposta quei pass su una GPU fisica. Il pass
+  successivo del driver deve preservare lo stesso contratto.
+
+[Riferimento source-over W3C](https://www.w3.org/TR/compositing-1/).
