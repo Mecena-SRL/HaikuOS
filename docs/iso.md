@@ -17,7 +17,7 @@ Stato: avvio verificato in QEMU 8.2 con BIOS e con firmware UEFI (OVMF), seriale
 Requisiti (Debian/Ubuntu):
 
 ```sh
-sudo apt-get install -y qemu-system-x86 nasm binutils grub-pc-bin grub-common xorriso mtools
+sudo apt-get install -y qemu-system-x86 nasm binutils grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools ovmf
 rustup target add x86_64-unknown-none
 ```
 
@@ -33,6 +33,8 @@ Comando (da `x86/`):
 - **QEMU (UEFI):** `qemu-system-x86_64 -machine q35 -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=OVARS.fd -cdrom build/haikuos.iso -m 512M -vga std` (`OVARS.fd` è una copia di `OVMF_VARS_4M.fd`)
 - **VirtualBox:** nuova VM, tipo "Other / Unknown (64-bit)", 512 MB RAM, grafica VBoxVGA o VMSVGA, collega `haikuos.iso` come CD e avvia.
 - **Controllo automatico:** `./scripts/test-iso.sh` (QEMU headless, seriale in `build/iso_serial.log`, screenshot in `build/iso_screen.ppm`).
+- **UEFI + virtio-gpu (QEMU):** `bash scripts/test-iso-virtio.sh` controlla la scrivania e il driver GPU dal seriale. Usa OVMF e una copia temporanea delle variabili del firmware. Se OVMF è in un'altra posizione, indica `OVMF_CODE` e `OVMF_VARS` della stessa versione.
+- **Profilo 3D opzionale:** `VIRGL=1 bash scripts/test-iso-virtio.sh` richiede QEMU con GTK/OpenGL e virgl; in assenza di una sessione grafica usa Xvfb (oltre ai driver Mesa). Il profilo QEMU non sostituisce una prova nell'app UTM.
 
 ## Note
 
