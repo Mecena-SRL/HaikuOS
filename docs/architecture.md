@@ -15,9 +15,10 @@ HaikuOS è un sistema operativo modulare, leggero e sicuro.
 
 ## 1bis. Linguaggi
 
-- **Rust `no_std`** per kernel, agenti e servizi.
-- **Assembly** solo per l'avvio.
-- **C** come alternativa, se Rust risulta troppo grande per la Game Boy Advance. **Da verificare** con una misura reale.
+- **Rust** per il codice di HaikuOS, compresi kernel, servizi, driver, runtime e stack grafico. `no_std` sui profili e nei componenti che non possono dipendere dalla libreria standard. L'Assembly esistente resta confinato ai confini macchina dove è necessario, come avvio, trap e cambio di contesto.
+- **Prestazioni ed efficienza sono vincoli verificabili.** Per le macchine piccole si riduce il profilo e si misura ciò che entra in memoria, non si cambia linguaggio. Il firmware firmato di un dispositivo, quando esplicitamente ammesso, rimane separato dal codice del sistema.
+- **Percorso nativo diretto quando possibile.** Il [selettore CPU](cpu-runtime.md) distingue una variante nativa da una CPU ospite registrata. Entrambe usano lo stesso contratto di sandbox; il traduttore ospite non è ancora implementato.
+- **Un solo contratto grafico, backend distinti.** Vedi [API GPU](gpu-api.md) per compute e rasterizzazione di riferimento, e [Fusion](fusion-gpu.md) per pianificazione eterogenea. Un backend dichiara solo ciò che è supportato e verificato; le misure in VM non valgono come collaudo di GPU fisiche.
 
 ## 2. Gli strati
 

@@ -79,3 +79,19 @@ cd hgpu && cargo test
 cd desk && cargo test --lib art_gpu
 cd x86 && ./scripts/build.sh && ./scripts/test-virtio-gpu.sh
 ```
+
+## 8. Primo pass grafico (backend CPU di riferimento)
+
+`haiku_gpu::render` è il primo contratto minimo per un **draw**, distinto dal linguaggio di
+calcolo descritto sopra. `CpuPass` riceve dal chiamante i buffer colore RGBA8 e profondità
+a 16 bit; `Texture` prende in prestito i texel. Non usa heap, dipendenze esterne o codice
+`unsafe`. `draw_triangle` prende vertici già proiettati sullo schermo e implementa campionamento
+al centro del pixel, ritaglio ai bordi, regola top-left, interpolazione affine di UV e profondità,
+texture nearest e test di profondità. Non è ancora una API completa tipo Metal/OpenGL: non
+ci sono presentazione, shader di vertice/frammento, prospettiva, blending o code applicative.
+
+Questo pass gira **sulla CPU**: serve come fallback e come riferimento per verificare lo stesso
+disegno su un futuro backend virgl. Il percorso virgl già presente resta il percorso **compute**;
+questo pass non aggiunge draw hardware, un driver nativo o una prova su GPU fisiche.
+Test: `cargo test --manifest-path hgpu/Cargo.toml --test render`.
+Anteprima host: `cargo run --release --manifest-path hgpu/Cargo.toml --example render_ppm > triangle.ppm`.

@@ -11,6 +11,8 @@
 
 pub mod cpu;
 pub mod kernels;
+pub mod render;
+pub mod resize;
 pub mod tgsi;
 
 /// Registri per programma.

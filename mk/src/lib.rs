@@ -10,6 +10,7 @@ pub mod bus;
 pub mod ledger;
 pub mod proto;
 pub mod chan;
+pub mod cpu_runtime;
 pub mod fdt;
 pub mod ring;
 pub mod sandbox;

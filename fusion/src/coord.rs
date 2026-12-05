@@ -179,14 +179,19 @@ impl Default for Coordinator {
     }
 }
 
+fn new_tuner() -> (Tuner, [KnobId; 3]) {
+    let mut tuner = Tuner::new(16);
+    let mut knobs = [KnobId(0); 3];
+    for (k, name) in knobs.iter_mut().zip(KNOBS) {
+        // Tre manopole nuove in un Tuner vuoto: non può fallire.
+        *k = tuner.add(name, 3).unwrap_or(KnobId(0));
+    }
+    (tuner, knobs)
+}
+
 impl Coordinator {
     pub fn new() -> Coordinator {
-        let mut tuner = Tuner::new(16);
-        let mut knobs = [KnobId(0); 3];
-        for (k, name) in knobs.iter_mut().zip(KNOBS) {
-            // Tre manopole nuove in un Tuner vuoto: non può fallire.
-            *k = tuner.add(name, 3).unwrap_or(KnobId(0));
-        }
+        let (tuner, knobs) = new_tuner();
         Coordinator {
             slots: [None; MAX_DEV],
             grant: Grant::NONE,
@@ -279,9 +284,17 @@ impl Coordinator {
                 s.state = DevState::Down;
             }
         }
-        for &k in &self.knobs {
-            self.tuner.restore(k, Strategy::All as u8, 0);
+        // restore() mantiene le varianti scartate. Dopo una nuova sonda quei
+        // risultati descrivono l'insieme precedente di dispositivi e non sono
+        // più validi. Conserva solo la quota di esplorazione già concessa.
+        let (mut tuner, knobs) = new_tuner();
+        tuner.grant(self.tuner.tokens());
+        tuner.freeze(self.tuner.frozen());
+        for &k in &knobs {
+            tuner.restore(k, Strategy::All as u8, 0);
         }
+        self.tuner = tuner;
+        self.knobs = knobs;
         self.clock_ns = now;
         self.slots.iter().flatten().filter(|s| s.state == DevState::Ready).count()
     }
