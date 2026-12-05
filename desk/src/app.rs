@@ -71,7 +71,7 @@ impl AppKind {
             AppKind::Mail => "Posta",
             AppKind::Tools => "Strumenti",
             AppKind::Phone => "Telefono",
-            AppKind::Documents => "Documenti",
+            AppKind::Documents => "Carta",
             AppKind::Server => "Server",
         }
     }
@@ -123,7 +123,7 @@ impl AppKind {
             AppKind::Clock => "orologio ora cronometro timer sveglia",
             AppKind::Contacts => "contatti rubrica numeri telefono persone",
             AppKind::Phone => "telefono chiamate sms messaggi tastierino numeri",
-            AppKind::Documents => "documenti word pages docs testo titoli office",
+            AppKind::Documents => "carta documenti word pages docs testo titoli office",
             AppKind::Server => "server nas rete servizi utenti gruppi condivisione cartelle vpn backup cloud synology",
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
@@ -283,7 +283,12 @@ pub struct Media {
     pub cmd: u8,
 }
 
+/// Save only after the platform has committed the document. For a new file
+/// the adapter must refuse collisions even if not yet displayed by the desk.
+pub type OfficeStore = fn(name: &str, data: &[u8], replace: bool) -> bool;
+
 pub struct Ctx<'a> {
+    pub office_store: Option<OfficeStore>,
     pub fs: &'a mut Fs,
     pub media: &'a mut Media,
     pub th: &'a Theme,

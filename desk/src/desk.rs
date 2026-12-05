@@ -169,6 +169,7 @@ pub struct Desk {
     pub fonts: Fonts,
     pub icons: Icons,
     pub fs: Fs,
+    pub office_store: Option<crate::app::OfficeStore>,
     pub thumbs: Thumbs,
     pub media: Media,
     pub wins: Vec<Win>,
@@ -252,6 +253,7 @@ macro_rules! ctx {
     ($s:ident) => {
         Ctx {
             fs: &mut $s.fs,
+            office_store: $s.office_store,
             media: &mut $s.media,
             th: &$s.th,
             cfg: &mut $s.cfg,
@@ -303,6 +305,7 @@ impl Desk {
             fonts: Fonts::new(),
             icons: Icons::new(),
             fs: Fs::new(),
+            office_store: None,
             thumbs: Thumbs::default(),
             media: Media { volume: 650, ..Media::default() },
             wins: Vec::new(),
@@ -4782,7 +4785,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Terminal => "Riga di comando",
         AppKind::Settings => "Impostazioni di sistema",
         AppKind::Editor => "Editor di testo",
-        AppKind::Documents => "Documenti con titoli e stili",
+        AppKind::Documents => "Scrittura, stili e interruzioni",
         AppKind::Calculator => "Calcoli e conversioni",
         AppKind::Dictionary => "Parole e traduzioni",
         AppKind::Studio => "Crea e gioca videogiochi",

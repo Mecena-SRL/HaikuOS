@@ -37,6 +37,41 @@ fn main() {
         d.tick(1000);
         d
     };
+    if want("carta") {
+        use haiku_desk::geom::Rect;
+        let mut d = new(10);
+        let docs = d.fs.docs;
+        let groups = [
+            ("Napoli a passo ridotto", 1),
+            ("Dossier di documentario", 2),
+            ("Un archivio in movimento.", 0),
+            ("Il progetto attraversa le immagini e le voci del Fondo Salvatore Confessore, a partire dai materiali di Camerafilm.", 0),
+            ("L’archivio", 2),
+            ("Pellicole e testimonianze da mettere in dialogo con le riprese contemporanee.", 0),
+        ];
+        let lines: Vec<_> = groups.iter().map(|(s, _)| s.to_string()).collect();
+        let fmt: Vec<_> = groups.iter().map(|(_, h)| haiku_office::rich::Fmt::new(*h, 0, false, false)).collect();
+        let text = haiku_desk::apps::documents::encode(&lines, &fmt);
+        let size = text.len() as u64;
+        let f = d.fs.add(docs, "Napoli a passo ridotto.hdoc", haiku_desk::fs::Kind::Rich(text), size, 0);
+        let id = d.open(AppKind::Documents, Some(f));
+        d.cfg.title = haiku_desk::config::TitleAlign::Toolbar;
+        d.set_frame(id, Rect::new((d.w / 20).max(5), 48, d.w * 9 / 10, (d.h - 125).max(260)));
+        shot(&mut d, &dir, "carta");
+        if (d.w, d.h) == (1920, 1080) {
+            d.click(1092, 69); // Formato
+            shot(&mut d, &dir, "carta_formato");
+            d.click(993, 69);  // Interruzioni, menu reale
+            shot(&mut d, &dir, "carta_interruzioni");
+            d.click(1000, 132); // Sezione · pagina successiva
+            d.key(Key::Char('s'), Mods::CMD);
+            let Some(node) = d.fs.get(f) else { panic!("Documento non trovato"); };
+            let haiku_desk::fs::Kind::Rich(ref body) = node.kind else { panic!("Formato nativo atteso"); };
+            let (_, fmts) = haiku_desk::apps::documents::decode(body);
+            assert!(fmts.iter().any(|f| f.break_before() == haiku_office::rich::BreakBefore::SectionNext));
+            shot(&mut d, &dir, "carta_sezione");
+        }
+    }
     if want("documenti") {
         let mut d = new(10);
         let docs = d.fs.docs;

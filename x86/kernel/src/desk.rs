@@ -84,6 +84,18 @@ pub fn run(f: &Fb) -> ! {
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     let mut d = Desk::new(f.w, f.h, scale);
+    d.office_store = Some(crate::kfs::carta_write);
+    for (name, data) in crate::kfs::carta_files() {
+        let size = data.len() as u64;
+        let kind = if name.ends_with(".hdoc") {
+            let Ok(text) = alloc::string::String::from_utf8(data) else { continue };
+            haiku_desk::fs::Kind::Rich(text)
+        } else {
+            haiku_desk::fs::Kind::Office(data)
+        };
+        let docs = d.fs.docs;
+        d.fs.add(docs, &name, kind, size, 0);
+    }
     d.set_wall_gen(Some(crate::vgpu::wallpaper));
     d.set_time(now_time());
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
