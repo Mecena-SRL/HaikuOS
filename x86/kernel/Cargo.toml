@@ -43,6 +43,8 @@ haiku-blk = { path = "../../blk" }
 haiku-disks = { path = "../../apps/disks" }
 
 [features]
+# Prova esplicita con upload, calcolo e readback, nessuna misura all’avvio normale.
+virgl-resize-test = []
 # GTX 1060 (Pascal): motore di copia senza firmware e flush dello schermo (immagine di prova).
 nv-ce = []
 # IOMMU VT-d (q35 + intel-iommu in QEMU): dominio di base e prova di isolamento del DMA AHCI.

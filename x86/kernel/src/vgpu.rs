@@ -9,6 +9,8 @@
 
 use core::ptr::{read_volatile, write_volatile};
 
+#[cfg(feature = "virgl-resize-test")]
+use haiku_fusion::resize::{FrameSize, Resize};
 use haiku_fusion::{unit_value, Backend, DevClass, DeviceSpec, FromDevice, Measure, ToDevice};
 use haiku_mk::{Error as MkError, Kind, Manifest, Microkernel, Queue as MkQueue, Stats, Status};
 use haiku_virtio::gpu::{self, Cmd, Rect};
@@ -97,7 +99,27 @@ impl Regs {
 struct Three {
     stream: Dma,
     out: Dma,
+    #[cfg(feature = "virgl-resize-test")]
+    resize: Option<ResizeBuffers>,
 }
+
+#[cfg(feature = "virgl-resize-test")]
+struct ResizeBuffers {
+    source: Dma,
+    stripe: Dma,
+    ready: bool,
+    uploaded: Option<FrameSize>,
+}
+
+#[cfg(feature = "virgl-resize-test")]
+const RESIZE_SHADER: u32 = 3;
+#[cfg(feature = "virgl-resize-test")]
+const RESIZE_SRC: u32 = 5;
+#[cfg(feature = "virgl-resize-test")]
+const RESIZE_DST: u32 = 6;
+#[cfg(feature = "virgl-resize-test")]
+const RESIZE_BYTES: u32 = 64 * 1024;
+
 
 /// Fili per blocco dello shader di calcolo.
 const SUM_BLOCK: u32 = 64;
@@ -251,7 +273,12 @@ impl Gpu {
 
     /// Contesto virgl, buffer dei risultati e shader di calcolo (compilato una volta sola).
     fn init_3d(&mut self) -> Result<(), Error> {
-        let t = Three { stream: Dma::new(4).ok_or(Error::QueueSize)?, out: Dma::new(4).ok_or(Error::QueueSize)? };
+        let t = Three {
+            stream: Dma::new(4).ok_or(Error::QueueSize)?,
+            out: Dma::new(4).ok_or(Error::QueueSize)?,
+            #[cfg(feature = "virgl-resize-test")]
+            resize: None,
+        };
         let out = t.out.phys;
         self.three = Some(t);
         self.run(&[
@@ -277,6 +304,96 @@ impl Gpu {
         let mut s = self.stream();
         let n = s.compute_shader(handle, text).ok_or(Error::Full)?.bytes();
         self.run(&[Cmd::Submit { ctx: CTX, bytes: n }])
+    }
+
+    #[cfg(feature = "virgl-resize-test")]
+    fn init_resize(&mut self) -> Result<(), Error> {
+        let t = self.three.as_mut().ok_or(Error::NoCaps)?;
+        if let Some(b) = &t.resize {
+            return if b.ready { Ok(()) } else { Err(Error::NoCaps) };
+        }
+        let source = Dma::new(4).ok_or(Error::QueueSize)?;
+        let stripe = Dma::new(4).ok_or(Error::QueueSize)?;
+        let addrs = [source.phys, stripe.phys];
+        // Dopo Attach non si restituiscono le pagine all'allocatore in caso di
+        // timeout: il dispositivo potrebbe ancora usarle. Restano al contesto.
+        t.resize = Some(ResizeBuffers { source, stripe, ready: false, uploaded: None });
+        for (id, addr) in [RESIZE_SRC, RESIZE_DST].into_iter().zip(addrs) {
+            self.run(&[
+                Cmd::Buffer3d { id, bytes: RESIZE_BYTES },
+                Cmd::Attach { id, addr, len: RESIZE_BYTES },
+                Cmd::CtxAttach { ctx: CTX, id },
+            ])?;
+        }
+        self.compile(RESIZE_SHADER, &haiku_gpu::resize::program(), &mut [0u8; 4096])?;
+        self.resize_buffers()?.ready = true;
+        Ok(())
+    }
+
+    #[cfg(feature = "virgl-resize-test")]
+    fn resize_buffers(&mut self) -> Result<&mut ResizeBuffers, Error> {
+        self.three.as_mut().and_then(|t| t.resize.as_mut()).ok_or(Error::NoCaps)
+    }
+
+    /// Staging persistente: carica la sorgente una volta, anche con più fasce.
+    /// Non associa direttamente alla GPU memoria posseduta dall'app.
+    #[cfg(feature = "virgl-resize-test")]
+    fn stage_resize_source(&mut self, size: FrameSize, source: &[u32]) -> Result<(), Error> {
+        if source.len() != size.pixels() || source.len() > RESIZE_BYTES as usize / 4 {
+            return Err(Error::Full);
+        }
+        let bytes = (source.len() * 4) as u32;
+        let b = self.resize_buffers()?;
+        if !b.ready { return Err(Error::NoCaps); }
+        b.uploaded = None;
+        for (raw, &pixel) in b.source.bytes()[..bytes as usize].chunks_exact_mut(4).zip(source) {
+            raw.copy_from_slice(&pixel.to_le_bytes());
+        }
+        if let Err(e) = self.run(&[Cmd::ToHost3d { ctx: CTX, id: RESIZE_SRC, bytes }]) {
+            self.resize_buffers()?.ready = false;
+            return Err(e);
+        }
+        self.resize_buffers()?.uploaded = Some(size);
+        Ok(())
+    }
+
+    /// Backend virgl sul buffer sorgente già caricato; una chiamata sincrona per fascia.
+    #[cfg(feature = "virgl-resize-test")]
+    fn resize_rgba8(&mut self, r: Resize, output: &mut [u32],
+                    from: u16, to: u16) -> Result<(), Error> {
+        let p = haiku_gpu::resize::Dispatch::new(
+            r.src.width(), r.src.height(), r.dst.width(), r.dst.height(), from, to,
+        ).ok_or(Error::Full)?;
+        if output.len() != p.pixels() as usize || p.pixels() > RESIZE_BYTES / 4 {
+            return Err(Error::Full);
+        }
+        let b = self.resize_buffers()?;
+        if !b.ready || b.uploaded != Some(r.src) { return Err(Error::NoCaps); }
+        let (src_bytes, dst_bytes) = ((r.src.pixels() * 4) as u32, p.pixels() * 4);
+        let mut constants = [0u32; 8];
+        constants[..p.params().len()].copy_from_slice(p.params());
+        let block = 64; // corrisponde al Program::block del resize
+        let mut s = self.stream();
+        let bytes = s.bind_shader(RESIZE_SHADER)
+            .and_then(|s| s.constants(&constants))
+            .and_then(|s| s.shader_buffer(0, RESIZE_SRC, 0, src_bytes))
+            .and_then(|s| s.shader_buffer(1, RESIZE_DST, 0, dst_bytes))
+            .and_then(|s| s.launch([block, 1, 1], [p.pixels().div_ceil(block), 1, 1]))
+            .and_then(|s| s.barrier())
+            .ok_or(Error::Full)?.bytes();
+        let transfer = self.run(&[
+            Cmd::Submit { ctx: CTX, bytes },
+            Cmd::FromHost3d { ctx: CTX, id: RESIZE_DST, bytes: dst_bytes },
+        ]);
+        if let Err(e) = transfer {
+            // Non riutilizzare i buffer se una fence non è tornata.
+            self.resize_buffers()?.ready = false;
+            return Err(e);
+        }
+        for (pixel, raw) in output.iter_mut().zip(self.resize_buffers()?.stripe.bytes()[..dst_bytes as usize].chunks_exact(4)) {
+            *pixel = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        }
+        Ok(())
     }
 
     /// Sfondo dinamico calcolato dalla GPU, scritto direttamente nei pixel `px` (`w`×`h`):
@@ -882,6 +999,50 @@ pub fn wallpaper_selftest() {
     if !same {
         g.three = None;
     }
+}
+
+/// Verifica il tragitto completo, non l'interprete: upload, shader, fence, readback.
+#[cfg(feature = "virgl-resize-test")]
+pub fn resize_selftest() {
+    let Some(g) = gpu() else {
+        puts("[resize] FALLO: virtio-gpu non disponibile\n");
+        return;
+    };
+    if let Err(e) = g.init_resize() {
+        fail("resize init", e);
+        return;
+    }
+    let resize = Resize { src: FrameSize::new(127, 97).unwrap(), dst: FrameSize::new(83, 61).unwrap() };
+    let source: alloc::vec::Vec<u32> = (0..resize.src.pixels())
+        .map(|x| (x as u32).wrapping_mul(0x9588_cf67).rotate_left(11)).collect();
+    let mut reference = alloc::vec![0u32; resize.dst.pixels()];
+    let mut actual = alloc::vec![0u32; resize.dst.pixels()];
+    let t0 = timer::now_ns();
+    if resize.cpu(&source, &mut reference, 0, resize.dst.height()).is_err() {
+        puts("[resize] FALLO: riferimento CPU\n");
+        return;
+    }
+    let cpu_ns = timer::now_ns().saturating_sub(t0);
+    let t0 = timer::now_ns();
+    // Una verifica con lavoro diviso e un workgroup finale parziale per fascia.
+    let split = 29 * usize::from(resize.dst.width());
+    let (a, b) = actual.split_at_mut(split);
+    if let Err(e) = g.stage_resize_source(resize.src, &source)
+        .and_then(|_| g.resize_rgba8(resize, a, 0, 29))
+        .and_then(|_| g.resize_rgba8(resize, b, 29, resize.dst.height())) {
+        fail("resize run", e);
+        return;
+    }
+    let gpu_ns = timer::now_ns().saturating_sub(t0);
+    if actual != reference {
+        puts("[resize] FALLO: pixel diversi dal riferimento CPU\n");
+        return;
+    }
+    puts("[ok] resize virgl: 5063 pixel uguali alla CPU, due fasce; CPU ns ");
+    put_dec(cpu_ns.min(u64::from(u32::MAX)) as u32);
+    puts(", virgl ns (staging incluso) ");
+    put_dec(gpu_ns.min(u64::from(u32::MAX)) as u32);
+    puts("\n");
 }
 
 /// Prova all'avvio. Con il 3D: la GPU calcola davvero, poi fusion divide un lavoro tra GPU e

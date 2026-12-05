@@ -168,9 +168,10 @@ Il percorso CPU produce i pixel senza allocazioni interne, con divisioni per
 riga e un accumulatore in orizzontale. `haiku_gpu::resize` contiene lo stesso
 kernel compute in Rust e il relativo encoder TGSI. Il test esegue le fasce
 combinate con riferimento nativo e interprete dello shader e confronta tutti
-i pixel; non prova il dispatch in virgl. Il prossimo passaggio è passare al
-driver i buffer autorizzati e i loro riferimenti di residenza, eseguire il
-compute su virtio-gpu e integrare le risposte nel coordinatore asincrono.
+i pixel. Una [prova di boot separata](virtio-gpu.md#9-resize-rgba8-attraverso-virgl)
+esegue ora quelle fasce sul backend virgl con upload e readback. Il prossimo
+passaggio è dare al servizio applicativo buffer autorizzati e riferimenti
+di residenza, poi integrare le risposte nel coordinatore asincrono.
 
 Dopo una nuova sonda del coordinatore, le strategie scartate a causa di un
 guasto sono di nuovo valutabili con la nuova topologia; il budget di

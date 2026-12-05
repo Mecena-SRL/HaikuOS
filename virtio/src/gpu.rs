@@ -14,6 +14,7 @@ pub const RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 pub const CTX_CREATE: u32 = 0x0200;
 pub const CTX_ATTACH_RESOURCE: u32 = 0x0202;
 pub const RESOURCE_CREATE_3D: u32 = 0x0204;
+pub const TRANSFER_TO_HOST_3D: u32 = 0x0205;
 pub const TRANSFER_FROM_HOST_3D: u32 = 0x0206;
 pub const SUBMIT_3D: u32 = 0x0207;
 /// Feature: contesti 3D virgl.
@@ -69,6 +70,8 @@ pub enum Cmd {
     CtxAttach { ctx: u32, id: u32 },
     /// Buffer 3D di `bytes` byte, usabile come buffer di shader (SSBO).
     Buffer3d { id: u32, bytes: u32 },
+    /// Carica dalla memoria di appoggio i primi `bytes` byte di un buffer 3D.
+    ToHost3d { ctx: u32, id: u32, bytes: u32 },
     /// Copia dall'host alla memoria di appoggio i primi `bytes` byte di un buffer 3D.
     FromHost3d { ctx: u32, id: u32, bytes: u32 },
     /// Esegue `bytes` byte di comandi virgl (in un pezzo a parte della catena).
@@ -109,6 +112,7 @@ impl Cmd {
             Cmd::CtxCreate { .. } => CTX_CREATE,
             Cmd::CtxAttach { .. } => CTX_ATTACH_RESOURCE,
             Cmd::Buffer3d { .. } => RESOURCE_CREATE_3D,
+            Cmd::ToHost3d { .. } => TRANSFER_TO_HOST_3D,
             Cmd::FromHost3d { .. } => TRANSFER_FROM_HOST_3D,
             Cmd::Submit { .. } => SUBMIT_3D,
         }
@@ -117,7 +121,7 @@ impl Cmd {
     /// Contesto 3D del comando (0 = nessuno).
     fn ctx(&self) -> u32 {
         match *self {
-            Cmd::CtxCreate { ctx } | Cmd::CtxAttach { ctx, .. } | Cmd::FromHost3d { ctx, .. } | Cmd::Submit { ctx, .. } => ctx,
+            Cmd::CtxCreate { ctx } | Cmd::CtxAttach { ctx, .. } | Cmd::ToHost3d { ctx, .. } | Cmd::FromHost3d { ctx, .. } | Cmd::Submit { ctx, .. } => ctx,
             _ => 0,
         }
     }
@@ -177,7 +181,7 @@ impl Cmd {
                     w.u32(v);
                 }
             }
-            Cmd::FromHost3d { id, bytes, .. } => {
+            Cmd::ToHost3d { id, bytes, .. } | Cmd::FromHost3d { id, bytes, .. } => {
                 for v in [0, 0, 0, bytes, 1, 1] {
                     w.u32(v); // box x, y, z, w, h, d
                 }
@@ -278,6 +282,20 @@ mod tests {
         assert_eq!([u32_at(&b, 4), u32_at(&b, 24), u32_at(&b, 28), u32_at(&b, 32), u32_at(&b, 36)], [0, 3, 2, 640, 480]);
         let b = enc(Cmd::Attach { id: 3, addr: 0x400_0000, len: 1228800 }, 0);
         assert_eq!([u32_at(&b, 24), u32_at(&b, 28), u32_at(&b, 32), u32_at(&b, 40)], [3, 1, 0x400_0000, 1228800]);
+    }
+
+    #[test]
+    fn upload_3d_mantiene_contesto_fence_box_e_risorsa() {
+        let c = Cmd::ToHost3d { ctx: 5, id: 9, bytes: 0x200 };
+        let b = enc(c, 17);
+        assert_eq!(b.len(), 72);
+        assert_eq!([u32_at(&b, 0), u32_at(&b, 4), u32_at(&b, 8), u32_at(&b, 16)],
+                   [TRANSFER_TO_HOST_3D, FLAG_FENCE, 17, 5]);
+        assert_eq!((24..72).step_by(4).map(|i| u32_at(&b, i)).collect::<Vec<_>>(),
+                   [0, 0, 0, 0x200, 1, 1, 0, 0, 9, 0, 0, 0]);
+        let back = enc(Cmd::FromHost3d { ctx: 5, id: 9, bytes: 0x200 }, 17);
+        assert_eq!(u32_at(&back, 0), TRANSFER_FROM_HOST_3D);
+        assert_eq!(&b[4..], &back[4..]);
     }
 
     #[test]
