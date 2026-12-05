@@ -31,6 +31,14 @@ pub enum AppIcon {
     Messages,
     /// Rubrica (persona su viola).
     Contacts,
+    /// Diapason: diapason e croma su arancio.
+    Diapason,
+    /// Moviola: ciak con stella su indaco.
+    Moviola,
+    /// Biblioteca: libro aperto con segnalibro su verde acqua.
+    Biblioteca,
+    /// Lumen: obiettivo col diaframma aperto sulla luce, su grafite.
+    Lumen,
     // Tipi di file
     Folder,
     FolderSys,
@@ -110,6 +118,91 @@ pub enum Sym {
     Sliders,
     Fullscreen,
     Eye,
+    Bookmark,
+    // Kairos
+    Memories,
+    People,
+    Pin,
+    Import,
+    EyeSlash,
+    Albums,
+    Gear,
+    Cloud,
+    Wand,
+    Filters,
+    Camera,
+    Paw,
+    Caption,
+    Map,
+    // Lumen
+    Dropper,
+    Undo,
+    Redo,
+    RotateCw,
+    FlipH,
+    FlipV,
+    Stack,
+    Swatch,
+    Compare,
+    // Diapason (studio musicale)
+    Sidebar,
+    Record,
+    Metronome,
+    Headphones,
+    Knob,
+    Piano,
+    Drum,
+    Guitar,
+    Mic,
+    Wave,
+    Loop,
+    Scissors,
+    Mixer,
+    Amp,
+    Strings,
+    Synth,
+    // Moviola
+    /// Tachimetro (velocità).
+    Gauge,
+    /// Tre cerchi sovrapposti (filtri).
+    Circles,
+    /// «T» dei titoli.
+    TextT,
+    /// Farfallino delle transizioni.
+    Bowtie,
+    /// Mano ferma (stabilizzazione).
+    Steady,
+    /// Ciak (progetti).
+    Clapper,
+    /// Biblioteca: libro aperto, pila di libri, finito, da leggere, evidenziatore, nota,
+    /// segnalibro pieno.
+    Book,
+    Books,
+    Done,
+    Glasses,
+    Pen,
+    Note,
+    BookmarkFull,
+    // Musica
+    Album,
+    Playlist,
+    RepeatOne,
+    Lyrics,
+    Queue,
+    Eq,
+    Speed,
+    Captions,
+    MiniPlayer,
+    Back10,
+    Fwd10,
+    More,
+    Convert,
+    Genres,
+    Score,
+    /// Biblioteca: fumetti (nuvoletta), riviste, lettura ad alta voce.
+    Comic,
+    Magazine,
+    Speak,
 }
 
 pub struct Icons {
@@ -298,6 +391,71 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 let r = plate(&mut p, n, 0xB59CFF, 0x7A4BDB);
                 circ(&mut p, r, 50, 38, 14, white);
                 rr(&mut p, r, 26, 58, 48, 28, 14, white);
+            }
+            AppIcon::Diapason => {
+                let r = plate(&mut p, n, 0xFFB85C, 0xE8590C);
+                // Diapason: rebbi a U e gambo, onde a sinistra; a destra una croma.
+                let u = [Seg::M(30.0, 16.0), Seg::L(37.0, 16.0), Seg::L(37.0, 50.0), Seg::Q(37.0, 55.0, 42.0, 55.0), Seg::Q(47.0, 55.0, 47.0, 50.0), Seg::L(47.0, 16.0), Seg::L(54.0, 16.0), Seg::L(54.0, 50.0), Seg::Q(54.0, 62.0, 42.0, 62.0), Seg::Q(30.0, 62.0, 30.0, 50.0), Seg::Z];
+                shape(&mut p, r, &u, white);
+                rr(&mut p, r, 39, 60, 6, 26, 3, white);
+                ln(&mut p, r, 22, 20, 22, 34, 3, rgba(0xFFFFFF, 170));
+                ln(&mut p, r, 16, 23, 16, 31, 3, rgba(0xFFFFFF, 110));
+                circ(&mut p, r, 68, 70, 8, white);
+                rr(&mut p, r, 71, 30, 5, 41, 2, white);
+                shape(&mut p, r, &[Seg::M(76.0, 30.0), Seg::Q(78.0, 40.0, 87.0, 44.0), Seg::L(85.0, 50.0), Seg::Q(80.0, 45.0, 76.0, 42.0), Seg::Z], white);
+            }
+            AppIcon::Lumen => {
+                let r = plate(&mut p, n, 0x3A3F4B, 0x101218);
+                // Obiettivo visto di fronte: ghiera, sei lamelle del diaframma e la luce al centro.
+                let pt = |rad: i32, a: i32| ((50 + cos1024(a) * rad / 1024) as f32, (50 + sin1024(a) * rad / 1024) as f32);
+                circ(&mut p, r, 50, 50, 33, rgb(0xC9CED6));
+                circ(&mut p, r, 50, 50, 28, rgb(0x15171C));
+                for i in 0..6 {
+                    let (a0, a1) = (i * 1024 / 6, (i + 1) * 1024 / 6);
+                    let ([v0, v1], [o1, o0]) = ([pt(11, a0), pt(11, a1)], [pt(27, a1 + 60), pt(27, a0 + 60)]);
+                    let c = if i % 2 == 0 { 0x4A505C } else { 0x3A3F4A };
+                    shape(&mut p, r, &[Seg::M(v0.0, v0.1), Seg::L(v1.0, v1.1), Seg::L(o1.0, o1.1), Seg::L(o0.0, o0.1), Seg::Z], rgb(c));
+                }
+                let mut hex = [Seg::Z; 7];
+                for (i, sg) in hex.iter_mut().take(6).enumerate() {
+                    let (x, y) = pt(11, i as i32 * 1024 / 6);
+                    *sg = if i == 0 { Seg::M(x, y) } else { Seg::L(x, y) };
+                }
+                shape(&mut p, r, &hex, rgb(0xFFD36B));
+                circ(&mut p, r, 50, 50, 6, rgb(0xFFF6D8));
+                circ(&mut p, r, 82, 18, 3, white);
+                ln(&mut p, r, 82, 11, 82, 25, 1, white);
+                ln(&mut p, r, 75, 18, 89, 18, 1, white);
+            }
+            AppIcon::Moviola => {
+                let r = plate(&mut p, n, 0x7D7AFF, 0x2E1F8F);
+                // Ciak: asta a strisce inclinata, tavoletta e stella.
+                shape(&mut p, r, &[Seg::M(18.0, 34.0), Seg::L(78.0, 20.0), Seg::L(80.0, 30.0), Seg::L(20.0, 44.0), Seg::Z], rgb(0x1C1C24));
+                for i in 0..4 {
+                    let x = 26 + i * 14;
+                    ln(&mut p, r, x, 40 - i * 3, x + 8, 29 - i * 3, 4, white);
+                }
+                rr(&mut p, r, 18, 44, 64, 38, 5, white);
+                rr(&mut p, r, 18, 44, 64, 8, 2, rgb(0x1C1C24));
+                let mut star = [Seg::Z; 11];
+                for (i, sg) in star.iter_mut().take(10).enumerate() {
+                    let a = i as i32 * 1024 / 10 - 256;
+                    let rad = if i % 2 == 0 { 13 } else { 5 };
+                    let (x, y) = ((50 + cos1024(a) * rad / 1024) as f32, (67 + sin1024(a) * rad / 1024) as f32);
+                    *sg = if i == 0 { Seg::M(x, y) } else { Seg::L(x, y) };
+                }
+                shape(&mut p, r, &star, rgb(0xFFC83D));
+            }
+            AppIcon::Biblioteca => {
+                let r = plate(&mut p, n, 0x4FD8B8, 0x0E7C6B);
+                // Libro aperto: due pagine con righe di testo e un nastro rosso.
+                shape(&mut p, r, &[Seg::M(14.0, 30.0), Seg::L(48.0, 36.0), Seg::L(48.0, 80.0), Seg::L(14.0, 74.0), Seg::Z], white);
+                shape(&mut p, r, &[Seg::M(52.0, 36.0), Seg::L(86.0, 30.0), Seg::L(86.0, 74.0), Seg::L(52.0, 80.0), Seg::Z], rgb(0xF2F4F5));
+                for i in 0..4 {
+                    ln(&mut p, r, 20, 42 + i * 8, 42, 46 + i * 8, 2, rgba(0x9AA3AB, 220));
+                    ln(&mut p, r, 58, 46 + i * 8, 74, 43 + i * 8, 2, rgba(0x9AA3AB, 220));
+                }
+                shape(&mut p, r, &[Seg::M(70.0, 32.0), Seg::L(79.0, 30.5), Seg::L(79.0, 60.0), Seg::L(74.5, 55.0), Seg::L(70.0, 60.0), Seg::Z], rgb(0xE5383B));
             }
             AppIcon::Editor => {
                 let r = plate(&mut p, n, 0xFFFFFF, 0xE4E4E9);
@@ -536,8 +694,15 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 l(&mut p, 76, 82, 86, 72);
             }
             Sym::Repeat => {
-                rbox(&mut p, 12, 26, 76, 48, 20);
-                shape(&mut p, r, &[Seg::M(56.0, 14.0), Seg::L(72.0, 26.0), Seg::L(56.0, 38.0), Seg::Z], c);
+                // due archi aperti con le frecce in alto a destra e in basso a sinistra
+                l(&mut p, 16, 58, 16, 42);
+                l(&mut p, 16, 42, 30, 28);
+                l(&mut p, 30, 28, 74, 28);
+                l(&mut p, 84, 42, 84, 58);
+                l(&mut p, 84, 58, 70, 72);
+                l(&mut p, 70, 72, 26, 72);
+                shape(&mut p, r, &[Seg::M(72.0, 14.0), Seg::L(90.0, 28.0), Seg::L(72.0, 42.0), Seg::Z], c);
+                shape(&mut p, r, &[Seg::M(28.0, 58.0), Seg::L(10.0, 72.0), Seg::L(28.0, 86.0), Seg::Z], c);
             }
             Sym::Volume => {
                 shape(&mut p, r, &[Seg::M(10.0, 38.0), Seg::L(28.0, 38.0), Seg::L(50.0, 18.0), Seg::L(50.0, 82.0), Seg::L(28.0, 62.0), Seg::L(10.0, 62.0), Seg::Z], c);
@@ -786,6 +951,483 @@ fn render_sym(s: Sym, n: i32) -> Mask {
             }
             Sym::Eye => {
                 shape(&mut p, r, &[Seg::M(6.0, 50.0), Seg::C(30.0, 14.0, 70.0, 14.0, 94.0, 50.0), Seg::C(70.0, 86.0, 30.0, 86.0, 6.0, 50.0), Seg::Z], c);
+            }
+            Sym::Dropper => {
+                circ(&mut p, r, 76, 24, 15, c);
+                l(&mut p, 52, 34, 66, 48);
+                l(&mut p, 58, 42, 24, 76);
+                l(&mut p, 24, 76, 14, 86);
+            }
+            Sym::Undo | Sym::Redo => {
+                let mut pts = [(34, 36), (62, 36), (74, 40), (82, 50), (82, 62), (74, 72), (62, 76), (30, 76)];
+                let mut head = [(34, 36, 48, 22), (34, 36, 48, 50)];
+                if s == Sym::Redo {
+                    pts.iter_mut().for_each(|q| q.0 = 100 - q.0);
+                    head.iter_mut().for_each(|h| (h.0, h.2) = (100 - h.0, 100 - h.2));
+                }
+                pts.windows(2).for_each(|w| l(&mut p, w[0].0, w[0].1, w[1].0, w[1].1));
+                head.iter().for_each(|h| l(&mut p, h.0, h.1, h.2, h.3));
+            }
+            Sym::RotateCw => {
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, k(30), n, n));
+                ring(&mut p, 50, 54, 32);
+                p.restore(old);
+                shape(&mut p, r, &[Seg::M(94.0, 40.0), Seg::L(64.0, 40.0), Seg::L(80.0, 62.0), Seg::Z], c);
+            }
+            Sym::FlipH | Sym::FlipV => {
+                // pieno a sinistra, contorno a destra (FlipV: trasposto)
+                let t = |x: i32, y: i32| if s == Sym::FlipH { (x, y) } else { (y, x) };
+                let f = |q: (i32, i32)| (q.0 as f32, q.1 as f32);
+                let (a, b, c2) = (f(t(40, 20)), f(t(40, 80)), f(t(6, 80)));
+                shape(&mut p, r, &[Seg::M(a.0, a.1), Seg::L(b.0, b.1), Seg::L(c2.0, c2.1), Seg::Z], c);
+                let tri = [t(60, 24), t(60, 80), t(92, 80), t(60, 24)];
+                tri.windows(2).for_each(|w| l(&mut p, w[0].0, w[0].1, w[1].0, w[1].1));
+            }
+            Sym::Stack => {
+                rbox(&mut p, 10, 34, 62, 56, 8);
+                l(&mut p, 26, 20, 84, 20);
+                l(&mut p, 84, 20, 84, 74);
+            }
+            Sym::Swatch => {
+                ring(&mut p, 36, 38, 24);
+                ring(&mut p, 64, 38, 24);
+                ring(&mut p, 50, 64, 24);
+            }
+            Sym::Compare => {
+                rbox(&mut p, 8, 16, 84, 68, 8);
+                shape(&mut p, r, &[Seg::M(12.0, 20.0), Seg::L(50.0, 20.0), Seg::L(50.0, 80.0), Seg::L(12.0, 80.0), Seg::Z], c);
+                l(&mut p, 50, 8, 50, 92);
+            }
+            Sym::Bookmark => {
+                l(&mut p, 26, 10, 74, 10);
+                l(&mut p, 26, 10, 26, 90);
+                l(&mut p, 74, 10, 74, 90);
+                l(&mut p, 26, 90, 50, 68);
+                l(&mut p, 74, 90, 50, 68);
+            }
+            Sym::Memories => {
+                ring(&mut p, 50, 50, 40);
+                shape(&mut p, r, &[Seg::M(40.0, 32.0), Seg::L(68.0, 50.0), Seg::L(40.0, 68.0), Seg::Z], c);
+            }
+            Sym::People => {
+                circ(&mut p, r, 68, 30, 13, c);
+                shape(&mut p, r, &[Seg::M(52.0, 58.0), Seg::C(60.0, 46.0, 96.0, 46.0, 96.0, 78.0), Seg::L(66.0, 78.0), Seg::Z], c);
+                circ(&mut p, r, 36, 36, 16, c);
+                shape(&mut p, r, &[Seg::M(4.0, 90.0), Seg::C(4.0, 56.0, 68.0, 56.0, 68.0, 90.0), Seg::Z], c);
+            }
+            Sym::Pin => {
+                ring(&mut p, 50, 36, 26);
+                circ(&mut p, r, 50, 36, 9, c);
+                l(&mut p, 32, 56, 50, 92);
+                l(&mut p, 68, 56, 50, 92);
+            }
+            Sym::Import => {
+                l(&mut p, 50, 8, 50, 62);
+                l(&mut p, 30, 42, 50, 62);
+                l(&mut p, 70, 42, 50, 62);
+                l(&mut p, 12, 56, 12, 88);
+                l(&mut p, 12, 88, 88, 88);
+                l(&mut p, 88, 88, 88, 56);
+            }
+            Sym::EyeSlash => {
+                rbox(&mut p, 6, 28, 88, 44, 22);
+                circ(&mut p, r, 50, 50, 11, c);
+                l(&mut p, 16, 86, 84, 14);
+            }
+            Sym::Albums => {
+                rbox(&mut p, 8, 32, 84, 58, 10);
+                l(&mut p, 18, 20, 82, 20);
+                l(&mut p, 28, 9, 72, 9);
+            }
+            Sym::Gear => {
+                ring(&mut p, 50, 50, 27);
+                ring(&mut p, 50, 50, 9);
+                for i in 0..8 {
+                    let (cs, sn) = (cos1024(i * 128), sin1024(i * 128));
+                    let at = |k: i32| (50 + cs * k / 1024, 50 + sn * k / 1024);
+                    let ((x0, y0), (x1, y1)) = (at(30), at(42));
+                    ln(&mut p, r, x0, y0, x1, y1, 13, c);
+                }
+            }
+            Sym::Cloud => {
+                circ(&mut p, r, 34, 58, 18, c);
+                circ(&mut p, r, 56, 44, 24, c);
+                circ(&mut p, r, 74, 60, 16, c);
+                rr(&mut p, r, 16, 56, 74, 20, 10, c);
+            }
+            Sym::Wand => {
+                ln(&mut p, r, 12, 88, 60, 40, 12, c);
+                l(&mut p, 72, 8, 72, 36);
+                l(&mut p, 58, 22, 86, 22);
+                l(&mut p, 88, 46, 88, 62);
+                l(&mut p, 80, 54, 96, 54);
+                circ(&mut p, r, 40, 14, 5, c);
+            }
+            Sym::Filters => {
+                ring(&mut p, 36, 38, 24);
+                ring(&mut p, 64, 38, 24);
+                ring(&mut p, 50, 62, 24);
+            }
+            Sym::Camera => {
+                rbox(&mut p, 6, 28, 88, 60, 12);
+                ring(&mut p, 50, 58, 17);
+                rr(&mut p, r, 32, 16, 36, 14, 5, c);
+            }
+            Sym::Paw => {
+                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::C(68.0, 50.0, 82.0, 76.0, 74.0, 86.0), Seg::C(66.0, 94.0, 58.0, 86.0, 50.0, 86.0), Seg::C(42.0, 86.0, 34.0, 94.0, 26.0, 86.0), Seg::C(18.0, 76.0, 32.0, 50.0, 50.0, 50.0), Seg::Z], c);
+                for (x, y) in [(18, 44), (36, 24), (64, 24), (82, 44)] {
+                    circ(&mut p, r, x, y, 10, c);
+                }
+            }
+            Sym::Caption => {
+                rbox(&mut p, 8, 12, 84, 60, 14);
+                l(&mut p, 30, 72, 22, 90);
+                l(&mut p, 22, 90, 46, 72);
+                l(&mut p, 26, 34, 74, 34);
+                l(&mut p, 26, 50, 58, 50);
+            }
+            Sym::Map => {
+                for (a, b, c2, d) in [(8, 22, 36, 10), (36, 10, 64, 22), (64, 22, 92, 10), (92, 10, 92, 78), (92, 78, 64, 90), (64, 90, 36, 78), (36, 78, 8, 90), (8, 90, 8, 22), (36, 10, 36, 78), (64, 22, 64, 90)] {
+                    l(&mut p, a, b, c2, d);
+                }
+            }
+            Sym::Sidebar => {
+                rbox(&mut p, 8, 16, 84, 68, 10);
+                l(&mut p, 38, 16, 38, 84);
+                l(&mut p, 18, 32, 28, 32);
+                l(&mut p, 18, 46, 28, 46);
+            }
+            Sym::Record => circ(&mut p, r, 50, 50, 34, c),
+            Sym::Metronome => {
+                shape(&mut p, r, &[Seg::M(38.0, 10.0), Seg::L(62.0, 10.0), Seg::L(84.0, 90.0), Seg::L(16.0, 90.0), Seg::Z], c);
+                let mut m = Bitmap::new(n, n, 0);
+                {
+                    let mut q = Painter::new(&mut m.px, n, n, n as usize, 256, None);
+                    q.alpha_dst = true;
+                    shape(&mut q, r, &[Seg::M(42.0, 22.0), Seg::L(58.0, 22.0), Seg::L(72.0, 78.0), Seg::L(28.0, 78.0), Seg::Z], c);
+                }
+                for (d, s) in b_px_mut(&mut p).iter_mut().zip(m.px.iter()) {
+                    let a = (*d >> 24).saturating_sub(*s >> 24);
+                    *d = (a << 24) | (*d & 0xFF_FFFF);
+                }
+                l(&mut p, 50, 70, 74, 24);
+            }
+            Sym::Headphones => {
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, 0, n, k(58)));
+                ring(&mut p, 50, 56, 36);
+                p.restore(old);
+                rr(&mut p, r, 10, 54, 22, 34, 8, c);
+                rr(&mut p, r, 68, 54, 22, 34, 8, c);
+            }
+            Sym::Knob => {
+                ring(&mut p, 50, 50, 38);
+                l(&mut p, 50, 50, 30, 28);
+            }
+            Sym::Piano => {
+                rbox(&mut p, 8, 14, 84, 72, 8);
+                for x in [29, 50, 71] {
+                    l(&mut p, x, 52, x, 86);
+                }
+                for x in [22, 40, 62, 80] {
+                    rr(&mut p, r, x - 5, 14, 10, 38, 2, c);
+                }
+            }
+            Sym::Drum => {
+                rbox(&mut p, 12, 34, 76, 46, 12);
+                l(&mut p, 12, 46, 88, 46);
+                l(&mut p, 30, 30, 10, 8);
+                l(&mut p, 70, 30, 90, 8);
+            }
+            Sym::Guitar => {
+                circ(&mut p, r, 36, 66, 22, c);
+                circ(&mut p, r, 52, 50, 15, c);
+                l(&mut p, 50, 52, 84, 18);
+                rr(&mut p, r, 78, 8, 14, 16, 3, c);
+            }
+            Sym::Mic => {
+                rr(&mut p, r, 36, 8, 28, 50, 14, c);
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, k(44), n, n));
+                ring(&mut p, 50, 44, 26);
+                p.restore(old);
+                l(&mut p, 50, 70, 50, 88);
+                l(&mut p, 34, 90, 66, 90);
+            }
+            Sym::Wave => {
+                for (i, hgt) in [14, 30, 52, 76, 44, 64, 28, 16].iter().enumerate() {
+                    let x = 12 + i as i32 * 11;
+                    l(&mut p, x, 50 - hgt / 2, x, 50 + hgt / 2);
+                }
+            }
+            Sym::Loop => {
+                ring(&mut p, 32, 50, 22);
+                ring(&mut p, 68, 50, 22);
+            }
+            Sym::Scissors => {
+                ring(&mut p, 26, 72, 14);
+                ring(&mut p, 74, 72, 14);
+                l(&mut p, 34, 60, 70, 10);
+                l(&mut p, 66, 60, 30, 10);
+            }
+            Sym::Mixer => {
+                for (x, y) in [(22, 62), (50, 34), (78, 54)] {
+                    l(&mut p, x, 10, x, 90);
+                    rr(&mut p, r, x - 11, y - 7, 22, 14, 4, c);
+                }
+            }
+            Sym::Amp => {
+                rbox(&mut p, 8, 18, 84, 66, 8);
+                l(&mut p, 8, 38, 92, 38);
+                for x in [24, 40, 56] {
+                    circ(&mut p, r, x, 28, 5, c);
+                }
+                ring(&mut p, 50, 62, 14);
+            }
+            Sym::Strings => {
+                shape(&mut p, r, &[Seg::M(50.0, 8.0), Seg::C(30.0, 30.0, 34.0, 44.0, 40.0, 54.0), Seg::C(22.0, 66.0, 30.0, 92.0, 50.0, 92.0), Seg::C(70.0, 92.0, 78.0, 66.0, 60.0, 54.0), Seg::C(66.0, 44.0, 70.0, 30.0, 50.0, 8.0), Seg::Z], c);
+            }
+            Sym::Synth => {
+                l(&mut p, 8, 50, 20, 22);
+                l(&mut p, 20, 22, 34, 50);
+                l(&mut p, 34, 50, 48, 78);
+                l(&mut p, 48, 78, 62, 50);
+                l(&mut p, 62, 50, 62, 24);
+                l(&mut p, 62, 24, 92, 24);
+            }
+            Sym::Gauge => {
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, 0, n, k(66)));
+                ring(&mut p, 50, 60, 40);
+                p.restore(old);
+                l(&mut p, 10, 66, 22, 66);
+                l(&mut p, 78, 66, 90, 66);
+                l(&mut p, 50, 60, 70, 34);
+                circ(&mut p, r, 50, 60, 7, c);
+            }
+            Sym::Circles => {
+                ring(&mut p, 50, 34, 22);
+                ring(&mut p, 34, 62, 22);
+                ring(&mut p, 66, 62, 22);
+            }
+            Sym::TextT => {
+                l(&mut p, 18, 18, 82, 18);
+                l(&mut p, 50, 18, 50, 84);
+                l(&mut p, 38, 84, 62, 84);
+                l(&mut p, 18, 18, 18, 28);
+                l(&mut p, 82, 18, 82, 28);
+            }
+            Sym::Bowtie => {
+                shape(
+                    &mut p,
+                    r,
+                    &[
+                        Seg::M(10.0, 22.0),
+                        Seg::L(50.0, 50.0),
+                        Seg::L(10.0, 78.0),
+                        Seg::Z,
+                    ],
+                    c,
+                );
+                l(&mut p, 90, 22, 50, 50);
+                l(&mut p, 50, 50, 90, 78);
+                l(&mut p, 90, 22, 90, 78);
+            }
+            Sym::Steady => {
+                rbox(&mut p, 22, 22, 56, 56, 10);
+                l(&mut p, 8, 36, 8, 64);
+                l(&mut p, 92, 36, 92, 64);
+                l(&mut p, 36, 8, 64, 8);
+                l(&mut p, 36, 92, 64, 92);
+                circ(&mut p, r, 50, 50, 8, c);
+            }
+            Sym::Clapper => {
+                rbox(&mut p, 10, 40, 80, 48, 8);
+                shape(
+                    &mut p,
+                    r,
+                    &[
+                        Seg::M(8.0, 30.0),
+                        Seg::L(86.0, 12.0),
+                        Seg::L(89.0, 24.0),
+                        Seg::L(11.0, 42.0),
+                        Seg::Z,
+                    ],
+                    c,
+                );
+                l(&mut p, 10, 40, 90, 40);
+            }
+            Sym::Book => {
+                for k in [-1, 1] {
+                    let x = |v: i32| 50 + k * v;
+                    l(&mut p, x(0), 26, x(20), 18);
+                    l(&mut p, x(20), 18, x(42), 20);
+                    l(&mut p, x(42), 20, x(42), 80);
+                    l(&mut p, x(42), 80, x(20), 78);
+                    l(&mut p, x(20), 78, x(0), 86);
+                }
+                l(&mut p, 50, 26, 50, 86);
+            }
+            Sym::Books => {
+                rbox(&mut p, 10, 20, 18, 66, 4);
+                rbox(&mut p, 34, 12, 18, 74, 4);
+                l(&mut p, 58, 26, 74, 22);
+                l(&mut p, 74, 22, 90, 82);
+                l(&mut p, 90, 82, 74, 86);
+                l(&mut p, 74, 86, 58, 26);
+            }
+            Sym::Done => {
+                ring(&mut p, 50, 50, 40);
+                l(&mut p, 32, 52, 45, 65);
+                l(&mut p, 45, 65, 68, 38);
+            }
+            Sym::Glasses => {
+                ring(&mut p, 28, 58, 18);
+                ring(&mut p, 72, 58, 18);
+                l(&mut p, 44, 54, 56, 54);
+                l(&mut p, 11, 52, 18, 30);
+                l(&mut p, 89, 52, 82, 30);
+            }
+            Sym::Pen => {
+                l(&mut p, 60, 14, 86, 40);
+                l(&mut p, 86, 40, 46, 80);
+                l(&mut p, 46, 80, 20, 54);
+                l(&mut p, 20, 54, 60, 14);
+                shape(&mut p, r, &[Seg::M(22.0, 60.0), Seg::L(40.0, 78.0), Seg::L(26.0, 88.0), Seg::L(12.0, 74.0), Seg::Z], c);
+                l(&mut p, 8, 92, 30, 92);
+            }
+            Sym::Note => {
+                rbox(&mut p, 14, 12, 72, 76, 10);
+                l(&mut p, 30, 34, 70, 34);
+                l(&mut p, 30, 50, 70, 50);
+                l(&mut p, 30, 66, 54, 66);
+            }
+            Sym::BookmarkFull => shape(&mut p, r, &[Seg::M(24.0, 8.0), Seg::L(76.0, 8.0), Seg::L(76.0, 92.0), Seg::L(50.0, 70.0), Seg::L(24.0, 92.0), Seg::Z], c),
+            // Musica
+            Sym::Album => {
+                rbox(&mut p, 10, 10, 80, 80, 12);
+                ring(&mut p, 50, 50, 20);
+                circ(&mut p, r, 50, 50, 5, c);
+            }
+            Sym::Playlist => {
+                for (y, x1) in [(18, 70), (40, 70), (62, 44)] {
+                    l(&mut p, 10, y, x1, y);
+                }
+                l(&mut p, 80, 26, 80, 76);
+                l(&mut p, 80, 26, 92, 32);
+                circ(&mut p, r, 70, 78, 11, c);
+            }
+            Sym::RepeatOne => {
+                l(&mut p, 16, 58, 16, 42);
+                l(&mut p, 16, 42, 30, 28);
+                l(&mut p, 30, 28, 74, 28);
+                l(&mut p, 84, 42, 84, 58);
+                l(&mut p, 84, 58, 70, 72);
+                l(&mut p, 70, 72, 26, 72);
+                shape(&mut p, r, &[Seg::M(72.0, 14.0), Seg::L(90.0, 28.0), Seg::L(72.0, 42.0), Seg::Z], c);
+                shape(&mut p, r, &[Seg::M(28.0, 58.0), Seg::L(10.0, 72.0), Seg::L(28.0, 86.0), Seg::Z], c);
+                l(&mut p, 46, 44, 52, 40);
+                l(&mut p, 52, 40, 52, 60);
+            }
+            Sym::Lyrics => {
+                shape(&mut p, r, &[Seg::M(18.0, 12.0), Seg::L(82.0, 12.0), Seg::C(88.0, 12.0, 92.0, 16.0, 92.0, 22.0), Seg::L(92.0, 62.0), Seg::C(92.0, 68.0, 88.0, 72.0, 82.0, 72.0), Seg::L(40.0, 72.0), Seg::L(20.0, 90.0), Seg::L(22.0, 72.0), Seg::L(18.0, 72.0), Seg::C(12.0, 72.0, 8.0, 68.0, 8.0, 62.0), Seg::L(8.0, 22.0), Seg::C(8.0, 16.0, 12.0, 12.0, 18.0, 12.0), Seg::Z], c);
+            }
+            Sym::Queue => {
+                shape(&mut p, r, &[Seg::M(8.0, 14.0), Seg::L(32.0, 28.0), Seg::L(8.0, 42.0), Seg::Z], c);
+                l(&mut p, 44, 28, 92, 28);
+                l(&mut p, 10, 56, 92, 56);
+                l(&mut p, 10, 80, 92, 80);
+            }
+            Sym::Eq => {
+                for (x, y) in [(20, 64), (40, 30), (60, 56), (80, 40)] {
+                    l(&mut p, x, 10, x, 90);
+                    rr(&mut p, r, x - 10, y - 6, 20, 12, 4, c);
+                }
+            }
+            Sym::Speed => {
+                let k = |v: i32| v * n / 100;
+                let old = p.clip_to(Rect::new(0, 0, n, k(70)));
+                ring(&mut p, 50, 62, 40);
+                p.restore(old);
+                l(&mut p, 50, 62, 72, 34);
+                circ(&mut p, r, 50, 62, 8, c);
+            }
+            Sym::Captions => {
+                rbox(&mut p, 6, 18, 88, 64, 12);
+                for x in [24, 56] {
+                    l(&mut p, x + 16, 38, x + 4, 38);
+                    l(&mut p, x + 4, 38, x + 4, 62);
+                    l(&mut p, x + 4, 62, x + 16, 62);
+                }
+            }
+            Sym::MiniPlayer => {
+                rbox(&mut p, 6, 14, 88, 72, 10);
+                rr(&mut p, r, 46, 46, 38, 30, 5, c);
+            }
+            Sym::Back10 | Sym::Fwd10 => {
+                // cerchio aperto in alto, con la freccia nel varco; dentro «10»
+                let k = |v: i32| v * n / 100;
+                let ww = (n * w / 100).max(1);
+                let (g0, g1) = if s == Sym::Back10 { (k(30), k(50)) } else { (k(50), k(70)) };
+                for cl in [Rect::new(0, k(30), n, n), Rect::new(0, 0, g0, k(30)), Rect::new(g1, 0, n - g1, k(30))] {
+                    let old = p.clip_to(cl);
+                    p.stroke(Rect::new(k(12), k(14), k(76), k(76)), k(38), ww, c);
+                    p.restore(old);
+                }
+                let (a, b) = if s == Sym::Back10 { (50.0, 32.0) } else { (50.0, 68.0) };
+                shape(&mut p, r, &[Seg::M(a, 4.0), Seg::L(b, 14.0), Seg::L(a, 24.0), Seg::Z], c);
+                l(&mut p, 34, 44, 40, 40);
+                l(&mut p, 40, 40, 40, 66);
+                rbox(&mut p, 50, 40, 16, 26, 8);
+            }
+            Sym::More => {
+                for x in [20, 50, 80] {
+                    circ(&mut p, r, x, 50, 8, c);
+                }
+            }
+            Sym::Convert => {
+                l(&mut p, 14, 34, 82, 34);
+                l(&mut p, 66, 18, 82, 34);
+                l(&mut p, 86, 66, 18, 66);
+                l(&mut p, 34, 82, 18, 66);
+            }
+            Sym::Genres => {
+                rbox(&mut p, 26, 8, 66, 66, 10);
+                l(&mut p, 10, 26, 10, 84);
+                l(&mut p, 10, 92, 74, 92);
+                shape(&mut p, r, &[Seg::M(50.0, 24.0), Seg::L(72.0, 40.0), Seg::L(50.0, 56.0), Seg::Z], c);
+            }
+            Sym::Score => {
+                for y in [22, 40, 58, 76] {
+                    l(&mut p, 6, y, 94, y);
+                }
+                circ(&mut p, r, 40, 64, 11, c);
+                l(&mut p, 49, 64, 49, 14);
+                circ(&mut p, r, 70, 46, 11, c);
+                l(&mut p, 79, 46, 79, 8);
+            }
+            Sym::Comic => {
+                // nuvoletta con la coda e tre puntini
+                ring(&mut p, 50, 44, 38);
+                shape(&mut p, r, &[Seg::M(24.0, 70.0), Seg::L(16.0, 94.0), Seg::L(42.0, 78.0), Seg::Z], c);
+                for x in [32, 50, 68] {
+                    circ(&mut p, r, x, 44, 6, c);
+                }
+            }
+            Sym::Magazine => {
+                rbox(&mut p, 16, 8, 68, 84, 6);
+                rr(&mut p, r, 26, 18, 48, 22, 3, c);
+                for y in [52, 64, 76] {
+                    l(&mut p, 28, y, 72, y);
+                }
+            }
+            Sym::Speak => {
+                shape(&mut p, r, &[Seg::M(10.0, 38.0), Seg::L(28.0, 38.0), Seg::L(50.0, 18.0), Seg::L(50.0, 82.0), Seg::L(28.0, 62.0), Seg::L(10.0, 62.0), Seg::Z], c);
+                l(&mut p, 62, 36, 70, 50);
+                l(&mut p, 70, 50, 62, 64);
+                l(&mut p, 76, 24, 90, 50);
+                l(&mut p, 90, 50, 76, 76);
             }
         }
     }

@@ -81,6 +81,8 @@ dependencies = [
  "haiku-server",
  "haiku-setup",
  "haiku-strumenti",
+ "prisma",
+ "suite",
  "web",
 ]
 
@@ -165,6 +167,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "prisma"
+version = "0.1.0"
+
+[[package]]
 name = "sha2"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -173,6 +179,13 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "suite"
+version = "0.1.0"
+dependencies = [
+ "prisma",
 ]
 
 [[package]]

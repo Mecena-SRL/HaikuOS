@@ -819,7 +819,7 @@ impl Files {
     fn draw_icon(&self, cx: &mut Ctx, p: &mut Painter, id: Id, r: Rect) {
         let n = cx.fs.node(id);
         match n.kind {
-            Kind::Image { .. } | Kind::Video { .. } if r.w >= 20 => {
+            Kind::Image { .. } | Kind::Video { .. } | Kind::Blob(_) if r.w >= 20 && (n.kind.is_real_image() || !matches!(n.kind, Kind::Blob(_))) => {
                 let (aw, ah) = aspect(cx.fs, id);
                 let (w, h) = if aw >= ah { (r.w, r.w * ah / aw) } else { (r.h * aw / ah, r.h) };
                 let tr = Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w.max(2), h.max(2));

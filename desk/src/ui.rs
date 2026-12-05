@@ -8,7 +8,9 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use crate::text::Weight;
 use crate::theme::Theme;
-use alloc::string::String;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 pub fn button(p: &mut Painter, r: Rect, label: &str, primary: bool, th: &Theme) {
     if primary {
@@ -25,8 +27,21 @@ pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: boo
     if active {
         p.rrect(r, 6, th.sel_soft);
     }
-    let k = r.h * 55 / 100;
-    draw_sym(p, ic, s, r.centered(k, k), if active { th.text } else { th.text2 });
+    let k = r.h * 60 / 100;
+    draw_sym(p, ic, s, r.centered(k, k), th.text);
+}
+
+/// Controllo segmentato a etichette.
+pub fn segmented_text(p: &mut Painter, r: Rect, items: &[&str], sel: usize, th: &Theme) {
+    p.rrect(r, 7, th.sel_soft);
+    for (i, s) in items.iter().enumerate() {
+        let sr = seg_rect(r, items.len(), i);
+        if i == sel {
+            p.shadow(sr.inset(2), 5, 3, 1, rgba(0, 40));
+            p.rrect(sr.inset(2), 5, if th.dark { rgb(0x5A5A5E) } else { rgb(0xFFFFFF) });
+        }
+        p.text_center(sr, th.fs_small, s, th.text, if i == sel { Weight::Medium } else { Weight::Regular });
+    }
 }
 
 /// Controllo segmentato a icone. Ritorna i rettangoli dei segmenti tramite `seg_rect`.
@@ -82,8 +97,24 @@ pub fn slider(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
     p.rrect(tr, 2, if th.dark { rgb(0x48484C) } else { rgb(0xD8D8DC) });
     let x = r.x + r.w * v.clamp(0, 1000) / 1000;
     p.rrect(Rect::new(r.x, cy - 2, x - r.x, 4), 2, th.accent);
-    p.shadow(Rect::new(x - 8, cy - 8, 16, 16), 8, 3, 1, rgba(0, 70));
+    thumb(p, x, cy, th);
+}
+
+/// Slider a due versi: `v` -500..=500, riempito dal centro, con tacca sullo zero.
+pub fn slider_bipolar(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
+    let (cy, mid) = (r.cy(), r.x + r.w / 2);
+    p.rrect(Rect::new(r.x, cy - 2, r.w, 4), 2, if th.dark { rgb(0x48484C) } else { rgb(0xD8D8DC) });
+    p.fill(Rect::new(mid, cy - 6, 1, 12), th.text3);
+    let x = mid + r.w * v.clamp(-500, 500) / 1000;
+    p.rrect(Rect::new(x.min(mid), cy - 2, (x - mid).abs(), 4), 2, th.accent);
+    thumb(p, x, cy, th);
+}
+
+/// Manopola bianca con bordo: si vede anche su un pannello bianco.
+fn thumb(p: &mut Painter, x: i32, cy: i32, th: &Theme) {
+    p.shadow(Rect::new(x - 8, cy - 7, 16, 16), 8, 4, 1, rgba(0, 90));
     p.circle(x, cy, 8, rgb(0xFFFFFF));
+    p.ring(x, cy, 8, 1, if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0, 45) });
 }
 
 pub fn slider_value(r: Rect, x: i32) -> i32 {
@@ -205,4 +236,126 @@ impl TextField {
         }
         p.restore(old);
     }
+}
+
+/// Stato vuoto curato: simbolo grande, titolo e spiegazione su più righe, al centro di `r`.
+pub fn empty_state(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, title: &str, body: &str, th: &Theme) {
+    let k = (th.fs * 4).min(r.h / 3).max(16);
+    let w = (r.w - 32).min(th.fs * 28);
+    let mut lines: alloc::vec::Vec<String> = alloc::vec::Vec::new();
+    for word in body.split(' ') {
+        match lines.last_mut() {
+            Some(l) if p.text_w(th.fs_small, &alloc::format!("{l} {word}")) <= w => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.into()),
+        }
+    }
+    let lh = th.fs_small * 5 / 4 + 2;
+    let h = k + 14 + th.fs_title * 5 / 4 + 8 + lines.len() as i32 * lh;
+    let mut y = r.y + (r.h - h) / 2;
+    draw_sym(p, ic, s, Rect::new(r.cx() - k / 2, y, k, k), th.text3);
+    y += k + 14;
+    p.text_center(Rect::new(r.x, y, r.w, th.fs_title * 5 / 4), th.fs_title, title, th.text, Weight::Bold);
+    y += th.fs_title * 5 / 4 + 8;
+    for l in lines {
+        p.text_center(Rect::new(r.x, y, r.w, lh), th.fs_small, &l, th.text2, Weight::Regular);
+        y += lh;
+    }
+}
+
+/// Slider con la traccia a sfumatura (temperatura, tinta, tinte del colore): `v` 0..=1000,
+/// `stops` colori equidistanti da sinistra a destra.
+pub fn slider_gradient(p: &mut Painter, r: Rect, v: i32, stops: &[Color], th: &Theme) {
+    let (cy, n) = (r.cy(), stops.len().max(2) as i32 - 1);
+    let old = p.clip_to(Rect::new(r.x, cy - 2, r.w, 4));
+    for x in 0..r.w {
+        let t = x * n * 256 / r.w.max(1);
+        let i = (t >> 8).min(n - 1) as usize;
+        p.fill(Rect::new(r.x + x, cy - 2, 1, 4), mix(stops[i], stops[(i + 1).min(stops.len() - 1)], (t & 255) as u32));
+    }
+    p.restore(old);
+    let x = r.x + r.w * v.clamp(0, 1000) / 1000;
+    p.shadow(Rect::new(x - 8, cy - 8, 16, 16), 8, 3, 1, rgba(0, 70));
+    p.circle(x, cy, 8, rgb(0xFFFFFF));
+    p.ring(x, cy, 8, 1, th.sep);
+}
+
+/// Manopola alla GarageBand: `v` 0..=1000 su un arco di 270°, valore in `accent`.
+pub fn knob(p: &mut Painter, r: Rect, v: i32, accent: Color, th: &Theme) {
+    let d = r.w.min(r.h);
+    let (cx, cy, rad) = (r.cx(), r.cy(), d / 2);
+    // arco: da 135° (in basso a sinistra) per 270°, in giri da 1024
+    let at = |t: i32, k: i32| (cx + cos1024(384 + t * 768 / 1000) * k / 1024, cy + sin1024(384 + t * 768 / 1000) * k / 1024);
+    let track = if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0x000000, 40) };
+    let v = v.clamp(0, 1000);
+    for i in 0..24 {
+        let (a, b) = (i * 1000 / 24, (i + 1) * 1000 / 24);
+        let ((x0, y0), (x1, y1)) = (at(a, rad - 1), at(b, rad - 1));
+        p.line(x0, y0, x1, y1, 40, if b <= v || a < v { accent } else { track });
+    }
+    let body = Rect::new(cx - rad * 72 / 100, cy - rad * 72 / 100, rad * 144 / 100, rad * 144 / 100);
+    p.shadow(body, body.w / 2, 4, 2, rgba(0, 90));
+    p.rrect_grad(body, body.w / 2, rgb(0xF4F4F6), rgb(0xA9A9AE));
+    p.rrect_grad(body.inset(2), body.w / 2, rgb(0xD9D9DD), rgb(0xEDEDF0));
+    let (x0, y0) = at(v, rad * 22 / 100);
+    let (x1, y1) = at(v, rad * 62 / 100);
+    p.line(x0, y0, x1, y1, 40, rgb(0x3A3A3C));
+}
+
+/// Testo corsivo: i glifi del carattere dritto inclinati di circa 12° (i font della
+/// scrivania non hanno il corsivo vero). Stessi argomenti e stesso ritorno di `text_ex`.
+pub fn text_italic(p: &mut Painter, x: i32, y: i32, size: i32, s: &str, c: Color, face: crate::text::Face, wt: Weight) -> i32 {
+    use crate::raster::Mask;
+    let px = ((size * p.s) >> 8).max(4);
+    let (x0, y0) = (p.dx(x), p.dy(y) + (px / 10).max(0));
+    let Some(fonts) = p.fonts.take() else { return 0 };
+    let asc = fonts.ascent(face, px);
+    let mut pen = x0 * 64;
+    let mut out: alloc::vec::Vec<(i32, Mask)> = alloc::vec::Vec::new();
+    for ch in s.chars() {
+        let Some(g) = fonts.glyph(face, ch, px, wt) else { continue };
+        let m = &g.mask;
+        if !m.a.is_empty() && pen / 64 < p.clip_dev().r() {
+            // spostamento in 1/256 di pixel per riga: 0,21 px per pixel sopra la linea di base
+            let sh = |row: i32| (asc - m.oy - row) * 54;
+            let (lo, hi) = (sh(m.h - 1).min(0) >> 8, (sh(0).max(0) >> 8) + 1);
+            let w = m.w + hi - lo;
+            let mut a = alloc::vec![0u8; (w * m.h) as usize];
+            for row in 0..m.h {
+                let (si, f) = ((sh(row) >> 8) - lo, (sh(row) & 255) as u32);
+                for col in 0..m.w {
+                    let v = m.a[(row * m.w + col) as usize] as u32;
+                    let o = (row * w + col + si) as usize;
+                    a[o] = (a[o] as u32 + v * (256 - f) / 256).min(255) as u8;
+                    a[o + 1] = (a[o + 1] as u32 + v * f / 256).min(255) as u8;
+                }
+            }
+            out.push(((pen + 32) / 64, Mask { ox: m.ox + lo, oy: m.oy, w, h: m.h, a }));
+        }
+        pen += g.adv64;
+    }
+    p.fonts = Some(fonts);
+    for (gx, m) in &out {
+        p.mask_dev(m, *gx, y0, c);
+    }
+    p.logical((pen - x0 * 64 + 32) / 64)
+}
+
+/// Parole che stanno in `w` punti, a righe.
+pub fn wrap(p: &mut Painter, s: &str, size: i32, w: i32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in s.split(' ') {
+        let t = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if p.text_w(size, &t) > w && !cur.is_empty() {
+            out.push(core::mem::take(&mut cur));
+            cur = word.into();
+        } else {
+            cur = t;
+        }
+    }
+    out.push(cur);
+    out
 }

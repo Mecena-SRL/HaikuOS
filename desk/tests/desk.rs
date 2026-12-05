@@ -146,8 +146,22 @@ fn file_types_open_in_the_right_app() {
     let fs = Fs::new();
     let img = fs.all_of(fs.home, |k| matches!(k, Kind::Image { .. }))[0];
     let song = fs.all_of(fs.home, |k| matches!(k, Kind::Audio { .. }))[0];
-    assert_eq!(haiku_desk::app::app_for(&fs.node(img).kind), AppKind::Preview);
-    assert_eq!(haiku_desk::app::app_for(&fs.node(song).kind), AppKind::Music);
+    let app = |id| haiku_desk::app::app_for(&fs.node(id).kind, &fs.node(id).name);
+    assert_eq!(app(img), AppKind::Preview);
+    assert_eq!(app(song), AppKind::Music);
+    // File veri: per estensione, e i byte si decodificano davvero.
+    let png = fs.lookup(fs.pictures, "Sfumatura.png").unwrap();
+    let flac = fs.lookup(fs.music, "La 440.flac").unwrap();
+    assert_eq!((app(png), app(flac)), (AppKind::Photos, AppKind::Music));
+    let im = prisma::image::decode(fs.bytes(png).unwrap()).unwrap();
+    assert_eq!((im.w, im.h), (320, 200));
+    let pcm = prisma::audio::decode(fs.bytes(flac).unwrap()).unwrap();
+    assert_eq!((pcm.rate, pcm.channels, pcm.frames()), (44100, 2, 88200));
+    let peak = pcm.data.iter().map(|s| s.unsigned_abs()).max().unwrap();
+    assert!((11000..=12500).contains(&peak), "{peak}");
+    for (name, want) in [("a.diapason", AppKind::Diapason), ("b.moviola", AppKind::Moviola), ("c.epub", AppKind::Biblioteca), ("d.md", AppKind::Biblioteca), ("e.mkv", AppKind::Music)] {
+        assert_eq!(haiku_desk::app::app_for(&Kind::Blob(Vec::new()), name), want, "{name}");
+    }
 }
 
 #[test]
@@ -584,4 +598,173 @@ fn server_panel_shares() {
     s.shares.add(&s.acc, s.actor, "Nuova", "/dischi/x", false).unwrap();
     assert_eq!(s.shares.list().len(), n + 1);
     assert!(s.shares.add(&s.acc, s.actor, "Nuova", "/dischi/y", false).is_err());
+}
+
+/// Musica e Diapason suonano sulla stessa uscita (`suite::audio::Sink`); l'ultima che parte la prende.
+#[test]
+fn music_and_diapason_share_the_audio_out() {
+    let mut d = desk(1280, 800);
+    let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
+    let mut buf = vec![0i16; 4800];
+    // Senza scheda: silenzio, ma l'orologio del lettore va avanti.
+    let flac = find(&d, "La 440.flac");
+    d.open(AppKind::Music, Some(flac));
+    d.tick(1100);
+    d.audio_fill(&mut buf);
+    assert!(buf.iter().all(|&s| s == 0));
+    d.attach_audio(48_000);
+    d.tick(1200);
+    d.audio_fill(&mut buf);
+    assert!(buf.iter().any(|&s| s.abs() > 1000), "il La della FLAC esce");
+    // Diapason parte: prende l'uscita, il brano suona.
+    let k = d.open(AppKind::Diapason, Some(find(&d, "Prima.diapason")));
+    d.key(Key::Char(' '), Mods::default());
+    d.tick(1300);
+    let peak = |b: &[i16]| b.iter().map(|s| s.unsigned_abs()).max().unwrap();
+    d.audio_fill(&mut buf);
+    assert!(peak(&buf) > 1000);
+    // Una regione nuova (doppio clic sulla corsia vuota) finisce nel file .diapason.
+    let before = d.fs.text(find(&d, "Prima.diapason")).unwrap().lines().count();
+    d.zoom(k);
+    let mut px = vec![0u32; 1280 * 800];
+    d.frame(&mut px, 1280);
+    d.pointer(900, 150);
+    for _ in 0..2 {
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.event(Event::Button { left: false, right: false, middle: false });
+    }
+    assert_ne!(d.fs.text(find(&d, "Prima.diapason")).unwrap().lines().count(), before);
+}
+
+/// MP3 e Ogg veri suonano a flusso in Musica; i filmati veri danno i fotogrammi di prisma.
+#[test]
+fn music_plays_real_mp3_ogg_and_video() {
+    let mut d = desk(1280, 800);
+    let data = |n: &str| std::fs::read(format!("{}/../prisma/tests/data/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    d.attach_audio(48_000);
+    let mut buf = vec![0i16; 4800];
+    for (i, n) in ["m3_cbr44.mp3", "vo_lib44.ogg"].into_iter().enumerate() {
+        let id = d.fs.add(d.fs.music, n, Kind::Blob(data(n)), 1, 0);
+        d.open(AppKind::Music, Some(id));
+        d.tick(2000 + i as u32 * 1000);
+        d.audio_fill(&mut buf);
+        assert!(buf.iter().any(|&s| s.abs() > 500), "{n} suona");
+    }
+    let b = data("ct_vp8_opus.webm");
+    let id = d.fs.add(d.fs.movies, "clip.webm", Kind::Blob(b.clone()), 1, 0);
+    assert!(d.fs.node(id).kind.is_real_video());
+    let mut m = prisma::video::Movie::open(&b).unwrap();
+    let mut th = haiku_desk::app::Thumbs::default();
+    for t in [0, 5, 10, 2] {
+        let want = m.frame(t as u64 * 40).unwrap().px.clone();
+        assert!(th.frame(&d.fs, id, 64, 48, t).px == want, "fotogramma {t}");
+    }
+}
+
+#[test]
+fn moviola_and_biblioteca_read_their_documents() {
+    let mut d = desk(1280, 800);
+    let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
+    let u = find(&d, "Vacanze.moviola");
+    let p = suite::moviola::Project::from_text(d.fs.text(u).unwrap()).unwrap();
+    assert_eq!((p.clips.len(), p.ms()), (3, 36_000));
+    let b = find(&d, "Il quaderno.md");
+    assert_eq!(haiku_desk::app::app_for(&d.fs.node(b).kind, "Il quaderno.md"), AppKind::Biblioteca);
+    let id = d.open(AppKind::Biblioteca, Some(b));
+    let mut px = vec![0u32; 1280 * 800];
+    d.frame(&mut px, 1280);
+    let _ = id;
+    use haiku_desk::app::App;
+    assert_eq!(haiku_desk::apps::biblioteca::Biblioteca::new(&d.fs, Some(b)).title(&d.fs), "Il quaderno");
+}
+
+/// Kairos: «Modifica» (Cmd E) apre la foto in Lumen, con la ricetta sul file giusto.
+#[test]
+fn kairos_edit_opens_lumen() {
+    use haiku_desk::app::App;
+    let mut d = desk(1280, 800);
+    let f = d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == "Sfumatura.png").unwrap();
+    d.open(AppKind::Photos, Some(f));
+    d.key(Key::Char('e'), Mods::CMD);
+    let w = d.wins.iter().find(|w| w.app.kind() == AppKind::Lumen).expect("Lumen aperta");
+    assert_eq!(w.app.title(&d.fs), "Sfumatura.png");
+    assert!(haiku_desk::apps::lumen::Lumen::new(&d.fs, Some(f)).doc.photo.ends_with("/Sfumatura.png"));
+    let mut px = vec![0u32; 1280 * 800];
+    d.frame(&mut px, 1280);
+}
+
+/// Documenti ostili e annulla: nota enorme da file, clic, Cmd Z e scaffale di Biblioteca.
+#[test]
+fn suite_apps_hostile_docs_and_undo() {
+    let mut d = desk(480, 272);
+    let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
+    let k = find(&d, "Prima.diapason");
+    d.fs.write(k, b"bpm 120\n4294967290 16 60 100\n".to_vec());
+    let id = d.open(AppKind::Diapason, Some(k));
+    d.zoom(id);
+    let mut px = vec![0u32; 480 * 272];
+    d.frame(&mut px, 480);
+    let before = d.fs.text(k).unwrap().to_string();
+    // clic sul muto della traccia
+    d.pointer(50, 106);
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_ne!(d.fs.text(k).unwrap(), before);
+    d.key(Key::Char('z'), Mods::CMD);
+    // annullato: traccia di nuovo udibile, la nota riportata nei limiti del brano
+    let back = suite::diapason::Song::from_text(d.fs.text(k).unwrap()).unwrap();
+    assert!(!back.tracks[0].mute);
+    assert!(back.end() <= 256 * back.bar());
+    assert_eq!(back.tracks[0].regions[0].notes().len(), 1);
+    // tutte le app della suite si disegnano strette e larghe senza panic
+    for (w, h) in [(480, 272), (1280, 800)] {
+        let mut d = desk(w, h);
+        for (kind, f) in [(AppKind::Moviola, "Vacanze.moviola"), (AppKind::Biblioteca, "Il quaderno.md"), (AppKind::Biblioteca, "manuale.pdf"), (AppKind::Music, "Prima.diapason")] {
+            let f = find(&d, f);
+            let id = d.open(kind, Some(f));
+            d.zoom(id);
+            let mut px = vec![0u32; (w * h) as usize];
+            d.frame(&mut px, w as usize);
+            d.key(Key::Esc, Mods::NONE);
+            d.frame(&mut px, w as usize);
+        }
+    }
+}
+
+/// Le viste dello studio di Diapason (plugin, gestore, Live Loops, sessione, passi,
+/// partitura, accordi, mastering) si disegnano a ogni misura e la griglia suona.
+#[test]
+fn diapason_studio_views_draw_and_live_loops_play() {
+    for (w, h) in [(1280, 800), (480, 272)] {
+        let mut d = desk(w, h);
+        let find = |d: &Desk, n: &str| d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == n).unwrap();
+        let sf2 = std::fs::read(format!("{}/../prisma/tests/data/tiny.sf2", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let n = sf2.len() as u64;
+        d.fs.add(d.fs.music, "Tiny.sf2", Kind::Blob(sf2), n, 0);
+        let k = d.open(AppKind::Diapason, Some(find(&d, "Prima.diapason")));
+        d.zoom(k);
+        let mut px = vec![0u32; (w * h) as usize];
+        for v in ["plugins", "manager", "chords", "score", "steps", "session", "live"] {
+            d.app_of(k).unwrap().goto(v);
+            d.frame(&mut px, w as usize);
+        }
+        if w == 1280 {
+            d.attach_audio(48_000);
+            d.key(Key::Char(' '), Mods::default());
+            d.tick(1500);
+            let mut buf = vec![0i16; 4800];
+            d.audio_fill(&mut buf);
+            assert!(buf.iter().any(|&s| s.abs() > 300), "le celle della griglia suonano");
+        }
+    }
+}
+
+#[test]
+fn media_suite_preserves_existing_launcher_indices() {
+    assert_eq!(AppKind::from_index(18), AppKind::Phone);
+    assert_eq!(AppKind::from_index(19), AppKind::Server);
+    assert_eq!(AppKind::from_index(20), AppKind::Diapason);
+    assert_eq!(AppKind::from_index(21), AppKind::Moviola);
+    assert_eq!(AppKind::from_index(22), AppKind::Biblioteca);
+    assert_eq!(AppKind::from_index(23), AppKind::Lumen);
 }

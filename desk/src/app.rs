@@ -2,7 +2,7 @@
 use crate::art;
 use crate::config::Config;
 use crate::fs::{Fs, Id, Kind};
-use crate::geom::Rect;
+use crate::geom::{Color, Rect};
 use crate::icons::{AppIcon, Icons, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::{Bitmap, Painter};
@@ -43,16 +43,46 @@ pub enum AppKind {
     Documents,
     /// Server: servizi, utenti e gruppi. In fondo: i numeri salvati non cambiano.
     Server,
+    /// Suite creativa (logica in `suite`). In fondo: i numeri salvati non cambiano.
+    Diapason,
+    Moviola,
+    Biblioteca,
+    /// Lumen: sviluppo fotografico professionale. In fondo: i numeri salvati non cambiano.
+    Lumen,
 }
 
-pub const ALL_APPS: [AppKind; 20] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server];
+pub const ALL_APPS: [AppKind; 24] = [
+    AppKind::Browser,
+    AppKind::Mail,
+    AppKind::Calendar,
+    AppKind::Contacts,
+    AppKind::Clock,
+    AppKind::Files,
+    AppKind::Photos,
+    AppKind::Music,
+    AppKind::Preview,
+    AppKind::Terminal,
+    AppKind::Settings,
+    AppKind::Editor,
+    AppKind::Documents,
+    AppKind::Calculator,
+    AppKind::Dictionary,
+    AppKind::Studio,
+    AppKind::Disks,
+    AppKind::Tools,
+    AppKind::Phone,
+    AppKind::Server,
+    AppKind::Diapason,
+    AppKind::Moviola,
+    AppKind::Biblioteca,
+    AppKind::Lumen,
+];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
         match self {
             AppKind::Files => "File",
-            AppKind::Photos => "Foto",
+            AppKind::Photos => "Kairos",
             AppKind::Music => "Musica",
             AppKind::Preview => "Anteprima",
             AppKind::Terminal => "Terminale",
@@ -73,6 +103,10 @@ impl AppKind {
             AppKind::Phone => "Telefono",
             AppKind::Documents => "Documenti",
             AppKind::Server => "Server",
+            AppKind::Diapason => "Diapason",
+            AppKind::Moviola => "Moviola",
+            AppKind::Biblioteca => "Biblioteca",
+            AppKind::Lumen => "Lumen",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -99,6 +133,10 @@ impl AppKind {
             AppKind::Phone => AppIcon::Phone,
             AppKind::Documents => AppIcon::Editor,
             AppKind::Server => AppIcon::Disk,
+            AppKind::Diapason => AppIcon::Diapason,
+            AppKind::Moviola => AppIcon::Moviola,
+            AppKind::Biblioteca => AppIcon::Biblioteca,
+            AppKind::Lumen => AppIcon::Lumen,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -109,7 +147,7 @@ impl AppKind {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
-            AppKind::Photos => "foto immagini galleria album",
+            AppKind::Photos => "kairos foto immagini galleria album ricordi libreria preferiti",
             AppKind::Music => "musica audio video lettore player brani",
             AppKind::Preview => "anteprima visualizzatore immagini",
             AppKind::Terminal => "terminale shell console comandi",
@@ -129,13 +167,27 @@ impl AppKind {
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
+            AppKind::Diapason => "diapason musica comporre brani tracce strumenti chitarra pianoforte tastiera registrare mixer",
+            AppKind::Moviola => "moviola video montaggio filmati clip film effetti transizioni",
+            AppKind::Biblioteca => "biblioteca libri lettura ebook epub pdf markdown documenti segnalibri manuali",
+            AppKind::Lumen => "lumen foto sviluppo modifica fotoritocco ritocco raw esposizione colore regolazioni aperture lightroom",
         }
     }
 }
 
-/// App che apre un file per tipo.
-pub fn app_for(k: &Kind) -> AppKind {
+/// App che apre un file per tipo (e, per i file veri, per estensione).
+pub fn app_for(k: &Kind, name: &str) -> AppKind {
+    use crate::fs::{genre, Genre};
     match k {
+        Kind::Blob(_) => match genre(name) {
+            Genre::Image => AppKind::Photos,
+            Genre::Audio | Genre::Video => AppKind::Music,
+            Genre::Song => AppKind::Diapason,
+            Genre::Movie => AppKind::Moviola,
+            Genre::Book => AppKind::Biblioteca,
+            Genre::Other => AppKind::Preview,
+        },
+        Kind::Doc if genre(name) == Genre::Book => AppKind::Biblioteca,
         Kind::Folder => AppKind::Files,
         Kind::Image { .. } => AppKind::Preview,
         Kind::Audio { .. } | Kind::Video { .. } => AppKind::Music,
@@ -164,6 +216,15 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         }
         Kind::Doc => AppIcon::Doc,
         Kind::App(i) => AppKind::from_index(*i).icon(),
+        Kind::Blob(_) => match crate::fs::genre(name) {
+            crate::fs::Genre::Image => AppIcon::Image,
+            crate::fs::Genre::Audio => AppIcon::Audio,
+            crate::fs::Genre::Video => AppIcon::Movie,
+            crate::fs::Genre::Song => AppIcon::Diapason,
+            crate::fs::Genre::Movie => AppIcon::Moviola,
+            crate::fs::Genre::Book => AppIcon::Biblioteca,
+            crate::fs::Genre::Other => AppIcon::Doc,
+        },
     }
 }
 
@@ -184,10 +245,15 @@ pub enum Req {
     SetPassword(Option<String>),
 }
 
+/// Filmato vero in riproduzione: file, decodifica in avanti, ultima richiesta (w, h, t)
+/// e il suo fotogramma (fuori dalla cache).
+type Playing = (Id, Option<prisma::video::Movie>, (i32, i32, i32), Bitmap);
+
 /// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza).
 #[derive(Default)]
 pub struct Thumbs {
     map: BTreeMap<(Id, i32, i32, i32), Bitmap>,
+    movie: Option<Playing>,
     /// Miniature generate (non lette dalla cache): serve a sapere quando salvare la cache.
     pub made: u32,
 }
@@ -199,6 +265,12 @@ fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
         Kind::Image { scene, seed, cap: 0, .. } => (1u32, *scene as u32, *seed),
         Kind::Video { scene, seed, cap: 0, .. } => (2, *scene as u32, *seed),
         Kind::Audio { seed, .. } => (3, 0, *seed),
+        // File vero: impronta di tutto il contenuto, a parole di 8 byte (una modifica in
+        // mezzo al file deve cambiare la miniatura). Serve solo a salvare/rileggere la cache.
+        Kind::Blob(b) => {
+            let w = b.chunks(8).fold(b.len() as u64, |h, c| (h ^ c.iter().fold(0u64, |a, &x| a << 8 | x as u64)).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(23));
+            (4, 0, (w ^ w >> 32) as u32)
+        }
         _ => return None,
     };
     Some(k | scene << 4 | seed.wrapping_mul(0x9E37_79B1) << 12)
@@ -209,12 +281,25 @@ impl Thumbs {
         self.frame(fs, id, w, h, 0)
     }
 
-    /// Fotogramma `t` (video) o immagine fissa.
+    /// Fotogramma `t` (video; per i filmati veri in passi di 40 ms) o immagine fissa.
     pub fn frame(&mut self, fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> &Bitmap {
-        if self.map.len() > 260 {
+        // più delle celle visibili nella griglia più fitta (~570 a 1920×1080)
+        if self.map.len() > 1200 {
             self.map.clear();
         }
         let (w, h) = (w.clamp(1, 2400), h.clamp(1, 1600));
+        // filmato vero: i fotogrammi grandi (riproduzione) fuori dalla cache, i piccoli
+        // (pellicola di Moviola) dentro
+        if let Some(Kind::Blob(b)) = fs.get(id).map(|n| &n.kind).filter(|k| k.is_real_video() && t > 0) {
+            if w * h > 240 * 135 {
+                return self.playing(b, id, w, h, t);
+            }
+            if !self.map.contains_key(&(id, w, h, t)) {
+                let f = self.playing(b, id, w, h, t).clone();
+                self.map.insert((id, w, h, t), f);
+            }
+            return &self.map[&(id, w, h, t)];
+        }
         if !self.map.contains_key(&(id, w, h, t)) {
             self.made = self.made.wrapping_add(1);
         }
@@ -227,8 +312,28 @@ impl Thumbs {
             Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
             Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
+            Some(Kind::Blob(b)) => {
+                let m = prisma::image::decode(b).ok().or_else(|| prisma::video::Movie::open(b).ok()?.frame(0).cloned());
+                m.map_or_else(|| Bitmap::new(w, h, 0xFF808080), |m| Bitmap { w: m.w as i32, h: m.h as i32, px: m.px }.downscale(w, h))
+            }
             _ => Bitmap::new(w, h, 0xFF808080),
         })
+    }
+
+    /// Fotogramma di un filmato vero che sta suonando: uno solo alla volta, decodificato
+    /// in avanti dal `Movie` aperto (le miniature, `t` = 0, restano nella cache).
+    fn playing(&mut self, b: &[u8], id: Id, w: i32, h: i32, t: i32) -> &Bitmap {
+        if self.movie.as_ref().is_none_or(|m| m.0 != id) {
+            self.movie = Some((id, prisma::video::Movie::open(b).ok(), (0, 0, -1), Bitmap::new(w, h, 0xFF000000)));
+        }
+        let m = self.movie.as_mut().unwrap();
+        if m.2 != (w, h, t) {
+            m.2 = (w, h, t);
+            if let Some(i) = m.1.as_mut().and_then(|v| v.frame(t as u64 * 40)) {
+                m.3 = Bitmap { w: i.w as i32, h: i.h as i32, px: i.px.clone() }.downscale(w, h);
+            }
+        }
+        &m.3
     }
 
     pub fn len(&self) -> usize {
@@ -263,6 +368,7 @@ pub fn aspect(fs: &Fs, id: Id) -> (i32, i32) {
         Some(Kind::Image { w, h, .. }) => (*w as i32, *h as i32),
         Some(Kind::Video { cap, .. }) if *cap > 0 => fs.captures.get(*cap as usize - 1).map_or((16, 9), |b| (b.w, b.h)),
         Some(Kind::Video { .. }) => (16, 9),
+        Some(Kind::Blob(b)) => prisma::probe::probe(b).filter(|i| i.w > 0 && i.h > 0).map_or((1, 1), |i| (i.w as i32, i.h as i32)),
         _ => (1, 1),
     }
 }
@@ -281,6 +387,8 @@ pub struct Media {
     pub volume: i32,
     /// Comando dal Centro di controllo: 1 = play/pausa, 2 = successivo, 3 = precedente.
     pub cmd: u8,
+    /// Uscita audio comune (Musica, Diapason).
+    pub out: crate::audio::Out,
 }
 
 pub struct Ctx<'a> {
@@ -363,6 +471,15 @@ pub trait App {
     }
     /// L'app disegna la propria barra degli strumenti nella barra del titolo.
     fn has_toolbar(&self) -> bool {
+        false
+    }
+    /// Colore della barra del titolo, se l'app la vuole diversa dalla finestra
+    /// (presentazione nera, In riproduzione tinta).
+    fn bar(&self) -> Option<Color> {
+        None
+    }
+    /// Un foglio modale è aperto: la scrivania scurisce anche la barra del titolo.
+    fn modal(&self) -> bool {
         false
     }
     /// Disegna la barra degli strumenti fusa nella barra del titolo (q001).
