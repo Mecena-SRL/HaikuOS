@@ -42,6 +42,11 @@ probe lossless.mkv yuv420p 420
 probe legacy.mpg yuv420p 420
 probe rgba.exr gbrapf32le exr
 "${ff[@]}" -f rawvideo -pix_fmt gbrapf32le -s 32x32 -i float.gbr -threads 1 -c:v exr -compression none -format half half.exr
-for file in rgba.exr half.exr; do
+for mode in zip1 zip16; do
+    "${ff[@]}" -f rawvideo -pix_fmt gbrapf32le -s 32x32 -i float.gbr -threads 1 -c:v exr -compression "$mode" -format float "$mode.exr"
+done
+cargo run --quiet --locked --release --manifest-path "$root/Cargo.toml" --example reference_frames -- write-exr haiku.exr
+probe haiku.exr gbrapf32le exr
+for file in rgba.exr half.exr zip1.exr zip16.exr haiku.exr; do
     cargo run --quiet --locked --release --manifest-path "$root/Cargo.toml" --example reference_frames -- exr-file "$file"
 done

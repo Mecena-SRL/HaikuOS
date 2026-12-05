@@ -16,6 +16,16 @@ fn main() {
     const H: u16 = 32;
     const N: usize = W as usize * H as usize;
     let mode = std::env::args().nth(1).expect("fixture mode");
+    if mode == "write-exr" {
+        use haiku_media::exr::{encode_rgba32, Compression, Effort};
+        let path = std::env::args().nth(2).expect("fixture path");
+        let fixture = [[8.125, -0.5, 0.125, 0.3125]; N];
+        let src = View::new(&fixture, W, H, W.into()).unwrap();
+        let data = encode_rgba32(&src, Compression::Zip, Effort::SmallestOfThree);
+        assert!(data.len() < N * 16);
+        std::fs::write(path, data).unwrap();
+        return;
+    }
     if mode == "exr-file" {
         let path = std::env::args().nth(2).expect("fixture path");
         let file = std::fs::read(path).unwrap();

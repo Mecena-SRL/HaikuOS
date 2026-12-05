@@ -120,7 +120,7 @@ e interpretazione proprie.
 
 | Percorso | Verificato | Non implica |
 | --- | --- | --- |
-| OpenEXR RGB(A) HALF/FLOAT | Lettura nativa Rust di file single-part scanline non compressi. Due file reali generati da FFmpeg, 1.024 pixel ciascuno, inclusi valori negativi, maggiori di 1 e alpha. | EXR ZIP/PIZ/DWA, tiled/deep, multilayer, scrittura o color management. |
+| OpenEXR RGB(A) HALF/FLOAT | Lettura Rust di file single-part scanline non compressi, ZIPS e ZIP. Scrittura RGBA32F nelle tre modalità, con conversione verificata in entrambe le direzioni rispetto a FFmpeg. | EXR PIZ/DWA, tiled/deep, multilayer, header arbitrari o color management. |
 | Planare YUVA | Superfici già decodificate, 4:2:0/4:2:2/4:4:4, campioni 8/10/12/14/16 bit in parole native, alpha indipendente a piena risoluzione. Matrice CPU, preserva headroom e transfer; niente arrotondamento a otto bit. | Decodifica, EOTF, chroma siting sofisticato o compatibilità con qualsiasi profilo hardware. |
 | H.264 / H.265, ProRes 4444 | File sintetici decodificati da FFmpeg **fuori** da HaikuOS, rispettivamente planar 4:2:2 10 bit e YUVA 4:4:4 12 bit; ingestion e valori verificati nella libreria. FFV1 e MPEG-2 verificati allo stesso modo. | Codec installati su HaikuOS o validazione su una clip Sony XAVC. |
 | RAW Bayer | Demosaic bilineare CPU di campioni già spacchettati per quattro pattern, con livelli di nero/bianco per fase, uscita RGB float in primarie camera senza clipping. | Apertura di DNG, ARW, CR3, NEF, BRAW, ProRes RAW o R3D. Neppure white balance o una pipeline RAW di produzione. |
@@ -141,8 +141,8 @@ Per fare il passo successivo nei workflow creativi:
 
 1. Prima clip reale **Sony FX6 XAVC-I / H.264 4:2:2 10 bit**, con seek,
    side data, timeline e confronto colorimetrico con riferimento. Sul ramo
-   foto: DNG non compresso, metadati camera e demosaic; su EXR: ZIP/ZIPS e
-   chromaticities. Tenere il decoder in un servizio sandboxato in userland.
+   foto: DNG non compresso, metadati camera e demosaic; su EXR:
+   chromaticities, formati multistrato e altre compressioni. Tenere il decoder in un servizio sandboxato in userland.
 2. Descrivere i backend di decode/encode per **codec, profilo, formato
    pixel, alpha, profondità e dimensione**. Usare l'engine video solo per
    capacità provate. Usare compute GPU per conversione, scale, grade,
@@ -170,3 +170,22 @@ bash media-gpu/scripts/test-reference.sh
 KERNEL_FEATURES=virgl-resize-test bash x86/scripts/build.sh
 bash x86/scripts/test-virgl-resize.sh
 ```
+
+
+### Compressione lossless OpenEXR
+
+`Compression::Zips` lavora per riga, `Zip` per blocchi fino a 16 righe.
+Entrambe riusano lo zlib di Prisma; i blocchi restano grezzi quando
+comprimerli non conviene. `Effort::SmallestOfThree` confronta in modo
+deterministico tre livelli per blocco, senza cambiare un solo bit di
+colore o alpha; non garantisce il minimo matematico. Il riferimento
+del filtro è [OpenEXR ZIP](https://github.com/AcademySoftwareFoundation/openexr/blob/main/src/lib/OpenEXRCore/internal_zip.c).
+In lettura si controllano la lunghezza esatta attesa e l'Adler-32; la
+chiamata restituisce errore su dati corrotti e l'output va scartato.
+La compressione è CPU. Il compositing GPU è una fase separata.
+
+Per distinguere miglioramenti futuri: archivi e master lossless devono
+conservare i dati; per l'export lossy si può spendere più tempo per ottenere
+miglior qualità a pari bitrate o un file più piccolo a pari qualità.
+Denoise/deblocking/super-resolution sono pass di restauro opzionali: non
+sono decodifica fedele e non ricostruiscono con certezza i dati perduti.

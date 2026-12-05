@@ -1,7 +1,9 @@
-//! Rust reader for single-part, uncompressed scanline OpenEXR RGB(A), HALF/FLOAT.
+//! Rust reader/writer for single-part scanline OpenEXR RGB(A), raw or ZIP.
 //! Reference: https://openexr.com/en/latest/OpenEXRFileLayout.html
 //! No implicit color transforms or alpha conversion. Other EXR variants are rejected.
-use haiku_gpu::surface::{SurfaceError, ViewMut};
+use alloc::{vec, vec::Vec};
+use haiku_gpu::surface::{SurfaceError, View, ViewMut};
+use prisma::image::zlib;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -9,6 +11,32 @@ pub enum Error {
     Unsupported,
     Dimensions,
     Output(SurfaceError),
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compression {
+    None = 0,
+    Zips = 2,
+    Zip = 3,
+}
+
+impl Compression {
+    fn lines(self) -> usize {
+        if self == Self::Zip {
+            16
+        } else {
+            1
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effort {
+    Fast,
+    Balanced,
+    /// Compare a bounded set of levels and use the smallest candidate.
+    SmallestOfThree,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +59,8 @@ pub struct Scanlines<'a> {
     display: Window,
     width: u16,
     height: u16,
+    compression: Compression,
+    row_bytes: usize,
 }
 
 fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8], Error> {
@@ -114,7 +144,7 @@ impl<'a> Scanlines<'a> {
         if version & !(1 << 10) != 2 {
             return Err(Error::Unsupported);
         }
-        let (mut data, mut display, mut list, mut compression) = (None, None, None, false);
+        let (mut data, mut display, mut list, mut compression) = (None, None, None, None);
         let mut increasing = None;
         loop {
             let k = name(&mut s)?;
@@ -130,14 +160,14 @@ impl<'a> Scanlines<'a> {
                     display = Some(window(body)?)
                 }
                 b"channels" if t == b"chlist" && list.is_none() => list = Some(channels(body)?),
-                b"compression" if t == b"compression" && !compression => {
-                    if body.len() != 1 {
-                        return Err(Error::Malformed);
-                    }
-                    if body != [0] {
-                        return Err(Error::Unsupported);
-                    }
-                    compression = true;
+                b"compression" if t == b"compression" && compression.is_none() => {
+                    compression = Some(match body {
+                        [0] => Compression::None,
+                        [2] => Compression::Zips,
+                        [3] => Compression::Zip,
+                        [_] => return Err(Error::Unsupported),
+                        _ => return Err(Error::Malformed),
+                    });
                 }
                 b"dataWindow" | b"displayWindow" | b"channels" | b"compression" => {
                     return Err(Error::Malformed);
@@ -154,7 +184,8 @@ impl<'a> Scanlines<'a> {
                 _ => {}
             }
         }
-        let (Some(data), Some(display), Some(channels), true) = (data, display, list, compression)
+        let (Some(data), Some(display), Some(channels), Some(compression)) =
+            (data, display, list, compression)
         else {
             return Err(Error::Malformed);
         };
@@ -164,36 +195,43 @@ impl<'a> Scanlines<'a> {
                 .map_err(|_| Error::Dimensions)
         };
         let (width, height) = (extent(0)?, extent(1)?);
-        let offset_table = take(&mut s, usize::from(height) * 8)?;
+        let block_rows = compression.lines();
+        let offset_table = take(&mut s, usize::from(height).div_ceil(block_rows) * 8)?;
         let chunks_from = file.len() - s.len();
         let row_bytes = usize::from(width) * channels.iter().map(|ch| ch.bytes).sum::<usize>();
-        // Fully validate visible row payloads before constructing a decodable view.
-        // Pixel offsets must reference the corresponding y even for decreasing file order.
-        let mut previous: Option<usize> = None;
-        for (row, entry) in offset_table.chunks_exact(8).enumerate() {
+        // Validate chunk topology and payload bounds before any raster writes.
+        // The compressed payload checksum is checked only when decoded.
+        let mut previous: Option<(usize, usize)> = None;
+        for (i, entry) in offset_table.chunks_exact(8).enumerate() {
             let at = usize::try_from(u64::from_le_bytes(entry.try_into().unwrap()))
                 .map_err(|_| Error::Malformed)?;
             if at < chunks_from {
                 return Err(Error::Malformed);
             }
             let mut chunk = file.get(at..).ok_or(Error::Malformed)?;
-            if u32le(&mut chunk)? as i32 != data.min[1] + row as i32
-                || u32le(&mut chunk)? as usize != row_bytes
+            let row = i * block_rows;
+            let y = u32le(&mut chunk)? as i32;
+            let stored = u32le(&mut chunk)? as usize;
+            let raw = (usize::from(height) - row).min(block_rows) * row_bytes;
+            if y != data.min[1] + row as i32
+                || stored == 0
+                || stored > raw
+                || (compression == Compression::None && stored != raw)
             {
                 return Err(Error::Malformed);
             }
-            take(&mut chunk, row_bytes)?;
-            let chunk_bytes = row_bytes + 8;
-            if previous.is_some_and(|p| {
+            take(&mut chunk, stored)?;
+            let end = at + stored + 8;
+            if previous.is_some_and(|(start, prev_end)| {
                 if increasing {
-                    p + chunk_bytes > at
+                    prev_end > at
                 } else {
-                    at + chunk_bytes > p
+                    end > start
                 }
             }) {
                 return Err(Error::Malformed);
             }
-            previous = Some(at);
+            previous = Some((at, end));
         }
         Ok(Self {
             file,
@@ -203,6 +241,8 @@ impl<'a> Scanlines<'a> {
             display,
             width,
             height,
+            compression,
+            row_bytes,
         })
     }
 
@@ -213,29 +253,170 @@ impl<'a> Scanlines<'a> {
         (self.width, self.height)
     }
 
+    pub const fn compression(&self) -> Compression {
+        self.compression
+    }
+
     /// Preserves FLOAT bit patterns and expands HALF exactly to binary32.
+    /// On checksum failure discard the output: earlier chunks may have been written.
     pub fn decode(&self, out: &mut ViewMut<'_, [f32; 4]>) -> Result<(), Error> {
         if out.dimensions() != self.dimensions() {
             return Err(Error::Output(SurfaceError::Region));
         }
-        for (row, entry) in self.offset_table.chunks_exact(8).enumerate() {
+        let block_rows = self.compression.lines();
+        let mut raw = Vec::new();
+        for (i, entry) in self.offset_table.chunks_exact(8).enumerate() {
             let at = u64::from_le_bytes(entry.try_into().unwrap()) as usize;
-            let mut pixels = &self.file[at + 8..];
-            let dst = out.row_mut(row as u16).unwrap();
-            dst.fill([0.0, 0.0, 0.0, 1.0]);
-            for c in self.channels.into_iter().filter(|c| c.bytes != 0) {
-                let plane = take(&mut pixels, usize::from(self.width) * c.bytes)?;
-                for (value, sample) in dst.iter_mut().zip(plane.chunks_exact(c.bytes)) {
-                    value[c.rgba] = if c.bytes == 4 {
-                        f32::from_le_bytes(sample.try_into().unwrap())
-                    } else {
-                        half(u16::from_le_bytes(sample.try_into().unwrap()))
-                    };
+            let mut pixels = &self.file[at + 4..];
+            let stored = u32le(&mut pixels)? as usize;
+            let first = i * block_rows;
+            let rows = (usize::from(self.height) - first).min(block_rows);
+            let len = rows * self.row_bytes;
+            let body = take(&mut pixels, stored)?;
+            let mut uncompressed = if stored == len {
+                body
+            } else {
+                unzip(body, len, &mut raw)?;
+                &raw[..]
+            };
+            for row in first..first + rows {
+                let dst = out.row_mut(row as u16).unwrap();
+                dst.fill([0.0, 0.0, 0.0, 1.0]);
+                for c in self.channels.into_iter().filter(|c| c.bytes != 0) {
+                    let plane = take(&mut uncompressed, usize::from(self.width) * c.bytes)?;
+                    for (value, sample) in dst.iter_mut().zip(plane.chunks_exact(c.bytes)) {
+                        value[c.rgba] = if c.bytes == 4 {
+                            f32::from_le_bytes(sample.try_into().unwrap())
+                        } else {
+                            half(u16::from_le_bytes(sample.try_into().unwrap()))
+                        };
+                    }
                 }
             }
         }
         Ok(())
     }
+}
+
+fn unzip(data: &[u8], len: usize, dst: &mut Vec<u8>) -> Result<(), Error> {
+    let mut ordered = zlib::decompress(data, len).map_err(|_| Error::Malformed)?;
+    if ordered.len() != len {
+        return Err(Error::Malformed);
+    }
+    for i in 1..len {
+        ordered[i] = ordered[i - 1].wrapping_add(ordered[i]).wrapping_sub(128);
+    }
+    dst.resize(len, 0);
+    let mid = len.div_ceil(2);
+    for (i, to) in dst.iter_mut().enumerate() {
+        *to = ordered[i / 2 + if i % 2 == 0 { 0 } else { mid }];
+    }
+    Ok(())
+}
+
+fn zip_input(raw: &[u8], ordered: &mut Vec<u8>) {
+    ordered.clear();
+    ordered.extend(raw.iter().step_by(2).copied());
+    ordered.extend(raw.iter().skip(1).step_by(2).copied());
+    for i in (1..ordered.len()).rev() {
+        ordered[i] = ordered[i].wrapping_sub(ordered[i - 1]).wrapping_add(128);
+    }
+}
+
+fn attribute(out: &mut Vec<u8>, name: &[u8], ty: &[u8], val: &[u8]) {
+    out.extend_from_slice(name);
+    out.push(0);
+    out.extend_from_slice(ty);
+    out.push(0);
+    out.extend_from_slice(&(val.len() as u32).to_le_bytes());
+    out.extend_from_slice(val);
+}
+
+/// Writes one FLOAT RGBA image with a full zero-origin display window. Pixel
+/// bit patterns are retained exactly. The caller supplies correctly associated
+/// RGBA and is responsible for preserving external metadata in its own project.
+pub fn encode_rgba32(
+    src: &View<'_, [f32; 4]>,
+    compression: Compression,
+    effort: Effort,
+) -> Vec<u8> {
+    let mut out = vec![];
+    out.extend_from_slice(&20_000_630u32.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    let mut channels = Vec::with_capacity(73);
+    for ch in b"ABGR" {
+        channels.extend_from_slice(&[*ch, 0]);
+        for v in [2u32, 0, 1, 1] {
+            channels.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    channels.push(0);
+    attribute(&mut out, b"channels", b"chlist", &channels);
+    attribute(
+        &mut out,
+        b"compression",
+        b"compression",
+        &[compression as u8],
+    );
+    let (w, h) = src.dimensions();
+    let mut bounds = [0; 16];
+    bounds[8..12].copy_from_slice(&u32::from(w - 1).to_le_bytes());
+    bounds[12..].copy_from_slice(&u32::from(h - 1).to_le_bytes());
+    attribute(&mut out, b"dataWindow", b"box2i", &bounds);
+    attribute(&mut out, b"displayWindow", b"box2i", &bounds);
+    attribute(&mut out, b"lineOrder", b"lineOrder", &[0]);
+    attribute(
+        &mut out,
+        b"pixelAspectRatio",
+        b"float",
+        &1.0f32.to_le_bytes(),
+    );
+    attribute(&mut out, b"screenWindowCenter", b"v2f", &[0; 8]);
+    attribute(
+        &mut out,
+        b"screenWindowWidth",
+        b"float",
+        &1.0f32.to_le_bytes(),
+    );
+    out.push(0);
+    let table = out.len();
+    let step = compression.lines();
+    out.resize(table + usize::from(h).div_ceil(step) * 8, 0);
+    let mut raw = Vec::new();
+    let mut ordered = Vec::new();
+    let levels: &[u8] = match effort {
+        Effort::Fast => &[1],
+        Effort::Balanced => &[6],
+        Effort::SmallestOfThree => &[1, 6, 9],
+    };
+    for (i, y) in (0..usize::from(h)).step_by(step).enumerate() {
+        let address = out.len() as u64;
+        out[table + i * 8..table + i * 8 + 8].copy_from_slice(&address.to_le_bytes());
+        raw.clear();
+        for row in y..(y + step).min(usize::from(h)) {
+            let src = src.row(row as u16).unwrap();
+            for c in [3, 2, 1, 0] {
+                for p in src {
+                    raw.extend_from_slice(&p[c].to_le_bytes());
+                }
+            }
+        }
+        let mut best: Option<Vec<u8>> = None;
+        if compression != Compression::None {
+            zip_input(&raw, &mut ordered);
+            for &level in levels {
+                let candidate = zlib::compress(&ordered, level, false);
+                if candidate.len() < best.as_ref().map_or(raw.len(), Vec::len) {
+                    best = Some(candidate);
+                }
+            }
+        }
+        let bytes = best.as_deref().unwrap_or(&raw);
+        out.extend_from_slice(&(y as u32).to_le_bytes());
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(bytes);
+    }
+    out
 }
 
 fn half(bits: u16) -> f32 {
