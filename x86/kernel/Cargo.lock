@@ -486,7 +486,9 @@ dependencies = [
  "haiku-browser",
  "haiku-gpu",
  "haiku-gui",
+ "haiku-office",
  "haiku-phonecore",
+ "haiku-server",
  "haiku-setup",
  "haiku-strumenti",
  "web",
@@ -612,6 +614,13 @@ dependencies = [
 [[package]]
 name = "haiku-sched"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-server"
+version = "0.1.0"
+dependencies = [
+ "haiku-setup",
+]
 
 [[package]]
 name = "haiku-setup"

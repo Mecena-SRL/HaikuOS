@@ -1,0 +1,5643 @@
+//! La scrivania: barra dei menu globale (q027), dock fluttuante con ingrandimento (q032, q034),
+//! finestre con semafori a sinistra (q005, q006), tiling ai bordi (q025), scrivanie virtuali e
+//! Mission Control, Spotlight (Cmd+Spazio, q043), Cmd+Tab (q026), Centro di controllo (q042),
+//! centro notifiche da destra (q039), Launchpad (q037), schermata di blocco (q101).
+use crate::app::*;
+use crate::apps;
+use crate::config::{Clock, Config, DockHide, DockPos, Launch, Switcher, TitleAlign, ButtonStyle, Wallpaper};
+use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
+use crate::geom::*;
+use crate::icons::{draw_app, draw_logo, draw_sym, AppIcon, Icons, Sym};
+use crate::input::{Event, Key, Mods};
+use crate::paint::{Bitmap, Painter};
+use crate::raster::Seg;
+use crate::text::{Fonts, Weight};
+use crate::theme::Theme;
+use crate::ui;
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AnimKind {
+    Open,
+    Close,
+    Minimize,
+    Restore,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WinAnim {
+    kind: AnimKind,
+    t0: u32,
+    /// Rettangolo di partenza (icona nel dock) per apertura e riduzione.
+    icon: Rect,
+}
+
+pub struct Win {
+    pub id: u32,
+    pub app: Box<dyn App>,
+    pub frame: Rect,
+    pub space: usize,
+    pub min: bool,
+    pub full: bool,
+    /// Cornice prima di tiling, zoom o schermo intero.
+    pub saved: Option<Rect>,
+    /// Scrivania d'origine quando la finestra è a schermo intero su una scrivania propria.
+    pub home_space: Option<usize>,
+    anim: Option<WinAnim>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Overlay {
+    None,
+    Launchpad,
+    Spotlight,
+    Control,
+    Notifications,
+    Mission,
+    Switcher,
+    Menu(usize),
+    Context,
+    Lock,
+    /// Menu delle applicazioni a categorie (KDE Kickoff).
+    Launcher,
+    /// Istantanea o registrazione: selezione, finestra o barra (Cmd+Maiusc+4/5).
+    Capture,
+    /// Anteprima rapida (Spazio), pannello sopra le finestre.
+    QuickLook,
+}
+
+/// Modo della barra Istantanea (Cmd+Maiusc+5).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CapMode {
+    Full,
+    Window,
+    Area,
+    RecFull,
+    RecArea,
+}
+
+/// Registrazione dello schermo in corso: fotogrammi ridotti a 5 al secondo.
+pub struct Recording {
+    pub area: Rect,
+    pub frames: Vec<Bitmap>,
+    pub last: u32,
+    pub t0: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Drag {
+    None,
+    Move { id: u32, dx: i32, dy: i32 },
+    Resize { id: u32, edge: u8, start: Rect, mx: i32, my: i32 },
+    App { id: u32 },
+    Slider(u8),
+    Mission { id: u32, x: i32, y: i32 },
+    Icon { id: Id, x: i32, y: i32 },
+    /// Elemento del Launchpad trascinato: (cartella aperta, indice).
+    Lp { folder: Option<usize>, i: usize, x: i32, y: i32, moving: bool },
+    /// Icona del dock: clic, oppure trascinamento per riordinare o togliere.
+    Dock { k: AppKind, x: i32, y: i32, moving: bool },
+}
+
+#[derive(Clone, Debug)]
+pub struct Notif {
+    pub app: AppKind,
+    pub title: String,
+    pub body: String,
+    pub at: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DockItem {
+    Launchpad,
+    App(AppKind),
+    Minimized(u32),
+    Trash,
+    /// Cercapersone del pannello: una miniatura per scrivania (KDE).
+    Pager(usize),
+    /// Mostra la scrivania (riduce o ripristina tutte le finestre).
+    ShowDesk,
+}
+
+/// Orario corrente (ora locale).
+#[derive(Clone, Copy, Debug)]
+pub struct Time {
+    pub year: u32,
+    pub month: u32, // 1..12
+    pub day: u32,
+    pub hour: u32,
+    pub min: u32,
+    pub sec: u32,
+}
+
+pub const WEEKDAYS: [&str; 7] = ["dom", "lun", "mar", "mer", "gio", "ven", "sab"];
+pub const WEEKDAYS_LONG: [&str; 7] = ["Domenica", "Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato"];
+
+pub fn weekday(y: u32, m: u32, d: u32) -> usize {
+    const T: [u32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if m < 3 { y - 1 } else { y };
+    ((y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d) % 7) as usize
+}
+
+pub fn days_in(y: u32, m: u32) -> u32 {
+    match m {
+        2 => {
+            if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+pub struct Desk {
+    pub cfg: Config,
+    pub th: Theme,
+    /// Schermo logico e scala (1/256).
+    pub w: i32,
+    pub h: i32,
+    pub scale: i32,
+    pub dw: i32,
+    pub dh: i32,
+    pub fonts: Fonts,
+    pub icons: Icons,
+    pub fs: Fs,
+    pub thumbs: Thumbs,
+    pub media: Media,
+    pub wins: Vec<Win>,
+    next_id: u32,
+    pub space: usize,
+    pub spaces: usize,
+    space_anim: Option<(usize, u32)>,
+    pub overlay: Overlay,
+    overlay_t0: u32,
+    pub now: u32,
+    pub time: Time,
+    pub mx: i32,
+    pub my: i32,
+    left: bool,
+    pub mods: Mods,
+    super_alone: bool,
+    corner_armed: bool,
+    /// Ctrl+↓: Mission Control solo con le finestre di un'app (Mac).
+    expose: Option<AppKind>,
+    last_click: (u32, i32, i32, u8),
+    drag: Drag,
+    pub pinned: Vec<AppKind>,
+    bounce: Vec<(AppKind, u32)>,
+    mru: Vec<u32>,
+    switch_sel: usize,
+    launcher_cat: usize,
+    /// Griglia delle app con cartelle (Launchpad).
+    pub lp: Vec<LpItem>,
+    pub lp_open: Option<usize>,
+    lp_rename: Option<ui::TextField>,
+    pub cap_mode: CapMode,
+    pub cap_bar: bool,
+    pub cap_sel: Option<Rect>,
+    cap_drag: Option<(i32, i32)>,
+    pending_cap: Option<(Rect, bool)>,
+    pub rec: Option<Recording>,
+    cap_thumb: Option<(Id, u32)>,
+    cap_flash: Option<u32>,
+    /// File mostrato dall'anteprima rapida.
+    pub ql: Option<Id>,
+    pub notifs: Vec<Notif>,
+    toasts: Vec<(Notif, u32)>,
+    menu_items: Vec<MenuItem>,
+    menu_at: (i32, i32),
+    menu_owner: Option<u32>,
+    ctx_target: u8,
+    pub query: ui::TextField,
+    search_sel: usize,
+    /// Password della schermata di blocco (hash) e attesa dopo gli errori.
+    guard: crate::lock::Guard,
+    /// Sale per la prossima password: lo fornisce il kernel (RDRAND) con `set_entropy`.
+    salt: [u8; 16],
+    /// La password è cambiata: il kernel la salva (`take_password_change`).
+    pw_changed: bool,
+    lock_msg: &'static str,
+    // Centro di controllo
+    pub wifi: bool,
+    pub bt: bool,
+    pub focus_mode: bool,
+    pub airplane: bool,
+    pub brightness: i32,
+    snap_preview: Option<Rect>,
+    desk_sel: Option<Id>,
+    wall: Option<(i32, i32, i32, Bitmap)>,
+    wall_gen: Option<WallGen>,
+    walls_made: u32,
+    scene: Vec<u32>,
+    scene_ok: bool,
+    /// Zona da ridisegnare (pixel del dispositivo) con la scena ancora valida altrove.
+    dirty: Rect,
+    cursor_drawn: Rect,
+    pub cursor: Cursor,
+    reqs: Vec<Req>,
+    /// Ultimo frame durato (ms), per diagnostica.
+    pub frame_ms: u32,
+    /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, Dischi), da prendere con `take_external`.
+    external: Option<AppKind>,
+}
+
+macro_rules! ctx {
+    ($s:ident) => {
+        Ctx {
+            fs: &mut $s.fs,
+            media: &mut $s.media,
+            th: &$s.th,
+            cfg: &mut $s.cfg,
+            icons: &mut $s.icons,
+            thumbs: &mut $s.thumbs,
+            reqs: &mut $s.reqs,
+            now_ms: $s.now,
+            now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
+            screen: ($s.w, $s.h),
+            has_password: $s.guard.has_password(),
+            time: $s.time,
+        }
+    };
+}
+
+/// Curva di movimento: uscita morbida, con leggero rimbalzo se la molla è attiva (q090). 0..=1024.
+fn ease(t: i32, spring: bool) -> i32 {
+    let t = t.clamp(0, 1024);
+    let u = 1024 - t;
+    let out = 1024 - u * u / 1024 * u / 1024;
+    if spring {
+        out + sin1024(t / 2) * (1024 - t) / 1024 * 70 / 1024
+    } else {
+        out
+    }
+}
+
+impl Desk {
+    /// Scrivania su uno schermo di `dw`×`dh` pixel con scala `scale` (256 = 1×).
+    pub fn new(dw: i32, dh: i32, scale: i32) -> Desk {
+        let cfg = Config::from_configurator();
+        let w = dw * 256 / scale;
+        let h = dh * 256 / scale;
+        let time = Time { year: 2026, month: 12, day: 1, hour: 10, min: 30, sec: 0 };
+        let th = Theme::new(&cfg, time.hour as u8, h);
+        let mut cfg = cfg;
+        if h < 400 {
+            cfg.dock_size = 26;
+        }
+        let spaces = cfg.spaces;
+        Desk {
+            cfg,
+            th,
+            w,
+            h,
+            scale,
+            dw,
+            dh,
+            fonts: Fonts::new(),
+            icons: Icons::new(),
+            fs: Fs::new(),
+            thumbs: Thumbs::default(),
+            media: Media { volume: 650, ..Media::default() },
+            wins: Vec::new(),
+            next_id: 1,
+            space: 0,
+            spaces,
+            space_anim: None,
+            overlay: Overlay::None,
+            overlay_t0: 0,
+            now: 0,
+            time,
+            mx: w / 2,
+            my: h / 2,
+            left: false,
+            mods: Mods::NONE,
+            super_alone: false,
+            corner_armed: false,
+            expose: None,
+            last_click: (0, 0, 0, 0),
+            drag: Drag::None,
+            pinned: vec![AppKind::Files, AppKind::Photos, AppKind::Lumen, AppKind::Music, AppKind::Diapason, AppKind::Moviola, AppKind::Biblioteca, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Studio, AppKind::Settings],
+            bounce: Vec::new(),
+            mru: Vec::new(),
+            switch_sel: 0,
+            launcher_cat: 0,
+            external: None,
+            lp: ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).map(LpItem::App).collect(),
+            lp_open: None,
+            lp_rename: None,
+            cap_mode: CapMode::Area,
+            cap_bar: false,
+            cap_sel: None,
+            cap_drag: None,
+            pending_cap: None,
+            rec: None,
+            cap_thumb: None,
+            cap_flash: None,
+            ql: None,
+            notifs: Vec::new(),
+            toasts: Vec::new(),
+            menu_items: Vec::new(),
+            menu_at: (0, 0),
+            menu_owner: None,
+            ctx_target: 0,
+            query: ui::TextField::default(),
+            search_sel: 0,
+            guard: crate::lock::Guard::default(),
+            salt: [0; 16],
+            pw_changed: false,
+            lock_msg: "",
+            wifi: true,
+            bt: true,
+            focus_mode: false,
+            airplane: false,
+            brightness: 1000,
+            snap_preview: None,
+            desk_sel: None,
+            wall: None,
+            wall_gen: None,
+            walls_made: 0,
+            scene: Vec::new(),
+            scene_ok: false,
+            dirty: Rect::new(0, 0, 0, 0),
+            cursor_drawn: Rect::default(),
+            cursor: Cursor::Arrow,
+            reqs: Vec::new(),
+            frame_ms: 0,
+        }
+    }
+
+    /// Collega una scheda audio (stereo i16 a `rate` Hz): Musica e Diapason cominciano a suonare.
+    pub fn attach_audio(&mut self, rate: u32) {
+        self.media.out.attach(rate);
+    }
+    /// Coppie L,R per la scheda (silenzio se nessuna app suona).
+    pub fn audio_fill(&mut self, lr: &mut [i16]) {
+        self.media.out.fill(lr);
+    }
+
+    pub fn set_time(&mut self, t: Time) {
+        let hour_changed = t.hour != self.time.hour;
+        let min_changed = t.min != self.time.min;
+        self.time = t;
+        if hour_changed {
+            self.restyle();
+        }
+        if min_changed {
+            self.scene_ok = false;
+        } else if matches!(self.cfg.clock, Clock::Seconds) {
+            // Solo i secondi: si ridisegna la barra, non lo schermo intero.
+            self.damage(Rect::new(0, 0, self.w, self.th.bar_h));
+        }
+    }
+
+    pub fn restyle(&mut self) {
+        let dock = self.cfg.dock_size;
+        self.th = Theme::new(&self.cfg, self.time.hour as u8, self.h);
+        self.cfg.dock_size = dock;
+        self.spaces = self.spaces.max(self.cfg.spaces).max(1);
+        self.wall = None;
+        self.scene_ok = false;
+    }
+
+    pub fn invalidate(&mut self) {
+        self.scene_ok = false;
+    }
+
+    /// Schermata di blocco attiva: niente app di sistema prima dell'accesso.
+    pub fn locked(&self) -> bool {
+        self.overlay == Overlay::Lock
+    }
+
+    // ---------------------------------------------------------------- finestre
+
+    fn fullscreen_active(&self) -> bool {
+        self.top_index().map_or(false, |i| self.wins[i].full)
+    }
+
+    pub fn bar_visible(&self) -> bool {
+        !(self.fullscreen_active() && self.my > self.th.bar_h + 4) || self.overlay == Overlay::Lock
+    }
+
+    fn dock_visible(&self) -> bool {
+        if self.overlay == Overlay::Lock || self.overlay == Overlay::Launchpad && false {
+            return false;
+        }
+        match self.cfg.dock_hide {
+            DockHide::Never => true,
+            DockHide::Fullscreen => !self.fullscreen_active() || self.near_dock_edge(),
+            DockHide::Auto => self.near_dock_edge() || matches!(self.overlay, Overlay::Launchpad),
+            // KDE: si nasconde se una finestra della scrivania lo tocca.
+            DockHide::Dodge => {
+                if self.near_dock_edge() {
+                    return true;
+                }
+                let (_, d) = self.dock_layout_raw(false);
+                !self.wins.iter().any(|w| w.space == self.space && !w.min && !w.frame.intersect(&d).is_empty())
+            }
+        }
+    }
+
+    fn near_dock_edge(&self) -> bool {
+        match self.cfg.dock {
+            DockPos::Left => self.mx < 6 || (self.mx < self.cfg.dock_size + 30 && self.my > self.th.bar_h),
+            DockPos::Right => self.mx > self.w - 7 || (self.mx > self.w - self.cfg.dock_size - 30 && self.my > self.th.bar_h),
+            DockPos::Panel => self.my > self.h - self.panel_h() - 12,
+            DockPos::Top => self.my < self.th.bar_h + 6,
+            _ => self.my > self.h - 6 || (self.my > self.h - self.cfg.dock_size - 30),
+        }
+    }
+
+    /// Area utile per finestre: tra la barra e il dock.
+    pub fn work(&self) -> Rect {
+        let top = self.th.bar_h;
+        let ds = self.cfg.dock_size + 16;
+        match self.cfg.dock {
+            DockPos::Left => Rect::new(if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, top, self.w - if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, self.h - top),
+            DockPos::Right => Rect::new(0, top, self.w - if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, self.h - top),
+            DockPos::Top => Rect::new(0, top + ds, self.w, self.h - top - ds),
+            DockPos::Panel => Rect::new(0, top, self.w, self.h - top - self.panel_h() - 12),
+            _ => Rect::new(0, top, self.w, self.h - top - if matches!(self.cfg.dock_hide, DockHide::Auto | DockHide::Dodge) { 0 } else { ds }),
+        }
+    }
+
+    fn index(&self, id: u32) -> Option<usize> {
+        self.wins.iter().position(|w| w.id == id)
+    }
+
+    /// Finestra in cima nello spazio corrente (non ridotta).
+    pub fn top_index(&self) -> Option<usize> {
+        self.wins.iter().rposition(|w| w.space == self.space && !w.min && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. })))
+    }
+
+    pub fn active_app(&self) -> Option<AppKind> {
+        self.top_index().map(|i| self.wins[i].app.kind())
+    }
+
+    fn running(&self, k: AppKind) -> bool {
+        self.wins.iter().any(|w| w.app.kind() == k)
+    }
+
+    fn raise(&mut self, i: usize) {
+        let w = self.wins.remove(i);
+        let id = w.id;
+        self.wins.push(w);
+        self.mru.retain(|&x| x != id);
+        self.mru.push(id);
+        self.scene_ok = false;
+    }
+
+    fn focus_id(&mut self, id: u32) {
+        if let Some(i) = self.index(id) {
+            let sp = self.wins[i].space;
+            if self.wins[i].min {
+                self.wins[i].min = false;
+                let icon = self.dock_rect_of_window(id);
+                self.wins[i].anim = Some(WinAnim { kind: AnimKind::Restore, t0: self.now, icon });
+            }
+            if sp != self.space {
+                self.go_space(sp);
+            }
+            let i = self.index(id).unwrap();
+            self.raise(i);
+        }
+    }
+
+    pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
+        match k {
+            AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.node(f).is_dir()).unwrap_or(fs.home), fs)),
+            AppKind::Photos => {
+                let mut ph = apps::photos::Photos::new(fs);
+                if let Some(f) = file {
+                    ph.show(f);
+                }
+                Box::new(ph)
+            }
+            AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
+            AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
+            AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
+            AppKind::Settings => Box::new(apps::settings::Settings::new()),
+            AppKind::Editor => Box::new(apps::editor::Editor::new(fs, file)),
+            AppKind::Documents => Box::new(apps::documents::Documents::new(fs, file)),
+            AppKind::Calculator => Box::new(apps::calc::Calc::new()),
+            AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
+            // Lo studio non ha finestra: `open` lo passa al kernel.
+            AppKind::Studio | AppKind::Disks | AppKind::About => Box::new(apps::about::About),
+            AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
+            AppKind::Browser => Box::new(apps::web::Web::new()),
+            AppKind::Calendar => Box::new(apps::calendar::Calendar::new()),
+            AppKind::Clock => Box::new(apps::clock::Clock::new()),
+            AppKind::Contacts => Box::new(apps::contacts::Contacts::new()),
+            AppKind::Mail => Box::new(apps::mail::Mail::new()),
+            AppKind::Tools => Box::new(apps::tools::Tools::new()),
+            AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
+            AppKind::Server => Box::new(apps::server::Server::new()),
+            AppKind::Diapason => Box::new(apps::diapason::Diapason::new(fs, file)),
+            AppKind::Moviola => Box::new(apps::moviola::Moviola::new(fs, file)),
+            AppKind::Biblioteca => Box::new(apps::biblioteca::Biblioteca::new(fs, file)),
+            AppKind::Lumen => Box::new(apps::lumen::Lumen::new(fs, file)),
+        }
+    }
+
+    /// Apre una finestra di `k` (con un file, se dato). Ritorna l'id.
+    /// App a schermo intero chiesta dall'utente (dock, Attività, ricerca): la esegue il kernel,
+    /// poi la scrivania riprende e si ridisegna.
+    pub fn take_external(&mut self) -> Option<AppKind> {
+        let k = self.external.take();
+        if k.is_some() {
+            self.scene_ok = false;
+        }
+        k
+    }
+
+    pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
+        if matches!(k, AppKind::Studio | AppKind::Disks) {
+            self.external = Some(k);
+            return 0;
+        }
+        if let Some(f) = file {
+            self.fs.touch_recent(f);
+        }
+        // App a finestra unica: riporta in primo piano.
+        if matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos) || (k == AppKind::Music) {
+            if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k) {
+                let id = self.wins[i].id;
+                if k == AppKind::Music {
+                    if let Some(f) = file {
+                        self.media.track = Some(f);
+                        self.media.cmd = 9; // apri il brano
+                    }
+                }
+                self.focus_id(id);
+                return id;
+            }
+        }
+        let app = Self::make_app(k, file, &self.fs);
+        let wk = self.work();
+        let (mw, mh) = app.size();
+        let (w, h) = (mw.min(wk.w - 16), mh.min(wk.h - 12));
+        let n = self.wins.iter().filter(|w| w.space == self.space).count() as i32;
+        let off = (n % 6) * 24;
+        let frame = Rect::new(wk.x + (wk.w - w) / 2 + off - 48, wk.y + (wk.h - h) / 3 + off, w, h);
+        let frame = Rect::new(frame.x.clamp(wk.x, (wk.r() - w).max(wk.x)), frame.y.clamp(wk.y, (wk.b() - h).max(wk.y)), w, h);
+        let id = self.next_id;
+        self.next_id += 1;
+        let icon = self.dock_rect_of_app(k);
+        let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved: None, home_space: None, anim });
+        self.mru.push(id);
+        if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
+            self.bounce.push((k, self.now));
+        }
+        self.scene_ok = false;
+        id
+    }
+
+    fn running_before(&self, k: AppKind, id: u32) -> bool {
+        self.wins.iter().any(|w| w.app.kind() == k && w.id != id)
+    }
+
+    /// Apre un file con l'app giusta.
+    pub fn open_file(&mut self, f: Id) {
+        let k = app_for(&self.fs.node(f).kind, &self.fs.node(f).name);
+        self.open(k, Some(f));
+    }
+
+    pub fn close(&mut self, id: u32) {
+        if let Some(i) = self.index(id) {
+            if self.cfg.anim_ms > 0 {
+                self.wins[i].anim = Some(WinAnim { kind: AnimKind::Close, t0: self.now, icon: Rect::default() });
+            } else {
+                self.wins.remove(i);
+            }
+            self.mru.retain(|&x| x != id);
+            self.scene_ok = false;
+        }
+    }
+
+    /// Apre le Impostazioni su un pannello ("dock", "aspetto", "finestre", "scrivanie", "tasti").
+    pub fn open_settings(&mut self, pane: &str) {
+        let id = self.open(AppKind::Settings, None);
+        if let Some(i) = self.index(id) {
+            self.wins[i].app.goto(pane);
+        }
+    }
+
+    pub fn quit(&mut self, k: AppKind) {
+        let ids: Vec<u32> = self.wins.iter().filter(|w| w.app.kind() == k).map(|w| w.id).collect();
+        for id in ids {
+            self.close(id);
+        }
+    }
+
+    pub fn minimize(&mut self, id: u32) {
+        if let Some(i) = self.index(id) {
+            self.wins[i].min = true;
+            let icon = self.dock_rect_of_window(id);
+            self.wins[i].anim = Some(WinAnim { kind: AnimKind::Minimize, t0: self.now, icon });
+            self.scene_ok = false;
+        }
+    }
+
+    pub fn toggle_full(&mut self, id: u32) {
+        if let Some(i) = self.index(id) {
+            let full_space = self.cfg.full_space;
+            let w = &mut self.wins[i];
+            if w.full {
+                w.full = false;
+                if let Some(s) = w.saved.take() {
+                    w.frame = s;
+                }
+                // Torna sulla scrivania d'origine (Mac).
+                if let Some(h) = w.home_space.take() {
+                    let to = h.min(self.spaces - 1);
+                    w.space = to;
+                    self.go_space(to);
+                }
+            } else if full_space {
+                if w.saved.is_none() {
+                    w.saved = Some(w.frame);
+                }
+                w.full = true;
+                w.frame = Rect::new(0, 0, self.w, self.h);
+                let home = w.space;
+                w.home_space = Some(home);
+                // Nuova scrivania subito dopo quella d'origine.
+                let ns = home + 1;
+                for o in self.wins.iter_mut() {
+                    if o.space >= ns {
+                        o.space += 1;
+                    }
+                }
+                self.spaces += 1;
+                self.wins[i].space = ns;
+                self.go_space(ns);
+            } else {
+                if w.saved.is_none() {
+                    w.saved = Some(w.frame);
+                }
+                w.full = true;
+                w.frame = Rect::new(0, 0, self.w, self.h);
+            }
+            self.scene_ok = false;
+        }
+    }
+
+    /// Zoom: riempie l'area utile o torna alla cornice salvata.
+    pub fn zoom(&mut self, id: u32) {
+        let wk = self.work().inset(4);
+        if let Some(i) = self.index(id) {
+            let w = &mut self.wins[i];
+            if let Some(s) = w.saved.take() {
+                w.frame = s;
+                w.full = false;
+            } else {
+                w.saved = Some(w.frame);
+                w.frame = wk;
+            }
+            self.scene_ok = false;
+        }
+    }
+
+    /// Affianca: 0 = metà sinistra, 1 = metà destra, 2 = tutto.
+    pub fn tile(&mut self, id: u32, side: u8) {
+        let wk = self.work().inset(4);
+        let r = match side {
+            0 => Rect::new(wk.x, wk.y, wk.w / 2 - 2, wk.h),
+            1 => Rect::new(wk.x + wk.w / 2 + 2, wk.y, wk.w / 2 - 2, wk.h),
+            _ => wk,
+        };
+        if let Some(i) = self.index(id) {
+            let w = &mut self.wins[i];
+            if w.saved.is_none() {
+                w.saved = Some(w.frame);
+            }
+            w.frame = r;
+            self.scene_ok = false;
+        }
+    }
+
+    pub fn go_space(&mut self, s: usize) {
+        // Scrivanie dinamiche: a destra dell'ultima occupata se ne apre una nuova.
+        if self.cfg.dynamic_spaces && s == self.spaces && self.wins.iter().any(|w| w.space == self.space) {
+            self.spaces += 1;
+        }
+        if s >= self.spaces || s == self.space {
+            return;
+        }
+        if self.cfg.anim_ms > 0 {
+            self.space_anim = Some((self.space, self.now));
+        }
+        self.space = s;
+        self.scene_ok = false;
+    }
+
+    /// Scrivanie dinamiche (GNOME): chiude quelle vuote e ne tiene una vuota in fondo.
+    /// Una scrivania a schermo intero vuota (finestra chiusa) sparisce anche senza dinamiche.
+    pub fn normalize_spaces(&mut self) {
+        let n = self.spaces;
+        // La prima scrivania e quelle d'origine delle finestre a schermo intero restano.
+        let used: Vec<bool> = (0..n).map(|s| s == 0 || self.wins.iter().any(|w| w.space == s || w.home_space == Some(s))).collect();
+        let keep: Vec<bool> = (0..n)
+            .map(|s| {
+                if used[s] || s == self.space && !self.cfg.dynamic_spaces {
+                    return true;
+                }
+                if !self.cfg.dynamic_spaces {
+                    return s < self.cfg.spaces;
+                }
+                s == self.space && s + 1 == n
+            })
+            .collect();
+        let mut map = vec![0usize; n];
+        let mut k = 0;
+        for s in 0..n {
+            map[s] = k;
+            if keep[s] {
+                k += 1;
+            }
+        }
+        let mut count = k.max(1);
+        if self.cfg.dynamic_spaces {
+            // Sempre una vuota in fondo.
+            let last_used = (0..count).any(|s| self.wins.iter().any(|w| map[w.space] == s && s + 1 == count && keep[w.space]));
+            if last_used || count == 0 {
+                count += 1;
+            }
+        }
+        if count == n && keep.iter().all(|&x| x) {
+            return;
+        }
+        for w in self.wins.iter_mut() {
+            w.space = map[w.space].min(count - 1);
+        }
+        self.space = map[self.space.min(n - 1)].min(count - 1);
+        self.spaces = count;
+        self.scene_ok = false;
+    }
+
+    pub fn add_space(&mut self) {
+        if self.spaces < 9 {
+            self.spaces += 1;
+            self.scene_ok = false;
+        }
+    }
+
+    pub fn notify(&mut self, app: AppKind, title: &str, body: &str) {
+        let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
+        if !self.focus_mode {
+            self.toasts.push((n.clone(), self.now));
+        }
+        self.notifs.insert(0, n);
+        self.notifs.truncate(30);
+        self.scene_ok = false;
+    }
+
+    fn show_overlay(&mut self, o: Overlay) {
+        if o != Overlay::Mission || self.overlay == Overlay::Mission {
+            self.expose = None;
+        }
+        self.overlay = if self.overlay == o { Overlay::None } else { o };
+        self.overlay_t0 = self.now;
+        if matches!(self.overlay, Overlay::Spotlight | Overlay::Launchpad | Overlay::Launcher | Overlay::Mission) {
+            self.query.set("");
+            self.search_sel = 0;
+        }
+        if self.overlay == Overlay::Switcher {
+            self.switch_sel = 1;
+        }
+        self.scene_ok = false;
+    }
+
+    pub fn lock(&mut self) {
+        self.overlay = Overlay::Lock;
+        self.query.set("");
+        self.lock_msg = "";
+        self.scene_ok = false;
+    }
+
+    /// Casualità per il sale della prossima password (dal kernel: RDRAND).
+    pub fn set_entropy(&mut self, salt: [u8; 16]) {
+        self.salt = salt;
+    }
+
+    /// Carica l'hash salvato su disco. Falso se non valido (resta senza password).
+    pub fn load_password(&mut self, enc: &str) -> bool {
+        self.guard.load(enc)
+    }
+
+    pub fn has_password(&self) -> bool {
+        self.guard.has_password()
+    }
+
+    /// Imposta o toglie la password. Per i test: `iterations` basse.
+    pub fn set_password_with(&mut self, pw: Option<&str>, iterations: u32) {
+        self.guard.set_with(pw, &self.salt, iterations);
+        // Un sale non si riusa: il prossimo deriva da questo (il kernel ne darà uno nuovo).
+        for (i, b) in self.salt.iter_mut().enumerate() {
+            *b = b.wrapping_mul(31).wrapping_add(i as u8 + 1);
+        }
+        self.pw_changed = true;
+    }
+
+    /// Password cambiata dall'ultima chiamata: `Some(hash)` da salvare, `Some("")` se tolta.
+    pub fn take_password_change(&mut self) -> Option<String> {
+        if !core::mem::take(&mut self.pw_changed) {
+            return None;
+        }
+        Some(self.guard.encoded().unwrap_or_default())
+    }
+
+    fn process_reqs(&mut self) {
+        while !self.reqs.is_empty() {
+            let r = self.reqs.remove(0);
+            match r {
+                Req::Open(f) => self.open_file(f),
+                Req::OpenWith(k, f) => {
+                    self.open(k, Some(f));
+                }
+                Req::Launch(k) => {
+                    self.open(k, None);
+                }
+                Req::QuickLook(f) => self.quick_look(Some(f)),
+                Req::Notify { app, title, body } => self.notify(app, &title, &body),
+                Req::CloseMe => {
+                    if let Some(i) = self.top_index() {
+                        let id = self.wins[i].id;
+                        self.close(id);
+                    }
+                }
+                Req::Restyle => self.restyle(),
+                Req::SetPassword(pw) => {
+                    self.set_password_with(pw.as_deref(), haiku_setup::password::ITERATIONS);
+                    let body = if self.guard.has_password() { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
+                    self.notify(AppKind::Settings, if self.guard.has_password() { "Password impostata" } else { "Password rimossa" }, body);
+                }
+                Req::NowPlaying => {
+                    if !self.media.title.is_empty() && self.media.playing {
+                        let (t, a) = (self.media.title.clone(), self.media.artist.clone());
+                        if self.active_app() != Some(AppKind::Music) {
+                            self.notify(AppKind::Music, "In riproduzione", &format!("{} — {}", t, a));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- tempo
+
+    /// Avanza il tempo. Ritorna true se serve ridisegnare.
+    pub fn tick(&mut self, now_ms: u32) -> bool {
+        let dt = now_ms.wrapping_sub(self.now);
+        self.now = now_ms;
+        let dur = self.cfg.anim_ms.max(1);
+        // Conto alla rovescia sulla schermata di blocco dopo troppi errori.
+        let mut busy = self.overlay == Overlay::Lock && self.guard.wait(now_ms) > 0;
+        let now = self.now;
+        // Animazioni delle finestre.
+        let mut gone = Vec::new();
+        for w in self.wins.iter_mut() {
+            if let Some(a) = w.anim {
+                let d = if a.kind == AnimKind::Minimize || a.kind == AnimKind::Restore { dur * 3 / 2 } else { dur };
+                if now.wrapping_sub(a.t0) >= d {
+                    if a.kind == AnimKind::Close {
+                        gone.push(w.id);
+                    }
+                    w.anim = None;
+                }
+                busy = true;
+            }
+        }
+        self.wins.retain(|w| !gone.contains(&w.id));
+        if self.overlay != Overlay::Mission {
+            self.expose = None;
+        }
+        if self.space_anim.is_none() && !matches!(self.drag, Drag::Mission { .. }) {
+            self.normalize_spaces();
+        }
+        if let Some((_, t0)) = self.space_anim {
+            if now.wrapping_sub(t0) > dur + 80 {
+                self.space_anim = None;
+            }
+            busy = true;
+        }
+        self.bounce.retain(|b| now.wrapping_sub(b.1) < 1500);
+        busy |= !self.bounce.is_empty();
+        let before = self.toasts.len();
+        self.toasts.retain(|t| now.wrapping_sub(t.1) < 4500);
+        busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 400 || now.wrapping_sub(t.1) > 4100);
+        if matches!(self.overlay, Overlay::Launchpad | Overlay::Mission | Overlay::Control | Overlay::Notifications) && now.wrapping_sub(self.overlay_t0) < 400 {
+            busy = true;
+        }
+        // App.
+        let mut any = false;
+        {
+            let mut cx = ctx!(self);
+            for w in self.wins.iter_mut() {
+                any |= w.app.tick(&mut cx);
+            }
+        }
+        if self.media.cmd != 0 && !self.running(AppKind::Music) {
+            self.media.cmd = 0;
+        }
+        self.process_reqs();
+        let _ = dt;
+        if let Some(t0) = self.cap_flash {
+            if now.wrapping_sub(t0) > 400 {
+                self.cap_flash = None;
+            }
+            busy = true;
+        }
+        if let Some((_, t0)) = self.cap_thumb {
+            if now.wrapping_sub(t0) > 5000 {
+                self.cap_thumb = None;
+                busy = true;
+            }
+        }
+        if self.overlay == Overlay::QuickLook && self.ql.map_or(false, |f| matches!(self.fs.get(f).map(|n| &n.kind), Some(Kind::Video { .. }))) {
+            busy = true;
+        }
+        if busy || any {
+            self.scene_ok = false;
+        }
+        !self.scene_ok || !self.dirty.is_empty() || self.rec.is_some()
+    }
+
+    // ---------------------------------------------------------------- dock
+
+    fn dock_items(&self) -> Vec<DockItem> {
+        let mut v = vec![DockItem::Launchpad];
+        for &k in &self.pinned {
+            v.push(DockItem::App(k));
+        }
+        for w in &self.wins {
+            let k = w.app.kind();
+            if !self.pinned.contains(&k) && !v.iter().any(|d| matches!(d, DockItem::App(x) if *x == k)) {
+                v.push(DockItem::App(k));
+            }
+        }
+        if self.cfg.dock_minimized {
+            for w in &self.wins {
+                if w.min && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. })) {
+                    v.push(DockItem::Minimized(w.id));
+                }
+            }
+        }
+        if self.cfg.dock_trash {
+            v.push(DockItem::Trash);
+        }
+        v
+    }
+
+    /// Rettangoli delle icone del dock (con ingrandimento) e rettangolo del dock.
+    fn dock_layout(&self) -> (Vec<(DockItem, Rect)>, Rect) {
+        self.dock_layout_raw(true)
+    }
+
+    fn dock_layout_raw(&self, magnify: bool) -> (Vec<(DockItem, Rect)>, Rect) {
+        if self.cfg.dock == DockPos::Panel {
+            return self.panel_layout();
+        }
+        let items = self.dock_items();
+        let base = self.cfg.dock_size;
+        let gap = (base / 8).max(3);
+        let pad = (base / 6).max(4);
+        let vertical = matches!(self.cfg.dock, DockPos::Left | DockPos::Right);
+        let n = items.len() as i32;
+        let seps = 1 + items.iter().filter(|d| matches!(d, DockItem::Minimized(_))).count().min(1) as i32;
+        let len = n * base + (n - 1) * gap + seps * gap * 2;
+        let along = if vertical { self.my } else { self.mx };
+        let hover = magnify && self.near_dock_edge() && self.overlay == Overlay::None && !matches!(self.drag, Drag::Dock { moving: true, .. });
+        let total = (len + 2 * pad).min(if vertical { self.h - 40 } else { self.w - 16 });
+        let start = match (vertical, self.cfg.dock_start) {
+            (true, false) => (self.h - total) / 2,
+            (true, true) => self.th.bar_h + 10,
+            (false, false) => (self.w - total) / 2,
+            (false, true) => 8,
+        };
+        let edge = match self.cfg.dock {
+            DockPos::Left => 6,
+            DockPos::Right => self.w - base - 2 * pad - 6,
+            DockPos::Top => self.th.bar_h + 6,
+            DockPos::Bottom => self.h - base - 2 * pad,
+            DockPos::Floating | DockPos::Panel => self.h - base - 2 * pad - 8,
+        };
+        // Posizioni base e ingrandimento graduale (q034) attorno al puntatore.
+        let mut pos = start + pad;
+        let mut out = Vec::new();
+        let mut prev_app = true;
+        for it in items.iter() {
+            let is_app = matches!(it, DockItem::App(_) | DockItem::Launchpad);
+            if is_app != prev_app || matches!(it, DockItem::Trash) && prev_app {
+                pos += gap * 2;
+            }
+            prev_app = is_app;
+            let c = pos + base / 2;
+            let mut size = base;
+            if hover && self.cfg.magnify > 100 {
+                let d = (along - c).abs();
+                let reach = base * 3;
+                if d < reach {
+                    let k = 1024 - d * 1024 / reach;
+                    let k = k * k / 1024;
+                    size = base + (base * (self.cfg.magnify - 100) / 100) * k / 1024;
+                }
+            }
+            let r = if self.cfg.dock == DockPos::Right {
+                Rect::new(edge + pad + base - size, c - size / 2, size, size)
+            } else if vertical {
+                Rect::new(edge + pad, c - size / 2, size, size)
+            } else if self.cfg.dock == DockPos::Top {
+                Rect::new(c - size / 2, edge + pad, size, size)
+            } else {
+                Rect::new(c - size / 2, edge + pad + base - size, size, size)
+            };
+            out.push((*it, r));
+            pos += base + gap;
+        }
+        let dock = if vertical {
+            Rect::new(edge, start, base + 2 * pad, total)
+        } else {
+            Rect::new(start, edge, total, base + 2 * pad)
+        };
+        (out, dock)
+    }
+
+    /// Pannello in basso a tutta larghezza (KDE Plasma 6, fluttuante): lanciatore, attività
+    /// raggruppate per app, poi a destra cercapersone, mostra scrivania e cestino.
+    fn panel_layout(&self) -> (Vec<(DockItem, Rect)>, Rect) {
+        let ph = self.panel_h();
+        let m = if self.h < 400 { 4 } else { 6 };
+        let bar = Rect::new(m, self.h - ph - m, self.w - 2 * m, ph);
+        let k = ph - 8;
+        let mut v = Vec::new();
+        let mut x = bar.x + 6;
+        v.push((DockItem::Launchpad, Rect::new(x, bar.y + 4, k, k)));
+        x += k + 10;
+        let mut apps: Vec<AppKind> = self.pinned.clone();
+        for w in &self.wins {
+            let a = w.app.kind();
+            if !apps.contains(&a) {
+                apps.push(a);
+            }
+        }
+        // Lato destro: cestino, mostra scrivania, cercapersone.
+        let mut rx = bar.r() - 6;
+        rx -= k;
+        v.push((DockItem::Trash, Rect::new(rx, bar.y + 4, k, k)));
+        rx -= k / 2 + 6;
+        v.push((DockItem::ShowDesk, Rect::new(rx, bar.y + 4, k / 2, k)));
+        let pw = k * 16 / 10;
+        for s in (0..self.spaces).rev() {
+            rx -= pw + 4;
+            v.push((DockItem::Pager(s), Rect::new(rx, bar.y + 5, pw, k - 2)));
+        }
+        for a in apps {
+            if x + k > rx - 10 {
+                break;
+            }
+            v.push((DockItem::App(a), Rect::new(x, bar.y + 4, k, k)));
+            x += k + 4;
+        }
+        (v, bar)
+    }
+
+    fn panel_h(&self) -> i32 {
+        if self.h < 400 { (self.cfg.dock_size + 4).max(26) } else { (self.cfg.dock_size - 4).max(30) }
+    }
+
+    fn dock_rect_of_app(&self, k: AppKind) -> Rect {
+        let (items, dock) = self.dock_layout();
+        items.iter().find(|(d, _)| matches!(d, DockItem::App(x) if *x == k)).map(|(_, r)| *r).unwrap_or(Rect::new(dock.cx() - 20, dock.y, 40, 40))
+    }
+
+    fn dock_rect_of_window(&self, id: u32) -> Rect {
+        let (items, dock) = self.dock_layout();
+        items.iter().find(|(d, _)| matches!(d, DockItem::Minimized(x) if *x == id)).map(|(_, r)| *r).unwrap_or(Rect::new(dock.r() - 80, dock.y, 40, 40))
+    }
+
+    // ---------------------------------------------------------------- input
+
+    pub fn event(&mut self, ev: Event) {
+        match ev {
+            Event::Key(k, m) => {
+                self.mods = m;
+                self.super_alone = false;
+                self.key(k, m)
+            }
+            Event::ModsDown(m) => {
+                self.super_alone = m.sup && !self.mods.sup && !m.ctrl && !m.alt && !m.shift;
+                self.mods = m;
+            }
+            Event::ModsUp(m) => {
+                if self.super_alone && !m.sup && self.cfg.activities && self.overlay != Overlay::Lock {
+                    self.super_alone = false;
+                    self.mods = m;
+                    let o = if self.overlay == Overlay::Mission { Overlay::None } else { Overlay::Mission };
+                    self.overlay = Overlay::None;
+                    if o == Overlay::Mission {
+                        self.show_overlay(o);
+                    }
+                    self.scene_ok = false;
+                    return;
+                }
+                self.super_alone = false;
+                self.mods = m;
+                if self.overlay == Overlay::Switcher && !m.sup && !m.alt && !m.ctrl {
+                    self.commit_switch();
+                }
+            }
+            Event::Motion(dx, dy) => {
+                let s = self.scale.max(1);
+                let x = (self.mx + dx * 256 / s).clamp(0, self.w - 1);
+                let y = (self.my + dy * 256 / s).clamp(0, self.h - 1);
+                self.pointer(x, y);
+            }
+            Event::Button { left, right, .. } => {
+                self.super_alone = false;
+                if right {
+                    self.right_click(self.mx, self.my);
+                }
+                if left && !self.left {
+                    self.press(self.mx, self.my);
+                } else if !left && self.left {
+                    self.release(self.mx, self.my);
+                }
+            }
+            Event::Wheel(d) => self.wheel(d * 3),
+        }
+    }
+
+    /// Il puntatore si sposta in (x, y) logici.
+    pub fn pointer(&mut self, x: i32, y: i32) {
+        let (ox, oy) = (self.mx, self.my);
+        self.mx = x;
+        self.my = y;
+        // Angolo attivo in alto a sinistra (GNOME): apre o chiude Mission Control.
+        if self.cfg.hot_corner && !self.left {
+            if x <= 1 && y <= 1 && !self.corner_armed {
+                self.corner_armed = true;
+                if matches!(self.overlay, Overlay::None | Overlay::Mission) {
+                    let o = if self.overlay == Overlay::Mission { Overlay::None } else { Overlay::Mission };
+                    self.overlay = Overlay::None;
+                    if o == Overlay::Mission {
+                        self.show_overlay(o);
+                    }
+                    self.scene_ok = false;
+                }
+            } else if x > 10 || y > 10 {
+                self.corner_armed = false;
+            }
+        }
+        if self.left {
+            self.drag_to(x, y);
+            return;
+        }
+        // Ridisegno completo solo dove il passaggio cambia qualcosa.
+        let near_dock = self.near_dock_edge() || {
+            let (_, d) = self.dock_layout();
+            d.inset(-40).contains(ox, oy)
+        };
+        let in_bar = y < self.th.bar_h + 4 || oy < self.th.bar_h + 4;
+        let over_lights = self.wins.iter().any(|w| w.space == self.space && !w.min && Rect::new(w.frame.x, w.frame.y, w.frame.w, self.th.title_h).inset(-4).contains(x, y) || Rect::new(w.frame.x, w.frame.y, w.frame.w, self.th.title_h).inset(-4).contains(ox, oy));
+        if near_dock || in_bar || over_lights || self.overlay != Overlay::None {
+            self.scene_ok = false;
+        }
+        if let Overlay::Menu(_) = self.overlay {
+            // Passaggio sulla barra: sfoglia gli altri menu (q031).
+            if y < self.th.bar_h {
+                if let Some(k) = self.bar_hit(x) {
+                    if Overlay::Menu(k) != self.overlay && k > 0 {
+                        self.open_bar_menu(k);
+                    }
+                }
+            }
+        }
+        self.cursor = self.cursor_at(x, y);
+    }
+
+    fn cursor_at(&mut self, x: i32, y: i32) -> Cursor {
+        if self.overlay != Overlay::None {
+            return Cursor::Arrow;
+        }
+        if let Some(i) = self.win_at(x, y) {
+            let f = self.wins[i].frame;
+            let e = self.edge_at(&f, x, y);
+            if e != 0 && !self.wins[i].full {
+                return match e {
+                    1 | 2 => Cursor::ResizeH,
+                    4 | 8 => Cursor::ResizeV,
+                    5 | 10 => Cursor::ResizeD1,
+                    _ => Cursor::ResizeD2,
+                };
+            }
+            if y > f.y + self.th.title_h {
+                return self.wins[i].app.hover(x, y);
+            }
+        }
+        Cursor::Arrow
+    }
+
+    /// Bordo sotto il puntatore: bit 1 sinistra, 2 destra, 4 alto, 8 basso (presa larga 2u, q016).
+    fn edge_at(&self, f: &Rect, x: i32, y: i32) -> u8 {
+        let g = self.th.u;
+        if !f.inset(-g).contains(x, y) || f.inset(g / 2).contains(x, y) {
+            return 0;
+        }
+        let mut e = 0;
+        if x < f.x + g / 2 {
+            e |= 1;
+        }
+        if x >= f.r() - g / 2 {
+            e |= 2;
+        }
+        if y < f.y + 3 {
+            e |= 4;
+        }
+        if y >= f.b() - g / 2 {
+            e |= 8;
+        }
+        e
+    }
+
+    fn win_at(&self, x: i32, y: i32) -> Option<usize> {
+        let g = self.th.u;
+        self.wins.iter().rposition(|w| w.space == self.space && !w.min && w.anim.map_or(true, |a| a.kind != AnimKind::Close) && w.frame.inset(-g).contains(x, y))
+    }
+
+    /// Pulsanti della finestra in ordine [chiudi, riduci, massimizza].
+    fn lights(&self, f: &Rect) -> [Rect; 3] {
+        let cy = f.y + self.th.title_h / 2;
+        if self.cfg.buttons == ButtonStyle::Flat || self.cfg.buttons == ButtonStyle::Boxed {
+            // GNOME/KDE: cerchi simbolici a destra, ordine visivo riduci, massimizza, chiudi.
+            let d = (self.th.title_h * 55 / 100).clamp(16, 24);
+            let gap = 6;
+            if self.cfg.buttons_left {
+                let x0 = f.x + 10;
+                return [Rect::new(x0, cy - d / 2, d, d), Rect::new(x0 + d + gap, cy - d / 2, d, d), Rect::new(x0 + 2 * (d + gap), cy - d / 2, d, d)];
+            }
+            let x2 = f.r() - 10 - d;
+            return [Rect::new(x2, cy - d / 2, d, d), Rect::new(x2 - 2 * (d + gap), cy - d / 2, d, d), Rect::new(x2 - d - gap, cy - d / 2, d, d)];
+        }
+        let d = if self.cfg.buttons == ButtonStyle::Large { 16 } else { 12 };
+        let gap = 8;
+        let x0 = if self.cfg.buttons_left { f.x + 13 } else { f.r() - 13 - 3 * d - 2 * gap };
+        let mut r = [Rect::default(); 3];
+        for (i, rr) in r.iter_mut().enumerate() {
+            *rr = Rect::new(x0 + i as i32 * (d + gap), cy - d / 2, d, d);
+        }
+        if !self.cfg.buttons_left {
+            r = [Rect::new(x0 + 2 * (d + gap), cy - d / 2, d, d), Rect::new(x0, cy - d / 2, d, d), Rect::new(x0 + d + gap, cy - d / 2, d, d)];
+        }
+        r
+    }
+
+    /// Pulsante ☰ con i menu dell'app (q027: menu dentro la finestra), accanto ai pulsanti.
+    fn menu_button(&self, f: &Rect) -> Option<Rect> {
+        if self.cfg.global_menu {
+            return None;
+        }
+        let l = self.lights(f);
+        let d = l[0].w;
+        let edge = l.iter().map(|r| r.x).min().unwrap();
+        Some(if self.cfg.buttons_left { Rect::new(l.iter().map(|r| r.r()).max().unwrap() + 8, l[0].y, d, d) } else { Rect::new(edge - d - 12, l[0].y, d, d) })
+    }
+
+    /// Larghezza occupata dai pulsanti (e dal ☰) sul lato della barra del titolo.
+    fn chrome_w(&self, f: &Rect) -> i32 {
+        let l = self.lights(f);
+        let mut r = Rect::default();
+        for x in l.iter() {
+            r = r.union(x);
+        }
+        if let Some(m) = self.menu_button(f) {
+            r = r.union(&m);
+        }
+        r.w + 20
+    }
+
+    /// Menu dell'app, appiattito per il pulsante ☰ (titoli di sezione non selezionabili).
+    fn hamburger_items(&self, i: usize) -> Vec<MenuItem> {
+        let mut v = Vec::new();
+        let k = self.wins[i].app.kind();
+        if matches!(k, AppKind::Files | AppKind::Editor | AppKind::Terminal) {
+            v.push(MenuItem::new("Nuova finestra", "Ctrl N", 11).sym(Sym::Plus));
+        }
+        for (title, items) in self.wins[i].app.menus(&self.fs) {
+            if !v.is_empty() {
+                v.push(MenuItem::sep());
+            }
+            v.push(MenuItem::new(title, "", 0).enabled(false));
+            v.extend(items);
+        }
+        v.push(MenuItem::sep());
+        v.push(MenuItem::new("Scorciatoie da tastiera", "", 40).sym(Sym::Keyboard));
+        v.push(MenuItem::new(&format!("Informazioni su {}", k.name()), "", 10).sym(Sym::Info));
+        v.push(MenuItem::new("Chiudi", "Ctrl W", 950).sym(Sym::Close));
+        v
+    }
+
+    /// Menu della finestra (clic destro sul titolo, KDE).
+    fn window_menu(&self, i: usize) -> Vec<MenuItem> {
+        let w = &self.wins[i];
+        let mut v = vec![
+            MenuItem::new("Riduci", "Ctrl M", 20).sym(Sym::Minus),
+            MenuItem::new(if w.saved.is_some() { "Ripristina" } else { "Massimizza" }, "", 21).sym(Sym::Fullscreen),
+            MenuItem::new("Schermo intero", "F11", 22).sym(Sym::Display),
+            MenuItem::sep(),
+            MenuItem::new("Affianca a sinistra", "Super ←", 23).sym(Sym::Split),
+            MenuItem::new("Affianca a destra", "Super →", 24).sym(Sym::Split),
+            MenuItem::sep(),
+        ];
+        for s in 0..self.spaces {
+            v.push(MenuItem::new(&format!("Sulla scrivania {}", s + 1), "", 960 + s as u16).sym(Sym::Spaces).on(w.space == s));
+        }
+        v.push(MenuItem::sep());
+        v.push(MenuItem::new("Chiudi", "Ctrl W", 950).sym(Sym::Close));
+        v
+    }
+
+    fn press(&mut self, x: i32, y: i32) {
+        self.left = true;
+        let clicks = if self.now.wrapping_sub(self.last_click.0) < 450 && (x - self.last_click.1).abs() < 5 && (y - self.last_click.2).abs() < 5 { self.last_click.3 + 1 } else { 1 };
+        self.last_click = (self.now, x, y, clicks);
+        self.scene_ok = false;
+        let mods = self.mods;
+        match self.overlay {
+            Overlay::Lock => {
+                return;
+            }
+            Overlay::Menu(_) | Overlay::Context => {
+                if let Some(id) = self.menu_hit(x, y) {
+                    self.overlay = Overlay::None;
+                    self.menu_action(id);
+                    return;
+                }
+                if y < self.th.bar_h {
+                    if let Some(k) = self.bar_hit(x) {
+                        if Overlay::Menu(k) == self.overlay {
+                            self.overlay = Overlay::None;
+                            return;
+                        }
+                        self.bar_click(k);
+                        return;
+                    }
+                }
+                self.overlay = Overlay::None;
+                if !self.menu_rect().contains(x, y) {
+                    // il clic prosegue sotto
+                } else {
+                    return;
+                }
+            }
+            Overlay::Spotlight => {
+                if let Some(i) = self.search_hit(x, y) {
+                    self.search_sel = i;
+                    self.search_open();
+                } else if !self.search_rect().contains(x, y) {
+                    self.overlay = Overlay::None;
+                }
+                return;
+            }
+            Overlay::Launchpad => {
+                self.launchpad_press(x, y);
+                return;
+            }
+            Overlay::Capture => {
+                self.capture_press(x, y);
+                return;
+            }
+            Overlay::QuickLook => {
+                if self.ql_press(x, y) {
+                    return;
+                }
+            }
+            Overlay::Launcher => {
+                if self.launcher_rect().contains(x, y) {
+                    self.launcher_click(x, y);
+                    return;
+                }
+                self.overlay = Overlay::None;
+                let (items, _) = self.dock_layout();
+                if items.iter().any(|(d, r)| matches!(d, DockItem::Launchpad) && r.contains(x, y)) {
+                    return;
+                }
+            }
+            Overlay::Mission => {
+                self.mission_press(x, y);
+                return;
+            }
+            Overlay::Switcher => {
+                if let Some(i) = self.switcher_hit(x, y) {
+                    self.switch_sel = i;
+                    self.commit_switch();
+                } else {
+                    self.overlay = Overlay::None;
+                }
+                return;
+            }
+            Overlay::Control => {
+                if self.control_rect().contains(x, y) {
+                    self.control_click(x, y);
+                    return;
+                }
+                self.overlay = Overlay::None;
+                if y < self.th.bar_h {
+                    return;
+                }
+            }
+            Overlay::Notifications => {
+                if self.notif_rect().contains(x, y) {
+                    self.notif_click(x, y);
+                    return;
+                }
+                self.overlay = Overlay::None;
+                if y < self.th.bar_h {
+                    return;
+                }
+            }
+            Overlay::None => {}
+        }
+        // Toast: un clic apre il centro notifiche.
+        if self.toast_rect().map_or(false, |r| r.contains(x, y)) {
+            self.toasts.clear();
+            self.show_overlay(Overlay::Notifications);
+            return;
+        }
+        if self.rec.is_some() && self.rec_button().contains(x, y) {
+            self.stop_recording();
+            return;
+        }
+        if let Some((f, _)) = self.cap_thumb {
+            if self.cap_thumb_rect().contains(x, y) {
+                self.cap_thumb = None;
+                self.open_file(f);
+                return;
+            }
+        }
+        // Barra dei menu.
+        if self.bar_visible() && y < self.th.bar_h {
+            if let Some(k) = self.bar_hit(x) {
+                self.bar_click(k);
+            }
+            return;
+        }
+        // Dock.
+        if self.dock_visible() {
+            let (items, dock) = self.dock_layout();
+            if dock.inset(-2).contains(x, y) {
+                if let Some((it, _)) = items.iter().find(|(_, r)| r.inset(-3).contains(x, y)) {
+                    match *it {
+                        DockItem::App(k) if self.cfg.dock != DockPos::Panel || true => self.drag = Drag::Dock { k, x, y, moving: false },
+                        other => self.dock_click(other),
+                    }
+                }
+                return;
+            }
+        }
+        // Finestre.
+        if let Some(i) = self.win_at(x, y) {
+            let topi = self.top_index();
+            if Some(i) != topi {
+                self.raise(i);
+            }
+            let i = self.wins.len() - 1;
+            let id = self.wins[i].id;
+            let f = self.wins[i].frame;
+            let e = self.edge_at(&f, x, y);
+            if e != 0 && !self.wins[i].full {
+                self.drag = Drag::Resize { id, edge: e, start: f, mx: x, my: y };
+                return;
+            }
+            let th = self.th.title_h;
+            if y < f.y + th {
+                let l = self.lights(&f);
+                if l[0].inset(-2).contains(x, y) {
+                    self.close(id);
+                    return;
+                }
+                if l[1].inset(-2).contains(x, y) {
+                    self.minimize(id);
+                    return;
+                }
+                if l[2].inset(-2).contains(x, y) {
+                    if self.cfg.max_simple {
+                        self.zoom(id);
+                    } else {
+                        self.toggle_full(id);
+                    }
+                    return;
+                }
+                if let Some(mb) = self.menu_button(&f) {
+                    if mb.inset(-2).contains(x, y) {
+                        let items = self.hamburger_items(i);
+                        let ax = if self.cfg.buttons_left { mb.x } else { mb.r() - 220 };
+                        self.open_context(items, ax, mb.b() + 4, Some(id));
+                        return;
+                    }
+                }
+                let tool = matches!(self.cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && self.wins[i].app.has_toolbar();
+                if tool {
+                    let consumed = {
+                        let mut cx = ctx!(self);
+                        self.wins[i].app.toolbar_down(&mut cx, x, y)
+                    };
+                    if consumed {
+                        self.process_reqs();
+                        return;
+                    }
+                }
+                if clicks >= 2 {
+                    self.zoom(id);
+                    return;
+                }
+                if !self.wins[i].full {
+                    self.drag = Drag::Move { id, dx: x - f.x, dy: y - f.y };
+                }
+                return;
+            }
+            {
+                let mut cx = ctx!(self);
+                self.wins[i].app.down(&mut cx, x, y, clicks, mods);
+            }
+            self.drag = Drag::App { id };
+            self.process_reqs();
+            return;
+        }
+        // Scrivania: icone.
+        self.desk_sel = None;
+        if self.cfg.desktop_icons {
+            if let Some((f, _)) = self.desk_icons().into_iter().find(|(_, r)| r.contains(x, y)) {
+                self.desk_sel = Some(f);
+                if clicks >= 2 {
+                    self.open_file(f);
+                } else {
+                    self.drag = Drag::Icon { id: f, x, y };
+                }
+            }
+        }
+    }
+
+    fn drag_to(&mut self, x: i32, y: i32) {
+        // Spostare una finestra ridisegna solo la zona vecchia e nuova (con l'ombra), non lo schermo.
+        let moving = match self.drag {
+            Drag::Move { id, .. } => self.index(id).filter(|&i| self.wins[i].saved.is_none()).map(|i| (i, self.wins[i].frame, self.snap_preview)),
+            _ => None,
+        };
+        if moving.is_none() {
+            self.scene_ok = false;
+        }
+        match self.drag {
+            Drag::Move { id, dx, dy } => {
+                if let Some(i) = self.index(id) {
+                    let wk = self.work();
+                    let w = &mut self.wins[i];
+                    if let Some(s) = w.saved.take() {
+                        // Uscire dal tiling riporta la dimensione salvata sotto il puntatore.
+                        let k = dx * 1024 / w.frame.w.max(1);
+                        w.frame = Rect::new(x - s.w * k / 1024, y - dy, s.w, s.h);
+                        let ndx = x - w.frame.x;
+                        self.drag = Drag::Move { id, dx: ndx, dy };
+                        return;
+                    }
+                    w.frame.x = x - dx;
+                    w.frame.y = (y - dy).max(self.th.bar_h);
+                    let half_w = wk.w / 2 - 6;
+                    let half_h = wk.h / 2 - 6;
+                    let corner = |left: bool, top: bool| Rect::new(if left { wk.x + 4 } else { wk.x + wk.w / 2 + 2 }, if top { wk.y + 4 } else { wk.y + wk.h / 2 + 2 }, half_w, half_h);
+                    let near_top = y <= self.th.bar_h + 1;
+                    let near_bot = y >= self.h - 3;
+                    self.snap_preview = if self.cfg.tiling {
+                        if x <= 2 && (near_top || y <= wk.y + 40) {
+                            Some(corner(true, true))
+                        } else if x <= 2 && near_bot {
+                            Some(corner(true, false))
+                        } else if x >= self.w - 3 && (near_top || y <= wk.y + 40) {
+                            Some(corner(false, true))
+                        } else if x >= self.w - 3 && near_bot {
+                            Some(corner(false, false))
+                        } else if x <= 2 {
+                            Some(Rect::new(wk.x + 4, wk.y + 4, wk.w / 2 - 6, wk.h - 8))
+                        } else if x >= self.w - 3 {
+                            Some(Rect::new(wk.x + wk.w / 2 + 2, wk.y + 4, wk.w / 2 - 6, wk.h - 8))
+                        } else if y <= self.th.bar_h + 1 {
+                            Some(wk.inset(4))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                }
+            }
+            Drag::Resize { id, edge, start, mx, my } => {
+                if let Some(i) = self.index(id) {
+                    let (minw, minh) = self.wins[i].app.min_size();
+                    let (minw, minh) = (minw.min(self.w - 20), minh.min(self.h - 60));
+                    let (ddx, ddy) = (x - mx, y - my);
+                    let mut f = start;
+                    if edge & 1 != 0 {
+                        let nw = (start.w - ddx).max(minw);
+                        f.x = start.r() - nw;
+                        f.w = nw;
+                    }
+                    if edge & 2 != 0 {
+                        f.w = (start.w + ddx).max(minw);
+                    }
+                    if edge & 4 != 0 {
+                        let nh = (start.h - ddy).max(minh);
+                        f.y = (start.b() - nh).max(self.th.bar_h);
+                        f.h = start.b() - f.y;
+                    }
+                    if edge & 8 != 0 {
+                        f.h = (start.h + ddy).max(minh);
+                    }
+                    self.wins[i].frame = f;
+                    self.wins[i].saved = None;
+                }
+            }
+            Drag::App { id } => {
+                if let Some(i) = self.index(id) {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.drag(&mut cx, x, y);
+                }
+            }
+            Drag::Slider(k) => self.control_slider(k, x),
+            Drag::None if self.overlay == Overlay::Capture => {
+                if let Some((sx, sy)) = self.cap_drag {
+                    self.cap_sel = Some(Rect::new(sx.min(x), sy.min(y), (x - sx).abs(), (y - sy).abs()));
+                }
+            }
+            Drag::Dock { k, x: sx, y: sy, moving } => {
+                if !moving && ((x - sx).abs() > 6 || (y - sy).abs() > 6) {
+                    self.drag = Drag::Dock { k, x: sx, y: sy, moving: true };
+                }
+            }
+            Drag::Lp { folder, i, x: sx, y: sy, moving } => {
+                if !moving && ((x - sx).abs() > 6 || (y - sy).abs() > 6) {
+                    self.drag = Drag::Lp { folder, i, x: sx, y: sy, moving: true };
+                }
+            }
+            _ => {}
+        }
+        if let Some((i, old, snap)) = moving {
+            if self.snap_preview != snap {
+                self.scene_ok = false;
+            } else if let Some(w) = self.wins.get(i) {
+                let f = w.frame;
+                self.damage(old.union(&f).inset(-48));
+            }
+        }
+    }
+
+    fn release(&mut self, x: i32, y: i32) {
+        self.left = false;
+        self.scene_ok = false;
+        if self.overlay == Overlay::Capture && self.cap_drag.take().is_some() {
+            // Senza barra (Cmd+Maiusc+4): al rilascio si cattura subito la selezione.
+            if !self.cap_bar {
+                if let Some(r) = self.cap_sel.filter(|r| r.w > 4 && r.h > 4) {
+                    self.capture_now(r, false);
+                }
+            }
+            return;
+        }
+        match self.drag {
+            Drag::Move { id, .. } => {
+                if let Some(p) = self.snap_preview.take() {
+                    if let Some(i) = self.index(id) {
+                        let w = &mut self.wins[i];
+                        let old = w.frame;
+                        w.frame = p;
+                        w.saved = Some(Rect::new(old.x, old.y, old.w, old.h));
+                    }
+                }
+            }
+            Drag::App { id } => {
+                if let Some(i) = self.index(id) {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.up(&mut cx, x, y);
+                }
+                self.process_reqs();
+            }
+            Drag::Mission { id, .. } => {
+                // Rilascio su una scrivania in alto: sposta la finestra.
+                if let Some(s) = self.mission_space_hit(x, y) {
+                    if let Some(i) = self.index(id) {
+                        self.wins[i].space = s;
+                    }
+                }
+            }
+            Drag::Lp { folder, i, moving, .. } => {
+                self.drag = Drag::None;
+                self.launchpad_release(folder, i, moving, x, y);
+            }
+            Drag::Dock { k, moving, .. } => {
+                if !moving {
+                    self.dock_click(DockItem::App(k));
+                } else {
+                    let (items, dock) = self.dock_layout_raw(false);
+                    if !dock.inset(-50).contains(x, y) {
+                        // Trascinata fuori: tolta dal dock (resta se l'app è aperta).
+                        self.pinned.retain(|&p| p != k);
+                    } else {
+                        let vertical = matches!(self.cfg.dock, DockPos::Left | DockPos::Right);
+                        let along = if vertical { y } else { x };
+                        let mut order: Vec<AppKind> = self.pinned.iter().copied().filter(|&p| p != k).collect();
+                        let pos = items
+                            .iter()
+                            .filter_map(|(d, r)| if let DockItem::App(a) = d { if *a != k && order.contains(a) { Some((*a, if vertical { r.cy() } else { r.cx() })) } else { None } } else { None })
+                            .filter(|(_, c)| *c < along)
+                            .count();
+                        order.insert(pos.min(order.len()), k);
+                        self.pinned = order;
+                    }
+                }
+            }
+            Drag::Icon { id, .. } => {
+                // Rilascio sul cestino del dock.
+                let (items, _) = self.dock_layout();
+                if items.iter().any(|(d, r)| matches!(d, DockItem::Trash) && r.inset(-6).contains(x, y)) {
+                    self.fs.trash_it(id);
+                    self.desk_sel = None;
+                }
+            }
+            _ => {}
+        }
+        self.drag = Drag::None;
+    }
+
+    fn right_click(&mut self, x: i32, y: i32) {
+        self.scene_ok = false;
+        if self.overlay != Overlay::None && self.overlay != Overlay::Context {
+            return;
+        }
+        if self.dock_visible() {
+            let (items, dock) = self.dock_layout();
+            if dock.contains(x, y) {
+                if let Some((DockItem::App(k), r)) = items.iter().find(|(_, r)| r.contains(x, y)).copied() {
+                    let mut v = vec![MenuItem::new("Nuova finestra", "", 900)];
+                    if self.running(k) {
+                        v.push(MenuItem::new("Mostra tutte le finestre", "Ctrl ↓", 903));
+                    }
+                    v.push(MenuItem::sep());
+                    v.push(if self.pinned.contains(&k) { MenuItem::new("Togli dal Dock", "", 905) } else { MenuItem::new("Mantieni nel Dock", "", 904) });
+                    v.push(MenuItem::new("Impostazioni del Dock…", "", 906));
+                    if self.running(k) {
+                        v.push(MenuItem::sep());
+                        v.push(MenuItem::new("Esci", "Cmd Q", 902));
+                    }
+                    self.ctx_target = k as u8;
+                    let n = v.len() as i32;
+                    self.open_context(v, r.x, r.y - 8 - v_len(&self.th, n), None);
+                } else if let Some((DockItem::Trash, r)) = items.iter().find(|(_, r)| r.contains(x, y)).copied() {
+                    let v = vec![MenuItem::new("Apri", "", 910), MenuItem::new("Svuota il cestino", "", 911).enabled(!self.fs.trash_items().is_empty())];
+                    self.open_context(v, r.x, r.y - 8 - v_len(&self.th, 2), None);
+                }
+                return;
+            }
+        }
+        if let Some(i) = self.win_at(x, y) {
+            if Some(i) != self.top_index() {
+                self.raise(i);
+            }
+            let i = self.wins.len() - 1;
+            let id = self.wins[i].id;
+            if y < self.wins[i].frame.y + self.th.title_h {
+                let v = self.window_menu(i);
+                self.open_context(v, x, y, Some(id));
+                return;
+            }
+            let items = {
+                let mut cx = ctx!(self);
+                self.wins[i].app.context(&mut cx, x, y)
+            };
+            if let Some(v) = items {
+                self.open_context(v, x, y, Some(id));
+            }
+            return;
+        }
+        // Scrivania (q050: ancorato al puntatore con offset).
+        let v = vec![
+            MenuItem::new("Nuova cartella", "", 920).sym(Sym::Folder),
+            MenuItem::sep(),
+            MenuItem::new("Cambia sfondo…", "", 921).sym(Sym::Photo),
+            MenuItem::new("Mission Control", "F3", 922).sym(Sym::Spaces),
+            MenuItem::new("Ordina per nome", "", 923).sym(Sym::List),
+            MenuItem::sep(),
+            MenuItem::new("Informazioni su HaikuOS", "", 924).sym(Sym::Info),
+        ];
+        self.open_context(v, x, y, None);
+    }
+
+    fn open_context(&mut self, items: Vec<MenuItem>, x: i32, y: i32, owner: Option<u32>) {
+        self.menu_items = items;
+        self.menu_at = (x + 2, y + 2);
+        self.menu_owner = owner;
+        self.overlay = Overlay::Context;
+        let r = self.menu_rect();
+        // Dentro lo schermo.
+        let nx = if r.r() > self.w - 4 { x - r.w - 2 } else { x + 2 };
+        let ny = if r.b() > self.h - 4 { (y - r.h).max(self.th.bar_h) } else { y + 2 };
+        self.menu_at = (nx.max(4), ny.max(self.th.bar_h));
+        self.scene_ok = false;
+    }
+
+    fn wheel(&mut self, d: i32) {
+        self.scene_ok = false;
+        if self.overlay != Overlay::None {
+            return;
+        }
+        if let Some(i) = self.win_at(self.mx, self.my) {
+            let (x, y) = (self.mx, self.my);
+            let mut cx = ctx!(self);
+            self.wins[i].app.wheel(&mut cx, x, y, d);
+        }
+    }
+
+    pub fn key(&mut self, k: Key, m: Mods) {
+        self.scene_ok = false;
+        // Schermata di blocco: Invio prova la password (senza password entra).
+        if self.overlay == Overlay::Lock {
+            if k == Key::Enter {
+                match self.guard.try_unlock(&self.query.text, self.now) {
+                    Ok(()) => {
+                        self.overlay = Overlay::None;
+                        self.lock_msg = "";
+                    }
+                    Err(crate::lock::Refused::Wrong) => self.lock_msg = "Password errata",
+                    Err(crate::lock::Refused::Wait(_)) => self.lock_msg = "Troppi tentativi: attendi",
+                }
+                self.query.set("");
+            } else {
+                self.query.key(k, m);
+            }
+            return;
+        }
+        let cmd = m.cmd();
+        // Istantanee e registrazione (Cmd+Maiusc+3/4/5, come su Mac; tastiera italiana: £ $ %).
+        if cmd && m.shift {
+            if let Key::Char(c) = k {
+                match c {
+                    '3' | '£' | '#' => return self.capture_now(Rect::new(0, 0, self.w, self.h), false),
+                    '4' | '$' => return self.start_capture(CapMode::Area, false),
+                    '5' | '%' => return self.start_capture(CapMode::Area, true),
+                    'q' | 'Q' => return self.lock(),
+                    _ => {}
+                }
+            }
+        }
+        if self.overlay == Overlay::Capture {
+            return self.capture_key(k);
+        }
+        if self.overlay == Overlay::QuickLook {
+            return self.ql_key(k, m);
+        }
+        if k == Key::Esc && m.ctrl && m.sup && self.rec.is_some() {
+            return self.stop_recording();
+        }
+        if cmd && m.alt {
+            match k {
+                Key::Char('d') => {
+                    self.cfg.dock_hide = if self.cfg.dock_hide == DockHide::Auto { DockHide::Fullscreen } else { DockHide::Auto };
+                    return;
+                }
+                Key::Char('h') => return self.hide_others(),
+                Key::Esc => return self.force_quit_menu(),
+                Key::Char(' ') => {
+                    let id = self.open(AppKind::Files, None);
+                    let _ = id;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if cmd && !m.alt && !m.shift && matches!(k, Key::Char('<') | Key::Char('\\') | Key::Char('ò') | Key::Char('`')) {
+            return self.cycle_app_windows();
+        }
+        if k == Key::F(11) {
+            return self.dock_click(DockItem::ShowDesk);
+        }
+        if cmd && !m.alt && k == Key::Char('h') {
+            if let Some(a) = self.active_app() {
+                return self.hide_app(a);
+            }
+        }
+        // Spazio sulla scrivania: anteprima rapida dell'icona scelta.
+        if k == Key::Char(' ') && !cmd && self.overlay == Overlay::None && self.top_index().is_none() {
+            if let Some(f) = self.desk_sel {
+                return self.quick_look(Some(f));
+            }
+        }
+        // Scorciatoie globali.
+        match (k, cmd) {
+            (Key::Char(' '), true) if !m.shift => return self.show_overlay(Overlay::Spotlight),
+            (Key::Tab, _) if m.sup || m.alt => {
+                if self.overlay != Overlay::Switcher {
+                    self.show_overlay(Overlay::Switcher);
+                } else {
+                    let n = self.switch_len().max(1);
+                    self.switch_sel = if m.shift { (self.switch_sel + n - 1) % n } else { (self.switch_sel + 1) % n };
+                }
+                return;
+            }
+            (Key::F(3), _) | (Key::Up, true) if !matches!(self.overlay, Overlay::Spotlight) || k == Key::F(3) => {
+                if k == Key::Up && !m.ctrl {
+                } else {
+                    return self.show_overlay(Overlay::Mission);
+                }
+            }
+            (Key::Down, _) if m.ctrl && !m.sup && !m.alt && self.overlay == Overlay::None => {
+                self.expose = self.active_app();
+                return self.show_overlay(Overlay::Mission);
+            }
+            // F4: Launchpad (Mac); nel File apre il terminale integrato (Dolphin).
+            (Key::F(4), _) if self.active_app() != Some(AppKind::Files) || self.overlay != Overlay::None => return self.show_overlay(Overlay::Launchpad),
+            (Key::Left, _) if m.ctrl && !m.alt && self.overlay == Overlay::None => {
+                if self.space > 0 {
+                    self.go_space(self.space - 1);
+                }
+                return;
+            }
+            (Key::Right, _) if m.ctrl && !m.alt && self.overlay == Overlay::None => {
+                self.go_space(self.space + 1);
+                return;
+            }
+            (Key::Char(c), true) if m.ctrl && c.is_ascii_digit() && c != '0' && self.overlay == Overlay::None => {
+                self.go_space(c as usize - '1' as usize);
+                return;
+            }
+            (Key::Char('q'), true) if m.ctrl && m.sup => return self.lock(),
+            _ => {}
+        }
+        match self.overlay {
+            Overlay::Spotlight => return self.search_key(k, m),
+            Overlay::Launcher => {
+                match k {
+                    Key::Esc => self.overlay = Overlay::None,
+                    Key::Enter => {
+                        if let Some(&(e, _)) = self.launcher_entries().first() {
+                            self.overlay = Overlay::None;
+                            self.launcher_open(e);
+                        }
+                    }
+                    Key::Up => self.launcher_cat = self.launcher_cat.saturating_sub(1),
+                    Key::Down => self.launcher_cat = (self.launcher_cat + 1).min(LAUNCHER_CATS.len() - 1),
+                    _ => {
+                        self.query.key(k, m);
+                    }
+                }
+                return;
+            }
+            Overlay::Launchpad => {
+                if let Some(tf) = self.lp_rename.as_mut() {
+                    match k {
+                        Key::Enter => self.lp_commit_rename(),
+                        Key::Esc => self.lp_rename = None,
+                        _ => {
+                            tf.key(k, m);
+                        }
+                    }
+                    return;
+                }
+                if k == Key::Esc && self.lp_open.is_some() {
+                    self.lp_close_folder();
+                } else if k == Key::Esc {
+                    self.overlay = Overlay::None;
+                } else if k == Key::Enter {
+                    if let Some(&a) = self.launchpad_apps().first() {
+                        self.overlay = Overlay::None;
+                        self.open(a, None);
+                    }
+                } else {
+                    self.query.key(k, m);
+                }
+                return;
+            }
+            Overlay::Mission if self.cfg.activities => {
+                match k {
+                    Key::Esc => {
+                        if self.query.text.is_empty() {
+                            self.overlay = Overlay::None;
+                        } else {
+                            self.query.set("");
+                        }
+                    }
+                    Key::Enter if !self.query.text.is_empty() => self.search_open(),
+                    Key::Down if !self.query.text.is_empty() => self.search_sel += 1,
+                    Key::Up if !self.query.text.is_empty() => self.search_sel = self.search_sel.saturating_sub(1),
+                    _ => {
+                        if self.query.key(k, m) {
+                            self.search_sel = 0;
+                        }
+                    }
+                }
+                let n = self.search_results().len();
+                if n > 0 {
+                    self.search_sel = self.search_sel.min(n - 1);
+                }
+                return;
+            }
+            Overlay::Switcher => {
+                match k {
+                    Key::Enter => self.commit_switch(),
+                    Key::Esc => self.overlay = Overlay::None,
+                    Key::Right | Key::Tab => self.switch_sel += 1,
+                    Key::Left => self.switch_sel = self.switch_sel.saturating_sub(1),
+                    _ => {}
+                }
+                let n = self.switch_len().max(1);
+                self.switch_sel %= n;
+                return;
+            }
+            Overlay::None => {}
+            _ => {
+                if k == Key::Esc {
+                    self.overlay = Overlay::None;
+                    return;
+                }
+                if matches!(self.overlay, Overlay::Menu(_) | Overlay::Context) {
+                    return self.menu_key(k);
+                }
+                if k == Key::Esc || matches!(self.overlay, Overlay::Mission | Overlay::Control | Overlay::Notifications) {
+                    self.overlay = Overlay::None;
+                }
+            }
+        }
+        // Finestra attiva.
+        if let Some(i) = self.top_index() {
+            let id = self.wins[i].id;
+            let typing = self.wins[i].app.typing();
+            if cmd && !typing || cmd && matches!(k, Key::Char('w') | Key::Char('q') | Key::Char('m') | Key::Char('n')) {
+                match k {
+                    Key::Char('w') => return self.close(id),
+                    Key::Char('q') => return self.quit(self.wins[i].app.kind()),
+                    Key::Char('m') => return self.minimize(id),
+                    Key::Char('n') if self.wins[i].app.kind() != AppKind::Files || m.shift == false => {
+                        let k2 = self.wins[i].app.kind();
+                        if !matches!(k2, AppKind::Files | AppKind::Editor | AppKind::Terminal) {
+                        } else {
+                            self.open(k2, None);
+                            return;
+                        }
+                    }
+                    Key::Char('f') if m.ctrl && m.sup => return self.toggle_full(id),
+                    Key::Left if m.alt => return self.tile(id, 0),
+                    Key::Right if m.alt => return self.tile(id, 1),
+                    Key::Char(',') => {
+                        self.open(AppKind::Settings, None);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            let used = {
+                let mut cx = ctx!(self);
+                self.wins[i].app.key(&mut cx, k, m)
+            };
+            self.process_reqs();
+            if used {
+                return;
+            }
+        } else if k == Key::Enter {
+            if let Some(f) = self.desk_sel {
+                self.open_file(f);
+            }
+        }
+        if k == Key::Esc {
+            self.overlay = Overlay::None;
+        }
+    }
+
+    // ---------------------------------------------------------------- barra dei menu
+
+    fn app_menus(&self) -> Vec<Menu> {
+        let name = self.active_app().map(|k| k.name()).unwrap_or("File");
+        let mut v: Vec<Menu> = Vec::new();
+        v.push((
+            "",
+            vec![
+                MenuItem::new("Informazioni su HaikuOS", "", 1).sym(Sym::Info),
+                MenuItem::sep(),
+                MenuItem::new("Impostazioni di sistema…", "Cmd ,", 2).sym(Sym::Sliders),
+                MenuItem::new("Applicazioni", "F4", 7).sym(Sym::Grid),
+                MenuItem::sep(),
+                MenuItem::new("Blocca schermo", "Ctrl Cmd Q", 3).sym(Sym::Lock),
+                MenuItem::new("Riavvia…", "", 4).sym(Sym::Rotate).enabled(false),
+                MenuItem::new("Spegni…", "", 5).sym(Sym::Power).enabled(false),
+            ],
+        ));
+        let _ = name;
+        v.push((
+            "",
+            vec![
+                MenuItem::new("Informazioni", "", 10),
+                MenuItem::sep(),
+                MenuItem::new("Nuova finestra", "Cmd N", 11),
+                MenuItem::new("Nascondi", "Cmd M", 12),
+                MenuItem::sep(),
+                MenuItem::new("Esci", "Cmd Q", 13),
+            ],
+        ));
+        if let Some(i) = self.top_index() {
+            v.extend(self.wins[i].app.menus(&self.fs));
+        } else {
+            v.push(("Archivio", vec![MenuItem::new("Nuova finestra File", "Cmd N", 30), MenuItem::new("Nuova cartella", "", 920)]));
+        }
+        v.push((
+            "Finestra",
+            vec![
+                MenuItem::new("Riduci", "Cmd M", 20),
+                MenuItem::new("Zoom", "", 21),
+                MenuItem::new("Schermo intero", "Ctrl Cmd F", 22),
+                MenuItem::sep(),
+                MenuItem::new("Affianca a sinistra", "Cmd Alt ←", 23),
+                MenuItem::new("Affianca a destra", "Cmd Alt →", 24),
+                MenuItem::sep(),
+                MenuItem::new("Sposta sulla scrivania successiva", "", 25),
+                MenuItem::new("Mission Control", "F3", 922),
+            ],
+        ));
+        let man = manual(self.active_app()).1;
+        v.push(("Aiuto", vec![MenuItem::new(&format!("Manuale di {man}"), "", 42), MenuItem::new("Scorciatoie da tastiera", "", 40), MenuItem::new("Leggimi", "", 41)]));
+        v
+    }
+
+    /// Voci della barra: (rettangolo, indice del menu). 0 = logo.
+    fn bar_items(&mut self) -> Vec<(Rect, usize)> {
+        let menus = self.app_menus();
+        let fs = self.th.fs;
+        let bh = self.th.bar_h;
+        let mut x = 10;
+        let mut v = Vec::new();
+        let app_name = self.active_app().map(|k| k.name()).unwrap_or("File");
+        let st = self.status_rects();
+        let limit = if self.cfg.clock_center { st[0].x - 12 } else { st.last().map(|r| r.x).unwrap_or(self.w) - 16 - self.spaces as i32 * 10 };
+        let mut dummy = [0u32; 1];
+        let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
+        for (i, (title, _)) in menus.iter().enumerate() {
+            let label = if i == 1 { app_name } else { title };
+            let w = if i == 0 { bh - 4 } else { p.text_w_ex(fs, label, crate::text::Face::Ui, if i == 1 { Weight::Bold } else { Weight::Regular }) + 18 };
+            if x + w > limit && i > 1 {
+                break;
+            }
+            v.push((Rect::new(x, 0, w, bh), i));
+            x += w + if i == 0 { 6 } else { 0 };
+        }
+        v
+    }
+
+    /// Barra in stile GNOME: (Attività, orologio, pillola di stato).
+    fn gbar(&mut self) -> (Rect, Rect, Rect) {
+        let bh = self.th.bar_h;
+        let clock = self.clock_text();
+        let mut dummy = [0u32; 1];
+        let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
+        let fs = self.th.fs;
+        let aw = p.text_w_ex(fs, "Attività", crate::text::Face::Ui, Weight::Medium) + 26 + self.spaces as i32 * 9;
+        let cw = p.text_w_ex(fs, &clock, crate::text::Face::Ui, Weight::Medium) + 24;
+        let ic = bh * 55 / 100;
+        let sw = ic * 3 + 40 + if self.focus_mode { ic + 6 } else { 0 };
+        (Rect::new(6, 3, aw, bh - 6), Rect::new((self.w - cw) / 2, 3, cw, bh - 6), Rect::new(self.w - sw - 6, 3, sw, bh - 6))
+    }
+
+    fn bar_hit(&mut self, x: i32) -> Option<usize> {
+        if !self.cfg.global_menu {
+            let (a, c, st) = self.gbar();
+            if a.contains(x, a.y + 1) {
+                return Some(1005);
+            }
+            if c.contains(x, c.y + 1) {
+                return Some(1000);
+            }
+            if st.contains(x, st.y + 1) {
+                return Some(1001);
+            }
+            return None;
+        }
+        if let Some((_, i)) = self.bar_items().into_iter().find(|(r, _)| x >= r.x && x < r.r()) {
+            return Some(i);
+        }
+        // Stato a destra.
+        let st = self.status_rects();
+        for (k, r) in st.iter().enumerate() {
+            if r.contains(x, 2) {
+                return Some(1000 + k);
+            }
+        }
+        None
+    }
+
+    fn bar_click(&mut self, k: usize) {
+        match k {
+            1000 => self.show_overlay(Overlay::Notifications), // orologio
+            1001 => self.show_overlay(Overlay::Control),
+            1002 => self.show_overlay(Overlay::Spotlight),
+            1003 => self.show_overlay(Overlay::Control), // wifi
+            1004 => self.show_overlay(Overlay::Control), // batteria
+            1005 => self.show_overlay(Overlay::Mission), // Attività
+            _ if k < 1000 => self.open_bar_menu(k),
+            _ => {}
+        }
+    }
+
+    fn open_bar_menu(&mut self, k: usize) {
+        let menus = self.app_menus();
+        if let Some((_, items)) = menus.get(k) {
+            let x = self.bar_items().into_iter().find(|(_, i)| *i == k).map(|(r, _)| r.x).unwrap_or(0);
+            self.menu_items = items.clone();
+            self.menu_at = (x, self.th.bar_h + 2);
+            self.menu_owner = self.top_index().map(|i| self.wins[i].id);
+            self.overlay = Overlay::Menu(k);
+            self.scene_ok = false;
+        }
+    }
+
+    /// Icone di stato a destra: orologio, centro di controllo, ricerca, wifi, batteria (da destra).
+    fn status_rects(&mut self) -> Vec<Rect> {
+        let bh = self.th.bar_h;
+        let clock = self.clock_text();
+        let mut dummy = [0u32; 1];
+        let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
+        let cw = p.text_w(self.th.fs, &clock) + 16;
+        if self.cfg.clock_center || self.cfg.status_pill {
+            // Mix Mac + GNOME: orologio al centro, a destra Spotlight e un'unica pillola di stato.
+            let ic = (bh * 55 / 100).max(8);
+            let bw = p.text_w(self.th.fs_small, "100%");
+            let pw = if self.cfg.status_pill { ic * 3 + bw + 36 + if self.focus_mode { ic + 6 } else { 0 } } else { 0 };
+            let pill = Rect::new(self.w - 6 - pw, 2, pw, bh - 4);
+            let clock_r = if self.cfg.clock_center { Rect::new((self.w - cw) / 2, 2, cw, bh - 4) } else { Rect::new(pill.x - cw - 4, 2, cw, bh - 4) };
+            let right = if self.cfg.clock_center { pill.x } else { clock_r.x };
+            let search = Rect::new(right - bh - 2, 0, bh, bh);
+            let ctl = if self.cfg.status_pill { pill } else { Rect::new(search.x - bh - 2, 0, bh, bh) };
+            let left = search.x.min(ctl.x);
+            return vec![clock_r, ctl, search, Rect::new(left, 0, 0, 0), Rect::new(left, 0, 0, 0)];
+        }
+        let mut x = self.w - 8 - cw;
+        let mut v = vec![Rect::new(x, 0, cw, bh)];
+        let ic = bh;
+        x -= ic + 2;
+        v.push(Rect::new(x, 0, ic, bh));
+        x -= ic + 2;
+        v.push(Rect::new(x, 0, ic, bh));
+        x -= ic + 2;
+        v.push(Rect::new(x, 0, ic, bh));
+        let bw = p.text_w(self.th.fs_small, "100%") + ic + 6;
+        x -= bw + 2;
+        v.push(Rect::new(x, 0, bw, bh));
+        v
+    }
+
+    pub fn clock_text(&self) -> String {
+        let t = &self.time;
+        let wd = WEEKDAYS[weekday(t.year, t.month, t.day)];
+        let mo = &MONTHS_LONG[(t.month as usize - 1) % 12][..3];
+        match self.cfg.clock {
+            Clock::Time => format!("{:02}:{:02}", t.hour, t.min),
+            Clock::Seconds => format!("{} {}:{:02}:{:02}", wd, t.hour, t.min, t.sec),
+            Clock::DayDateTime => format!("{} {} {} {}  {:02}:{:02}", wd, t.day, mo.to_lowercase(), t.year, t.hour, t.min),
+            Clock::TimeDate => format!("{} {} {}  {:02}:{:02}", wd, t.day, mo.to_lowercase(), t.hour, t.min),
+        }
+    }
+
+    fn menu_rect(&mut self) -> Rect {
+        let rows = &self.menu_items;
+        let fs = self.th.fs;
+        let row = fs + 10;
+        let mut w = 160;
+        let mut dummy = [0u32; 1];
+        let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
+        for it in rows.iter() {
+            let tw = p.text_w(fs, &it.label) + p.text_w(fs - 1, it.key) + 70;
+            w = w.max(tw);
+        }
+        let h: i32 = rows.iter().map(|r| if r.is_sep() { 9 } else { row }).sum::<i32>() + 10;
+        Rect::new(self.menu_at.0, self.menu_at.1, w.min(self.w - 8), h)
+    }
+
+    fn menu_rows(&mut self) -> Vec<(Rect, usize)> {
+        let r = self.menu_rect();
+        let row = self.th.fs + 10;
+        let mut y = r.y + 5;
+        let mut v = Vec::new();
+        for (i, it) in self.menu_items.iter().enumerate() {
+            let h = if it.is_sep() { 9 } else { row };
+            v.push((Rect::new(r.x + 5, y, r.w - 10, h), i));
+            y += h;
+        }
+        v
+    }
+
+    fn menu_hit(&mut self, x: i32, y: i32) -> Option<u16> {
+        let rows = self.menu_rows();
+        rows.into_iter().find(|(r, _)| r.contains(x, y)).and_then(|(_, i)| {
+            let it = &self.menu_items[i];
+            if it.enabled && !it.is_sep() {
+                Some(it.id)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn menu_key(&mut self, k: Key) {
+        // Navigazione con frecce: usa la posizione del puntatore come selezione.
+        let rows = self.menu_rows();
+        let cur = rows.iter().position(|(r, _)| r.contains(self.mx, self.my));
+        let n = rows.len();
+        let pick = |from: usize, step: isize| -> Option<usize> {
+            let mut i = from as isize;
+            for _ in 0..n {
+                i = (i + step).rem_euclid(n as isize);
+                if !self.menu_items[i as usize].is_sep() && self.menu_items[i as usize].enabled {
+                    return Some(i as usize);
+                }
+            }
+            None
+        };
+        let next = match k {
+            Key::Down => pick(cur.unwrap_or(n - 1), 1),
+            Key::Up => pick(cur.unwrap_or(0), -1),
+            Key::Enter => {
+                if let Some(c) = cur {
+                    let id = self.menu_items[c].id;
+                    self.overlay = Overlay::None;
+                    self.menu_action(id);
+                }
+                return;
+            }
+            Key::Right | Key::Left => {
+                if let Overlay::Menu(m) = self.overlay {
+                    let total = self.app_menus().len();
+                    let nm = if k == Key::Right { (m + 1) % total } else { (m + total - 1) % total };
+                    self.open_bar_menu(nm);
+                }
+                return;
+            }
+            _ => None,
+        };
+        if let Some(i) = next {
+            let r = rows[i].0;
+            self.mx = r.x + 20;
+            self.my = r.cy();
+        }
+    }
+
+    fn menu_action(&mut self, id: u16) {
+        self.scene_ok = false;
+        let top = self.top_index().map(|i| self.wins[i].id);
+        match id {
+            1 | 924 => {
+                self.open(AppKind::About, None);
+            }
+            2 | 921 => {
+                self.open(AppKind::Settings, None);
+            }
+            3 => self.lock(),
+            7 => self.show_overlay(Overlay::Launchpad),
+            10 => {
+                self.open(AppKind::About, None);
+            }
+            11 | 30 => {
+                let k = self.active_app().unwrap_or(AppKind::Files);
+                self.open(k, None);
+            }
+            12 | 20 => {
+                if let Some(t) = top {
+                    self.minimize(t);
+                }
+            }
+            13 => {
+                if let Some(k) = self.active_app() {
+                    self.quit(k);
+                }
+            }
+            21 => {
+                if let Some(t) = top {
+                    self.zoom(t);
+                }
+            }
+            22 => {
+                if let Some(t) = top {
+                    self.toggle_full(t);
+                }
+            }
+            23 | 24 => {
+                if let Some(t) = top {
+                    self.tile(t, (id - 23) as u8);
+                }
+            }
+            25 => {
+                if let Some(i) = self.top_index() {
+                    if self.space + 1 >= self.spaces {
+                        self.add_space();
+                    }
+                    self.wins[i].space = self.space + 1;
+                }
+            }
+            40 | 41 => {
+                if let Some(f) = self.fs.lookup(self.fs.docs, "Leggimi.txt") {
+                    self.open(AppKind::Editor, Some(f));
+                }
+            }
+            // il manuale dell'app in primo piano, aperto in Biblioteca
+            42 => {
+                let file = manual(self.active_app()).0;
+                let id = match self.wins.iter().find(|w| w.app.kind() == AppKind::Biblioteca) {
+                    Some(w) => w.id,
+                    None => self.open(AppKind::Biblioteca, None),
+                };
+                self.focus_id(id);
+                if let Some(a) = self.app_of(id) {
+                    a.goto(&format!("leggi:{}manuali/{file}", suite::biblioteca::BUILTIN));
+                }
+            }
+            900 => {
+                let k = AppKind::from_index(self.ctx_target);
+                let k = ALL_APPS.iter().copied().find(|a| *a as u8 == self.ctx_target).unwrap_or(k);
+                self.open(k, None);
+            }
+            902 => {
+                let k = ALL_APPS.iter().copied().find(|a| *a as u8 == self.ctx_target);
+                if let Some(k) = k {
+                    self.quit(k);
+                }
+            }
+            903 => self.show_overlay(Overlay::Mission),
+            904 => {
+                if let Some(k) = ALL_APPS.iter().copied().find(|a| *a as u8 == self.ctx_target) {
+                    if !self.pinned.contains(&k) {
+                        self.pinned.push(k);
+                    }
+                }
+            }
+            905 => {
+                let t = self.ctx_target;
+                self.pinned.retain(|a| *a as u8 != t);
+            }
+            906 => self.open_settings("dock"),
+            910 => {
+                let t = self.fs.trash;
+                self.open(AppKind::Files, Some(t));
+            }
+            911 => {
+                let n = self.fs.empty_trash();
+                self.notify(AppKind::Files, "Cestino svuotato", &format!("{} elementi eliminati", n));
+            }
+            920 => {
+                let d = self.fs.desktop;
+                let now = crate::fs::mins_of(self.time.day, self.time.month - 1, self.time.year, self.time.hour, self.time.min);
+                let f = self.fs.mkdir(d, "Cartella senza titolo", now);
+                self.desk_sel = Some(f);
+            }
+            922 => self.show_overlay(Overlay::Mission),
+            923 => {}
+            980..=999 => {
+                let apps = self.switch_apps();
+                if let Some(&a) = apps.get((id - 980) as usize) {
+                    self.quit(a);
+                }
+            }
+            950 => {
+                if let Some(o) = self.menu_owner.or(top) {
+                    self.close(o);
+                }
+            }
+            960..=968 => {
+                if let Some(i) = self.menu_owner.or(top).and_then(|o| self.index(o)) {
+                    self.wins[i].space = (id - 960) as usize;
+                }
+            }
+            _ => {
+                // Voce dell'app.
+                let owner = self.menu_owner.or(top);
+                if let Some(i) = owner.and_then(|o| self.index(o)) {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.menu(&mut cx, id);
+                }
+                self.process_reqs();
+            }
+        }
+    }
+
+    fn dock_click(&mut self, it: DockItem) {
+        match it {
+            DockItem::Launchpad => self.show_overlay(if self.cfg.launcher_menu { Overlay::Launcher } else { Overlay::Launchpad }),
+            DockItem::Trash => {
+                let t = self.fs.trash;
+                self.open(AppKind::Files, Some(t));
+            }
+            DockItem::Minimized(id) => self.focus_id(id),
+            DockItem::Pager(sp) => self.go_space(sp),
+            DockItem::ShowDesk => {
+                let ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space && !w.min).map(|w| w.id).collect();
+                if ids.is_empty() {
+                    for w in self.wins.iter_mut().filter(|w| w.space == self.space) {
+                        w.min = false;
+                    }
+                } else {
+                    for id in ids {
+                        self.minimize(id);
+                    }
+                }
+            }
+            DockItem::App(k) => {
+                // Ultima finestra usata dell'app, se c'è; altrimenti avvia.
+                let last = self.mru.iter().rev().copied().find(|id| self.index(*id).map_or(false, |i| self.wins[i].app.kind() == k));
+                match last {
+                    Some(id) => self.focus_id(id),
+                    None => {
+                        self.open(k, None);
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Spotlight
+
+    fn search_rect(&self) -> Rect {
+        if self.overlay == Overlay::Mission && self.cfg.activities {
+            let w = (self.w * 4 / 10).clamp(240, 440);
+            return Rect::new((self.w - w) / 2, self.th.bar_h + 14, w, 34);
+        }
+        let w = (self.w * 6 / 10).clamp(280, 640);
+        if !self.cfg.global_menu {
+            // Cerca in alto al centro (q044, KRunner/GNOME).
+            return Rect::new((self.w - w) / 2, self.th.bar_h + 40.min(self.h / 10), w, 52);
+        }
+        Rect::new((self.w - w) / 2, self.h / 3 - 30, w, 52)
+    }
+
+    /// Risultati: (icona, titolo, sottotitolo, azione).
+    fn search_results(&self) -> Vec<(AppIcon, String, String, SearchHit)> {
+        let q = crate::fs::lower(self.query.text.trim());
+        let mut v = Vec::new();
+        if q.is_empty() {
+            return v;
+        }
+        if let Some(val) = apps::calc::eval(&q) {
+            v.push((AppIcon::Calculator, format!("= {}", apps::calc::fmt_num(val)), "Calcolatrice".into(), SearchHit::Calc));
+        }
+        for &a in ALL_APPS.iter() {
+            if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {
+                v.push((a.icon(), a.name().into(), "Applicazione".into(), SearchHit::App(a)));
+            }
+        }
+        for f in self.fs.search(crate::fs::ROOT, &q, 12) {
+            let n = self.fs.node(f);
+            if matches!(n.kind, Kind::App(_)) {
+                continue;
+            }
+            let parent = self.fs.display_name(n.parent);
+            v.push((file_icon(&n.kind, &n.name), n.name.clone(), format!("{} — {}", n.type_name(), parent), SearchHit::File(f)));
+        }
+        // Dentro i documenti: righe di testo e metadati (Spotlight).
+        for (f, snip) in self.fs.search_content(&q, 8) {
+            let n = self.fs.node(f);
+            v.push((file_icon(&n.kind, &n.name), n.name.clone(), format!("«{}»", snip), SearchHit::File(f)));
+        }
+        if "impostazioni scrivania sfondo dock aspetto modo scuro".contains(q.as_str()) && q.len() > 2 {
+            v.push((AppIcon::Settings, "Aspetto e Dock".into(), "Impostazioni".into(), SearchHit::App(AppKind::Settings)));
+        }
+        v.truncate(10);
+        v
+    }
+
+    fn search_rows(&self) -> Vec<Rect> {
+        let mut r = self.search_rect();
+        if self.overlay == Overlay::Mission && self.cfg.activities {
+            let w = (self.w * 6 / 10).clamp(280, 600);
+            r = Rect::new((self.w - w) / 2, r.y + 20, w, r.h);
+        }
+        let n = self.search_results().len() as i32;
+        let row = 36;
+        let w = if self.cfg.search_preview && self.overlay == Overlay::Spotlight { (r.w - 16) * 55 / 100 } else { r.w - 16 };
+        (0..n).map(|i| Rect::new(r.x + 8, r.b() + 8 + i * row, w, row)).collect()
+    }
+
+    fn search_hit(&self, x: i32, y: i32) -> Option<usize> {
+        self.search_rows().iter().position(|r| r.contains(x, y))
+    }
+
+    fn search_key(&mut self, k: Key, m: Mods) {
+        match k {
+            Key::Esc => self.overlay = Overlay::None,
+            Key::Down => self.search_sel += 1,
+            Key::Up => self.search_sel = self.search_sel.saturating_sub(1),
+            Key::Enter => self.search_open(),
+            _ => {
+                if self.query.key(k, m) {
+                    self.search_sel = 0;
+                }
+            }
+        }
+        let n = self.search_results().len();
+        if n > 0 {
+            self.search_sel = self.search_sel.min(n - 1);
+        }
+    }
+
+    fn search_open(&mut self) {
+        let res = self.search_results();
+        if let Some((_, _, _, hit)) = res.get(self.search_sel) {
+            self.overlay = Overlay::None;
+            match *hit {
+                SearchHit::App(a) => {
+                    self.open(a, None);
+                }
+                SearchHit::File(f) => self.open_file(f),
+                SearchHit::Calc => {
+                    self.open(AppKind::Calculator, None);
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Launchpad
+
+    fn launchpad_apps(&self) -> Vec<AppKind> {
+        let q = crate::fs::lower(&self.query.text);
+        ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).filter(|a| q.is_empty() || crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str())).collect()
+    }
+
+    fn lp_grid(&self, n: usize, area: Rect, cols: i32) -> Vec<Rect> {
+        let cell_w = (area.w / cols).min(150);
+        let cell_h = cell_w * 9 / 10;
+        let gx = area.x + (area.w - cell_w * cols) / 2;
+        (0..n as i32).map(|i| Rect::new(gx + (i % cols) * cell_w, area.y + (i / cols) * cell_h, cell_w, cell_h)).collect()
+    }
+
+    /// Celle della griglia: senza ricerca gli elementi (app e cartelle), con ricerca le app trovate.
+    fn launchpad_cells(&self) -> Vec<(usize, Rect)> {
+        let cols = if self.w < 600 { 4 } else { 6 };
+        let area = Rect::new(self.w / 10, self.th.bar_h + 90.min(self.h / 5), self.w * 8 / 10, self.h);
+        let n = if self.query.text.is_empty() { self.lp.len() } else { self.launchpad_apps().len() };
+        self.lp_grid(n, area, cols).into_iter().enumerate().collect()
+    }
+
+    fn lp_new_folder_btn(&self) -> Rect {
+        let sr = Rect::new(self.w / 2 - 120, self.th.bar_h + 30.min(self.h / 12), 240, 28);
+        Rect::new(sr.r() + 10, sr.y, 28, 28)
+    }
+
+    fn lp_folder_rect(&self) -> Rect {
+        let w = (self.w * 6 / 10).clamp(260, 640);
+        let h = (self.h / 2).clamp(180, 420);
+        Rect::new((self.w - w) / 2, (self.h - h) / 2, w, h)
+    }
+
+    fn lp_folder_cells(&self, fi: usize) -> Vec<(usize, Rect)> {
+        let n = match self.lp.get(fi) {
+            Some(LpItem::Folder { apps, .. }) => apps.len(),
+            _ => 0,
+        };
+        let r = self.lp_folder_rect();
+        let area = Rect::new(r.x + 10, r.y + 56, r.w - 20, r.h - 66);
+        self.lp_grid(n, area, if self.w < 600 { 3 } else { 4 }).into_iter().enumerate().collect()
+    }
+
+    fn lp_title_rect(&self) -> Rect {
+        let r = self.lp_folder_rect();
+        Rect::new(r.x + r.w / 4, r.y + 12, r.w / 2, 32)
+    }
+
+    /// Nome proposto per una nuova cartella, dalla categoria delle due app.
+    fn lp_folder_name(a: AppKind, b: AppKind) -> String {
+        let cat = |k: AppKind| match k {
+            AppKind::Photos | AppKind::Lumen | AppKind::Music | AppKind::Preview | AppKind::Diapason | AppKind::Moviola => "Multimedia",
+            AppKind::Biblioteca => "Produttività",
+            AppKind::Editor | AppKind::Documents | AppKind::Calculator => "Produttività",
+            _ => "Utility",
+        };
+        if cat(a) == cat(b) { cat(a).into() } else { "Cartella".into() }
+    }
+
+    fn lp_commit_rename(&mut self) {
+        if let (Some(tf), Some(fi)) = (self.lp_rename.take(), self.lp_open) {
+            if let Some(LpItem::Folder { name, .. }) = self.lp.get_mut(fi) {
+                let t = tf.text.trim();
+                if !t.is_empty() {
+                    *name = t.into();
+                }
+            }
+        }
+    }
+
+    /// Chiude la cartella aperta; una cartella vuota sparisce, con una sola app si scioglie.
+    fn lp_close_folder(&mut self) {
+        self.lp_commit_rename();
+        if let Some(fi) = self.lp_open.take() {
+            if let Some(LpItem::Folder { apps, .. }) = self.lp.get(fi) {
+                match apps.len() {
+                    0 => {
+                        self.lp.remove(fi);
+                    }
+                    1 => {
+                        let a = apps[0];
+                        self.lp[fi] = LpItem::App(a);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn launchpad_press(&mut self, x: i32, y: i32) {
+        if let Some(fi) = self.lp_open {
+            if self.lp_title_rect().contains(x, y) {
+                if let Some(LpItem::Folder { name, .. }) = self.lp.get(fi) {
+                    self.lp_rename = Some(ui::TextField::new(name));
+                }
+                return;
+            }
+            self.lp_commit_rename();
+            if let Some((i, _)) = self.lp_folder_cells(fi).into_iter().find(|(_, r)| r.contains(x, y)) {
+                self.drag = Drag::Lp { folder: Some(fi), i, x, y, moving: false };
+            } else if !self.lp_folder_rect().contains(x, y) {
+                self.lp_close_folder();
+            }
+            return;
+        }
+        if self.lp_new_folder_btn().contains(x, y) {
+            self.lp.push(LpItem::Folder { name: "Nuova cartella".into(), apps: Vec::new() });
+            self.lp_open = Some(self.lp.len() - 1);
+            self.lp_rename = Some(ui::TextField::new("Nuova cartella"));
+            return;
+        }
+        if let Some((i, _)) = self.launchpad_cells().into_iter().find(|(_, r)| r.contains(x, y)) {
+            if self.query.text.is_empty() {
+                self.drag = Drag::Lp { folder: None, i, x, y, moving: false };
+            } else if let Some(&a) = self.launchpad_apps().get(i) {
+                self.overlay = Overlay::None;
+                self.open(a, None);
+            }
+        } else if y > 60 {
+            self.overlay = Overlay::None;
+        }
+    }
+
+    fn launchpad_release(&mut self, folder: Option<usize>, i: usize, moving: bool, x: i32, y: i32) {
+        match folder {
+            Some(fi) => {
+                let fr = self.lp_folder_rect();
+                let to = self.lp_folder_cells(fi).into_iter().find(|(_, r)| r.contains(x, y)).map(|c| c.0);
+                let Some(LpItem::Folder { apps, .. }) = self.lp.get_mut(fi) else { return };
+                if i >= apps.len() {
+                    return;
+                }
+                if !moving {
+                    let a = apps[i];
+                    self.lp_close_folder();
+                    self.overlay = Overlay::None;
+                    self.open(a, None);
+                } else if !fr.contains(x, y) {
+                    // Trascinata fuori dalla cartella: torna nella griglia.
+                    let a = apps.remove(i);
+                    self.lp.push(LpItem::App(a));
+                    self.lp_close_folder();
+                } else {
+                    // Riordino dentro la cartella.
+                    if let Some(to) = to {
+                        let a = apps.remove(i);
+                        apps.insert(to.min(apps.len()), a);
+                    }
+                }
+            }
+            None => {
+                if i >= self.lp.len() {
+                    return;
+                }
+                if !moving {
+                    match self.lp[i].clone() {
+                        LpItem::App(a) => {
+                            self.overlay = Overlay::None;
+                            self.open(a, None);
+                        }
+                        LpItem::Folder { .. } => self.lp_open = Some(i),
+                    }
+                    return;
+                }
+                let target = self.launchpad_cells().into_iter().find(|(_, r)| r.inset(r.w / 6).contains(x, y)).map(|c| c.0);
+                match (target, self.lp[i].clone()) {
+                    (Some(t), LpItem::App(src)) if t != i => {
+                        // App su app: nuova cartella; app su cartella: dentro.
+                        match self.lp[t].clone() {
+                            LpItem::App(dst) => {
+                                self.lp[t] = LpItem::Folder { name: Self::lp_folder_name(dst, src), apps: vec![dst, src] };
+                            }
+                            LpItem::Folder { name, mut apps } => {
+                                apps.push(src);
+                                self.lp[t] = LpItem::Folder { name, apps };
+                            }
+                        }
+                        self.lp.remove(i);
+                    }
+                    (t, it) => {
+                        // Riordino: prima della cella sotto il puntatore, o in fondo.
+                        let near = self.launchpad_cells().into_iter().find(|(_, r)| r.contains(x, y)).map(|c| c.0);
+                        let to = near.or(t).unwrap_or(self.lp.len() - 1);
+                        if to != i {
+                            self.lp.remove(i);
+                            self.lp.insert(to.min(self.lp.len()), it);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_lp_icon(&mut self, p: &mut Painter, item: &LpItem, ir: Rect) {
+        match item {
+            LpItem::App(a) => draw_app(p, &mut self.icons, a.icon(), ir),
+            LpItem::Folder { apps, .. } => {
+                let pr = ir.inset(ir.w * 8 / 100);
+                p.rrect(pr, pr.w * 23 / 100, rgba(0xFFFFFF, 70));
+                p.stroke(pr, pr.w * 23 / 100, 1, rgba(0xFFFFFF, 90));
+                let m = pr.w / 9;
+                let k = (pr.w - 4 * m) / 3;
+                for (j, a) in apps.iter().take(9).enumerate() {
+                    let (cx, cy) = (j as i32 % 3, j as i32 / 3);
+                    draw_app(p, &mut self.icons, a.icon(), Rect::new(pr.x + m + cx * (k + m), pr.y + m + cy * (k + m), k, k));
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Cmd+Tab
+
+    fn switch_apps(&self) -> Vec<AppKind> {
+        let mut v: Vec<AppKind> = Vec::new();
+        for id in self.mru.iter().rev() {
+            if let Some(i) = self.index(*id) {
+                let k = self.wins[i].app.kind();
+                if !v.contains(&k) {
+                    v.push(k);
+                }
+            }
+        }
+        for w in &self.wins {
+            let k = w.app.kind();
+            if !v.contains(&k) {
+                v.push(k);
+            }
+        }
+        v
+    }
+
+    /// Finestre per Alt+Tab con miniature (KDE/GNOME), più recenti prima.
+    fn switch_wins(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.mru.iter().rev().copied().filter(|id| self.index(*id).is_some()).collect();
+        for w in &self.wins {
+            if !v.contains(&w.id) {
+                v.push(w.id);
+            }
+        }
+        v
+    }
+
+    fn switch_len(&self) -> usize {
+        if self.cfg.switcher == Switcher::Thumbnails {
+            self.switch_wins().len()
+        } else {
+            self.switch_apps().len()
+        }
+    }
+
+    fn switcher_cells(&self) -> Vec<Rect> {
+        if self.cfg.switcher == Switcher::Thumbnails {
+            let n = self.switch_wins().len() as i32;
+            let cw = ((self.w - 80) / n.max(1)).min(if self.h < 400 { 120 } else { 240 });
+            let ch = cw * 3 / 4;
+            let x0 = (self.w - n * cw) / 2;
+            return (0..n).map(|i| Rect::new(x0 + i * cw, self.h / 2 - ch / 2, cw, ch)).collect();
+        }
+        let n = self.switch_apps().len() as i32;
+        let cell = if self.h < 400 { 56 } else { 96 };
+        let w = n * cell + 24;
+        let x0 = (self.w - w) / 2 + 12;
+        let y = self.h / 2 - cell / 2;
+        (0..n).map(|i| Rect::new(x0 + i * cell, y, cell, cell)).collect()
+    }
+
+    fn switcher_hit(&self, x: i32, y: i32) -> Option<usize> {
+        self.switcher_cells().iter().position(|r| r.contains(x, y))
+    }
+
+    fn commit_switch(&mut self) {
+        if self.cfg.switcher == Switcher::Thumbnails {
+            self.overlay = Overlay::None;
+            if let Some(&id) = self.switch_wins().get(self.switch_sel) {
+                self.focus_id(id);
+            }
+            self.scene_ok = false;
+            return;
+        }
+        let apps = self.switch_apps();
+        self.overlay = Overlay::None;
+        if let Some(&k) = apps.get(self.switch_sel) {
+            let last = self.mru.iter().rev().copied().find(|id| self.index(*id).map_or(false, |i| self.wins[i].app.kind() == k));
+            if let Some(id) = last {
+                self.focus_id(id);
+            }
+        }
+        self.scene_ok = false;
+    }
+
+    // ---------------------------------------------------------------- Mission Control
+
+    fn mission_spaces(&self) -> Vec<Rect> {
+        let n = self.spaces as i32 + 1;
+        let tw = (self.w / 8).clamp(60, 200);
+        let th = tw * self.h / self.w;
+        let total = n * tw + (n - 1) * 16;
+        let x0 = (self.w - total) / 2;
+        let top = if self.cfg.activities { self.th.bar_h + 62 } else { self.th.bar_h / 2 + 10 };
+        let (tw2, th2) = if self.cfg.activities { (tw * 3 / 4, th * 3 / 4) } else { (tw, th) };
+        let total2 = n * tw2 + (n - 1) * 16;
+        let x2 = (self.w - total2) / 2;
+        let _ = x0;
+        (0..n).map(|i| Rect::new(x2 + i * (tw2 + 16), top, tw2, th2)).collect()
+    }
+
+    fn mission_space_hit(&self, x: i32, y: i32) -> Option<usize> {
+        let v = self.mission_spaces();
+        v.iter().position(|r| r.inset(-6).contains(x, y)).filter(|&i| i < self.spaces)
+    }
+
+    /// Disposizione delle finestre dello spazio corrente in griglia, mantenendo le proporzioni.
+    fn mission_layout(&self) -> Vec<(u32, Rect)> {
+        let ws: Vec<&Win> = match self.expose {
+            Some(k) => self.wins.iter().filter(|w| w.app.kind() == k).collect(),
+            None => self.wins.iter().filter(|w| w.space == self.space && !w.min).collect(),
+        };
+        let n = ws.len() as i32;
+        if n == 0 {
+            return Vec::new();
+        }
+        let sp = self.mission_spaces();
+        let top = sp[0].b() + 30;
+        let area = Rect::new(40, top, self.w - 80, self.h - top - 40);
+        let cols = match n {
+            1 => 1,
+            2..=4 => 2,
+            5..=9 => 3,
+            _ => 4,
+        };
+        let rows = (n + cols - 1) / cols;
+        let cw = area.w / cols;
+        let ch = area.h / rows;
+        ws.iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let cell = Rect::new(area.x + (i as i32 % cols) * cw, area.y + (i as i32 / cols) * ch, cw, ch).inset(14);
+                let k = (cell.w * 1024 / w.frame.w.max(1)).min((cell.h - 22) * 1024 / w.frame.h.max(1)).min(1024);
+                let (tw, tth) = (w.frame.w * k / 1024, w.frame.h * k / 1024);
+                (w.id, Rect::new(cell.x + (cell.w - tw) / 2, cell.y + (cell.h - 22 - tth) / 2, tw, tth))
+            })
+            .collect()
+    }
+
+    fn mission_press(&mut self, x: i32, y: i32) {
+        if self.cfg.activities && !self.query.text.is_empty() {
+            if let Some(i) = self.search_hit(x, y) {
+                self.search_sel = i;
+                self.search_open();
+            } else if !self.search_rect().contains(x, y) {
+                self.query.set("");
+            }
+            return;
+        }
+        if self.cfg.activities && y > self.h - self.panel_h() - 14 && self.cfg.dock == DockPos::Panel {
+            // Il pannello resta usabile nelle Attività.
+            self.overlay = Overlay::None;
+            let (items, _) = self.dock_layout();
+            if let Some((it, _)) = items.iter().find(|(_, r)| r.inset(-3).contains(x, y)) {
+                self.dock_click(*it);
+            }
+            return;
+        }
+        let sp = self.mission_spaces();
+        for (i, r) in sp.iter().enumerate() {
+            if i < self.spaces && self.spaces > 1 && !self.cfg.dynamic_spaces && Rect::new(r.x - 8, r.y - 8, 18, 18).contains(x, y) {
+                // Chiude la scrivania: le finestre vanno su quella precedente.
+                let to = i.saturating_sub(1);
+                for w in self.wins.iter_mut() {
+                    if w.space == i {
+                        w.space = to;
+                    } else if w.space > i {
+                        w.space -= 1;
+                    }
+                }
+                self.spaces -= 1;
+                self.cfg.spaces = self.cfg.spaces.min(self.spaces).max(1);
+                self.space = self.space.min(self.spaces - 1);
+                return;
+            }
+            if r.contains(x, y) {
+                if i == self.spaces {
+                    self.add_space();
+                } else {
+                    self.go_space(i);
+                }
+                return;
+            }
+        }
+        if let Some((id, _)) = self.mission_layout().into_iter().find(|(_, r)| r.contains(x, y)) {
+            self.drag = Drag::Mission { id, x, y };
+            return;
+        }
+        self.overlay = Overlay::None;
+    }
+
+    fn mission_release_click(&mut self) {
+        if let Drag::Mission { id, x, y } = self.drag {
+            if (self.mx - x).abs() < 5 && (self.my - y).abs() < 5 {
+                self.overlay = Overlay::None;
+                self.focus_id(id);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Centro di controllo
+
+    fn control_rect(&self) -> Rect {
+        let w = if self.cfg.status_pill { 360 } else { 320 }.min(self.w - 16);
+        let h = if self.cfg.status_pill { if self.h < 400 { 246 } else { 350 } } else if self.h < 400 { 250 } else { 330 };
+        Rect::new(self.w - w - 8, self.th.bar_h + 4, w, h.min(self.h - self.th.bar_h - 8))
+    }
+
+    fn control_tiles(&self) -> Vec<(Rect, u8)> {
+        if self.cfg.status_pill {
+            // GNOME: cursori in cima, poi interruttori a pillola in due colonne, lettore, azioni.
+            let r = self.control_rect().inset(12);
+            let compact = self.h < 400;
+            let sl = if compact { 26 } else { 34 };
+            let pill = if compact { 34 } else { 44 };
+            let mut v = vec![(Rect::new(r.x, r.y, r.w, sl), 11), (Rect::new(r.x, r.y + sl + 4, r.w, sl), 10)];
+            let half = (r.w - 10) / 2;
+            let y0 = r.y + 2 * sl + 16;
+            for (i, k) in [1u8, 2, 5, 4, 3].iter().enumerate() {
+                let (cx, cy) = (i as i32 % 2, i as i32 / 2);
+                v.push((Rect::new(r.x + cx * (half + 10), y0 + cy * (pill + 8), half, pill), *k));
+            }
+            let y1 = y0 + 3 * (pill + 8) + 4;
+            v.push((Rect::new(r.x, y1, r.w, pill + 8), 12));
+            let y2 = y1 + pill + 16;
+            v.push((Rect::new(r.r() - 36, y2, 36, 36), 21));
+            v.push((Rect::new(r.r() - 80, y2, 36, 36), 20));
+            return v;
+        }
+        let compact = self.h < 400;
+        let r = self.control_rect().inset(if compact { 8 } else { 12 });
+        let half = (r.w - 10) / 2;
+        let th = if compact { 42 } else { 52 };
+        let sl = if compact { 40 } else { 48 };
+        let mut v = Vec::new();
+        // Riquadro rete a sinistra (3 righe), a destra 2 tessere.
+        v.push((Rect::new(r.x, r.y, half, th - 18), 1)); // wifi
+        v.push((Rect::new(r.x, r.y + th - 16, half, th - 18), 2)); // bluetooth
+        v.push((Rect::new(r.x, r.y + 2 * th - 32, half, th - 18), 3)); // aereo
+        v.push((Rect::new(r.x + half + 10, r.y, half, (th * 3 - 34) / 2 - 3), 4)); // concentrazione
+        v.push((Rect::new(r.x + half + 10, r.y + (th * 3 - 34) / 2 + 3, half, (th * 3 - 34) / 2 - 3), 5)); // modo scuro
+        let y = r.y + th * 3 - 22;
+        v.push((Rect::new(r.x, y, r.w, sl), 10)); // schermo
+        v.push((Rect::new(r.x, y + sl + 6, r.w, sl), 11)); // suono
+        v.push((Rect::new(r.x, y + 2 * sl + 12, r.w, sl + 8), 12)); // in riproduzione
+        v
+    }
+
+    fn control_click(&mut self, x: i32, y: i32) {
+        for (r, k) in self.control_tiles() {
+            if !r.contains(x, y) {
+                continue;
+            }
+            match k {
+                1 => self.wifi = !self.wifi,
+                2 => self.bt = !self.bt,
+                3 => {
+                    self.airplane = !self.airplane;
+                    if self.airplane {
+                        self.wifi = false;
+                        self.bt = false;
+                    }
+                }
+                4 => self.focus_mode = !self.focus_mode,
+                5 => {
+                    self.cfg.mode = if self.th.dark { crate::config::Mode::Light } else { crate::config::Mode::Dark };
+                    self.restyle();
+                }
+                10 | 11 => {
+                    self.drag = Drag::Slider(k);
+                    self.control_slider(k, x);
+                }
+                20 => {
+                    self.overlay = Overlay::None;
+                    self.open(AppKind::Settings, None);
+                }
+                21 => self.lock(),
+                12 => {
+                    let pr = Rect::new(r.r() - 90, r.y, 90, r.h);
+                    if pr.contains(x, y) {
+                        self.media.cmd = if x < pr.x + 30 { 3 } else if x < pr.x + 60 { 1 } else { 2 };
+                        if !self.running(AppKind::Music) {
+                            self.open(AppKind::Music, None);
+                        }
+                    } else {
+                        self.overlay = Overlay::None;
+                        self.open(AppKind::Music, None);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn control_slider(&mut self, k: u8, x: i32) {
+        let r = self.control_tiles().into_iter().find(|t| t.1 == k).map(|t| t.0).unwrap_or_default();
+        let sr = if self.cfg.status_pill { Rect::new(r.x + 32, r.y, r.w - 40, r.h) } else { Rect::new(r.x + 12, r.y + 22, r.w - 24, 20) };
+        let v = ui::slider_value(sr, x);
+        if k == 10 {
+            self.brightness = v.max(150);
+        } else {
+            self.media.volume = v;
+        }
+        self.scene_ok = false;
+    }
+
+    // ---------------------------------------------------------------- centro notifiche
+
+    fn notif_rect(&self) -> Rect {
+        if self.cfg.notif_top {
+            let w = 760.min(self.w - 16);
+            let h = 420.min(self.h - self.th.bar_h - 16);
+            return Rect::new((self.w - w) / 2, self.th.bar_h + 6, w, h);
+        }
+        let w = 340.min(self.w - 16);
+        Rect::new(self.w - w - 8, self.th.bar_h + 6, w, self.h - self.th.bar_h - 14)
+    }
+
+    fn notif_click(&mut self, x: i32, y: i32) {
+        let r = self.notif_rect();
+        if self.cfg.notif_top {
+            let clear = Rect::new(r.x + 12, r.b() - 40, 110, 28);
+            if clear.contains(x, y) {
+                self.notifs.clear();
+            }
+            return;
+        }
+        // "Cancella" in alto a destra della sezione notifiche.
+        let clear = Rect::new(r.r() - 90, r.y + 12 + 214, 80, 22);
+        if clear.contains(x, y) {
+            self.notifs.clear();
+        }
+    }
+
+    fn toast_rect(&self) -> Option<Rect> {
+        if self.toasts.is_empty() {
+            return None;
+        }
+        let w = 380.min(self.w - 16);
+        if self.cfg.notif_top {
+            return Some(Rect::new((self.w - w) / 2, self.th.bar_h + 8, w, 64));
+        }
+        Some(Rect::new(self.w - w - 10, self.th.bar_h + 8, w, 64))
+    }
+
+    // ---------------------------------------------------------------- icone sulla scrivania
+
+    fn desk_icons(&self) -> Vec<(Id, Rect)> {
+        let items = self.fs.sorted(self.fs.desktop, crate::fs::Sort::Name, false);
+        let cell = if self.h < 400 { (64, 60) } else { (92, 86) };
+        let top = self.th.bar_h + 12;
+        let rows = ((self.h - top - self.cfg.dock_size - 30) / cell.1).max(1);
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, Rect::new(12 + (i as i32 / rows) * cell.0, top + (i as i32 % rows) * cell.1, cell.0, cell.1)))
+            .collect()
+    }
+
+    // ================================================================ disegno
+
+    /// Generatore esterno dello sfondo dinamico (per esempio la GPU): riceve `w`, `h`, l'ora in
+    /// sedicesimi e i pixel da riempire. Deve dare gli stessi pixel di `art::wallpaper`.
+    pub fn set_wall_gen(&mut self, gen: Option<WallGen>) {
+        self.wall_gen = gen;
+        self.wall = None;
+        self.scene_ok = false;
+    }
+
+    /// Cache dei disegni su disco (`rcache`): sfondo e miniature generate, compressi.
+    pub fn cache_save(&self) -> Vec<u8> {
+        let mut e: Vec<([u32; 6], &Bitmap)> = Vec::new();
+        if let Some((w, h, k, b)) = &self.wall {
+            if *k >= 0 {
+                e.push(([0, *w as u32, *h as u32, *k as u32, 0, 0], b));
+            }
+        }
+        e.extend(self.thumbs.export(&self.fs));
+        let list: Vec<(&[u32; 6], u32, u32, &[u32])> = e.iter().map(|(k, b)| (k, b.w as u32, b.h as u32, &b.px[..])).collect();
+        crate::rcache::save(&list)
+    }
+
+    /// Ricarica la cache dei disegni; restituisce quanti disegni sono stati rimessi.
+    pub fn cache_load(&mut self, data: &[u8]) -> usize {
+        let mut n = 0;
+        for e in crate::rcache::load(data) {
+            let b = Bitmap { w: e.w as i32, h: e.h as i32, px: e.px };
+            if e.key[0] == 0 {
+                self.wall = Some((e.key[1] as i32, e.key[2] as i32, e.key[3] as i32, b));
+                self.scene_ok = false;
+                n += 1;
+            } else if self.thumbs.import(&self.fs, &e.key, b) {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene
+    /// salvare di nuovo la cache.
+    pub fn cache_gen(&self) -> u32 {
+        self.thumbs.made.wrapping_add(self.walls_made)
+    }
+
+    fn wallpaper(&mut self) -> &Bitmap {
+        let hour16 = match self.cfg.wallpaper {
+            Wallpaper::Dynamic => (self.time.hour * 16 + self.time.min * 16 / 60) as i32,
+            Wallpaper::Single | Wallpaper::Carousel => 17 * 16 + 8,
+            Wallpaper::Solid => -1,
+        };
+        let key = hour16 / 8; // si rigenera ogni mezz'ora
+        let stale = !matches!(&self.wall, Some((w, h, k, _)) if *w == self.dw && *h == self.dh && *k == key);
+        if stale {
+            self.walls_made = self.walls_made.wrapping_add(1);
+            let b = if hour16 < 0 {
+                Bitmap::new(self.dw, self.dh, if self.th.dark { 0xFF1C2433 } else { 0xFF5D7FA6 })
+            } else if let Some(gen) = self.wall_gen {
+                let mut b = Bitmap::new(self.dw, self.dh, 0);
+                gen(self.dw, self.dh, hour16, &mut b.px);
+                b
+            } else {
+                crate::art::wallpaper(self.dw, self.dh, hour16)
+            };
+            self.wall = Some((self.dw, self.dh, key, b));
+        }
+        &self.wall.as_ref().unwrap().3
+    }
+
+    /// Disegna la scena (senza puntatore) in `buf` (dispositivo `dw`×`dh`, passo `stride`).
+    pub fn draw_scene(&mut self, buf: &mut [u32], stride: usize) {
+        self.draw_scene_in(buf, stride, Rect::new(0, 0, self.dw, self.dh));
+    }
+
+    /// Ridisegna la scena solo dentro `clip` (pixel del dispositivo).
+    fn draw_scene_in(&mut self, buf: &mut [u32], stride: usize, clip: Rect) {
+        // Sfondo: copia diretta riga per riga.
+        {
+            let dw = self.dw as usize;
+            let (x0, x1) = (clip.x as usize, clip.r() as usize);
+            let wall = self.wallpaper();
+            for y in clip.y as usize..clip.b() as usize {
+                buf[y * stride + x0..y * stride + x1].copy_from_slice(&wall.px[y * dw + x0..y * dw + x1]);
+            }
+        }
+        let scale = self.scale;
+        let (dw, dh) = (self.dw, self.dh);
+        let mut fonts = core::mem::take(&mut self.fonts);
+        {
+            let mut p = Painter::new(buf, dw, dh, stride, scale, Some(&mut fonts));
+            p.set_clip_dev(clip);
+            self.paint(&mut p);
+        }
+        self.fonts = fonts;
+        self.fonts.trim();
+        self.icons.trim();
+    }
+
+    fn paint(&mut self, p: &mut Painter) {
+        if self.overlay == Overlay::Lock {
+            self.paint_lock(p);
+            return;
+        }
+        if self.cfg.desktop_icons {
+            self.paint_desk_icons(p);
+        }
+        // Finestre, con l'eventuale scorrimento tra scrivanie.
+        let ox = p.ox;
+        if let Some((from, t0)) = self.space_anim {
+            let t = ease((self.now.wrapping_sub(t0) * 1024 / self.cfg.anim_ms.max(1)) as i32, false);
+            let dir = if self.space > from { 1 } else { -1 };
+            let shift = p.d(self.w) * (1024 - t) / 1024 * dir;
+            p.ox = ox - p.d(self.w) * dir + shift;
+            self.paint_windows(p, from);
+            p.ox = ox + shift;
+            self.paint_windows(p, self.space);
+            p.ox = ox;
+        } else if self.overlay != Overlay::Mission {
+            self.paint_windows(p, self.space);
+        }
+        if let Some(s) = self.snap_preview {
+            p.frost(s, self.th.radius, rgba(0xFFFFFF, 60));
+            p.stroke(s, self.th.radius, 1, rgba(0xFFFFFF, 160));
+        }
+        if self.overlay == Overlay::Mission {
+            self.paint_mission(p);
+        }
+        if self.overlay == Overlay::Launchpad {
+            self.paint_launchpad(p);
+        } else if self.dock_visible() {
+            self.paint_dock(p);
+        }
+        if self.bar_visible() {
+            self.paint_bar(p);
+        }
+        self.paint_toasts(p);
+        match self.overlay {
+            Overlay::Menu(_) | Overlay::Context => self.paint_menu(p),
+            Overlay::Spotlight => self.paint_spotlight(p),
+            Overlay::Control => self.paint_control(p),
+            Overlay::Notifications => self.paint_notifications(p),
+            Overlay::Switcher => self.paint_switcher(p),
+            Overlay::Launcher => self.paint_launcher(p),
+            Overlay::Capture => self.paint_capture(p),
+            Overlay::QuickLook => self.paint_quicklook(p),
+            _ => {}
+        }
+        self.paint_capture_feedback(p);
+        if self.brightness < 1000 {
+            let a = ((1000 - self.brightness) * 200 / 1000) as u8;
+            let full = Rect::new(0, 0, self.w, self.h);
+            p.fill(full, rgba(0, a));
+        }
+    }
+
+    fn paint_desk_icons(&mut self, p: &mut Painter) {
+        let th = self.th;
+        for (id, r) in self.desk_icons() {
+            let n = self.fs.node(id).clone();
+            let isz = r.w * 52 / 100;
+            let ir = Rect::new(r.x + (r.w - isz) / 2, r.y + 4, isz, isz);
+            let sel = self.desk_sel == Some(id);
+            if sel {
+                p.rrect(ir.inset(-4), 6, rgba(0x000000, 70));
+            }
+            if let Kind::Image { .. } = n.kind {
+                let (aw, ah) = aspect(&self.fs, id);
+                let (tw, tth) = if aw > ah { (isz, isz * ah / aw) } else { (isz * aw / ah, isz) };
+                let tr = Rect::new(ir.x + (isz - tw) / 2, ir.y + (isz - tth) / 2, tw, tth);
+                let d = p.dev(tr);
+                let b = self.thumbs.get(&self.fs, id, d.w, d.h);
+                p.shadow(tr, 2, 4, 1, rgba(0, 80));
+                p.rrect(tr.inset(-2), 2, rgb(0xFFFFFF));
+                p.image(b, tr, 0);
+            } else {
+                draw_app(p, &mut self.icons, file_icon(&n.kind, &n.name), ir);
+            }
+            let lr = Rect::new(r.x + 2, ir.b() + 4, r.w - 4, th.fs_small + 6);
+            let tw = p.text_w(th.fs_small, &n.name).min(lr.w);
+            let pill = Rect::new(lr.x + (lr.w - tw) / 2 - 4, lr.y, tw + 8, lr.h);
+            p.rrect(pill, 4, if sel { th.accent } else { rgba(0, 0) });
+            // ombra del testo per leggibilità sullo sfondo
+            let tx = lr.x + (lr.w - tw) / 2;
+            if !sel {
+                p.text_fit(tx + 1, lr.y + 2, th.fs_small, &n.name, rgba(0, 150), lr.w, Weight::Medium);
+            }
+            p.text_fit(tx, lr.y + 1, th.fs_small, &n.name, rgb(0xFFFFFF), lr.w, Weight::Medium);
+        }
+    }
+
+    fn paint_windows(&mut self, p: &mut Painter, space: usize) {
+        let top = self.top_index();
+        let n = self.wins.len();
+        for i in 0..n {
+            let (sp, min, anim) = (self.wins[i].space, self.wins[i].min, self.wins[i].anim);
+            if sp != space || (min && anim.is_none()) {
+                continue;
+            }
+            let focus = Some(i) == top && space == self.space;
+            match anim {
+                None => self.paint_window(p, i, focus),
+                Some(a) => {
+                    let f = self.wins[i].frame;
+                    let dur = if matches!(a.kind, AnimKind::Minimize | AnimKind::Restore) { self.cfg.anim_ms * 3 / 2 } else { self.cfg.anim_ms }.max(1);
+                    let t = (self.now.wrapping_sub(a.t0) * 1024 / dur).min(1024) as i32;
+                    let (target, alpha) = match a.kind {
+                        // Zoom dall'icona del dock (q022).
+                        AnimKind::Open | AnimKind::Restore => {
+                            let e = ease(t, self.cfg.spring);
+                            let start = icon_box(a.icon, f);
+                            (start.lerp(&f, e), (t * 255 / 400).min(255))
+                        }
+                        // Scala verso il basso (q023).
+                        AnimKind::Close => {
+                            let e = ease(t, false);
+                            let k = 1024 - e * 15 / 100;
+                            let (w2, h2) = (f.w * k / 1024, f.h * k / 1024);
+                            (Rect::new(f.cx() - w2 / 2, f.cy() - h2 / 2 + e * 20 / 1024, w2, h2), 255 - t * 255 / 1024)
+                        }
+                        AnimKind::Minimize => {
+                            let e = ease(t, false);
+                            (f.lerp(&icon_box(a.icon, f), e), 255 - (t * 200 / 1024))
+                        }
+                    };
+                    let old = (p.s, p.ox, p.oy, p.opacity);
+                    xform(p, f, target);
+                    p.opacity = alpha.clamp(0, 255) as u32;
+                    self.paint_window(p, i, focus);
+                    p.s = old.0;
+                    p.ox = old.1;
+                    p.oy = old.2;
+                    p.opacity = old.3;
+                }
+            }
+        }
+    }
+
+    fn paint_window(&mut self, p: &mut Painter, i: usize, focus: bool) {
+        let th = self.th;
+        let f = self.wins[i].frame;
+        let full = self.wins[i].full;
+        // q013: angoli arrotondati solo se fluttuante.
+        let rad = if full { 0 } else { th.radius };
+        let old_clip = p.clip_dev();
+        if !full {
+            let (blur, dy, a) = match self.cfg.shadow {
+                crate::config::Shadow::Thin => (8, 1, 60),
+                crate::config::Shadow::Strong => (34, 14, 150),
+                _ => {
+                    if focus {
+                        (30, 12, if th.dark { 190 } else { 105 })
+                    } else {
+                        (16, 6, if th.dark { 140 } else { 60 })
+                    }
+                }
+            };
+            p.shadow(f, rad, blur, dy, rgba(0, a));
+        }
+        p.rrect(f, rad, th.window);
+        let sb = self.wins[i].app.sidebar();
+        let sb = if f.w < 520 { 0 } else { sb };
+        if sb > 0 {
+            let sr = Rect::new(f.x, f.y, sb, f.h);
+            let old = p.clip_to(sr);
+            if self.cfg.blur && p.s >= 200 {
+                p.frost(f, rad, rgba(th.sidebar & 0xFFFFFF, if th.dark { 200 } else { 190 }));
+            } else {
+                p.rrect(f, rad, th.sidebar | 0xFF00_0000);
+            }
+            p.restore(old);
+            p.fill(Rect::new(f.x + sb, f.y, 1, f.h), th.sep);
+        }
+        // Contenuto: ritaglio arrotondato approssimato dal rettangolo.
+        let tbh = th.title_h;
+        let content = Rect::new(f.x, f.y + tbh, f.w, f.h - tbh);
+        let lights_w = self.chrome_w(&f);
+        let cfg = self.cfg;
+        let has_tool = self.wins[i].app.has_toolbar();
+        {
+            let old = p.clip_to(f);
+            let mut cx = ctx!(self);
+            // Barra del titolo (q001-q004).
+            let band = Rect::new(f.x + sb, f.y, f.w - sb, tbh);
+            // Prima il contenuto: l'app sa già la propria disposizione (stretta o no)
+            // quando disegna la barra degli strumenti.
+            let oc = p.clip_to(content);
+            self.wins[i].app.draw(&mut cx, p, content, focus);
+            p.restore(oc);
+            if let Some(c) = self.wins[i].app.bar() {
+                let ob = p.clip_to(Rect::new(f.x, f.y, f.w, tbh));
+                p.rrect(f, rad, c);
+                p.restore(ob);
+            }
+            match cfg.title {
+                TitleAlign::Toolbar | TitleAlign::Center if has_tool => {
+                    let tr = if cfg.buttons_left && sb < lights_w { Rect::new(f.x + lights_w, f.y, f.w - lights_w, tbh) } else if cfg.buttons_left { band } else { Rect::new(band.x, band.y, band.w - lights_w, tbh) };
+                    self.wins[i].app.toolbar(&mut cx, p, tr);
+                }
+                TitleAlign::Center | TitleAlign::Left | TitleAlign::Toolbar => {
+                    let t = self.wins[i].app.title(cx.fs);
+                    let tw = p.text_w_ex(th.fs, &t, crate::text::Face::Ui, Weight::Bold);
+                    // Centrato nello spazio libero dai pulsanti.
+                    let (l0, l1) = if cfg.buttons_left { (f.x + lights_w, f.r() - 12) } else { (f.x + sb + 12, f.r() - lights_w) };
+                    let x = if cfg.title == TitleAlign::Center { (f.x + (f.w - tw) / 2).clamp(l0, (l1 - tw).max(l0)) } else if cfg.buttons_left { f.x + lights_w + 4 } else { f.x + sb + 14 };
+                    p.text_b(x, f.y + (tbh - th.fs * 5 / 4) / 2, th.fs, &t, if focus { th.text } else { th.text3 });
+                }
+                TitleAlign::Hidden => {}
+            }
+            if !(matches!(cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && has_tool) || cfg.title == TitleAlign::Center {
+                p.fill(Rect::new(f.x + sb, f.y + tbh - 1, f.w - sb, 1), th.sep);
+            }
+            if self.wins[i].app.modal() {
+                let ob = p.clip_to(Rect::new(f.x, f.y, f.w, tbh));
+                p.rrect(f, rad, rgba(0, 70));
+                p.restore(ob);
+            }
+            p.restore(old);
+        }
+        // Angoli: ripristina lo sfondo fuori dal raggio (il contenuto è rettangolare).
+        let _ = old_clip;
+        if !full && rad > 0 {
+            self.round_corners(p, f, rad);
+        }
+        if !full {
+            p.stroke(f, rad, 1, if th.dark { rgba(0xFFFFFF, 30) } else { rgba(0x000000, 30) });
+        }
+        // Pulsanti della finestra (q005-q007, q019, q020).
+        let l = self.lights(&f);
+        if matches!(self.cfg.buttons, ButtonStyle::Flat | ButtonStyle::Boxed) {
+            let syms = [Sym::Close, Sym::Minus, Sym::Fullscreen];
+            for k in 0..3 {
+                let r = l[k];
+                let hot = r.inset(-2).contains(self.mx, self.my) && p.s >= 200;
+                let red = hot && k == 0 && self.cfg.close_red;
+                let bg = if red { th.red } else if hot { if th.dark { rgba(0xFFFFFF, 60) } else { rgba(0, 40) } } else if focus { th.sel_soft } else { rgba(0, 0) };
+                if self.cfg.buttons == ButtonStyle::Boxed {
+                    p.rrect(r, 4, bg);
+                } else {
+                    p.circle(r.cx(), r.cy(), r.w / 2, bg);
+                }
+                let sc = if red { rgb(0xFFFFFF) } else if focus { th.text } else { th.text3 };
+                draw_sym(p, &mut self.icons, syms[k], r.inset(r.w * 3 / 10), sc);
+            }
+            if let Some(m) = self.menu_button(&f) {
+                let hot = m.inset(-2).contains(self.mx, self.my);
+                p.rrect(m.inset_xy(-4, 0), 6, if hot { th.hover } else { rgba(0, 0) });
+                draw_sym(p, &mut self.icons, Sym::List, m.inset(m.w / 4), if focus { th.text } else { th.text3 });
+            }
+            return;
+        }
+        let group = Rect::new(l[0].x.min(l[1].x).min(l[2].x) - 4, l[0].y - 4, 3 * 12 + 2 * 8 + 8, 20);
+        let hover = group.contains(self.mx, self.my) && self.cfg.hover_symbols && p.s >= 200;
+        let cols = [th.red, th.yellow, th.green];
+        for k in 0..3 {
+            let r = l[k];
+            let c = if focus || hover { cols[k] } else if th.dark { rgb(0x4A4A4E) } else { rgb(0xD5D5D8) };
+            p.circle(r.cx(), r.cy(), r.w / 2, c);
+            p.ring(r.cx(), r.cy(), r.w / 2, 1, rgba(0, 30));
+            if hover {
+                let s = [Sym::Close, Sym::Minus, Sym::Fullscreen][k];
+                draw_sym(p, &mut self.icons, s, r.inset(3), rgba(0x000000, 150));
+            }
+        }
+        if let Some(m) = self.menu_button(&f) {
+            draw_sym(p, &mut self.icons, Sym::List, m.inset(m.w / 4), if focus { th.text } else { th.text3 });
+        }
+    }
+
+    /// Smussa gli angoli ridisegnando lo sfondo dietro: si ottiene ritagliando ai quattro angoli
+    /// e ricoprendo con l'anello esterno. Implementazione: maschera inversa sugli angoli.
+    fn round_corners(&mut self, p: &mut Painter, f: Rect, rad: i32) {
+        // Il corpo è già arrotondato (rrect); il contenuto può aver dipinto negli angoli.
+        // Copriamo con il colore di fondo della finestra la parte d'angolo fuori dal raggio
+        // usando un tracciato che è "quadrato meno quarto di cerchio".
+        let k = 0.5523f32;
+        let r = rad as f32;
+        let d = p.dev(f);
+        let rd = p.d(rad) as f32;
+        let _ = r;
+        let corners = [(d.x as f32, d.y as f32, 1.0, 1.0), (d.r() as f32, d.y as f32, -1.0, 1.0), (d.x as f32, d.b() as f32, 1.0, -1.0), (d.r() as f32, d.b() as f32, -1.0, -1.0)];
+        // Recupera lo sfondo: lo leggiamo dalla carta da parati (approssimazione corretta per
+        // la finestra più in basso; sopra altre finestre si vede un bordo dello sfondo di 1-2 px
+        // solo agli angoli, accettabile).
+        let wall = self.wall.as_ref().map(|w| &w.3);
+        for (x, y, sx, sy) in corners {
+            let segs = [
+                Seg::M(x, y),
+                Seg::L(x + sx * rd, y),
+                Seg::C(x + sx * rd * (1.0 - k), y, x, y + sy * rd * (1.0 - k), x, y + sy * rd),
+                Seg::Z,
+            ];
+            if let Some(m) = crate::raster::path_mask(&segs, 1.0, 1.0, 0.0, 0.0) {
+                if let Some(w) = wall {
+                    let cl = p.clip_dev();
+                    let mr = Rect::new(m.ox, m.oy, m.w, m.h).intersect(&cl).intersect(&Rect::new(0, 0, w.w, w.h));
+                    for yy in mr.y..mr.b() {
+                        for xx in mr.x..mr.r() {
+                            let a = m.a[((yy - m.oy) * m.w + (xx - m.ox)) as usize] as u32;
+                            if a > 0 {
+                                let o = yy as usize * p.stride + xx as usize;
+                                let bg = w.px[(yy * w.w + xx) as usize];
+                                p.buf[o] = over(p.buf[o], bg, a);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_bar(&mut self, p: &mut Painter) {
+        if !self.cfg.global_menu {
+            return self.paint_gbar(p);
+        }
+        let th = self.th;
+        let bh = th.bar_h;
+        let bar = Rect::new(0, 0, self.w, bh);
+        if self.cfg.blur {
+            p.frost(bar, 0, if th.dark { rgba(0x1C1C1E, 120) } else { rgba(0xF6F6F8, 120) });
+        } else {
+            p.fill(bar, th.glass | 0xFF00_0000);
+        }
+        let fg = if th.dark { rgb(0xF2F2F5) } else { rgb(0x1D1D1F) };
+        let items = self.bar_items();
+        let menus = self.app_menus();
+        for (r, i) in items {
+            if self.overlay == Overlay::Menu(i) {
+                p.rrect(r.inset_xy(0, 3), 5, th.hover);
+            }
+            if i == 0 {
+                let k = bh - 8;
+                let ir = Rect::new(r.x + (r.w - k) / 2, (bh - k) / 2, k, k);
+                draw_logo(p, ir, true);
+            } else {
+                let label = if i == 1 { self.active_app().map(|k| k.name()).unwrap_or("File") } else { menus[i].0 };
+                let y = (bh - th.fs * 5 / 4) / 2;
+                if i == 1 {
+                    p.text_b(r.x + 9, y, th.fs, label, fg);
+                } else {
+                    p.text(r.x + 9, y, th.fs, label, fg);
+                }
+            }
+        }
+        // Stato (q029: icona con testo).
+        let st = self.status_rects();
+        let clock = self.clock_text();
+        let y = (bh - th.fs * 5 / 4) / 2;
+        if self.cfg.clock_center || self.cfg.status_pill {
+            let ic = (bh * 55 / 100).max(8);
+            let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
+            let c = st[0];
+            let on_c = self.overlay == Overlay::Notifications || hot(&c, self);
+            if on_c {
+                p.rrect(c, 6, th.hover);
+            }
+            p.text_m(c.x + 8, y, th.fs, &clock, fg);
+            if !self.notifs.is_empty() && self.cfg.clock_center {
+                p.circle(c.r() - 3, bh / 2, 2, fg);
+            }
+            draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fg);
+            let pr = st[1];
+            if self.cfg.status_pill {
+                let on = self.overlay == Overlay::Control || hot(&pr, self);
+                p.rrect(pr, pr.h / 2, if on { th.hover } else { rgba(0, 0) });
+                let mut x = pr.x + 10;
+                let mut syms = Vec::new();
+                if self.focus_mode {
+                    syms.push(Sym::Moon);
+                }
+                syms.push(if self.wifi { Sym::Wifi } else { Sym::Airplane });
+                syms.push(Sym::Volume);
+                for sy in syms {
+                    draw_sym(p, &mut self.icons, sy, Rect::new(x, (bh - ic) / 2, ic, ic), fg);
+                    x += ic + 6;
+                }
+                let tw = p.text(x, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, "100%", fg);
+                draw_sym(p, &mut self.icons, Sym::Battery, Rect::new(x + tw + 3, (bh - ic) / 2, ic, ic), fg);
+            } else {
+                draw_sym(p, &mut self.icons, Sym::Control, pr.centered(ic, ic), fg);
+            }
+            // Indicatore delle scrivanie, accanto a Spotlight.
+            if self.spaces > 1 {
+                let n = self.spaces as i32;
+                let x0 = st[2].x - 14 - n * 10;
+                for s2 in 0..n {
+                    let on = s2 as usize == self.space;
+                    p.circle(x0 + s2 * 10, bh / 2, if on { 3 } else { 2 }, if on { fg } else { fade(fg, 110) });
+                }
+            }
+            return;
+        }
+        p.text_m(st[0].x + 8, y, th.fs, &clock, fg);
+        let ic = (bh * 55 / 100).max(8);
+        draw_sym(p, &mut self.icons, Sym::Control, st[1].centered(ic, ic), fg);
+        draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fg);
+        draw_sym(p, &mut self.icons, if self.wifi { Sym::Wifi } else { Sym::Airplane }, st[3].centered(ic, ic), if self.wifi { fg } else { fade(fg, 120) });
+        let b = st[4];
+        p.text(b.x + 2, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, "100%", fg);
+        draw_sym(p, &mut self.icons, Sym::Battery, Rect::new(b.r() - ic - 4, (bh - ic) / 2, ic, ic), fg);
+        if self.focus_mode {
+            draw_sym(p, &mut self.icons, Sym::Moon, Rect::new(b.x - ic - 8, (bh - ic) / 2, ic, ic), fg);
+        }
+        // Indicatore delle scrivanie.
+        if self.spaces > 1 {
+            let n = self.spaces as i32;
+            let x0 = b.x - 24 - n * 10;
+            for s in 0..n {
+                let on = s as usize == self.space;
+                p.circle(x0 + s * 10, bh / 2, if on { 3 } else { 2 }, if on { fg } else { fade(fg, 110) });
+            }
+        }
+    }
+
+    fn paint_dock(&mut self, p: &mut Painter) {
+        if self.cfg.dock == DockPos::Panel {
+            return self.paint_panel(p);
+        }
+        let th = self.th;
+        let (items, dock) = self.dock_layout();
+        let base = self.cfg.dock_size;
+        let rad = base * 3 / 8;
+        p.shadow(dock, rad, 18, 4, rgba(0, if th.dark { 120 } else { 60 }));
+        if self.cfg.blur {
+            p.frost(dock, rad, th.glass);
+        } else {
+            p.rrect(dock, rad, th.glass | 0xFF00_0000);
+        }
+        p.stroke(dock, rad, 1, th.glass_border);
+        let mut hover_label: Option<(Rect, String)> = None;
+        let mut sep_drawn = false;
+        let mut prev_app = true;
+        for (it, r) in items.iter() {
+            let is_app = matches!(it, DockItem::App(_) | DockItem::Launchpad);
+            if (is_app != prev_app || matches!(it, DockItem::Trash)) && !sep_drawn {
+                let sx = r.x - (base / 8).max(3) - 1;
+                if self.cfg.dock != DockPos::Left {
+                    p.fill(Rect::new(sx, dock.y + 10, 1, dock.h - 20), if th.dark { rgba(0xFFFFFF, 50) } else { rgba(0, 40) });
+                }
+                sep_drawn = true;
+            }
+            prev_app = is_app;
+            let mut r = *r;
+            // Rimbalzo all'avvio (q035).
+            if let DockItem::App(k) = it {
+                if let Some((_, t0)) = self.bounce.iter().find(|b| b.0 == *k) {
+                    let t = self.now.wrapping_sub(*t0) as i32;
+                    let ph = (t % 500) * 1024 / 500;
+                    let hgt = sin1024(ph / 2).abs() * base / 2 / 1024 * (1500 - t).max(0) / 1500;
+                    r = r.offset(0, -hgt);
+                }
+            }
+            match it {
+                DockItem::Launchpad => draw_app(p, &mut self.icons, AppIcon::Launchpad, r),
+                DockItem::App(k) => draw_app(p, &mut self.icons, k.icon(), r),
+                DockItem::Trash => draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r),
+                DockItem::Pager(_) | DockItem::ShowDesk => {}
+                DockItem::Minimized(id) => {
+                    if let Some(i) = self.index(*id) {
+                        p.rrect(r.inset(r.w / 10), 4, th.window);
+                        p.stroke(r.inset(r.w / 10), 4, 1, th.sep);
+                        let k = self.wins[i].app.kind();
+                        draw_app(p, &mut self.icons, k.icon(), Rect::new(r.r() - r.w / 2, r.b() - r.h / 2, r.w / 2, r.h / 2));
+                    }
+                }
+            }
+            // Puntino per le app aperte (q036).
+            if let DockItem::App(k) = it {
+                if self.running(*k) {
+                    let (dx, dy) = match self.cfg.dock {
+                        DockPos::Left => (dock.x + 3, r.cy()),
+                        DockPos::Top => (r.cx(), dock.y + 3),
+                        _ => (r.cx(), dock.b() - 4),
+                    };
+                    p.circle(dx, dy, 2, if th.dark { rgb(0xFFFFFF) } else { rgb(0x1D1D1F) });
+                }
+            }
+            if r.inset(-3).contains(self.mx, self.my) && self.overlay == Overlay::None {
+                let label = match it {
+                    DockItem::Launchpad => "Applicazioni".to_string(),
+                    DockItem::App(k) => k.name().to_string(),
+                    DockItem::Trash => "Cestino".to_string(),
+                    DockItem::Minimized(id) => self.index(*id).map(|i| self.wins[i].app.title(&self.fs)).unwrap_or_default(),
+                    _ => String::new(),
+                };
+                hover_label = Some((r, label));
+            }
+        }
+        if let Some((r, label)) = hover_label {
+            let tw = p.text_w(th.fs, &label);
+            let lr = match self.cfg.dock {
+                DockPos::Left => Rect::new(r.r() + 12, r.cy() - 12, tw + 20, 24),
+                DockPos::Top => Rect::new(r.cx() - tw / 2 - 10, r.b() + 10, tw + 20, 24),
+                _ => Rect::new(r.cx() - tw / 2 - 10, r.y - 34, tw + 20, 24),
+            };
+            p.shadow(lr, 6, 8, 2, rgba(0, 60));
+            p.rrect(lr, 6, if th.dark { rgba(0x2C2C2E, 245) } else { rgba(0xF6F6F8, 245) });
+            p.text(lr.x + 10, lr.y + (24 - th.fs * 5 / 4) / 2, th.fs, &label, th.text);
+        }
+    }
+
+    /// Barra superiore in stile GNOME: scura e traslucida, Attività con le scrivanie a sinistra,
+    /// orologio al centro, un'unica pillola di stato a destra.
+    fn paint_gbar(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let bh = th.bar_h;
+        let bar = Rect::new(0, 0, self.w, bh);
+        if self.cfg.blur {
+            p.frost(bar, 0, rgba(0x0B0E15, 165));
+        } else {
+            p.fill(bar, rgb(0x14171E));
+        }
+        let fg = rgb(0xF4F5F7);
+        let (a, c, st) = self.gbar();
+        let ty = (bh - th.fs * 5 / 4) / 2;
+        let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
+        let on_a = self.overlay == Overlay::Mission || hot(&a, self);
+        p.rrect(a, a.h / 2, if on_a { rgba(0xFFFFFF, 50) } else { rgba(0xFFFFFF, 0) });
+        let tw = p.text_m(a.x + 12, ty, th.fs, "Attività", fg);
+        // Scrivanie come puntini, quella attiva allungata (GNOME 45).
+        let mut x = a.x + 18 + tw;
+        for s2 in 0..self.spaces {
+            let on = s2 == self.space;
+            let w = if on { 14 } else { 5 };
+            p.rrect(Rect::new(x, bh / 2 - 2, w, 5), 3, if on { fg } else { fade(fg, 110) });
+            x += w + 4;
+        }
+        let on_c = matches!(self.overlay, Overlay::Notifications) || hot(&c, self);
+        p.rrect(c, c.h / 2, if on_c { rgba(0xFFFFFF, 50) } else { rgba(0xFFFFFF, 0) });
+        let clock = self.clock_text();
+        p.text_m(c.x + 12, ty, th.fs, &clock, fg);
+        if !self.notifs.is_empty() {
+            p.circle(c.r() - 6, bh / 2, 3, fg);
+        }
+        let on_s = self.overlay == Overlay::Control || hot(&st, self);
+        p.rrect(st, st.h / 2, if on_s { rgba(0xFFFFFF, 50) } else { rgba(0xFFFFFF, 0) });
+        let ic = (bh * 55 / 100).max(8);
+        let mut x = st.x + 12;
+        let mut syms = vec![if self.wifi { Sym::Wifi } else { Sym::Airplane }, Sym::Volume, Sym::Battery];
+        if self.focus_mode {
+            syms.insert(0, Sym::Moon);
+        }
+        for sy in syms {
+            draw_sym(p, &mut self.icons, sy, Rect::new(x, (bh - ic) / 2, ic, ic), fg);
+            x += ic + 6;
+        }
+        draw_sym(p, &mut self.icons, Sym::ChevronDown, Rect::new(st.r() - 16, bh / 2 - 4, 8, 8), fade(fg, 200));
+    }
+
+    fn paint_panel(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let (items, bar) = self.panel_layout();
+        let rad = 12.min(bar.h / 2);
+        p.shadow(bar, rad, 16, 3, rgba(0, if th.dark { 130 } else { 70 }));
+        if self.cfg.blur {
+            p.frost(bar, rad, if th.dark { rgba(0x1E2128, 190) } else { rgba(0xF2F3F5, 185) });
+        } else {
+            p.rrect(bar, rad, if th.dark { rgb(0x1E2128) } else { rgb(0xF2F3F5) });
+        }
+        p.stroke(bar, rad, 1, th.glass_border);
+        let active = self.active_app();
+        let mut tip: Option<(Rect, String)> = None;
+        for (it, r) in items.iter() {
+            let hot = r.inset(-2).contains(self.mx, self.my) && self.overlay == Overlay::None;
+            match it {
+                DockItem::Launchpad => {
+                    if hot || self.overlay == Overlay::Launcher {
+                        p.rrect(r.inset(-2), 8, th.hover);
+                    }
+                    draw_logo(p, r.inset(r.w / 10), true);
+                    if hot {
+                        tip = Some((*r, "Applicazioni".into()));
+                    }
+                }
+                DockItem::App(k) => {
+                    let running = self.running(*k);
+                    let is_active = active == Some(*k);
+                    if is_active || hot {
+                        p.rrect(r.inset(-2), 8, if is_active { th.sel_soft } else { th.hover });
+                    }
+                    draw_app(p, &mut self.icons, k.icon(), r.inset(r.w / 10));
+                    // Indicatore a linea (KDE) e avvio con barra di avanzamento (q035).
+                    if running {
+                        let n = self.wins.iter().filter(|w| w.app.kind() == *k).count() as i32;
+                        let lw = if is_active { r.w * 6 / 10 } else { r.w * 3 / 10 };
+                        let c = if is_active { th.accent } else { th.text3 };
+                        p.rrect(Rect::new(r.cx() - lw / 2, bar.b() - 4, lw, 2), 1, c);
+                        if n > 1 {
+                            p.circle(r.r() - 3, r.y + 4, 3, th.accent);
+                        }
+                    }
+                    if let Some((_, t0)) = self.bounce.iter().find(|b| b.0 == *k) {
+                        let t = (self.now.wrapping_sub(*t0) as i32).min(1500);
+                        p.rrect(Rect::new(r.x + 2, bar.b() - 4, (r.w - 4) * t / 1500, 2), 1, th.accent);
+                    }
+                    if hot {
+                        tip = Some((*r, k.name().into()));
+                    }
+                }
+                DockItem::Pager(sp) => {
+                    let on = *sp == self.space;
+                    p.rrect(*r, 4, if on { fade(th.accent, 90) } else { th.sel_soft });
+                    p.stroke(*r, 4, 1, if on { th.accent } else { th.sep });
+                    let ids: Vec<usize> = (0..self.wins.len()).filter(|&k| self.wins[k].space == *sp && !self.wins[k].min).collect();
+                    for k in ids {
+                        let f = self.wins[k].frame;
+                        let mr = Rect::new(r.x + f.x * r.w / self.w, r.y + f.y * r.h / self.h, (f.w * r.w / self.w).max(2), (f.h * r.h / self.h).max(2));
+                        p.rrect(mr, 1, if th.dark { rgba(0xFFFFFF, 90) } else { rgba(0x000000, 60) });
+                    }
+                    if hot {
+                        tip = Some((*r, format!("Scrivania {}", sp + 1)));
+                    }
+                }
+                DockItem::ShowDesk => {
+                    if hot {
+                        p.rrect(*r, 4, th.hover);
+                        tip = Some((*r, "Mostra la scrivania".into()));
+                    }
+                    p.fill(Rect::new(r.x + r.w / 2, r.y + 4, 1, r.h - 8), th.sep);
+                }
+                DockItem::Trash => {
+                    if hot {
+                        p.rrect(r.inset(-2), 8, th.hover);
+                        tip = Some((*r, "Cestino".into()));
+                    }
+                    draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r.inset(r.w / 10));
+                }
+                DockItem::Minimized(_) => {}
+            }
+        }
+        if let Some((r, label)) = tip {
+            let tw = p.text_w(th.fs_small, &label);
+            let lr = Rect::new((r.cx() - tw / 2 - 8).clamp(4, self.w - tw - 20), bar.y - 30, tw + 16, 22);
+            self.panel(p, lr, 6);
+            p.text(lr.x + 8, lr.y + (22 - th.fs_small * 5 / 4) / 2, th.fs_small, &label, th.text);
+        }
+    }
+
+    fn panel(&self, p: &mut Painter, r: Rect, rad: i32) {
+        let th = &self.th;
+        p.shadow(r, rad, 24, 8, rgba(0, if th.dark { 150 } else { 70 }));
+        if self.cfg.blur {
+            p.frost(r, rad, if th.dark { rgba(0x2A2A2D, 200) } else { rgba(0xF4F4F6, 200) });
+        } else {
+            p.rrect(r, rad, if th.dark { rgb(0x2A2A2D) } else { rgb(0xF4F4F6) });
+        }
+        p.stroke(r, rad, 1, th.glass_border);
+    }
+
+    fn paint_menu(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let r = self.menu_rect();
+        self.panel(p, r, 8);
+        let rows = self.menu_rows();
+        for (rr, i) in rows {
+            let it = self.menu_items[i].clone();
+            if it.is_sep() {
+                p.fill(Rect::new(rr.x + 6, rr.cy(), rr.w - 12, 1), th.sep);
+                continue;
+            }
+            let hot = rr.contains(self.mx, self.my) && it.enabled;
+            if hot {
+                p.rrect(rr, 5, th.accent);
+            }
+            let fg = if !it.enabled { th.text3 } else if hot { rgb(0xFFFFFF) } else { th.text };
+            let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
+            let mut x = rr.x + 10;
+            if it.checked {
+                draw_sym(p, &mut self.icons, Sym::Check, Rect::new(rr.x + 4, rr.cy() - 6, 12, 12), fg);
+            }
+            if let Some(s) = it.sym {
+                draw_sym(p, &mut self.icons, s, Rect::new(x + 8, rr.cy() - 7, 14, 14), if hot { fg } else { th.text2 });
+                x += 28;
+            } else {
+                x += 10;
+            }
+            p.text(x, y, th.fs, &it.label, fg);
+            if !it.key.is_empty() {
+                let kw = p.text_w(th.fs - 1, it.key);
+                p.text(rr.r() - kw - 10, y + 1, th.fs - 1, it.key, if hot { fg } else { th.text3 });
+            }
+        }
+    }
+
+    fn paint_spotlight(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let r = self.search_rect();
+        let res = self.search_results();
+        let total = if res.is_empty() { r } else { Rect::new(r.x, r.y, r.w, r.h + 16 + (res.len() as i32 * 36).max(if self.cfg.search_preview { 220 } else { 0 })) };
+        self.panel(p, total, 14);
+        let k = 22;
+        draw_sym(p, &mut self.icons, Sym::Search, Rect::new(r.x + 18, r.y + (r.h - k) / 2, k, k), th.text2);
+        let fs = th.fs * 3 / 2;
+        let ty = r.y + (r.h - fs * 5 / 4) / 2;
+        if self.query.text.is_empty() {
+            p.text(r.x + 52, ty, fs, "Ricerca Spotlight", th.text3);
+            p.fill(Rect::new(r.x + 51, r.y + 14, 2, r.h - 28), th.accent);
+        } else {
+            let w = p.text(r.x + 52, ty, fs, &self.query.text, th.text);
+            p.fill(Rect::new(r.x + 53 + w, r.y + 14, 2, r.h - 28), th.accent);
+        }
+        if !res.is_empty() {
+            p.fill(Rect::new(r.x, r.b(), r.w, 1), th.sep);
+        }
+        let rows = self.search_rows();
+        for (i, (ic, t, sub, _)) in res.iter().enumerate() {
+            let rr = rows[i];
+            let sel = i == self.search_sel;
+            if sel {
+                p.rrect(rr, 7, th.accent);
+            }
+            draw_app(p, &mut self.icons, *ic, Rect::new(rr.x + 6, rr.y + 4, 28, 28));
+            let fg = if sel { rgb(0xFFFFFF) } else { th.text };
+            let tw = p.text_fit(rr.x + 42, rr.y + (36 - th.fs * 5 / 4) / 2, th.fs, t, fg, rr.w / 2, Weight::Medium);
+            p.text_fit(rr.x + 54 + tw, rr.y + (36 - th.fs_small * 5 / 4) / 2 + 1, th.fs_small, sub, if sel { rgba(0xFFFFFF, 200) } else { th.text3 }, rr.w - tw - 70, Weight::Regular);
+        }
+        // Anteprima laterale del risultato scelto (q045).
+        if self.cfg.search_preview && !res.is_empty() && !rows.is_empty() {
+            let pv = Rect::new(rows[0].r() + 8, rows[0].y, total.r() - rows[0].r() - 16, total.b() - rows[0].y - 8);
+            p.fill(Rect::new(pv.x - 5, pv.y, 1, pv.h), th.sep);
+            if let Some((ic, t, sub, hit)) = res.get(self.search_sel.min(res.len() - 1)).cloned() {
+                self.paint_preview(p, pv, ic, &t, &sub, hit);
+            }
+        }
+    }
+
+    /// Anteprima di un risultato: foto, copertina, testo con la riga trovata, icona.
+    fn paint_preview(&mut self, p: &mut Painter, r: Rect, ic: AppIcon, title: &str, sub: &str, hit: SearchHit) {
+        let th = self.th;
+        let big = Rect::new(r.x + 10, r.y + 8, r.w - 20, (r.h * 55 / 100).max(40));
+        match hit {
+            SearchHit::File(f) if self.fs.exists(f) => {
+                let n = self.fs.node(f).clone();
+                match &n.kind {
+                    Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. } => {
+                        let (aw, ah) = if matches!(n.kind, Kind::Audio { .. }) { (1, 1) } else { aspect(&self.fs, f) };
+                        let k = (big.w * 1024 / aw.max(1)).min(big.h * 1024 / ah.max(1));
+                        let ir = big.centered(aw * k / 1024, ah * k / 1024);
+                        let d = p.dev(ir);
+                        let b = self.thumbs.get(&self.fs, f, d.w.max(1), d.h.max(1)).clone();
+                        p.image(&b, ir, 6);
+                    }
+                    Kind::Text(t) | Kind::Code(t) => {
+                        p.rrect(big, 6, th.field);
+                        let q = crate::fs::lower(self.query.text.trim());
+                        let oc = p.clip_to(big.inset(8));
+                        let mono = matches!(n.kind, Kind::Code(_));
+                        for (i, l) in t.lines().take(14).enumerate() {
+                            let y = big.y + 8 + i as i32 * (th.fs_small + 4);
+                            let found = !q.is_empty() && crate::fs::lower(l).contains(&q);
+                            if found {
+                                p.fill(Rect::new(big.x + 4, y - 1, big.w - 8, th.fs_small + 4), fade(th.accent, 60));
+                            }
+                            let face = if mono { crate::text::Face::Mono } else { crate::text::Face::Ui };
+                            p.text_ex(big.x + 10, y, th.fs_small, l, th.text, face, Weight::Regular);
+                        }
+                        p.restore(oc);
+                    }
+                    _ => draw_app(p, &mut self.icons, ic, big.centered(big.h.min(96), big.h.min(96))),
+                }
+                let y = big.b() + 10;
+                p.text_fit(r.x + 10, y, th.fs, title, th.text, r.w - 20, Weight::Bold);
+                let info = format!("{} — {}", n.type_name(), crate::fs::human_size(n.size));
+                p.text_fit(r.x + 10, y + th.fs + 6, th.fs_small, &info, th.text2, r.w - 20, Weight::Regular);
+                let path = self.fs.path(n.parent);
+                p.text_fit(r.x + 10, y + th.fs * 2 + 10, th.fs_small, &path, th.text3, r.w - 20, Weight::Regular);
+            }
+            SearchHit::Calc => {
+                p.text_center(Rect::new(r.x, r.y + r.h / 3, r.w, th.fs * 3), th.fs * 2, title, th.text, Weight::Bold);
+            }
+            _ => {
+                let k = big.h.min(96);
+                draw_app(p, &mut self.icons, ic, big.centered(k, k));
+                p.text_center(Rect::new(r.x, big.b() + 6, r.w, th.fs + 8), th.fs, title, th.text, Weight::Bold);
+                p.text_center(Rect::new(r.x, big.b() + 8 + th.fs + 6, r.w, th.fs + 8), th.fs_small, sub, th.text2, Weight::Regular);
+            }
+        }
+    }
+
+    fn paint_control(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 220).min(1024) as i32, self.cfg.spring);
+        let r = self.control_rect();
+        let old = p.opacity;
+        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
+        self.panel(p, r, 16);
+        let tile_bg = if th.dark { rgba(0x3A3A3E, 200) } else { rgba(0xFFFFFF, 190) };
+        let tiles = self.control_tiles();
+        if !self.cfg.status_pill {
+            let net = Rect::new(tiles[0].0.x - 4, tiles[0].0.y - 4, tiles[0].0.w + 8, tiles[2].0.b() - tiles[0].0.y + 8);
+            p.rrect(net, 12, tile_bg);
+        }
+        for (rr, k) in tiles {
+            let (on, sym, label, sub): (bool, Sym, &str, &str) = match k {
+                1 => (self.wifi, Sym::Wifi, "Wi-Fi", if self.wifi { "Casa" } else { "Disattivato" }),
+                2 => (self.bt, Sym::Bluetooth, "Bluetooth", if self.bt { "Attivo" } else { "Disattivato" }),
+                3 => (self.airplane, Sym::Airplane, "Uso in aereo", if self.airplane { "Attivo" } else { "Disattivato" }),
+                4 => (self.focus_mode, Sym::Bell, "Non disturbare", if self.focus_mode { "Attivo" } else { "" }),
+                5 => (th.dark, Sym::Moon, "Modo scuro", if th.dark { "Attivo" } else { "Disattivato" }),
+                _ => (false, Sym::Sun, "", ""),
+            };
+            if self.cfg.status_pill {
+                match k {
+                    1..=5 => {
+                        // Pillola: accento se attiva (GNOME).
+                        p.rrect(rr, rr.h / 2, if on { th.accent } else { tile_bg });
+                        let fg = if on { rgb(0xFFFFFF) } else { th.text };
+                        let k2 = rr.h * 40 / 100;
+                        draw_sym(p, &mut self.icons, sym, Rect::new(rr.x + 14, rr.cy() - k2 / 2, k2, k2), fg);
+                        let tx = rr.x + 22 + k2;
+                        if sub.is_empty() || rr.h < 40 {
+                            p.text_fit(tx, rr.y + (rr.h - th.fs_small * 5 / 4) / 2, th.fs_small, label, fg, rr.r() - tx - 10, Weight::Medium);
+                        } else {
+                            p.text_fit(tx, rr.cy() - th.fs_small - 1, th.fs_small, label, fg, rr.r() - tx - 10, Weight::Medium);
+                            p.text_fit(tx, rr.cy() + 1, th.fs_small - 1, sub, if on { rgba(0xFFFFFF, 210) } else { th.text2 }, rr.r() - tx - 10, Weight::Regular);
+                        }
+                    }
+                    10 | 11 => {
+                        let s2 = if k == 10 { Sym::Sun } else { Sym::Volume };
+                        draw_sym(p, &mut self.icons, s2, Rect::new(rr.x + 4, rr.cy() - 8, 16, 16), th.text);
+                        ui::slider(p, Rect::new(rr.x + 32, rr.y, rr.w - 40, rr.h), if k == 10 { self.brightness } else { self.media.volume }, &th);
+                    }
+                    20 | 21 => {
+                        p.circle(rr.cx(), rr.cy(), rr.w / 2, tile_bg);
+                        draw_sym(p, &mut self.icons, if k == 20 { Sym::Sliders } else { Sym::Lock }, rr.inset(10), th.text);
+                    }
+                    _ => {}
+                }
+                if k != 12 {
+                    continue;
+                }
+            }
+            match k {
+                1..=3 => {
+                    let c = Rect::new(rr.x, rr.y + (rr.h - 26) / 2, 26, 26);
+                    p.circle(c.cx(), c.cy(), 13, if on { th.accent } else { th.sel_soft });
+                    draw_sym(p, &mut self.icons, sym, c.inset(6), if on { rgb(0xFFFFFF) } else { th.text });
+                    p.text_m(rr.x + 34, rr.y + 2, th.fs_small, label, th.text);
+                    p.text(rr.x + 34, rr.y + 2 + th.fs_small + 2, th.fs_small - 1, sub, th.text2);
+                }
+                4 | 5 => {
+                    p.rrect(rr, 12, tile_bg);
+                    let c = Rect::new(rr.x + 8, rr.y + (rr.h - 26) / 2, 26, 26);
+                    p.circle(c.cx(), c.cy(), 13, if on { th.accent } else { th.sel_soft });
+                    draw_sym(p, &mut self.icons, sym, c.inset(6), if on { rgb(0xFFFFFF) } else { th.text });
+                    p.text_fit(rr.x + 40, rr.cy() - th.fs_small, th.fs_small, label, th.text, rr.w - 44, Weight::Medium);
+                    p.text_fit(rr.x + 40, rr.cy() + 1, th.fs_small - 1, sub, th.text2, rr.w - 44, Weight::Regular);
+                }
+                10 | 11 => {
+                    p.rrect(rr, 12, tile_bg);
+                    p.text_m(rr.x + 12, rr.y + 5, th.fs_small, if k == 10 { "Schermo" } else { "Suono" }, th.text);
+                    let sr = Rect::new(rr.x + 12, rr.y + 22, rr.w - 24, 20);
+                    ui::slider(p, sr, if k == 10 { self.brightness } else { self.media.volume }, &th);
+                }
+                12 => {
+                    p.rrect(rr, 12, tile_bg);
+                    let art = Rect::new(rr.x + 8, rr.y + 8, rr.h - 16, rr.h - 16);
+                    if let Some(tr) = self.media.track.filter(|&t| self.fs.exists(t)) {
+                        let d = p.dev(art);
+                        let b = self.thumbs.get(&self.fs, tr, d.w, d.h);
+                        p.image(b, art, 6);
+                        p.text_fit(art.r() + 10, rr.y + 10, th.fs_small, &self.media.title.clone(), th.text, rr.w - art.w - 120, Weight::Medium);
+                        p.text_fit(art.r() + 10, rr.y + 12 + th.fs_small, th.fs_small - 1, &self.media.artist.clone(), th.text2, rr.w - art.w - 120, Weight::Regular);
+                    } else {
+                        draw_app(p, &mut self.icons, AppIcon::Music, art);
+                        p.text_m(art.r() + 10, rr.y + (rr.h - th.fs_small * 5 / 4) / 2, th.fs_small, "Musica", th.text2);
+                    }
+                    let pr = Rect::new(rr.r() - 90, rr.y, 90, rr.h);
+                    let k3 = 14;
+                    draw_sym(p, &mut self.icons, Sym::Prev, Rect::new(pr.x + 8, pr.cy() - k3 / 2, k3, k3), th.text);
+                    draw_sym(p, &mut self.icons, if self.media.playing { Sym::Pause } else { Sym::Play }, Rect::new(pr.x + 38, pr.cy() - k3 / 2, k3, k3), th.text);
+                    draw_sym(p, &mut self.icons, Sym::Next, Rect::new(pr.x + 66, pr.cy() - k3 / 2, k3, k3), th.text);
+                }
+                _ => {}
+            }
+        }
+        p.opacity = old;
+    }
+
+    fn paint_notifications(&mut self, p: &mut Painter) {
+        if self.cfg.notif_top {
+            return self.paint_gnotif(p);
+        }
+        let th = self.th;
+        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 260).min(1024) as i32, self.cfg.spring);
+        let r0 = self.notif_rect();
+        let r = r0.offset((1024 - t) * (r0.w + 20) / 1024, 0);
+        let card = if th.dark { rgba(0x2C2C2E, 215) } else { rgba(0xFFFFFF, 200) };
+        // Calendario (q066: mese con il giorno in accento).
+        let cal = Rect::new(r.x, r.y, r.w, 200);
+        self.panel(p, cal, 16);
+        let tm = self.time;
+        let title = format!("{} {}", MONTHS_LONG[(tm.month - 1) as usize], tm.year);
+        p.text_b(cal.x + 16, cal.y + 12, th.fs, &title, th.text);
+        let wd = WEEKDAYS_LONG[weekday(tm.year, tm.month, tm.day)];
+        let ww = p.text_w(th.fs, wd);
+        p.text(cal.r() - ww - 16, cal.y + 12, th.fs, wd, th.accent);
+        let cw = (cal.w - 32) / 7;
+        for (i, d) in ["L", "M", "M", "G", "V", "S", "D"].iter().enumerate() {
+            p.text(cal.x + 16 + i as i32 * cw + cw / 2 - 4, cal.y + 38, th.fs_small, d, th.text3);
+        }
+        let first = (weekday(tm.year, tm.month, 1) + 6) % 7;
+        for d in 1..=days_in(tm.year, tm.month) {
+            let k = first as i32 + d as i32 - 1;
+            let cx = cal.x + 16 + (k % 7) * cw + cw / 2;
+            let cy = cal.y + 64 + (k / 7) * 22;
+            let s = format!("{}", d);
+            let sw = p.text_w(th.fs_small, &s);
+            if d == tm.day {
+                p.circle(cx, cy + 6, 10, th.accent);
+            }
+            p.text(cx - sw / 2, cy - 1, th.fs_small, &s, if d == tm.day { rgb(0xFFFFFF) } else { th.text });
+        }
+        // Notifiche raggruppate per app (q040).
+        let mut y = cal.b() + 14;
+        p.text_b(r.x + 6, y, th.fs, "Notifiche", rgb(0xFFFFFF));
+        if !self.notifs.is_empty() {
+            p.text(r.r() - 80, y, th.fs_small, "Cancella", rgba(0xFFFFFF, 200));
+        }
+        y += th.fs + 12;
+        if self.notifs.is_empty() {
+            let er = Rect::new(r.x, y, r.w, 50);
+            self.panel(p, er, 14);
+            p.text_center(er, th.fs, "Nessuna notifica", th.text2, Weight::Regular);
+            return;
+        }
+        let mut groups: Vec<AppKind> = Vec::new();
+        for n in &self.notifs {
+            if !groups.contains(&n.app) {
+                groups.push(n.app);
+            }
+        }
+        for g in groups {
+            let ns: Vec<Notif> = self.notifs.iter().filter(|n| n.app == g).cloned().collect();
+            let h = 62;
+            if y + h > r.b() {
+                break;
+            }
+            // Pila: carte dietro per i gruppi con più notifiche.
+            if ns.len() > 1 {
+                p.rrect(Rect::new(r.x + 10, y + h - 4, r.w - 20, 10), 8, fade(card, 160));
+            }
+            let cr = Rect::new(r.x, y, r.w, h);
+            p.shadow(cr, 14, 10, 2, rgba(0, 40));
+            p.rrect(cr, 14, card);
+            let n = &ns[0];
+            draw_app(p, &mut self.icons, g.icon(), Rect::new(cr.x + 10, cr.y + 12, 36, 36));
+            p.text_fit(cr.x + 56, cr.y + 12, th.fs_small, &n.title, th.text, cr.w - 120, Weight::Bold);
+            p.text_fit(cr.x + 56, cr.y + 14 + th.fs_small + 2, th.fs_small, &n.body, th.text2, cr.w - 70, Weight::Regular);
+            let ago = (self.now.wrapping_sub(n.at) / 60000).min(999);
+            let s = if ago == 0 { "ora".to_string() } else { format!("{} min", ago) };
+            let sw = p.text_w(th.fs_small - 1, &s);
+            p.text(cr.r() - sw - 12, cr.y + 12, th.fs_small - 1, &s, th.text3);
+            if ns.len() > 1 {
+                let more = format!("+{}", ns.len() - 1);
+                p.text(cr.r() - 30, cr.y + 36, th.fs_small - 1, &more, th.text3);
+            }
+            y += h + 12;
+        }
+    }
+
+    /// Notifiche e calendario dall'orologio centrale (GNOME): elenco a sinistra, mese a destra.
+    fn paint_gnotif(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 240).min(1024) as i32, self.cfg.spring);
+        let r = self.notif_rect().offset(0, (t - 1024) * 16 / 1024);
+        let old = p.opacity;
+        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
+        self.panel(p, r, 16);
+        let calw = (r.w * 42 / 100).max(240).min(r.w - 40);
+        let list = Rect::new(r.x + 12, r.y + 12, r.w - calw - 36, r.h - 24);
+        let cal = Rect::new(list.r() + 12, r.y + 12, calw, r.h - 24);
+        p.fill(Rect::new(list.r() + 5, r.y + 16, 1, r.h - 32), th.sep);
+        // Elenco cronologico (q040).
+        let mut y = list.y;
+        if self.notifs.is_empty() {
+            draw_sym(p, &mut self.icons, Sym::Bell, Rect::new(list.cx() - 24, list.cy() - 40, 48, 48), th.text3);
+            p.text_center(Rect::new(list.x, list.cy() + 14, list.w, th.fs + 8), th.fs, "Nessuna notifica", th.text2, Weight::Medium);
+        }
+        let card = if th.dark { rgba(0xFFFFFF, 18) } else { rgba(0xFFFFFF, 200) };
+        for n in self.notifs.clone().iter() {
+            let h = 58;
+            if y + h > list.b() - 44 {
+                break;
+            }
+            let cr = Rect::new(list.x, y, list.w, h);
+            p.rrect(cr, 12, card);
+            draw_app(p, &mut self.icons, n.app.icon(), Rect::new(cr.x + 10, cr.y + 11, 36, 36));
+            p.text_fit(cr.x + 56, cr.y + 11, th.fs_small, &n.title, th.text, cr.w - 120, Weight::Bold);
+            p.text_fit(cr.x + 56, cr.y + 13 + th.fs_small + 2, th.fs_small, &n.body, th.text2, cr.w - 66, Weight::Regular);
+            let ago = (self.now.wrapping_sub(n.at) / 60000).min(999);
+            let s2 = if ago == 0 { "ora".to_string() } else { format!("{} min", ago) };
+            let sw = p.text_w(th.fs_small - 1, &s2);
+            p.text(cr.r() - sw - 12, cr.y + 11, th.fs_small - 1, &s2, th.text3);
+            y += h + 8;
+        }
+        let clear = Rect::new(list.x, r.b() - 40, 110, 28);
+        ui::button(p, clear, "Cancella", false, &th);
+        if list.w >= 300 {
+            let bell = Rect::new(list.r() - 140, r.b() - 40, 140, 28);
+            p.text(bell.x, bell.y + (28 - th.fs_small * 5 / 4) / 2, th.fs_small, "Non disturbare", th.text);
+            ui::toggle(p, Rect::new(bell.r() - 36, bell.y, 36, 28), self.focus_mode, &th);
+        }
+        // Calendario (q066).
+        let tm = self.time;
+        let wd = WEEKDAYS_LONG[weekday(tm.year, tm.month, tm.day)];
+        p.text(cal.x + 8, cal.y + 2, th.fs_small, wd, th.text2);
+        let title = format!("{} {} {}", tm.day, MONTHS_LONG[(tm.month - 1) as usize], tm.year);
+        p.text_b(cal.x + 8, cal.y + th.fs_small + 6, th.fs_title, &title, th.text);
+        let gy = cal.y + th.fs_small + th.fs_title + 22;
+        let cw = (cal.w - 16) / 7;
+        for (i, d) in ["L", "M", "M", "G", "V", "S", "D"].iter().enumerate() {
+            p.text(cal.x + 8 + i as i32 * cw + cw / 2 - 4, gy, th.fs_small, d, th.text3);
+        }
+        let first = (weekday(tm.year, tm.month, 1) + 6) % 7;
+        let rowh = ((cal.b() - gy - 90) / 6).clamp(16, 30);
+        for d in 1..=days_in(tm.year, tm.month) {
+            let k = first as i32 + d as i32 - 1;
+            let cx = cal.x + 8 + (k % 7) * cw + cw / 2;
+            let cy = gy + 22 + (k / 7) * rowh;
+            let s2 = format!("{}", d);
+            let sw = p.text_w(th.fs_small, &s2);
+            if d == tm.day {
+                p.circle(cx, cy + th.fs_small / 2 + 1, rowh / 2 - 1, th.accent);
+            }
+            p.text(cx - sw / 2, cy, th.fs_small, &s2, if d == tm.day { rgb(0xFFFFFF) } else { th.text });
+        }
+        // Riquadri sotto il mese: eventi e meteo (dati di esempio).
+        let ev = Rect::new(cal.x, cal.b() - 60, cal.w, 56);
+        p.rrect(ev, 12, card);
+        p.text_m(ev.x + 12, ev.y + 9, th.fs_small, "Oggi", th.text);
+        p.text(ev.x + 12, ev.y + 11 + th.fs_small + 2, th.fs_small, "Nessun evento — 12° sereno", th.text2);
+        p.opacity = old;
+    }
+
+    fn paint_toasts(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let Some(r) = self.toast_rect() else { return };
+        let (n, t0) = self.toasts.last().cloned().unwrap();
+        let age = self.now.wrapping_sub(t0) as i32;
+        let slide = if age < 300 { ease(age * 1024 / 300, self.cfg.spring) } else if age > 4100 { 1024 - (age - 4100) * 1024 / 400 } else { 1024 };
+        let r = r.offset((1024 - slide.clamp(0, 1024)) * (r.w + 20) / 1024, 0);
+        self.panel(p, r, 14);
+        draw_app(p, &mut self.icons, n.app.icon(), Rect::new(r.x + 10, r.y + 12, 40, 40));
+        p.text_fit(r.x + 60, r.y + 13, th.fs, &n.title, th.text, r.w - 70, Weight::Bold);
+        p.text_fit(r.x + 60, r.y + 16 + th.fs + 2, th.fs_small, &n.body, th.text2, r.w - 70, Weight::Regular);
+    }
+
+    fn paint_switcher(&mut self, p: &mut Painter) {
+        if self.cfg.switcher == Switcher::Thumbnails {
+            return self.paint_switcher_thumbs(p);
+        }
+        let th = self.th;
+        let apps = self.switch_apps();
+        if apps.is_empty() {
+            return;
+        }
+        let cells = self.switcher_cells();
+        let r = Rect::new(cells[0].x - 12, cells[0].y - 12, cells.last().unwrap().r() - cells[0].x + 24, cells[0].h + 24 + th.fs + 8);
+        if self.cfg.switcher == Switcher::Thumbnails {
+            self.panel(p, r, 18);
+        } else {
+            self.panel(p, r, 18);
+        }
+        for (i, (a, c)) in apps.iter().zip(cells.iter()).enumerate() {
+            if i == self.switch_sel {
+                p.rrect(c.inset(2), 12, if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0, 30) });
+                p.text_center(Rect::new(r.x, c.b() + 2, r.w, th.fs + 8), th.fs, a.name(), th.text, Weight::Medium);
+            }
+            draw_app(p, &mut self.icons, a.icon(), c.inset(c.w / 8));
+        }
+    }
+
+    fn paint_switcher_thumbs(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let ids = self.switch_wins();
+        if ids.is_empty() {
+            return;
+        }
+        let cells = self.switcher_cells();
+        let r = Rect::new(cells[0].x - 14, cells[0].y - 14, cells.last().unwrap().r() - cells[0].x + 28, cells[0].h + 28);
+        self.panel(p, r, 18);
+        for (k, (id, c)) in ids.iter().zip(cells.iter()).enumerate() {
+            let Some(i) = self.index(*id) else { continue };
+            if k == self.switch_sel {
+                p.rrect(c.inset(2), 12, fade(th.accent, 70));
+                p.stroke(c.inset(2), 12, 2, th.accent);
+            }
+            let inner = c.inset(12);
+            let tr_h = inner.h - th.fs - 10;
+            let f = self.wins[i].frame;
+            let k2 = (inner.w * 1024 / f.w.max(1)).min(tr_h * 1024 / f.h.max(1));
+            let (tw, tth) = (f.w * k2 / 1024, f.h * k2 / 1024);
+            let tr = Rect::new(inner.x + (inner.w - tw) / 2, inner.y + (tr_h - tth) / 2, tw.max(2), tth.max(2));
+            let old = (p.s, p.ox, p.oy);
+            let oc = p.clip_dev();
+            xform(p, f, tr);
+            self.paint_window(p, i, false);
+            p.s = old.0;
+            p.ox = old.1;
+            p.oy = old.2;
+            p.set_clip_dev(oc);
+            let kind = self.wins[i].app.kind();
+            let title = self.wins[i].app.title(&self.fs);
+            let ik = th.fs + 4;
+            draw_app(p, &mut self.icons, kind.icon(), Rect::new(inner.x, inner.b() - ik, ik, ik));
+            p.text_fit(inner.x + ik + 6, inner.b() - ik + 1, th.fs_small, &title, th.text, inner.w - ik - 8, Weight::Medium);
+        }
+    }
+
+    fn paint_launchpad(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 300).min(1024) as i32, false);
+        let full = Rect::new(0, 0, self.w, self.h);
+        p.frost(full, 0, rgba(if th.dark { 0x101014 } else { 0x2A2F3A }, 90));
+        let sr = Rect::new(self.w / 2 - 120, th.bar_h + 30.min(self.h / 12), 240, 28);
+        ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), self.lp_open.is_none(), "Cerca", &th);
+        let nb = self.lp_new_folder_btn();
+        p.circle(nb.cx(), nb.cy(), nb.w / 2, rgba(0xFFFFFF, if nb.contains(self.mx, self.my) { 90 } else { 50 }));
+        draw_sym(p, &mut self.icons, Sym::Folder, nb.inset(7), rgb(0xFFFFFF));
+        let old = p.opacity;
+        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
+        let dragging = match self.drag {
+            Drag::Lp { folder: None, i, moving: true, .. } => Some(i),
+            _ => None,
+        };
+        let searching = !self.query.text.is_empty();
+        let apps = self.launchpad_apps();
+        for (i, r) in self.launchpad_cells() {
+            let item = if searching { LpItem::App(apps[i]) } else { self.lp[i].clone() };
+            if dragging == Some(i) {
+                continue;
+            }
+            let k = r.w * 58 / 100 * (900 + t * 100 / 1024) / 1000;
+            let ir = Rect::new(r.x + (r.w - k) / 2, r.y + 6, k, k);
+            // Destinazione del trascinamento: si illumina.
+            if dragging.is_some() && r.inset(r.w / 6).contains(self.mx, self.my) {
+                p.rrect(ir.inset(-6), k / 4, rgba(0xFFFFFF, 60));
+            }
+            self.paint_lp_icon(p, &item, ir);
+            let label = match &item {
+                LpItem::App(a) => a.name().to_string(),
+                LpItem::Folder { name, .. } => name.clone(),
+            };
+            p.text_center(Rect::new(r.x, ir.b() + 4, r.w, th.fs + 8), th.fs, &label, rgb(0xFFFFFF), Weight::Medium);
+        }
+        if let Some(i) = dragging {
+            if let Some(item) = self.lp.get(i).cloned() {
+                let k = 64;
+                self.paint_lp_icon(p, &item, Rect::new(self.mx - k / 2, self.my - k / 2, k, k));
+            }
+        }
+        p.opacity = old;
+        // Cartella aperta.
+        if let Some(fi) = self.lp_open {
+            if let Some(LpItem::Folder { name, apps }) = self.lp.get(fi).cloned() {
+                let r = self.lp_folder_rect();
+                p.fill(full, rgba(0, 60));
+                p.frost(r, 24, rgba(0xFFFFFF, 50));
+                let tr = self.lp_title_rect();
+                match &self.lp_rename {
+                    Some(tf) => tf.draw(p, tr, true, &th),
+                    None => p.text_center(tr, th.fs_title * 3 / 2, &name, rgb(0xFFFFFF), Weight::Bold),
+                }
+                let moving = match self.drag {
+                    Drag::Lp { folder: Some(_), i, moving: true, .. } => Some(i),
+                    _ => None,
+                };
+                for (i, cr) in self.lp_folder_cells(fi) {
+                    if moving == Some(i) {
+                        continue;
+                    }
+                    let k = cr.w * 58 / 100;
+                    let ir = Rect::new(cr.x + (cr.w - k) / 2, cr.y + 6, k, k);
+                    draw_app(p, &mut self.icons, apps[i].icon(), ir);
+                    p.text_center(Rect::new(cr.x, ir.b() + 4, cr.w, th.fs + 8), th.fs, apps[i].name(), rgb(0xFFFFFF), Weight::Medium);
+                }
+                if apps.is_empty() {
+                    p.text_center(r, th.fs, "Trascina qui le app", rgba(0xFFFFFF, 200), Weight::Medium);
+                }
+                if let Some(i) = moving {
+                    draw_app(p, &mut self.icons, apps[i].icon(), Rect::new(self.mx - 32, self.my - 32, 64, 64));
+                }
+            }
+        }
+    }
+
+    fn paint_mission(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let full = Rect::new(0, 0, self.w, self.h);
+        p.frost(full, 0, rgba(0x1A1D26, 120));
+        if self.cfg.activities {
+            let sr = self.search_rect();
+            let q = self.query.text.clone();
+            p.rrect(sr, sr.h / 2, rgba(0xFFFFFF, 40));
+            let k = sr.h / 2;
+            draw_sym(p, &mut self.icons, Sym::Search, Rect::new(sr.x + 14, sr.y + (sr.h - k) / 2, k, k), rgba(0xFFFFFF, 200));
+            let ty = sr.y + (sr.h - th.fs * 5 / 4) / 2;
+            if q.is_empty() {
+                p.text(sr.x + 22 + k, ty, th.fs, "Scrivi per cercare", rgba(0xFFFFFF, 160));
+            } else {
+                let w = p.text(sr.x + 22 + k, ty, th.fs, &q, rgb(0xFFFFFF));
+                p.fill(Rect::new(sr.x + 23 + k + w, sr.y + 8, 2, sr.h - 16), rgb(0xFFFFFF));
+                // Risultati raggruppati (q045), al posto delle finestre.
+                let res = self.search_results();
+                let rows = self.search_rows();
+                if !res.is_empty() {
+                    let total = Rect::new(rows[0].x - 8, rows[0].y - 8, rows[0].w + 16, rows.len() as i32 * 36 + 16);
+                    self.panel(p, total, 14);
+                }
+                for (i, (ic, t, sub, _)) in res.iter().enumerate() {
+                    let rr = rows[i];
+                    let sel = i == self.search_sel;
+                    if sel {
+                        p.rrect(rr, 7, th.accent);
+                    }
+                    draw_app(p, &mut self.icons, *ic, Rect::new(rr.x + 6, rr.y + 4, 28, 28));
+                    let fg = if sel { rgb(0xFFFFFF) } else { th.text };
+                    let tw = p.text_fit(rr.x + 42, rr.y + (36 - th.fs * 5 / 4) / 2, th.fs, t, fg, rr.w / 2, Weight::Medium);
+                    p.text_fit(rr.x + 54 + tw, rr.y + (36 - th.fs_small * 5 / 4) / 2 + 1, th.fs_small, sub, if sel { rgba(0xFFFFFF, 200) } else { th.text3 }, rr.w - tw - 70, Weight::Regular);
+                }
+                if res.is_empty() {
+                    p.text_center(Rect::new(0, sr.b() + 40, self.w, th.fs + 10), th.fs_title, "Nessun risultato", rgba(0xFFFFFF, 200), Weight::Medium);
+                }
+                return;
+            }
+        }
+        // Scrivanie in alto.
+        let sp = self.mission_spaces();
+        let wall_ok = self.wall.is_some();
+        for (i, r) in sp.iter().enumerate() {
+            if i == self.spaces {
+                p.rrect(*r, 8, rgba(0xFFFFFF, 40));
+                draw_sym(p, &mut self.icons, Sym::Plus, r.centered(r.h / 3, r.h / 3), rgb(0xFFFFFF));
+                continue;
+            }
+            if wall_ok {
+                let wall = self.wall.take().unwrap();
+                p.image(&wall.3, *r, 6);
+                self.wall = Some(wall);
+            }
+            // Miniature delle finestre di quella scrivania.
+            let ids: Vec<usize> = (0..self.wins.len()).filter(|&k| self.wins[k].space == i && !self.wins[k].min).collect();
+            for k in ids {
+                let f = self.wins[k].frame;
+                let tr = Rect::new(r.x + f.x * r.w / self.w, r.y + f.y * r.h / self.h, f.w * r.w / self.w, f.h * r.h / self.h);
+                p.rrect(tr, 2, th.window);
+                p.stroke(tr, 2, 1, rgba(0, 40));
+                let ik = (tr.h / 2).min(tr.w / 2).min(24);
+                if ik > 6 {
+                    let kind = self.wins[k].app.kind();
+                    draw_app(p, &mut self.icons, kind.icon(), tr.centered(ik, ik));
+                }
+            }
+            if i == self.space {
+                p.stroke(r.inset(-3), 9, 3, th.accent);
+            }
+            // Una scrivania a schermo intero prende il nome dell'app (Mac).
+            let full = self.wins.iter().find(|w| w.space == i && w.full).map(|w| w.app.title(&self.fs));
+            let label = full.unwrap_or_else(|| format!("Scrivania {}", i + 1));
+            if r.contains(self.mx, self.my) && self.spaces > 1 && !self.cfg.dynamic_spaces {
+                p.circle(r.x + 2, r.y + 2, 8, rgba(0x3A3A3C, 230));
+                draw_sym(p, &mut self.icons, Sym::Close, Rect::new(r.x - 3, r.y - 3, 10, 10), rgb(0xFFFFFF));
+            }
+            p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 6), th.fs_small, &label, rgb(0xFFFFFF), Weight::Medium);
+        }
+        // Finestre dello spazio corrente.
+        let lay = self.mission_layout();
+        for (id, tr) in lay {
+            let Some(i) = self.index(id) else { continue };
+            let mut tr = tr;
+            if let Drag::Mission { id: did, x, y } = self.drag {
+                if did == id {
+                    tr = tr.offset(self.mx - x, self.my - y);
+                }
+            }
+            let f = self.wins[i].frame;
+            let old = (p.s, p.ox, p.oy);
+            let oc = p.clip_dev();
+            xform(p, f, tr);
+            self.paint_window(p, i, false);
+            p.s = old.0;
+            p.ox = old.1;
+            p.oy = old.2;
+            p.set_clip_dev(oc);
+            if tr.contains(self.mx, self.my) {
+                p.stroke(tr.inset(-3), th.radius, 3, th.accent);
+            }
+            let title = self.wins[i].app.title(&self.fs);
+            p.text_center(Rect::new(tr.x, tr.b() + 6, tr.w, th.fs + 6), th.fs_small, &title, rgb(0xFFFFFF), Weight::Medium);
+        }
+    }
+
+    fn paint_lock(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let full = Rect::new(0, 0, self.w, self.h);
+        p.frost(full, 0, rgba(0x000000, 40));
+        let t = self.time;
+        let big = (self.h / 6).clamp(36, 120);
+        let s = format!("{:02}:{:02}", t.hour, t.min);
+        p.text_center(Rect::new(0, self.h / 8, self.w, big * 5 / 4), big, &s, rgba(0xFFFFFF, 235), Weight::Bold);
+        let d = format!("{} {} {}", WEEKDAYS_LONG[weekday(t.year, t.month, t.day)], t.day, MONTHS_LONG[(t.month - 1) as usize]);
+        p.text_center(Rect::new(0, self.h / 8 - th.fs * 2, self.w, th.fs * 2), th.fs * 3 / 2, &d, rgba(0xFFFFFF, 220), Weight::Medium);
+        // Notifiche recenti (q101).
+        let mut y = self.h / 8 + big * 5 / 4 + 20;
+        for n in self.notifs.iter().take(2) {
+            let r = Rect::new(self.w / 2 - 160, y, 320, 54);
+            p.frost(r, 14, rgba(0xFFFFFF, 60));
+            p.text_fit(r.x + 14, r.y + 9, th.fs_small, &n.title, rgb(0xFFFFFF), r.w - 28, Weight::Bold);
+            p.text_fit(r.x + 14, r.y + 11 + th.fs_small + 2, th.fs_small, &n.body, rgba(0xFFFFFF, 210), r.w - 28, Weight::Regular);
+            y += 62;
+        }
+        // Accesso (q102: campo password centrato).
+        let cy = self.h * 3 / 4;
+        p.circle(self.w / 2, cy - 40, 28, rgba(0xFFFFFF, 70));
+        draw_sym(p, &mut self.icons, Sym::User, Rect::new(self.w / 2 - 18, cy - 58, 36, 36), rgb(0xFFFFFF));
+        p.text_center(Rect::new(0, cy - 6, self.w, th.fs + 8), th.fs, "utente", rgb(0xFFFFFF), Weight::Medium);
+        let fr = Rect::new(self.w / 2 - 90, cy + 18, 180, 28);
+        p.frost(fr, 14, rgba(0xFFFFFF, 70));
+        let dots: String = self.query.text.chars().map(|_| '•').collect();
+        let wait = self.guard.wait(self.now);
+        let hint = if wait > 0 {
+            format!("Riprova tra {} s", (wait + 999) / 1000)
+        } else if !self.lock_msg.is_empty() {
+            self.lock_msg.into()
+        } else if self.guard.has_password() {
+            "Password".into()
+        } else {
+            "Premi Invio per entrare".into()
+        };
+        if dots.is_empty() {
+            p.text_center(fr, th.fs_small, &hint, rgba(0xFFFFFF, 190), Weight::Regular);
+        } else {
+            p.text_center(fr, th.fs, &dots, rgb(0xFFFFFF), Weight::Regular);
+        }
+    }
+
+    // ---------------------------------------------------------------- puntatore
+
+    /// Disegna il puntatore in pixel del dispositivo. Ritorna il rettangolo toccato.
+    pub fn draw_pointer(&mut self, buf: &mut [u32], stride: usize) -> Rect {
+        let s = self.scale;
+        let (x, y) = ((self.mx * s) >> 8, (self.my * s) >> 8);
+        let k = (s as f32 / 256.0) * if self.h < 400 { 0.85 } else { 1.0 };
+        let mut p = Painter::new(buf, self.dw, self.dh, stride, 256, None);
+        let pt = |a: f32, b: f32| (x as f32 + a * k, y as f32 + b * k);
+        let draw = |p: &mut Painter, pts: &[(f32, f32)], fill: u32, edge: u32| {
+            let mut segs: Vec<Seg> = Vec::new();
+            for (i, (a, b)) in pts.iter().enumerate() {
+                let (u, v) = pt(*a, *b);
+                segs.push(if i == 0 { Seg::M(u, v) } else { Seg::L(u, v) });
+            }
+            segs.push(Seg::Z);
+            // Contorno: stessa forma ingrandita di un pixel.
+            let (cx, cy) = pts.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+            let (cx, cy) = (cx / pts.len() as f32, cy / pts.len() as f32);
+            let mut outer: Vec<Seg> = Vec::new();
+            for (i, (a, b)) in pts.iter().enumerate() {
+                let (dx, dy) = (*a - cx, *b - cy);
+                let l = sqrtf(dx * dx + dy * dy).max(0.01);
+                let (u, v) = pt(*a + dx / l * 1.4, *b + dy / l * 1.4);
+                outer.push(if i == 0 { Seg::M(u, v) } else { Seg::L(u, v) });
+            }
+            outer.push(Seg::Z);
+            if let Some(m) = crate::raster::path_mask(&outer, 1.0, 1.0, 0.0, 0.0) {
+                p.mask_dev(&m, 0, 0, edge);
+            }
+            if let Some(m) = crate::raster::path_mask(&segs, 1.0, 1.0, 0.0, 0.0) {
+                p.mask_dev(&m, 0, 0, fill);
+            }
+        };
+        match self.cursor {
+            Cursor::Text => {
+                let pts = [(-1.0, -9.0), (1.0, -9.0), (1.0, 9.0), (-1.0, 9.0)];
+                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &[(-4.0, -10.0), (4.0, -10.0), (4.0, -8.0), (-4.0, -8.0)], rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &[(-4.0, 8.0), (4.0, 8.0), (4.0, 10.0), (-4.0, 10.0)], rgb(0x111111), rgb(0xFFFFFF));
+            }
+            Cursor::ResizeH | Cursor::ResizeV | Cursor::ResizeD1 | Cursor::ResizeD2 => {
+                let base: [(f32, f32); 10] = [(-10.0, 0.0), (-5.0, -5.0), (-5.0, -1.5), (5.0, -1.5), (5.0, -5.0), (10.0, 0.0), (5.0, 5.0), (5.0, 1.5), (-5.0, 1.5), (-5.0, 5.0)];
+                let (c, s2) = match self.cursor {
+                    Cursor::ResizeH => (1.0, 0.0),
+                    Cursor::ResizeV => (0.0, 1.0),
+                    Cursor::ResizeD1 => (0.707, 0.707),
+                    _ => (0.707, -0.707),
+                };
+                let pts: Vec<(f32, f32)> = base.iter().map(|(a, b)| (a * c - b * s2, a * s2 + b * c)).collect();
+                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+            }
+            _ => {
+                let pts = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.0), (7.0, 19.5), (9.6, 18.4), (6.9, 12.2), (12.5, 12.2)];
+                let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
+                draw(&mut p, &sh, rgba(0, 50), rgba(0, 0));
+                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+            }
+        }
+        let r = (24.0 * k) as i32 + 4;
+        Rect::new(x - r, y - r, 2 * r + 4, 2 * r + 4).intersect(&Rect::new(0, 0, self.dw, self.dh))
+    }
+
+    /// Segna da ridisegnare la zona `r` (punti logici). Le parti con vetro smerigliato (barra, dock)
+    /// si ridisegnano intere: il loro sfocato legge i pixel intorno.
+    fn damage(&mut self, r: Rect) {
+        if !self.scene_ok {
+            return;
+        }
+        // Anche le finestre toccate (alcune hanno barre laterali smerigliate) si ridisegnano intere.
+        let mut r = r;
+        let bar = Rect::new(0, 0, self.w, self.th.bar_h);
+        let dock = self.dock_layout().1.inset(-24);
+        for _ in 0..3 {
+            let wins = self.wins.iter().filter(|w| w.space == self.space && !w.min).map(|w| w.frame.inset(-48));
+            for z in [bar, dock].into_iter().chain(wins) {
+                if !r.intersect(&z).is_empty() {
+                    r = r.union(&z);
+                }
+            }
+        }
+        let s = self.scale;
+        let d = Rect::new((r.x * s) >> 8, (r.y * s) >> 8, ((r.r() * s) >> 8) - ((r.x * s) >> 8) + 1, ((r.b() * s) >> 8) - ((r.y * s) >> 8) + 1);
+        self.dirty = self.dirty.union(&d.intersect(&Rect::new(0, 0, self.dw, self.dh)));
+    }
+
+    /// Fotogramma completo in `out`: ridisegna la scena solo se è cambiata, poi il puntatore.
+    /// Ritorna la zona modificata (pixel del dispositivo) da copiare sullo schermo.
+    pub fn frame(&mut self, out: &mut [u32], stride: usize) -> Rect {
+        let n = (self.dw * self.dh) as usize;
+        if self.scene.len() != n {
+            self.scene = vec![0; n];
+            self.scene_ok = false;
+        }
+        let dw = self.dw as usize;
+        let damage;
+        if self.scene_ok && !self.dirty.is_empty() {
+            let d = core::mem::replace(&mut self.dirty, Rect::new(0, 0, 0, 0));
+            let mut scene = core::mem::take(&mut self.scene);
+            self.draw_scene_in(&mut scene, dw, d);
+            self.scene = scene;
+            for y in d.y as usize..d.b() as usize {
+                let (a, o) = (y * dw + d.x as usize, y * stride + d.x as usize);
+                out[o..o + d.w as usize].copy_from_slice(&self.scene[a..a + d.w as usize]);
+            }
+            // Il puntatore vecchio fuori dalla zona torna com'era.
+            let r = self.cursor_drawn;
+            for y in r.y..r.b() {
+                let (a, b) = (y as usize * dw + r.x as usize, y as usize * dw + r.r() as usize);
+                let o = y as usize * stride + r.x as usize;
+                out[o..o + (b - a)].copy_from_slice(&self.scene[a..b]);
+            }
+            damage = d.union(&r);
+        } else if !self.scene_ok {
+            self.dirty = Rect::new(0, 0, 0, 0);
+            let mut scene = core::mem::take(&mut self.scene);
+            self.draw_scene(&mut scene, dw);
+            self.scene = scene;
+            self.scene_ok = true;
+            for y in 0..self.dh as usize {
+                out[y * stride..y * stride + dw].copy_from_slice(&self.scene[y * dw..y * dw + dw]);
+            }
+            damage = Rect::new(0, 0, self.dw, self.dh);
+        } else {
+            // Solo il puntatore: ripristina la zona vecchia.
+            let r = self.cursor_drawn;
+            for y in r.y..r.b() {
+                let (a, b) = (y as usize * dw + r.x as usize, y as usize * dw + r.r() as usize);
+                let o = y as usize * stride + r.x as usize;
+                out[o..o + (b - a)].copy_from_slice(&self.scene[a..b]);
+            }
+            damage = r;
+        }
+        self.capture_from_scene();
+        let pr = self.draw_pointer(out, stride);
+        self.cursor_drawn = pr;
+        damage.union(&pr)
+    }
+
+    pub fn scene_valid(&self) -> bool {
+        self.scene_ok
+    }
+}
+
+/// Generatore dello sfondo: (larghezza, altezza, ora in sedicesimi, pixel).
+pub type WallGen = fn(i32, i32, i32, &mut [u32]);
+
+/// Categorie del menu delle applicazioni.
+const LAUNCHER_CATS: [(&str, Sym); 6] = [("Preferiti", Sym::Star), ("Tutte le applicazioni", Sym::Grid), ("Multimedia", Sym::Film), ("Ufficio", Sym::Doc), ("Sistema", Sym::Sliders), ("Posizioni", Sym::Folder)];
+
+#[derive(Clone, Copy, Debug)]
+enum LEntry {
+    App(AppKind),
+    Place(Id),
+    File(Id),
+}
+
+fn app_desc(k: AppKind) -> &'static str {
+    match k {
+        AppKind::Files => "Gestore di file",
+        AppKind::Photos => "Album, ricordi e ritocchi",
+        AppKind::Music => "Lettore audio e video",
+        AppKind::Preview => "Visualizzatore di immagini",
+        AppKind::Terminal => "Riga di comando",
+        AppKind::Settings => "Impostazioni di sistema",
+        AppKind::Editor => "Editor di testo",
+        AppKind::Documents => "Documenti con titoli e stili",
+        AppKind::Calculator => "Calcoli e conversioni",
+        AppKind::Dictionary => "Parole e traduzioni",
+        AppKind::Studio => "Crea e gioca videogiochi",
+        AppKind::About => "Versione e sistema",
+        AppKind::Disks => "Partizioni e volumi",
+        AppKind::Fonts => "Famiglie e stili",
+        AppKind::Browser => "Siti e pagine",
+        AppKind::Calendar => "Mese e promemoria",
+        AppKind::Clock => "Ora, cronometro, timer",
+        AppKind::Contacts => "Rubrica",
+        AppKind::Mail => "Arrivo e in uscita",
+        AppKind::Tools => "GPS, mappa, radio, bussola, rete",
+        AppKind::Phone => "Chiamate e SMS",
+        AppKind::Server => "Servizi, utenti, condivisioni",
+        AppKind::Diapason => "Componi e registra musica",
+        AppKind::Moviola => "Montaggio video",
+        AppKind::Biblioteca => "Libri e manuali",
+        AppKind::Lumen => "Sviluppo fotografico",
+    }
+}
+
+impl Desk {
+    fn launcher_rect(&self) -> Rect {
+        let (_, bar) = self.dock_layout();
+        let w = 560.min(self.w - 16);
+        let h = 500.min(bar.y - self.th.bar_h - 12);
+        Rect::new(bar.x, bar.y - h - 8, w, h)
+    }
+
+    fn launcher_entries(&self) -> Vec<(LEntry, Rect)> {
+        let r = self.launcher_rect();
+        let th = &self.th;
+        let top = r.y + 52;
+        let left = r.w * 36 / 100;
+        let row = (th.row_h + 14).min(46);
+        let q = crate::fs::lower(self.query.text.trim());
+        let mut v: Vec<LEntry> = Vec::new();
+        if !q.is_empty() {
+            for &a in ALL_APPS.iter().chain(core::iter::once(&AppKind::About)) {
+                if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {
+                    v.push(LEntry::App(a));
+                }
+            }
+            for f in self.fs.search(crate::fs::ROOT, &q, 8) {
+                if !matches!(self.fs.node(f).kind, Kind::App(_)) {
+                    v.push(LEntry::File(f));
+                }
+            }
+        } else {
+            let apps: Vec<AppKind> = match self.launcher_cat {
+                0 => self.pinned.clone(),
+                1 => ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).collect(),
+                2 => vec![AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Studio],
+                3 => vec![AppKind::Editor, AppKind::Calculator],
+                4 => vec![AppKind::Files, AppKind::Terminal, AppKind::Disks, AppKind::Settings, AppKind::About],
+                _ => Vec::new(),
+            };
+            v.extend(apps.into_iter().map(LEntry::App));
+            if self.launcher_cat == 5 {
+                let fs = &self.fs;
+                for d in [fs.home, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies, fs.trash] {
+                    v.push(LEntry::Place(d));
+                }
+            }
+        }
+        let x = if q.is_empty() { r.x + left } else { r.x + 8 };
+        let w = r.r() - x - 8;
+        v.into_iter().enumerate().map(|(i, e)| (e, Rect::new(x, top + i as i32 * row, w, row - 2))).filter(|(_, rr)| rr.b() < r.b() - 44).collect()
+    }
+
+    fn launcher_cat_rects(&self) -> Vec<Rect> {
+        let r = self.launcher_rect();
+        let row = (self.th.row_h + 10).min(40).min((r.h - 100) / LAUNCHER_CATS.len() as i32).max(14);
+        (0..LAUNCHER_CATS.len()).map(|i| Rect::new(r.x + 8, r.y + 52 + i as i32 * row, r.w * 36 / 100 - 14, row - 2)).collect()
+    }
+
+    fn launcher_open(&mut self, e: LEntry) {
+        match e {
+            LEntry::App(a) => {
+                self.open(a, None);
+            }
+            LEntry::Place(d) => {
+                self.open(AppKind::Files, Some(d));
+            }
+            LEntry::File(f) => self.open_file(f),
+        }
+    }
+
+    fn launcher_click(&mut self, x: i32, y: i32) {
+        if self.query.text.is_empty() {
+            if let Some(i) = self.launcher_cat_rects().iter().position(|r| r.contains(x, y)) {
+                self.launcher_cat = i;
+                return;
+            }
+        }
+        if let Some(&(e, _)) = self.launcher_entries().iter().find(|(_, r)| r.contains(x, y)) {
+            self.overlay = Overlay::None;
+            self.launcher_open(e);
+            return;
+        }
+        let r = self.launcher_rect();
+        let foot = Rect::new(r.x, r.b() - 44, r.w, 44);
+        if foot.contains(x, y) {
+            self.overlay = Overlay::None;
+            if x > r.r() - 50 {
+                self.lock();
+            } else if x > r.r() - 96 {
+                self.open(AppKind::Settings, None);
+            }
+        }
+    }
+
+    fn paint_launcher(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 220).min(1024) as i32, self.cfg.spring);
+        let r0 = self.launcher_rect();
+        let r = r0.offset(0, (1024 - t) * 24 / 1024);
+        let old = p.opacity;
+        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
+        self.panel(p, r, 14);
+        // Ricerca in cima.
+        let sr = Rect::new(r.x + 12, r.y + 12, r.w - 24, 30);
+        ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), true, "Cerca applicazioni, file e cartelle", &th);
+        if self.query.text.is_empty() {
+            for (i, cr) in self.launcher_cat_rects().iter().enumerate() {
+                let (label, sym) = LAUNCHER_CATS[i];
+                let on = i == self.launcher_cat;
+                if on {
+                    p.rrect(*cr, 7, th.accent);
+                } else if cr.contains(self.mx, self.my) {
+                    p.rrect(*cr, 7, th.hover);
+                }
+                let fg = if on { rgb(0xFFFFFF) } else { th.text };
+                draw_sym(p, &mut self.icons, sym, Rect::new(cr.x + 10, cr.cy() - 8, 16, 16), fg);
+                p.text_fit(cr.x + 34, cr.y + (cr.h - th.fs * 5 / 4) / 2, th.fs, label, fg, cr.w - 40, Weight::Regular);
+            }
+            let sx = r.x + r.w * 36 / 100 - 2;
+            p.fill(Rect::new(sx, r.y + 52, 1, r.h - 100), th.sep);
+        }
+        for (e, rr) in self.launcher_entries() {
+            if rr.contains(self.mx, self.my) {
+                p.rrect(rr, 7, th.hover);
+            }
+            let k = rr.h - 10;
+            let ir = Rect::new(rr.x + 8, rr.y + 5, k, k);
+            let (title, sub) = match e {
+                LEntry::App(a) => {
+                    draw_app(p, &mut self.icons, a.icon(), ir);
+                    (a.name().to_string(), app_desc(a).to_string())
+                }
+                LEntry::Place(d) => {
+                    draw_app(p, &mut self.icons, if d == self.fs.trash { AppIcon::Trash } else { AppIcon::Folder }, ir);
+                    (self.fs.display_name(d), self.fs.path(d))
+                }
+                LEntry::File(f) => {
+                    let n = self.fs.node(f);
+                    draw_app(p, &mut self.icons, file_icon(&n.kind, &n.name), ir);
+                    (n.name.clone(), format!("{} — {}", n.type_name(), self.fs.display_name(n.parent)))
+                }
+            };
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, &title, th.text, rr.r() - ir.r() - 16, Weight::Medium);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, &sub, th.text2, rr.r() - ir.r() - 16, Weight::Regular);
+        }
+        // Piede: utente e azioni.
+        let foot = Rect::new(r.x, r.b() - 44, r.w, 44);
+        p.fill(Rect::new(foot.x + 10, foot.y, foot.w - 20, 1), th.sep);
+        p.circle(foot.x + 26, foot.cy(), 13, th.sel_soft);
+        draw_sym(p, &mut self.icons, Sym::User, Rect::new(foot.x + 18, foot.cy() - 8, 16, 16), th.text2);
+        p.text_m(foot.x + 48, foot.y + (44 - th.fs * 5 / 4) / 2, th.fs, "utente", th.text);
+        for (k, s) in [(1, Sym::Sliders), (0, Sym::Lock)] {
+            let br = Rect::new(foot.r() - 46 - k * 46, foot.y + 7, 30, 30);
+            if br.contains(self.mx, self.my) {
+                p.rrect(br, 7, th.hover);
+            }
+            draw_sym(p, &mut self.icons, s, br.inset(7), th.text);
+        }
+        p.opacity = old;
+    }
+}
+
+/// Elemento del Launchpad: un'app o una cartella di app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LpItem {
+    App(AppKind),
+    Folder { name: String, apps: Vec<AppKind> },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SearchHit {
+    App(AppKind),
+    File(Id),
+    Calc,
+}
+
+fn v_len(th: &Theme, n: i32) -> i32 {
+    n * (th.fs + 10) + 10
+}
+
+/// Rettangolo con le proporzioni di `f` centrato sull'icona `icon` (partenza dello zoom).
+fn icon_box(icon: Rect, f: Rect) -> Rect {
+    let k = icon.w * 1024 / f.w.max(1);
+    let (w, h) = (icon.w, f.h * k / 1024);
+    Rect::new(icon.cx() - w / 2, icon.cy() - h / 2, w.max(1), h.max(1))
+}
+
+/// Trasforma il pittore perché `from` (logico) si disegni dentro `to` (logico corrente).
+fn xform(p: &mut Painter, from: Rect, to: Rect) {
+    let k = to.w * 1024 / from.w.max(1);
+    let ns = (p.s * k / 1024).max(8);
+    let dx = p.dx(to.x);
+    let dy = p.dy(to.y);
+    p.s = ns;
+    p.ox = dx - ((from.x * ns) >> 8);
+    p.oy = dy - ((from.y * ns) >> 8);
+}
+
+impl Desk {
+    /// Per i test e le anteprime: clic completo in (x, y).
+    pub fn click(&mut self, x: i32, y: i32) {
+        self.pointer(x, y);
+        self.press(x, y);
+        self.release(x, y);
+        if self.overlay == Overlay::Mission {
+            self.mission_release_click();
+        }
+        self.now += 500; // evita il doppio clic involontario tra clic di prova
+    }
+
+    /// Per i test: trascina il puntatore premuto da (x0, y0) a (x1, y1).
+    pub fn drag_mouse(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        self.pointer(x0, y0);
+        self.press(x0, y0);
+        for k in 1..=8 {
+            self.pointer(x0 + (x1 - x0) * k / 8, y0 + (y1 - y0) * k / 8);
+        }
+        self.release(x1, y1);
+        self.now += 500;
+    }
+
+    /// Per i test: centro della cella del Launchpad `i` e rettangolo della cartella aperta.
+    pub fn lp_cell(&self, i: usize) -> Rect {
+        self.launchpad_cells()[i].1
+    }
+
+    /// Per i test: icona di un'app nel dock.
+    pub fn dock_icon(&self, k: AppKind) -> Option<Rect> {
+        self.dock_layout_raw(false).0.into_iter().find(|(d, _)| matches!(d, DockItem::App(a) if *a == k)).map(|(_, r)| r)
+    }
+
+    pub fn double_click(&mut self, x: i32, y: i32) {
+        self.pointer(x, y);
+        self.press(x, y);
+        self.release(x, y);
+        self.press(x, y);
+        self.release(x, y);
+        self.now += 500;
+    }
+
+    pub fn right(&mut self, x: i32, y: i32) {
+        self.pointer(x, y);
+        self.right_click(x, y);
+    }
+
+    /// Porta a termine animazioni e coda di richieste (anteprime statiche).
+    pub fn settle(&mut self) {
+        for _ in 0..12 {
+            let t = self.now + 400;
+            self.tick(t);
+        }
+        self.toasts.clear();
+        self.bounce.clear();
+        self.scene_ok = false;
+    }
+
+    pub fn window_ids(&self) -> Vec<u32> {
+        self.wins.iter().map(|w| w.id).collect()
+    }
+
+    pub fn frame_of(&self, id: u32) -> Option<Rect> {
+        self.index(id).map(|i| self.wins[i].frame)
+    }
+
+    pub fn set_frame(&mut self, id: u32, r: Rect) {
+        if let Some(i) = self.index(id) {
+            self.wins[i].frame = r;
+            self.scene_ok = false;
+        }
+    }
+
+    pub fn move_to_space(&mut self, id: u32, s: usize) {
+        if let Some(i) = self.index(id) {
+            self.wins[i].space = s.min(self.spaces - 1);
+        }
+    }
+
+    pub fn app_of(&mut self, id: u32) -> Option<&mut Box<dyn App>> {
+        let i = self.index(id)?;
+        Some(&mut self.wins[i].app)
+    }
+
+    pub fn show(&mut self, o: Overlay) {
+        self.overlay = Overlay::None;
+        self.show_overlay(o);
+        self.overlay_t0 = self.now.wrapping_sub(2000);
+    }
+
+    pub fn type_text(&mut self, s: &str) {
+        for c in s.chars() {
+            self.key(Key::Char(c), Mods::NONE);
+        }
+    }
+
+    /// Dimensione del dock in punti (Impostazioni).
+    pub fn set_dock(&mut self, pos: DockPos) {
+        self.cfg.dock = pos;
+        self.scene_ok = false;
+    }
+}
+
+/// Schermata di avvio (q100: logo con barra di avanzamento), `pct` 0..=100.
+pub fn splash(buf: &mut [u32], w: i32, h: i32, stride: usize, scale: i32, pct: i32) {
+    let mut p = Painter::new(buf, w, h, stride, scale, None);
+    let (lw, lh) = (w * 256 / scale, h * 256 / scale);
+    let full = Rect::new(0, 0, lw, lh);
+    p.rrect_grad(full, 0, rgb(0x0E1424), rgb(0x1B2A4A));
+    let k = (lh / 5).clamp(48, 160);
+    let lr = Rect::new(lw / 2 - k / 2, lh / 2 - k * 3 / 4, k, k);
+    p.shadow(lr, k * 23 / 100, k / 6, k / 20, rgba(0, 140));
+    draw_logo(&mut p, lr, true);
+    let bw = (lw / 5).clamp(120, 260);
+    let br = Rect::new(lw / 2 - bw / 2, lr.b() + k / 2, bw, 4);
+    p.rrect(br, 2, rgba(0xFFFFFF, 50));
+    p.rrect(Rect::new(br.x, br.y, bw * pct.clamp(0, 100) / 100, 4), 2, rgb(0xF4EFE6));
+}
+
+// ======================================================================= istantanee e anteprima
+impl Desk {
+    /// Anteprima rapida (Spazio): pannello sopra le finestre; None la chiude.
+    pub fn quick_look(&mut self, f: Option<Id>) {
+        match f.filter(|&f| self.fs.exists(f)) {
+            Some(f) if !(self.overlay == Overlay::QuickLook && self.ql == Some(f)) => {
+                self.ql = Some(f);
+                self.overlay = Overlay::QuickLook;
+                self.overlay_t0 = self.now;
+            }
+            _ => {
+                self.ql = None;
+                if self.overlay == Overlay::QuickLook {
+                    self.overlay = Overlay::None;
+                }
+            }
+        }
+        self.scene_ok = false;
+    }
+
+    fn ql_rect(&self) -> Rect {
+        let w = (self.w * 62 / 100).max(260);
+        let h = (self.h * 70 / 100).max(180);
+        Rect::new((self.w - w) / 2, (self.h - h) / 2 + self.th.bar_h / 2, w, h)
+    }
+
+    fn ql_key(&mut self, k: Key, m: Mods) {
+        match k {
+            Key::Char(' ') | Key::Esc => self.quick_look(None),
+            Key::Enter => {
+                if let Some(f) = self.ql {
+                    self.quick_look(None);
+                    self.open(AppKind::Preview, Some(f));
+                }
+            }
+            Key::Char('y') if m.cmd() => self.quick_look(None),
+            _ => {
+                // Le frecce scorrono la selezione dell'app sotto (File) e l'anteprima la segue.
+                if let Some(i) = self.top_index() {
+                    let used = {
+                        let mut cx = ctx!(self);
+                        self.wins[i].app.key(&mut cx, k, m)
+                    };
+                    self.reqs.retain(|r| !matches!(r, Req::QuickLook(_)));
+                    if used {
+                        if let Some(f) = self.wins[i].app.selected() {
+                            self.ql = Some(f);
+                        }
+                    }
+                }
+            }
+        }
+        self.scene_ok = false;
+    }
+
+    /// Clic nell'anteprima rapida. False se il clic è fuori (prosegue sotto e la chiude).
+    fn ql_press(&mut self, x: i32, y: i32) -> bool {
+        let r = self.ql_rect();
+        if !r.contains(x, y) {
+            self.quick_look(None);
+            return false;
+        }
+        if Rect::new(r.x + 10, r.y + 8, 16, 16).inset(-4).contains(x, y) {
+            self.quick_look(None);
+        } else if Rect::new(r.r() - 170, r.y + 6, 160, 24).contains(x, y) {
+            if let Some(f) = self.ql {
+                self.quick_look(None);
+                self.open(AppKind::Preview, Some(f));
+            }
+        }
+        true
+    }
+
+    fn paint_quicklook(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let Some(f) = self.ql.filter(|&f| self.fs.exists(f)) else { return };
+        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 200).min(1024) as i32, self.cfg.spring);
+        let r0 = self.ql_rect();
+        let k = 900 + t * 100 / 1024;
+        let r = Rect::new(r0.cx() - r0.w * k / 2000, r0.cy() - r0.h * k / 2000, r0.w * k / 1000, r0.h * k / 1000);
+        let old = p.opacity;
+        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
+        p.shadow(r, 12, 40, 14, rgba(0, 140));
+        p.frost(r, 12, if th.dark { rgba(0x222225, 225) } else { rgba(0xF4F4F6, 225) });
+        p.stroke(r, 12, 1, th.glass_border);
+        let n = self.fs.node(f).clone();
+        // Barra: chiudi, nome, «Apri con Anteprima».
+        p.circle(r.x + 18, r.y + 16, 6, th.red);
+        draw_sym(p, &mut self.icons, Sym::Close, Rect::new(r.x + 14, r.y + 12, 8, 8), rgba(0, 150));
+        p.text_center(Rect::new(r.x + 40, r.y + 4, r.w - 220, 24), th.fs, &n.name, th.text, Weight::Bold);
+        let br = Rect::new(r.r() - 170, r.y + 6, 160, 22);
+        p.rrect(br, 6, th.sel_soft);
+        p.text_center(br, th.fs_small, "Apri con Anteprima", th.text, Weight::Medium);
+        let body = Rect::new(r.x + 14, r.y + 36, r.w - 28, r.h - 50);
+        match &n.kind {
+            Kind::Image { .. } | Kind::Video { .. } => {
+                let (aw, ah) = aspect(&self.fs, f);
+                let s = (body.w * 1024 / aw.max(1)).min(body.h * 1024 / ah.max(1));
+                let ir = body.centered(aw * s / 1024, ah * s / 1024);
+                let d = p.dev(ir);
+                // I video si muovono nell'anteprima.
+                let frame = if matches!(n.kind, Kind::Video { .. }) { (self.now / 200) as i32 * 16 } else { 0 };
+                let b = self.thumbs.frame(&self.fs, f, d.w.clamp(1, 1600), d.h.clamp(1, 1000), frame).clone();
+                p.image(&b, ir, 4);
+            }
+            Kind::Text(t) | Kind::Code(t) => {
+                let page = Rect::new(body.cx() - body.w.min(640) / 2, body.y, body.w.min(640), body.h);
+                p.fill(page, rgb(0xFFFFFF));
+                let oc = p.clip_to(page.inset(20));
+                let face = if matches!(n.kind, Kind::Code(_)) { crate::text::Face::Mono } else { crate::text::Face::Ui };
+                for (i, l) in t.lines().enumerate() {
+                    p.text_ex(page.x + 24, page.y + 22 + i as i32 * (th.fs + 6), th.fs, l, rgb(0x1D1D1F), face, Weight::Regular);
+                }
+                p.restore(oc);
+            }
+            Kind::Audio { title, artist, album, secs, .. } => {
+                let s = body.h.min(body.w / 2) * 7 / 10;
+                let ar = Rect::new(body.x + body.w / 6, body.cy() - s / 2, s, s);
+                let d = p.dev(ar);
+                let b = self.thumbs.get(&self.fs, f, d.w, d.h).clone();
+                p.shadow(ar, 8, 16, 6, rgba(0, 90));
+                p.image(&b, ar, 8);
+                let tx = ar.r() + 30;
+                p.text_b(tx, ar.y + 10, th.fs_title * 3 / 2, title, th.text);
+                p.text(tx, ar.y + 20 + th.fs_title * 2, th.fs, artist, th.text2);
+                p.text(tx, ar.y + 30 + th.fs_title * 2 + th.fs, th.fs, album, th.text2);
+                p.text(tx, ar.y + 40 + th.fs_title * 2 + th.fs * 2, th.fs_small, &format!("{}:{:02}", secs / 60, secs % 60), th.text3);
+            }
+            _ => {
+                let s = body.h.min(160);
+                draw_app(p, &mut self.icons, file_icon(&n.kind, &n.name), Rect::new(body.cx() - s / 2, body.cy() - s * 3 / 4, s, s));
+                let info = if n.is_dir() { format!("Cartella — {} elementi", self.fs.count(f)) } else { format!("{} — {}", n.type_name(), crate::fs::human_size(n.size)) };
+                p.text_center(Rect::new(body.x, body.cy() + s / 3, body.w, th.fs + 8), th.fs, &info, th.text2, Weight::Regular);
+            }
+        }
+        p.opacity = old;
+    }
+
+    // ------------------------------------------------------------------ istantanee
+
+    /// Cmd+Maiusc+4 (selezione) o Cmd+Maiusc+5 (barra con cattura e registrazione).
+    pub fn start_capture(&mut self, mode: CapMode, bar: bool) {
+        self.overlay = Overlay::Capture;
+        self.cap_mode = mode;
+        self.cap_bar = bar;
+        self.cap_sel = if bar { Some(Rect::new(self.w / 4, self.h / 4, self.w / 2, self.h / 2)) } else { None };
+        self.cap_drag = None;
+        self.scene_ok = false;
+    }
+
+    /// Chiede un'istantanea (o l'avvio di una registrazione) della zona `r`, presa dal prossimo fotogramma.
+    pub fn capture_now(&mut self, r: Rect, record: bool) {
+        self.overlay = Overlay::None;
+        self.pending_cap = Some((r.intersect(&Rect::new(0, 0, self.w, self.h)), record));
+        self.scene_ok = false;
+    }
+
+    fn capture_toolbar(&self) -> Vec<(Rect, u8)> {
+        let bw = 34;
+        let n = 9;
+        let w = n * bw + 120;
+        let x0 = (self.w - w) / 2;
+        let dock = if matches!(self.cfg.dock, DockPos::Floating | DockPos::Bottom | DockPos::Panel) { self.cfg.dock_size + 24 } else { 0 };
+        let y = self.h - dock - 64.min(self.h / 5);
+        let mut v = Vec::new();
+        for i in 0..7 {
+            let gap = if i >= 3 { 14 } else { 0 } + if i >= 5 { 14 } else { 0 };
+            v.push((Rect::new(x0 + 10 + i * bw + gap, y + 8, bw - 4, bw - 4), i as u8));
+        }
+        v.push((Rect::new(x0 + w - 100, y + 9, 90, bw - 6), 10));
+        v
+    }
+
+    fn capture_bar_rect(&self) -> Rect {
+        let t = self.capture_toolbar();
+        let a = t[0].0;
+        let b = t.last().unwrap().0;
+        Rect::new(a.x - 10, a.y - 8, b.r() - a.x + 20, a.h + 16)
+    }
+
+    fn capture_press(&mut self, x: i32, y: i32) {
+        if self.cap_bar && self.capture_bar_rect().contains(x, y) {
+            if let Some(&(_, id)) = self.capture_toolbar().iter().find(|(r, _)| r.contains(x, y)) {
+                match id {
+                    0 => self.overlay = Overlay::None,
+                    1 => self.cap_mode = CapMode::Full,
+                    2 => self.cap_mode = CapMode::Window,
+                    3 => self.cap_mode = CapMode::Area,
+                    4 => self.cap_mode = CapMode::RecFull,
+                    5 => self.cap_mode = CapMode::RecArea,
+                    6 => {}
+                    _ => self.capture_commit(),
+                }
+            }
+            return;
+        }
+        match self.cap_mode {
+            CapMode::Window => {
+                if let Some(i) = self.win_at(x, y) {
+                    let f = self.wins[i].frame;
+                    self.capture_now(f, false);
+                }
+            }
+            CapMode::Full | CapMode::RecFull => {
+                if !self.cap_bar {
+                    self.capture_commit();
+                }
+            }
+            _ => {
+                self.cap_drag = Some((x, y));
+                self.cap_sel = Some(Rect::new(x, y, 0, 0));
+            }
+        }
+    }
+
+    fn capture_commit(&mut self) {
+        let full = Rect::new(0, 0, self.w, self.h);
+        match self.cap_mode {
+            CapMode::Full => self.capture_now(full, false),
+            CapMode::RecFull => self.capture_now(full, true),
+            CapMode::Area => self.capture_now(self.cap_sel.unwrap_or(full), false),
+            CapMode::RecArea => self.capture_now(self.cap_sel.unwrap_or(full), true),
+            CapMode::Window => {
+                if let Some(i) = self.top_index() {
+                    let f = self.wins[i].frame;
+                    self.capture_now(f, false);
+                }
+            }
+        }
+    }
+
+    fn capture_key(&mut self, k: Key) {
+        match k {
+            Key::Esc => self.overlay = Overlay::None,
+            // Spazio: dalla selezione alla finestra e ritorno (Mac).
+            Key::Char(' ') => self.cap_mode = if self.cap_mode == CapMode::Window { CapMode::Area } else { CapMode::Window },
+            Key::Enter => self.capture_commit(),
+            _ => {}
+        }
+        self.scene_ok = false;
+    }
+
+    fn now_min(&self) -> u32 {
+        crate::fs::mins_of(self.time.day, self.time.month - 1, self.time.year, self.time.hour, self.time.min)
+    }
+
+    fn stamp(&self) -> String {
+        let t = self.time;
+        format!("{}-{:02}-{:02} alle {:02}.{:02}.{:02}", t.year, t.month, t.day, t.hour, t.min, t.sec)
+    }
+
+    /// Dopo il disegno della scena: salva l'istantanea in attesa e i fotogrammi della registrazione.
+    fn capture_from_scene(&mut self) {
+        let s = self.scale;
+        let dev = |r: Rect| Rect::new(r.x * s / 256, r.y * s / 256, r.w * s / 256, r.h * s / 256);
+        if let Some((r, record)) = self.pending_cap.take() {
+            let d = dev(r).intersect(&Rect::new(0, 0, self.dw, self.dh));
+            if d.is_empty() {
+                return;
+            }
+            if record {
+                self.rec = Some(Recording { area: d, frames: Vec::new(), last: 0, t0: self.now });
+                self.notify(AppKind::Music, "Registrazione dello schermo", "Fai clic sul pulsante rosso nella barra per fermarla");
+            } else {
+                let b = self.crop(d, 0);
+                self.fs.captures.push(b);
+                let cap = self.fs.captures.len() as u32;
+                let name = format!("Istantanea {}.png", self.stamp());
+                let name = self.fs.free_name(self.fs.desktop, &name);
+                let desk = self.fs.desktop;
+                let now = self.now_min();
+                let f = self.fs.add(desk, &name, Kind::Image { scene: crate::art::Scene::Mountains, seed: 0, w: d.w as u32, h: d.h as u32, cap }, (d.w * d.h * 3) as u64 / 2, now);
+                self.cap_thumb = Some((f, self.now));
+                self.cap_flash = Some(self.now);
+                self.scene_ok = false;
+            }
+        }
+        // Registrazione: un fotogramma ogni 200 ms, largo al massimo 640 px.
+        let due = self.rec.as_ref().map_or(false, |r| self.now.wrapping_sub(r.last) >= 200 && r.frames.len() < 600);
+        if due {
+            let area = self.rec.as_ref().unwrap().area;
+            let maxw = 640;
+            let b = self.crop(area, maxw);
+            let r = self.rec.as_mut().unwrap();
+            r.frames.push(b);
+            r.last = self.now;
+        }
+    }
+
+    /// Ritaglio della scena (pixel del dispositivo); `maxw` > 0 riduce la larghezza.
+    fn crop(&self, d: Rect, maxw: i32) -> Bitmap {
+        let mut b = Bitmap::new(d.w, d.h, 0);
+        let dw = self.dw as usize;
+        for y in 0..d.h {
+            let src = (d.y + y) as usize * dw + d.x as usize;
+            b.px[(y * d.w) as usize..((y + 1) * d.w) as usize].copy_from_slice(&self.scene[src..src + d.w as usize]);
+        }
+        if maxw > 0 && d.w > maxw {
+            b.downscale(maxw, d.h * maxw / d.w)
+        } else {
+            b
+        }
+    }
+
+    pub fn stop_recording(&mut self) {
+        let Some(rec) = self.rec.take() else { return };
+        if rec.frames.is_empty() {
+            return;
+        }
+        let first = self.fs.captures.len() as u32 + 1;
+        let n = rec.frames.len() as u32;
+        let (w, h) = (rec.frames[0].w, rec.frames[0].h);
+        self.fs.captures.extend(rec.frames);
+        let name = format!("Registrazione schermo {}.mov", self.stamp());
+        let name = self.fs.free_name(self.fs.desktop, &name);
+        let desk = self.fs.desktop;
+        let now = self.now_min();
+        let secs = (n / 5).max(1);
+        let f = self.fs.add(desk, &name, Kind::Video { scene: crate::art::Scene::City, seed: 0, secs, cap: first, frames: n }, (w * h) as u64 * n as u64 / 10, now);
+        self.cap_thumb = Some((f, self.now));
+        self.scene_ok = false;
+    }
+
+    /// Pulsante rosso di stop nella barra durante la registrazione.
+    pub fn rec_button(&self) -> Rect {
+        let bh = self.th.bar_h;
+        let x = if self.cfg.clock_center { (self.w / 2) - 120 } else { self.w / 2 };
+        Rect::new(x - bh, 0, bh, bh)
+    }
+
+    fn cap_thumb_rect(&self) -> Rect {
+        let w = (self.w / 7).clamp(80, 220);
+        let h = w * 2 / 3;
+        Rect::new(self.w - w - 20, self.h - h - 20 - if self.cfg.dock == DockPos::Floating || self.cfg.dock == DockPos::Bottom { self.cfg.dock_size + 24 } else { 0 }, w, h)
+    }
+
+    fn paint_capture(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let full = Rect::new(0, 0, self.w, self.h);
+        match self.cap_mode {
+            CapMode::Window => {
+                p.fill(full, rgba(0, 40));
+                if let Some(i) = self.win_at(self.mx, self.my) {
+                    let f = self.wins[i].frame;
+                    p.rrect(f, th.radius, rgba(0x4C9AFF, 90));
+                }
+            }
+            CapMode::Area | CapMode::RecArea => {
+                match self.cap_sel.filter(|r| r.w > 0) {
+                    Some(r) => {
+                        // Scurisce fuori dalla selezione.
+                        p.fill(Rect::new(0, 0, self.w, r.y), rgba(0, 90));
+                        p.fill(Rect::new(0, r.b(), self.w, self.h - r.b()), rgba(0, 90));
+                        p.fill(Rect::new(0, r.y, r.x, r.h), rgba(0, 90));
+                        p.fill(Rect::new(r.r(), r.y, self.w - r.r(), r.h), rgba(0, 90));
+                        p.stroke(r, 0, 1, rgb(0xFFFFFF));
+                        let s = format!("{} × {}", r.w * self.scale / 256, r.h * self.scale / 256);
+                        p.text(r.r() + 6, r.b() + 4, th.fs_small, &s, rgb(0xFFFFFF));
+                    }
+                    None => p.fill(full, rgba(0, 30)),
+                }
+                if !self.cap_bar {
+                    // Mirino con le coordinate (Mac).
+                    p.fill(Rect::new(self.mx - 10, self.my, 21, 1), rgb(0xFFFFFF));
+                    p.fill(Rect::new(self.mx, self.my - 10, 1, 21), rgb(0xFFFFFF));
+                    let s = format!("{}  {}", self.mx * self.scale / 256, self.my * self.scale / 256);
+                    p.text(self.mx + 8, self.my + 8, th.fs_small, &s, rgb(0xFFFFFF));
+                }
+            }
+            _ => p.fill(full, rgba(0, 30)),
+        }
+        if self.cap_bar {
+            let br = self.capture_bar_rect();
+            self.panel(p, br, 12);
+            let syms = [Sym::Close, Sym::Display, Sym::Window, Sym::Crop, Sym::Film, Sym::Slideshow, Sym::ChevronDown];
+            for (r, id) in self.capture_toolbar() {
+                if id == 10 {
+                    let rec = matches!(self.cap_mode, CapMode::RecFull | CapMode::RecArea);
+                    ui::button(p, r, if rec { "Registra" } else { "Cattura" }, true, &th);
+                    continue;
+                }
+                let on = match id {
+                    1 => self.cap_mode == CapMode::Full,
+                    2 => self.cap_mode == CapMode::Window,
+                    3 => self.cap_mode == CapMode::Area,
+                    4 => self.cap_mode == CapMode::RecFull,
+                    5 => self.cap_mode == CapMode::RecArea,
+                    _ => false,
+                };
+                if on {
+                    p.rrect(r, 6, th.sel_soft);
+                }
+                draw_sym(p, &mut self.icons, syms[id as usize], r.inset(7), th.text);
+                if id == 4 || id == 5 {
+                    p.circle(r.r() - 6, r.b() - 6, 3, th.red);
+                }
+            }
+        }
+    }
+
+    /// Lampo dopo lo scatto, miniatura in basso a destra e pulsante di stop della registrazione.
+    fn paint_capture_feedback(&mut self, p: &mut Painter) {
+        let th = self.th;
+        if let Some(t0) = self.cap_flash {
+            let a = 255 - (self.now.wrapping_sub(t0).min(400) * 255 / 400);
+            p.fill(Rect::new(0, 0, self.w, self.h), rgba(0xFFFFFF, (a / 2) as u8));
+        }
+        if let Some((f, _)) = self.cap_thumb {
+            if self.fs.exists(f) {
+                let r = self.cap_thumb_rect();
+                let d = p.dev(r);
+                let b = self.thumbs.get(&self.fs, f, d.w, d.h).clone();
+                p.shadow(r, 6, 14, 4, rgba(0, 120));
+                p.rrect(r.inset(-3), 8, rgb(0xFFFFFF));
+                p.image(&b, r, 5);
+            }
+        }
+        if self.rec.is_some() && self.bar_visible() {
+            let r = self.rec_button();
+            p.circle(r.cx(), r.cy(), r.h / 2 - 3, th.red);
+            p.rrect(r.centered(r.h / 3, r.h / 3), 2, rgb(0xFFFFFF));
+        }
+    }
+
+    // ------------------------------------------------------------------ scorciatoie Mac
+
+    fn hide_app(&mut self, a: AppKind) {
+        for w in self.wins.iter_mut().filter(|w| w.app.kind() == a) {
+            w.min = true;
+        }
+        self.scene_ok = false;
+    }
+
+    fn hide_others(&mut self) {
+        let a = self.active_app();
+        for w in self.wins.iter_mut().filter(|w| Some(w.app.kind()) != a) {
+            w.min = true;
+        }
+        self.scene_ok = false;
+    }
+
+    /// Cmd+<: passa alla prossima finestra della stessa app.
+    fn cycle_app_windows(&mut self) {
+        let Some(i) = self.top_index() else { return };
+        let a = self.wins[i].app.kind();
+        if let Some(j) = self.wins.iter().position(|w| w.app.kind() == a && w.space == self.space && !w.min) {
+            if j != i {
+                self.raise(j);
+            }
+        }
+    }
+
+    /// Cmd+Alt+Esc: elenco delle app con «Uscita forzata».
+    fn force_quit_menu(&mut self) {
+        let apps = self.switch_apps();
+        if apps.is_empty() {
+            return;
+        }
+        let mut v: Vec<MenuItem> = vec![MenuItem::new("Uscita forzata dalle applicazioni", "", 0).enabled(false)];
+        for (i, a) in apps.iter().enumerate().take(19) {
+            v.push(MenuItem::new(a.name(), "", 980 + i as u16));
+        }
+        self.open_context(v, self.w / 2 - 120, self.h / 3, None);
+    }
+}
+
+/// Manuale di un'app in Biblioteca: (file in docs/manuali, nome nel menu Aiuto).
+fn manual(k: Option<AppKind>) -> (&'static str, &'static str) {
+    match k {
+        Some(AppKind::Photos) => ("kairos.md", "Kairos"),
+        Some(AppKind::Lumen) => ("lumen.md", "Lumen"),
+        Some(AppKind::Music) => ("musica.md", "Musica"),
+        Some(AppKind::Diapason) => ("diapason.md", "Diapason"),
+        Some(AppKind::Moviola) => ("moviola.md", "Moviola"),
+        Some(AppKind::Biblioteca) => ("biblioteca.md", "Biblioteca"),
+        _ => ("haikuos.md", "HaikuOS"),
+    }
+}

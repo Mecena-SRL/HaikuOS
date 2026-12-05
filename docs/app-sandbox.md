@@ -1,5 +1,7 @@
 # App in sandbox con risorse dinamiche
 
+La scelta tra esecuzione nativa e CPU ospite è documentata in [cpu-runtime.md](cpu-runtime.md).
+
 > Stato: prototipo host (`mk/src/sandbox.rs`, 11 test in `mk/tests/sandbox.rs`, prova all'avvio in QEMU x86-64 e ARM64). Le quote vere le decide il registro del monolite (`mk/src/ledger.rs`); i test usano quello vero. Le ipotesi non verificate sono segnate **da verificare**.
 > Livello 4 di [microkernel-layers.md](microkernel-layers.md).
 
@@ -39,7 +41,7 @@ Insieme a bit di `haiku-caps`: `DISPLAY`, `INPUT`, `AUDIO`, `FS_READ`, `FS_WRITE
 
 ## 4. Contratto di traduzione
 
-Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Lo stesso binario di app funziona su GBA, ARM64 e x86-64: cambia solo il layer sotto. **da verificare** quando esisterà un binario di app portabile (oggi le app sono compilate per architettura).
+Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Il formato dei messaggi è indipendente dalla CPU; un binario nativo resta specifico per ISA. Il funzionamento dello stesso eseguibile su più ISA dipende da un motore ospite, non dal contratto dei messaggi.
 
 | Byte 0 | Nome | Resto |
 |---|---|---|

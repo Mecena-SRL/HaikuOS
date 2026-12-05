@@ -1,0 +1,27 @@
+//! App di sistema della scrivania.
+pub mod about;
+pub mod calendar;
+pub mod clock;
+pub mod contacts;
+pub mod mail;
+pub mod mini;
+pub mod calc;
+pub mod dict;
+pub mod documents;
+pub mod editor;
+pub mod fonts;
+pub mod fonts_view;
+pub mod files;
+pub mod music;
+pub mod photos;
+pub mod preview;
+pub mod settings;
+pub mod terminal;
+pub mod web;
+pub mod tools;
+pub mod phone;
+pub mod server;
+pub mod diapason;
+pub mod moviola;
+pub mod biblioteca;
+pub mod lumen;

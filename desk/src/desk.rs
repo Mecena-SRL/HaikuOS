@@ -169,6 +169,7 @@ pub struct Desk {
     pub fonts: Fonts,
     pub icons: Icons,
     pub fs: Fs,
+    pub office_store: Option<crate::app::OfficeStore>,
     pub thumbs: Thumbs,
     pub media: Media,
     pub wins: Vec<Win>,
@@ -252,6 +253,7 @@ macro_rules! ctx {
     ($s:ident) => {
         Ctx {
             fs: &mut $s.fs,
+            office_store: $s.office_store,
             media: &mut $s.media,
             th: &$s.th,
             cfg: &mut $s.cfg,
@@ -303,6 +305,7 @@ impl Desk {
             fonts: Fonts::new(),
             icons: Icons::new(),
             fs: Fs::new(),
+            office_store: None,
             thumbs: Thumbs::default(),
             media: Media { volume: 650, ..Media::default() },
             wins: Vec::new(),
@@ -510,6 +513,8 @@ impl Desk {
             AppKind::Settings => Box::new(apps::settings::Settings::new()),
             AppKind::Editor => Box::new(apps::editor::Editor::new(fs, file)),
             AppKind::Documents => Box::new(apps::documents::Documents::new(fs, file)),
+            AppKind::Griglia => Box::new(apps::griglia::Griglia::new(fs, file)),
+            AppKind::Scena => Box::new(apps::scena::Scena::new(fs, file)),
             AppKind::Calculator => Box::new(apps::calc::Calc::new()),
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.
@@ -586,7 +591,8 @@ impl Desk {
 
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
-        let k = app_for(&self.fs.node(f).kind);
+        let Some(node) = self.fs.get(f) else { return };
+        let k = app_for_file(&node.kind, &node.name);
         self.open(k, Some(f));
     }
 
@@ -2681,7 +2687,7 @@ impl Desk {
     fn lp_folder_name(a: AppKind, b: AppKind) -> String {
         let cat = |k: AppKind| match k {
             AppKind::Photos | AppKind::Music | AppKind::Preview => "Multimedia",
-            AppKind::Editor | AppKind::Documents | AppKind::Calculator => "Produttività",
+            AppKind::Editor | AppKind::Documents | AppKind::Griglia | AppKind::Scena | AppKind::Calculator => "Produttività",
             _ => "Utility",
         };
         if cat(a) == cat(b) { cat(a).into() } else { "Cartella".into() }
@@ -4782,7 +4788,9 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Terminal => "Riga di comando",
         AppKind::Settings => "Impostazioni di sistema",
         AppKind::Editor => "Editor di testo",
-        AppKind::Documents => "Documenti con titoli e stili",
+        AppKind::Documents => "Scrittura, stili e interruzioni",
+        AppKind::Griglia => "Fogli di calcolo e formule",
+        AppKind::Scena => "Modifica e presenta diapositive",
         AppKind::Calculator => "Calcoli e conversioni",
         AppKind::Dictionary => "Parole e traduzioni",
         AppKind::Studio => "Crea e gioca videogiochi",
@@ -4832,7 +4840,7 @@ impl Desk {
                 0 => self.pinned.clone(),
                 1 => ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).collect(),
                 2 => vec![AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Studio],
-                3 => vec![AppKind::Editor, AppKind::Calculator],
+                3 => vec![AppKind::Documents, AppKind::Griglia, AppKind::Scena, AppKind::Editor, AppKind::Calculator],
                 4 => vec![AppKind::Files, AppKind::Terminal, AppKind::Disks, AppKind::Settings, AppKind::About],
                 _ => Vec::new(),
             };

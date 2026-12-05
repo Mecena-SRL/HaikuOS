@@ -79,3 +79,114 @@ cd hgpu && cargo test
 cd desk && cargo test --lib art_gpu
 cd x86 && ./scripts/build.sh && ./scripts/test-virtio-gpu.sh
 ```
+
+## 8. Primo pass grafico (backend CPU di riferimento)
+
+`haiku_gpu::render` è il primo contratto minimo per un **draw**, distinto dal linguaggio di
+calcolo descritto sopra. `CpuPass` riceve dal chiamante i buffer colore RGBA8 e profondità
+a 16 bit; `Texture` prende in prestito i texel. Non usa heap, dipendenze esterne o codice
+`unsafe`. `draw_triangle` prende vertici già proiettati sullo schermo e implementa campionamento
+al centro del pixel, ritaglio ai bordi, regola top-left, interpolazione affine di UV e profondità,
+texture nearest e test di profondità. Non è ancora una API completa tipo Metal/OpenGL: non
+ci sono presentazione, shader di vertice/frammento, prospettiva, blending o code applicative.
+
+Questo pass gira **sulla CPU**: serve come fallback e come riferimento per verificare lo stesso
+disegno su un futuro backend virgl. Il percorso virgl già presente resta il percorso **compute**;
+questo pass non aggiunge draw hardware, un driver nativo o una prova su GPU fisiche.
+Test: `cargo test --manifest-path hgpu/Cargo.toml --test render`.
+Anteprima host: `cargo run --release --manifest-path hgpu/Cargo.toml --example render_ppm > triangle.ppm`.
+
+## 9. Registrazione e invio di un pass
+
+`haiku_gpu::commands` introduce tre fasi separate, senza heap:
+
+1. `Recorder` prende in prestito un buffer di comandi fornito dall'app. Il descrittore del
+   pass decide se conservare o inizializzare colore e profondità, indipendentemente.
+2. Una texture si associa per indice nella tabella del pass. Ogni draw non indicizzato
+   indica primo vertice e quantità: solo liste di triangoli complete. `finish()` rende la
+   lista immutabile. `validate()` controlla ogni comando e restituisce il primo errore con il
+   suo indice, prima di toccare colore o profondità.
+3. Il backend legge da `ValidatedPass` i draw ordinati e le risorse risolte. Il backend
+   CPU esegue in modo sincrono con `CpuPass::submit()` (oppure `execute()` con un pass
+   già validato). L'esempio `render_ppm` usa il percorso registrazione → invio.
+
+È un contratto Rust locale: gli array di risorse sono prestiti, non handle con permessi.
+Non ci sono ancora ABI tra processi, comandi hardware, fence, coda asincrona, shader di
+vertice/frammento o swapchain. Il backend virgl compute non è coinvolto in questo pass.
+Test del contratto: `cargo test --manifest-path hgpu/Cargo.toml --test commands`.
+
+## Precisione e pass a risoluzione indipendente
+
+- `surface::{View, ViewMut}`: superfici prestate con dimensione e stride
+  verificati. Le righe di padding non vengono lette come pixel né scritte.
+- `commands::DrawPerspective`: rapporto 1/w esplicito, conservato in una
+  vista parallela ai vertici e verificato prima di clear e disegno. Le UV
+  sono corrette in prospettiva; z è già profondità di finestra. Clipping
+  omogeneo e proiezione restano a monte. Pesi uguali usano il percorso affine.
+- `composite::blit`: nearest o bilineare al centro del pixel, gain in luce
+  lineare, sostituzione o Porter–Duff source-over premoltiplicato. RGBA UNORM
+  16 per canale, **lineare SDR**, non f16/HDR. Il filtro dei pixel trasparenti
+  non incorpora RGB estraneo all'alpha. Il blit 1:1 evita i calcoli di
+  campionamento; source-over elabora due pixel per vettore su x86-64 quando
+  SSE2 è abilitato nel target. Il percorso scalare resta disponibile sugli
+  altri target ed è il riferimento bit per bit.
+- Tutti questi sono percorsi **CPU**. Questo non aggiunge una compatibilità API
+  Metal/Vulkan/OpenGL, né sposta quei pass su una GPU fisica. Il pass
+  successivo del driver deve preservare lo stesso contratto.
+
+[Riferimento source-over W3C](https://www.w3.org/TR/compositing-1/).
+
+### Compute RGBA32F per compositing
+
+`rgba32` contiene un pass source-over su RGBA lineare premoltiplicato.
+L'IR conserva il valore float come bit binary32, con operazioni ADD/MUL
+float distinte dalle operazioni intere. Il dispatch usa tre buffer distinti
+da 16 byte per pixel e protegge le lane eccedenti. L'interprete CPU e la
+traduzione TGSI condividono la definizione del pass; il percorso CPU diretto
+accetta stride e non alloca. Le primarie comuni e la linearizzazione sono
+responsabilità del chiamante. Il profilo di contratto non richiede parità
+bit per bit fra driver per subnormali, eccezioni o contrazione FMA.
+
+L'immagine opzionale `virgl-resize-test` verifica anche upload dei due
+ingressi, compute, fence e readback FP32. Il caso con frazioni binarie
+ha confronto esatto CPU, inclusi HDR numerico e alpha; non è una
+misura di throughput né la prova di un driver fisico.
+
+### Percorso ibrido per RGBA32F
+
+`rgba32_hybrid::source_over` è il punto di ingresso condiviso fra la
+libreria e il servizio grafico interno x86. Riceve superfici strided già
+lineari; aggrega le superfici dense senza copie nel router e rispetta il
+padding delle altre. Le policy sono CPU, GPU richiesta e selezione per
+costo. Auto confronta il tempo stimato della CPU con il tempo critico di
+GPU + CPU, includendo il costo fisso e per pixel di staging, trasferimenti
+e fence. Senza dispositivo, o se la stima non giustifica il lancio, esegue
+su CPU. Le stime sono del chiamante: non c'è ancora autotuning di questo
+pass in produzione.
+
+Il backend virgl x86 accoda upload dei due ingressi, compute e readback
+con una fence per comando. Fra l'invio e l'attesa, la CPU elabora la
+parte disgiunta. Si riusano lo shader e tre buffer di staging da 64 KiB
+(fino a 4.096 pixel per batch). Nessun DMA su memoria dell'app; su errore
+Auto ricalcola il batch fallito sulla CPU, senza usare un readback
+parziale e senza inviare altri batch di quel lavoro al dispositivo.
+Su timeout il driver ferma la coda e conserva i buffer ancora esposti
+al dispositivo. Input finiti; non si promette parità IEEE bit a bit
+per tutte le GPU, subnormali o contrazione FMA.
+
+L'immagine di verifica alterna nel kernel policy CPU, mista e GPU, con
+una soglia sintetica solo per esercitare entrambi i percorsi. In QEMU il
+pass misto confronta 9.514 pixel contro la CPU, poi riusa gli stessi
+buffer per un secondo fotogramma. La modalità CPU senza virgl verifica
+la degradazione automatica quando la capacità compute manca:
+
+```sh
+KERNEL_FEATURES=virgl-resize-test bash x86/scripts/build.sh
+bash x86/scripts/test-virgl-resize.sh
+VIRGL_CPU_ONLY=1 bash x86/scripts/test-virgl-resize.sh
+```
+
+Questo collegamento non è un'ABI GPU per processi non fidati: manca un
+servizio applicativo con quote/handle e import/export di risorse. Non
+aggiunge un backend compute fisico, superfici residenti fra più pass,
+distribuzione su più GPU o accelerazione dei codec.

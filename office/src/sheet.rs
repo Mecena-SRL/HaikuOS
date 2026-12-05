@@ -1,5 +1,5 @@
 //! Fogli: griglia fissa di celle di testo. Formato nativo CSV (RFC 4180), e xlsx minimo.
-//! Le formule non sono ancora calcolate: **rinviato** (tappa 2b). Solo `core`, nessuna allocazione.
+//! Formule aritmetiche e funzioni di base, calcolate localmente. Solo `core`, nessuna allocazione.
 
 use crate::formats::{push, tag, text};
 use crate::text::Error;
@@ -30,6 +30,9 @@ impl Cell {
     }
 
     fn set(&mut self, s: &[u8]) -> Result<(), Error> {
+        if s.len() > CELL_MAX {
+            return Err(Error::TooLong);
+        }
         self.n = 0;
         for &b in s {
             self.push(b)?;
@@ -117,7 +120,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                     r += 1;
                     c = 0;
                     field_started = false;
-                    if r >= R {
+                    if r >= R && i < src.len() {
                         return Err(Error::OutOfGrid);
                     }
                 }
@@ -148,7 +151,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                     push(out, &mut o, b',')?;
                 }
                 let s = self.get(r, c);
-                let quote = s.iter().any(|&b| matches!(b, b',' | b'"' | b'\n'));
+                let quote = s.iter().any(|&b| matches!(b, b',' | b'"' | b'\n' | b'\r'));
                 if quote {
                     push(out, &mut o, b'"')?;
                 }
@@ -167,7 +170,8 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         Some(o)
     }
 
-    /// Scrive un xlsx minimo (una sola scheda, testo inline). `xml` è un buffer di lavoro.
+    /// Scrive un xlsx minimo (una scheda, testo inline, numeri e formule semplici).
+    /// `xml` è un buffer di lavoro.
     /// Errore `OutOfGrid` se una colonna supera la Z (xlsx minimo), `BufferTooSmall` se i buffer non bastano.
     pub fn write_xlsx(&self, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
         if self.used().1 > 26 {
@@ -200,17 +204,31 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
                 }
                 push(xml, &mut o, b'A' + c as u8)?;
                 for &b in rn { push(xml, &mut o, b)?; }
-                for &b in b"\" t=\"inlineStr\"><is><t xml:space=\"preserve\">" { push(xml, &mut o, b)?; }
-                for &b in s {
+                let (open, content, close): (&[u8], &[u8], &[u8]) =
+                    if let Some(f) = xlsx_formula(s) {
+                        (b"\"><f>", f, b"</f></c>")
+                    } else if core::str::from_utf8(s).ok().and_then(|n| n.parse::<f64>().ok()).is_some_and(f64::is_finite)
+                        && s.first() != Some(&b'+')
+                        && !(s.len() > 1 && s[0] == b'0' && s[1].is_ascii_digit())
+                        && !(s.len() > 2 && s.starts_with(b"-0") && s[2].is_ascii_digit())
+                    {
+                        (b"\"><v>", s, b"</v></c>")
+                    } else {
+                        (b"\" t=\"inlineStr\"><is><t xml:space=\"preserve\">", s, b"</t></is></c>")
+                    };
+                for &b in open { push(xml, &mut o, b)?; }
+                for &b in content {
                     let esc: &[u8] = match b {
                         b'&' => b"&amp;",
                         b'<' => b"&lt;",
                         b'>' => b"&gt;",
-                        _ => &[b],
+                        b'\r' => b"&#13;",
+                        b'\t' | b'\n' | 32..=255 => &[b],
+                        _ => return None,
                     };
                     for &e in esc { push(xml, &mut o, e)?; }
                 }
-                for &b in b"</t></is></c>" { push(xml, &mut o, b)?; }
+                for &b in close { push(xml, &mut o, b)?; }
             }
             for &b in b"</row>" { push(xml, &mut o, b)?; }
         }
@@ -227,7 +245,8 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         ).ok()
     }
 
-    /// Legge la prima scheda di un xlsx (testo inline o condiviso, valori numerici come testo).
+    /// Legge la prima scheda di un xlsx (testo inline/condiviso, numeri e formule).
+    /// Le formule condivise/array non sono supportate; non si perde in silenzio la formula.
     /// `xml` e `sst` sono buffer di lavoro.
     /// In caso di errore il foglio non cambia.
     pub fn read_xlsx(&mut self, xlsx: &[u8], xml: &mut [u8], sst: &mut [u8]) -> Result<(), Error> {
@@ -250,8 +269,20 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
             let end = i + find(&x[i..], b"</c>").ok_or(Error::Corrupt)?;
             let body = &x[i..end];
             i = end + 4;
-            let value: &[u8] = if kind == Some(&b"s"[..]) {
-                let k = num(body_between(body, b"<v>", b"</v>").ok_or(Error::Corrupt)?);
+            let formula = if let Some(at) = find(body, b"<f") {
+                let (name, close, empty, from) = tag(body, at).ok_or(Error::Corrupt)?;
+                if name != b"f" || close || empty
+                    || attr(&body[at + 1..from - 1], b"t").is_some_and(|t| t != b"normal")
+                {
+                    return Err(Error::UnsupportedLayout);
+                }
+                let stop = find(&body[from..], b"</f>").ok_or(Error::Corrupt)?;
+                Some(&body[from..from + stop])
+            } else { None };
+            let value: &[u8] = if let Some(f) = formula {
+                f
+            } else if kind == Some(&b"s"[..]) {
+                let k = num(body_between(body, b"<v>", b"</v>").ok_or(Error::Corrupt)?).ok_or(Error::Corrupt)?;
                 shared(&sst[..sn], k).ok_or(Error::Corrupt)?
             } else if kind == Some(&b"inlineStr"[..]) {
                 body_between(body, b"<t", b"</t>").map(after_gt).unwrap_or(b"")
@@ -260,6 +291,10 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
             };
             let mut tmp = [0u8; CELL_MAX * 2];
             let mut o = 0;
+            if formula.is_some() {
+                tmp[0] = b'=';
+                o = 1;
+            }
             text(value, &mut tmp, &mut o).ok_or(Error::TooLong)?;
             fresh.cell_mut(row, col)?.set(&tmp[..o])?;
         }
@@ -270,7 +305,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
 
 const CT_XLSX: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>";
 const RELS_XLSX: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>";
-const WORKBOOK: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Foglio1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
+const WORKBOOK: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Foglio1\" sheetId=\"1\" r:id=\"rId1\"/></sheets><calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>";
 const WB_RELS: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>";
 
 fn fmt_num(mut v: usize, buf: &mut [u8; 16]) -> &[u8] {
@@ -286,8 +321,11 @@ fn fmt_num(mut v: usize, buf: &mut [u8; 16]) -> &[u8] {
     &buf[k..]
 }
 
-fn num(s: &[u8]) -> usize {
-    s.iter().filter(|b| b.is_ascii_digit()).fold(0, |a, &d| a * 10 + (d - b'0') as usize)
+fn num(s: &[u8]) -> Option<usize> {
+    if s.is_empty() { return None; }
+    s.iter().try_fold(0usize, |a, &b| {
+        if b.is_ascii_digit() { a.checked_mul(10)?.checked_add((b - b'0') as usize) } else { None }
+    })
 }
 
 /// Testo dopo il primo `>` (per gli elementi `<t ...>testo`).
@@ -320,13 +358,37 @@ fn addr(r: &[u8]) -> Result<(usize, usize), Error> {
         if !b.is_ascii_uppercase() {
             return Err(Error::Corrupt);
         }
-        col = col * 26 + (b - b'A' + 1) as usize;
+        col = col.checked_mul(26).and_then(|n| n.checked_add((b - b'A' + 1) as usize)).ok_or(Error::OutOfGrid)?;
     }
-    let row = num(&r[split..]);
+    let row = num(&r[split..]).ok_or(Error::OutOfGrid)?;
     if col == 0 || row == 0 {
         return Err(Error::Corrupt);
     }
     Ok((row - 1, col - 1))
+}
+
+/// Esporta come formula attiva solo la grammatica locale. Funzioni o riferimenti
+/// esterni non diventano formule attive quando si apre una copia in un altro programma.
+fn xlsx_formula(s: &[u8]) -> Option<&[u8]> {
+    let f = s.strip_prefix(b"=").filter(|f| !f.is_empty())?;
+    let mut i = 0;
+    while i < f.len() {
+        match f[i] {
+            b'A'..=b'Z' => {
+                let start = i;
+                while f.get(i).is_some_and(u8::is_ascii_alphanumeric) { i += 1; }
+                let word = &f[start..i];
+                let next = f[i..].iter().copied().find(|&b| b != b' ');
+                if next == Some(b'(') {
+                    if !matches!(word, b"SUM" | b"AVERAGE" | b"MIN" | b"MAX" | b"COUNT" | b"IF") { return None; }
+                } else if addr(word).is_err() { return None; }
+            }
+            b'0'..=b'9' | b' ' | b'.' | b'+' | b'-' | b'*' | b'/' | b'(' | b')'
+            | b':' | b',' | b'=' | b'<' | b'>' => i += 1,
+            _ => return None,
+        }
+    }
+    Some(f)
 }
 
 fn body_between<'a>(h: &'a [u8], open: &[u8], close: &[u8]) -> Option<&'a [u8]> {
@@ -424,6 +486,7 @@ struct Parser<'a, const R: usize, const C: usize> {
     i: usize,
     sh: &'a Sheet<R, C>,
     depth: usize,
+    budget: &'a mut usize,
     why: Option<FormulaError>,
 }
 
@@ -433,6 +496,7 @@ pub enum FormulaError {
     Syntax,
     DivZero,
     Cycle,
+    Limit,
     Func,
     Empty,
     NotNumber,
@@ -445,6 +509,7 @@ impl FormulaError {
             FormulaError::Syntax => "#ERR!",
             FormulaError::DivZero => "#DIV/0!",
             FormulaError::Cycle => "#REF!",
+            FormulaError::Limit => "#CALC!",
             FormulaError::Func => "#NAME?",
             FormulaError::Empty | FormulaError::NotNumber => "#VALUE!",
         }
@@ -454,7 +519,8 @@ impl FormulaError {
         match self {
             FormulaError::Syntax => "Formula non valida: controlla parentesi e operatori",
             FormulaError::DivZero => "Divisione per zero",
-            FormulaError::Cycle => "Riferimento circolare",
+            FormulaError::Cycle => "Riferimento circolare o catena troppo lunga",
+            FormulaError::Limit => "La formula supera il limite di calcolo",
             FormulaError::Func => "Funzione sconosciuta: si usano SUM, AVERAGE, MIN, MAX, COUNT, IF",
             FormulaError::Empty => "Il riferimento punta a una cella vuota",
             FormulaError::NotNumber => "Il riferimento non contiene un numero",
@@ -559,16 +625,22 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
             (self.s.get(self.i) == Some(&b':')).then_some(())?;
             self.i += 1;
             let b = self.cell_ref()?;
+            if a.0 >= R || b.0 >= R || a.1 >= C || b.1 >= C {
+                self.why = Some(FormulaError::Limit);
+                return None;
+            }
             (self.s.get(self.i) == Some(&b')')).then_some(())?;
             self.i += 1;
             let (mut sum, mut n, mut lo, mut hi) = (0.0, 0usize, f64::MAX, f64::MIN);
             for r in a.0.min(b.0)..=a.0.max(b.0) {
                 for c in a.1.min(b.1)..=a.1.max(b.1) {
-                    if let Some(v) = self.sh.value_at(r, c, self.depth + 1) {
-                        sum += v;
-                        n += 1;
-                        lo = lo.min(v);
-                        hi = hi.max(v);
+                    match self.sh.eval_at(r, c, self.depth + 1, self.budget) {
+                        Ok(v) => { sum += v; n += 1; lo = lo.min(v); hi = hi.max(v); }
+                        Err(e @ (FormulaError::Limit | FormulaError::Cycle)) => {
+                            self.why = Some(e);
+                            return None;
+                        }
+                        Err(_) => {}
                     }
                 }
             }
@@ -586,7 +658,7 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
         }
         self.i = s;
         let (r, c) = self.cell_ref()?;
-        match self.sh.eval_at(r, c, self.depth + 1) {
+        match self.sh.eval_at(r, c, self.depth + 1, self.budget) {
             Ok(v) => Some(v),
             Err(e) => {
                 self.why.get_or_insert(e);
@@ -635,7 +707,7 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
 impl<const R: usize, const C: usize> Sheet<R, C> {
     /// Valore numerico di una cella: numero, oppure formula che inizia con `=`.
     pub fn value(&self, r: usize, c: usize) -> Option<f64> {
-        self.value_at(r, c, 0)
+        self.eval_at(r, c, 0, &mut 2048).ok()
     }
 
     /// Errore di una formula. `None` se la cella non è una formula o la formula vale.
@@ -643,7 +715,7 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         if self.get(r, c).first() != Some(&b'=') {
             return None;
         }
-        self.eval_at(r, c, 0).err()
+        self.eval_at(r, c, 0, &mut 2048).err()
     }
 
     /// Testo breve della cella in caso di errore (es. `#DIV/0!`), `None` se la cella mostra il valore.
@@ -666,17 +738,15 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         Ok(o)
     }
 
-    fn value_at(&self, r: usize, c: usize, depth: usize) -> Option<f64> {
-        self.eval_at(r, c, depth).ok()
-    }
-
-    fn eval_at(&self, r: usize, c: usize, depth: usize) -> Result<f64, FormulaError> {
+    fn eval_at(&self, r: usize, c: usize, depth: usize, budget: &mut usize) -> Result<f64, FormulaError> {
+        if *budget == 0 { return Err(FormulaError::Limit); }
+        *budget -= 1;
         if depth > 16 {
             return Err(FormulaError::Cycle); // riferimenti circolari
         }
         let t = self.get(r, c);
         if t.first() == Some(&b'=') {
-            let mut p = Parser { s: &t[1..], i: 0, sh: self, depth, why: None };
+            let mut p = Parser { s: &t[1..], i: 0, sh: self, depth, budget, why: None };
             let v = p.expr().ok_or(p.why.unwrap_or(FormulaError::Syntax))?;
             p.ws();
             return if p.i == p.s.len() { Ok(v) } else { Err(FormulaError::Syntax) };
@@ -684,13 +754,10 @@ impl<const R: usize, const C: usize> Sheet<R, C> {
         if t.is_empty() {
             return Err(FormulaError::Empty);
         }
-        let mut p = Parser { s: t, i: 0, sh: self, depth, why: None };
-        let v = p.number().ok_or(FormulaError::NotNumber)?;
-        if p.i == t.len() {
-            Ok(v)
-        } else {
-            Err(FormulaError::NotNumber)
-        }
+        core::str::from_utf8(t).ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .ok_or(FormulaError::NotNumber)
     }
 }
 
@@ -728,6 +795,32 @@ fn put(out: &mut [u8], o: &mut usize, s: &[u8]) -> Result<(), Error> {
 #[cfg(test)]
 mod formule {
     use super::*;
+
+    #[test]
+    fn formula_range_is_bounded_and_numeric_cells_can_be_negative() {
+        let mut sheet: Sheet<16, 2> = Sheet::new();
+        sheet.set(0, 0, b"-4").unwrap();
+        sheet.set(0, 1, b"=A1/2").unwrap();
+        assert_eq!(sheet.value(0, 1), Some(-2.0));
+        sheet.set(0, 1, b"=SUM(A1:A9000000)").unwrap();
+        assert_eq!(sheet.error(0, 1), Some(FormulaError::Limit));
+        for (r, formula) in [
+            &b"=A1+A1"[..], b"=A2+A2", b"=A3+A3", b"=A4+A4",
+            b"=A5+A5", b"=A6+A6", b"=A7+A7", b"=A8+A8",
+            b"=A9+A9", b"=A10+A10", b"=A11+A11", b"=A12+A12",
+        ].into_iter().enumerate() {
+            sheet.set(r + 1, 0, formula).unwrap();
+        }
+        assert_eq!(sheet.error(12, 0), Some(FormulaError::Limit));
+    }
+
+    #[test]
+    fn xlsx_formula_exports_only_the_local_grammar_as_active() {
+        assert_eq!(xlsx_formula(b"=IF(A1<1,SUM(A1:B2),0)"), Some(&b"IF(A1<1,SUM(A1:B2),0)"[..]));
+        assert_eq!(xlsx_formula(b"=HYPERLINK(A1)"), None);
+        assert_eq!(xlsx_formula(b"=[Altro]A1"), None);
+        assert_eq!(xlsx_formula(b"=A1+'dati'!A1"), None);
+    }
 
     #[test]
     fn formule_base() {

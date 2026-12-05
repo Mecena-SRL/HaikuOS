@@ -286,6 +286,10 @@ pub extern "C" fn kmain() -> ! {
         vgpu::bench(f);
     }
     vgpu::fusion_selftest();
+    #[cfg(feature = "virgl-resize-test")]
+    vgpu::resize_selftest();
+    #[cfg(feature = "virgl-resize-test")]
+    vgpu::fp32_selftest();
     vgpu::wallpaper_selftest();
     vgpu::report();
     // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.

@@ -154,3 +154,29 @@ Dopo i driver GPU di graphics-acceleration.md (fasi 2 e 3). Nessun codice nel ke
 - Un risultato sbagliato in silenzio non si scopre: si rileva solo un errore dichiarato o un timeout. Un controllo a campione sulla CPU è possibile, **da verificare** il costo.
 - Il dispositivo CPU usa gli stessi core del coordinatore e dei programmi: con intento `Balanced` resta libero.
 - Costanti (`DISPATCH_NS`, `SYNC_NS`, margine 10%, timeout, 8 fette) scelte a mano: **da misurare**.
+
+## 9. Primo lavoro media: ridimensionamento per fasce
+
+`fusion::resize` prepara un piano per un resize RGBA8 nearest-neighbor per
+fasce orizzontali. Usa il pianificatore esistente con una misura **del resize**,
+senza estrapolare dal benchmark splitmix. Per ogni backend entrano nel conto
+la coda, l'upload dell'intera sorgente se non è locale, il traffico per riga,
+la quota di potenza e il limite di tempo stimato. Una stima non dà garanzie
+real-time. Si inviano solo backend compatibili già verificati e autorizzati.
+
+Il percorso CPU produce i pixel senza allocazioni interne, con divisioni per
+riga e un accumulatore in orizzontale. `haiku_gpu::resize` contiene lo stesso
+kernel compute in Rust e il relativo encoder TGSI. Il test esegue le fasce
+combinate con riferimento nativo e interprete dello shader e confronta tutti
+i pixel. Una [prova di boot separata](virtio-gpu.md#9-resize-rgba8-attraverso-virgl)
+esegue ora quelle fasce sul backend virgl con upload e readback. Il prossimo
+passaggio è dare al servizio applicativo buffer autorizzati e riferimenti
+di residenza, poi integrare le risposte nel coordinatore asincrono.
+
+Dopo una nuova sonda del coordinatore, le strategie scartate a causa di un
+guasto sono di nuovo valutabili con la nuova topologia; il budget di
+esplorazione già concesso non viene aumentato.
+
+Verifica host: `cargo test --locked --release --manifest-path fusion/Cargo.toml`.
+Misura CPU locale (non un confronto con una GPU):
+`cargo run --locked --release --manifest-path fusion/Cargo.toml --example resize_4k`.

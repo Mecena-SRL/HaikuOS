@@ -42,6 +42,8 @@ pub enum AppIcon {
     Code,
     Archive,
     Disk,
+    Sheet,
+    Slides,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
@@ -306,6 +308,21 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 }
                 ln(&mut p, r, 60, 74, 82, 30, 8, rgb(0xFFB020));
                 ln(&mut p, r, 58, 78, 61, 72, 6, rgb(0x3B3F46));
+            }
+            AppIcon::Sheet => {
+                let r = plate(&mut p, n, 0x54B88F, 0x176C53);
+                rr(&mut p, r, 19, 23, 62, 54, 6, white);
+                rr(&mut p, r, 24, 28, 52, 10, 2, rgb(0xB7E5D4));
+                for y in [45, 59, 72] { ln(&mut p, r, 24, y, 76, y, 2, rgb(0x357E65)); }
+                for x in [41, 58] { ln(&mut p, r, x, 30, x, 72, 2, rgb(0x357E65)); }
+            }
+            AppIcon::Slides => {
+                let r = plate(&mut p, n, 0x68A5FC, 0x2454BA);
+                rr(&mut p, r, 17, 25, 66, 45, 5, white);
+                rr(&mut p, r, 23, 31, 54, 31, 2, rgb(0xD6E8FF));
+                shape(&mut p, r, &[Seg::M(45.0, 38.0), Seg::L(57.0, 46.0), Seg::L(45.0, 54.0), Seg::Z], rgb(0x2454BA));
+                ln(&mut p, r, 50, 70, 50, 80, 4, white);
+                ln(&mut p, r, 37, 80, 63, 80, 4, white);
             }
             AppIcon::Launchpad => {
                 let r = plate(&mut p, n, 0x56606E, 0x22262E);

@@ -43,6 +43,8 @@ pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32
                 Op::Gid(_) => gid,
                 Op::Mov(_, a) => g(a),
                 Op::Add(_, a, b) => g(a).wrapping_add(g(b)),
+                Op::FAdd(_, a, b) => (f32::from_bits(g(a)) + f32::from_bits(g(b))).to_bits(),
+                Op::FMul(_, a, b) => (f32::from_bits(g(a)) * f32::from_bits(g(b))).to_bits(),
                 Op::Sub(_, a, b) => g(a).wrapping_sub(g(b)),
                 Op::Mul(_, a, b) => g(a).wrapping_mul(g(b)),
                 Op::MulHi(_, a, b) => ((g(a) as u64 * g(b) as u64) >> 32) as u32,
@@ -95,7 +97,7 @@ pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32
                 }
             };
             if let Op::Const(d, _) | Op::Param(d, _) | Op::Gid(d) | Op::Mov(d, _) | Op::Add(d, ..) | Op::Sub(d, ..)
-            | Op::Mul(d, ..) | Op::MulHi(d, ..) | Op::Mad(d, ..) | Op::And(d, ..) | Op::Or(d, ..) | Op::Xor(d, ..)
+            | Op::FAdd(d, ..) | Op::FMul(d, ..) | Op::Mul(d, ..) | Op::MulHi(d, ..) | Op::Mad(d, ..) | Op::And(d, ..) | Op::Or(d, ..) | Op::Xor(d, ..)
             | Op::Shl(d, ..) | Op::Shr(d, ..) | Op::Lt(d, ..) | Op::Ge(d, ..) | Op::Load(d, ..) | Op::Div(d, ..)
             | Op::IDiv(d, ..) | Op::ILt(d, ..) | Op::IGe(d, ..) | Op::IMin(d, ..) | Op::IMax(d, ..) = ops[pc]
             {

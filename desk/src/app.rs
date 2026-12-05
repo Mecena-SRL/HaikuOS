@@ -43,10 +43,13 @@ pub enum AppKind {
     Documents,
     /// Server: servizi, utenti e gruppi. In fondo: i numeri salvati non cambiano.
     Server,
+    // Append only: existing persisted app indexes stay unchanged.
+    Griglia,
+    Scena,
 }
 
-pub const ALL_APPS: [AppKind; 20] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server];
+pub const ALL_APPS: [AppKind; 22] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -71,8 +74,10 @@ impl AppKind {
             AppKind::Mail => "Posta",
             AppKind::Tools => "Strumenti",
             AppKind::Phone => "Telefono",
-            AppKind::Documents => "Documenti",
+            AppKind::Documents => "Carta",
             AppKind::Server => "Server",
+            AppKind::Griglia => "Griglia",
+            AppKind::Scena => "Scena",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -99,6 +104,8 @@ impl AppKind {
             AppKind::Phone => AppIcon::Phone,
             AppKind::Documents => AppIcon::Editor,
             AppKind::Server => AppIcon::Disk,
+            AppKind::Griglia => AppIcon::Sheet,
+            AppKind::Scena => AppIcon::Slides,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -123,7 +130,9 @@ impl AppKind {
             AppKind::Clock => "orologio ora cronometro timer sveglia",
             AppKind::Contacts => "contatti rubrica numeri telefono persone",
             AppKind::Phone => "telefono chiamate sms messaggi tastierino numeri",
-            AppKind::Documents => "documenti word pages docs testo titoli office",
+            AppKind::Griglia => "griglia foglio calcolo tabella numeri excel numbers xlsx csv",
+            AppKind::Scena => "scena slide diapositive presentazioni keynote powerpoint pptx",
+            AppKind::Documents => "carta documenti word pages docs testo titoli office",
             AppKind::Server => "server nas rete servizi utenti gruppi condivisione cartelle vpn backup cloud synology",
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
@@ -146,15 +155,35 @@ pub fn app_for(k: &Kind) -> AppKind {
     }
 }
 
+/// Keep the old kind-only routing for callers without a filename. Office
+/// variants share a byte-backed kind but are routed by their extension.
+pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("csv")
+        || matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("xlsx") {
+        AppKind::Griglia
+    } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
+        AppKind::Scena
+    } else {
+        app_for(k)
+    }
+}
+
 pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
     match k {
         Kind::Folder => AppIcon::Folder,
         Kind::Image { .. } => AppIcon::Image,
         Kind::Audio { .. } => AppIcon::Audio,
         Kind::Video { .. } => AppIcon::Movie,
+        Kind::Text(_) if app_for_file(k, name) == AppKind::Griglia => AppIcon::Sheet,
         Kind::Text(_) => AppIcon::Text,
         Kind::Code(_) => AppIcon::Code,
-        Kind::Rich(_) | Kind::Office(_) => AppIcon::Doc,
+        Kind::Office(_) => match app_for_file(k, name) {
+            AppKind::Griglia => AppIcon::Sheet,
+            AppKind::Scena => AppIcon::Slides,
+            _ => AppIcon::Doc,
+        },
+        Kind::Rich(_) => AppIcon::Doc,
         Kind::Archive => {
             if name.ends_with(".bin") || name.ends_with(".iso") {
                 AppIcon::Disk
@@ -283,7 +312,12 @@ pub struct Media {
     pub cmd: u8,
 }
 
+/// Save only after the platform has committed the document. For a new file
+/// the adapter must refuse collisions even if not yet displayed by the desk.
+pub type OfficeStore = fn(name: &str, data: &[u8], replace: bool) -> bool;
+
 pub struct Ctx<'a> {
+    pub office_store: Option<OfficeStore>,
     pub fs: &'a mut Fs,
     pub media: &'a mut Media,
     pub th: &'a Theme,

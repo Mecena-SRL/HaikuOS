@@ -92,7 +92,7 @@ pub fn run_ns(units: u64, unit_ps: u64) -> u64 {
 
 /// Energia di un dispositivo occupato per `busy_ns` a `power_mw`, in µJ (mW × ns = 10⁻⁶ µJ).
 pub fn energy_uj(power_mw: u32, busy_ns: u64) -> u64 {
-    (power_mw as u128 * busy_ns as u128 / 1_000_000) as u64
+    (power_mw as u128 * busy_ns as u128 / 1_000_000).min(u64::MAX as u128) as u64
 }
 
 /// Intento del lavoro (come le classi QoS di Apple, docs/machine-profile.md §4).
@@ -328,7 +328,7 @@ fn split_k(set: &[Cand], idx: &[usize; MAX_DEV], k: usize, job: &Job) -> Plan {
         p.order[p.devices] = d.id;
         p.devices += 1;
         p.est_ns = p.est_ns.max(launch(r).saturating_add(run_ns(part[r], d.unit_ps)));
-        p.est_uj += energy_uj(d.power_mw, run_ns(part[r], d.unit_ps));
+        p.est_uj = p.est_uj.saturating_add(energy_uj(d.power_mw, run_ns(part[r], d.unit_ps)));
     }
     p.est_ns = p.est_ns.saturating_add(sync_ns(p.devices));
     p
@@ -433,6 +433,7 @@ mod tests {
         let shared = Measure { link_mb_s: 0, ..m };
         assert_eq!(shared.unit_ps(4096, false), 20_000);
         assert_eq!(energy_uj(350_000, 1_000_000), 350_000); // 350 W per 1 ms = 350 mJ
+        assert_eq!(energy_uj(u32::MAX, u64::MAX), u64::MAX);
     }
 
     #[test]

@@ -22,3 +22,5 @@ pub use model::{
     levels, plan, Cand, DevClass, DevId, DeviceSpec, Intent, Job, Level, Measure, Plan, PlanError, Strategy, MAX_DEV,
 };
 pub use msg::{range_sum, unit_value, Backend, Fence, FromDevice, ToDevice};
+
+pub mod resize;

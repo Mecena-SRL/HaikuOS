@@ -396,6 +396,66 @@ pub fn documents() -> &'static [(&'static str, &'static str)] {
     Box::leak(out.into_boxed_slice())
 }
 
+/// Spazio della suite Office, separato dal ponte legacy a 8 KiB di /documenti.
+/// Il percorso /carta resta per mantenere accessibili i documenti esistenti.
+/// Un file per documento, non un'immagine dell'intero file manager.
+const CARTA: &str = "/carta";
+const CARTA_MAX: u64 = 256 * 1024;
+const CARTA_FILES: usize = 64;
+
+fn carta_name(name: &str) -> bool {
+    name.len() <= 160
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+        && [".hdoc", ".docx", ".odt", ".xlsx", ".csv", ".pptx"].iter().any(|e| name.ends_with(e))
+}
+
+pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
+    if !carta_name(name) || data.len() as u64 > CARTA_MAX { return false; }
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    if p.mkdir_all(s.fs, CARTA).is_err() { return false; }
+    let Ok(list) = p.readdir(s.fs, CARTA) else { return false };
+    match list.iter().find(|e| e.name == name) {
+        Some(e) if !replace || e.ftype != kintsugi::FileType::File => return false,
+        None if list.len() >= CARTA_FILES => return false,
+        _ => {}
+    }
+    let path = format!("{}/{}", CARTA, name);
+    let Some(temp_name) = (0..CARTA_FILES)
+        .map(|n| format!(".carta-salvataggio-{}", n))
+        .find(|n| !list.iter().any(|e| e.name == *n))
+    else { return false };
+    let temp = format!("{}/{}", CARTA, temp_name);
+    // Non troncare il documento precedente: scrittura completa su un inode
+    // temporaneo, commit, poi sostituzione atomica del nome e commit.
+    if p.write_file(s.fs, &temp, data).and_then(|_| p.sync()).is_err() {
+        let _ = p.unlink(s.fs, &temp);
+        return false;
+    }
+    if p.rename(s.fs, &temp, &path).is_err() {
+        let _ = p.unlink(s.fs, &temp);
+        return false;
+    }
+    p.sync().is_ok()
+}
+
+pub fn carta_files() -> Vec<(String, Vec<u8>)> {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return Vec::new() };
+    let Ok(list) = p.readdir(s.fs, CARTA) else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in list.into_iter().take(CARTA_FILES) {
+        if e.ftype != kintsugi::FileType::File || !carta_name(&e.name) { continue; }
+        if !p.stat(s.fs, e.ino).is_ok_and(|f| f.size <= CARTA_MAX) { continue; }
+        if let Ok(b) = p.read_file(s.fs, &format!("{}/{}", CARTA, e.name)) {
+            out.push((e.name, b));
+        }
+    }
+    out
+}
+
 /// Riporta su Kintsugi la cartella `/disco` del file manager (i documenti di `DOCS`):
 /// scrive i file nuovi o cambiati, rimuove quelli cancellati. Le sottocartelle non si salvano.
 pub fn save_docs<const N: usize>(v: &Vfs<N>) {

@@ -1,6 +1,6 @@
 //! Presentazioni: formato nativo di testo (diapositive separate da una riga `---`).
-//! Lettura di pptx: testo delle diapositive, in ordine di numero. Scrittura pptx: **rinviata**
-//! (servono tema e master validi; da verificare con LibreOffice e PowerPoint).
+//! Lettura PPTX testuale; scrittura di presentazioni minime con tema, master e layout.
+//! La via a sezioni conserva ordine e separatori letterali, non oggetti o formattazione.
 //! Solo `core`, nessuna allocazione.
 
 use crate::formats::{tag, text};
@@ -211,11 +211,23 @@ pub fn write_pptx(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, E
     if count(src) > MAX_SLIDES {
         return Err(Error::Full);
     }
-    write_pptx_opt(src, xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(count(src), |i| slide(src, i), xml, out).ok_or(Error::BufferTooSmall)
 }
 
-fn write_pptx_opt(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
-    let n = count(src);
+/// Variante senza delimitatori testuali, per preservare le righe `---` nelle singole slide.
+pub fn write_pptx_slides(slides: &[&[u8]], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    if slides.is_empty() || slides.len() > MAX_SLIDES {
+        return Err(Error::Full);
+    }
+    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), xml, out).ok_or(Error::BufferTooSmall)
+}
+
+fn write_pptx_opt<'a>(
+    n: usize,
+    slide_at: impl Fn(usize) -> Option<&'a [u8]>,
+    xml: &mut [u8],
+    out: &mut [u8],
+) -> Option<usize> {
     let mut w = W { buf: xml, o: 0 };
     let mut parts = [(0usize, 0usize); 3 + 3 + MAX_SLIDES * 2];
     // Pezzo n: start..end nel buffer. Ordine fisso: vedi `names` sotto.
@@ -306,12 +318,12 @@ fn write_pptx_opt(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
             w.s(b"><p:cSld><p:spTree>")?;
             w.s(GRP)?;
             w.s(b"<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Testo\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"457200\" y=\"457200\"/><a:ext cx=\"8229600\" cy=\"5715000\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap=\"square\"/><a:lstStyle/>")?;
-            let text = slide(src, k - 1)?;
+            let text = slide_at(k - 1)?;
             for line in text.split(|&b| b == b'\n') {
                 if line.is_empty() {
                     w.s(b"<a:p><a:endParaRPr lang=\"it-IT\"/></a:p>")?;
                 } else {
-                    w.s(b"<a:p><a:r><a:rPr lang=\"it-IT\"/><a:t>")?;
+                    w.s(b"<a:p><a:r><a:rPr lang=\"it-IT\"/><a:t xml:space=\"preserve\">")?;
                     w.esc(line)?;
                     w.s(b"</a:t></a:r></a:p>")?;
                 }
@@ -350,4 +362,175 @@ fn write_pptx_opt(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
         ents[i] = (names[i], &buf[s..e]);
     }
     zip::write(&ents[..np], out).ok()
+}
+
+/// Sezioni testuali nell'ordine stabilito da presentation.xml e dalle sue relazioni.
+/// `ends[i]` è il limite escluso della diapositiva `i` in `out`; nessuna separazione
+/// artificiale. Sono supportati riferimenti interni standard `slides/slideK.xml`.
+/// Se manca anche una sola slide, o supera i buffer, non si restituisce un risultato parziale.
+pub fn read_pptx_slides(
+    pptx: &[u8], scratch: &mut [u8], out: &mut [u8], ends: &mut [usize],
+) -> Result<usize, Error> {
+    let m = zip::extract(pptx, b"ppt/presentation.xml", scratch)?;
+    let (pres, remaining) = scratch.split_at_mut(m);
+    let rel_len = zip::extract(pptx, b"ppt/_rels/presentation.xml.rels", remaining)?;
+    let rels = &remaining[..rel_len];
+    let mut ids = [0usize; MAX_SLIDES];
+    let mut total = 0;
+    for_tags(pres, |name, close, raw| {
+        if name != b"p:sldId" || close {
+            return Ok(());
+        }
+        let slot = ids.get_mut(total).filter(|_| total < ends.len()).ok_or(Error::Full)?;
+        let rid = attr(raw, b"r:id").ok_or(Error::Corrupt)?;
+        *slot = slide_number(rels, rid)?;
+        total += 1;
+        Ok(())
+    })?;
+    if total == 0 {
+        return Err(Error::Corrupt);
+    }
+    let mut pos = 0;
+    for (i, &id) in ids[..total].iter().enumerate() {
+        let mut path = [0; 32];
+        let size = slide_name(id, &mut path).ok_or(Error::Corrupt)?;
+        let len = zip::extract(pptx, &path[..size], scratch)?;
+        pos += read_slide_text(&scratch[..len], &mut out[pos..])?;
+        ends[i] = pos;
+    }
+    Ok(total)
+}
+
+fn slide_number(rels: &[u8], id: &[u8]) -> Result<usize, Error> {
+    let mut result = None;
+    for_tags(rels, |name, close, raw| {
+        if name != b"Relationship" || close || attr(raw, b"Id") != Some(id) {
+            return Ok(());
+        }
+        if result.is_some() {
+            return Err(Error::Corrupt);
+        }
+        if attr(raw, b"TargetMode") == Some(b"External") {
+            return Err(Error::Corrupt);
+        }
+        let path = attr(raw, b"Target").ok_or(Error::Corrupt)?;
+        let suffix = path.strip_prefix(b"slides/slide")
+            .or_else(|| path.strip_prefix(b"/ppt/slides/slide"))
+            .and_then(|p| p.strip_suffix(b".xml")).ok_or(Error::Corrupt)?;
+        if suffix.is_empty() || suffix.len() > 3 || !suffix.iter().all(u8::is_ascii_digit) {
+            return Err(Error::Corrupt);
+        }
+        let n = suffix.iter().fold(0, |acc, &b| acc * 10 + usize::from(b - b'0'));
+        if n == 0 {
+            return Err(Error::Corrupt);
+        }
+        result = Some(n);
+        Ok(())
+    })?;
+    result.ok_or(Error::Corrupt)
+}
+
+fn for_tags(
+    xml: &[u8], mut f: impl FnMut(&[u8], bool, &[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut i = 0;
+    while let Some(p) = xml[i..].iter().position(|&b| b == b'<') {
+        i += p;
+        let (name, close, _, next) = tag(xml, i).ok_or(Error::Corrupt)?;
+        f(name, close, &xml[i + 1..next - 1])?;
+        i = next;
+    }
+    Ok(())
+}
+
+fn attr<'a>(tag: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    let i = tag.iter().position(u8::is_ascii_whitespace)?;
+    let mut src = &tag[i..];
+    let trim = |s: &'a [u8]| &s[s.iter().take_while(|b| b.is_ascii_whitespace()).count()..];
+    loop {
+        src = trim(src);
+        let n = src.iter().position(|b| b.is_ascii_whitespace() || *b == b'=')?;
+        let key = &src[..n];
+        if key.is_empty() { return None; }
+        src = trim(trim(&src[n..]).strip_prefix(b"=")?);
+        let q = *src.first()?;
+        if q != b'"' && q != b'\'' { return None; }
+        let end = src[1..].iter().position(|&b| b == q)? + 1;
+        if key == name { return Some(&src[1..end]); }
+        src = &src[end + 1..];
+    }
+}
+
+fn read_slide_text(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    let (mut o, mut i, mut para, mut in_t, mut slide_open, mut slide_closed) =
+        (0, 0, 0, false, false, false);
+    while i < xml.len() {
+        if xml[i] != b'<' {
+            let next = i + xml[i..].iter().position(|&b| b == b'<').unwrap_or(xml.len() - i);
+            if in_t {
+                text(&xml[i..next], out, &mut o).ok_or(Error::BufferTooSmall)?;
+            }
+            i = next;
+            continue;
+        }
+        let (name, close, selfclose, next) = tag(xml, i).ok_or(Error::Corrupt)?;
+        match name {
+            b"p:sld" if !close => { slide_open = true; slide_closed = selfclose; }
+            b"p:sld" => slide_closed = true,
+            b"a:p" if !close => {
+                if para > 0 {
+                    crate::formats::push(out, &mut o, b'\n').ok_or(Error::BufferTooSmall)?;
+                }
+                para += 1;
+            }
+            b"a:br" if !close => {
+                crate::formats::push(out, &mut o, b'\n').ok_or(Error::BufferTooSmall)?;
+            }
+            b"a:t" if !selfclose => in_t = !close,
+            _ => {}
+        }
+        i = next;
+    }
+    if !slide_open || !slide_closed || in_t { return Err(Error::Corrupt); }
+    Ok(o)
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+
+    #[test]
+    fn follows_relationship_order_and_rejects_missing_slide() {
+        let pres = br#"<p:presentation><p:sldIdLst><p:sldId id="7" r:id="second"/><p:sldId r:id='first' id="8"/></p:sldIdLst></p:presentation>"#;
+        let rel = br#"<Relationships><Relationship Id="first" Target="slides/slide1.xml"/><Relationship Target="/ppt/slides/slide2.xml" Id="second"/></Relationships>"#;
+        let a = b"<p:sld><a:p><a:t>one</a:t></a:p></p:sld>";
+        let b = b"<p:sld><a:p><a:t>two</a:t></a:p></p:sld>";
+        let entries: [(&[u8], &[u8]); 4] = [
+            (b"ppt/presentation.xml", pres),
+            (b"ppt/_rels/presentation.xml.rels", rel),
+            (b"ppt/slides/slide2.xml", b),
+            (b"ppt/slides/slide1.xml", a),
+        ];
+        let mut file = [0; 4096];
+        let mut work = [0; 4096];
+        let mut out = [0; 128];
+        let mut ends = [0; 8];
+        let n = zip::write(&entries, &mut file).unwrap();
+        assert_eq!(read_pptx_slides(&file[..n], &mut work, &mut out, &mut ends), Ok(2));
+        assert_eq!(&ends[..2], &[3, 6]);
+        assert_eq!(&out[..6], b"twoone");
+        let truncated = zip::write(&entries[..3], &mut file).unwrap();
+        assert_eq!(read_pptx_slides(&file[..truncated], &mut work, &mut out, &mut ends), Err(Error::Corrupt));
+    }
+
+    #[test]
+    fn reads_standard_pandoc_deck() {
+        let mut scratch = [0u8; 16384];
+        let mut out = [0u8; 1024];
+        let mut ends = [0; MAX_SLIDES];
+        let data = include_bytes!("../tests/fixtures/sample.pptx");
+        assert_eq!(read_pptx_slides(data, &mut scratch, &mut out, &mut ends), Ok(2));
+        assert_eq!(&out[..ends[0]], b"Titolo\nriga uno\nriga due");
+        assert_eq!(&out[ends[0]..ends[1]], b"Secondo\nTesto & fine");
+    }
 }

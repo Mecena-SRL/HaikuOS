@@ -11,3 +11,7 @@ description = "Fusion GPU: più dispositivi di calcolo (GPU discrete, integrate,
 [dependencies]
 haiku-mk = { path = "../mk" }
 haiku-profile = { path = "../profile" }
+
+[dev-dependencies]
+# Verifica di parità con il kernel compute in Rust e il suo encoder TGSI.
+haiku-gpu = { path = "../hgpu" }

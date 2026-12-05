@@ -7,8 +7,8 @@
 //! - `AppLayer` sta nell'app: vede solo una "macchina" (la sua quota) e manda messaggi fissi.
 //!   Non è fidato: ogni controllo si ripete nel monolite.
 //!
-//! I messaggi sono byte little-endian, senza puntatori: lo stesso binario di app parla allo
-//! stesso modo su GBA, ARM64 e x86-64.
+//! I messaggi sono byte little-endian, senza puntatori: il contratto è lo stesso su GBA,
+//! ARM64 e x86-64. Un eseguibile nativo deve comunque corrispondere alla sua ISA.
 
 use crate::bus::{Bus, BusError, MSG_BYTES};
 use crate::ledger::{Quota, QuotaError, Res};

@@ -115,3 +115,25 @@ cd x86 && ./scripts/build.sh && ./scripts/test-virtio-gpu.sh
 ```
 
 Lo script fa quattro avvii. Tre a 512 MB sulla scrivania vettoriale: VGA più virtio-gpu (driver attivo, misure, fusion, schermata dell'host), solo VGA (ripiego su VBE, fotogrammi per il confronto), solo virtio-gpu (scrivania senza VBE). Il quarto (512 MB) usa il 3D virgl: calcolo sulla GPU, fusion GPU + CPU, sfondo della scrivania calcolato dalla GPU. Dura circa 6 minuti in TCG.
+
+## 9. Resize RGBA8 attraverso virgl
+
+```sh
+KERNEL_FEATURES=virgl-resize-test bash x86/scripts/build.sh
+bash x86/scripts/test-virgl-resize.sh -smp 4
+```
+
+La prova è esplicita, non parte nell'avvio normale. Crea due buffer di staging
+DMA posseduti dal driver, carica la sorgente una sola volta con
+`TRANSFER_TO_HOST_3D`, lancia lo shader TGSI per due fasce e recupera i risultati
+con `TRANSFER_FROM_HOST_3D`. Confronta tutti i 5.063 pixel con il riferimento
+CPU e stampa i tempi, comprese le copie ma non l'inizializzazione delle
+risorse. Le fasce sono limitate ai buffer di prova da 64 KiB, non una
+promessa di resize 4K nel driver. I buffer non vengono riusati dopo errori di
+trasferimento. Non è ancora un servizio offerto alle applicazioni.
+
+Il runner usa `virtio-vga-gl` come schermo primario; senza sessione grafica
+prova SDL offscreen, altrimenti GTK. `VIRGL_DISPLAY` permette di scegliere
+un'altra configurazione GL compatibile. QEMU con Mesa llvmpipe verifica il
+protocollo virtuale e la correttezza, non le prestazioni di una scheda fisica.
+Vedi la [matrice e i criteri di prova](hardware-validation.md).

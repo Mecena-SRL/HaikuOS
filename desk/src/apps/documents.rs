@@ -1,4 +1,4 @@
-//! Documenti: editor di testo ricco su foglio bianco (titoli, allineamento, grassetto, corsivo).
+//! Carta: editor nativo, stili di paragrafo e interruzioni strutturali.
 //! Formato nativo (`Kind::Rich`): una riga per paragrafo; il primo carattere codifica lo stile (`Fmt + 0x40`).
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
@@ -11,7 +11,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_office::rich::{read_docx_fmt, read_odt_fmt, write_docx_fmt, write_odt_fmt, Fmt, CENTER, RIGHT};
+use haiku_office::rich::{read_docx_fmt, read_odt_fmt, write_docx_fmt, write_odt_fmt, BreakBefore, Fmt, CENTER, RIGHT};
 use haiku_office::zip;
 
 const CODE: u32 = 0x40;
@@ -23,7 +23,7 @@ pub fn encode(lines: &[String], fmts: &[Fmt]) -> String {
         if i > 0 {
             s.push('\n');
         }
-        let f = fmts.get(i).map_or(0, |f| f.0) & 0x3F;
+        let f = fmts.get(i).map_or(0, |f| f.0);
         s.push(char::from_u32(CODE + f as u32).unwrap_or('@'));
         s.push_str(l);
     }
@@ -34,7 +34,7 @@ pub fn decode(text: &str) -> (Vec<String>, Vec<Fmt>) {
     let (mut lines, mut fmts) = (Vec::new(), Vec::new());
     for piece in text.split('\n') {
         let mut cs = piece.chars();
-        let code = cs.next().map_or(0, |c| (c as u32).saturating_sub(CODE).min(63) as u8);
+        let code = cs.next().map_or(0, |c| (c as u32).saturating_sub(CODE).min(255) as u8);
         lines.push(String::from(cs.as_str()));
         fmts.push(Fmt(code));
     }
@@ -92,7 +92,37 @@ fn size_of(th: &crate::theme::Theme, f: Fmt) -> i32 {
 }
 
 // Pulsanti della barra: (etichetta, id).
-const TOOLS: [(&str, u8); 11] = [("Testo", 1), ("Titolo 1", 2), ("Titolo 2", 3), ("Titolo 3", 4), ("B", 5), ("I", 6), ("Sinistra", 7), ("Centro", 8), ("Destra", 9), ("Giustifica", 10), ("Salva", 11)];
+const STYLE: u8 = 12;
+const BREAKS: u8 = 13;
+const FORMAT: u8 = 14;
+const PAGE: u8 = 15;
+const SECTION_NEXT: u8 = 16;
+const SECTION_CONT: u8 = 17;
+const CLEAR_BREAK: u8 = 18;
+
+const STYLE_MENU: &[(&str, u8)] = &[("Corpo", 1), ("Titolo 1", 2), ("Titolo 2", 3), ("Titolo 3", 4)];
+const BREAK_MENU: &[(&str, u8)] = &[
+    ("Interruzione di pagina", PAGE), ("Sezione · pagina successiva", SECTION_NEXT),
+    ("Sezione · continua", SECTION_CONT), ("Rimuovi interruzione", CLEAR_BREAK),
+];
+
+#[derive(Clone, Copy)]
+struct Visual {
+    row: usize,
+    start: usize,
+    end: usize,
+    page: usize,
+    section: usize,
+    y: i32,
+    h: i32,
+    x: i32,
+}
+
+fn a4(w: i32, h: i32) -> (i32, i32) {
+    let w = w.min(h * 210 / 297).max(1);
+    (w, (w * 297 + 105) / 210)
+}
+
 
 pub struct Documents {
     pub file: Option<Id>,
@@ -101,12 +131,16 @@ pub struct Documents {
     row: usize,
     col: usize,
     pub dirty: bool,
-    scroll: usize,
-    /// Righe visibili nell'ultimo disegno: (riga, y, altezza).
-    geo: Vec<(usize, i32, i32)>,
+    page: usize,
+    pages: usize,
+    follow: bool,
+    geo: Vec<Visual>,
     tool: Vec<(Rect, u8)>,
-    /// Bordo sinistro del testo nell'ultimo disegno (per il clic).
-    left: i32,
+    overlay: Vec<(Rect, u8)>,
+    popup: Option<(u8, i32)>,
+    inspector: bool,
+    page_w: i32,
+    page_text: Rect,
 }
 
 impl Documents {
@@ -117,7 +151,7 @@ impl Documents {
             Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or((vec![String::new()], vec![Fmt(0)])),
             _ => (vec![String::new()], vec![Fmt(0)]),
         };
-        Documents { file, lines, fmts, row: 0, col: 0, dirty: false, scroll: 0, geo: Vec::new(), tool: Vec::new(), left: 0 }
+        Documents { file, lines, fmts, row: 0, col: 0, dirty: false, page: 0, pages: 1, follow: true, geo: Vec::new(), tool: Vec::new(), overlay: Vec::new(), popup: None, inspector: false, page_w: 0, page_text: Rect::new(0, 0, 0, 0) }
     }
 
     fn byte(s: &str, c: usize) -> usize {
@@ -135,6 +169,31 @@ impl Documents {
         self.dirty = true;
     }
 
+    fn split(&mut self, kind: BreakBefore) {
+        let b = Self::byte(&self.lines[self.row], self.col);
+        let rest = self.lines[self.row].split_off(b);
+        let f = self.fmts[self.row];
+        let f = if f.heading() > 0 { Fmt::new(0, f.align(), false, false) } else { f };
+        self.lines.insert(self.row + 1, rest);
+        self.fmts.insert(self.row + 1, f.with_break(kind));
+        self.row += 1;
+        self.col = 0;
+        self.follow = true;
+        self.dirty = true;
+    }
+
+    fn remove_break(&mut self, row: usize) -> bool {
+        let f = self.fmts[row];
+        if f.break_before() == BreakBefore::None { return false; }
+        self.fmts[row] = f.with_break(BreakBefore::None);
+        self.dirty = true;
+        true
+    }
+
+    fn save_error(cx: &mut Ctx, message: &str) {
+        cx.reqs.push(Req::Notify { app: AppKind::Documents, title: "Carta".into(), body: message.into() });
+    }
+
     /// Applica uno stile alla riga corrente (id dei pulsanti della barra).
     fn apply(&mut self, cx: &mut Ctx, id: u8) {
         let f = self.fmts[self.row];
@@ -145,13 +204,16 @@ impl Documents {
             5 => Fmt::new(h, a, !b, it),
             6 => Fmt::new(h, a, b, !it),
             7..=10 => Fmt::new(h, id - 7, b, it),
-            11 => {
-                self.save(cx);
-                return;
-            }
+            11 => { self.save(cx); return; }
+            FORMAT => { self.inspector = !self.inspector; return; }
+            PAGE => { self.split(BreakBefore::Page); return; }
+            SECTION_NEXT => { self.split(BreakBefore::SectionNext); return; }
+            SECTION_CONT => { self.split(BreakBefore::SectionContinuous); return; }
+            CLEAR_BREAK => { self.remove_break(self.row); return; }
             _ => return,
-        };
+        }.with_break(f.break_before());
         self.fmts[self.row] = new;
+        self.follow = true;
         self.dirty = true;
     }
 
@@ -159,17 +221,23 @@ impl Documents {
         let text = encode(&self.lines, &self.fmts);
         // Un file Word/ODT aperto si salva come nuovo documento .hdoc, senza sovrascriverlo.
         let own = self.file.filter(|&f| cx.fs.exists(f) && matches!(cx.fs.node(f).kind, Kind::Rich(_)));
-        let f = match own {
-            Some(f) => f,
+        let name = match own {
+            Some(f) => cx.fs.node(f).name.clone(),
             None => {
                 let base = self.file.filter(|&f| cx.fs.exists(f)).map_or("Senza titolo".into(), |f| String::from(stem(&cx.fs.node(f).name)));
-                let n = cx.fs.free_name(cx.fs.docs, &format!("{}.hdoc", base));
-                let docs = cx.fs.docs;
-                let f = cx.fs.add(docs, &n, Kind::Rich(String::new()), 0, cx.now_min);
-                self.file = Some(f);
-                f
+                cx.fs.free_name(cx.fs.docs, &format!("{}.hdoc", base))
             }
         };
+        if cx.office_store.is_some_and(|write| !write(&name, text.as_bytes(), own.is_some())) {
+            Self::save_error(cx, "Salvataggio su disco non riuscito. Le modifiche restano nella finestra.");
+            return;
+        }
+        let f = own.unwrap_or_else(|| {
+            let docs = cx.fs.docs;
+            let f = cx.fs.add(docs, &name, Kind::Rich(String::new()), 0, cx.now_min);
+            self.file = Some(f);
+            f
+        });
         let node = cx.fs.node_mut(f);
         node.size = text.len() as u64;
         node.mtime = cx.now_min;
@@ -179,30 +247,84 @@ impl Documents {
 
     /// Esporta come nuovo file docx o odt nella cartella Documenti.
     fn export(&mut self, cx: &mut Ctx, odt: bool) {
-        let Some(data) = package(&self.lines, &self.fmts, odt) else { return };
+        if odt && self.fmts.iter().any(|f| f.break_before().section()) {
+            Self::save_error(cx, "ODT non conserva ancora le sezioni: salva in .hdoc o esporta in DOCX.");
+            return;
+        }
+        let Some(data) = package(&self.lines, &self.fmts, odt) else {
+            Self::save_error(cx, "Esportazione non riuscita. Il documento originale è invariato.");
+            return;
+        };
         let base = self.file.filter(|&f| cx.fs.exists(f)).map_or("Senza titolo".into(), |f| String::from(stem(&cx.fs.node(f).name)));
         let ext = if odt { "odt" } else { "docx" };
         let n = cx.fs.free_name(cx.fs.docs, &format!("{}.{}", base, ext));
+        if cx.office_store.is_some_and(|write| !write(&n, &data, false)) {
+            Self::save_error(cx, "Impossibile scrivere il file esportato su disco.");
+            return;
+        }
         let docs = cx.fs.docs;
         let size = data.len() as u64;
         cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
     }
 
-    /// Righe visibili a partire da `scroll`, con la posizione in pagina.
-    fn layout(&self, th: &crate::theme::Theme, bottom: i32, top: i32) -> Vec<(usize, i32, i32)> {
-        let mut out = Vec::new();
-        let mut y = top;
-        for i in self.scroll..self.lines.len() {
-            let size = size_of(th, self.fmts[i]);
-            let lh = size + size / 3;
-            if y > bottom {
-                break;
-            }
-            out.push((i, y, lh));
-            y += lh;
-        }
-        out
+    fn points(th: &crate::theme::Theme, f: Fmt, page_w: i32) -> i32 {
+        (size_of(th, f) * page_w / 460).max(7)
     }
+
+    /// Avvolge in corrispondenza di parole (o caratteri UTF-8 per parole lunghe).
+    /// Ogni riga visuale è una vista sul paragrafo, non nuova formattazione.
+    fn wrap(p: &mut Painter, s: &str, from: usize, cap: i32, size: i32, wt: Weight) -> usize {
+        let mut end = from;
+        let mut space = from;
+        for (off, ch) in s[from..].char_indices() {
+            let at = from + off + ch.len_utf8();
+            if end != from && p.text_w_ex(size, &s[from..at], Face::Ui, wt) > cap {
+                return if space > from { space } else { end };
+            }
+            end = at;
+            if ch.is_whitespace() { space = at; }
+        }
+        end
+    }
+
+    fn layout(&self, p: &mut Painter, th: &crate::theme::Theme, region: Rect) -> Vec<Visual> {
+        let mut lines = Vec::new();
+        let (mut y, mut page, mut section) = (0, 0, 1);
+        for (row, s) in self.lines.iter().enumerate() {
+            let f = self.fmts[row];
+            let br = f.break_before();
+            if row > 0 {
+                if br.section() { section += 1; }
+                if br.new_page() {
+                    page += 1;
+                    y = 0;
+                }
+            }
+            let size = Self::points(th, f, self.page_w);
+            let wt = if f.heading() > 0 || f.bold() { Weight::Bold } else { Weight::Regular };
+            let h = size + size / 3 + 2;
+            let mut start = 0;
+            loop {
+                let end = Self::wrap(p, s, start, region.w, size, wt);
+                if y > 0 && y + h > region.h {
+                    page += 1;
+                    y = 0;
+                }
+                let width = p.text_w_ex(size, &s[start..end], Face::Ui, wt);
+                let x = region.x + match f.align() {
+                    CENTER => ((region.w - width) / 2).max(0),
+                    RIGHT => (region.w - width).max(0),
+                    _ => 0,
+                };
+                lines.push(Visual { row, start, end, page, section, y: region.y + y, h, x });
+                y += h;
+                if end >= s.len() { break; }
+                start = end;
+            }
+        }
+        lines
+    }
+
 }
 
 impl App for Documents {
@@ -238,86 +360,159 @@ impl App for Documents {
             7..=10 => f.align() == id - 7,
             _ => false,
         };
-        let mut x = r.x + 8;
-        for (label, id) in TOOLS {
-            let w = label.chars().count() as i32 * th.fs * 6 / 10 + 20;
-            let b = Rect::new(x, r.y + (r.h - 26) / 2, w, 26);
-            ui::button(p, b, label, on(id), &th);
-            self.tool.push((b, id));
-            x += w + 6;
+        let style = match f.heading() { 1 => "Titolo 1", 2 => "Titolo 2", 3 => "Titolo 3", _ => "Corpo" };
+        // Comandi diretti come in Pages; i gruppi non diventano schede.
+        let tools = [(STYLE, style, 76), (5, "B", 24), (6, "I", 24),
+                     (BREAKS, "Interruzioni", 112), (FORMAT, "Formato", 73), (11, "Salva", 55)];
+        let total: i32 = tools.iter().map(|t| t.2 + 5).sum();
+        let compact = r.w < total + 12;
+        let mut x = if compact { r.x + 6 } else { r.x + (r.w - total) / 2 };
+        for (id, label, w) in tools {
+            // Le interruzioni restano visibili anche in finestre strette.
+            if compact && matches!(id, 5 | 6 | 11) { continue; }
+            let w = if compact { w.min((r.w - 24).max(1) / 3) } else { w };
+            if x + w > r.r() { break; }
+            let rect = Rect::new(x, r.y + (r.h - 26) / 2, w, 26);
+            ui::button(p, rect, label, on(id) || self.popup.is_some_and(|(k, _)| k == id)
+                || (id == FORMAT && self.inspector), &th);
+            self.tool.push((rect, id));
+            x += w + 5;
         }
     }
     fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {
-        let Some(&(_, id)) = self.tool.iter().find(|(r, _)| r.contains(x, y)) else { return false };
-        self.apply(cx, id);
+        let Some(&(r, id)) = self.tool.iter().find(|(r, _)| r.contains(x, y)) else { return false };
+        if matches!(id, STYLE | BREAKS) {
+            self.popup = if self.popup.is_some_and(|(k, _)| k == id) { None } else { Some((id, r.x)) };
+        } else {
+            self.popup = None;
+            self.apply(cx, id);
+        }
         true
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = *cx.th;
+        self.overlay.clear();
         p.fill(r, if th.dark { rgb(0x2A2A2E) } else { rgb(0xE6E6EA) });
-        let pw = (r.w - 48).clamp(200, 640);
-        let page = Rect::new(r.x + (r.w - pw) / 2, r.y + 16, pw, (r.h - 32).max(1));
-        // Il foglio resta visibile mentre si scorre: scorri finché la riga del cursore è nella pagina.
-        let top = page.y + 40;
-        loop {
-            if self.row < self.scroll {
-                self.scroll = self.row;
-                continue;
-            }
-            let g = self.layout(&th, page.b() - 16, top);
-            if self.row > self.scroll && g.last().map_or(true, |l| self.row > l.0) {
-                self.scroll += 1;
-                continue;
-            }
-            break;
-        }
-        p.shadow(page, 4, 18, 4, th.shadow);
-        p.rrect(page, 4, rgb(0xFFFFFF));
-        let x0 = page.x + 56;
-        let cw = pw - 112;
-        self.left = x0;
-        self.geo = self.layout(&th, page.b() - 16, top);
-        for &(i, y, _) in &self.geo {
-            let f = self.fmts[i];
-            let size = size_of(&th, f);
+        let panel_w = if self.inspector && r.w >= 620 { 187 } else { 0 };
+        let viewport = Rect::new(r.x, r.y, (r.w - panel_w).max(1), r.h);
+        let footer = 22;
+        let (pw, ph) = a4((viewport.w - 22).max(1), (viewport.h - footer - 16).max(1));
+        self.page_w = pw;
+        let page = Rect::new(viewport.x + (viewport.w - pw) / 2, viewport.y + 8, pw, ph);
+        let margin = (pw / 10).max(1);
+        let region = Rect::new(page.x + margin, page.y + margin, (pw - margin * 2).max(1), (ph - margin * 2).max(1));
+        p.shadow(page, 4, 12, 3, th.shadow);
+        p.rrect(page, 3, rgb(0xFFFFFF));
+        let layout = self.layout(p, &th, region);
+        let caret = Self::byte(&self.lines[self.row], self.col);
+        let active = layout.iter().find(|v| v.row == self.row && v.start <= caret &&
+            (caret < v.end || v.end == self.lines[self.row].len()));
+        self.pages = layout.last().map_or(1, |v| v.page + 1);
+        self.page = if self.follow { active.map_or(0, |v| v.page) } else { self.page.min(self.pages - 1) };
+        let section = active.filter(|v| v.page == self.page).or_else(|| layout.iter().find(|v| v.page == self.page)).map_or(1, |v| v.section);
+        self.geo = layout.into_iter().filter(|v| v.page == self.page).collect();
+        self.page_text = region;
+        let clip = p.clip_to(region);
+        for v in &self.geo {
+            let f = self.fmts[v.row];
+            let size = Self::points(&th, f, self.page_w);
             let wt = if f.heading() > 0 || f.bold() { Weight::Bold } else { Weight::Regular };
-            let l = &self.lines[i];
-            let w = p.text_w_ex(size, l, Face::Ui, wt);
-            let x = match f.align() {
-                CENTER => x0 + (cw - w) / 2,
-                RIGHT => x0 + cw - w,
-                _ => x0,
-            };
+            let s = &self.lines[v.row];
             p.slant = if f.italic() { 200 } else { 0 };
-            p.text_ex(x, y, size, l, rgb(0x1D1D1F), Face::Ui, wt);
+            p.text_ex(v.x, v.y, size, &s[v.start..v.end], rgb(0x1D1D1F), Face::Ui, wt);
             p.slant = 0;
-            if i == self.row && focus && (cx.now_ms / 530) % 2 == 0 {
-                let pre: String = l.chars().take(self.col).collect();
-                let cwid = p.text_w_ex(size, &pre, Face::Ui, wt);
-                p.fill(Rect::new(x + cwid, y, 2, size), th.accent);
+            if focus && v.row == self.row && v.start <= caret && (caret < v.end || v.end == s.len())
+                && (cx.now_ms / 530) % 2 == 0 {
+                let w = p.text_w_ex(size, &s[v.start..caret], Face::Ui, wt);
+                p.fill(Rect::new(v.x + w, v.y, 2, size), th.accent);
             }
         }
-        let words: usize = self.lines.iter().map(|l| l.split_whitespace().count()).sum();
-        let st = format!("{} parole — riga {}", words, self.row + 1);
-        let sw = p.text_w(th.fs_small, &st);
-        p.text(r.r() - sw - 12, r.b() - th.fs_small - 8, th.fs_small, &st, th.text3);
+        p.restore(clip);
+        let st = format!("Pagina {} di {}   ·   Sezione {}   ·   A4", self.page + 1, self.pages, section);
+        p.text(r.x + 8, r.b() - th.fs_small - 6, th.fs_small, &st, th.text2);
+        if panel_w != 0 {
+            let panel = Rect::new(viewport.r(), r.y, panel_w, r.h);
+            p.fill(panel, th.toolbar);
+            p.fill(Rect::new(panel.x, panel.y, 1, panel.h), th.sep);
+            p.text(panel.x + 12, panel.y + 12, th.fs, "Formato", th.text);
+            let f = self.fmts[self.row];
+            p.text(panel.x + 12, panel.y + 38, th.fs_small, "Stile di paragrafo", th.text2);
+            let rect = Rect::new(panel.x + 12, panel.y + 55, panel_w - 24, 26);
+            ui::button(p, rect, STYLE_MENU[f.heading() as usize].0, false, &th);
+            self.overlay.push((rect, STYLE));
+            p.text(panel.x + 12, panel.y + 95, th.fs_small, "Allineamento", th.text2);
+            for (i, label) in ["SX", "CT", "DX"].into_iter().enumerate() {
+                let rect = Rect::new(panel.x + 12 + i as i32 * 51, panel.y + 113, 48, 25);
+                ui::button(p, rect, label, f.align() == i as u8, &th);
+                self.overlay.push((rect, 7 + i as u8));
+            }
+            let br = match f.break_before() {
+                BreakBefore::None => "Nessuna",
+                BreakBefore::Page => "Pagina",
+                BreakBefore::SectionNext => "Sezione · pagina successiva",
+                BreakBefore::SectionContinuous => "Sezione · continua",
+            };
+            p.text(panel.x + 12, panel.y + 155, th.fs_small, "Interruzione prima", th.text2);
+            p.text(panel.x + 12, panel.y + 173, th.fs_small, br, th.text);
+        }
+        if let Some((kind, anchor)) = self.popup {
+            self.overlay.clear(); // menu modale locale, non fa clic attraverso al foglio
+            let choices = if kind == STYLE { STYLE_MENU } else { BREAK_MENU };
+            let w = r.w.min(236);
+            let x = anchor.clamp(r.x, r.r() - w);
+            let h = 26;
+            let q = Rect::new(x, r.y + 2, w, h * choices.len() as i32 + 8);
+            p.shadow(q, 4, 12, 4, th.shadow);
+            p.rrect(q, 5, th.window);
+            for (i, &(label, id)) in choices.iter().enumerate() {
+                let row = Rect::new(x + 4, q.y + 4 + i as i32 * h, (w - 8).max(1), h);
+                let active = kind == STYLE && self.fmts[self.row].heading() as usize == i;
+                if active { p.rrect(row, 4, th.sel_soft); }
+                let color = if id == CLEAR_BREAK && self.fmts[self.row].break_before() == BreakBefore::None { th.text3 } else { th.text };
+                p.text(row.x + 7, row.y + (h - th.fs_small) / 2, th.fs_small, label, color);
+                self.overlay.push((row, id));
+            }
+        }
     }
-    fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
-        Cursor::Text
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        if self.page_text.contains(x, y) && self.popup.is_none() { Cursor::Text } else { Cursor::Arrow }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
-        let Some(&(i, _, _)) = self.geo.iter().rev().find(|g| y >= g.1).or(self.geo.first()) else { return };
-        self.row = i;
-        let size = size_of(cx.th, self.fmts[i]);
-        let avg = (size * 55 / 100).max(1);
-        self.col = (((x - self.left) / avg).max(0) as usize).min(self.len(i));
+        if let Some(&(_, id)) = self.overlay.iter().find(|(q, _)| q.contains(x, y)) {
+            self.popup = if id == STYLE { Some((STYLE, x)) } else { None };
+            if id != STYLE { self.apply(cx, id); }
+            return;
+        }
+        if self.popup.take().is_some() || !self.page_text.contains(x, y) { return; }
+        let Some(v) = self.geo.iter().rev().find(|v| y >= v.y).or(self.geo.first()) else { return; };
+        self.row = v.row;
+        let f = self.fmts[v.row];
+        let avg = (Self::points(cx.th, f, self.page_w) * 55 / 100).max(1);
+        let s = &self.lines[v.row];
+        let col0 = s[..v.start].chars().count();
+        let visible = s[v.start..v.end].chars().count();
+        self.col = col0 + (((x - v.x) / avg).max(0) as usize).min(visible);
+        self.follow = true;
     }
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.scroll = (self.scroll as i32 - d).clamp(0, self.lines.len() as i32 - 1) as usize;
+        if d != 0 {
+            self.page = (self.page as i32 - d.signum()).clamp(0, self.pages as i32 - 1) as usize;
+            self.follow = false;
+        }
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if k == Key::Esc && self.popup.take().is_some() { return true; }
+        if matches!(k, Key::PgUp | Key::PgDn) {
+            self.page = if k == Key::PgUp { self.page.saturating_sub(1) } else { (self.page + 1).min(self.pages - 1) };
+            self.follow = false;
+            return true;
+        }
+        self.follow = true;
+        self.popup = None;
         if m.cmd() {
             return match k {
+                Key::Enter if m.shift => { self.apply(cx, SECTION_NEXT); true }
+                Key::Enter => { self.apply(cx, PAGE); true }
                 Key::Char('s') => {
                     self.save(cx);
                     true
@@ -340,24 +535,13 @@ impl App for Documents {
                     self.insert(' ');
                 }
             }
-            Key::Enter => {
-                let b = Self::byte(&self.lines[self.row], self.col);
-                let rest = self.lines[self.row].split_off(b);
-                let f = self.fmts[self.row];
-                // Dopo un titolo il paragrafo successivo torna testo normale.
-                let next = if f.heading() > 0 { Fmt::new(0, f.align(), f.bold(), f.italic()) } else { f };
-                self.lines.insert(self.row + 1, rest);
-                self.fmts.insert(self.row + 1, next);
-                self.row += 1;
-                self.col = 0;
-                self.dirty = true;
-            }
+            Key::Enter => self.split(BreakBefore::None),
             Key::Backspace => {
                 if self.col > 0 {
                     let b = Self::byte(&self.lines[self.row], self.col - 1);
                     self.lines[self.row].remove(b);
                     self.col -= 1;
-                } else if self.row > 0 {
+                } else if self.row > 0 && !self.remove_break(self.row) {
                     let l = self.lines.remove(self.row);
                     self.fmts.remove(self.row);
                     self.row -= 1;
@@ -370,7 +554,7 @@ impl App for Documents {
                 if self.col < self.len(self.row) {
                     let b = Self::byte(&self.lines[self.row], self.col);
                     self.lines[self.row].remove(b);
-                } else if self.row + 1 < self.lines.len() {
+                } else if self.row + 1 < self.lines.len() && !self.remove_break(self.row + 1) {
                     let l = self.lines.remove(self.row + 1);
                     self.fmts.remove(self.row + 1);
                     self.lines[self.row].push_str(&l);
@@ -420,6 +604,15 @@ impl App for Documents {
                 ],
             ),
             (
+                "Inserisci",
+                vec![
+                    MenuItem::new("Interruzione di pagina", "Cmd Invio", 811),
+                    MenuItem::new("Sezione · pagina successiva", "Cmd Maiusc Invio", 812),
+                    MenuItem::new("Sezione · continua", "", 813),
+                    MenuItem::new("Rimuovi interruzione", "", 814),
+                ],
+            ),
+            (
                 "Formato",
                 vec![
                     MenuItem::new("Testo normale", "", 802).on(f.heading() == 0),
@@ -428,6 +621,7 @@ impl App for Documents {
                     MenuItem::new("Titolo 3", "", 805).on(f.heading() == 3),
                     MenuItem::new("Grassetto", "Cmd B", 806).on(f.bold()),
                     MenuItem::new("Corsivo", "Cmd I", 807).on(f.italic()),
+                    MenuItem::new("Ispettore Formato", "", 810).on(self.inspector),
                 ],
             ),
         ]
@@ -438,6 +632,11 @@ impl App for Documents {
             801 => self.save(cx),
             808 => self.export(cx, false),
             809 => self.export(cx, true),
+            810 => self.apply(cx, FORMAT),
+            811 => self.apply(cx, PAGE),
+            812 => self.apply(cx, SECTION_NEXT),
+            813 => self.apply(cx, SECTION_CONT),
+            814 => self.apply(cx, CLEAR_BREAK),
             802..=807 => self.apply(cx, (id - 801) as u8),
             _ => {}
         }
@@ -447,6 +646,69 @@ impl App for Documents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interruzioni_via_scrivania_salva_e_riapri() {
+        use crate::Desk;
+        let mut d = Desk::new(1080, 800, 256);
+        let id = d.open(AppKind::Documents, None);
+        d.settle();
+        for ch in "Capitolo ès".chars() { d.key(Key::Char(ch), Mods::NONE); }
+        d.key(Key::Left, Mods::NONE); // divide accanto a una lettera UTF-8
+        d.key(Key::Enter, Mods::CMD);
+        d.key(Key::End, Mods::NONE);
+        d.key(Key::Enter, Mods { shift: true, ..Mods::CMD });
+        for ch in "Appendice".chars() { d.key(Key::Char(ch), Mods::NONE); }
+        d.key(Key::Char('s'), Mods::CMD);
+
+        let file = d.fs.lookup(d.fs.docs, "Senza titolo.hdoc").unwrap();
+        let a = Documents::new(&d.fs, Some(file));
+        assert_eq!(a.lines, ["Capitolo è", "s", "Appendice"]);
+        let stored: Vec<_> = a.fmts.iter().map(|f| f.break_before()).collect();
+        assert_eq!(stored, [BreakBefore::None, BreakBefore::Page, BreakBefore::SectionNext]);
+        let w = d.w as usize;
+        let mut frame = vec![0u32; w * d.h as usize];
+        d.frame(&mut frame, w);
+        assert!(d.app_of(id).is_some());
+        // Il primo Backspace toglie l'interruzione, non fonde i paragrafi.
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Backspace, Mods::NONE);
+        d.key(Key::Char('s'), Mods::CMD);
+        let a = Documents::new(&d.fs, Some(file));
+        assert_eq!(a.lines, ["Capitolo è", "s", "Appendice"]);
+        assert_eq!(a.fmts[2].break_before(), BreakBefore::None);
+    }
+
+    #[test]
+    fn pagine_a4_e_continua_non_incrementa_la_pagina() {
+        use crate::{config::Config, theme::Theme};
+        let fs = Fs::new();
+        let mut d = Documents::new(&fs, None);
+        d.lines = ["I", "II", "III", "IV"].map(String::from).to_vec();
+        d.fmts = [BreakBefore::None, BreakBefore::Page, BreakBefore::SectionContinuous, BreakBefore::SectionNext]
+            .map(|x| Fmt(0).with_break(x)).to_vec();
+        d.page_w = 420;
+        assert_eq!(a4(420, 800), (420, 594));
+        let th = Theme::new(&Config::reference(), 10, 800);
+        let mut px = [0; 1];
+        let mut p = Painter::new(&mut px, 1, 1, 1, 256, None);
+        let v = d.layout(&mut p, &th, Rect::new(0, 0, 336, 490));
+        assert_eq!(v.iter().map(|l| (l.page, l.section)).collect::<Vec<_>>(), [(0,1),(1,1),(1,2),(2,3)]);
+    }
+
+    #[test]
+    fn errore_disco_non_finge_un_salvataggio() {
+        let mut d = crate::Desk::new(1080, 800, 256);
+        d.office_store = Some(|_, _, _| false);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        d.key(Key::Char('a'), Mods::NONE);
+        d.key(Key::Char('s'), Mods::CMD);
+        assert!(d.fs.lookup(d.fs.docs, "Senza titolo.hdoc").is_none());
+        d.office_store = Some(|n, b, replace| n == "Senza titolo.hdoc" && b == b"@a" && !replace);
+        d.key(Key::Char('s'), Mods::CMD);
+        assert!(d.fs.lookup(d.fs.docs, "Senza titolo.hdoc").is_some());
+    }
 
     #[test]
     fn formato_nativo_andata_e_ritorno() {
