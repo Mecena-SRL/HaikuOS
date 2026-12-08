@@ -2,7 +2,7 @@
 //! elenca le zone attive con la loro azione; `draw` usa gli stessi rettangoli.
 use crate::prelude::*;
 
-use crate::app::{Action, App, Dialog, Field, Tool};
+use crate::app::{Action, App, Dialog, Field, Mode, Tool};
 use haiku_gui::layout::Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +186,7 @@ pub fn dialog_rows(app: &App, s: Screen) -> i32 {
     match &app.dialog {
         Dialog::New { .. } | Dialog::Format { .. } => 5,
         Dialog::Resize { .. } => 2,
+        Dialog::Vol { .. } => 4,
         Dialog::ConfirmInit => 2,
         Dialog::ConfirmApply => text_rows(app.cur().map(|d| d.ops.len()).unwrap_or(0) + 2),
         Dialog::Report(l) => text_rows(l.len()),
@@ -251,6 +252,15 @@ fn inside(r: Rect, x: i32, y: i32) -> bool {
 /// Zone attive nello stato attuale, in ordine di disegno: vince l'ultima che contiene il punto.
 pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
     let mut v: Vec<(Rect, Action)> = Vec::new();
+    if app.dialog == Dialog::None && app.mode == Mode::Pool {
+        for (r, t) in pool_tools(s) {
+            v.push((r, Action::Tool(t)));
+        }
+        for (i, r) in pool_rows(s, app.pool.vols.len()).into_iter().enumerate() {
+            v.push((r, Action::SelectVol(i)));
+        }
+        return v;
+    }
     if app.dialog == Dialog::None {
         for (r, t) in tools(s) {
             v.push((r, Action::Tool(t)));
@@ -290,6 +300,7 @@ pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
                 v.push((dl.pass, Action::Focus(Field::Pass)));
             }
         }
+        Dialog::Vol { .. } => v.push((dl.kind, Action::NextProtection)),
         Dialog::Resize { .. } => {
             v.push((dl.minus, Action::Size(-1)));
             v.push((dl.plus, Action::Size(1)));
@@ -302,6 +313,60 @@ pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
     }
     v.push((dl.ok, Action::Ok));
     v
+}
+
+/// Pulsanti della barra nella vista Pool: torna ai dischi, nuovo volume.
+pub fn pool_tools(s: Screen) -> Vec<(Rect, Tool)> {
+    let m = metrics(s);
+    let h = m.tool_h - 2 * (m.pad / 2).max(3);
+    let y = (m.tool_h - h) / 2;
+    let gap = (m.pad / 2).max(3);
+    let mut x = if m.compact { gap } else { m.side_w + m.pad };
+    let mut out = Vec::new();
+    for (t, label) in [(Tool::Pool, "Dischi"), (Tool::New, if m.compact { "+" } else { "+ Volume" })] {
+        let w = label.chars().count() as i32 * m.font * 11 / 20 + 2 * m.pad;
+        out.push((Rect::new(x, y, w, h), t));
+        x += w + gap;
+    }
+    out
+}
+
+/// Intestazione del pool: nome, salute, capacità.
+pub fn pool_head(s: Screen) -> Rect {
+    let a = main_area(s);
+    let m = metrics(s);
+    Rect::new(a.x + m.pad, a.y, a.w - 2 * m.pad, if m.compact { m.font * 2 + m.pad } else { m.head_h })
+}
+
+/// Zona dei volumi (titoli delle colonne e righe).
+pub fn pool_table(s: Screen) -> Rect {
+    let a = main_area(s);
+    let h = pool_head(s);
+    let m = metrics(s);
+    let top = h.y + h.h + m.pad / 2;
+    let bottom = if m.compact { a.y + a.h } else { a.y + a.h - m.detail_h };
+    Rect::new(a.x + m.pad, top, a.w - 2 * m.pad, (bottom - top).max(0))
+}
+
+pub fn pool_rows(s: Screen, n: usize) -> Vec<Rect> {
+    let t = pool_table(s);
+    let m = metrics(s);
+    let max = ((t.h - m.cols_h) / m.row_h).max(0) as usize;
+    (0..n.min(max)).map(|i| Rect::new(t.x, t.y + m.cols_h + i as i32 * m.row_h, t.w, m.row_h)).collect()
+}
+
+/// Colonne dei volumi: (titolo, x, larghezza) relative alla tabella.
+pub fn pool_columns(s: Screen) -> Vec<(&'static str, i32, i32)> {
+    let t = pool_table(s);
+    let w = t.w;
+    vec![("Volume", 0, w * 34 / 100), ("Protezione", w * 34 / 100, w * 26 / 100), ("Utile", w * 60 / 100, w * 20 / 100), ("Usato", w * 80 / 100, w * 20 / 100)]
+}
+
+/// Dettagli del volume scelto.
+pub fn pool_details(s: Screen) -> Rect {
+    let a = main_area(s);
+    let m = metrics(s);
+    Rect::new(a.x, a.y + a.h - m.detail_h, a.w, m.detail_h)
 }
 
 /// Azione per un clic in (x, y).

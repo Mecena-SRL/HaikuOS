@@ -343,6 +343,37 @@ pub fn boot() {
     }
 }
 
+/// Il pool di sistema per la vista Pool dell'app Dischi: dischi e volumi con la loro protezione.
+pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
+    use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, Protection};
+    let p = st().pool.as_ref()?;
+    let devs = p.devices().iter().enumerate().map(|(i, (_, total, removed))| PoolDev { name: format!("Disco {}", i + 1), bytes: *total, failed: *removed }).collect();
+    let mut vols: Vec<PoolVol> = p
+        .datasets()
+        .iter()
+        .filter(|d| d.kind == kintsugi::DsKind::Fs)
+        .map(|d| {
+            let pr = match (d.props.parity, d.props.copies) {
+                (k @ 1..=3, _) => Protection::Parity(k),
+                (_, 2) => Protection::Copies2,
+                (_, c) if c >= 3 => Protection::Copies3,
+                _ => Protection::None,
+            };
+            let name = if d.name == "root" { String::from("Sistema") } else { d.name.clone() };
+            PoolVol { name, protection: pr, used: None }
+        })
+        .collect();
+    vols.sort_by(|a, b| a.name.cmp(&b.name));
+    Some(PoolInfo { devs, vols })
+}
+
+/// Crea un volume nel pool con la protezione scelta (copie e parità di Kintsugi).
+pub fn create_volume(name: &str, copies: u8, parity: u8) -> bool {
+    let Some(p) = st().pool.as_mut() else { return false };
+    let opts = kintsugi::FsOpts { props: kintsugi::Props { compress: true, dedup: false, copies, parity }, ..Default::default() };
+    p.create_fs(name, opts).and_then(|_| p.sync()).is_ok()
+}
+
 pub fn ready() -> bool {
     st().pool.is_some()
 }
