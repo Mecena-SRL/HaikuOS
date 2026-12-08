@@ -515,18 +515,20 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             text(c, dl.body.x, dl.minus.y, m.small, "Tutti i dati della partizione andranno persi.", dl.body.w, Tok::A(11));
             ("Formatta partizione", "Formatta")
         }
-        Dialog::Vol { name, prot } => {
+        Dialog::Vol { name, prot, pass, focus } => {
             let nm = Rect::new(dl.kind.x, dl.size_bar.y, dl.kind.w, dl.kind.h);
             label(c, nm, "Nome");
-            field(c, nm, m.font, "Nome", name, true, false);
+            field(c, nm, m.font, "Nome", name, *focus == Field::Name, false);
             label(c, dl.kind, "Protezione");
+            label(c, dl.format, "Cifratura");
+            field(c, dl.format, m.font, "Passphrase (vuota: nessuna)", pass, *focus == Field::Pass, true);
             let pr = Protection::ALL[*prot];
             button(c, dl.kind, &pr.name(), m.font, INK, BG);
             let n = app.pool.working();
             let bad = pr.fit(n) == Fit::Impossible;
-            text(c, dl.body.x, dl.format.y, m.small, &pr.explain(n), dl.body.w, if bad { Tok::A(11) } else { INK });
+            text(c, dl.body.x, dl.name.y, m.small, &pr.explain(n), dl.body.w, if bad { Tok::A(11) } else { INK });
             let note = format!("Spazio utile circa {} su {} grezzi", human(app.pool.usable(pr)), human(app.pool.raw()));
-            text(c, dl.body.x, dl.name.y, m.small, &note, dl.body.w, MUTED);
+            text(c, dl.body.x, dl.pass.y, m.small, &note, dl.body.w, MUTED);
             ("Nuovo volume", "Crea")
         }
         Dialog::ConfirmApply => {

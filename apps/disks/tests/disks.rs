@@ -475,7 +475,7 @@ fn pool_view_new_volume_and_clicks() {
         app.handle(Action::Ok);
         assert_eq!(app.dialog, Dialog::None);
         assert_eq!(app.pool.vols.len(), 2);
-        assert_eq!(app.pool_reqs, vec![PoolReq::NewVolume { name: "Film".into(), protection: Protection::Copies2 }]);
+        assert_eq!(app.pool_reqs, vec![PoolReq::NewVolume { name: "Film".into(), protection: Protection::Copies2, passphrase: None }]);
         // Clic sulla riga del primo volume.
         let rows = layout::pool_rows(s, 2);
         click(&mut app, s, |_, _| center(rows[0]));
@@ -487,4 +487,31 @@ fn pool_view_new_volume_and_clicks() {
         click(&mut app, s, |_, _| center(r));
         assert_eq!(app.mode, Mode::Disks);
     }
+}
+
+#[test]
+fn new_encrypted_volume_needs_a_long_passphrase() {
+    use haiku_disks::app::Field;
+    use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, Protection};
+    let dev = |n: &str| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed: false };
+    let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
+    app.pool = PoolInfo { devs: vec![dev("a"), dev("b")], vols: vec![] };
+    app.handle(Action::Tool(Tool::Pool));
+    app.handle(Action::Tool(Tool::New));
+    for c in "Segreti".chars() {
+        app.handle(Action::Key(c));
+    }
+    app.handle(Action::Focus(Field::Pass));
+    for c in "corta".chars() {
+        app.handle(Action::Key(c));
+    }
+    app.handle(Action::Ok);
+    assert!(matches!(app.dialog, Dialog::Vol { .. }), "passphrase troppo corta: il dialogo resta");
+    assert!(app.pool.vols.is_empty() && app.status.as_ref().unwrap().1);
+    for c in "-piu-lunga".chars() {
+        app.handle(Action::Key(c));
+    }
+    app.handle(Action::Ok);
+    assert_eq!(app.dialog, Dialog::None);
+    assert_eq!(app.pool_reqs, vec![PoolReq::NewVolume { name: "Segreti".into(), protection: Protection::Copies2, passphrase: Some("corta-piu-lunga".into()) }]);
 }
