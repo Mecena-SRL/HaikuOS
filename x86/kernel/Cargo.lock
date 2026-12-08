@@ -554,6 +554,7 @@ dependencies = [
  "haiku-ps2",
  "haiku-router",
  "haiku-sched",
+ "haiku-server",
  "haiku-studio",
  "haiku-updfetch",
  "haiku-virtio",
