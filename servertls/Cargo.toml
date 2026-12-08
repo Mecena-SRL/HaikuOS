@@ -1,0 +1,17 @@
+[package]
+name = "haiku-servertls"
+version = "0.1.0"
+edition = "2021"
+
+# TLS da server per i servizi del NAS: certificato autofirmato del NAS (Ed25519) e configurazione rustls.
+# no_std + alloc; la stretta di mano è provata sull'host contro un client rustls.
+[dependencies]
+ed25519-dalek = { version = "2", default-features = false }
+rustls = { version = "0.23", default-features = false }
+rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }
+
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12", "std"] }
+
+[workspace]

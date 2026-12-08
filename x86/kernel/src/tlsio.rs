@@ -238,3 +238,25 @@ impl Drop for TlsStream {
 pub fn wrap(host: &str, idx: usize, h: Handle) -> Result<Box<dyn Stream>, HttpError> {
     Ok(Box::new(TlsStream::open(host, idx, h)?))
 }
+
+/// Identità TLS del NAS: il seme resta nel pool (creato al primo uso), il certificato è
+/// autofirmato e vale fino al 2049. I client devono fidarsi dell'impronta, come con SSH.
+pub fn nas_identity() -> Option<haiku_servertls::Identity> {
+    const FILE: &str = "/nas-tls.seed";
+    let seed: [u8; 32] = match crate::kfs::read(FILE).and_then(|v| v.try_into().ok()) {
+        Some(s) => s,
+        None => {
+            let s = crate::rng::bytes32();
+            if !crate::kfs::write(FILE, &s) {
+                return None;
+            }
+            s
+        }
+    };
+    Some(haiku_servertls::Identity::new(seed, "haiku-server.local", 1, "261201000000Z", "491201000000Z"))
+}
+
+/// Configurazione rustls del server con l'ora dell'RTC.
+pub fn nas_config(id: &haiku_servertls::Identity) -> Option<Arc<rustls::ServerConfig>> {
+    id.config(Arc::new(RtcTime)).ok()
+}
