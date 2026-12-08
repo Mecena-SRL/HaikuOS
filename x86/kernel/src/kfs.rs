@@ -515,3 +515,61 @@ pub fn save_docs<const N: usize>(v: &Vfs<N>) {
     }
     let _ = p.sync();
 }
+
+/// File di un volume del pool, per i protocolli di rete (`haiku_server::vfs::Store`).
+/// I percorsi arrivano già puliti da `Gate`; gli errori diventano `None`/`false`.
+pub struct VolumeStore {
+    ds: DsId,
+}
+
+impl VolumeStore {
+    pub fn open(volume: &str) -> Option<VolumeStore> {
+        let name = if volume == "Sistema" { "root" } else { volume };
+        Some(VolumeStore { ds: st().pool.as_ref()?.find(name)? })
+    }
+}
+
+impl haiku_server::vfs::Store for VolumeStore {
+    fn stat(&mut self, path: &str) -> Option<haiku_server::vfs::Entry> {
+        let p = st().pool.as_mut()?;
+        let ino = p.lookup(self.ds, path).ok()?;
+        let s = p.stat(self.ds, ino).ok()?;
+        let name = path.rsplit('/').next().unwrap_or("");
+        Some(haiku_server::vfs::Entry { name: String::from(name), dir: s.ftype == kintsugi::FileType::Dir, size: s.size })
+    }
+    fn list(&mut self, path: &str) -> Option<Vec<haiku_server::vfs::Entry>> {
+        let p = st().pool.as_mut()?;
+        let es = p.readdir(self.ds, path).ok()?;
+        let mut out = Vec::new();
+        for e in es {
+            let s = p.stat(self.ds, e.ino).ok()?;
+            out.push(haiku_server::vfs::Entry { name: e.name, dir: e.ftype == kintsugi::FileType::Dir, size: s.size });
+        }
+        Some(out)
+    }
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        st().pool.as_mut()?.read_file(self.ds, path).ok()
+    }
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        let Some(p) = st().pool.as_mut() else { return false };
+        p.write_file(self.ds, path, data).and_then(|_| p.sync()).is_ok()
+    }
+    fn mkdir(&mut self, path: &str) -> bool {
+        let Some(p) = st().pool.as_mut() else { return false };
+        p.mkdir(self.ds, path).and_then(|_| p.sync()).is_ok()
+    }
+    fn remove(&mut self, path: &str) -> bool {
+        let Some(p) = st().pool.as_mut() else { return false };
+        let dir = p.lookup(self.ds, path).ok().and_then(|i| p.stat(self.ds, i).ok()).map(|s| s.ftype == kintsugi::FileType::Dir);
+        let r = match dir {
+            Some(true) => p.rmdir(self.ds, path),
+            Some(false) => p.unlink(self.ds, path),
+            None => return false,
+        };
+        r.and_then(|_| p.sync()).is_ok()
+    }
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        let Some(p) = st().pool.as_mut() else { return false };
+        p.rename(self.ds, from, to).and_then(|_| p.sync()).is_ok()
+    }
+}
