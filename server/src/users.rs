@@ -83,6 +83,10 @@ impl Accounts {
             next_gid: 100,
         }
     }
+    /// Almeno un utente attivo ha una password: la schermata di blocco chiede nome e password.
+    pub fn needs_login(&self) -> bool {
+        self.users.iter().any(|u| !u.disabled && u.hash.is_some())
+    }
     pub fn users(&self) -> &[User] {
         &self.users
     }

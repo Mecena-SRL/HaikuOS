@@ -211,6 +211,8 @@ pub enum Req {
     NowPlaying,
     /// Nuova password della schermata di blocco (`None` = toglierla).
     SetPassword(Option<String>),
+    /// Utenti, condivisioni e servizi del Server cambiati: testo da salvare su disco.
+    ServerSave(String),
 }
 
 /// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza).
@@ -332,6 +334,8 @@ pub struct Ctx<'a> {
     pub screen: (i32, i32),
     /// C'è una password per la schermata di blocco.
     pub has_password: bool,
+    /// Sale casuale fresco (dal kernel) per la prossima password.
+    pub salt: [u8; 16],
     /// Data e ora locali.
     pub time: crate::desk::Time,
 }
@@ -385,6 +389,8 @@ pub enum Cursor {
 
 pub trait App {
     fn kind(&self) -> AppKind;
+    /// Ripristina lo stato salvato (usato dall'app Server all'apertura).
+    fn restore(&mut self, _saved: &str) {}
     fn title(&self, fs: &Fs) -> String;
     /// Dimensione iniziale preferita e minima (q018: ricavata dal contenuto).
     fn size(&self) -> (i32, i32);
