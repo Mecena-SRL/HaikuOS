@@ -8,3 +8,6 @@ target/
 arm64/build-*.log
 rpi/build-*.log
 rpi/kernel8.img
+
+# ARM64 UEFI: immagine disco di prova
+arm64/uefi/build/
