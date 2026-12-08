@@ -53,6 +53,10 @@ pub struct Server {
     new_disk: bool,
     pub note: String,
     salts: u32,
+    /// Sale casuale del kernel (aggiornato a ogni clic) e ultimo testo salvato.
+    base_salt: [u8; 16],
+    saved: String,
+    touched: bool,
     hits: Hits,
 }
 
@@ -61,7 +65,7 @@ impl Server {
         let mut acc = Accounts::new();
         // Primo avvio: amministratore senza password, da proteggere subito dal pannello.
         let actor = acc.add_user_with("admin", "", &[0; 16], true, 1).unwrap_or(0);
-        Server { acc, reg: Registry::default(), actor, pane: 0, sel: Some(actor), focus: 0, fields: Default::default(), shares: Shares::default(), share_sel: None, new_disk: false, note: String::new(), salts: 1, hits: Hits::default() }
+        Server { acc, reg: Registry::default(), actor, pane: 0, sel: Some(actor), focus: 0, fields: Default::default(), shares: Shares::default(), share_sel: None, new_disk: false, note: String::new(), salts: 1, base_salt: [0; 16], saved: String::new(), touched: false, hits: Hits::default() }
     }
 
     /// Mostra un pannello (per le anteprime): con `demo` aggiunge utenti di prova.
@@ -86,14 +90,42 @@ impl Server {
         }
     }
 
-    /// Sale unico (non segreto): tempo e contatore. Il generatore casuale del kernel arriverà dopo.
+    /// Sale unico: i byte casuali del kernel più un contatore, così due utenti creati di fila
+    /// non hanno mai lo stesso sale.
     fn salt(&mut self, now: u32) -> [u8; 16] {
         self.salts = self.salts.wrapping_add(1);
-        let mut s = [0u8; 16];
+        let mut s = self.base_salt;
         for (i, b) in s.iter_mut().enumerate() {
-            *b = (now.wrapping_mul(2654435761).rotate_left(i as u32 * 5) ^ self.salts.wrapping_mul(40503 + i as u32)) as u8;
+            *b ^= (now.wrapping_mul(2654435761).rotate_left(i as u32 * 5) ^ self.salts.wrapping_mul(40503 + i as u32)) as u8;
         }
         s
+    }
+
+    /// Tutto lo stato da salvare: utenti, condivisioni, servizi (hash, mai password in chiaro).
+    pub fn export(&self) -> String {
+        format!("[utenti]\n{}[condivisioni]\n{}[servizi]\n{}", self.acc.encode(), self.shares.encode(), self.reg.encode())
+    }
+
+    /// Ricarica lo stato salvato. Se è illeggibile resta quello attuale.
+    pub fn import(&mut self, text: &str) -> bool {
+        let part = |name: &str| -> Option<&str> {
+            let start = text.find(name)? + name.len();
+            let rest = &text[start..];
+            if rest.starts_with('[') {
+                return Some("");
+            }
+            Some(rest.find("\n[").map_or(rest, |i| &rest[..i + 1]))
+        };
+        let (Some(u), Some(s), Some(v)) = (part("[utenti]\n"), part("[condivisioni]\n"), part("[servizi]\n")) else { return false };
+        let (Ok(acc), Ok(shares), Ok(reg)) = (Accounts::decode(u), Shares::decode(s), Registry::decode(v)) else { return false };
+        let Some(admin) = acc.users().iter().find(|x| x.admin && !x.disabled).map(|x| x.uid) else { return false };
+        self.acc = acc;
+        self.shares = shares;
+        self.reg = reg;
+        self.actor = admin;
+        self.sel = Some(admin);
+        self.saved = String::from(text);
+        true
     }
 
     fn say(&mut self, r: Result<(), Error>, ok: &str) {
@@ -485,7 +517,22 @@ impl App for Server {
             }
         }
     }
+    fn restore(&mut self, saved: &str) {
+        self.import(saved);
+    }
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        if core::mem::take(&mut self.touched) {
+            let now = self.export();
+            if now != self.saved {
+                self.saved = now.clone();
+                cx.reqs.push(Req::ServerSave(now));
+            }
+        }
+        false
+    }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
+        self.touched = true;
+        self.base_salt = cx.salt;
         self.note.clear();
         match self.hits.at(x, y) {
             Some(c @ 10..=18) => self.pane = (c - PANE) as usize,
@@ -514,6 +561,8 @@ impl App for Server {
         }
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        self.touched = true;
+        self.base_salt = cx.salt;
         let (lo, hi) = match self.pane {
             1 => (2u8, 4u8),
             8 => (0, 2),

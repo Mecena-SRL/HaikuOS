@@ -224,6 +224,12 @@ pub struct Desk {
     salt: [u8; 16],
     /// La password è cambiata: il kernel la salva (`take_password_change`).
     pw_changed: bool,
+    /// Stato del Server (utenti, condivisioni, servizi) salvato e da salvare.
+    server_saved: String,
+    server_dirty: bool,
+    /// Utenti del Server per l'accesso alla schermata di blocco, e quello scelto.
+    login: Option<haiku_server::Accounts>,
+    login_sel: usize,
     lock_msg: &'static str,
     // Centro di controllo
     pub wifi: bool,
@@ -264,6 +270,7 @@ macro_rules! ctx {
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
             screen: ($s.w, $s.h),
             has_password: $s.guard.has_password(),
+            salt: $s.salt,
             time: $s.time,
         }
     };
@@ -355,6 +362,10 @@ impl Desk {
             guard: crate::lock::Guard::default(),
             salt: [0; 16],
             pw_changed: false,
+            server_saved: String::new(),
+            server_dirty: false,
+            login: None,
+            login_sel: 0,
             lock_msg: "",
             wifi: true,
             bt: true,
@@ -564,7 +575,10 @@ impl Desk {
                 return id;
             }
         }
-        let app = Self::make_app(k, file, &self.fs);
+        let mut app = Self::make_app(k, file, &self.fs);
+        if k == AppKind::Server && !self.server_saved.is_empty() {
+            app.restore(&self.server_saved);
+        }
         let wk = self.work();
         let (mw, mh) = app.size();
         let (w, h) = (mw.min(wk.w - 16), mh.min(wk.h - 12));
@@ -841,6 +855,29 @@ impl Desk {
         Some(self.guard.encoded().unwrap_or_default())
     }
 
+    /// Carica lo stato del Server letto dal disco.
+    pub fn load_server(&mut self, text: &str) {
+        self.server_saved = String::from(text);
+        self.refresh_login();
+    }
+
+    /// Rilegge gli utenti dal testo salvato: se qualcuno ha una password, il blocco chiede l'utente.
+    fn refresh_login(&mut self) {
+        let users = self.server_saved.find("[utenti]\n").map(|i| &self.server_saved[i + 9..]).map(|r| r.find("\n[").map_or(r, |j| &r[..j + 1]));
+        self.login = users.and_then(|u| haiku_server::Accounts::decode(u).ok()).filter(|a| a.needs_login());
+        self.login_sel = 0;
+    }
+
+    /// Nomi degli utenti che possono entrare dalla schermata di blocco.
+    fn login_names(&self) -> Vec<String> {
+        self.login.as_ref().map(|a| a.users().iter().filter(|u| !u.disabled).map(|u| u.name.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Stato del Server cambiato dall'ultima chiamata: testo da salvare.
+    pub fn take_server_change(&mut self) -> Option<String> {
+        core::mem::take(&mut self.server_dirty).then(|| self.server_saved.clone())
+    }
+
     fn process_reqs(&mut self) {
         while !self.reqs.is_empty() {
             let r = self.reqs.remove(0);
@@ -861,6 +898,11 @@ impl Desk {
                     }
                 }
                 Req::Restyle => self.restyle(),
+                Req::ServerSave(t) => {
+                    self.server_saved = t;
+                    self.server_dirty = true;
+                    self.refresh_login();
+                }
                 Req::SetPassword(pw) => {
                     self.set_password_with(pw.as_deref(), haiku_setup::password::ITERATIONS);
                     let body = if self.guard.has_password() { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
@@ -1872,13 +1914,29 @@ impl Desk {
         self.scene_ok = false;
         // Schermata di blocco: Invio prova la password (senza password entra).
         if self.overlay == Overlay::Lock {
-            if k == Key::Enter {
-                match self.guard.try_unlock(&self.query.text, self.now) {
+            let names = self.login_names();
+            if k == Key::Tab && names.len() > 1 {
+                self.login_sel = (self.login_sel + 1) % names.len();
+                self.query.set("");
+                self.lock_msg = "";
+            } else if k == Key::Enter {
+                let now = self.now;
+                let res = if let (Some(acc), Some(name)) = (self.login.as_mut(), names.get(self.login_sel)) {
+                    // Utenti con password sul Server: serve il loro nome e la loro password.
+                    match acc.login(name, &self.query.text, now) {
+                        Ok(_) => Ok(()),
+                        Err(haiku_server::Error::Wait(_)) => Err(crate::lock::Refused::Wait(0)),
+                        Err(_) => Err(crate::lock::Refused::Wrong),
+                    }
+                } else {
+                    self.guard.try_unlock(&self.query.text, now)
+                };
+                match res {
                     Ok(()) => {
                         self.overlay = Overlay::None;
                         self.lock_msg = "";
                     }
-                    Err(crate::lock::Refused::Wrong) => self.lock_msg = "Password errata",
+                    Err(crate::lock::Refused::Wrong) => self.lock_msg = "Nome o password errati",
                     Err(crate::lock::Refused::Wait(_)) => self.lock_msg = "Troppi tentativi: attendi",
                 }
                 self.query.set("");
@@ -4620,7 +4678,7 @@ impl Desk {
         let cy = self.h * 3 / 4;
         p.circle(self.w / 2, cy - 40, 28, rgba(0xFFFFFF, 70));
         draw_sym(p, &mut self.icons, Sym::User, Rect::new(self.w / 2 - 18, cy - 58, 36, 36), rgb(0xFFFFFF));
-        p.text_center(Rect::new(0, cy - 6, self.w, th.fs + 8), th.fs, "utente", rgb(0xFFFFFF), Weight::Medium);
+        p.text_center(Rect::new(0, cy - 6, self.w, th.fs + 8), th.fs, &self.login_names().get(self.login_sel).cloned().unwrap_or_else(|| String::from("utente")), rgb(0xFFFFFF), Weight::Medium);
         let fr = Rect::new(self.w / 2 - 90, cy + 18, 180, 28);
         p.frost(fr, 14, rgba(0xFFFFFF, 70));
         let dots: String = self.query.text.chars().map(|_| '•').collect();
@@ -4629,6 +4687,8 @@ impl Desk {
             format!("Riprova tra {} s", (wait + 999) / 1000)
         } else if !self.lock_msg.is_empty() {
             self.lock_msg.into()
+        } else if self.login.is_some() {
+            if self.login_names().len() > 1 { "Password (Tab: cambia utente)".into() } else { "Password".into() }
         } else if self.guard.has_password() {
             "Password".into()
         } else {
