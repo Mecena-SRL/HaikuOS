@@ -585,3 +585,45 @@ fn server_panel_shares() {
     assert_eq!(s.shares.list().len(), n + 1);
     assert!(s.shares.add(&s.acc, s.actor, "Nuova", "/dischi/y", false).is_err());
 }
+
+#[test]
+fn server_state_survives_save_and_load() {
+    use haiku_desk::apps::server::Server;
+    let mut s = Server::new();
+    s.acc.add_user("mamma", "segreta", &[9; 16], false).unwrap();
+    s.toggle_service(haiku_server::services::CATALOG.iter().position(|c| c.id == "vpn").unwrap());
+    let text = s.export();
+    assert!(!text.contains("segreta"), "la password non va salvata in chiaro");
+    let mut t = Server::new();
+    assert!(t.import(&text));
+    assert!(t.acc.by_name("mamma").is_some() && t.reg.is_on("vpn"));
+    assert_eq!(t.export(), text);
+    // Un testo rovinato non cambia nulla.
+    assert!(!t.import("[utenti]\nxx\n[condivisioni]\n[servizi]\n"));
+    assert!(t.acc.by_name("mamma").is_some());
+}
+
+#[test]
+fn lock_screen_asks_for_server_users() {
+    use haiku_desk::input::{Key, Mods};
+    use haiku_server::Accounts;
+    let mut a = Accounts::new();
+    a.add_user("anna", "uno", &[1; 16], true).unwrap();
+    a.add_user("bruno", "due", &[2; 16], false).unwrap();
+    let saved = format!("[utenti]\n{}[condivisioni]\n[servizi]\n", a.encode());
+    let mut d = Desk::new(800, 600, 256);
+    d.load_server(&saved);
+    d.lock();
+    assert!(d.locked());
+    // Primo utente: anna. Password di bruno non vale per lei.
+    for c in "due".chars() {
+        d.key(Key::Char(c), Mods::default());
+    }
+    d.key(Key::Enter, Mods::default());
+    assert!(d.locked());
+    for c in "uno".chars() {
+        d.key(Key::Char(c), Mods::default());
+    }
+    d.key(Key::Enter, Mods::default());
+    assert!(!d.locked());
+}

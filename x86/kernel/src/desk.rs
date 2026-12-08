@@ -1,6 +1,7 @@
 //! Avvio della scrivania configurata (`haiku-desk`): logo con barra di avanzamento (q100),
 //! schermata di accesso (q102), poi barra, dock e app. Input PS/2 grezzo con modificatori e
 //! rotella; si ridisegna solo quando la scena cambia, altrimenti si sposta solo il puntatore.
+use alloc::string::String;
 use crate::fb::Fb;
 use crate::io::{inb, outb};
 use crate::{console, rtc, timer};
@@ -102,6 +103,7 @@ pub fn run(f: &Fb) -> ! {
     let mut saved = cache_load(&mut d);
     let mut last_save = timer::now_us();
     password_load(&mut d);
+    server_load(&mut d);
     d.lock();
     splash(f, 100);
     console::puts("[ok] scrivania configurata: ");
@@ -181,6 +183,7 @@ pub fn run(f: &Fb) -> ! {
                 console::puts(" MB\n");
             }
             password_save(&mut d);
+            server_save(&mut d);
             // Disegni nuovi (sfondo, miniature): la cache su disco si aggiorna, al massimo ogni 5 s.
             if d.cache_gen() != saved && timer::now_us() > last_save + 5_000_000 {
                 saved = cache_save(&d);
@@ -216,6 +219,25 @@ fn password_load(d: &mut Desk) {
     if let Some(enc) = crate::kfs::read(PASSWORD).filter(|v| !v.is_empty()) {
         let ok = core::str::from_utf8(&enc).is_ok_and(|s| d.load_password(s));
         console::puts(if ok { "[ok] password di accesso caricata\n" } else { "[avviso] password di accesso illeggibile\n" });
+    }
+}
+
+/// Utenti, condivisioni e servizi del Server (hash delle password, mai in chiaro).
+const SERVER: &str = "/sistema/server";
+
+fn server_load(d: &mut Desk) {
+    if let Some(t) = crate::kfs::read(SERVER).and_then(|v| String::from_utf8(v).ok()) {
+        d.load_server(&t);
+        console::puts("[ok] utenti e condivisioni del Server caricati\n");
+    }
+}
+
+fn server_save(d: &mut Desk) {
+    if let Some(t) = d.take_server_change() {
+        d.set_entropy(salt());
+        if !(crate::kfs::ready() && crate::kfs::write(SERVER, t.as_bytes())) {
+            console::puts("[avviso] impostazioni del Server non salvate: disco non pronto\n");
+        }
     }
 }
 
