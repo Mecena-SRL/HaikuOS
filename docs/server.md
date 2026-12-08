@@ -38,5 +38,6 @@ Un solo OS con servizi da accendere; servizi di terzi possibili; protocollo inte
 
 ## Stato (08/12/2026)
 - Fatto: utenti e permessi (`server/`), condivisioni di dischi e cartelle, pannello Server nella scrivania, vista Pool in Dischi (protezione per volume).
-- Prossimo: SFTP e WebDAV su condivisioni, poi SMB; HaikuNet; applicare utenti al blocco schermo e salvarli su Kintsugi.
+- Fatto (nucleo, senza rete): `server/src/vfs.rs` (accesso ai file delle condivisioni uguale per ogni protocollo: percorsi puliti, permessi, ospite, condivisioni invisibili a chi non ha accesso) e `server/src/webdav.rs` (WebDAV: OPTIONS, GET, HEAD, PUT, MKCOL, DELETE, MOVE, PROPFIND; password solo su HTTPS; attesa dopo troppi errori). Il servizio WebDAV resta «in arrivo» finché non è collegato al TCP/TLS del kernel e ai file di Kintsugi.
+- Prossimo: collegare WebDAV a rete e Kintsugi, poi SFTP, poi SMB; HaikuNet; applicare utenti al blocco schermo e salvarli su Kintsugi.
 - ARM64: `haiku-server`, `haiku-disks` e `haiku-desk` compilano per `aarch64-unknown-none` (verificato con `cargo check --target aarch64-unknown-none`). Non girano ancora su ARM64 perché manca la scrivania sul kernel ARM64 (heap 1 MB, schermo 640x480 di prova): è la voce "scrivania su ARM64" di `docs/gap-analysis.md`.
