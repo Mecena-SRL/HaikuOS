@@ -555,6 +555,7 @@ dependencies = [
  "haiku-router",
  "haiku-sched",
  "haiku-server",
+ "haiku-servertls",
  "haiku-studio",
  "haiku-updfetch",
  "haiku-virtio",
@@ -621,6 +622,15 @@ name = "haiku-server"
 version = "0.1.0"
 dependencies = [
  "haiku-setup",
+]
+
+[[package]]
+name = "haiku-servertls"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "rustls",
+ "rustls-rustcrypto",
 ]
 
 [[package]]
