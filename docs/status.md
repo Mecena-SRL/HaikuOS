@@ -30,6 +30,7 @@
 - Compatibilità hardware per classe: piano, senza driver nuovi ([hardware-compatibility.md](hardware-compatibility.md)).
 - Desktop options e bibbia grafica: decisioni, non implementazione ([desktop-options.md](desktop-options.md), [graphic-bible.md](graphic-bible.md)).
 - Ricompilatore C→Rust: design e prototipo ([recompiler.md](recompiler.md)).
+- Layer di compatibilità (.deb/.rpm, ELF Linux, PE, Mach-O): proposta e fase 1 `.deb` ([compat-layer.md](compat-layer.md)).
 - Office, file system e risorse: piani e prototipi ([office-suite.md](office-suite.md), [filesystem-roadmap.md](filesystem-roadmap.md), [resource-microkernels.md](resource-microkernels.md)).
 - Kart: non presente nel repo.
 
