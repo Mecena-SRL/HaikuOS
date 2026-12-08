@@ -9,3 +9,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo corrente: `gui/src/genicon.rs` (icone generative, cartella L0-L2, cache), `docs/vector-generative.md`, `gui/examples/gen_icon.rs`, `design/screens/gen_folder_*.png`.
 - Ramo corrente: `games/gwent/` (nuovo crate, regole Gwent, render, host).
 - Ramo claude/project-thread-ajuclw: `x86/scripts/mkiso.sh` (controllo grub-efi e avvio UEFI nella ISO), `docs/iso.md` (UTM).
+- Ramo claude/project-thread-g7g68b: `debpkg/` (lettore .deb ar+tar), `docs/compat-layer.md`.
