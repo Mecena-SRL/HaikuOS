@@ -3,6 +3,7 @@
 use crate::prelude::*;
 
 use crate::gpt::{Guid, Health, Kind, Table, ALIGN};
+use crate::pool::{PoolInfo, PoolReq, PoolVol, Protection};
 use crate::ops::{self, Format, Op, View};
 use crate::probe::Fs;
 use crate::sector::{Dev, SECTOR};
@@ -107,6 +108,8 @@ pub enum Dialog {
     New { first: u64, max: u64, sectors: u64, kind: usize, fmt: usize, name: String, pass: String, focus: Field },
     Resize { guid: Guid, sectors: u64, min: u64, max: u64 },
     Format { guid: Guid, fmt: usize, name: String, pass: String, focus: Field },
+    /// Nuovo volume del pool: nome e protezione (indice in `Protection::ALL`).
+    Vol { name: String, prot: usize },
     ConfirmApply,
     ConfirmInit,
     /// Rapporto (primo soccorso, errori): righe di testo.
@@ -114,7 +117,15 @@ pub enum Dialog {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Disks,
+    Pool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
+    /// Passa tra la vista dei dischi e quella del pool.
+    Pool,
     New,
     Delete,
     Resize,
@@ -126,9 +137,11 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 8] = [Tool::New, Tool::Delete, Tool::Resize, Tool::Format, Tool::FirstAid, Tool::Init, Tool::Undo, Tool::Apply];
+    pub const ALL: [Tool; 9] = [Tool::Pool, Tool::New, Tool::Delete, Tool::Resize, Tool::Format, Tool::FirstAid, Tool::Init, Tool::Undo, Tool::Apply];
     pub fn label(&self, compact: bool) -> &'static str {
         match (self, compact) {
+            (Tool::Pool, false) => "Pool",
+            (Tool::Pool, true) => "Pool",
             (Tool::New, false) => "+ Partizione",
             (Tool::New, true) => "+",
             (Tool::Delete, false) => "- Elimina",
@@ -153,6 +166,10 @@ impl Tool {
 pub enum Action {
     SelectDisk(usize),
     SelectRow(usize),
+    /// Volume del pool.
+    SelectVol(usize),
+    /// Cambia la protezione nella finestra del nuovo volume.
+    NextProtection,
     Tool(Tool),
     /// Cambia la taglia nella finestra di dialogo di `n` passi (1 passo = 1/64 dello spazio).
     Size(i32),
@@ -168,6 +185,12 @@ pub enum Action {
 }
 
 pub struct App {
+    pub mode: Mode,
+    /// Pool Kintsugi mostrato nella vista Pool (lo riempie chi ospita l'app).
+    pub pool: PoolInfo,
+    pub vol: usize,
+    /// Richieste per il pool vero, da applicare da chi ospita l'app.
+    pub pool_reqs: Vec<PoolReq>,
     pub disks: Vec<Disk>,
     pub disk: usize,
     pub row: usize,
@@ -189,7 +212,7 @@ fn fmt_of(i: usize, name: &str, pass: &str) -> Format {
 
 impl App {
     pub fn new(disks: Vec<Disk>, seed: &[u8]) -> App {
-        App { disks, disk: 0, row: 0, dialog: Dialog::None, status: None, rng: Rng::new(seed), seed: seed.to_vec() }
+        App { mode: Mode::Disks, pool: PoolInfo::default(), vol: 0, pool_reqs: Vec::new(), disks, disk: 0, row: 0, dialog: Dialog::None, status: None, rng: Rng::new(seed), seed: seed.to_vec() }
     }
 
     pub fn cur(&self) -> Option<&Disk> {
@@ -249,6 +272,10 @@ impl App {
                 self.row = i;
                 self.dialog = Dialog::None;
             }
+            Action::SelectVol(i) if i < self.pool.vols.len() => {
+                self.vol = i;
+                self.dialog = Dialog::None;
+            }
             Action::Tool(t) => self.tool(t),
             _ => {}
         }
@@ -256,10 +283,29 @@ impl App {
 
     fn tool(&mut self, t: Tool) {
         self.dialog = Dialog::None;
+        match (t, self.mode) {
+            (Tool::Pool, Mode::Disks) => {
+                self.mode = Mode::Pool;
+                self.status = None;
+                return;
+            }
+            (Tool::Pool, Mode::Pool) => {
+                self.mode = Mode::Disks;
+                self.status = None;
+                return;
+            }
+            (Tool::New, Mode::Pool) => {
+                self.dialog = Dialog::Vol { name: String::new(), prot: 1 };
+                return;
+            }
+            (_, Mode::Pool) => return,
+            _ => {}
+        }
         let Some(d) = self.cur() else { return };
         let pv = d.preview();
         let sel = self.selected();
         match t {
+            Tool::Pool => {}
             Tool::New => {
                 let free = match sel {
                     Some(Row::Free(a, b)) => Some((a, b)),
@@ -372,6 +418,28 @@ impl App {
                     if !keep && n != cur_name {
                         self.queue(Op::Rename { guid: g, name: n });
                     }
+                }
+            }
+            (Dialog::Vol { prot, .. }, Action::NextProtection) => *prot = (*prot + 1) % Protection::ALL.len(),
+            (Dialog::Vol { name, .. }, Action::Key(c)) => {
+                if name.chars().count() < 36 && !c.is_control() && !"/:,|=".contains(c) {
+                    name.push(c);
+                }
+            }
+            (Dialog::Vol { name, .. }, Action::Backspace) => {
+                name.pop();
+            }
+            (Dialog::Vol { name, prot }, Action::Ok) => {
+                let (n, p) = (name.trim().to_string(), Protection::ALL[*prot]);
+                match self.pool.check_new(&n, p) {
+                    Ok(()) => {
+                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0) });
+                        self.vol = self.pool.vols.len() - 1;
+                        self.pool_reqs.push(PoolReq::NewVolume { name: n.clone(), protection: p });
+                        self.info(format!("Volume «{n}» creato: {}", p.explain(self.pool.working())));
+                        keep = false;
+                    }
+                    Err(e) => self.err(e),
                 }
             }
             (Dialog::ConfirmInit, Action::Ok) => {

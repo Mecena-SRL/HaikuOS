@@ -2,7 +2,8 @@
 //! segue il tema di sistema. Stesse zone di `layout`.
 use crate::prelude::*;
 
-use crate::app::{App, Dialog, Field, Row, Tool, FORMATS};
+use crate::app::{App, Dialog, Field, Mode, Row, Tool, FORMATS};
+use crate::pool::{Fit, Health, Protection};
 use crate::gpt::{Kind, SECTOR_BYTES};
 use crate::layout::{self, Screen};
 use crate::ops::{human, View};
@@ -111,7 +112,120 @@ fn row_info(v: &View, r: &Row) -> (String, Option<Fs>, u64, Option<u64>, String)
     }
 }
 
+fn health_color(h: Health) -> Tok {
+    match h {
+        Health::Online => Tok::A(10),
+        Health::Degraded => Tok::A(3),
+        Health::Faulted => Tok::A(11),
+    }
+}
+
+fn health_name(h: Health) -> &'static str {
+    match h {
+        Health::Online => "In linea",
+        Health::Degraded => "Degradato: sostituisci il disco rotto",
+        Health::Faulted => "Dati a rischio",
+    }
+}
+
+/// Vista Pool: dischi del pool a sinistra, volumi con la loro protezione al centro.
+fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
+    let m = layout::metrics(s);
+    let p = &app.pool;
+    c.fill(Rect::new(0, 0, s.w, s.h), BG);
+    let tb = layout::toolbar(s);
+    c.fill(tb, BAR);
+    if !m.compact {
+        text_in(c, Rect::new(0, tb.y, m.side_w, tb.h), m.pad, m.big, "Pool", Tok::T2);
+    }
+    for (r, t) in layout::pool_tools(s) {
+        let label = if t == Tool::Pool { "Dischi" } else if m.compact { "+" } else { "+ Volume" };
+        button(c, r, label, m.font, if t == Tool::New { Tok::A(10) } else { BG }, INK);
+    }
+    // Dischi del pool.
+    if !m.compact {
+        let sb = layout::sidebar(s);
+        c.fill(sb, BAR);
+        text(c, m.pad, sb.y + m.pad / 2, m.small, "DISCHI DEL POOL", sb.w, MUTED);
+        for (r, d) in layout::disk_rows(s, p.devs.len()).iter().zip(&p.devs) {
+            let ic = Rect::new(r.x + m.pad / 2, r.y + (r.h - m.big) / 2, m.big, m.big);
+            disk_icon(c, ic, false, false);
+            let tx = ic.x + ic.w + m.pad / 2;
+            text(c, tx, r.y + r.h / 2 - m.font - 1, m.font, &d.name, r.x + r.w - tx - 4, if d.failed { Tok::A(11) } else { BAR_INK });
+            let sub = format!("{} · {}", human(d.bytes), if d.failed { "guasto" } else { "sano" });
+            text(c, tx, r.y + r.h / 2 + 2, m.small, &sub, r.x + r.w - tx - 4, if d.failed { Tok::A(11) } else { BAR_INK });
+        }
+    }
+    // Intestazione.
+    let h = layout::pool_head(s);
+    let hl = p.health();
+    if p.devs.is_empty() {
+        centered(c, layout::main_area(s), m.big, "Nessun pool Kintsugi", INK);
+    } else {
+        let y = h.y + m.pad / 2;
+        text(c, h.x, y, m.big, "Pool Kintsugi", h.w / 2, INK);
+        let dot = Rect::new(h.x, y + m.big + m.pad / 2, m.font, m.font);
+        c.rect_rounded(dot, m.font / 2, health_color(hl));
+        let line = format!("{} · {} dischi su {} · {} grezzi", health_name(hl), p.working(), p.devs.len(), human(p.raw()));
+        text(c, dot.x + dot.w + m.pad / 2, y + m.big + m.pad / 2, m.font, &line, h.w - m.font - m.pad, INK);
+    }
+    // Volumi.
+    let t = layout::pool_table(s);
+    for (title, x, w) in layout::pool_columns(s) {
+        text(c, t.x + x, t.y + (m.cols_h - m.small) / 2, m.small, title, w, MUTED);
+    }
+    let cols = layout::pool_columns(s);
+    for (i, (rr, v)) in layout::pool_rows(s, p.vols.len()).into_iter().zip(&p.vols).enumerate() {
+        if i == app.vol {
+            c.rect_rounded(rr, 4, SEL);
+        } else if i % 2 == 1 {
+            c.fill(Rect::new(rr.x, rr.y + rr.h - 1, rr.w, 1), MUTED);
+        }
+        let fg = if i == app.vol { SEL_INK } else { INK };
+        let warn = v.protection.tolerates() == 0;
+        let vals = [v.name.clone(), v.protection.name(), human(p.usable(v.protection)), v.used.map(human).unwrap_or_else(|| "—".into())];
+        for (k, (_, x, w)) in cols.iter().enumerate() {
+            let col = if k == 1 && warn && i != app.vol { Tok::A(11) } else { fg };
+            text_in(c, Rect::new(rr.x + x, rr.y, *w - 6, rr.h), rr.x + x, m.font, &vals[k], col);
+        }
+    }
+    if p.vols.is_empty() && !p.devs.is_empty() {
+        centered(c, Rect::new(t.x, t.y + m.cols_h, t.w, m.row_h * 2), m.font, "Nessun volume: creane uno con + Volume", MUTED);
+    }
+    // Dettagli.
+    if !m.compact {
+        let dt = layout::pool_details(s);
+        c.fill(Rect::new(dt.x, dt.y, dt.w, 2), MUTED);
+        let x = dt.x + m.pad;
+        let mut y = dt.y + m.pad / 2;
+        if let Some(v) = p.vols.get(app.vol) {
+            text(c, x, y, m.big, &v.name, dt.w - 2 * m.pad, INK);
+            y += m.big + m.pad / 2;
+            for l in [v.protection.explain(p.working()), format!("Spazio utile circa {} · usato {}", human(p.usable(v.protection)), v.used.map(human).unwrap_or_else(|| "non noto".into()))] {
+                text(c, x, y, m.font, &l, dt.w - 2 * m.pad, INK);
+                y += m.font + m.pad / 2;
+            }
+        }
+        let risk = p.at_risk();
+        if !risk.is_empty() {
+            let l = format!("Senza protezione: {}. Un disco rotto li fa perdere.", risk.join(", "));
+            text(c, x, dt.y + dt.h - m.font - m.pad, m.font, &l, dt.w - 2 * m.pad, Tok::A(11));
+        }
+    }
+    // Stato.
+    let st = layout::status(s);
+    c.fill(st, BAR);
+    let (msg, err) = app.status.clone().unwrap_or_else(|| ("Scegli un volume o creane uno nuovo".to_string(), false));
+    text_in(c, st, st.x + m.pad, m.small, &msg, if err { Tok::A(11) } else { BAR_INK });
+    if app.dialog != Dialog::None {
+        dialog(c, app, s);
+    }
+}
+
 pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
+    if app.mode == Mode::Pool {
+        return draw_pool(c, app, s);
+    }
     let m = layout::metrics(s);
     c.fill(Rect::new(0, 0, s.w, s.h), BG);
     // Barra degli strumenti.
@@ -400,6 +514,20 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             }
             text(c, dl.body.x, dl.minus.y, m.small, "Tutti i dati della partizione andranno persi.", dl.body.w, Tok::A(11));
             ("Formatta partizione", "Formatta")
+        }
+        Dialog::Vol { name, prot } => {
+            let nm = Rect::new(dl.kind.x, dl.size_bar.y, dl.kind.w, dl.kind.h);
+            label(c, nm, "Nome");
+            field(c, nm, m.font, "Nome", name, true, false);
+            label(c, dl.kind, "Protezione");
+            let pr = Protection::ALL[*prot];
+            button(c, dl.kind, &pr.name(), m.font, INK, BG);
+            let n = app.pool.working();
+            let bad = pr.fit(n) == Fit::Impossible;
+            text(c, dl.body.x, dl.format.y, m.small, &pr.explain(n), dl.body.w, if bad { Tok::A(11) } else { INK });
+            let note = format!("Spazio utile circa {} su {} grezzi", human(app.pool.usable(pr)), human(app.pool.raw()));
+            text(c, dl.body.x, dl.name.y, m.small, &note, dl.body.w, MUTED);
+            ("Nuovo volume", "Crea")
         }
         Dialog::ConfirmApply => {
             let mut y = dl.body.y;

@@ -106,7 +106,7 @@ Fatto:
 Prossimi passi:
 
 1. Volumi montati: montaggio e smontaggio dei volumi Kintsugi e FAT32 nel file manager; espulsione sicura delle chiavette.
-2. Pool su più dischi: vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi. Fatto il motore dei calcoli (`apps/disks/src/pool.rs`: protezione per volume, capacità utile, dischi sopportabili, salute); manca la schermata. Per il Server: volumi con protezione, disco di scorta, scrub programmato, SMART.
+2. Pool su più dischi: vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi. Fatto: motore dei calcoli (`apps/disks/src/pool.rs`: protezione per volume, capacità utile, dischi sopportabili, salute) e vista **Pool** (pulsante Pool: dischi del pool, volumi con protezione, nuovo volume con Nessuna / Copia doppia / Copia tripla / Parità 1-3; schermate `design/screens/disks/pool_*`). Nel kernel x86-64 legge il pool vero (`kfs::pool_info`) e crea i volumi (`kfs::create_volume`). Mancano: sostituzione di un disco guasto, disco di scorta, scrub programmato, SMART, cambio di protezione su un volume esistente. Per il Server: volumi con protezione, disco di scorta, scrub programmato, SMART.
 3. Altri formati: exFAT in scrittura, salute SMART (NVMe log page 02h, ATA SMART), immagini disco, clonazione.
 
 ## Limiti

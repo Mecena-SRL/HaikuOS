@@ -434,3 +434,57 @@ fn human_sizes() {
     assert_eq!(ops::human((1 << 40) + (1 << 39)), "1,5 TB");
     let _ = ALIGN;
 }
+
+#[test]
+fn pool_view_new_volume_and_clicks() {
+    use haiku_disks::app::Mode;
+    use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, PoolVol, Protection};
+    let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed };
+    for s in [PSP, LAPTOP, HD] {
+        let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
+        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None }] };
+        // Un clic sul pulsante Pool cambia vista; il pulsante Dischi torna indietro.
+        let (r, _) = layout::tools(s).into_iter().find(|(_, t)| *t == Tool::Pool).unwrap();
+        click(&mut app, s, |_, _| center(r));
+        assert_eq!(app.mode, Mode::Pool);
+        let (r, _) = layout::pool_tools(s).into_iter().find(|(_, t)| *t == Tool::New).unwrap();
+        click(&mut app, s, |_, _| center(r));
+        assert!(matches!(app.dialog, Dialog::Vol { .. }));
+        // Nome vuoto e nome duplicato non passano.
+        app.handle(Action::Ok);
+        assert!(app.status.as_ref().unwrap().1 && app.pool.vols.len() == 1);
+        for c in "foto".chars() {
+            app.handle(Action::Key(c));
+        }
+        app.handle(Action::Ok);
+        assert!(app.status.as_ref().unwrap().1 && app.pool.vols.len() == 1, "nome duplicato");
+        // Parità 3 su 3 dischi non si può: Kintsugi vuole almeno 4 dischi per il ripiego sulle copie.
+        for _ in 0..4 {
+            app.handle(Action::Backspace);
+        }
+        for c in "Film".chars() {
+            app.handle(Action::Key(c));
+        }
+        for _ in 0..4 {
+            app.handle(Action::NextProtection);
+        }
+        app.handle(Action::Ok);
+        assert!(app.status.as_ref().unwrap().1 && app.pool.vols.len() == 1);
+        app.handle(Action::NextProtection); // torna a Nessuna
+        app.handle(Action::NextProtection); // Copia doppia
+        app.handle(Action::Ok);
+        assert_eq!(app.dialog, Dialog::None);
+        assert_eq!(app.pool.vols.len(), 2);
+        assert_eq!(app.pool_reqs, vec![PoolReq::NewVolume { name: "Film".into(), protection: Protection::Copies2 }]);
+        // Clic sulla riga del primo volume.
+        let rows = layout::pool_rows(s, 2);
+        click(&mut app, s, |_, _| center(rows[0]));
+        assert_eq!(app.vol, 0);
+        // Gli strumenti dei dischi non fanno nulla nella vista Pool.
+        app.handle(Action::Tool(Tool::Init));
+        assert_eq!(app.dialog, Dialog::None);
+        let (r, _) = layout::pool_tools(s).into_iter().find(|(_, t)| *t == Tool::Pool).unwrap();
+        click(&mut app, s, |_, _| center(r));
+        assert_eq!(app.mode, Mode::Disks);
+    }
+}
