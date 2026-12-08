@@ -109,7 +109,8 @@ pub enum Dialog {
     Resize { guid: Guid, sectors: u64, min: u64, max: u64 },
     Format { guid: Guid, fmt: usize, name: String, pass: String, focus: Field },
     /// Nuovo volume del pool: nome e protezione (indice in `Protection::ALL`).
-    Vol { name: String, prot: usize },
+    /// Con una passphrase il volume è cifrato.
+    Vol { name: String, prot: usize, pass: String, focus: Field },
     ConfirmApply,
     ConfirmInit,
     /// Rapporto (primo soccorso, errori): righe di testo.
@@ -295,7 +296,7 @@ impl App {
                 return;
             }
             (Tool::New, Mode::Pool) => {
-                self.dialog = Dialog::Vol { name: String::new(), prot: 1 };
+                self.dialog = Dialog::Vol { name: String::new(), prot: 1, pass: String::new(), focus: Field::Name };
                 return;
             }
             (_, Mode::Pool) => return,
@@ -380,7 +381,7 @@ impl App {
             (Dialog::Resize { sectors, min, max, .. }, Action::SizeAt(f)) => *sectors = at(*max, *min, *max, f),
             (Dialog::New { kind, .. }, Action::NextKind) => *kind = (*kind + 1) % Kind::CHOICES.len(),
             (Dialog::New { fmt, .. } | Dialog::Format { fmt, .. }, Action::NextFormat) => *fmt = (*fmt + 1) % FORMATS.len(),
-            (Dialog::New { focus, .. } | Dialog::Format { focus, .. }, Action::Focus(f)) => *focus = f,
+            (Dialog::New { focus, .. } | Dialog::Format { focus, .. } | Dialog::Vol { focus, .. }, Action::Focus(f)) => *focus = f,
             (Dialog::New { name, pass, focus, .. } | Dialog::Format { name, pass, focus, .. }, Action::Key(c)) => {
                 let t = if *focus == Field::Name { name } else { pass };
                 if t.chars().count() < 36 && !c.is_control() {
@@ -421,22 +422,27 @@ impl App {
                 }
             }
             (Dialog::Vol { prot, .. }, Action::NextProtection) => *prot = (*prot + 1) % Protection::ALL.len(),
-            (Dialog::Vol { name, .. }, Action::Key(c)) => {
-                if name.chars().count() < 36 && !c.is_control() && !"/:,|=".contains(c) {
-                    name.push(c);
+            (Dialog::Vol { name, pass, focus, .. }, Action::Key(c)) => {
+                let (t, name_field) = if *focus == Field::Name { (name, true) } else { (pass, false) };
+                if t.chars().count() < 36 && !c.is_control() && !(name_field && "/:,|=".contains(c)) {
+                    t.push(c);
                 }
             }
-            (Dialog::Vol { name, .. }, Action::Backspace) => {
-                name.pop();
+            (Dialog::Vol { name, pass, focus, .. }, Action::Backspace) => {
+                if *focus == Field::Name { name } else { pass }.pop();
             }
-            (Dialog::Vol { name, prot }, Action::Ok) => {
+            (Dialog::Vol { name, prot, pass, .. }, Action::Ok) => {
                 let (n, p) = (name.trim().to_string(), Protection::ALL[*prot]);
+                let passphrase = (!pass.is_empty()).then(|| pass.clone());
+                let short = passphrase.as_ref().is_some_and(|s| s.chars().count() < 8);
                 match self.pool.check_new(&n, p) {
+                    _ if short => self.err("La passphrase deve avere almeno 8 caratteri"),
                     Ok(()) => {
                         self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0) });
                         self.vol = self.pool.vols.len() - 1;
-                        self.pool_reqs.push(PoolReq::NewVolume { name: n.clone(), protection: p });
-                        self.info(format!("Volume «{n}» creato: {}", p.explain(self.pool.working())));
+                        let locked = if passphrase.is_some() { ", cifrato" } else { "" };
+                        self.pool_reqs.push(PoolReq::NewVolume { name: n.clone(), protection: p, passphrase });
+                        self.info(format!("Volume «{n}» creato{locked}: {}", p.explain(self.pool.working())));
                         keep = false;
                     }
                     Err(e) => self.err(e),

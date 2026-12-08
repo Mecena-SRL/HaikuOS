@@ -50,9 +50,9 @@ impl Disks {
         let quit = self.input_inner(ev);
         // Richieste per il pool vero: la schermata ha già controllato nome e protezione.
         for r in core::mem::take(&mut self.app.pool_reqs) {
-            let haiku_disks::pool::PoolReq::NewVolume { name, protection } = r;
+            let haiku_disks::pool::PoolReq::NewVolume { name, protection, passphrase } = r;
             let (copies, parity) = protection.props();
-            if !kfs::create_volume(&name, copies, parity) {
+            if !kfs::create_volume(&name, copies, parity, passphrase.as_deref()) {
                 self.app.pool.vols.retain(|v| v.name != name);
                 self.app.status = Some((format!("Non riesco a creare il volume «{name}»"), true));
             }

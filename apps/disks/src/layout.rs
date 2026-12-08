@@ -186,7 +186,7 @@ pub fn dialog_rows(app: &App, s: Screen) -> i32 {
     match &app.dialog {
         Dialog::New { .. } | Dialog::Format { .. } => 5,
         Dialog::Resize { .. } => 2,
-        Dialog::Vol { .. } => 4,
+        Dialog::Vol { .. } => 5,
         Dialog::ConfirmInit => 2,
         Dialog::ConfirmApply => text_rows(app.cur().map(|d| d.ops.len()).unwrap_or(0) + 2),
         Dialog::Report(l) => text_rows(l.len()),
@@ -300,7 +300,11 @@ pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
                 v.push((dl.pass, Action::Focus(Field::Pass)));
             }
         }
-        Dialog::Vol { .. } => v.push((dl.kind, Action::NextProtection)),
+        Dialog::Vol { .. } => {
+            v.push((dl.kind, Action::NextProtection));
+            v.push((Rect::new(dl.kind.x, dl.size_bar.y, dl.kind.w, dl.kind.h), Action::Focus(Field::Name)));
+            v.push((dl.format, Action::Focus(Field::Pass)));
+        }
         Dialog::Resize { .. } => {
             v.push((dl.minus, Action::Size(-1)));
             v.push((dl.plus, Action::Size(1)));

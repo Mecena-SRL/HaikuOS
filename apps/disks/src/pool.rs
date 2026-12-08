@@ -152,7 +152,7 @@ pub struct PoolVol {
 /// Richiesta dell'app al sistema (il pool vero lo tocca chi ospita l'app).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PoolReq {
-    NewVolume { name: String, protection: Protection },
+    NewVolume { name: String, protection: Protection, passphrase: Option<String> },
 }
 
 /// Il pool come lo vede la schermata: dischi e volumi.

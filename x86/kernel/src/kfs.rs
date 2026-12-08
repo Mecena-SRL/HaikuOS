@@ -368,9 +368,9 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
 }
 
 /// Crea un volume nel pool con la protezione scelta (copie e parità di Kintsugi).
-pub fn create_volume(name: &str, copies: u8, parity: u8) -> bool {
+pub fn create_volume(name: &str, copies: u8, parity: u8, passphrase: Option<&str>) -> bool {
     let Some(p) = st().pool.as_mut() else { return false };
-    let opts = kintsugi::FsOpts { props: kintsugi::Props { compress: true, dedup: false, copies, parity }, ..Default::default() };
+    let opts = kintsugi::FsOpts { props: kintsugi::Props { compress: true, dedup: false, copies, parity }, passphrase: passphrase.map(str::as_bytes), ..Default::default() };
     p.create_fs(name, opts).and_then(|_| p.sync()).is_ok()
 }
 
