@@ -1194,8 +1194,27 @@ impl Desk {
         };
         let in_bar = y < self.th.bar_h + 4 || oy < self.th.bar_h + 4;
         let over_lights = self.wins.iter().any(|w| w.space == self.space && !w.min && Rect::new(w.frame.x, w.frame.y, w.frame.w, self.th.title_h).inset(-4).contains(x, y) || Rect::new(w.frame.x, w.frame.y, w.frame.w, self.th.title_h).inset(-4).contains(ox, oy));
-        if near_dock || in_bar || over_lights || self.overlay != Overlay::None {
+        // Solo la zona toccata si ridisegna (dock, barra, titolo): il resto della scena resta.
+        // Schermata di blocco: il puntatore non cambia nulla, si ridisegna solo il cursore.
+        if self.overlay != Overlay::None && self.overlay != Overlay::Lock {
             self.scene_ok = false;
+        } else if self.overlay == Overlay::None {
+            if near_dock {
+                self.damage(self.dock_layout().1.inset(-40));
+            }
+            if in_bar {
+                self.damage(Rect::new(0, 0, self.w, self.th.bar_h + 4));
+            }
+            if over_lights {
+                let space = self.space;
+                let hit: Vec<Rect> = self.wins.iter().filter(|w| w.space == space && !w.min).map(|w| w.frame).collect();
+                for f in hit {
+                    let title = Rect::new(f.x, f.y, f.w, self.th.title_h).inset(-4);
+                    if title.contains(x, y) || title.contains(ox, oy) {
+                        self.damage(f);
+                    }
+                }
+            }
         }
         if let Overlay::Menu(_) = self.overlay {
             // Passaggio sulla barra: sfoglia gli altri menu (q031).
