@@ -132,6 +132,74 @@ pub fn at_risk(volumes: &[(String, Protection)]) -> Vec<&str> {
     volumes.iter().filter(|(_, p)| p.tolerates() == 0).map(|(n, _)| n.as_str()).collect()
 }
 
+/// Un disco del pool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolDev {
+    pub name: String,
+    pub bytes: u64,
+    pub failed: bool,
+}
+
+/// Un volume del pool con la sua protezione.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolVol {
+    pub name: String,
+    pub protection: Protection,
+    /// Byte usati, se noti.
+    pub used: Option<u64>,
+}
+
+/// Richiesta dell'app al sistema (il pool vero lo tocca chi ospita l'app).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PoolReq {
+    NewVolume { name: String, protection: Protection },
+}
+
+/// Il pool come lo vede la schermata: dischi e volumi.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PoolInfo {
+    pub devs: Vec<PoolDev>,
+    pub vols: Vec<PoolVol>,
+}
+
+impl PoolInfo {
+    pub fn working(&self) -> usize {
+        self.devs.iter().filter(|d| !d.failed).count()
+    }
+    pub fn failed(&self) -> usize {
+        self.devs.len() - self.working()
+    }
+    /// Spazio grezzo dei dischi sani.
+    pub fn raw(&self) -> u64 {
+        self.devs.iter().filter(|d| !d.failed).map(|d| d.bytes).sum()
+    }
+    pub fn health(&self) -> Health {
+        let p: Vec<Protection> = self.vols.iter().map(|v| v.protection).collect();
+        health(&p, self.failed())
+    }
+    /// Spazio utile approssimato per un volume con la protezione `p` sui dischi sani.
+    pub fn usable(&self, p: Protection) -> u64 {
+        p.usable(self.raw(), self.working())
+    }
+    pub fn at_risk(&self) -> Vec<&str> {
+        self.vols.iter().filter(|v| v.protection.tolerates() == 0).map(|v| v.name.as_str()).collect()
+    }
+    /// Controlla un nuovo volume: `Err` col motivo in italiano.
+    pub fn check_new(&self, name: &str, p: Protection) -> Result<(), String> {
+        let n = name.trim();
+        if n.is_empty() {
+            return Err("Dai un nome al volume".into());
+        }
+        if self.vols.iter().any(|v| v.name.eq_ignore_ascii_case(n)) {
+            return Err("Esiste già un volume con questo nome".into());
+        }
+        if p.fit(self.working()) == Fit::Impossible {
+            return Err(p.explain(self.working()));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +247,21 @@ mod tests {
         assert_eq!(at_risk(&v), ["cache"]);
         assert!(Protection::Parity(2).explain(2).contains("almeno 4"));
         assert!(Protection::Parity(1).explain(4).contains("1 disco"));
+    }
+
+    #[test]
+    fn pool_info_e_nuovo_volume() {
+        let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 2 * TB, failed };
+        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2) }] };
+        assert_eq!((p.working(), p.failed(), p.raw()), (3, 1, 6 * TB));
+        assert_eq!(p.health(), Health::Degraded);
+        assert_eq!(p.usable(Protection::Parity(1)), 4 * TB);
+        assert!(p.check_new("foto", Protection::None).is_err(), "nome duplicato senza badare alle maiuscole");
+        assert!(p.check_new("  ", Protection::None).is_err());
+        assert!(p.check_new("Film", Protection::Parity(2)).is_ok(), "su 3 dischi ripiega sulle copie");
+        assert!(p.check_new("Film", Protection::Parity(3)).is_err());
+        p.vols.push(PoolVol { name: "cache".into(), protection: Protection::None, used: None });
+        assert_eq!(p.health(), Health::Faulted);
+        assert_eq!(p.at_risk(), ["cache"]);
     }
 }

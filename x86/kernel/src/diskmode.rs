@@ -7,6 +7,7 @@ use crate::input::Input;
 use crate::{kfs, timer};
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
+use alloc::format;
 use alloc::vec::Vec;
 use haiku_disks::app::{Action, App, Bus, Disk, DiskInfo};
 use haiku_disks::gpt::Guid;
@@ -39,11 +40,27 @@ impl Disks {
             })
             .collect();
         let seed = timer::now_us().to_le_bytes();
-        Box::new(Disks { app: App::new(disks, &seed), mx: w / 2, my: h / 2, left: false, w, h, dirty: true })
+        let mut app = App::new(disks, &seed);
+        app.pool = kfs::pool_info().unwrap_or_default();
+        Box::new(Disks { app, mx: w / 2, my: h / 2, left: false, w, h, dirty: true })
     }
 
     /// Instrada un evento. Ritorna `true` se l'app va chiusa (F7, o Esc senza finestre aperte).
     pub fn input(&mut self, ev: Input) -> bool {
+        let quit = self.input_inner(ev);
+        // Richieste per il pool vero: la schermata ha già controllato nome e protezione.
+        for r in core::mem::take(&mut self.app.pool_reqs) {
+            let haiku_disks::pool::PoolReq::NewVolume { name, protection } = r;
+            let (copies, parity) = protection.props();
+            if !kfs::create_volume(&name, copies, parity) {
+                self.app.pool.vols.retain(|v| v.name != name);
+                self.app.status = Some((format!("Non riesco a creare il volume «{name}»"), true));
+            }
+        }
+        quit
+    }
+
+    fn input_inner(&mut self, ev: Input) -> bool {
         self.dirty = true;
         let dialog = self.app.dialog != haiku_disks::app::Dialog::None;
         match ev {
