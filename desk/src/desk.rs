@@ -69,6 +69,8 @@ pub enum Overlay {
     Capture,
     /// Anteprima rapida (Spazio), pannello sopra le finestre.
     QuickLook,
+    /// Conferma con la password di un amministratore prima di Server e Dischi (docs/users.md).
+    Admin,
 }
 
 /// Modo della barra Istantanea (Cmd+Maiusc+5).
@@ -241,6 +243,13 @@ pub struct Desk {
     reset_pw: Option<String>,
     /// Chiave di recupero nuova, mostrata una volta sola sulla schermata di blocco.
     recovery: String,
+    /// Conferma dell'amministratore della sessione valida fino a questo istante (ms).
+    admin_until: Option<u32>,
+    /// App in attesa della conferma e amministratore scelto per darla.
+    admin_for: Option<AppKind>,
+    admin_sel: usize,
+    /// Conferma appena data: vale per l'app in attesa.
+    admin_pass: bool,
     lock_msg: &'static str,
     // Centro di controllo
     pub wifi: bool,
@@ -383,6 +392,10 @@ impl Desk {
             home: None,
             reset_pw: None,
             recovery: String::new(),
+            admin_until: None,
+            admin_for: None,
+            admin_sel: 0,
+            admin_pass: false,
             lock_msg: "",
             wifi: true,
             bt: true,
@@ -571,6 +584,16 @@ impl Desk {
     }
 
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
+        // Server e Dischi cambiano il sistema: serve un amministratore confermato da poco.
+        if matches!(k, AppKind::Server | AppKind::Disks) && !core::mem::take(&mut self.admin_pass) && !self.admin_ok() {
+            self.admin_sel = self.admins().iter().position(|&u| u == self.uid).unwrap_or(0);
+            self.admin_for = Some(k);
+            self.query.set("");
+            self.lock_msg = "";
+            self.overlay = Overlay::Admin;
+            self.scene_ok = false;
+            return 0;
+        }
         if matches!(k, AppKind::Studio | AppKind::Disks) {
             self.external = Some(k);
             return 0;
@@ -836,6 +859,8 @@ impl Desk {
     pub fn lock(&mut self) {
         self.overlay = Overlay::Lock;
         self.reset_pw = None;
+        // Bloccare lo schermo chiude anche la conferma dell'amministratore.
+        self.admin_until = None;
         self.query.set("");
         self.lock_msg = "";
         self.scene_ok = false;
@@ -903,6 +928,80 @@ impl Desk {
     /// Nome dell'utente della sessione.
     pub fn user_name(&self) -> String {
         self.acc.user(self.uid).map(|u| u.name.clone()).unwrap_or_default()
+    }
+
+    /// Amministratori attivi (uid).
+    fn admins(&self) -> Vec<Uid> {
+        self.acc.users().iter().filter(|u| u.admin && !u.disabled).map(|u| u.uid).collect()
+    }
+
+    /// L'utente della sessione è un amministratore confermato da meno di 5 minuti, o senza
+    /// password (non c'è niente da confermare).
+    pub fn admin_ok(&self) -> bool {
+        let fresh = self.admin_until.is_some_and(|t| t.wrapping_sub(self.now) as i32 > 0);
+        self.acc.user(self.uid).is_some_and(|u| u.admin && (fresh || !u.has_password()))
+    }
+
+    fn admin_key(&mut self, k: Key, m: Mods) {
+        let admins = self.admins();
+        match k {
+            Key::Esc => {
+                self.overlay = Overlay::None;
+                self.admin_for = None;
+                self.query.set("");
+            }
+            Key::Tab if admins.len() > 1 => {
+                self.admin_sel = (self.admin_sel + 1) % admins.len();
+                self.query.set("");
+                self.lock_msg = "";
+            }
+            Key::Enter => {
+                let uid = admins.get(self.admin_sel).copied().unwrap_or(0);
+                let pw = self.query.text.clone();
+                self.query.set("");
+                match self.acc.confirm_admin(uid, &pw, self.now) {
+                    Ok(until) => {
+                        // Per 5 minuti solo se conferma l'utente della sessione; un altro
+                        // amministratore autorizza solo questa volta.
+                        if uid == self.uid {
+                            self.admin_until = Some(until);
+                        }
+                        self.overlay = Overlay::None;
+                        self.lock_msg = "";
+                        if let Some(app) = self.admin_for.take() {
+                            self.admin_pass = true;
+                            self.open(app, None);
+                        }
+                    }
+                    Err(haiku_accounts::Error::Wait(_)) => self.lock_msg = "Troppi tentativi: attendi",
+                    Err(_) => self.lock_msg = "Password errata",
+                }
+            }
+            _ => {
+                self.query.key(k, m);
+            }
+        }
+    }
+
+    fn paint_admin(&mut self, p: &mut Painter) {
+        let th = self.th;
+        p.fill(Rect::new(0, 0, self.w, self.h), rgba(0x000000, 90));
+        let r = Rect::new(self.w / 2 - 220, self.h / 2 - 130, 440, 250);
+        p.frost(r, 16, rgba(0x1C1C1E, 225));
+        draw_sym(p, &mut self.icons, Sym::Lock, Rect::new(r.x + r.w / 2 - 16, r.y + 16, 32, 32), rgb(0xFFFFFF));
+        let admins = self.admins();
+        let many = admins.len() > 1;
+        let name = admins.get(self.admin_sel).and_then(|&u| self.acc.user(u)).map_or(String::new(), |u| u.name.clone());
+        let what = if self.admin_for == Some(AppKind::Disks) { "Dischi può cancellare dati e partizioni." } else { "Server cambia utenti, condivisioni e servizi." };
+        let who = format!("Password di {}{}", name, if many { " (Tab: altro amministratore)" } else { "" });
+        let foot = if self.lock_msg.is_empty() { "Invio: conferma · Esc: annulla" } else { self.lock_msg };
+        for (t, dy, fs, w) in [("Serve un amministratore", 58, th.fs, Weight::Bold), (what, 86, th.fs_small, Weight::Regular), (who.as_str(), 120, th.fs_small, Weight::Medium), (foot, 214, th.fs_small, Weight::Regular)] {
+            p.text_center(Rect::new(r.x, r.y + dy, r.w, fs + 8), fs, t, rgba(0xFFFFFF, 230), w);
+        }
+        let fr = Rect::new(r.x + 60, r.y + 150, r.w - 120, 32);
+        p.frost(fr, 10, rgba(0xFFFFFF, 50));
+        let dots: String = self.query.text.chars().map(|_| '•').collect();
+        p.text_center(fr, th.fs, &dots, rgb(0xFFFFFF), Weight::Regular);
     }
 
     fn home_op(&self, name: &str, op: HomeOp) -> Home {
@@ -1242,7 +1341,7 @@ impl Desk {
                 self.mods = m;
             }
             Event::ModsUp(m) => {
-                if self.super_alone && !m.sup && self.cfg.activities && self.overlay != Overlay::Lock {
+                if self.super_alone && !m.sup && self.cfg.activities && !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
                     self.super_alone = false;
                     self.mods = m;
                     let o = if self.overlay == Overlay::Mission { Overlay::None } else { Overlay::Mission };
@@ -1495,7 +1594,7 @@ impl Desk {
         self.scene_ok = false;
         let mods = self.mods;
         match self.overlay {
-            Overlay::Lock => {
+            Overlay::Lock | Overlay::Admin => {
                 return;
             }
             Overlay::Menu(_) | Overlay::Context => {
@@ -1988,6 +2087,9 @@ impl Desk {
 
     pub fn key(&mut self, k: Key, m: Mods) {
         self.scene_ok = false;
+        if self.overlay == Overlay::Admin {
+            return self.admin_key(k, m);
+        }
         // Schermata di blocco: Invio prova la password (senza password entra).
         if self.overlay == Overlay::Lock {
             let names = self.login_names();
@@ -3517,6 +3619,7 @@ impl Desk {
             Overlay::Launcher => self.paint_launcher(p),
             Overlay::Capture => self.paint_capture(p),
             Overlay::QuickLook => self.paint_quicklook(p),
+            Overlay::Admin => self.paint_admin(p),
             _ => {}
         }
         self.paint_capture_feedback(p);

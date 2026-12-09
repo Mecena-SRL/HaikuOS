@@ -12,6 +12,8 @@ pub const ADMINS: Gid = 0;
 pub const USERS: Gid = 1;
 /// Primo uid degli utenti.
 pub const FIRST_UID: Uid = 1000;
+/// Durata della conferma dell'amministratore (come `sudo`): 5 minuti.
+pub const CONFIRM_MS: u32 = 5 * 60 * 1000;
 const FREE: u32 = 3;
 const MAX_WAIT_MS: u32 = 300_000;
 
@@ -266,6 +268,13 @@ impl Accounts {
         Err(Error::Wrong)
     }
 
+    /// Conferma di un amministratore attivo con la sua password, con la stessa attesa crescente
+    /// dell'accesso. Ok: istante in cui la conferma scade.
+    pub fn confirm_admin(&mut self, uid: Uid, pw: &str, now: u32) -> Result<u32, Error> {
+        let name = self.user(uid).filter(|u| u.admin && !u.disabled).ok_or(Error::Wrong)?.name.clone();
+        self.login(&name, pw, now).map(|_| now.wrapping_add(CONFIRM_MS))
+    }
+
     /// Testo da salvare (mai password in chiaro). Una riga per gruppo e per utente.
     pub fn encode(&self) -> String {
         use core::fmt::Write;
@@ -345,6 +354,14 @@ mod tests {
         assert_eq!(a.login("ivan", "segreta", 1000), Ok(adm));
         // Gli altri utenti non sono toccati.
         assert!(a.login("ospite", "pw", 0).is_ok());
+    }
+
+    #[test]
+    fn conferma_solo_da_amministratore() {
+        let (mut a, adm, usr) = acc();
+        assert_eq!(a.confirm_admin(usr, "pw", 0), Err(Error::Wrong), "un utente standard non conferma");
+        assert_eq!(a.confirm_admin(adm, "no", 0), Err(Error::Wrong));
+        assert_eq!(a.confirm_admin(adm, "segreta", 7), Ok(7 + CONFIRM_MS));
     }
 
     #[test]

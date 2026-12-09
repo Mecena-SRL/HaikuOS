@@ -121,15 +121,14 @@ pub fn run(f: &Fb) -> ! {
                     moved = true;
                 }
             } else if let Some(e) = dec.key(b) {
-                // F7: Dischi da qualunque punto della scrivania.
                 if let (Event::Key(haiku_desk::input::Key::F(12), _), false) = (e, d.locked()) {
                     tour(f, &mut d);
                     moved = true;
                     continue;
                 }
+                // F7: Dischi da qualunque punto, dopo la conferma dell'amministratore (`Desk::open`).
                 if let (Event::Key(haiku_desk::input::Key::F(7), _), false) = (e, d.locked()) {
-                    disks(f, &mut dec);
-                    d.invalidate();
+                    d.open(haiku_desk::app::AppKind::Disks, None);
                     moved = true;
                     continue;
                 }
@@ -144,6 +143,7 @@ pub fn run(f: &Fb) -> ! {
             }
             Some(haiku_desk::app::AppKind::Disks) => {
                 disks(f, &mut dec);
+                d.invalidate();
                 moved = true;
             }
             _ => {}
