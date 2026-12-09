@@ -408,9 +408,9 @@ fn lock_screen_requires_the_password() {
     // Con password: quella sbagliata non entra, quella giusta sì.
     d.set_entropy([9; 16]);
     d.set_password_with(Some("fudino"), 10);
-    let enc = d.take_password_change().unwrap();
-    assert!(enc.starts_with("argon2id$10$") && !enc.contains("fudino"));
-    assert_eq!(d.take_password_change(), None);
+    let enc = d.take_accounts_change().unwrap();
+    assert!(enc.contains("argon2id$10$") && !enc.contains("fudino"));
+    assert_eq!(d.take_accounts_change(), None);
     d.lock();
     typed(&mut d, "sbagliata");
     assert_eq!(d.overlay, Overlay::Lock);
@@ -418,18 +418,51 @@ fn lock_screen_requires_the_password() {
     assert_eq!(d.overlay, Overlay::Lock, "Invio vuoto non entra più");
     typed(&mut d, "fudino");
     assert_eq!(d.overlay, Overlay::None);
-    // L'hash salvato si ricarica in una scrivania nuova.
+    // Gli utenti salvati si ricaricano in una scrivania nuova.
     let mut e = desk(1280, 800);
-    assert!(e.load_password(&enc));
+    assert!(e.load_accounts(&enc) && e.has_password());
     e.lock();
     typed(&mut e, "fudino");
     assert_eq!(e.overlay, Overlay::None);
     // Tolta la password, si torna a Invio.
     e.set_password_with(None, 10);
-    assert_eq!(e.take_password_change().as_deref(), Some(""));
+    assert!(!e.take_accounts_change().unwrap().contains("argon2id"));
     e.lock();
     e.key(Key::Enter, Mods::default());
     assert_eq!(e.overlay, Overlay::None);
+}
+
+#[test]
+fn old_files_move_into_system_accounts() {
+    use haiku_accounts::Accounts;
+    use haiku_setup::password::Hash;
+    let typed = |d: &mut Desk, s: &str| {
+        for c in s.chars() {
+            d.key(Key::Char(c), Mods::default());
+        }
+        d.key(Key::Enter, Mods::default());
+    };
+    // Vecchia password della schermata di blocco: passa all'amministratore.
+    let old = Hash::new(b"vecchia", &[4; 16], 10).encode();
+    let mut d = desk(800, 600);
+    d.load_server("[condivisioni]\n[servizi]\n");
+    assert!(d.load_password(old.as_str()));
+    let acc = d.take_accounts_change().unwrap();
+    assert!(acc.contains(old.as_str()) && d.has_password());
+    d.lock();
+    typed(&mut d, "vecchia");
+    assert!(!d.locked());
+    // Con /Library/Accounts già scritto i vecchi file non contano più.
+    let mut e = desk(800, 600);
+    assert!(e.load_accounts(&Accounts::first_boot().encode()));
+    let mut a = Accounts::new();
+    a.add_user_with("intruso", "x", &[1; 16], true, 10).unwrap();
+    e.load_server(&format!("[utenti]\n{}[condivisioni]\n[servizi]\n", a.encode()));
+    assert!(e.load_password(old.as_str()));
+    assert!(e.acc.by_name("intruso").is_none() && !e.has_password());
+    // Il Server non salva più gli utenti nel suo file: stanno in /Library/Accounts.
+    assert!(!e.take_server_change().unwrap().contains("[utenti]"));
+    assert_eq!(e.take_accounts_change(), None);
 }
 
 #[test]
@@ -626,6 +659,10 @@ fn lock_screen_asks_for_server_users() {
     }
     d.key(Key::Enter, Mods::default());
     assert!(!d.locked());
+    // Gli utenti passano in /Library/Accounts e si apre la sessione di anna.
+    assert!(d.take_accounts_change().unwrap().contains("u:1000:anna:"));
+    assert!(!d.take_server_change().unwrap().contains("[utenti]"));
+    assert_eq!(d.acc.user(d.uid).map(|u| u.name.as_str()), Some("anna"));
 }
 
 #[test]

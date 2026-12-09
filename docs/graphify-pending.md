@@ -13,3 +13,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-fgqko7: `kintsugi/src/fs.rs` (cassaforti: `seal`, `unlock`, `lock`, chiave `K_VAULT`), `kintsugi/tests/vault.rs`, `docs/kintsugi.md` §10.
 - Ramo claude/project-thread-5a9c7t: `desk/src/fs.rs` (`KNOWN`, `known`, `label`, `glyph`, `hidden`), `desk/src/apps/files.rs` (nomi tradotti, simboli), `docs/system-tree.md`.
 - Ramo claude/project-thread-9eixqx: `setup/src/password.rs` (Argon2id, `Alg`, `outdated`), `setup` → `kintsugi`, `docs/users.md`.
+- Ramo claude/project-thread-9eixqx (passo 2 utenti): `accounts/` (nuovo crate, `users.rs`, `acl.rs`), `desk/src/lock.rs` tolto, `desk/src/desk.rs` (`acc`, `uid`, `split_users`), `x86/kernel/src/desk.rs` (`/Library/Accounts`), `x86/scripts/qemu-ui.py`, `x86/scripts/test-accounts.sh`.

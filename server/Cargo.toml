@@ -6,5 +6,6 @@ edition = "2021"
 # Utenti, gruppi, permessi sui file e registro dei servizi del Server. no_std + alloc, puro.
 [dependencies]
 haiku-setup = { path = "../setup" }
+haiku-accounts = { path = "../accounts" }
 
 [workspace]

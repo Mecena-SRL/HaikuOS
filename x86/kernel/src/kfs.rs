@@ -301,6 +301,7 @@ pub fn boot() {
     match res.and_then(|(mut p, fresh)| {
         let fs = p.find("root").ok_or(Error::NotFound)?;
         p.mkdir_all(fs, "/sistema")?;
+        p.mkdir_all(fs, "/Library")?;
         p.mkdir_all(fs, DOCS)?;
         let boots = match p.read_file(fs, "/sistema/avvii") {
             Ok(b) if b.len() == 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),

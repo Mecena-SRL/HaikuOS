@@ -1,6 +1,6 @@
 //! Server: pannello per accendere i servizi e gestire utenti e gruppi (stile DSM / macOS Server).
-//! La logica sta nel crate `haiku-server`; qui solo la vista. Per ora in memoria: il salvataggio
-//! su Kintsugi e il collegamento con la schermata di blocco arrivano dopo.
+//! La logica sta nei crate `haiku-server` e `haiku-accounts`; qui solo la vista. Gli utenti sono
+//! quelli del sistema: la scrivania li passa con `restore` e li riprende da `Req::ServerSave`.
 use super::mini::{self, Hits};
 use crate::app::*;
 use crate::fs::Fs;
@@ -62,9 +62,9 @@ pub struct Server {
 
 impl Server {
     pub fn new() -> Server {
-        let mut acc = Accounts::new();
         // Primo avvio: amministratore senza password, da proteggere subito dal pannello.
-        let actor = acc.add_user_with("admin", "", &[0; 16], true, 1).unwrap_or(0);
+        let acc = Accounts::first_boot();
+        let actor = acc.first_admin();
         Server { acc, reg: Registry::default(), actor, pane: 0, sel: Some(actor), focus: 0, fields: Default::default(), shares: Shares::default(), share_sel: None, new_disk: false, note: String::new(), salts: 1, base_salt: [0; 16], saved: String::new(), touched: false, hits: Hits::default() }
     }
 
@@ -116,12 +116,19 @@ impl Server {
             }
             Some(rest.find("\n[").map_or(rest, |i| &rest[..i + 1]))
         };
-        let (Some(u), Some(s), Some(v)) = (part("[utenti]\n"), part("[condivisioni]\n"), part("[servizi]\n")) else { return false };
-        let (Ok(acc), Ok(shares), Ok(reg)) = (Accounts::decode(u), Shares::decode(s), Registry::decode(v)) else { return false };
+        // Utenti obbligatori; condivisioni e servizi mancanti restano come sono.
+        let Some(u) = part("[utenti]\n") else { return false };
+        let s = part("[condivisioni]\n").map(Shares::decode).transpose();
+        let v = part("[servizi]\n").map(Registry::decode).transpose();
+        let (Ok(acc), Ok(shares), Ok(reg)) = (Accounts::decode(u), s, v) else { return false };
         let Some(admin) = acc.users().iter().find(|x| x.admin && !x.disabled).map(|x| x.uid) else { return false };
         self.acc = acc;
-        self.shares = shares;
-        self.reg = reg;
+        if let Some(s) = shares {
+            self.shares = s;
+        }
+        if let Some(r) = reg {
+            self.reg = r;
+        }
         self.actor = admin;
         self.sel = Some(admin);
         self.saved = String::from(text);

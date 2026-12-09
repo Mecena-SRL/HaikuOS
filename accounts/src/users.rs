@@ -10,6 +10,8 @@ pub type Gid = u32;
 /// Gruppo degli amministratori e gruppo di tutti gli utenti.
 pub const ADMINS: Gid = 0;
 pub const USERS: Gid = 1;
+/// Primo uid degli utenti.
+pub const FIRST_UID: Uid = 1000;
 const FREE: u32 = 3;
 const MAX_WAIT_MS: u32 = 300_000;
 
@@ -79,9 +81,19 @@ impl Accounts {
         Accounts {
             users: Vec::new(),
             groups: alloc::vec![Group { gid: ADMINS, name: "admin".into() }, Group { gid: USERS, name: "utenti".into() }],
-            next_uid: 1000,
+            next_uid: FIRST_UID,
             next_gid: 100,
         }
+    }
+    /// Primo avvio: un amministratore `admin` senza password, da proteggere subito.
+    pub fn first_boot() -> Accounts {
+        let mut a = Accounts::new();
+        let _ = a.add_user_with("admin", "", &[0; SALT_LEN], true, 8);
+        a
+    }
+    /// Primo amministratore attivo: è lui a entrare quando nessuno ha una password.
+    pub fn first_admin(&self) -> Uid {
+        self.users.iter().find(|u| u.admin && !u.disabled).map_or(FIRST_UID, |u| u.uid)
     }
     /// Almeno un utente attivo ha una password: la schermata di blocco chiede nome e password.
     pub fn needs_login(&self) -> bool {
@@ -156,6 +168,17 @@ impl Accounts {
         }
         self.get(uid)?.disabled = off;
         Ok(())
+    }
+
+    /// Hash già pronto (per riprendere la vecchia password della schermata di blocco).
+    pub fn set_hash(&mut self, uid: Uid, h: Option<Hash>) -> Result<(), Error> {
+        self.get(uid)?.hash = h;
+        Ok(())
+    }
+
+    /// Millisecondi che `name` deve ancora attendere prima di riprovare.
+    pub fn wait(&self, name: &str, now: u32) -> u32 {
+        self.by_name(name).map_or(0, |u| (u.until.wrapping_sub(now) as i32).max(0) as u32)
     }
 
     pub fn set_password(&mut self, uid: Uid, pw: &str, salt: &[u8; SALT_LEN]) -> Result<(), Error> {
@@ -262,7 +285,7 @@ impl Accounts {
     }
 
     pub fn decode(s: &str) -> Result<Accounts, Error> {
-        let mut a = Accounts { users: Vec::new(), groups: Vec::new(), next_uid: 1000, next_gid: 100 };
+        let mut a = Accounts { users: Vec::new(), groups: Vec::new(), next_uid: FIRST_UID, next_gid: 100 };
         for line in s.lines().filter(|l| !l.is_empty()) {
             let f: Vec<&str> = line.splitn(7, ':').collect();
             let num = |x: &str| x.parse::<u32>().map_err(|_| Error::Corrupt);
@@ -317,6 +340,7 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(a.login("ivan", "no", 0), Err(Error::Wrong));
         }
+        assert_eq!((a.wait("ivan", 500), a.wait("ospite", 500)), (500, 0));
         assert_eq!(a.login("ivan", "segreta", 500), Err(Error::Wait(500)));
         assert_eq!(a.login("ivan", "segreta", 1000), Ok(adm));
         // Gli altri utenti non sono toccati.

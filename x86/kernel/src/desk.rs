@@ -102,8 +102,7 @@ pub fn run(f: &Fb) -> ! {
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
     let mut saved = cache_load(&mut d);
     let mut last_save = timer::now_us();
-    password_load(&mut d);
-    server_load(&mut d);
+    accounts_load(&mut d);
     d.lock();
     splash(f, 100);
     console::puts("[ok] scrivania configurata: ");
@@ -115,6 +114,7 @@ pub fn run(f: &Fb) -> ! {
     let mut last_sec = u32::MAX;
     let mut moved = true;
     let mut frames = 0u32;
+    let mut locked = true;
     loop {
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
@@ -167,6 +167,14 @@ pub fn run(f: &Fb) -> ! {
             d.set_time(t);
         }
         let dirty = d.tick((now / 1000) as u32);
+        if locked != d.locked() {
+            locked = !locked;
+            if !locked {
+                console::puts("[ok] accesso: ");
+                console::puts(d.acc.user(d.uid).map_or("?", |u| u.name.as_str()));
+                console::puts("\n");
+            }
+        }
         if dirty || moved {
             let t0 = timer::now_us();
             let r = d.frame(f.back_px(), f.w as usize);
@@ -182,7 +190,7 @@ pub fn run(f: &Fb) -> ! {
                 console::put_dec((crate::mem::heap_used() >> 20) as u32);
                 console::puts(" MB\n");
             }
-            password_save(&mut d);
+            accounts_save(&mut d);
             server_save(&mut d);
             // Disegni nuovi (sfondo, miniature): la cache su disco si aggiorna, al massimo ogni 5 s.
             if d.cache_gen() != saved && timer::now_us() > last_save + 5_000_000 {
@@ -202,8 +210,12 @@ pub fn run(f: &Fb) -> ! {
 
 /// File della cache dei disegni (docs/render-cache.md).
 const CACHE: &str = "/sistema/cache-disegni";
-/// Hash PBKDF2 della password di accesso (mai la password in chiaro).
+/// Utenti e gruppi del sistema (solo hash delle password, mai in chiaro).
+const ACCOUNTS: &str = "/Library/Accounts";
+/// File di prima: letti solo finché `ACCOUNTS` non esiste, per non perdere utenti e password.
 const PASSWORD: &str = "/sistema/password";
+/// Condivisioni e servizi del Server.
+const SERVER: &str = "/sistema/server";
 
 fn salt() -> [u8; 16] {
     let mut s = [0u8; 16];
@@ -211,43 +223,39 @@ fn salt() -> [u8; 16] {
     s
 }
 
-fn password_load(d: &mut Desk) {
+fn read_text(path: &str) -> Option<String> {
+    crate::kfs::read(path).and_then(|v| String::from_utf8(v).ok()).filter(|t| !t.is_empty())
+}
+
+fn accounts_load(d: &mut Desk) {
     d.set_entropy(salt());
     if !crate::kfs::ready() {
         return;
     }
-    if let Some(enc) = crate::kfs::read(PASSWORD).filter(|v| !v.is_empty()) {
-        let ok = core::str::from_utf8(&enc).is_ok_and(|s| d.load_password(s));
-        console::puts(if ok { "[ok] password di accesso caricata\n" } else { "[avviso] password di accesso illeggibile\n" });
+    if let Some(t) = read_text(ACCOUNTS) {
+        console::puts(if d.load_accounts(&t) { "[ok] utenti caricati da /Library/Accounts\n" } else { "[avviso] utenti illeggibili\n" });
+    }
+    if let Some(t) = read_text(SERVER) {
+        d.load_server(&t);
+        console::puts("[ok] condivisioni e servizi del Server caricati\n");
+    }
+    if let Some(t) = read_text(PASSWORD) {
+        d.load_password(&t);
     }
 }
 
-/// Utenti, condivisioni e servizi del Server (hash delle password, mai in chiaro).
-const SERVER: &str = "/sistema/server";
-
-fn server_load(d: &mut Desk) {
-    if let Some(t) = crate::kfs::read(SERVER).and_then(|v| String::from_utf8(v).ok()) {
-        d.load_server(&t);
-        console::puts("[ok] utenti e condivisioni del Server caricati\n");
+fn accounts_save(d: &mut Desk) {
+    if let Some(t) = d.take_accounts_change() {
+        d.set_entropy(salt());
+        let ok = crate::kfs::ready() && crate::kfs::write(ACCOUNTS, t.as_bytes());
+        console::puts(if ok { "[ok] utenti salvati in /Library/Accounts\n" } else { "[avviso] utenti non salvati: disco non pronto\n" });
     }
 }
 
 fn server_save(d: &mut Desk) {
     if let Some(t) = d.take_server_change() {
-        d.set_entropy(salt());
         if !(crate::kfs::ready() && crate::kfs::write(SERVER, t.as_bytes())) {
             console::puts("[avviso] impostazioni del Server non salvate: disco non pronto\n");
-        }
-    }
-}
-
-fn password_save(d: &mut Desk) {
-    if let Some(enc) = d.take_password_change() {
-        d.set_entropy(salt());
-        if crate::kfs::ready() && crate::kfs::write(PASSWORD, enc.as_bytes()) {
-            console::puts("[ok] password di accesso salvata\n");
-        } else {
-            console::puts("[avviso] password di accesso non salvata: disco non pronto\n");
         }
     }
 }
