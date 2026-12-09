@@ -18,6 +18,8 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 5 | Windows `.exe` (PE) | Loader PE + sottoinsieme Win32 console | Basso. GUI/DirectX = Wine (milioni di righe): non realistico |
 | 6 | macOS `.dmg` / Mach-O | `.dmg` = disco (HFS+/APFS) compresso; poi Mach-O + librerie Apple chiuse | Molto basso. Darling è enorme e dipende da framework proprietari |
 
+**Aggiornamento 09/12/2026:** lo strato 4 è la personalità "Linux leggera" del [cuscinetto del processo](process-cushion.md) (fase 1 fatta: `cushion/`). Per la compatibilità completa si aggiunge una VM con un kernel Linux vero dove la CPU ha la virtualizzazione (non è emulazione). Windows: VM con licenza dell'utente; Android: AOSP nella VM; macOS: nessuna strada lecita con HaikuOS come host.
+
 Il `.dmg` non è un programma: va prima letto come immagine (zlib/lzfse + APFS/HFS+, già nel [piano file system](compatibility.md)).
 Anche con i file in mano, le app Mac usano framework Apple (AppKit, Metal) non ridistribuibili: **non si promette**.
 
@@ -54,7 +56,7 @@ Regola: scrivere da zero dalla specifica, nessun file GPL/LGPL nel repo. Firmwar
 1. **Fatta:** `debpkg` (ar + tar/ustar/GNU, nomi lunghi `L`, validazione dei percorsi, 6 test; verificato con un `.deb` vero creato con `dpkg-deb -Znone`).
 2. **Prossima:** decompressione deflate/xz/zstd `no_std` + `control.tar` (nome, versione, dipendenze) → `.deb` reali.
 3. `.rpm` (header + cpio), sempre sola lettura.
-4. Traduttore di syscall minimo per un ELF64 statico (`hello`, `cat`) con output identico a Linux.
+4. Traduttore di syscall minimo per un ELF64 statico (iniziato: [process-cushion.md](process-cushion.md)) (`hello`, `cat`) con output identico a Linux.
 5. Esecuzione di una sorgente reale col ricompilatore, quando la rete di `api.deepseek.com` è raggiungibile.
 6. Windows PE console, solo se serve davvero: decisione di Ivan.
 
