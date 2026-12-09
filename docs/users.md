@@ -26,8 +26,9 @@ senza un "root" sempre acceso.
    `acl::allowed` a ogni apertura di file. I `caps` possono solo restringersi.
 5. **Cifratura per utente.** Ogni casa è un dataset Kintsugi cifrato (`Users/<nome>`), chiave
    avvolta con Argon2id dalla password (`Pool::load_key`). Login = sblocco della casa; uscita =
-   `unload_key`. Cambio password = `change_key` (i dati non si riscrivono). Recupero: da decidere
-   con Ivan (chiave di recupero consigliata).
+   `unload_key`. Cambio password = `change_key` (i dati non si riscrivono). Recupero (deciso da Ivan,
+   09/12/2026): **chiave di recupero** mostrata alla creazione dell'utente, che avvolge la stessa
+   chiave della casa. L'amministratore non può aprire la casa di un altro.
 6. **Sessione.** Blocco automatico dopo inattività, cambio utente rapido senza chiudere le app,
    attesa crescente per utente (già fatta), registro degli accessi e delle conferme admin.
 7. **Più avanti.** Chiave di sicurezza FIDO2 / codice TOTP come secondo fattore, PIN locale.
@@ -35,6 +36,6 @@ senza un "root" sempre acceso.
 ## Passi
 1. ✅ Argon2id per tutte le password, migrazione automatica.
 2. Crate `accounts` + salvataggio in `/Library/Accounts`; il primo avvio crea l'amministratore lì.
-3. Casa cifrata per utente legata al login.
+3. Casa cifrata per utente legata al login, con chiave di recupero.
 4. Conferma amministratore a tempo.
 5. `uid` sui processi e controllo nel kernel (dopo ring 3).
