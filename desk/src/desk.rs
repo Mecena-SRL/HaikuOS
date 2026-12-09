@@ -19,6 +19,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use haiku_accounts::{Accounts, Uid};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AnimKind {
@@ -218,17 +219,20 @@ pub struct Desk {
     ctx_target: u8,
     pub query: ui::TextField,
     search_sel: usize,
-    /// Password della schermata di blocco (hash) e attesa dopo gli errori.
-    guard: crate::lock::Guard,
+    /// Utenti del sistema (`/Library/Accounts`): schermata di blocco, Impostazioni, Server.
+    pub acc: Accounts,
+    /// Utenti cambiati: il kernel li salva (`take_accounts_change`).
+    acc_dirty: bool,
+    /// Utenti letti da `/Library/Accounts`: i file di prima non si migrano più.
+    acc_loaded: bool,
+    /// Utente della sessione aperta.
+    pub uid: Uid,
     /// Sale per la prossima password: lo fornisce il kernel (RDRAND) con `set_entropy`.
     salt: [u8; 16],
-    /// La password è cambiata: il kernel la salva (`take_password_change`).
-    pw_changed: bool,
-    /// Stato del Server (utenti, condivisioni, servizi) salvato e da salvare.
+    /// Condivisioni e servizi del Server salvati e da salvare (gli utenti stanno in `acc`).
     server_saved: String,
     server_dirty: bool,
-    /// Utenti del Server per l'accesso alla schermata di blocco, e quello scelto.
-    login: Option<haiku_server::Accounts>,
+    /// Utente scelto nella schermata di blocco.
     login_sel: usize,
     lock_msg: &'static str,
     // Centro di controllo
@@ -269,7 +273,8 @@ macro_rules! ctx {
             now_ms: $s.now,
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
             screen: ($s.w, $s.h),
-            has_password: $s.guard.has_password(),
+            has_password: $s.acc.user($s.uid).is_some_and(|u| u.has_password()),
+            user: $s.acc.user($s.uid).map_or(("utente", false), |u| (u.name.as_str(), u.admin)),
             salt: $s.salt,
             time: $s.time,
         }
@@ -359,12 +364,14 @@ impl Desk {
             ctx_target: 0,
             query: ui::TextField::default(),
             search_sel: 0,
-            guard: crate::lock::Guard::default(),
+            // Primo avvio: l'amministratore senza password va scritto in /Library/Accounts.
+            acc: Accounts::first_boot(),
+            acc_dirty: true,
+            acc_loaded: false,
+            uid: haiku_accounts::users::FIRST_UID,
             salt: [0; 16],
-            pw_changed: false,
             server_saved: String::new(),
             server_dirty: false,
-            login: None,
             login_sel: 0,
             lock_msg: "",
             wifi: true,
@@ -576,8 +583,8 @@ impl Desk {
             }
         }
         let mut app = Self::make_app(k, file, &self.fs);
-        if k == AppKind::Server && !self.server_saved.is_empty() {
-            app.restore(&self.server_saved);
+        if k == AppKind::Server {
+            app.restore(&format!("[utenti]\n{}{}", self.acc.encode(), self.server_saved));
         }
         let wk = self.work();
         let (mw, mh) = app.size();
@@ -828,49 +835,64 @@ impl Desk {
         self.salt = salt;
     }
 
-    /// Carica l'hash salvato su disco. Falso se non valido (resta senza password).
+    /// Utenti letti da `/Library/Accounts`. Falso se il testo è rovinato (restano quelli di prima).
+    pub fn load_accounts(&mut self, text: &str) -> bool {
+        let Ok(a) = Accounts::decode(text) else { return false };
+        self.acc = a;
+        self.acc_loaded = true;
+        self.acc_dirty = false;
+        self.uid = self.acc.first_admin();
+        self.login_sel = 0;
+        true
+    }
+
+    /// Utenti cambiati dall'ultima chiamata: testo da salvare in `/Library/Accounts`.
+    pub fn take_accounts_change(&mut self) -> Option<String> {
+        core::mem::take(&mut self.acc_dirty).then(|| self.acc.encode())
+    }
+
+    /// Vecchia password della schermata di blocco (`/sistema/password`): se gli utenti non sono
+    /// ancora in `/Library/Accounts`, passa al primo amministratore senza password.
     pub fn load_password(&mut self, enc: &str) -> bool {
-        self.guard.load(enc)
+        let Some(h) = haiku_setup::password::Hash::decode(enc) else { return false };
+        if let Some(uid) = self.acc.users().iter().find(|u| u.admin && !u.has_password()).map(|u| u.uid).filter(|_| !self.acc_loaded) {
+            let _ = self.acc.set_hash(uid, Some(h));
+            self.acc_dirty = true;
+        }
+        true
     }
 
+    /// L'utente della sessione ha una password.
     pub fn has_password(&self) -> bool {
-        self.guard.has_password()
+        self.acc.user(self.uid).is_some_and(|u| u.has_password())
     }
 
-    /// Imposta o toglie la password. Per i test: `iterations` basse.
-    pub fn set_password_with(&mut self, pw: Option<&str>, iterations: u32) {
-        self.guard.set_with(pw, &self.salt, iterations);
+    /// Imposta o toglie la password dell'utente della sessione. Per i test: `cost` basso.
+    pub fn set_password_with(&mut self, pw: Option<&str>, cost: u32) {
+        let _ = self.acc.set_password_with(self.uid, pw.unwrap_or(""), &self.salt, cost);
         // Un sale non si riusa: il prossimo deriva da questo (il kernel ne darà uno nuovo).
         for (i, b) in self.salt.iter_mut().enumerate() {
             *b = b.wrapping_mul(31).wrapping_add(i as u8 + 1);
         }
-        self.pw_changed = true;
+        self.acc_dirty = true;
     }
 
-    /// Password cambiata dall'ultima chiamata: `Some(hash)` da salvare, `Some("")` se tolta.
-    pub fn take_password_change(&mut self) -> Option<String> {
-        if !core::mem::take(&mut self.pw_changed) {
-            return None;
-        }
-        Some(self.guard.encoded().unwrap_or_default())
-    }
-
-    /// Carica lo stato del Server letto dal disco.
+    /// Stato del Server letto dal disco. Gli utenti che vi stavano prima passano in `acc`.
     pub fn load_server(&mut self, text: &str) {
-        self.server_saved = String::from(text);
-        self.refresh_login();
-    }
-
-    /// Rilegge gli utenti dal testo salvato: se qualcuno ha una password, il blocco chiede l'utente.
-    fn refresh_login(&mut self) {
-        let users = self.server_saved.find("[utenti]\n").map(|i| &self.server_saved[i + 9..]).map(|r| r.find("\n[").map_or(r, |j| &r[..j + 1]));
-        self.login = users.and_then(|u| haiku_server::Accounts::decode(u).ok()).filter(|a| a.needs_login());
+        let (users, rest) = split_users(text);
+        if let Some(Ok(a)) = users.filter(|_| !self.acc_loaded).map(Accounts::decode) {
+            self.acc = a;
+            self.uid = self.acc.first_admin();
+            self.acc_dirty = true;
+        }
+        self.server_dirty |= users.is_some();
+        self.server_saved = rest;
         self.login_sel = 0;
     }
 
     /// Nomi degli utenti che possono entrare dalla schermata di blocco.
     fn login_names(&self) -> Vec<String> {
-        self.login.as_ref().map(|a| a.users().iter().filter(|u| !u.disabled).map(|u| u.name.clone()).collect()).unwrap_or_default()
+        self.acc.users().iter().filter(|u| !u.disabled).map(|u| u.name.clone()).collect()
     }
 
     /// Stato del Server cambiato dall'ultima chiamata: testo da salvare.
@@ -899,14 +921,20 @@ impl Desk {
                 }
                 Req::Restyle => self.restyle(),
                 Req::ServerSave(t) => {
-                    self.server_saved = t;
+                    let (users, rest) = split_users(&t);
+                    if let Some(Ok(a)) = users.map(Accounts::decode) {
+                        self.acc = a;
+                        self.acc_dirty = true;
+                    }
+                    self.server_saved = rest;
                     self.server_dirty = true;
-                    self.refresh_login();
+                    self.login_sel = 0;
                 }
                 Req::SetPassword(pw) => {
                     self.set_password_with(pw.as_deref(), haiku_setup::password::COST);
-                    let body = if self.guard.has_password() { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
-                    self.notify(AppKind::Settings, if self.guard.has_password() { "Password impostata" } else { "Password rimossa" }, body);
+                    let on = self.has_password();
+                    let body = if on { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
+                    self.notify(AppKind::Settings, if on { "Password impostata" } else { "Password rimossa" }, body);
                 }
                 Req::NowPlaying => {
                     if !self.media.title.is_empty() && self.media.playing {
@@ -928,7 +956,7 @@ impl Desk {
         self.now = now_ms;
         let dur = self.cfg.anim_ms.max(1);
         // Conto alla rovescia sulla schermata di blocco dopo troppi errori.
-        let mut busy = self.overlay == Overlay::Lock && self.guard.wait(now_ms) > 0;
+        let mut busy = self.overlay == Overlay::Lock && self.acc.users().iter().filter(|u| !u.disabled).nth(self.login_sel).is_some_and(|u| self.acc.wait(&u.name, now_ms) > 0);
         let now = self.now;
         // Animazioni delle finestre.
         let mut gone = Vec::new();
@@ -1920,38 +1948,20 @@ impl Desk {
                 self.query.set("");
                 self.lock_msg = "";
             } else if k == Key::Enter {
-                let now = self.now;
-                let res = if let (Some(acc), Some(name)) = (self.login.as_mut(), names.get(self.login_sel)) {
-                    // Utenti con password sul Server: serve il loro nome e la loro password.
-                    let old = acc.encode();
-                    match acc.login(name, &self.query.text, now) {
-                        Ok(_) => {
-                            // Hash vecchio rifatto in Argon2id: si salva il nuovo testo degli utenti.
-                            let new = acc.encode();
-                            if new != old {
-                                if let Some(i) = self.server_saved.find(old.as_str()) {
-                                    self.server_saved.replace_range(i..i + old.len(), &new);
-                                    self.server_dirty = true;
-                                }
-                            }
-                            Ok(())
-                        }
-                        Err(haiku_server::Error::Wait(_)) => Err(crate::lock::Refused::Wait(0)),
-                        Err(_) => Err(crate::lock::Refused::Wrong),
-                    }
-                } else {
-                    let old = self.guard.encoded();
-                    let r = self.guard.try_unlock(&self.query.text, now);
-                    self.pw_changed |= self.guard.encoded() != old;
-                    r
-                };
+                let name = names.get(self.login_sel).cloned().unwrap_or_default();
+                let old = self.acc.encode();
+                // Nessuno ha una password: Invio entra come primo amministratore (come prima).
+                let res = if self.acc.needs_login() { self.acc.login(&name, &self.query.text, self.now) } else { Ok(self.acc.first_admin()) };
                 match res {
-                    Ok(()) => {
+                    Ok(uid) => {
+                        self.uid = uid;
                         self.overlay = Overlay::None;
                         self.lock_msg = "";
+                        // Hash vecchio rifatto in Argon2id all'accesso: si salva.
+                        self.acc_dirty |= self.acc.encode() != old;
                     }
-                    Err(crate::lock::Refused::Wrong) => self.lock_msg = "Nome o password errati",
-                    Err(crate::lock::Refused::Wait(_)) => self.lock_msg = "Troppi tentativi: attendi",
+                    Err(haiku_accounts::Error::Wait(_)) => self.lock_msg = "Troppi tentativi: attendi",
+                    Err(_) => self.lock_msg = "Nome o password errati",
                 }
                 self.query.set("");
             } else {
@@ -4696,15 +4706,14 @@ impl Desk {
         let fr = Rect::new(self.w / 2 - 90, cy + 18, 180, 28);
         p.frost(fr, 14, rgba(0xFFFFFF, 70));
         let dots: String = self.query.text.chars().map(|_| '•').collect();
-        let wait = self.guard.wait(self.now);
+        let names = self.login_names();
+        let wait = names.get(self.login_sel).map_or(0, |n| self.acc.wait(n, self.now));
         let hint = if wait > 0 {
             format!("Riprova tra {} s", (wait + 999) / 1000)
         } else if !self.lock_msg.is_empty() {
             self.lock_msg.into()
-        } else if self.login.is_some() {
-            if self.login_names().len() > 1 { "Password (Tab: cambia utente)".into() } else { "Password".into() }
-        } else if self.guard.has_password() {
-            "Password".into()
+        } else if self.acc.needs_login() {
+            if names.len() > 1 { "Password (Tab: cambia utente)".into() } else { "Password".into() }
         } else {
             "Premi Invio per entrare".into()
         };
@@ -5679,4 +5688,12 @@ impl Desk {
         }
         self.open_context(v, self.w / 2 - 120, self.h / 3, None);
     }
+}
+
+/// Separa la sezione `[utenti]` dal testo del Server: (utenti, resto).
+fn split_users(t: &str) -> (Option<&str>, String) {
+    let Some(i) = t.find("[utenti]\n") else { return (None, t.into()) };
+    let body = &t[i + 9..];
+    let end = if body.starts_with('[') { 0 } else { body.find("\n[").map_or(body.len(), |j| j + 1) };
+    (Some(&body[..end]), format!("{}{}", &t[..i], &body[end..]))
 }

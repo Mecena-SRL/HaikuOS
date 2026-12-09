@@ -332,8 +332,10 @@ pub struct Ctx<'a> {
     pub now_min: u32,
     /// Dimensione logica dello schermo.
     pub screen: (i32, i32),
-    /// C'è una password per la schermata di blocco.
+    /// L'utente della sessione ha una password.
     pub has_password: bool,
+    /// Utente della sessione: nome, amministratore.
+    pub user: (&'a str, bool),
     /// Sale casuale fresco (dal kernel) per la prossima password.
     pub salt: [u8; 16],
     /// Data e ora locali.

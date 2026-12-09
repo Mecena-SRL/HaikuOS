@@ -271,8 +271,8 @@ impl App for Settings {
             // Utente in cima.
             p.circle(r.x + 30, y + 18, 16, th.sel_soft);
             draw_sym(p, cx.icons, Sym::User, Rect::new(r.x + 20, y + 8, 20, 20), th.text2);
-            p.text_m(r.x + 54, y + 6, th.fs, "utente", th.text);
-            p.text(r.x + 54, y + 8 + th.fs, th.fs_small, "Amministratore", th.text2);
+            p.text_m(r.x + 54, y + 6, th.fs, cx.user.0, th.text);
+            p.text(r.x + 54, y + 8 + th.fs, th.fs_small, if cx.user.1 { "Amministratore" } else { "Utente standard" }, th.text2);
             y += 50;
             for (pn, s, label, col) in PANES {
                 let ir = Rect::new(r.x + 8, y, sb - 16, th.row_h + 2);
@@ -498,7 +498,7 @@ impl App for Settings {
                     ui::button(p, rr, "Togli", false, &th);
                     self.hits.push((rr, 121));
                 }
-                p.text(area.x, y, th.fs_small, "Solo l'hash PBKDF2 va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", th.text2);
+                p.text(area.x, y, th.fs_small, "Solo l'hash Argon2id va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", th.text2);
                 y += th.fs + 12;
             }
             Pane::Configurator => {

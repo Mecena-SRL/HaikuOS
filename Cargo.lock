@@ -430,6 +430,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-accounts"
+version = "0.1.0"
+dependencies = [
+ "haiku-setup",
+]
+
+[[package]]
 name = "haiku-appeditor"
 version = "0.1.0"
 

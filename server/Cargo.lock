@@ -62,9 +62,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-accounts"
+version = "0.1.0"
+dependencies = [
+ "haiku-setup",
+]
+
+[[package]]
 name = "haiku-server"
 version = "0.1.0"
 dependencies = [
+ "haiku-accounts",
  "haiku-setup",
 ]
 

@@ -6,17 +6,18 @@ senza un "root" sempre acceso.
 ## Oggi (dove sta il codice)
 | Pezzo | File | Stato |
 |---|---|---|
-| Primo avvio, utente amministratore | `setup/src/wizard.rs` | ✅ |
+| Utenti di sistema in `/Library/Accounts`, primo avvio con `admin` senza password | `accounts/`, `x86/kernel/src/desk.rs` | ✅ migrati da `/sistema/server` e `/sistema/password` |
 | Hash delle password | `setup/src/password.rs` | ✅ Argon2id 19 MiB, t=2, p=1 (OWASP); PBKDF2 solo in lettura, rifatto al primo accesso |
-| Utenti, gruppi, almeno un amministratore, disattivazione | `server/src/users.rs` | ✅ |
-| Permessi rwx proprietario/gruppo/tutti | `server/src/acl.rs` | ✅ l'amministratore non legge per diritto |
-| Blocco schermo, scelta utente, attesa crescente | `desk/src/lock.rs`, `desk/src/desk.rs` | ✅ |
+| Utenti, gruppi, almeno un amministratore, disattivazione | `accounts/src/users.rs` | ✅ |
+| Permessi rwx proprietario/gruppo/tutti | `accounts/src/acl.rs` | ✅ l'amministratore non legge per diritto |
+| Blocco schermo, scelta utente, attesa crescente, sessione (`Desk::uid`) | `desk/src/desk.rs` | ✅ Impostazioni cambia la password di chi è entrato |
 | Cartelle casa `/Users/<nome>` | `desk/src/fs.rs`, `docs/system-tree.md` | ✅ solo nella scrivania |
 | Permessi per app (pledge) | `caps/` | ⏳ non applicati finché manca ring 3 |
 
 ## Design
-1. **Account di sistema, non del Server.** `Accounts` esce da `server/` in un crate `accounts`
-   (no_std), salvato in `/Library/Accounts` su Kintsugi. Server, scrivania e kernel leggono lo stesso.
+1. **Account di sistema, non del Server.** Crate `accounts` (no_std), salvato in
+   `/Library/Accounts` su Kintsugi. Scrivania, Impostazioni e Server usano lo stesso elenco: il
+   pannello Server lo riceve con `restore` e lo restituisce con `Req::ServerSave`.
 2. **Ruoli.** *Amministratore*: lavora come utente normale e conferma con la propria password
    ogni azione di sistema (installare, utenti, rete, dischi). La conferma vale 5 minuti, solo per
    quella sessione. *Standard*: solo la propria casa e le proprie app. *Ospite*: nessuna password,
@@ -35,7 +36,7 @@ senza un "root" sempre acceso.
 
 ## Passi
 1. ✅ Argon2id per tutte le password, migrazione automatica.
-2. Crate `accounts` + salvataggio in `/Library/Accounts`; il primo avvio crea l'amministratore lì.
+2. ✅ Crate `accounts` + `/Library/Accounts`; prova in QEMU: `x86/scripts/test-accounts.sh`.
 3. Casa cifrata per utente legata al login, con chiave di recupero.
 4. Conferma amministratore a tempo.
 5. `uid` sui processi e controllo nel kernel (dopo ring 3).

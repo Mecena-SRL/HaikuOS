@@ -73,7 +73,7 @@ percorso finché il disco non è riscritto:
 | `/sistema/impostazioni` | `/Library/Preferences/impostazioni` |
 | `/sistema/cache-disegni` | `/Library/Caches/disegni` |
 | `/sistema/server` | `/Library/Server/server` |
-| `/sistema/password` | `/Library/Security/password` |
+| `/sistema/password` e utenti di `/sistema/server` | **fatto**: `/Library/Accounts` (docs/users.md) |
 | `/sistema/avvii` | `/Library/Logs/avvii` |
 | volume `root` mostrato «Sistema» | volume `root` mostrato «HaikuOS» |
 

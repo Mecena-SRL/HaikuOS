@@ -57,3 +57,4 @@ Stato: tappe 1-3 unite (#121, #171, #174). Scrittura pptx minima verificata con 
 Verifica hardware del microkernel (9/12/2026): `docs/kernel-audit.md` §8, mappa dei driver in `docs/hardware-compatibility.md` §9.
 - `desk/src/fs.rs`: albero di sistema come macOS (`KNOWN`: nome tecnico inglese, nome visibile tradotto, simbolo sulla cartella), vedi `docs/system-tree.md`.
 - `setup/src/password.rs`: hash Argon2id (da `kintsugi::argon2`), PBKDF2 solo in lettura e rifatto al login (`server/src/users.rs`, `desk/src/lock.rs`); piano multi utente in `docs/users.md`.
+- `accounts/`: utenti, gruppi e permessi di sistema (`users.rs`, `acl.rs`, da `server/`), salvati in `/Library/Accounts` dal kernel (`x86/kernel/src/desk.rs`); `server` li riesporta; la scrivania tiene la sessione (`Desk::acc`, `Desk::uid`). Prova: `x86/scripts/test-accounts.sh` con `qemu-ui.py`.
