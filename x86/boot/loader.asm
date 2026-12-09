@@ -2,6 +2,7 @@
 ; Copia il kernel a 0x100000, scrive le info grafiche a 0x600 (formato di fb.rs),
 ; copia l'eventuale modulo firmware "nvfw" (solo ISO di prova nv-ce) a FW_DST con info a 0x630,
 ; attiva paging identità (1 GB + 3..4 GB per il framebuffer) e long mode, salta al kernel.
+; CPU senza long mode ma con PAE, NX e SSE2: copia il modulo "kernel32" e salta in modo protetto.
 bits 32
 
 FW_DST equ 0x03000000                              ; firmware a 48 MB (mem.rs non lo dà all'allocatore)
@@ -28,7 +29,7 @@ _start:
     cli
     mov esp, 0x90000
     push ebx                                       ; ebx = info Multiboot, la CPUID lo sovrascrive
-    ; Controllo CPU: CPUID presente, long mode (LM) e SSE2. Altrimenti messaggio e stop.
+    ; Controllo CPU: CPUID presente, SSE2; poi long mode, oppure PAE + NX (kernel i686).
     pushfd
     pop eax
     mov ecx, eax
@@ -45,14 +46,21 @@ _start:
     cpuid
     cmp eax, 0x80000001                            ; foglia estesa massima
     jb nocpu
-    mov eax, 0x80000001
-    cpuid
-    test edx, 1 << 29                              ; LM
-    jz nocpu
     mov eax, 1
     cpuid
     test edx, 1 << 26                              ; SSE2
     jz nocpu
+    mov esi, edx
+    mov eax, 0x80000001
+    cpuid
+    test edx, 1 << 29                              ; LM
+    jnz .cpu_ok
+    test edx, 1 << 20                              ; NX
+    jz nocpu
+    test esi, 1 << 6                               ; PAE
+    jz nocpu
+    mov byte [mode32], 1
+.cpu_ok:
     pop ebx
     mov esi, ebx                                   ; ebx = puntatore alle info Multiboot
     add esi, 8                                     ; salta total_size e reserved
@@ -73,23 +81,35 @@ _start:
     je .mmap
     cmp eax, 3                                     ; modulo: start @8, end @12, nome @16
     jne .not_mod
-    cmp ebp, 1                                     ; il primo modulo è il kernel
-    je .fw_mod
+    cmp dword [esi + 16], 'kern'                   ; kernel i686: nome esatto "kernel32"
+    jne .fw_mod
+    cmp dword [esi + 20], 'el32'
+    jne .fw_mod
+    cmp byte [esi + 24], 0
+    jne .fw_mod
     mov eax, [esi + 8]
-    mov [mod_start], eax
+    mov [k32_start], eax
     mov eax, [esi + 12]
-    mov [mod_end], eax
-    mov ebp, 1
+    mov [k32_end], eax
     jmp .next
 .fw_mod:
     cmp dword [esi + 16], 'nvfw'                   ; modulo firmware: nome esatto "nvfw"
-    jne .next
+    jne .kmod
     cmp byte [esi + 20], 0
     jne .next
     mov eax, [esi + 8]
     mov [fw_start], eax
     mov eax, [esi + 12]
     mov [fw_end], eax
+    jmp .next
+.kmod:
+    cmp ebp, 1                                     ; il primo altro modulo è il kernel x86-64
+    je .next
+    mov eax, [esi + 8]
+    mov [mod_start], eax
+    mov eax, [esi + 12]
+    mov [mod_end], eax
+    mov ebp, 1
     jmp .next
 .not_mod:
     cmp eax, 8                                     ; framebuffer: addr @8, pitch @16, w @20, h @24, bpp @28
@@ -145,6 +165,8 @@ _start:
     add esi, eax
     jmp .tag
 .tags_done:
+    cmp byte [mode32], 1
+    je boot32
     cmp ebp, 1
     jne halt
 
@@ -216,6 +238,25 @@ reload:
     mov cr0, eax
     jmp 0x18:lm64
 
+; kernel i686: copia a 0x100000, GDT piatta, paging spento (lo accende il kernel con PAE e NX)
+boot32:
+    mov esi, [k32_start]
+    mov ecx, [k32_end]
+    sub ecx, esi
+    jbe halt
+    mov edi, 0x100000
+    call memmove
+    lgdt [gdt_desc]
+    jmp 0x08:.cs32
+.cs32:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov esp, 0x90000
+    mov eax, 0x100000
+    jmp eax
+
 halt:
     hlt
     jmp halt
@@ -269,7 +310,8 @@ lm64:
     jmp rax
 
 section .data
-nocpu_msg: db "HAIKUOS: CPU NON SUPPORTATA (serve x86-64 con SSE2)", 0
+nocpu_msg: db "HAIKUOS: CPU NON SUPPORTATA (serve SSE2 e x86-64, oppure PAE + NX)", 0
+mode32: db 0
 align 8
 gdt:
     dq 0
@@ -287,3 +329,5 @@ mod_start: resd 1
 mod_end:   resd 1
 fw_start:  resd 1
 fw_end:    resd 1
+k32_start: resd 1
+k32_end:   resd 1

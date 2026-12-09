@@ -98,7 +98,7 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | Macchina | Oggi | Cosa serve |
 |---|---|---|
 | PC Intel/AMD a 64 bit | ISO BIOS e UEFI; prove QEMU tutte verdi | i driver mancanti qui sotto, prova su hardware vero |
-| PC Intel/AMD a 32 bit | non parte: il loader chiede x86-64 (`CPU NON SUPPORTATA`) | porting i686 del kernel, solo CPU con PAE e NX, circa dal 2004 (decisione di Ivan, `docs/architecture.md` §8) |
+| PC Intel/AMD a 32 bit | passo 1: stessa ISO, il loader avvia `x86/kernel32` su CPU con PAE, NX e SSE2 (paging PAE con W^X, seriale, scritta sullo schermo; prova `x86/scripts/test-i686.sh`, QEMU Core Duo). Senza NX: `CPU NON SUPPORTATA` | IDT ed eccezioni, mappa memoria, poi `mk`, `sched`, `caps` e i driver di `x86/kernel` |
 | MacBook Intel | 2016-2020 con T2: ISO UEFI (§7). 2006-2008 con UEFI a 32 bit: ISO con `grub-efi-ia32-bin` (**da verificare**) | Wi-Fi Broadcom, audio, gesti, Touch Bar |
 | MacBook Apple Silicon | sul Mac non parte. In UTM sul Mac il kernel ARM64 ora usa il timer virtuale e parte anche da EL2 (**da verificare in UTM**) | device tree generico, AIC e FIQ, avvio con m1n1 (Asahi); oppure U-Boot di Asahi (UEFI) per `arm64/uefi` |
 | Nexus 7 2013 | kernel ARMv7: passo 1, barre colorate da fastboot | seriale MSM, timer Krait, schermo MIPI, eMMC, tocco |

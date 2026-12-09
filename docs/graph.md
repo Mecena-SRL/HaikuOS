@@ -6,7 +6,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 
 | Modulo | Tipo | Dipende da | Ruolo |
 |---|---|---|---|
-| `kernel/` | OS, x86 32 bit | - | rimosso (#532): x86 a 32 bit da rifare, solo CPU con PAE e NX (decisione 9/12/2026), vedi `docs/kernel-audit.md` §8 |
+| `x86/kernel32/` | OS, x86 32 bit (i686) | font di `x86/kernel` | kernel i686 `no_std`, passo 1: avviato dal loader sulle CPU senza long mode ma con PAE+NX+SSE2; paging PAE con W^X e pagina 0 assente, seriale, scritta sul framebuffer; prova `x86/scripts/test-i686.sh`. Sostituisce `kernel/` (rimosso in #532) |
 | `caps/` | host, no_std | - | promesse per processo a bit, solo restringibili (kernel-study riga 15), test inline |
 | `sched/` | host, no_std | - | quote fisse per CPU, round robin, interi (kernel-study riga 16), test inline |
 | `setup/` | OS, `no_std` | - | logica primo avvio |
@@ -32,7 +32,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 
 ## Stato
 
-- `x86/`: CPU (long mode, SSE2) e framebuffer generico (#204 unita). 16 bit non verificato in QEMU.
+- `x86/`: CPU (long mode o PAE+NX, SSE2) e framebuffer generico (#204 unita). 16 bit non verificato in QEMU.
 - `arm64/`: avvio EL1, seriale PL011 (#205 unita). Timer generico (polling), MMU identità (#206 unita). GICv2 e interrupt UART per la tastiera (#207 unita). `arm64/uefi/`: app UEFI verificata in QEMU: questa PR. Timer con interrupt (PPI 30) (#209 unita). GOP (#210 unita). `arm64/uefi/src/gfx.rs`: formato pixel generico (RGB8, BGR8, maschere 16/24/32 bit), desktop con etichette (font da `gba/src/font.rs`, #212 unita). `input.rs`: tastiera UEFI, launcher (#213 unita). `calc.rs`: calcolatrice (#214 unita). `term.rs`: terminale a riga (#215 unita). `rtc.rs`: orologio PL031 (#216 unita). Temi e app SET (#217 unita). `docs.rs` e `editor.rs`: testi incorporati, editor; FILE, READ, DOC, EDIT, WEB: questa PR. `fs.rs`: file system UEFI (FAT sulla ESP), FILE/READ/EDIT con salvataggio: questa PR. `net.rs`: scheda di rete SNP del firmware (MAC, collegamento), WEB mostra lo stato: questa PR. `tcp.rs`: stack minimo ARP, IPv4, TCP client, HTTP/1.0 GET; WEB con `G`: questa PR. Non ancora: DNS, HTTPS, hardware reale.
 - `devtools/`: manifest, ordine di build, verifica SHA-256 (#158 unita).
 - Build runner: `build.rs` + `hdev` (#162 unita).
