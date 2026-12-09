@@ -59,6 +59,7 @@ L'agente **propone** le quote; il monolite **approva** e le fa rispettare entro 
 
 ### 2.5 Microkernel per programma
 Ogni programma ha il suo microkernel minimo, che isola il programma dagli altri.
+È il "cuscinetto" del processo, con una personalità: nativa, Linux leggera o VM ([process-cushion.md](process-cushion.md)).
 
 ### 2.6 Programma
 Un programma che si comporta come un unikernel: contiene solo ciò che gli serve per girare.

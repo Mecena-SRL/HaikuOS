@@ -1,0 +1,9 @@
+[package]
+name = "haiku-cushion"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuscinetto del processo: traduce le syscall Linux (x86-64, AArch64) in azioni HaikuOS; no_std, senza allocazione"
+
+[dependencies]
+haiku-mk = { path = "../mk" }
