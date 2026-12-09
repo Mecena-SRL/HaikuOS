@@ -11,3 +11,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-ajuclw: `x86/scripts/mkiso.sh` (controllo grub-efi e avvio UEFI nella ISO), `docs/iso.md` (UTM).
 - Ramo claude/project-thread-g7g68b: `debpkg/` (lettore .deb ar+tar), `docs/compat-layer.md`.
 - Ramo claude/project-thread-fgqko7: `kintsugi/src/fs.rs` (cassaforti: `seal`, `unlock`, `lock`, chiave `K_VAULT`), `kintsugi/tests/vault.rs`, `docs/kintsugi.md` §10.
+- Ramo claude/project-thread-5a9c7t: `desk/src/fs.rs` (`KNOWN`, `known`, `label`, `glyph`, `hidden`), `desk/src/apps/files.rs` (nomi tradotti, simboli), `docs/system-tree.md`.

@@ -221,6 +221,16 @@ fn main() {
         }
         d.zoom(id);
         shot(&mut d, &dir, "desk_file_divisa");
+        // Albero di sistema (docs/system-tree.md): radice e casa con le cartelle tradotte.
+        for (name, home) in [("radice", false), ("casa", true)] {
+            let mut d = new(10);
+            let id = d.open(AppKind::Files, None);
+            let dir_id = if home { d.fs.home } else { 0 };
+            files_of(&mut d, id).go(dir_id);
+            files_of(&mut d, id).set_view(View::Icons);
+            d.zoom(id);
+            shot(&mut d, &dir, &format!("desk_file_{}", name));
+        }
     }
     if want("photos") {
         let mut d = new(10);

@@ -272,10 +272,11 @@ impl Files {
             return Vec::new();
         }
         let mut v = fs.sorted(p.dir, self.sort, self.desc);
+        v.retain(|&i| !fs.hidden(i));
         // Barra del filtro (Dolphin): solo i nomi che contengono il testo.
         if let Some(f) = self.filter.as_ref().filter(|f| !f.text.is_empty()) {
             let q = crate::fs::lower(&f.text);
-            v.retain(|&i| crate::fs::lower(&fs.node(i).name).contains(&q));
+            v.retain(|&i| crate::fs::lower(fs.label(i)).contains(&q));
         }
         // Albero nella vista Dettagli: figli subito sotto le cartelle aperte.
         if p.view == View::List && !p.expanded.is_empty() {
@@ -344,7 +345,7 @@ impl Files {
 
     fn start_rename(&mut self, fs: &Fs) {
         if let Some(&id) = self.pane().sel.first() {
-            if fs.exists(id) {
+            if fs.exists(id) && fs.glyph(id).is_none() {
                 let name = fs.node(id).name.clone();
                 let mut tf = TextField::new(&name);
                 // Cursore prima dell'estensione.
@@ -566,7 +567,7 @@ impl Files {
                     }
                     let k = rh - 6;
                     self.draw_icon(cx, p, id, Rect::new(row.x + 4, row.y + 3, k, k));
-                    let name = cx.fs.node(id).name.clone();
+                    let name = cx.fs.display_name(id);
                     if let Some((rid, tf)) = &pane.rename {
                         if *rid == id {
                             tf.draw(p, Rect::new(row.x + k + 8, row.y + 2, row.w - k - 10, rh - 4), true, &th);
@@ -603,7 +604,7 @@ impl Files {
                             continue;
                         }
                     }
-                    let name = n.name.clone();
+                    let name = cx.fs.display_name(id);
                     let tags = n.tags;
                     let tw = p.text_w(th.fs_small, &name).min(lr.w - 4);
                     let pill = Rect::new(lr.x + (lr.w - tw) / 2 - 4, lr.y, tw + 8, lr.h);
@@ -675,10 +676,10 @@ impl Files {
                         if *rid == id {
                             tf.draw(p, Rect::new(c[0].2.x + k + 14, row.y + 2, c[0].2.w - k - 18, rh - 4), true, &th);
                         } else {
-                            p.text_fit(c[0].2.x + k + 16, ty, th.fs, &n.name, fg, c[0].2.w - k - 24, Weight::Regular);
+                            p.text_fit(c[0].2.x + k + 16, ty, th.fs, cx.fs.label(id), fg, c[0].2.w - k - 24, Weight::Regular);
                         }
                     } else {
-                        let w = p.text_fit(c[0].2.x + k + 16, ty, th.fs, &n.name, fg, c[0].2.w - k - 40, Weight::Regular);
+                        let w = p.text_fit(c[0].2.x + k + 16, ty, th.fs, cx.fs.label(id), fg, c[0].2.w - k - 40, Weight::Regular);
                         let mut tx = c[0].2.x + k + 22 + w;
                         for (t, (col, _)) in TAGS.iter().enumerate() {
                             if n.tags & (1 << t) != 0 {
@@ -728,7 +729,7 @@ impl Files {
                         let fg = if sel && last && active { rgb(0xFFFFFF) } else { th.text };
                         let k = rh - 8;
                         self.draw_icon(cx, p, id, Rect::new(row.x + 10, row.y + 4, k, k));
-                        let name = cx.fs.node(id).name.clone();
+                        let name = cx.fs.display_name(id);
                         p.text_fit(row.x + k + 16, row.y + (rh - th.fs * 5 / 4) / 2, th.fs, &name, fg, cr.w - k - 40, Weight::Regular);
                         if cx.fs.node(id).is_dir() {
                             draw_sym(p, cx.icons, Sym::Chevron, Rect::new(row.r() - 18, row.cy() - 5, 10, 10), if sel && last && active { fg } else { th.text3 });
@@ -773,7 +774,7 @@ impl Files {
                             self.draw_icon(cx, p, id, Rect::new(big.cx() - k / 2, big.y + (big.h - 30 - k) / 2, k, k));
                         }
                     }
-                    let n = cx.fs.node(id).name.clone();
+                    let n = cx.fs.display_name(id);
                     p.text_center(Rect::new(main.x, main.b() - 34, main.w, 24), th.fs, &n, th.text, Weight::Bold);
                 }
                 p.fill(Rect::new(strip.x, strip.y, strip.w, 1), th.sep);
@@ -842,8 +843,12 @@ impl Files {
                 draw_sym(p, cx.icons, Sym::Music, r.inset(r.w * 35 / 100), rgba(0xFFFFFF, 220));
             }
             _ => {
-                let ic = if n.is_dir() && (cx.fs.node(n.parent).name == "Utenti" || id == cx.fs.trash || n.name == "Sistema") { crate::icons::AppIcon::FolderSys } else { file_icon(&n.kind, &n.name) };
-                draw_app(p, cx.icons, ic, r);
+                draw_app(p, cx.icons, file_icon(&n.kind, &n.name), r);
+                // Cartella di sistema: simbolo inciso sul davanti, come su macOS.
+                if let Some(g) = cx.fs.glyph(id).filter(|_| r.w >= 24) {
+                    let k = r.w * 7 / 20;
+                    draw_sym(p, cx.icons, g, Rect::new(r.cx() - k / 2, r.y + r.h * 57 / 100 - k / 2, k, k), rgba(0x1F64B0, 210));
+                }
             }
         }
     }
@@ -854,7 +859,7 @@ impl Files {
         self.draw_icon(cx, p, id, Rect::new(r.cx() - k / 2, r.y + 8, k, k));
         let n = cx.fs.node(id).clone();
         let mut y = r.y + k + 20;
-        p.text_fit(r.x, y, th.fs, &n.name, th.text, r.w, Weight::Bold);
+        p.text_fit(r.x, y, th.fs, cx.fs.label(id), th.text, r.w, Weight::Bold);
         y += th.fs + 6;
         let size = if n.is_dir() { format!("{} elementi", cx.fs.count(id)) } else { human_size(n.size) };
         p.text_fit(r.x, y, th.fs_small, &format!("{} — {}", n.type_name(), size), th.text2, r.w, Weight::Regular);

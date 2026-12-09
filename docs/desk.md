@@ -55,6 +55,9 @@ partono da 480×272 e salgono a 1920×1080.
 | Altre | Terminale (ls, cd, cat, mkdir, mv, cp, rm, open…), Testo, Calcolatrice, Impostazioni, Informazioni | `apps/` |
 | Kernel x86 | Con ≥ 512 MB di RAM: heap grande a 128 MB, input PS/2 completo (modificatori, tastiera italiana, rotella), ridisegno solo se la scena cambia, altrimenti si ricopia solo il puntatore | `x86/kernel/src/desk.rs`, `mem.rs` |
 
+Albero dei file come macOS (Applicazioni, Libreria, Sistema, Utenti; nomi tecnici inglesi,
+nomi tradotti, simboli sulle cartelle): `docs/system-tree.md`.
+
 Risoluzione minima 480×272 (prima PSP), poi 1280×800 e 1920×1080; con schermi ≥ 2560 px la
 scala è 2×. Anteprime: `design/screens/desk/*_480x272.png` e `*_1920x1080.png`; schermate reali
 dal kernel in QEMU: `design/screens/desk/qemu_*.png`.

@@ -33,7 +33,6 @@ pub enum AppIcon {
     Contacts,
     // Tipi di file
     Folder,
-    FolderSys,
     Doc,
     Image,
     Audio,
@@ -398,16 +397,13 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 shape(&mut p, r, &[Seg::M(40.0, 72.0), Seg::L(44.0, 46.0), Seg::L(56.0, 46.0), Seg::L(60.0, 72.0), Seg::Z], white);
                 rr(&mut p, r, 34, 72, 32, 8, 3, white);
             }
-            AppIcon::Folder | AppIcon::FolderSys => {
+            AppIcon::Folder => {
                 let m = n * 6 / 100;
                 let r = Rect::new(m, m, n - 2 * m, n - 2 * m);
-                let (back, front) = if ic == AppIcon::FolderSys { (0x8EA0B8, 0xA9B9CF) } else { (0x4BA3F0, 0x75BEFA) };
+                let (back, front) = (0x4BA3F0, 0x75BEFA);
                 rr(&mut p, r, 6, 16, 36, 14, 4, rgb(back));
                 rr(&mut p, r, 6, 22, 88, 64, 6, rgb(back));
                 p.rrect_grad(Rect::new(r.x + r.w * 6 / 100, r.y + r.w * 30 / 100, r.w * 88 / 100, r.w * 56 / 100), r.w * 6 / 100, rgb(front), rgb(back));
-                if ic == AppIcon::FolderSys {
-                    circ(&mut p, r, 50, 58, 10, rgba(0x55657A, 200));
-                }
             }
             AppIcon::Doc | AppIcon::Text | AppIcon::Code | AppIcon::Image | AppIcon::Audio | AppIcon::Movie | AppIcon::Archive => {
                 let m = n * 6 / 100;
@@ -825,29 +821,5 @@ mod tests {
             let b = icons.app(ic, 128);
             assert!(b.px.iter().any(|&p| p >> 24 != 0), "{ic:?} vuota");
         }
-    }
-
-    #[test]
-    fn dump_icone_temp() {
-        let mut icons = Icons::new();
-        let mut out = alloc::string::String::from("P6\n384 128\n255\n");
-        let mut rows = [[0u8; 3]; 384 * 128];
-        for (k, ic) in [AppIcon::Phone, AppIcon::Messages, AppIcon::Contacts].iter().enumerate() {
-            let b = icons.app(*ic, 128);
-            for y in 0..128usize {
-                for x in 0..128usize {
-                    let p = b.px[y * 128 + x];
-                    let a = (p >> 24) as u32;
-                    let c = [(p >> 16) as u32 & 255, (p >> 8) as u32 & 255, p as u32 & 255];
-                    let bg = 0x1b1f2au32;
-                    let bgc = [(bg >> 16) & 255, (bg >> 8) & 255, bg & 255];
-                    let px = [0, 1, 2].map(|i| ((c[i] * a + bgc[i] * (255 - a)) / 255) as u8);
-                    rows[y * 384 + k * 128 + x] = px;
-                }
-            }
-        }
-        let mut bytes = out.into_bytes();
-        for r in rows.iter() { bytes.extend_from_slice(r); }
-        std::fs::write("/tmp/claude/icone.ppm", bytes).unwrap();
     }
 }
