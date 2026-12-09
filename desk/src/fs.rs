@@ -1,12 +1,32 @@
 //! File system della scrivania (in memoria): cartelle, tipi di file con metadati, etichette
 //! colorate, cestino con ripristino, ricerca. Le app leggono da qui; il disco reale si monta
-//! sotto `/Volumi` quando il kernel lo fornisce.
+//! sotto `/Volumes` quando il kernel lo fornisce. Albero e nomi: `docs/system-tree.md`.
 use crate::art::Scene;
+use crate::icons::Sym;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub type Id = usize;
 pub const ROOT: Id = 0;
+
+/// Cartelle di sistema, come su macOS: nome tecnico (inglese, stabile per programmi e script),
+/// nome visibile tradotto e simbolo inciso sulla cartella. Valgono in radice, in `/Users` e
+/// nelle case degli utenti.
+pub const KNOWN: [(&str, &str, Sym); 13] = [
+    ("Applications", "Applicazioni", Sym::Grid),
+    ("Library", "Libreria", Sym::Columns),
+    ("System", "Sistema", Sym::Sliders),
+    ("Users", "Utenti", Sym::User),
+    ("Volumes", "Volumi", Sym::Disk),
+    ("Shared", "Condivisa", Sym::Share),
+    ("Desktop", "Scrivania", Sym::Desktop),
+    ("Documents", "Documenti", Sym::Doc),
+    ("Downloads", "Download", Sym::Download),
+    ("Pictures", "Immagini", Sym::Photo),
+    ("Music", "Musica", Sym::Music),
+    ("Movies", "Filmati", Sym::Film),
+    (".Trash", "Cestino", Sym::Trash),
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -192,24 +212,27 @@ impl Fs {
     pub fn new() -> Fs {
         let mut fs = Fs::empty();
         let now = mins_of(1, 11, 2026, 10, 0);
-        let utenti = fs.mk(ROOT, "Utenti", now - 90 * 1440);
-        fs.apps = fs.mk(ROOT, "Applicazioni", now - 30 * 1440);
-        let sys = fs.mk(ROOT, "Sistema", now - 60 * 1440);
-        fs.mk(ROOT, "Volumi", now - 60 * 1440);
-        fs.home = fs.mk(utenti, "utente", now - 90 * 1440);
+        let users = fs.mk(ROOT, "Users", now - 90 * 1440);
+        fs.apps = fs.mk(ROOT, "Applications", now - 30 * 1440);
+        let lib = fs.mk(ROOT, "Library", now - 60 * 1440);
+        let sys = fs.mk(ROOT, "System", now - 60 * 1440);
+        fs.mk(ROOT, "Volumes", now - 60 * 1440);
+        fs.mk(users, "Shared", now - 90 * 1440);
+        fs.home = fs.mk(users, "utente", now - 90 * 1440);
         let h = fs.home;
-        fs.desktop = fs.mk(h, "Scrivania", now - 60);
-        fs.docs = fs.mk(h, "Documenti", now - 3 * 60);
-        fs.downloads = fs.mk(h, "Download", now - 26 * 60);
-        fs.pictures = fs.mk(h, "Immagini", now - 2 * 1440);
-        fs.music = fs.mk(h, "Musica", now - 5 * 1440);
-        fs.movies = fs.mk(h, "Filmati", now - 9 * 1440);
-        fs.trash = fs.mk(h, ".Cestino", now - 1440);
+        fs.desktop = fs.mk(h, "Desktop", now - 60);
+        fs.docs = fs.mk(h, "Documents", now - 3 * 60);
+        fs.downloads = fs.mk(h, "Downloads", now - 26 * 60);
+        fs.pictures = fs.mk(h, "Pictures", now - 2 * 1440);
+        fs.music = fs.mk(h, "Music", now - 5 * 1440);
+        fs.movies = fs.mk(h, "Movies", now - 9 * 1440);
+        fs.trash = fs.mk(h, ".Trash", now - 1440);
         for (i, n) in ["File", "Foto", "Musica", "Anteprima", "Terminale", "Impostazioni", "Testo", "Calcolatrice"].iter().enumerate() {
             fs.add(fs.apps, n, Kind::App(i as u8), 2_400_000 + i as u64 * 310_000, now - 30 * 1440);
         }
         fs.add(sys, "kernel.bin", Kind::Archive, 1_079_264, now - 2 * 1440);
-        fs.add(sys, "haiku.conf", Kind::Text("tema = automatico\naccento = blu\ndock = fluttuante\nspazi = 3\n".into()), 64, now - 2 * 1440);
+        let prefs = fs.mk(lib, "Preferences", now - 60 * 1440);
+        fs.add(prefs, "haiku.conf", Kind::Text("tema = automatico\naccento = blu\ndock = fluttuante\nspazi = 3\n".into()), 64, now - 2 * 1440);
 
         // Foto: una cartella per album e file sciolti, date sparse negli ultimi mesi.
         let names = [
@@ -328,10 +351,10 @@ impl Fs {
             let fa = !na.is_dir();
             let fb = !nb.is_dir();
             let ord = match by {
-                Sort::Name => cmp_name(&na.name, &nb.name),
+                Sort::Name => cmp_name(self.label(a), self.label(b)),
                 Sort::Date => na.mtime.cmp(&nb.mtime),
                 Sort::Size => self.size(a).cmp(&self.size(b)),
-                Sort::Kind => na.type_name().cmp(nb.type_name()).then(cmp_name(&na.name, &nb.name)),
+                Sort::Kind => na.type_name().cmp(nb.type_name()).then(cmp_name(self.label(a), self.label(b))),
             };
             let ord = if desc { ord.reverse() } else { ord };
             if by == Sort::Name { fa.cmp(&fb).then(ord) } else { ord }
@@ -369,7 +392,8 @@ impl Fs {
                 "" | "." => {}
                 "~" => cur = self.home,
                 ".." => cur = self.node(cur).parent,
-                p => cur = self.lookup(cur, p)?,
+                // Anche col nome visibile: `/Utenti/utente/Documenti` = `/Users/utente/Documents`.
+                p => cur = self.lookup(cur, p).or_else(|| self.all_children(cur).into_iter().find(|&c| self.known(c).map_or(false, |k| k.1 == p)))?,
             }
         }
         Some(cur)
@@ -402,12 +426,38 @@ impl Fs {
         s
     }
 
-    /// Nome visibile per le cartelle speciali.
-    pub fn display_name(&self, id: Id) -> String {
-        if id == self.trash {
-            return "Cestino".into();
+    /// Voce di `KNOWN` se `id` è una cartella di sistema: in radice, in `/Users` o in una casa.
+    pub fn known(&self, id: Id) -> Option<&'static (&'static str, &'static str, Sym)> {
+        let n = self.get(id)?;
+        let users = self.node(self.home).parent;
+        let p = n.parent;
+        if id == ROOT || !n.is_dir() || !(p == ROOT || p == users || self.node(p).parent == users) {
+            return None;
         }
-        self.node(id).name.clone()
+        KNOWN.iter().find(|k| k.0 == n.name)
+    }
+
+    /// Simbolo sulla cartella: casa per la cartella dell'utente, poi le cartelle di sistema.
+    /// Queste non si rinominano, non si spostano e non vanno nel cestino.
+    pub fn glyph(&self, id: Id) -> Option<Sym> {
+        if id == self.home && id != ROOT {
+            return Some(Sym::Home);
+        }
+        self.known(id).map(|k| k.2)
+    }
+
+    /// Nome visibile: tradotto per le cartelle di sistema.
+    pub fn label(&self, id: Id) -> &str {
+        self.known(id).map_or(&self.node(id).name, |k| k.1)
+    }
+
+    pub fn display_name(&self, id: Id) -> String {
+        self.label(id).into()
+    }
+
+    /// Nascosta in File, come su macOS (resta raggiungibile dal percorso e dal terminale).
+    pub fn hidden(&self, id: Id) -> bool {
+        self.known(id).map_or(false, |k| k.0 == "Volumes")
     }
 
     pub fn is_within(&self, id: Id, anc: Id) -> bool {
@@ -451,6 +501,9 @@ impl Fs {
         if name.is_empty() || name.contains('/') {
             return Err("Nome non valido");
         }
+        if self.glyph(id).is_some() {
+            return Err("Cartella di sistema");
+        }
         let p = self.node(id).parent;
         if let Some(o) = self.lookup(p, name) {
             if o != id {
@@ -463,7 +516,7 @@ impl Fs {
 
     /// Sposta nel cestino ricordando l'origine.
     pub fn trash_it(&mut self, id: Id) {
-        if id == ROOT || id == self.trash || self.node(id).parent == self.trash {
+        if id == ROOT || self.glyph(id).is_some() || self.node(id).parent == self.trash {
             return;
         }
         let from = self.node(id).parent;
@@ -512,6 +565,9 @@ impl Fs {
         if id == ROOT || self.is_within(dir, id) {
             return Err("Una cartella non può finire dentro se stessa");
         }
+        if self.glyph(id).is_some() {
+            return Err("Cartella di sistema");
+        }
         if !self.node(dir).is_dir() {
             return Err("La destinazione non è una cartella");
         }
@@ -556,7 +612,7 @@ impl Fs {
             if i == ROOT || n.name.starts_with('.') || self.is_within(i, self.trash) || !self.is_within(i, dir) {
                 continue;
             }
-            if lower(&n.name).contains(&q) {
+            if lower(self.label(i)).contains(&q) {
                 v.push(i);
                 if v.len() >= max {
                     break;

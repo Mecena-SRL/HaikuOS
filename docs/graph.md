@@ -54,3 +54,4 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 Stato: tappe 1-3 unite (#121, #171, #174). Scrittura pptx minima verificata con LibreOffice. Rinviato: `.pages`.
 
 Verifica hardware del microkernel (9/12/2026): `docs/kernel-audit.md` §8, mappa dei driver in `docs/hardware-compatibility.md` §9.
+- `desk/src/fs.rs`: albero di sistema come macOS (`KNOWN`: nome tecnico inglese, nome visibile tradotto, simbolo sulla cartella), vedi `docs/system-tree.md`.

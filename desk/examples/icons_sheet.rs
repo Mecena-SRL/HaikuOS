@@ -10,7 +10,7 @@ fn main() {
     let wp = art::wallpaper(w as i32, h as i32, 18 * 16);
     let mut p = Painter::new(&mut buf, w as i32, h as i32, w, 256, Some(&mut fonts));
     p.image(&wp, Rect::new(0, 0, w as i32, h as i32), 0);
-    let apps = [AppIcon::Logo, AppIcon::Files, AppIcon::Photos, AppIcon::Music, AppIcon::Video, AppIcon::Terminal, AppIcon::Settings, AppIcon::Calculator, AppIcon::Editor, AppIcon::Launchpad, AppIcon::Trash, AppIcon::Preview, AppIcon::Browser, AppIcon::Clock, AppIcon::Chess, AppIcon::Folder, AppIcon::Doc, AppIcon::Image, AppIcon::Audio, AppIcon::Movie, AppIcon::Code, AppIcon::Archive, AppIcon::Disk, AppIcon::FolderSys];
+    let apps = [AppIcon::Logo, AppIcon::Files, AppIcon::Photos, AppIcon::Music, AppIcon::Video, AppIcon::Terminal, AppIcon::Settings, AppIcon::Calculator, AppIcon::Editor, AppIcon::Launchpad, AppIcon::Trash, AppIcon::Preview, AppIcon::Browser, AppIcon::Clock, AppIcon::Chess, AppIcon::Folder, AppIcon::Doc, AppIcon::Image, AppIcon::Audio, AppIcon::Movie, AppIcon::Code, AppIcon::Archive, AppIcon::Disk];
     for (i, a) in apps.iter().enumerate() {
         let x = 20 + (i as i32 % 12) * 96;
         let y = 20 + (i as i32 / 12) * 100;

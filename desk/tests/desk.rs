@@ -627,3 +627,22 @@ fn lock_screen_asks_for_server_users() {
     d.key(Key::Enter, Mods::default());
     assert!(!d.locked());
 }
+
+#[test]
+fn system_tree_like_macos() {
+    use haiku_desk::fs::Sort;
+    let mut fs = Fs::new();
+    let root: Vec<&str> = fs.sorted(0, Sort::Name, false).into_iter().filter(|&i| !fs.hidden(i)).map(|i| fs.label(i)).collect();
+    assert_eq!(root, ["Applicazioni", "Libreria", "Sistema", "Utenti"]);
+    // Nome tecnico inglese, nome visibile tradotto: il percorso accetta tutti e due.
+    let docs = fs.resolve(0, "/Users/utente/Documents").unwrap();
+    assert_eq!(fs.resolve(0, "/Utenti/utente/Documenti"), Some(docs));
+    assert_eq!((fs.path(docs).as_str(), fs.label(docs)), ("/Users/utente/Documents", "Documenti"));
+    // Le cartelle di sistema non si rinominano, non si spostano, non vanno nel cestino.
+    assert!(fs.rename(docs, "x").is_err() && fs.move_to(docs, 0).is_err());
+    fs.trash_it(docs);
+    assert_eq!(fs.node(docs).parent, fs.home);
+    // Fuori posto il nome non si traduce.
+    let m = fs.mkdir(docs, "Music", 0);
+    assert_eq!((fs.label(m), fs.glyph(m)), ("Music", None));
+}
