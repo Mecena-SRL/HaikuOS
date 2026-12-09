@@ -92,3 +92,33 @@ Verificato in QEMU (`x86/scripts/test-qemu.sh`, `arm64/scripts/test-qemu.sh`), o
 - Script di test: `grep -F` (il pattern `[ok]` era letto come classe di caratteri).
 
 Prossimi passi rimasti dalla sezione 5: punti 4-8 (memoria e GPU `no_std` per il GBA, W^X/NX, checksum del kernel, interrupt APIC, unificazione dei kernel x86), più le eccezioni sul kernel i686. Poi i microkernel di livello superiore che parlano con i programmi (monolite, code di messaggi, quote).
+
+## 8. Verifica hardware del microkernel (9 dicembre 2026)
+
+Letto il codice di avvio, MMU, interrupt, core multipli, ingresso delle app e canale di `x86/`, `arm64/`,
+`mk/`, `gba/`. Provato in QEMU (x86-64 `-smp 4`, anche `-cpu max`; ARM64 a EL1 e a EL2 con
+`virtualization=on`), `cargo test` di `mk/` (69 test) e ROM GBA in mGBA (`host/desktop_check`).
+Su hardware vero tutto resta **da verificare**.
+
+| Problema trovato | Dove | Gravità | Stato |
+|---|---|---|---|
+| Intestazione senza logo Nintendo né complemento: la console vera rifiuta la cartuccia | `gba/src/main.rs` | critica | corretto |
+| Core secondari lasciati in x2APIC dal firmware: SVR spento, nessun IPI, il primo lavoro sui core blocca l'avvio | `x86/kernel/src/smp.rs` | alta | corretto (come il core 0) |
+| `map` ripartiva sempre dalla prima tabella libera: due zone MMIO in GB diversi (schermo, BAR del T2 o della GPU) finivano una sopra l'altra | `x86/kernel/src/paging.rs` | alta | corretto |
+| BAR tra 1 e 3 GB o sopra 4 GB irraggiungibili: rete, USB e dischi non partono su PC con molta RAM o "Above 4G decoding" | `paging.rs`, `blkdev.rs` | alta | corretto: 0..4 GB in identità (1..3 GB a cache spenta), `blkdev::reach` fino a 512 GB |
+| ARM64 partiva solo da EL1: si fermava sui firmware veri che entrano a EL2 (U-Boot, TF-A, m1n1) | `arm64/src/main.rs`, `smp.rs` | alta | corretto: discesa a EL1 anche sui core secondari, PSCI con `smc` |
+| ARM64 con timer fisico: sotto hypervisor (UTM/HVF, KVM) è emulato o assente | `arm64/src/timer.rs` | media | corretto: timer virtuale (PPI 27) |
+| RAM del kernel ARM64 scrivibile ed eseguibile | `arm64/src/mmu.rs` | media | corretto: W^X come su x86-64 (scrittura sul testo = abort di permesso, provato) |
+| SMEP, SMAP, UMIP spenti | `paging.rs` | media | corretto se la CPU li ha (copiati sui core secondari, letti in QEMU) |
+| Stack GBA oltre i 32 KB di IWRAM; ROM a 4/2 attese senza prefetch; START che "scivola" nella scrivania | `gba/` | media | corretto: stack in EWRAM con controllo del linker, WAITCNT 0x4317 (ridisegno 1,7 volte più veloce), START atteso al rilascio |
+| Latenti nel canale: VT-d arrotondava i bordi di una zona protetta, `tail` falso nella coda, codici sconosciuti che perdevano buffer, somma del device tree senza controllo, `Windows::draw` con misure sbagliate | `mk/src/` | bassa | corretto, con test |
+
+Restano, in ordine:
+
+1. **Sicurezza, alta:** niente KPTI né mitigazioni Meltdown/MDS. Su Intel prima del 2019 un'app può leggere la memoria del kernel. Piano: KPTI solo sulle CPU vulnerabili (MSR `ARCH_CAPABILITIES`), `verw` all'uscita verso il ring 3.
+2. **Compatibilità, alta:** x86 a 32 bit assente (il loader chiede x86-64). Serve un porting i686 del kernel; il minimo di CPU è una decisione di Ivan.
+3. **Compatibilità, alta:** ARM64 legato a QEMU virt (indirizzi fissi di GIC, UART e RAM, solo GICv2, MPIDR Aff0 come indice dei core). Serve leggere il device tree: poi Raspberry Pi 4/5, telefoni e Apple Silicon (che vuole anche AIC, FIQ e m1n1).
+4. **Compatibilità, media:** firmware con x2APIC bloccato (Intel recenti): la discesa a xAPIC dà #GP. Serve l'x2APIC nativo (MSR).
+5. **Sicurezza, media:** la zona delle app x86 (PML4[1]) coincide con l'MMIO del kernel sopra 512 GB: per questo `reach` si ferma a 512 GB. Spostarla libera quel limite. ARM64 senza PAN; SMAP x86 senza `clac` all'ingresso (un'app che alza AC lo spegne per la sua trappola).
+6. **Prestazioni, media:** ogni cambio di app svuota il TLB (niente PCID/ASID); IOAPIC e MSI-X mancano (tastiera, mouse e rete in polling).
+7. **Bassa:** `Ledger::handle` accetta `Usage` da chiunque (oggi solo nella prova); concessioni oltre 64 KB riportano 65535 byte; isolamento GBA solo cooperativo (niente MMU).

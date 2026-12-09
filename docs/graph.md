@@ -6,7 +6,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 
 | Modulo | Tipo | Dipende da | Ruolo |
 |---|---|---|---|
-| `kernel/` | OS, x86 32 bit | - | kernel Multiboot2, primo avvio su COM1 |
+| `kernel/` | OS, x86 32 bit | - | rimosso (#532): x86 a 32 bit da rifare, vedi `docs/kernel-audit.md` §8 |
 | `caps/` | host, no_std | - | promesse per processo a bit, solo restringibili (kernel-study riga 15), test inline |
 | `sched/` | host, no_std | - | quote fisse per CPU, round robin, interi (kernel-study riga 16), test inline |
 | `setup/` | OS, `no_std` | - | logica primo avvio |
@@ -15,10 +15,10 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `ps2/` | `no_std` lib, test host | - | decoder PS/2 puro, `ByteSource` + `pump`, replay host |
 | `trace/` | `no_std` lib | - | buffer circolare fisso per tracce |
 | `discovery/` | `no_std` lib | - | FDT compatible e RSDP ACPI, senza I/O |
-| `gba/` | OS, Game Boy Advance | - | ROM GBA |
-| `x86/` | OS, x86-64 | - | loader Multiboot2 (CPUID, framebuffer 15/16/24/32 bit), kernel `no_std`, test QEMU |
+| `gba/` | OS, Game Boy Advance | gui | ROM GBA: intestazione valida per la console vera, stack in EWRAM, WAITCNT 0x4317 |
+| `x86/` | OS, x86-64 | mk, sched, caps | loader Multiboot2 (CPUID, framebuffer 15/16/24/32 bit), kernel `no_std` (W^X, SMEP/SMAP/UMIP, 0..4 GB in identità, `blkdev::reach` per le BAR), test QEMU |
 | `arm64/uefi/` | OS, ARM64 UEFI | - | app UEFI (`BOOTAA64.EFI`), GOP, stampa su ConOut, test QEMU_EFI + ramfb |
-| `arm64/` | OS, ARM64 | - | kernel `no_std` su QEMU virt: EL1, seriale PL011, timer generico (polling), MMU identità (2 GB, blocchi da 1 GB) |
+| `arm64/` | OS, ARM64 | mk, sched, caps | kernel `no_std` su QEMU virt: da EL2 o EL1, seriale PL011, timer virtuale (PPI 27), MMU identità con W^X, PSCI `hvc`/`smc` |
 | `gui/` | host | - | desktop e window manager |
 | `memcore/` | host, no_std | - | buddy su bitmap, pool a slot fissi, W^X (kernel-study righe 12-14), test inline |
 | `office/src/ods.rs` | host, no_std | formats | ODS in sola lettura, test inline |
@@ -51,3 +51,5 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `slides.rs` | `zip`, `formats` | presentazioni: formato nativo, lettura e scrittura pptx |
 
 Stato: tappe 1-3 unite (#121, #171, #174). Scrittura pptx minima verificata con LibreOffice. Rinviato: `.pages`.
+
+Verifica hardware del microkernel (9/12/2026): `docs/kernel-audit.md` §8, mappa dei driver in `docs/hardware-compatibility.md` §9.

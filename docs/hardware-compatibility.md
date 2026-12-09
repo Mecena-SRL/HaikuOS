@@ -89,3 +89,28 @@ riga per porta; `[ok] Apple T2: tastiera interna` se è andata. Se si ferma sull
 
 - **GTX 1060 (GP106, Pascal):** decisione presa il 3/12/2026: firmware NVIDIA firmato ammesso dentro la sandbox firmware. Frequenze ferme a quelle di avvio (firmware PMU mai pubblicato). Piano e stato: [gpu-nvidia.md](gpu-nvidia.md).
 - **Gesti Mac:** il driver T2 in `bce.rs` usa solo il protocollo HID boot (pulsanti, X, Y). I dati delle dita non arrivano al sistema. Passo successivo: leggere il descrittore HID del trackpad (richiesta GET_DESCRIPTOR tipo 0x22) e loggarlo. Verifica solo su Mac vero (nessuna emulazione del T2). **Da verificare.**
+
+## 9. Obiettivi del 9/12/2026: macchine e mappa dei driver
+
+Ivan vuole: Intel e AMD a 32 e 64 bit, MacBook Intel, MacBook Apple Silicon, Nexus 7 2013, e i driver
+principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, salvo dove detto).
+
+| Macchina | Oggi | Cosa serve |
+|---|---|---|
+| PC Intel/AMD a 64 bit | ISO BIOS e UEFI; prove QEMU tutte verdi | i driver mancanti qui sotto, prova su hardware vero |
+| PC Intel/AMD a 32 bit | non parte: il loader chiede x86-64 (`CPU NON SUPPORTATA`) | porting i686 del kernel (vedi `docs/kernel-audit.md` §8) |
+| MacBook Intel | 2016-2020 con T2: ISO UEFI (§7). 2006-2008 con UEFI a 32 bit: ISO con `grub-efi-ia32-bin` (**da verificare**) | Wi-Fi Broadcom, audio, gesti, Touch Bar |
+| MacBook Apple Silicon | sul Mac non parte. In UTM sul Mac il kernel ARM64 ora usa il timer virtuale e parte anche da EL2 (**da verificare in UTM**) | device tree generico, AIC e FIQ, avvio con m1n1 (Asahi); oppure U-Boot di Asahi (UEFI) per `arm64/uefi` |
+| Nexus 7 2013 | kernel ARMv7: passo 1, barre colorate da fastboot | seriale MSM, timer Krait, schermo MIPI, eMMC, tocco |
+
+| Famiglia | C'è | Manca, dal più diffuso |
+|---|---|---|
+| Scheda madre e chipset | PCI con bridge, APIC e fino a 8 core, IOMMU VT-d (prova), MMIO in tutti i primi 4 GB e BAR a 64 bit fino a 512 GB | ACPI completo (spegnimento, batteria, ventole, coperchio), IOAPIC e MSI-X, x2APIC nativo, AMD-Vi, più di 8 core |
+| Rete cablata | Intel 8254x e 82574 (`e1000.rs`), virtio-net, USB CDC-ECM | Realtek RTL8111/8168, Intel I219 (e1000e), Intel I210/I225/I226 |
+| Wi-Fi e Bluetooth | niente | Intel AX2xx, Realtek, MediaTek, Broadcom (Mac): tutti con firmware chiuso, nella sandbox firmware |
+| GPU | GOP/VBE, virtio-gpu (con virgl), NVIDIA Pascal (lettura, motore di copia) | Intel integrata (modi video, accelerazione), AMD, NVIDIA oltre Pascal |
+| Audio | AC97 (macchine virtuali) | Intel HDA (quasi tutti i PC dal 2004), audio USB |
+| USB | xHCI, tastiera e mouse HID | hub, EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
+| Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |
+| Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |
+| ARM | ARM64 su QEMU virt (PL011, GICv2, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | GICv3, device tree generico, schermo e dischi delle schede vere |
