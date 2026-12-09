@@ -107,7 +107,7 @@ pub fn init() -> bool {
     }
     let lo = lo & !(1 << 10);
     let base = ((hi as u64) << 32 | lo as u64) & 0xF_FFFF_F000;
-    // Solo 3..4 GB è mappato sopra 1 GB (vedi blkdev::mapped).
+    // Sotto 4 GB (vedi blkdev::mapped).
     if !crate::blkdev::mapped(base, 0x1000) {
         return false;
     }

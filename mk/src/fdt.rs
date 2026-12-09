@@ -42,12 +42,12 @@ pub fn ram_bytes(b: &[u8]) -> Option<u64> {
                 let name = &name[..name.iter().position(|c| *c == 0)?];
                 let cell = |v: &[u8], i: usize| be32(v, i * 4).map(|x| x as u64);
                 if depth == 1 && name == b"#address-cells" {
-                    ac = cell(val, 0)? as usize;
+                    ac = cell(val, 0)?.min(4) as usize;
                 } else if depth == 1 && name == b"#size-cells" {
-                    sc = cell(val, 0)? as usize;
+                    sc = cell(val, 0)?.min(4) as usize;
                 } else if in_mem && name == b"reg" && ac + sc > 0 {
                     for e in val.chunks_exact((ac + sc) * 4) {
-                        total += (0..sc).try_fold(0u64, |s, i| Some(s << 32 | cell(e, ac + i)?))?;
+                        total = total.checked_add((0..sc).try_fold(0u64, |s, i| Some(s << 32 | cell(e, ac + i)?))?)?;
                     }
                 }
                 at = (at + 8 + len + 3) & !3;

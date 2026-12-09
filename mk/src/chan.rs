@@ -324,7 +324,7 @@ impl<D: Device, const S: usize, const N: usize> Chan<D, S, N> {
             }
             self.owner[b as usize] = Owner::Mono;
             f(self, c, b, len, arg);
-            if c == RX {
+            if c == RX && self.ready.is_none() {
                 self.ready = Some((b, len));
             } else if c == DONE {
                 self.owner[b as usize] = Owner::Free;
@@ -334,6 +334,9 @@ impl<D: Device, const S: usize, const N: usize> Chan<D, S, N> {
                 if tx.send(&enc(POST, b, 0, 0)).is_err() {
                     return self.fail(Reason::BadMsg);
                 }
+            } else {
+                // Codice sconosciuto o secondo RX: il buffer resterebbe del monolite per sempre.
+                return self.fail(Reason::BadMsg);
             }
         }
     }

@@ -228,11 +228,13 @@ const UART_DR: *mut u32 = 0x0900_0000 as *mut u32;
 const UART_FR: *const u32 = 0x0900_0018 as *const u32;
 const FR_TXFF: u32 = 1 << 5;
 
-// Ingresso: stack, azzeramento BSS, poi kmain(). Anche fuori da EL1, kmain decide.
+// Ingresso: da EL2 scende a EL1, poi stack, azzeramento BSS, kmain(EL di ingresso).
 global_asm!(
     ".section .text.boot, \"ax\"",
     ".global _start",
     "_start:",
+    "mrs x19, CurrentEL",
+    "bl el2_to_el1",
     "adrp x0, __stack_top",
     "add x0, x0, :lo12:__stack_top",
     "mov sp, x0",
@@ -246,10 +248,40 @@ global_asm!(
     "str xzr, [x1], #8",
     "b 1b",
     "2:",
+    "lsr x0, x19, #2",
     "bl kmain",
     "3:",
     "wfe",
     "b 3b",
+    // el2_to_el1: da EL2 (firmware, U-Boot, m1n1, QEMU con virtualization=on) torna a x30 in EL1
+    // a 64 bit senza trappole verso EL2, come rpi/src/main.rs; da EL1 torna e basta. Usa solo x9.
+    ".text",
+    ".global el2_to_el1",
+    "el2_to_el1:",
+    "mrs x9, CurrentEL",
+    "cmp x9, #8",
+    "b.ne 1f",
+    "mov x9, #(1 << 31)", // HCR_EL2.RW (E2H resta se fisso, come sui Mac Apple)
+    "msr hcr_el2, x9",
+    "isb",
+    "mrs x9, hcr_el2",
+    "tbnz x9, #34, 2f",
+    "mov x9, #0x33ff", // CPTR_EL2 senza E2H: FP/SIMD a EL1 e EL0 senza trappole
+    "b 3f",
+    "2:",
+    "mov x9, #(3 << 20)", // con E2H ha il formato di CPACR: FPEN
+    "3:",
+    "msr cptr_el2, x9",
+    "msr cntvoff_el2, xzr",
+    "mov x9, #0x0800",
+    "movk x9, #0x30d0, lsl #16", // SCTLR_EL1: MMU e cache spente, little endian
+    "msr sctlr_el1, x9",
+    "mov x9, #0x3c5", // EL1h, DAIF mascherati
+    "msr spsr_el2, x9",
+    "msr elr_el2, x30",
+    "eret",
+    "1:",
+    "ret",
 );
 
 fn putc(c: u8) {
@@ -369,8 +401,13 @@ fn isa_report() {
 }
 
 #[no_mangle]
-pub extern "C" fn kmain() -> ! {
+pub extern "C" fn kmain(boot_el: u64) -> ! {
     puts("HaikuOS 0.1 - kernel ARM64\n");
+    if boot_el == 2 {
+        // Nessun hypervisor sopra: PSCI risponde al firmware con `smc`.
+        smp::PSCI_SMC.store(true, Ordering::Relaxed);
+        puts("[ok] avvio da EL2: sceso a EL1\n");
+    }
     let el: u64;
     unsafe { asm!("mrs {}, CurrentEL", out(reg) el) };
     // CurrentEL bit [3:2]: 1 = EL1. Altrimenti stop (nessun avvio parziale).

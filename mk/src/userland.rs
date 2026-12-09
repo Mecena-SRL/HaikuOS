@@ -149,7 +149,7 @@ impl Screen for Windows {
     fn draw(&mut self, app: u8, x: u16, y: u16, w: u16, h: u16, px: &[u8]) -> bool {
         let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
         let Some(win) = self.0.get_mut(app as usize) else { return false };
-        if x + w > WIN_W || y + h > WIN_H {
+        if w == 0 || px.len() != w * h || x + w > WIN_W || y + h > WIN_H {
             return false;
         }
         for (r, row) in px.chunks(w).enumerate() {
@@ -362,6 +362,7 @@ mod tests {
         assert_eq!((&w[WIN_W + 2..WIN_W + 5], &w[2 * WIN_W + 2..2 * WIN_W + 5]), (&[1, 2, 3][..], &[4, 5, 6][..]));
         m.call(APP, &mut sp, 0x1000_0010, 0x1000_1800);
         assert_eq!(reply(&mut sp), Some(Reply::Denied(Deny::BadCall)), "fuori dalla finestra");
+        assert!(!m.win.draw(APP, 0, 0, 0, 1, &[]) && !m.win.draw(APP, 0, 0, 2, 2, &[1]), "misure sbagliate");
     }
 
     #[test]

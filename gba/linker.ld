@@ -1,4 +1,4 @@
-/* ROM su cartuccia, dati in IWRAM (copiati dalla ROM), bss in EWRAM. */
+/* ROM su cartuccia, dati in IWRAM (copiati dalla ROM), bss e stack in EWRAM. */
 ENTRY(_start)
 
 MEMORY {
@@ -30,6 +30,9 @@ SECTIONS {
         . = ALIGN(4);
         __ebss = .;
     } > EWRAM
+
+    /* Stack dalla cima della EWRAM verso il basso (main.rs): almeno 64 KB liberi sopra la bss. */
+    ASSERT(__ebss + 0x10000 <= 0x02040000, "EWRAM: meno di 64 KB per lo stack")
 
     /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) }
 }

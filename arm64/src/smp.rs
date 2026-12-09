@@ -1,9 +1,9 @@
-//! Core secondari (SMP) con PSCI CPU_ON (QEMU virt: chiamata `hvc`). Ogni core entra a EL1 con
-//! MMU spenta, prende stack e vettori, accende la MMU con i registri del core di avvio, poi si
-//! conta ed esegue il lavoro della sua casella in `POOL` (haiku_sched::cores); dorme con `wfe`,
-//! si sveglia con `sev`.
+//! Core secondari (SMP) con PSCI CPU_ON (`hvc` su QEMU virt a EL1, `smc` se partiti da EL2). Ogni
+//! core entra a EL1 (o ci scende da EL2) con MMU spenta, prende stack e vettori, accende la MMU con
+//! i registri del core di avvio, poi si conta ed esegue il lavoro della sua casella in `POOL`
+//! (haiku_sched::cores); dorme con `wfe`, si sveglia con `sev`.
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 const MAX_AP: usize = 7;
 const STACK: usize = 16 * 1024;
@@ -25,6 +25,8 @@ global_asm!(
     ".global ap_entry",
     "ap_entry:",
     // x0 = indice del core secondario (0..), contesto di CPU_ON. Niente stack prima della MMU.
+    // Il firmware (TF-A) accende i core a EL2 se c'è: si scende a EL1 come il core di avvio.
+    "bl el2_to_el1",
     "adrp x1, AP_STACKS",
     "add x1, x1, :lo12:AP_STACKS",
     "mov x3, #{stack}",
@@ -100,10 +102,19 @@ pub fn run(mask: u32, job: haiku_sched::cores::Job, len: usize) -> usize {
     })
 }
 
+/// PSCI con `smc` (kernel partito da EL2: risponde il firmware); altrimenti `hvc` (QEMU virt a EL1).
+pub static PSCI_SMC: AtomicBool = AtomicBool::new(false);
+
 fn psci(f: u64, a: u64, b: u64, c: u64) -> i64 {
     let r: i64;
-    // SAFETY: chiamata PSCI al firmware (QEMU virt senza EL2: conduit hvc).
-    unsafe { asm!("hvc #0", inout("x0") f as i64 => r, in("x1") a, in("x2") b, in("x3") c, options(nostack)) };
+    // SAFETY: chiamata PSCI al firmware o all'hypervisor.
+    unsafe {
+        if PSCI_SMC.load(Ordering::Relaxed) {
+            asm!("smc #0", inout("x0") f as i64 => r, in("x1") a, in("x2") b, in("x3") c, options(nostack));
+        } else {
+            asm!("hvc #0", inout("x0") f as i64 => r, in("x1") a, in("x2") b, in("x3") c, options(nostack));
+        }
+    }
     r
 }
 

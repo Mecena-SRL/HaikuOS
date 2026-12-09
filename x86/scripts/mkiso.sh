@@ -8,6 +8,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 # Senza grub-efi-amd64-bin la ISO parte solo da BIOS: UEFI (UTM, OVMF) non la vede.
 [ -d /usr/lib/grub/x86_64-efi ] || { echo "manca grub-efi-amd64-bin (UEFI)"; exit 1; }
+# Con grub-efi-ia32-bin grub-mkrescue aggiunge BOOTIA32.EFI: UEFI a 32 bit su CPU a 64 bit
+# (Mac Intel 2006-2008, tablet Bay Trail). Da verificare su hardware vero.
+[ -d /usr/lib/grub/i386-efi ] || echo "avviso: senza grub-efi-ia32-bin niente avvio da UEFI a 32 bit"
 bash scripts/build.sh                       # kernel -> build/kernel.bin
 nasm -f elf32 boot/loader.asm -o build/loader.o
 ld -m elf_i386 -Ttext 0x1800000 -e _start -o build/loader.elf build/loader.o

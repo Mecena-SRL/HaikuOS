@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "haiku-engine"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-gba"
 version = "0.1.0"
 dependencies = [
@@ -13,6 +17,7 @@ dependencies = [
 name = "haiku-gui"
 version = "0.1.0"
 dependencies = [
+ "haiku-engine",
  "sysapps",
 ]
 
