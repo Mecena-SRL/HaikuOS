@@ -5,6 +5,7 @@
 extern crate alloc;
 
 pub mod acl;
+pub mod recovery;
 pub mod users;
 
 pub use acl::{allowed, Perm};

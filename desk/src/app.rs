@@ -318,6 +318,29 @@ pub struct Media {
 /// the adapter must refuse collisions even if not yet displayed by the desk.
 pub type OfficeStore = fn(name: &str, data: &[u8], replace: bool) -> bool;
 
+/// Operazione sulla casa cifrata dell'utente (`/Users/<nome>`, cassaforte Kintsugi), dal kernel.
+pub enum HomeOp<'a> {
+    /// Accesso: apre la casa con la password (la crea al primo accesso).
+    Open(&'a str),
+    /// Password cambiata da un amministratore: apre con la password di prima o con la chiave di
+    /// recupero e mette `new` al posto della vecchia.
+    Reset { key: &'a str, new: &'a str },
+    /// Nuova password della casa aperta (Impostazioni).
+    Password(&'a str),
+}
+
+/// Esito di [`HomeOp`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Home {
+    Opened,
+    /// Aperta, con una chiave di recupero nuova da mostrare una volta sola.
+    Recovery(String),
+    /// La chiave non apre la casa.
+    Refused,
+}
+
+pub type HomeFn = fn(name: &str, op: HomeOp) -> Home;
+
 pub struct Ctx<'a> {
     pub office_store: Option<OfficeStore>,
     pub fs: &'a mut Fs,

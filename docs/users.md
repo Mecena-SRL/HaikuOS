@@ -11,7 +11,7 @@ senza un "root" sempre acceso.
 | Utenti, gruppi, almeno un amministratore, disattivazione | `accounts/src/users.rs` | ✅ |
 | Permessi rwx proprietario/gruppo/tutti | `accounts/src/acl.rs` | ✅ l'amministratore non legge per diritto |
 | Blocco schermo, scelta utente, attesa crescente, sessione (`Desk::uid`) | `desk/src/desk.rs` | ✅ Impostazioni cambia la password di chi è entrato |
-| Cartelle casa `/Users/<nome>` | `desk/src/fs.rs`, `docs/system-tree.md` | ✅ solo nella scrivania |
+| Casa cifrata `/Users/<nome>` con chiave di recupero | `x86/kernel/src/kfs.rs` (`home`), `kintsugi` (cassaforti), `accounts/src/recovery.rs` | ✅ documenti di Carta in `Documents` |
 | Permessi per app (pledge) | `caps/` | ⏳ non applicati finché manca ring 3 |
 
 ## Design
@@ -25,11 +25,17 @@ senza un "root" sempre acceso.
 3. **Gruppi.** `admins` (0), `users` (1), più gruppi liberi per condividere cartelle.
 4. **Identità dei processi.** Ogni processo porta `uid` + insieme di `caps`; il kernel controlla
    `acl::allowed` a ogni apertura di file. I `caps` possono solo restringersi.
-5. **Cifratura per utente.** Ogni casa è un dataset Kintsugi cifrato (`Users/<nome>`), chiave
-   avvolta con Argon2id dalla password (`Pool::load_key`). Login = sblocco della casa; uscita =
-   `unload_key`. Cambio password = `change_key` (i dati non si riscrivono). Recupero (deciso da Ivan,
-   09/12/2026): **chiave di recupero** mostrata alla creazione dell'utente, che avvolge la stessa
-   chiave della casa. L'amministratore non può aprire la casa di un altro.
+5. **Cifratura per utente.** Ogni casa è una cassaforte Kintsugi (`/Users/<nome>`): contenuti e
+   nomi cifrati, chiave madre avvolta con Argon2id. Ha due posti: 0 = password, 1 = **chiave di
+   recupero** (scelta di Ivan, 09/12/2026). Come funziona:
+   - primo accesso: la casa nasce cifrata con la password; i documenti di prima (`/carta`) vi entrano;
+   - prima password non vuota: nasce la chiave di recupero (120 bit, `XXXX-XXXX-...`, base32 di
+     Crockford), mostrata **una volta** sulla schermata di blocco, mai scritta in chiaro né sulla seriale;
+   - cambio da Impostazioni: si riavvolge il posto 0 (`rekey_vault`), i dati non si riscrivono;
+   - password cambiata da un amministratore: l'accesso riesce ma la casa chiede la password di prima
+     o la chiave di recupero, poi si riavvolge con la nuova. L'amministratore non apre la casa di un altro;
+   - un utente alla volta: entrando un altro, la casa di prima si richiude (`lock`).
+   Il ponte scrivania-kernel è `Desk::home` (`HomeFn`: `Open`, `Reset`, `Password`).
 6. **Sessione.** Blocco automatico dopo inattività, cambio utente rapido senza chiudere le app,
    attesa crescente per utente (già fatta), registro degli accessi e delle conferme admin.
 7. **Più avanti.** Chiave di sicurezza FIDO2 / codice TOTP come secondo fattore, PIN locale.
@@ -37,6 +43,6 @@ senza un "root" sempre acceso.
 ## Passi
 1. ✅ Argon2id per tutte le password, migrazione automatica.
 2. ✅ Crate `accounts` + `/Library/Accounts`; prova in QEMU: `x86/scripts/test-accounts.sh`.
-3. Casa cifrata per utente legata al login, con chiave di recupero.
+3. ✅ Casa cifrata per utente legata al login, con chiave di recupero (stessa prova QEMU).
 4. Conferma amministratore a tempo.
 5. `uid` sui processi e controllo nel kernel (dopo ring 3).

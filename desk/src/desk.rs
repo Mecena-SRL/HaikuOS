@@ -234,6 +234,13 @@ pub struct Desk {
     server_dirty: bool,
     /// Utente scelto nella schermata di blocco.
     login_sel: usize,
+    /// Casa cifrata dell'utente (dal kernel). `None`: nessun disco, si entra senza.
+    pub home: Option<HomeFn>,
+    /// Password appena accettata ma la casa è chiusa con un'altra: si chiede quella di prima o
+    /// la chiave di recupero.
+    reset_pw: Option<String>,
+    /// Chiave di recupero nuova, mostrata una volta sola sulla schermata di blocco.
+    recovery: String,
     lock_msg: &'static str,
     // Centro di controllo
     pub wifi: bool,
@@ -373,6 +380,9 @@ impl Desk {
             server_saved: String::new(),
             server_dirty: false,
             login_sel: 0,
+            home: None,
+            reset_pw: None,
+            recovery: String::new(),
             lock_msg: "",
             wifi: true,
             bt: true,
@@ -825,6 +835,7 @@ impl Desk {
 
     pub fn lock(&mut self) {
         self.overlay = Overlay::Lock;
+        self.reset_pw = None;
         self.query.set("");
         self.lock_msg = "";
         self.scene_ok = false;
@@ -867,14 +878,49 @@ impl Desk {
         self.acc.user(self.uid).is_some_and(|u| u.has_password())
     }
 
-    /// Imposta o toglie la password dell'utente della sessione. Per i test: `cost` basso.
-    pub fn set_password_with(&mut self, pw: Option<&str>, cost: u32) {
-        let _ = self.acc.set_password_with(self.uid, pw.unwrap_or(""), &self.salt, cost);
+    /// Imposta o toglie la password dell'utente della sessione, anche sulla sua casa cifrata.
+    /// Falso se la casa resta chiusa con la password di prima. Per i test: `cost` basso.
+    pub fn set_password_with(&mut self, pw: Option<&str>, cost: u32) -> bool {
+        let pw = pw.unwrap_or("");
+        let _ = self.acc.set_password_with(self.uid, pw, &self.salt, cost);
         // Un sale non si riusa: il prossimo deriva da questo (il kernel ne darà uno nuovo).
         for (i, b) in self.salt.iter_mut().enumerate() {
             *b = b.wrapping_mul(31).wrapping_add(i as u8 + 1);
         }
         self.acc_dirty = true;
+        let name = self.user_name();
+        match self.home_op(&name, HomeOp::Password(pw)) {
+            Home::Refused => return false,
+            Home::Recovery(k) => {
+                self.recovery = k;
+                self.overlay = Overlay::Lock;
+            }
+            Home::Opened => {}
+        }
+        true
+    }
+
+    /// Nome dell'utente della sessione.
+    pub fn user_name(&self) -> String {
+        self.acc.user(self.uid).map(|u| u.name.clone()).unwrap_or_default()
+    }
+
+    fn home_op(&self, name: &str, op: HomeOp) -> Home {
+        self.home.map_or(Home::Opened, |f| f(name, op))
+    }
+
+    /// Casa aperta: si entra (la cartella casa prende il nome dell'utente). Con una chiave di
+    /// recupero nuova, prima la si mostra.
+    fn enter(&mut self, h: Home) {
+        self.lock_msg = "";
+        let (home, name) = (self.fs.home, self.user_name());
+        if home != 0 && !name.is_empty() {
+            self.fs.node_mut(home).name = name;
+        }
+        match h {
+            Home::Recovery(k) => self.recovery = k,
+            _ => self.overlay = Overlay::None,
+        }
     }
 
     /// Stato del Server letto dal disco. Gli utenti che vi stavano prima passano in `acc`.
@@ -931,7 +977,9 @@ impl Desk {
                     self.login_sel = 0;
                 }
                 Req::SetPassword(pw) => {
-                    self.set_password_with(pw.as_deref(), haiku_setup::password::COST);
+                    if !self.set_password_with(pw.as_deref(), haiku_setup::password::COST) {
+                        self.notify(AppKind::Settings, "Casa non aggiornata", "La cartella resta chiusa con la password di prima.");
+                    }
                     let on = self.has_password();
                     let body = if on { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
                     self.notify(AppKind::Settings, if on { "Password impostata" } else { "Password rimossa" }, body);
@@ -1943,27 +1991,52 @@ impl Desk {
         // Schermata di blocco: Invio prova la password (senza password entra).
         if self.overlay == Overlay::Lock {
             let names = self.login_names();
-            if k == Key::Tab && names.len() > 1 {
+            if !self.recovery.is_empty() {
+                // Chiave di recupero mostrata: Invio (o Esc) quando è stata scritta.
+                if matches!(k, Key::Enter | Key::Esc) {
+                    self.recovery.clear();
+                    self.overlay = Overlay::None;
+                }
+            } else if k == Key::Tab && names.len() > 1 {
                 self.login_sel = (self.login_sel + 1) % names.len();
                 self.query.set("");
                 self.lock_msg = "";
+                self.reset_pw = None;
             } else if k == Key::Enter {
+                let typed = self.query.text.clone();
+                self.query.set("");
                 let name = names.get(self.login_sel).cloned().unwrap_or_default();
+                if let Some(new) = self.reset_pw.take() {
+                    // Seconda domanda: password di prima o chiave di recupero.
+                    match self.home_op(&name, HomeOp::Reset { key: &typed, new: &new }) {
+                        Home::Refused => {
+                            self.reset_pw = Some(new);
+                            self.lock_msg = "Password di prima o chiave sbagliata";
+                        }
+                        h => self.enter(h),
+                    }
+                    return;
+                }
                 let old = self.acc.encode();
                 // Nessuno ha una password: Invio entra come primo amministratore (come prima).
-                let res = if self.acc.needs_login() { self.acc.login(&name, &self.query.text, self.now) } else { Ok(self.acc.first_admin()) };
+                let (res, pw) = if self.acc.needs_login() { (self.acc.login(&name, &typed, self.now), typed) } else { (Ok(self.acc.first_admin()), String::new()) };
                 match res {
                     Ok(uid) => {
                         self.uid = uid;
-                        self.overlay = Overlay::None;
-                        self.lock_msg = "";
                         // Hash vecchio rifatto in Argon2id all'accesso: si salva.
                         self.acc_dirty |= self.acc.encode() != old;
+                        let name = self.user_name();
+                        match self.home_op(&name, HomeOp::Open(&pw)) {
+                            Home::Refused => {
+                                self.reset_pw = Some(pw);
+                                self.lock_msg = "";
+                            }
+                            h => self.enter(h),
+                        }
                     }
                     Err(haiku_accounts::Error::Wait(_)) => self.lock_msg = "Troppi tentativi: attendi",
                     Err(_) => self.lock_msg = "Nome o password errati",
                 }
-                self.query.set("");
             } else {
                 self.query.key(k, m);
             }
@@ -4700,6 +4773,21 @@ impl Desk {
         }
         // Accesso (q102: campo password centrato).
         let cy = self.h * 3 / 4;
+        if !self.recovery.is_empty() {
+            let r = Rect::new(self.w / 2 - 280, cy - 110, 560, 200);
+            p.frost(r, 18, rgba(0x000000, 110));
+            let lines: [(&str, i32, i32, u32, Weight); 5] = [
+                ("Chiave di recupero della tua casa", 16, th.fs, 0xFFFFFF, Weight::Bold),
+                (&self.recovery, 50, th.fs * 3 / 2, 0xFFFFFF, Weight::Medium),
+                ("Scrivila su carta: apre la tua casa se dimentichi la password.", 104, th.fs_small, 0xE0E0E0, Weight::Regular),
+                ("Nessun altro la conosce, nemmeno l'amministratore.", 126, th.fs_small, 0xE0E0E0, Weight::Regular),
+                ("Premi Invio quando l'hai scritta", 162, th.fs_small, 0xFFFFFF, Weight::Medium),
+            ];
+            for (t, dy, fs, col, w) in lines {
+                p.text_center(Rect::new(r.x, r.y + dy, r.w, fs + 8), fs, t, rgb(col), w);
+            }
+            return;
+        }
         p.circle(self.w / 2, cy - 40, 28, rgba(0xFFFFFF, 70));
         draw_sym(p, &mut self.icons, Sym::User, Rect::new(self.w / 2 - 18, cy - 58, 36, 36), rgb(0xFFFFFF));
         p.text_center(Rect::new(0, cy - 6, self.w, th.fs + 8), th.fs, &self.login_names().get(self.login_sel).cloned().unwrap_or_else(|| String::from("utente")), rgb(0xFFFFFF), Weight::Medium);
@@ -4712,6 +4800,8 @@ impl Desk {
             format!("Riprova tra {} s", (wait + 999) / 1000)
         } else if !self.lock_msg.is_empty() {
             self.lock_msg.into()
+        } else if self.reset_pw.is_some() {
+            "Password di prima o chiave".into()
         } else if self.acc.needs_login() {
             if names.len() > 1 { "Password (Tab: cambia utente)".into() } else { "Password".into() }
         } else {
@@ -4721,6 +4811,10 @@ impl Desk {
             p.text_center(fr, th.fs_small, &hint, rgba(0xFFFFFF, 190), Weight::Regular);
         } else {
             p.text_center(fr, th.fs, &dots, rgb(0xFFFFFF), Weight::Regular);
+        }
+        if self.reset_pw.is_some() {
+            let t = "La password è cambiata: la casa si apre con quella di prima o con la chiave di recupero";
+            p.text_center(Rect::new(0, cy + 54, self.w, th.fs_small + 6), th.fs_small, t, rgba(0xFFFFFF, 220), Weight::Regular);
         }
     }
 

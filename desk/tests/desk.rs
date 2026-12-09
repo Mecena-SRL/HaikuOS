@@ -683,3 +683,65 @@ fn system_tree_like_macos() {
     let m = fs.mkdir(docs, "Music", 0);
     assert_eq!((fs.label(m), fs.glyph(m)), ("Music", None));
 }
+
+/// Casa finta per i test: una sola cassaforte con password e chiave di recupero "RK".
+static VAULT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn fake_home(_name: &str, op: haiku_desk::app::HomeOp) -> haiku_desk::app::Home {
+    use haiku_desk::app::{Home, HomeOp};
+    let mut v = VAULT.lock().unwrap();
+    match op {
+        HomeOp::Open(pw) if v.is_none() => {
+            *v = Some(pw.into());
+            if pw.is_empty() { Home::Opened } else { Home::Recovery("RK".into()) }
+        }
+        HomeOp::Open(pw) if v.as_deref() == Some(pw) => Home::Opened,
+        HomeOp::Reset { key, new } if v.as_deref() == Some(key) || key == "RK" => {
+            *v = Some(new.into());
+            Home::Opened
+        }
+        HomeOp::Password(pw) => {
+            let first = v.as_deref() == Some("");
+            *v = Some(pw.into());
+            if first && !pw.is_empty() { Home::Recovery("RK".into()) } else { Home::Opened }
+        }
+        _ => Home::Refused,
+    }
+}
+
+#[test]
+fn encrypted_home_with_recovery_key() {
+    let typed = |d: &mut Desk, s: &str| {
+        for c in s.chars() {
+            d.key(Key::Char(c), Mods::default());
+        }
+        d.key(Key::Enter, Mods::default());
+    };
+    let mut d = desk(1280, 800);
+    d.home = Some(fake_home);
+    // Primo accesso senza password: casa creata, nessuna chiave da mostrare.
+    d.lock();
+    d.key(Key::Enter, Mods::default());
+    assert!(!d.locked());
+    assert_eq!(d.fs.path(d.fs.docs), "/Users/admin/Documents");
+    // Con la prima password arriva la chiave di recupero, mostrata una volta: Invio per entrare.
+    assert!(d.set_password_with(Some("uno"), 10));
+    assert!(d.locked());
+    typed(&mut d, "");
+    assert!(!d.locked());
+    // L'amministratore cambia la password dal pannello Server: la casa resta con quella di prima.
+    let uid = d.uid;
+    d.acc.set_password_with(uid, "due", &[3; 16], 10).unwrap();
+    d.lock();
+    typed(&mut d, "due");
+    assert!(d.locked(), "la casa chiede la password di prima o la chiave");
+    typed(&mut d, "sbagliata");
+    assert!(d.locked());
+    typed(&mut d, "RK");
+    assert!(!d.locked());
+    // Da qui la casa si apre con la password nuova.
+    d.lock();
+    typed(&mut d, "due");
+    assert!(!d.locked());
+    assert_eq!(VAULT.lock().unwrap().as_deref(), Some("due"));
+}

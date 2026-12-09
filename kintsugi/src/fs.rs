@@ -40,6 +40,9 @@ pub const K_XATTR: u8 = 13;
 /// Cassaforte: `(ino, K_VAULT, 0)` = cassaforte di appartenenza, nonce del file e, per la
 /// radice, la chiave avvolta. `(0, K_VAULT, 0)`: il dataset ha cassaforti.
 pub const K_VAULT: u8 = 14;
+/// Radice di cassaforte: tipo, inode, nonce; poi posti da sale, costo, chiave avvolta e tag.
+const V_HEAD: usize = 1 + 8 + 16;
+const V_SLOT: usize = 16 + 12 + 32 + 32;
 pub const K_REFCNT: u8 = 20;
 pub const K_DEDUP: u8 = 21;
 // Tipi di chiave nell'albero meta.
@@ -1741,21 +1744,60 @@ impl Pool {
         Ok(())
     }
 
-    /// Apre una cassaforte (`BadKey` se la passphrase è sbagliata).
+    /// Record della radice di una cassaforte: intestazione, poi un posto per passphrase.
+    fn vroot(io: &mut Io, h: &mut Head, ino: Ino) -> Result<Vec<u8>, Error> {
+        let v = Self::vinfo(io, h, ino)?.ok_or(Error::Invalid)?;
+        if R::new(&v[1..]).u64()? != ino || v.len() < V_HEAD || (v.len() - V_HEAD) % V_SLOT != 0 {
+            return Err(Error::Invalid);
+        }
+        Ok(v)
+    }
+
+    /// Apre una cassaforte con la passphrase di uno dei suoi posti (`BadKey` se nessuno la riconosce).
     pub fn unlock(&mut self, ds: DsId, path: &str, pass: &[u8]) -> Result<(), Error> {
         let ino = self.lookup(ds, path)?;
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
-        let v = Self::vinfo(io, h, ino)?.ok_or(Error::Invalid)?;
-        let mut r = R::new(&v[1..]);
-        if r.u64()? != ino {
+        let v = Self::vroot(io, h, ino)?;
+        for slot in v[V_HEAD..].chunks(V_SLOT) {
+            let mut r = R::new(slot);
+            let salt = r.arr()?;
+            let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? };
+            if let Ok(m) = crypto::unwrap(&crypto::passphrase_key(pass, &salt, kdf), &r.arr()?, &r.arr()?) {
+                h.v.open.insert(ino, m);
+                return Ok(());
+            }
+        }
+        Err(Error::BadKey)
+    }
+
+    /// Posti della cassaforte (passphrase che la aprono). `Invalid` se `path` non è una cassaforte.
+    pub fn vault_slots(&mut self, ds: DsId, path: &str) -> Result<usize, Error> {
+        let ino = self.lookup(ds, path)?;
+        let Pool { io, heads, .. } = self;
+        Ok((Self::vroot(io, heads.get_mut(&ds).unwrap(), ino)?.len() - V_HEAD) / V_SLOT)
+    }
+
+    /// Scrive il posto `slot` (0 password, 1 chiave di recupero...) di una cassaforte aperta con
+    /// una nuova passphrase, con il costo del posto 0. Si riavvolge solo la chiave madre.
+    pub fn rekey_vault(&mut self, ds: DsId, path: &str, slot: usize, pass: &[u8]) -> Result<(), Error> {
+        let ino = self.lookup(ds, path)?;
+        let salt = self.rng.bytes::<16>();
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let m = *h.v.open.get(&ino).ok_or(Error::Locked)?;
+        let mut v = Self::vroot(io, h, ino)?;
+        let at = V_HEAD + slot * V_SLOT;
+        if at > v.len() {
             return Err(Error::Invalid);
         }
-        r.take(16)?;
-        let salt = r.arr()?;
+        let mut r = R::new(&v[V_HEAD + 16..]);
         let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? };
-        let m = crypto::unwrap(&crypto::passphrase_key(pass, &salt, kdf), &r.arr()?, &r.arr()?)?;
-        h.v.open.insert(ino, m);
+        let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(pass, &salt, kdf), &m);
+        let mut w = W::new();
+        w.bytes(&salt).u32(kdf.t).u32(kdf.m).u32(kdf.p).bytes(&wrapped).bytes(&tag);
+        v.splice(at..(at + V_SLOT).min(v.len()), w.0);
+        h.rw()?.insert(io, Key::new(ino, K_VAULT, 0), v)?;
         Ok(())
     }
 

@@ -316,7 +316,7 @@ Prossimi passi:
    - parole di nomi e testi → inode;
    - nelle cassaforti, impronte con la chiave della cassaforte.
 3. Chiave di pool e albero meta cifrato, attivabili a scelta (anche dopo, senza formattare).
-4. Cambio passphrase delle cassaforti e chiusura di cartelle già piene.
+4. Chiusura di cartelle già piene. **Fatto**: più posti per cassaforte (password, chiave di recupero) e cambio passphrase senza riscrivere i dati (`vault_slots`, `rekey_vault`, `tests/vault.rs`); usati per le case degli utenti (docs/users.md).
 
 Il Game Boy Advance resta sul file system minimo di `gba/src/fs.rs`. Kintsugi copre dal telefono al NAS.
 
