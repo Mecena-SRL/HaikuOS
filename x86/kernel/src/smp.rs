@@ -127,8 +127,20 @@ extern "C" {
 extern "C" fn ap_main(id: u32) -> ! {
     let me = id as usize + 1;
     crate::idt::init_ap(me);
-    // SAFETY: APIC locale di questo core (stessa base); SVR: abilitato, vettore spurio 47.
-    unsafe { ((APIC + 0xF0) as *mut u32).write_volatile(0x100 | 47) };
+    crate::paging::pat_wc(); // PAT uguale su tutti i core (Intel SDM 11.12.4), anche su quelli con un lavoro fisso
+    // SAFETY: MSR APIC_BASE e APIC locale di questo core (stessa base). Come `apic::init`: il firmware
+    // può lasciare anche i core secondari in x2APIC (l'INIT non lo spegne) e allora l'MMIO tace:
+    // SVR resta spento e l'IPI di risveglio non arriva mai. Si torna a xAPIC passando da APIC spento.
+    unsafe {
+        let (lo, hi): (u32, u32);
+        asm!("rdmsr", in("ecx") 0x1Bu32, out("eax") lo, out("edx") hi, options(nomem, nostack));
+        if lo & 1 << 10 != 0 {
+            asm!("wrmsr", in("ecx") 0x1Bu32, in("eax") lo & !(3 << 10), in("edx") hi, options(nomem, nostack));
+            asm!("wrmsr", in("ecx") 0x1Bu32, in("eax") lo & !(1 << 10), in("edx") hi, options(nomem, nostack));
+        }
+        // SVR: abilitato, vettore spurio 47.
+        ((APIC + 0xF0) as *mut u32).write_volatile(0x100 | 47);
+    }
     // ID APIC di questo core: sui PC veri non segue il numero logico (es. 0, 2, 4 con HT).
     APIC_IDS[me].store(unsafe { ((APIC + 0x20) as *const u32).read_volatile() } >> 24, Ordering::SeqCst);
     READY.fetch_add(1, Ordering::SeqCst);

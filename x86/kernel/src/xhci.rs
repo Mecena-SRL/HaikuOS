@@ -4,7 +4,7 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU64, Ordering};
 
-use crate::blkdev::{mapped, wait_until, Dma};
+use crate::blkdev::{reach, wait_until, Dma};
 use crate::pci;
 
 // Memoria del controller (32 KB).
@@ -173,7 +173,7 @@ impl Hc {
             }
             let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, 0x14) } else { 0 };
             let base = (hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64;
-            if base == 0 || !mapped(base, 0x1_0000) || CLAIMED.iter().any(|c| c.load(Ordering::Relaxed) == base) {
+            if base == 0 || !reach(base, 0x1_0000) || CLAIMED.iter().any(|c| c.load(Ordering::Relaxed) == base) {
                 continue;
             }
             // Memoria e bus master.

@@ -314,7 +314,7 @@ pub fn probe() -> u32 {
         let lo = pci::read(d.bus, d.dev, d.func, 0x10);
         let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, 0x14) } else { 0 };
         let bar = (hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64;
-        if bar == 0 || !blkdev::mapped(bar, 0x2000) {
+        if bar == 0 || !blkdev::reach(bar, 0x2000) {
             blkdev::fail("nvme: BAR0 fuori dalla mappa del kernel", Error::Controller);
             continue;
         }

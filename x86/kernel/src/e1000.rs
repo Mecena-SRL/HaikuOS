@@ -6,7 +6,7 @@ use core::sync::atomic::{fence, Ordering};
 
 use haiku_net::MTU as FRAME_MAX;
 
-use crate::blkdev::{mapped, Dma};
+use crate::blkdev::{reach, Dma};
 use crate::console::puts;
 use crate::{pci, timer};
 
@@ -215,7 +215,7 @@ pub fn probe() -> Option<E1000> {
     });
     let (d, id) = found?;
     let base = bar0(d)?;
-    if base == 0 || !mapped(base, 0x2_0000) {
+    if base == 0 || !reach(base, 0x2_0000) {
         puts("[e1000] BAR0 fuori dalla mappa: non avviato\n");
         return None;
     }

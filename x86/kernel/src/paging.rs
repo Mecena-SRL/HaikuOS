@@ -1,8 +1,8 @@
 //! W^X e NX per il kernel x86-64 (docs/kernel-audit.md, passo 5). Lo stage 2 mappa 0..1 GB e
 //! 3..4 GB con pagine da 2 MB tutte scrivibili ed eseguibili. Qui si rifanno le tabelle:
 //! l'immagine del kernel a pagine da 4 KB (testo RX, rodata R, dati/bss/stack RW+NX), il resto
-//! RW+NX a pagine da 2 MB. CR0.WP fa valere la sola lettura anche in ring 0. Stesse zone mappate
-//! di prima (`blkdev::mapped` resta vero), identità fisico = virtuale.
+//! RW+NX a pagine da 2 MB, e in più 1..3 GB (finestra MMIO). CR0.WP fa valere la sola lettura anche
+//! in ring 0. Identità fisico = virtuale; `blkdev::mapped` segue la mappa attiva (`low4g`).
 use core::arch::asm;
 use core::ptr::addr_of_mut;
 
@@ -23,10 +23,14 @@ static mut PDPT: Table = EMPTY;
 /// Secondo blocco da 512 GB del kernel (PML4[1] nelle tabelle del kernel): BAR a 512 GB+ (GPU in QEMU/UTM).
 static mut PDPT_HI: Table = EMPTY;
 static mut PD0: Table = EMPTY;
+/// 1..2 e 2..3 GB: finestra MMIO a 32 bit dei PC con tanta RAM (BAR di rete, USB, dischi, ACPI),
+/// a cache disattivata. Il kernel non usa la RAM che sta qui.
+static mut PD12: [Table; 2] = [EMPTY; 2];
 static mut PD3: Table = EMPTY;
 static mut PT: [Table; NPT] = [EMPTY; NPT];
-/// Tabelle per framebuffer e MMIO fuori da 0..1 e 3..4 GB (GOP a 2 GB, GPU sopra 4 GB): 2 GB al massimo.
+/// Tabelle per framebuffer e MMIO sopra 4 GB (GPU, T2): 2 GB al massimo.
 static mut FBPD: [Table; 2] = [EMPTY; 2];
+static mut FBPD_USED: usize = 0;
 /// Zona delle app (ring 3): PML4[1], 512 GB, solo nelle tabelle di ogni app. Le app sovrascrivono
 /// PML4[1] con la loro zona: il blocco alto del kernel (MMIO) non è visibile alle app.
 const MAX_APPS: usize = haiku_mk::userland::MAX_APPS;
@@ -81,6 +85,12 @@ pub fn harden() -> Result<bool, &'static str> {
         for (i, e) in pd3.0.iter_mut().enumerate() {
             *e = (3u64 << 30) + i as u64 * MB2 | P | W | PS | nx;
         }
+        for (g, pd) in (*addr_of_mut!(PD12)).iter_mut().enumerate() {
+            for (i, e) in pd.0.iter_mut().enumerate() {
+                *e = ((g as u64 + 1) << 30) + i as u64 * MB2 | P | W | PS | PCD | PWT | nx;
+            }
+            pdpt.0[g + 1] = pd as *const Table as u64 | P | W;
+        }
         pdpt.0[0] = pd0 as *const Table as u64 | P | W;
         pdpt.0[3] = pd3 as *const Table as u64 | P | W;
         pml4.0[0] = pdpt as *const Table as u64 | P | W;
@@ -94,7 +104,18 @@ pub fn harden() -> Result<bool, &'static str> {
         let mut cr0: u64;
         asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
         asm!("mov cr0, {}", in(reg) cr0 | 1 << 16, options(nostack)); // WP
+        // SMEP, SMAP, UMIP se ci sono (CPUID 7: EBX 7 e 20, ECX 2): il kernel non esegue né legge le
+        // pagine delle app (le tocca dalla sua mappa), il ring 3 non legge GDT e IDT. I core secondari
+        // copiano CR4. Un'app che alza RFLAGS.AC spegne SMAP solo durante la sua trappola.
+        if core::arch::x86_64::__cpuid(0).eax >= 7 {
+            let l7 = core::arch::x86_64::__cpuid_count(7, 0);
+            let bits = (l7.ebx >> 7 & 1) << 20 | (l7.ebx >> 20 & 1) << 21 | (l7.ecx >> 2 & 1) << 11;
+            let mut cr4: u64;
+            asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+            asm!("mov cr4, {}", in(reg) cr4 | bits as u64, options(nostack));
+        }
     }
+    pat_wc(); // stessa PAT dei core secondari (`smp::ap_main`), con o senza schermo
     // SAFETY: un solo core.
     unsafe { *addr_of_mut!(ACTIVE_NX) = Some(nx) };
     Ok(has_nx)
@@ -148,7 +169,7 @@ pub fn map_fb(base: u64, len: u64) -> bool {
     map(base, len, PWT)
 }
 
-/// Mappa registri MMIO fuori da 0..1 e 3..4 GB (BAR del T2) con cache disattivata. Dopo `harden`.
+/// Mappa registri MMIO sopra 4 GB (BAR del T2, della GPU) con cache disattivata. Dopo `harden`.
 pub fn map_mmio(base: u64, len: u64) -> bool {
     map(base, len, PCD | PWT)
 }
@@ -172,13 +193,15 @@ fn map(base: u64, len: u64, cache: u64) -> bool {
             (*addr_of_mut!(PML4)).0[1] = pdpt as *const Table as u64 | P | W;
         }
         let fbpd = &mut *addr_of_mut!(FBPD);
-        let mut free = 0;
+        // Tabelle già date restano date: ogni chiamata ripartiva da 0 e due zone in GB diversi
+        // (schermo e BAR del T2 o della GPU) finivano nella stessa tabella, una sopra l'altra.
+        let used = &mut *addr_of_mut!(FBPD_USED);
         let mut a = start;
         while a < end {
             let gb = ((a >> 30) & 511) as usize;
             if pdpt.0[gb] & P == 0 {
-                let Some(t) = fbpd.get_mut(free) else { return false };
-                free += 1;
+                let Some(t) = fbpd.get_mut(*used) else { return false };
+                *used += 1;
                 pdpt.0[gb] = t as *const Table as u64 | P | W;
             }
             let pd = (pdpt.0[gb] & 0x000F_FFFF_FFFF_F000) as *mut Table;
@@ -192,6 +215,12 @@ fn map(base: u64, len: u64, cache: u64) -> bool {
         asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
     }
     true
+}
+
+/// Vero dopo `harden`: tutti i primi 4 GB sono mappati (prima solo 0..1 e 3..4 GB dello stage 2).
+pub fn low4g() -> bool {
+    // SAFETY: scritta una volta da `harden`, prima dei driver.
+    unsafe { (*addr_of_mut!(ACTIVE_NX)).is_some() }
 }
 
 /// CR3 del kernel (senza zona delle app).
