@@ -121,6 +121,7 @@ Somma indicativa: 64 + 16 + 3 × 32 = 176 KB, quindi restano circa 112 KB per il
 4. **Primo uso:** documenti e giochi.
 5. **Limiti:** la sezione 6 è il punto di partenza; il Game Boy Advance è l'hardware primordiale.
 6. **Primo filtro messaggi:** allowlist di coppie mittente-destinatario, dimensione massima fissa, id mittente verificato dal monolite, nessun messaggio concede diritti da solo.
+7. **x86 a 32 bit (9/12/2026):** solo CPU con PAE e NX, circa dal 2004 (Core Duo, Atom, ultimi Pentium M e Pentium 4, Athlon 64). Stessa protezione W^X del 64 bit; niente Pentium III né Athlon XP.
 
 ## 9. Decisione: nucleo e piattaforme
 

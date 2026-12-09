@@ -6,7 +6,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 
 | Modulo | Tipo | Dipende da | Ruolo |
 |---|---|---|---|
-| `kernel/` | OS, x86 32 bit | - | rimosso (#532): x86 a 32 bit da rifare, vedi `docs/kernel-audit.md` §8 |
+| `kernel/` | OS, x86 32 bit | - | rimosso (#532): x86 a 32 bit da rifare, solo CPU con PAE e NX (decisione 9/12/2026), vedi `docs/kernel-audit.md` §8 |
 | `caps/` | host, no_std | - | promesse per processo a bit, solo restringibili (kernel-study riga 15), test inline |
 | `sched/` | host, no_std | - | quote fisse per CPU, round robin, interi (kernel-study riga 16), test inline |
 | `setup/` | OS, `no_std` | - | logica primo avvio |
