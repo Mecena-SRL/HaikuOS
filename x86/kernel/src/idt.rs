@@ -212,6 +212,10 @@ fn field(name: &str, v: u64) {
 extern "C" fn exception_entry(f: &mut Frame) {
     let v = f.vector;
     if f.cs & 3 == 3 {
+        // `syscall` di un processo Linux: #UD (EFER.SCE spento), lo traduce il cuscinetto.
+        if v == 6 && crate::user::linux_syscall(f) {
+            return;
+        }
         // Guasto di un'app in ring 3: si ferma solo l'app, il sistema continua.
         let cr2: u64;
         unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack)) };
