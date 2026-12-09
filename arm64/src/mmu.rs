@@ -1,11 +1,23 @@
-//! MMU con mappatura identità: 0..1 GB device (UART), 1..2 GB RAM normale. Blocchi da 1 GB, granule 4 KB.
+//! MMU con mappatura identità, granule 4 KB: 0..1 GB device (UART, GIC), 1..2 GB RAM normale a
+//! blocchi da 2 MB. W^X come su x86-64: l'immagine del kernel a pagine da 4 KB, testo eseguibile
+//! e in sola lettura, rodata in sola lettura, il resto scrivibile e mai eseguibile.
 use core::arch::asm;
-use core::ptr::addr_of_mut;
+use core::ptr::{addr_of, addr_of_mut};
 
 #[repr(C, align(4096))]
 struct Table([u64; 512]);
 
 static mut L1: Table = Table([0; 512]);
+/// RAM 1..2 GB a blocchi da 2 MB.
+static mut L2: Table = Table([0; 512]);
+/// I 2 MB dove inizia l'immagine del kernel (linker.ld), a pagine da 4 KB.
+static mut L3: Table = Table([0; 512]);
+const IMAGE: u64 = 0x4020_0000;
+
+extern "C" {
+    static __text_end: u8;
+    static __rodata_end: u8;
+}
 /// Zona delle app (EL0): L1[2] = 2..3 GB, pagine da 4 KB, solo nelle tabelle di ogni app. Ogni app
 /// ha il suo TTBR0: copia del kernel (AP=00, EL0 non accede) + la sua zona.
 const MAX_APPS: usize = haiku_mk::userland::MAX_APPS;
@@ -28,8 +40,22 @@ pub fn enable() -> bool {
         // Attributo 0: device nGnRnE (0x00). Attributo 1: normale write-back (0xFF).
         // Blocco 0: device, no shareability. Blocco 1 (RAM): normale, inner shareable.
         *l1.add(0) = 0x0 | BLOCK | AF | UXN_PXN;
-        // RAM eseguibile solo dal kernel (PXN=0, UXN=1): EL0 non la esegue né la legge (AP=00).
-        *l1.add(1) = 0x4000_0000 | BLOCK | AF | SH_INNER | (1 << 2) | (1 << 54);
+        // RAM: EL0 non la tocca (AP=00) né la esegue (UXN). Il kernel esegue solo il suo testo.
+        const NORMAL: u64 = 1 << 2;
+        const RO: u64 = 0b10 << 6;
+        const TABLE: u64 = 0b11;
+        let (l2, l3) = (&mut *addr_of_mut!(L2), &mut *addr_of_mut!(L3));
+        for (i, e) in l2.0.iter_mut().enumerate() {
+            *e = 0x4000_0000 + (i as u64) * (2 << 20) | BLOCK | AF | SH_INNER | NORMAL | UXN_PXN;
+        }
+        let (text_end, ro_end) = (addr_of!(__text_end) as u64, addr_of!(__rodata_end) as u64);
+        for (i, e) in l3.0.iter_mut().enumerate() {
+            let a = IMAGE + i as u64 * 4096;
+            let perm = if a < text_end { RO | (1 << 54) } else if a < ro_end { RO | UXN_PXN } else { UXN_PXN };
+            *e = a | TABLE | AF | SH_INNER | NORMAL | perm;
+        }
+        l2.0[((IMAGE >> 21) & 511) as usize] = l3 as *const Table as u64 | TABLE;
+        *l1.add(1) = l2 as *const Table as u64 | TABLE;
         let mair: u64 = 0xFF00;
         // T0SZ=25 (39 bit), TG0=4 KB, IRGN0/ORGN0=WB, SH0=inner, EPD1=1, IPS=40 bit.
         let tcr: u64 = 25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23) | (2 << 32);

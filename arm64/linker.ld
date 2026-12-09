@@ -4,7 +4,11 @@ ENTRY(_start)
 SECTIONS {
     . = 0x40200000;
     .text : { KEEP(*(.text.boot)) *(.text .text.*) }
+    . = ALIGN(4096);
+    __text_end = .;
     .rodata : { *(.rodata .rodata.*) }
+    . = ALIGN(4096);
+    __rodata_end = .;
     .data : { *(.data .data.*) }
     .bss : ALIGN(16) {
         __bss_start = .;
@@ -15,5 +19,7 @@ SECTIONS {
         . += 0x4000;
     }
     __stack_top = .;
+    /* mmu.rs: testo e sola lettura nei primi 2 MB dell'immagine (una tabella di pagine da 4 KB). */
+    ASSERT(__rodata_end <= 0x40400000, "testo e rodata oltre i primi 2 MB: vedi mmu.rs")
     /DISCARD/ : { *(.eh_frame*) }
 }
