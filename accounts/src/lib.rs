@@ -9,4 +9,4 @@ pub mod recovery;
 pub mod users;
 
 pub use acl::{allowed, Perm};
-pub use users::{Accounts, Error, Gid, Group, Uid, User, ADMINS, USERS};
+pub use users::{Accounts, Error, Gid, Group, Uid, User, ADMINS, CONFIRM_MS, USERS};

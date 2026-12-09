@@ -745,3 +745,59 @@ fn encrypted_home_with_recovery_key() {
     assert!(!d.locked());
     assert_eq!(VAULT.lock().unwrap().as_deref(), Some("due"));
 }
+
+#[test]
+fn server_and_disks_need_admin_confirmation() {
+    let typed = |d: &mut Desk, s: &str| {
+        for c in s.chars() {
+            d.key(Key::Char(c), Mods::default());
+        }
+        d.key(Key::Enter, Mods::default());
+    };
+    let mut d = desk(1280, 800);
+    // Amministratore senza password: niente da confermare.
+    d.open(AppKind::Server, None);
+    assert_eq!(d.overlay, Overlay::None);
+    assert!(d.active_app() == Some(AppKind::Server));
+    d.set_password_with(Some("uno"), 10);
+    d.lock();
+    typed(&mut d, "uno");
+    // Con la password: Dischi chiede la conferma; Esc annulla.
+    d.open(AppKind::Disks, None);
+    assert_eq!(d.overlay, Overlay::Admin);
+    d.key(Key::Esc, Mods::default());
+    assert_eq!((d.overlay, d.take_external()), (Overlay::None, None));
+    d.open(AppKind::Disks, None);
+    typed(&mut d, "sbagliata");
+    assert_eq!(d.overlay, Overlay::Admin);
+    typed(&mut d, "uno");
+    assert_eq!((d.overlay, d.take_external()), (Overlay::None, Some(AppKind::Disks)));
+    // Per 5 minuti non la richiede; dopo sì, e anche dopo aver bloccato lo schermo.
+    d.open(AppKind::Disks, None);
+    assert_eq!(d.take_external(), Some(AppKind::Disks));
+    d.tick(10 * 60 * 1000);
+    d.open(AppKind::Disks, None);
+    assert_eq!(d.overlay, Overlay::Admin);
+    typed(&mut d, "uno");
+    d.lock();
+    typed(&mut d, "uno");
+    d.open(AppKind::Disks, None);
+    assert_eq!(d.overlay, Overlay::Admin);
+    d.key(Key::Esc, Mods::default());
+    // Un utente standard non apre il Server da solo: serve la password di un amministratore,
+    // che vale solo quella volta.
+    let uid = d.uid;
+    let std_uid = d.acc.add_user_with("bimbo", "due", &[2; 16], false, 10).unwrap();
+    assert_ne!(uid, std_uid);
+    d.lock();
+    d.key(Key::Tab, Mods::default());
+    typed(&mut d, "due");
+    assert_eq!(d.user_name(), "bimbo");
+    d.open(AppKind::Disks, None);
+    typed(&mut d, "due");
+    assert_eq!(d.overlay, Overlay::Admin, "la password di bimbo non basta");
+    typed(&mut d, "uno");
+    assert_eq!(d.take_external(), Some(AppKind::Disks));
+    d.open(AppKind::Disks, None);
+    assert_eq!(d.overlay, Overlay::Admin, "solo quella volta");
+}
