@@ -904,7 +904,7 @@ impl Desk {
                     self.refresh_login();
                 }
                 Req::SetPassword(pw) => {
-                    self.set_password_with(pw.as_deref(), haiku_setup::password::ITERATIONS);
+                    self.set_password_with(pw.as_deref(), haiku_setup::password::COST);
                     let body = if self.guard.has_password() { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
                     self.notify(AppKind::Settings, if self.guard.has_password() { "Password impostata" } else { "Password rimossa" }, body);
                 }
@@ -1923,13 +1923,27 @@ impl Desk {
                 let now = self.now;
                 let res = if let (Some(acc), Some(name)) = (self.login.as_mut(), names.get(self.login_sel)) {
                     // Utenti con password sul Server: serve il loro nome e la loro password.
+                    let old = acc.encode();
                     match acc.login(name, &self.query.text, now) {
-                        Ok(_) => Ok(()),
+                        Ok(_) => {
+                            // Hash vecchio rifatto in Argon2id: si salva il nuovo testo degli utenti.
+                            let new = acc.encode();
+                            if new != old {
+                                if let Some(i) = self.server_saved.find(old.as_str()) {
+                                    self.server_saved.replace_range(i..i + old.len(), &new);
+                                    self.server_dirty = true;
+                                }
+                            }
+                            Ok(())
+                        }
                         Err(haiku_server::Error::Wait(_)) => Err(crate::lock::Refused::Wait(0)),
                         Err(_) => Err(crate::lock::Refused::Wrong),
                     }
                 } else {
-                    self.guard.try_unlock(&self.query.text, now)
+                    let old = self.guard.encoded();
+                    let r = self.guard.try_unlock(&self.query.text, now);
+                    self.pw_changed |= self.guard.encoded() != old;
+                    r
                 };
                 match res {
                     Ok(()) => {

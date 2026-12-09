@@ -1,8 +1,8 @@
-//! Utenti e gruppi. Password con PBKDF2 (come la schermata di blocco), attesa crescente
+//! Utenti e gruppi. Password con Argon2id (come la schermata di blocco), attesa crescente
 //! dopo gli errori per utente. Sempre almeno un amministratore attivo.
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_setup::password::{Hash, ITERATIONS, SALT_LEN};
+use haiku_setup::password::{Hash, COST, SALT_LEN};
 
 pub type Uid = u32;
 pub type Gid = u32;
@@ -107,7 +107,7 @@ impl Accounts {
     }
 
     pub fn add_user(&mut self, name: &str, pw: &str, salt: &[u8; SALT_LEN], admin: bool) -> Result<Uid, Error> {
-        self.add_user_with(name, pw, salt, admin, ITERATIONS)
+        self.add_user_with(name, pw, salt, admin, COST)
     }
     pub fn add_user_with(&mut self, name: &str, pw: &str, salt: &[u8; SALT_LEN], admin: bool, iters: u32) -> Result<Uid, Error> {
         if !valid_name(name) {
@@ -159,7 +159,7 @@ impl Accounts {
     }
 
     pub fn set_password(&mut self, uid: Uid, pw: &str, salt: &[u8; SALT_LEN]) -> Result<(), Error> {
-        self.set_password_with(uid, pw, salt, ITERATIONS)
+        self.set_password_with(uid, pw, salt, COST)
     }
     pub fn set_password_with(&mut self, uid: Uid, pw: &str, salt: &[u8; SALT_LEN], iters: u32) -> Result<(), Error> {
         let u = self.get(uid)?;
@@ -215,6 +215,9 @@ impl Accounts {
     /// Accesso: nome e password. Un utente disattivato o sconosciuto dà `Wrong`.
     /// Durante l'attesa la password non viene controllata.
     pub fn login(&mut self, name: &str, pw: &str, now: u32) -> Result<Uid, Error> {
+        self.login_with(name, pw, now, COST)
+    }
+    pub fn login_with(&mut self, name: &str, pw: &str, now: u32, cost: u32) -> Result<Uid, Error> {
         let u = self.users.iter_mut().find(|u| u.name == name && !u.disabled).ok_or(Error::Wrong)?;
         let left = u.until.wrapping_sub(now) as i32;
         if left > 0 {
@@ -226,6 +229,10 @@ impl Accounts {
         };
         if ok {
             u.fails = 0;
+            // Hash vecchio (PBKDF2 o Argon2id leggero): rifatto ora che la password è nota.
+            if let Some(h) = u.hash.filter(|h| h.outdated(cost)) {
+                u.hash = Some(Hash::new(pw.as_bytes(), &h.salt, cost));
+            }
             return Ok(u.uid);
         }
         u.fails += 1;
@@ -354,11 +361,29 @@ mod tests {
         let g = a.add_group("foto").unwrap();
         a.join(usr, g).unwrap();
         let t = a.encode();
-        assert!(!t.contains("segreta") && t.contains("pbkdf2-sha256$10$"));
+        assert!(!t.contains("segreta") && t.contains("argon2id$10$"));
         let mut b = Accounts::decode(&t).unwrap();
         assert_eq!(b.login("ivan", "segreta", 0).map(|_| ()), Ok(()));
         assert!(b.user(usr).unwrap().in_group(g));
         assert!(Accounts::decode("u:1:x").is_err());
         assert!(Accounts::decode("").is_err());
+    }
+
+    #[test]
+    fn hash_vecchio_rifatto_al_login() {
+        use alloc::format;
+        use haiku_setup::password::Alg;
+        let (mut a, _, _) = acc();
+        let t = a.encode();
+        let old = Hash::with(Alg::Pbkdf2(10), b"vecchia", &[5; SALT_LEN]).encode();
+        let line = t.lines().find(|l| l.starts_with("u:")).unwrap();
+        let cut = line.rfind(':').unwrap();
+        let t = t.replace(line, &format!("{}:{}", &line[..cut], old.as_str()));
+        a = Accounts::decode(&t).unwrap();
+        let name = a.users()[0].name.clone();
+        assert_eq!(a.login_with(&name, "no", 0, 10), Err(Error::Wrong));
+        assert!(a.encode().contains("pbkdf2-sha256$10$"), "senza password giusta resta com'è");
+        assert!(a.login_with(&name, "vecchia", 0, 10).is_ok());
+        assert!(!a.encode().contains("pbkdf2") && a.login_with(&name, "vecchia", 0, 10).is_ok());
     }
 }

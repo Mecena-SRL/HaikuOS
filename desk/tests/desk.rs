@@ -409,7 +409,7 @@ fn lock_screen_requires_the_password() {
     d.set_entropy([9; 16]);
     d.set_password_with(Some("fudino"), 10);
     let enc = d.take_password_change().unwrap();
-    assert!(enc.starts_with("pbkdf2-sha256$10$") && !enc.contains("fudino"));
+    assert!(enc.starts_with("argon2id$10$") && !enc.contains("fudino"));
     assert_eq!(d.take_password_change(), None);
     d.lock();
     typed(&mut d, "sbagliata");

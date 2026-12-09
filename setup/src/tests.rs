@@ -5,7 +5,7 @@ use std::string::String;
 use std::vec::Vec;
 
 const SALT: [u8; 16] = [7; 16];
-const FAST: u32 = 1_000;
+const FAST: u32 = 64;
 
 #[test]
 fn hostname_rules() {
@@ -35,8 +35,14 @@ fn timezone_rules() {
 #[test]
 fn password_rules() {
     assert!(check_password(b"correct horse 9", b"ivan").is_ok());
-    assert_eq!(check_password(b"short", b"ivan"), Err(Error::PasswordTooShort));
-    assert_eq!(check_password(b"ivanivanivan", b"ivanivanivan"), Err(Error::PasswordIsUsername));
+    assert_eq!(
+        check_password(b"short", b"ivan"),
+        Err(Error::PasswordTooShort)
+    );
+    assert_eq!(
+        check_password(b"ivanivanivan", b"ivanivanivan"),
+        Err(Error::PasswordIsUsername)
+    );
 }
 
 #[test]
@@ -45,7 +51,7 @@ fn hash_verifies_and_hides_password() {
     assert!(h.verify(b"correct horse 9"));
     assert!(!h.verify(b"correct horse 8"));
     let enc = h.encode();
-    assert!(enc.as_str().starts_with("pbkdf2-sha256$1000$"));
+    assert!(enc.as_str().starts_with("argon2id$64$"));
     assert!(!enc.as_str().contains("correct"));
 }
 
@@ -54,10 +60,18 @@ fn hash_decode_roundtrip_and_rejects() {
     let h = Hash::new(b"correct horse 9", &SALT, FAST);
     let enc = h.encode();
     assert!(Hash::decode(enc.as_str()) == Some(h));
-    for bad in ["", "md5$1$00$00", "pbkdf2-sha256$0$00$00", "pbkdf2-sha256$10$zz$00"] {
+    for bad in [
+        "",
+        "md5$1$00$00",
+        "pbkdf2-sha256$0$00$00",
+        "pbkdf2-sha256$10$zz$00",
+    ] {
         assert!(Hash::decode(bad).is_none(), "{bad}");
     }
-    assert!(Hash::decode(&std::format!("{}$00", enc.as_str())).is_none(), "campo in più");
+    assert!(
+        Hash::decode(&std::format!("{}$00", enc.as_str())).is_none(),
+        "campo in più"
+    );
 }
 
 #[test]
@@ -88,15 +102,15 @@ impl Console for Script {
 fn wizard_retries_until_valid_and_builds_setup() {
     let mut c = Script {
         lines: vec![
-            "-bad",            // hostname non valido
-            "haiku-box",       // hostname ok
-            "fr",              // lingua non valida
+            "-bad",      // hostname non valido
+            "haiku-box", // hostname ok
+            "fr",        // lingua non valida
             "it",
             "Europe/Rome",
-            "root",            // riservato
+            "root", // riservato
             "ivan",
-            "ivan",            // password uguale al nome
-            "short",           // troppo corta
+            "ivan",  // password uguale al nome
+            "short", // troppo corta
             "correct horse 9",
             "altra password 9", // non coincide
             "correct horse 9",
@@ -112,9 +126,23 @@ fn wizard_retries_until_valid_and_builds_setup() {
     assert!(s.password_hash.verify(b"correct horse 9"));
     assert!(c.lines.is_empty());
 
-    let mut out = Script { lines: vec![], out: String::new() };
+    let mut out = Script {
+        lines: vec![],
+        out: String::new(),
+    };
     s.render(&mut out);
     assert!(out.out.contains("admin=ivan\n"));
-    assert!(out.out.contains("admin_password=pbkdf2-sha256$1000$"));
+    assert!(out.out.contains("admin_password=argon2id$64$"));
     assert!(!out.out.contains("correct horse"));
+}
+
+#[test]
+fn vecchio_pbkdf2_si_legge_e_va_rifatto() {
+    use crate::password::Alg;
+    let old = Hash::with(Alg::Pbkdf2(10), b"correct horse 9", &SALT);
+    let back = Hash::decode(old.encode().as_str()).unwrap();
+    assert!(back.verify(b"correct horse 9") && !back.verify(b"x"));
+    assert!(back.outdated(FAST));
+    let new = Hash::new(b"correct horse 9", &SALT, FAST);
+    assert!(!new.outdated(FAST) && new.outdated(FAST * 2));
 }

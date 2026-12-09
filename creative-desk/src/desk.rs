@@ -875,7 +875,7 @@ impl Desk {
                 }
                 Req::Restyle => self.restyle(),
                 Req::SetPassword(pw) => {
-                    self.set_password_with(pw.as_deref(), haiku_setup::password::ITERATIONS);
+                    self.set_password_with(pw.as_deref(), haiku_setup::password::COST);
                     let body = if self.guard.has_password() { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
                     self.notify(AppKind::Settings, if self.guard.has_password() { "Password impostata" } else { "Password rimossa" }, body);
                 }
@@ -1867,7 +1867,10 @@ impl Desk {
         // Schermata di blocco: Invio prova la password (senza password entra).
         if self.overlay == Overlay::Lock {
             if k == Key::Enter {
-                match self.guard.try_unlock(&self.query.text, self.now) {
+                let old = self.guard.encoded();
+                let res = self.guard.try_unlock(&self.query.text, self.now);
+                self.pw_changed |= self.guard.encoded() != old;
+                match res {
                     Ok(()) => {
                         self.overlay = Overlay::None;
                         self.lock_msg = "";
