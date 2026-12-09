@@ -295,7 +295,7 @@ Richiesta di Ivan: file system all'avanguardia per NAS, uso personale e professi
 | Volumi senza taglia fissa | In parte | I dataset condividono il pool e crescono da soli. Mancano quota e riserva per volume |
 | Cifratura per volume | Fatto | passphrase per dataset, Argon2id |
 | Cifratura per cartella e per file | Fatto (questa PR) | cassaforti, `tests/vault.rs` |
-| Cifratura di tutto | Da fare | chiave di pool che avvolge le chiavi dei volumi e cifra l'albero meta |
+| Cifratura di tutto | Da fare | chiave di pool che avvolge le chiavi dei volumi e cifra l'albero meta. **Decisione di Ivan (09/12/2026): cifratura a scelta**, il disco nasce in chiaro e l'utente cifra pool, volumi, cartelle o file quando vuole |
 | Sempre indicizzato | In parte | Ricerca per nome in O(log n) nelle cartelle. Manca l'indice di ricerca del contenuto |
 
 Gerarchia delle chiavi (ogni livello avvolge il successivo; cambiare passphrase non riscrive i dati):
@@ -315,7 +315,7 @@ Prossimi passi:
 2. Indice di ricerca nell'albero del dataset, aggiornato nella stessa transazione, quindi mai disallineato:
    - parole di nomi e testi → inode;
    - nelle cassaforti, impronte con la chiave della cassaforte.
-3. Chiave di pool e albero meta cifrato.
+3. Chiave di pool e albero meta cifrato, attivabili a scelta (anche dopo, senza formattare).
 4. Cambio passphrase delle cassaforti e chiusura di cartelle già piene.
 
 Il Game Boy Advance resta sul file system minimo di `gba/src/fs.rs`. Kintsugi copre dal telefono al NAS.
