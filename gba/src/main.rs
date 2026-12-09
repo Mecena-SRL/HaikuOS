@@ -40,26 +40,38 @@ use fs::FILES;
 use monolith::{Monolith, AGENT_BYTES, MAX_PROGRAMS, MONOLITH_BYTES, RAM_BYTES, SLOT_BYTES};
 use workspace::{child_name, Action, Workspace};
 
-/// Tag letto da mGBA: indica una SRAM da 32 KB per il salvataggio.
+/// Tag letto da mGBA e dalle flashcart: indica una SRAM da 32 KB. Allineato a 4: molti lo cercano solo lì.
+#[repr(C, align(4))]
+struct Tag([u8; 12]);
 #[used]
-static SAVE_TAG: [u8; 12] = *b"SRAM_V113\0\0\0";
+static SAVE_TAG: Tag = Tag(*b"SRAM_V113\0\0\0");
 
-// Header ROM (0x00-0xBF) e avvio in ARM. Logo Nintendo e checksum NON inclusi (test solo in emulatore).
+// Header ROM (0x00-0xBF) e avvio in ARM. Il BIOS della console vera controlla logo e complemento:
+// senza, la cartuccia non parte (gli emulatori non lo controllano).
 global_asm!(
     ".section .text.start,\"ax\",%progbits",
     ".code 32",
     ".global _start",
     "_start:",
     "    b 2f",
-    "    .space 0xA0 - 4, 0",
+    "    .byte 0x24,0xFF,0xAE,0x51,0x69,0x9A,0xA2,0x21,0x3D,0x84,0x82,0x0A,0x84,0xE4,0x09,0xAD,0x11,0x24,0x8B,0x98,0xC0,0x81,0x7F,0x21,0xA3,0x52",
+    "    .byte 0xBE,0x19,0x93,0x09,0xCE,0x20,0x10,0x46,0x4A,0x4A,0xF8,0x27,0x31,0xEC,0x58,0xC7,0xE8,0x33,0x82,0xE3,0xCE,0xBF,0x85,0xF4,0xDF,0x94",
+    "    .byte 0xCE,0x4B,0x09,0xC1,0x94,0x56,0x8A,0xC0,0x13,0x72,0xA7,0xFC,0x9F,0x84,0x4D,0x73,0xA3,0xCA,0x9A,0x61,0x58,0x97,0xA3,0x27,0xFC,0x03",
+    "    .byte 0x98,0x76,0x23,0x1D,0xC7,0x61,0x03,0x04,0xAE,0x56,0xBF,0x38,0x84,0x00,0x40,0xA7,0x0E,0xFD,0xFF,0x52,0xFE,0x03,0x6F,0x95,0x30,0xF1",
+    "    .byte 0x97,0xFB,0xC0,0x85,0x60,0xD6,0x80,0x25,0xA9,0x63,0xBE,0x03,0x01,0x4E,0x38,0xE2,0xF9,0xA2,0x34,0xFF,0xBB,0x3E,0x03,0x44,0x78,0x00",
+    "    .byte 0x90,0xCB,0x88,0x11,0x3A,0x94,0x65,0xC0,0x7C,0x63,0x87,0xF0,0x3C,0xAF,0xD6,0x25,0xE4,0x8B,0x38,0x0A,0xAC,0x72,0x21,0xD4,0xF8,0x07",
     "    .ascii \"HAIKUOS\"",
     "    .space 12 - 7, 0",
     "    .ascii \"HKOS\"",
     "    .ascii \"00\"",
     "    .byte 0x96, 0",
-    "    .space 12, 0",
+    "    .space 9, 0",
+    // 0xBD: -(somma dei byte 0xA0..0xBC) - 0x19. Da rifare se cambiano titolo o codici.
+    "    .byte 0xA8",
+    "    .space 2, 0",
     "2:",
-    "    ldr sp, =0x03007F00",
+    // Stack in cima alla EWRAM: il frame di `rust_main` (~36 KB) non entra nei 32 KB di IWRAM.
+    "    ldr sp, =0x02040000",
     "    ldr r0, =__sidata",
     "    ldr r1, =__sdata",
     "    ldr r2, =__edata",
@@ -409,6 +421,8 @@ impl surfaces::Quota for Monolith {
 
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
+    // WAITCNT: ROM 3/1 con prefetch, SRAM 8 (valori dei giochi commerciali). Di base 4/2 senza prefetch.
+    unsafe { core::ptr::write_volatile(0x0400_0204 as *mut u16, 0x4317) };
     // Stato iniziale: monolite attivo, agente pronto.
     let mut m = Monolith::new();
     for p in 0..MAX_PROGRAMS {
@@ -550,6 +564,10 @@ pub extern "C" fn rust_main() -> ! {
     dk.draw_calc(surf);
     dk.draw_media(media);
     desktop::paint(fb, &dk, surf, media, sp.usr.fs());
+    // START ancora premuto da chi ha chiuso l'editor: non deve aprire subito FILES.
+    while keys() & workspace::KEY_START != 0 {
+        sram::vblank();
+    }
     while keys() & workspace::KEY_START == 0 && !dk.run_requested() {
         sram::vblank();
         let ticked = dk.tick();
@@ -661,5 +679,7 @@ pub extern "C" fn rust_main() -> ! {
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
+    // Schermo bianco (forced blank): un panic non sembra un blocco.
+    unsafe { DISPCNT.write_volatile(0x80) };
     loop {}
 }

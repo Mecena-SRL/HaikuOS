@@ -33,12 +33,12 @@ cargo build --release
 - Scrivania (`src/desktop.rs`) in 4 tinte, griglia e geometria dal crate `haiku-gui` (`../gui`). Harness guidato dallo stato: `gcc -O1 -o desktop_check host/desktop_check.c -lmgba && ./desktop_check haiku-gba.gba` (ESITO OK). Test host della scrivania: `rustc --crate-type rlib --crate-name haiku_gui ../gui/src/lib.rs -o /tmp/libhaiku_gui.rlib && rustc --edition 2021 --test host/test_desktop.rs --extern haiku_gui=/tmp/libhaiku_gui.rlib -o /tmp/desk_t && /tmp/desk_t`.
 
 - Compila con nightly (`thumbv4t-none-eabi`, `build-std`). Binario ~1,1 KB.
-- Header ROM corretto (branch d'ingresso, titolo, byte fisso 0x96). Entry a 0x08000000.
+- Header ROM corretto (branch d'ingresso, logo Nintendo, titolo, byte fisso 0x96, complemento 0xBD). Entry a 0x08000000.
 - Avvio in mGBA 0.10.2 (software renderer, Xvfb): la schermata si vede come descritta.
 
 ## Non fatto (vecchio elenco)
 
-- **Hardware reale:** il logo Nintendo (0x04-0x9F) e il checksum (0xBD) non sono impostati. mGBA li ignora; il BIOS reale no.
+- **Hardware reale:** logo e complemento ci sono (9/12/2026); avvio sulla console vera **da verificare**.
 - Logica del monolite: porting manuale da `sim/src/lib.rs`. Nessun test sul target: i test di `sim/` coprono la versione host.
 - Dimensione reale del codice e uso reale di RAM: non misurati oltre al binario.
 - Messaggi (filtro allowlist) non portati: fuori dal primo passo.
