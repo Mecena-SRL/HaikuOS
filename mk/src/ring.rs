@@ -106,7 +106,9 @@ impl<const N: usize> Rx<'_, N> {
     pub fn recv(&mut self) -> Option<Slot> {
         let r = self.0;
         let h = r.head.load(Relaxed);
-        if h == r.tail.load(Acquire) {
+        let t = r.tail.load(Acquire);
+        // Coda vuota, o `tail` scritto male dall'altra parte (più di N posti avanti): niente da leggere.
+        if h == t || t.wrapping_sub(h) as usize > N {
             return None;
         }
         // SAFETY: `tail` letto con Acquire: il produttore ha finito di scrivere il posto `h`.
@@ -173,6 +175,9 @@ mod tests {
         assert!(rx.recv().is_none());
         tx.send(&[7]).unwrap(); // giro dell'indice
         assert_eq!(rx.recv().unwrap().payload(), &[7]);
+        // `tail` scritto male dall'altra parte: nessuna lettura oltre la coda.
+        r.tail.store(r.head.load(Relaxed).wrapping_add(100), Release);
+        assert!(r.split().1.recv().is_none());
     }
 
     #[test]

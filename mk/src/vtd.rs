@@ -33,9 +33,13 @@ pub fn context_entry(slpt: u64, levels: u8, did: u16) -> [u64; 2] {
 }
 
 /// Mappa `[start, end)` in identità con permessi `perm`, pagine da 2 MB dove allineate (se
-/// `big`), da 4 KB altrove. `None` se mancano pagine di tabella.
+/// `big`), da 4 KB altrove. `None` se mancano pagine di tabella o se `start`/`end` non sono
+/// allineati a 4 KB (arrotondare aprirebbe al DMA i bordi di una zona protetta).
 pub fn map(p: &mut impl Pages, top: u64, levels: u8, start: u64, end: u64, perm: u64, big: bool) -> Option<()> {
-    let mut a = start & !(KB4 - 1);
+    if (start | end) & (KB4 - 1) != 0 {
+        return None;
+    }
+    let mut a = start;
     while a < end {
         let large = big && a % MB2 == 0 && a + MB2 <= end;
         let leaf_level = if large { 2 } else { 1 };
@@ -124,6 +128,7 @@ mod tests {
         map(&mut a, top, 3, 0x1000, 0x2000, R, false).unwrap();
         assert_eq!(walk(&mut a, top, 3, 0x1010, R), Some(0x1010));
         assert_eq!(walk(&mut a, top, 3, 0x1010, R | W), None);
+        assert_eq!(map(&mut a, top, 3, 0x3800, 0x5000, R, false), None, "bordi non allineati");
         assert_eq!(context_entry(0x5000, 4, 7), [0x5001, 2 | 7 << 8]);
         assert_eq!(root_entry(0x9000), [0x9001, 0]);
         assert_eq!(fault(0x4_0123, 1 << 63 | 6 << 32 | 0x0010), Some((0x10, 6, 0x4_0000, true)));
