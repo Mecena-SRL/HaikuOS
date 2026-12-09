@@ -10,3 +10,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo corrente: `games/gwent/` (nuovo crate, regole Gwent, render, host).
 - Ramo claude/project-thread-ajuclw: `x86/scripts/mkiso.sh` (controllo grub-efi e avvio UEFI nella ISO), `docs/iso.md` (UTM).
 - Ramo claude/project-thread-g7g68b: `debpkg/` (lettore .deb ar+tar), `docs/compat-layer.md`.
+- Ramo claude/project-thread-fgqko7: `kintsugi/src/fs.rs` (cassaforti: `seal`, `unlock`, `lock`, chiave `K_VAULT`), `kintsugi/tests/vault.rs`, `docs/kintsugi.md` §10.

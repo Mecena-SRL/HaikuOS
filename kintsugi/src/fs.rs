@@ -37,6 +37,9 @@ pub const K_INODE: u8 = 10;
 pub const K_DIRENT: u8 = 11;
 pub const K_EXTENT: u8 = 12;
 pub const K_XATTR: u8 = 13;
+/// Cassaforte: `(ino, K_VAULT, 0)` = cassaforte di appartenenza, nonce del file e, per la
+/// radice, la chiave avvolta. `(0, K_VAULT, 0)`: il dataset ha cassaforti.
+pub const K_VAULT: u8 = 14;
 pub const K_REFCNT: u8 = 20;
 pub const K_DEDUP: u8 = 21;
 // Tipi di chiave nell'albero meta.
@@ -244,6 +247,14 @@ struct Head {
     dirty: BTreeMap<(Ino, u64), Vec<u8>>,
     dirty_bytes: usize,
     info_dirty: bool,
+    v: Vaults,
+}
+
+/// Cassaforti aperte (radice → chiave madre) e presenza di cassaforti (`None`: da leggere).
+#[derive(Default)]
+struct Vaults {
+    open: BTreeMap<Ino, [u8; 32]>,
+    any: Option<bool>,
 }
 
 impl Head {
@@ -357,6 +368,36 @@ fn dirents_enc(list: &[(String, Ino, FileType)]) -> Vec<u8> {
         w.blob(n.as_bytes()).u64(*i).u8(*t as u8);
     }
     w.0
+}
+
+/// Cassaforte: SIV come per i blocchi (`crypto.rs`), con la chiave del file e un contesto
+/// (indice del record, o `NAME_CTX` per i nomi): un record spostato non si decifra.
+const NAME_CTX: u64 = u64::MAX;
+
+fn vseal(k: &Keys, ctx: u64, p: &[u8]) -> Vec<u8> {
+    let siv = k.siv(&ctx.to_le_bytes(), p);
+    let mut v = [&siv[..], p].concat();
+    k.xor(&siv, &mut v[24..]);
+    v
+}
+
+fn vopen(k: Option<&Keys>, ctx: u64, c: Vec<u8>) -> Result<Vec<u8>, Error> {
+    let Some(k) = k else { return Ok(c) };
+    let siv: [u8; 24] = c.get(..24).ok_or(Error::Corrupt)?.try_into().unwrap();
+    let mut p = c[24..].to_vec();
+    k.xor(&siv, &mut p);
+    if k.siv(&ctx.to_le_bytes(), &p) != siv {
+        return Err(Error::BadKey);
+    }
+    Ok(p)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| alloc::format!("{:02x}", x)).collect()
+}
+
+fn unhex(s: &str) -> Result<Vec<u8>, Error> {
+    (0..s.len()).step_by(2).map(|i| s.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).ok_or(Error::Corrupt)).collect()
 }
 
 fn u64_val(n: u64) -> Vec<u8> {
@@ -632,7 +673,7 @@ impl Pool {
             keys = Some((Keys::from_master(&master), salt));
         }
         let cfg = ds_cfg(&props, keys.as_ref().map(|k| k.0.clone()), self.io.ndevs());
-        let mut head = Head { name_key: name_key(&salt), salt: Some(salt), info, tree: Some(Tree::empty(cfg)), keys: keys.map(|k| k.0), dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true };
+        let mut head = Head { name_key: name_key(&salt), salt: Some(salt), info, tree: Some(Tree::empty(cfg)), keys: keys.map(|k| k.0), dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true, v: Vaults::default() };
         let now = self.now;
         let txg = self.io.txg;
         let t = head.tree.as_mut().unwrap();
@@ -661,7 +702,7 @@ impl Pool {
             let tree = if enc { None } else { Some(Tree::open(info.root.ok_or(Error::Corrupt)?, ds_cfg(&info.props, None, self.io.ndevs()))) };
             let nk = name_key(&info.salt);
             let salt = if enc { None } else { Some(info.salt) };
-            self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false });
+            self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false, v: Vaults::default() });
         }
         Ok(self.heads.get_mut(&ds).unwrap())
     }
@@ -874,33 +915,78 @@ impl Pool {
         Ok(())
     }
 
+    /// Record di cassaforte dell'inode (lettura evitata se il dataset non ne ha).
+    fn vinfo(io: &mut Io, h: &mut Head, ino: Ino) -> Result<Option<Vec<u8>>, Error> {
+        if h.v.any.is_none() {
+            h.v.any = Some(h.t()?.get(io, &Key::new(0, K_VAULT, 0))?.is_some());
+        }
+        if h.v.any == Some(false) {
+            return Ok(None);
+        }
+        h.t()?.get(io, &Key::new(ino, K_VAULT, 0))
+    }
+
+    /// Cassaforte di appartenenza (0: nessuna).
+    fn vault_of(io: &mut Io, h: &mut Head, ino: Ino) -> Result<u64, Error> {
+        Self::vinfo(io, h, ino)?.map_or(Ok(0), |v| R::new(&v[1..]).u64())
+    }
+
+    /// Chiavi del file (o dei nomi della cartella) in una cassaforte; `Locked` se è chiusa.
+    fn fkeys(io: &mut Io, h: &mut Head, ino: Ino) -> Result<Option<Keys>, Error> {
+        let Some(v) = Self::vinfo(io, h, ino)? else { return Ok(None) };
+        let mut r = R::new(&v[1..]);
+        let m = *h.v.open.get(&r.u64()?).ok_or(Error::Locked)?;
+        Ok(Some(Keys::from_master(&blake3::keyed(&m, r.take(16)?))))
+    }
+
+    /// Nome come sta su disco: in una cassaforte cifrato (allungato a 32 byte) ed esadecimale.
+    fn vname(io: &mut Io, h: &mut Head, dir: Ino, name: &str) -> Result<String, Error> {
+        let Some(k) = Self::fkeys(io, h, dir)? else { return Ok(name.into()) };
+        let mut n = name.as_bytes().to_vec();
+        n.resize((n.len() + 31) & !31, 0);
+        Ok(hex(&vseal(&k, NAME_CTX, &n)))
+    }
+
+    /// Un file entra in una cartella solo se è della stessa cassaforte (o ne è la radice): i
+    /// contenuti non cambiano chiave con uno spostamento (come `EXDEV` di fscrypt: si copia).
+    fn same_vault(io: &mut Io, h: &mut Head, ino: Ino, dir: Ino) -> Result<(), Error> {
+        let v = Self::vault_of(io, h, ino)?;
+        if v != ino && v != Self::vault_of(io, h, dir)? {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
     fn dir_lookup(io: &mut Io, h: &mut Head, dir: Ino, name: &str) -> Result<Option<(Ino, FileType)>, Error> {
+        let name = &Self::vname(io, h, dir, name)?;
         let hk = h.name_hash(name.as_bytes());
         let Some(v) = h.t()?.get(io, &Key::new(dir, K_DIRENT, hk))? else { return Ok(None) };
-        Ok(dirents_dec(&v)?.into_iter().find(|e| e.0 == name).map(|e| (e.1, e.2)))
+        Ok(dirents_dec(&v)?.into_iter().find(|e| e.0 == *name).map(|e| (e.1, e.2)))
     }
 
     fn dir_add(io: &mut Io, h: &mut Head, dir: Ino, name: &str, ino: Ino, t: FileType) -> Result<(), Error> {
+        let name = &Self::vname(io, h, dir, name)?;
         let k = Key::new(dir, K_DIRENT, h.name_hash(name.as_bytes()));
         let tree = h.rw()?;
         let mut list = match tree.get(io, &k)? {
             Some(v) => dirents_dec(&v)?,
             None => Vec::new(),
         };
-        if list.iter().any(|e| e.0 == name) {
+        if list.iter().any(|e| e.0 == *name) {
             return Err(Error::Exists);
         }
-        list.push((name.into(), ino, t));
+        list.push((name.clone(), ino, t));
         tree.insert(io, k, dirents_enc(&list))?;
         Ok(())
     }
 
     fn dir_remove(io: &mut Io, h: &mut Head, dir: Ino, name: &str) -> Result<(), Error> {
+        let name = &Self::vname(io, h, dir, name)?;
         let k = Key::new(dir, K_DIRENT, h.name_hash(name.as_bytes()));
         let tree = h.rw()?;
         let mut list = dirents_dec(&tree.get(io, &k)?.ok_or(Error::NotFound)?)?;
         let n = list.len();
-        list.retain(|e| e.0 != name);
+        list.retain(|e| e.0 != *name);
         if list.len() == n {
             return Err(Error::NotFound);
         }
@@ -948,7 +1034,7 @@ impl Pool {
         let now = self.now;
         let txg = self.io.txg;
         self.head(ds)?;
-        let Pool { io, heads, .. } = self;
+        let Pool { io, heads, rng, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         h.rw()?;
         let dir = Self::resolve(io, h, &parts)?;
@@ -965,6 +1051,13 @@ impl Pool {
         let nlink = if t == FileType::Dir { 2 } else { 1 };
         let st = Stat { ino, ftype: t, mode, uid: 0, gid: 0, nlink, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: dir };
         Self::put_stat(io, h, &st)?;
+        // Dentro una cassaforte il figlio ne fa parte, con un nonce (quindi una chiave) suo.
+        let vault = Self::vault_of(io, h, dir)?;
+        if vault != 0 {
+            let mut w = W::new();
+            w.u8(VAL_RAW).u64(vault).bytes(&rng.bytes::<16>());
+            h.rw()?.insert(io, Key::new(ino, K_VAULT, 0), w.0)?;
+        }
         Self::dir_add(io, h, dir, name, ino, t)?;
         if t == FileType::Dir {
             dst.nlink += 1;
@@ -1025,6 +1118,7 @@ impl Pool {
             return Err(Error::IsDir);
         }
         let dir = Self::resolve(io, h, &parts)?;
+        Self::same_vault(io, h, ino, dir)?;
         Self::dir_add(io, h, dir, name, ino, st.ftype)?;
         st.nlink += 1;
         st.ctime = *now;
@@ -1038,9 +1132,17 @@ impl Pool {
         if Self::stat_in(io, h, dir)?.ftype != FileType::Dir {
             return Err(Error::NotDir);
         }
+        let k = Self::fkeys(io, h, dir)?;
         let mut out = Vec::new();
         for (_, v) in h.t()?.range(io, Key::new(dir, K_DIRENT, 0), Key::new(dir, K_DIRENT + 1, 0))? {
-            for (name, ino, ftype) in dirents_dec(&v)? {
+            for (mut name, ino, ftype) in dirents_dec(&v)? {
+                if k.is_some() {
+                    let mut n = vopen(k.as_ref(), NAME_CTX, unhex(&name)?)?;
+                    while n.last() == Some(&0) {
+                        n.pop();
+                    }
+                    name = String::from_utf8(n).map_err(|_| Error::Corrupt)?;
+                }
                 out.push(DirEntry { name, ino, ftype });
             }
         }
@@ -1051,7 +1153,7 @@ impl Pool {
     /// Elimina l'inode e tutto ciò che gli appartiene (record, attributi).
     fn destroy_inode(io: &mut Io, h: &mut Head, ino: Ino) -> Result<(), Error> {
         let t = h.rw()?;
-        for kind in [K_EXTENT, K_XATTR, K_INODE] {
+        for kind in [K_EXTENT, K_XATTR, K_VAULT, K_INODE] {
             for (k, _) in t.range(io, Key::new(ino, kind, 0), Key::new(ino, kind, u64::MAX))? {
                 t.remove(io, &k)?;
             }
@@ -1135,6 +1237,7 @@ impl Pool {
         if fdir == tdir && fname == tname {
             return Ok(());
         }
+        Self::same_vault(io, h, ino, tdir)?;
         if t == FileType::Dir {
             // Risale da tdir alla radice: se incontra ino, è un ciclo.
             let mut cur = tdir;
@@ -1276,18 +1379,19 @@ impl Pool {
     // ================= contenuto dei file =================
 
     /// Contenuto di un record come è oggi (buffer sporco, inline, blocco o buco).
-    fn load_record(io: &mut Io, h: &mut Head, ino: Ino, rec: u64) -> Result<Vec<u8>, Error> {
+    fn load_record(io: &mut Io, h: &mut Head, ino: Ino, rec: u64, fk: Option<&Keys>) -> Result<Vec<u8>, Error> {
         if let Some(b) = h.dirty.get(&(ino, rec)) {
             return Ok(b.clone());
         }
         let keys = h.keys.clone();
-        match h.t()?.get(io, &Key::new(ino, K_EXTENT, rec))? {
-            None => Ok(Vec::new()),
+        let b = match h.t()?.get(io, &Key::new(ino, K_EXTENT, rec))? {
+            None => return Ok(Vec::new()),
             Some(v) => match val_ptr(&v) {
-                Some(p) => io.read(&p, keys.as_ref()),
-                None => Ok(v[1..].to_vec()),
+                Some(p) => io.read(&p, keys.as_ref())?,
+                None => v[1..].to_vec(),
             },
-        }
+        };
+        vopen(fk, rec, b)
     }
 
     pub fn write(&mut self, ds: DsId, ino: Ino, off: u64, data: &[u8]) -> Result<usize, Error> {
@@ -1300,13 +1404,14 @@ impl Pool {
             if st.ftype == FileType::Dir {
                 return Err(Error::IsDir);
             }
+            let fk = Self::fkeys(io, h, ino)?;
             let mut pos = 0usize;
             while pos < data.len() {
                 let abs = off + pos as u64;
                 let rec = abs / REC as u64;
                 let ro = (abs % REC as u64) as usize;
                 let n = (REC - ro).min(data.len() - pos);
-                let mut buf = Self::load_record(io, h, ino, rec)?;
+                let mut buf = Self::load_record(io, h, ino, rec, fk.as_ref())?;
                 let before = buf.len();
                 if buf.len() < ro + n {
                     buf.resize(ro + n, 0);
@@ -1349,6 +1454,7 @@ impl Pool {
         let mut recs: Vec<Result<Vec<u8>, Error>> = Vec::new();
         let mut raw: Vec<Option<(BlockPtr, Vec<u8>)>> = Vec::new();
         let keys = h.keys.clone();
+        let fk = Self::fkeys(io, h, ino)?;
         let extents: BTreeMap<u64, Vec<u8>> = h.t()?.range(io, Key::new(ino, K_EXTENT, first), Key::new(ino, K_EXTENT, last + 1))?.into_iter().map(|(k, v)| (k.off, v)).collect();
         for rec in first..=last {
             if let Some(b) = h.dirty.get(&(ino, rec)) {
@@ -1363,7 +1469,7 @@ impl Pool {
                 }
                 Some(v) => match val_ptr(v) {
                     None => {
-                        recs.push(Ok(v[1..].to_vec()));
+                        recs.push(vopen(fk.as_ref(), rec, v[1..].to_vec()));
                         raw.push(None);
                     }
                     Some(p) => {
@@ -1396,12 +1502,14 @@ impl Pool {
         for (i, rec) in (first..=last).enumerate() {
             let buf = match core::mem::replace(&mut recs[i], Ok(Vec::new())) {
                 Ok(b) => b,
+                Err(e) if raw[i].is_none() => return Err(e),
                 // Copia non valida o cifratura da verificare: lettura completa con riparazione.
                 Err(_) => {
                     let (p, _) = raw[i].as_ref().unwrap();
                     self.io.read(p, keys.as_ref())?
                 }
             };
+            let buf = if raw[i].is_some() { vopen(fk.as_ref(), rec, buf)? } else { buf };
             let a = (rec * REC as u64).max(off);
             let b = ((rec + 1) * REC as u64).min(end);
             for j in (a - rec * REC as u64) as usize..(b - rec * REC as u64) as usize {
@@ -1419,6 +1527,7 @@ impl Pool {
         if st.ftype == FileType::Dir {
             return Err(Error::IsDir);
         }
+        let fk = Self::fkeys(io, h, ino)?;
         if size < st.size {
             let keep = (size + REC as u64 - 1) / REC as u64;
             let t = h.rw()?;
@@ -1433,7 +1542,7 @@ impl Pool {
             let tail = (size % REC as u64) as usize;
             if tail != 0 {
                 let rec = size / REC as u64;
-                let mut buf = Self::load_record(io, h, ino, rec)?;
+                let mut buf = Self::load_record(io, h, ino, rec, fk.as_ref())?;
                 if buf.len() > tail {
                     if !h.dirty.contains_key(&(ino, rec)) {
                         h.dirty_bytes += tail;
@@ -1474,6 +1583,9 @@ impl Pool {
             // Record di soli zeri: buco, nessuno spazio (come lo "zero elimination" di ZFS).
             h.t()?.remove(io, &k)?;
             return Ok(None);
+        }
+        if let Some(fk) = Self::fkeys(io, h, ino)? {
+            buf = vseal(&fk, rec, &buf);
         }
         if rec == 0 && st.size as usize <= INLINE_MAX {
             h.t()?.insert(io, k, raw_val(&buf))?;
@@ -1532,6 +1644,18 @@ impl Pool {
     /// Una scrittura successiva su una delle due copie alloca blocchi nuovi solo per sé.
     pub fn clone_file(&mut self, ds: DsId, src: &str, dst: &str) -> Result<Ino, Error> {
         let sino = self.lookup(ds, src)?;
+        let ddir = self.lookup(ds, &parent_and_name(dst)?.0.join("/"))?;
+        // La copia condivide i blocchi, quindi anche la chiave: solo nella stessa cassaforte.
+        let sv = {
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            let sv = Self::vinfo(io, h, sino)?;
+            let v = sv.as_ref().map_or(Ok(0), |v| R::new(&v[1..]).u64())?;
+            if v == sino || v != Self::vault_of(io, h, ddir)? {
+                return Err(Error::Invalid);
+            }
+            sv
+        };
         self.flush_head(ds)?;
         let dino = match self.lookup(ds, dst) {
             Ok(i) => i,
@@ -1547,6 +1671,9 @@ impl Pool {
             return Err(Error::Invalid);
         }
         let t = h.rw()?;
+        if let Some(v) = sv {
+            t.insert(io, Key::new(dino, K_VAULT, 0), v)?;
+        }
         for (k, v) in t.range(io, Key::new(sino, K_EXTENT, 0), Key::new(sino, K_EXTENT, u64::MAX))? {
             if let Some(p) = val_ptr(&v) {
                 Self::add_ref(io, t, &p)?;
@@ -1578,6 +1705,66 @@ impl Pool {
     pub fn read_file(&mut self, ds: DsId, path: &str) -> Result<Vec<u8>, Error> {
         let ino = self.lookup(ds, path)?;
         self.read(ds, ino, 0, usize::MAX)
+    }
+
+    // ================= cassaforti (cifratura di cartelle e file) =================
+
+    /// Chiude con una passphrase propria (Argon2id) una cartella vuota o un file, dentro un
+    /// volume cifrato o no. Ogni file ha la sua chiave (chiave madre + nonce); contenuti e
+    /// nomi dei figli sono cifrati. Resta aperta fino a `lock`.
+    pub fn seal(&mut self, ds: DsId, path: &str, pass: &[u8], kdf: Option<crate::argon2::Params>) -> Result<(), Error> {
+        let ino = self.lookup(ds, path)?;
+        let data = match self.stat(ds, ino)?.ftype {
+            FileType::Dir if !self.readdir(ds, path)?.is_empty() => return Err(Error::NotEmpty),
+            FileType::Dir => None,
+            FileType::File => Some(self.read(ds, ino, 0, usize::MAX)?),
+            FileType::Symlink => return Err(Error::Invalid),
+        };
+        let kdf = kdf.unwrap_or(crate::argon2::Params::DEFAULT);
+        let (master, salt) = (self.rng.bytes::<32>(), self.rng.bytes::<16>());
+        let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(pass, &salt, kdf), &master);
+        let mut w = W::new();
+        w.u8(VAL_RAW).u64(ino).bytes(&self.rng.bytes::<16>()).bytes(&salt).u32(kdf.t).u32(kdf.m).u32(kdf.p).bytes(&wrapped).bytes(&tag);
+        if data.is_some() {
+            self.truncate(ds, ino, 0)?;
+        }
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let t = h.rw()?;
+        t.insert(io, Key::new(ino, K_VAULT, 0), w.0)?;
+        t.insert(io, Key::new(0, K_VAULT, 0), alloc::vec![VAL_RAW])?;
+        h.v.any = Some(true);
+        h.v.open.insert(ino, master);
+        if let Some(d) = data {
+            self.write(ds, ino, 0, &d)?;
+        }
+        Ok(())
+    }
+
+    /// Apre una cassaforte (`BadKey` se la passphrase è sbagliata).
+    pub fn unlock(&mut self, ds: DsId, path: &str, pass: &[u8]) -> Result<(), Error> {
+        let ino = self.lookup(ds, path)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let v = Self::vinfo(io, h, ino)?.ok_or(Error::Invalid)?;
+        let mut r = R::new(&v[1..]);
+        if r.u64()? != ino {
+            return Err(Error::Invalid);
+        }
+        r.take(16)?;
+        let salt = r.arr()?;
+        let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? };
+        let m = crypto::unwrap(&crypto::passphrase_key(pass, &salt, kdf), &r.arr()?, &r.arr()?)?;
+        h.v.open.insert(ino, m);
+        Ok(())
+    }
+
+    /// Chiude una cassaforte, dopo aver scritto i dati in sospeso.
+    pub fn lock(&mut self, ds: DsId, path: &str) -> Result<(), Error> {
+        let ino = self.lookup(ds, path)?;
+        self.sync()?;
+        self.head(ds)?.v.open.remove(&ino);
+        Ok(())
     }
 
     // ================= snapshot, cloni, rollback =================
@@ -1629,7 +1816,7 @@ impl Pool {
                 let nk = h.name_key;
                 let salt = h.salt;
                 let cfg = ds_cfg(&c.props, Some(k.clone()), self.io.ndevs());
-                self.heads.insert(id, Head { info: c, tree: Some(Tree::open(s.root.unwrap(), cfg)), keys: Some(k), name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false });
+                self.heads.insert(id, Head { info: c, tree: Some(Tree::open(s.root.unwrap(), cfg)), keys: Some(k), name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false, v: Vaults::default() });
             }
         }
         self.sync()?;
@@ -1655,7 +1842,7 @@ impl Pool {
         let locked = info.crypt.is_some() && keys.is_none();
         let cfg = ds_cfg(&info.props, keys.clone(), self.io.ndevs());
         let tree = if locked { None } else { Some(Tree::open(info.root.unwrap(), cfg)) };
-        self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true });
+        self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true, v: Vaults::default() });
         self.infos.insert(ds, info);
         self.sync()?;
         self.gc()?;
@@ -1894,7 +2081,7 @@ impl Pool {
                         }
                     }
                 }
-                if (k.kind == K_EXTENT || k.kind == K_XATTR) && !inodes.contains_key(&k.obj) {
+                if (k.kind == K_EXTENT || k.kind == K_XATTR || (k.kind == K_VAULT && k.obj != 0)) && !inodes.contains_key(&k.obj) {
                     rep.errors.push(alloc::format!("{}: dati orfani dell'inode {}", name, k.obj));
                 }
             }
@@ -2180,6 +2367,7 @@ impl Pool {
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         let k = h.keys.clone();
+        h.v.any = None; // l'albero può cambiare da fuori (ricezione)
         Ok((io, h.t()?, k))
     }
 
