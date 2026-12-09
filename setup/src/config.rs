@@ -71,7 +71,10 @@ pub fn check_hostname(s: &[u8]) -> Result<(), Error> {
     if s[0] == b'-' || s[s.len() - 1] == b'-' {
         return Err(Error::BadEdge);
     }
-    if !s.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') {
+    if !s
+        .iter()
+        .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    {
         return Err(Error::BadChar);
     }
     Ok(())

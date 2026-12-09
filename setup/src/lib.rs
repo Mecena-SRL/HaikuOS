@@ -1,6 +1,6 @@
 //! Primo avvio di HaikuOS: validazione della configurazione iniziale
 //! e creazione dell'utente amministratore. La password non viene mai
-//! conservata in chiaro: solo come hash PBKDF2-SHA256 con sale.
+//! conservata in chiaro: solo come hash Argon2id con sale.
 #![cfg_attr(not(test), no_std)]
 
 pub mod config;

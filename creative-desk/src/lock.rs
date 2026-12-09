@@ -1,8 +1,8 @@
-//! Accesso alla schermata di blocco: password con hash PBKDF2 (crate `haiku-setup`) e attesa
+//! Accesso alla schermata di blocco: password con hash Argon2id (crate `haiku-setup`) e attesa
 //! crescente dopo gli errori. Senza password impostata si entra con Invio (come oggi).
 //! Puro: il tempo arriva dal chiamante in millisecondi.
 use alloc::string::String;
-use haiku_setup::password::{Hash, ITERATIONS, SALT_LEN};
+use haiku_setup::password::{Hash, COST, SALT_LEN};
 
 /// Tentativi liberi prima dell'attesa.
 const FREE: u32 = 3;
@@ -31,7 +31,7 @@ impl Guard {
 
     /// Imposta (o toglie, con `None`) la password. `salt` deve essere casuale.
     pub fn set(&mut self, pw: Option<&str>, salt: &[u8; SALT_LEN]) {
-        self.set_with(pw, salt, ITERATIONS);
+        self.set_with(pw, salt, COST);
     }
 
     pub fn set_with(&mut self, pw: Option<&str>, salt: &[u8; SALT_LEN], iterations: u32) {
@@ -39,7 +39,7 @@ impl Guard {
         self.fails = 0;
     }
 
-    /// Carica l'hash salvato (`pbkdf2-sha256$...`). Falso se il testo non è valido.
+    /// Carica l'hash salvato (`argon2id$...`). Falso se il testo non è valido.
     pub fn load(&mut self, enc: &str) -> bool {
         self.hash = Hash::decode(enc);
         self.hash.is_some()
@@ -65,6 +65,9 @@ impl Guard {
         }
         if h.verify(pw.as_bytes()) {
             self.fails = 0;
+            if h.outdated(COST) {
+                self.hash = Some(Hash::new(pw.as_bytes(), &h.salt, COST));
+            }
             return Ok(());
         }
         self.fails += 1;
@@ -136,10 +139,19 @@ mod tests {
     fn salva_e_ricarica_senza_testo_in_chiaro() {
         let g = guard("segreta");
         let enc = g.encoded().unwrap();
-        assert!(enc.starts_with("pbkdf2-sha256$10$") && !enc.contains("segreta"));
+        assert!(enc.starts_with("argon2id$10$") && !enc.contains("segreta"));
         let mut h = Guard::default();
         assert!(h.load(&enc));
         assert_eq!(h.try_unlock("segreta", 0), Ok(()));
         assert!(!h.load("pbkdf2-sha256$10$zz$00"));
+    }
+
+    #[test]
+    fn hash_pbkdf2_rifatto_allo_sblocco() {
+        let mut g = Guard::default();
+        assert!(g.load("pbkdf2-sha256$10$03030303030303030303030303030303$0000000000000000000000000000000000000000000000000000000000000000"));
+        g.hash = Some(Hash::with(haiku_setup::password::Alg::Pbkdf2(10), b"x", &[3; SALT_LEN]));
+        assert_eq!(g.try_unlock("x", 0), Ok(()));
+        assert!(g.encoded().unwrap().starts_with("argon2id$"));
     }
 }
