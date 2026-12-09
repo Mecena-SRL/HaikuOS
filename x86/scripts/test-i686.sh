@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Prova del kernel i686 in QEMU (BIOS, GRUB i386-pc), senza compilare il kernel x86-64:
+#  1. CPU a 32 bit con PAE+NX+SSE2 (coreduo, senza long mode): parte il kernel i686;
+#  2. CPU senza NX (pentium3): il loader rifiuta con "CPU NON SUPPORTATA".
+# Salva lo schermo in build/i686_screen.ppm. Requisiti: qemu-system-i386, grub-pc-bin, xorriso.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+bash scripts/build32.sh || exit 1
+nasm -f elf32 boot/loader.asm -o build/loader.o && ld -m elf_i386 -Ttext 0x1800000 -e _start -o build/loader.elf build/loader.o || exit 1
+rm -rf build/iso32 && mkdir -p build/iso32/boot/grub
+cp build/loader.elf build/kernel32.bin build/iso32/boot/
+sed '/kernel.bin kernel$/d; /nvfw/,/fi/d' scripts/grub.cfg > build/iso32/boot/grub/grub.cfg
+grub-mkrescue -d /usr/lib/grub/i386-pc -o build/haikuos32.iso build/iso32 2>/dev/null || exit 1
+rm -rf build/iso32
+
+run() { # $1 cpu, $2 log, [$3 screendump]
+  rm -f "$2" build/qmp32.sock
+  timeout 20 qemu-system-i386 -cpu "$1" -cdrom build/haikuos32.iso -m 256M -vga std -display none \
+    -no-reboot -serial file:"$2" -qmp unix:build/qmp32.sock,server,nowait &
+  local pid=$!
+  sleep 6
+  [ -n "${3:-}" ] && python3 - "$3" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect("build/qmp32.sock"); f = s.makefile("rw"); f.readline()
+for c in ({"execute": "qmp_capabilities"}, {"execute": "screendump", "arguments": {"filename": sys.argv[1]}}):
+    f.write(json.dumps(c) + "\n"); f.flush(); f.readline()
+PY
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  echo "--- seriale ($1) ---"; cat "$2"; echo
+}
+run coreduo build/i686_serial.log build/i686_screen.ppm
+run pentium3 build/i686_old.log
+fail=0
+check() { if grep -q "$2" "$1"; then echo "OK      $2"; else echo "FALLITO $2"; fail=1; fi; }
+check build/i686_serial.log "kernel i686 avviato"
+check build/i686_serial.log "\[ok\] paging PAE con NX"
+check build/i686_serial.log "\[ok\] framebuffer"
+check build/i686_serial.log "pronto"
+check build/i686_old.log "CPU NON SUPPORTATA"
+exit $fail

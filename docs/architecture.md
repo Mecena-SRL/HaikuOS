@@ -161,7 +161,7 @@ Questi sono obiettivi, non funzionalità esistenti.
 
 Stato su x86-64 (ISO, verificato in QEMU):
 
-- **CPU:** il loader controlla CPUID (long mode e SSE2). Se mancano, stampa `CPU NON SUPPORTATA` su seriale COM1 e VGA, poi si ferma. Nessun avvio parziale.
+- **CPU:** il loader controlla CPUID: SSE2 sempre, poi long mode (kernel x86-64) oppure PAE e NX (kernel i686, `x86/kernel32`). Se mancano, stampa `CPU NON SUPPORTATA` su seriale COM1 e VGA, poi si ferma. Nessun avvio parziale.
 - **Schermo:** il framebuffer GRUB (Multiboot2, richiesta opzionale) supporta 15, 16, 24 e 32 bit. I canali (posizione e dimensione) arrivano dal firmware e la conversione è generica. Il percorso veloce è solo per 32 bit standard.
 - **Fallback:** framebuffer non valido o modo non RGB → resta il testo VGA. Nessun modo grafico non verificato.
 - **Verificato:** 800x600x24 e 1280x800x32 (QEMU). 16 bit e GPU reali: **da verificare**.
