@@ -1,6 +1,7 @@
 # Cuscinetto del processo: nativo, Linux, VM, Android, Windows, Mac
 
-Stato: proposta + fase 1 (`cushion/`). Ipotesi non misurate: **da verificare**.
+Stato: fasi 1 e 2 fatte (`cushion/`, personalità Linux nel kernel x86-64). Ipotesi non misurate: **da verificare**.
+**Decisione di Ivan (09/12/2026): prima la Linux leggera, poi la VM.**
 Estende [architecture.md](architecture.md) §2.5 (microkernel per programma), [app-sandbox.md](app-sandbox.md),
 [compat-layer.md](compat-layer.md) (strati 4-6), [cpu-runtime.md](cpu-runtime.md) (ISA nativa o ospite).
 
@@ -32,9 +33,13 @@ ospite gira sulla stessa CPU. Cambia invece una cosa: la VM aggiunge codice priv
 ## 2. Dove sta il cuscinetto
 
 - **Nativa:** niente. La chiamata va al monolite come oggi (`userland::Monolith::call`).
-- **Linux leggera:** `cushion/` gira **dentro il processo** (ring 3 / EL0), accanto al programma, come una libreria.
-  Il kernel non conosce Linux: vede solo la personalità dello slot e rimbalza la trappola all'ingresso del cuscinetto.
-  Se il programma rovina il cuscinetto, danneggia solo sé stesso: le risorse le concede comunque il monolite (`Call`).
+- **Linux leggera, oggi (fase 2):** `syscall` in ring 3 dà #UD (EFER.SCE resta spento, nessun ingresso veloce nuovo).
+  Se lo slot ha la personalità Linux e l'istruzione è `0F 05`, la trappola chiama `cushion::translate` (funzione pura,
+  senza `unsafe`, senza memoria: non può rovinare il kernel) ed esegue l'azione con gli stessi controlli delle app native
+  (`Space::bytes`, `Sandboxes::handle`). Un'app nativa che usa `syscall` resta fermata come prima. Il monolite non cambia.
+- **Linux leggera, dopo (fase 3):** quando il cuscinetto avrà stato (file aperti, `mmap`, più processi) si sposta
+  **dentro il processo** (ring 3 / EL0), come una libreria: la trappola rimbalza al suo ingresso. Se il programma lo rovina,
+  danneggia solo sé stesso: le risorse le concede comunque il monolite (`Call`).
 - **VM:** nel kernel solo il minimo hardware (entrare nell'ospite, uscire, consegnare il motivo dell'uscita).
   Il resto (virtio console, disco, rete, schermo) è un programma in ring 3 nel processo della VM, come in KVM + VMM.
   RAM dell'ospite = pagine concesse dal registro (`ledger`); vCPU = thread concessi. La `Revoke` ferma vCPU;
@@ -102,9 +107,12 @@ Test: `cargo test -p haiku-cushion` (4 test: traccia vera x86-64, AArch64, rifiu
 ## 7. Fasi
 
 1. **Fatta:** traduttore `cushion/` e politica misurata.
-2. Kernel: personalità per slot; ingresso `syscall` (MSR LSTAR) su x86-64 e `svc` su ARM64 che rimbalza al cuscinetto;
-   runner che esegue le azioni (`Out` → finestra o seriale, `Brk` → `Want` di RAM, `Protect` → pagine con W^X).
-   Prova QEMU: l'`hello` senza libc stampa "ciao". Poi il glibc statico, dopo "app più grandi di 4 KB" ([app-sandbox.md](app-sandbox.md) §6).
+2. **Fatta (x86-64):** personalità per slot (`user::LINUX`), `syscall` tradotta nella trappola #UD (`user::linux_syscall`),
+   `write` su seriale e terminale di prova, `exit_group` → `Exit` al monolite. Programma `apps/linux/ciao.s`
+   (`apps/bin/linux-ciao-x86_64.elf`, 4,7 KB): lo **stesso file** su Linux e in QEMU stampa "ciao da Linux" e "ENOSYS ok".
+   Riga `[ok] programma Linux in ring 3` in `x86/scripts/test-qemu.sh`. Il kernel cresce di 4 KB (programma di prova compreso).
+2b. `Tls`, `Brk`, `Protect`, `OutV` (oggi `-ENOSYS`) e il glibc statico, dopo "app più grandi di 4 KB"
+   ([app-sandbox.md](app-sandbox.md) §6); ARM64 (`svc` con personalità Linux).
 3. File (`openat`, `read`, `close`) su Kintsugi tramite `Read`; poi `mmap` e i binari dinamici con `ld.so`.
 4. VM x86-64: VMX + EPT minimi nel kernel, VMM in ring 3 con virtio-console; un Linux minimo (kernel + initramfs) scrive sulla console.
 5. VM ARM64 (EL2, stage 2), poi virtio disco/rete/schermo.

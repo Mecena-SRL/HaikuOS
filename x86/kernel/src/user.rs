@@ -10,6 +10,8 @@
 //! - prelazione: il timer ferma il thread a fine turno e il contesto si salva per (app, thread),
 //!   x87/SSE/AVX compresi (`xsave`); ogni ingresso in ring 3 parte coi registri a zero e all'uscita
 //!   il kernel torna allo stato FPU pulito.
+//! - personalità Linux (docs/process-cushion.md): `syscall` dà #UD (EFER.SCE spento); se l'app è
+//!   Linux e l'istruzione è `0F 05`, `haiku_cushion::translate` la traduce e il thread riprende dopo.
 
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
@@ -302,6 +304,10 @@ static mut SLICE_LEFT: u32 = 0;
 /// Prelazioni fatte (per la prova).
 static PREEMPTIONS: AtomicU32 = AtomicU32::new(0);
 static LIFE: Life = Life::new();
+/// Slot con personalità Linux: `syscall` va al cuscinetto invece di fermare l'app.
+static LINUX: [AtomicBool; MAX_APPS] = [const { AtomicBool::new(false) }; MAX_APPS];
+/// Terminale dei processi Linux (fase 2: solo per la prova all'avvio), sotto LOCK.
+static mut TERM: ([u8; 64], usize) = ([0; 64], 0);
 
 /// Chiude l'app; se nessun suo thread è vivo, la libera subito.
 fn close(app: u8) {
@@ -555,6 +561,7 @@ pub(crate) fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
     if !LIFE.reuse(app) {
         return false; // un thread della vecchia app gira ancora
     }
+    LINUX[app as usize].store(false, Ordering::SeqCst);
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
     space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0xCC]); // int3 dove non c'è codice
@@ -727,4 +734,78 @@ pub fn elf_selftest() -> bool {
         });
     }
     ok
+}
+
+/// Da `idt::exception_entry` per #UD in ring 3. Vero se era la `syscall` di un processo Linux:
+/// `f` è aggiornato (rax = esito, rcx/r11 come Linux, rip dopo l'istruzione) e il thread riprende.
+pub fn linux_syscall(f: &mut idt::Frame) -> bool {
+    use haiku_cushion::{translate, Act, Arch, ENOSYS};
+    let app = current_app();
+    if !LINUX[app as usize].load(Ordering::SeqCst) || !with_mono(|_| space(app).bytes(f.rip, 2, false).is_some_and(|b| *b == [0x0f, 0x05])) {
+        return false;
+    }
+    if LIFE.dying(app) {
+        // SAFETY: trappola dal ring 3, sullo stack del kernel del thread.
+        unsafe { user_leave(KILLED) };
+    }
+    let r = match translate(Arch::X86_64, f.rax, [f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9]) {
+        Act::Ret(v) => v,
+        Act::Out { ptr, len } => linux_out(app, ptr, len),
+        Act::Mono(c) => {
+            let denied = matches!(with_mono(|m| m.sb.handle(&mut m.q, app, c)), haiku_mk::sandbox::Reply::Denied(_));
+            if c == haiku_mk::sandbox::Call::Exit {
+                close(app);
+                // SAFETY: come sopra.
+                unsafe { user_leave(EXITED) };
+            }
+            if denied { -1 } else { 0 } // EPERM
+        }
+        // Fase 2b, con le app più grandi di una pagina: TLS, heap, permessi di pagina, writev.
+        Act::OutV { .. } | Act::Tls(_) | Act::Brk(_) | Act::Protect { .. } => -ENOSYS,
+    };
+    f.rax = r as u64;
+    f.rip += 2;
+    (f.rcx, f.r11) = (f.rip, f.rflags);
+    true
+}
+
+/// `write` su stdout/stderr: al massimo fino a fine pagina (scrittura parziale, come Linux).
+fn linux_out(app: u8, ptr: u64, len: u64) -> i64 {
+    let n = len.min(4096 - (ptr & 0xfff)) as usize;
+    with_mono(|_| match space(app).bytes(ptr, n, false) {
+        Some(b) => {
+            // SAFETY: TERM si tocca solo sotto LOCK.
+            let t = unsafe { &mut *addr_of_mut!(TERM) };
+            let k = n.min(t.0.len() - t.1);
+            t.0[t.1..t.1 + k].copy_from_slice(&b[..k]);
+            t.1 += k;
+            crate::console::puts("[linux] ");
+            crate::console::puts(core::str::from_utf8(b).unwrap_or("?\n"));
+            n as i64
+        }
+        None => -14, // EFAULT
+    })
+}
+
+/// Programma Linux senza libc (`apps/linux/ciao.s`): lo stesso file stampa uguale su Linux.
+static LINUX_CIAO: &[u8] = include_bytes!("../../../apps/bin/linux-ciao-x86_64.elf");
+
+/// Esegue `LINUX_CIAO` con la personalità Linux: scrive, riceve -ENOSYS per una syscall
+/// sconosciuta, esce; le risorse tornano al sistema.
+pub fn linux_selftest() -> bool {
+    use userland::APP;
+    // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+    if !load(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }) {
+        return false;
+    }
+    let Some(entry) = space(APP).load_elf(LINUX_CIAO, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
+    // SAFETY: l'app non gira ancora.
+    unsafe { (*addr_of_mut!(TERM)).1 = 0 };
+    LINUX[APP as usize].store(true, Ordering::SeqCst);
+    run_thread(APP, 0, entry) == EXITED
+        // SAFETY: TERM sotto LOCK.
+        && with_mono(|m| {
+            let t = unsafe { &*addr_of!(TERM) };
+            &t.0[..t.1] == b"ciao da Linux\nENOSYS ok\n" && m.idle()
+        })
 }

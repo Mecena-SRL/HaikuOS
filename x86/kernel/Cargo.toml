@@ -11,6 +11,7 @@ haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
 haiku-vram = { path = "../../vram" }
 haiku-mk = { path = "../../mk" }
+haiku-cushion = { path = "../../cushion" }
 haiku-elfload = { path = "../../elfload" }
 haiku-caps = { path = "../../caps" }
 haiku-sched = { path = "../../sched" }

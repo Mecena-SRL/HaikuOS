@@ -28,7 +28,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `devtools/` | host, std | - | manifest, ordine di build, build runner, package manager, nucleo IDE, progetto, SHA-256, CLI `hdev` |
 | `tools/recompiler/` | host, std | serde_json | ricompilatore C -> Rust via LLM, verifica con `cargo test`; vedi `docs/recompiler.md` |
 | `kintsugi/` | host + kernel, `no_std` + alloc | - | file system CoW con Merkle, RAID, tiering, cifratura per volume e cassaforti per cartelle e file (`docs/kintsugi.md`) |
-| `cushion/` | OS, `no_std` | mk | cuscinetto del processo: syscall Linux x86-64/AArch64 → azioni HaikuOS, rifiuto di base (`docs/process-cushion.md`) |
+| `cushion/` | OS, `no_std` | mk | cuscinetto del processo: syscall Linux x86-64/AArch64 → azioni HaikuOS, rifiuto di base; usato dalla trappola #UD di `x86/` per i processi Linux (`docs/process-cushion.md`) |
 | `games/gwent/` | `no_std` core + host std | gui | Gwent a console: regole, mazzi, IA, render 1920×1080 e 800×480, test inline |
 
 ## Stato

@@ -221,6 +221,11 @@ pub extern "C" fn kmain() -> ! {
     } else {
         "[ERRORE] app da file ELF\n"
     });
+    console::puts(if user::linux_selftest() {
+        "[ok] programma Linux in ring 3: cuscinetto, write e exit_group, syscall sconosciuta rifiutata\n"
+    } else {
+        "[ERRORE] programma Linux nel cuscinetto\n"
+    });
     if cores >= 3 {
         // Due core del dominio pesante: quelli di sistema possono avere lavori fissi (rete).
         let heavy = haiku_sched::governor::split(cores as usize).1.mask & !1;
