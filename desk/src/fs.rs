@@ -548,7 +548,8 @@ impl Fs {
         k
     }
 
-    fn remove(&mut self, id: Id) {
+    /// Toglie il nodo e quello che contiene.
+    pub fn remove(&mut self, id: Id) {
         for c in self.all_children(id) {
             self.remove(c);
         }

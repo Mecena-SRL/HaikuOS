@@ -85,3 +85,32 @@ fn file_vault_and_raw_backup() {
     assert_eq!(q.read_file(r, "/contratto.txt").unwrap(), doc);
     clean(&mut q);
 }
+
+#[test]
+fn vault_recovery_key_and_new_password() {
+    let d = Shared::new(64 * 256);
+    let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
+    let fs = p.find("root").unwrap();
+    p.mkdir(fs, "/casa").unwrap();
+    p.seal(fs, "/casa", b"vecchia", KDF).unwrap();
+    p.write_file(fs, "/casa/nota", b"segreto").unwrap();
+    assert_eq!(p.rekey_vault(fs, "/casa", 2, b"x"), Err(Error::Invalid), "posti senza buchi");
+    assert_eq!((p.vault_slots(fs, "/casa"), p.vault_slots(fs, "/")), (Ok(1), Err(Error::Invalid)));
+    p.rekey_vault(fs, "/casa", 1, b"RECUPERO").unwrap();
+    assert_eq!(p.vault_slots(fs, "/casa"), Ok(2));
+    p.lock(fs, "/casa").unwrap();
+    assert_eq!(p.rekey_vault(fs, "/casa", 0, b"x"), Err(Error::Locked), "serve la cassaforte aperta");
+    // Password dimenticata: si apre con la chiave di recupero e si sceglie una password nuova.
+    p.unlock(fs, "/casa", b"RECUPERO").unwrap();
+    p.rekey_vault(fs, "/casa", 0, b"nuova").unwrap();
+    p.sync().unwrap();
+    drop(p);
+    let mut p = Pool::mount(vec![Some(boxed(&d))], b"seed").unwrap();
+    assert_eq!(p.unlock(fs, "/casa", b"vecchia"), Err(Error::BadKey));
+    for k in [&b"nuova"[..], b"RECUPERO"] {
+        p.unlock(fs, "/casa", k).unwrap();
+        assert_eq!(p.read_file(fs, "/casa/nota").unwrap(), b"segreto");
+        p.lock(fs, "/casa").unwrap();
+    }
+    clean(&mut p);
+}

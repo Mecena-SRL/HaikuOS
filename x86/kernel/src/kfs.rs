@@ -18,6 +18,8 @@ use alloc::vec::Vec;
 use kintsugi::dev::DevError;
 use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
+use haiku_accounts::recovery::normalize;
+use haiku_desk::app::{Home, HomeOp};
 use core::cell::RefCell;
 use alloc::rc::Rc;
 
@@ -61,9 +63,11 @@ struct State {
     fresh: bool,
     pending: Vec<Pending>,
     disks: Vec<Entry>,
+    /// Casa aperta dell'utente della sessione (`/Users/<nome>`).
+    home: Option<String>,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new() };
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), home: None };
 
 fn st() -> &'static mut State {
     // SAFETY: kernel a thread singolo, nessuna interruzione usa questo stato.
@@ -302,6 +306,7 @@ pub fn boot() {
         let fs = p.find("root").ok_or(Error::NotFound)?;
         p.mkdir_all(fs, "/sistema")?;
         p.mkdir_all(fs, "/Library")?;
+        p.mkdir_all(fs, "/Users")?;
         p.mkdir_all(fs, DOCS)?;
         let boots = match p.read_file(fs, "/sistema/avvii") {
             Ok(b) if b.len() == 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
@@ -443,23 +448,29 @@ fn carta_name(name: &str) -> bool {
         && [".hdoc", ".docx", ".odt", ".xlsx", ".csv", ".pptx"].iter().any(|e| name.ends_with(e))
 }
 
+/// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.
+fn carta_dir() -> String {
+    st().home.as_ref().map_or_else(|| CARTA.into(), |h| format!("{}/Documents", h))
+}
+
 pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     if !carta_name(name) || data.len() as u64 > CARTA_MAX { return false; }
+    let dir = carta_dir();
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
-    if p.mkdir_all(s.fs, CARTA).is_err() { return false; }
-    let Ok(list) = p.readdir(s.fs, CARTA) else { return false };
+    if p.mkdir_all(s.fs, &dir).is_err() { return false; }
+    let Ok(list) = p.readdir(s.fs, &dir) else { return false };
     match list.iter().find(|e| e.name == name) {
         Some(e) if !replace || e.ftype != kintsugi::FileType::File => return false,
         None if list.len() >= CARTA_FILES => return false,
         _ => {}
     }
-    let path = format!("{}/{}", CARTA, name);
+    let path = format!("{}/{}", dir, name);
     let Some(temp_name) = (0..CARTA_FILES)
         .map(|n| format!(".carta-salvataggio-{}", n))
         .find(|n| !list.iter().any(|e| e.name == *n))
     else { return false };
-    let temp = format!("{}/{}", CARTA, temp_name);
+    let temp = format!("{}/{}", dir, temp_name);
     // Non troncare il documento precedente: scrittura completa su un inode
     // temporaneo, commit, poi sostituzione atomica del nome e commit.
     if p.write_file(s.fs, &temp, data).and_then(|_| p.sync()).is_err() {
@@ -474,14 +485,15 @@ pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
 }
 
 pub fn carta_files() -> Vec<(String, Vec<u8>)> {
+    let dir = carta_dir();
     let s = st();
     let Some(p) = s.pool.as_mut() else { return Vec::new() };
-    let Ok(list) = p.readdir(s.fs, CARTA) else { return Vec::new() };
+    let Ok(list) = p.readdir(s.fs, &dir) else { return Vec::new() };
     let mut out = Vec::new();
     for e in list.into_iter().take(CARTA_FILES) {
         if e.ftype != kintsugi::FileType::File || !carta_name(&e.name) { continue; }
         if !p.stat(s.fs, e.ino).is_ok_and(|f| f.size <= CARTA_MAX) { continue; }
-        if let Ok(b) = p.read_file(s.fs, &format!("{}/{}", CARTA, e.name)) {
+        if let Ok(b) = p.read_file(s.fs, &format!("{}/{}", dir, e.name)) {
             out.push((e.name, b));
         }
     }
@@ -573,4 +585,68 @@ impl haiku_server::vfs::Store for VolumeStore {
         let Some(p) = st().pool.as_mut() else { return false };
         p.rename(self.ds, from, to).and_then(|_| p.sync()).is_ok()
     }
+}
+
+/// Casa cifrata dell'utente, `/Users/<nome>`: cassaforte Kintsugi aperta dalla sua password, con
+/// un secondo posto per la chiave di recupero (docs/users.md). Senza disco si entra senza casa.
+pub fn home(name: &str, op: HomeOp) -> Home {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return Home::Opened };
+    let (fs, dir) = (s.fs, format!("/Users/{}", name));
+    let r = match op {
+        HomeOp::Open(pw) => match p.vault_slots(fs, &dir) {
+            Ok(_) => p.unlock(fs, &dir, pw.as_bytes()).map(|_| None),
+            Err(_) => home_create(p, fs, &dir, pw),
+        },
+        HomeOp::Reset { key, new } => p
+            .unlock(fs, &dir, key.as_bytes())
+            .or_else(|e| normalize(key).ok_or(e).and_then(|k| p.unlock(fs, &dir, k.as_bytes())))
+            .and_then(|_| p.rekey_vault(fs, &dir, 0, new.as_bytes()))
+            .map(|_| None),
+        HomeOp::Password(pw) => match p.vault_slots(fs, &dir) {
+            Ok(n) => p.rekey_vault(fs, &dir, 0, pw.as_bytes()).and_then(|_| if n < 2 && !pw.is_empty() { recovery(p, fs, &dir).map(Some) } else { Ok(None) }),
+            Err(_) => home_create(p, fs, &dir, pw),
+        },
+    };
+    let r = r.and_then(|k| p.sync().map(|_| k));
+    match r {
+        Ok(k) => {
+            kprintln!(&format!("[ok] casa di {} aperta{}", name, if k.is_some() { ", chiave di recupero nuova" } else { "" }));
+            // Un solo utente alla volta: la casa di prima si richiude.
+            if let Some(old) = s.home.replace(dir).filter(|o| *o != format!("/Users/{}", name)) {
+                let _ = p.lock(fs, &old);
+            }
+            k.map_or(Home::Opened, Home::Recovery)
+        }
+        Err(e) => {
+            kprintln!(&format!("[avviso] casa di {}: {:?}", name, e));
+            Home::Refused
+        }
+    }
+}
+
+/// Crea la casa cifrata. Alla prima casa i documenti di prima (`/carta`) entrano nella casa.
+fn home_create(p: &mut Pool, fs: DsId, dir: &str, pw: &str) -> Result<Option<String>, Error> {
+    p.mkdir_all(fs, dir)?;
+    p.seal(fs, dir, pw.as_bytes(), None)?;
+    let docs = format!("{}/Documents", dir);
+    p.mkdir(fs, &docs)?;
+    for e in p.readdir(fs, CARTA).unwrap_or_default() {
+        let old = format!("{}/{}", CARTA, e.name);
+        if let Ok(b) = p.read_file(fs, &old) {
+            p.write_file(fs, &format!("{}/{}", docs, e.name), &b)?;
+            p.unlink(fs, &old)?;
+        }
+    }
+    kprintln!(&format!("[ok] {} creata e cifrata", dir));
+    if pw.is_empty() { Ok(None) } else { recovery(p, fs, dir).map(Some) }
+}
+
+/// Chiave di recupero nuova nel posto 1 della casa (mai scritta in chiaro, né sulla seriale).
+fn recovery(p: &mut Pool, fs: DsId, dir: &str) -> Result<String, Error> {
+    let mut b = [0u8; 15];
+    b.copy_from_slice(&crate::rng::bytes32()[..15]);
+    let k = haiku_accounts::recovery::format(&b);
+    p.rekey_vault(fs, dir, 1, normalize(&k).unwrap_or_default().as_bytes())?;
+    Ok(k)
 }

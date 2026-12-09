@@ -552,6 +552,7 @@ dependencies = [
  "blake2",
  "chess",
  "getrandom",
+ "haiku-accounts",
  "haiku-blk",
  "haiku-caps",
  "haiku-cushion",

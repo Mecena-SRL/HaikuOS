@@ -2,6 +2,7 @@
 //! schermata di accesso (q102), poi barra, dock e app. Input PS/2 grezzo con modificatori e
 //! rotella; si ridisegna solo quando la scena cambia, altrimenti si sposta solo il puntatore.
 use alloc::string::String;
+use alloc::vec::Vec;
 use crate::fb::Fb;
 use crate::io::{inb, outb};
 use crate::{console, rtc, timer};
@@ -86,17 +87,8 @@ pub fn run(f: &Fb) -> ! {
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     let mut d = Desk::new(f.w, f.h, scale);
     d.office_store = Some(crate::kfs::carta_write);
-    for (name, data) in crate::kfs::carta_files() {
-        let size = data.len() as u64;
-        let kind = if name.ends_with(".hdoc") {
-            let Ok(text) = alloc::string::String::from_utf8(data) else { continue };
-            haiku_desk::fs::Kind::Rich(text)
-        } else {
-            haiku_desk::fs::Kind::Office(data)
-        };
-        let docs = d.fs.docs;
-        d.fs.add(docs, &name, kind, size, 0);
-    }
+    // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
+    d.home = Some(crate::kfs::home);
     d.set_wall_gen(Some(crate::vgpu::wallpaper));
     d.set_time(now_time());
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
@@ -115,6 +107,8 @@ pub fn run(f: &Fb) -> ! {
     let mut moved = true;
     let mut frames = 0u32;
     let mut locked = true;
+    // Utente di cui la scrivania mostra i documenti, e i loro nodi.
+    let mut docs: (String, Vec<usize>) = (String::new(), Vec::new());
     loop {
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
@@ -170,9 +164,17 @@ pub fn run(f: &Fb) -> ! {
         if locked != d.locked() {
             locked = !locked;
             if !locked {
+                let name = d.user_name();
                 console::puts("[ok] accesso: ");
-                console::puts(d.acc.user(d.uid).map_or("?", |u| u.name.as_str()));
+                console::puts(&name);
                 console::puts("\n");
+                // Utente nuovo: i documenti della sua casa al posto di quelli di prima.
+                if name != docs.0 {
+                    for id in docs.1.drain(..) {
+                        d.fs.remove(id);
+                    }
+                    docs = (name, load_docs(&mut d));
+                }
             }
         }
         if dirty || moved {
@@ -206,6 +208,23 @@ pub fn run(f: &Fb) -> ! {
             }
         }
     }
+}
+
+/// Documenti dell'utente della sessione (dalla sua casa) nella cartella Documenti.
+fn load_docs(d: &mut Desk) -> Vec<usize> {
+    let mut ids = Vec::new();
+    for (name, data) in crate::kfs::carta_files() {
+        let size = data.len() as u64;
+        let kind = if name.ends_with(".hdoc") {
+            let Ok(text) = String::from_utf8(data) else { continue };
+            haiku_desk::fs::Kind::Rich(text)
+        } else {
+            haiku_desk::fs::Kind::Office(data)
+        };
+        let docs = d.fs.docs;
+        ids.push(d.fs.add(docs, &name, kind, size, 0));
+    }
+    ids
 }
 
 /// File della cache dei disegni (docs/render-cache.md).
