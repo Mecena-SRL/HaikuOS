@@ -55,6 +55,12 @@ pub enum Call {
     Input,
 }
 
+/// Tasti speciali in `Reply::Key`, oltre Unicode: su, giù, sinistra, destra.
+pub const KEY_UP: u32 = 0x11_0000;
+pub const KEY_DOWN: u32 = KEY_UP + 1;
+pub const KEY_LEFT: u32 = KEY_UP + 2;
+pub const KEY_RIGHT: u32 = KEY_UP + 3;
+
 /// Limiti fissi delle chiamate di contenuto. Il monolite li ricontrolla sempre.
 pub const MAX_READ: u16 = 4096;
 pub const MAX_SEND: u16 = 1500;

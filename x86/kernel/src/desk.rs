@@ -89,6 +89,7 @@ pub fn run(f: &Fb) -> ! {
     d.office_store = Some(crate::kfs::carta_write);
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
+    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, key: crate::user::iso_key });
     d.power = Some(|r| if r { crate::acpi::reboot() } else { crate::acpi::poweroff() });
     d.set_wall_gen(Some(crate::vgpu::wallpaper));
     d.set_time(now_time());

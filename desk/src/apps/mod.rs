@@ -23,4 +23,5 @@ pub mod phone;
 pub mod server;
 pub mod griglia;
 pub mod scena;
+pub mod iso;
 pub(crate) mod office_files;

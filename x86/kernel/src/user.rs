@@ -809,3 +809,35 @@ pub fn linux_selftest() -> bool {
             &t.0[..t.1] == b"ciao da Linux\nENOSYS ok\n" && m.idle()
         })
 }
+
+/// App isolata della scrivania (`apps/punto`), nello slot 3 (libero dopo le prove d'avvio).
+static PUNTO: &[u8] = include_bytes!("../../../apps/bin/punto-x86_64.elf");
+const ISO: u8 = 3;
+static mut ISO_ENTRY: u64 = 0;
+
+/// Un turno all'app isolata (la carica la prima volta), poi copia la sua finestra in `px`.
+/// Falso se non parte o se è uscita/guasta: la prossima chiamata la ricarica da capo.
+/// Solo dal ciclo della scrivania, sul core 0.
+pub fn iso_frame(px: &mut [u8; userland::WIN_W * userland::WIN_H]) -> bool {
+    // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_ENTRY`.
+    let entry = unsafe { &mut *addr_of_mut!(ISO_ENTRY) };
+    if *entry == 0 {
+        // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+        if !load(ISO, &TEST_APP, unsafe { (&app_spin, &app_spin) }) {
+            return false;
+        }
+        let Some(e) = space(ISO).load_elf(PUNTO, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
+        *entry = e;
+    }
+    if run_slice(ISO, 0, *entry) != PREEMPTED {
+        *entry = 0;
+        return false;
+    }
+    with_mono(|m| px.copy_from_slice(&m.win.0[ISO as usize]));
+    true
+}
+
+/// Tasto per l'app isolata (coda nel monolite, 16 al massimo).
+pub fn iso_key(k: u32) {
+    with_mono(|m| m.keys.push(ISO, k));
+}

@@ -559,6 +559,7 @@ impl Desk {
             AppKind::Documents => Box::new(apps::documents::Documents::new(fs, file)),
             AppKind::Griglia => Box::new(apps::griglia::Griglia::new(fs, file)),
             AppKind::Scena => Box::new(apps::scena::Scena::new(fs, file)),
+            AppKind::Isolata => Box::new(apps::iso::Iso::new()),
             AppKind::Calculator => Box::new(apps::calc::Calc::new()),
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.
@@ -5101,6 +5102,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Documents => "Scrittura, stili e interruzioni",
         AppKind::Griglia => "Fogli di calcolo e formule",
         AppKind::Scena => "Modifica e presenta diapositive",
+        AppKind::Isolata => "App isolata: frecce e lettere",
         AppKind::Calculator => "Calcoli e conversioni",
         AppKind::Dictionary => "Parole e traduzioni",
         AppKind::Studio => "Crea e gioca videogiochi",
