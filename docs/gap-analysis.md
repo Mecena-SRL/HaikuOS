@@ -44,7 +44,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 | Accelerazione | Compositore software; sfondo su GPU | Composizione su GPU | Composizione finestre su virtio-gpu |
 | Immagini vere | Nessun decodificatore PNG/JPEG: le foto sono generate | Tutti i formati | Lettore PNG (inflate già presente) |
 | Accessibilità | Nessuna (lettore schermo, contrasto, ingrandimento) | Completa | Ingrandimento e contrasto alto, poi lettore schermo |
-| Lingue | Italiano e inglese (primo passo: menu, nomi delle app, Impostazioni; `desk/src/lang.rs`) | Decine | Tradurre le altre app; salvare la scelta su disco |
+| Lingue | ✅ Italiano e inglese in tutta l'interfaccia (il disegno del testo passa da `lang::tr`, `desk/src/lang.rs`), scelta salvata in `/Library/Language` (10/12/2026) | Decine | Date e frasi con numeri ("8 elementi"); altre lingue = nuova tabella |
 
 ## 5. App di base
 
