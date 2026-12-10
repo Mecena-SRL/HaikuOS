@@ -2,6 +2,7 @@
 name = "ciao"
 version = "0.1.0"
 edition = "2021"
+build = "../build.rs"
 publish = false
 
 # Prima app fuori dal kernel: binario ELF64 per x86-64 e AArch64, gira in ring 3 / EL0

@@ -124,11 +124,19 @@ pub fn harden() -> Result<bool, &'static str> {
 /// Spazio dell'app `app`: `pages[..CODE_PAGES]` codice (sola lettura, eseguibile), il resto dati e stack
 /// (scrivibili, non eseguibili), da `USER_BASE`. Il kernel resta senza bit utente: il ring 3 non lo
 /// tocca. Pagine fisiche = memoria del kernel (identità). Restituisce il CR3 dell'app. Dopo `harden`.
-pub fn app_space(app: usize, pages: &[u64]) -> Result<u64, &'static str> {
+/// Base casuale per un'app di `n` pagine (ASLR): 1 GB, 2 MB e pagina a caso nei 512 GB utente,
+/// circa 27 bit. Senza RDRAND/RDSEED il caso viene dai contatori della CPU (`rng`).
+pub fn aslr_base(n: usize) -> u64 {
+    let r = crate::rng::u64();
+    USER_BASE + (r & 511) * (1 << 30) + (r >> 9 & 511) * (1 << 21) + (r >> 18) % (513 - n as u64).max(1) * 4096
+}
+
+pub fn app_space(app: usize, pages: &[u64], base: u64) -> Result<u64, &'static str> {
     // SAFETY: tabelle dell'app `app`, mai in uso mentre si riscrivono (l'app non gira).
     unsafe {
         let nx = (*addr_of_mut!(ACTIVE_NX)).ok_or("W^X non attivo")?;
-        if app >= MAX_APPS || pages.is_empty() || pages.len() > 512 || pages.iter().any(|&a| a & 0xfff != 0) {
+        let (j, k, o) = ((base >> 30) as usize & 511, (base >> 21) as usize & 511, (base >> 12) as usize & 511);
+        if app >= MAX_APPS || base >> 39 != 1 || base & 0xfff != 0 || pages.is_empty() || o + pages.len() > 512 || pages.iter().any(|&a| a & 0xfff != 0) {
             return Err("spazio utente non valido");
         }
         let (pml4, updpt, upd, upt) = (
@@ -139,12 +147,12 @@ pub fn app_space(app: usize, pages: &[u64]) -> Result<u64, &'static str> {
         );
         upt.0 = [0; 512];
         for (i, &a) in pages.iter().enumerate() {
-            upt.0[i] = a | P | U | if i < haiku_mk::userland::CODE_PAGES { 0 } else { W | nx };
+            upt.0[o + i] = a | P | U | if i < haiku_mk::userland::CODE_PAGES { 0 } else { W | nx };
         }
         upd.0 = [0; 512];
-        upd.0[0] = upt as *const Table as u64 | P | W | U;
+        upd.0[k] = upt as *const Table as u64 | P | W | U;
         updpt.0 = [0; 512];
-        updpt.0[0] = upd as *const Table as u64 | P | W | U;
+        updpt.0[j] = upd as *const Table as u64 | P | W | U;
         pml4.0 = (*addr_of_mut!(PML4)).0;
         pml4.0[1] = updpt as *const Table as u64 | P | W | U;
         Ok(pml4 as *const Table as u64)

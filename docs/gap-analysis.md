@@ -74,7 +74,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 | Accesso | ✅ La schermata di blocco chiede la password (PBKDF2), con attesa crescente dopo gli errori; si imposta in Impostazioni (PR #455). Prima entrava con Invio | Password, biometria | Chiederla al primo avvio della scrivania |
 | Aggiornamenti | ✅ Firmati Ed25519 con chiave fissata a compilazione, niente build vecchie (PR #451). Prima solo SHA-256 | Firmati (tutti e tre) | Generare la chiave di rilascio vera fuori dal repo (`devtools pubkey`) |
 | Avvio verificato | ✅ ISO: GRUB rifiuta config, loader e kernel senza firma valida (`mkiso.sh`, `test-verified-boot.sh`). Disco BIOS senza controllo | Secure Boot, catena firmata | GRUB firmato per Secure Boot (shim/chiavi proprie) |
-| W^X / NX | ✅ Codice in sola lettura, dati non eseguibili, CR0.WP (PR #459) | W^X, ASLR, CFI | ASLR del kernel, poi CFI |
+| W^X / NX, ASLR, CFI | ✅ W^X (PR #459). ✅ ASLR delle app (10/12/2026): ELF PIE caricati a base casuale, ~27 bit su x86-64, ~18 su ARM64; il kernel applica le rilocazioni solo nei dati. ✅ CFI su ARM64: BTI sulle pagine di codice e PAC sugli indirizzi di ritorno, se la CPU li ha (QEMU `-cpu max`). x86-64: app compilate con `endbr64` (IBT) | W^X, ASLR, CFI | ASLR del kernel; IBT/shadow stack su x86-64 da accendere e provare su hardware vero (QEMU non ha CET) |
 | Cifratura disco | Kintsugi cifrato con Argon2id | FileVault, BitLocker, LUKS | Già pari sulla carta, **da verificare** su hardware |
 | Firewall, VPN | NAT con firewall a stato, WireGuard | Sì | Pari sulla carta |
 | Multi-utente | Un solo utente admin | Più utenti, permessi file | Utenti e proprietari dei file su Kintsugi |

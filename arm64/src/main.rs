@@ -344,6 +344,18 @@ fn put_dec(mut n: u64) {
 
 /// RAM dal device tree. QEMU virt mette il blob all'inizio della RAM per i kernel ELF;
 /// senza blob valido resta il minimo sicuro di 128 MB.
+/// Chiave PAC (IA) per le app, uguale su ogni core. Dal contatore del timer: manca un generatore vero.
+static CFI_KEY: [core::sync::atomic::AtomicU64; 2] = [const { core::sync::atomic::AtomicU64::new(0) }; 2];
+
+pub(crate) fn cfi_key() -> [u64; 2] {
+    if CFI_KEY[0].load(Ordering::Relaxed) == 0 {
+        let a = mmu::aslr_base(1) << 20;
+        CFI_KEY[0].store(a.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+        CFI_KEY[1].store(mmu::aslr_base(1).rotate_left(41) ^ a, Ordering::Relaxed);
+    }
+    [CFI_KEY[0].load(Ordering::Relaxed), CFI_KEY[1].load(Ordering::Relaxed)]
+}
+
 fn dtb_ram_kb() -> u32 {
     const DTB: usize = 0x4000_0000;
     // SAFETY: inizio della RAM, mappato; si legge solo, con la lunghezza dichiarata dall'intestazione.
@@ -452,6 +464,7 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     puts("[ok] timer con interrupt: 3 tick da 100 ms\n");
     puts(if haiku_mk::selftest::run().ok() { "[ok] canale mk: code condivise, guasti, watchdog\n" } else { "[ERRORE] canale mk\n" });
     heap::init();
+    let cfi = mmu::cfi_init(cfi_key());
     let cores = smp::start();
     puts("[ok] core attivi: ");
     putc(b'0' + cores as u8);
@@ -492,6 +505,14 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     } else {
         "[ERRORE] app da file ELF\n"
     });
+    match user::cfi_selftest(cfi.0, cfi.1) {
+        (None, None) => puts("[ok] CFI: la CPU non ha BTI ne' PAC, le istruzioni restano NOP\n"),
+        (b, p) if b != Some(false) && p != Some(false) => {
+            puts(if b.is_some() { "[ok] CFI: BTI ferma i salti indiretti fuori posto\n" } else { "" });
+            puts(if p.is_some() { "[ok] CFI: PAC firma gli indirizzi di ritorno\n" } else { "" });
+        }
+        _ => puts("[ERRORE] CFI in EL0\n"),
+    }
     puts(if heap::selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
     sched_bench(cores);
     use haiku_mk::chan::Chan;

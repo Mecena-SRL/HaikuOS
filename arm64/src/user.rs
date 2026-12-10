@@ -49,7 +49,7 @@ fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
 /// Memoria dell'app vista dal kernel. Va usata sotto LOCK o con l'app ferma.
 fn space(app: u8) -> Space<'static> {
     // SAFETY: vedi sopra; `app < MAX_APPS` garantito dai chiamanti.
-    Space { base: USER_BASE, pages: unsafe { &mut (*addr_of_mut!(APAGES))[app as usize] } }
+    Space { base: BASES[app as usize].load(Ordering::Relaxed), pages: unsafe { &mut (*addr_of_mut!(APAGES))[app as usize] } }
 }
 
 global_asm!(
@@ -235,6 +235,22 @@ global_asm!(
     "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x2, #1", "stp x0, x2, [x1]",
     "mov x8, #1", "svc #0",
     "app_vec_end:",
+    // CFI: firma l'indirizzo di ritorno (paciasp = hint #25): con PAC attivo x30 cambia. Scrive
+    // (x30 cambiato) in dati + 0, poi lo verifica (autiasp = hint #29) e finisce il thread.
+    ".global app_pac", ".global app_pac_end",
+    "app_pac:",
+    "mov x2, x30", "hint #25", "cmp x30, x2", "cset x3, ne", "hint #29",
+    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "str x3, [x1]",
+    "mov x8, #1", "svc #0",
+    "app_pac_end:",
+    // CFI: salto indiretto su un'istruzione che non è `bti`. Con BTI attivo è un guasto e dati + 0
+    // resta 0.
+    ".global app_bti", ".global app_bti_end",
+    "app_bti:",
+    "adr x1, 1f", "br x1",
+    "1: mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x3, #1", "str x3, [x1]",
+    "mov x8, #1", "svc #0",
+    "app_bti_end:",
     ".text",
 );
 
@@ -259,6 +275,29 @@ extern "C" {
     static app_spin_end: u8;
     static app_vec: u8;
     static app_vec_end: u8;
+    static app_pac: u8;
+    static app_pac_end: u8;
+    static app_bti: u8;
+    static app_bti_end: u8;
+}
+
+/// CFI in EL0 (dopo `mmu::cfi_init` su ogni core): PAC firma gli indirizzi di ritorno, BTI ferma un
+/// salto indiretto fuori da `bti`. Esito per (BTI, PAC): `None` se la CPU non ce l'ha.
+pub fn cfi_selftest(bti: bool, pac: bool) -> (Option<bool>, Option<bool>) {
+    use userland::APP;
+    let mut once = |code: (&u8, &u8)| {
+        let ok = load(APP, &TEST_APP, code);
+        let r = ok.then(|| run_thread(APP, 0, USER_BASE));
+        let d = userland::data_u64(&mut space(APP), 0);
+        close(APP);
+        (r, d)
+    };
+    // SAFETY: simboli delle app definiti sopra.
+    let (pac_r, bti_r) = unsafe { (once((&app_pac, &app_pac_end)), once((&app_bti, &app_bti_end))) };
+    (
+        bti.then(|| matches!(bti_r, (Some(r), 0) if r != EXITED)),
+        pac.then(|| pac_r == (Some(EXITED), 1)),
+    )
 }
 
 /// Contesto di un thread interrotto, come lo salva `USAVE`: x0..x30, ELR, SPSR, SP_EL0, FPCR, FPSR,
@@ -445,11 +484,20 @@ pub fn preempt_selftest() -> Option<u32> {
     (ok && turns == 2 * ROUNDS && with_mono(|m| m.idle())).then_some(turns)
 }
 
+/// Base di ogni app: `USER_BASE` per le app di prova in assembly, casuale per gli ELF (ASLR).
+static BASES: [core::sync::atomic::AtomicU64; MAX_APPS] = [const { core::sync::atomic::AtomicU64::new(USER_BASE) }; MAX_APPS];
+
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
 fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
+    load_at(app, m, code, USER_BASE)
+}
+
+/// Come `load`, con lo spazio dell'app a `base`.
+fn load_at(app: u8, m: &AppManifest, code: (&u8, &u8), base: u64) -> bool {
     if !LIFE.reuse(app) {
         return false; // un thread della vecchia app gira ancora
     }
+    BASES[app as usize].store(base, Ordering::Relaxed);
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco.
     space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0x20, 0x00, 0x20, 0xd4]); // brk #1
@@ -459,7 +507,7 @@ fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
         *p = unsafe { addr_of!((*addr_of!(APAGES))[app as usize][i]) as u64 };
     }
     mmu::sync_icache(pa[0], (userland::CODE_PAGES * PAGE) as u64);
-    let Some(ttbr) = mmu::app_space(app as usize, &pa) else { return false };
+    let Some(ttbr) = mmu::app_space(app as usize, &pa, base) else { return false };
     // SAFETY: l'app non gira mentre si scrive il suo TTBR0.
     unsafe { (*addr_of_mut!(TTBRS))[app as usize] = ttbr };
     with_mono(|mono| mono.launch(app, m))
@@ -592,7 +640,7 @@ static CIAO: &[u8] = include_bytes!("../../apps/bin/ciao-aarch64.elf");
 pub fn elf_selftest() -> bool {
     use userland::APP;
     // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
-    if !load(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }) {
+    if !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, mmu::aslr_base(PAGES)) {
         return false;
     }
     let Some(entry) = space(APP).load_elf(CIAO, haiku_elfload::EM_AARCH64, &[0x20, 0x00, 0x20, 0xd4]) else {

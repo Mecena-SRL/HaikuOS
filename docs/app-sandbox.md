@@ -69,6 +69,11 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Il
 3. `poll`: l'app aggiorna la propria `Machine`.
 4. `Exit`: tutto torna al sistema, l'id si libera.
 
+## 5a. ASLR e CFI
+
+- Le app sono ELF **PIE** a base 0 (`apps/app.ld`, `apps/build.rs`). Il kernel sceglie una base casuale a ogni avvio (`paging::aslr_base` x86-64: 1 GB, 2 MB e pagina a caso nei 512 GB utente; `mmu::aslr_base` ARM64: 2 MB e pagina nella zona da 1 GB) e applica le rilocazioni `R_*_RELATIVE` (`haiku_elfload::Image::relocs`) solo nelle pagine dati: il codice resta immutabile. Le app di prova in assembly restano a `USER_BASE`.
+- **CFI** ARM64: app compilate con BTI e PAC (`-Zbranch-protection=bti,pac-ret`); `mmu::cfi_init` su ogni core mette il bit GP sulle pagine di codice e una chiave IA (con `SCTLR.EnIA`), se la CPU li ha. Prova all'avvio: `[ok] CFI: BTI ...` / `PAC ...` con `-cpu max`; con Cortex-A72 restano NOP. x86-64: app con `endbr64` (`-Zcf-protection=branch`); accendere IBT (CR4.CET, `IA32_U_CET`) va provato su hardware vero.
+
 ## 5b. App in background
 
 Scelta di Ivan (10/12/2026): un'app gira senza finestra in primo piano **solo con il permesso `BACKGROUND`** (`haiku-caps`, bit 7), che si può togliere. `Sandboxes::set_background` porta la quota al minimo e ce la tiene (anche `Want` resta al minimo) finché l'app non torna in primo piano; `may_run` è falso per un'app in background senza permesso, anche dopo una revoca: il kernel non le dà turni. Prova: `mk/tests/app_background.rs`. Manca: collegarlo alla scrivania (finestra ridotta o chiusa = background) e un interruttore nelle Impostazioni.
