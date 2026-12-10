@@ -19,14 +19,17 @@ rm -rf build/iso build/haikuos.iso
 mkdir -p build/iso/boot/grub
 cp build/loader.elf build/kernel.bin build/kernel32.bin build/iso/boot/
 cp scripts/grub.cfg build/iso/boot/grub/
-# Solo immagine di prova nv-ce: firmware NVIDIA (file non modificati + LICENCE.nvidia) nel modulo
-# GRUB "nvfw" (tar ustar); il disco BIOS non cambia. Vedi docs/gpu-nvidia.md, passo (c).
+# Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): sempre
+# quello aperto della chiavetta Wi-Fi AR9271 (50 KB); NVIDIA solo nell'immagine di prova nv-ce
+# (docs/gpu-nvidia.md, passo c). Il disco BIOS non cambia.
 FEATURES="${KERNEL_FEATURES:-}"
+FW_DIRS=(ath9k_htc)
 if [[ " ${FEATURES//,/ } " == *" nv-ce "* ]]; then
-    tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-        -cf build/iso/boot/nvfw.tar -C ../firmware nvidia
+    FW_DIRS+=(nvidia)
     cp ../firmware/nvidia/LICENCE.nvidia build/iso/boot/
 fi
+tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
+    -cf build/iso/boot/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
 # Avvio verificato: GRUB porta la chiave pubblica nel suo nucleo e rifiuta ogni file senza firma
 # valida (grub.cfg, loader, kernel, moduli). Moduli e font solo dentro il nucleo: sul disco non
 # c'è nulla da caricare senza firma. Chiave vera: GNUPGHOME + HAIKU_BOOT_KEY; altrimenti una di prova.

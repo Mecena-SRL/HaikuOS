@@ -1,9 +1,9 @@
 //! Sandbox del firmware originale (docs/firmware-sandbox.md, tipo A).
 //!
-//! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati e
-//! `LICENCE.nvidia` accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore.
+//! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati con la
+//! loro licenza accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore.
 //! Elenco chiuso: ogni file ha driver, misura e impronta BLAKE2s-256. Solo il suo driver lo
-//! riceve, in sola lettura (`&[u8]`); la CPU non lo esegue mai, lo copia nella GPU e basta.
+//! riceve, in sola lettura (`&[u8]`); la CPU non lo esegue mai, lo copia nel dispositivo (GPU, chiavetta) e basta.
 
 use alloc::format;
 use alloc::string::String;
@@ -11,10 +11,13 @@ use alloc::string::String;
 use blake2::{Blake2s256, Digest};
 
 const NV: &str = "gpu-nvidia";
+const AR: &str = crate::ar9271::DRIVER;
 
 /// (driver, percorso sotto `nvidia/`, byte, BLAKE2s-256). Fonte: linux-firmware, file veri dietro
 /// i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 20] = [
+const LIST: [(&str, &str, usize, &str); 21] = [
+    // Firmware aperto della chiavetta Wi-Fi: pacchetto Debian firmware-ath9k-htc (firmware/ath9k_htc/SOURCE.md).
+    (AR, "htc_9271-1.4.0.fw", 51008, "01777093f836f926db007792a8a54b9f1266022f6bd1021e2d541e35680e150b"),
     (NV, "gm200/gr/fecs_bl.bin", 576, "37c95ed4c0833e203e8f801bd4497c1d347d572dd04d681de6a1fcb4800b4ffd"),
     (NV, "gm200/gr/gpccs_bl.bin", 576, "a18dab9e2ffebb7a599e0970ce64d886ff89cc75119d525f516362f94073a548"),
     (NV, "gp102/acr/bl.bin", 1280, "43952cb09daae998ffa40b215960130b27000b50712c4b97c947a5b1233013d0"),
@@ -59,10 +62,9 @@ fn find(tar: &'static [u8], name: &str) -> Option<&'static [u8]> {
     None
 }
 
-/// Cartella del driver nel modulo: NVIDIA in `nvidia/` (con la sua licenza), la chiavetta Wi-Fi
-/// AR9271 in `ath9k_htc/` (firmware aperto, nessuna licenza da portare).
-fn dir(driver: &str) -> &'static str {
-    if driver == NV { "nvidia" } else { "ath9k_htc" }
+/// Cartella del driver nel modulo e licenza che deve viaggiare con i suoi file.
+fn dir(driver: &str) -> (&'static str, &'static str) {
+    if driver == NV { ("nvidia", "LICENCE.nvidia") } else { ("ath9k_htc", "LICENCE.open-ath9k-htc-firmware") }
 }
 
 /// Blob `path` (sotto la cartella del driver) per `driver`: in elenco, suo, con misura e impronta giuste.
@@ -72,11 +74,10 @@ pub fn get(driver: &str, path: &str) -> Result<&'static [u8], String> {
         return Err(format!("{}: e' di {}, non di {}", path, owner, driver));
     }
     let tar = archive().ok_or("modulo firmware assente")?;
-    // Licenza: i blob si usano solo se la copia di LICENCE.nvidia viaggia con loro.
-    if driver == NV {
-        find(tar, "nvidia/LICENCE.nvidia").ok_or("LICENCE.nvidia assente nel modulo")?;
-    }
-    let b = find(tar, &format!("{}/{}", dir(driver), path)).ok_or_else(|| format!("{}: assente nel modulo", path))?;
+    // Licenza: i blob si usano solo se la sua copia viaggia con loro.
+    let (d, lic) = dir(driver);
+    find(tar, &format!("{}/{}", d, lic)).ok_or_else(|| format!("{} assente nel modulo", lic))?;
+    let b = find(tar, &format!("{}/{}", d, path)).ok_or_else(|| format!("{}: assente nel modulo", path))?;
     if b.len() != size {
         return Err(format!("{}: {} byte invece di {}", path, b.len(), size));
     }
