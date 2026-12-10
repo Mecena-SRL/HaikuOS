@@ -190,6 +190,8 @@ pub mod reset;
 pub mod power;
 #[path = "ar9271_pcu.rs"]
 pub mod pcu;
+#[path = "ar9271_cal.rs"]
+pub mod cal;
 
 /// `AR_PHY_ADC_SERIAL_CTL`: convertitori interni o radio esterna.
 const ADC_SERIAL_CTL: u32 = 0x9830;
