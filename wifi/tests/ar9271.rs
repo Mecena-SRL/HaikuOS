@@ -41,8 +41,10 @@ fn seal(mut e: Vec<u16>, swap: bool) -> Vec<u16> {
 impl Regs for Chip {
     fn read(&mut self, reg: u32) -> Option<u32> {
         if (0x2000..0x3000).contains(&reg) {
+            // Come il firmware: la parola subito, e anche nel registro di stato.
             let w = self.eeprom.get(((reg - 0x2000) >> 2) as usize).copied().unwrap_or(0xffff);
             self.regs.insert(0x407c, w as u32);
+            return Some(w as u32);
         }
         Some(*self.regs.get(&reg).unwrap_or(&0))
     }
@@ -174,4 +176,29 @@ fn sintonia_pendenza_spurie() {
     reset::tune(&mut c, &info, ht40, s).unwrap();
     assert_eq!(c.regs[&0x9814] >> 13, 0x53b2 << 4 | 3);
     assert_eq!(c.regs[&0x99d0] & 0x7_FFFF, 0x4b53 << 4 | 3);
+}
+
+#[test]
+fn valori_della_scheda() {
+    let mut c = Chip::new(SREV, false);
+    // Modale versione 2, OB 5/3/2, DB1 4, DB2 6, attenuazione 20, soglia CCA 28, antenne.
+    let h = 64 + 52 / 2;
+    c.eeprom[h + 2] = 0x0110; // antCtrlCommon (offset 56)
+    c.eeprom[h + 4] = 0x2c << 8; // switchSettling 61 (byte alto della parola a 60)
+    c.eeprom[h + 5] = 13 << 8 | 20; // txRxAttenCh 62, rxTxMarginCh 63
+    c.eeprom[h + 9] = 28; // thresh62 70
+    c.eeprom[h + 12] = 0x35 << 8 | 0x40; // pdGainOverlap 76, ob_0/ob_1 77
+    c.eeprom[h + 13] = 0x04; // db1 78
+    c.eeprom[h + 18] = 2 << 8 | 0x06; // db2 88, versione modale 89
+    c.eeprom[h + 19] = 0x02; // ob_2 90
+    c.eeprom = seal(c.eeprom.clone(), false);
+    let info = init(&mut c).unwrap();
+    reset::board(&mut c, &info, reset::Chan { mhz: 2412, ht40: None }).unwrap();
+    assert_eq!(c.regs[&0x9964], 0x0110);
+    assert_eq!(c.regs[&0x9844] >> 7 & 0x7F, 0x2c);
+    assert_eq!((c.regs[&0x9848] >> 7 & 0x7F, c.regs[&0x9848] >> 14 & 0x7F), (20, 13));
+    assert_eq!(c.regs[&0x9864] >> 12 & 0xFF, 28);
+    let rf3 = c.regs[&0x7828];
+    assert_eq!((rf3 >> 18 & 7, rf3 >> 15 & 7, rf3 >> 12 & 7, rf3 >> 21 & 7), (5, 3, 2, 4));
+    assert_eq!(c.regs[&0x782c] >> 29, 6);
 }
