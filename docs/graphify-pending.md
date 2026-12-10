@@ -23,3 +23,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Tasti alle app isolate: `mk/src/sandbox.rs` (`Call::Input`, `Reply::Key`, trait `Keys`, `input_with`), `mk/src/userland.rs` (`KeyQueue`, `Monolith::keys`), `mk/tests/app_input.rs`.
 - App isolata nella scrivania: `apps/punto/` (ELF in `apps/bin/punto-*.elf`), `desk/src/apps/iso.rs` (`Iso`, `Hooks`, `set_hooks`), `AppKind::Isolata`, `x86/kernel/src/user.rs` (`iso_frame`, `iso_key`, slot 3), `x86/kernel/src/desk.rs` (ganci), `mk/src/sandbox.rs` (`KEY_UP..KEY_RIGHT`).
 - Chiusura e Idle delle app isolate: `desk/src/apps/iso.rs` (`Hooks::close`, `Drop`), `x86/kernel/src/user.rs` (`iso_close`, `Idle` → `SLICE_LEFT = 1` in `user_call`), `apps/punto` (chiama `Idle`).
+- App in background: `caps/src/lib.rs` (`Caps::BACKGROUND`), `mk/src/sandbox.rs` (`Slot::bg`, `set_background`, `may_run`), `mk/tests/app_background.rs`, `docs/app-sandbox.md` §5b.

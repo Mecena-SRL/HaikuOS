@@ -335,6 +335,8 @@ struct Slot {
     min: Res,
     max: Res,
     grant: Res,
+    /// In background: quota ferma al minimo finché non torna in primo piano.
+    bg: bool,
 }
 
 /// Tabella delle app nel monolite. L'indice è l'endpoint dell'app sul bus (`1..N`).
@@ -367,7 +369,7 @@ impl<const N: usize> Sandboxes<N> {
         bus.allow(app, MONO).map_err(SandboxError::Bus)?;
         bus.allow(MONO, app).map_err(SandboxError::Bus)?;
         let grant = q.admit(app, m.min).map_err(SandboxError::Quota)?;
-        self.slots[i] = Some(Slot { caps: m.caps, min: m.min, max: allowed(m.caps, m.max), grant });
+        self.slots[i] = Some(Slot { caps: m.caps, min: m.min, max: allowed(m.caps, m.max), grant, bg: false });
         Ok(grant)
     }
 
@@ -386,7 +388,7 @@ impl<const N: usize> Sandboxes<N> {
             return Reply::Denied(Deny::UnknownApp);
         };
         let r = match call {
-            Call::Want(w) => q.request(app, cap(allowed(s.caps, w), s.max)),
+            Call::Want(w) => q.request(app, if s.bg { s.min } else { cap(allowed(s.caps, w), s.max) }),
             Call::Idle => Ok(q.idle(app)),
             Call::Exit => {
                 q.release(app);
@@ -404,6 +406,23 @@ impl<const N: usize> Sandboxes<N> {
             }
             Err(_) => Reply::Denied(Deny::Quota),
         }
+    }
+
+    /// L'app va in background (`true`) o torna in primo piano. In background la quota scende al
+    /// minimo e ci resta. Esito: l'app può continuare a girare? Senza `BACKGROUND` no: il kernel
+    /// la tiene ferma finché non torna in primo piano. `None` se l'app non esiste.
+    pub fn set_background<Q: Quota>(&mut self, q: &mut Q, app: u8, bg: bool) -> Option<bool> {
+        let s = self.slots.get_mut(app as usize)?.as_mut()?;
+        s.bg = bg;
+        if bg {
+            s.grant = q.idle(app);
+        }
+        Some(self.may_run(app))
+    }
+
+    /// Falso se l'app è in background senza permesso (anche dopo una revoca di `BACKGROUND`).
+    pub fn may_run(&self, app: u8) -> bool {
+        self.slots.get(app as usize).copied().flatten().is_some_and(|s| !s.bg || s.caps.has(Caps::BACKGROUND))
     }
 
     /// Toglie permessi (mai aggiunge). Le risorse legate al permesso tornano al sistema.
