@@ -34,6 +34,7 @@ mod vgpu;
 mod nvgpu;
 mod fwbox;
 mod ar9271;
+mod btusb;
 mod vnet;
 mod e1000;
 mod corelock;

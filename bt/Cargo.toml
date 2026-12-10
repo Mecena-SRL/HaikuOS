@@ -1,0 +1,7 @@
+[package]
+name = "haiku-bt"
+version = "0.1.0"
+edition = "2021"
+description = "Bluetooth sans-io: HCI su USB (comandi, eventi, avvio del controller, ricerca BR/EDR e LE)"
+
+[workspace]

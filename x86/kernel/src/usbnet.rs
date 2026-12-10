@@ -248,19 +248,5 @@ impl Ecm {
 /// Cerca su ogni controller xHCI libero un adattatore CDC-ECM collegato.
 pub fn probe() -> Option<UsbNet> {
     const _: () = assert!((RING - 1) % N_RX == 0);
-    let mut found = None;
-    Hc::each(|base| {
-        let Some(mut hc) = Hc::init(base) else { return false };
-        for p in 1..=hc.ports {
-            match UsbNet::attach(hc, p) {
-                Ok(u) => {
-                    found = Some(u);
-                    return true;
-                }
-                Err(h) => hc = h,
-            }
-        }
-        false
-    });
-    found
+    Hc::find(UsbNet::attach)
 }
