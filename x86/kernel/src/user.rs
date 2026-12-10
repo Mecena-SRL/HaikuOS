@@ -34,7 +34,8 @@ const KSTACK: usize = 16 * 1024;
 struct KStack([u8; KSTACK]);
 static mut KSTACKS: [[KStack; MAX_THREADS]; MAX_APPS] = [const { [const { KStack([0; KSTACK]) }; MAX_THREADS] }; MAX_APPS];
 static LOCK: AtomicBool = AtomicBool::new(false);
-static mut MONO: Option<Monolith> = None;
+static mut MONO: core::mem::MaybeUninit<Monolith> = core::mem::MaybeUninit::uninit();
+static MONO_READY: AtomicBool = AtomicBool::new(false);
 
 /// Monolite sotto lucchetto: i thread delle app possono chiamarlo da più core.
 fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
@@ -42,7 +43,11 @@ fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
         core::hint::spin_loop();
     }
     // SAFETY: accesso esclusivo grazie a LOCK; inizializzato in `selftest`.
-    let r = f(unsafe { (*addr_of_mut!(MONO)).as_mut().expect("monolite") });
+    let r = {
+        assert!(MONO_READY.load(Ordering::Acquire), "monolite");
+        // SAFETY: inizializzato da `Monolith::init_at` (MONO_READY).
+        f(unsafe { (*addr_of_mut!(MONO)).assume_init_mut() })
+    };
     LOCK.store(false, Ordering::Release);
     r
 }
@@ -697,7 +702,8 @@ pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
     paging::app_space(0, &[0]).ok()?; // W^X attivo?
     idt::set_user_gate(0x80, user_int80 as *const () as u64);
     // SAFETY: un solo core, prima di qualsiasi app.
-    unsafe { *addr_of_mut!(MONO) = Some(Monolith::new(total)) };
+    unsafe { Monolith::init_at((*addr_of_mut!(MONO)).as_mut_ptr(), total) };
+    MONO_READY.store(true, Ordering::Release);
     // SAFETY: simboli delle app di prova definiti sopra.
     let (good, peek, cli, bad) = unsafe {
         ((&app_good, &app_good_end), (&app_peek, &app_peek_end), (&app_cli, &app_cli_end), (&app_badptr, &app_badptr_end))

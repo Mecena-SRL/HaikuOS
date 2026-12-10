@@ -228,6 +228,20 @@ impl Monolith {
         Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]) }
     }
 
+    /// Come `new`, ma scritto direttamente in `*p`: le finestre (~150 KB) non passano dallo stack,
+    /// che nei kernel è piccolo (16 KB su ARM64).
+    ///
+    /// # Safety
+    /// `p` valido e scrivibile; il vecchio contenuto non viene distrutto.
+    pub unsafe fn init_at(p: *mut Monolith, total: Res) {
+        use core::ptr::addr_of_mut;
+        addr_of_mut!((*p).q).write(Ledger::new(total, 10, Res::default()));
+        addr_of_mut!((*p).sb).write(Sandboxes::default());
+        addr_of_mut!((*p).bus).write(Bus::new(4));
+        addr_of_mut!((*p).win).write_bytes(0, 1);
+        addr_of_mut!((*p).keys).write_bytes(0, 1);
+    }
+
     /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
     pub fn launch(&mut self, app: u8, m: &AppManifest) -> bool {
         self.keys.clear(app);
