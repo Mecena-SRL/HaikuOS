@@ -1,0 +1,79 @@
+//! Chip simulato: registri come li descrive ath9k (reg.h), EEPROM con firma e MAC.
+use haiku_wifi::ar9271::*;
+use std::collections::HashMap;
+
+struct Chip {
+    regs: HashMap<u32, u32>,
+    eeprom: Vec<u16>,
+    writes: Vec<(u32, u32)>,
+}
+
+impl Chip {
+    fn new(srev: u32, swap: bool) -> Chip {
+        let mut e = vec![0u16; 64 + 16];
+        e[0] = 0xa55a;
+        e[64 + 4] = 0x0037; // regDmn
+        e[64 + 6..64 + 9].copy_from_slice(&[0x2200, 0x4433, 0x6655]); // 00:22:33:44:55:66
+        if swap {
+            e.iter_mut().for_each(|w| *w = w.swap_bytes());
+        }
+        Chip { regs: HashMap::from([(0x4020, srev)]), eeprom: e, writes: vec![] }
+    }
+}
+
+impl Regs for Chip {
+    fn read(&mut self, reg: u32) -> Option<u32> {
+        if (0x2000..0x3000).contains(&reg) {
+            let w = self.eeprom.get(((reg - 0x2000) >> 2) as usize).copied().unwrap_or(0xffff);
+            self.regs.insert(0x407c, w as u32);
+        }
+        Some(*self.regs.get(&reg).unwrap_or(&0))
+    }
+    fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
+        for &(r, v) in w {
+            self.writes.push((r, v));
+            self.regs.insert(r, v);
+            // Uscita dal reset: l'RTC si accende.
+            if r == 0x7040 && v == 1 {
+                self.regs.insert(0x7044, 0x2);
+            }
+        }
+        Some(())
+    }
+    fn delay_us(&mut self, _: u32) {}
+}
+
+// SREV di un AR9271 1.1: formato lungo, versione 0x140 << 12, revisione 1.
+const SREV: u32 = 0x140 << 12 | 0x100 | 0xFF;
+
+#[test]
+fn identita_accensione_eeprom() {
+    for swap in [false, true] {
+        let mut c = Chip::new(SREV, swap);
+        let i = init(&mut c).unwrap();
+        assert_eq!(i, Info { version: 0x140, revision: 1, mac: [0, 0x22, 0x33, 0x44, 0x55, 0x66], reg_domain: 0x37 });
+        // Reset: forza sveglia, RTC giù e su, reset caldo del MAC e uscita.
+        assert_eq!(&c.writes[..5], &[(0x704c, 3), (0x4000, 1), (0x7040, 0), (0x4000, 0), (0x7040, 1)]);
+        assert!(c.writes.ends_with(&[(0x7000, 1), (0x7000, 0), (0x4000, 0)]));
+    }
+}
+
+#[test]
+fn altro_chip_o_rtc_spento() {
+    assert_eq!(init(&mut Chip::new(0x80 << 12 | 0xFF, false)), Err(HwError::NotAr9271(0x80, 0)));
+    let mut c = Chip::new(SREV, false);
+    c.eeprom[0] = 0x1234;
+    assert_eq!(init(&mut c), Err(HwError::Eeprom(0x1234)));
+    // RTC che non si accende: errore, non attesa infinita.
+    struct Dead(Chip);
+    impl Regs for Dead {
+        fn read(&mut self, r: u32) -> Option<u32> {
+            if r == 0x7044 { Some(0) } else { self.0.read(r) }
+        }
+        fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
+            self.0.write(w)
+        }
+        fn delay_us(&mut self, _: u32) {}
+    }
+    assert_eq!(init(&mut Dead(Chip::new(SREV, false))), Err(HwError::Timeout(0x7044)));
+}

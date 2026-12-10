@@ -1,0 +1,135 @@
+//! Accensione della radio AR9271: identità del chip, reset all'accensione, EEPROM (MAC e
+//! dominio regolatorio). Registri e sequenze da Linux ath9k (licenza ISC, Atheros): `hw.c`
+//! (`ath9k_hw_read_revisions`, `ath9k_hw_set_reset_power_on`, `ath9k_hw_set_reset`), `reg.h`,
+//! `eeprom.h`, `htc_drv_init.c` (`ath_usb_eeprom_read`). Sorgente: Ubuntu linux-source 6.8.0.
+//! Sans-io: il driver dà l'accesso ai registri (`Regs`, via WMI) e i ritardi.
+//!
+//! Valori da ath9k: Copyright (c) 2008-2011 Atheros Communications Inc. Permission to use, copy,
+//! modify, and/or distribute this software for any purpose with or without fee is hereby granted,
+//! provided that the above copyright notice and this permission notice appear in all copies.
+//! THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES (testo ISC completo
+//! in docs/linux-sources.md).
+
+const SREV: u32 = 0x4020;
+const RC: u32 = 0x4000;
+const RC_AHB: u32 = 0x1;
+const RC_HOSTIF: u32 = 0x100;
+const INTR_SYNC_CAUSE: u32 = 0x4028;
+const INTR_SYNC_ENABLE: u32 = 0x402c;
+/// `AR_INTR_SYNC_LOCAL_TIMEOUT | AR_INTR_SYNC_RADM_CPL_TIMEOUT`.
+const SYNC_TIMEOUTS: u32 = 0x3000;
+const RTC_RC: u32 = 0x7000;
+const RTC_RESET: u32 = 0x7040;
+const RTC_STATUS: u32 = 0x7044;
+const RTC_STATUS_ON: u32 = 0x2;
+/// `AR_RTC_FORCE_WAKE_EN | AR_RTC_FORCE_WAKE_ON_INT`.
+const RTC_FORCE_WAKE: (u32, u32) = (0x704c, 0x3);
+const EEPROM: u32 = 0x2000;
+const EEPROM_STATUS: u32 = 0x407c;
+/// `AR_EEPROM_STATUS_DATA_BUSY | AR_EEPROM_STATUS_DATA_PROT_ACCESS`.
+const EEPROM_BUSY: u32 = 0x5_0000;
+const EEPROM_MAGIC: u16 = 0xa55a;
+/// Inizio dell'EEPROM "4k" in parole (`AR5416_EEP4K_START_LOC`).
+const EEP4K: u32 = 64;
+/// `AR_SREV_VERSION_9271`.
+pub const VERSION_9271: u16 = 0x140;
+
+/// Accesso ai registri del chip (sulla chiavetta: comandi WMI) e attesa.
+pub trait Regs {
+    fn read(&mut self, reg: u32) -> Option<u32>;
+    fn write(&mut self, w: &[(u32, u32)]) -> Option<()>;
+    fn delay_us(&mut self, us: u32);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HwError {
+    /// Il registro non risponde (comando WMI perso).
+    Io,
+    /// Chip diverso dall'AR9271: (versione, revisione).
+    NotAr9271(u16, u8),
+    /// Il registro non arriva al valore atteso entro il tempo (`AH_WAIT_TIMEOUT`, 100 ms).
+    Timeout(u32),
+    /// EEPROM senza la firma 0xa55a.
+    Eeprom(u16),
+}
+
+/// Attende `reg & mask == val`, come `ath9k_hw_wait` (passi da 10 µs, 100 ms).
+fn wait<R: Regs>(r: &mut R, reg: u32, mask: u32, val: u32) -> Result<(), HwError> {
+    for _ in 0..10_000 {
+        if r.read(reg).ok_or(HwError::Io)? & mask == val {
+            return Ok(());
+        }
+        r.delay_us(10);
+    }
+    Err(HwError::Timeout(reg))
+}
+
+/// Versione e revisione del MAC dal registro SREV (formato lungo quando i bit bassi sono 0xFF).
+pub fn revision(srev: u32) -> (u16, u8) {
+    if srev & 0xFF == 0xFF {
+        // Linux sposta di 12 (`AR_SREV_TYPE2_S`), non di 18: AR9271 = 0x140 così.
+        (((srev & 0xFFFC_0000) >> 12) as u16, ((srev & 0xF00) >> 8) as u8)
+    } else {
+        (((srev & 0xF0) >> 4) as u16, (srev & 0x7) as u8)
+    }
+}
+
+/// Reset all'accensione e reset caldo del MAC (`ath9k_hw_set_reset_reg(POWER_ON)`).
+pub fn power_on<R: Regs>(r: &mut R) -> Result<(), HwError> {
+    let io = HwError::Io;
+    r.write(&[RTC_FORCE_WAKE, (RC, RC_AHB), (RTC_RESET, 0)]).ok_or(io)?;
+    r.delay_us(2);
+    r.write(&[(RC, 0), (RTC_RESET, 1)]).ok_or(io)?;
+    wait(r, RTC_STATUS, 0xF, RTC_STATUS_ON)?;
+    // Reset caldo: se il bus ha segnalato un timeout, si spengono i suoi interrupt.
+    r.write(&[RTC_FORCE_WAKE]).ok_or(io)?;
+    if r.read(INTR_SYNC_CAUSE).ok_or(io)? & SYNC_TIMEOUTS != 0 {
+        r.write(&[(INTR_SYNC_ENABLE, 0), (RC, RC_HOSTIF | RC_AHB)]).ok_or(io)?;
+    } else {
+        r.write(&[(RC, RC_AHB)]).ok_or(io)?;
+    }
+    r.write(&[(RTC_RC, 1)]).ok_or(io)?;
+    r.delay_us(100);
+    r.write(&[(RTC_RC, 0)]).ok_or(io)?;
+    wait(r, RTC_RC, 0x3, 0)?;
+    r.write(&[(RC, 0)]).ok_or(io)
+}
+
+/// Una parola dell'EEPROM: lettura che la avvia, attesa, valore nel registro di stato.
+pub fn eeprom<R: Regs>(r: &mut R, word: u32) -> Result<u16, HwError> {
+    r.read(EEPROM + (word << 2)).ok_or(HwError::Io)?;
+    wait(r, EEPROM_STATUS, EEPROM_BUSY, 0)?;
+    Ok(r.read(EEPROM_STATUS).ok_or(HwError::Io)? as u16)
+}
+
+/// Quel che serve dall'EEPROM: indirizzo MAC e dominio regolatorio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Info {
+    pub version: u16,
+    pub revision: u8,
+    pub mac: [u8; 6],
+    pub reg_domain: u16,
+}
+
+/// Identità, accensione ed EEPROM, nell'ordine di `__ath9k_hw_init`.
+pub fn init<R: Regs>(r: &mut R) -> Result<Info, HwError> {
+    let (version, revision) = revision(r.read(SREV).ok_or(HwError::Io)?);
+    if version != VERSION_9271 {
+        return Err(HwError::NotAr9271(version, revision));
+    }
+    power_on(r)?;
+    // Firma: in ordine o coi byte scambiati (EEPROM scritta da una macchina big endian).
+    let swap = match eeprom(r, 0)? {
+        EEPROM_MAGIC => false,
+        m if m.swap_bytes() == EEPROM_MAGIC => true,
+        m => return Err(HwError::Eeprom(m)),
+    };
+    let mut word = |w: u32| eeprom(r, EEP4K + w).map(|v| if swap { v.swap_bytes() } else { v });
+    // Intestazione 4k: lunghezza, somma, versione, capacità, regDmn[2], macAddr[6].
+    let reg_domain = word(4)?;
+    let mut mac = [0u8; 6];
+    for i in 0..3 {
+        mac[2 * i..2 * i + 2].copy_from_slice(&word(6 + i as u32)?.to_le_bytes());
+    }
+    Ok(Info { version, revision, mac, reg_domain })
+}

@@ -9,6 +9,7 @@
 //! primo) passerà i frame EAPOL e dati a queste funzioni.
 #![no_std]
 
+pub mod ar9271;
 pub mod ccmp;
 pub mod htc;
 pub mod mac;

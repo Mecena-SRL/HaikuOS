@@ -1,11 +1,12 @@
 //! Chiavetta Wi-Fi Atheros AR9271 (driver Linux ath9k_htc) su xHCI: riconoscimento, endpoint,
 //! firmware aperto `htc_9271-1.4.0.fw` dalla sandbox firmware (`fwbox`), avvio HTC e versione
-//! del firmware via WMI. Il protocollo è in `haiku_wifi::htc` (sans-io, provato con vettori).
-//! Radio, scansione e WPA vengono dopo. Mai provato su una chiavetta vera.
+//! del firmware via WMI, accensione del chip ed EEPROM (`haiku_wifi::ar9271`). Protocollo in
+//! `haiku_wifi::htc` (sans-io, provato con vettori). Canali, ricezione e WPA vengono dopo. Mai provato su una chiavetta vera.
 
 use alloc::format;
 use core::ptr::copy_nonoverlapping;
 
+use haiku_wifi::ar9271 as ar;
 use haiku_wifi::htc::{self, Htc, Wmi, WmiIn};
 
 use crate::blkdev::Dma;
@@ -58,6 +59,31 @@ fn endpoints(cfg: &[u8]) -> Option<[(u8, u32, u32, u32); 4]> {
     eps.iter().all(|e| e.0 != 0).then_some(eps)
 }
 
+/// Registri del chip via WMI (letture e scritture con risposta).
+impl ar::Regs for Ar9271 {
+    fn read(&mut self, reg: u32) -> Option<u32> {
+        let mut out = [0u8; 64];
+        let built = self.wmi.reg_read(&mut out, self.htc.ep[htc::SVC_WMI], &[reg]);
+        let (msg, m) = self.call(&out, built)?;
+        let Some(WmiIn::Reply { body, .. }) = htc::wmi_parse(&msg[..m]) else { return None };
+        let v = htc::reg_values(body).next();
+        v
+    }
+
+    fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
+        let mut out = [0u8; 320];
+        let built = self.wmi.reg_write(&mut out, self.htc.ep[htc::SVC_WMI], w);
+        self.call(&out, built).map(|_| ())
+    }
+
+    fn delay_us(&mut self, us: u32) {
+        let end = crate::timer::now_us() + us as u64;
+        while crate::timer::now_us() < end {
+            core::hint::spin_loop();
+        }
+    }
+}
+
 impl Ar9271 {
     /// Trasferimento su una pipe (`len` byte dal buffer d'uscita o nel buffer d'ingresso).
     fn xfer(&mut self, k: usize, len: usize, us: u64) -> Option<usize> {
@@ -102,21 +128,27 @@ impl Ar9271 {
         Ok(())
     }
 
-    /// Versione del firmware (WMI GET_FW_VERSION): (maggiore, minore).
-    fn fw_version(&mut self) -> Option<(u16, u16)> {
-        let mut out = [0u8; 64];
-        let (n, seq) = self.wmi.command(&mut out, self.htc.ep[htc::SVC_WMI], htc::WMI_GET_FW_VERSION, &[])?;
+    /// Comando WMI già scritto in `out` (byte, numero) e risposta con lo stesso numero.
+    fn call(&mut self, out: &[u8], built: Option<(usize, u16)>) -> Option<([u8; 64], usize)> {
+        let (n, seq) = built?;
         self.send(REG_OUT, &out[..n])?;
         let mut msg = [0u8; 64];
         for _ in 0..4 {
             let m = self.recv(&mut msg, 500_000)?;
-            if let Some(WmiIn::Reply { seq: s, body, .. }) = htc::wmi_parse(&msg[..m]) {
-                if s == seq && body.len() >= 4 {
-                    return Some((u16::from_be_bytes([body[0], body[1]]), u16::from_be_bytes([body[2], body[3]])));
-                }
+            if matches!(htc::wmi_parse(&msg[..m]), Some(WmiIn::Reply { seq: s, .. }) if s == seq) {
+                return Some((msg, m));
             }
         }
         None
+    }
+
+    /// Versione del firmware (WMI GET_FW_VERSION): (maggiore, minore).
+    fn fw_version(&mut self) -> Option<(u16, u16)> {
+        let mut out = [0u8; 64];
+        let built = self.wmi.command(&mut out, self.htc.ep[htc::SVC_WMI], htc::WMI_GET_FW_VERSION, &[]);
+        let (msg, m) = self.call(&out, built)?;
+        let Some(WmiIn::Reply { body, .. }) = htc::wmi_parse(&msg[..m]) else { return None };
+        Some((u16::from_be_bytes([*body.first()?, *body.get(1)?]), u16::from_be_bytes([*body.get(2)?, *body.get(3)?])))
     }
 
     /// Porta `p`: se c'è un AR9271, endpoint configurati. Altrimenti il controller torna indietro.
@@ -163,6 +195,16 @@ pub fn init() {
         Ok(()) => {
             let v = a.fw_version().map_or(alloc::string::String::from("?"), |(x, y)| format!("{}.{}", x, y));
             puts(&format!("[ok] wifi AR9271: firmware {} avviato, HTC pronto ({} crediti)\n", v, a.htc.credits));
+            match ar::init(&mut a) {
+                Ok(i) => {
+                    let m = i.mac;
+                    puts(&format!(
+                        "[ok] wifi AR9271: chip {:x} rev {}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, dominio {:#x}\n",
+                        i.version, i.revision, m[0], m[1], m[2], m[3], m[4], m[5], i.reg_domain
+                    ));
+                }
+                Err(e) => return puts(&format!("[wifi] AR9271 radio: {:?}\n", e)),
+            }
             // SAFETY: chiamata una volta all'avvio, dal core 0, prima di chiunque la legga.
             unsafe { *core::ptr::addr_of_mut!(DEV) = Some(a) };
         }
