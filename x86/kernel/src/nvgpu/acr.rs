@@ -38,7 +38,7 @@ fn align(x: usize, a: usize) -> usize {
     x.div_ceil(a) * a
 }
 
-fn wait(us: u64, mut f: impl FnMut() -> bool) -> bool {
+pub(super) fn wait(us: u64, mut f: impl FnMut() -> bool) -> bool {
     let t0 = timer::now_us();
     while !f() {
         if timer::now_us() - t0 > us {
@@ -577,7 +577,13 @@ pub(super) fn run(c: &mut Ce) {
         let b = q.bootstrap(FECS, "FECS").and_then(|_| q.bootstrap(GPCCS, "GPCCS"));
         if b.is_ok() {
             log("[ok] NVIDIA: FECS e GPCCS caricati da SEC2 (firme LS accettate)");
-            log(&super::gr::topology(r).map_or_else(|e| format!("[nv] {}", e), |t| super::gr::topo_line(&t)));
+            match super::gr::topology(r) {
+                Ok(t) => {
+                    log(&super::gr::topo_line(&t));
+                    log(&super::gr::init(r, &t));
+                }
+                Err(e) => log(&format!("[nv] {}", e)),
+            }
         }
         let u = q.unload();
         b.and(u)
@@ -591,5 +597,5 @@ pub(super) fn run(c: &mut Ce) {
         Ok(()) => log("[ok] NVIDIA: SEC2 fermo, WPR riaperta (ACR unload su PMU)"),
         Err(e) => log(&format!("[nv] ACR unload: {} (la WPR resta chiusa, fuori dallo schermo)", e)),
     }
-    log("[nv] GR: avvio dei falcon, contesto d'oro e PASCAL_COMPUTE_B non ancora scritti, fermo qui");
+    log("[nv] GR: ZBC, avvio dei falcon, contesto d'oro e PASCAL_COMPUTE_B non ancora scritti, fermo qui");
 }
