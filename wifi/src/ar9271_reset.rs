@@ -1,7 +1,7 @@
 //! Reset della radio su un canale (`ath9k_hw_reset` di ath9k, `hw.c`, per l'AR9271 su USB):
 //! sveglia, reset del chip e PLL, tabelle iniziali e registri del canale. Valori da `reg.h`,
 //! `phy.h`, `ar5008_phy.c`, `ar9002_phy.c` (ISC, vedi l'intestazione di `ar9271.rs`).
-//! Passi ancora da portare, in ordine: potenza TX, sintonia, valori della scheda, calibrazione.
+//! Passi ancora da portare, in ordine: potenza TX, calibrazione, ricezione.
 
 use super::{set_reset, HwError, Info, Regs, RTC_FORCE_WAKE, RTC_STATUS, RTC_STATUS_ON};
 
@@ -241,14 +241,15 @@ fn cmn_spur<R: Regs>(r: &mut R, bin: i32) -> Result<(), HwError> {
     r.write(&w).ok_or(IO)
 }
 
-/// Sintonia, dopo `start` (in `ath9k_hw_reset`: MFP, pendenza, spurie, poi i valori della
-/// scheda, modo stazione, sintetizzatore). Modo stazione senza BSSID: indirizzo nostro, maschera
+/// Sintonia, dopo `start` (in `ath9k_hw_reset`: MFP, pendenza, spurie, valori della scheda,
+/// modo stazione, sintetizzatore). Modo stazione senza BSSID: indirizzo nostro, maschera
 /// piena, AID 0.
 pub fn tune<R: Regs>(r: &mut R, info: &Info, c: Chan, s: Saved) -> Result<(), HwError> {
     // `ath9k_hw_init_mfp`: Retry, PwrMgt e MoreData a 0 nell'AAD CCMP dei frame di gestione.
     field(r, 0x8060, 0xFFFF_0000, 16, 0xc7ff)?;
     delta_slope(r, c)?;
     spur(r, info, c)?;
+    board(r, info, c)?;
     // `ath9k_hw_reset_opmode`: RTS di base, MIC, ricerca chiavi multicast; i 16 bit bassi sono
     // la parte alta del MAC.
     rmw(r, STA_ID1, s.sta_id1_11b | 0x0080_0000 | 0x0800_0000 | 0x8000_0000, !0xFFFF)?;
@@ -280,4 +281,82 @@ fn synth<R: Regs>(r: &mut R, c: Chan) -> Result<(), HwError> {
     let txctl = r.read(0xa204).ok_or(IO)?;
     r.write(&[(0xa204, if f == 2484 { txctl | 0x10 } else { txctl & !0x10 })]).ok_or(IO)?;
     r.write(&[(0x9874, keep | 1 << 29 | 1 << 28 | f * 0x10000 / 15)]).ok_or(IO)
+}
+
+/// Valori della scheda dall'EEPROM (`ath9k_hw_4k_set_board_values` per l'AR9271): antenne,
+/// guadagni e attenuazioni, polarizzazione dell'amplificatore (OB/DB), tempi di commutazione,
+/// soglie CCA, scala della banda base.
+pub fn board<R: Regs>(r: &mut R, info: &Info, c: Chan) -> Result<(), HwError> {
+    let e = &info.eep;
+    let b = |o: usize| e.u8(o) as u32;
+    let minor = e.u16(4) & 0xFFF;
+    r.write(&[(0x9964, e.u32(56))]).ok_or(IO)?; // AR_PHY_SWITCH_COM
+    // `ath9k_hw_4k_set_gain`, catena unica.
+    rmw(r, 0x9960, e.u32(52), 0)?;
+    rmw(r, 0x9920, (b(74) << 5) & 0x7E0 | b(75) & 0x1F, 0x7FF)?;
+    let mut atten = 23;
+    if minor >= 3 {
+        atten = b(62);
+        for g in [0xa20c, 0xa20c + 0x1000] {
+            field(r, g, 0x0001_F000, 12, b(84))?;
+            field(r, g, 0x3F, 0, b(83))?;
+            field(r, g, 0x003E_0000, 17, b(87))?;
+            field(r, g, 0xFC0, 6, b(86))?;
+        }
+    }
+    for g in [0x9848, 0x9848 + 0x1000] {
+        field(r, g, 0x3F80, 7, atten)?;
+        field(r, g, 0x001F_C000, 14, b(63))?;
+    }
+    // Diversità d'antenna (modale versione >= 3).
+    let modal = b(89);
+    if modal >= 3 {
+        let (c1, c2) = (b(91) >> 4, b(93) >> 4);
+        let v = r.read(0x99ac).ok_or(IO)? & !0x7F00_0000;
+        let v = v | (c1 << 24) & 0x0100_0000 | (c2 << 25) & 0x0600_0000 | (c2 >> 2 << 27) & 0x1800_0000;
+        let v = v | (c1 >> 1 << 29) & 0x2000_0000 | (c1 >> 2 << 30) & 0x4000_0000;
+        r.write(&[(0x99ac, v)]).ok_or(IO)?;
+        field(r, 0xa208, 0x2000, 13, c1 >> 3)?;
+    }
+    // OB e DB: nibble bassi e alti dei byte 77/78/88/90/92.
+    let lo = |o: usize| b(o) & 0xF;
+    let (ob, db1, db2) = match modal {
+        0 => ([lo(77); 3], lo(78), lo(78)),
+        1 => ([lo(77), b(77) >> 4, b(77) >> 4], lo(78), lo(88)),
+        _ => ([lo(77), b(77) >> 4, lo(90)], lo(78), lo(88)),
+    };
+    field(r, 0x7828, 0x001C_0000, 18, ob[0])?;
+    field(r, 0x7828, 0x0003_8000, 15, ob[1])?;
+    field(r, 0x7828, 0x7000, 12, ob[2])?;
+    field(r, 0x7828, 0x00E0_0000, 21, db1)?;
+    field(r, 0x782c, 0xE000_0000, 29, db2)?;
+    // Tempi: commutazione, ADC, amplificatore esterno, RX dopo TX, soglia CCA.
+    field(r, 0x9844, 0x3F80, 7, b(61))?;
+    field(r, 0x9850, 0xFF, 0, b(64))?;
+    rmw(r, 0x9834, b(67) << 16 | b(67) << 24 | b(69) | b(69) << 8, 0)?;
+    field(r, 0x9828, 0x00FF_0000, 16, b(68))?;
+    field(r, 0x9864, 0x000F_F000, 12, b(70))?;
+    field(r, 0x99b8, 0xFF, 0, b(70))?;
+    if minor >= 2 {
+        field(r, 0x9824, 0xFF, 0, b(80))?;
+        field(r, 0x9824, 0xFF00, 8, b(81))?;
+    }
+    if minor >= 3 && c.ht40.is_some() {
+        field(r, 0x9844, 0x3F80, 7, b(85))?;
+    }
+    // Scala della banda base (solo guadagno TX normale).
+    let scale = b(98) & 0x1F;
+    if b(31) == 0 && scale != 0 {
+        let six = 1 | 1 << 5 | 1 << 10 | 1 << 15 | 1 << 20 | 1 << 25;
+        for reg in [0xa278, 0xa394, 0xa3dc] {
+            rmw(r, reg, six * scale, six * 0x1F)?;
+        }
+        let m = 1 | 1 << 5 | 1 << 15;
+        rmw(r, 0xa27c, m * scale, m * 0x1F)?;
+        let m = 1 | 1 << 5;
+        for reg in [0xa398, 0xa3e0] {
+            rmw(r, reg, m * scale, m * 0x1F)?;
+        }
+    }
+    Ok(())
 }

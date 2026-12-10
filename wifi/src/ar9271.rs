@@ -162,8 +162,9 @@ pub fn init<R: Regs>(r: &mut R) -> Result<Info, HwError> {
         m => return Err(HwError::Eeprom(m)),
     };
     let mut e = Eeprom { bytes: [0; EEP4K_SIZE], swap };
+    // Su USB il firmware risponde con la parola già letta (`ath9k_hw_usb_gen_fill_eeprom`).
     for w in 0..EEP4K_SIZE / 2 {
-        let v = eeprom(r, EEP4K + w as u32)?;
+        let v = r.read(EEPROM + ((EEP4K + w as u32) << 2)).ok_or(HwError::Io)? as u16;
         e.bytes[2 * w..2 * w + 2].copy_from_slice(&(if swap { v.swap_bytes() } else { v }).to_le_bytes());
     }
     // Somma XOR delle prime `length` parole = 0xffff; versione maggiore 0xE, minore >= 1.
