@@ -202,6 +202,11 @@ pub fn init() {
                         "[ok] wifi AR9271: chip {:x} rev {}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, dominio {:#x}\n",
                         i.version, i.revision, m[0], m[1], m[2], m[3], m[4], m[5], i.reg_domain
                     ));
+                    // Canale 6 (2437 MHz, 20 MHz): il primo reset passa dal reset della radio.
+                    match ar::reset::start(&mut a, &i, ar::reset::Chan { mhz: 2437, ht40: None }, true) {
+                        Ok(_) => puts("[ok] wifi AR9271: chip resettato, PLL e tabelle radio scritte (canale 6)\n"),
+                        Err(e) => return puts(&format!("[wifi] AR9271 reset: {:?}\n", e)),
+                    }
                 }
                 Err(e) => return puts(&format!("[wifi] AR9271 radio: {:?}\n", e)),
             }

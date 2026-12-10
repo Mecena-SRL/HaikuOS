@@ -81,14 +81,20 @@ pub fn power_on<R: Regs>(r: &mut R) -> Result<(), HwError> {
     r.delay_us(2);
     r.write(&[(RC, 0), (RTC_RESET, 1)]).ok_or(io)?;
     wait(r, RTC_STATUS, 0xF, RTC_STATUS_ON)?;
-    // Reset caldo: se il bus ha segnalato un timeout, si spengono i suoi interrupt.
+    set_reset(r, false)
+}
+
+/// Reset del MAC, caldo o freddo (`ath9k_hw_set_reset`): se il bus ha segnalato un timeout, si
+/// spengono prima i suoi interrupt.
+fn set_reset<R: Regs>(r: &mut R, cold: bool) -> Result<(), HwError> {
+    let io = HwError::Io;
     r.write(&[RTC_FORCE_WAKE]).ok_or(io)?;
     if r.read(INTR_SYNC_CAUSE).ok_or(io)? & SYNC_TIMEOUTS != 0 {
         r.write(&[(INTR_SYNC_ENABLE, 0), (RC, RC_HOSTIF | RC_AHB)]).ok_or(io)?;
     } else {
         r.write(&[(RC, RC_AHB)]).ok_or(io)?;
     }
-    r.write(&[(RTC_RC, 1)]).ok_or(io)?;
+    r.write(&[(RTC_RC, if cold { 3 } else { 1 })]).ok_or(io)?;
     r.delay_us(100);
     r.write(&[(RTC_RC, 0)]).ok_or(io)?;
     wait(r, RTC_RC, 0x3, 0)?;
@@ -111,6 +117,9 @@ pub struct Info {
     pub reg_domain: u16,
     /// Amplificatore ad alta potenza (`txGainType` 1): sceglie la tabella del guadagno TX.
     pub tx_gain_high: bool,
+    /// Catene di ricezione e trasmissione (l'AR9271 ne ha una: 1).
+    pub rx_mask: u8,
+    pub tx_mask: u8,
 }
 
 /// Identità, accensione ed EEPROM, nell'ordine di `__ath9k_hw_init`.
@@ -135,11 +144,16 @@ pub fn init<R: Regs>(r: &mut R) -> Result<Info, HwError> {
     }
     // Byte 31 dell'intestazione: `txGainType`.
     let tx_gain_high = word(15)? >> 8 == 1;
-    Ok(Info { version, revision, mac, reg_domain, tx_gain_high })
+    // Byte 18 e 19: `rxMask`, `txMask`; il chip ha una catena sola (`fixup_chainmask`).
+    let masks = word(9)?.to_le_bytes();
+    let (rx_mask, tx_mask) = (masks[0] & 1, masks[1] & 1);
+    Ok(Info { version, revision, mac, reg_domain, tx_gain_high, rx_mask: rx_mask.max(1), tx_mask: tx_mask.max(1) })
 }
 
 #[path = "ar9271_ini.rs"]
 mod ini;
+#[path = "ar9271_reset.rs"]
+pub mod reset;
 
 /// `AR_PHY_ADC_SERIAL_CTL`: convertitori interni o radio esterna.
 const ADC_SERIAL_CTL: u32 = 0x9830;
