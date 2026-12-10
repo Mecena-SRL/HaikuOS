@@ -1,13 +1,16 @@
 //! Chiavetta Wi-Fi Atheros AR9271 (driver Linux ath9k_htc) su xHCI: riconoscimento, endpoint,
 //! firmware aperto `htc_9271-1.4.0.fw` dalla sandbox firmware (`fwbox`), avvio HTC e versione
 //! del firmware via WMI, accensione del chip ed EEPROM (`haiku_wifi::ar9271`). Protocollo in
-//! `haiku_wifi::htc` (sans-io, provato con vettori). Canali, ricezione e WPA vengono dopo. Mai provato su una chiavetta vera.
+//! `haiku_wifi::htc` (sans-io, provato con vettori). Reset, sintonia, calibrazione e avvio
+//! della ricezione da `haiku_wifi::ar9271`; all'avvio ascolta il canale 6 per mezzo secondo e
+//! scrive le reti viste. Associazione e WPA vengono dopo. Mai provato su una chiavetta vera.
 
 use alloc::format;
 use core::ptr::copy_nonoverlapping;
 
 use haiku_wifi::ar9271 as ar;
 use haiku_wifi::htc::{self, Htc, Wmi, WmiIn};
+use haiku_wifi::mac::{parse_bss, Scan};
 
 use crate::blkdev::Dma;
 use crate::console::puts;
@@ -21,6 +24,9 @@ const REG_IN: usize = 2;
 const REG_OUT: usize = 3;
 /// Buffer: uscita a 0, ingresso a 4 KB.
 const IN_BUF: usize = 4096;
+/// Pipe RX: anello 1, buffer proprio da 16 KB (`MAX_RX_BUF_SIZE` di ath9k_htc).
+const RX: usize = 1;
+const RX_LEN: usize = 16384;
 
 pub struct Ar9271 {
     hc: Hc,
@@ -28,6 +34,9 @@ pub struct Ar9271 {
     rings: [Ring; 4],
     _ring_mem: Dma,
     bufs: Dma,
+    rx_buf: Dma,
+    /// Trasferimento RX in volo (TRB), se c'è.
+    rx_trb: Option<u64>,
     pub htc: Htc,
     pub wmi: Wmi,
 }
@@ -151,6 +160,55 @@ impl Ar9271 {
         Some((u16::from_be_bytes([*body.first()?, *body.get(1)?]), u16::from_be_bytes([*body.get(2)?, *body.get(3)?])))
     }
 
+    /// Comando WMI con risposta di cui basta l'arrivo.
+    fn wmi_cmd(&mut self, cmd: u16, body: &[u8]) -> Option<()> {
+        let mut out = [0u8; 64];
+        let built = self.wmi.command(&mut out, self.htc.ep[htc::SVC_WMI], cmd, body);
+        self.call(&out, built).map(|_| ())
+    }
+
+    /// Avvio della ricezione dopo il reset (`ath9k_htc_start`), filtro da scansione.
+    fn start_rx(&mut self) -> Option<()> {
+        self.wmi_cmd(ar::rx::WMI_SET_MODE, &ar::rx::MODE_11NG)?;
+        self.wmi_cmd(ar::rx::WMI_ATH_INIT, &[])?;
+        self.wmi_cmd(ar::rx::WMI_START_RECV, &[])?;
+        ar::rx::start(self, ar::rx::FILTER_SCAN).ok()?;
+        self.wmi_cmd(ar::rx::WMI_TARGET_IC_UPDATE, &ar::rx::CAP_TARGET)
+    }
+
+    /// Ascolta la pipe RX per `ms` millisecondi: trame buone e reti (beacon e risposte), le 8
+    /// più forti. Un trasferimento resta sempre in volo nel buffer RX, che nessun altro usa.
+    fn listen(&mut self, ms: u64) -> (usize, Scan<8>) {
+        let (mut good, mut nets) = (0, Scan::default());
+        let end = crate::timer::now_us() + ms * 1000;
+        let (slot, d) = (self.dev.slot, dci(htc::PIPE_RX));
+        while crate::timer::now_us() < end {
+            let trb = match self.rx_trb {
+                Some(t) => t,
+                None => {
+                    let t = self.rings[RX].push(self.rx_buf.phys, RX_LEN as u32, TRB_NORMAL << 10 | IOC | ISP);
+                    self.hc.ring_db(slot, d);
+                    *self.rx_trb.insert(t)
+                }
+            };
+            let left = end.saturating_sub(crate::timer::now_us());
+            let Some(e) = self.hc.wait(left, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == d && e.param == trb) else { break };
+            self.rx_trb = None;
+            if !matches!(e.code(), 1 | 13) {
+                continue;
+            }
+            let n = RX_LEN.saturating_sub((e.status & 0xFF_FFFF) as usize);
+            for p in htc::rx_stream(&self.rx_buf.bytes()[..n]) {
+                let Some(f) = ar::rx::frame(p).filter(|f| f.status == 0) else { continue };
+                good += 1;
+                if let Some(b) = parse_bss(f.data, f.rssi) {
+                    nets.add(b);
+                }
+            }
+        }
+        (good, nets)
+    }
+
     /// Porta `p`: se c'è un AR9271, endpoint configurati. Altrimenti il controller torna indietro.
     fn attach(mut hc: Hc, p: usize) -> Result<Ar9271, Hc> {
         let Some(mut d) = hc.address(p) else { return Err(hc) };
@@ -164,8 +222,8 @@ impl Ar9271 {
             let n = hc.config_desc(&mut d, 0)?;
             endpoints(hc.ctrl_buf(n))
         })();
-        let parts = eps.and_then(|e| Some((e, Dma::new(2)?, Dma::new(1)?)));
-        let Some((eps, ring_mem, bufs)) = parts else {
+        let parts = eps.and_then(|e| Some((e, Dma::new(2)?, Dma::new(1)?, Dma::new(2)?)));
+        let Some((eps, ring_mem, bufs, rx_buf)) = parts else {
             hc.disable(d);
             return Err(hc);
         };
@@ -178,7 +236,7 @@ impl Ar9271 {
             hc.disable(d);
             return Err(hc);
         }
-        Ok(Ar9271 { hc, dev: d, rings, _ring_mem: ring_mem, bufs, htc: Htc::default(), wmi: Wmi::default() })
+        Ok(Ar9271 { hc, dev: d, rings, _ring_mem: ring_mem, bufs, rx_buf, rx_trb: None, htc: Htc::default(), wmi: Wmi::default() })
     }
 }
 
@@ -204,9 +262,19 @@ pub fn init() {
                     ));
                     // Canale 6 (2437 MHz, 20 MHz): il primo reset passa dal reset della radio.
                     let ch = ar::reset::Chan { mhz: 2437, ht40: None };
+                    a.wmi_cmd(ar::rx::WMI_FLUSH_RECV, &[]);
                     match ar::reset::start(&mut a, &i, ch, true).and_then(|s| ar::reset::tune(&mut a, &i, ch, s)) {
-                        Ok(()) => puts("[ok] wifi AR9271: chip resettato, radio sintonizzata sul canale 6\n"),
+                        Ok(()) => puts("[ok] wifi AR9271: chip resettato, radio calibrata sul canale 6\n"),
                         Err(e) => return puts(&format!("[wifi] AR9271 reset: {:?}\n", e)),
+                    }
+                    if a.start_rx().is_none() {
+                        return puts("[wifi] AR9271: avvio della ricezione rifiutato\n");
+                    }
+                    let (good, nets) = a.listen(500);
+                    puts(&format!("[ok] wifi AR9271: ricezione avviata, {} trame in 0,5 s, {} reti\n", good, nets.iter().count()));
+                    for b in nets.iter() {
+                        let name = core::str::from_utf8(b.ssid()).unwrap_or("?");
+                        puts(&format!("[wifi]   {} ({} dBm)\n", name, b.rssi));
                     }
                 }
                 Err(e) => return puts(&format!("[wifi] AR9271 radio: {:?}\n", e)),
