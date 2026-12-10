@@ -27,7 +27,20 @@ if [[ " ${FEATURES//,/ } " == *" nv-ce "* ]]; then
         -cf build/iso/boot/nvfw.tar -C ../firmware nvidia
     cp ../firmware/nvidia/LICENCE.nvidia build/iso/boot/
 fi
-grub-mkrescue -o build/haikuos.iso build/iso
+# Avvio verificato: GRUB porta la chiave pubblica nel suo nucleo e rifiuta ogni file senza firma
+# valida (grub.cfg, loader, kernel, moduli). Moduli e font solo dentro il nucleo: sul disco non
+# c'è nulla da caricare senza firma. Chiave vera: GNUPGHOME + HAIKU_BOOT_KEY; altrimenti una di prova.
+if [ -z "${HAIKU_BOOT_KEY:-}" ]; then
+    export GNUPGHOME="$ROOT/build/gnupg" HAIKU_BOOT_KEY="HaikuOS boot test"
+    [ -d "$GNUPGHOME" ] || { mkdir -m700 -p "$GNUPGHOME"
+        gpg -q --batch --passphrase '' --quick-gen-key "$HAIKU_BOOT_KEY" rsa3072 sign never; }
+    echo "avviso: chiave di avvio di prova (build/gnupg)"
+fi
+gpg -q --batch --yes --export "$HAIKU_BOOT_KEY" > build/boot.pub
+find build/iso -type f -exec gpg -q --batch --yes -u "$HAIKU_BOOT_KEY" --detach-sign {} \;
+grub-mkrescue -k build/boot.pub --install-modules="" --fonts="" --locales="" --themes="" \
+    --modules="normal part_msdos part_gpt iso9660 search multiboot2 all_video gfxterm serial test echo pgp gcry_rsa gcry_sha256 gcry_sha512" \
+    -o build/haikuos.iso build/iso
 rm -rf build/iso
 xorriso -indev build/haikuos.iso -report_el_torito plain 2>/dev/null | grep -q "UEFI" \
     || { echo "ISO senza avvio UEFI"; exit 1; }

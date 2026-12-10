@@ -73,7 +73,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 | Permessi delle app | `caps/` esiste ma non è applicato: le app sono compilate nel kernel, un controllo oggi sarebbe solo di facciata | Permessi per app con richiesta all'utente | Dopo ring 3: manifest di permessi per programma, controllati dal monolite |
 | Accesso | ✅ La schermata di blocco chiede la password (PBKDF2), con attesa crescente dopo gli errori; si imposta in Impostazioni (PR #455). Prima entrava con Invio | Password, biometria | Chiederla al primo avvio della scrivania |
 | Aggiornamenti | ✅ Firmati Ed25519 con chiave fissata a compilazione, niente build vecchie (PR #451). Prima solo SHA-256 | Firmati (tutti e tre) | Generare la chiave di rilascio vera fuori dal repo (`devtools pubkey`) |
-| Avvio verificato | No: il boot carica il kernel senza controlli | Secure Boot, catena firmata | Checksum CRC-32C, poi firma del kernel |
+| Avvio verificato | ✅ ISO: GRUB rifiuta config, loader e kernel senza firma valida (`mkiso.sh`, `test-verified-boot.sh`). Disco BIOS senza controllo | Secure Boot, catena firmata | GRUB firmato per Secure Boot (shim/chiavi proprie) |
 | W^X / NX | ✅ Codice in sola lettura, dati non eseguibili, CR0.WP (PR #459) | W^X, ASLR, CFI | ASLR del kernel, poi CFI |
 | Cifratura disco | Kintsugi cifrato con Argon2id | FileVault, BitLocker, LUKS | Già pari sulla carta, **da verificare** su hardware |
 | Firewall, VPN | NAT con firewall a stato, WireGuard | Sì | Pari sulla carta |
