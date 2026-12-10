@@ -51,7 +51,7 @@ fn identita_accensione_eeprom() {
     for swap in [false, true] {
         let mut c = Chip::new(SREV, swap);
         let i = init(&mut c).unwrap();
-        assert_eq!(i, Info { version: 0x140, revision: 1, mac: [0, 0x22, 0x33, 0x44, 0x55, 0x66], reg_domain: 0x37, tx_gain_high: false });
+        assert_eq!(i, Info { version: 0x140, revision: 1, mac: [0, 0x22, 0x33, 0x44, 0x55, 0x66], reg_domain: 0x37, tx_gain_high: false, rx_mask: 1, tx_mask: 1 });
         // Reset: forza sveglia, RTC giù e su, reset caldo del MAC e uscita.
         assert_eq!(&c.writes[..5], &[(0x704c, 3), (0x4000, 1), (0x7040, 0), (0x4000, 0), (0x7040, 1)]);
         assert!(c.writes.ends_with(&[(0x7000, 1), (0x7000, 0), (0x4000, 0)]));
@@ -95,4 +95,28 @@ fn tabelle_iniziali() {
     c.regs.insert(0xa208, 0xffff_ffc0);
     ani_writes(&mut c, false).unwrap();
     assert_eq!(c.regs[&0xa208] & !0x3F, 0xffff_ffc0);
+}
+
+#[test]
+fn reset_sul_canale_6() {
+    let mut c = Chip::new(SREV, false);
+    let info = init(&mut c).unwrap();
+    assert_eq!((info.rx_mask, info.tx_mask), (1, 1));
+    c.regs.insert(0x7044, 0x2);
+    c.writes.clear();
+    let s = reset::start(&mut c, &info, reset::Chan { mhz: 2437, ht40: None }, true).unwrap();
+    assert_eq!(s.def_antenna, 1);
+    let w = &c.writes;
+    let at = |x: (u32, u32)| w.iter().position(|&y| y == x).unwrap();
+    // Reset della radio prima del reset del chip, PLL, porta del MAC, tabelle, modo RF in fondo.
+    assert!(at((0x50044, 0x20)) < at((0x7000, 1)));
+    assert!(at((0x7000, 1)) < at((0x7014, 0x142c)));
+    assert!(at((0x7014, 0x142c)) < at((0x50044, 0x4000)));
+    assert!(at((0x50044, 0x4000)) < at((0x1030, 0x160)));
+    assert_eq!(*w.last().unwrap(), (0xa200, 4));
+    assert_eq!(c.regs[&0x9804], 0x3c0);
+    assert_eq!(c.regs[&0x8048] & 0x0200_0020, 0x0200_0020);
+    // A 40 MHz col secondario sopra: banda dinamica e lato.
+    reset::start(&mut c, &info, reset::Chan { mhz: 2437, ht40: Some(true) }, false).unwrap();
+    assert_eq!(c.regs[&0x9804], 0x3c0 | 0x14);
 }
