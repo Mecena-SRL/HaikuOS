@@ -51,7 +51,7 @@ fn identita_accensione_eeprom() {
     for swap in [false, true] {
         let mut c = Chip::new(SREV, swap);
         let i = init(&mut c).unwrap();
-        assert_eq!(i, Info { version: 0x140, revision: 1, mac: [0, 0x22, 0x33, 0x44, 0x55, 0x66], reg_domain: 0x37 });
+        assert_eq!(i, Info { version: 0x140, revision: 1, mac: [0, 0x22, 0x33, 0x44, 0x55, 0x66], reg_domain: 0x37, tx_gain_high: false });
         // Reset: forza sveglia, RTC giù e su, reset caldo del MAC e uscita.
         assert_eq!(&c.writes[..5], &[(0x704c, 3), (0x4000, 1), (0x7040, 0), (0x4000, 0), (0x7040, 1)]);
         assert!(c.writes.ends_with(&[(0x7000, 1), (0x7000, 0), (0x4000, 0)]));
@@ -76,4 +76,23 @@ fn altro_chip_o_rtc_spento() {
         fn delay_us(&mut self, _: u32) {}
     }
     assert_eq!(init(&mut Dead(Chip::new(SREV, false))), Err(HwError::Timeout(0x7044)));
+}
+
+#[test]
+fn tabelle_iniziali() {
+    let mut c = Chip::new(SREV, false);
+    c.eeprom[64 + 15] = 0x0100; // txGainType = alta potenza
+    assert!(init(&mut c).unwrap().tx_gain_high);
+    let w: Vec<_> = ini_writes(false, false).collect();
+    // 3 di preparazione + 303 modo + 33 guadagno + 325 comuni (righe delle tabelle di ath9k).
+    assert_eq!(w.len(), 3 + 303 + 33 + 325);
+    assert_eq!(w[3], (0x1030, 0x160)); // prima riga del modo, colonna 2G HT20
+    assert_eq!(ini_writes(true, false).nth(3), Some((0x1030, 0x2c0)));
+    c.writes.clear();
+    assert_eq!(write_all(&mut c, w.into_iter()), Ok(664));
+    assert_eq!(c.writes.len(), 664);
+    // ANI: CCK_DETECT tiene i bit letti fuori dalla soglia.
+    c.regs.insert(0xa208, 0xffff_ffc0);
+    ani_writes(&mut c, false).unwrap();
+    assert_eq!(c.regs[&0xa208] & !0x3F, 0xffff_ffc0);
 }
