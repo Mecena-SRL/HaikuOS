@@ -51,6 +51,8 @@ pub enum Call {
     Send { len: u16 },
     /// Suona per `ms` millisecondi. Richiede `AUDIO`.
     Play { ms: u32 },
+    /// Prossimo tasto per l'app (solo se la sua finestra ha il fuoco). Richiede `INPUT`.
+    Input,
 }
 
 /// Limiti fissi delle chiamate di contenuto. Il monolite li ricontrolla sempre.
@@ -68,6 +70,8 @@ pub enum Reply {
     Ok,
     /// Lettura riuscita: `n` byte copiati nella pagina dati dell'app, dall'inizio.
     Data(u16),
+    /// Tasto per l'app (codice Unicode o tasto speciale). Nessun tasto: `Ok`.
+    Key(u32),
     Denied(Deny),
 }
 
@@ -154,6 +158,7 @@ impl Call {
                 b[0] = 7;
                 b[1..5].copy_from_slice(&ms.to_le_bytes());
             }
+            Call::Input => b[0] = 8,
         }
         b
     }
@@ -175,6 +180,7 @@ impl Call {
             }),
             (CALL_BYTES, 6) => Some(Call::Send { len: u16::from_le_bytes([b[1], b[2]]) }),
             (CALL_BYTES, 7) => Some(Call::Play { ms: u32::from_le_bytes([b[1], b[2], b[3], b[4]]) }),
+            (CALL_BYTES, 8) => Some(Call::Input),
             _ => None,
         }
     }
@@ -192,6 +198,10 @@ impl Reply {
             Reply::Data(n) => {
                 b[0] = 0x84;
                 b[1..3].copy_from_slice(&n.to_le_bytes());
+            }
+            Reply::Key(k) => {
+                b[0] = 0x85;
+                b[1..5].copy_from_slice(&k.to_le_bytes());
             }
             Reply::Denied(d) => {
                 b[0] = 0x82;
@@ -213,6 +223,7 @@ impl Reply {
             (0x82, 3) => Some(Reply::Denied(Deny::NoPerm)),
             (0x83, _) => Some(Reply::Ok),
             (0x84, _) => Some(Reply::Data(u16::from_le_bytes([b[1], b[2]]))),
+            (0x85, _) => Some(Reply::Key(u32::from_le_bytes([b[1], b[2], b[3], b[4]]))),
             _ => None,
         }
     }
@@ -277,6 +288,22 @@ pub fn draw_with_data<D: Screen, const N: usize>(sb: &Sandboxes<N>, scr: &mut D,
     }
 }
 
+/// Coda dei tasti nel monolite: il compositore ci mette i tasti della finestra col fuoco.
+pub trait Keys {
+    fn next(&mut self, app: u8) -> Option<u32>;
+}
+
+/// `Input`: dopo il permesso, il prossimo tasto dell'app o `Ok` se non ce ne sono.
+pub fn input_with<K: Keys, const N: usize>(sb: &Sandboxes<N>, keys: &mut K, app: u8) -> Reply {
+    let Some(Some(s)) = sb.slots.get(app as usize) else {
+        return Reply::Denied(Deny::UnknownApp);
+    };
+    match content(s.caps, Call::Input) {
+        Reply::Ok => keys.next(app).map_or(Reply::Ok, Reply::Key),
+        r => r,
+    }
+}
+
 /// Chiamate di contenuto: prima il permesso, poi i limiti fissi. Non tocca il registro.
 fn content(caps: Caps, c: Call) -> Reply {
     let (need, ok) = match c {
@@ -284,6 +311,7 @@ fn content(caps: Caps, c: Call) -> Reply {
         Call::Read { len, .. } => (Caps::FS_READ, (1..=MAX_READ).contains(&len)),
         Call::Send { len } => (Caps::NET, (1..=MAX_SEND).contains(&len)),
         Call::Play { ms } => (Caps::AUDIO, (1..=MAX_PLAY_MS).contains(&ms)),
+        Call::Input => (Caps::INPUT, true),
         _ => return Reply::Denied(Deny::BadCall),
     };
     if !caps.has(need) {
@@ -359,7 +387,7 @@ impl<const N: usize> Sandboxes<N> {
                 self.slots[app as usize] = None;
                 return Reply::Granted(Res::default());
             }
-            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } => {
+            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input => {
                 return content(s.caps, call);
             }
         };
