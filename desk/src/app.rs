@@ -452,6 +452,8 @@ pub trait App {
     fn key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) -> bool {
         false
     }
+    /// Finestra ridotta (vero) o di nuovo visibile: prima di ogni `tick`.
+    fn background(&mut self, _bg: bool) {}
     /// Avanza le animazioni. True se serve ridisegnare.
     fn tick(&mut self, _cx: &mut Ctx) -> bool {
         false

@@ -831,8 +831,9 @@ static mut ISO_ENTRY: [u64; 2] = [0; 2];
 /// Falso se non parte o se è uscita/guasta: la prossima chiamata la ricarica da capo.
 /// Solo dal ciclo della scrivania, sul core 0.
 /// `allow`: permessi concessi dall'utente; l'app riceve solo quelli chiesti nel suo manifest, e
-/// quelli tolti mentre gira le vengono revocati al fotogramma dopo.
-pub fn iso_frame(prog: u8, allow: u32, px: &mut [u8]) -> bool {
+/// quelli tolti mentre gira le vengono revocati al fotogramma dopo. `bg`: finestra ridotta; senza
+/// `BACKGROUND` l'app resta ferma finché non torna visibile, con il permesso gira col minimo.
+pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     let Some(&(app, elf)) = ISO_PROGS.get(prog as usize) else { return false };
     // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_ENTRY`.
     let entry = unsafe { &mut (*addr_of_mut!(ISO_ENTRY))[prog as usize] };
@@ -847,12 +848,16 @@ pub fn iso_frame(prog: u8, allow: u32, px: &mut [u8]) -> bool {
         let Some(e) = space(app).load_elf(elf, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
         *entry = e;
     }
-    with_mono(|m| {
+    let run = with_mono(|m| {
         let drop = m.sb.caps(app).map_or(haiku_caps::Caps::none(), |c| c.without(allow));
         if drop != haiku_caps::Caps::none() {
             m.sb.revoke(&mut m.q, app, drop);
         }
+        m.sb.set_background(&mut m.q, app, bg).unwrap_or(true)
     });
+    if !run {
+        return true;
+    }
     if run_slice(app, 0, *entry) != PREEMPTED {
         *entry = 0;
         return false;

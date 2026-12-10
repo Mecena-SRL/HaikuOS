@@ -26,10 +26,11 @@ pub enum Pane {
     Keys,
     Updates,
     Security,
+    Privacy,
     Configurator,
 }
 
-const PANES: [(Pane, Sym, &str, u32); 9] = [
+const PANES: [(Pane, Sym, &str, u32); 10] = [
     (Pane::Appearance, Sym::Brush, "Aspetto", 0x0A84FF),
     (Pane::Dock, Sym::Dock, "Scrivania e Dock", 0x5E5CE6),
     (Pane::Windows, Sym::Window, "Finestre", 0x30B0C7),
@@ -38,6 +39,7 @@ const PANES: [(Pane, Sym, &str, u32); 9] = [
     (Pane::Keys, Sym::Keyboard, "Tastiera e scorciatoie", 0x636366),
     (Pane::Updates, Sym::Download, "Aggiornamenti", 0x32ADE6),
     (Pane::Security, Sym::Lock, "Password e sicurezza", 0xFF3B30),
+    (Pane::Privacy, Sym::Control, "Privacy e permessi", 0x5856D6),
     (Pane::Configurator, Sym::Sliders, "Configuratore", 0x8E8E93),
 ];
 
@@ -113,6 +115,13 @@ impl Settings {
             }
             111 => {
                 self.updates.install(None);
+                return;
+            }
+            // Permessi delle app isolate: 200 + programma * 8 + bit.
+            200..=263 => {
+                let (prog, bit) = ((id - 200) / 8, 1u32 << ((id - 200) % 8));
+                let name = crate::apps::iso::PROGS[prog as usize].title;
+                crate::perms::set(name, bit, crate::perms::get(name).1 & bit == 0);
                 return;
             }
             112 => {
@@ -510,6 +519,26 @@ impl App for Settings {
                 p.text(area.x, y, th.fs_small, "Solo l'hash Argon2id va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", th.text2);
                 y += th.fs + 12;
             }
+            Pane::Privacy => {
+                let rows: Vec<(usize, u32)> = (0..crate::apps::iso::PROGS.len())
+                    .flat_map(|i| (0..8).map(move |b| (i, 1u32 << b)))
+                    .filter(|&(i, b)| crate::apps::iso::wants(i as u8) & b & !haiku_caps::Caps::FREE.bits() != 0)
+                    .collect();
+                if rows.is_empty() {
+                    self.row(p, cx, Rect::new(area.x, y, area.w, rh), "Nessuna app ha chiesto permessi", "Schermo e tastiera sono liberi per ogni app");
+                    y += rh;
+                } else {
+                    let g = group!(rows.len() as i32);
+                    for (k, &(i, b)) in rows.iter().enumerate() {
+                        let name = crate::apps::iso::PROGS[i].title;
+                        let sub = crate::perms::names(b)[0];
+                        let c = self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), name, sub);
+                        self.toggle_at(p, cx, c, crate::perms::get(name).1 & b != 0, 200 + i as u16 * 8 + b.trailing_zeros() as u16);
+                    }
+                }
+                p.text(area.x, y, th.fs_small, crate::lang::tr("Un permesso tolto vale subito; senza background l'app ridotta si ferma."), th.text2);
+                y += th.fs + 12;
+            }
             Pane::Configurator => {
                 p.text(area.x, y, th.fs_small, "Scelte del configuratore incorporate (design/configurator/defaults.json)", th.text2);
                 y += th.fs + 12;
@@ -587,6 +616,7 @@ impl App for Settings {
             "schermo" => Pane::Display,
             "tasti" => Pane::Keys,
             "sicurezza" | "password" => Pane::Security,
+            "privacy" | "permessi" => Pane::Privacy,
             _ => Pane::Appearance,
         };
         self.scroll = 0;

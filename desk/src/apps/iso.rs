@@ -29,7 +29,8 @@ const KEY_UP: u32 = 0x11_0000;
 pub struct Hooks {
     /// Un turno all'app, poi copia i suoi pixel. Falso se l'app non c'è (più).
     /// Il secondo argomento sono i permessi concessi dall'utente.
-    pub frame: fn(u8, u32, &mut [u8]) -> bool,
+    /// Poi: permessi concessi dall'utente, finestra ridotta (app in background).
+    pub frame: fn(u8, u32, bool, &mut [u8]) -> bool,
     /// Permessi chiesti dal programma (manifest nel suo ELF).
     pub wants: fn(u8) -> u32,
     pub key: fn(u8, u32),
@@ -42,6 +43,11 @@ static mut HOOKS: Option<Hooks> = None;
 /// Vero se il kernel ha collegato le app isolate (sull'host no: restano le app interne).
 pub fn ready() -> bool {
     hooks().is_some()
+}
+
+/// Permessi chiesti dal programma `prog`, 0 senza kernel.
+pub fn wants(prog: u8) -> u32 {
+    hooks().map_or(0, |h| (h.wants)(prog))
 }
 
 /// Dal kernel, prima della scrivania (un solo thread).
@@ -63,13 +69,13 @@ pub struct Iso {
     /// Permessi da chiedere all'utente prima di avviare l'app; pulsanti Non consentire / Consenti.
     ask: u32,
     btn: [Rect; 2],
+    bg: bool,
 }
 
 impl Iso {
     pub fn new(prog: u8) -> Iso {
-        let wants = hooks().map_or(0, |h| (h.wants)(prog));
-        let ask = crate::perms::check(PROGS[prog as usize].title, wants).1;
-        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2] }
+        let ask = crate::perms::check(PROGS[prog as usize].title, wants(prog)).1;
+        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false }
     }
     /// Risposta dell'utente alla richiesta dei permessi.
     fn answer(&mut self, allow: bool) {
@@ -174,14 +180,16 @@ impl App for Iso {
             }
         }
     }
+    fn background(&mut self, bg: bool) {
+        self.bg = bg;
+    }
     fn tick(&mut self, _cx: &mut Ctx) -> bool {
         if self.ask != 0 {
             return false;
         }
         let old = self.px.clone();
-        let wants = hooks().map_or(0, |h| (h.wants)(self.prog));
-        let allow = crate::perms::check(self.info().title, wants).0;
-        self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, allow, &mut self.px));
+        let allow = crate::perms::check(self.info().title, wants(self.prog)).0;
+        self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, allow, self.bg, &mut self.px));
         old != self.px
     }
 }
