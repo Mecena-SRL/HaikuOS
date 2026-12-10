@@ -559,7 +559,7 @@ impl Desk {
             AppKind::Documents => Box::new(apps::documents::Documents::new(fs, file)),
             AppKind::Griglia => Box::new(apps::griglia::Griglia::new(fs, file)),
             AppKind::Scena => Box::new(apps::scena::Scena::new(fs, file)),
-            AppKind::Isolata => Box::new(apps::iso::Iso::new()),
+            AppKind::Isolata => Box::new(apps::iso::Iso::new(0)),
             AppKind::Calculator => Box::new(apps::calc::Calc::new()),
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.

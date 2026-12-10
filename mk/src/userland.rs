@@ -162,8 +162,8 @@ impl Life {
 }
 
 /// Finestra di un'app: `WIN_W` x `WIN_H` pixel, un indice di colore per pixel.
-pub const WIN_W: usize = 64;
-pub const WIN_H: usize = 32;
+pub const WIN_W: usize = 160;
+pub const WIN_H: usize = 240;
 
 /// Finestre delle app tenute dal monolite: il compositore le legge, solo `Draw` le scrive.
 pub struct Windows(pub [[u8; WIN_W * WIN_H]; MAX_APPS]);
@@ -311,7 +311,10 @@ pub fn good_reply(sp: &mut Space) -> bool {
 
 /// Valore a 64 bit scritto dall'app nella pagina dati a `off`.
 /// Pixel della finestra di `apps/ciao` all'inizio della sua pagina dati; poi le risposte.
-pub const CIAO_PX: u64 = (WIN_W * WIN_H) as u64;
+pub const CIAO_PX: u64 = (CIAO_W * CIAO_H) as u64;
+/// Finestra disegnata da `apps/ciao` (in alto a sinistra di quella dell'app).
+pub const CIAO_W: usize = 64;
+pub const CIAO_H: usize = 32;
 
 /// Esito di `apps/ciao`: risposte a `Want` (1 thread, 64 KB), `Draw` ed `Exit` dopo i pixel,
 /// calcolo `work(0)`; la finestra nel monolite è quella disegnata dall'app e non è vuota.
@@ -322,7 +325,7 @@ pub fn ciao_ok(m: &Monolith, app: u8, sp: &mut Space) -> bool {
         && reply(sp, 1) == Some(Reply::Ok)
         && reply(sp, 2) == Some(Reply::Granted(Res::default()))
         && data_u64(sp, CIAO_PX + 48) == work(0)
-        && sp.bytes(sp.data_va(), win.len(), false).is_some_and(|b| b[..] == win[..])
+        && sp.bytes(sp.data_va(), CIAO_PX as usize, false).is_some_and(|b| b.chunks(CIAO_W).zip(win.chunks(WIN_W)).all(|(a, w)| a == &w[..CIAO_W]))
         && win.iter().any(|&p| p != 0)
 }
 
@@ -409,7 +412,7 @@ mod tests {
         let draw = |x: u16, w: u16, h: u16| Call::Draw { x, y: 1, w, h }.encode();
         let mut prog = [0u8; 32];
         prog[..12].copy_from_slice(&draw(2, 3, 2));
-        prog[16..28].copy_from_slice(&draw(62, 3, 2));
+        prog[16..28].copy_from_slice(&draw(WIN_W as u16 - 2, 3, 2));
         sp.load(&prog, &[0xCC]);
         sp.pages[CODE_PAGES].0[..6].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
         let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });

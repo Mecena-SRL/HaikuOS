@@ -598,12 +598,12 @@ pub fn elf_selftest() -> bool {
     if ok {
         // Finestra disegnata dall'app, una riga ogni due: '#' testo, '.' bordo.
         with_mono(|m| {
-            for row in m.win.0[APP as usize].chunks(userland::WIN_W).step_by(2) {
-                let mut line = [b' '; userland::WIN_W + 1];
+            for row in m.win.0[APP as usize].chunks(userland::WIN_W).take(userland::CIAO_H).step_by(2) {
+                let mut line = [b' '; userland::CIAO_W + 1];
                 for (c, &p) in line.iter_mut().zip(row) {
                     *c = b" #."[p.min(2) as usize];
                 }
-                line[userland::WIN_W] = b'\n';
+                line[userland::CIAO_W] = b'\n';
                 crate::puts(core::str::from_utf8(&line).unwrap_or(""));
             }
         });
