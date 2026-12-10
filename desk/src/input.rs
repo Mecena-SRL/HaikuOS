@@ -145,6 +145,9 @@ impl Ps2 {
                 0x57 => Key::F(11),
                 0x58 => Key::F(12),
                 0x56 => Key::Char(if self.mods.shift { '>' } else { '<' }),
+                // Tastierino numerico (Bloc Num acceso).
+                0x37 => Key::Char('*'),
+                0x47..=0x53 => Key::Char(b"789-456+1230."[code as usize - 0x47] as char),
                 _ => {
                     let (_, lo, hi) = *US.iter().find(|(c, _, _)| *c == code)?;
                     let shift = self.mods.shift ^ (self.caps && lo.is_ascii_alphabetic());

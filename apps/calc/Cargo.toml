@@ -1,0 +1,14 @@
+[package]
+name = "calc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Calcolatrice isolata: gira fuori dal kernel, finestra 160x240 nella scrivania.
+# dietro la sandbox. Si compila con `apps/build.sh`.
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

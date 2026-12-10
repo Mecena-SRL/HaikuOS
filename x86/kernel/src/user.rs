@@ -823,8 +823,9 @@ pub fn linux_selftest() -> bool {
 
 /// App isolate della scrivania: (slot, ELF). Slot 2 e 3 sono liberi dopo le prove d'avvio.
 /// L'indice è quello di `haiku_desk::apps::iso::PROGS`.
-static ISO_PROGS: [(u8, &[u8]); 1] = [(3, include_bytes!("../../../apps/bin/punto-x86_64.elf"))];
-static mut ISO_ENTRY: [u64; 1] = [0; 1];
+static ISO_PROGS: [(u8, &[u8]); 2] =
+    [(3, include_bytes!("../../../apps/bin/punto-x86_64.elf")), (2, include_bytes!("../../../apps/bin/calc-x86_64.elf"))];
+static mut ISO_ENTRY: [u64; 2] = [0; 2];
 
 /// Un turno all'app isolata `prog` (la carica la prima volta), poi copia la sua finestra in `px`.
 /// Falso se non parte o se è uscita/guasta: la prossima chiamata la ricarica da capo.

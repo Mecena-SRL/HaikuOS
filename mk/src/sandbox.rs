@@ -60,6 +60,8 @@ pub const KEY_UP: u32 = 0x11_0000;
 pub const KEY_DOWN: u32 = KEY_UP + 1;
 pub const KEY_LEFT: u32 = KEY_UP + 2;
 pub const KEY_RIGHT: u32 = KEY_UP + 3;
+/// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (pixel della finestra).
+pub const KEY_CLICK: u32 = 0x2000_0000;
 
 /// Limiti fissi delle chiamate di contenuto. Il monolite li ricontrolla sempre.
 pub const MAX_READ: u16 = 4096;
