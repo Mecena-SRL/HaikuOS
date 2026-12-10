@@ -1,0 +1,333 @@
+# Kintsugi: il file system di HaikuOS
+
+Stato: implementato in `kintsugi/` (crate `no_std` + `alloc`), testato sull'host e avviato nel kernel x86-64 in QEMU. Formato su disco versione 2. Data: 2026-12-01.
+Il nome viene dall'arte giapponese di riparare la ceramica con l'oro: il file system trova i propri danni e li ripara.
+
+## 1. Obiettivo
+
+Prendere le idee migliori dei file system moderni e metterle in un progetto nuovo, scritto da zero in Rust, senza i compromessi storici che quei sistemi si portano dietro:
+
+- **Integrità totale.** Nessun dato sbagliato restituito come buono, mai.
+- **Atomicità.** Dopo una caduta di corrente il file system si monta sempre, senza fsck, in uno stato coerente.
+- **Auto-riparazione.** Una copia sana ripara quella danneggiata, anche durante una lettura normale.
+- **Versatilità.** Snapshot, cloni, reflink, deduplica, compressione, cifratura, più dischi di taglie diverse, crescita a caldo.
+- **Portabilità.** Lo stesso codice gira nel kernel e sull'host: x86-64, i686 e ARM bare-metal compilano.
+
+## 2. Stato dell'arte (ricerca)
+
+### File system di riferimento
+
+| Sistema | Idea migliore | Limite noto | Fonte |
+|---|---|---|---|
+| OpenZFS 2.3 | Albero di Merkle (checksum nel puntatore padre), birth time per snapshot e liberazione, copie "ditto" dei metadati, RAIDZ expansion, fast dedup, Direct IO | Dedup ancora costosa in RAM; licenza; pool difficili da restringere | [The Register](https://www.theregister.com/2025/01/23/openzfs_23_raid_expansion/), [TrueNAS](https://truenas.com/blog/fangtooth-openzfs-23) |
+| Btrfs | Un solo spazio di chiavi nel B-tree, reflink, RAID1 su dischi di taglie diverse | RAID5/6 ancora non maturo; checksum nel blocco stesso, non nel genitore | `docs/filesystem-roadmap.md` §2 |
+| bcachefs 1.38 | Snapshot a versioni sulle chiavi, tiering SSD/HDD, erasure coding senza write hole, 255 dispositivi | Uscito dal kernel Linux nel 2025, oggi è un modulo esterno | [Phoronix](https://phoronix.com/news/bcachefs-1.37-released), [linuxiac](https://linuxiac.com/bcachefs-is-no-l), [botmonster](https://botmonster.com/self-hosting/bcachefs-mainline-kernel-vs-btrfs-zfs/) |
+| APFS | Cloni di file e cifratura multi-chiave | Nessun checksum dei dati utente | [Apple](https://developer.apple.com/library/prerelease/content/documentation/FileManagement/Conceptual/APFS_Guide/Features/Features.html), [Eclectic Light](https://eclecticlight.co/2024/04/11/apfs-encryption-and-sealing/) |
+| ReFS | Integrity streams; block cloning con contatori di riferimento solo per le regioni copiate | Checksum dei dati opzionali | [Microsoft](https://learn.microsoft.com/windows-server/storage/refs/refs-overview), [block cloning](https://learn.microsoft.com/windows-server/storage/refs/block-cloning) |
+| F2FS / ZNS / FDP | Scrittura sequenziale "in avanti", adatta a flash, SD e dispositivi a zone | — | [SilentZNS](https://arxiv.org/abs/2511.04687v1), [SNIA FDP](https://www.snia.org/sites/default/files/technical-work/whitepapers/IntroductiontoStorageDataPlacementwithFDP.pdf) |
+| Synology Btrfs + SHR | Dischi di taglie diverse usati per intero; lo scrub del file system ripara dalla ridondanza RAID | Due livelli separati (md + Btrfs): la parità RAID non conosce i checksum | [Synology KB](https://kb.synology.com/en-my/DSM/help/DSM/StorageManager/storage_pool_data_scrubbing?version=6) |
+
+### Ricerca accademica
+
+| Lavoro | Idea | Fonte |
+|---|---|---|
+| BetrFS (FAST 2015-2018) | Bε-tree: piccole scritture accorpate in grandi I/O sequenziali | [FAST '18](https://www.cs.unc.edu/~porter/pubs/fast18-final129.pdf) |
+| SquirrelFS (OSDI 2024, TOCS 2025) | Il compilatore Rust controlla l'ordine delle scritture (typestate) | [arXiv](https://arxiv.org/pdf/2406.09649) |
+| OSDI 2025 | Verifica della crash consistency indipendente dallo strumento | [OSDI '25](https://www.usenix.org/system/files/osdi25-leblanc.pdf) |
+| Test di crash a scatola nera | CrashMonkey/ACE: si simulano cadute in ogni punto | [arXiv](https://arxiv.org/pdf/1810.02904) |
+
+FAST '26 ([lista](https://www.usenix.org/conference/fast26/spring-accepted-papers)) conferma due direzioni: i dischi disaggregati e il posizionamento dei dati su FDP.
+
+Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi vanno **verificate** prima di citarle altrove.
+
+## 3. Le scelte di Kintsugi
+
+### Le idee che abbiamo preso
+
+| Idea | Da chi | Perché |
+|---|---|---|
+| Checksum nel puntatore padre (albero di Merkle) fino al superblocco | ZFS | Rileva bit rot, scritture perse, fantasma o mal indirizzate. Un checksum dentro il blocco (Btrfs) non vede un blocco valido finito nel posto sbagliato |
+| BLAKE3 a 256 bit | Ricerca crittografica 2020+ | Impronta crittografica e veloce. Serve anche come MAC e come derivazione delle chiavi: un solo primitivo |
+| Copy-on-write con commit a superblocco singolo, anello di 8 superblocchi alle due estremità del disco | ZFS (uberblock), WAFL | Atomicità senza journal. Riavvolgimento automatico se l'ultima transazione è rotta |
+| Quarantena dei blocchi liberati per 2 transazioni | ZFS | Il riavvolgimento resta sicuro: i blocchi di una transazione precedente non sono ancora stati riusati |
+| Un solo B+albero per dataset, chiavi (oggetto, tipo, offset), nodi da 16 KiB compressi | Btrfs, bcachefs | Struttura unica per inode, cartelle, estensioni e attributi; località |
+| Birth time + "prev snapshot" per decidere se un blocco si libera | ZFS | Snapshot gratis, senza contatori globali né aggiornamenti a cascata |
+| Contatori solo per i blocchi condivisi esplicitamente | ReFS | Reflink e deduplica senza pagare i contatori per ogni blocco |
+| Puntatori delle foglie in chiaro anche nei dataset cifrati | ZFS | Scrub, GC e ricostruzione funzionano senza la chiave |
+| Cifratura SIV deterministica (BLAKE3-keyed + XChaCha20), chiave del dataset avvolta dalla passphrase | Nostra combinazione (SIV: Rogaway-Shrimpton) | Resiste al riuso del nonce dopo un crash; permette la deduplica dei dati cifrati; cambiare passphrase non riscrive i dati |
+| Nomi delle cartelle indicizzati da hash con chiave casuale per dataset | — | Ricerca in O(log n) e protezione dagli attacchi di collisione |
+| Copie 1-3 su dispositivi diversi, scelti per spazio libero | Btrfs RAID1, bcachefs replicas, Synology SHR | Dischi di taglie diverse usati per intero, senza livello RAID separato |
+| Metadati con una copia in più dei dati, anche su un solo disco | ZFS ditto blocks | Un settore rotto non fa perdere una cartella intera |
+| Space map derivabile, con una sola copia | — | Se è danneggiata si ricostruisce dalla raggiungibilità: è una cache, non una fonte di verità |
+| Allocazione che scrive "in avanti" (next-fit) | F2FS, LFS | Scritture sequenziali: meglio per SD, flash, SMR e, in futuro, ZNS |
+| Invio incrementale che salta i sottoalberi con impronta uguale | ZFS send | Costo proporzionale alle modifiche |
+| Record da 64 KiB, buchi per i record di zeri, file piccoli inline nella foglia | ZFS, Btrfs | Meno spazio e meno I/O |
+| Test di crash a ogni scrittura con cache volatile simulata (scritture perse, riordinate, strappate) | CrashMonkey | Prova empirica dell'atomicità |
+| Stripe a larghezza variabile per blocco, sempre nuove | ZFS RAIDZ, bcachefs erasure coding | Nessun write hole, nessun read-modify-write, dischi di taglie diverse |
+| Reed-Solomon con matrice di Cauchy su GF(2^8) | Codici MDS classici | Parità da 1 a 3 con lo stesso codice |
+| Ricostruzione combinatoria guidata dall'impronta | ZFS RAIDZ | Trova la colonna che mente anche senza errori di I/O |
+| Tabella di rilocazione (indirizzo + nascita → posizione nuova) | ZFS device removal (indirect vdev) | Spostare blocchi condivisi con snapshot senza riscriverli; la nascita nella chiave permette di riusare lo spazio liberato |
+| Classi di disco, cache di scrittura veloce, mover in background | bcachefs (foreground/background/promote target) | SSD e HDD insieme in un solo pool |
+| Lettura preferita dalla copia veloce | md RAID "write-mostly" | Il mirror HDD + SSD va alla velocità dell'SSD |
+| Argon2id | RFC 9106, vincitore della Password Hashing Competition | Attacchi a dizionario costosi in memoria |
+| Cassaforte: chiave per file (madre + nonce), nomi cifrati, regola dei 'rename' tra chiavi diverse | fscrypt v2 (Linux), APFS (chiavi per file) | Cartelle e singoli file con passphrase propria, anche in un volume non cifrato |
+| BLAKE3 a 4 corsie SIMD, lavoro dei record su più thread | Progetto BLAKE3 | Throughput che scala con i core |
+
+### Cosa abbiamo scartato e perché
+
+- **Journal (ext4, XFS):** il copy-on-write dà l'atomicità senza scrivere due volte.
+- **RAID5/6 in v1:** il write hole e la maturità (Btrfs) richiedono la tecnica di bcachefs (stripe nuove, mai aggiornate in posto). È in roadmap, non improvvisata.
+- **Dedup globale con tabella in RAM (ZFS classica):** troppo costosa. Qui è per dataset, nell'albero, verificata byte per byte.
+
+## 4. Architettura
+
+```
+ POSIX: percorsi, cartelle, file, link, symlink, xattr, permessi       fs.rs
+ Dataset: file system, snapshot, cloni, rollback, chiavi, GC, scrub     fs.rs, send.rs
+ B+albero copy-on-write (Merkle), caricamento pigro                     btree.rs
+ Puntatori di blocco: DVA x3, birth, BLAKE3, SIV, compressione          ptr.rs
+ Pool: allocatore, space map, superblocchi, copie, auto-riparazione     io.rs
+ Dispositivi a blocchi da 4 KiB (ATA, RAM, futuri NVMe/SD)              dev.rs
+```
+
+### Formato su disco (versione 1)
+
+- **Etichette.** I primi e gli ultimi 16 blocchi di ogni dispositivo sono riservati. Contengono un anello di 8 superblocchi in testa e 8 in coda. Ogni superblocco porta:
+  - txg e GUID del pool;
+  - l'indice del dispositivo nel pool;
+  - il puntatore all'albero meta;
+  - per ogni dispositivo: la taglia e la radice della space map;
+  - un BLAKE3 di sé stesso.
+- **Puntatore di blocco (da 95 a 158 byte).**
+  - Indirizzi: da 1 a 8 DVA (dispositivo, blocco): le copie di un mirror o le colonne di una stripe; numero di colonne di parità.
+  - Dimensioni: blocchi fisici, byte logici, byte memorizzati, prefisso in chiaro.
+  - Txg di nascita.
+  - Tipo, livello, compressione, cifratura.
+  - BLAKE3 dei byte memorizzati e SIV di 24 byte.
+- **Nodo foglia.** Il prefisso in chiaro contiene i puntatori ai dati. Segue la parte compressa e cifrata con le chiavi e i valori.
+- **Nodo interno.** Contiene chiavi e puntatori ai figli: è tutto in chiaro, ma autenticato dal SIV.
+- **Albero meta.** Contiene il record del pool e un record per ogni dataset: radice, origine, txg, proprietà, chiave avvolta.
+- **Chiavi del dataset.**
+
+| Tipo | Chiave |
+|---|---|
+| contatore degli inode | `(0, 1, 0)` |
+| inode | `(ino, 10, 0)` |
+| voce di cartella | `(dir, 11, hash nome)` |
+| estensione | `(ino, 12, record)` |
+| attributo esteso | `(ino, 13, hash nome)` |
+| cassaforte | `(ino, 14, 0)`: cassaforte, nonce; la radice anche la chiave avvolta. `(0, 14, 0)`: il dataset ne ha |
+| contatore di riferimenti | `(0, 20, blocco)` |
+| deduplica | `(0, 21, impronta)` |
+
+- **Albero meta, rilocazione.** Chiave `(2^63 | nascita, 3, DVA)`, valore: posizione attuale. Serve a spostare blocchi condivisi con snapshot immutabili senza riscriverli: rimozione e riduzione dei dischi, tiering.
+- **Superblocco v2.** Per ogni disco: taglia usata, GUID, radice della space map, classe (veloce/lento), stato (rimosso).
+
+### Transazione
+
+1. Per ogni dataset: i record sporchi vanno nell'albero. Un record diventa un buco, un dato inline, un blocco deduplicato o un blocco nuovo.
+2. Si decide la sorte dei blocchi abbandonati:
+   - con contatore: si decrementa;
+   - nati dopo l'ultimo snapshot: si liberano;
+   - altrimenti: restano allo snapshot.
+3. Gli alberi si scrivono dal basso verso l'alto. Le radici entrano nell'albero meta, che si scrive a sua volta.
+4. La space map si aggiorna in copy-on-write fino al punto fisso.
+5. Barriera, superblocco su ogni dispositivo, barriera. Il commit vale solo se almeno un superblocco è persistente.
+
+## 5. Funzioni e stato
+
+| Funzione | Stato | Test |
+|---|---|---|
+| Cartelle, file, hard link, symlink, rename atomico (anche sostituendo la destinazione), xattr, chmod, file sparsi, troncamento | Fatto | `tests/fs.rs` |
+| Persistenza e rimontaggio | Fatto | tutti |
+| Snapshot istantanei, cloni scrivibili, rollback, distruzione con GC | Fatto | `snapshots_clones_rollback_gc`, `tests/model.rs` |
+| Reflink (`clone_file`) | Fatto | `reflink_and_dedup` |
+| Deduplica in linea verificata byte per byte | Fatto | `reflink_and_dedup` |
+| Compressione LZ (record e nodi) | Fatto | `compression_saves_space` |
+| Cifratura per dataset (nomi, attributi e contenuti), cambio passphrase senza riscrivere i dati | Fatto | `encryption`: nessun testo in chiaro sul disco |
+| Mirror 1-3 copie su dischi di taglie diverse, montaggio degradato | Fatto | `mixed_sizes_failed_disk_degraded_and_resilver` |
+| Auto-riparazione in lettura e scrub | Fatto | `bitrot_on_mirror_is_healed` |
+| Sostituzione del disco con ricostruzione (resilver) | Fatto | come sopra |
+| Aggiunta di un disco a caldo | Fatto | `add_device_online` |
+| Atomicità dopo un crash in qualunque punto | Fatto | `crash_anywhere_is_atomic`: 1800 immagini di crash in release, tutte coerenti |
+| Riavvolgimento automatico alla transazione precedente | Fatto | `rewind_to_previous_transaction` |
+| Rilevamento delle scritture mal indirizzate | Fatto | `misdirected_write_detected` |
+| Verifica completa in linea (fsck) | Fatto | dopo ogni test |
+| Invio e ricezione, completo e incrementale, autenticato | Fatto | `send_receive_incremental` |
+| Primitive (BLAKE3 portabile e SSE2, XChaCha20, BLAKE2b, Argon2id) | Fatto | vettori dell'implementazione ufficiale BLAKE3, di libsodium, di phc-winner-argon2 e di RFC 9106 |
+| RAID a stripe Reed-Solomon (parità 1, 2, 3) senza write hole, su dischi di taglie diverse | Fatto | `raid5_raid6_survive_failures_and_bitrot`, `raid_replace_failed_disk`, `reed_solomon_math` |
+| Ricostruzione combinatoria: la colonna che mente si trova con l'impronta e si ripara | Fatto | come sopra |
+| Rimozione di un disco a caldo (anche con snapshot) | Fatto | `remove_device_online_with_snapshots` |
+| Riduzione e ingrandimento di un disco a caldo | Fatto | `shrink_and_grow_device_online`, `failed_shrink_then_grow_keeps_data` |
+| Tiering SSD/HDD: metadati e file piccoli sul veloce, cache di scrittura, discesa dei dati freddi e salita di quelli caldi | Fatto | `tiering_ssd_hdd` |
+| Mirror HDD + SSD con letture dall'SSD | Fatto | `mirror_hdd_with_two_ssds_reads_from_ssd` |
+| TRIM automatico (dopo la quarantena) e manuale | Fatto | `trim_frees_blocks_on_ssd` |
+| Passphrase con Argon2id (parametri salvati per dataset) | Fatto | `encryption` |
+| Cassaforti: cartelle e file cifrati con passphrase propria, contenuti e nomi, chiave per file, backup cifrato | Fatto | `tests/vault.rs` |
+| Lavoro parallelo: trasformazione dei record al commit, verifica e decodifica in lettura | Fatto | `tests/model.rs` con 4 thread |
+| Crash durante RAID, tiering e resize su più dischi | Fatto | `crash_during_raid_tiering_and_resize` |
+| Avvio nel kernel x86-64 (ATA slave, QEMU) | Fatto | `x86/scripts/test-qemu.sh`: contatore di avvii persistente |
+
+Test a modello:
+
+- `tests/model.rs`: 30.000 operazioni casuali (scrittura, sovrascrittura parziale, troncamento, cancellazione, rename tra cartelle, reflink, snapshot, distruzione, rimontaggio) con 4 thread, confrontate con una mappa in memoria.
+- `random_ops_raid_tiering_resize`: 2 SSD e 3 HDD di taglie diverse, un dataset RAID6 e uno mirror; scritture e cancellazioni miste a tiering, resize, rimozione di un disco, scrub, TRIM e rimontaggi. Provato con 8 semi fino a 15.000 passi; alla fine muoiono un SSD e un HDD insieme e tutto resta leggibile.
+
+La verifica completa riporta sempre 0 blocchi persi e 0 errori.
+
+### Bug trovati dai test (e corretti)
+
+- **Chiave di rilocazione.** Era solo l'indirizzo originale: un blocco nuovo nello stesso posto veniva rediretto. Ora è indirizzo + nascita. L'albero di Merkle l'aveva rilevato (`Corrupt`), mai restituendo dati sbagliati.
+- **TRIM dopo la ricostruzione della space map.** Poteva cancellare un blocco riallocato. Ora il TRIM tocca solo blocchi ancora liberi e la ricostruzione svuota la quarantena del disco.
+- **Montaggio multi-disco dopo un crash.** Un disco senza il superblocco dell'ultima transazione era trattato come mancante. Ora un disco si riconosce dal suo superblocco più recente.
+- **Commit senza superblocco persistente.** Prima era considerato riuscito.
+- **Parità mai ricontrollata nello scrub.** Ora la stripe si ricostruisce in forma canonica e ogni colonna diversa si riscrive.
+
+## 6. Prestazioni misurate
+
+Host Xeon a 2,3 GHz con 4 core, disco in RAM, sei dischi da 512 MB (`cargo run --release -p kintsugi --features std --example bench`):
+
+| Configurazione | 1 thread: scrittura / lettura | 4 thread: scrittura / lettura | File piccoli creati |
+|---|---|---|---|
+| Semplice | 318 / 342 MB/s | 688 / 590 MB/s | 257.000/s |
+| Compresso | 240 / 306 MB/s | 578 / 611 MB/s | 253.000/s |
+| Cifrato + compresso | 152 / 184 MB/s | 465 / 392 MB/s | 203.000/s |
+| Mirror 2 copie | 299 / 358 MB/s | 399 / 564 MB/s | 249.000/s |
+| RAID6 (4+2) | 269 / 383 MB/s | 356 / 539 MB/s | 253.000/s |
+
+- BLAKE3 con SSE2 a 4 corsie: 1024 MB/s per core (660 MB/s senza SIMD).
+- Argon2id predefinito (19 MiB, 2 passate): 30-40 ms per tentativo.
+- Sono costi della CPU, non del disco. Restano sequenziali: allocazione, codifica Reed-Solomon, inserimento nell'albero, copia nel disco in RAM.
+
+Margini noti:
+
+- AVX2/AVX-512 per BLAKE3 (serve rilevare la CPU all'avvio);
+- Reed-Solomon con tabelle SIMD;
+- commit concorrente di più dataset;
+- cache dei nodi con politica di sostituzione.
+
+Nel kernel in QEMU (ATA PIO, un settore per comando): montaggio, scrittura, commit e scrub in circa 100 ms. Il kernel usa l'esecutore sequenziale finché non avvia gli altri core. Con AHCI o NVMe a DMA il tempo dipenderà dal disco: **da misurare** su hardware reale.
+
+## 7. Supporti diversi
+
+- **SD, eMMC, chiavette:**
+  - non si sovrascrive mai in posto;
+  - si scrive in avanti;
+  - la space map tocca pochi blocchi per commit.
+
+  Non c'è un FTL nostro: lo fa il controller della scheda.
+- **SSD NVMe/SATA:** stesse proprietà, più il TRIM automatico dei blocchi liberati appena escono dalla quarantena (`set_autotrim`), e `trim()` manuale come `fstrim`.
+  - Da fare: indicazioni di posizionamento FDP o "stream" per separare metadati e dati.
+- **HDD:** il copy-on-write frammenta i file riscritti a caso. Rimedi:
+  - record da 64 KiB;
+  - allocazione in avanti;
+  - da fare: deframmentazione in background con riscrittura dei record.
+- **HDD e SSD insieme (tiering, come bcachefs):**
+  - La classe di un disco si deduce da sola (rotazionale = lento) o si imposta con `set_tier`.
+  - Metadati e file fino a 32 KiB vanno sempre sull'SSD.
+  - I dati grandi usano l'SSD come cache di scrittura finché è sotto l'85%.
+  - `maintain()`, da chiamare in background, porta i dati freddi sull'HDD fino al 70% e riporta sull'SSD quelli letti spesso.
+  - Con le copie, le letture usano prima la copia sull'SSD: l'HDD fa da ridondanza ("write-mostly").
+  - Il "pareggio": un HDD e due SSD che insieme lo pareggiano, con 2 copie. Si usa tutto lo spazio, si legge dagli SSD e si sopravvive alla morte dell'HDD (`mirror_hdd_with_two_ssds_reads_from_ssd`).
+- **RAID su dischi diversi:**
+  - Ogni stripe ha `k` colonne di dati e `m` di parità (1, 2 o 3), ognuna allocata sul disco con più spazio.
+  - Le taglie non devono essere uguali.
+  - I blocchi piccoli usano stripe più strette (`k` = blocchi del record), senza spreco.
+- **Ridimensionare e togliere dischi a caldo:**
+  - `resize_device` riduce o ingrandisce l'area usata di un disco: dopo un cambio di partizione si chiama e basta.
+  - `remove_device` svuota un disco e lo restituisce.
+  - Gli snapshot non vengono riscritti: i blocchi passano dalla tabella di rilocazione.
+
+## 8. Roadmap
+
+Fatti in questa fase:
+
+- tiering SSD/HDD;
+- TRIM;
+- RAID Reed-Solomon senza write hole;
+- rimozione e ridimensionamento dei dischi;
+- Argon2id;
+- parallelismo con BLAKE3 SIMD.
+
+Prossimi, ordinati per beneficio diviso costo:
+
+1. **Integrazione nel sistema** (in corso):
+   - fatto: Kintsugi è il file system di sistema del kernel x86-64 (`x86/kernel/src/kfs.rs`). Monta tutti i dischi registrati come un pool unico e lo crea solo su dischi vuoti: un disco con dati sconosciuti non viene mai formattato (provato in QEMU con un disco casuale, rimasto identico). Impostazioni in `/sistema/impostazioni`, documenti della scrivania in `/documenti` (importati da HAIKUFS1 al primo avvio);
+   - fatto: dischi NVMe e AHCI (registro `blkdev`, #402) collegati tramite l'adattatore `BlkDisk` (`haiku_blk::Block` → `kintsugi::BlockDevice`, TRIM se dichiarato, classe SSD/HDD da IDENTIFY). Il pool di sistema si trova anche **dentro una partizione GPT** di tipo Kintsugi (`kintsugi::part`, lettore GPT `no_std` con CRC e copia di riserva). Regole all'avvio: si montano i pool trovati; se non ce ne sono, se ne crea uno su **un solo** dispositivo vuoto (partizione Kintsugi vuota o disco intero vuoto); dischi con dati sconosciuti non si toccano mai. Provato in QEMU con NVMe, AHCI con GPT creata da `sgdisk` (tabella intatta dopo) e disco SATA casuale (md5 invariato);
+   - tabella GPT con partizioni Kintsugi;
+   - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
+   - `maintain()` periodico in un microkernel di servizio.
+2. **Parallelismo nel kernel** (esecutore sui core secondari), AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset.
+3. **Restringere le stripe** riscrivendo i blocchi non condivisi, così che la rimozione di un disco da un RAID largo quanto il pool sia possibile (oggi è rifiutata se la ridondanza non si può mantenere).
+4. **Quote, ACL NFSv4, nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
+5. **FDP/stream e ZNS** (allocazione per zone con append).
+6. **Bε-tree** (buffer nei nodi interni, BetrFS) per carichi con milioni di piccole scritture casuali.
+7. **Deframmentazione in background** per HDD.
+
+## 9. Limiti attuali, dichiarati
+
+- **Errori di I/O durante il commit:** lo stato in memoria non è più affidabile. Si rimonta, e il disco è sempre coerente.
+- **Rename:** controlla i cicli risalendo i genitori.
+- **Symlink:** `lookup` non li segue (`readlink` sì).
+- **Concorrenza:** le operazioni sul pool sono di un thread alla volta (il pool non è `Sync`). Al loro interno il lavoro pesante si divide sull'esecutore.
+- **Rimozione di un disco da un RAID largo quanto il pool:** rifiutata (`NoSpace`), come in ZFS. Prima si aggiunge un disco, poi si toglie quello vecchio.
+- **Tabella di rilocazione:** sta in memoria (circa 24 byte per blocco spostato). Si svuota da sola quando i blocchi spostati vengono riscritti o liberati.
+- **Manutenzione del tiering e riduzione dei dischi:** visitano tutti i puntatori (costo proporzionale ai metadati).
+- **Snapshot:** non si distrugge uno snapshot con cloni (`Busy`), né un file system con snapshot.
+- **Space map:** la bitmap in memoria costa 2 bit per blocco (64 MB di RAM per 1 TB di disco).
+- **Sale dei nomi dei dataset cifrati:** è sigillato con la chiave. I separatori dei nodi interni rivelano le impronte di alcuni nomi, che sono però indovinabili solo con la chiave.
+- **Prestazioni su hardware reale:** non misurate.
+- **Cassaforti:**
+  - si chiude con `seal` solo una cartella vuota (per una piena: crearne una e copiarci dentro) o un file;
+  - un file già scritto in chiaro e poi chiuso lascia i vecchi blocchi negli snapshot precedenti e sul disco finché non vengono riscritti (in un volume cifrato restano comunque cifrati);
+  - visibili senza chiave: taglie, date, permessi, numero dei file e lunghezza dei nomi (a passi di 32 byte); attributi estesi e nome del file chiuso da solo restano in chiaro (o cifrati dal volume);
+  - nessuna compressione dentro le cassaforti; spostare un file dentro o fuori è rifiutato (`Invalid`): si copia;
+  - `lock` non chiude le cassaforti annidate aperte; un rollback le richiude tutte.
+
+## 10. Livelli di cifratura e richieste del 09/12/2026
+
+Richiesta di Ivan: file system all'avanguardia per NAS, uso personale e professionale; partizioni e ridimensionamento senza formattare; sempre indicizzato; cifrato in tutto, per volume, per cartella e per file.
+
+| Richiesta | Stato | Come |
+|---|---|---|
+| Integrità, snapshot, RAID, auto-riparazione, backup (NAS) | Fatto | §3-§5 |
+| Dischi aggiunti, tolti, ridotti, ingranditi a caldo | Fatto | `add_device`, `remove_device`, `resize_device`, app Dischi |
+| Volumi senza taglia fissa | In parte | I dataset condividono il pool e crescono da soli. Mancano quota e riserva per volume |
+| Cifratura per volume | Fatto | passphrase per dataset, Argon2id |
+| Cifratura per cartella e per file | Fatto (questa PR) | cassaforti, `tests/vault.rs` |
+| Cifratura di tutto | Da fare | chiave di pool che avvolge le chiavi dei volumi e cifra l'albero meta. **Decisione di Ivan (09/12/2026): cifratura a scelta**, il disco nasce in chiaro e l'utente cifra pool, volumi, cartelle o file quando vuole |
+| Sempre indicizzato | In parte | Ricerca per nome in O(log n) nelle cartelle. Manca l'indice di ricerca del contenuto |
+
+Gerarchia delle chiavi (ogni livello avvolge il successivo; cambiare passphrase non riscrive i dati):
+
+```
+passphrase/recupero ─▶ chiave del pool ─▶ chiave del volume ─▶ chiave della cassaforte ─▶ chiave del file (madre + nonce)
+     (da fare)             (da fare)        (fatto)               (fatto)                     (fatto)
+```
+
+Cassaforte (`seal`, `unlock`, `lock`):
+- il contenuto si cifra sopra la cifratura del volume (SIV con l'indice del record);
+- scrub, GC, tiering, deduplica e invio funzionano senza la chiave;
+- il backup inviato resta cifrato e si apre con la stessa passphrase.
+
+Prossimi passi:
+1. Quota e riserva per volume, con contabilità dello spazio per dataset.
+2. Indice di ricerca nell'albero del dataset, aggiornato nella stessa transazione, quindi mai disallineato:
+   - parole di nomi e testi → inode;
+   - nelle cassaforti, impronte con la chiave della cassaforte.
+3. Chiave di pool e albero meta cifrato, attivabili a scelta (anche dopo, senza formattare).
+4. Chiusura di cartelle già piene. **Fatto**: più posti per cassaforte (password, chiave di recupero) e cambio passphrase senza riscrivere i dati (`vault_slots`, `rekey_vault`, `tests/vault.rs`); usati per le case degli utenti (docs/users.md).
+
+Il Game Boy Advance resta sul file system minimo di `gba/src/fs.rs`. Kintsugi copre dal telefono al NAS.
+
+## 11. Come provarlo
+
+```sh
+cargo test -p kintsugi                       # tutti i test (circa 2 minuti in debug)
+cargo test -p kintsugi --test vault          # cassaforti
+KINTSUGI_STORAGE_STEPS=15000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test storage random_ops
+KINTSUGI_CRASH_ROUNDS=600 cargo test --release -p kintsugi --test resilience crash
+KINTSUGI_MODEL_STEPS=40000 cargo test --release -p kintsugi --test model
+cargo run --release -p kintsugi --features std --example bench
+cd x86 && bash scripts/build.sh && bash scripts/test-qemu.sh   # nel kernel, con disco dati
+```

@@ -1,0 +1,18 @@
+# Da aggiornare in Graphify
+
+Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò che va riportato quando è accessibile.
+
+- PR #222: `docs/hardware-compatibility.md` (piano per classe hardware).
+- PR #223: `x86/kernel/src/pci.rs` (enumerazione PCI bus 0).
+- Ramo corrente: `x86/kernel/src/ahci.rs` (rilevamento porte AHCI, solo lettura registri), `scripts/test-qemu.sh` (disco SATA di prova in QEMU).
+- Ramo corrente: `x86/kernel/src/fb.rs` (limite 4K, riempimento a span), `x86/scripts/grub.cfg` (ordine modi 4K, 1080p).
+- Ramo corrente: `gui/src/genicon.rs` (icone generative, cartella L0-L2, cache), `docs/vector-generative.md`, `gui/examples/gen_icon.rs`, `design/screens/gen_folder_*.png`.
+- Ramo corrente: `games/gwent/` (nuovo crate, regole Gwent, render, host).
+- Ramo claude/project-thread-ajuclw: `x86/scripts/mkiso.sh` (controllo grub-efi e avvio UEFI nella ISO), `docs/iso.md` (UTM).
+- Ramo claude/project-thread-g7g68b: `debpkg/` (lettore .deb ar+tar), `docs/compat-layer.md`.
+- Ramo claude/project-thread-fgqko7: `kintsugi/src/fs.rs` (cassaforti: `seal`, `unlock`, `lock`, chiave `K_VAULT`), `kintsugi/tests/vault.rs`, `docs/kintsugi.md` §10.
+- Ramo claude/project-thread-5a9c7t: `desk/src/fs.rs` (`KNOWN`, `known`, `label`, `glyph`, `hidden`), `desk/src/apps/files.rs` (nomi tradotti, simboli), `docs/system-tree.md`.
+- Ramo claude/project-thread-9eixqx: `setup/src/password.rs` (Argon2id, `Alg`, `outdated`), `setup` → `kintsugi`, `docs/users.md`.
+- Ramo claude/project-thread-9eixqx (passo 2 utenti): `accounts/` (nuovo crate, `users.rs`, `acl.rs`), `desk/src/lock.rs` tolto, `desk/src/desk.rs` (`acc`, `uid`, `split_users`), `x86/kernel/src/desk.rs` (`/Library/Accounts`), `x86/scripts/qemu-ui.py`, `x86/scripts/test-accounts.sh`.
+- Casa cifrata (passo 3 utenti): `accounts/src/recovery.rs`, `kintsugi/src/fs.rs` (`vroot`, `vault_slots`, `rekey_vault`), `desk/src/app.rs` (`HomeFn`), `desk/src/desk.rs` (`home`, `reset_pw`, `recovery`, `enter`), `x86/kernel/src/kfs.rs` (`home`, `home_create`, `recovery`, `carta_dir`), `x86/kernel/src/desk.rs` (`load_docs`).
+- Conferma amministratore (passo 4 utenti): `accounts/src/users.rs` (`confirm_admin`, `CONFIRM_MS`), `desk/src/desk.rs` (`Overlay::Admin`, `admin_ok`, `admin_key`, `paint_admin`), `x86/kernel/src/desk.rs` (F7).

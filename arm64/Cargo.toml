@@ -1,0 +1,29 @@
+[workspace]
+
+[package]
+name = "haiku-arm64"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+haiku-profile = { path = "../profile" }
+haiku-mk = { path = "../mk" }
+haiku-elfload = { path = "../elfload" }
+haiku-caps = { path = "../caps" }
+haiku-sched = { path = "../sched" }
+haiku-memcore = { path = "../memcore" }
+
+[features]
+# Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.
+prova-eccezione = []
+# Prova in QEMU: tempi di alimentazione brevi (schermo spento dopo 1 s, sospensione dopo 3 s).
+prova-alim = []
+# Profilo tablet: schermo 1280x800 e tempi di alimentazione del tablet (da verificare).
+tablet = []
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false

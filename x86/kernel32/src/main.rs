@@ -1,0 +1,183 @@
+//! Kernel x86 a 32 bit (i686) di HaikuOS, primo passo: paging PAE con NX (W^X come il 64 bit),
+//! seriale COM1 e scritta sul framebuffer dato da GRUB. Lo avvia `x86/boot/loader.asm`
+//! sulle CPU senza long mode ma con PAE, NX e SSE2 (docs/architecture.md §8, punto 7).
+#![no_std]
+#![no_main]
+
+mod paging;
+#[path = "../../kernel/src/font.rs"]
+mod font;
+
+use core::arch::{asm, global_asm};
+
+// Il loader salta qui in modo protetto, paging spento, segmenti piatti.
+// Azzera la BSS (non è nel file), accende SSE (il codice per pentium4 lo usa), chiama kmain.
+global_asm!(
+    ".section .text.boot, \"ax\"",
+    ".global _start",
+    "_start:",
+    "cli",
+    "lea esp, [__stack_top]",
+    "lea edi, [__bss_start]",
+    "lea ecx, [__bss_end]",
+    "sub ecx, edi",
+    "xor eax, eax",
+    "cld",
+    "rep stosb",
+    "mov eax, cr0",
+    "and eax, 0xFFFFFFFB", // EM = 0
+    "or eax, 2",           // MP = 1
+    "mov cr0, eax",
+    "mov eax, cr4",
+    "or eax, 0x600", // OSFXSR + OSXMMEXCPT
+    "mov cr4, eax",
+    "call {kmain}",
+    "2: hlt",
+    "jmp 2b",
+    kmain = sym kmain,
+);
+
+fn outb(port: u16, v: u8) {
+    unsafe { asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack)) }
+}
+fn inb(port: u16) -> u8 {
+    let v: u8;
+    unsafe { asm!("in al, dx", out("al") v, in("dx") port, options(nomem, nostack)) }
+    v
+}
+
+fn serial(s: &str) {
+    for b in s.bytes() {
+        while inb(0x3FD) & 0x20 == 0 {}
+        outb(0x3F8, b);
+    }
+}
+
+/// Numero in decimale senza allocare.
+fn dec(mut n: u32, buf: &mut [u8; 10]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    core::str::from_utf8(&buf[i..]).unwrap_or("?")
+}
+
+/// Framebuffer lineare a 32 bit scritto dal loader a 0x600 (stesso formato di x86/kernel/src/fb.rs).
+struct Fb {
+    base: *mut u32,
+    w: usize,
+    h: usize,
+    pitch: usize, // in pixel
+}
+
+impl Fb {
+    fn from_loader() -> Option<Fb> {
+        let r = |o: usize| unsafe { core::ptr::read_volatile((0x600 + o) as *const u32) };
+        // magic VBE, tipo RGB, 32 bit, sotto i 4 GB (la mappa in identità arriva a 4 GB)
+        let ok = r(0) == 0x5642_4531 && unsafe { *(0x622 as *const u8) } == 1 && r(0x18) == 32 && r(0x24) == 0;
+        ok.then(|| Fb { base: r(8) as *mut u32, w: r(0xC) as usize, h: r(0x10) as usize, pitch: r(0x14) as usize / 4 })
+    }
+
+    fn rect(&self, x: usize, y: usize, w: usize, h: usize, c: u32) {
+        for yy in y..(y + h).min(self.h) {
+            for xx in x..(x + w).min(self.w) {
+                unsafe { self.base.add(yy * self.pitch + xx).write_volatile(c) }
+            }
+        }
+    }
+
+    fn text(&self, mut x: usize, y: usize, s: &str, scale: usize, c: u32) {
+        for ch in s.bytes() {
+            for (row, bits) in font::glyph(ch).iter().enumerate() {
+                for col in 0..font::GLYPH_W {
+                    if bits & (0x10 >> col) != 0 {
+                        self.rect(x + col * scale, y + row * scale, scale, scale, c);
+                    }
+                }
+            }
+            x += font::ADVANCE * scale;
+        }
+    }
+}
+
+const TITLE: &str = "HaikuOS 0.1 - kernel i686 (PAE + NX)";
+
+#[no_mangle]
+extern "C" fn kmain() -> ! {
+    outb(0x3F9, 0); // COM1: niente interruzioni
+    serial("HaikuOS 0.1 - kernel i686 avviato in modo protetto\r\n");
+    let fb = Fb::from_loader(); // le info stanno a 0x600: pagina 0, assente dopo il paging
+    paging::init();
+    serial("[ok] paging PAE con NX: testo RX, dati RW+NX, pagina 0 assente\r\n");
+    match fb {
+        Some(fb) => {
+            fb.rect(0, 0, fb.w, fb.h, 0x0010_1820);
+            let s = (fb.w / 480).max(1);
+            fb.text(16 * s, 16 * s, TITLE, s * 2, 0x00F0_F0F0);
+            fb.text(16 * s, 40 * s, "CPU a 32 bit con PAE e NX, W^X attivo", s, 0x0080_C0FF);
+            let (mut a, mut b) = ([0u8; 10], [0u8; 10]);
+            serial("[ok] framebuffer ");
+            serial(dec(fb.w as u32, &mut a));
+            serial("x");
+            serial(dec(fb.h as u32, &mut b));
+            serial("\r\n");
+        }
+        None => {
+            // modo testo VGA (BIOS senza framebuffer grafico)
+            for (i, b) in TITLE.bytes().enumerate() {
+                unsafe { ((0xB8000 + i * 2) as *mut u16).write_volatile(0x1F00 | b as u16) }
+            }
+            serial("[ok] schermo VGA testo\r\n");
+        }
+    }
+    serial("pronto\r\n");
+    loop {
+        unsafe { asm!("hlt", options(nomem, nostack)) }
+    }
+}
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    serial("PANIC kernel i686\r\n");
+    loop {
+        unsafe { asm!("cli; hlt", options(nomem, nostack)) }
+    }
+}
+
+// Senza libc: le funzioni di memoria che il compilatore può chiamare.
+#[no_mangle]
+unsafe extern "C" fn memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
+    // esi è riservato da LLVM su i686: si scambia con un registro libero.
+    asm!("xchg esi, {s}", "rep movsb", "xchg esi, {s}", s = inout(reg) s => _,
+         inout("edi") d => _, inout("ecx") n => _, options(nostack));
+    d
+}
+#[no_mangle]
+unsafe extern "C" fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
+    if (d as usize) <= (s as usize) || (d as usize) >= (s as usize) + n {
+        return memcpy(d, s, n);
+    }
+    asm!("xchg esi, {s}", "std", "rep movsb", "cld", "xchg esi, {s}", s = inout(reg) s.add(n - 1) => _,
+         inout("edi") d.add(n - 1) => _, inout("ecx") n => _, options(nostack));
+    d
+}
+#[no_mangle]
+unsafe extern "C" fn memset(d: *mut u8, c: i32, n: usize) -> *mut u8 {
+    asm!("rep stosb", inout("edi") d => _, inout("ecx") n => _, in("al") c as u8, options(nostack));
+    d
+}
+#[no_mangle]
+unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+    for i in 0..n {
+        let (x, y) = (*a.add(i), *b.add(i));
+        if x != y {
+            return x as i32 - y as i32;
+        }
+    }
+    0
+}

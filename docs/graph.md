@@ -1,0 +1,62 @@
+# Grafo del progetto (Graphify)
+
+Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
+
+## Moduli
+
+| Modulo | Tipo | Dipende da | Ruolo |
+|---|---|---|---|
+| `x86/kernel32/` | OS, x86 32 bit (i686) | font di `x86/kernel` | kernel i686 `no_std`, passo 1: avviato dal loader sulle CPU senza long mode ma con PAE+NX+SSE2; paging PAE con W^X e pagina 0 assente, seriale, scritta sul framebuffer; prova `x86/scripts/test-i686.sh`. Sostituisce `kernel/` (rimosso in #532) |
+| `caps/` | host, no_std | - | promesse per processo a bit, solo restringibili (kernel-study riga 15), test inline |
+| `sched/` | host, no_std | - | quote fisse per CPU, round robin, interi (kernel-study riga 16), test inline |
+| `setup/` | OS, `no_std` | - | logica primo avvio |
+| `sysapps/` | OS, `no_std` | - | browser ed editor di script |
+| `sim/` | host | - | simulatore monolite, agente, filtro messaggi |
+| `ps2/` | `no_std` lib, test host | - | decoder PS/2 puro, `ByteSource` + `pump`, replay host |
+| `trace/` | `no_std` lib | - | buffer circolare fisso per tracce |
+| `discovery/` | `no_std` lib | - | FDT compatible e RSDP ACPI, senza I/O |
+| `gba/` | OS, Game Boy Advance | gui | ROM GBA: intestazione valida per la console vera, stack in EWRAM, WAITCNT 0x4317 |
+| `x86/` | OS, x86-64 | mk, sched, caps | loader Multiboot2 (CPUID, framebuffer 15/16/24/32 bit), kernel `no_std` (W^X, SMEP/SMAP/UMIP, 0..4 GB in identità, `blkdev::reach` per le BAR), test QEMU |
+| `arm64/uefi/` | OS, ARM64 UEFI | - | app UEFI (`BOOTAA64.EFI`), GOP, stampa su ConOut, test QEMU_EFI + ramfb |
+| `arm64/` | OS, ARM64 | mk, sched, caps | kernel `no_std` su QEMU virt: da EL2 o EL1, seriale PL011, timer virtuale (PPI 27), MMU identità con W^X, PSCI `hvc`/`smc` |
+| `gui/` | host | - | desktop e window manager |
+| `memcore/` | host, no_std | - | buddy su bitmap, pool a slot fissi, W^X (kernel-study righe 12-14), test inline |
+| `office/src/ods.rs` | host, no_std | formats | ODS in sola lettura, test inline |
+| `sim/` (formati) | - | - | rimossi: duplicavano `office/` |
+| `office/src/snappy.rs` | host, no_std | - | Snappy a blocchi, test inline |
+| `office/src/pages.rs` | host, no_std | snappy, zip | testo Pages da IWA, **da verificare** |
+| `devtools/` | host, std | - | manifest, ordine di build, build runner, package manager, nucleo IDE, progetto, SHA-256, CLI `hdev` |
+| `tools/recompiler/` | host, std | serde_json | ricompilatore C -> Rust via LLM, verifica con `cargo test`; vedi `docs/recompiler.md` |
+| `kintsugi/` | host + kernel, `no_std` + alloc | - | file system CoW con Merkle, RAID, tiering, cifratura per volume e cassaforti per cartelle e file (`docs/kintsugi.md`) |
+| `cushion/` | OS, `no_std` | mk | cuscinetto del processo: syscall Linux x86-64/AArch64 → azioni HaikuOS, rifiuto di base; usato dalla trappola #UD di `x86/` per i processi Linux (`docs/process-cushion.md`) |
+| `games/gwent/` | `no_std` core + host std | gui | Gwent a console: regole, mazzi, IA, render 1920×1080 e 800×480, test inline |
+
+## Stato
+
+- `x86/`: CPU (long mode o PAE+NX, SSE2) e framebuffer generico (#204 unita). 16 bit non verificato in QEMU.
+- `arm64/`: avvio EL1, seriale PL011 (#205 unita). Timer generico (polling), MMU identità (#206 unita). GICv2 e interrupt UART per la tastiera (#207 unita). `arm64/uefi/`: app UEFI verificata in QEMU: questa PR. Timer con interrupt (PPI 30) (#209 unita). GOP (#210 unita). `arm64/uefi/src/gfx.rs`: formato pixel generico (RGB8, BGR8, maschere 16/24/32 bit), desktop con etichette (font da `gba/src/font.rs`, #212 unita). `input.rs`: tastiera UEFI, launcher (#213 unita). `calc.rs`: calcolatrice (#214 unita). `term.rs`: terminale a riga (#215 unita). `rtc.rs`: orologio PL031 (#216 unita). Temi e app SET (#217 unita). `docs.rs` e `editor.rs`: testi incorporati, editor; FILE, READ, DOC, EDIT, WEB: questa PR. `fs.rs`: file system UEFI (FAT sulla ESP), FILE/READ/EDIT con salvataggio: questa PR. `net.rs`: scheda di rete SNP del firmware (MAC, collegamento), WEB mostra lo stato: questa PR. `tcp.rs`: stack minimo ARP, IPv4, TCP client, HTTP/1.0 GET; WEB con `G`: questa PR. Non ancora: DNS, HTTPS, hardware reale.
+- `devtools/`: manifest, ordine di build, verifica SHA-256 (#158 unita).
+- Build runner: `build.rs` + `hdev` (#162 unita).
+- Package manager: `pm.rs` (indice, risoluzione, installazione atomica; questa PR).
+- IDE: nucleo `ide.rs` (buffer con annulla) e `project.rs` (file e load/save; questa PR). GUI da fare: la finestra la fornisce il desktop.
+
+## Suite office (`office/`, `no_std`, solo `core`)
+
+| Modulo | Dipende da | Ruolo |
+|---|---|---|
+| `text.rs` | - | testo a dimensione fissa, formato `.txt` |
+| `inflate.rs` | - | DEFLATE senza allocazioni |
+| `zip.rs` | `inflate` | ZIP in lettura (stored, DEFLATE) e scrittura (stored) |
+| `formats.rs` | `zip` | testo di docx e odt, scrittura docx e odt |
+| `pdf.rs` | `inflate` | PDF in sola lettura (font semplici e Identity-H) |
+| `sheet.rs` | `zip`, `formats` | fogli: CSV, xlsx, formule |
+| `slides.rs` | `zip`, `formats` | presentazioni: formato nativo, lettura e scrittura pptx |
+
+Stato: tappe 1-3 unite (#121, #171, #174). Scrittura pptx minima verificata con LibreOffice. Rinviato: `.pages`.
+
+Verifica hardware del microkernel (9/12/2026): `docs/kernel-audit.md` §8, mappa dei driver in `docs/hardware-compatibility.md` §9.
+- `desk/src/fs.rs`: albero di sistema come macOS (`KNOWN`: nome tecnico inglese, nome visibile tradotto, simbolo sulla cartella), vedi `docs/system-tree.md`.
+- `setup/src/password.rs`: hash Argon2id (da `kintsugi::argon2`), PBKDF2 solo in lettura e rifatto al login (`server/src/users.rs`, `desk/src/lock.rs`); piano multi utente in `docs/users.md`.
+- `accounts/`: utenti, gruppi e permessi di sistema (`users.rs`, `acl.rs`, da `server/`), salvati in `/Library/Accounts` dal kernel (`x86/kernel/src/desk.rs`); `server` li riesporta; la scrivania tiene la sessione (`Desk::acc`, `Desk::uid`). Prova: `x86/scripts/test-accounts.sh` con `qemu-ui.py`.
+- Casa cifrata per utente: `kintsugi` (cassaforti a più posti: `rekey_vault`, `vault_slots`) ← `x86/kernel/src/kfs.rs::home` ← `Desk::home` (`HomeFn`, `HomeOp`, `Home` in `desk/src/app.rs`); chiave di recupero `accounts/src/recovery.rs`; documenti di Carta in `/Users/<nome>/Documents`.
+- Conferma dell'amministratore: `accounts::Accounts::confirm_admin` (`CONFIRM_MS`) ← `Desk::open` per Server e Dischi (`Overlay::Admin`, `admin_ok`); F7 del kernel passa da `Desk::open`.

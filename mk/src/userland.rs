@@ -1,0 +1,388 @@
+//! Parte comune delle app nel livello utente (ring 3 su x86-64, EL0 su ARM64).
+//! Ogni architettura mette solo: pagine e mappatura, ingresso/uscita, trappola. Qui: controllo dei
+//! puntatori, copia dei messaggi, sandbox e registro. Regole in docs/app-sandbox.md.
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use crate::bus::Bus;
+use crate::ledger::{Ledger, Res};
+use crate::sandbox::{draw_with_data, AppManifest, Call, Deny, Reply, Sandboxes, Screen, CALL_BYTES};
+
+pub const PAGE: usize = 4096;
+/// Slot dell'app di prova a un solo thread.
+pub const APP: u8 = 1;
+/// App insieme (slot `1..MAX_APPS`; lo slot 0 è il monolite).
+pub const MAX_APPS: usize = 4;
+/// Thread per app: uno stack a testa.
+pub const MAX_THREADS: usize = 4;
+/// Pagine di un'app: codice, dati, uno stack per thread.
+pub const PAGES: usize = 2 + MAX_THREADS;
+/// Esito di un'app uscita da sola. Un guasto dà `1 + codice` dell'architettura.
+pub const EXITED: u64 = 0;
+/// Esito di una chiamata con puntatori fuori dall'app: rifiutata senza leggere.
+pub const EFAULT: u64 = u64::MAX;
+/// Numero della chiamata di sistema (registro dell'architettura): messaggio alla sandbox.
+pub const SYS_MSG: u64 = 0;
+/// Fine del thread: l'app resta viva con le sue quote, il core torna al kernel.
+pub const SYS_THREAD_END: u64 = 1;
+
+#[repr(C, align(4096))]
+pub struct Page(pub [u8; PAGE]);
+
+impl Page {
+    pub const ZERO: Page = Page([0; PAGE]);
+}
+
+/// Memoria dell'app vista dal kernel: codice a `base`, dati dopo, poi uno stack per thread.
+pub struct Space<'a> {
+    pub base: u64,
+    pub pages: &'a mut [Page; PAGES],
+}
+
+impl Space<'_> {
+    pub fn data_va(&self) -> u64 {
+        self.base + PAGE as u64
+    }
+
+    /// Cima dello stack del thread `t` (`< MAX_THREADS`).
+    pub fn stack_top(&self, t: usize) -> u64 {
+        self.base + ((3 + t.min(MAX_THREADS - 1)) * PAGE) as u64
+    }
+
+    /// Byte dell'app in `[va, va+len)`, dentro una sola pagina; `write` vietato sul codice.
+    /// `None` se esce dall'app.
+    pub fn bytes(&mut self, va: u64, len: usize, write: bool) -> Option<&mut [u8]> {
+        let off = usize::try_from(va.checked_sub(self.base)?).ok()?;
+        let (p, o) = (off / PAGE, off % PAGE);
+        if p >= PAGES || o.checked_add(len)? > PAGE || (write && p == 0) {
+            return None;
+        }
+        Some(&mut self.pages[p].0[o..o + len])
+    }
+
+    /// Carica il programma (resto della pagina = `fill`, istruzione che fa guasto) e azzera il resto.
+    pub fn load(&mut self, prog: &[u8], fill: &[u8]) {
+        let (code, rest) = self.pages.split_at_mut(1);
+        for (i, b) in code[0].0.iter_mut().enumerate() {
+            *b = fill[i % fill.len()];
+        }
+        let n = prog.len().min(PAGE);
+        code[0].0[..n].copy_from_slice(&prog[..n]);
+        for p in rest.iter_mut() {
+            p.0 = [0; PAGE];
+        }
+    }
+    /// Carica un eseguibile ELF64 per `machine`: codice (non scrivibile) nella prima pagina, dati
+    /// (non eseguibili) nella seconda; ogni segmento sta in una pagina. Restituisce l'ingresso.
+    pub fn load_elf(&mut self, elf: &[u8], machine: u16, fill: &[u8]) -> Option<u64> {
+        use haiku_elfload::{parse64, PF_W, PF_X};
+        let img = parse64(elf, machine).ok()?;
+        self.load(&[], fill);
+        for seg in img.segments() {
+            let seg = seg.ok()?;
+            let off = usize::try_from(seg.vaddr.checked_sub(self.base)?).ok()?;
+            let (p, o) = (off / PAGE, off % PAGE);
+            let len = usize::try_from(seg.memsz).ok()?;
+            let ok_page = if p == 0 { seg.flags & PF_W == 0 } else { p == 1 && seg.flags & PF_X == 0 };
+            if !ok_page || o.checked_add(len)? > PAGE {
+                return None;
+            }
+            let dst = &mut self.pages[p].0[o..o + len];
+            let n = seg.file.len();
+            dst[..n].copy_from_slice(seg.file);
+            dst[n..].fill(0);
+        }
+        (img.entry.checked_sub(self.base)? < PAGE as u64).then_some(img.entry)
+    }
+}
+
+/// Esito di un thread fermato perché la sua app è in chiusura.
+pub const KILLED: u64 = u64::MAX - 2;
+
+/// Thread vivi di ogni app e chiusura. Un guasto o un'uscita chiudono l'app intera, ma pagine,
+/// tabelle e slot si riusano solo a zero thread vivi: gli altri thread si fermano alla prossima
+/// trappola o al prossimo tick del timer.
+pub struct Life([AtomicU32; MAX_APPS]);
+
+const DYING: u32 = 1 << 31;
+
+impl Life {
+    pub const fn new() -> Self {
+        Self([const { AtomicU32::new(0) }; MAX_APPS])
+    }
+
+    /// Un thread entra nell'app. Falso se l'app è in chiusura.
+    pub fn enter(&self, app: u8) -> bool {
+        let s = &self.0[app as usize];
+        s.fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| (v & DYING == 0).then_some(v + 1)).is_ok()
+    }
+
+    /// Un thread esce. Vero se era l'ultimo di un'app in chiusura: ora va liberata.
+    pub fn leave(&self, app: u8) -> bool {
+        self.0[app as usize].fetch_sub(1, Ordering::AcqRel) == DYING | 1
+    }
+
+    /// Mette l'app in chiusura. Vero se nessun thread è vivo: va liberata subito.
+    pub fn kill(&self, app: u8) -> bool {
+        self.0[app as usize].fetch_or(DYING, Ordering::AcqRel) == 0
+    }
+
+    pub fn dying(&self, app: u8) -> bool {
+        self.0[app as usize].load(Ordering::Acquire) & DYING != 0
+    }
+
+    /// Prepara lo slot per una nuova app. Falso se un thread della vecchia è ancora vivo.
+    pub fn reuse(&self, app: u8) -> bool {
+        let s = &self.0[app as usize];
+        s.fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| (v & !DYING == 0).then_some(0)).is_ok()
+    }
+}
+
+/// Finestra di un'app: `WIN_W` x `WIN_H` pixel, un indice di colore per pixel.
+pub const WIN_W: usize = 64;
+pub const WIN_H: usize = 32;
+
+/// Finestre delle app tenute dal monolite: il compositore le legge, solo `Draw` le scrive.
+pub struct Windows(pub [[u8; WIN_W * WIN_H]; MAX_APPS]);
+
+impl Screen for Windows {
+    fn draw(&mut self, app: u8, x: u16, y: u16, w: u16, h: u16, px: &[u8]) -> bool {
+        let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
+        let Some(win) = self.0.get_mut(app as usize) else { return false };
+        if w == 0 || px.len() != w * h || x + w > WIN_W || y + h > WIN_H {
+            return false;
+        }
+        for (r, row) in px.chunks(w).enumerate() {
+            let o = (y + r) * WIN_W + x;
+            win[o..o + w].copy_from_slice(row);
+        }
+        true
+    }
+}
+
+/// Monolite visto dalle app: registro delle quote, sandbox, canale, finestre.
+pub struct Monolith {
+    pub q: Ledger<4>,
+    pub sb: Sandboxes<4>,
+    pub bus: Bus<4, 4>,
+    pub win: Windows,
+}
+
+impl Monolith {
+    pub fn new(total: Res) -> Self {
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]) }
+    }
+
+    /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
+    pub fn launch(&mut self, app: u8, m: &AppManifest) -> bool {
+        self.sb.launch(&mut self.q, &mut self.bus, app, m).is_ok()
+    }
+
+    /// Quota in vigore dell'app.
+    pub fn grant(&self, app: u8) -> Option<Res> {
+        self.sb.grant(app)
+    }
+
+    /// Chiamata di sistema: `msg` e `reply` sono indirizzi dell'app. Restituisce l'esito per l'app
+    /// e `true` se l'app è uscita (il kernel non deve tornare all'app).
+    pub fn call(&mut self, app: u8, sp: &mut Space, msg: u64, reply: u64) -> (u64, bool) {
+        let mut buf = [0u8; CALL_BYTES];
+        match sp.bytes(msg, CALL_BYTES, false) {
+            Some(b) => buf.copy_from_slice(b),
+            None => return (EFAULT, false),
+        }
+        if sp.bytes(reply, CALL_BYTES, true).is_none() {
+            return (EFAULT, false);
+        }
+        let call = Call::decode(&buf);
+        let r = match call {
+            Some(c @ Call::Draw { .. }) => {
+                let page = sp.bytes(sp.data_va(), PAGE, false).unwrap_or(&mut []);
+                draw_with_data(&self.sb, &mut self.win, app, c, page)
+            }
+            Some(c) => self.sb.handle(&mut self.q, app, c),
+            None => Reply::Denied(Deny::BadCall),
+        };
+        if let Some(out) = sp.bytes(reply, CALL_BYTES, true) {
+            out.copy_from_slice(&r.encode());
+        }
+        (0, call == Some(Call::Exit))
+    }
+
+    /// Guasto dell'app: si ferma, le risorse tornano al sistema.
+    pub fn fault(&mut self, app: u8) {
+        self.sb.handle(&mut self.q, app, Call::Exit);
+    }
+
+    /// Nessuna risorsa concessa ad app: dopo un'uscita o un guasto deve valere.
+    pub fn idle(&self) -> bool {
+        self.q.granted() == Res::default()
+    }
+}
+
+/// Manifest dell'app di prova: minimo piccolo, tetto 4 thread, 50% GPU, 4 MB.
+pub const TEST_APP: AppManifest = AppManifest {
+    name: "prova-utente",
+    caps: haiku_caps::Caps::DISPLAY.union(haiku_caps::Caps::INPUT),
+    min: Res { cpu_threads: 0, gpu_pct: 0, ram_kb: 64, vram_kb: 0 },
+    max: Res { cpu_threads: 4, gpu_pct: 50, ram_kb: 4096, vram_kb: 0 },
+};
+
+/// Esiti delle quattro app di prova (stesse su ogni architettura).
+pub struct Outcome {
+    /// Chiede 4 thread, 40% GPU, 1 MB, poi esce.
+    pub good: Option<u64>,
+    /// Legge il kernel.
+    pub peek: Option<u64>,
+    /// Istruzione privilegiata.
+    pub privileged: Option<u64>,
+    /// Puntatore nel kernel passato alla chiamata.
+    pub badptr: Option<u64>,
+}
+
+/// Messaggi usati dalle app di prova (inclusi nel loro codice).
+pub const WANT_MSG: [u8; CALL_BYTES] = [1, 4, 0, 40, 0x00, 0x04, 0, 0, 0, 0, 0, 0];
+pub const EXIT_MSG: [u8; CALL_BYTES] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Controlla la risposta della prima app nella pagina dati (offset 0: `Want`, 16: `Exit`).
+pub fn good_reply(sp: &mut Space) -> bool {
+    let want = sp.bytes(sp.data_va(), CALL_BYTES, false).and_then(|b| Reply::decode(b));
+    let exit = sp.bytes(sp.data_va() + 16, CALL_BYTES, false).and_then(|b| Reply::decode(b));
+    matches!(want, Some(Reply::Granted(g)) if g.ram_kb == 1024 && g.gpu_pct == 40 && g.cpu_threads <= 4)
+        && exit == Some(Reply::Granted(Res::default()))
+}
+
+/// Valore a 64 bit scritto dall'app nella pagina dati a `off`.
+/// Pixel della finestra di `apps/ciao` all'inizio della sua pagina dati; poi le risposte.
+pub const CIAO_PX: u64 = (WIN_W * WIN_H) as u64;
+
+/// Esito di `apps/ciao`: risposte a `Want` (1 thread, 64 KB), `Draw` ed `Exit` dopo i pixel,
+/// calcolo `work(0)`; la finestra nel monolite è quella disegnata dall'app e non è vuota.
+pub fn ciao_ok(m: &Monolith, app: u8, sp: &mut Space) -> bool {
+    let reply = |sp: &mut Space, k: u64| sp.bytes(sp.data_va() + CIAO_PX + 16 * k, CALL_BYTES, false).and_then(|b| Reply::decode(b));
+    let win = &m.win.0[app as usize];
+    matches!(reply(sp, 0), Some(Reply::Granted(g)) if g.cpu_threads == 1 && g.ram_kb == 64)
+        && reply(sp, 1) == Some(Reply::Ok)
+        && reply(sp, 2) == Some(Reply::Granted(Res::default()))
+        && data_u64(sp, CIAO_PX + 48) == work(0)
+        && sp.bytes(sp.data_va(), win.len(), false).is_some_and(|b| b[..] == win[..])
+        && win.iter().any(|&p| p != 0)
+}
+
+pub fn data_u64(sp: &mut Space, off: u64) -> u64 {
+    sp.bytes(sp.data_va() + off, 8, false).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()))
+}
+
+/// Lavoro dei thread di prova: somma di splitmix64 su `WORK_LEN` numeri da `t * WORK_LEN`.
+/// Ogni thread scrive il suo risultato nei dati a `WORK_OFF + 8 * t`.
+pub const WORK_LEN: u64 = 1 << 16;
+pub const WORK_OFF: u64 = 0x100;
+
+/// Risultato atteso del thread `t` (stesso calcolo del codice dell'app).
+pub fn work(t: u64) -> u64 {
+    let mut acc = 0u64;
+    for i in t * WORK_LEN..(t + 1) * WORK_LEN {
+        let mut z = i.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        acc = acc.wrapping_add(z ^ (z >> 31));
+    }
+    acc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn puntatori_fuori_dall_app_rifiutati() {
+        let mut pages = [const { Page::ZERO }; PAGES];
+        let mut sp = Space { base: 0x1000_0000, pages: &mut pages };
+        assert!(sp.bytes(0x1000_0000, 12, false).is_some());
+        assert!(sp.bytes(0x1000_0000, 12, true).is_none(), "codice in sola lettura");
+        assert!(sp.bytes(0x0fff_fff8, 12, false).is_none());
+        assert!(sp.bytes(0x1000_0ffc, 12, false).is_none(), "a cavallo codice/dati");
+        let end = 0x1000_0000 + (PAGES * PAGE) as u64;
+        assert!(sp.bytes(end - 4, 8, true).is_none(), "oltre l'ultimo stack");
+        assert!(sp.bytes(0x1000_1ffc, 8, true).is_none(), "a cavallo tra due pagine");
+        assert!(sp.bytes(end - 8, 8, true).is_some());
+        assert_eq!(sp.stack_top(MAX_THREADS - 1), end);
+        assert!(sp.bytes(u64::MAX - 4, 12, false).is_none());
+    }
+
+    #[test]
+    fn chiamata_esce_e_restituisce_tutto() {
+        let mut pages = [const { Page::ZERO }; PAGES];
+        let mut sp = Space { base: 0x1000_0000, pages: &mut pages };
+        let mut prog = [0u8; 32];
+        prog[..12].copy_from_slice(&WANT_MSG);
+        prog[16..28].copy_from_slice(&EXIT_MSG);
+        sp.load(&prog, &[0xCC]);
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        assert!(m.launch(APP, &TEST_APP));
+        assert_eq!(m.call(APP, &mut sp, 0x1000_0000, 0x1000_1000), (0, false));
+        assert_eq!(m.call(APP, &mut sp, 0x1000_0010, 0x1000_1010), (0, true));
+        assert!(good_reply(&mut sp));
+        assert!(m.idle());
+        assert_eq!(m.call(APP, &mut sp, 0x4000, 0x1000_1000).0, EFAULT);
+        assert_eq!(m.call(APP, &mut sp, 0x1000_0000, 0x1000_0000).0, EFAULT, "risposta nel codice");
+    }
+
+    #[test]
+    fn app_liberata_solo_a_zero_thread() {
+        let l = Life::new();
+        assert!(l.enter(1) && l.enter(1));
+        assert!(!l.kill(1), "due thread vivi");
+        assert!(!l.enter(1), "in chiusura: nessun nuovo thread");
+        assert!(!l.reuse(1), "slot occupato");
+        assert!(!l.leave(1));
+        assert!(l.leave(1), "l'ultimo libera");
+        assert!(l.reuse(1) && l.enter(1) && !l.dying(1));
+        assert!(!l.leave(1), "app viva: niente da liberare");
+        assert!(l.kill(1), "nessun thread: libera subito");
+        assert!(!l.kill(1), "una volta sola");
+    }
+
+    #[test]
+    fn draw_copia_i_pixel_nella_finestra() {
+        let mut pages = [const { Page::ZERO }; PAGES];
+        let mut sp = Space { base: 0x1000_0000, pages: &mut pages };
+        let draw = |x: u16, w: u16, h: u16| Call::Draw { x, y: 1, w, h }.encode();
+        let mut prog = [0u8; 32];
+        prog[..12].copy_from_slice(&draw(2, 3, 2));
+        prog[16..28].copy_from_slice(&draw(62, 3, 2));
+        sp.load(&prog, &[0xCC]);
+        sp.pages[1].0[..6].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        assert!(m.launch(APP, &TEST_APP));
+        let reply = |sp: &mut Space| Reply::decode(sp.bytes(0x1000_1800, CALL_BYTES, false).unwrap());
+        m.call(APP, &mut sp, 0x1000_0000, 0x1000_1800);
+        assert_eq!(reply(&mut sp), Some(Reply::Ok));
+        let w = &m.win.0[APP as usize];
+        assert_eq!((&w[WIN_W + 2..WIN_W + 5], &w[2 * WIN_W + 2..2 * WIN_W + 5]), (&[1, 2, 3][..], &[4, 5, 6][..]));
+        m.call(APP, &mut sp, 0x1000_0010, 0x1000_1800);
+        assert_eq!(reply(&mut sp), Some(Reply::Denied(Deny::BadCall)), "fuori dalla finestra");
+        assert!(!m.win.draw(APP, 0, 0, 0, 1, &[]) && !m.win.draw(APP, 0, 0, 2, 2, &[1]), "misure sbagliate");
+    }
+
+    #[test]
+    fn app_elf_nelle_sue_pagine() {
+        use haiku_elfload::{EM_AARCH64, EM_X86_64};
+        let mut pages = [const { Page::ZERO }; PAGES];
+        let x86 = include_bytes!("../../apps/bin/ciao-x86_64.elf");
+        let arm = include_bytes!("../../apps/bin/ciao-aarch64.elf");
+        let mut sp = Space { base: 0x80_0000_0000, pages: &mut pages };
+        assert_eq!(sp.load_elf(x86, EM_X86_64, &[0xCC]), Some(0x80_0000_0000));
+        assert_eq!(sp.load_elf(arm, EM_X86_64, &[0xCC]), None, "macchina sbagliata");
+        assert_eq!(data_u64(&mut sp, CIAO_PX + 48), 0, "dati azzerati (bss)");
+        let mut sp = Space { base: 0x8000_0000, pages: sp.pages };
+        assert_eq!(sp.load_elf(arm, EM_AARCH64, &[0]), Some(0x8000_0000));
+        assert_eq!(sp.load_elf(x86, EM_AARCH64, &[0]), None);
+        // Dati scrivibili spostati nella pagina del codice: rifiutato.
+        let mut bad = arm.to_vec();
+        let ph = u64::from_le_bytes(bad[32..40].try_into().unwrap()) as usize;
+        let data = ph + 56; // secondo PT_LOAD (RW)
+        bad[data + 16..data + 24].copy_from_slice(&0x8000_0100u64.to_le_bytes());
+        assert_eq!(sp.load_elf(&bad, EM_AARCH64, &[0]), None);
+    }
+}

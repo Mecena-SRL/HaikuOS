@@ -1,0 +1,333 @@
+//! Controller SATA AHCI: rileva le porte con un disco, le avvia e registra ogni disco dietro
+//! l'interfaccia comune. Con NCQ tiene più comandi in volo (uno per slot); senza NCQ uno alla
+//! volta con READ/WRITE DMA EXT. Polling, senza interrupt.
+//!
+//! FIS, intestazioni, PRDT, IDENTIFY, tag e motore delle richieste: atomi di `haiku_blk`.
+//! Provato solo in QEMU (`-device ahci`). Hardware reale: **da verificare**.
+use alloc::boxed::Box;
+
+use haiku_blk::ata::{self as atom, AhciCap};
+use haiku_blk::dma::prdt;
+use haiku_blk::pump::{self, Done, Engine, Req};
+use haiku_blk::tags::ahci_done;
+use haiku_blk::{Block, Error, Info, Kind, Tuning};
+
+use crate::blkdev::{self, mem_w32, wait_until, Dma, Mmio, Watch};
+use crate::console;
+use crate::pci::{self, Dev};
+
+const HBA_GHC_AE: u32 = 1 << 31;
+
+// Registri di porta.
+const P_CLB: usize = 0x00;
+const P_FB: usize = 0x08;
+const P_IS: usize = 0x10;
+const P_IE: usize = 0x14;
+const P_CMD: usize = 0x18;
+const P_TFD: usize = 0x20;
+const P_SIG: usize = 0x24;
+const P_SSTS: usize = 0x28;
+const P_SERR: usize = 0x30;
+const P_SACT: usize = 0x34;
+const P_CI: usize = 0x38;
+
+const CMD_ST: u32 = 1;
+const CMD_FRE: u32 = 1 << 4;
+const CMD_FR: u32 = 1 << 14;
+const CMD_CR: u32 = 1 << 15;
+
+/// Memoria di una porta (16 KB): lista dei comandi a 0, FIS ricevuti a 1 KB, tabelle dei
+/// comandi da 4 KB (256 byte per slot: FIS, poi fino a 8 voci PRDT a +0x80).
+const FB_OFF: u64 = 1024;
+const CT_OFF: u64 = 4096;
+const CT_SIZE: u64 = 256;
+const PRDT_MAX: usize = 8;
+
+pub struct Port {
+    p: Mmio,
+    mem: Dma,
+    ncq: bool,
+    /// Blocchi da 512 byte di intervalli per comando TRIM (al massimo una pagina).
+    trim_blocks: u16,
+    issued: u32,
+    info: Info,
+    tuning: Tuning,
+}
+
+impl Port {
+    fn stop(&self) -> bool {
+        let p = self.p;
+        p.w32(P_CMD, p.r32(P_CMD) & !CMD_ST);
+        let a = wait_until(500_000, || p.r32(P_CMD) & CMD_CR == 0);
+        p.w32(P_CMD, p.r32(P_CMD) & !CMD_FRE);
+        a && wait_until(500_000, || p.r32(P_CMD) & CMD_FR == 0)
+    }
+
+    fn start(&self) -> bool {
+        let p = self.p;
+        p.w32(P_SERR, u32::MAX);
+        p.w32(P_IS, u32::MAX);
+        p.w32(P_IE, 0);
+        p.w32(P_CMD, p.r32(P_CMD) | CMD_FRE);
+        // Il disco deve essere libero (né BSY né DRQ) prima di avviare il motore dei comandi.
+        let ready = wait_until(1_000_000, || p.r32(P_TFD) & (atom::ST_BSY | atom::ST_DRQ) as u32 == 0);
+        p.w32(P_CMD, p.r32(P_CMD) | CMD_ST);
+        ready
+    }
+
+    fn init(p: Mmio) -> Result<Port, Error> {
+        let mem = Dma::new(2).ok_or(Error::Controller)?;
+        let empty = haiku_blk::Text::empty();
+        let port = Port {
+            p,
+            mem,
+            ncq: false,
+            trim_blocks: 1,
+            issued: 0,
+            info: Info { kind: Kind::Ahci, sectors: 0, sector_size: 512, max_depth: 1, max_req: 4096, model: empty, serial: haiku_blk::Text::empty(), rotational: None, trim: false, trim_zeroes: false },
+            tuning: Tuning::BASE,
+        };
+        if !port.stop() {
+            return Err(Error::Timeout);
+        }
+        p.w64(P_CLB, port.mem.phys);
+        p.w64(P_FB, port.mem.phys + FB_OFF);
+        if !port.start() {
+            return Err(Error::Timeout);
+        }
+        Ok(port)
+    }
+
+    /// Prepara lo slot `tag`: FIS, PRDT e intestazione. Non lo emette.
+    fn build(&mut self, tag: u8, fis: &[u8; 20], write: bool, buf: u64, len: usize) -> Result<(), Error> {
+        let ct = self.mem.phys + CT_OFF + tag as u64 * CT_SIZE;
+        let mut prd = [[0u32; 4]; PRDT_MAX];
+        let n = if len == 0 { 0 } else { prdt(buf, len, &mut prd)? };
+        for (i, c) in fis.chunks(4).enumerate() {
+            mem_w32(ct + 4 * i as u64, u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+        }
+        for (i, e) in prd[..n].iter().enumerate() {
+            for (k, w) in e.iter().enumerate() {
+                mem_w32(ct + 0x80 + 16 * i as u64 + 4 * k as u64, *w);
+            }
+        }
+        let h = atom::cmd_header(write, n as u16, ct);
+        let at = self.mem.phys + tag as u64 * 32;
+        for (k, w) in h.iter().enumerate() {
+            mem_w32(at + 4 * k as u64, *w);
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn issue(&mut self, tag: u8, ncq: bool) {
+        if ncq {
+            self.p.w32(P_SACT, 1 << tag);
+        }
+        self.p.w32(P_CI, 1 << tag);
+        self.issued |= 1 << tag;
+    }
+
+    /// Errore del disco o dell'HBA: ferma e riavvia la porta (azzera PxCI e PxSACT).
+    fn recover(&mut self) -> Error {
+        let code = atom::tfd_code(self.p.r32(P_TFD));
+        self.stop();
+        self.start();
+        self.issued = 0;
+        Error::Device(code)
+    }
+
+    /// Comando senza coda sullo slot 0, sincrono.
+    fn sync(&mut self, fis: &[u8; 20], write: bool, buf: u64, len: usize) -> Result<(), Error> {
+        self.build(0, fis, write, buf, len)?;
+        self.issue(0, false);
+        let p = self.p;
+        let ok = wait_until(blkdev::IO_TIMEOUT_US, || p.r32(P_CI) & 1 == 0 || p.r32(P_IS) & atom::IS_ERRORS != 0);
+        if p.r32(P_IS) & atom::IS_ERRORS != 0 {
+            return Err(self.recover());
+        }
+        p.w32(P_IS, p.r32(P_IS));
+        self.issued = 0;
+        if !ok {
+            self.recover();
+            return Err(Error::Timeout);
+        }
+        Ok(())
+    }
+
+    fn identify(&mut self, slots: u8) -> Result<(), Error> {
+        let mut page = Dma::new(0).ok_or(Error::Controller)?;
+        self.sync(&atom::fis_h2d(atom::IDENTIFY, 0, 0, 0, 0), false, page.phys, 512)?;
+        let raw: &[u8; 512] = page.bytes()[..512].try_into().map_err(|_| Error::Controller)?;
+        let id = atom::identify(raw);
+        if !id.lba48 || id.sectors == 0 {
+            return Err(Error::Controller);
+        }
+        self.ncq = id.ncq_depth > 1;
+        let depth = if self.ncq { id.ncq_depth.min(slots).min(32) } else { 1 };
+        // PRDT_MAX voci da 4 MB al massimo; i comandi ATA a 48 bit fino a 65535 settori.
+        let max = (atom::MAX_SECTORS_48 as u64 * id.sector_size as u64).min(4 << 20);
+        self.info = Info { kind: Kind::Ahci, sectors: id.sectors, sector_size: id.sector_size, max_depth: depth, max_req: max as u32, model: id.model, serial: id.serial, rotational: id.rotational, trim: id.trim, trim_zeroes: id.trim && id.trim_zeroes };
+        self.trim_blocks = id.trim_blocks.clamp(1, 8);
+        self.tuning = self.info.clamp(Tuning::BASE);
+        Ok(())
+    }
+
+    fn transfer(&mut self, write: bool, lba: u64, ptr: *const u8, len: usize) -> Result<(), Error> {
+        let n = self.info.check(lba, len)?;
+        let base = blkdev::phys_of(ptr, len, 2)?;
+        let (ss, t) = (self.info.sector_size, self.tuning);
+        let mut e = Io { d: self, base, watch: Watch::new() };
+        pump::run(&mut e, write, lba, n, ss, t, u32::MAX).map(|_| ())
+    }
+}
+
+/// Motore di un trasferimento: tag = slot di comando (e tag NCQ).
+struct Io<'a> {
+    d: &'a mut Port,
+    base: u64,
+    watch: Watch,
+}
+
+impl Engine for Io<'_> {
+    fn submit(&mut self, r: Req) -> Result<(), Error> {
+        let d = &mut *self.d;
+        let bytes = r.count as usize * d.info.sector_size as usize;
+        let fis = if d.ncq { atom::fis_ncq(r.write, r.tag, r.lba, r.count as u16) } else { atom::fis_dma(r.write, r.lba, r.count as u16) };
+        d.build(r.tag, &fis, r.write, self.base + r.offset as u64, bytes)?;
+        let ncq = d.ncq;
+        d.issue(r.tag, ncq);
+        self.watch.progress();
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Result<Done, Error> {
+        let d = &mut *self.d;
+        let is = d.p.r32(P_IS);
+        if is & atom::IS_ERRORS != 0 {
+            let mask = d.issued as u64;
+            let e = d.recover();
+            return Ok(Done { mask, error: Some(e) });
+        }
+        if is != 0 {
+            d.p.w32(P_IS, is);
+        }
+        let done = ahci_done(d.issued, d.p.r32(P_CI), d.p.r32(P_SACT));
+        d.issued &= !done;
+        if done != 0 {
+            self.watch.progress();
+        } else if self.watch.expired() {
+            d.recover();
+            return Err(Error::Timeout);
+        }
+        Ok(Done { mask: done as u64, error: None })
+    }
+}
+
+impl Block for Port {
+    fn info(&self) -> &Info {
+        &self.info
+    }
+    fn tuning(&self) -> Tuning {
+        self.tuning
+    }
+    fn set_tuning(&mut self, t: Tuning) {
+        self.tuning = self.info.clamp(t);
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
+        self.transfer(false, lba, buf.as_ptr(), buf.len())
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
+        self.transfer(true, lba, buf.as_ptr(), buf.len())
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        self.sync(&atom::fis_h2d(atom::FLUSH_EXT, 0, 0, 0, 0x40), false, 0, 0)
+    }
+
+    /// DATA SET MANAGEMENT con TRIM: intervalli in una pagina DMA, `trim_blocks` blocchi per
+    /// comando. Senza IDENTIFY 169 bit 0 non invia nulla.
+    fn discard(&mut self, lba: u64, sectors: u64) -> Result<(), Error> {
+        let bytes = usize::try_from(sectors.saturating_mul(self.info.sector_size as u64)).map_err(|_| Error::OutOfRange)?;
+        self.info.check(lba, bytes)?;
+        if !self.info.trim || sectors == 0 {
+            return Ok(());
+        }
+        let page = Dma::new(0).ok_or(Error::Controller)?;
+        let per = self.trim_blocks as usize * atom::TRIM_PER_BLOCK;
+        let ranges = unsafe { core::slice::from_raw_parts_mut(page.phys as *mut u64, per) };
+        let (mut at, mut left) = (lba, sectors);
+        while left > 0 {
+            ranges.fill(0);
+            let (n, done) = atom::trim_ranges(at, left, ranges);
+            let blocks = n.div_ceil(atom::TRIM_PER_BLOCK);
+            self.sync(&atom::fis_trim(blocks as u16), true, page.phys, blocks * 512)?;
+            at += done;
+            left -= done;
+        }
+        Ok(())
+    }
+}
+
+/// Cerca il controller AHCI (classe 01h, sottoclasse 06h, interfaccia 01h), stampa le porte e
+/// registra i dischi SATA avviati. Ritorna il numero di dischi SATA pronti.
+pub fn probe() -> u32 {
+    let mut found: Option<Dev> = None;
+    pci::scan(|d| {
+        if d.class == 0x01 && d.sub == 0x06 && d.prog_if == 0x01 && found.is_none() {
+            found = Some(d);
+        }
+    });
+    let Some(d) = found else {
+        console::puts("[ahci] nessun controller AHCI\n");
+        return 0;
+    };
+    // BAR5 (ABAR): registri del controller, in memoria.
+    let abar = (pci::read(d.bus, d.dev, d.func, 0x24) & 0xFFFF_FFF0) as usize;
+    // Abilita memoria (bit 1) e bus master (bit 2); interrupt INTx spenti (bit 10).
+    let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
+    pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | 0b110 | 1 << 10);
+    if abar == 0 || !blkdev::reach(abar as u64, 0x1100) {
+        console::puts("[ahci] BAR5 non valido\n");
+        return 0;
+    }
+    let hba = Mmio(abar);
+    let mut dischi = 0;
+    // GHC.AE: abilita la modalità AHCI.
+    hba.w32(0x04, hba.r32(0x04) | HBA_GHC_AE);
+    let cap: AhciCap = atom::ahci_cap(hba.r32(0x00));
+    let pi = hba.r32(0x0C); // porte implementate
+    for i in 0..32usize {
+        if pi & (1 << i) == 0 {
+            continue;
+        }
+        let p = Mmio(abar + 0x100 + 0x80 * i);
+        let ssts = p.r32(P_SSTS);
+        let present = atom::link_up(ssts) && (ssts >> 8) & 0xF == 1; // dispositivo e collegamento attivi
+        if !present {
+            continue;
+        }
+        let sig = p.r32(P_SIG);
+        let tipo = match sig {
+            atom::SIG_ATA => "disco SATA",
+            atom::SIG_ATAPI => "unita' ATAPI",
+            _ => "altro",
+        };
+        console::puts("[ahci] porta ");
+        console::put_dec(i as u32);
+        console::puts(": ");
+        console::puts(tipo);
+        console::puts("\n");
+        if sig != atom::SIG_ATA {
+            continue;
+        }
+        match Port::init(p).and_then(|mut port| port.identify(cap.slots).map(|_| port)) {
+            Ok(port) => {
+                console::puts(if port.ncq { "[ahci] NCQ attivo\n" } else { "[ahci] senza NCQ: un comando alla volta\n" });
+                blkdev::register(Box::new(port));
+                dischi += 1;
+            }
+            Err(e) => blkdev::fail("ahci: avvio della porta", e),
+        }
+    }
+    dischi
+}

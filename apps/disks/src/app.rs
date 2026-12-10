@@ -1,0 +1,567 @@
+//! Stato dell'app e azioni dell'utente. Nessun disegno qui: `layout` traduce clic e tasti in
+//! [`Action`], `draw` disegna lo stato. Tutto è testabile senza schermo.
+use crate::prelude::*;
+
+use crate::gpt::{Guid, Health, Kind, Table, ALIGN};
+use crate::pool::{PoolInfo, PoolReq, PoolVol, Protection};
+use crate::ops::{self, Format, Op, View};
+use crate::probe::Fs;
+use crate::sector::{Dev, SECTOR};
+use kintsugi::crypto::Rng;
+use kintsugi::{BlockDevice, Pool};
+use alloc::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bus {
+    Nvme,
+    Sata,
+    Ide,
+    Usb,
+    Sd,
+    Virtual,
+}
+
+impl Bus {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Bus::Nvme => "NVMe",
+            Bus::Sata => "SATA (AHCI)",
+            Bus::Ide => "IDE",
+            Bus::Usb => "USB",
+            Bus::Sd => "Scheda SD",
+            Bus::Virtual => "Virtuale",
+        }
+    }
+    pub fn external(&self) -> bool {
+        matches!(self, Bus::Usb | Bus::Sd)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DiskInfo {
+    pub model: String,
+    pub bus: Bus,
+}
+
+pub struct Disk {
+    pub info: DiskInfo,
+    pub dev: Dev,
+    pub view: View,
+    pub health: Option<Health>,
+    pub ops: Vec<Op>,
+}
+
+impl Disk {
+    pub fn new(info: DiskInfo, dev: Dev, protected: BTreeSet<Guid>) -> Disk {
+        let (view, health) = View::load(&dev, protected);
+        Disk { info, dev, view, health, ops: Vec::new() }
+    }
+
+    /// Disco occupato per intero dal pool di sistema (senza tabella delle partizioni).
+    pub fn busy(mut self) -> Disk {
+        self.view.busy = true;
+        self
+    }
+    pub fn bytes(&self) -> u64 {
+        self.view.sectors * SECTOR
+    }
+    pub fn rotational(&self) -> bool {
+        self.dev.borrow().rotational()
+    }
+    /// Il disco come sarà dopo le operazioni in coda.
+    pub fn preview(&self) -> View {
+        ops::simulate(&self.view, &self.ops).unwrap_or_else(|_| self.view.clone())
+    }
+}
+
+/// Riga della lista: partizione o spazio libero (primo, ultimo settore).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Part(Guid),
+    Free(u64, u64),
+}
+
+pub fn rows(v: &View) -> Vec<Row> {
+    let Some(t) = &v.table else { return Vec::new() };
+    let mut out: Vec<(u64, Row)> = t.parts.iter().map(|p| (p.first, Row::Part(p.guid))).collect();
+    for (a, b) in t.free() {
+        if b + 1 - a >= ALIGN {
+            out.push((a, Row::Free(a, b)));
+        }
+    }
+    out.sort_by_key(|x| x.0);
+    out.into_iter().map(|x| x.1).collect()
+}
+
+/// Formati proposti nelle finestre di dialogo.
+pub const FORMATS: [&str; 4] = ["Kintsugi", "Kintsugi cifrato", "FAT32 (compatibile)", "Nessuno"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    Pass,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    None,
+    New { first: u64, max: u64, sectors: u64, kind: usize, fmt: usize, name: String, pass: String, focus: Field },
+    Resize { guid: Guid, sectors: u64, min: u64, max: u64 },
+    Format { guid: Guid, fmt: usize, name: String, pass: String, focus: Field },
+    /// Nuovo volume del pool: nome e protezione (indice in `Protection::ALL`).
+    /// Con una passphrase il volume è cifrato.
+    Vol { name: String, prot: usize, pass: String, focus: Field },
+    ConfirmApply,
+    ConfirmInit,
+    /// Rapporto (primo soccorso, errori): righe di testo.
+    Report(Vec<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Disks,
+    Pool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    /// Passa tra la vista dei dischi e quella del pool.
+    Pool,
+    New,
+    Delete,
+    Resize,
+    Format,
+    FirstAid,
+    Init,
+    Undo,
+    Apply,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 9] = [Tool::Pool, Tool::New, Tool::Delete, Tool::Resize, Tool::Format, Tool::FirstAid, Tool::Init, Tool::Undo, Tool::Apply];
+    pub fn label(&self, compact: bool) -> &'static str {
+        match (self, compact) {
+            (Tool::Pool, false) => "Pool",
+            (Tool::Pool, true) => "Pool",
+            (Tool::New, false) => "+ Partizione",
+            (Tool::New, true) => "+",
+            (Tool::Delete, false) => "- Elimina",
+            (Tool::Delete, true) => "-",
+            (Tool::Resize, false) => "Ridimensiona",
+            (Tool::Resize, true) => "Dim.",
+            (Tool::Format, false) => "Formatta",
+            (Tool::Format, true) => "Form.",
+            (Tool::FirstAid, false) => "Primo soccorso",
+            (Tool::FirstAid, true) => "S.O.S.",
+            (Tool::Init, false) => "Inizializza",
+            (Tool::Init, true) => "Iniz.",
+            (Tool::Undo, false) => "Annulla",
+            (Tool::Undo, true) => "Ann.",
+            (Tool::Apply, false) => "Applica",
+            (Tool::Apply, true) => "OK",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    SelectDisk(usize),
+    SelectRow(usize),
+    /// Volume del pool.
+    SelectVol(usize),
+    /// Cambia la protezione nella finestra del nuovo volume.
+    NextProtection,
+    Tool(Tool),
+    /// Cambia la taglia nella finestra di dialogo di `n` passi (1 passo = 1/64 dello spazio).
+    Size(i32),
+    /// Taglia in frazione (0..=1000) dello spazio disponibile (clic sul cursore).
+    SizeAt(u32),
+    NextKind,
+    NextFormat,
+    Focus(Field),
+    Key(char),
+    Backspace,
+    Ok,
+    Cancel,
+}
+
+pub struct App {
+    pub mode: Mode,
+    /// Pool Kintsugi mostrato nella vista Pool (lo riempie chi ospita l'app).
+    pub pool: PoolInfo,
+    pub vol: usize,
+    /// Richieste per il pool vero, da applicare da chi ospita l'app.
+    pub pool_reqs: Vec<PoolReq>,
+    pub disks: Vec<Disk>,
+    pub disk: usize,
+    pub row: usize,
+    pub dialog: Dialog,
+    /// Messaggio nella barra di stato (testo, è un errore).
+    pub status: Option<(String, bool)>,
+    rng: Rng,
+    seed: Vec<u8>,
+}
+
+fn fmt_of(i: usize, name: &str, pass: &str) -> Format {
+    match i {
+        0 => Format::Kintsugi { compress: true, passphrase: None },
+        1 => Format::Kintsugi { compress: true, passphrase: Some(pass.to_string()) },
+        2 => Format::Fat32 { label: name.chars().take(11).collect() },
+        _ => Format::Wipe,
+    }
+}
+
+impl App {
+    pub fn new(disks: Vec<Disk>, seed: &[u8]) -> App {
+        App { mode: Mode::Disks, pool: PoolInfo::default(), vol: 0, pool_reqs: Vec::new(), disks, disk: 0, row: 0, dialog: Dialog::None, status: None, rng: Rng::new(seed), seed: seed.to_vec() }
+    }
+
+    pub fn cur(&self) -> Option<&Disk> {
+        self.disks.get(self.disk)
+    }
+
+    pub fn rows(&self) -> Vec<Row> {
+        self.cur().map(|d| rows(&d.preview())).unwrap_or_default()
+    }
+
+    pub fn selected(&self) -> Option<Row> {
+        self.rows().get(self.row).copied()
+    }
+
+    pub fn pending(&self) -> usize {
+        self.disks.iter().map(|d| d.ops.len()).sum()
+    }
+
+    fn info(&mut self, s: impl Into<String>) {
+        self.status = Some((s.into(), false));
+    }
+    fn err(&mut self, s: impl Into<String>) {
+        self.status = Some((s.into(), true));
+    }
+
+    /// Mette in coda un'operazione se l'anteprima la accetta.
+    fn queue(&mut self, op: Op) -> bool {
+        let Some(d) = self.disks.get_mut(self.disk) else { return false };
+        let mut all = d.ops.clone();
+        all.push(op.clone());
+        match ops::simulate(&d.view, &all) {
+            Ok(_) => {
+                let desc = op.describe(&d.preview());
+                d.ops.push(op);
+                self.status = Some((format!("In coda: {desc}"), false));
+                true
+            }
+            Err((_, e)) => {
+                self.err(format!("Impossibile: {}", e.text()));
+                false
+            }
+        }
+    }
+
+    pub fn handle(&mut self, a: Action) {
+        if self.dialog != Dialog::None && !matches!(a, Action::SelectDisk(_) | Action::SelectRow(_) | Action::Tool(_)) {
+            self.dialog_action(a);
+            return;
+        }
+        match a {
+            Action::SelectDisk(i) if i < self.disks.len() => {
+                self.disk = i;
+                self.row = 0;
+                self.dialog = Dialog::None;
+            }
+            Action::SelectRow(i) if i < self.rows().len() => {
+                self.row = i;
+                self.dialog = Dialog::None;
+            }
+            Action::SelectVol(i) if i < self.pool.vols.len() => {
+                self.vol = i;
+                self.dialog = Dialog::None;
+            }
+            Action::Tool(t) => self.tool(t),
+            _ => {}
+        }
+    }
+
+    fn tool(&mut self, t: Tool) {
+        self.dialog = Dialog::None;
+        match (t, self.mode) {
+            (Tool::Pool, Mode::Disks) => {
+                self.mode = Mode::Pool;
+                self.status = None;
+                return;
+            }
+            (Tool::Pool, Mode::Pool) => {
+                self.mode = Mode::Disks;
+                self.status = None;
+                return;
+            }
+            (Tool::New, Mode::Pool) => {
+                self.dialog = Dialog::Vol { name: String::new(), prot: 1, pass: String::new(), focus: Field::Name };
+                return;
+            }
+            (_, Mode::Pool) => return,
+            _ => {}
+        }
+        let Some(d) = self.cur() else { return };
+        let pv = d.preview();
+        let sel = self.selected();
+        match t {
+            Tool::Pool => {}
+            Tool::New => {
+                let free = match sel {
+                    Some(Row::Free(a, b)) => Some((a, b)),
+                    _ => pv.table.as_ref().and_then(|t| t.free().into_iter().max_by_key(|(a, b)| b - a)),
+                };
+                match (pv.table.is_some(), free) {
+                    (false, _) => self.err("Il disco non ha una tabella delle partizioni: usa Inizializza"),
+                    (true, Some((a, b))) if (b + 1 - a) / ALIGN * ALIGN >= ops::MIN_SECTORS => {
+                        let max = (b + 1 - a) / ALIGN * ALIGN;
+                        self.dialog = Dialog::New { first: a, max, sectors: max, kind: 0, fmt: 0, name: "Dati".into(), pass: String::new(), focus: Field::Name };
+                    }
+                    _ => self.err("Non c'è spazio libero sufficiente"),
+                }
+            }
+            Tool::Delete => match sel {
+                Some(Row::Part(g)) => {
+                    self.queue(Op::Delete { guid: g });
+                }
+                _ => self.err("Seleziona una partizione"),
+            },
+            Tool::Resize => match sel {
+                Some(Row::Part(g)) => {
+                    let cur = pv.part(g).map(|p| p.sectors()).unwrap_or(0);
+                    let max = pv.max_sectors(g).unwrap_or(cur);
+                    match pv.min_sectors(g) {
+                        Ok(min) => self.dialog = Dialog::Resize { guid: g, sectors: cur, min: min.min(cur), max },
+                        Err(e) if pv.vols.get(&g).map(|v| v.fs == Fs::Unknown).unwrap_or(false) => {
+                            // Contenuto sconosciuto: solo ingrandire.
+                            let _ = e;
+                            self.dialog = Dialog::Resize { guid: g, sectors: cur, min: cur, max };
+                        }
+                        Err(e) => self.err(format!("Non ridimensionabile: {}", e.text())),
+                    }
+                }
+                _ => self.err("Seleziona una partizione"),
+            },
+            Tool::Format => match sel {
+                Some(Row::Part(g)) => {
+                    let name = pv.part(g).map(|p| p.name.clone()).unwrap_or_default();
+                    self.dialog = Dialog::Format { guid: g, fmt: 0, name, pass: String::new(), focus: Field::Name };
+                }
+                _ => self.err("Seleziona una partizione"),
+            },
+            Tool::FirstAid => self.first_aid(),
+            Tool::Init => self.dialog = Dialog::ConfirmInit,
+            Tool::Undo => {
+                if let Some(d) = self.disks.get_mut(self.disk) {
+                    if d.ops.pop().is_some() {
+                        self.info("Ultima operazione tolta dalla coda");
+                    }
+                }
+                self.row = self.row.min(self.rows().len().saturating_sub(1));
+            }
+            Tool::Apply => {
+                if self.cur().map(|d| d.ops.is_empty()).unwrap_or(true) {
+                    self.info("Nessuna operazione in coda");
+                } else {
+                    self.dialog = Dialog::ConfirmApply;
+                }
+            }
+        }
+    }
+
+    fn dialog_action(&mut self, a: Action) {
+        let mut dlg = core::mem::replace(&mut self.dialog, Dialog::None);
+        let mut keep = true;
+        match (&mut dlg, a) {
+            (_, Action::Cancel) => keep = false,
+            (Dialog::New { sectors, max, .. }, Action::Size(n)) => *sectors = step(*sectors, *max, n),
+            (Dialog::New { sectors, max, .. }, Action::SizeAt(f)) => *sectors = at(*max, ops::MIN_SECTORS, *max, f),
+            (Dialog::Resize { sectors, min, max, .. }, Action::Size(n)) => *sectors = step(*sectors, *max, n).clamp(*min, *max),
+            (Dialog::Resize { sectors, min, max, .. }, Action::SizeAt(f)) => *sectors = at(*max, *min, *max, f),
+            (Dialog::New { kind, .. }, Action::NextKind) => *kind = (*kind + 1) % Kind::CHOICES.len(),
+            (Dialog::New { fmt, .. } | Dialog::Format { fmt, .. }, Action::NextFormat) => *fmt = (*fmt + 1) % FORMATS.len(),
+            (Dialog::New { focus, .. } | Dialog::Format { focus, .. } | Dialog::Vol { focus, .. }, Action::Focus(f)) => *focus = f,
+            (Dialog::New { name, pass, focus, .. } | Dialog::Format { name, pass, focus, .. }, Action::Key(c)) => {
+                let t = if *focus == Field::Name { name } else { pass };
+                if t.chars().count() < 36 && !c.is_control() {
+                    t.push(c);
+                }
+            }
+            (Dialog::New { name, pass, focus, .. } | Dialog::Format { name, pass, focus, .. }, Action::Backspace) => {
+                if *focus == Field::Name { name } else { pass }.pop();
+            }
+            (Dialog::New { first, sectors, kind, fmt, name, pass, .. }, Action::Ok) => {
+                if *fmt == 1 && pass.len() < 8 {
+                    self.err("La passphrase deve avere almeno 8 caratteri");
+                } else {
+                    let mut k = Kind::CHOICES[*kind];
+                    let f = fmt_of(*fmt, name, pass);
+                    if matches!(f, Format::Kintsugi { .. }) {
+                        k = Kind::Kintsugi;
+                    } else if matches!(f, Format::Fat32 { .. }) && k == Kind::Kintsugi {
+                        k = Kind::BasicData;
+                    }
+                    let g = Guid::random(&mut self.rng);
+                    keep = !self.queue(Op::Create { guid: g, first: *first, sectors: *sectors, kind: k, name: name.clone(), format: f });
+                }
+            }
+            (Dialog::Resize { guid, sectors, .. }, Action::Ok) => {
+                keep = !self.queue(Op::Resize { guid: *guid, sectors: *sectors });
+            }
+            (Dialog::Format { guid, fmt, name, pass, .. }, Action::Ok) => {
+                if *fmt == 1 && pass.len() < 8 {
+                    self.err("La passphrase deve avere almeno 8 caratteri");
+                } else {
+                    let cur_name = self.cur().and_then(|d| d.preview().part(*guid).map(|p| p.name.clone())).unwrap_or_default();
+                    let (g, f, n) = (*guid, fmt_of(*fmt, name, pass), name.clone());
+                    keep = !self.queue(Op::Format { guid: g, format: f });
+                    if !keep && n != cur_name {
+                        self.queue(Op::Rename { guid: g, name: n });
+                    }
+                }
+            }
+            (Dialog::Vol { prot, .. }, Action::NextProtection) => *prot = (*prot + 1) % Protection::ALL.len(),
+            (Dialog::Vol { name, pass, focus, .. }, Action::Key(c)) => {
+                let (t, name_field) = if *focus == Field::Name { (name, true) } else { (pass, false) };
+                if t.chars().count() < 36 && !c.is_control() && !(name_field && "/:,|=".contains(c)) {
+                    t.push(c);
+                }
+            }
+            (Dialog::Vol { name, pass, focus, .. }, Action::Backspace) => {
+                if *focus == Field::Name { name } else { pass }.pop();
+            }
+            (Dialog::Vol { name, prot, pass, .. }, Action::Ok) => {
+                let (n, p) = (name.trim().to_string(), Protection::ALL[*prot]);
+                let passphrase = (!pass.is_empty()).then(|| pass.clone());
+                let short = passphrase.as_ref().is_some_and(|s| s.chars().count() < 8);
+                match self.pool.check_new(&n, p) {
+                    _ if short => self.err("La passphrase deve avere almeno 8 caratteri"),
+                    Ok(()) => {
+                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0) });
+                        self.vol = self.pool.vols.len() - 1;
+                        let locked = if passphrase.is_some() { ", cifrato" } else { "" };
+                        self.pool_reqs.push(PoolReq::NewVolume { name: n.clone(), protection: p, passphrase });
+                        self.info(format!("Volume «{n}» creato{locked}: {}", p.explain(self.pool.working())));
+                        keep = false;
+                    }
+                    Err(e) => self.err(e),
+                }
+            }
+            (Dialog::ConfirmInit, Action::Ok) => {
+                let g = Guid::random(&mut self.rng);
+                if let Some(d) = self.disks.get_mut(self.disk) {
+                    d.ops.clear();
+                }
+                self.queue(Op::NewTable { disk_guid: g });
+                keep = false;
+            }
+            (Dialog::ConfirmApply, Action::Ok) => {
+                self.apply();
+                return;
+            }
+            (Dialog::Report(_), Action::Ok) => keep = false,
+            _ => {}
+        }
+        if keep {
+            self.dialog = dlg;
+        }
+    }
+
+    /// Applica la coda del disco selezionato.
+    pub fn apply(&mut self) {
+        self.dialog = Dialog::None;
+        let mut s = self.seed.clone();
+        s.extend_from_slice(&self.rng.bytes::<16>());
+        let Some(d) = self.disks.get_mut(self.disk) else { return };
+        let ops = core::mem::take(&mut d.ops);
+        let n = ops.len();
+        let res = ops::apply(&d.dev, &d.view, &ops, &s);
+        let busy = d.view.busy;
+        let (view, health) = View::load(&d.dev, d.view.protected.clone());
+        d.view = View { busy, ..view };
+        d.health = health;
+        match res {
+            Ok(_) => self.info(if n == 1 { "1 operazione applicata".to_string() } else { format!("{n} operazioni applicate") }),
+            Err((i, e)) => {
+                let d = &mut self.disks[self.disk];
+                d.ops = ops[i + 1..].to_vec();
+                self.err(format!("Operazione {} di {} non riuscita: {}. Le precedenti sono applicate.", i + 1, n, e.text()));
+            }
+        }
+        self.row = self.row.min(self.rows().len().saturating_sub(1));
+    }
+
+    /// Primo soccorso: ripara la tabella dalla copia valida e verifica i volumi Kintsugi
+    /// (scrub con riparazione dalle copie). Non distruttivo.
+    pub fn first_aid(&mut self) {
+        let Some(d) = self.disks.get_mut(self.disk) else { return };
+        let mut out = vec![format!("Primo soccorso su {}", d.info.model)];
+        match Table::repair(&d.dev) {
+            Ok(h) if h.ok() => out.push("Tabella delle partizioni: integra (due copie e MBR protettiva)".into()),
+            Ok(h) => out.push(format!(
+                "Tabella riparata: {}{}{}",
+                if h.primary { "" } else { "copia primaria ricostruita " },
+                if h.backup { "" } else { "copia di riserva ricostruita " },
+                if h.protective_mbr { "" } else { "MBR protettiva riscritta" }
+            )),
+            Err(_) => out.push("Nessuna tabella delle partizioni leggibile".into()),
+        }
+        let busy = d.view.busy;
+        let (view, health) = View::load(&d.dev, d.view.protected.clone());
+        d.view = View { busy, ..view };
+        d.health = health;
+        if busy {
+            out.push("Disco in uso per intero dal pool di sistema: verificato all'avvio".into());
+        }
+        if let Some(t) = d.view.table.clone() {
+            for p in &t.parts {
+                let v = &d.view.vols[&p.guid];
+                let label = if p.name.is_empty() { v.fs.name().to_string() } else { p.name.clone() };
+                if d.view.is_protected(p.guid) {
+                    out.push(format!("{label}: in uso dal sistema, verificato all'avvio"));
+                    continue;
+                }
+                match v.fs {
+                    Fs::Kintsugi => {
+                        let Some(pd) = crate::probe::part_dev(&d.dev, p) else {
+                            out.push(format!("{label}: partizione non allineata a 4 KiB"));
+                            continue;
+                        };
+                        match Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"dischi") {
+                            Ok(mut pool) => {
+                                let s = pool.scrub();
+                                let r = pool.verify();
+                                match (s, r) {
+                                    (Ok(s), Ok(r)) => out.push(format!(
+                                        "{label}: {} blocchi verificati, {} riparati, {} persi; struttura {}",
+                                        s.blocks,
+                                        s.repaired,
+                                        s.lost,
+                                        if r.errors.is_empty() && r.free_but_used == 0 { "integra" } else { "con errori" }
+                                    )),
+                                    _ => out.push(format!("{label}: verifica non riuscita")),
+                                }
+                            }
+                            Err(e) => out.push(format!("{label}: pool non montabile ({e:?})")),
+                        }
+                    }
+                    Fs::Empty => {}
+                    ref f => out.push(format!("{label}: {} (verifica non disponibile qui)", f.name())),
+                }
+            }
+        }
+        self.dialog = Dialog::Report(out);
+    }
+}
+
+fn step(cur: u64, max: u64, n: i32) -> u64 {
+    let unit = (max / 64 / ALIGN).max(1) * ALIGN;
+    let v = cur as i64 + n as i64 * unit as i64;
+    (v.max(ops::MIN_SECTORS as i64) as u64).min(max) / ALIGN * ALIGN
+}
+
+fn at(span: u64, min: u64, max: u64, f: u32) -> u64 {
+    let v = span as u128 * f.min(1000) as u128 / 1000;
+    ((v as u64) / ALIGN * ALIGN).clamp(min, max)
+}

@@ -1,0 +1,9 @@
+# Non esiste un target Rust i686 "bare metal" stabile: si usa quello Linux senza std né libc,
+# con ld e lo script di link. pentium4 = SSE2 (Pentium M, Core Duo, Atom, Athlon 64).
+[build]
+target = "i686-unknown-linux-gnu"
+
+[target.i686-unknown-linux-gnu]
+linker = "ld"
+rustflags = ["-C", "linker-flavor=ld", "-C", "relocation-model=static", "-C", "target-cpu=pentium4",
+             "-C", "link-arg=-melf_i386", "-C", "link-arg=--gc-sections", "-C", "link-arg=-Tlinker.ld"]

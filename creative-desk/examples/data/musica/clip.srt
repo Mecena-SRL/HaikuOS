@@ -1,0 +1,12 @@
+1
+00:00:00,500 --> 00:00:03,200
+Il mare, la sera, cambia colore.
+
+2
+00:00:03,600 --> 00:00:06,400
+Prima azzurro, poi viola,
+poi quasi nero.
+
+3
+00:00:06,800 --> 00:00:09,600
+<i>E le lanterne si accendono.</i>

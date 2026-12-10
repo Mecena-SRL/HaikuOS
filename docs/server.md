@@ -1,0 +1,48 @@
+# HaikuOS Server — piano
+
+Un solo OS. Nelle app una cartella **Server** (o Rete) con un pannello dove si accendono i servizi, come Synology DSM e macOS Server: tanti controlli, dettagliati, semplici.
+
+## Fasi
+
+**0. Basi mancanti (prima di tutto)**
+- Multi-utente: utenti, gruppi, proprietari dei file su Kintsugi, permessi (ACL), sessioni, password con PBKDF2, 2FA.
+- Ring 3 per servizio, `syscall`, `caps` applicato davvero: un servizio compromesso non tocca gli altri.
+- Dischi: specchio, snapshot, scrub portati dal simulatore al kernel; stato SMART.
+- Hardware: IOAPIC, SMP, ACPI (spegnimento), prove su PC vero.
+- Registro eventi e audit.
+
+**1. Pannello Server (scrivania)**
+- Elenco servizi con interruttore, stato, quota (CPU/RAM/disco), registro, permessi per utente.
+- Cruscotto: risorse, dischi, rete, avvisi.
+- Stessa interfaccia raggiungibile dal browser (HTTPS + VPN) per amministrare da remoto.
+- Un manifest per servizio (`servizio.toml`): porte, permessi, quote. Il monolite approva.
+
+**2. Condivisione file** (ordine)
+1. SFTP e WebDAV (piccoli, sicuri) 2. SMB per Windows/Mac 3. AFP/NFS se serve 4. Time Machine / backup su rete 5. cestino di rete, quote per utente, link di condivisione.
+
+**3. Protocollo interno HaikuNet (NAS ↔ NAS)**
+- Scoperta automatica in LAN, accoppiamento con codice, autenticazione reciproca con chiavi per dispositivo.
+- Canale cifrato (base Noise/WireGuard già nel repo) con scambio chiavi ibrido post-quantistico, rotazione continua (forward secrecy).
+- Cosa porta: replica snapshot incrementale, sincronizzazione cartelle, failover, backup tra sedi, VPN a maglia.
+- Onestà: "impossibile da intercettare" non si può garantire. Si può rendere il contenuto illeggibile a chi intercetta, e nascondere il più possibile il traffico (dimensioni e tempi regolari). Non nasconde che il traffico esiste.
+
+**4. Servizi (a ondate)**
+- Cloud personale (sincronizzazione, app mobile), foto (Kairos), media center (Moviola, DLNA/streaming), calendario/contatti (CalDAV/CardDAV), VPN server (WireGuard già pronto), DNS/DHCP/firewall (già pronti), posta (ultima), backup, download, domotica.
+- Servizi di terzi: pacchetti firmati, ognuno in ring 3 con manifest di permessi e quote, negozio con revisione.
+
+## Prima consegna (PR)
+Fase 0 utenti + permessi file; poi pannello Server con 3 servizi (SFTP, WebDAV, VPN); poi HaikuNet v1 (replica snapshot tra due VM).
+
+## Scelte di Ivan (04/12/2026)
+Un solo OS con servizi da accendere; servizi di terzi possibili; protocollo interno nostro; tutti i protocolli.
+
+## Stato (08/12/2026)
+- Fatto: utenti e permessi (`server/`), condivisioni di dischi e cartelle, pannello Server nella scrivania, vista Pool in Dischi (protezione per volume).
+- Fatto (nucleo, senza rete): `server/src/vfs.rs` (accesso ai file delle condivisioni uguale per ogni protocollo: percorsi puliti, permessi, ospite, condivisioni invisibili a chi non ha accesso) e `server/src/webdav.rs` (WebDAV: OPTIONS, GET, HEAD, PUT, MKCOL, DELETE, MOVE, PROPFIND; password solo su HTTPS; attesa dopo troppi errori). Il servizio WebDAV resta «in arrivo» finché non è collegato al TCP/TLS del kernel e ai file di Kintsugi.
+- Fatto (09/12/2026): `kfs::VolumeStore` collega i file di un volume Kintsugi al vfs (compila su x86-64, non provato in una macchina virtuale: qui manca QEMU). Manca ancora la rete: il TLS del kernel è solo da client, serve un TLS da server (certificato e chiave del NAS) e un ascolto sulla porta. Senza TLS le password non viaggiano, quindi il servizio resta «in arrivo».
+- Fatto (09/12/2026): `servertls/` crea il certificato autofirmato del NAS (Ed25519, seme nel pool) e la configurazione TLS da server; la stretta di mano con un client rustls e lo scambio di dati sono provati sull'host (2 test), e un nome sbagliato viene rifiutato. Nel kernel compila (`tlsio::nas_identity`, `nas_config`). Manca il ciclo di ascolto sul socket TCP (accetta, stretta di mano, passa le richieste a WebDAV): non provabile qui senza QEMU. I client dovranno fidarsi dell'impronta del certificato, come con SSH.
+- Aggiornamento (09/12/2026, sera): gli utenti sono passati al sistema, `/Library/Accounts` (crate `accounts/`, docs/users.md); in `/sistema/server` restano condivisioni e servizi.
+- Fatto (09/12/2026): utenti, condivisioni e servizi del Server si salvano su Kintsugi (`/sistema/server`, solo hash delle password) e tornano al riavvio; il sale delle password viene dal generatore casuale del kernel. Se almeno un utente ha una password, la schermata di blocco chiede nome (Tab cambia utente) e password, con attesa crescente per utente. Senza password sul Server resta il blocco di prima. Provato con test sull'host; il salvataggio nel kernel compila ma non è stato visto girare (manca QEMU).
+- Fatto (09/12/2026): nuovo volume cifrato dall'app Dischi (campo passphrase, almeno 8 caratteri; vuota = nessuna cifratura). Il kernel crea il dataset cifrato di Kintsugi (Argon2id). Limite: dopo il riavvio un volume cifrato resta bloccato finché non c'è lo sblocco con passphrase (non ancora scritto), e non si può cifrare un volume già esistente. Il volume di sistema non è cifrato.
+- Prossimo: ciclo di ascolto TCP per WebDAV, poi SFTP, poi SMB; HaikuNet; applicare utenti al blocco schermo e salvarli su Kintsugi.
+- ARM64: `haiku-server`, `haiku-disks` e `haiku-desk` compilano per `aarch64-unknown-none` (verificato con `cargo check --target aarch64-unknown-none`). Non girano ancora su ARM64 perché manca la scrivania sul kernel ARM64 (heap 1 MB, schermo 640x480 di prova): è la voce "scrivania su ARM64" di `docs/gap-analysis.md`.

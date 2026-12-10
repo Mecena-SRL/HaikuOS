@@ -1,0 +1,7 @@
+[package]
+name = "haiku-debpkg"
+version = "0.1.0"
+edition = "2021"
+description = "Lettore .deb in sola lettura, no_std e senza allocazione: ar + tar (ustar/GNU) non compresso; nessuna scrittura su disco"
+
+[dependencies]

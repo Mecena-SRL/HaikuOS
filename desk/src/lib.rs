@@ -1,0 +1,25 @@
+//! Ambiente grafico di HaikuOS configurato dal configuratore (design/configurator):
+//! compositore software RGBA, barra dei menu, dock, finestre, spazi, app di sistema.
+#![cfg_attr(not(test), no_std)]
+extern crate alloc;
+
+pub mod art;
+pub mod art_gpu;
+pub mod config;
+pub mod geom;
+pub mod icons;
+pub mod input;
+pub mod keyboard;
+pub mod paint;
+pub mod raster;
+pub mod rcache;
+pub mod text;
+pub mod theme;
+pub mod app;
+pub mod apps;
+pub mod desk;
+pub mod fs;
+pub mod ui;
+pub mod updates;
+
+pub use desk::{Desk, Overlay, Time};

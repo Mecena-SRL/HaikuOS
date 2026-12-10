@@ -1,0 +1,267 @@
+//! Pool su più dischi: protezione per volume (nessuna, copie, parità), capacità utile,
+//! guasti sopportabili e salute. Puro: i numeri servono alla vista prima di toccare i dischi.
+//! Kintsugi sceglie la ridondanza per volume (`Props { copies, parity }`): un disco rotto
+//! non perde nulla se il volume ha abbastanza protezione.
+use crate::prelude::*;
+
+/// Protezione di un volume, dalla più leggera alla più forte.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Protection {
+    /// Una sola copia: se il disco si rompe, il volume è perso. Per cache e file temporanei.
+    None,
+    /// Due copie su dischi diversi (specchio).
+    Copies2,
+    /// Tre copie.
+    Copies3,
+    /// Parità 1 (come RAID5), 2 (RAID6) o 3: sopravvive a 1, 2 o 3 dischi rotti.
+    Parity(u8),
+}
+
+/// Come verrà messa davvero la protezione su `n` dischi.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fit {
+    Ok,
+    /// Troppo pochi dischi per la parità: Kintsugi usa le copie, con la stessa tolleranza.
+    Mirror,
+    /// Impossibile: servono più dischi.
+    Impossible,
+}
+
+impl Protection {
+    pub const ALL: [Protection; 6] = [Protection::None, Protection::Copies2, Protection::Copies3, Protection::Parity(1), Protection::Parity(2), Protection::Parity(3)];
+
+    pub fn name(self) -> String {
+        match self {
+            Protection::None => "Nessuna".into(),
+            Protection::Copies2 => "Copia doppia".into(),
+            Protection::Copies3 => "Copia tripla".into(),
+            Protection::Parity(k) => format!("Parità {k}"),
+        }
+    }
+
+    /// Quanti dischi si possono rompere senza perdere dati.
+    pub fn tolerates(self) -> usize {
+        match self {
+            Protection::None => 0,
+            Protection::Copies2 => 1,
+            Protection::Copies3 => 2,
+            Protection::Parity(k) => k.min(3) as usize,
+        }
+    }
+
+    /// Dischi minimi per avere la tolleranza.
+    pub fn min_disks(self) -> usize {
+        match self {
+            Protection::Parity(k) => k.min(3) as usize + 2,
+            _ => self.tolerates() + 1,
+        }
+    }
+
+    pub fn fit(self, disks: usize) -> Fit {
+        if disks == 0 {
+            return Fit::Impossible;
+        }
+        match self {
+            Protection::Parity(k) if disks < k as usize + 2 => {
+                if disks > k as usize { Fit::Mirror } else { Fit::Impossible }
+            }
+            _ if disks >= self.min_disks() => Fit::Ok,
+            _ => Fit::Impossible,
+        }
+    }
+
+    /// Capacità utile su `raw` byte grezzi di `disks` dischi uguali.
+    pub fn usable(self, raw: u64, disks: usize) -> u64 {
+        match (self, self.fit(disks)) {
+            (_, Fit::Impossible) => 0,
+            (Protection::None, _) => raw,
+            (Protection::Copies2, _) => raw / 2,
+            (Protection::Copies3, _) => raw / 3,
+            (Protection::Parity(k), Fit::Mirror) => raw / (k as u64 + 1),
+            (Protection::Parity(k), Fit::Ok) => raw / disks as u64 * (disks as u64 - k as u64),
+        }
+    }
+
+    /// Valori per Kintsugi: (`copies`, `parity`).
+    pub fn props(self) -> (u8, u8) {
+        match self {
+            Protection::None => (1, 0),
+            Protection::Copies2 => (2, 0),
+            Protection::Copies3 => (3, 0),
+            Protection::Parity(k) => (k.min(3) + 1, k.min(3)),
+        }
+    }
+
+    /// Frase per chi non è tecnico.
+    pub fn explain(self, disks: usize) -> String {
+        match self.fit(disks) {
+            Fit::Impossible => format!("{}: servono almeno {} dischi", self.name(), self.min_disks()),
+            Fit::Mirror => format!("{}: con {} dischi uso le copie, stessa sicurezza e meno spazio", self.name(), disks),
+            Fit::Ok => match self.tolerates() {
+                0 => "Nessuna protezione: un disco rotto fa perdere il volume".into(),
+                1 => "Regge 1 disco rotto".into(),
+                n => format!("Regge {n} dischi rotti insieme"),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Health {
+    /// Tutti i dischi a posto.
+    Online,
+    /// Dischi rotti ma ogni volume protetto regge: sostituire presto.
+    Degraded,
+    /// Almeno un volume ha perso più dischi di quanti ne sopportasse.
+    Faulted,
+}
+
+/// Salute del pool: `failed` dischi rotti, protezione di ciascun volume.
+pub fn health(volumes: &[Protection], failed: usize) -> Health {
+    if failed == 0 {
+        Health::Online
+    } else if volumes.iter().any(|v| v.tolerates() < failed) {
+        Health::Faulted
+    } else {
+        Health::Degraded
+    }
+}
+
+/// Volumi che non reggerebbero un disco rotto (per l'avviso "proteggi questi volumi").
+pub fn at_risk(volumes: &[(String, Protection)]) -> Vec<&str> {
+    volumes.iter().filter(|(_, p)| p.tolerates() == 0).map(|(n, _)| n.as_str()).collect()
+}
+
+/// Un disco del pool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolDev {
+    pub name: String,
+    pub bytes: u64,
+    pub failed: bool,
+}
+
+/// Un volume del pool con la sua protezione.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolVol {
+    pub name: String,
+    pub protection: Protection,
+    /// Byte usati, se noti.
+    pub used: Option<u64>,
+}
+
+/// Richiesta dell'app al sistema (il pool vero lo tocca chi ospita l'app).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PoolReq {
+    NewVolume { name: String, protection: Protection, passphrase: Option<String> },
+}
+
+/// Il pool come lo vede la schermata: dischi e volumi.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PoolInfo {
+    pub devs: Vec<PoolDev>,
+    pub vols: Vec<PoolVol>,
+}
+
+impl PoolInfo {
+    pub fn working(&self) -> usize {
+        self.devs.iter().filter(|d| !d.failed).count()
+    }
+    pub fn failed(&self) -> usize {
+        self.devs.len() - self.working()
+    }
+    /// Spazio grezzo dei dischi sani.
+    pub fn raw(&self) -> u64 {
+        self.devs.iter().filter(|d| !d.failed).map(|d| d.bytes).sum()
+    }
+    pub fn health(&self) -> Health {
+        let p: Vec<Protection> = self.vols.iter().map(|v| v.protection).collect();
+        health(&p, self.failed())
+    }
+    /// Spazio utile approssimato per un volume con la protezione `p` sui dischi sani.
+    pub fn usable(&self, p: Protection) -> u64 {
+        p.usable(self.raw(), self.working())
+    }
+    pub fn at_risk(&self) -> Vec<&str> {
+        self.vols.iter().filter(|v| v.protection.tolerates() == 0).map(|v| v.name.as_str()).collect()
+    }
+    /// Controlla un nuovo volume: `Err` col motivo in italiano.
+    pub fn check_new(&self, name: &str, p: Protection) -> Result<(), String> {
+        let n = name.trim();
+        if n.is_empty() {
+            return Err("Dai un nome al volume".into());
+        }
+        if self.vols.iter().any(|v| v.name.eq_ignore_ascii_case(n)) {
+            return Err("Esiste già un volume con questo nome".into());
+        }
+        if p.fit(self.working()) == Fit::Impossible {
+            return Err(p.explain(self.working()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const TB: u64 = 1_000_000_000_000;
+
+    #[test]
+    fn capacita_utile() {
+        assert_eq!(Protection::None.usable(4 * TB, 4), 4 * TB);
+        assert_eq!(Protection::Copies2.usable(4 * TB, 4), 2 * TB);
+        assert_eq!(Protection::Parity(1).usable(4 * TB, 4), 3 * TB);
+        assert_eq!(Protection::Parity(2).usable(4 * TB, 4), 2 * TB);
+        assert_eq!(Protection::Parity(2).usable(6 * TB, 6), 4 * TB);
+    }
+
+    #[test]
+    fn pochi_dischi() {
+        // Parità 2 su 3 dischi: ripiega sulle copie (3 copie = regge 2).
+        assert_eq!(Protection::Parity(2).fit(3), Fit::Mirror);
+        assert_eq!(Protection::Parity(2).usable(3 * TB, 3), TB);
+        // Su 2 dischi la parità 2 non regge nemmeno così.
+        assert_eq!(Protection::Parity(2).fit(2), Fit::Impossible);
+        assert_eq!(Protection::Copies2.fit(1), Fit::Impossible);
+        assert_eq!(Protection::None.fit(1), Fit::Ok);
+        assert_eq!(Protection::Copies3.usable(TB, 2), 0);
+        assert_eq!(Protection::None.fit(0), Fit::Impossible);
+    }
+
+    #[test]
+    fn salute_del_pool() {
+        let v = [Protection::Copies2, Protection::Parity(2)];
+        assert_eq!(health(&v, 0), Health::Online);
+        assert_eq!(health(&v, 1), Health::Degraded);
+        assert_eq!(health(&v, 2), Health::Faulted, "la copia doppia non regge due dischi");
+        assert_eq!(health(&[Protection::None], 1), Health::Faulted);
+    }
+
+    #[test]
+    fn valori_per_kintsugi_e_avvisi() {
+        for p in Protection::ALL {
+            let (c, k) = p.props();
+            assert!(c >= 1 && c <= 4 && k <= 3);
+            assert!(k == 0 || c > k, "parità: copie > parità (vincolo del puntatore)");
+        }
+        let v = [("cache".to_string(), Protection::None), ("foto".to_string(), Protection::Parity(2))];
+        assert_eq!(at_risk(&v), ["cache"]);
+        assert!(Protection::Parity(2).explain(2).contains("almeno 4"));
+        assert!(Protection::Parity(1).explain(4).contains("1 disco"));
+    }
+
+    #[test]
+    fn pool_info_e_nuovo_volume() {
+        let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 2 * TB, failed };
+        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2) }] };
+        assert_eq!((p.working(), p.failed(), p.raw()), (3, 1, 6 * TB));
+        assert_eq!(p.health(), Health::Degraded);
+        assert_eq!(p.usable(Protection::Parity(1)), 4 * TB);
+        assert!(p.check_new("foto", Protection::None).is_err(), "nome duplicato senza badare alle maiuscole");
+        assert!(p.check_new("  ", Protection::None).is_err());
+        assert!(p.check_new("Film", Protection::Parity(2)).is_ok(), "su 3 dischi ripiega sulle copie");
+        assert!(p.check_new("Film", Protection::Parity(3)).is_err());
+        p.vols.push(PoolVol { name: "cache".into(), protection: Protection::None, used: None });
+        assert_eq!(p.health(), Health::Faulted);
+        assert_eq!(p.at_risk(), ["cache"]);
+    }
+}

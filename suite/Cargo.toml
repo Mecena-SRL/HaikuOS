@@ -1,0 +1,22 @@
+[package]
+name = "suite"
+version = "0.1.0"
+edition = "2021"
+description = "Logica condivisa delle app di HaikuOS (Kairos, Lumen, Diapason, Moviola, Biblioteca): documenti, operazioni e MCP"
+
+# Nucleo no_std + alloc: desk lo usa per disegnare, il server MCP per modificare.
+# Feature `host` (std): server MCP su stdio.
+[dependencies]
+prisma = { path = "../prisma" }
+
+[features]
+host = []
+
+[[bin]]
+name = "suite-mcp"
+required-features = ["host"]
+
+[workspace]
+
+[profile.release]
+opt-level = 3

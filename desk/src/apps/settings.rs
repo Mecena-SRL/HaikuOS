@@ -1,0 +1,598 @@
+//! Impostazioni di sistema: le scelte del configuratore diventano controlli che cambiano la
+//! scrivania a caldo (aspetto, accento, dock, finestre, scrivanie, testo). L'ultimo pannello
+//! mostra le 104 risposte del configuratore incorporate nel sistema.
+use crate::app::*;
+use crate::config::{ButtonStyle, DockHide, DockPos, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
+use crate::fs::Fs;
+use crate::geom::*;
+use crate::icons::{draw_sym, Sym};
+use crate::input::{Key, Mods};
+use crate::paint::Painter;
+use crate::text::Weight;
+use crate::ui;
+use crate::updates::{self, Status, Updates};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pane {
+    Appearance,
+    Dock,
+    Windows,
+    Spaces,
+    Display,
+    Keys,
+    Updates,
+    Security,
+    Configurator,
+}
+
+const PANES: [(Pane, Sym, &str, u32); 9] = [
+    (Pane::Appearance, Sym::Brush, "Aspetto", 0x0A84FF),
+    (Pane::Dock, Sym::Dock, "Scrivania e Dock", 0x5E5CE6),
+    (Pane::Windows, Sym::Window, "Finestre", 0x30B0C7),
+    (Pane::Spaces, Sym::Spaces, "Scrivanie virtuali", 0x34C759),
+    (Pane::Display, Sym::Display, "Schermo e testo", 0xFF9F0A),
+    (Pane::Keys, Sym::Keyboard, "Tastiera e scorciatoie", 0x636366),
+    (Pane::Updates, Sym::Download, "Aggiornamenti", 0x32ADE6),
+    (Pane::Security, Sym::Lock, "Password e sicurezza", 0xFF3B30),
+    (Pane::Configurator, Sym::Sliders, "Configuratore", 0x8E8E93),
+];
+
+/// Scorciatoie da tastiera (come su Mac; Cmd = tasto Super o Ctrl).
+pub const SHORTCUTS: &[(&str, &str, &str)] = &[
+    ("Sistema", "Cmd Spazio", "Spotlight: app, file e testo nei documenti"),
+    ("Sistema", "Super", "Mission Control con ricerca (anche angolo in alto a sinistra)"),
+    ("Sistema", "Cmd Tab", "Passa da un'app all'altra"),
+    ("Sistema", "Cmd ò", "Passa tra le finestre dell'app"),
+    ("Sistema", "Alt Tab", "Passa tra le finestre con miniature"),
+    ("Sistema", "Ctrl ↑", "Mission Control"),
+    ("Sistema", "Ctrl ↓", "Finestre dell'app attiva"),
+    ("Sistema", "Ctrl ← →", "Scrivania precedente o successiva"),
+    ("Sistema", "F4", "Launchpad"),
+    ("Sistema", "F11", "Mostra la scrivania"),
+    ("Sistema", "Cmd Alt D", "Mostra o nascondi il Dock"),
+    ("Sistema", "Cmd Alt Esc", "Forza l'uscita dalle app"),
+    ("Sistema", "Ctrl Cmd Q", "Blocca lo schermo"),
+    ("Istantanee", "Cmd Maiusc 3", "Istantanea di tutto lo schermo"),
+    ("Istantanee", "Cmd Maiusc 4", "Istantanea di una selezione (Spazio: di una finestra)"),
+    ("Istantanee", "Cmd Maiusc 5", "Barra Istantanea: cattura e registrazione dello schermo"),
+    ("Finestre", "Cmd W", "Chiudi la finestra"),
+    ("Finestre", "Cmd Q", "Esci dall'app"),
+    ("Finestre", "Cmd M", "Riduci nel Dock"),
+    ("Finestre", "Cmd H", "Nascondi l'app"),
+    ("Finestre", "Cmd Alt H", "Nascondi le altre app"),
+    ("Finestre", "Ctrl Cmd F", "Schermo intero"),
+    ("Finestre", "Cmd ,", "Impostazioni dell'app"),
+    ("File", "Spazio", "Anteprima rapida"),
+    ("File", "Invio", "Rinomina"),
+    ("File", "Cmd ↓ / Cmd O", "Apri"),
+    ("File", "Cmd ↑", "Cartella superiore"),
+    ("File", "Cmd [  Cmd ]", "Indietro e avanti"),
+    ("File", "Cmd ⌫", "Sposta nel Cestino"),
+    ("File", "Cmd Maiusc ⌫", "Svuota il Cestino"),
+    ("File", "Cmd Maiusc N", "Nuova cartella"),
+    ("File", "Cmd Maiusc D / H / O / A", "Scrivania, Inizio, Documenti, Applicazioni"),
+    ("File", "Cmd Alt L", "Download"),
+    ("File", "Cmd Maiusc G", "Vai alla cartella (percorso)"),
+    ("File", "Cmd 1 2 3 4", "Icone, elenco, colonne, galleria"),
+    ("File", "Cmd I", "Informazioni"),
+    ("File", "Cmd F / Cmd L", "Cerca / filtra"),
+    ("File", "F4", "Terminale integrato (Dolphin)"),
+    ("File", "Cmd T", "Nuova scheda"),
+];
+
+pub struct Settings {
+    pub pane: Pane,
+    side: Vec<(Rect, Pane)>,
+    hits: Vec<(Rect, u16)>,
+    sliders: Vec<(Rect, u16)>,
+    drag: Option<u16>,
+    scroll: i32,
+    view: Rect,
+    content_h: i32,
+    pub updates: Updates,
+    /// Nuova password (mostrata a pallini).
+    pub pw: ui::TextField,
+}
+
+impl Settings {
+    pub fn new() -> Settings {
+        Settings { pane: Pane::Appearance, side: Vec::new(), hits: Vec::new(), sliders: Vec::new(), drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw: ui::TextField::default() }
+    }
+
+    /// Applica un controllo (id) alla configurazione.
+    fn apply(&mut self, cx: &mut Ctx, id: u16) {
+        // Aggiornamenti: nessuna sorgente GitHub è ancora collegata: il controllo risulta "non configurato".
+        match id {
+            110 => {
+                self.updates.check(None);
+                return;
+            }
+            111 => {
+                self.updates.install(None);
+                return;
+            }
+            112 => {
+                self.updates.auto = !self.updates.auto;
+                return;
+            }
+            120 if !self.pw.text.is_empty() => {
+                cx.reqs.push(Req::SetPassword(Some(core::mem::take(&mut self.pw.text))));
+                self.pw.set("");
+                return;
+            }
+            121 => {
+                cx.reqs.push(Req::SetPassword(None));
+                self.pw.set("");
+                return;
+            }
+            _ => {}
+        }
+        let c = &mut *cx.cfg;
+        match id {
+            1 => c.mode = Mode::Light,
+            2 => c.mode = Mode::Dark,
+            3 => c.mode = Mode::Auto,
+            10..=17 => c.accent = (id - 10) as usize,
+            20 => c.blur = !c.blur,
+            30 => c.dock = if c.dock == DockPos::Bottom { DockPos::Bottom } else { DockPos::Floating },
+            31 => c.dock = DockPos::Bottom,
+            32 => c.dock = DockPos::Left,
+            33 => c.dock = DockPos::Right,
+            70 => c.dock = if c.dock == DockPos::Floating { DockPos::Bottom } else { DockPos::Floating },
+            71 => c.dock_start = !c.dock_start,
+            72 => c.dock_hide = DockHide::Never,
+            73 => c.dock_hide = DockHide::Auto,
+            74 => c.dock_hide = DockHide::Dodge,
+            75 => c.dock_hide = DockHide::Fullscreen,
+            76 => c.task_line = false,
+            77 => c.task_line = true,
+            78 => c.dock_trash = !c.dock_trash,
+            79 => c.dock_minimized = !c.dock_minimized,
+            80 => c.launch = if c.launch == crate::config::Launch::Bounce { crate::config::Launch::Progress } else { crate::config::Launch::Bounce },
+            81 => c.dynamic_spaces = !c.dynamic_spaces,
+            82 => c.hot_corner = !c.hot_corner,
+            83 => c.full_space = !c.full_space,
+            84 => c.clock_center = !c.clock_center,
+            85 => c.status_pill = !c.status_pill,
+            34 => c.magnify = if c.magnify > 100 { 100 } else { 150 },
+            35 => c.dock_hide = if c.dock_hide == DockHide::Auto { DockHide::Fullscreen } else { DockHide::Auto },
+            36 => c.desktop_icons = !c.desktop_icons,
+            37 => c.wallpaper = Wallpaper::Dynamic,
+            38 => c.wallpaper = Wallpaper::Single,
+            39 => c.wallpaper = Wallpaper::Solid,
+            40 => c.buttons_left = true,
+            41 => c.buttons_left = false,
+            42 => c.buttons = ButtonStyle::Lights,
+            43 => c.buttons = ButtonStyle::Flat,
+            44 => c.title = TitleAlign::Toolbar,
+            45 => c.title = TitleAlign::Center,
+            46 => c.title = TitleAlign::Left,
+            47 => c.anim_ms = if c.anim_ms > 0 { 0 } else { 260 },
+            48 => c.spring = !c.spring,
+            49 => c.tiling = !c.tiling,
+            50 => c.hover_symbols = !c.hover_symbols,
+            51 => c.buttons = ButtonStyle::Boxed,
+            29 => c.dock = DockPos::Panel,
+            90..=93 => c.preset((id - 90) as u8),
+            60 => c.spaces = (c.spaces + 1).min(9),
+            61 => c.spaces = c.spaces.saturating_sub(1).max(1),
+            _ => return,
+        }
+        cx.reqs.push(Req::Restyle);
+    }
+
+    fn slider_set(&mut self, cx: &mut Ctx, id: u16, v: i32) {
+        let c = &mut *cx.cfg;
+        match id {
+            100 => c.radius_u = 1 + v * 4 / 1000,
+            103 => c.magnify = 100 + v * 100 / 1000,
+            101 => c.dock_size = 32 + v * 48 / 1000,
+            102 => c.text_pct = 100 + v * 100 / 1000,
+            _ => return,
+        }
+        cx.reqs.push(Req::Restyle);
+    }
+
+    fn row(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, label: &str, sub: &str) -> Rect {
+        let th = cx.th;
+        if sub.is_empty() {
+            p.text(r.x + 14, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, label, th.text);
+        } else {
+            p.text(r.x + 14, r.y + 6, th.fs, label, th.text);
+            p.text(r.x + 14, r.y + 8 + th.fs + 2, th.fs_small, sub, th.text2);
+        }
+        Rect::new(r.r() - 220, r.y, 206, r.h)
+    }
+
+    fn choice(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, opts: &[(&str, u16, bool)]) {
+        let th = *cx.th;
+        let n = opts.len() as i32;
+        let seg = Rect::new(r.x, r.y + (r.h - 26) / 2, r.w, 26);
+        p.rrect(seg, 7, th.sel_soft);
+        for (i, (label, id, on)) in opts.iter().enumerate() {
+            let sr = ui::seg_rect(seg, n as usize, i);
+            if *on {
+                p.shadow(sr.inset(2), 5, 3, 1, rgba(0, 40));
+                p.rrect(sr.inset(2), 5, if th.dark { rgb(0x5A5A5E) } else { rgb(0xFFFFFF) });
+            }
+            p.text_center(sr, th.fs_small, label, th.text, if *on { Weight::Medium } else { Weight::Regular });
+            self.hits.push((sr, *id));
+        }
+    }
+
+    fn toggle_at(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, on: bool, id: u16) {
+        let tr = Rect::new(r.r() - 40, r.y, 40, r.h);
+        ui::toggle(p, tr, on, cx.th);
+        self.hits.push((tr, id));
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl App for Settings {
+    fn kind(&self) -> AppKind {
+        AppKind::Settings
+    }
+    fn title(&self, _fs: &Fs) -> String {
+        PANES.iter().find(|p| p.0 == self.pane).map(|p| p.2).unwrap_or("Impostazioni").into()
+    }
+    fn size(&self) -> (i32, i32) {
+        (780, 560)
+    }
+    fn min_size(&self) -> (i32, i32) {
+        (420, 320)
+    }
+    fn sidebar(&self) -> i32 {
+        210
+    }
+    fn has_toolbar(&self) -> bool {
+        true
+    }
+    fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let t = self.title(cx.fs);
+        p.text_b(r.x + 14, r.y + (r.h - cx.th.fs_title * 5 / 4) / 2, cx.th.fs_title, &t, cx.th.text);
+    }
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
+        let th = *cx.th;
+        let sb = if r.w < 520 { 0 } else { 210 };
+        self.side.clear();
+        self.hits.clear();
+        self.sliders.clear();
+        if sb > 0 {
+            let mut y = r.y + 6;
+            // Utente in cima.
+            p.circle(r.x + 30, y + 18, 16, th.sel_soft);
+            draw_sym(p, cx.icons, Sym::User, Rect::new(r.x + 20, y + 8, 20, 20), th.text2);
+            p.text_m(r.x + 54, y + 6, th.fs, cx.user.0, th.text);
+            p.text(r.x + 54, y + 8 + th.fs, th.fs_small, if cx.user.1 { "Amministratore" } else { "Utente standard" }, th.text2);
+            y += 50;
+            for (pn, s, label, col) in PANES {
+                let ir = Rect::new(r.x + 8, y, sb - 16, th.row_h + 2);
+                if self.pane == pn {
+                    p.rrect(ir, 6, th.accent);
+                }
+                let k = th.row_h - 6;
+                let ib = Rect::new(ir.x + 6, ir.y + (ir.h - k) / 2, k, k);
+                p.rrect(ib, 5, rgb(col));
+                draw_sym(p, cx.icons, s, ib.inset(k / 5), rgb(0xFFFFFF));
+                p.text_fit(ib.r() + 8, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, label, if self.pane == pn { rgb(0xFFFFFF) } else { th.text }, ir.w - k - 20, Weight::Regular);
+                self.side.push((ir, pn));
+                y += th.row_h + 4;
+            }
+        }
+        let area = Rect::new(r.x + sb + 1, r.y, r.w - sb - 1, r.h).inset_xy(20, 8);
+        self.view = area;
+        let old = p.clip_to(Rect::new(area.x - 20, area.y - 8, area.w + 40, area.h + 16));
+        let mut y = area.y + 6 - self.scroll;
+        let rh = th.row_h + 18;
+        let cfg = *cx.cfg;
+        macro_rules! group {
+            ($n:expr) => {{
+                let g = Rect::new(area.x, y, area.w, rh * $n);
+                ui::group(p, g, &th);
+                for k in 1..$n {
+                    p.fill(Rect::new(g.x + 14, g.y + k * rh, g.w - 28, 1), th.sep);
+                }
+                let gy = y;
+                y += rh * $n + 18;
+                gy
+            }};
+        }
+        match self.pane {
+            Pane::Appearance => {
+                // Anteprime chiaro / scuro / automatico.
+                let pw = ((area.w - 40) / 3).min(150);
+                for (i, (label, id, on)) in [("Chiaro", 1u16, cfg.mode == Mode::Light), ("Scuro", 2, cfg.mode == Mode::Dark), ("Automatico", 3, cfg.mode == Mode::Auto)].iter().enumerate() {
+                    let pr = Rect::new(area.x + i as i32 * (pw + 20), y, pw, pw * 2 / 3);
+                    let (bg, fg) = match i {
+                        0 => (rgb(0xE8EBF0), rgb(0xFFFFFF)),
+                        1 => (rgb(0x1E2430), rgb(0x2C2C2E)),
+                        _ => (rgb(0x8A95A8), rgb(0xE5E5EA)),
+                    };
+                    p.rrect(pr, 8, bg);
+                    if i == 2 {
+                        let half = Rect::new(pr.x + pr.w / 2, pr.y, pr.w / 2, pr.h);
+                        let oc = p.clip_to(half);
+                        p.rrect(pr, 8, rgb(0x1E2430));
+                        p.restore(oc);
+                    }
+                    p.rrect(Rect::new(pr.x + 12, pr.y + 12, pr.w - 24, pr.h - 24), 5, fg);
+                    p.rrect(Rect::new(pr.x + 12, pr.y + 12, pr.w - 24, 8), 3, rgb(cfg.accent_rgb()));
+                    if *on {
+                        p.stroke(pr.inset(-3), 10, 3, th.accent);
+                    }
+                    p.text_center(Rect::new(pr.x, pr.b() + 4, pr.w, th.fs + 8), th.fs_small, label, th.text, Weight::Medium);
+                    self.hits.push((pr, *id));
+                }
+                y += pw * 2 / 3 + th.fs + 24;
+                let g = group!(1);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Disposizione", "Barra, pannello, finestre e panoramica");
+                let k = cfg.dock == DockPos::Panel && cfg.status_pill && !cfg.global_menu;
+                self.choice(p, cx, Rect::new(c.x - 60, c.y, c.w + 60, c.h), &[("HaikuOS", 90, k), ("macOS", 91, cfg.global_menu), ("GNOME", 92, cfg.dock == DockPos::Floating && !cfg.global_menu), ("KDE", 93, cfg.buttons == ButtonStyle::Boxed)]);
+                let g = group!(3);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Colore d'accento", "");
+                let n = ACCENTS.len() as i32;
+                for (i, (col, _)) in ACCENTS.iter().enumerate() {
+                    let cx2 = c.x + 10 + i as i32 * (c.w - 10) / n;
+                    let cr = Rect::new(cx2, c.cy() - 9, 18, 18);
+                    p.circle(cr.cx(), cr.cy(), 9, rgb(*col));
+                    if cfg.accent == i {
+                        p.circle(cr.cx(), cr.cy(), 3, rgb(0xFFFFFF));
+                    }
+                    self.hits.push((cr.inset(-2), 10 + i as u16));
+                }
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Raggio degli angoli", "Finestre e pannelli");
+                let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
+                ui::slider(p, sr, (cfg.radius_u - 1) * 1000 / 4, &th);
+                self.sliders.push((sr, 100));
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Materiale sfocato", "Barra, dock, menu e pannelli");
+                self.toggle_at(p, cx, c, cfg.blur, 20);
+            }
+            Pane::Dock => {
+                let g = group!(4);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Posizione", "");
+                let bottom = matches!(cfg.dock, DockPos::Floating | DockPos::Bottom);
+                self.choice(p, cx, Rect::new(c.x - 120, c.y, c.w + 120, c.h), &[("Sinistra", 32, cfg.dock == DockPos::Left), ("In basso", 30, bottom), ("Destra", 33, cfg.dock == DockPos::Right), ("Pannello", 29, cfg.dock == DockPos::Panel)]);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Staccato dai bordi", "Dock fluttuante con margine");
+                self.toggle_at(p, cx, c, cfg.dock == DockPos::Floating, 70);
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro");
+                self.toggle_at(p, cx, c, cfg.dock_start, 71);
+                let c = self.row(p, cx, Rect::new(area.x, g + 3 * rh, area.w, rh), "Dimensione", &format!("{} punti", cfg.dock_size));
+                let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
+                ui::slider(p, sr, (cfg.dock_size - 32) * 1000 / 48, &th);
+                self.sliders.push((sr, 101));
+                let g = group!(2);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Ingrandimento", "Le icone crescono sotto il puntatore");
+                self.toggle_at(p, cx, c, cfg.magnify > 100, 34);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Quanto ingrandire", &format!("{}%", cfg.magnify.max(100)));
+                let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
+                ui::slider(p, sr, (cfg.magnify - 100).clamp(0, 100) * 10, &th);
+                self.sliders.push((sr, 103));
+                let g = group!(1);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Nascondi", "");
+                self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Mai", 72, cfg.dock_hide == DockHide::Never), ("Sempre", 73, cfg.dock_hide == DockHide::Auto), ("Evita finestre", 74, cfg.dock_hide == DockHide::Dodge), ("Schermo intero", 75, cfg.dock_hide == DockHide::Fullscreen)]);
+                let g = group!(4);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Indicatore delle app aperte", "");
+                self.choice(p, cx, c, &[("Punto", 76, !cfg.task_line), ("Linea", 77, cfg.task_line)]);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Rimbalzo all'avvio", "Altrimenti barra di avanzamento");
+                self.toggle_at(p, cx, c, cfg.launch == crate::config::Launch::Bounce, 80);
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Finestre ridotte nel Dock", "Altrimenti nell'icona dell'app");
+                self.toggle_at(p, cx, c, cfg.dock_minimized, 79);
+                let c = self.row(p, cx, Rect::new(area.x, g + 3 * rh, area.w, rh), "Cestino nel Dock", "");
+                self.toggle_at(p, cx, c, cfg.dock_trash, 78);
+                let g = group!(2);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Icone sulla scrivania", "");
+                self.toggle_at(p, cx, c, cfg.desktop_icons, 36);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Sfondo", "");
+                self.choice(p, cx, Rect::new(c.x - 60, c.y, c.w + 60, c.h), &[("Dinamico", 37, cfg.wallpaper == Wallpaper::Dynamic), ("Tramonto", 38, cfg.wallpaper == Wallpaper::Single), ("Tinta", 39, cfg.wallpaper == Wallpaper::Solid)]);
+                self.row(p, cx, Rect::new(area.x, y, area.w, rh), "Suggerimento", "Trascina un'icona del Dock per riordinarla, fuori per toglierla");
+                y += rh;
+            }
+            Pane::Windows => {
+                let g = group!(7);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Pulsanti della finestra", "");
+                self.choice(p, cx, c, &[("A sinistra", 40, cfg.buttons_left), ("A destra", 41, !cfg.buttons_left)]);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Stile dei pulsanti", "");
+                self.choice(p, cx, Rect::new(c.x - 60, c.y, c.w + 60, c.h), &[("Simboli", 43, cfg.buttons == ButtonStyle::Flat), ("Riquadri", 51, cfg.buttons == ButtonStyle::Boxed), ("Semafori", 42, cfg.buttons == ButtonStyle::Lights)]);
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Titolo", "");
+                self.choice(p, cx, Rect::new(c.x - 60, c.y, c.w + 60, c.h), &[("Nella barra", 44, cfg.title == TitleAlign::Toolbar), ("Centrato", 45, cfg.title == TitleAlign::Center), ("A sinistra", 46, cfg.title == TitleAlign::Left)]);
+                let c = self.row(p, cx, Rect::new(area.x, g + 3 * rh, area.w, rh), "Animazioni", "Apertura dal dock, chiusura, scrivanie");
+                self.toggle_at(p, cx, c, cfg.anim_ms > 0, 47);
+                let c = self.row(p, cx, Rect::new(area.x, g + 4 * rh, area.w, rh), "Movimento a molla", "Leggero rimbalzo alla fine");
+                self.toggle_at(p, cx, c, cfg.spring, 48);
+                let c = self.row(p, cx, Rect::new(area.x, g + 5 * rh, area.w, rh), "Affianca trascinando ai bordi", "Metà sinistra, destra o tutto lo schermo");
+                self.toggle_at(p, cx, c, cfg.tiling, 49);
+                let c = self.row(p, cx, Rect::new(area.x, g + 6 * rh, area.w, rh), "Simboli sui pulsanti", "Al passaggio del puntatore");
+                self.toggle_at(p, cx, c, cfg.hover_symbols, 50);
+            }
+            Pane::Spaces => {
+                let g = group!(5);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Numero di scrivanie", &format!("{} scrivanie", cfg.spaces));
+                let b1 = Rect::new(c.r() - 70, c.cy() - 13, 32, 26);
+                let b2 = Rect::new(c.r() - 32, c.cy() - 13, 32, 26);
+                ui::button(p, b1, "−", false, &th);
+                ui::button(p, b2, "+", false, &th);
+                self.hits.push((b1, 61));
+                self.hits.push((b2, 60));
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Scrivanie dinamiche", "Sempre una vuota in fondo; quelle vuote si chiudono");
+                self.toggle_at(p, cx, c, cfg.dynamic_spaces, 81);
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Schermo intero su una scrivania propria", "Come su Mac");
+                self.toggle_at(p, cx, c, cfg.full_space, 83);
+                let c = self.row(p, cx, Rect::new(area.x, g + 3 * rh, area.w, rh), "Angolo attivo in alto a sinistra", "Apre Mission Control");
+                self.toggle_at(p, cx, c, cfg.hot_corner, 82);
+                self.row(p, cx, Rect::new(area.x, g + 4 * rh, area.w, rh), "Scorciatoie", "Ctrl+↑ Mission Control, Ctrl+←/→ scrivania, Ctrl+1…9 salta");
+            }
+            Pane::Keys => {
+                let mut cat = "";
+                for (c2, k, d) in SHORTCUTS.iter() {
+                    if *c2 != cat {
+                        cat = c2;
+                        y += 8;
+                        p.text_b(area.x, y, th.fs, c2, th.text);
+                        y += th.fs + 10;
+                    }
+                    if y > area.y - 30 && y < area.b() + 20 {
+                        let kw = p.text_w(th.fs_small, k);
+                        p.rrect(Rect::new(area.x + 6, y - 2, kw + 14, th.fs_small + 8), 5, th.sel_soft);
+                        p.text(area.x + 13, y + 1, th.fs_small, k, th.text);
+                        p.text_fit(area.x + 190, y + 1, th.fs_small, d, th.text2, area.w - 190, Weight::Regular);
+                    }
+                    y += th.fs_small + 12;
+                }
+            }
+            Pane::Display => {
+                let g = group!(3);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Risoluzione", "");
+                let s = format!("{} × {} punti", cx.screen.0, cx.screen.1);
+                let sw = p.text_w(th.fs, &s);
+                p.text(c.r() - sw, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, &s, th.text2);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Dimensione del testo", &format!("{}%", cfg.text_pct));
+                let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
+                ui::slider(p, sr, (cfg.text_pct - 100) * 10, &th);
+                self.sliders.push((sr, 102));
+                self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata");
+            }
+            Pane::Updates => {
+                let g = group!(3);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Versione attuale", "");
+                let s = format!("{} · build {}", updates::VERSION, updates::BUILD);
+                let sw = p.text_w(th.fs, &s);
+                p.text(c.r() - sw, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, &s, th.text2);
+                let st = updates::describe(self.updates.status);
+                self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Stato", &st);
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Verifica e installa", "");
+                let ri = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                ui::button(p, ri, "Installa", matches!(self.updates.status, Status::Available(_)), &th);
+                self.hits.push((ri, 111));
+                let rc = Rect::new(ri.x - 104, c.cy() - 13, 96, 26);
+                ui::button(p, rc, "Controlla", false, &th);
+                self.hits.push((rc, 110));
+                let g = group!(1);
+                let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Aggiornamenti automatici", "Controllo in background");
+                self.toggle_at(p, cx, c, self.updates.auto, 112);
+            }
+            Pane::Security => {
+                let g = group!(2);
+                let st = if cx.has_password { "Impostata: serve per sbloccare lo schermo" } else { "Nessuna: lo schermo si sblocca con Invio" };
+                self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Password di accesso", st);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Nuova password", "Scrivi e premi Invio o Imposta");
+                let fr = Rect::new(c.x - 120, c.cy() - 13, 200, 26);
+                p.rrect(fr, 6, th.sep);
+                let dots: String = self.pw.text.chars().map(|_| '•').collect();
+                p.text_fit(fr.x + 8, fr.y + (26 - th.fs * 5 / 4) / 2, th.fs, &dots, th.text, fr.w - 16, Weight::Regular);
+                let ri = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                ui::button(p, ri, "Imposta", !self.pw.text.is_empty(), &th);
+                self.hits.push((ri, 120));
+                if cx.has_password {
+                    let g = group!(1);
+                    let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Togli la password", "Sconsigliato");
+                    let rr = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                    ui::button(p, rr, "Togli", false, &th);
+                    self.hits.push((rr, 121));
+                }
+                p.text(area.x, y, th.fs_small, "Solo l'hash Argon2id va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", th.text2);
+                y += th.fs + 12;
+            }
+            Pane::Configurator => {
+                p.text(area.x, y, th.fs_small, "Scelte del configuratore incorporate (design/configurator/defaults.json)", th.text2);
+                y += th.fs + 12;
+                let mut cat = "";
+                for (_, c, q, a) in QUESTIONS.iter() {
+                    if *c != cat {
+                        cat = c;
+                        y += 6;
+                        p.text_b(area.x, y, th.fs, c, th.text);
+                        y += th.fs + 8;
+                    }
+                    if y > area.y - 40 && y < area.b() + 20 {
+                        p.text_fit(area.x + 8, y, th.fs_small, q, th.text2, area.w * 55 / 100, Weight::Regular);
+                        p.text_fit(area.x + area.w * 58 / 100, y, th.fs_small, a, th.text, area.w * 42 / 100, Weight::Medium);
+                    }
+                    y += th.fs_small + 8;
+                }
+            }
+        }
+        self.content_h = y + self.scroll - area.y + 20;
+        ui::scrollbar(p, area.inset_xy(-14, 0), self.content_h, area.h, self.scroll, &th);
+        p.restore(old);
+    }
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
+        if let Some(&(_, pn)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
+            self.pane = pn;
+            self.scroll = 0;
+            return;
+        }
+        if let Some(&(r, id)) = self.sliders.iter().find(|(r, _)| r.inset(-4).contains(x, y)) {
+            self.drag = Some(id);
+            self.slider_set(cx, id, ui::slider_value(r, x));
+            return;
+        }
+        if let Some(&(_, id)) = self.hits.iter().find(|(r, _)| r.contains(x, y)) {
+            self.apply(cx, id);
+        }
+    }
+    fn drag(&mut self, cx: &mut Ctx, x: i32, _y: i32) {
+        if let Some(id) = self.drag {
+            if let Some(&(r, _)) = self.sliders.iter().find(|(_, i)| *i == id) {
+                self.slider_set(cx, id, ui::slider_value(r, x));
+            }
+        }
+    }
+    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
+        self.drag = None;
+    }
+    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        let max = (self.content_h - self.view.h).max(0);
+        self.scroll = (self.scroll - d * 16).clamp(0, max);
+    }
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if self.pane == Pane::Security && !matches!(k, Key::Up | Key::Down) {
+            if k == Key::Enter {
+                self.apply(cx, 120);
+                return true;
+            }
+            return self.pw.key(k, m);
+        }
+        let i = PANES.iter().position(|p| p.0 == self.pane).unwrap_or(0);
+        match k {
+            Key::Down => self.pane = PANES[(i + 1) % PANES.len()].0,
+            Key::Up => self.pane = PANES[(i + PANES.len() - 1) % PANES.len()].0,
+            _ => return false,
+        }
+        self.scroll = 0;
+        true
+    }
+    fn goto(&mut self, what: &str) {
+        self.pane = match what {
+            "dock" => Pane::Dock,
+            "finestre" => Pane::Windows,
+            "scrivanie" => Pane::Spaces,
+            "schermo" => Pane::Display,
+            "tasti" => Pane::Keys,
+            "sicurezza" | "password" => Pane::Security,
+            _ => Pane::Appearance,
+        };
+        self.scroll = 0;
+    }
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        vec![("Vista", PANES.iter().enumerate().map(|(i, p)| MenuItem::new(p.2, "", 1000 + i as u16).on(p.0 == self.pane)).collect())]
+    }
+    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if (1000..1000 + PANES.len() as u16).contains(&id) {
+            self.pane = PANES[(id - 1000) as usize].0;
+        }
+    }
+}
+
+/// Per i test: apre un pannello.
+pub fn open_pane(s: &mut Settings, p: Pane) {
+    s.pane = p;
+}

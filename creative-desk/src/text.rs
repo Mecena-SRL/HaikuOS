@@ -1,0 +1,226 @@
+//! Testo TrueType con antialiasing e cache dei glifi (per carattere, dimensione e peso).
+//! Font UI: Inter (condiviso con `haiku-gui`); font a spaziatura fissa: JetBrains Mono.
+use crate::raster::{Mask, Raster};
+use alloc::collections::BTreeMap;
+use haiku_gui::ttf::Font;
+
+static MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf");
+static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime-Regular.ttf");
+static COMIC: &[u8] = include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf");
+static SCRIPT: &[u8] = include_bytes!("../../fonts/Caveat/Caveat-Variable.ttf");
+static SERIF: &[u8] = include_bytes!("../../fonts/SourceSerif4/SourceSerif4-Regular.ttf");
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Face {
+    Ui,
+    Mono,
+    /// Macchina da scrivere (Courier Prime, OFL).
+    Typewriter,
+    /// Fumetto (Comic Neue, OFL).
+    Comic,
+    /// Corsivo a mano (Caveat, OFL).
+    Script,
+    /// Con grazie, per leggere (Source Serif 4, OFL).
+    Serif,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Weight {
+    Regular,
+    Medium,
+    Bold,
+}
+
+pub struct Glyph {
+    pub mask: Mask,
+    /// Avanzo in 1/64 di pixel.
+    pub adv64: i32,
+}
+
+pub struct Fonts {
+    ui: Option<Font>,
+    mono: Option<Font>,
+    typewriter: Option<Font>,
+    comic: Option<Font>,
+    script: Option<Font>,
+    serif: Option<Font>,
+    cache: BTreeMap<u64, Glyph>,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Fonts {
+    pub fn new() -> Fonts {
+        Fonts {
+            ui: haiku_gui::fonts_test::ui_font(),
+            mono: Font::parse(MONO),
+            typewriter: Font::parse(TYPEWRITER),
+            comic: Font::parse(COMIC),
+            script: Font::parse(SCRIPT),
+            serif: Font::parse(SERIF),
+            cache: BTreeMap::new(),
+        }
+    }
+
+    fn font(&self, f: Face) -> Option<&Font> {
+        match f {
+            Face::Ui => self.ui.as_ref(),
+            Face::Mono => self.mono.as_ref().or(self.ui.as_ref()),
+            Face::Typewriter => self.typewriter.as_ref().or(self.ui.as_ref()),
+            Face::Comic => self.comic.as_ref().or(self.ui.as_ref()),
+            Face::Script => self.script.as_ref().or(self.ui.as_ref()),
+            Face::Serif => self.serif.as_ref().or(self.ui.as_ref()),
+        }
+    }
+
+    /// Glifi in cache (per test e diagnostica).
+    pub fn cached(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Svuota la cache se cresce troppo (ogni glifo pesa pochi KB).
+    pub fn trim(&mut self) {
+        if self.cache.len() > 3000 {
+            self.cache.clear();
+        }
+    }
+
+    /// Ascendente in pixel per una dimensione `px`.
+    pub fn ascent(&self, face: Face, px: i32) -> i32 {
+        match self.font(face) {
+            Some(f) => px * f.ascender / f.upem,
+            None => px * 3 / 4,
+        }
+    }
+
+    pub fn glyph(&mut self, face: Face, ch: char, px: i32, weight: Weight) -> Option<&Glyph> {
+        let px = px.clamp(4, 400);
+        // chiave: carattere | corpo | peso (2 bit) | faccia (3 bit), senza collisioni
+        let key = ((ch as u64) << 24) | ((px as u64) << 5) | ((weight as u64) << 3) | (face as u64);
+        if !self.cache.contains_key(&key) {
+            let g = self.render(face, ch, px, weight)?;
+            self.cache.insert(key, g);
+        }
+        self.cache.get(&key)
+    }
+
+    fn render(&self, face: Face, ch: char, px: i32, weight: Weight) -> Option<Glyph> {
+        let f = self.font(face)?;
+        let mut gid = f.glyph_id(ch as u32);
+        if gid == 0 {
+            // Sostituzioni comuni per caratteri non presenti.
+            gid = f.glyph_id(match ch {
+                '’' | '‘' => '\'' as u32,
+                '“' | '”' => '"' as u32,
+                _ => '?' as u32,
+            });
+        }
+        let sc = px as f32 / f.upem as f32;
+        let adv = f.advance(gid) as f32 * sc;
+        let embolden = match weight {
+            Weight::Regular => 0.0,
+            Weight::Medium => px as f32 / 40.0,
+            Weight::Bold => px as f32 / 22.0,
+        };
+        let adv64 = ((adv + embolden) * 64.0) as i32;
+        let Some(g) = f.glyph(gid) else {
+            return Some(Glyph { mask: Mask::default(), adv64 });
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for p in &g.pts[..g.n] {
+            x0 = x0.min(p.x);
+            x1 = x1.max(p.x);
+            y0 = y0.min(p.y);
+            y1 = y1.max(p.y);
+        }
+        let asc = f.ascender as f32 * sc;
+        // Pixel: x = fx*sc, y = asc - fy*sc. La maschera parte da (ox, oy).
+        let ox = (x0 as f32 * sc) as i32 - 1;
+        let oy = (asc - y1 as f32 * sc) as i32 - 1;
+        let w = ((x1 - x0) as f32 * sc) as i32 + 4 + embolden as i32;
+        let h = ((y1 - y0) as f32 * sc) as i32 + 4;
+        let mut r = Raster::new(w.max(1) as usize, h.max(1) as usize);
+        let tp = |x: i32, y: i32| (x as f32 * sc - ox as f32, asc - y as f32 * sc - oy as f32);
+        let mut start = 0;
+        for c in 0..g.nc {
+            let end = g.ends[c];
+            if end < start || end >= g.n {
+                break;
+            }
+            let pts = &g.pts[start..=end];
+            let n = pts.len();
+            // Primo punto sulla curva: se il primo è fuori, si parte dal punto medio.
+            let first_on = pts.iter().position(|p| p.on);
+            let (sx, sy) = match first_on {
+                Some(i) => tp(pts[i].x, pts[i].y),
+                None => {
+                    let a = tp(pts[0].x, pts[0].y);
+                    let b = tp(pts[1 % n].x, pts[1 % n].y);
+                    ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+                }
+            };
+            let base = first_on.unwrap_or(0);
+            let (mut cx, mut cy) = (sx, sy);
+            let mut ctrl: Option<(f32, f32)> = None;
+            for k in 1..=n {
+                let p = pts[(base + k) % n];
+                let q = tp(p.x, p.y);
+                if p.on {
+                    match ctrl.take() {
+                        Some(c) => r.quad(cx, cy, c.0, c.1, q.0, q.1),
+                        None => r.line(cx, cy, q.0, q.1),
+                    }
+                    cx = q.0;
+                    cy = q.1;
+                } else {
+                    if let Some(c) = ctrl {
+                        let m = ((c.0 + q.0) / 2.0, (c.1 + q.1) / 2.0);
+                        r.quad(cx, cy, c.0, c.1, m.0, m.1);
+                        cx = m.0;
+                        cy = m.1;
+                    }
+                    ctrl = Some(q);
+                }
+            }
+            match ctrl {
+                Some(c) => r.quad(cx, cy, c.0, c.1, sx, sy),
+                None => r.line(cx, cy, sx, sy),
+            }
+            start = end + 1;
+        }
+        let mut mask = r.mask(ox, oy);
+        if embolden > 0.2 {
+            let k = embolden.max(1.0) as usize;
+            let frac = if embolden < 1.0 { embolden } else { 1.0 };
+            let w = mask.w as usize;
+            for row in mask.a.chunks_mut(w) {
+                for x in (0..w).rev() {
+                    let mut m = row[x] as f32;
+                    for d in 1..=k {
+                        if x >= d {
+                            let v = row[x - d] as f32 * if d == k { frac } else { 1.0 };
+                            m = m.max(v);
+                        }
+                    }
+                    row[x] = m as u8;
+                }
+            }
+        }
+        Some(Glyph { mask, adv64 })
+    }
+
+    /// Larghezza in pixel di `s` a `px`.
+    pub fn width(&mut self, face: Face, px: i32, weight: Weight, s: &str) -> i32 {
+        let mut w = 0;
+        for ch in s.chars() {
+            if let Some(g) = self.glyph(face, ch, px, weight) {
+                w += g.adv64;
+            }
+        }
+        (w + 32) / 64
+    }
+}

@@ -1,0 +1,370 @@
+//! Core secondari (SMP): INIT-SIPI-SIPI a tutti, trampolino a 0x6000, poi modo a 64 bit con le
+//! stesse tabelle di pagina del core di avvio. Ogni core dorme con `hlt` e si sveglia con un IPI
+//! (`wake`) per eseguire il lavoro della sua casella in `POOL` (haiku_sched::cores).
+use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use haiku_sched::cores::{Cores, Job};
+
+const BASE: usize = 0x6000; // vettore SIPI 0x06; pagina libera (mem.rs: tabelle 0x1000..0x5000)
+const MAX_AP: usize = crate::idt::CPUS - 1;
+const STACK: usize = 16 * 1024;
+
+#[no_mangle]
+static mut AP_CR0: u32 = 0;
+#[no_mangle]
+static mut AP_CR3: u32 = 0;
+#[no_mangle]
+static mut AP_CR4: u32 = 0;
+#[no_mangle]
+static mut AP_EFER: u32 = 0;
+#[no_mangle]
+static AP_TICKET: AtomicU32 = AtomicU32::new(0);
+static READY: AtomicU32 = AtomicU32::new(0);
+/// Una casella di lavoro per core (indice logico: 0 = core di avvio).
+pub static POOL: Cores<{ MAX_AP + 1 }> = Cores::new();
+const WAKE_VEC: usize = 48;
+/// Timer di prelazione dei core secondari (acceso solo mentre gira un thread di app).
+pub const PREEMPT_VEC: usize = 49;
+/// Richiesta di prelazione per core: il prossimo tick del timer ferma il thread di app in corso.
+pub static PREEMPT: [core::sync::atomic::AtomicBool; MAX_AP + 1] = [const { core::sync::atomic::AtomicBool::new(false) }; MAX_AP + 1];
+static mut APIC: u64 = 0;
+#[repr(align(16))]
+struct Stacks([[u8; STACK]; MAX_AP]);
+#[no_mangle]
+static mut AP_STACKS: Stacks = Stacks([[0; STACK]; MAX_AP]);
+
+global_asm!(
+    ".att_syntax",
+    // Trampolino a 16 bit: copiato a 0x6000, eseguito in modo reale. Solo dati letti dopo il PG.
+    ".section .rodata.ap_tramp, \"a\"",
+    ".code16",
+    ".global ap_tramp_start, ap_tramp_end",
+    "ap_tramp_start:",
+    "cli",
+    "xorw %ax, %ax",
+    "movw %ax, %ds",
+    "lgdtl 0x6000 + (ap_gdtp - ap_tramp_start)",
+    "movl %cr0, %eax",
+    "orl $1, %eax",
+    "movl %eax, %cr0",
+    "ljmpl $0x18, $ap_entry32",
+    ".p2align 3",
+    // Stessi selettori della GDT del kernel (0x08 codice 64, 0x10 dati) + 0x18 codice 32.
+    "ap_gdt: .quad 0, 0x00af9a000000ffff, 0x00cf92000000ffff, 0x00cf9a000000ffff",
+    "ap_gdtp: .word 31",
+    ".long 0x6000 + (ap_gdt - ap_tramp_start)",
+    "ap_tramp_end:",
+    // Modo protetto a 32 bit, nel testo del kernel (RX anche dopo il PG con NX).
+    ".text",
+    ".code32",
+    "ap_entry32:",
+    "movw $0x10, %ax",
+    "movw %ax, %ds",
+    "movw %ax, %es",
+    "movw %ax, %ss",
+    "movl AP_CR4, %eax",
+    "movl %eax, %cr4",
+    "movl AP_CR3, %eax",
+    "movl %eax, %cr3",
+    "movl $0xC0000080, %ecx",
+    "rdmsr",
+    "orl AP_EFER, %eax",
+    "wrmsr",
+    "movl AP_CR0, %eax",
+    "movl %eax, %cr0",
+    "ljmpl $0x08, $ap_entry64",
+    ".code64",
+    "ap_entry64:",
+    "movl $1, %edi",
+    "lock xaddl %edi, AP_TICKET(%rip)",
+    "cmpl ${max}, %edi",
+    "jae 2f",
+    "movl %edi, %eax",
+    "incl %eax",
+    "imulq ${stack}, %rax",
+    "leaq AP_STACKS(%rip), %rsp",
+    "addq %rax, %rsp",
+    "call ap_main",
+    "2: cli",
+    "hlt",
+    "jmp 2b",
+    ".intel_syntax noprefix",
+    max = const MAX_AP,
+    stack = const STACK,
+);
+
+global_asm!(
+    // Timer di prelazione dei core secondari: EOI; se ha interrotto un'app in ring 3 passa alla
+    // prelazione comune (user.rs `user_preempt`, che si aspetta rax già sulla pila).
+    ".global ap_slice_isr",
+    "ap_slice_isr:",
+    "push rax",
+    "mov rax, [rip + APIC_EOI_ADDR]",
+    "mov dword ptr [rax], 0",
+    "test byte ptr [rsp + 16], 3",
+    "jnz user_preempt",
+    "pop rax",
+    "iretq",
+    // IPI di risveglio: solo EOI (APIC locale di questo core, stesso indirizzo MMIO).
+    ".global ap_wake_isr",
+    "ap_wake_isr:",
+    "push rax",
+    "mov rax, [rip + APIC_EOI_ADDR]",
+    "mov dword ptr [rax], 0",
+    "pop rax",
+    "iretq",
+);
+
+extern "C" {
+    fn ap_slice_isr();
+    fn ap_wake_isr();
+    static ap_tramp_start: u8;
+    static ap_tramp_end: u8;
+}
+
+#[no_mangle]
+extern "C" fn ap_main(id: u32) -> ! {
+    let me = id as usize + 1;
+    crate::idt::init_ap(me);
+    crate::paging::pat_wc(); // PAT uguale su tutti i core (Intel SDM 11.12.4), anche su quelli con un lavoro fisso
+    // SAFETY: MSR APIC_BASE e APIC locale di questo core (stessa base). Come `apic::init`: il firmware
+    // può lasciare anche i core secondari in x2APIC (l'INIT non lo spegne) e allora l'MMIO tace:
+    // SVR resta spento e l'IPI di risveglio non arriva mai. Si torna a xAPIC passando da APIC spento.
+    unsafe {
+        let (lo, hi): (u32, u32);
+        asm!("rdmsr", in("ecx") 0x1Bu32, out("eax") lo, out("edx") hi, options(nomem, nostack));
+        if lo & 1 << 10 != 0 {
+            asm!("wrmsr", in("ecx") 0x1Bu32, in("eax") lo & !(3 << 10), in("edx") hi, options(nomem, nostack));
+            asm!("wrmsr", in("ecx") 0x1Bu32, in("eax") lo & !(1 << 10), in("edx") hi, options(nomem, nostack));
+        }
+        // SVR: abilitato, vettore spurio 47.
+        ((APIC + 0xF0) as *mut u32).write_volatile(0x100 | 47);
+    }
+    // ID APIC di questo core: sui PC veri non segue il numero logico (es. 0, 2, 4 con HT).
+    APIC_IDS[me].store(unsafe { ((APIC + 0x20) as *const u32).read_volatile() } >> 24, Ordering::SeqCst);
+    READY.fetch_add(1, Ordering::SeqCst);
+    loop {
+        // cli → controllo → sti; hlt: l'IPI arrivato dopo il controllo sveglia comunque `hlt`.
+        unsafe { asm!("cli", options(nomem, nostack)) };
+        if POOL.poll(me) {
+            continue;
+        }
+        unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+    }
+}
+
+/// Timer APIC di questo core: periodico a 1 ms sul vettore di prelazione (`on`), o mascherato.
+pub fn slice_timer(on: bool) {
+    // SAFETY: APIC locale di questo core; LVT timer 0x320, conteggio iniziale 0x380, divisore 0x3E0.
+    unsafe {
+        let r = |o: u64| (APIC + o) as *mut u32;
+        if on {
+            r(0x3E0).write_volatile(0b0011);
+            r(0x320).write_volatile(PREEMPT_VEC as u32 | 1 << 17);
+            r(0x380).write_volatile(crate::apic::per_tick());
+        } else {
+            r(0x320).write_volatile(1 << 16);
+            r(0x380).write_volatile(0);
+        }
+    }
+}
+
+/// Chiede di fermare il thread di app sul core `c` al prossimo tick.
+pub fn preempt(c: usize) {
+    if let Some(f) = PREEMPT.get(c) {
+        f.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Sveglia tutti i core secondari (IPI fisso, tutti tranne sé).
+pub fn wake() {
+    // SAFETY: APIC attivo (start ha avuto successo se ci sono core secondari).
+    let apic = unsafe { APIC };
+    if apic != 0 {
+        icr(apic, 3 << 18 | 1 << 14 | WAKE_VEC as u32);
+    }
+}
+
+/// Divide `job` su `len` elementi tra i core di `mask` (bit = core logico). `arg` = inizio << 32 | n.
+/// Maschera vuota: tutto sul core di avvio. Restituisce la somma (wrapping) dei risultati.
+pub fn run(mask: u32, job: Job, len: usize) -> usize {
+    let n = mask.count_ones() as usize;
+    if n == 0 {
+        return job(len);
+    }
+    let (part, mut at, mut k) = (len / n, 0, 0);
+    for c in (0..32).filter(|c| mask & (1 << c) != 0) {
+        k += 1;
+        let l = if k == n { len - at } else { part };
+        while !POOL.submit(c, job, at << 32 | l) {}
+        at += l;
+    }
+    wake();
+    // Il core di avvio esegue da sé la sua parte (con 1 core il dominio pesante è il core 0).
+    POOL.poll(0);
+    (0..32).filter(|c| mask & (1 << c) != 0).fold(0usize, |acc, c| loop {
+        if let Some(v) = POOL.take(c) {
+            break acc.wrapping_add(v);
+        }
+        core::hint::spin_loop();
+    })
+}
+
+/// Sveglia un solo core (ID APIC `dest`) con l'IPI di risveglio. Sicuro dentro un interrupt.
+/// ID APIC di ogni core logico (dal core stesso all'avvio).
+static APIC_IDS: [AtomicU32; MAX_AP + 1] = [const { AtomicU32::new(0) }; MAX_AP + 1];
+
+/// Sveglia solo il core logico `core`.
+pub fn wake_one(core: u32) {
+    let Some(dest) = APIC_IDS.get(core as usize).map(|a| a.load(Ordering::Relaxed)) else { return };
+    // SAFETY: APIC attivo se ci sono core secondari; scrittura ICR come in `icr`.
+    let apic = unsafe { APIC };
+    if apic == 0 {
+        return;
+    }
+    let r = |off: u64| (apic + off) as *mut u32;
+    unsafe {
+        while r(0x300).read_volatile() & (1 << 12) != 0 {}
+        r(0x310).write_volatile(dest << 24);
+        r(0x300).write_volatile(1 << 14 | WAKE_VEC as u32);
+    }
+}
+
+fn icr(apic: u64, lo: u32) {
+    let r = |off: u64| (apic + off) as *mut u32;
+    // SAFETY: base APIC mappata (apic::init l'ha verificata).
+    unsafe {
+        r(0x310).write_volatile(0);
+        r(0x300).write_volatile(lo);
+        while r(0x300).read_volatile() & (1 << 12) != 0 {}
+    }
+}
+
+fn wait_us(us: u64) {
+    let t = crate::timer::now_us();
+    while crate::timer::now_us() < t + us {}
+}
+
+/// Avvia i core secondari. Restituisce i core attivi, compreso quello di avvio (almeno 1).
+pub fn start() -> u32 {
+    let apic = crate::apic::base();
+    if apic == 0 {
+        return 1;
+    }
+    crate::idt::set_irq(WAKE_VEC, ap_wake_isr as *const () as u64);
+    crate::idt::set_irq(PREEMPT_VEC, ap_slice_isr as *const () as u64);
+    // SAFETY: pagina 0x6000 libera e mappata identica; registri letti dal core di avvio.
+    unsafe {
+        let (src, end) = (&ap_tramp_start as *const u8, &ap_tramp_end as *const u8);
+        core::ptr::copy_nonoverlapping(src, BASE as *mut u8, end as usize - src as usize);
+        let (cr0, cr3, cr4): (u64, u64, u64);
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
+        asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+        let (lo, _hi): (u32, u32);
+        asm!("rdmsr", in("ecx") 0xC000_0080u32, out("eax") lo, out("edx") _hi, options(nomem, nostack));
+        AP_CR0 = cr0 as u32;
+        AP_CR3 = cr3 as u32;
+        AP_CR4 = cr4 as u32;
+        AP_EFER = lo & !(1 << 10); // LMA è in sola lettura
+        APIC = apic;
+        APIC_IDS[0].store(((apic + 0x20) as *const u32).read_volatile() >> 24, Ordering::SeqCst);
+    }
+    // INIT a tutti tranne sé (shorthand 0b11), poi due SIPI (Intel MP spec).
+    icr(apic, 0x000C_4500);
+    wait_us(10_000);
+    for _ in 0..2 {
+        icr(apic, 0x000C_4600 | (BASE >> 12) as u32);
+        wait_us(200);
+    }
+    // Attesa fino a 100 ms o finché il conto non cambia per 20 ms.
+    let (mut last, mut calm) = (0, 0);
+    for _ in 0..100 {
+        wait_us(1_000);
+        let n = READY.load(Ordering::SeqCst);
+        if n == last && n > 0 {
+            calm += 1;
+            if calm >= 20 {
+                break;
+            }
+        } else {
+            calm = 0;
+        }
+        last = n;
+    }
+    1 + READY.load(Ordering::SeqCst)
+}
+
+/// Prova: ogni core secondario ha la sua GDT (con il suo TSS) e la riconosce come propria.
+pub fn selftest(cores: u32) -> bool {
+    (1..cores as usize).all(|c| run(1 << c, |_| crate::idt::cpu(), 0) == c)
+}
+
+/// Allocazioni da tutti i core insieme (heap e pagine fisiche): con i lock i conti tornano.
+pub fn heap_selftest(cores: u32) -> bool {
+    fn churn(_: usize) -> usize {
+        let mut sum = 0usize;
+        for i in 0..3000usize {
+            let v = alloc::vec![i as u8; 16 + i % 300];
+            sum = sum.wrapping_add(v[v.len() - 1] as usize);
+        }
+        // Pagine fisiche: ogni core scrive il suo numero nella pagina avuta e lo rilegge.
+        let me = crate::idt::cpu() as u64 + 1;
+        for _ in 0..500 {
+            let Some(p) = crate::mem::alloc_pages(0) else { return usize::MAX };
+            // SAFETY: pagina appena data a questo core (mappa identità sotto 1 GB).
+            let ok = unsafe {
+                let q = p as *mut u64;
+                q.write_volatile(me);
+                (0..50).all(|_| q.read_volatile() == me)
+            };
+            crate::mem::free_pages(p, 0);
+            if !ok {
+                return usize::MAX;
+            }
+        }
+        sum
+    }
+    let before = crate::mem::heap_used();
+    let mask = if cores >= 32 { u32::MAX } else { (1u32 << cores) - 1 };
+    let got = run(mask, churn, 0);
+    got == churn(0).wrapping_mul(cores as usize) && crate::mem::heap_used() == before
+}
+
+/// Copia sui core secondari liberi lo stato SIMD del core 0 (CR0, CR4, XCR0), deciso da
+/// `profile` dopo `start`: senza, una copia SSE/AVX su un altro core darebbe #UD.
+pub fn sync_simd(cores: u32) {
+    fn copy(_: usize) -> usize {
+        crate::paging::pat_wc();
+        // SAFETY: stessi bit del core 0, che li ha verificati con CPUID.
+        unsafe {
+            asm!("mov cr0, {}", in(reg) SIMD[0], options(nostack));
+            asm!("mov cr4, {}", in(reg) SIMD[1], options(nostack));
+            if SIMD[1] & 1 << 18 != 0 {
+                asm!("xsetbv", in("ecx") 0u32, in("eax") SIMD[2] as u32, in("edx") (SIMD[2] >> 32) as u32, options(nostack));
+            }
+        }
+        0
+    }
+    // SAFETY: registri del core 0, scritti prima di mandare il lavoro agli altri.
+    unsafe {
+        asm!("mov {}, cr0", out(reg) SIMD[0], options(nomem, nostack));
+        asm!("mov {}, cr4", out(reg) SIMD[1], options(nomem, nostack));
+        if SIMD[1] & 1 << 18 != 0 {
+            let (lo, hi): (u32, u32);
+            asm!("xgetbv", in("ecx") 0u32, out("eax") lo, out("edx") hi, options(nomem, nostack));
+            SIMD[2] = (hi as u64) << 32 | lo as u64;
+        }
+    }
+    // I core con un lavoro fisso (rete, `nic::start_core`) non usano SIMD: si saltano.
+    let mask = (1..cores.min(32)).filter(|&c| !POOL.busy(c as usize)).fold(0u32, |m, c| m | 1 << c);
+    run(mask, copy, 0);
+}
+
+static mut SIMD: [u64; 3] = [0; 3];
+
+/// Il core `c` è acceso (0 = avvio; i secondari hanno i numeri 1..=core partiti).
+pub fn online(c: usize) -> bool {
+    c == 0 || c <= READY.load(Ordering::SeqCst) as usize
+}

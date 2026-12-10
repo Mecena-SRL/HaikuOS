@@ -1,0 +1,597 @@
+//! Testo con stili di riga: titolo 1-3, allineamento, grassetto, corsivo. Solo `core`.
+//! Ogni riga (separata da LF) ha un `Fmt` di un byte. Il testo semplice resta in `text.rs`.
+//! Lettura da file altrui: il grassetto/corsivo di una riga è acceso se lo è un run di testo
+//! (approssimazione). ODT: si leggono solo `text:h` (titoli) e gli stili `Haiku<n>` di questo modulo.
+//! Titoli e stili di paragrafo di Writer (in styles.xml) non ancora letti: da fare.
+
+use crate::formats::{check, push, tag, text};
+use crate::text::Error;
+use crate::zip;
+
+pub const LEFT: u8 = 0;
+pub const CENTER: u8 = 1;
+pub const RIGHT: u8 = 2;
+pub const JUSTIFY: u8 = 3;
+
+const HEAD: u8 = 0b11;
+const MASK: u8 = 0x3F;
+const BOLD: u8 = 1 << 4;
+const ITALIC: u8 = 1 << 5;
+const DOCX_ALIGN: [&[u8]; 4] = [b"left", b"center", b"right", b"both"];
+const ODT_ALIGN: [&[u8]; 4] = [b"start", b"center", b"end", b"justify"];
+const ODT_SIZE: [&[u8]; 4] = [b"", b"18pt", b"14pt", b"12pt"];
+
+/// Interruzione strutturale prima del paragrafo. I sei bit bassi dello
+/// stile restano compatibili con i documenti esistenti.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
+pub enum BreakBefore {
+    #[default]
+    None = 0,
+    Page = 0x40,
+    SectionNext = 0x80,
+    SectionContinuous = 0xC0,
+}
+
+impl BreakBefore {
+    pub fn section(self) -> bool {
+        matches!(self, Self::SectionNext | Self::SectionContinuous)
+    }
+
+    pub fn new_page(self) -> bool {
+        matches!(self, Self::Page | Self::SectionNext)
+    }
+}
+
+/// Stile di una riga in un byte: bit 0-1 titolo (0 testo, 1-3 titolo), bit 2-3 allineamento,
+/// bit 4 grassetto, bit 5 corsivo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Fmt(pub u8);
+
+impl Fmt {
+    pub fn new(heading: u8, align: u8, bold: bool, italic: bool) -> Fmt {
+        let mut b = heading.min(3) | ((align & 3) << 2);
+        if bold {
+            b |= BOLD;
+        }
+        if italic {
+            b |= ITALIC;
+        }
+        Fmt(b)
+    }
+    pub fn break_before(self) -> BreakBefore {
+        match self.0 >> 6 {
+            1 => BreakBefore::Page,
+            2 => BreakBefore::SectionNext,
+            3 => BreakBefore::SectionContinuous,
+            _ => BreakBefore::None,
+        }
+    }
+
+    pub fn with_break(self, kind: BreakBefore) -> Fmt {
+        Fmt((self.0 & MASK) | kind as u8)
+    }
+
+    pub fn heading(self) -> u8 {
+        self.0 & HEAD
+    }
+    pub fn align(self) -> u8 {
+        (self.0 >> 2) & 3
+    }
+    pub fn bold(self) -> bool {
+        self.0 & BOLD != 0
+    }
+    pub fn italic(self) -> bool {
+        self.0 & ITALIC != 0
+    }
+}
+
+fn fmt_at(fmts: &[u8], line: usize) -> u8 {
+    fmts.get(line).copied().unwrap_or(0)
+}
+
+fn put(out: &mut [u8], o: &mut usize, s: &[u8]) -> Option<()> {
+    s.iter().try_for_each(|&b| push(out, o, b))
+}
+
+/// Testo escapato per XML (il testo UTF-8 passa invariato).
+fn esc(out: &mut [u8], o: &mut usize, line: &[u8]) -> Option<()> {
+    for &b in line {
+        match b {
+            b'&' => put(out, o, b"&amp;")?,
+            b'<' => put(out, o, b"&lt;")?,
+            b'>' => put(out, o, b"&gt;")?,
+            _ => push(out, o, b)?,
+        }
+    }
+    Some(())
+}
+
+/// Numero decimale (fino a 3 cifre) in `out`.
+fn num(out: &mut [u8], o: &mut usize, n: u8) -> Option<()> {
+    if n >= 100 {
+        push(out, o, b'0' + n / 100)?;
+    }
+    if n >= 10 {
+        push(out, o, b'0' + n / 10 % 10)?;
+    }
+    push(out, o, b'0' + n % 10)
+}
+
+fn attr<'a>(t: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let p = t.windows(key.len()).position(|w| w == key)? + key.len();
+    let end = t[p..].iter().position(|&b| b == b'"')?;
+    Some(&t[p..p + end])
+}
+
+fn parse_num(s: &[u8]) -> Option<u8> {
+    if s.is_empty() || s.len() > 3 {
+        return None;
+    }
+    s.iter().try_fold(0u16, |n, &b| if b.is_ascii_digit() { Some(n * 10 + (b - b'0') as u16) } else { None }).and_then(|n| u8::try_from(n).ok())
+}
+
+// ---------- DOCX ----------
+
+const DOCX_HEAD: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>";
+const DOCX_CT: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/></Types>";
+const DOCX_RELS: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>";
+const DOCX_DOC_RELS: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>";
+const DOCX_STYLES: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"36\"/></w:rPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"28\"/></w:rPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:outlineLvl w:val=\"2\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"24\"/></w:rPr></w:style></w:styles>";
+
+/// Scrive `text` (righe LF) con `fmts` (uno per riga) come docx. `xml` è un buffer di lavoro, `out` riceve lo ZIP.
+pub fn write_docx_fmt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    check(text)?;
+    write_docx_opt(text, fmts, xml, out).ok_or(Error::BufferTooSmall)
+}
+
+fn write_section(xml: &mut [u8], o: &mut usize, kind: BreakBefore) -> Option<()> {
+    // ISO 29500: these properties describe the section ending here.
+    let ty = if kind == BreakBefore::SectionContinuous { b"continuous".as_slice() } else { b"nextPage" };
+    put(xml, o, b"<w:sectPr><w:type w:val=\"")?;
+    put(xml, o, ty)?;
+    put(xml, o, b"\"/></w:sectPr>")
+}
+
+fn write_docx_opt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+    let mut o = 0;
+    put(xml, &mut o, DOCX_HEAD)?;
+    let mut section_start = BreakBefore::None;
+    for (i, line) in text.split(|&b| b == b'\n').enumerate() {
+        let f = Fmt(fmt_at(fmts, i));
+        if f.break_before().section() {
+            section_start = f.break_before();
+        }
+        let ends_section = Fmt(fmt_at(fmts, i + 1)).break_before().section();
+        let starts_page = f.break_before() == BreakBefore::Page;
+        put(xml, &mut o, b"<w:p>")?;
+        if f.0 & MASK != 0 || ends_section || starts_page {
+            put(xml, &mut o, b"<w:pPr>")?;
+            if f.heading() > 0 {
+                put(xml, &mut o, b"<w:pStyle w:val=\"Heading")?;
+                push(xml, &mut o, b'0' + f.heading())?;
+                put(xml, &mut o, b"\"/>")?;
+            }
+            if starts_page {
+                put(xml, &mut o, b"<w:pageBreakBefore/>")?;
+            }
+            if f.align() > 0 {
+                put(xml, &mut o, b"<w:jc w:val=\"")?;
+                put(xml, &mut o, DOCX_ALIGN[f.align() as usize])?;
+                put(xml, &mut o, b"\"/>")?;
+            }
+            if ends_section {
+                write_section(xml, &mut o, section_start)?;
+            }
+            put(xml, &mut o, b"</w:pPr>")?;
+        }
+        put(xml, &mut o, b"<w:r>")?;
+        if f.bold() || f.italic() {
+            put(xml, &mut o, b"<w:rPr>")?;
+            if f.bold() {
+                put(xml, &mut o, b"<w:b/>")?;
+            }
+            if f.italic() {
+                put(xml, &mut o, b"<w:i/>")?;
+            }
+            put(xml, &mut o, b"</w:rPr>")?;
+        }
+        put(xml, &mut o, b"<w:t xml:space=\"preserve\">")?;
+        esc(xml, &mut o, line)?;
+        put(xml, &mut o, b"</w:t></w:r></w:p>")?;
+    }
+    write_section(xml, &mut o, section_start)?;
+    put(xml, &mut o, b"</w:body></w:document>")?;
+    zip::write(
+        &[(b"[Content_Types].xml", DOCX_CT), (b"_rels/.rels", DOCX_RELS), (b"word/_rels/document.xml.rels", DOCX_DOC_RELS), (b"word/styles.xml", DOCX_STYLES), (b"word/document.xml", &xml[..o])],
+        out,
+    )
+    .ok()
+}
+
+/// Legge `word/document.xml`. Ritorna (byte di testo, numero di righe); `fmts` riceve uno stile per riga.
+pub fn read_docx_fmt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Result<(usize, usize), Error> {
+    read_docx_opt(xml, out, fmts).ok_or(Error::Corrupt)
+}
+
+fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Option<(usize, usize)> {
+    let (mut o, mut i, mut line, mut paras) = (0usize, 0usize, 0usize, 0usize);
+    let (mut in_t, mut in_run, mut in_paragraph, mut in_properties) = (false, false, false, false);
+    let mut section_start = 0usize;
+    let mut pending_section = false;
+    let mut in_section = false;
+    let mut section_kind = BreakBefore::SectionNext;
+    *fmts.first_mut()? = 0;
+    while i < xml.len() {
+        if xml[i] != b'<' {
+            let next = i + xml[i..].iter().position(|&b| b == b'<').unwrap_or(xml.len() - i);
+            if in_t {
+                text(&xml[i..next], out, &mut o)?;
+            }
+            i = next;
+            continue;
+        }
+        let (name, close, selfclose, next) = tag(xml, i)?;
+        let t = &xml[i..next];
+        match name {
+            // `<w:p/>` (anche con attributi, come Word) è un paragrafo vuoto.
+            b"w:p" if !close => {
+                if paras > 0 {
+                    new_line(out, &mut o, fmts, &mut line, false)?;
+                }
+                paras += 1;
+                in_paragraph = !selfclose;
+                if pending_section {
+                    section_start = line;
+                    pending_section = false;
+                    *fmts.get_mut(line)? |= BreakBefore::SectionNext as u8;
+                }
+            }
+            b"w:p" if close => in_paragraph = false,
+            b"w:pPr" => in_properties = !close && !selfclose,
+            b"w:pageBreakBefore" if in_properties && !close && !pending_section => {
+                if !matches!(attr(t, b"w:val=\""), Some(b"0") | Some(b"false") | Some(b"off")) {
+                    let f = fmts.get_mut(line)?;
+                    if !Fmt(*f).break_before().section() { *f |= BreakBefore::Page as u8; }
+                }
+            }
+            b"w:sectPr" if !close && (in_properties || !in_paragraph) => {
+                in_section = !selfclose;
+                section_kind = BreakBefore::SectionNext;
+                if selfclose && in_properties { pending_section = true; }
+            }
+            b"w:type" if in_section && !close => {
+                section_kind = match attr(t, b"w:val=\"") {
+                    Some(b"continuous") => BreakBefore::SectionContinuous,
+                    Some(b"nextPage") | None => BreakBefore::SectionNext,
+                    // Non interpretare odd/even/nextColumn come un altro tipo.
+                    _ => return None,
+                }
+            }
+            b"w:sectPr" if close && in_section => {
+                if section_start > 0 {
+                    let f = fmts.get_mut(section_start)?;
+                    *f = Fmt(*f).with_break(section_kind).0;
+                }
+                in_section = false;
+                pending_section = in_properties;
+            }
+            b"w:r" => in_run = !close,
+            b"w:t" if !selfclose => in_t = !close,
+            b"w:tab" => push(out, &mut o, b'\t')?,
+            b"w:br" if !close => {
+                new_line(out, &mut o, fmts, &mut line, true)?;
+                if attr(t, b"w:type=\"") == Some(b"page") { *fmts.get_mut(line)? |= BreakBefore::Page as u8; }
+            }
+            b"w:pStyle" => {
+                let v = attr(t, b"w:val=\"").unwrap_or(b"");
+                let h = match v {
+                    b"Heading1" | b"Title" => 1,
+                    b"Heading2" => 2,
+                    b"Heading3" => 3,
+                    _ => 0,
+                };
+                if h > 0 {
+                    let f = fmts.get_mut(line)?;
+                    *f = (*f & !HEAD) | h;
+                }
+            }
+            b"w:jc" => {
+                let v = attr(t, b"w:val=\"").unwrap_or(b"");
+                let a = match v {
+                    b"center" => CENTER,
+                    b"right" | b"end" => RIGHT,
+                    b"both" | b"distribute" => JUSTIFY,
+                    _ => LEFT,
+                };
+                let f = fmts.get_mut(line)?;
+                *f = (*f & !(3 << 2)) | (a << 2);
+            }
+            b"w:b" | b"w:i" if in_run && !close => {
+                let on = !matches!(attr(t, b"w:val=\""), Some(b"0") | Some(b"false"));
+                let bit = if name == b"w:b" { BOLD } else { ITALIC };
+                let f = fmts.get_mut(line)?;
+                if on {
+                    *f |= bit;
+                }
+            }
+            _ => {}
+        }
+        i = next;
+    }
+    Some((o, line + 1))
+}
+
+/// Va a capo nel testo di output. `keep` copia lo stile della riga precedente (per `w:br` e `text:line-break`).
+fn new_line(out: &mut [u8], o: &mut usize, fmts: &mut [u8], line: &mut usize, keep: bool) -> Option<()> {
+    push(out, o, b'\n')?;
+    let prev = fmt_at(fmts, *line);
+    *line += 1;
+    *fmts.get_mut(*line)? = if keep { prev & MASK } else { 0 };
+    Some(())
+}
+
+// ---------- ODT ----------
+
+const ODT_HEAD: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" office:version=\"1.2\"><office:automatic-styles>";
+const ODT_TAIL: &[u8] = b"</office:text></office:body></office:document-content>";
+const ODT_MANIFEST: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.text\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>";
+
+/// Scrive `text` con `fmts` come odt. Ogni combinazione di stile diventa uno stile automatico `Haiku<n>`.
+pub fn write_odt_fmt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    check(text)?;
+    let count = text.iter().filter(|&&b| b == b'\n').count() + 1;
+    if fmts.iter().take(count).any(|&f| Fmt(f).break_before().section()) {
+        return Err(Error::UnsupportedLayout);
+    }
+    write_odt_opt(text, fmts, xml, out).ok_or(Error::BufferTooSmall)
+}
+
+fn write_odt_opt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+    let count = text.iter().filter(|&&b| b == b'\n').count() + 1;
+    let mut used = [false; 128];
+    for i in 0..count {
+        used[fmt_at(fmts, i) as usize] = true;
+    }
+    let mut o = 0;
+    put(xml, &mut o, ODT_HEAD)?;
+    for c in 1..128u8 {
+        if !used[c as usize] {
+            continue;
+        }
+        let (h, a, b, it) = (c & HEAD, (c >> 2) & 3, c & BOLD != 0, c & ITALIC != 0);
+        put(xml, &mut o, b"<style:style style:name=\"Haiku")?;
+        num(xml, &mut o, c)?;
+        put(xml, &mut o, b"\" style:family=\"paragraph\"><style:paragraph-properties")?;
+        if a > 0 {
+            put(xml, &mut o, b" fo:text-align=\"")?;
+            put(xml, &mut o, ODT_ALIGN[a as usize])?;
+            put(xml, &mut o, b"\"")?;
+        }
+        if Fmt(c).break_before() == BreakBefore::Page {
+            put(xml, &mut o, b" fo:break-before=\"page\"")?;
+        }
+        put(xml, &mut o, b"/><style:text-properties")?;
+        if h > 0 {
+            put(xml, &mut o, b" fo:font-size=\"")?;
+            put(xml, &mut o, ODT_SIZE[h as usize])?;
+            put(xml, &mut o, b"\" fo:font-weight=\"bold\"")?;
+        }
+        if b && h == 0 {
+            put(xml, &mut o, b" fo:font-weight=\"bold\"")?;
+        }
+        if it {
+            put(xml, &mut o, b" fo:font-style=\"italic\"")?;
+        }
+        put(xml, &mut o, b"/></style:style>")?;
+    }
+    put(xml, &mut o, b"</office:automatic-styles><office:body><office:text>")?;
+    for (i, line) in text.split(|&b| b == b'\n').enumerate() {
+        let f = fmt_at(fmts, i);
+        let c = f;
+        if f & HEAD > 0 {
+            put(xml, &mut o, b"<text:h text:style-name=\"Haiku")?;
+            num(xml, &mut o, c)?;
+            put(xml, &mut o, b"\" text:outline-level=\"")?;
+            push(xml, &mut o, b'0' + (f & HEAD))?;
+            put(xml, &mut o, b"\">")?;
+            esc(xml, &mut o, line)?;
+            put(xml, &mut o, b"</text:h>")?;
+        } else if c == 0 {
+            put(xml, &mut o, b"<text:p>")?;
+            esc(xml, &mut o, line)?;
+            put(xml, &mut o, b"</text:p>")?;
+        } else {
+            put(xml, &mut o, b"<text:p text:style-name=\"Haiku")?;
+            num(xml, &mut o, c)?;
+            put(xml, &mut o, b"\">")?;
+            esc(xml, &mut o, line)?;
+            put(xml, &mut o, b"</text:p>")?;
+        }
+    }
+    put(xml, &mut o, ODT_TAIL)?;
+    zip::write(&[(b"mimetype", b"application/vnd.oasis.opendocument.text"), (b"META-INF/manifest.xml", ODT_MANIFEST), (b"content.xml", &xml[..o])], out).ok()
+}
+
+/// Legge `content.xml`. Ritorna (byte di testo, numero di righe); `fmts` riceve uno stile per riga.
+pub fn read_odt_fmt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Result<(usize, usize), Error> {
+    read_odt_opt(xml, out, fmts).ok_or(Error::Corrupt)
+}
+
+fn read_odt_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Option<(usize, usize)> {
+    let (mut o, mut i, mut line, mut paras, mut depth) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    while i < xml.len() {
+        if xml[i] != b'<' {
+            let next = i + xml[i..].iter().position(|&b| b == b'<').unwrap_or(xml.len() - i);
+            if depth > 0 {
+                text(&xml[i..next], out, &mut o)?;
+            }
+            i = next;
+            continue;
+        }
+        let (name, close, selfclose, next) = tag(xml, i)?;
+        let t = &xml[i..next];
+        match name {
+            b"text:p" | b"text:h" if !close => {
+                if paras > 0 {
+                    new_line(out, &mut o, fmts, &mut line, false)?;
+                }
+                paras += 1;
+                let mut f = attr(t, b"text:style-name=\"").and_then(|s| s.strip_prefix(b"Haiku")).and_then(parse_num).unwrap_or(0) & 0x7F;
+                if name == b"text:h" {
+                    let lvl = attr(t, b"text:outline-level=\"").and_then(parse_num).unwrap_or(1).clamp(1, 3);
+                    f = (f & !HEAD) | lvl;
+                }
+                *fmts.get_mut(line)? = f;
+                if !selfclose {
+                    depth += 1;
+                }
+            }
+            b"text:p" | b"text:h" if close => depth = depth.saturating_sub(1),
+            b"text:s" if depth > 0 => {
+                let n = attr(t, b"text:c=\"").and_then(parse_num).unwrap_or(1);
+                for _ in 0..n {
+                    push(out, &mut o, b' ')?;
+                }
+            }
+            b"text:tab" if depth > 0 => push(out, &mut o, b'\t')?,
+            b"text:line-break" if depth > 0 => new_line(out, &mut o, fmts, &mut line, true)?,
+            _ => {}
+        }
+        i = next;
+    }
+    Some((o, line + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: &[u8] = b"Titolo\nCentro grassetto\ncorsivo\nRiga";
+
+    fn fmts() -> [u8; 5] {
+        [Fmt::new(1, LEFT, false, false).0, Fmt::new(0, CENTER, true, false).0, Fmt::new(0, LEFT, false, true).0, 0, 0]
+    }
+
+    #[test]
+    fn docx_preserva_pagine_e_inizi_delle_sezioni() {
+        let kinds = [BreakBefore::None, BreakBefore::Page, BreakBefore::SectionContinuous, BreakBefore::SectionNext];
+        let f = kinds.map(|kind| Fmt(0).with_break(kind).0);
+        let mut xml = [0; 16384];
+        let mut zip_bytes = [0; 32768];
+        let n = write_docx_fmt(T, &f, &mut xml, &mut zip_bytes).unwrap();
+        let d = zip::extract(&zip_bytes[..n], b"word/document.xml", &mut xml).unwrap();
+        let x = core::str::from_utf8(&xml[..d]).unwrap();
+        assert_eq!(x.matches("<w:sectPr>").count(), 3);
+        assert!(x.contains("<w:pageBreakBefore/>"));
+        assert!(x.contains("<w:type w:val=\"continuous\"/></w:sectPr></w:pPr><w:r><w:t xml:space=\"preserve\">corsivo"));
+        let mut text = [0; 128];
+        let mut parsed = [0; 8];
+        let (n, lines) = read_docx_fmt(&xml[..d], &mut text, &mut parsed).unwrap();
+        assert_eq!(&text[..n], T);
+        assert_eq!(lines, 4);
+        assert_eq!(&parsed[..lines], &f);
+    }
+
+    #[test]
+    fn odt_pagina_preservata_e_sezioni_rifiutate() {
+        let mut xml = [0; 16384];
+        let mut z = [0; 32768];
+        let mut f = fmts();
+        f[1] |= BreakBefore::SectionNext as u8;
+        assert_eq!(write_odt_fmt(T, &f, &mut xml, &mut z), Err(Error::UnsupportedLayout));
+        f[1] = Fmt(f[1]).with_break(BreakBefore::Page).0;
+        let n = write_odt_fmt(T, &f, &mut xml, &mut z).unwrap();
+        let d = zip::extract(&z[..n], b"content.xml", &mut xml).unwrap();
+        assert!(core::str::from_utf8(&xml[..d]).unwrap().contains("fo:break-before=\"page\""));
+        let mut text = [0; 128];
+        let mut parsed = [0; 8];
+        let (n, lines) = read_odt_fmt(&xml[..d], &mut text, &mut parsed).unwrap();
+        assert_eq!(&text[..n], T);
+        assert_eq!(&parsed[..lines], &f[..4]);
+    }
+
+    #[test]
+    fn docx_andata_e_ritorno() {
+        let f = fmts();
+        let mut xml = [0u8; 4096];
+        let mut z = [0u8; 8192];
+        let n = write_docx_fmt(T, &f, &mut xml, &mut z).unwrap();
+        let mut doc = [0u8; 4096];
+        let d = zip::extract(&z[..n], b"word/document.xml", &mut doc).unwrap();
+        let mut out = [0u8; 128];
+        let mut fm = [0u8; 8];
+        let (k, lines) = read_docx_fmt(&doc[..d], &mut out, &mut fm).unwrap();
+        assert_eq!(&out[..k], T);
+        assert_eq!(lines, 4);
+        assert_eq!(&fm[..3], &f[..3]);
+    }
+
+    #[test]
+    fn odt_andata_e_ritorno() {
+        let f = fmts();
+        let mut xml = [0u8; 4096];
+        let mut z = [0u8; 8192];
+        let n = write_odt_fmt(T, &f, &mut xml, &mut z).unwrap();
+        let mut doc = [0u8; 4096];
+        let d = zip::extract(&z[..n], b"content.xml", &mut doc).unwrap();
+        let mut out = [0u8; 128];
+        let mut fm = [0u8; 8];
+        let (k, lines) = read_odt_fmt(&doc[..d], &mut out, &mut fm).unwrap();
+        assert_eq!(&out[..k], T);
+        assert_eq!(lines, 4);
+        assert_eq!(&fm[..3], &f[..3]);
+    }
+
+    #[test]
+    fn escape_e_righe_vuote() {
+        let mut xml = [0u8; 4096];
+        let mut z = [0u8; 8192];
+        let s = "a & <b>\n\nè".as_bytes();
+        let n = write_docx_fmt(s, &[], &mut xml, &mut z).unwrap();
+        let mut doc = [0u8; 4096];
+        let d = zip::extract(&z[..n], b"word/document.xml", &mut doc).unwrap();
+        let mut out = [0u8; 64];
+        let mut fm = [0u8; 8];
+        let (k, lines) = read_docx_fmt(&doc[..d], &mut out, &mut fm).unwrap();
+        assert_eq!(&out[..k], s);
+        assert_eq!(lines, 3);
+    }
+
+    #[test]
+    fn fmt_campi() {
+        let f = Fmt::new(9, RIGHT, true, false);
+        assert_eq!((f.heading(), f.align(), f.bold(), f.italic()), (3, RIGHT, true, false));
+    }
+}
+
+#[cfg(test)]
+mod tests_libreoffice {
+    use super::*;
+
+    /// Fixture creata da LibreOffice da HTML (`<h1>`, `<p align=center><b>`, `<i>`).
+    #[test]
+    fn docx_di_libreoffice_titoli_e_stili() {
+        let mut doc = [0u8; 8192];
+        let d = zip::extract(include_bytes!("../tests/fixtures/rich.docx"), b"word/document.xml", &mut doc).unwrap();
+        let mut out = [0u8; 256];
+        let mut fm = [0u8; 16];
+        let (k, _) = read_docx_fmt(&doc[..d], &mut out, &mut fm).unwrap();
+        assert!(out[..k].starts_with(b"Titolo\nCentro grassetto\ncorsivo"));
+        assert_eq!(Fmt(fm[0]).heading(), 1);
+        assert_eq!(Fmt(fm[1]).align(), CENTER);
+        assert!(Fmt(fm[1]).bold());
+        assert!(Fmt(fm[2]).italic());
+    }
+
+    #[test]
+    /// Writer salva i titoli come `text:p` con stile `P1` (outline in styles.xml): non ancora letti, da fare.
+    fn odt_di_libreoffice_testo() {
+        let mut doc = [0u8; 8192];
+        let d = zip::extract(include_bytes!("../tests/fixtures/rich.odt"), b"content.xml", &mut doc).unwrap();
+        let mut out = [0u8; 256];
+        let mut fm = [0u8; 16];
+        let (k, _) = read_odt_fmt(&doc[..d], &mut out, &mut fm).unwrap();
+        assert!(out[..k].starts_with(b"Titolo\nCentro grassetto\ncorsivo"));
+    }
+}

@@ -1,0 +1,87 @@
+//! `hdev build <arch> <dir>...`: legge `haiku.toml` di ogni dir, compila in ordine.
+//! `hdev install <repo-git|cartella> <prefix>`: compila e installa `<prefix>/bin/<name>`.
+
+use devtools::{build, graph, install, manifest::{Manifest, Package}};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+const USO: &str = "uso: hdev build <arch> <dir>... | hdev install <repo-git|cartella> <prefix> [haiku.toml] | hdev deepseek key (chiave letta da stdin) | hdev sign <build> <immagine> (seme hex da stdin) | hdev pubkey (seme hex da stdin)";
+
+fn main() {
+    if let Err(e) = real_main() {
+        eprintln!("hdev: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn real_main() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["build", arch, dirs @ ..] if !dirs.is_empty() => build_cmd(arch, dirs),
+        ["deepseek", "key"] => deepseek_key_cmd(),
+        ["sign", build, image] => sign_cmd(build, image),
+        ["pubkey"] => seed_stdin().map(|s| println!("{}", devtools::release::public_key(&s))),
+        ["install", src, prefix] => install_cmd(src, prefix, None),
+        ["install", src, prefix, manifest] => install_cmd(src, prefix, Some(manifest)),
+        _ => Err(USO.into()),
+    }
+}
+
+fn build_cmd(arch: &str, dirs: &[&str]) -> Result<(), String> {
+    let mut pkgs: Vec<Package> = Vec::new();
+    for d in dirs {
+        let src = std::fs::read_to_string(format!("{d}/haiku.toml")).map_err(|e| format!("{d}: {e}"))?;
+        pkgs.push(Manifest::parse(&src)?.package);
+    }
+    let deps: BTreeMap<String, Vec<String>> =
+        pkgs.iter().map(|p| (p.name.clone(), p.deps.clone())).collect();
+    let order = graph::build_order(&deps)?;
+    let steps = build::plan(&pkgs, &order, arch)?;
+    let n = build::run(&steps, build::exec_shell)?;
+    println!("hdev: {n} passi completati per {arch}");
+    Ok(())
+}
+
+/// Seme della chiave di rilascio da stdin: non resta nella cronologia della shell.
+fn seed_stdin() -> Result<[u8; 32], String> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    devtools::release::parse_seed(&line)
+}
+
+fn sign_cmd(build: &str, image: &str) -> Result<(), String> {
+    let build: u32 = build.parse().map_err(|_| "build: numero non valido")?;
+    let img = std::fs::read(image).map_err(|e| format!("{image}: {e}"))?;
+    print!("{}", devtools::release::manifest(build, &img, &seed_stdin()?));
+    Ok(())
+}
+
+fn install_cmd(src: &str, prefix: &str, manifest: Option<&str>) -> Result<(), String> {
+    let work = std::env::temp_dir().join(format!("hdev-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let result = install::fetch(src, &work).and_then(|dir| {
+        // Manifest esterno per repo clonati (non tocca le cartelle locali dell'utente).
+        if let (Some(m), true) = (manifest, dir.starts_with(&work)) {
+            std::fs::copy(m, dir.join("haiku.toml")).map_err(|e| format!("{m}: {e}"))?;
+        }
+        install::install(&dir, Path::new(prefix))
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    let dest = result?;
+    println!("hdev: installato {}", dest.display());
+    Ok(())
+}
+
+/// Legge la chiave da stdin (una riga) e la salva per Hermes in `$HERMES_HOME` o `~/.hermes`.
+fn deepseek_key_cmd() -> Result<(), String> {
+    let home = match std::env::var_os("HERMES_HOME") {
+        Some(h) => std::path::PathBuf::from(h),
+        None => std::path::PathBuf::from(std::env::var_os("HOME").ok_or("HOME non impostata")?).join(".hermes"),
+    };
+    let mut key = String::new();
+    std::io::stdin().read_line(&mut key).map_err(|e| e.to_string())?;
+    let file = devtools::deepseek::set_key(&home, key.trim())?;
+    println!("hdev: chiave DeepSeek salvata in {}", file.display());
+    Ok(())
+}
