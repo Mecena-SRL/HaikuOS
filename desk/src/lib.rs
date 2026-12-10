@@ -12,6 +12,7 @@ pub mod input;
 pub mod keyboard;
 pub mod lang;
 pub mod paint;
+pub mod perms;
 pub mod raster;
 pub mod rcache;
 pub mod text;

@@ -28,7 +28,10 @@ const KEY_UP: u32 = 0x11_0000;
 #[derive(Clone, Copy)]
 pub struct Hooks {
     /// Un turno all'app, poi copia i suoi pixel. Falso se l'app non c'è (più).
-    pub frame: fn(u8, &mut [u8]) -> bool,
+    /// Il secondo argomento sono i permessi concessi dall'utente.
+    pub frame: fn(u8, u32, &mut [u8]) -> bool,
+    /// Permessi chiesti dal programma (manifest nel suo ELF).
+    pub wants: fn(u8) -> u32,
     pub key: fn(u8, u32),
     /// Finestra chiusa: l'app si chiude e le sue risorse tornano al sistema.
     pub close: fn(u8),
@@ -57,11 +60,21 @@ pub struct Iso {
     alive: bool,
     /// Ultimo disegno: angolo della finestra dell'app e grandezza di un suo pixel.
     at: (i32, i32, i32),
+    /// Permessi da chiedere all'utente prima di avviare l'app; pulsanti Non consentire / Consenti.
+    ask: u32,
+    btn: [Rect; 2],
 }
 
 impl Iso {
     pub fn new(prog: u8) -> Iso {
-        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1) }
+        let wants = hooks().map_or(0, |h| (h.wants)(prog));
+        let ask = crate::perms::check(PROGS[prog as usize].title, wants).1;
+        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2] }
+    }
+    /// Risposta dell'utente alla richiesta dei permessi.
+    fn answer(&mut self, allow: bool) {
+        crate::perms::set(self.info().title, self.ask, allow);
+        self.ask = 0;
     }
     fn info(&self) -> &'static Prog {
         &PROGS[self.prog as usize]
@@ -90,6 +103,20 @@ impl App for Iso {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = cx.th;
+        if self.ask != 0 {
+            let tr = crate::lang::tr;
+            let (x, mut y) = (r.x + 16, r.y + 16);
+            p.text(x, y, th.fs, &alloc::format!("{} {}", tr(self.info().title), tr("chiede di:")), th.text);
+            for n in crate::perms::names(self.ask) {
+                y += th.fs + 8;
+                p.text(x + 8, y, th.fs, &alloc::format!("• {n}"), th.text2);
+            }
+            let (bw, by) = ((r.w - 48) / 2, r.y + r.h - 52);
+            self.btn = [Rect::new(x, by, bw, 32), Rect::new(x + bw + 16, by, bw, 32)];
+            crate::ui::button(p, self.btn[0], tr("Non consentire"), false, th);
+            crate::ui::button(p, self.btn[1], tr("Consenti"), true, th);
+            return;
+        }
         if !self.alive {
             p.text(r.x + 12, r.y + 12, th.fs, crate::lang::tr("App isolata non disponibile"), th.text2);
             return;
@@ -107,6 +134,14 @@ impl App for Iso {
         }
     }
     fn key(&mut self, _cx: &mut Ctx, k: Key, _m: Mods) -> bool {
+        if self.ask != 0 {
+            match k {
+                Key::Enter => self.answer(true),
+                Key::Esc => self.answer(false),
+                _ => return false,
+            }
+            return true;
+        }
         let code = match k {
             Key::Up => KEY_UP,
             Key::Down => KEY_UP + 1,
@@ -124,6 +159,12 @@ impl App for Iso {
         true
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
+        if self.ask != 0 {
+            if let Some(i) = self.btn.iter().position(|b| b.contains(x, y)) {
+                self.answer(i == 1);
+            }
+            return;
+        }
         let (ox, oy, k) = self.at;
         let (px, py) = ((x - ox) / k, (y - oy) / k);
         let p = self.info();
@@ -134,8 +175,13 @@ impl App for Iso {
         }
     }
     fn tick(&mut self, _cx: &mut Ctx) -> bool {
+        if self.ask != 0 {
+            return false;
+        }
         let old = self.px.clone();
-        self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, &mut self.px));
+        let wants = hooks().map_or(0, |h| (h.wants)(self.prog));
+        let allow = crate::perms::check(self.info().title, wants).0;
+        self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, allow, &mut self.px));
         old != self.px
     }
 }

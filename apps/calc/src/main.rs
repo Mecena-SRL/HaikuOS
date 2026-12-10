@@ -34,6 +34,10 @@ struct Out {
     px: [u8; W * H],
     reply: [u8; 16],
 }
+/// Manifest: permessi chiesti (schermo e tasti), bit di `haiku-caps`. Nota ELF `Haiku`, tipo 1.
+#[used]
+#[link_section = ".note.haiku"]
+static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { px: [0; W * H], reply: [0; 16] };
 

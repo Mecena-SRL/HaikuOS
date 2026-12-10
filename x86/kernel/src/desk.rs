@@ -89,7 +89,7 @@ pub fn run(f: &Fb) -> ! {
     d.office_store = Some(crate::kfs::carta_write);
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
-    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, key: crate::user::iso_key, close: crate::user::iso_close });
+    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close });
     d.power = Some(|r| if r { crate::acpi::reboot() } else { crate::acpi::poweroff() });
     d.set_wall_gen(Some(crate::vgpu::wallpaper));
     d.set_time(now_time());
@@ -237,6 +237,8 @@ const ACCOUNTS: &str = "/Library/Accounts";
 const PASSWORD: &str = "/sistema/password";
 /// Condivisioni e servizi del Server.
 const SERVER: &str = "/sistema/server";
+/// Permessi concessi alle app isolate (`haiku_desk::perms`).
+const PERMS: &str = "/Library/Permissions";
 
 fn salt() -> [u8; 16] {
     let mut s = [0u8; 16];
@@ -260,6 +262,9 @@ fn accounts_load(d: &mut Desk) {
         d.load_server(&t);
         console::puts("[ok] condivisioni e servizi del Server caricati\n");
     }
+    if let Some(t) = read_text(PERMS) {
+        haiku_desk::perms::load(&t);
+    }
     if let Some(t) = read_text(PASSWORD) {
         d.load_password(&t);
     }
@@ -274,6 +279,10 @@ fn accounts_save(d: &mut Desk) {
 }
 
 fn server_save(d: &mut Desk) {
+    if let Some(t) = haiku_desk::perms::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(PERMS, t.as_bytes());
+        console::puts(if ok { "[ok] permessi salvati in /Library/Permissions\n" } else { "[avviso] permessi non salvati: disco non pronto\n" });
+    }
     if let Some(t) = d.take_server_change() {
         if !(crate::kfs::ready() && crate::kfs::write(SERVER, t.as_bytes())) {
             console::puts("[avviso] impostazioni del Server non salvate: disco non pronto\n");

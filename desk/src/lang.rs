@@ -48,6 +48,7 @@ const EN: &[(&str, &str)] = &[
     ("Chiaro", "Light"),
     ("Colore d'accento", "Accent colour"),
     ("Configuratore", "Configurator"),
+    ("Consenti", "Allow"),
     ("Contatti", "Contacts"),
     ("Dischi", "Disks"),
     ("Disposizione", "Layout"),
@@ -69,6 +70,7 @@ const EN: &[(&str, &str)] = &[
     ("Modifica", "Edit"),
     ("Musica", "Music"),
     ("Nascondi", "Hide"),
+    ("Non consentire", "Don't allow"),
     ("Nuova cartella", "New folder"),
     ("Nuova finestra", "New window"),
     ("Nuova finestra File", "New Files window"),
@@ -96,6 +98,15 @@ const EN: &[(&str, &str)] = &[
     ("Testo", "Text"),
     ("Utente standard", "Standard user"),
     ("Vista", "View"),
+    ("avviare altre app", "start other apps"),
+    ("chiede di:", "wants to:"),
+    ("leggere i file", "read files"),
+    ("restare attiva in background", "keep running in the background"),
+    ("scrivere i file", "write files"),
+    ("suonare", "play sound"),
+    ("usare la rete", "use the network"),
+    ("usare la tastiera", "use the keyboard"),
+    ("usare lo schermo", "use the screen"),
 ];
 
 #[cfg(test)]

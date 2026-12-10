@@ -499,6 +499,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-accounts",
  "haiku-browser",
+ "haiku-caps",
  "haiku-gpu",
  "haiku-gui",
  "haiku-office",

@@ -70,7 +70,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 | Area | Oggi | Stato dell'arte | Prossimo passo |
 |---|---|---|---|
 | Isolamento delle app | Prima app di prova isolata dietro la sandbox: ring 3 su x86-64, EL0 su ARM64 (`user.rs`, `docs/app-sandbox.md`); le app della scrivania sono ancora nel kernel | Sandbox per app (macOS, Windows AppContainer, Snap/AppArmor) | Ring 3 con spazio proprio per app |
-| Permessi delle app | `caps/` esiste ma non è applicato: le app sono compilate nel kernel, un controllo oggi sarebbe solo di facciata | Permessi per app con richiesta all'utente | Dopo ring 3: manifest di permessi per programma, controllati dal monolite |
+| Permessi delle app | ✅ Manifest nell'ELF (nota `Haiku`), richiesta all'utente all'apertura, scelta salvata in `/Library/Permissions`, revoca mentre l'app gira (10/12/2026) | Permessi per app con richiesta all'utente | Dopo ring 3: manifest di permessi per programma, controllati dal monolite |
 | Accesso | ✅ La schermata di blocco chiede la password (PBKDF2), con attesa crescente dopo gli errori; si imposta in Impostazioni (PR #455). Prima entrava con Invio | Password, biometria | Chiederla al primo avvio della scrivania |
 | Aggiornamenti | ✅ Firmati Ed25519 con chiave fissata a compilazione, niente build vecchie (PR #451). Prima solo SHA-256 | Firmati (tutti e tre) | Generare la chiave di rilascio vera fuori dal repo (`devtools pubkey`) |
 | Avvio verificato | ✅ ISO: GRUB rifiuta config, loader e kernel senza firma valida (`mkiso.sh`, `test-verified-boot.sh`). Disco BIOS senza controllo | Secure Boot, catena firmata | GRUB firmato per Secure Boot (shim/chiavi proprie) |

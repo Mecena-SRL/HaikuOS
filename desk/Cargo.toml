@@ -14,6 +14,7 @@ web = { path = "../web" }
 haiku-setup = { path = "../setup" }
 haiku-server = { path = "../server" }
 haiku-accounts = { path = "../accounts" }
+haiku-caps = { path = "../caps" }
 haiku-phonecore = { path = "../apps/phonecore" }
 haiku-strumenti = { path = "../apps/strumenti" }
 haiku-office = { path = "../office" }
