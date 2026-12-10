@@ -1565,7 +1565,7 @@ impl Desk {
         }
         v.push(MenuItem::sep());
         v.push(MenuItem::new("Scorciatoie da tastiera", "", 40).sym(Sym::Keyboard));
-        v.push(MenuItem::new(&format!("Informazioni su {}", k.name()), "", 10).sym(Sym::Info));
+        v.push(MenuItem::new(&format!("{} {}", crate::lang::tr("Informazioni su"), k.name()), "", 10).sym(Sym::Info));
         v.push(MenuItem::new("Chiudi", "Ctrl W", 950).sym(Sym::Close));
         v
     }
@@ -2432,6 +2432,9 @@ impl Desk {
             ],
         ));
         v.push(("Aiuto", vec![MenuItem::new("Scorciatoie da tastiera", "", 40), MenuItem::new("Leggimi", "", 41)]));
+        for m in &mut v {
+            m.0 = crate::lang::tr(m.0);
+        }
         v
     }
 

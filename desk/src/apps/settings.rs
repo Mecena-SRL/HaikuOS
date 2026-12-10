@@ -124,6 +124,11 @@ impl Settings {
                 self.pw.set("");
                 return;
             }
+            94 | 95 => {
+                crate::lang::set(if id == 95 { crate::lang::Lang::En } else { crate::lang::Lang::It });
+                cx.reqs.push(Req::Restyle);
+                return;
+            }
             121 => {
                 cx.reqs.push(Req::SetPassword(None));
                 self.pw.set("");
@@ -199,6 +204,7 @@ impl Settings {
 
     fn row(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, label: &str, sub: &str) -> Rect {
         let th = cx.th;
+        let (label, sub) = (crate::lang::tr(label), crate::lang::tr(sub));
         if sub.is_empty() {
             p.text(r.x + 14, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, label, th.text);
         } else {
@@ -242,7 +248,7 @@ impl App for Settings {
         AppKind::Settings
     }
     fn title(&self, _fs: &Fs) -> String {
-        PANES.iter().find(|p| p.0 == self.pane).map(|p| p.2).unwrap_or("Impostazioni").into()
+        crate::lang::tr(PANES.iter().find(|p| p.0 == self.pane).map(|p| p.2).unwrap_or("Impostazioni")).into()
     }
     fn size(&self) -> (i32, i32) {
         (780, 560)
@@ -272,7 +278,7 @@ impl App for Settings {
             p.circle(r.x + 30, y + 18, 16, th.sel_soft);
             draw_sym(p, cx.icons, Sym::User, Rect::new(r.x + 20, y + 8, 20, 20), th.text2);
             p.text_m(r.x + 54, y + 6, th.fs, cx.user.0, th.text);
-            p.text(r.x + 54, y + 8 + th.fs, th.fs_small, if cx.user.1 { "Amministratore" } else { "Utente standard" }, th.text2);
+            p.text(r.x + 54, y + 8 + th.fs, th.fs_small, crate::lang::tr(if cx.user.1 { "Amministratore" } else { "Utente standard" }), th.text2);
             y += 50;
             for (pn, s, label, col) in PANES {
                 let ir = Rect::new(r.x + 8, y, sb - 16, th.row_h + 2);
@@ -283,7 +289,7 @@ impl App for Settings {
                 let ib = Rect::new(ir.x + 6, ir.y + (ir.h - k) / 2, k, k);
                 p.rrect(ib, 5, rgb(col));
                 draw_sym(p, cx.icons, s, ib.inset(k / 5), rgb(0xFFFFFF));
-                p.text_fit(ib.r() + 8, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, label, if self.pane == pn { rgb(0xFFFFFF) } else { th.text }, ir.w - k - 20, Weight::Regular);
+                p.text_fit(ib.r() + 8, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, crate::lang::tr(label), if self.pane == pn { rgb(0xFFFFFF) } else { th.text }, ir.w - k - 20, Weight::Regular);
                 self.side.push((ir, pn));
                 y += th.row_h + 4;
             }
@@ -329,11 +335,14 @@ impl App for Settings {
                     if *on {
                         p.stroke(pr.inset(-3), 10, 3, th.accent);
                     }
-                    p.text_center(Rect::new(pr.x, pr.b() + 4, pr.w, th.fs + 8), th.fs_small, label, th.text, Weight::Medium);
+                    p.text_center(Rect::new(pr.x, pr.b() + 4, pr.w, th.fs + 8), th.fs_small, crate::lang::tr(label), th.text, Weight::Medium);
                     self.hits.push((pr, *id));
                 }
                 y += pw * 2 / 3 + th.fs + 24;
-                let g = group!(1);
+                let g = group!(2);
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Lingua", "");
+                let en = crate::lang::get() == crate::lang::Lang::En;
+                self.choice(p, cx, c, &[("Italiano", 94, !en), ("English", 95, en)]);
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Disposizione", "Barra, pannello, finestre e panoramica");
                 let k = cfg.dock == DockPos::Panel && cfg.status_pill && !cfg.global_menu;
                 self.choice(p, cx, Rect::new(c.x - 60, c.y, c.w + 60, c.h), &[("HaikuOS", 90, k), ("macOS", 91, cfg.global_menu), ("GNOME", 92, cfg.dock == DockPos::Floating && !cfg.global_menu), ("KDE", 93, cfg.buttons == ButtonStyle::Boxed)]);

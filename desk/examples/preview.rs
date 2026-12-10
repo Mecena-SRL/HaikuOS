@@ -38,6 +38,9 @@ fn main() {
     let w: i32 = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(1920);
     let h: i32 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(1080);
     let dir = a.get(3).cloned().unwrap_or("/tmp".into());
+    if std::env::var("HAIKU_LANG").as_deref() == Ok("en") {
+        haiku_desk::lang::set(haiku_desk::lang::Lang::En);
+    }
     let only = a.get(4).cloned();
     let scale = if w >= 2560 { 512 } else { 256 };
     let want = |n: &str| only.as_deref().map_or(true, |o| o == n);
