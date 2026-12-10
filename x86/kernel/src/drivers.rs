@@ -171,8 +171,9 @@ pub fn boot() -> Boot {
         put_dec(n as u32);
         puts(" tra tastiere e mouse\n");
     }
-    // Chiavetta Wi-Fi AR9271: prima della rete USB, che prenderebbe il controller.
+    // Chiavetta Wi-Fi AR9271 e Bluetooth USB: prima della rete USB, che prenderebbe il controller.
     crate::ar9271::init();
+    crate::btusb::init();
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
     crate::bce::init();
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.

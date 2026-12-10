@@ -154,21 +154,7 @@ static mut DEV: Option<Ar9271> = None;
 
 /// Cerca una chiavetta AR9271 su ogni controller xHCI libero e la avvia se il firmware c'è.
 pub fn init() {
-    let mut found = None;
-    crate::xhci::Hc::each(|base| {
-        let Some(mut hc) = Hc::init(base) else { return false };
-        for p in 1..=hc.ports {
-            match Ar9271::attach(hc, p) {
-                Ok(a) => {
-                    found = Some(a);
-                    return true;
-                }
-                Err(h) => hc = h,
-            }
-        }
-        false
-    });
-    let Some(mut a) = found else { return };
+    let Some(mut a) = Hc::find(Ar9271::attach) else { return };
     let fw = match crate::fwbox::get(DRIVER, FW) {
         Ok(f) => f,
         Err(e) => return puts(&format!("[wifi] AR9271 ferma: firmware {}\n", e)),

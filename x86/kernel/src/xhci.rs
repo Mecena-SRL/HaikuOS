@@ -184,6 +184,26 @@ impl Hc {
         }
     }
 
+    /// Primo dispositivo che `attach` accetta, porta per porta su ogni controller libero. Chi lo
+    /// rifiuta rende il controller; il controller del dispositivo trovato resta suo.
+    pub fn find<T>(mut attach: impl FnMut(Hc, usize) -> Result<T, Hc>) -> Option<T> {
+        let mut found = None;
+        Hc::each(|base| {
+            let Some(mut hc) = Hc::init(base) else { return false };
+            for p in 1..=hc.ports {
+                match attach(hc, p) {
+                    Ok(t) => {
+                        found = Some(t);
+                        return true;
+                    }
+                    Err(h) => hc = h,
+                }
+            }
+            false
+        });
+        found
+    }
+
     /// Prende il controller a `base`: lo toglie al firmware, lo reimposta e lo avvia.
     pub fn init(base: u64) -> Option<Hc> {
         let b = base as usize;
