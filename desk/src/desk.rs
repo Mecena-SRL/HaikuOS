@@ -560,6 +560,8 @@ impl Desk {
             AppKind::Griglia => Box::new(apps::griglia::Griglia::new(fs, file)),
             AppKind::Scena => Box::new(apps::scena::Scena::new(fs, file)),
             AppKind::Isolata => Box::new(apps::iso::Iso::new(0)),
+            // Fuori dal kernel quando il kernel collega le app isolate (sull'host resta quella interna).
+            AppKind::Calculator if apps::iso::ready() => Box::new(apps::iso::Iso::new(1)),
             AppKind::Calculator => Box::new(apps::calc::Calc::new()),
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.

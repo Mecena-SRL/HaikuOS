@@ -17,8 +17,11 @@ pub struct Prog {
     pub title: &'static str,
     pub w: usize,
     pub h: usize,
+    pub kind: AppKind,
 }
-pub const PROGS: [Prog; 1] = [Prog { title: "Punto (app isolata)", w: 64, h: 32 }];
+pub const PROGS: [Prog; 2] = [Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata }, Prog { title: "Calcolatrice", w: 160, h: 240, kind: AppKind::Calculator }];
+/// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
+const KEY_CLICK: u32 = 0x2000_0000;
 /// Tasti speciali oltre Unicode, come `haiku_mk::sandbox::KEY_UP` e seguenti.
 const KEY_UP: u32 = 0x11_0000;
 
@@ -32,6 +35,11 @@ pub struct Hooks {
 }
 
 static mut HOOKS: Option<Hooks> = None;
+
+/// Vero se il kernel ha collegato le app isolate (sull'host no: restano le app interne).
+pub fn ready() -> bool {
+    hooks().is_some()
+}
 
 /// Dal kernel, prima della scrivania (un solo thread).
 pub fn set_hooks(h: Hooks) {
@@ -47,11 +55,13 @@ pub struct Iso {
     prog: u8,
     px: alloc::vec::Vec<u8>,
     alive: bool,
+    /// Ultimo disegno: angolo della finestra dell'app e grandezza di un suo pixel.
+    at: (i32, i32, i32),
 }
 
 impl Iso {
     pub fn new(prog: u8) -> Iso {
-        Iso { prog, px: alloc::vec![0; W * H], alive: false }
+        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1) }
     }
     fn info(&self) -> &'static Prog {
         &PROGS[self.prog as usize]
@@ -68,7 +78,7 @@ impl Drop for Iso {
 
 impl App for Iso {
     fn kind(&self) -> AppKind {
-        AppKind::Isolata
+        self.info().kind
     }
     fn title(&self, _fs: &Fs) -> String {
         crate::lang::tr(self.info().title).into()
@@ -84,10 +94,11 @@ impl App for Iso {
             p.text(r.x + 12, r.y + 12, th.fs, crate::lang::tr("App isolata non disponibile"), th.text2);
             return;
         }
-        let pal = [th.window, th.accent, th.sep, th.red];
+        let pal = [th.window, th.text, th.sep, th.accent];
         let (pw, ph) = (self.info().w as i32, self.info().h as i32);
         let k = (r.w / pw).min(r.h / ph).max(1);
         let (ox, oy) = (r.x + (r.w - k * pw) / 2, r.y + (r.h - k * ph) / 2);
+        self.at = (ox, oy, k);
         for y in 0..ph {
             for x in 0..pw {
                 let c = self.px[y as usize * W + x as usize];
@@ -102,12 +113,25 @@ impl App for Iso {
             Key::Left => KEY_UP + 2,
             Key::Right => KEY_UP + 3,
             Key::Char(c) => c as u32,
+            Key::Enter => 13,
+            Key::Backspace => 8,
+            Key::Esc => 27,
             _ => return false,
         };
         if let Some(h) = hooks() {
             (h.key)(self.prog, code);
         }
         true
+    }
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
+        let (ox, oy, k) = self.at;
+        let (px, py) = ((x - ox) / k, (y - oy) / k);
+        let p = self.info();
+        if x >= ox && y >= oy && (px as usize) < p.w && (py as usize) < p.h {
+            if let Some(h) = hooks() {
+                (h.key)(self.prog, KEY_CLICK | (px as u32) << 12 | py as u32);
+            }
+        }
     }
     fn tick(&mut self, _cx: &mut Ctx) -> bool {
         let old = self.px.clone();

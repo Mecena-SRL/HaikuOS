@@ -69,7 +69,7 @@ extern "C" fn _start() -> ! {
                 1 => p.1 = (p.1 + 1).min(H - 3),
                 2 => p.0 = p.0.saturating_sub(1).max(2),
                 3 => p.0 = (p.0 + 1).min(W - 3),
-                _ => c = 4 - c, // 1 (accento) e 3 (rosso); 2 è il bordo
+                _ => c = 4 - c, // 1 (testo) e 3 (accento); 2 è il bordo
             }
         }
     }
