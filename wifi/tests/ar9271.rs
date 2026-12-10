@@ -10,15 +10,32 @@ struct Chip {
 
 impl Chip {
     fn new(srev: u32, swap: bool) -> Chip {
-        let mut e = vec![0u16; 64 + 16];
+        let mut e = vec![0u16; 64 + 188];
         e[0] = 0xa55a;
-        e[64 + 4] = 0x0037; // regDmn
-        e[64 + 6..64 + 9].copy_from_slice(&[0x2200, 0x4433, 0x6655]); // 00:22:33:44:55:66
-        if swap {
-            e.iter_mut().for_each(|w| *w = w.swap_bytes());
-        }
-        Chip { regs: HashMap::from([(0x4020, srev)]), eeprom: e, writes: vec![] }
+        let h = &mut e[64..];
+        h[0] = 376; // lunghezza
+        h[2] = 0xE00D; // versione 14.13
+        h[4] = 0x0037; // regDmn
+        h[6..9].copy_from_slice(&[0x2200, 0x4433, 0x6655]); // 00:22:33:44:55:66
+        h[9] = 0x0101; // rxMask, txMask
+        Chip { regs: HashMap::from([(0x4020, srev)]), eeprom: seal(e, swap), writes: vec![] }
     }
+}
+
+/// EEPROM scritta big endian (`ath9k_hw_4k_check_eeprom`): byte scambiati in ogni parola, ma i
+/// campi a 16 bit (lunghezza, somma, versione, regDmn) letti giusti. Poi la somma di controllo:
+/// XOR delle parole = 0xffff.
+fn seal(mut e: Vec<u16>, swap: bool) -> Vec<u16> {
+    if swap {
+        for (i, w) in e.iter_mut().enumerate() {
+            if ![64, 65, 66, 68, 69].contains(&i) {
+                *w = w.swap_bytes();
+            }
+        }
+    }
+    e[65] = 0;
+    e[65] = !e[64..].iter().fold(0, |s, w| s ^ w);
+    e
 }
 
 impl Regs for Chip {
@@ -51,7 +68,7 @@ fn identita_accensione_eeprom() {
     for swap in [false, true] {
         let mut c = Chip::new(SREV, swap);
         let i = init(&mut c).unwrap();
-        assert_eq!(i, Info { version: 0x140, revision: 1, mac: [0, 0x22, 0x33, 0x44, 0x55, 0x66], reg_domain: 0x37, tx_gain_high: false, rx_mask: 1, tx_mask: 1 });
+        assert_eq!((i.version, i.revision, i.mac, i.reg_domain, i.tx_gain_high, i.rx_mask), (0x140, 1, [0, 0x22, 0x33, 0x44, 0x55, 0x66], 0x37, false, 1));
         // Reset: forza sveglia, RTC giù e su, reset caldo del MAC e uscita.
         assert_eq!(&c.writes[..5], &[(0x704c, 3), (0x4000, 1), (0x7040, 0), (0x4000, 0), (0x7040, 1)]);
         assert!(c.writes.ends_with(&[(0x7000, 1), (0x7000, 0), (0x4000, 0)]));
@@ -64,6 +81,10 @@ fn altro_chip_o_rtc_spento() {
     let mut c = Chip::new(SREV, false);
     c.eeprom[0] = 0x1234;
     assert_eq!(init(&mut c), Err(HwError::Eeprom(0x1234)));
+    // Somma di controllo sbagliata: rifiutata.
+    let mut c = Chip::new(SREV, false);
+    c.eeprom[64 + 20] ^= 1;
+    assert!(matches!(init(&mut c), Err(HwError::Eeprom(_))));
     // RTC che non si accende: errore, non attesa infinita.
     struct Dead(Chip);
     impl Regs for Dead {
@@ -82,6 +103,7 @@ fn altro_chip_o_rtc_spento() {
 fn tabelle_iniziali() {
     let mut c = Chip::new(SREV, false);
     c.eeprom[64 + 15] = 0x0100; // txGainType = alta potenza
+    c.eeprom = seal(c.eeprom.clone(), false);
     assert!(init(&mut c).unwrap().tx_gain_high);
     let w: Vec<_> = ini_writes(false, false).collect();
     // 3 di preparazione + 303 modo + 33 guadagno + 325 comuni (righe delle tabelle di ath9k).
@@ -119,4 +141,37 @@ fn reset_sul_canale_6() {
     // A 40 MHz col secondario sopra: banda dinamica e lato.
     reset::start(&mut c, &info, reset::Chan { mhz: 2437, ht40: Some(true) }, false).unwrap();
     assert_eq!(c.regs[&0x9804], 0x3c0 | 0x14);
+}
+
+/// Valori attesi presi eseguendo le funzioni C originali di ath9k (`ar5008_hw_cmn_spur_mitigate`,
+/// `ath9k_hw_get_delta_slope_vals`) con registri finti.
+#[test]
+fn sintonia_pendenza_spurie() {
+    let mut c = Chip::new(SREV, false);
+    let mut info = init(&mut c).unwrap();
+    let ch6 = reset::Chan { mhz: 2437, ht40: None };
+    let s = reset::start(&mut c, &info, ch6, true).unwrap();
+    // Spuria a +3 MHz dal canale 6: (2440 - 2300) × 10.
+    info.eep.bytes[100..102].copy_from_slice(&1400u16.to_le_bytes());
+    info.eep.bytes[104..106].copy_from_slice(&0x8000u16.to_le_bytes());
+    reset::tune(&mut c, &info, ch6, s).unwrap();
+    assert_eq!(c.regs[&0x9814] >> 13, 0x540a << 4 | 3);
+    assert_eq!(c.regs[&0x99d0] & 0x7_FFFF, 0x4ba2 << 4 | 3);
+    for (r, v) in [(0x9980, 0), (0xa3b0, 0x300), (0x99d4, 0x300), (0x9988, 0x50000), (0xa3b8, 0x50000), (0x9908, 0)] {
+        assert_eq!(c.regs[&r], v, "registro {:x}", r);
+    }
+    // Spuria a -5 MHz.
+    info.eep.bytes[100..102].copy_from_slice(&1320u16.to_le_bytes());
+    reset::tune(&mut c, &info, ch6, s).unwrap();
+    for (r, v) in [(0x9984, 0x4000), (0x999c, 0x4000), (0x9908, 0x5000_0000), (0xa3a8, 0x5000_0000), (0x9988, 0), (0xa3b0, 0)] {
+        assert_eq!(c.regs[&r], v, "registro {:x}", r);
+    }
+    // Sintetizzatore: modo 2,4 GHz frazionario, 2437 × 2^16 / 15; MAC nell'indirizzo della stazione.
+    assert_eq!(c.regs[&0x9874], 1 << 29 | 1 << 28 | 2437 * 0x10000 / 15);
+    assert_eq!((c.regs[&0x8000], c.regs[&0x8004] & 0xFFFF), (0x4433_2200, 0x6655));
+    // HT40+ sul canale 6: centro a 2447.
+    let ht40 = reset::Chan { mhz: 2437, ht40: Some(true) };
+    reset::tune(&mut c, &info, ht40, s).unwrap();
+    assert_eq!(c.regs[&0x9814] >> 13, 0x53b2 << 4 | 3);
+    assert_eq!(c.regs[&0x99d0] & 0x7_FFFF, 0x4b53 << 4 | 3);
 }
