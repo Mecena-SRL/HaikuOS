@@ -1,5 +1,5 @@
-//! ACPI minimo: tabelle, spegnimento (S5) e riavvio. RSDP cercata nell'area del BIOS
-//! (0xE0000-0xFFFFF): con UEFI la RSDP sta altrove, **da verificare**.
+//! ACPI minimo: tabelle, spegnimento (S5) e riavvio. RSDP dal loader Multiboot2 (0x648, anche
+//! con UEFI) o cercata nell'area del BIOS (0xE0000-0xFFFFF).
 use crate::io::{inw, outb, outw};
 
 fn rd(a: usize, n: usize) -> &'static [u8] {
@@ -11,7 +11,8 @@ fn u32at(a: usize) -> usize {
 
 /// Tabella ACPI `sig` (indirizzo fisico, mappato 1:1).
 pub fn table(sig: &[u8; 4]) -> Option<usize> {
-    let rsdp = (0xE0000..0x100000).step_by(16).find(|a| rd(*a, 8) == b"RSD PTR ")?;
+    let from_loader = (rd(0x640, 4) == b"RSDP" && rd(0x648, 8) == b"RSD PTR ").then_some(0x648);
+    let rsdp = from_loader.or_else(|| (0xE0000..0x100000).step_by(16).find(|a| rd(*a, 8) == b"RSD PTR "))?;
     let xsdt = u64::from_le_bytes(rd(rsdp + 24, 8).try_into().ok()?) as usize;
     let (t, w) = if rd(rsdp + 15, 1)[0] >= 2 && xsdt != 0 { (xsdt, 8) } else { (u32at(rsdp + 16), 4) };
     (t + 36..t + u32at(t + 4)).step_by(w).map(|e| if w == 8 { u32at(e) | u32at(e + 4) << 32 } else { u32at(e) }).find(|h| rd(*h, 4) == sig)

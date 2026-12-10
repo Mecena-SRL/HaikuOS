@@ -32,7 +32,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 | Dischi | ATA, AHCI, NVMe | Uguale | Prove su SATA/NVMe reali |
 | Rete cablata | e1000, virtio-net, DHCP, NAT, WireGuard | Uguale e altro | Driver Realtek/Intel moderni, **da verificare** |
 | Wi-Fi, Bluetooth | No | Sì | Un chip con firmware libero redistribuibile, **da verificare** |
-| Alimentazione | Spegni e Riavvia dal menu (ACPI S5, `x86/kernel/src/acpi.rs`, prova `test-poweroff.sh` su pc e q35). Mancano sospensione, batteria, RSDP da UEFI | Sospensione, ibernazione, batteria | Parser ACPI (FADT) per spegnere, poi S3 |
+| Alimentazione | Spegni e Riavvia dal menu (ACPI S5, `x86/kernel/src/acpi.rs`, prova `test-poweroff.sh` su pc, q35 e UEFI). Mancano sospensione, batteria | Sospensione, ibernazione, batteria | Parser ACPI (FADT) per spegnere, poi S3 |
 | Più schermi, EDID | No | Sì | EDID via virtio-gpu, poi GOP |
 | Hardware reale | Mai provato | — | Un PC di prova con avvio da chiavetta |
 
