@@ -21,6 +21,9 @@ const ELFDATA2LSB: u8 = 1;
 const ET_EXEC: u16 = 2;
 const EM_386: u16 = 3;
 const PT_LOAD: u32 = 1;
+const PT_NOTE: u32 = 4;
+/// Nota dei permessi chiesti dall'app: nome `Haiku`, tipo 1, un u32 (bit di `haiku-caps`).
+pub const NOTE_CAPS: u32 = 1;
 const EHDR_SIZE: usize = 52;
 const PHDR_SIZE: usize = 32;
 const MAX_PHNUM: usize = 32;
@@ -133,6 +136,26 @@ fn parse_as(data: &[u8], wide: bool, machine: u16) -> Result<Image<'_>, Error> {
 impl<'a> Image<'a> {
     /// Segmenti PT_LOAD, nell'ordine del file. Ogni elemento è validato.
     pub fn segments(&self) -> impl Iterator<Item = Result<Segment<'a>, Error>> + '_ {
+        self.of_type(PT_LOAD)
+    }
+
+    /// Permessi chiesti nella nota `Haiku`/`NOTE_CAPS` (manifest dentro l'ELF). `None` se manca.
+    pub fn caps_note(&self) -> Option<u32> {
+        self.of_type(PT_NOTE).filter_map(Result::ok).find_map(|s| {
+            let mut n = s.file;
+            while n.len() >= 12 {
+                let (nsz, dsz, ty) = (u32_at(n, 0).ok()? as usize, u32_at(n, 4).ok()? as usize, u32_at(n, 8).ok()?);
+                let d = 12 + (nsz + 3) / 4 * 4;
+                if n.get(12..12 + nsz)? == b"Haiku\0" && ty == NOTE_CAPS && dsz == 4 {
+                    return u32_at(n, d).ok();
+                }
+                n = n.get(d + (dsz + 3) / 4 * 4..)?;
+            }
+            None
+        })
+    }
+
+    fn of_type(&self, want: u32) -> impl Iterator<Item = Result<Segment<'a>, Error>> + '_ {
         let size = if self.wide { 56 } else { PHDR_SIZE };
         (0..self.phnum).filter_map(move |i| {
             let o = self.phoff + i * size;
@@ -140,7 +163,7 @@ impl<'a> Image<'a> {
                 Ok(t) => t,
                 Err(e) => return Some(Err(e)),
             };
-            if ty != PT_LOAD {
+            if ty != want {
                 return None;
             }
             Some(self.segment(o))
@@ -196,6 +219,14 @@ pub fn entry_checked(image: &Image<'_>, base: u64, mem: &mut [u8], iso: Isolatio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_nella_nota() {
+        let elf = include_bytes!("../../apps/bin/punto-x86_64.elf");
+        assert_eq!(parse64(elf, EM_X86_64).unwrap().caps_note(), Some(0x83));
+        let ciao = include_bytes!("../../apps/bin/ciao-x86_64.elf");
+        assert_eq!(parse64(ciao, EM_X86_64).unwrap().caps_note(), None);
+    }
     use std::{vec, vec::Vec};
 
     /// ELF32 i386 ET_EXEC con un solo PT_LOAD: `code` a 0x1000 (file), memsz `memsz`.

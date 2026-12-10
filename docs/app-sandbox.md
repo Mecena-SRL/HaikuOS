@@ -30,8 +30,10 @@ Ogni controllo si fa nel monolite. Se l'app manomette il proprio layer, ottiene 
 
 ## 3. Permessi
 
-Insieme a bit di `haiku-caps`: `DISPLAY`, `INPUT`, `AUDIO`, `FS_READ`, `FS_WRITE`, `NET`, `SPAWN`.
+Insieme a bit di `haiku-caps`: `DISPLAY`, `INPUT`, `AUDIO`, `FS_READ`, `FS_WRITE`, `NET`, `SPAWN`, `BACKGROUND`.
 
+- **Manifest nell'ELF**: l'app dichiara i permessi in una nota `Haiku` tipo 1 (un u32, `haiku_elfload::Image::caps_note`); senza nota non chiede niente.
+- **Scelta dell'utente**: schermo e tastiera (`Caps::FREE`) sono liberi; gli altri la scrivania li chiede una volta all'apertura (Consenti / Non consentire) e li salva in `/Library/Permissions` (`desk/src/perms.rs`). L'app parte con chiesti ∩ concessi; se l'utente toglie un permesso mentre gira, il kernel lo revoca al fotogramma dopo (`user::iso_frame`).
 - Fissati all'avvio dal manifest.
 - **Revoca**: il monolite toglie un permesso (`revoke`). Non si riaggiungono.
 - Le risorse seguono i permessi: senza `DISPLAY` niente GPU né VRAM. Revocando `DISPLAY`, GPU e VRAM tornano al sistema.

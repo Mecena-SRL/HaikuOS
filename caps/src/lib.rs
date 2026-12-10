@@ -20,6 +20,14 @@ impl Caps {
     /// Girare senza finestra in primo piano (scelta di Ivan, 10/12/2026: solo con permesso).
     pub const BACKGROUND: Caps = Caps(1 << 7);
 
+    /// Liberi: ogni app con una finestra li ha. Gli altri li concede l'utente.
+    pub const FREE: Caps = Caps(Self::DISPLAY.0 | Self::INPUT.0);
+
+    /// Dai bit di un manifest (nota ELF): i bit sconosciuti si scartano.
+    pub const fn from_bits(b: u32) -> Caps {
+        Caps(b & Self::all().0)
+    }
+
     pub const fn none() -> Caps {
         Caps(0)
     }

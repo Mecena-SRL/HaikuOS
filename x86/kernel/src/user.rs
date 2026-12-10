@@ -830,18 +830,29 @@ static mut ISO_ENTRY: [u64; 2] = [0; 2];
 /// Un turno all'app isolata `prog` (la carica la prima volta), poi copia la sua finestra in `px`.
 /// Falso se non parte o se è uscita/guasta: la prossima chiamata la ricarica da capo.
 /// Solo dal ciclo della scrivania, sul core 0.
-pub fn iso_frame(prog: u8, px: &mut [u8]) -> bool {
+/// `allow`: permessi concessi dall'utente; l'app riceve solo quelli chiesti nel suo manifest, e
+/// quelli tolti mentre gira le vengono revocati al fotogramma dopo.
+pub fn iso_frame(prog: u8, allow: u32, px: &mut [u8]) -> bool {
     let Some(&(app, elf)) = ISO_PROGS.get(prog as usize) else { return false };
     // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_ENTRY`.
     let entry = unsafe { &mut (*addr_of_mut!(ISO_ENTRY))[prog as usize] };
+    let allow = haiku_caps::Caps::from_bits(allow);
     if *entry == 0 {
+        let caps = haiku_caps::Caps::from_bits(iso_wants(prog)).restrict(allow);
+        let m = AppManifest { caps, ..TEST_APP };
         // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
-        if !load(app, &TEST_APP, unsafe { (&app_spin, &app_spin) }) {
+        if !load(app, &m, unsafe { (&app_spin, &app_spin) }) {
             return false;
         }
         let Some(e) = space(app).load_elf(elf, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
         *entry = e;
     }
+    with_mono(|m| {
+        let drop = m.sb.caps(app).map_or(haiku_caps::Caps::none(), |c| c.without(allow));
+        if drop != haiku_caps::Caps::none() {
+            m.sb.revoke(&mut m.q, app, drop);
+        }
+    });
     if run_slice(app, 0, *entry) != PREEMPTED {
         *entry = 0;
         return false;
@@ -852,6 +863,11 @@ pub fn iso_frame(prog: u8, px: &mut [u8]) -> bool {
         px[..n].copy_from_slice(&w[..n]);
     });
     true
+}
+
+/// Permessi chiesti dal programma `prog` (nota `Haiku` nel suo ELF), 0 se non ne chiede.
+pub fn iso_wants(prog: u8) -> u32 {
+    ISO_PROGS.get(prog as usize).and_then(|&(_, elf)| haiku_elfload::parse64(elf, haiku_elfload::EM_X86_64).ok()?.caps_note()).unwrap_or(0)
 }
 
 /// Finestra chiusa: l'app si ferma, quote e slot tornano al sistema.
