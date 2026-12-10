@@ -111,7 +111,7 @@ Righe d'avvio (in ordine; ogni `[nv]` ferma il passo e si torna al passo (b) con
 | SEC2 | `gp102/sec2/desc-1.bin`, `image-1.bin`, `sig-1.bin` |
 | FECS/GPCCS | `gm200/gr/fecs_bl.bin`, `gpccs_bl.bin`; `gp102/gr/fecs_inst.bin`, `gpccs_inst.bin`; `gp106/gr/fecs_data.bin`, `fecs_sig.bin`, `gpccs_data.bin`, `gpccs_sig.bin` |
 | VPR | `gp102/nvdec/scrubber.bin` |
-| GR (dopo) | `gp102/gr/sw_ctx.bin`, `sw_nonctx.bin`, `sw_bundle_init.bin`, `sw_method_init.bin` (nell'elenco, non ancora usati) |
+| GR (dopo) | `gp102/gr/sw_ctx.bin`, `sw_nonctx.bin`, `sw_bundle_init.bin`, `sw_method_init.bin` (letti e controllati da `nvgpu/gr.rs` all'avvio nv-ce, non ancora scritti nella scheda) |
 
 Licenza: `LICENCE.nvidia` ("Redistributable"). Ridistribuzione permessa **solo** per sistemi con licenza open source approvata OSI, file non modificati e copia della licenza allegata; vietati reverse engineering e traduzione. HaikuOS è MIT o Apache 2.0 (scelta di Ivan, 03/12/2026): i blob stanno nel repo e nella ISO di prova non modificati, con `LICENCE.nvidia` accanto (anche dentro `nvfw.tar`).
 
@@ -123,6 +123,8 @@ Licenza: `LICENCE.nvidia` ("Redistributable"). Ridistribuzione permessa **solo**
 4. Avvio di FECS/GPCCS: `0x409800`=0, `0x41a10c`/`0x40910c`=0, start, attesa `0x409800` bit 0; watchdog e misure del contesto con i metodi FECS `0x10`, `0x16`, `0x25` (`gf100_gr_fecs_*`).
 5. Contesto d'oro (`gf100_grctx_generate`, `ctxgp102.c`): canale GR con istanza e contesto, liste `sw_ctx`, `sw_bundle_init`, `sw_method_init` mandate col canale, `gf100_gr_fecs_bind_pointer` e `wfi_golden_save`.
 6. Oggetto `PASCAL_COMPUTE_B` (0xc1c0) con `SET_OBJECT` su un canale della runlist di GR (oggi il canale del passo (b) sta sulla runlist del copy engine).
+
+Fatto (10/12/2026): `x86/kernel/src/nvgpu/gr.rs` legge le quattro liste (formati av, aiv, metodi), controlla misure e registri; riga `[ok] GR: liste sw_* lette: 312 registri, 518 nel contesto, 960 bundle, 1536 metodi (classi [c197, 902d, c1c0])` nell'ISO nv-ce. I punti 2-6 vanno scritti leggendo i sorgenti di nouveau (non disponibili in questo ambiente: git.kernel.org bloccato).
 
 Misura: in nouveau `gf100.c` (2660 righe) e `ctxgf100.c` (1587) coprono queste parti, in buona parte comuni a più chip; le liste vanno prese dai file `sw_*` (già nel repo), non riscritte.
 
