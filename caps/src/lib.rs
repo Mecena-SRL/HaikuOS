@@ -17,6 +17,8 @@ impl Caps {
     pub const FS_WRITE: Caps = Caps(1 << 4);
     pub const NET: Caps = Caps(1 << 5);
     pub const SPAWN: Caps = Caps(1 << 6);
+    /// Girare senza finestra in primo piano (scelta di Ivan, 10/12/2026: solo con permesso).
+    pub const BACKGROUND: Caps = Caps(1 << 7);
 
     pub const fn none() -> Caps {
         Caps(0)
@@ -24,7 +26,7 @@ impl Caps {
 
     /// Tutti i permessi: solo per il monolite.
     pub const fn all() -> Caps {
-        Caps(0x7f)
+        Caps(0xff)
     }
 
     pub const fn union(self, other: Caps) -> Caps {
