@@ -118,13 +118,13 @@ Licenza: `LICENCE.nvidia` ("Redistributable"). Ridistribuzione permessa **solo**
 ### Cosa manca per GR (prossimo passo, da nouveau `gr/gf100.c`, `gm200.c`, `gp102.c`, `ctxgf100.c`, `ctxgp102.c`)
 
 1. **Non spegnere** dopo il caricamento: tenere SEC2 e la WPR finché GR serve (oggi si spegne tutto per tornare puliti).
-2. `gf100_gr_oneinit`: GPC/TPC/PPC da `0x409604`, `GPC_UNIT(0x2608)`, `0x0c30`; tile e sm_id (`gm200_gr_oneinit_tiles`, `gf100_gr_oneinit_sm_id`); buffer globali (pagepool, bundle, attrib) in VRAM.
+2. `gf100_gr_oneinit`: GPC/TPC/PPC da `0x409604`, `GPC_UNIT(0x2608)`, `0x0c30`; tile e sm_id (`gm200_gr_oneinit_tiles`, `gf100_gr_oneinit_sm_id`) **fatti** in `nvgr/src/topo.rs` (uguali al C di nouveau su 60 configurazioni), letti dopo FECS/GPCCS; mancano i buffer globali (pagepool, bundle, attrib) in VRAM.
 3. `gf100_gr_init` per GP106 (`gp104_gr`): `0x400500`, MMU dei GPC (`gm200_gr_init_gpc_mmu`), lista `sw_nonctx` (formato `gk20a_gr_load_sw`: coppie indirizzo/valore), attesa idle, zcull, LTC/FBP attivi, maschera PES, eccezioni, ZBC (serve LTC), poi `gf100_gr_init_ctxctl_ext`.
 4. Avvio di FECS/GPCCS: `0x409800`=0, `0x41a10c`/`0x40910c`=0, start, attesa `0x409800` bit 0; watchdog e misure del contesto con i metodi FECS `0x10`, `0x16`, `0x25` (`gf100_gr_fecs_*`).
 5. Contesto d'oro (`gf100_grctx_generate`, `ctxgp102.c`): canale GR con istanza e contesto, liste `sw_ctx`, `sw_bundle_init`, `sw_method_init` mandate col canale, `gf100_gr_fecs_bind_pointer` e `wfi_golden_save`.
 6. Oggetto `PASCAL_COMPUTE_B` (0xc1c0) con `SET_OBJECT` su un canale della runlist di GR (oggi il canale del passo (b) sta sulla runlist del copy engine).
 
-Fatto (10/12/2026): `x86/kernel/src/nvgpu/gr.rs` legge le quattro liste (formati av, aiv, metodi), controlla misure e registri; riga `[ok] GR: liste sw_* lette: 312 registri, 518 nel contesto, 960 bundle, 1536 metodi (classi [c197, 902d, c1c0])` nell'ISO nv-ce. I punti 2-6 vanno scritti leggendo i sorgenti di nouveau (non disponibili in questo ambiente: git.kernel.org bloccato).
+Fatto (10/12/2026): `x86/kernel/src/nvgpu/gr.rs` legge le quattro liste (formati av, aiv, metodi), controlla misure e registri; riga `[ok] GR: liste sw_* lette: 312 registri, 518 nel contesto, 960 bundle, 1536 metodi (classi [c197, 902d, c1c0])` nell'ISO nv-ce. I punti 2-6 si scrivono sui sorgenti di nouveau del pacchetto Ubuntu `linux-source-6.8.0` (docs/linux-sources.md), la parte di conto nel crate sans-io `nvgr/` provata sull'originale C.
 
 Misura: in nouveau `gf100.c` (2660 righe) e `ctxgf100.c` (1587) coprono queste parti, in buona parte comuni a più chip; le liste vanno prese dai file `sw_*` (già nel repo), non riscritte.
 

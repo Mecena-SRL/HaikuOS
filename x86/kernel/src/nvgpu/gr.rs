@@ -1,6 +1,7 @@
 //! Liste di GR dai file `gp102/gr/sw_*` (formati di nouveau `gk20a_gr_av_to_init`,
 //! `gk20a_gr_aiv_to_init`, `gk20a_gr_av_to_method_init`): parole little endian.
 //! Lette e controllate qui; le scriverà l'avvio di GR (docs/gpu-nvidia.md, "Cosa manca per GR").
+//! Topologia (GPC, TPC, PPC, tile, SM) calcolata da `haiku_nvgr::topo`.
 
 use alloc::format;
 use alloc::string::String;
@@ -62,5 +63,25 @@ pub fn summary(l: &Lists) -> String {
         l.bundle.len() / 8,
         l.method.len() / 8,
         &classes[..n]
+    )
+}
+
+/// Topologia di GR letta dalla scheda (`gf100_gr_oneinit`), con FECS e GPCCS già caricati.
+pub fn topology(r: super::Bar0) -> Result<haiku_nvgr::topo::Topo, String> {
+    haiku_nvgr::topo::Topo::read(|a| r.rd(a as usize)).ok_or_else(|| format!("GR: topologia strana ({:#x} GPC)", r.rd(0x40_9604)))
+}
+
+/// Riga d'avvio della topologia.
+pub fn topo_line(t: &haiku_nvgr::topo::Topo) -> String {
+    let per: alloc::vec::Vec<String> = t.tpc_nr[..t.gpc_nr].iter().map(|n| format!("{}", n)).collect();
+    format!(
+        "[ok] GR: {} GPC, {} TPC ({}), {} PPC, {} ROP; {} SM e mappa dei tile (passo {})",
+        t.gpc_nr,
+        t.tpc_total,
+        per.join("+"),
+        t.ppc_total,
+        t.rop_nr,
+        t.sm_nr,
+        t.row_offset
     )
 }

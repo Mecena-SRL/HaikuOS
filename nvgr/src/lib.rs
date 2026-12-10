@@ -1,0 +1,7 @@
+//! Motore grafico NVIDIA Pascal (GR) senza I/O: quello che si calcola dai registri letti e le
+//! sequenze da scrivere, portati da nouveau (`nvkm/engine/gr`, Copyright 2012 Red Hat Inc.,
+//! licenza MIT, testo in `docs/linux-sources.md`). Il kernel (`x86/kernel/src/nvgpu/gr.rs`)
+//! fa le letture e le scritture; qui solo dati e conti, provati sull'originale C.
+#![no_std]
+
+pub mod topo;
