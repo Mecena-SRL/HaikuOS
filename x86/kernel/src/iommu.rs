@@ -73,19 +73,6 @@ fn flush(pa: u64) {
     unsafe { core::arch::asm!("mfence", options(nostack)) };
 }
 
-/// Tabella ACPI `sig` dalla RSDP nell'area del BIOS.
-fn acpi(sig: &[u8; 4]) -> Option<usize> {
-    let rd = |a: usize, n: usize| unsafe { core::slice::from_raw_parts(a as *const u8, n) };
-    let rsdp = (0xE0000..0x100000).step_by(16).find(|a| rd(*a, 8) == b"RSD PTR ")?;
-    let (xsdt, rsdt) = (u64::from_le_bytes(rd(rsdp + 24, 8).try_into().ok()?), u32::from_le_bytes(rd(rsdp + 16, 4).try_into().ok()?));
-    let (t, w) = if rd(rsdp + 15, 1)[0] >= 2 && xsdt != 0 { (xsdt as usize, 8) } else { (rsdt as usize, 4) };
-    let len = u32::from_le_bytes(rd(t + 4, 4).try_into().ok()?) as usize;
-    (t + 36..t + len).step_by(w).map(|e| {
-        let b = rd(e, w);
-        if w == 8 { u64::from_le_bytes(b.try_into().unwrap()) as usize } else { u32::from_le_bytes(b.try_into().unwrap()) as usize }
-    }).find(|h| rd(*h, 4) == sig)
-}
-
 /// Comando globale: imposta `bit` (insieme a quelli già attivi) e attende lo stato.
 fn gcmd(b: usize, bit: u32) -> bool {
     let keep = r32(b, GSTS) & (TE | 1 << 26 | 1 << 25 | 1 << 23); // TE, QIE, IRE, CFI
@@ -103,7 +90,7 @@ fn invalidate(u: &Unit) -> bool {
 
 /// Accende la traduzione con il dominio di base. `false` = nessuna IOMMU (o non utilizzabile).
 pub fn init() -> bool {
-    let Some(dmar) = acpi(b"DMAR") else { return false };
+    let Some(dmar) = crate::acpi::table(b"DMAR") else { return false };
     // DRHD (tipo 0) dopo l'intestazione di 48 byte: indirizzo dei registri a +8.
     let base = unsafe { core::ptr::read_unaligned((dmar + 48 + 8) as *const u64) } as usize;
     let (cap, ecap) = (r64(base, 0x8), r64(base, 0x10));

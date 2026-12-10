@@ -53,6 +53,7 @@ mod smp;
 mod elastic;
 mod user;
 mod mkbell;
+mod acpi;
 #[cfg(feature = "iommu")]
 mod iommu;
 
@@ -358,6 +359,12 @@ pub extern "C" fn kmain() -> ! {
     match fbo {
         Some(f) => {
             kprintln!("[ok] framebuffer VBE con desktop");
+            #[cfg(feature = "prova-spegni")]
+            {
+                console::puts("[acpi] spegnimento S5\n");
+                acpi::poweroff();
+                console::puts("[ERRORE] spegnimento ACPI\n");
+            }
             // Con l'heap grande parte la scrivania configurata; altrimenti quella classica.
             if mem::big_heap() {
                 desk::run(&f);
