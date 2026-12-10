@@ -74,3 +74,11 @@ Per aggiungere file: copiali in `x86/disk/`, poi `./x86/scripts/build.sh` e avvi
 - Senza disco collegato il kernel usa i dati incorporati (ATA settore 0 non letto).
 - **Non verificato:** 1920x1080 e 3840x2160. Con `gfxmode` a 1920x1080 e 3840x2160 (ISO di test, non committata) GRUB resta a 800x600. Il desktop non cambia risoluzione: la richiesta da GRUB non arriva. Da indagare: VBE in QEMU con 64 MB di VRAM, e perché la prova precedente diceva 1280x800.
 - **Non provato:** app nuove (Monitor, Registri, Dischi, ecc.) e UEFI in questa sessione: gli screenshot mostrano solo il desktop.
+
+## Avvio verificato
+
+GRUB porta nel suo nucleo la chiave pubblica (`grub-mkrescue -k`) e controlla la firma di ogni file che legge: `grub.cfg`, loader, kernel, moduli. Moduli e font stanno solo nel nucleo, quindi dal disco non si carica nulla senza firma. Un kernel alterato si ferma con `error: bad signature`.
+
+- Chiave vera: `GNUPGHOME=... HAIKU_BOOT_KEY=<id> bash scripts/mkiso.sh`. Senza, `mkiso.sh` crea una chiave di prova in `build/gnupg`.
+- Prova: `bash scripts/test-verified-boot.sh` (BIOS, UEFI, kernel alterato rifiutato).
+- Manca: GRUB stesso firmato per Secure Boot (oggi chi cambia GRUB salta il controllo). Il disco BIOS (`build.sh`) non ha controllo.
