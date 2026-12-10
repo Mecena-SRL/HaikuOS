@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::bus::Bus;
 use crate::ledger::{Ledger, Res};
-use crate::sandbox::{draw_with_data, AppManifest, Call, Deny, Reply, Sandboxes, Screen, CALL_BYTES};
+use crate::sandbox::{draw_with_data, input_with, AppManifest, Call, Deny, Keys, Reply, Sandboxes, Screen, CALL_BYTES};
 
 pub const PAGE: usize = 4096;
 /// Slot dell'app di prova a un solo thread.
@@ -160,21 +160,54 @@ impl Screen for Windows {
     }
 }
 
+/// Tasti per app, 16 in coda ciascuna: se la coda è piena il tasto nuovo si perde.
+pub struct KeyQueue([([u32; 16], u8, u8); MAX_APPS]);
+
+impl KeyQueue {
+    pub fn push(&mut self, app: u8, k: u32) -> bool {
+        let Some((q, r, w)) = self.0.get_mut(app as usize) else { return false };
+        if w.wrapping_sub(*r) >= 16 {
+            return false;
+        }
+        q[*w as usize % 16] = k;
+        *w = w.wrapping_add(1);
+        true
+    }
+    /// Svuota la coda (app chiusa o nuova).
+    pub fn clear(&mut self, app: u8) {
+        if let Some(e) = self.0.get_mut(app as usize) {
+            *e = ([0; 16], 0, 0);
+        }
+    }
+}
+
+impl Keys for KeyQueue {
+    fn next(&mut self, app: u8) -> Option<u32> {
+        let (q, r, w) = self.0.get_mut(app as usize)?;
+        (r != w).then(|| {
+            *r = r.wrapping_add(1);
+            q[r.wrapping_sub(1) as usize % 16]
+        })
+    }
+}
+
 /// Monolite visto dalle app: registro delle quote, sandbox, canale, finestre.
 pub struct Monolith {
     pub q: Ledger<4>,
     pub sb: Sandboxes<4>,
     pub bus: Bus<4, 4>,
     pub win: Windows,
+    pub keys: KeyQueue,
 }
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]) }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]) }
     }
 
     /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
     pub fn launch(&mut self, app: u8, m: &AppManifest) -> bool {
+        self.keys.clear(app);
         self.sb.launch(&mut self.q, &mut self.bus, app, m).is_ok()
     }
 
@@ -200,6 +233,7 @@ impl Monolith {
                 let page = sp.bytes(sp.data_va(), PAGE, false).unwrap_or(&mut []);
                 draw_with_data(&self.sb, &mut self.win, app, c, page)
             }
+            Some(Call::Input) => input_with(&self.sb, &mut self.keys, app),
             Some(c) => self.sb.handle(&mut self.q, app, c),
             None => Reply::Denied(Deny::BadCall),
         };
