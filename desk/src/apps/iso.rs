@@ -18,6 +18,8 @@ pub struct Hooks {
     /// Un turno all'app, poi copia i suoi pixel. Falso se l'app non c'è (più).
     pub frame: fn(&mut [u8; W * H]) -> bool,
     pub key: fn(u32),
+    /// Finestra chiusa: l'app si chiude e le sue risorse tornano al sistema.
+    pub close: fn(),
 }
 
 static mut HOOKS: Option<Hooks> = None;
@@ -40,6 +42,14 @@ pub struct Iso {
 impl Iso {
     pub fn new() -> Iso {
         Iso { px: [0; W * H], alive: false }
+    }
+}
+
+impl Drop for Iso {
+    fn drop(&mut self) {
+        if let Some(h) = hooks() {
+            (h.close)();
+        }
     }
 }
 
