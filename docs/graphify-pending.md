@@ -18,3 +18,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Conferma amministratore (passo 4 utenti): `accounts/src/users.rs` (`confirm_admin`, `CONFIRM_MS`), `desk/src/desk.rs` (`Overlay::Admin`, `admin_ok`, `admin_key`, `paint_admin`), `x86/kernel/src/desk.rs` (F7).
 - Avvio verificato: `x86/scripts/mkiso.sh` (firma GPG, `grub-mkrescue -k`, moduli nel nucleo), `x86/scripts/grub.cfg` (seriale), `x86/scripts/test-verified-boot.sh`, `docs/iso.md`.
 - Spegnimento ACPI: `x86/kernel/src/acpi.rs` (`table`, `poweroff`, `reboot`; `iommu.rs` usa `acpi::table`), `desk/src/desk.rs` (`power`, voci 4/5 del menu), feature `prova-spegni`, `x86/scripts/test-poweroff.sh`.
+- RSDP da UEFI: `x86/boot/loader.asm` (tag Multiboot2 14/15 → 0x640 'RSDP', copia a 0x648), `x86/kernel/src/acpi.rs` (`table`).

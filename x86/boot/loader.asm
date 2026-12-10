@@ -69,6 +69,7 @@ _start:
     xor ebp, ebp                                   ; ebp = 1 se trovato il modulo
     mov dword [0x600], 0                           ; niente grafica finché non trovata
     mov dword [0x630], 0                           ; niente firmware finché non copiato
+    mov dword [0x640], 0                           ; niente RSDP finché non trovata
     mov dword [fw_start], 0
     mov dword [fw_end], 0
 .tag:
@@ -112,6 +113,10 @@ _start:
     mov ebp, 1
     jmp .next
 .not_mod:
+    cmp eax, 14                                    ; RSDP ACPI 1.0 (14) o 2.0 (15) da UEFI: copiata a 0x648
+    je .rsdp
+    cmp eax, 15
+    je .rsdp
     cmp eax, 8                                     ; framebuffer: addr @8, pitch @16, w @20, h @24, bpp @28
     jne .next
     mov eax, [esi + 8]                             ; layout di fb.rs: base @8, w @12, h @16, pitch @20, bpp @24
@@ -133,6 +138,17 @@ _start:
     mov ax, [esi + 36]                             ; bpos, bsize (0x620..0x621)
     mov [0x620], ax
     mov dword [0x600], 0x56424531                 ; magic VBE (riconosciuto da fb.rs)
+    jmp .next
+.rsdp:
+    push esi
+    push edi
+    add esi, 8
+    mov edi, 0x648
+    mov ecx, 36
+    rep movsb
+    mov dword [0x640], 'RSDP'
+    pop edi
+    pop esi
     jmp .next
 ; tag 6: entry_size @8 (24), voci da @16 (base u64, len u64, tipo u32, riservato u32)
 .mmap:
