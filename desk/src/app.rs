@@ -46,10 +46,12 @@ pub enum AppKind {
     // Append only: existing persisted app indexes stay unchanged.
     Griglia,
     Scena,
+    /// App isolata di prova (`apps/punto`): codice fuori dal kernel, finestra qui.
+    Isolata,
 }
 
-pub const ALL_APPS: [AppKind; 22] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena];
+pub const ALL_APPS: [AppKind; 23] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -78,6 +80,7 @@ impl AppKind {
             AppKind::Server => "Server",
             AppKind::Griglia => "Griglia",
             AppKind::Scena => "Scena",
+            AppKind::Isolata => "Punto",
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -106,6 +109,7 @@ impl AppKind {
             AppKind::Server => AppIcon::Disk,
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
+            AppKind::Isolata => AppIcon::Code,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -132,6 +136,7 @@ impl AppKind {
             AppKind::Phone => "telefono chiamate sms messaggi tastierino numeri",
             AppKind::Griglia => "griglia foglio calcolo tabella numeri excel numbers xlsx csv",
             AppKind::Scena => "scena slide diapositive presentazioni keynote powerpoint pptx",
+            AppKind::Isolata => "punto app isolata sandbox ring 3 prova",
             AppKind::Documents => "carta documenti word pages docs testo titoli office",
             AppKind::Server => "server nas rete servizi utenti gruppi condivisione cartelle vpn backup cloud synology",
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
