@@ -31,7 +31,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 | USB | ✅ xHCI comune (`xhci.rs`): tastiere e mouse HID boot (`usbhid.rs`), rete CDC-ECM. Niente hub, un controller ha un solo padrone | xHCI, hub, chiavette, telefoni | Hub USB, archiviazione di massa |
 | Dischi | ATA, AHCI, NVMe | Uguale | Prove su SATA/NVMe reali |
 | Rete cablata | e1000, virtio-net, DHCP, NAT, WireGuard | Uguale e altro | Driver Realtek/Intel moderni, **da verificare** |
-| Wi-Fi, Bluetooth | No | Sì | Un chip con firmware libero redistribuibile, **da verificare** |
+| Wi-Fi, Bluetooth | Wi-Fi: parte comune a ogni scheda pronta e provata con un AP simulato (`wifi/src/mac.rs`: reti trovate, autenticazione, associazione, WPA2 e WPA3 fino alle chiavi; 10/12/2026). Nessun driver di scheda; Bluetooth no | Sì | Driver di una scheda (chiavetta USB o Broadcom del Mac, firmware nella sandbox), da provare su hardware vero; Bluetooth HCI su USB |
 | Alimentazione | Spegni e Riavvia dal menu (ACPI S5, `x86/kernel/src/acpi.rs`, prova `test-poweroff.sh` su pc, q35 e UEFI). Mancano sospensione, batteria | Sospensione, ibernazione, batteria | Parser ACPI (FADT) per spegnere, poi S3 |
 | Più schermi, EDID | No | Sì | EDID via virtio-gpu, poi GOP |
 | Hardware reale | Mai provato | — | Un PC di prova con avvio da chiavetta |
