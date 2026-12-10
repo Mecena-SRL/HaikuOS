@@ -85,3 +85,22 @@ pub fn topo_line(t: &haiku_nvgr::topo::Topo) -> String {
         t.row_offset
     )
 }
+
+impl haiku_nvgr::init::Bar for super::Bar0 {
+    fn rd(&mut self, a: u32) -> u32 {
+        super::Bar0::rd(*self, a as usize)
+    }
+    fn wr(&mut self, a: u32, v: u32) {
+        super::Bar0::wr(*self, a as usize, v)
+    }
+    fn wait_idle(&mut self) -> bool {
+        let mut r = *self;
+        super::acr::wait(2_000_000, || haiku_nvgr::init::idle(&mut r))
+    }
+}
+
+/// Registri iniziali di GR (`gf100_gr_init` fino alle eccezioni), poi la riga d'avvio.
+pub fn init(r: super::Bar0, t: &haiku_nvgr::topo::Topo) -> String {
+    let res = load().and_then(|l| haiku_nvgr::init::gr(&mut { r }, t, av(l.nonctx)).map_err(String::from));
+    res.map_or_else(|e| format!("[nv] GR: {}", e), |_| String::from("[ok] GR: registri iniziali scritti (MMU dei GPC, sw_nonctx, zcull, eccezioni)"))
+}

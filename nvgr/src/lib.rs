@@ -4,4 +4,5 @@
 //! fa le letture e le scritture; qui solo dati e conti, provati sull'originale C.
 #![no_std]
 
+pub mod init;
 pub mod topo;
