@@ -1151,6 +1151,7 @@ impl Desk {
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
+                w.app.background(w.min);
                 any |= w.app.tick(&mut cx);
             }
         }
