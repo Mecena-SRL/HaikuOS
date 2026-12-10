@@ -239,6 +239,8 @@ const PASSWORD: &str = "/sistema/password";
 const SERVER: &str = "/sistema/server";
 /// Permessi concessi alle app isolate (`haiku_desk::perms`).
 const PERMS: &str = "/Library/Permissions";
+/// Lingua dell'interfaccia (`haiku_desk::lang`).
+const LANG: &str = "/Library/Language";
 
 fn salt() -> [u8; 16] {
     let mut s = [0u8; 16];
@@ -262,6 +264,9 @@ fn accounts_load(d: &mut Desk) {
         d.load_server(&t);
         console::puts("[ok] condivisioni e servizi del Server caricati\n");
     }
+    if let Some(t) = read_text(LANG) {
+        haiku_desk::lang::load(&t);
+    }
     if let Some(t) = read_text(PERMS) {
         haiku_desk::perms::load(&t);
     }
@@ -279,6 +284,13 @@ fn accounts_save(d: &mut Desk) {
 }
 
 fn server_save(d: &mut Desk) {
+    if let Some(t) = haiku_desk::lang::take_change() {
+        if !(crate::kfs::ready() && crate::kfs::write(LANG, t.as_bytes())) {
+            console::puts("[avviso] lingua non salvata: disco non pronto\n");
+        } else {
+            console::puts("[ok] lingua salvata\n");
+        }
+    }
     if let Some(t) = haiku_desk::perms::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(PERMS, t.as_bytes());
         console::puts(if ok { "[ok] permessi salvati in /Library/Permissions\n" } else { "[avviso] permessi non salvati: disco non pronto\n" });

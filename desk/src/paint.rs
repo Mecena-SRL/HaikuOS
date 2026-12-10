@@ -498,7 +498,9 @@ impl<'a> Painter<'a> {
     }
 
     /// Testo con il bordo alto della riga in `y`. Ritorna la larghezza in punti logici.
+    /// Il testo dell'interfaccia (`Face::Ui`) passa da `lang::tr`: basta la voce nella tabella.
     pub fn text_ex(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, face: Face, wt: Weight) -> i32 {
+        let s = if face == Face::Ui { crate::lang::tr(s) } else { s };
         let px = self.tpx(size);
         let x0 = self.dx(x);
         let y0 = self.dy(y) + (px / 10).max(0);
@@ -557,6 +559,7 @@ impl<'a> Painter<'a> {
         self.text_w_ex(size, s, Face::Ui, Weight::Regular)
     }
     pub fn text_w_ex(&mut self, size: i32, s: &str, face: Face, wt: Weight) -> i32 {
+        let s = if face == Face::Ui { crate::lang::tr(s) } else { s };
         let px = self.tpx(size);
         let w = match self.fonts.as_mut() {
             Some(f) => f.width(face, px, wt, s),
@@ -567,6 +570,7 @@ impl<'a> Painter<'a> {
 
     /// Testo troncato con "…" se più largo di `maxw`.
     pub fn text_fit(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32, wt: Weight) -> i32 {
+        let s = crate::lang::tr(s);
         if self.text_w_ex(size, s, Face::Ui, wt) <= maxw {
             return self.text_ex(x, y, size, s, c, Face::Ui, wt);
         }
