@@ -75,6 +75,8 @@ fn pll<R: Regs>(r: &mut R) -> Result<(), HwError> {
 pub struct Saved {
     pub def_antenna: u32,
     pub sta_id1_11b: u32,
+    /// LED: modo, associazione, lampeggio (`AR_CFG_LED`).
+    pub led: u32,
 }
 
 /// Prima metà di `ath9k_hw_reset`: fino alle tabelle e al modo RF. `first` = primo reset dopo
@@ -83,6 +85,7 @@ pub fn start<R: Regs>(r: &mut R, info: &Info, chan: Chan, first: bool) -> Result
     awake(r)?;
     let def_antenna = r.read(DEF_ANTENNA).ok_or(IO)?.max(1);
     let sta_id1_11b = r.read(STA_ID1).ok_or(IO)? & 0x0200_0000;
+    let led = r.read(0x1f04).ok_or(IO)? & 0xff8;
     r.write(&[(PHY_ACTIVE, 0)]).ok_or(IO)?;
     if first {
         r.write(&[(RESET_POWER_DOWN_CONTROL, RADIO_RF_RST)]).ok_or(IO)?;
@@ -123,7 +126,7 @@ pub fn start<R: Regs>(r: &mut R, info: &Info, chan: Chan, first: bool) -> Result
     super::power::set(r, &info.eep, chan)?;
     // `ar5008_hw_set_rfmode`: 2,4 GHz dinamico (CCK e OFDM).
     r.write(&[(PHY_MODE, 0x4)]).ok_or(IO)?;
-    Ok(Saved { def_antenna, sta_id1_11b })
+    Ok(Saved { def_antenna, sta_id1_11b, led })
 }
 
 /// Centro del sintetizzatore: il primario, o a metà tra primario e secondario a 40 MHz
@@ -243,8 +246,8 @@ fn cmn_spur<R: Regs>(r: &mut R, bin: i32) -> Result<(), HwError> {
 }
 
 /// Sintonia, dopo `start` (in `ath9k_hw_reset`: MFP, pendenza, spurie, valori della scheda,
-/// modo stazione, sintetizzatore, poi i registri del MAC in `pcu`). Modo stazione senza
-/// BSSID: indirizzo nostro, maschera piena, AID 0.
+/// modo stazione, sintetizzatore, poi i registri del MAC in `pcu` e la calibrazione in
+/// `cal`). Modo stazione senza BSSID: indirizzo nostro, maschera piena, AID 0.
 pub fn tune<R: Regs>(r: &mut R, info: &Info, c: Chan, s: Saved) -> Result<(), HwError> {
     // `ath9k_hw_init_mfp`: Retry, PwrMgt e MoreData a 0 nell'AAD CCMP dei frame di gestione.
     field(r, 0x8060, 0xFFFF_0000, 16, 0xc7ff)?;
@@ -272,7 +275,8 @@ pub fn tune<R: Regs>(r: &mut R, info: &Info, c: Chan, s: Saved) -> Result<(), Hw
     rmw(r, 0x0014, 0, 0x20)?;
     rmw(r, STA_ID1, 0x1000_0000, 0x3_0000)?;
     synth(r, c)?;
-    super::pcu::setup(r, c)
+    super::pcu::setup(r, c)?;
+    super::cal::init(r, c, s.led)
 }
 
 /// Sintetizzatore a 2,4 GHz in modo frazionario (`ar9002_hw_set_channel`): canale =

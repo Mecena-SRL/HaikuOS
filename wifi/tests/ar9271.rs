@@ -56,6 +56,10 @@ impl Regs for Chip {
             if r == 0x7040 && v == 1 {
                 self.regs.insert(0x7044, 0x2);
             }
+            // Calibrazione e misura del rumore finite subito.
+            if r == 0x9860 {
+                self.regs.insert(r, v & !3);
+            }
         }
         Some(())
     }
