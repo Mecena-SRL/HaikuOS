@@ -104,3 +104,7 @@ Da decidere con Ivan:
 4. **Priorità:** quale uso è il primo da supportare dopo il desktop generico?
 5. **Limiti:** i valori della sezione 6 vanno bene come punto di partenza, o cambiano?
 6. **Filtro messaggi:** quali regole fisse sono necessarie al primo rilascio?
+
+## 9. Decisioni confermate
+
+- **Firmware chiuso (03/12/2026):** permesso anche per firmware proprietario (NVIDIA, Qualcomm, Broadcom), sempre confinato nella sandbox firmware. Non esiste un divieto. Dettagli in `docs/firmware-sandbox.md` (da unire su `main`).
