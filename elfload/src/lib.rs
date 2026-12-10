@@ -19,6 +19,8 @@ pub const PF_X: u32 = 1;
 pub const PF_W: u32 = 2;
 const ELFDATA2LSB: u8 = 1;
 const ET_EXEC: u16 = 2;
+const ET_DYN: u16 = 3;
+const PT_DYNAMIC: u32 = 2;
 const EM_386: u16 = 3;
 const PT_LOAD: u32 = 1;
 const PT_NOTE: u32 = 4;
@@ -62,6 +64,9 @@ pub struct Image<'a> {
     phoff: usize,
     phnum: usize,
     wide: bool,
+    machine: u16,
+    /// Eseguibile a posizione libera (ELF64 ET_DYN): indirizzi relativi alla base scelta da chi carica.
+    pub pie: bool,
     /// Indirizzo di ingresso (e_entry).
     pub entry: u64,
 }
@@ -112,7 +117,8 @@ fn parse_as(data: &[u8], wide: bool, machine: u16) -> Result<Image<'_>, Error> {
     if u16_at(data, 18)? != machine {
         return Err(Error::Unsupported);
     }
-    if u16_at(data, 16)? != ET_EXEC {
+    let ty = u16_at(data, 16)?;
+    if ty != ET_EXEC && !(wide && ty == ET_DYN) {
         return Err(Error::NotExec);
     }
     let (entry, phoff, ph) = if wide {
@@ -130,7 +136,7 @@ fn parse_as(data: &[u8], wide: bool, machine: u16) -> Result<Image<'_>, Error> {
     if end > data.len() {
         return Err(Error::Truncated);
     }
-    Ok(Image { data, phoff, phnum, wide, entry })
+    Ok(Image { data, phoff, phnum, wide, machine, pie: ty == ET_DYN, entry })
 }
 
 impl<'a> Image<'a> {
@@ -153,6 +159,34 @@ impl<'a> Image<'a> {
             }
             None
         })
+    }
+
+    /// Rilocazioni di un PIE (`DT_RELA`): solo del tipo "base + addendo" (`R_*_RELATIVE`), date a `f`
+    /// come (indirizzo, addendo) relativi alla base. Altri tipi o tabelle fuori dal file: errore.
+    pub fn relocs(&self, mut f: impl FnMut(u64, u64) -> Result<(), Error>) -> Result<(), Error> {
+        let Some(dynamic) = self.of_type(PT_DYNAMIC).next() else { return Ok(()) };
+        let (mut rela, mut size) = (None, 0u64);
+        for e in dynamic?.file.chunks_exact(16) {
+            match u64_at(e, 0)? {
+                0 => break,
+                7 => rela = Some(u64_at(e, 8)?),
+                8 => size = u64_at(e, 8)?,
+                17 | 23 => return Err(Error::BadSegment), // DT_REL, DT_JMPREL: non usati qui
+                _ => {}
+            }
+        }
+        let Some(rela) = rela else { return Ok(()) };
+        let seg = self.segments().filter_map(Result::ok).find(|s| s.vaddr <= rela && rela - s.vaddr < s.file.len() as u64).ok_or(Error::OutOfRange)?;
+        let start = (rela - seg.vaddr) as usize;
+        let table = usize::try_from(size).ok().and_then(|n| seg.file.get(start..start.checked_add(n)?)).ok_or(Error::OutOfRange)?;
+        let relative = if self.machine == EM_AARCH64 { 1027 } else { 8 };
+        for r in table.chunks_exact(24) {
+            if u32_at(r, 8)? != relative {
+                return Err(Error::BadSegment);
+            }
+            f(u64_at(r, 0)?, u64_at(r, 16)?)?;
+        }
+        Ok(())
     }
 
     fn of_type(&self, want: u32) -> impl Iterator<Item = Result<Segment<'a>, Error>> + '_ {

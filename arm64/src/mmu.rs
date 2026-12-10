@@ -75,7 +75,42 @@ pub fn enable() -> bool {
 
 /// Spazio dell'app `app`: `pages[0]` codice (sola lettura, eseguibile da EL0), il resto dati e
 /// stack (scrivibili, non eseguibili), da `USER_BASE`. Restituisce il TTBR0 dell'app.
-pub fn app_space(app: usize, pages: &[u64]) -> Option<u64> {
+/// Codice delle app protetto da BTI (bit GP), se la CPU lo ha: lo decide `cfi_init`.
+static BTI: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// CFI per le app in EL0, su ogni core: BTI (un salto indiretto nel codice dell'app deve cadere su
+/// `bti`/`paciasp`) e PAC (indirizzi di ritorno firmati con la chiave IA, `key`). Ognuno solo se la
+/// CPU lo ha; altrimenti le istruzioni restano NOP. Esito (BTI, PAC).
+pub fn cfi_init(key: [u64; 2]) -> (bool, bool) {
+    let (pfr1, isar1): (u64, u64);
+    // SAFETY: registri di identificazione e di sistema a EL1.
+    unsafe {
+        asm!("mrs {}, S3_0_C0_C4_1", "mrs {}, S3_0_C0_C6_1", out(reg) pfr1, out(reg) isar1);
+        let (bti, pac) = (pfr1 & 0xf != 0, isar1 >> 4 & 0xff != 0);
+        if pac {
+            let mut sctlr: u64;
+            asm!("msr S3_0_C2_C1_0, {}", "msr S3_0_C2_C1_1, {}", "mrs {}, sctlr_el1", in(reg) key[0], in(reg) key[1], out(reg) sctlr);
+            asm!("msr sctlr_el1, {}", "isb", in(reg) sctlr | 1 << 31); // EnIA
+        }
+        BTI.store(bti, core::sync::atomic::Ordering::Relaxed);
+        (bti, pac)
+    }
+}
+
+/// Base casuale nella zona delle app per `n` pagine (ASLR): blocco da 2 MB e pagina a caso, circa
+/// 18 bit. Il caso viene dal contatore del timer (manca un generatore vero su ARM64).
+pub fn aslr_base(n: usize) -> u64 {
+    let c: u64;
+    // SAFETY: contatore virtuale, leggibile a EL1.
+    unsafe { asm!("mrs {}, cntvct_el0", out(reg) c) };
+    let mut z = c.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ z >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    USER_BASE + (z & 511) * (1 << 21) + (z >> 9) % (513 - n as u64).max(1) * 4096
+}
+
+pub fn app_space(app: usize, pages: &[u64], base: u64) -> Option<u64> {
     const TABLE: u64 = 0b11;
     const PAGE: u64 = 0b11;
     const NORMAL: u64 = 1 << 2;
@@ -83,18 +118,21 @@ pub fn app_space(app: usize, pages: &[u64]) -> Option<u64> {
     const AP_RO: u64 = 0b11 << 6;
     const PXN: u64 = 1 << 53;
     const UXN: u64 = 1 << 54;
-    if app >= MAX_APPS || pages.is_empty() || pages.len() > 512 {
+    const GP: u64 = 1 << 50;
+    let (k, o) = ((base >> 21) as usize & 511, (base >> 12) as usize & 511);
+    if app >= MAX_APPS || base >> 30 != USER_BASE >> 30 || base & 0xfff != 0 || pages.is_empty() || o + pages.len() > 512 {
         return None;
     }
+    let gp = if BTI.load(core::sync::atomic::Ordering::Relaxed) { GP } else { 0 };
     // SAFETY: tabelle dell'app `app`, mai in uso mentre si riscrivono (l'app non gira).
     unsafe {
         let (l1, l2, l3) = (&mut (*addr_of_mut!(AL1))[app], &mut (*addr_of_mut!(AL2))[app], &mut (*addr_of_mut!(AL3))[app]);
         l3.0 = [0; 512];
         for (i, &a) in pages.iter().enumerate() {
-            l3.0[i] = a | PAGE | AF | SH_INNER | NORMAL | PXN | if i < haiku_mk::userland::CODE_PAGES { AP_RO } else { AP_EL0_RW | UXN };
+            l3.0[o + i] = a | PAGE | AF | SH_INNER | NORMAL | PXN | if i < haiku_mk::userland::CODE_PAGES { AP_RO | gp } else { AP_EL0_RW | UXN };
         }
         l2.0 = [0; 512];
-        l2.0[0] = l3 as *const Table as u64 | TABLE;
+        l2.0[k] = l3 as *const Table as u64 | TABLE;
         l1.0 = (*addr_of_mut!(L1)).0;
         l1.0[2] = l2 as *const Table as u64 | TABLE;
         asm!("dsb ish");

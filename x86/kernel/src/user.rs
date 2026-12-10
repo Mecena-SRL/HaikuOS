@@ -15,7 +15,7 @@
 
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use haiku_mk::ledger::Res;
 use haiku_mk::sandbox::AppManifest;
@@ -52,10 +52,13 @@ fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
     r
 }
 
+/// Base di ogni app: `USER_BASE` per le app di prova in assembly, casuale per gli ELF (ASLR).
+static BASES: [AtomicU64; MAX_APPS] = [const { AtomicU64::new(USER_BASE) }; MAX_APPS];
+
 /// Memoria dell'app vista dal kernel. Va usata sotto LOCK o con l'app ferma.
 fn space(app: u8) -> Space<'static> {
     // SAFETY: vedi sopra; `app < MAX_APPS` garantito dai chiamanti.
-    Space { base: USER_BASE, pages: unsafe { &mut (*addr_of_mut!(APAGES))[app as usize] } }
+    Space { base: BASES[app as usize].load(Ordering::Relaxed), pages: unsafe { &mut (*addr_of_mut!(APAGES))[app as usize] } }
 }
 
 global_asm!(
@@ -463,7 +466,7 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
             }
             None => {
                 fpu_load(&CLEAN); // niente valori del kernel o di altre app nei registri FPU
-                let sp = Space { base: USER_BASE, pages: &mut (*addr_of_mut!(APAGES))[a] }.stack_top(t);
+                let sp = Space { base: BASES[a].load(Ordering::Relaxed), pages: &mut (*addr_of_mut!(APAGES))[a] }.stack_top(t);
                 user_enter(rip, sp, t as u64, top, 0x202) // IF: il timer può interrompere
             }
         };
@@ -568,9 +571,15 @@ pub(crate) fn spin_count(app: u8) -> u64 {
 
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
 pub(crate) fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
+    load_at(app, m, code, USER_BASE)
+}
+
+/// Come `load`, con lo spazio dell'app a `base`.
+fn load_at(app: u8, m: &AppManifest, code: (&u8, &u8), base: u64) -> bool {
     if !LIFE.reuse(app) {
         return false; // un thread della vecchia app gira ancora
     }
+    BASES[app as usize].store(base, Ordering::Relaxed);
     LINUX[app as usize].store(false, Ordering::SeqCst);
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
@@ -580,7 +589,7 @@ pub(crate) fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
         // SAFETY: indirizzo di una statica del kernel (identità fisico = virtuale).
         *p = unsafe { addr_of!((*addr_of!(APAGES))[app as usize][i]) as u64 };
     }
-    let Ok(cr3) = paging::app_space(app as usize, &pa) else { return false };
+    let Ok(cr3) = paging::app_space(app as usize, &pa, base) else { return false };
     // SAFETY: l'app non gira mentre si scrive il suo CR3.
     unsafe { (*addr_of_mut!(CR3S))[app as usize] = cr3 };
     with_mono(|mono| mono.launch(app, m))
@@ -699,7 +708,7 @@ fn parallel(online: usize) -> Option<(usize, u32)> {
 /// Prova all'avvio. `total` sono le risorse vere del monolite. `None` se il ring 3 non è
 /// disponibile (W^X non attivo); altrimenti l'esito, i thread dell'app a più thread e i core usati.
 pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
-    paging::app_space(0, &[0]).ok()?; // W^X attivo?
+    paging::app_space(0, &[0], USER_BASE).ok()?; // W^X attivo?
     idt::set_user_gate(0x80, user_int80 as *const () as u64);
     // SAFETY: un solo core, prima di qualsiasi app.
     unsafe { Monolith::init_at((*addr_of_mut!(MONO)).as_mut_ptr(), total) };
@@ -726,12 +735,13 @@ static CIAO: &[u8] = include_bytes!("../../../apps/bin/ciao-x86_64.elf");
 pub fn elf_selftest() -> bool {
     use userland::APP;
     // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
-    if !load(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }) {
+    if !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(PAGES)) {
         return false;
     }
     let Some(entry) = space(APP).load_elf(CIAO, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
     let ok = run_thread(APP, 0, entry) == EXITED && with_mono(|m| userland::ciao_ok(m, APP, &mut space(APP)) && m.idle());
     if ok {
+        crate::console::puts(&alloc::format!("[ok] ASLR: apps/ciao (PIE) caricata a {:#x}\n", BASES[APP as usize].load(Ordering::Relaxed)));
         // Finestra disegnata dall'app, una riga ogni due: '#' testo, '.' bordo.
         with_mono(|m| {
             for row in m.win.0[APP as usize].chunks(userland::WIN_W).take(userland::CIAO_H).step_by(2) {
@@ -842,7 +852,7 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
         let caps = haiku_caps::Caps::from_bits(iso_wants(prog)).restrict(allow);
         let m = AppManifest { caps, ..TEST_APP };
         // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
-        if !load(app, &m, unsafe { (&app_spin, &app_spin) }) {
+        if !load_at(app, &m, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(PAGES)) {
             return false;
         }
         let Some(e) = space(app).load_elf(elf, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };

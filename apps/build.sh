@@ -2,9 +2,14 @@
 # Compila le app fuori dal kernel per x86-64 e ARM64 in apps/bin/ (le includono i kernel).
 set -e
 cd "$(dirname "$0")"
+# PIE (ASLR) e CFI: x86-64 con `endbr64` (IBT), ARM64 con BTI e PAC sugli indirizzi di ritorno.
+# Le opzioni -Z servono il compilatore stabile con RUSTC_BOOTSTRAP (solo per le app).
+x86="-C relocation-model=pie -Zcf-protection=branch"
+arm="-C relocation-model=pie -Zbranch-protection=bti,pac-ret -Cunsafe-allow-abi-mismatch=branch-protection"
 for app in ciao punto calc; do
     for t in x86_64 aarch64; do
-        (cd "$app" && cargo build -q --release --target "$t-unknown-none")
+        if [ "$t" = x86_64 ]; then f="$x86"; else f="$arm"; fi
+        (cd "$app" && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$f" cargo build -q --release --target "$t-unknown-none")
         cp "$app/target/$t-unknown-none/release/$app" "bin/$app-$t.elf"
     done
 done

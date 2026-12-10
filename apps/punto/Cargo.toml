@@ -2,6 +2,7 @@
 name = "punto"
 version = "0.1.0"
 edition = "2021"
+build = "../build.rs"
 publish = false
 
 # App isolata interattiva: un punto mosso dalle frecce, nella finestra della scrivania.

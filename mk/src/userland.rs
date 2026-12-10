@@ -87,14 +87,16 @@ impl Space<'_> {
     }
     /// Carica un eseguibile ELF64 per `machine`: codice (non scrivibile) nelle prime `CODE_PAGES`
     /// pagine, dati (non eseguibili) nelle `DATA_PAGES` dopo; ogni segmento sta in una zona.
-    /// Restituisce l'ingresso.
+    /// Un PIE va a `base` (scelta a caso da chi chiama: ASLR) e il kernel ne applica le rilocazioni,
+    /// solo nei dati. Restituisce l'ingresso.
     pub fn load_elf(&mut self, elf: &[u8], machine: u16, fill: &[u8]) -> Option<u64> {
         use haiku_elfload::{parse64, PF_W, PF_X};
         let img = parse64(elf, machine).ok()?;
+        let slide = if img.pie { self.base } else { 0 };
         self.load(&[], fill);
         for seg in img.segments() {
             let seg = seg.ok()?;
-            let off = usize::try_from(seg.vaddr.checked_sub(self.base)?).ok()?;
+            let off = usize::try_from((seg.vaddr.checked_add(slide)?).checked_sub(self.base)?).ok()?;
             let len = usize::try_from(seg.memsz).ok()?;
             let (z, end) = (zone(off / PAGE), off.checked_add(len)?);
             let ok = match z {
@@ -115,7 +117,15 @@ impl Space<'_> {
             dst[..n].copy_from_slice(seg.file);
             dst[n..].fill(0);
         }
-        (img.entry.checked_sub(self.base)? < (CODE_PAGES * PAGE) as u64).then_some(img.entry)
+        img.relocs(|at, add| {
+            let v = slide.checked_add(add).ok_or(haiku_elfload::Error::OutOfRange)?;
+            let dst = self.bytes(slide.wrapping_add(at), 8, true).ok_or(haiku_elfload::Error::OutOfRange)?;
+            dst.copy_from_slice(&v.to_le_bytes());
+            Ok(())
+        })
+        .ok()?;
+        let entry = img.entry.checked_add(slide)?;
+        (entry.checked_sub(self.base)? < (CODE_PAGES * PAGE) as u64).then_some(entry)
     }
 }
 
@@ -454,11 +464,14 @@ mod tests {
         let mut sp = Space { base: 0x8000_0000, pages: sp.pages };
         assert_eq!(sp.load_elf(arm, EM_AARCH64, &[0]), Some(0x8000_0000));
         assert_eq!(sp.load_elf(x86, EM_AARCH64, &[0]), None);
+        // PIE: va a qualunque base (ASLR), l'ingresso segue.
+        let mut sp = Space { base: 0x8123_4000, pages: sp.pages };
+        assert_eq!(sp.load_elf(arm, EM_AARCH64, &[0]), Some(0x8123_4000));
         // Dati scrivibili spostati nella pagina del codice: rifiutato.
         let mut bad = arm.to_vec();
         let ph = u64::from_le_bytes(bad[32..40].try_into().unwrap()) as usize;
-        let data = ph + 56; // secondo PT_LOAD (RW)
-        bad[data + 16..data + 24].copy_from_slice(&0x8000_0100u64.to_le_bytes());
+        let data = (0..8).map(|i| ph + 56 * i).find(|&o| bad[o] == 1 && bad[o + 4] & 2 != 0).unwrap(); // PT_LOAD RW
+        bad[data + 16..data + 24].copy_from_slice(&0x100u64.to_le_bytes());
         assert_eq!(sp.load_elf(&bad, EM_AARCH64, &[0]), None);
     }
 }
