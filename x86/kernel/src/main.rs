@@ -32,8 +32,8 @@ mod blkdev;
 mod nvme;
 mod vgpu;
 mod nvgpu;
-#[cfg(feature = "nv-ce")]
 mod fwbox;
+mod ar9271;
 mod vnet;
 mod e1000;
 mod corelock;

@@ -1,4 +1,4 @@
-//! Sandbox del firmware originale (docs/firmware-sandbox.md, tipo A), solo immagine `nv-ce`.
+//! Sandbox del firmware originale (docs/firmware-sandbox.md, tipo A).
 //!
 //! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati e
 //! `LICENCE.nvidia` accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore.
@@ -59,16 +59,24 @@ fn find(tar: &'static [u8], name: &str) -> Option<&'static [u8]> {
     None
 }
 
-/// Blob `path` (sotto `nvidia/`) per `driver`: in elenco, suo, con misura e impronta giuste.
+/// Cartella del driver nel modulo: NVIDIA in `nvidia/` (con la sua licenza), la chiavetta Wi-Fi
+/// AR9271 in `ath9k_htc/` (firmware aperto, nessuna licenza da portare).
+fn dir(driver: &str) -> &'static str {
+    if driver == NV { "nvidia" } else { "ath9k_htc" }
+}
+
+/// Blob `path` (sotto la cartella del driver) per `driver`: in elenco, suo, con misura e impronta giuste.
 pub fn get(driver: &str, path: &str) -> Result<&'static [u8], String> {
     let &(owner, _, size, hash) = LIST.iter().find(|e| e.1 == path).ok_or_else(|| format!("{}: non in elenco", path))?;
     if owner != driver {
         return Err(format!("{}: e' di {}, non di {}", path, owner, driver));
     }
-    let tar = archive().ok_or("modulo nvfw assente (solo nella ISO di prova)")?;
+    let tar = archive().ok_or("modulo firmware assente")?;
     // Licenza: i blob si usano solo se la copia di LICENCE.nvidia viaggia con loro.
-    find(tar, "nvidia/LICENCE.nvidia").ok_or("LICENCE.nvidia assente nel modulo")?;
-    let b = find(tar, &format!("nvidia/{}", path)).ok_or_else(|| format!("{}: assente nel modulo", path))?;
+    if driver == NV {
+        find(tar, "nvidia/LICENCE.nvidia").ok_or("LICENCE.nvidia assente nel modulo")?;
+    }
+    let b = find(tar, &format!("{}/{}", dir(driver), path)).ok_or_else(|| format!("{}: assente nel modulo", path))?;
     if b.len() != size {
         return Err(format!("{}: {} byte invece di {}", path, b.len(), size));
     }
@@ -80,6 +88,7 @@ pub fn get(driver: &str, path: &str) -> Result<&'static [u8], String> {
 }
 
 /// Controllo all'avvio di tutti i blob di `driver`: (file, byte). `None` se il modulo non c'è.
+#[cfg(feature = "nv-ce")]
 pub fn check(driver: &str) -> Option<Result<(usize, usize), String>> {
     archive()?;
     Some(LIST.iter().filter(|e| e.0 == driver).try_fold((0, 0), |(n, b), e| get(driver, e.1).map(|x| (n + 1, b + x.len()))))

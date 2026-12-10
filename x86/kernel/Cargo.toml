@@ -44,6 +44,7 @@ haiku-servertls = { path = "../../servertls" }
 sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
 haiku-blk = { path = "../../blk" }
+haiku-wifi = { path = "../../wifi" }
 haiku-disks = { path = "../../apps/disks" }
 
 [features]
