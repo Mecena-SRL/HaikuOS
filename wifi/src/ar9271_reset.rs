@@ -243,8 +243,8 @@ fn cmn_spur<R: Regs>(r: &mut R, bin: i32) -> Result<(), HwError> {
 }
 
 /// Sintonia, dopo `start` (in `ath9k_hw_reset`: MFP, pendenza, spurie, valori della scheda,
-/// modo stazione, sintetizzatore). Modo stazione senza BSSID: indirizzo nostro, maschera
-/// piena, AID 0.
+/// modo stazione, sintetizzatore, poi i registri del MAC in `pcu`). Modo stazione senza
+/// BSSID: indirizzo nostro, maschera piena, AID 0.
 pub fn tune<R: Regs>(r: &mut R, info: &Info, c: Chan, s: Saved) -> Result<(), HwError> {
     // `ath9k_hw_init_mfp`: Retry, PwrMgt e MoreData a 0 nell'AAD CCMP dei frame di gestione.
     field(r, 0x8060, 0xFFFF_0000, 16, 0xc7ff)?;
@@ -271,7 +271,8 @@ pub fn tune<R: Regs>(r: &mut R, info: &Info, c: Chan, s: Saved) -> Result<(), Hw
     // Stazione: niente indicazione AP/ad hoc, ricerca chiavi attiva.
     rmw(r, 0x0014, 0, 0x20)?;
     rmw(r, STA_ID1, 0x1000_0000, 0x3_0000)?;
-    synth(r, c)
+    synth(r, c)?;
+    super::pcu::setup(r, c)
 }
 
 /// Sintetizzatore a 2,4 GHz in modo frazionario (`ar9002_hw_set_channel`): canale =
