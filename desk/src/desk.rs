@@ -238,6 +238,8 @@ pub struct Desk {
     login_sel: usize,
     /// Casa cifrata dell'utente (dal kernel). `None`: nessun disco, si entra senza.
     pub home: Option<HomeFn>,
+    /// Spegnimento (`false`) e riavvio (`true`) dal kernel. `None`: voci del menu spente.
+    pub power: Option<fn(bool)>,
     /// Password appena accettata ma la casa è chiusa con un'altra: si chiede quella di prima o
     /// la chiave di recupero.
     reset_pw: Option<String>,
@@ -390,6 +392,7 @@ impl Desk {
             server_dirty: false,
             login_sel: 0,
             home: None,
+            power: None,
             reset_pw: None,
             recovery: String::new(),
             admin_until: None,
@@ -2393,8 +2396,8 @@ impl Desk {
                 MenuItem::new("Applicazioni", "F4", 7).sym(Sym::Grid),
                 MenuItem::sep(),
                 MenuItem::new("Blocca schermo", "Ctrl Cmd Q", 3).sym(Sym::Lock),
-                MenuItem::new("Riavvia…", "", 4).sym(Sym::Rotate).enabled(false),
-                MenuItem::new("Spegni…", "", 5).sym(Sym::Power).enabled(false),
+                MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()),
+                MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()),
             ],
         ));
         let _ = name;
@@ -2663,6 +2666,11 @@ impl Desk {
                 self.open(AppKind::Settings, None);
             }
             3 => self.lock(),
+            4 | 5 => {
+                if let Some(p) = self.power {
+                    p(id == 4);
+                }
+            }
             7 => self.show_overlay(Overlay::Launchpad),
             10 => {
                 self.open(AppKind::About, None);

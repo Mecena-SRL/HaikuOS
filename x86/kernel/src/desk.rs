@@ -89,6 +89,7 @@ pub fn run(f: &Fb) -> ! {
     d.office_store = Some(crate::kfs::carta_write);
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
+    d.power = Some(|r| if r { crate::acpi::reboot() } else { crate::acpi::poweroff() });
     d.set_wall_gen(Some(crate::vgpu::wallpaper));
     d.set_time(now_time());
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
