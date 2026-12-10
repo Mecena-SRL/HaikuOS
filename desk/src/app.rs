@@ -53,7 +53,7 @@ pub const ALL_APPS: [AppKind; 22] =
 
 impl AppKind {
     pub fn name(self) -> &'static str {
-        match self {
+        crate::lang::tr(match self {
             AppKind::Files => "File",
             AppKind::Photos => "Foto",
             AppKind::Music => "Musica",
@@ -78,7 +78,7 @@ impl AppKind {
             AppKind::Server => "Server",
             AppKind::Griglia => "Griglia",
             AppKind::Scena => "Scena",
-        }
+        })
     }
     pub fn icon(self) -> AppIcon {
         match self {
@@ -377,7 +377,7 @@ pub struct MenuItem {
 
 impl MenuItem {
     pub fn new(label: &str, key: &'static str, id: u16) -> MenuItem {
-        MenuItem { label: label.into(), key, id, enabled: true, checked: false, sym: None }
+        MenuItem { label: crate::lang::tr(label).into(), key, id, enabled: true, checked: false, sym: None }
     }
     pub fn sep() -> MenuItem {
         MenuItem { label: String::new(), key: "", id: 0, enabled: false, checked: false, sym: None }
