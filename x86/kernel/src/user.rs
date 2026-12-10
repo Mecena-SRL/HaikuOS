@@ -118,14 +118,14 @@ global_asm!(
     mask = const KSTACK - 1,
 );
 
-// App di prova, codice indipendente dalla posizione. Dati a USER_BASE + 0x1000 = 0x80_0000_1000.
+// App di prova, codice indipendente dalla posizione. Dati a USER_BASE + 0x4000 = 0x80_0000_4000.
 global_asm!(
     ".section .rodata",
     // Chiede 4 thread, 40% GPU, 1 MB RAM; poi esce.
     ".global app_good", ".global app_good_end",
     "app_good:",
-    "lea rdi, [rip + 1f]", "movabs rsi, 0x8000001000", "xor eax, eax", "int 0x80",
-    "lea rdi, [rip + 2f]", "movabs rsi, 0x8000001010", "xor eax, eax", "int 0x80",
+    "lea rdi, [rip + 1f]", "movabs rsi, 0x8000004000", "xor eax, eax", "int 0x80",
+    "lea rdi, [rip + 2f]", "movabs rsi, 0x8000004010", "xor eax, eax", "int 0x80",
     "ud2",
     "1: .byte 1, 4, 0, 40, 0x00, 0x04, 0, 0, 0, 0, 0, 0",
     "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
@@ -143,9 +143,9 @@ global_asm!(
     // Passa al kernel un puntatore nel kernel: rifiutato senza leggerlo. Salva l'esito, esce.
     ".global app_badptr", ".global app_badptr_end",
     "app_badptr:",
-    "mov edi, 0x100000", "movabs rsi, 0x8000001000", "xor eax, eax", "int 0x80",
-    "movabs rcx, 0x8000001020", "mov [rcx], rax",
-    "lea rdi, [rip + 2f]", "movabs rsi, 0x8000001010", "xor eax, eax", "int 0x80",
+    "mov edi, 0x100000", "movabs rsi, 0x8000004000", "xor eax, eax", "int 0x80",
+    "movabs rcx, 0x8000004020", "mov [rcx], rax",
+    "lea rdi, [rip + 2f]", "movabs rsi, 0x8000004010", "xor eax, eax", "int 0x80",
     "ud2",
     "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
     "app_badptr_end:",
@@ -155,7 +155,7 @@ global_asm!(
     ".balign 512",
     ".global app_par", ".global app_par_end",
     "app_par:",
-    "lea rdi, [rip + 1f]", "movabs rsi, 0x8000001000", "xor eax, eax", "int 0x80",
+    "lea rdi, [rip + 1f]", "movabs rsi, 0x8000004000", "xor eax, eax", "int 0x80",
     "mov eax, 1", "int 0x80",
     "ud2",
     "1: .byte 1, 4, 0, 0, 0x00, 0x04, 0, 0, 0, 0, 0, 0",
@@ -174,14 +174,14 @@ global_asm!(
     "mov rsi, rax", "shr rsi, 31", "xor rax, rsi",
     "add r9, rax",
     "inc rcx", "cmp rcx, rdx", "jb 2b",
-    "movabs rax, 0x8000001100", "mov [rax + r8 * 8], r9",
+    "movabs rax, 0x8000004100", "mov [rax + r8 * 8], r9",
     "mov eax, 1", "int 0x80",
     "ud2",
     "app_par_end:",
     // App che non finisce mai: conta all'infinito nei dati. Senza prelazione bloccherebbe il core.
     ".global app_spin", ".global app_spin_end",
     "app_spin:",
-    "movabs rbx, 0x8000001000",
+    "movabs rbx, 0x8000004000",
     "3: inc qword ptr [rbx]", "jmp 3b",
     "app_spin_end:",
     // Thread 0 conta senza fine (dati + 0); gli altri thread fanno poco lavoro e finiscono.
@@ -193,7 +193,7 @@ global_asm!(
     "2: dec ecx", "jnz 2b",
     "mov eax, 1", "int 0x80",
     "ud2",
-    "4: movabs rbx, 0x8000001000",
+    "4: movabs rbx, 0x8000004000",
     "3: inc qword ptr [rbx]", "jmp 3b",
     "app_mixed_end:",
     // Controlla di partire pulita: OR di tutti i registri generali e di xmm0..xmm15 in dati + 0
@@ -206,7 +206,7 @@ global_asm!(
     "por xmm0, xmm7", "por xmm0, xmm8", "por xmm0, xmm9", "por xmm0, xmm10", "por xmm0, xmm11", "por xmm0, xmm12",
     "por xmm0, xmm13", "por xmm0, xmm14", "por xmm0, xmm15",
     "movq rax, xmm0", "or rdi, rax", "punpckhqdq xmm0, xmm0", "movq rax, xmm0", "or rdi, rax",
-    "movabs rbx, 0x8000001000", "mov [rbx], rdi", "mov qword ptr [rbx + 8], 1",
+    "movabs rbx, 0x8000004000", "mov [rbx], rdi", "mov qword ptr [rbx + 8], 1",
     "mov eax, 1", "int 0x80",
     "app_vec_end:",
     ".text",
