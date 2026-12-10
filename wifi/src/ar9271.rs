@@ -109,6 +109,8 @@ pub struct Info {
     pub revision: u8,
     pub mac: [u8; 6],
     pub reg_domain: u16,
+    /// Amplificatore ad alta potenza (`txGainType` 1): sceglie la tabella del guadagno TX.
+    pub tx_gain_high: bool,
 }
 
 /// Identità, accensione ed EEPROM, nell'ordine di `__ath9k_hw_init`.
@@ -131,5 +133,57 @@ pub fn init<R: Regs>(r: &mut R) -> Result<Info, HwError> {
     for i in 0..3 {
         mac[2 * i..2 * i + 2].copy_from_slice(&word(6 + i as u32)?.to_le_bytes());
     }
-    Ok(Info { version, revision, mac, reg_domain })
+    // Byte 31 dell'intestazione: `txGainType`.
+    let tx_gain_high = word(15)? >> 8 == 1;
+    Ok(Info { version, revision, mac, reg_domain, tx_gain_high })
+}
+
+#[path = "ar9271_ini.rs"]
+mod ini;
+
+/// `AR_PHY_ADC_SERIAL_CTL`: convertitori interni o radio esterna.
+const ADC_SERIAL_CTL: u32 = 0x9830;
+
+/// Scritture delle tabelle iniziali per un canale a 2,4 GHz (`ar5008_hw_process_ini` per
+/// l'AR9271 su USB): modo, guadagno TX, parte comune. Poi `ani_writes`.
+pub fn ini_writes(ht40: bool, tx_gain_high: bool) -> impl Iterator<Item = (u32, u32)> {
+    let col = move |&(r, h40, h20): &(u32, u32, u32)| (r, if ht40 { h40 } else { h20 });
+    let gain = if tx_gain_high { &ini::TX_GAIN_HIGH } else { &ini::TX_GAIN_NORMAL };
+    // Banda base verso i chip analogici; l'AR9271 non ha tabella ADDAC.
+    [(0x9800, 7), (ADC_SERIAL_CTL, 1), (ADC_SERIAL_CTL, 0)]
+        .into_iter()
+        .chain(ini::MODES.iter().map(col))
+        .chain(gain.iter().map(col))
+        .chain(ini::COMMON.iter().copied())
+}
+
+/// Registri ANI dell'AR9271 (`ar9002_hw_load_ani_reg`). `AR_PHY_CCK_DETECT` (0xa208) va unito al
+/// valore letto: si tiene solo la soglia del segnale debole CCK (bit 0-5) dalla tabella.
+pub fn ani_writes<R: Regs>(r: &mut R, ht40: bool) -> Result<(), HwError> {
+    for &(reg, h40, h20) in &ini::ANI {
+        let mut v = if ht40 { h40 } else { h20 };
+        if reg == 0xa208 {
+            v = (v & 0x3F) | (r.read(reg).ok_or(HwError::Io)? & !0x3F);
+        }
+        r.write(&[(reg, v)]).ok_or(HwError::Io)?;
+    }
+    Ok(())
+}
+
+/// Scrive `w` a blocchi da 32 (il massimo di un comando WMI qui).
+pub fn write_all<R: Regs>(r: &mut R, w: impl Iterator<Item = (u32, u32)>) -> Result<usize, HwError> {
+    let (mut buf, mut n, mut total) = ([(0, 0); 32], 0, 0);
+    for x in w {
+        buf[n] = x;
+        n += 1;
+        if n == buf.len() {
+            r.write(&buf).ok_or(HwError::Io)?;
+            total += n;
+            n = 0;
+        }
+    }
+    if n > 0 {
+        r.write(&buf[..n]).ok_or(HwError::Io)?;
+    }
+    Ok(total + n)
 }
