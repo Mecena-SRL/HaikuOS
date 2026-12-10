@@ -186,6 +186,8 @@ pub fn init<R: Regs>(r: &mut R) -> Result<Info, HwError> {
 mod ini;
 #[path = "ar9271_reset.rs"]
 pub mod reset;
+#[path = "ar9271_power.rs"]
+pub mod power;
 
 /// `AR_PHY_ADC_SERIAL_CTL`: convertitori interni o radio esterna.
 const ADC_SERIAL_CTL: u32 = 0x9830;
