@@ -1,7 +1,7 @@
 //! Reset della radio su un canale (`ath9k_hw_reset` di ath9k, `hw.c`, per l'AR9271 su USB):
 //! sveglia, reset del chip e PLL, tabelle iniziali e registri del canale. Valori da `reg.h`,
 //! `phy.h`, `ar5008_phy.c`, `ar9002_phy.c` (ISC, vedi l'intestazione di `ar9271.rs`).
-//! Passi ancora da portare, in ordine: potenza TX, calibrazione, ricezione.
+//! Passi ancora da portare, in ordine: calibrazione, ricezione.
 
 use super::{set_reset, HwError, Info, Regs, RTC_FORCE_WAKE, RTC_STATUS, RTC_STATUS_ON};
 
@@ -118,10 +118,11 @@ pub fn start<R: Regs>(r: &mut R, info: &Info, chan: Chan, first: bool) -> Result
         (0x99a4, info.rx_mask as u32),
         (0xa39c, info.rx_mask as u32),
         (0x832c, info.tx_mask as u32),
-        // `ar5008_hw_set_rfmode`: 2,4 GHz dinamico (CCK e OFDM).
-        (PHY_MODE, 0x4),
     ])
     .ok_or(IO)?;
+    super::power::set(r, &info.eep, chan)?;
+    // `ar5008_hw_set_rfmode`: 2,4 GHz dinamico (CCK e OFDM).
+    r.write(&[(PHY_MODE, 0x4)]).ok_or(IO)?;
     Ok(Saved { def_antenna, sta_id1_11b })
 }
 
