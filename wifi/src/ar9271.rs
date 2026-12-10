@@ -108,7 +108,32 @@ pub fn eeprom<R: Regs>(r: &mut R, word: u32) -> Result<u16, HwError> {
     Ok(r.read(EEPROM_STATUS).ok_or(HwError::Io)? as u16)
 }
 
-/// Quel che serve dall'EEPROM: indirizzo MAC e dominio regolatorio.
+/// Byte dell'EEPROM "4k" (`struct ar5416_eeprom_4k`, 376 byte, offset da `eeprom.h`).
+pub const EEP4K_SIZE: usize = 376;
+
+/// EEPROM letta: parole già nell'ordine giusto per i campi a byte; quelli a 16 e 32 bit si
+/// rigirano se la firma era scambiata (`ath9k_hw_4k_check_eeprom`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Eeprom {
+    pub bytes: [u8; EEP4K_SIZE],
+    pub swap: bool,
+}
+
+impl Eeprom {
+    pub fn u8(&self, off: usize) -> u8 {
+        self.bytes[off]
+    }
+    pub fn u16(&self, off: usize) -> u16 {
+        let v = u16::from_le_bytes([self.bytes[off], self.bytes[off + 1]]);
+        if self.swap { v.swap_bytes() } else { v }
+    }
+    pub fn u32(&self, off: usize) -> u32 {
+        let v = u32::from_le_bytes(self.bytes[off..off + 4].try_into().unwrap());
+        if self.swap { v.swap_bytes() } else { v }
+    }
+}
+
+/// Chip ed EEPROM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Info {
     pub version: u16,
@@ -120,6 +145,7 @@ pub struct Info {
     /// Catene di ricezione e trasmissione (l'AR9271 ne ha una: 1).
     pub rx_mask: u8,
     pub tx_mask: u8,
+    pub eep: Eeprom,
 }
 
 /// Identità, accensione ed EEPROM, nell'ordine di `__ath9k_hw_init`.
@@ -135,19 +161,24 @@ pub fn init<R: Regs>(r: &mut R) -> Result<Info, HwError> {
         m if m.swap_bytes() == EEPROM_MAGIC => true,
         m => return Err(HwError::Eeprom(m)),
     };
-    let mut word = |w: u32| eeprom(r, EEP4K + w).map(|v| if swap { v.swap_bytes() } else { v });
-    // Intestazione 4k: lunghezza, somma, versione, capacità, regDmn[2], macAddr[6].
-    let reg_domain = word(4)?;
-    let mut mac = [0u8; 6];
-    for i in 0..3 {
-        mac[2 * i..2 * i + 2].copy_from_slice(&word(6 + i as u32)?.to_le_bytes());
+    let mut e = Eeprom { bytes: [0; EEP4K_SIZE], swap };
+    for w in 0..EEP4K_SIZE / 2 {
+        let v = eeprom(r, EEP4K + w as u32)?;
+        e.bytes[2 * w..2 * w + 2].copy_from_slice(&(if swap { v.swap_bytes() } else { v }).to_le_bytes());
     }
-    // Byte 31 dell'intestazione: `txGainType`.
-    let tx_gain_high = word(15)? >> 8 == 1;
-    // Byte 18 e 19: `rxMask`, `txMask`; il chip ha una catena sola (`fixup_chainmask`).
-    let masks = word(9)?.to_le_bytes();
-    let (rx_mask, tx_mask) = (masks[0] & 1, masks[1] & 1);
-    Ok(Info { version, revision, mac, reg_domain, tx_gain_high, rx_mask: rx_mask.max(1), tx_mask: tx_mask.max(1) })
+    // Somma XOR delle prime `length` parole = 0xffff; versione maggiore 0xE, minore >= 1.
+    let words = (e.u16(0) as usize / 2).min(EEP4K_SIZE / 2);
+    let sum = (0..words).fold(0u16, |s, w| s ^ u16::from_le_bytes([e.bytes[2 * w], e.bytes[2 * w + 1]]));
+    let ver = e.u16(4);
+    if sum != 0xffff || ver >> 12 != 0xE || ver & 0xFFF < 1 {
+        return Err(HwError::Eeprom(sum));
+    }
+    // Intestazione: regDmn[0] a 8, macAddr a 12, rxMask/txMask a 18/19, txGainType a 31.
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(&e.bytes[12..18]);
+    // Il chip ha una catena sola (`fixup_chainmask`).
+    let (rx_mask, tx_mask) = ((e.u8(18) & 1).max(1), (e.u8(19) & 1).max(1));
+    Ok(Info { version, revision, mac, reg_domain: e.u16(8), tx_gain_high: e.u8(31) == 1, rx_mask, tx_mask, eep: e })
 }
 
 #[path = "ar9271_ini.rs"]

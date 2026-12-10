@@ -124,3 +124,160 @@ pub fn start<R: Regs>(r: &mut R, info: &Info, chan: Chan, first: bool) -> Result
     .ok_or(IO)?;
     Ok(Saved { def_antenna, sta_id1_11b })
 }
+
+/// Centro del sintetizzatore: il primario, o a metà tra primario e secondario a 40 MHz
+/// (`ath9k_hw_get_channel_centers`, spostamento di 10 MHz).
+pub fn synth_center(c: Chan) -> u32 {
+    match c.ht40 {
+        None => c.mhz as u32,
+        Some(true) => c.mhz as u32 + 10,
+        Some(false) => c.mhz as u32 - 10,
+    }
+}
+
+/// Mantissa ed esponente della pendenza (`ath9k_hw_get_delta_slope_vals`, aritmetica a 32 bit
+/// senza segno come in C).
+fn slope(coef: u32) -> (u32, u32) {
+    let top = (1..32u32).rev().find(|&e| (coef >> e) & 1 != 0).unwrap_or(0);
+    let exp = 14u32.wrapping_sub(top.wrapping_sub(24));
+    let man = coef.wrapping_add(1u32.wrapping_shl(24u32.wrapping_sub(exp).wrapping_sub(1)));
+    (man.wrapping_shr(24u32.wrapping_sub(exp)), exp.wrapping_sub(16))
+}
+
+/// Campo `mask` (spostamento `s`) di `reg` a `v` (`REG_RMW_FIELD`).
+fn field<R: Regs>(r: &mut R, reg: u32, mask: u32, s: u32, v: u32) -> Result<(), HwError> {
+    rmw(r, reg, (v << s) & mask, mask)
+}
+
+/// Pendenza per l'OFDM (`ar5008_hw_set_delta_slope`), anche per il GI corto (coefficiente × 0,9).
+fn delta_slope<R: Regs>(r: &mut R, c: Chan) -> Result<(), HwError> {
+    let coef = 0x6400_0000 / synth_center(c);
+    let (m, e) = slope(coef);
+    field(r, 0x9814, 0xFFFE_0000, 17, m)?;
+    field(r, 0x9814, 0x0001_E000, 13, e)?;
+    let (m, e) = slope(9 * coef / 10);
+    field(r, 0x99d0, 0x0007_FFF0, 4, m)?;
+    field(r, 0x99d0, 0xF, 0, e)
+}
+
+/// Spurie della scheda (`ar9002_hw_spur_mitigate`): la prima frequenza spuria dell'EEPROM
+/// vicina al canale accende i filtri; nessuna = solo il mux CCK spento.
+fn spur<R: Regs>(r: &mut R, info: &Info, c: Chan) -> Result<(), HwError> {
+    let freq = synth_center(c) as i32;
+    let bound = if c.ht40.is_some() { 19 } else { 10 };
+    // `spurChans` a 100 nell'EEPROM: 5 voci da 4 byte (frequenza ×10 da 2300 MHz, poi limiti).
+    let bb = (0..5)
+        .map(|i| info.eep.u16(100 + 4 * i))
+        .take_while(|&f| f != 0x8000)
+        .map(|f| f as i32 / 10 + 2300 - freq)
+        .find(|d| -bound < *d && *d < bound);
+    rmw(r, 0xa22c, 0, 0x40)?;
+    let Some(bb) = bb else { return Ok(()) };
+    let bin = bb * 320;
+    rmw(r, 0x9920, 0xF000_0000, 0)?;
+    r.write(&[(0x994c, 0xFF << 18 | 0x2_0000 | 0xFF << 9 | 0x100 | 40)]).ok_or(IO)?;
+    let (sd, off) = match c.ht40 {
+        Some(_) if bb < 0 => (1, bb + 10),
+        Some(_) => (0, bb - 10),
+        None => (0, bb),
+    };
+    let phase = (bb * if c.ht40.is_some() { 262144 } else { 524288 } / 10) as u32 & 0xF_FFFF;
+    let freq_sd = ((off * 2048) / 44) as u32 & 0x3ff;
+    r.write(&[(0x99a0, 0x4000_0000 | (freq_sd << 20) & 0x3FF0_0000 | phase), (0x99c0, sd << 28)]).ok_or(IO)?;
+    cmn_spur(r, bin)
+}
+
+/// Maschere di pilota, canale e Viterbi intorno alla spuria (`ar5008_hw_cmn_spur_mitigate`,
+/// indici compresi quelli ripetuti dell'originale).
+fn cmn_spur<R: Regs>(r: &mut R, bin: i32) -> Result<(), HwError> {
+    let (mut w, mut n) = ([(0u32, 0u32); 24], 0);
+    let mut push = |x: (u32, u32)| {
+        w[n] = x;
+        n += 1;
+    };
+    let (pilot, chans) = ([0x9980, 0x9984, 0xa3b0, 0xa3b4], [0x9998, 0x999c, 0x99d4, 0x99d8]);
+    let (mut cur, upper, lower) = (-6000, bin + 100, bin - 100);
+    for i in 0..4 {
+        let mut mask = 0u32;
+        for bp in 0..30 {
+            if cur > lower && cur < upper {
+                mask |= 1 << bp;
+            }
+            cur += 100;
+        }
+        cur += [0, 100, 0, 0][i];
+        push((pilot[i], mask));
+        push((chans[i], mask));
+    }
+    let (mut m, mut p) = ([0u32; 123], [0u32; 123]);
+    let (mut vit, upper, lower) = (6100, bin + 120, bin - 120);
+    for _ in 0..123 {
+        if vit > lower && vit < upper {
+            let amt = ((vit - bin).abs() < 75) as u32;
+            if vit < 0 { m[(vit / 100).unsigned_abs() as usize] = amt } else { p[(vit / 100) as usize] = amt }
+        }
+        vit -= 100;
+    }
+    // Ogni maschera: (indice, spostamento) come nell'originale.
+    let pack = |a: &[u32; 123], idx: &[(usize, u32)]| idx.iter().fold(0, |t, &(i, s)| t | a[i].checked_shl(s).unwrap_or(0));
+    let seq = |from: usize, to: usize, top: u32| -> [(usize, u32); 16] {
+        core::array::from_fn(|k| if from + k <= to { (from + k, top - 2 * k as u32) } else { (0, 32) })
+    };
+    let m1 = pack(&m, &seq(46, 61, 30));
+    let m2 = pack(&m, &[(31, 28), (32, 26), (33, 24), (34, 22), (35, 20), (36, 18), (37, 16), (48, 14), (39, 12), (40, 10), (41, 8), (42, 6), (43, 4), (44, 2), (45, 0)]);
+    let m3 = pack(&m, &[(16, 30), (16, 28), (18, 26), (18, 24), (20, 22), (20, 20), (22, 18), (22, 16), (24, 14), (24, 12), (25, 10), (26, 8), (27, 6), (28, 4), (29, 2), (30, 0)]);
+    let m4 = pack(&m, &seq(0, 15, 30));
+    let rev = |hi: usize, n: usize, top: u32| -> [(usize, u32); 16] {
+        core::array::from_fn(|k| if k < n { (hi - k, top - 2 * k as u32) } else { (0, 32) })
+    };
+    let p1 = pack(&p, &rev(15, 15, 28));
+    let p2 = pack(&p, &rev(30, 15, 28));
+    let p3 = pack(&p, &rev(45, 15, 28));
+    let p4 = pack(&p, &rev(61, 16, 30));
+    for (a, b, v) in [(0x9900, 0xa3a0, m1), (0x9904, 0xa3a4, m2), (0x9908, 0xa3a8, m3), (0x990c, 0xa3ac, m4), (0x9988, 0xa3b8, p1), (0x998c, 0xa3bc, p2), (0x9990, 0xa3c0, p3), (0x9994, 0xa3c4, p4)] {
+        push((a, v));
+        push((b, v));
+    }
+    r.write(&w).ok_or(IO)
+}
+
+/// Sintonia, dopo `start` (in `ath9k_hw_reset`: MFP, pendenza, spurie, poi i valori della
+/// scheda, modo stazione, sintetizzatore). Modo stazione senza BSSID: indirizzo nostro, maschera
+/// piena, AID 0.
+pub fn tune<R: Regs>(r: &mut R, info: &Info, c: Chan, s: Saved) -> Result<(), HwError> {
+    // `ath9k_hw_init_mfp`: Retry, PwrMgt e MoreData a 0 nell'AAD CCMP dei frame di gestione.
+    field(r, 0x8060, 0xFFFF_0000, 16, 0xc7ff)?;
+    delta_slope(r, c)?;
+    spur(r, info, c)?;
+    // `ath9k_hw_reset_opmode`: RTS di base, MIC, ricerca chiavi multicast; i 16 bit bassi sono
+    // la parte alta del MAC.
+    rmw(r, STA_ID1, s.sta_id1_11b | 0x0080_0000 | 0x0800_0000 | 0x8000_0000, !0xFFFF)?;
+    let m = info.mac;
+    let hi = r.read(STA_ID1).ok_or(IO)? & !0xFFFF;
+    r.write(&[
+        (0x8000, u32::from_le_bytes([m[0], m[1], m[2], m[3]])),
+        (STA_ID1, hi | u16::from_le_bytes([m[4], m[5]]) as u32),
+        (0x80e0, 0xFFFF_FFFF), // AR_BSSMSKL
+        (0x80e4, 0xFFFF),      // AR_BSSMSKU
+        (DEF_ANTENNA, s.def_antenna),
+        (0x8008, 0), // AR_BSS_ID0
+        (0x800c, 0), // AR_BSS_ID1 con AID 0
+        (0x0080, !0), // AR_ISR: tutto pulito
+        (0x8018, 0x700), // AR_RSSI_THR
+    ])
+    .ok_or(IO)?;
+    // Stazione: niente indicazione AP/ad hoc, ricerca chiavi attiva.
+    rmw(r, 0x0014, 0, 0x20)?;
+    rmw(r, STA_ID1, 0x1000_0000, 0x3_0000)?;
+    synth(r, c)
+}
+
+/// Sintetizzatore a 2,4 GHz in modo frazionario (`ar9002_hw_set_channel`): canale =
+/// freq × 2^16 / 15; canale 14 (2484) con lo spettro giapponese del CCK.
+fn synth<R: Regs>(r: &mut R, c: Chan) -> Result<(), HwError> {
+    let f = synth_center(c);
+    let keep = r.read(0x9874).ok_or(IO)? & 0xC000_0000;
+    let txctl = r.read(0xa204).ok_or(IO)?;
+    r.write(&[(0xa204, if f == 2484 { txctl | 0x10 } else { txctl & !0x10 })]).ok_or(IO)?;
+    r.write(&[(0x9874, keep | 1 << 29 | 1 << 28 | f * 0x10000 / 15)]).ok_or(IO)
+}
