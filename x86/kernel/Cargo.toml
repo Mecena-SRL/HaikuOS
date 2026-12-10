@@ -45,6 +45,7 @@ sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
 haiku-blk = { path = "../../blk" }
 haiku-wifi = { path = "../../wifi" }
+haiku-nvgr = { path = "../../nvgr" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
 

@@ -577,6 +577,7 @@ pub(super) fn run(c: &mut Ce) {
         let b = q.bootstrap(FECS, "FECS").and_then(|_| q.bootstrap(GPCCS, "GPCCS"));
         if b.is_ok() {
             log("[ok] NVIDIA: FECS e GPCCS caricati da SEC2 (firme LS accettate)");
+            log(&super::gr::topology(r).map_or_else(|e| format!("[nv] {}", e), |t| super::gr::topo_line(&t)));
         }
         let u = q.unload();
         b.and(u)
@@ -590,5 +591,5 @@ pub(super) fn run(c: &mut Ce) {
         Ok(()) => log("[ok] NVIDIA: SEC2 fermo, WPR riaperta (ACR unload su PMU)"),
         Err(e) => log(&format!("[nv] ACR unload: {} (la WPR resta chiusa, fuori dallo schermo)", e)),
     }
-    log("[nv] GR: liste sw_*, contesto d'oro e PASCAL_COMPUTE_B non ancora scritti, fermo qui");
+    log("[nv] GR: avvio dei falcon, contesto d'oro e PASCAL_COMPUTE_B non ancora scritti, fermo qui");
 }
