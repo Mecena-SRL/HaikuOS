@@ -10,7 +10,7 @@ Usare il firmware del produttore solo per far funzionare l'hardware. Il firmware
 - parlare con l'esterno (rete, radio, disco) se non per la funzione del dispositivo;
 - cambiare regole o stato del sistema.
 
-Non aggiriamo protezioni, firme o licenze del produttore. Usiamo solo firmware ridistribuibile.
+Non aggiriamo protezioni, firme o licenze del produttore. **Firmware chiuso permesso** (decisione di Ivan, 03/12/2026): anche proprietario (NVIDIA, Qualcomm, Broadcom), sempre e solo dentro questa sandbox. Se la licenza vieta di ridistribuirlo, non lo mettiamo nell'immagine: lo prende l'utente dal produttore e il sistema lo verifica con l'impronta.
 
 ## Due tipi di firmware
 
@@ -50,11 +50,12 @@ Non aggiriamo protezioni, firme o licenze del produttore. Usiamo solo firmware r
 1. Elenco dei blob con impronta e licenza (formato e controllo all'avvio). Primo passo fatto per NVIDIA: `fwbox.rs` (tar dal modulo GRUB `nvfw`, BLAKE2s, misura, driver proprietario, `LICENCE.nvidia` obbligatoria). Manca: pagine in sola lettura, elenco per gli altri driver.
 2. ~~IOMMU su x86 (VT-d) in QEMU.~~ Primo passo fatto: `x86/kernel/src/iommu.rs`, prova `test-iommu.sh`. Manca: dominio per driver con solo i buffer concessi (mappa e smappa a ogni concessione, costo **da verificare**).
 3. SMMU su ARM64 in QEMU (`virt,iommu=smmuv3`).
-4. Primo firmware vero di tipo A: Wi-Fi con firmware ridistribuibile (**da verificare** quale chip).
+4. Primo firmware vero di tipo A: Wi-Fi (anche chiuso, es. Broadcom) (**da verificare** quale chip).
 5. Interprete AML minimo per lo spegnimento e le batterie.
 
 ## Cosa non facciamo
 
 - Modificare, decompilare o sbloccare firmware chiuso.
-- Caricare firmware non nell'elenco o con licenza che vieta la ridistribuzione.
+- Caricare firmware non nell'elenco.
+- Ridistribuire noi firmware la cui licenza lo vieta.
 - Dare al firmware accesso a rete, file o memoria di altri.
