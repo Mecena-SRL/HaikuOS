@@ -91,7 +91,7 @@ pub fn app_space(app: usize, pages: &[u64]) -> Option<u64> {
         let (l1, l2, l3) = (&mut (*addr_of_mut!(AL1))[app], &mut (*addr_of_mut!(AL2))[app], &mut (*addr_of_mut!(AL3))[app]);
         l3.0 = [0; 512];
         for (i, &a) in pages.iter().enumerate() {
-            l3.0[i] = a | PAGE | AF | SH_INNER | NORMAL | PXN | if i == 0 { AP_RO } else { AP_EL0_RW | UXN };
+            l3.0[i] = a | PAGE | AF | SH_INNER | NORMAL | PXN | if i < haiku_mk::userland::CODE_PAGES { AP_RO } else { AP_EL0_RW | UXN };
         }
         l2.0 = [0; 512];
         l2.0[0] = l3 as *const Table as u64 | TABLE;

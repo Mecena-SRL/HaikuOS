@@ -146,15 +146,15 @@ global_asm!(
     mask = const KSTACK - 1,
 );
 
-// App di prova, codice indipendente dalla posizione. Dati a USER_BASE + 0x1000 = 0x8000_1000.
+// App di prova, codice indipendente dalla posizione. Dati a USER_BASE + 0x4000 = 0x8000_4000.
 global_asm!(
     ".section .rodata",
     ".balign 4",
     // Chiede 4 thread, 40% GPU, 1 MB RAM; poi esce.
     ".global app_good", ".global app_good_end",
     "app_good:",
-    "adr x0, 1f", "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
-    "adr x0, 2f", "mov x1, #0x1010", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "adr x0, 1f", "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "adr x0, 2f", "mov x1, #0x4010", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
     "brk #1",
     "1: .byte 1, 4, 0, 40, 0x00, 0x04, 0, 0, 0, 0, 0, 0",
     "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
@@ -173,9 +173,9 @@ global_asm!(
     // Passa al kernel un suo puntatore: rifiutato senza leggerlo. Salva l'esito, esce.
     ".global app_badptr", ".global app_badptr_end",
     "app_badptr:",
-    "mov x0, #0x40200000", "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
-    "mov x2, #0x1020", "movk x2, #0x8000, lsl #16", "str x0, [x2]",
-    "adr x0, 2f", "mov x1, #0x1010", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "mov x0, #0x40200000", "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "mov x2, #0x4020", "movk x2, #0x8000, lsl #16", "str x0, [x2]",
+    "adr x0, 2f", "mov x1, #0x4010", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
     "brk #1",
     "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
     ".balign 4",
@@ -186,7 +186,7 @@ global_asm!(
     ".balign 512",
     ".global app_par", ".global app_par_end",
     "app_par:",
-    "adr x0, 1f", "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "adr x0, 1f", "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
     "mov x8, #1", "svc #0",
     "brk #1",
     "1: .byte 1, 4, 0, 0, 0x00, 0x04, 0, 0, 0, 0, 0, 0",
@@ -205,14 +205,14 @@ global_asm!(
     "eor x14, x14, x14, lsr #31",
     "add x12, x12, x14",
     "add x10, x10, #1", "cmp x10, x11", "b.lo 2b",
-    "mov x1, #0x1100", "movk x1, #0x8000, lsl #16", "str x12, [x1, x9, lsl #3]",
+    "mov x1, #0x4100", "movk x1, #0x8000, lsl #16", "str x12, [x1, x9, lsl #3]",
     "mov x8, #1", "svc #0",
     "brk #1",
     "app_par_end:",
     // Gira per sempre contando in dati + 0: si ferma solo col timer.
     ".global app_spin", ".global app_spin_end",
     "app_spin:",
-    "mov x1, #0x1000", "movk x1, #0x8000, lsl #16",
+    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16",
     "3: ldr x2, [x1]", "add x2, x2, #1", "str x2, [x1]", "b 3b",
     "app_spin_end:",
     // Controlla di partire pulita: OR di x1..x30, v0..v31, FPSR e FPCR in dati + 0 (deve essere 0),
@@ -227,7 +227,7 @@ global_asm!(
     ".endr",
     "umov x1, v0.d[0]", "umov x2, v0.d[1]", "orr x0, x0, x1", "orr x0, x0, x2",
     "mrs x1, fpsr", "mrs x2, fpcr", "orr x0, x0, x1", "orr x0, x0, x2",
-    "mov x1, #0x1000", "movk x1, #0x8000, lsl #16", "mov x2, #1", "stp x0, x2, [x1]",
+    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x2, #1", "stp x0, x2, [x1]",
     "mov x8, #1", "svc #0",
     "app_vec_end:",
     ".text",
@@ -453,7 +453,7 @@ fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
         // SAFETY: indirizzo di una statica del kernel (identità fisico = virtuale).
         *p = unsafe { addr_of!((*addr_of!(APAGES))[app as usize][i]) as u64 };
     }
-    mmu::sync_icache(pa[0], PAGE as u64);
+    mmu::sync_icache(pa[0], (userland::CODE_PAGES * PAGE) as u64);
     let Some(ttbr) = mmu::app_space(app as usize, &pa) else { return false };
     // SAFETY: l'app non gira mentre si scrive il suo TTBR0.
     unsafe { (*addr_of_mut!(TTBRS))[app as usize] = ttbr };
@@ -593,7 +593,7 @@ pub fn elf_selftest() -> bool {
         return false;
     };
     // SAFETY: indirizzo della pagina del codice (identità fisico = virtuale).
-    mmu::sync_icache(unsafe { addr_of!((*addr_of!(APAGES))[APP as usize][0]) as u64 }, PAGE as u64);
+    mmu::sync_icache(unsafe { addr_of!((*addr_of!(APAGES))[APP as usize][0]) as u64 }, (userland::CODE_PAGES * PAGE) as u64);
     let ok = run_thread(APP, 0, entry) == EXITED && with_mono(|m| userland::ciao_ok(m, APP, &mut space(APP)) && m.idle());
     if ok {
         // Finestra disegnata dall'app, una riga ogni due: '#' testo, '.' bordo.

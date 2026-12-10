@@ -15,8 +15,12 @@ pub const APP: u8 = 1;
 pub const MAX_APPS: usize = 4;
 /// Thread per app: uno stack a testa.
 pub const MAX_THREADS: usize = 4;
+/// Pagine di codice (sola lettura, eseguibili): 16 KB.
+pub const CODE_PAGES: usize = 4;
+/// Pagine di dati (scrivibili, non eseguibili): 64 KB, contigue (pixel della finestra compresi).
+pub const DATA_PAGES: usize = 16;
 /// Pagine di un'app: codice, dati, uno stack per thread.
-pub const PAGES: usize = 2 + MAX_THREADS;
+pub const PAGES: usize = CODE_PAGES + DATA_PAGES + MAX_THREADS;
 /// Esito di un'app uscita da sola. Un guasto dà `1 + codice` dell'architettura.
 pub const EXITED: u64 = 0;
 /// Esito di una chiamata con puntatori fuori dall'app: rifiutata senza leggere.
@@ -33,6 +37,11 @@ impl Page {
     pub const ZERO: Page = Page([0; PAGE]);
 }
 
+/// Zona di una pagina: codice, dati o lo stack di un thread. Un accesso non attraversa zone.
+fn zone(p: usize) -> usize {
+    if p < CODE_PAGES { 0 } else if p < CODE_PAGES + DATA_PAGES { 1 } else { p }
+}
+
 /// Memoria dell'app vista dal kernel: codice a `base`, dati dopo, poi uno stack per thread.
 pub struct Space<'a> {
     pub base: u64,
@@ -41,39 +50,44 @@ pub struct Space<'a> {
 
 impl Space<'_> {
     pub fn data_va(&self) -> u64 {
-        self.base + PAGE as u64
+        self.base + (CODE_PAGES * PAGE) as u64
     }
 
     /// Cima dello stack del thread `t` (`< MAX_THREADS`).
     pub fn stack_top(&self, t: usize) -> u64 {
-        self.base + ((3 + t.min(MAX_THREADS - 1)) * PAGE) as u64
+        self.base + ((CODE_PAGES + DATA_PAGES + 1 + t.min(MAX_THREADS - 1)) * PAGE) as u64
     }
 
-    /// Byte dell'app in `[va, va+len)`, dentro una sola pagina; `write` vietato sul codice.
-    /// `None` se esce dall'app.
+    /// Byte dell'app in `[va, va+len)`, dentro una sola zona (codice, dati o uno stack);
+    /// `write` vietato sul codice. `None` se esce dall'app o attraversa due zone.
     pub fn bytes(&mut self, va: u64, len: usize, write: bool) -> Option<&mut [u8]> {
         let off = usize::try_from(va.checked_sub(self.base)?).ok()?;
-        let (p, o) = (off / PAGE, off % PAGE);
-        if p >= PAGES || o.checked_add(len)? > PAGE || (write && p == 0) {
+        let end = off.checked_add(len)?;
+        let (p, last) = (off / PAGE, end.saturating_sub(1) / PAGE);
+        if end > PAGES * PAGE || zone(p) != zone(last) || (write && zone(p) == 0) {
             return None;
         }
-        Some(&mut self.pages[p].0[o..o + len])
+        // SAFETY: `pages` è un array contiguo di pagine; l'intervallo è dentro.
+        let all = unsafe { core::slice::from_raw_parts_mut(self.pages.as_mut_ptr() as *mut u8, PAGES * PAGE) };
+        Some(&mut all[off..end])
     }
 
     /// Carica il programma (resto della pagina = `fill`, istruzione che fa guasto) e azzera il resto.
     pub fn load(&mut self, prog: &[u8], fill: &[u8]) {
-        let (code, rest) = self.pages.split_at_mut(1);
-        for (i, b) in code[0].0.iter_mut().enumerate() {
-            *b = fill[i % fill.len()];
+        for (k, p) in self.pages.iter_mut().enumerate() {
+            p.0 = [0; PAGE];
+            if k < CODE_PAGES {
+                for (i, b) in p.0.iter_mut().enumerate() {
+                    *b = fill[i % fill.len()];
+                }
+            }
         }
         let n = prog.len().min(PAGE);
-        code[0].0[..n].copy_from_slice(&prog[..n]);
-        for p in rest.iter_mut() {
-            p.0 = [0; PAGE];
-        }
+        self.pages[0].0[..n].copy_from_slice(&prog[..n]);
     }
-    /// Carica un eseguibile ELF64 per `machine`: codice (non scrivibile) nella prima pagina, dati
-    /// (non eseguibili) nella seconda; ogni segmento sta in una pagina. Restituisce l'ingresso.
+    /// Carica un eseguibile ELF64 per `machine`: codice (non scrivibile) nelle prime `CODE_PAGES`
+    /// pagine, dati (non eseguibili) nelle `DATA_PAGES` dopo; ogni segmento sta in una zona.
+    /// Restituisce l'ingresso.
     pub fn load_elf(&mut self, elf: &[u8], machine: u16, fill: &[u8]) -> Option<u64> {
         use haiku_elfload::{parse64, PF_W, PF_X};
         let img = parse64(elf, machine).ok()?;
@@ -81,18 +95,27 @@ impl Space<'_> {
         for seg in img.segments() {
             let seg = seg.ok()?;
             let off = usize::try_from(seg.vaddr.checked_sub(self.base)?).ok()?;
-            let (p, o) = (off / PAGE, off % PAGE);
             let len = usize::try_from(seg.memsz).ok()?;
-            let ok_page = if p == 0 { seg.flags & PF_W == 0 } else { p == 1 && seg.flags & PF_X == 0 };
-            if !ok_page || o.checked_add(len)? > PAGE {
+            let (z, end) = (zone(off / PAGE), off.checked_add(len)?);
+            let ok = match z {
+                0 => seg.flags & PF_W == 0 && end <= CODE_PAGES * PAGE,
+                1 => seg.flags & PF_X == 0 && end <= (CODE_PAGES + DATA_PAGES) * PAGE,
+                _ => false,
+            };
+            if len == 0 {
+                continue;
+            }
+            if !ok {
                 return None;
             }
-            let dst = &mut self.pages[p].0[o..o + len];
+            // SAFETY: come in `bytes`.
+            let all = unsafe { core::slice::from_raw_parts_mut(self.pages.as_mut_ptr() as *mut u8, PAGES * PAGE) };
+            let dst = &mut all[off..end];
             let n = seg.file.len();
             dst[..n].copy_from_slice(seg.file);
             dst[n..].fill(0);
         }
-        (img.entry.checked_sub(self.base)? < PAGE as u64).then_some(img.entry)
+        (img.entry.checked_sub(self.base)? < (CODE_PAGES * PAGE) as u64).then_some(img.entry)
     }
 }
 
@@ -230,7 +253,7 @@ impl Monolith {
         let call = Call::decode(&buf);
         let r = match call {
             Some(c @ Call::Draw { .. }) => {
-                let page = sp.bytes(sp.data_va(), PAGE, false).unwrap_or(&mut []);
+                let page = sp.bytes(sp.data_va(), DATA_PAGES * PAGE, false).unwrap_or(&mut []);
                 draw_with_data(&self.sb, &mut self.win, app, c, page)
             }
             Some(Call::Input) => input_with(&self.sb, &mut self.keys, app),
@@ -335,10 +358,12 @@ mod tests {
         assert!(sp.bytes(0x1000_0000, 12, false).is_some());
         assert!(sp.bytes(0x1000_0000, 12, true).is_none(), "codice in sola lettura");
         assert!(sp.bytes(0x0fff_fff8, 12, false).is_none());
-        assert!(sp.bytes(0x1000_0ffc, 12, false).is_none(), "a cavallo codice/dati");
+        let data = 0x1000_0000 + (CODE_PAGES * PAGE) as u64;
+        assert!(sp.bytes(data - 4, 12, false).is_none(), "a cavallo codice/dati");
+        assert!(sp.bytes(data + PAGE as u64 - 4, 8, true).is_some(), "dati contigui su più pagine");
         let end = 0x1000_0000 + (PAGES * PAGE) as u64;
         assert!(sp.bytes(end - 4, 8, true).is_none(), "oltre l'ultimo stack");
-        assert!(sp.bytes(0x1000_1ffc, 8, true).is_none(), "a cavallo tra due pagine");
+        assert!(sp.bytes(end - PAGE as u64 - 4, 8, true).is_none(), "a cavallo tra due stack");
         assert!(sp.bytes(end - 8, 8, true).is_some());
         assert_eq!(sp.stack_top(MAX_THREADS - 1), end);
         assert!(sp.bytes(u64::MAX - 4, 12, false).is_none());
@@ -354,11 +379,11 @@ mod tests {
         sp.load(&prog, &[0xCC]);
         let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
         assert!(m.launch(APP, &TEST_APP));
-        assert_eq!(m.call(APP, &mut sp, 0x1000_0000, 0x1000_1000), (0, false));
-        assert_eq!(m.call(APP, &mut sp, 0x1000_0010, 0x1000_1010), (0, true));
+        assert_eq!(m.call(APP, &mut sp, 0x1000_0000, 0x1000_4000), (0, false));
+        assert_eq!(m.call(APP, &mut sp, 0x1000_0010, 0x1000_4010), (0, true));
         assert!(good_reply(&mut sp));
         assert!(m.idle());
-        assert_eq!(m.call(APP, &mut sp, 0x4000, 0x1000_1000).0, EFAULT);
+        assert_eq!(m.call(APP, &mut sp, 0x4000, 0x1000_4000).0, EFAULT);
         assert_eq!(m.call(APP, &mut sp, 0x1000_0000, 0x1000_0000).0, EFAULT, "risposta nel codice");
     }
 
@@ -386,15 +411,15 @@ mod tests {
         prog[..12].copy_from_slice(&draw(2, 3, 2));
         prog[16..28].copy_from_slice(&draw(62, 3, 2));
         sp.load(&prog, &[0xCC]);
-        sp.pages[1].0[..6].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        sp.pages[CODE_PAGES].0[..6].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
         let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
         assert!(m.launch(APP, &TEST_APP));
-        let reply = |sp: &mut Space| Reply::decode(sp.bytes(0x1000_1800, CALL_BYTES, false).unwrap());
-        m.call(APP, &mut sp, 0x1000_0000, 0x1000_1800);
+        let reply = |sp: &mut Space| Reply::decode(sp.bytes(0x1000_4800, CALL_BYTES, false).unwrap());
+        m.call(APP, &mut sp, 0x1000_0000, 0x1000_4800);
         assert_eq!(reply(&mut sp), Some(Reply::Ok));
         let w = &m.win.0[APP as usize];
         assert_eq!((&w[WIN_W + 2..WIN_W + 5], &w[2 * WIN_W + 2..2 * WIN_W + 5]), (&[1, 2, 3][..], &[4, 5, 6][..]));
-        m.call(APP, &mut sp, 0x1000_0010, 0x1000_1800);
+        m.call(APP, &mut sp, 0x1000_0010, 0x1000_4800);
         assert_eq!(reply(&mut sp), Some(Reply::Denied(Deny::BadCall)), "fuori dalla finestra");
         assert!(!m.win.draw(APP, 0, 0, 0, 1, &[]) && !m.win.draw(APP, 0, 0, 2, 2, &[1]), "misure sbagliate");
     }

@@ -121,7 +121,7 @@ pub fn harden() -> Result<bool, &'static str> {
     Ok(has_nx)
 }
 
-/// Spazio dell'app `app`: `pages[0]` codice (sola lettura, eseguibile), il resto dati e stack
+/// Spazio dell'app `app`: `pages[..CODE_PAGES]` codice (sola lettura, eseguibile), il resto dati e stack
 /// (scrivibili, non eseguibili), da `USER_BASE`. Il kernel resta senza bit utente: il ring 3 non lo
 /// tocca. Pagine fisiche = memoria del kernel (identità). Restituisce il CR3 dell'app. Dopo `harden`.
 pub fn app_space(app: usize, pages: &[u64]) -> Result<u64, &'static str> {
@@ -139,7 +139,7 @@ pub fn app_space(app: usize, pages: &[u64]) -> Result<u64, &'static str> {
         );
         upt.0 = [0; 512];
         for (i, &a) in pages.iter().enumerate() {
-            upt.0[i] = a | P | U | if i == 0 { 0 } else { W | nx };
+            upt.0[i] = a | P | U | if i < haiku_mk::userland::CODE_PAGES { 0 } else { W | nx };
         }
         upd.0 = [0; 512];
         upd.0[0] = upt as *const Table as u64 | P | W | U;
