@@ -269,7 +269,7 @@ struct Ls {
     flags: usize,
 }
 
-fn get(p: &str) -> Result<&'static [u8], String> {
+pub(super) fn get(p: &str) -> Result<&'static [u8], String> {
     fwbox::get(MANIFEST.name, p)
 }
 

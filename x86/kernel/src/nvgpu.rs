@@ -21,6 +21,8 @@ use crate::{fb, paging, pci, timer};
 
 #[cfg(feature = "nv-ce")]
 mod acr;
+#[cfg(feature = "nv-ce")]
+mod gr;
 
 pub const MANIFEST: Manifest = Manifest {
     name: "gpu-nvidia",
@@ -259,6 +261,10 @@ pub fn init() -> bool {
         Some(Ok((n, b))) => log(&format!("[ok] firmware NVIDIA: {} file verificati (BLAKE2s), {} KB, modulo nvfw", n, b >> 10)),
         Some(Err(e)) => log(&format!("[nv] firmware: {}", e)),
         None => {}
+    }
+    #[cfg(feature = "nv-ce")]
+    if crate::mem::fw_module().is_some() {
+        log(&gr::load().map_or_else(|e| format!("[nv] {}", e), |l| gr::summary(&l)));
     }
     let mut found = Vec::new();
     pci::scan(|d| {
