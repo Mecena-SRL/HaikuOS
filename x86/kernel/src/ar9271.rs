@@ -1,0 +1,185 @@
+//! Chiavetta Wi-Fi Atheros AR9271 (driver Linux ath9k_htc) su xHCI: riconoscimento, endpoint,
+//! firmware aperto `htc_9271-1.4.0.fw` dalla sandbox firmware (`fwbox`), avvio HTC e versione
+//! del firmware via WMI. Il protocollo è in `haiku_wifi::htc` (sans-io, provato con vettori).
+//! Radio, scansione e WPA vengono dopo. Mai provato su una chiavetta vera.
+
+use alloc::format;
+use core::ptr::copy_nonoverlapping;
+
+use haiku_wifi::htc::{self, Htc, Wmi, WmiIn};
+
+use crate::blkdev::Dma;
+use crate::console::puts;
+use crate::xhci::{Dev, Hc, Ring, EVT_TRANSFER, IOC, ISP, RING, TRB_NORMAL};
+
+pub const DRIVER: &str = "wifi-ar9271";
+const FW: &str = "htc_9271-1.4.0.fw";
+/// Pipe nell'ordine degli anelli: TX, RX, REG_IN, REG_OUT.
+const PIPES: [u8; 4] = [htc::PIPE_TX, htc::PIPE_RX, htc::PIPE_REG_IN, htc::PIPE_REG_OUT];
+const REG_IN: usize = 2;
+const REG_OUT: usize = 3;
+/// Buffer: uscita a 0, ingresso a 4 KB.
+const IN_BUF: usize = 4096;
+
+pub struct Ar9271 {
+    hc: Hc,
+    dev: Dev,
+    rings: [Ring; 4],
+    _ring_mem: Dma,
+    bufs: Dma,
+    pub htc: Htc,
+    pub wmi: Wmi,
+}
+
+/// DCI xHCI di un endpoint (2 × numero + direzione IN).
+fn dci(addr: u8) -> u32 {
+    2 * (addr & 0xF) as u32 + (addr >> 7) as u32
+}
+
+/// Endpoint delle quattro pipe dalla configurazione: (indirizzo, tipo xHCI, pacchetto, intervallo).
+fn endpoints(cfg: &[u8]) -> Option<[(u8, u32, u32, u32); 4]> {
+    let mut eps = [(0u8, 0u32, 0u32, 0u32); 4];
+    let mut i = 0;
+    while i + 2 <= cfg.len() {
+        let len = cfg[i] as usize;
+        if len < 2 || i + len > cfg.len() {
+            break;
+        }
+        let x = &cfg[i..i + len];
+        if x[1] == 5 && len >= 7 {
+            if let Some(k) = PIPES.iter().position(|&p| p == x[2]) {
+                let kind = (x[3] & 3) as u32 + if x[2] & 0x80 != 0 { 4 } else { 0 };
+                let interval = if x[3] & 3 == 3 { crate::xhci::interval(true, x[6]) } else { 0 };
+                eps[k] = (x[2], kind, (u16::from_le_bytes([x[4], x[5]]) & 0x7FF) as u32, interval);
+            }
+        }
+        i += len;
+    }
+    eps.iter().all(|e| e.0 != 0).then_some(eps)
+}
+
+impl Ar9271 {
+    /// Trasferimento su una pipe (`len` byte dal buffer d'uscita o nel buffer d'ingresso).
+    fn xfer(&mut self, k: usize, len: usize, us: u64) -> Option<usize> {
+        let at = self.bufs.phys + if PIPES[k] & 0x80 != 0 { IN_BUF as u64 } else { 0 };
+        let trb = self.rings[k].push(at, len as u32, TRB_NORMAL << 10 | IOC | ISP);
+        let (slot, d) = (self.dev.slot, dci(PIPES[k]));
+        self.hc.ring_db(slot, d);
+        let e = self.hc.wait(us, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == d && e.param == trb)?;
+        matches!(e.code(), 1 | 13).then(|| len.saturating_sub((e.status & 0xFF_FFFF) as usize))
+    }
+
+    fn send(&mut self, k: usize, m: &[u8]) -> Option<()> {
+        // SAFETY: `bufs` è nostro, 8 KB; `m` sta nella metà d'uscita.
+        unsafe { copy_nonoverlapping(m.as_ptr(), self.bufs.phys as *mut u8, m.len().min(IN_BUF)) };
+        (self.xfer(k, m.len(), 500_000)? == m.len()).then_some(())
+    }
+
+    /// Un messaggio da REG_IN (al più 64 byte), copiato in `out`.
+    fn recv(&mut self, out: &mut [u8; 64], us: u64) -> Option<usize> {
+        let n = self.xfer(REG_IN, 64, us)?;
+        // SAFETY: il controller ha scritto `n` ≤ 64 byte nella metà d'ingresso.
+        unsafe { copy_nonoverlapping((self.bufs.phys as usize + IN_BUF) as *const u8, out.as_mut_ptr(), n) };
+        Some(n)
+    }
+
+    /// Firmware nella RAM della chiavetta (richieste di controllo), poi avvio HTC fino a SETUP DONE.
+    fn start(&mut self, fw: &[u8]) -> Result<(), &'static str> {
+        for (req, value, part) in htc::firmware_steps(fw) {
+            self.hc.ctrl_buf_mut(part.len()).copy_from_slice(part);
+            self.hc.control(&mut self.dev, 0x40, req, value, 0, part.len() as u16).ok_or("firmware rifiutato")?;
+        }
+        let (mut msg, mut out) = ([0u8; 64], [0u8; 64]);
+        // Il firmware parte e manda READY; poi un CONNECT per servizio.
+        while !self.htc.done() {
+            let n = self.recv(&mut msg, 2_000_000).ok_or("HTC: nessuna risposta")?;
+            match self.htc.receive(&msg[..n], &mut out) {
+                Ok(Some(m)) => self.send(REG_OUT, &out[..m]).ok_or("HTC: invio fallito")?,
+                Ok(None) => {}
+                Err(_) => return Err("HTC: risposta inattesa"),
+            }
+        }
+        Ok(())
+    }
+
+    /// Versione del firmware (WMI GET_FW_VERSION): (maggiore, minore).
+    fn fw_version(&mut self) -> Option<(u16, u16)> {
+        let mut out = [0u8; 64];
+        let (n, seq) = self.wmi.command(&mut out, self.htc.ep[htc::SVC_WMI], htc::WMI_GET_FW_VERSION, &[])?;
+        self.send(REG_OUT, &out[..n])?;
+        let mut msg = [0u8; 64];
+        for _ in 0..4 {
+            let m = self.recv(&mut msg, 500_000)?;
+            if let Some(WmiIn::Reply { seq: s, body, .. }) = htc::wmi_parse(&msg[..m]) {
+                if s == seq && body.len() >= 4 {
+                    return Some((u16::from_be_bytes([body[0], body[1]]), u16::from_be_bytes([body[2], body[3]])));
+                }
+            }
+        }
+        None
+    }
+
+    /// Porta `p`: se c'è un AR9271, endpoint configurati. Altrimenti il controller torna indietro.
+    fn attach(mut hc: Hc, p: usize) -> Result<Ar9271, Hc> {
+        let Some(mut d) = hc.address(p) else { return Err(hc) };
+        let eps = (|| {
+            let b = hc.control(&mut d, 0x80, 6, 0x0100, 0, 18).filter(|&n| n >= 18).map(|_| hc.ctrl_buf(18))?;
+            let id = (u16::from_le_bytes([b[8], b[9]]), u16::from_le_bytes([b[10], b[11]]));
+            if !htc::USB_IDS.contains(&id) {
+                return None;
+            }
+            puts(&format!("[wifi] AR9271 {:04x}:{:04x} sulla porta {}\n", id.0, id.1, p));
+            let n = hc.config_desc(&mut d, 0)?;
+            endpoints(hc.ctrl_buf(n))
+        })();
+        let parts = eps.and_then(|e| Some((e, Dma::new(2)?, Dma::new(1)?)));
+        let Some((eps, ring_mem, bufs)) = parts else {
+            hc.disable(d);
+            return Err(hc);
+        };
+        // Quattro anelli da 4 KB (`RING` TRB da 16 byte) nella stessa memoria.
+        let at = |k: usize| ring_mem.phys + (k * RING * 16) as u64;
+        let rings = core::array::from_fn(|k| Ring::new(at(k) as usize));
+        let list: [_; 4] = core::array::from_fn(|k| (eps[k].0, eps[k].1, eps[k].2, eps[k].3, at(k)));
+        if !hc.configure(&mut d, 1, &list) {
+            puts("[wifi] AR9271: configurazione USB rifiutata\n");
+            hc.disable(d);
+            return Err(hc);
+        }
+        Ok(Ar9271 { hc, dev: d, rings, _ring_mem: ring_mem, bufs, htc: Htc::default(), wmi: Wmi::default() })
+    }
+}
+
+static mut DEV: Option<Ar9271> = None;
+
+/// Cerca una chiavetta AR9271 su ogni controller xHCI libero e la avvia se il firmware c'è.
+pub fn init() {
+    let mut found = None;
+    crate::xhci::Hc::each(|base| {
+        let Some(mut hc) = Hc::init(base) else { return false };
+        for p in 1..=hc.ports {
+            match Ar9271::attach(hc, p) {
+                Ok(a) => {
+                    found = Some(a);
+                    return true;
+                }
+                Err(h) => hc = h,
+            }
+        }
+        false
+    });
+    let Some(mut a) = found else { return };
+    let fw = match crate::fwbox::get(DRIVER, FW) {
+        Ok(f) => f,
+        Err(e) => return puts(&format!("[wifi] AR9271 ferma: firmware {}\n", e)),
+    };
+    match a.start(fw) {
+        Ok(()) => {
+            let v = a.fw_version().map_or(alloc::string::String::from("?"), |(x, y)| format!("{}.{}", x, y));
+            puts(&format!("[ok] wifi AR9271: firmware {} avviato, HTC pronto ({} crediti)\n", v, a.htc.credits));
+            // SAFETY: chiamata una volta all'avvio, dal core 0, prima di chiunque la legga.
+            unsafe { *core::ptr::addr_of_mut!(DEV) = Some(a) };
+        }
+        Err(e) => puts(&format!("[wifi] AR9271: {}\n", e)),
+    }
+}

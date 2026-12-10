@@ -272,7 +272,7 @@ impl Hc {
     }
 
     /// Aspetta un evento che soddisfa `ok`; gli altri si scartano (solo durante la configurazione).
-    fn wait(&mut self, us: u64, ok: impl Fn(&Event) -> bool) -> Option<Event> {
+    pub fn wait(&mut self, us: u64, ok: impl Fn(&Event) -> bool) -> Option<Event> {
         let end = crate::timer::now_us() + us;
         loop {
             match self.event() {
@@ -320,6 +320,11 @@ impl Hc {
 
     pub fn ctrl_buf(&self, n: usize) -> &[u8] {
         unsafe { core::slice::from_raw_parts(self.at(CTRL_BUF) as *const u8, n.min(4096)) }
+    }
+
+    /// Buffer di controllo da riempire prima di una richiesta OUT.
+    pub fn ctrl_buf_mut(&mut self, n: usize) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.at(CTRL_BUF) as *mut u8, n.min(4096)) }
     }
 
     /// Scrive un contesto (8 dword) nel contesto di ingresso, all'indice `i` (0 = controllo).
@@ -409,7 +414,7 @@ impl Hc {
     }
 
     /// Attiva gli endpoint `eps` = (indirizzo, tipo xHCI, pacchetto max, intervallo, anello) e la
-    /// configurazione `config`. Tipi: 2 bulk OUT, 6 bulk IN, 7 interrupt IN.
+    /// configurazione `config`. Tipi: 2 bulk OUT, 3 interrupt OUT, 6 bulk IN, 7 interrupt IN.
     pub fn configure(&mut self, d: &mut Dev, config: u8, eps: &[(u8, u32, u32, u32, u64)]) -> bool {
         let dci = |addr: u8| 2 * (addr & 0xF) as u32 + (addr >> 7) as u32;
         self.clear_in_ctx();
@@ -421,7 +426,7 @@ impl Hc {
         let slot1 = unsafe { read_volatile((d.at(0) + 4) as *const u32) };
         self.in_ctx(1, [(slot0 & !(0x1F << 27)) | last << 27, slot1, 0, 0, 0, 0, 0, 0]);
         for &(addr, kind, mps, interval, ring) in eps {
-            let avg = if kind == 7 { 8 | mps << 16 } else { 1024 };
+            let avg = if kind & 3 == 3 { 8 | mps << 16 } else { 1024 };
             let deq = ring | 1;
             self.in_ctx(1 + dci(addr) as usize, [interval << 16, 3 << 1 | kind << 3 | mps << 16, deq as u32, (deq >> 32) as u32, avg, 0, 0, 0]);
         }
