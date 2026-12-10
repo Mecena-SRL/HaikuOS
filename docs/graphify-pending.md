@@ -22,3 +22,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Lingue: `desk/src/lang.rs` (`Lang`, `set`, `get`, `tr`, tabella `EN`), `tr` in `MenuItem::new`, `AppKind::name`, `app_menus`, `settings.rs` (riga Lingua, id 94/95), `HAIKU_LANG=en` in `desk/examples/preview.rs`.
 - Tasti alle app isolate: `mk/src/sandbox.rs` (`Call::Input`, `Reply::Key`, trait `Keys`, `input_with`), `mk/src/userland.rs` (`KeyQueue`, `Monolith::keys`), `mk/tests/app_input.rs`.
 - App isolata nella scrivania: `apps/punto/` (ELF in `apps/bin/punto-*.elf`), `desk/src/apps/iso.rs` (`Iso`, `Hooks`, `set_hooks`), `AppKind::Isolata`, `x86/kernel/src/user.rs` (`iso_frame`, `iso_key`, slot 3), `x86/kernel/src/desk.rs` (ganci), `mk/src/sandbox.rs` (`KEY_UP..KEY_RIGHT`).
+- Chiusura e Idle delle app isolate: `desk/src/apps/iso.rs` (`Hooks::close`, `Drop`), `x86/kernel/src/user.rs` (`iso_close`, `Idle` → `SLICE_LEFT = 1` in `user_call`), `apps/punto` (chiama `Idle`).

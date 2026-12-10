@@ -386,6 +386,11 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
         unsafe { user_leave(KILLED) };
     }
     let (r, exited) = with_mono(|m| m.call(app, &mut space(app), msg, reply));
+    // `Idle` sul core 0: il turno finisce al prossimo tick (≤ 1 ms) invece che dopo `SLICE_TICKS`.
+    if idt::cpu() == 0 && with_mono(|_| space(app).bytes(msg, 1, false).is_some_and(|b| b[0] == 2)) {
+        // SAFETY: SLICE_LEFT è solo del core 0.
+        unsafe { *addr_of_mut!(SLICE_LEFT) = 1 };
+    }
     if exited {
         close(app); // `Exit`: l'app intera
         // SAFETY: come sopra.
@@ -835,6 +840,14 @@ pub fn iso_frame(px: &mut [u8; userland::WIN_W * userland::WIN_H]) -> bool {
     }
     with_mono(|m| px.copy_from_slice(&m.win.0[ISO as usize]));
     true
+}
+
+/// Finestra chiusa: l'app si ferma, quote e slot tornano al sistema.
+pub fn iso_close() {
+    // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_ENTRY`.
+    unsafe { *addr_of_mut!(ISO_ENTRY) = 0 };
+    close(ISO);
+    crate::console::puts("[iso] app isolata chiusa\n");
 }
 
 /// Tasto per l'app isolata (coda nel monolite, 16 al massimo).

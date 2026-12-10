@@ -10,6 +10,8 @@ const H: usize = 32;
 const WANT: [u8; 12] = [1, 1, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0];
 const DRAW: [u8; 12] = [4, 0, 0, 0, 0, W as u8, 0, H as u8, 0, 0, 0, 0];
 const INPUT: [u8; 12] = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// `Idle`: niente da fare, il turno può finire subito.
+const IDLE: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 /// Frecce (`haiku_mk::sandbox::KEY_*`): su, giù, sinistra, destra.
 const UP: u32 = 0x11_0000;
 
@@ -57,7 +59,11 @@ extern "C" fn _start() -> ! {
         }
         call(&INPUT, &mut out.reply);
         dirty = out.reply[0] == 0x85;
-        if dirty {
+        if !dirty {
+            call(&IDLE, &mut out.reply);
+            continue;
+        }
+        {
             match u32::from_le_bytes([out.reply[1], out.reply[2], out.reply[3], out.reply[4]]).wrapping_sub(UP) {
                 0 => p.1 = p.1.saturating_sub(1).max(2),
                 1 => p.1 = (p.1 + 1).min(H - 3),
