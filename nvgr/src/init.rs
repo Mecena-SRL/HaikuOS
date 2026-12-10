@@ -1,7 +1,8 @@
 //! Registri iniziali di GR (`gf100_gr_init` con le funzioni di `gp104_gr`, usate anche dalla
 //! GP106 della GTX 1060): MMU dei GPC, lista `sw_nonctx`, zcull, LTC e FBP attivi, maschera
-//! PES, eccezioni di FECS, GPC, TPC, PPC e ROP. Si ferma prima di ZBC e dell'avvio dei falcon
-//! (`gf100_gr_init_ctxctl`), che vengono dopo.
+//! PES, eccezioni di FECS, GPC, TPC, PPC e ROP; poi avvio di FECS e GPCCS già caricati da SEC2
+//! (`gf100_gr_init_ctxctl_ext`). ZBC (tabelle di cancellazione rapida per il 3D) è saltato: il
+//! calcolo non lo usa.
 
 use crate::topo::{gpc_unit, Topo};
 
@@ -11,6 +12,8 @@ pub trait Bar {
     fn wr(&mut self, a: u32, v: u32);
     /// GR fermo entro 2 s (`gf100_gr_wait_idle`); il kernel ripete `idle` col suo orologio.
     fn wait_idle(&mut self) -> bool;
+    /// Rilegge `a` per al massimo 2 s finché `ok` è vero; `None` allo scadere.
+    fn poll(&mut self, a: u32, ok: fn(u32) -> bool) -> Option<u32>;
     fn mask(&mut self, a: u32, m: u32, v: u32) {
         let o = self.rd(a);
         self.wr(a, o & !m | v);
@@ -146,4 +149,41 @@ fn zcull<B: Bar>(b: &mut B, t: &Topo) {
         b.wr(gpc_unit(g, 0x0918), magic);
     }
     b.wr(gpc_bcast(0x3fd4), magic);
+}
+
+/// Misure chieste a FECS, in byte: contesto, zcull, contatori.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Sizes {
+    pub image: u32,
+    pub zcull: u32,
+    pub pm: u32,
+}
+
+const FECS: u32 = 0x40_9000;
+const GPCCS: u32 = 0x41_a000;
+
+/// Metodo a FECS: `0x409800` azzerato, dato in `0x409500`, metodo in `0x409504`.
+fn method<B: Bar>(b: &mut B, m: u32, data: u32) {
+    for (a, v) in [(FECS + 0x800, 0), (FECS + 0x500, data), (FECS + 0x504, m)] {
+        b.wr(a, v);
+    }
+}
+
+/// Avvia GPCCS e FECS (`nvkm_falcon_v1_start`), aspetta FECS pronto, mette il watchdog al
+/// massimo e chiede le misure (metodi 0x10, 0x16, 0x25). Il PMC di GP10x non ha `unk260`.
+pub fn ctxctl<B: Bar>(b: &mut B) -> Result<Sizes, &'static str> {
+    for a in [FECS + 0x800, GPCCS + 0x10c, FECS + 0x10c] {
+        b.wr(a, 0);
+    }
+    for f in [GPCCS, FECS] {
+        let alias = b.rd(f + 0x100) & 0x40 != 0;
+        b.wr(f + if alias { 0x130 } else { 0x100 }, 2);
+    }
+    b.poll(FECS + 0x800, |v| v & 1 != 0).ok_or("FECS non parte")?;
+    method(b, 0x21, 0x7fff_ffff);
+    let mut size = |m| {
+        method(b, m, 0);
+        b.poll(FECS + 0x800, |v| v != 0).ok_or("FECS non risponde alle misure")
+    };
+    Ok(Sizes { image: size(0x10)?, zcull: size(0x16)?, pm: size(0x25)? })
 }

@@ -97,10 +97,21 @@ impl haiku_nvgr::init::Bar for super::Bar0 {
         let mut r = *self;
         super::acr::wait(2_000_000, || haiku_nvgr::init::idle(&mut r))
     }
+    fn poll(&mut self, a: u32, ok: fn(u32) -> bool) -> Option<u32> {
+        let (r, mut v) = (*self, 0);
+        super::acr::wait(2_000_000, || ok({ v = r.rd(a as usize); v })).then_some(v)
+    }
 }
 
-/// Registri iniziali di GR (`gf100_gr_init` fino alle eccezioni), poi la riga d'avvio.
+/// Registri iniziali di GR (`gf100_gr_init` fino alle eccezioni), avvio di FECS e GPCCS e misure
+/// del contesto; la riga d'avvio.
 pub fn init(r: super::Bar0, t: &haiku_nvgr::topo::Topo) -> String {
-    let res = load().and_then(|l| haiku_nvgr::init::gr(&mut { r }, t, av(l.nonctx)).map_err(String::from));
-    res.map_or_else(|e| format!("[nv] GR: {}", e), |_| String::from("[ok] GR: registri iniziali scritti (MMU dei GPC, sw_nonctx, zcull, eccezioni)"))
+    let mut b = r;
+    let res = load()
+        .and_then(|l| haiku_nvgr::init::gr(&mut b, t, av(l.nonctx)).map_err(String::from))
+        .and_then(|_| haiku_nvgr::init::ctxctl(&mut b).map_err(String::from));
+    res.map_or_else(
+        |e| format!("[nv] GR: {}", e),
+        |s| format!("[ok] GR: registri scritti, FECS e GPCCS avviati; contesto {} KB, zcull {} B, contatori {} B", s.image / 1024, s.zcull, s.pm),
+    )
 }

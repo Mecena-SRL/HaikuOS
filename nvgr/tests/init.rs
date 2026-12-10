@@ -1,6 +1,6 @@
 //! Registri iniziali di GR confrontati con `gf100_gr_init` di nouveau (funzioni `gp104_gr`):
 //! stesse scritture nello stesso ordine, con letture finte uguali nei due lati.
-use haiku_nvgr::init::{gr, Bar};
+use haiku_nvgr::init::{ctxctl, gr, Bar, Sizes};
 use haiku_nvgr::topo::{gpc_unit, Topo};
 
 /// (TPC per GPC, numero di scritture del C, FNV-1a 64 del testo "(0xa, 0xv),\n" del C).
@@ -79,6 +79,9 @@ impl Bar for Rec {
     fn wait_idle(&mut self) -> bool {
         true
     }
+    fn poll(&mut self, _: u32, _: fn(u32) -> bool) -> Option<u32> {
+        None
+    }
 }
 
 fn topo(tpc: &[u32]) -> Topo {
@@ -115,6 +118,53 @@ fn occupato() {
         fn rd(&mut self, _: u32) -> u32 { 0 }
         fn wr(&mut self, _: u32, _: u32) {}
         fn wait_idle(&mut self) -> bool { false }
+        fn poll(&mut self, _: u32, _: fn(u32) -> bool) -> Option<u32> { None }
     }
     assert!(gr(&mut Busy, &topo(&[5, 5]), core::iter::empty()).is_err());
+}
+
+/// FECS finto: pronto dopo l'avvio, risponde ai metodi di misura in `0x409800`.
+struct Fecs(Vec<(u32, u32)>, u32);
+impl Bar for Fecs {
+    fn rd(&mut self, a: u32) -> u32 {
+        if a == 0x40_9100 { 0x40 } else { 0 }
+    }
+    fn wr(&mut self, a: u32, v: u32) {
+        self.0.push((a, v));
+        self.1 = match (a, v) {
+            (0x40_9130, 2) => 1,
+            (0x40_9504, 0x10) => 0x4_0000,
+            (0x40_9504, 0x16) => 0x1000,
+            (0x40_9504, 0x25) => 0x200,
+            (0x40_9800, 0) => 0,
+            _ => self.1,
+        };
+    }
+    fn wait_idle(&mut self) -> bool {
+        true
+    }
+    fn poll(&mut self, a: u32, ok: fn(u32) -> bool) -> Option<u32> {
+        assert_eq!(a, 0x40_9800);
+        Some(self.1).filter(|&v| ok(v))
+    }
+}
+
+#[test]
+fn avvio_fecs() {
+    let mut b = Fecs(Vec::new(), 0);
+    assert_eq!(ctxctl(&mut b), Ok(Sizes { image: 0x4_0000, zcull: 0x1000, pm: 0x200 }));
+    // GPCCS senza alias (0x100), FECS con alias (0x130), come `nvkm_falcon_v1_start`.
+    let w = &b.0;
+    assert_eq!(w[..6], [(0x40_9800, 0), (0x41_a10c, 0), (0x40_910c, 0), (0x41_a100, 2), (0x40_9130, 2), (0x40_9800, 0)]);
+    assert_eq!(w[6..8], [(0x40_9500, 0x7fff_ffff), (0x40_9504, 0x21)]);
+    assert_eq!(w.len(), 8 + 9);
+    // FECS che non parte.
+    struct Morto;
+    impl Bar for Morto {
+        fn rd(&mut self, _: u32) -> u32 { 0 }
+        fn wr(&mut self, _: u32, _: u32) {}
+        fn wait_idle(&mut self) -> bool { true }
+        fn poll(&mut self, _: u32, _: fn(u32) -> bool) -> Option<u32> { None }
+    }
+    assert!(ctxctl(&mut Morto).is_err());
 }
