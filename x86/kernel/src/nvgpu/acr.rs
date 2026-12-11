@@ -580,7 +580,11 @@ pub(super) fn run(c: &mut Ce) {
             match super::gr::topology(r) {
                 Ok(t) => {
                     log(&super::gr::topo_line(&t));
-                    log(&super::gr::init(r, &t));
+                    let g = super::gr::init(r, &t).and_then(|z| {
+                        log(&format!("[ok] GR: registri scritti, FECS e GPCCS avviati; contesto {} KB, zcull {} B, contatori {} B", z.image / 1024, z.zcull, z.pm));
+                        super::gr::golden(c, &t, z.image)
+                    });
+                    log(&g.unwrap_or_else(|e| format!("[nv] GR: {}", e)));
                 }
                 Err(e) => log(&format!("[nv] {}", e)),
             }
@@ -597,5 +601,5 @@ pub(super) fn run(c: &mut Ce) {
         Ok(()) => log("[ok] NVIDIA: SEC2 fermo, WPR riaperta (ACR unload su PMU)"),
         Err(e) => log(&format!("[nv] ACR unload: {} (la WPR resta chiusa, fuori dallo schermo)", e)),
     }
-    log("[nv] GR: ZBC, avvio dei falcon, contesto d'oro e PASCAL_COMPUTE_B non ancora scritti, fermo qui");
+    log("[nv] GR: ZBC, canale di GR e PASCAL_COMPUTE_B non ancora scritti, fermo qui");
 }
