@@ -1,0 +1,15 @@
+[package]
+name = "orologio"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Orologio isolato: ora, cronometro e timer fuori dal kernel, finestra 160x240.
+# Si compila con `apps/build.sh`.
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

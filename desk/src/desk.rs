@@ -569,6 +569,7 @@ impl Desk {
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
             AppKind::Browser => Box::new(apps::web::Web::new()),
             AppKind::Calendar => Box::new(apps::calendar::Calendar::new()),
+            AppKind::Clock if apps::iso::ready() => Box::new(apps::iso::Iso::new(2)),
             AppKind::Clock => Box::new(apps::clock::Clock::new()),
             AppKind::Contacts => Box::new(apps::contacts::Contacts::new()),
             AppKind::Mail => Box::new(apps::mail::Mail::new()),
