@@ -56,3 +56,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ora alle app isolate: `mk/src/sandbox.rs` (`Call::Time` op 9, `Reply::Time` 0x86), `mk/src/userland.rs` (`Monolith::clock`), `x86/kernel/src/user.rs` (`iso_frame` aggiorna l'ora), `mk/tests/app_input.rs`.
 - Wi-Fi AR9271 (trasmissione): `wifi/src/ar9271_tx.rs` (`vap`, `node`, `rates`, `attach`, `add_ap`, `frame` = `ath9k_htc_tx_start`), `wifi/tests/tx.rs`; `x86/kernel/src/ar9271.rs` (`tx`, sonda in `scan`).
 - Slot dinamici delle app isolate: `mk/src/userland.rs` (`MAX_APPS` = 6, `Monolith` con `MAX_APPS`), `x86/kernel/src/user.rs` (`ISO_SLOT`, `iso_slot`: slot libero da 2 in su all'apertura).
+- Secure Boot: `x86/scripts/mkiso.sh` (firma `EFI/BOOT/*.EFI` in `/efi.img` con `sbsign`, `HAIKU_SB_KEY`/`HAIKU_SB_CERT`, `--disable-shim-lock`, `build/sb/db.cer`), `x86/scripts/test-secure-boot.sh` (OVMF secboot, `virt-fw-vars`), `docs/secure-boot.md`.
