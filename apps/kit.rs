@@ -77,6 +77,7 @@ pub const T_SEP: u8 = 3;
 pub const T_CONTROL: u8 = 4;
 pub const T_ACCENT: u8 = 5;
 pub const T_RED: u8 = 6;
+pub const T_FIELD: u8 = 8;
 pub const T_WHITE: u8 = 9;
 
 /// Comandi di disegno scritti all'inizio della pagina dati, poi mandati con `Paint`.
