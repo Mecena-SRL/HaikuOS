@@ -6,6 +6,8 @@ struct Chip {
     regs: HashMap<u32, u32>,
     eeprom: Vec<u16>,
     writes: Vec<(u32, u32)>,
+    /// Comandi WMI ricevuti, con la posizione nelle scritture.
+    cmds: Vec<(u16, Vec<u8>, usize)>,
 }
 
 impl Chip {
@@ -18,7 +20,7 @@ impl Chip {
         h[4] = 0x0037; // regDmn
         h[6..9].copy_from_slice(&[0x2200, 0x4433, 0x6655]); // 00:22:33:44:55:66
         h[9] = 0x0101; // rxMask, txMask
-        Chip { regs: HashMap::from([(0x4020, srev)]), eeprom: seal(e, swap), writes: vec![] }
+        Chip { regs: HashMap::from([(0x4020, srev)]), eeprom: seal(e, swap), writes: vec![], cmds: vec![] }
     }
 }
 
@@ -64,6 +66,10 @@ impl Regs for Chip {
         Some(())
     }
     fn delay_us(&mut self, _: u32) {}
+    fn wmi(&mut self, cmd: u16, body: &[u8]) -> Option<()> {
+        self.cmds.push((cmd, body.to_vec(), self.writes.len()));
+        Some(())
+    }
 }
 
 // SREV di un AR9271 1.1: formato lungo, versione 0x140 << 12, revisione 1.
@@ -205,4 +211,33 @@ fn valori_della_scheda() {
     let rf3 = c.regs[&0x7828];
     assert_eq!((rf3 >> 18 & 7, rf3 >> 15 & 7, rf3 >> 12 & 7, rf3 >> 21 & 7), (5, 3, 2, 4));
     assert_eq!(c.regs[&0x782c] >> 29, 6);
+}
+
+/// Frequenze e AID come `ieee80211_channel_to_freq_khz` e `ath9k_hw_write_associd` (C eseguito).
+#[test]
+fn cambio_di_canale() {
+    let f: Vec<u16> = (1..=14).map(chan::mhz).collect();
+    assert_eq!(f, [2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472, 2484]);
+    let mut c = Chip::new(SREV, false);
+    let info = init(&mut c).unwrap();
+    c.regs.insert(0x7044, 0x2);
+    c.writes.clear();
+    let bss = Some(([0x02, 0x11, 0x22, 0x33, 0x44, 0x55], 0xc123));
+    chan::set(&mut c, &info, chan::chan(11), rx::FILTER_STA, bss).unwrap();
+    // Come `ath9k_htc_set_channel`: firmware fermo, reset, ricezione, modo, interruzioni.
+    let ids: Vec<u16> = c.cmds.iter().map(|x| x.0).collect();
+    assert_eq!(ids, [4, 0xb, 0xd, 0xc, 0xf, 5]);
+    assert_eq!(c.cmds[4].1, [0, 1]);
+    assert!(c.cmds[2].2 == 0 && c.cmds[3].2 > 600, "reset tra STOP e START_RECV");
+    assert_eq!(c.regs[&0x9874] & 0xFFFFF, 2462 * 0x10000 / 15 & 0xFFFFF);
+    assert_eq!((c.regs[&0x8008], c.regs[&0x800c]), (0x33221102, 0x1235544));
+    assert_eq!(c.regs[&0x803c], rx::FILTER_STA);
+    // Senza firmware il cambio si ferma subito.
+    struct NoFw(Chip);
+    impl Regs for NoFw {
+        fn read(&mut self, r: u32) -> Option<u32> { self.0.read(r) }
+        fn write(&mut self, w: &[(u32, u32)]) -> Option<()> { self.0.write(w) }
+        fn delay_us(&mut self, _: u32) {}
+    }
+    assert_eq!(chan::set(&mut NoFw(c), &info, chan::chan(1), 0, None), Err(HwError::Io));
 }
