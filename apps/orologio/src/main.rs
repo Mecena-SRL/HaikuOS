@@ -57,19 +57,6 @@ impl Clock {
     }
 }
 
-/// `n` in decimale con almeno `d` cifre, scritto in `b` da `i`; restituisce la fine.
-fn num(b: &mut [u8], mut i: usize, n: u32, d: u32) -> usize {
-    let mut p = 1;
-    while p * 10 <= n || p < 10u32.pow(d - 1) {
-        p *= 10;
-    }
-    while p > 0 {
-        b[i] = b'0' + (n / p % 10) as u8;
-        (i, p) = (i + 1, p / 10);
-    }
-    i
-}
-
 /// mm:ss, con i decimi se `tenth`.
 fn mmss(b: &mut [u8; 12], ms: u32, tenth: bool) -> usize {
     let s = ms / 1000;
