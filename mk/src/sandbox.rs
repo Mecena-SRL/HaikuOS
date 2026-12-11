@@ -65,6 +65,8 @@ pub const KEY_UP: u32 = 0x11_0000;
 pub const KEY_DOWN: u32 = KEY_UP + 1;
 pub const KEY_LEFT: u32 = KEY_UP + 2;
 pub const KEY_RIGHT: u32 = KEY_UP + 3;
+pub const KEY_PGUP: u32 = KEY_UP + 4;
+pub const KEY_PGDN: u32 = KEY_UP + 5;
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (pixel della finestra).
 pub const KEY_CLICK: u32 = 0x2000_0000;
 
@@ -86,8 +88,8 @@ pub enum Reply {
     Data(u16),
     /// Tasto per l'app (codice Unicode o tasto speciale). Nessun tasto: `Ok`.
     Key(u32),
-    /// Risposta a `Time`: millisecondi dall'avvio, secondi del giorno.
-    Time { ms: u32, day_s: u32 },
+    /// Risposta a `Time`: millisecondi dall'avvio, secondi del giorno, data (anno dal 2000, mese, giorno).
+    Time { ms: u32, day_s: u32, date: [u8; 3] },
     Denied(Deny),
 }
 
@@ -226,10 +228,11 @@ impl Reply {
                 b[0] = 0x85;
                 b[1..5].copy_from_slice(&k.to_le_bytes());
             }
-            Reply::Time { ms, day_s } => {
+            Reply::Time { ms, day_s, date } => {
                 b[0] = 0x86;
                 b[1..5].copy_from_slice(&ms.to_le_bytes());
                 b[5..9].copy_from_slice(&day_s.to_le_bytes());
+                b[9..12].copy_from_slice(&date);
             }
             Reply::Denied(d) => {
                 b[0] = 0x82;
@@ -252,7 +255,7 @@ impl Reply {
             (0x83, _) => Some(Reply::Ok),
             (0x84, _) => Some(Reply::Data(u16::from_le_bytes([b[1], b[2]]))),
             (0x85, _) => Some(Reply::Key(u32::from_le_bytes([b[1], b[2], b[3], b[4]]))),
-            (0x86, _) => Some(Reply::Time { ms: u32::from_le_bytes([b[1], b[2], b[3], b[4]]), day_s: u32::from_le_bytes([b[5], b[6], b[7], b[8]]) }),
+            (0x86, _) => Some(Reply::Time { ms: u32::from_le_bytes([b[1], b[2], b[3], b[4]]), day_s: u32::from_le_bytes([b[5], b[6], b[7], b[8]]), date: [b[9], b[10], b[11]] }),
             _ => None,
         }
     }

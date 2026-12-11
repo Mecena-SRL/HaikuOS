@@ -21,11 +21,12 @@ pub struct Prog {
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
 }
-pub const PROGS: [Prog; 4] = [
+pub const PROGS: [Prog; 5] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
     Prog { title: "Calcolatrice", w: 300, h: 430, kind: AppKind::Calculator, vec: true },
     Prog { title: "Orologio", w: 360, h: 360, kind: AppKind::Clock, vec: true },
     Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
+    Prog { title: "Calendario", w: 640, h: 480, kind: AppKind::Calendar, vec: true },
 ];
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 const KEY_CLICK: u32 = 0x2000_0000;
@@ -170,6 +171,8 @@ impl App for Iso {
             Key::Down => KEY_UP + 1,
             Key::Left => KEY_UP + 2,
             Key::Right => KEY_UP + 3,
+            Key::PgUp => KEY_UP + 4,
+            Key::PgDn => KEY_UP + 5,
             Key::Char(c) => c as u32,
             Key::Enter => 13,
             Key::Backspace => 8,
@@ -219,7 +222,8 @@ impl App for Iso {
 ///   altrimenti punti), colore u8, stile u8 (bit 0 grassetto, bit 1 a destra in w), n u8, poi n byte UTF-8.
 /// - `3` pulsante della scrivania: x, y, w, h (u16), principale u8, n u8, etichetta UTF-8.
 /// Colori del tema: 0 finestra, 1 testo, 2 testo secondario, 3 separatore, 4 controllo,
-/// 5 accento, 6 rosso, 7 verde, 8 campo, 9 bianco.
+/// 5 accento, 6 rosso, 7 verde, 8 campo, 9 bianco, 10 selezione, 11 barra laterale, 12 testo terziario.
+/// - `4` cerchio: centro x, y (u16), raggio u8, colore u8.
 pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8]) {
     let n = px.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
     let Some(mut c) = px.get(2..2 + n) else { return };
@@ -233,6 +237,9 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8])
         6 => th.red,
         7 => th.green,
         8 => th.field,
+        10 => th.sel_soft,
+        11 => th.sidebar,
+        12 => th.text3,
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
@@ -268,6 +275,10 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8])
                 let s = core::str::from_utf8(&c[11..11 + c[10] as usize]).unwrap_or("?");
                 crate::ui::button(p, rc, crate::lang::tr(s), c[9] != 0, th);
                 c = &c[11 + c[10] as usize..];
+            }
+            (4, 7..) => {
+                p.circle(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, col(c[6]));
+                c = &c[7..];
             }
             _ => return,
         }

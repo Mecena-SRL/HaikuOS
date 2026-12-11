@@ -241,13 +241,13 @@ pub struct Monolith {
     pub bus: Bus<MAX_APPS, 4>,
     pub win: Windows,
     pub keys: KeyQueue,
-    /// Ora per `Time` (ms dall'avvio, secondi del giorno): la aggiorna il kernel.
-    pub clock: (u32, u32),
+    /// Ora per `Time` (ms dall'avvio, secondi del giorno, data): la aggiorna il kernel.
+    pub clock: (u32, u32, [u8; 3]),
 }
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0) }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]) }
     }
 
     /// Come `new`, ma scritto direttamente in `*p`: le finestre (~150 KB) non passano dallo stack,
@@ -262,7 +262,7 @@ impl Monolith {
         addr_of_mut!((*p).bus).write(Bus::new(4));
         addr_of_mut!((*p).win).write_bytes(0, 1);
         addr_of_mut!((*p).keys).write_bytes(0, 1);
-        addr_of_mut!((*p).clock).write((0, 0));
+        addr_of_mut!((*p).clock).write((0, 0, [0; 3]));
     }
 
     /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
@@ -294,7 +294,7 @@ impl Monolith {
                 draw_with_data(&self.sb, &mut self.win, app, c, page)
             }
             Some(Call::Input) => input_with(&self.sb, &mut self.keys, app),
-            Some(Call::Time) if self.sb.caps(app).is_some() => Reply::Time { ms: self.clock.0, day_s: self.clock.1 },
+            Some(Call::Time) if self.sb.caps(app).is_some() => Reply::Time { ms: self.clock.0, day_s: self.clock.1, date: self.clock.2 },
             Some(c) => self.sb.handle(&mut self.q, app, c),
             None => Reply::Denied(Deny::BadCall),
         };

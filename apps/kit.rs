@@ -79,6 +79,16 @@ pub const T_ACCENT: u8 = 5;
 pub const T_RED: u8 = 6;
 pub const T_FIELD: u8 = 8;
 pub const T_WHITE: u8 = 9;
+pub const T_SEL: u8 = 10;
+pub const T_SIDEBAR: u8 = 11;
+pub const T_TEXT3: u8 = 12;
+/// Tasti speciali (`haiku_mk::sandbox::KEY_*`).
+pub const K_UP: u32 = 0x11_0000;
+pub const K_DOWN: u32 = K_UP + 1;
+pub const K_LEFT: u32 = K_UP + 2;
+pub const K_RIGHT: u32 = K_UP + 3;
+pub const K_PGUP: u32 = K_UP + 4;
+pub const K_PGDN: u32 = K_UP + 5;
 
 /// Comandi di disegno scritti all'inizio della pagina dati, poi mandati con `Paint`.
 pub struct Cmds<'a> {
@@ -126,10 +136,27 @@ impl Cmds<'_> {
             self.put(label);
         }
     }
+    pub fn circle(&mut self, x: u16, y: u16, r: u8, c: u8) {
+        let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
+        self.put(&[4, x[0], x[1], y[0], y[1], r, c]);
+    }
     /// Manda i comandi scritti: la scrivania li disegna al prossimo fotogramma.
     pub fn send(&mut self, reply: &mut [u8; 16]) {
         let n = (self.n as u16).to_le_bytes();
         call(&[10, n[0], n[1], 0, 0, 0, 0, 0, 0, 0, 0, 0], reply);
         self.n = 0;
     }
+}
+
+/// `n` in decimale con almeno `d` cifre, scritto in `b` da `i`; restituisce la fine.
+pub fn num(b: &mut [u8], mut i: usize, n: u32, d: u32) -> usize {
+    let mut p = 1;
+    while p * 10 <= n || p < 10u32.pow(d - 1) {
+        p *= 10;
+    }
+    while p > 0 {
+        b[i] = b'0' + (n / p % 10) as u8;
+        (i, p) = (i + 1, p / 10);
+    }
+    i
 }
