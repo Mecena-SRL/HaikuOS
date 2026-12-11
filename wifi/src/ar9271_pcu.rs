@@ -75,3 +75,10 @@ pub fn setup<R: Regs>(r: &mut R, c: Chan) -> Result<(), HwError> {
     rmw(r, 0x0030, 0x45, 0x3F7)?;
     rmw(r, 0x0034, 0x5, 0x7)
 }
+
+/// Rete a cui siamo associati: BSSID e AID (`ath9k_hw_write_associd`). Zeri = nessuna.
+pub fn associd<R: Regs>(r: &mut R, bssid: [u8; 6], aid: u16) -> Result<(), HwError> {
+    let b = bssid;
+    let hi = u16::from_le_bytes([b[4], b[5]]) as u32 | (aid as u32 & 0x3fff) << 16;
+    r.write(&[(0x8008, u32::from_le_bytes([b[0], b[1], b[2], b[3]])), (0x800c, hi)]).ok_or(IO)
+}

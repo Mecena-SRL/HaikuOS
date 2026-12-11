@@ -2,15 +2,17 @@
 //! firmware aperto `htc_9271-1.4.0.fw` dalla sandbox firmware (`fwbox`), avvio HTC e versione
 //! del firmware via WMI, accensione del chip ed EEPROM (`haiku_wifi::ar9271`). Protocollo in
 //! `haiku_wifi::htc` (sans-io, provato con vettori). Reset, sintonia, calibrazione e avvio
-//! della ricezione da `haiku_wifi::ar9271`; all'avvio ascolta il canale 6 per mezzo secondo e
-//! scrive le reti viste. Associazione e WPA vengono dopo. Mai provato su una chiavetta vera.
+//! della ricezione da `haiku_wifi::ar9271`; interfaccia e nodo sul firmware, trasmissione;
+//! all'avvio scansione attiva dei canali 1-13 (sonda e 100 ms ciascuno) e reti viste a schermo;
+//! `connect` si collega a una rete aperta, WPA2 o WPA3 (`haiku_wifi::mac::Link`). Mai provato su una chiavetta vera.
 
 use alloc::format;
 use core::ptr::copy_nonoverlapping;
 
 use haiku_wifi::ar9271 as ar;
 use haiku_wifi::htc::{self, Htc, Wmi, WmiIn};
-use haiku_wifi::mac::{parse_bss, Scan};
+use haiku_wifi::mac::{parse_bss, probe_request, Bss, Fail, Link, Scan, Step};
+use haiku_wifi::wpa::Gtk;
 
 use crate::blkdev::Dma;
 use crate::console::puts;
@@ -39,6 +41,12 @@ pub struct Ar9271 {
     rx_trb: Option<u64>,
     pub htc: Htc,
     pub wmi: Wmi,
+    /// Numero di sequenza 802.11 delle trame mandate.
+    seq: u16,
+    /// Chip ed EEPROM, dopo `ar::init`.
+    info: Option<ar::Info>,
+    /// Rete collegata e chiavi (coppia e gruppo; nessuna se aperta).
+    pub joined: Option<(Link, Option<[u8; 16]>, Option<Gtk>)>,
 }
 
 /// DCI xHCI di un endpoint (2 × numero + direzione IN).
@@ -90,6 +98,10 @@ impl ar::Regs for Ar9271 {
         while crate::timer::now_us() < end {
             core::hint::spin_loop();
         }
+    }
+
+    fn wmi(&mut self, cmd: u16, body: &[u8]) -> Option<()> {
+        self.wmi_cmd(cmd, body)
     }
 }
 
@@ -176,28 +188,11 @@ impl Ar9271 {
         self.wmi_cmd(ar::rx::WMI_TARGET_IC_UPDATE, &ar::rx::CAP_TARGET)
     }
 
-    /// Ascolta la pipe RX per `ms` millisecondi: trame buone e reti (beacon e risposte), le 8
-    /// più forti. Un trasferimento resta sempre in volo nel buffer RX, che nessun altro usa.
-    fn listen(&mut self, ms: u64) -> (usize, Scan<8>) {
-        let (mut good, mut nets) = (0, Scan::default());
-        let end = crate::timer::now_us() + ms * 1000;
-        let (slot, d) = (self.dev.slot, dci(htc::PIPE_RX));
-        while crate::timer::now_us() < end {
-            let trb = match self.rx_trb {
-                Some(t) => t,
-                None => {
-                    let t = self.rings[RX].push(self.rx_buf.phys, RX_LEN as u32, TRB_NORMAL << 10 | IOC | ISP);
-                    self.hc.ring_db(slot, d);
-                    *self.rx_trb.insert(t)
-                }
-            };
-            let left = end.saturating_sub(crate::timer::now_us());
-            let Some(e) = self.hc.wait(left, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == d && e.param == trb) else { break };
-            self.rx_trb = None;
-            if !matches!(e.code(), 1 | 13) {
-                continue;
-            }
-            let n = RX_LEN.saturating_sub((e.status & 0xFF_FFFF) as usize);
+    /// Ascolta la pipe RX per `ms` millisecondi: trame buone e reti (beacon e risposte) in
+    /// `nets`. Un trasferimento resta sempre in volo nel buffer RX, che nessun altro usa.
+    fn listen(&mut self, ms: u64, nets: &mut Scan<8>) -> usize {
+        let (mut good, end) = (0, crate::timer::now_us() + ms * 1000);
+        while let Some(n) = self.rx_once(end) {
             for p in htc::rx_stream(&self.rx_buf.bytes()[..n]) {
                 let Some(f) = ar::rx::frame(p).filter(|f| f.status == 0) else { continue };
                 good += 1;
@@ -205,6 +200,111 @@ impl Ar9271 {
                     nets.add(b);
                 }
             }
+        }
+        good
+    }
+
+    /// Un trasferimento dalla pipe RX entro l'istante `end` (µs): byte nel buffer RX (0 se
+    /// fallito), `None` a tempo scaduto.
+    fn rx_once(&mut self, end: u64) -> Option<usize> {
+        let (slot, d) = (self.dev.slot, dci(htc::PIPE_RX));
+        let trb = match self.rx_trb {
+            Some(t) => t,
+            None => {
+                let t = self.rings[RX].push(self.rx_buf.phys, RX_LEN as u32, TRB_NORMAL << 10 | IOC | ISP);
+                self.hc.ring_db(slot, d);
+                *self.rx_trb.insert(t)
+            }
+        };
+        let left = end.checked_sub(crate::timer::now_us())?;
+        let e = self.hc.wait(left, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == d && e.param == trb)?;
+        self.rx_trb = None;
+        Some(if matches!(e.code(), 1 | 13) { RX_LEN.saturating_sub((e.status & 0xFF_FFFF) as usize) } else { 0 })
+    }
+
+    /// Collegamento alla rete `ssid` (aperta, WPA2 o WPA3) trovata con la scansione: nodo
+    /// dell'AP, autenticazione, associazione e chiavi (`mac::Link`), poi BSSID e filtro da
+    /// stazione nel MAC. Al massimo 5 s.
+    fn connect(&mut self, ssid: &[u8], password: &[u8]) -> Result<Bss, &'static str> {
+        let info = self.info.ok_or("radio spenta")?;
+        let (_, nets) = self.scan(&info);
+        let bss = *nets.iter().find(|b| b.ssid() == ssid && ar::chan::CHANNELS.contains(&b.channel)).ok_or("rete non trovata")?;
+        ar::chan::set(self, &info, ar::chan::chan(bss.channel), ar::rx::FILTER_SCAN, None).map_err(|_| "canale rifiutato")?;
+        ar::tx::add_ap(self, bss.bssid).map_err(|_| "nodo dell'AP rifiutato")?;
+        let mut rnd = [0u8; 96];
+        for c in rnd.chunks_mut(32) {
+            c.copy_from_slice(&crate::rng::bytes32());
+        }
+        let mut out = [0u8; 1024];
+        let (mut link, first) = Link::start(bss, info.mac, password, rnd, &mut out).map_err(|_| "sicurezza non supportata")?;
+        let mut step = Some(first);
+        let end = crate::timer::now_us() + 5_000_000;
+        loop {
+            match step.take() {
+                Some(Step::Send(n)) => {
+                    self.tx(ar::tx::NODE_AP, &out[..n]);
+                }
+                Some(Step::Up { send, tk, gtk }) => {
+                    if send > 0 {
+                        self.tx(ar::tx::NODE_AP, &out[..send]);
+                    }
+                    let (b, aid) = link.bss();
+                    ar::chan::join(self, b.bssid, aid).map_err(|_| "registri rifiutati")?;
+                    self.joined = Some((link, tk, gtk));
+                    return Ok(b);
+                }
+                Some(Step::Down(Fail::Password)) => return Err("password sbagliata"),
+                Some(Step::Down(Fail::Refused(_))) => return Err("rifiutato dall'AP"),
+                Some(Step::Down(Fail::Unsupported)) => return Err("sicurezza non supportata"),
+                Some(Step::Nothing) | None => {}
+            }
+            // Trame del trasferimento copiate: ognuna può chiedere una risposta subito.
+            let n = self.rx_once(end).ok_or("nessuna risposta dall'AP")?;
+            let batch = self.rx_buf.bytes()[..n].to_vec();
+            for p in htc::rx_stream(&batch) {
+                let Some(f) = ar::rx::frame(p).filter(|f| f.status == 0) else { continue };
+                match link.receive(f.data, &mut out) {
+                    Step::Nothing => {}
+                    Step::Send(n) => {
+                        self.tx(ar::tx::NODE_AP, &out[..n]);
+                    }
+                    s => {
+                        step = Some(s);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Trama 802.11 `f` verso il nodo `node` sulla pipe TX (intestazioni di `ar::tx::frame`).
+    fn tx(&mut self, node: u8, f: &[u8]) -> Option<()> {
+        let mut out = [0u8; 2048];
+        let (m, d) = (self.htc.ep[htc::SVC_MGMT], self.htc.ep[htc::SVC_DATA_BE]);
+        let n = ar::tx::frame(&mut out, m, d, node, f)?;
+        self.send(0, &out[..n])
+    }
+
+    fn next_seq(&mut self) -> u16 {
+        self.seq = (self.seq + 1) & 0xfff;
+        self.seq
+    }
+
+    /// Scansione attiva: su ogni canale europeo una sonda a tutti e 100 ms di ascolto; le 8
+    /// reti più forti.
+    fn scan(&mut self, info: &ar::Info) -> (usize, Scan<8>) {
+        let (mut good, mut nets) = (0, Scan::default());
+        for ch in ar::chan::CHANNELS {
+            if ar::chan::set(self, info, ar::chan::chan(ch), ar::rx::FILTER_SCAN, None).is_err() {
+                puts(&format!("[wifi] AR9271: canale {} rifiutato\n", ch));
+                continue;
+            }
+            let mut p = [0u8; 64];
+            let seq = self.next_seq();
+            if let Some(n) = probe_request(&mut p, info.mac, b"", seq) {
+                self.tx(ar::tx::NODE_OWN, &p[..n]);
+            }
+            good += self.listen(100, &mut nets);
         }
         (good, nets)
     }
@@ -236,7 +336,7 @@ impl Ar9271 {
             hc.disable(d);
             return Err(hc);
         }
-        Ok(Ar9271 { hc, dev: d, rings, _ring_mem: ring_mem, bufs, rx_buf, rx_trb: None, htc: Htc::default(), wmi: Wmi::default() })
+        Ok(Ar9271 { hc, dev: d, rings, _ring_mem: ring_mem, bufs, rx_buf, rx_trb: None, htc: Htc::default(), wmi: Wmi::default(), seq: 0, info: None, joined: None })
     }
 }
 
@@ -255,6 +355,7 @@ pub fn init() {
             puts(&format!("[ok] wifi AR9271: firmware {} avviato, HTC pronto ({} crediti)\n", v, a.htc.credits));
             match ar::init(&mut a) {
                 Ok(i) => {
+                    a.info = Some(i);
                     let m = i.mac;
                     puts(&format!(
                         "[ok] wifi AR9271: chip {:x} rev {}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, dominio {:#x}\n",
@@ -270,11 +371,14 @@ pub fn init() {
                     if a.start_rx().is_none() {
                         return puts("[wifi] AR9271: avvio della ricezione rifiutato\n");
                     }
-                    let (good, nets) = a.listen(500);
-                    puts(&format!("[ok] wifi AR9271: ricezione avviata, {} trame in 0,5 s, {} reti\n", good, nets.iter().count()));
+                    if ar::tx::attach(&mut a, i.mac).is_err() {
+                        return puts("[wifi] AR9271: interfaccia sul firmware rifiutata\n");
+                    }
+                    let (good, nets) = a.scan(&i);
+                    puts(&format!("[ok] wifi AR9271: scansione dei canali 1-13, {} trame, {} reti\n", good, nets.iter().count()));
                     for b in nets.iter() {
                         let name = core::str::from_utf8(b.ssid()).unwrap_or("?");
-                        puts(&format!("[wifi]   {} ({} dBm)\n", name, b.rssi));
+                        puts(&format!("[wifi]   {} canale {} ({} dBm)\n", name, b.channel, b.rssi));
                     }
                 }
                 Err(e) => return puts(&format!("[wifi] AR9271 radio: {:?}\n", e)),
@@ -284,4 +388,16 @@ pub fn init() {
         }
         Err(e) => puts(&format!("[wifi] AR9271: {}\n", e)),
     }
+}
+
+/// Collega la chiavetta alla rete `ssid` con `password` (vuota se aperta). Per la scelta della
+/// rete dalla scrivania; all'avvio non ci si collega da soli a reti sconosciute.
+#[allow(dead_code)]
+pub fn connect(ssid: &[u8], password: &[u8]) -> Result<(), &'static str> {
+    // SAFETY: DEV è scritto solo all'avvio; qui un solo chiamante alla volta (core di sistema).
+    let a = unsafe { (*core::ptr::addr_of_mut!(DEV)).as_mut() }.ok_or("nessuna chiavetta")?;
+    let b = a.connect(ssid, password)?;
+    let s = core::str::from_utf8(b.ssid()).unwrap_or("?");
+    puts(&format!("[ok] wifi AR9271: collegata a {} sul canale {}\n", s, b.channel));
+    Ok(())
 }

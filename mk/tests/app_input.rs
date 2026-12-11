@@ -57,3 +57,15 @@ fn coda_limitata_e_svuotata() {
     assert_eq!(m.keys.next(1), None);
     assert!(!m.keys.push(200, 1));
 }
+
+#[test]
+fn ora_senza_permesso() {
+    let r = |c, ram| Res { cpu_threads: c, gpu_pct: 0, ram_kb: ram, vram_kb: 0 };
+    let mut m = Monolith::new(r(8, 1 << 20));
+    m.clock = (1234, 3600);
+    let man = AppManifest { name: "ora", caps: Caps::none(), min: r(1, 64), max: r(1, 64) };
+    assert!(m.launch(1, &man));
+    assert_eq!(Call::decode(&Call::Time.encode()), Some(Call::Time));
+    let t = Reply::Time { ms: 1234, day_s: 3600 };
+    assert_eq!(Reply::decode(&t.encode()), Some(t));
+}

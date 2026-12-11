@@ -81,4 +81,5 @@ GRUB porta nel suo nucleo la chiave pubblica (`grub-mkrescue -k`) e controlla la
 
 - Chiave vera: `GNUPGHOME=... HAIKU_BOOT_KEY=<id> bash scripts/mkiso.sh`. Senza, `mkiso.sh` crea una chiave di prova in `build/gnupg`.
 - Prova: `bash scripts/test-verified-boot.sh` (BIOS, UEFI, kernel alterato rifiutato).
-- Manca: GRUB stesso firmato per Secure Boot (oggi chi cambia GRUB salta il controllo). Il disco BIOS (`build.sh`) non ha controllo.
+- Secure Boot: GRUB stesso è firmato con la chiave del progetto, vedi [secure-boot.md](secure-boot.md). Prova: `bash scripts/test-secure-boot.sh`.
+- Manca: il disco BIOS (`build.sh`) non ha controllo.

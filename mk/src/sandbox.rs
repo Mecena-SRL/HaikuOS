@@ -53,6 +53,8 @@ pub enum Call {
     Play { ms: u32 },
     /// Prossimo tasto per l'app (solo se la sua finestra ha il fuoco). Richiede `INPUT`.
     Input,
+    /// Ora: millisecondi dall'avvio e secondi del giorno (ora locale). Nessun permesso.
+    Time,
 }
 
 /// Tasti speciali in `Reply::Key`, oltre Unicode: su, giù, sinistra, destra.
@@ -80,6 +82,8 @@ pub enum Reply {
     Data(u16),
     /// Tasto per l'app (codice Unicode o tasto speciale). Nessun tasto: `Ok`.
     Key(u32),
+    /// Risposta a `Time`: millisecondi dall'avvio, secondi del giorno.
+    Time { ms: u32, day_s: u32 },
     Denied(Deny),
 }
 
@@ -167,6 +171,7 @@ impl Call {
                 b[1..5].copy_from_slice(&ms.to_le_bytes());
             }
             Call::Input => b[0] = 8,
+            Call::Time => b[0] = 9,
         }
         b
     }
@@ -189,6 +194,7 @@ impl Call {
             (CALL_BYTES, 6) => Some(Call::Send { len: u16::from_le_bytes([b[1], b[2]]) }),
             (CALL_BYTES, 7) => Some(Call::Play { ms: u32::from_le_bytes([b[1], b[2], b[3], b[4]]) }),
             (CALL_BYTES, 8) => Some(Call::Input),
+            (CALL_BYTES, 9) => Some(Call::Time),
             _ => None,
         }
     }
@@ -211,6 +217,11 @@ impl Reply {
                 b[0] = 0x85;
                 b[1..5].copy_from_slice(&k.to_le_bytes());
             }
+            Reply::Time { ms, day_s } => {
+                b[0] = 0x86;
+                b[1..5].copy_from_slice(&ms.to_le_bytes());
+                b[5..9].copy_from_slice(&day_s.to_le_bytes());
+            }
             Reply::Denied(d) => {
                 b[0] = 0x82;
                 b[1] = d as u8;
@@ -232,6 +243,7 @@ impl Reply {
             (0x83, _) => Some(Reply::Ok),
             (0x84, _) => Some(Reply::Data(u16::from_le_bytes([b[1], b[2]]))),
             (0x85, _) => Some(Reply::Key(u32::from_le_bytes([b[1], b[2], b[3], b[4]]))),
+            (0x86, _) => Some(Reply::Time { ms: u32::from_le_bytes([b[1], b[2], b[3], b[4]]), day_s: u32::from_le_bytes([b[5], b[6], b[7], b[8]]) }),
             _ => None,
         }
     }
@@ -397,7 +409,7 @@ impl<const N: usize> Sandboxes<N> {
                 self.slots[app as usize] = None;
                 return Reply::Granted(Res::default());
             }
-            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input => {
+            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input | Call::Time => {
                 return content(s.caps, call);
             }
         };

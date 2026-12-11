@@ -16,7 +16,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `trace/` | `no_std` lib | - | buffer circolare fisso per tracce |
 | `discovery/` | `no_std` lib | - | FDT compatible e RSDP ACPI, senza I/O |
 | `gba/` | OS, Game Boy Advance | gui | ROM GBA: intestazione valida per la console vera, stack in EWRAM, WAITCNT 0x4317 |
-| `x86/` | OS, x86-64 | mk, sched, caps | loader Multiboot2 (CPUID, framebuffer 15/16/24/32 bit), kernel `no_std` (W^X, SMEP/SMAP/UMIP, 0..4 GB in identità, `blkdev::reach` per le BAR), test QEMU |
+| `x86/` | OS, x86-64 | mk, sched, caps | ISO con GRUB firmato (Secure Boot + GPG, `docs/secure-boot.md`), loader Multiboot2 (CPUID, framebuffer 15/16/24/32 bit), kernel `no_std` (W^X, SMEP/SMAP/UMIP, 0..4 GB in identità, `blkdev::reach` per le BAR), test QEMU |
 | `arm64/uefi/` | OS, ARM64 UEFI | - | app UEFI (`BOOTAA64.EFI`), GOP, stampa su ConOut, test QEMU_EFI + ramfb |
 | `arm64/` | OS, ARM64 | mk, sched, caps | kernel `no_std` su QEMU virt: da EL2 o EL1, seriale PL011, timer virtuale (PPI 27), MMU identità con W^X, PSCI `hvc`/`smc` |
 | `gui/` | host | - | desktop e window manager |
