@@ -241,3 +241,13 @@ fn cambio_di_canale() {
     }
     assert_eq!(chan::set(&mut NoFw(c), &info, chan::chan(1), 0, None), Err(HwError::Io));
 }
+
+/// Associati: registri come `ath9k_hw_write_associd` e `ath9k_hw_setrxfilter` (C eseguito).
+#[test]
+fn associazione_nel_mac() {
+    let mut c = Chip::new(SREV, false);
+    c.regs.insert(0x0034, 0x15);
+    chan::join(&mut c, [0x02, 0x11, 0x22, 0x33, 0x44, 0x55], 0xc123).unwrap();
+    let r = |a| c.regs[&a];
+    assert_eq!((r(0x8008), r(0x800c), r(0x803c), r(0x810c), r(0x0034)), (0x33221102, 0x1235544, 0x207, 0, 5));
+}
