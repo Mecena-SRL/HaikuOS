@@ -858,7 +858,10 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
         let Some(e) = space(app).load_elf(elf, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
         *entry = e;
     }
+    let (.., h, mi, sec) = crate::rtc::datetime();
+    let clock = ((crate::timer::now_us() / 1000) as u32, h * 3600 + mi * 60 + sec);
     let run = with_mono(|m| {
+        m.clock = clock;
         let drop = m.sb.caps(app).map_or(haiku_caps::Caps::none(), |c| c.without(allow));
         if drop != haiku_caps::Caps::none() {
             m.sb.revoke(&mut m.q, app, drop);
