@@ -221,6 +221,8 @@ pub struct Link {
     pmk: Option<[u8; 32]>,
     snonce: [u8; 32],
     seq: u16,
+    /// Numero di associazione dato dall'AP.
+    aid: u16,
     state: State,
 }
 
@@ -228,7 +230,7 @@ impl Link {
     /// Comincia: prepara il primo frame in `out`. `rnd`: 96 byte casuali (SNonce e SAE).
     pub fn start(bss: Bss, own: Mac, password: &[u8], rnd: [u8; 96], out: &mut [u8]) -> Result<(Link, Step), Fail> {
         let snonce = rnd[..32].try_into().unwrap();
-        let mut l = Link { own, bss, pmk: None, snonce, seq: 0, state: State::Auth };
+        let mut l = Link { own, bss, pmk: None, snonce, seq: 0, aid: 0, state: State::Auth };
         let n = match bss.security {
             Security::Open => auth(out, own, bss.bssid, 0, 1, &[], l.next()),
             Security::Wpa2 => {
@@ -251,6 +253,11 @@ impl Link {
     fn next(&mut self) -> u16 {
         self.seq = (self.seq + 1) & 0xfff;
         self.seq
+    }
+
+    /// Rete e numero di associazione (validi dopo la risposta dell'AP).
+    pub fn bss(&self) -> (Bss, u16) {
+        (self.bss, self.aid)
     }
 
     pub fn up(&self) -> bool {
@@ -312,20 +319,23 @@ impl Link {
                     _ => Step::Nothing,
                 }
             }
-            (State::Assoc, 0, 1) => match fixed(2) {
-                0 => match self.pmk {
-                    None => {
-                        self.state = State::Open;
-                        Step::Up { send: 0, tk: None, gtk: None }
-                    }
-                    Some(pmk) => {
-                        let akm = if self.bss.security == Security::Wpa3 { Akm::Sae } else { Akm::Psk };
-                        self.state = State::Keys(Supplicant::with_akm(akm, pmk, self.own, self.bss.bssid, self.snonce));
-                        Step::Nothing
-                    }
-                },
-                s => Step::Down(Fail::Refused(s)),
-            },
+            (State::Assoc, 0, 1) => {
+                self.aid = fixed(4) & 0x3fff;
+                match fixed(2) {
+                    0 => match self.pmk {
+                        None => {
+                            self.state = State::Open;
+                            Step::Up { send: 0, tk: None, gtk: None }
+                        }
+                        Some(pmk) => {
+                            let akm = if self.bss.security == Security::Wpa3 { Akm::Sae } else { Akm::Psk };
+                            self.state = State::Keys(Supplicant::with_akm(akm, pmk, self.own, self.bss.bssid, self.snonce));
+                            Step::Nothing
+                        }
+                    },
+                    s => Step::Down(Fail::Refused(s)),
+                }
+            }
             (State::Keys(sup), 2, _) => {
                 let Some(e) = eapol_in(f) else { return Step::Nothing };
                 let mut reply = [0u8; 256];

@@ -61,3 +61,51 @@ fn trama_per_la_pipe_tx() {
     assert_eq!((ep, &body[..12], &body[12..]), (6, &[2, 1, 0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0][..], &d[..]));
     assert_eq!(tx::frame(&mut [0u8; 16], 5, 6, 0, &d), None);
 }
+
+/// Trama 802.11 dell'AP come arriva dalla pipe RX: HTC, stato RX del chip (40 byte), FCS.
+fn dal_chip(f: &[u8]) -> Vec<u8> {
+    let mut s = [0u8; 40];
+    s[8..10].copy_from_slice(&((f.len() + 4) as u16).to_be_bytes());
+    s[12] = 50;
+    let body = [&s[..], f, &[0; 4]].concat();
+    let mut out = vec![0; 8 + body.len()];
+    let n = htc::htc(&mut out, 6, &body).unwrap();
+    out.truncate(n);
+    out
+}
+
+/// Rete aperta dal driver: trame del collegamento attraverso le intestazioni del firmware e
+/// lo stato RX del chip, fino a BSSID e AID nel MAC.
+#[test]
+fn collegamento_attraverso_il_chip() {
+    use haiku_wifi::ar9271::{chan, rx};
+    let mut beacon = vec![0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+    beacon.extend(AP.iter().chain(&AP).chain(&[0, 0]).chain(&[0; 8]).chain(&[100, 0, 1, 0]));
+    beacon.extend([0, 4, b'C', b'a', b's', b'a', 3, 1, 11]);
+    let p = dal_chip(&beacon);
+    let f = rx::frame(&p).unwrap();
+    let bss = mac::parse_bss(f.data, f.rssi).unwrap();
+    assert_eq!((bss.channel, bss.rssi), (11, -45));
+    let (mut out, mut usb) = ([0u8; 512], [0u8; 1024]);
+    let (mut l, s) = mac::Link::start(bss, OWN, b"", [1; 96], &mut out).unwrap();
+    let mac::Step::Send(n) = s else { panic!() };
+    // Al firmware: gestione verso il nodo dell'AP, autenticazione aperta.
+    let k = tx::frame(&mut usb, 5, 6, tx::NODE_AP, &out[..n]).unwrap();
+    let (_, b) = htc::htc_parse(&usb[4..k]).unwrap();
+    assert_eq!((b[0], b[8]), (tx::NODE_AP, 0xb0));
+    // Risposte dell'AP dal chip: autenticazione, poi associazione con AID 5.
+    let da = |sub: u8, body: &[u8]| {
+        let mut f = vec![sub << 4, 0, 0, 0];
+        f.extend(OWN.iter().chain(&AP).chain(&AP).chain(&[0, 0]).chain(body));
+        dal_chip(&f)
+    };
+    let a = da(11, &[0, 0, 2, 0, 0, 0]);
+    assert!(matches!(l.receive(rx::frame(&a).unwrap().data, &mut out), mac::Step::Send(_)));
+    let a = da(1, &[1, 0, 0, 0, 5, 0xc0]);
+    assert!(matches!(l.receive(rx::frame(&a).unwrap().data, &mut out), mac::Step::Up { .. }));
+    let (b, aid) = l.bss();
+    let mut fw = Fw::default();
+    tx::add_ap(&mut fw, b.bssid).unwrap();
+    chan::join(&mut fw, b.bssid, aid).unwrap();
+    assert_eq!((aid, fw.0.len()), (5, 2));
+}

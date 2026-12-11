@@ -40,3 +40,11 @@ pub fn set<R: Regs>(r: &mut R, info: &Info, c: Chan, filter: u32, bss: Option<([
     cmd(r, rx::WMI_SET_MODE, &rx::MODE_11NG)?;
     cmd(r, WMI_ENABLE_INTR, &[])
 }
+
+/// Associati: BSSID e AID nel MAC (`ath9k_htc_set_bssid`), filtro da stazione con i soli
+/// beacon della nostra rete (`ath9k_hw_setrxfilter` senza errori PHY).
+pub fn join<R: Regs>(r: &mut R, bssid: [u8; 6], aid: u16) -> Result<(), HwError> {
+    pcu::associd(r, bssid, aid)?;
+    r.write(&[(0x803c, rx::FILTER_STA), (0x810c, 0)]).ok_or(HwError::Io)?;
+    reset::rmw(r, 0x0034, 0, 0x10) // AR_RXCFG_ZLFDMA spento
+}

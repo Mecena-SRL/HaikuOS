@@ -80,6 +80,7 @@ fn rete_aperta() {
     assert!(out[..n].windows(6).any(|w| w == b"\0\x04Casa"));
     assert_eq!(l.receive(&from_ap(1, &[1, 0, 0, 0, 1, 0xc0]), &mut out), Step::Up { send: 0, tk: None, gtk: None });
     assert!(l.up());
+    assert_eq!(l.bss().1, 1, "AID senza i due bit alti");
 }
 
 #[test]
