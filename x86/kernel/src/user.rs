@@ -831,11 +831,18 @@ pub fn linux_selftest() -> bool {
         })
 }
 
-/// App isolate della scrivania: (slot, ELF). Slot 2 e 3 sono liberi dopo le prove d'avvio.
-/// L'indice è quello di `haiku_desk::apps::iso::PROGS`.
-static ISO_PROGS: [(u8, &[u8]); 2] =
-    [(3, include_bytes!("../../../apps/bin/punto-x86_64.elf")), (2, include_bytes!("../../../apps/bin/calc-x86_64.elf"))];
+/// App isolate della scrivania: ELF per programma, indice di `haiku_desk::apps::iso::PROGS`.
+static ISO_PROGS: [&[u8]; 2] = [include_bytes!("../../../apps/bin/punto-x86_64.elf"), include_bytes!("../../../apps/bin/calc-x86_64.elf")];
+/// Ingresso e slot del programma aperto (0 = chiuso). Gli slot da 2 in su sono liberi dopo le prove
+/// d'avvio: ogni finestra ne prende uno all'apertura, così più app isolate girano insieme.
 static mut ISO_ENTRY: [u64; 2] = [0; 2];
+static mut ISO_SLOT: [u8; 2] = [0; 2];
+
+/// Slot dell'app isolata `prog` se aperta. Solo dal core 0.
+fn iso_slot(prog: u8) -> Option<u8> {
+    // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_SLOT`.
+    unsafe { (*addr_of!(ISO_SLOT)).get(prog as usize).copied().filter(|&a| a != 0) }
+}
 
 /// Un turno all'app isolata `prog` (la carica la prima volta), poi copia la sua finestra in `px`.
 /// Falso se non parte o se è uscita/guasta: la prossima chiamata la ricarica da capo.
@@ -844,11 +851,13 @@ static mut ISO_ENTRY: [u64; 2] = [0; 2];
 /// quelli tolti mentre gira le vengono revocati al fotogramma dopo. `bg`: finestra ridotta; senza
 /// `BACKGROUND` l'app resta ferma finché non torna visibile, con il permesso gira col minimo.
 pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
-    let Some(&(app, elf)) = ISO_PROGS.get(prog as usize) else { return false };
-    // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_ENTRY`.
-    let entry = unsafe { &mut (*addr_of_mut!(ISO_ENTRY))[prog as usize] };
+    let Some(&elf) = ISO_PROGS.get(prog as usize) else { return false };
+    // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_ENTRY` e `ISO_SLOT`.
+    let (entry, slots) = unsafe { (&mut (*addr_of_mut!(ISO_ENTRY))[prog as usize], &mut *addr_of_mut!(ISO_SLOT)) };
     let allow = haiku_caps::Caps::from_bits(allow);
     if *entry == 0 {
+        slots[prog as usize] = 0;
+        let Some(app) = (2..MAX_APPS as u8).find(|a| !slots.contains(a)) else { return false };
         let caps = haiku_caps::Caps::from_bits(iso_wants(prog)).restrict(allow);
         let m = AppManifest { caps, ..TEST_APP };
         // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
@@ -857,7 +866,9 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
         }
         let Some(e) = space(app).load_elf(elf, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
         *entry = e;
+        slots[prog as usize] = app;
     }
+    let app = slots[prog as usize];
     let (.., h, mi, sec) = crate::rtc::datetime();
     let clock = ((crate::timer::now_us() / 1000) as u32, h * 3600 + mi * 60 + sec);
     let run = with_mono(|m| {
@@ -873,6 +884,7 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     }
     if run_slice(app, 0, *entry) != PREEMPTED {
         *entry = 0;
+        slots[prog as usize] = 0;
         return false;
     }
     with_mono(|m| {
@@ -885,21 +897,24 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
 
 /// Permessi chiesti dal programma `prog` (nota `Haiku` nel suo ELF), 0 se non ne chiede.
 pub fn iso_wants(prog: u8) -> u32 {
-    ISO_PROGS.get(prog as usize).and_then(|&(_, elf)| haiku_elfload::parse64(elf, haiku_elfload::EM_X86_64).ok()?.caps_note()).unwrap_or(0)
+    ISO_PROGS.get(prog as usize).and_then(|&elf| haiku_elfload::parse64(elf, haiku_elfload::EM_X86_64).ok()?.caps_note()).unwrap_or(0)
 }
 
 /// Finestra chiusa: l'app si ferma, quote e slot tornano al sistema.
 pub fn iso_close(prog: u8) {
-    let Some(&(app, _)) = ISO_PROGS.get(prog as usize) else { return };
-    // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_ENTRY`.
-    unsafe { (*addr_of_mut!(ISO_ENTRY))[prog as usize] = 0 };
+    let Some(app) = iso_slot(prog) else { return };
+    // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_ENTRY` e `ISO_SLOT`.
+    unsafe {
+        (*addr_of_mut!(ISO_ENTRY))[prog as usize] = 0;
+        (*addr_of_mut!(ISO_SLOT))[prog as usize] = 0;
+    }
     close(app);
     crate::console::puts("[iso] app isolata chiusa\n");
 }
 
 /// Tasto per l'app isolata `prog` (coda nel monolite, 16 al massimo).
 pub fn iso_key(prog: u8, k: u32) {
-    if let Some(&(app, _)) = ISO_PROGS.get(prog as usize) {
+    if let Some(app) = iso_slot(prog) {
         with_mono(|m| m.keys.push(app, k));
     }
 }
