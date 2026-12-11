@@ -8,12 +8,22 @@ const CAL_COUNT: u16 = 11_932;
 const PIT_HZ: u64 = 1_193_182;
 
 static mut TSC_HZ: u64 = 1_000_000_000;
+/// Cicli aggiunti al TSC: dopo S3 il TSC riparte da zero, il tempo no (`resume`).
+static mut TSC_OFF: u64 = 0;
 
 #[inline]
 fn rdtsc() -> u64 {
     let (lo, hi): (u32, u32);
     unsafe { asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack)) };
-    ((hi as u64) << 32) | lo as u64
+    (((hi as u64) << 32) | lo as u64).wrapping_add(unsafe { TSC_OFF })
+}
+
+/// Dopo il risveglio: il tempo riprende da `before` (= `cycles()` prima di dormire) se il TSC è tornato indietro.
+pub fn resume(before: u64) {
+    let now = rdtsc();
+    if now < before {
+        unsafe { TSC_OFF = TSC_OFF.wrapping_add(before - now) };
+    }
 }
 
 /// Valore corrente del contatore PIT canale 0 (latch, poi due letture).

@@ -2,7 +2,7 @@
 # Crea x86/build/haikuos.iso avviabile da VM (BIOS/UEFI via GRUB, Multiboot2).
 # Contenuto: loader Multiboot2 (x86/boot/loader.asm), kernel x86-64 e i686 come moduli, grub.cfg
 # (con KERNEL_FEATURES=nv-ce anche il firmware NVIDIA come secondo modulo).
-# Requisiti: nasm, binutils (ld), grub-mkrescue (grub-pc-bin, xorriso, mtools).
+# Requisiti: nasm, binutils (ld), grub-mkrescue (grub-pc-bin, xorriso, mtools), openssl, sbsigntool.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -41,10 +41,28 @@ if [ -z "${HAIKU_BOOT_KEY:-}" ]; then
 fi
 gpg -q --batch --yes --export "$HAIKU_BOOT_KEY" > build/boot.pub
 find build/iso -type f -exec gpg -q --batch --yes -u "$HAIKU_BOOT_KEY" --detach-sign {} \;
-grub-mkrescue -k build/boot.pub --install-modules="" --fonts="" --locales="" --themes="" \
+# Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
+grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \
     --modules="normal part_msdos part_gpt iso9660 search multiboot2 all_video gfxterm serial test echo pgp gcry_rsa gcry_sha256 gcry_sha512" \
     -o build/haikuos.iso build/iso
 rm -rf build/iso
+# Secure Boot: firma GRUB (EFI/BOOT/*.EFI dentro /efi.img, modificato sul posto nella ISO) con la
+# chiave del progetto. Chiave vera: HAIKU_SB_KEY + HAIKU_SB_CERT; altrimenti una di prova.
+# build/sb/db.cer è il certificato da registrare nel firmware (docs/secure-boot.md).
+if [ -z "${HAIKU_SB_KEY:-}" ]; then
+    HAIKU_SB_KEY=build/sb/db.key HAIKU_SB_CERT=build/sb/db.crt
+    [ -f "$HAIKU_SB_KEY" ] || { mkdir -p build/sb; openssl req -new -x509 -newkey rsa:2048 -nodes \
+        -subj "/CN=HaikuOS Secure Boot test/" -days 3650 -keyout "$HAIKU_SB_KEY" -out "$HAIKU_SB_CERT" 2>/dev/null; }
+    echo "avviso: chiave Secure Boot di prova (build/sb)"
+fi
+mkdir -p build/sb && openssl x509 -in "$HAIKU_SB_CERT" -outform der -out build/sb/db.cer
+efi="build/haikuos.iso@@$(( $(xorriso -indev build/haikuos.iso -report_el_torito plain 2>/dev/null \
+    | awk '/boot img :.*UEFI/{print $NF}') * 2048 ))"
+for f in $(mdir -b -i "$efi" ::/EFI/BOOT/); do
+    mcopy -n -i "$efi" "$f" build/sb/boot.efi
+    sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/sb/boot.efi build/sb/boot.efi >/dev/null
+    mcopy -o -i "$efi" build/sb/boot.efi "$f"
+done
 xorriso -indev build/haikuos.iso -report_el_torito plain 2>/dev/null | grep -q "UEFI" \
     || { echo "ISO senza avvio UEFI"; exit 1; }
 echo "x86/build/haikuos.iso pronto"

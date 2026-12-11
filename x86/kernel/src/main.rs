@@ -360,6 +360,13 @@ pub extern "C" fn kmain() -> ! {
     match fbo {
         Some(f) => {
             kprintln!("[ok] framebuffer VBE con desktop");
+            #[cfg(feature = "prova-s3")]
+            {
+                console::puts("[acpi] sospensione S3\n");
+                console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
+                console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
+                acpi::poweroff();
+            }
             #[cfg(feature = "prova-spegni")]
             {
                 console::puts("[acpi] spegnimento S5\n");

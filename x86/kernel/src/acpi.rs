@@ -1,6 +1,7 @@
-//! ACPI minimo: tabelle, spegnimento (S5) e riavvio. RSDP dal loader Multiboot2 (0x648, anche
+//! ACPI minimo: tabelle, spegnimento (S5), sospensione (S3) e riavvio. RSDP dal loader Multiboot2 (0x648, anche
 //! con UEFI) o cercata nell'area del BIOS (0xE0000-0xFFFFF).
 use crate::io::{inw, outb, outw};
+use core::arch::{asm, global_asm};
 
 fn rd(a: usize, n: usize) -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(a as *const u8, n) }
@@ -18,10 +19,10 @@ pub fn table(sig: &[u8; 4]) -> Option<usize> {
     (t + 36..t + u32at(t + 4)).step_by(w).map(|e| if w == 8 { u32at(e) | u32at(e + 4) << 32 } else { u32at(e) }).find(|h| rd(*h, 4) == sig)
 }
 
-/// SLP_TYPa e SLP_TYPb dal pacchetto `_S5_` del DSDT (AML: Name, Package, due interi).
-fn s5(dsdt: usize) -> Option<(u16, u16)> {
+/// SLP_TYPa e SLP_TYPb dal pacchetto `name` (`_S3_`, `_S5_`) del DSDT (AML: Name, Package, due interi).
+fn sx(dsdt: usize, name: &[u8; 4]) -> Option<(u16, u16)> {
     let d = rd(dsdt, u32at(dsdt + 4));
-    let mut p = d.windows(4).position(|w| w == b"_S5_")? + 4;
+    let mut p = d.windows(4).position(|w| w == name)? + 4;
     if d.get(p)? != &0x12 {
         return None;
     }
@@ -34,11 +35,11 @@ fn s5(dsdt: usize) -> Option<(u16, u16)> {
     Some((int(), int()))
 }
 
-/// Spegne la macchina (stato S5). Torna solo se ACPI manca o rifiuta.
-pub fn poweroff() {
+/// Entra nello stato `name`. Torna solo se ACPI manca o rifiuta.
+fn sleep(name: &[u8; 4]) {
     let Some(f) = table(b"FACP") else { return };
     let (pm1a, pm1b) = (u32at(f + 64) as u16, u32at(f + 68) as u16);
-    let Some((a, b)) = s5(u32at(f + 40)) else { return };
+    let Some((a, b)) = sx(u32at(f + 40), name) else { return };
     unsafe {
         let (smi, on) = (u32at(f + 48) as u16, rd(f + 52, 1)[0]);
         if inw(pm1a) & 1 == 0 && smi != 0 {
@@ -49,6 +50,8 @@ pub fn poweroff() {
                 }
             }
         }
+        outw(u32at(f + 56) as u16, 1 << 15); // azzera WAK_STS
+        asm!("wbinvd", options(nostack));
         outw(pm1a, a << 10 | 1 << 13);
         if pm1b != 0 {
             outw(pm1b, b << 10 | 1 << 13);
@@ -59,6 +62,98 @@ pub fn poweroff() {
     }
 }
 
+/// Spegne la macchina (stato S5). Torna solo se ACPI manca o rifiuta.
+pub fn poweroff() {
+    sleep(b"_S5_");
+}
+
+/// Pila del core di avvio mentre dorme; il trampolino di smp.rs la riprende al risveglio.
+#[no_mangle]
+static mut S3_RSP: u64 = 0;
+
+global_asm!(
+    // s3_save(entra): salva i registri da conservare e chiama `entra`. 1 = risvegliato, 0 = non dorme.
+    ".global s3_save, s3_back",
+    "s3_save:",
+    "push rbx",
+    "push rbp",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "push rdi", // pila allineata a 16 per la chiamata
+    "cli",
+    "mov [rip + S3_RSP], rsp",
+    "call rdi",
+    "xor eax, eax",
+    "jmp 2f",
+    "s3_back:",
+    "mov eax, 1",
+    "2: mov qword ptr [rip + S3_RSP], 0",
+    "pop rdi",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbp",
+    "pop rbx",
+    "ret",
+);
+
+extern "C" {
+    fn s3_save(enter: extern "C" fn()) -> u32;
+}
+
+extern "C" fn enter_s3() {
+    sleep(b"_S3_");
+}
+
+/// Sospende in RAM (S3). Vero dopo il risveglio, falso se il firmware non offre S3.
+/// Al risveglio si rifanno CPU, seriale, tempo, APIC e core secondari; gli altri dispositivi no.
+pub fn suspend() -> bool {
+    let Some(f) = table(b"FACP") else { return false };
+    let x = if u32at(f + 4) >= 140 { u32at(f + 132) | u32at(f + 136) << 32 } else { 0 };
+    let facs = if x != 0 { x } else { u32at(f + 36) };
+    if facs == 0 || rd(facs, 4) != b"FACS" || sx(u32at(f + 40), b"_S3_").is_none() {
+        return false;
+    }
+    crate::smp::arm();
+    let osxsave = unsafe {
+        let cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+        cr4 & 1 << 18 != 0
+    };
+    let xcr0 = if osxsave {
+        let (lo, hi): (u32, u32);
+        unsafe { asm!("xgetbv", in("ecx") 0u32, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
+        (lo, hi)
+    } else {
+        (0, 0)
+    };
+    // SAFETY: FACS è RAM del firmware; il vettore a 32 bit porta in modo reale al trampolino.
+    unsafe {
+        ((facs + 12) as *mut u32).write_volatile(0x6000);
+        if u32at(facs + 4) >= 32 {
+            ((facs + 24) as *mut u64).write_volatile(0);
+        }
+    }
+    let t = crate::timer::cycles();
+    if unsafe { s3_save(enter_s3) } == 0 {
+        unsafe { asm!("sti", options(nomem, nostack)) };
+        return false;
+    }
+    if osxsave {
+        unsafe { asm!("xsetbv", in("ecx") 0u32, in("eax") xcr0.0, in("edx") xcr0.1, options(nostack)) };
+    }
+    crate::idt::init();
+    crate::paging::pat_wc();
+    crate::console::init();
+    crate::timer::resume(t);
+    crate::apic::init();
+    crate::smp::restart();
+    true
+}
+
 /// Riavvio: reset del chipset (0xCF9), poi controller della tastiera.
 pub fn reboot() {
     unsafe {
@@ -66,3 +161,4 @@ pub fn reboot() {
         outb(0x64, 0xFE);
     }
 }
+
