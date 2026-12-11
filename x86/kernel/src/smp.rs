@@ -76,6 +76,10 @@ global_asm!(
     "ljmpl $0x08, $ap_entry64",
     ".code64",
     "ap_entry64:",
+    // Risveglio da S3 (acpi.rs): il core di avvio rientra da qui con la sua pila salvata.
+    "movq S3_RSP(%rip), %rsp",
+    "testq %rsp, %rsp",
+    "jnz s3_back",
     "movl $1, %edi",
     "lock xaddl %edi, AP_TICKET(%rip)",
     "cmpl ${max}, %edi",
@@ -254,6 +258,18 @@ pub fn start() -> u32 {
     }
     crate::idt::set_irq(WAKE_VEC, ap_wake_isr as *const () as u64);
     crate::idt::set_irq(PREEMPT_VEC, ap_slice_isr as *const () as u64);
+    arm();
+    // SAFETY: base APIC verificata da apic::init.
+    unsafe {
+        APIC = apic;
+        APIC_IDS[0].store(((apic + 0x20) as *const u32).read_volatile() >> 24, Ordering::SeqCst);
+    }
+    sipi(apic)
+}
+
+/// Trampolino a 0x6000 con CR0, CR3, CR4 ed EFER di questo core: lo usano i core secondari e il
+/// risveglio da S3 (vettore del firmware in FACS).
+pub fn arm() {
     // SAFETY: pagina 0x6000 libera e mappata identica; registri letti dal core di avvio.
     unsafe {
         let (src, end) = (&ap_tramp_start as *const u8, &ap_tramp_end as *const u8);
@@ -268,9 +284,23 @@ pub fn start() -> u32 {
         AP_CR3 = cr3 as u32;
         AP_CR4 = cr4 as u32;
         AP_EFER = lo & !(1 << 10); // LMA è in sola lettura
-        APIC = apic;
-        APIC_IDS[0].store(((apic + 0x20) as *const u32).read_volatile() >> 24, Ordering::SeqCst);
     }
+}
+
+/// Dopo S3 i core secondari sono spenti: si riavviano da capo (il loro lavoro fisso, es. la
+/// rete di `nic::start_core`, non riparte). Restituisce i core attivi.
+pub fn restart() -> u32 {
+    // SAFETY: APIC != 0 solo se `start` ha avviato i secondari.
+    let apic = unsafe { APIC };
+    if apic == 0 {
+        return 1;
+    }
+    AP_TICKET.store(0, Ordering::SeqCst);
+    READY.store(0, Ordering::SeqCst);
+    sipi(apic)
+}
+
+fn sipi(apic: u64) -> u32 {
     // INIT a tutti tranne sé (shorthand 0b11), poi due SIPI (Intel MP spec).
     icr(apic, 0x000C_4500);
     wait_us(10_000);
