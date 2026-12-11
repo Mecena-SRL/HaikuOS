@@ -55,6 +55,7 @@ mod elastic;
 mod user;
 mod mkbell;
 mod acpi;
+mod battery;
 #[cfg(feature = "iommu")]
 mod iommu;
 
@@ -159,6 +160,18 @@ pub extern "C" fn kmain() -> ! {
         kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");
     } else {
         kprintln!("[avviso] APIC assente: ciclo in attesa attiva");
+    }
+    for b in battery::status() {
+        console::puts("[ok] batteria: ");
+        console::put_dec(b.percent as u32);
+        console::puts(match b.state & 3 {
+            1 => "%, in scarica\n",
+            2 => "%, in carica\n",
+            _ => "%\n",
+        });
+    }
+    if let Some(on) = battery::ac() {
+        console::puts(if on { "[ok] alimentatore collegato\n" } else { "[ok] alimentatore scollegato\n" });
     }
     let cores = smp::start();
     console::puts("[ok] core attivi: ");

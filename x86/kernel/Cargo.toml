@@ -48,6 +48,7 @@ haiku-wifi = { path = "../../wifi" }
 haiku-nvgr = { path = "../../nvgr" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
+haiku-aml = { path = "../../aml" }
 
 [features]
 # Prova esplicita con upload, calcolo e readback, nessuna misura all’avvio normale.

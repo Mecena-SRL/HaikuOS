@@ -512,6 +512,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-aml"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-blk"
 version = "0.1.0"
 
@@ -599,6 +603,7 @@ dependencies = [
  "chess",
  "getrandom",
  "haiku-accounts",
+ "haiku-aml",
  "haiku-blk",
  "haiku-bt",
  "haiku-caps",

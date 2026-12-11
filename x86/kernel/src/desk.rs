@@ -159,6 +159,14 @@ pub fn run(f: &Fb) -> ! {
         next = now + 16_000;
         let t = now_time();
         if t.sec != last_sec {
+            // Batteria ogni 30 s (l'EC risponde in qualche ms).
+            if last_sec == u32::MAX || t.sec % 30 == 0 {
+                let b = crate::battery::status().first().map(|b| b.percent);
+                if b != d.battery {
+                    d.battery = b;
+                    d.invalidate();
+                }
+            }
             last_sec = t.sec;
             d.set_time(t);
         }
