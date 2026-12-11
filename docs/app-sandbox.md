@@ -55,6 +55,7 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Il
 | `6` | `Send` | len u16: permesso `NET`, len tra 1 e 1500 |
 | `7` | `Play` | ms u32: permesso `AUDIO`, ms tra 1 e 60000 |
 | `8` | `Input` | nessun dato: permesso `INPUT`. Risposta `Key` (0x85, codice u32) col prossimo tasto della coda dell'app (`userland::KeyQueue`, 16 tasti), `Ok` se vuota |
+| `9` | `Time` | nessun dato, nessun permesso. Risposta `Time` (0x86): ms dall'avvio u32, secondi del giorno (ora locale) u32; il kernel aggiorna `Monolith::clock` |
 | `0x81` | `Granted` | quota ora in vigore (stesso formato) |
 | `0x82` | `Denied` | motivo: `0` app sconosciuta, `1` messaggio non valido, `2` quota negata, `3` permesso mancante |
 | `0x83` | `Ok` | chiamata di contenuto accettata, senza dati |
