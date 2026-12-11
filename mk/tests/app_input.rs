@@ -69,3 +69,21 @@ fn ora_senza_permesso() {
     let t = Reply::Time { ms: 1234, day_s: 3600 };
     assert_eq!(Reply::decode(&t.encode()), Some(t));
 }
+
+#[test]
+fn comandi_di_disegno() {
+    use haiku_mk::sandbox::draw_with_data;
+    let r = |c, ram| Res { cpu_threads: c, gpu_pct: 0, ram_kb: ram, vram_kb: 0 };
+    let mut m = Monolith::new(r(8, 1 << 20));
+    let man = |caps| AppManifest { name: "disegno", caps, min: r(1, 64), max: r(1, 64) };
+    assert!(m.launch(1, &man(Caps::DISPLAY)));
+    assert!(m.launch(2, &man(Caps::none())));
+    let page = [7u8; 64];
+    let p = Call::Paint { len: 5 };
+    assert_eq!(Call::decode(&p.encode()), Some(p));
+    assert_eq!(draw_with_data(&m.sb, &mut m.win, 1, p, &page), Reply::Ok);
+    assert_eq!(&m.win.0[1][..7], &[5, 0, 7, 7, 7, 7, 7]);
+    assert_eq!(draw_with_data(&m.sb, &mut m.win, 2, p, &page), Reply::Denied(Deny::NoPerm));
+    assert_eq!(draw_with_data(&m.sb, &mut m.win, 1, Call::Paint { len: 65 }, &page), Reply::Denied(Deny::BadCall));
+    assert_eq!(draw_with_data(&m.sb, &mut m.win, 1, Call::Paint { len: 0 }, &page), Reply::Denied(Deny::BadCall));
+}

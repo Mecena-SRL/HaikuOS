@@ -191,6 +191,16 @@ impl Screen for Windows {
         }
         true
     }
+    /// Comandi: lunghezza (u16) poi i byte, al posto dei pixel.
+    fn paint(&mut self, app: u8, cmds: &[u8]) -> bool {
+        let Some(win) = self.0.get_mut(app as usize) else { return false };
+        if cmds.len() + 2 > win.len() {
+            return false;
+        }
+        win[..2].copy_from_slice(&(cmds.len() as u16).to_le_bytes());
+        win[2..2 + cmds.len()].copy_from_slice(cmds);
+        true
+    }
 }
 
 /// Tasti per app, 16 in coda ciascuna: se la coda è piena il tasto nuovo si perde.
@@ -279,7 +289,7 @@ impl Monolith {
         }
         let call = Call::decode(&buf);
         let r = match call {
-            Some(c @ Call::Draw { .. }) => {
+            Some(c @ (Call::Draw { .. } | Call::Paint { .. })) => {
                 let page = sp.bytes(sp.data_va(), DATA_PAGES * PAGE, false).unwrap_or(&mut []);
                 draw_with_data(&self.sb, &mut self.win, app, c, page)
             }
