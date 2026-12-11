@@ -18,11 +18,13 @@ pub struct Prog {
     pub w: usize,
     pub h: usize,
     pub kind: AppKind,
+    /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
+    pub vec: bool,
 }
 pub const PROGS: [Prog; 3] = [
-    Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata },
-    Prog { title: "Calcolatrice", w: 160, h: 240, kind: AppKind::Calculator },
-    Prog { title: "Orologio", w: 160, h: 240, kind: AppKind::Clock },
+    Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
+    Prog { title: "Calcolatrice", w: 160, h: 240, kind: AppKind::Calculator, vec: false },
+    Prog { title: "Orologio", w: 360, h: 360, kind: AppKind::Clock, vec: true },
 ];
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 const KEY_CLICK: u32 = 0x2000_0000;
@@ -108,6 +110,9 @@ impl App for Iso {
     }
     fn size(&self) -> (i32, i32) {
         let p = self.info();
+        if p.vec {
+            return (p.w as i32, p.h as i32);
+        }
         let k = (384 / p.w).clamp(1, 6) as i32;
         (p.w as i32 * k, p.h as i32 * k)
     }
@@ -129,6 +134,13 @@ impl App for Iso {
         }
         if !self.alive {
             p.text(r.x + 12, r.y + 12, th.fs, crate::lang::tr("App isolata non disponibile"), th.text2);
+            return;
+        }
+        if self.info().vec {
+            self.at = (r.x, r.y, 1);
+            let old = p.clip_to(r);
+            paint_cmds(p, th, r, &self.px);
+            p.restore(old);
             return;
         }
         let pal = [th.window, th.text, th.sep, th.accent];
@@ -195,5 +207,64 @@ impl App for Iso {
         let allow = crate::perms::check(self.info().title, wants(self.prog)).0;
         self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, allow, self.bg, &mut self.px));
         old != self.px
+    }
+}
+
+/// Disegna i comandi di un'app isolata (`Paint`): lunghezza u16, poi i comandi, little-endian.
+/// I byte vengono dall'app: ogni lettura è controllata, un comando rotto ferma il disegno.
+/// - `1` rettangolo: x, y, w, h (u16), raggio u8, colore u8.
+/// - `2` testo: x, y, w (u16; w > 0 = centrato in w), grandezza u8 (0 normale, 1 titolo,
+///   altrimenti punti), colore u8, stile u8 (bit 0 grassetto), n u8, poi n byte UTF-8.
+/// - `3` pulsante della scrivania, alto 32: x, y, w (u16), principale u8, n u8, etichetta UTF-8.
+/// Colori del tema: 0 finestra, 1 testo, 2 testo secondario, 3 separatore, 4 controllo,
+/// 5 accento, 6 rosso, 7 verde, 8 campo, 9 bianco.
+pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8]) {
+    let n = px.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let Some(mut c) = px.get(2..2 + n) else { return };
+    let col = |i: u8| match i {
+        0 => th.window,
+        1 => th.text,
+        2 => th.text2,
+        3 => th.sep,
+        4 => th.control,
+        5 => th.accent,
+        6 => th.red,
+        7 => th.green,
+        8 => th.field,
+        _ => crate::geom::rgb(0xFFFFFF),
+    };
+    let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
+    while let Some(&op) = c.first() {
+        match (op, c.len()) {
+            (1, 11..) => {
+                let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7));
+                if c[9] == 0 { p.fill(rc, col(c[10])) } else { p.rrect(rc, c[9] as i32, col(c[10])) }
+                c = &c[11..];
+            }
+            (2, 11..) if c.len() >= 11 + c[10] as usize => {
+                let (x, y, w) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 5));
+                let size = match c[7] {
+                    0 => th.fs,
+                    1 => th.fs_title,
+                    s => s as i32,
+                };
+                let wt = if c[9] & 1 != 0 { crate::text::Weight::Bold } else { crate::text::Weight::Regular };
+                let s = core::str::from_utf8(&c[11..11 + c[10] as usize]).unwrap_or("?");
+                let s = crate::lang::tr(s);
+                if w > 0 {
+                    p.text_center(Rect::new(x, y, w, size * 5 / 4), size, s, col(c[8]), wt);
+                } else {
+                    p.text_ex(x, y, size, s, col(c[8]), crate::text::Face::Ui, wt);
+                }
+                c = &c[11 + c[10] as usize..];
+            }
+            (3, 9..) if c.len() >= 9 + c[8] as usize => {
+                let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), 32);
+                let s = core::str::from_utf8(&c[9..9 + c[8] as usize]).unwrap_or("?");
+                crate::ui::button(p, rc, crate::lang::tr(s), c[7] != 0, th);
+                c = &c[9 + c[8] as usize..];
+            }
+            _ => return,
+        }
     }
 }

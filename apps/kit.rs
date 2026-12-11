@@ -1,5 +1,6 @@
 //! Parte comune delle app isolate 160x240: chiamata al monolite, rettangoli, cifre 3x5.
 //! Si include con `#[path = "../../kit.rs"] mod kit;`.
+#![allow(dead_code)]
 use core::arch::asm;
 
 pub const W: usize = 160;
@@ -65,5 +66,61 @@ pub fn text_center(px: &mut Px, s: &[u8], y: usize, k: usize, c: u8) {
     let w = s.len() * 4 * k - k;
     for (i, &ch) in s.iter().enumerate() {
         glyph(px, ch, (W - w) / 2 + i * 4 * k, y, k, c);
+    }
+}
+
+/// Colori del tema per i comandi di disegno (`docs/app-sandbox.md`).
+pub const T_WINDOW: u8 = 0;
+pub const T_TEXT: u8 = 1;
+pub const T_TEXT2: u8 = 2;
+pub const T_SEP: u8 = 3;
+pub const T_CONTROL: u8 = 4;
+pub const T_ACCENT: u8 = 5;
+pub const T_RED: u8 = 6;
+pub const T_WHITE: u8 = 9;
+
+/// Comandi di disegno scritti all'inizio della pagina dati, poi mandati con `Paint`.
+pub struct Cmds<'a> {
+    pub b: &'a mut [u8],
+    pub n: usize,
+}
+
+impl Cmds<'_> {
+    fn put(&mut self, v: &[u8]) {
+        if self.n + v.len() <= self.b.len() {
+            self.b[self.n..self.n + v.len()].copy_from_slice(v);
+            self.n += v.len();
+        }
+    }
+    fn xy(&mut self, op: u8, x: u16, y: u16, w: u16) {
+        let (x, y, w) = (x.to_le_bytes(), y.to_le_bytes(), w.to_le_bytes());
+        self.put(&[op, x[0], x[1], y[0], y[1], w[0], w[1]]);
+    }
+    pub fn rect(&mut self, x: u16, y: u16, w: u16, h: u16, rad: u8, c: u8) {
+        self.xy(1, x, y, w);
+        let h = h.to_le_bytes();
+        self.put(&[h[0], h[1], rad, c]);
+    }
+    /// Testo: `w` > 0 lo centra in `w`; `size` 0 normale, 1 titolo, altrimenti punti.
+    pub fn text(&mut self, x: u16, y: u16, w: u16, size: u8, c: u8, bold: bool, s: &[u8]) {
+        if self.n + 11 + s.len() <= self.b.len() {
+            self.xy(2, x, y, w);
+            self.put(&[size, c, bold as u8, s.len() as u8]);
+            self.put(s);
+        }
+    }
+    /// Pulsante della scrivania (alto 32) con l'etichetta al centro.
+    pub fn button(&mut self, x: u16, y: u16, w: u16, label: &[u8], main: bool) {
+        if self.n + 9 + label.len() <= self.b.len() {
+            self.xy(3, x, y, w);
+            self.put(&[main as u8, label.len() as u8]);
+            self.put(label);
+        }
+    }
+    /// Manda i comandi scritti: la scrivania li disegna al prossimo fotogramma.
+    pub fn send(&mut self, reply: &mut [u8; 16]) {
+        let n = (self.n as u16).to_le_bytes();
+        call(&[10, n[0], n[1], 0, 0, 0, 0, 0, 0, 0, 0, 0], reply);
+        self.n = 0;
     }
 }

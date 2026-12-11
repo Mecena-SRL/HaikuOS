@@ -1,5 +1,6 @@
 //! Orologio isolato (ring 3 / EL0): ora grande, cronometro e timer, come l'Orologio della
-//! scrivania. Ora con `Time`, tasti e clic con `Input`, pixel con `Draw`.
+//! scrivania. Ora con `Time`, tasti e clic con `Input`, disegno con `Paint` (testo e
+//! rettangoli resi dalla scrivania col suo tema).
 #![no_std]
 #![no_main]
 
@@ -7,9 +8,12 @@
 mod kit;
 use kit::*;
 
+/// Finestra in punti (come `haiku_desk::apps::iso::PROGS`).
+const WW: u16 = 360;
+
 #[repr(C)]
 struct Out {
-    px: Px,
+    cmds: [u8; 2048],
     reply: [u8; 16],
 }
 /// Manifest: schermo e tasti (`haiku-caps`). Nota ELF `Haiku`, tipo 1.
@@ -17,10 +21,10 @@ struct Out {
 #[link_section = ".note.haiku"]
 static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
 #[link_section = ".bss.app"]
-static mut OUT: Out = Out { px: [0; W * H], reply: [0; 16] };
+static mut OUT: Out = Out { cmds: [0; 2048], reply: [0; 16] };
 
-/// Pulsanti: (x, y) dell'angolo, 48x32. 0-1 cronometro, 2-4 timer.
-const BTN: [(usize, usize); 5] = [(4, 98), (56, 98), (4, 190), (56, 190), (108, 190)];
+/// Pulsanti (x, y, w), alti 32: 0-1 cronometro, 2-4 timer.
+const BTN: [(u16, u16, u16); 5] = [(176, 150, 80), (264, 150, 72), (176, 262, 80), (264, 262, 32), (304, 262, 32)];
 
 struct Clock {
     /// Cronometro: avvio (ms) se in corsa, tempo accumulato.
@@ -79,51 +83,40 @@ fn mmss(b: &mut [u8; 12], ms: u32, tenth: bool) -> usize {
     i
 }
 
-/// Pulsante con simbolo: 0 avvia, 1 ferma (due barre), 2 azzera, 3 meno, 4 più, 5 annulla (quadrato).
-fn button(px: &mut Px, (x, y): (usize, usize), sym: u8) {
-    let main = sym <= 1 || sym == 5;
-    rect(px, x, y, 48, 32, if main { ACC } else { KEY });
-    let c = if main { BG } else { FG };
-    let (cx, cy) = (x + 24, y + 16);
-    match sym {
-        0 => (0..14).for_each(|r| rect(px, cx - 4, cy - 7 + r, 1 + r.min(13 - r), 1, c)),
-        1 => {
-            rect(px, cx - 6, cy - 7, 4, 14, c);
-            rect(px, cx + 2, cy - 7, 4, 14, c);
-        }
-        5 => rect(px, cx - 6, cy - 6, 12, 12, c),
-        2 => glyph(px, b'C', cx - 4, cy - 7, 3, c),
-        3 => glyph(px, b'-', cx - 4, cy - 7, 3, c),
-        _ => glyph(px, b'+', cx - 4, cy - 7, 3, c),
-    }
-}
-
-fn paint(px: &mut Px, c: &Clock, now: u32, day_s: u32) {
-    px.fill(BG);
+fn paint(d: &mut Cmds, c: &Clock, now: u32, day_s: u32) {
     let mut b = [0u8; 12];
     let mut i = num(&mut b, 0, day_s / 3600 % 24, 2);
     b[i] = b':';
     i = num(&mut b, i + 1, day_s / 60 % 60, 2);
     b[i] = b':';
     i = num(&mut b, i + 1, day_s % 60, 2);
-    text_center(px, &b[..i], 14, 4, FG);
+    d.text(0, 20, WW, 64, T_TEXT, true, &b[..i]);
     // Cronometro.
-    rect(px, 8, 52, W - 16, 1, KEY);
+    d.rect(20, 108, WW - 40, 1, 0, T_SEP);
+    d.text(24, 120, 0, 0, T_TEXT2, true, b"Cronometro");
     let n = mmss(&mut b, c.sw(now), true);
-    text_center(px, &b[..n], 64, 3, FG);
-    button(px, BTN[0], if c.sw_start.is_some() { 1 } else { 0 });
-    button(px, BTN[1], 2);
-    // Timer: a tempo scaduto lampeggia nel colore d'accento.
-    rect(px, 8, 144, W - 16, 1, KEY);
+    d.text(24, 150, 0, 28, T_TEXT, false, &b[..n]);
+    let run = c.sw_start.is_some();
+    let (x, y, w) = BTN[0];
+    d.button(x, y, w, if run { b"Ferma" } else { b"Avvia" }, !run);
+    let (x, y, w) = BTN[1];
+    d.button(x, y, w, b"Azzera", false);
+    // Timer: a tempo scaduto in rosso, lampeggiante.
+    d.rect(20, 220, WW - 40, 1, 0, T_SEP);
+    d.text(24, 232, 0, 0, T_TEXT2, true, b"Timer");
     let left = c.left(now);
     let rang = c.end.is_some() && left == 0;
     let n = mmss(&mut b, left, false);
     if !rang || now / 500 % 2 == 0 {
-        text_center(px, &b[..n], 156, 3, if rang { ACC } else { FG });
+        d.text(24, 262, 0, 28, if rang { T_RED } else { T_TEXT }, false, &b[..n]);
     }
-    button(px, BTN[2], if c.end.is_some() { 5 } else { 0 });
-    button(px, BTN[3], 3);
-    button(px, BTN[4], 4);
+    let on = c.end.is_some();
+    let (x, y, w) = BTN[2];
+    d.button(x, y, w, if on { b"Annulla" } else { b"Avvia" }, !on);
+    let (x, y, w) = BTN[3];
+    d.button(x, y, w, "−".as_bytes(), false);
+    let (x, y, w) = BTN[4];
+    d.button(x, y, w, b"+", false);
 }
 
 #[no_mangle]
@@ -145,8 +138,8 @@ extern "C" fn _start() -> ! {
             }
             let k = u32_at(&out.reply, 1);
             let b = if k & CLICK != 0 {
-                let (x, y) = ((k >> 12 & 0xFFF) as usize, (k & 0xFFF) as usize);
-                BTN.iter().position(|&(bx, by)| (bx..bx + 48).contains(&x) && (by..by + 32).contains(&y))
+                let (x, y) = ((k >> 12 & 0xFFF) as u16, (k & 0xFFF) as u16);
+                BTN.iter().position(|&(bx, by, bw)| (bx..bx + bw).contains(&x) && (by..by + 32).contains(&y))
             } else {
                 match k {
                     0x20 => Some(0),
@@ -162,12 +155,12 @@ extern "C" fn _start() -> ! {
             }
         }
         // Decimi se qualcosa corre, altrimenti secondi: si ridisegna solo quando cambia.
-        let step = if c.sw_start.is_some() || c.end.is_some() { 100 } else { 1000 };
-        let t = if step == 100 { now / 100 } else { day_s };
+        let t = if c.sw_start.is_some() || c.end.is_some() { now / 100 } else { day_s };
         if dirty || t != shown {
             shown = t;
-            paint(&mut out.px, &c, now, day_s);
-            call(&DRAW, &mut out.reply);
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            paint(&mut d, &c, now, day_s);
+            d.send(&mut out.reply);
         }
         call(&IDLE, &mut out.reply);
     }

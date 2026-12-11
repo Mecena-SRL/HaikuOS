@@ -55,6 +55,9 @@ pub enum Call {
     Input,
     /// Ora: millisecondi dall'avvio e secondi del giorno (ora locale). Nessun permesso.
     Time,
+    /// Comandi di disegno (`len` byte dall'inizio della pagina dati): la scrivania li disegna
+    /// col suo tema e i suoi font. Richiede `DISPLAY`. Formato in `docs/app-sandbox.md`.
+    Paint { len: u16 },
 }
 
 /// Tasti speciali in `Reply::Key`, oltre Unicode: su, giù, sinistra, destra.
@@ -70,6 +73,7 @@ pub const MAX_READ: u16 = 4096;
 pub const MAX_SEND: u16 = 1500;
 pub const MAX_PLAY_MS: u32 = 60_000;
 pub const MAX_DRAW: u16 = 4096;
+pub const MAX_PAINT: u16 = 16384;
 
 /// Risposte monolite → app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +176,10 @@ impl Call {
             }
             Call::Input => b[0] = 8,
             Call::Time => b[0] = 9,
+            Call::Paint { len } => {
+                b[0] = 10;
+                b[1..3].copy_from_slice(&len.to_le_bytes());
+            }
         }
         b
     }
@@ -195,6 +203,7 @@ impl Call {
             (CALL_BYTES, 7) => Some(Call::Play { ms: u32::from_le_bytes([b[1], b[2], b[3], b[4]]) }),
             (CALL_BYTES, 8) => Some(Call::Input),
             (CALL_BYTES, 9) => Some(Call::Time),
+            (CALL_BYTES, 10) => Some(Call::Paint { len: u16::from_le_bytes([b[1], b[2]]) }),
             _ => None,
         }
     }
@@ -292,6 +301,8 @@ pub trait Screen {
     /// Copia `px` (`w*h` byte, un indice di colore per pixel, riga dopo riga) in (x, y) della
     /// finestra di `app`. Falso se esce dalla finestra.
     fn draw(&mut self, app: u8, x: u16, y: u16, w: u16, h: u16, px: &[u8]) -> bool;
+    /// Sostituisce i comandi di disegno di `app`. Falso se non entrano.
+    fn paint(&mut self, app: u8, cmds: &[u8]) -> bool;
 }
 
 /// `Draw` coi pixel: dopo permesso e limiti, i pixel sono all'inizio della pagina dati dell'app.
@@ -302,6 +313,10 @@ pub fn draw_with_data<D: Screen, const N: usize>(sb: &Sandboxes<N>, scr: &mut D,
     match (content(s.caps, call), call) {
         (Reply::Ok, Call::Draw { x, y, w, h }) => match page.get(..w as usize * h as usize) {
             Some(px) if scr.draw(app, x, y, w, h, px) => Reply::Ok,
+            _ => Reply::Denied(Deny::BadCall),
+        },
+        (Reply::Ok, Call::Paint { len }) => match page.get(..len as usize) {
+            Some(c) if scr.paint(app, c) => Reply::Ok,
             _ => Reply::Denied(Deny::BadCall),
         },
         (r, _) => r,
@@ -332,6 +347,7 @@ fn content(caps: Caps, c: Call) -> Reply {
         Call::Send { len } => (Caps::NET, (1..=MAX_SEND).contains(&len)),
         Call::Play { ms } => (Caps::AUDIO, (1..=MAX_PLAY_MS).contains(&ms)),
         Call::Input => (Caps::INPUT, true),
+        Call::Paint { len } => (Caps::DISPLAY, (1..=MAX_PAINT).contains(&len)),
         _ => return Reply::Denied(Deny::BadCall),
     };
     if !caps.has(need) {
@@ -409,7 +425,7 @@ impl<const N: usize> Sandboxes<N> {
                 self.slots[app as usize] = None;
                 return Reply::Granted(Res::default());
             }
-            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input | Call::Time => {
+            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input | Call::Time | Call::Paint { .. } => {
                 return content(s.caps, call);
             }
         };
