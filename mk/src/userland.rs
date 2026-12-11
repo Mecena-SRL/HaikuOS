@@ -12,7 +12,7 @@ pub const PAGE: usize = 4096;
 /// Slot dell'app di prova a un solo thread.
 pub const APP: u8 = 1;
 /// App insieme (slot `1..MAX_APPS`; lo slot 0 è il monolite).
-pub const MAX_APPS: usize = 4;
+pub const MAX_APPS: usize = 6;
 /// Thread per app: uno stack a testa.
 pub const MAX_THREADS: usize = 4;
 /// Pagine di codice (sola lettura, eseguibili): 16 KB.
@@ -226,9 +226,9 @@ impl Keys for KeyQueue {
 
 /// Monolite visto dalle app: registro delle quote, sandbox, canale, finestre.
 pub struct Monolith {
-    pub q: Ledger<4>,
-    pub sb: Sandboxes<4>,
-    pub bus: Bus<4, 4>,
+    pub q: Ledger<MAX_APPS>,
+    pub sb: Sandboxes<MAX_APPS>,
+    pub bus: Bus<MAX_APPS, 4>,
     pub win: Windows,
     pub keys: KeyQueue,
     /// Ora per `Time` (ms dall'avvio, secondi del giorno): la aggiorna il kernel.
