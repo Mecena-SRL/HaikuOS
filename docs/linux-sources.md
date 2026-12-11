@@ -3,6 +3,7 @@
 Per la radio Wi-Fi AR9271 e il motore grafico NVIDIA si leggono i driver di Linux (scelta di Ivan, 10/12/2026). Il codice di HaikuOS è riscritto in Rust; da Linux si prendono registri, sequenze e tabelle, citando il file d'origine.
 
 - Origine: pacchetto Ubuntu `linux-source-6.8.0` versione `6.8.0-155.155` (`apt-get download`), SHA-256 del .deb `b580f0485d883b864f5d0f4e791d0ec6e2ba8bec626b3b406589c92f1309b2d9`. Nessun file del pacchetto è nel repo.
+- Per scansione, trasmissione e associazione AR9271 (11/12/2026): stessi file dal tag `v6.8` di Linux su GitHub (`raw.githubusercontent.com/torvalds/linux/v6.8/...`), più `net/wireless/util.c` per le frequenze dei canali.
 - `drivers/net/wireless/ath/ath9k/` (ath9k, ath9k_htc): licenza ISC (Atheros), compatibile con MIT/Apache 2.0; la nota di copyright va citata dove si copiano tabelle (`wifi/src/ar9271.rs`).
 - `drivers/gpu/drm/nouveau/nvkm/engine/gr/`: licenza MIT (Red Hat e altri).
 

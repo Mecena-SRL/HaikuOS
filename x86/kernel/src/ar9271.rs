@@ -2,8 +2,8 @@
 //! firmware aperto `htc_9271-1.4.0.fw` dalla sandbox firmware (`fwbox`), avvio HTC e versione
 //! del firmware via WMI, accensione del chip ed EEPROM (`haiku_wifi::ar9271`). Protocollo in
 //! `haiku_wifi::htc` (sans-io, provato con vettori). Reset, sintonia, calibrazione e avvio
-//! della ricezione da `haiku_wifi::ar9271`; all'avvio ascolta il canale 6 per mezzo secondo e
-//! scrive le reti viste. Associazione e WPA vengono dopo. Mai provato su una chiavetta vera.
+//! della ricezione da `haiku_wifi::ar9271`; all'avvio scandisce i canali 1-13 (100 ms
+//! ciascuno) e scrive le reti viste. Associazione e WPA vengono dopo. Mai provato su una chiavetta vera.
 
 use alloc::format;
 use core::ptr::copy_nonoverlapping;
@@ -91,6 +91,10 @@ impl ar::Regs for Ar9271 {
             core::hint::spin_loop();
         }
     }
+
+    fn wmi(&mut self, cmd: u16, body: &[u8]) -> Option<()> {
+        self.wmi_cmd(cmd, body)
+    }
 }
 
 impl Ar9271 {
@@ -176,10 +180,10 @@ impl Ar9271 {
         self.wmi_cmd(ar::rx::WMI_TARGET_IC_UPDATE, &ar::rx::CAP_TARGET)
     }
 
-    /// Ascolta la pipe RX per `ms` millisecondi: trame buone e reti (beacon e risposte), le 8
-    /// più forti. Un trasferimento resta sempre in volo nel buffer RX, che nessun altro usa.
-    fn listen(&mut self, ms: u64) -> (usize, Scan<8>) {
-        let (mut good, mut nets) = (0, Scan::default());
+    /// Ascolta la pipe RX per `ms` millisecondi: trame buone e reti (beacon e risposte) in
+    /// `nets`. Un trasferimento resta sempre in volo nel buffer RX, che nessun altro usa.
+    fn listen(&mut self, ms: u64, nets: &mut Scan<8>) -> usize {
+        let mut good = 0;
         let end = crate::timer::now_us() + ms * 1000;
         let (slot, d) = (self.dev.slot, dci(htc::PIPE_RX));
         while crate::timer::now_us() < end {
@@ -205,6 +209,19 @@ impl Ar9271 {
                     nets.add(b);
                 }
             }
+        }
+        good
+    }
+
+    /// Scansione passiva: 100 ms su ogni canale europeo, le 8 reti più forti.
+    fn scan(&mut self, info: &ar::Info) -> (usize, Scan<8>) {
+        let (mut good, mut nets) = (0, Scan::default());
+        for ch in ar::chan::CHANNELS {
+            if ar::chan::set(self, info, ar::chan::chan(ch), ar::rx::FILTER_SCAN, None).is_err() {
+                puts(&format!("[wifi] AR9271: canale {} rifiutato\n", ch));
+                continue;
+            }
+            good += self.listen(100, &mut nets);
         }
         (good, nets)
     }
@@ -270,11 +287,11 @@ pub fn init() {
                     if a.start_rx().is_none() {
                         return puts("[wifi] AR9271: avvio della ricezione rifiutato\n");
                     }
-                    let (good, nets) = a.listen(500);
-                    puts(&format!("[ok] wifi AR9271: ricezione avviata, {} trame in 0,5 s, {} reti\n", good, nets.iter().count()));
+                    let (good, nets) = a.scan(&i);
+                    puts(&format!("[ok] wifi AR9271: scansione dei canali 1-13, {} trame, {} reti\n", good, nets.iter().count()));
                     for b in nets.iter() {
                         let name = core::str::from_utf8(b.ssid()).unwrap_or("?");
-                        puts(&format!("[wifi]   {} ({} dBm)\n", name, b.rssi));
+                        puts(&format!("[wifi]   {} canale {} ({} dBm)\n", name, b.channel, b.rssi));
                     }
                 }
                 Err(e) => return puts(&format!("[wifi] AR9271 radio: {:?}\n", e)),

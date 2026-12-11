@@ -39,6 +39,10 @@ pub trait Regs {
     fn read(&mut self, reg: u32) -> Option<u32>;
     fn write(&mut self, w: &[(u32, u32)]) -> Option<()>;
     fn delay_us(&mut self, us: u32);
+    /// Comando WMI al firmware (risposta attesa, non letta). Chi non ha firmware: `None`.
+    fn wmi(&mut self, _cmd: u16, _body: &[u8]) -> Option<()> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +198,8 @@ pub mod pcu;
 pub mod cal;
 #[path = "ar9271_rx.rs"]
 pub mod rx;
+#[path = "ar9271_chan.rs"]
+pub mod chan;
 
 /// `AR_PHY_ADC_SERIAL_CTL`: convertitori interni o radio esterna.
 const ADC_SERIAL_CTL: u32 = 0x9830;
