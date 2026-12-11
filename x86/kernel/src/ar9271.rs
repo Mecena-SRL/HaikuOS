@@ -2,15 +2,15 @@
 //! firmware aperto `htc_9271-1.4.0.fw` dalla sandbox firmware (`fwbox`), avvio HTC e versione
 //! del firmware via WMI, accensione del chip ed EEPROM (`haiku_wifi::ar9271`). Protocollo in
 //! `haiku_wifi::htc` (sans-io, provato con vettori). Reset, sintonia, calibrazione e avvio
-//! della ricezione da `haiku_wifi::ar9271`; all'avvio scandisce i canali 1-13 (100 ms
-//! ciascuno) e scrive le reti viste. Associazione e WPA vengono dopo. Mai provato su una chiavetta vera.
+//! della ricezione da `haiku_wifi::ar9271`; interfaccia e nodo sul firmware, trasmissione;
+//! all'avvio scansione attiva dei canali 1-13 (sonda e 100 ms ciascuno) e reti viste a schermo. Associazione e WPA vengono dopo. Mai provato su una chiavetta vera.
 
 use alloc::format;
 use core::ptr::copy_nonoverlapping;
 
 use haiku_wifi::ar9271 as ar;
 use haiku_wifi::htc::{self, Htc, Wmi, WmiIn};
-use haiku_wifi::mac::{parse_bss, Scan};
+use haiku_wifi::mac::{parse_bss, probe_request, Scan};
 
 use crate::blkdev::Dma;
 use crate::console::puts;
@@ -39,6 +39,8 @@ pub struct Ar9271 {
     rx_trb: Option<u64>,
     pub htc: Htc,
     pub wmi: Wmi,
+    /// Numero di sequenza 802.11 delle trame mandate.
+    seq: u16,
 }
 
 /// DCI xHCI di un endpoint (2 × numero + direzione IN).
@@ -213,13 +215,32 @@ impl Ar9271 {
         good
     }
 
-    /// Scansione passiva: 100 ms su ogni canale europeo, le 8 reti più forti.
+    /// Trama 802.11 `f` verso il nodo `node` sulla pipe TX (intestazioni di `ar::tx::frame`).
+    fn tx(&mut self, node: u8, f: &[u8]) -> Option<()> {
+        let mut out = [0u8; 2048];
+        let (m, d) = (self.htc.ep[htc::SVC_MGMT], self.htc.ep[htc::SVC_DATA_BE]);
+        let n = ar::tx::frame(&mut out, m, d, node, f)?;
+        self.send(0, &out[..n])
+    }
+
+    fn next_seq(&mut self) -> u16 {
+        self.seq = (self.seq + 1) & 0xfff;
+        self.seq
+    }
+
+    /// Scansione attiva: su ogni canale europeo una sonda a tutti e 100 ms di ascolto; le 8
+    /// reti più forti.
     fn scan(&mut self, info: &ar::Info) -> (usize, Scan<8>) {
         let (mut good, mut nets) = (0, Scan::default());
         for ch in ar::chan::CHANNELS {
             if ar::chan::set(self, info, ar::chan::chan(ch), ar::rx::FILTER_SCAN, None).is_err() {
                 puts(&format!("[wifi] AR9271: canale {} rifiutato\n", ch));
                 continue;
+            }
+            let mut p = [0u8; 64];
+            let seq = self.next_seq();
+            if let Some(n) = probe_request(&mut p, info.mac, b"", seq) {
+                self.tx(ar::tx::NODE_OWN, &p[..n]);
             }
             good += self.listen(100, &mut nets);
         }
@@ -253,7 +274,7 @@ impl Ar9271 {
             hc.disable(d);
             return Err(hc);
         }
-        Ok(Ar9271 { hc, dev: d, rings, _ring_mem: ring_mem, bufs, rx_buf, rx_trb: None, htc: Htc::default(), wmi: Wmi::default() })
+        Ok(Ar9271 { hc, dev: d, rings, _ring_mem: ring_mem, bufs, rx_buf, rx_trb: None, htc: Htc::default(), wmi: Wmi::default(), seq: 0 })
     }
 }
 
@@ -286,6 +307,9 @@ pub fn init() {
                     }
                     if a.start_rx().is_none() {
                         return puts("[wifi] AR9271: avvio della ricezione rifiutato\n");
+                    }
+                    if ar::tx::attach(&mut a, i.mac).is_err() {
+                        return puts("[wifi] AR9271: interfaccia sul firmware rifiutata\n");
                     }
                     let (good, nets) = a.scan(&i);
                     puts(&format!("[ok] wifi AR9271: scansione dei canali 1-13, {} trame, {} reti\n", good, nets.iter().count()));
