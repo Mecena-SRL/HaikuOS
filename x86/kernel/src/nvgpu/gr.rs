@@ -183,3 +183,67 @@ fn vram(r: super::Bar0, base: u64, len: u64, mut f: impl FnMut(usize, u64)) {
     }
     r.wr(0x00_1700, (super::AREA >> 16) as u32);
 }
+
+/// Canale di calcolo: id 1 nel gruppo 1, sulla runlist di GR, coda nella RAM del canale dopo
+/// quella del motore di copia; istanza, runlist e lista mmio nella zona privata.
+const GR_RING: super::Ring = super::Ring { chid: 1, gp: 0x4000, push: 0x5000, sem: 0x6000, put: 0, seq: 0 };
+const IB_CMP: u64 = 0x2_2000;
+const RUNL_GR: u64 = 0x2_3000;
+const MMIO: u64 = 0x2_4000;
+/// Contesto del canale: copia dell'immagine d'oro, dopo i buffer globali.
+const CTX_CH: u64 = GOLD + 3 * MB4;
+pub const COMPUTE_CLASS: u32 = 0xc1c0;
+
+/// Canale sulla runlist di GR col contesto copiato da quello d'oro (`gf100_gr_chan_new`,
+/// `gf100_gr_chan_bind`), poi `PASCAL_COMPUTE_B` sul sottocanale 1 e semaforo. Il canale si
+/// ferma e si toglie prima di tornare.
+pub fn compute(c: &mut super::Ce, t: &Topo, size: u32) -> Result<String, String> {
+    let r = c.r;
+    let runl = super::runlists(r).0.trailing_zeros();
+    if runl >= 16 {
+        return Err(String::from("nessuna runlist di GR nella tabella 0x022700"));
+    }
+    // Contesto: immagine d'oro copiata dal motore di copia, lista mmio dei buffer globali.
+    c.copy(GOLD + CB_RESERVED, CTX_CH, size, 1, size, size).map_err(|e| format!("copia del contesto: {}", e))?;
+    let bufs = haiku_nvgr::ctx::Bufs { pagepool: GOLD + MB4, bundle: GOLD + MB4 + 0x2_0000, attrib: GOLD + 2 * MB4 };
+    let mut n = 0u64;
+    haiku_nvgr::ctx::patch(t, &bufs, |a, v| {
+        c.pw(MMIO + n * 4, a);
+        c.pw(MMIO + n * 4 + 4, v);
+        n += 2;
+    });
+    let mmio = super::AREA + MMIO;
+    vram(r, CTX_CH, 0x100, |a, o| match o {
+        0x10 => r.wr(a, n as u32 / 2),
+        0x14 => r.wr(a, mmio as u32),
+        0x18 => r.wr(a, (mmio >> 32) as u32),
+        0x1c => r.wr(a, 1),
+        0x20 | 0x28 | 0x2c | 0xf4 | 0xf8 => r.wr(a, 0),
+        _ => {}
+    });
+    // Istanza: mappa del canale, RAMFC, contesto di GR (`gk104_ectx_bind`).
+    for o in (0..0x1000).step_by(4) {
+        c.pw(IB_CMP + o, 0);
+    }
+    c.pw64(IB_CMP + 0x200, (super::AREA + super::PD) | 1 << 10 | 1 << 11);
+    c.pw64(IB_CMP + 0x208, 2 * super::IDENT - 1);
+    let mut g = GR_RING;
+    c.ramfc(IB_CMP, &g);
+    c.pw64(IB_CMP + 0x210, CTX_CH | 4);
+    let inst = ((super::AREA + IB_CMP) >> 12) as u32;
+    c.runlist(RUNL_GR, 1, g.chid, inst);
+    let ch = 0x80_0000 + g.chid * 8;
+    r.wr(ch, 0x8000_0000 | inst);
+    r.mask(ch + 4, 0x400, 0x400);
+    let res = c
+        .commit(runl, RUNL_GR, 2)
+        .and_then(|_| c.submit_on(&mut g, &[super::hdr(1, 0, 1), COMPUTE_CLASS]))
+        .map(|_| format!("[ok] GR: canale sulla runlist {}, PASCAL_COMPUTE_B ({:#x}) creato", runl, COMPUTE_CLASS));
+    // Fermo, gruppo tolto dal motore, runlist vuota, slegato (`gk104_chan_stop`, `gk110_cgrp_preempt`).
+    r.mask(ch + 4, 0x800, 0x800);
+    r.wr(0x00_2634, 0x0100_0001);
+    super::acr::wait(500_000, || r.rd(0x00_2634) & 0x10_0000 == 0);
+    let _ = c.commit(runl, RUNL_GR, 0);
+    r.wr(ch, 0);
+    res
+}

@@ -339,9 +339,21 @@ struct Ce {
     /// Offset VRAM del framebuffer GOP, se sta su questa scheda (flush col motore di copia).
     screen: Option<u64>,
     bound: bool,
+    ring: Ring,
+}
+
+/// Coda di comandi di un canale nella RAM del canale: GPFIFO, comandi, semaforo (offset in `sys`).
+#[derive(Clone, Copy)]
+struct Ring {
+    chid: usize,
+    gp: u64,
+    push: u64,
+    sem: u64,
     put: u32,
     seq: u32,
 }
+
+const CE_RING: Ring = Ring { chid: CHID, gp: GPFIFO, push: PUSH, sem: SEM, put: 0, seq: 0 };
 
 static mut CE: Option<Ce> = None;
 
@@ -378,7 +390,7 @@ fn pte(a: u64, ram: bool) -> u64 {
 
 /// Runlist e bit di reset del primo motore di copia fuori dalla runlist di GR, che senza
 /// firmware non gira (`gk104_top_parse`, `nvif_fifo_runlist_ce`).
-fn ce_runlist(r: Bar0) -> Option<(u32, u32)> {
+fn runlists(r: Bar0) -> (u32, Vec<(u32, u32)>) {
     let (mut gr, mut ces) = (0u32, Vec::new());
     let (mut ty, mut rl, mut rst) = (!0u32, None, 0u32);
     for i in 0..64 {
@@ -406,6 +418,11 @@ fn ce_runlist(r: Bar0) -> Option<(u32, u32)> {
         }
         (ty, rl, rst) = (!0, None, 0);
     }
+    (gr, ces)
+}
+
+fn ce_runlist(r: Bar0) -> Option<(u32, u32)> {
+    let (gr, ces) = runlists(r);
     ces.into_iter().find(|&(l, _)| gr & 1 << l == 0)
 }
 
@@ -427,8 +444,9 @@ impl Ce {
         self.pw(o, v as u32);
         self.pw(o + 4, (v >> 32) as u32);
     }
-    fn userd(&self, o: u64) -> *mut u32 {
-        (self.bar1 + AREA + USERD + o) as *mut u32
+    /// USERD del canale `chid` in BAR1 (0x200 byte per canale, `gk104_fifo_userd`).
+    fn userd(&self, chid: usize, o: u64) -> *mut u32 {
+        (self.bar1 + AREA + USERD + chid as u64 * 0x200 + o) as *mut u32
     }
 
     /// Guasti e stato del canale, per la riga di errore (`gk104_fifo_intr` e seguenti).
@@ -436,8 +454,8 @@ impl Ce {
         let r = self.r;
         let i = r.rd(0x00_2100);
         // SAFETY: USERD in BAR1, mappato da `start`.
-        let get = unsafe { read_volatile(self.userd(0x88)) };
-        let mut s = format!("PFIFO_INTR {:#010x}, GP_GET {} PUT {}", i, get, self.put);
+        let get = unsafe { read_volatile(self.userd(CHID, 0x88)) };
+        let mut s = format!("PFIFO_INTR {:#010x}, GP_GET {} PUT {}", i, get, self.ring.put);
         if i & 1 != 0 {
             s += &format!(", BIND_ERROR {:#x}", r.rd(0x00_252c) & 0xff);
         }
@@ -455,26 +473,33 @@ impl Ce {
 
     /// Accoda comandi + rilascio del semaforo host con attesa del motore, e aspetta il semaforo.
     fn submit(&mut self, cmds: &[u32]) -> Result<(), String> {
-        self.seq = self.seq.wrapping_add(1);
-        let (seq, sem, push) = (self.seq, SYS_VA + SEM, SYS_VA + PUSH);
+        let mut g = self.ring;
+        let res = self.submit_on(&mut g, cmds);
+        self.ring = g;
+        res
+    }
+
+    fn submit_on(&self, g: &mut Ring, cmds: &[u32]) -> Result<(), String> {
+        g.seq = g.seq.wrapping_add(1);
+        let (seq, sem, push) = (g.seq, SYS_VA + g.sem, SYS_VA + g.push);
         // SEMAPHORED: RELEASE, WFI, 16 byte (`nvc0_fence_emit32`).
         let tail = [hdr(0, 0x10, 4), (sem >> 32) as u32 & 0xff, sem as u32, seq, 2];
-        let p = (self.sys.phys + PUSH) as *mut u32;
+        let p = (self.sys.phys + g.push) as *mut u32;
         let n = cmds.len() + tail.len();
-        let g = (self.sys.phys + GPFIFO + (self.put % GP_N) as u64 * 8) as *mut u32;
-        self.put = (self.put + 1) % GP_N;
+        let e = (self.sys.phys + g.gp + (g.put % GP_N) as u64 * 8) as *mut u32;
+        g.put = (g.put + 1) % GP_N;
         // SAFETY: pagine del canale in `sys`; il lavoro precedente è finito (semaforo letto).
         unsafe {
             for (i, w) in cmds.iter().chain(&tail).enumerate() {
                 write_volatile(p.add(i), *w);
             }
             // Voce GPFIFO: indirizzo e lunghezza in parole (`nvif_chan506f_gpfifo_push`).
-            write_volatile(g, push as u32);
-            write_volatile(g.add(1), (push >> 32) as u32 | (n as u32) << 10);
+            write_volatile(e, push as u32);
+            write_volatile(e.add(1), (push >> 32) as u32 | (n as u32) << 10);
             core::arch::x86_64::_mm_sfence();
-            write_volatile(self.userd(0x8c), self.put);
+            write_volatile(self.userd(g.chid, 0x8c), g.put);
         }
-        let s = (self.sys.phys + SEM) as *const u32;
+        let s = (self.sys.phys + g.sem) as *const u32;
         // SAFETY: semaforo nella RAM del canale.
         poll(|| unsafe { read_volatile(s) } == seq).then_some(()).ok_or_else(|| self.why())
     }
@@ -586,9 +611,22 @@ impl Ce {
         r.wr(0x00_2100, 0xffff_ffff);
         r.wr(0x00_2140, 0x7fff_ffff);
 
-        // RAMFC (`gk104_chan_ramfc_write`): USERD, GPFIFO di 512 voci, devm BIT(0), canale privilegiato.
-        let (ib, gp) = (IB_CHAN, SYS_VA + GPFIFO);
-        let userd = AREA + USERD;
+        self.ramfc(IB_CHAN, &self.ring);
+        // Runlist: gruppo con un canale, poi il canale sul primo PBDMA (`gk110_runl_insert_cgrp`, `gp100_runl_insert_chan`).
+        let inst = ((AREA + IB_CHAN) >> 12) as u32;
+        self.runlist(RUNL, CGID, CHID, inst);
+        // Lega, accendi, inserisci (`nvkm_uchan_init`: bind_inst, start, runlist).
+        r.wr(0x80_0000 + CHID * 8, 0x8000_0000 | inst);
+        self.bound = true;
+        r.mask(0x80_0004 + CHID * 8, 0x400, 0x400);
+        self.commit(self.runl, RUNL, 2)?;
+        // Oggetto del motore di copia sul sottocanale 4 (`nve0_bo_move_init`).
+        self.submit(&[hdr(4, 0, 1), COPY_CLASS]).map_err(|e| format!("canale: SET_OBJECT senza risposta ({})", e))
+    }
+
+    /// RAMFC (`gk104_chan_ramfc_write`): USERD, GPFIFO di 512 voci, devm BIT(0), canale privilegiato.
+    fn ramfc(&self, ib: u64, g: &Ring) {
+        let (gp, userd) = (SYS_VA + g.gp, AREA + USERD + g.chid as u64 * 0x200);
         for (o, v) in [
             (0x08, userd as u32),
             (0x0c, (userd >> 32) as u32),
@@ -601,34 +639,29 @@ impl Ce {
             (0x9c, 0x0000_0100),
             (0xac, 0x0000_001f),
             (0xe4, 0x0000_0020),
-            (0xe8, CHID as u32),
+            (0xe8, g.chid as u32),
             (0xb8, 0xf800_0000),
             (0xf8, 0x1000_3080),
             (0xfc, 0x1000_0010),
         ] {
             self.pw(ib + o, v);
         }
-        // Runlist: gruppo con un canale, poi il canale sul primo PBDMA (`gk110_runl_insert_cgrp`, `gp100_runl_insert_chan`).
-        let inst = ((AREA + IB_CHAN) >> 12) as u32;
-        for (i, v) in [1 << 26 | 128 << 18 | 3 << 14 | 0x2000 | CGID, 0, CHID as u32, inst].into_iter().enumerate() {
-            self.pw(RUNL + i as u64 * 4, v);
+    }
+
+    /// Runlist con un gruppo (TSG) di un canale (`gk110_runl_insert_cgrp`, `gp100_runl_insert_chan`).
+    fn runlist(&self, at: u64, cgid: u32, chid: usize, inst: u32) {
+        for (i, v) in [1 << 26 | 128 << 18 | 3 << 14 | 0x2000 | cgid, 0, chid as u32, inst].into_iter().enumerate() {
+            self.pw(at + i as u64 * 4, v);
         }
-        // Lega, accendi, inserisci (`nvkm_uchan_init`: bind_inst, start, runlist).
-        r.wr(0x80_0000 + CHID * 8, 0x8000_0000 | inst);
-        self.bound = true;
-        r.mask(0x80_0004 + CHID * 8, 0x400, 0x400);
-        self.commit(2)?;
-        // Oggetto del motore di copia sul sottocanale 4 (`nve0_bo_move_init`).
-        self.submit(&[hdr(4, 0, 1), COPY_CLASS]).map_err(|e| format!("canale: SET_OBJECT senza risposta ({})", e))
     }
 
     /// Invia la runlist (`gk104_runl_commit`, VRAM) e aspetta che l'host la prenda (`gk104_runl_pending`).
-    fn commit(&self, n: u32) -> Result<(), String> {
+    fn commit(&self, runl: u32, list: u64, n: u32) -> Result<(), String> {
         let r = self.r;
-        r.wr(0x00_2270, ((AREA + RUNL) >> 12) as u32);
-        r.wr(0x00_2274, self.runl << 20 | n);
-        let at = 0x00_2284 + self.runl as usize * 8;
-        poll(|| r.rd(at) & 0x10_0000 == 0).then_some(()).ok_or_else(|| format!("runlist {}: aggiornamento fermo ({})", self.runl, self.why()))
+        r.wr(0x00_2270, ((AREA + list) >> 12) as u32);
+        r.wr(0x00_2274, runl << 20 | n);
+        let at = 0x00_2284 + runl as usize * 8;
+        poll(|| r.rd(at) & 0x10_0000 == 0).then_some(()).ok_or_else(|| format!("runlist {}: aggiornamento fermo ({})", runl, self.why()))
     }
 
     /// Prova RAM→VRAM→RAM su 512 KB; ritorna i MB/s.
@@ -667,7 +700,7 @@ impl Ce {
             // `gk104_chan_stop`, `gk110_cgrp_preempt`, runlist vuota, `gk104_chan_unbind`.
             r.mask(0x80_0004 + CHID * 8, 0x800, 0x800);
             r.wr(0x00_2634, 0x0100_0000 | CGID);
-            clean = poll(|| r.rd(0x00_2634) & 0x10_0000 == 0) && self.commit(0).is_ok();
+            clean = poll(|| r.rd(0x00_2634) & 0x10_0000 == 0) && self.commit(self.runl, RUNL, 0).is_ok();
             r.wr(0x80_0000 + CHID * 8, 0);
             // Interruzioni FIFO spente prima di ridare INTx (maschera 0x002140).
             r.wr(0x00_2140, 0);
@@ -702,7 +735,7 @@ fn start(d: pci::Dev, r: Bar0, vram_mb: u32) {
     let cmd = pci::read(d.bus, d.dev, d.func, 0x04) & 0xffff;
     // Bus master per il DMA in RAM; INTx spento: si lavora in polling.
     pci::write(d.bus, d.dev, d.func, 0x04, cmd | 1 << 2 | 1 << 10);
-    let mut c = Ce { r, d, cmd, old: SAVED.map(|o| r.rd(o)), bar1, runl: 0, pbdma: 0, sys, screen, bound: false, put: 0, seq: 0 };
+    let mut c = Ce { r, d, cmd, old: SAVED.map(|o| r.rd(o)), bar1, runl: 0, pbdma: 0, sys, screen, bound: false, ring: CE_RING };
     match c.up(vram_mb).and_then(|_| c.selftest()) {
         Ok(mbs) => {
             log(&format!("[ok] NVIDIA: motore di copia, {} MB/s", mbs));
