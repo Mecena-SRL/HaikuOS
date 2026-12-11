@@ -19,7 +19,11 @@ pub struct Prog {
     pub h: usize,
     pub kind: AppKind,
 }
-pub const PROGS: [Prog; 2] = [Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata }, Prog { title: "Calcolatrice", w: 160, h: 240, kind: AppKind::Calculator }];
+pub const PROGS: [Prog; 3] = [
+    Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata },
+    Prog { title: "Calcolatrice", w: 160, h: 240, kind: AppKind::Calculator },
+    Prog { title: "Orologio", w: 160, h: 240, kind: AppKind::Clock },
+];
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 const KEY_CLICK: u32 = 0x2000_0000;
 /// Tasti speciali oltre Unicode, come `haiku_mk::sandbox::KEY_UP` e seguenti.

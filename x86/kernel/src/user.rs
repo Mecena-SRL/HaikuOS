@@ -832,11 +832,15 @@ pub fn linux_selftest() -> bool {
 }
 
 /// App isolate della scrivania: ELF per programma, indice di `haiku_desk::apps::iso::PROGS`.
-static ISO_PROGS: [&[u8]; 2] = [include_bytes!("../../../apps/bin/punto-x86_64.elf"), include_bytes!("../../../apps/bin/calc-x86_64.elf")];
+static ISO_PROGS: [&[u8]; 3] = [
+    include_bytes!("../../../apps/bin/punto-x86_64.elf"),
+    include_bytes!("../../../apps/bin/calc-x86_64.elf"),
+    include_bytes!("../../../apps/bin/orologio-x86_64.elf"),
+];
 /// Ingresso e slot del programma aperto (0 = chiuso). Gli slot da 2 in su sono liberi dopo le prove
 /// d'avvio: ogni finestra ne prende uno all'apertura, così più app isolate girano insieme.
-static mut ISO_ENTRY: [u64; 2] = [0; 2];
-static mut ISO_SLOT: [u8; 2] = [0; 2];
+static mut ISO_ENTRY: [u64; 3] = [0; 3];
+static mut ISO_SLOT: [u8; 3] = [0; 3];
 
 /// Slot dell'app isolata `prog` se aperta. Solo dal core 0.
 fn iso_slot(prog: u8) -> Option<u8> {
