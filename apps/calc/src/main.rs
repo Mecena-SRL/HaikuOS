@@ -1,37 +1,22 @@
-//! Calcolatrice isolata (ring 3 / EL0): finestra 160x240, tasti e clic dal monolite (`Input`),
-//! pixel con `Draw`. Numeri in virgola fissa (4 decimali), niente virgola mobile.
+//! Calcolatrice isolata (ring 3 / EL0): tasti e clic dal monolite (`Input`), disegno con
+//! `Paint` (testo e pulsanti resi dalla scrivania). Numeri in virgola fissa (4 decimali).
 #![no_std]
 #![no_main]
 
-use core::arch::asm;
+#[path = "../../kit.rs"]
+mod kit;
+use kit::*;
 
-const W: usize = 160;
-const H: usize = 240;
-const WANT: [u8; 12] = [1, 1, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0];
-const DRAW: [u8; 12] = [4, 0, 0, 0, 0, W as u8, 0, H as u8, 0, 0, 0, 0];
-const INPUT: [u8; 12] = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-const IDLE: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-/// Clic nella finestra: `CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
-const CLICK: u32 = 0x2000_0000;
-/// Colori della scrivania: 0 sfondo, 1 testo, 2 tasto, 3 accento.
-const BG: u8 = 0;
-const FG: u8 = 1;
-const KEY: u8 = 2;
-const ACC: u8 = 3;
 const ONE: i64 = 10_000;
-/// Tastierino, riga per riga.
+/// Tastierino, riga per riga; sotto, `C` su tutta la riga.
 const PAD: &[u8; 16] = b"789/456*123-0.=+";
-const TOP: usize = 64;
-/// Font 3x5: 15 bit per carattere, riga per riga dall'alto, bit più alto = in alto a sinistra.
-const GLYPHS: &[u8; 18] = b"0123456789.+-*/=CE";
-const FONT: [u16; 18] = [
-    0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7292, 0x7BEF, 0x7BCF,
-    0x0002, 0x05D0, 0x01C0, 0x0AA8, 0x12A4, 0x0E38, 0x7927, 0x79E7,
-];
+/// Finestra in punti (come `haiku_desk::apps::iso::PROGS`): tasti 64x52, passo 70x58.
+const WW: u16 = 300;
+const TOP: u16 = 84;
 
 #[repr(C)]
 struct Out {
-    px: [u8; W * H],
+    cmds: [u8; 2048],
     reply: [u8; 16],
 }
 /// Manifest: permessi chiesti (schermo e tasti), bit di `haiku-caps`. Nota ELF `Haiku`, tipo 1.
@@ -39,36 +24,7 @@ struct Out {
 #[link_section = ".note.haiku"]
 static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
 #[link_section = ".bss.app"]
-static mut OUT: Out = Out { px: [0; W * H], reply: [0; 16] };
-
-fn call(msg: &[u8; 12], reply: &mut [u8; 16]) {
-    let (m, r) = (msg.as_ptr(), reply.as_mut_ptr());
-    // SAFETY: unica porta verso il monolite; il kernel controlla i puntatori.
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        asm!("int 0x80", inlateout("rax") 0u64 => _, in("rdi") m, in("rsi") r, options(nostack))
-    };
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        asm!("svc #0", inlateout("x0") m => _, in("x1") r, in("x8") 0u64, options(nostack))
-    };
-}
-
-fn rect(px: &mut [u8; W * H], x: usize, y: usize, w: usize, h: usize, c: u8) {
-    for row in px[y * W..(y + h) * W].chunks_mut(W) {
-        row[x..x + w].fill(c);
-    }
-}
-
-/// Carattere `ch` a grandezza `k` (3k x 5k) con l'angolo in (x, y).
-fn glyph(px: &mut [u8; W * H], ch: u8, x: usize, y: usize, k: usize, c: u8) {
-    let Some(i) = GLYPHS.iter().position(|&g| g == ch) else { return };
-    for b in 0..15 {
-        if FONT[i] >> (14 - b) & 1 != 0 {
-            rect(px, x + b % 3 * k, y + b / 3 * k, k, k, c);
-        }
-    }
-}
+static mut OUT: Out = Out { cmds: [0; 2048], reply: [0; 16] };
 
 /// Stato: accumulatore, numero in scrittura, operazione in sospeso, decimali scritti.
 struct Calc {
@@ -178,28 +134,40 @@ impl Calc {
     }
 }
 
-fn paint(px: &mut [u8; W * H], c: &Calc) {
-    px.fill(BG);
-    let mut buf = [0u8; 16];
-    let s = c.text(&mut buf);
-    let k = if buf.len() - s > 9 { 2 } else { 3 };
-    let mut x = W - 6;
-    for &ch in buf[s..].iter().rev() {
-        x = x.saturating_sub(4 * k);
-        glyph(px, ch, x, TOP - 8 - 5 * k, k, FG);
-    }
-    for (i, &ch) in PAD.iter().enumerate() {
-        let (bx, by) = (2 + i % 4 * 39, TOP + 2 + i / 4 * 44);
-        let op = i % 4 == 3 || ch == b'=';
-        rect(px, bx, by, 37, 42, if op { ACC } else { KEY });
-        glyph(px, ch, bx + 13, by + 14, 3, if op { BG } else { FG });
+fn label(ch: u8) -> &'static [u8] {
+    match ch {
+        b'*' => "×".as_bytes(),
+        b'/' => "÷".as_bytes(),
+        b'-' => "−".as_bytes(),
+        b'.' => b",",
+        _ => &PAD[PAD.iter().position(|&p| p == ch).unwrap_or(0)..][..1],
     }
 }
 
+fn paint(d: &mut Cmds, c: &Calc) {
+    let mut buf = [0u8; 16];
+    let s = c.text(&mut buf);
+    for b in &mut buf[s..] {
+        if *b == b'.' {
+            *b = b',';
+        }
+    }
+    d.text_st(16, 20, WW - 32, 40, T_TEXT, 2, &buf[s..]);
+    for (i, &ch) in PAD.iter().enumerate() {
+        let op = i % 4 == 3 || ch == b'=';
+        d.button_h(12 + i as u16 % 4 * 70, TOP + i as u16 / 4 * 58, 64, 52, label(ch), op);
+    }
+    d.button_h(12, TOP + 4 * 58, 274, 40, b"C", false);
+}
+
 /// Tasto premuto da un clic nella finestra.
-fn hit(x: usize, y: usize) -> Option<u8> {
-    let (cx, cy) = (x.checked_sub(2)? / 39, y.checked_sub(TOP + 2)? / 44);
-    (cx < 4 && cy < 4).then(|| PAD[cy * 4 + cx])
+fn hit(x: u16, y: u16) -> Option<u8> {
+    let (cx, cy) = (x.checked_sub(12)? / 70, y.checked_sub(TOP)? / 58);
+    match (cx, cy) {
+        (0..=3, 0..=3) => Some(PAD[cy as usize * 4 + cx as usize]),
+        (_, 4) => Some(b'C'),
+        _ => None,
+    }
 }
 
 #[no_mangle]
@@ -212,8 +180,9 @@ extern "C" fn _start() -> ! {
     let mut dirty = true;
     loop {
         if dirty {
-            paint(&mut out.px, &c);
-            call(&DRAW, &mut out.reply);
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            paint(&mut d, &c);
+            d.send(&mut out.reply);
         }
         call(&INPUT, &mut out.reply);
         if out.reply[0] != 0x85 {
@@ -221,14 +190,15 @@ extern "C" fn _start() -> ! {
             dirty = false;
             continue;
         }
-        let k = u32::from_le_bytes([out.reply[1], out.reply[2], out.reply[3], out.reply[4]]);
+        let k = u32_at(&out.reply, 1);
         let key = if k & CLICK != 0 {
-            hit((k >> 12 & 0xFFF) as usize, (k & 0xFFF) as usize)
+            hit((k >> 12 & 0xFFF) as u16, (k & 0xFFF) as u16)
         } else {
             match k {
                 13 | 10 => Some(b'='),
                 27 | 0x63 | 0x43 => Some(b'C'),
                 0x78 => Some(b'*'),
+                0x2C => Some(b'.'),
                 8 => Some(8),
                 0x20..=0x7E => Some(k as u8),
                 _ => None,
