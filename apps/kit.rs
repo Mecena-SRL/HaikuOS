@@ -103,17 +103,25 @@ impl Cmds<'_> {
     }
     /// Testo: `w` > 0 lo centra in `w`; `size` 0 normale, 1 titolo, altrimenti punti.
     pub fn text(&mut self, x: u16, y: u16, w: u16, size: u8, c: u8, bold: bool, s: &[u8]) {
+        self.text_st(x, y, w, size, c, bold as u8, s);
+    }
+    /// Come `text` con lo stile intero: bit 0 grassetto, bit 1 allineato a destra in `w`.
+    pub fn text_st(&mut self, x: u16, y: u16, w: u16, size: u8, c: u8, st: u8, s: &[u8]) {
         if self.n + 11 + s.len() <= self.b.len() {
             self.xy(2, x, y, w);
-            self.put(&[size, c, bold as u8, s.len() as u8]);
+            self.put(&[size, c, st, s.len() as u8]);
             self.put(s);
         }
     }
-    /// Pulsante della scrivania (alto 32) con l'etichetta al centro.
+    /// Pulsante della scrivania alto 32 con l'etichetta al centro.
     pub fn button(&mut self, x: u16, y: u16, w: u16, label: &[u8], main: bool) {
-        if self.n + 9 + label.len() <= self.b.len() {
+        self.button_h(x, y, w, 32, label, main);
+    }
+    pub fn button_h(&mut self, x: u16, y: u16, w: u16, h: u16, label: &[u8], main: bool) {
+        if self.n + 11 + label.len() <= self.b.len() {
             self.xy(3, x, y, w);
-            self.put(&[main as u8, label.len() as u8]);
+            let h = h.to_le_bytes();
+            self.put(&[h[0], h[1], main as u8, label.len() as u8]);
             self.put(label);
         }
     }
