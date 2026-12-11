@@ -200,6 +200,8 @@ pub mod cal;
 pub mod rx;
 #[path = "ar9271_chan.rs"]
 pub mod chan;
+#[path = "ar9271_tx.rs"]
+pub mod tx;
 
 /// `AR_PHY_ADC_SERIAL_CTL`: convertitori interni o radio esterna.
 const ADC_SERIAL_CTL: u32 = 0x9830;

@@ -54,3 +54,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - GPU NVIDIA GR (7): `x86/kernel/src/nvgpu.rs` (`Ring`, `submit_on`, `ramfc`, `runlist`, `commit(runl, list, n)`, `runlists`), `nvgpu/gr.rs` (`compute`: canale di GR, contesto dal d'oro, `PASCAL_COMPUTE_B`), `nvgpu/acr.rs` (chiamata dopo il contesto d'oro).
 - Wi-Fi AR9271 (scansione): `wifi/src/ar9271_chan.rs` (`chan::set` = `ath9k_htc_set_channel`, `mhz`, `CHANNELS` 1-13), `Regs::wmi`, `pcu::associd`; `x86/kernel/src/ar9271.rs` (`scan`: 100 ms per canale).
 - Ora alle app isolate: `mk/src/sandbox.rs` (`Call::Time` op 9, `Reply::Time` 0x86), `mk/src/userland.rs` (`Monolith::clock`), `x86/kernel/src/user.rs` (`iso_frame` aggiorna l'ora), `mk/tests/app_input.rs`.
+- Wi-Fi AR9271 (trasmissione): `wifi/src/ar9271_tx.rs` (`vap`, `node`, `rates`, `attach`, `add_ap`, `frame` = `ath9k_htc_tx_start`), `wifi/tests/tx.rs`; `x86/kernel/src/ar9271.rs` (`tx`, sonda in `scan`).
