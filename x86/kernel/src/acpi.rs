@@ -12,11 +12,29 @@ fn u32at(a: usize) -> usize {
 
 /// Tabella ACPI `sig` (indirizzo fisico, mappato 1:1).
 pub fn table(sig: &[u8; 4]) -> Option<usize> {
+    tables().find(|h| rd(*h, 4) == sig)
+}
+
+/// Tutte le tabelle dell'XSDT (o RSDT), più il DSDT del FADT.
+pub fn tables() -> impl Iterator<Item = usize> {
     let from_loader = (rd(0x640, 4) == b"RSDP" && rd(0x648, 8) == b"RSD PTR ").then_some(0x648);
-    let rsdp = from_loader.or_else(|| (0xE0000..0x100000).step_by(16).find(|a| rd(*a, 8) == b"RSD PTR "))?;
-    let xsdt = u64::from_le_bytes(rd(rsdp + 24, 8).try_into().ok()?) as usize;
-    let (t, w) = if rd(rsdp + 15, 1)[0] >= 2 && xsdt != 0 { (xsdt, 8) } else { (u32at(rsdp + 16), 4) };
-    (t + 36..t + u32at(t + 4)).step_by(w).map(|e| if w == 8 { u32at(e) | u32at(e + 4) << 32 } else { u32at(e) }).find(|h| rd(*h, 4) == sig)
+    let rsdp = from_loader.or_else(|| (0xE0000..0x100000).step_by(16).find(|a| rd(*a, 8) == b"RSD PTR "));
+    let (t, w) = match rsdp {
+        Some(r) => {
+            let xsdt = u64::from_le_bytes(rd(r + 24, 8).try_into().unwrap()) as usize;
+            if rd(r + 15, 1)[0] >= 2 && xsdt != 0 { (xsdt, 8) } else { (u32at(r + 16), 4) }
+        }
+        None => (0, 4),
+    };
+    let n = if t == 0 { 0 } else { (u32at(t + 4) - 36) / w };
+    let list = (0..n).map(move |i| t + 36 + i * w).map(move |e| if w == 8 { u32at(e) | u32at(e + 4) << 32 } else { u32at(e) });
+    let dsdt = list.clone().find(|h| rd(*h, 4) == b"FACP").map(|f| u32at(f + 40));
+    list.chain(dsdt)
+}
+
+/// Byte di una tabella intera (intestazione compresa).
+pub fn bytes(t: usize) -> &'static [u8] {
+    rd(t, u32at(t + 4))
 }
 
 /// SLP_TYPa e SLP_TYPb dal pacchetto `name` (`_S3_`, `_S5_`) del DSDT (AML: Name, Package, due interi).

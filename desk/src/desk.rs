@@ -240,6 +240,8 @@ pub struct Desk {
     pub home: Option<HomeFn>,
     /// Spegnimento (`false`) e riavvio (`true`) dal kernel. `None`: voci del menu spente.
     pub power: Option<fn(bool)>,
+    /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
+    pub battery: Option<u8>,
     /// Password appena accettata ma la casa è chiusa con un'altra: si chiede quella di prima o
     /// la chiave di recupero.
     reset_pw: Option<String>,
@@ -393,6 +395,7 @@ impl Desk {
             login_sel: 0,
             home: None,
             power: None,
+            battery: None,
             reset_pw: None,
             recovery: String::new(),
             admin_until: None,
@@ -3954,7 +3957,8 @@ impl Desk {
                     draw_sym(p, &mut self.icons, sy, Rect::new(x, (bh - ic) / 2, ic, ic), fg);
                     x += ic + 6;
                 }
-                let tw = p.text(x, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, "100%", fg);
+                let pct = self.battery.map(|b| format!("{b}%")).unwrap_or_default();
+                let tw = p.text(x, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, &pct, fg);
                 draw_sym(p, &mut self.icons, Sym::Battery, Rect::new(x + tw + 3, (bh - ic) / 2, ic, ic), fg);
             } else {
                 draw_sym(p, &mut self.icons, Sym::Control, pr.centered(ic, ic), fg);
@@ -3976,7 +3980,8 @@ impl Desk {
         draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fg);
         draw_sym(p, &mut self.icons, if self.wifi { Sym::Wifi } else { Sym::Airplane }, st[3].centered(ic, ic), if self.wifi { fg } else { fade(fg, 120) });
         let b = st[4];
-        p.text(b.x + 2, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, "100%", fg);
+        let pct = self.battery.map(|b| format!("{b}%")).unwrap_or_default();
+        p.text(b.x + 2, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, &pct, fg);
         draw_sym(p, &mut self.icons, Sym::Battery, Rect::new(b.r() - ic - 4, (bh - ic) / 2, ic, ic), fg);
         if self.focus_mode {
             draw_sym(p, &mut self.icons, Sym::Moon, Rect::new(b.x - ic - 8, (bh - ic) / 2, ic, ic), fg);
