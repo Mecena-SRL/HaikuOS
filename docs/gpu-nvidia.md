@@ -130,7 +130,7 @@ Misura: in nouveau `gf100.c` (2660 righe) e `ctxgf100.c` (1587) coprono queste p
 
 ## (d) Verso la lingua GPU (`hgpu/`)
 
-1. Backend nuovo in `hgpu`: dal `Program` alle istruzioni Maxwell/Pascal. Riferimento: il compilatore di Mesa (`nv50_ir`, emettitore GM107, licenza MIT), **da verificare** quanto serve.
+1. Backend `hgpu/src/sm50.rs` **fatto** (12/12/2026): dal `Program` alle istruzioni Maxwell/Pascal, codifiche dal compilatore NAK di Mesa (`docs/mesa-sources.md`), salti strutturati SSY/SYNC e PBK/BRK/PCNT/CONT, divisione di `nir_lower_idiv`, programmazione prudente (15 cicli, barriere 0 e 1). Provato con un simulatore SM50 nei test (`hgpu/tests/sm50.rs`) contro l'interprete CPU e con parole note da `cuobjdump`; mai su scheda vera. ABI: parametri a `c[0][4i]`, buffer a `c[0][0x40 + 8b]`.
 2. Lancio con `PASCAL_COMPUTE_B` sul canale del passo (b); risultati letti col copy engine, come `gpu_sum` in `vgpu.rs`.
 3. Backend `fusion` come per virtio-gpu: `DeviceSpec` con VRAM vera e `copy_engine: true`.
 4. Poi 3D (`PASCAL_B`) per la scrivania, solo se il guadagno su GOP + CPU è misurabile.
