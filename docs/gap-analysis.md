@@ -26,7 +26,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 | Classe | Oggi | Stato dell'arte | Prossimo passo |
 |---|---|---|---|
 | CPU | 1 core; ✅ riposo con `hlt` | Tutti i core, stati C/P | SMP, poi stati P |
-| GPU | virtio-gpu 2D/3D (solo QEMU) e framebuffer | Driver Intel/AMD/NVIDIA, Vulkan/Metal/DirectX | Intel integrata (documentazione pubblica), **da verificare** |
+| GPU | virtio-gpu 2D/3D (solo QEMU) e framebuffer. NVIDIA GTX 1060 (`docs/gpu-nvidia.md`): riconoscimento, motore di copia per lo schermo, firmware firmati caricati da ACR/SEC2, motore grafico avviato fino al contesto d'oro e a un canale con l'oggetto di calcolo `PASCAL_COMPUTE_B` (`nvgr/` sans-io, uguale a nouveau su 60 configurazioni; kernel `nvgpu/`, ISO di prova `nv-ce`; 11/12/2026). Mai provato su scheda vera | Driver Intel/AMD/NVIDIA, Vulkan/Metal/DirectX | Prova della GTX 1060 vera; poi traduttore dei programmi `hgpu` in istruzioni Pascal; Intel integrata (documentazione pubblica), **da verificare** |
 | Audio | AC97 (solo emulatori e PC vecchi) | Intel HDA, USB Audio, Bluetooth | Driver Intel HDA (PCI 0x0403, già riconosciuto) |
 | USB | ✅ xHCI comune (`xhci.rs`): tastiere e mouse HID boot (`usbhid.rs`), rete CDC-ECM. Niente hub, un controller ha un solo padrone | xHCI, hub, chiavette, telefoni | Hub USB, archiviazione di massa |
 | Dischi | ATA, AHCI, NVMe | Uguale | Prove su SATA/NVMe reali |
@@ -87,3 +87,5 @@ Fatto il 2 dicembre 2026: aggiornamenti firmati (#451), password allo sblocco (#
 2. Hardware: IOAPIC, SMP, Intel HDA, xHCI.
 3. App: salvare su disco calendario, contatti e posta; lettore PNG; DNS e TLS per il browser.
 5. Forme: scrivania su ARM64, poi tablet in modalità tocco.
+
+Bloccato dall'hardware (12/12/2026): tutto quello che segue va provato su macchine vere prima di costruirci sopra. GTX 1060: zona libera in VRAM a 240 MB, ordine di avvio di FECS dopo SEC2, poi il traduttore dei programmi in istruzioni Pascal. Chiavetta Wi-Fi AR9271: radio, scansione e collegamento. Bluetooth: controller vero. In generale: avvio da chiavetta USB su un PC di prova (Ivan).

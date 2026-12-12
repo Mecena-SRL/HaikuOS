@@ -65,3 +65,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Calcolatrice a comandi: `apps/calc` (`kit::Cmds`, pulsanti 64x52, riga C), `apps/kit.rs` (`button_h`, `text_st` con allineamento a destra), `desk/src/apps/iso.rs` (pulsante con altezza, testo a destra).
 - Dizionario isolato: `apps/dizionario/` (dati nelle pagine dati, ricerca a byte), `desk/src/apps/dict.txt` (coppie al posto di `PAIRS`, `dict::pairs`), `desk/src/apps/iso.rs` (`PROGS` 4, Tab = 9), `x86/kernel/src/user.rs` (`ISO_PROGS` 4).
 - Calendario isolato: `apps/calendario/` (mese, oggi, promemoria in memoria, frecce e Pag su/giù), `Reply::Time` con la data (`Monolith::clock.2`), comando `4` cerchio e colori 10-12 in `desk/src/apps/iso.rs`, `KEY_PGUP`/`KEY_PGDN` in `mk/src/sandbox.rs`, `apps/kit.rs` (`circle`, `num`, `K_*`).
+- Gap analysis (12/12/2026): riga GPU con lo stato NVIDIA, voce "Bloccato dall'hardware" in §8 di `docs/gap-analysis.md`.
