@@ -36,7 +36,7 @@ pub fn segmented(p: &mut Painter, ic: &mut Icons, r: Rect, items: &[Sym], sel: u
         let sr = seg_rect(r, items.len(), i);
         if i == sel {
             p.shadow(sr.inset(2), 5, 3, 1, rgba(0, 40));
-            p.rrect(sr.inset(2), 5, if th.dark { rgb(0x5A5A5E) } else { rgb(0xFFFFFF) });
+            p.rrect(sr.inset(2), 5, th.control);
         }
         let k = r.h * 50 / 100;
         draw_sym(p, ic, *s, sr.centered(k, k), th.text);

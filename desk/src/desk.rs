@@ -2176,6 +2176,19 @@ impl Desk {
         if self.overlay == Overlay::QuickLook {
             return self.ql_key(k, m);
         }
+        // Tasti chiesti dall'app attiva (KDE, GNOME): prima l'app, poi il sistema.
+        if self.overlay == Overlay::None {
+            if let Some(i) = self.top_index().filter(|&i| self.wins[i].app.claims(k, m)) {
+                let used = {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.key(&mut cx, k, m)
+                };
+                self.process_reqs();
+                if used {
+                    return;
+                }
+            }
+        }
         if k == Key::Esc && m.ctrl && m.sup && self.rec.is_some() {
             return self.stop_recording();
         }
@@ -2234,8 +2247,8 @@ impl Desk {
                 self.expose = self.active_app();
                 return self.show_overlay(Overlay::Mission);
             }
-            // F4: Launchpad (Mac); nel File apre il terminale integrato (Dolphin).
-            (Key::F(4), _) if self.active_app() != Some(AppKind::Files) || self.overlay != Overlay::None => return self.show_overlay(Overlay::Launchpad),
+            // F4: Launchpad (Mac), se l'app attiva non lo chiede (File: terminale, Dolphin).
+            (Key::F(4), _) => return self.show_overlay(Overlay::Launchpad),
             (Key::Left, _) if m.ctrl && !m.alt && self.overlay == Overlay::None => {
                 if self.space > 0 {
                     self.go_space(self.space - 1);
@@ -2479,7 +2492,7 @@ impl Desk {
         let mut dummy = [0u32; 1];
         let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
         let fs = self.th.fs;
-        let aw = p.text_w_ex(fs, "Attività", crate::text::Face::Ui, Weight::Medium) + 26 + self.spaces as i32 * 9;
+        let aw = p.text_w_ex(fs, "Tavoli", crate::text::Face::Ui, Weight::Medium) + 26 + self.spaces as i32 * 9;
         let cw = p.text_w_ex(fs, &clock, crate::text::Face::Ui, Weight::Medium) + 24;
         let ic = bh * 55 / 100;
         let sw = ic * 3 + 40 + if self.focus_mode { ic + 6 } else { 0 };
@@ -4089,24 +4102,26 @@ impl Desk {
         }
     }
 
-    /// Barra superiore in stile GNOME: scura e traslucida, Attività con le scrivanie a sinistra,
+    /// Barra superiore (GNOME, Carta e luce): di carta, Tavoli con le scrivanie a sinistra,
     /// orologio al centro, un'unica pillola di stato a destra.
     fn paint_gbar(&mut self, p: &mut Painter) {
         let th = self.th;
         let bh = th.bar_h;
         let bar = Rect::new(0, 0, self.w, bh);
+        // Carta e luce: la barra del sistema è di carta, come le finestre.
         if self.cfg.blur {
-            p.frost(bar, 0, rgba(0x0B0E15, 165));
+            p.frost(bar, 0, fade(th.glass, 165));
         } else {
-            p.fill(bar, rgb(0x14171E));
+            p.fill(bar, th.glass | 0xFF00_0000);
         }
-        let fg = rgb(0xF4F5F7);
+        p.fill(Rect::new(0, bh - 1, self.w, 1), th.sep);
+        let fg = th.text;
         let (a, c, st) = self.gbar();
         let ty = (bh - th.fs * 5 / 4) / 2;
         let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
         let on_a = self.overlay == Overlay::Mission || hot(&a, self);
-        p.rrect(a, a.h / 2, if on_a { rgba(0xFFFFFF, 50) } else { rgba(0xFFFFFF, 0) });
-        let tw = p.text_m(a.x + 12, ty, th.fs, "Attività", fg);
+        p.rrect(a, a.h / 2, if on_a { th.hover } else { 0 });
+        let tw = p.text_m(a.x + 12, ty, th.fs, "Tavoli", fg);
         // Scrivanie come puntini, quella attiva allungata (GNOME 45).
         let mut x = a.x + 18 + tw;
         for s2 in 0..self.spaces {
@@ -4116,14 +4131,14 @@ impl Desk {
             x += w + 4;
         }
         let on_c = matches!(self.overlay, Overlay::Notifications) || hot(&c, self);
-        p.rrect(c, c.h / 2, if on_c { rgba(0xFFFFFF, 50) } else { rgba(0xFFFFFF, 0) });
+        p.rrect(c, c.h / 2, if on_c { th.hover } else { 0 });
         let clock = self.clock_text();
         p.text_m(c.x + 12, ty, th.fs, &clock, fg);
         if !self.notifs.is_empty() {
             p.circle(c.r() - 6, bh / 2, 3, fg);
         }
         let on_s = self.overlay == Overlay::Control || hot(&st, self);
-        p.rrect(st, st.h / 2, if on_s { rgba(0xFFFFFF, 50) } else { rgba(0xFFFFFF, 0) });
+        p.rrect(st, st.h / 2, if on_s { th.hover } else { 0 });
         let ic = (bh * 55 / 100).max(8);
         let mut x = st.x + 12;
         let mut syms = vec![if self.wifi { Sym::Wifi } else { Sym::Airplane }, Sym::Volume, Sym::Battery];
