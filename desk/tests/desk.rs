@@ -18,14 +18,14 @@ fn configurator_answers_drive_the_config() {
     assert_eq!(config::ANSWERS.len(), 104);
     assert_eq!(config::QUESTIONS.len(), 104);
     let c = Config::from_configurator();
-    // Il meglio dei tre: finestre e dock dal Mac, barra mista Mac + GNOME, dock configurabile come KDE.
+    // Non una copia di macOS (Ivan, 12/12/2026): pulsanti a destra senza semaforo, menu nella finestra.
     assert_eq!(c.title, TitleAlign::Toolbar); // q001
-    assert!(c.buttons_left); // q005
-    assert_eq!(c.buttons, ButtonStyle::Lights); // q006: semafori
+    assert!(!c.buttons_left);
+    assert_eq!(c.buttons, ButtonStyle::Flat);
     assert_eq!(c.dock, DockPos::Floating); // q032
     assert_eq!(c.switcher, Switcher::CmdTab); // q026
     assert!(c.magnify > 100); // q034
-    assert!(c.global_menu && c.clock_center && c.status_pill && c.activities, "barra Mac + GNOME");
+    assert!(!c.global_menu && c.clock_center && c.status_pill && c.activities, "barra del sistema come GNOME, menu nel ☰");
     assert!(c.search_preview, "Spotlight con anteprima (q045)");
     assert!(!c.blur && c.tiling && c.spring, "Carta e luce: niente vetro sfocato");
     let mut k = c;
@@ -327,7 +327,7 @@ fn fullscreen_gets_its_own_space_and_dynamic_spaces_tidy_up() {
 }
 
 #[test]
-fn files_like_dolphin_and_finder() {
+fn files_like_dolphin_and_gnome() {
     use haiku_desk::apps::files::Files;
     let mut d = desk(1280, 800);
     let id = d.open(AppKind::Files, None);
@@ -344,10 +344,10 @@ fn files_like_dolphin_and_finder() {
         haiku_desk::apps::files::current_dir(f)
     };
     assert_eq!(dir, progetti);
-    // Invio rinomina (Finder).
+    // F2 rinomina (KDE, GNOME, Windows).
     d.key(Key::Down, Mods::NONE);
-    d.key(Key::Enter, Mods::NONE);
-    d.key(Key::Backspace, Mods::CMD); // cancella il nome, l'estensione resta (Finder)
+    d.key(Key::F(2), Mods::NONE);
+    d.key(Key::Backspace, Mods::CMD); // cancella il nome, l'estensione resta
     d.type_text("primo");
     d.key(Key::Enter, Mods::NONE);
     assert!(d.fs.lookup(progetti, "primo.rs").is_some());
@@ -358,6 +358,36 @@ fn files_like_dolphin_and_finder() {
     d.settle();
     render(&mut d);
     assert_eq!(d.overlay, Overlay::None, "F4 nel File non apre il Launchpad");
+}
+
+#[test]
+fn files_hidden_trash_undo_and_enter_opens() {
+    use haiku_desk::apps::files::Files;
+    let mut d = desk(1280, 800);
+    let pics = d.fs.pictures;
+    d.fs.add(pics, ".nascosto", Kind::Text("x".into()), 1, 0);
+    let id = d.open(AppKind::Files, Some(pics));
+    d.settle();
+    let f = d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Files;
+    let shown = |d: &Desk| unsafe { (*f).items(&d.fs).len() };
+    let ctrl = |c| (Key::Char(c), Mods { ctrl: true, ..Mods::NONE });
+    let n = shown(&d);
+    // Ctrl+H mostra i file nascosti (GNOME, KDE).
+    let (k, m) = ctrl('h');
+    d.key(k, m);
+    assert_eq!(shown(&d), n + 1);
+    d.key(k, m);
+    // Canc sposta nel Cestino, Ctrl+Z annulla (GNOME, KDE).
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Delete, Mods::NONE);
+    assert_eq!(shown(&d), n - 1);
+    let (k, m) = ctrl('z');
+    d.key(k, m);
+    assert_eq!(shown(&d), n);
+    // Invio apre (KDE, GNOME, Windows): la cartella «Viaggi» è la prima e torna selezionata.
+    d.key(Key::Enter, Mods::NONE);
+    let viaggi = d.fs.lookup(pics, "Viaggi").unwrap();
+    assert_eq!(unsafe { haiku_desk::apps::files::current_dir(&*f) }, viaggi);
 }
 
 #[test]

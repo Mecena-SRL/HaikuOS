@@ -329,6 +329,11 @@ impl Config {
         c.notif_top = has("q039", "alto-centro");
         c.task_line = has("q036", "raggruppa") || has("q036", "etichette");
         c.search_preview = has("q045", "anteprima");
+        // Non una copia di macOS (Ivan, 12/12/2026): la barra in alto è del sistema e i menu stanno
+        // nella finestra (☰, come GNOME e KDE); pulsanti a destra, senza semaforo.
+        c.global_menu = false;
+        c.buttons = ButtonStyle::Flat;
+        c.buttons_left = false;
         c
     }
 

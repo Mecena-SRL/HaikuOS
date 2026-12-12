@@ -81,3 +81,26 @@ Una PR per fase, con schermate a 480×272 e 1920×1080 e tempi a freddo e a cald
 6. Diario annullabile, vassoio, notifiche a orari, scrivania come tavolo.
 7. Barra di sistema protetta, frecce ovunque, lettore di schermo.
 8. Impostazioni: circa 10 scelte, Avanzate, Atmosfere.
+
+## 6. App per app
+
+Ivan (12/12/2026): «è ancora molto macOS». Si rivede un programma alla volta guardando KDE e GNOME: funzionamento, funzioni, aspetto, personalizzazione. Regole valide per tutte le app:
+
+- **Menu nella finestra (☰)**, non in cima allo schermo. La barra in alto è del sistema: Tavoli a sinistra, ora al centro, stato a destra.
+- **Pulsanti della finestra a destra**, simbolici, senza semaforo (fino alla fase 2).
+- **Tasti:** Super è del sistema; Ctrl e i tasti F sono dell'app attiva, che li chiede con `App::claims` prima delle scorciatoie del sistema.
+- **Invio apre, F2 rinomina, Canc cestina, Ctrl+Z annulla**, con avviso «Annulla» per 8 s.
+
+### File (Dolphin + File di GNOME)
+
+| | Prima (Finder) | Ora |
+|---|---|---|
+| Barra laterale | Preferiti, Posizioni, 7 etichette fisse | Recenti, Con stella, Casa e cartelle; Dispositivi; Etichette solo se usate; F9 la nasconde |
+| Viste | Icone, Elenco, Colonne, Galleria | Icone, Compatta, Dettagli ad albero, Colonne (Ctrl+1…4) |
+| Selezione | Pillola blu, testo bianco | Riquadro tinto dal sigillo, testo d'inchiostro |
+| Cestino | Notifica | Avviso con «Annulla», anche Ctrl+Z |
+| Etichette | Voci di menu | Pallini nel pannello Informazioni (F11), più la stella |
+| File nascosti | Mai | Ctrl+H, come in KDE e GNOME |
+| Tasti F | Presi dal sistema | F3 vista divisa, F4 terminale, F9 luoghi, F10 nuova cartella, F11 informazioni |
+
+Schermate: `design/screens/identity/file-*.png`. Restano anche i tasti del Finder (Ctrl+Maiusc+D/H/O/A/G). Prossime app: Terminale, Testo, Foto, Musica; Impostazioni con la fase 8.

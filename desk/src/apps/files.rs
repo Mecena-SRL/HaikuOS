@@ -1,9 +1,10 @@
-//! File: gestore di file al livello di Finder e Dolphin. Schede, vista divisa, quattro viste
-//! (icone, elenco, colonne, galleria), miniature vere, pannello informazioni, etichette
-//! colorate, ricerca, cestino con ripristino, trascinamento per spostare, selezione a riquadro,
-//! appunti (copia, taglia, incolla), rinomina in linea, anteprima rapida con Spazio.
+//! File: gestore di file come Dolphin (KDE) e File (GNOME), in Carta e luce. Schede, vista divisa
+//! (F3), quattro viste (icone, compatta, dettagli ad albero, colonne), pannelli Luoghi (F9),
+//! Informazioni (F11, con le etichette) e Terminale (F4), stella, ricerca e filtro, file nascosti
+//! (Ctrl+H), cestino con Annulla (Ctrl+Z), trascinamento, selezione a riquadro, appunti, rinomina
+//! (F2), anteprima con Spazio. Invio apre, come in KDE, GNOME e Windows.
 use crate::app::*;
-use crate::fs::{date_str, human_size, Fs, Id, Kind, Sort, TAGS};
+use crate::fs::{date_str, human_size, Fs, Id, Kind, Sort, STAR, TAGS};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_sym, Sym};
 use crate::input::{Key, Mods};
@@ -19,6 +20,8 @@ use alloc::vec::Vec;
 /// Cartelle virtuali.
 const RECENTS: Id = usize::MAX - 40;
 const TAG0: Id = usize::MAX - 20;
+/// File con la stella (GNOME): l'etichetta `STAR` dei nodi.
+const STARRED: Id = TAG0 + STAR as Id;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
@@ -27,11 +30,19 @@ pub enum View {
     Compact,
     /// Dettagli con cartelle espandibili ad albero (Dolphin).
     List,
+    /// Colonne di Miller (Dolphin 26.12, Finder): dal menu Vista.
     Columns,
-    Gallery,
 }
 
-const VIEWS: [View; 5] = [View::Icons, View::Compact, View::List, View::Columns, View::Gallery];
+/// Le prime tre stanno nella barra (Dolphin: Icone, Compatta, Dettagli).
+const VIEWS: [View; 4] = [View::Icons, View::Compact, View::List, View::Columns];
+
+/// Ultima azione annullabile con Ctrl+Z (GNOME e KDE).
+#[derive(Clone, Debug)]
+enum Undo {
+    Trash(Vec<Id>),
+    Rename(Id, String),
+}
 
 #[derive(Clone, Debug)]
 pub struct Pane {
@@ -107,6 +118,15 @@ pub struct Files {
     term: Option<crate::apps::terminal::Terminal>,
     term_focus: bool,
     term_r: Rect,
+    /// Pannello Luoghi (F9), file nascosti (Ctrl+H).
+    places: bool,
+    hidden: bool,
+    undo: Option<Undo>,
+    /// Avviso in basso con «Annulla» (GNOME).
+    toast: Option<(String, u32)>,
+    toast_r: Rect,
+    /// Pallini delle etichette nel pannello Informazioni (Dolphin).
+    tag_r: Vec<(Rect, u8)>,
 }
 
 impl Files {
@@ -141,6 +161,12 @@ impl Files {
             term: None,
             term_focus: false,
             term_r: Rect::default(),
+            places: true,
+            hidden: false,
+            undo: None,
+            toast: None,
+            toast_r: Rect::default(),
+            tag_r: Vec::new(),
         }
     }
 
@@ -271,8 +297,10 @@ impl Files {
         if !fs.exists(p.dir) {
             return Vec::new();
         }
-        let mut v = fs.sorted(p.dir, self.sort, self.desc);
-        v.retain(|&i| !fs.hidden(i));
+        let mut v = fs.sorted_ex(p.dir, self.sort, self.desc, self.hidden);
+        if !self.hidden {
+            v.retain(|&i| !fs.hidden(i));
+        }
         // Barra del filtro (Dolphin): solo i nomi che contengono il testo.
         if let Some(f) = self.filter.as_ref().filter(|f| !f.text.is_empty()) {
             let q = crate::fs::lower(&f.text);
@@ -315,10 +343,12 @@ impl Files {
     fn dir_name(fs: &Fs, d: Id) -> String {
         if d == RECENTS {
             "Recenti".into()
+        } else if d == STARRED {
+            "Con stella".into()
         } else if d >= TAG0 {
-            TAGS[(d - TAG0).min(6)].1.into()
+            TAGS[(d - TAG0).min(TAGS.len() - 1)].1.into()
         } else if d == fs.home {
-            "utente".into()
+            "Casa".into()
         } else if fs.exists(d) {
             fs.display_name(d)
         } else {
@@ -361,8 +391,11 @@ impl Files {
 
     fn commit_rename(&mut self, cx: &mut Ctx) {
         if let Some((id, tf)) = self.pane_mut().rename.take() {
-            if let Err(e) = cx.fs.rename(id, &tf.text) {
-                self.err = Some((e.into(), cx.now_ms));
+            let old = cx.fs.node(id).name.clone();
+            match cx.fs.rename(id, &tf.text) {
+                Err(e) => self.err = Some((e.into(), cx.now_ms)),
+                Ok(()) if old != cx.fs.node(id).name => self.undo = Some(Undo::Rename(id, old)),
+                Ok(()) => {}
             }
         }
     }
@@ -373,12 +406,33 @@ impl Files {
         if self.pane().dir == cx.fs.trash {
             return;
         }
-        for id in sel {
+        let moved: Vec<Id> = sel.into_iter().filter(|&id| {
             cx.fs.trash_it(id);
+            cx.fs.node(id).parent == cx.fs.trash
+        }).collect();
+        if !moved.is_empty() {
+            // GNOME: un avviso con «Annulla» al posto di una notifica.
+            let t = if n == 1 { format!("«{}» nel Cestino", cx.fs.label(moved[0])) } else { format!("{} elementi nel Cestino", moved.len()) };
+            self.toast = Some((t, cx.now_ms));
+            self.undo = Some(Undo::Trash(moved));
         }
-        if n > 0 {
-            cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Spostato nel Cestino".into(), body: format!("{} elementi", n) });
+    }
+
+    /// Ctrl+Z: annulla l'ultimo spostamento nel Cestino o l'ultima rinomina.
+    fn undo(&mut self, cx: &mut Ctx) {
+        match self.undo.take() {
+            Some(Undo::Trash(v)) => {
+                for &id in &v {
+                    cx.fs.restore(id);
+                }
+                self.pane_mut().sel = v;
+            }
+            Some(Undo::Rename(id, old)) => {
+                let _ = cx.fs.rename(id, &old);
+            }
+            None => return,
         }
+        self.toast = None;
     }
 
     fn paste(&mut self, cx: &mut Ctx) {
@@ -428,7 +482,7 @@ impl Files {
             _ => 1,
         };
         let cur = self.pane().sel.last().and_then(|s| items.iter().position(|i| i == s));
-        let step = if self.pane().view == View::Gallery { dx + dy } else { dx + dy * cols };
+        let step = dx + dy * cols;
         let ni = match cur {
             Some(c) => (c as i32 + step).clamp(0, items.len() as i32 - 1) as usize,
             None => 0,
@@ -476,20 +530,23 @@ impl Files {
 
     fn sidebar_entries(fs: &Fs) -> Vec<(Option<&'static str>, Sym, String, Id)> {
         let mut v = vec![
-            (Some("Preferiti"), Sym::Clock, "Recenti".into(), RECENTS),
+            (None, Sym::Clock, "Recenti".into(), RECENTS),
+            (None, Sym::Star, "Con stella".into(), STARRED),
+            (None, Sym::Home, "Casa".into(), fs.home),
             (None, Sym::Desktop, "Scrivania".into(), fs.desktop),
             (None, Sym::Doc, "Documenti".into(), fs.docs),
             (None, Sym::Download, "Download".into(), fs.downloads),
             (None, Sym::Photo, "Immagini".into(), fs.pictures),
             (None, Sym::Music, "Musica".into(), fs.music),
             (None, Sym::Film, "Filmati".into(), fs.movies),
-            (None, Sym::Home, "utente".into(), fs.home),
-            (None, Sym::Grid, "Applicazioni".into(), fs.apps),
-            (Some("Posizioni"), Sym::Disk, "HaikuOS".into(), crate::fs::ROOT),
             (None, Sym::Trash, "Cestino".into(), fs.trash),
+            (Some("Dispositivi"), Sym::Disk, "HaikuOS".into(), crate::fs::ROOT),
         ];
-        for (i, (_, n)) in TAGS.iter().enumerate() {
-            v.push((if i == 0 { Some("Etichette") } else { None }, Sym::Tag, (*n).into(), TAG0 + i));
+        // Etichette: solo quelle in uso (Dolphin); si assegnano dal pannello Informazioni.
+        let used = fs.used_tags();
+        let mut head = Some("Etichette");
+        for (i, (_, n)) in TAGS.iter().enumerate().filter(|(i, _)| used & (1 << i) != 0) {
+            v.push((head.take(), Sym::Tag, (*n).into(), TAG0 + i));
         }
         v
     }
@@ -511,7 +568,7 @@ impl Files {
             }
             let ir = Rect::new(r.x + 8, y, r.w - 16, row);
             let hot = self.drop_target == Some(id) && id < TAG0;
-            if id >= TAG0 {
+            if id >= TAG0 && id != STARRED {
                 if cur == id {
                     p.rrect(ir, 6, th.sel_soft);
                 }
@@ -563,7 +620,7 @@ impl Files {
                     }
                     let sel = pane.sel.contains(&id);
                     if sel {
-                        p.rrect(row, 5, if active { th.accent } else { th.sel_soft });
+                        p.rrect(row, 5, sel_bg(&th, active));
                     }
                     let k = rh - 6;
                     self.draw_icon(cx, p, id, Rect::new(row.x + 4, row.y + 3, k, k));
@@ -574,7 +631,7 @@ impl Files {
                             continue;
                         }
                     }
-                    p.text_fit(row.x + k + 10, row.y + (rh - th.fs * 5 / 4) / 2, th.fs, &name, if sel && active { rgb(0xFFFFFF) } else { th.text }, row.w - k - 14, Weight::Regular);
+                    p.text_fit(row.x + k + 10, row.y + (rh - th.fs * 5 / 4) / 2, th.fs, &name, th.text, row.w - k - 14, Weight::Regular);
                 }
                 content_h = rows_per * rh + 16;
             }
@@ -592,12 +649,16 @@ impl Files {
                     }
                     let sel = pane.sel.contains(&id);
                     let ir = Rect::new(cell.x + (cell.w - isz) / 2, cell.y + 4, isz, isz);
-                    if sel || self.drop_target == Some(id) {
-                        p.rrect(ir.inset(-5), 8, th.sel_soft);
+                    let lr = Rect::new(cell.x + 2, ir.b() + 6, cell.w - 4, th.fs + 6);
+                    // Un solo riquadro per icona e nome (Dolphin, GNOME).
+                    let box_r = Rect::new(cell.x + 4, cell.y, cell.w - 8, lr.b() - cell.y + 3);
+                    if sel {
+                        p.rrect(box_r, 8, sel_bg(&th, active));
+                    }
+                    if self.drop_target == Some(id) {
+                        p.stroke(box_r, 8, 2, th.accent);
                     }
                     self.draw_icon(cx, p, id, ir);
-                    let n = cx.fs.node(id);
-                    let lr = Rect::new(cell.x + 2, ir.b() + 6, cell.w - 4, th.fs + 6);
                     if let Some((rid, tf)) = &pane.rename {
                         if *rid == id {
                             tf.draw(p, Rect::new(cell.x - 4, lr.y - 2, cell.w + 8, lr.h + 4), true, &th);
@@ -605,19 +666,10 @@ impl Files {
                         }
                     }
                     let name = cx.fs.display_name(id);
-                    let tags = n.tags;
                     let tw = p.text_w(th.fs_small, &name).min(lr.w - 4);
-                    let pill = Rect::new(lr.x + (lr.w - tw) / 2 - 4, lr.y, tw + 8, lr.h);
-                    if sel {
-                        p.rrect(pill, 4, if active { th.accent } else { th.sel_soft });
-                    }
-                    p.text_fit(pill.x + 4, lr.y + 2, th.fs_small, &name, if sel && active { rgb(0xFFFFFF) } else { th.text }, lr.w - 4, Weight::Regular);
-                    let mut tx = cell.cx() - 4 * tag_count(tags);
-                    for (k, (c, _)) in TAGS.iter().enumerate() {
-                        if tags & (1 << k) != 0 {
-                            p.circle(tx + 4, lr.b() + 6, 4, rgb(*c));
-                            tx += 8;
-                        }
+                    p.text_fit(lr.x + (lr.w - tw) / 2, lr.y + 2, th.fs_small, &name, th.text, lr.w - 4, Weight::Regular);
+                    if cx.fs.node(id).tags & (1 << STAR) != 0 {
+                        draw_sym(p, cx.icons, Sym::Star, Rect::new(ir.r() - 10, ir.y - 2, 12, 12), th.accent);
                     }
                 }
                 content_h = ((items.len() as i32 + cols - 1) / cols) * ch + 20;
@@ -649,15 +701,14 @@ impl Files {
                     let sel = pane.sel.contains(&id);
                     let rr = row.inset_xy(6, 1);
                     if sel {
-                        p.rrect(rr, 5, if active { th.accent } else { th.sel_soft });
+                        p.rrect(rr, 5, sel_bg(&th, active));
                     } else if i % 2 == 1 {
                         p.rrect(rr, 5, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
                     }
                     if self.drop_target == Some(id) {
                         p.stroke(rr, 5, 2, th.accent);
                     }
-                    let fg = if sel && active { rgb(0xFFFFFF) } else { th.text };
-                    let fg2 = if sel && active { rgba(0xFFFFFF, 210) } else { th.text2 };
+                    let (fg, fg2) = (th.text, th.text2);
                     let k = rh - 8;
                     // Albero (Dolphin): rientro per livello e triangolo per le cartelle.
                     let dep = Self::depth(cx.fs, &pane, id);
@@ -680,12 +731,8 @@ impl Files {
                         }
                     } else {
                         let w = p.text_fit(c[0].2.x + k + 16, ty, th.fs, cx.fs.label(id), fg, c[0].2.w - k - 40, Weight::Regular);
-                        let mut tx = c[0].2.x + k + 22 + w;
-                        for (t, (col, _)) in TAGS.iter().enumerate() {
-                            if n.tags & (1 << t) != 0 {
-                                p.circle(tx, row.cy(), 4, rgb(*col));
-                                tx += 7;
-                            }
+                        if n.tags & (1 << STAR) != 0 {
+                            draw_sym(p, cx.icons, Sym::Star, Rect::new(c[0].2.x + k + 22 + w, row.cy() - 6, 12, 12), th.accent);
                         }
                     }
                     let fs2 = th.fs_small;
@@ -724,15 +771,15 @@ impl Files {
                         let sel = if last { pane.sel.contains(&id) } else { Some(id) == next };
                         let rr = row.inset_xy(5, 1);
                         if sel {
-                            p.rrect(rr, 5, if last && active { th.accent } else { th.sel_soft });
+                            p.rrect(rr, 5, sel_bg(&th, last && active));
                         }
-                        let fg = if sel && last && active { rgb(0xFFFFFF) } else { th.text };
+                        let fg = th.text;
                         let k = rh - 8;
                         self.draw_icon(cx, p, id, Rect::new(row.x + 10, row.y + 4, k, k));
                         let name = cx.fs.display_name(id);
                         p.text_fit(row.x + k + 16, row.y + (rh - th.fs * 5 / 4) / 2, th.fs, &name, fg, cr.w - k - 40, Weight::Regular);
                         if cx.fs.node(id).is_dir() {
-                            draw_sym(p, cx.icons, Sym::Chevron, Rect::new(row.r() - 18, row.cy() - 5, 10, 10), if sel && last && active { fg } else { th.text3 });
+                            draw_sym(p, cx.icons, Sym::Chevron, Rect::new(row.r() - 18, row.cy() - 5, 10, 10), th.text3);
                         }
                         if last {
                             cells.push((id, row));
@@ -749,48 +796,6 @@ impl Files {
                     if cx.fs.exists(s) && !cx.fs.node(s).is_dir() {
                         self.draw_info(cx, p, pr.inset(12), s);
                     }
-                }
-                content_h = area.h;
-            }
-            View::Gallery => {
-                let strip_h = (area.h / 5).clamp(56, 96);
-                let (main, strip) = (Rect::new(area.x, area.y, area.w, area.h - strip_h), Rect::new(area.x, area.b() - strip_h, area.w, strip_h));
-                let cur = pane.sel.last().copied().or(items.first().copied());
-                if let Some(id) = cur {
-                    let big = main.inset(24);
-                    match cx.fs.node(id).kind {
-                        Kind::Image { .. } | Kind::Video { .. } => {
-                            let (aw, ah) = aspect(cx.fs, id);
-                            let k = (big.w * 1024 / aw.max(1)).min((big.h - 30) * 1024 / ah.max(1));
-                            let (w, h) = (aw * k / 1024, ah * k / 1024);
-                            let ir = Rect::new(big.x + (big.w - w) / 2, big.y + (big.h - 30 - h) / 2, w, h);
-                            let d = p.dev(ir);
-                            p.shadow(ir, 4, 16, 6, rgba(0, 80));
-                            let b = cx.thumbs.get(cx.fs, id, d.w, d.h);
-                            p.image(b, ir, 4);
-                        }
-                        _ => {
-                            let k = (big.h - 40).min(big.w).min(200);
-                            self.draw_icon(cx, p, id, Rect::new(big.cx() - k / 2, big.y + (big.h - 30 - k) / 2, k, k));
-                        }
-                    }
-                    let n = cx.fs.display_name(id);
-                    p.text_center(Rect::new(main.x, main.b() - 34, main.w, 24), th.fs, &n, th.text, Weight::Bold);
-                }
-                p.fill(Rect::new(strip.x, strip.y, strip.w, 1), th.sep);
-                let tk = strip.h - 18;
-                let cur_i = cur.and_then(|c| items.iter().position(|&i| i == c)).unwrap_or(0) as i32;
-                let x0 = strip.cx() - tk / 2 - cur_i * (tk + 8);
-                for (i, &id) in items.iter().enumerate() {
-                    let tr = Rect::new(x0 + i as i32 * (tk + 8), strip.y + 9, tk, tk);
-                    cells.push((id, tr));
-                    if tr.r() < strip.x || tr.x > strip.r() {
-                        continue;
-                    }
-                    if Some(id) == cur {
-                        p.rrect(tr.inset(-4), 6, th.accent);
-                    }
-                    self.draw_icon(cx, p, id, tr);
                 }
                 content_h = area.h;
             }
@@ -853,7 +858,7 @@ impl Files {
         }
     }
 
-    fn draw_info(&self, cx: &mut Ctx, p: &mut Painter, r: Rect, id: Id) {
+    fn draw_info(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, id: Id) {
         let th = *cx.th;
         let k = r.w.min(r.h / 2).min(220);
         self.draw_icon(cx, p, id, Rect::new(r.cx() - k / 2, r.y + 8, k, k));
@@ -885,6 +890,22 @@ impl Files {
             p.text_fit(r.x + r.w * 4 / 10, y, th.fs_small, &b, th.text, r.w * 6 / 10, Weight::Regular);
             y += th.fs + 4;
         }
+        // Etichette (Dolphin): un clic sul pallino la mette o la toglie.
+        if y + th.fs * 2 < r.b() {
+            p.text(r.x, y + 1, th.fs_small, "Etichette", th.text3);
+            let d = th.fs_small + 2;
+            let mut x = r.x + r.w * 4 / 10;
+            for (k, (c, _)) in TAGS.iter().enumerate() {
+                let cr = Rect::new(x, y, d, d);
+                p.circle(cr.cx(), cr.cy(), d / 2, rgb(*c));
+                if n.tags & (1 << k) == 0 {
+                    p.circle(cr.cx(), cr.cy(), d / 2 - 2, th.window);
+                }
+                self.tag_r.push((cr, k as u8));
+                x += d + 3;
+            }
+            y += th.fs + 8;
+        }
         if let Kind::Text(t) | Kind::Code(t) = &n.kind {
             y += 6;
             let tr = Rect::new(r.x, y, r.w, (r.b() - y).max(0));
@@ -906,8 +927,14 @@ impl Files {
     }
 }
 
-fn tag_count(t: u8) -> i32 {
-    t.count_ones() as i32
+/// «Annulla» qui è Undo, non Cancel: in italiano è la stessa parola.
+fn undo_label() -> &'static str {
+    if matches!(crate::lang::get(), crate::lang::Lang::En) { "Undo" } else { "Annulla" }
+}
+
+/// Selezione: velo del sigillo sotto il testo d'inchiostro (GNOME, KDE); grigio se non a fuoco.
+fn sel_bg(th: &Theme, active: bool) -> Color {
+    if active { fade(th.accent, 64) } else { th.sel_soft }
 }
 
 fn list_cols(r: Rect) -> [(&'static str, Sort, Rect); 4] {
@@ -938,10 +965,25 @@ impl App for Files {
         (360, 240)
     }
     fn sidebar(&self) -> i32 {
-        190
+        if self.places { 190 } else { 0 }
     }
     fn typing(&self) -> bool {
         self.search_focus || self.pane().rename.is_some() || self.loc_edit.is_some() || self.filter.is_some() || self.term_focus
+    }
+    /// Tasti di Dolphin e GNOME prima del sistema: F3 divisa, F4 terminale, F9 luoghi, F10 nuova
+    /// cartella, F11 informazioni, Ctrl+H nascosti, Ctrl+W chiude la scheda.
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        // L'avviso con «Annulla» se ne va da solo dopo 8 s; Ctrl+Z resta valido.
+        let gone = self.toast.as_ref().map_or(false, |t| cx.now_ms.wrapping_sub(t.1) >= 8000);
+        if gone {
+            self.toast = None;
+        }
+        gone
+    }
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        matches!(k, Key::F(3 | 4 | 9 | 10 | 11))
+            || (m.ctrl && !m.sup && !m.alt && matches!(k, Key::Char('h' | 'H')))
+            || (m.cmd() && k == Key::Char('w') && self.tabs.len() > 1)
     }
     fn selected(&self) -> Option<Id> {
         self.pane().sel.last().copied()
@@ -978,7 +1020,11 @@ impl App for Files {
             Some(tf) => tf.draw(p, lr, true, &th),
             None => {
                 p.rrect(lr, 6, th.sel_soft);
-                let chain = if pn.dir < TAG0 && cx.fs.exists(pn.dir) { cx.fs.chain(pn.dir) } else { Vec::new() };
+                let mut chain = if pn.dir < TAG0 && cx.fs.exists(pn.dir) { cx.fs.chain(pn.dir) } else { Vec::new() };
+                // Dentro la casa il percorso parte da «Casa» (GNOME, Dolphin).
+                if let Some(k) = chain.iter().position(|&c| c == cx.fs.home) {
+                    chain.drain(..k);
+                }
                 let ty = lr.y + (lr.h - th.fs_small * 5 / 4) / 2;
                 // Mostra le ultime briciole che stanno nel campo.
                 let mut widths: Vec<i32> = chain.iter().map(|&c| p.text_w(th.fs_small, &Self::dir_name(cx.fs, c)) + 14).collect();
@@ -1015,7 +1061,7 @@ impl App for Files {
             self.tool.push((sr, 10));
         }
         let mut rx = sr.x - 8;
-        for (s, id, on) in [(Sym::Info, 11u8, self.info), (Sym::Split, 12, self.split()), (Sym::Tabs, 13, false)] {
+        for (s, id, on) in [(Sym::Info, 11u8, self.info), (Sym::Split, 12, self.split())] {
             rx -= b + 4;
             if rx < left_end {
                 break;
@@ -1024,13 +1070,13 @@ impl App for Files {
             ui::icon_button(p, cx.icons, br, s, on, &th);
             self.tool.push((br, id));
         }
-        let segw = b * 5 + 10;
+        let segw = b * 3 + 6;
         let seg = Rect::new(rx - segw - 10, y, segw, b);
         if seg.x > left_end {
             let sel = VIEWS.iter().position(|v| *v == pn.view).unwrap_or(0);
-            ui::segmented(p, cx.icons, seg, &[Sym::Grid, Sym::Tabs, Sym::List, Sym::Columns, Sym::Gallery], sel, &th);
-            for i in 0..5 {
-                self.tool.push((ui::seg_rect(seg, 5, i), 20 + i as u8));
+            ui::segmented(p, cx.icons, seg, &[Sym::Grid, Sym::Tabs, Sym::List], sel, &th);
+            for i in 0..3 {
+                self.tool.push((ui::seg_rect(seg, 3, i), 20 + i as u8));
             }
         }
     }
@@ -1055,7 +1101,7 @@ impl App for Files {
                     self.edit_location(cx.fs);
                 }
             }
-            20..=24 => self.set_view(VIEWS[(id - 20) as usize]),
+            20..=23 => self.set_view(VIEWS[(id - 20) as usize]),
             _ => {}
         }
         true
@@ -1063,6 +1109,7 @@ impl App for Files {
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = *cx.th;
+        self.tag_r.clear();
         let win = Rect::new(r.x, r.y - th.title_h, r.w, r.h + th.title_h);
         let sb = if r.w < 520 { 0 } else { self.sidebar() };
         if sb > 0 {
@@ -1165,6 +1212,18 @@ impl App for Files {
         } else {
             self.zoom_r = Rect::default();
         }
+        // Avviso con «Annulla» (GNOME), d'inchiostro sulla carta.
+        self.toast_r = Rect::default();
+        if let Some((t, _)) = &self.toast {
+            let w = (p.text_w(th.fs_small, t) + 130).min(main.w - 20);
+            let tr = Rect::new(main.cx() - w / 2, main.b() - 48, w, 34);
+            p.rrect(tr, tr.h / 2, fade(th.text, 240));
+            p.text_fit(tr.x + 16, tr.y + (tr.h - th.fs_small * 5 / 4) / 2, th.fs_small, t, th.window, w - 124, Weight::Regular);
+            let ub = Rect::new(tr.r() - 100, tr.y + 4, 92, tr.h - 8);
+            p.rrect(ub, ub.h / 2, fade(th.window, 50));
+            p.text_center(ub, th.fs_small, undo_label(), th.window, Weight::Bold);
+            self.toast_r = ub;
+        }
         // Errore temporaneo.
         if let Some((e, t)) = &self.err {
             if cx.now_ms.wrapping_sub(*t) < 3000 {
@@ -1194,6 +1253,18 @@ impl App for Files {
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
         self.mouse = (x, y);
         self.search_focus = false;
+        if self.toast_r.contains(x, y) {
+            self.undo(cx);
+            return;
+        }
+        if let Some(&(_, k)) = self.tag_r.iter().find(|(r, _)| r.contains(x, y)) {
+            for &s in &self.pane().sel {
+                if cx.fs.exists(s) {
+                    cx.fs.node_mut(s).tags ^= 1 << k;
+                }
+            }
+            return;
+        }
         self.term_focus = self.term_r.contains(x, y);
         if self.term_focus {
             return;
@@ -1422,10 +1493,48 @@ impl App for Files {
                 _ => {}
             }
         }
-        // Scorciatoie del Finder e di Dolphin (non mentre si scrive un nome o una ricerca).
+        // Scorciatoie di Dolphin, GNOME e Windows, più quelle del Finder (non mentre si scrive).
         let cmd = m.cmd();
         let busy = self.pane().rename.is_some() || self.search_focus;
         if !busy { match k {
+            Key::F(3) => {
+                self.toggle_split();
+                return true;
+            }
+            Key::F(9) => {
+                self.places = !self.places;
+                return true;
+            }
+            Key::F(10) => {
+                self.new_folder(cx);
+                return true;
+            }
+            Key::F(11) => {
+                self.info = !self.info;
+                return true;
+            }
+            // Proprietà (KDE, Windows).
+            Key::Enter if m.alt => {
+                self.info = true;
+                return true;
+            }
+            Key::Char('h' | 'H') if m.ctrl && !m.shift => {
+                self.hidden = !self.hidden;
+                return true;
+            }
+            Key::Char('z' | 'Z') if cmd => {
+                self.undo(cx);
+                return true;
+            }
+            Key::Char('w') if cmd && self.tabs.len() > 1 => {
+                self.tabs.remove(self.cur);
+                self.cur = self.cur.min(self.tabs.len() - 1);
+                return true;
+            }
+            Key::Home if m.alt => {
+                self.go(cx.fs.home);
+                return true;
+            }
             Key::Char('l') if cmd => {
                 self.edit_location(cx.fs);
                 return true;
@@ -1492,11 +1601,6 @@ impl App for Files {
                 cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
                 return true;
             }
-            // Finder: Invio rinomina; si apre con doppio clic o Cmd+↓.
-            Key::Enter if !cmd => {
-                self.start_rename(cx.fs);
-                return true;
-            }
             _ => {}
         } }
         if self.search_focus {
@@ -1525,9 +1629,9 @@ impl App for Files {
         let cmd = m.cmd();
         let sel = self.pane().sel.clone();
         match k {
-            Key::Left if cmd => self.back(),
-            Key::Right if cmd => self.forward(),
-            Key::Up if cmd => {
+            Key::Left if cmd || m.alt => self.back(),
+            Key::Right if cmd || m.alt => self.forward(),
+            Key::Up if cmd || m.alt => {
                 let d = self.pane().dir;
                 if d < TAG0 && d != crate::fs::ROOT && cx.fs.exists(d) {
                     let parent = cx.fs.node(d).parent;
@@ -1556,6 +1660,8 @@ impl App for Files {
                 }
             }
             Key::Backspace | Key::Delete if cmd || k == Key::Delete => self.trash_sel(cx),
+            // Indietro (Dolphin, Windows).
+            Key::Backspace => self.back(),
             Key::Char('a') if cmd => {
                 let all = self.items(cx.fs);
                 self.pane_mut().sel = all;
@@ -1580,7 +1686,7 @@ impl App for Files {
             Key::Char('t') if cmd => self.new_tab(),
             Key::Char('f') if cmd => self.search_focus = true,
             Key::Char('i') if cmd => self.info = !self.info,
-            Key::Char(c @ '1'..='5') if cmd => self.set_view(VIEWS[c as usize - '1' as usize]),
+            Key::Char(c @ '1'..='4') if cmd => self.set_view(VIEWS[c as usize - '1' as usize]),
             Key::Char('+') if cmd => self.icon = (self.icon + 16).min(128),
             Key::Char('-') if cmd => self.icon = (self.icon - 16).max(32),
             Key::Char(c) if !cmd && c.is_alphanumeric() => self.type_select(cx, c),
@@ -1597,38 +1703,49 @@ impl App for Files {
         let v = self.pane().view;
         vec![
             (
-                "Archivio",
+                "File",
                 vec![
-                    MenuItem::new("Nuova finestra", "Cmd N", 100),
-                    MenuItem::new("Nuova scheda", "Cmd T", 101),
-                    MenuItem::new("Nuova cartella", "Cmd Maiusc N", 102),
+                    MenuItem::new("Nuova finestra", "Ctrl N", 100),
+                    MenuItem::new("Nuova scheda", "Ctrl T", 101),
+                    MenuItem::new("Nuova cartella", "Ctrl Maiusc N", 102),
                     MenuItem::sep(),
-                    MenuItem::new("Apri", "Cmd ↓", 103),
+                    MenuItem::new("Apri", "Invio", 103),
                     MenuItem::new("Anteprima rapida", "Spazio", 104),
                     MenuItem::new("Rinomina", "F2", 105),
-                    MenuItem::new("Duplica", "Cmd D", 106),
-                    MenuItem::new("Sposta nel Cestino", "Cmd ⌫", 107),
+                    MenuItem::new("Duplica", "Ctrl D", 106),
+                    MenuItem::new("Sposta nel Cestino", "Canc", 107),
+                    MenuItem::sep(),
+                    MenuItem::new("Proprietà", "Alt Invio", 146),
                 ],
             ),
             (
                 "Modifica",
-                vec![MenuItem::new("Taglia", "Cmd X", 110), MenuItem::new("Copia", "Cmd C", 111), MenuItem::new("Incolla", "Cmd V", 112).enabled(!self.clip.is_empty()), MenuItem::new("Seleziona tutto", "Cmd A", 113), MenuItem::sep(), MenuItem::new("Cerca", "Cmd F", 114)],
+                vec![
+                    MenuItem::new(undo_label(), "Ctrl Z", 115).enabled(self.undo.is_some()),
+                    MenuItem::sep(),
+                    MenuItem::new("Taglia", "Ctrl X", 110),
+                    MenuItem::new("Copia", "Ctrl C", 111),
+                    MenuItem::new("Incolla", "Ctrl V", 112).enabled(!self.clip.is_empty()),
+                    MenuItem::new("Seleziona tutto", "Ctrl A", 113),
+                    MenuItem::sep(),
+                    MenuItem::new("Cerca", "Ctrl F", 114),
+                    MenuItem::new("Filtro", "Ctrl I", 140).on(self.filter.is_some()),
+                ],
             ),
             (
                 "Vista",
                 vec![
-                    MenuItem::new("Icone", "Cmd 1", 120).on(v == View::Icons),
-                    MenuItem::new("Compatta", "Cmd 2", 121).on(v == View::Compact),
-                    MenuItem::new("Dettagli", "Cmd 3", 122).on(v == View::List),
-                    MenuItem::new("Colonne", "Cmd 4", 123).on(v == View::Columns),
-                    MenuItem::new("Galleria", "Cmd 5", 124).on(v == View::Gallery),
+                    MenuItem::new("Icone", "Ctrl 1", 120).on(v == View::Icons),
+                    MenuItem::new("Compatta", "Ctrl 2", 121).on(v == View::Compact),
+                    MenuItem::new("Dettagli", "Ctrl 3", 122).on(v == View::List),
+                    MenuItem::new("Colonne", "Ctrl 4", 123).on(v == View::Columns),
                     MenuItem::sep(),
-                    MenuItem::new("Filtro", "Ctrl I", 140).on(self.filter.is_some()),
+                    MenuItem::new("Mostra i file nascosti", "Ctrl H", 143).on(self.hidden),
+                    MenuItem::sep(),
+                    MenuItem::new("Luoghi", "F9", 144).on(self.places),
+                    MenuItem::new("Informazioni", "F11", 125).on(self.info),
                     MenuItem::new("Terminale", "F4", 141).on(self.term.is_some()),
-                    MenuItem::new("Modifica percorso", "Cmd L", 142),
-                    MenuItem::sep(),
-                    MenuItem::new("Dividi la vista", "", 138).on(self.split()),
-                    MenuItem::new("Pannello informazioni", "Cmd I", 125).on(self.info),
+                    MenuItem::new("Dividi la vista", "F3", 138).on(self.split()),
                     MenuItem::sep(),
                     MenuItem::new("Ordina per nome", "", 126).on(self.sort == Sort::Name),
                     MenuItem::new("Ordina per data", "", 127).on(self.sort == Sort::Date),
@@ -1639,11 +1756,14 @@ impl App for Files {
             (
                 "Vai",
                 vec![
-                    MenuItem::new("Indietro", "Cmd ←", 130),
-                    MenuItem::new("Avanti", "Cmd →", 131),
-                    MenuItem::new("Cartella superiore", "Cmd ↑", 132),
+                    MenuItem::new("Indietro", "Alt ←", 130),
+                    MenuItem::new("Avanti", "Alt →", 131),
+                    MenuItem::new("Cartella superiore", "Alt ↑", 132),
+                    MenuItem::new("Modifica percorso", "Ctrl L", 142),
                     MenuItem::sep(),
+                    MenuItem::new("Casa", "Alt Home", 139),
                     MenuItem::new("Recenti", "", 133),
+                    MenuItem::new("Con stella", "", 145),
                     MenuItem::new("Documenti", "", 134),
                     MenuItem::new("Scrivania", "", 135),
                     MenuItem::new("Download", "", 136),
@@ -1692,7 +1812,20 @@ impl App for Files {
                 self.pane_mut().sel = all;
             }
             114 => self.search_focus = true,
-            120..=124 => self.set_view(VIEWS[(id - 120) as usize]),
+            115 => self.undo(cx),
+            120..=123 => self.set_view(VIEWS[(id - 120) as usize]),
+            139 => self.go(cx.fs.home),
+            143 => self.hidden = !self.hidden,
+            144 => self.places = !self.places,
+            145 => self.go(STARRED),
+            146 => self.info = true,
+            310 => {
+                let on = sel.iter().all(|&s| cx.fs.node(s).tags & (1 << STAR) != 0);
+                for s in sel {
+                    let t = cx.fs.node(s).tags;
+                    cx.fs.node_mut(s).tags = if on { t & !(1 << STAR) } else { t | (1 << STAR) };
+                }
+            }
             140 => self.filter = if self.filter.is_some() { None } else { Some(TextField::default()) },
             141 => {
                 let d = self.pane().dir;
@@ -1731,13 +1864,6 @@ impl App for Files {
                     cx.reqs.push(Req::OpenWith(AppKind::Preview, s));
                 }
             }
-            300..=306 => {
-                let bit = 1u8 << (id - 300);
-                for s in sel {
-                    let t = cx.fs.node(s).tags;
-                    cx.fs.node_mut(s).tags = t ^ bit;
-                }
-            }
             _ => {}
         }
     }
@@ -1753,7 +1879,7 @@ impl App for Files {
                 if !self.pane().sel.contains(&id) {
                     self.select_only(id);
                 }
-                let mut v = vec![MenuItem::new("Apri", "", 201).sym(Sym::Folder)];
+                let mut v = vec![MenuItem::new("Apri", "Invio", 201).sym(Sym::Folder)];
                 if !cx.fs.node(id).is_dir() {
                     v.push(MenuItem::new("Apri con Anteprima", "", 209).sym(Sym::Eye));
                 }
@@ -1762,28 +1888,29 @@ impl App for Files {
                 if in_trash {
                     v.push(MenuItem::new("Ripristina", "", 208).sym(Sym::Back));
                 } else {
+                    v.push(MenuItem::new("Taglia", "Ctrl X", 110));
+                    v.push(MenuItem::new("Copia", "Ctrl C", 206).sym(Sym::Doc));
                     v.push(MenuItem::new("Rinomina", "F2", 203).sym(Sym::Brush));
-                    v.push(MenuItem::new("Duplica", "Cmd D", 204).sym(Sym::Plus));
-                    v.push(MenuItem::new("Copia", "Cmd C", 206).sym(Sym::Doc));
-                    v.push(MenuItem::new("Sposta nel Cestino", "Cmd ⌫", 205).sym(Sym::Trash));
+                    v.push(MenuItem::new("Duplica", "Ctrl D", 204).sym(Sym::Plus));
+                    v.push(MenuItem::new("Sposta nel Cestino", "Canc", 205).sym(Sym::Trash));
                 }
                 v.push(MenuItem::sep());
-                let tags = cx.fs.node(id).tags;
-                for (k, (_, n)) in TAGS.iter().enumerate() {
-                    v.push(MenuItem::new(n, "", 300 + k as u16).sym(Sym::Tag).on(tags & (1 << k) != 0));
-                }
+                let star = cx.fs.node(id).tags & (1 << STAR) != 0;
+                v.push(MenuItem::new(if star { "Togli la stella" } else { "Aggiungi la stella" }, "", 310).sym(Sym::Star));
+                v.push(MenuItem::new("Apri il terminale qui", "F4", 141).sym(Sym::Keyboard));
+                v.push(MenuItem::new("Proprietà", "Alt Invio", 146).sym(Sym::Info));
                 Some(v)
             }
             None => Some(vec![
-                MenuItem::new("Nuova cartella", "Cmd Maiusc N", 200).sym(Sym::Folder),
-                MenuItem::new("Incolla", "Cmd V", 207).sym(Sym::Doc).enabled(!self.clip.is_empty()),
+                MenuItem::new("Nuova cartella", "Ctrl Maiusc N", 200).sym(Sym::Folder),
+                MenuItem::new("Incolla", "Ctrl V", 207).sym(Sym::Doc).enabled(!self.clip.is_empty()),
                 MenuItem::sep(),
                 MenuItem::new("Icone", "", 120).sym(Sym::Grid).on(self.pane().view == View::Icons),
                 MenuItem::new("Compatta", "", 121).sym(Sym::Tabs).on(self.pane().view == View::Compact),
                 MenuItem::new("Dettagli", "", 122).sym(Sym::List).on(self.pane().view == View::List),
                 MenuItem::new("Colonne", "", 123).sym(Sym::Columns).on(self.pane().view == View::Columns),
-                MenuItem::new("Galleria", "", 124).sym(Sym::Gallery).on(self.pane().view == View::Gallery),
                 MenuItem::sep(),
+                MenuItem::new("Mostra i file nascosti", "Ctrl H", 143).sym(Sym::Eye).on(self.hidden),
                 MenuItem::new("Apri il terminale qui", "F4", 141).sym(Sym::Keyboard),
             ]),
         }
@@ -1795,5 +1922,4 @@ pub fn current_dir(f: &Files) -> Id {
     f.pane().dir
 }
 
-#[allow(dead_code)]
-fn unused(_t: &Theme) {}
+

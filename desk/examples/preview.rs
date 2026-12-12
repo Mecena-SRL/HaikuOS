@@ -198,7 +198,7 @@ fn main() {
         shot(&mut d, &dir, "dizionario");
     }
     if want("files") {
-        for (v, name) in [(View::Icons, "icone"), (View::List, "elenco"), (View::Columns, "colonne"), (View::Gallery, "galleria")] {
+        for (v, name) in [(View::Icons, "icone"), (View::Compact, "compatta"), (View::List, "elenco"), (View::Columns, "colonne")] {
             let mut d = new(10);
             let id = d.open(AppKind::Files, None);
             let pics = d.fs.pictures;
@@ -227,6 +227,17 @@ fn main() {
         }
         d.zoom(id);
         shot(&mut d, &dir, "desk_file_divisa");
+        // Cestino con «Annulla» (GNOME), poi il menu del tasto destro sul vuoto.
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        let pics = d.fs.pictures;
+        files_of(&mut d, id).go(pics);
+        d.zoom(id);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Delete, Mods::NONE);
+        shot(&mut d, &dir, "desk_file_annulla");
+        d.right(d.w * 3 / 4, d.h * 3 / 4);
+        shot(&mut d, &dir, "desk_file_menu");
         // Albero di sistema (docs/system-tree.md): radice e casa con le cartelle tradotte.
         for (name, home) in [("radice", false), ("casa", true)] {
             let mut d = new(10);

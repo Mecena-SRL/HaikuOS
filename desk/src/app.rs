@@ -477,4 +477,9 @@ pub trait App {
     fn typing(&self) -> bool {
         false
     }
+    /// Tasti che l'app vuole prima delle scorciatoie del sistema, come in KDE e GNOME (tasti F,
+    /// Ctrl+lettera): Super resta al sistema.
+    fn claims(&self, _k: Key, _m: Mods) -> bool {
+        false
+    }
 }

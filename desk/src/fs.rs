@@ -83,6 +83,9 @@ impl Node {
     }
 }
 
+/// Bit delle etichette usato per la stella (GNOME «Con stella»), dopo i sette colori.
+pub const STAR: u8 = 7;
+
 pub const TAGS: [(u32, &str); 7] = [
     (0xC8553D, "Rosso"),
     (0xD9813B, "Arancio"),
@@ -345,7 +348,12 @@ impl Fs {
 
     /// Figli ordinati: cartelle prima (per nome) poi il criterio scelto.
     pub fn sorted(&self, dir: Id, by: Sort, desc: bool) -> Vec<Id> {
-        let mut v = if dir == self.trash { self.trash_items() } else { self.children(dir) };
+        self.sorted_ex(dir, by, desc, false)
+    }
+
+    /// Come `sorted`; `dots` tiene anche i nomi col punto (File, «Mostra i file nascosti»).
+    pub fn sorted_ex(&self, dir: Id, by: Sort, desc: bool, dots: bool) -> Vec<Id> {
+        let mut v = if dir == self.trash { self.trash_items() } else if dots { self.all_children(dir) } else { self.children(dir) };
         v.sort_by(|&a, &b| {
             let (na, nb) = (self.node(a), self.node(b));
             let fa = !na.is_dir();
@@ -456,8 +464,9 @@ impl Fs {
     }
 
     /// Nascosta in File, come su macOS (resta raggiungibile dal percorso e dal terminale).
+    /// Nascosti (Ctrl+H li mostra): `Volumes` e i nomi che iniziano col punto (Unix).
     pub fn hidden(&self, id: Id) -> bool {
-        self.known(id).map_or(false, |k| k.0 == "Volumes")
+        self.known(id).map_or(false, |k| k.0 == "Volumes") || self.node(id).name.starts_with('.')
     }
 
     pub fn is_within(&self, id: Id, anc: Id) -> bool {
@@ -658,6 +667,11 @@ impl Fs {
             .filter(|(i, n)| n.as_ref().map_or(false, |n| f(&n.kind)) && self.is_within(*i, dir) && !self.is_within(*i, self.trash))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// Etichette usate da almeno un file (bit per etichetta).
+    pub fn used_tags(&self) -> u8 {
+        self.nodes.iter().flatten().fold(0, |a, n| a | n.tags)
     }
 
     pub fn tagged(&self, tag: usize) -> Vec<Id> {
