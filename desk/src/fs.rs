@@ -55,8 +55,11 @@ pub struct Node {
     pub size: u64,
     /// Minuti dal 1/1/2026.
     pub mtime: u32,
-    /// Etichette colorate (bit 0..7: rosso, arancio, giallo, verde, blu, viola, grigio).
+    /// Etichette colorate (bit 0..6: rosso, arancio, giallo, verde, blu, viola, grigio).
     pub tags: u8,
+    /// Valutazione 0..=5 stelle e commento (Dolphin, pannello Informazioni).
+    pub rating: u8,
+    pub note: String,
     pub fav: bool,
     /// Cartella d'origine se nel cestino.
     pub from: Option<Id>,
@@ -82,9 +85,6 @@ impl Node {
         }
     }
 }
-
-/// Bit delle etichette usato per la stella (GNOME «Con stella»), dopo i sette colori.
-pub const STAR: u8 = 7;
 
 pub const TAGS: [(u32, &str); 7] = [
     (0xC8553D, "Rosso"),
@@ -207,7 +207,7 @@ impl Default for Fs {
 
 impl Fs {
     pub fn empty() -> Fs {
-        let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, fav: false, from: None };
+        let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
         Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), gen: 0 }
     }
 
@@ -318,7 +318,7 @@ impl Fs {
     }
 
     pub fn add(&mut self, parent: Id, name: &str, kind: Kind, size: u64, mtime: u32) -> Id {
-        self.nodes.push(Some(Node { name: name.into(), kind, parent, size, mtime, tags: 0, fav: false, from: None }));
+        self.nodes.push(Some(Node { name: name.into(), kind, parent, size, mtime, tags: 0, rating: 0, note: String::new(), fav: false, from: None }));
         self.gen += 1;
         self.nodes.len() - 1
     }
@@ -595,7 +595,8 @@ impl Fs {
         let src = self.node(id).clone();
         let n = self.free_name(dir, &src.name);
         let new = self.add(dir, &n, src.kind.clone(), src.size, now);
-        self.node_mut(new).tags = src.tags;
+        let n = self.node_mut(new);
+        (n.tags, n.rating, n.note) = (src.tags, src.rating, src.note);
         for c in self.all_children(id) {
             self.copy_to(c, new, now)?;
         }

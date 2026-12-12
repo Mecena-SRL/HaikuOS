@@ -391,6 +391,84 @@ fn files_hidden_trash_undo_and_enter_opens() {
 }
 
 #[test]
+fn files_dolphin_split_undo_rename_drop() {
+    use haiku_desk::apps::files::{Files, Group, View};
+    let mut d = desk(1280, 800);
+    let (pics, docs, home) = (d.fs.pictures, d.fs.docs, d.fs.home);
+    let id = d.open(AppKind::Files, Some(pics));
+    d.zoom(id);
+    d.settle();
+    let f = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Files;
+    macro_rules! f {
+        () => {
+            unsafe { &mut *f }
+        };
+    }
+    let (sh, ctrl, ctrl_sh) = (Mods { shift: true, ..Mods::NONE }, Mods { ctrl: true, ..Mods::NONE }, Mods { ctrl: true, shift: true, ..Mods::NONE });
+    let here = |d: &Desk, dir, n| d.fs.lookup(dir, n).is_some();
+    // Vista divisa: a destra Documenti, a sinistra Immagini con «Aurora 8.jpg» scelto.
+    f!().toggle_split();
+    f!().go(docs);
+    f!().focus_pane(0);
+    f!().set_view(View::List);
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Down, Mods::NONE);
+    let n = "Aurora 8.jpg";
+    // Maiusc+F6 sposta nell'altra vista; Ctrl+Z, Ctrl+Maiusc+Z, di nuovo Ctrl+Z.
+    d.key(Key::F(6), sh);
+    assert!(here(&d, docs, n) && !here(&d, pics, n));
+    d.key(Key::Char('z'), ctrl);
+    assert!(!here(&d, docs, n) && here(&d, pics, n));
+    d.key(Key::Char('z'), ctrl_sh);
+    assert!(here(&d, docs, n));
+    d.key(Key::Char('z'), ctrl);
+    // Maiusc+F5 copia; Ctrl+Z manda la copia nel Cestino.
+    d.key(Key::F(5), sh);
+    assert!(here(&d, docs, n) && here(&d, pics, n));
+    d.key(Key::Char('z'), ctrl);
+    assert!(!here(&d, docs, n) && here(&d, pics, n));
+    // Rinomina multipla: Ctrl+A, F2, «Nota ##» → Nota 01.txt, 02, 03; Ctrl+Z torna indietro.
+    let t = d.fs.mkdir(home, "Prova", 0);
+    for x in ["c.txt", "a.txt", "b.txt"] {
+        d.fs.add(t, x, Kind::Text(x.into()), 1, 0);
+    }
+    f!().go(t);
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::F(2), Mods::NONE);
+    d.key(Key::Backspace, Mods::CMD);
+    d.type_text("Nota ##");
+    d.key(Key::Enter, Mods::NONE);
+    assert!(["Nota 01.txt", "Nota 02.txt", "Nota 03.txt"].iter().all(|x| here(&d, t, x)));
+    d.key(Key::Char('z'), ctrl);
+    assert!(["a.txt", "b.txt", "c.txt"].iter().all(|x| here(&d, t, x)));
+    // Trascinare su una cartella apre il menu: «Copia qui» con Giù e Invio.
+    f!().go(pics);
+    f!().set_view(View::Icons);
+    render(&mut d);
+    let viaggi = d.fs.lookup(pics, "Viaggi").unwrap();
+    let bosco = d.fs.lookup(pics, "Bosco 12.jpg").unwrap();
+    let (a, b) = (f!().cell(bosco).unwrap(), f!().cell(viaggi).unwrap());
+    d.drag_mouse(a.cx(), a.cy(), b.cx(), b.cy());
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    assert!(here(&d, viaggi, "Bosco 12.jpg") && here(&d, pics, "Bosco 12.jpg"));
+    // Raggruppa per tipo: prima le cartelle, poi i tipi in ordine.
+    f!().go(docs);
+    f!().group = Group::Kind;
+    let keys: Vec<(bool, &str)> = f!().items(&d.fs).iter().map(|&i| (!d.fs.node(i).is_dir(), d.fs.node(i).type_name())).collect();
+    assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
+    // Tutto insieme si disegna: Cartelle (F7), Informazioni, ricerca, gruppi per data, schede.
+    d.key(Key::F(7), Mods::NONE);
+    f!().info = true;
+    f!().group = Group::Date;
+    d.key(Key::Char('t'), ctrl);
+    f!().search_for("a", Some(1));
+    d.settle();
+    render(&mut d);
+    assert_eq!((f!().tabs(), f!().folders), (2, true));
+}
+
+#[test]
 fn render_cache_survives_restart() {
     // Primo avvio: sfondo e miniature generati, poi salvati. Secondo avvio: ricaricati, niente
     // da rigenerare, stessi pixel.
