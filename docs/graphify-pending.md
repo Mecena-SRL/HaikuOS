@@ -68,3 +68,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Gap analysis (12/12/2026): riga GPU con lo stato NVIDIA, voce "Bloccato dall'hardware" in §8 di `docs/gap-analysis.md`.
 - Menu di avvio grafico e installer su disco: `x86/scripts/grub.cfg` (tema, voci Windows/Altro disco/Riavvia/Spegni), `x86/scripts/theme/theme.txt`, `x86/scripts/mkbg.py`, `x86/scripts/mkiso.sh` (tema firmato, moduli font gfxmenu png chain reboot halt), `x86/scripts/install-disk.sh`, `x86/scripts/test-install-disk.sh`, `docs/boot-plan.md`.
 - GPU lingua → Pascal: `hgpu/src/sm50.rs` (`emit`, codificatori `mov32i`/`iadd`/`isetp`/`ldg`/`stg`/salti, `udiv`, ABI `CB_BUFS`/`CB_SIZE`), `hgpu/tests/sm50.rs` (simulatore SM50, divisione), `docs/mesa-sources.md` (origine Mesa 25.2.8, MIT).
+- GPU lancio Pascal: `hgpu/src/sm50.rs` (`Launch::qmd`, `regs`, `CRS`), `x86/kernel/src/nvgpu/gr.rs` (`launch`, zona `CMP`/`CB`/`QMD`/`OUT`/`TLS`, `GOLD` sotto la WPR), test `qmd_come_nvc0`.
