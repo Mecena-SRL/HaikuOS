@@ -91,16 +91,23 @@ Ivan (12/12/2026): «è ancora molto macOS». Si rivede un programma alla volta 
 - **Tasti:** Super è del sistema; Ctrl e i tasti F sono dell'app attiva, che li chiede con `App::claims` prima delle scorciatoie del sistema.
 - **Invio apre, F2 rinomina, Canc cestina, Ctrl+Z annulla**, con avviso «Annulla» per 8 s.
 
-### File (Dolphin + File di GNOME), PR #655
+### File come Dolphin (KDE), PR #655 e #657
 
-| | Prima (Finder) | Ora |
+Ivan: «il file manager di KDE è eccezionale». Funzioni e disposizione di Dolphin 26, con i colori di Carta e luce.
+
+| | Prima (Finder) | Ora (Dolphin) |
 |---|---|---|
-| Barra laterale | Preferiti, Posizioni, 7 etichette fisse | Recenti, Con stella, Casa e cartelle; Dispositivi; Etichette solo se usate; F9 la nasconde |
-| Viste | Icone, Elenco, Colonne, Galleria | Icone, Compatta, Dettagli ad albero, Colonne (Ctrl+1…4) |
-| Selezione | Pillola blu, testo bianco | Riquadro tinto dal sigillo, testo d'inchiostro |
-| Cestino | Notifica | Avviso con «Annulla», anche Ctrl+Z |
-| Etichette | Voci di menu | Pallini nel pannello Informazioni (F11), più la stella |
-| File nascosti | Mai | Ctrl+H, come in KDE e GNOME |
-| Tasti F | Presi dal sistema | F3 vista divisa, F4 terminale, F9 luoghi, F10 nuova cartella, F11 informazioni |
+| Barra | Titolo e strumenti sopra la barra laterale | Da bordo a bordo: indietro, avanti, viste, Dividi, percorso, Cerca, ☰; i pannelli sotto |
+| Luoghi | Preferiti, Posizioni, 7 etichette fisse | Luoghi, Recenti (file e posizioni), Cerca (documenti, immagini, audio, video), Dispositivi con spazio usato, Etichette in uso; aggiungi e togli; F9 |
+| Pannelli | Nessuno | Cartelle ad albero (F7), Informazioni (F11) con etichette, valutazione a stelle e commento, Terminale (F4) |
+| Viste | Icone, Elenco, Colonne, Galleria | Icone, Compatta, Dettagli ad albero (Ctrl+1…3), Colonne (Ctrl+4); ricordate per cartella; gruppi per nome, tipo, data, dimensione |
+| Schede e vista divisa | Schede semplici | Schede con chiusura, Ctrl+Maiusc+T riapre; F3 divide con un percorso per riquadro; Maiusc+F5/F6 copia o sposta nell'altra vista |
+| Percorso | Briciole | Briciole con freccia che apre le sottocartelle; F6 o Ctrl+L per scrivere |
+| Trascinare | Sposta sempre | Menu al rilascio: Sposta qui, Copia qui, Annulla |
+| Annulla | Un passo | Annulla e Ripeti a più livelli (Ctrl+Z, Ctrl+Maiusc+Z) per cestino, copie, spostamenti, nomi |
+| Rinomina | Un file | F2 su più file: «#» diventa 1, 2, 3 |
+| Ricerca | Solo nome | Barra con Nome o Contenuto, Da qui o Ovunque, tipo di file |
+| Selezione | Pillola blu | Velo e filo del sigillo; passaggio del mouse con «+» per aggiungere |
+| File nascosti | Mai | Ctrl+H o Alt+., come in KDE e GNOME |
 
-Schermate: `design/screens/identity/file-*.png`. Restano anche i tasti del Finder (Ctrl+Maiusc+D/H/O/A/G). Prossime app: Terminale, Testo, Foto, Musica; Impostazioni con la fase 8.
+Schermate: `design/screens/identity/file-*.png` (`file-dolphin*.png` per Dolphin). Il passaggio del mouse ridisegna solo la finestra (`Desk::tick`). Restano anche i tasti del Finder (Ctrl+Maiusc+D/H/O/A/G). Prossime app: Terminale, Testo, Foto, Musica; Impostazioni con la fase 8.

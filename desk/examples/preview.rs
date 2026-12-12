@@ -400,6 +400,70 @@ fn main() {
         d.open(AppKind::Terminal, None);
         shot(&mut d, &dir, "desk_dock_sinistra");
     }
+    if want("dolphin") {
+        // File come Dolphin (KDE): passaggio del puntatore e Informazioni, schede e vista divisa
+        // con Cartelle (F7) e gruppi, ricerca, menu al rilascio e delle briciole, rinomina multipla.
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        let (pics, docs) = (d.fs.pictures, d.fs.docs);
+        {
+            let f = files_of(&mut d, id);
+            f.go(pics);
+            f.set_view(View::Icons);
+            f.info = true;
+        }
+        d.zoom(id);
+        d.settle();
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        shot(&mut d, &dir, "desk_file_dolphin_icone");
+        let (dune, viaggi) = (d.fs.lookup(pics, "Dune 3.jpg").unwrap(), d.fs.lookup(pics, "Viaggi").unwrap());
+        let c = files_of(&mut d, id).cell(dune).unwrap();
+        d.pointer(c.cx(), c.cy());
+        shot(&mut d, &dir, "desk_file_dolphin_icone");
+        // Rilascio su «Viaggi»: Sposta qui, Copia qui, Annulla.
+        let v = files_of(&mut d, id).cell(viaggi).unwrap();
+        d.drag_mouse(c.cx(), c.cy(), v.cx(), v.cy());
+        shot(&mut d, &dir, "desk_file_dolphin_rilascio");
+        d.key(Key::Esc, Mods::NONE);
+        // Freccia delle briciole: le sottocartelle.
+        let fsp: *const haiku_desk::fs::Fs = &d.fs;
+        files_of(&mut d, id).show_subdirs(unsafe { &*fsp });
+        shot(&mut d, &dir, "desk_file_dolphin_briciole");
+        d.key(Key::Esc, Mods::NONE);
+        // Rinomina multipla.
+        d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+        d.key(Key::F(2), Mods::NONE);
+        shot(&mut d, &dir, "desk_file_dolphin_rinomina");
+        d.key(Key::Esc, Mods::NONE);
+        // Due schede, vista divisa: Immagini a icone, Documenti a dettagli per tipo, Cartelle.
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        d.key(Key::Char('t'), ctrl);
+        {
+            let f = files_of(&mut d, id);
+            f.toggle_split();
+            f.go(docs);
+            f.set_view(View::List);
+            f.group = haiku_desk::apps::files::Group::Kind;
+            f.folders = true;
+        }
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        let mut tmp = vec![0u32; (d.dw * d.dh) as usize];
+        d.frame(&mut tmp, d.dw as usize);
+        shot(&mut d, &dir, "desk_file_dolphin_divisa");
+        // Ricerca con i filtri per tipo.
+        {
+            let home = d.fs.home;
+            let f = files_of(&mut d, id);
+            f.toggle_split();
+            f.group = haiku_desk::apps::files::Group::None;
+            f.go(home);
+            f.set_view(View::Icons);
+            f.search_for("o", Some(1));
+        }
+        shot(&mut d, &dir, "desk_file_dolphin_cerca");
+    }
     if want("night") {
         let mut d = new(22);
         d.open(AppKind::Terminal, None);

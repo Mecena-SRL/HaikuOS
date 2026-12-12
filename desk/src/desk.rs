@@ -1152,15 +1152,18 @@ impl Desk {
         if matches!(self.overlay, Overlay::Launchpad | Overlay::Mission | Overlay::Control | Overlay::Notifications) && now.wrapping_sub(self.overlay_t0) < 400 {
             busy = true;
         }
-        // App.
-        let mut any = false;
+        // App: una finestra visibile che cambia da sola ridisegna solo la sua zona.
+        let (mut any, mut hit, space) = (false, Vec::new(), self.space);
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
                 w.app.background(w.min);
-                any |= w.app.tick(&mut cx);
+                if w.app.tick(&mut cx) {
+                    if w.min || w.space != space { any = true } else { hit.push(w.frame) }
+                }
             }
         }
+        any |= !hit.is_empty() && self.overlay != Overlay::None;
         if self.media.cmd != 0 && !self.running(AppKind::Music) {
             self.media.cmd = 0;
         }
@@ -1183,6 +1186,9 @@ impl Desk {
         }
         if busy || any {
             self.scene_ok = false;
+        }
+        for f in hit {
+            self.damage(f);
         }
         !self.scene_ok || !self.dirty.is_empty() || self.rec.is_some()
     }
