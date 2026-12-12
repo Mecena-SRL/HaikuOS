@@ -91,7 +91,7 @@ Ivan (12/12/2026): «è ancora molto macOS». Si rivede un programma alla volta 
 - **Tasti:** Super è del sistema; Ctrl e i tasti F sono dell'app attiva, che li chiede con `App::claims` prima delle scorciatoie del sistema.
 - **Invio apre, F2 rinomina, Canc cestina, Ctrl+Z annulla**, con avviso «Annulla» per 8 s.
 
-### File (Dolphin + File di GNOME)
+### File (Dolphin + File di GNOME), PR #655
 
 | | Prima (Finder) | Ora |
 |---|---|---|
