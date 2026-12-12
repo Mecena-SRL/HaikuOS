@@ -16,6 +16,8 @@ elenca tutte le 104 scelte.
 
 ## 1bis. Identità: il meglio di macOS, GNOME e KDE, con tante personalizzazioni
 
+> **Superata il 12/12/2026:** la scrivania va rifatta secondo [carta-e-luce.md](carta-e-luce.md) (non una copia di macOS, piano in 8 fasi). Questa sezione descrive il codice di oggi.
+
 Scelte dell'utente (1 dicembre 2026), riportate nel configuratore (`defaults.json`):
 
 | Parte | Da | Come |

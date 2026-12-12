@@ -3,6 +3,7 @@
 > Regole vincolanti per ogni schermata. Vale per GBA (240×160, 15 bit) e per Mac (sRGB).
 > Base: [desktop-concept.md](desktop-concept.md) (4 tinte) e [graphics.md](graphics.md) (compositor).
 > Ogni valore non misurato su hardware è segnato **da verificare**.
+> **Scrivania (`desk/`):** dal 12/12/2026 valgono le regole di [carta-e-luce.md](carta-e-luce.md). Questo documento resta il riferimento per il GBA.
 
 ## 1. Principi
 
