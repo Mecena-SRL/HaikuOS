@@ -248,6 +248,12 @@ fn classify(idx: usize, e: &Entry, out: &mut Vec<(String, Place, Role)>) {
 /// solo dispositivo vuoto (gli altri si aggiungono dall'app Dischi, scegliendo la ridondanza).
 /// Dischi o partizioni con dati sconosciuti non vengono mai scritti.
 pub fn boot() {
+    let live = crate::mem::live();
+    // Dalla chiavetta live anche il primo disco IDE è un disco qualunque (non quello di avvio).
+    if let Some(d) = AtaDisk::probe(false).filter(|_| live) {
+        let model = d.model.clone();
+        register("ide0", model, Bus::Ide, Box::new(d));
+    }
     if let Some(d) = AtaDisk::probe(true) {
         let model = d.model.clone();
         register("ide1", model, Bus::Ide, Box::new(d));
@@ -267,6 +273,10 @@ pub fn boot() {
     }
     if s.disks.is_empty() {
         kprintln!("[avviso] Kintsugi: nessun disco dati");
+        return;
+    }
+    if live {
+        kprintln!(&format!("[ok] chiavetta live: {} dischi visti, nessuno montato né scritto", s.disks.len()));
         return;
     }
     let t0 = timer::now_us();

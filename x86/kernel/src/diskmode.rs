@@ -26,19 +26,7 @@ pub struct Disks {
 
 impl Disks {
     pub fn new(w: i32, h: i32) -> Box<Disks> {
-        let disks: Vec<Disk> = kfs::disks()
-            .iter()
-            .map(|e| {
-                let bus = match e.bus {
-                    kfs::Bus::Nvme => Bus::Nvme,
-                    kfs::Bus::Ahci => Bus::Sata,
-                    kfs::Bus::Ide => Bus::Ide,
-                };
-                let protected: BTreeSet<Guid> = e.protected.iter().map(|g| Guid(*g)).collect();
-                let d = Disk::new(DiskInfo { model: e.model.clone(), bus }, e.dev.clone(), protected);
-                if e.busy { d.busy() } else { d }
-            })
-            .collect();
+        let disks = disk_list();
         let seed = timer::now_us().to_le_bytes();
         let mut app = App::new(disks, &seed);
         app.pool = kfs::pool_info().unwrap_or_default();
@@ -113,4 +101,21 @@ impl Disks {
         f.flush();
         self.dirty = false;
     }
+}
+
+/// Dischi del sistema per le app (Dischi, Installa HaikuOS), con le partizioni del pool protette.
+pub fn disk_list() -> Vec<Disk> {
+    kfs::disks()
+        .iter()
+        .map(|e| {
+            let bus = match e.bus {
+                kfs::Bus::Nvme => Bus::Nvme,
+                kfs::Bus::Ahci => Bus::Sata,
+                kfs::Bus::Ide => Bus::Ide,
+            };
+            let protected: BTreeSet<Guid> = e.protected.iter().map(|g| Guid(*g)).collect();
+            let d = Disk::new(DiskInfo { model: e.model.clone(), bus }, e.dev.clone(), protected);
+            if e.busy { d.busy() } else { d }
+        })
+        .collect()
 }

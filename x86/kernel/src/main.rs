@@ -8,6 +8,7 @@ mod console;
 mod chessmode;
 mod studiomode;
 mod diskmode;
+mod installmode;
 mod ata;
 mod fb;
 mod comp;
@@ -351,7 +352,7 @@ pub extern "C" fn kmain() -> ! {
         };
         prefs.boots += 1;
         prefs.encode(theme, &mut prefs_buf);
-        let saved = if kfs::ready() { kfs::write(kfs::PREFS, &prefs_buf) } else { d.save(&prefs_buf) };
+        let saved = if kfs::ready() { kfs::write(kfs::PREFS, &prefs_buf) } else { !crate::mem::live() && d.save(&prefs_buf) };
         console::puts(if kfs::ready() { "[ok] impostazioni su Kintsugi: avvio n. " } else { "[ok] storage: avvio n. " });
         console::put_dec(prefs.boots);
         console::puts(if saved { " salvato\n" } else { " NON salvato\n" });

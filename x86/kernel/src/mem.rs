@@ -55,6 +55,24 @@ pub fn fw_module() -> Option<(usize, usize)> {
     (rd(0x630) == 0x5746_564e && rd(0x634) == FW_BASE && len > 0 && len <= FW_MAX).then_some((FW_BASE, len))
 }
 
+/// Archivio d'installazione (modulo GRUB "inst", solo chiavetta live): il loader lo copia a
+/// 100 MB, sopra `PHYS_TOP` e sotto l'heap grande, e lascia a 0x680 'INST', indirizzo e byte.
+pub fn inst_module() -> Option<&'static [u8]> {
+    const BASE: usize = 0x0640_0000;
+    // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
+    let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
+    let len = rd(0x688);
+    let ok = rd(0x680) == 0x5453_4e49 && rd(0x684) == BASE && len > 0 && len <= 0x0180_0000;
+    // SAFETY: zona in identità che nessuno usa (vedi `PHYS_TOP` e `BIG_HEAP`), verificata in RAM.
+    (ok && ram_covers(BASE, BASE + len)).then(|| unsafe { core::slice::from_raw_parts(BASE as *const u8, len) })
+}
+
+/// Avvio dalla chiavetta live (c'è l'archivio d'installazione): niente si scrive sui dischi
+/// finché non lo chiede «Installa HaikuOS».
+pub fn live() -> bool {
+    inst_module().is_some()
+}
+
 /// Riempie l'allocatore con le regioni utili della mappa BIOS (pagine da 4 KB), escluse le
 /// pagine in uso (vedi `first_free_page`) e l'archivio firmware. Solo la RAM sotto 256 MB.
 pub fn init_phys() -> usize {

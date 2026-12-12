@@ -97,6 +97,10 @@ pub fn run(f: &Fb) -> ! {
     let mut saved = cache_load(&mut d);
     let mut last_save = timer::now_us();
     accounts_load(&mut d);
+    // Chiavetta live: prima la proposta di installazione (come Ubuntu), poi la scrivania.
+    if crate::mem::inst_module().is_some() {
+        install(f, &mut dec);
+    }
     d.lock();
     splash(f, 100);
     console::puts("[ok] scrivania configurata: ");
@@ -131,6 +135,13 @@ pub fn run(f: &Fb) -> ! {
                 // F7: Dischi da qualunque punto, dopo la conferma dell'amministratore (`Desk::open`).
                 if let (Event::Key(haiku_desk::input::Key::F(7), _), false) = (e, d.locked()) {
                     d.open(haiku_desk::app::AppKind::Disks, None);
+                    moved = true;
+                    continue;
+                }
+                // F8: «Installa HaikuOS», solo dalla chiavetta live.
+                if let (Event::Key(haiku_desk::input::Key::F(8), _), true) = (e, crate::mem::inst_module().is_some()) {
+                    install(f, &mut dec);
+                    d.invalidate();
                     moved = true;
                     continue;
                 }
@@ -484,6 +495,20 @@ fn studio(f: &Fb, dec: &mut Ps2) {
             return;
         }
         st.frame(f);
+    }
+}
+
+/// «Installa HaikuOS» a schermo intero: all'avvio dalla chiavetta e con F8.
+fn install(f: &Fb, dec: &mut Ps2) {
+    let mut app = crate::installmode::Installer::new(f.w, f.h);
+    console::puts("[ok] installazione aperta\n");
+    let mut left = false;
+    loop {
+        pump(dec, &mut left, &mut |i| app.input(i));
+        if app.frame(f) {
+            console::puts("[ok] installazione chiusa\n");
+            return;
+        }
     }
 }
 

@@ -40,12 +40,23 @@ Limite: dalla ISO firmata GRUB rifiuta i file senza la firma HaikuOS, quindi Win
 |---|---|---|
 | 1 | Menu grafico con tema e più voci | fatto, provato in QEMU |
 | 2 | Installer su disco da Linux | fatto, provato in QEMU |
-| 3 | Installer grafico dentro HaikuOS (dalla chiavetta live) | da fare: vedi §6 |
+| 3 | Installer grafico dentro HaikuOS (dalla chiavetta live) | fatto, provato in QEMU: vedi §6 |
 | 4 | Persistenza live (partizione dati su chiavetta) | da fare |
 | 5 | Installazione su disco in BIOS e con Secure Boot | da fare |
 | 6 | Loader UEFI in Rust `no_std` al posto di GRUB | da fare |
 
-## 6. Installer grafico (prossimo)
+## 6. Installer grafico «Installa HaikuOS»
 
-App «Installa HaikuOS» nella scrivania della chiavetta live, come Ubuntu: lingua, disco (riusa `apps/disks/`), utente, riepilogo, barra di avanzamento.
-I file da scrivere (GRUB EFI, loader, kernel, tema) arrivano come modulo GRUB in più, così il kernel non deve leggere la chiavetta.
+Scelta di Ivan (12/12/2026): installer **dentro HaikuOS**, come Ubuntu, non un programma esterno.
+
+![installer](screenshots/installer.png)
+
+- **Quando:** all'avvio dalla chiavetta live si apre da solo; «Prova HaikuOS» porta alla scrivania, **F8** lo riapre.
+- **Passi:** Benvenuto → Disco (esclusi quelli in uso o sotto 2 GB) → Conferma (pulsante rosso «Cancella e installa») → avanzamento → Riavvia.
+- **Cosa scrive:** GPT nuova, EFI FAT32 da 256 MiB con GRUB, loader, kernel e tema, pool Kintsugi sul resto. Al riavvio il pool viene montato come disco di sistema.
+- **Da dove prende i file:** modulo GRUB `inst` (`/boot/inst.tar` nella ISO, 8 MB, firmato come il resto). Il loader lo copia a 100 MB (info a 0x680). Il disco installato non ha `inst.tar`, quindi lì l'installer non compare.
+- **Live = niente scritto:** con `inst` presente il kernel non monta né formatta pool, non salva impostazioni né profilo (`mem::live`).
+- **Codice:** `apps/disks/src/install.rs` (motore), `fat32.rs` (`write_files`), `wizard.rs` (schermate), `x86/kernel/src/installmode.rs`.
+- **Prove:** `cargo test` in `apps/disks` (installazione + `fsck.fat`, flusso dei passi) e `x86/scripts/test-installer.sh` (dalla ISO in QEMU su disco vuoto, poi avvio UEFI dal disco).
+- **Non provato:** PC vero, chiavetta USB vera, dischi NVMe/AHCI veri, Secure Boot sul disco installato.
+- **Prossimi:** icona nella scrivania, scelta lingua e utente dentro l'installer, installazione accanto a Windows (spazio libero invece del disco intero), GRUB firmato sul disco.

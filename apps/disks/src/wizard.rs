@@ -1,0 +1,232 @@
+//! «Installa HaikuOS»: procedura guidata a schermo intero, come Ubuntu (benvenuto, disco,
+//! conferma, avanzamento, fine). Solo stato e disegno: la scrittura è `install::install`.
+use crate::prelude::*;
+
+use crate::app::Disk;
+use crate::draw::{button, centered, disk_icon, text_in};
+use crate::layout::Screen;
+use crate::ops::human;
+use haiku_gui::layout::Rect;
+use haiku_gui::palette::Tok;
+use haiku_gui::render::Canvas;
+
+/// Disco minimo: 256 MiB di EFI + un pool Kintsugi utile.
+pub const MIN_BYTES: u64 = 2 << 30;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Welcome,
+    Disk,
+    Confirm,
+    /// Passo concluso dell'installazione (0..=4).
+    Work(u8),
+    Done,
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Next,
+    Back,
+    Pick(usize),
+}
+
+/// Cosa chiede la procedura al sistema.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cmd {
+    Install(usize),
+    Quit,
+    Reboot,
+}
+
+pub struct Wizard {
+    pub step: Step,
+    pub disks: Vec<Disk>,
+    pub sel: Option<usize>,
+}
+
+/// Perché un disco non si può usare (in uso dal sistema, troppo piccolo).
+pub fn refuse(d: &Disk) -> Option<&'static str> {
+    if d.view.busy || !d.view.protected.is_empty() {
+        Some("in uso dal sistema")
+    } else if d.bytes() < MIN_BYTES {
+        Some("troppo piccolo (servono 2 GB)")
+    } else {
+        None
+    }
+}
+
+impl Wizard {
+    pub fn new(disks: Vec<Disk>) -> Wizard {
+        Wizard { step: Step::Welcome, disks, sel: None }
+    }
+
+    pub fn handle(&mut self, a: Act) -> Option<Cmd> {
+        use Step::*;
+        match (&self.step, a) {
+            (Welcome, Act::Next) => self.step = Disk,
+            (Welcome, Act::Back) => return Some(Cmd::Quit),
+            (Disk, Act::Pick(i)) if i < self.disks.len() && refuse(&self.disks[i]).is_none() => self.sel = Some(i),
+            (Disk, Act::Next) if self.sel.is_some() => self.step = Confirm,
+            (Disk, Act::Back) => self.step = Welcome,
+            (Confirm, Act::Next) => {
+                self.step = Work(0);
+                return self.sel.map(Cmd::Install);
+            }
+            (Confirm, Act::Back) => self.step = Disk,
+            (Done, Act::Next) => return Some(Cmd::Reboot),
+            (Done | Failed(_), Act::Back) | (Failed(_), Act::Next) => return Some(Cmd::Quit),
+            _ => {}
+        }
+        None
+    }
+
+    /// Etichette dei pulsanti (indietro, avanti); vuota = pulsante assente.
+    fn labels(&self) -> (&'static str, &'static str) {
+        match self.step {
+            Step::Welcome => ("Prova HaikuOS", "Installa"),
+            Step::Disk => ("Indietro", if self.sel.is_some() { "Avanti" } else { "" }),
+            Step::Confirm => ("Indietro", "Cancella e installa"),
+            Step::Work(_) => ("", ""),
+            Step::Done => ("Continua a provare", "Riavvia"),
+            Step::Failed(_) => ("", "Chiudi"),
+        }
+    }
+}
+
+struct Geo {
+    card: Rect,
+    pad: i32,
+    big: i32,
+    font: i32,
+    row: i32,
+}
+
+fn geo(s: Screen) -> Geo {
+    let font = (s.h / 40).clamp(12, 28);
+    let w = (s.w - 2 * font).min(font * 40);
+    let h = (s.h - 2 * font).min(font * 26);
+    Geo { card: Rect::new((s.w - w) / 2, (s.h - h) / 2, w, h), pad: font * 3 / 2, big: font * 2, font, row: if s.h < 400 { font * 2 } else { font * 3 } }
+}
+
+fn disk_rows(g: &Geo, n: usize) -> Vec<Rect> {
+    let top = g.card.y + g.pad + g.big + 8 + g.font * 5;
+    (0..n).map(|i| Rect::new(g.card.x + g.pad, top + i as i32 * (g.row + 4), g.card.w - 2 * g.pad, g.row)).collect()
+}
+
+fn buttons(g: &Geo) -> (Rect, Rect) {
+    let (bw, bh) = (g.font * 11, g.font * 2 + 4);
+    let y = g.card.y + g.card.h - g.pad - bh;
+    let right = Rect::new(g.card.x + g.card.w - g.pad - bw, y, bw, bh);
+    (Rect::new(right.x - bw - g.font, y, bw, bh), right)
+}
+
+/// Zone cliccabili.
+pub fn regions(w: &Wizard, s: Screen) -> Vec<(Rect, Act)> {
+    let g = geo(s);
+    let (back, next) = buttons(&g);
+    let (lb, ln) = w.labels();
+    let mut v = Vec::new();
+    if !lb.is_empty() {
+        v.push((back, Act::Back));
+    }
+    if !ln.is_empty() {
+        v.push((next, Act::Next));
+    }
+    if w.step == Step::Disk {
+        v.extend(disk_rows(&g, w.disks.len()).into_iter().enumerate().map(|(i, r)| (r, Act::Pick(i))));
+    }
+    v
+}
+
+pub fn hit(w: &Wizard, s: Screen, x: i32, y: i32) -> Option<Act> {
+    regions(w, s).into_iter().find(|(r, _)| x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h).map(|(_, a)| a)
+}
+
+fn lines<C: Canvas>(c: &mut C, g: &Geo, y: i32, ls: &[&str], t: Tok) {
+    for (i, l) in ls.iter().enumerate() {
+        text_in(c, Rect::new(g.card.x, y + i as i32 * g.font * 3 / 2, g.card.w, g.font * 3 / 2), g.card.x + g.pad, g.font, l, t);
+    }
+}
+
+pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
+    let g = geo(s);
+    c.fill(Rect::new(0, 0, s.w, s.h), Tok::T0);
+    c.rect_rounded(g.card, g.font, Tok::T1);
+    // Titolo e passi.
+    let head = Rect::new(g.card.x, g.card.y + g.pad, g.card.w, g.big + 8);
+    text_in(c, head, g.card.x + g.pad, g.big, "Installa HaikuOS", Tok::T0);
+    let n = match w.step {
+        Step::Welcome => 0,
+        Step::Disk => 1,
+        Step::Confirm => 2,
+        _ => 3,
+    };
+    let steps = ["Benvenuto", "Disco", "Conferma", "Installazione"];
+    let sw = (g.card.w - 2 * g.pad) / 4;
+    for (i, l) in steps.iter().enumerate() {
+        let r = Rect::new(g.card.x + g.pad + i as i32 * sw, head.y + head.h + g.font / 2, sw - 6, g.font * 2);
+        let on = i <= n;
+        c.rect_rounded(Rect::new(r.x, r.y + r.h - 4, r.w, 4), 2, if on { Tok::T3 } else { Tok::A(6) });
+        centered(c, Rect::new(r.x, r.y, r.w, r.h - 6), g.font, l, if i == n { Tok::T0 } else { Tok::T3 });
+    }
+    let body = head.y + head.h + g.font * 3;
+    match &w.step {
+        Step::Welcome => lines(c, &g, body, &[
+            "HaikuOS sta girando dalla chiavetta: niente è stato scritto sul computer.",
+            "Puoi continuare a provarlo (F8 riapre questa finestra) oppure installarlo.",
+            "L'installazione usa un disco intero: tutto ciò che contiene verrà cancellato.",
+        ], Tok::T0),
+        Step::Disk => {
+            lines(c, &g, body, &["Scegli il disco su cui installare HaikuOS:"], Tok::T0);
+            for (i, (r, d)) in disk_rows(&g, w.disks.len()).into_iter().zip(&w.disks).enumerate() {
+                let no = refuse(d);
+                let on = w.sel == Some(i);
+                c.rect_rounded(r, g.font / 2, if on { Tok::T3 } else if no.is_some() { Tok::T1 } else { Tok::A(6) });
+                let ink = if on { Tok::T1 } else if no.is_some() { Tok::A(6) } else { Tok::T0 };
+                disk_icon(c, Rect::new(r.x + g.font / 2, r.y + (r.h - g.font * 2) / 2, g.font * 2, g.font * 2), d.rotational(), d.info.bus.external());
+                let what = format!("{}  ·  {}  ·  {}{}", d.info.model, human(d.bytes()), d.info.bus.name(), no.map(|n| format!("  ·  {n}")).unwrap_or_default());
+                text_in(c, r, r.x + g.font * 3, g.font, &what, ink);
+            }
+            if w.disks.is_empty() {
+                lines(c, &g, body + g.font * 2, &["Nessun disco trovato (SATA, NVMe o IDE)."], Tok::A(11));
+            }
+        }
+        Step::Confirm => {
+            let d = &w.disks[w.sel.unwrap_or(0)];
+            let what = format!("Disco: {} ({})", d.info.model, human(d.bytes()));
+            lines(c, &g, body, &[
+                &what,
+                "1. Nuova tabella delle partizioni GPT",
+                "2. Partizione di avvio EFI da 256 MB con il menu di HaikuOS",
+                "3. Il resto del disco per HaikuOS e i tuoi file (Kintsugi)",
+            ], Tok::T0);
+            lines(c, &g, body + g.font * 7, &["Tutti i dati attuali di questo disco verranno cancellati."], Tok::A(11));
+        }
+        Step::Work(k) => {
+            let msg = ["Preparo il disco…", "Creo le partizioni…", "Copio i file di avvio…", "Verifico la scrittura…", "Fatto"];
+            lines(c, &g, body, &[msg[(*k as usize).min(4)], "Non spegnere il computer."], Tok::T0);
+            let bar = Rect::new(g.card.x + g.pad, body + g.font * 5, g.card.w - 2 * g.pad, g.font);
+            c.rect_rounded(bar, g.font / 2, Tok::A(6));
+            c.rect_rounded(Rect::new(bar.x, bar.y, (bar.w * (*k as i32 + 1) / 5).max(g.font), bar.h), g.font / 2, Tok::T3);
+        }
+        Step::Done => lines(c, &g, body, &[
+            "HaikuOS è installato.",
+            "Togli la chiavetta e riavvia: il computer partirà dal disco.",
+            "Il resto del disco è pronto per i tuoi file.",
+        ], Tok::T0),
+        Step::Failed(e) => {
+            lines(c, &g, body, &["L'installazione non è riuscita:"], Tok::A(11));
+            lines(c, &g, body + g.font * 2, &[e.as_str()], Tok::T0);
+        }
+    }
+    let (back, next) = buttons(&g);
+    let (lb, ln) = w.labels();
+    if !lb.is_empty() {
+        button(c, back, lb, g.font, Tok::A(6), Tok::T0);
+    }
+    if !ln.is_empty() {
+        let fill = if w.step == Step::Confirm { Tok::A(11) } else { Tok::T3 };
+        button(c, next, ln, g.font, fill, Tok::T1);
+    }
+}

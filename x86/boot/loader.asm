@@ -7,6 +7,8 @@ bits 32
 
 FW_DST equ 0x03000000                              ; firmware a 48 MB (mem.rs non lo dà all'allocatore)
 FW_MAX equ 0x00400000
+IN_DST equ 0x06400000                              ; archivio d'installazione a 100 MB (tra framebuffer e heap grande)
+IN_MAX equ 0x01800000
 
 section .text
 align 8
@@ -70,7 +72,10 @@ _start:
     mov dword [0x600], 0                           ; niente grafica finché non trovata
     mov dword [0x630], 0                           ; niente firmware finché non copiato
     mov dword [0x640], 0                           ; niente RSDP finché non trovata
+    mov dword [0x680], 0                           ; niente archivio d'installazione
     mov dword [fw_start], 0
+    mov dword [in_start], 0
+    mov dword [in_end], 0
     mov dword [fw_end], 0
 .tag:
     cmp esi, edi
@@ -94,6 +99,16 @@ _start:
     mov [k32_end], eax
     jmp .next
 .fw_mod:
+    cmp dword [esi + 16], 'inst'                   ; archivio d'installazione: nome esatto "inst"
+    jne .fw_mod2
+    cmp byte [esi + 20], 0
+    jne .next
+    mov eax, [esi + 8]
+    mov [in_start], eax
+    mov eax, [esi + 12]
+    mov [in_end], eax
+    jmp .next
+.fw_mod2:
     cmp dword [esi + 16], 'nvfw'                   ; modulo firmware: nome esatto "nvfw"
     jne .kmod
     cmp byte [esi + 20], 0
@@ -186,6 +201,31 @@ _start:
     cmp ebp, 1
     jne halt
 
+    ; archivio d'installazione per primo, solo se la destinazione non tocca l'origine del
+    ; kernel né quella del firmware; info a 0x680: 'INST', indirizzo, byte
+    mov esi, [in_start]
+    mov ecx, [in_end]
+    sub ecx, esi
+    jbe .noin
+    cmp ecx, IN_MAX
+    ja .noin
+    lea eax, [ecx + IN_DST]
+    cmp eax, [mod_start]
+    jbe .in_fw
+    cmp dword [mod_end], IN_DST
+    ja .noin
+.in_fw:
+    cmp eax, [fw_start]
+    jbe .in_copy
+    cmp dword [fw_end], IN_DST
+    ja .noin
+.in_copy:
+    mov [0x688], ecx
+    mov edi, IN_DST
+    call memmove
+    mov dword [0x684], IN_DST
+    mov dword [0x680], 'INST'
+.noin:
     ; firmware prima del kernel (la copia del kernel può coprirne l'origine), solo se la
     ; destinazione non tocca l'origine del kernel; info a 0x630: 'NVFW', indirizzo, byte
     mov esi, [fw_start]
@@ -347,3 +387,5 @@ fw_start:  resd 1
 fw_end:    resd 1
 k32_start: resd 1
 k32_end:   resd 1
+in_start:  resd 1
+in_end:    resd 1

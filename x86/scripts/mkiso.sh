@@ -21,10 +21,20 @@ cp build/loader.elf build/kernel.bin build/kernel32.bin build/iso/boot/
 cp scripts/grub.cfg build/iso/boot/grub/
 # Tema del menu di avvio: immagini (mkbg.py) e caratteri DejaVu (fonts-dejavu-core), firmati sotto.
 F=/usr/share/fonts/truetype/dejavu
+rm -rf build/theme
 python3 scripts/mkbg.py build/theme && cp scripts/theme/theme.txt build/theme/
 grub-mkfont -s 18 -r 0x20-0x7e,0xa0-0xff -o build/theme/sans18.pf2 $F/DejaVuSans.ttf
 grub-mkfont -s 44 -r 0x20-0x7e -o build/theme/bold44.pf2 $F/DejaVuSans-Bold.ttf
 cp -r build/theme build/iso/boot/grub/
+# Archivio d'installazione (modulo GRUB "inst"): l'app «Installa HaikuOS» lo scrive nella
+# partizione EFI del disco scelto; install-disk.sh copia la stessa cartella build/esp.
+rm -rf build/esp && mkdir -p build/esp/EFI/BOOT build/esp/boot/grub
+grub-mkimage -O x86_64-efi -p /boot/grub -o build/esp/EFI/BOOT/BOOTX64.EFI part_gpt fat normal search test \
+    echo multiboot2 all_video gfxterm gfxmenu png font chain reboot halt serial
+cp build/loader.elf build/kernel.bin build/kernel32.bin build/esp/boot/
+cp -r scripts/grub.cfg build/theme build/esp/boot/grub/
+tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
+    -cf build/iso/boot/inst.tar -C build/esp EFI boot
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): sempre
 # quello aperto della chiavetta Wi-Fi AR9271 (50 KB); NVIDIA solo nell'immagine di prova nv-ce
 # (docs/gpu-nvidia.md, passo c). Il disco BIOS non cambia.

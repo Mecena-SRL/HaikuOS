@@ -60,12 +60,12 @@ fn text<C: Canvas>(c: &mut C, x: i32, y: i32, size: i32, s: &str, w: i32, t: Tok
 }
 
 /// Testo centrato verticalmente in `r`, a partire da `x`.
-fn text_in<C: Canvas>(c: &mut C, r: Rect, x: i32, size: i32, s: &str, t: Tok) {
+pub(crate) fn text_in<C: Canvas>(c: &mut C, r: Rect, x: i32, size: i32, s: &str, t: Tok) {
     let y = r.y + (r.h - size) / 2 - size / 10;
     text(c, x, y, size, s, r.x + r.w - x - 2, t);
 }
 
-fn centered<C: Canvas>(c: &mut C, r: Rect, size: i32, s: &str, t: Tok) {
+pub(crate) fn centered<C: Canvas>(c: &mut C, r: Rect, size: i32, s: &str, t: Tok) {
     let s = fit(s, size, r.w - 4);
     let w = vfont::advance(size, &s);
     c.vtext(r.x + (r.w - w) / 2, r.y + (r.h - size) / 2 - size / 10, size, &s, t);
@@ -78,13 +78,13 @@ fn frame<C: Canvas>(c: &mut C, r: Rect, t: Tok, k: i32) {
     c.fill(Rect::new(r.x + r.w - k, r.y, k, r.h), t);
 }
 
-fn button<C: Canvas>(c: &mut C, r: Rect, label: &str, size: i32, fill: Tok, fg: Tok) {
+pub(crate) fn button<C: Canvas>(c: &mut C, r: Rect, label: &str, size: i32, fill: Tok, fg: Tok) {
     c.rect_rounded(r, (r.h / 4).max(2), fill);
     centered(c, r, size, label, fg);
 }
 
 /// Icona del disco su griglia 16×16: SSD (chip), HDD (piatto), USB e SD (spina).
-fn disk_icon<C: Canvas>(c: &mut C, cell: Rect, rotational: bool, external: bool) {
+pub(crate) fn disk_icon<C: Canvas>(c: &mut C, cell: Rect, rotational: bool, external: bool) {
     let rects: &[(i32, i32, i32, i32)] = if external {
         &[(5, 1, 6, 4), (6, 2, 1, 2), (9, 2, 1, 2), (3, 5, 10, 10)]
     } else if rotational {
