@@ -19,6 +19,12 @@ rm -rf build/iso build/haikuos.iso
 mkdir -p build/iso/boot/grub
 cp build/loader.elf build/kernel.bin build/kernel32.bin build/iso/boot/
 cp scripts/grub.cfg build/iso/boot/grub/
+# Tema del menu di avvio: immagini (mkbg.py) e caratteri DejaVu (fonts-dejavu-core), firmati sotto.
+F=/usr/share/fonts/truetype/dejavu
+python3 scripts/mkbg.py build/theme && cp scripts/theme/theme.txt build/theme/
+grub-mkfont -s 18 -r 0x20-0x7e,0xa0-0xff -o build/theme/sans18.pf2 $F/DejaVuSans.ttf
+grub-mkfont -s 44 -r 0x20-0x7e -o build/theme/bold44.pf2 $F/DejaVuSans-Bold.ttf
+cp -r build/theme build/iso/boot/grub/
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): sempre
 # quello aperto della chiavetta Wi-Fi AR9271 (50 KB); NVIDIA solo nell'immagine di prova nv-ce
 # (docs/gpu-nvidia.md, passo c). Il disco BIOS non cambia.
@@ -43,7 +49,7 @@ gpg -q --batch --yes --export "$HAIKU_BOOT_KEY" > build/boot.pub
 find build/iso -type f -exec gpg -q --batch --yes -u "$HAIKU_BOOT_KEY" --detach-sign {} \;
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
 grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \
-    --modules="normal part_msdos part_gpt iso9660 search multiboot2 all_video gfxterm serial test echo pgp gcry_rsa gcry_sha256 gcry_sha512" \
+    --modules="normal part_msdos part_gpt iso9660 search multiboot2 all_video gfxterm serial test echo pgp font gfxmenu png chain reboot halt gcry_rsa gcry_sha256 gcry_sha512" \
     -o build/haikuos.iso build/iso
 rm -rf build/iso
 # Secure Boot: firma GRUB (EFI/BOOT/*.EFI dentro /efi.img, modificato sul posto nella ISO) con la
