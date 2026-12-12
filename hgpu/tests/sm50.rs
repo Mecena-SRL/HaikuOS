@@ -277,3 +277,18 @@ fn limiti() {
     assert!(emit(&haiku_gpu::rgba32::program(), &mut code).is_ok());
     assert!(emit(&haiku_gpu::resize::program(), &mut code).is_ok());
 }
+
+#[test]
+fn qmd_come_nvc0() {
+    // Attesi dal C: `gp100_compute_setup_launch_desc` con le macro di `drf.h` e `clc0c0qmd.h`.
+    let c = |prog, regs, block, groups, cbuf| Launch { prog, regs, block, groups, cbuf }.qmd();
+    let mut a = [0u32; 64];
+    for (i, v) in [(4, 0x40), (11, 0x0401_4000), (12, 2), (13, 1), (14, 1), (18, 0x40_0021), (19, 0x1_0001), (20, 1), (30, 0x1800_0000), (31, 0x800), (32, 0xfff_ff00), (33, 0x30_0000)] {
+        a[i] = v;
+    }
+    assert_eq!(c(0, 24, 64, 2, 0xfff_ff00), a);
+    for (i, v) in [(8, 0x1000), (12, 0xffff), (18, 0x400_0021), (30, 0x2800_0000), (32, 0x71fb_04cb), (33, 0x30_011f)] {
+        a[i] = v;
+    }
+    assert_eq!(c(0x1000, 40, 1024, 0xffff, 1_234_567_890_123), a);
+}

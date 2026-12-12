@@ -131,7 +131,7 @@ Misura: in nouveau `gf100.c` (2660 righe) e `ctxgf100.c` (1587) coprono queste p
 ## (d) Verso la lingua GPU (`hgpu/`)
 
 1. Backend `hgpu/src/sm50.rs` **fatto** (12/12/2026): dal `Program` alle istruzioni Maxwell/Pascal, codifiche dal compilatore NAK di Mesa (`docs/mesa-sources.md`), salti strutturati SSY/SYNC e PBK/BRK/PCNT/CONT, divisione di `nir_lower_idiv`, programmazione prudente (15 cicli, barriere 0 e 1). Provato con un simulatore SM50 nei test (`hgpu/tests/sm50.rs`) contro l'interprete CPU e con parole note da `cuobjdump`; mai su scheda vera. ABI: parametri a `c[0][4i]`, buffer a `c[0][0x40 + 8b]`.
-2. Lancio con `PASCAL_COMPUTE_B` sul canale del passo (b); risultati letti col copy engine, come `gpu_sum` in `vgpu.rs`.
+2. Lancio **fatto** (12/12/2026): `sm50::Launch::qmd` scrive il descrittore QMD V02_01 (campi confrontati col C di nvc0 `gp100_compute_setup_launch_desc` + `clc0c0qmd.h`), `gr.rs::launch` mette codice, buffer costante e QMD nella zona di calcolo (4 MB sotto la WPR), imposta memoria locale per la pila dei salti, regione dei programmi e finestre (`nvk_push_dispatch_state_init`, `nvk_queue`), lancia con `SEND_PCAS_A`/`SEND_SIGNALING_PCAS_B` e confronta `splitmix_sum` (128 fili) con la CPU. Solo ISO `nv-ce`, mai su scheda vera. Corretto anche il contesto del canale, che prima cadeva sulla WPR.
 3. Backend `fusion` come per virtio-gpu: `DeviceSpec` con VRAM vera e `copy_engine: true`.
 4. Poi 3D (`PASCAL_B`) per la scrivania, solo se il guadagno su GOP + CPU è misurabile.
 

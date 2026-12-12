@@ -115,9 +115,10 @@ pub fn init(r: super::Bar0, t: &Topo) -> Result<Sizes, String> {
 }
 
 /// Contesto d'oro e buffer globali in VRAM, sotto la WPR (in identità nello spazio GPU): dati del
-/// contesto (0x80000 riservati + immagine), pagepool e bundle, attrib. Che siano liberi è **da
-/// verificare** come per la zona privata; si controlla solo che lo schermo GOP stia sotto.
-const GOLD: u64 = super::IDENT - (16 << 20);
+/// contesto (0x80000 riservati + immagine), pagepool e bundle, attrib, contesto del canale e zona
+/// di calcolo, 4 MB ciascuno fino alla WPR. Che siano liberi è **da verificare** come per la zona
+/// privata; si controlla solo che lo schermo GOP stia sotto.
+const GOLD: u64 = super::LOW - 5 * MB4;
 const MB4: u64 = 4 << 20;
 const CB_RESERVED: u64 = 0x8_0000;
 /// Blocco d'istanza del canale del contesto, nella zona privata dopo quello dei falcon.
@@ -192,6 +193,12 @@ const RUNL_GR: u64 = 0x2_3000;
 const MMIO: u64 = 0x2_4000;
 /// Contesto del canale: copia dell'immagine d'oro, dopo i buffer globali.
 const CTX_CH: u64 = GOLD + 3 * MB4;
+/// Zona di calcolo: codice (regione dei programmi), buffer costante, QMD, uscita, memoria locale.
+const CMP: u64 = GOLD + 4 * MB4;
+const CB: u64 = CMP + 0x1_0000;
+const QMD: u64 = CB + 0x100;
+const OUT: u64 = CMP + 0x2_0000;
+const TLS: u64 = CMP + 0x10_0000;
 pub const COMPUTE_CLASS: u32 = 0xc1c0;
 
 /// Canale sulla runlist di GR col contesto copiato da quello d'oro (`gf100_gr_chan_new`,
@@ -238,7 +245,8 @@ pub fn compute(c: &mut super::Ce, t: &Topo, size: u32) -> Result<String, String>
     let res = c
         .commit(runl, RUNL_GR, 2)
         .and_then(|_| c.submit_on(&mut g, &[super::hdr(1, 0, 1), COMPUTE_CLASS]))
-        .map(|_| format!("[ok] GR: canale sulla runlist {}, PASCAL_COMPUTE_B ({:#x}) creato", runl, COMPUTE_CLASS));
+        .map(|_| format!("[ok] GR: canale sulla runlist {}, PASCAL_COMPUTE_B ({:#x}) creato", runl, COMPUTE_CLASS))
+        .and_then(|a| Ok(format!("{}\n{}", a, launch(c, &mut g, t).map_err(|e| format!("{}\n[nv] GR: {}", a, e))?)));
     // Fermo, gruppo tolto dal motore, runlist vuota, slegato (`gk104_chan_stop`, `gk110_cgrp_preempt`).
     r.mask(ch + 4, 0x800, 0x800);
     r.wr(0x00_2634, 0x0100_0001);
@@ -246,4 +254,60 @@ pub fn compute(c: &mut super::Ce, t: &Topo, size: u32) -> Result<String, String>
     let _ = c.commit(runl, RUNL_GR, 0);
     r.wr(ch, 0);
     res
+}
+
+/// Primo programma sulla GPU: `splitmix_sum` della lingua hgpu tradotto da `sm50`, lanciato con
+/// un QMD (`nve4_launch_grid` di nvc0 per Pascal) e confrontato col risultato della CPU.
+fn launch(c: &super::Ce, g: &mut super::Ring, t: &Topo) -> Result<String, String> {
+    use haiku_gpu::{cpu, kernels, sm50, Program};
+    let r = c.r;
+    let mut p = Program::<256>::new();
+    kernels::splitmix_sum(&mut p);
+    let (threads, params) = (128u32, [0x1234_5678, 0x9abc_def0, 100, 7, 600]);
+    let mut code = alloc::vec![0u32; 8192];
+    let n = sm50::emit(&p, &mut code).map_err(|e| format!("traduzione: {:?}", e))?;
+    // Memoria locale per la pila dei salti: 64 warp per SM, uno SM per TPC (`nvk_slm_area_ensure`).
+    let per_tpc = (sm50::CRS as u64 * 64).next_multiple_of(0x8000);
+    let tls = (per_tpc * t.tpc_total as u64).next_multiple_of(0x2_0000);
+    if tls > 3 << 20 {
+        return Err(format!("memoria locale di {} KB, troppa", tls >> 10));
+    }
+    let out = (threads * 2) as u64;
+    let mut cb = [0u32; (sm50::CB_SIZE / 4) as usize];
+    cb[..params.len()].copy_from_slice(&params);
+    cb[(sm50::CB_BUFS / 4) as usize] = OUT as u32;
+    cb[(sm50::CB_BUFS / 4) as usize + 1] = (OUT >> 32) as u32;
+    let groups = threads.div_ceil(p.block);
+    let qmd = sm50::Launch { prog: 0, regs: sm50::regs(&p), block: p.block, groups, cbuf: CB }.qmd();
+    vram(r, CMP, OUT - CMP + out * 4, |a, o| {
+        let o = CMP + o;
+        let w = |s: &[u32], b: u64| s.get(((o - b) / 4) as usize).copied().unwrap_or(0);
+        r.wr(a, if o < CB { w(&code[..n], CMP) } else if o < QMD { w(&cb, CB) } else if o < OUT { w(&qmd, QMD) } else { 0 })
+    });
+    let h = super::hdr;
+    let cmds = [
+        h(1, 0x790, 2), (TLS >> 32) as u32, TLS as u32, // SET_SHADER_LOCAL_MEMORY_A/B
+        h(1, 0x2e4, 3), (per_tpc >> 32) as u32, per_tpc as u32, 0xff, // ..._NON_THROTTLED_A/B/C
+        h(1, 0x2f0, 3), (per_tpc >> 32) as u32, per_tpc as u32, 0xff, // ..._THROTTLED_A/B/C
+        h(1, 0x77c, 1), 0xff << 24, // SET_SHADER_LOCAL_MEMORY_WINDOW
+        h(1, 0x214, 1), 0xfe << 24, // SET_SHADER_SHARED_MEMORY_WINDOW
+        h(1, 0x1608, 2), (CMP >> 32) as u32, CMP as u32, // SET_PROGRAM_REGION_A/B
+        h(1, 0x2b4, 1), (QMD >> 8) as u32, // SEND_PCAS_A
+        h(1, 0x2bc, 1), 3, // SEND_SIGNALING_PCAS_B: INVALIDATE | SCHEDULE
+        h(1, 0x110, 1), 0, // WAIT_FOR_IDLE
+    ];
+    c.submit_on(g, &cmds)?;
+    let mut want = alloc::vec![0u32; out as usize];
+    cpu::run(&p, &params, &mut [&mut want[..]], threads).map_err(|e| format!("CPU: {:?}", e))?;
+    let mut bad = None;
+    vram(r, OUT, out * 4, |a, o| {
+        let v = r.rd(a);
+        if bad.is_none() && v != want[o as usize / 4] {
+            bad = Some((o / 4, v, want[o as usize / 4]));
+        }
+    });
+    match bad {
+        None => Ok(format!("[ok] GR: primo programma sulla GPU ({} istruzioni, {} fili): risultato uguale alla CPU", n / 2, threads)),
+        Some((i, v, w)) => Err(format!("programma eseguito ma parola {} = {:#x}, attesa {:#x}", i, v, w)),
+    }
 }

@@ -373,3 +373,54 @@ pub fn emit<const N: usize>(p: &Program<N>, out: &mut [u32]) -> Result<usize, Er
     w.label()?;
     Ok(w.n)
 }
+
+/// Registri da dichiarare al lancio: quelli di servizio più quelli del programma.
+pub fn regs<const N: usize>(p: &Program<N>) -> u32 {
+    BASE as u32 + p.regs() as u32
+}
+
+/// Byte per warp della pila dei salti (SSY/PBK/PCNT) nella memoria locale, come nvc0.
+pub const CRS: u32 = 0x800;
+
+/// Lancio di un programma tradotto con `PASCAL_COMPUTE_B`: `prog` è l'offset dalla regione del
+/// codice, `cbuf` l'indirizzo GPU del buffer costante 0 (allineato a 256 byte).
+pub struct Launch {
+    pub prog: u32,
+    pub regs: u32,
+    pub block: u32,
+    pub groups: u32,
+    pub cbuf: u64,
+}
+
+impl Launch {
+    /// Descrittore QMD V02_01 (`clc0c0qmd.h`, 256 byte), campi come NAK `Qmd2_1` e nvc0
+    /// `gp100_compute_setup_launch_desc` (Mesa, MIT).
+    pub fn qmd(&self) -> [u32; 64] {
+        let mut q = [0u32; 64];
+        let mut set = |lo: u32, hi: u32, v: u64| {
+            for b in lo..=hi {
+                q[b as usize / 32] |= ((v >> (b - lo) & 1) as u32) << (b % 32);
+            }
+        };
+        set(134, 134, 1); // SM_GLOBAL_CACHING_ENABLE
+        set(256, 287, self.prog as u64); // PROGRAM_OFFSET
+        set(366, 366, 1); // RELEASE_MEMBAR_TYPE = FE_SYSMEMBAR
+        set(368, 369, 1); // CWD_MEMBAR_TYPE = L1_SYSMEMBAR
+        set(378, 378, 1); // API_VISIBLE_CALL_LIMIT = NO_CHECK
+        set(384, 415, self.groups as u64); // CTA_RASTER_WIDTH
+        set(416, 431, 1); // HEIGHT
+        set(448, 463, 1); // DEPTH
+        set(576, 579, 1); // QMD_VERSION
+        set(580, 583, 2); // QMD_MAJOR_VERSION
+        set(592, 607, self.block as u64); // CTA_THREAD_DIMENSION0
+        set(608, 623, 1);
+        set(624, 639, 1);
+        set(640, 640, 1); // CONSTANT_BUFFER_VALID(0)
+        set(984, 991, self.regs as u64); // REGISTER_COUNT
+        set(992, 1015, CRS as u64); // SHADER_LOCAL_MEMORY_CRS_SIZE
+        set(1024, 1055, self.cbuf & 0xffff_ffff); // CONSTANT_BUFFER_ADDR_LOWER(0)
+        set(1056, 1072, self.cbuf >> 32); // ADDR_UPPER(0)
+        set(1075, 1087, CB_SIZE.div_ceil(16) as u64); // SIZE_SHIFTED4(0)
+        q
+    }
+}
