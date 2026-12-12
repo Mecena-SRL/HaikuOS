@@ -16,6 +16,7 @@ pub mod kernels;
 pub mod render;
 pub mod rgba32;
 pub mod rgba32_hybrid;
+pub mod sm50;
 pub mod resize;
 pub mod surface;
 pub mod tgsi;

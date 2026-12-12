@@ -190,3 +190,7 @@ Questo collegamento non è un'ABI GPU per processi non fidati: manca un
 servizio applicativo con quote/handle e import/export di risorse. Non
 aggiunge un backend compute fisico, superfici residenti fra più pass,
 distribuzione su più GPU o accelerazione dei codec.
+
+## Backend NVIDIA Maxwell/Pascal (`sm50.rs`)
+
+`sm50::emit(&programma, &mut parole)` dà il codice macchina per SM 5.x/6.x (GTX 1060). Ogni operazione della lingua ha la sua traduzione, divisioni comprese; i test lo eseguono in un simulatore e lo confrontano con l'interprete. Dettagli e origine in `docs/gpu-nvidia.md` (d) e `docs/mesa-sources.md`.
