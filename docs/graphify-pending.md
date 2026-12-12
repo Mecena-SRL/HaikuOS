@@ -67,3 +67,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Calendario isolato: `apps/calendario/` (mese, oggi, promemoria in memoria, frecce e Pag su/giù), `Reply::Time` con la data (`Monolith::clock.2`), comando `4` cerchio e colori 10-12 in `desk/src/apps/iso.rs`, `KEY_PGUP`/`KEY_PGDN` in `mk/src/sandbox.rs`, `apps/kit.rs` (`circle`, `num`, `K_*`).
 - Gap analysis (12/12/2026): riga GPU con lo stato NVIDIA, voce "Bloccato dall'hardware" in §8 di `docs/gap-analysis.md`.
 - GPU lingua → Pascal: `hgpu/src/sm50.rs` (`emit`, codificatori `mov32i`/`iadd`/`isetp`/`ldg`/`stg`/salti, `udiv`, ABI `CB_BUFS`/`CB_SIZE`), `hgpu/tests/sm50.rs` (simulatore SM50, divisione), `docs/mesa-sources.md` (origine Mesa 25.2.8, MIT).
+- GPU lancio Pascal: `hgpu/src/sm50.rs` (`Launch::qmd`, `regs`, `CRS`), `x86/kernel/src/nvgpu/gr.rs` (`launch`, zona `CMP`/`CB`/`QMD`/`OUT`/`TLS`, `GOLD` sotto la WPR), test `qmd_come_nvc0`.
