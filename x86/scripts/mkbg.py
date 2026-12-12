@@ -16,5 +16,5 @@ d = sys.argv[1]
 os.makedirs(d, exist_ok=True)
 W, H = 1920, 1080
 top, bottom = (14, 20, 34), (26, 58, 74)          # notte blu -> verde acqua
-png(f'{d}/background.png', W, H, (mix(top, bottom, y / (H - 1)) * W for y in range(H)))
+png(f'{d}/bg.png', W, H, (mix(top, bottom, y / (H - 1)) * W for y in range(H)))
 png(f'{d}/sel_c.png', 1, 1, [bytes((52, 120, 160))])  # voce scelta

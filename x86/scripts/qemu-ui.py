@@ -9,9 +9,11 @@ LOG, steps = sys.argv[1], sys.argv[2:]
 SOCK = f"{X}/build/qmp-ui.sock"
 for f in (LOG, SOCK):
     if os.path.exists(f): os.remove(f)
-q = subprocess.Popen(["qemu-system-x86_64", "-smp", "2",
+# QEMU_DRIVES sostituisce i due dischi (es. ISO live + disco vuoto per l'installazione).
+drives = os.environ.get("QEMU_DRIVES", "").split() or [
     "-drive", f"file={X}/build/haikuos.img,format=raw,if=ide,index=0,media=disk",
-    "-drive", f"file={X}/build/kintsugi.img,format=raw,if=ide,index=1,media=disk",
+    "-drive", f"file={X}/build/kintsugi.img,format=raw,if=ide,index=1,media=disk"]
+q = subprocess.Popen(["qemu-system-x86_64", "-smp", "2", *drives,
     "-m", "512M", "-display", "none", "-device", "VGA,vgamem_mb=64", "-no-reboot",
     "-serial", f"file:{LOG}", "-qmp", f"unix:{SOCK},server,nowait"])
 s = socket.socket(socket.AF_UNIX)

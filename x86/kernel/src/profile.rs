@@ -375,7 +375,7 @@ fn save(s: &mut State) {
     for (k, id) in ids.iter().enumerate() {
         s.saved[k] = id.map_or(0, |i| s.t.chosen(i));
     }
-    let ok = text::write(&s.t, s.fp, &mut buf).is_some_and(|n| { let mut a = PROFILE; a.save(&buf[..n]) });
+    let ok = !crate::mem::live() && text::write(&s.t, s.fp, &mut buf).is_some_and(|n| { let mut a = PROFILE; a.save(&buf[..n]) });
     puts(if ok { "[profilo] salvato su disco\n" } else { "[avviso] profilo non salvato\n" });
 }
 

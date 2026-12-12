@@ -15,6 +15,8 @@ pub enum FatError {
     TooSmall,
     /// Oltre 2 TiB (limite dei 32 bit di settori).
     TooBig,
+    /// Nome non 8.3.
+    Name,
     Io,
 }
 
@@ -114,5 +116,125 @@ pub fn format(d: &Dev, p: &Part, label: &str, id: u32) -> Result<(), FatError> {
     // Il settore di avvio per ultimo: finché non c'è, il volume non è riconosciuto.
     io(sector::flush(d))?;
     io(sector::write(d, p.first, &bs))?;
+    io(sector::flush(d))
+}
+
+/// Nome 8.3 di una voce: maiuscolo sul disco, minuscolo segnato nel byte 12 (come Windows).
+fn short(name: &str) -> Option<([u8; 11], u8)> {
+    let (b, e) = name.rsplit_once('.').unwrap_or((name, ""));
+    let ok = |s: &str, n| !s.is_empty() && s.len() <= n && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+    if !ok(b, 8) || !(e.is_empty() || ok(e, 3)) {
+        return None;
+    }
+    let mut n = [b' '; 11];
+    for (i, c) in b.bytes().enumerate() {
+        n[i] = c.to_ascii_uppercase();
+    }
+    for (i, c) in e.bytes().enumerate() {
+        n[8 + i] = c.to_ascii_uppercase();
+    }
+    let low = |s: &str| s.bytes().any(|c| c.is_ascii_lowercase());
+    Some((n, if low(b) { 0x08 } else { 0 } | if low(e) { 0x10 } else { 0 }))
+}
+
+fn entry(name: [u8; 11], case: u8, attr: u8, cl: u32, size: u32) -> [u8; 32] {
+    let mut e = [0u8; 32];
+    e[..11].copy_from_slice(&name);
+    e[11] = attr;
+    e[12] = case;
+    e[16..18].copy_from_slice(&0x5D8Cu16.to_le_bytes()); // date 2026-12-12
+    e[24..26].copy_from_slice(&0x5D8Cu16.to_le_bytes());
+    e[20..22].copy_from_slice(&((cl >> 16) as u16).to_le_bytes());
+    e[26..28].copy_from_slice(&(cl as u16).to_le_bytes());
+    e[28..32].copy_from_slice(&size.to_le_bytes());
+    e
+}
+
+/// Copia file (percorso con `/`, nomi 8.3) su un volume appena formattato da `format`:
+/// cartelle create, cluster contigui. Non adatto a volumi già usati.
+pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), FatError> {
+    use alloc::collections::BTreeMap;
+    let io = |r: Result<(), ()>| r.map_err(|_| FatError::Io);
+    let rd = |lba| sector::read(d, lba, 1).map_err(|_| FatError::Io);
+    let bs = rd(p.first)?;
+    let (spc, rsvd) = (bs[13] as u64, u16::from_le_bytes([bs[14], bs[15]]) as u64);
+    let fsz = u32::from_le_bytes(bs[36..40].try_into().unwrap()) as u64;
+    let data = rsvd + bs[16] as u64 * fsz;
+    let csz = spc * SECTOR;
+    // Cartelle: percorso -> voci (nome, cartella?, indice file). La radice è "".
+    let mut dirs: BTreeMap<String, Vec<(String, Option<usize>)>> = BTreeMap::new();
+    dirs.insert(String::new(), Vec::new());
+    for (i, (path, _)) in files.iter().enumerate() {
+        let mut parent = String::new();
+        let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        for (k, name) in parts.iter().enumerate() {
+            short(name).ok_or(FatError::Name)?;
+            let me = if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") };
+            let last = k + 1 == parts.len();
+            let list = dirs.get_mut(&parent).unwrap();
+            if !list.iter().any(|(n, _)| n == name) {
+                list.push((name.to_string(), last.then_some(i)));
+            }
+            if !last {
+                dirs.entry(me.clone()).or_default();
+            }
+            parent = me;
+        }
+    }
+    // Cluster: radice da 2, poi cartelle, poi file; catene contigue nella FAT.
+    let mut fat: Vec<u32> = vec![0x0FFF_FFF8, 0x0FFF_FFFF];
+    let mut chain = |n: u64| -> u32 {
+        let first = fat.len() as u32;
+        for k in 0..n.max(1) {
+            fat.push(if k + 1 == n.max(1) { 0x0FFF_FFFF } else { first + k as u32 + 1 });
+        }
+        first
+    };
+    let dir_cl: BTreeMap<String, u32> = dirs.iter().map(|(k, v)| (k.clone(), chain(((v.len() as u64 + 2) * 32).div_ceil(csz)))).collect();
+    let file_cl: Vec<u32> = files.iter().map(|(_, b)| if b.is_empty() { 0 } else { chain((b.len() as u64).div_ceil(csz)) }).collect();
+    let at = |cl: u32| p.first + data + (cl as u64 - 2) * spc;
+    // Contenuto delle cartelle (la radice tiene l'etichetta scritta da `format`).
+    for (path, list) in &dirs {
+        let cl = dir_cl[path];
+        let mut buf = Vec::new();
+        if path.is_empty() {
+            buf.extend_from_slice(&rd(at(2))?[..32]);
+        } else {
+            let up = path.rsplit_once('/').map_or(0, |(u, _)| dir_cl[u]);
+            buf.extend_from_slice(&entry(*b".          ", 0, 0x10, cl, 0));
+            buf.extend_from_slice(&entry(*b"..         ", 0, 0x10, up, 0));
+        }
+        for (name, f) in list {
+            let (n, case) = short(name).unwrap();
+            let me = if path.is_empty() { name.clone() } else { format!("{path}/{name}") };
+            buf.extend_from_slice(&match f {
+                Some(i) => entry(n, case, 0x20, file_cl[*i], files[*i].1.len() as u32),
+                None => entry(n, case, 0x10, dir_cl[&me], 0),
+            });
+        }
+        buf.resize(buf.len().div_ceil(csz as usize).max(1) * csz as usize, 0);
+        io(sector::write(d, at(cl), &buf))?;
+    }
+    for ((_, b), cl) in files.iter().zip(&file_cl) {
+        if !b.is_empty() {
+            let mut buf = b.to_vec();
+            buf.resize(buf.len().div_ceil(csz as usize) * csz as usize, 0);
+            io(sector::write(d, at(*cl), &buf))?;
+        }
+    }
+    let mut raw: Vec<u8> = fat.iter().flat_map(|e| e.to_le_bytes()).collect();
+    raw.resize(raw.len().div_ceil(512) * 512, 0);
+    if raw.len() as u64 > fsz * SECTOR {
+        return Err(FatError::TooSmall);
+    }
+    for k in 0..bs[16] as u64 {
+        io(sector::write(d, p.first + rsvd + k * fsz, &raw))?;
+    }
+    // FSInfo: spazio libero "sconosciuto", prossimo cluster libero dopo i nostri.
+    let mut fsi = rd(p.first + 1)?;
+    fsi[488..492].copy_from_slice(&u32::MAX.to_le_bytes());
+    fsi[492..496].copy_from_slice(&(fat.len() as u32).to_le_bytes());
+    io(sector::write(d, p.first + 1, &fsi))?;
+    io(sector::write(d, p.first + 7, &fsi))?;
     io(sector::flush(d))
 }
