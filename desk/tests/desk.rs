@@ -27,7 +27,7 @@ fn configurator_answers_drive_the_config() {
     assert!(c.magnify > 100); // q034
     assert!(c.global_menu && c.clock_center && c.status_pill && c.activities, "barra Mac + GNOME");
     assert!(c.search_preview, "Spotlight con anteprima (q045)");
-    assert!(c.blur && c.tiling && c.spring);
+    assert!(!c.blur && c.tiling && c.spring, "Carta e luce: niente vetro sfocato");
     let mut k = c;
     k.preset(3);
     assert!(k.dock == DockPos::Panel && !k.buttons_left && k.launcher_menu, "disposizione come KDE");
@@ -217,7 +217,7 @@ fn settings_change_the_desk_live() {
     assert!(d.th.dark);
     d.cfg.accent = 6;
     d.restyle();
-    assert_eq!(d.th.accent & 0xFFFFFF, 0x32D74B);
+    assert_eq!(d.th.accent & 0xFFFFFF, 0xC25A7C);
 }
 
 fn render(d: &mut Desk) {

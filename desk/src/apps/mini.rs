@@ -29,7 +29,7 @@ impl Hits {
 
 /// Titolo grande in alto a sinistra; restituisce la y sotto il titolo.
 pub fn header(p: &mut Painter, th: &Theme, r: Rect, title: &str) -> i32 {
-    p.text_fit(r.x + 16, r.y + 10, th.fs_title, title, th.text, r.w - 32, Weight::Bold);
+    p.title_fit(r.x + 16, r.y + 10, th.fs_title * 115 / 100, title, th.text, r.w - 32);
     r.y + 10 + th.fs_title * 3 / 2 + 6
 }
 

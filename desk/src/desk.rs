@@ -999,7 +999,7 @@ impl Desk {
         let th = self.th;
         p.fill(Rect::new(0, 0, self.w, self.h), rgba(0x000000, 90));
         let r = Rect::new(self.w / 2 - 220, self.h / 2 - 130, 440, 250);
-        p.frost(r, 16, rgba(0x1C1C1E, 225));
+        p.frost(r, 16, rgba(0x1A2D4F, 225));
         draw_sym(p, &mut self.icons, Sym::Lock, Rect::new(r.x + r.w / 2 - 16, r.y + 16, 32, 32), rgb(0xFFFFFF));
         let admins = self.admins();
         let many = admins.len() > 1;
@@ -3752,7 +3752,8 @@ impl Desk {
                     }
                 }
             };
-            p.shadow(f, rad, blur, dy, rgba(0, a));
+            // Alone del colore dell'ora (Carta e luce), quasi centrato.
+            p.shadow(f, rad, blur, dy / 3, rgba(th.shadow, a));
         }
         p.rrect(f, rad, th.window);
         let sb = self.wins[i].app.sidebar();
@@ -3786,11 +3787,13 @@ impl Desk {
                 }
                 TitleAlign::Center | TitleAlign::Left | TitleAlign::Toolbar => {
                     let t = self.wins[i].app.title(cx.fs);
-                    let tw = p.text_w_ex(th.fs, &t, crate::text::Face::Ui, Weight::Bold);
+                    // Carta e luce: il titolo è scritto con le grazie, come il titolo di una pagina.
+                    let ts = th.fs * 110 / 100;
+                    let tw = p.text_w_ex(ts, &t, crate::text::Face::Title, Weight::Regular);
                     // Centrato nello spazio libero dai pulsanti.
                     let (l0, l1) = if cfg.buttons_left { (f.x + lights_w, f.r() - 12) } else { (f.x + sb + 12, f.r() - lights_w) };
                     let x = if cfg.title == TitleAlign::Center { (f.x + (f.w - tw) / 2).clamp(l0, (l1 - tw).max(l0)) } else if cfg.buttons_left { f.x + lights_w + 4 } else { f.x + sb + 14 };
-                    p.text_b(x, f.y + (tbh - th.fs * 5 / 4) / 2, th.fs, &t, if focus { th.text } else { th.text3 });
+                    p.text_ex(x, f.y + (tbh - ts * 5 / 4) / 2, ts, &t, if focus { th.text } else { th.text3 }, crate::text::Face::Title, Weight::Regular);
                 }
                 TitleAlign::Hidden => {}
             }
@@ -3902,11 +3905,11 @@ impl Desk {
         let bh = th.bar_h;
         let bar = Rect::new(0, 0, self.w, bh);
         if self.cfg.blur {
-            p.frost(bar, 0, if th.dark { rgba(0x1C1C1E, 120) } else { rgba(0xF6F6F8, 120) });
+            p.frost(bar, 0, if th.dark { rgba(0x1A2D4F, 120) } else { rgba(0xF6F6F8, 120) });
         } else {
             p.fill(bar, th.glass | 0xFF00_0000);
         }
-        let fg = if th.dark { rgb(0xF2F2F5) } else { rgb(0x1D1D1F) };
+        let fg = if th.dark { rgb(0xF2F2F5) } else { rgb(0x102139) };
         let items = self.bar_items();
         let menus = self.app_menus();
         for (r, i) in items {
@@ -4007,7 +4010,7 @@ impl Desk {
         let (items, dock) = self.dock_layout();
         let base = self.cfg.dock_size;
         let rad = base * 3 / 8;
-        p.shadow(dock, rad, 18, 4, rgba(0, if th.dark { 120 } else { 60 }));
+        p.shadow(dock, rad, 18, 2, rgba(th.shadow, if th.dark { 120 } else { 90 }));
         if self.cfg.blur {
             p.frost(dock, rad, th.glass);
         } else {
@@ -4059,7 +4062,7 @@ impl Desk {
                         DockPos::Top => (r.cx(), dock.y + 3),
                         _ => (r.cx(), dock.b() - 4),
                     };
-                    p.circle(dx, dy, 2, if th.dark { rgb(0xFFFFFF) } else { rgb(0x1D1D1F) });
+                    p.circle(dx, dy, 2, if th.dark { rgb(0xFFFFFF) } else { rgb(0x102139) });
                 }
             }
             if r.inset(-3).contains(self.mx, self.my) && self.overlay == Overlay::None {
@@ -4081,7 +4084,7 @@ impl Desk {
                 _ => Rect::new(r.cx() - tw / 2 - 10, r.y - 34, tw + 20, 24),
             };
             p.shadow(lr, 6, 8, 2, rgba(0, 60));
-            p.rrect(lr, 6, if th.dark { rgba(0x2C2C2E, 245) } else { rgba(0xF6F6F8, 245) });
+            p.rrect(lr, 6, if th.dark { rgba(0x22355A, 245) } else { rgba(0xF6F6F8, 245) });
             p.text(lr.x + 10, lr.y + (24 - th.fs * 5 / 4) / 2, th.fs, &label, th.text);
         }
     }
@@ -4138,7 +4141,7 @@ impl Desk {
         let th = self.th;
         let (items, bar) = self.panel_layout();
         let rad = 12.min(bar.h / 2);
-        p.shadow(bar, rad, 16, 3, rgba(0, if th.dark { 130 } else { 70 }));
+        p.shadow(bar, rad, 16, 1, rgba(th.shadow, if th.dark { 130 } else { 100 }));
         if self.cfg.blur {
             p.frost(bar, rad, if th.dark { rgba(0x1E2128, 190) } else { rgba(0xF2F3F5, 185) });
         } else {
@@ -4225,7 +4228,7 @@ impl Desk {
 
     fn panel(&self, p: &mut Painter, r: Rect, rad: i32) {
         let th = &self.th;
-        p.shadow(r, rad, 24, 8, rgba(0, if th.dark { 150 } else { 70 }));
+        p.shadow(r, rad, 24, 3, rgba(th.shadow, if th.dark { 150 } else { 100 }));
         if self.cfg.blur {
             p.frost(r, rad, if th.dark { rgba(0x2A2A2D, 200) } else { rgba(0xF4F4F6, 200) });
         } else {
@@ -4472,7 +4475,7 @@ impl Desk {
         let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 260).min(1024) as i32, self.cfg.spring);
         let r0 = self.notif_rect();
         let r = r0.offset((1024 - t) * (r0.w + 20) / 1024, 0);
-        let card = if th.dark { rgba(0x2C2C2E, 215) } else { rgba(0xFFFFFF, 200) };
+        let card = if th.dark { rgba(0x22355A, 215) } else { rgba(0xFFFFFF, 200) };
         // Calendario (q066: mese con il giorno in accento).
         let cal = Rect::new(r.x, r.y, r.w, 200);
         self.panel(p, cal, 16);
@@ -4593,7 +4596,7 @@ impl Desk {
         let wd = WEEKDAYS_LONG[weekday(tm.year, tm.month, tm.day)];
         p.text(cal.x + 8, cal.y + 2, th.fs_small, wd, th.text2);
         let title = format!("{} {} {}", tm.day, MONTHS_LONG[(tm.month - 1) as usize], tm.year);
-        p.text_b(cal.x + 8, cal.y + th.fs_small + 6, th.fs_title, &title, th.text);
+        p.text_ex(cal.x + 8, cal.y + th.fs_small + 6, th.fs_title, &title, th.text, crate::text::Face::Title, Weight::Regular);
         let gy = cal.y + th.fs_small + th.fs_title + 22;
         let cw = (cal.w - 16) / 7;
         for (i, d) in ["L", "M", "M", "G", "V", "S", "D"].iter().enumerate() {
@@ -4846,7 +4849,7 @@ impl Desk {
             let full = self.wins.iter().find(|w| w.space == i && w.full).map(|w| w.app.title(&self.fs));
             let label = full.unwrap_or_else(|| format!("Scrivania {}", i + 1));
             if r.contains(self.mx, self.my) && self.spaces > 1 && !self.cfg.dynamic_spaces {
-                p.circle(r.x + 2, r.y + 2, 8, rgba(0x3A3A3C, 230));
+                p.circle(r.x + 2, r.y + 2, 8, rgba(0x2B3E62, 230));
                 draw_sym(p, &mut self.icons, Sym::Close, Rect::new(r.x - 3, r.y - 3, 10, 10), rgb(0xFFFFFF));
             }
             p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 6), th.fs_small, &label, rgb(0xFFFFFF), Weight::Medium);
@@ -5556,7 +5559,7 @@ impl Desk {
                 let oc = p.clip_to(page.inset(20));
                 let face = if matches!(n.kind, Kind::Code(_)) { crate::text::Face::Mono } else { crate::text::Face::Ui };
                 for (i, l) in t.lines().enumerate() {
-                    p.text_ex(page.x + 24, page.y + 22 + i as i32 * (th.fs + 6), th.fs, l, rgb(0x1D1D1F), face, Weight::Regular);
+                    p.text_ex(page.x + 24, page.y + 22 + i as i32 * (th.fs + 6), th.fs, l, rgb(0x102139), face, Weight::Regular);
                 }
                 p.restore(oc);
             }

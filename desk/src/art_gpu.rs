@@ -28,7 +28,7 @@ pub const PARAMS: usize = 12;
 /// Parametri per `w`×`h` all'ora `hour16` (in sedicesimi d'ora), con `P_BASE` = 0.
 pub fn params(w: i32, h: i32, hour16: i32) -> [u32; PARAMS] {
     let s = wall_setup(w, h, hour16);
-    let near = if s.day { 0xFF1F3A2A } else { 0xFF080A14 };
+    let near = if s.day { 0xFF2B3A55 } else { 0xFF080A14 };
     [w as u32, h as u32, s.top, s.horizon, s.hill, if s.day { !0 } else { 0 }, s.sx as u32, s.sy as u32, s.sr as u32, s.sun_col, near, 0]
 }
 

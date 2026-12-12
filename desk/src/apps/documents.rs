@@ -419,7 +419,7 @@ impl App for Documents {
             let wt = if f.heading() > 0 || f.bold() { Weight::Bold } else { Weight::Regular };
             let s = &self.lines[v.row];
             p.slant = if f.italic() { 200 } else { 0 };
-            p.text_ex(v.x, v.y, size, &s[v.start..v.end], rgb(0x1D1D1F), Face::Ui, wt);
+            p.text_ex(v.x, v.y, size, &s[v.start..v.end], rgb(0x102139), Face::Ui, wt);
             p.slant = 0;
             if focus && v.row == self.row && v.start <= caret && (caret < v.end || v.end == s.len())
                 && (cx.now_ms / 530) % 2 == 0 {

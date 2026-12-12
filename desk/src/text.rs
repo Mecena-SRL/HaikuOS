@@ -1,9 +1,11 @@
 //! Testo TrueType con antialiasing e cache dei glifi (per carattere, dimensione e peso).
-//! Font UI: Inter (condiviso con `haiku-gui`); font a spaziatura fissa: JetBrains Mono.
+//! Carta e luce: testo Atkinson Hyperlegible (condiviso con `haiku-gui`), titoli Source Serif 4,
+//! spaziatura fissa JetBrains Mono.
 use crate::raster::{Mask, Raster};
 use alloc::collections::BTreeMap;
 use haiku_gui::ttf::Font;
 
+static TITLE: &[u8] = include_bytes!("../../fonts/SourceSerif4/SourceSerif4-Regular.ttf");
 static MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf");
 static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime-Regular.ttf");
 static COMIC: &[u8] = include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf");
@@ -12,6 +14,8 @@ static SCRIPT: &[u8] = include_bytes!("../../fonts/Caveat/Caveat-Variable.ttf");
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
     Ui,
+    /// Titoli con le grazie (Source Serif 4, OFL).
+    Title,
     Mono,
     /// Macchina da scrivere (Courier Prime, OFL).
     Typewriter,
@@ -36,6 +40,7 @@ pub struct Glyph {
 
 pub struct Fonts {
     ui: Option<Font>,
+    title: Option<Font>,
     mono: Option<Font>,
     typewriter: Option<Font>,
     comic: Option<Font>,
@@ -53,6 +58,7 @@ impl Fonts {
     pub fn new() -> Fonts {
         Fonts {
             ui: haiku_gui::fonts_test::ui_font(),
+            title: Font::parse(TITLE),
             mono: Font::parse(MONO),
             typewriter: Font::parse(TYPEWRITER),
             comic: Font::parse(COMIC),
@@ -64,6 +70,7 @@ impl Fonts {
     fn font(&self, f: Face) -> Option<&Font> {
         match f {
             Face::Ui => self.ui.as_ref(),
+            Face::Title => self.title.as_ref().or(self.ui.as_ref()),
             Face::Mono => self.mono.as_ref().or(self.ui.as_ref()),
             Face::Typewriter => self.typewriter.as_ref().or(self.ui.as_ref()),
             Face::Comic => self.comic.as_ref().or(self.ui.as_ref()),
@@ -93,7 +100,7 @@ impl Fonts {
 
     pub fn glyph(&mut self, face: Face, ch: char, px: i32, weight: Weight) -> Option<&Glyph> {
         let px = px.clamp(4, 400);
-        let key = ((ch as u64) << 24) | ((px as u64) << 4) | ((weight as u64) << 1) | (face as u64);
+        let key = ((ch as u64) << 24) | ((px as u64) << 6) | ((weight as u64) << 3) | (face as u64);
         if !self.cache.contains_key(&key) {
             let g = self.render(face, ch, px, weight)?;
             self.cache.insert(key, g);

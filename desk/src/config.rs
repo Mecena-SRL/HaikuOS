@@ -102,16 +102,16 @@ pub enum Shadow {
     Dynamic,
 }
 
-/// Otto accenti preimpostati (q084): blu, viola, rosa, rosso, arancio, giallo, verde, grafite.
+/// Otto accenti di Carta e luce (docs/carta-e-luce.md). Il primo, «Sigillo», segue la luce dell'ora.
 pub const ACCENTS: [(u32, &str); 8] = [
-    (0x0A84FF, "Blu"),
-    (0xA550D8, "Viola"),
-    (0xF74F9E, "Rosa"),
-    (0xFF453A, "Rosso"),
-    (0xFF9F0A, "Arancio"),
-    (0xFFD60A, "Giallo"),
-    (0x32D74B, "Verde"),
-    (0x8E8E93, "Grafite"),
+    (0xDE7B63, "Sigillo"),
+    (0x3F5FA8, "Indaco"),
+    (0x5E8C61, "Salvia"),
+    (0xC08A2E, "Ocra"),
+    (0x8A6BB8, "Lavanda"),
+    (0x2F8F8A, "Mare"),
+    (0xC25A7C, "Rosa antico"),
+    (0x5B6478, "Inchiostro"),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -235,7 +235,8 @@ impl Config {
         } else {
             Shadow::Diffuse
         };
-        c.blur = has("q015", "sfocatura");
+        // Carta e luce: niente vetro sfocato (docs/carta-e-luce.md).
+        c.blur = false;
         c.tiling = has("q025", "tiling");
         c.switcher = if has("q026", "alt-tab") {
             Switcher::AltTab
@@ -341,7 +342,7 @@ impl Config {
             hover_symbols: true,
             radius_u: 3,
             shadow: Shadow::Dynamic,
-            blur: true,
+            blur: false,
             tiling: true,
             switcher: Switcher::CmdTab,
             bar: Bar::TopFixed,
@@ -438,13 +439,9 @@ impl Config {
         }
     }
 
-    /// Modo scuro effettivo all'ora `hour` (automatico: scuro dalle 19 alle 7).
+    /// Modo scuro effettivo all'ora `hour` (automatico: la notte, dalle 19 alle 6).
     pub fn dark_at(&self, hour: u8) -> bool {
-        match self.mode {
-            Mode::Dark => true,
-            Mode::Light => false,
-            Mode::Auto => !(7..19).contains(&hour),
-        }
+        crate::theme::Luce::of(self.mode, hour) == crate::theme::Luce::Notte
     }
 
     pub fn accent_rgb(&self) -> u32 {

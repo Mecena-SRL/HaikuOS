@@ -37,7 +37,7 @@ const SH_DISK: u16 = 23;
 const F_BASE: u16 = 30; // 30..=33: nome utente, password, nome condivisione, percorso
 const ACC: u16 = 300; // 300..=599: utente * 3 + livello
 const SHR: u16 = 600; // 600..
-const COLORS: [u32; 6] = [0x0A84FF, 0x30B0C7, 0xFF9F0A, 0xBF5AF2, 0x34C759, 0xFF453A];
+const COLORS: [u32; 6] = [0x3F5FA8, 0x30B0C7, 0xD9813B, 0x8A6BB8, 0x5E9B62, 0xC8553D];
 
 pub struct Server {
     pub acc: Accounts,
@@ -218,7 +218,7 @@ impl Server {
 
 const NAMES: [&str; PANES] = ["Panoramica", "Condivisioni", "Condivisione file", "Rete", "Backup e dischi", "Media center", "Cloud personale", "Accesso remoto", "Utenti e gruppi"];
 const SYMS: [Sym; PANES] = [Sym::Home, Sym::Share, Sym::Folder, Sym::Wifi, Sym::Disk, Sym::Film, Sym::Share, Sym::Display, Sym::User];
-const TILE: [u32; PANES] = [0x8E8E93, 0x34C759, 0x0A84FF, 0x30B0C7, 0xFF9F0A, 0xFF453A, 0xBF5AF2, 0x34C759, 0x5E5CE6];
+const TILE: [u32; PANES] = [0x7A7F8C, 0x5E9B62, 0x3F5FA8, 0x30B0C7, 0xD9813B, 0xC8553D, 0x8A6BB8, 0x5E9B62, 0x4B4E9A];
 
 impl Server {
     fn pill(p: &mut Painter, th: &crate::theme::Theme, r: Rect, text: &str, col: Color) {
@@ -299,7 +299,7 @@ impl App for Server {
                 let users = self.acc.users().len();
                 let admins = self.acc.users().iter().filter(|u| u.admin).count();
                 let cw = (area.w - 24) / 3;
-                for (i, (n, l, col)) in [(on, "Servizi accesi", th.green), (users, "Utenti", th.accent), (admins, "Amministratori", rgb(0xFF9F0A))].iter().enumerate() {
+                for (i, (n, l, col)) in [(on, "Servizi accesi", th.green), (users, "Utenti", th.accent), (admins, "Amministratori", rgb(0xD9813B))].iter().enumerate() {
                     let c = Rect::new(area.x + i as i32 * (cw + 12), y, cw, 84);
                     ui::group(p, c, &th);
                     p.rrect(Rect::new(c.x + 14, c.y + 14, 4, 24), 2, *col);
@@ -347,7 +347,7 @@ impl App for Server {
                 if self.acc.users().iter().any(|u| u.admin && !u.has_password()) {
                     let g = Rect::new(area.x, y, area.w, rh);
                     ui::group(p, g, &th);
-                    p.rrect(Rect::new(g.x + 14, g.cy() - 10, 20, 20), 10, rgb(0xFF9F0A));
+                    p.rrect(Rect::new(g.x + 14, g.cy() - 10, 20, 20), 10, rgb(0xD9813B));
                     p.text_center(Rect::new(g.x + 14, g.cy() - 10, 20, 20), th.fs, "!", rgb(0xFFFFFF), Weight::Bold);
                     p.text_m(g.x + 46, g.y + 8, th.fs, "L'amministratore non ha password", th.text);
                     p.text(g.x + 46, g.y + 10 + th.fs, th.fs_small, "Impostala in Utenti e gruppi prima di accendere i servizi.", th.text2);
@@ -372,13 +372,13 @@ impl App for Server {
                             p.rrect(rr.inset(3), 8, th.sel_soft);
                         }
                         let t = Rect::new(rr.x + 14, rr.cy() - 16, 32, 32);
-                        p.rrect(t, 8, rgb(if sh.disk { 0xFF9F0A } else { 0x0A84FF }));
+                        p.rrect(t, 8, rgb(if sh.disk { 0xD9813B } else { 0x3F5FA8 }));
                         draw_sym(p, cx.icons, if sh.disk { Sym::Disk } else { Sym::Folder }, t.inset(7), rgb(0xFFFFFF));
                         p.text_m(rr.x + 58, rr.y + 8, th.fs, &sh.name, th.text);
                         p.text_fit(rr.x + 58, rr.y + 10 + th.fs, th.fs_small, &sh.path, th.text2, rr.w - 230, Weight::Regular);
                         let people = sh.entries.iter().filter(|e| e.1 != Access::None).count();
                         let txt = if sh.guest { format!("{people} + ospiti") } else { format!("{people} con accesso") };
-                        Self::pill(p, &th, Rect::new(rr.x, rr.y, rr.w - 14, rr.h), &txt, if sh.guest { rgb(0xFF9F0A) } else { th.text2 });
+                        Self::pill(p, &th, Rect::new(rr.x, rr.y, rr.w - 14, rr.h), &txt, if sh.guest { rgb(0xD9813B) } else { th.text2 });
                         self.hits.area(rr, SHR + k as u16);
                     }
                     y += g.h + 14;

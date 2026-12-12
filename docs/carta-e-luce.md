@@ -73,7 +73,7 @@ Inoltre:
 
 Una PR per fase, con schermate a 480×272 e 1920×1080 e tempi a freddo e a caldo sul profilo PSP.
 
-1. Colori e caratteri: `theme.rs` con le 4 luci e il sigillo; via i colori Apple da `config.rs`.
+1. Colori e caratteri: `theme.rs` con le 4 luci e il sigillo; via i colori Apple da `config.rs`. **Fatta:** luce `Luce` (alba 6-9, giorno 9-16, tramonto 16-19, notte 19-6), alone al posto dell'ombra nera, niente vetro, cielo nuovo, cartelle color sabbia, Atkinson come font di sistema (anche in `haiku-gui`, via Inter: kernel 552 KB più leggero), Source Serif 4 per i titoli (`Face::Title`). PR #654.
 2. Finestra: intestazione, sigillo, angolo piegato, angoli 6 px, alone.
 3. Indice, Orizzonte, Tavoli, Cerca al posto di Launchpad, dock, Mission Control, Spotlight.
 4. Elenco dei verbi, ventaglio, ricerca dei comandi, «Che cos'è?».

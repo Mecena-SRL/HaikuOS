@@ -278,7 +278,7 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 rr(&mut p, r, 20, 18, 60, 16, 4, rgb(0x9FD3A8));
                 for j in 0..3 {
                     for i in 0..4 {
-                        let c = if i == 3 { rgb(0xFF9F0A) } else { rgb(0x8E8E93) };
+                        let c = if i == 3 { rgb(0xD9813B) } else { rgb(0x7A7F8C) };
                         circ(&mut p, r, 26 + i * 16, 48 + j * 15, 6, c);
                     }
                 }
@@ -325,7 +325,7 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
             }
             AppIcon::Launchpad => {
                 let r = plate(&mut p, n, 0x56606E, 0x22262E);
-                let cols = [0xFF5F57, 0xFEBC2E, 0x28C840, 0x0A84FF, 0xBF5AF2, 0xFF9F0A, 0x64D2FF, 0xFF375F, 0x30D158];
+                let cols = [0xC8553D, 0xD9A441, 0x5E9B62, 0x3F5FA8, 0x8A6BB8, 0xD9813B, 0x4F9DB0, 0xC25A7C, 0x5E9B62];
                 for (i, c) in cols.iter().enumerate() {
                     let (x, y) = ((i % 3) as i32, (i / 3) as i32);
                     rr(&mut p, r, 22 + x * 20, 22 + y * 20, 15, 15, 4, rgb(*c));
@@ -353,14 +353,14 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 shape(&mut p, r, &[Seg::M(24.0, 70.0), Seg::L(38.0, 50.0), Seg::L(48.0, 62.0), Seg::L(56.0, 54.0), Seg::L(70.0, 70.0), Seg::Z], rgb(0x3E9E5B));
             }
             AppIcon::Browser => {
-                let r = plate(&mut p, n, 0x5AC8FA, 0x0A64D8);
+                let r = plate(&mut p, n, 0x4F9DB0, 0x0A64D8);
                 circ(&mut p, r, 50, 50, 30, white);
                 circ(&mut p, r, 50, 50, 26, rgb(0xE8F4FF));
-                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(66.0, 32.0), Seg::L(56.0, 56.0), Seg::Z], rgb(0xFF3B30));
-                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(34.0, 68.0), Seg::L(44.0, 44.0), Seg::Z], rgb(0x8E8E93));
+                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(66.0, 32.0), Seg::L(56.0, 56.0), Seg::Z], rgb(0xC8553D));
+                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(34.0, 68.0), Seg::L(44.0, 44.0), Seg::Z], rgb(0x7A7F8C));
             }
             AppIcon::Clock => {
-                let r = plate(&mut p, n, 0x2C2C2E, 0x0F0F10);
+                let r = plate(&mut p, n, 0x22355A, 0x0F0F10);
                 circ(&mut p, r, 50, 50, 32, white);
                 for i in 0..12 {
                     let a = i * 1024 / 12;
@@ -368,12 +368,12 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                     let (cx, cy) = (r.x + k(50), r.y + k(50));
                     let (x0, y0) = (cx + cos1024(a) * k(26) / 1024, cy + sin1024(a) * k(26) / 1024);
                     let (x1, y1) = (cx + cos1024(a) * k(29) / 1024, cy + sin1024(a) * k(29) / 1024);
-                    p.line_dev(x0 as f32, y0 as f32, x1 as f32, y1 as f32, k(2).max(1) as f32, rgb(0x1C1C1E));
+                    p.line_dev(x0 as f32, y0 as f32, x1 as f32, y1 as f32, k(2).max(1) as f32, rgb(0x1A2D4F));
                 }
-                ln(&mut p, r, 50, 50, 50, 30, 4, rgb(0x1C1C1E));
-                ln(&mut p, r, 50, 50, 64, 58, 4, rgb(0x1C1C1E));
-                ln(&mut p, r, 50, 54, 50, 24, 1, rgb(0xFF9F0A));
-                circ(&mut p, r, 50, 50, 3, rgb(0xFF9F0A));
+                ln(&mut p, r, 50, 50, 50, 30, 4, rgb(0x1A2D4F));
+                ln(&mut p, r, 50, 50, 64, 58, 4, rgb(0x1A2D4F));
+                ln(&mut p, r, 50, 54, 50, 24, 1, rgb(0xD9813B));
+                circ(&mut p, r, 50, 50, 3, rgb(0xD9813B));
             }
             AppIcon::Studio => {
                 let r = plate(&mut p, n, 0x3E7BFA, 0x1E3F9A);
@@ -381,8 +381,8 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 rr(&mut p, r, 14, 34, 72, 36, 18, white);
                 rr(&mut p, r, 24, 48, 20, 8, 2, rgb(0x2A2F3A));
                 rr(&mut p, r, 30, 42, 8, 20, 2, rgb(0x2A2F3A));
-                circ(&mut p, r, 64, 46, 6, rgb(0xFF5F57));
-                circ(&mut p, r, 74, 56, 6, rgb(0x28C840));
+                circ(&mut p, r, 64, 46, 6, rgb(0xC8553D));
+                circ(&mut p, r, 74, 56, 6, rgb(0x5E9B62));
             }
             AppIcon::Chess => {
                 let r = plate(&mut p, n, 0xD9B38C, 0x9A6A3F);
@@ -400,7 +400,7 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
             AppIcon::Folder => {
                 let m = n * 6 / 100;
                 let r = Rect::new(m, m, n - 2 * m, n - 2 * m);
-                let (back, front) = (0x4BA3F0, 0x75BEFA);
+                let (back, front) = (0xD9B26F, 0xEFCE8C); // cartellina di carta (sabbia, Carta e luce)
                 rr(&mut p, r, 6, 16, 36, 14, 4, rgb(back));
                 rr(&mut p, r, 6, 22, 88, 64, 6, rgb(back));
                 p.rrect_grad(Rect::new(r.x + r.w * 6 / 100, r.y + r.w * 30 / 100, r.w * 88 / 100, r.w * 56 / 100), r.w * 6 / 100, rgb(front), rgb(back));
@@ -417,24 +417,24 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                         shape(&mut p, r, &[Seg::M(24.0, 76.0), Seg::L(40.0, 54.0), Seg::L(52.0, 66.0), Seg::L(60.0, 58.0), Seg::L(76.0, 76.0), Seg::Z], rgb(0x3E9E5B));
                     }
                     AppIcon::Audio => {
-                        circ(&mut p, r, 40, 70, 7, rgb(0xFF375F));
-                        rr(&mut p, r, 44, 40, 4, 31, 2, rgb(0xFF375F));
-                        ln(&mut p, r, 46, 41, 60, 48, 4, rgb(0xFF375F));
+                        circ(&mut p, r, 40, 70, 7, rgb(0xC25A7C));
+                        rr(&mut p, r, 44, 40, 4, 31, 2, rgb(0xC25A7C));
+                        ln(&mut p, r, 46, 41, 60, 48, 4, rgb(0xC25A7C));
                     }
                     AppIcon::Movie => {
-                        rr(&mut p, r, 24, 42, 52, 34, 4, rgb(0x3A3A3C));
+                        rr(&mut p, r, 24, 42, 52, 34, 4, rgb(0x2B3E62));
                         shape(&mut p, r, &[Seg::M(44.0, 50.0), Seg::L(58.0, 59.0), Seg::L(44.0, 68.0), Seg::Z], white);
                     }
                     AppIcon::Code => {
-                        ln(&mut p, r, 36, 50, 28, 60, 3, rgb(0x5E5CE6));
-                        ln(&mut p, r, 28, 60, 36, 70, 3, rgb(0x5E5CE6));
-                        ln(&mut p, r, 64, 50, 72, 60, 3, rgb(0x5E5CE6));
-                        ln(&mut p, r, 72, 60, 64, 70, 3, rgb(0x5E5CE6));
-                        ln(&mut p, r, 54, 46, 46, 74, 3, rgb(0x8E8E93));
+                        ln(&mut p, r, 36, 50, 28, 60, 3, rgb(0x4B4E9A));
+                        ln(&mut p, r, 28, 60, 36, 70, 3, rgb(0x4B4E9A));
+                        ln(&mut p, r, 64, 50, 72, 60, 3, rgb(0x4B4E9A));
+                        ln(&mut p, r, 72, 60, 64, 70, 3, rgb(0x4B4E9A));
+                        ln(&mut p, r, 54, 46, 46, 74, 3, rgb(0x7A7F8C));
                     }
                     AppIcon::Archive => {
                         for i in 0..6 {
-                            rr(&mut p, r, 46 + (i % 2) * 4, 30 + i * 8, 6, 6, 1, rgb(0x8E8E93));
+                            rr(&mut p, r, 46 + (i % 2) * 4, 30 + i * 8, 6, 6, 1, rgb(0x7A7F8C));
                         }
                     }
                     _ => {
@@ -449,7 +449,7 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 let r = Rect::new(m, m, n - 2 * m, n - 2 * m);
                 p.rrect_grad(Rect::new(r.x, r.y + r.w * 30 / 100, r.w, r.w * 44 / 100), r.w * 8 / 100, rgb(0xE5E7EB), rgb(0xA9AEB8));
                 rr(&mut p, r, 8, 62, 84, 4, 1, rgba(0x000000, 40));
-                circ(&mut p, r, 80, 52, 3, rgb(0x32D74B));
+                circ(&mut p, r, 80, 52, 3, rgb(0x5E9B62));
             }
         }
     }

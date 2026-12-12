@@ -296,7 +296,7 @@ impl App for Photos {
             let br = Rect::new(rx, y, b, b);
             ui::icon_button(p, cx.icons, br, s, on, &th);
             if s == Sym::HeartFull {
-                draw_sym(p, cx.icons, s, br.centered(b * 55 / 100, b * 55 / 100), rgb(0xFF375F));
+                draw_sym(p, cx.icons, s, br.centered(b * 55 / 100, b * 55 / 100), rgb(0xC25A7C));
             }
             self.tool.push((br, id));
         }

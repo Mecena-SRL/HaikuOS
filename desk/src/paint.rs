@@ -500,7 +500,7 @@ impl<'a> Painter<'a> {
     /// Testo con il bordo alto della riga in `y`. Ritorna la larghezza in punti logici.
     /// Il testo dell'interfaccia (`Face::Ui`) passa da `lang::tr`: basta la voce nella tabella.
     pub fn text_ex(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, face: Face, wt: Weight) -> i32 {
-        let s = if face == Face::Ui { crate::lang::tr(s) } else { s };
+        let s = if matches!(face, Face::Ui | Face::Title) { crate::lang::tr(s) } else { s };
         let px = self.tpx(size);
         let x0 = self.dx(x);
         let y0 = self.dy(y) + (px / 10).max(0);
@@ -559,7 +559,7 @@ impl<'a> Painter<'a> {
         self.text_w_ex(size, s, Face::Ui, Weight::Regular)
     }
     pub fn text_w_ex(&mut self, size: i32, s: &str, face: Face, wt: Weight) -> i32 {
-        let s = if face == Face::Ui { crate::lang::tr(s) } else { s };
+        let s = if matches!(face, Face::Ui | Face::Title) { crate::lang::tr(s) } else { s };
         let px = self.tpx(size);
         let w = match self.fonts.as_mut() {
             Some(f) => f.width(face, px, wt, s),
@@ -570,15 +570,25 @@ impl<'a> Painter<'a> {
 
     /// Testo troncato con "…" se più largo di `maxw`.
     pub fn text_fit(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32, wt: Weight) -> i32 {
+        self.fit_ex(x, y, size, s, c, maxw, Face::Ui, wt)
+    }
+
+    /// Titolo con le grazie (Carta e luce), troncato a `maxw`.
+    pub fn title_fit(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32) -> i32 {
+        self.fit_ex(x, y, size, s, c, maxw, Face::Title, Weight::Regular)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fit_ex(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32, face: Face, wt: Weight) -> i32 {
         let s = crate::lang::tr(s);
-        if self.text_w_ex(size, s, Face::Ui, wt) <= maxw {
-            return self.text_ex(x, y, size, s, c, Face::Ui, wt);
+        if self.text_w_ex(size, s, face, wt) <= maxw {
+            return self.text_ex(x, y, size, s, c, face, wt);
         }
         let mut buf = alloc::string::String::new();
         for ch in s.chars() {
             buf.push(ch);
             buf.push('…');
-            if self.text_w_ex(size, &buf, Face::Ui, wt) > maxw {
+            if self.text_w_ex(size, &buf, face, wt) > maxw {
                 buf.pop();
                 buf.pop();
                 break;
@@ -586,13 +596,17 @@ impl<'a> Painter<'a> {
             buf.pop();
         }
         buf.push('…');
-        self.text_ex(x, y, size, &buf, c, Face::Ui, wt)
+        self.text_ex(x, y, size, &buf, c, face, wt)
     }
 
     /// Testo centrato orizzontalmente nel rettangolo `r` (verticalmente sulla riga).
     pub fn text_center(&mut self, r: Rect, size: i32, s: &str, c: Color, wt: Weight) {
-        let w = self.text_w_ex(size, s, Face::Ui, wt).min(r.w);
+        self.center_ex(r, size, s, c, Face::Ui, wt);
+    }
+
+    pub fn center_ex(&mut self, r: Rect, size: i32, s: &str, c: Color, face: Face, wt: Weight) {
+        let w = self.text_w_ex(size, s, face, wt).min(r.w);
         let y = r.y + (r.h - size * 5 / 4) / 2;
-        self.text_fit(r.x + (r.w - w) / 2, y, size, s, c, r.w, wt);
+        self.fit_ex(r.x + (r.w - w) / 2, y, size, s, c, r.w, face, wt);
     }
 }

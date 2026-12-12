@@ -17,12 +17,13 @@ const SYSTEM: [&str; 13] = [
     "Courier Prime", "Comic Neue", "Caveat",
 ];
 
-/// Faccia di disegno per nome di famiglia (le altre usano Inter).
+/// Faccia di disegno per nome di famiglia (le altre usano il font di sistema).
 fn face_of(family: &str) -> Face {
     match family {
         "Courier Prime" => Face::Typewriter,
         "Comic Neue" => Face::Comic,
         "Caveat" => Face::Script,
+        "Source Serif 4" => Face::Title,
         "JetBrains Mono" | "Noto Sans Mono" | "Source Code Pro" | "Space Mono" => Face::Mono,
         _ => Face::Ui,
     }
