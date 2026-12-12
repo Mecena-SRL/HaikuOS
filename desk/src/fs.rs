@@ -84,13 +84,13 @@ impl Node {
 }
 
 pub const TAGS: [(u32, &str); 7] = [
-    (0xFF453A, "Rosso"),
-    (0xFF9F0A, "Arancio"),
-    (0xFFD60A, "Giallo"),
-    (0x32D74B, "Verde"),
-    (0x0A84FF, "Blu"),
-    (0xBF5AF2, "Viola"),
-    (0x8E8E93, "Grigio"),
+    (0xC8553D, "Rosso"),
+    (0xD9813B, "Arancio"),
+    (0xD9A441, "Giallo"),
+    (0x5E9B62, "Verde"),
+    (0x3F5FA8, "Blu"),
+    (0x8A6BB8, "Viola"),
+    (0x7A7F8C, "Grigio"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -31,16 +31,16 @@ pub enum Pane {
 }
 
 const PANES: [(Pane, Sym, &str, u32); 10] = [
-    (Pane::Appearance, Sym::Brush, "Aspetto", 0x0A84FF),
-    (Pane::Dock, Sym::Dock, "Scrivania e Dock", 0x5E5CE6),
+    (Pane::Appearance, Sym::Brush, "Aspetto", 0x3F5FA8),
+    (Pane::Dock, Sym::Dock, "Scrivania e Dock", 0x4B4E9A),
     (Pane::Windows, Sym::Window, "Finestre", 0x30B0C7),
-    (Pane::Spaces, Sym::Spaces, "Scrivanie virtuali", 0x34C759),
-    (Pane::Display, Sym::Display, "Schermo e testo", 0xFF9F0A),
+    (Pane::Spaces, Sym::Spaces, "Scrivanie virtuali", 0x5E9B62),
+    (Pane::Display, Sym::Display, "Schermo e testo", 0xD9813B),
     (Pane::Keys, Sym::Keyboard, "Tastiera e scorciatoie", 0x636366),
     (Pane::Updates, Sym::Download, "Aggiornamenti", 0x32ADE6),
-    (Pane::Security, Sym::Lock, "Password e sicurezza", 0xFF3B30),
+    (Pane::Security, Sym::Lock, "Password e sicurezza", 0xC8553D),
     (Pane::Privacy, Sym::Control, "Privacy e permessi", 0x5856D6),
-    (Pane::Configurator, Sym::Sliders, "Configuratore", 0x8E8E93),
+    (Pane::Configurator, Sym::Sliders, "Configuratore", 0x7A7F8C),
 ];
 
 /// Scorciatoie da tastiera (come su Mac; Cmd = tasto Super o Ctrl).
@@ -273,7 +273,7 @@ impl App for Settings {
     }
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let t = self.title(cx.fs);
-        p.text_b(r.x + 14, r.y + (r.h - cx.th.fs_title * 5 / 4) / 2, cx.th.fs_title, &t, cx.th.text);
+        p.text_ex(r.x + 14, r.y + (r.h - cx.th.fs_title * 5 / 4) / 2, cx.th.fs_title, &t, cx.th.text, crate::text::Face::Title, Weight::Regular);
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
@@ -329,7 +329,7 @@ impl App for Settings {
                     let pr = Rect::new(area.x + i as i32 * (pw + 20), y, pw, pw * 2 / 3);
                     let (bg, fg) = match i {
                         0 => (rgb(0xE8EBF0), rgb(0xFFFFFF)),
-                        1 => (rgb(0x1E2430), rgb(0x2C2C2E)),
+                        1 => (rgb(0x1E2430), rgb(0x22355A)),
                         _ => (rgb(0x8A95A8), rgb(0xE5E5EA)),
                     };
                     p.rrect(pr, 8, bg);

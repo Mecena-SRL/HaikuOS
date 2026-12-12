@@ -54,15 +54,17 @@ fn lerpc(a: u32, b: u32, t: i32) -> u32 {
 /// Colori del cielo per l'ora (alto, orizzonte), con interpolazione tra punti chiave.
 fn sky_at(hour16: i32) -> (u32, u32, u32) {
     // (ora*16, alto, orizzonte, colline)
-    const K: [(i32, u32, u32, u32); 8] = [
-        (0, 0x0B1026, 0x1E2A4A, 0x141B30),
-        (5 * 16, 0x1B2550, 0x6B4B7A, 0x2B2440),
-        (7 * 16, 0x5C7FC0, 0xF6B08A, 0x6E5D72),
-        (10 * 16, 0x3D8BE0, 0xBFE0F5, 0x5E8F78),
-        (16 * 16, 0x3A7FD6, 0xCDE6F2, 0x5B8A72),
-        (19 * 16, 0x3A3F86, 0xF59A6B, 0x6A4A5E),
-        (21 * 16, 0x141A3E, 0x3C3466, 0x221F3A),
-        (24 * 16, 0x0B1026, 0x1E2A4A, 0x141B30),
+    // Carta e luce (docs/carta-e-luce.md): notte, alba, giorno, tramonto.
+    const K: [(i32, u32, u32, u32); 9] = [
+        (0, 0x0B1426, 0x1B2A4A, 0x141B30),
+        (5 * 16, 0x1B2550, 0x5B4B7A, 0x2B2440),
+        (7 * 16, 0xB8A1D9, 0xF6C7A8, 0xA98AA8),
+        (10 * 16, 0xBFDDEE, 0xEEF2EA, 0x9DB58C),
+        (16 * 16, 0xA9CFE6, 0xF0EDE0, 0x93AE86),
+        (18 * 16, 0x6B4E8C, 0xF29E6B, 0x5E4778),
+        (19 * 16 + 8, 0x3A2F5E, 0x8A5A78, 0x2E2645),
+        (21 * 16, 0x0E1830, 0x1E2C4C, 0x172440),
+        (24 * 16, 0x0B1426, 0x1B2A4A, 0x141B30),
     ];
     let h = hour16.rem_euclid(24 * 16);
     let mut i = 0;
@@ -133,7 +135,7 @@ pub fn wallpaper(w: i32, h: i32, hour16: i32) -> Bitmap {
                 let hy = base - amp + fbm1(u * freq / 1024 + k * 5000, 11 + k as u32) * amp * 2 / 1024;
                 if v >= hy {
                     let fog = 190 - k * 55; // le lontane si confondono col cielo
-                    let near = mix(hill | 0xFF00_0000, if day { 0xFF1F3A2A } else { 0xFF080A14 }, (k * 70) as u32);
+                    let near = mix(hill | 0xFF00_0000, if day { 0xFF2B3A55 } else { 0xFF080A14 }, (k * 70) as u32);
                     let shade = ((v - hy) * 255 / 260).min(110);
                     let col = mix(near, 0xFF000000, shade as u32 / 2);
                     c = lerpc(col, horizon, fog.max(0));

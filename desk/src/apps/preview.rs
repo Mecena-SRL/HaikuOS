@@ -168,7 +168,7 @@ impl App for Preview {
                 let oc = p.clip_to(page.inset(24));
                 let face = if matches!(n.kind, Kind::Code(_)) { Face::Mono } else { Face::Ui };
                 for (i, l) in t.lines().enumerate() {
-                    p.text_ex(page.x + 28, page.y + 28 + i as i32 * (th.fs + 7), th.fs, l, rgb(0x1D1D1F), face, Weight::Regular);
+                    p.text_ex(page.x + 28, page.y + 28 + i as i32 * (th.fs + 7), th.fs, l, rgb(0x102139), face, Weight::Regular);
                 }
                 p.restore(oc);
             }

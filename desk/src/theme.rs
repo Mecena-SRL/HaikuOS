@@ -1,11 +1,50 @@
-//! Colori e misure derivati dalla configurazione: palette "bianco e grigio chiaro senza tinta"
-//! (q082) in chiaro, grafite in scuro, accento scelto tra otto (q084). Unità `u` (q087).
-use crate::config::Config;
+//! Colori e misure derivati dalla configurazione. Stile «Carta e luce» (docs/carta-e-luce.md):
+//! carta, inchiostro e sigillo fissi, la luce cambia con l'ora. Unità `u` (q087).
+use crate::config::{Config, Mode};
 use crate::geom::*;
+
+/// Le quattro luci del giorno; la notte è il tema scuro.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Luce {
+    Alba,
+    Giorno,
+    Tramonto,
+    Notte,
+}
+
+impl Luce {
+    /// Alba 6-9, giorno 9-16, tramonto 16-19, notte 19-6.
+    pub fn at(hour: u8) -> Luce {
+        match hour {
+            6..=8 => Luce::Alba,
+            9..=15 => Luce::Giorno,
+            16..=18 => Luce::Tramonto,
+            _ => Luce::Notte,
+        }
+    }
+    /// Luce per il modo scelto: chiaro = giorno, scuro = notte, automatico = l'ora.
+    pub fn of(mode: Mode, hour: u8) -> Luce {
+        match mode {
+            Mode::Light => Luce::Giorno,
+            Mode::Dark => Luce::Notte,
+            Mode::Auto => Luce::at(hour),
+        }
+    }
+    /// (carta, inchiostro, sigillo, alone).
+    pub const fn tinte(self) -> (u32, u32, u32, u32) {
+        match self {
+            Luce::Alba => (0xFFF8F4, 0x1E2547, 0xDE7B63, 0xF6C7A8),
+            Luce::Giorno => (0xFFFDF8, 0x102139, 0xDE7B63, 0x9FC3DA),
+            Luce::Tramonto => (0xFFF6EC, 0x102139, 0xD9654A, 0xF29E6B),
+            Luce::Notte => (0x1A2D4F, 0xF7EFE7, 0xE88A6F, 0x34507F),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub dark: bool,
+    pub luce: Luce,
     pub accent: Color,
     /// Fondo delle finestre.
     pub window: Color,
@@ -22,7 +61,7 @@ pub struct Theme {
     pub field: Color,
     /// Selezione non a fuoco.
     pub sel_soft: Color,
-    /// Tinta del materiale sfocato (barra, dock, popup).
+    /// Materiale di barra, dock e popup (carta quasi opaca).
     pub glass: Color,
     pub glass_border: Color,
     pub shadow: Color,
@@ -45,68 +84,41 @@ pub struct Theme {
 impl Theme {
     /// Tema per la configurazione, l'ora e la dimensione logica dello schermo.
     pub fn new(cfg: &Config, hour: u8, screen_h: i32) -> Theme {
-        let dark = cfg.dark_at(hour);
+        let luce = Luce::of(cfg.mode, hour);
+        let dark = luce == Luce::Notte;
         let compact = screen_h < 400;
         let u = if compact { 6 } else { 8 };
         let pct = cfg.text_pct.clamp(100, 200);
         let fs = (if compact { 10 } else { 13 }) * pct / 100;
-        let accent = rgb(cfg.accent_rgb());
-        let (window, sidebar, toolbar, text, text2, text3, sep, control, control_hi, field, glass, glass_border, shadow, hover) = if dark {
-            (
-                rgb(0x1E1E20),
-                rgba(0x2A2A2D, 235),
-                rgb(0x2B2B2E),
-                rgb(0xF2F2F5),
-                rgb(0xA1A1A8),
-                rgb(0x6C6C72),
-                rgba(0xFFFFFF, 28),
-                rgb(0x3A3A3D),
-                rgb(0x48484C),
-                rgb(0x252527),
-                rgba(0x1C1C1E, 150),
-                rgba(0xFFFFFF, 40),
-                rgba(0x000000, 150),
-                rgba(0xFFFFFF, 22),
-            )
-        } else {
-            (
-                rgb(0xFFFFFF),
-                rgba(0xEDEDF0, 235),
-                rgb(0xF6F6F7),
-                rgb(0x1D1D1F),
-                rgb(0x6E6E73),
-                rgb(0xA0A0A6),
-                rgba(0x000000, 26),
-                rgb(0xFFFFFF),
-                rgb(0xF0F0F2),
-                rgb(0xFFFFFF),
-                rgba(0xF6F6F8, 165),
-                rgba(0xFFFFFF, 110),
-                rgba(0x000000, 90),
-                rgba(0x000000, 14),
-            )
-        };
+        let (carta, ink, seal, halo) = luce.tinte();
+        // `tono(t)`: la carta spinta verso l'inchiostro di t/255.
+        let tono = |t: u32| mix(rgb(carta), rgb(ink), t);
+        let accent = if cfg.accent == 0 { rgb(seal) } else { rgb(cfg.accent_rgb()) };
+        let (red, yellow, green) = if dark { (0xE07A63, 0xE6B85C, 0x7DB383) } else { (0xC8553D, 0xD9A441, 0x5E9B62) };
         Theme {
             dark,
+            luce,
             accent,
-            window,
-            sidebar,
-            toolbar,
-            text,
-            text2,
-            text3,
-            sep,
-            control,
-            control_hi,
-            field,
-            sel_soft: if dark { rgba(0xFFFFFF, 30) } else { rgba(0x000000, 20) },
-            glass,
-            glass_border,
-            shadow,
-            hover,
-            red: rgb(0xFF5F57),
-            yellow: rgb(0xFEBC2E),
-            green: rgb(0x28C840),
+            window: rgb(carta),
+            sidebar: fade(tono(12), 235),
+            toolbar: tono(6),
+            text: rgb(ink),
+            text2: tono(165),
+            text3: tono(105),
+            sep: rgba(ink, if dark { 34 } else { 28 }),
+            control: if dark { tono(24) } else { rgb(0xFFFFFF) },
+            control_hi: tono(if dark { 38 } else { 16 }),
+            field: if dark { tono(10) } else { rgb(0xFFFFFF) },
+            sel_soft: rgba(ink, if dark { 30 } else { 20 }),
+            // Niente vetro: barra, menu e pannelli sono carta quasi opaca.
+            glass: fade(tono(8), 245),
+            glass_border: rgba(ink, 40),
+            // L'alone del colore dell'ora al posto dell'ombra nera.
+            shadow: rgba(halo, if dark { 150 } else { 110 }),
+            hover: rgba(ink, if dark { 22 } else { 14 }),
+            red: rgb(red),
+            yellow: rgb(yellow),
+            green: rgb(green),
             u,
             fs,
             fs_small: fs * 85 / 100,
@@ -121,7 +133,7 @@ impl Theme {
     /// Testo bianco o scuro sopra il colore `bg`.
     pub fn on(&self, bg: Color) -> Color {
         if luma(bg) > 160 {
-            rgb(0x1D1D1F)
+            rgb(0x102139)
         } else {
             rgb(0xFFFFFF)
         }

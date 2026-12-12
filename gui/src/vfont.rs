@@ -309,7 +309,7 @@ pub enum Role {
 /// Font di default per ruolo, percorso di riferimento nel repo. I byte sono incorporati in `fonts.rs`.
 pub const fn default_font(r: Role) -> &'static str {
     match r {
-        Role::Ui => "fonts/Inter/Inter-Variable.ttf",
+        Role::Ui => "fonts/AtkinsonHyperlegible/AtkinsonHyperlegible-Regular.ttf",
         Role::Mono => "fonts/JetBrainsMono/JetBrainsMono-Regular.ttf",
         Role::Reading => "fonts/NotoSerif/NotoSerif-Regular.ttf",
     }

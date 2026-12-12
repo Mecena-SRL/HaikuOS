@@ -195,7 +195,7 @@ impl App for Calc {
         self.keys.clear();
         for (i, k) in KEYS.iter().enumerate() {
             let kr = Rect::new(grid.x + (i as i32 % 4) * cw, grid.y + (i as i32 / 4) * ch, cw, ch).inset(4);
-            let c = if i % 4 == 3 { rgb(0xFF9F0A) } else if i < 3 { rgb(0x5A5A5E) } else { rgb(0x3F3F42) };
+            let c = if i % 4 == 3 { rgb(0xD9813B) } else if i < 3 { rgb(0x5A5A5E) } else { rgb(0x3F3F42) };
             p.rrect(kr, kr.h / 2, c);
             let label = match *k {
                 "*" => "×",

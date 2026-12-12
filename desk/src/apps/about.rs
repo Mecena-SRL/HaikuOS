@@ -30,7 +30,7 @@ impl App for About {
         p.shadow(lr, k * 23 / 100, 12, 4, rgba(0, 80));
         draw_logo(p, lr, true);
         let mut y = lr.b() + 16;
-        p.text_center(Rect::new(r.x, y, r.w, th.fs_title * 2), th.fs_title * 3 / 2, "HaikuOS", th.text, Weight::Bold);
+        p.center_ex(Rect::new(r.x, y, r.w, th.fs_title * 2), th.fs_title * 3 / 2, "HaikuOS", th.text, crate::text::Face::Title, Weight::Regular);
         y += th.fs_title * 2;
         p.text_center(Rect::new(r.x, y, r.w, th.fs + 6), th.fs_small, "Versione 0.4 — «Cinque sette cinque»", th.text2, Weight::Regular);
         y += th.fs + 18;

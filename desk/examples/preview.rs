@@ -44,7 +44,10 @@ fn main() {
     let only = a.get(4).cloned();
     let scale = if w >= 2560 { 512 } else { 256 };
     let want = |n: &str| only.as_deref().map_or(true, |o| o == n);
+    // HAIKU_HOUR forza l'ora (le quattro luci di Carta e luce: 7, 12, 17, 22).
+    let fixed: Option<u32> = std::env::var("HAIKU_HOUR").ok().and_then(|s| s.parse().ok());
     let new = |hour: u32| {
+        let hour = fixed.unwrap_or(hour);
         let mut d = Desk::new(w, h, scale);
         d.set_time(Time { year: 2026, month: 12, day: 1, hour, min: 30, sec: 0 });
         d.tick(1000);

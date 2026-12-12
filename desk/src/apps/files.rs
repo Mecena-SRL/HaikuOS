@@ -844,10 +844,10 @@ impl Files {
             }
             _ => {
                 draw_app(p, cx.icons, file_icon(&n.kind, &n.name), r);
-                // Cartella di sistema: simbolo inciso sul davanti, come su macOS.
+                // Cartella di sistema: simbolo inciso sul davanti.
                 if let Some(g) = cx.fs.glyph(id).filter(|_| r.w >= 24) {
                     let k = r.w * 7 / 20;
-                    draw_sym(p, cx.icons, g, Rect::new(r.cx() - k / 2, r.y + r.h * 57 / 100 - k / 2, k, k), rgba(0x1F64B0, 210));
+                    draw_sym(p, cx.icons, g, Rect::new(r.cx() - k / 2, r.y + r.h * 57 / 100 - k / 2, k, k), rgba(0x8C6A2E, 200));
                 }
             }
         }
@@ -1169,7 +1169,7 @@ impl App for Files {
         if let Some((e, t)) = &self.err {
             if cx.now_ms.wrapping_sub(*t) < 3000 {
                 let er = Rect::new(main.cx() - 160, main.b() - 44, 320, 32);
-                p.rrect(er, 8, rgba(0xFF453A, 230));
+                p.rrect(er, 8, rgba(0xC8553D, 230));
                 p.text_center(er, th.fs_small, e, rgb(0xFFFFFF), Weight::Medium);
             }
         }
@@ -1184,7 +1184,7 @@ impl App for Files {
             }
             p.opacity = old;
             if n > 1 {
-                p.circle(g.r(), g.y, 9, rgb(0xFF453A));
+                p.circle(g.r(), g.y, 9, rgb(0xC8553D));
                 let s = format!("{}", n);
                 p.text_center(Rect::new(g.r() - 9, g.y - 9, 18, 18), th.fs_small, &s, rgb(0xFFFFFF), Weight::Bold);
             }

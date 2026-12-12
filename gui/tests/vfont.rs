@@ -74,7 +74,8 @@ fn curva_quadratica_riempie_la_parte_giusta() {
 #[test]
 fn testo_produce_bordi_antialiasati() {
     let mut b = Buf::new(40, 40);
-    draw_text(&mut b, 2, 2, 13, "A", Tok::T1);
+    // H: aste verticali piene (la A di Atkinson a 13 px arriva a 252, mai 255).
+    draw_text(&mut b, 2, 2, 13, "H", Tok::T1);
     let parziali = b.alpha.iter().filter(|&&a| a > 0 && a < 255).count();
     let piene = b.alpha.iter().filter(|&&a| a == 255).count();
     assert!(parziali > 0, "nessun pixel parziale");
@@ -101,9 +102,9 @@ fn font_di_default_esistono() {
 }
 
 #[test]
-fn inter_si_legge_e_disegna_contorni_reali() {
+fn font_ui_si_legge_e_disegna_contorni_reali() {
     use haiku_gui::fonts_test::ui_font;
-    let f = ui_font().expect("Inter non parsa");
+    let f = ui_font().expect("il font UI non parsa");
     assert!(f.glyph_id('A' as u32) != 0);
     let g = f.glyph(f.glyph_id('O' as u32)).expect("contorno di O");
     assert!(g.nc >= 2, "la O ha due contorni (esterno e interno)");
