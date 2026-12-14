@@ -1,0 +1,19 @@
+[package]
+name = "strumenti-iso"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Strumenti isolati (posizione, radio, bussola, rete): stato e calcoli di `haiku-strumenti`.
+# Si compila con `apps/build.sh`.
+[dependencies]
+haiku-strumenti = { path = "../strumenti" }
+haiku-memcore = { path = "../../memcore" }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true
