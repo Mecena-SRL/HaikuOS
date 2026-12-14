@@ -81,7 +81,7 @@ Tasti (14/12/2026, [carta-e-luce.md](carta-e-luce.md) §4): **Super** da solo ap
 scrive per cercare); Super+Spazio Cerca; Super+Tab Tavoli; Super+Ctrl+←/→ cambia tavolo; Alt+Tab
 cambia finestra; Super+←/→/↑/↓ affianca, massimizza, riduce; Super+D scrivania; Super+L blocca;
 Super+I Impostazioni; Stamp Cattura; Maiusc+F1 «Che cos'è?» (il clic dopo spiega l'elemento);
-tasto Menu o Maiusc+F10 il menu dell'oggetto scelto. Ctrl e i tasti F sono dell'app (F11 schermo
+tasto Menu o Maiusc+F10 il menu dell'oggetto scelto; Alt da solo il ☰ del foglio davanti. Ctrl e i tasti F sono dell'app (F11 schermo
 intero se l'app non lo usa; Ctrl+W chiude, Ctrl+Q esce). Riga in fondo (File, Testo): i tasti dei
 comandi usati dal menu, l'eco dell'ultimo per 3 s, lo stato dell'app. Il ☰ ha in cima i frequenti.
 Il lavoro si salva da solo (fase 6): Testo e Documenti scrivono il documento dopo 1,5 s di pausa, alla

@@ -53,6 +53,10 @@ fn main() {
         if std::env::var("HAIKU_TOUCH").is_ok() {
             d.set_inputs(haiku_desk::config::Ingressi { tocco: true, pad: false, puntatore: false });
         }
+        // HAIKU_PAD: solo pad, come una TV o un palmare (forma console).
+        if std::env::var("HAIKU_PAD").is_ok() {
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: true, puntatore: false });
+        }
         d.set_time(Time { year: 2026, month: 12, day: 1, hour, min: 30, sec: 0 });
         d.tick(1000);
         d
@@ -743,6 +747,12 @@ fn main() {
         let mut d = new(10);
         d.open_settings("schermo");
         shot(&mut d, &dir, "forme_impostazioni");
+        // I verbi dell'app: in fondo sul telefono, nell'intestazione altrove.
+        let mut d = new(10);
+        let img = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Image { .. }))[0];
+        d.open(AppKind::Files, None);
+        d.open(AppKind::Preview, Some(img));
+        shot(&mut d, &dir, "forme_anteprima");
     }
     if want("night") {
         // La sera la carta si scalda; lo scuro (la notte) resta a scelta.

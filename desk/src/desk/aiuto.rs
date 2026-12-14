@@ -40,10 +40,29 @@ const PARTS: [(&str, &str, &str); 10] = [
 ];
 
 impl Desk {
-    /// Altezza della riga in fondo al foglio `i`: c'è se l'app ha uno stato.
+    /// Altezza di quel che sta in fondo al foglio `i`: riga dello stato e, sul telefono, verbi dell'app.
     pub(super) fn foot_h(&self, i: usize) -> i32 {
+        self.status_h(i) + self.thumb_h(i)
+    }
+
+    /// Riga in fondo: c'è se l'app ha uno stato.
+    fn status_h(&self, i: usize) -> i32 {
         if self.wins[i].app.status().is_some() {
             self.th.row_h.min(self.th.fs * 2 + 4)
+        } else {
+            0
+        }
+    }
+
+    /// Telefono a tocco: i verbi dell'app (zona libera) vanno in fondo, sotto il pollice.
+    pub(super) fn pollice(&self) -> bool {
+        self.forma == Forma::Telefono && self.ingressi.tocco
+    }
+
+    /// Altezza della barra dei verbi sotto il pollice, disegnata da `paint_head`.
+    fn thumb_h(&self, i: usize) -> i32 {
+        if self.pollice() && !self.wins[i].app.head().is_empty() {
+            self.th.head_h
         } else {
             0
         }
@@ -104,9 +123,12 @@ impl Desk {
         if matches!(self.overlay, Overlay::Menu(_) | Overlay::Context) && self.menu_owner == Some(self.wins[i].id) {
             return vec![("↑ ↓", "Scorri"), ("Invio", "Scegli"), ("Esc", "Chiudi")];
         }
-        // Col tocco niente tasti da ricordare: restano eco e stato.
+        // Col tocco niente tasti da ricordare: restano eco e stato. Col pad, i suoi tasti.
         if self.ingressi.tocco {
             return Vec::new();
+        }
+        if self.ingressi.pad {
+            return vec![("A", "Scegli"), ("B", "Indietro"), ("Start", "Menu")];
         }
         let app = self.wins[i].app.kind();
         let v: Vec<(&str, &str)> = self.aiuto.used.iter().rev().filter(|u| u.app == app && u.n > u.n0 && !u.key.is_empty()).take(4).map(|u| (u.key.as_str(), u.label.as_str())).collect();
@@ -121,7 +143,7 @@ impl Desk {
     /// riga l'eco è un cartellino d'inchiostro in fondo al foglio.
     pub(super) fn paint_foot(&self, p: &mut Painter, i: usize) {
         let th = self.th;
-        let (f, h, fs) = (self.wins[i].frame, self.foot_h(i), th.fs_small);
+        let (f, h, t, fs) = (self.wins[i].frame, self.status_h(i), self.thumb_h(i), th.fs_small);
         let echo = self.aiuto.echo.as_ref().filter(|e| e.0 == self.wins[i].id).map(|e| e.1.as_str());
         let pill = |p: &mut Painter, cx: i32, cy: i32, t: &str| {
             let w = p.text_w_ex(fs, t, Face::Ui, Weight::Medium) + 20;
@@ -132,11 +154,11 @@ impl Desk {
         };
         if h == 0 {
             if let Some(e) = echo {
-                pill(p, f.cx(), f.b() - fs - 10, e);
+                pill(p, f.cx(), f.b() - t - fs - 10, e);
             }
             return;
         }
-        let r = Rect::new(f.x, f.b() - h, f.w, h);
+        let r = Rect::new(f.x, f.b() - t - h, f.w, h);
         p.fill(r, th.toolbar);
         p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
         let ty = r.y + (r.h - fs * 5 / 4) / 2;
