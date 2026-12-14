@@ -14,6 +14,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Apri il terminale qui", "Apre il terminale in questa cartella", "console shell comandi"),
     ("Avanti", "Rifà il passo dopo Indietro", "successivo forward"),
     ("Blocca schermo", "Chiede la password per tornare al lavoro", "lock blocca pausa"),
+    ("Cambia persona", "Torna all'accesso per entrare come un'altra persona", "utente account persona esci logout"),
     ("Cambia sfondo", "Sceglie l'immagine del tavolo", "sfondo wallpaper immagine scrivania"),
     ("Cattura", "Fotografa o registra lo schermo, una finestra o una zona", "screenshot istantanea schermata stamp registra video"),
     ("Cerca", "Cerca per nome o nel contenuto", "trova filtra find"),
@@ -33,6 +34,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Informazioni", "Mostra i dettagli", "info proprietà dettagli"),
     ("Ingrandisci", "Rende più grande", "zoom più"),
     ("Ingrandisci miniature", "Miniature più grandi", "zoom più"),
+    ("Invia a", "Manda una copia in un altro posto", "condividi manda copia share"),
     ("Massimizza", "Allarga la finestra a tutto il tavolo", "ingrandisci zoom"),
     ("Mostra i file nascosti", "Mostra anche i file che iniziano con il punto", "nascosti punto hidden"),
     ("Mostra tutte le finestre", "Mostra le finestre dell'app", "finestre panoramica"),
@@ -59,6 +61,8 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Svuota il Cestino", "Elimina per sempre ciò che è nel Cestino", "elimina cancella pulisci"),
     ("Taglia", "Toglie la scelta e la mette negli appunti", "cut sposta"),
     ("Tavoli", "Mostra tutti i tavoli e le loro finestre", "scrivanie spazi panoramica desktop virtuali"),
+    ("Tavolo successivo", "Porta il foglio sul tavolo seguente", "sposta tavolo spazio scrivania"),
+    ("Termina", "Chiude subito il foglio, senza Annulla", "forza chiudi uccidi kill bloccata"),
     ("Terminale", "Mostra il terminale nella cartella", "console shell comandi"),
     ("Togli", "Toglie dall'elenco", "rimuovi"),
     ("Uscita forzata dalle applicazioni", "Chiude un'app che non risponde", "forza termina bloccata kill"),
@@ -67,8 +71,25 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Zoom indietro", "Rimpicciolisce la vista", "riduci meno"),
 ];
 
-/// Nessun verbo nell'elenco.
+/// Nessun verbo nell'elenco (e nessuna direzione nella rosa).
 pub const NONE: u8 = u8::MAX;
+
+/// Direzione dritta nella rosa dei verbi (§4): 0 su avvicina, 2 destra manda altrove, 4 giù toglie
+/// di mezzo, 6 sinistra spiega. Le diagonali (1, 3, 5, 7) le sceglie l'app con `MenuItem::to`.
+pub fn dir(label: &str) -> u8 {
+    match label.trim_end_matches('…') {
+        "Apri" | "Nuova finestra" => 0,
+        "Invia a" => 2,
+        "Sposta nel Cestino" | "Chiudi" | "Togli dai Luoghi" | "Togli dall'Orizzonte" => 4,
+        "Informazioni" | "Proprietà" => 6,
+        _ => NONE,
+    }
+}
+
+/// Verbi che non si possono annullare: mai su una diagonale del ventaglio.
+pub fn irreversible(v: u8) -> bool {
+    VERBS.get(v as usize).is_some_and(|e| matches!(e.0, "Elimina" | "Esci" | "Svuota il Cestino" | "Termina"))
+}
 
 /// Indice del verbo per l'etichetta (prima intera, poi la prima parola).
 pub fn find(label: &str) -> u8 {
@@ -94,5 +115,7 @@ mod tests {
         assert_eq!(of(find("Apri con Anteprima")).0, of(find("Apri")).0);
         assert_eq!(of(find("Riduci miniature")).0, "Miniature più piccole");
         assert_eq!(find("Casa"), NONE);
+        assert_eq!((dir("Proprietà"), dir("Apri con Anteprima"), dir("Informazioni su HaikuOS")), (6, NONE, NONE));
+        assert!(irreversible(find("Termina")) && !irreversible(find("Duplica qui")));
     }
 }

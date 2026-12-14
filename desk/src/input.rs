@@ -38,6 +38,8 @@ pub enum Key {
     F(u8),
     /// Stamp (Print Screen): verbo Cattura.
     Print,
+    /// Tasto Menu: la lista del tasto destro per l'oggetto scelto (come Maiusc+F10).
+    Menu,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -136,6 +138,7 @@ impl Ps2 {
                 0x35 => Key::Char('/'),
                 // Stamp: E0 2A E0 37 (il finto Maiusc E0 2A si ignora).
                 0x37 => Key::Print,
+                0x5D => Key::Menu,
                 _ => return None,
             }
         } else {

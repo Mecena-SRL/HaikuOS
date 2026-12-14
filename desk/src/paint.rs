@@ -308,6 +308,52 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Ventaglio (rosa dei verbi): disco di raggio `r` con buco `r0` (logici, centro `cx`, `cy`),
+    /// otto spicchi `fill[d]` (0 = su, in senso orario) divisi da righe `line`. Solo interi
+    /// (il kernel non ha la virgola mobile): coordinate doppie per il centro del pixel, la
+    /// radice quadrata solo sui due bordi.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rose(&mut self, cx: i32, cy: i32, r: i32, r0: i32, fill: &[Color; 8], hole: Color, line: Color) {
+        let (ox, oy, r, r0) = (self.dx(cx), self.dy(cy), self.d(r), self.d(r0));
+        let cl = Rect::new(ox - r - 1, oy - r - 1, r * 2 + 2, r * 2 + 2).intersect(&self.clip);
+        // Bande dei bordi in unità doppie al quadrato: fuori di `inner..outer` non serve la radice.
+        let (outer, inner, hin, hout) = (4 * (r - 1) * (r - 1), 4 * (r0 + 1) * (r0 + 1), 4 * (r0 - 1).max(0).pow(2), 4 * (r + 1) * (r + 1));
+        for y in cl.y..cl.b() {
+            let o = y as usize * self.stride;
+            let dy = 2 * (y - oy) + 1;
+            for x in cl.x..cl.r() {
+                let dx = 2 * (x - ox) + 1;
+                let q = dx * dx + dy * dy;
+                if q >= hout {
+                    continue;
+                }
+                if q < hin {
+                    self.put(o + x as usize, hole, 255);
+                    continue;
+                }
+                let (ax, ay) = (dx.abs(), dy.abs());
+                // Righe tra gli spicchi: distanza dalle due rette (tan 67,5° e 22,5°), mezzo pixel pieno.
+                let e = ((ay * 256 - ax * 618).abs() * 255 / 669).min((ay * 256 - ax * 106).abs() * 255 / 277);
+                let mut c = if e < 255 { line } else { fill[rose_dir(dx, dy)] };
+                let mut cov = 255;
+                if q > outer || q < inner {
+                    let d = isqrt(q as u32 * 64) as i32; // 16 × distanza in pixel
+                    if q > outer {
+                        c = line;
+                        cov = (r * 16 - d + 8).clamp(0, 16) as u32 * 255 / 16;
+                    } else if d < r0 * 16 + 8 {
+                        // Bordo del buco: riga, e dentro il buco sfumato.
+                        let a = (r0 * 16 + 8 - d).clamp(0, 16) as u32 * 255 / 16;
+                        self.put(o + x as usize, line, 255);
+                        self.put(o + x as usize, hole, a);
+                        continue;
+                    }
+                }
+                self.put(o + x as usize, c, cov);
+            }
+        }
+    }
+
     pub fn circle(&mut self, cx: i32, cy: i32, rad: i32, c: Color) {
         self.rrect(Rect::new(cx - rad, cy - rad, rad * 2, rad * 2), rad, c);
     }
@@ -628,5 +674,23 @@ impl<'a> Painter<'a> {
         let w = self.text_w_ex(size, s, face, wt).min(r.w);
         let y = r.y + (r.h - size * 5 / 4) / 2;
         self.fit_ex(r.x + (r.w - w) / 2, y, size, s, c, r.w, face, wt);
+    }
+}
+
+/// Direzione della rosa per lo spostamento (dx, dy), y in giù: 0 su, poi in senso orario
+/// (1 su-destra, 2 destra, ... 7 su-sinistra). Spicchi di 45° centrati sugli assi; solo interi.
+pub fn rose_dir(dx: i32, dy: i32) -> usize {
+    let (ax, ay) = (dx.abs(), dy.abs());
+    if ay * 256 > ax * 618 {
+        if dy < 0 { 0 } else { 4 }
+    } else if ay * 256 < ax * 106 {
+        if dx > 0 { 2 } else { 6 }
+    } else {
+        match (dx > 0, dy < 0) {
+            (true, true) => 1,
+            (true, false) => 3,
+            (false, false) => 5,
+            (false, true) => 7,
+        }
     }
 }

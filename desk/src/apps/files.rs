@@ -93,6 +93,8 @@ enum Op {
 enum Act {
     Go(Id),
     Drop(bool),
+    /// «Invia a…»: una copia della scelta in questa cartella.
+    Send(Id),
     Cancel,
 }
 
@@ -889,6 +891,10 @@ impl Files {
                 if self.pane().dir == d {
                     self.pane_mut().sel = new;
                 }
+            }
+            (Act::Send(d), _) => {
+                let ids = self.pane().sel.clone();
+                self.transfer(cx, &ids, d, true);
             }
             _ => {}
         }
@@ -1835,7 +1841,7 @@ impl App for Files {
                 if i == pp.sel {
                     p.rrect(ir, 5, fade(th.accent, 56));
                 }
-                if let Act::Go(_) = a {
+                if let Act::Go(_) | Act::Send(_) = a {
                     draw_sym(p, cx.icons, Sym::Folder, Rect::new(ir.x + 8, ir.cy() - 7, 14, 14), th.accent);
                 }
                 p.text_fit(ir.x + 30, ir.y + (rh - th.fs * 5 / 4) / 2, th.fs, label, th.text, ir.w - 40, Weight::Regular);
@@ -2651,8 +2657,25 @@ impl App for Files {
                     cx.reqs.push(Req::OpenWith(AppKind::Preview, s));
                 }
             }
+            // «Invia a…» (destra nella rosa): l'altra vista e i luoghi di casa.
+            210 => {
+                let here = self.pane().dir;
+                let t = self.tab();
+                let other = (t.panes.len() > 1).then(|| t.panes[1 - t.active].dir).filter(|&d| d < VIRT && d != here);
+                let mut items: Vec<(String, Act)> = other.map(|d| ("Altra vista".into(), Act::Send(d))).into_iter().collect();
+                let fs = &*cx.fs;
+                items.extend([fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().filter(|&d| d != here).map(|d| (Self::dir_name(fs, d), Act::Send(d))));
+                self.popup = Some(Popup { at: self.mouse, items, sel: 0, r: Rect::default() });
+            }
             _ => {}
         }
+    }
+
+    /// Tasto Menu: sul file scelto, altrimenti sul vuoto in fondo alla vista.
+    fn anchor(&self) -> Option<(i32, i32)> {
+        let p = self.pane();
+        let r = p.sel.last().and_then(|s| p.cells.iter().find(|c| c.0 == *s)).map_or(Rect::new(p.rect.r() - 8, p.rect.b() - 8, 1, 1), |c| c.1);
+        Some((r.cx(), r.cy()))
     }
 
     fn context(&mut self, cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
@@ -2681,22 +2704,25 @@ impl App for Files {
                 }
                 let dir = cx.fs.node(id).is_dir();
                 self.ctx_id = dir.then_some(id);
+                // Rosa dei verbi: dritte del sistema (Apri, Invia a…, Cestino, Proprietà); le
+                // diagonali sono di File (apri con, rinomina, duplica, copia), mai irreversibili.
                 let mut v = vec![MenuItem::new("Apri", "Invio", 201).sym(Sym::Folder)];
                 if dir {
-                    v.push(MenuItem::new("Apri in una nuova scheda", "", 153).sym(Sym::Tabs));
+                    v.push(MenuItem::new("Apri in una nuova scheda", "", 153).sym(Sym::Tabs).to(7));
                     v.push(MenuItem::new("Apri in una nuova finestra", "", 154).sym(Sym::Window));
                 } else {
-                    v.push(MenuItem::new("Apri con Anteprima", "", 209).sym(Sym::Eye));
+                    v.push(MenuItem::new("Apri con Anteprima", "", 209).sym(Sym::Eye).to(7));
                     v.push(MenuItem::new("Anteprima rapida", "Spazio", 202).sym(Sym::Eye));
                 }
                 v.push(MenuItem::sep());
                 if in_trash {
                     v.push(MenuItem::new("Ripristina", "", 208).sym(Sym::Back));
                 } else {
+                    v.push(MenuItem::new("Invia a…", "", 210).sym(Sym::Share));
                     v.push(MenuItem::new("Taglia", "Ctrl X", 110));
-                    v.push(MenuItem::new("Copia", "Ctrl C", 206).sym(Sym::Doc));
-                    v.push(MenuItem::new("Rinomina…", "F2", 203).sym(Sym::Brush));
-                    v.push(MenuItem::new("Duplica qui", "Ctrl D", 204).sym(Sym::Plus));
+                    v.push(MenuItem::new("Copia", "Ctrl C", 206).sym(Sym::Doc).to(5));
+                    v.push(MenuItem::new("Rinomina…", "F2", 203).sym(Sym::Brush).to(1));
+                    v.push(MenuItem::new("Duplica qui", "Ctrl D", 204).sym(Sym::Plus).to(3));
                     v.push(MenuItem::new("Sposta nel Cestino", "Canc", 205).sym(Sym::Trash));
                 }
                 if sp && !in_trash {

@@ -570,6 +570,57 @@ fn main() {
         d.event(haiku_desk::input::Event::Button { left: true, right: false, middle: false });
         shot(&mut d, &dir, "desk_finestra_sigillo");
     }
+    if want("ventaglio") {
+        // Fase 5, rosa dei verbi: lista con la bussola (tasto Menu), ventaglio del file (tasto
+        // destro tenuto), ventaglio del foglio (sigillo tenuto), schermata del sistema.
+        use haiku_desk::input::Event;
+        let mut d = new(10);
+        let pics = d.fs.pictures;
+        let id = d.open(AppKind::Files, Some(pics));
+        let e = d.open(AppKind::Editor, None);
+        d.minimize(e);
+        d.zoom(id);
+        d.settle();
+        let mut scratch = vec![0u32; (d.dw * d.dh) as usize];
+        d.frame(&mut scratch, d.dw as usize);
+        for _ in 0..30 {
+            d.key(Key::Right, Mods::NONE);
+            if d.app_of(id).unwrap().selected().is_some_and(|s| !d.fs.node(s).is_dir()) {
+                break;
+            }
+        }
+        d.frame(&mut scratch, d.dw as usize);
+        d.key(Key::Menu, Mods::NONE);
+        shot(&mut d, &dir, "desk_bussola");
+        d.key(Key::Esc, Mods::NONE);
+        let (x, y) = d.app_of(id).unwrap().anchor().unwrap();
+        d.pointer(x, y);
+        d.event(Event::Button { left: false, right: true, middle: false });
+        d.settle();
+        d.pointer(d.mx + 34, d.my - 34);
+        shot(&mut d, &dir, "desk_ventaglio");
+        d.key(Key::Esc, Mods::NONE);
+        d.event(Event::Button { left: false, right: false, middle: false });
+        let r = d.horizon_tab(e).unwrap();
+        d.click(r.cx(), r.cy());
+        d.settle();
+        if d.w >= 900 {
+            d.set_frame(e, haiku_desk::geom::Rect::new(d.w / 5, d.h / 6, d.w * 55 / 100, d.h * 6 / 10));
+        }
+        let fe = d.frame_of(e).unwrap();
+        let hh = d.th.head_h;
+        d.pointer(fe.r() - hh / 2 - 6, fe.y + hh / 2);
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.settle();
+        d.pointer(d.mx, d.my + 50);
+        shot(&mut d, &dir, "desk_ventaglio_foglio");
+        d.key(Key::Esc, Mods::NONE);
+        d.event(Event::Button { left: false, right: false, middle: false });
+        d.open(AppKind::Terminal, None);
+        d.key(Key::Delete, Mods { shift: false, ctrl: true, alt: true, sup: false });
+        d.pointer(d.w / 2, d.h - 20);
+        shot(&mut d, &dir, "desk_sistema");
+    }
     if want("night") {
         // La sera la carta si scalda; lo scuro (la notte) resta a scelta.
         let mut d = new(22);
