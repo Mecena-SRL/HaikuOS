@@ -37,6 +37,8 @@ pub enum DockPos {
     /// Pannello in basso a tutta larghezza, fluttuante (KDE Plasma 6).
     Panel,
     Right,
+    /// Orizzonte (Carta e luce): linguette dei fogli aperti del tavolo, preferiti a sinistra.
+    Horizon,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -334,6 +336,10 @@ impl Config {
         c.global_menu = false;
         c.buttons = ButtonStyle::Flat;
         c.buttons_left = false;
+        // Orizzonte al posto del dock (14/12/2026): niente ingrandimento, rimbalzi o puntini.
+        c.dock = DockPos::Horizon;
+        c.magnify = 100;
+        c.dock_minimized = false;
         c
     }
 
@@ -352,9 +358,9 @@ impl Config {
             switcher: Switcher::CmdTab,
             bar: Bar::TopFixed,
             clock: Clock::TimeDate,
-            dock: DockPos::Floating,
+            dock: DockPos::Horizon,
             dock_hide: DockHide::Fullscreen,
-            magnify: 150,
+            magnify: 100,
             launch: Launch::Bounce,
             desktop_icons: true,
             wallpaper: Wallpaper::Dynamic,
@@ -376,7 +382,7 @@ impl Config {
             task_line: false,
             dock_start: false,
             dock_trash: true,
-            dock_minimized: true,
+            dock_minimized: false,
             dynamic_spaces: true,
             hot_corner: true,
             full_space: true,
@@ -395,6 +401,9 @@ impl Config {
         self.spaces = spaces;
         match k {
             1 => {
+                self.dock = DockPos::Floating;
+                self.magnify = 150;
+                self.dock_minimized = true;
                 self.clock_center = false;
                 self.status_pill = false;
                 self.notif_top = false;

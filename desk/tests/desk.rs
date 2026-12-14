@@ -22,9 +22,9 @@ fn configurator_answers_drive_the_config() {
     assert_eq!(c.title, TitleAlign::Toolbar); // q001
     assert!(!c.buttons_left);
     assert_eq!(c.buttons, ButtonStyle::Flat);
-    assert_eq!(c.dock, DockPos::Floating); // q032
+    assert_eq!(c.dock, DockPos::Horizon, "Orizzonte al posto del dock (14/12/2026)");
     assert_eq!(c.switcher, Switcher::CmdTab); // q026
-    assert!(c.magnify > 100); // q034
+    assert_eq!(c.magnify, 100, "niente ingrandimento");
     assert!(!c.global_menu && c.clock_center && c.status_pill && c.activities, "barra del sistema come GNOME, menu nel ☰");
     assert!(c.search_preview, "Spotlight con anteprima (q045)");
     assert!(!c.blur && c.tiling && c.spring, "Carta e luce: niente vetro sfocato");
@@ -323,6 +323,34 @@ fn launchpad_folders_by_dragging_one_app_onto_another() {
     d.drag_mouse(a.cx(), a.cy() - 10, b.cx(), b.cy() - 10);
     assert_eq!(d.lp.len(), n - 1);
     assert!(d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::Folder { apps, .. } if apps.len() == 2)));
+}
+
+#[test]
+fn horizon_tabs_are_the_open_sheets() {
+    let mut d = desk(1280, 800);
+    let a = d.open(AppKind::Files, None);
+    let b = d.open(AppKind::Editor, None);
+    d.settle();
+    let (ta, tb) = (d.horizon_tab(a).unwrap(), d.horizon_tab(b).unwrap());
+    assert!(ta.x < tb.x && ta.y == tb.y, "una linguetta per foglio, in ordine di apertura");
+    assert!(d.work().b() <= ta.y, "le finestre non coprono l'Orizzonte");
+    // Clic sulla linguetta: il foglio torna davanti; sul foglio davanti: si posa.
+    d.click(ta.cx(), ta.cy());
+    assert_eq!(d.active_app(), Some(AppKind::Files));
+    d.click(ta.cx(), ta.cy());
+    d.settle();
+    assert_eq!(d.active_app(), Some(AppKind::Editor), "Files ridotto");
+    assert!(d.horizon_tab(a).is_some(), "il foglio ridotto resta sull'Orizzonte");
+    // Altro tavolo: niente linguette dei fogli del primo.
+    d.key(Key::Right, Mods { ctrl: true, sup: true, ..Mods::NONE });
+    d.settle();
+    assert!(d.horizon_tab(a).is_none() && d.horizon_tab(b).is_none());
+    // Tasto destro su una linguetta: il menu della finestra.
+    d.key(Key::Left, Mods { ctrl: true, sup: true, ..Mods::NONE });
+    d.settle();
+    let tb = d.horizon_tab(b).unwrap();
+    d.right(tb.cx(), tb.cy());
+    assert_eq!(d.overlay, Overlay::Context);
 }
 
 #[test]

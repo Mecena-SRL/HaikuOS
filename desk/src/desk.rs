@@ -124,6 +124,8 @@ enum DockItem {
     Pager(usize),
     /// Mostra la scrivania (riduce o ripristina tutte le finestre).
     ShowDesk,
+    /// Linguetta dell'Orizzonte: un foglio (finestra) del tavolo.
+    Sheet(u32),
 }
 
 /// Orario corrente (ora locale).
@@ -358,7 +360,7 @@ impl Desk {
             expose: None,
             last_click: (0, 0, 0, 0),
             drag: Drag::None,
-            pinned: vec![AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Studio, AppKind::Settings],
+            pinned: vec![AppKind::Files, AppKind::Browser, AppKind::Documents, AppKind::Music],
             bounce: Vec::new(),
             mru: Vec::new(),
             switch_sel: 0,
@@ -490,6 +492,7 @@ impl Desk {
             DockPos::Left => self.mx < 6 || (self.mx < self.cfg.dock_size + 30 && self.my > self.th.bar_h),
             DockPos::Right => self.mx > self.w - 7 || (self.mx > self.w - self.cfg.dock_size - 30 && self.my > self.th.bar_h),
             DockPos::Panel => self.my > self.h - self.panel_h() - 12,
+            DockPos::Horizon => self.my > self.h - self.horizon_h() - 4,
             DockPos::Top => self.my < self.th.bar_h + 6,
             _ => self.my > self.h - 6 || (self.my > self.h - self.cfg.dock_size - 30),
         }
@@ -504,6 +507,7 @@ impl Desk {
             DockPos::Right => Rect::new(0, top, self.w - if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, self.h - top),
             DockPos::Top => Rect::new(0, top + ds, self.w, self.h - top - ds),
             DockPos::Panel => Rect::new(0, top, self.w, self.h - top - self.panel_h() - 12),
+            DockPos::Horizon => Rect::new(0, top, self.w, self.h - top - if matches!(self.cfg.dock_hide, DockHide::Auto | DockHide::Dodge) { 0 } else { self.horizon_h() }),
             _ => Rect::new(0, top, self.w, self.h - top - if matches!(self.cfg.dock_hide, DockHide::Auto | DockHide::Dodge) { 0 } else { ds }),
         }
     }
@@ -1233,6 +1237,9 @@ impl Desk {
         if self.cfg.dock == DockPos::Panel {
             return self.panel_layout();
         }
+        if self.cfg.dock == DockPos::Horizon {
+            return self.horizon_layout();
+        }
         let items = self.dock_items();
         let base = self.cfg.dock_size;
         let gap = (base / 8).max(3);
@@ -1255,7 +1262,7 @@ impl Desk {
             DockPos::Right => self.w - base - 2 * pad - 6,
             DockPos::Top => self.th.bar_h + 6,
             DockPos::Bottom => self.h - base - 2 * pad,
-            DockPos::Floating | DockPos::Panel => self.h - base - 2 * pad - 8,
+            DockPos::Floating | DockPos::Panel | DockPos::Horizon => self.h - base - 2 * pad - 8,
         };
         // Posizioni base e ingrandimento graduale (q034) attorno al puntatore.
         let mut pos = start + pad;
@@ -1337,6 +1344,45 @@ impl Desk {
         (v, bar)
     }
 
+    /// Orizzonte (Carta e luce, fase 3): striscia di carta lungo il bordo basso. A sinistra Indice e
+    /// preferiti, a destra il Cestino, in mezzo una linguetta per ogni foglio del tavolo, in ordine
+    /// di apertura (ridotti compresi).
+    fn horizon_layout(&self) -> (Vec<(DockItem, Rect)>, Rect) {
+        let hh = self.horizon_h();
+        let bar = Rect::new(0, self.h - hh, self.w, hh);
+        let k = hh - 8;
+        let y = bar.y + 4;
+        let mut v = vec![(DockItem::Launchpad, Rect::new(6, y, k, k))];
+        let mut x = k + 14;
+        for &a in &self.pinned {
+            v.push((DockItem::App(a), Rect::new(x, y, k, k)));
+            x += k + 4;
+        }
+        let mut rx = bar.r() - 6;
+        if self.cfg.dock_trash {
+            rx -= k;
+            v.push((DockItem::Trash, Rect::new(rx, y, k, k)));
+            rx -= 8;
+        }
+        let mut ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))).map(|w| w.id).collect();
+        ids.sort_unstable();
+        x += 8;
+        let n = ids.len().max(1) as i32;
+        let tw = ((rx - x) / n - 4).min(if self.w < 800 { 140 } else { 220 }).max(k + 8);
+        for id in ids {
+            if x + tw > rx {
+                break;
+            }
+            v.push((DockItem::Sheet(id), Rect::new(x, bar.y + 3, tw, hh - 3)));
+            x += tw + 4;
+        }
+        (v, bar)
+    }
+
+    fn horizon_h(&self) -> i32 {
+        if self.h < 400 { 26 } else { 38 }
+    }
+
     fn panel_h(&self) -> i32 {
         if self.h < 400 { (self.cfg.dock_size + 4).max(26) } else { (self.cfg.dock_size - 4).max(30) }
     }
@@ -1348,7 +1394,7 @@ impl Desk {
 
     fn dock_rect_of_window(&self, id: u32) -> Rect {
         let (items, dock) = self.dock_layout();
-        items.iter().find(|(d, _)| matches!(d, DockItem::Minimized(x) if *x == id)).map(|(_, r)| *r).unwrap_or(Rect::new(dock.r() - 80, dock.y, 40, 40))
+        items.iter().find(|(d, _)| matches!(d, DockItem::Minimized(x) | DockItem::Sheet(x) if *x == id)).map(|(_, r)| *r).unwrap_or(Rect::new(dock.r() - 80, dock.y, 40, 40))
     }
 
     // ---------------------------------------------------------------- input
@@ -2029,7 +2075,7 @@ impl Desk {
                         v.push(MenuItem::new("Mostra tutte le finestre", "", 903));
                     }
                     v.push(MenuItem::sep());
-                    v.push(if self.pinned.contains(&k) { MenuItem::new("Togli dal Dock", "", 905) } else { MenuItem::new("Mantieni nel Dock", "", 904) });
+                    v.push(if self.pinned.contains(&k) { MenuItem::new("Togli dall'Orizzonte", "", 905) } else { MenuItem::new("Fissa sull'Orizzonte", "", 904) });
                     v.push(MenuItem::new("Impostazioni del Dock…", "", 906));
                     if self.running(k) {
                         v.push(MenuItem::sep());
@@ -2038,6 +2084,13 @@ impl Desk {
                     self.ctx_target = k as u8;
                     let n = v.len() as i32;
                     self.open_context(v, r.x, r.y - 8 - v_len(&self.th, n), None);
+                } else if let Some((DockItem::Sheet(id), r)) = items.iter().find(|(_, r)| r.contains(x, y)).copied() {
+                    // Linguetta: il menu della finestra (riduci, massimizza, affianca, tavolo, chiudi).
+                    if let Some(i) = self.index(id) {
+                        let v = self.window_menu(i);
+                        let n = v.len() as i32;
+                        self.open_context(v, r.x, r.y - 8 - v_len(&self.th, n), Some(id));
+                    }
                 } else if let Some((DockItem::Trash, r)) = items.iter().find(|(_, r)| r.contains(x, y)).copied() {
                     let v = vec![MenuItem::new("Apri", "", 910), MenuItem::new("Svuota il Cestino", "", 911).enabled(!self.fs.trash_items().is_empty())];
                     self.open_context(v, r.x, r.y - 8 - v_len(&self.th, 2), None);
@@ -2674,6 +2727,8 @@ impl Desk {
     fn menu_action(&mut self, id: u16) {
         self.scene_ok = false;
         let top = self.top_index().map(|i| self.wins[i].id);
+        // Voci della finestra: quella del menu (linguetta, titolo) o quella davanti.
+        let tgt = self.menu_owner.or(top);
         match id {
             1 | 924 => {
                 self.open(AppKind::About, None);
@@ -2696,8 +2751,13 @@ impl Desk {
                 let k = self.active_app().unwrap_or(AppKind::Files);
                 self.open(k, None);
             }
-            12 | 20 => {
+            12 => {
                 if let Some(t) = top {
+                    self.minimize(t);
+                }
+            }
+            20 => {
+                if let Some(t) = tgt {
                     self.minimize(t);
                 }
             }
@@ -2707,17 +2767,17 @@ impl Desk {
                 }
             }
             21 => {
-                if let Some(t) = top {
+                if let Some(t) = tgt {
                     self.zoom(t);
                 }
             }
             22 => {
-                if let Some(t) = top {
+                if let Some(t) = tgt {
                     self.toggle_full(t);
                 }
             }
             23 | 24 => {
-                if let Some(t) = top {
+                if let Some(t) = tgt {
                     self.tile(t, (id - 23) as u8);
                 }
             }
@@ -2810,6 +2870,14 @@ impl Desk {
                 self.open(AppKind::Files, Some(t));
             }
             DockItem::Minimized(id) => self.focus_id(id),
+            // Linguetta: il foglio davanti si posa sull'Orizzonte, gli altri tornano davanti.
+            DockItem::Sheet(id) => {
+                if self.top_index().map(|i| self.wins[i].id) == Some(id) {
+                    self.minimize(id);
+                } else {
+                    self.focus_id(id);
+                }
+            }
             DockItem::Pager(sp) => self.go_space(sp),
             DockItem::ShowDesk => {
                 let ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space && !w.min).map(|w| w.id).collect();
@@ -3320,7 +3388,7 @@ impl Desk {
             }
             return;
         }
-        if self.cfg.activities && y > self.h - self.panel_h() - 14 && self.cfg.dock == DockPos::Panel {
+        if self.cfg.activities && self.dock_layout().1.contains(x, y) && matches!(self.cfg.dock, DockPos::Panel | DockPos::Horizon) {
             // Il pannello resta usabile nelle Attività.
             self.overlay = Overlay::None;
             let (items, _) = self.dock_layout();
@@ -4041,6 +4109,9 @@ impl Desk {
         if self.cfg.dock == DockPos::Panel {
             return self.paint_panel(p);
         }
+        if self.cfg.dock == DockPos::Horizon {
+            return self.paint_horizon(p);
+        }
         let th = self.th;
         let (items, dock) = self.dock_layout();
         let base = self.cfg.dock_size;
@@ -4079,7 +4150,7 @@ impl Desk {
                 DockItem::Launchpad => draw_app(p, &mut self.icons, AppIcon::Launchpad, r),
                 DockItem::App(k) => draw_app(p, &mut self.icons, k.icon(), r),
                 DockItem::Trash => draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r),
-                DockItem::Pager(_) | DockItem::ShowDesk => {}
+                DockItem::Pager(_) | DockItem::ShowDesk | DockItem::Sheet(_) => {}
                 DockItem::Minimized(id) => {
                     if let Some(i) = self.index(*id) {
                         p.rrect(r.inset(r.w / 10), 4, th.window);
@@ -4252,12 +4323,79 @@ impl Desk {
                     }
                     draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r.inset(r.w / 10));
                 }
-                DockItem::Minimized(_) => {}
+                DockItem::Minimized(_) | DockItem::Sheet(_) => {}
             }
         }
         if let Some((r, label)) = tip {
             let tw = p.text_w(th.fs_small, &label);
             let lr = Rect::new((r.cx() - tw / 2 - 8).clamp(4, self.w - tw - 20), bar.y - 30, tw + 16, 22);
+            self.panel(p, lr, 6);
+            p.text(lr.x + 8, lr.y + (22 - th.fs_small * 5 / 4) / 2, th.fs_small, &label, th.text);
+        }
+    }
+
+    /// Orizzonte: carta lungo il bordo basso, linguette dei fogli (il foglio davanti è carta chiara con
+    /// il filo del sigillo, i ridotti hanno il nome attenuato). Niente ingrandimento, rimbalzi o puntini.
+    fn paint_horizon(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let (items, bar) = self.horizon_layout();
+        p.fill(bar, th.glass | 0xFF00_0000);
+        p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
+        let top = self.top_index().map(|i| self.wins[i].id);
+        let mut tip: Option<(Rect, String)> = None;
+        for (it, r) in items.iter() {
+            let r = *r;
+            let hot = r.contains(self.mx, self.my) && self.overlay == Overlay::None;
+            let label = match it {
+                DockItem::Sheet(id) => {
+                    let Some(i) = self.index(*id) else { continue };
+                    let on = top == Some(*id);
+                    let oc = p.clip_to(r);
+                    if on || hot {
+                        p.rrect(Rect::new(r.x, r.y, r.w, r.h + 8), 6, if on { th.window } else { th.hover });
+                    }
+                    if on {
+                        p.fill(Rect::new(r.x + 6, r.y, r.w - 12, 2), th.accent);
+                    }
+                    p.restore(oc);
+                    let ik = r.h * 55 / 100;
+                    draw_app(p, &mut self.icons, self.wins[i].app.kind().icon(), Rect::new(r.x + 7, r.y + (r.h - ik) / 2, ik, ik));
+                    let title = self.wins[i].app.title(&self.fs);
+                    let fg = if self.wins[i].min { th.text3 } else { th.text };
+                    let ty = r.y + (r.h - th.fs_small * 5 / 4) / 2;
+                    p.text_fit(r.x + 12 + ik, ty, th.fs_small, &title, fg, r.w - ik - 18, if on { Weight::Medium } else { Weight::Regular });
+                    continue;
+                }
+                DockItem::Launchpad => {
+                    if hot || matches!(self.overlay, Overlay::Launcher) {
+                        p.rrect(r.inset(-2), 6, th.hover);
+                    }
+                    draw_logo(p, r.inset(r.w / 10), true);
+                    "Indice".to_string()
+                }
+                DockItem::App(k) => {
+                    if hot {
+                        p.rrect(r.inset(-2), 6, th.hover);
+                    }
+                    draw_app(p, &mut self.icons, k.icon(), r.inset(r.w / 10));
+                    k.name().to_string()
+                }
+                DockItem::Trash => {
+                    if hot {
+                        p.rrect(r.inset(-2), 6, th.hover);
+                    }
+                    draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r.inset(r.w / 10));
+                    "Cestino".to_string()
+                }
+                _ => continue,
+            };
+            if hot {
+                tip = Some((r, label));
+            }
+        }
+        if let Some((r, label)) = tip {
+            let tw = p.text_w(th.fs_small, &label);
+            let lr = Rect::new((r.cx() - tw / 2 - 8).clamp(4, self.w - tw - 20), bar.y - 28, tw + 16, 22);
             self.panel(p, lr, 6);
             p.text(lr.x + 8, lr.y + (22 - th.fs_small * 5 / 4) / 2, th.fs_small, &label, th.text);
         }
@@ -5422,6 +5560,11 @@ impl Desk {
         self.dock_layout_raw(false).0.into_iter().find(|(d, _)| matches!(d, DockItem::App(a) if *a == k)).map(|(_, r)| r)
     }
 
+    /// Linguetta dell'Orizzonte di una finestra (prove e anteprime).
+    pub fn horizon_tab(&self, id: u32) -> Option<Rect> {
+        self.dock_layout_raw(false).0.into_iter().find(|(d, _)| matches!(d, DockItem::Sheet(x) if *x == id)).map(|(_, r)| r)
+    }
+
     pub fn double_click(&mut self, x: i32, y: i32) {
         self.pointer(x, y);
         self.press(x, y);
@@ -5670,7 +5813,7 @@ impl Desk {
         let n = 9;
         let w = n * bw + 120;
         let x0 = (self.w - w) / 2;
-        let dock = if matches!(self.cfg.dock, DockPos::Floating | DockPos::Bottom | DockPos::Panel) { self.cfg.dock_size + 24 } else { 0 };
+        let dock = if matches!(self.cfg.dock, DockPos::Floating | DockPos::Bottom | DockPos::Panel | DockPos::Horizon) { self.cfg.dock_size + 24 } else { 0 };
         let y = self.h - dock - 64.min(self.h / 5);
         let mut v = Vec::new();
         for i in 0..7 {
@@ -5841,7 +5984,7 @@ impl Desk {
     fn cap_thumb_rect(&self) -> Rect {
         let w = (self.w / 7).clamp(80, 220);
         let h = w * 2 / 3;
-        Rect::new(self.w - w - 20, self.h - h - 20 - if self.cfg.dock == DockPos::Floating || self.cfg.dock == DockPos::Bottom { self.cfg.dock_size + 24 } else { 0 }, w, h)
+        Rect::new(self.w - w - 20, self.h - h - 20 - if matches!(self.cfg.dock, DockPos::Floating | DockPos::Bottom | DockPos::Horizon) { self.cfg.dock_size + 24 } else { 0 }, w, h)
     }
 
     fn paint_capture(&mut self, p: &mut Painter) {

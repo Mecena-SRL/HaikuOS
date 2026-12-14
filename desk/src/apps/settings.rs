@@ -185,6 +185,7 @@ impl Settings {
             50 => c.hover_symbols = !c.hover_symbols,
             51 => c.buttons = ButtonStyle::Boxed,
             29 => c.dock = DockPos::Panel,
+            28 => c.dock = DockPos::Horizon,
             90..=93 => c.preset((id - 90) as u8),
             60 => c.spaces = (c.spaces + 1).min(9),
             61 => c.spaces = c.spaces.saturating_sub(1).max(1),
@@ -372,7 +373,7 @@ impl App for Settings {
                 let g = group!(4);
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Posizione", "");
                 let bottom = matches!(cfg.dock, DockPos::Floating | DockPos::Bottom);
-                self.choice(p, cx, Rect::new(c.x - 120, c.y, c.w + 120, c.h), &[("Sinistra", 32, cfg.dock == DockPos::Left), ("In basso", 30, bottom), ("Destra", 33, cfg.dock == DockPos::Right), ("Pannello", 29, cfg.dock == DockPos::Panel)]);
+                self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &[("Orizzonte", 28, cfg.dock == DockPos::Horizon), ("Sinistra", 32, cfg.dock == DockPos::Left), ("In basso", 30, bottom), ("Destra", 33, cfg.dock == DockPos::Right), ("Pannello", 29, cfg.dock == DockPos::Panel)]);
                 let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Staccato dai bordi", "Dock fluttuante con margine");
                 self.toggle_at(p, cx, c, cfg.dock == DockPos::Floating, 70);
                 let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro");
