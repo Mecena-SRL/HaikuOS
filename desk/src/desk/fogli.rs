@@ -1,18 +1,40 @@
 //! Fogli (Carta e luce, fase 6, docs/carta-e-luce.md §5): il lavoro si salva da solo dopo una
 //! pausa, chiudere e Ctrl+S sigillano una versione, il glifo dell'intestazione apre il foglietto
-//! del documento (nome, posto, sigilli, permessi). L'app dice solo il suo documento
-//! (`App::autosave`); tempi, sigilli e foglietto sono del sistema.
+//! del documento (nome, posto, sigilli, permessi). L'intestazione la disegna il sistema: linguette
+//! (del foglio o del fascicolo) e al centro la zona libera con i verbi dell'app. Un fascicolo sono
+//! fogli uniti in una cornice: davanti uno, gli altri restano dietro, posati. L'app dice solo il suo
+//! documento (`App::autosave`) e i suoi verbi (`App::head`); il resto è del sistema.
 use super::*;
+use crate::text::Face;
 
 /// Pausa dopo l'ultimo tasto o clic in un foglio, prima di salvarlo.
 const PAUSE: u32 = 1500;
 /// Voci del foglietto: torna al sigillo k (0 = il più recente).
 pub(super) const UNSEAL: u16 = 45;
+/// Voci del fascicolo: porta davanti il foglio k (al massimo 16).
+pub(super) const STACK: u16 = 53;
 
 #[derive(Default)]
 pub(super) struct Fogli {
     /// Foglio toccato per ultimo e quando: si salva dopo `PAUSE`.
     due: Option<(u32, u32)>,
+    /// Ultimo numero di fascicolo dato.
+    pub(super) stacks: u32,
+    /// Foglio sotto il puntatore mentre se ne trascina un altro: al rilascio si uniscono.
+    pub(super) join: Option<u32>,
+}
+
+/// Parte dell'intestazione disegnata, per il clic e «Che cos'è?».
+#[derive(Clone)]
+pub(super) enum Head {
+    /// Glifo del foglio davanti: il foglietto del documento.
+    Glyph,
+    /// Linguetta di un altro foglio del fascicolo.
+    Tab(u32),
+    /// «+N»: l'elenco dei fogli del fascicolo.
+    More,
+    /// Verbo della zona libera.
+    Verb(MenuItem),
 }
 
 impl Desk {
@@ -103,7 +125,7 @@ impl Desk {
         }
         v.push(MenuItem::sep());
         v.push(MenuItem::new("Permessi dell'app", "", 28));
-        let g = self.glyph_rect(&self.wins[i].frame);
+        let g = self.head_rect(i, |h| matches!(h, Head::Glyph)).unwrap_or_else(|| self.glyph_rect(&self.wins[i].frame));
         self.open_context(v, g.x, g.b() + 6, Some(id));
     }
 
@@ -128,5 +150,276 @@ impl Desk {
         let (.., h, m) = crate::fs::date_of(at);
         self.aiuto.echo = Some((id, format!("{} {:02}:{:02}", crate::lang::tr("Tornato al sigillo delle"), h, m), self.now));
         self.scene_ok = false;
+    }
+
+    /// Intestazione del foglio `i`: le linguette (il foglio da solo, o i fogli del fascicolo: al
+    /// massimo 6, poi «+N») con glifo e titolo, poi al centro la zona libera con i verbi dell'app,
+    /// con parola e segno o, se non c'è posto, solo il segno. Ricorda dove ha disegnato ogni parte;
+    /// dà il cartellino del verbo sotto il puntatore, da disegnare sopra il contenuto.
+    pub(super) fn paint_head(&mut self, p: &mut Painter, i: usize, focus: bool) -> Option<(Rect, String)> {
+        let (th, f, mx, my) = (self.th, self.wins[i].frame, self.mx, self.my);
+        let (hh, live) = (th.head_h, p.s >= 200);
+        let hot = |r: &Rect| live && r.contains(mx, my);
+        p.fill(Rect::new(f.x, f.y, f.w, hh), th.toolbar);
+        let end = self.menu_button(&f).map_or(self.lights(&f)[0].x, |m| m.x) - 8;
+        // Verbi: larghezza con la parola e con il solo segno.
+        let (b, fs, gap) = (hh * 6 / 10, th.fs_small, 4);
+        let ik = b * 6 / 10;
+        let verbs: Vec<MenuItem> = self.wins[i].app.head().into_iter().take(3).collect();
+        let full: Vec<i32> = verbs.iter().map(|v| p.text_w(fs, &v.label) + 16 + if v.sym.is_some() { ik + 6 } else { 0 }).collect();
+        let icon: Vec<i32> = verbs.iter().zip(&full).map(|(v, &w)| if v.sym.is_some() { b } else { w }).collect();
+        let sum = |w: &[i32]| w.iter().map(|w| w + gap).sum::<i32>();
+        // Linguette: il foglio davanti resta sempre tra le prime 6.
+        let mut tabs = self.members(i);
+        if tabs.is_empty() {
+            tabs.push(i);
+        }
+        let n = tabs.len();
+        if n > 6 {
+            if !tabs[..6].contains(&i) {
+                tabs[5] = i;
+            }
+            tabs.truncate(6);
+        }
+        let more = if n > 6 { format!("+{}", n - 6) } else { String::new() };
+        let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
+        let (ts, gk) = (th.fs * 110 / 100, hh / 2);
+        let lead = |k: usize| if k == 0 { hh * 3 / 4 } else { 10 };
+        let fixed: i32 = (0..tabs.len()).map(|k| lead(k) + gk + 22).sum::<i32>() + chip;
+        let room = (end - f.x - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
+        let per = if tabs.len() == 1 { room.min(f.w * 45 / 100) } else { room / tabs.len() as i32 };
+        let mut hits = Vec::new();
+        let (mut x, mut paper) = (f.x, None);
+        for (k, &t) in tabs.iter().enumerate() {
+            let title = self.wins[t].app.title(&self.fs);
+            let tw = p.text_w_ex(ts, &title, Face::Title, Weight::Regular).min(per);
+            let r = Rect::new(x, f.y, lead(k) + gk + 22 + tw, hh);
+            let g = Rect::new(x + lead(k), f.y + hh / 4, gk, gk);
+            if t == i {
+                if focus {
+                    // La linguetta di carta del foglio davanti.
+                    let ext = Rect::new(r.x, r.y, r.w, hh + th.radius + 2);
+                    p.rrect(ext, th.radius, th.window);
+                    p.stroke(ext, th.radius, 1, th.sep);
+                    p.fill(Rect::new(ext.x + 1, f.y + hh - 1, ext.w - 2, ext.h - hh + 1), th.window);
+                    paper = Some(r);
+                }
+                if hot(&g.inset(-4)) {
+                    p.rrect(g.inset(-4), 4, th.hover);
+                }
+                hits.push((g.inset(-4), Head::Glyph));
+            } else {
+                if hot(&r) {
+                    p.rrect(r.inset_xy(2, 4), 6, th.hover);
+                } else if tabs.get(k + 1).is_some_and(|&u| u != i) {
+                    p.fill(Rect::new(r.r(), f.y + hh / 4, 1, hh / 2), th.sep);
+                }
+                hits.push((r, Head::Tab(self.wins[t].id)));
+            }
+            draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g);
+            let c = if !focus { th.text3 } else if t == i { th.text } else { th.text2 };
+            p.title_fit(g.r() + 8, f.y + (hh - ts * 5 / 4) / 2, ts, &title, c, per);
+            x = r.r();
+        }
+        if chip > 0 {
+            let r = Rect::new(x + 6, f.y + (hh - b) / 2, chip - 6, b);
+            p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 16) });
+            p.text_center(r, fs, &more, th.text2, Weight::Medium);
+            hits.push((r, Head::More));
+            x = r.r();
+        }
+        let (a, z) = paper.map_or((f.x, f.x), |r: Rect| (r.x, r.r()));
+        p.fill(Rect::new(f.x, f.y + hh - 1, a - f.x, 1), th.sep);
+        p.fill(Rect::new(z, f.y + hh - 1, f.r() - z, 1), th.sep);
+        // Zona libera, al centro del foglio se c'è posto.
+        let zone = Rect::new(x + 8, f.y, end - x - 8, hh);
+        let short = sum(&full) > zone.w + gap;
+        let mut w = if short { icon } else { full };
+        while sum(&w) > zone.w + gap && w.pop().is_some() {}
+        let total = sum(&w) - gap;
+        let mut vx = (f.x + (f.w - total) / 2).min(zone.r() - total).max(zone.x);
+        let mut tip = None;
+        for (v, &vw) in verbs.iter().zip(&w) {
+            let r = Rect::new(vx, f.y + (hh - b) / 2, vw, b);
+            vx += vw + gap;
+            let c = if v.enabled && focus { th.text } else { th.text3 };
+            if v.enabled && hot(&r) {
+                p.rrect(r, 6, th.hover);
+                let key = crate::lang::tr(v.key);
+                tip = match (short && v.sym.is_some(), key.is_empty()) {
+                    (false, true) => None,
+                    (false, false) => Some(key.into()),
+                    (true, true) => Some(v.label.clone()),
+                    (true, false) => Some(format!("{} · {}", v.label, key)),
+                }
+                .map(|s| (r, s));
+            }
+            let mut tx = r.x + 8;
+            if let Some(s) = v.sym {
+                let sx = if short { r.x + (r.w - ik) / 2 } else { tx };
+                draw_sym(p, &mut self.icons, s, Rect::new(sx, r.y + (b - ik) / 2, ik, ik), c);
+                tx += ik + 6;
+            }
+            if !short || v.sym.is_none() {
+                p.text(tx, r.y + (b - fs * 5 / 4) / 2, fs, &v.label, c);
+            }
+            if v.enabled {
+                hits.push((r, Head::Verb(v.clone())));
+            }
+        }
+        self.wins[i].head = hits;
+        tip
+    }
+
+    /// Cartellino sotto un verbo della zona libera: nome e tasto.
+    pub(super) fn paint_tip(&self, p: &mut Painter, (r, s): (Rect, String)) {
+        let fs = self.th.fs_small;
+        let w = p.text_w(fs, &s) + 16;
+        let t = Rect::new(r.cx() - w / 2, r.b() + 6, w, fs + 12);
+        self.paper(p, t, 6);
+        p.text(t.x + 8, t.y + 6, fs, &s, self.th.text);
+    }
+
+    /// Dove è stata disegnata la prima parte dell'intestazione del foglio `i` che risponde a `want`.
+    pub(super) fn head_rect(&self, i: usize, want: impl Fn(&Head) -> bool) -> Option<Rect> {
+        self.wins[i].head.iter().find(|h| want(&h.1)).map(|h| h.0)
+    }
+
+    /// Parte dell'intestazione del foglio `i` in (x, y).
+    pub(super) fn head_at(&self, i: usize, x: i32, y: i32) -> Option<Head> {
+        self.wins[i].head.iter().find(|h| h.0.contains(x, y)).map(|h| h.1.clone())
+    }
+
+    /// Per i test e le anteprime: parti dell'intestazione del foglio `id` (glifo, linguette col
+    /// titolo, «+N», verbi) e dove sono.
+    pub fn head_view(&self, id: u32) -> Vec<(Rect, String)> {
+        let Some(i) = self.index(id) else { return Vec::new() };
+        let name = |h: &Head| match h {
+            Head::Glyph => "glifo".into(),
+            Head::Tab(t) => self.index(*t).map(|k| self.wins[k].app.title(&self.fs)).unwrap_or_default(),
+            Head::More => "+N".into(),
+            Head::Verb(it) => it.label.clone(),
+        };
+        self.wins[i].head.iter().map(|(r, h)| (*r, name(h))).collect()
+    }
+
+    /// Clic su una parte dell'intestazione del foglio `id`.
+    pub(super) fn head_click(&mut self, id: u32, h: Head) {
+        match h {
+            Head::Glyph => self.sheet_card(id),
+            Head::Tab(t) => self.focus_id(t),
+            Head::More => {
+                let Some(i) = self.index(id) else { return };
+                let r = self.head_rect(i, |h| matches!(h, Head::More)).unwrap_or(self.wins[i].frame);
+                let v = self.stack_items(i);
+                self.open_context(v, r.x, r.b() + 6, Some(id));
+            }
+            Head::Verb(it) => {
+                self.menu_owner = Some(id);
+                self.run(it);
+            }
+        }
+    }
+
+    /// Fogli del fascicolo del foglio `i`, nell'ordine in cui sono nati; vuoto se è da solo.
+    pub(super) fn members(&self, i: usize) -> Vec<usize> {
+        let s = self.wins[i].stack;
+        let mut v: Vec<usize> = (0..self.wins.len()).filter(|&k| s != 0 && self.wins[k].stack == s).collect();
+        v.sort_by_key(|&k| self.wins[k].id);
+        if v.len() < 2 {
+            v.clear();
+        }
+        v
+    }
+
+    /// Voci del fascicolo (menu del foglio, «+N»): i suoi fogli, poi «Separa dal fascicolo».
+    pub(super) fn stack_items(&self, i: usize) -> Vec<MenuItem> {
+        let m = self.members(i);
+        if m.is_empty() {
+            return Vec::new();
+        }
+        let mut v: Vec<MenuItem> = m.iter().take(16).enumerate().map(|(k, &w)| MenuItem::new(&self.wins[w].app.title(&self.fs), "", STACK + k as u16).on(w == i)).collect();
+        v.push(MenuItem::new("Separa dal fascicolo", "", 29).sym(Sym::Split));
+        v
+    }
+
+    /// Il foglio `i` prende il posto (cornice, tavolo) del foglio `j` e si vede.
+    fn take_place(&mut self, i: usize, j: usize) {
+        let (f, full, saved, space, home) = { let w = &self.wins[j]; (w.frame, w.full, w.saved, w.space, w.home_space) };
+        let w = &mut self.wins[i];
+        (w.frame, w.full, w.saved, w.space, w.home_space, w.min) = (f, full, saved, space, home, false);
+    }
+
+    /// Fascicolo: il foglio `id` viene davanti al posto di quello che c'era, che resta dietro.
+    pub(super) fn to_front(&mut self, id: u32) {
+        let Some(i) = self.index(id) else { return };
+        let s = self.wins[i].stack;
+        if let Some(j) = self.wins.iter().rposition(|w| s != 0 && w.stack == s).filter(|&j| j > i) {
+            self.take_place(i, j);
+            self.wins[j].min = true;
+        }
+    }
+
+    /// Unisce il foglio `id` (trascinato) al fascicolo del foglio `to`, o ne fa uno: prende il suo
+    /// posto e resta davanti.
+    pub(super) fn stack_join(&mut self, id: u32, to: u32) {
+        self.unstack(id);
+        let (Some(i), Some(t)) = (self.index(id), self.index(to)) else { return };
+        if self.wins[t].stack == 0 {
+            self.fogli.stacks += 1;
+            self.wins[t].stack = self.fogli.stacks;
+        }
+        self.wins[i].stack = self.wins[t].stack;
+        self.take_place(i, t);
+        self.wins[t].min = true;
+        self.scene_ok = false;
+    }
+
+    /// Il foglio `id` esce dal fascicolo (chiuso, terminato o separato): se si vedeva, il prossimo
+    /// prende il suo posto; un fascicolo rimasto con un foglio solo si scioglie.
+    pub(super) fn unstack(&mut self, id: u32) {
+        let Some(i) = self.index(id) else { return };
+        let s = core::mem::take(&mut self.wins[i].stack);
+        let rest: Vec<usize> = (0..self.wins.len()).filter(|&k| s != 0 && self.wins[k].stack == s).collect();
+        if let Some(&k) = rest.last().filter(|&&k| k < i && !self.wins[i].min) {
+            self.take_place(k, i);
+        }
+        if let [k] = rest[..] {
+            self.wins[k].stack = 0;
+        }
+    }
+
+    /// Il foglio che si vede subito dietro al foglio `i`, sullo stesso tavolo (per unirli da tastiera).
+    pub(super) fn under(&self, i: usize) -> Option<usize> {
+        let sp = self.wins[i].space;
+        self.wins[..i].iter().rposition(|w| w.space == sp && !w.min)
+    }
+
+    /// «Separa dal fascicolo»: il foglio torna da solo, un poco più in basso, davanti.
+    pub(super) fn separate(&mut self, id: u32) {
+        self.unstack(id);
+        let d = self.th.head_h;
+        if let Some(i) = self.index(id) {
+            self.wins[i].frame.x += d;
+            self.wins[i].frame.y += d;
+        }
+        self.focus_id(id);
+    }
+
+    /// Mentre si trascina il foglio `id`: il foglio con l'intestazione in (x, y), a cui unirsi.
+    pub(super) fn join_target(&self, id: u32, x: i32, y: i32) -> Option<u32> {
+        if !self.seal() {
+            return None;
+        }
+        let w = self.wins.iter().rev().find(|w| w.id != id && w.space == self.space && !w.min && w.frame.contains(x, y))?;
+        (y < w.frame.y + self.th.head_h).then_some(w.id)
+    }
+
+    /// Il foglio a cui si unirà quello trascinato: bordo e intestazione d'accento.
+    pub(super) fn paint_join(&self, p: &mut Painter) {
+        let Some(r) = self.fogli.join.and_then(|t| self.index(t)).map(|k| self.wins[k].frame) else { return };
+        let th = self.th;
+        p.rrect(Rect::new(r.x, r.y, r.w, th.head_h), th.radius, fade(th.accent, 60));
+        p.stroke(r.inset(-2), th.radius + 2, 2, th.accent);
     }
 }

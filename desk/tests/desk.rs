@@ -1280,3 +1280,103 @@ fn il_lavoro_si_salva_da_solo_e_chiudere_sigilla() {
     d.close(e);
     assert_eq!(d.fs.children(d.fs.docs).len(), n);
 }
+
+#[test]
+fn la_zona_libera_porta_i_verbi_dell_app_nell_intestazione() {
+    let mut d = desk(1280, 800);
+    let img = d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. }))[0];
+    let id = d.open(AppKind::Preview, Some(img));
+    d.settle();
+    render(&mut d);
+    let head = d.head_view(id);
+    let names: Vec<&str> = head.iter().map(|h| h.1.as_str()).collect();
+    assert_eq!(names, ["glifo", "Ruota a sinistra", "Zoom indietro", "Zoom avanti"]);
+    // Al centro dell'intestazione, con la parola.
+    let (f, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
+    let z = head[3].0;
+    assert!(z.y > f.y && z.b() < f.y + hh && z.w > z.h * 2 && (head[1].0.x + z.r()) / 2 - f.cx() < 20);
+    // Un clic fa come la voce del ☰ (eco col tasto); lo zoom si legge nella riga in fondo.
+    d.click(z.cx(), z.cy());
+    render(&mut d);
+    assert_eq!(d.aiuto_view().0, Some("Zoom avanti · Ctrl +"));
+    assert!(d.app_of(id).unwrap().status().is_some_and(|s| s.starts_with("150%")));
+    // «Che cos'è?» spiega il verbo con l'elenco dei verbi.
+    d.key(Key::F(1), Mods { shift: true, ..Mods::NONE });
+    d.click(z.cx(), z.cy());
+    assert_eq!(d.aiuto_view().1, Some("Zoom avanti"));
+    d.click(f.cx(), f.cy());
+    // Foglio stretto: restano i segni, la parola nel cartellino.
+    d.set_frame(id, Rect::new(f.x, f.y, 400, f.h));
+    render(&mut d);
+    let head = d.head_view(id);
+    assert_eq!(head.len(), 4);
+    assert!(head[1..].iter().all(|h| h.0.w == h.0.h));
+    // Ancora più stretto: i verbi restano nel ☰.
+    d.set_frame(id, Rect::new(f.x, f.y, 90, f.h));
+    render(&mut d);
+    assert!(d.head_view(id).len() < 4);
+}
+
+#[test]
+fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
+    let mut d = desk(1280, 800);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let a = d.open(AppKind::Editor, None);
+    let b = d.open(AppKind::Calculator, None);
+    d.settle();
+    let (fa, hh) = (Rect::new(100, 120, 640, 420), d.th.head_h);
+    d.set_frame(a, fa);
+    d.set_frame(b, Rect::new(780, 360, 400, 320));
+    render(&mut d);
+    // B per l'intestazione sull'intestazione di A: un fascicolo, B davanti al posto di A.
+    d.drag_mouse(1080, 360 + hh / 2, 500, 120 + hh / 2);
+    assert_eq!(d.frame_of(b), Some(fa));
+    assert_eq!(d.active_app(), Some(AppKind::Calculator));
+    render(&mut d);
+    let tabs = d.head_view(b);
+    let ta = tabs.iter().find(|t| t.1 == "Senza titolo").expect("linguetta di A").0;
+    // La linguetta di A lo porta davanti, nello stesso posto.
+    d.click(ta.cx(), ta.cy());
+    assert_eq!((d.active_app(), d.frame_of(a)), (Some(AppKind::Editor), Some(fa)));
+    // I tavoli ricordano il fascicolo.
+    let t = d.tables_text();
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    e.settle();
+    render(&mut e);
+    let front = *e.window_ids().last().unwrap();
+    assert_eq!(e.head_view(front).iter().filter(|h| h.1 == "Calcolatrice").count(), 1);
+    // Chiudere quello davanti lascia l'altro, da solo, al suo posto.
+    render(&mut d);
+    d.key(Key::Char('w'), ctrl);
+    d.settle();
+    render(&mut d);
+    assert_eq!((d.active_app(), d.frame_of(b)), (Some(AppKind::Calculator), Some(fa)));
+    assert_eq!(d.head_view(b).len(), 1, "solo il glifo: il fascicolo si è sciolto");
+    // Oltre 6 fogli: «+N» con l'elenco; «Separa dal fascicolo» lo stacca.
+    for k in 0..7 {
+        let c = d.open(AppKind::Terminal, None);
+        d.settle();
+        d.set_frame(c, Rect::new(780, 420 + k * 8, 400, 300));
+        render(&mut d);
+        d.drag_mouse(1080, 420 + k * 8 + hh / 2, 500, 120 + hh / 2);
+    }
+    render(&mut d);
+    let top = *d.window_ids().last().unwrap();
+    let head = d.head_view(top);
+    let more = head.iter().find(|h| h.1 == "+N").expect("+N").0;
+    d.click(more.cx(), more.cy());
+    let rows = d.menu_view();
+    assert_eq!((rows.len(), rows.last().unwrap().1.as_str()), (9, "Separa dal fascicolo"));
+    let r = rows.last().unwrap().0;
+    d.click(r.cx(), r.cy());
+    assert_eq!(d.frame_of(top), Some(Rect::new(fa.x + hh, fa.y + hh, fa.w, fa.h)));
+    render(&mut d);
+    assert_eq!(d.head_view(top).len(), 1);
+    // Da tastiera: Alt+Spazio › «Unisci al foglio dietro» lo rimette nel fascicolo.
+    d.key(Key::Char(' '), Mods { alt: true, ..Mods::NONE });
+    let r = d.menu_view().into_iter().find(|r| r.1 == "Unisci al foglio dietro").expect("voce").0;
+    d.click(r.cx(), r.cy());
+    render(&mut d);
+    assert_eq!((d.frame_of(top), d.head_view(top).iter().filter(|h| h.1 == "+N").count()), (Some(fa), 1));
+}
