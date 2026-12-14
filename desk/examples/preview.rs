@@ -372,6 +372,32 @@ fn main() {
         d.tick(47000);
         shot(&mut d, &dir, "desk_video");
     }
+    if want("konsole") {
+        // Konsole: vista divisa (Ctrl+( ), Cerca in fondo (Ctrl+Maiusc+F), schede nel fascicolo.
+        let mut d = new(21);
+        let cs = Mods { ctrl: true, shift: true, ..Mods::NONE };
+        let run = |d: &mut Desk, ls: &[&str]| for l in ls {
+            type_in(d, l);
+            d.key(Key::Enter, Mods::NONE);
+        };
+        let id = d.open(AppKind::Terminal, None);
+        d.zoom(id);
+        run(&mut d, &["cd Documenti", "ls -l", "cat Leggimi.txt"]);
+        d.key(Key::Char('('), cs);
+        run(&mut d, &["help", "date"]);
+        type_in(&mut d, "open Le");
+        shot(&mut d, &dir, "desk_konsole");
+        d.key(Key::Char('F'), cs);
+        type_in(&mut d, "doc");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "desk_konsole_cerca");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('T'), cs);
+        run(&mut d, &["uname", "whoami"]);
+        let f = d.frame_of(*d.window_ids().last().unwrap()).unwrap();
+        d.right(f.x + f.w / 3, f.y + f.h / 3);
+        shot(&mut d, &dir, "desk_konsole_schede");
+    }
     if want("settings") {
         let mut d = new(10);
         let id = d.open(AppKind::Settings, None);

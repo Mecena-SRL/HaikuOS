@@ -395,7 +395,7 @@ impl Files {
                 self.visited.remove(0);
             }
             if let Some(t) = self.term.as_mut() {
-                t.cwd = d;
+                t.cd(d);
             }
         }
     }
@@ -2270,11 +2270,8 @@ impl App for Files {
                     if self.term.take().is_some() {
                         self.term_focus = false;
                     } else {
-                        let mut t = crate::apps::terminal::Terminal::new(cx.fs);
-                        if self.pane().dir < VIRT {
-                            t.cwd = self.pane().dir;
-                        }
-                        self.term = Some(t);
+                        let d = self.pane().dir;
+                        self.term = Some(crate::apps::terminal::Terminal::panel(cx.fs, if d < VIRT { d } else { cx.fs.home }));
                         self.term_focus = true;
                     }
                     true
@@ -2598,11 +2595,7 @@ impl App for Files {
             }
             140 => self.filter = if self.filter.is_some() { None } else { Some(TextField::default()) },
             141 => {
-                let mut t = crate::apps::terminal::Terminal::new(cx.fs);
-                if dir < VIRT {
-                    t.cwd = dir;
-                }
-                self.term = Some(t);
+                self.term = Some(crate::apps::terminal::Terminal::panel(cx.fs, if dir < VIRT { dir } else { cx.fs.home }));
                 self.term_focus = true;
             }
             142 => self.edit_location(cx.fs),
