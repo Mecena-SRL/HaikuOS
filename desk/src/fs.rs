@@ -75,6 +75,7 @@ impl Node {
             Kind::Image { .. } => "Immagine",
             Kind::Audio { .. } => "Audio",
             Kind::Video { .. } => "Filmato",
+            Kind::Text(_) if self.name.ends_with(".ics") => "Calendario iCalendar",
             Kind::Text(_) => "Testo",
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
@@ -311,6 +312,7 @@ impl Fs {
         let n = haiku_office::pdf::write_text(&pages, &mut pdf).unwrap_or(0);
         pdf.truncate(n);
         fs.add(fs.downloads, "manuale.pdf", Kind::Office(pdf), n as u64, now - 4 * 1440);
+        fs.add(fs.downloads, "Concerti di Natale.ics", Kind::Text(CONCERTI.into()), CONCERTI.len() as u64, now - 3 * 1440);
         fs.add(fs.downloads, "foto-gruppo.jpg", Kind::Image { scene: Scene::Flowers, seed: 41, w: 3000, h: 2000, cap: 0 }, 1_900_000, now - 26 * 60);
         // Scrivania.
         fs.add(fs.desktop, "Benvenuto.txt", Kind::Text(BENVENUTO.into()), BENVENUTO.len() as u64, now - 60);
@@ -767,5 +769,10 @@ pub fn cmp_name(a: &str, b: &str) -> core::cmp::Ordering {
 }
 
 const LEGGIMI: &str = "HaikuOS\n\nUn sistema piccolo, con confini chiari.\n\nScorciatoie:\n  Super          Indice: app e comandi\n  Super+Spazio   Cerca app, file e comandi\n  Super+Tab      Tavoli\n  Alt+Tab        cambia finestra\n  Stamp          Cattura\n  Spazio         anteprima in File\n\nSuper (il tasto Windows) è del sistema; Ctrl e i tasti F sono delle app.\n";
+/// Calendario d'esempio da importare (Apri con › Calendario).
+const CONCERTI: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Comune//Concerti//IT\r\n\
+BEGIN:VEVENT\r\nUID:concerto-1@comune\r\nDTSTAMP:20261201T090000Z\r\nDTSTART:20261219T210000\r\nDTEND:20261219T230000\r\nSUMMARY:Concerto di Natale\r\nLOCATION:Duomo\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:concerto-2@comune\r\nDTSTAMP:20261201T090000Z\r\nDTSTART:20261223T180000\r\nDTEND:20261223T193000\r\nSUMMARY:Coro dei bambini\r\nLOCATION:Teatro Comunale\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
 const BENVENUTO: &str = "Benvenuto in HaikuOS.\n\nTre righe, cinque-sette-cinque:\nil sistema fa poco,\nma lo fa bene, sempre.\n";
 const MAIN_RS: &str = "fn main() {\n    let verso = [5, 7, 5];\n    for (i, n) in verso.iter().enumerate() {\n        println!(\"riga {}: {} sillabe\", i + 1, n);\n    }\n}\n";

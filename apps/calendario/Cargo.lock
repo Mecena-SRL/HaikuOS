@@ -5,3 +5,22 @@ version = 4
 [[package]]
 name = "calendario"
 version = "0.1.0"
+dependencies = [
+ "haiku-calendario",
+ "haiku-memcore",
+]
+
+[[package]]
+name = "haiku-calendario"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
+]
+
+[[package]]
+name = "haiku-memcore"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-testo"
+version = "0.1.0"

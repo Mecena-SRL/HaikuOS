@@ -570,6 +570,44 @@ fn mail_like_kmail() {
 }
 
 #[test]
+fn calendar_like_merkuro() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::calendar::Calendar;
+    let mut d = desk(1280, 800);
+    // Un .ics da File si apre col Calendario, che lo importa.
+    let f = d.fs.lookup(d.fs.downloads, "Concerti di Natale.ics").unwrap();
+    assert_eq!(haiku_desk::app::app_for_file(&d.fs.get(f).unwrap().kind, "Concerti di Natale.ics"), AppKind::Calendar);
+    let id = d.open(AppKind::Calendar, Some(f));
+    let cal = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Calendar) };
+    let (ctrl, alt) = (Mods { ctrl: true, ..Mods::NONE }, Mods { alt: true, ..Mods::NONE });
+    let mut buf = vec![0u32; 1280 * 800];
+    d.settle();
+    d.frame(&mut buf, 1280);
+    assert!(cal(&mut d).c.evs.iter().any(|e| e.title == "Concerto di Natale" && e.from == 21 * 60));
+    let verbs: Vec<String> = cal(&mut d).head().iter().map(|v| v.label.clone()).collect();
+    assert_eq!(verbs, ["Nuovo", "Oggi", "Cerca"]);
+    // Ctrl+N, titolo, Invio: l'evento nel giorno scelto; Alt+4 l'Agenda lo mostra.
+    d.key(Key::Char('n'), ctrl);
+    d.type_text("Dentista");
+    d.key(Key::Enter, Mods::NONE);
+    let c = &cal(&mut d).c;
+    assert!(c.ed.is_none() && c.of(c.sel).iter().any(|&i| c.evs[i].title == "Dentista"));
+    d.key(Key::Char('4'), alt);
+    assert_eq!(cal(&mut d).c.view, haiku_calendario::AGENDA);
+    d.frame(&mut buf, 1280);
+    // Canc e Ctrl+Z; Ctrl+T torna a oggi.
+    let n = cal(&mut d).c.evs.len();
+    d.key(Key::Delete, Mods::NONE);
+    assert_eq!(cal(&mut d).c.evs.len(), n - 1);
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(cal(&mut d).c.evs.len(), n);
+    d.key(Key::PgDn, Mods::NONE);
+    d.key(Key::Char('t'), ctrl);
+    let c = &cal(&mut d).c;
+    assert_eq!(c.sel, c.today);
+}
+
+#[test]
 fn preview_like_okular() {
     use haiku_desk::apps::preview::Preview;
     let mut d = desk(1280, 800);
@@ -886,20 +924,7 @@ fn browser_opens_home_and_reports_missing_network() {
 
 #[test]
 fn minimal_base_apps_work() {
-    use haiku_desk::apps::{calendar::Calendar, clock::{mmss, Clock}, contacts::Contacts};
-    // Calendario: mesi a cavallo d'anno e promemoria per giorno.
-    let mut c = Calendar::new();
-    c.ym = (2026, 12);
-    c.sel = 31;
-    c.input.set("Cenone");
-    c.add();
-    c.shift(1);
-    assert_eq!((c.ym, c.sel), ((2027, 1), 31));
-    c.shift(1);
-    assert_eq!((c.ym, c.sel), ((2027, 2), 28));
-    c.shift(-14);
-    assert_eq!(c.ym, (2025, 12));
-    assert_eq!(c.events.len(), 1);
+    use haiku_desk::apps::{clock::{mmss, Clock}, contacts::Contacts};
     // Orologio: cronometro e timer.
     let mut k = Clock::new();
     k.toggle_sw(1000);
