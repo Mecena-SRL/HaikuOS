@@ -443,6 +443,23 @@ fn main() {
         type_in(&mut d, "Ci sono, a lunedì!");
         shot(&mut d, &dir, "desk_kmail_scrivi");
     }
+    if want("merkuro") {
+        // Calendario come Merkuro: mese, settimana, un evento aperto, agenda.
+        let mut d = new(10);
+        let id = d.open(AppKind::Calendar, None);
+        d.zoom(id);
+        shot(&mut d, &dir, "desk_merkuro");
+        let alt = Mods { alt: true, ..Mods::NONE };
+        d.key(Key::Char('2'), alt);
+        shot(&mut d, &dir, "desk_merkuro_settimana");
+        d.key(Key::Tab, Mods::NONE);
+        d.key(Key::Tab, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "desk_merkuro_evento");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('4'), alt);
+        shot(&mut d, &dir, "desk_merkuro_agenda");
+    }
     if want("settings") {
         let mut d = new(10);
         let id = d.open(AppKind::Settings, None);

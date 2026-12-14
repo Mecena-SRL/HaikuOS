@@ -5,8 +5,17 @@ edition = "2021"
 build = "../build.rs"
 publish = false
 
-# Calendario isolato: mese, oggi, promemoria per giorno; finestra a comandi.
+# Calendario isolato col cuore `haiku-calendario` (come Merkuro) che usa anche la scrivania.
 # Si compila con `apps/build.sh`.
+[dependencies]
+haiku-calendario = { path = "../calendariocore" }
+haiku-memcore = { path = "../../memcore" }
+
+[features]
+# 1 MB di heap: calendari importati lunghi (`apps/heap.rs`).
+default = ["heap-big"]
+heap-big = []
+
 [workspace]
 
 [profile.release]

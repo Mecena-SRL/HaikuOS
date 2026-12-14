@@ -260,4 +260,19 @@ Telefono e PSP: il pannello prende tutto il foglio e Cerca lo chiude (un foglio 
 | Cerca | No | Ctrl+F: campo sopra l'elenco, filtra la cartella per oggetto, persone e testo |
 | Intestazione | Titolo; ☰ con Nuovo e Invia | Verbi Scrivi, Rispondi, Cestino; scrivendo Metti in uscita e Bozze; ☰ Messaggio e Cartella; Alt+1..4 le cartelle |
 
-Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si salva nella cartella dell'app (resta dopo il riavvio). Telefono e PSP: un foglio alla volta, Cartelle › Arrivo › messaggio con «← Cartelle» e «← Arrivo» in alto; scrivendo il titolo dice Rispondi, Inoltra o Nuovo messaggio. Parti comuni nuove nel protocollo: testo tagliato coi puntini (stile 8), citazioni tenui nel comando 5, segni dei verbi più, indietro, cestino, stella, avanti, foglio. Schermate: `design/screens/identity/kmail*.png`. Prossime app: Calendario; Impostazioni con la fase 8.
+Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si salva nella cartella dell'app (resta dopo il riavvio). Telefono e PSP: un foglio alla volta, Cartelle › Arrivo › messaggio con «← Cartelle» e «← Arrivo» in alto; scrivendo il titolo dice Rispondi, Inoltra o Nuovo messaggio. Parti comuni nuove nel protocollo: testo tagliato coi puntini (stile 8), citazioni tenui nel comando 5, segni dei verbi più, indietro, cestino, stella, avanti, foglio. Schermate: `design/screens/identity/kmail*.png`.
+
+### Calendario come Merkuro
+
+| | Prima | Ora (Merkuro e KOrganizer) |
+|---|---|---|
+| Viste | Mese | Mese, Settimana, Giorno, Agenda (Alt+1..4 o i pulsanti in alto); ‹ Oggi › e PagSu/PagGiù cambiano periodo, Ctrl+T torna a oggi |
+| Fianco | Promemoria del giorno | Mese piccolo (in grassetto i giorni con eventi) e Calendari Personale, Lavoro, Famiglia coi loro colori, da mostrare o nascondere |
+| Eventi | Una riga di testo per giorno | Titolo, luogo, giorno, tutto il giorno, dalle, alle, calendario, ripeti (ogni giorno, settimana, mese, anno); in Settimana e Giorno blocchi colorati affiancati se si sovrappongono e la riga rossa di adesso |
+| Nuovo | Scrivere nel giorno | Ctrl+N o secondo clic su un giorno o un'ora: cassetto a destra (sul piccolo un foglio intero con «← Annulla» e «Fatto»); Tab tra i campi, frecce cambiano i valori, Invio salva |
+| Cestino | No | Canc elimina, Ctrl+Z lo rimette |
+| Cerca | No | Ctrl+F: l'Agenda filtra per titolo e luogo, un anno avanti e indietro |
+| File | Promemoria in un formato nostro | `calendario.ics` (iCalendar, come KOrganizer) nella cartella dell'app; un `.ics` aperto da File o dall'Indice si importa (lo stesso UID prende il posto dell'evento) |
+| Intestazione | Titolo; ☰ Vai | Verbi Nuovo, Oggi, Cerca (nell'evento Fatto ed Elimina); ☰ Evento, Vista, Calendari; riga in fondo «Adesso:» o «Prossimo:» |
+
+Un solo cuore `apps/calendariocore` per l'app isolata e per la scrivania. Delle ripetizioni si legge solo la frequenza (FREQ; niente INTERVAL, BYDAY, COUNT, UNTIL né fusi orari). Le cose da fare (VTODO) non ci sono ancora. Parti comuni nuove: segni dei verbi orologio e spunta. Schermate: `design/screens/identity/merkuro*.png`. Prossima: Impostazioni con la fase 8.

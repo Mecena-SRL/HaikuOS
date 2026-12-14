@@ -26,7 +26,7 @@ pub const PROGS: [Prog; 10] = [
     Prog { title: "Calcolatrice", w: 300, h: 430, kind: AppKind::Calculator, vec: true },
     Prog { title: "Orologio", w: 360, h: 360, kind: AppKind::Clock, vec: true },
     Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
-    Prog { title: "Calendario", w: 640, h: 480, kind: AppKind::Calendar, vec: true },
+    Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true },
     Prog { title: "Contatti", w: 560, h: 500, kind: AppKind::Contacts, vec: true },
     Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true },
     Prog { title: "Telefono", w: 380, h: 450, kind: AppKind::Phone, vec: true },
@@ -238,8 +238,9 @@ impl App for Iso {
     fn kind(&self) -> AppKind {
         self.info().kind
     }
+    /// Il nome del file dato; il Calendario invece lo importa e resta «Calendario».
     fn title(&self, fs: &Fs) -> String {
-        match self.files.first().filter(|&&f| fs.exists(f)) {
+        match self.files.first().filter(|&&f| fs.exists(f) && self.info().kind != AppKind::Calendar) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
@@ -573,7 +574,8 @@ pub struct Decl {
 /// - `3` separatore.
 /// - `4` stato per la riga in fondo: n u8, testo.
 /// - `5` verbo della zona libera: id u16, stato u8, segno u8 (0 annulla, 1 ripeti, 2 cerca,
-///   3 più, 4 indietro, 5 cestino, 6 stella, 7 avanti, 8 foglio), n u8, tasto, n u8, parola.
+///   3 più, 4 indietro, 5 cestino, 6 stella, 7 avanti, 8 foglio, 9 orologio, 10 spunta), n u8,
+///   tasto, n u8, parola.
 /// - `6` l'app chiede le misure (`KEY_SYS`), Maiusc, trascinamento e rotella.
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
@@ -600,7 +602,7 @@ pub fn decl(mut c: &[u8]) -> Decl {
             2 | 5 => {
                 let Some((mut it, n)) = item(c) else { break };
                 if op == 5 {
-                    it.sym = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc].get(c[4] as usize).copied();
+                    it.sym = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc, Sym::Clock, Sym::Check].get(c[4] as usize).copied();
                     d.head.push(it);
                 } else if let Some(m) = d.menus.last_mut() {
                     m.1.push(it);
