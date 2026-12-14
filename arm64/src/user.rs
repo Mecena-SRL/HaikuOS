@@ -49,8 +49,12 @@ fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
 /// Memoria dell'app vista dal kernel. Va usata sotto LOCK o con l'app ferma.
 fn space(app: u8) -> Space<'static> {
     // SAFETY: vedi sopra; `app < MAX_APPS` garantito dai chiamanti.
-    Space { base: BASES[app as usize].load(Ordering::Relaxed), pages: unsafe { &mut (*addr_of_mut!(APAGES))[app as usize] } }
+    let (pages, (code, data)) = unsafe { (&mut (*addr_of_mut!(APAGES))[app as usize], (*addr_of!(LAYOUT))[app as usize]) };
+    Space { base: BASES[app as usize].load(Ordering::Relaxed), pages, code, data }
 }
+
+/// Pagine di codice e di dati di ogni app, dentro le `PAGES` della sua statica.
+static mut LAYOUT: [(usize, usize); MAX_APPS] = [(userland::CODE_PAGES, userland::DATA_PAGES); MAX_APPS];
 
 global_asm!(
     // Salva i registri del kernel (x19..x30 e d8..d15, da preservare per l'ABI) e la maschera degli
@@ -489,14 +493,16 @@ static BASES: [core::sync::atomic::AtomicU64; MAX_APPS] = [const { core::sync::a
 
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
 fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
-    load_at(app, m, code, USER_BASE)
+    load_at(app, m, code, USER_BASE, (userland::CODE_PAGES, userland::DATA_PAGES))
 }
 
-/// Come `load`, con lo spazio dell'app a `base`.
-fn load_at(app: u8, m: &AppManifest, code: (&u8, &u8), base: u64) -> bool {
-    if !LIFE.reuse(app) {
-        return false; // un thread della vecchia app gira ancora
+/// Come `load`, con lo spazio dell'app a `base` e `lay` pagine di codice e di dati.
+fn load_at(app: u8, m: &AppManifest, code: (&u8, &u8), base: u64, lay: (usize, usize)) -> bool {
+    if !LIFE.reuse(app) || lay.0 + lay.1 + MAX_THREADS > PAGES {
+        return false; // un thread della vecchia app gira ancora, o l'app non entra
     }
+    // SAFETY: l'app non gira.
+    unsafe { (*addr_of_mut!(LAYOUT))[app as usize] = lay };
     BASES[app as usize].store(base, Ordering::Relaxed);
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco.
@@ -506,8 +512,8 @@ fn load_at(app: u8, m: &AppManifest, code: (&u8, &u8), base: u64) -> bool {
         // SAFETY: indirizzo di una statica del kernel (identità fisico = virtuale).
         *p = unsafe { addr_of!((*addr_of!(APAGES))[app as usize][i]) as u64 };
     }
-    mmu::sync_icache(pa[0], (userland::CODE_PAGES * PAGE) as u64);
-    let Some(ttbr) = mmu::app_space(app as usize, &pa, base) else { return false };
+    mmu::sync_icache(pa[0], (lay.0 * PAGE) as u64);
+    let Some(ttbr) = mmu::app_space(app as usize, &pa, base, lay.0) else { return false };
     // SAFETY: l'app non gira mentre si scrive il suo TTBR0.
     unsafe { (*addr_of_mut!(TTBRS))[app as usize] = ttbr };
     with_mono(|mono| mono.launch(app, m))
@@ -640,14 +646,15 @@ static CIAO: &[u8] = include_bytes!("../../apps/bin/ciao-aarch64.elf");
 pub fn elf_selftest() -> bool {
     use userland::APP;
     // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
-    if !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, mmu::aslr_base(PAGES)) {
+    let Some(lay) = userland::layout(CIAO, haiku_elfload::EM_AARCH64) else { return false };
+    if !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, mmu::aslr_base(PAGES), lay) {
         return false;
     }
     let Some(entry) = space(APP).load_elf(CIAO, haiku_elfload::EM_AARCH64, &[0x20, 0x00, 0x20, 0xd4]) else {
         return false;
     };
     // SAFETY: indirizzo della pagina del codice (identità fisico = virtuale).
-    mmu::sync_icache(unsafe { addr_of!((*addr_of!(APAGES))[APP as usize][0]) as u64 }, (userland::CODE_PAGES * PAGE) as u64);
+    mmu::sync_icache(unsafe { addr_of!((*addr_of!(APAGES))[APP as usize][0]) as u64 }, (lay.0 * PAGE) as u64);
     let ok = run_thread(APP, 0, entry) == EXITED && with_mono(|m| userland::ciao_ok(m, APP, &mut space(APP)) && m.idle());
     if ok {
         // Finestra disegnata dall'app, una riga ogni due: '#' testo, '.' bordo.
