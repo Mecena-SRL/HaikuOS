@@ -30,6 +30,11 @@ pub fn get() -> Lang {
     if CUR.load(Ordering::Relaxed) == 1 { Lang::En } else { Lang::It }
 }
 
+/// Stessa frase nelle due lingue, per i testi composti e per «Annulla» (Undo, non Cancel).
+pub fn say(it: &'static str, en: &'static str) -> &'static str {
+    if get() == Lang::En { en } else { it }
+}
+
 /// Traduzione di `s` nella lingua attiva.
 pub fn tr(s: &str) -> &str {
     tr_in(get(), s)
@@ -223,12 +228,14 @@ const EN: &[(&str, &str)] = &[
     ("Ctrl Maiusc A", "Ctrl Shift A"),
     ("Ctrl Maiusc Invio", "Ctrl Shift Return"),
     ("Ctrl Maiusc N", "Ctrl Shift N"),
+    ("Ctrl Maiusc R", "Ctrl Shift R"),
     ("Ctrl Maiusc S", "Ctrl Shift S"),
     ("Ctrl Maiusc T", "Ctrl Shift T"),
     ("Ctrl Maiusc Z", "Ctrl Shift Z"),
     ("Ctrl+Spazio", "Ctrl+Space"),
     ("Ctrl+↑ Mission Control, Ctrl+←/→ scrivania, Ctrl+1…9 salta", "Ctrl+↑ Mission Control, Ctrl+←/→ desktop, Ctrl+1…9 jump"),
     ("Da qui", "From here"),
+    ("Data", "Date"),
     ("Data di modifica", "Date modified"),
     ("Destra", "Right"),
     ("Dettagli", "Details"),
@@ -239,8 +246,10 @@ const EN: &[(&str, &str)] = &[
     ("Diapositiva eliminata.", "Slide deleted."),
     ("Dicembre", "December"),
     ("Dimensione", "Size"),
+    ("Dimensione del file", "File size"),
     ("Dimensione del testo", "Text size"),
     ("Dimensioni", "Size"),
+    ("Dimensioni immagine", "Image size"),
     ("Dinamico", "Dynamic"),
     ("Disattiva", "Disable"),
     ("Disattivato", "Off"),
@@ -474,6 +483,7 @@ const EN: &[(&str, &str)] = &[
     ("Nessun foglio recente", "No recent sheets"),
     ("Nessun gruppo", "No grouping"),
     ("Nessun messaggio", "No messages"),
+    ("Nessun preferito", "No favourites"),
     ("Nessun promemoria", "No reminders"),
     ("Nessun risultato", "No results"),
     ("Nessun servizio acceso. Scegli una categoria a sinistra.", "No service on. Choose a category on the left."),
@@ -631,6 +641,7 @@ const EN: &[(&str, &str)] = &[
     ("Rosa", "Pink"),
     ("Rosso", "Red"),
     ("Rubrica", "Contacts"),
+    ("Ruota a destra", "Rotate right"),
     ("Ruota a sinistra", "Rotate left"),
     ("Sab", "Sat"),
     ("Sabato", "Saturday"),

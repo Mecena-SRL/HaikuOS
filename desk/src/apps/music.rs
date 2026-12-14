@@ -1,12 +1,14 @@
-//! Musica: lettore multimediale per audio e video. Libreria per brani, album e artisti,
-//! coda, riproduzione casuale e ripetizione, barra di avanzamento trascinabile, volume,
-//! visualizzatore. I video mostrano i fotogrammi generati.
+//! Musica come GNOME Musica: nell'intestazione le viste Album (copertine), Artisti (brani sotto il
+//! nome) e Brani (tabella); un album si apre in una scheda con copertina, durata e «Riproduci»; un
+//! clic suona il brano con la vista come coda. Video dal ☰ (Alt+4). Barra di riproduzione in fondo,
+//! casuale, ripetizione, avanzamento trascinabile, volume; frecce e Invio con `ui::focus`.
 //! Limite onesto: nessun driver audio nel kernel, quindi il suono non esce (docs/desk.md).
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::{Key, Mods};
+use crate::lang::say;
 use crate::paint::Painter;
 use crate::text::Weight;
 use crate::ui;
@@ -17,9 +19,9 @@ use alloc::vec::Vec;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
-    Songs,
     Albums,
     Artists,
+    Songs,
     Videos,
 }
 
@@ -33,17 +35,17 @@ pub struct Music {
     pub repeat: bool,
     last_ms: u32,
     scroll: i32,
-    sel: Option<Id>,
-    album: Option<String>,
+    /// Album aperto nella sua scheda.
+    pub album: Option<String>,
+    /// Brani (o copertine: il primo brano dell'album) in ordine di lettura e il fuoco della tastiera.
     rows: Vec<(Id, Rect)>,
-    side: Vec<(Rect, Section)>,
-    ctrl: Vec<(Rect, u8)>,
+    kb: Option<usize>,
+    ctrl: Vec<(Rect, u16)>,
     seek: Rect,
     vol: Rect,
     dragging: u8,
     view: Rect,
     content_h: i32,
-    albums_r: Vec<(Rect, String)>,
 }
 
 fn secs(fs: &Fs, id: Id) -> u32 {
@@ -69,10 +71,26 @@ fn mmss(ms: u32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// Copertina (o fotogramma) di un brano.
+fn art(cx: &mut Ctx, p: &mut Painter, id: Id, r: Rect, rad: i32) {
+    let d = p.dev(r);
+    let b = cx.thumbs.get(cx.fs, id, d.w, d.h).clone();
+    p.image(&b, r, rad);
+}
+
+/// Barrette che ballano sul brano che suona.
+fn bars(p: &mut Painter, r: Rect, pos: u32) {
+    p.rrect(r, 3, rgba(0, 120));
+    for k in 0..3 {
+        let h = 3 + (sin1024((pos / 4) as i32 + k * 300).abs() * (r.h - 8)) / 1024;
+        p.fill(Rect::new(r.x + 4 + k * (r.w - 8) / 3, r.b() - 4 - h, (r.w - 8) / 3 - 2, h), rgb(0xFFFFFF));
+    }
+}
+
 impl Music {
     pub fn new(fs: &Fs, file: Option<Id>) -> Music {
         let mut m = Music {
-            section: Section::Songs,
+            section: Section::Albums,
             queue: Vec::new(),
             idx: 0,
             playing: false,
@@ -81,17 +99,15 @@ impl Music {
             repeat: false,
             last_ms: 0,
             scroll: 0,
-            sel: None,
             album: None,
             rows: Vec::new(),
-            side: Vec::new(),
+            kb: None,
             ctrl: Vec::new(),
             seek: Rect::default(),
             vol: Rect::default(),
             dragging: 0,
             view: Rect::default(),
             content_h: 0,
-            albums_r: Vec::new(),
         };
         if let Some(f) = file {
             m.play_file(fs, f);
@@ -121,18 +137,31 @@ impl Music {
         self.queue.get(self.idx).copied()
     }
 
+    /// Apre un file da fuori (File, Indice): la vista dei brani o dei video.
     pub fn play_file(&mut self, fs: &Fs, f: Id) {
-        let is_video = matches!(fs.node(f).kind, Kind::Video { .. });
-        self.section = if is_video { Section::Videos } else { Section::Songs };
+        self.section = if matches!(fs.node(f).kind, Kind::Video { .. }) { Section::Videos } else { Section::Songs };
         self.album = None;
+        self.play(fs, f);
+    }
+
+    /// Suona `f` con la vista attuale come coda (un clic su un brano, come GNOME Musica).
+    fn play(&mut self, fs: &Fs, f: Id) {
         self.queue = self.list(fs);
-        self.idx = self.queue.iter().position(|&x| x == f).unwrap_or(0);
-        if self.queue.is_empty() {
-            self.queue = vec![f];
+        match self.queue.iter().position(|&x| x == f) {
+            Some(i) => self.idx = i,
+            None => (self.queue, self.idx) = (vec![f], 0),
         }
-        self.pos = 0;
-        self.playing = true;
-        self.sel = Some(f);
+        (self.pos, self.playing) = (0, true);
+    }
+
+    /// Un clic (o Invio): apre l'album, o suona il brano.
+    fn pick(&mut self, fs: &Fs, id: Id) {
+        if self.section == Section::Albums && self.album.is_none() {
+            (self.album, self.scroll) = (Some(meta(fs, id).2), 0);
+            self.kb = self.kb.map(|_| 0);
+        } else {
+            self.play(fs, id);
+        }
     }
 
     fn next(&mut self, fs: &Fs, d: i32) {
@@ -165,11 +194,163 @@ impl Music {
         if self.queue.is_empty() {
             let l = self.list(fs);
             if let Some(&f) = l.first() {
-                self.play_file(fs, f);
+                self.play(fs, f);
             }
             return;
         }
         self.playing = !self.playing;
+    }
+
+    /// Le viste di GNOME Musica: nell'intestazione (le prime tre) e nel menu Vai.
+    fn views(&self) -> Vec<MenuItem> {
+        let s = self.section;
+        vec![
+            MenuItem::new(say("Album", "Albums"), "Alt 1", 510).sym(Sym::Gallery).on(s == Section::Albums),
+            MenuItem::new("Artisti", "Alt 2", 511).sym(Sym::User).on(s == Section::Artists),
+            MenuItem::new("Brani", "Alt 3", 512).sym(Sym::Music).on(s == Section::Songs),
+            MenuItem::new("Video", "Alt 4", 513).sym(Sym::Film).on(s == Section::Videos),
+        ]
+    }
+
+    /// Copertine degli album: titolo e artista sotto (il fuoco col filo).
+    fn draw_albums(&mut self, cx: &mut Ctx, p: &mut Painter, body: Rect, list: &[Id], y: i32) -> i32 {
+        let th = *cx.th;
+        let (gap, pad, below) = (16, 16, th.fs * 5 / 2 + 6);
+        // Tre copertine almeno sugli schermi stretti (PSP): più piccole, si fanno prima.
+        let cols = ((body.w - 2 * pad + gap) / (150.min(body.w / 4) + gap)).max(1);
+        let cw = (body.w - 2 * pad - (cols - 1) * gap) / cols;
+        let (mut k, mut last) = (0, String::new());
+        for &id in list {
+            let (_, ar, al) = meta(cx.fs, id);
+            if al == last {
+                continue;
+            }
+            let cell = Rect::new(body.x + pad + (k % cols) * (cw + gap), y + (k / cols) * (cw + gap + below), cw, cw);
+            if cell.b() + below > body.y && cell.y < body.b() {
+                art(cx, p, id, cell, 6);
+                p.text_fit(cell.x, cell.b() + 8, th.fs, &al, th.text, cw, Weight::Medium);
+                p.text_fit(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &ar, th.text2, cw, Weight::Regular);
+                if self.kb == Some(self.rows.len()) {
+                    p.stroke(cell.inset(-3), 8, 2, th.accent);
+                }
+            }
+            self.rows.push((id, cell));
+            (k, last) = (k + 1, al);
+        }
+        y + (k + cols - 1) / cols * (cw + gap + below)
+    }
+
+    /// Brani: tabella (Brani), sotto il nome dell'artista (Artisti) o numerati nella scheda dell'album.
+    fn draw_rows(&mut self, cx: &mut Ctx, p: &mut Painter, body: Rect, list: &[Id], mut y: i32) -> i32 {
+        let th = *cx.th;
+        let (cur, detail, rh) = (self.current(), self.album.is_some(), th.row_h + 6);
+        if detail && !list.is_empty() {
+            // Scheda dell'album: copertina, titolo, artista, durata e «Riproduci» (a destra se c'è
+            // poca altezza, come sulla PSP).
+            let k = 140.min(body.w / 3).min(body.h / 2);
+            let cover = Rect::new(body.x + 16, y, k, k);
+            art(cx, p, list[0], cover, 6);
+            let (_, ar, al) = meta(cx.fs, list[0]);
+            let (tx, ts, low) = (cover.r() + 20, th.fs_title * 3 / 2, k < 100);
+            let tw = body.r() - tx - 16 - if low { 136 } else { 0 };
+            p.title_fit(tx, y + 2, ts, &al, th.text, tw);
+            p.text_fit(tx, y + 8 + ts * 5 / 4, th.fs, &ar, th.text2, tw, Weight::Medium);
+            let total: u32 = list.iter().map(|&i| secs(cx.fs, i)).sum();
+            let iy = y + 12 + ts * 5 / 4 + th.fs * 5 / 4;
+            p.text(tx, iy, th.fs_small, &format!("{} {} · {} min", list.len(), say("brani", "songs"), (total + 30) / 60), th.text3);
+            let pb = if low { Rect::new(body.r() - 136, y + 2, 120, 30) } else { Rect::new(tx, cover.b() - 30, 120.min(tw), 30) };
+            ui::button(p, pb, "Riproduci", true, &th);
+            self.ctrl.push((pb, 507));
+            y = cover.b().max(iy + th.fs_small * 5 / 4) + 20;
+        } else if self.section != Section::Artists {
+            for (label, pct) in [("Titolo", 0), ("Artista", 45), ("Album", 70), ("Durata", 90)] {
+                let x = body.x + 16 + (body.w - 32) * pct / 100 + if pct == 0 { rh - 6 } else { 0 };
+                p.text(x, y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text3);
+            }
+            p.fill(Rect::new(body.x + 12, y + rh - 1, body.w - 24, 1), th.sep);
+            y += rh + 2;
+        }
+        let mut group = String::new();
+        for &id in list {
+            let (t, a, al) = meta(cx.fs, id);
+            if self.section == Section::Artists && !detail && a != group {
+                p.title_fit(body.x + 16, y + 10, th.fs_title, &a, th.text, body.w - 32);
+                y += th.fs_title * 5 / 4 + 18;
+                group = a.clone();
+            }
+            let (i, row) = (self.rows.len(), Rect::new(body.x + 6, y, body.w - 12, rh));
+            self.rows.push((id, row));
+            y += rh;
+            if row.b() < body.y || row.y > body.b() {
+                continue;
+            }
+            if self.kb == Some(i) {
+                p.rrect(row, 6, th.sel_soft);
+            } else if i % 2 == 1 {
+                p.rrect(row, 6, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
+            }
+            let (on, w, lead) = (Some(id) == cur, row.w - 20, rh - 10);
+            let ty = row.y + (rh - th.fs * 5 / 4) / 2;
+            let ar = Rect::new(row.x + 8, row.y + 5, lead, lead);
+            if on && self.playing {
+                bars(p, ar, self.pos);
+            } else if detail {
+                p.text_center(ar, th.fs_small, &format!("{}", i + 1), th.text3, Weight::Regular);
+            } else {
+                art(cx, p, id, ar, 3);
+            }
+            let cols: [(&str, i32, i32); 3] = if detail {
+                [(&t, 0, 88), ("", 0, 0), ("", 0, 0)]
+            } else if self.section == Section::Artists {
+                [(&t, 0, 55), (&al, 55, 35), ("", 0, 0)]
+            } else {
+                [(&t, 0, 45), (&a, 45, 25), (&al, 70, 20)]
+            };
+            for (k, (s, x0, cw)) in cols.into_iter().enumerate().filter(|c| !c.1 .0.is_empty()) {
+                let (x, cw) = (row.x + 10 + w * x0 / 100, w * cw / 100 - 8);
+                if k == 0 {
+                    p.text_fit(x + lead + 4, ty, th.fs, s, if on { th.accent } else { th.text }, cw - lead - 4, Weight::Medium);
+                } else {
+                    p.text_fit(x, ty, th.fs_small, s, th.text2, cw, Weight::Regular);
+                }
+            }
+            p.text(row.x + 10 + w * 90 / 100, ty, th.fs_small, &mmss(secs(cx.fs, id) * 1000), th.text2);
+        }
+        y
+    }
+
+    /// Video che suona: fotogramma grande e, sotto, gli altri video.
+    fn draw_video(&mut self, cx: &mut Ctx, p: &mut Painter, body: Rect, list: &[Id], c: Id) {
+        let th = *cx.th;
+        let area = body.inset(16);
+        // Sotto, titolo e altri video solo se c'è posto (sulla PSP il video prende tutto).
+        let below = if area.h > 240 { 60 } else { 0 };
+        let k = (area.w * 1024 / 16).min((area.h - below) * 1024 / 9);
+        let vr = Rect::new(area.x + (area.w - 16 * k / 1024) / 2, area.y, 16 * k / 1024, 9 * k / 1024);
+        p.rrect(vr.inset(-1), 8, rgb(0));
+        let d = p.dev(vr);
+        // Registrazioni dello schermo: 5 fotogrammi al secondo; video generati: 8.
+        let rec = matches!(cx.fs.node(c).kind, Kind::Video { cap, .. } if cap > 0);
+        let frame = if rec { (self.pos / 200) as i32 * 16 } else { ((self.pos / 125) % 64) as i32 * 16 };
+        let b = cx.thumbs.frame(cx.fs, c, d.w.min(720), d.h.min(405), frame).clone();
+        p.image(&b, vr, 8);
+        if below == 0 {
+            return;
+        }
+        p.title_fit(vr.x, vr.b() + 10, th.fs_title, &meta(cx.fs, c).0, th.text, vr.w);
+        let mut x = vr.x;
+        for &id in list {
+            let tr = Rect::new(x, vr.b() + 40, 96, 54);
+            if tr.b() > body.b() {
+                break;
+            }
+            art(cx, p, id, tr, 5);
+            if id == c {
+                p.stroke(tr.inset(-2), 6, 2, th.accent);
+            }
+            self.rows.push((id, tr));
+            x += 104;
+        }
     }
 }
 
@@ -178,280 +359,112 @@ impl App for Music {
         AppKind::Music
     }
     fn title(&self, fs: &Fs) -> String {
-        match self.current() {
-            Some(c) if self.playing => meta(fs, c).0,
+        match (self.current(), &self.album) {
+            (Some(c), _) if self.playing => meta(fs, c).0,
+            (_, Some(a)) => a.clone(),
             _ => "Musica".into(),
         }
     }
     fn size(&self) -> (i32, i32) {
         (900, 580)
     }
-    fn sidebar(&self) -> i32 {
-        180
-    }
-
-    fn has_toolbar(&self) -> bool {
-        true
-    }
-    fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let th = *cx.th;
-        let t = match self.section {
-            Section::Songs => "Brani",
-            Section::Albums => "Album",
-            Section::Artists => "Artisti",
-            Section::Videos => "Video",
-        };
-        let t = match &self.album {
-            Some(a) => a.clone(),
-            None => t.into(),
-        };
-        p.text_b(r.x + 12, r.y + (r.h - th.fs_title * 5 / 4) / 2, th.fs_title, &t, th.text);
+    fn head(&self) -> Vec<MenuItem> {
+        if self.album.is_some() {
+            return vec![MenuItem::new("Indietro", "Esc", 540).sym(Sym::Back)];
+        }
+        self.views()
     }
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        // Comandi dal Centro di controllo.
-        match core::mem::take(&mut cx.media.cmd) {
-            1 => self.toggle(cx.fs),
-            2 => self.next(cx.fs, 1),
-            3 => self.next(cx.fs, -1),
-            9 => {
-                if let Some(t) = cx.media.track {
-                    self.play_file(cx.fs, t);
-                }
-            }
-            _ => {}
-        }
-        let win_top = r.y - th.title_h;
-        let sb = if r.w < 520 { 0 } else { 180 };
-        self.side.clear();
-        if sb > 0 {
-            let mut y = win_top + th.title_h + 6;
-            ui::sidebar_header(p, r.x + 14, y + 6, "Libreria", &th);
-            y += th.fs_small + 20;
-            for (s, label, sec) in [(Sym::Music, "Brani", Section::Songs), (Sym::Gallery, "Album", Section::Albums), (Sym::User, "Artisti", Section::Artists), (Sym::Film, "Video", Section::Videos)] {
-                let ir = Rect::new(r.x + 8, y, sb - 16, th.row_h);
-                ui::sidebar_item(p, cx.icons, ir, s, label, self.section == sec, &th);
-                self.side.push((ir, sec));
-                y += th.row_h;
-            }
-        }
-        let bar_h = 76.min(r.h / 3);
-        let body = Rect::new(r.x + sb + 1, r.y, r.w - sb - 1, r.h - bar_h);
-        let bar = Rect::new(r.x + sb + 1, r.b() - bar_h, r.w - sb - 1, bar_h);
+        let (bar, body) = r.split_bottom(76.min(r.h / 3));
         self.view = body;
         let old = p.clip_to(body);
         self.rows.clear();
-        self.albums_r.clear();
+        self.ctrl.clear();
         let cur = self.current();
-        // Video in riproduzione: fotogramma grande.
-        let video_playing = cur.map_or(false, |c| matches!(cx.fs.node(c).kind, Kind::Video { .. })) && self.section == Section::Videos;
-        if video_playing {
-            let c = cur.unwrap();
-            let area = body.inset(16);
-            let (w, h) = { let k = (area.w * 1024 / 16).min((area.h - 60) * 1024 / 9); (16 * k / 1024, 9 * k / 1024) };
-            let vr = Rect::new(area.x + (area.w - w) / 2, area.y, w, h);
-            p.rrect(vr.inset(-1), 8, rgb(0));
-            let d = p.dev(vr);
-            // Registrazioni dello schermo: 5 fotogrammi al secondo; video generati: 8.
-            let rec = matches!(cx.fs.node(c).kind, Kind::Video { cap, .. } if cap > 0);
-            let frame = if rec { (self.pos / 200) as i32 * 16 } else { ((self.pos / 125) % 64) as i32 * 16 };
-            let b = cx.thumbs.frame(cx.fs, c, d.w.min(720), d.h.min(405), frame).clone();
-            p.image(&b, vr, 8);
-            let (t, _, _) = meta(cx.fs, c);
-            p.text_b(vr.x, vr.b() + 10, th.fs_title, &t, th.text);
-            let list = self.list(cx.fs);
-            let mut x = vr.x;
-            for &id in list.iter() {
-                let tr = Rect::new(x, vr.b() + 40, 96, 54);
-                if tr.b() > body.b() {
-                    break;
-                }
-                let d = p.dev(tr);
-                let b = cx.thumbs.get(cx.fs, id, d.w, d.h).clone();
-                p.image(&b, tr, 5);
-                if Some(id) == cur {
-                    p.stroke(tr.inset(-2), 6, 2, th.accent);
-                }
-                self.rows.push((id, tr));
-                x += 104;
+        let list = self.list(cx.fs);
+        let y = body.y + 12 - self.scroll;
+        let end = match cur.filter(|&c| self.section == Section::Videos && matches!(cx.fs.node(c).kind, Kind::Video { .. })) {
+            Some(c) => {
+                self.draw_video(cx, p, body, &list, c);
+                body.b()
             }
-        } else if self.section == Section::Albums && self.album.is_none() {
-            let list = self.list(cx.fs);
-            let mut albums: Vec<(String, String, Id)> = Vec::new();
-            for &id in &list {
-                let (_, a, al) = meta(cx.fs, id);
-                if !albums.iter().any(|x| x.0 == al) {
-                    albums.push((al, a, id));
-                }
-            }
-            let cw = 170;
-            let cols = ((body.w - 24) / cw).max(1);
-            for (i, (al, ar, id)) in albums.iter().enumerate() {
-                let x = body.x + 16 + (i as i32 % cols) * cw;
-                let y = body.y + 16 + (i as i32 / cols) * (cw + 40) - self.scroll;
-                let ar_r = Rect::new(x, y, cw - 20, cw - 20);
-                let d = p.dev(ar_r);
-                let b = cx.thumbs.get(cx.fs, *id, d.w, d.h).clone();
-                p.shadow(ar_r, 8, 10, 4, rgba(0, 60));
-                p.image(&b, ar_r, 8);
-                p.text_fit(x, ar_r.b() + 6, th.fs, al, th.text, cw - 20, Weight::Medium);
-                p.text_fit(x, ar_r.b() + 8 + th.fs, th.fs_small, ar, th.text2, cw - 20, Weight::Regular);
-                self.albums_r.push((ar_r, al.clone()));
-            }
-            self.content_h = ((albums.len() as i32 + cols - 1) / cols) * (cw + 40) + 30;
-        } else {
-            let list = self.list(cx.fs);
-            let rh = th.row_h + 6;
-            // Intestazione
-            let hdr = Rect::new(body.x, body.y, body.w, rh);
-            let cols = [("Titolo", 0), ("Artista", 45), ("Album", 70), ("Durata", 90)];
-            for (label, pct) in cols {
-                p.text(hdr.x + 16 + (hdr.w - 32) * pct / 100, hdr.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text3);
-            }
-            p.fill(Rect::new(body.x + 12, hdr.b() - 1, body.w - 24, 1), th.sep);
-            for (i, &id) in list.iter().enumerate() {
-                let row = Rect::new(body.x + 6, hdr.b() + 2 + i as i32 * rh - self.scroll, body.w - 12, rh);
-                self.rows.push((id, row));
-                if row.b() < hdr.b() || row.y > body.b() {
-                    continue;
-                }
-                let sel = self.sel == Some(id);
-                if sel {
-                    p.rrect(row, 6, th.accent);
-                } else if i % 2 == 1 {
-                    p.rrect(row, 6, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
-                }
-                let fg = if sel { rgb(0xFFFFFF) } else { th.text };
-                let fg2 = if sel { rgba(0xFFFFFF, 200) } else { th.text2 };
-                let (t, a, al) = meta(cx.fs, id);
-                let w = row.w - 20;
-                let ty = row.y + (rh - th.fs * 5 / 4) / 2;
-                let k = rh - 10;
-                let art = Rect::new(row.x + 8, row.y + 5, k, k);
-                let d = p.dev(art);
-                let b = cx.thumbs.get(cx.fs, id, d.w, d.h).clone();
-                p.image(&b, art, 3);
-                if Some(id) == cur && self.playing {
-                    // Barrette animate al posto della copertina.
-                    p.rrect(art, 3, rgba(0, 120));
-                    for k2 in 0..3 {
-                        let hgt = 3 + ((sin1024((self.pos / 4) as i32 + k2 * 300).abs() * (art.h - 8)) / 1024);
-                        p.fill(Rect::new(art.x + 4 + k2 * (art.w - 8) / 3, art.b() - 4 - hgt, (art.w - 8) / 3 - 2, hgt), rgb(0xFFFFFF));
-                    }
-                }
-                p.text_fit(row.x + 14 + k, ty, th.fs, &t, if Some(id) == cur && !sel { th.accent } else { fg }, w * 45 / 100 - k - 10, Weight::Medium);
-                p.text_fit(row.x + 10 + w * 45 / 100, ty, th.fs_small, &a, fg2, w * 25 / 100 - 8, Weight::Regular);
-                p.text_fit(row.x + 10 + w * 70 / 100, ty, th.fs_small, &al, fg2, w * 20 / 100 - 8, Weight::Regular);
-                p.text(row.x + 10 + w * 90 / 100, ty, th.fs_small, &mmss(secs(cx.fs, id) * 1000), fg2);
-            }
-            self.content_h = list.len() as i32 * rh + rh + 10;
-            if list.is_empty() {
-                p.text_center(body, th.fs_title, "Nessun elemento", th.text3, Weight::Medium);
-            }
+            None if self.section == Section::Albums && self.album.is_none() => self.draw_albums(cx, p, body, &list, y),
+            None => self.draw_rows(cx, p, body, &list, y),
+        };
+        self.content_h = end + self.scroll - body.y + 12;
+        if list.is_empty() {
+            p.text_center(body, th.fs_title, "Nessun elemento", th.text3, Weight::Medium);
         }
         ui::scrollbar(p, body.inset(2), self.content_h, body.h, self.scroll, &th);
         p.restore(old);
         // Barra di riproduzione.
         p.fill(bar, th.toolbar);
         p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
-        self.ctrl.clear();
-        let k = bar.h - 20;
-        let art = Rect::new(bar.x + 12, bar.y + 10, k, k);
+        // Stretto (PSP, telefono): niente casuale e ripeti (restano nel ☰), avanzamento a filo sopra.
+        let (k, narrow) = (bar.h - 20, bar.w < 640);
+        let ar = Rect::new(bar.x + 12, bar.y + 10, k, k);
+        let (cxm, bs, cy) = (bar.x + bar.w / 2, 18, if narrow { bar.cy() } else { bar.y + 22 });
+        let tw = if narrow { cxm - 70 - ar.r() - 12 } else { bar.w / 4 };
         if let Some(c) = cur {
-            let d = p.dev(art);
-            let b = cx.thumbs.get(cx.fs, c, d.w, d.h).clone();
-            p.image(&b, art, 6);
+            art(cx, p, c, ar, 6);
             let (t, a, _) = meta(cx.fs, c);
-            p.text_fit(art.r() + 12, art.y + 4, th.fs, &t, th.text, bar.w / 4, Weight::Bold);
-            p.text_fit(art.r() + 12, art.y + 8 + th.fs, th.fs_small, &a, th.text2, bar.w / 4, Weight::Regular);
+            p.text_fit(ar.r() + 12, ar.y + 4, th.fs, &t, th.text, tw, Weight::Bold);
+            p.text_fit(ar.r() + 12, ar.y + 8 + th.fs, th.fs_small, &a, th.text2, tw, Weight::Regular);
         } else {
-            draw_app(p, cx.icons, AppIcon::Music, art);
-            p.text(art.r() + 12, art.cy() - th.fs / 2, th.fs, "Nessun brano", th.text2);
+            draw_app(p, cx.icons, AppIcon::Music, ar);
+            p.text_fit(ar.r() + 12, ar.cy() - th.fs / 2, th.fs, "Nessun brano", th.text2, tw, Weight::Regular);
         }
-        let cxm = bar.x + bar.w / 2;
-        let bs = 18;
-        let cy = bar.y + 22;
         for (s, dx, id, on) in [
-            (Sym::Shuffle, -100, 5u8, self.shuffle),
-            (Sym::Prev, -50, 3, false),
-            (if self.playing { Sym::Pause } else { Sym::Play }, 0, 1, false),
-            (Sym::Next, 50, 2, false),
-            (Sym::Repeat, 100, 6, self.repeat),
+            (Sym::Shuffle, -100, 503u16, self.shuffle),
+            (Sym::Prev, -50, 502, false),
+            (if self.playing { Sym::Pause } else { Sym::Play }, 0, 500, false),
+            (Sym::Next, 50, 501, false),
+            (Sym::Repeat, 100, 504, self.repeat),
         ] {
-            let sz = if id == 1 { bs + 6 } else if id >= 5 { bs - 4 } else { bs };
+            let sz = match id {
+                500 => bs + 6,
+                503 | 504 if narrow => continue,
+                503 | 504 => bs - 4,
+                _ => bs,
+            };
             let br = Rect::new(cxm + dx - sz / 2, cy - sz / 2, sz, sz);
             draw_sym(p, cx.icons, s, br, if on { th.accent } else { th.text });
             self.ctrl.push((br.inset(-6), id));
         }
         let dur = cur.map(|c| secs(cx.fs, c) * 1000).unwrap_or(0).max(1);
-        let sk = Rect::new(cxm - (bar.w / 5).min(220), bar.b() - 26, 2 * (bar.w / 5).min(220), 14);
-        p.text(sk.x - 48, sk.y - 1, th.fs_small, &mmss(self.pos), th.text2);
-        p.text(sk.r() + 10, sk.y - 1, th.fs_small, &mmss(dur), th.text2);
+        let sk = if narrow { Rect::new(bar.x, bar.y - 5, bar.w, 12) } else { Rect::new(cxm - (bar.w / 5).min(220), bar.b() - 26, 2 * (bar.w / 5).min(220), 14) };
+        if !narrow {
+            p.text(sk.x - 48, sk.y - 1, th.fs_small, &mmss(self.pos), th.text2);
+            p.text(sk.r() + 10, sk.y - 1, th.fs_small, &mmss(dur), th.text2);
+        }
         p.rrect(Rect::new(sk.x, sk.cy() - 2, sk.w, 4), 2, th.sel_soft);
         p.rrect(Rect::new(sk.x, sk.cy() - 2, (sk.w as i64 * self.pos as i64 / dur as i64) as i32, 4), 2, th.text2);
         self.seek = sk;
         let vr = Rect::new(bar.r() - 130, bar.cy() - 10, 100, 20);
-        draw_sym(p, cx.icons, Sym::Volume, Rect::new(vr.x - 24, vr.cy() - 8, 16, 16), th.text2);
+        self.vol = Rect::default();
         if vr.x - 30 > sk.r() + 50 {
+            draw_sym(p, cx.icons, Sym::Volume, Rect::new(vr.x - 24, vr.cy() - 8, 16, 16), th.text2);
             ui::slider(p, vr, cx.media.volume, &th);
             self.vol = vr;
-        } else {
-            self.vol = Rect::default();
         }
         self.sync(cx);
     }
 
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, _m: Mods) {
-        if let Some(&(_, s)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
-            self.section = s;
-            self.album = None;
-            self.scroll = 0;
-            return;
-        }
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
+        self.kb = None;
         if let Some(&(_, id)) = self.ctrl.iter().find(|(r, _)| r.contains(x, y)) {
-            match id {
-                1 => self.toggle(cx.fs),
-                2 => self.next(cx.fs, 1),
-                3 => {
-                    if self.pos > 3000 {
-                        self.pos = 0
-                    } else {
-                        self.next(cx.fs, -1)
-                    }
-                }
-                5 => self.shuffle = !self.shuffle,
-                6 => self.repeat = !self.repeat,
-                _ => {}
+            return self.menu(cx, id);
+        }
+        for (k, r) in [(1, self.seek), (2, self.vol)] {
+            if r.inset(-4).contains(x, y) {
+                self.dragging = k;
+                return self.drag(cx, x, y);
             }
-            return;
-        }
-        if self.seek.inset(-4).contains(x, y) {
-            self.dragging = 1;
-            self.drag(cx, x, y);
-            return;
-        }
-        if self.vol.inset(-4).contains(x, y) {
-            self.dragging = 2;
-            self.drag(cx, x, y);
-            return;
-        }
-        if let Some((_, al)) = self.albums_r.iter().find(|(r, _)| r.contains(x, y)) {
-            self.album = Some(al.clone());
-            return;
         }
         if let Some(&(id, _)) = self.rows.iter().find(|(_, r)| r.contains(x, y)) {
-            self.sel = Some(id);
-            if clicks >= 2 || self.section == Section::Videos {
-                let sec = self.section;
-                let al = self.album.clone();
-                self.queue = self.list(cx.fs);
-                self.idx = self.queue.iter().position(|&q| q == id).unwrap_or(0);
-                self.pos = 0;
-                self.playing = true;
-                self.section = sec;
-                self.album = al;
-            }
+            self.pick(cx.fs, id);
         }
     }
 
@@ -475,29 +488,48 @@ impl App for Music {
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
 
+    /// Spazio suona o ferma, Ctrl+frecce brano e volume, Alt+1..4 le viste, Esc chiude l'album.
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        match k {
-            Key::Char(' ') => self.toggle(cx.fs),
-            Key::Right if m.cmd() => self.next(cx.fs, 1),
-            Key::Left if m.cmd() => self.next(cx.fs, -1),
-            Key::Up if m.cmd() => cx.media.volume = (cx.media.volume + 100).min(1000),
-            Key::Down if m.cmd() => cx.media.volume = (cx.media.volume - 100).max(0),
-            Key::Enter => {
-                if let Some(s) = self.sel {
-                    self.play_file(cx.fs, s);
+        let ctrl = m.ctrl && !m.sup;
+        let id = match k {
+            Key::Char(' ') => 500,
+            Key::Right if ctrl => 501,
+            Key::Left if ctrl => 502,
+            Key::Up if ctrl => 505,
+            Key::Down if ctrl => 506,
+            Key::Esc | Key::Backspace if self.album.is_some() => 540,
+            Key::Char(c @ '1'..='4') if m.alt => 510 + (c as u16 - '1' as u16),
+            Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter => {
+                let Some(hit) = ui::focus(&mut self.kb, &self.rows, k, &mut self.scroll, self.view, self.content_h) else { return false };
+                if let Some(id) = hit {
+                    self.pick(cx.fs, id);
                 }
+                return true;
             }
-            Key::Esc if self.album.is_some() => self.album = None,
             _ => return false,
-        }
+        };
+        self.menu(cx, id);
         true
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        // Comandi dal Centro di controllo e dai file aperti, prima del disegno (anche a finestra ridotta).
+        let cmd = core::mem::take(&mut cx.media.cmd);
+        match cmd {
+            1 => self.toggle(cx.fs),
+            2 => self.next(cx.fs, 1),
+            3 => self.next(cx.fs, -1),
+            9 => {
+                if let Some(t) = cx.media.track {
+                    self.play_file(cx.fs, t);
+                }
+            }
+            _ => {}
+        }
         let dt = cx.now_ms.wrapping_sub(self.last_ms).min(500);
         self.last_ms = cx.now_ms;
         if !self.playing {
-            return cx.media.cmd != 0;
+            return cmd != 0;
         }
         self.pos += dt;
         let dur = self.current().map(|c| secs(cx.fs, c) * 1000).unwrap_or(0);
@@ -514,31 +546,50 @@ impl App for Music {
     }
 
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
-        vec![(
-            "Controlli",
-            vec![
-                MenuItem::new(if self.playing { "Pausa" } else { "Riproduci" }, "Spazio", 500),
-                MenuItem::new("Successivo", "Ctrl →", 501),
-                MenuItem::new("Precedente", "Ctrl ←", 502),
-                MenuItem::sep(),
-                MenuItem::new("Casuale", "", 503).on(self.shuffle),
-                MenuItem::new("Ripeti", "", 504).on(self.repeat),
-                MenuItem::sep(),
-                MenuItem::new("Alza volume", "Ctrl ↑", 505),
-                MenuItem::new("Abbassa volume", "Ctrl ↓", 506),
-            ],
-        )]
+        vec![
+            ("Vai", self.views()),
+            (
+                "Controlli",
+                vec![
+                    MenuItem::new(if self.playing { "Pausa" } else { "Riproduci" }, "Spazio", 500),
+                    MenuItem::new("Successivo", "Ctrl →", 501),
+                    MenuItem::new("Precedente", "Ctrl ←", 502),
+                    MenuItem::sep(),
+                    MenuItem::new("Casuale", "", 503).on(self.shuffle),
+                    MenuItem::new("Ripeti", "", 504).on(self.repeat),
+                    MenuItem::sep(),
+                    MenuItem::new("Alza volume", "Ctrl ↑", 505),
+                    MenuItem::new("Abbassa volume", "Ctrl ↓", 506),
+                ],
+            ),
+        ]
     }
 
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         match id {
             500 => self.toggle(cx.fs),
             501 => self.next(cx.fs, 1),
+            // Indietro ricomincia il brano se è già partito da un po' (GNOME Musica).
+            502 if self.pos > 3000 => self.pos = 0,
             502 => self.next(cx.fs, -1),
             503 => self.shuffle = !self.shuffle,
             504 => self.repeat = !self.repeat,
             505 => cx.media.volume = (cx.media.volume + 100).min(1000),
             506 => cx.media.volume = (cx.media.volume - 100).max(0),
+            507 => {
+                if let Some(&(f, _)) = self.rows.first() {
+                    self.play(cx.fs, f);
+                }
+            }
+            510..=513 => {
+                self.section = [Section::Albums, Section::Artists, Section::Songs, Section::Videos][(id - 510) as usize];
+                (self.album, self.scroll) = (None, 0);
+                self.kb = self.kb.map(|_| 0);
+            }
+            540 => {
+                (self.album, self.scroll) = (None, 0);
+                self.kb = self.kb.map(|_| 0);
+            }
             _ => {}
         }
     }

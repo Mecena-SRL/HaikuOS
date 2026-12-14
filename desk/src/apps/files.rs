@@ -11,6 +11,7 @@ use crate::fs::{date_str, human_size, Fs, Id, Kind, Sort, ROOT, TAGS};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::{Key, Mods};
+use crate::lang::say;
 use crate::paint::Painter;
 use crate::text::Weight;
 use crate::theme::Theme;
@@ -1495,11 +1496,6 @@ impl Files {
     }
 }
 
-/// «Annulla» e «Ripeti» qui sono Undo e Redo, non Cancel e Repeat: stesse parole in italiano.
-fn say(it: &'static str, en: &'static str) -> &'static str {
-    if matches!(crate::lang::get(), crate::lang::Lang::En) { en } else { it }
-}
-
 /// Selezione e passaggio del puntatore (Dolphin): velo e filo del sigillo; grigio se non a fuoco.
 fn mark(p: &mut Painter, r: Rect, rad: i32, th: &Theme, sel: bool, active: bool, hot: bool) {
     if sel {
@@ -1783,14 +1779,7 @@ impl App for Files {
         // Avviso con «Annulla» dopo il Cestino, d'inchiostro sulla carta.
         self.toast_r = Rect::default();
         if let Some((t, _)) = &self.toast {
-            let w = (p.text_w(th.fs_small, t) + 130).min(main.w - 20);
-            let tr = Rect::new(main.cx() - w / 2, main.b() - 48, w, 34);
-            p.rrect(tr, tr.h / 2, fade(th.text, 240));
-            p.text_fit(tr.x + 16, tr.y + (tr.h - th.fs_small * 5 / 4) / 2, th.fs_small, t, th.window, w - 124, Weight::Regular);
-            let ub = Rect::new(tr.r() - 100, tr.y + 4, 92, tr.h - 8);
-            p.rrect(ub, ub.h / 2, fade(th.window, 50));
-            p.text_center(ub, th.fs_small, say("Annulla", "Undo"), th.window, Weight::Bold);
-            self.toast_r = ub;
+            self.toast_r = ui::toast(p, main, t, &th);
         }
         // Errore temporaneo.
         if let Some((e, t)) = &self.err {
