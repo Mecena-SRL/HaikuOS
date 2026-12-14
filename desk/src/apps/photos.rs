@@ -545,8 +545,8 @@ impl App for Photos {
 
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         vec![
-            ("Immagine", vec![MenuItem::new("Ruota a sinistra", "Cmd R", 400), MenuItem::new("Preferito", ".", 401), MenuItem::new("Regola", "", 402).on(self.editing), MenuItem::new("Presentazione", "", 403)]),
-            ("Vista", vec![MenuItem::new("Ingrandisci miniature", "Cmd +", 410), MenuItem::new("Riduci miniature", "Cmd -", 411), MenuItem::new("Informazioni", "", 412).on(self.info)]),
+            ("Immagine", vec![MenuItem::new("Ruota a sinistra", "Ctrl R", 400), MenuItem::new("Preferito", ".", 401), MenuItem::new("Regola", "", 402).on(self.editing), MenuItem::new("Presentazione", "", 403)]),
+            ("Vista", vec![MenuItem::new("Ingrandisci miniature", "Ctrl +", 410), MenuItem::new("Riduci miniature", "Ctrl -", 411), MenuItem::new("Informazioni", "", 412).on(self.info)]),
         ]
     }
 

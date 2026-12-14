@@ -105,7 +105,7 @@ impl Scena {
         let (slides, read_failed, notice) = match decoded {
             Some(slides) => (slides, false, IMPORT_NOTE),
             None if file.is_some() => (vec![Slide::default()], true, IMPORT_ERROR),
-            None => (vec![Slide::default()], false, "Tab cambia campo. F5 presenta. Cmd+S salva una copia."),
+            None => (vec![Slide::default()], false, "Tab cambia campo. F5 presenta. Ctrl+S salva una copia."),
         };
         Self {
             source: file,
@@ -433,9 +433,9 @@ impl App for Scena {
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let editing = !self.read_failed && !self.present;
         vec![
-            ("File", vec![MenuItem::new("Salva copia PPTX", "Cmd S", SAVE).enabled(editing)]),
+            ("File", vec![MenuItem::new("Salva copia PPTX", "Ctrl S", SAVE).enabled(editing)]),
             ("Diapositiva", vec![
-                MenuItem::new("Aggiungi", "Cmd Invio", ADD).enabled(editing && self.slides.len() < MAX_SLIDES),
+                MenuItem::new("Aggiungi", "Ctrl Invio", ADD).enabled(editing && self.slides.len() < MAX_SLIDES),
                 MenuItem::new("Elimina…", "", REMOVE).enabled(editing && self.slides.len() > 1),
                 MenuItem::new("Presenta", "F5", PRESENT).enabled(editing),
             ]),

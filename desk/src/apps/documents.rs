@@ -597,8 +597,8 @@ impl App for Documents {
             (
                 "Archivio",
                 vec![
-                    MenuItem::new("Nuovo", "Cmd N", 800),
-                    MenuItem::new("Salva", "Cmd S", 801),
+                    MenuItem::new("Nuovo", "Ctrl N", 800),
+                    MenuItem::new("Salva", "Ctrl S", 801),
                     MenuItem::new("Esporta come Word (.docx)", "", 808),
                     MenuItem::new("Esporta come OpenDocument (.odt)", "", 809),
                 ],
@@ -606,8 +606,8 @@ impl App for Documents {
             (
                 "Inserisci",
                 vec![
-                    MenuItem::new("Interruzione di pagina", "Cmd Invio", 811),
-                    MenuItem::new("Sezione · pagina successiva", "Cmd Maiusc Invio", 812),
+                    MenuItem::new("Interruzione di pagina", "Ctrl Invio", 811),
+                    MenuItem::new("Sezione · pagina successiva", "Ctrl Maiusc Invio", 812),
                     MenuItem::new("Sezione · continua", "", 813),
                     MenuItem::new("Rimuovi interruzione", "", 814),
                 ],
@@ -619,8 +619,8 @@ impl App for Documents {
                     MenuItem::new("Titolo 1", "", 803).on(f.heading() == 1),
                     MenuItem::new("Titolo 2", "", 804).on(f.heading() == 2),
                     MenuItem::new("Titolo 3", "", 805).on(f.heading() == 3),
-                    MenuItem::new("Grassetto", "Cmd B", 806).on(f.bold()),
-                    MenuItem::new("Corsivo", "Cmd I", 807).on(f.italic()),
+                    MenuItem::new("Grassetto", "Ctrl B", 806).on(f.bold()),
+                    MenuItem::new("Corsivo", "Ctrl I", 807).on(f.italic()),
                     MenuItem::new("Ispettore Formato", "", 810).on(self.inspector),
                 ],
             ),

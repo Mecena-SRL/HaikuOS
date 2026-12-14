@@ -317,11 +317,26 @@ fn main() {
         d.show(Overlay::Launchpad);
         shot(&mut d, &dir, "desk_applicazioni");
         d.overlay = Overlay::None;
-        d.key(Key::Tab, Mods::CMD);
+        d.key(Key::Tab, Mods { alt: true, ..Mods::NONE });
         shot(&mut d, &dir, "desk_cmdtab");
         d.overlay = Overlay::None;
         d.lock();
         shot(&mut d, &dir, "desk_blocco");
+    }
+    if want("verbi") {
+        // Elenco dei verbi: Cerca trova i comandi per sinonimo, con tasto, menu e spiegazione.
+        let mut d = new(10);
+        let pics = d.fs.pictures;
+        d.open(AppKind::Files, Some(pics));
+        d.settle();
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Char(' '), Mods::CMD);
+        type_in(&mut d, "elimina");
+        shot(&mut d, &dir, "desk_cerca_verbi");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char(' '), Mods::CMD);
+        type_in(&mut d, "screenshot");
+        shot(&mut d, &dir, "desk_cerca_cattura");
     }
     if want("nuovo") {
         // File alla Dolphin: dettagli ad albero, terminale integrato, filtro.

@@ -1,0 +1,98 @@
+//! Elenco dei verbi (Carta e luce, fase 2): una riga di spiegazione e i sinonimi di ogni voce di menu.
+//! Una sola fonte per Cerca, aiuto «Che cos'è?», ventaglio e lettore di schermo (docs/carta-e-luce.md §4).
+//! Chiave: l'etichetta italiana senza «…»; se manca, la prima parola (verbi generici come «Apri»).
+
+/// (voce, spiegazione, sinonimi separati da spazi), in ordine alfabetico (lo controlla il test).
+const VERBS: &[(&str, &str, &str)] = &[
+    ("Abbassa volume", "Abbassa l'audio", "volume meno silenzio"),
+    ("Affianca", "Mette la finestra su metà schermo", "tiling metà lato dividi"),
+    ("Aggiungi", "Aggiunge un elemento", "nuovo inserisci crea"),
+    ("Alza volume", "Alza l'audio", "volume più forte"),
+    ("Annulla", "Torna indietro di un passo", "undo indietro"),
+    ("Anteprima rapida", "Mostra il file senza aprirlo", "guarda vedi spazio"),
+    ("Apri", "Apre l'elemento scelto con l'app adatta", "avvia lancia esegui open"),
+    ("Apri il terminale qui", "Apre il terminale in questa cartella", "console shell comandi"),
+    ("Avanti", "Rifà il passo dopo Indietro", "successivo forward"),
+    ("Blocca schermo", "Chiede la password per tornare al lavoro", "lock blocca pausa"),
+    ("Cambia sfondo", "Sceglie l'immagine del tavolo", "sfondo wallpaper immagine scrivania"),
+    ("Cattura", "Fotografa o registra lo schermo, una finestra o una zona", "screenshot istantanea schermata stamp registra video"),
+    ("Cerca", "Cerca per nome o nel contenuto", "trova filtra find"),
+    ("Chiudi", "Chiude la finestra o la scheda", "close"),
+    ("Copia", "Copia la scelta negli appunti", "copy appunti"),
+    ("Corsivo", "Inclina il testo", "italic"),
+    ("Dividi la vista", "Mostra due cartelle affiancate", "doppia split riquadri"),
+    ("Duplica", "Fa una copia accanto all'originale", "copia clona"),
+    ("Elimina", "Toglie per sempre", "cancella rimuovi delete"),
+    ("Esci", "Chiude l'app e tutte le sue finestre", "termina quit"),
+    ("Esporta", "Salva una copia in un altro formato", "converti salva come"),
+    ("Grassetto", "Rende il testo più marcato", "bold neretto"),
+    ("Impostazioni di sistema", "Apre le Impostazioni", "preferenze opzioni configura settings"),
+    ("Incolla", "Inserisce ciò che è negli appunti", "paste appunti"),
+    ("Indice", "App, fogli recenti e comandi, con la ricerca", "applicazioni programmi app avvio start menu"),
+    ("Indietro", "Torna al passo precedente", "back"),
+    ("Informazioni", "Mostra i dettagli", "info proprietà dettagli"),
+    ("Ingrandisci", "Rende più grande", "zoom più"),
+    ("Ingrandisci miniature", "Miniature più grandi", "zoom più"),
+    ("Massimizza", "Allarga la finestra a tutto il tavolo", "ingrandisci zoom"),
+    ("Mostra i file nascosti", "Mostra anche i file che iniziano con il punto", "nascosti punto hidden"),
+    ("Mostra tutte le finestre", "Mostra le finestre dell'app", "finestre panoramica"),
+    ("Nascondi", "Toglie l'app dalla vista senza chiuderla", "riduci minimizza"),
+    ("Nuova", "Crea un elemento nuovo", "crea aggiungi new"),
+    ("Nuovo", "Crea un elemento nuovo", "crea aggiungi new"),
+    ("Ordina", "Cambia l'ordine degli elementi", "ordinamento sort"),
+    ("Presenta", "Mostra a tutto schermo", "presentazione slide proietta"),
+    ("Proprietà", "Mostra i dettagli", "info informazioni"),
+    ("Riavvia", "Spegne e riaccende il computer", "reboot restart"),
+    ("Riduci", "Posa la finestra sull'Orizzonte", "minimizza nascondi"),
+    ("Riduci miniature", "Miniature più piccole", "zoom meno"),
+    ("Rinomina", "Cambia il nome", "nome rename"),
+    ("Ripeti", "Rifà ciò che hai annullato", "redo rifai"),
+    ("Ripristina", "Rimette com'era", "recupera restore"),
+    ("Ruota", "Gira l'immagine", "gira rotate"),
+    ("Salva", "Salva il documento", "registra save memorizza"),
+    ("Schermo intero", "Occupa tutto lo schermo", "fullscreen"),
+    ("Seleziona tutto", "Sceglie tutti gli elementi", "tutto select"),
+    ("Spegni", "Spegne il computer", "arresta shutdown"),
+    ("Sposta", "Sposta gli elementi scelti", "muovi trasferisci"),
+    ("Sposta nel Cestino", "Mette nel Cestino; si può ripristinare", "elimina cancella butta togli rimuovi delete"),
+    ("Sposta sulla scrivania successiva", "Porta la finestra sul tavolo seguente", "tavolo spazio"),
+    ("Svuota il Cestino", "Elimina per sempre ciò che è nel Cestino", "elimina cancella pulisci"),
+    ("Taglia", "Toglie la scelta e la mette negli appunti", "cut sposta"),
+    ("Tavoli", "Mostra tutti i tavoli e le loro finestre", "scrivanie spazi panoramica desktop virtuali"),
+    ("Terminale", "Mostra il terminale nella cartella", "console shell comandi"),
+    ("Togli", "Toglie dall'elenco", "rimuovi"),
+    ("Uscita forzata dalle applicazioni", "Chiude un'app che non risponde", "forza termina bloccata kill"),
+    ("Zoom", "Allarga la finestra", "ingrandisci massimizza"),
+    ("Zoom avanti", "Ingrandisce la vista", "ingrandisci più"),
+    ("Zoom indietro", "Rimpicciolisce la vista", "riduci meno"),
+];
+
+/// Nessun verbo nell'elenco.
+pub const NONE: u8 = u8::MAX;
+
+/// Indice del verbo per l'etichetta (prima intera, poi la prima parola).
+pub fn find(label: &str) -> u8 {
+    let l = label.trim_end_matches('…');
+    let at = |k: &str| VERBS.binary_search_by(|v| v.0.cmp(k)).ok();
+    at(l).or_else(|| at(l.split(' ').next()?)).map_or(NONE, |i| i as u8)
+}
+
+/// Spiegazione e sinonimi del verbo (vuoti se non c'è).
+pub fn of(v: u8) -> (&'static str, &'static str) {
+    VERBS.get(v as usize).map_or(("", ""), |e| (e.1, e.2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinati_e_trovati() {
+        assert!(VERBS.windows(2).all(|w| w[0].0 < w[1].0), "VERBS in ordine alfabetico");
+        assert!(VERBS.len() < NONE as usize);
+        assert_eq!(of(find("Rinomina…")).0, "Cambia il nome");
+        assert_eq!(of(find("Apri con Anteprima")).0, of(find("Apri")).0);
+        assert_eq!(of(find("Riduci miniature")).0, "Miniature più piccole");
+        assert_eq!(find("Casa"), NONE);
+    }
+}

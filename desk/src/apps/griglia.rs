@@ -313,8 +313,8 @@ impl App for Griglia {
     fn typing(&self) -> bool { !self.import_failed }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         vec![("File", vec![
-            MenuItem::new("Salva copia XLSX", "⌘S", XLSX).enabled(!self.import_failed),
-            MenuItem::new("Salva copia CSV", "⇧⌘S", CSV).enabled(!self.import_failed),
+            MenuItem::new("Salva copia XLSX", "Ctrl S", XLSX).enabled(!self.import_failed),
+            MenuItem::new("Salva copia CSV", "Ctrl Maiusc S", CSV).enabled(!self.import_failed),
         ])]
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {

@@ -250,10 +250,10 @@ impl App for Preview {
         alloc::vec![(
             "Vista",
             alloc::vec![
-                MenuItem::new("Adatta alla finestra", "Cmd 0", 600),
-                MenuItem::new("Ingrandisci", "Cmd +", 601),
-                MenuItem::new("Riduci", "Cmd -", 602),
-                MenuItem::new("Ruota a sinistra", "Cmd R", 603),
+                MenuItem::new("Adatta alla finestra", "Ctrl 0", 600),
+                MenuItem::new("Zoom avanti", "Ctrl +", 601),
+                MenuItem::new("Zoom indietro", "Ctrl -", 602),
+                MenuItem::new("Ruota a sinistra", "Ctrl R", 603),
                 MenuItem::new("Miniature", "", 604).on(self.thumbs),
             ]
         )]

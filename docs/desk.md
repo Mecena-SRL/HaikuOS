@@ -25,13 +25,13 @@ Scelte dell'utente (1 dicembre 2026), riportate nel configuratore (`defaults.jso
 | Finestre | macOS | Semafori a sinistra, barra degli strumenti fusa nel titolo, schermo intero su una scrivania propria |
 | Barra in alto | macOS + GNOME | Menu globale dell'app a sinistra (Mac); orologio al centro con notifiche e calendario (GNOME); a destra Spotlight e un'unica pillola di stato con impostazioni rapide (GNOME) |
 | Dock | macOS, configurabile come KDE | Fluttuante con ingrandimento e rimbalzo; in Impostazioni → Dock: posizione (sinistra, basso, destra, pannello), staccato dai bordi, allineamento, dimensione, quanto ingrandire, nascondi (mai, sempre, evita le finestre, schermo intero), indicatore a punto o linea, finestre ridotte, cestino. Si riordina trascinando, si toglie trascinando fuori, «Mantieni nel Dock» dal clic destro |
-| Scrivanie virtuali | macOS + GNOME | Mission Control (Ctrl+↑, F3, tasto Super, angolo in alto a sinistra) con ricerca; scrivanie dinamiche (sempre una vuota in fondo); Ctrl+↓ finestre dell'app; trascinamento delle finestre tra scrivanie |
+| Scrivanie virtuali | macOS + GNOME | Tavoli (Super+Tab, angolo in alto a sinistra) con ricerca; Super+Ctrl+←/→ cambia tavolo; scrivanie dinamiche (sempre una vuota in fondo); trascinamento delle finestre tra scrivanie |
 | File | KDE Dolphin 26 | Barra da bordo a bordo (indietro, avanti, viste, Dividi, percorso, Cerca, ☰); Luoghi a sezioni (Luoghi, Recenti, Cerca per tipo, Dispositivi, Etichette), Cartelle (F7), Informazioni (F11) con etichette, valutazione e commento, terminale (F4); viste Icone / Compatta / Dettagli ad albero / Colonne (Ctrl+1…4) ricordate per cartella, gruppi; schede (Ctrl+T, Ctrl+W, Ctrl+Maiusc+T); vista divisa (F3) con un percorso per riquadro, Maiusc+F5/F6 copia o sposta nell'altra vista; briciole con menu delle sottocartelle; menu al rilascio; Annulla e Ripeti a più livelli; rinomina multipla (F2, «#»); ricerca per nome o contenuto, da qui o ovunque, per tipo; nascosti (Ctrl+H, Alt+.); Invio apre |
-| Spotlight | macOS | Cmd+Spazio: app, file, calcoli e **testo dentro i documenti** (con la riga trovata) e metadati audio; anteprima laterale del risultato |
+| Cerca | macOS + KRunner | Super+Spazio: app, file, calcoli, **testo dentro i documenti** (con la riga trovata), metadati audio e **comandi** dell'app attiva e del sistema, anche per sinonimo (elenco dei verbi, `verbs.rs`), con tasto, menu e spiegazione; anteprima laterale del risultato |
 | Launchpad | macOS | Griglia con ricerca; **cartelle**: trascina un'app su un'altra (o il pulsante cartella), si aprono, si rinominano, si svuotano trascinando fuori |
 | Anteprima rapida | macOS | Spazio su un file (File o scrivania): pannello sopra le finestre, le frecce scorrono la selezione, Invio apre in Anteprima |
-| Istantanee | macOS | Cmd+Maiusc+3 schermo intero, Cmd+Maiusc+4 selezione (Spazio: finestra), Cmd+Maiusc+5 barra con cattura e **registrazione dello schermo** (stop dal pulsante rosso nella barra); lampo, miniatura in basso a destra, file sulla scrivania |
-| Scorciatoie | macOS | Tutte quelle del Mac, elencate in Impostazioni → Tastiera e scorciatoie. Cmd è il tasto Super (anche Ctrl) |
+| Cattura | GNOME + Windows | Stamp: barra con schermo, finestra, zona e **registrazione dello schermo** (Spazio passa da zona a finestra; stop dal pulsante rosso nella barra); Maiusc+Stamp: subito tutto lo schermo; lampo, miniatura in basso a destra, file sulla scrivania |
+| Scorciatoie | KDE, GNOME, Windows | Super è del sistema, Ctrl e i tasti F dell'app (14/12/2026); elenco in Impostazioni → Tastiera e scorciatoie |
 
 Le Impostazioni → Aspetto → «Disposizione» offrono anche le varianti «come macOS», «come GNOME»
 e «come KDE».
@@ -48,8 +48,8 @@ partono da 480×272 e salgono a 1920×1080.
 | Barra dei menu | Logo, app attiva in grassetto, menu dell'app (clic apre, il passaggio sfoglia), stato con testo, scrivanie, orologio | `desk.rs` |
 | Dock | Fluttuante, ingrandimento graduale, puntino per le app aperte, rimbalzo all'avvio, finestre ridotte, cestino, menu al clic destro | `desk.rs` |
 | Finestre | Semafori a sinistra con simboli al passaggio, barra degli strumenti fusa nel titolo, ombre, ridimensionamento da tutti i bordi, zoom, schermo intero, tiling trascinando ai bordi, apertura dall'icona del dock, chiusura in scala, riduzione nel dock | `desk.rs` |
-| Scrivanie virtuali | Ctrl+←/→, Ctrl+1…9, scorrimento animato, Mission Control con miniature vere e trascinamento delle finestre tra scrivanie | `desk.rs` |
-| Overlay | Spotlight (Cmd+Spazio: app, file, calcoli), Cmd+Tab, Centro di controllo, centro notifiche con calendario, notifiche a comparsa, Applicazioni (F4), schermata di blocco | `desk.rs` |
+| Scrivanie virtuali | Super+Ctrl+←/→, scorrimento animato, Tavoli (Super+Tab) con miniature vere e trascinamento delle finestre tra tavoli | `desk.rs` |
+| Overlay | Cerca (Super+Spazio: app, file, calcoli, comandi), Alt+Tab, Centro di controllo, centro notifiche con calendario, notifiche a comparsa, Indice (Super), schermata di blocco (Super+L) | `desk.rs`, `verbs.rs` |
 | File | Dolphin: schede, vista divisa con due percorsi, pannelli Luoghi/Cartelle/Informazioni/Terminale, icone/compatta/dettagli/colonne, gruppi, miniature vere, valutazione e commento, ricerca con filtri, cestino con ripristino, menu al rilascio, annulla e ripeti, rinomina multipla, anteprima rapida | `apps/files.rs` |
 | Foto | Libreria per mese, album, preferiti, video, zoom della griglia, visore con regolazioni (esposizione, saturazione, calore), rotazione, presentazione | `apps/photos.rs` |
 | Musica | Brani, album, artisti, video; coda, casuale, ripeti, avanzamento trascinabile, volume, fotogrammi video | `apps/music.rs` |
@@ -74,9 +74,11 @@ CLASSICA=1 bash scripts/run-qemu.sh                                # 128 MB: scr
 python3 scripts/shots-desk.py /tmp/schermate                       # schermate via QMP
 ```
 
-Tasti: **Super** da solo apre le Attività (poi si scrive per cercare); Alt+Tab o Super+Tab
-cambia finestra; Alt+Spazio o Super+Spazio cerca; F3 panoramica; Ctrl+frecce scrivanie;
-Super+W chiude, Super+M riduce, Ctrl+Super+Q blocca. Ctrl funziona come Super nelle scorciatoie.
+Tasti (14/12/2026, [carta-e-luce.md](carta-e-luce.md) §4): **Super** da solo apre l'Indice (poi si
+scrive per cercare); Super+Spazio Cerca; Super+Tab Tavoli; Super+Ctrl+←/→ cambia tavolo; Alt+Tab
+cambia finestra; Super+←/→/↑/↓ affianca, massimizza, riduce; Super+D scrivania; Super+L blocca;
+Super+I Impostazioni; Stamp Cattura. Ctrl e i tasti F sono dell'app (F11 schermo intero se l'app
+non lo usa; Ctrl+W chiude, Ctrl+Q esce).
 
 ## 4. Cosa manca (onestamente)
 

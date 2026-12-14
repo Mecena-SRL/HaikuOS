@@ -310,7 +310,7 @@ impl App for Terminal {
         false
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
-        vec![("Shell", vec![MenuItem::new("Nuova finestra", "Cmd N", 700), MenuItem::new("Pulisci", "Cmd K", 701)])]
+        vec![("Shell", vec![MenuItem::new("Nuova finestra", "Ctrl N", 700), MenuItem::new("Pulisci", "Ctrl K", 701)])]
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         match id {

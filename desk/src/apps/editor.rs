@@ -225,7 +225,7 @@ impl App for Editor {
         true
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
-        vec![("Archivio", vec![MenuItem::new("Nuovo", "Cmd N", 800), MenuItem::new("Salva", "Cmd S", 801)]), ("Formato", vec![MenuItem::new("Spaziatura fissa", "", 802).on(self.mono)])]
+        vec![("Archivio", vec![MenuItem::new("Nuovo", "Ctrl N", 800), MenuItem::new("Salva", "Ctrl S", 801)]), ("Formato", vec![MenuItem::new("Spaziatura fissa", "", 802).on(self.mono)])]
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         match id {

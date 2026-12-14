@@ -88,7 +88,7 @@ Inoltre:
 Una PR per fase, con schermate a 480×272 e 1920×1080 e tempi a freddo e a caldo sul profilo PSP.
 
 1. Colori e caratteri: `theme.rs` con le 4 luci e il sigillo; via i colori Apple da `config.rs`. **Fatta:** luce `Luce` (alba 6-9, giorno 9-16, tramonto 16-19, notte 19-6), alone al posto dell'ombra nera, niente vetro, cielo nuovo, cartelle color sabbia, Atkinson come font di sistema (anche in `haiku-gui`, via Inter: kernel 552 KB più leggero), Source Serif 4 per i titoli (`Face::Title`). PR #654.
-2. Elenco dei verbi (prima dell'Indice, che ne ha bisogno): spiegazione e sinonimi per ogni comando, Cerca trova i comandi dell'app attiva; via i tasti del Mac.
+2. Elenco dei verbi (prima dell'Indice, che ne ha bisogno): spiegazione e sinonimi per ogni comando, Cerca trova i comandi dell'app attiva; via i tasti del Mac. **Fatta:** `desk/src/verbs.rs` (tabella unica per etichetta o prima parola, `MenuItem::hint`/`also`), Cerca con i comandi dell'app e del sistema (tasto · menu, spiegazione nell'anteprima), Super al sistema e Ctrl/F alle app, Stamp = Cattura (anche da PS/2 e USB). Schermate `design/screens/identity/cerca-*.png`.
 3. Orizzonte a linguette, Indice, Tavoli, Cerca al posto di dock, Launchpad, Mission Control, Spotlight.
 4. Finestra: intestazione, sigillo, angolo piegato, angoli 6 px, alone; sera attenuata e calda.
 5. Ventaglio e bussola, «Che cos'è?», riga dei tasti.
