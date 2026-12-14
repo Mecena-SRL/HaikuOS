@@ -275,15 +275,12 @@ impl App for Photos {
         self.tool.clear();
         let b = (th.title_h * 6 / 10).max(14);
         let y = r.y + (r.h - b) / 2;
-        let mut x = r.x + 8;
+        let x = r.x + 8;
         if self.open.is_some() {
             let br = Rect::new(x, y, b, b);
             draw_sym(p, cx.icons, Sym::Back, br.inset(b / 4), th.text);
             self.tool.push((br, 1));
-            x += b + 6;
         }
-        let t = self.title(cx.fs);
-        p.text_fit(x + 4, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, &t, th.text, r.w / 3, Weight::Bold);
         let mut rx = r.r() - 10;
         let buttons: Vec<(Sym, u8, bool)> = if let Some(id) = self.open {
             let fav = cx.fs.exists(id) && cx.fs.node(id).fav;

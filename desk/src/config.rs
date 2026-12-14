@@ -25,6 +25,8 @@ pub enum ButtonStyle {
     Flat,
     Boxed,
     Large,
+    /// Carta e luce: sigillo a destra, angolo piegato a sinistra, linguetta col titolo.
+    Seal,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -104,16 +106,17 @@ pub enum Shadow {
     Dynamic,
 }
 
-/// Otto accenti di Carta e luce (docs/carta-e-luce.md). Il primo, «Sigillo», segue la luce dell'ora.
+/// Otto accenti di Carta e luce (docs/carta-e-luce.md). Il primo, «Inchiostro», segue la luce dell'ora:
+/// il terracotta resta il colore dell'attenzione e si può scegliere come accento (l'ultimo).
 pub const ACCENTS: [(u32, &str); 8] = [
-    (0xDE7B63, "Sigillo"),
+    (0x102139, "Inchiostro"),
     (0x3F5FA8, "Indaco"),
     (0x5E8C61, "Salvia"),
     (0xC08A2E, "Ocra"),
     (0x8A6BB8, "Lavanda"),
     (0x2F8F8A, "Mare"),
     (0xC25A7C, "Rosa antico"),
-    (0x5B6478, "Inchiostro"),
+    (0xDE7B63, "Sigillo"),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -332,9 +335,9 @@ impl Config {
         c.task_line = has("q036", "raggruppa") || has("q036", "etichette");
         c.search_preview = has("q045", "anteprima");
         // Non una copia di macOS (Ivan, 12/12/2026): la barra in alto è del sistema e i menu stanno
-        // nella finestra (☰, come GNOME e KDE); pulsanti a destra, senza semaforo.
+        // nella finestra (☰, come GNOME e KDE). Fase 4: intestazione con linguetta, sigillo e angolo piegato.
         c.global_menu = false;
-        c.buttons = ButtonStyle::Flat;
+        c.buttons = ButtonStyle::Seal;
         c.buttons_left = false;
         // Orizzonte al posto del dock (14/12/2026): niente ingrandimento, rimbalzi o puntini.
         c.dock = DockPos::Horizon;

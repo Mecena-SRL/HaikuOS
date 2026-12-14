@@ -5,6 +5,7 @@ use haiku_desk::config::{self, ButtonStyle, Config, DockPos, Switcher, TitleAlig
 use haiku_desk::fs::{Fs, Kind};
 use haiku_desk::geom::Rect;
 use haiku_desk::input::{Event, Key, Mods, Ps2};
+use haiku_desk::theme::{Luce, Theme};
 use haiku_desk::{Desk, Overlay};
 
 fn desk(w: i32, h: i32) -> Desk {
@@ -21,7 +22,7 @@ fn configurator_answers_drive_the_config() {
     // Non una copia di macOS (Ivan, 12/12/2026): pulsanti a destra senza semaforo, menu nella finestra.
     assert_eq!(c.title, TitleAlign::Toolbar); // q001
     assert!(!c.buttons_left);
-    assert_eq!(c.buttons, ButtonStyle::Flat);
+    assert_eq!(c.buttons, ButtonStyle::Seal, "fase 4: sigillo e angolo piegato");
     assert_eq!(c.dock, DockPos::Horizon, "Orizzonte al posto del dock (14/12/2026)");
     assert_eq!(c.switcher, Switcher::CmdTab); // q026
     assert_eq!(c.magnify, 100, "niente ingrandimento");
@@ -1043,4 +1044,72 @@ fn tavoli_have_names_and_come_back_after_shutdown() {
     // Un altro utente parte da capo.
     e.load_tables("");
     assert!(e.wins.is_empty() && e.space_name(0) == "Tavolo 1");
+}
+
+#[test]
+fn intestazione_sigillo_angolo_piegato_e_annulla() {
+    let mut d = desk(1280, 800);
+    let a = d.open(AppKind::Files, None);
+    let b = d.open(AppKind::Editor, None);
+    d.settle();
+    let f = d.frame_of(b).unwrap();
+    let hh = d.th.head_h;
+    // Il sigillo sta a destra nell'intestazione: un clic chiude, e per 8 s si può annullare.
+    let (sx, sy) = (f.r() - hh / 2 - 6, f.y + hh / 2);
+    d.click(sx, sy);
+    d.settle();
+    assert_eq!(d.window_ids(), vec![a]);
+    let u = d.closed_rect().expect("«Foglio chiuso · Annulla»");
+    render(&mut d);
+    d.click(u.cx(), u.cy());
+    assert_eq!(d.window_ids(), vec![a, b], "riaperto com'era");
+    assert_eq!(d.frame_of(b), Some(f));
+    assert!(d.closed_rect().is_none());
+    // Dopo 8 s l'annullamento scade.
+    d.close(b);
+    d.settle();
+    assert!(d.closed_rect().is_some());
+    let t = d.now + 8000;
+    d.tick(t);
+    assert!(d.closed_rect().is_none());
+    // Tenuto premuto 0,4 s il sigillo apre il menu della finestra e non chiude.
+    let f = d.frame_of(a).unwrap();
+    let (sx, sy) = (f.r() - hh / 2 - 6, f.y + hh / 2);
+    d.pointer(sx, sy);
+    d.event(Event::Button { left: true, right: false, middle: false });
+    let t = d.now + 450;
+    d.tick(t);
+    assert_eq!(d.overlay, Overlay::Context);
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_eq!(d.window_ids(), vec![a]);
+    d.key(Key::Esc, Mods::NONE);
+    // L'angolo piegato in alto a sinistra posa il foglio sull'Orizzonte.
+    d.click(f.x + 8, f.y + 8);
+    d.settle();
+    assert!(d.active_app().is_none() && d.horizon_tab(a).is_some(), "foglio posato");
+    // Le app a finestra unica non si raddoppiano riaprendo.
+    let s1 = d.open(AppKind::Settings, None);
+    d.settle();
+    d.close(s1);
+    d.settle();
+    let s2 = d.open(AppKind::Settings, None);
+    d.reopen_closed();
+    assert_eq!(d.window_ids().iter().filter(|&&w| w == s1 || w == s2).count(), 1);
+}
+
+#[test]
+fn terracotta_solo_per_l_attenzione_e_sera_calda() {
+    let c = Config::from_configurator();
+    let t = Theme::new(&c, 21, 800);
+    assert!(t.luce == Luce::Sera && !t.dark, "la sera la carta si scalda, lo scuro è a scelta");
+    assert_eq!(t.accent & 0xFFFFFF, 0x102139, "accento di base: l'inchiostro");
+    assert_eq!(t.seal & 0xFFFFFF, 0xD9654A, "il terracotta resta per l'attenzione");
+    assert!(Theme::new(&c, 12, 800).window & 0xFFFFFF > t.window & 0xFFFFFF, "carta più calda e attenuata del giorno");
+    let mut n = c;
+    n.mode = config::Mode::Dark;
+    let t = Theme::new(&n, 12, 800);
+    assert!(t.dark && t.luce == Luce::Notte);
+    // Di notte l'accento regge il testo bianco e si vede sulla carta scura.
+    let l = |c: u32| (c >> 16 & 255) * 2 + (c >> 8 & 255) * 7 + (c & 255);
+    assert!(l(t.accent & 0xFFFFFF) > l(t.window & 0xFFFFFF) + 300 && l(t.accent & 0xFFFFFF) < 1600);
 }
