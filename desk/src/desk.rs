@@ -639,6 +639,7 @@ impl Desk {
             AppKind::Contacts if apps::iso::ready() => Box::new(apps::iso::Iso::new(5)),
             AppKind::Mail if apps::iso::ready() => Box::new(apps::iso::Iso::new(6)),
             AppKind::Phone if apps::iso::ready() => Box::new(apps::iso::Iso::new(7)),
+            AppKind::Tools if apps::iso::ready() => Box::new(apps::iso::Iso::new(8)),
             AppKind::Calendar => Box::new(apps::calendar::Calendar::new()),
             AppKind::Clock if apps::iso::ready() => Box::new(apps::iso::Iso::new(2)),
             AppKind::Clock => Box::new(apps::clock::Clock::new()),
