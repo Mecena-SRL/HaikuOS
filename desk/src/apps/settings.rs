@@ -111,11 +111,17 @@ pub struct Settings {
     pub updates: Updates,
     /// Nuova password (mostrata a pallini).
     pub pw: ui::TextField,
+    /// Pagina con le categorie a caselle (Indietro dal pannello la riapre).
+    pub home: bool,
+    /// Casella selezionata nella pagina delle categorie (frecce + Conferma).
+    sel: usize,
+    /// Colonne della pagina delle categorie, dall'ultimo disegno.
+    cols: usize,
 }
 
 impl Settings {
     pub fn new() -> Settings {
-        Settings { pane: Pane::Appearance, side: Vec::new(), hits: Vec::new(), sliders: Vec::new(), drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw: ui::TextField::default() }
+        Settings { pane: Pane::Appearance, side: Vec::new(), hits: Vec::new(), sliders: Vec::new(), drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw: ui::TextField::default(), home: true, sel: 0, cols: 1 }
     }
 
     /// Applica un controllo (id) alla configurazione.
@@ -261,6 +267,36 @@ impl Settings {
     }
 }
 
+impl Settings {
+    /// Pagina delle categorie: una casella per pannello, con icona e parola (1a).
+    fn draw_home(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let th = *cx.th;
+        let area = r.inset_xy(20, 8);
+        self.view = area;
+        let small = r.h < 400;
+        let (tw_min, th_h) = if small { (120, 44) } else { (170, 92) };
+        let cols = ((area.w + 16) / (tw_min + 16)).max(1);
+        self.cols = cols as usize;
+        let tw = (area.w - (cols - 1) * 16) / cols;
+        let k = if small { 26 } else { 44 };
+        for (i, (pn, sym, label, col)) in PANES.iter().enumerate() {
+            let (c, rw) = (i as i32 % cols, i as i32 / cols);
+            let tr = Rect::new(area.x + c * (tw + 16), area.y + rw * (th_h + 16), tw, th_h);
+            let on = self.sel == i;
+            p.rrect(tr, 6, if on { th.accent } else { th.sel_soft });
+            let ib = if small { Rect::new(tr.x + 10, tr.y + (tr.h - k) / 2, k, k) } else { Rect::new(tr.x + (tr.w - k) / 2, tr.y + 12, k, k) };
+            p.rrect(ib, 6, rgb(*col));
+            draw_sym(p, cx.icons, *sym, ib.inset(k / 5), rgb(0xFFFFFF));
+            let ty = if small { tr.y + (tr.h - th.fs) / 2 } else { tr.y + 12 + k + 10 };
+            let (tx, tww) = if small { (ib.r() + 10, tr.w - k - 30) } else { (tr.x + 8, tr.w - 16) };
+            let tc = if on { rgb(0xFFFFFF) } else { th.text };
+            p.text_fit(tx, ty, th.fs, crate::lang::tr(label), tc, tww, Weight::Regular);
+            self.side.push((tr, *pn));
+        }
+        self.content_h = area.h;
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self::new()
@@ -289,6 +325,10 @@ impl App for Settings {
         self.side.clear();
         self.hits.clear();
         self.sliders.clear();
+        if self.home {
+            self.draw_home(cx, p, r);
+            return;
+        }
         if sb > 0 {
             let mut y = r.y + 6;
             // Utente in cima.
@@ -584,6 +624,7 @@ impl App for Settings {
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         if let Some(&(_, pn)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
             self.pane = pn;
+            self.home = false;
             self.scroll = 0;
             return;
         }
@@ -611,23 +652,40 @@ impl App for Settings {
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        if self.pane == Pane::Security && !matches!(k, Key::Up | Key::Down) {
+        if self.pane == Pane::Security && !self.home && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 120);
                 return true;
             }
             return self.pw.key(k, m);
         }
+        if self.home {
+            let n = PANES.len();
+            match k {
+                Key::Right => self.sel = (self.sel + 1) % n,
+                Key::Left => self.sel = (self.sel + n - 1) % n,
+                Key::Down => self.sel = (self.sel + self.cols.max(1)) % n,
+                Key::Up => self.sel = (self.sel + n - self.cols.max(1)) % n,
+                Key::Enter => {
+                    self.pane = PANES[self.sel].0;
+                    self.home = false;
+                }
+                _ => return false,
+            }
+            return true;
+        }
         let i = PANES.iter().position(|p| p.0 == self.pane).unwrap_or(0);
         match k {
             Key::Down => self.pane = PANES[(i + 1) % PANES.len()].0,
             Key::Up => self.pane = PANES[(i + PANES.len() - 1) % PANES.len()].0,
+            Key::Esc => self.home = true,
             _ => return false,
         }
         self.scroll = 0;
         true
     }
     fn goto(&mut self, what: &str) {
+        self.home = false;
         self.pane = match what {
             "dock" => Pane::Dock,
             "finestre" => Pane::Windows,
@@ -641,11 +699,14 @@ impl App for Settings {
         self.scroll = 0;
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
-        vec![("Vista", PANES.iter().enumerate().map(|(i, p)| MenuItem::new(p.2, "", 1000 + i as u16).on(p.0 == self.pane)).collect())]
+        vec![("Vista", core::iter::once(MenuItem::new("Tutte le categorie", "", 1100)).chain(PANES.iter().enumerate().map(|(i, p)| MenuItem::new(p.2, "", 1000 + i as u16).on(p.0 == self.pane))).collect())]
     }
     fn menu(&mut self, _cx: &mut Ctx, id: u16) {
-        if (1000..1000 + PANES.len() as u16).contains(&id) {
+        if id == 1100 {
+            self.home = true;
+        } else if (1000..1000 + PANES.len() as u16).contains(&id) {
             self.pane = PANES[(id - 1000) as usize].0;
+            self.home = false;
         }
     }
 }
@@ -653,4 +714,5 @@ impl App for Settings {
 /// Per i test: apre un pannello.
 pub fn open_pane(s: &mut Settings, p: Pane) {
     s.pane = p;
+    s.home = false;
 }
