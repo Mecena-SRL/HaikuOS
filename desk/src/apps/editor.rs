@@ -1,6 +1,8 @@
-//! Testo: editor di testo semplice con salvataggio sul file system della scrivania.
+//! Testo: editor di testo semplice. Il lavoro si salva da solo (`App::autosave`); i file in
+//! Documenti vanno anche su disco (`Ctx::office_store`).
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
+use crate::icons::Sym;
 use crate::geom::*;
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
@@ -61,6 +63,10 @@ impl Editor {
                 f
             }
         };
+        let disk = cx.fs.node(f).parent == cx.fs.docs && cx.fs.node(f).name.ends_with(".txt");
+        if disk && cx.office_store.is_some_and(|write| !write(&cx.fs.node(f).name, text.as_bytes(), true)) {
+            cx.reqs.push(Req::Notify { app: AppKind::Editor, title: "Testo".into(), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
+        }
         let node = cx.fs.node_mut(f);
         node.size = text.len() as u64;
         node.mtime = cx.now_min;
@@ -81,12 +87,7 @@ impl App for Editor {
         AppKind::Editor
     }
     fn title(&self, fs: &Fs) -> String {
-        let n = self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into());
-        if self.dirty {
-            format!("{} — modificato", n)
-        } else {
-            n
-        }
+        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into())
     }
     fn size(&self) -> (i32, i32) {
         (680, 480)
@@ -141,15 +142,9 @@ impl App for Editor {
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
         self.scroll = (self.scroll - d).clamp(0, self.lines.len() as i32);
     }
-    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
         if m.cmd() {
-            return match k {
-                Key::Char('s') => {
-                    self.save(cx);
-                    true
-                }
-                _ => false,
-            };
+            return false;
         }
         match k {
             Key::Char(c) => self.insert(c),
@@ -220,14 +215,22 @@ impl App for Editor {
         true
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
-        vec![("Archivio", vec![MenuItem::new("Nuovo", "Ctrl N", 800), MenuItem::new("Salva", "Ctrl S", 801)]), ("Formato", vec![MenuItem::new("Spaziatura fissa", "", 802).on(self.mono)])]
+        vec![("Archivio", vec![MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus)]), ("Formato", vec![MenuItem::new("Spaziatura fissa", "", 802).on(self.mono)])]
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         match id {
             800 => cx.reqs.push(Req::Launch(AppKind::Editor)),
-            801 => self.save(cx),
-            802 => self.mono = !self.mono,
+            802 => {
+                self.mono = !self.mono;
+                self.dirty = true;
+            }
             _ => {}
         }
+    }
+    fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
+        if self.dirty {
+            self.save(cx);
+        }
+        self.file.filter(|&f| cx.fs.exists(f))
     }
 }

@@ -332,12 +332,13 @@ impl App for Documents {
         AppKind::Documents
     }
     fn title(&self, fs: &Fs) -> String {
-        let n = self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into());
+        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into())
+    }
+    fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
         if self.dirty {
-            format!("{} — modificato", n)
-        } else {
-            n
+            self.save(cx);
         }
+        self.file.filter(|&f| cx.fs.exists(f) && matches!(cx.fs.node(f).kind, Kind::Rich(_)))
     }
     fn size(&self) -> (i32, i32) {
         (920, 560)
@@ -513,10 +514,6 @@ impl App for Documents {
             return match k {
                 Key::Enter if m.shift => { self.apply(cx, SECTION_NEXT); true }
                 Key::Enter => { self.apply(cx, PAGE); true }
-                Key::Char('s') => {
-                    self.save(cx);
-                    true
-                }
                 Key::Char('b') => {
                     self.apply(cx, 5);
                     true
@@ -597,8 +594,7 @@ impl App for Documents {
             (
                 "Archivio",
                 vec![
-                    MenuItem::new("Nuovo", "Ctrl N", 800),
-                    MenuItem::new("Salva", "Ctrl S", 801),
+                    MenuItem::new("Nuovo foglio", "Ctrl N", 800),
                     MenuItem::new("Esporta come Word (.docx)", "", 808),
                     MenuItem::new("Esporta come OpenDocument (.odt)", "", 809),
                 ],
@@ -629,7 +625,6 @@ impl App for Documents {
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         match id {
             800 => cx.reqs.push(Req::Launch(AppKind::Documents)),
-            801 => self.save(cx),
             808 => self.export(cx, false),
             809 => self.export(cx, true),
             810 => self.apply(cx, FORMAT),

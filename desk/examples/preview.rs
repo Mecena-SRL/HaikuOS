@@ -660,6 +660,33 @@ fn main() {
         d.pointer(x, y);
         shot(&mut d, &dir, "desk_checose");
     }
+    if want("fogli") {
+        // Fase 6: il lavoro si salva da solo; Ctrl+S sigilla, il glifo apre il foglietto coi sigilli.
+        let mut d = new(10);
+        let id = d.open(AppKind::Editor, None);
+        d.settle();
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        type_in(&mut d, "Gita al lago");
+        d.key(Key::Enter, Mods::NONE);
+        type_in(&mut d, "- mappa");
+        d.key(Key::Char('s'), ctrl);
+        d.set_time(Time { year: 2026, month: 12, day: 1, hour: fixed.unwrap_or(10), min: 45, sec: 0 });
+        d.key(Key::Enter, Mods::NONE);
+        type_in(&mut d, "- panini e acqua");
+        d.key(Key::Char('s'), ctrl);
+        // Senza `settle`: l'eco dura 3 s.
+        let (w, h) = (d.dw as usize, d.dh as usize);
+        let mut buf = vec![0u32; w * h];
+        d.frame(&mut buf, w);
+        png::write(&format!("{}/desk_sigillo_{}x{}.png", dir, w, h), w, h, &buf);
+        let f = d.frame_of(id).unwrap();
+        let hh = d.th.head_h;
+        d.click(f.x + hh, f.y + hh / 2);
+        if let Some(r) = d.menu_view().into_iter().filter(|r| r.1.starts_with("Oggi")).nth(1) {
+            d.pointer(r.0.x + r.0.w / 2, r.0.cy());
+        }
+        shot(&mut d, &dir, "desk_foglietto");
+    }
     if want("night") {
         // La sera la carta si scalda; lo scuro (la notte) resta a scelta.
         let mut d = new(22);
