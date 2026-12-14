@@ -1,7 +1,8 @@
-//! Servizi di rete del NAS: WebDAV su HTTPS (porta del registro, 443 di serie).
-//! Ogni giro del ciclo principale: accetta connessioni, le fa parlare TLS (`haiku-servertls`),
-//! legge una richiesta HTTP (`haiku_server::http`), la passa a `webdav::handle` (che controlla
-//! utenti e permessi) e rimanda la risposta. Mai bloccante: uno scambio lento non ferma la scrivania.
+//! Servizi di rete del NAS: WebDAV su HTTPS (443 di serie) e SFTP su SSH (22 di serie).
+//! Ogni giro del ciclo principale: accetta connessioni e le fa avanzare.
+//! WebDAV: TLS (`haiku-servertls`), una richiesta HTTP (`haiku_server::http`), `webdav::handle`.
+//! SFTP: `haiku-sshd` (SSH 2 con password), file sempre tramite `Gate` (utenti e permessi).
+//! Mai bloccante: uno scambio lento non ferma la scrivania.
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -14,20 +15,24 @@ use haiku_servertls::Session;
 use crate::console::puts;
 use crate::{kfs, nic, tlsio};
 
-const SERVICE: &str = "webdav";
+const DAV: &str = "webdav";
+const SFTP: &str = "sftp";
 /// Una connessione ferma per più di 60 s si chiude.
 const IDLE_MS: i64 = 60_000;
 /// Massimo di connessioni aperte insieme (memoria).
 const MAX_CONNS: usize = 8;
 
+enum Proto {
+    Dav { tls: Session, parser: Parser, answered: bool },
+    Ssh { ssh: haiku_sshd::Session, who: Option<haiku_server::Uid> },
+}
+
 struct Conn {
     idx: usize,
     h: Handle,
-    tls: Session,
-    parser: Parser,
-    /// Byte cifrati da spedire che il socket non ha ancora preso.
+    proto: Proto,
+    /// Byte da spedire che il socket non ha ancora preso.
     out: Vec<u8>,
-    answered: bool,
     last_ms: i64,
 }
 
@@ -36,8 +41,10 @@ struct Nasd {
     acc: Accounts,
     shares: Shares,
     reg: Registry,
-    /// Un socket in ascolto per scheda.
-    listen: Vec<(usize, Handle)>,
+    /// Seme della chiave SSH dell'host (resta nel pool).
+    ssh_seed: [u8; 32],
+    /// Un socket in ascolto per scheda e servizio (`true` = SFTP).
+    listen: Vec<(usize, Handle, bool)>,
     conns: Vec<Conn>,
 }
 
@@ -77,7 +84,17 @@ pub fn reload(accounts: &str, server: &str) {
         return;
     };
     let Some(cfg) = tlsio::nas_config(&id) else { return };
-    unsafe { *core::ptr::addr_of_mut!(NASD) = Some(Nasd { cfg, acc, shares, reg, listen: Vec::new(), conns: Vec::new() }) };
+    let ssh_seed = match kfs::read("/sistema/ssh-host.seed").and_then(|v| <[u8; 32]>::try_from(v).ok()) {
+        Some(s) => s,
+        None => {
+            let s = crate::rng::bytes32();
+            if !kfs::write("/sistema/ssh-host.seed", &s) {
+                puts("[nasd] chiave SSH non salvata: SFTP spento\n");
+            }
+            s
+        }
+    };
+    unsafe { *core::ptr::addr_of_mut!(NASD) = Some(Nasd { cfg, acc, shares, reg, ssh_seed, listen: Vec::new(), conns: Vec::new() }) };
 }
 
 /// Carica dal disco (avvio).
@@ -88,7 +105,7 @@ pub fn load() {
 }
 
 fn close_all(n: &mut Nasd) {
-    for (idx, h) in n.listen.drain(..) {
+    for (idx, h, _) in n.listen.drain(..) {
         nic::with(idx, |i| i.link.tcp_remove(h));
     }
     for c in n.conns.drain(..) {
@@ -99,34 +116,54 @@ fn close_all(n: &mut Nasd) {
 /// Un giro: da chiamare dopo `nic::poll_all()`.
 pub fn poll() {
     let Some(n) = st() else { return };
-    if !n.reg.is_on(SERVICE) {
+    let (dav, sftp) = (n.reg.is_on(DAV), n.reg.is_on(SFTP));
+    if !dav && !sftp {
         if !n.listen.is_empty() || !n.conns.is_empty() {
             close_all(n);
         }
         return;
     }
     let now = nic::now_ms();
-    let port = n.reg.port(SERVICE);
-    // Un ascolto per scheda che ha un indirizzo.
+    // Un ascolto per scheda con indirizzo e per servizio acceso.
     for idx in 0..nic::all().len() {
         let has_ip = nic::with(idx, |i| i.link.lease.is_some()).unwrap_or(false);
-        if has_ip && !n.listen.iter().any(|(i, _)| *i == idx) {
-            if let Some(Ok(h)) = nic::with(idx, |i| i.link.tcp_listen(port)) {
-                n.listen.push((idx, h));
+        for (is_sftp, on, id) in [(false, dav, DAV), (true, sftp, SFTP)] {
+            if has_ip && on && !n.listen.iter().any(|(i, _, k)| *i == idx && *k == is_sftp) {
+                let port = n.reg.port(id);
+                if let Some(Ok(h)) = nic::with(idx, |i| i.link.tcp_listen(port)) {
+                    n.listen.push((idx, h, is_sftp));
+                }
             }
         }
     }
+    // Un servizio spento chiude il suo ascolto.
+    n.listen.retain(|&(idx, h, k)| {
+        let keep = if k { sftp } else { dav };
+        if !keep {
+            nic::with(idx, |i| i.link.tcp_remove(h));
+        }
+        keep
+    });
     // Un ascolto che ha ricevuto un client diventa una connessione; ne nasce uno nuovo.
     let mut k = 0;
     while k < n.listen.len() {
-        let (idx, h) = n.listen[k];
+        let (idx, h, is_sftp) = n.listen[k];
         let state = nic::with(idx, |i| i.link.tcp(h).state());
         match state {
             Some(TcpState::Listen) | Some(TcpState::SynReceived) => k += 1,
             Some(TcpState::Established) if n.conns.len() < MAX_CONNS => {
-                match Session::new(n.cfg.clone()) {
-                    Ok(tls) => n.conns.push(Conn { idx, h, tls, parser: Parser::new(), out: Vec::new(), answered: false, last_ms: now }),
-                    Err(_) => {
+                let proto = if is_sftp {
+                    Some(Proto::Ssh { ssh: haiku_sshd::Session::new(n.ssh_seed, crate::rng::bytes32()), who: None })
+                } else {
+                    Session::new(n.cfg.clone()).ok().map(|tls| Proto::Dav { tls, parser: Parser::new(), answered: false })
+                };
+                match proto {
+                    Some(mut proto) => {
+                        // L'SSH parla per primo (versione e KEXINIT).
+                        let out = if let Proto::Ssh { ssh, .. } = &mut proto { ssh.take_out() } else { Vec::new() };
+                        n.conns.push(Conn { idx, h, proto, out, last_ms: now });
+                    }
+                    None => {
                         nic::with(idx, |i| i.link.tcp_remove(h));
                     }
                 }
@@ -163,38 +200,51 @@ fn serve(n: &mut Nasd, c: usize, now: i64) -> bool {
             if s.can_recv() { s.recv_slice(&mut buf).ok() } else { None }
         })
         .flatten();
-        match got {
-            Some(len) if len > 0 => {
-                conn.last_ms = now;
-                conn.tls.feed(&buf[..len]);
-            }
-            _ => break,
-        }
-    }
-    // Testo in chiaro → richiesta → risposta.
-    if !conn.answered {
-        let plain = conn.tls.take_plain();
-        if !plain.is_empty() {
-            conn.parser.push(&plain);
-        }
-        match conn.parser.next() {
-            Ok(Some(req)) => {
+        let Some(len) = got.filter(|l| *l > 0) else { break };
+        conn.last_ms = now;
+        match &mut conn.proto {
+            Proto::Dav { tls, .. } => tls.feed(&buf[..len]),
+            Proto::Ssh { ssh, who } => {
                 let mut store = kfs::PoolStore;
-                let res = webdav::handle(acc, shares, &mut store, &req.request(), now as u32, true);
-                conn.tls.send(&http::serialize(&res, req.method == "HEAD"));
-                conn.tls.close();
-                conn.answered = true;
-            }
-            Ok(None) => {}
-            Err(bad) => {
-                conn.tls.send(&http::bad_response(&bad));
-                conn.tls.close();
-                conn.answered = true;
+                let mut be = haiku_sshd::backend::GateBackend { acc, shares, store: &mut store, now: now as u32, who: *who };
+                ssh.feed(&buf[..len], &mut be);
+                *who = be.who;
             }
         }
     }
-    // Byte cifrati verso il socket, quanti ne entrano.
-    conn.out.extend(conn.tls.take_cipher());
+    let finished = match &mut conn.proto {
+        Proto::Dav { tls, parser, answered } => {
+            // Testo in chiaro → richiesta → risposta.
+            if !*answered {
+                let plain = tls.take_plain();
+                if !plain.is_empty() {
+                    parser.push(&plain);
+                }
+                match parser.next() {
+                    Ok(Some(req)) => {
+                        let mut store = kfs::PoolStore;
+                        let res = webdav::handle(acc, shares, &mut store, &req.request(), now as u32, true);
+                        tls.send(&http::serialize(&res, req.method == "HEAD"));
+                        tls.close();
+                        *answered = true;
+                    }
+                    Ok(None) => {}
+                    Err(bad) => {
+                        tls.send(&http::bad_response(&bad));
+                        tls.close();
+                        *answered = true;
+                    }
+                }
+            }
+            conn.out.extend(tls.take_cipher());
+            tls.done()
+        }
+        Proto::Ssh { ssh, .. } => {
+            conn.out.extend(ssh.take_out());
+            ssh.done()
+        }
+    };
+    // Byte verso il socket, quanti ne entrano.
     if !conn.out.is_empty() {
         let sent = nic::with(idx, |i| {
             let s = i.link.tcp(h);
@@ -207,7 +257,7 @@ fn serve(n: &mut Nasd, c: usize, now: i64) -> bool {
         }
     }
     let dead = nic::with(idx, |i| matches!(i.link.tcp(h).state(), TcpState::Closed | TcpState::TimeWait | TcpState::LastAck)).unwrap_or(true);
-    if conn.tls.done() && conn.out.is_empty() {
+    if finished && conn.out.is_empty() {
         // Chiude con calma (FIN dopo i dati ancora nel buffer); il socket si libera quando è chiuso.
         nic::with(idx, |i| i.link.tcp(h).close());
     }

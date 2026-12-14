@@ -626,6 +626,7 @@ dependencies = [
  "haiku-sched",
  "haiku-server",
  "haiku-servertls",
+ "haiku-sshd",
  "haiku-studio",
  "haiku-updfetch",
  "haiku-virtio",
@@ -716,6 +717,20 @@ dependencies = [
  "kintsugi",
  "pbkdf2 0.13.0",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "haiku-sshd"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "chacha20",
+ "ctr",
+ "ed25519-dalek",
+ "haiku-server",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+ "x25519-dalek",
 ]
 
 [[package]]
