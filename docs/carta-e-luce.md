@@ -7,14 +7,17 @@
 > Orizzonte, tavoli, sera, assistente, tasti nei giochi, comodità), già scritte in §2-§5. Ricerca su
 > 60 anni di interfacce: Doc «HaikuOS: concetti della scrivania» (<https://claude.ai/artifact/FqQsymXFnvhnBoMhdrP1cu>).
 > Seguito del 14/12/2026 su intestazione, barre, menu, avvisi e ritagli: Doc «HaikuOS: barre, menu, avvisi e
-> ritagli» (<https://claude.ai/artifact/3iwjnPFadEHevNsCFR4FjM>). La fase 4 segue i suoi consigli (terracotta solo
-> per l'attenzione, intestazione ibrida, chiudere si annulla), in attesa della conferma di Ivan sulle sei scelte.
+> ritagli» (<https://claude.ai/artifact/3iwjnPFadEHevNsCFR4FjM>). Lo stesso giorno Ivan ha approvato le sue sei
+> scelte: terracotta solo per l'attenzione, intestazione ibrida, chiudere = chiude e sigilla, app solo dichiarate,
+> quiete con appuntamenti alle 9, 16 e 19, parole con pochi segni. Sono scritte in §1, §2, §4 e §5.
 
 ## 1. Regole
 
 1. **Non una copia di macOS.** Niente pallini rosso-giallo-verde, dock che si ingrandisce, vetro, nomi Apple (Spotlight, Launchpad, Mission Control).
 2. **Familiare, ma un livello sopra.** Il gesto resta quello che conosci, cambia quello che succede. Ogni gesto nuovo ha sempre anche quello classico.
 3. **Leggero.** Ogni disegno si calcola una volta e si richiama dalla cache ([render-cache.md](render-cache.md)); niente trasparenze continue.
+4. **Il sistema disegna, le app dichiarano.** Ogni app dichiara in un solo elenco i suoi verbi, le categorie dei suoi avvisi e i suoi ritagli, fatti solo di dati. Intestazione, barre, menu, ventaglio, avvisi, ritagli, Cerca e lettore di schermo li disegna il sistema: lì il codice dell'app non gira. Nessun comando sta in un solo posto; nei posti fissi un verbo che non si può usare si spegne e dice perché.
+5. **Parole con pochi segni.** Nelle barre icona e parola, nei menu quasi solo parole. I nomi sono di carta (ritaglio, biglietto, cartellino, penna, Foglio del giorno, Pannello rapido), e Cerca capisce anche quelli comuni (widget, notifiche, non disturbare).
 
 ![Carta e luce alle quattro ore](../design/screens/identity/carta-e-luce.png)
 
@@ -62,10 +65,13 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Gesto classico | Cosa succede |
 |---|---|
 | Menu dell'app | Nella finestra: barra dei menu per le app complesse, ☰ per le semplici |
-| Tasto destro | Sul PC l'elenco classico con in cima la **bussola** dei 4 verbi fissi (su Apri, destra Invia, giù Togli, sinistra Info); tenendo premuto e trascinando si apre il **ventaglio**. Su GBA, PSP e tocco il ventaglio |
+| Tasto destro | Un solo menu in tre forme. Sul PC la **lista** con in cima la **bussola** dei 4 verbi del sistema (su Apri, destra Invia, giù Togli, sinistra Info); tenendo premuto e trascinando il **ventaglio** (al massimo 8 spicchi: le diagonali sono verbi dell'app, mai irreversibili); il colpo dell'esperto fatto prima che il ventaglio compaia. Su GBA, PSP e tocco il ventaglio. Lista con al massimo 12 voci, un solo livello di sottomenu, niente «Altro…»; il tasto Menu e Maiusc+F10 aprono la stessa lista. La **rosa dei verbi** vale ovunque: giù cestina un file, chiude un foglio, archivia un avviso |
+| Barra degli strumenti | Una vista dell'elenco dei verbi: icona e parola, a destra la zona dei verbi della selezione. Il ☰ ha in cima al massimo 4 **frequenti**, fissi per la sessione, poi «Tutti i comandi» e «Cerca un comando». Clic destro su un verbo: «Metti nella barra» |
+| Barra di stato | **Riga in fondo** in tre zone: i tasti, l'**eco** del verbo appena usato dal menu («Grassetto · Ctrl+B», 3 s), lo stato dell'app. Su GBA e PSP i tasti si vedono sempre fuori dai giochi |
+| Aiuto | **«Che cos'è?»** (Maiusc+F1 o il verbo Info): si indica un elemento e il sistema lo spiega. Super tenuto mostra i tasti sopra i verbi visibili |
 | Ctrl+S | Il lavoro è già salvato da solo; Ctrl+S **sigilla** una versione (istantanea Kintsugi) |
 | Ctrl+Z | Nell'app come sempre; sulla scrivania annulla dal **diario** anche file, installazioni, impostazioni, permessi |
-| × in alto a destra | È il **sigillo**: × al passaggio; un clic chiude e per 8 s «Foglio chiuso · Annulla» lo riapre com'era; tenuto premuto 0,4 s apre il menu della finestra (riduci, ingrandisci, affianca, tavoli). L'**angolo piegato** in alto a sinistra posa il foglio sull'Orizzonte |
+| × in alto a destra | È il **sigillo**: × al passaggio; un clic chiude **e sigilla** (il lavoro è salvato e la versione resta nel diario), e per 8 s «Foglio chiuso · Annulla» lo riapre com'era. Tenuto premuto 0,4 s apre il **ventaglio della finestra**. Se l'app non risponde offre «Aspetta» o «Termina». L'**angolo piegato** in alto a sinistra posa il foglio sull'Orizzonte |
 | Doppio clic sul titolo | Ingrandisce |
 | Tasto Super | **Indice**: app, fogli recenti, comandi, impostazioni, con ricerca. «Nuovo foglio» parte dal documento. Super+Tab mostra i Tavoli, Super+Ctrl+←/→ cambia tavolo |
 | Ricerca | **Cerca** trova app, file e comandi, anche per sinonimi; per un comando mostra il tasto e dove sta nel menu, per un file dove si trova |
@@ -75,14 +81,20 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Copia e incolla | Il **vassoio** mostra le ultime cose copiate; un'app lo legge solo con permesso |
 | Scrivanie virtuali | **Tavoli** con nome, ritrovati dopo lo spegnimento. Un tavolo copre tutti gli schermi e uno schermo si può fissare; tavoli per schermo tra le Avanzate |
 | File sulla scrivania | Ammessi; la scrivania è il tavolo dei lavori in corso. Dopo 7 giorni **propone** di archiviare: si conferma e si può annullare |
-| Notifiche | Tre livelli: allarmi e persone subito, il resto nelle pause (cambio di tavolo, foglio chiuso). Limite per app, raffiche raggruppate, tutto ritrovabile nel diario |
+| Notifiche | **Carta quieta**, tre livelli scelti dal sistema dalle categorie dichiarate. **Allarme**: del sistema; un'app solo con un permesso esplicito, all'inizio nessuna. **Persone**: subito, un **biglietto** sotto la barra a destra per 9 s, senza suono. **Tutto il resto**: alla prima pausa dopo gli appuntamenti delle 9, delle 16 e delle 19. Una raffica (3 in un minuto) diventa un biglietto solo e la fonte tace 2 minuti; una valanga (10 in 10 minuti) una riga sola. Il **Silenzio** trattiene e non cancella mai; **Rimanda**; tutto nel diario |
+| Widget | **Ritagli**: solo dati, 8 modelli, 4 taglie, al massimo un aggiornamento ogni 30 minuti, 4 KB (256 byte sul GBA). Stanno nel **Foglio del giorno** (orologio o Super+N) e, se la persona vuole, sul tavolo; non girano mai da soli |
+| Centro di controllo | **Pannello rapido** (Super+A o la zona di stato): Silenzio, comandi del sistema, cartellini, app in sottofondo, chi ha usato cosa nelle ultime 24 ore |
+| Attività in corso | **Cartellini**: solo per ciò che la persona ha avviato (timer, copia, consegna), pendono dalla barra di sistema, al massimo 8 ore; in cima l'ultimo avviato |
+| Ctrl+Alt+Canc | Schermata di sistema: fogli aperti, Termina, Blocca, Cambia persona. Super arriva sempre al sistema |
 | Assistente | Un solo ingresso, in Cerca, spento all'inizio. Usa solo i verbi dichiarati, chiede il permesso verbo per verbo, mostra il comando prima di eseguirlo e scrive tutto nel diario |
 
 Inoltre:
-- **Intestazione del foglio:** la disegna il sistema. Il foglio attivo ha una linguetta di carta con il glifo dell'app e il titolo con le grazie; a destra ☰ e sigillo, a sinistra l'angolo piegato. Gli strumenti dell'app stanno nella barra sotto. I segni di microfono, fotocamera, rete o cuscinetto (Linux, Windows) compaiono solo quando c'è qualcosa di insolito.
+- **Intestazione del foglio (ibrida):** la disegna il sistema. Barra intera e sottile; il foglio attivo ha una linguetta di carta con il glifo dell'app e il titolo con le grazie, nel fascicolo una fila di linguette (al massimo 6, poi «+N»). Al centro la **zona libera dichiarata** dall'app: fino a 3 verbi, oppure le schede, oppure Cerca, oppure il ☰. A destra il sigillo, a sinistra l'angolo piegato. Il glifo è la maniglia del documento (si trascina il file; un clic mostra nome, posto e sigilli). I segni di microfono, fotocamera, rete o cuscinetto (Linux, Windows) compaiono solo quando c'è qualcosa di insolito, sempre con la parola.
+- **Terracotta:** solo per ciò che chiede la persona (Allarme, microfono o fotocamera accesi, la **penna** di uno script o dell'assistente, un valore fuori dalla sua fascia, un'app che non risponde). Mai solo colore: sempre forma più parola.
 - **Barra in alto del sistema:** le app non ci disegnano; password e permessi si chiedono solo lì.
 - **Frecce e due tasti:** ogni schermata si usa con frecce, Conferma e Indietro (GBA, PSP, telefono, telecomando).
-- **Giochi sul GBA:** fuori dai giochi Start è del sistema e Select dei verbi; dentro un gioco ogni tasto è del gioco e il sistema si apre con L+R+Start.
+- **Giochi sul GBA:** fuori dai giochi Start è del sistema e Select dei verbi; dentro un gioco ogni tasto è del gioco e il sistema si apre con L+R+Start. Solo un Allarme interrompe un gioco, e prima lo mette in pausa.
+- **GBA:** barra di sistema e titolo in **una sola riga di 12 px** (glifo e titolo, segni, ora); titolo attivo d'inchiostro con testo chiaro; ventaglio con A tenuto o Select, L e R piegano verso le diagonali; colonna «Oggi» nell'Indice (Start, poi L) con Pannello rapido, avvisi, cartellini e ritagli.
 - **Tasti tolti perché del Mac:** Ctrl+←/→ e Ctrl+1…9 per le scrivanie (ora Super+Ctrl+←/→), F3 panoramica (ora Super+Tab), F4 Applicazioni (ora Indice), Cmd+Maiusc+3/4/5 (ora Stamp). Ctrl e i tasti F tornano alle app.
 - **Accessibilità:** ogni elemento disegnato ha nome e verbo dall'elenco.
 - **Nomi:** Spotlight → Cerca, Launchpad → Indice, dock → Orizzonte, Mission Control → Tavoli, Centro di controllo → Pannello rapido, Cmd → tasto Super.
@@ -95,10 +107,10 @@ Una PR per fase, con schermate a 480×272 e 1920×1080 e tempi a freddo e a cald
 2. Elenco dei verbi (prima dell'Indice, che ne ha bisogno): spiegazione e sinonimi per ogni comando, Cerca trova i comandi dell'app attiva; via i tasti del Mac. **Fatta:** `desk/src/verbs.rs` (tabella unica per etichetta o prima parola, `MenuItem::hint`/`also`), Cerca con i comandi dell'app e del sistema (tasto · menu, spiegazione nell'anteprima), Super al sistema e Ctrl/F alle app, Stamp = Cattura (anche da PS/2 e USB). Schermate `design/screens/identity/cerca-*.png`.
 3. Orizzonte a linguette, Indice, Tavoli, Cerca al posto di dock, Launchpad, Mission Control, Spotlight. **Orizzonte fatto:** `DockPos::Horizon` (predefinito), una linguetta per foglio aperto del tavolo (`DockItem::Sheet`), Indice e preferiti a sinistra, Cestino a destra; clic = porta davanti o posa, clic destro = menu della finestra; nessun ingrandimento. Ridisegno completo con un'app aperta sulla PSP simulata: 707 ms per 9 app (prima 853). Schermate `design/screens/identity/orizzonte*.png`. **Indice e Tavoli fatti:** l'Indice (`Overlay::Launcher`, predefinito) ha le categorie in fila come l'XMB e le voci in colonna, frecce + Invio + Esc, e scrivendo usa `search_results` di Cerca (una porta sola, anche per i pannelli delle Impostazioni); i Tavoli hanno un nome (barra alta, F2 o doppio clic nella panoramica), non sono più dinamici di base e tornano dopo lo spegnimento con i fogli aperti (`Desk::tables_text`/`load_tables`, `~/Library/Tables` nella casa cifrata dell'utente). Prova nel kernel: `x86/scripts/test-tavoli.sh` (rinomina, foglio aperto, riavvio, tutto torna). Schermate `design/screens/identity/indice*.png`, `tavoli*.png`. PSP simulata: ridisegno 714 ms per 9 app, come con l'Orizzonte.
 4. Finestra: intestazione, sigillo, angolo piegato, angoli 6 px, alone; sera attenuata e calda. **Fatta:** `ButtonStyle::Seal` (predefinito): intestazione del sistema alta `Theme::head_h` con linguetta, glifo, titolo, ☰ e sigillo; barra degli strumenti dell'app sotto (`Desk::top_h`); le app che avevano solo il titolo nella barra non ne hanno più una. Sigillo: clic chiude, il foglio resta 8 s in `Desk::closed` e «Foglio chiuso · Annulla» lo riapre (`reopen_closed`), tenuto 0,4 s apre il menu della finestra (`Drag::Seal`). Angolo piegato disegnato a interi (`Painter::fold`, sotto si vede quel che c'è davvero). `Luce::Sera` 19-6 (carta `#F0E2CE`), accento di base d'inchiostro, `Theme::seal` per l'attenzione (registrazione dello schermo). Il menu della finestra usa i nomi dei tavoli. PSP simulata alle 12: ridisegno 712 ms per 9 app (prima 693). Schermate `design/screens/identity/finestra*.png`, `sera-notte.png`. Restano per le fasi 5-7: zona libera dichiarata dall'app (max 3 verbi, schede o Cerca), ventaglio della finestra, «Termina», Ctrl+Alt+Canc, sigillo come istantanea Kintsugi.
-5. Ventaglio e bussola, «Che cos'è?», riga dei tasti.
-6. Salvataggio continuo, sigilli, «Nuovo foglio».
-7. Diario annullabile, vassoio, notifiche a tre livelli, scrivania come tavolo, assistente.
-8. Barra di sistema protetta, frecce ovunque, lettore di schermo; Impostazioni: circa 10 scelte, comodità, Avanzate, Atmosfere.
+5. La rosa dei verbi: lista con la bussola (anche da tasto Menu e Maiusc+F10), ventaglio col mouse tenuto, ventaglio della finestra dal sigillo, «Che cos'è?», riga in fondo con tasti, eco e stato, ☰ con i frequenti; «Termina» e Ctrl+Alt+Canc.
+6. Salvataggio continuo, sigilli (chiudere sigilla), «Nuovo foglio»; zona libera dichiarata nell'intestazione e fascicoli.
+7. Diario annullabile, vassoio, carta quieta (tre livelli, appuntamenti 9/16/19, Silenzio, Rimanda, biglietti), Foglio del giorno con i ritagli, Pannello rapido, cartellini, scrivania come tavolo, assistente con la penna.
+8. Barra di sistema protetta, frecce ovunque, lettore di schermo; Impostazioni: circa 10 scelte, comodità, Avanzate, Atmosfere. GBA: riga unica di 12 px, colonna «Oggi», ventaglio con L e R; `graphic-bible.md` riscritta.
 
 ## 6. App per app
 
