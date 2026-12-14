@@ -354,6 +354,49 @@ fn main() {
         d.right(r.cx(), r.cy());
         shot(&mut d, &dir, "desk_orizzonte_menu");
     }
+    if want("indice") {
+        // Indice: categorie in fila, voci in colonna; scrivere usa la ricerca di Cerca.
+        let mut d = new(10);
+        let docs = d.fs.docs;
+        for n in ["Presentazione.odp", "Bilancio 2026.ods", "Lista della spesa.txt", "Leggimi.txt"] {
+            if let Some(f) = d.fs.lookup(docs, n) {
+                d.fs.touch_recent(f);
+            }
+        }
+        d.open(AppKind::Files, Some(docs));
+        d.show(Overlay::Launcher);
+        shot(&mut d, &dir, "desk_indice");
+        d.key(Key::Right, Mods::NONE);
+        shot(&mut d, &dir, "desk_indice_nuovo");
+        for _ in 0..3 {
+            d.key(Key::Right, Mods::NONE);
+        }
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "desk_indice_comandi");
+        type_in(&mut d, "copia");
+        shot(&mut d, &dir, "desk_indice_cerca");
+    }
+    if want("tavoli") {
+        // Tavoli con nome: la barra alta mostra quello corrente, F2 lo rinomina nella panoramica.
+        let mut d = new(10);
+        for (i, n) in ["Tesi", "Bollette", "Gioco"].iter().enumerate() {
+            d.rename_space(i, n);
+        }
+        let docs = d.fs.docs;
+        let leggimi = d.fs.lookup(docs, "Leggimi.txt");
+        d.open(AppKind::Files, Some(docs));
+        d.open(AppKind::Editor, leggimi);
+        let sc = Mods { sup: true, ctrl: true, ..Mods::NONE };
+        d.key(Key::Right, sc);
+        d.open(AppKind::Griglia, None);
+        d.key(Key::Left, sc);
+        d.settle();
+        shot(&mut d, &dir, "desk_tavoli_barra");
+        d.key(Key::Tab, Mods::CMD);
+        shot(&mut d, &dir, "desk_tavoli");
+        d.key(Key::F(2), Mods::NONE);
+        shot(&mut d, &dir, "desk_tavoli_rinomina");
+    }
     if want("nuovo") {
         // File alla Dolphin: dettagli ad albero, terminale integrato, filtro.
         let mut d = new(10);

@@ -340,6 +340,10 @@ impl Config {
         c.dock = DockPos::Horizon;
         c.magnify = 100;
         c.dock_minimized = false;
+        // Indice al posto di Launchpad: categorie e voci, la stessa ricerca di Cerca.
+        c.launcher_menu = true;
+        // Tavoli con nome, uno per compito: non spariscono né si aggiungono da soli.
+        c.dynamic_spaces = false;
         c
     }
 
@@ -374,7 +378,7 @@ impl Config {
             global_menu: true,
             clock_center: true,
             status_pill: true,
-            launcher_menu: false,
+            launcher_menu: true,
             activities: true,
             close_red: false,
             max_simple: false,

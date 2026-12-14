@@ -43,6 +43,11 @@ const PANES: [(Pane, Sym, &str, u32); 10] = [
     (Pane::Configurator, Sym::Sliders, "Configuratore", 0x7A7F8C),
 ];
 
+/// Nomi dei pannelli, nell'ordine delle voci di menu 1000+ (Indice e Cerca).
+pub fn pane_names() -> impl Iterator<Item = &'static str> {
+    PANES.iter().map(|p| p.2)
+}
+
 /// Scorciatoie da tastiera: Super è del sistema, Ctrl e i tasti F sono dell'app (docs/carta-e-luce.md §4).
 pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Sistema", "Super", "Indice: app, fogli recenti e comandi"),
