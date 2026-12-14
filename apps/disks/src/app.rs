@@ -111,6 +111,8 @@ pub enum Dialog {
     /// Nuovo volume del pool: nome e protezione (indice in `Protection::ALL`).
     /// Con una passphrase il volume è cifrato.
     Vol { name: String, prot: usize, pass: String, focus: Field },
+    /// Sblocco di un volume cifrato.
+    Unlock { name: String, pass: String },
     ConfirmApply,
     ConfirmInit,
     /// Rapporto (primo soccorso, errori): righe di testo.
@@ -275,7 +277,7 @@ impl App {
             }
             Action::SelectVol(i) if i < self.pool.vols.len() => {
                 self.vol = i;
-                self.dialog = Dialog::None;
+                self.dialog = if self.pool.vols[i].locked { Dialog::Unlock { name: self.pool.vols[i].name.clone(), pass: String::new() } } else { Dialog::None };
             }
             Action::Tool(t) => self.tool(t),
             _ => {}
@@ -428,6 +430,21 @@ impl App {
                     t.push(c);
                 }
             }
+            (Dialog::Unlock { pass, .. }, Action::Key(c)) => {
+                if pass.chars().count() < 72 && !c.is_control() {
+                    pass.push(c);
+                }
+            }
+            (Dialog::Unlock { pass, .. }, Action::Backspace) => {
+                pass.pop();
+            }
+            (Dialog::Unlock { name, pass }, Action::Ok) => {
+                if let Some(v) = self.pool.vols.iter_mut().find(|v| v.name == *name) {
+                    v.locked = false;
+                }
+                self.pool_reqs.push(PoolReq::Unlock { name: name.clone(), passphrase: core::mem::take(pass) });
+                keep = false;
+            }
             (Dialog::Vol { name, pass, focus, .. }, Action::Backspace) => {
                 if *focus == Field::Name { name } else { pass }.pop();
             }
@@ -438,7 +455,7 @@ impl App {
                 match self.pool.check_new(&n, p) {
                     _ if short => self.err("La passphrase deve avere almeno 8 caratteri"),
                     Ok(()) => {
-                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0) });
+                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0), locked: false });
                         self.vol = self.pool.vols.len() - 1;
                         let locked = if passphrase.is_some() { ", cifrato" } else { "" };
                         self.pool_reqs.push(PoolReq::NewVolume { name: n.clone(), protection: p, passphrase });

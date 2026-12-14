@@ -194,10 +194,10 @@ fn main() {
     app.pool = PoolInfo {
         devs: ["WD Red 4 TB (1)", "WD Red 4 TB (2)", "WD Red 4 TB (3)", "WD Red 4 TB (4)"].iter().enumerate().map(|(i, n)| PoolDev { name: n.to_string(), bytes: 4 * tb, failed: i == 3 }).collect(),
         vols: vec![
-            PoolVol { name: "Foto di famiglia".into(), protection: Protection::Parity(2), used: Some(640_000_000_000) },
-            PoolVol { name: "Documenti".into(), protection: Protection::Copies3, used: Some(28_000_000_000) },
-            PoolVol { name: "Film".into(), protection: Protection::Parity(1), used: Some(1_900_000_000_000) },
-            PoolVol { name: "Cache".into(), protection: Protection::None, used: Some(12_000_000_000) },
+            PoolVol { name: "Foto di famiglia".into(), protection: Protection::Parity(2), used: Some(640_000_000_000), locked: false },
+            PoolVol { name: "Documenti".into(), protection: Protection::Copies3, used: Some(28_000_000_000), locked: false },
+            PoolVol { name: "Film".into(), protection: Protection::Parity(1), used: Some(1_900_000_000_000), locked: false },
+            PoolVol { name: "Cache".into(), protection: Protection::None, used: Some(12_000_000_000), locked: false },
         ],
     };
     for (tag, s) in [("480x272", PSP), ("1280x800", LAPTOP), ("1920x1080", HD)] {

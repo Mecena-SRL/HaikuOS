@@ -38,11 +38,22 @@ impl Disks {
         let quit = self.input_inner(ev);
         // Richieste per il pool vero: la schermata ha già controllato nome e protezione.
         for r in core::mem::take(&mut self.app.pool_reqs) {
-            let haiku_disks::pool::PoolReq::NewVolume { name, protection, passphrase } = r;
-            let (copies, parity) = protection.props();
-            if !kfs::create_volume(&name, copies, parity, passphrase.as_deref()) {
-                self.app.pool.vols.retain(|v| v.name != name);
-                self.app.status = Some((format!("Non riesco a creare il volume «{name}»"), true));
+            match r {
+                haiku_disks::pool::PoolReq::NewVolume { name, protection, passphrase } => {
+                    let (copies, parity) = protection.props();
+                    if !kfs::create_volume(&name, copies, parity, passphrase.as_deref()) {
+                        self.app.pool.vols.retain(|v| v.name != name);
+                        self.app.status = Some((format!("Non riesco a creare il volume «{name}»"), true));
+                    }
+                }
+                haiku_disks::pool::PoolReq::Unlock { name, passphrase } => {
+                    if !kfs::unlock_volume(&name, &passphrase) {
+                        if let Some(v) = self.app.pool.vols.iter_mut().find(|v| v.name == name) {
+                            v.locked = true;
+                        }
+                        self.app.status = Some(("Passphrase errata: il volume resta bloccato".into(), true));
+                    }
+                }
             }
         }
         quit

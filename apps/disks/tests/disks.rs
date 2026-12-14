@@ -442,7 +442,7 @@ fn pool_view_new_volume_and_clicks() {
     let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed };
     for s in [PSP, LAPTOP, HD] {
         let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
-        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None }] };
+        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None, locked: false }] };
         // Un clic sul pulsante Pool cambia vista; il pulsante Dischi torna indietro.
         let (r, _) = layout::tools(s).into_iter().find(|(_, t)| *t == Tool::Pool).unwrap();
         click(&mut app, s, |_, _| center(r));
@@ -514,4 +514,22 @@ fn new_encrypted_volume_needs_a_long_passphrase() {
     app.handle(Action::Ok);
     assert_eq!(app.dialog, Dialog::None);
     assert_eq!(app.pool_reqs, vec![PoolReq::NewVolume { name: "Segreti".into(), protection: Protection::Copies2, passphrase: Some("corta-piu-lunga".into()) }]);
+}
+
+#[test]
+fn locked_volume_asks_for_its_passphrase() {
+    use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, PoolVol, Protection};
+    let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
+    let dev = PoolDev { name: "a".into(), bytes: 1_000_000_000_000, failed: false };
+    app.pool = PoolInfo { devs: vec![dev], vols: vec![PoolVol { name: "Segreti".into(), protection: Protection::None, used: None, locked: true }] };
+    app.handle(Action::Tool(Tool::Pool));
+    app.handle(Action::SelectVol(0));
+    assert!(matches!(app.dialog, Dialog::Unlock { .. }));
+    for c in "parola-lunga".chars() {
+        app.handle(Action::Key(c));
+    }
+    app.handle(Action::Ok);
+    assert_eq!(app.dialog, Dialog::None);
+    assert_eq!(app.pool_reqs, vec![PoolReq::Unlock { name: "Segreti".into(), passphrase: "parola-lunga".into() }]);
+    assert!(!app.pool.vols[0].locked);
 }
