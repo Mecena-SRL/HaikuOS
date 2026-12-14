@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# WebDAV (HTTPS) e SFTP del NAS nel kernel vero, in QEMU, con client veri (curl e paramiko).
+# Richiede: qemu-system-x86_64, nasm, curl, python3 con paramiko. Build con la feature `nas-test`
+# (utente anna/uno, condivisione «Prova»; WebDAV su 8443 e SFTP su 2222 dell'host).
+set -uo pipefail
+cd "$(dirname "$0")/.."
+KERNEL_FEATURES=nas-test bash scripts/build.sh >/dev/null || exit 1
+rm -f build/kintsugi.img build/nas.log && truncate -s 64M build/kintsugi.img
+qemu-system-x86_64 -smp 2 -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
+  -drive file=build/kintsugi.img,format=raw,if=ide,index=1,media=disk -m 512M -display none \
+  -device VGA,vgamem_mb=64 -no-reboot -serial file:build/nas.log \
+  -netdev user,id=n0,hostfwd=tcp::8443-:443,hostfwd=tcp::2222-:22 -device virtio-net-pci,netdev=n0 &
+Q=$!
+trap 'kill $Q 2>/dev/null' EXIT
+for _ in $(seq 120); do grep -q "scrivania pronta" build/nas.log 2>/dev/null && break; sleep 1; done
+fail=0
+chk() { if [ "$2" = "$3" ]; then echo "OK    $1"; else echo "FALLITO $1 ($2 != $3)"; fail=1; fi; }
+C="curl -sk -m 60 -u anna:uno"; U=https://127.0.0.1:8443/Prova
+chk "PUT"      "$($C -X PUT --data-binary ciao $U/a.txt -o /dev/null -w '%{http_code}')" 201
+chk "GET"      "$($C $U/a.txt)" ciao
+chk "PROPFIND" "$($C -X PROPFIND -H 'Depth: 1' $U/ -o /dev/null -w '%{http_code}')" 207
+chk "MKCOL"    "$($C -X MKCOL $U/S -o /dev/null -w '%{http_code}')" 201
+chk "MOVE"     "$($C -X MOVE -H "Destination: $U/S/b.txt" $U/a.txt -o /dev/null -w '%{http_code}')" 201
+chk "DELETE"   "$($C -X DELETE $U/S/b.txt -o /dev/null -w '%{http_code}')" 204
+chk "password sbagliata" "$(curl -sk -m 60 -u anna:no $U/ -o /dev/null -w '%{http_code}')" 401
+if timeout 280 python3 scripts/nas-sftp-client.py | tail -1 | grep -q '^OK'; then echo "OK    SFTP (paramiko)"; else echo "FALLITO SFTP"; fail=1; fi
+exit $fail
