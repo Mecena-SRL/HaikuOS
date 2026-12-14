@@ -687,6 +687,45 @@ fn main() {
         }
         shot(&mut d, &dir, "desk_foglietto");
     }
+    if want("fascicolo") {
+        // Fase 6: zona libera dell'intestazione (Anteprima: ruota e zoom) e fascicolo a schede.
+        use haiku_desk::geom::Rect;
+        let mut d = new(10);
+        let img = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Image { .. }))[0];
+        let p = d.open(AppKind::Preview, Some(img));
+        d.settle();
+        let (w, h) = (d.dw as usize, d.dh as usize);
+        let mut buf = vec![0u32; w * h];
+        d.frame(&mut buf, w);
+        if let Some(z) = d.head_view(p).into_iter().find(|v| v.1 == "Zoom avanti") {
+            d.pointer(z.0.cx(), z.0.cy());
+        }
+        shot(&mut d, &dir, "desk_zona");
+        let mut d = new(10);
+        let hh = d.th.head_h;
+        let fa = Rect::new(d.w / 12, d.th.bar_h + 20, d.w * 2 / 3, d.h * 2 / 3);
+        let a = d.open(AppKind::Editor, None);
+        type_in(&mut d, "Lista della spesa");
+        d.settle();
+        d.set_frame(a, fa);
+        let mut ids = Vec::new();
+        for k in [AppKind::Terminal, AppKind::Calculator] {
+            let id = d.open(k, None);
+            d.settle();
+            ids.push(id);
+            // Dalla parte dell'intestazione che sporge dal fascicolo.
+            let r = Rect::new(d.w - d.w / 3 - 8, d.h / 2, d.w / 3, d.h / 3);
+            d.set_frame(id, r);
+            d.frame(&mut buf, w);
+            d.drag_mouse((fa.r() + r.r() - hh * 2) / 2, r.y + hh / 2, fa.x + fa.w * 3 / 4, fa.y + hh / 2);
+        }
+        d.frame(&mut buf, w);
+        if let Some(t) = d.head_view(ids[1]).into_iter().find(|v| v.1.starts_with("Senza")) {
+            d.click(t.0.cx(), t.0.cy());
+        }
+        d.pointer(d.w - 40, d.h - 40);
+        shot(&mut d, &dir, "desk_fascicolo");
+    }
     if want("night") {
         // La sera la carta si scalda; lo scuro (la notte) resta a scelta.
         let mut d = new(22);

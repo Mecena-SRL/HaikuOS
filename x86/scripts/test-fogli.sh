@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Il lavoro si salva da solo e torna dopo lo spegnimento (docs/carta-e-luce.md §5, fase 6).
-# Richiede build/haikuos.img. Primo avvio su un disco Kintsugi nuovo: sblocco, Indice («testo»,
-# Invio), si scrive e ci si ferma (salvataggio), Ctrl+S (sigillo, schermata build/fogli-1.png),
-# Alt+Spazio › Informazioni (foglietto del glifo, build/fogli-2.png). Secondo avvio: il foglio torna
-# col suo testo (build/fogli-3.png).
+# Richiede build/haikuos.img. Primo avvio su un disco Kintsugi nuovo: sblocco, Indice («terminale»,
+# poi «testo», Invio), si scrive e ci si ferma (salvataggio), Ctrl+S (sigillo, schermata
+# build/fogli-1.png), Alt+Spazio › Informazioni (foglietto del glifo, build/fogli-2.png), Alt+Spazio ›
+# «Unisci al foglio dietro» (fascicolo col terminale, build/fogli-4.png). Secondo avvio: il foglio
+# torna col suo testo, nel fascicolo (build/fogli-3.png).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 disk=build/fogli.img
@@ -33,14 +34,22 @@ def until(t, secs, n=1):
 cmd("qmp_capabilities")
 keys("ret"); time.sleep(3)
 if steps == "1":
-    keys("meta_l")
-    for c in "testo": keys(c)
-    keys("ret"); time.sleep(3)
+    for app in ("terminale", "testo"):
+        keys("meta_l")
+        for c in app: keys(c)
+        keys("ret"); time.sleep(3)
     for c in "ciao dal kernel": keys("spc" if c == " " else c)
     time.sleep(3)
     keys("ctrl", "s"); time.sleep(1); shot(1)
     keys("alt", "spc"); keys("up"); keys("up"); keys("up"); keys("ret"); time.sleep(1); shot(2)
-    keys("esc"); until("[tavoli] salvati", 30)
+    keys("esc"); time.sleep(1)
+    n = open(log, errors="ignore").read().count("[tavoli] salvati")
+    # Il puntatore va via dal menu: la scelta con le frecce parte dalla prima voce.
+    cmd("input-send-event", {"events": [{"type": "rel", "data": {"axis": "x", "value": 400}}]}); time.sleep(0.5)
+    keys("alt", "spc")
+    for _ in range(6): keys("down")
+    keys("ret"); time.sleep(1); shot(4)
+    until("[tavoli] salvati", 30, n + 1)
 else:
     until("[tavoli] ritrovati", 30); time.sleep(3); shot(3)
 P
@@ -51,5 +60,5 @@ boot build/fogli-1.log 1
 check build/fogli-1.log "[tavoli] salvati"
 boot build/fogli-2.log 2
 check build/fogli-2.log "[tavoli] ritrovati"
-for n in 1 2 3; do python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/fogli-$n.ppm build/fogli-$n.png 2>/dev/null; done
+for n in 1 2 3 4; do python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/fogli-$n.ppm build/fogli-$n.png 2>/dev/null; done
 exit $fail

@@ -1,5 +1,7 @@
-//! Anteprima: visualizzatore di immagini e documenti. Zoom (Cmd +/-, rotella), adatta alla
+//! Anteprima: visualizzatore di immagini e documenti. Zoom (Ctrl +/-, rotella), adatta alla
 //! finestra, scorrimento a trascinamento, rotazione, miniature laterali della stessa cartella.
+//! Niente barra propria: ruota e zoom stanno nella zona libera dell'intestazione, lo zoom e la
+//! posizione nella riga in fondo.
 use crate::app::*;
 use crate::fs::{human_size, Fs, Id, Kind};
 use crate::geom::*;
@@ -7,7 +9,6 @@ use crate::icons::{draw_app, draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
-use crate::ui;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -20,13 +21,14 @@ pub struct Preview {
     pan: (i32, i32),
     grab: Option<(i32, i32, i32, i32)>,
     strip: Vec<(Id, Rect)>,
-    tool: Vec<(Rect, u8)>,
     pub thumbs: bool,
+    /// Riga in fondo: zoom e posizione nella cartella.
+    stat: String,
 }
 
 impl Preview {
     pub fn new(_fs: &Fs, file: Option<Id>) -> Preview {
-        Preview { file, zoom: 0, rot: 0, pan: (0, 0), grab: None, strip: Vec::new(), tool: Vec::new(), thumbs: true }
+        Preview { file, zoom: 0, rot: 0, pan: (0, 0), grab: None, strip: Vec::new(), thumbs: true, stat: String::new() }
     }
 
     fn siblings(&self, fs: &Fs) -> Vec<Id> {
@@ -62,51 +64,22 @@ impl App for Preview {
         0
     }
 
-    fn has_toolbar(&self) -> bool {
-        true
+    fn head(&self) -> Vec<MenuItem> {
+        alloc::vec![MenuItem::new("Ruota a sinistra", "Ctrl R", 603).sym(Sym::Rotate), MenuItem::new("Zoom indietro", "Ctrl -", 602).sym(Sym::Minus), MenuItem::new("Zoom avanti", "Ctrl +", 601).sym(Sym::Plus)]
     }
-    fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let th = *cx.th;
-        self.tool.clear();
-        let b = (th.title_h * 6 / 10).max(14);
-        let y = r.y + (r.h - b) / 2;
-        let x = r.x + 8;
-        let br = Rect::new(x, y, b, b);
-        ui::icon_button(p, cx.icons, br, Sym::Columns, self.thumbs, &th);
-        self.tool.push((br, 5));
-        let mut rx = r.r() - 10;
-        for (s, id) in [(Sym::Share, 4u8), (Sym::Rotate, 3), (Sym::Plus, 1), (Sym::Minus, 2)] {
-            rx -= b + 4;
-            let br = Rect::new(rx, y, b, b);
-            ui::icon_button(p, cx.icons, br, s, false, &th);
-            self.tool.push((br, id));
-        }
-        let z = if self.zoom == 0 { "Adatta".into() } else { format!("{}%", self.zoom) };
-        let zw = p.text_w(th.fs_small, &z);
-        p.text(rx - zw - 10, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, &z, th.text2);
-    }
-
-    fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {
-        let Some(&(_, id)) = self.tool.iter().find(|(r, _)| r.contains(x, y)) else { return false };
-        match id {
-            1 => self.zoom = if self.zoom == 0 { 150 } else { (self.zoom * 3 / 2).min(800) },
-            2 => self.zoom = if self.zoom <= 50 { 0 } else { self.zoom * 2 / 3 },
-            3 => self.rot = (self.rot + 3) % 4,
-            4 => {
-                if let Some(f) = self.file {
-                    cx.reqs.push(Req::OpenWith(AppKind::Files, cx.fs.node(f).parent));
-                }
-            }
-            5 => self.thumbs = !self.thumbs,
-            _ => {}
-        }
-        true
+    fn status(&self) -> Option<&str> {
+        Some(&self.stat)
     }
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         p.fill(r, if th.dark { rgb(0x1A1A1C) } else { rgb(0xE9E9EC) });
         let sib = self.siblings(cx.fs);
+        let z = if self.zoom == 0 { String::from(crate::lang::tr("Adatta")) } else { format!("{}%", self.zoom) };
+        self.stat = match self.file.and_then(|f| sib.iter().position(|&x| x == f)) {
+            Some(k) if sib.len() > 1 => format!("{} · {}/{}", z, k + 1, sib.len()),
+            _ => z,
+        };
         let (strip, main) = if self.thumbs && sib.len() > 1 && r.w > 400 { r.split_left(120) } else { (Rect::default(), r) };
         self.strip.clear();
         if !strip.is_empty() {
@@ -253,11 +226,12 @@ impl App for Preview {
                 MenuItem::new("Zoom indietro", "Ctrl -", 602),
                 MenuItem::new("Ruota a sinistra", "Ctrl R", 603),
                 MenuItem::new("Miniature", "", 604).on(self.thumbs),
+                MenuItem::new("Mostra nella cartella", "", 605).enabled(self.file.is_some()),
             ]
         )]
     }
 
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
         match id {
             600 => {
                 self.zoom = 0;
@@ -267,6 +241,11 @@ impl App for Preview {
             602 => self.zoom = if self.zoom <= 50 { 0 } else { self.zoom * 2 / 3 },
             603 => self.rot = (self.rot + 3) % 4,
             604 => self.thumbs = !self.thumbs,
+            605 => {
+                if let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) {
+                    cx.reqs.push(Req::OpenWith(AppKind::Files, cx.fs.node(f).parent));
+                }
+            }
             _ => {}
         }
     }

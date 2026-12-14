@@ -54,6 +54,10 @@ pub struct Win {
     pub file: Option<Id>,
     /// Documento che il foglio salva da solo e sigilla (`App::autosave`).
     pub doc: Option<Id>,
+    /// Fascicolo del foglio (0 = da solo): si vede solo quello davanti, gli altri sono posati.
+    pub stack: u32,
+    /// Parti dell'intestazione disegnate per ultime (glifo, linguette, verbi), per il clic.
+    head: Vec<(Rect, fogli::Head)>,
     anim: Option<WinAnim>,
 }
 
@@ -591,6 +595,7 @@ impl Desk {
     }
 
     fn focus_id(&mut self, id: u32) {
+        self.to_front(id);
         if let Some(i) = self.index(id) {
             let sp = self.wins[i].space;
             if self.wins[i].min {
@@ -698,7 +703,7 @@ impl Desk {
         self.next_id += 1;
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved: None, home_space: None, file, doc: None, anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved: None, home_space: None, file, doc: None, stack: 0, head: Vec::new(), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -721,6 +726,7 @@ impl Desk {
 
     pub fn close(&mut self, id: u32) {
         self.seal_on_close(id);
+        self.unstack(id);
         if let Some(i) = self.index(id) {
             if self.cfg.anim_ms > 0 {
                 self.wins[i].anim = Some(WinAnim { kind: AnimKind::Close, t0: self.now, icon: Rect::default() });
@@ -734,6 +740,7 @@ impl Desk {
 
     /// Termina: chiude subito il foglio, senza animazione e senza «Annulla».
     pub fn terminate(&mut self, id: u32) {
+        self.unstack(id);
         if let Some(i) = self.index(id) {
             self.wins.remove(i);
             self.mru.retain(|&x| x != id);
@@ -944,7 +951,8 @@ impl Desk {
             let Some(k) = ALL_APPS.iter().position(|&a| a == w.app.kind() && !matches!(a, AppKind::Server | AppKind::Disks | AppKind::Studio)) else { continue };
             let f = w.saved.filter(|_| w.full).unwrap_or(w.frame);
             let path = w.file.filter(|&f| self.fs.exists(f)).map_or("-".into(), |f| self.fs.path(f));
-            t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u8, path);
+            // Posato e fascicolo nello stesso numero (chi legge solo «posato» vede fogli posati).
+            t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1, path);
         }
         t + &self.used_text()
     }
@@ -988,7 +996,9 @@ impl Desk {
                 if let Some(i) = self.index(id) {
                     let (w, h) = (w.clamp(200, wk.w), h.clamp(120, wk.h));
                     self.wins[i].frame = Rect::new(x.clamp(wk.x, wk.r() - w), y.clamp(wk.y, wk.b() - h), w, h);
-                    self.wins[i].min = min != 0;
+                    self.wins[i].min = min & 1 != 0;
+                    self.wins[i].stack = (min >> 1) as u32;
+                    self.fogli.stacks = self.fogli.stacks.max(self.wins[i].stack);
                     self.wins[i].anim = None;
                 }
             }
@@ -1895,6 +1905,12 @@ impl Desk {
             MenuItem::sep(),
             MenuItem::new("Tavolo successivo", "", 25).sym(Sym::Spaces),
         ];
+        if w.stack != 0 {
+            v.insert(5, MenuItem::new("Separa dal fascicolo", "", 29).sym(Sym::Split));
+        }
+        if self.under(i).is_some() {
+            v.insert(5, MenuItem::new("Unisci al foglio dietro", "", 31).sym(Sym::Columns));
+        }
         for s in 0..self.spaces {
             v.push(MenuItem::new(&self.space_name(s), "", 960 + s as u16).sym(Sym::Spaces).on(w.space == s));
         }
@@ -2096,9 +2112,9 @@ impl Desk {
                     self.open_context(items, ax, mb.b() + 4, Some(id));
                     return;
                 }
-                // Glifo: il foglietto del documento (nome, posto, sigilli).
-                if head && self.seal() && self.glyph_rect(&f).inset(-4).contains(x, y) {
-                    return self.sheet_card(id);
+                // Glifo (il foglietto del documento), linguette del fascicolo, verbi della zona libera.
+                if let Some(h) = self.head_at(i, x, y).filter(|_| head && self.seal()) {
+                    return self.head_click(id, h);
                 }
                 let tool = self.wins[i].app.has_toolbar() && if self.seal() { !head } else { matches!(self.cfg.title, TitleAlign::Toolbar | TitleAlign::Center) };
                 if tool {
@@ -2195,6 +2211,15 @@ impl Desk {
                     } else {
                         None
                     };
+                    // Sull'intestazione di un altro foglio: al rilascio si fa un fascicolo.
+                    let join = self.join_target(id, x, y);
+                    if join != self.fogli.join {
+                        self.fogli.join = join;
+                        self.scene_ok = false;
+                    }
+                    if join.is_some() {
+                        self.snap_preview = None;
+                    }
                 }
             }
             Drag::Resize { id, edge, start, mx, my } => {
@@ -2278,7 +2303,9 @@ impl Desk {
                 }
             }
             Drag::Move { id, .. } => {
-                if let Some(p) = self.snap_preview.take() {
+                if let Some(to) = self.fogli.join.take() {
+                    self.stack_join(id, to);
+                } else if let Some(p) = self.snap_preview.take() {
                     if let Some(i) = self.index(id) {
                         let w = &mut self.wins[i];
                         let old = w.frame;
@@ -3196,6 +3223,22 @@ impl Desk {
             fogli::UNSEAL..=52 => {
                 if let Some(t) = tgt {
                     self.unseal_win(t, (id - fogli::UNSEAL) as usize);
+                }
+            }
+            29 => {
+                if let Some(t) = tgt {
+                    self.separate(t);
+                }
+            }
+            31 => {
+                if let Some((a, b)) = tgt.and_then(|t| self.index(t)).and_then(|i| Some((self.wins[i].id, self.wins[self.under(i)?].id))) {
+                    self.stack_join(a, b);
+                }
+            }
+            fogli::STACK..=68 => {
+                if let Some(m) = tgt.and_then(|t| self.index(t)).and_then(|i| self.members(i).get((id - fogli::STACK) as usize).copied()) {
+                    let m = self.wins[m].id;
+                    self.focus_id(m);
                 }
             }
             42 => self.ask(),
@@ -4217,6 +4260,7 @@ impl Desk {
             p.frost(s, self.th.radius, rgba(0xFFFFFF, 60));
             p.stroke(s, self.th.radius, 1, rgba(0xFFFFFF, 160));
         }
+        self.paint_join(p);
         if self.overlay == Overlay::Mission {
             self.paint_mission(p);
         }
@@ -4385,35 +4429,13 @@ impl Desk {
         let has_tool = self.wins[i].app.has_toolbar();
         {
             let old = p.clip_to(f);
+            let tip = if seal { self.paint_head(p, i, focus) } else { None };
             let mut cx = ctx!(self);
             // Barra del titolo (q001-q004).
             if seal {
-                // Intestazione (Carta e luce): il foglio attivo ha la linguetta di carta; glifo e titolo
-                // li disegna il sistema, la barra dei comandi dell'app sta sotto.
+                // Intestazione (Carta e luce): la disegna il sistema (`paint_head`), la barra dei
+                // comandi dell'app sta sotto.
                 let hh = th.head_h;
-                p.fill(Rect::new(f.x, f.y, f.w, hh), th.toolbar);
-                let t = self.wins[i].app.title(cx.fs);
-                let ts = th.fs * 110 / 100;
-                let (ik, x0) = (hh / 2, f.x + hh * 3 / 4);
-                let maxw = (f.r() - lights_w - x0 - ik - 30).min(f.w * 45 / 100).max(0);
-                let tw = p.text_w_ex(ts, &t, crate::text::Face::Title, Weight::Regular).min(maxw);
-                let tab = Rect::new(f.x, f.y, x0 + ik + 22 + tw - f.x, hh);
-                let lx = if focus {
-                    let ext = Rect::new(tab.x, tab.y, tab.w, hh + th.radius + 2);
-                    p.rrect(ext, th.radius, th.window);
-                    p.stroke(ext, th.radius, 1, th.sep);
-                    p.fill(Rect::new(ext.x + 1, f.y + hh - 1, ext.w - 2, ext.h - hh + 1), th.window);
-                    tab.r()
-                } else {
-                    f.x
-                };
-                p.fill(Rect::new(lx, f.y + hh - 1, f.r() - lx, 1), th.sep);
-                let g = Rect::new(x0, f.y + hh / 4, ik, ik);
-                if g.inset(-4).contains(self.mx, self.my) && p.s >= 200 {
-                    p.rrect(g.inset(-4), 4, th.hover);
-                }
-                draw_app(p, cx.icons, self.wins[i].app.kind().icon(), g);
-                p.title_fit(x0 + ik + 8, f.y + (hh - ts * 5 / 4) / 2, ts, &t, if focus { th.text } else { th.text3 }, maxw);
                 if has_tool {
                     let row = Rect::new(f.x, f.y + hh, f.w, tbh - hh);
                     self.wins[i].app.toolbar(&mut cx, p, row);
@@ -4446,6 +4468,9 @@ impl Desk {
             self.wins[i].app.draw(&mut cx, p, content, focus);
             p.restore(oc);
             self.paint_foot(p, i);
+            if let Some(t) = tip {
+                self.paint_tip(p, t);
+            }
             p.restore(old);
         }
         // Angoli: ripristina lo sfondo fuori dal raggio (il contenuto è rettangolare).
