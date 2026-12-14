@@ -183,7 +183,7 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         }
         let fg = if i == app.vol { SEL_INK } else { INK };
         let warn = v.protection.tolerates() == 0;
-        let vals = [v.name.clone(), v.protection.name(), human(p.usable(v.protection)), v.used.map(human).unwrap_or_else(|| "—".into())];
+        let vals = [v.name.clone(), v.protection.name(), human(p.usable(v.protection)), if v.locked { "Bloccato".into() } else { v.used.map(human).unwrap_or_else(|| "—".into()) }];
         for (k, (_, x, w)) in cols.iter().enumerate() {
             let col = if k == 1 && warn && i != app.vol { Tok::A(11) } else { fg };
             text_in(c, Rect::new(rr.x + x, rr.y, *w - 6, rr.h), rr.x + x, m.font, &vals[k], col);
@@ -530,6 +530,12 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             let note = format!("Spazio utile circa {} su {} grezzi", human(app.pool.usable(pr)), human(app.pool.raw()));
             text(c, dl.body.x, dl.pass.y, m.small, &note, dl.body.w, MUTED);
             ("Nuovo volume", "Crea")
+        }
+        Dialog::Unlock { name, pass } => {
+            label(c, dl.kind, "Passphrase");
+            field(c, dl.kind, m.font, "Passphrase", pass, true, true);
+            text(c, dl.body.x, dl.format.y, m.small, &format!("«{name}» è cifrato: serve la passphrase."), dl.body.w, MUTED);
+            ("Sblocca volume", "Sblocca")
         }
         Dialog::ConfirmApply => {
             let mut y = dl.body.y;

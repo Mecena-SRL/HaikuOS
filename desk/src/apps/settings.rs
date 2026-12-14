@@ -32,15 +32,29 @@ pub enum Pane {
 
 const PANES: [(Pane, Sym, &str, u32); 10] = [
     (Pane::Appearance, Sym::Brush, "Aspetto", 0x3F5FA8),
-    (Pane::Dock, Sym::Dock, "Scrivania e Dock", 0x4B4E9A),
-    (Pane::Windows, Sym::Window, "Finestre", 0x30B0C7),
-    (Pane::Spaces, Sym::Spaces, "Scrivanie virtuali", 0x5E9B62),
+    (Pane::Spaces, Sym::Spaces, "Tavoli", 0x5E9B62),
+    (Pane::Dock, Sym::Dock, "Orizzonte e Indice", 0x4B4E9A),
+    (Pane::Windows, Sym::Window, "Fogli e finestre", 0x30B0C7),
+    (Pane::Keys, Sym::Keyboard, "Tasti e comandi", 0x636366),
     (Pane::Display, Sym::Display, "Schermo e testo", 0xD9813B),
-    (Pane::Keys, Sym::Keyboard, "Tastiera e scorciatoie", 0x636366),
-    (Pane::Updates, Sym::Download, "Aggiornamenti", 0x32ADE6),
-    (Pane::Security, Sym::Lock, "Password e sicurezza", 0xC8553D),
-    (Pane::Privacy, Sym::Control, "Privacy e permessi", 0x5856D6),
-    (Pane::Configurator, Sym::Sliders, "Configuratore", 0x7A7F8C),
+    (Pane::Privacy, Sym::Control, "Permessi", 0x5856D6),
+    (Pane::Security, Sym::Lock, "Persone e password", 0xC8553D),
+    (Pane::Updates, Sym::Download, "Sistema e aggiornamenti", 0x32ADE6),
+    (Pane::Configurator, Sym::Sliders, "Avanzate", 0x7A7F8C),
+];
+
+/// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
+pub const PANE_WORDS: [&str; 10] = [
+    "sfondo tema scuro colori luce",
+    "tavoli scrivanie spazi",
+    "orizzonte dock barra indice launchpad",
+    "finestre fogli sigillo",
+    "tastiera scorciatoie tasti mouse mano comandi",
+    "schermo testo carattere dimensione",
+    "permessi privacy fotocamera microfono",
+    "password persone utenti sicurezza",
+    "aggiornamenti sistema versione",
+    "avanzate configuratore",
 ];
 
 /// Nomi dei pannelli, nell'ordine delle voci di menu 1000+ (Indice e Cerca).

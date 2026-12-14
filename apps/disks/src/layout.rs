@@ -187,6 +187,7 @@ pub fn dialog_rows(app: &App, s: Screen) -> i32 {
         Dialog::New { .. } | Dialog::Format { .. } => 5,
         Dialog::Resize { .. } => 2,
         Dialog::Vol { .. } => 5,
+        Dialog::Unlock { .. } => 2,
         Dialog::ConfirmInit => 2,
         Dialog::ConfirmApply => text_rows(app.cur().map(|d| d.ops.len()).unwrap_or(0) + 2),
         Dialog::Report(l) => text_rows(l.len()),

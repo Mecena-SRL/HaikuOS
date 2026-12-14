@@ -1,6 +1,7 @@
 #![no_std]
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use ed25519_dalek::{Signer, SigningKey};
@@ -100,5 +101,171 @@ impl Identity {
             .with_no_client_auth()
             .with_single_cert(alloc::vec![CertificateDer::from(self.cert.clone())], key)?;
         Ok(Arc::new(cfg))
+    }
+}
+
+/// Una connessione TLS lato server che non blocca mai: i byte cifrati entrano con `feed`, quelli
+/// da spedire escono con `take_cipher`, il testo in chiaro si legge con `take_plain` e si scrive
+/// con `send`. Chi la usa (il kernel) pensa solo ai socket.
+pub struct Session {
+    conn: rustls::server::UnbufferedServerConnection,
+    inc: Vec<u8>,
+    out: Vec<u8>,
+    plain: Vec<u8>,
+    to_send: Vec<u8>,
+    closing: bool,
+    closed: bool,
+    failed: Option<String>,
+}
+
+impl Session {
+    pub fn new(cfg: Arc<ServerConfig>) -> Result<Session, rustls::Error> {
+        let conn = rustls::server::UnbufferedServerConnection::new(cfg)?;
+        Ok(Session { conn, inc: Vec::new(), out: Vec::new(), plain: Vec::new(), to_send: Vec::new(), closing: false, closed: false, failed: None })
+    }
+
+    /// Byte cifrati ricevuti dal socket.
+    pub fn feed(&mut self, data: &[u8]) {
+        self.inc.extend_from_slice(data);
+        self.pump();
+    }
+
+    /// Testo in chiaro da mandare al client (dopo la stretta di mano).
+    pub fn send(&mut self, data: &[u8]) {
+        self.to_send.extend_from_slice(data);
+        self.pump();
+    }
+
+    /// Manda il saluto di chiusura TLS e finisce.
+    pub fn close(&mut self) {
+        self.closing = true;
+        self.pump();
+    }
+
+    pub fn take_cipher(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.out)
+    }
+
+    pub fn take_plain(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.plain)
+    }
+
+    /// La connessione è finita (chiusa dal client o da noi, o per errore).
+    pub fn done(&self) -> bool {
+        self.closed || self.failed.is_some()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
+    fn pump(&mut self) {
+        use rustls::unbuffered::{AppDataRecord, ConnectionState, EncodeError, EncryptError, UnbufferedStatus};
+        if self.failed.is_some() {
+            return;
+        }
+        loop {
+            let Self { conn, inc, out, plain, to_send, closing, closed, failed } = self;
+            let UnbufferedStatus { mut discard, state } = conn.process_tls_records(&mut inc[..]);
+            let mut stop = false;
+            match state {
+                Err(e) => {
+                    *failed = Some(alloc::format!("{e:?}"));
+                    stop = true;
+                }
+                Ok(ConnectionState::ReadTraffic(mut r)) => {
+                    while let Some(rec) = r.next_record() {
+                        match rec {
+                            Ok(AppDataRecord { discard: d, payload }) => {
+                                discard += d;
+                                plain.extend_from_slice(payload);
+                            }
+                            Err(e) => {
+                                *failed = Some(alloc::format!("{e:?}"));
+                                stop = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(ConnectionState::EncodeTlsData(mut e)) => {
+                    let at = out.len();
+                    let mut need = 1024;
+                    loop {
+                        out.resize(at + need, 0);
+                        match e.encode(&mut out[at..]) {
+                            Ok(n) => {
+                                out.truncate(at + n);
+                                break;
+                            }
+                            Err(EncodeError::InsufficientSize(s)) => need = s.required_size,
+                            Err(EncodeError::AlreadyEncoded) => {
+                                out.truncate(at);
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(ConnectionState::TransmitTlsData(t)) => t.done(),
+                Ok(ConnectionState::WriteTraffic(mut w)) => {
+                    if !to_send.is_empty() {
+                        let at = out.len();
+                        let mut need = to_send.len() + 64;
+                        loop {
+                            out.resize(at + need, 0);
+                            match w.encrypt(to_send, &mut out[at..]) {
+                                Ok(n) => {
+                                    out.truncate(at + n);
+                                    to_send.clear();
+                                    break;
+                                }
+                                Err(EncryptError::InsufficientSize(s)) => need = s.required_size,
+                                Err(e) => {
+                                    *failed = Some(alloc::format!("{e:?}"));
+                                    stop = true;
+                                    break;
+                                }
+                            }
+                        }
+                    } else if *closing {
+                        let at = out.len();
+                        let mut need = 64;
+                        loop {
+                            out.resize(at + need, 0);
+                            match w.queue_close_notify(&mut out[at..]) {
+                                Ok(n) => {
+                                    out.truncate(at + n);
+                                    *closing = false;
+                                    *closed = true;
+                                    break;
+                                }
+                                Err(EncryptError::InsufficientSize(s)) => need = s.required_size,
+                                Err(_) => {
+                                    out.truncate(at);
+                                    *closed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        stop = true;
+                    } else {
+                        stop = true;
+                    }
+                }
+                Ok(ConnectionState::PeerClosed) | Ok(ConnectionState::Closed) => {
+                    *closed = true;
+                    stop = true;
+                }
+                Ok(_) => stop = true,
+            }
+            if discard > 0 {
+                inc.drain(..discard);
+            }
+            if stop || self.failed.is_some() {
+                // Se restano byte da leggere dopo uno `stop` per WriteTraffic non ne arrivano: il
+                // prossimo `feed` richiama `pump`.
+                return;
+            }
+        }
     }
 }
