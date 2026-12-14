@@ -33,7 +33,8 @@ pub fn rect(o: &mut Vec<u8>, r: [i32; 4], rad: u8, c: u8) {
     }
 }
 
-/// Parola dell'interfaccia: `st` bit 1 allineata a destra in `w`, bit 2 non tradotta.
+/// Parola dell'interfaccia: `st` bit 0 grassetto, bit 1 allineata a destra in `w`, bit 2 non
+/// tradotta, bit 3 tagliata a `w` coi puntini.
 pub fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, st: u8, s: &str) {
     if o.len() + 11 + s.len() <= MAX_PAINT {
         o.push(2);
@@ -98,7 +99,8 @@ pub fn menu(o: &mut Vec<u8>, t: &str) {
     put_str(o, t);
 }
 
-/// Verbo della zona libera: id, stato (bit 0 spento), segno (0 annulla, 1 ripeti, 2 cerca).
+/// Verbo della zona libera: id, stato (bit 0 spento), segno (0 annulla, 1 ripeti, 2 cerca, 3 più,
+/// 4 indietro, 5 cestino, 6 stella, 7 avanti, 8 foglio).
 pub fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     o.push(5);
     o.extend_from_slice(&id.to_le_bytes());

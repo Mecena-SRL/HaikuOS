@@ -28,7 +28,7 @@ pub const PROGS: [Prog; 10] = [
     Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
     Prog { title: "Calendario", w: 640, h: 480, kind: AppKind::Calendar, vec: true },
     Prog { title: "Contatti", w: 560, h: 500, kind: AppKind::Contacts, vec: true },
-    Prog { title: "Posta", w: 760, h: 540, kind: AppKind::Mail, vec: true },
+    Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true },
     Prog { title: "Telefono", w: 380, h: 450, kind: AppKind::Phone, vec: true },
     Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true },
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
@@ -455,6 +455,8 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u
                 if c[9] & 2 != 0 {
                     let tw = p.text_w_ex(size, s, crate::text::Face::Ui, wt);
                     p.text_ex(x + w - tw, y, size, s, col(c[8]), crate::text::Face::Ui, wt);
+                } else if c[9] & 8 != 0 {
+                    p.text_fit(x, y, size, s, col(c[8]), w, wt);
                 } else if w > 0 {
                     p.text_center(Rect::new(x, y, w, size * 5 / 4), size, s, col(c[8]), wt);
                 } else {
@@ -511,11 +513,13 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u
     }
 }
 
-/// Testo dell'app (non tradotto) a capo per parole dentro `r`; `\n` va a capo. Le righe che
-/// escono da `r` non si disegnano.
+/// Testo dell'app (non tradotto) a capo per parole dentro `r`; `\n` va a capo, le righe che
+/// cominciano con `>` (citazioni) sono più tenui. Le righe che escono da `r` non si disegnano.
 fn paragraph(p: &mut Painter, r: Rect, size: i32, s: &str, col: crate::geom::Color) {
     let (lh, mut y) = (size * 3 / 2, r.y);
     for par in s.split('\n') {
+        // Righe citate di un messaggio («> »): più tenui, come in KMail.
+        let col = if par.starts_with('>') { fade(col, 150) } else { col };
         let mut line = String::new();
         for w in par.split(' ') {
             if !line.is_empty() && p.text_w(size, &line) + p.text_w(size, w) > r.w {
@@ -568,8 +572,8 @@ pub struct Decl {
 /// - `2` voce: id u16, stato u8 (bit 0 spenta, bit 1 spuntata), n u8, tasto, n u8, parola.
 /// - `3` separatore.
 /// - `4` stato per la riga in fondo: n u8, testo.
-/// - `5` verbo della zona libera: id u16, stato u8, segno u8 (0 annulla, 1 ripeti, 2 cerca),
-///   n u8, tasto, n u8, parola.
+/// - `5` verbo della zona libera: id u16, stato u8, segno u8 (0 annulla, 1 ripeti, 2 cerca,
+///   3 più, 4 indietro, 5 cestino, 6 stella, 7 avanti, 8 foglio), n u8, tasto, n u8, parola.
 /// - `6` l'app chiede le misure (`KEY_SYS`), Maiusc, trascinamento e rotella.
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
@@ -596,7 +600,7 @@ pub fn decl(mut c: &[u8]) -> Decl {
             2 | 5 => {
                 let Some((mut it, n)) = item(c) else { break };
                 if op == 5 {
-                    it.sym = [Sym::Undo, Sym::Redo, Sym::Search].get(c[4] as usize).copied();
+                    it.sym = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc].get(c[4] as usize).copied();
                     d.head.push(it);
                 } else if let Some(m) = d.menus.last_mut() {
                     m.1.push(it);

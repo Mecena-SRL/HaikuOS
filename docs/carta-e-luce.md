@@ -243,4 +243,21 @@ Ctrl da solo resta alla shell (Ctrl+C, Ctrl+L), come in Konsole; prompt e `whoam
 | Copia | No | Ctrl+C copia il testo della pagina (detto nella riga in fondo) |
 | Intestazione | Rotazione e zoom | Verbi Pannello, Segnalibro, Cerca; ☰ con Vai, Modifica, Vista |
 
-Telefono e PSP: il pannello prende tutto il foglio e Cerca lo chiude (un foglio alla volta), miniature intere e a griglia, testo mai sotto il corpo del sistema; in presentazione la pagina in scala se si legge, se no il testo va a capo. F7 è dell'app che lo usa (File, Anteprima): il tasto del kernel per Dischi vale solo se l'app davanti non lo chiede (`Desk::claims`, anche per F12). Parte comune nuova: `Req::Full` (schermo intero per il foglio davanti). Schermate: `design/screens/identity/okular*.png`. Prossime app: Posta e Calendario; Impostazioni con la fase 8.
+Telefono e PSP: il pannello prende tutto il foglio e Cerca lo chiude (un foglio alla volta), miniature intere e a griglia, testo mai sotto il corpo del sistema; in presentazione la pagina in scala se si legge, se no il testo va a capo. F7 è dell'app che lo usa (File, Anteprima): il tasto del kernel per Dischi vale solo se l'app davanti non lo chiede (`Desk::claims`, anche per F12). Parte comune nuova: `Req::Full` (schermo intero per il foglio davanti). Schermate: `design/screens/identity/okular*.png`.
+
+### Posta come KMail
+
+| | Prima | Ora (KMail) |
+|---|---|---|
+| Finestra | Tre colonne strette: Arrivo e In uscita, elenco, testo | Tre riquadri: Cartelle locali (Arrivo, In uscita, Bozze, Cestino, coi da leggere), elenco sopra con colonne Oggetto, Mittente o Destinatario, Data, messaggio sotto |
+| Discussioni | No | I messaggi con lo stesso oggetto (senza Re:, R:, Fwd:, I:) stanno insieme, risposte rientrate, l'ultima discussione in cima |
+| Da leggere | No | Punto e grassetto; si segna letto aprendolo, M lo cambia |
+| Importante | No | S o ☰: nastro a sinistra della riga |
+| Lettura | Testo | Fascia con oggetto, data, Da e A; citazioni (righe con >) più tenui; spazio scorre |
+| Scrivere | Un modulo | Ctrl+N nuovo, R risponde, A a tutti, F inoltra; la risposta cita il messaggio («data, nome ha scritto:») e si scrive sotto, come in KMail; Tab tra A, Oggetto e testo |
+| Spedire | In uscita | Ctrl+Invio mette in uscita (serve una @): partirà quando ci sarà un account; Esc tiene nelle Bozze, Invio su una bozza la riprende |
+| Cestino | No | Canc sposta nel Cestino (dal Cestino cancella), Ctrl+Z rimette a posto, ☰ «Svuota il cestino» |
+| Cerca | No | Ctrl+F: campo sopra l'elenco, filtra la cartella per oggetto, persone e testo |
+| Intestazione | Titolo; ☰ con Nuovo e Invia | Verbi Scrivi, Rispondi, Cestino; scrivendo Metti in uscita e Bozze; ☰ Messaggio e Cartella; Alt+1..4 le cartelle |
+
+Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si salva nella cartella dell'app (resta dopo il riavvio). Telefono e PSP: un foglio alla volta, Cartelle › Arrivo › messaggio con «← Cartelle» e «← Arrivo» in alto; scrivendo il titolo dice Rispondi, Inoltra o Nuovo messaggio. Parti comuni nuove nel protocollo: testo tagliato coi puntini (stile 8), citazioni tenui nel comando 5, segni dei verbi più, indietro, cestino, stella, avanti, foglio. Schermate: `design/screens/identity/kmail*.png`. Prossime app: Calendario; Impostazioni con la fase 8.

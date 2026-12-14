@@ -7,8 +7,8 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 cp build/haikuos.img build/profile.img
-# Area del profilo (kernel/src/storage.rs: PROFILE, LBA 15064): azzerata, come su un disco nuovo.
-dd if=/dev/zero of=build/profile.img bs=512 seek=15064 count=2 conv=notrunc status=none
+# Area del profilo (kernel/src/storage.rs: PROFILE, LBA 30064): azzerata, come su un disco nuovo.
+dd if=/dev/zero of=build/profile.img bs=512 seek=30064 count=2 conv=notrunc status=none
 
 boot() { # $1 = RAM, $2 = file di log, $3 = modello di CPU (facoltativo, default qemu64)
   rm -f "$2"

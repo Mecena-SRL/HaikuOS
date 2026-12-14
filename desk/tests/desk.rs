@@ -532,6 +532,44 @@ fn terminal_like_konsole() {
 }
 
 #[test]
+fn mail_like_kmail() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::mail::Mail;
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Mail, None);
+    let mail = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Mail) };
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut buf = vec![0u32; 1280 * 800];
+    d.settle();
+    d.frame(&mut buf, 1280);
+    // Verbi dichiarati dal cuore, come la barra di KMail.
+    let verbs: Vec<String> = mail(&mut d).head().iter().map(|v| v.label.clone()).collect();
+    assert_eq!(verbs, ["Scrivi", "Rispondi", "Cestino"]);
+    // Ctrl+F filtra l'elenco mentre si scrive; Esc lo riporta intero.
+    let n = mail(&mut d).p.rows().len();
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("giulia");
+    assert_eq!(mail(&mut d).p.rows().len(), 3);
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(mail(&mut d).p.rows().len(), n);
+    // ↓ sceglie la discussione più recente; R risponde sotto la citazione; Ctrl+Invio in uscita.
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Char('r'), Mods::NONE);
+    assert!(mail(&mut d).p.compose.as_ref().unwrap().f[0].contains("giulia@"));
+    d.type_text("Ci sono");
+    d.key(Key::Enter, ctrl);
+    let last = mail(&mut d).p.msgs.last().unwrap().clone();
+    assert_eq!((last.folder, last.body.ends_with("\nCi sono")), (1, true));
+    // Senza indirizzo non si mette in uscita; Esc lo tiene nelle Bozze.
+    d.key(Key::Char('n'), ctrl);
+    d.type_text("bozza");
+    d.key(Key::Enter, ctrl);
+    assert!(mail(&mut d).p.compose.is_some());
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(mail(&mut d).p.msgs.last().unwrap().folder, 2);
+}
+
+#[test]
 fn preview_like_okular() {
     use haiku_desk::apps::preview::Preview;
     let mut d = desk(1280, 800);
@@ -848,7 +886,7 @@ fn browser_opens_home_and_reports_missing_network() {
 
 #[test]
 fn minimal_base_apps_work() {
-    use haiku_desk::apps::{calendar::Calendar, clock::{mmss, Clock}, contacts::Contacts, mail::Mail};
+    use haiku_desk::apps::{calendar::Calendar, clock::{mmss, Clock}, contacts::Contacts};
     // Calendario: mesi a cavallo d'anno e promemoria per giorno.
     let mut c = Calendar::new();
     c.ym = (2026, 12);
@@ -882,17 +920,6 @@ fn minimal_base_apps_work() {
     assert_eq!(l[1].phones[0], "+393331");
     r.fields[0].set("ze");
     assert_eq!(r.shown().len(), 1);
-    // Posta: senza @ non si mette in uscita.
-    let mut m = Mail::new();
-    assert_eq!(m.boxes[0].len(), 1);
-    m.compose = Some((Default::default(), 0));
-    assert!(!m.queue());
-    if let Some((f, _)) = &mut m.compose {
-        f[0].set("ivan@example.org");
-        f[1].set("Ciao");
-    }
-    assert!(m.queue());
-    assert_eq!(m.boxes[1][0].subject, "Ciao");
     // Tutte si aprono e si disegnano nella scrivania.
     let mut d = desk(1280, 800);
     let mut buf = vec![0u32; 1280 * 800];

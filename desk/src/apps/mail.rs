@@ -1,57 +1,51 @@
-//! Posta minima: arrivo con messaggio di benvenuto, lettura, scrittura nella cartella Inviati.
-//! Nessun account ancora: i messaggi scritti restano in "In uscita" finché non c'è un server.
-use super::mini::{self, Hits};
+//! Posta come KMail: lo stesso cuore dell'app isolata (`haiku_posta`, `apps/postacore`), che
+//! disegna a comandi (`iso::paint_cmds`) e dichiara ☰, verbi e riga in fondo (`iso::decl`).
+//! Qui le cartelle vivono con la finestra; nel kernel le salva l'app isolata.
+use super::iso;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
-use crate::text::Weight;
-use crate::ui::TextField;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
-
-#[derive(Clone)]
-pub struct Msg {
-    pub from: String,
-    pub to: String,
-    pub subject: String,
-    pub body: String,
-}
+use haiku_posta::{stamp, Posta, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
 
 pub struct Mail {
-    /// 0 arrivo, 1 in uscita.
-    pub folder: usize,
-    pub boxes: [Vec<Msg>; 2],
-    pub open: usize,
-    /// Scrittura: campi a, oggetto, testo e campo attivo.
-    pub compose: Option<([TextField; 3], usize)>,
-    hits: Hits,
+    pub p: Posta,
+    /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
+    at: (i32, i32),
+    sent: (Rect, i32),
+    buf: Vec<u8>,
+    d: iso::Decl,
+}
+
+impl Default for Mail {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Mail {
     pub fn new() -> Mail {
-        let hello = Msg {
-            from: "HaikuOS".into(),
-            to: "utente".into(),
-            subject: "Benvenuto in Posta".into(),
-            body: "Questa è una versione minima. Si possono leggere e scrivere messaggi; l'invio arriverà con gli account (IMAP e SMTP sopra TLS).".into(),
-        };
-        Mail { folder: 0, boxes: [vec![hello], Vec::new()], open: 0, compose: None, hits: Hits::default() }
+        let mut m = Mail { p: Posta::new(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        m.sync();
+        m
     }
-    /// Mette il messaggio scritto in "In uscita". Falso se manca il destinatario.
-    pub fn queue(&mut self) -> bool {
-        let Some((f, _)) = &self.compose else { return false };
-        if !f[0].text.contains('@') {
-            return false;
+
+    /// Dichiarazione del cuore (☰, verbi, riga in fondo), pronta prima del disegno.
+    fn sync(&mut self) {
+        self.p.declare(&mut self.buf);
+        self.d = iso::decl(&self.buf);
+    }
+
+    /// Un messaggio al cuore: vero se lo usa.
+    fn send(&mut self, k: u32) -> bool {
+        let used = self.p.key(k).is_some();
+        if used {
+            self.sync();
         }
-        let m = Msg { from: "utente".into(), to: f[0].text.clone(), subject: f[1].text.clone(), body: f[2].text.clone() };
-        self.boxes[1].push(m);
-        self.compose = None;
-        self.folder = 1;
-        self.open = self.boxes[1].len() - 1;
-        true
+        used
     }
 }
 
@@ -59,96 +53,56 @@ impl App for Mail {
     fn kind(&self) -> AppKind {
         AppKind::Mail
     }
+    /// La cartella in corso, come KMail.
     fn title(&self, _fs: &Fs) -> String {
-        String::new()
+        haiku_posta::FOLDERS[self.p.folder as usize].into()
     }
     fn size(&self) -> (i32, i32) {
-        (760, 500)
+        (900, 560)
+    }
+    fn typing(&self) -> bool {
+        self.p.compose.is_some() || self.p.finding
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        self.hits.clear();
-        let y = mini::header(p, &th, r, "Posta");
-        self.hits.button(p, &th, Rect::new(r.r() - 112, r.y + 12, 96, 26), "Scrivi", true, 1);
-        // Cartelle.
-        let fw = 140;
-        for (i, n) in ["Arrivo", "In uscita"].iter().enumerate() {
-            let rr = Rect::new(r.x + 8, y + i as i32 * 32, fw, 28);
-            mini::row(p, &th, rr, n, "", self.folder == i && self.compose.is_none());
-            self.hits.area(rr, 10 + i as u16);
+        if self.sent != (r, th.fs) {
+            self.sent = (r, th.fs);
+            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.p.key(k));
         }
-        // Elenco.
-        let lx = r.x + fw + 16;
-        let lw = (r.w - fw) * 2 / 5;
-        let mut yy = y;
-        for (i, m) in self.boxes[self.folder].iter().enumerate() {
-            let rr = Rect::new(lx, yy, lw - 8, th.fs * 3);
-            let who = if self.folder == 0 { &m.from } else { &m.to };
-            mini::row(p, &th, rr, who, &m.subject, self.open == i);
-            self.hits.area(rr, 100 + i as u16);
-            yy += rr.h + 2;
-        }
-        // Lettura o scrittura.
-        let vr = Rect::new(lx + lw, y, r.r() - lx - lw - 12, r.b() - y - 12);
-        p.rrect(vr, 10, th.sidebar);
-        if let Some((f, act)) = &self.compose {
-            for (k, hint) in ["A (indirizzo)", "Oggetto", "Testo"].iter().enumerate() {
-                let h = if k == 2 { vr.h - 130 } else { 30 };
-                let fr = Rect::new(vr.x + 10, vr.y + 10 + k as i32 * 40, vr.w - 20, h);
-                mini::field(p, &th, fr, &f[k].text, hint, *act == k);
-                self.hits.area(fr, 20 + k as u16);
-            }
-            self.hits.button(p, &th, Rect::new(vr.r() - 120, vr.b() - 38, 110, 28), "Metti in uscita", true, 2);
-        } else if let Some(m) = self.boxes[self.folder].get(self.open) {
-            p.text_fit(vr.x + 14, vr.y + 12, th.fs_title, &m.subject, th.text, vr.w - 28, Weight::Bold);
-            let who = alloc::format!("Da {} a {}", m.from, m.to);
-            p.text_fit(vr.x + 14, vr.y + 16 + th.fs_title * 3 / 2, th.fs_small, &who, th.text2, vr.w - 28, Weight::Regular);
-            let mut ly = vr.y + 30 + th.fs_title * 3 / 2;
-            // A capo per parole.
-            let mut line = String::new();
-            for w in m.body.split(' ') {
-                if p.text_w(th.fs, &line) + p.text_w(th.fs, w) > vr.w - 40 && !line.is_empty() {
-                    p.text(vr.x + 14, ly, th.fs, &line, th.text);
-                    ly += th.fs * 3 / 2;
-                    line.clear();
-                }
-                line.push_str(w);
-                line.push(' ');
-            }
-            p.text(vr.x + 14, ly, th.fs, &line, th.text);
-        }
+        let t = cx.time;
+        self.p.now = stamp(t.year, t.month, t.day, t.hour, t.min);
+        self.at = (r.x, r.y);
+        self.p.paint(&mut self.buf);
+        iso::paint_cmds(p, &th, r, &self.buf);
+        self.sync();
+    }
+    fn status(&self) -> Option<&str> {
+        Some(&self.d.status)
+    }
+    fn head(&self) -> Vec<MenuItem> {
+        self.d.head.clone()
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
-        match self.hits.at(x, y) {
-            Some(1) => self.compose = Some((Default::default(), 0)),
-            Some(2) => {
-                self.queue();
-            }
-            Some(id @ 10..=11) => {
-                self.folder = (id - 10) as usize;
-                self.open = 0;
-                self.compose = None;
-            }
-            Some(id @ 20..=22) => {
-                if let Some((_, a)) = &mut self.compose {
-                    *a = (id - 20) as usize;
-                }
-            }
-            Some(id) if id >= 100 => self.open = (id - 100) as usize,
-            _ => {}
-        }
+        let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
+        self.send(K_CLICK | x << 12 | y);
+    }
+    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    }
+    /// Ctrl+lettera (Ctrl+N scrive, come KMail) e tasti F prima del sistema; Ctrl+W, Q e S
+    /// restano al sistema.
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || matches!(k, Key::F(_))
     }
     fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        let Some((f, a)) = &mut self.compose else { return false };
-        match k {
-            Key::Tab => *a = (*a + 1) % 3,
-            Key::Enter if *a < 2 => *a += 1,
-            Key::Enter if m.cmd() => {
-                self.queue();
-            }
-            Key::Esc => self.compose = None,
-            _ => return f[*a].key(k, m),
+        iso::code(k, m).is_some_and(|c| self.send(c))
+    }
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        self.d.menus.clone()
+    }
+    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            self.send(K_MENU | id as u32);
         }
-        true
     }
 }
