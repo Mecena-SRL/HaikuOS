@@ -527,6 +527,12 @@ impl<'a> Painter<'a> {
         let clip = self.clip;
         let mut pen = x0 * 64;
         let Some(fonts) = self.fonts.take() else { return 0 };
+        // Terminale: una lettera per cella, niente pixel (`celle.rs`).
+        if let Some(g) = fonts.celle.as_mut() {
+            let n = g.text(x0, self.dy(y) + px * 5 / 8, s, c, clip, self.buf, self.stride);
+            self.fonts = Some(fonts);
+            return self.logical(n * crate::celle::CW);
+        }
         for ch in s.chars() {
             if pen / 64 > clip.r() {
                 // Il resto non si vede: conta solo l'avanzo.
@@ -572,6 +578,16 @@ impl<'a> Painter<'a> {
         }
         self.fonts = Some(fonts);
         self.logical((pen - x0 * 64 + 32) / 64)
+    }
+
+    /// Terminale: `ch` nella cella al centro di `r` (logico) al posto di un segno disegnato.
+    /// Falso fuori dal terminale.
+    pub fn cell(&mut self, r: Rect, ch: char, c: Color) -> bool {
+        let d = self.dev(r);
+        let Some(g) = self.fonts.as_mut().and_then(|f| f.celle.as_mut()) else { return false };
+        let x = d.cx() - d.cx().rem_euclid(crate::celle::CW);
+        g.text(x, d.cy(), ch.encode_utf8(&mut [0; 4]), c, self.clip, self.buf, self.stride);
+        true
     }
 
     /// Larghezza del testo in punti logici.

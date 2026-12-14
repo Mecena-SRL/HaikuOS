@@ -4,6 +4,7 @@
 //! centro notifiche da destra (q039), Launchpad (q037), schermata di blocco (q101).
 use crate::app::*;
 use crate::apps;
+use crate::celle::{Celle, CH, CW};
 use crate::config::{Clock, Config, DockHide, DockPos, Forma, Ingressi, Launch, Switcher, TitleAlign, ButtonStyle, Wallpaper};
 use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
@@ -258,6 +259,8 @@ pub struct Desk {
     closed: Option<(Win, u32)>,
     menu_items: Vec<MenuItem>,
     menu_at: (i32, i32),
+    /// Lista più alta dello schermo (PSP, terminale): quanto è scorsa, in punti.
+    menu_top: i32,
     menu_owner: Option<u32>,
     /// Schermata di sistema (Ctrl+Alt+Canc): il menu sopra un velo di carta.
     menu_veil: bool,
@@ -440,6 +443,7 @@ impl Desk {
             closed: None,
             menu_items: Vec::new(),
             menu_at: (0, 0),
+            menu_top: 0,
             menu_owner: None,
             menu_veil: false,
             menu_row: false,
@@ -511,8 +515,11 @@ impl Desk {
         if self.ingressi.tocco {
             self.th.tocco();
         }
+        if self.ingressi.celle {
+            self.th.celle();
+        }
         self.cfg.dock_size = dock;
-        let f = if self.cfg.forma == Forma::Auto { Forma::scegli(self.w, self.ingressi) } else { self.cfg.forma };
+        let f = if self.cfg.forma == Forma::Auto || self.ingressi.celle { Forma::scegli(self.w, self.ingressi) } else { self.cfg.forma };
         if f != self.forma {
             self.forma = f;
             self.fit_forma();
@@ -529,7 +536,14 @@ impl Desk {
     /// Ingressi collegati (li dice il kernel): possono cambiare forma e misure.
     pub fn set_inputs(&mut self, i: Ingressi) {
         self.ingressi = i;
+        // Terminale: il testo va in una griglia di celle grande quanto lo schermo.
+        self.fonts.celle = i.celle.then(|| Celle::new(self.dw / CW, self.dh / CH));
         self.restyle();
+    }
+
+    /// La scrivania in caratteri, dopo `draw_scene` (solo col terminale, `Ingressi::celle`).
+    pub fn celle(&self) -> Option<&Celle> {
+        self.fonts.celle.as_ref()
     }
 
     /// Forma fissa: ogni foglio riempie l'area utile e la cornice libera resta in `saved`;
@@ -2522,12 +2536,19 @@ impl Desk {
     /// Mostra la lista del menu in (x, y), dentro lo schermo; l'ordine non si capovolge mai.
     fn show_list(&mut self, x: i32, y: i32, up: bool) {
         self.menu_at = (x + 2, y + 2);
+        self.menu_top = 0;
         self.overlay = Overlay::Context;
         let r = self.menu_rect();
         let nx = if r.r() > self.w - 4 { x - r.w - 2 } else { x + 2 };
         let ny = if up || r.b() > self.h - 4 { y - r.h } else { y + 2 };
         self.menu_at = (nx.max(4), ny.min(self.h - r.h - 2).max(self.th.bar_h));
         self.scene_ok = false;
+        // Senza puntatore (console, terminale) la scelta parte dalla prima voce.
+        if !self.ingressi.puntatore {
+            if let Some((r, _)) = self.menu_rows().into_iter().find(|&(_, i)| self.menu_items[i].enabled && !self.menu_items[i].is_sep()) {
+                (self.mx, self.my) = (r.x + 20, r.cy());
+            }
+        }
     }
 
     fn open_context(&mut self, items: Vec<MenuItem>, x: i32, y: i32, owner: Option<u32>) {
@@ -2972,17 +2993,15 @@ impl Desk {
     }
 
     /// Voci della barra: (rettangolo, indice del menu). 0 = logo.
-    fn bar_items(&mut self) -> Vec<(Rect, usize)> {
+    fn bar_items(&self, p: &mut Painter) -> Vec<(Rect, usize)> {
         let menus = self.app_menus();
         let fs = self.th.fs;
         let bh = self.th.bar_h;
         let mut x = 10;
         let mut v = Vec::new();
         let app_name = self.active_app().map(|k| k.name()).unwrap_or("File");
-        let st = self.status_rects();
+        let st = self.status_rects(p);
         let limit = if self.cfg.clock_center { st[0].x - 12 } else { st.last().map(|r| r.x).unwrap_or(self.w) - 16 - self.spaces as i32 * 10 };
-        let mut dummy = [0u32; 1];
-        let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
         for (i, (title, _)) in menus.iter().enumerate() {
             let label = if i == 1 { app_name } else { title };
             let w = if i == 0 { bh - 4 } else { p.text_w_ex(fs, label, crate::text::Face::Ui, if i == 1 { Weight::Bold } else { Weight::Regular }) + 18 };
@@ -2996,12 +3015,10 @@ impl Desk {
     }
 
     /// Barra in stile GNOME: (Attività, orologio, pillola di stato).
-    fn gbar(&mut self) -> (Rect, Rect, Rect) {
+    fn gbar(&self, p: &mut Painter) -> (Rect, Rect, Rect) {
         let bh = self.th.bar_h;
         let clock = self.clock_text();
         let name = self.space_name(self.space);
-        let mut dummy = [0u32; 1];
-        let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
         let fs = self.th.fs;
         let aw = p.text_w_ex(fs, &name, crate::text::Face::Ui, Weight::Medium) + 26 + self.spaces as i32 * 9;
         let cw = p.text_w_ex(fs, &clock, crate::text::Face::Ui, Weight::Medium) + 24;
@@ -3010,9 +3027,18 @@ impl Desk {
         (Rect::new(6, 3, aw, bh - 6), Rect::new((self.w - cw) / 2, 3, cw, bh - 6), Rect::new(self.w - sw - 6, 3, sw, bh - 6))
     }
 
+    /// Misure col testo fuori dal disegno: un pittore finto coi caratteri della scrivania.
+    fn measure<T>(&mut self, f: impl FnOnce(&Self, &mut Painter) -> T) -> T {
+        let mut fonts = core::mem::replace(&mut self.fonts, Fonts::empty());
+        let mut dummy = [0u32; 1];
+        let r = f(self, &mut Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut fonts)));
+        self.fonts = fonts;
+        r
+    }
+
     fn bar_hit(&mut self, x: i32) -> Option<usize> {
         if !self.cfg.global_menu {
-            let (a, c, st) = self.gbar();
+            let (a, c, st) = self.measure(|d, p| d.gbar(p));
             if a.contains(x, a.y + 1) {
                 return Some(1005);
             }
@@ -3024,11 +3050,11 @@ impl Desk {
             }
             return None;
         }
-        if let Some((_, i)) = self.bar_items().into_iter().find(|(r, _)| x >= r.x && x < r.r()) {
+        if let Some((_, i)) = self.measure(|d, p| d.bar_items(p)).into_iter().find(|(r, _)| x >= r.x && x < r.r()) {
             return Some(i);
         }
         // Stato a destra.
-        let st = self.status_rects();
+        let st = self.measure(|d, p| d.status_rects(p));
         for (k, r) in st.iter().enumerate() {
             if r.contains(x, 2) {
                 return Some(1000 + k);
@@ -3053,9 +3079,10 @@ impl Desk {
     fn open_bar_menu(&mut self, k: usize) {
         let menus = self.app_menus();
         if let Some((_, items)) = menus.get(k) {
-            let x = self.bar_items().into_iter().find(|(_, i)| *i == k).map(|(r, _)| r.x).unwrap_or(0);
+            let x = self.measure(|d, p| d.bar_items(p)).into_iter().find(|(_, i)| *i == k).map(|(r, _)| r.x).unwrap_or(0);
             self.menu_items = items.clone();
             self.menu_at = (x, self.th.bar_h + 2);
+            self.menu_top = 0;
             self.menu_owner = self.top_index().map(|i| self.wins[i].id);
             self.overlay = Overlay::Menu(k);
             self.scene_ok = false;
@@ -3063,11 +3090,9 @@ impl Desk {
     }
 
     /// Icone di stato a destra: orologio, centro di controllo, ricerca, wifi, batteria (da destra).
-    fn status_rects(&mut self) -> Vec<Rect> {
+    fn status_rects(&self, p: &mut Painter) -> Vec<Rect> {
         let bh = self.th.bar_h;
         let clock = self.clock_text();
-        let mut dummy = [0u32; 1];
-        let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
         let cw = p.text_w(self.th.fs, &clock) + 16;
         if self.cfg.clock_center || self.cfg.status_pill {
             // Mix Mac + GNOME: orologio al centro, a destra Spotlight e un'unica pillola di stato.
@@ -3112,10 +3137,10 @@ impl Desk {
     /// Lista del menu: solo parole (Carta e luce, regola 5), senza separatori in cima, in fondo o
     /// doppi; il tasto a destra.
     /// Righe del menu (prima la lista, poi i segni della fila) e quanti segni ci sono in fondo.
-    fn menu_layout(&mut self) -> (Rect, Vec<(Rect, usize)>, usize) {
+    fn menu_layout(&self, p: &mut Painter) -> (Rect, Vec<(Rect, usize)>, usize) {
         // Sugli schermi bassi (PSP) righe strette: tutta la lista sta nello schermo.
         let fs = self.th.fs;
-        let (row, gap) = if self.ingressi.tocco { (44, 11) } else if self.h < 400 { (fs + 6, 7) } else { (fs + 12, 11) };
+        let (row, gap) = if self.ingressi.tocco { (44, 11) } else if self.ingressi.celle { (CH, CH) } else if self.h < 400 { (fs + 6, 7) } else { (fs + 12, 11) };
         // Menu di un oggetto: almeno due verbi comuni vanno nella fila di segni, in ordine fisso.
         let mut top: Vec<usize> = (0..self.menu_items.len()).filter(|&i| self.menu_row && self.menu_items[i].enabled && (1..=6).contains(&self.menu_items[i].dir)).collect();
         if top.len() < 2 {
@@ -3123,8 +3148,6 @@ impl Desk {
         }
         top.sort_by_key(|&i| self.menu_items[i].dir);
         let b = row + 8;
-        let mut dummy = [0u32; 1];
-        let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
         let mut w = 180.max(top.len() as i32 * (b + 4) + 8);
         for it in &self.menu_items {
             w = w.max(p.text_w_ex(fs, &it.label, crate::text::Face::Ui, Weight::Bold) + p.text_w(fs - 1, it.key) + 76);
@@ -3153,20 +3176,24 @@ impl Desk {
         }
         let n = btns.len();
         v.extend(btns);
-        (Rect::new(x0, y0, w, y + 6 - y0), v, n)
+        // Più lunga dello schermo, la lista scorre: si vede da `menu_top` in giù.
+        for (r, _) in v.iter_mut() {
+            r.y -= self.menu_top;
+        }
+        (Rect::new(x0, y0, w, (y + 6 - y0).min(self.h - 2 - y0)), v, n)
     }
 
     fn menu_rect(&mut self) -> Rect {
-        self.menu_layout().0
+        self.measure(|d, p| d.menu_layout(p).0)
     }
 
     fn menu_rows(&mut self) -> Vec<(Rect, usize)> {
-        self.menu_layout().1
+        self.measure(|d, p| d.menu_layout(p).1)
     }
 
     fn menu_hit(&mut self, x: i32, y: i32) -> Option<MenuItem> {
-        let rows = self.menu_rows();
-        rows.into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, i)| self.menu_items[i].clone()).filter(|it| it.enabled && !it.is_sep())
+        let (m, rows, _) = self.measure(|d, p| d.menu_layout(p));
+        rows.into_iter().find(|(r, _)| r.contains(x, y) && m.contains(x, y)).map(|(_, i)| self.menu_items[i].clone()).filter(|it| it.enabled && !it.is_sep())
     }
 
     fn menu_key(&mut self, k: Key) {
@@ -3206,9 +3233,12 @@ impl Desk {
             _ => None,
         };
         if let Some(i) = next {
-            let r = rows[i].0;
+            // Fuori dalla parte che si vede: la lista scorre fin lì.
+            let (m, r) = (self.menu_rect(), rows[i].0);
+            let d = (r.y - m.y - 6).min(0) + (r.b() - m.b() + 6).max(0);
+            self.menu_top += d;
             self.mx = r.x + 20;
-            self.my = r.cy();
+            self.my = r.cy() - d;
         }
     }
 
@@ -4258,6 +4288,8 @@ impl Desk {
 
     fn wallpaper(&mut self) -> &Bitmap {
         let hour16 = match self.cfg.wallpaper {
+            // Nel terminale tinta unita: poche sequenze sulla linea.
+            _ if self.ingressi.celle => -1,
             Wallpaper::Dynamic => (self.time.hour * 16 + self.time.min * 16 / 60) as i32,
             Wallpaper::Single | Wallpaper::Carousel => 17 * 16 + 8,
             Wallpaper::Solid => -1,
@@ -4298,11 +4330,18 @@ impl Desk {
         }
         let scale = self.scale;
         let (dw, dh) = (self.dw, self.dh);
-        let mut fonts = core::mem::take(&mut self.fonts);
+        // I caratteri vanno al pittore; chi misura il testo mentre si disegna usa il suo.
+        let mut fonts = core::mem::replace(&mut self.fonts, Fonts::empty());
+        if let Some(g) = fonts.celle.as_mut() {
+            g.clear(clip);
+        }
         {
             let mut p = Painter::new(buf, dw, dh, stride, scale, Some(&mut fonts));
             p.set_clip_dev(clip);
             self.paint(&mut p);
+        }
+        if let Some(g) = fonts.celle.as_mut() {
+            g.settle(clip, buf, stride);
         }
         self.fonts = fonts;
         self.fonts.trim();
@@ -4671,7 +4710,7 @@ impl Desk {
             p.fill(bar, th.glass | 0xFF00_0000);
         }
         let fg = if th.dark { rgb(0xF2F2F5) } else { rgb(0x102139) };
-        let items = self.bar_items();
+        let items = self.bar_items(p);
         let menus = self.app_menus();
         for (r, i) in items {
             if self.overlay == Overlay::Menu(i) {
@@ -4692,7 +4731,7 @@ impl Desk {
             }
         }
         // Stato (q029: icona con testo).
-        let st = self.status_rects();
+        let st = self.status_rects(p);
         let clock = self.clock_text();
         let y = (bh - th.fs * 5 / 4) / 2;
         if self.cfg.clock_center || self.cfg.status_pill {
@@ -4867,7 +4906,7 @@ impl Desk {
         }
         p.fill(Rect::new(0, bh - 1, self.w, 1), th.sep);
         let fg = th.text;
-        let (a, c, st) = self.gbar();
+        let (a, c, st) = self.gbar(p);
         let ty = (bh - th.fs * 5 / 4) / 2;
         let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
         let on_a = self.overlay == Overlay::Mission || hot(&a, self);
@@ -5081,11 +5120,12 @@ impl Desk {
 
     fn paint_menu(&mut self, p: &mut Painter) {
         let th = self.th;
-        let (r, rows, nb) = self.menu_layout();
+        let (r, rows, nb) = self.menu_layout(p);
         if self.menu_veil {
             p.fill(Rect::new(0, 0, self.w, self.h), fade(th.window, 230));
         }
         self.paper(p, r, 8);
+        let old = p.clip_to(r.inset(2));
         // Il primo verbo di un oggetto («Apri») è quello del doppio clic: in grassetto, come sempre.
         let lb = rows.len() - nb;
         let first = rows.first().map(|&(_, i)| i).filter(|&i| self.overlay == Overlay::Context && self.menu_items[i].dir == 0);
@@ -5124,6 +5164,7 @@ impl Desk {
                 p.text(rr.r() - kw - 12, y + 1, th.fs - 1, it.key, if hot { fg } else { th.text3 });
             }
         }
+        p.restore(old);
         if let Some((cx, t)) = tip {
             let (fs, w) = (th.fs_small, p.text_w(th.fs_small, &t) + 20);
             let ty = if r.y >= fs + 16 { r.y - fs - 14 } else { r.b() + 4 };
@@ -6065,7 +6106,8 @@ impl Desk {
     /// Voci in vista con il loro rettangolo: la scelta resta sempre visibile.
     fn indice_rows(&self) -> Vec<(usize, Rect)> {
         let r = self.launcher_rect();
-        let row = (self.th.row_h + 14).min(46);
+        // Nel terminale due celle: titolo e descrizione.
+        let row = if self.ingressi.celle { 2 * CH } else { (self.th.row_h + 14).min(46) };
         let top = r.y + if self.query.text.trim().is_empty() { 96 } else { 48 };
         let vis = ((r.b() - if self.h < 400 { 6 } else { 46 } - top) / row).max(1) as usize;
         let n = self.indice_items().len();

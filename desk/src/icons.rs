@@ -161,7 +161,14 @@ pub fn draw_app(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 }
 
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
+/// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
+/// più comuni (JetBrains Mono, DejaVu Sans Mono).
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶";
+
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
+    if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
+        return;
+    }
     let d = p.dev(r);
     let px = d.w.min(d.h);
     let m = icons.sym(s, px);
