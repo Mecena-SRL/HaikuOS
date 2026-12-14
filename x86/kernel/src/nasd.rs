@@ -97,7 +97,28 @@ pub fn reload(accounts: &str, server: &str) {
     unsafe { *core::ptr::addr_of_mut!(NASD) = Some(Nasd { cfg, acc, shares, reg, ssh_seed, listen: Vec::new(), conns: Vec::new() }) };
 }
 
+/// Prova in QEMU (feature `nas-test`): utente anna/uno, volume e condivisione «Prova», WebDAV e SFTP accesi.
+#[cfg(feature = "nas-test")]
+pub fn load() {
+    use haiku_server::Access;
+    if kfs::PoolStore::volume("Prova").is_none() {
+        kfs::create_volume("Prova", 1, 0, None);
+    }
+    let mut acc = Accounts::new();
+    let anna = acc.add_user("anna", "uno", &[7; 16], true).unwrap();
+    let mut shares = Shares::default();
+    let _ = shares.add(&acc, anna, "Prova", "/volumi/Prova", false);
+    let _ = Access::Read;
+    let mut reg = Registry::default();
+    let _ = reg.set_enabled(&acc, anna, "webdav", true);
+    let _ = reg.set_enabled(&acc, anna, "sftp", true);
+    let text = alloc::format!("[condivisioni]\n{}[servizi]\n{}", shares.encode(), reg.encode());
+    reload(&acc.encode(), &text);
+    puts("[nasd] prova: anna/uno, condivisione Prova, WebDAV e SFTP accesi\n");
+}
+
 /// Carica dal disco (avvio).
+#[cfg(not(feature = "nas-test"))]
 pub fn load() {
     if let (Some(a), Some(s)) = (text("/Library/Accounts"), text("/sistema/server")) {
         reload(&a, &s);

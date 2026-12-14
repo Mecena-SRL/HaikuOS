@@ -572,6 +572,11 @@ pub fn save_docs<const N: usize>(v: &Vfs<N>) {
 pub struct PoolStore;
 
 impl PoolStore {
+    /// Il volume `name` esiste nel pool.
+    pub fn volume(name: &str) -> Option<DsId> {
+        st().pool.as_ref()?.find(name)
+    }
+
     fn route(path: &str) -> Option<(DsId, String)> {
         let p = st().pool.as_ref()?;
         if let Some(rest) = path.strip_prefix("/volumi/") {

@@ -47,8 +47,8 @@ const fn s(id: &'static str, name: &'static str, cat: Cat, port: u16, ready: boo
 }
 
 pub const CATALOG: [Service; 20] = [
-    s("sftp", "SFTP", Cat::File, 22, true, "Cartelle via SSH, cifrato. Sperimentale: provato con un client vero sull host, non ancora sulla rete del kernel"),
-    s("webdav", "WebDAV", Cat::File, 443, true, "Cartelle da browser e app, su HTTPS. Sperimentale: provato con curl sull host, non ancora sulla rete del kernel"),
+    s("sftp", "SFTP", Cat::File, 22, true, "Cartelle via SSH, cifrato. Sperimentale: provato con un client SSH vero nel kernel in QEMU"),
+    s("webdav", "WebDAV", Cat::File, 443, true, "Cartelle da browser e app, su HTTPS. Sperimentale: provato con curl nel kernel in QEMU, non con Finder o Windows"),
     s("smb", "SMB", Cat::File, 445, false, "Cartelle per Windows e Mac"),
     s("nfs", "NFS", Cat::File, 2049, false, "Cartelle per Linux e Unix"),
     s("timemachine", "Backup dei Mac", Cat::Backup, 445, false, "Destinazione Time Machine"),
