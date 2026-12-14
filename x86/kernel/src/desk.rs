@@ -98,6 +98,7 @@ pub fn run(f: &Fb) -> ! {
     let mut last_save = timer::now_us();
     let mut last_tables = 0u64;
     accounts_load(&mut d);
+    crate::nasd::load();
     // Chiavetta live: prima la proposta di installazione (come Ubuntu), poi la scrivania.
     if crate::mem::inst_module().is_some() {
         install(f, &mut dec);
@@ -117,6 +118,8 @@ pub fn run(f: &Fb) -> ! {
     // Utente di cui la scrivania mostra i documenti, e i loro nodi.
     let mut docs: (String, Vec<usize>) = (String::new(), Vec::new());
     loop {
+        crate::nic::poll_all();
+        crate::nasd::poll();
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
             let Some((b, mouse)) = crate::input::byte() else { break };
@@ -311,6 +314,9 @@ fn accounts_save(d: &mut Desk) {
         d.set_entropy(salt());
         let ok = crate::kfs::ready() && crate::kfs::write(ACCOUNTS, t.as_bytes());
         console::puts(if ok { "[ok] utenti salvati in /Library/Accounts\n" } else { "[avviso] utenti non salvati: disco non pronto\n" });
+        if ok {
+            crate::nasd::load();
+        }
     }
 }
 
@@ -329,6 +335,8 @@ fn server_save(d: &mut Desk) {
     if let Some(t) = d.take_server_change() {
         if !(crate::kfs::ready() && crate::kfs::write(SERVER, t.as_bytes())) {
             console::puts("[avviso] impostazioni del Server non salvate: disco non pronto\n");
+        } else {
+            crate::nasd::load();
         }
     }
 }
