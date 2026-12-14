@@ -21,6 +21,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use haiku_accounts::{Accounts, Uid};
 
+mod aiuto;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AnimKind {
     Open,
@@ -252,6 +254,8 @@ pub struct Desk {
     menu_veil: bool,
     /// Menu di un oggetto (tasto destro): i verbi comuni stanno in una fila di segni in cima.
     menu_row: bool,
+    /// Riga in fondo, frequenti del ☰ e «Che cos'è?» (`aiuto.rs`).
+    aiuto: aiuto::Aiuto,
     right: bool,
     ctx_target: u8,
     pub query: ui::TextField,
@@ -422,6 +426,7 @@ impl Desk {
             menu_owner: None,
             menu_veil: false,
             menu_row: false,
+            aiuto: Default::default(),
             right: false,
             ctx_target: 0,
             query: ui::TextField::default(),
@@ -932,7 +937,7 @@ impl Desk {
             let path = w.file.filter(|&f| self.fs.exists(f)).map_or("-".into(), |f| self.fs.path(f));
             t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u8, path);
         }
-        t
+        t + &self.used_text()
     }
 
     /// Tavoli dell'utente che entra: prende il posto della sessione di prima (vuoto = da capo).
@@ -944,6 +949,7 @@ impl Desk {
         self.space_names.clear();
         self.spaces = self.cfg.spaces.max(1);
         self.space = 0;
+        self.load_used(None);
         let mut back = 0;
         let wk = self.work();
         for l in text.lines() {
@@ -957,6 +963,8 @@ impl Desk {
                 if let Some(i) = i.parse::<usize>().ok().filter(|&i| i < self.spaces) {
                     self.rename_space(i, n);
                 }
+            } else if let Some(r) = l.strip_prefix("usato ") {
+                self.load_used(Some(r));
             } else if let Some(r) = l.strip_prefix("foglio ") {
                 let mut it = r.splitn(8, ' ');
                 let v: Vec<i32> = it.by_ref().take(7).filter_map(|x| x.parse().ok()).collect();
@@ -1306,6 +1314,11 @@ impl Desk {
         // Il foglio chiuso si riapre per 8 s; il sigillo tenuto 0,4 s apre il menu della finestra.
         if self.closed.as_ref().is_some_and(|c| now.wrapping_sub(c.1) >= 8000) {
             self.closed = None;
+            self.scene_ok = false;
+            busy = true;
+        }
+        if self.aiuto.echo.as_ref().is_some_and(|e| now.wrapping_sub(e.2) >= 3000) {
+            self.aiuto.echo = None;
             self.scene_ok = false;
             busy = true;
         }
@@ -1706,7 +1719,7 @@ impl Desk {
                     _ => Cursor::ResizeD2,
                 };
             }
-            if y > f.y + self.top_h(i) {
+            if y > f.y + self.top_h(i) && y < f.b() - self.foot_h(i) {
                 return self.wins[i].app.hover(x, y);
             }
         }
@@ -1827,20 +1840,28 @@ impl Desk {
     }
 
     /// Menu dell'app, appiattito per il pulsante ☰ (titoli di sezione non selezionabili).
+    /// In cima al massimo 4 frequenti, fermi per la sessione, e «Cerca un comando»; poi tutti i comandi.
     fn hamburger_items(&self, i: usize) -> Vec<MenuItem> {
-        let mut v = Vec::new();
         let k = self.wins[i].app.kind();
-        if matches!(k, AppKind::Files | AppKind::Editor | AppKind::Terminal) {
+        let menus = self.wins[i].app.menus(&self.fs);
+        let all: Vec<MenuItem> = menus.iter().flat_map(|m| m.1.iter().cloned()).collect();
+        let mut v = self.frequent(k, &all);
+        if !v.is_empty() {
+            v.insert(0, MenuItem::new("Frequenti", "", 0).enabled(false));
+            v.push(MenuItem::sep());
+        }
+        v.push(MenuItem::new("Cerca un comando…", "", 43).sym(Sym::Search));
+        // File e Terminale hanno già la loro «Nuova finestra».
+        if k == AppKind::Editor {
             v.push(MenuItem::new("Nuova finestra", "Ctrl N", 11).sym(Sym::Plus));
         }
-        for (title, items) in self.wins[i].app.menus(&self.fs) {
-            if !v.is_empty() {
-                v.push(MenuItem::sep());
-            }
+        for (title, items) in menus {
+            v.push(MenuItem::sep());
             v.push(MenuItem::new(title, "", 0).enabled(false));
             v.extend(items);
         }
         v.push(MenuItem::sep());
+        v.push(MenuItem::new("Che cos'è?", "Maiusc F1", 42).sym(Sym::Eye));
         v.push(MenuItem::new("Scorciatoie da tastiera", "", 40).sym(Sym::Keyboard));
         v.push(MenuItem::new(&format!("{} {}", crate::lang::tr("Informazioni su"), k.name()), "", 10).sym(Sym::Info));
         v.push(MenuItem::new("Chiudi", "Ctrl W", 950).sym(Sym::Close));
@@ -1881,10 +1902,11 @@ impl Desk {
             Overlay::Lock | Overlay::Admin => {
                 return;
             }
+            _ if self.aiuto.asking || self.aiuto.card.is_some() => return self.ask_press(x, y),
             Overlay::Menu(_) | Overlay::Context => {
-                if let Some(id) = self.menu_hit(x, y) {
+                if let Some(it) = self.menu_hit(x, y) {
                     self.overlay = Overlay::None;
-                    self.menu_action(id);
+                    self.run(it);
                     return;
                 }
                 if y < self.th.bar_h {
@@ -2076,6 +2098,9 @@ impl Desk {
                 if !self.wins[i].full {
                     self.drag = Drag::Move { id, dx: x - f.x, dy: y - f.y };
                 }
+                return;
+            }
+            if y >= f.b() - self.foot_h(i) {
                 return;
             }
             {
@@ -2336,6 +2361,9 @@ impl Desk {
             if y < self.wins[i].frame.y + self.top_h(i) {
                 return Some((self.window_menu(i), x, y, Some(id), false));
             }
+            if y >= self.wins[i].frame.b() - self.foot_h(i) {
+                return None;
+            }
             let v = {
                 let mut cx = ctx!(self);
                 self.wins[i].app.context(&mut cx, x, y)
@@ -2487,6 +2515,13 @@ impl Desk {
         // Ctrl+Alt+Canc: la schermata del sistema, prima di ogni app (nessuna la riceve).
         if k == Key::Delete && m.ctrl && m.alt {
             return self.system_screen();
+        }
+        // «Che cos'è?»: Maiusc+F1 lo accende o lo spegne, Esc lo annulla; un tasto chiude la spiegazione.
+        if (k == Key::F(1) && m.shift && !m.ctrl && !m.alt) || (k == Key::Esc && self.aiuto.asking) {
+            return self.ask();
+        }
+        if self.aiuto.card.take().is_some() && k == Key::Esc {
+            return;
         }
         // Tasto Menu e Maiusc+F10: la lista dell'oggetto scelto; Alt+Spazio: quella del foglio.
         let alt_space = k == Key::Char(' ') && m.alt && !m.ctrl && !m.sup;
@@ -2802,7 +2837,7 @@ impl Desk {
                 MenuItem::new("Tavoli", "Super Tab", 922),
             ],
         ));
-        v.push(("Aiuto", vec![MenuItem::new("Scorciatoie da tastiera", "", 40), MenuItem::new("Leggimi", "", 41)]));
+        v.push(("Aiuto", vec![MenuItem::new("Che cos'è?", "Maiusc F1", 42), MenuItem::new("Scorciatoie da tastiera", "", 40), MenuItem::new("Leggimi", "", 41)]));
         for m in &mut v {
             m.0 = crate::lang::tr(m.0);
         }
@@ -3002,16 +3037,9 @@ impl Desk {
         self.menu_layout().1
     }
 
-    fn menu_hit(&mut self, x: i32, y: i32) -> Option<u16> {
+    fn menu_hit(&mut self, x: i32, y: i32) -> Option<MenuItem> {
         let rows = self.menu_rows();
-        rows.into_iter().find(|(r, _)| r.contains(x, y)).and_then(|(_, i)| {
-            let it = &self.menu_items[i];
-            if it.enabled && !it.is_sep() {
-                Some(it.id)
-            } else {
-                None
-            }
-        })
+        rows.into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, i)| self.menu_items[i].clone()).filter(|it| it.enabled && !it.is_sep())
     }
 
     fn menu_key(&mut self, k: Key) {
@@ -3019,12 +3047,12 @@ impl Desk {
         let rows = self.menu_rows();
         let cur = rows.iter().position(|(r, _)| r.contains(self.mx, self.my));
         let n = rows.len();
-        let ok = |c: usize| Some(self.menu_items[rows[c].1].id).filter(|_| self.menu_items[rows[c].1].enabled && !self.menu_items[rows[c].1].is_sep());
+        let ok = |c: usize| self.menu_items[rows[c].1].enabled && !self.menu_items[rows[c].1].is_sep();
         let pick = |from: usize, step: isize| -> Option<usize> {
             let mut i = from as isize;
             for _ in 0..n {
                 i = (i + step).rem_euclid(n as isize);
-                if ok(i as usize).is_some() {
+                if ok(i as usize) {
                     return Some(i as usize);
                 }
             }
@@ -3034,9 +3062,9 @@ impl Desk {
             Key::Down => pick(cur.unwrap_or(n - 1), 1),
             Key::Up => pick(cur.unwrap_or(0), -1),
             Key::Enter => {
-                if let Some(id) = cur.and_then(|c| ok(c)) {
+                if let Some(it) = cur.filter(|&c| ok(c)).map(|c| self.menu_items[rows[c].1].clone()) {
                     self.overlay = Overlay::None;
-                    self.menu_action(id);
+                    self.run(it);
                 }
                 return;
             }
@@ -3124,6 +3152,11 @@ impl Desk {
             }
             // Informazioni sul foglio o sull'app: per ora i suoi permessi (Impostazioni › Privacy).
             26 => self.open_settings("permessi"),
+            42 => self.ask(),
+            43 => {
+                self.show_overlay(Overlay::Launcher);
+                self.launcher_cat = 4;
+            }
             40 | 41 => {
                 if let Some(f) = self.fs.lookup(self.fs.docs, "Leggimi.txt") {
                     self.open(AppKind::Editor, Some(f));
@@ -3388,7 +3421,10 @@ impl Desk {
             }
             SearchHit::Cmd(id, _) => {
                 self.menu_owner = None;
-                self.menu_action(id);
+                match self.app_menus().into_iter().flat_map(|m| m.1).find(|it| it.id == id) {
+                    Some(it) => self.run(it),
+                    None => self.menu_action(id),
+                }
             }
             SearchHit::Pane(i) => {
                 self.menu_owner = Some(self.open(AppKind::Settings, None));
@@ -4158,6 +4194,7 @@ impl Desk {
             Overlay::Admin => self.paint_admin(p),
             _ => {}
         }
+        self.paint_help(p);
         self.paint_capture_feedback(p);
         if self.brightness < 1000 {
             let a = ((1000 - self.brightness) * 200 / 1000) as u8;
@@ -4294,7 +4331,7 @@ impl Desk {
             p.fill(Rect::new(f.x + sb, f.y + sy, 1, f.h - sy), th.sep);
         }
         // Contenuto: ritaglio arrotondato approssimato dal rettangolo.
-        let content = Rect::new(f.x, f.y + tbh, f.w, f.h - tbh);
+        let content = Rect::new(f.x, f.y + tbh, f.w, f.h - tbh - self.foot_h(i));
         let lights_w = self.chrome_w(&f);
         let cfg = self.cfg;
         let has_tool = self.wins[i].app.has_toolbar();
@@ -4356,6 +4393,7 @@ impl Desk {
             let oc = p.clip_to(content);
             self.wins[i].app.draw(&mut cx, p, content, focus);
             p.restore(oc);
+            self.paint_foot(p, i);
             p.restore(old);
         }
         // Angoli: ripristina lo sfondo fuori dal raggio (il contenuto è rettangolare).
@@ -6064,6 +6102,11 @@ impl Desk {
     /// Per i test e le anteprime: righe della lista aperta (riquadro, etichetta; «-» se spenta).
     pub fn menu_view(&mut self) -> Vec<(Rect, String)> {
         self.menu_rows().into_iter().map(|(r, i)| (r, if self.menu_items[i].enabled || self.menu_items[i].is_sep() { self.menu_items[i].label.clone() } else { "-".into() })).collect()
+    }
+
+    /// Per i test: eco della riga in fondo e titolo della spiegazione di «Che cos'è?».
+    pub fn aiuto_view(&self) -> (Option<&str>, Option<&str>) {
+        (self.aiuto.echo.as_ref().map(|e| e.1.as_str()), self.aiuto.card.as_ref().map(|c| c.0.as_str()))
     }
 
     /// Porta a termine animazioni e coda di richieste (anteprime statiche).

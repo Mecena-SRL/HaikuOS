@@ -141,7 +141,6 @@ enum FDrag {
     /// Possibile trascinamento di file dalla posizione iniziale.
     Item { x: i32, y: i32, moving: bool },
     Band { x: i32, y: i32 },
-    Zoom,
 }
 
 pub struct Files {
@@ -184,7 +183,8 @@ pub struct Files {
     /// Briciole: (rettangolo, cartella, freccia, riquadro).
     crumbs: Vec<(Rect, Id, bool, usize)>,
     sbar: Vec<(Rect, u8)>,
-    zoom_r: Rect,
+    /// Stato per la riga in fondo del sistema: conteggio e dimensione della scelta.
+    status: String,
     empty_btn: Rect,
     last_key: (u32, String),
     err: Option<(String, u32)>,
@@ -260,7 +260,7 @@ impl Files {
             header: Vec::new(),
             crumbs: Vec::new(),
             sbar: Vec::new(),
-            zoom_r: Rect::default(),
+            status: String::new(),
             empty_btn: Rect::default(),
             last_key: (0, String::new()),
             err: None,
@@ -1568,6 +1568,9 @@ impl App for Files {
     fn selected(&self) -> Option<Id> {
         self.pane().sel.last().copied()
     }
+    fn status(&self) -> Option<&str> {
+        Some(&self.status)
+    }
 
     fn has_toolbar(&self) -> bool {
         true
@@ -1715,8 +1718,9 @@ impl App for Files {
             body = rest;
             self.draw_search(cx, p, sbr);
         }
-        // Stato in basso, poi filtro, rinomina multipla e terminale integrato (Dolphin).
-        let (status, mut main) = body.split_bottom(th.row_h + 2);
+        // Filtro, rinomina multipla e terminale integrato in basso (Dolphin); lo stato va nella riga
+        // in fondo che disegna il sistema.
+        let mut main = body;
         for k in 0..2 {
             let (tf, label) = match k {
                 0 => (self.filter.as_ref(), String::from("Filtro:")),
@@ -1767,31 +1771,15 @@ impl App for Files {
                 None => p.text_center(info_r, th.fs_small, "Nessuna selezione", th.text3, Weight::Regular),
             }
         }
-        // Stato: conteggio, dimensione e spazio libero con barra (Dolphin).
-        p.fill(Rect::new(status.x, status.y, status.w, 1), th.sep);
-        let ty = status.y + (status.h - th.fs_small * 5 / 4) / 2;
+        // Stato: conteggio e dimensione (Dolphin).
         let ns = self.pane().sel.len();
         let (nd, nf) = items.iter().fold((0, 0), |a, &i| if cx.fs.node(i).is_dir() { (a.0 + 1, a.1) } else { (a.0, a.1 + 1) });
-        let st = if ns > 0 {
+        self.status = if ns > 0 {
             let size: u64 = self.pane().sel.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| cx.fs.size(i)).sum();
             format!("{} di {} selezionati ({})", ns, items.len(), human_size(size))
         } else {
             format!("{} cartelle, {} file", nd, nf)
         };
-        p.text_fit(status.x + 10, ty, th.fs_small, &st, th.text2, status.w / 2, Weight::Regular);
-        let zx = status.r() - 110;
-        let fr = Rect::new(zx - 180, status.cy() - 7, 160, 14);
-        if fr.x > status.x + status.w / 2 {
-            p.rrect(fr, 4, th.sel_soft);
-            p.rrect(Rect::new(fr.x, fr.y, fr.w * USED / 100, fr.h), 4, fade(th.accent, 160));
-            p.text_center(fr, th.fs_small - 2, "412 GB liberi", th.text, Weight::Medium);
-        }
-        if self.pane().view == View::Icons {
-            self.zoom_r = Rect::new(zx, status.y, 96, status.h);
-            ui::slider(p, self.zoom_r.inset_xy(4, 0), (self.icon - 32) * 1000 / 96, &th);
-        } else {
-            self.zoom_r = Rect::default();
-        }
         // Avviso con «Annulla» dopo il Cestino, d'inchiostro sulla carta.
         self.toast_r = Rect::default();
         if let Some((t, _)) = &self.toast {
@@ -1935,11 +1923,6 @@ impl App for Files {
             }
             return;
         }
-        if self.zoom_r.contains(x, y) {
-            self.drag = FDrag::Zoom;
-            self.drag(cx, x, y);
-            return;
-        }
         if self.empty_btn.contains(x, y) && self.pane().dir == cx.fs.trash {
             let n = cx.fs.empty_trash();
             cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
@@ -2042,10 +2025,6 @@ impl App for Files {
     fn drag(&mut self, cx: &mut Ctx, x: i32, y: i32) {
         self.mouse = (x, y);
         match self.drag {
-            FDrag::Zoom => {
-                let v = ui::slider_value(self.zoom_r.inset_xy(4, 0), x);
-                self.icon = 32 + v * 96 / 1000;
-            }
             FDrag::Item { x: sx, y: sy, moving } => {
                 if !moving && ((x - sx).abs() > 5 || (y - sy).abs() > 5) {
                     self.drag = FDrag::Item { x: sx, y: sy, moving: true };
@@ -2459,6 +2438,8 @@ impl App for Files {
             MenuItem::new("Compatta", "Ctrl 2", 121).on(v == View::Compact),
             MenuItem::new("Dettagli", "Ctrl 3", 122).on(v == View::List),
             MenuItem::new("Colonne", "Ctrl 4", 123).on(v == View::Columns),
+            MenuItem::new("Zoom avanti", "Ctrl +", 168),
+            MenuItem::new("Zoom indietro", "Ctrl -", 169),
             MenuItem::sep(),
             MenuItem::new("Ordina per nome", "", 126).on(self.sort == Sort::Name),
             MenuItem::new("Ordina per data", "", 127).on(self.sort == Sort::Date),
@@ -2550,6 +2531,8 @@ impl App for Files {
             101 => self.new_tab(),
             102 | 200 => self.create(cx, true),
             166 => self.create(cx, false),
+            168 => self.icon = (self.icon + 16).min(128),
+            169 => self.icon = (self.icon - 16).max(32),
             103 | 201 => {
                 if let Some(s) = first {
                     self.open_item(cx, s);

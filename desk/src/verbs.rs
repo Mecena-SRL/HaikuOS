@@ -18,6 +18,8 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Cambia sfondo", "Sceglie l'immagine del tavolo", "sfondo wallpaper immagine scrivania"),
     ("Cattura", "Fotografa o registra lo schermo, una finestra o una zona", "screenshot istantanea schermata stamp registra video"),
     ("Cerca", "Cerca per nome o nel contenuto", "trova filtra find"),
+    ("Cerca un comando", "Trova un comando per nome e lo esegue", "comandi azioni palette esegui"),
+    ("Che cos'è?", "Spiega l'elemento su cui fai clic", "aiuto help spiega cosa guida"),
     ("Chiudi", "Chiude la finestra o la scheda", "close"),
     ("Copia", "Copia la scelta negli appunti", "copy appunti"),
     ("Corsivo", "Inclina il testo", "italic"),
