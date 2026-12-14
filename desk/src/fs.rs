@@ -121,6 +121,8 @@ pub struct Fs {
     pub recents: Vec<Id>,
     /// Contatore di modifiche: le viste lo confrontano per aggiornarsi.
     pub gen: u32,
+    /// Sigilli: versioni fissate dei documenti (Ctrl+S, chiusura), al massimo 8 per file.
+    pub seals: Vec<(Id, u32, Kind)>,
 }
 
 /// Formatta una dimensione in byte ("1,2 MB").
@@ -208,7 +210,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), gen: 0 }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), gen: 0, seals: Vec::new() }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -335,6 +337,10 @@ impl Fs {
     }
     pub fn exists(&self, id: Id) -> bool {
         self.get(id).is_some()
+    }
+    /// Posti usati (gli id non si riusano): ciò che nasce dopo ha un id più alto.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
     }
 
     pub fn children(&self, dir: Id) -> Vec<Id> {
@@ -564,6 +570,7 @@ impl Fs {
         }
         self.nodes[id] = None;
         self.recents.retain(|&r| r != id);
+        self.seals.retain(|s| s.0 != id);
         self.gen += 1;
     }
 
@@ -601,6 +608,40 @@ impl Fs {
             self.copy_to(c, new, now)?;
         }
         Ok(new)
+    }
+
+    /// Sigilla il contenuto di `f`: false se è uguale all'ultimo sigillo o se `f` è una cartella.
+    pub fn seal(&mut self, f: Id, now: u32) -> bool {
+        let Some(n) = self.get(f).filter(|n| !n.is_dir()) else { return false };
+        if self.seals.iter().rev().find(|s| s.0 == f).is_some_and(|s| s.2 == n.kind) {
+            return false;
+        }
+        let k = n.kind.clone();
+        self.seals.push((f, now, k));
+        if self.seals.iter().filter(|s| s.0 == f).count() > 8 {
+            let i = self.seals.iter().position(|s| s.0 == f).unwrap_or(0);
+            self.seals.remove(i);
+        }
+        true
+    }
+
+    /// Sigilli di `f` dal più recente: (posto in `seals`, minuti).
+    pub fn seals_of(&self, f: Id) -> Vec<(usize, u32)> {
+        self.seals.iter().enumerate().rev().filter(|(_, s)| s.0 == f).map(|(i, s)| (i, s.1)).collect()
+    }
+
+    /// Riporta il file al sigillo `i`, dopo aver sigillato com'era: si può tornare indietro.
+    pub fn unseal(&mut self, i: usize, now: u32) -> Option<Id> {
+        let (f, _, k) = self.seals.get(i)?.clone();
+        self.seal(f, now);
+        let n = self.node_mut(f);
+        n.size = match &k {
+            Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.len() as u64,
+            Kind::Office(b) => b.len() as u64,
+            _ => n.size,
+        };
+        (n.kind, n.mtime) = (k, now);
+        Some(f)
     }
 
     pub fn touch_recent(&mut self, id: Id) {

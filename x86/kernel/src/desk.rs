@@ -115,8 +115,11 @@ pub fn run(f: &Fb) -> ! {
     let mut moved = true;
     let mut frames = 0u32;
     let mut locked = true;
-    // Utente di cui la scrivania mostra i documenti, e i loro nodi.
-    let mut docs: (String, Vec<usize>) = (String::new(), Vec::new());
+    // Persona della sessione. Al cambio di persona si toglie ciò che è nato dopo l'avvio (id da
+    // `base` in su) e i documenti di esempio tornano com'erano: niente passa da una casa all'altra.
+    let mut who = String::new();
+    let base = d.fs.len();
+    let samples: Vec<(usize, haiku_desk::fs::Node)> = d.fs.children(d.fs.docs).into_iter().map(|id| (id, d.fs.node(id).clone())).collect();
     loop {
         crate::nic::poll_all();
         crate::nasd::poll();
@@ -194,11 +197,20 @@ pub fn run(f: &Fb) -> ! {
                 console::puts(&name);
                 console::puts("\n");
                 // Utente nuovo: i documenti della sua casa al posto di quelli di prima.
-                if name != docs.0 {
-                    for id in docs.1.drain(..) {
-                        d.fs.remove(id);
+                if name != who {
+                    for id in (base..d.fs.len()).rev() {
+                        if d.fs.exists(id) {
+                            d.fs.remove(id);
+                        }
                     }
-                    docs = (name, load_docs(&mut d));
+                    for (id, n) in &samples {
+                        if d.fs.exists(*id) {
+                            *d.fs.node_mut(*id) = n.clone();
+                        }
+                    }
+                    d.fs.seals.clear();
+                    load_docs(&mut d);
+                    who = name;
                     // I suoi tavoli (nomi e fogli aperti) prendono il posto della sessione di prima.
                     let t = crate::kfs::tables_read().and_then(|v| String::from_utf8(v).ok()).unwrap_or_default();
                     d.load_tables(&t);
@@ -247,20 +259,27 @@ pub fn run(f: &Fb) -> ! {
 }
 
 /// Documenti dell'utente della sessione (dalla sua casa) nella cartella Documenti.
-fn load_docs(d: &mut Desk) -> Vec<usize> {
-    let mut ids = Vec::new();
+fn load_docs(d: &mut Desk) {
     for (name, data) in crate::kfs::carta_files() {
         let size = data.len() as u64;
-        let kind = if name.ends_with(".hdoc") {
+        let kind = if name.ends_with(".hdoc") || name.ends_with(".txt") {
             let Ok(text) = String::from_utf8(data) else { continue };
-            haiku_desk::fs::Kind::Rich(text)
+            if name.ends_with(".txt") { haiku_desk::fs::Kind::Text(text) } else { haiku_desk::fs::Kind::Rich(text) }
         } else {
             haiku_desk::fs::Kind::Office(data)
         };
         let docs = d.fs.docs;
-        ids.push(d.fs.add(docs, &name, kind, size, 0));
+        // Un documento di esempio salvato da questa persona prende il suo posto.
+        match d.fs.lookup(docs, &name) {
+            Some(id) => {
+                let n = d.fs.node_mut(id);
+                (n.kind, n.size) = (kind, size);
+            }
+            None => {
+                d.fs.add(docs, &name, kind, size, 0);
+            }
+        }
     }
-    ids
 }
 
 /// File della cache dei disegni (docs/render-cache.md).

@@ -83,6 +83,11 @@ Super+I Impostazioni; Stamp Cattura; Maiusc+F1 «Che cos'è?» (il clic dopo spi
 tasto Menu o Maiusc+F10 il menu dell'oggetto scelto. Ctrl e i tasti F sono dell'app (F11 schermo
 intero se l'app non lo usa; Ctrl+W chiude, Ctrl+Q esce). Riga in fondo (File, Testo): i tasti dei
 comandi usati dal menu, l'eco dell'ultimo per 3 s, lo stato dell'app. Il ☰ ha in cima i frequenti.
+Il lavoro si salva da solo (fase 6): Testo e Documenti scrivono il documento dopo 1,5 s di pausa, alla
+chiusura e prima di spegnere o bloccare; i testi di Documenti vanno anche su disco. Non c'è «Salva»:
+Ctrl+S e la chiusura **sigillano** una versione (fino a 8 per documento) e il clic sul **glifo**
+dell'intestazione (o «Informazioni» nel menu del foglio) apre il foglietto con nome, posto, sigilli
+(si torna a una versione e com'era resta sigillato) e permessi.
 
 ## 4. Cosa manca (onestamente)
 

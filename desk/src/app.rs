@@ -502,4 +502,9 @@ pub trait App {
     fn status(&self) -> Option<&str> {
         None
     }
+    /// Salva il lavoro, se è cambiato, e dice il documento del foglio. Lo chiama il sistema dopo
+    /// una pausa, alla chiusura e con Ctrl+S, che poi lo sigilla. `None`: l'app non ha documenti.
+    fn autosave(&mut self, _cx: &mut Ctx) -> Option<Id> {
+        None
+    }
 }
