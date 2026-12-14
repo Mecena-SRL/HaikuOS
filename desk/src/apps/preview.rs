@@ -1,7 +1,7 @@
 //! Anteprima: visualizzatore di immagini e documenti. Zoom (Ctrl +/-, rotella), adatta alla
 //! finestra, scorrimento a trascinamento, rotazione, miniature laterali della stessa cartella.
 //! Niente barra propria: ruota e zoom stanno nella zona libera dell'intestazione, lo zoom e la
-//! posizione nella riga in fondo.
+//! posizione nella riga in fondo. I documenti si leggono a pagine come in Okular (`pagine.rs`).
 use crate::app::*;
 use crate::fs::{human_size, Fs, Id, Kind};
 use crate::geom::*;
@@ -24,11 +24,14 @@ pub struct Preview {
     pub thumbs: bool,
     /// Riga in fondo: zoom e posizione nella cartella.
     stat: String,
+    /// Documento a pagine (PDF, Carta, Word, ODT, testo); None per le immagini.
+    pub doc: Option<super::pagine::Doc>,
 }
 
 impl Preview {
-    pub fn new(_fs: &Fs, file: Option<Id>) -> Preview {
-        Preview { file, zoom: 0, rot: 0, pan: (0, 0), grab: None, strip: Vec::new(), thumbs: true, stat: String::new() }
+    pub fn new(fs: &Fs, file: Option<Id>) -> Preview {
+        let doc = file.and_then(|f| super::pagine::Doc::load(fs, f));
+        Preview { file, zoom: 0, rot: 0, pan: (0, 0), grab: None, strip: Vec::new(), thumbs: true, stat: String::new(), doc }
     }
 
     fn siblings(&self, fs: &Fs) -> Vec<Id> {
@@ -64,14 +67,29 @@ impl App for Preview {
         0
     }
 
+    fn typing(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.find.is_some())
+    }
+
+    /// F7 è il pannello di Okular, prima del tasto del kernel per Dischi.
+    fn claims(&self, k: Key, _m: Mods) -> bool {
+        self.doc.is_some() && k == Key::F(7)
+    }
+
     fn head(&self) -> Vec<MenuItem> {
+        if let Some(d) = &self.doc {
+            return d.head();
+        }
         alloc::vec![MenuItem::new("Ruota a sinistra", "Ctrl R", 603).sym(Sym::Rotate), MenuItem::new("Zoom indietro", "Ctrl -", 602).sym(Sym::Minus), MenuItem::new("Zoom avanti", "Ctrl +", 601).sym(Sym::Plus)]
     }
     fn status(&self) -> Option<&str> {
-        Some(&self.stat)
+        Some(self.doc.as_ref().map_or(&self.stat, |d| &d.stat))
     }
 
-    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+        if let Some(d) = self.doc.as_mut() {
+            return d.draw(cx, p, r, focus);
+        }
         let th = *cx.th;
         p.fill(r, if th.dark { rgb(0x1A1A1C) } else { rgb(0xE9E9EC) });
         let sib = self.siblings(cx.fs);
@@ -162,6 +180,9 @@ impl App for Preview {
     }
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, _m: Mods) {
+        if let Some(d) = self.doc.as_mut() {
+            return d.down(x, y);
+        }
         if let Some(&(id, _)) = self.strip.iter().find(|(_, r)| r.contains(x, y)) {
             self.file = Some(id);
             self.zoom = 0;
@@ -178,6 +199,9 @@ impl App for Preview {
     }
 
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        if let Some(d) = self.doc.as_mut() {
+            return d.drag(x, y);
+        }
         if let Some((sx, sy, px, py)) = self.grab {
             if self.zoom > 0 {
                 self.pan = (px + x - sx, py + y - sy);
@@ -186,6 +210,9 @@ impl App for Preview {
     }
 
     fn up(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        if let Some(d) = self.doc.as_mut() {
+            return d.up();
+        }
         if let Some((sx, sy, _, _)) = self.grab.take() {
             if (x - sx).abs() < 4 && (y - sy).abs() < 4 && self.zoom == 0 {
                 // Clic ai lati: foto precedente o successiva.
@@ -195,12 +222,18 @@ impl App for Preview {
         let _ = cx;
     }
 
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if let Some(doc) = self.doc.as_mut() {
+            return doc.wheel(x, y, d);
+        }
         let z = if self.zoom == 0 { 100 } else { self.zoom };
         self.zoom = (z + d * 10).clamp(25, 800);
     }
 
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if let Some(d) = self.doc.as_mut() {
+            return d.key(cx, k, m);
+        }
         match k {
             Key::Char('+') if m.cmd() => self.zoom = if self.zoom == 0 { 150 } else { (self.zoom * 3 / 2).min(800) },
             Key::Char('-') if m.cmd() => self.zoom = if self.zoom <= 50 { 0 } else { self.zoom * 2 / 3 },
@@ -218,6 +251,9 @@ impl App for Preview {
     }
 
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        if let Some(d) = &self.doc {
+            return d.menus();
+        }
         alloc::vec![(
             "Vista",
             alloc::vec![
@@ -232,6 +268,9 @@ impl App for Preview {
     }
 
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if self.doc.as_mut().is_some_and(|d| d.menu(cx, id)) {
+            return;
+        }
         match id {
             600 => {
                 self.zoom = 0;

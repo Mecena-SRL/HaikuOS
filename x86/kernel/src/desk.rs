@@ -152,13 +152,16 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     moved = true;
                 }
             } else if let Some(e) = dec.key(b) {
-                if let (Event::Key(haiku_desk::input::Key::F(12), _), false, Some(f)) = (e, d.locked(), fo) {
+                // Tasti del kernel solo a schermo sbloccato e se l'app davanti non li vuole per sé
+                // (`App::claims`: F7 è il pannello di File e di Anteprima, come in KDE).
+                let free = matches!(e, Event::Key(k, m) if !d.locked() && !d.claims(k, m));
+                if let (Event::Key(haiku_desk::input::Key::F(12), _), true, Some(f)) = (e, free, fo) {
                     tour(f, &mut d);
                     moved = true;
                     continue;
                 }
                 // F7: Dischi da qualunque punto, dopo la conferma dell'amministratore (`Desk::open`).
-                if let (Event::Key(haiku_desk::input::Key::F(7), _), false) = (e, d.locked()) {
+                if let (Event::Key(haiku_desk::input::Key::F(7), _), true) = (e, free) {
                     d.open(haiku_desk::app::AppKind::Disks, None);
                     moved = true;
                     continue;

@@ -569,6 +569,12 @@ impl Desk {
         self.overlay == Overlay::Lock
     }
 
+    /// L'app davanti vuole il tasto prima delle scorciatoie del sistema (`App::claims`), anche di
+    /// quelle del kernel (F7 Dischi, F12 giro delle app).
+    pub fn claims(&self, k: Key, m: Mods) -> bool {
+        self.overlay == Overlay::None && self.top_index().is_some_and(|i| self.wins[i].app.claims(k, m))
+    }
+
     // ---------------------------------------------------------------- finestre
 
     fn fullscreen_active(&self) -> bool {
@@ -1354,6 +1360,12 @@ impl Desk {
                     if let Some(i) = self.top_index() {
                         let id = self.wins[i].id;
                         self.close(id);
+                    }
+                }
+                Req::Full(on) => {
+                    if let Some(i) = self.top_index().filter(|&i| self.wins[i].full != on) {
+                        let id = self.wins[i].id;
+                        self.toggle_full(id);
                     }
                 }
                 Req::Restyle => self.restyle(),
@@ -2693,17 +2705,15 @@ impl Desk {
             return self.ql_key(k, m);
         }
         // Tasti chiesti dall'app attiva (KDE, GNOME): prima l'app, poi il sistema.
-        if self.overlay == Overlay::None {
-            if let Some(i) = self.top_index().filter(|&i| self.wins[i].app.claims(k, m)) {
-                let id = self.wins[i].id;
-                let used = {
-                    let mut cx = ctx!(self);
-                    self.wins[i].app.key(&mut cx, k, m)
-                };
-                self.process_reqs();
-                if used {
-                    return self.touched(id);
-                }
+        if let Some(i) = self.top_index().filter(|_| self.claims(k, m)) {
+            let id = self.wins[i].id;
+            let used = {
+                let mut cx = ctx!(self);
+                self.wins[i].app.key(&mut cx, k, m)
+            };
+            self.process_reqs();
+            if used {
+                return self.touched(id);
             }
         }
         if k == Key::Esc && m.ctrl && m.sup && self.rec.is_some() {

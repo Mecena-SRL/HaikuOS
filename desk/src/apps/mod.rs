@@ -14,6 +14,7 @@ pub mod fonts_view;
 pub mod files;
 pub mod music;
 pub mod photos;
+pub mod pagine;
 pub mod preview;
 pub mod settings;
 pub mod terminal;
