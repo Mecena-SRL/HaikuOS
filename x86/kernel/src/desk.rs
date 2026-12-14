@@ -279,6 +279,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             }
             accounts_save(&mut d);
             server_save(&mut d);
+            setup_save();
             // Tavoli dell'utente: al massimo ogni 5 s, come i disegni, solo con la casa aperta.
             if !locked && timer::now_us() > last_tables + 5_000_000 {
                 last_tables = timer::now_us();
@@ -336,6 +337,7 @@ const PASSWORD: &str = "/sistema/password";
 const SERVER: &str = "/sistema/server";
 /// Permessi concessi alle app isolate (`haiku_desk::perms`).
 const PERMS: &str = "/Library/Permissions";
+const SETUP: &str = "/Library/Setup";
 /// Lingua dell'interfaccia (`haiku_desk::lang`).
 const LANG: &str = "/Library/Language";
 
@@ -370,6 +372,9 @@ fn accounts_load(d: &mut Desk) {
     if let Some(t) = read_text(PASSWORD) {
         d.load_password(&t);
     }
+    if let Some(t) = read_text(SETUP) {
+        haiku_desk::setup::load(&t);
+    }
 }
 
 fn accounts_save(d: &mut Desk) {
@@ -380,6 +385,13 @@ fn accounts_save(d: &mut Desk) {
         if ok {
             crate::nasd::load();
         }
+    }
+}
+
+fn setup_save() {
+    if let Some(t) = haiku_desk::setup::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(SETUP, t.as_bytes());
+        console::puts(if ok { "[ok] primo avvio salvato\n" } else { "[avviso] primo avvio non salvato: disco non pronto\n" });
     }
 }
 
