@@ -2696,7 +2696,6 @@ impl App for Files {
             self.focus_pane(pi);
         }
         let in_trash = self.pane().dir == cx.fs.trash;
-        let sp = self.split();
         match self.hit(x, y).map(|i| i & !(1 << 40)) {
             Some(id) => {
                 if !self.pane().sel.contains(&id) {
@@ -2704,37 +2703,35 @@ impl App for Files {
                 }
                 let dir = cx.fs.node(id).is_dir();
                 self.ctx_id = dir.then_some(id);
-                // Rosa dei verbi: dritte del sistema (Apri, Invia a…, Cestino, Proprietà); le
-                // diagonali sono di File (apri con, rinomina, duplica, copia), mai irreversibili.
+                // Verbi del sistema al loro posto (docs/carta-e-luce.md §4): «Apri» in cima, «Invia
+                // a…» con le copie, «Sposta nel Cestino» e «Proprietà» in fondo; al massimo 12 voci.
                 let mut v = vec![MenuItem::new("Apri", "Invio", 201).sym(Sym::Folder)];
                 if dir {
-                    v.push(MenuItem::new("Apri in una nuova scheda", "", 153).sym(Sym::Tabs).to(7));
+                    v.push(MenuItem::new("Apri in una nuova scheda", "", 153).sym(Sym::Tabs));
                     v.push(MenuItem::new("Apri in una nuova finestra", "", 154).sym(Sym::Window));
                 } else {
-                    v.push(MenuItem::new("Apri con Anteprima", "", 209).sym(Sym::Eye).to(7));
+                    v.push(MenuItem::new("Apri con Anteprima", "", 209).sym(Sym::Eye));
                     v.push(MenuItem::new("Anteprima rapida", "Spazio", 202).sym(Sym::Eye));
                 }
                 v.push(MenuItem::sep());
                 if in_trash {
                     v.push(MenuItem::new("Ripristina", "", 208).sym(Sym::Back));
                 } else {
-                    v.push(MenuItem::new("Invia a…", "", 210).sym(Sym::Share));
                     v.push(MenuItem::new("Taglia", "Ctrl X", 110));
-                    v.push(MenuItem::new("Copia", "Ctrl C", 206).sym(Sym::Doc).to(5));
-                    v.push(MenuItem::new("Rinomina…", "F2", 203).sym(Sym::Brush).to(1));
-                    v.push(MenuItem::new("Duplica qui", "Ctrl D", 204).sym(Sym::Plus).to(3));
-                    v.push(MenuItem::new("Sposta nel Cestino", "Canc", 205).sym(Sym::Trash));
-                }
-                if sp && !in_trash {
-                    v.push(MenuItem::sep());
-                    v.push(MenuItem::new("Copia nell'altra vista", "Maiusc F5", 151).sym(Sym::Split));
-                    v.push(MenuItem::new("Sposta nell'altra vista", "Maiusc F6", 152).sym(Sym::Forward));
+                    v.push(MenuItem::new("Copia", "Ctrl C", 206).sym(Sym::Doc));
+                    v.push(MenuItem::new("Duplica qui", "Ctrl D", 204).sym(Sym::Plus));
+                    v.push(MenuItem::new("Rinomina…", "F2", 203).sym(Sym::Brush));
+                    v.push(MenuItem::new("Invia a…", "", 210).sym(Sym::Share));
                 }
                 v.push(MenuItem::sep());
                 if dir && !self.place_list(cx.fs).iter().any(|p| p.1 == id) {
                     v.push(MenuItem::new("Aggiungi ai Luoghi", "", 155).sym(Sym::Plus));
                 }
                 v.push(MenuItem::new("Apri il terminale qui", "F4", 141).sym(Sym::Keyboard));
+                v.push(MenuItem::sep());
+                if !in_trash {
+                    v.push(MenuItem::new("Sposta nel Cestino", "Canc", 205).sym(Sym::Trash));
+                }
                 v.push(MenuItem::new("Proprietà", "Alt Invio", 146).sym(Sym::Info));
                 Some(v)
             }

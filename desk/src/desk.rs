@@ -64,8 +64,6 @@ pub enum Overlay {
     Switcher,
     Menu(usize),
     Context,
-    /// Ventaglio: la rosa dei verbi del menu (tasto destro tenuto, sigillo tenuto).
-    Fan,
     Lock,
     /// Menu delle applicazioni a categorie (KDE Kickoff).
     Launcher,
@@ -250,17 +248,9 @@ pub struct Desk {
     menu_items: Vec<MenuItem>,
     menu_at: (i32, i32),
     menu_owner: Option<u32>,
-    /// Voce del menu per direzione della rosa (bussola della lista, ventaglio).
-    menu_rose: [Option<usize>; 8],
     /// Schermata di sistema (Ctrl+Alt+Canc): il menu sopra un velo di carta.
     menu_veil: bool,
-    /// Centro del ventaglio aperto.
-    fan: Option<(i32, i32)>,
-    /// Tasto destro premuto: punto, istante e ancoraggio della lista (menu già pronto).
-    rpress: Option<(i32, i32, u32, (i32, i32, bool))>,
     right: bool,
-    /// Timbro del verbo eseguito col ventaglio o col colpo: etichetta, punto, istante.
-    stamp: Option<(String, i32, i32, u32)>,
     ctx_target: u8,
     pub query: ui::TextField,
     search_sel: usize,
@@ -428,12 +418,8 @@ impl Desk {
             menu_items: Vec::new(),
             menu_at: (0, 0),
             menu_owner: None,
-            menu_rose: [None; 8],
             menu_veil: false,
-            fan: None,
-            rpress: None,
             right: false,
-            stamp: None,
             ctx_target: 0,
             query: ui::TextField::default(),
             search_sel: 0,
@@ -1326,32 +1312,11 @@ impl Desk {
                 if let Some(i) = self.index(id) {
                     let s = self.lights(&self.wins[i].frame)[0];
                     let v = self.window_menu(i);
-                    self.ready_menu(v, Some(id));
-                    self.open_fan(s.cx(), s.cy());
+                    self.open_context(v, s.x, s.b(), Some(id));
                 }
             }
             busy = true;
         }
-        // Tasto destro tenuto 0,3 s senza muoversi: il ventaglio (la lista, se il menu non è di un
-        // oggetto). Chi si muove prima fa il colpo dell'esperto al rilascio.
-        if let Some((px, py, t0, (ax, ay, up))) = self.rpress {
-            if self.overlay == Overlay::None && (self.mx - px).abs().max((self.my - py).abs()) <= 16 {
-                if now.wrapping_sub(t0) >= 300 {
-                    self.rpress = None;
-                    if self.menu_rose[0].is_some() {
-                        self.open_fan(px, py);
-                    } else {
-                        self.show_list(ax, ay, up);
-                    }
-                }
-                busy = true;
-            }
-        }
-        if self.stamp.as_ref().is_some_and(|s| now.wrapping_sub(s.3) >= 350) {
-            self.stamp = None;
-            self.scene_ok = false;
-        }
-        busy |= self.stamp.is_some();
         if self.overlay != Overlay::Mission {
             self.expose = None;
         }
@@ -1641,14 +1606,10 @@ impl Desk {
             }
             Event::Button { left, right, .. } => {
                 self.super_alone = false;
-                if right != self.right {
-                    self.right = right;
-                    if right {
-                        self.right_press(self.mx, self.my);
-                    } else {
-                        self.right_release(self.mx, self.my);
-                    }
+                if right && !self.right {
+                    self.right_click(self.mx, self.my);
                 }
+                self.right = right;
                 if left && !self.left {
                     self.press(self.mx, self.my);
                 } else if !left && self.left {
@@ -1664,11 +1625,6 @@ impl Desk {
         let (ox, oy) = (self.mx, self.my);
         self.mx = x;
         self.my = y;
-        if self.overlay == Overlay::Fan {
-            self.scene_ok = false;
-            self.cursor = Cursor::Arrow;
-            return;
-        }
         // Angolo attivo in alto a sinistra (GNOME): apre o chiude Mission Control.
         if self.cfg.hot_corner && !self.left {
             if x <= 1 && y <= 1 && !self.corner_armed {
@@ -1888,25 +1844,25 @@ impl Desk {
         v
     }
 
-    /// Menu della finestra (clic destro sull'intestazione o sulla linguetta, sigillo tenuto): la rosa
-    /// del foglio (su Massimizza, destra al tavolo dopo, giù Chiudi, sinistra Informazioni; diagonali
-    /// le metà, Riduci e Schermo intero), poi i tavoli e Termina in fondo.
+    /// Menu della finestra (clic destro sull'intestazione o sulla linguetta, sigillo tenuto): forma,
+    /// tavoli, poi Informazioni e Chiudi in fondo come in ogni menu di un oggetto, Termina per ultimo.
     fn window_menu(&self, i: usize) -> Vec<MenuItem> {
         let w = &self.wins[i];
         let mut v = vec![
-            MenuItem::new(if w.saved.is_some() { "Ripristina" } else { "Massimizza" }, "Super ↑", 21).sym(Sym::Fullscreen).to(0),
-            MenuItem::new("Tavolo successivo", "", 25).sym(Sym::Spaces).to(2),
-            MenuItem::new("Chiudi", "Ctrl W", 950).sym(Sym::Close),
-            MenuItem::new("Informazioni", "", 26).sym(Sym::Info),
-            MenuItem::new("Affianca a sinistra", "Super ←", 23).sym(Sym::Split).to(7),
-            MenuItem::new("Affianca a destra", "Super →", 24).sym(Sym::Split).to(1),
-            MenuItem::new("Riduci", "Super ↓", 20).sym(Sym::Minus).to(5),
-            MenuItem::new("Schermo intero", "F11", 22).sym(Sym::Display).to(3),
+            MenuItem::new("Riduci", "Super ↓", 20).sym(Sym::Minus),
+            MenuItem::new(if w.saved.is_some() { "Ripristina" } else { "Massimizza" }, "Super ↑", 21).sym(Sym::Fullscreen),
+            MenuItem::new("Schermo intero", "F11", 22).sym(Sym::Display),
+            MenuItem::new("Affianca a sinistra", "Super ←", 23).sym(Sym::Split),
+            MenuItem::new("Affianca a destra", "Super →", 24).sym(Sym::Split),
             MenuItem::sep(),
+            MenuItem::new("Tavolo successivo", "", 25).sym(Sym::Spaces),
         ];
         for s in 0..self.spaces {
             v.push(MenuItem::new(&self.space_name(s), "", 960 + s as u16).sym(Sym::Spaces).on(w.space == s));
         }
+        v.push(MenuItem::sep());
+        v.push(MenuItem::new("Informazioni", "", 26).sym(Sym::Info));
+        v.push(MenuItem::new("Chiudi", "Ctrl W", 950).sym(Sym::Close));
         v.push(MenuItem::sep());
         v.push(MenuItem::new("Termina", "", 951).sym(Sym::Close));
         v
@@ -1920,19 +1876,6 @@ impl Desk {
         let mods = self.mods;
         match self.overlay {
             Overlay::Lock | Overlay::Admin => {
-                return;
-            }
-            Overlay::Fan => {
-                let (cx, cy) = self.fan.unwrap_or((x, y));
-                let r = self.fan_size().0 + 8;
-                match self.fan_hit(x, y) {
-                    Some(d) if (x - cx).pow(2) + (y - cy).pow(2) <= r * r => {
-                        if self.menu_rose[d].is_some_and(|i| self.menu_items[i].enabled) {
-                            self.fan_pick(d, x, y);
-                        }
-                    }
-                    _ => self.overlay = Overlay::None,
-                }
                 return;
             }
             Overlay::Menu(_) | Overlay::Context => {
@@ -2269,10 +2212,6 @@ impl Desk {
     fn release(&mut self, x: i32, y: i32) {
         self.left = false;
         self.scene_ok = false;
-        if self.overlay == Overlay::Fan {
-            self.drag = Drag::None;
-            return self.fan_up(x, y);
-        }
         if self.overlay == Overlay::Capture && self.cap_drag.take().is_some() {
             // Senza barra (Cmd+Maiusc+4): al rilascio si cattura subito la selezione.
             if !self.cap_bar {
@@ -2354,23 +2293,6 @@ impl Desk {
         self.drag = Drag::None;
     }
 
-    /// Menu del tasto destro in (x, y), pronto ma non mostrato (voci, finestra, rosa). Sceglie già
-    /// l'oggetto come un clic (alza la finestra, seleziona il file). Ritorna l'ancoraggio della
-    /// lista: punto e `up` (la lista finisce sopra il punto, per l'Orizzonte).
-    fn prepare_context(&mut self, x: i32, y: i32) -> Option<(i32, i32, bool)> {
-        let (v, ax, ay, owner, up) = self.context_at(x, y)?;
-        self.ready_menu(v, owner);
-        Some((ax, ay, up))
-    }
-
-    /// Menu pronto, non ancora mostrato: voci, finestra a cui vale e rosa.
-    fn ready_menu(&mut self, items: Vec<MenuItem>, owner: Option<u32>) {
-        self.menu_items = items;
-        self.menu_owner = owner;
-        self.menu_veil = false;
-        self.set_rose();
-    }
-
     fn context_at(&mut self, x: i32, y: i32) -> Option<(Vec<MenuItem>, i32, i32, Option<u32>, bool)> {
         if self.dock_visible() {
             let (items, dock) = self.dock_layout();
@@ -2430,69 +2352,36 @@ impl Desk {
         Some((v, x, y, None, false))
     }
 
-    /// Clic destro breve: la lista con la bussola.
+    /// Clic destro: la lista dell'oggetto in (x, y), che si sceglie come con un clic (alza la
+    /// finestra, seleziona il file); `up` la mette sopra il punto (Orizzonte).
     fn right_click(&mut self, x: i32, y: i32) {
         self.scene_ok = false;
-        if !matches!(self.overlay, Overlay::None | Overlay::Context | Overlay::Fan) {
+        if !matches!(self.overlay, Overlay::None | Overlay::Context) {
             return;
         }
-        if let Some((ax, ay, up)) = self.prepare_context(x, y) {
-            self.show_list(ax, ay, up);
-        }
-    }
-
-    /// Tasto destro giù: il menu è pronto; al rilascio la lista, tenuto 0,3 s il ventaglio,
-    /// trascinato prima il colpo dell'esperto (docs/carta-e-luce.md §4).
-    fn right_press(&mut self, x: i32, y: i32) {
-        if !matches!(self.overlay, Overlay::None | Overlay::Context | Overlay::Fan) {
-            return;
-        }
-        self.overlay = Overlay::None;
-        self.scene_ok = false;
-        self.rpress = self.prepare_context(x, y).map(|a| (x, y, self.now, a));
-    }
-
-    fn right_release(&mut self, x: i32, y: i32) {
-        if self.overlay == Overlay::Fan {
-            return self.fan_up(x, y);
-        }
-        let Some((px, py, _, (ax, ay, up))) = self.rpress.take() else { return };
-        if (x - px).abs().max((y - py).abs()) > 16 && self.menu_rose[0].is_some() {
-            return self.fan_pick(crate::paint::rose_dir(x - px, y - py), x, y);
-        }
-        self.show_list(ax, ay, up);
-    }
-
-    /// Rosa del menu pronto: con almeno due verbi dritti è un oggetto (bussola e ventaglio) e le
-    /// dritte mancanti restano al loro posto, spente; altrimenti è una lista semplice.
-    fn set_rose(&mut self) {
-        let mut s = crate::app::rose(&self.menu_items);
-        if [0, 2, 4, 6].iter().filter(|&&d| s[d].is_some()).count() < 2 {
-            self.menu_rose = [None; 8];
-            return;
-        }
-        for (d, l) in [(0, "Apri"), (2, "Invia a…"), (4, "Togli"), (6, "Informazioni")] {
-            if s[d].is_none() {
-                s[d] = Some(self.menu_items.len());
-                self.menu_items.push(MenuItem::new(l, "", 0).enabled(false).to(d as u8));
+        if let Some((v, ax, ay, owner, up)) = self.context_at(x, y) {
+            self.open_context(v, ax, ay, owner);
+            if up {
+                self.show_list(ax, ay, true);
             }
         }
-        self.menu_rose = s;
     }
 
-    /// Mostra la lista del menu pronto in (x, y), dentro lo schermo; l'ordine non si capovolge mai.
+    /// Mostra la lista del menu in (x, y), dentro lo schermo; l'ordine non si capovolge mai.
     fn show_list(&mut self, x: i32, y: i32, up: bool) {
         self.menu_at = (x + 2, y + 2);
         self.overlay = Overlay::Context;
         let r = self.menu_rect();
         let nx = if r.r() > self.w - 4 { x - r.w - 2 } else { x + 2 };
         let ny = if up || r.b() > self.h - 4 { y - r.h } else { y + 2 };
-        self.menu_at = (nx.max(4), ny.max(self.th.bar_h));
+        self.menu_at = (nx.max(4), ny.min(self.h - r.h - 2).max(self.th.bar_h));
         self.scene_ok = false;
     }
 
     fn open_context(&mut self, items: Vec<MenuItem>, x: i32, y: i32, owner: Option<u32>) {
-        self.ready_menu(items, owner);
+        self.menu_items = items;
+        self.menu_owner = owner;
+        self.menu_veil = false;
         self.show_list(x, y, false);
     }
 
@@ -2601,7 +2490,7 @@ impl Desk {
         if k == Key::Menu || (k == Key::F(10) && m.shift && !m.ctrl && !m.alt) || alt_space {
             if self.overlay == Overlay::None {
                 self.key_context(alt_space);
-            } else if matches!(self.overlay, Overlay::Context | Overlay::Fan) {
+            } else if self.overlay == Overlay::Context {
                 self.overlay = Overlay::None;
             }
             return;
@@ -2803,9 +2692,6 @@ impl Desk {
                 if k == Key::Esc {
                     self.overlay = Overlay::None;
                     return;
-                }
-                if self.overlay == Overlay::Fan {
-                    return self.fan_key(k);
                 }
                 if matches!(self.overlay, Overlay::Menu(_) | Overlay::Context) {
                     return self.menu_key(k);
@@ -3058,49 +2944,37 @@ impl Desk {
         }
     }
 
-    /// Lista del menu: in cima la bussola (i quattro verbi dritti a croce, che sotto non si
-    /// ripetono), poi le altre voci senza separatori in cima, in fondo o doppi.
+    /// Lista del menu: solo parole (Carta e luce, regola 5), senza separatori in cima, in fondo o
+    /// doppi; il tasto a destra.
     fn menu_layout(&mut self) -> (Rect, Vec<(Rect, usize)>) {
+        // Sugli schermi bassi (PSP) righe strette: tutta la lista sta nello schermo.
         let fs = self.th.fs;
-        let row = fs + 10;
-        let rose = self.menu_rose;
-        let straight = |i: usize| [0, 2, 4, 6].iter().any(|&d| rose[d] == Some(i));
+        let (row, gap) = if self.h < 400 { (fs + 6, 7) } else { (fs + 12, 11) };
         let mut dummy = [0u32; 1];
         let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
-        let mut w = 160;
-        for (_, it) in self.menu_items.iter().enumerate().filter(|(i, _)| !straight(*i)) {
-            w = w.max(p.text_w(fs, &it.label) + p.text_w(fs - 1, it.key) + 70);
-        }
-        let bw: [i32; 8] = core::array::from_fn(|d| rose[d].map_or(0, |i| p.text_w(fs, &self.menu_items[i].label) + 44));
-        if rose[0].is_some() {
-            w = w.max(bw[6] + bw[2] + 40).max(bw[0] + 16).max(bw[4] + 16);
+        let mut w = 180;
+        for it in &self.menu_items {
+            w = w.max(p.text_w_ex(fs, &it.label, crate::text::Face::Ui, Weight::Bold) + p.text_w(fs - 1, it.key) + 76);
         }
         let w = w.min(self.w - 8);
         let (x0, y0) = self.menu_at;
-        let mut y = y0 + 5;
+        let mut y = y0 + 6;
         let mut v = Vec::new();
-        if rose[0].is_some() {
-            let cx = x0 + w / 2;
-            for (d, x, k) in [(0, cx - bw[0] / 2, 0), (6, x0 + 6, 1), (2, x0 + w - 6 - bw[2], 1), (4, cx - bw[4] / 2, 2)] {
-                v.push((Rect::new(x, y + k * row + 1, bw[d], row - 2), rose[d].unwrap_or(0)));
-            }
-            y += row * 3 + 6;
-        }
         let mut sep = true;
         for (i, it) in self.menu_items.iter().enumerate() {
-            if straight(i) || (it.is_sep() && sep) {
+            if it.is_sep() && sep {
                 continue;
             }
             sep = it.is_sep();
-            let h = if sep { 9 } else { row };
-            v.push((Rect::new(x0 + 5, y, w - 10, h), i));
+            let h = if sep { gap } else { row };
+            v.push((Rect::new(x0 + 6, y, w - 12, h), i));
             y += h;
         }
         if sep && v.last().is_some_and(|&(_, i)| self.menu_items[i].is_sep()) {
             v.pop();
-            y -= 9;
+            y -= gap;
         }
-        (Rect::new(x0, y0, w, y + 5 - y0), v)
+        (Rect::new(x0, y0, w, y + 6 - y0), v)
     }
 
     fn menu_rect(&mut self) -> Rect {
@@ -4257,7 +4131,6 @@ impl Desk {
         self.paint_toasts(p);
         match self.overlay {
             Overlay::Menu(_) | Overlay::Context => self.paint_menu(p),
-            Overlay::Fan => self.paint_fan(p),
             Overlay::Spotlight => self.paint_spotlight(p),
             Overlay::Control => self.paint_control(p),
             Overlay::Notifications => self.paint_notifications(p),
@@ -4269,7 +4142,6 @@ impl Desk {
             _ => {}
         }
         self.paint_capture_feedback(p);
-        self.paint_stamp(p);
         if self.brightness < 1000 {
             let a = ((1000 - self.brightness) * 200 / 1000) as u8;
             let full = Rect::new(0, 0, self.w, self.h);
@@ -5007,155 +4879,29 @@ impl Desk {
             p.fill(Rect::new(0, 0, self.w, self.h), fade(th.window, 230));
         }
         self.paper(p, r, 8);
-        let rose = self.menu_rose;
+        // Il primo verbo di un oggetto («Apri») è quello del doppio clic: in grassetto, come sempre.
+        let first = rows.first().map(|&(_, i)| i).filter(|&i| self.overlay == Overlay::Context && self.menu_items[i].dir == 0);
         for (rr, i) in rows {
             let it = self.menu_items[i].clone();
             if it.is_sep() {
-                p.fill(Rect::new(rr.x + 6, rr.cy(), rr.w - 12, 1), th.sep);
+                p.fill(Rect::new(rr.x + 10, rr.cy(), rr.w - 20, 1), th.sep);
                 continue;
             }
             let hot = rr.contains(self.mx, self.my) && it.enabled;
             let fg = if !it.enabled { th.text3 } else if hot { rgb(0xFFFFFF) } else { th.text };
             let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
-            // Bussola: pulsanti tondi a croce, come le direzioni del ventaglio.
-            if [0, 2, 4, 6].iter().any(|&d| rose[d] == Some(i)) {
-                p.rrect(rr, rr.h / 2, if hot { th.accent } else if it.enabled { mix(th.window, th.text, 18) } else { mix(th.window, th.text, 7) });
-                if let Some(s) = it.sym {
-                    draw_sym(p, &mut self.icons, s, Rect::new(rr.x + 10, rr.cy() - 7, 14, 14), if hot { fg } else { th.text2 });
-                }
-                p.text(rr.x + if it.sym.is_some() { 30 } else { 16 }, y, th.fs, &it.label, fg);
-                continue;
-            }
             if hot {
-                p.rrect(rr, 5, th.accent);
+                p.rrect(rr, 6, th.accent);
             }
-            let mut x = rr.x + 10;
             if it.checked {
-                draw_sym(p, &mut self.icons, Sym::Check, Rect::new(rr.x + 4, rr.cy() - 6, 12, 12), fg);
+                draw_sym(p, &mut self.icons, Sym::Check, Rect::new(rr.x + 5, rr.cy() - 6, 12, 12), fg);
             }
-            if let Some(s) = it.sym {
-                draw_sym(p, &mut self.icons, s, Rect::new(x + 8, rr.cy() - 7, 14, 14), if hot { fg } else { th.text2 });
-                x += 28;
-            } else {
-                x += 10;
-            }
-            p.text(x, y, th.fs, &it.label, fg);
+            p.text_ex(rr.x + 22, y, th.fs, &it.label, fg, crate::text::Face::Ui, if first == Some(i) { Weight::Bold } else { Weight::Regular });
             if !it.key.is_empty() {
                 let kw = p.text_w(th.fs - 1, it.key);
-                p.text(rr.r() - kw - 10, y + 1, th.fs - 1, it.key, if hot { fg } else { th.text3 });
+                p.text(rr.r() - kw - 12, y + 1, th.fs - 1, it.key, if hot { fg } else { th.text3 });
             }
         }
-        if rose[0].is_some() {
-            // Riga sotto la bussola.
-            p.fill(Rect::new(r.x + 11, r.y + 5 + (th.fs + 10) * 3 + 2, r.w - 22, 1), th.sep);
-        }
-    }
-
-    /// Raggi del ventaglio: disco e buco centrale («annulla»).
-    fn fan_size(&self) -> (i32, i32) {
-        let r = (self.h * 2 / 5).min(self.w * 2 / 5).clamp(60, 120);
-        (r, r * 3 / 10)
-    }
-
-    /// Spicchio sotto (x, y): la direzione conta, non la distanza; `None` nel buco.
-    fn fan_hit(&self, x: i32, y: i32) -> Option<usize> {
-        let (cx, cy) = self.fan?;
-        let (dx, dy, r0) = (x - cx, y - cy, self.fan_size().1);
-        (dx * dx + dy * dy >= r0 * r0).then(|| crate::paint::rose_dir(dx, dy))
-    }
-
-    /// Apre il ventaglio del menu pronto in (x, y), tutto dentro lo schermo: se il centro si
-    /// sposta, il puntatore lo segue, così il gesto resta lo stesso.
-    fn open_fan(&mut self, x: i32, y: i32) {
-        let r = self.fan_size().0 + 4;
-        let (cx, cy) = (x.clamp(r, (self.w - r).max(r)), y.clamp(self.th.bar_h + r, (self.h - r).max(self.th.bar_h + r)));
-        self.mx += cx - x;
-        self.my += cy - y;
-        self.fan = Some((cx, cy));
-        self.overlay = Overlay::Fan;
-        self.scene_ok = false;
-    }
-
-    /// Rilascio del pulsante che ha aperto il ventaglio: su uno spicchio esegue, nel buco il
-    /// ventaglio resta aperto per un clic (Esc o un clic nel buco lo chiudono).
-    fn fan_up(&mut self, x: i32, y: i32) {
-        if let Some(d) = self.fan_hit(x, y).filter(|&d| self.menu_rose[d].is_some_and(|i| self.menu_items[i].enabled)) {
-            self.fan_pick(d, x, y);
-        }
-    }
-
-    /// Esegue il verbo nella direzione `d` (ventaglio o colpo dell'esperto) e lascia il timbro.
-    fn fan_pick(&mut self, d: usize, x: i32, y: i32) {
-        self.overlay = Overlay::None;
-        self.fan = None;
-        self.scene_ok = false;
-        let Some(it) = self.menu_rose[d].map(|i| &self.menu_items[i]).filter(|it| it.enabled) else { return };
-        let id = it.id;
-        self.stamp = Some((it.label.clone(), x, y, self.now));
-        self.menu_action(id);
-    }
-
-    /// Frecce: le quattro dritte; Tab gira in senso orario; Invio esegue.
-    fn fan_key(&mut self, k: Key) {
-        let Some((cx, cy)) = self.fan else { return };
-        let cur = self.fan_hit(self.mx, self.my);
-        let d = match k {
-            Key::Up => 0,
-            Key::Right => 2,
-            Key::Down => 4,
-            Key::Left => 6,
-            Key::Tab => cur.map_or(0, |d| (d + 1) % 8),
-            Key::Enter => {
-                if let Some(d) = cur {
-                    self.fan_pick(d, self.mx, self.my);
-                }
-                return;
-            }
-            _ => return,
-        };
-        let l = self.fan_size().0 * 2 / 3;
-        self.mx = cx + ROSE[d].0 * l / 256;
-        self.my = cy + ROSE[d].1 * l / 256;
-    }
-
-    fn paint_fan(&mut self, p: &mut Painter) {
-        let th = self.th;
-        let Some((cx, cy)) = self.fan else { return };
-        let (r, r0) = self.fan_size();
-        let hot = self.fan_hit(self.mx, self.my).filter(|&d| self.menu_rose[d].is_some_and(|i| self.menu_items[i].enabled));
-        let fill: [Color; 8] = core::array::from_fn(|d| if hot == Some(d) { th.accent } else if d % 2 == 0 { mix(th.window, th.text, 18) } else { th.window });
-        p.shadow(Rect::new(cx - r, cy - r, r * 2, r * 2), r, 12, 2, rgba(th.shadow, if th.dark { 150 } else { 110 }));
-        p.rose(cx, cy, r, r0, &fill, th.window, mix(th.window, th.text, 70));
-        let lh = th.fs * 5 / 4;
-        for d in 0..8 {
-            let Some(it) = self.menu_rose[d].map(|i| &self.menu_items[i]) else { continue };
-            // Su e giù lo spicchio è largo verso il bordo; a destra e sinistra in orizzontale.
-            let (lr, maxw) = match d {
-                0 | 4 => (r * 4 / 5, r * 2 / 3),
-                2 | 6 => ((r + r0) / 2 + 1, r - r0 - 2),
-                _ => ((r + r0) / 2 + 3, r * 3 / 5),
-            };
-            let fg = if hot == Some(d) { rgb(0xFFFFFF) } else if !it.enabled { th.text3 } else if d % 2 == 0 { th.text } else { th.text2 };
-            let wt = if d % 2 == 0 { Weight::Medium } else { Weight::Regular };
-            let (a, b) = wrap2(p, &it.label, th.fs, maxw);
-            let (lx, ly) = (cx + ROSE[d].0 * lr / 256 - maxw / 2, cy + ROSE[d].1 * lr / 256);
-            let y0 = ly - if b.is_empty() { lh / 2 } else { lh };
-            p.text_center(Rect::new(lx, y0, maxw, lh), th.fs, a, fg, wt);
-            if !b.is_empty() {
-                p.text_center(Rect::new(lx, y0 + lh, maxw, lh), th.fs, b, fg, wt);
-            }
-        }
-        p.text_center(Rect::new(cx - r0, cy - lh / 2, r0 * 2, lh), th.fs_small, "annulla", th.text3, Weight::Regular);
-    }
-
-    /// Timbro: il verbo appena eseguito col ventaglio o col colpo, per un attimo.
-    fn paint_stamp(&mut self, p: &mut Painter) {
-        let th = self.th;
-        let Some((l, x, y, _)) = self.stamp.clone() else { return };
-        let w = p.text_w_ex(th.fs, &l, crate::text::Face::Ui, Weight::Medium) + 24;
-        let r = Rect::new((x - w / 2).clamp(4, self.w - w - 4), (y - 34).max(4), w, th.fs + 12);
-        p.rrect(r, r.h / 2, th.text);
-        p.text_center(r, th.fs, &l, th.window, Weight::Medium);
     }
 
     fn paint_spotlight(&mut self, p: &mut Painter) {
@@ -6203,21 +5949,6 @@ enum SearchHit {
     Pane(u16),
 }
 
-/// Direzioni della rosa (0 su, in senso orario) come vettori lunghi 256, y in giù.
-const ROSE: [(i32, i32); 8] = [(0, -256), (181, -181), (256, 0), (181, 181), (0, 256), (-181, 181), (-256, 0), (-181, -181)];
-
-/// Etichetta su due righe al massimo, spezzata allo spazio più vicino al centro.
-fn wrap2<'a>(p: &mut Painter, s: &'a str, size: i32, maxw: i32) -> (&'a str, &'a str) {
-    if p.text_w(size, s) <= maxw {
-        return (s, "");
-    }
-    let mid = s.len() as i32 / 2;
-    match s.char_indices().filter(|(_, c)| *c == ' ').min_by_key(|(i, _)| (*i as i32 - mid).abs()) {
-        Some((i, _)) => (&s[..i], &s[i + 1..]),
-        None => (s, ""),
-    }
-}
-
 /// Rettangolo con le proporzioni di `f` centrato sull'icona `icon` (partenza dello zoom).
 fn icon_box(icon: Rect, f: Rect) -> Rect {
     let k = icon.w * 1024 / f.w.max(1);
@@ -6288,12 +6019,9 @@ impl Desk {
         self.right_click(x, y);
     }
 
-    /// Per i test e le anteprime: righe della lista aperta (riquadro, etichetta) e verbo per
-    /// direzione della rosa («-» se spento, vuoto se non c'è).
-    pub fn menu_view(&mut self) -> (Vec<(Rect, String)>, [String; 8]) {
-        let rows = self.menu_rows().into_iter().map(|(r, i)| (r, self.menu_items[i].label.clone())).collect();
-        let rose = core::array::from_fn(|d| self.menu_rose[d].map_or(String::new(), |i| if self.menu_items[i].enabled { self.menu_items[i].label.clone() } else { "-".into() }));
-        (rows, rose)
+    /// Per i test e le anteprime: righe della lista aperta (riquadro, etichetta; «-» se spenta).
+    pub fn menu_view(&mut self) -> Vec<(Rect, String)> {
+        self.menu_rows().into_iter().map(|(r, i)| (r, if self.menu_items[i].enabled || self.menu_items[i].is_sep() { self.menu_items[i].label.clone() } else { "-".into() })).collect()
     }
 
     /// Porta a termine animazioni e coda di richieste (anteprime statiche).

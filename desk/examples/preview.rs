@@ -570,9 +570,9 @@ fn main() {
         d.event(haiku_desk::input::Event::Button { left: true, right: false, middle: false });
         shot(&mut d, &dir, "desk_finestra_sigillo");
     }
-    if want("ventaglio") {
-        // Fase 5, rosa dei verbi: lista con la bussola (tasto Menu), ventaglio del file (tasto
-        // destro tenuto), ventaglio del foglio (sigillo tenuto), schermata del sistema.
+    if want("menu") {
+        // Fase 5: il menu del tasto destro (una colonna di parole, «Apri» in cima, Cestino e
+        // Proprietà in fondo), il menu del foglio dal sigillo tenuto, la schermata del sistema.
         use haiku_desk::input::Event;
         let mut d = new(10);
         let pics = d.fs.pictures;
@@ -590,17 +590,12 @@ fn main() {
             }
         }
         d.frame(&mut scratch, d.dw as usize);
-        d.key(Key::Menu, Mods::NONE);
-        shot(&mut d, &dir, "desk_bussola");
-        d.key(Key::Esc, Mods::NONE);
         let (x, y) = d.app_of(id).unwrap().anchor().unwrap();
-        d.pointer(x, y);
-        d.event(Event::Button { left: false, right: true, middle: false });
-        d.settle();
-        d.pointer(d.mx + 34, d.my - 34);
-        shot(&mut d, &dir, "desk_ventaglio");
+        d.right(x, y);
+        let r = d.menu_view().into_iter().find(|r| r.1 == "Copia").unwrap().0;
+        d.pointer(r.x + r.w * 2 / 3, r.cy());
+        shot(&mut d, &dir, "desk_menu");
         d.key(Key::Esc, Mods::NONE);
-        d.event(Event::Button { left: false, right: false, middle: false });
         let r = d.horizon_tab(e).unwrap();
         d.click(r.cx(), r.cy());
         d.settle();
@@ -612,10 +607,9 @@ fn main() {
         d.pointer(fe.r() - hh / 2 - 6, fe.y + hh / 2);
         d.event(Event::Button { left: true, right: false, middle: false });
         d.settle();
-        d.pointer(d.mx, d.my + 50);
-        shot(&mut d, &dir, "desk_ventaglio_foglio");
-        d.key(Key::Esc, Mods::NONE);
         d.event(Event::Button { left: false, right: false, middle: false });
+        shot(&mut d, &dir, "desk_menu_foglio");
+        d.key(Key::Esc, Mods::NONE);
         d.open(AppKind::Terminal, None);
         d.key(Key::Delete, Mods { shift: false, ctrl: true, alt: true, sup: false });
         d.pointer(d.w / 2, d.h - 20);

@@ -1,5 +1,5 @@
 //! Elenco dei verbi (Carta e luce, fase 2): una riga di spiegazione e i sinonimi di ogni voce di menu.
-//! Una sola fonte per Cerca, aiuto «Che cos'è?», ventaglio e lettore di schermo (docs/carta-e-luce.md §4).
+//! Una sola fonte per Cerca, aiuto «Che cos'è?», menu e lettore di schermo (docs/carta-e-luce.md §4).
 //! Chiave: l'etichetta italiana senza «…»; se manca, la prima parola (verbi generici come «Apri»).
 
 /// (voce, spiegazione, sinonimi separati da spazi), in ordine alfabetico (lo controlla il test).
@@ -74,8 +74,8 @@ const VERBS: &[(&str, &str, &str)] = &[
 /// Nessun verbo nell'elenco (e nessuna direzione nella rosa).
 pub const NONE: u8 = u8::MAX;
 
-/// Direzione dritta nella rosa dei verbi (§4): 0 su avvicina, 2 destra manda altrove, 4 giù toglie
-/// di mezzo, 6 sinistra spiega. Le diagonali (1, 3, 5, 7) le sceglie l'app con `MenuItem::to`.
+/// I quattro verbi del sistema (§4), con il loro posto fisso nel menu di un oggetto: 0 «Apri» in
+/// cima e in grassetto, 2 «Invia a…» con le copie, 4 «Togli» e 6 «Informazioni» in fondo.
 pub fn dir(label: &str) -> u8 {
     match label.trim_end_matches('…') {
         "Apri" | "Nuova finestra" => 0,
@@ -84,11 +84,6 @@ pub fn dir(label: &str) -> u8 {
         "Informazioni" | "Proprietà" => 6,
         _ => NONE,
     }
-}
-
-/// Verbi che non si possono annullare: mai su una diagonale del ventaglio.
-pub fn irreversible(v: u8) -> bool {
-    VERBS.get(v as usize).is_some_and(|e| matches!(e.0, "Elimina" | "Esci" | "Svuota il Cestino" | "Termina"))
 }
 
 /// Indice del verbo per l'etichetta (prima intera, poi la prima parola).
@@ -116,6 +111,5 @@ mod tests {
         assert_eq!(of(find("Riduci miniature")).0, "Miniature più piccole");
         assert_eq!(find("Casa"), NONE);
         assert_eq!((dir("Proprietà"), dir("Apri con Anteprima"), dir("Informazioni su HaikuOS")), (6, NONE, NONE));
-        assert!(irreversible(find("Termina")) && !irreversible(find("Duplica qui")));
     }
 }
