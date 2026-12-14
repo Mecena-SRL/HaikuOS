@@ -871,6 +871,10 @@ impl Desk {
             self.query.set("");
             self.search_sel = 0;
         }
+        if self.overlay == Overlay::Launcher {
+            // Prima il documento: l'Indice si apre sui Recenti, o sulle App se non ce ne sono.
+            self.launcher_cat = if self.fs.recents.is_empty() { 2 } else { 0 };
+        }
         if self.overlay == Overlay::Switcher {
             self.switch_sel = 1;
         }
@@ -2146,6 +2150,10 @@ impl Desk {
 
     fn wheel(&mut self, d: i32) {
         self.scene_ok = false;
+        if self.overlay == Overlay::Launcher {
+            let n = self.indice_items().len() as i32;
+            self.search_sel = (self.search_sel as i32 - d).clamp(0, (n - 1).max(0)) as usize;
+        }
         if self.overlay != Overlay::None {
             return;
         }
@@ -2308,18 +2316,26 @@ impl Desk {
         match self.overlay {
             Overlay::Spotlight => return self.search_key(k, m),
             Overlay::Launcher => {
+                // Indice: ←/→ categoria, ↑/↓ voce, Invio apre, Esc torna indietro; scrivere cerca.
+                let n = self.indice_items().len();
                 match k {
                     Key::Esc => self.overlay = Overlay::None,
                     Key::Enter => {
-                        if let Some(&(e, _)) = self.launcher_entries().first() {
-                            self.overlay = Overlay::None;
-                            self.launcher_open(e);
+                        if let Some(&(_, _, _, hit)) = self.indice_items().get(self.search_sel) {
+                            self.hit_open(hit);
                         }
                     }
-                    Key::Up => self.launcher_cat = self.launcher_cat.saturating_sub(1),
-                    Key::Down => self.launcher_cat = (self.launcher_cat + 1).min(LAUNCHER_CATS.len() - 1),
+                    Key::Up => self.search_sel = self.search_sel.saturating_sub(1),
+                    Key::Down => self.search_sel = (self.search_sel + 1).min(n.saturating_sub(1)),
+                    Key::Left | Key::Right if self.query.text.is_empty() => {
+                        let c = INDICE.len();
+                        self.launcher_cat = (self.launcher_cat + if k == Key::Left { c - 1 } else { 1 }) % c;
+                        self.search_sel = 0;
+                    }
                     _ => {
-                        self.query.key(k, m);
+                        if self.query.key(k, m) {
+                            self.search_sel = 0;
+                        }
                     }
                 }
                 return;
@@ -2864,7 +2880,7 @@ impl Desk {
 
     fn dock_click(&mut self, it: DockItem) {
         match it {
-            DockItem::Launchpad => self.show_overlay(if self.cfg.launcher_menu { Overlay::Launcher } else { Overlay::Launchpad }),
+            DockItem::Launchpad => self.indice(),
             DockItem::Trash => {
                 let t = self.fs.trash;
                 self.open(AppKind::Files, Some(t));
@@ -2934,6 +2950,13 @@ impl Desk {
                 v.push((a.icon(), a.name().into(), "Applicazione".into(), SearchHit::App(a)));
             }
         }
+        if q.len() > 2 {
+            for (i, n) in apps::settings::pane_names().enumerate() {
+                if crate::fs::lower(crate::lang::tr(n)).contains(&q) || (i == 0 && "sfondo tema scuro colori".contains(q.as_str())) {
+                    v.push((AppIcon::Settings, n.into(), "Impostazioni".into(), SearchHit::Pane(i as u16)));
+                }
+            }
+        }
         v.extend(self.search_commands(&q).into_iter().take(5));
         for f in self.fs.search(crate::fs::ROOT, &q, 12) {
             let n = self.fs.node(f);
@@ -2948,9 +2971,6 @@ impl Desk {
             let n = self.fs.node(f);
             v.push((file_icon(&n.kind, &n.name), n.name.clone(), format!("«{}»", snip), SearchHit::File(f)));
         }
-        if "impostazioni scrivania sfondo dock aspetto modo scuro".contains(q.as_str()) && q.len() > 2 {
-            v.push((AppIcon::Settings, "Aspetto e Dock".into(), "Impostazioni".into(), SearchHit::App(AppKind::Settings)));
-        }
         v.truncate(10);
         v
     }
@@ -2958,11 +2978,13 @@ impl Desk {
     /// Comandi dell'app attiva e del sistema per nome o sinonimo (elenco dei verbi): sottotitolo «tasto · menu».
     fn search_commands(&self, q: &str) -> Vec<(AppIcon, String, String, SearchHit)> {
         let mut v: Vec<(AppIcon, String, String, SearchHit)> = Vec::new();
-        if q.chars().count() < 2 {
-            return v;
+        if q.chars().count() == 1 {
+            return v; // vuota: tutti (categoria Comandi dell'Indice)
         }
         let app = self.active_app();
-        for (mi, (title, items)) in self.app_menus().iter().enumerate() {
+        // Prima i comandi dell'app, poi quelli del sistema (menu 0).
+        let menus = self.app_menus();
+        for (mi, (title, items)) in menus.iter().enumerate().skip(1).chain(menus.iter().enumerate().take(1)) {
             let place = match mi {
                 0 => "HaikuOS",
                 1 => app.map_or("File", |a| a.name()),
@@ -2970,7 +2992,7 @@ impl Desk {
             };
             for it in items.iter().filter(|it| it.enabled && it.id != 0 && !it.is_sep()) {
                 let hit = crate::fs::lower(&it.label).contains(q) || it.also().split(' ').any(|w| w.starts_with(q));
-                if !hit || v.iter().any(|c| matches!(c.3, SearchHit::Cmd(id, _) if id == it.id)) {
+                if !hit || v.iter().any(|c| c.1 == it.label || matches!(c.3, SearchHit::Cmd(id, _) if id == it.id)) {
                     continue;
                 }
                 let sub = if it.key.is_empty() { place.into() } else { format!("{} · {}", crate::lang::tr(it.key), place) };
@@ -3016,21 +3038,33 @@ impl Desk {
     }
 
     fn search_open(&mut self) {
-        let res = self.search_results();
-        if let Some((_, _, _, hit)) = res.get(self.search_sel) {
-            self.overlay = Overlay::None;
-            match *hit {
-                SearchHit::App(a) => {
-                    self.open(a, None);
-                }
-                SearchHit::File(f) => self.open_file(f),
-                SearchHit::Calc => {
-                    self.open(AppKind::Calculator, None);
-                }
-                SearchHit::Cmd(id, _) => {
-                    self.menu_owner = None;
-                    self.menu_action(id);
-                }
+        if let Some(&(_, _, _, hit)) = self.search_results().get(self.search_sel) {
+            self.hit_open(hit);
+        }
+    }
+
+    /// Apre una voce di Cerca o dell'Indice.
+    fn hit_open(&mut self, hit: SearchHit) {
+        self.overlay = Overlay::None;
+        match hit {
+            SearchHit::App(a) => {
+                self.open(a, None);
+            }
+            SearchHit::File(f) => self.open_file(f),
+            SearchHit::Place(d) => {
+                self.open(AppKind::Files, Some(d));
+            }
+            SearchHit::Calc => {
+                self.open(AppKind::Calculator, None);
+            }
+            SearchHit::Cmd(id, _) => {
+                self.menu_owner = None;
+                self.menu_action(id);
+            }
+            SearchHit::Pane(i) => {
+                self.menu_owner = Some(self.open(AppKind::Settings, None));
+                self.menu_action(1000 + i);
+                self.menu_owner = None;
             }
         }
     }
@@ -5291,14 +5325,11 @@ impl Desk {
 pub type WallGen = fn(i32, i32, i32, &mut [u32]);
 
 /// Categorie del menu delle applicazioni.
-const LAUNCHER_CATS: [(&str, Sym); 6] = [("Preferiti", Sym::Star), ("Tutte le applicazioni", Sym::Grid), ("Multimedia", Sym::Film), ("Ufficio", Sym::Doc), ("Sistema", Sym::Sliders), ("Posizioni", Sym::Folder)];
+/// Categorie dell'Indice (Carta e luce, fase 3): in fila come l'XMB, le voci in colonna.
+const INDICE: [(&str, Sym); 6] = [("Recenti", Sym::Clock), ("Nuovo", Sym::Plus), ("App", Sym::Grid), ("Luoghi", Sym::Folder), ("Comandi", Sym::Keyboard), ("Impostazioni", Sym::Sliders)];
 
-#[derive(Clone, Copy, Debug)]
-enum LEntry {
-    App(AppKind),
-    Place(Id),
-    File(Id),
-}
+/// «Nuovo foglio» parte dal tipo di documento, non dall'app.
+const NEW_SHEETS: [(AppKind, &str); 4] = [(AppKind::Documents, "Documento"), (AppKind::Griglia, "Foglio di calcolo"), (AppKind::Scena, "Presentazione"), (AppKind::Editor, "Testo semplice")];
 
 fn app_desc(k: AppKind) -> &'static str {
     match k {
@@ -5331,87 +5362,69 @@ fn app_desc(k: AppKind) -> &'static str {
 }
 
 impl Desk {
+    /// Indice: sopra il suo sigillo sull'Orizzonte; sugli schermi piccoli (PSP) tutta l'area di lavoro.
     fn launcher_rect(&self) -> Rect {
+        if self.h < 400 {
+            return self.work().inset(4);
+        }
         let (_, bar) = self.dock_layout();
-        let w = 560.min(self.w - 16);
-        let h = 500.min(bar.y - self.th.bar_h - 12);
-        Rect::new(bar.x, bar.y - h - 8, w, h)
+        let h = 540.min(bar.y - self.th.bar_h - 12);
+        Rect::new(bar.x.max(6), bar.y - h - 8, 560.min(self.w - 16), h)
     }
 
-    fn launcher_entries(&self) -> Vec<(LEntry, Rect)> {
-        let r = self.launcher_rect();
-        let th = &self.th;
-        let top = r.y + 52;
-        let left = r.w * 36 / 100;
-        let row = (th.row_h + 14).min(46);
-        let q = crate::fs::lower(self.query.text.trim());
-        let mut v: Vec<LEntry> = Vec::new();
-        if !q.is_empty() {
-            for &a in ALL_APPS.iter().chain(core::iter::once(&AppKind::About)) {
-                if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {
-                    v.push(LEntry::App(a));
-                }
-            }
-            for f in self.fs.search(crate::fs::ROOT, &q, 8) {
-                if !matches!(self.fs.node(f).kind, Kind::App(_)) {
-                    v.push(LEntry::File(f));
-                }
-            }
-        } else {
-            let apps: Vec<AppKind> = match self.launcher_cat {
-                0 => self.pinned.clone(),
-                1 => ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).collect(),
-                2 => vec![AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Studio],
-                3 => vec![AppKind::Documents, AppKind::Griglia, AppKind::Scena, AppKind::Editor, AppKind::Calculator],
-                4 => vec![AppKind::Files, AppKind::Terminal, AppKind::Disks, AppKind::Settings, AppKind::About],
-                _ => Vec::new(),
-            };
-            v.extend(apps.into_iter().map(LEntry::App));
-            if self.launcher_cat == 5 {
-                let fs = &self.fs;
-                for d in [fs.home, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies, fs.trash] {
-                    v.push(LEntry::Place(d));
-                }
-            }
+    /// Voci dell'Indice: la categoria scelta o, se si scrive, i risultati di Cerca (una porta sola).
+    fn indice_items(&self) -> Vec<(AppIcon, String, String, SearchHit)> {
+        if !self.query.text.trim().is_empty() {
+            return self.search_results();
         }
-        let x = if q.is_empty() { r.x + left } else { r.x + 8 };
-        let w = r.r() - x - 8;
-        v.into_iter().enumerate().map(|(i, e)| (e, Rect::new(x, top + i as i32 * row, w, row - 2))).filter(|(_, rr)| rr.b() < r.b() - 44).collect()
-    }
-
-    fn launcher_cat_rects(&self) -> Vec<Rect> {
-        let r = self.launcher_rect();
-        let row = (self.th.row_h + 10).min(40).min((r.h - 100) / LAUNCHER_CATS.len() as i32).max(14);
-        (0..LAUNCHER_CATS.len()).map(|i| Rect::new(r.x + 8, r.y + 52 + i as i32 * row, r.w * 36 / 100 - 14, row - 2)).collect()
-    }
-
-    fn launcher_open(&mut self, e: LEntry) {
-        match e {
-            LEntry::App(a) => {
-                self.open(a, None);
+        let fs = &self.fs;
+        match self.launcher_cat {
+            0 => fs.recents.iter().rev().filter_map(|&f| fs.get(f).filter(|n| !n.is_dir()).map(|n| (file_icon(&n.kind, &n.name), fs.display_name(f), format!("{} — {}", n.type_name(), fs.display_name(n.parent)), SearchHit::File(f)))).collect(),
+            1 => NEW_SHEETS.iter().map(|&(a, t)| (a.icon(), t.into(), a.name().into(), SearchHit::App(a))).collect(),
+            2 => {
+                let mut v: Vec<AppKind> = ALL_APPS.iter().copied().chain([AppKind::About]).collect();
+                v.sort_by_key(|a| a.name());
+                v.into_iter().map(|a| (a.icon(), a.name().into(), app_desc(a).into(), SearchHit::App(a))).collect()
             }
-            LEntry::Place(d) => {
-                self.open(AppKind::Files, Some(d));
-            }
-            LEntry::File(f) => self.open_file(f),
+            3 => [fs.home, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies, fs.trash].into_iter().map(|d| (if d == fs.trash { AppIcon::Trash } else { AppIcon::Folder }, fs.display_name(d), fs.path(d), SearchHit::Place(d))).collect(),
+            4 => self.search_commands(""),
+            _ => apps::settings::pane_names().enumerate().map(|(i, n)| (AppIcon::Settings, n.into(), "Impostazioni".into(), SearchHit::Pane(i as u16))).collect(),
         }
+    }
+
+    fn indice_tabs(&self) -> Vec<Rect> {
+        let r = self.launcher_rect();
+        let tw = (r.w - 16) / INDICE.len() as i32;
+        (0..INDICE.len() as i32).map(|i| Rect::new(r.x + 8 + i * tw, r.y + 48, tw - 2, 40)).collect()
+    }
+
+    /// Voci in vista con il loro rettangolo: la scelta resta sempre visibile.
+    fn indice_rows(&self) -> Vec<(usize, Rect)> {
+        let r = self.launcher_rect();
+        let row = (self.th.row_h + 14).min(46);
+        let top = r.y + if self.query.text.trim().is_empty() { 96 } else { 48 };
+        let vis = ((r.b() - if self.h < 400 { 6 } else { 46 } - top) / row).max(1) as usize;
+        let n = self.indice_items().len();
+        let first = (self.search_sel + 1).saturating_sub(vis).min(n.saturating_sub(vis));
+        (first..n.min(first + vis)).map(|i| (i, Rect::new(r.x + 8, top + (i - first) as i32 * row, r.w - 16, row - 2))).collect()
     }
 
     fn launcher_click(&mut self, x: i32, y: i32) {
         if self.query.text.is_empty() {
-            if let Some(i) = self.launcher_cat_rects().iter().position(|r| r.contains(x, y)) {
+            if let Some(i) = self.indice_tabs().iter().position(|r| r.contains(x, y)) {
                 self.launcher_cat = i;
+                self.search_sel = 0;
                 return;
             }
         }
-        if let Some(&(e, _)) = self.launcher_entries().iter().find(|(_, r)| r.contains(x, y)) {
-            self.overlay = Overlay::None;
-            self.launcher_open(e);
+        if let Some(&(i, _)) = self.indice_rows().iter().find(|(_, r)| r.contains(x, y)) {
+            if let Some(&(_, _, _, hit)) = self.indice_items().get(i) {
+                self.hit_open(hit);
+            }
             return;
         }
         let r = self.launcher_rect();
-        let foot = Rect::new(r.x, r.b() - 44, r.w, 44);
-        if foot.contains(x, y) {
+        if self.h >= 400 && y > r.b() - 44 {
             self.overlay = Overlay::None;
             if x > r.r() - 50 {
                 self.lock();
@@ -5425,65 +5438,64 @@ impl Desk {
         let th = self.th;
         let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 220).min(1024) as i32, self.cfg.spring);
         let r0 = self.launcher_rect();
-        let r = r0.offset(0, (1024 - t) * 24 / 1024);
+        let dy = (1024 - t) * 24 / 1024;
+        let r = r0.offset(0, dy);
         let old = p.opacity;
         p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
-        self.panel(p, r, 14);
-        // Ricerca in cima.
-        let sr = Rect::new(r.x + 12, r.y + 12, r.w - 24, 30);
-        ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), true, "Cerca applicazioni, file e cartelle", &th);
-        if self.query.text.is_empty() {
-            for (i, cr) in self.launcher_cat_rects().iter().enumerate() {
-                let (label, sym) = LAUNCHER_CATS[i];
+        self.panel(p, r, 6);
+        let sr = Rect::new(r.x + 12, r.y + 10, r.w - 24, 30);
+        ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), true, "Cerca app, file e comandi", &th);
+        let searching = !self.query.text.trim().is_empty();
+        if !searching {
+            for (i, tr) in self.indice_tabs().into_iter().enumerate() {
+                let tr = tr.offset(0, dy);
+                let (label, sym) = INDICE[i];
                 let on = i == self.launcher_cat;
                 if on {
-                    p.rrect(*cr, 7, th.accent);
-                } else if cr.contains(self.mx, self.my) {
-                    p.rrect(*cr, 7, th.hover);
+                    p.rrect(tr, 6, th.sel_soft);
+                    p.fill(Rect::new(tr.x + 10, tr.b() - 2, tr.w - 20, 2), th.accent);
+                } else if tr.contains(self.mx, self.my) {
+                    p.rrect(tr, 6, th.hover);
                 }
-                let fg = if on { rgb(0xFFFFFF) } else { th.text };
-                draw_sym(p, &mut self.icons, sym, Rect::new(cr.x + 10, cr.cy() - 8, 16, 16), fg);
-                p.text_fit(cr.x + 34, cr.y + (cr.h - th.fs * 5 / 4) / 2, th.fs, label, fg, cr.w - 40, Weight::Regular);
+                draw_sym(p, &mut self.icons, sym, Rect::new(tr.cx() - 8, tr.y + 5, 16, 16), if on { th.accent } else { th.text2 });
+                let wt = if on { Weight::Medium } else { Weight::Regular };
+                let lw = p.text_w_ex(th.fs_small, label, crate::text::Face::Ui, wt).min(tr.w - 4);
+                p.text_fit(tr.cx() - lw / 2, tr.y + 23, th.fs_small, label, if on { th.text } else { th.text2 }, tr.w - 4, wt);
             }
-            let sx = r.x + r.w * 36 / 100 - 2;
-            p.fill(Rect::new(sx, r.y + 52, 1, r.h - 100), th.sep);
         }
-        for (e, rr) in self.launcher_entries() {
-            if rr.contains(self.mx, self.my) {
-                p.rrect(rr, 7, th.hover);
+        let items = self.indice_items();
+        for (i, rr) in self.indice_rows() {
+            let rr = rr.offset(0, dy);
+            let (icon, title, sub, _) = &items[i];
+            if i == self.search_sel {
+                p.rrect(rr, 6, th.sel_soft);
+            } else if rr.contains(self.mx, self.my) {
+                p.rrect(rr, 6, th.hover);
             }
             let k = rr.h - 10;
             let ir = Rect::new(rr.x + 8, rr.y + 5, k, k);
-            let (title, sub) = match e {
-                LEntry::App(a) => {
-                    draw_app(p, &mut self.icons, a.icon(), ir);
-                    (a.name().to_string(), app_desc(a).to_string())
-                }
-                LEntry::Place(d) => {
-                    draw_app(p, &mut self.icons, if d == self.fs.trash { AppIcon::Trash } else { AppIcon::Folder }, ir);
-                    (self.fs.display_name(d), self.fs.path(d))
-                }
-                LEntry::File(f) => {
-                    let n = self.fs.node(f);
-                    draw_app(p, &mut self.icons, file_icon(&n.kind, &n.name), ir);
-                    (n.name.clone(), format!("{} — {}", n.type_name(), self.fs.display_name(n.parent)))
-                }
-            };
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, &title, th.text, rr.r() - ir.r() - 16, Weight::Medium);
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, &sub, th.text2, rr.r() - ir.r() - 16, Weight::Regular);
+            draw_app(p, &mut self.icons, *icon, ir);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, th.text, rr.r() - ir.r() - 16, Weight::Medium);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, sub, th.text2, rr.r() - ir.r() - 16, Weight::Regular);
         }
-        // Piede: utente e azioni.
-        let foot = Rect::new(r.x, r.b() - 44, r.w, 44);
-        p.fill(Rect::new(foot.x + 10, foot.y, foot.w - 20, 1), th.sep);
-        p.circle(foot.x + 26, foot.cy(), 13, th.sel_soft);
-        draw_sym(p, &mut self.icons, Sym::User, Rect::new(foot.x + 18, foot.cy() - 8, 16, 16), th.text2);
-        p.text_m(foot.x + 48, foot.y + (44 - th.fs * 5 / 4) / 2, th.fs, "utente", th.text);
-        for (k, s) in [(1, Sym::Sliders), (0, Sym::Lock)] {
-            let br = Rect::new(foot.r() - 46 - k * 46, foot.y + 7, 30, 30);
-            if br.contains(self.mx, self.my) {
-                p.rrect(br, 7, th.hover);
+        if items.is_empty() {
+            let msg = if searching { "Nessun risultato" } else { "Nessun foglio recente" };
+            p.text(r.x + 20, r.y + if searching { 60 } else { 108 }, th.fs, msg, th.text2);
+        }
+        // Piede (non sulla PSP): utente, Impostazioni, Blocca.
+        if self.h >= 400 {
+            let foot = Rect::new(r.x, r.b() - 44, r.w, 44);
+            p.fill(Rect::new(foot.x + 10, foot.y, foot.w - 20, 1), th.sep);
+            p.circle(foot.x + 26, foot.cy(), 13, th.sel_soft);
+            draw_sym(p, &mut self.icons, Sym::User, Rect::new(foot.x + 18, foot.cy() - 8, 16, 16), th.text2);
+            p.text_m(foot.x + 48, foot.y + (44 - th.fs * 5 / 4) / 2, th.fs, "utente", th.text);
+            for (k, s) in [(1, Sym::Sliders), (0, Sym::Lock)] {
+                let br = Rect::new(foot.r() - 46 - k * 46, foot.y + 7, 30, 30);
+                if br.contains(self.mx, self.my) {
+                    p.rrect(br, 6, th.hover);
+                }
+                draw_sym(p, &mut self.icons, s, br.inset(7), th.text);
             }
-            draw_sym(p, &mut self.icons, s, br.inset(7), th.text);
         }
         p.opacity = old;
     }
@@ -5503,6 +5515,10 @@ enum SearchHit {
     Calc,
     /// Voce di menu (id) dell'app attiva o del sistema, con il verbo per la spiegazione.
     Cmd(u16, u8),
+    /// Cartella da aprire in File.
+    Place(Id),
+    /// Pannello delle Impostazioni (indice).
+    Pane(u16),
 }
 
 fn v_len(th: &Theme, n: i32) -> i32 {

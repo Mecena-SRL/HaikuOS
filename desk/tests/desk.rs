@@ -968,3 +968,38 @@ fn server_and_disks_need_admin_confirmation() {
     d.open(AppKind::Disks, None);
     assert_eq!(d.overlay, Overlay::Admin, "solo quella volta");
 }
+
+#[test]
+fn indice_categories_arrows_and_one_search() {
+    let mut d = desk(1280, 800);
+    let indice = |d: &mut Desk| {
+        d.event(Event::ModsDown(Mods::CMD));
+        d.event(Event::ModsUp(Mods::NONE));
+        assert_eq!(d.overlay, Overlay::Launcher, "Super: Indice");
+    };
+    // Senza fogli recenti si apre sulle App; ← porta a «Nuovo», Invio apre il primo tipo di foglio.
+    indice(&mut d);
+    d.key(Key::Left, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+    assert_eq!(d.active_app(), Some(AppKind::Documents), "Nuovo foglio parte dal documento");
+    // Un file aperto va nei Recenti, che diventano la prima scelta.
+    let leggimi = d.fs.lookup(d.fs.docs, "Leggimi.txt").unwrap();
+    d.open_file(leggimi);
+    indice(&mut d);
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.wins.last().unwrap().app.title(&d.fs), "Leggimi.txt", "Recenti: il foglio di prima");
+    // Scrivere usa la stessa ricerca di Cerca: un pannello delle Impostazioni si apre da solo.
+    indice(&mut d);
+    d.type_text("tastiera");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.active_app(), Some(AppKind::Settings));
+    assert_eq!(d.wins.last().unwrap().app.title(&d.fs), "Tastiera e scorciatoie");
+    // Esc torna indietro; ↓ non esce dall'elenco.
+    indice(&mut d);
+    for _ in 0..40 {
+        d.key(Key::Down, Mods::NONE);
+    }
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+}

@@ -354,6 +354,28 @@ fn main() {
         d.right(r.cx(), r.cy());
         shot(&mut d, &dir, "desk_orizzonte_menu");
     }
+    if want("indice") {
+        // Indice: categorie in fila, voci in colonna; scrivere usa la ricerca di Cerca.
+        let mut d = new(10);
+        let docs = d.fs.docs;
+        for n in ["Presentazione.odp", "Bilancio 2026.ods", "Lista della spesa.txt", "Leggimi.txt"] {
+            if let Some(f) = d.fs.lookup(docs, n) {
+                d.fs.touch_recent(f);
+            }
+        }
+        d.open(AppKind::Files, Some(docs));
+        d.show(Overlay::Launcher);
+        shot(&mut d, &dir, "desk_indice");
+        d.key(Key::Right, Mods::NONE);
+        shot(&mut d, &dir, "desk_indice_nuovo");
+        for _ in 0..3 {
+            d.key(Key::Right, Mods::NONE);
+        }
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "desk_indice_comandi");
+        type_in(&mut d, "copia");
+        shot(&mut d, &dir, "desk_indice_cerca");
+    }
     if want("nuovo") {
         // File alla Dolphin: dettagli ad albero, terminale integrato, filtro.
         let mut d = new(10);
