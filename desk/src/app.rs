@@ -507,4 +507,9 @@ pub trait App {
     fn autosave(&mut self, _cx: &mut Ctx) -> Option<Id> {
         None
     }
+    /// Zona libera dell'intestazione: al massimo 3 verbi dell'app, che il sistema disegna al centro
+    /// dell'intestazione con parola e segno; un clic fa come la stessa voce del ☰ (`menu`).
+    fn head(&self) -> Vec<MenuItem> {
+        Vec::new()
+    }
 }

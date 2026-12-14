@@ -26,7 +26,7 @@ pub(super) struct Aiuto {
 }
 
 /// Parti fisse del sistema, per «Che cos'è?»: nome, tasto, cosa fa.
-const PARTS: [(&str, &str, &str); 9] = [
+const PARTS: [(&str, &str, &str); 10] = [
     ("Barra del sistema", "", "L'ora, lo stato e le impostazioni rapide. Le app non ci disegnano."),
     ("Sigillo", "Ctrl W", "Chiude il foglio e ne sigilla una versione: «Annulla» lo riapre com'era per 8 secondi. Tenuto premuto apre il menu del foglio."),
     ("Angolo piegato", "", "Posa il foglio sull'Orizzonte: la sua linguetta lo riporta davanti."),
@@ -36,6 +36,7 @@ const PARTS: [(&str, &str, &str); 9] = [
     ("Riga in fondo", "", "A sinistra i tasti dei comandi usati dal menu, al centro l'eco dell'ultimo, a destra lo stato del foglio."),
     ("Indice", "Super", "App, fogli recenti e comandi, con la ricerca."),
     ("Glifo", "", "Il documento del foglio: nome, posto e sigilli. Da qui si torna a una versione di prima."),
+    ("Fascicolo", "", "Fogli uniti in una cornice, una linguetta ciascuno: un clic porta davanti quel foglio. Trascina un foglio sull'intestazione di un altro per unirli; «Separa dal fascicolo», nel menu del foglio, lo stacca."),
 ];
 
 impl Desk {
@@ -188,8 +189,12 @@ impl Desk {
                     2
                 } else if self.menu_button(&f).is_some_and(|m| m.inset(-2).contains(x, y)) {
                     3
-                } else if seal && self.glyph_rect(&f).inset(-4).contains(x, y) {
-                    8
+                } else if let Some(h) = self.head_at(i, x, y).filter(|_| seal) {
+                    match h {
+                        fogli::Head::Glyph => 8,
+                        fogli::Head::Verb(_) => 5,
+                        _ => 9,
+                    }
                 } else {
                     4
                 })
@@ -215,8 +220,16 @@ impl Desk {
     /// verbi principali (prima quelli del sistema, al loro posto fisso), ciascuno con il tasto.
     fn explain(&mut self, x: i32, y: i32) -> (String, String, Vec<String>) {
         let tr = |s: &str| String::from(crate::lang::tr(s));
-        let row = if matches!(self.overlay, Overlay::Menu(_) | Overlay::Context) { self.menu_rows().into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, i)| i) } else { None };
-        if let Some(it) = row.map(|i| &self.menu_items[i]).filter(|it| it.id != 0) {
+        let row = if matches!(self.overlay, Overlay::Menu(_) | Overlay::Context) {
+            self.menu_rows().into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, i)| self.menu_items[i].clone())
+        } else {
+            // Un verbo della zona libera si spiega come la stessa voce del menu.
+            self.win_at(x, y).and_then(|i| match self.head_at(i, x, y) {
+                Some(fogli::Head::Verb(it)) => Some(it),
+                _ => None,
+            })
+        };
+        if let Some(it) = row.filter(|it| it.id != 0) {
             let mut v = vec![tr(if it.hint().is_empty() { "Una voce del menu." } else { it.hint() })];
             if !it.enabled {
                 v.push(tr("Ora non si può usare."));

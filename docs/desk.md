@@ -87,7 +87,11 @@ Il lavoro si salva da solo (fase 6): Testo e Documenti scrivono il documento dop
 chiusura e prima di spegnere o bloccare; i testi di Documenti vanno anche su disco. Non c'è «Salva»:
 Ctrl+S e la chiusura **sigillano** una versione (fino a 8 per documento) e il clic sul **glifo**
 dell'intestazione (o «Informazioni» nel menu del foglio) apre il foglietto con nome, posto, sigilli
-(si torna a una versione e com'era resta sigillato) e permessi.
+(si torna a una versione e com'era resta sigillato) e permessi. Al centro dell'intestazione la **zona
+libera**: fino a 3 verbi dell'app con segno e parola (Anteprima: ruota e zoom). Un foglio trascinato
+sull'intestazione di un altro fa un **fascicolo**: una linguetta per foglio (6, poi «+N»), il clic porta
+davanti quel foglio nella stessa cornice. Da tastiera: Alt+Spazio › «Unisci al foglio dietro» e
+«Separa dal fascicolo».
 
 ## 4. Cosa manca (onestamente)
 
