@@ -1239,3 +1239,44 @@ fn terracotta_solo_per_l_attenzione_e_sera_calda() {
     let l = |c: u32| (c >> 16 & 255) * 2 + (c >> 8 & 255) * 7 + (c & 255);
     assert!(l(t.accent & 0xFFFFFF) > l(t.window & 0xFFFFFF) + 300 && l(t.accent & 0xFFFFFF) < 1600);
 }
+
+#[test]
+fn il_lavoro_si_salva_da_solo_e_chiudere_sigilla() {
+    let mut d = desk(1280, 800);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    d.open(AppKind::Editor, None);
+    d.settle();
+    for c in "Spesa".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    // Nessun «Salva»: dopo una pausa il foglio è un file in Documenti.
+    let t = d.now + 1600;
+    d.tick(t);
+    let f = d.fs.lookup(d.fs.docs, "Senza titolo.txt").expect("salvato da solo");
+    assert_eq!(d.fs.node(f).kind, Kind::Text("Spesa".into()));
+    // Ctrl+S sigilla una versione (con l'eco); chiudere salva e sigilla com'è ora.
+    d.key(Key::Char('s'), ctrl);
+    assert!(d.aiuto_view().0.is_some_and(|e| e.starts_with("Sigillato alle")));
+    d.key(Key::Char('!'), Mods::NONE);
+    d.key(Key::Char('w'), ctrl);
+    assert_eq!((d.fs.node(f).kind.clone(), d.fs.seals_of(f).len()), (Kind::Text("Spesa!".into()), 2));
+    // Il glifo apre il foglietto: posto e sigilli; il più vecchio rimette «Spesa».
+    let id = d.open(AppKind::Editor, Some(f));
+    d.settle();
+    render(&mut d);
+    let (fr, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
+    d.click(fr.x + hh, fr.y + hh / 2);
+    let rows = d.menu_view();
+    assert!(rows.iter().any(|r| r.1 == "In Documenti"), "{rows:?}");
+    let seals: Vec<Rect> = rows.iter().filter(|r| r.1.starts_with("Oggi")).map(|r| r.0).collect();
+    assert_eq!(seals.len(), 2);
+    d.click(seals[1].cx(), seals[1].cy());
+    assert_eq!(d.fs.node(f).kind, Kind::Text("Spesa".into()));
+    // Com'era resta sigillato: si torna sempre indietro.
+    assert!(d.fs.seals.iter().any(|s| s.0 == f && s.2 == Kind::Text("Spesa!".into())));
+    // Un foglio nuovo chiuso vuoto non lascia file.
+    let n = d.fs.children(d.fs.docs).len();
+    let e = d.open(AppKind::Editor, None);
+    d.close(e);
+    assert_eq!(d.fs.children(d.fs.docs).len(), n);
+}

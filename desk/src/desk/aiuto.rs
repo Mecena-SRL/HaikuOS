@@ -26,15 +26,16 @@ pub(super) struct Aiuto {
 }
 
 /// Parti fisse del sistema, per «Che cos'è?»: nome, tasto, cosa fa.
-const PARTS: [(&str, &str, &str); 8] = [
+const PARTS: [(&str, &str, &str); 9] = [
     ("Barra del sistema", "", "L'ora, lo stato e le impostazioni rapide. Le app non ci disegnano."),
-    ("Sigillo", "Ctrl W", "Chiude il foglio: «Annulla» lo riapre com'era per 8 secondi. Tenuto premuto apre il menu del foglio."),
+    ("Sigillo", "Ctrl W", "Chiude il foglio e ne sigilla una versione: «Annulla» lo riapre com'era per 8 secondi. Tenuto premuto apre il menu del foglio."),
     ("Angolo piegato", "", "Posa il foglio sull'Orizzonte: la sua linguetta lo riporta davanti."),
     ("Comandi", "", "Tutti i comandi del foglio: in cima i frequenti, fermi per tutta la sessione, poi «Cerca un comando»."),
     ("Intestazione", "Alt Spazio", "Trascina per spostare il foglio, doppio clic per ingrandirlo. Il tasto destro apre il menu del foglio."),
     ("Barra dei comandi", "", "I comandi dell'app, con icona e parola."),
     ("Riga in fondo", "", "A sinistra i tasti dei comandi usati dal menu, al centro l'eco dell'ultimo, a destra lo stato del foglio."),
     ("Indice", "Super", "App, fogli recenti e comandi, con la ricerca."),
+    ("Glifo", "", "Il documento del foglio: nome, posto e sigilli. Da qui si torna a una versione di prima."),
 ];
 
 impl Desk {
@@ -187,6 +188,8 @@ impl Desk {
                     2
                 } else if self.menu_button(&f).is_some_and(|m| m.inset(-2).contains(x, y)) {
                     3
+                } else if seal && self.glyph_rect(&f).inset(-4).contains(x, y) {
+                    8
                 } else {
                     4
                 })

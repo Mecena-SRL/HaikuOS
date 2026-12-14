@@ -23,6 +23,8 @@ mod heap;
 mod virtio_input;
 mod vinput;
 mod fb;
+#[cfg(feature = "desk")]
+mod deskmode;
 mod vsound;
 #[allow(dead_code)]
 #[path = "../../sim/src/phone_power.rs"]
@@ -544,6 +546,11 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     let mut pw = phone_power::PhonePower::with_timeouts(now(), off_ms, susp_ms);
     const SFONDO: u32 = 0x0020_2020;
     match vinput::init(fb::W as u32, fb::H as u32) {
+        #[cfg(feature = "desk")]
+        Some(tablet) if schermo => {
+            puts("[ok] scrivania ARM64: avvio\n");
+            deskmode::run(tablet)
+        }
         Some(tablet) => {
             puts("[ok] virtio-input: tablet trovato\n");
             let mut touch = Chan::<mkdev::Touch, 8, 1>::new(mkdev::Touch(tablet));

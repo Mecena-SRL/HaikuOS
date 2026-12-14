@@ -52,6 +52,8 @@ pub struct Win {
     pub home_space: Option<usize>,
     /// File o cartella con cui si è aperta (per ritrovare i tavoli dopo lo spegnimento).
     pub file: Option<Id>,
+    /// Documento che il foglio salva da solo e sigilla (`App::autosave`).
+    pub doc: Option<Id>,
     anim: Option<WinAnim>,
 }
 
@@ -256,6 +258,7 @@ pub struct Desk {
     menu_row: bool,
     /// Riga in fondo, frequenti del ☰ e «Che cos'è?» (`aiuto.rs`).
     aiuto: aiuto::Aiuto,
+    fogli: fogli::Fogli,
     right: bool,
     ctx_target: u8,
     pub query: ui::TextField,
@@ -339,6 +342,9 @@ macro_rules! ctx {
         }
     };
 }
+
+// Dopo `ctx!`, che usa.
+mod fogli;
 
 /// Curva di movimento: uscita morbida, con leggero rimbalzo se la molla è attiva (q090). 0..=1024.
 fn ease(t: i32, spring: bool) -> i32 {
@@ -427,6 +433,7 @@ impl Desk {
             menu_veil: false,
             menu_row: false,
             aiuto: Default::default(),
+            fogli: Default::default(),
             right: false,
             ctx_target: 0,
             query: ui::TextField::default(),
@@ -691,8 +698,9 @@ impl Desk {
         self.next_id += 1;
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved: None, home_space: None, file, anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved: None, home_space: None, file, doc: None, anim });
         self.mru.push(id);
+        self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
             self.bounce.push((k, self.now));
         }
@@ -712,6 +720,7 @@ impl Desk {
     }
 
     pub fn close(&mut self, id: u32) {
+        self.seal_on_close(id);
         if let Some(i) = self.index(id) {
             if self.cfg.anim_ms > 0 {
                 self.wins[i].anim = Some(WinAnim { kind: AnimKind::Close, t0: self.now, icon: Rect::default() });
@@ -1008,6 +1017,10 @@ impl Desk {
     }
 
     pub fn notify(&mut self, app: AppKind, title: &str, body: &str) {
+        // Lo stesso avviso di fila (un disco che non risponde a ogni salvataggio) si mostra una volta.
+        if self.notifs.first().is_some_and(|o| o.app == app && o.title == title && o.body == body) {
+            return;
+        }
         let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
         if !self.focus_mode {
             self.toasts.push((n.clone(), self.now));
@@ -1044,6 +1057,7 @@ impl Desk {
     }
 
     pub fn lock(&mut self) {
+        self.save_all();
         self.overlay = Overlay::Lock;
         self.reset_pw = None;
         // Bloccare lo schermo chiude anche la conferma dell'amministratore.
@@ -1369,6 +1383,7 @@ impl Desk {
             self.media.cmd = 0;
         }
         self.process_reqs();
+        self.save_due();
         let _ = dt;
         if let Some(t0) = self.cap_flash {
             if now.wrapping_sub(t0) > 400 {
@@ -1851,9 +1866,8 @@ impl Desk {
             v.push(MenuItem::sep());
         }
         v.push(MenuItem::new("Cerca un comando…", "", 43).sym(Sym::Search));
-        // File e Terminale hanno già la loro «Nuova finestra».
-        if k == AppKind::Editor {
-            v.push(MenuItem::new("Nuova finestra", "Ctrl N", 11).sym(Sym::Plus));
+        if self.wins[i].doc.is_some() {
+            v.push(MenuItem::new("Sigilla una versione", "Ctrl S", 44).sym(Sym::Check));
         }
         for (title, items) in menus {
             v.push(MenuItem::sep());
@@ -2075,10 +2089,16 @@ impl Desk {
                     return;
                 }
                 if let Some(mb) = self.menu_button(&f).filter(|m| head && m.inset(-2).contains(x, y)) {
+                    self.autosave(id);
+                    let Some(i) = self.index(id) else { return };
                     let items = self.hamburger_items(i);
                     let ax = if self.cfg.buttons_left { mb.x } else { mb.r() - 220 };
                     self.open_context(items, ax, mb.b() + 4, Some(id));
                     return;
+                }
+                // Glifo: il foglietto del documento (nome, posto, sigilli).
+                if head && self.seal() && self.glyph_rect(&f).inset(-4).contains(x, y) {
+                    return self.sheet_card(id);
                 }
                 let tool = self.wins[i].app.has_toolbar() && if self.seal() { !head } else { matches!(self.cfg.title, TitleAlign::Toolbar | TitleAlign::Center) };
                 if tool {
@@ -2088,7 +2108,7 @@ impl Desk {
                     };
                     if consumed {
                         self.process_reqs();
-                        return;
+                        return self.touched(id);
                     }
                 }
                 if clicks >= 2 {
@@ -2109,7 +2129,7 @@ impl Desk {
             }
             self.drag = Drag::App { id };
             self.process_reqs();
-            return;
+            return self.touched(id);
         }
         // Scrivania: icone.
         self.desk_sel = None;
@@ -2542,13 +2562,14 @@ impl Desk {
         // Tasti chiesti dall'app attiva (KDE, GNOME): prima l'app, poi il sistema.
         if self.overlay == Overlay::None {
             if let Some(i) = self.top_index().filter(|&i| self.wins[i].app.claims(k, m)) {
+                let id = self.wins[i].id;
                 let used = {
                     let mut cx = ctx!(self);
                     self.wins[i].app.key(&mut cx, k, m)
                 };
                 self.process_reqs();
                 if used {
-                    return;
+                    return self.touched(id);
                 }
             }
         }
@@ -2766,13 +2787,17 @@ impl Desk {
                     _ => {}
                 }
             }
+            // Ctrl+S: il lavoro è già salvato; il sistema sigilla una versione del documento.
+            if cmd && !m.shift && !m.alt && k == Key::Char('s') && self.seal_win(id) {
+                return;
+            }
             let used = {
                 let mut cx = ctx!(self);
                 self.wins[i].app.key(&mut cx, k, m)
             };
             self.process_reqs();
             if used {
-                return;
+                return self.touched(id);
             }
             if k == Key::F(11) {
                 return self.toggle_full(id);
@@ -3099,6 +3124,7 @@ impl Desk {
             }
             3 | 6 => self.lock(),
             4 | 5 => {
+                self.save_all();
                 if let Some(p) = self.power {
                     p(id == 4);
                 }
@@ -3150,8 +3176,28 @@ impl Desk {
                     self.wins[i].space = self.space + 1;
                 }
             }
-            // Informazioni sul foglio o sull'app: per ora i suoi permessi (Impostazioni › Privacy).
-            26 => self.open_settings("permessi"),
+            // Informazioni sul foglio: il foglietto col documento, i sigilli e i permessi.
+            26 => {
+                if let Some(t) = tgt {
+                    self.sheet_card(t);
+                }
+            }
+            27 => {
+                if let Some(d) = tgt.and_then(|t| self.index(t)).and_then(|i| self.wins[i].doc).and_then(|f| self.fs.get(f)).map(|n| n.parent) {
+                    self.open(AppKind::Files, Some(d));
+                }
+            }
+            28 => self.open_settings("permessi"),
+            44 => {
+                if let Some(t) = tgt {
+                    self.seal_win(t);
+                }
+            }
+            fogli::UNSEAL..=52 => {
+                if let Some(t) = tgt {
+                    self.unseal_win(t, (id - fogli::UNSEAL) as usize);
+                }
+            }
             42 => self.ask(),
             43 => {
                 self.show_overlay(Overlay::Launcher);
@@ -3232,8 +3278,10 @@ impl Desk {
                 // Voce dell'app.
                 let owner = self.menu_owner.or(top);
                 if let Some(i) = owner.and_then(|o| self.index(o)) {
+                    let wid = self.wins[i].id;
                     let mut cx = ctx!(self);
                     self.wins[i].app.menu(&mut cx, id);
+                    self.touched(wid);
                 }
                 self.process_reqs();
             }
@@ -4360,7 +4408,11 @@ impl Desk {
                     f.x
                 };
                 p.fill(Rect::new(lx, f.y + hh - 1, f.r() - lx, 1), th.sep);
-                draw_app(p, cx.icons, self.wins[i].app.kind().icon(), Rect::new(x0, f.y + (hh - ik) / 2, ik, ik));
+                let g = Rect::new(x0, f.y + hh / 4, ik, ik);
+                if g.inset(-4).contains(self.mx, self.my) && p.s >= 200 {
+                    p.rrect(g.inset(-4), 4, th.hover);
+                }
+                draw_app(p, cx.icons, self.wins[i].app.kind().icon(), g);
                 p.title_fit(x0 + ik + 8, f.y + (hh - ts * 5 / 4) / 2, ts, &t, if focus { th.text } else { th.text3 }, maxw);
                 if has_tool {
                     let row = Rect::new(f.x, f.y + hh, f.w, tbh - hh);
