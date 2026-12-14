@@ -57,11 +57,23 @@ Primo passo (fatto):
   riga in fondo senza tasti (eco e stato), nessuna freccia senza puntatore (`draw_pointer`).
 - `Ctx::forma`: un'app la usa solo per disporre il proprio contenuto, mai per cambiare nomi o verbi.
 
-Prossimi passi: verbi dell'app in basso sul telefono; fuoco ben visibile e tasti del pad nella riga in
-fondo sulla console; resa a caratteri (la pittura registra anche una griglia di celle, mandata sulla
-seriale; F10 ☰, Maiusc+F10 menu, Ctrl+Spazio Indice).
+Secondo passo (fatto):
 
-Prove: `desk/tests/desk.rs` `la_forma_segue_schermo_e_ingressi`; anteprime `preview W H DIR forme`
-(con `HAIKU_TOUCH=1` per il tocco) a 360×720, 768×1024, 1280×800, 480×272; schermate
+- Telefono a tocco (`Desk::pollice`): i verbi della zona libera (`App::head`) scendono in una barra in
+  fondo al foglio, con segno e parola (`paint_head`; `foot_h` = `status_h` + `thumb_h`; `press` li
+  prende dalla cache `Win::head`). Senza tocco (PSP col mouse) restano nell'intestazione.
+- **Alt da solo** apre il ☰ del foglio davanti (`Desk::lone`, `hamburger`), come la barra dei menu di
+  Windows e KDE: tutti i verbi si raggiungono da tastiera e dal pad.
+- Console: niente freccia, riga in fondo coi tasti del pad (A Scegli, B Indietro, Start Menu). Il pad
+  arriva alla scrivania come tasti (regola per i driver, ancora da scrivere): croce = frecce, A = Invio, tenere A = tasto Menu, B = Esc, tenere B =
+  Super (Indice), Start = Alt da solo (☰), Select = Super+Spazio (Cerca), L/R = Alt+Maiusc+Tab/Alt+Tab.
+
+Prossimo passo: resa a caratteri (la pittura registra anche una griglia di celle, mandata sulla
+seriale; F10 ☰, Maiusc+F10 menu, Ctrl+Spazio Indice). Da fare poi: gesti del tocco (Indietro dal
+bordo, tocco lungo), fuoco ben visibile anche dentro le app per la TV.
+
+Prove: `desk/tests/desk.rs` `la_forma_segue_schermo_e_ingressi`,
+`sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu`; anteprime `preview W H DIR forme`
+(con `HAIKU_TOUCH=1` per il tocco, `HAIKU_PAD=1` per la console) a 360×720, 768×1024, 1280×800, 480×272; schermate
 `design/screens/identity/forme-*.png` (`forme-psp-kernel.png` dal kernel in QEMU). PSP simulata alle 12:
-riapertura 667 ms per 9 app (prima 713), PC 378 ms come prima.
+riapertura 673 ms per 9 app (667 dopo il primo passo, 713 prima), PC 378 ms come prima.

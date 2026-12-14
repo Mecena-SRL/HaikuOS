@@ -231,16 +231,29 @@ impl Desk {
         let (a, z) = paper.map_or((f.x, f.x), |r: Rect| (r.x, r.r()));
         p.fill(Rect::new(f.x, f.y + hh - 1, a - f.x, 1), th.sep);
         p.fill(Rect::new(z, f.y + hh - 1, f.r() - z, 1), th.sep);
-        // Zona libera, al centro del foglio se c'è posto.
-        let zone = Rect::new(x + 8, f.y, end - x - 8, hh);
-        let short = sum(&full) > zone.w + gap;
-        let mut w = if short { icon } else { full };
-        while sum(&w) > zone.w + gap && w.pop().is_some() {}
-        let total = sum(&w) - gap;
+        // Zona libera, al centro del foglio se c'è posto; sul telefono in fondo, sotto il pollice.
+        let even;
+        let (zone, w, short) = if self.pollice() && !verbs.is_empty() {
+            let (zone, cw) = (Rect::new(f.x, f.b() - hh, f.w, hh), f.w / verbs.len() as i32 - gap);
+            p.fill(zone, th.toolbar);
+            p.fill(Rect::new(f.x, zone.y, f.w, 1), th.sep);
+            even = vec![cw; verbs.len()];
+            (zone, &even[..], full.iter().any(|&w| w > cw))
+        } else {
+            let zone = Rect::new(x + 8, f.y, end - x - 8, hh);
+            let short = sum(&full) > zone.w + gap;
+            (zone, if short { &icon[..] } else { &full[..] }, short)
+        };
+        let mut k = w.len();
+        while k > 0 && sum(&w[..k]) > zone.w + gap {
+            k -= 1;
+        }
+        let w = &w[..k];
+        let total = sum(w) - gap;
         let mut vx = (f.x + (f.w - total) / 2).min(zone.r() - total).max(zone.x);
         let mut tip = None;
-        for (v, &vw) in verbs.iter().zip(&w) {
-            let r = Rect::new(vx, f.y + (hh - b) / 2, vw, b);
+        for ((v, &vw), &fw) in verbs.iter().zip(w).zip(&full) {
+            let r = Rect::new(vx, zone.y + (hh - b) / 2, vw, b);
             vx += vw + gap;
             let c = if v.enabled && focus { th.text } else { th.text3 };
             if v.enabled && hot(&r) {
@@ -254,7 +267,7 @@ impl Desk {
                 }
                 .map(|s| (r, s));
             }
-            let mut tx = r.x + 8;
+            let mut tx = r.x + 8 + (r.w - fw).max(0) / 2;
             if let Some(s) = v.sym {
                 let sx = if short { r.x + (r.w - ik) / 2 } else { tx };
                 draw_sym(p, &mut self.icons, s, Rect::new(sx, r.y + (b - ik) / 2, ik, ik), c);
@@ -275,7 +288,9 @@ impl Desk {
     pub(super) fn paint_tip(&self, p: &mut Painter, (r, s): (Rect, String)) {
         let fs = self.th.fs_small;
         let w = p.text_w(fs, &s) + 16;
-        let t = Rect::new(r.cx() - w / 2, r.b() + 6, w, fs + 12);
+        // Sotto il verbo, o sopra se è in fondo allo schermo (telefono).
+        let y = if r.b() + fs + 18 > self.h { r.y - fs - 18 } else { r.b() + 6 };
+        let t = Rect::new(r.cx() - w / 2, y, w, fs + 12);
         self.paper(p, t, 6);
         p.text(t.x + 8, t.y + 6, fs, &s, self.th.text);
     }

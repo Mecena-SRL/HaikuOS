@@ -226,7 +226,8 @@ pub struct Desk {
     pub my: i32,
     left: bool,
     pub mods: Mods,
-    super_alone: bool,
+    /// Modificatore premuto da solo: 1 Super (Indice), 2 Alt (☰ del foglio davanti).
+    lone: u8,
     corner_armed: bool,
     /// Ctrl+↓: Mission Control solo con le finestre di un'app (Mac).
     expose: Option<AppKind>,
@@ -411,7 +412,7 @@ impl Desk {
             my: h / 2,
             left: false,
             mods: Mods::NONE,
-            super_alone: false,
+            lone: 0,
             corner_armed: false,
             expose: None,
             last_click: (0, 0, 0, 0),
@@ -1678,21 +1679,28 @@ impl Desk {
         match ev {
             Event::Key(k, m) => {
                 self.mods = m;
-                self.super_alone = false;
+                self.lone = 0;
                 self.key(k, m)
             }
             Event::ModsDown(m) => {
-                self.super_alone = m.sup && !self.mods.sup && !m.ctrl && !m.alt && !m.shift;
+                let only = |a: bool, b: bool| a && !b && [m.sup, m.alt, m.ctrl, m.shift].iter().filter(|&&x| x).count() == 1;
+                self.lone = if only(m.sup, self.mods.sup) { 1 } else if only(m.alt, self.mods.alt) { 2 } else { 0 };
                 self.mods = m;
             }
             Event::ModsUp(m) => {
-                if self.super_alone && !m.sup && !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
-                    self.super_alone = false;
-                    self.mods = m;
-                    return self.indice();
-                }
-                self.super_alone = false;
+                let lone = core::mem::take(&mut self.lone);
                 self.mods = m;
+                if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
+                    if lone == 1 && !m.sup {
+                        return self.indice();
+                    }
+                    // Alt da solo: il ☰ del foglio davanti, come la barra dei menu di Windows e KDE.
+                    if lone == 2 && !m.alt && self.overlay == Overlay::None {
+                        if let Some(i) = self.top_index() {
+                            return self.hamburger(self.wins[i].id);
+                        }
+                    }
+                }
                 if self.overlay == Overlay::Switcher && !m.sup && !m.alt && !m.ctrl {
                     self.commit_switch();
                 }
@@ -1704,7 +1712,7 @@ impl Desk {
                 self.pointer(x, y);
             }
             Event::Button { left, right, .. } => {
-                self.super_alone = false;
+                self.lone = 0;
                 if right && !self.right {
                     self.right_click(self.mx, self.my);
                 }
@@ -1920,6 +1928,16 @@ impl Desk {
             r = r.union(&m);
         }
         r.w + 20
+    }
+
+    /// ☰ del foglio `id`: dal clic, da Alt da solo o da Start sul pad (docs/forme.md).
+    fn hamburger(&mut self, id: u32) {
+        self.autosave(id);
+        let Some(i) = self.index(id) else { return };
+        let Some(mb) = self.menu_button(&self.wins[i].frame) else { return };
+        let items = self.hamburger_items(i);
+        let ax = if self.cfg.buttons_left { mb.x } else { mb.r() - 220 };
+        self.open_context(items, ax, mb.b() + 4, Some(id));
     }
 
     /// Menu dell'app, appiattito per il pulsante ☰ (titoli di sezione non selezionabili).
@@ -2162,13 +2180,8 @@ impl Desk {
                     }
                     return;
                 }
-                if let Some(mb) = self.menu_button(&f).filter(|m| head && m.inset(-2).contains(x, y)) {
-                    self.autosave(id);
-                    let Some(i) = self.index(id) else { return };
-                    let items = self.hamburger_items(i);
-                    let ax = if self.cfg.buttons_left { mb.x } else { mb.r() - 220 };
-                    self.open_context(items, ax, mb.b() + 4, Some(id));
-                    return;
+                if self.menu_button(&f).is_some_and(|m| head && m.inset(-2).contains(x, y)) {
+                    return self.hamburger(id);
                 }
                 // Glifo (il foglietto del documento), linguette del fascicolo, verbi della zona libera.
                 if let Some(h) = self.head_at(i, x, y).filter(|_| head && self.seal()) {
@@ -2195,6 +2208,10 @@ impl Desk {
                 return;
             }
             if y >= f.b() - self.foot_h(i) {
+                // Sul telefono i verbi dell'app stanno in fondo, sotto il pollice.
+                if let Some(h) = self.head_at(i, x, y) {
+                    return self.head_click(id, h);
+                }
                 return;
             }
             {
