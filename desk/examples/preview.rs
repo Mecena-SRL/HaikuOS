@@ -338,6 +338,22 @@ fn main() {
         type_in(&mut d, "screenshot");
         shot(&mut d, &dir, "desk_cerca_cattura");
     }
+    if want("orizzonte") {
+        // Orizzonte: una linguetta per foglio del tavolo (il ridotto attenuato), preferiti a sinistra.
+        let mut d = new(10);
+        let docs = d.fs.docs;
+        let leggimi = d.fs.lookup(docs, "Leggimi.txt");
+        d.open(AppKind::Files, Some(docs));
+        let t = d.open(AppKind::Terminal, None);
+        d.open(AppKind::Music, None);
+        let e = d.open(AppKind::Editor, leggimi);
+        d.minimize(t);
+        d.settle();
+        shot(&mut d, &dir, "desk_orizzonte");
+        let r = d.horizon_tab(e).unwrap();
+        d.right(r.cx(), r.cy());
+        shot(&mut d, &dir, "desk_orizzonte_menu");
+    }
     if want("nuovo") {
         // File alla Dolphin: dettagli ad albero, terminale integrato, filtro.
         let mut d = new(10);

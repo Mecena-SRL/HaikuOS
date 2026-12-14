@@ -109,15 +109,21 @@ impl Fonts {
     }
 
     fn render(&self, face: Face, ch: char, px: i32, weight: Weight) -> Option<Glyph> {
-        let f = self.font(face)?;
+        let mut f = self.font(face)?;
         let mut gid = f.glyph_id(ch as u32);
         if gid == 0 {
-            // Sostituzioni comuni per caratteri non presenti.
-            gid = f.glyph_id(match ch {
-                '’' | '‘' => '\'' as u32,
-                '“' | '”' => '"' as u32,
-                _ => '?' as u32,
-            });
+            // Frecce e simboli che il carattere non ha (tasti nei menu): dal monospazio, se li ha.
+            if let Some(m) = self.mono.as_ref().filter(|m| m.glyph_id(ch as u32) != 0) {
+                f = m;
+                gid = m.glyph_id(ch as u32);
+            } else {
+                // Sostituzioni comuni per caratteri non presenti.
+                gid = f.glyph_id(match ch {
+                    '’' | '‘' => '\'' as u32,
+                    '“' | '”' => '"' as u32,
+                    _ => '?' as u32,
+                });
+            }
         }
         let sc = px as f32 / f.upem as f32;
         let adv = f.advance(gid) as f32 * sc;
