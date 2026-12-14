@@ -12,8 +12,11 @@ haiku-elfload = { path = "../elfload" }
 haiku-caps = { path = "../caps" }
 haiku-sched = { path = "../sched" }
 haiku-memcore = { path = "../memcore" }
+haiku-desk = { path = "../desk", optional = true }
 
 [features]
+# La scrivania di HaikuOS al posto della prova del tocco (heap grande: servono 256 MB di RAM). Si comanda col tablet.
+desk = ["dep:haiku-desk"]
 # Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
 # Prova in QEMU: tempi di alimentazione brevi (schermo spento dopo 1 s, sospensione dopo 3 s).

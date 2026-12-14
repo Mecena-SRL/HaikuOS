@@ -101,6 +101,13 @@ pub fn init() -> bool {
     }
 }
 
+/// Tutti i pixel dello schermo (XRGB8888), per chi disegna da sé (la scrivania).
+#[cfg(feature = "desk")]
+pub fn pixels() -> &'static mut [u32] {
+    // SAFETY: PIX è una regione statica usata solo dal core di avvio; QEMU la legge come schermo.
+    unsafe { core::slice::from_raw_parts_mut(addr_of_mut!(PIX) as *mut u32, W * H) }
+}
+
 pub fn fill(color: u32) {
     unsafe {
         let p = addr_of_mut!(PIX) as *mut u32;

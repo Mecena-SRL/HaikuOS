@@ -10,8 +10,10 @@ struct Table([u64; 512]);
 static mut L1: Table = Table([0; 512]);
 /// RAM 1..2 GB a blocchi da 2 MB.
 static mut L2: Table = Table([0; 512]);
-/// I 2 MB dove inizia l'immagine del kernel (linker.ld), a pagine da 4 KB.
-static mut L3: Table = Table([0; 512]);
+/// I primi `L3N` x 2 MB dell'immagine del kernel (linker.ld), a pagine da 4 KB: con la scrivania
+/// testo e rodata superano i 2 MB. Oltre, la RAM resta a blocchi da 2 MB (scrivibili, non eseguibili).
+const L3N: usize = 8;
+static mut L3: [Table; L3N] = [EMPTY; L3N];
 const IMAGE: u64 = 0x4020_0000;
 
 extern "C" {
@@ -44,17 +46,19 @@ pub fn enable() -> bool {
         const NORMAL: u64 = 1 << 2;
         const RO: u64 = 0b10 << 6;
         const TABLE: u64 = 0b11;
-        let (l2, l3) = (&mut *addr_of_mut!(L2), &mut *addr_of_mut!(L3));
+        let (l2, l3s) = (&mut *addr_of_mut!(L2), &mut *addr_of_mut!(L3));
         for (i, e) in l2.0.iter_mut().enumerate() {
             *e = 0x4000_0000 + (i as u64) * (2 << 20) | BLOCK | AF | SH_INNER | NORMAL | UXN_PXN;
         }
         let (text_end, ro_end) = (addr_of!(__text_end) as u64, addr_of!(__rodata_end) as u64);
-        for (i, e) in l3.0.iter_mut().enumerate() {
-            let a = IMAGE + i as u64 * 4096;
-            let perm = if a < text_end { RO | (1 << 54) } else if a < ro_end { RO | UXN_PXN } else { UXN_PXN };
-            *e = a | TABLE | AF | SH_INNER | NORMAL | perm;
+        for (t, l3) in l3s.iter_mut().enumerate() {
+            for (i, e) in l3.0.iter_mut().enumerate() {
+                let a = IMAGE + (t * 512 + i) as u64 * 4096;
+                let perm = if a < text_end { RO | (1 << 54) } else if a < ro_end { RO | UXN_PXN } else { UXN_PXN };
+                *e = a | TABLE | AF | SH_INNER | NORMAL | perm;
+            }
+            l2.0[(((IMAGE >> 21) & 511) as usize) + t] = l3 as *const Table as u64 | TABLE;
         }
-        l2.0[((IMAGE >> 21) & 511) as usize] = l3 as *const Table as u64 | TABLE;
         *l1.add(1) = l2 as *const Table as u64 | TABLE;
         let mair: u64 = 0xFF00;
         // T0SZ=25 (39 bit), TG0=4 KB, IRGN0/ORGN0=WB, SH0=inner, EPD1=1, IPS=40 bit.
