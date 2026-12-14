@@ -6,7 +6,7 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
-mod draw;
+pub mod draw;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -81,25 +81,58 @@ pub enum Bar {
     Line,
 }
 
-/// Una modifica: in `at` il testo `old` è diventato `new`; cursore e ancora di prima.
-struct Edit {
+/// Dati che seguono il testo, come gli stili di Documenti; il Testo semplice usa `()`.
+/// Ogni cambio del testo passa da qui, così annulla, ripeti e appunti li portano con sé.
+pub trait Side {
+    /// Dati di un pezzo di testo.
+    type Cut: Clone + Default;
+    /// Dati del testo fra `a` e `b`.
+    fn cut(&self, a: Pos, b: Pos) -> Self::Cut;
+    /// Dati per `s` scritto al posto di `[a, b)`.
+    fn fresh(&self, a: Pos, b: Pos, s: &str) -> Self::Cut;
+    /// Dati per incollare in `a` un pezzo copiato con `c`.
+    fn paste(&self, _a: Pos, c: &Self::Cut) -> Self::Cut {
+        c.clone()
+    }
+    /// `[a, b)` diventa `s` coi dati `c` (prima che cambino le righe).
+    fn put(&mut self, a: Pos, b: Pos, s: &str, c: &Self::Cut);
+    /// `d`, scritto subito dopo, si unisce a `c` (lettere di fila).
+    fn join(c: &mut Self::Cut, d: Self::Cut);
+}
+
+impl Side for () {
+    type Cut = ();
+    fn cut(&self, _: Pos, _: Pos) {}
+    fn fresh(&self, _: Pos, _: Pos, _: &str) {}
+    fn put(&mut self, _: Pos, _: Pos, _: &str, _: &()) {}
+    fn join(_: &mut (), _: ()) {}
+}
+
+/// Una modifica: in `at` il testo `old` è diventato `new`; cursore e ancora di prima; `chain` la
+/// annulla insieme a quella prima (Sostituisci tutti).
+struct Edit<C> {
     at: Pos,
     old: String,
     new: String,
     cur: Pos,
     anchor: Option<Pos>,
     typing: bool,
+    chain: bool,
+    old_side: C,
+    new_side: C,
 }
 
-pub struct Testo {
+pub struct Testo<S: Side = ()> {
     pub lines: Vec<String>,
+    /// Dati che seguono il testo (stili).
+    pub side: S,
     pub cur: Pos,
     /// Altro capo della selezione.
     pub anchor: Option<Pos>,
     /// Colonna voluta andando su e giù.
     want: Option<usize>,
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    undo: Vec<Edit<S::Cut>>,
+    redo: Vec<Edit<S::Cut>>,
     /// Prima riga visibile (riga, pezzo a capo); prima colonna senza a capo automatico.
     top: (usize, usize),
     left: usize,
@@ -111,8 +144,11 @@ pub struct Testo {
     /// Campi della barra: cerca, sostituisci con, riga; quale ha i tasti (`None` = il testo).
     pub fields: [String; 3],
     pub focus: Option<usize>,
+    /// Il campo appena aperto è tutto scelto: il primo tasto lo sostituisce (come Kate).
+    pick: bool,
     pub case: bool,
     pub clip: String,
+    clip_side: S::Cut,
     /// Cresce a ogni modifica del testo; parole contate per una versione.
     pub ver: u32,
     words: (u32, usize),
@@ -150,10 +186,19 @@ pub fn wrap_at(s: &str, cols: usize) -> Vec<usize> {
 
 impl Testo {
     pub fn new(text: &str, name: &str) -> Testo {
+        Testo::with_side(text, name, ())
+    }
+}
+
+impl<S: Side> Testo<S> {
+    /// Testo coi suoi dati, che devono avere le stesse righe.
+    pub fn with_side(text: &str, name: &str, side: S) -> Testo<S> {
         let lines = text.split('\n').map(|l| String::from(l.strip_suffix('\r').unwrap_or(l))).collect();
         let lang = Lang::of(name);
         Testo {
             lines,
+            side,
+            clip_side: S::Cut::default(),
             cur: Pos::default(),
             anchor: None,
             want: None,
@@ -168,6 +213,7 @@ impl Testo {
             bar: Bar::None,
             fields: Default::default(),
             focus: None,
+            pick: false,
             case: false,
             clip: String::new(),
             ver: 0,
@@ -219,8 +265,9 @@ impl Testo {
         }
     }
 
-    /// Il testo fra `a` e `b` diventa `s`, senza storia; restituisce quello tolto.
-    fn splice(&mut self, a: Pos, b: Pos, s: &str) -> String {
+    /// Il testo fra `a` e `b` diventa `s` coi dati `c`, senza storia; restituisce quello tolto.
+    fn splice(&mut self, a: Pos, b: Pos, s: &str, c: &S::Cut) -> String {
+        self.side.put(a, b, s, c);
         let old = self.get(a, b);
         let tail = String::from(&self.lines[b.row][byte(&self.lines[b.row], b.col)..]);
         let ba = byte(&self.lines[a.row], a.col);
@@ -239,43 +286,111 @@ impl Testo {
     /// Modifica con storia: il testo fra `a` e `b` diventa `s`, il cursore va dopo. Le lettere
     /// scritte di fila sono un passo solo, fino a uno spazio o a capo.
     fn edit(&mut self, a: Pos, b: Pos, s: &str, typing: bool) {
+        self.edit_with(a, b, s, typing, None);
+    }
+
+    /// Come `edit`, coi dati del testo nuovo già pronti (incolla, stili).
+    fn edit_with(&mut self, a: Pos, b: Pos, s: &str, typing: bool, given: Option<S::Cut>) {
         let (cur, anchor) = (self.cur, self.anchor);
-        let old = self.splice(a, b, s);
+        let old_side = self.side.cut(a, b);
+        let new_side = given.unwrap_or_else(|| self.side.fresh(a, b, s));
+        let old = self.splice(a, b, s, &new_side);
         self.redo.clear();
         match self.undo.last_mut() {
-            Some(e) if typing && e.typing && old.is_empty() && e.old.is_empty() && Self::after(e.at, &e.new) == a && !e.new.ends_with([' ', '\n']) => e.new.push_str(s),
+            Some(e) if typing && e.typing && old.is_empty() && e.old.is_empty() && Self::after(e.at, &e.new) == a && !e.new.ends_with([' ', '\n']) => {
+                e.new.push_str(s);
+                S::join(&mut e.new_side, new_side);
+            }
             _ => {
-                if self.undo.len() == 200 {
+                // Al massimo 200 passi: via il più vecchio, con quelli legati a lui.
+                if self.undo.iter().filter(|e| !e.chain).count() >= 200 {
                     self.undo.remove(0);
+                    while self.undo.first().is_some_and(|e| e.chain) {
+                        self.undo.remove(0);
+                    }
                 }
-                self.undo.push(Edit { at: a, old, new: s.into(), cur, anchor, typing });
+                self.undo.push(Edit { at: a, old, new: s.into(), cur, anchor, typing, chain: false, old_side, new_side });
             }
         }
         (self.cur, self.anchor) = (Self::after(a, s), None);
     }
 
     fn undo(&mut self) {
-        if let Some(e) = self.undo.pop() {
-            self.splice(e.at, Self::after(e.at, &e.new), &e.old);
+        while let Some(e) = self.undo.pop() {
+            self.splice(e.at, Self::after(e.at, &e.new), &e.old, &e.old_side);
             (self.cur, self.anchor) = (e.cur, e.anchor);
+            let chain = e.chain;
             self.redo.push(e);
+            if !chain {
+                break;
+            }
         }
     }
 
     fn redo(&mut self) {
-        if let Some(e) = self.redo.pop() {
-            self.splice(e.at, Self::after(e.at, &e.old), &e.new);
+        while let Some(e) = self.redo.pop() {
+            self.splice(e.at, Self::after(e.at, &e.old), &e.new, &e.new_side);
             (self.cur, self.anchor) = (Self::after(e.at, &e.new), None);
             self.undo.push(e);
+            if !self.redo.last().is_some_and(|e| e.chain) {
+                break;
+            }
         }
     }
 
     /// Scrive `s` al posto della selezione o nel cursore.
     fn put(&mut self, s: &str, typing: bool) {
+        self.put_with(s, typing, None);
+    }
+
+    fn put_with(&mut self, s: &str, typing: bool, given: Option<S::Cut>) {
         match self.sel() {
-            Some((a, b)) => self.edit(a, b, s, false),
-            None => self.edit(self.cur, self.cur, s, typing),
+            Some((a, b)) => self.edit_with(a, b, s, false, given),
+            None => self.edit_with(self.cur, self.cur, s, typing, given),
         }
+    }
+
+    /// Scrive `s` come un tasto (Documenti: elenchi, a capo).
+    pub fn type_str(&mut self, s: &str) {
+        self.put(s, false);
+    }
+
+    /// L'ultimo passo si annulla insieme a quello prima.
+    pub fn chain(&mut self) {
+        if let Some(e) = self.undo.last_mut() {
+            e.chain = true;
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Parole del testo (contate una volta per versione).
+    pub fn words(&mut self) -> usize {
+        if self.words.0 != self.ver {
+            self.words = (self.ver, self.lines.iter().map(|l| l.split_whitespace().count()).sum());
+        }
+        self.words.1
+    }
+
+    /// Il testo fra `a` e `b` diventa `s` in un passo da annullare (Documenti).
+    pub fn replace_range(&mut self, a: Pos, b: Pos, s: &str) {
+        self.edit(a, b, s, false);
+    }
+
+    /// Cambia i dati fra `a` e `b` col testo com'è: un passo da annullare; la selezione resta.
+    pub fn restyle(&mut self, a: Pos, b: Pos, f: impl FnOnce(&mut S::Cut)) {
+        let s = self.get(a, b);
+        let mut c = self.side.cut(a, b);
+        f(&mut c);
+        let (cur, anchor) = (self.cur, self.anchor);
+        self.edit_with(a, b, &s, false, Some(c));
+        (self.cur, self.anchor) = (cur, anchor);
     }
 
     /// Cancella la selezione, o un carattere (una parola con Ctrl) prima o dopo il cursore.
@@ -345,7 +460,7 @@ impl Testo {
     }
 
     /// Sposta il cursore; con `extend` la selezione parte da dov'era.
-    fn go(&mut self, p: Pos, extend: bool) {
+    pub fn go(&mut self, p: Pos, extend: bool) {
         let c = self.cur;
         if extend {
             self.anchor.get_or_insert(c);
@@ -433,7 +548,7 @@ impl Testo {
         self.gutter() + self.m.adv64 / 64
     }
 
-    fn bar_h(&self) -> i32 {
+    pub fn bar_h(&self) -> i32 {
         let row = self.m.lh + 12;
         match self.bar {
             Bar::None => 0,
@@ -531,11 +646,12 @@ impl Testo {
             self.fields[2].clear();
         }
         self.bar = b;
-        self.focus = Some(if b == Bar::Line { 2 } else { 0 });
+        let f = if b == Bar::Line { 2 } else { 0 };
+        (self.focus, self.pick) = (Some(f), !self.fields[f].is_empty());
     }
 
     /// Colonne d'inizio delle occorrenze nella riga `r`.
-    fn hits(&self, r: usize) -> Vec<usize> {
+    pub fn hits(&self, r: usize) -> Vec<usize> {
         let p: Vec<char> = self.fields[0].chars().collect();
         let l: Vec<char> = self.lines[r].chars().collect();
         let eq = |a: &char, b: &char| a == b || !self.case && a.to_lowercase().eq(b.to_lowercase());
@@ -592,28 +708,20 @@ impl Testo {
         self.find(false);
     }
 
+    /// Tutte le occorrenze, dall'ultima alla prima: un passo solo da annullare, gli stili restano.
     fn replace_all(&mut self) {
-        let k = chars(&self.fields[0]);
-        let mut t = String::new();
+        let (k, w, c) = (chars(&self.fields[0]), self.fields[1].clone(), self.cur);
         let mut n = 0;
-        for r in 0..self.lines.len() {
-            let mut c = 0;
-            for h in self.hits(r) {
-                let l = &self.lines[r];
-                t.push_str(&l[byte(l, c)..byte(l, h)]);
-                t.push_str(&self.fields[1]);
-                c = h + k;
+        for r in (0..self.lines.len()).rev() {
+            for h in self.hits(r).into_iter().rev() {
+                self.edit(at(r, h), at(r, h + k), &w, false);
+                if let (true, Some(e)) = (n > 0, self.undo.last_mut()) {
+                    e.chain = true;
+                }
                 n += 1;
-            }
-            let l = &self.lines[r];
-            t.push_str(&l[byte(l, c)..]);
-            if r + 1 < self.lines.len() {
-                t.push('\n');
             }
         }
         if n > 0 {
-            let c = self.cur;
-            self.edit(at(0, 0), self.end(), &t, false);
             self.cur = at(c.row.min(self.lines.len() - 1), 0);
         }
     }
@@ -643,7 +751,7 @@ impl Testo {
             5 => self.replace(),
             6 => self.replace_all(),
             7 => self.go_line(),
-            8..=10 => self.focus = Some(a as usize - 8),
+            8..=10 => (self.focus, self.pick) = (Some(a as usize - 8), false),
             _ => {}
         }
     }
@@ -658,6 +766,9 @@ impl Testo {
     /// Tasti ai campi della barra; `None` se il tasto va al testo.
     fn bar_key(&mut self, k: u32, ctrl: bool, shift: bool) -> Option<()> {
         let f = self.focus?;
+        if core::mem::take(&mut self.pick) && (k == 8 || k < K_UP && !ctrl || ctrl && k == 'v' as u32) {
+            self.fields[f].clear();
+        }
         match k {
             27 => (self.bar, self.focus) = (Bar::None, None),
             13 if f == 2 => self.go_line(),
@@ -786,7 +897,8 @@ impl Testo {
             }
             _ if ctrl && ch == 'v' => {
                 let c = self.clip.clone();
-                self.put(&c, false);
+                let side = self.side.paste(self.sel().map_or(self.cur, |s| s.0), &self.clip_side);
+                self.put_with(&c, false, Some(side));
             }
             _ if ctrl && ch == 'f' => self.open(Bar::Find),
             _ if ctrl && (ch == 'r' || ch == 'h') => self.open(Bar::Replace),
@@ -847,6 +959,7 @@ impl Testo {
     fn copy(&mut self) {
         if let Some((a, b)) = self.sel() {
             self.clip = self.get(a, b);
+            self.clip_side = self.side.cut(a, b);
         }
     }
 
@@ -880,13 +993,11 @@ impl Testo {
 
     /// Stato per la riga in fondo.
     pub fn status(&mut self) -> String {
-        if self.words.0 != self.ver {
-            self.words = (self.ver, self.lines.iter().map(|l| l.split_whitespace().count()).sum());
-        }
+        let w = self.words();
         let mut s = format!("Riga {}, colonna {}", self.cur.row + 1, self.cur.col + 1);
         if let Some((a, b)) = self.sel() {
             s += &format!(" · {} scelti", chars(&self.get(a, b)));
         }
-        s + &format!(" · {} parole · {}", self.words.1, self.lang.name())
+        s + &format!(" · {} parole · {}", w, self.lang.name())
     }
 }

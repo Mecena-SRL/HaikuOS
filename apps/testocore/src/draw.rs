@@ -2,27 +2,30 @@
 //! `decl`): l'app dice cosa, la scrivania disegna con i suoi caratteri e colori.
 use super::*;
 
-const TEXT: u8 = 1;
-const TEXT2: u8 = 2;
-const SEP: u8 = 3;
-const ACCENT: u8 = 5;
-const RED: u8 = 6;
-const FIELD: u8 = 8;
-const SIDEBAR: u8 = 11;
-const TEXT3: u8 = 12;
+/// Colori del tema (`paint_cmds`).
+pub const WINDOW: u8 = 0;
+pub const TEXT: u8 = 1;
+pub const TEXT2: u8 = 2;
+pub const SEP: u8 = 3;
+pub const ACCENT: u8 = 5;
+pub const RED: u8 = 6;
+pub const FIELD: u8 = 8;
+pub const SOFT: u8 = 10;
+pub const SIDEBAR: u8 = 11;
+pub const TEXT3: u8 = 12;
 /// Evidenziatore delle occorrenze e selezione del testo.
-const MARK: u8 = 13;
-const PICK: u8 = 14;
+pub const MARK: u8 = 13;
+pub const PICK: u8 = 14;
 /// Spazio dei comandi di disegno (`haiku_mk::userland`): oltre, il resto non si disegna.
 pub const MAX_PAINT: usize = 16384;
 
-fn nums(o: &mut Vec<u8>, v: &[i32]) {
+pub fn nums(o: &mut Vec<u8>, v: &[i32]) {
     for &x in v {
         o.extend_from_slice(&(x.clamp(0, 0xFFFF) as u16).to_le_bytes());
     }
 }
 
-fn rect(o: &mut Vec<u8>, r: [i32; 4], rad: u8, c: u8) {
+pub fn rect(o: &mut Vec<u8>, r: [i32; 4], rad: u8, c: u8) {
     if r[2] > 0 && r[3] > 0 && o.len() + 11 <= MAX_PAINT {
         o.push(1);
         nums(o, &r);
@@ -31,7 +34,7 @@ fn rect(o: &mut Vec<u8>, r: [i32; 4], rad: u8, c: u8) {
 }
 
 /// Parola dell'interfaccia: `st` bit 1 allineata a destra in `w`, bit 2 non tradotta.
-fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, st: u8, s: &str) {
+pub fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, st: u8, s: &str) {
     if o.len() + 11 + s.len() <= MAX_PAINT {
         o.push(2);
         nums(o, &[x, y, w]);
@@ -40,7 +43,7 @@ fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, st: u8, s: &str
     }
 }
 
-fn button(o: &mut Vec<u8>, r: [i32; 4], main: bool, s: &str) {
+pub fn button(o: &mut Vec<u8>, r: [i32; 4], main: bool, s: &str) {
     if o.len() + 11 + s.len() <= MAX_PAINT {
         o.push(3);
         nums(o, &r);
@@ -49,9 +52,10 @@ fn button(o: &mut Vec<u8>, r: [i32; 4], main: bool, s: &str) {
     }
 }
 
-/// Riga di testo dell'utente: `st` bit 0 spaziatura fissa, bit 1 grassetto; cursore dopo
+/// Riga di testo dell'utente: `st` bit 0 spaziatura fissa, bit 1 grassetto battuto due volte,
+/// bit 2 grassetto, bit 3 corsivo, bit 4 sottolineato, bit 5 con le grazie; cursore dopo
 /// `caret` caratteri (`u16::MAX` nessuno).
-fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, s: &str) {
+pub fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, s: &str) {
     if o.len() + 12 + s.len() <= MAX_PAINT {
         o.push(6);
         nums(o, &[x, y]);
@@ -72,7 +76,7 @@ fn run(o: &mut Vec<u8>, l: &str, (c0, c1): (usize, usize), x: i32, y: i32, fs: u
 }
 
 /// Record della dichiarazione: n u8 e testo (al più 255 byte, senza spezzare una lettera).
-fn put_str(o: &mut Vec<u8>, s: &str) {
+pub fn put_str(o: &mut Vec<u8>, s: &str) {
     let mut n = s.len().min(255);
     while !s.is_char_boundary(n) {
         n -= 1;
@@ -81,7 +85,7 @@ fn put_str(o: &mut Vec<u8>, s: &str) {
     o.extend_from_slice(&s.as_bytes()[..n]);
 }
 
-fn item(o: &mut Vec<u8>, id: u16, st: u8, key: &str, l: &str) {
+pub fn item(o: &mut Vec<u8>, id: u16, st: u8, key: &str, l: &str) {
     o.push(2);
     o.extend_from_slice(&id.to_le_bytes());
     o.push(st);
@@ -89,13 +93,13 @@ fn item(o: &mut Vec<u8>, id: u16, st: u8, key: &str, l: &str) {
     put_str(o, l);
 }
 
-fn menu(o: &mut Vec<u8>, t: &str) {
+pub fn menu(o: &mut Vec<u8>, t: &str) {
     o.push(1);
     put_str(o, t);
 }
 
 /// Verbo della zona libera: id, stato (bit 0 spento), segno (0 annulla, 1 ripeti, 2 cerca).
-fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
+pub fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     o.push(5);
     o.extend_from_slice(&id.to_le_bytes());
     o.extend_from_slice(&[st, sym]);
@@ -103,7 +107,7 @@ fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     put_str(o, l);
 }
 
-impl Testo {
+impl<S: Side> Testo<S> {
     /// Comandi di disegno dell'area (senza la lunghezza in testa): numeri di riga, riga del
     /// cursore, occorrenze, selezione, testo colorato, cursore e barra in fondo.
     pub fn paint(&mut self, o: &mut Vec<u8>) {
@@ -178,7 +182,7 @@ impl Testo {
 
     /// Barra in fondo, come in Kate: cerca (↑ ↓ Aa ×), sostituisci con (Sostituisci, Tutti),
     /// vai alla riga (Vai ×). Ricorda dove sono campi e pulsanti per i clic.
-    fn paint_bar(&mut self, o: &mut Vec<u8>) {
+    pub fn paint_bar(&mut self, o: &mut Vec<u8>) {
         self.btns.clear();
         let (m, bh) = (self.m, self.bar_h());
         if bh == 0 {
@@ -246,6 +250,9 @@ impl Testo {
         }
         let s = &self.fields[k];
         let s = &s[byte(s, chars(s).saturating_sub(fit))..];
+        if on && self.pick {
+            rect(o, [r[0] + 6, ty, chars(s) as i32 * self.m.adv64 / 64, fs * 5 / 4], 2, PICK);
+        }
         line(o, r[0] + 6, ty, fs as u8, TEXT, 1, if on && !cells { chars(s) as u16 } else { u16::MAX }, s);
         if on && cells {
             let a = self.m.adv64 / 64;

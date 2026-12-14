@@ -1,0 +1,765 @@
+//! Documenti come Writer (LibreOffice, KDE): pagine A4 o testo che scorre, stili di paragrafo,
+//! grassetto, corsivo e sottolineato sulle parole, elenchi, struttura dei titoli, zoom.
+//! Selezione, annulla, appunti e cerca vengono dal cuore di Testo (`haiku-testo`), con gli stili
+//! al seguito (`rich::Rich`). Disegna a comandi come Testo (`docs/app-sandbox.md`); le larghezze
+//! delle lettere le dà la scrivania (`need`, `give`). `no_std` + alloc.
+#![cfg_attr(not(test), no_std)]
+extern crate alloc;
+
+mod draw;
+pub mod rich;
+#[cfg(test)]
+mod tests;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use haiku_testo::*;
+pub use haiku_testo::{at, Pos};
+use rich::*;
+
+/// Pagina A4 al 100%, in punti (96 per pollice); spazio fra le pagine.
+const A4W: i32 = 794;
+const GAP: i32 = 16;
+/// Lettere con larghezza nota oltre a 32..=255.
+const EXTRA: [char; 9] = ['•', '’', '‘', '“', '”', '—', '–', '…', '€'];
+/// Voci delle larghezze: `slot_char(i)` per i in 0..SLOTS.
+pub const SLOTS: usize = 224 + EXTRA.len();
+/// Passi dello zoom.
+const ZOOMS: [i32; 11] = [50, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+/// Voci della struttura: id da qui in su (+ riga).
+const NAV_ID: u16 = 10000;
+
+pub fn slot_char(i: usize) -> char {
+    if i < 224 {
+        char::from_u32(i as u32 + 32).unwrap_or(' ')
+    } else {
+        EXTRA[i - 224]
+    }
+}
+
+fn slot(c: char) -> Option<usize> {
+    match c as u32 {
+        32..=255 => Some(c as usize - 32),
+        _ => EXTRA.iter().position(|&e| e == c).map(|i| 224 + i),
+    }
+}
+
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// Inizio di elenco della riga: «• » o «12. » (in caratteri, 0 se non c'è) e il numero.
+fn prefix(l: &str) -> (usize, Option<u32>) {
+    if l.starts_with("• ") {
+        return (2, None);
+    }
+    let d = l.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=3).contains(&d) && l[d..].starts_with(". ") {
+        return (d + 2, l[..d].parse().ok());
+    }
+    (0, None)
+}
+
+/// Una riga a video: pezzo `a..b` del paragrafo `row`.
+#[derive(Clone, Copy, Default, Debug)]
+struct Vis {
+    row: usize,
+    a: usize,
+    b: usize,
+    /// Dal bordo sinistro del testo, rientro e allineamento compresi.
+    x: i32,
+    /// Dall'alto del documento.
+    y: i32,
+    h: i32,
+    size: i32,
+    /// Spazio in più per ogni spazio (giustificato), in 1/64 di punto.
+    gap: i32,
+    head: bool,
+    page: u16,
+}
+
+pub struct Carta {
+    pub t: Testo<rich::Rich>,
+    /// Zoom in percento; `None`: 100, o meno se la pagina non entra.
+    pub zoom: Option<i32>,
+    /// Pagine A4 o testo che scorre; `None`: pagine se c'è posto.
+    pub pages: Option<bool>,
+    /// Pannello Struttura (F5).
+    pub nav: bool,
+    popup: bool,
+    scroll: i32,
+    want: Option<i32>,
+    /// Il clic è partito nel documento (il trascinamento sceglie solo lì).
+    press_doc: bool,
+    /// Larghezze a 64 punti: carattere dell'interfaccia e titoli con le grazie.
+    adv: [Vec<u16>; 2],
+    lay: Vec<Vis>,
+    key: (u32, i32, i32, bool, bool, usize),
+    doc_h: i32,
+    npages: usize,
+    btns: Vec<([i32; 4], u16)>,
+}
+
+impl Carta {
+    pub fn new(lines: Vec<String>, tags: Vec<u8>, runs: Vec<Vec<u8>>) -> Carta {
+        let mut side = rich::Rich { tags, runs, typing: None };
+        let lines = if lines.is_empty() { alloc::vec![String::new()] } else { lines };
+        side.tags.resize(lines.len(), 0);
+        side.runs.resize(lines.len(), Vec::new());
+        for (r, l) in side.runs.iter_mut().zip(&lines) {
+            r.resize(chars(l), 0);
+        }
+        let t = Testo::with_side(&lines.join("\n"), "documento", side);
+        Carta { t, zoom: None, pages: None, nav: false, popup: false, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new() }
+    }
+
+    pub fn from_hdoc(s: &str) -> Carta {
+        let (l, t, r) = decode(s);
+        Carta::new(l, t, r)
+    }
+
+    pub fn hdoc(&self) -> String {
+        encode(&self.t.lines, &self.t.side.tags, &self.t.side.runs)
+    }
+
+    /// Larghezze che mancano: 0 carattere dell'interfaccia, 1 titoli con le grazie.
+    pub fn need(&self) -> Option<u8> {
+        (0..2).find(|&i| self.adv[i].len() < SLOTS).map(|i| i as u8)
+    }
+
+    /// Larghezze a 64 punti (in 1/64) di `slot_char(i)`.
+    pub fn give(&mut self, face: u8, w: &[u16]) {
+        if let Some(a) = self.adv.get_mut(face as usize) {
+            *a = w.to_vec();
+            a.resize(SLOTS, 2048);
+        }
+    }
+
+    // ---- misure
+
+    fn tb_h(&self) -> i32 {
+        self.t.m.lh + 12
+    }
+
+    fn nav_w(&self) -> i32 {
+        let m = self.t.m;
+        if self.nav { (m.w * 26 / 100).clamp(m.fs * 10, m.fs * 18).min(m.w / 2) } else { 0 }
+    }
+
+    /// Area del documento: x, y, w, h.
+    fn view(&self) -> [i32; 4] {
+        let m = self.t.m;
+        let (x, y) = (self.nav_w(), self.tb_h());
+        [x, y, (m.w - x).max(1), (m.h - y - self.t.bar_h()).max(1)]
+    }
+
+    pub fn paged(&self) -> bool {
+        !self.t.m.cells && self.pages.unwrap_or(self.view()[2] >= 600)
+    }
+
+    pub fn zoom_now(&self) -> i32 {
+        if self.paged() {
+            self.zoom.unwrap_or(100).clamp(30, ((self.view()[2] - 24) * 100 / A4W).max(30))
+        } else {
+            self.zoom.unwrap_or(100).clamp(50, 300)
+        }
+    }
+
+    /// Pagina: larghezza, altezza, margine (testo che scorre: la vista, margine piccolo).
+    fn page(&self) -> (i32, i32, i32) {
+        if self.paged() {
+            let w = A4W * self.zoom_now() / 100;
+            (w, w * 297 / 210, w * 2 / 21)
+        } else {
+            let w = self.view()[2];
+            (w, i32::MAX / 4, if self.t.m.cells { self.t.m.adv64 / 64 } else if w < 400 { 8 } else { 16 })
+        }
+    }
+
+    fn page_top(&self, i: usize) -> i32 {
+        if self.paged() { GAP + i as i32 * (self.page().1 + GAP) } else { 0 }
+    }
+
+    /// Bordo sinistro del testo sullo schermo.
+    fn text_x(&self) -> i32 {
+        let (v, (pw, _, mg)) = (self.view(), self.page());
+        v[0] + ((v[2] - pw) / 2).max(0) + mg
+    }
+
+    fn body(&self) -> i32 {
+        let base = if self.paged() { 16 } else { self.t.m.fs * 5 / 4 };
+        (base * self.zoom_now() / 100).clamp(6, 160)
+    }
+
+    fn size_of(&self, tag: u8) -> i32 {
+        let b = self.body();
+        match tag & HEAD {
+            1 => b * 3 / 2,
+            2 => b * 5 / 4,
+            3 => b * 9 / 8,
+            _ => b,
+        }
+    }
+
+    /// Avanzo di una lettera, in 1/64 di punto (come `Fonts::width` della scrivania).
+    fn cw(&self, c: char, size: i32, bold: bool, serif: bool) -> i32 {
+        if self.t.m.cells {
+            return self.t.m.adv64;
+        }
+        let t = &self.adv[serif as usize];
+        let base = slot(c).and_then(|i| t.get(i)).or_else(|| t.get('n' as usize - 32)).map_or(2200, |&w| w as i32);
+        base * size / 64 + if bold { size * 64 / 22 } else { 0 }
+    }
+
+    fn bold(&self, v: &Vis, j: usize) -> bool {
+        v.head || self.t.side.runs[v.row].get(j).is_some_and(|k| k & RUN_B != 0)
+    }
+
+    /// Larghezza in 1/64 dei caratteri `a..b` della riga `r`, senza gli spazi in fondo, e gli spazi dentro.
+    fn measure(&self, r: usize, a: usize, b: usize, size: i32, head: bool) -> (i32, i32) {
+        let l: Vec<char> = self.t.lines[r].chars().skip(a).take(b - a).collect();
+        let e = l.iter().rposition(|&c| c != ' ').map_or(0, |i| i + 1);
+        let v = Vis { row: r, head, ..Default::default() };
+        let w = (0..e).map(|i| self.cw(l[i], size, self.bold(&v, a + i), head)).sum();
+        (w, l[..e].iter().filter(|&&c| c == ' ').count() as i32)
+    }
+
+    /// Pezzi a capo del paragrafo `r`: prima riga larga `first`, le altre `next` (punti).
+    fn wrap(&self, r: usize, first: i32, next: i32, size: i32, head: bool) -> Vec<(usize, usize)> {
+        let ch: Vec<char> = self.t.lines[r].chars().collect();
+        let v = Vis { row: r, head, ..Default::default() };
+        let (mut out, mut a, mut w, mut sp, mut i) = (Vec::new(), 0, 0, 0, 0);
+        while i < ch.len() {
+            let c = self.cw(ch[i], size, self.bold(&v, i), head);
+            let cap = if out.is_empty() { first } else { next } * 64;
+            if w + c > cap && i > a && ch[i] != ' ' {
+                let b = if sp > a { sp } else { i };
+                out.push((a, b));
+                (a, sp) = (b, 0);
+                w = (a..i).map(|j| self.cw(ch[j], size, self.bold(&v, j), head)).sum();
+                continue;
+            }
+            w += c;
+            if ch[i] == ' ' {
+                sp = i + 1;
+            }
+            i += 1;
+        }
+        out.push((a, ch.len()));
+        out
+    }
+
+    /// Righe a video di tutto il documento (rifatte solo se cambia qualcosa).
+    fn layout(&mut self) {
+        let v = self.view();
+        let k = (self.t.ver, v[2], self.zoom_now(), self.paged(), self.t.m.cells, self.adv[0].len() + self.adv[1].len());
+        if k == self.key && !self.lay.is_empty() {
+            return;
+        }
+        self.key = k;
+        let (pw, ph, mg) = self.page();
+        let (tw, cells, paged, lh0) = ((pw - 2 * mg).max(8), self.t.m.cells, self.paged(), self.t.m.lh);
+        let mut lay = Vec::new();
+        let (mut page, mut y) = (0usize, self.page_top(0) + mg);
+        for r in 0..self.t.lines.len() {
+            let tag = self.t.side.tags[r];
+            let (head, size) = (tag & HEAD != 0, self.size_of(tag));
+            let lh = if cells { lh0 } else if head { size * 6 / 5 } else { size * 7 / 5 };
+            let (p, _) = prefix(&self.t.lines[r]);
+            // Fra due voci di un elenco poco spazio, come gli elenchi di Writer.
+            let list = p > 0 && self.t.lines.get(r + 1).is_some_and(|l| prefix(l).0 > 0);
+            let (before, after) = match (cells, head) {
+                (true, h) => (if h { lh } else { 0 }, if h { lh } else { 0 }),
+                (false, true) => (size * 3 / 4, size / 4),
+                _ => (0, if list { size / 6 } else { size / 2 }),
+            };
+            if r > 0 && paged && matches!(tag & BREAK, PAGE | SECT_NEXT) {
+                page += 1;
+                y = self.page_top(page) + mg;
+            }
+            if y > self.page_top(page) + mg {
+                y += before;
+            }
+            let (indent, hang) = if p > 0 { (size * 3 / 2, self.measure(r, 0, p, size, head).0 / 64 + self.cw(' ', size, false, head) / 64) } else { (0, 0) };
+            let pieces = self.wrap(r, tw - indent, tw - indent - hang, size, head);
+            let n = pieces.len();
+            for (i, &(a, b)) in pieces.iter().enumerate() {
+                if paged && y + lh > self.page_top(page) + ph - mg && y > self.page_top(page) + mg {
+                    page += 1;
+                    y = self.page_top(page) + mg;
+                }
+                let x0 = indent + if i > 0 { hang } else { 0 };
+                let (w, spaces) = self.measure(r, a, b, size, head);
+                let room = (tw - x0) * 64 - w;
+                let (x, gap) = match (tag >> 2) & 3 {
+                    1 => (x0 + room / 128, 0),
+                    2 => (x0 + room / 64, 0),
+                    3 if i + 1 < n && spaces > 0 && room > 0 => (x0, room / spaces),
+                    _ => (x0, 0),
+                };
+                lay.push(Vis { row: r, a, b, x: x.max(x0), y, h: lh, size, gap, head, page: page as u16 });
+                y += lh;
+            }
+            y += after;
+        }
+        self.npages = page + 1;
+        self.doc_h = if paged { self.page_top(page + 1) } else { y + mg };
+        self.lay = lay;
+    }
+
+    /// x della colonna `col` nella riga a video `v`, dal bordo del testo.
+    fn x_in(&self, v: &Vis, col: usize) -> i32 {
+        let mut w = 0;
+        for (j, c) in self.t.lines[v.row].chars().enumerate().skip(v.a).take(col.min(v.b).saturating_sub(v.a)) {
+            w += self.cw(c, v.size, self.bold(v, j), v.head) + if c == ' ' { v.gap } else { 0 };
+        }
+        v.x + (w + 32) / 64
+    }
+
+    /// Colonna più vicina a `x` (dal bordo del testo) nella riga a video `v`.
+    fn col_at(&self, v: &Vis, x: i32) -> usize {
+        let last = v.b >= chars(&self.t.lines[v.row]);
+        let end = if last || v.b == v.a { v.b } else { v.b - 1 };
+        let mut w = v.x * 64;
+        for (j, c) in self.t.lines[v.row].chars().enumerate().skip(v.a).take(end - v.a) {
+            let d = self.cw(c, v.size, self.bold(v, j), v.head) + if c == ' ' { v.gap } else { 0 };
+            if w + d / 2 > x * 64 {
+                return j;
+            }
+            w += d;
+        }
+        end
+    }
+
+    /// Riga a video della posizione `p`.
+    fn vis_of(&self, p: Pos) -> usize {
+        let i = self.lay.partition_point(|v| v.row < p.row);
+        let mut j = i;
+        while j + 1 < self.lay.len() && self.lay[j + 1].row == p.row && self.lay[j + 1].a <= p.col {
+            j += 1;
+        }
+        j.min(self.lay.len().saturating_sub(1))
+    }
+
+    /// Riga a video all'altezza `y` del documento (la più vicina).
+    fn vis_at(&self, y: i32) -> usize {
+        self.lay.partition_point(|v| v.y + v.h <= y).min(self.lay.len().saturating_sub(1))
+    }
+
+    /// Posizione nel punto (x, y) dell'area.
+    fn hit(&mut self, x: i32, y: i32) -> Pos {
+        self.layout();
+        let v = self.view();
+        let vi = self.lay[self.vis_at(y - v[1] + self.scroll)];
+        at(vi.row, self.col_at(&vi, x - self.text_x()))
+    }
+
+    fn clamp_scroll(&mut self) {
+        self.scroll = self.scroll.clamp(0, (self.doc_h - self.view()[3]).max(0));
+    }
+
+    /// Lo scorrimento segue il cursore.
+    fn follow(&mut self) {
+        self.layout();
+        let (v, vi) = (self.view(), self.lay[self.vis_of(self.t.cur)]);
+        let pad = vi.h / 2;
+        if vi.y - pad < self.scroll {
+            self.scroll = vi.y - pad - if vi.y == self.page_top(vi.page as usize) + self.page().2 { self.page().2 } else { 0 };
+        } else if vi.y + vi.h + pad > self.scroll + v[3] {
+            self.scroll = vi.y + vi.h + pad - v[3];
+        }
+        self.clamp_scroll();
+    }
+
+    /// Su e giù per righe a video (o per schermate) tenendo la x.
+    fn vmove(&mut self, d: i32, screen: bool, extend: bool) {
+        self.layout();
+        let i = self.vis_of(self.t.cur);
+        let v = self.lay[i];
+        let x = *self.want.get_or_insert(self.x_in(&v, self.t.cur.col));
+        let j = if screen {
+            let step = self.view()[3] * 9 / 10;
+            self.scroll += d * step;
+            self.vis_at(v.y + d * step)
+        } else {
+            match i as i32 + d {
+                j if j < 0 => return self.t.go(at(0, 0), extend),
+                j if j as usize >= self.lay.len() => {
+                    let r = self.t.lines.len() - 1;
+                    return self.t.go(at(r, chars(&self.t.lines[r])), extend);
+                }
+                j => j as usize,
+            }
+        };
+        let w = self.lay[j];
+        let c = self.col_at(&w, x);
+        self.t.go(at(w.row, c), extend);
+    }
+
+    // ---- stili
+
+    /// Paragrafi toccati dalla selezione (o quello del cursore).
+    fn block(&self) -> (usize, usize) {
+        match self.t.sel() {
+            Some((a, b)) => (a.row, if b.col == 0 && b.row > a.row { b.row - 1 } else { b.row }),
+            None => (self.t.cur.row, self.t.cur.row),
+        }
+    }
+
+    /// Cambia lo stile dei paragrafi toccati, in un passo da annullare.
+    fn para(&mut self, f: impl Fn(u8) -> u8) {
+        let (r0, r1) = self.block();
+        let e = chars(&self.t.lines[r1]);
+        self.t.restyle(at(r0, 0), at(r1, e), |p| p.tags.iter_mut().for_each(|t| *t = f(*t)));
+    }
+
+    /// Parola sotto il cursore, se ci è dentro.
+    fn word(&self) -> Option<(Pos, Pos)> {
+        let (c, l): (Pos, Vec<char>) = (self.t.cur, self.t.lines[self.t.cur.row].chars().collect());
+        let w = |i: usize| l.get(i).is_some_and(|c| c.is_alphanumeric());
+        if c.col == 0 || !w(c.col - 1) || !w(c.col) {
+            return None;
+        }
+        let (mut a, mut b) = (c.col, c.col);
+        while a > 0 && w(a - 1) {
+            a -= 1;
+        }
+        while w(b) {
+            b += 1;
+        }
+        Some((at(c.row, a), at(c.row, b)))
+    }
+
+    /// Segni dove si scrive: quelli della selezione o del cursore.
+    pub fn attr(&self) -> u8 {
+        match (self.t.side.typing, self.t.sel()) {
+            (Some((k, p)), None) if p == self.t.cur => k,
+            (_, Some((a, _))) => self.t.side.runs[a.row].get(a.col).copied().unwrap_or(0),
+            _ => self.t.side.at(self.t.cur),
+        }
+    }
+
+    /// Grassetto, corsivo o sottolineato: sulla selezione, sulla parola, o su quel che si scrive.
+    fn toggle(&mut self, bit: u8) {
+        let on = self.attr() & bit == 0;
+        self.restyle_chars(|k| if on { k | bit } else { k & !bit }, Some(bit));
+    }
+
+    fn restyle_chars(&mut self, f: impl Fn(u8) -> u8, typing: Option<u8>) {
+        match self.t.sel().or_else(|| self.word()) {
+            Some((a, b)) => {
+                let s = self.t.get(a, b);
+                self.t.restyle(a, b, |p| {
+                    for (k, c) in p.runs.iter_mut().zip(s.chars()) {
+                        if c != '\n' {
+                            *k = f(*k);
+                        }
+                    }
+                });
+            }
+            None if typing.is_some() => self.t.side.typing = Some((f(self.attr()), self.t.cur)),
+            None => self.t.side.typing = None,
+        }
+    }
+
+    /// Elenco puntato o numerato sui paragrafi toccati; se ci sono già, lo toglie.
+    fn list(&mut self, num: bool) {
+        let (r0, r1) = self.block();
+        let is = |l: &str| prefix(l).0 > 0 && prefix(l).1.is_some() == num;
+        let all = (r0..=r1).all(|r| is(&self.t.lines[r]));
+        let start = if r0 > 0 { prefix(&self.t.lines[r0 - 1]).1.filter(|_| num).unwrap_or(0) } else { 0 };
+        let c = self.t.cur;
+        let mut dc = 0i32;
+        for (i, r) in (r0..=r1).rev().enumerate() {
+            let p = prefix(&self.t.lines[r]).0;
+            let new = match (all, num) {
+                (true, _) => String::new(),
+                (_, true) => format!("{}. ", start as usize + r - r0 + 1),
+                _ => String::from("• "),
+            };
+            if r == c.row {
+                dc = chars(&new) as i32 - p as i32;
+            }
+            self.t.replace_range(at(r, 0), at(r, p), &new);
+            if i > 0 {
+                self.t.chain();
+            }
+        }
+        self.t.go(at(c.row, (c.col as i32 + dc).max(0) as usize), false);
+        self.renumber(r1 + 1);
+    }
+
+    /// Rinumera i paragrafi numerati da `r` in giù (un passo con quello prima).
+    fn renumber(&mut self, mut r: usize) {
+        let c = self.t.cur;
+        while r > 0 && r < self.t.lines.len() {
+            let (Some(prev), (p, Some(n))) = (prefix(&self.t.lines[r - 1]).1, prefix(&self.t.lines[r])) else { break };
+            if n != prev + 1 {
+                self.t.replace_range(at(r, 0), at(r, p), &format!("{}. ", prev + 1));
+                self.t.chain();
+            }
+            r += 1;
+        }
+        self.t.go(c, false);
+    }
+
+    /// Invio: negli elenchi continua (o finisce, sulla voce vuota); il resto come Testo.
+    fn enter(&mut self) {
+        let (c, l) = (self.t.cur, self.t.lines[self.t.cur.row].clone());
+        let (p, n) = prefix(&l);
+        if p == 0 || self.t.sel().is_some() || c.col < p {
+            return self.t.type_str("\n");
+        }
+        if chars(&l) == p {
+            return self.t.replace_range(at(c.row, 0), at(c.row, p), "");
+        }
+        let next = n.map_or(String::from("• "), |n| format!("{}. ", n + 1));
+        self.t.type_str(&format!("\n{next}"));
+        if n.is_some() {
+            self.renumber(c.row + 2);
+        }
+    }
+
+    /// Interruzione prima di un paragrafo nuovo nel cursore (Ctrl+Invio).
+    fn split(&mut self, kind: u8) {
+        self.t.type_str("\n");
+        let r = self.t.cur.row;
+        let e = chars(&self.t.lines[r]);
+        let c = self.t.cur;
+        self.t.restyle(at(r, 0), at(r, e), |p| p.tags[0] = p.tags[0] & !BREAK | kind);
+        self.t.chain();
+        self.t.go(c, false);
+    }
+
+    fn zoom_step(&mut self, up: bool) {
+        let z = self.zoom_now();
+        let n = if up { ZOOMS.iter().find(|&&s| s > z) } else { ZOOMS.iter().rev().find(|&&s| s < z) };
+        self.zoom = Some(*n.unwrap_or(&z));
+    }
+
+    /// Voce del ☰, verbo, pulsante della barra o voce della struttura: se il testo è cambiato.
+    fn act(&mut self, id: u16) -> Option<bool> {
+        let c = |ch: char| K_CTRL | ch as u32;
+        let key = match id {
+            1 => c('z'),
+            2 => c('y'),
+            3 => c('x'),
+            4 => c('c'),
+            5 => c('v'),
+            6 => c('a'),
+            10 => c('f'),
+            11 => c('h'),
+            12 => K_F1 + 2,
+            13 => (K_F1 + 2) | K_SHIFT,
+            _ => 0,
+        };
+        if key != 0 {
+            return self.t.key(key);
+        }
+        let (v, was) = (self.t.ver, core::mem::take(&mut self.popup));
+        match id {
+            40..=43 => self.para(|t| t & !HEAD | (id - 40) as u8),
+            44..=46 => self.toggle(1 << (id - 44)),
+            47..=50 => self.para(|t| t & !(3 << 2) | ((id - 47) as u8) << 2),
+            51 => self.list(false),
+            52 => self.list(true),
+            53 => self.restyle_chars(|_| 0, None),
+            60 => self.split(PAGE),
+            61 => self.split(SECT_NEXT),
+            62 => self.split(SECT_CONT),
+            63 => self.para(|t| t & !BREAK),
+            70 => self.nav = !self.nav,
+            71 => self.pages = Some(!self.paged()),
+            72 => self.zoom_step(true),
+            73 => self.zoom_step(false),
+            74 => self.zoom = Some(100),
+            75 => self.zoom = None,
+            80 => self.popup = !was,
+            NAV_ID.. => {
+                let r = (id - NAV_ID) as usize;
+                if r < self.t.lines.len() {
+                    self.t.go(at(r, 0), false);
+                    self.layout();
+                    self.scroll = self.lay[self.vis_of(self.t.cur)].y - self.page().2.min(GAP);
+                    self.clamp_scroll();
+                    return Some(false);
+                }
+            }
+            _ => return None,
+        }
+        Some(self.t.ver != v)
+    }
+
+    /// Clic in (x, y) punti dell'area; `extend` per Maiusc e trascinamento.
+    fn click(&mut self, x: i32, y: i32, extend: bool) {
+        self.want = None;
+        self.t.side.typing = None;
+        let inside = |r: &[i32; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
+        if !extend {
+            let b = self.btns.iter().rev().find(|(r, _)| inside(r)).map(|b| b.1);
+            self.press_doc = false;
+            if let Some(a) = b {
+                self.act(a);
+                return;
+            }
+            if core::mem::take(&mut self.popup) {
+                return;
+            }
+        }
+        let v = self.view();
+        if y >= v[1] + v[3] {
+            if !extend {
+                self.t.click(x, y, false);
+            }
+            return;
+        }
+        if !extend && (x < v[0] || y < v[1]) || extend && !self.press_doc {
+            return;
+        }
+        self.press_doc = true;
+        self.t.focus = None;
+        let p = self.hit(x, y);
+        self.t.go(p, extend);
+    }
+
+    /// Un messaggio della scrivania (tasto, clic, voce del ☰, misure): `None` se non lo usa,
+    /// altrimenti se il testo è cambiato.
+    pub fn key(&mut self, k: u32) -> Option<bool> {
+        let v = self.t.ver;
+        if k & K_SYS != 0 {
+            if k & SYS_WHEEL != 0 {
+                self.scroll -= (k as u8 as i8 as i32) * 3 * self.body() * 7 / 5;
+                self.clamp_scroll();
+            } else {
+                self.t.key(k);
+                self.layout();
+                self.follow();
+            }
+            return Some(false);
+        }
+        if k & K_MENU != 0 {
+            let r = self.act(k as u16);
+            if r.is_some() {
+                self.follow();
+            }
+            return r;
+        }
+        if k & K_CLICK != 0 {
+            self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
+            self.follow();
+            return Some(self.t.ver != v);
+        }
+        let used = self.press(k);
+        if used {
+            self.follow();
+        }
+        used.then_some(self.t.ver != v)
+    }
+
+    fn press(&mut self, k: u32) -> bool {
+        let (ctrl, shift) = (k & K_CTRL != 0, k & K_SHIFT != 0);
+        let b = k & !(K_CTRL | K_SHIFT | K_ALT);
+        let doc = self.t.focus.is_none();
+        if !matches!(b, K_UP | K_DOWN | K_PGUP | K_PGDN) {
+            self.want = None;
+        }
+        if core::mem::take(&mut self.popup) && b == 27 {
+            return true;
+        }
+        let ch = char::from_u32(b).unwrap_or('\0').to_ascii_lowercase();
+        let act = |s: &mut Self, id: u16| {
+            s.act(id);
+            true
+        };
+        match b {
+            _ if b == K_F1 + 4 => return act(self, 70),
+            _ if b == K_F1 + 11 => return act(self, if shift { 51 } else { 52 }),
+            _ if b == K_F1 + 10 => return true,
+            13 if ctrl && doc => return act(self, if shift { 61 } else { 60 }),
+            _ if ctrl && doc => match ch {
+                'b' => return act(self, 44),
+                'i' => return act(self, 45),
+                'u' => return act(self, 46),
+                'l' => return act(self, 47),
+                'e' => return act(self, 48),
+                'r' => return act(self, 49),
+                'j' => return act(self, 50),
+                'm' => return act(self, 53),
+                '0'..='3' => return act(self, 40 + ch as u16 - '0' as u16),
+                '+' | '=' => return act(self, 72),
+                '-' => return act(self, 73),
+                'g' | 'd' => return true,
+                _ => {}
+            },
+            K_UP | K_DOWN if doc && !ctrl => {
+                self.vmove(if b == K_UP { -1 } else { 1 }, false, shift);
+                return true;
+            }
+            K_PGUP | K_PGDN if doc && !ctrl => {
+                self.vmove(if b == K_PGUP { -1 } else { 1 }, true, shift);
+                return true;
+            }
+            K_HOME | K_END if doc && !ctrl => {
+                self.layout();
+                let v = self.lay[self.vis_of(self.t.cur)];
+                let last = v.b >= chars(&self.t.lines[v.row]);
+                let c = if b == K_HOME { v.a } else if last || v.b == v.a { v.b } else { v.b - 1 };
+                self.t.go(at(v.row, c), shift);
+                return true;
+            }
+            13 if doc => {
+                self.enter();
+                return true;
+            }
+            9 if doc => {
+                if !shift {
+                    self.t.type_str("    ");
+                }
+                return true;
+            }
+            8 if doc && !ctrl && self.t.sel().is_none() => {
+                let c = self.t.cur;
+                let p = prefix(&self.t.lines[c.row]).0;
+                if p > 0 && c.col == p {
+                    self.t.replace_range(at(c.row, 0), at(c.row, p), "");
+                    return true;
+                }
+                if c.col == 0 && c.row > 0 && self.t.side.tags[c.row] & BREAK != 0 {
+                    self.para(|t| t & !BREAK);
+                    return true;
+                }
+            }
+            32 if doc && !ctrl && self.t.sel().is_none() => {
+                let c = self.t.cur;
+                if c.col == 1 && matches!(self.t.lines[c.row].as_str(), "-" | "*") {
+                    self.t.replace_range(at(c.row, 0), at(c.row, 1), "• ");
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        let before = self.t.cur;
+        let typed = !ctrl && k & K_ALT == 0 && char::from_u32(b).is_some_and(|c| !c.is_control());
+        let used = self.t.key(k).is_some();
+        match self.t.side.typing {
+            Some((s, _)) if typed && doc => self.t.side.typing = Some((s, self.t.cur)),
+            _ if self.t.cur != before => self.t.side.typing = None,
+            _ => {}
+        }
+        used
+    }
+
+    /// Stato per la riga in fondo: pagina, parole, scelta, stile, zoom.
+    pub fn status(&mut self) -> String {
+        self.layout();
+        let p = self.lay.get(self.vis_of(self.t.cur)).map_or(0, |v| v.page as usize);
+        let mut s = if self.paged() { format!("Pagina {} di {} · ", p + 1, self.npages) } else { String::new() };
+        s += &format!("{} parole", self.t.words());
+        if let Some((a, b)) = self.t.sel() {
+            s += &format!(" · {} scelti", chars(&self.t.get(a, b)));
+        }
+        let tag = self.t.side.tags[self.t.cur.row];
+        s + &format!(" · {} · {}%", draw::STYLES[(tag & HEAD) as usize], self.zoom_now())
+    }
+}

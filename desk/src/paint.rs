@@ -521,6 +521,11 @@ impl<'a> Painter<'a> {
     /// Il testo dell'interfaccia (`Face::Ui`) passa da `lang::tr`: basta la voce nella tabella.
     pub fn text_ex(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, face: Face, wt: Weight) -> i32 {
         let s = if matches!(face, Face::Ui | Face::Title) { crate::lang::tr(s) } else { s };
+        self.text_raw(x, y, size, s, c, face, wt)
+    }
+
+    /// Come `text_ex`, senza traduzione: testo scritto dall'utente.
+    pub fn text_raw(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, face: Face, wt: Weight) -> i32 {
         let px = self.tpx(size);
         let x0 = self.dx(x);
         let y0 = self.dy(y) + (px / 10).max(0);

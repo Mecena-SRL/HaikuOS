@@ -1,0 +1,10 @@
+[package]
+name = "haiku-carta"
+version = "0.1.0"
+edition = "2021"
+
+# Documenti come Writer: un cuore solo per la scrivania e (più avanti) l'app isolata.
+[dependencies]
+haiku-testo = { path = "../testocore" }
+
+[workspace]

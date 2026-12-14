@@ -52,7 +52,7 @@ pub fn package(lines: &[String], fmts: &[Fmt], odt: bool) -> Option<Vec<u8>> {
     let cap = text.len() * 8 + lines.len() * 256 + 16 * 1024;
     let mut xml = vec![0u8; cap];
     let mut z = vec![0u8; cap];
-    let n = if odt { write_odt_fmt(text.as_bytes(), &f, &mut xml, &mut z) } else { write_docx_fmt(text.as_bytes(), &f, &mut xml, &mut z) }.ok()?;
+    let n = if odt { write_odt_fmt(text.as_bytes(), &f, &[], &mut xml, &mut z) } else { write_docx_fmt(text.as_bytes(), &f, &[], &mut xml, &mut z) }.ok()?;
     z.truncate(n);
     Some(z)
 }
@@ -65,10 +65,10 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<(Vec<String>, Vec<Fmt>)> {
     let mut fm = vec![0u8; CAP];
     let (k, lines) = if odt {
         let d = zip::extract(data, b"content.xml", &mut xml).ok()?;
-        read_odt_fmt(&xml[..d], &mut out, &mut fm).ok()?
+        read_odt_fmt(&xml[..d], &mut out, &mut fm, &mut []).ok()?
     } else {
         let d = zip::extract(data, b"word/document.xml", &mut xml).ok()?;
-        read_docx_fmt(&xml[..d], &mut out, &mut fm).ok()?
+        read_docx_fmt(&xml[..d], &mut out, &mut fm, &mut []).ok()?
     };
     let text = core::str::from_utf8(&out[..k]).ok()?;
     let mut lines_out: Vec<String> = text.split('\n').map(String::from).collect();
