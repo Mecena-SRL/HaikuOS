@@ -6,10 +6,13 @@ cd "$(dirname "$0")"
 # Le opzioni -Z servono il compilatore stabile con RUSTC_BOOTSTRAP (solo per le app).
 x86="-C relocation-model=pie -Zcf-protection=branch"
 arm="-C relocation-model=pie -Zbranch-protection=bti,pac-ret -Cunsafe-allow-abi-mismatch=branch-protection"
-for app in ciao punto calc orologio dizionario calendario; do
+for app in ciao punto calc orologio dizionario calendario contatti; do
     for t in x86_64 aarch64; do
         if [ "$t" = x86_64 ]; then f="$x86"; else f="$arm"; fi
-        (cd "$app" && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$f" cargo build -q --release --target "$t-unknown-none")
+        # Con `alloc` su ARM64 la libreria già pronta non è PIC: si ricompila (`rustup component add rust-src`).
+        std=""
+        if [ "$t" = aarch64 ] && grep -q "extern crate alloc" "$app/src/main.rs"; then std="-Zbuild-std=core,alloc"; fi
+        (cd "$app" && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$f" cargo build -q --release --target "$t-unknown-none" $std)
         cp "$app/target/$t-unknown-none/release/$app" "bin/$app-$t.elf"
     done
 done

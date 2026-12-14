@@ -189,15 +189,22 @@ impl Cmds<'_> {
         call(&[12, 1 + write as u8, 0, o[0], o[1], o[2], o[3], n[0], n[1], 0, 0, 0], reply);
         self.n = 0;
     }
-    /// Aspetta la risposta del file (i tasti nel frattempo si perdono): byte letti all'inizio
-    /// di `b`, `None` se il file non c'è o il disco non risponde.
+    /// Aspetta la risposta del file: byte letti all'inizio di `b`, `None` se il file non c'è o
+    /// il disco non risponde. I tasti arrivati nel frattempo li restituisce poi `next_key`.
     pub fn file_wait(&mut self, reply: &mut [u8; 16]) -> Option<usize> {
         loop {
             call(&INPUT, reply);
             let k = u32_at(reply, 1);
             if reply[0] != 0x85 {
                 call(&IDLE, reply);
-            } else if k & 0xF000_0000 == K_FILE {
+            } else if k & 0xF000_0000 != K_FILE {
+                // SAFETY: un solo thread per app.
+                let (q, n) = unsafe { &mut *core::ptr::addr_of_mut!(HELD) };
+                if (*n as usize) < q.len() {
+                    q[*n as usize] = k;
+                    *n += 1;
+                }
+            } else {
                 if k & 0xFFFF == 0xFFFF {
                     return None;
                 }
@@ -206,6 +213,23 @@ impl Cmds<'_> {
             }
         }
     }
+}
+
+/// Tasti arrivati durante `file_wait`, in ordine.
+static mut HELD: ([u32; 32], u8) = ([0; 32], 0);
+
+/// Prossimo tasto (prima quelli tenuti da `file_wait`), `None` se non ce ne sono.
+pub fn next_key(reply: &mut [u8; 16]) -> Option<u32> {
+    // SAFETY: un solo thread per app.
+    let (q, n) = unsafe { &mut *core::ptr::addr_of_mut!(HELD) };
+    if *n > 0 {
+        let k = q[0];
+        q.copy_within(1.., 0);
+        *n -= 1;
+        return Some(k);
+    }
+    call(&INPUT, reply);
+    (reply[0] == 0x85).then(|| u32_at(reply, 1))
 }
 
 /// `n` in decimale con almeno `d` cifre, scritto in `b` da `i`; restituisce la fine.

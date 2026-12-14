@@ -21,12 +21,13 @@ pub struct Prog {
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
 }
-pub const PROGS: [Prog; 5] = [
+pub const PROGS: [Prog; 6] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
     Prog { title: "Calcolatrice", w: 300, h: 430, kind: AppKind::Calculator, vec: true },
     Prog { title: "Orologio", w: 360, h: 360, kind: AppKind::Clock, vec: true },
     Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
     Prog { title: "Calendario", w: 640, h: 480, kind: AppKind::Calendar, vec: true },
+    Prog { title: "Contatti", w: 560, h: 500, kind: AppKind::Contacts, vec: true },
 ];
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 const KEY_CLICK: u32 = 0x2000_0000;
