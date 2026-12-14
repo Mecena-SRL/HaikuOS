@@ -48,6 +48,8 @@ pub struct Win {
     pub saved: Option<Rect>,
     /// Scrivania d'origine quando la finestra è a schermo intero su una scrivania propria.
     pub home_space: Option<usize>,
+    /// File o cartella con cui si è aperta (per ritrovare i tavoli dopo lo spegnimento).
+    pub file: Option<Id>,
     anim: Option<WinAnim>,
 }
 
@@ -181,6 +183,12 @@ pub struct Desk {
     next_id: u32,
     pub space: usize,
     pub spaces: usize,
+    /// Nomi dei tavoli ("" = «Tavolo N»).
+    pub space_names: Vec<String>,
+    /// Tavolo che si sta rinominando nella panoramica.
+    space_edit: Option<(usize, ui::TextField)>,
+    /// Ultimo testo dei tavoli consegnato da salvare.
+    tables_saved: String,
     space_anim: Option<(usize, u32)>,
     pub overlay: Overlay,
     overlay_t0: u32,
@@ -346,6 +354,9 @@ impl Desk {
             next_id: 1,
             space: 0,
             spaces,
+            space_names: Vec::new(),
+            space_edit: None,
+            tables_saved: String::new(),
             space_anim: None,
             overlay: Overlay::None,
             overlay_t0: 0,
@@ -646,7 +657,7 @@ impl Desk {
         self.next_id += 1;
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved: None, home_space: None, anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved: None, home_space: None, file, anim });
         self.mru.push(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
             self.bounce.push((k, self.now));
@@ -834,9 +845,98 @@ impl Desk {
         for w in self.wins.iter_mut() {
             w.space = map[w.space].min(count - 1);
         }
+        let names = core::mem::take(&mut self.space_names);
+        self.space_names = names.into_iter().enumerate().filter(|&(s, _)| s < n && keep[s]).map(|(_, x)| x).collect();
         self.space = map[self.space.min(n - 1)].min(count - 1);
         self.spaces = count;
         self.scene_ok = false;
+    }
+
+    /// Nome di un tavolo («Tavolo N» se non ne ha uno).
+    pub fn space_name(&self, i: usize) -> String {
+        match self.space_names.get(i) {
+            Some(n) if !n.is_empty() => n.clone(),
+            _ => format!("{} {}", crate::lang::tr("Tavolo"), i + 1),
+        }
+    }
+
+    pub fn rename_space(&mut self, i: usize, name: &str) {
+        if self.space_names.len() <= i {
+            self.space_names.resize(i + 1, String::new());
+        }
+        self.space_names[i] = name.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+        self.scene_ok = false;
+    }
+
+    /// Tavoli da salvare (`~/Library/Tables`): quanti, nomi e fogli aperti (app, file, posto, tavolo).
+    pub fn tables_text(&self) -> String {
+        let mut t = format!("tavoli {} {}\n", self.spaces, self.space);
+        for (i, n) in self.space_names.iter().enumerate().filter(|(i, n)| !n.is_empty() && *i < self.spaces) {
+            t += &format!("nome {} {}\n", i, n);
+        }
+        for w in self.wins.iter().filter(|w| !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))) {
+            let Some(k) = ALL_APPS.iter().position(|&a| a == w.app.kind() && !matches!(a, AppKind::Server | AppKind::Disks | AppKind::Studio)) else { continue };
+            let f = w.saved.filter(|_| w.full).unwrap_or(w.frame);
+            let path = w.file.filter(|&f| self.fs.exists(f)).map_or("-".into(), |f| self.fs.path(f));
+            t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u8, path);
+        }
+        t
+    }
+
+    /// Tavoli dell'utente che entra: prende il posto della sessione di prima (vuoto = da capo).
+    /// I fogli con un file sparito si saltano.
+    pub fn load_tables(&mut self, text: &str) {
+        self.wins.clear();
+        self.mru.clear();
+        self.space_names.clear();
+        self.spaces = self.cfg.spaces.max(1);
+        self.space = 0;
+        let mut back = 0;
+        let wk = self.work();
+        for l in text.lines() {
+            if let Some(r) = l.strip_prefix("tavoli ") {
+                let v: Vec<usize> = r.split(' ').filter_map(|x| x.parse().ok()).collect();
+                if let [n, cur, ..] = v[..] {
+                    self.spaces = n.clamp(1, 9);
+                    back = cur;
+                }
+            } else if let Some((i, n)) = l.strip_prefix("nome ").and_then(|r| r.split_once(' ')) {
+                if let Some(i) = i.parse::<usize>().ok().filter(|&i| i < self.spaces) {
+                    self.rename_space(i, n);
+                }
+            } else if let Some(r) = l.strip_prefix("foglio ") {
+                let mut it = r.splitn(8, ' ');
+                let v: Vec<i32> = it.by_ref().take(7).filter_map(|x| x.parse().ok()).collect();
+                let (Some(path), &[sp, k, x, y, w, h, min]) = (it.next(), &v[..]) else { continue };
+                let Some(&kind) = ALL_APPS.get(k as usize).filter(|a| !matches!(a, AppKind::Server | AppKind::Disks | AppKind::Studio)) else { continue };
+                let file = if path == "-" { None } else { self.fs.resolve(crate::fs::ROOT, path) };
+                if path != "-" && file.is_none() {
+                    continue;
+                }
+                self.space = (sp as usize).min(self.spaces - 1);
+                let id = self.open(kind, file);
+                if let Some(i) = self.index(id) {
+                    let (w, h) = (w.clamp(200, wk.w), h.clamp(120, wk.h));
+                    self.wins[i].frame = Rect::new(x.clamp(wk.x, wk.r() - w), y.clamp(wk.y, wk.b() - h), w, h);
+                    self.wins[i].min = min != 0;
+                    self.wins[i].anim = None;
+                }
+            }
+        }
+        self.space = back.min(self.spaces - 1);
+        self.bounce.clear();
+        self.tables_saved = self.tables_text();
+        self.scene_ok = false;
+    }
+
+    /// Tavoli cambiati dall'ultima chiamata: testo da salvare.
+    pub fn take_tables_change(&mut self) -> Option<String> {
+        let t = self.tables_text();
+        if t == self.tables_saved {
+            return None;
+        }
+        self.tables_saved = t.clone();
+        Some(t)
     }
 
     pub fn add_space(&mut self) {
@@ -862,6 +962,7 @@ impl Desk {
     }
 
     fn show_overlay(&mut self, o: Overlay) {
+        self.space_edit = None;
         if o != Overlay::Mission || self.overlay == Overlay::Mission {
             self.expose = None;
         }
@@ -2365,6 +2466,27 @@ impl Desk {
                 }
                 return;
             }
+            Overlay::Mission if self.space_edit.is_some() => {
+                match k {
+                    Key::Enter => {
+                        if let Some((i, tf)) = self.space_edit.take() {
+                            self.rename_space(i, &tf.text);
+                        }
+                    }
+                    Key::Esc => self.space_edit = None,
+                    _ => {
+                        if let Some((_, tf)) = self.space_edit.as_mut() {
+                            tf.key(k, m);
+                        }
+                    }
+                }
+                return;
+            }
+            Overlay::Mission if k == Key::F(2) => {
+                // Senza nome si parte vuoto: si scrive subito quello nuovo.
+                self.space_edit = Some((self.space, ui::TextField::new(self.space_names.get(self.space).map_or("", |n| n))));
+                return;
+            }
             Overlay::Mission if self.cfg.activities => {
                 match k {
                     Key::Esc => {
@@ -2548,10 +2670,11 @@ impl Desk {
     fn gbar(&mut self) -> (Rect, Rect, Rect) {
         let bh = self.th.bar_h;
         let clock = self.clock_text();
+        let name = self.space_name(self.space);
         let mut dummy = [0u32; 1];
         let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
         let fs = self.th.fs;
-        let aw = p.text_w_ex(fs, "Tavoli", crate::text::Face::Ui, Weight::Medium) + 26 + self.spaces as i32 * 9;
+        let aw = p.text_w_ex(fs, &name, crate::text::Face::Ui, Weight::Medium) + 26 + self.spaces as i32 * 9;
         let cw = p.text_w_ex(fs, &clock, crate::text::Face::Ui, Weight::Medium) + 24;
         let ic = bh * 55 / 100;
         let sw = ic * 3 + 40 + if self.focus_mode { ic + 6 } else { 0 };
@@ -3431,8 +3554,16 @@ impl Desk {
             }
             return;
         }
+        if let Some((i, tf)) = self.space_edit.take() {
+            self.rename_space(i, &tf.text);
+        }
         let sp = self.mission_spaces();
         for (i, r) in sp.iter().enumerate() {
+            // Doppio clic sul nome: si rinomina il tavolo (anche F2 nella panoramica).
+            if i < self.spaces && self.last_click.3 >= 2 && Rect::new(r.x, r.b(), r.w, self.th.fs + 12).contains(x, y) {
+                self.space_edit = Some((i, ui::TextField::new(self.space_names.get(i).map_or("", |n| n))));
+                return;
+            }
             if i < self.spaces && self.spaces > 1 && !self.cfg.dynamic_spaces && Rect::new(r.x - 8, r.y - 8, 18, 18).contains(x, y) {
                 // Chiude la scrivania: le finestre vanno su quella precedente.
                 let to = i.saturating_sub(1);
@@ -3444,6 +3575,9 @@ impl Desk {
                     }
                 }
                 self.spaces -= 1;
+                if i < self.space_names.len() {
+                    self.space_names.remove(i);
+                }
                 self.cfg.spaces = self.cfg.spaces.min(self.spaces).max(1);
                 self.space = self.space.min(self.spaces - 1);
                 return;
@@ -4248,7 +4382,8 @@ impl Desk {
         let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
         let on_a = self.overlay == Overlay::Mission || hot(&a, self);
         p.rrect(a, a.h / 2, if on_a { th.hover } else { 0 });
-        let tw = p.text_m(a.x + 12, ty, th.fs, "Tavoli", fg);
+        let name = self.space_name(self.space);
+        let tw = p.text_m(a.x + 12, ty, th.fs, &name, fg);
         // Scrivanie come puntini, quella attiva allungata (GNOME 45).
         let mut x = a.x + 18 + tw;
         for s2 in 0..self.spaces {
@@ -4340,7 +4475,7 @@ impl Desk {
                         p.rrect(mr, 1, if th.dark { rgba(0xFFFFFF, 90) } else { rgba(0x000000, 60) });
                     }
                     if hot {
-                        tip = Some((*r, format!("Scrivania {}", sp + 1)));
+                        tip = Some((*r, self.space_name(*sp)));
                     }
                 }
                 DockItem::ShowDesk => {
@@ -5077,12 +5212,17 @@ impl Desk {
             }
             // Una scrivania a schermo intero prende il nome dell'app (Mac).
             let full = self.wins.iter().find(|w| w.space == i && w.full).map(|w| w.app.title(&self.fs));
-            let label = full.unwrap_or_else(|| format!("Scrivania {}", i + 1));
+            let label = full.unwrap_or_else(|| self.space_name(i));
             if r.contains(self.mx, self.my) && self.spaces > 1 && !self.cfg.dynamic_spaces {
                 p.circle(r.x + 2, r.y + 2, 8, rgba(0x2B3E62, 230));
                 draw_sym(p, &mut self.icons, Sym::Close, Rect::new(r.x - 3, r.y - 3, 10, 10), rgb(0xFFFFFF));
             }
-            p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 6), th.fs_small, &label, rgb(0xFFFFFF), Weight::Medium);
+            match &self.space_edit {
+                Some((e, tf)) if *e == i => tf.draw(p, Rect::new(r.x - 10, r.b() + 2, r.w + 20, th.fs + 12), true, &th),
+                _ => {
+                    p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 6), th.fs_small, &label, rgb(0xFFFFFF), Weight::Medium);
+                }
+            }
         }
         // Finestre dello spazio corrente.
         let lay = self.mission_layout();

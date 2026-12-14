@@ -654,6 +654,7 @@ const EN: &[(&str, &str)] = &[
     ("Taglia", "Cut"),
     ("Tastiera e scorciatoie", "Keyboard & shortcuts"),
     ("Tavoli", "Desks"),
+    ("Tavolo", "Desk"),
     ("Tavolo precedente o successivo", "Previous or next desk"),
     ("Telefono", "Phone"),
     ("Termina", "End"),

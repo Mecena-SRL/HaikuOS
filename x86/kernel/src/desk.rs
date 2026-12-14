@@ -96,6 +96,7 @@ pub fn run(f: &Fb) -> ! {
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
     let mut saved = cache_load(&mut d);
     let mut last_save = timer::now_us();
+    let mut last_tables = 0u64;
     accounts_load(&mut d);
     // Chiavetta live: prima la proposta di installazione (come Ubuntu), poi la scrivania.
     if crate::mem::inst_module().is_some() {
@@ -195,6 +196,10 @@ pub fn run(f: &Fb) -> ! {
                         d.fs.remove(id);
                     }
                     docs = (name, load_docs(&mut d));
+                    // I suoi tavoli (nomi e fogli aperti) prendono il posto della sessione di prima.
+                    let t = crate::kfs::tables_read().and_then(|v| String::from_utf8(v).ok()).unwrap_or_default();
+                    d.load_tables(&t);
+                    console::puts(if t.is_empty() { "[tavoli] nuovi\n" } else { "[tavoli] ritrovati\n" });
                 }
             }
         }
@@ -215,6 +220,13 @@ pub fn run(f: &Fb) -> ! {
             }
             accounts_save(&mut d);
             server_save(&mut d);
+            // Tavoli dell'utente: al massimo ogni 5 s, come i disegni, solo con la casa aperta.
+            if !locked && timer::now_us() > last_tables + 5_000_000 {
+                last_tables = timer::now_us();
+                if let Some(t) = d.take_tables_change() {
+                    console::puts(if crate::kfs::tables_write(t.as_bytes()) { "[tavoli] salvati\n" } else { "[avviso] tavoli non salvati\n" });
+                }
+            }
             // Disegni nuovi (sfondo, miniature): la cache su disco si aggiorna, al massimo ogni 5 s.
             if d.cache_gen() != saved && timer::now_us() > last_save + 5_000_000 {
                 saved = cache_save(&d);

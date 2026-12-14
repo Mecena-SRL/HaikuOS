@@ -369,6 +369,8 @@ fn dock_icons_reorder_and_drag_out() {
 #[test]
 fn fullscreen_gets_its_own_space_and_dynamic_spaces_tidy_up() {
     let mut d = desk(1280, 800);
+    // Le scrivanie dinamiche (GNOME) restano una scelta; di base i tavoli sono fissi e con nome.
+    d.cfg.dynamic_spaces = true;
     let id = d.open(AppKind::Photos, None);
     d.settle();
     let spaces = d.spaces;
@@ -1002,4 +1004,43 @@ fn indice_categories_arrows_and_one_search() {
     }
     d.key(Key::Esc, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
+}
+
+#[test]
+fn tavoli_have_names_and_come_back_after_shutdown() {
+    let mut d = desk(1280, 800);
+    // Super+Tab: Tavoli; F2 rinomina il tavolo corrente.
+    d.key(Key::Tab, Mods::CMD);
+    assert_eq!(d.overlay, Overlay::Mission);
+    d.key(Key::F(2), Mods::NONE);
+    d.type_text("Tesi"); // senza nome il campo parte vuoto
+    d.key(Key::Enter, Mods::NONE);
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(d.space_name(0), "Tesi");
+    assert_eq!(d.space_name(1), "Tavolo 2");
+    // Un foglio sul primo tavolo, File ridotto sul secondo.
+    let leggimi = d.fs.lookup(d.fs.docs, "Leggimi.txt").unwrap();
+    d.open_file(leggimi);
+    d.key(Key::Right, Mods { sup: true, ctrl: true, ..Mods::NONE });
+    assert_eq!(d.space, 1);
+    let docs = d.fs.docs;
+    let f = d.open(AppKind::Files, Some(docs));
+    d.minimize(f);
+    d.settle();
+    let t = d.take_tables_change().expect("tavoli da salvare");
+    assert!(t.contains("nome 0 Tesi"), "{t}");
+    assert_eq!(d.take_tables_change(), None, "niente da salvare se non cambia");
+    // Riaccensione: stessi nomi, fogli, posti e tavolo.
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    assert_eq!(e.space_name(0), "Tesi");
+    assert_eq!((e.space, e.wins.len()), (1, 2));
+    let ed = e.wins.iter().find(|w| w.app.kind() == AppKind::Editor).unwrap();
+    assert_eq!((ed.space, ed.app.title(&e.fs).as_str()), (0, "Leggimi.txt"));
+    let files = e.wins.iter().find(|w| w.app.kind() == AppKind::Files).unwrap();
+    assert!(files.space == 1 && files.min);
+    assert_eq!(e.take_tables_change(), None, "appena ritrovati non si riscrivono");
+    // Un altro utente parte da capo.
+    e.load_tables("");
+    assert!(e.wins.is_empty() && e.space_name(0) == "Tavolo 1");
 }

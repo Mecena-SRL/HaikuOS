@@ -342,6 +342,8 @@ impl Config {
         c.dock_minimized = false;
         // Indice al posto di Launchpad: categorie e voci, la stessa ricerca di Cerca.
         c.launcher_menu = true;
+        // Tavoli con nome, uno per compito: non spariscono né si aggiungono da soli.
+        c.dynamic_spaces = false;
         c
     }
 
