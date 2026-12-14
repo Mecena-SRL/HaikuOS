@@ -112,6 +112,9 @@ Una PR per fase, con schermate a 480×272 e 1920×1080 e tempi a freddo e a cald
 7. Diario annullabile, vassoio, carta quieta (tre livelli, appuntamenti 9/16/19, Silenzio, Rimanda, biglietti), Foglio del giorno con i ritagli, Pannello rapido, cartellini, scrivania come tavolo, assistente con la penna.
 8. Barra di sistema protetta, frecce ovunque, lettore di schermo; Impostazioni: circa 10 scelte, comodità, Avanzate, Atmosfere. GBA: riga unica di 12 px, colonna «Oggi»; `graphic-bible.md` riscritta.
 
+Ogni fase vale per tutte le forme (scrivania, tablet, telefono, console, terminale): regole e passi in
+`docs/forme.md` (Ivan, 14/12/2026).
+
 ## 6. App per app
 
 Ivan (12/12/2026): «è ancora molto macOS». Si rivede un programma alla volta guardando KDE e GNOME: funzionamento, funzioni, aspetto, personalizzazione. Regole valide per tutte le app:

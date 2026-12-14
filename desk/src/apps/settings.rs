@@ -2,7 +2,7 @@
 //! scrivania a caldo (aspetto, accento, dock, finestre, scrivanie, testo). L'ultimo pannello
 //! mostra le 104 risposte del configuratore incorporate nel sistema.
 use crate::app::*;
-use crate::config::{ButtonStyle, DockHide, DockPos, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
+use crate::config::{ButtonStyle, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
 use crate::fs::Fs;
 use crate::geom::*;
 use crate::icons::{draw_sym, Sym};
@@ -50,7 +50,7 @@ pub const PANE_WORDS: [&str; 10] = [
     "orizzonte dock barra indice launchpad",
     "finestre fogli sigillo",
     "tastiera scorciatoie tasti mouse mano comandi",
-    "schermo testo carattere dimensione",
+    "schermo testo carattere dimensione forma telefono tablet console",
     "permessi privacy fotocamera microfono",
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione",
@@ -206,6 +206,7 @@ impl Settings {
             29 => c.dock = DockPos::Panel,
             28 => c.dock = DockPos::Horizon,
             90..=93 => c.preset((id - 90) as u8),
+            130..=134 => c.forma = [Forma::Auto, Forma::Scrivania, Forma::Tablet, Forma::Telefono, Forma::Console][(id - 130) as usize],
             60 => c.spaces = (c.spaces + 1).min(9),
             61 => c.spaces = c.spaces.saturating_sub(1).max(1),
             _ => return,
@@ -474,16 +475,27 @@ impl App for Settings {
                 }
             }
             Pane::Display => {
-                let g = group!(3);
+                let g = group!(4);
                 let c = self.row(p, cx, Rect::new(area.x, g, area.w, rh), "Risoluzione", "");
                 let s = format!("{} × {} punti", cx.screen.0, cx.screen.1);
                 let sw = p.text_w(th.fs, &s);
                 p.text(c.r() - sw, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, &s, th.text2);
-                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Dimensione del testo", &format!("{}%", cfg.text_pct));
+                // Forma (docs/forme.md): sotto il nome quella in uso, a destra la scelta.
+                let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Forma", cx.forma.nome());
+                let all = [Forma::Auto, Forma::Scrivania, Forma::Tablet, Forma::Telefono, Forma::Console];
+                if area.w < 560 {
+                    // Stretto: un solo pulsante, che passa alla forma dopo.
+                    let k = all.iter().position(|&f| f == cfg.forma).unwrap_or(0);
+                    self.choice(p, cx, c, &[(cfg.forma.nome(), 130 + (k as u16 + 1) % 5, true)]);
+                } else {
+                    let opts: Vec<(&str, u16, bool)> = all.iter().enumerate().map(|(k, &f)| (f.nome(), 130 + k as u16, cfg.forma == f)).collect();
+                    self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &opts);
+                }
+                let c = self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Dimensione del testo", &format!("{}%", cfg.text_pct));
                 let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
                 ui::slider(p, sr, (cfg.text_pct - 100) * 10, &th);
                 self.sliders.push((sr, 102));
-                self.row(p, cx, Rect::new(area.x, g + 2 * rh, area.w, rh), "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata");
+                self.row(p, cx, Rect::new(area.x, g + 3 * rh, area.w, rh), "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata");
             }
             Pane::Updates => {
                 let g = group!(3);

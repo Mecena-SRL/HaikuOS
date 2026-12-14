@@ -140,6 +140,13 @@ impl Theme {
         }
     }
 
+    /// Col tocco bersagli di almeno 44 punti (WCAG 2.5.5): righe e intestazione; barra un po' più alta.
+    pub fn tocco(&mut self) {
+        self.row_h = self.row_h.max(44);
+        self.head_h = self.head_h.max(44);
+        self.bar_h = self.bar_h.max(28);
+    }
+
     /// Testo bianco o scuro sopra il colore `bg`.
     pub fn on(&self, bg: Color) -> Color {
         if luma(bg) > 160 {

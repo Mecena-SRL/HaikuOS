@@ -49,6 +49,10 @@ fn main() {
     let new = |hour: u32| {
         let hour = fixed.unwrap_or(hour);
         let mut d = Desk::new(w, h, scale);
+        // HAIKU_TOUCH: schermo a tocco senza mouse (forme tablet e telefono, docs/forme.md).
+        if std::env::var("HAIKU_TOUCH").is_ok() {
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: true, pad: false, puntatore: false });
+        }
         d.set_time(Time { year: 2026, month: 12, day: 1, hour, min: 30, sec: 0 });
         d.tick(1000);
         d
@@ -725,6 +729,20 @@ fn main() {
         }
         d.pointer(d.w - 40, d.h - 40);
         shot(&mut d, &dir, "desk_fascicolo");
+    }
+    if want("forme") {
+        // Un sistema, cinque forme (docs/forme.md): la stessa scrivania su telefono, tablet e PC.
+        let mut d = new(10);
+        d.open(AppKind::Files, None);
+        d.open(AppKind::Editor, None);
+        type_in(&mut d, "Cara Marta,");
+        d.key(Key::Enter, Mods::NONE);
+        type_in(&mut d, "lo stesso foglio, su ogni schermo.");
+        shot(&mut d, &dir, "forme");
+        // La scelta della forma: Impostazioni › Schermo e testo.
+        let mut d = new(10);
+        d.open_settings("schermo");
+        shot(&mut d, &dir, "forme_impostazioni");
     }
     if want("night") {
         // La sera la carta si scalda; lo scuro (la notte) resta a scelta.

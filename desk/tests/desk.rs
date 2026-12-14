@@ -1380,3 +1380,44 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
     render(&mut d);
     assert_eq!((d.frame_of(top), d.head_view(top).iter().filter(|h| h.1 == "+N").count()), (Some(fa), 1));
 }
+
+#[test]
+fn la_forma_segue_schermo_e_ingressi() {
+    use haiku_desk::config::{Forma, Ingressi};
+    let tocco = Ingressi { tocco: true, pad: false, puntatore: false };
+    let pad = Ingressi { tocco: false, pad: true, puntatore: false };
+    // Soglie delle classi di finestra di Android (docs/forme.md); il solo pad fa la console.
+    assert_eq!(Forma::scegli(360, tocco), Forma::Telefono);
+    assert_eq!(Forma::scegli(768, tocco), Forma::Tablet);
+    assert_eq!(Forma::scegli(1280, tocco), Forma::Tablet, "tocco senza mouse: al massimo tablet");
+    assert_eq!(Forma::scegli(1280, Ingressi::default()), Forma::Scrivania);
+    assert_eq!(Forma::scegli(960, pad), Forma::Console);
+    assert_eq!(desk(1280, 800).forma, Forma::Scrivania);
+    assert_eq!(desk(480, 272).forma, Forma::Telefono, "PSP: un foglio alla volta");
+    let mut c = desk(960, 540);
+    c.set_inputs(pad);
+    assert_eq!(c.forma, Forma::Console);
+
+    // Telefono: bersagli da 44 punti, fogli fermi che riempiono l'area utile.
+    let mut d = desk(360, 720);
+    d.set_inputs(tocco);
+    assert!(d.th.row_h >= 44 && d.th.head_h >= 44);
+    let a = d.open(AppKind::Editor, None);
+    d.settle();
+    let wk = d.work();
+    assert_eq!(d.frame_of(a), Some(wk));
+    d.drag_mouse(wk.cx(), wk.y + 10, wk.cx() - 100, wk.y + 200);
+    assert_eq!(d.frame_of(a), Some(wk), "sul telefono il foglio non si sposta");
+    let b = d.open(AppKind::Calculator, None);
+    d.settle();
+    assert_eq!(d.frame_of(b), Some(wk));
+
+    // Forzata a scrivania nelle Impostazioni: tornano le cornici libere, che sono anche quelle dei tavoli.
+    let t = d.tables_text();
+    d.cfg.forma = Forma::Scrivania;
+    d.restyle();
+    assert_eq!(d.forma, Forma::Scrivania);
+    let fa = d.frame_of(a).unwrap();
+    assert!(fa != wk && fa.w < wk.w, "{fa:?}");
+    assert!(t.contains(&format!(" {} {} {} {} ", fa.x, fa.y, fa.w, fa.h)), "{t}");
+}
