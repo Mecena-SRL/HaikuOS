@@ -87,3 +87,13 @@ fn comandi_di_disegno() {
     assert_eq!(draw_with_data(&m.sb, &mut m.win, 1, Call::Paint { len: 65 }, &page), Reply::Denied(Deny::BadCall));
     assert_eq!(draw_with_data(&m.sb, &mut m.win, 1, Call::Paint { len: 0 }, &page), Reply::Denied(Deny::BadCall));
 }
+
+#[test]
+fn misure_dal_file() {
+    use haiku_mk::userland::layout;
+    // Codice dall'inizio, dati dalla pagina dopo: le misure vengono dall'ELF.
+    let (c, d) = layout(include_bytes!("../../apps/bin/calendario-x86_64.elf"), haiku_elfload::EM_X86_64).unwrap();
+    assert!(c >= 1 && d >= 2, "{c} {d}");
+    assert_eq!(layout(include_bytes!("../../apps/bin/calendario-x86_64.elf"), haiku_elfload::EM_AARCH64), None);
+    assert!(layout(&[0; 64], haiku_elfload::EM_X86_64).is_none());
+}

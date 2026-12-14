@@ -71,6 +71,10 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Il
 3. `poll`: l'app aggiorna la propria `Machine`.
 4. `Exit`: tutto torna al sistema, l'id si libera.
 
+## 5. bis Memoria su misura
+
+Dal 14/12/2026 le misure di un'app vengono dal suo ELF (`userland::layout`): codice dall'inizio, dati dalla pagina dopo il codice (`apps/app.ld` con `ALIGN(0x1000)`), `.bss` compreso; poi uno stack per thread. Al massimo `MAX_CODE` = 256 pagine di codice (1 MB) e `MAX_SPACE` = 480 pagine in tutto (una tabella delle pagine, meno il margine dell'ASLR). `Space` porta `code` e `data`; le app di prova in assembly restano a `CODE_PAGES`/`DATA_PAGES`. x86-64: pagine dal heap del kernel, rifatte solo se la misura cambia (`user::alloc_pages`); ARM64 per ora dentro la statica di `PAGES` pagine per slot.
+
 ## 5a. ASLR e CFI
 
 - Le app sono ELF **PIE** a base 0 (`apps/app.ld`, `apps/build.rs`). Il kernel sceglie una base casuale a ogni avvio (`paging::aslr_base` x86-64: 1 GB, 2 MB e pagina a caso nei 512 GB utente; `mmu::aslr_base` ARM64: 2 MB e pagina nella zona da 1 GB) e applica le rilocazioni `R_*_RELATIVE` (`haiku_elfload::Image::relocs`) solo nelle pagine dati: il codice resta immutabile. Le app di prova in assembly restano a `USER_BASE`.

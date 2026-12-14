@@ -110,7 +110,7 @@ pub fn aslr_base(n: usize) -> u64 {
     USER_BASE + (z & 511) * (1 << 21) + (z >> 9) % (513 - n as u64).max(1) * 4096
 }
 
-pub fn app_space(app: usize, pages: &[u64], base: u64) -> Option<u64> {
+pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Option<u64> {
     const TABLE: u64 = 0b11;
     const PAGE: u64 = 0b11;
     const NORMAL: u64 = 1 << 2;
@@ -129,7 +129,7 @@ pub fn app_space(app: usize, pages: &[u64], base: u64) -> Option<u64> {
         let (l1, l2, l3) = (&mut (*addr_of_mut!(AL1))[app], &mut (*addr_of_mut!(AL2))[app], &mut (*addr_of_mut!(AL3))[app]);
         l3.0 = [0; 512];
         for (i, &a) in pages.iter().enumerate() {
-            l3.0[o + i] = a | PAGE | AF | SH_INNER | NORMAL | PXN | if i < haiku_mk::userland::CODE_PAGES { AP_RO | gp } else { AP_EL0_RW | UXN };
+            l3.0[o + i] = a | PAGE | AF | SH_INNER | NORMAL | PXN | if i < code { AP_RO | gp } else { AP_EL0_RW | UXN };
         }
         l2.0 = [0; 512];
         l2.0[k] = l3 as *const Table as u64 | TABLE;

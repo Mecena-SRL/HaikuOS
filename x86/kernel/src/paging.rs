@@ -121,7 +121,7 @@ pub fn harden() -> Result<bool, &'static str> {
     Ok(has_nx)
 }
 
-/// Spazio dell'app `app`: `pages[..CODE_PAGES]` codice (sola lettura, eseguibile), il resto dati e stack
+/// Spazio dell'app `app`: `pages[..code]` codice (sola lettura, eseguibile), il resto dati e stack
 /// (scrivibili, non eseguibili), da `USER_BASE`. Il kernel resta senza bit utente: il ring 3 non lo
 /// tocca. Pagine fisiche = memoria del kernel (identità). Restituisce il CR3 dell'app. Dopo `harden`.
 /// Base casuale per un'app di `n` pagine (ASLR): 1 GB, 2 MB e pagina a caso nei 512 GB utente,
@@ -131,7 +131,7 @@ pub fn aslr_base(n: usize) -> u64 {
     USER_BASE + (r & 511) * (1 << 30) + (r >> 9 & 511) * (1 << 21) + (r >> 18) % (513 - n as u64).max(1) * 4096
 }
 
-pub fn app_space(app: usize, pages: &[u64], base: u64) -> Result<u64, &'static str> {
+pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Result<u64, &'static str> {
     // SAFETY: tabelle dell'app `app`, mai in uso mentre si riscrivono (l'app non gira).
     unsafe {
         let nx = (*addr_of_mut!(ACTIVE_NX)).ok_or("W^X non attivo")?;
@@ -147,7 +147,7 @@ pub fn app_space(app: usize, pages: &[u64], base: u64) -> Result<u64, &'static s
         );
         upt.0 = [0; 512];
         for (i, &a) in pages.iter().enumerate() {
-            upt.0[o + i] = a | P | U | if i < haiku_mk::userland::CODE_PAGES { 0 } else { W | nx };
+            upt.0[o + i] = a | P | U | if i < code { 0 } else { W | nx };
         }
         upd.0 = [0; 512];
         upd.0[k] = upt as *const Table as u64 | P | W | U;
