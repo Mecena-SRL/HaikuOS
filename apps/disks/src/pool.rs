@@ -147,12 +147,15 @@ pub struct PoolVol {
     pub protection: Protection,
     /// Byte usati, se noti.
     pub used: Option<u64>,
+    /// Volume cifrato la cui chiave non è caricata: si apre con la passphrase.
+    pub locked: bool,
 }
 
 /// Richiesta dell'app al sistema (il pool vero lo tocca chi ospita l'app).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PoolReq {
     NewVolume { name: String, protection: Protection, passphrase: Option<String> },
+    Unlock { name: String, passphrase: String },
 }
 
 /// Il pool come lo vede la schermata: dischi e volumi.
@@ -252,7 +255,7 @@ mod tests {
     #[test]
     fn pool_info_e_nuovo_volume() {
         let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 2 * TB, failed };
-        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2) }] };
+        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false }] };
         assert_eq!((p.working(), p.failed(), p.raw()), (3, 1, 6 * TB));
         assert_eq!(p.health(), Health::Degraded);
         assert_eq!(p.usable(Protection::Parity(1)), 4 * TB);
@@ -260,7 +263,7 @@ mod tests {
         assert!(p.check_new("  ", Protection::None).is_err());
         assert!(p.check_new("Film", Protection::Parity(2)).is_ok(), "su 3 dischi ripiega sulle copie");
         assert!(p.check_new("Film", Protection::Parity(3)).is_err());
-        p.vols.push(PoolVol { name: "cache".into(), protection: Protection::None, used: None });
+        p.vols.push(PoolVol { name: "cache".into(), protection: Protection::None, used: None, locked: false });
         assert_eq!(p.health(), Health::Faulted);
         assert_eq!(p.at_risk(), ["cache"]);
     }

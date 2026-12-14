@@ -230,11 +230,14 @@ fn encryption() {
     }
     let mut p = remount(&[&d]);
     assert_eq!(p.read_file(fs, "/segreti-di-stato.txt"), Err(Error::Locked));
+    assert!(p.is_locked(fs));
     assert_eq!(p.load_key(fs, b"sbagliata"), Err(Error::BadKey));
+    assert!(p.is_locked(fs), "una chiave sbagliata non sblocca");
     // Lo scrub e la verifica dello spazio funzionano anche senza chiave.
     let r = p.scrub().unwrap();
     assert_eq!(r.lost, 0);
     p.load_key(fs, b"parola segreta").unwrap();
+    assert!(!p.is_locked(fs));
     assert_eq!(p.read_file(fs, "/segreti-di-stato.txt").unwrap(), secret);
     p.change_key(fs, b"parola segreta", b"nuova").unwrap();
     p.sync().unwrap();

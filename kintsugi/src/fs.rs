@@ -742,6 +742,11 @@ impl Pool {
         Ok(())
     }
 
+    /// Il dataset è cifrato e la sua chiave non è caricata.
+    pub fn is_locked(&self, ds: DsId) -> bool {
+        self.infos.get(&ds).is_some_and(|i| i.crypt.is_some()) && self.heads.get(&ds).is_none_or(|h| h.keys.is_none())
+    }
+
     /// Dimentica la chiave (dopo aver scritto i dati in sospeso).
     pub fn unload_key(&mut self, ds: DsId) -> Result<(), Error> {
         self.sync()?;

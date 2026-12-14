@@ -376,7 +376,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
                 _ => Protection::None,
             };
             let name = if d.name == "root" { String::from("Sistema") } else { d.name.clone() };
-            PoolVol { name, protection: pr, used: None }
+            PoolVol { name, protection: pr, used: None, locked: p.is_locked(d.id) }
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
@@ -388,6 +388,13 @@ pub fn create_volume(name: &str, copies: u8, parity: u8, passphrase: Option<&str
     let Some(p) = st().pool.as_mut() else { return false };
     let opts = kintsugi::FsOpts { props: kintsugi::Props { compress: true, dedup: false, copies, parity }, passphrase: passphrase.map(str::as_bytes), ..Default::default() };
     p.create_fs(name, opts).and_then(|_| p.sync()).is_ok()
+}
+
+/// Apre un volume cifrato con la passphrase. Falso se è sbagliata o il volume non c'è.
+pub fn unlock_volume(name: &str, passphrase: &str) -> bool {
+    let Some(p) = st().pool.as_mut() else { return false };
+    let Some(ds) = p.find(name) else { return false };
+    p.load_key(ds, passphrase.as_bytes()).is_ok()
 }
 
 pub fn ready() -> bool {
