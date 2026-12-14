@@ -428,6 +428,21 @@ fn main() {
         d.key(Key::Right, Mods::NONE);
         shot(&mut d, &dir, "desk_okular_presentazione");
     }
+    if want("kmail") {
+        // Posta come KMail: discussioni, il messaggio con la citazione, la risposta.
+        let mut d = new(10);
+        let id = d.open(AppKind::Mail, None);
+        d.zoom(id);
+        for _ in 0..3 {
+            d.key(Key::Down, Mods::NONE);
+        }
+        shot(&mut d, &dir, "desk_kmail");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "desk_kmail_lettura");
+        d.key(Key::Char('r'), Mods::NONE);
+        type_in(&mut d, "Ci sono, a lunedì!");
+        shot(&mut d, &dir, "desk_kmail_scrivi");
+    }
     if want("settings") {
         let mut d = new(10);
         let id = d.open(AppKind::Settings, None);

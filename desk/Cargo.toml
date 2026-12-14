@@ -18,6 +18,7 @@ haiku-caps = { path = "../caps" }
 haiku-phonecore = { path = "../apps/phonecore" }
 haiku-strumenti = { path = "../apps/strumenti" }
 haiku-testo = { path = "../apps/testocore" }
+haiku-posta = { path = "../apps/postacore" }
 haiku-carta = { path = "../apps/cartacore" }
 haiku-office = { path = "../office" }
 

@@ -5,9 +5,10 @@ edition = "2021"
 build = "../build.rs"
 publish = false
 
-# Posta isolata: arrivo, in uscita, scrittura; finestra a comandi.
+# Posta isolata col cuore `haiku-posta` (come KMail) che usa anche la scrivania.
 # Si compila con `apps/build.sh`.
 [dependencies]
+haiku-posta = { path = "../postacore" }
 haiku-memcore = { path = "../../memcore" }
 
 [workspace]

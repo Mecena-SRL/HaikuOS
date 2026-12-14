@@ -7,8 +7,20 @@ name = "haiku-memcore"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-posta"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
+]
+
+[[package]]
+name = "haiku-testo"
+version = "0.1.0"
+
+[[package]]
 name = "posta"
 version = "0.1.0"
 dependencies = [
  "haiku-memcore",
+ "haiku-posta",
 ]
