@@ -112,3 +112,22 @@ fn dichiarazione_dopo_i_comandi() {
     assert_eq!(&m.win.0[1][DECL_AT..DECL_AT + 5], &[3, 0, 9, 9, 9]);
     assert_eq!(draw_with_data(&m.sb, &mut m.win, 1, Call::Declare { len: 4097 }, &page), Reply::Denied(Deny::BadCall));
 }
+
+#[test]
+fn file_servito_dal_kernel() {
+    use haiku_mk::sandbox::KEY_FILE;
+    let r = |c, ram| Res { cpu_threads: c, gpu_pct: 0, ram_kb: ram, vram_kb: 0 };
+    let mut m = Monolith::new(r(8, 1 << 20));
+    assert!(m.launch(1, &AppManifest { name: "file", caps: Caps::none(), min: r(1, 64), max: r(1, 64) }));
+    let c = Call::File { op: 2, h: 0, off: 7, len: 300 };
+    assert_eq!(Call::decode(&c.encode()), Some(c));
+    assert!(m.file_req(1).is_none());
+    m.files[1].req = (1, 0, 5);
+    m.files[1].n = 2;
+    assert_eq!(m.file_req(1), Some((1, 0, 5, &[0u8, 0][..])));
+    assert!(m.file_req(1).is_none(), "una richiesta si serve una volta");
+    m.file_answer(1, Some(b"ciao"));
+    m.file_answer(1, None);
+    use haiku_mk::sandbox::Keys;
+    assert_eq!((m.keys.next(1), m.keys.next(1)), (Some(KEY_FILE | 4), Some(KEY_FILE | 0xFFFF)));
+}

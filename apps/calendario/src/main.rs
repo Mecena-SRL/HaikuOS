@@ -37,6 +37,9 @@ struct Out {
 static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { cmds: [0; 4096], reply: [0; 16] };
+/// Promemoria da salvare (32 da 4 + `NOTE` byte).
+static mut SAVE: [u8; 32 * (4 + NOTE)] = [0; 32 * (4 + NOTE)];
+const FILE: &[u8] = b"promemoria";
 /// Stato nelle pagine dati, non sullo stack (una pagina).
 static mut CAL: Cal = Cal { y: 2026, m: 1, sel: 1, today: (0, 0, 0), ev: [(0, 0, 0, 0, [0; NOTE]); 32], nev: 0, input: [0; NOTE], n: 0 };
 
@@ -218,6 +221,18 @@ extern "C" fn _start() -> ! {
     let c = unsafe { &mut *core::ptr::addr_of_mut!(CAL) };
     c.today = today;
     c.go_today();
+    // Promemoria salvati nella cartella dell'app: anno-2000, mese, giorno, n, testo.
+    let mut d = Cmds { b: &mut out.cmds, n: 0 };
+    d.file(false, FILE, 0, &[], &mut out.reply);
+    let n = d.file_wait(&mut out.reply).unwrap_or(0);
+    let mut i = 0;
+    while i + 4 <= n && c.nev < c.ev.len() {
+        let (b, l) = (&out.cmds[i..], (out.cmds[i + 3] as usize).min(NOTE));
+        let e = &mut c.ev[c.nev];
+        (e.0, e.1, e.2, e.3) = (2000 + b[0] as u32, b[1] as u32, b[2] as u32, l as u8);
+        e.4[..l].copy_from_slice(&b[4..(4 + l).min(b.len())]);
+        (c.nev, i) = (c.nev + 1, i + 4 + l);
+    }
     let mut dirty = true;
     loop {
         if dirty {
@@ -246,10 +261,22 @@ extern "C" fn _start() -> ! {
             continue;
         }
         let k = u32_at(&out.reply, 1);
+        let before = c.nev;
         if k & CLICK != 0 {
             c.click((k >> 12 & 0xFFF) as u16, (k & 0xFFF) as u16);
         } else {
             c.key(k);
+        }
+        if c.nev != before {
+            // SAFETY: un solo thread.
+            let buf = unsafe { &mut *core::ptr::addr_of_mut!(SAVE) };
+            let mut n = 0;
+            for e in &c.ev[..c.nev] {
+                buf[n..n + 4].copy_from_slice(&[(e.0 - 2000) as u8, e.1 as u8, e.2 as u8, e.3]);
+                buf[n + 4..n + 4 + e.3 as usize].copy_from_slice(&e.4[..e.3 as usize]);
+                n += 4 + e.3 as usize;
+            }
+            Cmds { b: &mut out.cmds, n: 0 }.file(true, FILE, 0, &buf[..n], &mut out.reply);
         }
         dirty = true;
     }

@@ -174,9 +174,10 @@ impl App for Iso {
             (h.key)(self.prog, KEY_MENU | id as u32);
         }
     }
-    /// Ctrl+lettera e tasti F all'app, come le app interne (Super resta al sistema).
+    /// Ctrl+lettera e tasti F all'app, come le app interne; Super, Ctrl+Alt, Ctrl+W e Ctrl+Q
+    /// (chiudi, esci) restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
-        self.info().vec && (m.ctrl && !m.sup || matches!(k, Key::F(_)))
+        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q')) || matches!(k, Key::F(_)))
     }
     fn status(&self) -> Option<&str> {
         (!self.status.is_empty()).then_some(self.status.as_str())

@@ -61,6 +61,12 @@ pub enum Call {
     /// Dichiarazione dell'app (voci del ☰, stato per la riga in fondo), `len` byte dall'inizio
     /// della pagina dati: solo dati, li disegna il sistema. Richiede `DISPLAY`.
     Declare { len: u16 },
+    /// File dell'app. `op` 0: prende la risposta (copiata all'inizio della pagina dati,
+    /// `Reply::Data`); 1 legge da `off` (al massimo `MAX_FILE` byte); 2 scrive da `off` (0 = da capo) i byte dopo il
+    /// nome. Il nome (n u8, poi UTF-8) è all'inizio della pagina dati. `h` 0: cartella dell'app;
+    /// gli altri sono file scelti dall'utente. Nessun permesso: il kernel esegue e risponde col
+    /// tasto `KEY_FILE | n` (`0xFFFF` = errore).
+    File { op: u8, h: u8, off: u32, len: u16 },
 }
 
 /// Tasti speciali in `Reply::Key`, oltre Unicode: su, giù, sinistra, destra.
@@ -74,6 +80,8 @@ pub const KEY_PGDN: u32 = KEY_UP + 5;
 pub const KEY_CLICK: u32 = 0x2000_0000;
 /// Voce `id` del ☰ scelta dall'utente: `KEY_MENU | id`.
 pub const KEY_MENU: u32 = 0x4000_0000;
+/// Risposta di `File` pronta: `KEY_FILE | n` byte, `| 0xFFFF` errore.
+pub const KEY_FILE: u32 = 0x1000_0000;
 /// Modificatori sommati al tasto: Ctrl, Alt.
 pub const KEY_CTRL: u32 = 1 << 24;
 pub const KEY_ALT: u32 = 1 << 25;
@@ -87,6 +95,7 @@ pub const MAX_PLAY_MS: u32 = 60_000;
 pub const MAX_DRAW: u16 = 4096;
 pub const MAX_PAINT: u16 = 16384;
 pub const MAX_DECL: u16 = 4096;
+pub const MAX_FILE: u16 = 4096;
 
 /// Risposte monolite → app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +206,11 @@ impl Call {
                 b[0] = 11;
                 b[1..3].copy_from_slice(&len.to_le_bytes());
             }
+            Call::File { op, h, off, len } => {
+                b[..3].copy_from_slice(&[12, op, h]);
+                b[3..7].copy_from_slice(&off.to_le_bytes());
+                b[7..9].copy_from_slice(&len.to_le_bytes());
+            }
         }
         b
     }
@@ -222,6 +236,7 @@ impl Call {
             (CALL_BYTES, 9) => Some(Call::Time),
             (CALL_BYTES, 10) => Some(Call::Paint { len: u16::from_le_bytes([b[1], b[2]]) }),
             (CALL_BYTES, 11) => Some(Call::Declare { len: u16::from_le_bytes([b[1], b[2]]) }),
+            (CALL_BYTES, 12) => Some(Call::File { op: b[1], h: b[2], off: u32::from_le_bytes([b[3], b[4], b[5], b[6]]), len: u16::from_le_bytes([b[7], b[8]]) }),
             _ => None,
         }
     }
@@ -451,7 +466,7 @@ impl<const N: usize> Sandboxes<N> {
                 self.slots[app as usize] = None;
                 return Reply::Granted(Res::default());
             }
-            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input | Call::Time | Call::Paint { .. } | Call::Declare { .. } => {
+            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input | Call::Time | Call::Paint { .. } | Call::Declare { .. } | Call::File { .. } => {
                 return content(s.caps, call);
             }
         };
