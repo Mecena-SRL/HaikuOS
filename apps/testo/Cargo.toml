@@ -5,10 +5,17 @@ edition = "2021"
 build = "../build.rs"
 publish = false
 
-# Testo isolato: fogli di testo dati dall'utente (Apri con) o nuovi in Documenti.
+# Testo isolato: fogli di testo dati dall'utente (Apri con) o nuovi in Documenti, col cuore
+# `haiku-testo` (come Kate) che usa anche la scrivania.
 # Si compila con `apps/build.sh`.
 [dependencies]
+haiku-testo = { path = "../testocore" }
 haiku-memcore = { path = "../../memcore" }
+
+[features]
+# 1 MB di heap: file lunghi e la storia per annullare (`apps/heap.rs`).
+default = ["heap-big"]
+heap-big = []
 
 [workspace]
 

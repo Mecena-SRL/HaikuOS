@@ -115,6 +115,8 @@ pub enum Sym {
     Copy,
     Paste,
     Rename,
+    Undo,
+    Redo,
 }
 
 pub struct Icons {
@@ -163,7 +165,7 @@ pub fn draw_app(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶↩↪";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -832,6 +834,18 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 l(&mut p, 66, 14, 66, 86);
                 l(&mut p, 56, 14, 76, 14);
                 l(&mut p, 56, 86, 76, 86);
+            }
+            // Annulla e ripeti: freccia che torna indietro (o va avanti) su un mezzo giro.
+            Sym::Undo | Sym::Redo => {
+                let k = |v: i32| v * n / 100;
+                let (f, x) = if s == Sym::Undo { (1, 0) } else { (-1, 100) };
+                let old = p.clip_to(if f > 0 { Rect::new(k(58), 0, n, n) } else { Rect::new(0, 0, k(42), n) });
+                ring(&mut p, x + f * 58, 56, 26);
+                p.restore(old);
+                l(&mut p, x + f * 30, 30, x + f * 58, 30);
+                l(&mut p, x + f * 30, 82, x + f * 58, 82);
+                let t = |v: i32| (x + f * v) as f32;
+                shape(&mut p, r, &[Seg::M(t(8), 30.0), Seg::L(t(34), 12.0), Seg::L(t(34), 48.0), Seg::Z], c);
             }
         }
     }

@@ -1,0 +1,137 @@
+use super::*;
+
+fn typed(t: &mut Testo, s: &str) {
+    for c in s.chars() {
+        t.key(if c == '\n' { 13 } else { c as u32 });
+    }
+}
+const fn ctrl(c: char) -> u32 {
+    K_CTRL | c as u32
+}
+
+#[test]
+fn le_lettere_di_fila_si_annullano_insieme() {
+    let mut t = Testo::new("", "nota.txt");
+    typed(&mut t, "ciao mondo");
+    t.key(ctrl('z'));
+    assert_eq!(t.text(), "ciao ");
+    t.key(ctrl('z'));
+    assert_eq!(t.text(), "");
+    t.key(K_CTRL | K_SHIFT | 'Z' as u32);
+    assert_eq!((t.text().as_str(), t.cur), ("ciao ", at(0, 5)));
+    // Scrivere sopra la selezione la sostituisce.
+    t.key(K_HOME | K_SHIFT);
+    typed(&mut t, "x");
+    assert_eq!(t.text(), "x");
+}
+
+#[test]
+fn a_capo_tiene_il_rientro_e_home_va_al_primo_carattere() {
+    let mut t = Testo::new("    let a = 1;", "a.rs");
+    t.key(K_END);
+    typed(&mut t, "\nb");
+    assert_eq!(t.lines[1], "    b");
+    t.key(K_HOME);
+    assert_eq!(t.cur, at(1, 4));
+    t.key(K_HOME);
+    assert_eq!(t.cur, at(1, 0));
+    // Tab sul blocco rientra tutte le righe, Maiusc+Tab le riporta.
+    t.key(K_CTRL | 'a' as u32);
+    t.key(9);
+    assert_eq!(t.text(), "        let a = 1;\n        b");
+    t.key(9 | K_SHIFT);
+    t.key(9 | K_SHIFT);
+    assert_eq!(t.text(), "let a = 1;\nb");
+}
+
+#[test]
+fn cerca_sostituisci_e_vai_alla_riga() {
+    let mut t = Testo::new("uno due\nDue tre\ndue", "n.txt");
+    t.key(ctrl('f'));
+    typed(&mut t, "due");
+    assert_eq!((t.sel(), t.count()), (Some((at(0, 4), at(0, 7))), (1, 3)));
+    t.key(K_F1 + 2);
+    assert_eq!(t.count(), (2, 3));
+    // Maiuscole e minuscole contano solo con Aa.
+    t.key(K_MENU | 11);
+    t.fields[1] = "2".into();
+    t.focus = Some(1);
+    t.key(13 | K_CTRL);
+    assert_eq!(t.text(), "uno 2\n2 tre\n2");
+    t.key(27);
+    t.key(ctrl('z'));
+    assert_eq!(t.text(), "uno due\nDue tre\ndue", "un solo passo");
+    t.key(ctrl('g'));
+    typed(&mut t, "3x\n");
+    assert_eq!((t.cur, t.bar), (at(2, 0), Bar::None));
+}
+
+#[test]
+fn commenti_e_colori_del_codice() {
+    let mut t = Testo::new("let s = \"a\"; // ok\nfn f() {}", "m.rs");
+    assert_eq!(t.lang, Lang::Rust);
+    assert!(!t.wrap, "il codice non va a capo");
+    let sp = spans(Lang::Rust, &t.lines[0]);
+    assert_eq!(sp, [(0, 3, Tint::Key), (8, 11, Tint::Str), (13, 18, Tint::Comment)]);
+    t.key(ctrl('a'));
+    t.key(ctrl('d'));
+    assert_eq!(t.lines[1], "// fn f() {}");
+    t.key(ctrl('d'));
+    assert_eq!(t.lines[0], "let s = \"a\"; // ok");
+    assert_eq!(spans(Lang::Markdown, "# Titolo"), [(0, 8, Tint::Head)]);
+    assert_eq!(Lang::of("Cargo.toml"), Lang::Conf);
+}
+
+#[test]
+fn a_capo_automatico_e_frecce_sui_pezzi() {
+    assert_eq!(wrap_at("aaa bbb ccc", 8), [0, 8]);
+    let mut t = Testo::new("aaa bbb ccc", "n.txt");
+    t.resize(Metrics { w: 8 * 8 + t.x0() + 8, ..t.m });
+    assert_eq!(t.cols(), 8);
+    t.key(K_DOWN);
+    assert_eq!(t.cur, at(0, 8), "giù va al pezzo sotto");
+    t.key(K_MENU | 21);
+    assert!(!t.wrap);
+}
+
+#[test]
+fn disegno_misure_e_clic() {
+    let mut t = Testo::new("alfa\nbeta", "n.txt");
+    t.key(K_SYS | 400 << 12 | 300);
+    t.key(K_SYS | SYS_FONT | 512 << 12 | 20 << 6 | 13);
+    assert_eq!((t.m.w, t.m.h, t.m.adv64, t.m.lh, t.m.fs), (400, 300, 512, 20, 13));
+    // Clic sulla seconda riga dopo «be», poi Maiusc+clic estende.
+    let x0 = t.x0();
+    t.key(K_CLICK | ((x0 + 16) as u32) << 12 | 4 + 20 + 5);
+    assert_eq!(t.cur, at(1, 2));
+    t.key(K_CLICK | K_SHIFT | (x0 as u32) << 12 | 5);
+    assert_eq!(t.sel(), Some((at(0, 0), at(1, 2))));
+    let mut o = Vec::new();
+    t.paint(&mut o);
+    let has = |s: &str| o.windows(s.len()).any(|w| w == s.as_bytes());
+    assert!(has("alfa") && has("beta") && has("2"));
+    t.declare(&mut o);
+    assert_eq!(o[0], 6);
+    assert!(o.windows(8).any(|w| w == b"Modifica"));
+    // Un testo enorme non esce dallo spazio dei comandi.
+    let big = "fn x() { let y = \"zzz\"; } // commento lungo\n".repeat(400);
+    let mut t = Testo::new(&big, "b.rs");
+    t.key(K_SYS | 4000 << 12 | 4000);
+    t.paint(&mut o);
+    assert!(o.len() <= draw::MAX_PAINT);
+}
+
+#[test]
+fn la_barra_si_usa_col_mouse() {
+    let mut t = Testo::new("a b a", "n.txt");
+    t.key(ctrl('r'));
+    typed(&mut t, "a");
+    let mut o = Vec::new();
+    t.paint(&mut o);
+    // «Tutti» è l'ultimo pulsante della seconda riga.
+    let r = t.btns.iter().find(|b| b.1 == 6).unwrap().0;
+    t.fields[1] = "x".into();
+    assert_eq!(t.key(K_CLICK | ((r[0] + 2) as u32) << 12 | (r[1] + 2) as u32), Some(true));
+    assert_eq!(t.key(K_CTRL | 'k' as u32), None, "Ctrl+K resta al sistema");
+    assert_eq!(t.text(), "x b x");
+}

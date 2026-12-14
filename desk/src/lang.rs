@@ -32,7 +32,11 @@ pub fn get() -> Lang {
 
 /// Traduzione di `s` nella lingua attiva.
 pub fn tr(s: &str) -> &str {
-    match get() {
+    tr_in(get(), s)
+}
+
+fn tr_in(l: Lang, s: &str) -> &str {
+    match l {
         Lang::It => s,
         Lang::En => EN.binary_search_by(|(k, _)| (*k).cmp(s)).map(|i| EN[i].1).unwrap_or(s),
     }
@@ -44,6 +48,7 @@ const EN: &[(&str, &str)] = &[
     ("412 GB liberi", "412 GB free"),
     ("412 GB liberi su 1 TB", "412 GB free of 1 TB"),
     ("A (indirizzo)", "To (address)"),
+    ("A capo automatico", "Word wrap"),
     ("A destra", "Right"),
     ("A sinistra", "Left"),
     ("A sinistra i tasti dei comandi usati dal menu, al centro l'eco dell'ultimo, a destra lo stato del foglio.", "On the left the keys of the commands used from the menu, in the middle the echo of the last one, on the right the sheet's status."),
@@ -180,6 +185,7 @@ const EN: &[(&str, &str)] = &[
     ("Colore d'accento", "Accent colour"),
     ("Comandi", "Commands"),
     ("Come su Mac", "Like on a Mac"),
+    ("Commenta", "Comment"),
     ("Commento", "Comment"),
     ("Compatta", "Compact"),
     ("Compositore software", "Software compositor"),
@@ -489,6 +495,7 @@ const EN: &[(&str, &str)] = &[
     ("Notifiche", "Notifications"),
     ("Notturni", "Nocturnes"),
     ("Novembre", "November"),
+    ("Numeri di riga", "Line numbers"),
     ("Numero", "Number"),
     ("Numero di scrivanie", "Number of desktops"),
     ("Nuova cartella", "New folder"),
@@ -683,6 +690,9 @@ const EN: &[(&str, &str)] = &[
     ("Sistema e aggiornamenti", "System & updates"),
     ("Siti e pagine", "Sites and pages"),
     ("Solo l'hash Argon2id va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", "Only the Argon2id hash goes to disk. After 3 errors the wait doubles (up to 5 minutes)."),
+    ("Sostituisci", "Replace"),
+    ("Sostituisci con", "Replace with"),
+    ("Sostituisci…", "Replace…"),
     ("Spaziatura fissa", "Monospaced"),
     ("Spazio", "Space"),
     ("Spegni", "Shut down"),
@@ -751,7 +761,10 @@ const EN: &[(&str, &str)] = &[
     ("Trascina un'icona del Dock per riordinarla, fuori per toglierla", "Drag a Dock icon to reorder it, out to remove it"),
     ("Treno delle sei", "Six o'clock train"),
     ("Troppi tentativi: attendi", "Too many attempts: wait"),
+    ("Trova precedente", "Find previous"),
+    ("Trova successivo", "Find next"),
     ("Trova un comando per nome e lo esegue", "Finds a command by name and runs it"),
+    ("Tutti", "All"),
     ("Tutti i comandi del foglio: in cima i frequenti, fermi per tutta la sessione, poi «Cerca un comando».", "All the sheet's commands: the frequent ones on top, fixed for the whole session, then “Search for a command”."),
     ("Tutto", "All"),
     ("Ultima corsa", "Last run"),
@@ -768,6 +781,8 @@ const EN: &[(&str, &str)] = &[
     ("Utenti e gruppi", "Users and groups"),
     ("Vai", "Go"),
     ("Vai alla cartella (percorso)", "Go to folder (path)"),
+    ("Vai alla riga", "Go to line"),
+    ("Vai alla riga…", "Go to line…"),
     ("Valutazione", "Rating"),
     ("Ven", "Fri"),
     ("Venerdì", "Friday"),
@@ -779,6 +794,7 @@ const EN: &[(&str, &str)] = &[
     ("Viaggi", "Travel"),
     ("Viola", "Purple"),
     ("Vista", "View"),
+    ("Visualizza", "View"),
     ("Visualizzatore di immagini", "Image viewer"),
     ("Volumi", "Volumes"),
     ("Vuota", "Empty"),
@@ -805,10 +821,9 @@ mod tests {
     #[test]
     fn ordinata_e_tradotta() {
         assert!(super::EN.windows(2).all(|w| w[0].0 < w[1].0));
-        super::set(super::Lang::En);
-        assert_eq!(super::tr("Spegni"), "Shut down");
-        assert_eq!(super::tr("Ciao"), "Ciao");
-        super::set(super::Lang::It);
+        // Senza cambiare la lingua di tutti: gli altri test girano insieme a questo.
+        assert_eq!(super::tr_in(super::Lang::En, "Spegni"), "Shut down");
+        assert_eq!(super::tr_in(super::Lang::En, "Ciao"), "Ciao");
         assert_eq!(super::tr("Spegni"), "Spegni");
     }
 }

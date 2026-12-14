@@ -17,6 +17,7 @@ haiku-accounts = { path = "../accounts" }
 haiku-caps = { path = "../caps" }
 haiku-phonecore = { path = "../apps/phonecore" }
 haiku-strumenti = { path = "../apps/strumenti" }
+haiku-testo = { path = "../apps/testocore" }
 haiku-office = { path = "../office" }
 
 [workspace]
