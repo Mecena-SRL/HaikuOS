@@ -206,3 +206,41 @@ impl TextField {
         p.restore(old);
     }
 }
+
+/// Avviso in basso con «Annulla» (i toast di GNOME), d'inchiostro sulla carta: ritorna il pulsante.
+pub fn toast(p: &mut Painter, main: Rect, t: &str, th: &Theme) -> Rect {
+    let w = (p.text_w(th.fs_small, t) + 130).min(main.w - 20);
+    let tr = Rect::new(main.cx() - w / 2, main.b() - 48, w, 34);
+    p.rrect(tr, tr.h / 2, fade(th.text, 240));
+    p.text_fit(tr.x + 16, tr.y + (tr.h - th.fs_small * 5 / 4) / 2, th.fs_small, t, th.window, w - 124, Weight::Regular);
+    let ub = Rect::new(tr.r() - 100, tr.y + 4, 92, tr.h - 8);
+    p.rrect(ub, ub.h / 2, fade(th.window, 50));
+    // «Annulla» qui è Undo, non Cancel: stessa parola in italiano.
+    p.text_center(ub, th.fs_small, crate::lang::say("Annulla", "Undo"), th.window, Weight::Bold);
+    ub
+}
+
+/// Fuoco della tastiera su celle in ordine di lettura (griglie ed elenchi; console e PSP senza
+/// puntatore). La prima freccia lo mostra, le altre lo muovono: su e giù alla riga vicina, nella
+/// colonna più vicina. `None`: tasto non usato; `Some(Some(t))`: Invio su `t`.
+pub fn focus<T: Copy>(kb: &mut Option<usize>, cells: &[(T, Rect)], k: Key, scroll: &mut i32, view: Rect, total: i32) -> Option<Option<T>> {
+    let n = cells.len();
+    let Some(i) = kb.filter(|_| n > 0).map(|i| i.min(n - 1)) else {
+        *kb = (n > 0 && k != Key::Enter).then_some(0);
+        return kb.map(|_| None);
+    };
+    let c = |j: usize| cells[j].1;
+    let j = match k {
+        Key::Enter => return Some(Some(cells[i].0)),
+        Key::Left => i.saturating_sub(1),
+        Key::Right => (i + 1).min(n - 1),
+        _ => {
+            let y = if k == Key::Down { (i..n).map(|j| c(j).y).find(|&y| y > c(i).y) } else { (0..i).rev().map(|j| c(j).y).find(|&y| y < c(i).y) };
+            y.and_then(|y| (0..n).filter(|&j| c(j).y == y).min_by_key(|&j| (c(j).x - c(i).x).abs())).unwrap_or(i)
+        }
+    };
+    let r = c(j);
+    *kb = Some(j);
+    *scroll = (*scroll + if r.y < view.y { r.y - view.y - 48 } else { (r.b() + 48 - view.b()).max(0) }).clamp(0, (total - view.h).max(0));
+    Some(None)
+}

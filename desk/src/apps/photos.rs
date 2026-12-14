@@ -1,11 +1,13 @@
-//! Foto: libreria raggruppata per mese, album dalle cartelle, preferiti, zoom della griglia,
-//! visore con frecce, cuore, pannello informazioni, rotazione, regolazioni (esposizione,
-//! saturazione, calore) e presentazione con dissolvenza.
+//! Foto come GNOME (Foto e Loupe): nell'intestazione le viste Foto (per mese), Album (copertine
+//! delle cartelle) e Preferiti; un clic apre il visore con frecce, cuore, proprietà (F9), rotazione
+//! (Ctrl+R), regolazioni, presentazione (F5) e Canc nel Cestino con «Annulla». Frecce e Invio
+//! nella griglia con `ui::focus` (console e PSP senza puntatore).
 use crate::app::*;
-use crate::fs::{date_of, Fs, Id, Kind, MONTHS_LONG};
+use crate::fs::{date_of, human_size, Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
+use crate::lang::say;
 use crate::paint::{Bitmap, Painter};
 use crate::text::Weight;
 use crate::ui;
@@ -17,9 +19,8 @@ use alloc::vec::Vec;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
     Library,
+    Albums,
     Favorites,
-    Recent,
-    Videos,
     Album(Id),
 }
 
@@ -38,14 +39,46 @@ pub struct Photos {
     pub editing: bool,
     pub slideshow: Option<u32>,
     prev_slide: Option<(Id, u32)>,
+    /// Miniature (copertine nella vista Album) in ordine di lettura e quella col fuoco della tastiera.
     cells: Vec<(Id, Rect)>,
-    side: Vec<(Rect, Source)>,
-    tool: Vec<(Rect, u8)>,
+    kb: Option<usize>,
     sliders: Vec<(Rect, u8)>,
     drag_slider: Option<u8>,
     content_h: i32,
     view: Rect,
     edited: Option<(Id, i32, i32, i32, u8, i32, i32, Bitmap)>,
+    /// La foto aperta è tra i preferiti: il cuore dell'intestazione non vede i file.
+    fav: bool,
+    /// Proprietà a foglio intero al posto della foto (schermo stretto).
+    sheet: bool,
+    /// Foto mandate nel Cestino dal visore (Ctrl+Z le rimette) e l'avviso con «Annulla».
+    trashed: Vec<Id>,
+    toast: Option<(String, u32)>,
+    toast_r: Rect,
+    stat: String,
+}
+
+/// Foto e video di una vista, dal più recente.
+fn media(fs: &Fs, src: Source) -> Vec<Id> {
+    let m = |k: &Kind| matches!(k, Kind::Image { .. } | Kind::Video { .. });
+    let mut v: Vec<Id> = match src {
+        Source::Album(d) => fs.children(d).into_iter().filter(|&i| m(&fs.node(i).kind)).collect(),
+        Source::Favorites => fs.all_of(fs.home, m).into_iter().filter(|&i| fs.node(i).fav).collect(),
+        _ => fs.all_of(fs.home, m),
+    };
+    v.sort_by_key(|&i| core::cmp::Reverse(fs.node(i).mtime));
+    v
+}
+
+/// Ritaglio quadrato al centro della foto: miniature e copertine.
+fn crop(cx: &mut Ctx, p: &mut Painter, id: Id, cell: Rect) {
+    let (aw, ah) = aspect(cx.fs, id);
+    let d = p.dev(cell);
+    let (bw, bh) = if aw > ah { (d.w * aw / ah, d.h) } else { (d.w, d.h * ah / aw) };
+    let b = cx.thumbs.get(cx.fs, id, bw.max(1), bh.max(1)).clone();
+    let oc = p.clip_to(cell);
+    p.image(&b, Rect::new(cell.x - p.logical((bw - d.w) / 2), cell.y - p.logical((bh - d.h) / 2), p.logical(bw), p.logical(bh)), 0);
+    p.restore(oc);
 }
 
 impl Photos {
@@ -64,28 +97,23 @@ impl Photos {
             slideshow: None,
             prev_slide: None,
             cells: Vec::new(),
-            side: Vec::new(),
-            tool: Vec::new(),
+            kb: None,
             sliders: Vec::new(),
             drag_slider: None,
             content_h: 0,
             view: Rect::default(),
             edited: None,
+            fav: false,
+            sheet: false,
+            trashed: Vec::new(),
+            toast: None,
+            toast_r: Rect::default(),
+            stat: String::new(),
         }
     }
 
     pub fn photos(&self, fs: &Fs) -> Vec<Id> {
-        let mut v = match self.src {
-            Source::Library | Source::Recent => fs.all_of(fs.home, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. })),
-            Source::Favorites => fs.all_of(fs.home, |k| matches!(k, Kind::Image { .. })).into_iter().filter(|&i| fs.node(i).fav).collect(),
-            Source::Videos => fs.all_of(fs.home, |k| matches!(k, Kind::Video { .. })),
-            Source::Album(d) => fs.children(d).into_iter().filter(|&i| matches!(fs.node(i).kind, Kind::Image { .. } | Kind::Video { .. })).collect(),
-        };
-        v.sort_by(|a, b| fs.node(*b).mtime.cmp(&fs.node(*a).mtime));
-        if self.src == Source::Recent {
-            v.truncate(12);
-        }
-        v
+        media(fs, self.src)
     }
 
     fn albums(fs: &Fs) -> Vec<Id> {
@@ -114,6 +142,73 @@ impl Photos {
         self.warmth = 0;
     }
 
+    fn set_adjust(&mut self, k: u8, v: i32) {
+        match k {
+            1 => self.exposure = v,
+            2 => self.saturation = v,
+            _ => self.warmth = v,
+        }
+    }
+
+    /// Un clic (o Invio) apre la foto, o l'album nella vista Album, come GNOME.
+    fn pick(&mut self, cx: &mut Ctx, id: Id) {
+        if self.src == Source::Albums {
+            self.go(Source::Album(id));
+        } else {
+            self.open = Some(id);
+            self.rotate = 0;
+            self.reset_adjust();
+            self.prev_slide = None;
+            cx.fs.touch_recent(id);
+        }
+    }
+
+    fn go(&mut self, s: Source) {
+        (self.src, self.open, self.slideshow, self.scroll) = (s, None, None, 0);
+        self.kb = self.kb.map(|_| 0);
+    }
+
+    /// Esc: esce dalla presentazione, poi dalle proprietà a foglio intero, dal visore, dall'album.
+    fn back(&mut self) -> bool {
+        if core::mem::take(&mut self.sheet) {
+            (self.info, self.editing) = (false, false);
+        } else if self.slideshow.take().is_none() && self.open.take().is_none() {
+            let Source::Album(_) = self.src else { return false };
+            self.go(Source::Albums);
+        }
+        true
+    }
+
+    /// Canc nel visore: la foto va nel Cestino, si passa alla seguente e resta l'avviso con
+    /// «Annulla» (Loupe); Ctrl+Z la rimette.
+    fn trash(&mut self, cx: &mut Ctx) {
+        let Some(id) = self.open else { return };
+        let (list, name) = (self.photos(cx.fs), String::from(cx.fs.label(id)));
+        cx.fs.trash_it(id);
+        if cx.fs.node(id).parent != cx.fs.trash {
+            return;
+        }
+        let k = list.iter().position(|&x| x == id).unwrap_or(0);
+        self.open = list.get(k + 1).or(list.get(k.wrapping_sub(1))).copied();
+        (self.rotate, self.prev_slide, self.slideshow) = (0, None, None);
+        self.trashed.push(id);
+        self.toast = Some((format!("«{}» {}", name, say("nel Cestino", "moved to Trash")), cx.now_ms));
+    }
+
+    fn undo(&mut self, cx: &mut Ctx) {
+        if let Some(id) = self.trashed.pop() {
+            cx.fs.restore(id);
+            (self.open, self.toast) = (Some(id), None);
+        }
+    }
+
+    fn slides(&mut self, cx: &mut Ctx) {
+        if self.slideshow.take().is_none() {
+            self.open = self.open.or_else(|| self.photos(cx.fs).first().copied());
+            self.slideshow = Some(cx.now_ms);
+        }
+    }
+
     /// Foto regolata (cache dell'ultima variante).
     fn adjusted(&mut self, cx: &mut Ctx, id: Id, w: i32, h: i32) -> Bitmap {
         let key = (id, self.exposure, self.saturation, self.warmth, self.rotate, w, h);
@@ -134,11 +229,96 @@ impl Photos {
         b
     }
 
-    fn draw_viewer(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, id: Id) {
+    /// Griglia per mese, o copertine degli album con nome e numero di foto.
+    fn draw_grid(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let th = *cx.th;
         self.view = r;
+        let albums = self.src == Source::Albums;
+        let list = if albums { Self::albums(cx.fs) } else { self.photos(cx.fs) };
+        self.stat = format!("{} {}", list.len(), if albums { say("album", "albums") } else { say("foto", "photos") });
+        let old = p.clip_to(r);
+        self.cells.clear();
+        let (gap, pad) = if albums { (16, 16) } else { (4, 12) };
+        let want = if albums { (self.cell * 3 / 2).min(r.w / 4) } else { self.cell.min(r.w / 5) };
+        let cols = ((r.w - 2 * pad + gap) / (want + gap)).max(1);
+        let cw = (r.w - 2 * pad - (cols - 1) * gap) / cols;
+        let below = if albums { th.fs * 5 / 2 + th.fs_small + 4 } else { 0 };
+        let (mut y, mut col, mut month) = (r.y + pad - self.scroll, 0, u32::MAX);
+        for (k, &id) in list.iter().enumerate() {
+            if !albums {
+                let (_, m, yy, _, _) = date_of(cx.fs.node(id).mtime);
+                if yy * 12 + m != month {
+                    if col != 0 {
+                        (y, col) = (y + cw + gap, 0);
+                    }
+                    p.title_fit(r.x + pad + 2, y + 6, th.fs_title, &format!("{} {}", MONTHS_LONG[m as usize], yy), th.text, r.w - 2 * pad);
+                    (y, month) = (y + th.fs_title * 5 / 4 + 18, yy * 12 + m);
+                }
+            }
+            let cell = Rect::new(r.x + pad + col * (cw + gap), y, cw, cw);
+            if cell.b() + below > r.y && cell.y < r.b() {
+                if albums {
+                    let v = media(cx.fs, Source::Album(id));
+                    match v.first() {
+                        Some(&c) => crop(cx, p, c, cell),
+                        None => {
+                            p.rrect(cell, 6, th.sel_soft);
+                            draw_sym(p, cx.icons, Sym::Folder, cell.centered(cw / 3, cw / 3), th.text3);
+                        }
+                    }
+                    p.text_fit(cell.x, cell.b() + 8, th.fs, &cx.fs.display_name(id), th.text, cw, Weight::Medium);
+                    p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &format!("{} {}", v.len(), say("foto", "photos")), th.text2);
+                } else {
+                    crop(cx, p, id, cell);
+                    let n = cx.fs.node(id);
+                    if n.fav {
+                        draw_sym(p, cx.icons, Sym::HeartFull, Rect::new(cell.x + 6, cell.b() - 20, 14, 14), rgb(0xFFFFFF));
+                    }
+                    if let Kind::Video { secs, .. } = n.kind {
+                        let s = format!("{}:{:02}", secs / 60, secs % 60);
+                        let sw = p.text_w(th.fs_small, &s);
+                        p.text(cell.r() - sw - 6, cell.b() - th.fs_small - 8, th.fs_small, &s, rgb(0xFFFFFF));
+                    }
+                }
+                if self.kb == Some(k) {
+                    p.stroke(cell.inset(-3), 6, 2, th.accent);
+                }
+            }
+            self.cells.push((id, cell));
+            col += 1;
+            if col == cols {
+                (y, col) = (y + cw + gap + below, 0);
+            }
+        }
+        if col != 0 {
+            y += cw + gap + below;
+        }
+        self.content_h = y + self.scroll - r.y + pad;
+        if list.is_empty() {
+            let (s, t) = if self.src == Source::Favorites { (Sym::Heart, "Nessun preferito") } else { (Sym::Photo, "Nessuna foto") };
+            draw_sym(p, cx.icons, s, r.centered(56, 56).offset(0, -30), th.text3);
+            p.text_center(Rect::new(r.x, r.cy() + 10, r.w, th.fs_title * 2), th.fs_title, t, th.text2, Weight::Medium);
+        }
+        ui::scrollbar(p, r.inset(2), self.content_h, r.h, self.scroll, &th);
+        p.restore(old);
+    }
+
+    fn draw_viewer(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, id: Id) {
         let th = *cx.th;
         p.fill(r, if th.dark { rgb(0x111113) } else { rgb(0xF2F2F4) });
-        let (main, side) = if (self.info || self.editing) && r.w > 560 { r.split_left(r.w - 250) } else { (r, Rect::default()) };
+        let list = self.photos(cx.fs);
+        self.stat = format!("{} / {}", list.iter().position(|&x| x == id).map_or(0, |k| k + 1), list.len());
+        // Poco spazio (PSP, telefono): un foglio alla volta, le proprietà al posto della foto.
+        self.sheet = (self.info || self.editing) && r.w <= 560;
+        let (main, side) = match (self.info || self.editing, self.sheet) {
+            (false, _) => (r, Rect::default()),
+            (true, false) => r.split_left(r.w - 260),
+            (true, true) => {
+                self.sliders.clear();
+                return self.side_panel(cx, p, r, id);
+            }
+        };
+        self.view = main;
         let (mut aw, mut ah) = aspect(cx.fs, id);
         if self.rotate % 2 == 1 {
             core::mem::swap(&mut aw, &mut ah);
@@ -162,46 +342,90 @@ impl Photos {
         }
         p.image(&b, ir, 0);
         p.opacity = old;
-        // Frecce.
-        for (s, x) in [(Sym::Back, main.x + 14), (Sym::Forward, main.r() - 46)] {
-            let br = Rect::new(x, main.cy() - 16, 32, 32);
-            p.circle(br.cx(), br.cy(), 16, rgba(0, 90));
-            draw_sym(p, cx.icons, s, br.inset(9), rgb(0xFFFFFF));
+        if list.len() > 1 {
+            for (s, x) in [(Sym::Back, main.x + 14), (Sym::Forward, main.r() - 46)] {
+                let br = Rect::new(x, main.cy() - 16, 32, 32);
+                p.circle(br.cx(), br.cy(), 16, rgba(0, 90));
+                draw_sym(p, cx.icons, s, br.inset(9), rgb(0xFFFFFF));
+            }
         }
         if self.slideshow.is_some() {
             p.text_center(Rect::new(main.x, main.b() - 30, main.w, 24), th.fs_small, "Presentazione — Esc per uscire", rgba(0xFFFFFF, 200), Weight::Medium);
         }
         self.sliders.clear();
         if !side.is_empty() {
-            p.fill(side, th.window);
-            p.fill(Rect::new(side.x, side.y, 1, side.h), th.sep);
-            let n = cx.fs.node(id).clone();
-            let mut y = side.y + 16;
-            p.text_fit(side.x + 16, y, th.fs, &n.name, th.text, side.w - 32, Weight::Bold);
-            y += th.fs + 8;
-            let (dd, m, yy, hh, mi) = date_of(n.mtime);
-            p.text(side.x + 16, y, th.fs_small, &format!("{} {} {}, {:02}:{:02}", dd, MONTHS_LONG[m as usize], yy, hh, mi), th.text2);
-            y += th.fs + 4;
-            if let Kind::Image { w, h, .. } = n.kind {
-                p.text(side.x + 16, y, th.fs_small, &format!("{} × {} — {}", w, h, crate::fs::human_size(n.size)), th.text2);
-                y += th.fs + 4;
-            }
-            p.text(side.x + 16, y, th.fs_small, "HaikuCam 12 MP — f/1.8 — ISO 100", th.text3);
-            y += th.fs + 16;
-            if self.editing {
-                for (k, label, v) in [(1u8, "Esposizione", self.exposure), (2, "Saturazione", self.saturation), (3, "Calore", self.warmth)] {
-                    p.text_m(side.x + 16, y, th.fs_small, label, th.text);
-                    y += th.fs + 4;
-                    let sr = Rect::new(side.x + 20, y, side.w - 40, 20);
-                    ui::slider(p, sr, (v + 500).clamp(0, 1000), &th);
-                    self.sliders.push((sr, k));
-                    y += 34;
-                }
-                let br = Rect::new(side.x + 16, y, side.w - 32, 28);
-                ui::button(p, br, "Ripristina", false, &th);
-                self.sliders.push((br, 9));
+            self.side_panel(cx, p, side, id);
+        }
+    }
+
+    /// Proprietà come in Loupe (etichetta piccola sopra il valore), poi le regolazioni.
+    fn side_panel(&mut self, cx: &mut Ctx, p: &mut Painter, side: Rect, id: Id) {
+        let th = *cx.th;
+        p.fill(side, th.window);
+        p.fill(Rect::new(side.x, side.y, 1, side.h), th.sep);
+        let n = cx.fs.node(id).clone();
+        let (dd, m, yy, hh, mi) = date_of(n.mtime);
+        let size = match n.kind {
+            Kind::Video { secs, .. } => ("Durata", format!("{}:{:02}", secs / 60, secs % 60)),
+            Kind::Image { w, h, .. } => ("Dimensioni immagine", format!("{} × {}", w, h)),
+            _ => ("Tipo", String::new()),
+        };
+        let ext = n.name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_uppercase());
+        let rows = [size, ("Formato", ext), ("Dimensione del file", human_size(n.size)), ("Cartella", cx.fs.display_name(n.parent)), ("Data", format!("{} {} {}, {:02}:{:02}", dd, MONTHS_LONG[m as usize], yy, hh, mi))];
+        let (x, w) = (side.x + 16, side.w - 32);
+        let mut y = side.y + 14;
+        p.text_fit(x, y, th.fs, &n.name, th.text, w, Weight::Bold);
+        y += th.fs * 2;
+        // Etichetta sopra il valore; sul foglio intero (PSP) a fianco, per stare in una schermata.
+        let (dx, dy) = if self.sheet { (w / 3, 0) } else { (0, th.fs_small * 5 / 4 + 2) };
+        for (l, v) in rows {
+            p.text(x, y + 2 * (dx > 0) as i32, th.fs_small, l, th.text3);
+            p.text_fit(x + dx, y + dy, th.fs, &v, th.text, w - dx, Weight::Regular);
+            y += dy + th.fs * 5 / 4 + if self.sheet { 6 } else { 12 };
+        }
+        y += 6;
+        if self.editing {
+            for (k, label, v) in [(1u8, "Esposizione", self.exposure), (2, "Saturazione", self.saturation), (3, "Calore", self.warmth)] {
+                p.text_m(x, y, th.fs_small, label, th.text);
+                let sr = Rect::new(x + 4, y + th.fs + 4, w - 8, 20);
+                ui::slider(p, sr, (v + 500).clamp(0, 1000), &th);
+                self.sliders.push((sr, k));
+                y += th.fs + 38;
             }
         }
+        let br = Rect::new(x, y, w, 28);
+        ui::button(p, br, if self.editing { "Ripristina" } else { "Regola" }, false, &th);
+        self.sliders.push((br, if self.editing { 9 } else { 8 }));
+    }
+
+    /// Le tre viste di GNOME Foto: nell'intestazione (in fondo sul telefono) e nel menu Vai.
+    fn views(&self) -> Vec<MenuItem> {
+        let s = self.src;
+        vec![
+            MenuItem::new("Foto", "Alt 1", 430).sym(Sym::Photo).on(s == Source::Library),
+            MenuItem::new(say("Album", "Albums"), "Alt 2", 431).sym(Sym::Folder).on(matches!(s, Source::Albums | Source::Album(_))),
+            MenuItem::new("Preferiti", "Alt 3", 432).sym(Sym::Heart).on(s == Source::Favorites),
+        ]
+    }
+
+    /// Comandi della foto aperta: ☰ › Immagine e tasto destro nel visore.
+    fn image_menu(&self) -> Vec<MenuItem> {
+        let v = self.open.is_some();
+        vec![
+            MenuItem::new("Ruota a destra", "Ctrl R", 400).sym(Sym::Rotate).enabled(v),
+            MenuItem::new("Ruota a sinistra", "Ctrl Maiusc R", 404).enabled(v),
+            MenuItem::new("Preferito", ".", 401).sym(Sym::Heart).on(self.fav).enabled(v),
+            MenuItem::new("Regola", "", 402).sym(Sym::Sliders).on(self.editing).enabled(v),
+            MenuItem::new("Proprietà", "F9", 412).sym(Sym::Info).on(self.info).enabled(v),
+            MenuItem::new("Presentazione", "F5", 403).sym(Sym::Slideshow).on(self.slideshow.is_some()),
+            MenuItem::sep(),
+            MenuItem::new("Sposta nel Cestino", "Canc", 405).sym(Sym::Trash).enabled(v),
+        ]
+    }
+
+    /// Per i test: apre una foto nel visore.
+    pub fn show(&mut self, id: Id) {
+        self.open = Some(id);
     }
 }
 
@@ -245,246 +469,77 @@ impl App for Photos {
         AppKind::Photos
     }
     fn title(&self, fs: &Fs) -> String {
-        match self.open {
-            Some(id) if fs.exists(id) => fs.node(id).name.clone(),
-            _ => match self.src {
-                Source::Library => "Libreria".into(),
-                Source::Favorites => "Preferiti".into(),
-                Source::Recent => "Recenti".into(),
-                Source::Videos => "Video".into(),
-                Source::Album(d) => fs.display_name(d),
-            },
+        match (self.open, self.src) {
+            (Some(id), _) if fs.exists(id) => fs.node(id).name.clone(),
+            (_, Source::Album(d)) => fs.display_name(d),
+            (_, Source::Albums) => say("Album", "Albums").into(),
+            (_, Source::Favorites) => "Preferiti".into(),
+            _ => "Foto".into(),
         }
     }
     fn size(&self) -> (i32, i32) {
         (980, 620)
     }
-    fn sidebar(&self) -> i32 {
-        if self.open.is_some() {
-            0
-        } else {
-            180
-        }
-    }
-
-    fn has_toolbar(&self) -> bool {
-        true
-    }
-    fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let th = *cx.th;
-        self.tool.clear();
-        let b = (th.title_h * 6 / 10).max(14);
-        let y = r.y + (r.h - b) / 2;
-        let x = r.x + 8;
-        if self.open.is_some() {
-            let br = Rect::new(x, y, b, b);
-            draw_sym(p, cx.icons, Sym::Back, br.inset(b / 4), th.text);
-            self.tool.push((br, 1));
-        }
-        let mut rx = r.r() - 10;
-        let buttons: Vec<(Sym, u8, bool)> = if let Some(id) = self.open {
-            let fav = cx.fs.exists(id) && cx.fs.node(id).fav;
-            vec![(Sym::Info, 10, self.info), (Sym::Sliders, 11, self.editing), (Sym::Rotate, 12, false), (if fav { Sym::HeartFull } else { Sym::Heart }, 13, fav), (Sym::Slideshow, 14, self.slideshow.is_some())]
-        } else {
-            vec![(Sym::Slideshow, 14, false)]
-        };
-        for (s, id, on) in buttons {
-            rx -= b + 4;
-            let br = Rect::new(rx, y, b, b);
-            ui::icon_button(p, cx.icons, br, s, on, &th);
-            if s == Sym::HeartFull {
-                draw_sym(p, cx.icons, s, br.centered(b * 55 / 100, b * 55 / 100), rgb(0xC25A7C));
-            }
-            self.tool.push((br, id));
-        }
+    fn head(&self) -> Vec<MenuItem> {
         if self.open.is_none() {
-            let zr = Rect::new(rx - 110, y, 96, b);
-            ui::slider(p, zr, (self.cell - 60) * 1000 / 180, &th);
-            self.tool.push((zr, 20));
+            return self.views();
         }
+        vec![
+            MenuItem::new("Indietro", "Esc", 440).sym(Sym::Back),
+            MenuItem::new("Preferito", ".", 401).sym(if self.fav { Sym::HeartFull } else { Sym::Heart }).on(self.fav),
+            MenuItem::new("Proprietà", "F9", 412).sym(Sym::Info).on(self.info),
+        ]
     }
-
-    fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {
-        let Some(&(r, id)) = self.tool.iter().find(|(r, _)| r.contains(x, y)) else { return false };
-        match id {
-            1 => {
-                self.open = None;
-                self.slideshow = None;
-                self.editing = false;
-            }
-            10 => self.info = !self.info,
-            11 => self.editing = !self.editing,
-            12 => self.rotate = (self.rotate + 3) % 4,
-            13 => {
-                if let Some(o) = self.open {
-                    let f = cx.fs.node(o).fav;
-                    cx.fs.node_mut(o).fav = !f;
-                }
-            }
-            14 => {
-                if self.open.is_none() {
-                    self.open = self.photos(cx.fs).first().copied();
-                }
-                self.slideshow = if self.slideshow.is_some() { None } else { Some(cx.now_ms) };
-            }
-            20 => self.cell = 60 + ui::slider_value(r, x) * 180 / 1000,
-            _ => {}
-        }
-        true
+    fn status(&self) -> Option<&str> {
+        Some(&self.stat)
     }
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if let Some(id) = self.open.filter(|&i| cx.fs.exists(i)) {
-            self.draw_viewer(cx, p, r, id);
-            return;
-        }
-        self.open = None;
-        let win_top = r.y - th.title_h;
-        let sb = if r.w < 520 { 0 } else { self.sidebar() };
-        self.side.clear();
-        if sb > 0 {
-            let mut y = win_top + th.title_h + 6;
-            let rh = th.row_h;
-            let mut entries: Vec<(Option<&str>, Sym, String, Source)> = vec![
-                (Some("Foto"), Sym::Photo, "Libreria".into(), Source::Library),
-                (None, Sym::Heart, "Preferiti".into(), Source::Favorites),
-                (None, Sym::Clock, "Recenti".into(), Source::Recent),
-                (None, Sym::Film, "Video".into(), Source::Videos),
-            ];
-            for (i, a) in Self::albums(cx.fs).into_iter().enumerate() {
-                let name = if a == cx.fs.pictures { "Immagini".into() } else { cx.fs.display_name(a) };
-                entries.push((if i == 0 { Some("Album") } else { None }, Sym::Folder, name, Source::Album(a)));
-            }
-            for (h, s, label, src) in entries {
-                if let Some(h) = h {
-                    y += 6;
-                    ui::sidebar_header(p, r.x + 14, y, h, &th);
-                    y += th.fs_small + 8;
-                }
-                let ir = Rect::new(r.x + 8, y, sb - 16, rh);
-                ui::sidebar_item(p, cx.icons, ir, s, &label, self.src == src, &th);
-                self.side.push((ir, src));
-                y += rh;
+        let open = self.open.filter(|&i| cx.fs.exists(i) && cx.fs.node(i).parent != cx.fs.trash);
+        self.fav = open.is_some_and(|i| cx.fs.node(i).fav);
+        match open {
+            Some(id) => self.draw_viewer(cx, p, r, id),
+            None => {
+                self.open = None;
+                self.draw_grid(cx, p, r);
             }
         }
-        let area = Rect::new(r.x + sb + 1, r.y, r.w - sb - 1, r.h);
-        self.view = area;
-        let list = self.photos(cx.fs);
-        let old = p.clip_to(area);
-        self.cells.clear();
-        let gap = 4;
-        let cols = ((area.w - 24) / (self.cell + gap)).max(1);
-        let cw = (area.w - 24 - (cols - 1) * gap) / cols;
-        let mut y = area.y + 12 - self.scroll;
-        let mut i = 0;
-        let mut last_month = u32::MAX;
-        let mut col = 0;
-        while i < list.len() {
-            let id = list[i];
-            let (_, m, yy, _, _) = date_of(cx.fs.node(id).mtime);
-            let key = yy * 12 + m;
-            if key != last_month {
-                if col != 0 {
-                    y += cw + gap;
-                    col = 0;
-                }
-                y += 6;
-                let label = format!("{} {}", MONTHS_LONG[m as usize], yy);
-                p.text_b(area.x + 14, y, th.fs_title, &label, th.text);
-                y += th.fs_title + 14;
-                last_month = key;
-            }
-            let cell = Rect::new(area.x + 12 + col * (cw + gap), y, cw, cw);
-            if cell.b() > area.y && cell.y < area.b() {
-                let (aw, ah) = aspect(cx.fs, id);
-                let d = p.dev(cell);
-                // Riempimento quadrato: ritaglio centrale della foto.
-                let (bw, bh) = if aw > ah { (d.w * aw / ah, d.h) } else { (d.w, d.h * ah / aw) };
-                let b = cx.thumbs.get(cx.fs, id, bw.max(1), bh.max(1)).clone();
-                let oc = p.clip_to(cell);
-                let off = Rect::new(cell.x - p.logical((bw - d.w) / 2), cell.y - p.logical((bh - d.h) / 2), p.logical(bw), p.logical(bh));
-                p.image(&b, off, 0);
-                p.restore(oc);
-                let n = cx.fs.node(id);
-                if n.fav {
-                    draw_sym(p, cx.icons, Sym::HeartFull, Rect::new(cell.x + 6, cell.b() - 20, 14, 14), rgb(0xFFFFFF));
-                }
-                if let Kind::Video { secs, .. } = n.kind {
-                    let s = format!("{}:{:02}", secs / 60, secs % 60);
-                    let sw = p.text_w(th.fs_small, &s);
-                    p.text(cell.r() - sw - 6, cell.b() - th.fs_small - 8, th.fs_small, &s, rgb(0xFFFFFF));
-                }
-            }
-            self.cells.push((id, cell));
-            col += 1;
-            if col == cols {
-                col = 0;
-                y += cw + gap;
-            }
-            i += 1;
+        self.toast_r = Rect::default();
+        if let Some((t, _)) = &self.toast {
+            self.toast_r = ui::toast(p, r, t, &th);
         }
-        if col != 0 {
-            y += cw + gap;
-        }
-        self.content_h = y + self.scroll - area.y + 12;
-        if list.is_empty() {
-            p.text_center(area, th.fs_title, "Nessuna foto", th.text3, Weight::Medium);
-        }
-        ui::scrollbar(p, area.inset(2), self.content_h, area.h, self.scroll, &th);
-        p.restore(old);
     }
 
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, _m: Mods) {
-        if let Some(_id) = self.open {
-            if let Some(&(r, k)) = self.sliders.iter().find(|(r, _)| r.inset(-4).contains(x, y)) {
-                if k == 9 {
-                    self.reset_adjust();
-                } else {
-                    self.drag_slider = Some(k);
-                    let v = ui::slider_value(r, x) - 500;
-                    match k {
-                        1 => self.exposure = v,
-                        2 => self.saturation = v,
-                        _ => self.warmth = v,
-                    }
-                }
-                return;
-            }
-            let v = self.view_rect_viewer();
-            if x < v.x + 60 {
-                self.step(cx.fs, -1);
-            } else if x > v.r() - 60 && x < v.r() {
-                self.step(cx.fs, 1);
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
+        self.kb = None;
+        if self.toast_r.contains(x, y) {
+            return self.undo(cx);
+        }
+        if self.open.is_none() {
+            if let Some(&(id, _)) = self.cells.iter().find(|(_, r)| r.contains(x, y)) {
+                self.pick(cx, id);
             }
             return;
         }
-        if let Some(&(_, s)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
-            self.src = s;
-            self.scroll = 0;
-            return;
-        }
-        if let Some(&(id, _)) = self.cells.iter().find(|(_, r)| r.contains(x, y)) {
-            if clicks >= 2 {
-                self.open = Some(id);
-                self.rotate = 0;
-                self.reset_adjust();
-                self.prev_slide = None;
-                cx.fs.touch_recent(id);
+        match self.sliders.iter().find(|(r, _)| r.inset(-4).contains(x, y)) {
+            Some(&(_, 8)) => self.editing = true,
+            Some(&(_, 9)) => self.reset_adjust(),
+            Some(&(_, k)) => {
+                self.drag_slider = Some(k);
+                self.drag(cx, x, y);
             }
+            None if self.sheet => {}
+            None if x < self.view.x + 60 => self.step(cx.fs, -1),
+            None if x > self.view.r() - 60 && x < self.view.r() => self.step(cx.fs, 1),
+            None => {}
         }
     }
 
     fn drag(&mut self, _cx: &mut Ctx, x: i32, _y: i32) {
-        if let Some(k) = self.drag_slider {
-            if let Some(&(r, _)) = self.sliders.iter().find(|(_, kk)| *kk == k) {
-                let v = ui::slider_value(r, x) - 500;
-                match k {
-                    1 => self.exposure = v,
-                    2 => self.saturation = v,
-                    _ => self.warmth = v,
-                }
-            }
+        let Some(k) = self.drag_slider else { return };
+        if let Some(&(r, _)) = self.sliders.iter().find(|s| s.1 == k) {
+            self.set_adjust(k, ui::slider_value(r, x) - 500);
         }
     }
 
@@ -497,28 +552,39 @@ impl App for Photos {
         self.scroll = (self.scroll - d * 20).clamp(0, max);
     }
 
+    fn context(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) -> Option<Vec<MenuItem>> {
+        self.open.map(|_| self.image_menu())
+    }
+
+    /// Tasti di Loupe e GNOME Foto: Ctrl+R ruota a destra (con Maiusc a sinistra), F9 proprietà,
+    /// Canc nel Cestino, Ctrl+Z lo annulla, F5 presentazione, Alt+1..3 le viste, Esc indietro.
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        match k {
-            Key::Esc if self.open.is_some() => {
-                if self.slideshow.is_some() {
-                    self.slideshow = None;
-                } else {
-                    self.open = None;
-                }
+        let (v, ctrl) = (self.open.is_some(), m.ctrl && !m.sup);
+        let id = match k {
+            Key::Esc | Key::Backspace => return self.back(),
+            Key::Left | Key::Right | Key::Char(' ') if v => {
+                self.step(cx.fs, if k == Key::Left { -1 } else { 1 });
+                return true;
             }
-            Key::Left if self.open.is_some() => self.step(cx.fs, -1),
-            Key::Right | Key::Char(' ') if self.open.is_some() => self.step(cx.fs, 1),
-            Key::Char('r') if m.cmd() => self.rotate = (self.rotate + 3) % 4,
-            Key::Char('.') => {
-                if let Some(o) = self.open {
-                    let f = cx.fs.node(o).fav;
-                    cx.fs.node_mut(o).fav = !f;
+            Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter if !v => {
+                let Some(hit) = ui::focus(&mut self.kb, &self.cells, k, &mut self.scroll, self.view, self.content_h) else { return false };
+                if let Some(id) = hit {
+                    self.pick(cx, id);
                 }
+                return true;
             }
-            Key::Char('+') if m.cmd() => self.cell = (self.cell + 30).min(240),
-            Key::Char('-') if m.cmd() => self.cell = (self.cell - 30).max(60),
+            Key::Char('r' | 'R') if ctrl && v => 400 + 4 * m.shift as u16,
+            Key::Char('.') if v => 401,
+            Key::F(9) if v => 412,
+            Key::F(5) => 403,
+            Key::Delete if v => 405,
+            Key::Char('z') if ctrl && !self.trashed.is_empty() => 406,
+            Key::Char('+') if ctrl => 410,
+            Key::Char('-') if ctrl => 411,
+            Key::Char(c @ '1'..='3') if m.alt => 430 + (c as u16 - '1' as u16),
             _ => return false,
-        }
+        };
+        self.menu(cx, id);
         true
     }
 
@@ -537,48 +603,41 @@ impl App for Photos {
                 busy = true;
             }
         }
+        // L'avviso con «Annulla» se ne va da solo dopo 8 s; Ctrl+Z resta valido.
+        if self.toast.as_ref().is_some_and(|t| cx.now_ms.wrapping_sub(t.1) >= 8000) {
+            self.toast = None;
+            busy = true;
+        }
         busy
     }
 
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
-        vec![
-            ("Immagine", vec![MenuItem::new("Ruota a sinistra", "Ctrl R", 400), MenuItem::new("Preferito", ".", 401), MenuItem::new("Regola", "", 402).on(self.editing), MenuItem::new("Presentazione", "", 403)]),
-            ("Vista", vec![MenuItem::new("Ingrandisci miniature", "Ctrl +", 410), MenuItem::new("Riduci miniature", "Ctrl -", 411), MenuItem::new("Informazioni", "", 412).on(self.info)]),
-        ]
+        vec![("Vai", self.views()), ("Immagine", self.image_menu()), ("Vista", vec![MenuItem::new("Ingrandisci miniature", "Ctrl +", 410), MenuItem::new("Riduci miniature", "Ctrl -", 411)])]
     }
 
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         match id {
-            400 => self.rotate = (self.rotate + 3) % 4,
+            400 | 404 => self.rotate = (self.rotate + if id == 400 { 1 } else { 3 }) % 4,
             401 => {
                 if let Some(o) = self.open {
-                    let f = cx.fs.node(o).fav;
-                    cx.fs.node_mut(o).fav = !f;
+                    let f = !cx.fs.node(o).fav;
+                    (cx.fs.node_mut(o).fav, self.fav) = (f, f);
                 }
             }
             402 => self.editing = !self.editing,
-            403 => {
-                if self.open.is_none() {
-                    self.open = self.photos(cx.fs).first().copied();
-                }
-                self.slideshow = Some(cx.now_ms);
-            }
+            403 => self.slides(cx),
+            405 => self.trash(cx),
+            406 => self.undo(cx),
             410 => self.cell = (self.cell + 30).min(240),
             411 => self.cell = (self.cell - 30).max(60),
             412 => self.info = !self.info,
+            430 => self.go(Source::Library),
+            431 => self.go(Source::Albums),
+            432 => self.go(Source::Favorites),
+            440 => {
+                self.back();
+            }
             _ => {}
         }
-    }
-}
-
-impl Photos {
-    fn view_rect_viewer(&self) -> Rect {
-        // La griglia non è visibile nel visore: usa l'ultima area disegnata come riferimento.
-        self.view
-    }
-
-    /// Per i test: apre una foto nel visore.
-    pub fn show(&mut self, id: Id) {
-        self.open = Some(id);
     }
 }

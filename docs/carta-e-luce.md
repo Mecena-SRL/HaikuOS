@@ -182,4 +182,33 @@ Documenti (l'app «Carta») segue LibreOffice Writer. Cuore nuovo `apps/cartacor
 | Word e ODT | Stili per paragrafo | Anche grassetto, corsivo e sottolineato sulle parole, andata e ritorno (letti anche dai file di LibreOffice) |
 | Terminale | Pagina disegnata | Testo che scorre; titoli sottolineati con ═ e ─ come in Markdown; nella barra stile e B I U, il resto nel ☰ |
 
-Formato `.hdoc`: come prima (una riga per paragrafo, primo carattere = stile) più i segni U+E000+k che cambiano grassetto, corsivo e sottolineato; i file vecchi si aprono uguali. Per tutte le app a comandi: Super non arriva mai come lettera (prima Super+S con il disco guasto scriveva una «s»); il campo di ricerca aperto con una parola scelta è tutto scelto, il primo tasto lo sostituisce (Testo compreso). Schermate: `design/screens/identity/documenti-writer-*.png`. Prossime app: Foto e Musica (GNOME), Terminale (Konsole); Impostazioni con la fase 8.
+Formato `.hdoc`: come prima (una riga per paragrafo, primo carattere = stile) più i segni U+E000+k che cambiano grassetto, corsivo e sottolineato; i file vecchi si aprono uguali. Per tutte le app a comandi: Super non arriva mai come lettera (prima Super+S con il disco guasto scriveva una «s»); il campo di ricerca aperto con una parola scelta è tutto scelto, il primo tasto lo sostituisce (Testo compreso). Schermate: `design/screens/identity/documenti-writer-*.png`.
+
+### Foto come GNOME Foto e Loupe
+
+App da guardare: modello GNOME (Foto per la raccolta, Loupe per il visore). Niente barra laterale né barra degli strumenti: le viste stanno nell'intestazione, il resto nel ☰.
+
+| | Prima | Ora (GNOME) |
+|---|---|---|
+| Viste | Barra laterale: Libreria, Preferiti, Recenti, Video, cartelle | Nell'intestazione Foto, Album, Preferiti (Alt+1..3), la vista accesa ha lo sfondo; sul telefono in fondo, sotto il pollice |
+| Foto | Griglia per mese, doppio clic apre | Uguale, mesi coi titoli con le grazie; un clic apre; miniature più piccole sugli schermi stretti (4 colonne sulla PSP) |
+| Album | Voci della barra laterale | Copertine (la foto più recente), nome e numero di foto; un clic apre l'album, Esc torna agli album |
+| Visore | Barra con sei pulsanti | Nell'intestazione Indietro, Preferito, Proprietà (F9); frecce ai lati; Ctrl+R ruota a destra, Ctrl+Maiusc+R a sinistra; F5 presentazione; tasto destro = comandi della foto |
+| Proprietà | Nome, data e una fotocamera finta | Come Loupe: etichetta piccola sopra il valore (dimensioni o durata, formato, dimensione del file, cartella, data), poi «Regola» con esposizione, saturazione, calore. Sotto i 560 punti un foglio alla volta: le proprietà al posto della foto, Esc torna alla foto |
+| Cestino | Niente | Canc manda la foto nel Cestino e mostra la seguente; avviso «Annulla» per 8 s, Ctrl+Z la rimette |
+| Tastiera | Solo nel visore | Anche nella griglia: la prima freccia mostra il fuoco, Invio apre (console e PSP senza puntatore) |
+| Riga in fondo | Niente | «30 foto», «2 album», nel visore «6 / 30» |
+
+### Musica come GNOME Musica
+
+| | Prima | Ora (GNOME) |
+|---|---|---|
+| Viste | Barra laterale: Brani, Album, Artisti, Video | Nell'intestazione Album, Artisti, Brani (Alt+1..3); Video dal ☰ › Vai (Alt+4). Si apre sugli album |
+| Album | Copertine con l'ombra | Copertine con gli angoli di 6 px (niente ombra: alone e interi, come vuole il kernel), titolo e artista |
+| Scheda dell'album | Elenco filtrato | Copertina, titolo con le grazie, artista, «3 brani · 12 min», «Riproduci»; brani numerati; nell'intestazione solo Indietro (Esc) |
+| Artisti | Elenco ordinato | Brani sotto il nome di ogni artista |
+| Brani | Doppio clic suona | Un clic (o Invio) suona con la vista come coda; Indietro ricomincia il brano se è partito da più di 3 s |
+| Barra di riproduzione | Fissa | Sugli schermi stretti copertina, titolo e tre comandi, l'avanzamento a filo sopra; casuale e ripeti restano nel ☰ |
+| Comandi esterni | Letti al disegno | Centro di controllo e file aperti letti nel `tick`: funzionano anche a finestra ridotta, intestazione giusta dal primo fotogramma |
+
+Parti comuni nuove: `ui::toast` (avviso con «Annulla», anche File), `ui::focus` (fuoco da tastiera su griglie ed elenchi), `lang::say` (frasi composte nelle due lingue), il verbo acceso dell'intestazione (`MenuItem::on` → sfondo `sel_soft`). Schermate: `design/screens/identity/foto-gnome-*.png`, `musica-gnome-*.png`. Prossime app: Terminale (Konsole); Impostazioni con la fase 8.

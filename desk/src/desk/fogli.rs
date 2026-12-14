@@ -256,6 +256,10 @@ impl Desk {
             let r = Rect::new(vx, zone.y + (hh - b) / 2, vw, b);
             vx += vw + gap;
             let c = if v.enabled && focus { th.text } else { th.text3 };
+            // Verbo acceso: le viste dell'app (come il selettore di GNOME, in fondo sul telefono).
+            if v.checked {
+                p.rrect(r, 6, th.sel_soft);
+            }
             if v.enabled && hot(&r) {
                 p.rrect(r, 6, th.hover);
                 let key = crate::lang::tr(v.key);

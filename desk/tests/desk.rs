@@ -389,6 +389,91 @@ fn fullscreen_gets_its_own_space_and_dynamic_spaces_tidy_up() {
 }
 
 #[test]
+fn photos_like_gnome() {
+    use haiku_desk::apps::photos::{Photos, Source};
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Photos, None);
+    d.settle();
+    let ph = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Photos) };
+    let (alt, ctrl) = (Mods { alt: true, ..Mods::NONE }, Mods { ctrl: true, ..Mods::NONE });
+    // La griglia si riempie al disegno: si disegna prima di muovere il fuoco.
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut draw = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut buf, 1280);
+    };
+    // Viste nell'intestazione (Alt+2 Album): Invio apre l'album col fuoco, Esc torna agli album.
+    d.key(Key::Char('2'), alt);
+    draw(&mut d);
+    assert_eq!(ph(&mut d).src, Source::Albums);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    assert!(matches!(ph(&mut d).src, Source::Album(a) if a == d.fs.pictures));
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(ph(&mut d).src, Source::Albums);
+    // Foto: le frecce muovono il fuoco, Invio apre il visore.
+    d.key(Key::Char('1'), alt);
+    draw(&mut d);
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    let first = ph(&mut d).open.expect("aperta");
+    // Ctrl+R a destra, con Maiusc a sinistra (Loupe).
+    d.key(Key::Char('r'), ctrl);
+    assert_eq!(ph(&mut d).rotate, 1);
+    d.key(Key::Char('R'), Mods { shift: true, ..ctrl });
+    assert_eq!(ph(&mut d).rotate, 0);
+    // Canc: nel Cestino, la seguente al suo posto; Ctrl+Z la rimette e la riapre.
+    d.key(Key::Delete, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(d.fs.node(first).parent, d.fs.trash);
+    assert!(ph(&mut d).open.is_some_and(|o| o != first));
+    d.key(Key::Char('z'), ctrl);
+    assert_ne!(d.fs.node(first).parent, d.fs.trash);
+    assert_eq!(ph(&mut d).open, Some(first));
+    // Esc chiude il visore.
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(ph(&mut d).open, None);
+}
+
+#[test]
+fn music_like_gnome() {
+    use haiku_desk::apps::music::{Music, Section};
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Music, None);
+    let mu = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Music) };
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut draw = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut buf, 1280);
+    };
+    draw(&mut d);
+    // Si apre sugli album (GNOME Musica): Invio apre la scheda, Esc torna alle copertine.
+    assert_eq!(mu(&mut d).section, Section::Albums);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    let album = mu(&mut d).album.clone().expect("scheda");
+    draw(&mut d);
+    // «Riproduci» della scheda: la coda è l'album.
+    d.key(Key::Char(' '), Mods::NONE);
+    assert!(mu(&mut d).playing);
+    let q = mu(&mut d).queue.clone();
+    assert!(q.len() > 1 && q.iter().all(|&t| haiku_desk::apps::music::meta(&d.fs, t).2 == album));
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(mu(&mut d).album, None);
+    // Brani (Alt+3): il fuoco resta visibile cambiando vista (sul primo); frecce e Invio suonano il
+    // brano scelto con tutti i brani come coda.
+    d.key(Key::Char('3'), Mods { alt: true, ..Mods::NONE });
+    draw(&mut d);
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    let m = mu(&mut d);
+    assert_eq!((m.section, m.idx, m.playing), (Section::Songs, 2, true));
+    assert!(m.queue.len() > q.len());
+}
+
+#[test]
 fn files_like_dolphin_and_gnome() {
     use haiku_desk::apps::files::Files;
     let mut d = desk(1280, 800);

@@ -327,27 +327,45 @@ fn main() {
         let id = d.open(AppKind::Photos, None);
         d.zoom(id);
         shot(&mut d, &dir, "desk_foto");
-        let first = {
+        // Vista Album (Alt+2): copertine delle cartelle.
+        let alt = Mods { alt: true, ..Mods::NONE };
+        d.key(Key::Char('2'), alt);
+        shot(&mut d, &dir, "desk_foto_album");
+        d.key(Key::Char('1'), alt);
+        {
             let ph = d.app_of(id).unwrap();
             let ph = unsafe { &mut *(ph.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::photos::Photos) };
             let fsr: *const haiku_desk::fs::Fs = &d.fs;
-            let l = ph.photos(unsafe { &*fsr });
-            ph.show(l[3]);
-            ph.info = true;
-            ph.editing = true;
-            l[3]
-        };
-        let _ = first;
+            let fs = unsafe { &*fsr };
+            let l = ph.photos(fs);
+            ph.show(*l.iter().skip(3).find(|&&i| matches!(fs.node(i).kind, haiku_desk::fs::Kind::Image { .. })).unwrap());
+        }
+        // Visore come Loupe: proprietà (F9) e regolazioni.
+        d.key(Key::F(9), Mods::NONE);
+        d.key(Key::Char('.'), Mods::NONE);
         shot(&mut d, &dir, "desk_foto_visore");
+        // Canc: nel Cestino, avviso con «Annulla».
+        d.key(Key::Delete, Mods::NONE);
+        shot(&mut d, &dir, "desk_foto_cestino");
     }
     if want("music") {
+        // GNOME Musica: copertine, scheda dell'album (Invio), poi Artisti e Brani (Alt+2, Alt+3).
         let mut d = new(21);
-        let song = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[2];
-        let id = d.open(AppKind::Music, Some(song));
+        let alt = Mods { alt: true, ..Mods::NONE };
+        let id = d.open(AppKind::Music, None);
         d.zoom(id);
+        shot(&mut d, &dir, "desk_musica_album");
+        for k in [Key::Right, Key::Right, Key::Enter] {
+            d.key(k, Mods::NONE);
+        }
+        d.key(Key::Char(' '), Mods::NONE);
         d.tick(5000);
         d.tick(40000);
         shot(&mut d, &dir, "desk_musica");
+        d.key(Key::Char('2'), alt);
+        shot(&mut d, &dir, "desk_musica_artisti");
+        d.key(Key::Char('3'), alt);
+        shot(&mut d, &dir, "desk_musica_brani");
         let vid = d.fs.all_of(d.fs.movies, |k| matches!(k, haiku_desk::fs::Kind::Video { .. }))[1];
         d.open(AppKind::Music, Some(vid));
         d.tick(45000);
