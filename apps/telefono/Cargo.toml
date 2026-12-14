@@ -1,0 +1,19 @@
+[package]
+name = "telefono"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Telefono e Messaggi isolati: stessa logica del telefono (`haiku-phonecore`), finestra a comandi.
+# Si compila con `apps/build.sh`.
+[dependencies]
+haiku-phonecore = { path = "../phonecore" }
+haiku-memcore = { path = "../../memcore" }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true
