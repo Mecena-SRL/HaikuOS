@@ -116,31 +116,43 @@ impl Fonts {
         self.cache.get(&key)
     }
 
-    fn render(&self, face: Face, ch: char, px: i32, weight: Weight) -> Option<Glyph> {
-        let mut f = self.font(face)?;
-        let mut gid = f.glyph_id(ch as u32);
-        if gid == 0 {
-            // Frecce e simboli che il carattere non ha (tasti nei menu): dal monospazio, se li ha.
-            if let Some(m) = self.mono.as_ref().filter(|m| m.glyph_id(ch as u32) != 0) {
-                f = m;
-                gid = m.glyph_id(ch as u32);
-            } else {
-                // Sostituzioni comuni per caratteri non presenti.
-                gid = f.glyph_id(match ch {
-                    '’' | '‘' => '\'' as u32,
-                    '“' | '”' => '"' as u32,
-                    _ => '?' as u32,
-                });
-            }
+    /// Carattere e glifo di `ch`. Frecce e simboli che il carattere non ha (tasti nei menu):
+    /// dal monospazio, se li ha; poi sostituzioni comuni.
+    fn pick(&self, face: Face, ch: char) -> Option<(&Font, u16)> {
+        let f = self.font(face)?;
+        let c = ch as u32;
+        if f.glyph_id(c) != 0 {
+            return Some((f, f.glyph_id(c)));
         }
+        if let Some(m) = self.mono.as_ref().filter(|m| m.glyph_id(c) != 0) {
+            return Some((m, m.glyph_id(c)));
+        }
+        Some((f, f.glyph_id(match ch {
+            '’' | '‘' => '\'' as u32,
+            '“' | '”' => '"' as u32,
+            _ => '?' as u32,
+        })))
+    }
+
+    /// Scala, ingrossamento del grassetto e avanzo in 1/64 di pixel.
+    fn advance(f: &Font, gid: u16, px: i32, weight: Weight) -> (f32, f32, i32) {
         let sc = px as f32 / f.upem as f32;
-        let adv = f.advance(gid) as f32 * sc;
         let embolden = match weight {
             Weight::Regular => 0.0,
             Weight::Medium => px as f32 / 40.0,
             Weight::Bold => px as f32 / 22.0,
         };
-        let adv64 = ((adv + embolden) * 64.0) as i32;
+        (sc, embolden, ((f.advance(gid) as f32 * sc + embolden) * 64.0) as i32)
+    }
+
+    /// Avanzo di `ch` in 1/64 di pixel come `glyph`, senza disegnarlo.
+    pub fn adv64(&self, face: Face, ch: char, px: i32, weight: Weight) -> i32 {
+        self.pick(face, ch).map_or(0, |(f, gid)| Self::advance(f, gid, px.clamp(4, 400), weight).2)
+    }
+
+    fn render(&self, face: Face, ch: char, px: i32, weight: Weight) -> Option<Glyph> {
+        let (f, gid) = self.pick(face, ch)?;
+        let (sc, embolden, adv64) = Self::advance(f, gid, px, weight);
         let Some(g) = f.glyph(gid) else {
             return Some(Glyph { mask: Mask::default(), adv64 });
         };

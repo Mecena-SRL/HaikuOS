@@ -162,4 +162,24 @@ Ivan (14/12/2026): «vai con A», le app una per una. Testo segue Kate (le app d
 | A capo | Mai | Automatico per testo e Markdown, spento per il codice (☰ › Visualizza) |
 | Terminale | Testo senza cursore | Cursore a cella con la lettera al rovescio; campo della barra col cursore |
 
-Ctrl+S sigilla, Ctrl+N apre un foglio nuovo, Ctrl+W chiude: restano al sistema. Schermate: `design/screens/identity/testo-kate-*.png`. Prossime app: Documenti, Foto e Musica (GNOME), Terminale (Konsole); Impostazioni con la fase 8.
+Ctrl+S sigilla, Ctrl+N apre un foglio nuovo, Ctrl+W chiude: restano al sistema. Schermate: `design/screens/identity/testo-kate-*.png`.
+
+### Documenti come Writer (LibreOffice)
+
+Documenti (l'app «Carta») segue LibreOffice Writer. Cuore nuovo `apps/cartacore` (`haiku-carta`, no_std + alloc) costruito su quello di Testo: selezione, annulla, appunti e cerca vengono da `haiku-testo`, e gli stili seguono ogni modifica (`Side`), anche annulla, incolla e «Tutti». Disegna a comandi come Testo; le larghezze delle lettere le dà la scrivania una volta (`Fonts::adv64`, senza disegnarle). Per ora solo nella scrivania; l'app isolata userà lo stesso cuore.
+
+| | Prima | Ora (Writer) |
+|---|---|---|
+| Pagina | A4 rimpicciolita, testo a 9 punti | A4 vera al 100%, pagine una sotto l'altra; se non entra, zoom a misura (Ctrl + e Ctrl −, 50-300%). Sotto i 600 punti (telefono, PSP) e nel terminale il testo scorre senza pagine (☰ › Visualizza › Pagine) |
+| Barra | «Salva», stili e interruzioni in menu | Come Writer: stile del paragrafo, B I U, quattro allineamenti, elenco puntato e numerato, Struttura. Niente «Salva»: si salva da solo |
+| Stili | Grassetto e corsivo per paragrafo | Testo normale e Titoli 1-3 (Ctrl+0..3, titoli con le grazie); grassetto, corsivo, sottolineato sulle parole (Ctrl+B, I, U: sulla scelta, sulla parola del cursore o su quello che si scrive dopo); Ctrl+M toglie tutto |
+| Allineamento | Pulsanti | Anche Ctrl+L, E, R, J; il giustificato allarga gli spazi |
+| Elenchi | Niente | «- » o «* » diventano «• »; F12 numerato, Maiusc+F12 puntato; Invio continua, Invio sulla voce vuota chiude; numeri rifatti da soli; rientro sospeso |
+| Struttura | Ispettore | F5: i titoli in un pannello a sinistra, il clic porta lì, acceso quello dove sei |
+| Interruzioni | Solo menu | Ctrl+Invio pagina, Ctrl+Maiusc+Invio sezione; Backspace a inizio paragrafo toglie l'interruzione |
+| Cerca | Niente | La barra di Testo: Ctrl+F, Ctrl+H sostituisci come Writer; sostituire tiene gli stili |
+| Riga in fondo | Dentro l'app | Del sistema: «Pagina 2 di 5 · 312 parole · 12 scelti · Titolo 1 · 100%» |
+| Word e ODT | Stili per paragrafo | Anche grassetto, corsivo e sottolineato sulle parole, andata e ritorno (letti anche dai file di LibreOffice) |
+| Terminale | Pagina disegnata | Testo che scorre; titoli sottolineati con ═ e ─ come in Markdown; nella barra stile e B I U, il resto nel ☰ |
+
+Formato `.hdoc`: come prima (una riga per paragrafo, primo carattere = stile) più i segni U+E000+k che cambiano grassetto, corsivo e sottolineato; i file vecchi si aprono uguali. Per tutte le app a comandi: Super non arriva mai come lettera (prima Super+S con il disco guasto scriveva una «s»); il campo di ricerca aperto con una parola scelta è tutto scelto, il primo tasto lo sostituisce (Testo compreso). Schermate: `design/screens/identity/documenti-writer-*.png`. Prossime app: Foto e Musica (GNOME), Terminale (Konsole); Impostazioni con la fase 8.

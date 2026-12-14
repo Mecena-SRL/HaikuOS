@@ -58,8 +58,12 @@ const SYS_CELLS: u32 = 1 << 26;
 pub const APP_IDS: u16 = 4000;
 
 /// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
-/// (tasti non di testo, lettere con Ctrl o Alt).
+/// (tasti non di testo, lettere con Ctrl o Alt); niente con Super.
 pub fn code(k: Key, m: Mods) -> Option<u32> {
+    if m.sup {
+        // Super è del sistema: quello che il sistema non usa non diventa una lettera nell'app.
+        return None;
+    }
     let c = match k {
         Key::Up => KEY_UP,
         Key::Down => KEY_UP + 1,
@@ -471,13 +475,22 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u
             (6, 12..) if c.len() >= 12 + u(c, 10) as usize => {
                 let n = u(c, 10) as usize;
                 let s = core::str::from_utf8(&c[12..12 + n]).unwrap_or("?");
-                let (x, y, caret) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 8));
-                let face = if c[7] & 1 != 0 { crate::text::Face::Mono } else { crate::text::Face::Ui };
+                let (x, y, caret, st) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 8), c[7]);
+                use crate::text::{Face, Weight};
+                let face = if st & 1 != 0 { Face::Mono } else if st & 32 != 0 { Face::Title } else { Face::Ui };
+                let wt = if st & 4 != 0 { Weight::Bold } else { Weight::Regular };
                 let size = if c[5] == 0 { th.fs } else { c[5] as i32 };
-                p.text_ex(x, y, size, s, col(c[6]), face, crate::text::Weight::Regular);
-                if c[7] & 2 != 0 {
+                // Testo dell'utente: mai tradotto. Corsivo inclinato, sottolineato sotto la base.
+                p.slant = if st & 8 != 0 { 200 } else { 0 };
+                let w = p.text_raw(x, y, size, s, col(c[6]), face, wt);
+                p.slant = 0;
+                if st & 2 != 0 {
                     // Grassetto battuto due volte: le colonne del monospazio restano dritte.
-                    p.text_ex(x + 1, y, size, s, col(c[6]), face, crate::text::Weight::Regular);
+                    p.text_raw(x + 1, y, size, s, col(c[6]), face, Weight::Regular);
+                }
+                if let Some(f) = p.fonts.as_ref().filter(|f| st & 16 != 0 && f.celle.is_none()) {
+                    let base = y + size / 10 + f.ascent(face, size);
+                    p.fill(Rect::new(x, base + size / 12, w, (size / 14).max(1)), col(c[6]));
                 }
                 if caret != 0xFFFF {
                     let pre: String = s.chars().take(caret as usize).collect();

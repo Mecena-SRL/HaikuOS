@@ -1,8 +1,9 @@
 //! Testo con stili di riga: titolo 1-3, allineamento, grassetto, corsivo. Solo `core`.
-//! Ogni riga (separata da LF) ha un `Fmt` di un byte. Il testo semplice resta in `text.rs`.
-//! Lettura da file altrui: il grassetto/corsivo di una riga è acceso se lo è un run di testo
-//! (approssimazione). ODT: si leggono solo `text:h` (titoli) e gli stili `Haiku<n>` di questo modulo.
-//! Titoli e stili di paragrafo di Writer (in styles.xml) non ancora letti: da fare.
+//! Ogni riga (separata da LF) ha un `Fmt` di un byte; ogni byte del testo può avere un segno
+//! di carattere (`RUN_B`, `RUN_I`, `RUN_U`: grassetto, corsivo, sottolineato sulle parole).
+//! ODT: si leggono `text:h` (titoli), gli stili `Haiku<n>` di questo modulo e gli stili di testo
+//! automatici (anche quelli di Writer). Titoli e stili di paragrafo di Writer (in styles.xml) non
+//! ancora letti: da fare. Il testo semplice resta in `text.rs`.
 
 use crate::formats::{check, push, tag, text};
 use crate::text::Error;
@@ -12,6 +13,11 @@ pub const LEFT: u8 = 0;
 pub const CENTER: u8 = 1;
 pub const RIGHT: u8 = 2;
 pub const JUSTIFY: u8 = 3;
+
+/// Segni di carattere, uno per byte del testo.
+pub const RUN_B: u8 = 1;
+pub const RUN_I: u8 = 2;
+pub const RUN_U: u8 = 4;
 
 const HEAD: u8 = 0b11;
 const MASK: u8 = 0x3F;
@@ -139,10 +145,28 @@ const DOCX_RELS: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\
 const DOCX_DOC_RELS: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>";
 const DOCX_STYLES: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"36\"/></w:rPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"28\"/></w:rPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:outlineLvl w:val=\"2\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"24\"/></w:rPr></w:style></w:styles>";
 
-/// Scrive `text` (righe LF) con `fmts` (uno per riga) come docx. `xml` è un buffer di lavoro, `out` riceve lo ZIP.
-pub fn write_docx_fmt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+/// Scrive `text` (righe LF) con `fmts` (uno per riga) e `runs` (uno per byte, anche vuoto) come docx.
+/// `xml` è un buffer di lavoro, `out` riceve lo ZIP.
+pub fn write_docx_fmt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
     check(text)?;
-    write_docx_opt(text, fmts, xml, out).ok_or(Error::BufferTooSmall)
+    write_docx_opt(text, fmts, runs, xml, out).ok_or(Error::BufferTooSmall)
+}
+
+/// Pezzi della riga che inizia al byte `at` del testo con lo stesso segno: (pezzo, segno).
+fn pieces<'a>(line: &'a [u8], at: usize, runs: &'a [u8], para: u8) -> impl Iterator<Item = (&'a [u8], u8)> + 'a {
+    let r = move |i: usize| runs.get(at + i).copied().unwrap_or(0) | para;
+    let mut i = 0;
+    core::iter::from_fn(move || {
+        if i >= line.len() && !(i == 0 && line.is_empty()) {
+            return None;
+        }
+        let (a, k) = (i, r(i));
+        i += 1;
+        while i < line.len() && r(i) == k {
+            i += 1;
+        }
+        Some((&line[a..i.min(line.len())], k))
+    })
 }
 
 fn write_section(xml: &mut [u8], o: &mut usize, kind: BreakBefore) -> Option<()> {
@@ -153,8 +177,8 @@ fn write_section(xml: &mut [u8], o: &mut usize, kind: BreakBefore) -> Option<()>
     put(xml, o, b"\"/></w:sectPr>")
 }
 
-fn write_docx_opt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
-    let mut o = 0;
+fn write_docx_opt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+    let (mut o, mut at) = (0, 0);
     put(xml, &mut o, DOCX_HEAD)?;
     let mut section_start = BreakBefore::None;
     for (i, line) in text.split(|&b| b == b'\n').enumerate() {
@@ -185,20 +209,24 @@ fn write_docx_opt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> O
             }
             put(xml, &mut o, b"</w:pPr>")?;
         }
-        put(xml, &mut o, b"<w:r>")?;
-        if f.bold() || f.italic() {
-            put(xml, &mut o, b"<w:rPr>")?;
-            if f.bold() {
-                put(xml, &mut o, b"<w:b/>")?;
+        let para = (f.0 >> 4) & 3; // grassetto e corsivo della riga: RUN_B, RUN_I
+        for (piece, k) in pieces(line, at, runs, para) {
+            put(xml, &mut o, b"<w:r>")?;
+            if k != 0 {
+                put(xml, &mut o, b"<w:rPr>")?;
+                for (bit, tag) in [(RUN_B, b"<w:b/>".as_slice()), (RUN_I, b"<w:i/>"), (RUN_U, b"<w:u w:val=\"single\"/>")] {
+                    if k & bit != 0 {
+                        put(xml, &mut o, tag)?;
+                    }
+                }
+                put(xml, &mut o, b"</w:rPr>")?;
             }
-            if f.italic() {
-                put(xml, &mut o, b"<w:i/>")?;
-            }
-            put(xml, &mut o, b"</w:rPr>")?;
+            put(xml, &mut o, b"<w:t xml:space=\"preserve\">")?;
+            esc(xml, &mut o, piece)?;
+            put(xml, &mut o, b"</w:t></w:r>")?;
         }
-        put(xml, &mut o, b"<w:t xml:space=\"preserve\">")?;
-        esc(xml, &mut o, line)?;
-        put(xml, &mut o, b"</w:t></w:r></w:p>")?;
+        put(xml, &mut o, b"</w:p>")?;
+        at += line.len() + 1;
     }
     write_section(xml, &mut o, section_start)?;
     put(xml, &mut o, b"</w:body></w:document>")?;
@@ -209,13 +237,20 @@ fn write_docx_opt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> O
     .ok()
 }
 
-/// Legge `word/document.xml`. Ritorna (byte di testo, numero di righe); `fmts` riceve uno stile per riga.
-pub fn read_docx_fmt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Result<(usize, usize), Error> {
-    read_docx_opt(xml, out, fmts).ok_or(Error::Corrupt)
+/// Legge `word/document.xml`. Ritorna (byte di testo, numero di righe); `fmts` riceve uno stile per
+/// riga, `runs` (se basta) un segno per byte del testo.
+pub fn read_docx_fmt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -> Result<(usize, usize), Error> {
+    read_docx_opt(xml, out, fmts, runs).ok_or(Error::Corrupt)
 }
 
-fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Option<(usize, usize)> {
-    let (mut o, mut i, mut line, mut paras) = (0usize, 0usize, 0usize, 0usize);
+/// Segna `k` sui byte `a..b` del testo letto.
+fn mark(runs: &mut [u8], a: usize, b: usize, k: u8) {
+    let n = runs.len();
+    runs[a.min(n)..b.min(n)].fill(k);
+}
+
+fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -> Option<(usize, usize)> {
+    let (mut o, mut i, mut line, mut paras, mut run) = (0usize, 0usize, 0usize, 0usize, 0u8);
     let (mut in_t, mut in_run, mut in_paragraph, mut in_properties) = (false, false, false, false);
     let mut section_start = 0usize;
     let mut pending_section = false;
@@ -226,7 +261,9 @@ fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Option<(usize, 
         if xml[i] != b'<' {
             let next = i + xml[i..].iter().position(|&b| b == b'<').unwrap_or(xml.len() - i);
             if in_t {
+                let a = o;
                 text(&xml[i..next], out, &mut o)?;
+                mark(runs, a, o, run);
             }
             i = next;
             continue;
@@ -276,7 +313,10 @@ fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Option<(usize, 
                 in_section = false;
                 pending_section = in_properties;
             }
-            b"w:r" => in_run = !close,
+            b"w:r" => {
+                in_run = !close;
+                run = 0;
+            }
             b"w:t" if !selfclose => in_t = !close,
             b"w:tab" => push(out, &mut o, b'\t')?,
             b"w:br" if !close => {
@@ -307,12 +347,13 @@ fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Option<(usize, 
                 let f = fmts.get_mut(line)?;
                 *f = (*f & !(3 << 2)) | (a << 2);
             }
-            b"w:b" | b"w:i" if in_run && !close => {
-                let on = !matches!(attr(t, b"w:val=\""), Some(b"0") | Some(b"false"));
-                let bit = if name == b"w:b" { BOLD } else { ITALIC };
-                let f = fmts.get_mut(line)?;
-                if on {
-                    *f |= bit;
+            b"w:b" | b"w:i" | b"w:u" if in_run && !close => {
+                if !matches!(attr(t, b"w:val=\""), Some(b"0") | Some(b"false") | Some(b"none")) {
+                    run |= match name {
+                        b"w:b" => RUN_B,
+                        b"w:i" => RUN_I,
+                        _ => RUN_U,
+                    };
                 }
             }
             _ => {}
@@ -337,17 +378,28 @@ const ODT_HEAD: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:docu
 const ODT_TAIL: &[u8] = b"</office:text></office:body></office:document-content>";
 const ODT_MANIFEST: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.text\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>";
 
-/// Scrive `text` con `fmts` come odt. Ogni combinazione di stile diventa uno stile automatico `Haiku<n>`.
-pub fn write_odt_fmt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+/// Scrive `text` con `fmts` e `runs` come odt. Ogni combinazione di stile diventa uno stile automatico
+/// `Haiku<n>`, ogni segno di carattere uno stile di testo `HaikuT<n>`.
+pub fn write_odt_fmt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
     check(text)?;
     let count = text.iter().filter(|&&b| b == b'\n').count() + 1;
     if fmts.iter().take(count).any(|&f| Fmt(f).break_before().section()) {
         return Err(Error::UnsupportedLayout);
     }
-    write_odt_opt(text, fmts, xml, out).ok_or(Error::BufferTooSmall)
+    write_odt_opt(text, fmts, runs, xml, out).ok_or(Error::BufferTooSmall)
 }
 
-fn write_odt_opt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+/// Proprietà ODT di un segno di carattere.
+fn odt_run(xml: &mut [u8], o: &mut usize, k: u8) -> Option<()> {
+    for (bit, p) in [(RUN_B, b" fo:font-weight=\"bold\"".as_slice()), (RUN_I, b" fo:font-style=\"italic\""), (RUN_U, b" style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"")] {
+        if k & bit != 0 {
+            put(xml, o, p)?;
+        }
+    }
+    Some(())
+}
+
+fn write_odt_opt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
     let count = text.iter().filter(|&&b| b == b'\n').count() + 1;
     let mut used = [false; 128];
     for i in 0..count {
@@ -385,7 +437,17 @@ fn write_odt_opt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> Op
         }
         put(xml, &mut o, b"/></style:style>")?;
     }
+    for k in 1..8u8 {
+        if runs.iter().take(text.len()).any(|&r| r & 7 == k) {
+            put(xml, &mut o, b"<style:style style:name=\"HaikuT")?;
+            num(xml, &mut o, k)?;
+            put(xml, &mut o, b"\" style:family=\"text\"><style:text-properties")?;
+            odt_run(xml, &mut o, k)?;
+            put(xml, &mut o, b"/></style:style>")?;
+        }
+    }
     put(xml, &mut o, b"</office:automatic-styles><office:body><office:text>")?;
+    let mut at = 0;
     for (i, line) in text.split(|&b| b == b'\n').enumerate() {
         let f = fmt_at(fmts, i);
         let c = f;
@@ -395,36 +457,86 @@ fn write_odt_opt(text: &[u8], fmts: &[u8], xml: &mut [u8], out: &mut [u8]) -> Op
             put(xml, &mut o, b"\" text:outline-level=\"")?;
             push(xml, &mut o, b'0' + (f & HEAD))?;
             put(xml, &mut o, b"\">")?;
-            esc(xml, &mut o, line)?;
+            spans(xml, &mut o, line, at, runs)?;
             put(xml, &mut o, b"</text:h>")?;
         } else if c == 0 {
             put(xml, &mut o, b"<text:p>")?;
-            esc(xml, &mut o, line)?;
+            spans(xml, &mut o, line, at, runs)?;
             put(xml, &mut o, b"</text:p>")?;
         } else {
             put(xml, &mut o, b"<text:p text:style-name=\"Haiku")?;
             num(xml, &mut o, c)?;
             put(xml, &mut o, b"\">")?;
-            esc(xml, &mut o, line)?;
+            spans(xml, &mut o, line, at, runs)?;
             put(xml, &mut o, b"</text:p>")?;
         }
+        at += line.len() + 1;
     }
     put(xml, &mut o, ODT_TAIL)?;
     zip::write(&[(b"mimetype", b"application/vnd.oasis.opendocument.text"), (b"META-INF/manifest.xml", ODT_MANIFEST), (b"content.xml", &xml[..o])], out).ok()
 }
 
-/// Legge `content.xml`. Ritorna (byte di testo, numero di righe); `fmts` riceve uno stile per riga.
-pub fn read_odt_fmt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Result<(usize, usize), Error> {
-    read_odt_opt(xml, out, fmts).ok_or(Error::Corrupt)
+/// Testo di una riga con i pezzi segnati dentro `text:span`.
+fn spans(xml: &mut [u8], o: &mut usize, line: &[u8], at: usize, runs: &[u8]) -> Option<()> {
+    for (piece, k) in pieces(line, at, runs, 0) {
+        if k & 7 == 0 {
+            esc(xml, o, piece)?;
+            continue;
+        }
+        put(xml, o, b"<text:span text:style-name=\"HaikuT")?;
+        num(xml, o, k & 7)?;
+        put(xml, o, b"\">")?;
+        esc(xml, o, piece)?;
+        put(xml, o, b"</text:span>")?;
+    }
+    Some(())
 }
 
-fn read_odt_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Option<(usize, usize)> {
+/// Legge `content.xml`. Ritorna (byte di testo, numero di righe); `fmts` riceve uno stile per riga,
+/// `runs` (se basta) un segno per byte del testo.
+pub fn read_odt_fmt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -> Result<(usize, usize), Error> {
+    read_odt_opt(xml, out, fmts, runs).ok_or(Error::Corrupt)
+}
+
+/// Stili di testo automatici (nome, segno), di Writer o di questo modulo; al massimo 32.
+fn text_styles(xml: &[u8]) -> [(&[u8], u8); 32] {
+    let mut v: [(&[u8], u8); 32] = [(b"", 0); 32];
+    let (mut n, mut i, mut cur) = (0, 0, None);
+    while let Some(p) = xml[i..].iter().position(|&b| b == b'<') {
+        let Some((name, close, _, next)) = tag(xml, i + p) else { break };
+        let t = &xml[i + p..next];
+        match name {
+            b"style:style" if !close => cur = (attr(t, b"style:family=\"") == Some(b"text")).then(|| attr(t, b"style:name=\"")).flatten(),
+            b"style:text-properties" if n < 32 => {
+                if let Some(s) = cur.take() {
+                    let on = |k: &[u8], no: &[u8]| attr(t, k).is_some_and(|x| x != no);
+                    let k = on(b"fo:font-weight=\"", b"normal") as u8 * RUN_B
+                        | on(b"fo:font-style=\"", b"normal") as u8 * RUN_I
+                        | on(b"style:text-underline-style=\"", b"none") as u8 * RUN_U;
+                    v[n] = (s, k);
+                    n += 1;
+                }
+            }
+            b"office:body" => break,
+            _ => {}
+        }
+        i = next;
+    }
+    v
+}
+
+fn read_odt_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -> Option<(usize, usize)> {
     let (mut o, mut i, mut line, mut paras, mut depth) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let styles = text_styles(xml);
+    // Segni degli span aperti (al massimo 8 annidati).
+    let (mut stack, mut sp) = ([0u8; 8], 0usize);
     while i < xml.len() {
         if xml[i] != b'<' {
             let next = i + xml[i..].iter().position(|&b| b == b'<').unwrap_or(xml.len() - i);
             if depth > 0 {
+                let a = o;
                 text(&xml[i..next], out, &mut o)?;
+                mark(runs, a, o, if sp > 0 { stack[sp - 1] } else { 0 });
             }
             i = next;
             continue;
@@ -432,6 +544,13 @@ fn read_odt_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8]) -> Option<(usize, u
         let (name, close, selfclose, next) = tag(xml, i)?;
         let t = &xml[i..next];
         match name {
+            b"text:span" if !close && !selfclose && sp < 8 => {
+                let s = attr(t, b"text:style-name=\"").unwrap_or(b"");
+                let up = if sp > 0 { stack[sp - 1] } else { 0 };
+                stack[sp] = up | styles.iter().find(|(n, _)| !n.is_empty() && *n == s).map_or(0, |x| x.1);
+                sp += 1;
+            }
+            b"text:span" if close => sp = sp.saturating_sub(1),
             b"text:p" | b"text:h" if !close => {
                 if paras > 0 {
                     new_line(out, &mut o, fmts, &mut line, false)?;
@@ -479,7 +598,7 @@ mod tests {
         let f = kinds.map(|kind| Fmt(0).with_break(kind).0);
         let mut xml = [0; 16384];
         let mut zip_bytes = [0; 32768];
-        let n = write_docx_fmt(T, &f, &mut xml, &mut zip_bytes).unwrap();
+        let n = write_docx_fmt(T, &f, &[], &mut xml, &mut zip_bytes).unwrap();
         let d = zip::extract(&zip_bytes[..n], b"word/document.xml", &mut xml).unwrap();
         let x = core::str::from_utf8(&xml[..d]).unwrap();
         assert_eq!(x.matches("<w:sectPr>").count(), 3);
@@ -487,7 +606,7 @@ mod tests {
         assert!(x.contains("<w:type w:val=\"continuous\"/></w:sectPr></w:pPr><w:r><w:t xml:space=\"preserve\">corsivo"));
         let mut text = [0; 128];
         let mut parsed = [0; 8];
-        let (n, lines) = read_docx_fmt(&xml[..d], &mut text, &mut parsed).unwrap();
+        let (n, lines) = read_docx_fmt(&xml[..d], &mut text, &mut parsed, &mut []).unwrap();
         assert_eq!(&text[..n], T);
         assert_eq!(lines, 4);
         assert_eq!(&parsed[..lines], &f);
@@ -499,14 +618,14 @@ mod tests {
         let mut z = [0; 32768];
         let mut f = fmts();
         f[1] |= BreakBefore::SectionNext as u8;
-        assert_eq!(write_odt_fmt(T, &f, &mut xml, &mut z), Err(Error::UnsupportedLayout));
+        assert_eq!(write_odt_fmt(T, &f, &[], &mut xml, &mut z), Err(Error::UnsupportedLayout));
         f[1] = Fmt(f[1]).with_break(BreakBefore::Page).0;
-        let n = write_odt_fmt(T, &f, &mut xml, &mut z).unwrap();
+        let n = write_odt_fmt(T, &f, &[], &mut xml, &mut z).unwrap();
         let d = zip::extract(&z[..n], b"content.xml", &mut xml).unwrap();
         assert!(core::str::from_utf8(&xml[..d]).unwrap().contains("fo:break-before=\"page\""));
         let mut text = [0; 128];
         let mut parsed = [0; 8];
-        let (n, lines) = read_odt_fmt(&xml[..d], &mut text, &mut parsed).unwrap();
+        let (n, lines) = read_odt_fmt(&xml[..d], &mut text, &mut parsed, &mut []).unwrap();
         assert_eq!(&text[..n], T);
         assert_eq!(&parsed[..lines], &f[..4]);
     }
@@ -516,15 +635,18 @@ mod tests {
         let f = fmts();
         let mut xml = [0u8; 4096];
         let mut z = [0u8; 8192];
-        let n = write_docx_fmt(T, &f, &mut xml, &mut z).unwrap();
+        let n = write_docx_fmt(T, &f, &[], &mut xml, &mut z).unwrap();
         let mut doc = [0u8; 4096];
         let d = zip::extract(&z[..n], b"word/document.xml", &mut doc).unwrap();
         let mut out = [0u8; 128];
         let mut fm = [0u8; 8];
-        let (k, lines) = read_docx_fmt(&doc[..d], &mut out, &mut fm).unwrap();
+        let mut runs = [0u8; 128];
+        let (k, lines) = read_docx_fmt(&doc[..d], &mut out, &mut fm, &mut runs).unwrap();
         assert_eq!(&out[..k], T);
         assert_eq!(lines, 4);
-        assert_eq!(&fm[..3], &f[..3]);
+        // Grassetto e corsivo della riga tornano come segni sulle parole.
+        assert_eq!(fm[..3], [f[0], f[1] & !BOLD, f[2] & !ITALIC]);
+        assert_eq!((runs[7], runs[24], runs[0]), (RUN_B, RUN_I, 0));
     }
 
     #[test]
@@ -532,12 +654,12 @@ mod tests {
         let f = fmts();
         let mut xml = [0u8; 4096];
         let mut z = [0u8; 8192];
-        let n = write_odt_fmt(T, &f, &mut xml, &mut z).unwrap();
+        let n = write_odt_fmt(T, &f, &[], &mut xml, &mut z).unwrap();
         let mut doc = [0u8; 4096];
         let d = zip::extract(&z[..n], b"content.xml", &mut doc).unwrap();
         let mut out = [0u8; 128];
         let mut fm = [0u8; 8];
-        let (k, lines) = read_odt_fmt(&doc[..d], &mut out, &mut fm).unwrap();
+        let (k, lines) = read_odt_fmt(&doc[..d], &mut out, &mut fm, &mut []).unwrap();
         assert_eq!(&out[..k], T);
         assert_eq!(lines, 4);
         assert_eq!(&fm[..3], &f[..3]);
@@ -548,14 +670,32 @@ mod tests {
         let mut xml = [0u8; 4096];
         let mut z = [0u8; 8192];
         let s = "a & <b>\n\nè".as_bytes();
-        let n = write_docx_fmt(s, &[], &mut xml, &mut z).unwrap();
+        let n = write_docx_fmt(s, &[], &[], &mut xml, &mut z).unwrap();
         let mut doc = [0u8; 4096];
         let d = zip::extract(&z[..n], b"word/document.xml", &mut doc).unwrap();
         let mut out = [0u8; 64];
         let mut fm = [0u8; 8];
-        let (k, lines) = read_docx_fmt(&doc[..d], &mut out, &mut fm).unwrap();
+        let (k, lines) = read_docx_fmt(&doc[..d], &mut out, &mut fm, &mut []).unwrap();
         assert_eq!(&out[..k], s);
         assert_eq!(lines, 3);
+    }
+
+    #[test]
+    fn parole_in_grassetto_corsivo_e_sottolineate_andata_e_ritorno() {
+        let t = b"uno due tre\nquattro";
+        let mut r = [0u8; 19];
+        r[4..7].fill(RUN_B);
+        r[8..11].fill(RUN_I | RUN_U);
+        r[12..15].fill(RUN_U);
+        for odt in [false, true] {
+            let (mut xml, mut z, mut doc) = ([0u8; 8192], [0u8; 16384], [0u8; 8192]);
+            let n = if odt { write_odt_fmt(t, &[], &r, &mut xml, &mut z) } else { write_docx_fmt(t, &[], &r, &mut xml, &mut z) }.unwrap();
+            let d = zip::extract(&z[..n], if odt { b"content.xml".as_slice() } else { b"word/document.xml" }, &mut doc).unwrap();
+            let (mut out, mut fm, mut back) = ([0u8; 64], [0u8; 4], [0u8; 64]);
+            let (k, lines) = if odt { read_odt_fmt(&doc[..d], &mut out, &mut fm, &mut back) } else { read_docx_fmt(&doc[..d], &mut out, &mut fm, &mut back) }.unwrap();
+            assert_eq!((&out[..k], lines), (t.as_slice(), 2));
+            assert_eq!(&back[..k], &r[..k], "odt {odt}");
+        }
     }
 
     #[test]
@@ -576,12 +716,15 @@ mod tests_libreoffice {
         let d = zip::extract(include_bytes!("../tests/fixtures/rich.docx"), b"word/document.xml", &mut doc).unwrap();
         let mut out = [0u8; 256];
         let mut fm = [0u8; 16];
-        let (k, _) = read_docx_fmt(&doc[..d], &mut out, &mut fm).unwrap();
+        let mut runs = [0u8; 256];
+        let (k, _) = read_docx_fmt(&doc[..d], &mut out, &mut fm, &mut runs).unwrap();
         assert!(out[..k].starts_with(b"Titolo\nCentro grassetto\ncorsivo"));
         assert_eq!(Fmt(fm[0]).heading(), 1);
         assert_eq!(Fmt(fm[1]).align(), CENTER);
-        assert!(Fmt(fm[1]).bold());
-        assert!(Fmt(fm[2]).italic());
+        // Grassetto e corsivo ora sono sulle parole (runs), non sulla riga.
+        assert_eq!(runs[7] & RUN_B, RUN_B);
+        assert_eq!(runs[24] & RUN_I, RUN_I);
+        assert_eq!(runs[0], 0);
     }
 
     #[test]
@@ -591,7 +734,11 @@ mod tests_libreoffice {
         let d = zip::extract(include_bytes!("../tests/fixtures/rich.odt"), b"content.xml", &mut doc).unwrap();
         let mut out = [0u8; 256];
         let mut fm = [0u8; 16];
-        let (k, _) = read_odt_fmt(&doc[..d], &mut out, &mut fm).unwrap();
+        let mut runs = [0u8; 256];
+        let (k, _) = read_odt_fmt(&doc[..d], &mut out, &mut fm, &mut runs).unwrap();
         assert!(out[..k].starts_with(b"Titolo\nCentro grassetto\ncorsivo"));
+        // Gli stili di testo automatici di Writer (T1, T2...) diventano segni sulle parole.
+        assert_eq!(runs[7] & RUN_B, RUN_B);
+        assert_eq!(runs[24] & RUN_I, RUN_I);
     }
 }

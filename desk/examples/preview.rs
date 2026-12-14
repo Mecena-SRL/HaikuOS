@@ -51,6 +51,30 @@ fn type_in(d: &mut Desk, text: &str) {
     for ch in text.chars() { d.key(Key::Char(ch), Mods::NONE); }
 }
 
+/// Documento `.hdoc` da righe con stile (titolo 0-3, allineamento << 2):
+/// `*grassetto*`, `~corsivo~`, `_sottolineato_`.
+fn hdoc(rows: &[(&str, u8)]) -> String {
+    let (mut lines, mut tags, mut runs) = (Vec::new(), Vec::new(), Vec::new());
+    for &(s, t) in rows {
+        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u8);
+        for c in s.chars() {
+            match c {
+                '*' => k ^= 1,
+                '~' => k ^= 2,
+                '_' => k ^= 4,
+                _ => {
+                    l.push(c);
+                    r.push(k);
+                }
+            }
+        }
+        lines.push(l);
+        tags.push(t);
+        runs.push(r);
+    }
+    haiku_carta::rich::encode(&lines, &tags, &runs)
+}
+
 fn sample(d: &Desk, dir: &str, name: &str, out: &str) {
     let id = d.fs.lookup(d.fs.docs, name).expect("File Office salvato");
     let haiku_desk::fs::Kind::Office(data) = &d.fs.node(id).kind else { panic!("File Office atteso"); };
@@ -135,47 +159,64 @@ fn main() {
         use haiku_desk::geom::Rect;
         let mut d = new(10);
         let docs = d.fs.docs;
-        let groups = [
+        let text = hdoc(&[
             ("Napoli a passo ridotto", 1),
             ("Dossier di documentario", 2),
-            ("Un archivio in movimento.", 0),
-            ("Il progetto attraversa le immagini e le voci del Fondo Salvatore Confessore, a partire dai materiali di Camerafilm.", 0),
+            ("~Un archivio in movimento.~", 0),
+            ("Il progetto attraversa le immagini e le voci del *Fondo Salvatore Confessore*, a partire dai materiali di Camerafilm.", 3 << 2),
             ("L’archivio", 2),
-            ("Pellicole e testimonianze da mettere in dialogo con le riprese contemporanee.", 0),
-        ];
-        let lines: Vec<_> = groups.iter().map(|(s, _)| s.to_string()).collect();
-        let fmt: Vec<_> = groups.iter().map(|(_, h)| haiku_office::rich::Fmt::new(*h, 0, false, false)).collect();
-        let text = haiku_desk::apps::documents::encode(&lines, &fmt);
+            ("Pellicole e testimonianze da mettere in dialogo con le riprese contemporanee.", 3 << 2),
+            ("• Pellicole 8 e Super 8", 0),
+            ("• Interviste ai cineamatori", 0),
+            ("Il racconto", 2),
+            ("1. Il porto", 0),
+            ("2. I quartieri", 0),
+        ]);
         let size = text.len() as u64;
         let f = d.fs.add(docs, "Napoli a passo ridotto.hdoc", haiku_desk::fs::Kind::Rich(text), size, 0);
         let id = d.open(AppKind::Documents, Some(f));
-        d.cfg.title = haiku_desk::config::TitleAlign::Toolbar;
         d.set_frame(id, Rect::new((d.w / 20).max(5), 48, d.w * 9 / 10, (d.h - 125).max(260)));
         shot(&mut d, &dir, "carta");
-        if (d.w, d.h) == (1920, 1080) {
-            d.click(1092, 69); // Formato
-            shot(&mut d, &dir, "carta_formato");
-            d.click(993, 69);  // Interruzioni, menu reale
-            shot(&mut d, &dir, "carta_interruzioni");
-            d.click(1000, 132); // Sezione · pagina successiva
-            d.key(Key::Char('s'), Mods::CMD);
-            let Some(node) = d.fs.get(f) else { panic!("Documento non trovato"); };
-            let haiku_desk::fs::Kind::Rich(ref body) = node.kind else { panic!("Formato nativo atteso"); };
-            let (_, fmts) = haiku_desk::apps::documents::decode(body);
-            assert!(fmts.iter().any(|f| f.break_before() == haiku_office::rich::BreakBefore::SectionNext));
-            shot(&mut d, &dir, "carta_sezione");
-        }
     }
     if want("documenti") {
+        // Documenti come Writer: pagine A4, stili, parole in grassetto e corsivo, elenchi,
+        // struttura dei titoli (F5), cerca e sostituisci; poi lo stesso foglio nel terminale.
         let mut d = new(10);
         let docs = d.fs.docs;
-        let body = haiku_desk::apps::documents::encode(
-            &["Relazione di prova".into(), "Testo normale di prova, con più parole per vedere come va a capo.".into(), "Riga centrata".into(), "Riga in grassetto".into(), "Riga in corsivo".into(), "Sezione".into()],
-            &[haiku_office::rich::Fmt::new(1, 0, false, false), haiku_office::rich::Fmt::new(0, 0, false, false), haiku_office::rich::Fmt::new(0, 1, false, false), haiku_office::rich::Fmt::new(0, 0, true, false), haiku_office::rich::Fmt::new(0, 0, false, true), haiku_office::rich::Fmt::new(2, 0, false, false)],
-        );
+        let body = hdoc(&[
+            ("Relazione di prova", 1),
+            ("Un paragrafo con una parola in *grassetto*, una in ~corsivo~ e una _sottolineata_, abbastanza lungo da andare a capo e mostrare la giustificazione.", 3 << 2),
+            ("Che cosa c’è", 2),
+            ("• Stili di paragrafo e titoli", 0),
+            ("• Elenchi puntati e numerati", 0),
+            ("• Pagine A4 con lo zoom, o testo che scorre", 0),
+            ("Riga centrata", 1 << 2),
+            ("Prossimi passi", 2),
+            ("1. Rileggere", 0),
+            ("2. Esportare in Word o ODT", 0),
+        ]);
         let f = d.fs.add(docs, "Relazione.hdoc", haiku_desk::fs::Kind::Rich(body), 200, 0);
         d.open(AppKind::Documents, Some(f));
+        d.settle();
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        d.key(Key::Down, Mods::NONE);
+        for _ in 0..6 {
+            d.key(Key::Right, ctrl);
+        }
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Right, Mods { shift: true, ..ctrl });
         shot(&mut d, &dir, "desk_documenti");
+        d.key(Key::F(5), Mods::NONE);
+        shot(&mut d, &dir, "desk_documenti_struttura");
+        d.key(Key::F(5), Mods::NONE);
+        d.key(Key::Char('h'), ctrl);
+        type_in(&mut d, "paragrafo");
+        d.key(Key::Tab, Mods::NONE);
+        type_in(&mut d, "capoverso");
+        shot(&mut d, &dir, "desk_documenti_sostituisci");
+        d.key(Key::Esc, Mods::NONE);
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        cells(&mut d, &dir, "terminale_documenti");
     }
     if want("browser") {
         let mut d = new(10);

@@ -64,6 +64,12 @@ fn cerca_sostituisci_e_vai_alla_riga() {
     t.key(ctrl('g'));
     typed(&mut t, "3x\n");
     assert_eq!((t.cur, t.bar), (at(2, 0), Bar::None));
+    // La parola scelta va nel campo tutta scelta: il primo tasto la sostituisce.
+    t.key(K_RIGHT | K_SHIFT);
+    t.key(ctrl('f'));
+    assert_eq!(t.fields[0], "d");
+    typed(&mut t, "tre");
+    assert_eq!((t.fields[0].as_str(), t.count().1), ("tre", 1));
 }
 
 #[test]

@@ -536,6 +536,13 @@ name = "haiku-caps"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-carta"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
+]
+
+[[package]]
 name = "haiku-cushion"
 version = "0.1.0"
 dependencies = [
@@ -549,6 +556,7 @@ dependencies = [
  "haiku-accounts",
  "haiku-browser",
  "haiku-caps",
+ "haiku-carta",
  "haiku-gpu",
  "haiku-gui",
  "haiku-office",
