@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use crate::fb::Fb;
 use crate::io::{inb, outb};
 use crate::{console, rtc, timer};
+use haiku_desk::celle::{tasti, Celle};
 use haiku_desk::input::{Event, Ps2};
 use haiku_desk::{Desk, Time};
 
@@ -77,15 +78,23 @@ pub fn splash(f: &Fb, pct: i32) {
     f.flush();
 }
 
-pub fn run(f: &Fb) -> ! {
-    let scale = if f.w >= 2560 { 512 } else { 256 };
-    splash(f, 70);
+/// Con `fo` sullo schermo; senza, la scrivania intera in caratteri sulla seriale (80×24, forma
+/// Terminale, docs/forme.md): tasti dalla seriale, solo le celle cambiate in uscita.
+pub fn run(fo: Option<&Fb>) -> ! {
+    let (w, h) = fo.map_or((640, 384), |f| (f.w, f.h));
+    let scale = if w >= 2560 { 512 } else { 256 };
+    if let Some(f) = fo {
+        splash(f, 70);
+    }
     let wheel = init_ps2();
     let mut dec = Ps2::new();
     dec.wheel = wheel;
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
-    let mut d = Desk::new(f.w, f.h, scale);
+    let mut d = Desk::new(w, h, scale);
+    if fo.is_none() {
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+    }
     d.office_store = Some(crate::kfs::carta_write);
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
@@ -100,11 +109,13 @@ pub fn run(f: &Fb) -> ! {
     accounts_load(&mut d);
     crate::nasd::load();
     // Chiavetta live: prima la proposta di installazione (come Ubuntu), poi la scrivania.
-    if crate::mem::inst_module().is_some() {
+    if let (Some(f), Some(_)) = (fo, crate::mem::inst_module()) {
         install(f, &mut dec);
     }
     d.lock();
-    splash(f, 100);
+    if let Some(f) = fo {
+        splash(f, 100);
+    }
     console::puts("[ok] scrivania configurata: ");
     console::put_dec(d.w as u32);
     console::puts("x");
@@ -120,6 +131,13 @@ pub fn run(f: &Fb) -> ! {
     let mut who = String::new();
     let base = d.fs.len();
     let samples: Vec<(usize, haiku_desk::fs::Node)> = d.fs.children(d.fs.docs).into_iter().map(|id| (id, d.fs.node(id).clone())).collect();
+    // Terminale: pixel solo per gli sfondi delle celle, tasti in attesa, ultima griglia mandata.
+    let (mut px, mut keys, mut key_t, mut sent_grid) = (Vec::new(), Vec::new(), 0u64, None::<Celle>);
+    if fo.is_none() {
+        px = alloc::vec![0u32; (w * h) as usize];
+        console::puts("[ok] scrivania in caratteri sulla seriale (80x24)\n");
+        console::quiet(true);
+    }
     loop {
         crate::nic::poll_all();
         crate::nasd::poll();
@@ -134,7 +152,7 @@ pub fn run(f: &Fb) -> ! {
                     moved = true;
                 }
             } else if let Some(e) = dec.key(b) {
-                if let (Event::Key(haiku_desk::input::Key::F(12), _), false) = (e, d.locked()) {
+                if let (Event::Key(haiku_desk::input::Key::F(12), _), false, Some(f)) = (e, d.locked(), fo) {
                     tour(f, &mut d);
                     moved = true;
                     continue;
@@ -146,7 +164,7 @@ pub fn run(f: &Fb) -> ! {
                     continue;
                 }
                 // F8: «Installa HaikuOS», solo dalla chiavetta live.
-                if let (Event::Key(haiku_desk::input::Key::F(8), _), true) = (e, crate::mem::inst_module().is_some()) {
+                if let (Event::Key(haiku_desk::input::Key::F(8), _), true, Some(f)) = (e, crate::mem::inst_module().is_some(), fo) {
                     install(f, &mut dec);
                     d.invalidate();
                     moved = true;
@@ -156,12 +174,25 @@ pub fn run(f: &Fb) -> ! {
                 moved = true;
             }
         }
-        match d.take_external() {
-            Some(haiku_desk::app::AppKind::Studio) => {
+        // Tasti dal terminale; Esc può essere l'inizio di una sequenza: si aspettano 5 ms di quiete.
+        if fo.is_none() {
+            while let Some(b) = console::serial_read() {
+                keys.push(b);
+                key_t = timer::now_us();
+            }
+            if !keys.is_empty() && timer::now_us() > key_t + 5_000 {
+                for e in tasti(&core::mem::take(&mut keys)) {
+                    d.event(e);
+                }
+                moved = true;
+            }
+        }
+        match (d.take_external(), fo) {
+            (Some(haiku_desk::app::AppKind::Studio), Some(f)) => {
                 studio(f, &mut dec);
                 moved = true;
             }
-            Some(haiku_desk::app::AppKind::Disks) => {
+            (Some(haiku_desk::app::AppKind::Disks), Some(f)) => {
                 disks(f, &mut dec);
                 d.invalidate();
                 moved = true;
@@ -220,9 +251,19 @@ pub fn run(f: &Fb) -> ! {
         }
         if dirty || moved {
             let t0 = timer::now_us();
-            let r = d.frame(f.back_px(), f.w as usize);
+            let r = match fo {
+                Some(f) => d.frame(f.back_px(), f.w as usize),
+                None => d.frame(&mut px, w as usize),
+            };
             let t1 = timer::now_us();
-            f.flush_rect(r.x, r.y, r.w, r.h);
+            match (fo, d.celle()) {
+                (Some(f), _) => f.flush_rect(r.x, r.y, r.w, r.h),
+                (None, Some(g)) => {
+                    console::serial(&g.ansi(sent_grid.as_ref()));
+                    sent_grid = Some(g.clone());
+                }
+                _ => {}
+            }
             let sent = timer::now_us() - t1;
             moved = false;
             frames += 1;

@@ -1456,6 +1456,21 @@ fn sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu() {
 }
 
 #[test]
+fn l_indice_entra_fino_in_fondo() {
+    // L'Indice entra in 220 ms: finché dura, ogni tick chiede un fotogramma (prima restava a metà,
+    // trasparente, fino al tasto dopo).
+    let mut d = desk(640, 384);
+    for e in haiku_desk::celle::tasti(b"\0") {
+        d.event(e);
+    }
+    assert_eq!(d.overlay, Overlay::Launcher);
+    render(&mut d);
+    assert!(d.tick(1100));
+    render(&mut d);
+    assert!(!d.tick(1500));
+}
+
+#[test]
 fn il_terminale_disegna_la_scrivania_a_caratteri() {
     use haiku_desk::celle::tasti;
     use haiku_desk::config::{Forma, Ingressi};
@@ -1493,6 +1508,10 @@ fn il_terminale_disegna_la_scrivania_a_caratteri() {
     render(&mut d);
     let t2 = rows(&d);
     assert!(t2 != t && !t2.iter().any(|r| r.contains("Cerca un comando")), "{t2:#?}");
+    // Scorre a righe intere: la selezione sta sulla riga di «Chiudi», non su quella sopra.
+    let (y, x) = t2.iter().enumerate().find_map(|(y, r)| r.find("Chiudi").map(|x| (y, r[..x].chars().count()))).unwrap();
+    let bg = |y: usize| d.celle().unwrap().bg[y * 80 + x];
+    assert!(bg(y) != bg(y - 2) && bg(y - 1) == bg(y - 2), "{t2:#?}");
 
     // Esc chiude, Ctrl+Spazio apre l'Indice.
     for e in tasti(b"\x1b") {
@@ -1502,6 +1521,16 @@ fn il_terminale_disegna_la_scrivania_a_caratteri() {
         d.event(e);
     }
     assert_eq!(d.overlay, Overlay::Launcher);
+    // Senza puntatore niente evidenziazione al passaggio: nella lista solo la voce scelta spicca.
+    (d.mx, d.my) = (320, 192);
+    d.settle();
+    render(&mut d);
+    let t3 = rows(&d);
+    let top = t3.iter().position(|r| r.contains("Impostazioni")).unwrap() + 1;
+    let mut bgs: Vec<u32> = (top..21).map(|y| d.celle().unwrap().bg[y * 80 + 40]).collect();
+    bgs.sort();
+    bgs.dedup();
+    assert_eq!(bgs.len(), 2, "{t3:#?}");
 
     // Tasti del terminale.
     let (ctrl, alt, shift) = (Mods { ctrl: true, ..Mods::NONE }, Mods { alt: true, ..Mods::NONE }, Mods { shift: true, ..Mods::NONE });

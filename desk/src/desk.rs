@@ -1445,7 +1445,7 @@ impl Desk {
         let before = self.toasts.len();
         self.toasts.retain(|t| now.wrapping_sub(t.1) < 4500);
         busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 400 || now.wrapping_sub(t.1) > 4100);
-        if matches!(self.overlay, Overlay::Launchpad | Overlay::Mission | Overlay::Control | Overlay::Notifications) && now.wrapping_sub(self.overlay_t0) < 400 {
+        if matches!(self.overlay, Overlay::Launcher | Overlay::Launchpad | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
             busy = true;
         }
         // App: una finestra visibile che cambia da sola ridisegna solo la sua zona.
@@ -3235,7 +3235,11 @@ impl Desk {
         if let Some(i) = next {
             // Fuori dalla parte che si vede: la lista scorre fin lì.
             let (m, r) = (self.menu_rect(), rows[i].0);
-            let d = (r.y - m.y - 6).min(0) + (r.b() - m.b() + 6).max(0);
+            let mut d = (r.y - m.y - 6).min(0) + (r.b() - m.b() + 6).max(0);
+            if self.ingressi.celle {
+                // A righe intere: la selezione resta sulla cella della sua voce.
+                d = (d + d.signum() * (CH - 1)) / CH * CH;
+            }
             self.menu_top += d;
             self.mx = r.x + 20;
             self.my = r.cy() - d;
@@ -4338,7 +4342,14 @@ impl Desk {
         {
             let mut p = Painter::new(buf, dw, dh, stride, scale, Some(&mut fonts));
             p.set_clip_dev(clip);
+            // Senza puntatore (tocco, console, terminale) niente evidenziazione al passaggio; nei
+            // menu e nei trascinamenti la posizione resta: è la scelta, o il dito.
+            let at = (self.mx, self.my);
+            if !self.ingressi.puntatore && matches!(self.drag, Drag::None) && !matches!(self.overlay, Overlay::Context | Overlay::Menu(_)) {
+                (self.mx, self.my) = (-99, -99);
+            }
             self.paint(&mut p);
+            (self.mx, self.my) = at;
         }
         if let Some(g) = fonts.celle.as_mut() {
             g.settle(clip, buf, stride);
@@ -5848,8 +5859,6 @@ impl Desk {
         p.circle(self.w / 2, cy - 40, 28, rgba(0xFFFFFF, 70));
         draw_sym(p, &mut self.icons, Sym::User, Rect::new(self.w / 2 - 18, cy - 58, 36, 36), rgb(0xFFFFFF));
         p.text_center(Rect::new(0, cy - 6, self.w, th.fs + 8), th.fs, &self.login_names().get(self.login_sel).cloned().unwrap_or_else(|| String::from("utente")), rgb(0xFFFFFF), Weight::Medium);
-        let fr = Rect::new(self.w / 2 - 90, cy + 18, 180, 28);
-        p.frost(fr, 14, rgba(0xFFFFFF, 70));
         let dots: String = self.query.text.chars().map(|_| '•').collect();
         let names = self.login_names();
         let wait = names.get(self.login_sel).map_or(0, |n| self.acc.wait(n, self.now));
@@ -5864,6 +5873,10 @@ impl Desk {
         } else {
             "Premi Invio per entrare".into()
         };
+        // Il campo si allarga per l'avviso (nel terminale le lettere sono più larghe).
+        let fw = (p.text_w(th.fs_small, &hint) + 24).max(180);
+        let fr = Rect::new(self.w / 2 - fw / 2, cy + 18, fw, 28);
+        p.frost(fr, 14, rgba(0xFFFFFF, 70));
         if dots.is_empty() {
             p.text_center(fr, th.fs_small, &hint, rgba(0xFFFFFF, 190), Weight::Regular);
         } else {

@@ -231,6 +231,7 @@ extern "C" fn exception_entry(f: &mut Frame) {
     }
     let cr2: u64;
     unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack)) };
+    crate::console::quiet(false);
     puts("\n[ECCEZIONE] ");
     puts(NAMES[v as usize & 31]);
     puts(" (vettore ");

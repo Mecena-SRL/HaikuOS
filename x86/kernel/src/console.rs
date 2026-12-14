@@ -1,6 +1,7 @@
 // Output su seriale COM1 e su schermo VGA testo (80x25).
 use crate::io::{inb, outb};
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 const COM1: u16 = 0x3F8;
 const VGA: usize = 0xB8000;
@@ -83,12 +84,34 @@ pub fn puts(s: &str) {
     puts_raw(s);
 }
 
+/// Terminale sulla seriale (docs/forme.md): le righe del registro non ci vanno più, la seriale mostra
+/// la scrivania in caratteri. Panico ed eccezioni la riaprono.
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+pub fn quiet(on: bool) {
+    QUIET.store(on, Relaxed);
+}
+
+/// Byte grezzi sulla sola seriale (sequenze ANSI del terminale).
+pub fn serial(s: &str) {
+    let _g = LOCK.enter();
+    s.bytes().for_each(serial_byte);
+}
+
+/// Un byte arrivato dalla seriale, se c'è.
+pub fn serial_read() -> Option<u8> {
+    unsafe { (inb(COM1 + 5) & 1 != 0).then(|| inb(COM1)) }
+}
+
 fn puts_raw(s: &str) {
+    let quiet = QUIET.load(Relaxed);
     for b in s.bytes() {
-        if b == b'\n' {
+        if b == b'\n' && !quiet {
             serial_byte(b'\r');
         }
-        serial_byte(b);
+        if !quiet {
+            serial_byte(b);
+        }
         vga_byte(b);
         keep(b);
     }
