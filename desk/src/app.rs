@@ -493,6 +493,10 @@ pub trait App {
     fn typing(&self) -> bool {
         false
     }
+    /// Un file da aprire nella finestra già aperta (app a finestra unica). Falso se non lo prende.
+    fn give(&mut self, _f: Id) -> bool {
+        false
+    }
     /// Tasti che l'app vuole prima delle scorciatoie del sistema, come in KDE e GNOME (tasti F,
     /// Ctrl+lettera): Super resta al sistema.
     fn claims(&self, _k: Key, _m: Mods) -> bool {

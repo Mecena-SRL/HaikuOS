@@ -2,7 +2,7 @@
 //! sandbox; qui arrivano solo i suoi pixel (fino a `W`x`H`, indici di colore) e partono i tasti.
 //! Il kernel collega l'app con `set_hooks`; senza ganci la finestra lo dice e basta.
 use crate::app::*;
-use crate::fs::Fs;
+use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
@@ -21,7 +21,7 @@ pub struct Prog {
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
 }
-pub const PROGS: [Prog; 9] = [
+pub const PROGS: [Prog; 10] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
     Prog { title: "Calcolatrice", w: 300, h: 430, kind: AppKind::Calculator, vec: true },
     Prog { title: "Orologio", w: 360, h: 360, kind: AppKind::Clock, vec: true },
@@ -31,6 +31,7 @@ pub const PROGS: [Prog; 9] = [
     Prog { title: "Posta", w: 760, h: 540, kind: AppKind::Mail, vec: true },
     Prog { title: "Telefono", w: 380, h: 450, kind: AppKind::Phone, vec: true },
     Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true },
+    Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
 ];
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 const KEY_CLICK: u32 = 0x2000_0000;
@@ -41,6 +42,8 @@ const KEY_MENU: u32 = 0x4000_0000;
 const KEY_CTRL: u32 = 1 << 24;
 const KEY_ALT: u32 = 1 << 25;
 const KEY_F1: u32 = KEY_UP + 16;
+/// Come `haiku_mk::sandbox::KEY_OPEN`: file dato all'app.
+const KEY_OPEN: u32 = 0x0800_0000;
 /// Come `haiku_mk::userland::DECL_AT`: dichiarazione dell'app dopo i comandi di disegno.
 const DECL_AT: usize = 2 + 16384;
 
@@ -55,6 +58,9 @@ pub struct Hooks {
     pub key: fn(u8, u32),
     /// Finestra chiusa: l'app si chiude e le sue risorse tornano al sistema.
     pub close: fn(u8),
+    /// Richiesta `File` sui file dati dall'utente (op, h, off, byte) e risposta della scrivania.
+    pub req: fn(u8) -> Option<(u8, u8, u32, alloc::vec::Vec<u8>)>,
+    pub answer: fn(u8, Option<&[u8]>),
 }
 
 static mut HOOKS: Option<Hooks> = None;
@@ -91,12 +97,66 @@ pub struct Iso {
     bg: bool,
     /// Stato dichiarato dall'app per la riga in fondo.
     status: String,
+    /// File dati dall'utente (Apri con): l'app li vede come `h` = posizione + 1, solo questi.
+    files: alloc::vec::Vec<Id>,
+    /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
+    told: usize,
 }
 
 impl Iso {
     pub fn new(prog: u8) -> Iso {
         let ask = crate::perms::check(PROGS[prog as usize].title, wants(prog)).1;
-        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, status: String::new() }
+        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, status: String::new(), files: alloc::vec::Vec::new(), told: 0 }
+    }
+    /// Come `new`, col file scelto dall'utente (Apri con).
+    pub fn with_file(prog: u8, file: Option<Id>) -> Iso {
+        let mut i = Iso::new(prog);
+        i.files.extend(file);
+        i
+    }
+    /// Serve una richiesta `File` sui file dati dall'utente; le altre le serve il kernel.
+    fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u8, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
+        let name = d.get(1..1 + *d.first()? as usize).and_then(|b| core::str::from_utf8(b).ok());
+        if op == 5 {
+            // Nuovo file in Documenti, col nome libero più vicino a quello chiesto.
+            let name = name.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))?;
+            let docs = cx.fs.docs;
+            let n = cx.fs.free_name(docs, name);
+            let f = cx.fs.add(docs, &n, Kind::Text(String::new()), 0, cx.now_min);
+            self.files.push(f);
+            self.told = self.files.len();
+            return Some(alloc::vec![self.files.len() as u8]);
+        }
+        let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+        let off = off as usize;
+        let node = cx.fs.node(f);
+        let bytes: &[u8] = match &node.kind {
+            Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes(),
+            Kind::Office(v) => v,
+            _ => return None,
+        };
+        match op {
+            1 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
+            3 => Some(node.name.as_bytes().to_vec()),
+            2 if off <= bytes.len() => {
+                let mut v = bytes[..off].to_vec();
+                v.extend_from_slice(&d[1 + d[0] as usize..]);
+                let (docs, name) = (node.parent == cx.fs.docs, node.name.clone());
+                if docs && cx.office_store.is_some_and(|w| !w(&name, &v, true)) {
+                    cx.reqs.push(Req::Notify { app: self.info().kind, title: self.title(cx.fs), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
+                }
+                let node = cx.fs.node_mut(f);
+                (node.size, node.mtime) = (v.len() as u64, cx.now_min);
+                node.kind = match &node.kind {
+                    Kind::Office(_) => Kind::Office(v),
+                    Kind::Code(_) => Kind::Code(String::from_utf8(v).ok()?),
+                    Kind::Rich(_) => Kind::Rich(String::from_utf8(v).ok()?),
+                    _ => Kind::Text(String::from_utf8(v).ok()?),
+                };
+                Some(alloc::vec::Vec::new())
+            }
+            _ => None,
+        }
     }
     /// Risposta dell'utente alla richiesta dei permessi.
     fn answer(&mut self, allow: bool) {
@@ -120,8 +180,11 @@ impl App for Iso {
     fn kind(&self) -> AppKind {
         self.info().kind
     }
-    fn title(&self, _fs: &Fs) -> String {
-        crate::lang::tr(self.info().title).into()
+    fn title(&self, fs: &Fs) -> String {
+        match self.files.first().filter(|&&f| fs.exists(f)) {
+            Some(&f) => fs.node(f).name.clone(),
+            None => crate::lang::tr(self.info().title).into(),
+        }
     }
     fn size(&self) -> (i32, i32) {
         let p = self.info();
@@ -170,6 +233,17 @@ impl App for Iso {
             }
         }
     }
+    fn give(&mut self, f: Id) -> bool {
+        if !self.files.contains(&f) {
+            self.files.push(f);
+        }
+        let h = self.files.iter().position(|&x| x == f).unwrap_or(0) + 1;
+        self.told = self.told.min(h - 1);
+        true
+    }
+    fn typing(&self) -> bool {
+        self.info().kind == AppKind::Editor
+    }
     fn menus(&self, _fs: &Fs) -> alloc::vec::Vec<Menu> {
         if self.info().vec { decl(&self.px).0 } else { alloc::vec::Vec::new() }
     }
@@ -208,6 +282,9 @@ impl App for Iso {
             Key::Tab => 9,
             Key::Esc => 27,
             Key::F(n) => KEY_F1 + n as u32 - 1,
+            Key::Home => KEY_UP + 6,
+            Key::End => KEY_UP + 7,
+            Key::Delete => KEY_UP + 8,
             _ => return false,
         };
         let code = code | if m.ctrl { KEY_CTRL } else { 0 } | if m.alt { KEY_ALT } else { 0 };
@@ -235,13 +312,23 @@ impl App for Iso {
     fn background(&mut self, bg: bool) {
         self.bg = bg;
     }
-    fn tick(&mut self, _cx: &mut Ctx) -> bool {
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
         if self.ask != 0 {
             return false;
         }
         let old = self.px.clone();
         let allow = crate::perms::check(self.info().title, wants(self.prog)).0;
         self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, allow, self.bg, &mut self.px));
+        if let Some(h) = hooks().filter(|_| self.alive) {
+            while self.told < self.files.len() {
+                self.told += 1;
+                (h.key)(self.prog, KEY_OPEN | self.told as u32);
+            }
+            if let Some(r) = (h.req)(self.prog) {
+                let a = self.serve(cx, r);
+                (h.answer)(self.prog, a.as_deref());
+            }
+        }
         if old[DECL_AT..] != self.px[DECL_AT..] && self.info().vec {
             self.status = decl(&self.px).1;
         }
@@ -258,6 +345,9 @@ impl App for Iso {
 /// Colori del tema: 0 finestra, 1 testo, 2 testo secondario, 3 separatore, 4 controllo,
 /// 5 accento, 6 rosso, 7 verde, 8 campo, 9 bianco, 10 selezione, 11 barra laterale, 12 testo terziario.
 /// - `4` cerchio: centro x, y (u16), raggio u8, colore u8.
+/// - `5` testo a capo: x, y, w, h (u16), grandezza u8, colore u8, n u16, testo (non tradotto).
+/// - `6` riga col cursore: x, y (u16), grandezza u8, colore u8, stile u8 (bit 0 spaziatura
+///   fissa), cursore u16 (carattere, 0xFFFF nessuno), n u16, testo (non tradotto).
 pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8]) {
     let n = px.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
     let Some(mut c) = px.get(2..2 + n) else { return };
@@ -313,6 +403,20 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8])
             (4, 7..) => {
                 p.circle(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, col(c[6]));
                 c = &c[7..];
+            }
+            (6, 12..) if c.len() >= 12 + u(c, 10) as usize => {
+                let n = u(c, 10) as usize;
+                let s = core::str::from_utf8(&c[12..12 + n]).unwrap_or("?");
+                let (x, y, caret) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 8));
+                let face = if c[7] & 1 != 0 { crate::text::Face::Mono } else { crate::text::Face::Ui };
+                let size = if c[5] == 0 { th.fs } else { c[5] as i32 };
+                p.text_ex(x, y, size, s, col(c[6]), face, crate::text::Weight::Regular);
+                if caret != 0xFFFF {
+                    let pre: String = s.chars().take(caret as usize).collect();
+                    let w = p.text_w_ex(size, &pre, face, crate::text::Weight::Regular);
+                    p.fill(Rect::new(x + w, y, 2, size + 5), th.accent);
+                }
+                c = &c[12 + n..];
             }
             (5, 13..) if c.len() >= 13 + u(c, 11) as usize => {
                 let n = u(c, 11) as usize;
