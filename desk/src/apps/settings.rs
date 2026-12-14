@@ -117,11 +117,13 @@ pub struct Settings {
     sel: usize,
     /// Colonne della pagina delle categorie, dall'ultimo disegno.
     cols: usize,
+    /// Passo del primo avvio (0-4); 5 = fatto o saltato.
+    wizard: usize,
 }
 
 impl Settings {
     pub fn new() -> Settings {
-        Settings { pane: Pane::Appearance, side: Vec::new(), hits: Vec::new(), sliders: Vec::new(), drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw: ui::TextField::default(), home: true, sel: 0, cols: 1 }
+        Settings { pane: Pane::Appearance, side: Vec::new(), hits: Vec::new(), sliders: Vec::new(), drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw: ui::TextField::default(), home: true, sel: 0, cols: 1, wizard: if crate::setup::is_done() { 5 } else { 0 } }
     }
 
     /// Applica un controllo (id) alla configurazione.
@@ -161,6 +163,22 @@ impl Settings {
                 cx.reqs.push(Req::SetPassword(None));
                 self.pw.set("");
                 return;
+            }
+            130 => {
+                self.wizard += 1;
+                if self.wizard >= 5 {
+                    crate::setup::finish();
+                }
+            }
+            131 => {
+                crate::setup::finish();
+                self.wizard = 5;
+            }
+            132 => {
+                crate::setup::finish();
+                self.pane = WIZARD[self.wizard.min(4)].2;
+                self.wizard = 5;
+                self.home = false;
             }
             _ => {}
         }
@@ -267,7 +285,38 @@ impl Settings {
     }
 }
 
+/// Passi del primo avvio: titolo, cosa si sceglie e il pannello dove sta.
+const WIZARD: [(&str, &str, Pane); 5] = [
+    ("Lingua e ora", "Lingua, data e ora stanno in Sistema e aggiornamenti.", Pane::Updates),
+    ("Luce", "Automatica segue l'ora; fissa tiene una luce sola. Sta in Aspetto.", Pane::Appearance),
+    ("Mano e tasti", "Mano destra o sinistra e profilo dei tasti. Stanno in Tasti e comandi.", Pane::Keys),
+    ("Atmosfera", "Carta, luce e accento come li vuoi tu. Sta in Aspetto.", Pane::Appearance),
+    ("Password", "Password e chiave di recupero. Stanno in Persone e password.", Pane::Security),
+];
+
 impl Settings {
+    /// Primo avvio in cinque passi, una pagina alla volta (1a: caselle grandi per il resto).
+    fn draw_wizard(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let th = *cx.th;
+        let area = r.inset_xy(20, 8);
+        self.view = area;
+        let (title, text, _) = WIZARD[self.wizard];
+        let n = format!("Primo avvio · passo {} di 5", self.wizard + 1);
+        p.text_b(area.x, area.y + 6, th.fs, &n, th.text2);
+        p.text_b(area.x, area.y + 14 + th.fs, th.fs * 3 / 2, crate::lang::tr(title), th.text);
+        p.text(area.x, area.y + 26 + th.fs * 5 / 2, th.fs, crate::lang::tr(text), th.text2);
+        let by = area.b() - th.row_h - 12;
+        let bw = 96;
+        let last = self.wizard == 4;
+        let (go, goid) = if last { ("Fatto", 130) } else { ("Avanti", 130) };
+        let btns = [("Salta", 131, false), ("Apri", 132, false), (go, goid, true)];
+        for (i, (label, id, primary)) in btns.iter().enumerate() {
+            let br = Rect::new(area.x + area.w - (3 - i as i32) * (bw + 12), by, bw, th.row_h + 4);
+            ui::button(p, br, crate::lang::tr(label), *primary, &th);
+            self.hits.push((br, *id));
+        }
+    }
+
     /// Pagina delle categorie: una casella per pannello, con icona e parola (1a).
     fn draw_home(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
@@ -308,6 +357,9 @@ impl App for Settings {
         AppKind::Settings
     }
     fn title(&self, _fs: &Fs) -> String {
+        if self.home {
+            return crate::lang::tr("Impostazioni").into();
+        }
         crate::lang::tr(PANES.iter().find(|p| p.0 == self.pane).map(|p| p.2).unwrap_or("Impostazioni")).into()
     }
     fn size(&self) -> (i32, i32) {
@@ -317,7 +369,11 @@ impl App for Settings {
         (420, 320)
     }
     fn sidebar(&self) -> i32 {
-        210
+        if self.home {
+            0
+        } else {
+            210
+        }
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
@@ -326,7 +382,11 @@ impl App for Settings {
         self.hits.clear();
         self.sliders.clear();
         if self.home {
-            self.draw_home(cx, p, r);
+            if self.wizard < 5 {
+                self.draw_wizard(cx, p, r);
+            } else {
+                self.draw_home(cx, p, r);
+            }
             return;
         }
         if sb > 0 {
@@ -658,6 +718,14 @@ impl App for Settings {
                 return true;
             }
             return self.pw.key(k, m);
+        }
+        if self.home && self.wizard < 5 {
+            match k {
+                Key::Enter => self.apply(cx, 130),
+                Key::Esc => self.apply(cx, 131),
+                _ => return false,
+            }
+            return true;
         }
         if self.home {
             let n = PANES.len();
