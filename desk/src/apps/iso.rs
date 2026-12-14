@@ -46,6 +46,53 @@ const KEY_F1: u32 = KEY_UP + 16;
 const KEY_OPEN: u32 = 0x0800_0000;
 /// Come `haiku_mk::userland::DECL_AT`: dichiarazione dell'app dopo i comandi di disegno.
 const DECL_AT: usize = 2 + 16384;
+/// Come `haiku_mk::sandbox::KEY_SHIFT`, `KEY_SYS`, `SYS_FONT`, `SYS_WHEEL`: solo alle app che
+/// chiedono le misure (record 6 della dichiarazione).
+const KEY_SHIFT: u32 = 1 << 26;
+const KEY_SYS: u32 = 0x8000_0000;
+const SYS_FONT: u32 = 1 << 24;
+const SYS_WHEEL: u32 = 1 << 25;
+const SYS_CELLS: u32 = 1 << 26;
+/// Voci dichiarate dalle app: `APP_IDS + id`, fuori dai numeri delle voci del sistema (1-999)
+/// e delle app interne.
+pub const APP_IDS: u16 = 4000;
+
+/// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
+/// (tasti non di testo, lettere con Ctrl o Alt).
+pub fn code(k: Key, m: Mods) -> Option<u32> {
+    let c = match k {
+        Key::Up => KEY_UP,
+        Key::Down => KEY_UP + 1,
+        Key::Left => KEY_UP + 2,
+        Key::Right => KEY_UP + 3,
+        Key::PgUp => KEY_UP + 4,
+        Key::PgDn => KEY_UP + 5,
+        Key::Char(c) => c as u32,
+        Key::Enter => 13,
+        Key::Backspace => 8,
+        Key::Tab => 9,
+        Key::Esc => 27,
+        Key::F(n) => KEY_F1 + n as u32 - 1,
+        Key::Home => KEY_UP + 6,
+        Key::End => KEY_UP + 7,
+        Key::Delete => KEY_UP + 8,
+        _ => return None,
+    };
+    let shift = m.shift && (!matches!(k, Key::Char(_)) || m.ctrl || m.alt);
+    Some(c | if m.ctrl { KEY_CTRL } else { 0 } | if m.alt { KEY_ALT } else { 0 } | if shift { KEY_SHIFT } else { 0 })
+}
+
+/// Misure per le app che le chiedono: area `r` in punti e carattere a spaziatura fissa
+/// (avanzamento in 1/64, altezza di riga, corpo; nel terminale una cella, `SYS_CELLS`).
+/// L'avanzamento si misura al corpo vero, non a quello del pittore (che durante l'apertura
+/// della finestra è rimpicciolito).
+pub fn metrics(p: &mut Painter, th: &crate::theme::Theme, r: Rect) -> [u32; 2] {
+    let f = p.fonts.as_mut();
+    let cells = if f.as_ref().is_some_and(|f| f.celle.is_some()) { SYS_CELLS } else { 0 };
+    let adv = f.map_or(8 * 64, |f| f.width(crate::text::Face::Mono, th.fs, crate::text::Weight::Regular, &"0".repeat(64))) as u32;
+    let lh = (th.fs * 3 / 2 + 1).min(th.row_h) as u32;
+    [KEY_SYS | (r.w as u32 & 0xFFF) << 12 | r.h as u32 & 0xFFF, KEY_SYS | SYS_FONT | cells | (adv & 0xFFF) << 12 | (lh & 63) << 6 | th.fs as u32 & 63]
+}
 
 #[derive(Clone, Copy)]
 pub struct Hooks {
@@ -95,8 +142,10 @@ pub struct Iso {
     ask: u32,
     btn: [Rect; 2],
     bg: bool,
-    /// Stato dichiarato dall'app per la riga in fondo.
-    status: String,
+    /// Dichiarazione dell'app: ☰, riga in fondo, verbi della zona libera, misure.
+    d: Decl,
+    /// Misure mandate (area e corpo), per rimandarle solo quando cambiano.
+    sent: (Rect, i32),
     /// File dati dall'utente (Apri con): l'app li vede come `h` = posizione + 1, solo questi.
     files: alloc::vec::Vec<Id>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
@@ -106,7 +155,7 @@ pub struct Iso {
 impl Iso {
     pub fn new(prog: u8) -> Iso {
         let ask = crate::perms::check(PROGS[prog as usize].title, wants(prog)).1;
-        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, status: String::new(), files: alloc::vec::Vec::new(), told: 0 }
+        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0 }
     }
     /// Come `new`, col file scelto dall'utente (Apri con).
     pub fn with_file(prog: u8, file: Option<Id>) -> Iso {
@@ -166,6 +215,11 @@ impl Iso {
     fn info(&self) -> &'static Prog {
         &PROGS[self.prog as usize]
     }
+    fn send(&self, k: u32) {
+        if let Some(h) = hooks() {
+            (h.key)(self.prog, k);
+        }
+    }
 }
 
 impl Drop for Iso {
@@ -216,8 +270,13 @@ impl App for Iso {
         }
         if self.info().vec {
             self.at = (r.x, r.y, 1);
+            if let Some(h) = hooks().filter(|_| self.d.sys && self.sent != (r, th.fs)) {
+                self.sent = (r, th.fs);
+                metrics(p, th, r).into_iter().for_each(|k| (h.key)(self.prog, k));
+            }
             let old = p.clip_to(r);
-            paint_cmds(p, th, r, &self.px);
+            let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
+            paint_cmds(p, th, r, self.px.get(2..2 + n).unwrap_or(&[]));
             p.restore(old);
             return;
         }
@@ -244,21 +303,32 @@ impl App for Iso {
     fn typing(&self) -> bool {
         self.info().kind == AppKind::Editor
     }
+    fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
+        if self.info().kind == AppKind::Editor { Cursor::Text } else { Cursor::Arrow }
+    }
     fn menus(&self, _fs: &Fs) -> alloc::vec::Vec<Menu> {
-        if self.info().vec { decl(&self.px).0 } else { alloc::vec::Vec::new() }
+        self.d.menus.clone()
+    }
+    fn head(&self) -> alloc::vec::Vec<MenuItem> {
+        self.d.head.clone()
+    }
+    /// Il documento di Testo è il file dato dall'utente (o creato in Documenti): l'app lo salva
+    /// da sola, il sistema lo sigilla (Ctrl+S, chiusura).
+    fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
+        self.files.first().copied().filter(|&f| self.info().kind == AppKind::Editor && cx.fs.exists(f))
     }
     fn menu(&mut self, _cx: &mut Ctx, id: u16) {
-        if let Some(h) = hooks() {
-            (h.key)(self.prog, KEY_MENU | id as u32);
+        if let Some(id) = id.checked_sub(APP_IDS) {
+            self.send(KEY_MENU | id as u32);
         }
     }
-    /// Ctrl+lettera e tasti F all'app, come le app interne; Super, Ctrl+Alt, Ctrl+W e Ctrl+Q
-    /// (chiudi, esci) restano al sistema.
+    /// Ctrl+lettera e tasti F all'app, come le app interne; Super, Ctrl+Alt, Ctrl+W, Ctrl+Q e
+    /// Ctrl+S (chiudi, esci, sigilla) restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
-        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q')) || matches!(k, Key::F(_)))
+        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || matches!(k, Key::F(_)))
     }
     fn status(&self) -> Option<&str> {
-        (!self.status.is_empty()).then_some(self.status.as_str())
+        (!self.d.status.is_empty()).then_some(self.d.status.as_str())
     }
     fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
         if self.ask != 0 {
@@ -269,31 +339,22 @@ impl App for Iso {
             }
             return true;
         }
-        let code = match k {
-            Key::Up => KEY_UP,
-            Key::Down => KEY_UP + 1,
-            Key::Left => KEY_UP + 2,
-            Key::Right => KEY_UP + 3,
-            Key::PgUp => KEY_UP + 4,
-            Key::PgDn => KEY_UP + 5,
-            Key::Char(c) => c as u32,
-            Key::Enter => 13,
-            Key::Backspace => 8,
-            Key::Tab => 9,
-            Key::Esc => 27,
-            Key::F(n) => KEY_F1 + n as u32 - 1,
-            Key::Home => KEY_UP + 6,
-            Key::End => KEY_UP + 7,
-            Key::Delete => KEY_UP + 8,
-            _ => return false,
-        };
-        let code = code | if m.ctrl { KEY_CTRL } else { 0 } | if m.alt { KEY_ALT } else { 0 };
-        if let Some(h) = hooks() {
-            (h.key)(self.prog, code);
-        }
+        let Some(c) = code(k, m) else { return false };
+        self.send(c & if self.d.sys { !0 } else { !KEY_SHIFT });
         true
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
+    fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        let (ox, oy, _) = self.at;
+        if self.d.sys && self.ask == 0 {
+            self.send(KEY_CLICK | KEY_SHIFT | ((x - ox).clamp(0, 0xFFF) as u32) << 12 | (y - oy).clamp(0, 0xFFF) as u32);
+        }
+    }
+    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        if self.d.sys {
+            self.send(KEY_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+        }
+    }
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _clicks: u8, m: Mods) {
         if self.ask != 0 {
             if let Some(i) = self.btn.iter().position(|b| b.contains(x, y)) {
                 self.answer(i == 1);
@@ -303,10 +364,10 @@ impl App for Iso {
         let (ox, oy, k) = self.at;
         let (px, py) = ((x - ox) / k, (y - oy) / k);
         let p = self.info();
-        if x >= ox && y >= oy && (px as usize) < p.w && (py as usize) < p.h {
-            if let Some(h) = hooks() {
-                (h.key)(self.prog, KEY_CLICK | (px as u32) << 12 | py as u32);
-            }
+        let lim = if self.d.sys { (0xFFF, 0xFFF) } else { (p.w, p.h) };
+        if x >= ox && y >= oy && (px as usize) < lim.0 && (py as usize) < lim.1 {
+            let shift = if m.shift && self.d.sys { KEY_SHIFT } else { 0 };
+            self.send(KEY_CLICK | shift | (px as u32) << 12 | py as u32);
         }
     }
     fn background(&mut self, bg: bool) {
@@ -330,27 +391,28 @@ impl App for Iso {
             }
         }
         if old[DECL_AT..] != self.px[DECL_AT..] && self.info().vec {
-            self.status = decl(&self.px).1;
+            let n = u16::from_le_bytes([self.px[DECL_AT], self.px[DECL_AT + 1]]) as usize;
+            self.d = decl(self.px.get(DECL_AT + 2..DECL_AT + 2 + n).unwrap_or(&[]));
         }
         old != self.px
     }
 }
 
-/// Disegna i comandi di un'app isolata (`Paint`): lunghezza u16, poi i comandi, little-endian.
+/// Disegna i comandi di un'app isolata (`Paint`, little-endian) o del cuore di Testo.
 /// I byte vengono dall'app: ogni lettura è controllata, un comando rotto ferma il disegno.
 /// - `1` rettangolo: x, y, w, h (u16), raggio u8, colore u8.
 /// - `2` testo: x, y, w (u16; w > 0 = centrato in w), grandezza u8 (0 normale, 1 titolo,
 ///   altrimenti punti), colore u8, stile u8 (bit 0 grassetto, bit 1 a destra in w), n u8, poi n byte UTF-8.
 /// - `3` pulsante della scrivania: x, y, w, h (u16), principale u8, n u8, etichetta UTF-8.
 /// Colori del tema: 0 finestra, 1 testo, 2 testo secondario, 3 separatore, 4 controllo,
-/// 5 accento, 6 rosso, 7 verde, 8 campo, 9 bianco, 10 selezione, 11 barra laterale, 12 testo terziario.
+/// 5 accento, 6 rosso, 7 verde, 8 campo, 9 bianco, 10 selezione, 11 barra laterale, 12 testo terziario,
+/// 13 evidenziatore (occorrenze), 14 testo scelto.
 /// - `4` cerchio: centro x, y (u16), raggio u8, colore u8.
 /// - `5` testo a capo: x, y, w, h (u16), grandezza u8, colore u8, n u16, testo (non tradotto).
 /// - `6` riga col cursore: x, y (u16), grandezza u8, colore u8, stile u8 (bit 0 spaziatura
-///   fissa), cursore u16 (carattere, 0xFFFF nessuno), n u16, testo (non tradotto).
-pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8]) {
-    let n = px.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
-    let Some(mut c) = px.get(2..2 + n) else { return };
+///   fissa, bit 1 grassetto che non allarga le lettere), cursore u16 (carattere, 0xFFFF
+///   nessuno), n u16, testo (non tradotto).
+pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u8]) {
     let col = |i: u8| match i {
         0 => th.window,
         1 => th.text,
@@ -364,6 +426,8 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8])
         10 => th.sel_soft,
         11 => th.sidebar,
         12 => th.text3,
+        13 => mix(th.window, th.yellow, 110),
+        14 => fade(th.accent, 64),
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
@@ -411,6 +475,10 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8])
                 let face = if c[7] & 1 != 0 { crate::text::Face::Mono } else { crate::text::Face::Ui };
                 let size = if c[5] == 0 { th.fs } else { c[5] as i32 };
                 p.text_ex(x, y, size, s, col(c[6]), face, crate::text::Weight::Regular);
+                if c[7] & 2 != 0 {
+                    // Grassetto battuto due volte: le colonne del monospazio restano dritte.
+                    p.text_ex(x + 1, y, size, s, col(c[6]), face, crate::text::Weight::Regular);
+                }
                 if caret != 0xFFFF {
                     let pre: String = s.chars().take(caret as usize).collect();
                     let w = p.text_w_ex(size, &pre, face, crate::text::Weight::Regular);
@@ -473,64 +541,83 @@ fn text(b: &[u8]) -> &str {
     core::str::from_utf8(b).unwrap_or("?")
 }
 
-/// Dichiarazione dell'app (`Declare`): lunghezza u16 da `DECL_AT`, poi i record.
+/// Dichiarazione letta: ☰, riga in fondo, verbi della zona libera, misure chieste.
+#[derive(Default)]
+pub struct Decl {
+    pub menus: alloc::vec::Vec<Menu>,
+    pub status: String,
+    pub head: alloc::vec::Vec<MenuItem>,
+    pub sys: bool,
+}
+
+/// Dichiarazione dell'app (`Declare`): i record dopo la lunghezza.
 /// - `1` menu: n u8, titolo UTF-8; le voci che seguono sono sue.
 /// - `2` voce: id u16, stato u8 (bit 0 spenta, bit 1 spuntata), n u8, tasto, n u8, parola.
 /// - `3` separatore.
 /// - `4` stato per la riga in fondo: n u8, testo.
+/// - `5` verbo della zona libera: id u16, stato u8, segno u8 (0 annulla, 1 ripeti, 2 cerca),
+///   n u8, tasto, n u8, parola.
+/// - `6` l'app chiede le misure (`KEY_SYS`), Maiusc, trascinamento e rotella.
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
-fn decl(px: &[u8]) -> (alloc::vec::Vec<Menu>, String) {
-    let mut menus: alloc::vec::Vec<Menu> = alloc::vec::Vec::new();
-    let mut status = String::new();
-    let n = px.get(DECL_AT..DECL_AT + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
-    let Some(mut c) = px.get(DECL_AT + 2..DECL_AT + 2 + n) else { return (menus, status) };
+pub fn decl(mut c: &[u8]) -> Decl {
+    use crate::icons::Sym;
+    let mut d = Decl::default();
     while let Some(&op) = c.first() {
+        // Voce e verbo: id, stato, (segno), tasto, parola.
+        let at = 4 + (op == 5) as usize;
+        let item = |c: &[u8]| {
+            let kn = *c.get(at)? as usize;
+            let ln = *c.get(at + 1 + kn)? as usize;
+            let l = c.get(at + 2 + kn..at + 2 + kn + ln)?;
+            let id = u16::from_le_bytes([c[1], c[2]]).saturating_add(APP_IDS);
+            let mut it = MenuItem::new(text(l), intern(text(&c[at + 1..at + 1 + kn])), id);
+            it.enabled = c[3] & 1 == 0;
+            it.checked = c[3] & 2 != 0;
+            Some((it, at + 2 + kn + ln))
+        };
         match op {
             1 if c.len() >= 2 + c[1] as usize => {
-                menus.push((intern(crate::lang::tr(text(&c[2..2 + c[1] as usize]))), alloc::vec::Vec::new()));
+                d.menus.push((intern(crate::lang::tr(text(&c[2..2 + c[1] as usize]))), alloc::vec::Vec::new()));
                 c = &c[2 + c[1] as usize..];
             }
-            2 if c.len() >= 5 => {
-                let (id, st, kn) = (u16::from_le_bytes([c[1], c[2]]), c[3], c[4] as usize);
-                let Some(&ln) = c.get(5 + kn) else { break };
-                let ln = ln as usize;
-                if c.len() < 6 + kn + ln {
-                    break;
-                }
-                let mut it = MenuItem::new(text(&c[6 + kn..6 + kn + ln]), intern(text(&c[5..5 + kn])), id);
-                it.enabled = st & 1 == 0;
-                it.checked = st & 2 != 0;
-                if let Some(m) = menus.last_mut() {
+            2 | 5 => {
+                let Some((mut it, n)) = item(c) else { break };
+                if op == 5 {
+                    it.sym = [Sym::Undo, Sym::Redo, Sym::Search].get(c[4] as usize).copied();
+                    d.head.push(it);
+                } else if let Some(m) = d.menus.last_mut() {
                     m.1.push(it);
                 }
-                c = &c[6 + kn + ln..];
+                c = &c[n..];
             }
             3 => {
-                if let Some(m) = menus.last_mut() {
+                if let Some(m) = d.menus.last_mut() {
                     m.1.push(MenuItem::sep());
                 }
                 c = &c[1..];
             }
             4 if c.len() >= 2 + c[1] as usize => {
-                status = text(&c[2..2 + c[1] as usize]).into();
+                d.status = text(&c[2..2 + c[1] as usize]).into();
                 c = &c[2 + c[1] as usize..];
+            }
+            6 => {
+                d.sys = true;
+                c = &c[1..];
             }
             _ => break,
         }
     }
-    (menus, status)
+    d
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn dichiarazione_letta() {
-        let mut px = alloc::vec![0u8; super::W * super::H];
-        let d: &[u8] = b"\x01\x03Vai\x02\x03\x00\x02\x06Ctrl+T\x04Oggi\x03\x04\x0c3 promemoria\x02\x09";
-        px[super::DECL_AT..super::DECL_AT + 2].copy_from_slice(&(d.len() as u16).to_le_bytes());
-        px[super::DECL_AT + 2..super::DECL_AT + 2 + d.len()].copy_from_slice(d);
-        let (m, st) = super::decl(&px);
-        assert_eq!((m.len(), m[0].1.len(), m[0].1[0].id, m[0].1[0].checked), (1, 2, 3, true));
-        assert_eq!(st, "3 promemoria");
+        let d = super::decl(b"\x01\x03Vai\x02\x03\x00\x02\x06Ctrl+T\x04Oggi\x03\x04\x0c3 promemoria\x05\x01\x00\x01\x02\x06Ctrl F\x05Cerca\x06");
+        let m = &d.menus;
+        assert_eq!((m.len(), m[0].1.len(), m[0].1[0].id, m[0].1[0].checked), (1, 2, super::APP_IDS + 3, true));
+        assert_eq!((d.status.as_str(), d.sys, d.head.len()), ("3 promemoria", true, 1));
+        assert_eq!((d.head[0].enabled, d.head[0].sym, d.head[0].key), (false, Some(crate::icons::Sym::Search), "Ctrl F"));
     }
 }

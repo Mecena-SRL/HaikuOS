@@ -1,0 +1,892 @@
+//! Testo come Kate (KDE): righe, selezione, annulla e ripeti, cerca e sostituisci, vai alla riga,
+//! numeri di riga, a capo automatico, commenti e colori del codice. Niente disegno diretto:
+//! `paint` scrive i comandi che disegna la scrivania e `declare` il ☰, i verbi dell'intestazione e
+//! la riga in fondo (`docs/app-sandbox.md`). Lo usano l'app isolata `apps/testo` e la scrivania
+//! (`desk/src/apps/editor.rs`), con gli stessi codici dei tasti. `no_std` + alloc.
+#![cfg_attr(not(test), no_std)]
+extern crate alloc;
+
+mod draw;
+mod syntax;
+#[cfg(test)]
+mod tests;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+pub use syntax::{spans, Lang, Tint};
+
+/// Tasti, come `haiku_mk::sandbox::KEY_*`; modificatori sui tasti.
+pub const K_UP: u32 = 0x11_0000;
+pub const K_DOWN: u32 = K_UP + 1;
+pub const K_LEFT: u32 = K_UP + 2;
+pub const K_RIGHT: u32 = K_UP + 3;
+pub const K_PGUP: u32 = K_UP + 4;
+pub const K_PGDN: u32 = K_UP + 5;
+pub const K_HOME: u32 = K_UP + 6;
+pub const K_END: u32 = K_UP + 7;
+pub const K_DEL: u32 = K_UP + 8;
+pub const K_F1: u32 = K_UP + 16;
+pub const K_CTRL: u32 = 1 << 24;
+pub const K_ALT: u32 = 1 << 25;
+pub const K_SHIFT: u32 = 1 << 26;
+/// Clic nell'area: `K_CLICK | x << 12 | y` in punti; con `K_SHIFT` estende la selezione (anche
+/// il trascinamento arriva così).
+pub const K_CLICK: u32 = 0x2000_0000;
+/// Voce del ☰ o verbo dell'intestazione: `K_MENU | id`.
+pub const K_MENU: u32 = 0x4000_0000;
+/// Misure dalla scrivania (solo a chi le chiede, record 6 della dichiarazione):
+/// `K_SYS | w << 12 | h` area in punti; `K_SYS | SYS_FONT | adv64 << 12 | lh << 6 | fs` carattere
+/// a spaziatura fissa (`| SYS_CELLS` nel terminale: il cursore è una cella);
+/// `K_SYS | SYS_WHEEL | d` rotella (`d` con segno, 8 bit, su = positivo).
+pub const K_SYS: u32 = 0x8000_0000;
+pub const SYS_FONT: u32 = 1 << 24;
+pub const SYS_WHEEL: u32 = 1 << 25;
+pub const SYS_CELLS: u32 = 1 << 26;
+
+/// Riga e colonna, in caratteri.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
+pub struct Pos {
+    pub row: usize,
+    pub col: usize,
+}
+
+pub const fn at(row: usize, col: usize) -> Pos {
+    Pos { row, col }
+}
+
+/// Misure dalla scrivania: area in punti, avanzamento del carattere in 1/64 di punto, altezza di
+/// riga e corpo.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Metrics {
+    pub w: i32,
+    pub h: i32,
+    pub adv64: i32,
+    pub lh: i32,
+    pub fs: i32,
+    pub cells: bool,
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        Metrics { w: 680, h: 440, adv64: 8 * 64, lh: 20, fs: 13, cells: false }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bar {
+    None,
+    Find,
+    Replace,
+    Line,
+}
+
+/// Una modifica: in `at` il testo `old` è diventato `new`; cursore e ancora di prima.
+struct Edit {
+    at: Pos,
+    old: String,
+    new: String,
+    cur: Pos,
+    anchor: Option<Pos>,
+    typing: bool,
+}
+
+pub struct Testo {
+    pub lines: Vec<String>,
+    pub cur: Pos,
+    /// Altro capo della selezione.
+    pub anchor: Option<Pos>,
+    /// Colonna voluta andando su e giù.
+    want: Option<usize>,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    /// Prima riga visibile (riga, pezzo a capo); prima colonna senza a capo automatico.
+    top: (usize, usize),
+    left: usize,
+    pub m: Metrics,
+    pub lang: Lang,
+    pub numbers: bool,
+    pub wrap: bool,
+    pub bar: Bar,
+    /// Campi della barra: cerca, sostituisci con, riga; quale ha i tasti (`None` = il testo).
+    pub fields: [String; 3],
+    pub focus: Option<usize>,
+    pub case: bool,
+    pub clip: String,
+    /// Cresce a ogni modifica del testo; parole contate per una versione.
+    pub ver: u32,
+    words: (u32, usize),
+    /// Pulsanti e campi della barra disegnati: x, y, w, h, azione.
+    btns: Vec<([i32; 4], u8)>,
+}
+
+fn byte(s: &str, col: usize) -> usize {
+    s.char_indices().nth(col).map_or(s.len(), |(b, _)| b)
+}
+
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// Inizi dei pezzi di una riga a capo dopo `cols` caratteri, all'ultimo spazio se c'è.
+pub fn wrap_at(s: &str, cols: usize) -> Vec<usize> {
+    let mut v = alloc::vec![0];
+    let (mut start, mut space) = (0, None);
+    for (i, c) in s.chars().enumerate() {
+        if i - start >= cols {
+            start = match space {
+                Some(sp) if sp > start => sp,
+                _ => i,
+            };
+            v.push(start);
+            space = None;
+        }
+        if c == ' ' {
+            space = Some(i + 1);
+        }
+    }
+    v
+}
+
+impl Testo {
+    pub fn new(text: &str, name: &str) -> Testo {
+        let lines = text.split('\n').map(|l| String::from(l.strip_suffix('\r').unwrap_or(l))).collect();
+        let lang = Lang::of(name);
+        Testo {
+            lines,
+            cur: Pos::default(),
+            anchor: None,
+            want: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            top: (0, 0),
+            left: 0,
+            m: Metrics::default(),
+            lang,
+            numbers: true,
+            wrap: !lang.code(),
+            bar: Bar::None,
+            fields: Default::default(),
+            focus: None,
+            case: false,
+            clip: String::new(),
+            ver: 0,
+            words: (u32::MAX, 0),
+            btns: Vec::new(),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.lines.join("\n")
+    }
+
+    fn len(&self, r: usize) -> usize {
+        chars(&self.lines[r])
+    }
+
+    fn end(&self) -> Pos {
+        let r = self.lines.len() - 1;
+        at(r, self.len(r))
+    }
+
+    /// Selezione in ordine, se non è vuota.
+    pub fn sel(&self) -> Option<(Pos, Pos)> {
+        let a = self.anchor?;
+        (a != self.cur).then(|| if a < self.cur { (a, self.cur) } else { (self.cur, a) })
+    }
+
+    /// Testo fra due posizioni.
+    pub fn get(&self, a: Pos, b: Pos) -> String {
+        let (la, lb) = (&self.lines[a.row], &self.lines[b.row]);
+        if a.row == b.row {
+            return la[byte(la, a.col)..byte(la, b.col)].into();
+        }
+        let mut s = String::from(&la[byte(la, a.col)..]);
+        for l in &self.lines[a.row + 1..b.row] {
+            s.push('\n');
+            s.push_str(l);
+        }
+        s.push('\n');
+        s.push_str(&lb[..byte(lb, b.col)]);
+        s
+    }
+
+    /// Dove finisce il testo `s` messo in `a`.
+    fn after(a: Pos, s: &str) -> Pos {
+        match s.rfind('\n') {
+            None => at(a.row, a.col + chars(s)),
+            Some(i) => at(a.row + s.matches('\n').count(), chars(&s[i + 1..])),
+        }
+    }
+
+    /// Il testo fra `a` e `b` diventa `s`, senza storia; restituisce quello tolto.
+    fn splice(&mut self, a: Pos, b: Pos, s: &str) -> String {
+        let old = self.get(a, b);
+        let tail = String::from(&self.lines[b.row][byte(&self.lines[b.row], b.col)..]);
+        let ba = byte(&self.lines[a.row], a.col);
+        self.lines[a.row].truncate(ba);
+        self.lines.drain(a.row + 1..=b.row);
+        let mut parts = s.split('\n');
+        self.lines[a.row].push_str(parts.next().unwrap_or(""));
+        let new: Vec<String> = parts.map(String::from).collect();
+        let r = a.row + new.len();
+        self.lines.splice(a.row + 1..a.row + 1, new);
+        self.lines[r].push_str(&tail);
+        self.ver = self.ver.wrapping_add(1);
+        old
+    }
+
+    /// Modifica con storia: il testo fra `a` e `b` diventa `s`, il cursore va dopo. Le lettere
+    /// scritte di fila sono un passo solo, fino a uno spazio o a capo.
+    fn edit(&mut self, a: Pos, b: Pos, s: &str, typing: bool) {
+        let (cur, anchor) = (self.cur, self.anchor);
+        let old = self.splice(a, b, s);
+        self.redo.clear();
+        match self.undo.last_mut() {
+            Some(e) if typing && e.typing && old.is_empty() && e.old.is_empty() && Self::after(e.at, &e.new) == a && !e.new.ends_with([' ', '\n']) => e.new.push_str(s),
+            _ => {
+                if self.undo.len() == 200 {
+                    self.undo.remove(0);
+                }
+                self.undo.push(Edit { at: a, old, new: s.into(), cur, anchor, typing });
+            }
+        }
+        (self.cur, self.anchor) = (Self::after(a, s), None);
+    }
+
+    fn undo(&mut self) {
+        if let Some(e) = self.undo.pop() {
+            self.splice(e.at, Self::after(e.at, &e.new), &e.old);
+            (self.cur, self.anchor) = (e.cur, e.anchor);
+            self.redo.push(e);
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(e) = self.redo.pop() {
+            self.splice(e.at, Self::after(e.at, &e.old), &e.new);
+            (self.cur, self.anchor) = (Self::after(e.at, &e.new), None);
+            self.undo.push(e);
+        }
+    }
+
+    /// Scrive `s` al posto della selezione o nel cursore.
+    fn put(&mut self, s: &str, typing: bool) {
+        match self.sel() {
+            Some((a, b)) => self.edit(a, b, s, false),
+            None => self.edit(self.cur, self.cur, s, typing),
+        }
+    }
+
+    /// Cancella la selezione, o un carattere (una parola con Ctrl) prima o dopo il cursore.
+    fn erase(&mut self, back: bool, word: bool) {
+        if let Some((a, b)) = self.sel() {
+            return self.edit(a, b, "", false);
+        }
+        let c = self.cur;
+        let p = match (word, back) {
+            (true, _) => self.word(c, !back),
+            (false, true) => self.left_of(c),
+            (false, false) => self.right_of(c),
+        };
+        if p != c {
+            let (a, b) = if p < c { (p, c) } else { (c, p) };
+            self.edit(a, b, "", false);
+        }
+    }
+
+    fn left_of(&self, p: Pos) -> Pos {
+        match (p.col, p.row) {
+            (0, 0) => p,
+            (0, r) => at(r - 1, self.len(r - 1)),
+            (c, r) => at(r, c - 1),
+        }
+    }
+
+    fn right_of(&self, p: Pos) -> Pos {
+        if p.col < self.len(p.row) {
+            at(p.row, p.col + 1)
+        } else if p.row + 1 < self.lines.len() {
+            at(p.row + 1, 0)
+        } else {
+            p
+        }
+    }
+
+    /// Fine della parola dopo `p` o inizio di quella prima (Ctrl+frecce).
+    fn word(&self, p: Pos, fwd: bool) -> Pos {
+        let l: Vec<char> = self.lines[p.row].chars().collect();
+        let kind = |c: char| if c.is_alphanumeric() || c == '_' { 2 } else if c.is_whitespace() { 0 } else { 1 };
+        let mut i = p.col;
+        if fwd {
+            if i >= l.len() {
+                return self.right_of(p);
+            }
+            while i < l.len() && kind(l[i]) == 0 {
+                i += 1;
+            }
+            let k = l.get(i).map_or(0, |&c| kind(c));
+            while i < l.len() && k != 0 && kind(l[i]) == k {
+                i += 1;
+            }
+        } else {
+            if i == 0 {
+                return self.left_of(p);
+            }
+            while i > 0 && kind(l[i - 1]) == 0 {
+                i -= 1;
+            }
+            let k = if i > 0 { kind(l[i - 1]) } else { 0 };
+            while i > 0 && k != 0 && kind(l[i - 1]) == k {
+                i -= 1;
+            }
+        }
+        at(p.row, i)
+    }
+
+    /// Sposta il cursore; con `extend` la selezione parte da dov'era.
+    fn go(&mut self, p: Pos, extend: bool) {
+        let c = self.cur;
+        if extend {
+            self.anchor.get_or_insert(c);
+        } else {
+            self.anchor = None;
+        }
+        self.cur = p;
+    }
+
+    // ---- righe a capo e scorrimento
+
+    /// Pezzi a capo della riga `r` (colonne d'inizio).
+    fn breaks(&self, r: usize) -> Vec<usize> {
+        if self.wrap {
+            wrap_at(&self.lines[r], self.cols())
+        } else {
+            alloc::vec![0]
+        }
+    }
+
+    /// Pezzo e colonna nel pezzo di una posizione.
+    fn vpos(&self, p: Pos) -> (usize, usize) {
+        let b = self.breaks(p.row);
+        let s = b.iter().rposition(|&c| c <= p.col).unwrap_or(0);
+        (s, p.col - b[s])
+    }
+
+    fn next_v(&self, (r, s): (usize, usize)) -> Option<(usize, usize)> {
+        if s + 1 < self.breaks(r).len() {
+            Some((r, s + 1))
+        } else {
+            (r + 1 < self.lines.len()).then_some((r + 1, 0))
+        }
+    }
+
+    fn prev_v(&self, (r, s): (usize, usize)) -> Option<(usize, usize)> {
+        if s > 0 {
+            Some((r, s - 1))
+        } else {
+            (r > 0).then(|| (r - 1, self.breaks(r - 1).len() - 1))
+        }
+    }
+
+    /// Colonne del pezzo: inizio e fine (esclusa) del testo che mostra.
+    fn piece(&self, (r, s): (usize, usize)) -> (usize, usize) {
+        if !self.wrap {
+            return (self.left, (self.left + self.cols()).min(self.len(r)).max(self.left));
+        }
+        let b = self.breaks(r);
+        (b[s], b.get(s + 1).copied().unwrap_or(self.len(r)))
+    }
+
+    /// Posizione alla colonna `x` del pezzo `v` (senza uscire dal pezzo).
+    fn at_v(&self, v: (usize, usize), x: usize) -> Pos {
+        let (a, e) = self.piece(v);
+        let last = !self.next_v(v).is_some_and(|n| n.0 == v.0);
+        let e = if last || !self.wrap { self.len(v.0) } else { e - 1 };
+        at(v.0, (if self.wrap { a } else { 0 } + x).min(e))
+    }
+
+    fn vmove(&mut self, n: usize, up: bool, extend: bool) {
+        let (s, x) = self.vpos(self.cur);
+        let x = *self.want.get_or_insert(x);
+        let mut v = (self.cur.row, s);
+        for _ in 0..n {
+            match if up { self.prev_v(v) } else { self.next_v(v) } {
+                Some(w) => v = w,
+                // Oltre la prima o l'ultima riga: all'inizio o alla fine.
+                None => return self.go(if up { at(0, 0) } else { self.end() }, extend),
+            }
+        }
+        let p = self.at_v(v, x);
+        self.go(p, extend);
+    }
+
+    fn gutter(&self) -> i32 {
+        if !self.numbers {
+            return 0;
+        }
+        let d = (self.lines.len().ilog10() as i32 + 1).max(2);
+        (d + 2) * self.m.adv64 / 64
+    }
+
+    fn x0(&self) -> i32 {
+        self.gutter() + self.m.adv64 / 64
+    }
+
+    fn bar_h(&self) -> i32 {
+        let row = self.m.lh + 12;
+        match self.bar {
+            Bar::None => 0,
+            Bar::Replace => 2 * row,
+            _ => row,
+        }
+    }
+
+    /// Righe e colonne di testo che si vedono.
+    fn rows(&self) -> usize {
+        ((self.m.h - 4 - self.bar_h()) / self.m.lh.max(1)).max(1) as usize
+    }
+
+    fn cols(&self) -> usize {
+        ((self.m.w - self.x0() - 8) * 64 / self.m.adv64.max(1)).max(8) as usize
+    }
+
+    /// Prima riga visibile valida dopo modifiche e cambi di misura.
+    fn clamp_top(&mut self) {
+        self.top.0 = self.top.0.min(self.lines.len() - 1);
+        self.top.1 = self.top.1.min(self.breaks(self.top.0).len() - 1);
+    }
+
+    /// Lo scorrimento segue il cursore.
+    fn follow(&mut self) {
+        self.clamp_top();
+        let c = (self.cur.row, self.vpos(self.cur).0);
+        let mut lim = c;
+        for _ in 1..self.rows() {
+            match self.prev_v(lim) {
+                Some(p) => lim = p,
+                None => break,
+            }
+        }
+        self.top = self.top.max(lim).min(c);
+        let cols = self.cols();
+        if self.wrap {
+            self.left = 0;
+        } else if self.cur.col < self.left {
+            self.left = self.cur.col;
+        } else if self.cur.col >= self.left + cols {
+            self.left = self.cur.col + 1 - cols;
+        }
+    }
+
+    pub fn resize(&mut self, m: Metrics) {
+        if m != self.m {
+            self.m = m;
+            self.follow();
+        }
+    }
+
+    pub fn wheel(&mut self, d: i32) {
+        self.clamp_top();
+        for _ in 0..d.unsigned_abs() * 3 {
+            match if d > 0 { self.prev_v(self.top) } else { self.next_v(self.top) } {
+                Some(v) => self.top = v,
+                None => break,
+            }
+        }
+    }
+
+    /// Clic in (x, y) punti dell'area; `extend` estende la selezione (Maiusc, trascinamento).
+    pub fn click(&mut self, x: i32, y: i32, extend: bool) {
+        if y >= self.m.h - self.bar_h() {
+            if let Some(&(_, a)) = self.btns.iter().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]) {
+                self.act(a);
+                self.follow();
+            }
+            return;
+        }
+        self.focus = None;
+        self.clamp_top();
+        let mut v = self.top;
+        for _ in 0..(y - 4).max(0) / self.m.lh.max(1) {
+            match self.next_v(v) {
+                Some(w) => v = w,
+                None => break,
+            }
+        }
+        let x = ((x - self.x0()).max(0) * 64 + self.m.adv64 / 2) / self.m.adv64.max(1);
+        let p = self.at_v(v, x as usize + if self.wrap { 0 } else { self.left });
+        self.go(p, extend);
+        self.want = None;
+    }
+
+    // ---- cerca, sostituisci, vai alla riga
+
+    fn open(&mut self, b: Bar) {
+        // Con una parola scelta, Ctrl+F la cerca (come Kate e GNOME).
+        if let Some((a, e)) = self.sel().filter(|(a, e)| a.row == e.row && b != Bar::Line) {
+            self.fields[0] = self.get(a, e);
+        }
+        if b == Bar::Line {
+            self.fields[2].clear();
+        }
+        self.bar = b;
+        self.focus = Some(if b == Bar::Line { 2 } else { 0 });
+    }
+
+    /// Colonne d'inizio delle occorrenze nella riga `r`.
+    fn hits(&self, r: usize) -> Vec<usize> {
+        let p: Vec<char> = self.fields[0].chars().collect();
+        let l: Vec<char> = self.lines[r].chars().collect();
+        let eq = |a: &char, b: &char| a == b || !self.case && a.to_lowercase().eq(b.to_lowercase());
+        let (mut v, mut i) = (Vec::new(), 0);
+        while !p.is_empty() && i + p.len() <= l.len() {
+            if p.iter().zip(&l[i..]).all(|(a, b)| eq(a, b)) {
+                v.push(i);
+                i += p.len();
+            } else {
+                i += 1;
+            }
+        }
+        v
+    }
+
+    /// Sceglie l'occorrenza dopo `from` (o prima), ricominciando dall'altro capo.
+    fn seek(&mut self, from: Pos, back: bool) -> bool {
+        let (n, k) = (self.lines.len(), chars(&self.fields[0]));
+        for i in 0..=n {
+            let r = if back { (from.row + n - i % n) % n } else { (from.row + i) % n };
+            let ok = |c: usize| match (i, back) {
+                (0, false) => c >= from.col,
+                (0, true) => c < from.col,
+                (i, false) if i == n => c < from.col,
+                (i, true) if i == n => c >= from.col,
+                _ => true,
+            };
+            let h = self.hits(r);
+            let c = if back { h.into_iter().rev().find(|&c| ok(c)) } else { h.into_iter().find(|&c| ok(c)) };
+            if let Some(c) = c {
+                (self.anchor, self.cur) = (Some(at(r, c)), at(r, c + k));
+                return true;
+            }
+        }
+        false
+    }
+
+    fn find(&mut self, back: bool) {
+        let from = if back { self.sel().map_or(self.cur, |s| s.0) } else { self.cur };
+        self.seek(from, back);
+    }
+
+    /// La selezione è un'occorrenza di quel che si cerca.
+    fn on_hit(&self) -> bool {
+        self.sel().is_some_and(|(a, b)| a.row == b.row && self.hits(a.row).contains(&a.col) && b.col - a.col == chars(&self.fields[0]))
+    }
+
+    /// Sostituisce l'occorrenza scelta e passa alla prossima (la prima volta la sceglie soltanto).
+    fn replace(&mut self) {
+        if self.on_hit() {
+            let w = self.fields[1].clone();
+            self.put(&w, false);
+        }
+        self.find(false);
+    }
+
+    fn replace_all(&mut self) {
+        let k = chars(&self.fields[0]);
+        let mut t = String::new();
+        let mut n = 0;
+        for r in 0..self.lines.len() {
+            let mut c = 0;
+            for h in self.hits(r) {
+                let l = &self.lines[r];
+                t.push_str(&l[byte(l, c)..byte(l, h)]);
+                t.push_str(&self.fields[1]);
+                c = h + k;
+                n += 1;
+            }
+            let l = &self.lines[r];
+            t.push_str(&l[byte(l, c)..]);
+            if r + 1 < self.lines.len() {
+                t.push('\n');
+            }
+        }
+        if n > 0 {
+            let c = self.cur;
+            self.edit(at(0, 0), self.end(), &t, false);
+            self.cur = at(c.row.min(self.lines.len() - 1), 0);
+        }
+    }
+
+    /// Occorrenze: quella scelta (da 1, 0 se nessuna) e quante in tutto.
+    pub fn count(&self) -> (usize, usize) {
+        let (mut i, mut n) = (0, 0);
+        let at_sel = self.on_hit().then(|| self.sel().unwrap().0);
+        for r in 0..self.lines.len() {
+            for c in self.hits(r) {
+                n += 1;
+                if Some(at(r, c)) == at_sel {
+                    i = n;
+                }
+            }
+        }
+        (i, n)
+    }
+
+    /// Azioni della barra (pulsanti e campi).
+    fn act(&mut self, a: u8) {
+        match a {
+            1 => self.find(true),
+            2 => self.find(false),
+            3 => self.case = !self.case,
+            4 => (self.bar, self.focus) = (Bar::None, None),
+            5 => self.replace(),
+            6 => self.replace_all(),
+            7 => self.go_line(),
+            8..=10 => self.focus = Some(a as usize - 8),
+            _ => {}
+        }
+    }
+
+    fn go_line(&mut self) {
+        if let Ok(n) = self.fields[2].parse::<usize>() {
+            self.go(at(n.clamp(1, self.lines.len()) - 1, 0), false);
+        }
+        (self.bar, self.focus) = (Bar::None, None);
+    }
+
+    /// Tasti ai campi della barra; `None` se il tasto va al testo.
+    fn bar_key(&mut self, k: u32, ctrl: bool, shift: bool) -> Option<()> {
+        let f = self.focus?;
+        match k {
+            27 => (self.bar, self.focus) = (Bar::None, None),
+            13 if f == 2 => self.go_line(),
+            13 if f == 1 && ctrl => self.replace_all(),
+            13 if f == 1 => self.replace(),
+            13 => self.find(shift),
+            9 if self.bar == Bar::Replace => self.focus = Some(1 - f),
+            8 => {
+                self.fields[f].pop();
+            }
+            _ if ctrl && k == 'v' as u32 => {
+                let s = String::from(self.clip.lines().next().unwrap_or(""));
+                self.fields[f].push_str(&s);
+            }
+            _ if !ctrl && k < K_UP => {
+                let c = char::from_u32(k).filter(|c| !c.is_control() && (f != 2 || c.is_ascii_digit()))?;
+                self.fields[f].push(c);
+                // Si cerca mentre si scrive, dall'inizio dell'occorrenza scelta.
+                if f == 0 {
+                    let from = self.sel().map_or(self.cur, |s| s.0);
+                    self.seek(from, false);
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    // ---- blocchi di righe (rientro, commenti)
+
+    /// Righe toccate dalla selezione (o quella del cursore).
+    fn block(&self) -> (usize, usize) {
+        match self.sel() {
+            Some((a, b)) => (a.row, if b.col == 0 && b.row > a.row { b.row - 1 } else { b.row }),
+            None => (self.cur.row, self.cur.row),
+        }
+    }
+
+    /// Cambia ogni riga del blocco con `f` in un passo solo; poi il blocco resta scelto.
+    fn each_line(&mut self, f: impl Fn(&str) -> String) {
+        let (r0, r1) = self.block();
+        let t: Vec<String> = self.lines[r0..=r1].iter().map(|l| f(l)).collect();
+        let t = t.join("\n");
+        let had = self.sel().is_some();
+        let c = self.cur;
+        self.edit(at(r0, 0), at(r1, self.len(r1)), &t, false);
+        if had {
+            self.anchor = Some(at(r0, 0));
+        } else {
+            self.cur = at(c.row, c.col.min(self.len(c.row)));
+        }
+    }
+
+    fn comment(&mut self) {
+        let Some(p) = self.lang.comment() else { return };
+        let (r0, r1) = self.block();
+        let all = self.lines[r0..=r1].iter().all(|l| l.trim().is_empty() || l.trim_start().starts_with(p));
+        self.each_line(|l| {
+            if l.trim().is_empty() {
+                l.into()
+            } else if all {
+                let i = l.find(p).unwrap_or(0);
+                let rest = &l[i + p.len()..];
+                format!("{}{}", &l[..i], rest.strip_prefix(' ').unwrap_or(rest))
+            } else {
+                format!("{p} {l}")
+            }
+        });
+    }
+
+    fn indent(&mut self, out: bool) {
+        self.each_line(|l| if out { String::from(&l[l.len() - l.trim_start_matches(' ').len().max(l.len().saturating_sub(4))..]) } else { format!("    {l}") });
+    }
+
+    // ---- tasti e menu
+
+    /// Un messaggio della scrivania (tasto, clic, voce del ☰, misure): `None` se non lo usa,
+    /// altrimenti se il testo è cambiato.
+    pub fn key(&mut self, k: u32) -> Option<bool> {
+        let v = self.ver;
+        let used = if k & K_SYS != 0 {
+            let f = |s: u32, n: u32| (k >> s & n) as i32;
+            let mut m = self.m;
+            if k & SYS_WHEEL != 0 {
+                self.wheel(k as u8 as i8 as i32);
+            } else if k & SYS_FONT != 0 {
+                (m.adv64, m.lh, m.fs, m.cells) = (f(12, 0xFFF), f(6, 63), f(0, 63), k & SYS_CELLS != 0);
+            } else {
+                (m.w, m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+            }
+            self.resize(m);
+            true
+        } else if k & K_MENU != 0 {
+            return self.menu(k as u16);
+        } else if k & K_CLICK != 0 {
+            self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
+            true
+        } else {
+            self.press(k)
+        };
+        used.then_some(self.ver != v)
+    }
+
+    fn press(&mut self, k: u32) -> bool {
+        let (ctrl, shift) = (k & K_CTRL != 0, k & K_SHIFT != 0);
+        let b = k & !(K_CTRL | K_SHIFT | K_ALT);
+        if !matches!(b, K_UP | K_DOWN | K_PGUP | K_PGDN) {
+            self.want = None;
+        }
+        if self.bar_key(b, ctrl, shift).is_some() {
+            self.follow();
+            return true;
+        }
+        let ch = char::from_u32(b).unwrap_or('\0').to_ascii_lowercase();
+        let page = self.rows().saturating_sub(1).max(1);
+        match b {
+            _ if ctrl && ch == 'z' && !shift && b != 'Z' as u32 => self.undo(),
+            _ if ctrl && (ch == 'z' || ch == 'y') => self.redo(),
+            _ if ctrl && ch == 'a' => (self.anchor, self.cur) = (Some(at(0, 0)), self.end()),
+            _ if ctrl && ch == 'c' => self.copy(),
+            _ if ctrl && ch == 'x' => {
+                self.copy();
+                if self.sel().is_some() {
+                    self.erase(true, false);
+                }
+            }
+            _ if ctrl && ch == 'v' => {
+                let c = self.clip.clone();
+                self.put(&c, false);
+            }
+            _ if ctrl && ch == 'f' => self.open(Bar::Find),
+            _ if ctrl && (ch == 'r' || ch == 'h') => self.open(Bar::Replace),
+            _ if ctrl && ch == 'g' => self.open(Bar::Line),
+            _ if ctrl && ch == 'd' => self.comment(),
+            K_HOME if ctrl => self.go(at(0, 0), shift),
+            K_END if ctrl => self.go(self.end(), shift),
+            K_LEFT if ctrl => self.go(self.word(self.cur, false), shift),
+            K_RIGHT if ctrl => self.go(self.word(self.cur, true), shift),
+            8 if ctrl => self.erase(true, true),
+            K_DEL if ctrl => self.erase(false, true),
+            _ if ctrl => return false,
+            _ if b == K_F1 + 2 => self.find(shift),
+            _ if b == K_F1 + 10 => self.numbers = !self.numbers,
+            // Con una selezione le frecce la chiudono al suo capo.
+            K_LEFT if !shift && self.sel().is_some() => self.go(self.sel().unwrap().0, false),
+            K_RIGHT if !shift && self.sel().is_some() => self.go(self.sel().unwrap().1, false),
+            K_LEFT => self.go(self.left_of(self.cur), shift),
+            K_RIGHT => self.go(self.right_of(self.cur), shift),
+            K_UP => self.vmove(1, true, shift),
+            K_DOWN => self.vmove(1, false, shift),
+            K_PGUP => self.vmove(page, true, shift),
+            K_PGDN => self.vmove(page, false, shift),
+            K_HOME => {
+                // Prima al primo carattere della riga, poi all'inizio (come Kate).
+                let l = &self.lines[self.cur.row];
+                let first = chars(l) - chars(l.trim_start());
+                self.go(at(self.cur.row, if self.cur.col == first { 0 } else { first }), shift);
+            }
+            K_END => self.go(at(self.cur.row, self.len(self.cur.row)), shift),
+            8 => self.erase(true, false),
+            K_DEL => self.erase(false, false),
+            13 => {
+                // A capo col rientro della riga.
+                let l = &self.lines[self.cur.row];
+                let ind: String = l.chars().take(self.cur.col).take_while(|c| *c == ' ' || *c == '\t').collect();
+                self.put(&format!("\n{ind}"), false);
+            }
+            9 if shift || self.block().0 != self.block().1 => self.indent(shift),
+            9 => {
+                let n = 4 - self.cur.col % 4;
+                self.put(&"    "[..n], false);
+            }
+            27 if self.bar != Bar::None => (self.bar, self.focus) = (Bar::None, None),
+            27 => self.anchor = None,
+            _ => match char::from_u32(b).filter(|c| !c.is_control() && k & K_ALT == 0) {
+                Some(c) => {
+                    let mut s = [0u8; 4];
+                    self.put(c.encode_utf8(&mut s), true);
+                }
+                None => return false,
+            },
+        }
+        self.follow();
+        true
+    }
+
+    fn copy(&mut self) {
+        if let Some((a, b)) = self.sel() {
+            self.clip = self.get(a, b);
+        }
+    }
+
+    /// Voce del ☰ o verbo dell'intestazione (id di `declare`), come `key`.
+    pub fn menu(&mut self, id: u16) -> Option<bool> {
+        let c = |ch: char| K_CTRL | ch as u32;
+        let k = match id {
+            1 => c('z'),
+            2 => c('y'),
+            3 => c('x'),
+            4 => c('c'),
+            5 => c('v'),
+            6 => c('a'),
+            10 => c('f'),
+            11 => c('r'),
+            12 => K_F1 + 2,
+            13 => (K_F1 + 2) | K_SHIFT,
+            14 => c('g'),
+            20 => K_F1 + 10,
+            30 => c('d'),
+            21 => {
+                self.wrap = !self.wrap;
+                self.top.1 = 0;
+                self.follow();
+                return Some(false);
+            }
+            _ => return None,
+        };
+        self.key(k)
+    }
+
+    /// Stato per la riga in fondo.
+    pub fn status(&mut self) -> String {
+        if self.words.0 != self.ver {
+            self.words = (self.ver, self.lines.iter().map(|l| l.split_whitespace().count()).sum());
+        }
+        let mut s = format!("Riga {}, colonna {}", self.cur.row + 1, self.cur.col + 1);
+        if let Some((a, b)) = self.sel() {
+            s += &format!(" · {} scelti", chars(&self.get(a, b)));
+        }
+        s + &format!(" · {} parole · {}", self.words.1, self.lang.name())
+    }
+}

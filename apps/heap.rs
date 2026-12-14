@@ -4,7 +4,9 @@
 use core::alloc::{GlobalAlloc, Layout};
 use haiku_memcore::heap::Heap;
 
-const SIZE: usize = 128 * 1024;
+/// 128 KB; 1 MB con la funzione `heap-big` dell'app (Testo: file lunghi e la storia).
+#[allow(unexpected_cfgs)]
+const SIZE: usize = if cfg!(feature = "heap-big") { 1024 * 1024 } else { 128 * 1024 };
 static mut ARENA: [u8; SIZE] = [0; SIZE];
 static mut H: Heap = Heap::new();
 static mut READY: bool = false;

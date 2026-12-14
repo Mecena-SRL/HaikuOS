@@ -107,6 +107,7 @@ dependencies = [
  "haiku-server",
  "haiku-setup",
  "haiku-strumenti",
+ "haiku-testo",
  "web",
 ]
 
@@ -181,6 +182,10 @@ version = "0.1.0"
 dependencies = [
  "haiku-gui",
 ]
+
+[[package]]
+name = "haiku-testo"
+version = "0.1.0"
 
 [[package]]
 name = "hmac"

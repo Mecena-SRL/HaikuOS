@@ -556,6 +556,7 @@ dependencies = [
  "haiku-server",
  "haiku-setup",
  "haiku-strumenti",
+ "haiku-testo",
  "web",
 ]
 
@@ -747,6 +748,10 @@ dependencies = [
  "haiku-engine",
  "haiku-gui",
 ]
+
+[[package]]
+name = "haiku-testo"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-updfetch"

@@ -1538,3 +1538,32 @@ fn il_terminale_disegna_la_scrivania_a_caratteri() {
     assert_eq!(tasti(b"\x1b[A\x1b[1;5C\x1bOP\x1b[21;2~\x1b[Z\x1b"), [k(Key::Up, Mods::NONE), k(Key::Right, ctrl), k(Key::F(1), Mods::NONE), k(Key::F(10), shift), k(Key::Tab, shift), k(Key::Esc, Mods::NONE)]);
     assert_eq!(tasti("è\r\n\x13\x1bx\x7f".as_bytes()), [k(Key::Char('è'), Mods::NONE), k(Key::Enter, Mods::NONE), k(Key::Char('s'), ctrl), k(Key::Char('x'), alt), k(Key::Backspace, Mods::NONE)]);
 }
+
+#[test]
+fn testo_come_kate_verbi_trascinamento_e_annulla() {
+    let mut d = desk(1280, 800);
+    let pro = d.fs.lookup(d.fs.docs, "Progetti").unwrap();
+    let f = d.fs.lookup(pro, "main.rs").unwrap();
+    let orig = d.fs.node(f).kind.clone();
+    let id = d.open(AppKind::Editor, Some(f));
+    d.settle();
+    render(&mut d);
+    // Nella zona libera i verbi di Kate: Annulla e Ripeti spenti (non si cliccano) finché non servono.
+    let names = |d: &Desk| d.head_view(id).iter().map(|h| h.1.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&d), ["glifo", "Cerca"]);
+    // Trascinare sceglie dalla prima riga alla seconda; scrivere sostituisce la scelta.
+    let (fr, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
+    d.drag_mouse(fr.x + 80, fr.y + hh + 10, fr.x + 80, fr.y + hh + 30);
+    let st = d.app_of(id).unwrap().status().unwrap_or("").to_string();
+    assert!(st.contains("scelti") && st.ends_with("Rust"), "{st}");
+    d.key(Key::Char('x'), Mods::NONE);
+    d.tick(d.now + 1600);
+    assert_ne!(d.fs.node(f).kind, orig);
+    // Il verbo Annulla rimette il testo com'era (e il lavoro si salva da solo).
+    render(&mut d);
+    assert_eq!(names(&d), ["glifo", "Annulla", "Cerca"]);
+    let undo = d.head_view(id)[1].0;
+    d.click(undo.cx(), undo.cy());
+    d.tick(d.now + 1600);
+    assert_eq!(d.fs.node(f).kind, orig);
+}

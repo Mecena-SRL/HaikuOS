@@ -143,4 +143,23 @@ Ivan: «il file manager di KDE è eccezionale». Funzioni e disposizione di Dolp
 | Selezione | Pillola blu | Velo e filo del sigillo; passaggio del mouse con «+» per aggiungere |
 | File nascosti | Mai | Ctrl+H o Alt+., come in KDE e GNOME |
 
-Schermate: `design/screens/identity/file-*.png` (`file-dolphin*.png` per Dolphin). Il passaggio del mouse ridisegna solo la finestra (`Desk::tick`). Restano anche i tasti del Finder (Ctrl+Maiusc+D/H/O/A/G). Prossime app: Terminale, Testo, Foto, Musica; Impostazioni con la fase 8.
+Schermate: `design/screens/identity/file-*.png` (`file-dolphin*.png` per Dolphin). Il passaggio del mouse ridisegna solo la finestra (`Desk::tick`). Restano anche i tasti del Finder (Ctrl+Maiusc+D/H/O/A/G).
+
+### Testo come Kate (KDE)
+
+Ivan (14/12/2026): «vai con A», le app una per una. Testo segue Kate (le app di lavoro guardano KDE, quelle per guardare GNOME). Prima c'erano due Testo diversi e minimi (app isolata e app della scrivania); ora c'è un cuore solo, `apps/testocore` (`haiku-testo`, no_std + alloc), usato da tutti e due: lo stesso disegno a comandi, lo stesso ☰, gli stessi tasti.
+
+| | Prima | Ora (Kate) |
+|---|---|---|
+| Carattere | Proporzionale, spaziatura fissa a scelta | Sempre a spaziatura fissa, misurato dalla scrivania (`KEY_SYS`) |
+| Margine | Niente | Numeri di riga (F11), riga del cursore evidenziata |
+| Colori | Niente | Parole chiave in grassetto, stringhe verdi, numeri rossi, commenti grigi; Markdown, configurazioni, Rust, C e simili, Python, Shell, JSON dal nome del file |
+| Selezione | Niente | Maiusc+frecce, Maiusc+clic, trascinare, Ctrl+A; Ctrl+frecce per parole; Home al primo carattere, poi a inizio riga |
+| Annulla | Niente | Ctrl+Z, Ctrl+Maiusc+Z (o Ctrl+Y); le lettere di fila sono un passo solo; verbi Annulla, Ripeti, Cerca nella zona libera |
+| Appunti | Niente | Taglia, Copia, Incolla (dentro Testo, per ora) |
+| Cerca | Niente | Barra in fondo come Kate: Ctrl+F cerca mentre scrivi con «n/tot», ↑ ↓ e F3, Aa per le maiuscole; Ctrl+R sostituisci e Tutti (Ctrl+Invio, un passo solo da annullare); Ctrl+G vai alla riga |
+| Righe | Niente | Invio tiene il rientro; Tab e Maiusc+Tab rientrano il blocco; Ctrl+D commenta e scommenta |
+| A capo | Mai | Automatico per testo e Markdown, spento per il codice (☰ › Visualizza) |
+| Terminale | Testo senza cursore | Cursore a cella con la lettera al rovescio; campo della barra col cursore |
+
+Ctrl+S sigilla, Ctrl+N apre un foglio nuovo, Ctrl+W chiude: restano al sistema. Schermate: `design/screens/identity/testo-kate-*.png`. Prossime app: Documenti, Foto e Musica (GNOME), Terminale (Konsole); Impostazioni con la fase 8.

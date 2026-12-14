@@ -570,6 +570,38 @@ fn main() {
         }
         shot(&mut d, &dir, "desk_file_dolphin_cerca");
     }
+    if want("kate") {
+        // Testo come Kate: numeri di riga, colori del codice, selezione, barra di ricerca in fondo.
+        let mut d = new(10);
+        let pro = d.fs.lookup(d.fs.docs, "Progetti").unwrap();
+        let main = d.fs.lookup(pro, "main.rs").unwrap();
+        d.open(AppKind::Editor, Some(main));
+        d.settle();
+        let (sh, ctrl) = (Mods { shift: true, ..Mods::NONE }, Mods { ctrl: true, ..Mods::NONE });
+        for k in [Key::Down, Key::Down, Key::Down] {
+            d.key(k, Mods::NONE);
+        }
+        d.key(Key::Down, sh);
+        d.key(Key::End, sh);
+        shot(&mut d, &dir, "desk_testo_kate_codice");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('r'), ctrl);
+        type_in(&mut d, "verso");
+        d.key(Key::Tab, Mods::NONE);
+        type_in(&mut d, "strofa");
+        shot(&mut d, &dir, "desk_testo_kate_cerca");
+        let leggimi = d.fs.lookup(d.fs.docs, "Leggimi.txt").unwrap();
+        d.open(AppKind::Editor, Some(leggimi));
+        d.settle();
+        d.key(Key::Char('f'), ctrl);
+        type_in(&mut d, "tasto");
+        shot(&mut d, &dir, "desk_testo_kate_testo");
+        // Lo stesso Testo nel terminale: una lettera per cella.
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        cells(&mut d, &dir, "terminale_testo");
+        d.key(Key::Esc, Mods::NONE);
+        cells(&mut d, &dir, "terminale_testo_cursore");
+    }
     if want("finestra") {
         // Fase 4: intestazione con linguetta, sigillo e angolo piegato; comandi dell'app sotto.
         let mut d = new(10);

@@ -88,6 +88,10 @@ pub const KEY_OPEN: u32 = 0x0800_0000;
 /// Modificatori sommati al tasto: Ctrl, Alt.
 pub const KEY_CTRL: u32 = 1 << 24;
 pub const KEY_ALT: u32 = 1 << 25;
+/// Maiusc, solo per le app che lo chiedono (record 6 di `Declare`); con `KEY_CLICK` = trascinamento.
+pub const KEY_SHIFT: u32 = 1 << 26;
+/// Messaggio della scrivania (misure dell'area e del carattere, rotella): formato in `desk/src/apps/iso.rs`.
+pub const KEY_SYS: u32 = 1 << 31;
 /// Tasti funzione: `KEY_F1 + n - 1`.
 pub const KEY_F1: u32 = KEY_UP + 16;
 

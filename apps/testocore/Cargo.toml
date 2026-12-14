@@ -1,0 +1,9 @@
+[package]
+name = "haiku-testo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore di Testo (come Kate): righe, selezione, annulla, cerca e sostituisci, colori del codice, disegno a comandi; no_std + alloc, usato da apps/testo e dalla scrivania"
+
+# Crate a sé, come apps/phonecore: non fa parte del workspace principale.
+[workspace]
