@@ -1384,8 +1384,8 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
 #[test]
 fn la_forma_segue_schermo_e_ingressi() {
     use haiku_desk::config::{Forma, Ingressi};
-    let tocco = Ingressi { tocco: true, pad: false, puntatore: false };
-    let pad = Ingressi { tocco: false, pad: true, puntatore: false };
+    let tocco = Ingressi { tocco: true, pad: false, puntatore: false, celle: false };
+    let pad = Ingressi { tocco: false, pad: true, puntatore: false, celle: false };
     // Soglie delle classi di finestra di Android (docs/forme.md); il solo pad fa la console.
     assert_eq!(Forma::scegli(360, tocco), Forma::Telefono);
     assert_eq!(Forma::scegli(768, tocco), Forma::Tablet);
@@ -1427,7 +1427,7 @@ fn sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu() {
     use haiku_desk::config::Ingressi;
     // Telefono a tocco: i verbi dell'app (zona libera) scendono in fondo al foglio, con la parola.
     let mut d = desk(360, 720);
-    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false });
+    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false });
     let img = d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. }))[0];
     let id = d.open(AppKind::Preview, Some(img));
     d.settle();
@@ -1453,4 +1453,59 @@ fn sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu() {
     d.event(Event::ModsDown(alt));
     d.event(Event::ModsUp(Mods::NONE));
     assert_eq!(d.overlay, Overlay::Context);
+}
+
+#[test]
+fn il_terminale_disegna_la_scrivania_a_caratteri() {
+    use haiku_desk::celle::tasti;
+    use haiku_desk::config::{Forma, Ingressi};
+    let rows = |d: &Desk| -> Vec<String> { d.celle().unwrap().ch.chunks(80).map(|r| r.iter().collect()).collect() };
+    // 640×384 punti = 80×24 celle: la scrivania intera, coi nomi di sempre.
+    let mut d = desk(640, 384);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+    assert_eq!(d.forma, Forma::Terminale);
+    d.open(AppKind::Files, None);
+    d.settle();
+    render(&mut d);
+    let g = d.celle().unwrap().clone();
+    assert_eq!((g.w, g.h), (80, 24));
+    let t = rows(&d);
+    assert!(t.iter().any(|r| r.contains("Documenti")) && t.iter().any(|r| r.contains("F10 Menu")), "{t:#?}");
+    assert!(t[2].contains('←') && t[2].contains("⌂ Casa"), "segni come lettere: {}", t[2]);
+    // ANSI: tutto la prima volta, niente se non cambia nulla.
+    let a = g.ansi(None);
+    assert!(a.starts_with("\x1b[?25l") && a.contains("\x1b[48;2;") && a.contains("Documenti"));
+    assert!(g.ansi(Some(&g)).is_empty());
+
+    // F10 come lo manda il terminale: il ☰ del foglio davanti, che copre il foglio sotto; si
+    // mandano solo le celle cambiate.
+    for e in tasti(b"\x1b[21~") {
+        d.event(e);
+    }
+    assert_eq!(d.overlay, Overlay::Context);
+    render(&mut d);
+    let diff = d.celle().unwrap().ansi(Some(&g));
+    assert!(!diff.is_empty() && diff.len() < a.len());
+    let t = rows(&d);
+    assert!(t.iter().any(|r| r.contains("Nuova cartella")) && !t.iter().any(|r| r.contains("Download")), "{t:#?}");
+    // Il menu è più lungo di 24 righe: ↑ dalla prima voce va all'ultima e la lista scorre fin lì.
+    d.key(Key::Up, Mods::NONE);
+    render(&mut d);
+    let t2 = rows(&d);
+    assert!(t2 != t && !t2.iter().any(|r| r.contains("Cerca un comando")), "{t2:#?}");
+
+    // Esc chiude, Ctrl+Spazio apre l'Indice.
+    for e in tasti(b"\x1b") {
+        d.event(e);
+    }
+    for e in tasti(b"\0") {
+        d.event(e);
+    }
+    assert_eq!(d.overlay, Overlay::Launcher);
+
+    // Tasti del terminale.
+    let (ctrl, alt, shift) = (Mods { ctrl: true, ..Mods::NONE }, Mods { alt: true, ..Mods::NONE }, Mods { shift: true, ..Mods::NONE });
+    let k = |k, m| Event::Key(k, m);
+    assert_eq!(tasti(b"\x1b[A\x1b[1;5C\x1bOP\x1b[21;2~\x1b[Z\x1b"), [k(Key::Up, Mods::NONE), k(Key::Right, ctrl), k(Key::F(1), Mods::NONE), k(Key::F(10), shift), k(Key::Tab, shift), k(Key::Esc, Mods::NONE)]);
+    assert_eq!(tasti("è\r\n\x13\x1bx\x7f".as_bytes()), [k(Key::Char('è'), Mods::NONE), k(Key::Enter, Mods::NONE), k(Key::Char('s'), ctrl), k(Key::Char('x'), alt), k(Key::Backspace, Mods::NONE)]);
 }

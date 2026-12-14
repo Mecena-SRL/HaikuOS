@@ -5,6 +5,7 @@ extern crate alloc;
 
 pub mod art;
 pub mod art_gpu;
+pub mod celle;
 pub mod config;
 pub mod geom;
 pub mod icons;

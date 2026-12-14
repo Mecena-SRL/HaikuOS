@@ -37,10 +37,12 @@ Console. Un tablet con tastiera e mouse diventa scrivania.
 | Indietro | Esc | gesto dal bordo, ‹ | B | Esc |
 | Menu dell'oggetto | clic destro, tasto Menu | tocco lungo | tenere A | Maiusc+F10 |
 | ☰ dell'app | clic sul ☰ | tocco sul ☰ | Start | F10 |
-| Cerca | Super+Spazio | scrivere nell'Indice | Select | Ctrl+Spazio, Spazio |
+| Cerca | Super+Spazio | scrivere nell'Indice | Select | Ctrl+Spazio e scrivere |
 | Sistema e Indice | Super | gesto dal basso | tenere B | Ctrl+Spazio |
 
-Nel terminale Super non arriva: Ctrl+Spazio fa le sue veci (Ctrl+Spazio, L = Super+L).
+Nel terminale Super non arriva: Ctrl+Spazio apre l'Indice (come Super da solo); le combinazioni con
+Super si trovano in Cerca e nel menu del foglio (Alt+Spazio). F10 è il ☰ anche dove l'app lo usa
+(File: «Nuova cartella…» resta nel ☰).
 
 ## Nel codice
 
@@ -68,12 +70,38 @@ Secondo passo (fatto):
   arriva alla scrivania come tasti (regola per i driver, ancora da scrivere): croce = frecce, A = Invio, tenere A = tasto Menu, B = Esc, tenere B =
   Super (Indice), Start = Alt da solo (☰), Select = Super+Spazio (Cerca), L/R = Alt+Maiusc+Tab/Alt+Tab.
 
-Prossimo passo: resa a caratteri (la pittura registra anche una griglia di celle, mandata sulla
-seriale; F10 ☰, Maiusc+F10 menu, Ctrl+Spazio Indice). Da fare poi: gesti del tocco (Indietro dal
-bordo, tocco lungo), fuoco ben visibile anche dentro le app per la TV.
+Terzo passo (fatto): il terminale.
+
+- `Ingressi::celle` → `Forma::Terminale` (sempre, anche se nelle Impostazioni c'è un'altra forma) e
+  `Theme::celle` (un corpo, righe, intestazione e barre alte una cella, angoli dritti). Sfondo a
+  tinta unita: poche sequenze sulla linea.
+- `desk/src/celle.rs`: griglia di celle 8×16 (640×384 punti = 80×24). La scrivania disegna come
+  sempre; `Painter::text_ex` mette le lettere nelle celle invece che nei pixel (`Fonts::celle`,
+  `Fonts::width` = 8 punti per lettera, così tutte le misure seguono la griglia) e segna il pixel al
+  centro della cella; se alla fine quel pixel è cambiato, qualcosa disegnato dopo ha coperto la lettera
+  (menu sopra un foglio, fogli uno sull'altro). Lo sfondo di una cella è il pixel al suo centro.
+- `draw_sym`: nel terminale ogni segno è una lettera (`GLIFI`: ← → ⌂ ≡ × ✓ ≋ …, presenti in
+  JetBrains Mono e DejaVu Sans Mono).
+- `Celle::ansi(prev)`: solo le celle cambiate, colori a 24 bit, cursore nascosto. `celle::tasti`:
+  tasti VT100/xterm → eventi (frecce, F1-F12, Ctrl, Alt, UTF-8); Ctrl+Spazio = Super da solo (Indice),
+  F10 = Alt da solo (☰). Esc alla fine dei byte letti è Esc: chi legge la linea aspetta qualche ms
+  prima di passarli.
+- Righe allineate alle celle nel menu (`menu_layout`) e nell'Indice (`indice_rows`, due celle). Senza
+  puntatore la scelta del menu parte dalla prima voce. Menu più alti dello schermo (terminale, PSP):
+  la lista scorre con le frecce (`menu_top`).
+- Le misure del testo durante il disegno (`bar_items`, `gbar`, `status_rects`, `menu_layout`) usano
+  i caratteri del pittore (`Desk::measure` fuori dal disegno): niente più lettere rifatte a ogni
+  fotogramma in una cache vuota.
+
+Prossimo passo: il kernel senza grafica (seriale) usa la scrivania in caratteri. Da fare poi: gesti
+del tocco (Indietro dal bordo, tocco lungo), fuoco ben visibile anche dentro le app per la TV.
 
 Prove: `desk/tests/desk.rs` `la_forma_segue_schermo_e_ingressi`,
-`sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu`; anteprime `preview W H DIR forme`
+`sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu`,
+`il_terminale_disegna_la_scrivania_a_caratteri`; anteprime `preview W H DIR forme` e
+`preview 640 384 DIR terminale` (PNG della griglia e `.ans` da mandare a un terminale vero)
 (con `HAIKU_TOUCH=1` per il tocco, `HAIKU_PAD=1` per la console) a 360×720, 768×1024, 1280×800, 480×272; schermate
-`design/screens/identity/forme-*.png` (`forme-psp-kernel.png` dal kernel in QEMU). PSP simulata alle 12:
-riapertura 673 ms per 9 app (667 dopo il primo passo, 713 prima), PC 378 ms come prima.
+`design/screens/identity/forme-*.png` (`forme-psp-kernel.png` dal kernel in QEMU, `forme-terminale*.png`
+dalla griglia di caratteri; il `.ans` letto da un emulatore di terminale dà la stessa schermata). PSP simulata alle 12:
+riapertura 579 ms per 9 app dopo il terzo passo (673 dopo il secondo, 713 prima delle forme: le misure
+del testo non rifanno più le lettere a ogni fotogramma), PC 378 ms come prima.

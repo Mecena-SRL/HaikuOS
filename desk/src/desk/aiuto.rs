@@ -123,7 +123,10 @@ impl Desk {
         if matches!(self.overlay, Overlay::Menu(_) | Overlay::Context) && self.menu_owner == Some(self.wins[i].id) {
             return vec![("↑ ↓", "Scorri"), ("Invio", "Scegli"), ("Esc", "Chiudi")];
         }
-        // Col tocco niente tasti da ricordare: restano eco e stato. Col pad, i suoi tasti.
+        // Col tocco niente tasti da ricordare: restano eco e stato. Col pad e nel terminale, i loro.
+        if self.ingressi.celle {
+            return vec![("F10", "Menu"), ("Ctrl+Spazio", "Indice"), ("Esc", "Indietro")];
+        }
         if self.ingressi.tocco {
             return Vec::new();
         }

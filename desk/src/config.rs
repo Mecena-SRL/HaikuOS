@@ -63,6 +63,8 @@ pub enum Forma {
     Telefono,
     /// Pad senza puntatore: TV e palmari.
     Console,
+    /// Caratteri su un terminale (`celle.rs`): la scrivania intera, una cella 8×16 per lettera.
+    Terminale,
 }
 
 /// Ingressi presenti, detti dal kernel: decidono forma e misure.
@@ -71,19 +73,23 @@ pub struct Ingressi {
     pub tocco: bool,
     pub pad: bool,
     pub puntatore: bool,
+    /// Terminale a caratteri: uscita ANSI e tasti del terminale al posto di schermo e tastiera.
+    pub celle: bool,
 }
 
 impl Default for Ingressi {
     fn default() -> Self {
-        Ingressi { tocco: false, pad: false, puntatore: true }
+        Ingressi { tocco: false, pad: false, puntatore: true, celle: false }
     }
 }
 
 impl Forma {
     /// Classi di finestra di Android: telefono sotto 600 punti, tablet fino a 840, poi scrivania;
-    /// il solo pad fa la console, il solo tocco al massimo il tablet.
+    /// il solo pad fa la console, il solo tocco al massimo il tablet, il terminale è sempre terminale.
     pub fn scegli(w: i32, i: Ingressi) -> Forma {
-        if i.pad && !i.puntatore && !i.tocco {
+        if i.celle {
+            Forma::Terminale
+        } else if i.pad && !i.puntatore && !i.tocco {
             Forma::Console
         } else if w < 600 {
             Forma::Telefono
@@ -100,7 +106,7 @@ impl Forma {
     }
 
     pub fn nome(self) -> &'static str {
-        ["Automatica", "Scrivania", "Tablet", "Telefono", "Console"][self as usize]
+        ["Automatica", "Scrivania", "Tablet", "Telefono", "Console", "Terminale"][self as usize]
     }
 }
 

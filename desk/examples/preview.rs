@@ -18,6 +18,30 @@ fn shot(d: &mut Desk, dir: &str, name: &str) {
     eprintln!("{name}: {ms} ms");
 }
 
+/// Terminale (docs/forme.md): la griglia di caratteri come la mostrerebbe un terminale (celle 16×32,
+/// JetBrains Mono) e le sequenze ANSI vere in `.ans` (`cat` in un terminale a 24 bit).
+fn cells(d: &mut Desk, dir: &str, name: &str) {
+    use haiku_desk::geom::Rect;
+    use haiku_desk::text::{Face, Fonts, Weight};
+    d.settle();
+    let (w, h) = (d.dw as usize, d.dh as usize);
+    let mut buf = vec![0u32; w * h];
+    d.frame(&mut buf, w);
+    let g = d.celle().expect("terminale");
+    std::fs::write(format!("{dir}/{name}_{}x{}.ans", g.w, g.h), g.ansi(None)).unwrap();
+    let (cw, ch) = (16, 32);
+    let (iw, ih) = ((g.w * cw) as usize, (g.h * ch) as usize);
+    let mut img = vec![0u32; iw * ih];
+    let mut fonts = Fonts::new();
+    let mut p = haiku_desk::paint::Painter::new(&mut img, iw as i32, ih as i32, iw, 256, Some(&mut fonts));
+    for k in 0..g.ch.len() {
+        let (x, y) = (k as i32 % g.w * cw, k as i32 / g.w * ch);
+        p.fill(Rect::new(x, y, cw, ch), g.bg[k] | 0xFF00_0000);
+        p.text_ex(x, y + 1, 25, &g.ch[k].to_string(), g.fg[k] | 0xFF00_0000, Face::Mono, Weight::Regular);
+    }
+    png::write(&format!("{dir}/{name}_{}x{}.png", g.w, g.h), iw, ih, &img);
+}
+
 fn files_of(d: &mut Desk, id: u32) -> &mut Files {
     let a = d.app_of(id).unwrap();
     unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut Files) }
@@ -51,11 +75,11 @@ fn main() {
         let mut d = Desk::new(w, h, scale);
         // HAIKU_TOUCH: schermo a tocco senza mouse (forme tablet e telefono, docs/forme.md).
         if std::env::var("HAIKU_TOUCH").is_ok() {
-            d.set_inputs(haiku_desk::config::Ingressi { tocco: true, pad: false, puntatore: false });
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: true, pad: false, puntatore: false, celle: false });
         }
         // HAIKU_PAD: solo pad, come una TV o un palmare (forma console).
         if std::env::var("HAIKU_PAD").is_ok() {
-            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: true, puntatore: false });
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: true, puntatore: false, celle: false });
         }
         d.set_time(Time { year: 2026, month: 12, day: 1, hour, min: 30, sec: 0 });
         d.tick(1000);
@@ -753,6 +777,23 @@ fn main() {
         d.open(AppKind::Files, None);
         d.open(AppKind::Preview, Some(img));
         shot(&mut d, &dir, "forme_anteprima");
+    }
+    if want("terminale") {
+        // La scrivania intera in caratteri: `preview 640 384 DIR terminale` = 80×24 celle.
+        let mut d = new(10);
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        d.open(AppKind::Files, None);
+        cells(&mut d, &dir, "terminale");
+        // F10 come lo manda un terminale: il ☰ del foglio davanti.
+        for e in haiku_desk::celle::tasti(b"\x1b[21~") {
+            d.event(e);
+        }
+        cells(&mut d, &dir, "terminale_menu");
+        // Ctrl+Spazio: l'Indice.
+        for e in haiku_desk::celle::tasti(b"\x1b\x00") {
+            d.event(e);
+        }
+        cells(&mut d, &dir, "terminale_indice");
     }
     if want("night") {
         // La sera la carta si scalda; lo scuro (la notte) resta a scelta.

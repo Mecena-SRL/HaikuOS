@@ -46,6 +46,8 @@ pub struct Fonts {
     comic: Option<Font>,
     script: Option<Font>,
     cache: BTreeMap<u64, Glyph>,
+    /// Terminale: il testo va nelle celle, una lettera per cella (`celle.rs`).
+    pub celle: Option<crate::celle::Celle>,
 }
 
 impl Default for Fonts {
@@ -64,7 +66,13 @@ impl Fonts {
             comic: Font::parse(COMIC),
             script: Font::parse(SCRIPT),
             cache: BTreeMap::new(),
+            celle: None,
         }
+    }
+
+    /// Senza caratteri: tiene il posto di quelli veri mentre la scrivania disegna.
+    pub const fn empty() -> Fonts {
+        Fonts { ui: None, title: None, mono: None, typewriter: None, comic: None, script: None, cache: BTreeMap::new(), celle: None }
     }
 
     fn font(&self, f: Face) -> Option<&Font> {
@@ -221,6 +229,9 @@ impl Fonts {
 
     /// Larghezza in pixel di `s` a `px`.
     pub fn width(&mut self, face: Face, px: i32, weight: Weight, s: &str) -> i32 {
+        if self.celle.is_some() {
+            return s.chars().count() as i32 * crate::celle::CW;
+        }
         let mut w = 0;
         for ch in s.chars() {
             if let Some(g) = self.glyph(face, ch, px, weight) {

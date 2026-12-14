@@ -147,6 +147,13 @@ impl Theme {
         self.bar_h = self.bar_h.max(28);
     }
 
+    /// Terminale: tutto sulla griglia di celle 8×16 (`celle.rs`): un solo corpo, righe, intestazione
+    /// e barre alte una cella, angoli dritti.
+    pub fn celle(&mut self) {
+        (self.u, self.fs, self.fs_small, self.fs_title, self.radius) = (8, 13, 13, 13, 0);
+        (self.row_h, self.head_h, self.bar_h, self.title_h) = (16, 16, 16, 16);
+    }
+
     /// Testo bianco o scuro sopra il colore `bg`.
     pub fn on(&self, bg: Color) -> Color {
         if luma(bg) > 160 {

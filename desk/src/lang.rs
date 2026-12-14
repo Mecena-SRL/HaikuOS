@@ -218,6 +218,7 @@ const EN: &[(&str, &str)] = &[
     ("Ctrl Maiusc S", "Ctrl Shift S"),
     ("Ctrl Maiusc T", "Ctrl Shift T"),
     ("Ctrl Maiusc Z", "Ctrl Shift Z"),
+    ("Ctrl+Spazio", "Ctrl+Space"),
     ("Ctrl+↑ Mission Control, Ctrl+←/→ scrivania, Ctrl+1…9 salta", "Ctrl+↑ Mission Control, Ctrl+←/→ desktop, Ctrl+1…9 jump"),
     ("Da qui", "From here"),
     ("Data di modifica", "Date modified"),
