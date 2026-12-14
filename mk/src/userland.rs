@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::bus::Bus;
 use crate::ledger::{Ledger, Res};
-use crate::sandbox::{draw_with_data, input_with, AppManifest, Call, Deny, Keys, Reply, Sandboxes, Screen, CALL_BYTES};
+use crate::sandbox::{draw_with_data, input_with, AppManifest, Call, Deny, Keys, Reply, Sandboxes, Screen, CALL_BYTES, KEY_FILE, MAX_FILE};
 
 pub const PAGE: usize = 4096;
 /// Slot dell'app di prova a un solo thread.
@@ -248,6 +248,17 @@ impl Screen for Windows {
     }
 }
 
+/// Una richiesta `File` in attesa per app e la sua risposta. Il kernel le serve fuori dalla
+/// trappola (`Monolith::file_req`, `file_answer`): l'app non tocca mai il disco.
+pub struct FileBox {
+    /// op, h, off; `op` 0 = nessuna richiesta.
+    pub req: (u8, u8, u32),
+    pub n: u16,
+    pub data: [u8; MAX_FILE as usize],
+    pub out_n: u16,
+    pub out: [u8; MAX_FILE as usize],
+}
+
 /// Tasti per app, 16 in coda ciascuna: se la coda è piena il tasto nuovo si perde.
 pub struct KeyQueue([([u32; 16], u8, u8); MAX_APPS]);
 
@@ -288,11 +299,12 @@ pub struct Monolith {
     pub keys: KeyQueue,
     /// Ora per `Time` (ms dall'avvio, secondi del giorno, data): la aggiorna il kernel.
     pub clock: (u32, u32, [u8; 3]),
+    pub files: [FileBox; MAX_APPS],
 }
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]) }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }) }
     }
 
     /// Come `new`, ma scritto direttamente in `*p`: le finestre (~150 KB) non passano dallo stack,
@@ -308,11 +320,15 @@ impl Monolith {
         addr_of_mut!((*p).win).write_bytes(0, 1);
         addr_of_mut!((*p).keys).write_bytes(0, 1);
         addr_of_mut!((*p).clock).write((0, 0, [0; 3]));
+        addr_of_mut!((*p).files).write_bytes(0, 1);
     }
 
     /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
     pub fn launch(&mut self, app: u8, m: &AppManifest) -> bool {
         self.keys.clear(app);
+        if let Some(f) = self.files.get_mut(app as usize) {
+            f.req.0 = 0;
+        }
         self.sb.launch(&mut self.q, &mut self.bus, app, m).is_ok()
     }
 
@@ -339,6 +355,28 @@ impl Monolith {
                 draw_with_data(&self.sb, &mut self.win, app, c, page)
             }
             Some(Call::Input) => input_with(&self.sb, &mut self.keys, app),
+            Some(Call::File { op, h, off, len }) if self.sb.caps(app).is_some() && len <= MAX_FILE => {
+                let page = sp.bytes(sp.data_va(), sp.data * PAGE, true).unwrap_or(&mut []);
+                let f = &mut self.files[app as usize];
+                match op {
+                    0 => match page.get_mut(..f.out_n as usize) {
+                        Some(p) => {
+                            p.copy_from_slice(&f.out[..f.out_n as usize]);
+                            Reply::Data(f.out_n)
+                        }
+                        None => Reply::Denied(Deny::BadCall),
+                    },
+                    1 | 2 => match page.get(..len as usize) {
+                        Some(d) => {
+                            f.data[..d.len()].copy_from_slice(d);
+                            (f.req, f.n) = ((op, h, off), len);
+                            Reply::Ok
+                        }
+                        None => Reply::Denied(Deny::BadCall),
+                    },
+                    _ => Reply::Denied(Deny::BadCall),
+                }
+            }
             Some(Call::Time) if self.sb.caps(app).is_some() => Reply::Time { ms: self.clock.0, day_s: self.clock.1, date: self.clock.2 },
             Some(c) => self.sb.handle(&mut self.q, app, c),
             None => Reply::Denied(Deny::BadCall),
@@ -347,6 +385,22 @@ impl Monolith {
             out.copy_from_slice(&r.encode());
         }
         (0, call == Some(Call::Exit))
+    }
+
+    /// Richiesta `File` in attesa di `app` (op, h, off, byte), tolta dalla coda.
+    pub fn file_req(&mut self, app: u8) -> Option<(u8, u8, u32, &[u8])> {
+        let f = self.files.get_mut(app as usize)?;
+        let (op, h, off) = core::mem::replace(&mut f.req, (0, 0, 0));
+        (op != 0).then(|| (op, h, off, &f.data[..f.n as usize]))
+    }
+
+    /// Risposta a `File` (`None` = errore): l'app la prende con `op` 0 dopo il tasto `KEY_FILE`.
+    pub fn file_answer(&mut self, app: u8, r: Option<&[u8]>) {
+        let Some(f) = self.files.get_mut(app as usize) else { return };
+        let n = r.map_or(0, |d| d.len().min(MAX_FILE as usize));
+        f.out[..n].copy_from_slice(&r.unwrap_or(&[])[..n]);
+        f.out_n = n as u16;
+        self.keys.push(app, KEY_FILE | if r.is_some() { n as u32 } else { 0xFFFF });
     }
 
     /// Guasto dell'app: si ferma, le risorse tornano al sistema.

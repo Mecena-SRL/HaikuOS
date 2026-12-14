@@ -924,12 +924,37 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
         slots[prog as usize] = 0;
         return false;
     }
+    iso_file(prog, app);
     with_mono(|m| {
         let w = &m.win.0[app as usize];
         let n = px.len().min(w.len());
         px[..n].copy_from_slice(&w[..n]);
     });
     true
+}
+
+/// Serve la richiesta `File` dell'app, fuori dalla trappola: solo la sua cartella
+/// `/Library/Application Support/<app>/` (gli `h` dei file scelti dall'utente non ci sono ancora).
+fn iso_file(prog: u8, app: u8) {
+    let Some((op, h, off, d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
+    let n = *d.first().unwrap_or(&0) as usize;
+    let name = d.get(1..1 + n).and_then(|b| core::str::from_utf8(b).ok()).filter(|s| !s.is_empty() && !s.starts_with('.') && !s.contains('/'));
+    let r = name.filter(|_| h == 0 && crate::kfs::ready()).and_then(|name| {
+        let dir = alloc::format!("/Library/Application Support/{}", haiku_desk::apps::iso::PROGS[prog as usize].title);
+        let path = alloc::format!("{dir}/{name}");
+        let old = crate::kfs::read(&path).unwrap_or_default();
+        match op {
+            1 => Some(old.get(off.min(old.len())..).unwrap_or(&[]).to_vec()),
+            2 if off <= old.len() => {
+                let mut v = old;
+                v.truncate(off);
+                v.extend_from_slice(&d[1 + n..]);
+                crate::kfs::write_in(&dir, &path, &v).then(alloc::vec::Vec::new)
+            }
+            _ => None,
+        }
+    });
+    with_mono(|m| m.file_answer(app, r.as_deref()));
 }
 
 /// Permessi chiesti dal programma `prog` (nota `Haiku` nel suo ELF), 0 se non ne chiede.

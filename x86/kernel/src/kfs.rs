@@ -418,6 +418,13 @@ pub fn write(path: &str, data: &[u8]) -> bool {
     p.write_file(s.fs, path, data).and_then(|_| p.sync()).is_ok()
 }
 
+/// Come `write`, creando prima la cartella `dir` se manca.
+pub fn write_in(dir: &str, path: &str, data: &[u8]) -> bool {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    p.mkdir_all(s.fs, dir).is_ok() && p.write_file(s.fs, path, data).and_then(|_| p.sync()).is_ok()
+}
+
 /// Copia nel pool i documenti iniziali (dal disco di avvio HAIKUFS1).
 pub fn import(files: &[(&str, &str)]) -> usize {
     let s = st();

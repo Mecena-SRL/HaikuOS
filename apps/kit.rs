@@ -92,6 +92,8 @@ pub const K_PGDN: u32 = K_UP + 5;
 /// Voce del ☰ scelta (`| id`) e modificatori sui tasti, come `haiku_mk::sandbox`.
 pub const K_MENU: u32 = 0x4000_0000;
 pub const K_CTRL: u32 = 1 << 24;
+/// Risposta di un file pronta: `K_FILE | n`, `0xFFFF` errore.
+pub const K_FILE: u32 = 0x1000_0000;
 
 /// Comandi di disegno scritti all'inizio della pagina dati, poi mandati con `Paint`.
 pub struct Cmds<'a> {
@@ -175,6 +177,34 @@ impl Cmds<'_> {
     }
     pub fn declare(&mut self, reply: &mut [u8; 16]) {
         self.flush(11, reply);
+    }
+    /// File `name` nella cartella dell'app: `write` scrive `data` da `off` (0 = da capo),
+    /// altrimenti legge da `off`. La risposta arriva come tasto `K_FILE`.
+    pub fn file(&mut self, write: bool, name: &[u8], off: u32, data: &[u8], reply: &mut [u8; 16]) {
+        self.n = 0;
+        self.put(&[name.len() as u8]);
+        self.put(name);
+        self.put(data);
+        let (o, n) = (off.to_le_bytes(), (self.n as u16).to_le_bytes());
+        call(&[12, 1 + write as u8, 0, o[0], o[1], o[2], o[3], n[0], n[1], 0, 0, 0], reply);
+        self.n = 0;
+    }
+    /// Aspetta la risposta del file (i tasti nel frattempo si perdono): byte letti all'inizio
+    /// di `b`, `None` se il file non c'è o il disco non risponde.
+    pub fn file_wait(&mut self, reply: &mut [u8; 16]) -> Option<usize> {
+        loop {
+            call(&INPUT, reply);
+            let k = u32_at(reply, 1);
+            if reply[0] != 0x85 {
+                call(&IDLE, reply);
+            } else if k & 0xF000_0000 == K_FILE {
+                if k & 0xFFFF == 0xFFFF {
+                    return None;
+                }
+                call(&[12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], reply);
+                return Some(u16::from_le_bytes([reply[1], reply[2]]) as usize);
+            }
+        }
     }
 }
 
