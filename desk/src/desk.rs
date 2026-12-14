@@ -156,9 +156,11 @@ pub fn weekday(y: u32, m: u32, d: u32) -> usize {
     ((y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d) % 7) as usize
 }
 
-/// App a finestra unica: riaprirle riporta davanti quella che c'è.
+/// App a finestra unica: riaprirle riporta davanti quella che c'è. Anche le app isolate: un
+/// programma fuori dal kernel ha una sola finestra.
 fn single(k: AppKind) -> bool {
     matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music)
+        || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k)
 }
 
 /// Copia dei pixel del dispositivo in `r` (ritagliato allo schermo disegnabile).
@@ -630,6 +632,7 @@ impl Desk {
             AppKind::Browser => Box::new(apps::web::Web::new()),
             AppKind::Calendar if apps::iso::ready() => Box::new(apps::iso::Iso::new(4)),
             AppKind::Contacts if apps::iso::ready() => Box::new(apps::iso::Iso::new(5)),
+            AppKind::Mail if apps::iso::ready() => Box::new(apps::iso::Iso::new(6)),
             AppKind::Calendar => Box::new(apps::calendar::Calendar::new()),
             AppKind::Clock if apps::iso::ready() => Box::new(apps::iso::Iso::new(2)),
             AppKind::Clock => Box::new(apps::clock::Clock::new()),

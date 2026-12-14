@@ -21,13 +21,14 @@ pub struct Prog {
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
 }
-pub const PROGS: [Prog; 6] = [
+pub const PROGS: [Prog; 7] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
     Prog { title: "Calcolatrice", w: 300, h: 430, kind: AppKind::Calculator, vec: true },
     Prog { title: "Orologio", w: 360, h: 360, kind: AppKind::Clock, vec: true },
     Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
     Prog { title: "Calendario", w: 640, h: 480, kind: AppKind::Calendar, vec: true },
     Prog { title: "Contatti", w: 560, h: 500, kind: AppKind::Contacts, vec: true },
+    Prog { title: "Posta", w: 760, h: 540, kind: AppKind::Mail, vec: true },
 ];
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 const KEY_CLICK: u32 = 0x2000_0000;
@@ -290,7 +291,7 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8])
                 };
                 let wt = if c[9] & 1 != 0 { crate::text::Weight::Bold } else { crate::text::Weight::Regular };
                 let s = core::str::from_utf8(&c[11..11 + c[10] as usize]).unwrap_or("?");
-                let s = crate::lang::tr(s);
+                let s = if c[9] & 4 != 0 { s } else { crate::lang::tr(s) };
                 if c[9] & 2 != 0 {
                     let tw = p.text_w_ex(size, s, crate::text::Face::Ui, wt);
                     p.text_ex(x + w - tw, y, size, s, col(c[8]), crate::text::Face::Ui, wt);
@@ -311,8 +312,40 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8])
                 p.circle(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, col(c[6]));
                 c = &c[7..];
             }
+            (5, 13..) if c.len() >= 13 + u(c, 11) as usize => {
+                let n = u(c, 11) as usize;
+                let s = core::str::from_utf8(&c[13..13 + n]).unwrap_or("?");
+                let size = if c[9] == 0 { th.fs } else { c[9] as i32 };
+                paragraph(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), size, s, col(c[10]));
+                c = &c[13 + n..];
+            }
             _ => return,
         }
+    }
+}
+
+/// Testo dell'app (non tradotto) a capo per parole dentro `r`; `\n` va a capo. Le righe che
+/// escono da `r` non si disegnano.
+fn paragraph(p: &mut Painter, r: Rect, size: i32, s: &str, col: crate::geom::Color) {
+    let (lh, mut y) = (size * 3 / 2, r.y);
+    for par in s.split('\n') {
+        let mut line = String::new();
+        for w in par.split(' ') {
+            if !line.is_empty() && p.text_w(size, &line) + p.text_w(size, w) > r.w {
+                if y + lh > r.b() {
+                    return;
+                }
+                p.text(r.x, y, size, line.trim_end(), col);
+                (y, line) = (y + lh, String::new());
+            }
+            line.push_str(w);
+            line.push(' ');
+        }
+        if y + lh > r.b() {
+            return;
+        }
+        p.text(r.x, y, size, line.trim_end(), col);
+        y += lh;
     }
 }
 

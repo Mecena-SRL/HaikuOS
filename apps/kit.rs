@@ -121,7 +121,8 @@ impl Cmds<'_> {
     pub fn text(&mut self, x: u16, y: u16, w: u16, size: u8, c: u8, bold: bool, s: &[u8]) {
         self.text_st(x, y, w, size, c, bold as u8, s);
     }
-    /// Come `text` con lo stile intero: bit 0 grassetto, bit 1 allineato a destra in `w`.
+    /// Come `text` con lo stile intero: bit 0 grassetto, bit 1 allineato a destra in `w`, bit 2
+    /// non tradurre (contenuto dell'utente).
     pub fn text_st(&mut self, x: u16, y: u16, w: u16, size: u8, c: u8, st: u8, s: &[u8]) {
         if self.n + 11 + s.len() <= self.b.len() {
             self.xy(2, x, y, w);
@@ -139,6 +140,16 @@ impl Cmds<'_> {
             let h = h.to_le_bytes();
             self.put(&[h[0], h[1], main as u8, label.len() as u8]);
             self.put(label);
+        }
+    }
+    /// Testo lungo a capo per parole in `w`x`h` (lo va a capo la scrivania, coi suoi font);
+    /// `size` 0 normale. Non tradotto: è contenuto dell'utente.
+    pub fn para(&mut self, x: u16, y: u16, w: u16, h: u16, size: u8, c: u8, s: &[u8]) {
+        if self.n + 13 + s.len() <= self.b.len() {
+            self.xy(5, x, y, w);
+            let (h, n) = (h.to_le_bytes(), (s.len() as u16).to_le_bytes());
+            self.put(&[h[0], h[1], size, c, n[0], n[1]]);
+            self.put(s);
         }
     }
     pub fn circle(&mut self, x: u16, y: u16, r: u8, c: u8) {

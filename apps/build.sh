@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 # Le opzioni -Z servono il compilatore stabile con RUSTC_BOOTSTRAP (solo per le app).
 x86="-C relocation-model=pie -Zcf-protection=branch"
 arm="-C relocation-model=pie -Zbranch-protection=bti,pac-ret -Cunsafe-allow-abi-mismatch=branch-protection"
-for app in ciao punto calc orologio dizionario calendario contatti; do
+for app in ciao punto calc orologio dizionario calendario contatti posta; do
     for t in x86_64 aarch64; do
         if [ "$t" = x86_64 ]; then f="$x86"; else f="$arm"; fi
         # Con `alloc` su ARM64 la libreria già pronta non è PIC: si ricompila (`rustup component add rust-src`).

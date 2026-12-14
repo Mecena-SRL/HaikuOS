@@ -60,6 +60,8 @@ pub struct Ps2 {
     e0: bool,
     pub mods: Mods,
     caps: bool,
+    /// Alt Gr (E0 38) tenuto: terzo livello del layout italiano (@ # [ ] €).
+    altgr: bool,
     pkt: [u8; 4],
     n: usize,
     /// Pacchetti del mouse a 4 byte (IntelliMouse con rotella).
@@ -86,7 +88,7 @@ const US: [(u8, char, char); 47] = [
 
 impl Ps2 {
     pub const fn new() -> Ps2 {
-        Ps2 { e0: false, mods: Mods::NONE, caps: false, pkt: [0; 4], n: 0, wheel: false, buttons: 0 }
+        Ps2 { e0: false, mods: Mods::NONE, caps: false, altgr: false, pkt: [0; 4], n: 0, wheel: false, buttons: 0 }
     }
 
     /// Byte dalla tastiera (set 1, layout italiano).
@@ -108,6 +110,10 @@ impl Ps2 {
         };
         if let Some(k) = m {
             let v = !up;
+            if (e0, code) == (true, 0x38) {
+                self.altgr = v;
+                return None;
+            }
             match k {
                 0 => self.mods.shift = v,
                 1 => self.mods.ctrl = v,
@@ -155,6 +161,13 @@ impl Ps2 {
                 // Tastierino numerico (Bloc Num acceso).
                 0x37 => Key::Char('*'),
                 0x47..=0x53 => Key::Char(b"789-456+1230."[code as usize - 0x47] as char),
+                0x27 | 0x28 | 0x1A | 0x1B | 0x12 if self.altgr => Key::Char(match code {
+                    0x27 => '@',
+                    0x28 => '#',
+                    0x1A => '[',
+                    0x1B => ']',
+                    _ => '€',
+                }),
                 _ => {
                     let (_, lo, hi) = *US.iter().find(|(c, _, _)| *c == code)?;
                     let shift = self.mods.shift ^ (self.caps && lo.is_ascii_alphabetic());

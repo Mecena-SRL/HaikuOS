@@ -113,7 +113,7 @@ fn field(d: &mut Cmds, x: u16, y: u16, w: u16, t: &str, hint: &[u8], on: bool) {
         b[..t.len()].copy_from_slice(t.as_bytes());
         let n = t.len() + on as usize;
         b[t.len()] = b'|';
-        d.text(x + 9, y + 7, 0, 0, T_TEXT, false, &b[..n]);
+        d.text_st(x + 9, y + 7, 0, 0, T_TEXT, 4, &b[..n]);
     }
 }
 
@@ -128,7 +128,7 @@ fn paint(d: &mut Cmds, s: &St) {
         if s.sel == Some(id) {
             d.rect(12, y, LW - 12, ROW - 2, 6, T_SEL);
         }
-        d.text(22, y + 5, 0, 0, T_TEXT, true, c.name.as_bytes());
+        d.text_st(22, y + 5, 0, 0, T_TEXT, 5, c.name.as_bytes());
         d.text(22, y + 23, 0, 0, T_TEXT2, false, c.phones.first().map_or(&b""[..], |p| p.as_bytes()));
     }
     d.text(FX, 14, 0, 0, T_TEXT2, true, b"Nuovo contatto");
