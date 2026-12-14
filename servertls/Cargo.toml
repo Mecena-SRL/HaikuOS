@@ -11,6 +11,7 @@ rustls = { version = "0.23", default-features = false }
 rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }
 
 [dev-dependencies]
+haiku-server = { path = "../server" }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12", "std"] }
 
