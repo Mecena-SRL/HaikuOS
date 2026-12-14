@@ -380,7 +380,7 @@ pub struct MenuItem {
     pub sym: Option<Sym>,
     /// Voce dell'elenco dei verbi (`verbs.rs`): spiegazione e sinonimi.
     pub verb: u8,
-    /// Direzione nella rosa dei verbi (0 su, in senso orario; `verbs::NONE` = nessuna).
+    /// Verbo del sistema e suo posto fisso nel menu di un oggetto (`verbs::dir`; `verbs::NONE` = dell'app).
     pub dir: u8,
 }
 
@@ -414,30 +414,6 @@ impl MenuItem {
     pub fn is_sep(&self) -> bool {
         self.label.is_empty()
     }
-    /// Direzione scelta dall'app nella rosa (le diagonali 1, 3, 5, 7 sono sue).
-    pub fn to(mut self, d: u8) -> MenuItem {
-        self.dir = d;
-        self
-    }
-}
-
-/// Rosa dei verbi (docs/carta-e-luce.md §4): indice della voce per direzione, in senso orario da su.
-/// Le dritte vengono dai verbi del sistema; le diagonali libere prendono, in ordine, le voci
-/// dell'app senza direzione, mai quelle irreversibili.
-pub fn rose(items: &[MenuItem]) -> [Option<usize>; 8] {
-    let mut s = [None; 8];
-    for (i, it) in items.iter().enumerate() {
-        if let Some(d) = s.get_mut(it.dir as usize) {
-            d.get_or_insert(i);
-        }
-    }
-    let mut free = items.iter().enumerate().filter(|(_, it)| it.enabled && !it.is_sep() && it.dir == crate::verbs::NONE && !crate::verbs::irreversible(it.verb)).map(|(i, _)| i);
-    for d in [1, 3, 5, 7] {
-        if s[d].is_none() {
-            s[d] = free.next();
-        }
-    }
-    s
 }
 
 pub type Menu = (&'static str, Vec<MenuItem>);
@@ -499,11 +475,11 @@ pub trait App {
         Vec::new()
     }
     fn menu(&mut self, _cx: &mut Ctx, _id: u16) {}
-    /// Menu contestuale al clic destro in (x, y).
     /// Punto dell'oggetto scelto, per il menu da tastiera (tasto Menu, Maiusc+F10).
     fn anchor(&self) -> Option<(i32, i32)> {
         None
     }
+    /// Menu contestuale al clic destro in (x, y).
     fn context(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) -> Option<Vec<MenuItem>> {
         None
     }
