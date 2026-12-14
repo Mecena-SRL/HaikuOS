@@ -74,14 +74,20 @@ const VERBS: &[(&str, &str, &str)] = &[
 /// Nessun verbo nell'elenco (e nessuna direzione nella rosa).
 pub const NONE: u8 = u8::MAX;
 
-/// I quattro verbi del sistema (§4), con il loro posto fisso nel menu di un oggetto: 0 «Apri» in
-/// cima e in grassetto, 2 «Invia a…» con le copie, 4 «Togli» e 6 «Informazioni» in fondo.
+/// Verbi del sistema (§4) e loro posto fisso nel menu di un oggetto, come in Windows 11: 0 «Apri» in
+/// cima e in grassetto; 1-6 nella fila di segni sopra la lista (Taglia, Copia, Incolla, Rinomina,
+/// Invia a, Sposta nel Cestino); 7 «Togli» e 8 «Informazioni» in fondo.
 pub fn dir(label: &str) -> u8 {
     match label.trim_end_matches('…') {
         "Apri" | "Nuova finestra" => 0,
-        "Invia a" => 2,
-        "Sposta nel Cestino" | "Chiudi" | "Togli dai Luoghi" | "Togli dall'Orizzonte" => 4,
-        "Informazioni" | "Proprietà" => 6,
+        "Taglia" => 1,
+        "Copia" => 2,
+        "Incolla" => 3,
+        "Rinomina" => 4,
+        "Invia a" => 5,
+        "Sposta nel Cestino" => 6,
+        "Chiudi" | "Togli dai Luoghi" | "Togli dall'Orizzonte" => 7,
+        "Informazioni" | "Proprietà" => 8,
         _ => NONE,
     }
 }
@@ -110,6 +116,6 @@ mod tests {
         assert_eq!(of(find("Apri con Anteprima")).0, of(find("Apri")).0);
         assert_eq!(of(find("Riduci miniature")).0, "Miniature più piccole");
         assert_eq!(find("Casa"), NONE);
-        assert_eq!((dir("Proprietà"), dir("Apri con Anteprima"), dir("Informazioni su HaikuOS")), (6, NONE, NONE));
+        assert_eq!((dir("Proprietà"), dir("Rinomina…"), dir("Apri con Anteprima"), dir("Copia nell'altra vista")), (8, 4, NONE, NONE));
     }
 }

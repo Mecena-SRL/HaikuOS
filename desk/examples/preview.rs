@@ -571,8 +571,9 @@ fn main() {
         shot(&mut d, &dir, "desk_finestra_sigillo");
     }
     if want("menu") {
-        // Fase 5: il menu del tasto destro (una colonna di parole, «Apri» in cima, Cestino e
-        // Proprietà in fondo), il menu del foglio dal sigillo tenuto, la schermata del sistema.
+        // Fase 5: il menu del tasto destro (fila di segni dei verbi comuni come Windows 11, poi una
+        // colonna di parole con «Apri» in cima), il menu del foglio dal sigillo tenuto, la schermata
+        // del sistema.
         use haiku_desk::input::Event;
         let mut d = new(10);
         let pics = d.fs.pictures;

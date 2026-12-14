@@ -1114,17 +1114,26 @@ fn menu_contestuale_verbi_al_loro_posto() {
         }
         panic!("nessun file");
     };
-    // Tasto Menu sul file scelto: una colonna di parole, «Apri» in cima, «Sposta nel Cestino» e
-    // «Proprietà» in fondo, al massimo 12 voci.
+    // Tasto Menu sul file scelto: in cima la fila di segni dei verbi comuni (come Windows 11), sotto
+    // una colonna di parole con «Apri» in cima e «Proprietà» in fondo; al massimo 12 voci.
     let sel = file(&mut d);
     d.key(Key::Menu, Mods::NONE);
     assert_eq!(d.overlay, Overlay::Context);
     let rows = d.menu_view();
     let labels: Vec<&str> = rows.iter().map(|r| r.1.as_str()).filter(|l| !l.is_empty()).collect();
-    assert_eq!(labels[0], "Apri");
-    assert_eq!(labels[labels.len() - 2..], ["Sposta nel Cestino", "Proprietà"]);
-    assert!(labels.contains(&"Invia a…") && labels.len() <= 12, "{:?}", labels);
-    assert!(rows.windows(2).all(|w| w[0].0.b() <= w[1].0.y && w[0].0.x == w[1].0.x), "una colonna sola");
+    let n = labels.len();
+    assert_eq!((labels[0], labels[n - 6], n <= 12), ("Apri", "Proprietà", true), "{:?}", labels);
+    assert_eq!(labels[n - 5..], ["Taglia", "Copia", "Rinomina…", "Invia a…", "Sposta nel Cestino"]);
+    let (list, row) = rows.split_at(rows.len() - 5);
+    assert!(list.windows(2).all(|w| w[0].0.b() <= w[1].0.y && w[0].0.x == w[1].0.x), "una colonna di parole");
+    assert!(row.windows(2).all(|w| w[0].0.y == w[1].0.y && w[0].0.r() < w[1].0.x) && row[0].0.b() < list[0].0.y, "fila in cima");
+    d.key(Key::Esc, Mods::NONE);
+    // Il ☰ resta una lista sola: Copia sta nella sua sezione.
+    let f = d.frame_of(id).unwrap();
+    let hh = d.th.head_h;
+    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    let rows = d.menu_view();
+    assert!(rows.iter().any(|r| r.1 == "Copia") && rows.windows(2).all(|w| w[0].0.x == w[1].0.x), "☰ senza fila");
     d.key(Key::Esc, Mods::NONE);
     // Tasto destro tenuto e trascinato: la lista e basta, nessun verbo parte da solo.
     let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();

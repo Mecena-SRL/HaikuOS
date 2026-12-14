@@ -2703,8 +2703,9 @@ impl App for Files {
                 }
                 let dir = cx.fs.node(id).is_dir();
                 self.ctx_id = dir.then_some(id);
-                // Verbi del sistema al loro posto (docs/carta-e-luce.md §4): «Apri» in cima, «Invia
-                // a…» con le copie, «Sposta nel Cestino» e «Proprietà» in fondo; al massimo 12 voci.
+                // Verbi del sistema al loro posto (docs/carta-e-luce.md §4): «Apri» in cima; Taglia,
+                // Copia, Rinomina, Invia a e Cestino nella fila di segni (come Windows 11); «Proprietà»
+                // in fondo; al massimo 12 voci.
                 let mut v = vec![MenuItem::new("Apri", "Invio", 201).sym(Sym::Folder)];
                 if dir {
                     v.push(MenuItem::new("Apri in una nuova scheda", "", 153).sym(Sym::Tabs));
@@ -2717,21 +2718,18 @@ impl App for Files {
                 if in_trash {
                     v.push(MenuItem::new("Ripristina", "", 208).sym(Sym::Back));
                 } else {
-                    v.push(MenuItem::new("Taglia", "Ctrl X", 110));
-                    v.push(MenuItem::new("Copia", "Ctrl C", 206).sym(Sym::Doc));
-                    v.push(MenuItem::new("Duplica qui", "Ctrl D", 204).sym(Sym::Plus));
-                    v.push(MenuItem::new("Rinomina…", "F2", 203).sym(Sym::Brush));
+                    v.push(MenuItem::new("Taglia", "Ctrl X", 110).sym(Sym::Cut));
+                    v.push(MenuItem::new("Copia", "Ctrl C", 206).sym(Sym::Copy));
+                    v.push(MenuItem::new("Rinomina…", "F2", 203).sym(Sym::Rename));
                     v.push(MenuItem::new("Invia a…", "", 210).sym(Sym::Share));
+                    v.push(MenuItem::new("Sposta nel Cestino", "Canc", 205).sym(Sym::Trash));
+                    v.push(MenuItem::new("Duplica qui", "Ctrl D", 204).sym(Sym::Plus));
                 }
-                v.push(MenuItem::sep());
                 if dir && !self.place_list(cx.fs).iter().any(|p| p.1 == id) {
                     v.push(MenuItem::new("Aggiungi ai Luoghi", "", 155).sym(Sym::Plus));
                 }
                 v.push(MenuItem::new("Apri il terminale qui", "F4", 141).sym(Sym::Keyboard));
                 v.push(MenuItem::sep());
-                if !in_trash {
-                    v.push(MenuItem::new("Sposta nel Cestino", "Canc", 205).sym(Sym::Trash));
-                }
                 v.push(MenuItem::new("Proprietà", "Alt Invio", 146).sym(Sym::Info));
                 Some(v)
             }
@@ -2742,7 +2740,7 @@ impl App for Files {
                 let mut v = vec![
                     MenuItem::new("Nuova cartella…", "F10", 200).sym(Sym::Folder),
                     MenuItem::new("Nuovo file di testo…", "", 166).sym(Sym::Doc),
-                    MenuItem::new("Incolla", "Ctrl V", 207).sym(Sym::Doc).enabled(!self.clip.is_empty()),
+                    MenuItem::new("Incolla", "Ctrl V", 207).sym(Sym::Paste).enabled(!self.clip.is_empty()),
                     MenuItem::sep(),
                     MenuItem::new("Icone", "", 120).sym(Sym::Grid).on(view == View::Icons),
                     MenuItem::new("Compatta", "", 121).sym(Sym::Tabs).on(view == View::Compact),

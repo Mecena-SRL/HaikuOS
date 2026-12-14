@@ -111,6 +111,10 @@ pub enum Sym {
     Sliders,
     Fullscreen,
     Eye,
+    Cut,
+    Copy,
+    Paste,
+    Rename,
 }
 
 pub struct Icons {
@@ -799,6 +803,28 @@ fn render_sym(s: Sym, n: i32) -> Mask {
             }
             Sym::Eye => {
                 shape(&mut p, r, &[Seg::M(6.0, 50.0), Seg::C(30.0, 14.0, 70.0, 14.0, 94.0, 50.0), Seg::C(70.0, 86.0, 30.0, 86.0, 6.0, 50.0), Seg::Z], c);
+            }
+            // Fila dei verbi comuni nel menu di un oggetto: forbici, due fogli, appunti, campo col cursore.
+            Sym::Cut => {
+                ring(&mut p, 28, 74, 13);
+                ring(&mut p, 72, 74, 13);
+                l(&mut p, 36, 63, 72, 10);
+                l(&mut p, 64, 63, 28, 10);
+            }
+            Sym::Copy => {
+                rbox(&mut p, 34, 30, 54, 62, 8);
+                l(&mut p, 14, 76, 14, 12);
+                l(&mut p, 14, 12, 66, 12);
+            }
+            Sym::Paste => {
+                rbox(&mut p, 16, 16, 68, 76, 8);
+                rr(&mut p, r, 34, 6, 32, 18, 5, c);
+            }
+            Sym::Rename => {
+                rbox(&mut p, 6, 32, 88, 36, 6);
+                l(&mut p, 66, 14, 66, 86);
+                l(&mut p, 56, 14, 76, 14);
+                l(&mut p, 56, 86, 76, 86);
             }
         }
     }
