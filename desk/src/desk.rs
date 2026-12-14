@@ -250,6 +250,8 @@ pub struct Desk {
     menu_owner: Option<u32>,
     /// Schermata di sistema (Ctrl+Alt+Canc): il menu sopra un velo di carta.
     menu_veil: bool,
+    /// Menu di un oggetto (tasto destro): i verbi comuni stanno in una fila di segni in cima.
+    menu_row: bool,
     right: bool,
     ctx_target: u8,
     pub query: ui::TextField,
@@ -419,6 +421,7 @@ impl Desk {
             menu_at: (0, 0),
             menu_owner: None,
             menu_veil: false,
+            menu_row: false,
             right: false,
             ctx_target: 0,
             query: ui::TextField::default(),
@@ -2361,9 +2364,8 @@ impl Desk {
         }
         if let Some((v, ax, ay, owner, up)) = self.context_at(x, y) {
             self.open_context(v, ax, ay, owner);
-            if up {
-                self.show_list(ax, ay, true);
-            }
+            self.menu_row = true;
+            self.show_list(ax, ay, up);
         }
     }
 
@@ -2382,6 +2384,7 @@ impl Desk {
         self.menu_items = items;
         self.menu_owner = owner;
         self.menu_veil = false;
+        self.menu_row = false;
         self.show_list(x, y, false);
     }
 
@@ -2946,23 +2949,35 @@ impl Desk {
 
     /// Lista del menu: solo parole (Carta e luce, regola 5), senza separatori in cima, in fondo o
     /// doppi; il tasto a destra.
-    fn menu_layout(&mut self) -> (Rect, Vec<(Rect, usize)>) {
+    /// Righe del menu (prima la lista, poi i segni della fila) e quanti segni ci sono in fondo.
+    fn menu_layout(&mut self) -> (Rect, Vec<(Rect, usize)>, usize) {
         // Sugli schermi bassi (PSP) righe strette: tutta la lista sta nello schermo.
         let fs = self.th.fs;
         let (row, gap) = if self.h < 400 { (fs + 6, 7) } else { (fs + 12, 11) };
+        // Menu di un oggetto: almeno due verbi comuni vanno nella fila di segni, in ordine fisso.
+        let mut top: Vec<usize> = (0..self.menu_items.len()).filter(|&i| self.menu_row && self.menu_items[i].enabled && (1..=6).contains(&self.menu_items[i].dir)).collect();
+        if top.len() < 2 {
+            top.clear();
+        }
+        top.sort_by_key(|&i| self.menu_items[i].dir);
+        let b = row + 8;
         let mut dummy = [0u32; 1];
         let mut p = Painter::new(&mut dummy, 1, 1, 1, 256, Some(&mut self.fonts));
-        let mut w = 180;
+        let mut w = 180.max(top.len() as i32 * (b + 4) + 8);
         for it in &self.menu_items {
             w = w.max(p.text_w_ex(fs, &it.label, crate::text::Face::Ui, Weight::Bold) + p.text_w(fs - 1, it.key) + 76);
         }
         let w = w.min(self.w - 8);
         let (x0, y0) = self.menu_at;
         let mut y = y0 + 6;
+        let btns: Vec<(Rect, usize)> = top.iter().enumerate().map(|(k, &i)| (Rect::new(x0 + 6 + k as i32 * (b + 4), y, b, b), i)).collect();
+        if !btns.is_empty() {
+            y += b + gap;
+        }
         let mut v = Vec::new();
         let mut sep = true;
         for (i, it) in self.menu_items.iter().enumerate() {
-            if it.is_sep() && sep {
+            if (it.is_sep() && sep) || top.contains(&i) {
                 continue;
             }
             sep = it.is_sep();
@@ -2974,7 +2989,9 @@ impl Desk {
             v.pop();
             y -= gap;
         }
-        (Rect::new(x0, y0, w, y + 6 - y0), v)
+        let n = btns.len();
+        v.extend(btns);
+        (Rect::new(x0, y0, w, y + 6 - y0), v, n)
     }
 
     fn menu_rect(&mut self) -> Rect {
@@ -3002,11 +3019,12 @@ impl Desk {
         let rows = self.menu_rows();
         let cur = rows.iter().position(|(r, _)| r.contains(self.mx, self.my));
         let n = rows.len();
+        let ok = |c: usize| Some(self.menu_items[rows[c].1].id).filter(|_| self.menu_items[rows[c].1].enabled && !self.menu_items[rows[c].1].is_sep());
         let pick = |from: usize, step: isize| -> Option<usize> {
             let mut i = from as isize;
             for _ in 0..n {
                 i = (i + step).rem_euclid(n as isize);
-                if !self.menu_items[i as usize].is_sep() && self.menu_items[i as usize].enabled {
+                if ok(i as usize).is_some() {
                     return Some(i as usize);
                 }
             }
@@ -3016,8 +3034,7 @@ impl Desk {
             Key::Down => pick(cur.unwrap_or(n - 1), 1),
             Key::Up => pick(cur.unwrap_or(0), -1),
             Key::Enter => {
-                if let Some(c) = cur {
-                    let id = self.menu_items[c].id;
+                if let Some(id) = cur.and_then(|c| ok(c)) {
                     self.overlay = Overlay::None;
                     self.menu_action(id);
                 }
@@ -4874,14 +4891,20 @@ impl Desk {
 
     fn paint_menu(&mut self, p: &mut Painter) {
         let th = self.th;
-        let (r, rows) = self.menu_layout();
+        let (r, rows, nb) = self.menu_layout();
         if self.menu_veil {
             p.fill(Rect::new(0, 0, self.w, self.h), fade(th.window, 230));
         }
         self.paper(p, r, 8);
         // Il primo verbo di un oggetto («Apri») è quello del doppio clic: in grassetto, come sempre.
+        let lb = rows.len() - nb;
         let first = rows.first().map(|&(_, i)| i).filter(|&i| self.overlay == Overlay::Context && self.menu_items[i].dir == 0);
-        for (rr, i) in rows {
+        if nb > 0 {
+            let ly = (rows[lb].0.b() + rows.first().map_or(r.b(), |f| f.0.y)) / 2;
+            p.fill(Rect::new(r.x + 16, ly, r.w - 32, 1), th.sep);
+        }
+        let mut tip = None;
+        for (k, (rr, i)) in rows.into_iter().enumerate() {
             let it = self.menu_items[i].clone();
             if it.is_sep() {
                 p.fill(Rect::new(rr.x + 10, rr.cy(), rr.w - 20, 1), th.sep);
@@ -4893,6 +4916,15 @@ impl Desk {
             if hot {
                 p.rrect(rr, 6, th.accent);
             }
+            // Fila di segni (come Windows 11): il nome e il tasto compaiono sopra il menu.
+            if k >= lb {
+                draw_sym(p, &mut self.icons, ROW[it.dir as usize - 1], rr.inset(rr.w / 4), fg);
+                if hot {
+                    let key = crate::lang::tr(it.key);
+                    tip = Some((rr.cx(), if key.is_empty() { it.label } else { format!("{} · {}", it.label, key) }));
+                }
+                continue;
+            }
             if it.checked {
                 draw_sym(p, &mut self.icons, Sym::Check, Rect::new(rr.x + 5, rr.cy() - 6, 12, 12), fg);
             }
@@ -4901,6 +4933,13 @@ impl Desk {
                 let kw = p.text_w(th.fs - 1, it.key);
                 p.text(rr.r() - kw - 12, y + 1, th.fs - 1, it.key, if hot { fg } else { th.text3 });
             }
+        }
+        if let Some((cx, t)) = tip {
+            let (fs, w) = (th.fs_small, p.text_w(th.fs_small, &t) + 20);
+            let ty = if r.y >= fs + 16 { r.y - fs - 14 } else { r.b() + 4 };
+            let tr = Rect::new((cx - w / 2).clamp(2, self.w - w - 2), ty, w, fs + 10);
+            p.rrect(tr, tr.h / 2, th.text);
+            p.text_center(tr, fs, &t, th.window, Weight::Medium);
         }
     }
 
@@ -5754,6 +5793,9 @@ pub type WallGen = fn(i32, i32, i32, &mut [u32]);
 
 /// Categorie del menu delle applicazioni.
 /// Categorie dell'Indice (Carta e luce, fase 3): in fila come l'XMB, le voci in colonna.
+/// Segni della fila in cima al menu di un oggetto, per posto (`verbs::dir` 1-6).
+const ROW: [Sym; 6] = [Sym::Cut, Sym::Copy, Sym::Paste, Sym::Rename, Sym::Share, Sym::Trash];
+
 const INDICE: [(&str, Sym); 6] = [("Recenti", Sym::Clock), ("Nuovo", Sym::Plus), ("App", Sym::Grid), ("Luoghi", Sym::Folder), ("Comandi", Sym::Keyboard), ("Impostazioni", Sym::Sliders)];
 
 /// «Nuovo foglio» parte dal tipo di documento, non dall'app.
