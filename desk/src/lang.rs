@@ -271,6 +271,7 @@ const EN: &[(&str, &str)] = &[
     ("Finestre ridotte nel Dock", "Minimised windows in the Dock"),
     ("Fissa sull'Orizzonte", "Pin to the Horizon"),
     ("Fogli di calcolo e formule", "Spreadsheets and formulas"),
+    ("Foglio chiuso", "Sheet closed"),
     ("Foglio di calcolo", "Spreadsheet"),
     ("Font di sistema", "System font"),
     ("Formato", "Format"),

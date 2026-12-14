@@ -68,14 +68,12 @@ impl App for Preview {
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         self.tool.clear();
-        let t = self.title(cx.fs);
         let b = (th.title_h * 6 / 10).max(14);
         let y = r.y + (r.h - b) / 2;
         let x = r.x + 8;
         let br = Rect::new(x, y, b, b);
         ui::icon_button(p, cx.icons, br, Sym::Columns, self.thumbs, &th);
         self.tool.push((br, 5));
-        p.text_fit(x + b + 10, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, &t, th.text, r.w / 3, Weight::Bold);
         let mut rx = r.r() - 10;
         for (s, id) in [(Sym::Share, 4u8), (Sym::Rotate, 3), (Sym::Plus, 1), (Sym::Minus, 2)] {
             rx -= b + 4;

@@ -93,13 +93,6 @@ impl App for Editor {
     fn typing(&self) -> bool {
         true
     }
-    fn has_toolbar(&self) -> bool {
-        true
-    }
-    fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let t = self.title(cx.fs);
-        p.text_center(r, cx.th.fs, &t, cx.th.text, Weight::Bold);
-    }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = *cx.th;
         p.fill(r, th.window);

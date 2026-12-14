@@ -538,10 +538,46 @@ fn main() {
         }
         shot(&mut d, &dir, "desk_file_dolphin_cerca");
     }
+    if want("finestra") {
+        // Fase 4: intestazione con linguetta, sigillo e angolo piegato; comandi dell'app sotto.
+        let mut d = new(10);
+        let docs = d.fs.docs;
+        let leggimi = d.fs.lookup(docs, "Leggimi.txt");
+        let f = d.open(AppKind::Files, Some(docs));
+        let t = d.open(AppKind::Terminal, None);
+        let e = d.open(AppKind::Editor, leggimi);
+        let (lw, lh) = (d.w, d.h);
+        if lw >= 900 {
+            d.set_frame(f, haiku_desk::geom::Rect::new(40, 50, lw * 55 / 100, lh * 6 / 10));
+            d.set_frame(t, haiku_desk::geom::Rect::new(lw * 45 / 100, lh * 45 / 100, lw * 45 / 100, lh * 35 / 100));
+            d.set_frame(e, haiku_desk::geom::Rect::new(lw * 30 / 100, 90, lw * 50 / 100, lh * 55 / 100));
+        }
+        d.pointer(lw / 2, lh - 40);
+        shot(&mut d, &dir, "desk_finestra");
+        // Il Terminale davanti (linguetta dell'Orizzonte), clic sul sigillo: si chiude,
+        // «Foglio chiuso · Annulla» per 8 s.
+        let r = d.horizon_tab(t).unwrap();
+        d.click(r.cx(), r.cy());
+        d.settle();
+        let ft = d.frame_of(t).unwrap();
+        let hh = d.th.head_h;
+        d.click(ft.r() - hh / 2 - 6, ft.y + hh / 2);
+        d.pointer(lw / 2, lh - 40);
+        shot(&mut d, &dir, "desk_finestra_chiusa");
+        // Sigillo tenuto premuto: il menu della finestra.
+        let fe = d.frame_of(e).unwrap();
+        d.pointer(fe.r() - hh / 2 - 6, fe.y + hh / 2);
+        d.event(haiku_desk::input::Event::Button { left: true, right: false, middle: false });
+        shot(&mut d, &dir, "desk_finestra_sigillo");
+    }
     if want("night") {
+        // La sera la carta si scalda; lo scuro (la notte) resta a scelta.
         let mut d = new(22);
         d.open(AppKind::Terminal, None);
         d.right(d.w / 2 + 200, d.h / 2 + 100);
+        shot(&mut d, &dir, "desk_sera");
+        d.cfg.mode = haiku_desk::config::Mode::Dark;
+        d.restyle();
         shot(&mut d, &dir, "desk_notte");
     }
 }

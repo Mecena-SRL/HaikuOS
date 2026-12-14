@@ -268,13 +268,6 @@ impl App for Settings {
     fn sidebar(&self) -> i32 {
         210
     }
-    fn has_toolbar(&self) -> bool {
-        true
-    }
-    fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let t = self.title(cx.fs);
-        p.text_ex(r.x + 14, r.y + (r.h - cx.th.fs_title * 5 / 4) / 2, cx.th.fs_title, &t, cx.th.text, crate::text::Face::Title, Weight::Regular);
-    }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         let sb = if r.w < 520 { 0 } else { 210 };

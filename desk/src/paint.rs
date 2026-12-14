@@ -288,6 +288,26 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Angolo piegato in alto a sinistra di `d` (pixel del dispositivo), lato `a`, solo interi
+    /// (il kernel non ha la virgola mobile): sopra la diagonale tornano i pixel `under`
+    /// (riquadro e pixel salvati prima di disegnare il foglio), sotto c'è il lembo `flap`.
+    pub fn fold(&mut self, d: Rect, a: i32, under: Option<(Rect, &[u32])>, flap: Color, line: Color) {
+        let cl = Rect::new(d.x, d.y, a, a).intersect(&self.clip);
+        for y in cl.y..cl.b() {
+            let o = y as usize * self.stride;
+            for x in cl.x..cl.r() {
+                let s = (x - d.x) + (y - d.y);
+                if s >= a {
+                    self.put(o + x as usize, flap, 255);
+                } else if s == a - 1 {
+                    self.put(o + x as usize, line, 255);
+                } else if let Some((r, px)) = under.filter(|u| u.0.contains(x, y)) {
+                    self.buf[o + x as usize] = px[((y - r.y) * r.w + (x - r.x)) as usize];
+                }
+            }
+        }
+    }
+
     pub fn circle(&mut self, cx: i32, cy: i32, rad: i32, c: Color) {
         self.rrect(Rect::new(cx - rad, cy - rad, rad * 2, rad * 2), rad, c);
     }
