@@ -1072,16 +1072,17 @@ fn intestazione_sigillo_angolo_piegato_e_annulla() {
     let t = d.now + 8000;
     d.tick(t);
     assert!(d.closed_rect().is_none());
-    // Tenuto premuto 0,4 s il sigillo apre il menu della finestra e non chiude.
+    // Tenuto premuto 0,4 s il sigillo apre il ventaglio della finestra e non chiude; rilasciato
+    // nel buco resta aperto per un clic, Esc lo chiude.
     let f = d.frame_of(a).unwrap();
     let (sx, sy) = (f.r() - hh / 2 - 6, f.y + hh / 2);
     d.pointer(sx, sy);
     d.event(Event::Button { left: true, right: false, middle: false });
     let t = d.now + 450;
     d.tick(t);
-    assert_eq!(d.overlay, Overlay::Context);
+    assert_eq!(d.overlay, Overlay::Fan);
     d.event(Event::Button { left: false, right: false, middle: false });
-    assert_eq!(d.window_ids(), vec![a]);
+    assert_eq!((d.window_ids(), d.overlay), (vec![a], Overlay::Fan));
     d.key(Key::Esc, Mods::NONE);
     // L'angolo piegato in alto a sinistra posa il foglio sull'Orizzonte.
     d.click(f.x + 8, f.y + 8);
@@ -1095,6 +1096,96 @@ fn intestazione_sigillo_angolo_piegato_e_annulla() {
     let s2 = d.open(AppKind::Settings, None);
     d.reopen_closed();
     assert_eq!(d.window_ids().iter().filter(|&&w| w == s1 || w == s2).count(), 1);
+}
+
+#[test]
+fn rosa_dei_verbi_bussola_ventaglio_e_colpo() {
+    let mut d = desk(1280, 800);
+    let pics = d.fs.pictures;
+    let id = d.open(AppKind::Files, Some(pics));
+    d.zoom(id);
+    d.settle();
+    render(&mut d);
+    // Tasto Menu sul file scelto: la lista con la bussola in cima, che sotto non si ripete.
+    let file = |d: &mut Desk| {
+        for _ in 0..30 {
+            d.key(Key::Right, Mods::NONE);
+            match d.app_of(id).unwrap().selected() {
+                Some(s) if !d.fs.node(s).is_dir() => return s,
+                _ => {}
+            }
+        }
+        panic!("nessun file");
+    };
+    let sel = file(&mut d);
+    d.key(Key::Menu, Mods::NONE);
+    assert_eq!(d.overlay, Overlay::Context);
+    let (rows, rose) = d.menu_view();
+    assert_eq!(rose, ["Apri", "Rinomina…", "Invia a…", "Duplica qui", "Sposta nel Cestino", "Copia", "Proprietà", "Apri con Anteprima"].map(String::from));
+    let labels: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+    assert_eq!(&labels[..4], ["Apri", "Proprietà", "Invia a…", "Sposta nel Cestino"], "su, sinistra, destra, giù");
+    assert_eq!(labels.iter().filter(|l| ["Apri", "Proprietà", "Sposta nel Cestino"].contains(l)).count(), 3, "una volta sola");
+    assert!(rows[1].0.cy() == rows[2].0.cy() && rows[1].0.x < rows[0].0.x && rows[2].0.r() > rows[0].0.r(), "a croce");
+    d.key(Key::Esc, Mods::NONE);
+    // Il vuoto della scrivania non è un oggetto: lista semplice, senza rosa.
+    d.minimize(id);
+    d.settle();
+    d.right(d.w / 2, d.h / 2);
+    assert_eq!(d.menu_view().1, <[String; 8]>::default());
+    d.key(Key::Esc, Mods::NONE);
+    d.horizon_tab(id).map(|r| d.click(r.cx(), r.cy()));
+    d.settle();
+    render(&mut d);
+    // Tasto destro tenuto 0,3 s: il ventaglio; giù e rilascio = nel Cestino.
+    let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
+    d.pointer(x, y);
+    d.event(Event::Button { left: false, right: true, middle: false });
+    let t = d.now + 350;
+    d.tick(t);
+    assert_eq!(d.overlay, Overlay::Fan);
+    d.pointer(d.mx, d.my + 70);
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_eq!((d.overlay, d.fs.node(sel).parent), (Overlay::None, d.fs.trash));
+    // Colpo dell'esperto: trascinato prima che il ventaglio compaia, su-sinistra = Apri con Anteprima.
+    d.settle();
+    file(&mut d);
+    render(&mut d);
+    let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
+    d.pointer(x, y);
+    d.event(Event::Button { left: false, right: true, middle: false });
+    d.pointer(x - 40, y - 40);
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_eq!((d.overlay, d.active_app()), (Overlay::None, Some(AppKind::Preview)));
+    // Ventaglio della finestra dal sigillo: giù chiude.
+    d.settle();
+    let n = d.window_ids().len();
+    let f = d.frame_of(id).unwrap();
+    let hh = d.th.head_h;
+    d.horizon_tab(id).map(|r| d.click(r.cx(), r.cy()));
+    d.settle();
+    d.pointer(f.r() - hh / 2 - 6, f.y + hh / 2);
+    d.event(Event::Button { left: true, right: false, middle: false });
+    let t = d.now + 450;
+    d.tick(t);
+    assert_eq!(d.overlay, Overlay::Fan);
+    let rose = d.menu_view().1;
+    assert_eq!([&rose[0][..], &rose[2], &rose[4], &rose[6]], ["Ripristina", "Tavolo successivo", "Chiudi", "Informazioni"]);
+    d.pointer(d.mx, d.my + 70);
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.event(Event::Button { left: false, right: false, middle: false });
+    d.settle();
+    assert_eq!(d.window_ids().len(), n - 1);
+    assert!(d.closed_rect().is_some(), "Chiudi si annulla");
+    // Termina chiude subito, senza «Annulla»; Ctrl+Alt+Canc li elenca tutti, prima di ogni app.
+    let t = d.open(AppKind::Terminal, None);
+    d.settle();
+    d.key(Key::Delete, Mods { ctrl: true, alt: true, ..Mods::NONE });
+    let (rows, rose) = d.menu_view();
+    assert_eq!((d.overlay, rose), (Overlay::Context, <[String; 8]>::default()));
+    let term = rows.iter().find(|r| r.1.contains("utente")).expect("Termina «Terminale»").0;
+    assert!(rows.iter().any(|r| r.1 == "Cambia persona"));
+    d.click(term.cx(), term.cy());
+    assert!(!d.window_ids().contains(&t) && d.closed_rect().is_none());
 }
 
 #[test]
