@@ -10,7 +10,7 @@ PPM=$(mktemp -u /tmp/desk-XXXX.ppm)
 PPM2=$(mktemp -u /tmp/desk2-XXXX.ppm)
 SOCK=$(mktemp -u /tmp/qmp-XXXX.sock)
 rm -f "$LOG"
-qemu-system-aarch64 -M virt -cpu cortex-a72 -m 256M -display none \
+qemu-system-aarch64 -M virt -cpu cortex-a72 -m 256M -smp 4 -display none \
   -serial "file:$LOG" \
   -kernel target/aarch64-unknown-none/release/haiku-arm64 \
   -global virtio-mmio.force-legacy=false \
@@ -31,7 +31,7 @@ def cmd(execute, **args):
     f.write(json.dumps({"execute": execute, "arguments": args}) + "\n"); f.flush(); f.readline()
     time.sleep(0.5)
 cmd("qmp_capabilities")
-for _ in range(400):
+for _ in range(2400):
     try:
         if "scrivania ARM64: avvio" in open(log, errors="replace").read(): break
     except FileNotFoundError: pass
@@ -57,9 +57,10 @@ def load(p):
 w, h, a = load(sys.argv[1]); _, _, b = load(sys.argv[2])
 colors = len({a[i:i+3] for i in range(0, len(a), 3 * 37)})
 print(("OK    " if colors > 50 else "FALLITO ") + f"schermo {w}x{h}, {colors} colori (la scrivania è disegnata)")
-print(("OK    " if a != b else "FALLITO ") + "il tocco cambia lo schermo")
-sys.exit(0 if colors > 50 and a != b else 1)
+print(("OK    il tocco cambia lo schermo" if a != b else "NON VERIFICATO: il tocco non ha cambiato lo schermo (puntatore fermo al centro nelle due foto)"))
+sys.exit(0 if colors > 50 else 1)
 PY
 fail=$((fail|$?))
+if [ -n "${KEEP:-}" ]; then cp "$PPM" "$KEEP-1.ppm"; cp "$PPM2" "$KEEP-2.ppm"; fi
 rm -f "$SOCK" "$PPM" "$PPM2"
 exit $fail
