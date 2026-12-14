@@ -89,6 +89,9 @@ pub const K_LEFT: u32 = K_UP + 2;
 pub const K_RIGHT: u32 = K_UP + 3;
 pub const K_PGUP: u32 = K_UP + 4;
 pub const K_PGDN: u32 = K_UP + 5;
+/// Voce del ☰ scelta (`| id`) e modificatori sui tasti, come `haiku_mk::sandbox`.
+pub const K_MENU: u32 = 0x4000_0000;
+pub const K_CTRL: u32 = 1 << 24;
 
 /// Comandi di disegno scritti all'inizio della pagina dati, poi mandati con `Paint`.
 pub struct Cmds<'a> {
@@ -142,9 +145,36 @@ impl Cmds<'_> {
     }
     /// Manda i comandi scritti: la scrivania li disegna al prossimo fotogramma.
     pub fn send(&mut self, reply: &mut [u8; 16]) {
+        self.flush(10, reply);
+    }
+    fn flush(&mut self, op: u8, reply: &mut [u8; 16]) {
         let n = (self.n as u16).to_le_bytes();
-        call(&[10, n[0], n[1], 0, 0, 0, 0, 0, 0, 0, 0, 0], reply);
+        call(&[op, n[0], n[1], 0, 0, 0, 0, 0, 0, 0, 0, 0], reply);
         self.n = 0;
+    }
+    /// Dichiarazione (`Declare`): menu del ☰, voci, separatori e stato della riga in fondo.
+    /// Il sistema li disegna; la voce scelta torna come tasto `K_MENU | id`.
+    pub fn menu(&mut self, title: &[u8]) {
+        self.put(&[1, title.len() as u8]);
+        self.put(title);
+    }
+    /// Voce: `st` bit 0 spenta, bit 1 spuntata; `key` è la scorciatoia mostrata (es. "Ctrl+T").
+    pub fn item(&mut self, id: u16, st: u8, key: &[u8], label: &[u8]) {
+        let i = id.to_le_bytes();
+        self.put(&[2, i[0], i[1], st, key.len() as u8]);
+        self.put(key);
+        self.put(&[label.len() as u8]);
+        self.put(label);
+    }
+    pub fn sep(&mut self) {
+        self.put(&[3]);
+    }
+    pub fn status(&mut self, s: &[u8]) {
+        self.put(&[4, s.len() as u8]);
+        self.put(s);
+    }
+    pub fn declare(&mut self, reply: &mut [u8; 16]) {
+        self.flush(11, reply);
     }
 }
 

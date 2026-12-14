@@ -58,6 +58,9 @@ pub enum Call {
     /// Comandi di disegno (`len` byte dall'inizio della pagina dati): la scrivania li disegna
     /// col suo tema e i suoi font. Richiede `DISPLAY`. Formato in `docs/app-sandbox.md`.
     Paint { len: u16 },
+    /// Dichiarazione dell'app (voci del ☰, stato per la riga in fondo), `len` byte dall'inizio
+    /// della pagina dati: solo dati, li disegna il sistema. Richiede `DISPLAY`.
+    Declare { len: u16 },
 }
 
 /// Tasti speciali in `Reply::Key`, oltre Unicode: su, giù, sinistra, destra.
@@ -69,6 +72,13 @@ pub const KEY_PGUP: u32 = KEY_UP + 4;
 pub const KEY_PGDN: u32 = KEY_UP + 5;
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (pixel della finestra).
 pub const KEY_CLICK: u32 = 0x2000_0000;
+/// Voce `id` del ☰ scelta dall'utente: `KEY_MENU | id`.
+pub const KEY_MENU: u32 = 0x4000_0000;
+/// Modificatori sommati al tasto: Ctrl, Alt.
+pub const KEY_CTRL: u32 = 1 << 24;
+pub const KEY_ALT: u32 = 1 << 25;
+/// Tasti funzione: `KEY_F1 + n - 1`.
+pub const KEY_F1: u32 = KEY_UP + 16;
 
 /// Limiti fissi delle chiamate di contenuto. Il monolite li ricontrolla sempre.
 pub const MAX_READ: u16 = 4096;
@@ -76,6 +86,7 @@ pub const MAX_SEND: u16 = 1500;
 pub const MAX_PLAY_MS: u32 = 60_000;
 pub const MAX_DRAW: u16 = 4096;
 pub const MAX_PAINT: u16 = 16384;
+pub const MAX_DECL: u16 = 4096;
 
 /// Risposte monolite → app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +193,10 @@ impl Call {
                 b[0] = 10;
                 b[1..3].copy_from_slice(&len.to_le_bytes());
             }
+            Call::Declare { len } => {
+                b[0] = 11;
+                b[1..3].copy_from_slice(&len.to_le_bytes());
+            }
         }
         b
     }
@@ -206,6 +221,7 @@ impl Call {
             (CALL_BYTES, 8) => Some(Call::Input),
             (CALL_BYTES, 9) => Some(Call::Time),
             (CALL_BYTES, 10) => Some(Call::Paint { len: u16::from_le_bytes([b[1], b[2]]) }),
+            (CALL_BYTES, 11) => Some(Call::Declare { len: u16::from_le_bytes([b[1], b[2]]) }),
             _ => None,
         }
     }
@@ -306,6 +322,8 @@ pub trait Screen {
     fn draw(&mut self, app: u8, x: u16, y: u16, w: u16, h: u16, px: &[u8]) -> bool;
     /// Sostituisce i comandi di disegno di `app`. Falso se non entrano.
     fn paint(&mut self, app: u8, cmds: &[u8]) -> bool;
+    /// Sostituisce la dichiarazione di `app` (voci del ☰, stato). Falso se non entra.
+    fn declare(&mut self, app: u8, d: &[u8]) -> bool;
 }
 
 /// `Draw` coi pixel: dopo permesso e limiti, i pixel sono all'inizio della pagina dati dell'app.
@@ -320,6 +338,10 @@ pub fn draw_with_data<D: Screen, const N: usize>(sb: &Sandboxes<N>, scr: &mut D,
         },
         (Reply::Ok, Call::Paint { len }) => match page.get(..len as usize) {
             Some(c) if scr.paint(app, c) => Reply::Ok,
+            _ => Reply::Denied(Deny::BadCall),
+        },
+        (Reply::Ok, Call::Declare { len }) => match page.get(..len as usize) {
+            Some(d) if scr.declare(app, d) => Reply::Ok,
             _ => Reply::Denied(Deny::BadCall),
         },
         (r, _) => r,
@@ -351,6 +373,7 @@ fn content(caps: Caps, c: Call) -> Reply {
         Call::Play { ms } => (Caps::AUDIO, (1..=MAX_PLAY_MS).contains(&ms)),
         Call::Input => (Caps::INPUT, true),
         Call::Paint { len } => (Caps::DISPLAY, (1..=MAX_PAINT).contains(&len)),
+        Call::Declare { len } => (Caps::DISPLAY, (1..=MAX_DECL).contains(&len)),
         _ => return Reply::Denied(Deny::BadCall),
     };
     if !caps.has(need) {
@@ -428,7 +451,7 @@ impl<const N: usize> Sandboxes<N> {
                 self.slots[app as usize] = None;
                 return Reply::Granted(Res::default());
             }
-            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input | Call::Time | Call::Paint { .. } => {
+            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input | Call::Time | Call::Paint { .. } | Call::Declare { .. } => {
                 return content(s.caps, call);
             }
         };
