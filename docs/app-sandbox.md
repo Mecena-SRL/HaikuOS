@@ -57,6 +57,7 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Il
 | `8` | `Input` | nessun dato: permesso `INPUT`. Risposta `Key` (0x85, codice u32) col prossimo tasto della coda dell'app (`userland::KeyQueue`, 16 tasti), `Ok` se vuota |
 | `9` | `Time` | nessun dato, nessun permesso. Risposta `Time` (0x86): ms dall'avvio u32, secondi del giorno (ora locale) u32, data (anno dal 2000, mese, giorno: 3 byte); il kernel aggiorna `Monolith::clock` |
 | `10` | `Paint` | len u16: permesso `DISPLAY`, len tra 1 e 16384. Comandi di disegno all'inizio della pagina dati (rettangolo, testo, pulsante, colori del tema): la scrivania li disegna col suo tema e i suoi font (`desk/src/apps/iso.rs::paint_cmds`, formato lì). Scelta di Ivan (11/12/2026): le app di sistema fuori dal kernel disegnano così, non a pixel |
+| `11` | `Declare` | len u16: permesso `DISPLAY`, len tra 1 e 4096. Menu del ☰ (voci con id, tasto mostrato, spenta/spuntata), separatori e stato della riga in fondo, come dati (`apps/kit.rs`: `menu`, `item`, `sep`, `status`, `declare`). Il sistema li disegna (Carta e luce); la voce scelta torna come tasto `KEY_MENU \| id`, Ctrl e tasti F arrivano con `KEY_CTRL`/`KEY_ALT` (`desk/src/apps/iso.rs::decl`) |
 | `0x81` | `Granted` | quota ora in vigore (stesso formato) |
 | `0x82` | `Denied` | motivo: `0` app sconosciuta, `1` messaggio non valido, `2` quota negata, `3` permesso mancante |
 | `0x83` | `Ok` | chiamata di contenuto accettata, senza dati |

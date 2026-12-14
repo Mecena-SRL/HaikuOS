@@ -207,6 +207,8 @@ impl Life {
 /// Finestra di un'app: `WIN_W` x `WIN_H` pixel, un indice di colore per pixel.
 pub const WIN_W: usize = 160;
 pub const WIN_H: usize = 240;
+/// Nella finestra di un'app a comandi: comandi di disegno da 0, dichiarazione da `DECL_AT`.
+pub const DECL_AT: usize = 2 + crate::sandbox::MAX_PAINT as usize;
 
 /// Finestre delle app tenute dal monolite: il compositore le legge, solo `Draw` le scrive.
 pub struct Windows(pub [[u8; WIN_W * WIN_H]; MAX_APPS]);
@@ -224,10 +226,20 @@ impl Screen for Windows {
         }
         true
     }
+    /// Dichiarazione: lunghezza (u16) poi i byte, da `DECL_AT` (dopo i comandi di disegno).
+    fn declare(&mut self, app: u8, d: &[u8]) -> bool {
+        let Some(win) = self.0.get_mut(app as usize) else { return false };
+        if DECL_AT + 2 + d.len() > win.len() {
+            return false;
+        }
+        win[DECL_AT..DECL_AT + 2].copy_from_slice(&(d.len() as u16).to_le_bytes());
+        win[DECL_AT + 2..DECL_AT + 2 + d.len()].copy_from_slice(d);
+        true
+    }
     /// Comandi: lunghezza (u16) poi i byte, al posto dei pixel.
     fn paint(&mut self, app: u8, cmds: &[u8]) -> bool {
         let Some(win) = self.0.get_mut(app as usize) else { return false };
-        if cmds.len() + 2 > win.len() {
+        if cmds.len() + 2 > DECL_AT {
             return false;
         }
         win[..2].copy_from_slice(&(cmds.len() as u16).to_le_bytes());
@@ -322,7 +334,7 @@ impl Monolith {
         }
         let call = Call::decode(&buf);
         let r = match call {
-            Some(c @ (Call::Draw { .. } | Call::Paint { .. })) => {
+            Some(c @ (Call::Draw { .. } | Call::Paint { .. } | Call::Declare { .. })) => {
                 let page = sp.bytes(sp.data_va(), sp.data * PAGE, false).unwrap_or(&mut []);
                 draw_with_data(&self.sb, &mut self.win, app, c, page)
             }
