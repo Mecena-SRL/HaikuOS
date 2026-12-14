@@ -23,5 +23,6 @@ pub mod desk;
 pub mod fs;
 pub mod ui;
 pub mod updates;
+pub mod verbs;
 
 pub use desk::{Desk, Overlay, Time};

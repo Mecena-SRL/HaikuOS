@@ -719,6 +719,6 @@ pub fn cmp_name(a: &str, b: &str) -> core::cmp::Ordering {
     }
 }
 
-const LEGGIMI: &str = "HaikuOS\n\nUn sistema piccolo, con confini chiari.\n\nScorciatoie:\n  Cmd+Spazio   ricerca\n  Cmd+Tab      cambia app\n  F3           Mission Control\n  Ctrl+frecce  scrivanie virtuali\n  F4           Applicazioni\n  Spazio       anteprima nel Finder\n\nCmd è il tasto Windows (o Ctrl).\n";
+const LEGGIMI: &str = "HaikuOS\n\nUn sistema piccolo, con confini chiari.\n\nScorciatoie:\n  Super          Indice: app e comandi\n  Super+Spazio   Cerca app, file e comandi\n  Super+Tab      Tavoli\n  Alt+Tab        cambia finestra\n  Stamp          Cattura\n  Spazio         anteprima in File\n\nSuper (il tasto Windows) è del sistema; Ctrl e i tasti F sono delle app.\n";
 const BENVENUTO: &str = "Benvenuto in HaikuOS.\n\nTre righe, cinque-sette-cinque:\nil sistema fa poco,\nma lo fa bene, sempre.\n";
 const MAIN_RS: &str = "fn main() {\n    let verso = [5, 7, 5];\n    for (i, n) in verso.iter().enumerate() {\n        println!(\"riga {}: {} sillabe\", i + 1, n);\n    }\n}\n";

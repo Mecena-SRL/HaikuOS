@@ -518,14 +518,14 @@ impl App for Music {
             "Controlli",
             vec![
                 MenuItem::new(if self.playing { "Pausa" } else { "Riproduci" }, "Spazio", 500),
-                MenuItem::new("Successivo", "Cmd →", 501),
-                MenuItem::new("Precedente", "Cmd ←", 502),
+                MenuItem::new("Successivo", "Ctrl →", 501),
+                MenuItem::new("Precedente", "Ctrl ←", 502),
                 MenuItem::sep(),
                 MenuItem::new("Casuale", "", 503).on(self.shuffle),
                 MenuItem::new("Ripeti", "", 504).on(self.repeat),
                 MenuItem::sep(),
-                MenuItem::new("Alza volume", "Cmd ↑", 505),
-                MenuItem::new("Abbassa volume", "Cmd ↓", 506),
+                MenuItem::new("Alza volume", "Ctrl ↑", 505),
+                MenuItem::new("Abbassa volume", "Ctrl ↓", 506),
             ],
         )]
     }

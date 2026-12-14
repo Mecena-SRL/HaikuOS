@@ -852,6 +852,11 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Indice (tasto Super da solo, voce del menu di sistema): apre o chiude l'elenco delle app.
+    fn indice(&mut self) {
+        self.show_overlay(if self.cfg.launcher_menu { Overlay::Launcher } else { Overlay::Launchpad });
+    }
+
     fn show_overlay(&mut self, o: Overlay) {
         if o != Overlay::Mission || self.overlay == Overlay::Mission {
             self.expose = None;
@@ -1360,16 +1365,10 @@ impl Desk {
                 self.mods = m;
             }
             Event::ModsUp(m) => {
-                if self.super_alone && !m.sup && self.cfg.activities && !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
+                if self.super_alone && !m.sup && !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
                     self.super_alone = false;
                     self.mods = m;
-                    let o = if self.overlay == Overlay::Mission { Overlay::None } else { Overlay::Mission };
-                    self.overlay = Overlay::None;
-                    if o == Overlay::Mission {
-                        self.show_overlay(o);
-                    }
-                    self.scene_ok = false;
-                    return;
+                    return self.indice();
                 }
                 self.super_alone = false;
                 self.mods = m;
@@ -1590,8 +1589,8 @@ impl Desk {
     fn window_menu(&self, i: usize) -> Vec<MenuItem> {
         let w = &self.wins[i];
         let mut v = vec![
-            MenuItem::new("Riduci", "Ctrl M", 20).sym(Sym::Minus),
-            MenuItem::new(if w.saved.is_some() { "Ripristina" } else { "Massimizza" }, "", 21).sym(Sym::Fullscreen),
+            MenuItem::new("Riduci", "Super ↓", 20).sym(Sym::Minus),
+            MenuItem::new(if w.saved.is_some() { "Ripristina" } else { "Massimizza" }, "Super ↑", 21).sym(Sym::Fullscreen),
             MenuItem::new("Schermo intero", "F11", 22).sym(Sym::Display),
             MenuItem::sep(),
             MenuItem::new("Affianca a sinistra", "Super ←", 23).sym(Sym::Split),
@@ -2027,20 +2026,20 @@ impl Desk {
                 if let Some((DockItem::App(k), r)) = items.iter().find(|(_, r)| r.contains(x, y)).copied() {
                     let mut v = vec![MenuItem::new("Nuova finestra", "", 900)];
                     if self.running(k) {
-                        v.push(MenuItem::new("Mostra tutte le finestre", "Ctrl ↓", 903));
+                        v.push(MenuItem::new("Mostra tutte le finestre", "", 903));
                     }
                     v.push(MenuItem::sep());
                     v.push(if self.pinned.contains(&k) { MenuItem::new("Togli dal Dock", "", 905) } else { MenuItem::new("Mantieni nel Dock", "", 904) });
                     v.push(MenuItem::new("Impostazioni del Dock…", "", 906));
                     if self.running(k) {
                         v.push(MenuItem::sep());
-                        v.push(MenuItem::new("Esci", "Cmd Q", 902));
+                        v.push(MenuItem::new("Esci", "Ctrl Q", 902));
                     }
                     self.ctx_target = k as u8;
                     let n = v.len() as i32;
                     self.open_context(v, r.x, r.y - 8 - v_len(&self.th, n), None);
                 } else if let Some((DockItem::Trash, r)) = items.iter().find(|(_, r)| r.contains(x, y)).copied() {
-                    let v = vec![MenuItem::new("Apri", "", 910), MenuItem::new("Svuota il cestino", "", 911).enabled(!self.fs.trash_items().is_empty())];
+                    let v = vec![MenuItem::new("Apri", "", 910), MenuItem::new("Svuota il Cestino", "", 911).enabled(!self.fs.trash_items().is_empty())];
                     self.open_context(v, r.x, r.y - 8 - v_len(&self.th, 2), None);
                 }
                 return;
@@ -2071,7 +2070,7 @@ impl Desk {
             MenuItem::new("Nuova cartella", "", 920).sym(Sym::Folder),
             MenuItem::sep(),
             MenuItem::new("Cambia sfondo…", "", 921).sym(Sym::Photo),
-            MenuItem::new("Mission Control", "F3", 922).sym(Sym::Spaces),
+            MenuItem::new("Tavoli", "Super Tab", 922).sym(Sym::Spaces),
             MenuItem::new("Ordina per nome", "", 923).sym(Sym::List),
             MenuItem::sep(),
             MenuItem::new("Informazioni su HaikuOS", "", 924).sym(Sym::Info),
@@ -2164,17 +2163,11 @@ impl Desk {
             return;
         }
         let cmd = m.cmd();
-        // Istantanee e registrazione (Cmd+Maiusc+3/4/5, come su Mac; tastiera italiana: £ $ %).
-        if cmd && m.shift {
-            if let Key::Char(c) = k {
-                match c {
-                    '3' | '£' | '#' => return self.capture_now(Rect::new(0, 0, self.w, self.h), false),
-                    '4' | '$' => return self.start_capture(CapMode::Area, false),
-                    '5' | '%' => return self.start_capture(CapMode::Area, true),
-                    'q' | 'Q' => return self.lock(),
-                    _ => {}
-                }
-            }
+        // Super è del sistema; Ctrl e i tasti F sono dell'app (docs/carta-e-luce.md §4).
+        let sup = m.sup && !m.ctrl && !m.alt;
+        // Stamp: barra Cattura (schermo, finestra, zona, registrazione); Maiusc+Stamp: subito tutto lo schermo.
+        if k == Key::Print {
+            return if m.shift { self.capture_now(Rect::new(0, 0, self.w, self.h), false) } else { self.start_capture(CapMode::Area, true) };
         }
         if self.overlay == Overlay::Capture {
             return self.capture_key(k);
@@ -2214,13 +2207,10 @@ impl Desk {
                 _ => {}
             }
         }
-        if cmd && !m.alt && !m.shift && matches!(k, Key::Char('<') | Key::Char('\\') | Key::Char('ò') | Key::Char('`')) {
+        if sup && !m.shift && matches!(k, Key::Char('<') | Key::Char('\\') | Key::Char('ò') | Key::Char('`')) {
             return self.cycle_app_windows();
         }
-        if k == Key::F(11) {
-            return self.dock_click(DockItem::ShowDesk);
-        }
-        if cmd && !m.alt && k == Key::Char('h') {
+        if sup && k == Key::Char('h') {
             if let Some(a) = self.active_app() {
                 return self.hide_app(a);
             }
@@ -2232,9 +2222,11 @@ impl Desk {
             }
         }
         // Scorciatoie globali.
-        match (k, cmd) {
-            (Key::Char(' '), true) if !m.shift => return self.show_overlay(Overlay::Spotlight),
-            (Key::Tab, _) if m.sup || m.alt => {
+        match k {
+            Key::Char(' ') if sup && !m.shift => return self.show_overlay(Overlay::Spotlight),
+            // Super+Tab: Tavoli; Alt+Tab: cambia finestra.
+            Key::Tab if sup => return self.show_overlay(Overlay::Mission),
+            Key::Tab if m.alt => {
                 if self.overlay != Overlay::Switcher {
                     self.show_overlay(Overlay::Switcher);
                 } else {
@@ -2243,33 +2235,21 @@ impl Desk {
                 }
                 return;
             }
-            (Key::F(3), _) | (Key::Up, true) if !matches!(self.overlay, Overlay::Spotlight) || k == Key::F(3) => {
-                if k == Key::Up && !m.ctrl {
-                } else {
-                    return self.show_overlay(Overlay::Mission);
-                }
-            }
-            (Key::Down, _) if m.ctrl && !m.sup && !m.alt && self.overlay == Overlay::None => {
-                self.expose = self.active_app();
-                return self.show_overlay(Overlay::Mission);
-            }
-            // F4: Launchpad (Mac), se l'app attiva non lo chiede (File: terminale, Dolphin).
-            (Key::F(4), _) => return self.show_overlay(Overlay::Launchpad),
-            (Key::Left, _) if m.ctrl && !m.alt && self.overlay == Overlay::None => {
-                if self.space > 0 {
+            // Super+Ctrl+←/→: tavolo precedente o successivo (come Windows).
+            Key::Left | Key::Right if m.sup && m.ctrl && !m.alt && self.overlay == Overlay::None => {
+                if k == Key::Right {
+                    self.go_space(self.space + 1);
+                } else if self.space > 0 {
                     self.go_space(self.space - 1);
                 }
                 return;
             }
-            (Key::Right, _) if m.ctrl && !m.alt && self.overlay == Overlay::None => {
-                self.go_space(self.space + 1);
+            Key::Char('d') if sup => return self.dock_click(DockItem::ShowDesk),
+            Key::Char('l') if sup => return self.lock(),
+            Key::Char('i') if sup => {
+                self.open(AppKind::Settings, None);
                 return;
             }
-            (Key::Char(c), true) if m.ctrl && c.is_ascii_digit() && c != '0' && self.overlay == Overlay::None => {
-                self.go_space(c as usize - '1' as usize);
-                return;
-            }
-            (Key::Char('q'), true) if m.ctrl && m.sup => return self.lock(),
             _ => {}
         }
         match self.overlay {
@@ -2370,11 +2350,18 @@ impl Desk {
         if let Some(i) = self.top_index() {
             let id = self.wins[i].id;
             let typing = self.wins[i].app.typing();
-            if cmd && !typing || cmd && matches!(k, Key::Char('w') | Key::Char('q') | Key::Char('m') | Key::Char('n')) {
+            if sup {
+                match k {
+                    Key::Left | Key::Right => return self.tile(id, (k == Key::Right) as u8),
+                    Key::Up => return self.zoom(id),
+                    Key::Down => return self.minimize(id),
+                    _ => {}
+                }
+            }
+            if cmd && !typing || cmd && matches!(k, Key::Char('w') | Key::Char('q') | Key::Char('n')) {
                 match k {
                     Key::Char('w') => return self.close(id),
                     Key::Char('q') => return self.quit(self.wins[i].app.kind()),
-                    Key::Char('m') => return self.minimize(id),
                     Key::Char('n') if self.wins[i].app.kind() != AppKind::Files || m.shift == false => {
                         let k2 = self.wins[i].app.kind();
                         if !matches!(k2, AppKind::Files | AppKind::Editor | AppKind::Terminal) {
@@ -2382,13 +2369,6 @@ impl Desk {
                             self.open(k2, None);
                             return;
                         }
-                    }
-                    Key::Char('f') if m.ctrl && m.sup => return self.toggle_full(id),
-                    Key::Left if m.alt => return self.tile(id, 0),
-                    Key::Right if m.alt => return self.tile(id, 1),
-                    Key::Char(',') => {
-                        self.open(AppKind::Settings, None);
-                        return;
                     }
                     _ => {}
                 }
@@ -2400,6 +2380,9 @@ impl Desk {
             self.process_reqs();
             if used {
                 return;
+            }
+            if k == Key::F(11) {
+                return self.toggle_full(id);
             }
         } else if k == Key::Enter {
             if let Some(f) = self.desk_sel {
@@ -2421,10 +2404,11 @@ impl Desk {
             vec![
                 MenuItem::new("Informazioni su HaikuOS", "", 1).sym(Sym::Info),
                 MenuItem::sep(),
-                MenuItem::new("Impostazioni di sistema…", "Cmd ,", 2).sym(Sym::Sliders),
-                MenuItem::new("Applicazioni", "F4", 7).sym(Sym::Grid),
+                MenuItem::new("Impostazioni di sistema…", "Super I", 2).sym(Sym::Sliders),
+                MenuItem::new("Indice", "Super", 7).sym(Sym::Grid),
+                MenuItem::new("Cattura…", "Stamp", 8).sym(Sym::Photo),
                 MenuItem::sep(),
-                MenuItem::new("Blocca schermo", "Ctrl Cmd Q", 3).sym(Sym::Lock),
+                MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
                 MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()),
                 MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()),
             ],
@@ -2435,29 +2419,29 @@ impl Desk {
             vec![
                 MenuItem::new("Informazioni", "", 10),
                 MenuItem::sep(),
-                MenuItem::new("Nuova finestra", "Cmd N", 11),
-                MenuItem::new("Nascondi", "Cmd M", 12),
+                MenuItem::new("Nuova finestra", "Ctrl N", 11),
+                MenuItem::new("Nascondi", "Super H", 12),
                 MenuItem::sep(),
-                MenuItem::new("Esci", "Cmd Q", 13),
+                MenuItem::new("Esci", "Ctrl Q", 13),
             ],
         ));
         if let Some(i) = self.top_index() {
             v.extend(self.wins[i].app.menus(&self.fs));
         } else {
-            v.push(("Archivio", vec![MenuItem::new("Nuova finestra File", "Cmd N", 30), MenuItem::new("Nuova cartella", "", 920)]));
+            v.push(("Archivio", vec![MenuItem::new("Nuova finestra File", "Ctrl N", 30), MenuItem::new("Nuova cartella", "", 920)]));
         }
         v.push((
             "Finestra",
             vec![
-                MenuItem::new("Riduci", "Cmd M", 20),
-                MenuItem::new("Zoom", "", 21),
-                MenuItem::new("Schermo intero", "Ctrl Cmd F", 22),
+                MenuItem::new("Riduci", "Super ↓", 20),
+                MenuItem::new("Zoom", "Super ↑", 21),
+                MenuItem::new("Schermo intero", "F11", 22),
                 MenuItem::sep(),
-                MenuItem::new("Affianca a sinistra", "Cmd Alt ←", 23),
-                MenuItem::new("Affianca a destra", "Cmd Alt →", 24),
+                MenuItem::new("Affianca a sinistra", "Super ←", 23),
+                MenuItem::new("Affianca a destra", "Super →", 24),
                 MenuItem::sep(),
                 MenuItem::new("Sposta sulla scrivania successiva", "", 25),
-                MenuItem::new("Mission Control", "F3", 922),
+                MenuItem::new("Tavoli", "Super Tab", 922),
             ],
         ));
         v.push(("Aiuto", vec![MenuItem::new("Scorciatoie da tastiera", "", 40), MenuItem::new("Leggimi", "", 41)]));
@@ -2703,7 +2687,8 @@ impl Desk {
                     p(id == 4);
                 }
             }
-            7 => self.show_overlay(Overlay::Launchpad),
+            7 => self.indice(),
+            8 => self.start_capture(CapMode::Area, true),
             10 => {
                 self.open(AppKind::About, None);
             }
@@ -2881,6 +2866,7 @@ impl Desk {
                 v.push((a.icon(), a.name().into(), "Applicazione".into(), SearchHit::App(a)));
             }
         }
+        v.extend(self.search_commands(&q).into_iter().take(5));
         for f in self.fs.search(crate::fs::ROOT, &q, 12) {
             let n = self.fs.node(f);
             if matches!(n.kind, Kind::App(_)) {
@@ -2898,6 +2884,32 @@ impl Desk {
             v.push((AppIcon::Settings, "Aspetto e Dock".into(), "Impostazioni".into(), SearchHit::App(AppKind::Settings)));
         }
         v.truncate(10);
+        v
+    }
+
+    /// Comandi dell'app attiva e del sistema per nome o sinonimo (elenco dei verbi): sottotitolo «tasto · menu».
+    fn search_commands(&self, q: &str) -> Vec<(AppIcon, String, String, SearchHit)> {
+        let mut v: Vec<(AppIcon, String, String, SearchHit)> = Vec::new();
+        if q.chars().count() < 2 {
+            return v;
+        }
+        let app = self.active_app();
+        for (mi, (title, items)) in self.app_menus().iter().enumerate() {
+            let place = match mi {
+                0 => "HaikuOS",
+                1 => app.map_or("File", |a| a.name()),
+                _ => title,
+            };
+            for it in items.iter().filter(|it| it.enabled && it.id != 0 && !it.is_sep()) {
+                let hit = crate::fs::lower(&it.label).contains(q) || it.also().split(' ').any(|w| w.starts_with(q));
+                if !hit || v.iter().any(|c| matches!(c.3, SearchHit::Cmd(id, _) if id == it.id)) {
+                    continue;
+                }
+                let sub = if it.key.is_empty() { place.into() } else { format!("{} · {}", crate::lang::tr(it.key), place) };
+                let icon = if mi == 0 || app.is_none() { AppIcon::Settings } else { app.map_or(AppIcon::Settings, |a| a.icon()) };
+                v.push((icon, it.label.clone(), sub, SearchHit::Cmd(it.id, it.verb)));
+            }
+        }
         v
     }
 
@@ -2946,6 +2958,10 @@ impl Desk {
                 SearchHit::File(f) => self.open_file(f),
                 SearchHit::Calc => {
                     self.open(AppKind::Calculator, None);
+                }
+                SearchHit::Cmd(id, _) => {
+                    self.menu_owner = None;
+                    self.menu_action(id);
                 }
             }
         }
@@ -4304,7 +4320,7 @@ impl Desk {
         let fs = th.fs * 3 / 2;
         let ty = r.y + (r.h - fs * 5 / 4) / 2;
         if self.query.text.is_empty() {
-            p.text(r.x + 52, ty, fs, "Ricerca Spotlight", th.text3);
+            p.text(r.x + 52, ty, fs, "Cerca app, file e comandi", th.text3);
             p.fill(Rect::new(r.x + 51, r.y + 14, 2, r.h - 28), th.accent);
         } else {
             let w = p.text(r.x + 52, ty, fs, &self.query.text, th.text);
@@ -4378,6 +4394,27 @@ impl Desk {
             }
             SearchHit::Calc => {
                 p.text_center(Rect::new(r.x, r.y + r.h / 3, r.w, th.fs * 3), th.fs * 2, title, th.text, Weight::Bold);
+            }
+            // Comando: cosa fa (elenco dei verbi), tasto e menu.
+            SearchHit::Cmd(_, verb) => {
+                let k = (r.h / 4).clamp(24, 64);
+                draw_app(p, &mut self.icons, ic, Rect::new(r.x + 10, r.y + 10, k, k));
+                let mut y = r.y + 20 + k;
+                p.text_fit(r.x + 10, y, th.fs, title, th.text, r.w - 20, Weight::Bold);
+                y += th.fs + 10;
+                let mut line = String::new();
+                for w in crate::verbs::of(verb).0.split(' ') {
+                    let next = if line.is_empty() { w.to_string() } else { format!("{} {}", line, w) };
+                    if !line.is_empty() && p.text_w(th.fs_small, &next) > r.w - 20 {
+                        p.text(r.x + 10, y, th.fs_small, &line, th.text2);
+                        y += th.fs_small + 6;
+                        line = w.to_string();
+                    } else {
+                        line = next;
+                    }
+                }
+                p.text(r.x + 10, y, th.fs_small, &line, th.text2);
+                p.text_fit(r.x + 10, y + th.fs_small + 12, th.fs_small, sub, th.text3, r.w - 20, Weight::Regular);
             }
             _ => {
                 let k = big.h.min(96);
@@ -5326,6 +5363,8 @@ enum SearchHit {
     App(AppKind),
     File(Id),
     Calc,
+    /// Voce di menu (id) dell'app attiva o del sistema, con il verbo per la spiegazione.
+    Cmd(u16, u8),
 }
 
 fn v_len(th: &Theme, n: i32) -> i32 {

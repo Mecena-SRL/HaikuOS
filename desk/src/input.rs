@@ -36,6 +36,8 @@ pub enum Key {
     PgUp,
     PgDn,
     F(u8),
+    /// Stamp (Print Screen): verbo Cattura.
+    Print,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -132,6 +134,8 @@ impl Ps2 {
                 0x53 => Key::Delete,
                 0x1C => Key::Enter,
                 0x35 => Key::Char('/'),
+                // Stamp: E0 2A E0 37 (il finto Maiusc E0 2A si ignora).
+                0x37 => Key::Print,
                 _ => return None,
             }
         } else {

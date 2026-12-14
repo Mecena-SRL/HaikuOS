@@ -72,15 +72,20 @@ fn windows_fit_the_minimum_screen() {
 fn spaces_and_mission_control() {
     let mut d = desk(1280, 800);
     let a = d.open(AppKind::Files, None);
-    d.key(Key::Right, Mods { ctrl: true, ..Mods::NONE });
+    let sup_ctrl = Mods { ctrl: true, sup: true, ..Mods::NONE };
+    d.key(Key::Right, sup_ctrl);
     assert_eq!(d.space, 1);
     assert_eq!(d.active_app(), None, "la seconda scrivania è vuota");
     d.key(Key::Left, Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(d.space, 1, "Ctrl+← è dell'app, non cambia tavolo");
+    d.key(Key::Left, sup_ctrl);
     assert_eq!(d.space, 0);
     d.move_to_space(a, 2);
     assert_eq!(d.active_app(), None);
     d.key(Key::F(3), Mods::NONE);
-    assert_eq!(d.overlay, Overlay::Mission);
+    assert_eq!(d.overlay, Overlay::None, "F3 non è più la panoramica");
+    d.key(Key::Tab, Mods::CMD);
+    assert_eq!(d.overlay, Overlay::Mission, "Super+Tab: Tavoli");
 }
 
 #[test]
@@ -115,7 +120,7 @@ fn cmd_tab_switches_apps() {
     let mut d = desk(1280, 800);
     d.open(AppKind::Files, None);
     d.open(AppKind::Music, None);
-    d.event(Event::Key(Key::Tab, Mods::CMD));
+    d.event(Event::Key(Key::Tab, Mods { alt: true, ..Mods::NONE }));
     assert_eq!(d.overlay, Overlay::Switcher);
     d.event(Event::ModsUp(Mods::NONE));
     assert_eq!(d.overlay, Overlay::None);
@@ -193,11 +198,11 @@ fn renders_every_overlay_at_every_size() {
 }
 
 #[test]
-fn super_alone_opens_activities_and_typing_searches() {
+fn super_alone_opens_the_index_and_typing_searches() {
     let mut d = desk(1280, 800);
     d.event(Event::ModsDown(Mods::CMD));
     d.event(Event::ModsUp(Mods::NONE));
-    assert_eq!(d.overlay, Overlay::Mission);
+    assert!(matches!(d.overlay, Overlay::Launchpad | Overlay::Launcher), "Super da solo: Indice");
     d.type_text("terminale");
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
@@ -206,7 +211,32 @@ fn super_alone_opens_activities_and_typing_searches() {
     d.event(Event::ModsDown(Mods::CMD));
     d.event(Event::Key(Key::Char('m'), Mods::CMD));
     d.event(Event::ModsUp(Mods::NONE));
-    assert_ne!(d.overlay, Overlay::Mission);
+    assert!(!matches!(d.overlay, Overlay::Launchpad | Overlay::Launcher));
+}
+
+#[test]
+fn cerca_finds_commands_by_synonym_and_super_is_the_system() {
+    let mut d = desk(1280, 800);
+    // Un sinonimo dall'elenco dei verbi trova il comando di sistema, con il tasto e il menu.
+    d.key(Key::Char(' '), Mods::CMD);
+    d.type_text("screenshot");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.overlay, Overlay::Capture, "«screenshot» → Cattura…");
+    d.key(Key::Esc, Mods::NONE);
+    // Comando della finestra: «minimizza» → Riduci.
+    let id = d.open(AppKind::Files, None);
+    d.settle();
+    d.key(Key::Char(' '), Mods::CMD);
+    d.type_text("minimizza");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.active_app(), None, "la finestra è ridotta");
+    // Super al sistema, F4 all'app: senza finestre F4 non apre più le Applicazioni.
+    d.key(Key::F(4), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+    d.key(Key::Char('l'), Mods::CMD);
+    assert_eq!(d.overlay, Overlay::Lock, "Super+L blocca");
+    let _ = id;
+    assert_eq!(haiku_desk::verbs::of(haiku_desk::verbs::find("Sposta nel Cestino")).1.contains("elimina"), true);
 }
 
 #[test]
@@ -231,16 +261,17 @@ fn screenshots_and_screen_recording_land_on_the_desktop() {
     d.open(AppKind::Files, None);
     d.settle();
     let before = d.fs.children(d.fs.desktop).len();
-    // Cmd+Maiusc+3 (tastiera italiana: Maiusc+3 = £).
-    d.event(Event::Key(Key::Char('£'), Mods { shift: true, sup: true, ..Mods::NONE }));
+    // Maiusc+Stamp: subito tutto lo schermo.
+    d.event(Event::Key(Key::Print, Mods { shift: true, ..Mods::NONE }));
     render(&mut d);
     let shots: Vec<_> = d.fs.children(d.fs.desktop).into_iter().filter(|&i| d.fs.node(i).name.starts_with("Istantanea")).collect();
     assert_eq!(shots.len(), 1);
     assert!(matches!(d.fs.node(shots[0]).kind, Kind::Image { cap: 1, w: 1280, h: 800, .. }));
-    // Cmd+Maiusc+4 e selezione trascinando.
-    d.event(Event::Key(Key::Char('$'), Mods { shift: true, sup: true, ..Mods::NONE }));
+    // Stamp: barra Cattura, selezione trascinando, Invio.
+    d.event(Event::Key(Key::Print, Mods::NONE));
     assert_eq!(d.overlay, Overlay::Capture);
     d.drag_mouse(100, 100, 300, 250);
+    d.key(Key::Enter, Mods::NONE);
     render(&mut d);
     assert_eq!(d.fs.captures.last().map(|b| (b.w, b.h)), Some((200, 150)));
     // Registrazione: Cmd+Maiusc+5, «Registra schermo intero», stop dalla barra.
@@ -332,8 +363,8 @@ fn files_like_dolphin_and_gnome() {
     let mut d = desk(1280, 800);
     let id = d.open(AppKind::Files, None);
     d.settle();
-    // Cmd+L, scrivi il percorso, Invio.
-    d.key(Key::Char('l'), Mods::CMD);
+    // Ctrl+L, scrivi il percorso, Invio (Super+L blocca lo schermo).
+    d.key(Key::Char('l'), Mods { ctrl: true, ..Mods::NONE });
     d.key(Key::Backspace, Mods::CMD);
     d.type_text("/Utenti/utente/Documenti/Progetti");
     d.key(Key::Enter, Mods::NONE);

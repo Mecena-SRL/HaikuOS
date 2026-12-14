@@ -378,14 +378,24 @@ pub struct MenuItem {
     pub enabled: bool,
     pub checked: bool,
     pub sym: Option<Sym>,
+    /// Voce dell'elenco dei verbi (`verbs.rs`): spiegazione e sinonimi.
+    pub verb: u8,
 }
 
 impl MenuItem {
     pub fn new(label: &str, key: &'static str, id: u16) -> MenuItem {
-        MenuItem { label: crate::lang::tr(label).into(), key, id, enabled: true, checked: false, sym: None }
+        MenuItem { label: crate::lang::tr(label).into(), key, id, enabled: true, checked: false, sym: None, verb: crate::verbs::find(label) }
     }
     pub fn sep() -> MenuItem {
-        MenuItem { label: String::new(), key: "", id: 0, enabled: false, checked: false, sym: None }
+        MenuItem { label: String::new(), key: "", id: 0, enabled: false, checked: false, sym: None, verb: crate::verbs::NONE }
+    }
+    /// Una riga che dice cosa fa la voce (vuota se l'elenco dei verbi non la conosce).
+    pub fn hint(&self) -> &'static str {
+        crate::verbs::of(self.verb).0
+    }
+    /// Sinonimi per Cerca, separati da spazi.
+    pub fn also(&self) -> &'static str {
+        crate::verbs::of(self.verb).1
     }
     pub fn sym(mut self, s: Sym) -> MenuItem {
         self.sym = Some(s);
