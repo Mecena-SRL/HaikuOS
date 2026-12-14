@@ -37,25 +37,57 @@ impl Page {
     pub const ZERO: Page = Page([0; PAGE]);
 }
 
-/// Zona di una pagina: codice, dati o lo stack di un thread. Un accesso non attraversa zone.
-fn zone(p: usize) -> usize {
-    if p < CODE_PAGES { 0 } else if p < CODE_PAGES + DATA_PAGES { 1 } else { p }
+/// Pagine al massimo per un'app (codice, dati e stack): una tabella delle pagine, meno il margine
+/// per l'ASLR. Il codice da solo al massimo `MAX_CODE`.
+pub const MAX_SPACE: usize = 480;
+pub const MAX_CODE: usize = 256;
+
+/// Pagine di codice e di dati di un eseguibile ELF64 PIE a base 0: codice dall'inizio, dati dalla
+/// prima pagina dopo il codice (`apps/app.ld`), `.bss` compreso. `None` se non entra.
+pub fn layout(elf: &[u8], machine: u16) -> Option<(usize, usize)> {
+    use haiku_elfload::{parse64, PF_W};
+    let img = parse64(elf, machine).ok()?;
+    let (mut code, mut data) = (0usize, 0usize);
+    for seg in img.segments() {
+        let seg = seg.ok()?;
+        let end = usize::try_from(seg.vaddr.checked_add(seg.memsz)?).ok()?;
+        if seg.memsz == 0 {
+            continue;
+        }
+        if seg.flags & PF_W == 0 { code = code.max(end) } else { data = data.max(end) }
+    }
+    let code = code.div_ceil(PAGE).max(1);
+    let data = data.div_ceil(PAGE).saturating_sub(code).max(1);
+    (img.pie && code <= MAX_CODE && code + data + MAX_THREADS <= MAX_SPACE).then_some((code, data))
 }
 
-/// Memoria dell'app vista dal kernel: codice a `base`, dati dopo, poi uno stack per thread.
+/// Memoria dell'app vista dal kernel: `code` pagine di codice a `base`, `data` pagine di dati
+/// dopo, poi uno stack per thread. `pages` ne ha `code + data + MAX_THREADS`.
 pub struct Space<'a> {
     pub base: u64,
-    pub pages: &'a mut [Page; PAGES],
+    pub pages: &'a mut [Page],
+    pub code: usize,
+    pub data: usize,
 }
 
-impl Space<'_> {
+impl<'a> Space<'a> {
+    /// Spazio con le misure di sempre (`CODE_PAGES`, `DATA_PAGES`): app di prova e ELF piccoli.
+    pub fn new(base: u64, pages: &'a mut [Page]) -> Space<'a> {
+        Space { base, pages, code: CODE_PAGES, data: DATA_PAGES }
+    }
+
+    /// Zona di una pagina: codice, dati o lo stack di un thread. Un accesso non attraversa zone.
+    fn zone(&self, p: usize) -> usize {
+        if p < self.code { 0 } else if p < self.code + self.data { 1 } else { p }
+    }
+
     pub fn data_va(&self) -> u64 {
-        self.base + (CODE_PAGES * PAGE) as u64
+        self.base + (self.code * PAGE) as u64
     }
 
     /// Cima dello stack del thread `t` (`< MAX_THREADS`).
     pub fn stack_top(&self, t: usize) -> u64 {
-        self.base + ((CODE_PAGES + DATA_PAGES + 1 + t.min(MAX_THREADS - 1)) * PAGE) as u64
+        self.base + ((self.code + self.data + 1 + t.min(MAX_THREADS - 1)) * PAGE) as u64
     }
 
     /// Byte dell'app in `[va, va+len)`, dentro una sola zona (codice, dati o uno stack);
@@ -64,19 +96,20 @@ impl Space<'_> {
         let off = usize::try_from(va.checked_sub(self.base)?).ok()?;
         let end = off.checked_add(len)?;
         let (p, last) = (off / PAGE, end.saturating_sub(1) / PAGE);
-        if end > PAGES * PAGE || zone(p) != zone(last) || (write && zone(p) == 0) {
+        if end > self.pages.len() * PAGE || self.zone(p) != self.zone(last) || (write && self.zone(p) == 0) {
             return None;
         }
         // SAFETY: `pages` è un array contiguo di pagine; l'intervallo è dentro.
-        let all = unsafe { core::slice::from_raw_parts_mut(self.pages.as_mut_ptr() as *mut u8, PAGES * PAGE) };
+        let all = unsafe { core::slice::from_raw_parts_mut(self.pages.as_mut_ptr() as *mut u8, self.pages.len() * PAGE) };
         Some(&mut all[off..end])
     }
 
     /// Carica il programma (resto della pagina = `fill`, istruzione che fa guasto) e azzera il resto.
     pub fn load(&mut self, prog: &[u8], fill: &[u8]) {
+        let code = self.code;
         for (k, p) in self.pages.iter_mut().enumerate() {
             p.0 = [0; PAGE];
-            if k < CODE_PAGES {
+            if k < code {
                 for (i, b) in p.0.iter_mut().enumerate() {
                     *b = fill[i % fill.len()];
                 }
@@ -85,8 +118,8 @@ impl Space<'_> {
         let n = prog.len().min(PAGE);
         self.pages[0].0[..n].copy_from_slice(&prog[..n]);
     }
-    /// Carica un eseguibile ELF64 per `machine`: codice (non scrivibile) nelle prime `CODE_PAGES`
-    /// pagine, dati (non eseguibili) nelle `DATA_PAGES` dopo; ogni segmento sta in una zona.
+    /// Carica un eseguibile ELF64 per `machine`: codice (non scrivibile) nelle prime `code`
+    /// pagine, dati (non eseguibili) nelle `data` dopo; ogni segmento sta in una zona.
     /// Un PIE va a `base` (scelta a caso da chi chiama: ASLR) e il kernel ne applica le rilocazioni,
     /// solo nei dati. Restituisce l'ingresso.
     pub fn load_elf(&mut self, elf: &[u8], machine: u16, fill: &[u8]) -> Option<u64> {
@@ -98,10 +131,10 @@ impl Space<'_> {
             let seg = seg.ok()?;
             let off = usize::try_from((seg.vaddr.checked_add(slide)?).checked_sub(self.base)?).ok()?;
             let len = usize::try_from(seg.memsz).ok()?;
-            let (z, end) = (zone(off / PAGE), off.checked_add(len)?);
+            let (z, end) = (self.zone(off / PAGE), off.checked_add(len)?);
             let ok = match z {
-                0 => seg.flags & PF_W == 0 && end <= CODE_PAGES * PAGE,
-                1 => seg.flags & PF_X == 0 && end <= (CODE_PAGES + DATA_PAGES) * PAGE,
+                0 => seg.flags & PF_W == 0 && end <= self.code * PAGE,
+                1 => seg.flags & PF_X == 0 && end <= (self.code + self.data) * PAGE,
                 _ => false,
             };
             if len == 0 {
@@ -111,7 +144,7 @@ impl Space<'_> {
                 return None;
             }
             // SAFETY: come in `bytes`.
-            let all = unsafe { core::slice::from_raw_parts_mut(self.pages.as_mut_ptr() as *mut u8, PAGES * PAGE) };
+            let all = unsafe { core::slice::from_raw_parts_mut(self.pages.as_mut_ptr() as *mut u8, self.pages.len() * PAGE) };
             let dst = &mut all[off..end];
             let n = seg.file.len();
             dst[..n].copy_from_slice(seg.file);
@@ -125,7 +158,7 @@ impl Space<'_> {
         })
         .ok()?;
         let entry = img.entry.checked_add(slide)?;
-        (entry.checked_sub(self.base)? < (CODE_PAGES * PAGE) as u64).then_some(entry)
+        (entry.checked_sub(self.base)? < (self.code * PAGE) as u64).then_some(entry)
     }
 }
 
@@ -174,6 +207,8 @@ impl Life {
 /// Finestra di un'app: `WIN_W` x `WIN_H` pixel, un indice di colore per pixel.
 pub const WIN_W: usize = 160;
 pub const WIN_H: usize = 240;
+/// Nella finestra di un'app a comandi: comandi di disegno da 0, dichiarazione da `DECL_AT`.
+pub const DECL_AT: usize = 2 + crate::sandbox::MAX_PAINT as usize;
 
 /// Finestre delle app tenute dal monolite: il compositore le legge, solo `Draw` le scrive.
 pub struct Windows(pub [[u8; WIN_W * WIN_H]; MAX_APPS]);
@@ -191,10 +226,20 @@ impl Screen for Windows {
         }
         true
     }
+    /// Dichiarazione: lunghezza (u16) poi i byte, da `DECL_AT` (dopo i comandi di disegno).
+    fn declare(&mut self, app: u8, d: &[u8]) -> bool {
+        let Some(win) = self.0.get_mut(app as usize) else { return false };
+        if DECL_AT + 2 + d.len() > win.len() {
+            return false;
+        }
+        win[DECL_AT..DECL_AT + 2].copy_from_slice(&(d.len() as u16).to_le_bytes());
+        win[DECL_AT + 2..DECL_AT + 2 + d.len()].copy_from_slice(d);
+        true
+    }
     /// Comandi: lunghezza (u16) poi i byte, al posto dei pixel.
     fn paint(&mut self, app: u8, cmds: &[u8]) -> bool {
         let Some(win) = self.0.get_mut(app as usize) else { return false };
-        if cmds.len() + 2 > win.len() {
+        if cmds.len() + 2 > DECL_AT {
             return false;
         }
         win[..2].copy_from_slice(&(cmds.len() as u16).to_le_bytes());
@@ -289,8 +334,8 @@ impl Monolith {
         }
         let call = Call::decode(&buf);
         let r = match call {
-            Some(c @ (Call::Draw { .. } | Call::Paint { .. })) => {
-                let page = sp.bytes(sp.data_va(), DATA_PAGES * PAGE, false).unwrap_or(&mut []);
+            Some(c @ (Call::Draw { .. } | Call::Paint { .. } | Call::Declare { .. })) => {
+                let page = sp.bytes(sp.data_va(), sp.data * PAGE, false).unwrap_or(&mut []);
                 draw_with_data(&self.sb, &mut self.win, app, c, page)
             }
             Some(Call::Input) => input_with(&self.sb, &mut self.keys, app),
@@ -395,7 +440,7 @@ mod tests {
     #[test]
     fn puntatori_fuori_dall_app_rifiutati() {
         let mut pages = [const { Page::ZERO }; PAGES];
-        let mut sp = Space { base: 0x1000_0000, pages: &mut pages };
+        let mut sp = Space::new(0x1000_0000, &mut pages);
         assert!(sp.bytes(0x1000_0000, 12, false).is_some());
         assert!(sp.bytes(0x1000_0000, 12, true).is_none(), "codice in sola lettura");
         assert!(sp.bytes(0x0fff_fff8, 12, false).is_none());
@@ -413,7 +458,7 @@ mod tests {
     #[test]
     fn chiamata_esce_e_restituisce_tutto() {
         let mut pages = [const { Page::ZERO }; PAGES];
-        let mut sp = Space { base: 0x1000_0000, pages: &mut pages };
+        let mut sp = Space::new(0x1000_0000, &mut pages);
         let mut prog = [0u8; 32];
         prog[..12].copy_from_slice(&WANT_MSG);
         prog[16..28].copy_from_slice(&EXIT_MSG);
@@ -446,7 +491,7 @@ mod tests {
     #[test]
     fn draw_copia_i_pixel_nella_finestra() {
         let mut pages = [const { Page::ZERO }; PAGES];
-        let mut sp = Space { base: 0x1000_0000, pages: &mut pages };
+        let mut sp = Space::new(0x1000_0000, &mut pages);
         let draw = |x: u16, w: u16, h: u16| Call::Draw { x, y: 1, w, h }.encode();
         let mut prog = [0u8; 32];
         prog[..12].copy_from_slice(&draw(2, 3, 2));
@@ -471,15 +516,17 @@ mod tests {
         let mut pages = [const { Page::ZERO }; PAGES];
         let x86 = include_bytes!("../../apps/bin/ciao-x86_64.elf");
         let arm = include_bytes!("../../apps/bin/ciao-aarch64.elf");
-        let mut sp = Space { base: 0x80_0000_0000, pages: &mut pages };
+        let (code, data) = layout(x86, EM_X86_64).unwrap();
+        let mut sp = Space { code, data, ..Space::new(0x80_0000_0000, &mut pages) };
         assert_eq!(sp.load_elf(x86, EM_X86_64, &[0xCC]), Some(0x80_0000_0000));
         assert_eq!(sp.load_elf(arm, EM_X86_64, &[0xCC]), None, "macchina sbagliata");
         assert_eq!(data_u64(&mut sp, CIAO_PX + 48), 0, "dati azzerati (bss)");
-        let mut sp = Space { base: 0x8000_0000, pages: sp.pages };
+        let (code, data) = layout(arm, EM_AARCH64).unwrap();
+        let mut sp = Space { code, data, ..Space::new(0x8000_0000, sp.pages) };
         assert_eq!(sp.load_elf(arm, EM_AARCH64, &[0]), Some(0x8000_0000));
         assert_eq!(sp.load_elf(x86, EM_AARCH64, &[0]), None);
         // PIE: va a qualunque base (ASLR), l'ingresso segue.
-        let mut sp = Space { base: 0x8123_4000, pages: sp.pages };
+        let mut sp = Space { code, data, ..Space::new(0x8123_4000, sp.pages) };
         assert_eq!(sp.load_elf(arm, EM_AARCH64, &[0]), Some(0x8123_4000));
         // Dati scrivibili spostati nella pagina del codice: rifiutato.
         let mut bad = arm.to_vec();

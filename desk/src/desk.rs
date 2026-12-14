@@ -3362,7 +3362,7 @@ impl Desk {
         }
         if q.len() > 2 {
             for (i, n) in apps::settings::pane_names().enumerate() {
-                if crate::fs::lower(crate::lang::tr(n)).contains(&q) || (i == 0 && "sfondo tema scuro colori".contains(q.as_str())) {
+                if crate::fs::lower(crate::lang::tr(n)).contains(&q) || apps::settings::PANE_WORDS[i].contains(q.as_str()) {
                     v.push((AppIcon::Settings, n.into(), "Impostazioni".into(), SearchHit::Pane(i as u16)));
                 }
             }

@@ -4,6 +4,7 @@
 #[macro_use]
 extern crate alloc;
 
+pub mod http;
 pub mod services;
 pub mod shares;
 pub mod vfs;

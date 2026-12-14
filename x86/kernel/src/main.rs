@@ -47,6 +47,7 @@ mod usbnet;
 mod usbhid;
 mod bce;
 mod xhci;
+mod nasd;
 mod tlsio;
 mod netio;
 mod paging;

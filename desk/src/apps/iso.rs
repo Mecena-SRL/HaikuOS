@@ -32,6 +32,13 @@ pub const PROGS: [Prog; 5] = [
 const KEY_CLICK: u32 = 0x2000_0000;
 /// Tasti speciali oltre Unicode, come `haiku_mk::sandbox::KEY_UP` e seguenti.
 const KEY_UP: u32 = 0x11_0000;
+/// Come `haiku_mk::sandbox::KEY_MENU`, `KEY_CTRL`, `KEY_ALT`, `KEY_F1`.
+const KEY_MENU: u32 = 0x4000_0000;
+const KEY_CTRL: u32 = 1 << 24;
+const KEY_ALT: u32 = 1 << 25;
+const KEY_F1: u32 = KEY_UP + 16;
+/// Come `haiku_mk::userland::DECL_AT`: dichiarazione dell'app dopo i comandi di disegno.
+const DECL_AT: usize = 2 + 16384;
 
 #[derive(Clone, Copy)]
 pub struct Hooks {
@@ -78,12 +85,14 @@ pub struct Iso {
     ask: u32,
     btn: [Rect; 2],
     bg: bool,
+    /// Stato dichiarato dall'app per la riga in fondo.
+    status: String,
 }
 
 impl Iso {
     pub fn new(prog: u8) -> Iso {
         let ask = crate::perms::check(PROGS[prog as usize].title, wants(prog)).1;
-        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false }
+        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, status: String::new() }
     }
     /// Risposta dell'utente alla richiesta dei permessi.
     fn answer(&mut self, allow: bool) {
@@ -157,7 +166,22 @@ impl App for Iso {
             }
         }
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, _m: Mods) -> bool {
+    fn menus(&self, _fs: &Fs) -> alloc::vec::Vec<Menu> {
+        if self.info().vec { decl(&self.px).0 } else { alloc::vec::Vec::new() }
+    }
+    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if let Some(h) = hooks() {
+            (h.key)(self.prog, KEY_MENU | id as u32);
+        }
+    }
+    /// Ctrl+lettera e tasti F all'app, come le app interne (Super resta al sistema).
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        self.info().vec && (m.ctrl && !m.sup || matches!(k, Key::F(_)))
+    }
+    fn status(&self) -> Option<&str> {
+        (!self.status.is_empty()).then_some(self.status.as_str())
+    }
+    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
         if self.ask != 0 {
             match k {
                 Key::Enter => self.answer(true),
@@ -178,8 +202,10 @@ impl App for Iso {
             Key::Backspace => 8,
             Key::Tab => 9,
             Key::Esc => 27,
+            Key::F(n) => KEY_F1 + n as u32 - 1,
             _ => return false,
         };
+        let code = code | if m.ctrl { KEY_CTRL } else { 0 } | if m.alt { KEY_ALT } else { 0 };
         if let Some(h) = hooks() {
             (h.key)(self.prog, code);
         }
@@ -211,6 +237,9 @@ impl App for Iso {
         let old = self.px.clone();
         let allow = crate::perms::check(self.info().title, wants(self.prog)).0;
         self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, allow, self.bg, &mut self.px));
+        if old[DECL_AT..] != self.px[DECL_AT..] && self.info().vec {
+            self.status = decl(&self.px).1;
+        }
         old != self.px
     }
 }
@@ -282,5 +311,85 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, px: &[u8])
             }
             _ => return,
         }
+    }
+}
+
+/// Parole fisse delle dichiarazioni (titoli e tasti dei menu sono `&'static str`): ogni testo
+/// diverso si tiene una volta sola. Solo dal ciclo della scrivania.
+fn intern(t: &str) -> &'static str {
+    static mut SEEN: alloc::vec::Vec<&'static str> = alloc::vec::Vec::new();
+    // SAFETY: un solo thread (scrivania).
+    let seen = unsafe { &mut *core::ptr::addr_of_mut!(SEEN) };
+    if let Some(&s) = seen.iter().find(|&&s| s == t) {
+        return s;
+    }
+    let s: &'static str = alloc::boxed::Box::leak(t.into());
+    seen.push(s);
+    s
+}
+
+fn text(b: &[u8]) -> &str {
+    core::str::from_utf8(b).unwrap_or("?")
+}
+
+/// Dichiarazione dell'app (`Declare`): lunghezza u16 da `DECL_AT`, poi i record.
+/// - `1` menu: n u8, titolo UTF-8; le voci che seguono sono sue.
+/// - `2` voce: id u16, stato u8 (bit 0 spenta, bit 1 spuntata), n u8, tasto, n u8, parola.
+/// - `3` separatore.
+/// - `4` stato per la riga in fondo: n u8, testo.
+/// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
+fn decl(px: &[u8]) -> (alloc::vec::Vec<Menu>, String) {
+    let mut menus: alloc::vec::Vec<Menu> = alloc::vec::Vec::new();
+    let mut status = String::new();
+    let n = px.get(DECL_AT..DECL_AT + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let Some(mut c) = px.get(DECL_AT + 2..DECL_AT + 2 + n) else { return (menus, status) };
+    while let Some(&op) = c.first() {
+        match op {
+            1 if c.len() >= 2 + c[1] as usize => {
+                menus.push((intern(crate::lang::tr(text(&c[2..2 + c[1] as usize]))), alloc::vec::Vec::new()));
+                c = &c[2 + c[1] as usize..];
+            }
+            2 if c.len() >= 5 => {
+                let (id, st, kn) = (u16::from_le_bytes([c[1], c[2]]), c[3], c[4] as usize);
+                let Some(&ln) = c.get(5 + kn) else { break };
+                let ln = ln as usize;
+                if c.len() < 6 + kn + ln {
+                    break;
+                }
+                let mut it = MenuItem::new(text(&c[6 + kn..6 + kn + ln]), intern(text(&c[5..5 + kn])), id);
+                it.enabled = st & 1 == 0;
+                it.checked = st & 2 != 0;
+                if let Some(m) = menus.last_mut() {
+                    m.1.push(it);
+                }
+                c = &c[6 + kn + ln..];
+            }
+            3 => {
+                if let Some(m) = menus.last_mut() {
+                    m.1.push(MenuItem::sep());
+                }
+                c = &c[1..];
+            }
+            4 if c.len() >= 2 + c[1] as usize => {
+                status = text(&c[2..2 + c[1] as usize]).into();
+                c = &c[2 + c[1] as usize..];
+            }
+            _ => break,
+        }
+    }
+    (menus, status)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dichiarazione_letta() {
+        let mut px = alloc::vec![0u8; super::W * super::H];
+        let d: &[u8] = b"\x01\x03Vai\x02\x03\x00\x02\x06Ctrl+T\x04Oggi\x03\x04\x0c3 promemoria\x02\x09";
+        px[super::DECL_AT..super::DECL_AT + 2].copy_from_slice(&(d.len() as u16).to_le_bytes());
+        px[super::DECL_AT + 2..super::DECL_AT + 2 + d.len()].copy_from_slice(d);
+        let (m, st) = super::decl(&px);
+        assert_eq!((m.len(), m[0].1.len(), m[0].1[0].id, m[0].1[0].checked), (1, 2, 3, true));
+        assert_eq!(st, "3 promemoria");
     }
 }

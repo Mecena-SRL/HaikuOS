@@ -997,7 +997,7 @@ fn indice_categories_arrows_and_one_search() {
     d.type_text("tastiera");
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.active_app(), Some(AppKind::Settings));
-    assert_eq!(d.wins.last().unwrap().app.title(&d.fs), "Tastiera e scorciatoie");
+    assert_eq!(d.wins.last().unwrap().app.title(&d.fs), "Tasti e comandi");
     // Esc torna indietro; ↓ non esce dall'elenco.
     indice(&mut d);
     for _ in 0..40 {

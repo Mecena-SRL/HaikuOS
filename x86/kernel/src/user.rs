@@ -19,12 +19,38 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use haiku_mk::ledger::Res;
 use haiku_mk::sandbox::AppManifest;
-use haiku_mk::userland::{self, Life, Monolith, Page, Space, EXITED, KILLED, MAX_APPS, MAX_THREADS, PAGES, SYS_MSG, SYS_THREAD_END, TEST_APP};
+use haiku_mk::userland::{self, Life, Monolith, Page, Space, CODE_PAGES, DATA_PAGES, EXITED, KILLED, MAX_APPS, MAX_THREADS, PAGES, SYS_MSG, SYS_THREAD_END, TEST_APP};
 
 use crate::idt;
 use crate::paging::{self, USER_BASE};
 
-static mut APAGES: [[Page; PAGES]; MAX_APPS] = [const { [const { Page::ZERO }; PAGES] }; MAX_APPS];
+/// Pagine di ogni app dal heap del kernel (indirizzo allineato, quante, blocco del heap) e misure
+/// (codice, dati): un'app ha la memoria che le serve, rifatta al caricamento se cambia misura.
+static mut APAGES: [(usize, usize, usize); MAX_APPS] = [(0, 0, 0); MAX_APPS];
+static mut LAYOUT: [(usize, usize); MAX_APPS] = [(CODE_PAGES, DATA_PAGES); MAX_APPS];
+
+/// Prepara `code` + `data` + stack pagine per `app` (solo con l'app ferma). Falso senza memoria.
+/// Il heap allinea a 16 byte: si chiede una pagina in più e si allinea a mano.
+fn alloc_pages(app: u8, code: usize, data: usize) -> bool {
+    use alloc::alloc::{alloc, dealloc, Layout};
+    let n = code + data + MAX_THREADS;
+    // SAFETY: l'app non gira (`LIFE.reuse`); pagine solo sue.
+    unsafe {
+        let e = &mut (*addr_of_mut!(APAGES))[app as usize];
+        if e.1 != n {
+            if e.2 != 0 {
+                dealloc(e.2 as *mut u8, Layout::from_size_align_unchecked((e.1 + 1) * 4096, 16));
+            }
+            let raw = alloc(Layout::from_size_align_unchecked((n + 1) * 4096, 16)) as usize;
+            *e = if raw == 0 { (0, 0, 0) } else { ((raw + 4095) & !4095, n, raw) };
+            if raw == 0 {
+                return false;
+            }
+        }
+        (*addr_of_mut!(LAYOUT))[app as usize] = (code, data);
+    }
+    true
+}
 static mut CR3S: [u64; MAX_APPS] = [0; MAX_APPS];
 const KSTACK: usize = 16 * 1024;
 /// Stack del kernel di un thread di app, allineato alla sua dimensione: dalla RSP si trova la cima.
@@ -58,7 +84,12 @@ static BASES: [AtomicU64; MAX_APPS] = [const { AtomicU64::new(USER_BASE) }; MAX_
 /// Memoria dell'app vista dal kernel. Va usata sotto LOCK o con l'app ferma.
 fn space(app: u8) -> Space<'static> {
     // SAFETY: vedi sopra; `app < MAX_APPS` garantito dai chiamanti.
-    Space { base: BASES[app as usize].load(Ordering::Relaxed), pages: unsafe { &mut (*addr_of_mut!(APAGES))[app as usize] } }
+    // SAFETY: pagine dell'app preparate da `alloc_pages` (heap del kernel, identità).
+    unsafe {
+        let (p, n, _) = (*addr_of!(APAGES))[app as usize];
+        let (code, data) = (*addr_of!(LAYOUT))[app as usize];
+        Space { base: BASES[app as usize].load(Ordering::Relaxed), pages: core::slice::from_raw_parts_mut(p as *mut Page, n), code, data }
+    }
 }
 
 global_asm!(
@@ -466,7 +497,7 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
             }
             None => {
                 fpu_load(&CLEAN); // niente valori del kernel o di altre app nei registri FPU
-                let sp = Space { base: BASES[a].load(Ordering::Relaxed), pages: &mut (*addr_of_mut!(APAGES))[a] }.stack_top(t);
+                let sp = space(a as u8).stack_top(t);
                 user_enter(rip, sp, t as u64, top, 0x202) // IF: il timer può interrompere
             }
         };
@@ -571,25 +602,23 @@ pub(crate) fn spin_count(app: u8) -> u64 {
 
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
 pub(crate) fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
-    load_at(app, m, code, USER_BASE)
+    load_at(app, m, code, USER_BASE, (CODE_PAGES, DATA_PAGES))
 }
 
 /// Come `load`, con lo spazio dell'app a `base`.
-fn load_at(app: u8, m: &AppManifest, code: (&u8, &u8), base: u64) -> bool {
-    if !LIFE.reuse(app) {
-        return false; // un thread della vecchia app gira ancora
+/// `lay`: pagine di codice e di dati (`userland::layout` per un ELF).
+fn load_at(app: u8, m: &AppManifest, code: (&u8, &u8), base: u64, lay: (usize, usize)) -> bool {
+    if !LIFE.reuse(app) || !alloc_pages(app, lay.0, lay.1) {
+        return false; // un thread della vecchia app gira ancora, o manca memoria
     }
     BASES[app as usize].store(base, Ordering::Relaxed);
     LINUX[app as usize].store(false, Ordering::SeqCst);
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
     space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0xCC]); // int3 dove non c'è codice
-    let mut pa = [0u64; PAGES];
-    for (i, p) in pa.iter_mut().enumerate() {
-        // SAFETY: indirizzo di una statica del kernel (identità fisico = virtuale).
-        *p = unsafe { addr_of!((*addr_of!(APAGES))[app as usize][i]) as u64 };
-    }
-    let Ok(cr3) = paging::app_space(app as usize, &pa, base) else { return false };
+    let sp = space(app);
+    let pa: alloc::vec::Vec<u64> = sp.pages.iter().map(|p| p as *const Page as u64).collect(); // identità
+    let Ok(cr3) = paging::app_space(app as usize, &pa, base, sp.code) else { return false };
     // SAFETY: l'app non gira mentre si scrive il suo CR3.
     unsafe { (*addr_of_mut!(CR3S))[app as usize] = cr3 };
     with_mono(|mono| mono.launch(app, m))
@@ -708,7 +737,7 @@ fn parallel(online: usize) -> Option<(usize, u32)> {
 /// Prova all'avvio. `total` sono le risorse vere del monolite. `None` se il ring 3 non è
 /// disponibile (W^X non attivo); altrimenti l'esito, i thread dell'app a più thread e i core usati.
 pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
-    paging::app_space(0, &[0], USER_BASE).ok()?; // W^X attivo?
+    paging::app_space(0, &[0], USER_BASE, 1).ok()?; // W^X attivo?
     idt::set_user_gate(0x80, user_int80 as *const () as u64);
     // SAFETY: un solo core, prima di qualsiasi app.
     unsafe { Monolith::init_at((*addr_of_mut!(MONO)).as_mut_ptr(), total) };
@@ -735,7 +764,8 @@ static CIAO: &[u8] = include_bytes!("../../../apps/bin/ciao-x86_64.elf");
 pub fn elf_selftest() -> bool {
     use userland::APP;
     // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
-    if !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(PAGES)) {
+    let Some(lay) = userland::layout(CIAO, haiku_elfload::EM_X86_64) else { return false };
+    if !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(PAGES), lay) {
         return false;
     }
     let Some(entry) = space(APP).load_elf(CIAO, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
@@ -867,7 +897,8 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
         let caps = haiku_caps::Caps::from_bits(iso_wants(prog)).restrict(allow);
         let m = AppManifest { caps, ..TEST_APP };
         // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
-        if !load_at(app, &m, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(PAGES)) {
+        let Some((code, data)) = userland::layout(elf, haiku_elfload::EM_X86_64) else { return false };
+        if !load_at(app, &m, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(code + data + MAX_THREADS), (code, data)) {
             return false;
         }
         let Some(e) = space(app).load_elf(elf, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };

@@ -87,3 +87,28 @@ fn comandi_di_disegno() {
     assert_eq!(draw_with_data(&m.sb, &mut m.win, 1, Call::Paint { len: 65 }, &page), Reply::Denied(Deny::BadCall));
     assert_eq!(draw_with_data(&m.sb, &mut m.win, 1, Call::Paint { len: 0 }, &page), Reply::Denied(Deny::BadCall));
 }
+
+#[test]
+fn misure_dal_file() {
+    use haiku_mk::userland::layout;
+    // Codice dall'inizio, dati dalla pagina dopo: le misure vengono dall'ELF.
+    let (c, d) = layout(include_bytes!("../../apps/bin/calendario-x86_64.elf"), haiku_elfload::EM_X86_64).unwrap();
+    assert!(c >= 1 && d >= 2, "{c} {d}");
+    assert_eq!(layout(include_bytes!("../../apps/bin/calendario-x86_64.elf"), haiku_elfload::EM_AARCH64), None);
+    assert!(layout(&[0; 64], haiku_elfload::EM_X86_64).is_none());
+}
+
+#[test]
+fn dichiarazione_dopo_i_comandi() {
+    use haiku_mk::sandbox::draw_with_data;
+    use haiku_mk::userland::DECL_AT;
+    let r = |c, ram| Res { cpu_threads: c, gpu_pct: 0, ram_kb: ram, vram_kb: 0 };
+    let mut m = Monolith::new(r(8, 1 << 20));
+    assert!(m.launch(1, &AppManifest { name: "voci", caps: Caps::DISPLAY, min: r(1, 64), max: r(1, 64) }));
+    let page = [9u8; 64];
+    let d = Call::Declare { len: 3 };
+    assert_eq!(Call::decode(&d.encode()), Some(d));
+    assert_eq!(draw_with_data(&m.sb, &mut m.win, 1, d, &page), Reply::Ok);
+    assert_eq!(&m.win.0[1][DECL_AT..DECL_AT + 5], &[3, 0, 9, 9, 9]);
+    assert_eq!(draw_with_data(&m.sb, &mut m.win, 1, Call::Declare { len: 4097 }, &page), Reply::Denied(Deny::BadCall));
+}

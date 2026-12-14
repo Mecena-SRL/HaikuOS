@@ -1,0 +1,16 @@
+[package]
+name = "haiku-hnet"
+version = "0.1.0"
+edition = "2021"
+
+# HaikuNet: protocollo tra NAS HaikuOS. Noise_XX_25519_ChaChaPoly_SHA256 (identità reciproca,
+# riservatezza in avanti), abbinamento con codice da confrontare, messaggi e replica a pezzi.
+# no_std + alloc; la stretta di mano è provata contro un'altra implementazione (python `noiseprotocol`).
+[dependencies]
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+hmac = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+x25519-dalek = { version = "2", default-features = false }
+subtle = { version = "2", default-features = false }
+
+[workspace]

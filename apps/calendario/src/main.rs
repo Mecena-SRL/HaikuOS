@@ -20,6 +20,11 @@ const SW: u16 = 204;
 /// Pulsanti ‹ Oggi › in alto a destra: (x, w).
 const NAV: [(u16, u16); 3] = [(480, 32), (520, 60), (588, 32)];
 const NOTE: usize = 40;
+/// Voci del ☰ e Ctrl+T (Oggi).
+const M_PREV: u32 = K_MENU | 1;
+const M_NEXT: u32 = K_MENU | 2;
+const M_TODAY: u32 = K_MENU | 3;
+const T_KEY: u32 = K_CTRL | 't' as u32;
 
 #[repr(C)]
 struct Out {
@@ -108,6 +113,9 @@ impl Cal {
             27 => self.n = 0,
             K_PGUP => self.shift(-1),
             K_PGDN => self.shift(1),
+            M_TODAY | T_KEY => self.go_today(),
+            M_PREV => self.shift(-1),
+            M_NEXT => self.shift(1),
             K_LEFT => self.step(-1),
             K_RIGHT => self.step(1),
             K_UP => self.step(-7),
@@ -216,6 +224,16 @@ extern "C" fn _start() -> ! {
             let mut d = Cmds { b: &mut out.cmds, n: 0 };
             paint(&mut d, c);
             d.send(&mut out.reply);
+            d.menu(b"Vai");
+            d.item(1, 0, b"PagSu", b"Mese precedente");
+            d.item(2, 0, b"PagGi\xc3\xb9", b"Mese successivo");
+            d.sep();
+            d.item(3, 0, b"Ctrl+T", b"Oggi");
+            let mut b = [0u8; 24];
+            let i = num(&mut b, 0, c.nev as u32, 1);
+            b[i..i + 11].copy_from_slice(b" promemoria");
+            d.status(&b[..i + 11]);
+            d.declare(&mut out.reply);
         }
         call(&INPUT, &mut out.reply);
         if out.reply[0] != 0x85 {
