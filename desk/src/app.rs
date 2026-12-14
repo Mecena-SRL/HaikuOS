@@ -207,6 +207,8 @@ pub enum Req {
     Open(Id),
     OpenWith(AppKind, Id),
     Launch(AppKind),
+    /// Nuovo foglio dell'app unito al fascicolo di chi lo chiede: le schede di Konsole.
+    Tab(AppKind),
     QuickLook(Id),
     Notify { app: AppKind, title: String, body: String },
     CloseMe,
@@ -357,6 +359,8 @@ pub struct Ctx<'a> {
     pub icons: &'a mut Icons,
     pub thumbs: &'a mut Thumbs,
     pub reqs: &'a mut Vec<Req>,
+    /// Appunti di testo del sistema (copia e incolla tra le app).
+    pub clip: &'a mut String,
     pub now_ms: u32,
     /// Minuti dal 1/1/2026 (data dei file).
     pub now_min: u32,

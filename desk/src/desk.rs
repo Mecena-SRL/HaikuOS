@@ -325,6 +325,7 @@ pub struct Desk {
     cursor_drawn: Rect,
     pub cursor: Cursor,
     reqs: Vec<Req>,
+    clip: String,
     /// Ultimo frame durato (ms), per diagnostica.
     pub frame_ms: u32,
     /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, Dischi), da prendere con `take_external`.
@@ -346,6 +347,7 @@ macro_rules! ctx {
             icons: &mut $s.icons,
             thumbs: &mut $s.thumbs,
             reqs: &mut $s.reqs,
+            clip: &mut $s.clip,
             now_ms: $s.now,
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
             screen: ($s.w, $s.h),
@@ -488,6 +490,7 @@ impl Desk {
             cursor_drawn: Rect::default(),
             cursor: Cursor::Arrow,
             reqs: Vec::new(),
+            clip: String::new(),
             frame_ms: 0,
             forma: Forma::scegli(w, Ingressi::default()),
             ingressi: Ingressi::default(),
@@ -1337,6 +1340,13 @@ impl Desk {
                 }
                 Req::Launch(k) => {
                     self.open(k, None);
+                }
+                Req::Tab(k) => {
+                    let from = self.top_index().map(|i| self.wins[i].id);
+                    let id = self.open(k, None);
+                    if let Some(t) = from {
+                        self.stack_join(id, t);
+                    }
                 }
                 Req::QuickLook(f) => self.quick_look(Some(f)),
                 Req::Notify { app, title, body } => self.notify(app, &title, &body),
@@ -2908,6 +2918,15 @@ impl Desk {
                         }
                     }
                     _ => {}
+                }
+            }
+            // Fascicolo: Ctrl+PagSu e Ctrl+PagGiù portano davanti il foglio prima o dopo, come le
+            // schede di Konsole e dei browser.
+            if m.ctrl && !m.alt && !sup && matches!(k, Key::PgUp | Key::PgDn) {
+                let v = self.members(i);
+                if let Some(p) = v.iter().position(|&w| w == i) {
+                    let j = v[(p + if k == Key::PgDn { 1 } else { v.len() - 1 }) % v.len()];
+                    return self.focus_id(self.wins[j].id);
                 }
             }
             // Ctrl+S: il lavoro è già salvato; il sistema sigilla una versione del documento.

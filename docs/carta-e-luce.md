@@ -211,4 +211,20 @@ App da guardare: modello GNOME (Foto per la raccolta, Loupe per il visore). Nien
 | Barra di riproduzione | Fissa | Sugli schermi stretti copertina, titolo e tre comandi, l'avanzamento a filo sopra; casuale e ripeti restano nel ☰ |
 | Comandi esterni | Letti al disegno | Centro di controllo e file aperti letti nel `tick`: funzionano anche a finestra ridotta, intestazione giusta dal primo fotogramma |
 
-Parti comuni nuove: `ui::toast` (avviso con «Annulla», anche File), `ui::focus` (fuoco da tastiera su griglie ed elenchi), `lang::say` (frasi composte nelle due lingue), il verbo acceso dell'intestazione (`MenuItem::on` → sfondo `sel_soft`). Schermate: `design/screens/identity/foto-gnome-*.png`, `musica-gnome-*.png`. Prossime app: Terminale (Konsole); Impostazioni con la fase 8.
+Parti comuni nuove: `ui::toast` (avviso con «Annulla», anche File), `ui::focus` (fuoco da tastiera su griglie ed elenchi), `lang::say` (frasi composte nelle due lingue), il verbo acceso dell'intestazione (`MenuItem::on` → sfondo `sel_soft`). Schermate: `design/screens/identity/foto-gnome-*.png`, `musica-gnome-*.png`.
+
+### Terminale come Konsole
+
+| | Prima | Ora (Konsole) |
+|---|---|---|
+| Schede | Una finestra per shell | Ctrl+Maiusc+T: un foglio nuovo nello stesso fascicolo (linguette nell'intestazione); Ctrl+PagSu e PagGiù passano da una all'altra in ogni fascicolo; Ctrl+Maiusc+W la chiude |
+| Vista divisa | No | Ctrl+( a sinistra e destra, Ctrl+) in alto e in basso: una seconda shell nella stessa cartella; Ctrl+Tab cambia vista, Ctrl+Maiusc+X la chiude |
+| Righe lunghe | Tagliate | Vanno a capo alla larghezza della vista (PSP e viste divise comprese) |
+| Scelta e appunti | No | Trascinare sceglie, due clic la parola, tre la riga; Ctrl+Maiusc+C e V con gli appunti del sistema, anche tra schede |
+| Cerca | No | Ctrl+Maiusc+F: barra in fondo, parole evidenziate, Invio più su, Maiusc+Invio più giù, F3 e Maiusc+F3 |
+| Testo | Fisso | Ctrl + e − più grande e più piccolo, Ctrl+0 normale; carattere misurato in 64esimi di punto (niente deriva tra righe e cursore) |
+| Intestazione | Solo il titolo | «Cartella — Terminale»; verbi Nuova scheda, Dividi (acceso se divisa), Cerca |
+| Clic destro | Niente | Copia e Incolla, Apri la cartella, Cerca, Dividi, Pulisci |
+| Pannello di File (F4) | Lo stesso terminale | Niente schede né finestre nuove |
+
+Ctrl da solo resta alla shell (Ctrl+C, Ctrl+L), come in Konsole; prompt e `whoami` col nome della persona. Parti comuni nuove: `Req::Tab` (foglio nuovo nel fascicolo di chi lo chiede) e `Ctx::clip` (appunti di testo del sistema). Schermate: `design/screens/identity/konsole*.png`. Prossime app: Anteprima, Posta e Calendario; Impostazioni con la fase 8.

@@ -474,6 +474,64 @@ fn music_like_gnome() {
 }
 
 #[test]
+fn terminal_like_konsole() {
+    use haiku_desk::apps::terminal::Terminal;
+    let mut d = desk(1280, 800);
+    let a = d.open(AppKind::Terminal, None);
+    let te = |d: &mut Desk, id: u32| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Terminal) };
+    let top = |d: &Desk| d.top_index().map(|i| d.window_ids()[i]);
+    let (cs, ctrl) = (Mods { ctrl: true, shift: true, ..Mods::NONE }, Mods { ctrl: true, ..Mods::NONE });
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut draw = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut buf, 1280);
+    };
+    d.type_text("echo ciao mondo");
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    // Doppio clic su «mondo»: la parola; Ctrl+Maiusc+C negli appunti del sistema.
+    let t = te(&mut d, a);
+    let (v, (cw, lh)) = (&t.views[0], t.cell);
+    let row = v.vis.iter().position(|r| r.0 == v.lines.len() - 1).unwrap() as i32;
+    let (x, y) = (v.area.x + 7 * cw / 64, v.area.y + row * lh + lh / 2);
+    d.double_click(x, y);
+    d.key(Key::Char('C'), cs);
+    // Ctrl+Maiusc+T: una scheda = un foglio nuovo nel fascicolo; incolla gli stessi appunti.
+    d.key(Key::Char('T'), cs);
+    let b = top(&d).unwrap();
+    assert_ne!(a, b);
+    d.key(Key::Char('V'), cs);
+    assert_eq!(te(&mut d, b).views[0].input.text, "mondo");
+    // Ctrl+PagSu torna alla scheda di prima.
+    d.key(Key::PgUp, ctrl);
+    assert_eq!(top(&d), Some(a));
+    // Vista divisa (Ctrl+( ), Ctrl+Tab passa all'altra, Ctrl+Maiusc+X la chiude.
+    d.key(Key::Char('('), cs);
+    assert_eq!((te(&mut d, a).views.len(), te(&mut d, a).at), (2, 1));
+    d.key(Key::Tab, ctrl);
+    assert_eq!(te(&mut d, a).at, 0);
+    d.key(Key::Tab, ctrl);
+    d.key(Key::Char('X'), cs);
+    assert_eq!((te(&mut d, a).views.len(), te(&mut d, a).at), (1, 0));
+    // Cerca (Ctrl+Maiusc+F): Invio trova prima l'uscita, poi la riga scritta.
+    d.key(Key::Char('F'), cs);
+    d.type_text("ciao");
+    d.key(Key::Enter, Mods::NONE);
+    let n = te(&mut d, a).views[0].lines.len();
+    assert_eq!(te(&mut d, a).find.as_ref().unwrap().1, Some(n - 1));
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(te(&mut d, a).find.as_ref().unwrap().1, Some(n - 2));
+    d.key(Key::Esc, Mods::NONE);
+    assert!(te(&mut d, a).find.is_none());
+    // Ctrl + ingrandisce il testo; il clic destro offre Copia e Incolla.
+    d.key(Key::Char('+'), ctrl);
+    assert_eq!(te(&mut d, a).zoom, 2);
+    draw(&mut d);
+    d.right(x, y);
+    assert!(d.menu_view().iter().any(|r| r.1 == "Incolla"));
+}
+
+#[test]
 fn files_like_dolphin_and_gnome() {
     use haiku_desk::apps::files::Files;
     let mut d = desk(1280, 800);
@@ -809,7 +867,8 @@ fn partial_redraw_matches_full_redraw() {
         let mut out = vec![0u32; (w * h) as usize];
         d.frame(&mut out, w as usize);
         let f = d.frame_of(a).unwrap();
-        let (x, y) = (f.x + f.w / 2, f.y + 12);
+        // Fuori dai verbi, che il Terminale ha al centro dell'intestazione.
+        let (x, y) = (f.x + f.w / 5, f.y + 12);
         d.pointer(x, y);
         d.event(Event::Button { left: true, right: false, middle: false });
         for k in 1..=4 {
@@ -1457,7 +1516,7 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
     d.click(r.cx(), r.cy());
     assert_eq!(d.frame_of(top), Some(Rect::new(fa.x + hh, fa.y + hh, fa.w, fa.h)));
     render(&mut d);
-    assert_eq!(d.head_view(top).len(), 1);
+    assert_eq!(d.head_view(top).len(), 4, "glifo e i tre verbi del Terminale, niente linguette");
     // Da tastiera: Alt+Spazio › «Unisci al foglio dietro» lo rimette nel fascicolo.
     d.key(Key::Char(' '), Mods { alt: true, ..Mods::NONE });
     let r = d.menu_view().into_iter().find(|r| r.1 == "Unisci al foglio dietro").expect("voce").0;
