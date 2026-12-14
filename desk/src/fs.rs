@@ -78,6 +78,7 @@ impl Node {
             Kind::Text(_) => "Testo",
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
+            Kind::Office(_) if self.name.ends_with(".pdf") => "Documento PDF",
             Kind::Office(_) => "Documento Office",
             Kind::Doc => "Documento",
             Kind::Archive => "Archivio",
@@ -304,7 +305,12 @@ impl Fs {
         fs.add(progetti, "main.rs", Kind::Code(MAIN_RS.into()), MAIN_RS.len() as u64, now - 8 * 1440);
         fs.add(progetti, "note.md", Kind::Text("# Note\n\nIl monolite fa solo quattro cose:\nconta, verifica, smista, concede.\n".into()), 92, now - 9 * 1440);
         fs.add(fs.downloads, "haiku-0.4.iso", Kind::Archive, 21_400_000, now - 26 * 60);
-        fs.add(fs.downloads, "manuale.pdf", Kind::Doc, 3_400_000, now - 4 * 1440);
+        // Manuale vero in PDF (`haiku_office::pdf`), pagine divise da «---».
+        let pages: Vec<&str> = include_str!("manuale.txt").split("\n---\n").collect();
+        let mut pdf = alloc::vec![0u8; 32 * 1024];
+        let n = haiku_office::pdf::write_text(&pages, &mut pdf).unwrap_or(0);
+        pdf.truncate(n);
+        fs.add(fs.downloads, "manuale.pdf", Kind::Office(pdf), n as u64, now - 4 * 1440);
         fs.add(fs.downloads, "foto-gruppo.jpg", Kind::Image { scene: Scene::Flowers, seed: 41, w: 3000, h: 2000, cap: 0 }, 1_900_000, now - 26 * 60);
         // Scrivania.
         fs.add(fs.desktop, "Benvenuto.txt", Kind::Text(BENVENUTO.into()), BENVENUTO.len() as u64, now - 60);

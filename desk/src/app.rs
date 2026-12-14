@@ -169,6 +169,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
         AppKind::Scena
+    } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
+        AppKind::Preview
     } else {
         app_for(k)
     }
@@ -212,6 +214,8 @@ pub enum Req {
     QuickLook(Id),
     Notify { app: AppKind, title: String, body: String },
     CloseMe,
+    /// Schermo intero sì o no per il foglio davanti (presentazione di Anteprima).
+    Full(bool),
     /// La configurazione è cambiata: ricalcolare tema e sfondo.
     Restyle,
     /// Riproduzione iniziata o fermata (per Centro di controllo).

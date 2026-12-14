@@ -55,7 +55,7 @@ partono da 480×272 e salgono a 1920×1080.
 | File | Dolphin: schede, vista divisa con due percorsi, pannelli Luoghi/Cartelle/Informazioni/Terminale, icone/compatta/dettagli/colonne, gruppi, miniature vere, valutazione e commento, ricerca con filtri, cestino con ripristino, menu al rilascio, annulla e ripeti, rinomina multipla, anteprima rapida | `apps/files.rs` |
 | Foto | Libreria per mese, album, preferiti, video, zoom della griglia, visore con regolazioni (esposizione, saturazione, calore), rotazione, presentazione | `apps/photos.rs` |
 | Musica | Brani, album, artisti, video; coda, casuale, ripeti, avanzamento trascinabile, volume, fotogrammi video | `apps/music.rs` |
-| Anteprima | Immagini, testi e codice; zoom, trascinamento, rotazione, miniature della cartella | `apps/preview.rs` |
+| Anteprima | Immagini con zoom, rotazione e miniature della cartella; documenti come Okular (PDF, Carta, Word, ODT, testo, codice) a pagine con pannello Miniature/Sommario/Segnalibri (F7), Cerca, segnalibri, presentazione | `apps/preview.rs`, `apps/pagine.rs` |
 | Altre | Terminale (ls, cd, cat, mkdir, mv, cp, rm, open…), Testo, Calcolatrice, Impostazioni, Informazioni | `apps/` |
 | Kernel x86 | Con ≥ 512 MB di RAM: heap grande a 128 MB, input PS/2 completo (modificatori, tastiera italiana, rotella), ridisegno solo se la scena cambia, altrimenti si ricopia solo il puntatore | `x86/kernel/src/desk.rs`, `mem.rs` |
 

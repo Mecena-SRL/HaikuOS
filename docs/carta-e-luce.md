@@ -227,4 +227,20 @@ Parti comuni nuove: `ui::toast` (avviso con «Annulla», anche File), `ui::focus
 | Clic destro | Niente | Copia e Incolla, Apri la cartella, Cerca, Dividi, Pulisci |
 | Pannello di File (F4) | Lo stesso terminale | Niente schede né finestre nuove |
 
-Ctrl da solo resta alla shell (Ctrl+C, Ctrl+L), come in Konsole; prompt e `whoami` col nome della persona. Parti comuni nuove: `Req::Tab` (foglio nuovo nel fascicolo di chi lo chiede) e `Ctx::clip` (appunti di testo del sistema). Schermate: `design/screens/identity/konsole*.png`. Prossime app: Anteprima, Posta e Calendario; Impostazioni con la fase 8.
+Ctrl da solo resta alla shell (Ctrl+C, Ctrl+L), come in Konsole; prompt e `whoami` col nome della persona. Parti comuni nuove: `Req::Tab` (foglio nuovo nel fascicolo di chi lo chiede) e `Ctx::clip` (appunti di testo del sistema). Schermate: `design/screens/identity/konsole*.png`.
+
+### Anteprima come Okular
+
+| | Prima | Ora (Okular) |
+|---|---|---|
+| Documenti | Testo grezzo in una colonna | Pagine A4 su fondo grigio (`apps/pagine.rs`): PDF, Carta (.hdoc), Word, ODT, testo e codice; titoli col carattere dei titoli, salti pagina, impaginazione rifatta solo se cambiano larghezza o corpo |
+| PDF | Solo lettura del testo | Una pagina per flusso; `pdf::write_text` scrive PDF veri (Helvetica, una pagina per foglio): il manuale `manuale.pdf` in Download, letto anche da poppler e pypdf |
+| Pannello (F7) | No | Linguette Miniature (la pagina in scala, righe come tratti), Sommario (titoli rientrati, quello in corso acceso), Segnalibri; scorre da solo con la pagina e con la rotella |
+| Segnalibri | No | Ctrl+B segna la pagina: nastro sulla pagina e sulla miniatura |
+| Cerca | No | Ctrl+F: barra in fondo, parole evidenziate, «k di n», Invio e Maiusc+Invio, F3 e Maiusc+F3 |
+| Zoom | Uno | Ctrl + e −, Ctrl+0 adatta alla larghezza; trascinare sposta la pagina |
+| Presentazione | No | Ctrl+Maiusc+P: schermo intero su nero, una pagina, frecce, spazio, clic e rotella sfogliano, Esc torna dove si era |
+| Copia | No | Ctrl+C copia il testo della pagina (detto nella riga in fondo) |
+| Intestazione | Rotazione e zoom | Verbi Pannello, Segnalibro, Cerca; ☰ con Vai, Modifica, Vista |
+
+Telefono e PSP: il pannello prende tutto il foglio e Cerca lo chiude (un foglio alla volta), miniature intere e a griglia, testo mai sotto il corpo del sistema; in presentazione la pagina in scala se si legge, se no il testo va a capo. F7 è dell'app che lo usa (File, Anteprima): il tasto del kernel per Dischi vale solo se l'app davanti non lo chiede (`Desk::claims`, anche per F12). Parte comune nuova: `Req::Full` (schermo intero per il foglio davanti). Schermate: `design/screens/identity/okular*.png`. Prossime app: Posta e Calendario; Impostazioni con la fase 8.

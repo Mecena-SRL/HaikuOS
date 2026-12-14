@@ -90,7 +90,7 @@ Fatto:
 
 - **Avvio:**
   - nella nuova scrivania (`haiku-desk`) Dischi è un'app di sistema: Attività → Sistema, oppure ricerca per «dischi», «partizioni», «formatta», «ssd» e simili;
-  - F7 la apre da qualunque punto, ma non dalla schermata di blocco;
+  - F7 la apre da qualunque punto, ma non dalla schermata di blocco né quando l'app davanti usa F7 per sé (pannelli di File e Anteprima, `Desk::claims`);
   - il kernel la esegue a schermo intero, a piena risoluzione (`x86/kernel/src/diskmode.rs`, `desk.rs`);
   - F7 o Esc torna alla scrivania.
 - **Comandi:**

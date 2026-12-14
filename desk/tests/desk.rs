@@ -532,6 +532,55 @@ fn terminal_like_konsole() {
 }
 
 #[test]
+fn preview_like_okular() {
+    use haiku_desk::apps::preview::Preview;
+    let mut d = desk(1280, 800);
+    let f = d.fs.lookup(d.fs.downloads, "manuale.pdf").unwrap();
+    assert_eq!(haiku_desk::app::app_for_file(&d.fs.get(f).unwrap().kind, "manuale.pdf"), AppKind::Preview);
+    let id = d.open(AppKind::Preview, Some(f));
+    let doc = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Preview) }.doc.as_mut().unwrap();
+    let full = |d: &Desk| d.wins.iter().find(|w| w.id == id).unwrap().full;
+    let (ctrl, cs) = (Mods { ctrl: true, ..Mods::NONE }, Mods { ctrl: true, shift: true, ..Mods::NONE });
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut draw = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut buf, 1280);
+    };
+    draw(&mut d);
+    // Il PDF scritto dal sistema torna a pagine, coi titoli numerati.
+    assert_eq!(doc(&mut d).pages, 3);
+    assert!(doc(&mut d).lines.iter().any(|l| l.0 == "1. Benvenuto" && l.1 == 1));
+    // F7 pannello, Ctrl+B segnalibro; → pagina successiva.
+    d.key(Key::F(7), Mods::NONE);
+    d.key(Key::Char('b'), ctrl);
+    assert_eq!((doc(&mut d).side, doc(&mut d).marks.clone()), (Some(0), vec![0]));
+    d.key(Key::Right, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(doc(&mut d).page, 1);
+    // Cerca: Invio due volte porta al secondo risultato, sulla terza pagina; Esc chiude.
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("sandbox");
+    d.key(Key::Enter, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_eq!((doc(&mut d).find.as_ref().unwrap().count, doc(&mut d).page), (Some((2, 2)), 2));
+    d.key(Key::Esc, Mods::NONE);
+    assert!(doc(&mut d).find.is_none());
+    // Ctrl+C copia il testo della pagina e lo dice nella riga in fondo.
+    d.key(Key::Char('c'), ctrl);
+    d.frame(&mut vec![0u32; 1280 * 800], 1280);
+    assert!(doc(&mut d).stat.starts_with("Copiato il testo della pagina 3"));
+    // Ctrl+Maiusc+P: presentazione a schermo intero, ← sfoglia, Esc torna com'era.
+    d.key(Key::Char('P'), cs);
+    draw(&mut d);
+    assert!(doc(&mut d).present && full(&d));
+    d.key(Key::Left, Mods::NONE);
+    assert_eq!(doc(&mut d).page, 1);
+    d.key(Key::Esc, Mods::NONE);
+    assert!(!doc(&mut d).present && !full(&d));
+}
+
+#[test]
 fn files_like_dolphin_and_gnome() {
     use haiku_desk::apps::files::Files;
     let mut d = desk(1280, 800);
