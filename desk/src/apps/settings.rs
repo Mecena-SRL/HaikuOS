@@ -523,7 +523,7 @@ impl App for Settings {
                 // Forma (docs/forme.md): sotto il nome quella in uso, a destra la scelta.
                 let c = self.row(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Forma", cx.forma.nome());
                 let all = [Forma::Auto, Forma::Scrivania, Forma::Tablet, Forma::Telefono, Forma::Console];
-                if area.w < 560 {
+                if area.w < 500 {
                     // Stretto: un solo pulsante, che passa alla forma dopo.
                     let k = all.iter().position(|&f| f == cfg.forma).unwrap_or(0);
                     self.choice(p, cx, c, &[(cfg.forma.nome(), 130 + (k as u16 + 1) % 5, true)]);
