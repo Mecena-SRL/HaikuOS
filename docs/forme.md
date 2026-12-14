@@ -93,15 +93,33 @@ Terzo passo (fatto): il terminale.
   i caratteri del pittore (`Desk::measure` fuori dal disegno): niente più lettere rifatte a ogni
   fotogramma in una cache vuota.
 
-Prossimo passo: il kernel senza grafica (seriale) usa la scrivania in caratteri. Da fare poi: gesti
-del tocco (Indietro dal bordo, tocco lungo), fuoco ben visibile anche dentro le app per la TV.
+Quarto passo (fatto): senza schermo grafico la scrivania va sulla seriale.
+
+- `x86/kernel/src/main.rs`: senza framebuffer (e con memoria) `desk::run(None)` invece del solo
+  messaggio di testo. `desk::run(fo: Option<&Fb>)`: 640×384 = 80×24 celle, `Ingressi::celle`, niente
+  avvio grafico, installatore, Studio e Dischi (vogliono lo schermo).
+- `console.rs`: `serial` (byte grezzi), `serial_read`, `quiet`: con la scrivania sulla seriale i log
+  tacciono (sporcherebbero lo schermo); panico ed eccezioni li riaccendono.
+- Nel giro: i byte della seriale passano a `celle::tasti` dopo 5 ms di quiete (Esc o inizio di
+  sequenza); dopo ogni fotogramma `Celle::ansi` manda solo le celle cambiate rispetto all'ultima
+  griglia mandata.
+- Corretti strada facendo: il menu che scorre va a righe intere (la selezione stava una riga sopra);
+  l'Indice e l'Anteprima rapida chiedono fotogrammi finché dura l'entrata (prima l'Indice restava a
+  metà, trasparente, fino al tasto dopo, anche sullo schermo grafico); senza puntatore (tocco,
+  console, terminale) niente evidenziazione al passaggio, tranne nei menu e nei trascinamenti.
+- Prova: `x86/scripts/test-terminale.sh` (QEMU con `-vga none`, la seriale su un socket, pyte come
+  terminale: accesso, Indice, File, F10, ↑ fino in fondo al menu; schermate `build/terminale-*.png`).
+
+Da fare poi: gesti del tocco (Indietro dal bordo, tocco lungo), fuoco ben visibile anche dentro le
+app per la TV, la griglia anche sullo schermo VGA a caratteri.
 
 Prove: `desk/tests/desk.rs` `la_forma_segue_schermo_e_ingressi`,
 `sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu`,
-`il_terminale_disegna_la_scrivania_a_caratteri`; anteprime `preview W H DIR forme` e
+`il_terminale_disegna_la_scrivania_a_caratteri`, `l_indice_entra_fino_in_fondo`; anteprime `preview W H DIR forme` e
 `preview 640 384 DIR terminale` (PNG della griglia e `.ans` da mandare a un terminale vero)
 (con `HAIKU_TOUCH=1` per il tocco, `HAIKU_PAD=1` per la console) a 360×720, 768×1024, 1280×800, 480×272; schermate
 `design/screens/identity/forme-*.png` (`forme-psp-kernel.png` dal kernel in QEMU, `forme-terminale*.png`
-dalla griglia di caratteri; il `.ans` letto da un emulatore di terminale dà la stessa schermata). PSP simulata alle 12:
+dalla griglia di caratteri; il `.ans` letto da un emulatore di terminale dà la stessa schermata;
+`forme-seriale-*.png` dal kernel senza grafica in QEMU). PSP simulata alle 12:
 riapertura 579 ms per 9 app dopo il terzo passo (673 dopo il secondo, 713 prima delle forme: le misure
-del testo non rifanno più le lettere a ogni fotogramma), PC 378 ms come prima.
+del testo non rifanno più le lettere a ogni fotogramma), PC 378 ms come prima; uguali dopo il quarto.

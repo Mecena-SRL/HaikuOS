@@ -390,7 +390,7 @@ pub extern "C" fn kmain() -> ! {
             }
             // Con l'heap grande parte la scrivania configurata; altrimenti quella classica.
             if mem::big_heap() {
-                desk::run(&f);
+                desk::run(Some(&f));
             }
             let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);
             let (lw, lh) = (f.w / f.scale, f.h / f.scale);
@@ -682,7 +682,13 @@ pub extern "C" fn kmain() -> ! {
                 }
             }
         }
-        None => kprintln!("[avviso] nessun framebuffer VBE, resto a testo"),
+        None => {
+            // Senza schermo grafico la scrivania va in caratteri sulla seriale (docs/forme.md).
+            if mem::big_heap() {
+                desk::run(None);
+            }
+            kprintln!("[avviso] nessun framebuffer VBE, resto a testo")
+        }
     }
 
     kprintln!("Sistema fermo.");
@@ -759,6 +765,7 @@ impl core::fmt::Write for Out {
 fn panic(info: &PanicInfo) -> ! {
     use core::fmt::Write;
     unsafe { asm!("cli", options(nomem, nostack)) };
+    console::quiet(false);
     let mut o = Out;
     let _ = write!(o, "\n[PANIC] {}", info.message());
     if let Some(l) = info.location() {
