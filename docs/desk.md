@@ -63,7 +63,8 @@ Albero dei file come macOS (Applicazioni, Libreria, Sistema, Utenti; nomi tecnic
 nomi tradotti, simboli sulle cartelle): `docs/system-tree.md`.
 
 Risoluzione minima 480×272 (prima PSP), poi 1280×800 e 1920×1080; con schermi ≥ 2560 px la
-scala è 2×. Anteprime: `design/screens/desk/*_480x272.png` e `*_1920x1080.png`; schermate reali
+scala è 2×. La disposizione segue la **forma** (`docs/forme.md`): scrivania, tablet, telefono, console
+(e terminale), scelta da larghezza e ingressi o forzata in Impostazioni › Schermo e testo. Anteprime: `design/screens/desk/*_480x272.png` e `*_1920x1080.png`; schermate reali
 dal kernel in QEMU: `design/screens/desk/qemu_*.png`.
 
 ## 3. Comandi

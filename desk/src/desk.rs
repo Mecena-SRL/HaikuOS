@@ -4,7 +4,7 @@
 //! centro notifiche da destra (q039), Launchpad (q037), schermata di blocco (q101).
 use crate::app::*;
 use crate::apps;
-use crate::config::{Clock, Config, DockHide, DockPos, Launch, Switcher, TitleAlign, ButtonStyle, Wallpaper};
+use crate::config::{Clock, Config, DockHide, DockPos, Forma, Ingressi, Launch, Switcher, TitleAlign, ButtonStyle, Wallpaper};
 use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_logo, draw_sym, AppIcon, Icons, Sym};
@@ -325,6 +325,9 @@ pub struct Desk {
     pub frame_ms: u32,
     /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, Dischi), da prendere con `take_external`.
     external: Option<AppKind>,
+    /// Forma in uso (docs/forme.md), dagli ingressi o dalle Impostazioni; mai `Auto`.
+    pub forma: Forma,
+    pub ingressi: Ingressi,
 }
 
 macro_rules! ctx {
@@ -334,6 +337,7 @@ macro_rules! ctx {
             office_store: $s.office_store,
             media: &mut $s.media,
             th: &$s.th,
+            forma: $s.forma,
             cfg: &mut $s.cfg,
             icons: &mut $s.icons,
             thumbs: &mut $s.thumbs,
@@ -480,6 +484,8 @@ impl Desk {
             cursor: Cursor::Arrow,
             reqs: Vec::new(),
             frame_ms: 0,
+            forma: Forma::scegli(w, Ingressi::default()),
+            ingressi: Ingressi::default(),
         }
     }
 
@@ -501,13 +507,42 @@ impl Desk {
     pub fn restyle(&mut self) {
         let dock = self.cfg.dock_size;
         self.th = Theme::new(&self.cfg, self.time.hour as u8, self.h);
+        if self.ingressi.tocco {
+            self.th.tocco();
+        }
         self.cfg.dock_size = dock;
+        let f = if self.cfg.forma == Forma::Auto { Forma::scegli(self.w, self.ingressi) } else { self.cfg.forma };
+        if f != self.forma {
+            self.forma = f;
+            self.fit_forma();
+        }
         self.spaces = self.spaces.max(self.cfg.spaces).max(1);
         self.wall = None;
         self.scene_ok = false;
     }
 
     pub fn invalidate(&mut self) {
+        self.scene_ok = false;
+    }
+
+    /// Ingressi collegati (li dice il kernel): possono cambiare forma e misure.
+    pub fn set_inputs(&mut self, i: Ingressi) {
+        self.ingressi = i;
+        self.restyle();
+    }
+
+    /// Forma fissa: ogni foglio riempie l'area utile e la cornice libera resta in `saved`;
+    /// sulla scrivania le cornici libere tornano.
+    fn fit_forma(&mut self) {
+        let (wk, fissa) = (self.work(), self.forma.fissa());
+        for w in self.wins.iter_mut().filter(|w| !w.full) {
+            if fissa {
+                w.saved = w.saved.or(Some(w.frame));
+                w.frame = wk;
+            } else if let Some(s) = w.saved.take() {
+                w.frame = s;
+            }
+        }
         self.scene_ok = false;
     }
 
@@ -713,7 +748,8 @@ impl Desk {
         self.next_id += 1;
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved: None, home_space: None, file, doc: None, stack: 0, head: Vec::new(), anim });
+        let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file, doc: None, stack: 0, head: Vec::new(), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -836,12 +872,18 @@ impl Desk {
                 w.full = true;
                 w.frame = Rect::new(0, 0, self.w, self.h);
             }
+            if self.forma.fissa() {
+                self.fit_forma();
+            }
             self.scene_ok = false;
         }
     }
 
     /// Zoom: riempie l'area utile o torna alla cornice salvata.
     pub fn zoom(&mut self, id: u32) {
+        if self.forma.fissa() {
+            return self.fit_forma();
+        }
         let wk = self.work().inset(4);
         if let Some(i) = self.index(id) {
             let w = &mut self.wins[i];
@@ -858,6 +900,9 @@ impl Desk {
 
     /// Affianca: 0 = metà sinistra, 1 = metà destra, 2 = tutto.
     pub fn tile(&mut self, id: u32, side: u8) {
+        if !matches!(self.forma, Forma::Scrivania | Forma::Tablet) {
+            return;
+        }
         let wk = self.work().inset(4);
         let r = match side {
             0 => Rect::new(wk.x, wk.y, wk.w / 2 - 2, wk.h),
@@ -959,7 +1004,7 @@ impl Desk {
         }
         for w in self.wins.iter().filter(|w| !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))) {
             let Some(k) = ALL_APPS.iter().position(|&a| a == w.app.kind() && !matches!(a, AppKind::Server | AppKind::Disks | AppKind::Studio)) else { continue };
-            let f = w.saved.filter(|_| w.full).unwrap_or(w.frame);
+            let f = w.saved.filter(|_| w.full || self.forma.fissa()).unwrap_or(w.frame);
             let path = w.file.filter(|&f| self.fs.exists(f)).map_or("-".into(), |f| self.fs.path(f));
             // Posato e fascicolo nello stesso numero (chi legge solo «posato» vede fogli posati).
             t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1, path);
@@ -1005,7 +1050,8 @@ impl Desk {
                 let id = self.open(kind, file);
                 if let Some(i) = self.index(id) {
                     let (w, h) = (w.clamp(200, wk.w), h.clamp(120, wk.h));
-                    self.wins[i].frame = Rect::new(x.clamp(wk.x, wk.r() - w), y.clamp(wk.y, wk.b() - h), w, h);
+                    let r = Rect::new(x.clamp(wk.x, wk.r() - w), y.clamp(wk.y, wk.b() - h), w, h);
+                    if self.forma.fissa() { self.wins[i].saved = Some(r) } else { self.wins[i].frame = r }
                     self.wins[i].min = min & 1 != 0;
                     self.wins[i].stack = (min >> 1) as u32;
                     self.fogli.stacks = self.fogli.stacks.max(self.wins[i].stack);
@@ -1581,7 +1627,11 @@ impl Desk {
         let y = bar.y + 4;
         let mut v = vec![(DockItem::Launchpad, Rect::new(6, y, k, k))];
         let mut x = k + 14;
-        for &a in &self.pinned {
+        let mut ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))).map(|w| w.id).collect();
+        ids.sort_unstable();
+        // Sul telefono i fogli aperti valgono più dei preferiti, che restano nell'Indice.
+        let fav: &[AppKind] = if self.forma == Forma::Telefono && !ids.is_empty() { &[] } else { &self.pinned };
+        for &a in fav {
             v.push((DockItem::App(a), Rect::new(x, y, k, k)));
             x += k + 4;
         }
@@ -1591,8 +1641,6 @@ impl Desk {
             v.push((DockItem::Trash, Rect::new(rx, y, k, k)));
             rx -= 8;
         }
-        let mut ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))).map(|w| w.id).collect();
-        ids.sort_unstable();
         x += 8;
         let n = ids.len().max(1) as i32;
         let tw = ((rx - x) / n - 4).min(if self.w < 800 { 140 } else { 220 }).max(k + 8);
@@ -1607,7 +1655,7 @@ impl Desk {
     }
 
     fn horizon_h(&self) -> i32 {
-        if self.h < 400 { 26 } else { 38 }
+        if self.ingressi.tocco { 48 } else if self.h < 400 { 26 } else { 38 }
     }
 
     fn panel_h(&self) -> i32 {
@@ -2086,7 +2134,7 @@ impl Desk {
             let id = self.wins[i].id;
             let f = self.wins[i].frame;
             let e = self.edge_at(&f, x, y);
-            if e != 0 && !self.wins[i].full {
+            if e != 0 && !self.wins[i].full && !self.forma.fissa() {
                 self.drag = Drag::Resize { id, edge: e, start: f, mx: x, my: y };
                 return;
             }
@@ -2141,7 +2189,7 @@ impl Desk {
                     self.zoom(id);
                     return;
                 }
-                if !self.wins[i].full {
+                if !self.wins[i].full && !self.forma.fissa() {
                     self.drag = Drag::Move { id, dx: x - f.x, dy: y - f.y };
                 }
                 return;
@@ -3050,7 +3098,7 @@ impl Desk {
     fn menu_layout(&mut self) -> (Rect, Vec<(Rect, usize)>, usize) {
         // Sugli schermi bassi (PSP) righe strette: tutta la lista sta nello schermo.
         let fs = self.th.fs;
-        let (row, gap) = if self.h < 400 { (fs + 6, 7) } else { (fs + 12, 11) };
+        let (row, gap) = if self.ingressi.tocco { (44, 11) } else if self.h < 400 { (fs + 6, 7) } else { (fs + 12, 11) };
         // Menu di un oggetto: almeno due verbi comuni vanno nella fila di segni, in ordine fisso.
         let mut top: Vec<usize> = (0..self.menu_items.len()).filter(|&i| self.menu_row && self.menu_items[i].enabled && (1..=6).contains(&self.menu_items[i].dir)).collect();
         if top.len() < 2 {
@@ -5773,6 +5821,10 @@ impl Desk {
 
     /// Disegna il puntatore in pixel del dispositivo. Ritorna il rettangolo toccato.
     pub fn draw_pointer(&mut self, buf: &mut [u32], stride: usize) -> Rect {
+        // Solo tocco o pad: nessuna freccia.
+        if !self.ingressi.puntatore {
+            return Rect::default();
+        }
         let s = self.scale;
         let (x, y) = ((self.mx * s) >> 8, (self.my * s) >> 8);
         let k = (s as f32 / 256.0) * if self.h < 400 { 0.85 } else { 1.0 };

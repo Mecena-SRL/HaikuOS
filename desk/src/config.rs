@@ -53,6 +53,57 @@ pub enum DockHide {
     Dodge,
 }
 
+/// Forma della scrivania (docs/forme.md): cambia disposizione e misure, mai app, nomi o verbi.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Forma {
+    /// Dallo schermo e dagli ingressi (`Forma::scegli`).
+    Auto,
+    Scrivania,
+    Tablet,
+    Telefono,
+    /// Pad senza puntatore: TV e palmari.
+    Console,
+}
+
+/// Ingressi presenti, detti dal kernel: decidono forma e misure.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Ingressi {
+    pub tocco: bool,
+    pub pad: bool,
+    pub puntatore: bool,
+}
+
+impl Default for Ingressi {
+    fn default() -> Self {
+        Ingressi { tocco: false, pad: false, puntatore: true }
+    }
+}
+
+impl Forma {
+    /// Classi di finestra di Android: telefono sotto 600 punti, tablet fino a 840, poi scrivania;
+    /// il solo pad fa la console, il solo tocco al massimo il tablet.
+    pub fn scegli(w: i32, i: Ingressi) -> Forma {
+        if i.pad && !i.puntatore && !i.tocco {
+            Forma::Console
+        } else if w < 600 {
+            Forma::Telefono
+        } else if w < 840 || i.tocco && !i.puntatore {
+            Forma::Tablet
+        } else {
+            Forma::Scrivania
+        }
+    }
+
+    /// Fogli fermi che riempiono l'area utile (sul tablet anche affiancati): niente cornici libere.
+    pub fn fissa(self) -> bool {
+        !matches!(self, Forma::Scrivania | Forma::Auto)
+    }
+
+    pub fn nome(self) -> &'static str {
+        ["Automatica", "Scrivania", "Tablet", "Telefono", "Console"][self as usize]
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Launch {
     Bounce,
@@ -189,6 +240,8 @@ pub struct Config {
     pub full_space: bool,
     /// Risultati della ricerca con anteprima laterale (q045, macOS).
     pub search_preview: bool,
+    /// Forma scelta nelle Impostazioni (`Auto`: dallo schermo e dagli ingressi).
+    pub forma: Forma,
 }
 
 impl Config {
@@ -394,14 +447,16 @@ impl Config {
             hot_corner: true,
             full_space: true,
             search_preview: true,
+            forma: Forma::Auto,
         }
     }
 
     /// Disposizioni pronte: 0 = HaikuOS (il meglio dei tre), 1 = come macOS, 2 = come GNOME,
     /// 3 = come KDE Plasma. Cambiano solo le scelte di disposizione, non colori e accento.
     pub fn preset(&mut self, k: u8) {
-        let (mode, accent, text, spaces) = (self.mode, self.accent, self.text_pct, self.spaces);
+        let (mode, accent, text, spaces, forma) = (self.mode, self.accent, self.text_pct, self.spaces, self.forma);
         *self = Config::reference();
+        self.forma = forma;
         self.mode = mode;
         self.accent = accent;
         self.text_pct = text;

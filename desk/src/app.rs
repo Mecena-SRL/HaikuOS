@@ -351,6 +351,8 @@ pub struct Ctx<'a> {
     pub fs: &'a mut Fs,
     pub media: &'a mut Media,
     pub th: &'a Theme,
+    /// Forma della scrivania (docs/forme.md): l'app la usa solo per disporre il proprio contenuto.
+    pub forma: crate::config::Forma,
     pub cfg: &'a mut Config,
     pub icons: &'a mut Icons,
     pub thumbs: &'a mut Thumbs,

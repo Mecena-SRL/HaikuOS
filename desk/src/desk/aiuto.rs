@@ -43,7 +43,7 @@ impl Desk {
     /// Altezza della riga in fondo al foglio `i`: c'è se l'app ha uno stato.
     pub(super) fn foot_h(&self, i: usize) -> i32 {
         if self.wins[i].app.status().is_some() {
-            self.th.row_h
+            self.th.row_h.min(self.th.fs * 2 + 4)
         } else {
             0
         }
@@ -103,6 +103,10 @@ impl Desk {
         }
         if matches!(self.overlay, Overlay::Menu(_) | Overlay::Context) && self.menu_owner == Some(self.wins[i].id) {
             return vec![("↑ ↓", "Scorri"), ("Invio", "Scegli"), ("Esc", "Chiudi")];
+        }
+        // Col tocco niente tasti da ricordare: restano eco e stato.
+        if self.ingressi.tocco {
+            return Vec::new();
         }
         let app = self.wins[i].app.kind();
         let v: Vec<(&str, &str)> = self.aiuto.used.iter().rev().filter(|u| u.app == app && u.n > u.n0 && !u.key.is_empty()).take(4).map(|u| (u.key.as_str(), u.label.as_str())).collect();
