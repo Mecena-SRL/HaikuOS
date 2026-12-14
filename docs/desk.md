@@ -79,8 +79,10 @@ python3 scripts/shots-desk.py /tmp/schermate                       # schermate v
 Tasti (14/12/2026, [carta-e-luce.md](carta-e-luce.md) §4): **Super** da solo apre l'Indice (poi si
 scrive per cercare); Super+Spazio Cerca; Super+Tab Tavoli; Super+Ctrl+←/→ cambia tavolo; Alt+Tab
 cambia finestra; Super+←/→/↑/↓ affianca, massimizza, riduce; Super+D scrivania; Super+L blocca;
-Super+I Impostazioni; Stamp Cattura. Ctrl e i tasti F sono dell'app (F11 schermo intero se l'app
-non lo usa; Ctrl+W chiude, Ctrl+Q esce).
+Super+I Impostazioni; Stamp Cattura; Maiusc+F1 «Che cos'è?» (il clic dopo spiega l'elemento);
+tasto Menu o Maiusc+F10 il menu dell'oggetto scelto. Ctrl e i tasti F sono dell'app (F11 schermo
+intero se l'app non lo usa; Ctrl+W chiude, Ctrl+Q esce). Riga in fondo (File, Testo): i tasti dei
+comandi usati dal menu, l'eco dell'ultimo per 3 s, lo stato dell'app. Il ☰ ha in cima i frequenti.
 
 ## 4. Cosa manca (onestamente)
 

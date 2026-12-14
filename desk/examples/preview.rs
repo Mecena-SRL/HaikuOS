@@ -616,6 +616,50 @@ fn main() {
         d.pointer(d.w / 2, d.h - 20);
         shot(&mut d, &dir, "desk_sistema");
     }
+    if want("aiuto") {
+        // Fase 5, seconda parte: riga in fondo (tasti, eco, stato), ☰ coi frequenti, «Che cos'è?».
+        let mut d = new(10);
+        let pics = d.fs.pictures;
+        let id = d.open(AppKind::Files, Some(pics));
+        d.zoom(id);
+        d.settle();
+        let mut scratch = vec![0u32; (d.dw * d.dh) as usize];
+        let copy = |d: &mut Desk, scratch: &mut Vec<u32>| {
+            d.key(Key::Right, Mods::NONE);
+            d.frame(scratch, d.dw as usize);
+            d.key(Key::Menu, Mods::NONE);
+            let r = d.menu_view().into_iter().find(|r| r.1 == "Copia").unwrap().0;
+            d.click(r.cx(), r.cy());
+        };
+        // Copia usata due volte: all'accesso dopo è tra i frequenti del ☰.
+        d.frame(&mut scratch, d.dw as usize);
+        copy(&mut d, &mut scratch);
+        copy(&mut d, &mut scratch);
+        let t = d.tables_text();
+        d.load_tables(&t);
+        let id = d.window_ids()[0];
+        d.settle();
+        d.frame(&mut scratch, d.dw as usize);
+        d.pointer(d.w - 40, d.h / 2);
+        d.settle();
+        copy(&mut d, &mut scratch);
+        // Senza `settle`: l'eco dura 3 s.
+        let (w, h) = (d.dw as usize, d.dh as usize);
+        d.frame(&mut scratch, w);
+        png::write(&format!("{}/desk_riga_{}x{}.png", dir, w, h), w, h, &scratch);
+        let f = d.frame_of(id).unwrap();
+        let hh = d.th.head_h;
+        d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+        let r = d.menu_view().into_iter().find(|r| r.1 == "Cerca un comando…").unwrap().0;
+        d.pointer(r.x + r.w / 2, r.cy());
+        shot(&mut d, &dir, "desk_frequenti");
+        d.key(Key::Esc, Mods::NONE);
+        let (x, y) = d.app_of(id).unwrap().anchor().unwrap();
+        d.key(Key::F(1), Mods { shift: true, ctrl: false, alt: false, sup: false });
+        d.click(x, y);
+        d.pointer(x, y);
+        shot(&mut d, &dir, "desk_checose");
+    }
     if want("night") {
         // La sera la carta si scalda; lo scuro (la notte) resta a scelta.
         let mut d = new(22);

@@ -498,4 +498,8 @@ pub trait App {
     fn claims(&self, _k: Key, _m: Mods) -> bool {
         false
     }
+    /// Stato per la riga in fondo che disegna il sistema (conteggi, posizione); `None`: niente riga.
+    fn status(&self) -> Option<&str> {
+        None
+    }
 }

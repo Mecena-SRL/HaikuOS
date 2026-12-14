@@ -20,6 +20,7 @@ pub struct Editor {
     mono: bool,
     scroll: i32,
     area: Rect,
+    status: String,
 }
 
 impl Editor {
@@ -33,7 +34,7 @@ impl Editor {
         if lines.is_empty() {
             lines.push(String::new());
         }
-        Editor { file, lines, row: 0, col: 0, dirty: false, mono, scroll: 0, area: Rect::default() }
+        Editor { file, lines, row: 0, col: 0, dirty: false, mono, scroll: 0, area: Rect::default(), status: String::new() }
     }
 
     pub fn text(&self) -> String {
@@ -120,9 +121,10 @@ impl App for Editor {
             }
         }
         let words: usize = self.lines.iter().map(|l| l.split_whitespace().count()).sum();
-        let st = format!("{} parole — riga {}, colonna {}", words, self.row + 1, self.col + 1);
-        let sw = p.text_w(th.fs_small, &st);
-        p.text(r.r() - sw - 12, r.b() - th.fs_small - 8, th.fs_small, &st, th.text3);
+        self.status = format!("{} parole — riga {}, colonna {}", words, self.row + 1, self.col + 1);
+    }
+    fn status(&self) -> Option<&str> {
+        Some(&self.status)
     }
     fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
         Cursor::Text

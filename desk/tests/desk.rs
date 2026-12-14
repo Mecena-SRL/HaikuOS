@@ -1177,6 +1177,53 @@ fn menu_contestuale_verbi_al_loro_posto() {
 }
 
 #[test]
+fn riga_in_fondo_frequenti_e_che_cos_e() {
+    let mut d = desk(1280, 800);
+    let pics = d.fs.pictures;
+    let id = d.open(AppKind::Files, Some(pics));
+    d.zoom(id);
+    d.settle();
+    render(&mut d);
+    // Lo stato di File va nella riga in fondo che disegna il sistema.
+    assert!(d.app_of(id).unwrap().status().is_some_and(|s| s.contains("file")));
+    // Copia dalla fila del menu: eco «Copia · Ctrl C» per 3 s, contata per i frequenti.
+    let copy = |d: &mut Desk| {
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Menu, Mods::NONE);
+        let r = d.menu_view().into_iter().find(|r| r.1 == "Copia").unwrap().0;
+        d.click(r.cx(), r.cy());
+    };
+    copy(&mut d);
+    assert_eq!(d.aiuto_view().0, Some("Copia · Ctrl C"));
+    let t = d.now + 3100;
+    d.tick(t);
+    assert_eq!(d.aiuto_view().0, None);
+    copy(&mut d);
+    // All'accesso dopo: Copia tra i frequenti in cima al ☰, poi «Cerca un comando…» (Indice, Comandi).
+    let t = d.tables_text();
+    assert!(t.contains(" 2 Copia\tCtrl C"), "{t}");
+    d.load_tables(&t);
+    let id = d.window_ids()[0];
+    d.settle();
+    render(&mut d);
+    let f = d.frame_of(id).unwrap();
+    let hh = d.th.head_h;
+    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    let rows = d.menu_view();
+    assert_eq!((rows[1].1.as_str(), rows[3].1.as_str()), ("Copia", "Cerca un comando…"));
+    d.click(rows[3].0.cx(), rows[3].0.cy());
+    assert_eq!(d.overlay, Overlay::Launcher);
+    d.key(Key::Esc, Mods::NONE);
+    // «Che cos'è?» (Maiusc+F1): il clic sul sigillo lo spiega e non chiude il foglio; il clic dopo
+    // chiude la spiegazione e basta.
+    d.key(Key::F(1), Mods { shift: true, ..Mods::NONE });
+    d.click(f.r() - hh / 2 - 6, f.y + hh / 2);
+    assert_eq!(d.aiuto_view().1, Some("Sigillo"));
+    d.click(f.cx(), f.cy());
+    assert_eq!((d.aiuto_view().1, d.window_ids().len()), (None, 1));
+}
+
+#[test]
 fn terracotta_solo_per_l_attenzione_e_sera_calda() {
     let c = Config::from_configurator();
     let t = Theme::new(&c, 21, 800);
