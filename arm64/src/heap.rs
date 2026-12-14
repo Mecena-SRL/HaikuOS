@@ -3,7 +3,11 @@
 
 use core::sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}};
 
+#[cfg(not(feature = "desk"))]
 const SIZE: usize = 1 << 20;
+/// Con la scrivania: 96 MB (la RAM parte da 0x40000000, il kernel sta a 0x40200000).
+#[cfg(feature = "desk")]
+const SIZE: usize = 96 << 20;
 static mut MEM: [u128; SIZE / 16] = [0; SIZE / 16];
 static mut HEAP: haiku_memcore::Heap = haiku_memcore::Heap::new();
 static BUSY: AtomicBool = AtomicBool::new(false);

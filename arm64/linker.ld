@@ -19,7 +19,7 @@ SECTIONS {
         . += 0x4000;
     }
     __stack_top = .;
-    /* mmu.rs: testo e sola lettura nei primi 2 MB dell'immagine (una tabella di pagine da 4 KB). */
-    ASSERT(__rodata_end <= 0x40400000, "testo e rodata oltre i primi 2 MB: vedi mmu.rs")
+    /* mmu.rs: testo e sola lettura nei primi 16 MB dell'immagine (otto tabelle di pagine da 4 KB). */
+    ASSERT(__rodata_end <= 0x41200000, "testo e rodata oltre i primi 16 MB: vedi mmu.rs")
     /DISCARD/ : { *(.eh_frame*) }
 }
