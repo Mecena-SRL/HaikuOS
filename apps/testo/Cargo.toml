@@ -1,0 +1,18 @@
+[package]
+name = "testo"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Testo isolato: fogli di testo dati dall'utente (Apri con) o nuovi in Documenti.
+# Si compila con `apps/build.sh`.
+[dependencies]
+haiku-memcore = { path = "../../memcore" }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

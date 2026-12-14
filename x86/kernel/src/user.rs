@@ -862,7 +862,8 @@ pub fn linux_selftest() -> bool {
 }
 
 /// App isolate della scrivania: ELF per programma, indice di `haiku_desk::apps::iso::PROGS`.
-static ISO_PROGS: [&[u8]; 9] = [
+const ISO_N: usize = 10;
+static ISO_PROGS: [&[u8]; ISO_N] = [
     include_bytes!("../../../apps/bin/punto-x86_64.elf"),
     include_bytes!("../../../apps/bin/calc-x86_64.elf"),
     include_bytes!("../../../apps/bin/orologio-x86_64.elf"),
@@ -872,11 +873,12 @@ static ISO_PROGS: [&[u8]; 9] = [
     include_bytes!("../../../apps/bin/posta-x86_64.elf"),
     include_bytes!("../../../apps/bin/telefono-x86_64.elf"),
     include_bytes!("../../../apps/bin/strumenti-iso-x86_64.elf"),
+    include_bytes!("../../../apps/bin/testo-x86_64.elf"),
 ];
 /// Ingresso e slot del programma aperto (0 = chiuso). Gli slot da 2 in su sono liberi dopo le prove
 /// d'avvio: ogni finestra ne prende uno all'apertura, così più app isolate girano insieme.
-static mut ISO_ENTRY: [u64; 9] = [0; 9];
-static mut ISO_SLOT: [u8; 9] = [0; 9];
+static mut ISO_ENTRY: [u64; ISO_N] = [0; ISO_N];
+static mut ISO_SLOT: [u8; ISO_N] = [0; ISO_N];
 
 /// Slot dell'app isolata `prog` se aperta. Solo dal core 0.
 fn iso_slot(prog: u8) -> Option<u8> {
@@ -937,10 +939,33 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     true
 }
 
+type Req = Option<(u8, u8, u32, alloc::vec::Vec<u8>)>;
+/// Richieste `File` per la scrivania (file dati dall'utente), una per programma.
+static mut DESK_REQ: [Req; ISO_N] = [const { None }; ISO_N];
+
+/// Richiesta `File` del programma `prog` da servire nella scrivania.
+pub fn iso_req(prog: u8) -> Req {
+    // SAFETY: solo il core 0 (ciclo della scrivania).
+    unsafe { (*addr_of_mut!(DESK_REQ)).get_mut(prog as usize)?.take() }
+}
+
+/// Risposta della scrivania a `iso_req` (`None` = errore).
+pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
+    if let Some(app) = iso_slot(prog) {
+        with_mono(|m| m.file_answer(app, r));
+    }
+}
+
 /// Serve la richiesta `File` dell'app, fuori dalla trappola: solo la sua cartella
 /// `/Library/Application Support/<app>/` (gli `h` dei file scelti dall'utente non ci sono ancora).
 fn iso_file(prog: u8, app: u8) {
     let Some((op, h, off, d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
+    if h != 0 || op >= 3 {
+        // File dati dall'utente: li conosce solo la scrivania (`iso_req`, `iso_answer`).
+        // SAFETY: solo il core 0 (ciclo della scrivania).
+        unsafe { (*addr_of_mut!(DESK_REQ))[prog as usize] = Some((op, h, off as u32, d)) };
+        return;
+    }
     let n = *d.first().unwrap_or(&0) as usize;
     let name = d.get(1..1 + n).and_then(|b| core::str::from_utf8(b).ok()).filter(|s| !s.is_empty() && !s.starts_with('.') && !s.contains('/'));
     let r = name.filter(|_| h == 0 && crate::kfs::ready()).and_then(|name| {
@@ -973,6 +998,7 @@ pub fn iso_close(prog: u8) {
     unsafe {
         (*addr_of_mut!(ISO_ENTRY))[prog as usize] = 0;
         (*addr_of_mut!(ISO_SLOT))[prog as usize] = 0;
+        (*addr_of_mut!(DESK_REQ))[prog as usize] = None;
     }
     close(app);
     crate::console::puts("[iso] app isolata chiusa\n");

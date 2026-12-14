@@ -63,8 +63,9 @@ pub enum Call {
     Declare { len: u16 },
     /// File dell'app. `op` 0: prende la risposta (copiata all'inizio della pagina dati,
     /// `Reply::Data`); 1 legge da `off` (al massimo `MAX_FILE` byte); 2 scrive da `off` (0 = da capo) i byte dopo il
-    /// nome. Il nome (n u8, poi UTF-8) è all'inizio della pagina dati. `h` 0: cartella dell'app;
-    /// gli altri sono file scelti dall'utente. Nessun permesso: il kernel esegue e risponde col
+    /// nome; 3 nome del file `h`; 5 crea in Documenti il file col nome dato (risposta: il suo `h`). Il
+    /// nome (n u8, poi UTF-8) è all'inizio della pagina dati. `h` 0: cartella dell'app; gli altri
+    /// sono file dati dall'utente (Apri con, tasto `KEY_OPEN | h`), serviti dalla scrivania. Nessun permesso: il kernel esegue e risponde col
     /// tasto `KEY_FILE | n` (`0xFFFF` = errore).
     File { op: u8, h: u8, off: u32, len: u16 },
 }
@@ -82,6 +83,8 @@ pub const KEY_CLICK: u32 = 0x2000_0000;
 pub const KEY_MENU: u32 = 0x4000_0000;
 /// Risposta di `File` pronta: `KEY_FILE | n` byte, `| 0xFFFF` errore.
 pub const KEY_FILE: u32 = 0x1000_0000;
+/// L'utente ha dato all'app il file `h` (Apri con): `KEY_OPEN | h`.
+pub const KEY_OPEN: u32 = 0x0800_0000;
 /// Modificatori sommati al tasto: Ctrl, Alt.
 pub const KEY_CTRL: u32 = 1 << 24;
 pub const KEY_ALT: u32 = 1 << 25;

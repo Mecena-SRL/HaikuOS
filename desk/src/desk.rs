@@ -621,6 +621,7 @@ impl Desk {
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
             AppKind::Settings => Box::new(apps::settings::Settings::new()),
+            AppKind::Editor if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(9, file)),
             AppKind::Editor => Box::new(apps::editor::Editor::new(fs, file)),
             AppKind::Documents => Box::new(apps::documents::Documents::new(fs, file)),
             AppKind::Griglia => Box::new(apps::griglia::Griglia::new(fs, file)),
@@ -689,6 +690,9 @@ impl Desk {
                         self.media.track = Some(f);
                         self.media.cmd = 9; // apri il brano
                     }
+                }
+                if let Some(f) = file {
+                    self.wins[i].app.give(f);
                 }
                 self.focus_id(id);
                 return id;
