@@ -289,6 +289,7 @@ impl Settings {
                     crate::setup::finish();
                 }
             }
+            170 => cx.reqs.push(Req::Launch(AppKind::Disks)),
             161 | 162 => {
                 crate::setup::finish();
                 self.wizard = 5;
@@ -883,7 +884,8 @@ impl Settings {
                 let g = group!(3);
                 line!(g, 0, "Casa di questo utente", &format!("{} file, {}", files.len(), crate::fs::human_size(bytes)));
                 line!(g, 1, "Versioni sigillate", &format!("{versioni}, con Ctrl+S sul foglio"));
-                line!(g, 2, "Dischi e partizioni", "Apri l'app Dischi dall'Indice");
+                let r = line!(g, 2, "Dischi e partizioni", "Clic per aprire l'app Dischi");
+                self.hit(r, 170, false);
             }
             Pane::Privacy => {
                 let rows: Vec<(usize, u32)> = (0..crate::apps::iso::PROGS.len())
