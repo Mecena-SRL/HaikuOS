@@ -1,5 +1,5 @@
-//! Modello dati della rubrica, nel simulatore host. Nessuna sincronizzazione reale.
-//! Capacità fissa, come le altre strutture del monolite.
+//! Modello dati della rubrica, comune a telefono, Contatti e scrivania. Nessuna
+//! sincronizzazione reale. Capacità fissa, come le altre strutture del monolite.
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -10,12 +10,24 @@ pub const MAX_FIELDS: usize = 4;
 /// Lunghezza massima del nome (byte).
 pub const MAX_NAME_BYTES: usize = 64;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Testo libero di un campo (azienda, indirizzo, sito) e delle note, in byte.
+pub const MAX_TEXT_BYTES: usize = 255;
+pub const MAX_NOTE_BYTES: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Contact {
     pub id: u32,
     pub name: String,
     pub phones: Vec<String>,
     pub emails: Vec<String>,
+    /// Azienda o ruolo, indirizzo su una riga, sito, note.
+    pub org: String,
+    pub addr: String,
+    pub web: String,
+    pub note: String,
+    /// Compleanno `aaaammgg` (anno 0 = senza anno, 0 = nessuno).
+    pub bday: u32,
+    pub fav: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,15 +103,36 @@ impl Book {
     }
 
     pub fn add(&mut self, name: &str, phones: &[&str], emails: &[&str]) -> Result<u32, ContactError> {
-        let phones: Vec<String> = phones.iter().map(|s| s.to_string()).collect();
-        let emails: Vec<String> = emails.iter().map(|s| s.to_string()).collect();
-        Self::check(name, &phones, &emails)?;
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
+        self.put(Contact { name: name.to_string(), phones: v(phones), emails: v(emails), ..Contact::default() })
+    }
+
+    /// Mette un contatto intero con gli stessi controlli di `add`: `id` 0 è nuovo, un `id` che
+    /// c'è lo sostituisce, uno che non c'è più (Annulla dopo Elimina) torna col suo numero.
+    /// I testi liberi troppo lunghi si tagliano.
+    pub fn put(&mut self, mut c: Contact) -> Result<u32, ContactError> {
+        Self::check(&c.name, &c.phones, &c.emails)?;
+        for (s, n) in [(&mut c.org, MAX_TEXT_BYTES), (&mut c.addr, MAX_TEXT_BYTES), (&mut c.web, MAX_TEXT_BYTES), (&mut c.note, MAX_NOTE_BYTES)] {
+            let mut n = n.min(s.len());
+            while !s.is_char_boundary(n) {
+                n -= 1;
+            }
+            s.truncate(n);
+        }
+        if let Some(x) = self.contacts.iter_mut().find(|x| c.id != 0 && x.id == c.id) {
+            *x = c;
+            return Ok(x.id);
+        }
         if self.contacts.len() >= MAX_CONTACTS {
             return Err(ContactError::Full);
         }
-        self.next_id += 1;
-        let id = self.next_id;
-        self.contacts.push(Contact { id, name: name.to_string(), phones, emails });
+        if c.id == 0 {
+            self.next_id += 1;
+            c.id = self.next_id;
+        }
+        let id = c.id;
+        self.next_id = self.next_id.max(id);
+        self.contacts.push(c);
         Ok(id)
     }
 
@@ -107,16 +140,17 @@ impl Book {
         self.contacts.iter().find(|c| c.id == id)
     }
 
-    /// Sostituisce i dati di un contatto, con gli stessi controlli di `add`.
+    /// Sostituisce nome, numeri e indirizzi di un contatto, con gli stessi controlli di `add`.
     pub fn update(&mut self, id: u32, name: &str, phones: &[&str], emails: &[&str]) -> Result<(), ContactError> {
-        let phones: Vec<String> = phones.iter().map(|s| s.to_string()).collect();
-        let emails: Vec<String> = emails.iter().map(|s| s.to_string()).collect();
-        Self::check(name, &phones, &emails)?;
-        let c = self.contacts.iter_mut().find(|c| c.id == id).ok_or(ContactError::NotFound)?;
-        c.name = name.to_string();
-        c.phones = phones;
-        c.emails = emails;
-        Ok(())
+        let mut c = self.get(id).ok_or(ContactError::NotFound)?.clone();
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
+        (c.name, c.phones, c.emails) = (name.to_string(), v(phones), v(emails));
+        self.put(c).map(|_| ())
+    }
+
+    /// Tutti i contatti, nell'ordine in cui sono entrati.
+    pub fn all(&self) -> &[Contact] {
+        &self.contacts
     }
 
     pub fn remove(&mut self, id: u32) -> Result<Contact, ContactError> {

@@ -344,3 +344,18 @@ Codice: `desk/src/apps/scena.rs` (scrittura `office/src/slides.rs`). Nuovo per t
 | Rete | La scrivania si fermava senza dirlo | Prima si disegna l'attesa (barretta e riga in fondo), poi si carica; Esc la annulla; dopo il riavvio ogni foglio ritrova la sua pagina e la carica quando si vede |
 
 Codice: `desk/src/apps/web.rs` (motore `web`, disegno della pagina `haiku-browser`). Nuovo per tutte le app: `Ctx::memo`, il promemoria della persona a righe col nome dell'app davanti (qui `web*` per i segnalibri e `web~` per le visite), salvato nei tavoli con le righe `memo`; `App::keep`, lo stato di un foglio senza documento che torna dopo il riavvio (nei tavoli dopo «@»); `Req::Tab` porta un testo per il foglio nuovo. Le voci del menu stanno da 1400 a 1479. Prova nel kernel con la rete di QEMU: una pagina servita dal computer che ospita (http, «Non sicuro»), Trova, nuova scheda, Cronologia, riavvio col fascicolo che torna. Limiti: niente JavaScript, moduli, scaricamenti o scelta del testo nella pagina; la rete ferma ancora la scrivania mentre carica (si vede prima l'attesa). PSP simulata: giro 978/758 e 578 ms, uguali. Schermate: `design/screens/identity/web*.png`. Prossima: Contatti.
+
+### Contatti come GNOME Contatti
+
+| | Prima | Ora (GNOME Contatti, con qualcosa di Merkuro) |
+|---|---|---|
+| Finestra | Elenco e due campi (nome, numero) affiancati | Elenco a sinistra e scheda della persona a destra; su telefono e PSP un foglio alla volta, con «← Contatti» e «← Annulla» in alto |
+| Elenco | Nomi in ordine | Iniziali in un cerchio coi colori di Carta e luce (sempre gli stessi per lo stesso nome), sotto il numero o l'email; Preferiti in cima, poi le lettere; ordine per nome o per cognome (☰ Vista, resta dopo il riavvio) |
+| Cerca | Campo da scegliere | Si scrive e cerca subito, come in GNOME: nome, azienda, email o cifre del numero; Esc pulisce, Ctrl+F |
+| Scheda | No | Nome grande col carattere dei titoli, azienda, «Preferito», poi Telefono (a gruppi: +39 333 123 4567), Email, Indirizzo, Compleanno con gli anni, Sito web e Note |
+| Modifica | Nome e un numero | Invio, «Modifica» o Ctrl+N: Nome, Azienda, fino a 4 numeri e 4 email (la riga dopo compare mentre si scrive), Indirizzo, Compleanno (giorno/mese/anno, l'anno si può lasciare), Sito web, Note; Tab e frecce tra i campi, Invio salva, Esc annulla, l'errore lo dice la riga in fondo |
+| Preferiti e Cestino | No | Ctrl+D o «Preferito»; Canc elimina, Ctrl+Z lo rimette |
+| File | Righe nostre (nome e numero) | vCard come GNOME e Merkuro: `rubrica.vcf` nella cartella dell'app; un `.vcf` aperto da File si importa (chi c'è già non si raddoppia); «Esporta in Documenti» scrive `Contatti.vcf` |
+| Intestazione | Titolo | Verbi Nuovo, Modifica, Preferito (modificando Fatto ed Elimina); ☰ Contatto e Vista; riga in fondo col prossimo compleanno entro 30 giorni, se no quanti sono |
+
+Un solo cuore `apps/contatticore` (`haiku-contatti`) per l'app isolata e per la scrivania, sopra la rubrica del telefono (`haiku-phonecore`, ora con azienda, indirizzo, compleanno, sito, note e preferito, e la vCard in `vcard.rs`), la stessa di Chiamate e SMS. Nuovo per tutte le app isolate: testo col carattere dei titoli (stile 16), colori fissi 15-18 (inchiostro, sigillo, sabbia, carta), segno della matita per i verbi (11); il testo dell'utente non passa più dal dizionario nemmeno nel disegno. Come il Calendario, la finestra resta «Contatti» anche aprendo un `.vcf`. Prova: «Amici.vcf» in Scaricati. Limiti: niente foto, gruppi o più rubriche, niente unione dei doppioni; al più 128 persone; la rubrica vecchia (righe nome e numero) non si legge più. PSP simulata: giro 978/758 e 578 ms, uguali. Schermate: `design/screens/identity/contatti*.png`. Prossima: Orologio.

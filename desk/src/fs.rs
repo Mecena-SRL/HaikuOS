@@ -76,6 +76,7 @@ impl Node {
             Kind::Audio { .. } => "Audio",
             Kind::Video { .. } => "Filmato",
             Kind::Text(_) if self.name.ends_with(".ics") => "Calendario iCalendar",
+            Kind::Text(_) if self.name.ends_with(".vcf") => "Contatti vCard",
             Kind::Text(_) => "Testo",
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
@@ -313,6 +314,9 @@ impl Fs {
         pdf.truncate(n);
         fs.add(fs.downloads, "manuale.pdf", Kind::Office(pdf), n as u64, now - 4 * 1440);
         fs.add(fs.downloads, "Concerti di Natale.ics", Kind::Text(CONCERTI.into()), CONCERTI.len() as u64, now - 3 * 1440);
+        // Biglietti da visita da aprire con Contatti.
+        let amici = include_str!("amici.vcf");
+        fs.add(fs.downloads, "Amici.vcf", Kind::Text(amici.into()), amici.len() as u64, now - 2 * 1440);
         fs.add(fs.downloads, "foto-gruppo.jpg", Kind::Image { scene: Scene::Flowers, seed: 41, w: 3000, h: 2000, cap: 0 }, 1_900_000, now - 26 * 60);
         // Scrivania.
         fs.add(fs.desktop, "Benvenuto.txt", Kind::Text(BENVENUTO.into()), BENVENUTO.len() as u64, now - 60);

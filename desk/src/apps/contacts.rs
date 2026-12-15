@@ -1,43 +1,49 @@
-//! Contatti minimi: elenco in ordine alfabetico, ricerca, aggiunta di nome e numero.
-use super::mini::{self, Hits};
+//! Contatti come GNOME Contatti: lo stesso cuore dell'app isolata (`haiku_contatti`,
+//! `apps/contatticore`, rubrica di `haiku-phonecore`), che disegna a comandi (`iso::paint_cmds`)
+//! e dichiara ☰, verbi e riga in fondo (`iso::decl`). Un `.vcf` dato con Apri con si importa,
+//! «Esporta» scrive Contatti.vcf in Documenti; qui la rubrica vive con la finestra, nel kernel la
+//! salva l'app isolata.
+use super::iso;
 use crate::app::*;
-use crate::fs::Fs;
+use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
-use crate::ui::TextField;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_phonecore::contacts::{Book, Contact};
+use haiku_contatti::{Rubrica, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
 
 pub struct Contacts {
-    pub book: Book,
-    /// Campo attivo: 0 ricerca, 1 nome, 2 numero.
-    pub focus: u8,
-    pub fields: [TextField; 3],
-    pub sel: Option<u32>,
-    hits: Hits,
+    pub c: Rubrica,
+    /// File `.vcf` da importare al prossimo disegno (lì c'è l'albero dei file).
+    pending: Vec<Id>,
+    /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
+    at: (i32, i32),
+    sent: (Rect, i32),
+    buf: Vec<u8>,
+    d: iso::Decl,
 }
 
 impl Contacts {
-    pub fn new() -> Contacts {
-        Contacts { book: Book::new(), focus: 1, fields: Default::default(), sel: None, hits: Hits::default() }
+    pub fn new(file: Option<Id>) -> Contacts {
+        let mut c = Contacts { c: Rubrica::new(), pending: file.into_iter().collect(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        c.sync();
+        c
     }
-    /// Aggiunge il contatto dai campi (stessa rubrica e stessi controlli del telefono).
-    pub fn add(&mut self) -> bool {
-        let num: String = self.fields[2].text.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
-        let ok = self.book.add(self.fields[1].text.trim(), &[num.as_str()], &[]).is_ok();
-        if ok {
-            self.fields[1].set("");
-            self.fields[2].set("");
+
+    /// Dichiarazione del cuore (☰, verbi, riga in fondo), pronta prima del disegno.
+    fn sync(&mut self) {
+        self.c.declare(&mut self.buf);
+        self.d = iso::decl(&self.buf);
+    }
+
+    /// Un messaggio al cuore: vero se lo usa.
+    fn send(&mut self, k: u32) -> bool {
+        let used = self.c.key(k).is_some();
+        if used {
+            self.sync();
         }
-        ok
-    }
-    pub fn shown(&self) -> Vec<&Contact> {
-        let q = crate::fs::lower(&self.fields[0].text);
-        let mut v: Vec<&Contact> = self.book.search("");
-        v.retain(|c| q.is_empty() || crate::fs::lower(&c.name).contains(&q) || c.phones.iter().any(|p| p.contains(&q)));
-        v
+        used
     }
 }
 
@@ -46,62 +52,81 @@ impl App for Contacts {
         AppKind::Contacts
     }
     fn title(&self, _fs: &Fs) -> String {
-        String::new()
+        "Contatti".into()
     }
     fn size(&self) -> (i32, i32) {
-        (560, 460)
+        (820, 560)
+    }
+    fn typing(&self) -> bool {
+        self.c.ed.is_some() || self.c.finding
+    }
+    fn give(&mut self, f: Id) -> bool {
+        self.pending.push(f);
+        true
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        self.hits.clear();
-        let y = mini::header(p, &th, r, "Contatti");
-        let lw = r.w * 45 / 100;
-        let sr = Rect::new(r.x + 12, y, lw - 12, 30);
-        mini::field(p, &th, sr, &self.fields[0].text, "Cerca", self.focus == 0);
-        self.hits.area(sr, 10);
-        let mut yy = sr.b() + 8;
-        let shown: Vec<(u32, String, String)> = self.shown().iter().map(|c| (c.id, c.name.clone(), c.phones.first().cloned().unwrap_or_default())).collect();
-        if shown.is_empty() {
-            p.text(r.x + 22, yy + 6, th.fs_small, "Nessun contatto", th.text3);
+        if self.sent != (r, th.fs) {
+            self.sent = (r, th.fs);
+            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
         }
-        for (id, name, num) in shown {
-            let rr = Rect::new(r.x + 12, yy, lw - 12, th.fs * 3);
-            mini::row(p, &th, rr, &name, &num, self.sel == Some(id));
-            self.hits.area(rr, 100 + id as u16);
-            yy += rr.h + 2;
-            if yy > r.b() {
-                break;
+        self.at = (r.x, r.y);
+        self.c.paint(&mut self.buf);
+        iso::paint_cmds(p, &th, r, &self.buf);
+        self.sync();
+    }
+    /// Prima del disegno: la data, i `.vcf` dati da importare e l'esportazione in Documenti,
+    /// così intestazione e riga in fondo sono già giuste.
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        let t = cx.time;
+        let today = (t.year as i32, t.month, t.day);
+        if self.pending.is_empty() && self.c.export.is_none() && self.c.today == today {
+            return false;
+        }
+        self.c.today = today;
+        for f in core::mem::take(&mut self.pending) {
+            if let Some(Kind::Text(s)) = cx.fs.exists(f).then(|| &cx.fs.node(f).kind) {
+                self.c.import(s);
             }
         }
-        // Aggiunta.
-        let fx = r.x + lw + 12;
-        let fw = r.r() - fx - 16;
-        p.text_b(fx, y, th.fs, "Nuovo contatto", th.text2);
-        for (k, hint) in [(1u8, "Nome"), (2, "Numero")] {
-            let fr = Rect::new(fx, y + th.fs + 10 + (k as i32 - 1) * 40, fw, 30);
-            mini::field(p, &th, fr, &self.fields[k as usize].text, hint, self.focus == k);
-            self.hits.area(fr, 10 + k as u16);
+        if let Some(v) = self.c.export.take() {
+            let (docs, len) = (cx.fs.docs, v.len() as u64);
+            let n = cx.fs.free_name(docs, "Contatti.vcf");
+            if cx.office_store.is_some_and(|w| !w(&n, v.as_bytes(), false)) {
+                self.c.note = "Esportati solo in questa sessione: il disco non risponde".into();
+            }
+            cx.fs.add(docs, &n, Kind::Text(v), len, cx.now_min);
         }
-        self.hits.button(p, &th, Rect::new(fx + fw - 100, y + th.fs + 92, 100, 28), "Aggiungi", true, 1);
+        self.sync();
+        true
+    }
+    fn status(&self) -> Option<&str> {
+        Some(&self.d.status)
+    }
+    fn head(&self) -> Vec<MenuItem> {
+        self.d.head.clone()
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
-        match self.hits.at(x, y) {
-            Some(1) => {
-                self.add();
-            }
-            Some(id @ 10..=12) => self.focus = (id - 10) as u8,
-            Some(id) if id >= 100 => self.sel = Some((id - 100) as u32),
-            _ => {}
-        }
+        let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
+        self.send(K_CLICK | x << 12 | y);
+    }
+    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    }
+    /// Ctrl+lettera (Ctrl+N nuovo, Ctrl+F cerca, Ctrl+D preferito, Ctrl+Z) prima del sistema;
+    /// Ctrl+W, Q e S restano al sistema.
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
     }
     fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        match k {
-            Key::Tab => self.focus = (self.focus + 1) % 3,
-            Key::Enter if self.focus > 0 => {
-                self.add();
-            }
-            _ => return self.fields[self.focus as usize].key(k, m),
+        iso::code(k, m).is_some_and(|c| self.send(c))
+    }
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        self.d.menus.clone()
+    }
+    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            self.send(K_MENU | id as u32);
         }
-        true
     }
 }
