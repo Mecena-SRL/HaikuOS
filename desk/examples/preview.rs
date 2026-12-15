@@ -47,6 +47,28 @@ fn files_of(d: &mut Desk, id: u32) -> &mut Files {
     unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut Files) }
 }
 
+/// Rete finta per il Browser: `carta.haikuos.org` risponde con una pagina, gli altri siti no.
+fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+    struct Reply(Vec<u8>, usize);
+    impl web::http::Stream for Reply {
+        fn write_all(&mut self, _: &[u8]) -> Result<(), web::http::HttpError> {
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, web::http::HttpError> {
+            let n = buf.len().min(self.0.len() - self.1);
+            buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+            self.1 += n;
+            Ok(n)
+        }
+    }
+    if host != "carta.haikuos.org" {
+        return Err(web::http::HttpError::Transport("rete finta".into()));
+    }
+    let body = include_str!("carta.html");
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    Ok(Box::new(Reply((head + body).into_bytes(), 0)))
+}
+
 fn type_in(d: &mut Desk, text: &str) {
     for ch in text.chars() { d.key(Key::Char(ch), Mods::NONE); }
 }
@@ -263,9 +285,43 @@ fn main() {
         cells(&mut d, &dir, "terminale_documenti");
     }
     if want("browser") {
+        use haiku_desk::geom::Rect;
+        haiku_desk::apps::web::set_net(fake_net);
         let mut d = new(10);
-        d.open(AppKind::Browser, None);
-        shot(&mut d, &dir, "desk_browser");
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        // Segnalibri e visite di qualche giorno, come li scrive il Browser nel promemoria.
+        let m = |day: u32, h: u32| haiku_desk::fs::mins_of(day, if day > 1 { 10 } else { 11 }, 2026, h, 12);
+        d.memo = format!(
+            "web* {} 0 https://carta.haikuos.org/ Carta e luce, il diario di HaikuOS\nweb* {} 0 https://it.wikipedia.org/wiki/Game_Boy_Advance Game Boy Advance - Wikipedia\n\
+             web~ {} 2 https://www.openstreetmap.org/ OpenStreetMap\nweb~ {} 3 https://docs.kde.org/ KDE Documentation\nweb~ {} 3 https://apps.gnome.org/Epiphany/ Web - Apps for GNOME\n\
+             web~ {} 4 https://www.rust-lang.org/ Rust Programming Language\nweb~ {} 5 https://it.wikipedia.org/wiki/Game_Boy_Advance Game Boy Advance - Wikipedia\nweb~ {} 1 https://duckduckgo.com/ DuckDuckGo\n",
+            m(28, 18), m(30, 9), m(28, 21), m(29, 11), m(30, 16), m(30, 22), m(1, 9), m(1, 10)
+        );
+        let id = d.open(AppKind::Browser, None);
+        if d.w >= 840 {
+            d.set_frame(id, Rect::new(d.w / 20, 52, d.w * 9 / 10, d.h - 135));
+        }
+        shot(&mut d, &dir, "browser");
+        type_in(&mut d, "carta");
+        shot(&mut d, &dir, "browser_suggerimenti");
+        // Invio sul suggerimento: si disegna l'attesa, poi la pagina arriva dalla rete finta.
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        let mut scratch = vec![0u32; d.dw as usize * d.dh as usize];
+        d.frame(&mut scratch, d.dw as usize);
+        shot(&mut d, &dir, "browser_pagina");
+        let f = d.frame_of(id).unwrap();
+        d.right(f.x + f.w * 2 / 3, f.y + f.h * 2 / 3);
+        shot(&mut d, &dir, "browser_menu");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('f'), ctrl);
+        type_in(&mut d, "luce");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "browser_trova");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('h'), ctrl);
+        shot(&mut d, &dir, "browser_cronologia");
     }
     for (n, k) in [("calendario", AppKind::Calendar), ("orologio", AppKind::Clock), ("contatti", AppKind::Contacts), ("posta", AppKind::Mail), ("server", AppKind::Server)] {
         if want(n) {

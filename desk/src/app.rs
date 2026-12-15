@@ -211,8 +211,9 @@ pub enum Req {
     Open(Id),
     OpenWith(AppKind, Id),
     Launch(AppKind),
-    /// Nuovo foglio dell'app unito al fascicolo di chi lo chiede: le schede di Konsole.
-    Tab(AppKind),
+    /// Nuovo foglio dell'app unito al fascicolo di chi lo chiede: le schede di Konsole e dei browser.
+    /// Il testo, se c'è, va a `App::restore` (l'indirizzo da aprire).
+    Tab(AppKind, String),
     QuickLook(Id),
     Notify { app: AppKind, title: String, body: String },
     CloseMe,
@@ -369,6 +370,9 @@ pub struct Ctx<'a> {
     pub reqs: &'a mut Vec<Req>,
     /// Appunti di testo del sistema (copia e incolla tra le app).
     pub clip: &'a mut String,
+    /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
+    /// cronologia del Browser): comune a tutte le finestre, salvato coi tavoli.
+    pub memo: &'a mut String,
     pub now_ms: u32,
     /// Minuti dal 1/1/2026 (data dei file).
     pub now_min: u32,
@@ -445,8 +449,12 @@ pub enum Cursor {
 
 pub trait App {
     fn kind(&self) -> AppKind;
-    /// Ripristina lo stato salvato (usato dall'app Server all'apertura).
+    /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
     fn restore(&mut self, _saved: &str) {}
+    /// Stato da ritrovare dopo il riavvio per un foglio senza documento (la pagina del Browser).
+    fn keep(&self) -> Option<String> {
+        None
+    }
     fn title(&self, fs: &Fs) -> String;
     /// Dimensione iniziale preferita e minima (q018: ricavata dal contenuto).
     fn size(&self) -> (i32, i32);

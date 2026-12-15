@@ -971,23 +971,115 @@ fn old_files_move_into_system_accounts() {
     assert_eq!(e.take_accounts_change(), None);
 }
 
+/// Rete di prova: `carta.test` risponde (la pagina `/due` a parte), gli altri siti no.
+fn carta_net(host: &str, _: u16, _: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+    struct Reply(Vec<u8>, usize);
+    impl web::http::Stream for Reply {
+        fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
+            let body = match req.starts_with(b"GET /due ") {
+                true => "<title>Seconda</title><p>Seconda pagina.</p>",
+                false => "<title>Carta di prova</title><p><a href=\"/due\">Vai alla seconda pagina di prova, con un collegamento lungo</a></p><p>Una prova.</p>",
+            };
+            *self = Reply(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes(), 0);
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, web::http::HttpError> {
+            let n = buf.len().min(self.0.len() - self.1);
+            buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+            self.1 += n;
+            Ok(n)
+        }
+    }
+    match host {
+        "carta.test" => Ok(Box::new(Reply(Vec::new(), 0))),
+        _ => Err(web::http::HttpError::Transport("nessuna rete".into())),
+    }
+}
+
 #[test]
-fn browser_opens_home_and_reports_missing_network() {
-    use haiku_desk::apps::web::Web;
-    use haiku_desk::app::App;
+fn browser_like_gnome_web() {
+    use haiku_desk::app::{App, Cursor};
+    use haiku_desk::apps::web::{set_net, Web};
+    set_net(carta_net);
+    // Senza rete per quel sito: una pagina d'errore chiara, nessun panico.
     let mut w = Web::new();
-    assert_eq!(w.page_text(), "about:home");
-    assert!(w.app.browser.tab().page.is_some(), "la pagina interna si impagina senza rete");
-    // Senza rete: errore chiaro, nessun panico.
+    assert_eq!((w.url(), w.kind()), ("about:home", AppKind::Browser));
     w.go("http://example.org/");
-    assert!(w.app.browser.tab().page.is_some());
-    assert_eq!(w.kind(), AppKind::Browser);
-    // Nella scrivania: si apre dal lanciatore e si disegna.
+    assert_eq!(w.b.tab().current().unwrap().title, "Errore di caricamento");
     let mut d = desk(1280, 800);
-    d.open(AppKind::Browser, None);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let web = |d: &mut Desk, id: u32| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Web) };
+    let top = |d: &Desk| d.top_index().map(|i| d.window_ids()[i]).unwrap();
     let mut buf = vec![0u32; 1280 * 800];
-    d.frame(&mut buf, 1280);
-    assert!(buf.iter().any(|&p| p != 0));
+    let mut draw = |d: &mut Desk| {
+        for _ in 0..2 {
+            d.settle();
+            d.frame(&mut buf, 1280);
+        }
+    };
+    // Nuova scheda: si scrive subito; Invio mostra l'attesa, poi la pagina arriva.
+    let a = d.open(AppKind::Browser, None);
+    draw(&mut d);
+    d.type_text("carta.test");
+    d.key(Key::Enter, Mods::NONE);
+    assert!(web(&mut d, a).status().unwrap().contains("carta.test"));
+    draw(&mut d);
+    assert_eq!(web(&mut d, a).url(), "https://carta.test/");
+    assert!(d.memo.contains(" 1 https://carta.test/ Carta di prova\n"), "visita nella cronologia: {}", d.memo);
+    // Ctrl+D: segnalibro, visto anche da una nuova scheda (Ctrl+T) nello stesso fascicolo.
+    d.key(Key::Char('d'), ctrl);
+    assert!(d.memo.starts_with("web~ ") && d.memo.contains("web* "));
+    d.key(Key::Char('t'), ctrl);
+    let b = top(&d);
+    assert!(b != a && d.wins.iter().all(|w| w.stack == d.wins[0].stack));
+    draw(&mut d);
+    assert_eq!(web(&mut d, b).url(), "about:home");
+    // Suggerimenti dalla barra: «car» trova il segnalibro, ↓ e Invio lo aprono.
+    d.type_text("car");
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(web(&mut d, b).url(), "https://carta.test/");
+    // Trova nella pagina (Ctrl+F) e zoom (Ctrl++).
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("prova");
+    assert_eq!(web(&mut d, b).status(), Some("1 di 2"));
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('+'), ctrl);
+    draw(&mut d);
+    assert!(web(&mut d, b).status().unwrap().ends_with("110%"));
+    // Il clic destro su un collegamento lo apre in un altro foglio del fascicolo.
+    let f = d.frame_of(b).unwrap();
+    let at = (f.y..f.b()).step_by(4).flat_map(|y| (f.x..f.r()).step_by(4).map(move |x| (x, y))).find(|&(x, y)| web(&mut d, b).hover(x, y) == Cursor::Hand && web(&mut d, b).status().unwrap().ends_with("/due"));
+    let (x, y) = at.expect("collegamento nella pagina");
+    d.right(x, y);
+    let r = d.menu_view().into_iter().find(|m| m.1 == "Apri in una nuova scheda").expect("voce del menu").0;
+    d.click(r.cx(), r.cy());
+    let c = top(&d);
+    assert!(c != b && c != a);
+    draw(&mut d);
+    assert_eq!(web(&mut d, c).url(), "https://carta.test/due");
+    // Riavvio: i tavoli portano promemoria e pagine, la scrivania nuova li ritrova.
+    let t = d.tables_text();
+    assert!(t.contains("\nmemo web* ") && t.contains(" @https://carta.test/due\n"));
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    assert_eq!(e.memo, d.memo);
+    let keep: Vec<_> = e.window_ids().into_iter().map(|i| e.app_of(i).unwrap().keep()).collect();
+    assert_eq!(keep.len(), 3);
+    assert!(keep.contains(&Some("https://carta.test/due".into())));
+    // Le pagine tornano quando il foglio si vede; intanto la linguetta dice il sito.
+    let fs = haiku_desk::fs::Fs::new();
+    assert!(e.window_ids().into_iter().any(|i| e.app_of(i).unwrap().title(&fs) == "carta.test"));
+    // Cronologia (Ctrl+H): ↓ sceglie una riga, Canc la toglie, Ctrl+Z la rimette.
+    d.key(Key::Char('h'), ctrl);
+    draw(&mut d);
+    let before = d.memo.clone();
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Delete, Mods::NONE);
+    assert!(d.memo.len() < before.len());
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(d.memo, before);
 }
 
 #[test]
