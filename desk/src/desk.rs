@@ -218,6 +218,8 @@ pub struct Desk {
     space_edit: Option<(usize, ui::TextField)>,
     /// Ultimo testo dei tavoli consegnato da salvare.
     tables_saved: String,
+    /// Scelte di partenza: nei tavoli della persona vanno solo quelle diverse.
+    cfg_def: Config,
     space_anim: Option<(usize, u32)>,
     pub overlay: Overlay,
     overlay_t0: u32,
@@ -344,6 +346,7 @@ macro_rules! ctx {
             th: &$s.th,
             forma: $s.forma,
             cfg: &mut $s.cfg,
+            def: &$s.cfg_def,
             icons: &mut $s.icons,
             thumbs: &mut $s.thumbs,
             reqs: &mut $s.reqs,
@@ -389,6 +392,7 @@ impl Desk {
         let spaces = cfg.spaces;
         Desk {
             cfg,
+            cfg_def: cfg,
             th,
             w,
             h,
@@ -1020,7 +1024,8 @@ impl Desk {
         self.scene_ok = false;
     }
 
-    /// Tavoli da salvare (`~/Library/Tables`): quanti, nomi e fogli aperti (app, file, posto, tavolo).
+    /// Tavoli da salvare (`~/Library/Tables`): quanti, nomi, fogli aperti (app, file, posto, tavolo)
+    /// e le scelte delle Impostazioni diverse da quelle di partenza.
     pub fn tables_text(&self) -> String {
         let mut t = format!("tavoli {} {}\n", self.spaces, self.space);
         for (i, n) in self.space_names.iter().enumerate().filter(|(i, n)| !n.is_empty() && *i < self.spaces) {
@@ -1033,12 +1038,17 @@ impl Desk {
             // Posato e fascicolo nello stesso numero (chi legge solo «posato» vede fogli posati).
             t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1, path);
         }
-        t + &self.used_text()
+        t + &self.used_text() + &self.cfg.text(&self.cfg_def)
     }
 
-    /// Tavoli dell'utente che entra: prende il posto della sessione di prima (vuoto = da capo).
+    /// Tavoli e scelte dell'utente che entra: prendono il posto della sessione di prima (vuoto = da capo).
     /// I fogli con un file sparito si saltano.
     pub fn load_tables(&mut self, text: &str) {
+        let was = core::mem::replace(&mut self.cfg, self.cfg_def);
+        self.cfg.read(text);
+        if self.cfg != was {
+            self.restyle(); // tema nuovo e sfondo da rifare: solo se le scelte cambiano
+        }
         self.wins.clear();
         self.closed = None;
         self.mru.clear();
@@ -1748,6 +1758,7 @@ impl Desk {
                 self.pointer(x, y);
             }
             Event::Button { left, right, .. } => {
+                let (left, right) = if self.cfg.left_hand { (right, left) } else { (left, right) };
                 self.lone = 0;
                 if right && !self.right {
                     self.right_click(self.mx, self.my);

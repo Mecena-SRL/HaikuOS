@@ -136,8 +136,9 @@ pub fn radio(p: &mut Painter, r: Rect, on: bool, th: &Theme) {
 }
 
 /// Riquadro raggruppato (stile pannelli delle impostazioni).
+/// Gruppo di righe: un foglio appena più scuro della carta, angoli di 6 punti (Carta e luce).
 pub fn group(p: &mut Painter, r: Rect, th: &Theme) {
-    p.rrect(r, 10, if th.dark { rgb(0x2A2A2D) } else { rgb(0xF5F5F7) });
+    p.rrect(r, 6, th.sidebar | 0xFF00_0000);
 }
 
 /// Campo di testo con cursore. Gestisce i tasti di modifica comuni.
