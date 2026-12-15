@@ -326,6 +326,8 @@ pub struct Desk {
     /// Zona da ridisegnare (pixel del dispositivo) con la scena ancora valida altrove.
     dirty: Rect,
     cursor_drawn: Rect,
+    /// Freccia nascosta dall'ultimo tasto finché il mouse non si muove (solo davanti a un'app spoglia).
+    ptr_hide: bool,
     pub cursor: Cursor,
     reqs: Vec<Req>,
     clip: String,
@@ -493,6 +495,7 @@ impl Desk {
             scene_ok: false,
             dirty: Rect::new(0, 0, 0, 0),
             cursor_drawn: Rect::default(),
+            ptr_hide: false,
             cursor: Cursor::Arrow,
             reqs: Vec::new(),
             clip: String::new(),
@@ -586,12 +589,17 @@ impl Desk {
         self.top_index().map_or(false, |i| self.wins[i].full)
     }
 
+    /// Davanti c'è un'app spoglia (presentazione): niente barra né dock, neanche col mouse sul bordo.
+    fn bare_top(&self) -> bool {
+        self.top_index().is_some_and(|i| self.bare(i))
+    }
+
     pub fn bar_visible(&self) -> bool {
-        !(self.fullscreen_active() && self.my > self.th.bar_h + 4) || self.overlay == Overlay::Lock
+        !(self.fullscreen_active() && (self.my > self.th.bar_h + 4 || self.bare_top())) || self.overlay == Overlay::Lock
     }
 
     fn dock_visible(&self) -> bool {
-        if self.overlay == Overlay::Lock || self.overlay == Overlay::Launchpad && false {
+        if self.overlay == Overlay::Lock || self.bare_top() {
             return false;
         }
         match self.cfg.dock_hide {
@@ -1787,6 +1795,7 @@ impl Desk {
         let (ox, oy) = (self.mx, self.my);
         self.mx = x;
         self.my = y;
+        self.ptr_hide &= (x, y) == (ox, oy);
         // Angolo attivo in alto a sinistra (GNOME): apre o chiude Mission Control.
         if self.cfg.hot_corner && !self.left {
             if x <= 1 && y <= 1 && !self.corner_armed {
@@ -1915,10 +1924,18 @@ impl Desk {
 
     /// Dal bordo alto al contenuto: con il sigillo, intestazione più barra dei comandi dell'app.
     fn top_h(&self, i: usize) -> i32 {
+        if self.bare(i) {
+            return 0;
+        }
         if !self.seal() {
             return self.th.title_h;
         }
         self.th.head_h + if self.wins[i].app.has_toolbar() { self.th.title_h } else { 0 }
+    }
+
+    /// Foglio a schermo intero senza intestazione né riga in fondo (`App::bare`).
+    pub(super) fn bare(&self, i: usize) -> bool {
+        self.wins[i].full && self.wins[i].app.bare()
     }
 
     /// Pulsanti della finestra in ordine [chiudi, riduci, massimizza].
@@ -2632,6 +2649,7 @@ impl Desk {
 
     pub fn key(&mut self, k: Key, m: Mods) {
         self.scene_ok = false;
+        self.ptr_hide = true;
         if self.overlay == Overlay::Admin {
             return self.admin_key(k, m);
         }
@@ -4554,6 +4572,12 @@ impl Desk {
         let th = self.th;
         let f = self.wins[i].frame;
         let full = self.wins[i].full;
+        if self.bare(i) {
+            let old = p.clip_to(f);
+            let mut cx = ctx!(self);
+            self.wins[i].app.draw(&mut cx, p, f, focus);
+            return p.restore(old);
+        }
         // q013: angoli arrotondati solo se fluttuante.
         let rad = if full { 0 } else { th.radius };
         let old_clip = p.clip_dev();
@@ -5940,8 +5964,8 @@ impl Desk {
 
     /// Disegna il puntatore in pixel del dispositivo. Ritorna il rettangolo toccato.
     pub fn draw_pointer(&mut self, buf: &mut [u32], stride: usize) -> Rect {
-        // Solo tocco o pad: nessuna freccia.
-        if !self.ingressi.puntatore {
+        // Solo tocco o pad: nessuna freccia; in presentazione sparisce coi tasti, torna col mouse.
+        if !self.ingressi.puntatore || self.ptr_hide && self.bare_top() {
             return Rect::default();
         }
         let s = self.scale;

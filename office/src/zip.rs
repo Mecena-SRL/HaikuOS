@@ -95,7 +95,7 @@ pub fn write(entries: &[(&[u8], &[u8])], out: &mut [u8]) -> Result<usize, Error>
 
 fn write_opt(entries: &[(&[u8], &[u8])], out: &mut [u8]) -> Option<usize> {
     let mut o = 0;
-    let mut central = [0u8; 2048];
+    let mut central = [0u8; 8192];
     let mut cn = 0;
     for &(name, data) in entries {
         let local = o;

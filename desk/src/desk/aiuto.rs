@@ -42,6 +42,9 @@ const PARTS: [(&str, &str, &str); 10] = [
 impl Desk {
     /// Altezza di quel che sta in fondo al foglio `i`: riga dello stato e, sul telefono, verbi dell'app.
     pub(super) fn foot_h(&self, i: usize) -> i32 {
+        if self.bare(i) {
+            return 0;
+        }
         self.status_h(i) + self.thumb_h(i)
     }
 
