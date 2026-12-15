@@ -33,11 +33,12 @@ pub enum Pane {
     Privacy,
     Security,
     Updates,
+    Disks,
     Configurator,
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 11] = [
+const PANES: [(Pane, Sym, &str, &str); 12] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
@@ -48,11 +49,12 @@ const PANES: [(Pane, Sym, &str, &str); 11] = [
     (Pane::Privacy, Sym::Control, "Permessi", "Cosa possono fare le app"),
     (Pane::Security, Sym::Lock, "Persone", "Password e accesso"),
     (Pane::Updates, Sym::Download, "Sistema", "Lingua, versione, aggiornamenti"),
+    (Pane::Disks, Sym::Disk, "Dischi e archivio", "Spazio e versioni sigillate"),
     (Pane::Configurator, Sym::Sliders, "Avanzate", "Tutte le scelte del configuratore"),
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 11] = [
+pub const PANE_WORDS: [&str; 12] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
@@ -63,6 +65,7 @@ pub const PANE_WORDS: [&str; 11] = [
     "permessi privacy fotocamera microfono",
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione lingua",
+    "dischi archivio spazio versioni kintsugi cifratura disco",
     "avanzate configuratore",
 ];
 
@@ -871,6 +874,16 @@ impl Settings {
                 }
                 p.text_fit(area.x, y, th.fs_small, "Solo l'hash Argon2id va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", th.text2, area.w, Weight::Regular);
                 y += th.fs + 12;
+            }
+            Pane::Disks => {
+                let ids = cx.fs.all_of(cx.fs.home, |_| true);
+                let files: Vec<_> = ids.iter().copied().filter(|&i| cx.fs.get(i).is_some_and(|n| !n.is_dir())).collect();
+                let bytes: u64 = files.iter().map(|&i| cx.fs.size(i)).sum();
+                let versioni: usize = files.iter().map(|&i| cx.fs.seals_of(i).len()).sum();
+                let g = group!(3);
+                line!(g, 0, "Casa di questo utente", &format!("{} file, {}", files.len(), crate::fs::human_size(bytes)));
+                line!(g, 1, "Versioni sigillate", &format!("{versioni}, con Ctrl+S sul foglio"));
+                line!(g, 2, "Dischi e partizioni", "Apri l'app Dischi dall'Indice");
             }
             Pane::Privacy => {
                 let rows: Vec<(usize, u32)> = (0..crate::apps::iso::PROGS.len())
