@@ -13,15 +13,29 @@ fn package(d: &Desk, name: &str) -> (usize, Vec<u8>) {
     (id, b.clone())
 }
 
+/// Voce del ☰ della finestra davanti.
+fn hamburger(d: &mut Desk, label: &str) {
+    let id = *d.window_ids().last().unwrap();
+    let (f, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
+    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    let r = d.menu_view().into_iter().find(|r| r.1 == label).unwrap_or_else(|| panic!("Manca nel ☰: {label}")).0;
+    d.click(r.cx(), r.cy());
+}
+
 #[test]
 fn griglia_apre_csv_e_roundtrip_xlsx_con_formula() {
     let mut d = Desk::new(1080, 800, 256);
-    let csv = d.fs.add(d.fs.docs, "Budget.CSV", Kind::Text("12\n".into()), 3, 0);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let csv = d.fs.add(d.fs.docs, "Budget.csv", Kind::Text("12\n".into()), 3, 0);
     d.open_file(csv);
     assert_eq!(d.active_app(), Some(AppKind::Griglia));
     d.key(Key::Enter, Mods::NONE);
     type_into(&mut d, "=A1/3");
-    save(&mut d);
+    d.key(Key::Enter, Mods::NONE);
+    // Il proprio CSV nei Documenti si salva al suo posto (Ctrl+S sigilla la versione).
+    d.key(Key::Char('s'), ctrl);
+    assert_eq!(package(&d, "Budget.csv").1, b"12\n=A1/3\n");
+    hamburger(&mut d, "Esporta come Excel (.xlsx)");
     let (xlsx, data) = package(&d, "Budget.xlsx");
 
     let mut s = Sheet::<64, 26>::new();
@@ -29,20 +43,16 @@ fn griglia_apre_csv_e_roundtrip_xlsx_con_formula() {
     assert_eq!(s.get(0, 0), b"12");
     assert_eq!(s.get(1, 0), b"=A1/3");
     assert_eq!(s.value(1, 0), Some(4.0));
+    // Un xlsx aperto resta com'era: il lavoro va in un CSV nuovo accanto.
     d.open_file(xlsx);
     assert_eq!(d.active_app(), Some(AppKind::Griglia));
-
     type_into(&mut d, "18");
-    save(&mut d);
-    let copy_id = d.fs.children(d.fs.docs).into_iter().find(|&id| {
-        id != xlsx && matches!(d.fs.node(id).kind, Kind::Office(_))
-            && d.fs.node(id).name.ends_with(".xlsx")
-    }).unwrap();
-    let Kind::Office(copy) = &d.fs.node(copy_id).kind else { panic!() };
-    s.read_xlsx(copy, &mut vec![0; 256 * 1024], &mut vec![0; 64 * 1024]).unwrap();
-    assert_eq!(s.value(1, 0), Some(6.0));
+    d.key(Key::Enter, Mods::NONE);
+    d.key(Key::Char('s'), ctrl);
+    let (_, copy) = package(&d, "Budget 2.csv");
+    assert_eq!(copy, b"18\n=A1/3\n");
     assert_eq!(package(&d, "Budget.xlsx").1, data);
-    assert_eq!(d.fs.node(csv).kind, Kind::Text("12\n".into()));
+    assert_eq!(package(&d, "Budget.csv").1, b"12\n=A1/3\n");
 }
 
 #[test]

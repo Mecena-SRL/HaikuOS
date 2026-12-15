@@ -292,8 +292,9 @@ pub struct Desk {
     login_sel: usize,
     /// Casa cifrata dell'utente (dal kernel). `None`: nessun disco, si entra senza.
     pub home: Option<HomeFn>,
-    /// Spegnimento (`false`) e riavvio (`true`) dal kernel. `None`: voci del menu spente.
-    pub power: Option<fn(bool)>,
+    /// Spegnimento (`false`) e riavvio (`true`) dal kernel, coi tavoli da scrivere prima.
+    /// `None`: voci del menu spente.
+    pub power: Option<fn(bool, &str)>,
     /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
     pub battery: Option<u8>,
     /// Password appena accettata ma la casa è chiusa con un'altra: si chiede quella di prima o
@@ -760,6 +761,13 @@ impl Desk {
                 self.focus_id(id);
                 return id;
             }
+        }
+        // Un documento già aperto torna davanti, come in LibreOffice e Kate: due fogli sullo stesso
+        // file si salverebbero l'uno sull'altro. Le cartelle no (più finestre di File vanno bene).
+        if let Some(i) = file.filter(|&f| !self.fs.node(f).is_dir()).and_then(|f| self.wins.iter().position(|w| (w.file == Some(f) || w.doc == Some(f)) && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. })))) {
+            let id = self.wins[i].id;
+            self.focus_id(id);
+            return id;
         }
         let mut app = Self::make_app(k, file, &self.fs);
         if k == AppKind::Server {
@@ -3302,7 +3310,7 @@ impl Desk {
             4 | 5 => {
                 self.save_all();
                 if let Some(p) = self.power {
-                    p(id == 4);
+                    p(id == 4, &self.tables_text());
                 }
             }
             7 => self.indice(),

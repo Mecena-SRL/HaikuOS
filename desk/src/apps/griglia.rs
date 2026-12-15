@@ -1,10 +1,17 @@
-//! Griglia: foglio nativo, con celle e formule limitate da haiku-office.
-use crate::app::{App, AppKind, Ctx, Menu, MenuItem};
+//! Griglia: foglio di calcolo come LibreOffice Calc. Casella del nome, Σ e riga di immissione;
+//! selezioni, copia e incolla coi riferimenti che si spostano, riempimento (Ctrl+D, Ctrl+R e la
+//! maniglia), somma automatica, ordina, cerca. Si salva da sola in CSV nei Documenti; un xlsx
+//! aperto resta com'era. Celle e formule da haiku-office (64 righe, A-Z, 24 byte per cella).
+use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req};
+use crate::apps::office_files;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::Rect;
+use crate::icons::Sym;
 use crate::input::{Key, Mods};
+use crate::lang::{say, Lang};
 use crate::paint::Painter;
-use crate::text::Weight;
+use crate::text::{Face, Weight};
+use crate::ui::{self, TextField};
 use alloc::{format, string::String, vec, vec::Vec};
 use haiku_office::sheet::{Sheet, CELL_MAX};
 use haiku_office::text::Error;
@@ -12,29 +19,81 @@ use haiku_office::text::Error;
 const ROWS: usize = 64;
 const COLS: usize = 26;
 const XML_CAP: usize = 512 * 1024;
-const XLSX: u16 = 1;
-const CSV: u16 = 2;
-const ROW_H: i32 = 25;
-const COL_W: i32 = 86;
-const ROW_NO: i32 = 34;
 type Grid = Sheet<ROWS, COLS>;
+/// Area: prima riga, prima colonna, ultima riga, ultima colonna.
+type Area = (usize, usize, usize, usize);
+/// Una modifica (cella, prima, dopo): un gesto è un gruppo, che Annulla toglie in una volta.
+type Change = (usize, usize, Vec<u8>, Vec<u8>);
+/// Celle copiate da qui: testo negli appunti, origine, larghezza, contenuti.
+type Copied = (String, (usize, usize), usize, Vec<Vec<u8>>);
+
+// Voci dei menu: fuori dai numeri del sistema (1-52, 900-999).
+const NEW: u16 = 1200;
+const XLSX: u16 = 1201;
+const UNDO: u16 = 1202;
+const REDO: u16 = 1203;
+const CUT: u16 = 1204;
+const COPY: u16 = 1205;
+const PASTE: u16 = 1206;
+const CLEAR: u16 = 1207;
+const ALL: u16 = 1208;
+const DOWN: u16 = 1209;
+const RIGHT: u16 = 1210;
+const EDIT: u16 = 1211;
+const SUM: u16 = 1212;
+const ASC: u16 = 1213;
+const DESC: u16 = 1214;
+const FIND: u16 = 1215;
+const NEXT: u16 = 1216;
+const PREV: u16 = 1217;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    None,
+    Cells,
+    /// Maniglia di riempimento, fin qui.
+    Fill((usize, usize)),
+    /// Riferimento scritto nella formula col mouse: da dove inizia nel testo, prima cella.
+    Ref(usize, (usize, usize)),
+}
 
 pub struct Griglia {
     pub file: Option<Id>,
     sheet: Grid,
-    row: usize,
-    col: usize,
+    /// Cella attiva (riga, colonna) e ancora: la selezione è il rettangolo tra le due.
+    pub cur: (usize, usize),
+    anchor: (usize, usize),
     top: usize,
     left: usize,
-    visible: (usize, usize),
+    /// Righe e colonne intere in vista.
+    vis: (usize, usize),
+    /// Colonna da cui è partito Tab: Invio ci torna, una riga sotto (come Calc).
+    tab_col: Option<usize>,
+    /// Dall'ultimo disegno: tabella con le intestazioni, celle, riga di immissione, Σ, maniglia, cella.
+    area: Rect,
     cells: Rect,
-    formula: Rect,
-    xlsx_btn: Rect,
-    csv_btn: Rect,
-    edit: Option<String>,
+    bar: Rect,
+    sum_btn: Rect,
+    handle: Rect,
+    cell: (i32, i32),
+    /// Cella in modifica; `caret`: le frecce restano nel testo (F2, doppio clic), se no la chiudono.
+    edit: Option<TextField>,
+    caret: bool,
+    /// Riferimento appena scritto col mouse: un altro clic lo sostituisce.
+    refpos: Option<usize>,
+    find: Option<(TextField, Option<(usize, usize)>)>,
+    drag: Drag,
+    undo: Vec<Vec<Change>>,
+    redo: Vec<Vec<Change>>,
+    batch: Vec<Change>,
+    copied: Option<Copied>,
     pub dirty: bool,
     import_failed: bool,
     note: String,
+    stat: String,
+    /// Somma e media della selezione, ricalcolate solo se cambia la selezione o il foglio.
+    ver: u32,
+    sums: (Area, u32, String),
 }
 
 fn read(sheet: &mut Grid, name: &str, data: &[u8]) -> Result<(), Error> {
@@ -43,9 +102,7 @@ fn read(sheet: &mut Grid, name: &str, data: &[u8]) -> Result<(), Error> {
         let mut shared = vec![0; XML_CAP];
         sheet.read_xlsx(data, &mut xml, &mut shared)?;
         for r in 0..ROWS {
-            for c in 0..COLS {
-                core::str::from_utf8(sheet.get(r, c)).map_err(|_| Error::Corrupt)?;
-            }
+            for c in 0..COLS { core::str::from_utf8(sheet.get(r, c)).map_err(|_| Error::Corrupt)?; }
         }
         Ok(())
     } else if name.to_ascii_lowercase().ends_with(".csv") {
@@ -68,257 +125,1056 @@ fn write(sheet: &Grid, xlsx: bool) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-fn col_name(c: usize) -> char {
-    (b'A' + c as u8) as char
+fn it() -> bool {
+    crate::lang::get() == Lang::It
 }
 
-fn blank_rect() -> Rect {
-    Rect::new(0, 0, 0, 0)
+fn name_of(r: usize, c: usize) -> String {
+    format!("{}{}", (b'A' + c as u8) as char, r + 1)
+}
+
+fn range_of((r0, c0, r1, c1): Area) -> String {
+    if (r0, c0) == (r1, c1) { name_of(r0, c0) } else { format!("{}:{}", name_of(r0, c0), name_of(r1, c1)) }
+}
+
+/// Numero come lo mostra Calc: fino a 6 decimali senza zeri in fondo, con la virgola in italiano
+/// (a interi: la precisione di `format!` costa codice nel kernel).
+fn fmt(v: f64, it: bool) -> String {
+    let m = (v.abs() * 1e6 + 0.5) as u64;
+    let mut s = if v.abs() >= 1e12 { format!("{v}") } else { format!("{}{}", if v < 0.0 && m > 0 { "-" } else { "" }, m / 1_000_000) };
+    if v.abs() < 1e12 && !m.is_multiple_of(1_000_000) {
+        s = format!("{s}.{}", format!("{:06}", m % 1_000_000).trim_end_matches('0'));
+    }
+    if it { s.replace('.', ",") } else { s }
+}
+
+/// Nomi delle funzioni: quelli del motore (e dei file) e quelli di Calc in italiano.
+const FN: [(&str, &str); 4] = [("SUM", "SOMMA"), ("AVERAGE", "MEDIA"), ("COUNT", "CONTA.NUMERI"), ("IF", "SE")];
+
+/// Formula dalla forma del motore a quella italiana (`to_it`) o ritorno: nomi, «;» e virgola.
+fn swap(f: &str, to_it: bool) -> String {
+    let mut o = String::new();
+    let mut rest = f;
+    while let Some(ch) = rest.chars().next() {
+        if ch.is_ascii_alphabetic() {
+            let n = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '$')).unwrap_or(rest.len());
+            let w = &rest[..n];
+            o.push_str(FN.iter().find(|p| w == if to_it { p.0 } else { p.1 }).map_or(w, |p| if to_it { p.1 } else { p.0 }));
+            rest = &rest[n..];
+            continue;
+        }
+        o.push(match (ch, to_it) {
+            (',', true) => ';',
+            ('.', true) => ',',
+            (';', false) => ',',
+            (',', false) => '.',
+            _ => ch,
+        });
+        rest = &rest[ch.len_utf8()..];
+    }
+    o
+}
+
+/// Contenuto come si scrive (riga di immissione): in italiano =SOMMA(B2:B5;1,5) e 3,5.
+fn local(raw: &[u8]) -> String {
+    let s = String::from_utf8_lossy(raw);
+    match s.strip_prefix('=') {
+        _ if !it() => s.into_owned(),
+        Some(f) => format!("={}", swap(f, true)),
+        None if s.trim().parse::<f64>().is_ok() => s.replace('.', ","),
+        None => s.into_owned(),
+    }
+}
+
+/// Quel che si è scritto, come lo legge il motore: formula in maiuscolo coi nomi inglesi, 3,5 → 3.5.
+fn norm(s: &str) -> String {
+    let t = s.trim();
+    if let Some(f) = t.strip_prefix('=') {
+        let f = f.to_ascii_uppercase();
+        return format!("={}", if it() { swap(&f, false) } else { f });
+    }
+    let d = t.replacen(',', ".", 1);
+    if it() && t.matches(',').count() == 1 && !t.contains('.') && d.parse::<f64>().is_ok() { d } else { t.into() }
+}
+
+/// Formula coi riferimenti spostati di (dr, dc), come quando Calc copia; `$` li tiene fermi.
+/// Un riferimento che esce dal foglio diventa #REF!.
+fn shift(s: &[u8], dr: isize, dc: isize) -> Vec<u8> {
+    if s.first() != Some(&b'=') || (dr, dc) == (0, 0) { return s.to_vec(); }
+    let at = |k: usize| s.get(k).copied().unwrap_or(0);
+    let mut o = Vec::with_capacity(s.len() + 2);
+    let mut i = 0;
+    while i < s.len() {
+        let fc = at(i) == b'$';
+        let j = i + fc as usize;
+        let fr = at(j + 1) == b'$';
+        let mut e = j + 1 + fr as usize;
+        if !(at(j).is_ascii_uppercase() && at(e).is_ascii_digit() && (i == 0 || !s[i - 1].is_ascii_alphanumeric())) {
+            o.push(s[i]);
+            i += 1;
+            continue;
+        }
+        let mut row = 0usize;
+        while at(e).is_ascii_digit() {
+            row = row.saturating_mul(10).saturating_add((at(e) - b'0') as usize);
+            e += 1;
+        }
+        let c = (at(j) - b'A') as isize + if fc { 0 } else { dc };
+        let r = row as isize - 1 + if fr { 0 } else { dr };
+        if row > 0 && (0..COLS as isize).contains(&c) && (0..ROWS as isize).contains(&r) {
+            o.extend_from_slice(format!("{}{}{}{}", if fc { "$" } else { "" }, (b'A' + c as u8) as char, if fr { "$" } else { "" }, r + 1).as_bytes());
+        } else {
+            o.extend_from_slice(b"#REF!");
+        }
+        i = e;
+    }
+    o
+}
+
+/// Celle e intervalli citati in una formula, per vederli mentre si scrive (come Calc).
+fn refs(s: &str) -> Vec<Area> {
+    let b = s.as_bytes();
+    let at = |k: usize| b.get(k).map_or(0, u8::to_ascii_uppercase);
+    let one = |mut i: usize| -> Option<(usize, usize, usize)> {
+        if i > 0 && b[i - 1].is_ascii_alphanumeric() { return None; }
+        i += (at(i) == b'$') as usize;
+        let c = at(i).wrapping_sub(b'A') as usize;
+        i += 1 + (at(i + 1) == b'$') as usize;
+        let (s0, mut r) = (i, 0usize);
+        while at(i).is_ascii_digit() {
+            r = r.saturating_mul(10).saturating_add((at(i) - b'0') as usize);
+            i += 1;
+        }
+        (c < COLS && i > s0 && (1..=ROWS).contains(&r)).then_some((r - 1, c, i))
+    };
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        let Some((r, c, mut e)) = one(i) else {
+            i += 1;
+            continue;
+        };
+        let mut a = (r, c, r, c);
+        if let Some((r2, c2, e2)) = (at(e) == b':').then(|| one(e + 1)).flatten() { (a, e) = ((r.min(r2), c.min(c2), r.max(r2), c.max(c2)), e2); }
+        out.push(a);
+        i = e;
+    }
+    out
+}
+
+/// Testo raw centrato (lettere e numeri delle intestazioni, che non si traducono).
+fn mid(p: &mut Painter, r: Rect, size: i32, s: &str, c: u32, wt: Weight) {
+    let w = p.width_raw(size, s, Face::Ui, wt);
+    p.text_raw(r.x + (r.w - w) / 2, r.y + (r.h - size * 5 / 4) / 2, size, s, c, Face::Ui, wt);
 }
 
 impl Griglia {
     pub fn new(fs: &Fs, file: Option<Id>) -> Self {
         let mut sheet = Sheet::new();
         let err = file.and_then(|id| {
-            let Some(n) = fs.get(id) else { return Some(Error::Corrupt); };
+            let Some(n) = fs.get(id) else { return Some(Error::Corrupt) };
             match &n.kind {
                 Kind::Office(b) => read(&mut sheet, &n.name, b).err(),
                 Kind::Text(s) | Kind::Code(s) => read(&mut sheet, &n.name, s.as_bytes()).err(),
                 _ => Some(Error::Corrupt),
             }
         });
+        let note = if err.is_some() {
+            say("Griglia non riesce ad aprirlo: legge fino a 64 righe e 26 colonne, 24 caratteri per cella. L'originale non cambia.", "Griglia can't open it: it reads up to 64 rows and 26 columns, 24 characters per cell. The original doesn't change.")
+        } else {
+            ""
+        };
         Self {
             file,
             sheet: if err.is_some() { Sheet::new() } else { sheet },
-            row: 0,
-            col: 0,
+            cur: (0, 0),
+            anchor: (0, 0),
             top: 0,
             left: 0,
-            visible: (1, 1),
-            cells: blank_rect(),
-            formula: blank_rect(),
-            xlsx_btn: blank_rect(),
-            csv_btn: blank_rect(),
+            vis: (1, 1),
+            tab_col: None,
+            area: Rect::default(),
+            cells: Rect::default(),
+            bar: Rect::default(),
+            sum_btn: Rect::default(),
+            handle: Rect::default(),
+            cell: (1, 1),
             edit: None,
+            caret: false,
+            refpos: None,
+            find: None,
+            drag: Drag::None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            batch: Vec::new(),
+            copied: None,
             dirty: false,
             import_failed: err.is_some(),
-            note: err.map_or_else(String::new, |e| format!("Apertura non riuscita: {e:?}. L’originale non è stato modificato.")),
+            note: note.into(),
+            stat: String::new(),
+            ver: 0,
+            sums: ((0, 0, 0, 0), u32::MAX, String::new()),
         }
     }
 
-    fn selected(&mut self, r: usize, c: usize) {
-        self.row = r.min(ROWS - 1);
-        self.col = c.min(COLS - 1);
+    fn sel(&self) -> Area {
+        let ((a, b), (c, d)) = (self.anchor, self.cur);
+        (a.min(c), b.min(d), a.max(c), b.max(d))
+    }
+
+    fn go(&mut self, r: usize, c: usize, extend: bool) {
+        self.cur = (r.min(ROWS - 1), c.min(COLS - 1));
+        if !extend { self.anchor = self.cur; }
         self.follow();
     }
 
     fn follow(&mut self) {
-        self.top = self.top.min(self.row).max((self.row + 1).saturating_sub(self.visible.0));
-        self.left = self.left.min(self.col).max((self.col + 1).saturating_sub(self.visible.1));
+        let (r, c) = self.cur;
+        self.top = self.top.min(r).max((r + 1).saturating_sub(self.vis.0));
+        self.left = self.left.min(c).max((c + 1).saturating_sub(self.vis.1));
     }
 
-    fn begin(&mut self, replace: bool) {
-        if self.import_failed || self.edit.is_some() { return; }
-        self.note.clear();
-        self.edit = Some(if replace { String::new() } else {
-            String::from_utf8_lossy(self.sheet.get(self.row, self.col)).into_owned()
-        });
+    /// Rettangolo dell'area sullo schermo (anche fuori vista: lo taglia il disegno).
+    fn span(&self, (r0, c0, r1, c1): Area) -> Rect {
+        let (cw, rh) = self.cell;
+        let x = self.cells.x + (c0 as i32 - self.left as i32) * cw;
+        let y = self.cells.y + (r0 as i32 - self.top as i32) * rh;
+        Rect::new(x, y, (c1 - c0 + 1) as i32 * cw, (r1 - r0 + 1) as i32 * rh)
     }
 
-    fn input(&mut self, ch: char) {
-        self.begin(true);
-        if let Some(s) = &mut self.edit {
-            if s.len() + ch.len_utf8() <= CELL_MAX {
-                s.push(ch);
-                self.note.clear();
-            } else {
-                self.note = format!("Massimo {CELL_MAX} byte per cella.");
+    /// Cella sotto il punto, anche fuori dalla tabella (il trascinamento scorre).
+    fn near(&self, x: i32, y: i32) -> (usize, usize) {
+        let (cw, rh) = self.cell;
+        let r = self.top as i32 + (y - self.cells.y).div_euclid(rh);
+        let c = self.left as i32 + (x - self.cells.x).div_euclid(cw);
+        (r.clamp(0, ROWS as i32 - 1) as usize, c.clamp(0, COLS as i32 - 1) as usize)
+    }
+
+    /// Ultima riga e ultima colonna usate.
+    fn used(&self) -> (usize, usize) {
+        let mut u = (0, 0);
+        for r in 0..ROWS {
+            for c in 0..COLS {
+                if !self.sheet.get(r, c).is_empty() { u = (u.0.max(r), u.1.max(c)); }
             }
+        }
+        u
+    }
+
+    /// Testo mostrato nella cella e com'è: 0 testo (a sinistra), 1 numero, 2 errore (a destra).
+    fn shown(&self, r: usize, c: usize) -> (String, u8) {
+        let raw = self.sheet.get(r, c);
+        match self.sheet.value(r, c) {
+            Some(v) => (fmt(v, it()), 1),
+            None if raw.first() == Some(&b'=') => (self.sheet.short(r, c).unwrap_or("#ERR!").into(), 2),
+            None => (String::from_utf8_lossy(raw).into_owned(), 0),
         }
     }
 
-    fn commit(&mut self) {
-        if let Some(text) = self.edit.take() {
-            if text.as_bytes() != self.sheet.get(self.row, self.col) {
-                match self.sheet.set(self.row, self.col, text.as_bytes()) {
-                    Ok(()) => { self.dirty = true; self.note.clear(); }
-                    Err(e) => { self.note = format!("Cella non aggiornata: {e:?}"); self.edit = Some(text); }
+    /// Ctrl+freccia: fino in fondo al blocco pieno, o alla prossima cella piena, o al bordo.
+    fn edge(&self, k: Key) -> (usize, usize) {
+        let (dr, dc): (isize, isize) = match k {
+            Key::Up => (-1, 0),
+            Key::Down => (1, 0),
+            Key::Left => (0, -1),
+            _ => (0, 1),
+        };
+        let step = |(r, c): (usize, usize)| Some((r.checked_add_signed(dr).filter(|&r| r < ROWS)?, c.checked_add_signed(dc).filter(|&c| c < COLS)?));
+        let full = |(r, c): (usize, usize)| !self.sheet.get(r, c).is_empty();
+        let mut p = self.cur;
+        let Some(n) = step(p) else { return p };
+        if full(p) && full(n) {
+            while let Some(n) = step(p).filter(|&n| full(n)) { p = n; }
+        } else {
+            p = n;
+            while !full(p) {
+                let Some(n) = step(p) else { break };
+                p = n;
+            }
+        }
+        p
+    }
+
+    fn put(&mut self, r: usize, c: usize, new: &[u8]) {
+        let old = self.sheet.get(r, c).to_vec();
+        if old == new { return; }
+        if self.sheet.set(r, c, new).is_err() {
+            self.note = say("Una cella tiene al massimo 24 caratteri.", "A cell holds at most 24 characters.").into();
+            return;
+        }
+        self.batch.push((r, c, old, new.to_vec()));
+    }
+
+    /// Chiude il gesto: un passo da annullare.
+    fn done(&mut self) {
+        if self.batch.is_empty() { return; }
+        self.undo.push(core::mem::take(&mut self.batch));
+        if self.undo.len() > 100 { self.undo.remove(0); }
+        self.redo.clear();
+        self.dirty = true;
+        self.ver += 1;
+    }
+
+    fn undo_redo(&mut self, redo: bool) {
+        let Some(b) = (if redo { self.redo.pop() } else { self.undo.pop() }) else { return };
+        if redo {
+            for (r, c, _, new) in &b { let _ = self.sheet.set(*r, *c, new); }
+        } else {
+            for (r, c, old, _) in b.iter().rev() { let _ = self.sheet.set(*r, *c, old); }
+        }
+        let (r, c) = (b[0].0, b[0].1);
+        self.go(r, c, false);
+        if redo { self.undo.push(b) } else { self.redo.push(b) }
+        self.dirty = true;
+        self.ver += 1;
+    }
+
+    fn begin(&mut self, keep: bool) {
+        if self.import_failed || self.edit.is_some() { return; }
+        self.edit = Some(if keep { TextField::new(&local(self.sheet.get(self.cur.0, self.cur.1))) } else { TextField::default() });
+        self.caret = keep;
+        self.refpos = None;
+    }
+
+    /// Scrive la cella in modifica. Falso se non ci sta: la modifica resta aperta.
+    fn commit(&mut self) -> bool {
+        let Some(e) = self.edit.take() else { return true };
+        let t = norm(&e.text);
+        self.note.clear();
+        if t.len() > CELL_MAX {
+            self.note = say("Una cella tiene al massimo 24 caratteri.", "A cell holds at most 24 characters.").into();
+            self.edit = Some(e);
+            return false;
+        }
+        self.put(self.cur.0, self.cur.1, t.as_bytes());
+        self.done();
+        true
+    }
+
+    /// Dove scrivere il riferimento di un clic: formula col cursore in fondo, dopo un operatore.
+    fn ref_at(&self) -> Option<usize> {
+        let e = self.edit.as_ref().filter(|e| e.text.starts_with('=') && e.cur == e.text.chars().count())?;
+        self.refpos.or_else(|| e.text.ends_with(['=', '(', '+', '-', '*', '/', ';', ',', ':', '<', '>']).then_some(e.text.len()))
+    }
+
+    fn copy(&mut self, cx: &mut Ctx) {
+        let (r0, c0, r1, c1) = self.sel();
+        let (mut text, mut cells) = (String::new(), Vec::new());
+        for r in r0..=r1 {
+            if r > r0 { text.push('\n'); }
+            for c in c0..=c1 {
+                if c > c0 { text.push('\t'); }
+                text.push_str(&self.shown(r, c).0);
+                cells.push(self.sheet.get(r, c).to_vec());
+            }
+        }
+        cx.clip.clone_from(&text);
+        self.copied = Some((text, (r0, c0), c1 - c0 + 1, cells));
+    }
+
+    /// Celle copiate da qui (coi riferimenti spostati), o testo d'altre app a schede e righe.
+    fn paste(&mut self, clip: &str) {
+        let (r0, c0, ..) = self.sel();
+        let mut end = (r0, c0);
+        let own = self.copied.as_ref().filter(|k| k.0 == clip).map(|k| (k.1, k.2, k.3.clone()));
+        let cells: Vec<((usize, usize), Vec<u8>)> = match own {
+            Some((at, w, raw)) => raw.into_iter().enumerate().map(|(k, s)| ((r0 + k / w, c0 + k % w), shift(&s, r0 as isize - at.0 as isize, c0 as isize - at.1 as isize))).collect(),
+            None => clip.lines().enumerate().flat_map(|(i, l)| l.split('\t').enumerate().map(move |(j, s)| ((r0 + i, c0 + j), norm(s).into_bytes()))).collect(),
+        };
+        for ((r, c), s) in cells {
+            if r < ROWS && c < COLS {
+                self.put(r, c, &s);
+                end = (end.0.max(r), end.1.max(c));
+            }
+        }
+        self.done();
+        self.anchor = (r0, c0);
+        self.go(end.0, end.1, true);
+    }
+
+    fn clear(&mut self) {
+        let (r0, c0, r1, c1) = self.sel();
+        for r in r0..=r1 {
+            for c in c0..=c1 { self.put(r, c, b""); }
+        }
+        self.done();
+    }
+
+    /// Riempie l'area dalle prime `n` righe (o colonne): numeri scritti a mano in serie, se
+    /// `series` (la maniglia, come Calc: una cella sola conta di 1 in 1), il resto copiato coi
+    /// riferimenti spostati (Ctrl+D, Ctrl+R).
+    fn fill(&mut self, (r0, c0, r1, c1): Area, down: bool, n: usize, series: bool) {
+        let len = if down { r1 - r0 + 1 } else { c1 - c0 + 1 };
+        for line in if down { c0..=c1 } else { r0..=r1 } {
+            let at = |k: usize| if down { (r0 + k, line) } else { (line, c0 + k) };
+            let nums: Option<Vec<f64>> = (0..n)
+                .map(|k| {
+                    let (r, c) = at(k);
+                    (series && self.sheet.get(r, c).first() != Some(&b'=')).then(|| self.sheet.value(r, c)).flatten()
+                })
+                .collect();
+            for k in n..len {
+                let (r, c) = at(k);
+                let new = match &nums {
+                    Some(v) => {
+                        let step = if n > 1 { (v[n - 1] - v[0]) / (n - 1) as f64 } else { 1.0 };
+                        fmt(v[0] + step * k as f64, false).into_bytes()
+                    }
+                    None => {
+                        let (sr, sc) = at(k % n);
+                        shift(self.sheet.get(sr, sc), r as isize - sr as isize, c as isize - sc as isize)
+                    }
+                };
+                self.put(r, c, &new);
+            }
+        }
+        self.done();
+    }
+
+    /// Somma automatica: con più celle scelte, la somma sotto ogni colonna; con una, la formula
+    /// sui numeri sopra (o a sinistra) da confermare con Invio, come Calc.
+    fn autosum(&mut self) {
+        let (r0, c0, r1, c1) = self.sel();
+        if (r0, c0) != (r1, c1) {
+            if r1 + 1 >= ROWS { return; }
+            for c in c0..=c1 {
+                self.put(r1 + 1, c, format!("=SUM({})", range_of((r0, c, r1, c))).as_bytes());
+            }
+            self.done();
+            self.anchor = (r1 + 1, c0);
+            self.go(r1 + 1, c1, true);
+            return;
+        }
+        let num = |r: usize, c: usize| self.sheet.value(r, c).is_some();
+        let (r, c) = self.cur;
+        let found = if r > 0 && num(r - 1, c) {
+            let a = (0..r).rev().take_while(|&a| num(a, c)).last().unwrap_or(r - 1);
+            Some((a, c, r - 1, c))
+        } else if c > 0 && num(r, c - 1) {
+            let a = (0..c).rev().take_while(|&a| num(r, a)).last().unwrap_or(c - 1);
+            Some((r, a, r, c - 1))
+        } else {
+            None
+        };
+        let f = format!("=SUM({})", found.map_or(String::new(), range_of));
+        self.edit = None;
+        self.begin(false);
+        if let Some(e) = &mut self.edit {
+            e.set(&local(f.as_bytes()));
+            if found.is_none() { e.cur -= 1; }
+        }
+        self.caret = true;
+    }
+
+    /// Ordina le righe scelte; con una cella sola, il blocco di righe piene attorno (la riga
+    /// d'intestazione resta in cima, quella dei totali in fondo). Chiave: la colonna attiva.
+    fn sort(&mut self, desc: bool) {
+        let (mut r0, mut c0, mut r1, mut c1) = self.sel();
+        let key = self.cur.1;
+        let full = |r: usize| (0..COLS).any(|c| !self.sheet.get(r, c).is_empty());
+        if r0 == r1 {
+            while r0 > 0 && full(r0 - 1) { r0 -= 1; }
+            while r1 + 1 < ROWS && full(r1 + 1) { r1 += 1; }
+            while r1 > r0 && self.sheet.get(r1, key).first() == Some(&b'=') { r1 -= 1; }
+            (c0, c1) = (0, self.used().1);
+            let text_row = |r: usize| (c0..=c1).all(|c| self.sheet.value(r, c).is_none());
+            if r1 > r0 && text_row(r0) && !text_row(r0 + 1) { r0 += 1; }
+        }
+        // Chiave (numero, testo, vuota) e riga di prima: i riferimenti relativi seguono la riga.
+        let w = c1 - c0 + 1;
+        let old: Vec<Vec<u8>> = (r0..=r1).flat_map(|r| (c0..=c1).map(move |c| (r, c))).map(|(r, c)| self.sheet.get(r, c).to_vec()).collect();
+        let mut rows: Vec<(Option<f64>, String, bool, usize)> = (r0..=r1)
+            .map(|r| {
+                let k = self.sheet.get(r, key);
+                (self.sheet.value(r, key), String::from_utf8_lossy(k).to_lowercase(), k.is_empty(), r)
+            })
+            .collect();
+        // Numeri prima del testo (dopo, se decrescente); le vuote sempre in fondo.
+        let class = |x: &(Option<f64>, String, bool, usize)| if x.2 { 2 } else { (x.0.is_none() != desc) as u8 };
+        rows.sort_by(|a, b| {
+            let o = match (a.0, b.0) {
+                (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(core::cmp::Ordering::Equal),
+                _ => a.1.cmp(&b.1),
+            };
+            class(a).cmp(&class(b)).then(if desc { o.reverse() } else { o })
+        });
+        for (i, row) in rows.iter().enumerate() {
+            for j in 0..w {
+                let s = shift(&old[(row.3 - r0) * w + j], (r0 + i) as isize - row.3 as isize, 0);
+                self.put(r0 + i, c0 + j, &s);
+            }
+        }
+        self.done();
+        self.anchor = (r0, c0);
+        self.cur = (r1, c1);
+    }
+
+    /// Prossima cella col testo cercato (per righe; Maiusc: la precedente), e quante sono.
+    fn find_step(&mut self, back: bool) {
+        let Some(needle) = self.find.as_ref().map(|f| f.0.text.to_lowercase()).filter(|n| !n.is_empty()) else { return };
+        let hits: Vec<usize> = (0..ROWS * COLS).filter(|&k| local(self.sheet.get(k / COLS, k % COLS)).to_lowercase().contains(&needle)).collect();
+        let here = self.cur.0 * COLS + self.cur.1;
+        let i = if back { hits.iter().rposition(|&k| k < here).or(hits.len().checked_sub(1)) } else { hits.iter().position(|&k| k > here).or((!hits.is_empty()).then_some(0)) };
+        if let Some(i) = i { self.go(hits[i] / COLS, hits[i] % COLS, false); }
+        if let Some(f) = &mut self.find { f.1 = Some((i.map_or(0, |i| i + 1), hits.len())); }
+    }
+
+    /// Salva in CSV nei Documenti: il proprio CSV al suo posto, il resto (xlsx, CSV d'altre
+    /// cartelle) come foglio nuovo accanto, senza toccare l'originale. La cella in modifica ci
+    /// va com'è, senza chiudere la modifica.
+    fn save(&mut self, cx: &mut Ctx) {
+        let (r, c) = self.cur;
+        let typed = self.edit.as_ref().map(|e| norm(&e.text)).filter(|t| t.len() <= CELL_MAX && t.as_bytes() != self.sheet.get(r, c));
+        let old = self.sheet.get(r, c).to_vec();
+        if let Some(t) = &typed { let _ = self.sheet.set(r, c, t.as_bytes()); }
+        let data = write(&self.sheet, false);
+        let _ = self.sheet.set(r, c, &old);
+        let Ok(data) = data else { return };
+        let docs = cx.fs.docs;
+        let own = self.file.filter(|&f| cx.fs.exists(f) && cx.fs.node(f).parent == docs && cx.fs.node(f).name.to_ascii_lowercase().ends_with(".csv"));
+        let name = match own {
+            Some(f) => cx.fs.node(f).name.clone(),
+            None => {
+                let n = self.file.filter(|&f| cx.fs.exists(f)).map_or("Senza titolo", |f| cx.fs.node(f).name.as_str());
+                cx.fs.free_name(docs, &format!("{}.csv", n.rsplit_once('.').map_or(n, |(s, _)| s)))
+            }
+        };
+        if cx.office_store.is_some_and(|w| !w(&name, &data, own.is_some())) {
+            office_files::notify(cx, AppKind::Griglia, "Salvataggio su disco non riuscito. Le modifiche restano nella finestra.");
+            return;
+        }
+        let f = own.unwrap_or_else(|| {
+            if self.file.is_some() {
+                self.note = format!("{} {name}: {}", say("Salvato nei Documenti come", "Saved in Documents as"), say("l'originale resta com'era.", "the original stays as it was."));
+            }
+            cx.fs.add(docs, &name, Kind::Office(Vec::new()), 0, cx.now_min)
+        });
+        let n = cx.fs.node_mut(f);
+        (n.size, n.mtime, n.kind) = (data.len() as u64, cx.now_min, Kind::Office(data));
+        self.file = Some(f);
+        self.dirty = typed.is_some();
+    }
+
+    fn export(&mut self, cx: &mut Ctx) {
+        let Ok(data) = write(&self.sheet, true) else {
+            self.note = say("Esportazione non riuscita.", "Export failed.").into();
+            return;
+        };
+        if let Some(id) = office_files::save_copy(cx, AppKind::Griglia, self.file, data, "xlsx") {
+            self.note = format!("{} {}", say("Esportato nei Documenti:", "Exported to Documents:"), cx.fs.node(id).name);
+        }
+    }
+
+    /// Tasti della cella in modifica: Invio, Tab e frecce la scrivono e si spostano.
+    fn edit_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        match k {
+            Key::Esc => self.edit = None,
+            Key::Enter | Key::Tab | Key::Up | Key::Down => {
+                if self.commit() {
+                    self.nav(k, Mods { shift: m.shift, ..Mods::NONE });
                 }
             }
-        }
-    }
-
-    fn save(&mut self, cx: &mut Ctx, xlsx: bool) {
-        if self.import_failed { return; }
-        self.commit();
-        if self.edit.is_some() { return; }
-        let ext = if xlsx { "xlsx" } else { "csv" };
-        match write(&self.sheet, xlsx) {
-            Ok(data) => {
-                if let Some(id) = crate::apps::office_files::save_copy(cx, AppKind::Griglia, self.file, data, ext) {
-                    self.dirty = false;
-                    let name = cx.fs.get(id).map_or("Copia", |n| n.name.as_str());
-                    self.note = if cx.office_store.is_some() {
-                        format!("Salvata copia: {name}")
-                    } else { format!("Creata copia nella sessione: {name}") };
-                } else { self.note = String::from("Copia non salvata. Le modifiche restano aperte."); }
+            Key::Left | Key::Right | Key::Home | Key::End if !self.caret => {
+                if self.commit() { self.nav(k, m); }
             }
-            Err(e) => self.note = format!("Esportazione non riuscita: {e:?}"),
-        }
-    }
-
-    fn cell_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
-        if !self.cells.contains(x, y) { return None; }
-        let r = self.top + ((y - self.cells.y) / ROW_H) as usize;
-        let c = self.left + ((x - self.cells.x) / COL_W) as usize;
-        (r < ROWS && c < COLS).then_some((r, c))
-    }
-}
-
-impl App for Griglia {
-    fn kind(&self) -> AppKind { AppKind::Griglia }
-
-    fn title(&self, fs: &Fs) -> String {
-        let name = self.file.and_then(|id| fs.get(id)).map_or("Senza titolo", |n| n.name.as_str());
-        format!("Griglia · {name}{}", if self.dirty { " •" } else { "" })
-    }
-
-    fn size(&self) -> (i32, i32) { (710, 455) }
-    fn min_size(&self) -> (i32, i32) { (345, 245) }
-
-    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
-        let th = cx.th;
-        p.fill(r, th.window);
-        let xlsx = Rect::new(r.x + 8, r.y + 7, 100, 25);
-        let csv = Rect::new(xlsx.r() + 6, xlsx.y, 94, 25);
-        self.xlsx_btn = xlsx;
-        self.csv_btn = csv;
-        for (rect, label) in [(xlsx, "Salva XLSX"), (csv, "Salva CSV")] {
-            p.rrect(rect, 5, th.control);
-            p.text_center(rect, th.fs_small, label, if self.import_failed { th.text3 } else { th.text }, Weight::Medium);
-        }
-        if r.w >= 440 {
-            p.text_fit(csv.r() + 9, csv.y + 4, th.fs_small, "F2 modifica · Invio conferma · Tab sposta", th.text2, (r.r() - csv.r() - 13).max(0), Weight::Regular);
-        }
-        let fx = Rect::new(r.x + 8, r.y + 41, r.w - 16, 25);
-        self.formula = fx;
-        p.rrect(fx, 5, if self.edit.is_some() { th.sel_soft } else { th.field });
-        let mut bar = [0; 192];
-        let displayed = if let Some(edit) = &self.edit {
-            format!("{}{}  {}", col_name(self.col), self.row + 1, edit)
-        } else {
-            self.sheet.bar(self.row, self.col, &mut bar).ok().map_or_else(String::new, |n| String::from_utf8_lossy(&bar[..n]).into_owned())
-        };
-        p.text_fit(fx.x + 6, fx.y + 4, th.fs, &displayed, th.text, fx.w - 12, Weight::Regular);
-
-        let area = Rect::new(r.x + 8, r.y + 75, r.w - 16, (r.h - 102).max(0));
-        let key_h = ROW_H;
-        self.cells = Rect::new(area.x + ROW_NO, area.y + key_h, (area.w - ROW_NO).max(0), (area.h - key_h).max(0));
-        let vis = ((self.cells.h / ROW_H).max(1) as usize, (self.cells.w / COL_W).max(1) as usize);
-        if vis != self.visible { self.visible = vis; self.follow(); }
-        p.fill(area, th.field);
-        let prev_clip = p.clip_to(area);
-        for ri in 0..=self.visible.0 {
-            let row = self.top + ri;
-            if row >= ROWS { break; }
-            let y = self.cells.y + ri as i32 * ROW_H;
-            let number = Rect::new(area.x, y, ROW_NO, ROW_H);
-            p.fill(number, th.toolbar);
-            p.text_center(number, th.fs_small, &format!("{}", row + 1), th.text2, Weight::Regular);
-            for ci in 0..=self.visible.1 {
-                let col = self.left + ci;
-                if col >= COLS { break; }
-                let cell = Rect::new(self.cells.x + ci as i32 * COL_W, y, COL_W, ROW_H);
-                let current = (row, col) == (self.row, self.col);
-                if current { p.fill(cell, th.sel_soft); }
-                p.fill(Rect::new(cell.x, cell.b() - 1, cell.w, 1), th.sep);
-                p.fill(Rect::new(cell.r() - 1, cell.y, 1, cell.h), th.sep);
-                let raw = self.sheet.get(row, col);
-                let (shown, ink) = if raw.first() == Some(&b'=') {
-                    if let Some(e) = self.sheet.short(row, col) { (String::from(e), th.red) }
-                    else { (self.sheet.value(row, col).map_or_else(String::new, |v| format!("{v}")), th.text) }
-                } else { (String::from_utf8_lossy(raw).replace('\n', " "), th.text) };
-                p.text_fit(cell.x + 5, cell.y + 4, th.fs_small, &shown, ink, cell.w - 10, Weight::Regular);
-                if current { p.stroke(cell, 0, 1, th.accent); }
+            _ => {
+                let Some(e) = &mut self.edit else { return false };
+                let paste = matches!(k, Key::Char('v' | 'V')) && m.cmd();
+                if m.cmd() && !paste { return true; }
+                let add: Vec<Key> = if paste { cx.clip.lines().next().unwrap_or("").chars().map(Key::Char).collect() } else { vec![k] };
+                for k in add {
+                    e.key(k, Mods { ctrl: false, sup: false, ..m });
+                    // Il limite del motore si vede subito, non all'Invio.
+                    if matches!(k, Key::Char(_)) && norm(&e.text).len() > CELL_MAX {
+                        e.key(Key::Backspace, Mods::NONE);
+                        self.note = say("Una cella tiene al massimo 24 caratteri.", "A cell holds at most 24 characters.").into();
+                        break;
+                    }
+                }
+                self.refpos = None;
             }
-        }
-        p.fill(Rect::new(area.x, area.y, area.w, key_h), th.toolbar);
-        for i in 0..=self.visible.1 {
-            let c = self.left + i;
-            if c >= COLS { break; }
-            let col = Rect::new(self.cells.x + i as i32 * COL_W, area.y, COL_W, key_h);
-            p.text_center(col, th.fs_small, &format!("{}", col_name(c)), th.text2, Weight::Medium);
-        }
-        p.restore(prev_clip);
-        let fallback = if self.dirty { "Modificato · l’originale non verrà sovrascritto" } else { "64 righe · colonne A–Z · 24 byte per cella" };
-        let status = if self.note.is_empty() { fallback } else { &self.note };
-        p.text_fit(area.x, area.b() + 3, th.fs_small, status, if self.import_failed { th.red } else { th.text2 }, area.w, Weight::Regular);
-    }
-
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, _m: Mods) {
-        if self.xlsx_btn.contains(x, y) { self.save(cx, true); }
-        else if self.csv_btn.contains(x, y) { self.save(cx, false); }
-        else if self.formula.contains(x, y) { self.begin(false); }
-        else if let Some((r, c)) = self.cell_at(x, y) {
-            if (r, c) != (self.row, self.col) { self.commit(); self.selected(r, c); }
-            if clicks >= 2 { self.begin(false); }
-        }
-    }
-
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.commit();
-        self.selected(self.row.saturating_add_signed(-(d.signum() as isize) * 3), self.col);
-    }
-
-    fn key(&mut self, cx: &mut Ctx, key: Key, mods: Mods) -> bool {
-        if mods.cmd() {
-            match key {
-                Key::Char('s' | 'S') => { self.save(cx, !mods.shift); return true; }
-                _ => return false,
-            }
-        }
-        match key {
-            Key::Esc if self.edit.take().is_some() => { self.note.clear(); }
-            Key::F(2) => self.begin(false),
-            Key::Backspace if self.edit.is_some() => { if let Some(s) = &mut self.edit { s.pop(); } }
-            Key::Delete | Key::Backspace if !self.import_failed && self.edit.is_none() => {
-                if !self.sheet.get(self.row, self.col).is_empty() && self.sheet.set(self.row, self.col, b"").is_ok() { self.dirty = true; }
-            }
-            Key::Char(c) if !c.is_control() => self.input(c),
-            Key::Enter | Key::Tab | Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PgUp | Key::PgDn => {
-                self.commit();
-                let (r, c) = (self.row, self.col);
-                let (nr, nc) = match key {
-                    Key::Up => (r.saturating_sub(1), c),
-                    Key::Enter if mods.shift => (r.saturating_sub(1), c),
-                    Key::Enter | Key::Down => (r + 1, c),
-                    Key::Left => (r, c.saturating_sub(1)),
-                    Key::Tab if mods.shift && c == 0 => (r.saturating_sub(1), COLS - 1),
-                    Key::Tab if mods.shift => (r, c.saturating_sub(1)),
-                    Key::Tab if c + 1 == COLS => (r + 1, 0),
-                    Key::Tab | Key::Right => (r, c + 1),
-                    Key::Home => (r, 0),
-                    Key::End => (r, COLS - 1),
-                    Key::PgUp => (r.saturating_sub(self.visible.0), c),
-                    Key::PgDn => (r + self.visible.0, c),
-                    _ => (r, c),
-                };
-                self.selected(nr, nc);
-            }
-            _ => return false,
         }
         true
     }
 
-    fn typing(&self) -> bool { !self.import_failed }
-    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
-        vec![("File", vec![
-            MenuItem::new("Salva copia XLSX", "Ctrl S", XLSX).enabled(!self.import_failed),
-            MenuItem::new("Salva copia CSV", "Ctrl Maiusc S", CSV).enabled(!self.import_failed),
-        ])]
+    /// Frecce, Invio, Tab, Inizio, Fine, pagine; Maiusc allarga la selezione, Ctrl va al bordo.
+    fn nav(&mut self, k: Key, m: Mods) -> bool {
+        let (r, c) = self.cur;
+        let ctrl = m.cmd();
+        let start = if k == Key::Tab { *self.tab_col.get_or_insert(c) } else { self.tab_col.take().unwrap_or(c) };
+        let to = match k {
+            Key::Up | Key::Down | Key::Left | Key::Right if ctrl => self.edge(k),
+            Key::Up => (r.saturating_sub(1), c),
+            Key::Down => (r + 1, c),
+            Key::Left => (r, c.saturating_sub(1)),
+            Key::Right => (r, c + 1),
+            Key::Enter if m.shift => (r.saturating_sub(1), start),
+            Key::Enter => (r + 1, start),
+            Key::Tab if m.shift => (r, c.saturating_sub(1)),
+            Key::Tab => (r, c + 1),
+            Key::Home if ctrl => (0, 0),
+            Key::Home => (r, 0),
+            Key::End if ctrl => self.used(),
+            Key::End => (r, (0..COLS).rev().find(|&c| !self.sheet.get(r, c).is_empty()).unwrap_or(0)),
+            Key::PgUp => (r.saturating_sub(self.vis.0), c),
+            Key::PgDn => (r + self.vis.0, c),
+            _ => return false,
+        };
+        self.go(to.0, to.1, m.shift && !matches!(k, Key::Enter | Key::Tab));
+        true
     }
+}
+
+impl App for Griglia {
+    fn kind(&self) -> AppKind {
+        AppKind::Griglia
+    }
+
+    fn title(&self, fs: &Fs) -> String {
+        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into())
+    }
+
+    fn size(&self) -> (i32, i32) {
+        (760, 480)
+    }
+
+    fn min_size(&self) -> (i32, i32) {
+        (345, 245)
+    }
+
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+        let th = cx.th;
+        let (fs, small) = (th.fs, th.fs_small);
+        let (cw, rh) = (fs * 6, fs * 7 / 4 + 1);
+        let rn = p.width_raw(small, "64", Face::Ui, Weight::Regular) + 14;
+        self.cell = (cw, rh);
+        let ty = |b: Rect, size: i32| b.y + (b.h - size * 5 / 4) / 2;
+        p.fill(r, th.window);
+        // Casella del nome, Σ e riga di immissione, come in Calc.
+        let line = Rect::new(r.x + 6, r.y + 5, r.w - 12, rh + 2);
+        let name = Rect::new(line.x, line.y, (fs * 5).min(line.w / 4), line.h);
+        self.sum_btn = Rect::new(name.r() + 4, line.y, line.h, line.h);
+        self.bar = Rect::new(self.sum_btn.r() + 4, line.y, (line.r() - self.sum_btn.r() - 4).max(0), line.h);
+        let sel = self.sel();
+        p.rrect(name, 5, th.field);
+        p.stroke(name, 5, 1, th.sep);
+        p.fit_raw(name.x + 6, ty(name, small), small, &range_of(sel), th.text, name.w - 10, Face::Ui, Weight::Medium);
+        p.rrect(self.sum_btn, 5, th.control);
+        mid(p, self.sum_btn, fs, "Σ", th.text, Weight::Medium);
+        p.rrect(self.bar, 5, th.field);
+        p.stroke(self.bar, 5, 1, if self.edit.is_some() { th.accent } else { th.sep });
+        let text = self.edit.as_ref().map_or_else(|| local(self.sheet.get(self.cur.0, self.cur.1)), |e| e.text.clone());
+        let oc = p.clip_to(self.bar.inset(2));
+        p.text_raw(self.bar.x + 7, ty(self.bar, fs), fs, &text, th.text, Face::Ui, Weight::Regular);
+        p.restore(oc);
+
+        // Tabella: intestazioni, selezione, linee, testo, cella attiva e maniglia.
+        let find_h = if self.find.is_some() { th.row_h + 12 } else { 0 };
+        self.area = Rect::new(r.x, line.b() + 5, r.w, (r.b() - line.b() - 5 - find_h).max(0));
+        let a = self.area;
+        self.cells = Rect::new(a.x + rn, a.y + rh, (a.w - rn).max(0), (a.h - rh).max(0));
+        let vis = ((self.cells.h / rh).max(1) as usize, (self.cells.w / cw).max(1) as usize);
+        if vis != self.vis {
+            self.vis = vis;
+            self.follow();
+        }
+        let (nr, nc) = ((vis.0 + 1).min(ROWS - self.top), (vis.1 + 1).min(COLS - self.left));
+        let oc = p.clip_to(a);
+        p.fill(a, th.field);
+        let cur = self.span((self.cur.0, self.cur.1, self.cur.0, self.cur.1));
+        if sel.0 != sel.2 || sel.1 != sel.3 {
+            p.fill(self.span(sel), th.sel_soft);
+            p.fill(cur, th.field);
+        }
+        for i in 0..=nr { p.fill(Rect::new(a.x, self.cells.y + i as i32 * rh - 1, a.w, 1), th.sep); }
+        for i in 0..=nc { p.fill(Rect::new(self.cells.x + i as i32 * cw - 1, a.y, 1, a.h), th.sep); }
+        for i in 0..nr {
+            let row = self.top + i;
+            for j in 0..nc {
+                let col = self.left + j;
+                if self.sheet.get(row, col).is_empty() { continue; }
+                let c = self.span((row, col, row, col));
+                let (s, how) = self.shown(row, col);
+                let y = ty(c, fs);
+                if how == 0 {
+                    // Il testo passa sulle celle vuote a destra, come in Calc.
+                    let more = (j + 1..nc).take_while(|&k| self.sheet.get(row, self.left + k).is_empty()).count() as i32;
+                    p.fit_raw(c.x + 4, y, fs, &s, th.text, cw * (1 + more) - 8, Face::Ui, Weight::Regular);
+                } else {
+                    let w = p.width_raw(fs, &s, Face::Ui, Weight::Regular);
+                    let (s, w) = if w > cw - 8 { (String::from("###"), p.width_raw(fs, "###", Face::Ui, Weight::Regular)) } else { (s, w) };
+                    p.text_raw(c.r() - 5 - w, y, fs, &s, if how == 2 { th.red } else { th.text }, Face::Ui, Weight::Regular);
+                }
+            }
+        }
+        let s = self.span(sel);
+        self.handle = Rect::new(s.r() - 4, s.b() - 4, 7, 7);
+        if let Drag::Fill(t) = self.drag { p.stroke(self.span((sel.0, sel.1, sel.2.max(t.0), sel.3.max(t.1))), 0, 1, th.accent); }
+        if let Some(e) = &self.edit {
+            // I riferimenti della formula si vedono nella tabella, a colori.
+            if e.text.starts_with('=') {
+                for (k, a) in refs(&e.text).into_iter().enumerate() { p.stroke(self.span(a), 0, 2, [th.accent, th.green, th.red][k % 3]); }
+            }
+            // La cella in modifica si allarga col testo.
+            let w = p.width_raw(fs, &e.text, Face::Ui, Weight::Regular);
+            let b = Rect::new(cur.x, cur.y, cur.w.max(w + 12), cur.h);
+            p.fill(b, th.field);
+            p.stroke(b, 0, 2, th.accent);
+            p.text_raw(b.x + 4, ty(b, fs), fs, &e.text, th.text, Face::Ui, Weight::Regular);
+            if focus {
+                let pre: String = e.text.chars().take(e.cur).collect();
+                let x = b.x + 4 + p.width_raw(fs, &pre, Face::Ui, Weight::Regular);
+                p.fill(Rect::new(x, b.y + 4, 1, b.h - 8), th.accent);
+            }
+        } else {
+            p.stroke(cur, 0, 2, th.accent);
+            p.fill(self.handle, th.accent);
+        }
+        // Intestazioni: lettere e numeri della selezione in evidenza.
+        p.fill(Rect::new(a.x, a.y, a.w, rh), th.toolbar);
+        p.fill(Rect::new(a.x, a.y, rn, a.h), th.toolbar);
+        for j in 0..nc {
+            let col = self.left + j;
+            let h = Rect::new(self.cells.x + j as i32 * cw, a.y, cw, rh);
+            let on = (sel.1..=sel.3).contains(&col);
+            if on { p.fill(h, th.sel_soft); }
+            p.fill(Rect::new(h.r() - 1, h.y, 1, h.h), th.sep);
+            mid(p, h, small, &format!("{}", (b'A' + col as u8) as char), if on { th.text } else { th.text2 }, if on { Weight::Bold } else { Weight::Regular });
+        }
+        for i in 0..nr {
+            let row = self.top + i;
+            let h = Rect::new(a.x, self.cells.y + i as i32 * rh, rn, rh);
+            let on = (sel.0..=sel.2).contains(&row);
+            if on { p.fill(h, th.sel_soft); }
+            p.fill(Rect::new(h.x, h.b() - 1, h.w, 1), th.sep);
+            mid(p, h, small, &format!("{}", row + 1), if on { th.text } else { th.text2 }, if on { Weight::Bold } else { Weight::Regular });
+        }
+        p.fill(Rect::new(a.x, a.y + rh - 1, a.w, 1), th.sep);
+        p.fill(Rect::new(a.x + rn - 1, a.y, 1, a.h), th.sep);
+        p.restore(oc);
+
+        if let Some((f, count)) = &self.find {
+            let bar = Rect::new(r.x, r.b() - find_h, r.w, find_h);
+            p.fill(bar, th.toolbar);
+            p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
+            let fr = Rect::new(bar.x + 10, bar.y + 6, (bar.w / 2).min(320), bar.h - 12);
+            ui::search_field(p, cx.icons, fr, &f.text, focus, "Cerca", th);
+            let t = match count {
+                Some((0, _)) => String::from(say("Nessun risultato", "No results")),
+                Some((k, n)) => format!("{k} {} {n}", say("di", "of")),
+                None => String::from(say("Invio: successivo · Maiusc+Invio: precedente", "Enter: next · Shift+Enter: previous")),
+            };
+            p.text_fit(fr.r() + 12, ty(bar, small), small, &t, th.text2, bar.r() - fr.r() - 24, Weight::Regular);
+        }
+
+        // Riga in fondo: avviso, modifica, errore della formula, o somma e media della selezione.
+        if self.sums.0 != sel || self.sums.1 != self.ver {
+            let (mut sum, mut n) = (0.0, 0);
+            for r in sel.0..=sel.2 {
+                for c in sel.1..=sel.3 {
+                    if let Some(v) = self.sheet.value(r, c) {
+                        sum += v;
+                        n += 1;
+                    }
+                }
+            }
+            let t = if n == 0 {
+                String::from(say("64 righe, colonne dalla A alla Z, celle fino a 24 caratteri", "64 rows, columns A to Z, cells up to 24 characters"))
+            } else {
+                format!("{} {} · {} {} · {} {n}", say("Somma:", "Sum:"), fmt(sum, it()), say("Media:", "Average:"), fmt(sum / n as f64, it()), say("Conteggio:", "Count:"))
+            };
+            self.sums = (sel, self.ver, t);
+        }
+        let err = self.sheet.error(self.cur.0, self.cur.1).map(|e| crate::lang::tr(e.message()));
+        self.stat = match (&self.edit, err) {
+            _ if !self.note.is_empty() => self.note.clone(),
+            (Some(e), _) if e.text.starts_with('=') => say("Invio conferma, Esc annulla · un clic su una cella la aggiunge", "Enter confirms, Esc cancels · a click on a cell adds it").into(),
+            (Some(_), _) => say("Invio conferma, Esc annulla", "Enter confirms, Esc cancels").into(),
+            (None, Some(m)) => m.into(),
+            (None, None) => self.sums.2.clone(),
+        };
+    }
+
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
+        if self.import_failed { return; }
+        self.note.clear();
+        self.tab_col = None;
+        let (a, g) = (self.area, self.cells);
+        if self.sum_btn.contains(x, y) { return self.menu(cx, SUM); }
+        if self.bar.contains(x, y) {
+            self.begin(true);
+            self.caret = true;
+            return;
+        }
+        if self.edit.is_none() && self.handle.contains(x, y) {
+            self.drag = Drag::Fill(self.cur);
+            return;
+        }
+        if !a.contains(x, y) { return; }
+        let (r, c) = self.near(x, y);
+        if let (Some(pos), true) = (self.ref_at(), g.contains(x, y)) {
+            if let Some(e) = &mut self.edit {
+                e.text.truncate(pos);
+                e.set(&format!("{}{}", e.text, name_of(r, c)));
+            }
+            self.refpos = Some(pos);
+            self.drag = Drag::Ref(pos, (r, c));
+            return;
+        }
+        if !self.commit() { return; }
+        match (x < g.x, y < g.y) {
+            (true, true) => {
+                self.anchor = (0, 0);
+                self.go(ROWS - 1, COLS - 1, true);
+                (self.top, self.left) = (0, 0);
+            }
+            (false, true) => (self.anchor, self.cur) = ((ROWS - 1, c), (0, c)),
+            (true, false) => (self.anchor, self.cur) = ((r, COLS - 1), (r, 0)),
+            _ => {
+                self.go(r, c, m.shift);
+                self.drag = Drag::Cells;
+                if clicks >= 2 { self.begin(true); }
+            }
+        }
+    }
+
+    fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        let to = self.near(x, y);
+        match self.drag {
+            Drag::Cells => self.go(to.0, to.1, true),
+            Drag::Fill(_) => self.drag = Drag::Fill(to),
+            Drag::Ref(pos, from) => {
+                if let Some(e) = &mut self.edit {
+                    e.text.truncate(pos);
+                    let r = range_of((from.0.min(to.0), from.1.min(to.1), from.0.max(to.0), from.1.max(to.1)));
+                    e.set(&format!("{}{r}", e.text));
+                }
+            }
+            Drag::None => {}
+        }
+    }
+
+    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
+        if let Drag::Fill(t) = self.drag {
+            let (r0, c0, r1, c1) = self.sel();
+            let to = if t.0 > r1 {
+                self.fill((r0, c0, t.0, c1), true, r1 - r0 + 1, true);
+                (t.0, c1)
+            } else if t.1 > c1 {
+                self.fill((r0, c0, r1, t.1), false, c1 - c0 + 1, true);
+                (r1, t.1)
+            } else {
+                self.cur
+            };
+            self.anchor = (r0, c0);
+            self.go(to.0, to.1, true);
+        }
+        self.drag = Drag::None;
+    }
+
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        if self.bar.contains(x, y) {
+            Cursor::Text
+        } else if self.edit.is_none() && self.handle.contains(x, y) {
+            Cursor::Hand
+        } else {
+            Cursor::Arrow
+        }
+    }
+
+    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        self.top = (self.top as i32 - d.signum() * 3).clamp(0, (ROWS - self.vis.0.min(ROWS)) as i32) as usize;
+    }
+
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if self.import_failed { return false; }
+        let ctrl = m.cmd() && !m.alt;
+        if let Some((f, count)) = &mut self.find {
+            match k {
+                Key::Enter | Key::F(3) => {
+                    self.menu(cx, if m.shift { PREV } else { NEXT });
+                    return true;
+                }
+                Key::Esc => {
+                    self.find = None;
+                    return true;
+                }
+                _ if !ctrl => {
+                    if f.key(k, m) { *count = None; }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if self.edit.is_some() { return self.edit_key(cx, k, m); }
+        if let Key::Char(c) = k {
+            if !m.cmd() && !(m.alt && c == '=') && !c.is_control() && !(c == ' ' && m.shift) {
+                self.note.clear();
+                self.begin(false);
+                return self.edit_key(cx, k, m);
+            }
+        }
+        let low = match k {
+            Key::Char(c) => Key::Char(c.to_ascii_lowercase()),
+            k => k,
+        };
+        let id = match low {
+            Key::Char('z') if ctrl && m.shift => REDO,
+            Key::Char('z') if ctrl => UNDO,
+            Key::Char('y') if ctrl => REDO,
+            Key::Char('x') if ctrl => CUT,
+            Key::Char('c') if ctrl => COPY,
+            Key::Char('v') if ctrl => PASTE,
+            Key::Char('a') if ctrl => ALL,
+            Key::Char('d') if ctrl => DOWN,
+            Key::Char('r') if ctrl => RIGHT,
+            Key::Char('f') if ctrl => FIND,
+            Key::Char('=') if m.alt => SUM,
+            Key::Char(' ') if ctrl => {
+                (self.anchor, self.cur) = ((ROWS - 1, self.cur.1), (0, self.cur.1));
+                return true;
+            }
+            Key::Char(' ') => {
+                (self.anchor, self.cur) = ((self.cur.0, COLS - 1), (self.cur.0, 0));
+                return true;
+            }
+            Key::F(2) => EDIT,
+            Key::F(3) if m.shift => PREV,
+            Key::F(3) => NEXT,
+            Key::Delete | Key::Backspace => CLEAR,
+            Key::Esc if self.anchor != self.cur => {
+                self.anchor = self.cur;
+                return true;
+            }
+            _ => return self.nav(k, m),
+        };
+        self.menu(cx, id);
+        true
+    }
+
+    fn typing(&self) -> bool {
+        !self.import_failed
+    }
+
+    /// Ctrl+lettera, Alt+= e tasti F prima del sistema (come Calc); Ctrl+N, W, Q, S, Ctrl+Spazio,
+    /// Ctrl+Tab e Ctrl+PagSu/PagGiù (i fogli) restano al sistema.
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('n' | 'w' | 'q' | 's' | ' ') | Key::Tab | Key::PgUp | Key::PgDn)
+            || m.alt && k == Key::Char('=')
+            || matches!(k, Key::F(_))
+    }
+
+    fn status(&self) -> Option<&str> {
+        Some(&self.stat)
+    }
+
+    fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
+        let typed = self.edit.as_ref().map(|e| norm(&e.text)).is_some_and(|t| t.len() <= CELL_MAX && t.as_bytes() != self.sheet.get(self.cur.0, self.cur.1));
+        if !self.import_failed && (self.dirty || typed) { self.save(cx); }
+        self.file.filter(|&f| cx.fs.exists(f))
+    }
+
+    fn head(&self) -> Vec<MenuItem> {
+        vec![
+            MenuItem::new("Somma", "Alt =", SUM).sym(Sym::Plus),
+            MenuItem::new("Ordina", "", ASC).sym(Sym::List),
+            MenuItem::new("Cerca", "Ctrl F", FIND).sym(Sym::Search).on(self.find.is_some()),
+        ]
+    }
+
+    fn anchor(&self) -> Option<(i32, i32)> {
+        let c = self.span((self.cur.0, self.cur.1, self.cur.0, self.cur.1));
+        Some((c.x + 8, c.b() - 1))
+    }
+
+    fn context(&mut self, cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
+        let (r, c) = self.near(x, y);
+        let s = self.sel();
+        if self.cells.contains(x, y) && !((s.0..=s.2).contains(&r) && (s.1..=s.3).contains(&c)) && self.commit() { self.go(r, c, false); }
+        let all: Vec<MenuItem> = self.menus(cx.fs).into_iter().flat_map(|m| m.1).collect();
+        Some([CUT, COPY, PASTE, CLEAR, 0, SUM, ASC, DESC].iter().map(|&id| all.iter().find(|i| i.id == id && id != 0).cloned().unwrap_or_else(MenuItem::sep)).collect())
+    }
+
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        let ok = !self.import_failed;
+        vec![
+            (
+                "Archivio",
+                vec![
+                    MenuItem::new("Nuovo foglio", "Ctrl N", NEW).sym(Sym::Plus),
+                    MenuItem::new("Esporta come Excel (.xlsx)", "", XLSX).enabled(ok),
+                ],
+            ),
+            (
+                "Modifica",
+                vec![
+                    MenuItem::new(say("Annulla", "Undo"), "Ctrl Z", UNDO).sym(Sym::Undo).enabled(!self.undo.is_empty()),
+                    MenuItem::new(say("Ripeti", "Redo"), "Ctrl Y", REDO).sym(Sym::Redo).enabled(!self.redo.is_empty()),
+                    MenuItem::sep(),
+                    MenuItem::new("Taglia", "Ctrl X", CUT).sym(Sym::Cut).enabled(ok),
+                    MenuItem::new("Copia", "Ctrl C", COPY).sym(Sym::Copy),
+                    MenuItem::new("Incolla", "Ctrl V", PASTE).sym(Sym::Paste).enabled(ok),
+                    MenuItem::new("Cancella il contenuto", "Canc", CLEAR).enabled(ok),
+                    MenuItem::sep(),
+                    MenuItem::new("Modifica la cella", "F2", EDIT).sym(Sym::Rename).enabled(ok),
+                    MenuItem::new("Riempi in basso", "Ctrl D", DOWN).enabled(ok),
+                    MenuItem::new("Riempi a destra", "Ctrl R", RIGHT).enabled(ok),
+                    MenuItem::new("Seleziona tutto", "Ctrl A", ALL),
+                ],
+            ),
+            (
+                "Dati",
+                vec![
+                    MenuItem::new("Somma automatica", "Alt =", SUM).sym(Sym::Plus).enabled(ok),
+                    MenuItem::new("Ordina crescente", "", ASC).enabled(ok),
+                    MenuItem::new("Ordina decrescente", "", DESC).enabled(ok),
+                    MenuItem::sep(),
+                    MenuItem::new("Cerca", "Ctrl F", FIND).sym(Sym::Search),
+                    MenuItem::new("Successivo", "F3", NEXT).enabled(self.find.is_some()),
+                    MenuItem::new("Precedente", "Maiusc F3", PREV).enabled(self.find.is_some()),
+                ],
+            ),
+        ]
+    }
+
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
-        if matches!(id, XLSX | CSV) { self.save(cx, id == XLSX); }
+        if self.import_failed && id != NEW || id != EDIT && !self.commit() { return; }
+        if !matches!(id, NEXT | PREV) { self.note.clear(); }
+        let (r, c) = self.cur;
+        match id {
+            NEW => cx.reqs.push(Req::Launch(AppKind::Griglia)),
+            XLSX => self.export(cx),
+            UNDO | REDO => self.undo_redo(id == REDO),
+            CUT | COPY => {
+                self.copy(cx);
+                if id == CUT { self.clear(); }
+            }
+            PASTE => {
+                let clip = cx.clip.clone();
+                self.paste(&clip);
+            }
+            CLEAR => self.clear(),
+            ALL => {
+                let u = self.used();
+                self.anchor = (0, 0);
+                self.go(u.0, u.1, true);
+            }
+            DOWN | RIGHT => {
+                let (r0, c0, r1, c1) = self.sel();
+                // Una cella sola: copia quella sopra (o a sinistra).
+                let a = match (id, (r0, c0) == (r1, c1)) {
+                    (DOWN, true) if r > 0 => (r - 1, c, r, c),
+                    (RIGHT, true) if c > 0 => (r, c - 1, r, c),
+                    _ => (r0, c0, r1, c1),
+                };
+                self.fill(a, id == DOWN, 1, false);
+            }
+            EDIT => self.begin(true),
+            SUM => self.autosum(),
+            ASC | DESC => self.sort(id == DESC),
+            FIND => self.find = if self.find.is_some() { None } else { Some((TextField::default(), None)) },
+            NEXT | PREV => self.find_step(id == PREV),
+            _ => {}
+        }
     }
 }
 
@@ -359,5 +1215,64 @@ mod tests {
         assert_eq!(grid.get(0, 0), b"originale");
         assert!(read(&mut grid, "foglio.csv", b"\"senza chiusura").is_err());
         assert_eq!(grid.get(0, 0), b"originale");
+    }
+
+    #[test]
+    fn maniglia_e_riferimenti_col_mouse() {
+        use crate::input::Event;
+        let mut d = crate::Desk::new(1280, 800, 256);
+        let id = d.open(AppKind::Griglia, None);
+        d.settle();
+        let mut buf = vec![0u32; 1280 * 800];
+        let mut draw = |d: &mut crate::Desk| d.frame(&mut buf, 1280);
+        let g = |d: &mut crate::Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Griglia) };
+        let button = |d: &mut crate::Desk, left: bool| d.event(Event::Button { left, right: false, middle: false });
+        // A1 = 1, A2 = 2: la maniglia trascinata fino ad A5 continua la serie (come Calc).
+        for t in ["1", "2"] {
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.key(Key::Up, Mods::NONE);
+        d.key(Key::Up, Mods { shift: true, ..Mods::NONE });
+        draw(&mut d);
+        let h = g(&mut d).handle;
+        let to = g(&mut d).span((4, 0, 4, 0));
+        d.pointer(h.cx(), h.cy());
+        button(&mut d, true);
+        d.pointer(to.cx(), to.cy());
+        button(&mut d, false);
+        assert_eq!([g(&mut d).sheet.get(2, 0), g(&mut d).sheet.get(4, 0)], [b"3", b"5"]);
+        assert_eq!(g(&mut d).sel(), (0, 0, 4, 0));
+        // In B1 «=», clic su A2, «+», clic su A5: la formula prende le celle.
+        d.key(Key::Home, Mods { ctrl: true, ..Mods::NONE });
+        d.key(Key::Right, Mods::NONE);
+        d.type_text("=");
+        for (r, t) in [(1, "+"), (4, "")] {
+            draw(&mut d);
+            let c = g(&mut d).span((r, 0, r, 0));
+            d.click(c.cx(), c.cy());
+            d.type_text(t);
+        }
+        d.key(Key::Enter, Mods::NONE);
+        assert_eq!((g(&mut d).sheet.get(0, 1), g(&mut d).sheet.value(0, 1)), (&b"=A2+A5"[..], Some(7.0)));
+        // Ctrl+Z toglie la formula, poi la serie intera.
+        d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
+        d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
+        assert_eq!([g(&mut d).sheet.get(0, 1), g(&mut d).sheet.get(4, 0)], [b"", b""]);
+    }
+
+    #[test]
+    fn riferimenti_spostati_e_forma_italiana() {
+        assert_eq!(shift(b"=SUM(B2:B5)*C1", 1, 1), b"=SUM(C3:C6)*D2");
+        assert_eq!(shift(b"=B2/B$6+$A1", 2, 0), b"=B4/B$6+$A3");
+        assert_eq!(shift(b"=A1+1", -1, 0), b"=#REF!+1");
+        assert_eq!(shift(b"Testo A1", 3, 3), b"Testo A1");
+        assert_eq!(refs("=SOMMA(b3:B6)*$C$1+ZZ9+A99"), [(2, 1, 5, 1), (0, 2, 0, 2)]);
+        crate::lang::set(Lang::It);
+        assert_eq!(norm("=somma(b2:b5;1,5)"), "=SUM(B2:B5,1.5)");
+        assert_eq!(norm("=conta.numeri(A1:A3)"), "=COUNT(A1:A3)");
+        assert_eq!((norm("3,5"), norm("1,2,3"), norm(" Affitto ")), ("3.5".into(), "1,2,3".into(), "Affitto".into()));
+        assert_eq!(local(b"=IF(A1>0,AVERAGE(B1:B2),1.5)"), "=SE(A1>0;MEDIA(B1:B2);1,5)");
+        assert_eq!((local(b"3.5"), fmt(15300.0, true), fmt(0.1 + 0.2, true), fmt(-1.0 / 3.0, false)), ("3,5".into(), "15300".into(), "0,3".into(), "-0.333333".into()));
     }
 }

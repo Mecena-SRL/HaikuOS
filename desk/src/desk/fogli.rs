@@ -142,6 +142,7 @@ impl Desk {
         let ok = match (&n.kind, self.office_store, n.parent == self.fs.docs) {
             (Kind::Text(t), Some(write), true) if n.name.ends_with(".txt") => write(&n.name, t.as_bytes(), true),
             (Kind::Rich(t), Some(write), true) => write(&n.name, t.as_bytes(), true),
+            (Kind::Office(b), Some(write), true) if n.name.ends_with(".csv") => write(&n.name, b, true),
             _ => true,
         };
         if !ok {

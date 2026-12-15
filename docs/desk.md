@@ -59,6 +59,7 @@ partono da 480×272 e salgono a 1920×1080.
 | Anteprima | Immagini con zoom, rotazione e miniature della cartella; documenti come Okular (PDF, Carta, Word, ODT, testo, codice) a pagine con pannello Miniature/Sommario/Segnalibri (F7), Cerca, segnalibri, presentazione | `apps/preview.rs`, `apps/pagine.rs` |
 | Posta | Come KMail: Cartelle locali, elenco a discussioni con da leggere e stella, messaggio sotto, risposta citata, Bozze, Cestino con annulla, Cerca; un foglio alla volta su telefono e PSP | `apps/mail.rs`, `apps/postacore` |
 | Calendario | Come Merkuro: Mese, Settimana, Giorno, Agenda; mese piccolo e calendari colorati da nascondere; eventi con luogo, tutto il giorno, ripetizioni; cassetto dell'evento, Canc con annulla, Cerca; salva in iCalendar e importa i `.ics` | `apps/calendar.rs`, `apps/calendariocore` |
+| Griglia | Come Calc: casella del nome e riga della formula, aree, maniglia di riempimento, Alt+= somma automatica, formule in italiano coi riferimenti colorati, Ordina, Cerca, Annulla, Somma/Media/Conteggio in fondo; salva da sola in `.csv`, esporta in `.xlsx` | `apps/griglia.rs` |
 | Altre | Terminale (ls, cd, cat, mkdir, mv, cp, rm, open…), Testo, Calcolatrice, Impostazioni, Informazioni | `apps/` |
 | Kernel x86 | Con ≥ 512 MB di RAM: heap grande a 128 MB, input PS/2 completo (modificatori, tastiera italiana, rotella), ridisegno solo se la scena cambia, altrimenti si ricopia solo il puntatore | `x86/kernel/src/desk.rs`, `mem.rs` |
 
@@ -87,7 +88,7 @@ Super+I Impostazioni; Stamp Cattura; Maiusc+F1 «Che cos'è?» (il clic dopo spi
 tasto Menu o Maiusc+F10 il menu dell'oggetto scelto; Alt da solo il ☰ del foglio davanti. Ctrl e i tasti F sono dell'app (F11 schermo
 intero se l'app non lo usa; Ctrl+W chiude, Ctrl+Q esce). Riga in fondo (File, Testo): i tasti dei
 comandi usati dal menu, l'eco dell'ultimo per 3 s, lo stato dell'app. Il ☰ ha in cima i frequenti.
-Il lavoro si salva da solo (fase 6): Testo e Documenti scrivono il documento dopo 1,5 s di pausa, alla
+Il lavoro si salva da solo (fase 6): Testo, Documenti e Griglia scrivono il documento dopo 1,5 s di pausa, alla
 chiusura e prima di spegnere o bloccare; i testi di Documenti vanno anche su disco. Non c'è «Salva»:
 Ctrl+S e la chiusura **sigillano** una versione (fino a 8 per documento) e il clic sul **glifo**
 dell'intestazione (o «Informazioni» nel menu del foglio) apre il foglietto con nome, posto, sigilli

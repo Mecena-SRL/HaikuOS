@@ -352,9 +352,11 @@ fn attr<'a>(inner: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
 
 /// "B3" -> (riga 2, colonna 1), indici da zero.
 fn addr(r: &[u8]) -> Result<(usize, usize), Error> {
+    // `$` (riferimento assoluto, come in Calc) non cambia la cella.
+    let r = r.strip_prefix(b"$").unwrap_or(r);
     let split = r.iter().position(|b| b.is_ascii_digit()).ok_or(Error::Corrupt)?;
     let mut col = 0usize;
-    for &b in &r[..split] {
+    for &b in r[..split].strip_suffix(b"$").unwrap_or(&r[..split]) {
         if !b.is_ascii_uppercase() {
             return Err(Error::Corrupt);
         }
@@ -374,9 +376,9 @@ fn xlsx_formula(s: &[u8]) -> Option<&[u8]> {
     let mut i = 0;
     while i < f.len() {
         match f[i] {
-            b'A'..=b'Z' => {
+            b'A'..=b'Z' | b'$' => {
                 let start = i;
-                while f.get(i).is_some_and(u8::is_ascii_alphanumeric) { i += 1; }
+                while f.get(i).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'$') { i += 1; }
                 let word = &f[start..i];
                 let next = f[i..].iter().copied().find(|&b| b != b' ');
                 if next == Some(b'(') {
@@ -521,7 +523,7 @@ impl FormulaError {
             FormulaError::DivZero => "Divisione per zero",
             FormulaError::Cycle => "Riferimento circolare o catena troppo lunga",
             FormulaError::Limit => "La formula supera il limite di calcolo",
-            FormulaError::Func => "Funzione sconosciuta: si usano SUM, AVERAGE, MIN, MAX, COUNT, IF",
+            FormulaError::Func => "Funzione sconosciuta: si usano SOMMA, MEDIA, MIN, MAX, CONTA.NUMERI, SE",
             FormulaError::Empty => "Il riferimento punta a una cella vuota",
             FormulaError::NotNumber => "Il riferimento non contiene un numero",
         }
@@ -582,7 +584,7 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
                 Some(v)
             }
             b'0'..=b'9' => self.number(),
-            b'A'..=b'Z' => self.name(),
+            b'A'..=b'Z' | b'$' => self.name(),
             _ => None,
         }
     }
@@ -608,7 +610,7 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
     /// Riferimento di cella o funzione SUM(intervallo).
     fn name(&mut self) -> Option<f64> {
         let s = self.i;
-        while self.s.get(self.i).is_some_and(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        while self.s.get(self.i).is_some_and(|&b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'$') {
             self.i += 1;
         }
         let word = &self.s[s..self.i];
@@ -697,7 +699,7 @@ impl<const R: usize, const C: usize> Parser<'_, R, C> {
     fn cell_ref(&mut self) -> Option<(usize, usize)> {
         self.ws();
         let s = self.i;
-        while self.s.get(self.i).is_some_and(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        while self.s.get(self.i).is_some_and(|&b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'$') {
             self.i += 1;
         }
         addr(&self.s[s..self.i]).ok()
@@ -906,6 +908,17 @@ mod formule {
         let mut out = [0u8; 64];
         let n = s.bar(2, 1, &mut out).unwrap();
         assert_eq!(&out[..n], "B3  =B2/0  |  Divisione per zero".as_bytes());
+    }
+
+    #[test]
+    fn riferimenti_assoluti() {
+        let mut s: Sheet<4, 3> = Sheet::new();
+        s.set(0, 0, b"2").unwrap();
+        s.set(0, 1, b"3").unwrap();
+        s.set(1, 0, b"=$A$1*B$1+SUM($A1:$B1)").unwrap();
+        assert_eq!(s.value(1, 0), Some(11.0));
+        assert_eq!(xlsx_formula(b"=$A$1*B$1"), Some(&b"$A$1*B$1"[..]));
+        assert!(addr(b"$1").is_err());
     }
 
     #[test]

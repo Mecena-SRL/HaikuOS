@@ -118,24 +118,47 @@ fn main() {
         let stride = d.dw as usize;
         let mut frame = vec![0u32; stride * d.dh as usize];
         d.frame(&mut frame, stride);
-        for (row, fields) in [
-            ["Voce", "Costo"],
-            ["Ricerca", "1500"],
-            ["Riprese", "10000"],
-            ["Montaggio", "3000"],
-            ["Archivio", "800"],
-            ["Totale", "=SUM(B2:B5)"],
-        ].into_iter().enumerate() {
-            if row != 0 { d.key(Key::Home, Mods::NONE); }
-            type_in(&mut d, fields[0]);
-            d.key(Key::Tab, Mods::NONE);
-            type_in(&mut d, fields[1]);
+        let (ctrl, shift, alt) = (Mods { ctrl: true, ..Mods::NONE }, Mods { shift: true, ..Mods::NONE }, Mods { alt: true, shift: true, ..Mods::NONE });
+        // Tab tra le colonne, Invio torna alla prima (come Calc); Alt+= somma i numeri sopra.
+        type_in(&mut d, "Preventivo documentario");
+        d.key(Key::Enter, Mods::NONE);
+        for row in [["Voce", "Costo", "Giorni", "Al giorno"], ["Ricerca", "1500", "10", "=b3/c3"], ["Riprese", "10000", "20", ""], ["Montaggio", "3000", "15", ""], ["Archivio", "1000", "5", ""]] {
+            for (k, f) in row.iter().enumerate().filter(|f| !f.1.is_empty()) {
+                if k > 0 { d.key(Key::Tab, Mods::NONE); }
+                type_in(&mut d, f);
+            }
             d.key(Key::Enter, Mods::NONE);
         }
-        d.key(Key::Up, Mods::NONE);
-        d.key(Key::Char('s'), Mods::CMD);
-        sample(&d, &dir, "Senza titolo.xlsx", "Griglia-demo.xlsx");
+        type_in(&mut d, "Totale");
+        for _ in 0..2 {
+            d.key(Key::Tab, Mods::NONE);
+            d.key(Key::Char('='), alt);
+        }
+        d.key(Key::Tab, Mods::NONE);
+        type_in(&mut d, "=b7/c7");
+        d.key(Key::Enter, Mods::NONE);
+        // D3 riempita in basso (Ctrl+D) coi riferimenti spostati.
+        let go = |d: &mut Desk, down: usize, right: usize| {
+            d.key(Key::Home, ctrl);
+            for _ in 0..down { d.key(Key::Down, Mods::NONE); }
+            for _ in 0..right { d.key(Key::Right, Mods::NONE); }
+        };
+        go(&mut d, 2, 3);
+        for _ in 0..3 { d.key(Key::Down, shift); }
+        d.key(Key::Char('d'), ctrl);
+        // I costi scelti: nella riga in fondo somma, media e conteggio.
+        go(&mut d, 2, 1);
+        for _ in 0..3 { d.key(Key::Down, shift); }
         shot(&mut d, &dir, "griglia");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::F(2), Mods::NONE);
+        shot(&mut d, &dir, "griglia_formula");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('f'), ctrl);
+        type_in(&mut d, "rip");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "griglia_cerca");
+        sample(&d, &dir, "Senza titolo.csv", "Griglia-demo.csv");
     }
     if want("scena") {
         let mut d = new(10);
