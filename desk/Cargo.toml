@@ -21,6 +21,7 @@ haiku-testo = { path = "../apps/testocore" }
 haiku-posta = { path = "../apps/postacore" }
 haiku-calendario = { path = "../apps/calendariocore" }
 haiku-contatti = { path = "../apps/contatticore" }
+haiku-orologio = { path = "../apps/orologiocore" }
 haiku-carta = { path = "../apps/cartacore" }
 haiku-office = { path = "../office" }
 

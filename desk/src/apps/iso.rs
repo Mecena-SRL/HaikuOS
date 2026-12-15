@@ -24,7 +24,7 @@ pub struct Prog {
 pub const PROGS: [Prog; 10] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
     Prog { title: "Calcolatrice", w: 300, h: 430, kind: AppKind::Calculator, vec: true },
-    Prog { title: "Orologio", w: 360, h: 360, kind: AppKind::Clock, vec: true },
+    Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true },
     Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
     Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true },
     Prog { title: "Contatti", w: 820, h: 560, kind: AppKind::Contacts, vec: true },
@@ -331,7 +331,7 @@ impl App for Iso {
     /// Ctrl+lettera e tasti F all'app, come le app interne; Super, Ctrl+Alt, Ctrl+W, Ctrl+Q e
     /// Ctrl+S (chiudi, esci, sigilla) restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
-        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || matches!(k, Key::F(_)))
+        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || m.alt && matches!(k, Key::Char('1'..='4')) || matches!(k, Key::F(_)))
     }
     fn status(&self) -> Option<&str> {
         (!self.d.status.is_empty()).then_some(self.d.status.as_str())
@@ -398,7 +398,11 @@ impl App for Iso {
         }
         if old[DECL_AT..] != self.px[DECL_AT..] && self.info().vec {
             let n = u16::from_le_bytes([self.px[DECL_AT], self.px[DECL_AT + 1]]) as usize;
-            self.d = decl(self.px.get(DECL_AT + 2..DECL_AT + 2 + n).unwrap_or(&[]));
+            let d = decl(self.px.get(DECL_AT + 2..DECL_AT + 2 + n).unwrap_or(&[]));
+            if d.alarms != self.d.alarms {
+                cx.reqs.push(Req::Alarms(self.info().kind, d.alarms.clone()));
+            }
+            self.d = d;
         }
         old != self.px
     }
@@ -581,6 +585,8 @@ pub struct Decl {
     pub status: String,
     pub head: alloc::vec::Vec<MenuItem>,
     pub sys: bool,
+    /// Avvisi a tempo (record 7): secondi di qui dal 2000 e testo, per `Req::Alarms`.
+    pub alarms: alloc::vec::Vec<(u32, String)>,
 }
 
 /// Dichiarazione dell'app (`Declare`): i record dopo la lunghezza.
@@ -589,9 +595,11 @@ pub struct Decl {
 /// - `3` separatore.
 /// - `4` stato per la riga in fondo: n u8, testo.
 /// - `5` verbo della zona libera: id u16, stato u8, segno u8 (0 annulla, 1 ripeti, 2 cerca,
-///   3 più, 4 indietro, 5 cestino, 6 stella, 7 avanti, 8 foglio, 9 orologio, 10 spunta), n u8,
-///   tasto, n u8, parola.
+///   3 più, 4 indietro, 5 cestino, 6 stella, 7 avanti, 8 foglio, 9 orologio, 10 spunta,
+///   11 matita), n u8, tasto, n u8, parola.
 /// - `6` l'app chiede le misure (`KEY_SYS`), Maiusc, trascinamento e rotella.
+/// - `7` avviso a tempo: secondi locali dal 2000 (u32), n u8, testo («Titolo: corpo»). Lo tiene
+///   il sistema (`Req::Alarms`): avvisa anche ad app chiusa, senza permesso di fondo.
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
     use crate::icons::Sym;
@@ -637,6 +645,10 @@ pub fn decl(mut c: &[u8]) -> Decl {
             6 => {
                 d.sys = true;
                 c = &c[1..];
+            }
+            7 if c.len() >= 6 && c.len() >= 6 + c[5] as usize => {
+                d.alarms.push((u32::from_le_bytes([c[1], c[2], c[3], c[4]]), text(&c[6..6 + c[5] as usize]).into()));
+                c = &c[6 + c[5] as usize..];
             }
             _ => break,
         }

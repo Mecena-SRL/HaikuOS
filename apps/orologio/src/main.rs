@@ -1,155 +1,112 @@
-//! Orologio isolato (ring 3 / EL0): ora grande, cronometro e timer, come l'Orologio della
-//! scrivania. Ora con `Time`, tasti e clic con `Input`, disegno con `Paint` (testo e
-//! rettangoli resi dalla scrivania col suo tema).
+//! Orologio isolato (ring 3 / EL0) col cuore `haiku-orologio` (come GNOME Orologi), lo stesso
+//! della scrivania (`desk/src/apps/clock.rs`): disegno a comandi, ☰ e verbi dichiarati; città,
+//! sveglie e timer nel file `orologio` della cartella dell'app (`Call::File`). Le prossime
+//! sveglie e la fine dei timer vanno nella dichiarazione (record 7): le tiene il sistema, che
+//! avvisa anche a Orologio chiuso. Adesso da `Call::Time`.
 #![no_std]
 #![no_main]
+extern crate alloc;
 
+#[path = "../../heap.rs"]
+mod heap;
 #[path = "../../kit.rs"]
 mod kit;
+use alloc::vec::Vec;
+use haiku_orologio::{days, Orologio};
 use kit::*;
 
-/// Finestra in punti (come `haiku_desk::apps::iso::PROGS`).
-const WW: u16 = 360;
+const FILE: &[u8] = b"orologio";
 
 #[repr(C)]
 struct Out {
-    cmds: [u8; 2048],
+    cmds: [u8; 16384],
     reply: [u8; 16],
 }
-/// Manifest: schermo e tasti (`haiku-caps`). Nota ELF `Haiku`, tipo 1.
 #[used]
 #[link_section = ".note.haiku"]
 static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
 #[link_section = ".bss.app"]
-static mut OUT: Out = Out { cmds: [0; 2048], reply: [0; 16] };
+static mut OUT: Out = Out { cmds: [0; 16384], reply: [0; 16] };
 
-/// Pulsanti (x, y, w), alti 32: 0-1 cronometro, 2-4 timer.
-const BTN: [(u16, u16, u16); 5] = [(176, 150, 80), (264, 150, 72), (176, 262, 80), (264, 262, 32), (304, 262, 32)];
-
-struct Clock {
-    /// Cronometro: avvio (ms) se in corsa, tempo accumulato.
-    sw_start: Option<u32>,
-    sw_acc: u32,
-    /// Timer: minuti impostati, scadenza (ms) se attivo.
-    min: u32,
-    end: Option<u32>,
+fn send(out: &mut Out, v: &[u8], declare: bool) {
+    let n = v.len().min(out.cmds.len());
+    out.cmds[..n].copy_from_slice(&v[..n]);
+    let mut d = Cmds { b: &mut out.cmds, n };
+    if declare {
+        d.declare(&mut out.reply)
+    } else {
+        d.send(&mut out.reply)
+    }
 }
 
-impl Clock {
-    fn sw(&self, now: u32) -> u32 {
-        self.sw_acc + self.sw_start.map_or(0, |s| now.wrapping_sub(s))
-    }
-    fn left(&self, now: u32) -> u32 {
-        self.end.map_or(self.min * 60_000, |e| (e.wrapping_sub(now) as i32).max(0) as u32)
-    }
-    fn press(&mut self, b: usize, now: u32) {
-        match b {
-            0 => match self.sw_start.take() {
-                Some(s) => self.sw_acc += now.wrapping_sub(s),
-                None => self.sw_start = Some(now),
-            },
-            1 => (self.sw_start, self.sw_acc) = (None, 0),
-            2 => self.end = if self.end.is_some() { None } else { Some(now.wrapping_add(self.min * 60_000)) },
-            3 if self.end.is_none() => self.min = self.min.saturating_sub(1).max(1),
-            4 if self.end.is_none() => self.min = (self.min + 1).min(180),
-            _ => {}
+/// Il file dell'app a pezzi da 4 KB.
+fn load(out: &mut Out) -> Vec<u8> {
+    let mut v = Vec::new();
+    loop {
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.file(false, FILE, v.len() as u32, &[], &mut out.reply);
+        let Some(n) = d.file_wait(&mut out.reply) else { return v };
+        v.extend_from_slice(&out.cmds[..n]);
+        if n < 4096 {
+            return v;
         }
     }
 }
 
-/// mm:ss, con i decimi se `tenth`.
-fn mmss(b: &mut [u8; 12], ms: u32, tenth: bool) -> usize {
-    let s = ms / 1000;
-    let mut i = num(b, 0, s / 60, 2);
-    b[i] = b':';
-    i = num(b, i + 1, s % 60, 2);
-    if tenth {
-        b[i] = b',';
-        i = num(b, i + 1, ms % 1000 / 100, 1);
+/// Riscrive tutto: ogni scrittura taglia il file dove comincia.
+fn save(out: &mut Out, s: &str) {
+    let mut off = 0;
+    for part in s.as_bytes().chunks(4000) {
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.file(true, FILE, off, part, &mut out.reply);
+        if d.file_wait(&mut out.reply).is_none() {
+            return;
+        }
+        off += part.len() as u32;
     }
-    i
 }
 
-fn paint(d: &mut Cmds, c: &Clock, now: u32, day_s: u32) {
-    let mut b = [0u8; 12];
-    let mut i = num(&mut b, 0, day_s / 3600 % 24, 2);
-    b[i] = b':';
-    i = num(&mut b, i + 1, day_s / 60 % 60, 2);
-    b[i] = b':';
-    i = num(&mut b, i + 1, day_s % 60, 2);
-    d.text(0, 20, WW, 64, T_TEXT, true, &b[..i]);
-    // Cronometro.
-    d.rect(20, 108, WW - 40, 1, 0, T_SEP);
-    d.text(24, 120, 0, 0, T_TEXT2, true, b"Cronometro");
-    let n = mmss(&mut b, c.sw(now), true);
-    d.text(24, 150, 0, 28, T_TEXT, false, &b[..n]);
-    let run = c.sw_start.is_some();
-    let (x, y, w) = BTN[0];
-    d.button(x, y, w, if run { b"Ferma" } else { b"Avvia" }, !run);
-    let (x, y, w) = BTN[1];
-    d.button(x, y, w, b"Azzera", false);
-    // Timer: a tempo scaduto in rosso, lampeggiante.
-    d.rect(20, 220, WW - 40, 1, 0, T_SEP);
-    d.text(24, 232, 0, 0, T_TEXT2, true, b"Timer");
-    let left = c.left(now);
-    let rang = c.end.is_some() && left == 0;
-    let n = mmss(&mut b, left, false);
-    if !rang || now / 500 % 2 == 0 {
-        d.text(24, 262, 0, 28, if rang { T_RED } else { T_TEXT }, false, &b[..n]);
-    }
-    let on = c.end.is_some();
-    let (x, y, w) = BTN[2];
-    d.button(x, y, w, if on { b"Annulla" } else { b"Avvia" }, !on);
-    let (x, y, w) = BTN[3];
-    d.button(x, y, w, "−".as_bytes(), false);
-    let (x, y, w) = BTN[4];
-    d.button(x, y, w, b"+", false);
+/// Adesso: ms del sistema, giorni dal 2000 e secondi del giorno; niente senza data.
+fn now(r: &mut [u8; 16]) -> Option<(u32, i32, u32)> {
+    call(&TIME, r);
+    (r[10] >= 1).then(|| (u32_at(r, 1), days(2000 + r[9] as i32, r[10] as u32, r[11] as u32), u32_at(r, 5) % 86_400))
 }
 
 #[no_mangle]
 #[link_section = ".text._start"]
 extern "C" fn _start() -> ! {
-    // SAFETY: un solo thread; `OUT` è nella pagina dati dell'app.
+    // SAFETY: un solo thread; `OUT` è all'inizio della pagina dati dell'app.
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
-    let mut c = Clock { sw_start: None, sw_acc: 0, min: 5, end: None };
-    let mut shown = u32::MAX;
+    let mut c = Orologio::new();
+    match core::str::from_utf8(&load(out)) {
+        Ok(s) if !s.is_empty() => c.load(s),
+        _ => c.sample(),
+    }
+    let (mut v, mut redraw) = (Vec::new(), true);
     loop {
-        call(&TIME, &mut out.reply);
-        let (now, day_s) = (u32_at(&out.reply, 1), u32_at(&out.reply, 5));
-        let mut dirty = false;
-        loop {
-            call(&INPUT, &mut out.reply);
-            if out.reply[0] != 0x85 {
-                break;
-            }
-            let k = u32_at(&out.reply, 1);
-            let b = if k & CLICK != 0 {
-                let (x, y) = ((k >> 12 & 0xFFF) as u16, (k & 0xFFF) as u16);
-                BTN.iter().position(|&(bx, by, bw)| (bx..bx + bw).contains(&x) && (by..by + 32).contains(&y))
-            } else {
-                match k {
-                    0x20 => Some(0),
-                    13 | 10 => Some(2),
-                    0x2D => Some(3),
-                    0x2B => Some(4),
-                    _ => None,
+        if let Some((ms, d, s)) = now(&mut out.reply) {
+            redraw |= c.set_now(ms, d, s);
+        }
+        if core::mem::take(&mut c.dirty) {
+            save(out, &c.save());
+        }
+        if core::mem::take(&mut redraw) {
+            c.paint(&mut v);
+            send(out, &v, false);
+            c.declare(&mut v);
+            send(out, &v, true);
+        }
+        match next_key(&mut out.reply) {
+            Some(k) if k & 0xF000_0000 != K_FILE => {
+                if c.key(k) == Some(true) {
+                    save(out, &c.save());
                 }
-            };
-            if let Some(b) = b {
-                c.press(b, now);
-                dirty = true;
+                redraw = true;
             }
+            Some(_) => {}
+            None => call(&IDLE, &mut out.reply),
         }
-        // Decimi se qualcosa corre, altrimenti secondi: si ridisegna solo quando cambia.
-        let t = if c.sw_start.is_some() || c.end.is_some() { now / 100 } else { day_s };
-        if dirty || t != shown {
-            shown = t;
-            let mut d = Cmds { b: &mut out.cmds, n: 0 };
-            paint(&mut d, &c, now, day_s);
-            d.send(&mut out.reply);
-        }
-        call(&IDLE, &mut out.reply);
     }
 }
 
