@@ -362,6 +362,8 @@ pub struct Ctx<'a> {
     /// Forma della scrivania (docs/forme.md): l'app la usa solo per disporre il proprio contenuto.
     pub forma: crate::config::Forma,
     pub cfg: &'a mut Config,
+    /// Scelte di partenza («Predefiniti» delle Impostazioni).
+    pub def: &'a Config,
     pub icons: &'a mut Icons,
     pub thumbs: &'a mut Thumbs,
     pub reqs: &'a mut Vec<Req>,

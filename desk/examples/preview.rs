@@ -461,10 +461,31 @@ fn main() {
         shot(&mut d, &dir, "desk_merkuro_agenda");
     }
     if want("settings") {
+        // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che
+        // porta alla voce, frecce, Evidenzia le modifiche.
         let mut d = new(10);
         let id = d.open(AppKind::Settings, None);
+        for _ in 0..3 {
+            d.key(Key::Enter, Mods::NONE);
+        }
+        shot(&mut d, &dir, "desk_impostazioni_primo");
+        d.key(Key::Esc, Mods::NONE);
         shot(&mut d, &dir, "desk_impostazioni");
-        let _ = id;
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "desk_impostazioni_rapide");
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "accento");
+        shot(&mut d, &dir, "desk_impostazioni_cerca");
+        for _ in 0..3 {
+            d.key(Key::Down, Mods::NONE);
+        }
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "desk_impostazioni_voce");
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        let a = d.app_of(id).unwrap();
+        unsafe { (*(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings)).hl = true };
+        shot(&mut d, &dir, "desk_impostazioni_modifiche");
     }
     if want("overlays") {
         let mut d = new(10);

@@ -11,8 +11,8 @@ Le 104 risposte del configuratore (`design/configurator/defaults.json`) sono inc
 momento della compilazione (`desk/build.rs`) e diventano campi tipizzati in `config.rs`
 (posizione del dock, pulsanti, raggio, ombre, orologio, Cmd+Tab, sfondo…). Il disegno legge
 sempre dalla configurazione: cambiare una risposta e ricompilare cambia la scrivania, e le
-Impostazioni ne modificano una parte a caldo. Il pannello «Configuratore» delle Impostazioni
-elenca tutte le 104 scelte.
+Impostazioni ne modificano una parte a caldo e le ricordano nei tavoli della persona (righe `scelta`,
+solo quelle diverse dai predefiniti). Il pannello «Avanzate» delle Impostazioni elenca tutte le 104 scelte.
 
 ## 1bis. Identità: il meglio di macOS, GNOME e KDE, con tante personalizzazioni
 
@@ -25,7 +25,7 @@ Scelte dell'utente (1 dicembre 2026), riportate nel configuratore (`defaults.jso
 | Finestre | Carta e luce (fase 4) | Intestazione del sistema: linguetta di carta con glifo e titolo, ☰ e **sigillo** a destra (clic chiude, «Foglio chiuso · Annulla» per 8 s; tenuto premuto apre il menu della finestra), **angolo piegato** a sinistra (posa sull'Orizzonte); la barra degli strumenti dell'app sta sotto. Doppio clic sul titolo ingrandisce; schermo intero su un tavolo proprio. Gli altri stili (semafori, piatti, riquadro) restano a scelta |
 | Tasto destro | Carta e luce (fase 5), Windows 11 | Subito al clic, come in Windows 11: in cima la fila di segni dei verbi comuni (Taglia, Copia, Incolla, Rinomina, Invia a, Cestino; nome e tasto al passaggio), sotto le parole con «Apri» in cima in grassetto e «Proprietà» in fondo, al massimo 12 voci (niente ventaglio, Ivan 14/12). Sigillo tenuto: menu del foglio. Tasto Menu o Maiusc+F10 sull'oggetto scelto, Alt+Spazio sul foglio; «Termina» in fondo al menu del foglio; Ctrl+Alt+Canc: schermata del sistema |
 | Barra in alto | macOS + GNOME | Menu globale dell'app a sinistra (Mac); orologio al centro con notifiche e calendario (GNOME); a destra Spotlight e un'unica pillola di stato con impostazioni rapide (GNOME) |
-| Dock | Orizzonte (Carta e luce), configurabile come KDE | Predefinito: **Orizzonte**, striscia di carta in basso con una linguetta per foglio aperto del tavolo, Indice e preferiti a sinistra, Cestino a destra (clic porta davanti o posa, clic destro menu della finestra). In Impostazioni → Dock: posizione (Orizzonte, sinistra, basso, destra, pannello), staccato dai bordi, allineamento, dimensione, quanto ingrandire, nascondi (mai, sempre, evita le finestre, schermo intero), indicatore a punto o linea, finestre ridotte, cestino. Si riordina trascinando, si toglie trascinando fuori, «Mantieni nel Dock» dal clic destro |
+| Dock | Orizzonte (Carta e luce), configurabile come KDE | Predefinito: **Orizzonte**, striscia di carta in basso con una linguetta per foglio aperto del tavolo, Indice e preferiti a sinistra, Cestino a destra (clic porta davanti o posa, clic destro menu della finestra). In Impostazioni → Orizzonte: posizione (Orizzonte, sinistra, basso, destra, pannello), staccato dai bordi, allineamento, dimensione, quanto ingrandire, nascondi (mai, sempre, evita le finestre, schermo intero), indicatore a punto o linea, finestre ridotte, cestino. Si riordina trascinando, si toglie trascinando fuori, «Mantieni nel Dock» dal clic destro |
 | Scrivanie virtuali | Tavoli con nome (Carta e luce) | **Tavoli** con nome (Super+Tab, angolo in alto a sinistra): il nome del corrente sta nella barra alta, F2 o doppio clic sul nome lo rinomina; Super+Ctrl+←/→ cambia tavolo; nomi e fogli aperti tornano dopo lo spegnimento (`~/Library/Tables`, per utente, nella casa cifrata); scrivanie dinamiche (una vuota in fondo) a scelta; trascinamento delle finestre tra tavoli |
 | File | KDE Dolphin 26 | Barra da bordo a bordo (indietro, avanti, viste, Dividi, percorso, Cerca, ☰); Luoghi a sezioni (Luoghi, Recenti, Cerca per tipo, Dispositivi, Etichette), Cartelle (F7), Informazioni (F11) con etichette, valutazione e commento, terminale (F4); viste Icone / Compatta / Dettagli ad albero / Colonne (Ctrl+1…4) ricordate per cartella, gruppi; schede (Ctrl+T, Ctrl+W, Ctrl+Maiusc+T); vista divisa (F3) con un percorso per riquadro, Maiusc+F5/F6 copia o sposta nell'altra vista; briciole con menu delle sottocartelle; menu al rilascio; Annulla e Ripeti a più livelli; rinomina multipla (F2, «#»); ricerca per nome o contenuto, da qui o ovunque, per tipo; nascosti (Ctrl+H, Alt+.); Invio apre |
 | Cerca | macOS + KRunner | Super+Spazio: app, file, calcoli, **testo dentro i documenti** (con la riga trovata), metadati audio e **comandi** dell'app attiva e del sistema, anche per sinonimo (elenco dei verbi, `verbs.rs`), con tasto, menu e spiegazione; anteprima laterale del risultato |
@@ -33,10 +33,11 @@ Scelte dell'utente (1 dicembre 2026), riportate nel configuratore (`defaults.jso
 | Launchpad | macOS, a scelta | Griglia con ricerca; **cartelle**: trascina un'app su un'altra (o il pulsante cartella), si aprono, si rinominano, si svuotano trascinando fuori |
 | Anteprima rapida | macOS | Spazio su un file (File o scrivania): pannello sopra le finestre, le frecce scorrono la selezione, Invio apre in Anteprima |
 | Cattura | GNOME + Windows | Stamp: barra con schermo, finestra, zona e **registrazione dello schermo** (Spazio passa da zona a finestra; stop dal pulsante rosso nella barra); Maiusc+Stamp: subito tutto lo schermo; lampo, miniatura in basso a destra, file sulla scrivania |
-| Scorciatoie | KDE, GNOME, Windows | Super è del sistema, Ctrl e i tasti F dell'app (14/12/2026); elenco in Impostazioni → Tastiera e scorciatoie |
+| Scorciatoie | KDE, GNOME, Windows | Super è del sistema, Ctrl e i tasti F dell'app (14/12/2026); elenco in Impostazioni → Tasti |
 
-Le Impostazioni → Aspetto → «Disposizione» offrono anche le varianti «come macOS», «come GNOME»
-e «come KDE».
+Le Impostazioni sono come quelle di KDE (15/12/2026, [carta-e-luce.md](carta-e-luce.md) §6): Cerca e caselle,
+Scelte rapide con le Atmosfere, «Evidenzia le modifiche», «Predefiniti»; niente più varianti «come macOS,
+GNOME, KDE».
 
 **Interfaccia ufficiale.** Questa interfaccia vettoriale è quella del sistema: niente più
 anteprime dell'interfaccia GBA (240×160) né di quella classica a 4 colori. Le anteprime
@@ -66,7 +67,7 @@ nomi tradotti, simboli sulle cartelle): `docs/system-tree.md`.
 
 Risoluzione minima 480×272 (prima PSP), poi 1280×800 e 1920×1080; con schermi ≥ 2560 px la
 scala è 2×. La disposizione segue la **forma** (`docs/forme.md`): scrivania, tablet, telefono, console
-e terminale (la scrivania intera in caratteri, 80×24 celle, `desk/src/celle.rs`; senza schermo grafico il kernel la manda sulla seriale, `x86/scripts/test-terminale.sh`), scelta da larghezza e ingressi o forzata in Impostazioni › Schermo e testo. Anteprime: `design/screens/desk/*_480x272.png` e `*_1920x1080.png`; schermate reali
+e terminale (la scrivania intera in caratteri, 80×24 celle, `desk/src/celle.rs`; senza schermo grafico il kernel la manda sulla seriale, `x86/scripts/test-terminale.sh`), scelta da larghezza e ingressi o forzata in Impostazioni › Schermo (o Scelte rapide). Anteprime: `design/screens/desk/*_480x272.png` e `*_1920x1080.png`; schermate reali
 dal kernel in QEMU: `design/screens/desk/qemu_*.png`.
 
 ## 3. Comandi
@@ -108,5 +109,5 @@ davanti quel foglio nella stessa cornice. Da tastiera: Alt+Spazio › «Unisci a
 3. **Immagini vere: niente decodificatori JPEG/PNG.** Foto, copertine e video sono generati.
    Il codice `inflate` esiste già (`web/`, `office/`): un lettore PNG è il passo naturale.
 4. **Il file system della scrivania è in memoria**: le modifiche non sopravvivono al riavvio.
-5. **Accesso**: la schermata di blocco chiede la password se impostata (Impostazioni → Password e sicurezza); hash PBKDF2 in `/sistema/password`. In QEMU senza KVM la verifica (600.000 iterazioni) può durare decine di secondi: **da verificare**.
+5. **Accesso**: la schermata di blocco chiede la password se impostata (Impostazioni → Persone); hash PBKDF2 in `/sistema/password`. In QEMU senza KVM la verifica (600.000 iterazioni) può durare decine di secondi: **da verificare**.
 6. **Hardware reale**: provato solo in QEMU e sull'host.

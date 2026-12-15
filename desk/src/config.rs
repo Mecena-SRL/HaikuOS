@@ -176,7 +176,7 @@ pub const ACCENTS: [(u32, &str); 8] = [
     (0xDE7B63, "Sigillo"),
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Config {
     pub title: TitleAlign,
     /// Altezza della barra del titolo in unità `u`.
@@ -248,6 +248,8 @@ pub struct Config {
     pub search_preview: bool,
     /// Forma scelta nelle Impostazioni (`Auto`: dallo schermo e dagli ingressi).
     pub forma: Forma,
+    /// Mano sinistra: i tasti del mouse si scambiano (Comodità, docs/carta-e-luce.md §3).
+    pub left_hand: bool,
 }
 
 impl Config {
@@ -454,6 +456,7 @@ impl Config {
             full_space: true,
             search_preview: true,
             forma: Forma::Auto,
+            left_hand: false,
         }
     }
 
@@ -530,3 +533,84 @@ impl Config {
         ACCENTS[self.accent % ACCENTS.len()].0
     }
 }
+
+/// Scelta come numero, per salvarla nei tavoli della persona (`Config::text`).
+trait Num: Sized {
+    fn num(self) -> i32;
+    fn of(n: i32) -> Option<Self>;
+}
+impl Num for bool {
+    fn num(self) -> i32 {
+        self as i32
+    }
+    fn of(n: i32) -> Option<Self> {
+        Some(n != 0)
+    }
+}
+macro_rules! num {
+    ($($t:ident [$($v:ident)*])*) => {$(impl Num for $t {
+        /// Posto nell'elenco: si aggiunge solo in fondo, così i file vecchi restano giusti.
+        fn num(self) -> i32 {
+            match self { $($t::$v)|* => [$($t::$v),*].iter().position(|&v| v == self).unwrap_or(0) as i32 }
+        }
+        fn of(n: i32) -> Option<Self> { [$($t::$v),*].get(n as usize).copied() }
+    })*};
+    ($($t:ty)*) => {$(impl Num for $t {
+        fn num(self) -> i32 { self as i32 }
+        fn of(n: i32) -> Option<Self> { <$t>::try_from(n).ok() }
+    })*};
+}
+num!(i32 u32 usize);
+num! {
+    TitleAlign [Center Left Hidden Toolbar]
+    ButtonStyle [Lights Flat Boxed Large Seal]
+    DockPos [Bottom Left Floating Top Panel Right Horizon]
+    DockHide [Never Auto Fullscreen Dodge]
+    Forma [Auto Scrivania Tablet Telefono Console Terminale]
+    Launch [Bounce Progress Dot]
+    Switcher [AltTab CmdTab Thumbnails]
+    Bar [TopFixed TopAuto BottomPanel]
+    Clock [TimeDate Time DayDateTime Seconds]
+    Wallpaper [Dynamic Single Solid Carousel]
+    Mode [Auto Light Dark]
+    Shadow [Diffuse Thin Strong Dynamic]
+}
+
+macro_rules! campi {
+    ($($f:ident)*) => {
+        impl Config {
+            /// Scelte diverse da `d` (i predefiniti), una riga `scelta campo numero` ciascuna.
+            pub fn text(&self, d: &Config) -> alloc::string::String {
+                let Config { $($f: _),* } = self; // ogni campo è nell'elenco
+                let mut t = alloc::string::String::new();
+                $(if self.$f != d.$f {
+                    t += &alloc::format!("scelta {} {}\n", stringify!($f), self.$f.num());
+                })*
+                t
+            }
+            /// Riprende le righe `scelta` di `text`; righe e valori sconosciuti si saltano.
+            pub fn read(&mut self, text: &str) {
+                for l in text.lines() {
+                    let Some((k, v)) = l.strip_prefix("scelta ").and_then(|r| r.split_once(' ')) else { continue };
+                    let Ok(n) = v.trim().parse::<i32>() else { continue };
+                    match k {
+                        $(stringify!($f) => if let Some(x) = Num::of(n) { self.$f = x },)*
+                        _ => {}
+                    }
+                }
+                self.accent = self.accent.min(ACCENTS.len() - 1);
+                self.spaces = self.spaces.clamp(1, 9);
+                self.text_pct = self.text_pct.clamp(100, 200);
+                self.title_u = self.title_u.clamp(1, 6);
+                self.radius_u = self.radius_u.clamp(0, 6);
+                self.dock_size = self.dock_size.clamp(24, 96);
+                self.magnify = self.magnify.clamp(100, 200);
+                self.anim_ms = self.anim_ms.min(1000);
+            }
+        }
+    };
+}
+campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
+    magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
+    status_pill launcher_menu activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
+    dynamic_spaces hot_corner full_space search_preview forma left_hand);

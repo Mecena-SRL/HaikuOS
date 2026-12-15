@@ -1,9 +1,8 @@
-# Impostazioni di sistema: struttura proposta
+# Impostazioni di sistema
 
-> Stato: **proposta** (14/12/2026), da approvare con Ivan prima del codice. Regole di base in
-> [carta-e-luce.md](carta-e-luce.md) §3 (Libero, Comodità, Fisso) e §5 fase 8. Il pannello esiste già in
-> `desk/src/apps/settings.rs` (10 pannelli con nomi Apple come «Scrivania e Dock», «Schermo e testo»):
-> si riusa, si riordina, non si riparte da zero.
+> Stato: **fatto in parte** (15/12/2026). Ivan ha scelto la prima risposta di ogni domanda (sotto); le Impostazioni sono rifatte
+> come quelle di KDE con le caselle grandi: vedi «Com'è oggi» in fondo e [carta-e-luce.md](carta-e-luce.md) §6.
+> Regole di base in §3 (Libero, Comodità, Fisso) e §5 fase 8.
 
 ## Da dove partono gli altri sistemi (sintesi)
 
@@ -72,3 +71,32 @@ per lo stesso problema.
 5. Atmosfere e comodità (mano, profilo tasti), GBA compreso.
 
 Non provato su hardware vero: tutto va provato in QEMU (x86) e sul profilo PSP per i tempi di disegno.
+
+## Com'è oggi (15/12/2026)
+
+Apertura: Cerca e 11 caselle; dentro un pannello il fianco come KDE. Rispetto alla tabella sopra:
+
+| Casella | Contiene |
+|---|---|
+| **Scelte rapide** | 4 Atmosfere (Carta, Tramonto, Mare, Notte) e 8 scelte: luce, accento, sfondo, testo, movimento, mano, forma, lingua |
+| Aspetto | Luce, accento, angoli, materiale sfocato, sfondo, icone sulla scrivania |
+| Tavoli | Quanti, dinamici, schermo intero su un tavolo proprio, angolo attivo |
+| Orizzonte | Posizione, allineamento, dimensione, ingrandimento, nascondi, indicatore, rimbalzo, fogli ridotti, Cestino |
+| Fogli | Pulsanti (lato e stile Sigillo, Simboli, Riquadri), titolo, movimento, affiancare, simboli |
+| Tasti | Mano e scorciatoie |
+| Schermo | Forma e dimensione del testo |
+| Permessi | Cosa possono fare le app isolate |
+| Persone | Password e accesso |
+| Sistema | Lingua, versione, aggiornamenti |
+| Avanzate | Tutte le 104 scelte del configuratore |
+
+Primo avvio (la prima volta che si aprono le Impostazioni): cinque passi con la scelta vera (Lingua, Luce,
+Mano, le quattro Atmosfere, Password che apre Persone), «Salta» e «Avanti» nell'intestazione; il segno «fatto»
+sta in `/Library/Setup` (`desk/src/setup.rs`, prova `x86/scripts/test-impostazioni.sh`).
+
+Funzioni di KDE: Cerca porta alla voce (riga a fuoco), «Evidenzia le modifiche», «Predefiniti» per
+pannello, frecce su ogni riga. Le scelte diverse dai predefiniti vanno nei tavoli della persona
+(`~/Library/Tables`, righe `scelta`) e tornano al suo accesso.
+
+Mancano ancora: Avvisi, Rete, Dischi e archivio (fase 4), suggerimenti con «Risolvi» (fase 3), lato della
+barra e profilo dei tasti, GBA.

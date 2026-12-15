@@ -608,6 +608,74 @@ fn calendar_like_merkuro() {
 }
 
 #[test]
+fn settings_like_kde() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::settings::{Pane, Settings};
+    use haiku_desk::config::Wallpaper;
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Settings, None);
+    let st = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Settings) };
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut draw = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut buf, 1280);
+    };
+    // Primo avvio: un passo alla volta con la scelta vera; ← → cambiano, Invio va avanti, Esc salta.
+    st(&mut d).wizard = 0;
+    draw(&mut d);
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    d.key(Key::Right, Mods::NONE);
+    assert_eq!((st(&mut d).wizard, d.cfg.mode), (1, config::Mode::Light), "passo Luce: Chiara");
+    draw(&mut d);
+    d.key(Key::Left, Mods::NONE);
+    assert_eq!(d.cfg.mode, config::Mode::Auto);
+    d.key(Key::Esc, Mods::NONE);
+    assert!(st(&mut d).wizard == 5 && haiku_desk::setup::is_done());
+    draw(&mut d);
+    // Apertura: Invio apre la prima casella, le Scelte rapide; ↓ le Atmosfere, → la seconda.
+    assert!(st(&mut d).home);
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(st(&mut d).pane, Pane::Quick);
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Right, Mods::NONE);
+    assert_eq!((d.cfg.accent, d.cfg.wallpaper), (3, Wallpaper::Single), "Tramonto");
+    // Riga «Mano» (la settima): → Sinistra, e il tasto sinistro fa da destro.
+    draw(&mut d);
+    for _ in 0..6 {
+        d.key(Key::Down, Mods::NONE);
+    }
+    d.key(Key::Right, Mods::NONE);
+    assert!(d.cfg.left_hand);
+    draw(&mut d);
+    assert!(st(&mut d).status().unwrap().starts_with("Diverse dai predefiniti: 3"));
+    let f = d.frame_of(id).unwrap();
+    d.pointer(f.r() + 40, f.cy());
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_eq!(d.overlay, Overlay::Context, "mano sinistra: menu col tasto sinistro");
+    d.key(Key::Esc, Mods::NONE);
+    // ☰ › Predefiniti rimette le scelte del pannello.
+    let hh = d.th.head_h;
+    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    let r = d.menu_view().into_iter().find(|r| r.1 == "Predefiniti").unwrap().0;
+    d.click(r.cx(), r.cy());
+    assert_eq!((d.cfg.left_hand, d.cfg.accent, d.cfg.wallpaper), (false, 0, Wallpaper::Dynamic));
+    draw(&mut d);
+    assert_eq!(st(&mut d).status(), Some("Come i predefiniti"));
+    // Cerca porta alla voce: Invio la apre col fuoco, Spazio la cambia.
+    d.key(Key::Esc, Mods::NONE);
+    d.type_text("sinistra");
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(st(&mut d).pane, Pane::Spaces);
+    let hot = d.cfg.hot_corner;
+    d.key(Key::Char(' '), Mods::NONE);
+    assert_eq!(d.cfg.hot_corner, !hot);
+}
+
+#[test]
 fn preview_like_okular() {
     use haiku_desk::apps::preview::Preview;
     let mut d = desk(1280, 800);
@@ -1242,7 +1310,7 @@ fn indice_categories_arrows_and_one_search() {
     d.type_text("tastiera");
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.active_app(), Some(AppKind::Settings));
-    assert_eq!(d.wins.last().unwrap().app.title(&d.fs), "Tasti e comandi");
+    assert_eq!(d.wins.last().unwrap().app.title(&d.fs), "Tasti");
     // Esc torna indietro; ↓ non esce dall'elenco.
     indice(&mut d);
     for _ in 0..40 {
@@ -1273,8 +1341,11 @@ fn tavoli_have_names_and_come_back_after_shutdown() {
     let f = d.open(AppKind::Files, Some(docs));
     d.minimize(f);
     d.settle();
+    // Le scelte delle Impostazioni viaggiano coi tavoli: solo quelle cambiate.
+    (d.cfg.left_hand, d.cfg.mode) = (true, config::Mode::Dark);
     let t = d.take_tables_change().expect("tavoli da salvare");
-    assert!(t.contains("nome 0 Tesi"), "{t}");
+    assert!(t.contains("nome 0 Tesi") && t.contains("scelta mode 2\nscelta left_hand 1\n"), "{t}");
+    assert_eq!(t.matches("scelta ").count(), 2, "{t}");
     assert_eq!(d.take_tables_change(), None, "niente da salvare se non cambia");
     // Riaccensione: stessi nomi, fogli, posti e tavolo.
     let mut e = desk(1280, 800);
@@ -1286,9 +1357,10 @@ fn tavoli_have_names_and_come_back_after_shutdown() {
     let files = e.wins.iter().find(|w| w.app.kind() == AppKind::Files).unwrap();
     assert!(files.space == 1 && files.min);
     assert_eq!(e.take_tables_change(), None, "appena ritrovati non si riscrivono");
-    // Un altro utente parte da capo.
+    assert!(e.cfg.left_hand && e.cfg.mode == config::Mode::Dark);
+    // Un altro utente parte da capo, con le scelte di partenza.
     e.load_tables("");
-    assert!(e.wins.is_empty() && e.space_name(0) == "Tavolo 1");
+    assert!(e.wins.is_empty() && e.space_name(0) == "Tavolo 1" && !e.cfg.left_hand);
 }
 
 #[test]
