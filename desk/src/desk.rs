@@ -331,6 +331,8 @@ pub struct Desk {
     pub cursor: Cursor,
     reqs: Vec<Req>,
     clip: String,
+    /// Promemoria delle app (`Ctx::memo`), per persona: righe `memo` dei tavoli.
+    pub memo: String,
     /// Ultimo frame durato (ms), per diagnostica.
     pub frame_ms: u32,
     /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, Dischi), da prendere con `take_external`.
@@ -354,6 +356,7 @@ macro_rules! ctx {
             thumbs: &mut $s.thumbs,
             reqs: &mut $s.reqs,
             clip: &mut $s.clip,
+            memo: &mut $s.memo,
             now_ms: $s.now,
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
             screen: ($s.w, $s.h),
@@ -499,6 +502,7 @@ impl Desk {
             cursor: Cursor::Arrow,
             reqs: Vec::new(),
             clip: String::new(),
+            memo: String::new(),
             frame_ms: 0,
             forma: Forma::scegli(w, Ingressi::default()),
             ingressi: Ingressi::default(),
@@ -1050,11 +1054,16 @@ impl Desk {
         for w in self.wins.iter().filter(|w| !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))) {
             let Some(k) = ALL_APPS.iter().position(|&a| a == w.app.kind() && !matches!(a, AppKind::Server | AppKind::Disks | AppKind::Studio)) else { continue };
             let f = w.saved.filter(|_| w.full || self.forma.fissa()).unwrap_or(w.frame);
-            let path = w.file.filter(|&f| self.fs.exists(f)).map_or("-".into(), |f| self.fs.path(f));
+            // Senza documento: lo stato dell'app dopo «@» (la pagina del Browser), o «-».
+            let path = match w.file.filter(|&f| self.fs.exists(f)) {
+                Some(f) => self.fs.path(f),
+                None => w.app.keep().map_or("-".into(), |k| format!("@{k}")),
+            };
             // Posato e fascicolo nello stesso numero (chi legge solo «posato» vede fogli posati).
             t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1, path);
         }
-        t + &self.used_text() + &self.cfg.text(&self.cfg_def)
+        let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
+        t + &self.used_text() + &memo + &self.cfg.text(&self.cfg_def)
     }
 
     /// Tavoli e scelte dell'utente che entra: prendono il posto della sessione di prima (vuoto = da capo).
@@ -1069,6 +1078,7 @@ impl Desk {
         self.closed = None;
         self.mru.clear();
         self.space_names.clear();
+        self.memo.clear();
         self.spaces = self.cfg.spaces.max(1);
         self.space = 0;
         self.load_used(None);
@@ -1087,18 +1097,25 @@ impl Desk {
                 }
             } else if let Some(r) = l.strip_prefix("usato ") {
                 self.load_used(Some(r));
+            } else if let Some(r) = l.strip_prefix("memo ") {
+                self.memo += r;
+                self.memo.push('\n');
             } else if let Some(r) = l.strip_prefix("foglio ") {
                 let mut it = r.splitn(8, ' ');
                 let v: Vec<i32> = it.by_ref().take(7).filter_map(|x| x.parse().ok()).collect();
                 let (Some(path), &[sp, k, x, y, w, h, min]) = (it.next(), &v[..]) else { continue };
                 let Some(&kind) = ALL_APPS.get(k as usize).filter(|a| !matches!(a, AppKind::Server | AppKind::Disks | AppKind::Studio)) else { continue };
-                let file = if path == "-" { None } else { self.fs.resolve(crate::fs::ROOT, path) };
-                if path != "-" && file.is_none() {
+                let keep = path.strip_prefix('@');
+                let file = if path == "-" || keep.is_some() { None } else { self.fs.resolve(crate::fs::ROOT, path) };
+                if path != "-" && keep.is_none() && file.is_none() {
                     continue;
                 }
                 self.space = (sp as usize).min(self.spaces - 1);
                 let id = self.open(kind, file);
                 if let Some(i) = self.index(id) {
+                    if let Some(k) = keep {
+                        self.wins[i].app.restore(k);
+                    }
                     let (w, h) = (w.clamp(200, wk.w), h.clamp(120, wk.h));
                     let r = Rect::new(x.clamp(wk.x, wk.r() - w), y.clamp(wk.y, wk.b() - h), w, h);
                     if self.forma.fissa() { self.wins[i].saved = Some(r) } else { self.wins[i].frame = r }
@@ -1373,9 +1390,12 @@ impl Desk {
                 Req::Launch(k) => {
                     self.open(k, None);
                 }
-                Req::Tab(k) => {
+                Req::Tab(k, keep) => {
                     let from = self.top_index().map(|i| self.wins[i].id);
                     let id = self.open(k, None);
+                    if let Some(i) = self.index(id).filter(|_| !keep.is_empty()) {
+                        self.wins[i].app.restore(&keep);
+                    }
                     if let Some(t) = from {
                         self.stack_join(id, t);
                     }
@@ -2958,7 +2978,7 @@ impl Desk {
                     Key::Char('q') => return self.quit(self.wins[i].app.kind()),
                     Key::Char('n') if self.wins[i].app.kind() != AppKind::Files || m.shift == false => {
                         let k2 = self.wins[i].app.kind();
-                        if !matches!(k2, AppKind::Files | AppKind::Editor | AppKind::Terminal) {
+                        if !matches!(k2, AppKind::Files | AppKind::Editor | AppKind::Terminal | AppKind::Browser) {
                         } else {
                             self.open(k2, None);
                             return;

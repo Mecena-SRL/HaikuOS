@@ -575,7 +575,7 @@ impl App for Terminal {
             700 | 702 | 703 if self.panel => {}
             700 => cx.reqs.push(Req::Launch(AppKind::Terminal)),
             701 => self.views[self.at].lines.clear(),
-            702 => cx.reqs.push(Req::Tab(AppKind::Terminal)),
+            702 => cx.reqs.push(Req::Tab(AppKind::Terminal, String::new())),
             703 => cx.reqs.push(Req::CloseMe),
             704 | 705 => self.split(id == 704),
             706 if self.views.len() > 1 => {
