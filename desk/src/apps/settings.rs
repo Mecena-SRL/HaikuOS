@@ -884,8 +884,8 @@ impl Settings {
                 let g = group!(3);
                 line!(g, 0, "Casa di questo utente", &format!("{} file, {}", files.len(), crate::fs::human_size(bytes)));
                 line!(g, 1, "Versioni sigillate", &format!("{versioni}, con Ctrl+S sul foglio"));
-                let r = line!(g, 2, "Dischi e partizioni", "Clic per aprire l'app Dischi");
-                self.hit(r, 170, false);
+                line!(g, 2, "Dischi e partizioni", "Clic per aprire l'app Dischi");
+                self.hit(Rect::new(area.x, g + 2 * rh, area.w, rh), 170, false);
             }
             Pane::Privacy => {
                 let rows: Vec<(usize, u32)> = (0..crate::apps::iso::PROGS.len())
