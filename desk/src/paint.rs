@@ -613,6 +613,23 @@ impl<'a> Painter<'a> {
         self.logical(w)
     }
 
+    /// Bordi delle lettere di `s` in punti logici dall'inizio (uno in più delle lettere), come li
+    /// mette `text_raw`: cursore, selezione e clic nel testo scritto dall'utente.
+    pub fn stops(&mut self, size: i32, s: &str, face: Face, wt: Weight) -> Vec<i32> {
+        let (px, sc) = (self.tpx(size), self.s.max(1));
+        let mut v = alloc::vec![0];
+        let mut pen = 0;
+        for ch in s.chars() {
+            pen += match self.fonts.as_mut() {
+                Some(f) if f.celle.is_some() => crate::celle::CW * 64,
+                Some(f) => f.glyph(face, ch, px, wt).map_or(0, |g| g.adv64),
+                None => 0,
+            };
+            v.push((pen + 32) / 64 * 256 / sc);
+        }
+        v
+    }
+
     /// Testo troncato con "…" se più largo di `maxw`.
     pub fn text_fit(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32, wt: Weight) -> i32 {
         self.fit_ex(x, y, size, s, c, maxw, Face::Ui, wt)

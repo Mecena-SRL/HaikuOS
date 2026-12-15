@@ -65,21 +65,10 @@ applicazioni. Un doppio clic su un file Office corrispondente lo assegna
 alla giusta app anche se l'estensione ha lettere maiuscole. Carta mantiene
 le associazioni DOCX/ODT e gli indici esistenti non vengono rinumerati.
 
-- **Griglia** apre CSV e il primo foglio XLSX. Griglia di 64 righe per
-  26 colonne, valori fino a 24 byte per cella. Tastiera o clic per
-  selezionare; F2 modifica, Invio conferma, Tab avanza. Barra della
-  formula e ricalcolo di operazioni locali, riferimenti e SUM/SOMMA.
-  Cmd/Ctrl+S salva una copia XLSX, Cmd/Ctrl+Maiusc+S una copia CSV.
-  Il nuovo XLSX distingue testo, numeri e formule supportate. Non è un
-  round-trip grafico: altre schede, formati, grafici e formule condivise
-  o matriciali non sono preservati. Le formule fuori dal sottoinsieme
-  non diventano formule attive nel nuovo XLSX.
-- **Scena** apre PPTX estraendo il testo nell'ordine delle relazioni del
-  documento. Titolo e corpo sono modificabili; Cmd/Ctrl+Invio aggiunge
-  una diapositiva. F5 presenta dentro la finestra, frecce o PagSu/PagGiù
-  navigano, Esc torna all'editor. Cmd/Ctrl+S salva una nuova copia PPTX
-  di testo. Limite attuale: otto diapositive, fino a 4 KiB di testo per
-  slide. Non conserva immagini, layout originario, animazioni o note.
+- **Griglia** (come Calc) e **Scena** (come Impress): vedi `docs/carta-e-luce.md` §6. Griglia apre CSV
+  e il primo foglio XLSX, salva da sola in `.csv` ed esporta in `.xlsx`; Scena apre PPTX (il testo,
+  nell'ordine delle relazioni), salva da sola in `.pptx` 16:9 fino a 40 diapositive ed esporta in PDF.
+  Non conservano grafici, immagini, layout originali, animazioni o note.
 - Le due app non sovrascrivono mai un originale importato. I loro file
   prodotti sono riapribili, con le associazioni corrette. Sul kernel x86
   usano lo stesso archivio su disco di Carta e rispettano i suoi limiti.

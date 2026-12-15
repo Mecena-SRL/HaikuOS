@@ -516,6 +516,11 @@ pub trait App {
     fn claims(&self, _k: Key, _m: Mods) -> bool {
         false
     }
+    /// A schermo intero l'app prende tutto il foglio, senza intestazione né riga in fondo
+    /// (presentazione di Scena).
+    fn bare(&self) -> bool {
+        false
+    }
     /// Stato per la riga in fondo che disegna il sistema (conteggi, posizione); `None`: niente riga.
     fn status(&self) -> Option<&str> {
         None

@@ -62,7 +62,7 @@ fn scena_salva_riapre_due_diapositive_e_presenta_senza_modificare() {
     type_into(&mut d, "Napoli");
     d.key(Key::Enter, Mods::NONE);
     type_into(&mut d, "Una storia in 16 mm");
-    d.key(Key::Enter, Mods::CMD);
+    d.key(Key::Enter, Mods { ctrl: true, ..Mods::NONE });
     type_into(&mut d, "L’archivio");
     save(&mut d);
     let (pptx, bytes) = package(&d, "Senza titolo.pptx");
@@ -87,6 +87,71 @@ fn scena_salva_riapre_due_diapositive_e_presenta_senza_modificare() {
     assert_ne!(before, presented);
     d.key(Key::Esc, Mods::NONE);
     assert_eq!(package(&d, "Senza titolo.pptx").1, bytes);
+}
+
+/// Titolo e testo di ogni diapositiva salvata.
+fn slides_of(d: &Desk, name: &str) -> Vec<String> {
+    let bytes = package(d, name).1;
+    let (mut scratch, mut text, mut ends) = (vec![0; 256 * 1024], vec![0; 32 * 1024], [0; 40]);
+    let n = slides::read_pptx_slides(&bytes, &mut scratch, &mut text, &mut ends).unwrap();
+    (0..n).map(|i| String::from_utf8(text[if i == 0 { 0 } else { ends[i - 1] }..ends[i]].to_vec()).unwrap()).collect()
+}
+
+#[test]
+fn scena_come_impress_sposta_annulla_presenta_ed_esporta() {
+    let mut d = Desk::new(1080, 800, 256);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let id = d.open(AppKind::Scena, None);
+    let f = d.frame_of(id).unwrap();
+    type_into(&mut d, "Napoli");
+    d.key(Key::Enter, Mods::NONE);
+    type_into(&mut d, "Il mare");
+    d.key(Key::Enter, Mods::NONE);
+    type_into(&mut d, "Il porto");
+    for t in ["Due", "Tre"] {
+        d.key(Key::Char('m'), ctrl);
+        type_into(&mut d, t);
+    }
+    // Esc lascia il testo; Ctrl+Maiusc+↑ sposta la diapositiva, come in Impress. Si salva da solo.
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Up, Mods { shift: true, ..ctrl });
+    d.settle();
+    let name = "Senza titolo.pptx";
+    assert_eq!(slides_of(&d, name), ["Napoli\nIl mare\nIl porto", "Tre", "Due"]);
+    d.key(Key::Delete, Mods::NONE);
+    d.settle();
+    assert_eq!(slides_of(&d, name), ["Napoli\nIl mare\nIl porto", "Due"]);
+    d.key(Key::Char('z'), ctrl);
+    d.settle();
+    assert_eq!(slides_of(&d, name), ["Napoli\nIl mare\nIl porto", "Tre", "Due"], "Ctrl+Z la rimette al suo posto");
+    let bytes = package(&d, name).1;
+
+    // Presentazione: tutto lo schermo senza intestazione; 3 e Invio saltano alla terza, B fa il nero.
+    d.key(Key::F(5), Mods::NONE);
+    d.settle();
+    assert_eq!(d.frame_of(id).map(|r| (r.w, r.h)), Some((1080, 800)));
+    let (mut a, mut b) = (vec![0u32; 1080 * 800], vec![0u32; 1080 * 800]);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Right, Mods::NONE);
+    d.frame(&mut a, 1080);
+    d.key(Key::Home, Mods::NONE);
+    type_into(&mut d, "3");
+    d.key(Key::Enter, Mods::NONE);
+    d.frame(&mut b, 1080);
+    assert!(a == b, "3 e Invio portano alla terza");
+    assert_eq!(a[540], 0xFF000000, "sopra la diapositiva il nero, non la barra del titolo");
+    d.key(Key::Char('b'), Mods::NONE);
+    d.frame(&mut b, 1080);
+    assert!(b.iter().all(|&p| p == 0xFF000000), "B: tutto nero, anche la freccia sparisce coi tasti");
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    assert_eq!(d.frame_of(id), Some(f), "Esc torna alla finestra");
+    assert_eq!(package(&d, name).1, bytes, "presentare non cambia il file");
+
+    // Esporta come PDF: una pagina per diapositiva, il pptx resta.
+    hamburger(&mut d, "Esporta come PDF");
+    let pdf = package(&d, "Senza titolo.pdf").1;
+    assert!(pdf.starts_with(b"%PDF") && pdf.windows(9).any(|w| w == b"/Count 3 "));
 }
 
 #[test]

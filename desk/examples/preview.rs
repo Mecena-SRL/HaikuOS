@@ -162,21 +162,42 @@ fn main() {
     }
     if want("scena") {
         let mut d = new(10);
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
         let id = d.open(AppKind::Scena, None);
-        d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 20, 52, d.w * 9 / 10, (d.h - 135).max(240)));
-        type_in(&mut d, "Napoli a passo ridotto");
-        d.key(Key::Enter, Mods::NONE);
-        type_in(&mut d, "Un archivio in movimento");
-        d.key(Key::Enter, Mods::CMD);
-        type_in(&mut d, "L’archivio");
-        d.key(Key::Enter, Mods::NONE);
-        type_in(&mut d, "Fondo Salvatore Confessore");
-        d.key(Key::Char('s'), Mods::CMD);
-        d.key(Key::PgUp, Mods::NONE);
-        sample(&d, &dir, "Senza titolo.pptx", "Scena-demo.pptx");
+        if d.w >= 840 {
+            d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 20, 52, d.w * 9 / 10, d.h - 135));
+        }
+        // Come in Impress: si scrive nel titolo, Invio va al testo, Ctrl+M aggiunge una diapositiva.
+        let deck: [&[&str]; 4] = [
+            &["HaikuOS", "Carta e luce, dal Game Boy Advance al PC"],
+            &["Un sistema, cinque forme", "Scrivania, tablet e telefono", "Console col pad, terminale a caratteri", "Stessi nomi e stessi posti ovunque"],
+            &["Le app, una per una", "File come Dolphin, Testo come Kate", "Documenti come Writer, Griglia come Calc", "Scena come Impress"],
+            &["Grazie"],
+        ];
+        for (k, s) in deck.iter().enumerate() {
+            if k > 0 { d.key(Key::Char('m'), ctrl); }
+            for (i, l) in s.iter().enumerate() {
+                if i > 0 { d.key(Key::Enter, Mods::NONE); }
+                type_in(&mut d, l);
+            }
+        }
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Up, Mods::NONE);
+        d.key(Key::Up, Mods::NONE);
+        d.key(Key::Tab, Mods::NONE);
+        d.key(Key::Tab, Mods::NONE);
+        d.key(Key::End, ctrl);
         shot(&mut d, &dir, "scena");
+        sample(&d, &dir, "Senza titolo.pptx", "Scena-demo.pptx");
+        let r = d.head_view(id).into_iter().find(|r| r.1 == "Ordine").expect("Ordine nell'intestazione").0;
+        d.click(r.cx(), r.cy());
+        shot(&mut d, &dir, "scena_ordine");
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
         d.key(Key::F(5), Mods::NONE);
         shot(&mut d, &dir, "scena_presenta");
+        d.key(Key::Right, Mods::NONE);
+        shot(&mut d, &dir, "scena_presenta2");
     }
     if want("carta") {
         use haiku_desk::geom::Rect;
