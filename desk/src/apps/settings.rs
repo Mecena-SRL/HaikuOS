@@ -79,6 +79,16 @@ const ATMOSFERE: [(&str, Mode, usize, Wallpaper); 4] = [
     ("Notte", Mode::Dark, 1, Wallpaper::Dynamic),
 ];
 
+/// Primo avvio (fase 3, scelta 2a di Ivan): titolo e spiegazione (vuota se la dice già la riga);
+/// sotto la scelta vera.
+const WIZARD: [(&str, &str); 5] = [
+    ("Lingua", "La lingua dei menu e dei nomi"),
+    ("Luce", ""),
+    ("Mano", ""),
+    ("Atmosfera", "Carta, luce e accento insieme; si cambiano in Scelte rapide"),
+    ("Password", "Password e chiave di recupero stanno in Persone"),
+];
+
 /// Le scelte della configurazione: pannello, campo, riga. Una sola tabella per «Evidenzia le
 /// modifiche», «Predefiniti» e Cerca che porta alla voce.
 macro_rules! voci {
@@ -203,13 +213,15 @@ pub struct Settings {
     busy: Vec<Pane>,
     changed: Vec<&'static str>,
     stat: String,
+    /// Passo del primo avvio (0-4); 5 = fatto o saltato (`crate::setup`).
+    pub wizard: usize,
 }
 
 impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new() }
+        Settings { pane: Pane::Quick, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 } }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -219,7 +231,9 @@ impl Settings {
         self.busy = d.iter().map(|&i| VOCI[i].0).collect();
         self.changed = d.iter().filter(|&&i| VOCI[i].0 == self.pane).map(|&i| VOCI[i].1).collect();
         self.changed.dedup();
-        self.stat = if self.home {
+        self.stat = if self.home && self.wizard < 5 {
+            tr("Invio va avanti, Esc salta").into()
+        } else if self.home {
             tr(if self.q.text.is_empty() { "Scrivi per cercare un'impostazione" } else { "Invio apre la voce" }).into()
         } else if self.changed.is_empty() {
             tr("Come i predefiniti").into()
@@ -266,6 +280,19 @@ impl Settings {
                 cx.reqs.push(Req::Restyle);
             }
             MARK => self.hl = !self.hl,
+            160 => {
+                self.wizard += 1;
+                if self.wizard == 5 {
+                    crate::setup::finish();
+                }
+            }
+            161 | 162 => {
+                crate::setup::finish();
+                self.wizard = 5;
+                if id == 162 {
+                    self.open(Pane::Security, "");
+                }
+            }
             FOUND.. => {
                 if let Some(&(p, l)) = self.found.get((id - FOUND) as usize) {
                     self.open(p, l);
@@ -494,6 +521,93 @@ impl Settings {
         let en = crate::lang::get() == crate::lang::Lang::En;
         self.choice(p, cx, c, &[("Italiano", 94, !en), ("English", 95, en)]);
     }
+
+    /// Le quattro Atmosfere in fila (una riga sola per le frecce); restituisce l'altezza.
+    fn atmosfere(&mut self, p: &mut Painter, cx: &mut Ctx, area: Rect, y: i32) -> i32 {
+        let (fs, cfg) = (cx.th.fs, *cx.cfg);
+        let w = ((area.w - 3 * 16) / 4).min(150);
+        let h = w * 2 / 3;
+        self.rows.push(Rect::new(area.x, y - 4, area.w, h + fs + 16));
+        for (i, &(name, m, a, wp)) in ATMOSFERE.iter().enumerate() {
+            let bg = match (m, wp) {
+                (Mode::Dark, _) => 0x1B2A4A,
+                (_, Wallpaper::Single) => 0xE9A46F,
+                (_, Wallpaper::Solid) => 0xA9D3CF,
+                _ => 0xBFD3E0,
+            };
+            let sheet = if m == Mode::Dark { 0x1A2D4F } else { 0xF7EFE7 };
+            let on = cfg.mode == m && cfg.accent == a && cfg.wallpaper == wp;
+            self.card(p, cx, Rect::new(area.x + i as i32 * (w + 16), y, w, h), (bg, sheet, ACCENTS[a].0), false, on, name, 150 + i as u16);
+        }
+        h + fs + 24
+    }
+
+    /// Riga `k` delle Scelte rapide (anche nel primo avvio).
+    fn quick(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, k: usize) {
+        let cfg = *cx.cfg;
+        match k {
+            0 => {
+                let c = self.row(p, cx, r, "Luce", "Segue l'ora, o sempre uguale");
+                self.choice(p, cx, c, &[("Segue l'ora", 3, cfg.mode == Mode::Auto), ("Chiara", 1, cfg.mode == Mode::Light), ("Scura", 2, cfg.mode == Mode::Dark)]);
+            }
+            1 => {
+                let c = self.row(p, cx, r, "Accento", "");
+                self.accents(p, c, &cfg);
+            }
+            2 => {
+                let c = self.row(p, cx, r, "Sfondo", "");
+                self.choice(p, cx, c, &[("Dinamico", 37, cfg.wallpaper == Wallpaper::Dynamic), ("Tramonto", 38, cfg.wallpaper == Wallpaper::Single), ("Tinta", 39, cfg.wallpaper == Wallpaper::Solid)]);
+            }
+            3 => {
+                let c = self.row(p, cx, r, "Testo", &format!("{}%", cfg.text_pct));
+                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, 102);
+            }
+            4 => {
+                let c = self.row(p, cx, r, "Movimento", "Aperture, chiusure e tavoli");
+                self.motion(p, cx, c, &cfg);
+            }
+            5 => {
+                let c = self.row(p, cx, r, "Mano", "Con la sinistra i tasti del mouse si scambiano");
+                self.choice(p, cx, c, &[("Destra", 143, !cfg.left_hand), ("Sinistra", 144, cfg.left_hand)]);
+            }
+            6 => {
+                let c = self.row(p, cx, r, "Forma", cx.forma.nome());
+                self.forma(p, cx, c, &cfg);
+            }
+            _ => {
+                let c = self.row(p, cx, r, "Lingua", "");
+                self.lingua(p, cx, c);
+            }
+        }
+    }
+
+    /// Primo avvio: un passo alla volta con la scelta vera; «Salta» e «Avanti» (o «Fatto») sono i verbi
+    /// dell'intestazione, come nel primo avvio di GNOME.
+    fn draw_wizard(&mut self, cx: &mut Ctx, p: &mut Painter, a: Rect) {
+        let th = *cx.th;
+        let (title, sub) = WIZARD[self.wizard];
+        p.text(a.x, a.y + 4, th.fs, &format!("{} · {}/5", tr("Primo avvio"), self.wizard + 1), th.text2);
+        p.text_b(a.x, a.y + 12 + th.fs, th.fs * 3 / 2, title, th.text);
+        p.text_fit(a.x, a.y + 18 + th.fs * 3, th.fs, sub, th.text2, a.w, Weight::Regular);
+        let y = a.y + 30 + th.fs * 4;
+        match self.wizard {
+            3 => {
+                self.atmosfere(p, cx, a, y);
+            }
+            4 => {
+                let b = Rect::new(a.x, y, 200.min(a.w), th.row_h + 4);
+                ui::button(p, b, "Persone", false, &th);
+                self.rows.push(b);
+                self.hit(b, 162, false);
+            }
+            k => {
+                let r = Rect::new(a.x, y, a.w, th.row_h + 18);
+                ui::group(p, r, &th);
+                self.quick(p, cx, r, [7, 0, 5][k]);
+            }
+        }
+        self.content_h = 0;
+    }
 }
 
 impl Settings {
@@ -588,37 +702,11 @@ impl Settings {
         };
         match self.pane {
             Pane::Quick => {
-                let (w, h) = cards(4);
-                self.rows.push(Rect::new(area.x, y - 4, area.w, h + th.fs + 16));
-                for (i, &(name, m, a, wp)) in ATMOSFERE.iter().enumerate() {
-                    let bg = match (m, wp) {
-                        (Mode::Dark, _) => 0x1B2A4A,
-                        (_, Wallpaper::Single) => 0xE9A46F,
-                        (_, Wallpaper::Solid) => 0xA9D3CF,
-                        _ => 0xBFD3E0,
-                    };
-                    let sheet = if m == Mode::Dark { 0x1A2D4F } else { 0xF7EFE7 };
-                    let on = cfg.mode == m && cfg.accent == a && cfg.wallpaper == wp;
-                    self.card(p, cx, Rect::new(area.x + i as i32 * (w + 16), y, w, h), (bg, sheet, ACCENTS[a].0), false, on, name, 150 + i as u16);
-                }
-                y += h + th.fs + 24;
+                y += self.atmosfere(p, cx, area, y);
                 let g = group!(8);
-                let c = line!(g, 0, "Luce", "Segue l'ora, o sempre uguale");
-                self.choice(p, cx, c, &[("Segue l'ora", 3, cfg.mode == Mode::Auto), ("Chiara", 1, cfg.mode == Mode::Light), ("Scura", 2, cfg.mode == Mode::Dark)]);
-                let c = line!(g, 1, "Accento", "");
-                self.accents(p, c, &cfg);
-                let c = line!(g, 2, "Sfondo", "");
-                self.choice(p, cx, c, &[("Dinamico", 37, cfg.wallpaper == Wallpaper::Dynamic), ("Tramonto", 38, cfg.wallpaper == Wallpaper::Single), ("Tinta", 39, cfg.wallpaper == Wallpaper::Solid)]);
-                let c = line!(g, 3, "Testo", &format!("{}%", cfg.text_pct));
-                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, 102);
-                let c = line!(g, 4, "Movimento", "Aperture, chiusure e tavoli");
-                self.motion(p, cx, c, &cfg);
-                let c = line!(g, 5, "Mano", "Con la sinistra i tasti del mouse si scambiano");
-                self.choice(p, cx, c, &[("Destra", 143, !cfg.left_hand), ("Sinistra", 144, cfg.left_hand)]);
-                let c = line!(g, 6, "Forma", cx.forma.nome());
-                self.forma(p, cx, c, &cfg);
-                let c = line!(g, 7, "Lingua", "");
-                self.lingua(p, cx, c);
+                for k in 0..8 {
+                    self.quick(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), k);
+                }
             }
             Pane::Appearance => {
                 let (w, h) = cards(3);
@@ -857,6 +945,15 @@ impl Settings {
             self.act(cx, SEARCH);
             return true;
         }
+        if self.home && self.wizard < 5 {
+            match k {
+                Key::Enter => self.act(cx, 160),
+                Key::Esc => self.act(cx, 161),
+                Key::Left | Key::Right if self.wizard < 4 => self.nudge(cx, 0, if k == Key::Right { 1 } else { -1 }),
+                _ => return false,
+            }
+            return true;
+        }
         if self.home {
             let typed = !self.q.text.is_empty();
             let (n, cols) = if typed { (self.found.len(), 1) } else { (PANES.len(), self.cols.max(1)) };
@@ -991,7 +1088,9 @@ impl App for Settings {
             self.hits.truncate(side);
             self.sliders.clear();
             self.rows.clear();
-            if self.home {
+            if self.home && self.wizard < 5 {
+                self.draw_wizard(cx, p, area);
+            } else if self.home {
                 self.draw_home(cx, p, area);
             } else {
                 self.draw_pane(cx, p, area);
@@ -1015,6 +1114,10 @@ impl App for Settings {
     }
     fn head(&self) -> Vec<MenuItem> {
         if self.home {
+            if self.wizard < 5 {
+                let go = if self.wizard == 4 { MenuItem::new("Fatto", "Invio", 160).sym(Sym::Check) } else { MenuItem::new("Avanti", "Invio", 160).sym(Sym::Forward) };
+                return vec![MenuItem::new("Salta", "Esc", 161).sym(Sym::Next), go];
+            }
             return vec![MenuItem::new("Evidenzia le modifiche", "", MARK).sym(Sym::Eye).on(self.hl)];
         }
         vec![

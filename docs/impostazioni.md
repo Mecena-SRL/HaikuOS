@@ -90,9 +90,13 @@ Apertura: Cerca e 11 caselle; dentro un pannello il fianco come KDE. Rispetto al
 | Sistema | Lingua, versione, aggiornamenti |
 | Avanzate | Tutte le 104 scelte del configuratore |
 
+Primo avvio (la prima volta che si aprono le Impostazioni): cinque passi con la scelta vera (Lingua, Luce,
+Mano, le quattro Atmosfere, Password che apre Persone), «Salta» e «Avanti» nell'intestazione; il segno «fatto»
+sta in `/Library/Setup` (`desk/src/setup.rs`, prova `x86/scripts/test-impostazioni.sh`).
+
 Funzioni di KDE: Cerca porta alla voce (riga a fuoco), «Evidenzia le modifiche», «Predefiniti» per
 pannello, frecce su ogni riga. Le scelte diverse dai predefiniti vanno nei tavoli della persona
 (`~/Library/Tables`, righe `scelta`) e tornano al suo accesso.
 
-Mancano ancora: Avvisi, Rete, Dischi e archivio (fase 4), primo avvio e suggerimenti (fase 3), lato della
+Mancano ancora: Avvisi, Rete, Dischi e archivio (fase 4), suggerimenti con «Risolvi» (fase 3), lato della
 barra e profilo dei tasti, GBA.

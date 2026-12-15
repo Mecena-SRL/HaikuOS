@@ -461,10 +461,15 @@ fn main() {
         shot(&mut d, &dir, "desk_merkuro_agenda");
     }
     if want("settings") {
-        // Impostazioni come KDE: categorie, Scelte rapide, Cerca che porta alla voce, frecce,
-        // Evidenzia le modifiche.
+        // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che
+        // porta alla voce, frecce, Evidenzia le modifiche.
         let mut d = new(10);
         let id = d.open(AppKind::Settings, None);
+        for _ in 0..3 {
+            d.key(Key::Enter, Mods::NONE);
+        }
+        shot(&mut d, &dir, "desk_impostazioni_primo");
+        d.key(Key::Esc, Mods::NONE);
         shot(&mut d, &dir, "desk_impostazioni");
         d.key(Key::Enter, Mods::NONE);
         shot(&mut d, &dir, "desk_impostazioni_rapide");

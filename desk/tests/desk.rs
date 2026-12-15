@@ -620,6 +620,18 @@ fn settings_like_kde() {
         d.settle();
         d.frame(&mut buf, 1280);
     };
+    // Primo avvio: un passo alla volta con la scelta vera; ← → cambiano, Invio va avanti, Esc salta.
+    st(&mut d).wizard = 0;
+    draw(&mut d);
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    d.key(Key::Right, Mods::NONE);
+    assert_eq!((st(&mut d).wizard, d.cfg.mode), (1, config::Mode::Light), "passo Luce: Chiara");
+    draw(&mut d);
+    d.key(Key::Left, Mods::NONE);
+    assert_eq!(d.cfg.mode, config::Mode::Auto);
+    d.key(Key::Esc, Mods::NONE);
+    assert!(st(&mut d).wizard == 5 && haiku_desk::setup::is_done());
     draw(&mut d);
     // Apertura: Invio apre la prima casella, le Scelte rapide; ↓ le Atmosfere, → la seconda.
     assert!(st(&mut d).home);
