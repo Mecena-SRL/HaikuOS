@@ -323,7 +323,25 @@ fn main() {
         d.key(Key::Char('h'), ctrl);
         shot(&mut d, &dir, "browser_cronologia");
     }
-    for (n, k) in [("calendario", AppKind::Calendar), ("orologio", AppKind::Clock), ("contatti", AppKind::Contacts), ("posta", AppKind::Mail), ("server", AppKind::Server)] {
+    if want("contatti") {
+        // Gli amici di Scaricati aperti con Contatti (come «Apri con» da File).
+        let mut d = new(10);
+        let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+        d.open(AppKind::Contacts, f);
+        shot(&mut d, &dir, "contatti");
+        // Si scrive e si cerca: nome, azienda, email o numero.
+        type_in(&mut d, "co");
+        shot(&mut d, &dir, "contatti_cerca");
+        d.key(Key::Esc, Mods::NONE);
+        // Invio: sullo stretto la scheda, poi il modulo; sul largo subito il modulo.
+        d.key(Key::Enter, Mods::NONE);
+        if d.w < 840 {
+            shot(&mut d, &dir, "contatti_scheda");
+            d.key(Key::Enter, Mods::NONE);
+        }
+        shot(&mut d, &dir, "contatti_modifica");
+    }
+    for (n, k) in [("calendario", AppKind::Calendar), ("orologio", AppKind::Clock), ("posta", AppKind::Mail), ("server", AppKind::Server)] {
         if want(n) {
             let mut d = new(10);
             d.open(k, None);

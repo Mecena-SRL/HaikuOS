@@ -1,0 +1,58 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Anna Rossi
+N:Rossi;Anna;;;
+ORG:Studio Rossi Architetti
+TEL;TYPE=CELL:+39 333 123 4567
+EMAIL:anna.rossi@esempio.it
+ADR;TYPE=WORK:;;Via Roma 12;Milano;;20121;Italia
+BDAY:1990-12-18
+CATEGORIES:Preferiti
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Bruno Esposito
+ORG:Pizzeria da Bruno
+TEL:+39 081 555 0199
+ADR:;;Via Toledo 210;Napoli;;;
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Chiara Bianchi
+TEL;TYPE=CELL:347 765 4321
+EMAIL:chiara.bianchi@esempio.it
+BDAY:--0308
+CATEGORIES:Preferiti
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Davide Conti
+ORG:Officina Conti
+TEL;TYPE=WORK:02 4455 6677
+URL:https://officinaconti.example
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Elena Ferri
+EMAIL:elena.ferri@esempio.it
+BDAY:1985-06-21
+NOTE:Conosciuta al corso di ceramica\, le piacciono i fiori di campo.
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Giulia Marino
+TEL:+39 340 112 2334
+EMAIL:giulia@esempio.it
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Luca Moretti
+ORG:Biblioteca civica
+TEL:0461 998 877
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Sofia Greco
+TEL:+39 389 765 1122
+BDAY:1998-01-09
+END:VCARD

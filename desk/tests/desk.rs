@@ -1084,7 +1084,7 @@ fn browser_like_gnome_web() {
 
 #[test]
 fn minimal_base_apps_work() {
-    use haiku_desk::apps::{clock::{mmss, Clock}, contacts::Contacts};
+    use haiku_desk::apps::clock::{mmss, Clock};
     // Orologio: cronometro e timer.
     let mut k = Clock::new();
     k.toggle_sw(1000);
@@ -1093,18 +1093,6 @@ fn minimal_base_apps_work() {
     k.toggle_timer(0);
     assert_eq!(k.left(60_000), 4 * 60_000);
     assert_eq!(k.left(400_000), 0);
-    // Contatti: ordine alfabetico, numero pulito, ricerca.
-    let mut r = Contacts::new();
-    for (n, t) in [("zeno", "+39 333 x1"), ("Anna", "021234")] {
-        r.fields[1].set(n);
-        r.fields[2].set(t);
-        assert!(r.add());
-    }
-    let l = r.shown();
-    assert_eq!((l[0].name.as_str(), l[0].phones[0].as_str()), ("Anna", "021234"));
-    assert_eq!(l[1].phones[0], "+393331");
-    r.fields[0].set("ze");
-    assert_eq!(r.shown().len(), 1);
     // Tutte si aprono e si disegnano nella scrivania.
     let mut d = desk(1280, 800);
     let mut buf = vec![0u32; 1280 * 800];
@@ -1112,6 +1100,44 @@ fn minimal_base_apps_work() {
         d.open(a, None);
         d.frame(&mut buf, 1280);
     }
+}
+
+#[test]
+fn contatti_come_gnome() {
+    use haiku_desk::app::{app_for_file, App};
+    use haiku_desk::apps::contacts::Contacts;
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    // Amici.vcf di Scaricati si apre con Contatti e si importa.
+    let f = d.fs.lookup(d.fs.downloads, "Amici.vcf").unwrap();
+    assert_eq!(app_for_file(&d.fs.node(f).kind, "Amici.vcf"), AppKind::Contacts);
+    assert_eq!(d.fs.node(f).type_name(), "Contatti vCard");
+    let id = d.open(AppKind::Contacts, Some(f));
+    d.settle();
+    d.frame(&mut buf, 1280);
+    let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Contacts) };
+    assert_eq!((c.c.book.len(), c.c.cur().unwrap().name.as_str()), (8, "Anna Rossi"));
+    assert!(c.status().unwrap().starts_with("Importati: 8 contatti"));
+    // Si scrive e si cerca, come in GNOME; Esc pulisce.
+    d.type_text("conti");
+    assert_eq!(c.c.cur().unwrap().name, "Davide Conti");
+    d.key(Key::Esc, Mods::NONE);
+    // Ctrl+N, nome, Invio: nuova persona scelta; Ctrl+D preferita.
+    d.key(Key::Char('n'), ctrl);
+    d.frame(&mut buf, 1280);
+    assert!(c.c.ed.is_some() && c.head().iter().any(|v| v.label == "Fatto"));
+    d.type_text("Zoe Galli");
+    d.key(Key::Enter, Mods::NONE);
+    d.key(Key::Char('d'), ctrl);
+    let z = c.c.cur().unwrap();
+    assert_eq!((c.c.book.len(), z.name.as_str(), z.fav), (9, "Zoe Galli", true));
+    // Esporta: Contatti.vcf in Documenti, che si riapre con Contatti.
+    c.c.menu(6);
+    d.settle();
+    let e = d.fs.lookup(d.fs.docs, "Contatti.vcf").unwrap();
+    let Kind::Text(v) = &d.fs.node(e).kind else { panic!() };
+    assert!(v.starts_with("BEGIN:VCARD") && v.contains("FN:Zoe Galli\r\n"));
 }
 
 #[test]

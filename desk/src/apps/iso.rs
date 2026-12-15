@@ -27,7 +27,7 @@ pub const PROGS: [Prog; 10] = [
     Prog { title: "Orologio", w: 360, h: 360, kind: AppKind::Clock, vec: true },
     Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
     Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true },
-    Prog { title: "Contatti", w: 560, h: 500, kind: AppKind::Contacts, vec: true },
+    Prog { title: "Contatti", w: 820, h: 560, kind: AppKind::Contacts, vec: true },
     Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true },
     Prog { title: "Telefono", w: 380, h: 450, kind: AppKind::Phone, vec: true },
     Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true },
@@ -240,7 +240,8 @@ impl App for Iso {
     }
     /// Il nome del file dato; il Calendario invece lo importa e resta «Calendario».
     fn title(&self, fs: &Fs) -> String {
-        match self.files.first().filter(|&&f| fs.exists(f) && self.info().kind != AppKind::Calendar) {
+        // Calendario e Contatti importano il file dato: il nome resta quello dell'app.
+        match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts)) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
@@ -407,11 +408,15 @@ impl App for Iso {
 /// I byte vengono dall'app: ogni lettura è controllata, un comando rotto ferma il disegno.
 /// - `1` rettangolo: x, y, w, h (u16), raggio u8, colore u8.
 /// - `2` testo: x, y, w (u16; w > 0 = centrato in w), grandezza u8 (0 normale, 1 titolo,
-///   altrimenti punti), colore u8, stile u8 (bit 0 grassetto, bit 1 a destra in w), n u8, poi n byte UTF-8.
+///   altrimenti punti), colore u8, stile u8 (bit 0 grassetto, bit 1 a destra in w, bit 2 non
+///   tradotto, bit 3 tagliato a w coi puntini, bit 4 con le grazie), n u8, poi n byte UTF-8.
 /// - `3` pulsante della scrivania: x, y, w, h (u16), principale u8, n u8, etichetta UTF-8.
+///
 /// Colori del tema: 0 finestra, 1 testo, 2 testo secondario, 3 separatore, 4 controllo,
-/// 5 accento, 6 rosso, 7 verde, 8 campo, 9 bianco, 10 selezione, 11 barra laterale, 12 testo terziario,
-/// 13 evidenziatore (occorrenze), 14 testo scelto.
+/// 5 accento, 6 rosso, 7 verde, 8 campo, 9 bianco, 10 selezione, 11 barra laterale, 12 testo
+/// terziario, 13 evidenziatore (occorrenze), 14 testo scelto; fissi di Carta e luce 15
+/// inchiostro, 16 sigillo, 17 sabbia, 18 carta.
+///
 /// - `4` cerchio: centro x, y (u16), raggio u8, colore u8.
 /// - `5` testo a capo: x, y, w, h (u16), grandezza u8, colore u8, n u16, testo (non tradotto).
 /// - `6` riga col cursore: x, y (u16), grandezza u8, colore u8, stile u8 (bit 0 spaziatura
@@ -433,6 +438,11 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u
         12 => th.text3,
         13 => mix(th.window, th.yellow, 110),
         14 => fade(th.accent, 64),
+        // Colori fissi di Carta e luce: inchiostro, sigillo, sabbia, carta (iniziali dei Contatti).
+        15 => 0xFF10_2139,
+        16 => 0xFFDE_7B63,
+        17 => 0xFFEF_CE8C,
+        18 => 0xFFF7_EFE7,
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
@@ -444,24 +454,29 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u
                 c = &c[11..];
             }
             (2, 11..) if c.len() >= 11 + c[10] as usize => {
-                let (x, y, w) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 5));
+                use crate::text::{Face, Weight};
+                let (x, y, w, st) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 5), c[9]);
                 let size = match c[7] {
                     0 => th.fs,
                     1 => th.fs_title,
                     s => s as i32,
                 };
-                let wt = if c[9] & 1 != 0 { crate::text::Weight::Bold } else { crate::text::Weight::Regular };
+                let wt = if st & 1 != 0 { Weight::Bold } else { Weight::Regular };
+                let face = if st & 16 != 0 { Face::Title } else { Face::Ui };
                 let s = core::str::from_utf8(&c[11..11 + c[10] as usize]).unwrap_or("?");
-                let s = if c[9] & 4 != 0 { s } else { crate::lang::tr(s) };
-                if c[9] & 2 != 0 {
-                    let tw = p.text_w_ex(size, s, crate::text::Face::Ui, wt);
-                    p.text_ex(x + w - tw, y, size, s, col(c[8]), crate::text::Face::Ui, wt);
-                } else if c[9] & 8 != 0 {
-                    p.text_fit(x, y, size, s, col(c[8]), w, wt);
+                // Tradotto una volta sola (mai il testo dell'utente, bit 2), poi disegnato così com'è.
+                let s = if st & 4 != 0 { s } else { crate::lang::tr(s) };
+                let cl = col(c[8]);
+                if st & 2 != 0 {
+                    let tw = p.width_raw(size, s, face, wt);
+                    p.text_raw(x + w - tw, y, size, s, cl, face, wt);
+                } else if st & 8 != 0 {
+                    p.fit_raw(x, y, size, s, cl, w, face, wt);
                 } else if w > 0 {
-                    p.text_center(Rect::new(x, y, w, size * 5 / 4), size, s, col(c[8]), wt);
+                    let tw = p.width_raw(size, s, face, wt).min(w);
+                    p.fit_raw(x + (w - tw) / 2, y, size, s, cl, w, face, wt);
                 } else {
-                    p.text_ex(x, y, size, s, col(c[8]), crate::text::Face::Ui, wt);
+                    p.text_raw(x, y, size, s, cl, face, wt);
                 }
                 c = &c[11 + c[10] as usize..];
             }
@@ -602,7 +617,7 @@ pub fn decl(mut c: &[u8]) -> Decl {
             2 | 5 => {
                 let Some((mut it, n)) = item(c) else { break };
                 if op == 5 {
-                    it.sym = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc, Sym::Clock, Sym::Check].get(c[4] as usize).copied();
+                    it.sym = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc, Sym::Clock, Sym::Check, Sym::Rename].get(c[4] as usize).copied();
                     d.head.push(it);
                 } else if let Some(m) = d.menus.last_mut() {
                     m.1.push(it);

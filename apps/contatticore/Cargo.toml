@@ -1,0 +1,15 @@
+[package]
+name = "haiku-contatti"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore dei Contatti (come GNOME Contatti e Merkuro): elenco con iniziali, preferiti e lettere, Cerca mentre si scrive, scheda, modifica, compleanni, vCard; disegno a comandi; no_std + alloc, usato da apps/contatti e dalla scrivania"
+
+[dependencies]
+# Rubrica e controlli del telefono.
+haiku-phonecore = { path = "../phonecore" }
+# Formato dei comandi di disegno, dichiarazione e codici dei tasti.
+haiku-testo = { path = "../testocore" }
+
+# Crate a sé, come apps/testocore: non fa parte del workspace principale.
+[workspace]

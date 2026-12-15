@@ -550,6 +550,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-contatti"
+version = "0.1.0"
+dependencies = [
+ "haiku-phonecore",
+ "haiku-testo",
+]
+
+[[package]]
 name = "haiku-cushion"
 version = "0.1.0"
 dependencies = [
@@ -565,6 +573,7 @@ dependencies = [
  "haiku-calendario",
  "haiku-caps",
  "haiku-carta",
+ "haiku-contatti",
  "haiku-gpu",
  "haiku-gui",
  "haiku-office",

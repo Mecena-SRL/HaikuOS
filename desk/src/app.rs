@@ -173,6 +173,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Preview
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("ics") {
         AppKind::Calendar
+    } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("vcf") {
+        AppKind::Contacts
     } else {
         app_for(k)
     }
@@ -185,6 +187,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Audio { .. } => AppIcon::Audio,
         Kind::Video { .. } => AppIcon::Movie,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Griglia => AppIcon::Sheet,
+        Kind::Text(_) if app_for_file(k, name) == AppKind::Contacts => AppIcon::Contacts,
         Kind::Text(_) => AppIcon::Text,
         Kind::Code(_) => AppIcon::Code,
         Kind::Office(_) => match app_for_file(k, name) {
