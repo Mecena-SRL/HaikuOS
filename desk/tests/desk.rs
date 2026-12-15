@@ -1579,6 +1579,7 @@ fn il_lavoro_si_salva_da_solo_e_chiudere_sigilla() {
     assert_eq!((d.fs.node(f).kind.clone(), d.fs.seals_of(f).len()), (Kind::Text("Spesa!".into()), 2));
     // Il glifo apre il foglietto: posto e sigilli; il più vecchio rimette «Spesa».
     let id = d.open(AppKind::Editor, Some(f));
+    assert_eq!(d.open(AppKind::Editor, Some(f)), id, "un documento già aperto torna davanti");
     d.settle();
     render(&mut d);
     let (fr, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
@@ -1883,4 +1884,79 @@ fn testo_come_kate_verbi_trascinamento_e_annulla() {
     d.click(undo.cx(), undo.cy());
     d.tick(d.now + 1600);
     assert_eq!(d.fs.node(f).kind, orig);
+}
+
+#[test]
+fn griglia_like_calc() {
+    use haiku_desk::{app::App, apps::griglia::Griglia};
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Griglia, None);
+    let (ctrl, shift, alt) = (Mods { ctrl: true, ..Mods::NONE }, Mods { shift: true, ..Mods::NONE }, Mods { alt: true, shift: true, ..Mods::NONE });
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut draw = |d: &mut Desk| d.frame(&mut buf, 1280);
+    let g = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Griglia) };
+    // Si salva da sola (dopo una pausa) in «Senza titolo.csv» nei Documenti.
+    let csv = |d: &mut Desk| {
+        d.settle();
+        let f = d.fs.lookup(d.fs.docs, "Senza titolo.csv").expect("salvato da solo");
+        let Kind::Office(b) = &d.fs.node(f).kind else { panic!("CSV") };
+        String::from_utf8(b.clone()).unwrap()
+    };
+    let to = |d: &mut Desk, r: usize, c: usize| {
+        d.key(Key::Home, ctrl);
+        (0..r).for_each(|_| d.key(Key::Down, Mods::NONE));
+        (0..c).for_each(|_| d.key(Key::Right, Mods::NONE));
+    };
+    draw(&mut d);
+    // Tab tra le colonne, Invio torna alla prima (Calc); «3,5» è un numero; Alt+= somma sopra.
+    for [a, b] in [["Voce", "Costo"], ["Affitto", "650"], ["Luce", "3,5"], ["Gas", "40"]] {
+        d.type_text(a);
+        d.key(Key::Tab, Mods::NONE);
+        d.type_text(b);
+        d.key(Key::Enter, Mods::NONE);
+    }
+    d.type_text("Totale");
+    d.key(Key::Tab, Mods::NONE);
+    d.key(Key::Char('='), alt);
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(g(&mut d).cur, (5, 0));
+    assert_eq!(csv(&mut d), "Voce,Costo\nAffitto,650\nLuce,3.5\nGas,40\nTotale,=SUM(B2:B4)\n");
+    // B2:B4 scelte: somma, media e conteggio nella riga in fondo.
+    to(&mut d, 1, 1);
+    (0..2).for_each(|_| d.key(Key::Down, shift));
+    draw(&mut d);
+    assert_eq!(g(&mut d).status(), Some("Somma: 693,5 · Media: 231,166667 · Conteggio: 3"));
+    // Copia e incolla coi riferimenti spostati; Ctrl+Z, Ctrl+Y, Canc.
+    to(&mut d, 4, 1);
+    d.key(Key::Char('c'), ctrl);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Char('v'), ctrl);
+    assert!(csv(&mut d).ends_with("Totale,=SUM(B2:B4),=SUM(C2:C4)\n"));
+    d.key(Key::Char('z'), ctrl);
+    assert!(csv(&mut d).ends_with("Totale,=SUM(B2:B4)\n"));
+    d.key(Key::Char('y'), ctrl);
+    d.key(Key::Delete, Mods::NONE);
+    // Ctrl+D riempie in basso, coi riferimenti spostati.
+    to(&mut d, 1, 2);
+    d.type_text("=b2*2");
+    d.key(Key::Enter, Mods::NONE);
+    d.key(Key::Up, Mods::NONE);
+    (0..2).for_each(|_| d.key(Key::Down, shift));
+    d.key(Key::Char('d'), ctrl);
+    // Ordina decrescente dal tasto Menu: l'intestazione resta su, il totale giù, le formule seguono la riga.
+    to(&mut d, 1, 1);
+    d.key(Key::Menu, Mods::NONE);
+    let r = d.menu_view().into_iter().find(|r| r.1 == "Ordina decrescente").unwrap().0;
+    d.click(r.cx(), r.cy());
+    assert_eq!(csv(&mut d), "Voce,Costo,\nAffitto,650,=B2*2\nGas,40,=B3*2\nLuce,3.5,=B4*2\nTotale,=SUM(B2:B4),\n");
+    // Cerca: Ctrl+F, «luce», Invio porta alla cella; la riga d'immissione la mostra in italiano.
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("luce");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(g(&mut d).cur, (3, 0));
+    d.key(Key::Esc, Mods::NONE);
+    to(&mut d, 4, 1);
+    d.key(Key::F(2), Mods::NONE);
+    draw(&mut d);
+    assert_eq!(g(&mut d).status(), Some("Invio conferma, Esc annulla · un clic su una cella la aggiunge"));
 }

@@ -601,6 +601,10 @@ impl<'a> Painter<'a> {
     }
     pub fn text_w_ex(&mut self, size: i32, s: &str, face: Face, wt: Weight) -> i32 {
         let s = if matches!(face, Face::Ui | Face::Title) { crate::lang::tr(s) } else { s };
+        self.width_raw(size, s, face, wt)
+    }
+    /// Come `text_w_ex`, senza traduzione: testo scritto dall'utente.
+    pub fn width_raw(&mut self, size: i32, s: &str, face: Face, wt: Weight) -> i32 {
         let px = self.tpx(size);
         let w = match self.fonts.as_mut() {
             Some(f) => f.width(face, px, wt, s),
@@ -621,15 +625,20 @@ impl<'a> Painter<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn fit_ex(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32, face: Face, wt: Weight) -> i32 {
-        let s = crate::lang::tr(s);
-        if self.text_w_ex(size, s, face, wt) <= maxw {
-            return self.text_ex(x, y, size, s, c, face, wt);
+        self.fit_raw(x, y, size, crate::lang::tr(s), c, maxw, face, wt)
+    }
+
+    /// Come `fit_ex`, senza traduzione: testo scritto dall'utente.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fit_raw(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32, face: Face, wt: Weight) -> i32 {
+        if self.width_raw(size, s, face, wt) <= maxw {
+            return self.text_raw(x, y, size, s, c, face, wt);
         }
         let mut buf = alloc::string::String::new();
         for ch in s.chars() {
             buf.push(ch);
             buf.push('…');
-            if self.text_w_ex(size, &buf, face, wt) > maxw {
+            if self.width_raw(size, &buf, face, wt) > maxw {
                 buf.pop();
                 buf.pop();
                 break;
@@ -637,7 +646,7 @@ impl<'a> Painter<'a> {
             buf.pop();
         }
         buf.push('…');
-        self.text_ex(x, y, size, &buf, c, face, wt)
+        self.text_raw(x, y, size, &buf, c, face, wt)
     }
 
     /// Testo centrato orizzontalmente nel rettangolo `r` (verticalmente sulla riga).

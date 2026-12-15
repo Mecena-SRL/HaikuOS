@@ -99,7 +99,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
     haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
-    d.power = Some(|r| if r { crate::acpi::reboot() } else { crate::acpi::poweroff() });
+    d.power = Some(|r, t| {
+        crate::kfs::tables_write(t.as_bytes());
+        if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
+    });
     d.set_wall_gen(Some(crate::vgpu::wallpaper));
     d.set_time(now_time());
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
@@ -252,6 +255,14 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 }
             }
         }
+        // Tavoli dell'utente: al massimo ogni 5 s, anche a scrivania ferma (un foglio che si lega
+        // al suo documento dopo la pausa non ridisegna più), solo con la casa aperta.
+        if !locked && now > last_tables + 5_000_000 {
+            last_tables = now;
+            if let Some(t) = d.take_tables_change() {
+                console::puts(if crate::kfs::tables_write(t.as_bytes()) { "[tavoli] salvati\n" } else { "[avviso] tavoli non salvati\n" });
+            }
+        }
         if dirty || moved {
             let t0 = timer::now_us();
             let r = match fo {
@@ -280,13 +291,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
             accounts_save(&mut d);
             server_save(&mut d);
             setup_save();
-            // Tavoli dell'utente: al massimo ogni 5 s, come i disegni, solo con la casa aperta.
-            if !locked && timer::now_us() > last_tables + 5_000_000 {
-                last_tables = timer::now_us();
-                if let Some(t) = d.take_tables_change() {
-                    console::puts(if crate::kfs::tables_write(t.as_bytes()) { "[tavoli] salvati\n" } else { "[avviso] tavoli non salvati\n" });
-                }
-            }
             // Disegni nuovi (sfondo, miniature): la cache su disco si aggiorna, al massimo ogni 5 s.
             if d.cache_gen() != saved && timer::now_us() > last_save + 5_000_000 {
                 saved = cache_save(&d);
