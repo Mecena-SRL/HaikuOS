@@ -1,0 +1,13 @@
+[package]
+name = "haiku-orologio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore dell'Orologio (come GNOME Orologi e KClock): Mondo, Sveglie, Cronometro coi giri, Timer con le durate pronte; sveglie e timer detti al sistema; disegno a comandi; no_std + alloc, usato da apps/orologio e dalla scrivania"
+
+[dependencies]
+# Formato dei comandi di disegno, dichiarazione e codici dei tasti.
+haiku-testo = { path = "../testocore" }
+
+# Crate a sé, come apps/testocore: non fa parte del workspace principale.
+[workspace]

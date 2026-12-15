@@ -1084,15 +1084,6 @@ fn browser_like_gnome_web() {
 
 #[test]
 fn minimal_base_apps_work() {
-    use haiku_desk::apps::clock::{mmss, Clock};
-    // Orologio: cronometro e timer.
-    let mut k = Clock::new();
-    k.toggle_sw(1000);
-    k.toggle_sw(3500);
-    assert_eq!(mmss(k.stopwatch(9999)), "00:02,5");
-    k.toggle_timer(0);
-    assert_eq!(k.left(60_000), 4 * 60_000);
-    assert_eq!(k.left(400_000), 0);
     // Tutte si aprono e si disegnano nella scrivania.
     let mut d = desk(1280, 800);
     let mut buf = vec![0u32; 1280 * 800];
@@ -1100,6 +1091,48 @@ fn minimal_base_apps_work() {
         d.open(a, None);
         d.frame(&mut buf, 1280);
     }
+}
+
+#[test]
+fn orologio_come_gnome() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::clock::Clock;
+    use haiku_desk::Time;
+    let (ctrl, alt) = (Mods { ctrl: true, ..Mods::NONE }, Mods { alt: true, ..Mods::NONE });
+    let at = |hour, min| Time { year: 2026, month: 12, day: 14, hour, min, sec: 0 };
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    // Lunedì 14 dicembre, 7:00: tre città d'esempio lontane, come in GNOME.
+    d.set_time(at(7, 0));
+    let id = d.open(AppKind::Clock, None);
+    d.settle();
+    d.frame(&mut buf, 1280);
+    let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Clock) };
+    assert_eq!((c.c.cities.len(), c.status()), (3, Some("Roma: ora solare (UTC+1)")));
+    // Alt+2 Sveglie, Ctrl+N, 7:30, Invio: il sistema la sa e il promemoria la tiene.
+    d.key(Key::Char('2'), alt);
+    d.key(Key::Char('n'), ctrl);
+    d.frame(&mut buf, 1280);
+    assert!(c.head().iter().any(|v| v.label == "Fatto"));
+    (0..5).for_each(|_| d.key(Key::Backspace, Mods::NONE));
+    d.type_text("730");
+    d.key(Key::Enter, Mods::NONE);
+    d.settle();
+    assert_eq!(c.status(), Some("Prossima sveglia: oggi alle 07:30"));
+    let t = haiku_orologio::days(2026, 12, 14) as u32 * 86_400 + 450 * 60;
+    assert_eq!(d.alarms, [(AppKind::Clock, t, "Sveglia delle 07:30".into())]);
+    assert!(d.memo.contains("oro sveglia 450 0 1 10 ") && d.tables_text().contains(&format!("avviso 4 {t} Sveglia delle 07:30")));
+    // A Orologio chiuso suona lo stesso: l'avviso è del sistema.
+    d.close(id);
+    d.set_time(at(7, 30));
+    d.tick(d.now + 100);
+    assert!(d.alarms.is_empty() && d.notifs[0].title == "Sveglia delle 07:30");
+    // Riaperto alle 8: la sveglia d'una volta è passata e si è spenta.
+    d.set_time(at(8, 0));
+    let id = d.open(AppKind::Clock, None);
+    d.settle();
+    let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Clock) };
+    assert!(c.c.alarms.len() == 1 && !c.c.alarms[0].on && c.c.ring.is_none());
 }
 
 #[test]

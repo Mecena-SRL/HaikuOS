@@ -230,6 +230,9 @@ pub enum Req {
     SetPassword(Option<String>),
     /// Utenti, condivisioni e servizi del Server cambiati: testo da salvare su disco.
     ServerSave(String),
+    /// Avvisi a tempo dell'app (sveglie e timer dell'Orologio): secondi di qui dal 2000 e testo.
+    /// Prendono il posto di quelli di prima; il sistema li tiene anche ad app chiusa.
+    Alarms(AppKind, alloc::vec::Vec<(u32, String)>),
 }
 
 /// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza).

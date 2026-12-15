@@ -115,6 +115,7 @@ dependencies = [
  "haiku-gpu",
  "haiku-gui",
  "haiku-office",
+ "haiku-orologio",
  "haiku-phonecore",
  "haiku-posta",
  "haiku-server",
@@ -143,6 +144,13 @@ dependencies = [
 [[package]]
 name = "haiku-office"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-orologio"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
+]
 
 [[package]]
 name = "haiku-phonecore"

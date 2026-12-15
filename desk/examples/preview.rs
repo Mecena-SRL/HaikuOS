@@ -341,7 +341,53 @@ fn main() {
         }
         shot(&mut d, &dir, "contatti_modifica");
     }
-    for (n, k) in [("calendario", AppKind::Calendar), ("orologio", AppKind::Clock), ("posta", AppKind::Mail), ("server", AppKind::Server)] {
+    if want("orologio") {
+        use haiku_desk::app::App;
+        use haiku_orologio::Alarm;
+        // Mondo: l'ora di qui grande e le città d'esempio, come GNOME Orologi.
+        let mut d = new(10);
+        let h = d.time.hour;
+        let at = |min, sec| Time { year: 2026, month: 12, day: 1, hour: h, min, sec };
+        let id = d.open(AppKind::Clock, None);
+        d.settle();
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::clock::Clock) };
+        shot(&mut d, &dir, "orologio");
+        // Si scrive il nome di una città e si sceglie.
+        type_in(&mut d, "s");
+        shot(&mut d, &dir, "orologio_aggiungi");
+        type_in(&mut d, "yd");
+        d.key(Key::Enter, Mods::NONE);
+        // Sveglie: ora, nome, giorni e interruttore.
+        for (at, days, on, name) in [(405, 0x15, true, "Palestra"), (450, 0x1F, true, "Lavoro"), (570, 0x60, false, "")] {
+            c.c.alarms.push(Alarm { at, days, on, name: name.into(), snooze: 10, again: 0 });
+        }
+        let alt = Mods { alt: true, ..Mods::NONE };
+        d.key(Key::Char('2'), alt);
+        shot(&mut d, &dir, "orologio_sveglie");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "orologio_modifica");
+        d.key(Key::Esc, Mods::NONE);
+        // Cronometro con due giri.
+        d.key(Key::Char('3'), alt);
+        d.key(Key::Char(' '), Mods::NONE);
+        for _ in 0..2 {
+            d.settle();
+            d.key(Key::Enter, Mods::NONE);
+        }
+        shot(&mut d, &dir, "orologio_cronometro");
+        // Timer: le durate pronte, poi 5 minuti che corrono.
+        d.key(Key::Char('4'), alt);
+        shot(&mut d, &dir, "orologio_timer_nuovo");
+        d.key(Key::Enter, Mods::NONE);
+        d.set_time(at(31, 15));
+        shot(&mut d, &dir, "orologio_timer");
+        // Una sveglia che suona.
+        c.c.alarms.push(Alarm { at: h as u16 * 60 + 32, days: 0x7F, on: true, name: "Chiamare Anna".into(), snooze: 10, again: 0 });
+        d.set_time(at(32, 0));
+        shot(&mut d, &dir, "orologio_suona");
+    }
+    for (n, k) in [("calendario", AppKind::Calendar), ("posta", AppKind::Mail), ("server", AppKind::Server)] {
         if want(n) {
             let mut d = new(10);
             d.open(k, None);

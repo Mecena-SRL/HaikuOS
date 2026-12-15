@@ -333,6 +333,9 @@ pub struct Desk {
     clip: String,
     /// Promemoria delle app (`Ctx::memo`), per persona: righe `memo` dei tavoli.
     pub memo: String,
+    /// Avvisi a tempo delle app (`Req::Alarms`): app, secondi di qui dal 2000, testo; righe
+    /// `avviso` dei tavoli.
+    pub alarms: Vec<(AppKind, u32, String)>,
     /// Ultimo frame durato (ms), per diagnostica.
     pub frame_ms: u32,
     /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, Dischi), da prendere con `take_external`.
@@ -503,6 +506,7 @@ impl Desk {
             reqs: Vec::new(),
             clip: String::new(),
             memo: String::new(),
+            alarms: Vec::new(),
             frame_ms: 0,
             forma: Forma::scegli(w, Ingressi::default()),
             ingressi: Ingressi::default(),
@@ -1063,7 +1067,8 @@ impl Desk {
             t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1, path);
         }
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
-        t + &self.used_text() + &memo + &self.cfg.text(&self.cfg_def)
+        let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
+        t + &self.used_text() + &memo + &alarms + &self.cfg.text(&self.cfg_def)
     }
 
     /// Tavoli e scelte dell'utente che entra: prendono il posto della sessione di prima (vuoto = da capo).
@@ -1079,6 +1084,7 @@ impl Desk {
         self.mru.clear();
         self.space_names.clear();
         self.memo.clear();
+        self.alarms.clear();
         self.spaces = self.cfg.spaces.max(1);
         self.space = 0;
         self.load_used(None);
@@ -1100,6 +1106,11 @@ impl Desk {
             } else if let Some(r) = l.strip_prefix("memo ") {
                 self.memo += r;
                 self.memo.push('\n');
+            } else if let Some(r) = l.strip_prefix("avviso ") {
+                let mut it = r.splitn(3, ' ');
+                if let (Some(&k), Some(t), Some(s)) = (it.next().and_then(|k| ALL_APPS.get(k.parse::<usize>().ok()?)), it.next().and_then(|t| t.parse().ok()), it.next()) {
+                    self.alarms.push((k, t, s.into()));
+                }
             } else if let Some(r) = l.strip_prefix("foglio ") {
                 let mut it = r.splitn(8, ' ');
                 let v: Vec<i32> = it.by_ref().take(7).filter_map(|x| x.parse().ok()).collect();
@@ -1145,6 +1156,27 @@ impl Desk {
     pub fn add_space(&mut self) {
         if self.spaces < 9 {
             self.spaces += 1;
+            self.scene_ok = false;
+        }
+    }
+
+    /// Avvisi a tempo arrivati (sveglie e timer): si vedono anche ad app chiusa, con «Non
+    /// disturbare» e se uguali a quello di prima (sveglia rimandata). Quelli di più di dieci minuti
+    /// fa (a sistema spento) si lasciano.
+    fn ring_alarms(&mut self) {
+        let t = self.time;
+        let now = (haiku_orologio::days(t.year as i32, t.month, t.day).max(0) as u32 * 86_400) + t.hour * 3600 + t.min * 60 + t.sec;
+        if !self.alarms.iter().any(|a| a.1 <= now) {
+            return;
+        }
+        let (due, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut self.alarms).into_iter().partition(|a| a.1 <= now);
+        self.alarms = rest;
+        for (app, _, s) in due.into_iter().filter(|a| now - a.1 < 600) {
+            let (title, body) = s.split_once(": ").unwrap_or((&s, ""));
+            let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
+            self.toasts.push((n.clone(), self.now));
+            self.notifs.insert(0, n);
+            self.notifs.truncate(30);
             self.scene_ok = false;
         }
     }
@@ -1415,6 +1447,10 @@ impl Desk {
                     }
                 }
                 Req::Restyle => self.restyle(),
+                Req::Alarms(app, v) => {
+                    self.alarms.retain(|a| a.0 != app);
+                    self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s)));
+                }
                 Req::ServerSave(t) => {
                     let (users, rest) = split_users(&t);
                     if let Some(Ok(a)) = users.map(Accounts::decode) {
@@ -1512,7 +1548,8 @@ impl Desk {
         busy |= !self.bounce.is_empty();
         let before = self.toasts.len();
         self.toasts.retain(|t| now.wrapping_sub(t.1) < 4500);
-        busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 400 || now.wrapping_sub(t.1) > 4100);
+        // Fino a un secondo: anche con fotogrammi lenti uno intero cade a scivolata finita.
+        busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 1000 || now.wrapping_sub(t.1) > 4100);
         if matches!(self.overlay, Overlay::Launcher | Overlay::Launchpad | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
             busy = true;
         }
@@ -1528,6 +1565,7 @@ impl Desk {
             }
         }
         any |= !hit.is_empty() && self.overlay != Overlay::None;
+        self.ring_alarms();
         if self.media.cmd != 0 && !self.running(AppKind::Music) {
             self.media.cmd = 0;
         }

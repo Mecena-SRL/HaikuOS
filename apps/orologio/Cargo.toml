@@ -5,8 +5,12 @@ edition = "2021"
 build = "../build.rs"
 publish = false
 
-# Orologio isolato: ora, cronometro e timer fuori dal kernel, finestra 160x240.
+# Orologio isolato col cuore `haiku-orologio` (come GNOME Orologi) che usa anche la scrivania.
 # Si compila con `apps/build.sh`.
+[dependencies]
+haiku-orologio = { path = "../orologiocore" }
+haiku-memcore = { path = "../../memcore" }
+
 [workspace]
 
 [profile.release]
