@@ -18,6 +18,7 @@ pub mod setup;
 pub mod raster;
 pub mod rcache;
 pub mod text;
+pub mod tastierino;
 pub mod theme;
 pub mod app;
 pub mod apps;

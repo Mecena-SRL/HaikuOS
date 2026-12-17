@@ -517,7 +517,8 @@ pub trait App {
     fn selected(&self) -> Option<Id> {
         None
     }
-    /// Il fuoco è in un campo di testo (i tasti non vanno alle scorciatoie a lettera singola).
+    /// Il fuoco è in un campo di testo (i tasti non vanno alle scorciatoie a lettera singola; sul
+    /// telefono a tasti le cifre diventano lettere a tocchi ripetuti, `tastierino.rs`).
     fn typing(&self) -> bool {
         false
     }

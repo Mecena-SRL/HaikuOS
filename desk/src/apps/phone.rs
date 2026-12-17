@@ -16,18 +16,74 @@ pub struct PhoneApp {
     /// 0 tastierino, 1 messaggi.
     pub tab: u8,
     pub peer: Option<String>,
+    /// Conversazione scelta nell'elenco (telefono a tasti).
+    sel: usize,
     pub field: TextField,
     hits: Hits,
 }
 
 impl PhoneApp {
     pub fn new() -> PhoneApp {
-        PhoneApp { phone: Phone::new(SimModem::new()), tab: 0, peer: None, field: TextField::new(""), hits: Hits::default() }
+        PhoneApp { phone: Phone::new(SimModem::new()), tab: 0, peer: None, sel: 0, field: TextField::new(""), hits: Hits::default() }
     }
     fn send(&mut self) {
         let to = self.peer.clone().unwrap_or_else(|| self.phone.dial_buf.clone());
         if self.phone.send_sms(&to, &self.field.text).is_ok() {
             self.field.set("");
+        }
+    }
+}
+
+impl PhoneApp {
+    /// Telefono a tasti (docs/tastierino.md): niente tastierino a schermo, i tasti sono quelli veri.
+    /// ◄ ► cambiano tra Telefono e Messaggi, OK apre o invia, Chiama (verde) compone, C cancella.
+    fn draw_tasti(&mut self, th: &crate::theme::Theme, p: &mut Painter, r: Rect) {
+        let un = self.phone.unread();
+        let (a, b) = ("Telefono", if un > 0 { "Messaggi *" } else { "Messaggi" });
+        for (i, n) in [a, b].iter().enumerate() {
+            let x = r.x + 4 + i as i32 * (r.w - 8) / 2;
+            let w = (r.w - 8) / 2 - 2;
+            let on = self.tab as usize == i;
+            p.rrect(Rect::new(x, r.y + 2, w, th.row_h - 2), 3, if on { th.text } else { th.control });
+            p.text_center(Rect::new(x, r.y + 2, w, th.row_h - 2), th.fs_small, n, if on { th.window } else { th.text }, crate::text::Weight::Medium);
+        }
+        let y = r.y + th.row_h + 8;
+        if self.tab == 0 {
+            let st = match &self.phone.call {
+                CallState::Idle => "Scrivi il numero",
+                CallState::Ringing(_) => "Chiamata in arrivo",
+                CallState::Dialing(_) => "Composizione...",
+                CallState::Active(_) => "In chiamata",
+            };
+            p.text(r.x + 8, y, th.fs_small, st, th.text2);
+            let n = &self.phone.dial_buf;
+            // Il numero lungo scorre: si vedono le ultime cifre, come sul Nokia.
+            let big = th.fs * 3 / 2;
+            let keep = ((r.w - 16) / (big * 6 / 10)).max(4) as usize;
+            let s: String = n.chars().rev().take(keep).collect::<alloc::vec::Vec<_>>().into_iter().rev().collect();
+            p.text(r.x + 8, y + th.fs + 8, big, &s, th.text);
+            p.text(r.x + 8, y + th.fs + big + 20, th.fs_small, if self.phone.call == CallState::Idle { "Chiama: tasto verde" } else { "Fine: tasto rosso" }, th.text3);
+        } else if let Some(peer) = self.peer.clone() {
+            p.text(r.x + 8, y - 4, th.fs, &peer, th.text);
+            let mut yy = y + th.fs + 4;
+            for m in self.phone.thread(&peer).iter().rev().take(3).rev() {
+                let w = r.w - 24;
+                let x = if m.incoming { r.x + 4 } else { r.x + 20 };
+                p.rrect(Rect::new(x, yy, w, th.fs * 2), 4, if m.incoming { th.control } else { th.sel_soft });
+                p.text_fit(x + 5, yy + th.fs / 2, th.fs_small, &m.text, th.text, w - 10, crate::text::Weight::Regular);
+                yy += th.fs * 2 + 3;
+            }
+            let fr = Rect::new(r.x + 4, r.b() - th.row_h - 2, r.w - 8, th.row_h);
+            mini::field(p, th, fr, &self.field.text, "Scrivi il messaggio", true);
+        } else {
+            let peers: alloc::vec::Vec<String> = self.phone.peers().iter().map(|s| s.to_string()).collect();
+            if peers.is_empty() {
+                p.text(r.x + 8, y, th.fs, "Nessun messaggio", th.text3);
+            }
+            for (i, n) in peers.iter().enumerate() {
+                let rr = Rect::new(r.x + 4, y + i as i32 * th.row_h, r.w - 8, th.row_h - 2);
+                mini::row(p, th, rr, n, "", i == self.sel);
+            }
         }
     }
 }
@@ -50,9 +106,15 @@ impl App for PhoneApp {
         self.phone.poll();
         n != self.phone.sms.len() || c != self.phone.call
     }
+    fn typing(&self) -> bool {
+        self.tab == 1 && self.peer.is_some()
+    }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         self.hits.clear();
+        if cx.forma == crate::config::Forma::Tastierino {
+            return self.draw_tasti(&th, p, r);
+        }
         let un = self.phone.unread();
         for (i, n) in ["Telefono", if un > 0 { "Messaggi *" } else { "Messaggi" }].iter().enumerate() {
             self.hits.button(p, &th, Rect::new(r.x + 12 + i as i32 * (r.w - 24) / 2, r.y + 10, (r.w - 24) / 2 - 6, 28), n, self.tab as usize == i, 200 + i as u16);
@@ -116,7 +178,40 @@ impl App for PhoneApp {
             _ => {}
         }
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        // Telefono a tasti: ◄ ► tra Telefono e Messaggi, ▲ ▼ tra le conversazioni, Esc esce dalla
+        // conversazione, Ctrl+Invio è il tasto Chiama.
+        if cx.forma == crate::config::Forma::Tastierino {
+            let writing = self.tab == 1 && self.peer.is_some();
+            match k {
+                Key::Enter if m.ctrl => {
+                    if self.phone.call == CallState::Idle {
+                        let _ = self.phone.call();
+                    } else {
+                        self.phone.hangup();
+                    }
+                    return true;
+                }
+                Key::Left | Key::Right if !writing => {
+                    self.tab = (self.tab + 1) % 2;
+                    return true;
+                }
+                Key::Down | Key::Up if self.tab == 1 && !writing => {
+                    let n = self.phone.peers().len().max(1);
+                    self.sel = if k == Key::Down { (self.sel + 1) % n } else { (self.sel + n - 1) % n };
+                    return true;
+                }
+                Key::Enter if self.tab == 1 && !writing => {
+                    self.peer = self.phone.peers().get(self.sel).map(|s| s.to_string());
+                    return true;
+                }
+                Key::Esc if writing => {
+                    self.peer = None;
+                    return true;
+                }
+                _ => {}
+            }
+        }
         match (self.tab, k) {
             (0, Key::Char(c)) => self.phone.press(c),
             (0, Key::Backspace) => self.phone.backspace(),

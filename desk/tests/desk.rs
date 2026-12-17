@@ -1853,8 +1853,8 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
 #[test]
 fn la_forma_segue_schermo_e_ingressi() {
     use haiku_desk::config::{Forma, Ingressi};
-    let tocco = Ingressi { tocco: true, pad: false, puntatore: false, celle: false };
-    let pad = Ingressi { tocco: false, pad: true, puntatore: false, celle: false };
+    let tocco = Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false };
+    let pad = Ingressi { tocco: false, pad: true, puntatore: false, celle: false, tasti: false };
     // Soglie delle classi di finestra di Android (docs/forme.md); il solo pad fa la console.
     assert_eq!(Forma::scegli(360, tocco), Forma::Telefono);
     assert_eq!(Forma::scegli(768, tocco), Forma::Tablet);
@@ -1896,7 +1896,7 @@ fn sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu() {
     use haiku_desk::config::Ingressi;
     // Telefono a tocco: i verbi dell'app (zona libera) scendono in fondo al foglio, con la parola.
     let mut d = desk(360, 720);
-    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false });
+    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false });
     let img = d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. }))[0];
     let id = d.open(AppKind::Preview, Some(img));
     d.settle();
@@ -1946,7 +1946,7 @@ fn il_terminale_disegna_la_scrivania_a_caratteri() {
     let rows = |d: &Desk| -> Vec<String> { d.celle().unwrap().ch.chunks(80).map(|r| r.iter().collect()).collect() };
     // 640×384 punti = 80×24 celle: la scrivania intera, coi nomi di sempre.
     let mut d = desk(640, 384);
-    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
     assert_eq!(d.forma, Forma::Terminale);
     d.open(AppKind::Files, None);
     d.settle();
@@ -2110,4 +2110,29 @@ fn griglia_like_calc() {
     d.key(Key::F(2), Mods::NONE);
     draw(&mut d);
     assert_eq!(g(&mut d).status(), Some("Invio conferma, Esc annulla · un clic su una cella la aggiunge"));
+}
+
+#[test]
+fn il_telefono_a_tasti_usa_i_tasti_funzione() {
+    use haiku_desk::config::{Forma, Ingressi};
+    use haiku_desk::tastierino::{Tasto, Tastierino};
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    assert_eq!(d.forma, Forma::Tastierino);
+    let mut t = Tastierino::default();
+    let mut press = |d: &mut Desk, t: &mut Tastierino, k: Tasto, ms: u32| {
+        t.testo = d.scrive();
+        for e in t.tasto(k, ms) {
+            d.event(e);
+        }
+    };
+    // Inizio: il tasto sinistro (Menu) apre l'Indice, Indietro lo chiude.
+    press(&mut d, &mut t, Tasto::Sx, 0);
+    assert_eq!(d.overlay, Overlay::Launcher);
+    press(&mut d, &mut t, Tasto::Dx, 10);
+    assert_eq!(d.overlay, Overlay::None);
+    // Il tasto destro dell'inizio è «Rubrica»; il foglio riempie lo schermo senza Orizzonte.
+    press(&mut d, &mut t, Tasto::Dx, 20);
+    assert_eq!(d.active_app(), Some(AppKind::Contacts));
+    assert_eq!(d.work().h, 320 - d.th.bar_h, "niente Orizzonte");
 }

@@ -121,11 +121,11 @@ fn main() {
         let mut d = Desk::new(w, h, scale);
         // HAIKU_TOUCH: schermo a tocco senza mouse (forme tablet e telefono, docs/forme.md).
         if std::env::var("HAIKU_TOUCH").is_ok() {
-            d.set_inputs(haiku_desk::config::Ingressi { tocco: true, pad: false, puntatore: false, celle: false });
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false });
         }
         // HAIKU_PAD: solo pad, come una TV o un palmare (forma console).
         if std::env::var("HAIKU_PAD").is_ok() {
-            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: true, puntatore: false, celle: false });
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: true, puntatore: false, celle: false, tasti: false });
         }
         d.set_time(Time { year: 2026, month: 12, day: 1, hour, min: 30, sec: 0 });
         d.tick(1000);
@@ -281,7 +281,7 @@ fn main() {
         type_in(&mut d, "capoverso");
         shot(&mut d, &dir, "desk_documenti_sostituisci");
         d.key(Key::Esc, Mods::NONE);
-        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
         cells(&mut d, &dir, "terminale_documenti");
     }
     if want("browser") {
@@ -929,7 +929,7 @@ fn main() {
         type_in(&mut d, "tasto");
         shot(&mut d, &dir, "desk_testo_kate_testo");
         // Lo stesso Testo nel terminale: una lettera per cella.
-        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
         cells(&mut d, &dir, "terminale_testo");
         d.key(Key::Esc, Mods::NONE);
         cells(&mut d, &dir, "terminale_testo_cursore");
@@ -1171,10 +1171,29 @@ fn main() {
         d.show(Overlay::Control);
         shot(&mut d, &dir, "telefono_rapide");
     }
+    if want("tastierino") {
+        // Telefono a tasti (docs/tastierino.md): `HAIKU_PAD=1 preview 240 320 DIR tastierino`.
+        let mut d = new(10);
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+        shot(&mut d, &dir, "tastierino_inizio");
+        d.show(Overlay::Launcher);
+        shot(&mut d, &dir, "tastierino_indice");
+        d.overlay = Overlay::None;
+        d.open(AppKind::Phone, None);
+        type_in(&mut d, "3401234567");
+        shot(&mut d, &dir, "tastierino_telefono");
+        d.key(Key::Right, Mods::NONE);
+        shot(&mut d, &dir, "tastierino_messaggi");
+        let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+        d.open(AppKind::Contacts, f);
+        shot(&mut d, &dir, "tastierino_rubrica");
+        d.open_settings("");
+        shot(&mut d, &dir, "tastierino_impostazioni");
+    }
     if want("terminale") {
         // La scrivania intera in caratteri: `preview 640 384 DIR terminale` = 80×24 celle.
         let mut d = new(10);
-        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
         d.open(AppKind::Files, None);
         cells(&mut d, &dir, "terminale");
         // F10 come lo manda un terminale: il ☰ del foglio davanti.

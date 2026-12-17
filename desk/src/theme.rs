@@ -147,6 +147,12 @@ impl Theme {
         self.bar_h = self.bar_h.max(28);
     }
 
+    /// Telefono a tasti: corpo piccolo, righe da 22 punti, intestazione e barra sottili, angoli dritti.
+    pub fn tasti(&mut self) {
+        (self.fs, self.fs_small, self.fs_title, self.radius) = (13, 11, 15, 3);
+        (self.row_h, self.head_h, self.bar_h) = (22, 20, 14);
+    }
+
     /// Terminale: tutto sulla griglia di celle 8×16 (`celle.rs`): un solo corpo, righe, intestazione
     /// e barre alte una cella, angoli dritti.
     pub fn celle(&mut self) {

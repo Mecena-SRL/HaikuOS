@@ -184,6 +184,8 @@ const FOUND: u16 = 3000;
 
 pub struct Settings {
     pub pane: Pane,
+    /// Riga scelta nell'elenco del telefono a tasti.
+    tsel: usize,
     /// Controlli dell'ultimo disegno: zona, id, scelto, riga.
     hits: Vec<(Rect, u16, bool, usize)>,
     /// Cursori: zona, id, valore (0..=1000), riga.
@@ -220,11 +222,63 @@ pub struct Settings {
     pub wizard: usize,
 }
 
+/// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
+const BASE: [&str; 4] = ["Luce", "Sfondo", "Testo", "Lingua"];
+
 impl Settings {
+    /// Valore a parole e id della scelta dopo/prima di quella di adesso (`dir` ±1).
+    fn base(cfg: &Config, riga: usize, dir: i32) -> (&'static str, u16) {
+        let giro = |v: &[(&'static str, u16)], i: usize| v[(i as i32 + dir).rem_euclid(v.len() as i32) as usize];
+        match riga {
+            0 => giro(&[("Segue l'ora", 3), ("Chiara", 1), ("Scura", 2)], match cfg.mode { Mode::Auto => 0, Mode::Light => 1, _ => 2 }),
+            1 => giro(&[("Dinamico", 37), ("Tramonto", 38), ("Tinta", 39)], match cfg.wallpaper { Wallpaper::Dynamic => 0, Wallpaper::Single => 1, _ => 2 }),
+            2 => {
+                let t = if dir > 0 { (cfg.text_pct + 25).min(200) } else { (cfg.text_pct - 25).max(100) };
+                (["100%", "125%", "150%", "175%", "200%"][((t - 100) / 25) as usize], 200 + t as u16)
+            }
+            _ => giro(&[("Italiano", 94), ("English", 95)], (crate::lang::get() == crate::lang::Lang::En) as usize),
+        }
+    }
+
+    fn draw_tasti(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let th = *cx.th;
+        let cfg = *cx.cfg;
+        for (i, nome) in BASE.iter().enumerate() {
+            let rr = Rect::new(r.x + 4, r.y + 4 + i as i32 * (th.row_h + 2), r.w - 8, th.row_h);
+            let on = i == self.tsel;
+            p.rrect(rr, 3, if on { th.text } else { th.control });
+            let ink = if on { th.window } else { th.text };
+            p.text(rr.x + 6, rr.y + (rr.h - th.fs * 5 / 4) / 2, th.fs, tr(nome), ink);
+            let v = if i == 2 { Self::base(&cfg, 2, 0).0 } else { Self::base(&cfg, i, 0).0 };
+            let v = if i == 2 { ["100%", "125%", "150%", "175%", "200%"][((cfg.text_pct - 100) / 25).clamp(0, 4) as usize] } else { tr(v) };
+            let w = p.text_w(th.fs_small, v);
+            p.text(rr.r() - w - 6, rr.y + (rr.h - th.fs_small * 5 / 4) / 2, th.fs_small, v, ink);
+        }
+    }
+
+    fn keys_tasti(&mut self, cx: &mut Ctx, k: Key) -> bool {
+        let n = BASE.len();
+        match k {
+            Key::Down => self.tsel = (self.tsel + 1) % n,
+            Key::Up => self.tsel = (self.tsel + n - 1) % n,
+            Key::Left | Key::Right | Key::Enter => {
+                let (_, id) = Self::base(cx.cfg, self.tsel, if k == Key::Left { -1 } else { 1 });
+                if id >= 200 {
+                    cx.cfg.text_pct = id as i32 - 200;
+                    cx.reqs.push(Req::Restyle);
+                } else {
+                    self.act(cx, id);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 } }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 } }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -1066,6 +1120,9 @@ impl App for Settings {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         self.sync(cx.cfg, cx.def);
+        if cx.forma == Forma::Tastierino {
+            return self.draw_tasti(cx, p, r);
+        }
         let sb = if self.home || r.w < 520 { 0 } else { 210 };
         self.hits.clear();
         if sb > 0 {
@@ -1167,6 +1224,9 @@ impl App for Settings {
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if cx.forma == Forma::Tastierino {
+            return self.keys_tasti(cx, k);
+        }
         let used = self.keys(cx, k, m);
         self.sync(cx.cfg, cx.def);
         used
