@@ -110,7 +110,7 @@ Quarto passo (fatto): senza schermo grafico la scrivania va sulla seriale.
 - Prova: `x86/scripts/test-terminale.sh` (QEMU con `-vga none`, la seriale su un socket, pyte come
   terminale: accesso, Indice, File, F10, ↑ fino in fondo al menu; schermate `build/terminale-*.png`).
 
-Da fare poi: gesti del tocco (Indietro dal bordo, tocco lungo), fuoco ben visibile anche dentro le
+Il telefono ha un suo documento: [telefono.md](telefono.md). Da fare poi: gesti del tocco (Indietro dal bordo, tocco lungo), fuoco ben visibile anche dentro le
 app per la TV, la griglia anche sullo schermo VGA a caratteri.
 
 Prove: `desk/tests/desk.rs` `la_forma_segue_schermo_e_ingressi`,
