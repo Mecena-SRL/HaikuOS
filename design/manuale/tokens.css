@@ -1,0 +1,367 @@
+/* HaikuOS · Carta e luce — generated from tokens.json */
+:root, [data-theme="giorno"] {
+  --carta: #FFFDF8;
+  --carta-incavo: #F3F2EE;
+  --carta-viva: #FFFFFF;
+  --inchiostro: #102139;
+  --inchiostro-2: #515C6D;
+  --inchiostro-3: #646E7C;
+  --inchiostro-spento: #A5AAB0;
+  --linea: #E0E0DF;
+  --linea-forte: #858D96;
+  --sigillo: #CE715A;
+  --sigillo-testo: #A75644;
+  --distintivo: #A75644;
+  --su-distintivo: #FFFFFF;
+  --sabbia: #EFCE8C;
+  --su-sabbia: #102139;
+  --bene: #327963;
+  --bene-testo: #327963;
+  --avviso: #D9A441;
+  --avviso-testo: #8B6721;
+  --pigmento-sabbia: #EFCE8C;
+  --pigmento-lago: #A9CBE6;
+  --pigmento-salvia: #B9D6AC;
+  --pigmento-glicine: #CFC0EA;
+  --pigmento-ardesia: #CCD3DC;
+  --accento-lago: #1F5F8B;
+  --su-accento-lago: #FFFFFF;
+  --accento-salvia: #2F6B4F;
+  --su-accento-salvia: #FFFFFF;
+  --accento-prugna: #6B3F7A;
+  --su-accento-prugna: #FFFFFF;
+  --accento-terracotta: #A8442C;
+  --su-accento-terracotta: #FFFFFF;
+  --accento-ocra: #7A5A12;
+  --su-accento-ocra: #FFFFFF;
+  --accento-ardesia: #3D4A5C;
+  --su-accento-ardesia: #FFFFFF;
+  --cielo-alto: #BFDDEE;
+  --cielo-basso: #EEF2EA;
+  --alone: #9FC3DA;
+  --accento: var(--inchiostro);
+  --su-accento: var(--carta);
+  --fuoco: var(--inchiostro);
+  --velo: rgba(16,33,57,.06);
+  --velo-scelta: rgba(16,33,57,.14);
+  --velo-sotto: rgba(16,33,57,.28);
+  --alone-foglio: 0 10px 28px -6px rgba(159,195,218,.55);
+  --alone-menu: 0 6px 16px -4px rgba(159,195,218,.6);
+  --alone-tessera: 0 2px 6px -2px rgba(159,195,218,.7);
+}
+[data-theme="alba"] {
+  --carta: #FFF8F4;
+  --carta-incavo: #F4EDEB;
+  --carta-viva: #FFFFFF;
+  --inchiostro: #1E2547;
+  --inchiostro-2: #555871;
+  --inchiostro-3: #676A7F;
+  --inchiostro-spento: #A7A5B0;
+  --linea: #E2DDDE;
+  --linea-forte: #888899;
+  --sigillo: #CB6E59;
+  --sigillo-testo: #A45443;
+  --distintivo: #A45443;
+  --su-distintivo: #FFFFFF;
+  --sabbia: #EFCE8C;
+  --su-sabbia: #102139;
+  --bene: #317761;
+  --bene-testo: #317761;
+  --avviso: #D9A441;
+  --avviso-testo: #896520;
+  --pigmento-sabbia: #EFCE8C;
+  --pigmento-lago: #A9CBE6;
+  --pigmento-salvia: #B9D6AC;
+  --pigmento-glicine: #CFC0EA;
+  --pigmento-ardesia: #CCD3DC;
+  --accento-lago: #1F5F8B;
+  --su-accento-lago: #FFFFFF;
+  --accento-salvia: #2F6B4F;
+  --su-accento-salvia: #FFFFFF;
+  --accento-prugna: #6B3F7A;
+  --su-accento-prugna: #FFFFFF;
+  --accento-terracotta: #A8442C;
+  --su-accento-terracotta: #FFFFFF;
+  --accento-ocra: #7A5A12;
+  --su-accento-ocra: #FFFFFF;
+  --accento-ardesia: #3D4A5C;
+  --su-accento-ardesia: #FFFFFF;
+  --cielo-alto: #B8A1D9;
+  --cielo-basso: #F6C7A8;
+  --alone: #F6C7A8;
+  --accento: var(--inchiostro);
+  --su-accento: var(--carta);
+  --fuoco: var(--inchiostro);
+  --velo: rgba(30,37,71,.06);
+  --velo-scelta: rgba(30,37,71,.14);
+  --velo-sotto: rgba(30,37,71,.28);
+  --alone-foglio: 0 10px 28px -6px rgba(246,199,168,.55);
+  --alone-menu: 0 6px 16px -4px rgba(246,199,168,.6);
+  --alone-tessera: 0 2px 6px -2px rgba(246,199,168,.7);
+}
+[data-theme="tramonto"] {
+  --carta: #FFF6EC;
+  --carta-incavo: #F3EBE3;
+  --carta-viva: #FFFFFF;
+  --inchiostro: #102139;
+  --inchiostro-2: #4F5968;
+  --inchiostro-3: #626A77;
+  --inchiostro-spento: #A4A5A8;
+  --linea: #E0DAD5;
+  --linea-forte: #848890;
+  --sigillo: #D9654A;
+  --sigillo-testo: #AD4C37;
+  --distintivo: #AD4C37;
+  --su-distintivo: #FFFFFF;
+  --sabbia: #EFCE8C;
+  --su-sabbia: #102139;
+  --bene: #307560;
+  --bene-testo: #307560;
+  --avviso: #D9A441;
+  --avviso-testo: #87631F;
+  --pigmento-sabbia: #EFCE8C;
+  --pigmento-lago: #A9CBE6;
+  --pigmento-salvia: #B9D6AC;
+  --pigmento-glicine: #CFC0EA;
+  --pigmento-ardesia: #CCD3DC;
+  --accento-lago: #1F5F8B;
+  --su-accento-lago: #FFFFFF;
+  --accento-salvia: #2F6B4F;
+  --su-accento-salvia: #FFFFFF;
+  --accento-prugna: #6B3F7A;
+  --su-accento-prugna: #FFFFFF;
+  --accento-terracotta: #A8442C;
+  --su-accento-terracotta: #FFFFFF;
+  --accento-ocra: #7A5A12;
+  --su-accento-ocra: #FFFFFF;
+  --accento-ardesia: #3D4A5C;
+  --su-accento-ardesia: #FFFFFF;
+  --cielo-alto: #6B4E8C;
+  --cielo-basso: #F29E6B;
+  --alone: #F29E6B;
+  --accento: var(--inchiostro);
+  --su-accento: var(--carta);
+  --fuoco: var(--inchiostro);
+  --velo: rgba(16,33,57,.06);
+  --velo-scelta: rgba(16,33,57,.14);
+  --velo-sotto: rgba(16,33,57,.28);
+  --alone-foglio: 0 10px 28px -6px rgba(242,158,107,.55);
+  --alone-menu: 0 6px 16px -4px rgba(242,158,107,.6);
+  --alone-tessera: 0 2px 6px -2px rgba(242,158,107,.7);
+}
+[data-theme="sera"] {
+  --carta: #F0E2CE;
+  --carta-incavo: #E5D8C7;
+  --carta-viva: #FFFFFF;
+  --inchiostro: #102139;
+  --inchiostro-2: #444E5C;
+  --inchiostro-3: #585F69;
+  --inchiostro-spento: #989694;
+  --linea: #D3C9BB;
+  --linea-forte: #797B7F;
+  --sigillo: #C45A41;
+  --sigillo-testo: #9B4330;
+  --distintivo: #9B4330;
+  --su-distintivo: #FFFFFF;
+  --sabbia: #EFCE8C;
+  --su-sabbia: #102139;
+  --bene: #296956;
+  --bene-testo: #296956;
+  --avviso: #D9A441;
+  --avviso-testo: #795919;
+  --pigmento-sabbia: #EFCE8C;
+  --pigmento-lago: #A9CBE6;
+  --pigmento-salvia: #B9D6AC;
+  --pigmento-glicine: #CFC0EA;
+  --pigmento-ardesia: #CCD3DC;
+  --accento-lago: #1F5F8B;
+  --su-accento-lago: #FFFFFF;
+  --accento-salvia: #2F6B4F;
+  --su-accento-salvia: #FFFFFF;
+  --accento-prugna: #6B3F7A;
+  --su-accento-prugna: #FFFFFF;
+  --accento-terracotta: #A8442C;
+  --su-accento-terracotta: #FFFFFF;
+  --accento-ocra: #7A5A12;
+  --su-accento-ocra: #FFFFFF;
+  --accento-ardesia: #3D4A5C;
+  --su-accento-ardesia: #FFFFFF;
+  --cielo-alto: #1B2A4A;
+  --cielo-basso: #7A5A6E;
+  --alone: #C8906A;
+  --accento: var(--inchiostro);
+  --su-accento: var(--carta);
+  --fuoco: var(--inchiostro);
+  --velo: rgba(16,33,57,.06);
+  --velo-scelta: rgba(16,33,57,.14);
+  --velo-sotto: rgba(16,33,57,.28);
+  --alone-foglio: 0 10px 28px -6px rgba(200,144,106,.55);
+  --alone-menu: 0 6px 16px -4px rgba(200,144,106,.6);
+  --alone-tessera: 0 2px 6px -2px rgba(200,144,106,.7);
+}
+[data-theme="notte"] {
+  --carta: #1A2D4F;
+  --carta-incavo: #273958;
+  --carta-viva: #2E3E5D;
+  --inchiostro: #F7EFE7;
+  --inchiostro-2: #C3C2C3;
+  --inchiostro-3: #A8AAB1;
+  --inchiostro-spento: #59647A;
+  --linea: #374663;
+  --linea-forte: #7B8291;
+  --sigillo: #E88A6F;
+  --sigillo-testo: #EA957C;
+  --distintivo: #E88A6F;
+  --su-distintivo: #1A2D4F;
+  --sabbia: #B8955A;
+  --su-sabbia: #102139;
+  --bene: #7CC4A8;
+  --bene-testo: #7CC4A8;
+  --avviso: #E6B85C;
+  --avviso-testo: #E6B85C;
+  --pigmento-sabbia: #8A6A2E;
+  --pigmento-lago: #3F6A92;
+  --pigmento-salvia: #4D7A4F;
+  --pigmento-glicine: #685A94;
+  --pigmento-ardesia: #56657B;
+  --accento-lago: #8DBEE6;
+  --su-accento-lago: #1A2D4F;
+  --accento-salvia: #94CDA9;
+  --su-accento-salvia: #1A2D4F;
+  --accento-prugna: #CDAEE0;
+  --su-accento-prugna: #1A2D4F;
+  --accento-terracotta: #F0A48C;
+  --su-accento-terracotta: #1A2D4F;
+  --accento-ocra: #E8C26E;
+  --su-accento-ocra: #1A2D4F;
+  --accento-ardesia: #B9C4D2;
+  --su-accento-ardesia: #1A2D4F;
+  --cielo-alto: #0B1426;
+  --cielo-basso: #1B2A4A;
+  --alone: #34507F;
+  --accento: var(--inchiostro);
+  --su-accento: var(--carta);
+  --fuoco: var(--inchiostro);
+  --velo: rgba(247,239,231,.10);
+  --velo-scelta: rgba(247,239,231,.22);
+  --velo-sotto: rgba(11,20,38,.55);
+  --alone-foglio: 0 10px 28px -6px rgba(52,80,127,.8);
+  --alone-menu: 0 6px 16px -4px rgba(52,80,127,.85);
+  --alone-tessera: 0 2px 6px -2px rgba(52,80,127,.9);
+}
+[data-theme="contrasto"] {
+  --carta: #FFFFFF;
+  --carta-incavo: #F3F3F4;
+  --carta-viva: #FFFFFF;
+  --inchiostro: #0A1628;
+  --inchiostro-2: #4A5361;
+  --inchiostro-3: #4A5361;
+  --inchiostro-spento: #90959E;
+  --linea: #B6B9BE;
+  --linea-forte: #69707B;
+  --sigillo: #B5402A;
+  --sigillo-testo: #923220;
+  --distintivo: #923220;
+  --su-distintivo: #FFFFFF;
+  --sabbia: #EFCE8C;
+  --su-sabbia: #102139;
+  --bene: #327A64;
+  --bene-testo: #215C4B;
+  --avviso: #D9A441;
+  --avviso-testo: #6A4D13;
+  --pigmento-sabbia: #EFCE8C;
+  --pigmento-lago: #A9CBE6;
+  --pigmento-salvia: #B9D6AC;
+  --pigmento-glicine: #CFC0EA;
+  --pigmento-ardesia: #CCD3DC;
+  --accento-lago: #1F5F8B;
+  --su-accento-lago: #FFFFFF;
+  --accento-salvia: #2F6B4F;
+  --su-accento-salvia: #FFFFFF;
+  --accento-prugna: #6B3F7A;
+  --su-accento-prugna: #FFFFFF;
+  --accento-terracotta: #A8442C;
+  --su-accento-terracotta: #FFFFFF;
+  --accento-ocra: #7A5A12;
+  --su-accento-ocra: #FFFFFF;
+  --accento-ardesia: #3D4A5C;
+  --su-accento-ardesia: #FFFFFF;
+  --cielo-alto: #BFDDEE;
+  --cielo-basso: #FFFFFF;
+  --alone: #9FC3DA;
+  --accento: var(--inchiostro);
+  --su-accento: var(--carta);
+  --fuoco: var(--inchiostro);
+  --velo: rgba(10,22,40,.06);
+  --velo-scelta: rgba(10,22,40,.14);
+  --velo-sotto: rgba(10,22,40,.28);
+  --alone-foglio: 0 10px 28px -6px rgba(159,195,218,.55);
+  --alone-menu: 0 6px 16px -4px rgba(159,195,218,.6);
+  --alone-tessera: 0 2px 6px -2px rgba(159,195,218,.7);
+}
+:root {
+  --spazio-2: 2px;
+  --spazio-4: 4px;
+  --spazio-8: 8px;
+  --spazio-12: 12px;
+  --spazio-16: 16px;
+  --spazio-24: 24px;
+  --spazio-32: 32px;
+  --spazio-48: 48px;
+  --spazio-64: 64px;
+  --angolo-0: 0px;
+  --angolo-3: 3px;
+  --angolo-6: 6px;
+  --angolo-10: 10px;
+  --angolo-tessera: 22%;
+  --angolo-pillola: 999px;
+  --angolo-tondo: 50%;
+  --durata-passaggio: 80ms;
+  --durata-posa: 120ms;
+  --durata-foglio: 200ms;
+  --durata-luce: 180s;
+  --durata-eco: 3s;
+  --durata-annulla: 8s;
+  --durata-biglietto: 6s;
+  --durata-tenere: 400ms;
+  --misura-riga: 26px;
+  --misura-riga-tocco: 44px;
+  --misura-riga-tasti: 22px;
+  --misura-riga-tv: 48px;
+  --misura-intestazione: 32px;
+  --misura-barra: 26px;
+  --misura-orizzonte: 38px;
+  --misura-bersaglio: 24px;
+  --misura-segno: 16px;
+  --misura-tessera: 48px;
+  --misura-cella: 8px;
+  --font-titoli: "Source Serif 4", "Noto Serif", Georgia, serif;
+  --font-testo: "Atkinson Hyperlegible", "Noto Sans", system-ui, sans-serif;
+  --font-codice: "JetBrains Mono", "Noto Sans Mono", ui-monospace, monospace;
+}
+.scr-display { font-family: var(--font-titoli); font-size: 40px; line-height: 44px; font-weight: 400; }
+.scr-titolo-1 { font-family: var(--font-titoli); font-size: 28px; line-height: 34px; font-weight: 400; }
+.scr-titolo-2 { font-family: var(--font-titoli); font-size: 21px; line-height: 28px; font-weight: 400; }
+.scr-titolo-3 { font-family: var(--font-titoli); font-size: 16px; line-height: 22px; font-weight: 400; }
+.scr-testo { font-family: var(--font-testo); font-size: 13px; line-height: 20px; font-weight: 400; }
+.scr-testo-forte { font-family: var(--font-testo); font-size: 13px; line-height: 20px; font-weight: 700; }
+.scr-nota { font-family: var(--font-testo); font-size: 11px; line-height: 16px; font-weight: 400; }
+.scr-occhiello { font-family: var(--font-testo); font-size: 11px; line-height: 16px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.scr-codice { font-family: var(--font-codice); font-size: 13px; line-height: 20px; font-weight: 400; }
+.tel-display { font-family: var(--font-titoli); font-size: 56px; line-height: 60px; font-weight: 400; }
+.tel-titolo-1 { font-family: var(--font-titoli); font-size: 32px; line-height: 38px; font-weight: 400; }
+.tel-titolo-2 { font-family: var(--font-titoli); font-size: 22px; line-height: 28px; font-weight: 400; }
+.tel-testo { font-family: var(--font-testo); font-size: 16px; line-height: 24px; font-weight: 400; }
+.tel-nota { font-family: var(--font-testo); font-size: 13px; line-height: 18px; font-weight: 400; }
+.tel-occhiello { font-family: var(--font-testo); font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.tas-ora { font-family: var(--font-titoli); font-size: 44px; line-height: 44px; font-weight: 400; }
+.tas-titolo { font-family: var(--font-titoli); font-size: 15px; line-height: 18px; font-weight: 400; }
+.tas-testo { font-family: var(--font-testo); font-size: 13px; line-height: 16px; font-weight: 400; }
+.tas-nota { font-family: var(--font-testo); font-size: 11px; line-height: 14px; font-weight: 400; }
+.tv-titolo-1 { font-family: var(--font-titoli); font-size: 36px; line-height: 44px; font-weight: 400; }
+.tv-titolo-2 { font-family: var(--font-titoli); font-size: 28px; line-height: 34px; font-weight: 400; }
+.tv-testo { font-family: var(--font-testo); font-size: 20px; line-height: 28px; font-weight: 400; }
+.tv-nota { font-family: var(--font-testo); font-size: 16px; line-height: 22px; font-weight: 400; }
+@font-face { font-family: 'Source Serif 4'; src: url('../../fonts/SourceSerif4/SourceSerif4-Regular.ttf'); font-weight: 400; }
+@font-face { font-family: 'Atkinson Hyperlegible'; src: url('../../fonts/AtkinsonHyperlegible/AtkinsonHyperlegible-Regular.ttf'); font-weight: 400; }
+@font-face { font-family: 'JetBrains Mono'; src: url('../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf'); font-weight: 400; }

@@ -6,6 +6,7 @@
 > Il 14/12/2026 Ivan ha approvato le otto scelte sui concetti della scrivania (comandi, tasto destro,
 > Orizzonte, tavoli, sera, assistente, tasti nei giochi, comodità), già scritte in §2-§5. Ricerca su
 > 60 anni di interfacce: Doc «HaikuOS: concetti della scrivania» (<https://claude.ai/artifact/FqQsymXFnvhnBoMhdrP1cu>).
+> Valori, icone, componenti e schermate di ogni forma: [manuale-design.md](manuale-design.md) (17/12/2026).
 > Seguito del 14/12/2026 su intestazione, barre, menu, avvisi e ritagli: Doc «HaikuOS: barre, menu, avvisi e
 > ritagli» (<https://claude.ai/artifact/3iwjnPFadEHevNsCFR4FjM>). Lo stesso giorno Ivan ha approvato le sue sei
 > scelte: terracotta solo per l'attenzione, intestazione ibrida, chiudere = chiude e sigilla, app solo dichiarate,
