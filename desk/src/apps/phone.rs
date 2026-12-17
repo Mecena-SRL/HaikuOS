@@ -193,7 +193,7 @@ impl App for PhoneApp {
                     return true;
                 }
                 Key::Left | Key::Right if !writing => {
-                    self.tab = (self.tab + 1) % 2;
+                    self.tab = (k == Key::Right) as u8;
                     return true;
                 }
                 Key::Down | Key::Up if self.tab == 1 && !writing => {

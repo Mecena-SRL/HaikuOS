@@ -1176,8 +1176,20 @@ fn main() {
         let mut d = new(10);
         d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
         shot(&mut d, &dir, "tastierino_inizio");
+        // Menu a icone (Symbian), a elenco (tasto sinistro), cartella «Altre app» (ultima voce).
         d.show(Overlay::Launcher);
+        for _ in 0..3 { d.key(Key::Right, Mods::NONE); }
         shot(&mut d, &dir, "tastierino_indice");
+        let alt = Mods { alt: true, ..Mods::NONE };
+        d.event(haiku_desk::input::Event::ModsDown(alt));
+        d.event(haiku_desk::input::Event::ModsUp(Mods::NONE));
+        shot(&mut d, &dir, "tastierino_elenco");
+        d.event(haiku_desk::input::Event::ModsDown(alt));
+        d.event(haiku_desk::input::Event::ModsUp(Mods::NONE));
+        for _ in 0..4 { d.key(Key::Left, Mods::NONE); }
+        shot(&mut d, &dir, "tastierino_fondo");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "tastierino_altre");
         d.overlay = Overlay::None;
         d.open(AppKind::Phone, None);
         type_in(&mut d, "3401234567");
@@ -1189,6 +1201,16 @@ fn main() {
         shot(&mut d, &dir, "tastierino_rubrica");
         d.open_settings("");
         shot(&mut d, &dir, "tastierino_impostazioni");
+    }
+    if want("tastierino_app") {
+        // Ogni app sullo schermo del telefono a tasti: serve a scegliere quali stanno nel menu.
+        use haiku_desk::app::ALL_APPS;
+        for (i, k) in ALL_APPS.iter().enumerate() {
+            let mut d = new(10);
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+            d.open(*k, None);
+            shot(&mut d, &dir, &format!("tapp{:02}_{}", i, k.name().replace(' ', "_")));
+        }
     }
     if want("terminale") {
         // La scrivania intera in caratteri: `preview 640 384 DIR terminale` = 80×24 celle.

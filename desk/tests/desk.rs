@@ -2136,3 +2136,35 @@ fn il_telefono_a_tasti_usa_i_tasti_funzione() {
     assert_eq!(d.active_app(), Some(AppKind::Contacts));
     assert_eq!(d.work().h, 320 - d.th.bar_h, "niente Orizzonte");
 }
+
+#[test]
+fn il_menu_del_telefono_a_tasti_ha_le_app_base_e_una_cartella() {
+    use haiku_desk::config::Ingressi;
+    use haiku_desk::tastierino::{Tasto, Tastierino};
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    let mut t = Tastierino::default();
+    let mut press = |d: &mut Desk, k: Tasto| {
+        for e in t.tasto(k, 0) {
+            d.event(e);
+        }
+    };
+    press(&mut d, Tasto::Fine);
+    assert_eq!(d.overlay, Overlay::Launcher);
+    // Il tasto sinistro cambia vista; Su dalla prima voce va a «Altre app» (ultima), OK la apre.
+    assert!(d.cfg.menu_icone);
+    press(&mut d, Tasto::Sx);
+    assert!(!d.cfg.menu_icone);
+    press(&mut d, Tasto::Su);
+    press(&mut d, Tasto::Ok);
+    assert_eq!(d.overlay, Overlay::Launcher, "la cartella è ancora il menu");
+    // Indietro esce dalla cartella, poi chiude il menu.
+    press(&mut d, Tasto::Dx);
+    assert_eq!(d.overlay, Overlay::Launcher);
+    press(&mut d, Tasto::Dx);
+    assert_eq!(d.overlay, Overlay::None);
+    // Le cifre aprono la voce col numero: 3 = Telefono.
+    press(&mut d, Tasto::Fine);
+    press(&mut d, Tasto::Cifra(3));
+    assert_eq!(d.active_app(), Some(AppKind::Phone));
+}
