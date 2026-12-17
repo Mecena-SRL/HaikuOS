@@ -23,6 +23,7 @@ use alloc::vec::Vec;
 use haiku_accounts::{Accounts, Uid};
 
 mod aiuto;
+mod menu_tasti;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AnimKind {
@@ -231,6 +232,8 @@ pub struct Desk {
     pub mods: Mods,
     /// Modificatore premuto da solo: 1 Super (Indice), 2 Alt (☰ del foglio davanti).
     lone: u8,
+    /// Menu del telefono a tasti: dentro la cartella «Altre app».
+    tm_dentro: bool,
     corner_armed: bool,
     /// Ctrl+↓: Mission Control solo con le finestre di un'app (Mac).
     expose: Option<AppKind>,
@@ -431,6 +434,7 @@ impl Desk {
             left: false,
             mods: Mods::NONE,
             lone: 0,
+            tm_dentro: false,
             corner_armed: false,
             expose: None,
             last_click: (0, 0, 0, 0),
@@ -1217,7 +1221,9 @@ impl Desk {
             self.query.set("");
             self.search_sel = 0;
         }
-        if self.overlay == Overlay::Launcher {
+        if self.overlay == Overlay::Launcher && self.forma == Forma::Tastierino {
+            (self.tm_dentro, self.search_sel) = (false, 0);
+        } else if self.overlay == Overlay::Launcher {
             // Prima il documento: l'Indice si apre sui Recenti, o sulle App se non ce ne sono.
             self.launcher_cat = if self.fs.recents.is_empty() { 2 } else { 0 };
         }
@@ -1821,6 +1827,9 @@ impl Desk {
                         return self.indice();
                     }
                     // Alt da solo: il ☰ del foglio davanti, come la barra dei menu di Windows e KDE.
+                    if lone == 2 && !m.alt && self.overlay == Overlay::Launcher && self.forma == Forma::Tastierino {
+                        return self.menu_tasti_vista();
+                    }
                     if lone == 2 && !m.alt && self.overlay == Overlay::None {
                         if let Some(i) = self.top_index() {
                             return self.hamburger(self.wins[i].id);
@@ -2901,6 +2910,10 @@ impl Desk {
         }
         match self.overlay {
             Overlay::Spotlight => return self.search_key(k, m),
+            Overlay::Launcher if self.forma == Forma::Tastierino => {
+                self.menu_tasti_key(k);
+                return;
+            }
             Overlay::Launcher => {
                 // Indice: ←/→ categoria, ↑/↓ voce, Invio apre, Esc torna indietro; scrivere cerca.
                 let n = self.indice_items().len();
@@ -6360,6 +6373,9 @@ impl Desk {
     }
 
     fn paint_launcher(&mut self, p: &mut Painter) {
+        if self.forma == Forma::Tastierino {
+            return self.paint_menu_tasti(p);
+        }
         let th = self.th;
         let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 220).min(1024) as i32, self.cfg.spring);
         let r0 = self.launcher_rect();

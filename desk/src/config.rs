@@ -228,6 +228,8 @@ pub struct Config {
     pub status_pill: bool,
     /// Menu delle applicazioni a categorie (q037, KDE) invece della sola griglia.
     pub launcher_menu: bool,
+    /// Telefono a tasti: menu delle app a icone (griglia) o a elenco.
+    pub menu_icone: bool,
     /// Pulsante "Attività" in alto a sinistra: panoramica con il tasto Super (q043, GNOME).
     pub activities: bool,
     /// Il pulsante chiudi diventa rosso al passaggio (q007).
@@ -449,6 +451,7 @@ impl Config {
             clock_center: true,
             status_pill: true,
             launcher_menu: true,
+            menu_icone: true,
             activities: true,
             close_red: false,
             max_simple: false,
@@ -618,5 +621,5 @@ macro_rules! campi {
 }
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
-    status_pill launcher_menu activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
+    status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
     dynamic_spaces hot_corner full_space search_preview forma left_hand);

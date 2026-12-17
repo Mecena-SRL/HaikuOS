@@ -30,6 +30,23 @@ Le app non sanno che c'è un tastierino: vedono tasti. Dove si scrive lo dice `A
 - Inizio: ora grande, data, **Menu** (Indice) e **Rubrica**; niente file sul fondo.
 - Funziona anche a 128×160 (prova in `preview`).
 
+## Menu delle app (icone o elenco)
+
+Come un Symbian o un Nokia: il menu si apre con Fine o con Menu nell'inizio. **A icone** (griglia di 3
+colonne, 2 sotto i 160 punti) o **a elenco** (numerato); il tasto sinistro passa dall'una all'altra, e la
+scelta si salva (Impostazioni › Menu, `Config::menu_icone`, di base a icone). Croce per muoversi, OK
+apre, Indietro esce, le cifre 1-9 aprono la voce col numero. Nessuna ricerca: sul telefono a tasti si
+sceglie, non si scrive.
+
+Nel menu stanno solo le app che sono state provate una per una a 240×320 (`preview 240 320 DIR
+tastierino_app`): **Messaggi, Rubrica, Telefono, Calendario, Orologio, Calcolatrice, Testo, Foto,
+Musica, Strumenti, Dizionario, Impostazioni**. Le altre (Browser, Posta, File, Anteprima, Documenti,
+Griglia, Scena, Terminale, Server, Dischi, Haiku Studio, Punto, Informazioni) sono nella cartella
+**Altre app**, ultima voce: si aprono lo stesso, ma non sono pensate per quello schermo (tabelle,
+barre di strumenti, diapositive). Ogni app sale dalla cartella al menu quando ha una vista piccola.
+
+![Menu a icone, a elenco, cartella](../design/screens/identity/tastierino-menu.png)
+
 ## App di base
 
 | App | Su schermo piccolo |
@@ -51,7 +68,7 @@ con il primo avvio (lingua, luce, mano, password) già pensato per frecce e OK.
 1. Driver del tastierino nel kernel (matrice di righe e colonne via GPIO o USB HID) → `Tastierino::tasto`.
 2. Impostazioni di base vere: suoneria e volume, luminosità, data e ora, rete, PIN della SIM, Informazioni
    (servono i valori dal kernel).
-3. T9 col Dizionario; Indice con scorciatoie numeriche (1-9) come il menu del Nokia.
+3. T9 col Dizionario; viste piccole per le app della cartella «Altre app» (Posta, File, Browser…).
 4. Messaggi veri col modem (`sim`), notifica di SMS e chiamata in arrivo sulla riga di stato.
 5. Telefono vero: Pi con SIM7600 (`telefono-hardware`), poi un Android con tastiera.
 

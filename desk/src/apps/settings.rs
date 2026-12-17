@@ -223,16 +223,17 @@ pub struct Settings {
 }
 
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
-const BASE: [&str; 4] = ["Luce", "Sfondo", "Testo", "Lingua"];
+const BASE: [&str; 5] = ["Menu", "Luce", "Sfondo", "Testo", "Lingua"];
 
 impl Settings {
     /// Valore a parole e id della scelta dopo/prima di quella di adesso (`dir` ±1).
     fn base(cfg: &Config, riga: usize, dir: i32) -> (&'static str, u16) {
         let giro = |v: &[(&'static str, u16)], i: usize| v[(i as i32 + dir).rem_euclid(v.len() as i32) as usize];
         match riga {
-            0 => giro(&[("Segue l'ora", 3), ("Chiara", 1), ("Scura", 2)], match cfg.mode { Mode::Auto => 0, Mode::Light => 1, _ => 2 }),
-            1 => giro(&[("Dinamico", 37), ("Tramonto", 38), ("Tinta", 39)], match cfg.wallpaper { Wallpaper::Dynamic => 0, Wallpaper::Single => 1, _ => 2 }),
-            2 => {
+            0 => giro(&[("Icone", 170), ("Elenco", 171)], !cfg.menu_icone as usize),
+            1 => giro(&[("Segue l'ora", 3), ("Chiara", 1), ("Scura", 2)], match cfg.mode { Mode::Auto => 0, Mode::Light => 1, _ => 2 }),
+            2 => giro(&[("Dinamico", 37), ("Tramonto", 38), ("Tinta", 39)], match cfg.wallpaper { Wallpaper::Dynamic => 0, Wallpaper::Single => 1, _ => 2 }),
+            3 => {
                 let t = if dir > 0 { (cfg.text_pct + 25).min(200) } else { (cfg.text_pct - 25).max(100) };
                 (["100%", "125%", "150%", "175%", "200%"][((t - 100) / 25) as usize], 200 + t as u16)
             }
@@ -249,8 +250,8 @@ impl Settings {
             p.rrect(rr, 3, if on { th.text } else { th.control });
             let ink = if on { th.window } else { th.text };
             p.text(rr.x + 6, rr.y + (rr.h - th.fs * 5 / 4) / 2, th.fs, tr(nome), ink);
-            let v = if i == 2 { Self::base(&cfg, 2, 0).0 } else { Self::base(&cfg, i, 0).0 };
-            let v = if i == 2 { ["100%", "125%", "150%", "175%", "200%"][((cfg.text_pct - 100) / 25).clamp(0, 4) as usize] } else { tr(v) };
+            let v = Self::base(&cfg, i, 0).0;
+            let v = if i == 3 { ["100%", "125%", "150%", "175%", "200%"][((cfg.text_pct - 100) / 25).clamp(0, 4) as usize] } else { tr(v) };
             let w = p.text_w(th.fs_small, v);
             p.text(rr.r() - w - 6, rr.y + (rr.h - th.fs_small * 5 / 4) / 2, th.fs_small, v, ink);
         }
@@ -404,6 +405,8 @@ impl Settings {
         }
         let c = &mut *cx.cfg;
         match id {
+            170 => c.menu_icone = true,
+            171 => c.menu_icone = false,
             1 => c.mode = Mode::Light,
             2 => c.mode = Mode::Dark,
             3 => c.mode = Mode::Auto,
