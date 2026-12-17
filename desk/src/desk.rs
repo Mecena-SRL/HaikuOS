@@ -536,9 +536,11 @@ impl Desk {
         }
         if self.ingressi.celle {
             self.th.celle();
+        } else if self.ingressi.tasti {
+            self.th.tasti();
         }
         self.cfg.dock_size = dock;
-        let f = if self.cfg.forma == Forma::Auto || self.ingressi.celle { Forma::scegli(self.w, self.ingressi) } else { self.cfg.forma };
+        let f = if self.cfg.forma == Forma::Auto || self.ingressi.celle || self.ingressi.tasti { Forma::scegli(self.w, self.ingressi) } else { self.cfg.forma };
         if f != self.forma {
             self.forma = f;
             self.fit_forma();
@@ -640,6 +642,10 @@ impl Desk {
     pub fn work(&self) -> Rect {
         let top = self.th.bar_h;
         let ds = self.cfg.dock_size + 16;
+        // Telefono a tasti: nessun Orizzonte, il foglio riempie lo schermo; i fogli si cambiano dall'Indice.
+        if self.forma == Forma::Tastierino {
+            return Rect::new(0, top, self.w, self.h - top);
+        }
         match self.cfg.dock {
             DockPos::Left => Rect::new(if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, top, self.w - if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, self.h - top),
             DockPos::Right => Rect::new(0, top, self.w - if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, self.h - top),
@@ -1819,6 +1825,10 @@ impl Desk {
                         if let Some(i) = self.top_index() {
                             return self.hamburger(self.wins[i].id);
                         }
+                        // Telefono a tasti, schermata di inizio: il tasto sinistro è «Menu» (Indice).
+                        if self.forma == Forma::Tastierino {
+                            return self.indice();
+                        }
                     }
                 }
                 if self.overlay == Overlay::Switcher && !m.sup && !m.alt && !m.ctrl {
@@ -2058,6 +2068,15 @@ impl Desk {
             r = r.union(&m);
         }
         r.w + 20
+    }
+
+    /// Dove scrive la persona: serve al telefono a tasti per far funzionare le cifre come lettere.
+    pub fn scrive(&self) -> bool {
+        match self.overlay {
+            Overlay::Launcher | Overlay::Spotlight | Overlay::Lock | Overlay::Admin => true,
+            Overlay::None => self.top_index().is_some_and(|i| self.wins[i].app.typing()),
+            _ => false,
+        }
     }
 
     /// ☰ del foglio `id`: dal clic, da Alt da solo o da Start sul pad (docs/forme.md).
@@ -2708,6 +2727,11 @@ impl Desk {
     pub fn key(&mut self, k: Key, m: Mods) {
         self.scene_ok = false;
         self.ptr_hide = true;
+        // Telefono a tasti, schermata di inizio: il tasto destro è «Rubrica».
+        if self.forma == Forma::Tastierino && k == Key::Esc && self.overlay == Overlay::None && self.top_index().is_none() {
+            self.open(AppKind::Contacts, None);
+            return;
+        }
         if self.overlay == Overlay::Admin {
             return self.admin_key(k, m);
         }
@@ -4358,6 +4382,10 @@ impl Desk {
     // ---------------------------------------------------------------- icone sulla scrivania
 
     fn desk_icons(&self) -> Vec<(Id, Rect)> {
+        // Telefono a tasti: la schermata di inizio è l'ora, senza file sul fondo.
+        if self.forma == Forma::Tastierino {
+            return Vec::new();
+        }
         let items = self.fs.sorted(self.fs.desktop, crate::fs::Sort::Name, false);
         let cell = if self.h < 400 { (64, 60) } else { (92, 86) };
         let top = self.th.bar_h + 12;
@@ -4838,7 +4866,49 @@ impl Desk {
         p.fold(p.dev(f), p.d(hh * 3 / 8), under.as_ref().map(|(r, v)| (*r, &v[..])), flap, mix(th.toolbar, th.text, 80));
     }
 
+    /// Telefono a tasti: una riga sola con le tacche del segnale, l'ora e la batteria (come il Nokia).
+    fn paint_tbar(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let bh = th.bar_h;
+        let fg = if th.dark { rgb(0xF2F2F5) } else { rgb(0x102139) };
+        p.fill(Rect::new(0, 0, self.w, bh), th.glass | 0xFF00_0000);
+        for k in 0..4 {
+            p.fill(Rect::new(4 + k * 4, bh - 3 - (k + 1) * 2, 3, (k + 1) * 2), fg);
+        }
+        let t = format!("{:02}:{:02}", self.time.hour, self.time.min);
+        let w = p.text_w(th.fs_small, &t);
+        p.text(self.w / 2 - w / 2, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, &t, fg);
+        let pct = self.battery.map(|b| format!("{b}%")).unwrap_or_default();
+        let w = p.text_w(th.fs_small, &pct);
+        p.text(self.w - w - 4, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, &pct, fg);
+    }
+
+    /// Telefono a tasti, senza fogli: ora grande, data e i due tasti funzione (Menu, Rubrica).
+    fn paint_tinizio(&mut self, p: &mut Painter) {
+        let th = self.th;
+        let fg = rgb(0x102139);
+        let t = format!("{:02}:{:02}", self.time.hour, self.time.min);
+        let big = th.fs * 4;
+        let w = p.text_w(big, &t);
+        p.text(self.w / 2 - w / 2, self.h / 3, big, &t, fg);
+        let t = &self.time;
+        let d = format!("{} {} {}", WEEKDAYS[weekday(t.year, t.month, t.day)], t.day, MONTHS_LONG[(t.month as usize - 1) % 12]);
+        let w = p.text_w(th.fs, &d);
+        p.text(self.w / 2 - w / 2, self.h / 3 + big * 5 / 4 + 4, th.fs, &d, th.text2);
+        let r = Rect::new(0, self.h - th.row_h, self.w, th.row_h);
+        p.fill(r, th.toolbar);
+        p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
+        let (l, rt) = (crate::lang::tr("Menu"), crate::lang::tr("Rubrica"));
+        let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
+        p.text(6, ty, th.fs + 1, l, th.text);
+        let w = p.text_w(th.fs + 1, rt);
+        p.text(self.w - 6 - w, ty, th.fs + 1, rt, th.text);
+    }
+
     fn paint_bar(&mut self, p: &mut Painter) {
+        if self.forma == Forma::Tastierino {
+            return self.paint_tbar(p);
+        }
         if !self.cfg.global_menu {
             return self.paint_gbar(p);
         }
@@ -4944,6 +5014,12 @@ impl Desk {
     }
 
     fn paint_dock(&mut self, p: &mut Painter) {
+        if self.forma == Forma::Tastierino {
+            if self.top_index().is_none() && self.overlay == Overlay::None {
+                self.paint_tinizio(p);
+            }
+            return;
+        }
         if self.cfg.dock == DockPos::Panel {
             return self.paint_panel(p);
         }

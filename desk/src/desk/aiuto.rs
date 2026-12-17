@@ -50,6 +50,10 @@ impl Desk {
 
     /// Riga in fondo: c'è se l'app ha uno stato.
     fn status_h(&self, i: usize) -> i32 {
+        // Telefono a tasti: la riga è sempre quella dei due tasti funzione.
+        if self.forma == Forma::Tastierino {
+            return self.th.row_h;
+        }
         if self.wins[i].app.status().is_some() {
             self.th.row_h.min(self.th.fs * 2 + 4)
         } else {
@@ -168,6 +172,19 @@ impl Desk {
         p.fill(r, th.toolbar);
         p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
         let ty = r.y + (r.h - fs * 5 / 4) / 2;
+        if self.forma == Forma::Tastierino {
+            // Come sul Nokia: tasto funzione sinistro, OK al centro, tasto funzione destro.
+            let (l, c, d) = if self.overlay != Overlay::None { ("", "Scegli", "Chiudi") } else { ("Menu", "OK", "Indietro") };
+            let fw = Weight::Medium;
+            p.text(r.x + 6, ty, fs + 1, crate::lang::tr(l), th.text);
+            let c = self.wins[i].app.status().unwrap_or(crate::lang::tr(c));
+            let cw = p.text_w(fs, c).min(r.w / 3);
+            p.text_fit(r.cx() - cw / 2, ty, fs, c, th.text2, cw, fw);
+            let dt = crate::lang::tr(d);
+            let dw = p.text_w(fs + 1, dt);
+            p.text(r.r() - 6 - dw, ty, fs + 1, dt, th.text);
+            return;
+        }
         let st = self.wins[i].app.status().unwrap_or("");
         let sw = p.text_w(fs, st).min(r.w / 2 - 10);
         p.text_fit(r.r() - sw - 10, ty, fs, st, th.text2, sw, Weight::Regular);

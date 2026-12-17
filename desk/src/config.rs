@@ -65,6 +65,8 @@ pub enum Forma {
     Console,
     /// Caratteri su un terminale (`celle.rs`): la scrivania intera, una cella 8×16 per lettera.
     Terminale,
+    /// Telefono a tasti (Nokia 3310): schermo piccolo, tastierino, due tasti funzione, croce e OK.
+    Tastierino,
 }
 
 /// Ingressi presenti, detti dal kernel: decidono forma e misure.
@@ -75,11 +77,13 @@ pub struct Ingressi {
     pub puntatore: bool,
     /// Terminale a caratteri: uscita ANSI e tasti del terminale al posto di schermo e tastiera.
     pub celle: bool,
+    /// Tastierino del telefono: cifre, croce, OK, due tasti funzione, Chiama e Fine (`tastierino.rs`).
+    pub tasti: bool,
 }
 
 impl Default for Ingressi {
     fn default() -> Self {
-        Ingressi { tocco: false, pad: false, puntatore: true, celle: false }
+        Ingressi { tocco: false, pad: false, puntatore: true, celle: false, tasti: false }
     }
 }
 
@@ -89,6 +93,8 @@ impl Forma {
     pub fn scegli(w: i32, i: Ingressi) -> Forma {
         if i.celle {
             Forma::Terminale
+        } else if i.tasti && !i.puntatore && !i.tocco {
+            Forma::Tastierino
         } else if i.pad && !i.puntatore && !i.tocco {
             Forma::Console
         } else if w < 600 {
@@ -106,7 +112,7 @@ impl Forma {
     }
 
     pub fn nome(self) -> &'static str {
-        ["Automatica", "Scrivania", "Tablet", "Telefono", "Console", "Terminale"][self as usize]
+        ["Automatica", "Scrivania", "Tablet", "Telefono", "Console", "Terminale", "Tastierino"][self as usize]
     }
 }
 
@@ -566,7 +572,7 @@ num! {
     ButtonStyle [Lights Flat Boxed Large Seal]
     DockPos [Bottom Left Floating Top Panel Right Horizon]
     DockHide [Never Auto Fullscreen Dodge]
-    Forma [Auto Scrivania Tablet Telefono Console Terminale]
+    Forma [Auto Scrivania Tablet Telefono Console Terminale Tastierino]
     Launch [Bounce Progress Dot]
     Switcher [AltTab CmdTab Thumbnails]
     Bar [TopFixed TopAuto BottomPanel]

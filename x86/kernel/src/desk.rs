@@ -93,7 +93,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     let mut d = Desk::new(w, h, scale);
     if fo.is_none() {
-        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
     }
     d.office_store = Some(crate::kfs::carta_write);
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
