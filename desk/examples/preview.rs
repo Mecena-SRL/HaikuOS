@@ -1142,6 +1142,35 @@ fn main() {
         d.open(AppKind::Preview, Some(img));
         shot(&mut d, &dir, "forme_anteprima");
     }
+    if want("telefono") {
+        // Il telefono (docs/telefono.md): `HAIKU_TOUCH=1 preview 360 780 DIR telefono`.
+        let mut d = new(10);
+        shot(&mut d, &dir, "telefono_inizio");
+        d.show(Overlay::Launcher);
+        shot(&mut d, &dir, "telefono_indice");
+        d.type_text("fo");
+        shot(&mut d, &dir, "telefono_cerca");
+        d.show(Overlay::None);
+        d.overlay = Overlay::None;
+        let img = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Image { .. }))[0];
+        d.open(AppKind::Files, None);
+        d.open(AppKind::Editor, None);
+        type_in(&mut d, "Cara Marta,");
+        d.key(Key::Enter, Mods::NONE);
+        type_in(&mut d, "lo stesso foglio, sotto il pollice.");
+        d.open(AppKind::Preview, Some(img));
+        shot(&mut d, &dir, "telefono_app");
+        d.show(Overlay::Switcher);
+        shot(&mut d, &dir, "telefono_fogli");
+        d.overlay = Overlay::None;
+        d.notify(AppKind::Files, "Cestino svuotato", "3 elementi eliminati");
+        d.notify(AppKind::Music, "In riproduzione", "Neve sul lago — Lumen Trio");
+        d.show(Overlay::Notifications);
+        shot(&mut d, &dir, "telefono_avvisi");
+        d.overlay = Overlay::None;
+        d.show(Overlay::Control);
+        shot(&mut d, &dir, "telefono_rapide");
+    }
     if want("terminale") {
         // La scrivania intera in caratteri: `preview 640 384 DIR terminale` = 80×24 celle.
         let mut d = new(10);
