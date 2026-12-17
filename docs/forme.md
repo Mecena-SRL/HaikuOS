@@ -3,6 +3,7 @@
 Ivan (14/12/2026): semplicità, eleganza, modularità e adattabilità tra scrivania, tablet, telefono,
 console e terminale. Documento esteso con tabelle e schema: «HaikuOS: un sistema, cinque forme»
 (Claude Doc). Le sei scelte di gusto sono approvate da Ivan (14/12/2026, tutti i consigli).
+Misure, griglie e composizioni di ogni forma: [manuale-design.md](manuale-design.md) §4 e §8.
 
 ## Regole
 
