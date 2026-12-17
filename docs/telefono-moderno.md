@@ -9,6 +9,9 @@ riscriverlo in chiave moderna per tre taglie. Segue [telefoni-storici.md](telefo
 Le immagini sono bozze disegnate (non ancora la scrivania vera): [piccolo](../design/screens/telefono-moderno/piccolo.png),
 [medio](../design/screens/telefono-moderno/medio.png), [telefono](../design/screens/telefono-moderno/telefono.png),
 [doppio schermo](../design/screens/telefono-moderno/doppio-schermo.png).
+Anteprime di qualità (HTML con i caratteri veri, `anteprime.html`, fotografate a 2×): [piccolo](../design/screens/telefono-moderno/hq-piccolo.png),
+[medio](../design/screens/telefono-moderno/hq-medio.png), [telefono](../design/screens/telefono-moderno/hq-telefono.png),
+[doppio schermo](../design/screens/telefono-moderno/hq-doppio.png).
 
 ## Cosa prendere da chi
 
