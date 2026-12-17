@@ -16,7 +16,7 @@ scrivania, nessun gesto nascosto senza un modo visibile equivalente.
 | Inizio | Il tavolo: sfondo con la luce dell'ora, file e Ritagli sul tavolo (nessuna pagina di icone), barra di sistema in alto, **Orizzonte** in basso | `telefono-inizio.png` |
 | Indice e Cerca | Si apre dal tasto Indice dell'Orizzonte. Il campo Cerca è in cima ma la tastiera sale dal basso; le categorie (Recenti, Nuovo, App, Luoghi, Comandi, Impostazioni) sono una fila scorrevole sotto il pollice; scrivere filtra app, file e comandi | `telefono-indice.png` |
 | App aperta | Il foglio riempie l'area. Intestazione sottile (titolo, ☰, sigillo); i **verbi dell'app** (`App::head`, max 3) scendono in una **barra in fondo** con segno e parola | `telefono-app.png` |
-| Cambio foglio | Linguette dell'Orizzonte (un tocco) o selettore dei fogli (tocco sul tasto Fogli, o scorrere sull'Orizzonte) | `telefono-fogli.png` |
+| Cambio foglio | Linguette dell'Orizzonte (un tocco) o selettore dei fogli (oggi Alt+Tab; tasto Fogli e scorrimento dell'Orizzonte sono da fare, §2) | `telefono-fogli.png` |
 | Avvisi | Foglio del giorno dall'orologio: avvisi (Persone subito, resto agli appuntamenti 9/16/19), calendario, Oggi | `telefono-avvisi.png` |
 | Impostazioni rapide | Pannello dalla zona di stato: volume, luminosità, Wi-Fi, Bluetooth, Modo scuro, Non disturbare, Uso in aereo, media, Impostazioni, Blocca | `telefono-rapide.png` |
 
