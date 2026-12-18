@@ -12,15 +12,15 @@
   const f2 = x => x.toFixed(2).replace('.', ','), fs = x => String(+x.toFixed(2)).replace('.', ',');
   const S = (id, z = 16, forza) => SVG16(segno(id), ` class="s" width="${z}" height="${z}"` + (forza ? ` style="width:${z}px;height:${z}px"` : ''));
   const dim = (svg, z) => svg.replace('<svg ', `<svg width="${z}" height="${z}" `);
-  const tema = el => ((el.dataset.l || el.closest('[data-theme]').dataset.theme) === 'notte' ? 'notte' : 'giorno');
+  const tema = el => (['sera', 'notte'].includes(el.dataset.l || el.closest('[data-theme]').dataset.theme) ? 'notte' : 'giorno');
   const nomeSegno = id => SEGNI.find(s => s[0] === id)[1];
   const LUCI = TOKENS.color.themes;
 
   // ── tavole riempite da dati ────────────────────────────────────────────────────────────
   const FAM = { sabbia: 'Scrivere e file', lago: 'Parlare', salvia: 'Tempo e strumenti', glicine: 'Guardare e giocare', ardesia: 'Sistema' };
   for (const p in FAM) add('#pigmenti', `<div><div class="campione" style="background:linear-gradient(90deg,${val('pigmento-' + p)} 50%,${val('pigmento-' + p, 'notte')} 50%)"></div><b style="display:block;margin-top:6px;font-size:13px">${cap(p)}</b><span class="nota" style="display:block">${FAM[p]}</span><code style="font-size:11px;color:var(--inchiostro-3)">${val('pigmento-' + p)} · ${val('pigmento-' + p, 'notte')}</code></div>`);
-  [['inchiostro', 'Inchiostro', 'carta']].concat(['lago', 'salvia', 'prugna', 'terracotta', 'ocra', 'ardesia'].map(a => ['accento-' + a, cap(a), 'su-accento-' + a])).forEach(([bg, nome, fg]) =>
-    add('#accenti', `<div><div class="titoli" style="height:72px;border-radius:var(--angolo-6);background:${val(bg)};color:${val(fg)};display:grid;place-items:center;font-size:24px">Aa</div><b style="display:block;margin-top:6px;font-size:12px">${nome}${bg === 'inchiostro' ? ' · base' : ''}</b><code style="font-size:11px;color:var(--inchiostro-3)">${val(bg)}</code></div>`));
+  ['luce', 'mare', 'viola', 'ambra', 'rosa', 'inchiostro'].map(a => ['accento-' + a, cap(a), 'su-accento-' + a]).forEach(([bg, nome, fg]) =>
+    add('#accenti', `<div><div class="titoli" style="height:72px;border-radius:var(--angolo-6);background:linear-gradient(90deg,${val(bg)} 50%,${val(bg, 'sera')} 50%);display:grid;grid-template-columns:1fr 1fr;place-items:center;font-size:24px"><span style="color:${val(fg)}">Aa</span><span style="color:${val(fg, 'sera')}">Aa</span></div><b style="display:block;margin-top:6px;font-size:12px">${nome}${bg === 'accento-luce' ? ' · base' : ''}</b><code style="font-size:11px;color:var(--inchiostro-3)">${val(bg)} · ${val(bg, 'sera')}</code></div>`));
   [['alba', 'Alba', '6–9'], ['giorno', 'Giorno', '9–16'], ['tramonto', 'Tramonto', '16–19'], ['sera', 'Sera', '19–6'], ['notte', 'Notte', 'a scelta']].forEach(([l, n, h]) =>
     add('#cieli', `<div><div class="campione" style="height:96px;background:linear-gradient(${val('cielo-alto', l)},${val('cielo-basso', l)});box-shadow:inset 0 -14px 18px -8px ${val('alone', l)}"></div><b style="font-size:12px;display:block;margin-top:6px">${n}</b><span class="nota">${h}</span></div>`));
 
@@ -80,9 +80,8 @@
   }
 
   for (const t of TOKENS.radius.tokens) {
-    const r = t.value === '22%' ? '22%' : t.value === '50%' ? '50%' : t.value === '999px' ? '36px' : t.value;
-    const w = t.value === '50%' || t.value === '22%' ? '72px' : '100%';
-    add('#angoli', `<div class="angolo-c"><div class="forma" style="border-radius:${r};width:${w}"></div><b style="font-size:13px">${{ '22%': 'tessera · 22%', '999px': 'pillola', '50%': 'tondo' }[t.value] || parseInt(t.value) + ' punti'}</b><span class="nota" style="font-size:12px;line-height:16px">${t.usage}</span></div>`);
+    const r = t.value === '999px' ? '36px' : t.value, w = t.value.endsWith('%') ? '72px' : '100%';
+    add('#angoli', `<div class="angolo-c"><div class="forma" style="border-radius:${r};width:${w}"></div><b style="font-size:13px">${{ '26%': 'tessera · 26%', '999px': 'pillola', '50%': 'tondo' }[t.value] || parseInt(t.value) + ' punti'}</b><span class="nota" style="font-size:12px;line-height:16px">${t.usage}</span></div>`);
   }
   for (const [l, n] of [['giorno', 'Giorno'], ['sera', 'Sera'], ['notte', 'Notte']]) add('#livelli', `<div class="livello cielo" data-theme="${l}">
     <div class="foglio hk" style="position:absolute;left:22px;top:22px;width:200px;height:150px"><div class="intestazione"><span class="angolo"></span><div class="linguetta"><span class="titolo" style="font-size:14px">Dietro</span></div></div></div>
@@ -139,25 +138,25 @@
   const tes = id => TESSERE.find(t => t[0] === id);
   add('#tessera-schema', `<div style="display:flex;gap:18px;align-items:flex-start"><svg viewBox="0 0 48 48" width="240" height="240" style="background:var(--carta-incavo);border-radius:4px">
     ${tessera(tes('posta'), TINTE.giorno).replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '')}
-    <rect x="4" y="4" width="40" height="40" rx="9" fill="none" stroke="${val('sigillo')}" stroke-width=".2" stroke-dasharray=".8 .5"/>
-    <rect x="12" y="12" width="24" height="24" fill="none" stroke="${val('accento-lago')}" stroke-width=".2" stroke-dasharray=".8 .5"/>
+    <rect x="4" y="4" width="40" height="40" rx="10.4" fill="none" stroke="${val('sigillo')}" stroke-width=".2" stroke-dasharray=".8 .5"/>
+    <rect x="12" y="12" width="24" height="24" fill="none" stroke="${val('accento-luce')}" stroke-width=".2" stroke-dasharray=".8 .5"/>
     <path d="M0 4H48M0 44H48M4 0V48M44 0V48" stroke="${val('linea-forte')}" stroke-width=".1"/></svg></div>
-    <ol class="dieci" style="margin-top:16px;font-size:13px;line-height:19px"><li><b>Carta 40 su 48</b>, angolo 9 (22%, come il logo), filo di 1.</li><li><b>Segno ×1,5</b> nel quadrato di 24: tratto 2 a 48 punti.</li><li><b>Macchia</b> del pigmento della famiglia, spostata di 0,75 in basso a destra.</li><li><b>Niente</b> sfumature, ombre o lettere.</li></ol>`);
+    <ol class="dieci" style="margin-top:16px;font-size:13px;line-height:19px"><li><b>Tessera piena 40 su 48</b> nel pigmento della famiglia, angolo 26%, senza filo.</li><li><b>Segno ×1,5</b> nel quadrato di 24, bianco (quasi nero di sera): tratto 2 a 48 punti.</li><li><b>Macchia</b> un tono più profonda sotto il tratto, spostata di 0,75 in basso a destra.</li><li><b>Niente</b> sfumature, ombre o lettere.</li></ol>`);
   const FAMS = ['sabbia', 'lago', 'salvia', 'glicine', 'ardesia'];
   for (const p of FAMS) add('#famiglie', `<div class="famiglia"><div class="testa-fam"><i style="background:${val('pigmento-' + p)}"></i>${FAM[p]}</div><div class="voci">${TESSERE.filter(t => t[3] === p).map(t => `<div class="tessera-nome">${dim(tessera(t, TINTE.giorno), 56)}<span>${t[1]}</span></div>`).join('')}</div></div>`);
   for (const t of TESSERE) add('#tessere-notte', `<div class="tessera-nome" style="width:64px;color:var(--inchiostro-2)">${dim(tessera(t, TINTE.notte), 48)}<span style="font-size:11px">${t[1]}</span></div>`);
   add('#tessera-misure', `<div class="tessera-nome">${S('posta', 16)}<span class="nota">16 · segno</span></div>` + [24, 32, 48, 64, 96].map(z => `<div class="tessera-nome">${dim(tessera(tes('posta'), TINTE.giorno), z)}<span class="nota">${z}</span></div>`).join(''));
-  const gioco = (a, b) => `<svg width="72" height="72" viewBox="0 0 48 48"><defs><clipPath id="g${a}"><rect x="4" y="4" width="40" height="40" rx="9"/></clipPath></defs><g clip-path="url(#g${a})">${b}</g><rect x="4" y="4" width="40" height="40" rx="9" fill="none" stroke="#D5D8DC"/></svg>`;
+  const gioco = (a, b) => `<svg width="72" height="72" viewBox="0 0 48 48"><defs><clipPath id="g${a}"><rect x="4" y="4" width="40" height="40" rx="10.4"/></clipPath></defs><g clip-path="url(#g${a})">${b}</g><rect x="4" y="4" width="40" height="40" rx="10.4" fill="none" stroke="#D5D8DC"/></svg>`;
   add('#giochi', `<div class="tessera-nome">${dim(tessera(tes('giochi'), TINTE.giorno), 72)}<span>Giochi</span></div>
-    <div class="tessera-nome">${gioco(1, `<rect width="48" height="48" fill="${val('accento-lago', 'notte')}"/><circle cx="32" cy="17" r="6" fill="${val('sigillo')}"/><path d="M0 34q12-10 24 0t24 0V48H0z" fill="${val('accento-salvia')}"/><path d="M0 40q14-6 28 0t20 0V48H0z" fill="${val('pigmento-salvia')}"/>`)}<span>Esempio</span></div>
+    <div class="tessera-nome">${gioco(1, `<rect width="48" height="48" fill="${val('accento-luce', 'notte')}"/><circle cx="32" cy="17" r="6" fill="${val('sigillo')}"/><path d="M0 34q12-10 24 0t24 0V48H0z" fill="${val('accento-mare')}"/><path d="M0 40q14-6 28 0t20 0V48H0z" fill="${val('pigmento-salvia')}"/>`)}<span>Esempio</span></div>
     <div class="tessera-nome">${gioco(2, `<rect width="48" height="48" fill="${val('inchiostro')}"/><g fill="${val('sabbia')}"><rect x="10" y="12" width="8" height="8" rx="1"/><rect x="20" y="12" width="8" height="8" rx="1"/><rect x="20" y="22" width="8" height="8" rx="1"/></g><g fill="${val('sigillo')}"><rect x="30" y="22" width="8" height="8" rx="1"/><rect x="30" y="32" width="8" height="8" rx="1"/></g><rect x="10" y="32" width="8" height="8" rx="1" fill="${val('pigmento-lago')}"/>`)}<span>Esempio</span></div>`);
-  add('#ospiti', `<div class="tessera-nome"><svg width="72" height="72" viewBox="0 0 48 48"><rect x="4" y="4" width="40" height="40" rx="9" fill="#fff" stroke="#D5D8DC"/><g transform="translate(10.5 10.5) scale(.5625)"><circle cx="24" cy="24" r="22" fill="#3B7DD8"/><path d="M14 30l10-16 10 16z" fill="#fff"/></g><circle cx="38" cy="38" r="7" fill="${val('carta')}" stroke="#D5D8DC"/><g transform="translate(33 33) scale(.625)" fill="none" stroke="${val('inchiostro')}" stroke-linecap="round" stroke-linejoin="round" color="${val('inchiostro')}">${segno('pacchetto')}</g></svg><span>App ospite</span></div>`);
+  add('#ospiti', `<div class="tessera-nome"><svg width="72" height="72" viewBox="0 0 48 48"><rect x="4" y="4" width="40" height="40" rx="10.4" fill="#fff" stroke="#D5D8DC"/><g transform="translate(10.5 10.5) scale(.5625)"><circle cx="24" cy="24" r="22" fill="#3B7DD8"/><path d="M14 30l10-16 10 16z" fill="#fff"/></g><circle cx="38" cy="38" r="7" fill="${val('carta')}" stroke="#D5D8DC"/><g transform="translate(33 33) scale(.625)" fill="none" stroke="${val('inchiostro')}" stroke-linecap="round" stroke-linejoin="round" color="${val('inchiostro')}">${segno('pacchetto')}</g></svg><span>App ospite</span></div>`);
   for (const f of FOGLI) add('#tipi', `<div class="tessera-nome">${dim(foglio(f, TINTE.giorno), 64)}<span style="font-size:12px;line-height:15px">${f[1].replace(' (', '<br><span class="nota">(').replace(/\)$/, ')</span>')}</span></div>`);
   for (const k of CARTELLE) add('#cartelle', `<div class="tessera-nome">${dim(cartella(k, TINTE.giorno), 64)}<span>${k[1]}</span></div>`);
   for (const f of FOGLI) add('#fogli-notte', dim(foglio(f, TINTE.notte), 36));
   for (const k of CARTELLE) add('#fogli-notte', dim(cartella(k, TINTE.notte), 36));
   add('#foglio-misure', `<div class="tessera-nome">${S('testo', 16)}<span class="nota">16 · segno</span></div>` + [24, 32, 48, 64].map(z => `<div class="tessera-nome">${dim(foglio(FOGLI[0], TINTE.giorno), z)}<span class="nota">${z}</span></div>`).join('') +
-    `<div class="tessera-nome"><svg width="96" height="96" viewBox="0 0 48 48"><defs><clipPath id="pf"><path d="${FOGLIO48}"/></clipPath></defs><g clip-path="url(#pf)"><rect width="48" height="48" fill="${val('accento-lago', 'notte')}"/><circle cx="21" cy="21" r="4" fill="${val('sigillo')}"/><path d="M8 36q10-9 20-2t20-2V48H8z" fill="${val('accento-salvia')}"/></g><path d="${FOGLIO48}" fill="none" stroke="#D5D8DC"/><path d="${PIEGA48}" fill="${val('pigmento-glicine')}" stroke="#D5D8DC" stroke-linejoin="round"/></svg><span class="nota">96 · anteprima</span></div>`);
+    `<div class="tessera-nome"><svg width="96" height="96" viewBox="0 0 48 48"><defs><clipPath id="pf"><path d="${FOGLIO48}"/></clipPath></defs><g clip-path="url(#pf)"><rect width="48" height="48" fill="${val('accento-luce', 'notte')}"/><circle cx="21" cy="21" r="4" fill="${val('sigillo')}"/><path d="M8 36q10-9 20-2t20-2V48H8z" fill="${val('accento-mare')}"/></g><path d="${FOGLIO48}" fill="none" stroke="#D5D8DC"/><path d="${PIEGA48}" fill="${val('pigmento-glicine')}" stroke="#D5D8DC" stroke-linejoin="round"/></svg><span class="nota">96 · anteprima</span></div>`);
 
   if ($('#n-colori')) $('#n-colori').textContent = TOKENS.color.tokens.length;
   // ── componenti ────────────────────────────────────────────────────────────────────────
@@ -202,9 +201,9 @@
     put(30, 18, '└' + '─'.repeat(24) + '┘', 8, 15);
     put(0, 23, ' '.repeat(80), 0, 7); put(1, 23, '[Indice]', 0, 7, 1); put(11, 23, '│', 8, 7); put(13, 23, ' Documenti ', 0, 15, 1); put(25, 23, ' Lettera ad Anna ', 8, 7); put(43, 23, ' Musica ', 8, 7); put(61, 23, 'Ctrl+Spazio Indice', 8, 7);
     $('#celle').innerHTML = g.map(r => { let s = '', run = null; for (const c of r) { const k = c.f + ',' + c.b + ',' + c.w; if (!run || run.k !== k) { if (run) s += `<span style="color:${P[run.f]};background:${P[run.b]}${run.w ? ';font-weight:700' : ''}">${run.t}</span>`; run = { k, f: c.f, b: c.b, w: c.w, t: '' }; } run.t += c.c.replace('&', '&amp;').replace('<', '&lt;'); } return s + `<span style="color:${P[run.f]};background:${P[run.b]}${run.w ? ';font-weight:700' : ''}">${run.t}</span>`; }).join('\n');
-    const RUOLI = ['inchiostro', 'sigillo', 'bene', 'avviso', 'lago', 'prugna', 'ottanio', 'incavo', 'inchiostro 3', '', '', '', '', '', '', 'carta'];
+    const RUOLI = ['inchiostro', 'sigillo', 'bene', 'avviso', 'luce', 'viola', 'mare', 'incavo', 'inchiostro 3', '', '', '', '', '', '', 'carta'];
     for (const l of ['giorno', 'notte']) add('#ansi', `<div class="ansi-riga"><span>${cap(l)}</span>${ANSI[l].map((h, i) => `<i style="background:${h};color:${cr(h, '#000000') > cr(h, '#FFFFFF') ? '#000' : '#fff'}">${i}</i>`).join('')}</div>`);
-    add('#ansi', `<p class="didascalia">0 inchiostro · 1 sigillo · 2 bene · 3 avviso · 4 lago (scelta) · 5 prugna · 6 ottanio · 7 carta incavata · 8 inchiostro 3 · 9–14 le stesse più leggibili · 15 carta. Ogni colore di testo regge 4,5:1 sul fondo della sua luce.</p>`);
+    add('#ansi', `<p class="didascalia">0 inchiostro · 1 sigillo · 2 bene · 3 avviso · 4 luce (scelta) · 5 viola · 6 mare · 7 carta incavata · 8 inchiostro 3 · 9–14 le stesse più leggibili · 15 carta. Ogni colore di testo regge 4,5:1 sul fondo della sua luce.</p>`);
   }
 
   // ── scrittura e accessibilità ─────────────────────────────────────────────────────────
@@ -218,7 +217,7 @@
   add('#glossario', '<tr><th>Invece di</th><th>Diciamo</th></tr>' + [['Finestra', 'Foglio'], ['Desktop virtuale, area di lavoro', 'Tavolo'], ['Dock, barra delle applicazioni', 'Orizzonte'], ['Start, Launchpad, menu delle app', 'Indice'], ['Spotlight, ricerca', 'Cerca'],
     ['Widget', 'Ritaglio'], ['Notifica', 'Biglietto'], ['Centro notifiche', 'Diario'], ['Salva', 'si salva da sola · Sigilla una versione'], ['Chiudi (×)', 'Sigillo'], ['Menu hamburger', '☰, si legge «Menu»'], ['Impostazioni rapide', 'Pannello rapido'],
     ['Utente, account', 'Persona'], ['Cartella Home', 'Casa'], ['Download', 'Scaricati'], ['Badge', 'Distintivo'], ['Rubrica (sul tastierino)', 'Contatti, come dappertutto']].map(([a, b]) => `<tr><td style="color:var(--inchiostro-3)">${a}</td><td><b>${b}</b></td></tr>`).join(''));
-  const IMP = [['mostra', 'Contrasto', 'Testo almeno 4,5:1, segni e bordi 3:1, Contrasto alto 7:1.', '204 prove su 6 luci'], ['mouse', 'Bersagli', '24 punti col puntatore, 44 col dito, il fuoco sulla TV.', 'Misure per forma, tavola 06'],
+  const IMP = [['mostra', 'Contrasto', 'Testo almeno 4,5:1, segni e bordi 3:1, Contrasto alto 7:1.', '276 prove su 6 luci'], ['mouse', 'Bersagli', '24 punti col puntatore, 44 col dito, il fuoco sulla TV.', 'Misure per forma, tavola 06'],
     ['tastiera', 'Tastiera dappertutto', 'Tutto si raggiunge con Tab, frecce, Invio ed Esc; il fuoco si vede sempre.', 'Anello di 2 punti, 3:1'], ['etichetta', 'Mai solo colore', 'Ogni stato ha un segno e una parola.', 'Etichette, biglietti, terminale'],
     ['zoom-avanti', 'Testo più grande', 'Fino al 200%: crescono anche righe e bersagli, i fogli scorrono.', 'Nessuna parola tagliata'], ['ferma', 'Movimento ridotto', 'Tutte le durate a zero, niente che scorre da solo.', 'durata-* = 0'],
     ['info', 'Lettore di schermo', 'Ogni segno ha il nome del suo cartellino; l’ordine di lettura è quello del fuoco.', 'Nomi in icone.js'], ['persona', 'Mano sinistra', 'Tasti del mouse scambiati, pollice a sinistra sul telefono.', 'Impostazioni › Persone'],
@@ -227,12 +226,12 @@
   const M = { Deuteranopia: [[.367322, .860646, -.227968], [.280085, .672501, .047413], [-.01182, .04294, .968881]], Protanopia: [[.152286, 1.052583, -.204868], [.114503, .786281, .099216], [-.003882, -.048116, 1.051998]], Tritanopia: [[1.255528, -.076749, -.178779], [-.078411, .930809, .147602], [.004733, .691367, .3039]] };
   const gam = v => { v = Math.min(1, Math.max(0, v)); return Math.round(255 * (v <= .0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - .055)); };
   const sim = (h, m) => { const c = rgb(h).map(lin); return '#' + m.map(r => gam(r[0] * c[0] + r[1] * c[1] + r[2] * c[2]).toString(16).padStart(2, '0')).join(''); };
-  const COL = ['sigillo', 'bene', 'avviso', 'accento-lago', 'inchiostro'];
+  const COL = ['sigillo', 'bene', 'avviso', 'accento-luce', 'inchiostro'];
   add('#daltonismo', `<div class="cvd"><span></span>${COL.map(c => `<span class="nota">${c.replace('accento-', '')}</span>`).join('')}</div>`);
   add('#daltonismo', `<div class="cvd"><span>Normale</span>${COL.map(c => `<i style="background:${val(c)}"></i>`).join('')}</div>`);
   for (const k in M) add('#daltonismo', `<div class="cvd"><span>${k}</span>${COL.map(c => `<i style="background:${sim(val(c), M[k])}"></i>`).join('')}</div>`);
   add('#mappa', '<tr><th>theme.rs</th><th>Oggi</th><th>Token</th><th>Nuovo</th></tr>' + [['window', '#FFFDF8', 'carta'], ['text', '#102139', 'inchiostro'], ['text2', '#646E7C', 'inchiostro-2'], ['text3', '#9CA2A9', 'inchiostro-3'], ['sep', '#E5E5E3', 'linea'],
-    ['control, field', '#FFFFFF', 'carta-viva'], ['(bordo dei controlli)', '—', 'linea-forte'], ['hover', 'inchiostro 14/255', 'velo'], ['sel_soft', 'inchiostro 20/255', 'velo-scelta'], ['seal', '#DE7B63', 'sigillo'], ['red', '#C8553D', 'sigillo-testo'],
+    ['control, field', '#FFFFFF', 'carta-viva'], ['(bordo dei controlli)', '—', 'linea-forte'], ['hover', 'inchiostro 14/255', 'velo'], ['sel_soft', 'inchiostro 20/255', 'accento-velo'], ['seal', '#DE7B63', 'sigillo'], ['red', '#C8553D', 'sigillo-testo'],
     ['yellow', '#D9A441', 'avviso · avviso-testo'], ['green', '#5E9B62', 'bene · bene-testo'], ['shadow', 'alone 110/255', 'alone-foglio · alone-menu'], ['glass, glass_border', 'vetro', 'tolti']].map(([a, b, c]) => {
       const nuovo = c.split(' · ').map(n => n === 'alone-menu' ? '' : n.startsWith('alone') ? (c => `<span style="display:inline-flex;gap:4px;align-items:center;margin-right:8px"><i style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${c}"></i><code>${c.replace(/ /g, '')}</code></span>`)(TOKENS.shadow.tokens.find(t => t.name === n).value.giorno.match(/rgba\([^)]*\)/)[0]) : T(n) ? `<span style="display:inline-flex;gap:4px;align-items:center"><i style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${val(n)};box-shadow:inset 0 0 0 1px rgba(0,0,0,.15)"></i><code>${val(n)}</code></span>` : '').join(' ');
       return `<tr><td><code>${a}</code></td><td>${b[0] === '#' ? `<span style="display:inline-flex;gap:4px;align-items:center"><i style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${b};box-shadow:inset 0 0 0 1px rgba(0,0,0,.15)"></i><code>${b}</code></span>` : `<span class="nota">${b}</span>`}</td><td><b>${c}</b></td><td>${nuovo}</td></tr>`;
