@@ -200,7 +200,8 @@ const SEGNI = [
   ['cuffie', 'Cuffie', 9, '<path d="M2.5 10.5V8a5.5 5.5 0 0 1 11 0v2.5"/><path d="M2.5 10h2v4h-1a1 1 0 0 1-1-1zm11 0h-2v4h1a1 1 0 0 0 1-1z"/>'],
 ];
 
-// Tessere delle app: il segno ingrandito su carta, con la macchia del pigmento della famiglia sotto il tratto.
+// Tessere delle app: tessera piena nel pigmento della famiglia, segno bianco (quasi nero di sera) e sotto il tratto
+// la macchia in un tono più profondo, come una stampa a due passaggi.
 // [id, nome, segno, pigmento, macchia (forme della griglia 16, piene)]
 const TESSERE = [
   ['file', 'File', 'cartella', 'sabbia', '<path d="' + CARTELLA + '"/>'],
@@ -265,26 +266,28 @@ const SVG16 = (inner, extra = '') => '<svg xmlns="http://www.w3.org/2000/svg" vi
 // unità in basso a destra come una stampa a due passaggi.
 function tessera(t, c) {
   const [id, , s, pig, macchia] = t;
-  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect x="4" y="4" width="40" height="40" rx="9" fill="' + c.carta + '" stroke="' + c.bordo + '" stroke-width="1"/>' +
-    '<g transform="translate(12 12) scale(1.5)"><g transform="translate(.5 .5)" fill="' + c[pig] + '" stroke="none">' + macchia + '</g>' +
-    '<g fill="none" stroke="' + c.inchiostro + '" stroke-width="1.333" stroke-linecap="round" stroke-linejoin="round" color="' + c.inchiostro + '"><style>.p{fill:currentColor;stroke:none}.pf{fill:currentColor}.v{stroke-width:2}</style>' + segno(s) + '</g></g></svg>';
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect x="4" y="4" width="40" height="40" rx="10.4" fill="' + c[pig] + '"/>' +
+    '<g transform="translate(12 12) scale(1.5)"><g transform="translate(.5 .5)" fill="' + c.ombra + '" stroke="none">' + macchia + '</g>' +
+    '<g fill="none" stroke="' + c.su + '" stroke-width="1.333" stroke-linecap="round" stroke-linejoin="round" color="' + c.su + '"><style>.p{fill:currentColor;stroke:none}.pf{fill:currentColor}.v{stroke-width:2}</style>' + segno(s) + '</g></g></svg>';
 }
-// Foglio a 48: carta 32×41 con l'angolo piegato di 13 nel pigmento della famiglia, segno ×1,25 al centro.
+// Foglio a 48: carta 32×41 con l'angolo piegato di 13 e il segno ×1,25 nel pigmento della famiglia.
 const FOGLIO48 = 'M9.5 3.5h18l13 13v27a1 1 0 0 1-1 1h-30a1 1 0 0 1-1-1v-39a1 1 0 0 1 1-1z', PIEGA48 = 'M27.5 3.5v11a2 2 0 0 0 2 2h11z';
 function foglio(f, c) {
   const [id, , pig, s] = f;
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="' + FOGLIO48 + '" fill="' + c.carta + '" stroke="' + c.bordo + '"/>' +
     '<path d="' + PIEGA48 + '" fill="' + c[pig] + '" stroke="' + c.bordo + '" stroke-linejoin="round"/>' +
-    '<g transform="translate(14.5 19) scale(1.25)" fill="none" stroke="' + c.inchiostro + '" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" color="' + c.inchiostro + '"><style>.p{fill:currentColor;stroke:none}.pf{fill:currentColor}.v{stroke-width:2}</style>' + segno(s) + '</g></svg>';
+    '<g transform="translate(14.5 19) scale(1.25)" fill="none" stroke="' + c[pig] + '" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" color="' + c[pig] + '"><style>.p{fill:currentColor;stroke:none}.pf{fill:currentColor}.v{stroke-width:2}</style>' + segno(s) + '</g></svg>';
 }
 function cartella(k, c) {
   const [id, , s] = k;
-  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="M4.5 12.5a2 2 0 0 1 2-2h11l4 4h20a2 2 0 0 1 2 2v21a2 2 0 0 1-2 2h-35a2 2 0 0 1-2-2z" fill="' + c.sabbiaScura + '" stroke="' + c.bordo + '"/>' +
-    '<path d="M4.5 18.5a2 2 0 0 1 2-2h35a2 2 0 0 1 2 2v19a2 2 0 0 1-2 2h-35a2 2 0 0 1-2-2z" fill="' + c.sabbia + '" stroke="' + c.bordo + '"/>' +
-    (s ? '<g transform="translate(16 20) scale(1)" fill="none" stroke="' + c.inchiostro + '" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" color="' + c.inchiostro + '" opacity=".85"><style>.p{fill:currentColor;stroke:none}.pf{fill:currentColor}.v{stroke-width:2}</style>' + segno(s) + '</g>' : '') + '</svg>';
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="M4.5 12.5a2 2 0 0 1 2-2h11l4 4h20a2 2 0 0 1 2 2v21a2 2 0 0 1-2 2h-35a2 2 0 0 1-2-2z" fill="' + c.cartellaScura + '"/>' +
+    '<path d="M4.5 18.5a2 2 0 0 1 2-2h35a2 2 0 0 1 2 2v19a2 2 0 0 1-2 2h-35a2 2 0 0 1-2-2z" fill="' + c.cartella + '"/>' +
+    (s ? '<g transform="translate(16 20) scale(1)" fill="none" stroke="rgba(0,0,0,.55)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" color="rgba(0,0,0,.55)"><style>.p{fill:currentColor;stroke:none}.pf{fill:currentColor}.v{stroke-width:2}</style>' + segno(s) + '</g>' : '') + '</svg>';
 }
 const TINTE = {
-  giorno: { carta: '#FFFFFF', bordo: '#D5D8DC', inchiostro: '#102139', sabbia: '#EFCE8C', sabbiaScura: '#E2B868', lago: '#A9CBE6', salvia: '#B9D6AC', glicine: '#CFC0EA', ardesia: '#CCD3DC' },
-  notte: { carta: '#22375C', bordo: '#3A4E72', inchiostro: '#F7EFE7', sabbia: '#B8955A', sabbiaScura: '#8A6A2E', lago: '#3F6A92', salvia: '#4D7A4F', glicine: '#685A94', ardesia: '#56657B' },
+  giorno: { carta: '#FFFFFF', bordo: '#D8D0C4', inchiostro: '#0D1B2E', su: '#FFFFFF', ombra: 'rgba(0,0,0,.2)', cartella: '#F0A73A', cartellaScura: '#C98418',
+    sabbia: '#C97C14', lago: '#2B6FD8', salvia: '#208F5A', glicine: '#7653D6', ardesia: '#5A6A80' },
+  notte: { carta: '#1F232A', bordo: '#3A3F47', inchiostro: '#EEF2F6', su: '#0A0D12', ombra: 'rgba(255,255,255,.3)', cartella: '#F5B83D', cartellaScura: '#B98526',
+    sabbia: '#F5B83D', lago: '#33C8F5', salvia: '#3DDC97', glicine: '#B68CFF', ardesia: '#93A0B2' },
 };
 if (typeof module !== 'undefined') module.exports = { GRUPPI, SEGNI, TESSERE, FOGLI, CARTELLE, TINTE, SVG16, FOGLIO48, PIEGA48, tessera, foglio, cartella, segno };

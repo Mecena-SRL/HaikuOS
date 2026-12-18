@@ -21,54 +21,63 @@ def cerca(a, b, fondi, soglia):
     while f(mix(a, b, hi)) < soglia and hi < 1: hi = min(1, hi + .005)
     return mix(a, b, hi)
 
-# carta, inchiostro, sigillo, alone, cielo alto, cielo basso (docs/carta-e-luce.md §2, desk/src/theme.rs)
+# Carta e luce, più decisa (Ivan 18/12/2026): Carta viva dall'alba al tramonto, Luce di sera e di notte.
+# carta, inchiostro, sigillo, alone, cielo alto, cielo basso, sole (docs/carta-e-luce.md §2)
 LUCI = {
-    'giorno':    ('Giorno 9–16',   '#FFFDF8', '#102139', '#DE7B63', '#9FC3DA', '#BFDDEE', '#EEF2EA'),
-    'alba':      ('Alba 6–9',      '#FFF8F4', '#1E2547', '#DE7B63', '#F6C7A8', '#B8A1D9', '#F6C7A8'),
-    'tramonto':  ('Tramonto 16–19','#FFF6EC', '#102139', '#D9654A', '#F29E6B', '#6B4E8C', '#F29E6B'),
-    'sera':      ('Sera 19–6',     '#F0E2CE', '#102139', '#D9654A', '#C8906A', '#1B2A4A', '#7A5A6E'),
-    'notte':     ('Notte (scuro)', '#1A2D4F', '#F7EFE7', '#E88A6F', '#34507F', '#0B1426', '#1B2A4A'),
-    'contrasto': ('Contrasto alto','#FFFFFF', '#0A1628', '#B5402A', '#9FC3DA', '#BFDDEE', '#FFFFFF'),
+    'giorno':    ('Giorno 9–16',    '#FFFCF7', '#0D1B2E', '#C03A20', '#2B3F5C', '#4F8FDB', '#E6EDF0', '#FFF6DC'),
+    'alba':      ('Alba 6–9',       '#FFFAF6', '#0D1B2E', '#C03A20', '#5A3550', '#A98BE0', '#F7C3A0', '#FFE6CC'),
+    'tramonto':  ('Tramonto 16–19', '#FFF9F2', '#0D1B2E', '#C03A20', '#6E3C1E', '#E9805A', '#FCE6D2', '#FFF0D6'),
+    'sera':      ('Sera 19–6',      '#12161D', '#EEF2F6', '#FF6A4D', '#000000', '#1D1A33', '#0A0D12', '#FF8848'),
+    'notte':     ('Notte (scuro)',  '#0B0E13', '#EEF2F6', '#FF6A4D', '#000000', '#0D1120', '#05070A', '#5B4BC4'),
+    'contrasto': ('Contrasto alto', '#FFFFFF', '#000000', '#A8260E', '#000000', '#4F8FDB', '#E6EDF0', '#FFF6DC'),
 }
-PIGMENTI = {'sabbia': ('#EFCE8C', '#8A6A2E'), 'lago': ('#A9CBE6', '#3F6A92'), 'salvia': ('#B9D6AC', '#4D7A4F'),
-            'glicine': ('#CFC0EA', '#685A94'), 'ardesia': ('#CCD3DC', '#56657B')}
-ACCENTI = {'lago': ('#1F5F8B', '#8DBEE6'), 'salvia': ('#2F6B4F', '#94CDA9'), 'prugna': ('#6B3F7A', '#CDAEE0'),
-           'terracotta': ('#A8442C', '#F0A48C'), 'ocra': ('#7A5A12', '#E8C26E'), 'ardesia': ('#3D4A5C', '#B9C4D2')}
+SCURE = ('sera', 'notte')
+# Prima di #718: i valori di desk/src/theme.rs (carta, inchiostro, sigillo), per la tavola «prima e dopo».
+V1 = {'giorno': ('#FFFDF8', '#102139', '#DE7B63'), 'alba': ('#FFF8F4', '#1E2547', '#DE7B63'), 'tramonto': ('#FFF6EC', '#102139', '#D9654A'),
+      'sera': ('#F0E2CE', '#102139', '#D9654A'), 'notte': ('#1A2D4F', '#F7EFE7', '#E88A6F')}
+PIGMENTI = {'sabbia': ('#C97C14', '#F5B83D'), 'lago': ('#2B6FD8', '#33C8F5'), 'salvia': ('#208F5A', '#3DDC97'),
+            'glicine': ('#7653D6', '#B68CFF'), 'ardesia': ('#5A6A80', '#93A0B2')}
+ACCENTI = {'luce': ('#2B59E8', '#33C8F5'), 'mare': ('#0B7A80', '#2DD4BF'), 'viola': ('#6A45D0', '#B68CFF'),
+           'ambra': ('#A35F00', '#F5B83D'), 'rosa': ('#C2336F', '#FF7AB6'), 'inchiostro': ('#0D1B2E', '#EEF2F6')}
 USO = {
- 'carta': "Fondo dei fogli (finestre), dei menu e dei biglietti. Ci si scrive con `inchiostro`, `inchiostro-2`, `inchiostro-3`.",
- 'carta-incavo': "Fondo incavato: barra laterale, barra degli strumenti, riga in fondo, campi a riposo sul telefono. Regge gli stessi inchiostri della carta.",
- 'carta-viva': "Campi di testo e controlli (di giorno bianco pieno, di notte un tono sopra la carta). Sempre con il bordo `linea-forte`.",
- 'inchiostro': "Testo principale, titoli, segni e tratti delle icone, accento di base, anello del fuoco. Su `carta`, `carta-incavo`, `carta-viva`.",
+ 'carta': "Fondo dei fogli (finestre), dei menu e dei biglietti: carta calda di giorno, quasi nero di sera. Ci si scrive con `inchiostro`, `inchiostro-2`, `inchiostro-3`.",
+ 'carta-incavo': "Fondo incavato: barra laterale, barre, riga in fondo, fumetti ricevuti. Di giorno una carta più calda, di sera un tono sopra la carta. Regge gli stessi inchiostri.",
+ 'carta-viva': "Campi di testo e controlli (di giorno bianco pieno, di sera un tono sopra la carta). Sempre con il bordo `linea-forte`.",
+ 'inchiostro': "Testo principale, titoli, segni e tratti delle icone. Su `carta`, `carta-incavo`, `carta-viva`, e sul cielo solo per l'ora grande e la data.",
  'inchiostro-2': "Testo secondario (sottotitoli, metadati, voci spente da spiegare). Almeno 6:1 su tutte e tre le carte.",
  'inchiostro-3': "Note e suggerimenti (segnaposto, tasti nella riga in fondo, didascalie). Almeno 4,6:1 su tutte e tre le carte: è il tono più chiaro ammesso per il testo.",
  'inchiostro-spento': "Solo controlli spenti (esenti da WCAG 1.4.3): un verbo spento dice sempre perché nel cartellino.",
  'linea': "Filetti di separazione decorativi tra righe e zone. Mai come unico bordo di un controllo.",
  'linea-forte': "Bordo di campi, caselle, interruttori e pulsanti secondari: almeno 3:1 su `carta` e `carta-incavo` (WCAG 1.4.11).",
- 'sigillo': "Terracotta: solo ciò che chiede attenzione (allarme, microfono o fotocamera accesi, penna dell'assistente, app che non risponde). Forme e segni, mai testo. Almeno 3:1 sulle carte.",
+ 'sigillo': "Corallo: solo ciò che chiede attenzione (allarme, microfono o fotocamera accesi, app che non risponde, la × al passaggio). Forme e segni, mai testo. Almeno 3:1 sulle carte.",
  'sigillo-testo': "Parole d'attenzione ed errori sulla carta (almeno 4,6:1). Sempre con un segno accanto, mai solo colore.",
  'distintivo': "Fondo pieno del distintivo d'attenzione (cifra o punto); ci si scrive con `su-distintivo`.",
  'su-distintivo': "Cifra sul `distintivo`.",
  'sabbia': "Evidenziatore del testo, cartelle, terzo verso del logo. Ci si scrive con `su-sabbia`.",
  'su-sabbia': "Testo sulla `sabbia`.",
- 'bene': "Forma di esito riuscito (spunta, barra piena di un'attività finita). Vira verso il blu ed è più scuro del sigillo: si distingue anche per chi non vede il rosso e il verde.",
+ 'bene': "Forma di esito riuscito (spunta, barra piena di un'attività finita). Vira verso il blu: senza rosso e verde il sigillo diventa bruno e il bene grigio-azzurro; di sera è più chiaro del sigillo.",
  'bene-testo': "Parole di esito riuscito sulla carta, sempre con la spunta.",
  'avviso': "Forma di avvertenza (triangolo, batteria bassa). Di giorno solo con un bordo o un segno d'inchiostro sopra.",
  'avviso-testo': "Parole d'avvertenza sulla carta, sempre col triangolo.",
- 'cielo-alto': "Cielo del tavolo in alto: segue l'ora. Solo sfondo, mai sotto il testo.",
+ 'cielo-alto': "Cielo del tavolo in alto: segue l'ora (viola all'alba, blu di giorno, arancio al tramonto, quasi nero di sera). Ci si scrivono solo l'ora grande e la data, d'inchiostro.",
  'cielo-basso': "Cielo del tavolo in basso, verso le colline.",
- 'alone': "Colore dell'alone al posto dell'ombra: foglio davanti, menu, biglietti.",
+ 'cielo-sole': "Bagliore del cielo in alto: il sole di giorno, l'ultima luce di sera, la luna di notte. Solo sfondo.",
+ 'alone': "Colore dell'alone sotto fogli, menu e biglietti: l'ombra presa dall'ora di giorno, nera di sera.",
+ 'accento-testo': "Testo color luce: occhielli, orari, collegamenti, linguetta scelta. Almeno 5,5:1 sulle carte di giorno, 4,5:1 di sera.",
+ 'accento-inverso': "Il verbo color luce sul biglietto rovesciato («Annulla» sull'inchiostro).",
+ 'su-pigmento': "Segno sopra le tessere piene: bianco di giorno, quasi nero di sera.",
 }
-for k in PIGMENTI: USO['pigmento-' + k] = "Seconda tinta delle tessere (icone delle app) e degli angoli dei fogli: famiglia «%s». Mai per testo o controlli." % k
+for k in PIGMENTI: USO['pigmento-' + k] = "Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «%s». Mai per testo o controlli." % k
 for k in ACCENTI:
-    USO['accento-' + k] = "Accento sceglibile «%s» (Impostazioni › Aspetto): selezione piena, pulsante principale, interruttore acceso. Almeno 4,5:1 sulla carta." % k
+    USO['accento-' + k] = "Accento sceglibile «%s»%s (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta." % (k, ', quello di base' if k == 'luce' else '')
     USO['su-accento-' + k] = "Testo e segni sopra `accento-%s`." % k
 
 toni, prove = {}, []
-for n, (nome, carta, ink, seal, halo, c1, c2) in LUCI.items():
+for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
     carta, ink, seal = hx(carta), hx(ink), hx(seal)
-    scuro, alto = n == 'notte', n == 'contrasto'
-    t = {'carta': carta, 'carta-incavo': mix(carta, ink, .06 if scuro else .05),
-         'carta-viva': mix(carta, ink, .09) if scuro else (255, 255, 255), 'inchiostro': ink}
+    scuro, alto = n in SCURE, n == 'contrasto'
+    t = {'carta': carta, 'carta-incavo': mix(carta, ink, .06) if scuro else mix(carta, hx('#7A5A3A'), .1),
+         'carta-viva': mix(carta, ink, .1) if scuro else (255, 255, 255), 'inchiostro': ink}
     G = [t['carta'], t['carta-incavo'], t['carta-viva']]
     t['inchiostro-2'] = cerca(carta, ink, G, 7.0 if alto else 6.0)
     t['inchiostro-3'] = cerca(carta, ink, G, 7.0 if alto else 4.6)
@@ -82,19 +91,23 @@ for n, (nome, carta, ink, seal, halo, c1, c2) in LUCI.items():
     t['su-distintivo'] = max([ink, carta, (255, 255, 255)], key=lambda c: cr(c, t['distintivo']))
     t['sabbia'] = hx('#B8955A' if scuro else '#EFCE8C'); t['su-sabbia'] = hx('#102139')
     if scuro:
-        t['bene'] = hx('#7CC4A8'); t['bene-testo'] = cerca(hx('#7CC4A8'), (216, 243, 232), G, 4.6)
-        t['avviso'] = hx('#E6B85C'); t['avviso-testo'] = cerca(hx('#E6B85C'), (255, 241, 204), G, 4.6)
+        t['bene'] = hx('#3DDC97'); t['bene-testo'] = cerca(hx('#3DDC97'), (216, 243, 232), G, 4.6)
+        t['avviso'] = hx('#F5B83D'); t['avviso-testo'] = cerca(hx('#F5B83D'), (255, 241, 204), G, 4.6)
     else:
-        t['bene'] = cerca(hx('#3E8F75'), hx('#0E3A2E'), G[:2], 4.6)
-        t['bene-testo'] = cerca(hx('#3E8F75'), hx('#0E3A2E'), G, 7.0 if alto else 4.6)
+        t['bene'] = cerca(hx('#0F7A6A'), hx('#0E3A2E'), G[:2], 4.6)
+        t['bene-testo'] = cerca(hx('#0F7A6A'), hx('#0E3A2E'), G, 7.0 if alto else 4.6)
         t['avviso'] = hx('#D9A441'); t['avviso-testo'] = cerca(hx('#D9A441'), hx('#3D2A00'), G, 7.0 if alto else 4.6)
     for k, (chiaro, profondo) in PIGMENTI.items(): t['pigmento-' + k] = hx(profondo if scuro else chiaro)
+    t['su-pigmento'] = (10, 13, 18) if scuro else (255, 255, 255)
     for k, (chiaro, profondo) in ACCENTI.items():
         a = hx(profondo if scuro else chiaro)
-        if not scuro and cr(a, carta) < 4.5: a = cerca(a, ink, [carta], 4.5)
+        if not scuro and cr(a, carta) < (7 if alto else 4.5): a = cerca(a, ink, [carta], 7 if alto else 4.5)
         t['accento-' + k] = a
         t['su-accento-' + k] = max([ink, carta, (255, 255, 255)], key=lambda c: cr(c, a))
-    t['cielo-alto'], t['cielo-basso'], t['alone'] = hx(c1), hx(c2), hx(halo)
+    acc, soglia = t['accento-luce'], 7.0 if alto else 4.6 if scuro else 5.5
+    t['accento-testo'] = acc if min(cr(acc, g) for g in G) >= soglia else cerca(acc, (255, 255, 255) if scuro else ink, G, soglia)
+    t['accento-inverso'] = cerca(acc, (0, 0, 0) if scuro else (255, 255, 255), [ink], 7.0)
+    t['cielo-alto'], t['cielo-basso'], t['cielo-sole'], t['alone'] = hx(c1), hx(c2), hx(sole), hx(halo)
     toni[n] = t
     def prova(fg, bg, soglia, cosa):
         r = cr(t[fg], t[bg]); prove.append((n, fg, bg, r, soglia, cosa))
@@ -109,12 +122,18 @@ for n, (nome, carta, ink, seal, halo, c1, c2) in LUCI.items():
     prova('su-sabbia', 'sabbia', 4.5, 'testo sulla sabbia')
     for k in ACCENTI:
         prova('accento-' + k, 'carta', 3, 'controllo'); prova('su-accento-' + k, 'accento-' + k, 4.5, "testo sull'accento")
+    prova('accento-luce', 'carta-incavo', 3, 'anello del fuoco')
+    for bg in ('carta', 'carta-incavo', 'carta-viva'): prova('accento-testo', bg, testo, 'testo color luce')
+    prova('accento-inverso', 'inchiostro', 4.5, 'verbo sul biglietto rovesciato')
+    for k in PIGMENTI: prova('su-pigmento', 'pigmento-' + k, 3, 'segno sulla tessera')
+    for bg in ('cielo-alto', 'cielo-basso'): prova('inchiostro', bg, 4.5, "ora grande sul cielo")
 
 # Terminale: 16 colori ANSI per la luce del giorno e per la notte (ognuno ≥ 4,5:1 sul fondo, tranne 0, 7, 8, 15)
 def ansi(n):
     t = toni[n]; fondo = t['carta']; scuro = n == 'notte'
-    tinte = ['#C24F35', '#2E7A63', '#9A7114', '#1F5F8B', '#7A4A8A', '#1F6F78']
-    out = [t['inchiostro'] if not scuro else hx('#0B1426')]
+    tinte = (['#FF6A4D', '#3DDC97', '#F5B83D', '#33C8F5', '#B68CFF', '#2DD4BF'] if scuro else
+             ['#C03A20', '#0F7A6A', '#A35F00', '#2B59E8', '#6A45D0', '#0B7A80'])  # sigillo, bene, avviso, luce, viola, mare
+    out = [t['inchiostro'] if not scuro else hx('#05070A')]
     for h in tinte:
         c = hx(h)
         out.append(cerca(c, (255, 255, 255) if scuro else hx('#102139'), [fondo], 4.6) if cr(c, fondo) < 4.6 else c)
@@ -127,7 +146,7 @@ ANSI = {n: ansi(n) for n in ('giorno', 'notte')}
 def vecchi():
     out = {}
     for n in ('giorno', 'alba', 'tramonto', 'sera', 'notte'):
-        _, carta, ink, seal, *_ = LUCI[n]; carta, ink, seal = hx(carta), hx(ink), hx(seal)
+        carta, ink, seal = map(hx, V1[n])
         tono = lambda t: tuple((a * (255 - t) + b * t) // 255 for a, b in zip(carta, ink))
         rgy = ('#E07A63', '#E6B85C', '#7DB383') if n == 'notte' else ('#C8553D', '#D9A441', '#5E9B62')
         out[n] = {'text2': round(cr(tono(165), carta), 2), 'text3': round(cr(tono(105), carta), 2), 'seal': round(cr(seal, carta), 2),
@@ -138,53 +157,60 @@ gba = lambda c: '0x%04X' % ((c[2] >> 3) << 10 | (c[1] >> 3) << 5 | c[0] >> 3)
 
 temi = [{'id': n, 'name': LUCI[n][0]} for n in LUCI]
 colori = [{'name': k, 'value': {n: hs(toni[n][k]) for n in LUCI}, 'usage': USO[k]} for k in toni['giorno']]
-colori.append({'name': 'accento', 'value': '{inchiostro}', 'usage': "Accento di base: l'inchiostro dell'ora. Cambia solo se la persona sceglie un accento."})
-colori.append({'name': 'su-accento', 'value': '{carta}', 'usage': "Testo sopra `accento` (pulsante principale, selezione piena)."})
-colori.append({'name': 'fuoco', 'value': '{inchiostro}', 'usage': "Anello del fuoco da tastiera e pad: 2 punti pieni, staccato 2 punti dal controllo; almeno 3:1 su ogni carta."})
-colori.append({'name': 'velo', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['inchiostro'], '.06' if n != 'notte' else '.10') for n in LUCI}, 'usage': "Passaggio del puntatore su righe e pulsanti quieti."})
-colori.append({'name': 'velo-scelta', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['inchiostro'], '.14' if n != 'notte' else '.22') for n in LUCI}, 'usage': "Selezione non a fuoco (riga scelta in un elenco che non ha il fuoco)."})
-colori.append({'name': 'velo-sotto', 'value': {n: 'rgba(%d,%d,%d,%s)' % ((11, 20, 38, '.55') if n == 'notte' else (*toni[n]['inchiostro'], '.28')) for n in LUCI}, 'usage': "Sotto un foglio che sale e chiede tutta l'attenzione (☰ e domande sul telefono). Mai sulla scrivania."})
+colori.append({'name': 'accento', 'value': '{accento-luce}', 'usage': "Accento di base, la luce: cobalto di giorno, ciano di sera. Cambia se la persona sceglie un altro accento."})
+colori.append({'name': 'su-accento', 'value': '{su-accento-luce}', 'usage': "Testo sopra `accento` (pulsante principale, selezione piena)."})
+colori.append({'name': 'fuoco', 'value': '{accento}', 'usage': "Anello del fuoco da tastiera e pad: 2 punti pieni color luce, staccato 2 punti dal controllo; almeno 3:1 su ogni carta."})
+colori.append({'name': 'accento-velo', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['accento-luce'], '.16' if n in SCURE else '.12') for n in LUCI}, 'usage': "Fondo morbido della cosa scelta: luogo aperto, linguetta attiva, file scelto, scelta rapida spenta al passaggio."})
+colori.append({'name': 'velo', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['inchiostro'], '.10' if n in SCURE else '.06') for n in LUCI}, 'usage': "Passaggio del puntatore su righe e pulsanti quieti."})
+colori.append({'name': 'velo-scelta', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['inchiostro'], '.22' if n in SCURE else '.14') for n in LUCI}, 'usage': "Selezione non a fuoco (riga scelta in un elenco che non ha il fuoco)."})
+colori.append({'name': 'velo-sotto', 'value': {n: 'rgba(%d,%d,%d,%s)' % ((0, 0, 0, '.6') if n in SCURE else (*toni[n]['inchiostro'], '.28')) for n in LUCI}, 'usage': "Sotto un foglio che sale e chiede tutta l'attenzione (☰ e domande sul telefono). Mai sulla scrivania."})
 
 F = lambda f, s, lh, w=400, **k: dict(name=f, fontSize='%dpx' % s, lineHeight='%dpx' % lh, fontWeight=w, **k)
+D = dict(family='titoli', letterSpacing='-0.04em')            # numeri grandi: Inter sottile, stretto
+O = dict(letterSpacing='0.12em', textTransform='uppercase')   # occhiello: maiuscolo spaziato, color luce, con la riga
 tipo = {
- 'fonts': [{'family': 'Source Serif 4', 'file': 'fonts/SourceSerif4-Regular.ttf', 'weight': '400'},
-           {'family': 'Atkinson Hyperlegible', 'file': 'fonts/AtkinsonHyperlegible-Regular.ttf', 'weight': '400'},
-           {'family': 'JetBrains Mono', 'file': 'fonts/JetBrainsMono-Regular.ttf', 'weight': '400'}],
- 'families': {'titoli': '"Source Serif 4", "Noto Serif", Georgia, serif',
-              'testo': '"Atkinson Hyperlegible", "Noto Sans", system-ui, sans-serif',
-              'codice': '"JetBrains Mono", "Noto Sans Mono", ui-monospace, monospace'},
+ 'fonts': [{'family': 'Inter', 'file': 'fonts/Inter-Variable.ttf', 'weight': '100 900'},
+           {'family': 'JetBrains Mono', 'file': 'fonts/JetBrainsMono-Regular.ttf', 'weight': '400'},
+           {'family': 'Source Serif 4', 'file': 'fonts/SourceSerif4-Regular.ttf', 'weight': '400'}],
+ 'families': {'titoli': '"Inter", "Noto Sans", system-ui, sans-serif',
+              'testo': '"Inter", "Noto Sans", system-ui, sans-serif',
+              'codice': '"JetBrains Mono", "Noto Sans Mono", ui-monospace, monospace',
+              'lettura': '"Source Serif 4", "Noto Serif", Georgia, serif'},
  'groups': [
   {'name': 'Scrivania', 'family': 'testo', 'styles': [
-    F('scr-display', 40, 44, family='titoli', usage="Ora e data del Foglio del giorno, numeri grandi.", sample='17:30'),
-    F('scr-titolo-1', 28, 34, family='titoli', usage="Titolo di una pagina (pannello delle Impostazioni, primo avvio).", sample='Aspetto'),
-    F('scr-titolo-2', 21, 28, family='titoli', usage="Titolo di sezione dentro un foglio.", sample='Luce e colore'),
-    F('scr-titolo-3', 16, 22, family='titoli', usage="Titolo del foglio nell'intestazione, titoli dei biglietti.", sample='Leggimi.txt'),
+    F('scr-display', 44, 44, 200, **D, usage="Ora e numeri grandi: ritaglio dell'ora, Foglio del giorno, batteria.", sample='17:16'),
+    F('scr-titolo-1', 26, 32, 600, family='titoli', usage="Titolo di una pagina (pannello delle Impostazioni, primo avvio).", sample='Aspetto'),
+    F('scr-titolo-2', 19, 26, 600, family='titoli', usage="Titolo di sezione dentro un foglio.", sample='Luce e colore'),
+    F('scr-titolo-3', 15, 20, 600, family='titoli', usage="Titolo del foglio nell'intestazione, titoli dei biglietti.", sample='Leggimi.txt'),
     F('scr-testo', 13, 20, usage="Testo dell'interfaccia: voci, etichette, elenchi.", sample='Sposta nel Cestino'),
-    F('scr-testo-forte', 13, 20, 700, usage="Una sola cosa per gruppo: «Apri» in cima al menu, il nome scelto.", sample='Apri'),
+    F('scr-testo-forte', 13, 20, 600, usage="Una sola cosa per gruppo: «Apri» in cima al menu, il nome scelto.", sample='Apri'),
     F('scr-nota', 11, 16, usage="Metadati, tasti, didascalie, riga in fondo.", sample='Ctrl C · Modifica'),
-    F('scr-occhiello', 11, 16, 700, letterSpacing='0.06em', usage="Etichetta in maiuscolo sopra un ritaglio o un gruppo del Foglio del giorno.", sample='OGGI'),
+    F('scr-occhiello', 11, 16, 700, **O, usage="Occhiello sopra un gruppo, un ritaglio o una barra laterale: color luce, con la riga sotto.", sample='Oggi'),
     F('scr-codice', 13, 20, family='codice', usage="Terminale, Testo per il codice, percorsi.", sample='~/Documenti/Leggimi.txt')]},
   {'name': 'Telefono e tablet', 'family': 'testo', 'styles': [
-    F('tel-display', 56, 60, family='titoli', usage="Data o ora grande dell'Inizio del telefono.", sample='Giovedì'),
-    F('tel-titolo-1', 32, 38, family='titoli', usage="Titolo grande dell'app in cima al foglio.", sample='Contatti'),
-    F('tel-titolo-2', 22, 28, family='titoli', usage="Titolo di sezione e dei ritagli.", sample='Anna, 18:00'),
-    F('tel-testo', 16, 24, usage="Testo delle righe e dei pulsanti.", sample='Chiama'),
+    F('tel-display', 104, 100, 200, **D, usage="L'ora grande dell'Inizio, sul cielo.", sample='17:16'),
+    F('tel-titolo-1', 30, 36, 600, family='titoli', usage="Titolo grande dell'app in cima al foglio.", sample='Contatti'),
+    F('tel-titolo-2', 20, 26, 600, family='titoli', usage="Titolo di sezione e dei ritagli.", sample='Anna Bianchi'),
+    F('tel-testo', 16, 22, usage="Testo delle righe, dei fumetti e dei pulsanti.", sample='Chiama'),
     F('tel-nota', 13, 18, usage="Seconda riga, metadati.", sample='339 123 4567'),
-    F('tel-occhiello', 12, 16, 700, letterSpacing='0.06em', usage="Etichetta dei ritagli.", sample='MUSICA')]},
+    F('tel-occhiello', 11, 16, 700, **O, usage="Occhiello dei ritagli e dei gruppi.", sample='Musica')]},
   {'name': 'Tastierino', 'family': 'testo', 'styles': [
-    F('tas-ora', 44, 44, family='titoli', usage="Ora dello standby a 240×320.", sample='10:30'),
-    F('tas-titolo', 15, 18, family='titoli', usage="Titolo della schermata.", sample='Messaggi'),
+    F('tas-ora', 48, 48, 300, **D, usage="Ora dello standby a 240×320 (300: più sottile non regge i pixel).", sample='10:30'),
+    F('tas-titolo', 15, 18, 600, family='titoli', usage="Titolo della schermata.", sample='Messaggi'),
     F('tas-testo', 13, 16, usage="Righe e tasti funzione.", sample='Indietro'),
     F('tas-nota', 11, 14, usage="Seconda riga e barra di stato.", sample='Anna · 18:00')]},
   {'name': 'TV e console', 'family': 'testo', 'styles': [
-    F('tv-titolo-1', 36, 44, family='titoli', usage="Titolo a tre metri (base 960×540).", sample='Giochi'),
-    F('tv-titolo-2', 28, 34, family='titoli', usage="Sezione.", sample='Recenti'),
+    F('tv-display', 96, 96, 200, **D, usage="Ora e numeri a tre metri.", sample='21:30'),
+    F('tv-titolo-1', 36, 44, 600, family='titoli', usage="Titolo a tre metri (base 960×540).", sample='Giochi'),
+    F('tv-titolo-2', 28, 34, 600, family='titoli', usage="Sezione.", sample='Recenti'),
     F('tv-testo', 20, 28, usage="Voci col fuoco.", sample='Riprendi'),
     F('tv-nota', 16, 22, usage="Riga dei tasti del pad.", sample='A Scegli · B Indietro')]},
+  {'name': 'Lettura', 'family': 'lettura', 'styles': [
+    F('let-testo', 17, 28, usage="Solo dentro i documenti (Documenti, Anteprima, Dizionario): le grazie per leggere a lungo, mai nell'interfaccia.", sample='Vecchio stagno, una rana salta dentro')]},
  ]}
 def lista(pref, d, uso): return [{'name': pref + k, 'value': v, 'usage': uso[k] if isinstance(uso, dict) else uso} for k, v in d.items()]
 tokens = {
- 'name': 'HaikuOS · Carta e luce', 'version': 1,
+ 'name': 'HaikuOS · Carta e luce', 'version': 2,
  'color': {'themes': temi, 'tokens': colori}, 'type': tipo,
  'spacing': {'tokens': [
    {'name': 'spazio-2', 'value': '2px', 'usage': "Tra segno e distintivo; scarto dell'anello del fuoco."},
@@ -198,16 +224,19 @@ tokens = {
    {'name': 'spazio-64', 'value': '64px', 'usage': 'Margini delle tavole e delle pagine larghe.'}]},
  'radius': {'tokens': [
    {'name': 'angolo-0', 'value': '0px', 'usage': 'Terminale (celle) e linguette che toccano un bordo.'},
-   {'name': 'angolo-3', 'value': '3px', 'usage': 'Tastierino, etichette, tasti disegnati, celle scelte.'},
-   {'name': 'angolo-6', 'value': '6px', 'usage': 'Il foglio: finestre, menu, campi, pulsanti, biglietti. Angolo canonico di Carta e luce.'},
-   {'name': 'angolo-10', 'value': '10px', 'usage': 'Ritagli e fogli che salgono dal basso, solo nelle forme a tocco.'},
-   {'name': 'angolo-tessera', 'value': '22%', 'usage': 'Tessera delle app: lo stesso angolo del logo.'},
-   {'name': 'angolo-pillola', 'value': '999px', 'usage': 'Solo Cerca, interruttori ed etichette.'},
-   {'name': 'angolo-tondo', 'value': '50%', 'usage': 'Solo il sigillo, gli avatar e i punti.'}]},
+   {'name': 'angolo-3', 'value': '3px', 'usage': 'Tastierino, tasti disegnati, celle scelte, cartellini.'},
+   {'name': 'angolo-6', 'value': '6px', 'usage': 'I controlli: pulsanti, campi, voci di menu, righe scelte, segmenti, file.'},
+   {'name': 'angolo-10', 'value': '10px', 'usage': 'Il foglio: finestre, menu, domande, Indice.'},
+   {'name': 'angolo-14', 'value': '14px', 'usage': 'Biglietti, ritagli, carte del telefono e fogli che salgono dal basso.'},
+   {'name': 'angolo-18', 'value': '18px', 'usage': "Fumetti dei messaggi (l'angolo verso chi parla resta 6)."},
+   {'name': 'angolo-tessera', 'value': '26%', 'usage': 'Tessera delle app.'},
+   {'name': 'angolo-pillola', 'value': '999px', 'usage': 'Cerca, campo del messaggio, interruttori ed etichette.'},
+   {'name': 'angolo-tondo', 'value': '50%', 'usage': 'La × del foglio, Invia, avatar e punti.'}]},
  'shadow': {'tokens': [
-   {'name': 'alone-foglio', 'value': {n: '0 10px 28px -6px rgba(%d,%d,%d,%s)' % (*toni[n]['alone'], '.55' if n != 'notte' else '.8') for n in LUCI}, 'usage': "Il foglio davanti: alone dell'ora, mai un'ombra nera."},
-   {'name': 'alone-menu', 'value': {n: '0 6px 16px -4px rgba(%d,%d,%d,%s)' % (*toni[n]['alone'], '.6' if n != 'notte' else '.85') for n in LUCI}, 'usage': 'Menu, cartellini, biglietti e Cerca.'},
-   {'name': 'alone-tessera', 'value': {n: '0 2px 6px -2px rgba(%d,%d,%d,%s)' % (*toni[n]['alone'], '.7' if n != 'notte' else '.9') for n in LUCI}, 'usage': 'Tessere delle app e ritagli posati sul tavolo.'}]},
+   {'name': 'alone-foglio', 'value': {n: '0 24px 48px -24px rgba(0,0,0,.9)' if n in SCURE else '0 18px 40px -18px rgba(%d,%d,%d,.42)' % toni[n]['alone'] for n in LUCI}, 'usage': "Il foglio, la domanda e l'Indice: ombra presa dall'ora di giorno, nera di sera."},
+   {'name': 'alone-menu', 'value': {n: '0 12px 28px -10px rgba(0,0,0,.85)' if n in SCURE else '0 10px 24px -8px rgba(%d,%d,%d,.32)' % toni[n]['alone'] for n in LUCI}, 'usage': 'Menu, cartellini, biglietti e Cerca.'},
+   {'name': 'alone-tessera', 'value': {n: '0 2px 6px -2px rgba(0,0,0,.6)' if n in SCURE else '0 2px 6px -2px rgba(%d,%d,%d,.3)' % toni[n]['alone'] for n in LUCI}, 'usage': 'Tessere delle app e ritagli posati sul tavolo.'},
+   {'name': 'bagliore', 'value': {n: '0 0 0 2px #%02X%02X%02X' % toni[n]['accento-luce'] if n == 'contrasto' else ('0 0 0 1px #%02X%02X%02X, 0 0 16px rgba(%d,%d,%d,.45)' if n in SCURE else '0 0 0 1px rgba(%d,%d,%d,.55), 0 0 0 4px rgba(%d,%d,%d,.14)') % (toni[n]['accento-luce'] * 2) for n in LUCI}, 'usage': "Il foglio davanti: un filo color luce, che di sera si accende in un bagliore. Uno solo per schermo."}]},
  'durata': {'note': "Il movimento è quasi fermo: niente rimbalzi; con «Riduci il movimento» tutto vale 0.", 'tokens': [
    {'name': 'durata-passaggio', 'value': '80ms', 'usage': 'Velo al passaggio del puntatore.'},
    {'name': 'durata-posa', 'value': '120ms', 'usage': 'Il foglio si posa (apertura, chiusura, riduzione).'},
@@ -252,7 +281,7 @@ for g in tipo['groups']:
         fam = s.get('family', g['family'])
         righe.append('.%s { font-family: var(--font-%s); font-size: %s; line-height: %s; font-weight: %s;%s }' % (
             s['name'], fam, s['fontSize'], s['lineHeight'], s['fontWeight'],
-            ' letter-spacing: %s; text-transform: uppercase;' % s['letterSpacing'] if 'letterSpacing' in s else ''))
+            (' letter-spacing: %s;' % s['letterSpacing'] if 'letterSpacing' in s else '') + (' text-transform: uppercase;' if 'textTransform' in s else '')))
 for f in tipo['fonts']:
     righe.append("@font-face { font-family: '%s'; src: url('../../fonts/%s/%s'); font-weight: %s; }" % (
         f['family'], f['file'].split('/')[1].split('-')[0], f['file'].split('/')[1], f['weight']))

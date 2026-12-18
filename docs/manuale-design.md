@@ -2,6 +2,8 @@
 
 Il manuale dice com'è fatto ogni pezzo visibile di HaikuOS: colori, caratteri, spazi, angoli, movimento, icone, componenti e schermate, in tutte le forme (scrivania, telefono, tablet, tastierino, Game Boy, TV e console, terminale). Nasce per il telefono e vale anche per la scrivania, che lo adotta un passo alla volta (§11).
 
+**Seconda versione, 18 dicembre 2026: più decisa.** Chiara di giorno, Luce di sera: dall'alba al tramonto la carta è chiara e calda e la luce è cobalto; dalle 19 alle 6 la carta si fa quasi nera e la luce si accende di ciano. Forme, caratteri (Inter) e posti sono gli stessi a ogni ora.
+
 Le 29 tavole in `design/manuale/tavole/` sono la versione da guardare; questo testo è la versione da consultare. Quando i due non vanno d'accordo, vince la fonte da cui nascono entrambi:
 
 | File | Cosa tiene |
@@ -21,11 +23,11 @@ Lo stesso manuale si sfoglia anche come design system, con i componenti dal vivo
 
 Valgono per ogni pixel, in ogni forma. Se due regole sembrano in conflitto, vince il principio più in alto.
 
-1. **Carta e luce.** Fogli di carta su un tavolo. Carta, inchiostro e sigillo non cambiano mai; la luce segue l'ora e porta con sé il cielo e gli aloni.
+1. **Carta e luce.** Fogli su un tavolo, sotto la luce dell'ora: carta calda e cielo dall'alba al tramonto, la Luce scura e accesa di sera. Forme, nomi e posti non cambiano mai.
 2. **Familiare, un livello sopra.** Il gesto resta quello che conosci (tasto destro, Ctrl+Z, ×, Super); cambia quello che succede. Ogni gesto nuovo ha sempre anche quello classico.
 3. **L'app dichiara, il sistema disegna.** Ogni app dice verbi, avvisi e ritagli come dati; intestazione, menu, barre, avvisi e Cerca li disegna il sistema, uguali dappertutto.
 4. **Parole con pochi segni.** Nelle barre segno e parola, nei menu quasi solo parole. Un segno da solo ha sempre il suo nome nel cartellino.
-5. **Il terracotta chiede.** Il sigillo è il solo colore forte e vuol dire «guarda qui»: allarme, sensore acceso, app ferma. Mai solo colore: anche forma e parola.
+5. **Due colori parlano.** La luce (cobalto, ciano di sera) dice «scelto, qui c'è il fuoco». Il sigillo (corallo) dice «guarda qui»: allarme, sensore acceso, app ferma. Mai solo colore: anche forma e parola.
 6. **Una grammatica, sei forme.** Conferma, Indietro, Menu, Cerca, Sistema: dal tastierino al terminale cambiano le misure, non i nomi né i posti.
 7. **Leggero.** Ogni disegno si calcola una volta e torna dalla cache. Niente trasparenze continue, niente ombre ricalcolate, numeri interi.
 
@@ -33,20 +35,20 @@ Valgono per ogni pixel, in ogni forma. Se due regole sembrano in conflitto, vinc
 
 ![Tavolozza](../design/manuale/tavole/02-colori.png)
 
-**Quattro colori fissi** fanno l'identità: `carta` (#FFFDF8, mai bianco puro), `inchiostro` (#102139, blu notte, mai nero), `sigillo` (#CE715A, solo l'attenzione), `sabbia` (#EFCE8C, evidenziatore e cartelle).
-**Cinque pigmenti** dicono la famiglia di un'app sulle tessere e sugli angoli dei file: sabbia (scrivere e file), lago (parlare), salvia (tempo e strumenti), glicine (guardare e giocare), ardesia (sistema).
-**L'accento** colora pulsante principale, scelta e interruttori: di base è l'inchiostro, e se ne possono scegliere altri sei (lago, salvia, prugna, terracotta, ocra, ardesia). Ognuno ha il suo testo sopra (`su-accento-*`) che regge 4,5:1.
+**Quattro nomi fanno l'identità**, ognuno con la voce del giorno e quella della sera: `carta` (#FFFCF7 · #12161D), `inchiostro` (#0D1B2E · #EEF2F6), la **luce** `accento` (cobalto #2B59E8 · ciano #33C8F5: scelta, fuoco, pulsante principale, occhielli) e il `sigillo` (corallo #C03A20 · #FF6A4D, solo l'attenzione). La `sabbia` (#EFCE8C) resta per evidenziatore e cartelle.
+**Cinque pigmenti** riempiono le tessere e dicono la famiglia di un'app: sabbia (scrivere e file), lago (parlare), salvia (tempo e strumenti), glicine (guardare e giocare), ardesia (sistema).
+**L'accento** di base è la luce; se ne possono scegliere altri cinque (mare, viola, ambra, rosa, inchiostro). Ognuno ha il suo testo sopra (`su-accento-*`) che regge 4,5:1; per le parole color luce c'è `accento-testo`.
 
 ### 2.1 Le sei luci
 
 | Luce | Quando | Carattere |
 |---|---|---|
-| Alba | 6–9 | carta rosata, cielo dal lilla alla pesca |
-| Giorno | 9–16 | carta calda, cielo azzurro (la luce di riferimento) |
-| Tramonto | 16–19 | carta più calda, cielo dal prugna all'arancio |
-| Sera | 19–6 | carta ambrata, cielo dal blu notte al malva; l'inchiostro resta scuro |
-| Notte | scelta | carta blu notte, inchiostro color carta |
-| Contrasto alto | scelta | carta bianca, inchiostro più scuro, ogni testo almeno 7:1 |
+| Alba | 6–9 | Carta viva: carta chiara, cielo dal lilla alla pesca |
+| Giorno | 9–16 | Carta viva: carta calda, cielo azzurro pieno, luce cobalto (la luce di riferimento) |
+| Tramonto | 16–19 | Carta viva: carta più calda, cielo dall'arancio alla crema |
+| Sera | 19–6 | Luce: carta quasi nera, inchiostro chiaro, luce ciano, un sole arancio basso nel cielo |
+| Notte | scelta | Luce più scura, cielo blu notte con un velo viola |
+| Contrasto alto | scelta | carta bianca, inchiostro nero, ogni testo almeno 7:1 |
 
 Ogni luce dà gli stessi nomi con valori suoi; tra due luci c'è una dissolvenza di tre minuti (`durata-luce`). Le app usano solo i nomi, mai un valore.
 
@@ -54,28 +56,28 @@ Ogni luce dà gli stessi nomi con valori suoi; tra due luci c'è una dissolvenza
 
 ### 2.2 Regole d'uso
 
-- **Il cielo sta solo dietro ai fogli.** Sul cielo non si scrive: ogni testo sta su carta, carta incavata o carta viva. (Prova fatta: sulla TV di sera l'inchiostro sul cielo prugna non si leggeva.)
+- **Il cielo sta solo dietro ai fogli.** Sul cielo si scrivono solo l'ora grande e la data dell'Inizio, in inchiostro (almeno 4,5:1 in ogni luce); ogni altro testo sta su carta, carta incavata o carta viva.
 - **Carta** per il contenuto, **carta incavata** per ciò che sta attorno (barra laterale, strumenti, riga in fondo, Orizzonte), **carta viva** per ciò che si scrive o si preme (campi, pulsanti).
 - **Tre inchiostri**: `inchiostro` per il testo, `inchiostro-2` per ciò che accompagna, `inchiostro-3` per metadati e date. `inchiostro-spento` (sotto soglia apposta) solo per ciò che non si può usare.
-- **Velo** (`velo`, `velo-scelta`) per passaggio e scelta morbida: un velo d'inchiostro, non un colore nuovo. **Velo sotto** quando un foglio sale dal basso.
+- **Velo** (`velo`) al passaggio: un velo d'inchiostro, non un colore nuovo. **Scelta morbida** (`accento-velo`): un velo di luce con le parole in `accento-testo`. **Velo sotto** quando un foglio sale dal basso.
 - **Sigillo** solo come forma (chiudi, allarme, distintivo che serve te); come testo si usa `sigillo-testo`. Stessa cosa per `avviso`/`avviso-testo` e `bene`/`bene-testo`.
-- **Fuoco** sempre d'inchiostro (`fuoco`), mai d'accento: deve vedersi anche se l'accento è chiaro.
+- **Fuoco** di luce (`fuoco` = `accento`): anello pieno di 2 punti; di sera con il `bagliore`. Ogni accento sceglibile regge almeno 3:1 su carta e carta incavata, quindi l'anello si vede sempre.
 
 ### 2.3 La prova del contrasto
 
-Ogni coppia che il manuale usa è misurata in ogni luce (WCAG 2.2): testo almeno 4,5:1, segni, bordi e forme almeno 3:1, Contrasto alto 7:1. **204 prove, 0 fallite** (`prova-contrasto.md`, rigenerata da `colori.py`).
+Ogni coppia che il manuale usa è misurata in ogni luce (WCAG 2.2): testo almeno 4,5:1, segni, bordi e forme almeno 3:1, Contrasto alto 7:1. **276 prove, 0 fallite** (`prova-contrasto.md`, rigenerata da `colori.py`).
 
 Cinque colori del codice di oggi (`desk/src/theme.rs`) non passavano sulla carta del giorno e sono corretti:
 
 | Ruolo | Oggi | Rapporto | Nuovo | Rapporto |
 |---|---|---|---|---|
-| Note, date, metadati | `text3` #9CA2A9 | 2,53 | `inchiostro-3` #646E7C | 5,08 |
-| Sigillo come forma | `seal` #DE7B63 | 2,90 | `sigillo` #CE715A | 3,37 |
-| Testo d'errore | `red` #C8553D | 4,28 | `sigillo-testo` #A75644 | 5,09 |
-| Testo d'avviso | `yellow` #D9A441 | 2,21 | `avviso-testo` #8B6721 | 5,09 |
-| Testo «fatto» | `green` #5E9B62 | 3,26 | `bene-testo` #327963 | 5,10 |
+| Note, date, metadati | `text3` #9CA2A9 | 2,53 | `inchiostro-3` #636A75 | 5,33 |
+| Sigillo come forma | `seal` #DE7B63 | 2,90 | `sigillo` #C03A20 | 5,31 |
+| Testo d'errore | `red` #C8553D | 4,28 | `sigillo-testo` #C03A20 | 5,31 |
+| Testo d'avviso | `yellow` #D9A441 | 2,21 | `avviso-testo` #88641F | 5,28 |
+| Testo «fatto» | `green` #5E9B62 | 3,26 | `bene-testo` #0F7768 | 5,32 |
 
-`bene` è volutamente più scuro del sigillo: senza rosso e verde (deuteranopia) i due si distinguono per chiarezza (§10).
+`bene` vira verso il blu: senza rosso e verde (deuteranopia) il sigillo diventa bruno e il bene grigio-azzurro, e i due si distinguono (§10).
 
 ![Prova del contrasto](../design/manuale/tavole/04-contrasto.png)
 
@@ -85,55 +87,60 @@ Valori di Giorno, Sera, Notte e Contrasto alto; Alba e Tramonto sono in `tokens.
 
 | Nome | Giorno | Sera | Notte | Contrasto alto | Uso |
 |---|---|---|---|---|---|
-| `carta` | #FFFDF8 | #F0E2CE | #1A2D4F | #FFFFFF | Fondo dei fogli (finestre), dei menu e dei biglietti. Ci si scrive con `inchiostro`, `inchiostro-2`, `inchiostro-3`. |
-| `carta-incavo` | #F3F2EE | #E5D8C7 | #273958 | #F3F3F4 | Fondo incavato: barra laterale, barra degli strumenti, riga in fondo, campi a riposo sul telefono. Regge gli stessi inchiostri della carta. |
-| `carta-viva` | #FFFFFF | #FFFFFF | #2E3E5D | #FFFFFF | Campi di testo e controlli (di giorno bianco pieno, di notte un tono sopra la carta). Sempre con il bordo `linea-forte`. |
-| `inchiostro` | #102139 | #102139 | #F7EFE7 | #0A1628 | Testo principale, titoli, segni e tratti delle icone, accento di base, anello del fuoco. Su `carta`, `carta-incavo`, `carta-viva`. |
-| `inchiostro-2` | #515C6D | #444E5C | #C3C2C3 | #4A5361 | Testo secondario (sottotitoli, metadati, voci spente da spiegare). Almeno 6:1 su tutte e tre le carte. |
-| `inchiostro-3` | #646E7C | #585F69 | #A8AAB1 | #4A5361 | Note e suggerimenti (segnaposto, tasti nella riga in fondo, didascalie). Almeno 4,6:1 su tutte e tre le carte: è il tono più chiaro ammesso per il testo. |
-| `inchiostro-spento` | #A5AAB0 | #989694 | #59647A | #90959E | Solo controlli spenti (esenti da WCAG 1.4.3): un verbo spento dice sempre perché nel cartellino. |
-| `linea` | #E0E0DF | #D3C9BB | #374663 | #B6B9BE | Filetti di separazione decorativi tra righe e zone. Mai come unico bordo di un controllo. |
-| `linea-forte` | #858D96 | #797B7F | #7B8291 | #69707B | Bordo di campi, caselle, interruttori e pulsanti secondari: almeno 3:1 su `carta` e `carta-incavo` (WCAG 1.4.11). |
-| `sigillo` | #CE715A | #C45A41 | #E88A6F | #B5402A | Terracotta: solo ciò che chiede attenzione (allarme, microfono o fotocamera accesi, penna dell'assistente, app che non risponde). Forme e segni, mai testo. Almeno 3:1 sulle carte. |
-| `sigillo-testo` | #A75644 | #9B4330 | #EA957C | #923220 | Parole d'attenzione ed errori sulla carta (almeno 4,6:1). Sempre con un segno accanto, mai solo colore. |
-| `distintivo` | #A75644 | #9B4330 | #E88A6F | #923220 | Fondo pieno del distintivo d'attenzione (cifra o punto); ci si scrive con `su-distintivo`. |
-| `su-distintivo` | #FFFFFF | #FFFFFF | #1A2D4F | #FFFFFF | Cifra sul `distintivo`. |
-| `sabbia` | #EFCE8C | #EFCE8C | #B8955A | #EFCE8C | Evidenziatore del testo, cartelle, terzo verso del logo. Ci si scrive con `su-sabbia`. |
+| `carta` | #FFFCF7 | #12161D | #0B0E13 | #FFFFFF | Fondo dei fogli (finestre), dei menu e dei biglietti: carta calda di giorno, quasi nero di sera. Ci si scrive con `inchiostro`, `inchiostro-2`, `inchiostro-3`. |
+| `carta-incavo` | #F2ECE4 | #1F232A | #191C21 | #F2EEEB | Fondo incavato: barra laterale, barre, riga in fondo, fumetti ricevuti. Di giorno una carta più calda, di sera un tono sopra la carta. Regge gli stessi inchiostri. |
+| `carta-viva` | #FFFFFF | #282C33 | #22252A | #FFFFFF | Campi di testo e controlli (di giorno bianco pieno, di sera un tono sopra la carta). Sempre con il bordo `linea-forte`. |
+| `inchiostro` | #0D1B2E | #EEF2F6 | #EEF2F6 | #000000 | Testo principale, titoli, segni e tratti delle icone. Su `carta`, `carta-incavo`, `carta-viva`, e sul cielo solo per l'ora grande e la data. |
+| `inchiostro-2` | #505966 | #A6AAAF | #9FA2A7 | #4F4F4F | Testo secondario (sottotitoli, metadati, voci spente da spiegare). Almeno 6:1 su tutte e tre le carte. |
+| `inchiostro-3` | #636A75 | #91959A | #8A8D92 | #4F4F4F | Note e suggerimenti (segnaposto, tasti nella riga in fondo, didascalie). Almeno 4,6:1 su tutte e tre le carte: è il tono più chiaro ammesso per il testo. |
+| `inchiostro-spento` | #A6A9AD | #4E5258 | #4A4E52 | #949494 | Solo controlli spenti (esenti da WCAG 1.4.3): un verbo spento dice sempre perché nel cartellino. |
+| `linea` | #E0DFDD | #2F3339 | #292C31 | #B2B2B2 | Filetti di separazione decorativi tra righe e zone. Mai come unico bordo di un controllo. |
+| `linea-forte` | #848990 | #696D72 | #64676C | #6C6C6C | Bordo di campi, caselle, interruttori e pulsanti secondari: almeno 3:1 su `carta` e `carta-incavo` (WCAG 1.4.11). |
+| `sigillo` | #C03A20 | #FF6A4D | #FF6A4D | #A8260E | Corallo: solo ciò che chiede attenzione (allarme, microfono o fotocamera accesi, app che non risponde, la × al passaggio). Forme e segni, mai testo. Almeno 3:1 sulle carte. |
+| `sigillo-testo` | #C03A20 | #FF6A4D | #FF6A4D | #99230D | Parole d'attenzione ed errori sulla carta (almeno 4,6:1). Sempre con un segno accanto, mai solo colore. |
+| `distintivo` | #C03A20 | #FF6A4D | #FF6A4D | #99230D | Fondo pieno del distintivo d'attenzione (cifra o punto); ci si scrive con `su-distintivo`. |
+| `su-distintivo` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Cifra sul `distintivo`. |
+| `sabbia` | #EFCE8C | #B8955A | #B8955A | #EFCE8C | Evidenziatore del testo, cartelle, terzo verso del logo. Ci si scrive con `su-sabbia`. |
 | `su-sabbia` | #102139 | #102139 | #102139 | #102139 | Testo sulla `sabbia`. |
-| `bene` | #327963 | #296956 | #7CC4A8 | #327A64 | Forma di esito riuscito (spunta, barra piena di un'attività finita). Vira verso il blu ed è più scuro del sigillo: si distingue anche per chi non vede il rosso e il verde. |
-| `bene-testo` | #327963 | #296956 | #7CC4A8 | #215C4B | Parole di esito riuscito sulla carta, sempre con la spunta. |
-| `avviso` | #D9A441 | #D9A441 | #E6B85C | #D9A441 | Forma di avvertenza (triangolo, batteria bassa). Di giorno solo con un bordo o un segno d'inchiostro sopra. |
-| `avviso-testo` | #8B6721 | #795919 | #E6B85C | #6A4D13 | Parole d'avvertenza sulla carta, sempre col triangolo. |
-| `pigmento-sabbia` | #EFCE8C | #EFCE8C | #8A6A2E | #EFCE8C | Seconda tinta delle tessere (icone delle app) e degli angoli dei fogli: famiglia «sabbia». Mai per testo o controlli. |
-| `pigmento-lago` | #A9CBE6 | #A9CBE6 | #3F6A92 | #A9CBE6 | Seconda tinta delle tessere (icone delle app) e degli angoli dei fogli: famiglia «lago». Mai per testo o controlli. |
-| `pigmento-salvia` | #B9D6AC | #B9D6AC | #4D7A4F | #B9D6AC | Seconda tinta delle tessere (icone delle app) e degli angoli dei fogli: famiglia «salvia». Mai per testo o controlli. |
-| `pigmento-glicine` | #CFC0EA | #CFC0EA | #685A94 | #CFC0EA | Seconda tinta delle tessere (icone delle app) e degli angoli dei fogli: famiglia «glicine». Mai per testo o controlli. |
-| `pigmento-ardesia` | #CCD3DC | #CCD3DC | #56657B | #CCD3DC | Seconda tinta delle tessere (icone delle app) e degli angoli dei fogli: famiglia «ardesia». Mai per testo o controlli. |
-| `accento-lago` | #1F5F8B | #1F5F8B | #8DBEE6 | #1F5F8B | Accento sceglibile «lago» (Impostazioni › Aspetto): selezione piena, pulsante principale, interruttore acceso. Almeno 4,5:1 sulla carta. |
-| `su-accento-lago` | #FFFFFF | #FFFFFF | #1A2D4F | #FFFFFF | Testo e segni sopra `accento-lago`. |
-| `accento-salvia` | #2F6B4F | #2F6B4F | #94CDA9 | #2F6B4F | Accento sceglibile «salvia» (Impostazioni › Aspetto): selezione piena, pulsante principale, interruttore acceso. Almeno 4,5:1 sulla carta. |
-| `su-accento-salvia` | #FFFFFF | #FFFFFF | #1A2D4F | #FFFFFF | Testo e segni sopra `accento-salvia`. |
-| `accento-prugna` | #6B3F7A | #6B3F7A | #CDAEE0 | #6B3F7A | Accento sceglibile «prugna» (Impostazioni › Aspetto): selezione piena, pulsante principale, interruttore acceso. Almeno 4,5:1 sulla carta. |
-| `su-accento-prugna` | #FFFFFF | #FFFFFF | #1A2D4F | #FFFFFF | Testo e segni sopra `accento-prugna`. |
-| `accento-terracotta` | #A8442C | #A8442C | #F0A48C | #A8442C | Accento sceglibile «terracotta» (Impostazioni › Aspetto): selezione piena, pulsante principale, interruttore acceso. Almeno 4,5:1 sulla carta. |
-| `su-accento-terracotta` | #FFFFFF | #FFFFFF | #1A2D4F | #FFFFFF | Testo e segni sopra `accento-terracotta`. |
-| `accento-ocra` | #7A5A12 | #7A5A12 | #E8C26E | #7A5A12 | Accento sceglibile «ocra» (Impostazioni › Aspetto): selezione piena, pulsante principale, interruttore acceso. Almeno 4,5:1 sulla carta. |
-| `su-accento-ocra` | #FFFFFF | #FFFFFF | #1A2D4F | #FFFFFF | Testo e segni sopra `accento-ocra`. |
-| `accento-ardesia` | #3D4A5C | #3D4A5C | #B9C4D2 | #3D4A5C | Accento sceglibile «ardesia» (Impostazioni › Aspetto): selezione piena, pulsante principale, interruttore acceso. Almeno 4,5:1 sulla carta. |
-| `su-accento-ardesia` | #FFFFFF | #FFFFFF | #1A2D4F | #FFFFFF | Testo e segni sopra `accento-ardesia`. |
-| `cielo-alto` | #BFDDEE | #1B2A4A | #0B1426 | #BFDDEE | Cielo del tavolo in alto: segue l'ora. Solo sfondo, mai sotto il testo. |
-| `cielo-basso` | #EEF2EA | #7A5A6E | #1B2A4A | #FFFFFF | Cielo del tavolo in basso, verso le colline. |
-| `alone` | #9FC3DA | #C8906A | #34507F | #9FC3DA | Colore dell'alone al posto dell'ombra: foglio davanti, menu, biglietti. |
-| `accento` | {inchiostro} | {inchiostro} | {inchiostro} | {inchiostro} | Accento di base: l'inchiostro dell'ora. Cambia solo se la persona sceglie un accento. |
-| `su-accento` | {carta} | {carta} | {carta} | {carta} | Testo sopra `accento` (pulsante principale, selezione piena). |
-| `fuoco` | {inchiostro} | {inchiostro} | {inchiostro} | {inchiostro} | Anello del fuoco da tastiera e pad: 2 punti pieni, staccato 2 punti dal controllo; almeno 3:1 su ogni carta. |
-| `velo` | rgba(16,33,57,.06) | rgba(16,33,57,.06) | rgba(247,239,231,.10) | rgba(10,22,40,.06) | Passaggio del puntatore su righe e pulsanti quieti. |
-| `velo-scelta` | rgba(16,33,57,.14) | rgba(16,33,57,.14) | rgba(247,239,231,.22) | rgba(10,22,40,.14) | Selezione non a fuoco (riga scelta in un elenco che non ha il fuoco). |
-| `velo-sotto` | rgba(16,33,57,.28) | rgba(16,33,57,.28) | rgba(11,20,38,.55) | rgba(10,22,40,.28) | Sotto un foglio che sale e chiede tutta l'attenzione (☰ e domande sul telefono). Mai sulla scrivania. |
+| `bene` | #0F7768 | #3DDC97 | #3DDC97 | #0F7869 | Forma di esito riuscito (spunta, barra piena di un'attività finita). Vira verso il blu: senza rosso e verde il sigillo diventa bruno e il bene grigio-azzurro; di sera è più chiaro del sigillo. |
+| `bene-testo` | #0F7768 | #3DDC97 | #3DDC97 | #0F5A4C | Parole di esito riuscito sulla carta, sempre con la spunta. |
+| `avviso` | #D9A441 | #F5B83D | #F5B83D | #D9A441 | Forma di avvertenza (triangolo, batteria bassa). Di giorno solo con un bordo o un segno d'inchiostro sopra. |
+| `avviso-testo` | #88641F | #F5B83D | #F5B83D | #674B12 | Parole d'avvertenza sulla carta, sempre col triangolo. |
+| `pigmento-sabbia` | #C97C14 | #F5B83D | #F5B83D | #C97C14 | Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «sabbia». Mai per testo o controlli. |
+| `pigmento-lago` | #2B6FD8 | #33C8F5 | #33C8F5 | #2B6FD8 | Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «lago». Mai per testo o controlli. |
+| `pigmento-salvia` | #208F5A | #3DDC97 | #3DDC97 | #208F5A | Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «salvia». Mai per testo o controlli. |
+| `pigmento-glicine` | #7653D6 | #B68CFF | #B68CFF | #7653D6 | Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «glicine». Mai per testo o controlli. |
+| `pigmento-ardesia` | #5A6A80 | #93A0B2 | #93A0B2 | #5A6A80 | Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «ardesia». Mai per testo o controlli. |
+| `su-pigmento` | #FFFFFF | #0A0D12 | #0A0D12 | #FFFFFF | Segno sopra le tessere piene: bianco di giorno, quasi nero di sera. |
+| `accento-luce` | #2B59E8 | #33C8F5 | #33C8F5 | #254DCA | Accento sceglibile «luce», quello di base (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-luce` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-luce`. |
+| `accento-mare` | #0B7A80 | #2DD4BF | #2DD4BF | #096368 | Accento sceglibile «mare» (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-mare` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-mare`. |
+| `accento-viola` | #6A45D0 | #B68CFF | #B68CFF | #623FBF | Accento sceglibile «viola» (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-viola` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-viola`. |
+| `accento-ambra` | #A35F00 | #F5B83D | #F5B83D | #834C00 | Accento sceglibile «ambra» (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-ambra` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-ambra`. |
+| `accento-rosa` | #C2336F | #FF7AB6 | #FF7AB6 | #A02A5C | Accento sceglibile «rosa» (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-rosa` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-rosa`. |
+| `accento-inchiostro` | #0D1B2E | #EEF2F6 | #EEF2F6 | #0D1B2E | Accento sceglibile «inchiostro» (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-inchiostro` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-inchiostro`. |
+| `accento-testo` | #2852D4 | #33C8F5 | #33C8F5 | #2145B6 | Testo color luce: occhielli, orari, collegamenti, linguetta scelta. Almeno 5,5:1 sulle carte di giorno, 4,5:1 di sera. |
+| `accento-inverso` | #88A2F2 | #17586C | #17586C | #7A92DF | Il verbo color luce sul biglietto rovesciato («Annulla» sull'inchiostro). |
+| `cielo-alto` | #4F8FDB | #1D1A33 | #0D1120 | #4F8FDB | Cielo del tavolo in alto: segue l'ora (viola all'alba, blu di giorno, arancio al tramonto, quasi nero di sera). Ci si scrivono solo l'ora grande e la data, d'inchiostro. |
+| `cielo-basso` | #E6EDF0 | #0A0D12 | #05070A | #E6EDF0 | Cielo del tavolo in basso, verso le colline. |
+| `cielo-sole` | #FFF6DC | #FF8848 | #5B4BC4 | #FFF6DC | Bagliore del cielo in alto: il sole di giorno, l'ultima luce di sera, la luna di notte. Solo sfondo. |
+| `alone` | #2B3F5C | #000000 | #000000 | #000000 | Colore dell'alone sotto fogli, menu e biglietti: l'ombra presa dall'ora di giorno, nera di sera. |
+| `accento` | {accento-luce} | {accento-luce} | {accento-luce} | {accento-luce} | Accento di base, la luce: cobalto di giorno, ciano di sera. Cambia se la persona sceglie un altro accento. |
+| `su-accento` | {su-accento-luce} | {su-accento-luce} | {su-accento-luce} | {su-accento-luce} | Testo sopra `accento` (pulsante principale, selezione piena). |
+| `fuoco` | {accento} | {accento} | {accento} | {accento} | Anello del fuoco da tastiera e pad: 2 punti pieni color luce, staccato 2 punti dal controllo; almeno 3:1 su ogni carta. |
+| `accento-velo` | rgba(43,89,232,.12) | rgba(51,200,245,.16) | rgba(51,200,245,.16) | rgba(37,77,202,.12) | Fondo morbido della cosa scelta: luogo aperto, linguetta attiva, file scelto, scelta rapida spenta al passaggio. |
+| `velo` | rgba(13,27,46,.06) | rgba(238,242,246,.10) | rgba(238,242,246,.10) | rgba(0,0,0,.06) | Passaggio del puntatore su righe e pulsanti quieti. |
+| `velo-scelta` | rgba(13,27,46,.14) | rgba(238,242,246,.22) | rgba(238,242,246,.22) | rgba(0,0,0,.14) | Selezione non a fuoco (riga scelta in un elenco che non ha il fuoco). |
+| `velo-sotto` | rgba(13,27,46,.28) | rgba(0,0,0,.6) | rgba(0,0,0,.6) | rgba(0,0,0,.28) | Sotto un foglio che sale e chiede tutta l'attenzione (☰ e domande sul telefono). Mai sulla scrivania. |
 
 ### 2.5 Terminale e Game Boy
 
-Il terminale usa 16 colori ANSI ricavati dagli stessi nomi (0 inchiostro, 1 sigillo, 2 bene, 3 avviso, 4 lago per la scelta, 5 prugna, 6 ottanio, 7 carta incavata, 8 inchiostro 3, 9–14 le stesse più leggibili, 15 carta), in versione giorno e notte. Il Game Boy Advance ha 15 bit per colore (BGR555): ogni colore ha il suo valore a 15 bit in `prova-contrasto.md`.
+Il terminale usa 16 colori ANSI ricavati dagli stessi nomi (0 inchiostro, 1 sigillo, 2 bene, 3 avviso, 4 luce per la scelta, 5 viola, 6 mare, 7 carta incavata, 8 inchiostro 3, 9–14 le stesse più leggibili, 15 carta), in versione giorno e notte. Il Game Boy Advance ha 15 bit per colore (BGR555): ogni colore ha il suo valore a 15 bit in `prova-contrasto.md`.
 
 ## 3. Caratteri
 
@@ -141,54 +148,61 @@ Il terminale usa 16 colori ANSI ricavati dagli stessi nomi (0 inchiostro, 1 sigi
 
 | Voce | Carattere | Per |
 |---|---|---|
-| Titoli | Source Serif 4 | Titoli dei fogli e delle linguette, pagine, ora grande. Da 15 punti in su, mai tutto maiuscolo. |
-| Testo | Atkinson Hyperlegible | Tutto il resto. Ogni lettera ha una forma sua (Il1, O0): lo zero barrato è voluto. |
+| Titoli e testo | Inter | Tutta l'interfaccia, in quattro pesi: 200 per l'ora e i numeri grandi, 400 il testo, 600 titoli e la sola cosa forte di un gruppo, 700 gli occhielli. Mai tutto maiuscolo, tranne gli occhielli. |
 | Codice | JetBrains Mono | Terminale, percorsi, valori esatti. Legature spente. |
+| Lettura | Source Serif 4 | Solo dentro i documenti da leggere a lungo (Documenti, Anteprima, Dizionario), mai nell'interfaccia. |
 
-Tre file regolari, 586 KB in tutto. Il grassetto il sistema lo ricava dal regolare; il corsivo non si usa. Grassetto: una sola cosa per gruppo («Apri» in cima al menu, il nome scelto). Corpi minimi: scrivania 11, telefono 13, tastierino 11, TV 16.
+Inter è un solo file variabile (856 KB in `fonts/Inter/`): i pesi si scelgono, non si ricavano. Le cifre dell'ora e dei numeri grandi si usano a larghezza fissa (`tabular-nums`), così non ballano. Il corsivo non si usa. Grassetto: una sola cosa per gruppo («Apri» in cima al menu, il nome scelto). L'**occhiello** è l'etichetta in maiuscolo spaziato (+0,12 em) color luce, con una riga sotto: sta sopra gruppi, ritagli e barre laterali. Corpi minimi: scrivania 11, telefono 13, tastierino 11, TV 16.
 
 **Scrivania**
 
-| Stile | Corpo / riga | Voce | Uso |
-|---|---|---|---|
-| `scr-display` | 40/44 | titoli | Ora e data del Foglio del giorno, numeri grandi. |
-| `scr-titolo-1` | 28/34 | titoli | Titolo di una pagina (pannello delle Impostazioni, primo avvio). |
-| `scr-titolo-2` | 21/28 | titoli | Titolo di sezione dentro un foglio. |
-| `scr-titolo-3` | 16/22 | titoli | Titolo del foglio nell'intestazione, titoli dei biglietti. |
-| `scr-testo` | 13/20 | testo | Testo dell'interfaccia: voci, etichette, elenchi. |
-| `scr-testo-forte` | 13/20 | testo grassetto | Una sola cosa per gruppo: «Apri» in cima al menu, il nome scelto. |
-| `scr-nota` | 11/16 | testo | Metadati, tasti, didascalie, riga in fondo. |
-| `scr-occhiello` | 11/16 | testo grassetto | Etichetta in maiuscolo sopra un ritaglio o un gruppo del Foglio del giorno. |
-| `scr-codice` | 13/20 | codice | Terminale, Testo per il codice, percorsi. |
+| Stile | Corpo / riga | Peso | Carattere | Uso |
+|---|---|---|---|---|
+| `scr-display` | 44/44 | 200 -0,04em | Inter | Ora e numeri grandi: ritaglio dell'ora, Foglio del giorno, batteria. |
+| `scr-titolo-1` | 26/32 | 600 | Inter | Titolo di una pagina (pannello delle Impostazioni, primo avvio). |
+| `scr-titolo-2` | 19/26 | 600 | Inter | Titolo di sezione dentro un foglio. |
+| `scr-titolo-3` | 15/20 | 600 | Inter | Titolo del foglio nell'intestazione, titoli dei biglietti. |
+| `scr-testo` | 13/20 | 400 | Inter | Testo dell'interfaccia: voci, etichette, elenchi. |
+| `scr-testo-forte` | 13/20 | 600 | Inter | Una sola cosa per gruppo: «Apri» in cima al menu, il nome scelto. |
+| `scr-nota` | 11/16 | 400 | Inter | Metadati, tasti, didascalie, riga in fondo. |
+| `scr-occhiello` | 11/16 | 700 0,12em, maiuscolo | Inter | Occhiello sopra un gruppo, un ritaglio o una barra laterale: color luce, con la riga sotto. |
+| `scr-codice` | 13/20 | 400 | JetBrains Mono | Terminale, Testo per il codice, percorsi. |
 
 **Telefono e tablet**
 
-| Stile | Corpo / riga | Voce | Uso |
-|---|---|---|---|
-| `tel-display` | 56/60 | titoli | Data o ora grande dell'Inizio del telefono. |
-| `tel-titolo-1` | 32/38 | titoli | Titolo grande dell'app in cima al foglio. |
-| `tel-titolo-2` | 22/28 | titoli | Titolo di sezione e dei ritagli. |
-| `tel-testo` | 16/24 | testo | Testo delle righe e dei pulsanti. |
-| `tel-nota` | 13/18 | testo | Seconda riga, metadati. |
-| `tel-occhiello` | 12/16 | testo grassetto | Etichetta dei ritagli. |
+| Stile | Corpo / riga | Peso | Carattere | Uso |
+|---|---|---|---|---|
+| `tel-display` | 104/100 | 200 -0,04em | Inter | L'ora grande dell'Inizio, sul cielo. |
+| `tel-titolo-1` | 30/36 | 600 | Inter | Titolo grande dell'app in cima al foglio. |
+| `tel-titolo-2` | 20/26 | 600 | Inter | Titolo di sezione e dei ritagli. |
+| `tel-testo` | 16/22 | 400 | Inter | Testo delle righe, dei fumetti e dei pulsanti. |
+| `tel-nota` | 13/18 | 400 | Inter | Seconda riga, metadati. |
+| `tel-occhiello` | 11/16 | 700 0,12em, maiuscolo | Inter | Occhiello dei ritagli e dei gruppi. |
 
 **Tastierino**
 
-| Stile | Corpo / riga | Voce | Uso |
-|---|---|---|---|
-| `tas-ora` | 44/44 | titoli | Ora dello standby a 240×320. |
-| `tas-titolo` | 15/18 | titoli | Titolo della schermata. |
-| `tas-testo` | 13/16 | testo | Righe e tasti funzione. |
-| `tas-nota` | 11/14 | testo | Seconda riga e barra di stato. |
+| Stile | Corpo / riga | Peso | Carattere | Uso |
+|---|---|---|---|---|
+| `tas-ora` | 48/48 | 300 -0,04em | Inter | Ora dello standby a 240×320 (300: più sottile non regge i pixel). |
+| `tas-titolo` | 15/18 | 600 | Inter | Titolo della schermata. |
+| `tas-testo` | 13/16 | 400 | Inter | Righe e tasti funzione. |
+| `tas-nota` | 11/14 | 400 | Inter | Seconda riga e barra di stato. |
 
 **TV e console**
 
-| Stile | Corpo / riga | Voce | Uso |
-|---|---|---|---|
-| `tv-titolo-1` | 36/44 | titoli | Titolo a tre metri (base 960×540). |
-| `tv-titolo-2` | 28/34 | titoli | Sezione. |
-| `tv-testo` | 20/28 | testo | Voci col fuoco. |
-| `tv-nota` | 16/22 | testo | Riga dei tasti del pad. |
+| Stile | Corpo / riga | Peso | Carattere | Uso |
+|---|---|---|---|---|
+| `tv-display` | 96/96 | 200 -0,04em | Inter | Ora e numeri a tre metri. |
+| `tv-titolo-1` | 36/44 | 600 | Inter | Titolo a tre metri (base 960×540). |
+| `tv-titolo-2` | 28/34 | 600 | Inter | Sezione. |
+| `tv-testo` | 20/28 | 400 | Inter | Voci col fuoco. |
+| `tv-nota` | 16/22 | 400 | Inter | Riga dei tasti del pad. |
+
+**Lettura**
+
+| Stile | Corpo / riga | Peso | Carattere | Uso |
+|---|---|---|---|---|
+| `let-testo` | 17/28 | 400 | Source Serif 4 | Solo dentro i documenti (Documenti, Anteprima, Dizionario): le grazie per leggere a lungo, mai nell'interfaccia. |
 
 **Come si scrive**: virgolette basse «…» (alte “…” dentro), apostrofo tipografico ’, puntini come un carattere (…), lineetta negli intervalli (9–16), due punti nelle ore (17:16), virgola decimale e punto delle migliaia (4,5 MB · 1.240 file), date come «17 dicembre 2026» o «17/12», tasti coi nomi italiani uniti dal + (Ctrl+Maiusc+T), maiuscola solo all'inizio («Salva come…»).
 
@@ -218,15 +232,17 @@ Un bersaglio non è mai più piccolo di 24 punti col puntatore e di 44 col dito,
 
 | Angolo | Per |
 |---|---|
-| 0 | Celle del terminale, linguette che toccano un bordo. |
-| 3 | Tastierino, etichette, tasti disegnati, celle scelte. |
-| **6** | L'angolo di Carta e luce: fogli, menu, campi, pulsanti, biglietti. |
-| 10 | Ritagli e fogli che salgono dal basso (solo forme a tocco). |
-| 22% | Tessera delle app, come il logo. |
-| pillola | Solo Cerca, interruttori ed etichette. |
-| tondo | Solo il sigillo, gli avatar e i punti. |
+| 0 | Terminale (celle) e linguette che toccano un bordo. |
+| 3 | Tastierino, tasti disegnati, celle scelte, cartellini. |
+| **6** | I controlli: pulsanti, campi, voci di menu, righe scelte, segmenti, file. |
+| **10** | Il foglio: finestre, menu, domande, Indice. |
+| 14 | Biglietti, ritagli, carte del telefono e fogli che salgono dal basso. |
+| 18 | Fumetti dei messaggi (l'angolo verso chi parla resta 6). |
+| 26% | Tessera delle app. |
+| pillola | Cerca, campo del messaggio, interruttori ed etichette. |
+| tondo | La × del foglio, Invia, avatar e punti. |
 
-**Livelli**: tre e basta. Il foglio dietro ha solo il filo (`linea`); quello davanti il filo forte e l'alone (`alone-foglio`); menu, biglietti e ritagli un alone corto (`alone-menu`, `alone-tessera`). L'alone è del colore dell'ora (azzurro di giorno, ambra di sera, blu di notte), mai un'ombra nera, e si disegna una volta sola.
+**Livelli**: tre e basta. Il foglio dietro ha solo il filo (`linea`); quello davanti il filo forte e l'alone (`alone-foglio`); menu, biglietti e ritagli un alone corto (`alone-menu`, `alone-tessera`). Di giorno l'alone prende il colore dell'ora (blu notte, prugna all'alba, bruno al tramonto); di sera e di notte è nero, perché sul nero un alone colorato sembra una macchia. Il foglio davanti ha anche un filo di luce (`bagliore`). Ogni alone si disegna una volta sola.
 
 | Durata | Valore | Cosa |
 |---|---|---|
@@ -283,7 +299,7 @@ Il nome è la chiave nel codice e la parola del cartellino (tavola 09).
 
 ### 6.3 Tessere
 
-Una tessera di carta 40×40 su 48 (angolo 22%), col segno dell'app ingrandito una volta e mezza in inchiostro e una macchia del pigmento della famiglia spostata di mezzo punto, come una stampa a due passaggi. Di notte la carta è blu e l'inchiostro chiaro; il pigmento resta. Sotto i 24 punti l'app si mostra col suo segno, senza tessera. Misure: 32 (tastierino), 48 (scrivania), 64 (telefono, TV).
+Una tessera piena 40×40 su 48 (angolo 26%) nel pigmento della famiglia, col segno dell'app ingrandito una volta e mezza in bianco e una macchia più scura spostata di mezzo punto, come una stampa a due passaggi. Di sera i pigmenti si accendono, il segno diventa nero e la macchia più chiara. Sotto i 24 punti l'app si mostra col suo segno, senza tessera. Misure: 32 (tastierino), 48 (scrivania), 64 (telefono, TV).
 
 - **sabbia**: File, Testo, Documenti, Griglia, Scena, Dizionario, Caratteri
 - **lago**: Telefono, Messaggi, Posta, Contatti, Browser
@@ -291,13 +307,13 @@ Una tessera di carta 40×40 su 48 (angolo 22%), col segno dell'app ingrandito un
 - **glicine**: Foto, Musica, Anteprima, Fotocamera, Studio, Giochi
 - **ardesia**: Impostazioni, Terminale, Dischi, Server, Installa, Cestino, Informazioni, Aiuto
 
-Un **gioco** può riempire la tessera con la sua illustrazione; forma, bordo e margine restano. Un'**app di altri sistemi** (Linux, Android, Windows) mette la sua icona al 70% su una tessera di carta, col segno del cuscinetto nell'angolo.
+Un **gioco** può riempire la tessera con la sua illustrazione; forma, bordo e margine restano. Un'**app di altri sistemi** (Linux, Android, Windows) mette la sua icona al 70% su una tessera chiara, col segno del cuscinetto nell'angolo.
 
 ![Tessere](../design/manuale/tavole/11-tessere.png)
 
 ### 6.4 File e cartelle
 
-Ogni file è un foglio con l'angolo piegato: l'angolo prende il pigmento della famiglia, il segno dice il tipo; l'estensione non si scrive sull'icona. A 16 punti il file è solo il suo segno; da 64 in su immagini, PDF e documenti mostrano la prima pagina dentro lo stesso foglio. Le cartelle sono di sabbia, col segno del posto.
+Ogni file è un foglio con l'angolo piegato: angolo e segno prendono il pigmento della famiglia, il segno dice il tipo; l'estensione non si scrive sull'icona. A 16 punti il file è solo il suo segno; da 64 in su immagini, PDF e documenti mostrano la prima pagina dentro lo stesso foglio. Le cartelle sono d'ambra, col segno del posto.
 
 | File | Pigmento | Segno |
 |---|---|---|
@@ -322,21 +338,21 @@ Cartelle: Cartella, Casa, Scrivania, Documenti, Scaricati, Immagini, Musica, Fil
 
 ## 7. Componenti
 
-Ogni componente esiste in quattro misure con gli stessi nomi: scrivania (riga 26, pulsante 28, segno 16), tocco (44, 44, 24), tastierino (22, 22, 16, angolo 3), TV (48, 48, 24). Gli stati sono sempre cinque: riposo, passaggio (velo), premuto (velo più forte), fuoco (anello d'inchiostro di 2 punti staccato di 2; 3 e 3 sulla TV), spento (inchiostro spento, filo leggero).
+Ogni componente esiste in quattro misure con gli stessi nomi: scrivania (riga 26, pulsante 28, segno 16), tocco (44, 44, 24), tastierino (22, 22, 16, angolo 3), TV (48, 48, 24). Gli stati sono sempre cinque: riposo, passaggio (velo), premuto (velo più forte), fuoco (anello di luce di 2 punti staccato di 2, col bagliore di sera; 3 e 3 sulla TV), spento (inchiostro spento, filo leggero).
 
 **Azioni** (tavola 13). Il pulsante è una parola su carta viva con un filo. *Principale*: al più uno per foglio, colore dell'accento. *Normale*. *Quieto*: senza filo, nelle barre. *Grave*: testo e filo del sigillo, per ciò che non si annulla; il fuoco parte da «Annulla». Il verbo dice cosa succede («Svuota il Cestino», non «OK»). Posto fisso: sulla scrivania «Annulla» a sinistra e il verbo a destra; sul telefono il verbo sta in basso; sul tastierino sul tasto OK; sulla console su A. Un segno senza parola ha il cartellino (nome e tasto) dopo mezzo secondo.
 
-**Campi e scelte** (tavola 14). Il campo è carta viva col filo forte; scrivendo il filo diventa d'inchiostro, doppio. Etichetta sopra, aiuto ed errore sotto con un segno. L'errore compare quando lasci il campo, dice cosa fare e non dà la colpa. Il testo d'esempio non sostituisce mai l'etichetta. Cerca è una pillola incavata con Esc a destra. L'interruttore vale subito (34×20); la casella vale quando confermi; la scelta tonda è una fra al più cinque; il cursore mostra il valore in numeri e va a passi del 5% (1% con Maiusc); i segmenti scelgono una vista.
+**Campi e scelte** (tavola 14). Il campo è carta viva col filo forte; scrivendo il filo diventa di luce. Etichetta sopra, aiuto ed errore sotto con un segno. L'errore compare quando lasci il campo, dice cosa fare e non dà la colpa. Il testo d'esempio non sostituisce mai l'etichetta. Cerca è una pillola incavata con Esc a destra. L'interruttore vale subito (34×20); la casella vale quando confermi; la scelta tonda è una fra al più cinque; il cursore mostra il valore in numeri e va a passi del 5% (1% con Maiusc); i segmenti scelgono una vista.
 
-**Elenchi e menu** (tavola 15). Riga con segno, parola e a destra un dato in inchiostro 3. Scelta viva (accento) quando il foglio è davanti, scelta morbida (velo) quando è dietro. Menu del tasto destro: fila di segni in cima (Taglia, Copia, Incolla, Rinomina, Invia a, Cestino), poi solo parole; «Apri» in cima in grassetto, «Proprietà» in fondo, al più 12 voci, sottomenu con ›; le voci spente restano. Il ☰ mette in cima al più 4 frequenti e in fondo «Cerca un comando…». Col dito: righe da 44, lettere guida, iniziali sull'avatar.
+**Elenchi e menu** (tavola 15). Riga con segno, parola e a destra un dato in inchiostro 3. Scelta viva (accento pieno) quando il foglio è davanti, scelta morbida (velo di luce, parole color luce e una barra di 3 punti nella laterale) quando è dietro. I gruppi della laterale hanno l'occhiello. Menu del tasto destro: fila di segni in cima (Taglia, Copia, Incolla, Rinomina, Invia a, Cestino), poi solo parole; «Apri» in cima in grassetto, «Proprietà» in fondo, al più 12 voci, sottomenu con ›; le voci spente restano. Il ☰ mette in cima al più 4 frequenti e in fondo «Cerca un comando…». Col dito: righe da 44, lettere guida, iniziali sull'avatar.
 
-**Il foglio** (tavola 16). Nove parti, sempre negli stessi posti: angolo piegato (posa il foglio), linguetta (segno e titolo con le grazie; si trascina, un clic apre il foglietto), zona libera (fino a tre verbi, oppure le schede, oppure Cerca), ☰, sigillo (chiude e sigilla; × al passaggio; tenuto 0,4 s apre il menu del foglio; pieno quando l'app non risponde), barra degli strumenti (incavata, 36), laterale (200, incavata), contenuto (carta, margine 16), riga in fondo (tasti usati, eco, stato). Un fascicolo tiene più fogli in una cornice: al più sei linguette, poi «+N». La domanda si usa solo per ciò che non si annulla: titolo come domanda, poi la conseguenza, poi «Annulla» e il verbo grave.
+**Il foglio** (tavola 16). Nove parti, sempre negli stessi posti: angolo piegato (posa il foglio), linguetta (segno e titolo in Inter 600, con una riga di luce sotto quella scelta; si trascina, un clic apre il foglietto), zona libera (fino a tre verbi, oppure le schede, oppure Cerca), ☰, sigillo (un tondo con la × sempre visibile: chiude e sigilla; corallo al passaggio; tenuto 0,4 s apre il menu del foglio; corallo fisso quando l'app non risponde), barra degli strumenti (incavata, 36), laterale (200, incavata), contenuto (carta, margine 16), riga in fondo (tasti usati, eco, stato). Un fascicolo tiene più fogli in una cornice: al più sei linguette, poi «+N». La domanda si usa solo per ciò che non si annulla: titolo come domanda, poi la conseguenza, poi «Annulla» e il verbo grave.
 
-**Avvisi e stato** (tavola 17). Biglietto: chi, cosa, al più due verbi; se chiede qualcosa resta, gli altri passano nel Diario dopo 6 s; l'allarme ha il filo del sigillo ed è il solo che suona. «Annulla» al posto delle domande, per 8 s (poi Ctrl+Z). Il cartellino pende dal bordo dello schermo finché dura la cosa insolita (microfono, fotocamera, schermo registrato, app ferma). Distintivo d'inchiostro = cose nuove, del sigillo = serve te, punto = è cambiato qualcosa. Etichette a pillola. Avatar con le iniziali su sabbia. Attesa: se non si sa quanto manca, i tre versi del logo (5, 7, 5) si riempiono uno dopo l'altro; se si sa, la barra e il tempo in parole.
+**Avvisi e stato** (tavola 17). Biglietto: chi, cosa, al più due verbi; se chiede qualcosa resta, gli altri passano nel Diario dopo 6 s; l'allarme ha il filo del sigillo ed è il solo che suona. «Annulla» al posto delle domande, per 8 s (poi Ctrl+Z). Il cartellino pende dal bordo dello schermo finché dura la cosa insolita (microfono, fotocamera, schermo registrato, app ferma). Distintivo di luce = cose nuove, del sigillo = serve te, punto = è cambiato qualcosa. Etichette a pillola. Avatar con le iniziali su glicine. «Annulla» è un biglietto rovesciato (inchiostro pieno) col verbo in maiuscolo color luce. Attesa: se non si sa quanto manca, i tre versi del logo (5, 7, 5) si riempiono uno dopo l'altro; se si sa, la barra e il tempo in parole.
 
 **Superfici del sistema** (tavola 18). Quattro cose sono sempre del sistema: barra in alto (tavolo, ora, stato e pannello rapido), Orizzonte in basso (una linguetta di carta per ogni foglio; a sinistra l'Indice e i preferiti, a destra il Cestino), Indice (categorie in fila, voci in colonna; si apre con Super, col suo segno o tenendo B sul pad) e Cerca (scrivendo nell'Indice: app, file, comandi dei menu e voci delle Impostazioni, con le lettere trovate in grassetto e il primo risultato già scelto).
 
-**Pannello rapido, ritagli, comandi delle forme piccole** (tavola 19). Il pannello rapido tiene sei caselle (Wi-Fi, Bluetooth, Non disturbare, Notte, Aereo, Cattura), luminosità, volume e batteria. I ritagli sono pezzi di un'app posati sul tavolo in quattro taglie fisse: piccolo 160×160, largo 340×160, grande 340×340, riga 340×72; angolo 10 e alone corto. Il tastierino ha tre tasti funzione in fondo (sinistro ☰, centro OK = Conferma, destro Indietro); la console la riga del pad (A Conferma, B Indietro, Start ☰, Select Cerca, L e R passano da un foglio all'altro); sulla TV il fuoco è un anello d'inchiostro di 3 punti, mai un puntatore.
+**Pannello rapido, ritagli, comandi delle forme piccole** (tavola 19). Il pannello rapido tiene sei caselle (Wi-Fi, Bluetooth, Non disturbare, Notte, Aereo, Cattura), luminosità, volume e batteria. I ritagli sono pezzi di un'app posati sul tavolo in quattro taglie fisse: piccolo 160×160, largo 340×160, grande 340×340, riga 340×72; angolo 10 e alone corto. Il tastierino ha tre tasti funzione in fondo (sinistro ☰, centro OK = Conferma, destro Indietro); la console la riga del pad (A Conferma, B Indietro, Start ☰, Select Cerca, L e R passano da un foglio all'altro); sulla TV il fuoco è un anello di luce di 3 punti, mai un puntatore.
 
 ![Il foglio](../design/manuale/tavole/16-foglio.png)
 
@@ -345,10 +361,10 @@ Ogni componente esiste in quattro misure con gli stessi nomi: scrivania (riga 26
 | Forma | Tavola | Regole |
 |---|---|---|
 | Scrivania 1280×800 | 20 | Fogli liberi sul tavolo; menu vicino all'oggetto; ritagli posati; luce dell'ora nel cielo e negli aloni. |
-| Telefono 360×780 | 21 | Un foglio alla volta; Inizio = il tavolo con ritagli e file posati, nessuna pagina di icone; intestazione 52 con titolo grande; i tre verbi scendono nella barra dei verbi (56) sopra l'Orizzonte; ☰ sale dal basso sopra un velo; Indietro = scorrere dal bordo sinistro. |
+| Telefono 360×780 | 21 | Un foglio alla volta; Inizio = l'ora grande sul cielo, poi il tavolo con ritagli, file posati e una fila di quattro tessere preferite, nessuna pagina di icone; intestazione 52 con titolo grande; i tre verbi scendono nella barra dei verbi (56) sopra l'Orizzonte; ☰ sale dal basso sopra un velo; Indietro = scorrere dal bordo sinistro. |
 | Tablet 1024×720 | 22 | Al più due fogli affiancati e fermi; misure del dito; i verbi tornano nell'intestazione. Con tastiera e mouse diventa scrivania. |
 | Tastierino 240×320 e Game Boy 240×160 | 23 | Niente puntatore: frecce, OK, Indietro. Menu a icone (tre per riga) o a elenco; scrittura coi tocchi ripetuti; sul Game Boy segni a 12 e 16 e niente tessere. Sul tastierino «Rubrica» si chiama «Contatti», come dappertutto. |
-| TV e console 960×540 | 24 | Tutto in un foglio dentro il 5% di margine sicuro; testo 20, righe 48; fuoco d'inchiostro di 3 punti; a destra l'anteprima della voce col fuoco; riga del pad in fondo. |
+| TV e console 960×540 | 24 | Tutto in un foglio dentro il 5% di margine sicuro; testo 20, righe 48; fuoco di luce di 3 punti; a destra l'anteprima della voce col fuoco; riga del pad in fondo. |
 | Terminale 80×24 | 25 | La scrivania intera in caratteri: stessi fogli, menu e Orizzonte. Ctrl+Spazio fa da Super, F10 ☰, Maiusc+F10 menu dell'oggetto. Il colore non basta: la scelta ha anche ›, il sigillo è ×. Sulla seriale viaggiano solo le celle cambiate. |
 
 ![Scrivania](../design/manuale/tavole/20-scrivania.png)
@@ -375,7 +391,7 @@ Non è una modalità a parte: è com'è fatto tutto il resto. Dieci impegni, ogn
 
 | Impegno | Cosa | Prova |
 |---|---|---|
-| Contrasto | Testo 4,5:1, segni e bordi 3:1, Contrasto alto 7:1. | 204 prove su 6 luci |
+| Contrasto | Testo 4,5:1, segni e bordi 3:1, Contrasto alto 7:1. | 276 prove su 6 luci |
 | Bersagli | 24 punti col puntatore, 44 col dito, il fuoco sulla TV. | Misure per forma (§4) |
 | Tastiera dappertutto | Tab, frecce, Invio ed Esc arrivano ovunque; il fuoco si vede sempre. | Anello di 2 punti, 3:1 |
 | Mai solo colore | Ogni stato ha un segno e una parola. | Etichette, biglietti, terminale |
@@ -386,35 +402,36 @@ Non è una modalità a parte: è com'è fatto tutto il resto. Dieci impegni, ogn
 | Suoni con parole | Ogni suono ha un biglietto o un cartellino. | Allarme: anche il filo |
 | Tempo per leggere | Ciò che chiede qualcosa non sparisce; «Annulla» resta 8 s, poi Ctrl+Z. | `durata-biglietto`, `durata-annulla` |
 
-La simulazione senza rosso e verde (Machado 2009, tavola 27) mostra che sigillo e avviso si somigliano: per questo `bene` è più scuro e ogni stato ha anche segno e parola.
+La simulazione senza rosso e verde (Machado 2009, tavola 27) mostra che sigillo e avviso si somigliano: per questo ogni stato ha anche segno e parola, e `bene` vira verso il blu.
 
 ## 11. Dal manuale al codice
 
-| `theme.rs` | Oggi | Nome nuovo | Valore (giorno) |
-|---|---|---|---|
-| `window` | #FFFDF8 | `carta` | #FFFDF8 |
-| `text` | #102139 | `inchiostro` | #102139 |
-| `text2` | #646E7C | `inchiostro-2` | #515C6D |
-| `text3` | #9CA2A9 | `inchiostro-3` | #646E7C |
-| `sep` | #E5E5E3 | `linea` | #E0E0DF |
-| `control`, `field` | #FFFFFF | `carta-viva` | #FFFFFF |
-| (bordo dei controlli) | — | `linea-forte` | #858D96 |
-| `hover` | inchiostro 14/255 | `velo` | inchiostro al 6% |
-| `sel_soft` | inchiostro 20/255 | `velo-scelta` | inchiostro al 14% |
-| `seal` | #DE7B63 | `sigillo` | #CE715A |
-| `red` | #C8553D | `sigillo-testo` | #A75644 |
-| `yellow` | #D9A441 | `avviso`, `avviso-testo` | #D9A441, #8B6721 |
-| `green` | #5E9B62 | `bene`, `bene-testo` | #327963 |
-| `shadow` | alone 110/255 | `alone-foglio`, `alone-menu` | azzurro dell'ora |
-| `glass`, `glass_border` | vetro | — | tolti |
+| `theme.rs` | Oggi | Nome nuovo | Giorno | Sera |
+|---|---|---|---|---|
+| `window` | #FFFDF8 | `carta` | #FFFCF7 | #12161D |
+| `text` | #102139 | `inchiostro` | #0D1B2E | #EEF2F6 |
+| `text2` | #646E7C | `inchiostro-2` | #505966 | #A6AAAF |
+| `text3` | #9CA2A9 | `inchiostro-3` | #636A75 | #91959A |
+| `sep` | #E5E5E3 | `linea` | #E0DFDD | #2F3339 |
+| `control`, `field` | #FFFFFF | `carta-viva` | #FFFFFF | #282C33 |
+| (bordo dei controlli) | — | `linea-forte` | #848990 | #696D72 |
+| `hover` | inchiostro 14/255 | `velo` | rgba(13,27,46,.06) | rgba(238,242,246,.10) |
+| `sel_soft` | inchiostro 20/255 | `accento-velo` | rgba(43,89,232,.12) | rgba(51,200,245,.16) |
+| `seal` | #DE7B63 | `sigillo` | #C03A20 | #FF6A4D |
+| `red` | #C8553D | `sigillo-testo` | #C03A20 | #FF6A4D |
+| `yellow` | #D9A441 | `avviso` | #D9A441 | #F5B83D |
+| `green` | #5E9B62 | `bene` | #0F7768 | #3DDC97 |
+| (accento) | inchiostro | `accento` | #2B59E8 | #33C8F5 |
+| `shadow` | alone 110/255 | `alone-foglio`, `alone-menu` | colore dell'ora | nero |
+| `glass`, `glass_border` | vetro | — | tolti | |
 
 Passi, uno per PR, ognuno provato nel kernel (QEMU) prima del merge:
 
-1. **Colori**: i valori nuovi in `Luce::tinte` e nei campi di `Theme`, generati da `tokens.json` (per ogni luce, Notte e Contrasto alto compresi).
+1. **Colori**: i valori nuovi in `Luce::tinte` e nei campi di `Theme`, generati da `tokens.json` (per ogni luce, Notte e Contrasto alto compresi). La Sera diventa scura come la Notte.
 2. **Segni**: `Sym` ridisegnati dalla griglia di 16 di `icone.js` (stessi nomi), con le quattro correzioni di §6.2.
-3. **Tessere**: `AppIcon` diventa carta, inchiostro e pigmento al posto dei quadrati colorati; file e cartelle come §6.4.
+3. **Tessere**: `AppIcon` diventa la tessera piena del pigmento col segno bianco; file e cartelle come §6.4.
 4. **Nomi**: «Rubrica» del tastierino diventa «Contatti».
-5. **Grassetto**: valutare Atkinson Hyperlegible Bold (55 KB) al posto di quello ricavato.
+5. **Caratteri**: Inter al posto di Source Serif 4 e Atkinson Hyperlegible, in tre pesi fissi (200, 400, 600) ridotti ai caratteri latini, perché il kernel legge meglio file piccoli e statici; Source Serif 4 resta per la lettura.
 
 ## 12. Come si cambia
 
