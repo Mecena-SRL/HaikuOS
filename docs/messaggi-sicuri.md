@@ -116,6 +116,10 @@ Predefinito **Intreccio** (angoli morbidi, ora dentro la bolla, mie in tinta ten
 regolabili stile, angoli, coda, riempimento (tenue, pieno, sfumato, vuoto), ora (dentro, sotto, mai), larghezza, spazio, testo, per persona e per conversazione; il contrasto minimo non si tocca.
 L'intestazione è **una riga sola** (52 px); un tocco sul nome la allarga (azioni, stato, timer, Fantasma, sfondo, media), un secondo apre la scheda; sui tasti resta la riga.
 
+**Tutte le forme nel nuovo stile (tavole 13-16, Ivan 20/12: «mostramelo su telefono piccolo, tablet e desktop»).** Telefono a tocco (13), tablet 960×600 con elenco e conversazione affiancati (14),
+scrivania 1280×800 con quattro colonne e scheda fissa a destra (15), telefono piccolo a tasti 240×320 con riga di titolo da 24 px, verbi numerati e regolazioni con ◀ ▶ (16).
+Le tavole 04-07 restano come prima versione della struttura.
+
 Regole: un solo foglio «impostazioni della conversazione» (colore, timer, silenzio, conferme di lettura, Fantasma) si apre dal nome in cima;
 stesso schema su telefono, tablet, scrivania e tasti (tavola 07); nessun invio automatico di auguri o risposte; i vocali e le foto restano cifrati come il testo.
 Fuori dal primo giro: chiamate e video cifrati (si riusa `wg/`), sondaggi, storie, bot e mini-app (Telegram): da decidere dopo.
