@@ -366,6 +366,8 @@ macro_rules! ctx {
             icons: &mut $s.icons,
             thumbs: &mut $s.thumbs,
             reqs: &mut $s.reqs,
+            silence: $s.focus_mode,
+            notifs: $s.notifs.len(),
             clip: &mut $s.clip,
             memo: &mut $s.memo,
             now_ms: $s.now,
@@ -1479,6 +1481,10 @@ impl Desk {
                     }
                 }
                 Req::Restyle => self.restyle(),
+                Req::Silence(on) => {
+                    self.focus_mode = on;
+                    self.scene_ok = false;
+                }
                 Req::Alarms(app, v) => {
                     self.alarms.retain(|a| a.0 != app);
                     self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s)));

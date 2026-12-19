@@ -30,6 +30,7 @@ pub enum Pane {
     Windows,
     Keys,
     Display,
+    Alerts,
     Privacy,
     Security,
     Updates,
@@ -39,7 +40,7 @@ pub enum Pane {
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 13] = [
+const PANES: [(Pane, Sym, &str, &str); 14] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
@@ -47,6 +48,7 @@ const PANES: [(Pane, Sym, &str, &str); 13] = [
     (Pane::Windows, Sym::Window, "Fogli", "Pulsanti, titolo, movimento"),
     (Pane::Keys, Sym::Keyboard, "Tasti", "Mano e scorciatoie"),
     (Pane::Display, Sym::Display, "Schermo", "Forma e dimensione del testo"),
+    (Pane::Alerts, Sym::Bell, "Avvisi", "Silenzio e avvisi trattenuti"),
     (Pane::Privacy, Sym::Control, "Permessi", "Cosa possono fare le app"),
     (Pane::Security, Sym::Lock, "Persone", "Password e accesso"),
     (Pane::Updates, Sym::Download, "Sistema", "Lingua, versione, aggiornamenti"),
@@ -56,7 +58,7 @@ const PANES: [(Pane, Sym, &str, &str); 13] = [
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 13] = [
+pub const PANE_WORDS: [&str; 14] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
@@ -64,6 +66,7 @@ pub const PANE_WORDS: [&str; 13] = [
     "finestre fogli sigillo pulsanti titolo animazioni",
     "tastiera scorciatoie tasti mouse mano comandi",
     "schermo testo carattere dimensione forma telefono tablet console risoluzione",
+    "avvisi notifiche silenzio non disturbare biglietti",
     "permessi privacy fotocamera microfono",
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione lingua",
@@ -348,6 +351,7 @@ impl Settings {
                 }
             }
             170 => cx.reqs.push(Req::Launch(AppKind::Disks)),
+            180 => cx.reqs.push(Req::Silence(!cx.silence)),
             161 | 162 => {
                 crate::setup::finish();
                 self.wizard = 5;
@@ -939,6 +943,12 @@ impl Settings {
                 p.text_fit(area.x, y, th.fs_small, "Solo l'hash Argon2id va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", th.text2, area.w, Weight::Regular);
                 y += th.fs + 12;
             }
+            Pane::Alerts => {
+                let g = group!(2);
+                let c = line!(g, 0, "Silenzio", "Gli avvisi restano nell'elenco, senza biglietto");
+                self.toggle_at(p, cx, c, cx.silence, 180);
+                line!(g, 1, "Avvisi nell'elenco", &format!("{}", cx.notifs));
+            }
             Pane::Network => {
                 let schede = crate::net::schede();
                 if schede.is_empty() {
@@ -1287,4 +1297,18 @@ impl App for Settings {
 /// Per i test: apre un pannello.
 pub fn open_pane(s: &mut Settings, p: Pane) {
     s.open(p, "");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `title` e la ricerca indicizzano `PANES` con `Pane as usize`: l'ordine dell'elenco e dell'enum è lo stesso.
+    #[test]
+    fn pannelli_in_ordine() {
+        for (i, p) in PANES.iter().enumerate() {
+            assert_eq!(p.0 as usize, i, "{}", p.2);
+        }
+        assert_eq!(PANE_WORDS.len(), PANES.len());
+    }
 }
