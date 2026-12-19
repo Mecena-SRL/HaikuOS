@@ -131,6 +131,7 @@ pub enum Sym {
     Bubble,
     CallIn,
     CallOut,
+    Mail,
 }
 
 pub struct Icons {
@@ -906,6 +907,11 @@ fn render_sym(s: Sym, n: i32) -> Mask {
             Sym::Block => {
                 ring(&mut p, 50, 50, 36);
                 l(&mut p, 25, 75, 75, 25);
+            }
+            Sym::Mail => {
+                rbox(&mut p, 10, 22, 80, 56, 10);
+                l(&mut p, 16, 30, 50, 56);
+                l(&mut p, 84, 30, 50, 56);
             }
             Sym::Bubble => {
                 rbox(&mut p, 10, 14, 80, 56, 12);

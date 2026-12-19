@@ -362,6 +362,10 @@ fn main() {
         c(&mut d).page = true;
         k(&mut d).sync();
         shot(&mut d, &dir, "contatti_scheda");
+        // Chiama dalla scheda: il Telefono si apre e compone.
+        d.key(Key::Enter, Mods { ctrl: true, ..Mods::NONE });
+        d.settle();
+        shot(&mut d, &dir, "contatti_chiama");
         c(&mut d).page = false;
         c(&mut d).menu(13);
         k(&mut d).sync();

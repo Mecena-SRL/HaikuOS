@@ -220,3 +220,16 @@ fn telefono_riga_del_titolo_del_sistema() {
     c.paint(&mut o);
     assert!(c.page);
 }
+
+#[test]
+fn verbi_della_scheda() {
+    let mut c = rubrica(820, 560);
+    c.sel = Some(1);
+    c.key(K_CTRL | 13);
+    assert_eq!(c.go.take(), Some((0, c.book.get(1).unwrap().phones[0].clone())));
+    c.menu(22);
+    assert_eq!(c.go.take().map(|g| g.0), Some(2));
+    c.sel = Some(4);
+    c.menu(21);
+    assert_eq!(c.go.take().map(|g| g.0), Some(1));
+}

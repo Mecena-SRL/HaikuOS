@@ -7,3 +7,4 @@ Cuore `apps/contatticore` (`haiku-contatti`) sopra `apps/phonecore`; tavole in `
 - **Telefono a tocco**: tutto schermo, riga del titolo del sistema (docs/telefono.md §5.1): elenco = Nuovo; scheda = Indietro, Preferito, Modifica; modifica = Indietro, «Fatto» senza segno; doppioni = Indietro + titolo.
 - Foto dal sistema: `HAIKU_TOUCH=1 cargo run --example preview -- 384 640 DIR contatti_app` (anche 960 600, 1280 800, 240 320).
 - **Manca**: «Con Giulia» (chiamate e messaggi nella scheda), «Scrivi a tutti» (serve Messaggi), «Al Calendario», persona scelta dal Telefono.
+- **Verbi della scheda** (tessere Chiama, Messaggio, Posta; Ctrl+Invio chiama): il cuore mette `Rubrica::go` (0 chiama, 1 messaggio, 2 mail), la scrivania lo manda come `Req::To(app, a chi)` e l'app lo riceve in `App::go` (Telefono compone, Messaggi apre la conversazione, Posta scrive col destinatario già messo). Nel kernel l'app isolata non li invia ancora.

@@ -1448,6 +1448,12 @@ impl Desk {
                 Req::Launch(k) => {
                     self.open(k, None);
                 }
+                Req::To(k, to) => {
+                    let id = self.open(k, None);
+                    if let Some(i) = self.index(id) {
+                        self.wins[i].app.go(&to);
+                    }
+                }
                 Req::Tab(k, keep) => {
                     let from = self.top_index().map(|i| self.wins[i].id);
                     let id = self.open(k, None);

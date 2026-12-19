@@ -73,7 +73,7 @@ impl App for Contacts {
         }
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
         self.sync();
     }
     /// Prima del disegno: la data, i `.vcf` dati da importare e l'esportazione in Documenti,
@@ -85,6 +85,9 @@ impl App for Contacts {
             // L'intestazione si disegna prima del primo `draw`: la larghezza giusta per la forma già ora.
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
             self.sync();
+        }
+        if let Some((k, to)) = self.c.go.take() {
+            cx.reqs.push(Req::To([AppKind::Phone, AppKind::Messages, AppKind::Mail][k as usize % 3], to));
         }
         if self.pending.is_empty() && self.c.export.is_none() && self.c.today == today {
             return false;
