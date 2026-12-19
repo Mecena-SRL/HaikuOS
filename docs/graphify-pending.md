@@ -126,3 +126,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Piano del motore del Browser (`docs/browser-motore.md`, 20/12/2026): due livelli, tutto in Rust, da Servo solo architettura e test.
 - PR sfondi e carte: `design/screens/messaggi-sicuri/` (tavole 09 sfondi, 10 carte), `docs/messaggi-sicuri.md` §8b.
 - PR bolle: `design/screens/messaggi-sicuri/` (tavole 11 bolle, 12 intestazione compatta, 13 schermate), `docs/messaggi-sicuri.md` §8b.
+- PR forme nuove: `design/screens/messaggi-sicuri/` (tavole 14 tablet, 15 scrivania, 16 telefono piccolo), `docs/messaggi-sicuri.md` §8b.
