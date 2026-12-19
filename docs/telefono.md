@@ -15,12 +15,12 @@ scrivania, nessun gesto nascosto senza un modo visibile equivalente.
 | --- | --- | --- |
 | Inizio | Il tavolo: sfondo con la luce dell'ora, file e Ritagli sul tavolo (nessuna pagina di icone), barra di sistema in alto, **lineetta** in basso (§2) | `telefono-inizio.png` |
 | Indice e Cerca | Si apre dal tasto Indice dell'Orizzonte. Il campo Cerca è in cima ma la tastiera sale dal basso; le categorie (Recenti, Nuovo, App, Luoghi, Comandi, Impostazioni) sono una fila scorrevole sotto il pollice; scrivere filtra app, file e comandi | `telefono-indice.png` |
-| App aperta | Il foglio riempie l'area. Intestazione sottile (titolo, ☰, sigillo); i **verbi dell'app** (`App::head`, max 3) scendono in una **barra in fondo** con segno e parola | `telefono-app.png` |
+| App aperta | A tutto schermo, da bordo a bordo: nessuna intestazione né riga in fondo. In cima la **riga del titolo** (§5): titolo grande, a destra i verbi dell'app col solo segno e il ☰; nelle pagine interne ‹ e il titolo della pagina | `telefono-app.png` |
 | Cambio foglio | Lineetta tirata su e ferma (fogli aperti) o di lato (foglio vicino); con la barra riaccesa, le sue linguette | `telefono-fogli.png` |
 | Avvisi | Foglio del giorno dall'orologio: avvisi (Persone subito, resto agli appuntamenti 9/16/19), calendario, Oggi | `telefono-avvisi.png` |
 | Impostazioni rapide | Pannello dalla zona di stato: volume, luminosità, Wi-Fi, Bluetooth, Modo scuro, Non disturbare, Uso in aereo, media, Impostazioni, Blocca | `telefono-rapide.png` |
 
-![Verbi in fondo](../design/screens/identity/telefono-app.png)
+![Riga del titolo](../design/screens/identity/telefono-app.png)
 ![Fogli](../design/screens/identity/telefono-fogli.png)
 ![Avvisi](../design/screens/identity/telefono-avvisi.png)
 ![Impostazioni rapide](../design/screens/identity/telefono-rapide.png)
@@ -91,18 +91,39 @@ al posto di Centro notifiche e Centro di controllo.
 - Bersaglio ≥ 44 punti (WCAG 2.5.5), a destra e a sinistra a scelta (`mano`); nulla di importante
   nei 24 punti in alto (zona di stato) né vicino al bordo di Indietro (16 punti).
 - Il bordo sinistro è di Indietro anche quando l'app ha un cassetto: l'app non può reclamarlo.
-- Tastiera: il foglio scorre perché il campo resti visibile; la barra dei verbi sale con la tastiera.
+- Tastiera: il foglio scorre perché il campo resti visibile.
 - Orientamento: in orizzontale ≥ 600 punti diventa Tablet; sotto resta Telefono con barra più bassa.
 - Un'app a schermo intero (Scena, giochi) usa `App::bare`; Indietro lunga o i tre punti di sistema
   tornano sempre: nessun foglio senza uscita.
 - Giochi: tasti virtuali sono dell'app (`Ctx::forma`); il sistema si apre con il bordo basso tenuto 0,4 s.
 
+### 5.1 Riga del titolo (Ivan, 19/12/2026: «tutto schermo come le immagini di prima»)
+
+Sul telefono a tocco ogni app è a tutto schermo, come nelle tavole di Telefono e Contatti: niente
+intestazione del foglio (linguetta, glifo, sigillo, angolo piegato), niente righe di separazione, niente
+riga in fondo; sotto c'è solo la lineetta. La barra di stato prende il colore della pagina e tiene solo
+l'ora a sinistra (tocco = Avvisi) e i segni a destra con la carica (tocco = Impostazioni rapide).
+
+La prima riga della pagina, alta 56 punti, la disegna il sistema (`Desk::paint_riga`) con quel che l'app
+dichiara:
+
+| Parte | Da dove | Com'è |
+| --- | --- | --- |
+| Titolo | `App::title`; nelle pagine interne `App::pagina` (record 8 per le app isolate) | grande (1,7 volte il testo, grassetto) a 16 punti dal bordo; quello della pagina più piccolo (1,2 volte), accanto a ‹; vuoto = nessun titolo, quando la pagina ha già il nome in grande (chiamata, scheda di una persona) |
+| ‹ (o ×) | il verbo di `App::head` col segno Indietro (o Chiudi) | a sinistra, 44×44; il tocco esegue il verbo: l'app torna indietro come con Esc o dal bordo sinistro |
+| Verbi | gli altri verbi di `App::head`, in ordine | a destra, col solo segno, 44×44, finché lasciano al titolo metà riga (di solito 2, al massimo 3); un verbo senza segno è un pulsante pieno di luce con la parola («Fatto») |
+| ☰ | sempre | ultimo a destra: tutti i comandi (`App::menus`), «Cerca un comando» e «Chiudi» |
+
+L'azione principale di una pagina, se ce n'è una (Telefono: «Tastiera»), la disegna l'app come pulsante
+grande in basso a destra, sotto il pollice. Senza tocco (PSP col mouse) resta l'intestazione di sempre
+e i verbi stanno nella sua zona libera. Prova `sul_telefono_i_verbi_stanno_nella_riga_del_titolo_e_alt_apre_il_menu`.
+
 ## 6. Stato e prossimo
 
-- **Fatto**: forma, barra dei verbi in basso, Indice, Avvisi, Pannello rapido (anteprime sopra), lineetta coi gesti al posto dell'Orizzonte (§2).
+- **Fatto**: forma, Indice, Avvisi, Pannello rapido (anteprime sopra), lineetta coi gesti al posto dell'Orizzonte (§2), app a tutto schermo con la riga del titolo al posto dell'intestazione e della barra dei verbi in basso (§5.1).
 - **Da fare, in ordine**: 1) gli altri gesti del tocco (§2); 2) elenco/dettaglio a due
-  schermate nelle app a colonne; 3) tastiera a schermo e scorrimento sopra di essa; 4) mano sinistra
-  della barra dei verbi; 5) prova sul telefono vero (`telefono-hardware`).
+  schermate nelle app a colonne; 3) tastiera a schermo e scorrimento sopra di essa; 4) prova sul
+  telefono vero (`telefono-hardware`).
 
 ## 7. L'app Telefono in ogni forma (19/12/2026)
 
@@ -162,3 +183,10 @@ tablet (verrà con la scheda di Contatti). La scrivania è ancora alla prima edi
 
 Anteprime: `HAIKU_TOUCH=1 preview 384 640 DIR telefono_app` (e 960 600 tablet, 1280 800 scrivania, 240 320
 a tasti; `HAIKU_SCALE=2` per i pixel doppi). Tavole in `design/screens/telefono-app/programma-*.png`.
+
+Lo stesso giorno, Ivan: «non mi fa impazzire adesso, con la barra superiore dell'app, tutto schermo come le
+immagini di prima». Sul telefono a tocco l'intestazione del foglio è diventata la riga del titolo (§5.1):
+il cuore non disegna più la sua barra «‹ titolo» né lo scudo accanto a Cerca, ma dichiara sulla prima
+pagina il verbo Protezione (scudo) e nelle altre il verbo Indietro (segno 4, voce 41) col titolo della
+pagina (record 8: Tastiera, il nome nella scheda, Protezione, Numeri bloccati; vuoto in chiamata, dove ‹
+c'è solo con la tastiera aperta).

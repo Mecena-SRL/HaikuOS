@@ -40,16 +40,20 @@ const PARTS: [(&str, &str, &str); 10] = [
 ];
 
 impl Desk {
-    /// Altezza di quel che sta in fondo al foglio `i`: riga dello stato e, sul telefono, verbi dell'app.
+    /// Altezza di quel che sta in fondo al foglio `i`: la riga dello stato.
     pub(super) fn foot_h(&self, i: usize) -> i32 {
         if self.bare(i) {
             return 0;
         }
-        self.status_h(i) + self.thumb_h(i)
+        self.status_h(i)
     }
 
-    /// Riga in fondo: c'è se l'app ha uno stato.
+    /// Riga in fondo: c'è se l'app ha uno stato; non sul telefono a tocco, dove in fondo c'è solo la
+    /// lineetta (o l'Orizzonte riacceso).
     fn status_h(&self, i: usize) -> i32 {
+        if self.pollice() {
+            return 0;
+        }
         // Telefono a tasti: la riga è sempre quella dei due tasti funzione.
         if self.forma == Forma::Tastierino {
             return self.th.row_h;
@@ -61,18 +65,10 @@ impl Desk {
         }
     }
 
-    /// Telefono a tocco: i verbi dell'app (zona libera) vanno in fondo, sotto il pollice.
+    /// Telefono a tocco: al posto dell'intestazione la riga del titolo coi verbi dell'app
+    /// (`paint_riga`), nessuna riga in fondo.
     pub(super) fn pollice(&self) -> bool {
         self.forma == Forma::Telefono && self.ingressi.tocco
-    }
-
-    /// Altezza della barra dei verbi sotto il pollice, disegnata da `paint_head`.
-    fn thumb_h(&self, i: usize) -> i32 {
-        if self.pollice() && !self.wins[i].app.head().is_empty() {
-            self.th.head_h
-        } else {
-            0
-        }
     }
 
     /// Esegue una voce di menu o di Cerca: prima l'eco del suo tasto (3 s) e il conto per i frequenti
@@ -80,7 +76,7 @@ impl Desk {
     pub(super) fn run(&mut self, it: MenuItem) {
         if let Some(i) = self.menu_owner.or(self.top_index().map(|i| self.wins[i].id)).and_then(|w| self.index(w)) {
             let (app, key, label) = (self.wins[i].app.kind(), crate::lang::tr(it.key), it.label.trim_end_matches('…'));
-            if !key.is_empty() {
+            if !key.is_empty() && !self.pollice() {
                 self.aiuto.echo = Some((self.wins[i].id, format!("{} · {}", label, key), self.now));
             }
             let used = &mut self.aiuto.used;
@@ -153,7 +149,7 @@ impl Desk {
     /// riga l'eco è un cartellino d'inchiostro in fondo al foglio.
     pub(super) fn paint_foot(&self, p: &mut Painter, i: usize) {
         let th = self.th;
-        let (f, h, t, fs) = (self.wins[i].frame, self.status_h(i), self.thumb_h(i), th.fs_small);
+        let (f, h, fs) = (self.wins[i].frame, self.status_h(i), th.fs_small);
         let echo = self.aiuto.echo.as_ref().filter(|e| e.0 == self.wins[i].id).map(|e| e.1.as_str());
         let pill = |p: &mut Painter, cx: i32, cy: i32, t: &str| {
             let w = p.text_w_ex(fs, t, Face::Ui, Weight::Medium) + 20;
@@ -164,11 +160,11 @@ impl Desk {
         };
         if h == 0 {
             if let Some(e) = echo {
-                pill(p, f.cx(), f.b() - t - fs - 10, e);
+                pill(p, f.cx(), f.b() - fs - 10, e);
             }
             return;
         }
-        let r = Rect::new(f.x, f.b() - t - h, f.w, h);
+        let r = Rect::new(f.x, f.b() - h, f.w, h);
         p.fill(r, th.toolbar);
         p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
         let ty = r.y + (r.h - fs * 5 / 4) / 2;
