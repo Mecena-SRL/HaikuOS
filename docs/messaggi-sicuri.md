@@ -102,6 +102,10 @@ Tavole in `design/screens/messaggi-sicuri/` (`messaggi-sicuri.html`, 4 png; 2× 
 | Spam, link spenti, «Aggiungi al Calendario», auguri dai compleanni | già nelle tavole di Messaggi | invariati |
 | Molto personalizzabile | KDE / Impostazioni | bolle Luce/Inchiostro/Carta, colore per conversazione, forma, densità, sfondo, carattere, gesti di scorrimento, cartelle: salvato per persona (`docs/impostazioni.md`); cambia l'atmosfera, non la grammatica; contrasto minimo fisso |
 
+**Più carattere (tavola 08, Ivan: «un poco anonimo»).** Ogni persona ha un colore suo che tinge tessera, filo dell'elenco, cielo della conversazione e bolle;
+tessere quadrate piene al posto dei cerchi (come le icone delle app); titolo grande e sottile; il **sigillo** di HaikuOS è il gesto di invio e il segno «Sigillato e consegnato»;
+i messaggi che spariscono hanno una **miccia** che si consuma; foto grandi ed emoji giganti da sole; la luce segue l'ora (giorno/sera). Le tavole 04-07 restano la struttura, la 08 è la pelle.
+
 Regole: un solo foglio «impostazioni della conversazione» (colore, timer, silenzio, conferme di lettura, Fantasma) si apre dal nome in cima;
 stesso schema su telefono, tablet, scrivania e tasti (tavola 07); nessun invio automatico di auguri o risposte; i vocali e le foto restano cifrati come il testo.
 Fuori dal primo giro: chiamate e video cifrati (si riusa `wg/`), sondaggi, storie, bot e mini-app (Telegram): da decidere dopo.

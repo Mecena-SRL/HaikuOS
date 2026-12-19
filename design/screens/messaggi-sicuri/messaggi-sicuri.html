@@ -289,6 +289,45 @@
 .percorso b { display:inline-grid; place-items:center; width:40px; height:40px; border-radius:50%; background:var(--carta-incavo); }
 .percorso em { font-style:normal; color:var(--inchiostro-3); }
 .lucch { display:inline-block; vertical-align:-2px; }
+
+/* Con più carattere */
+.ca { --t: var(--accento); }
+.ca .cielo { position:relative; flex:none; height:150px; padding:14px 20px 0; color:#fff; overflow:hidden;
+  background: radial-gradient(120% 140% at 85% -10%, color-mix(in srgb, var(--t) 55%, #fff) 0, transparent 55%), linear-gradient(165deg, color-mix(in srgb, var(--t) 92%, #000), color-mix(in srgb, var(--t) 70%, #000)); }
+.ca .cielo::after { content:''; position:absolute; inset:auto -20px -46px auto; width:150px; height:150px; border-radius:50%; background:rgba(255,255,255,.12); }
+.ca .cielo .nome { font-size:30px; line-height:34px; font-weight:200; letter-spacing:-.03em; margin-top:52px; }
+.ca .cielo small { display:flex; align-items:center; gap:5px; font-size:12px; opacity:.92; }
+.ca .cielo .tess { position:absolute; right:18px; top:40px; width:60px; height:60px; border-radius:20px; background:rgba(255,255,255,.2); display:grid; place-items:center; font-size:22px; font-weight:700; box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.5); z-index:1; }
+.ca .cielo .az { color:#fff; position:absolute; left:8px; top:34px; display:flex; z-index:1; }
+.ca .cielo .az span { width:36px; height:36px; display:grid; place-items:center; }
+.ca .msgs { flex:1; display:flex; flex-direction:column; gap:6px; padding:12px 14px 4px; overflow:hidden; background: linear-gradient(var(--carta), color-mix(in srgb, var(--t) 7%, var(--carta))); }
+.ca .b { max-width:80%; padding:9px 14px 8px; border-radius:20px 20px 20px 6px; background:var(--carta-viva); box-shadow:inset 3px 0 0 var(--t), 0 1px 0 var(--linea); font-size:15px; line-height:20px; align-self:flex-start; position:relative; }
+.ca .b.m { align-self:flex-end; border-radius:20px 20px 6px 20px; background:var(--t); color:#fff; box-shadow:none; }
+.ca .b small { display:block; font-size:10px; opacity:.65; margin-top:1px; }
+.ca .b.grande { font-size:44px; line-height:50px; padding:4px 14px; background:transparent; box-shadow:none; }
+.ca .sg { position:absolute; right:-5px; bottom:-5px; width:16px; height:16px; border-radius:50%; background:var(--carta); display:grid; place-items:center; color:var(--sigillo-testo); box-shadow:0 0 0 1.5px var(--carta); }
+.ca .micce { position:absolute; left:14px; right:14px; bottom:-9px; height:3px; border-radius:2px; background:linear-gradient(90deg, var(--t) 0 62%, transparent); opacity:.9; }
+.ca .micce::after { content:''; position:absolute; left:62%; top:-2px; width:6px; height:6px; border-radius:50%; background:#FF9A3D; box-shadow:0 0 8px 3px rgba(255,154,61,.8); }
+.ca .foto { align-self:flex-start; width:210px; height:118px; border-radius:20px 20px 20px 6px; background: radial-gradient(60% 90% at 70% 30%, #FFD48A, transparent 60%), linear-gradient(160deg,#F28C6F,#7653D6 70%,#2B2F6B); box-shadow:inset 3px 0 0 var(--t); }
+.ca .busta { align-self:flex-end; display:flex; align-items:center; gap:8px; height:34px; padding:0 14px 0 8px; border-radius:17px; background:var(--carta-incavo); font-size:12px; color:var(--inchiostro-2); }
+.ca .busta i { width:22px; height:22px; border-radius:50%; background:#C03A20; display:grid; place-items:center; color:#fff; }
+.ca .comp { display:flex; align-items:center; gap:8px; padding:8px 12px 24px; flex:none; }
+.ca .comp .sc { flex:1; height:44px; border-radius:22px; padding:0 18px; display:flex; align-items:center; background:var(--carta-viva); box-shadow:inset 0 0 0 1px var(--linea-forte); color:var(--inchiostro-3); font-size:15px; }
+.ca .comp .sig { width:48px; height:48px; border-radius:50%; display:grid; place-items:center; background:var(--t); color:#fff; box-shadow:0 0 0 4px color-mix(in srgb, var(--t) 22%, transparent); position:relative; }
+.ca .vive { display:flex; gap:14px; padding:2px 18px 12px; flex:none; }
+.ca .vive span { display:flex; flex-direction:column; align-items:center; gap:5px; font-size:11px; color:var(--inchiostro-2); width:56px; }
+.ca .vive i { width:54px; height:54px; border-radius:20px; display:grid; place-items:center; color:#fff; font-weight:700; font-size:18px; font-style:normal; }
+.ca .vive i.on { box-shadow:0 0 0 2.5px var(--carta), 0 0 0 4.5px var(--accento); }
+.ca .vive i.nuova { background:var(--carta-incavo); color:var(--accento-testo); box-shadow:inset 0 0 0 1.5px var(--linea-forte); }
+.ca .r { position:relative; display:flex; align-items:center; gap:12px; padding:9px 18px 9px 22px; }
+.ca .r::before { content:''; position:absolute; left:0; top:12px; bottom:12px; width:4px; border-radius:0 3px 3px 0; background:var(--t); opacity:.25; }
+.ca .r.nl::before { opacity:1; }
+.ca .r .tess { width:50px; height:50px; border-radius:18px; display:grid; place-items:center; color:#fff; font-weight:700; font-size:17px; flex:none; background:var(--t); }
+.ca .r b { display:block; font-size:16px; line-height:20px; letter-spacing:-.01em; }
+.ca .r small { display:block; font-size:13px; line-height:17px; color:var(--inchiostro-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:210px; }
+.ca .r .ora { margin-left:auto; text-align:right; font-size:11px; color:var(--inchiostro-3); display:flex; flex-direction:column; align-items:flex-end; gap:5px; }
+.ca .r.nl .ora { color:var(--t); font-weight:700; }
+.ca .r .ora .conta { background:var(--t); }
 </style>
 </head>
 <body>
@@ -395,6 +434,33 @@
 <div class="riga due" style="min-height:40px;padding:0 4px;gap:6px"><span class="avatar" style="background:var(--pigmento-sabbia);width:26px;height:26px;font-size:10px">FM</span><div class="testi">Famiglia<small class="anteprima-nl"><span class="can t"><i data-s="chiave" data-z="11"></i>Trama</span></small></div></div></div></div></div></div><p class="didascalia"><b>Elenco.</b> Linguette = le tue cartelle; il segno del canale sempre sotto il nome.</p></div><div class="col"><div class="corpo-tasti" data-premuto=""><div class="vetro" data-theme="giorno"><div class="hk tasti" style="position:absolute;inset:0;display:flex;flex-direction:column"><div class="testa-t" style="height:30px;padding:0 6px"><h3 style="font-size:15px;line-height:20px">Giulia <i data-s="sigillo" data-z="12"></i></h3></div>
 <div class="messaggi" style="flex:1"><div class="giorno">Oggi · spariscono in 1 g</div><div class="bolla">Siamo in sei?<small>13:18</small></div><div class="bolla mia">Ci sono!<small>13:20</small></div></div>
 <div class="scrivi-t">Messaggio cifrato<span class="caret"></span></div><div class="t9"><b>ci</b><span>cena</span><span>certo</span></div></div></div></div><p class="didascalia"><b>Conversazione.</b> Il lucchetto con il sigillo è il verificato; parole suggerite come nell'app a lettere.</p></div></div>
+</section>
+
+<section class="tavola" id="carattere">
+<header class="tt"><span class="num">08</span><h2>Con più carattere</h2><p>384×640. Risposta al «carino ma un po' anonimo»: ogni persona ha un <b>colore suo</b> che tinge tessera, cielo della conversazione e bolle; la luce segue l'ora (giorno e sera); il sigillo, firma di HaikuOS, diventa il gesto di invio e il segno di «consegnato»; i messaggi che spariscono si consumano come una miccia.</p></header>
+<div class="fila"><div class="col"><div class="lastra"><div class="vetro ca" data-theme="giorno" style="--t:var(--accento)"><div class="barra-sistema sul-cielo hk tocco sb"><span>23:31</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div><div class="hk tocco schermo-t"><div class="testa-t" style="margin-top:6px"><h3 style="font-weight:200;font-size:34px;letter-spacing:-.04em">Messaggi</h3><span class="pulsante quieto segno-pulsante"><i data-s="cerca" data-z="16"></i></span></div>
+<div class="vive"><span><i class="nuova"><i data-s="aggiungi" data-z="22"></i></i>Nuovo</span><span><i class="on" style="background:var(--pigmento-glicine)">GB</i>Giulia</span><span><i class="on" style="background:var(--pigmento-salvia)">M</i>Mamma</span><span><i style="background:var(--pigmento-sabbia)">FM</i>Famiglia</span><span><i style="background:var(--pigmento-lago)">SF</i>Studio</span></div>
+<div class="r nl" style="--t:var(--pigmento-glicine)"><span class="tess">GB</span><div><b>Giulia Bianchi</b><small><span class="can t"><i data-s="chiave" data-z="11"></i>Trama</span>Domani a cena siamo in sei?</small></div><span class="ora">23:18<span class="conta">2</span></span></div>
+<div class="r nl" style="--t:var(--pigmento-sabbia)"><span class="tess">FM</span><div><b>Famiglia</b><small><span class="can t"><i data-s="chiave" data-z="11"></i>Trama</span>Luca: foto del weekend 📸</small></div><span class="ora">22:40<span class="conta">5</span></span></div>
+<div class="r" style="--t:var(--pigmento-salvia)"><span class="tess">M</span><div><b>Mamma</b><small><span class="can s">SMS</span>Ti ho messo il dolce in frigo</small></div><span class="ora">20:02</span></div>
+<div class="r" style="--t:var(--pigmento-lago)"><span class="tess">SF</span><div><b>Studio Ferri</b><small><span class="can s">SMS</span>Tu: confermo martedì alle 10</small></div><span class="ora">ieri</span></div>
+<div class="r" style="--t:var(--pigmento-ardesia)"><span class="tess">L</span><div><b>Luca Moretti</b><small><span class="can t"><i data-s="chiave" data-z="11"></i>Trama</span>🎧 Messaggio vocale · 0:42</small></div><span class="ora">ieri</span></div>
+<span class="galleggia" style="background:var(--accento)"><i data-s="aggiungi-persona" data-z="22"></i>Scrivi</span></div><div class="maniglia"></div></div></div><p class="didascalia"><b>Elenco vivo.</b> In alto «le persone vive» (tessere, non cerchi: anello di luce se sono online). Ogni riga ha il colore di chi scrive e un filo a sinistra che si accende se non l'hai letta. Titolo sottile, grande.</p></div><div class="col"><div class="lastra"><div class="vetro ca" data-theme="giorno" style="--t:var(--pigmento-glicine)"><div class="barra-sistema hk tocco sb" style="position:absolute;left:0;right:0;top:0;z-index:5;color:#fff;background:transparent"><span>23:31</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div><div class="hk tocco schermo-t" style="top:0;bottom:0"><div class="cielo"><div class="az"><span><i data-s="indietro" data-z="20"></i></span></div><div class="az" style="left:auto;right:84px"><span><i data-s="chiama" data-z="18"></i></span><span><i data-s="videocamera" data-z="18"></i></span></div><span class="tess">GB</span><div class="nome">Giulia</div><small><i data-s="sigillo" data-z="13"></i> verificata · cifrata · online</small></div>
+<div class="msgs">
+<div class="timer-c" style="align-self:center;background:color-mix(in srgb,var(--t) 12%,transparent);color:var(--inchiostro-2)"><i data-s="timer" data-z="14"></i>Spariscono dopo 1 giorno</div>
+<div class="b">Domani a cena siamo in sei, ti torna?<small>23:18</small></div>
+<div class="b m">Perfetto, porto io il dolce<span class="sg"><i data-s="sigillo" data-z="11"></i></span><small>23:20</small><span class="micce"></span></div>
+<div class="foto"></div>
+<div class="b grande">🍰🎉</div>
+<div class="busta"><i><i data-s="sigillo" data-z="13"></i></i>Sigillato e consegnato · 23:21</div>
+</div>
+<div class="comp"><span class="sc">Messaggio cifrato</span><span class="sig"><i data-s="invia" data-z="22"></i></span></div></div></div></div><p class="didascalia"><b>Conversazione con il suo cielo.</b> Intestazione piena del colore di Giulia, nome grande e sottile, sigillo verificato. Bolle con un filo del suo colore; foto grandi; emoji giganti da sole. Il messaggio che sparisce ha la <b>miccia</b>; l'invio è un sigillo, e arriva «Sigillato e consegnato».</p></div><div class="col"><div class="lastra"><div class="vetro ca" data-theme="sera" style="--t:var(--accento)"><div class="barra-sistema sul-cielo hk tocco sb"><span>19:40</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div><div class="hk tocco schermo-t"><div class="testa-t" style="margin-top:6px"><h3 style="font-weight:200;font-size:34px;letter-spacing:-.04em">Messaggi</h3><span class="pulsante quieto segno-pulsante"><i data-s="cerca" data-z="16"></i></span></div>
+<div class="vive"><span><i class="nuova"><i data-s="aggiungi" data-z="22"></i></i>Nuovo</span><span><i class="on" style="background:var(--pigmento-glicine)">GB</i>Giulia</span><span><i class="on" style="background:var(--pigmento-salvia)">M</i>Mamma</span><span><i style="background:var(--pigmento-sabbia)">FM</i>Famiglia</span><span><i style="background:var(--pigmento-lago)">SF</i>Studio</span></div>
+<div class="r nl" style="--t:var(--pigmento-glicine)"><span class="tess">GB</span><div><b>Giulia Bianchi</b><small><span class="can t"><i data-s="chiave" data-z="11"></i>Trama</span>Domani a cena siamo in sei?</small></div><span class="ora">23:18<span class="conta">2</span></span></div>
+<div class="r nl" style="--t:var(--pigmento-sabbia)"><span class="tess">FM</span><div><b>Famiglia</b><small><span class="can t"><i data-s="chiave" data-z="11"></i>Trama</span>Luca: foto del weekend 📸</small></div><span class="ora">22:40<span class="conta">5</span></span></div>
+<div class="r" style="--t:var(--pigmento-salvia)"><span class="tess">M</span><div><b>Mamma</b><small><span class="can s">SMS</span>Ti ho messo il dolce in frigo</small></div><span class="ora">20:02</span></div>
+<div class="r" style="--t:var(--pigmento-lago)"><span class="tess">SF</span><div><b>Studio Ferri</b><small><span class="can s">SMS</span>Tu: confermo martedì alle 10</small></div><span class="ora">ieri</span></div>
+<span class="galleggia" style="background:var(--accento)"><i data-s="aggiungi-persona" data-z="22"></i>Scrivi</span></div><div class="maniglia"></div></div></div><p class="didascalia"><b>La sera.</b> Dalle 19 stessa app in luce ciano su carta quasi nera (Carta e luce): i colori delle persone restano, il resto si scurisce da solo.</p></div></div>
 </section>
 
 <script src="../../manuale/icone.js"></script>
