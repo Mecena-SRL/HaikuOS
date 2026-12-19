@@ -18,7 +18,7 @@ Codice: crate `web/` (`no_std` + `alloc`, nessun I/O proprio). Il vecchio browse
 | HTML | `web::html` | Tokenizer con tutti gli stati della specifica, 2231 entità, tree builder con tutte le modalità di inserimento, adoption agency, foster parenting, SVG/MathML, template, quirks. |
 | DOM | `web::dom` | Arena di nodi, attraversamenti, `title`, `getElementById`, dump nel formato html5lib. |
 | CSS sintassi | `web::css::syntax` | Tokenizer e parser CSS Syntax 3 con recupero degli errori. |
-| Selettori | `web::css::selector` | Level 3 + `:is`/`:where`/`:not`, An+B, specificità, stati hover/focus. |
+| Selettori | `web::css::selector` | Level 3 + `:is`/`:where`/`:not`/`:has` (relativi), An+B, specificità, stati hover/focus. |
 | Cascata | `web::css::cascade` | Origini e `!important`, specificità, ereditarietà, shorthand, `var()`, `calc()` lineare, `@media`, foglio UA. |
 | Layout | `web::layout` | Blocchi (margini auto, collasso tra fratelli, box-sizing, min/max), righe inline con a capo e `white-space`, liste, inline-block, flexbox, tabelle da min/max-content, segnaposto per immagini e form. |
 | Browser | `web::browser` | Schede, avanti/indietro/ricarica, segnalibri, cronologia, pagine `about:`, scorrimento, clic sui link, https per primo, indicatore di sicurezza, contenuto misto bloccato per i CSS. |
@@ -56,7 +56,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - Eventi DOM, form (invio, validazione, controlli interattivi), `<iframe>`, media (`<video>`, `<audio>`), `<canvas>`.
 
 ### 5. CSS
-- Pseudo-elementi `::before`/`::after` con `content`, `:has()`, contatori, `@font-face`, web font.
+- Pseudo-elementi `::before`/`::after` con `content`, contatori, `@font-face`, web font.
 - Layout mancanti: **float**, posizionamento assoluto/fisso/sticky, **grid** (oggi trattato come flex), tabelle complete, multicolonna, `writing-mode`, testo bidirezionale.
 - Trasformazioni, transizioni, animazioni, filtri, ombre, gradienti, `z-index` e contesti di impilamento completi.
 - Shaping del testo (HarfBuzz o equivalente), font di sistema con metriche reali, sillabazione, emoji.
