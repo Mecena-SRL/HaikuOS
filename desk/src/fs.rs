@@ -637,6 +637,23 @@ impl Fs {
         true
     }
 
+    /// Sigilli più vecchi dell'ultimo di ogni foglio: quelli che «Togli le versioni vecchie» elimina.
+    pub fn prunable(&self) -> usize {
+        (0..self.seals.len()).filter(|&i| self.seals[i + 1..].iter().any(|t| t.0 == self.seals[i].0)).count()
+    }
+
+    /// Toglie i sigilli più vecchi dell'ultimo di ogni foglio; ritorna quanti.
+    pub fn prune_seals(&mut self) -> usize {
+        let n = self.seals.len();
+        let keep: Vec<bool> = (0..n).map(|i| !self.seals[i + 1..].iter().any(|t| t.0 == self.seals[i].0)).collect();
+        let mut i = 0;
+        self.seals.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+        n - self.seals.len()
+    }
+
     /// Sigilli di `f` dal più recente: (posto in `seals`, minuti).
     pub fn seals_of(&self, f: Id) -> Vec<(usize, u32)> {
         self.seals.iter().enumerate().rev().filter(|(_, s)| s.0 == f).map(|(i, s)| (i, s.1)).collect()
@@ -780,3 +797,23 @@ BEGIN:VEVENT\r\nUID:concerto-2@comune\r\nDTSTAMP:20261201T090000Z\r\nDTSTART:202
 
 const BENVENUTO: &str = "Benvenuto in HaikuOS.\n\nTre righe, cinque-sette-cinque:\nil sistema fa poco,\nma lo fa bene, sempre.\n";
 const MAIN_RS: &str = "fn main() {\n    let verso = [5, 7, 5];\n    for (i, n) in verso.iter().enumerate() {\n        println!(\"riga {}: {} sillabe\", i + 1, n);\n    }\n}\n";
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+
+    #[test]
+    fn toglie_le_versioni_vecchie_e_tiene_l_ultima() {
+        let mut fs = Fs::new();
+        let f = fs.lookup(fs.docs, "Leggimi.txt").unwrap();
+        let k = fs.node(f).kind.clone();
+        for m in 1..=3 {
+            fs.seals.push((f, m, k.clone()));
+        }
+        assert_eq!(fs.prunable(), 2);
+        assert_eq!(fs.prune_seals(), 2);
+        assert_eq!(fs.seals_of(f).len(), 1);
+        assert_eq!(fs.seals_of(f)[0].1, 3);
+        assert_eq!(fs.prune_seals(), 0);
+    }
+}

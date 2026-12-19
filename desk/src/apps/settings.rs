@@ -226,6 +226,8 @@ pub struct Settings {
     stat: String,
     /// Passo del primo avvio (0-4); 5 = fatto o saltato (`crate::setup`).
     pub wizard: usize,
+    /// «Togli le versioni vecchie» aspetta la conferma (un secondo clic).
+    prune: bool,
 }
 
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
@@ -285,7 +287,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 } }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -309,6 +311,7 @@ impl Settings {
     /// Apre un pannello; con `mark` la riga cercata prende il fuoco.
     fn open(&mut self, pn: Pane, mark: &'static str) {
         (self.pane, self.home, self.scroll, self.focus, self.mark) = (pn, false, 0, None, mark);
+        self.prune = false;
         self.kbd |= !mark.is_empty();
     }
 
@@ -352,6 +355,13 @@ impl Settings {
             }
             170 => cx.reqs.push(Req::Launch(AppKind::Disks)),
             180 => cx.reqs.push(Req::Silence(!cx.silence)),
+            181 => {
+                if self.prune {
+                    let n = cx.fs.prune_seals();
+                    cx.reqs.push(Req::Notify { app: AppKind::Settings, title: "Versioni vecchie tolte".into(), body: format!("{n} versioni") });
+                }
+                self.prune = !self.prune;
+            }
             161 | 162 => {
                 crate::setup::finish();
                 self.wizard = 5;
@@ -973,11 +983,21 @@ impl Settings {
                 let files: Vec<_> = ids.iter().copied().filter(|&i| cx.fs.get(i).is_some_and(|n| !n.is_dir())).collect();
                 let bytes: u64 = files.iter().map(|&i| cx.fs.size(i)).sum();
                 let versioni: usize = files.iter().map(|&i| cx.fs.seals_of(i).len()).sum();
-                let g = group!(3);
+                let vecchie = cx.fs.prunable();
+                let g = group!(4);
                 line!(g, 0, "Casa di questo utente", &format!("{} file, {}", files.len(), crate::fs::human_size(bytes)));
                 line!(g, 1, "Versioni sigillate", &format!("{versioni}, con Ctrl+S sul foglio"));
                 line!(g, 2, "Dischi e partizioni", "Clic per aprire l'app Dischi");
                 self.hit(Rect::new(area.x, g + 2 * rh, area.w, rh), 170, false);
+                let (l, sub) = if self.prune {
+                    ("Premi ancora per togliere", format!("{vecchie} versioni: resta l'ultima di ogni foglio"))
+                } else {
+                    ("Togli le versioni vecchie", format!("{vecchie} da togliere: resta l'ultima di ogni foglio"))
+                };
+                line!(g, 3, l, &sub);
+                if vecchie > 0 || self.prune {
+                    self.hit(Rect::new(area.x, g + 3 * rh, area.w, rh), 181, false);
+                }
             }
             Pane::Privacy => {
                 let rows: Vec<(usize, u32)> = (0..crate::apps::iso::PROGS.len())
