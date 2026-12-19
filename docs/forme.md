@@ -23,7 +23,7 @@ Misure, griglie e composizioni di ogni forma: [manuale-design.md](manuale-design
 | --- | --- | --- |
 | Scrivania | da 840 punti, con puntatore | liberi e sovrapposti |
 | Tablet | 600-840 punti, o tocco senza mouse | fermi, a tutta area, due affiancati (Super+←/→, menu del foglio) |
-| Telefono | sotto 600 punti | uno alla volta; nell'Orizzonte solo i fogli, i preferiti restano nell'Indice |
+| Telefono | sotto 600 punti | uno alla volta; a tocco niente Orizzonte ma la lineetta dei gesti ([telefono.md](telefono.md) §2; la barra si riaccende in Impostazioni) |
 | Console | solo pad (TV, palmari) | uno alla volta |
 | Terminale | niente grafica (seriale, rete, avvio in testo) | la stessa scrivania in caratteri |
 
