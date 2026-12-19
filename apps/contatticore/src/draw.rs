@@ -193,33 +193,21 @@ impl Rubrica {
         let cx = x + (w - cw) / 2;
         let show = |yy: i32, hh: i32| yy >= y && yy + hh <= y + h;
         let mut yy = y + pad - self.stop;
-        if narrow {
-            // Iniziali a sinistra e nome a destra: più posto alle righe.
-            let r = lh + 4;
-            if show(yy, 2 * r) {
-                avatar(o, cx + r, yy + r, r, &c.name);
-                let tx = cx + 2 * r + 12;
-                let ny = if c.org.is_empty() { yy + r - fs * 3 / 4 } else { yy + r - lh - 2 };
-                label(o, tx, ny, cw - 2 * r - 12, (fs * 6 / 5) as u8, TEXT, 4 | 8 | 16, cut(&c.name, 255));
-                fit(o, [tx, yy + r + 4, cw - 2 * r - 12], sm, TEXT2, false, &c.org);
-            }
-            yy += 2 * r + 12;
-        } else {
-            let r = (lh * 2).clamp(28, 44);
+            let r = if narrow { lh * 2 + 4 } else { (lh * 2).clamp(28, 44) };
             avatar(o, x + w / 2, yy + r, r, &c.name);
             yy += 2 * r + 10;
-            label(o, cx, yy, cw, (fs * 8 / 5) as u8, TEXT, 4 | 16, cut(&c.name, 255));
+            label(o, cx, yy, cw, (fs * 8 / 5) as u8, TEXT, 1 | 4, cut(&c.name, 255));
             yy += fs * 2 + 6;
-            if !c.org.is_empty() {
-                label(o, cx, yy, cw, 0, TEXT2, 4, cut(&c.org, 255));
+            let sub = [c.org.as_str(), &c.groups.join(", ")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+            if !sub.is_empty() {
+                label(o, cx, yy, cw, 0, TEXT2, 4, cut(&sub, 255));
                 yy += lh;
             }
             yy += 12;
-        }
         if c.fav {
             // «Preferito» in un bollino dell'accento.
             let pw = fs * 6;
-            let px = if narrow { cx } else { x + (w - pw) / 2 };
+            let px = x + (w - pw) / 2;
             if show(yy, lh + 2) {
                 rect(o, [px, yy, pw, lh + 2], (lh / 2 + 1) as u8, PICK);
                 label(o, px, yy + 1 + (lh + 2 - fs * 5 / 4) / 2, pw, sm, ACCENT, 1, "Preferito");

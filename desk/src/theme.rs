@@ -31,14 +31,18 @@ impl Luce {
             Mode::Auto => Luce::at(hour),
         }
     }
-    /// (carta, inchiostro, sigillo, alone).
+    /// Sera e notte sono scure.
+    pub const fn scura(self) -> bool {
+        matches!(self, Luce::Sera | Luce::Notte)
+    }
+    /// (carta, inchiostro, sigillo, alone): la seconda edizione, docs/manuale-design.md.
     pub const fn tinte(self) -> (u32, u32, u32, u32) {
         match self {
-            Luce::Alba => (0xFFF8F4, 0x1E2547, 0xDE7B63, 0xF6C7A8),
-            Luce::Giorno => (0xFFFDF8, 0x102139, 0xDE7B63, 0x9FC3DA),
-            Luce::Tramonto => (0xFFF6EC, 0x102139, 0xD9654A, 0xF29E6B),
-            Luce::Sera => (0xF0E2CE, 0x102139, 0xD9654A, 0xC8906A),
-            Luce::Notte => (0x1A2D4F, 0xF7EFE7, 0xE88A6F, 0x34507F),
+            Luce::Alba => (0xFFFAF6, 0x0D1B2E, 0xC03A20, 0x5A3550),
+            Luce::Giorno => (0xFFFCF7, 0x0D1B2E, 0xC03A20, 0x2B3F5C),
+            Luce::Tramonto => (0xFFF9F2, 0x0D1B2E, 0xC03A20, 0x6E3C1E),
+            Luce::Sera => (0x12161D, 0xEEF2F6, 0xFF6A4D, 0x000000),
+            Luce::Notte => (0x0B0E13, 0xEEF2F6, 0xFF6A4D, 0x000000),
         }
     }
 }
@@ -91,7 +95,7 @@ impl Theme {
     /// Tema per la configurazione, l'ora e la dimensione logica dello schermo.
     pub fn new(cfg: &Config, hour: u8, screen_h: i32) -> Theme {
         let luce = Luce::of(cfg.mode, hour);
-        let dark = luce == Luce::Notte;
+        let dark = luce.scura();
         let compact = screen_h < 400;
         let u = if compact { 6 } else { 8 };
         let pct = cfg.text_pct.clamp(100, 200);
@@ -101,8 +105,8 @@ impl Theme {
         let tono = |t: u32| mix(rgb(carta), rgb(ink), t);
         // Il terracotta è il colore dell'attenzione: l'accento di base è l'inchiostro dell'ora
         // (di notte l'inchiostro è chiaro: l'alone schiarito, che regge il testo bianco).
-        let accent = if cfg.accent != 0 { rgb(cfg.accent_rgb()) } else if dark { mix(rgb(halo), rgb(ink), 64) } else { rgb(ink) };
-        let (red, yellow, green) = if dark { (0xE07A63, 0xE6B85C, 0x7DB383) } else { (0xC8553D, 0xD9A441, 0x5E9B62) };
+        let accent = if cfg.accent != 0 { rgb(cfg.accent_rgb()) } else if dark { rgb(0x33C8F5) } else { rgb(0x2B59E8) };
+        let (red, yellow, green) = if dark { (0xFF6A4D, 0xF5B83D, 0x3DDC97) } else { (0xC03A20, 0xD9A441, 0x0F7768) };
         Theme {
             dark,
             luce,
@@ -163,7 +167,7 @@ impl Theme {
     /// Testo bianco o scuro sopra il colore `bg`.
     pub fn on(&self, bg: Color) -> Color {
         if luma(bg) > 160 {
-            rgb(0x102139)
+            rgb(0x0D1B2E)
         } else {
             rgb(0xFFFFFF)
         }

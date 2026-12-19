@@ -1,10 +1,11 @@
 //! Testo TrueType con antialiasing e cache dei glifi (per carattere, dimensione e peso).
-//! Carta e luce: testo Atkinson Hyperlegible (condiviso con `haiku-gui`), titoli Source Serif 4,
+//! Carta e luce, seconda edizione: testo Inter (latino, 400; Atkinson di `haiku-gui` se manca), titoli Source Serif 4,
 //! spaziatura fissa JetBrains Mono.
 use crate::raster::{Mask, Raster};
 use alloc::collections::BTreeMap;
 use haiku_gui::ttf::Font;
 
+static INTER: &[u8] = include_bytes!("../../fonts/Inter/Inter-Regular-Latin.ttf");
 static TITLE: &[u8] = include_bytes!("../../fonts/SourceSerif4/SourceSerif4-Regular.ttf");
 static MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf");
 static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime-Regular.ttf");
@@ -59,7 +60,7 @@ impl Default for Fonts {
 impl Fonts {
     pub fn new() -> Fonts {
         Fonts {
-            ui: haiku_gui::fonts_test::ui_font(),
+            ui: Font::parse(INTER).or_else(haiku_gui::fonts_test::ui_font),
             title: Font::parse(TITLE),
             mono: Font::parse(MONO),
             typewriter: Font::parse(TYPEWRITER),
