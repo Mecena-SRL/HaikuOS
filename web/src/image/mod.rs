@@ -1,5 +1,7 @@
 //! Immagini decodificate in RGBA a 8 bit (alfa non premoltiplicato).
 
+pub mod gif;
+pub mod jpeg;
 pub mod png;
 
 use alloc::vec::Vec;
@@ -21,10 +23,16 @@ impl Image {
 /// Limite di pixel per immagine (difesa contro le "bombe" di dimensioni).
 pub const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 
-/// Decodifica in base alla firma dei byte. Solo PNG per ora (JPEG, GIF, WebP: roadmap).
+/// Decodifica in base alla firma dei byte: PNG, JPEG sequenziale, GIF (primo fotogramma). WebP, SVG: roadmap.
 pub fn decode(data: &[u8]) -> Option<Image> {
     if data.starts_with(&png::SIGNATURE) {
         return png::decode(data).ok();
+    }
+    if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return jpeg::decode(data).ok();
+    }
+    if data.starts_with(b"GIF8") {
+        return gif::decode(data).ok();
     }
     None
 }
