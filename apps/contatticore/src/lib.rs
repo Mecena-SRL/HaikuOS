@@ -20,8 +20,8 @@ pub use haiku_phonecore::contacts::{Book, Contact, ContactError, MAX_FIELDS};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
 
 /// Campi del modulo; telefoni ed email possono essere più d'uno (fino a `MAX_FIELDS`).
-pub const FIELDS: [&str; 8] = ["Nome", "Azienda", "Telefono", "Email", "Indirizzo", "Compleanno", "Sito web", "Note"];
-const HINTS: [&str; 8] = ["Nome e cognome", "Azienda o ruolo", "Numero", "nome@esempio.it", "Via e città", "gg/mm/aaaa", "https://", "Una riga di note"];
+pub const FIELDS: [&str; 9] = ["Nome", "Azienda", "Telefono", "Email", "Indirizzo", "Compleanno", "Sito web", "Note", "Gruppi"];
+const HINTS: [&str; 9] = ["Nome e cognome", "Azienda o ruolo", "Numero", "nome@esempio.it", "Via e città", "gg/mm/aaaa", "https://", "Una riga di note", "Famiglia, Lavoro"];
 pub const MONTHS: [&str; 12] = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
 
 /// Giorni dal 1° gennaio 2000 (come `haiku_calendario::days`).
@@ -135,8 +135,11 @@ enum Hit {
     Field(usize),
     Done,
     Cancel,
-    Back,
     New,
+    Group(usize),
+    Dups,
+    Merge,
+    Skip,
     Nothing,
 }
 
@@ -164,7 +167,7 @@ impl Edit {
             (_, 0) => format!("{d:02}/{m:02}"),
             _ => format!("{d:02}/{m:02}/{y}"),
         };
-        f.extend([(4, c.addr.clone()), (5, b), (6, c.web.clone()), (7, c.note.clone())]);
+        f.extend([(4, c.addr.clone()), (5, b), (6, c.web.clone()), (7, c.note.clone()), (8, c.groups.join(", "))]);
         Edit { f, at: 0, id: c.id, fav: c.fav }
     }
 
@@ -205,6 +208,12 @@ pub struct Rubrica {
     /// vCard da scrivere in Documenti: lo prende chi ospita il cuore (app isolata o scrivania).
     pub export: Option<String>,
     undo: Option<Contact>,
+    /// Unione fatta (la scelta com'era, l'altra): Ctrl+Z le rimette tutte e due.
+    undo_merge: Option<(Contact, Contact)>,
+    /// Gruppo mostrato nell'elenco, pagina dei doppioni aperta, coppie dette «non sono la stessa».
+    pub group: Option<String>,
+    pub dup: bool,
+    apart: Vec<(u32, u32)>,
     /// Prima riga dell'elenco a schermo, righe di contatto a schermo; la scelta va mostrata.
     top: usize,
     vis: usize,
@@ -238,6 +247,10 @@ impl Rubrica {
             note: String::new(),
             export: None,
             undo: None,
+            undo_merge: None,
+            group: None,
+            dup: false,
+            apart: Vec::new(),
             top: 0,
             vis: 1,
             reveal: true,
@@ -285,10 +298,11 @@ impl Rubrica {
         let q = fold(self.find.trim());
         let digits: String = q.chars().filter(char::is_ascii_digit).collect();
         let num = !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || " +-/.".contains(c));
+        let g = self.group.clone();
         let hit = |c: &Contact| {
-            q.is_empty() || fold(&c.name).contains(&q) || fold(&c.org).contains(&q) || c.emails.iter().any(|e| fold(e).contains(&q)) || num && c.phones.iter().any(|p| p.contains(&digits))
+            g.as_ref().is_none_or(|g| c.groups.contains(g)) && (q.is_empty() || fold(&c.name).contains(&q) || fold(&c.org).contains(&q) || c.emails.iter().any(|e| fold(e).contains(&q)) || num && c.phones.iter().any(|p| p.contains(&digits)))
         };
-        let mut v: Vec<(bool, String, u32)> = self.book.all().iter().filter(|c| hit(c)).map(|c| (!(c.fav && q.is_empty()), key(&c.name, self.surname), c.id)).collect();
+        let mut v: Vec<(bool, String, u32)> = self.book.all().iter().filter(|c| hit(c)).map(|c| (!(c.fav && q.is_empty() && self.group.is_none()), key(&c.name, self.surname), c.id)).collect();
         v.sort();
         self.rows.clear();
         let mut last = None;
@@ -352,6 +366,7 @@ impl Rubrica {
             web: ed.one(6),
             note: ed.one(7),
             fav: ed.fav,
+            groups: ed.one(8).split(',').map(|g| String::from(g.trim())).filter(|g| !g.is_empty()).collect(),
         };
         match self.book.put(c) {
             Ok(id) => {
@@ -370,6 +385,58 @@ impl Rubrica {
         }
     }
 
+    /// Gruppi che esistono, in ordine.
+    pub fn groups(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.book.all().iter().flat_map(|c| c.groups.iter().cloned()).collect();
+        v.sort_by_key(|g| fold(g));
+        v.dedup();
+        v
+    }
+
+    /// Prossimo gruppo (Ctrl+G): Tutti, poi uno per volta.
+    fn next_group(&mut self) {
+        let g = self.groups();
+        let i = self.group.as_ref().and_then(|x| g.iter().position(|y| y == x));
+        self.group = match i {
+            None if self.group.is_none() => g.first().cloned(),
+            Some(i) => g.get(i + 1).cloned(),
+            None => None,
+        };
+        self.top = 0;
+        self.refresh();
+    }
+
+    /// Le coppie da proporre: stesso numero, tranne quelle scartate.
+    pub fn pairs(&self) -> Vec<(u32, u32)> {
+        let mut v = self.book.dups();
+        v.retain(|p| !self.apart.contains(p));
+        v
+    }
+
+    /// Della prima coppia: chi si tiene (ha più dati) e chi si unisce.
+    fn pick(&self) -> Option<(u32, u32)> {
+        let &(a, b) = self.pairs().first()?;
+        let n = |i| self.book.get(i).map_or(0, |c| c.phones.len() + c.emails.len() + c.org.len().min(1));
+        Some(if n(b) > n(a) { (b, a) } else { (a, b) })
+    }
+
+    /// Unisce la prima coppia.
+    fn merge(&mut self) {
+        let Some((keep, gone)) = self.pick() else { return };
+        if let Ok(u) = self.book.merge(keep, gone) {
+            self.note = format!("Uniti: «{}» e «{}» (Ctrl+Z annulla)", u.0.name, u.1.name);
+            (self.undo_merge, self.sel, self.dirty, self.dup) = (Some(u), Some(keep), true, self.pairs().len() > 1);
+            self.refresh();
+        }
+    }
+
+    fn skip(&mut self) {
+        if let Some(&p) = self.pairs().first() {
+            self.apart.push(p);
+        }
+        self.dup = !self.pairs().is_empty();
+    }
+
     /// Canc: elimina la persona scelta (o quella aperta) e passa alla dopo; Ctrl+Z la rimette.
     fn delete(&mut self) {
         let id = self.ed.as_ref().map_or(self.sel, |e| (e.id != 0).then_some(e.id));
@@ -383,6 +450,12 @@ impl Rubrica {
     }
 
     fn restore(&mut self) {
+        if let Some((a, b)) = self.undo_merge.take() {
+            _ = self.book.put(a.clone());
+            _ = self.book.put(b);
+            (self.sel, self.dirty) = (Some(a.id), true);
+            return self.refresh();
+        }
         if let Some(id) = self.undo.take().and_then(|c| self.book.put(c).ok()) {
             (self.sel, self.dirty) = (Some(id), true);
             self.refresh();
@@ -424,8 +497,8 @@ impl Rubrica {
 
     /// Esc e ←: sugli schermi stretti dalla scheda all'elenco.
     fn back(&mut self) -> bool {
-        let b = self.narrow() && self.page;
-        self.page = false;
+        let b = self.narrow() && self.page || self.dup;
+        (self.page, self.dup) = (false, false);
         b
     }
 
@@ -467,9 +540,15 @@ impl Rubrica {
             }
             Hit::Done => self.done(),
             Hit::Cancel => self.ed = None,
-            Hit::Back if self.ed.is_some() => self.ed = None,
-            Hit::Back => _ = self.back(),
             Hit::New => self.new_contact(),
+            Hit::Group(i) => {
+                self.group = i.checked_sub(1).and_then(|i| self.groups().get(i).cloned());
+                (self.top, self.page) = (0, false);
+                self.refresh();
+            }
+            Hit::Dups => (self.dup, self.page) = (true, false),
+            Hit::Merge => self.merge(),
+            Hit::Skip => self.skip(),
             Hit::Find | Hit::Nothing => {}
         }
     }
@@ -509,6 +588,15 @@ impl Rubrica {
         if self.ed.is_some() {
             return self.edit_key(b, ch, ctrl, shift);
         }
+        if self.dup {
+            match b {
+                13 => self.merge(),
+                9 => self.skip(),
+                27 | 8 => self.dup = false,
+                _ => return false,
+            }
+            return true;
+        }
         let sheet = self.narrow() && self.page;
         let line = if b == K_UP || b == K_PGUP { -1 } else { 1 } * if matches!(b, K_PGUP | K_PGDN) { self.m.h / 2 } else { self.m.lh };
         match (b, ch.map(|c| c.to_ascii_lowercase())) {
@@ -516,6 +604,7 @@ impl Rubrica {
             (_, Some('f')) if ctrl => self.start_find(),
             (_, Some('d')) if ctrl => self.fav(),
             (_, Some('z')) if ctrl => self.restore(),
+            (_, Some('g')) if ctrl => self.next_group(),
             _ if ctrl || alt => return false,
             // Si scrive e si cerca, come in GNOME.
             (_, Some(_)) => {
@@ -586,6 +675,9 @@ impl Rubrica {
                 self.refresh();
             }
             12 => self.start_find(),
+            13 => self.dup = !self.pairs().is_empty(),
+            14 => self.next_group(),
+            33 => _ = self.back(),
             30 => self.done(),
             31 => self.ed = None,
             _ => return None,
