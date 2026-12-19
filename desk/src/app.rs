@@ -231,6 +231,8 @@ pub enum Req {
     Full(bool),
     /// La configurazione è cambiata: ricalcolare tema e sfondo.
     Restyle,
+    /// Accende o spegne il Silenzio.
+    Silence(bool),
     /// Riproduzione iniziata o fermata (per Centro di controllo).
     NowPlaying,
     /// Nuova password della schermata di blocco (`None` = toglierla).
@@ -381,6 +383,10 @@ pub struct Ctx<'a> {
     pub icons: &'a mut Icons,
     pub thumbs: &'a mut Thumbs,
     pub reqs: &'a mut Vec<Req>,
+    /// Silenzio acceso: gli avvisi si trattengono nell'elenco senza biglietto (Impostazioni › Avvisi).
+    pub silence: bool,
+    /// Avvisi nell'elenco.
+    pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
     pub clip: &'a mut String,
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
