@@ -219,6 +219,8 @@ pub enum Req {
     Open(Id),
     OpenWith(AppKind, Id),
     Launch(AppKind),
+    /// Apre l'app e le dice dove andare: un numero (Telefono chiama, Messaggi apre la conversazione) o un indirizzo (Posta scrive).
+    To(AppKind, String),
     /// Nuovo foglio dell'app unito al fascicolo di chi lo chiede: le schede di Konsole e dei browser.
     /// Il testo, se c'è, va a `App::restore` (l'indirizzo da aprire).
     Tab(AppKind, String),
@@ -462,6 +464,8 @@ pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
     fn restore(&mut self, _saved: &str) {}
+    /// Dove andare (`Req::To`): numero o indirizzo.
+    fn go(&mut self, _to: &str) {}
     /// Stato da ritrovare dopo il riavvio per un foglio senza documento (la pagina del Browser).
     fn keep(&self) -> Option<String> {
         None

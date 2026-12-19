@@ -50,6 +50,10 @@ impl Mail {
 }
 
 impl App for Mail {
+    fn go(&mut self, to: &str) {
+        self.p.write_to(to);
+        self.sync();
+    }
     fn kind(&self) -> AppKind {
         AppKind::Mail
     }

@@ -27,6 +27,15 @@ pub fn fit(o: &mut Vec<u8>, [x, y, w]: [i32; 3], fs: u8, c: u8, bold: bool, s: &
     label(o, x, y, w.max(1), fs, c, 4 | 8 | bold as u8, cut(s, 255));
 }
 
+/// Un segno del comando 7 (`iso::SEGNI`): 0 cornetta, 9 fumetto, 29 busta.
+pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
+    if o.len() + 8 <= MAX_PAINT {
+        o.push(7);
+        nums(o, &[x, y]);
+        o.extend_from_slice(&[s.clamp(1, 255) as u8, k, c]);
+    }
+}
+
 pub fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
     if o.len() + 7 <= MAX_PAINT {
         o.push(4);
@@ -204,6 +213,23 @@ impl Rubrica {
                 yy += lh;
             }
             yy += 12;
+        // Tre verbi in tessere: chiama e scrive a chi ha un numero, la mail a chi ha un indirizzo.
+        let verbs: Vec<(u8, u8, &str)> = [(0u8, 0u8, "Chiama", !c.phones.is_empty()), (1, 9, "Messaggio", !c.phones.is_empty()), (2, 29, "Posta", !c.emails.is_empty())].into_iter().filter(|v| v.3).map(|v| (v.0, v.1, v.2)).collect();
+        if !verbs.is_empty() {
+            let (gap, th) = (8, lh * 2 + 12);
+            let tw = ((cw - gap * 2) / 3).min(fs * 8);
+            let x0 = x + (w - (tw * verbs.len() as i32 + gap * (verbs.len() as i32 - 1))) / 2;
+            if show(yy, th) {
+                for (i, (k, sym, name)) in verbs.iter().enumerate() {
+                    let tx = x0 + i as i32 * (tw + gap);
+                    rect(o, [tx, yy, tw, th], 10, PICK);
+                    segno(o, tx + tw / 2 - fs * 3 / 4, yy + 8, fs * 3 / 2, *sym, ACCENT);
+                    label(o, tx, yy + th - lh - 4, tw, sm, ACCENT, 1 | 4, name);
+                    self.hits.push(([tx, yy, tw, th], Hit::Go(*k)));
+                }
+            }
+            yy += th + 12;
+        }
         if c.fav {
             // «Preferito» in un bollino dell'accento.
             let pw = fs * 6;
@@ -415,6 +441,10 @@ impl Rubrica {
             item(o, 2, none, "Invio", "Modifica");
             item(o, 5, none, "Ctrl D", if fav { "Togli dai preferiti" } else { "Aggiungi ai preferiti" });
             item(o, 3, none, "Canc", "Elimina");
+            let (nophone, nomail) = (self.cur().is_none_or(|c| c.phones.is_empty()) as u8, self.cur().is_none_or(|c| c.emails.is_empty()) as u8);
+            item(o, 20, nophone, "Ctrl Invio", "Chiama");
+            item(o, 21, nophone, "", "Scrivi un messaggio");
+            item(o, 22, nomail, "", "Scrivi una mail");
             item(o, 4, self.undo.is_none() as u8, "Ctrl Z", "Annulla");
             o.push(3);
             item(o, 6, self.book.is_empty() as u8, "", "Esporta in Documenti (.vcf)");

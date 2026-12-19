@@ -140,6 +140,7 @@ enum Hit {
     Dups,
     Merge,
     Skip,
+    Go(u8),
     Nothing,
 }
 
@@ -213,6 +214,8 @@ pub struct Rubrica {
     /// Gruppo mostrato nell'elenco, pagina dei doppioni aperta, coppie dette «non sono la stessa».
     pub group: Option<String>,
     pub dup: bool,
+    /// Dove andare dalla scheda (0 chiama, 1 scrive un messaggio, 2 scrive una mail) e a chi: lo prende chi ospita il cuore.
+    pub go: Option<(u8, String)>,
     apart: Vec<(u32, u32)>,
     /// Prima riga dell'elenco a schermo, righe di contatto a schermo; la scelta va mostrata.
     top: usize,
@@ -250,6 +253,7 @@ impl Rubrica {
             undo_merge: None,
             group: None,
             dup: false,
+            go: None,
             apart: Vec::new(),
             top: 0,
             vis: 1,
@@ -430,6 +434,15 @@ impl Rubrica {
         }
     }
 
+    /// Chiama, scrive un messaggio o una mail alla persona scelta.
+    fn goto(&mut self, k: u8) {
+        let Some(c) = self.cur() else { return };
+        let to = if k == 2 { c.emails.first() } else { c.phones.first() };
+        if let Some(to) = to.cloned() {
+            self.go = Some((k, to));
+        }
+    }
+
     fn skip(&mut self) {
         if let Some(&p) = self.pairs().first() {
             self.apart.push(p);
@@ -549,6 +562,7 @@ impl Rubrica {
             Hit::Dups => (self.dup, self.page) = (true, false),
             Hit::Merge => self.merge(),
             Hit::Skip => self.skip(),
+            Hit::Go(k) => self.goto(k),
             Hit::Find | Hit::Nothing => {}
         }
     }
@@ -605,6 +619,7 @@ impl Rubrica {
             (_, Some('d')) if ctrl => self.fav(),
             (_, Some('z')) if ctrl => self.restore(),
             (_, Some('g')) if ctrl => self.next_group(),
+            (13, _) if ctrl => self.goto(0),
             _ if ctrl || alt => return false,
             // Si scrive e si cerca, come in GNOME.
             (_, Some(_)) => {
@@ -677,6 +692,7 @@ impl Rubrica {
             12 => self.start_find(),
             13 => self.dup = !self.pairs().is_empty(),
             14 => self.next_group(),
+            20..=22 => self.goto(id as u8 - 20),
             33 => _ = self.back(),
             30 => self.done(),
             31 => self.ed = None,

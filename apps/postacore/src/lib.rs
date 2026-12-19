@@ -245,6 +245,14 @@ impl Posta {
         }
     }
 
+    /// Messaggio nuovo già indirizzato a `to`, col cursore sull'oggetto.
+    pub fn write_to(&mut self, to: &str) {
+        self.write(0);
+        if let Some(c) = &mut self.compose {
+            (c.f[0], c.at) = (to.into(), 1);
+        }
+    }
+
     /// Scrive: 0 nuovo, 1 risponde, 2 a tutti, 3 inoltra il messaggio scelto.
     fn write(&mut self, how: u8) {
         let mut c = Compose { how, ..Compose::default() };

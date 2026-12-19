@@ -44,6 +44,9 @@ impl Messages {
 }
 
 impl App for Messages {
+    fn go(&mut self, to: &str) {
+        self.peer = Some(to.into());
+    }
     fn kind(&self) -> AppKind {
         AppKind::Messages
     }

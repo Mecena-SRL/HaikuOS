@@ -54,6 +54,10 @@ impl PhoneApp {
 }
 
 impl App for PhoneApp {
+    fn go(&mut self, to: &str) {
+        self.t.chiama(to);
+        self.sync();
+    }
     fn kind(&self) -> AppKind {
         AppKind::Phone
     }
