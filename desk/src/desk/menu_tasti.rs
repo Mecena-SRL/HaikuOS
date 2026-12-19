@@ -4,18 +4,17 @@
 //! cartella «Altre app». Le cifre 1-9 aprono la voce con quel numero.
 use super::*;
 
-/// Una voce del menu: app, la scheda Messaggi del Telefono, o la cartella delle altre app.
+/// Una voce del menu: app o la cartella delle altre app.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Voce {
     App(AppKind),
-    Messaggi,
     Altre,
 }
 
 /// App adatte a 240×320 (provate una per una con `preview 240 320 DIR tastierino_app`), nell'ordine
 /// del menu: comunicare, organizzare, ascoltare e guardare, strumenti, impostazioni.
 const BASE: [Voce; 12] = [
-    Voce::Messaggi,
+    Voce::App(AppKind::Messages),
     Voce::App(AppKind::Contacts),
     Voce::App(AppKind::Phone),
     Voce::App(AppKind::Calendar),
@@ -43,7 +42,6 @@ impl Desk {
     fn voce_nome(v: Voce) -> &'static str {
         match v {
             Voce::App(a) => a.name(),
-            Voce::Messaggi => "Messaggi",
             Voce::Altre => "Altre app",
         }
     }
@@ -51,7 +49,6 @@ impl Desk {
     fn voce_icona(v: Voce) -> AppIcon {
         match v {
             Voce::App(a) => a.icon(),
-            Voce::Messaggi => AppKind::Mail.icon(),
             Voce::Altre => AppIcon::Folder,
         }
     }
@@ -90,10 +87,6 @@ impl Desk {
                 self.search_sel = 0;
             }
             Voce::App(a) => self.hit_open(SearchHit::App(a)),
-            Voce::Messaggi => {
-                self.hit_open(SearchHit::App(AppKind::Phone));
-                self.key(Key::Right, Mods::NONE);
-            }
         }
     }
 

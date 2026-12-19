@@ -117,6 +117,20 @@ pub enum Sym {
     Rename,
     Undo,
     Redo,
+    // Telefono (docs/telefono.md §7): cornetta, riaggancia, microfono spento, tastierino, scudo,
+    // registra, segreteria, cancella (⌫), vieta, fumetto, chiamata ricevuta e fatta.
+    Call,
+    Hangup,
+    MicOff,
+    Dialpad,
+    Shield,
+    Rec,
+    Voicemail,
+    Erase,
+    Block,
+    Bubble,
+    CallIn,
+    CallOut,
 }
 
 pub struct Icons {
@@ -165,7 +179,7 @@ pub fn draw_app(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶↩↪";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -846,6 +860,62 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 l(&mut p, x + f * 30, 82, x + f * 58, 82);
                 let t = |v: i32| (x + f * v) as f32;
                 shape(&mut p, r, &[Seg::M(t(8), 30.0), Seg::L(t(34), 12.0), Seg::L(t(34), 48.0), Seg::Z], c);
+            }
+            // Cornetta piena (la `CORNETTA` del manuale, da 16 a 100); riaggancia = girata di 135°.
+            Sym::Call | Sym::Hangup => {
+                let turn = s == Sym::Hangup;
+                let t = |x: f32, y: f32| if turn { (50.0 - (x - 50.0) * 0.7071 - (y - 50.0) * 0.7071, 50.0 + (x - 50.0) * 0.7071 - (y - 50.0) * 0.7071) } else { (x, y) };
+                let m = |x, y| { let (a, b) = t(x, y); Seg::M(a, b) };
+                let ln_ = |x, y| { let (a, b) = t(x, y); Seg::L(a, b) };
+                let q = |a, b, x, y| { let ((a, b), (x, y)) = (t(a, b), t(x, y)); Seg::Q(a, b, x, y) };
+                let (c1, c2, e) = (t(42.5, 83.4), t(16.1, 57.5), t(11.9, 24.4));
+                let segs = [m(28.75, 15.6), ln_(41.25, 35.0), ln_(33.75, 43.1), q(40.3, 59.7, 56.9, 66.25), ln_(65.0, 58.75), ln_(84.4, 71.25), ln_(84.4, 79.4), q(84.4, 87.5, 75.6, 87.5), Seg::C(c1.0, c1.1, c2.0, c2.1, e.0, e.1), q(11.9, 15.6, 20.0, 15.6), Seg::Z];
+                shape(&mut p, r, &segs, c);
+            }
+            Sym::MicOff => {
+                rbox(&mut p, 36, 8, 28, 50, 14);
+                l(&mut p, 20, 44, 26, 62);
+                l(&mut p, 26, 62, 50, 74);
+                l(&mut p, 50, 74, 74, 62);
+                l(&mut p, 74, 62, 80, 44);
+                l(&mut p, 50, 74, 50, 92);
+                l(&mut p, 14, 14, 86, 86);
+            }
+            Sym::Dialpad => {
+                for i in 0..10 {
+                    let (x, y) = if i < 9 { (26 + i % 3 * 24, 14 + i / 3 * 22) } else { (50, 80) };
+                    circ(&mut p, r, x, y, 8, c);
+                }
+            }
+            Sym::Shield => shape(&mut p, r, &[Seg::M(50.0, 8.0), Seg::L(86.0, 22.0), Seg::L(86.0, 46.0), Seg::C(86.0, 68.0, 70.0, 84.0, 50.0, 93.0), Seg::C(30.0, 84.0, 14.0, 68.0, 14.0, 46.0), Seg::L(14.0, 22.0), Seg::Z], c),
+            Sym::Rec => circ(&mut p, r, 50, 50, 30, c),
+            Sym::Voicemail => {
+                ring(&mut p, 28, 52, 16);
+                ring(&mut p, 72, 52, 16);
+                l(&mut p, 28, 68, 72, 68);
+            }
+            Sym::Erase => {
+                l(&mut p, 34, 20, 88, 20);
+                l(&mut p, 88, 20, 88, 80);
+                l(&mut p, 88, 80, 34, 80);
+                l(&mut p, 34, 80, 8, 50);
+                l(&mut p, 8, 50, 34, 20);
+                l(&mut p, 46, 36, 74, 64);
+                l(&mut p, 74, 36, 46, 64);
+            }
+            Sym::Block => {
+                ring(&mut p, 50, 50, 36);
+                l(&mut p, 25, 75, 75, 25);
+            }
+            Sym::Bubble => {
+                rbox(&mut p, 10, 14, 80, 56, 12);
+                shape(&mut p, r, &[Seg::M(24.0, 66.0), Seg::L(44.0, 66.0), Seg::L(24.0, 88.0), Seg::Z], c);
+            }
+            Sym::CallIn | Sym::CallOut => {
+                let (a, b) = if s == Sym::CallIn { (78, 22) } else { (22, 78) };
+                l(&mut p, a, b, 100 - a, 100 - b);
+                l(&mut p, 100 - a, 100 - b, 100 - a, 50);
+                l(&mut p, 100 - a, 100 - b, 50, 100 - b);
             }
         }
     }

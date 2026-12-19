@@ -48,10 +48,12 @@ pub enum AppKind {
     Scena,
     /// App isolata di prova (`apps/punto`): codice fuori dal kernel, finestra qui.
     Isolata,
+    /// Messaggi (SMS), per ora le conversazioni del telefono; in fondo: i numeri salvati non cambiano.
+    Messages,
 }
 
-pub const ALL_APPS: [AppKind; 23] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata];
+pub const ALL_APPS: [AppKind; 24] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -81,6 +83,7 @@ impl AppKind {
             AppKind::Griglia => "Griglia",
             AppKind::Scena => "Scena",
             AppKind::Isolata => "Punto",
+            AppKind::Messages => "Messaggi",
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -110,6 +113,7 @@ impl AppKind {
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
             AppKind::Isolata => AppIcon::Code,
+            AppKind::Messages => AppIcon::Messages,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -133,10 +137,11 @@ impl AppKind {
             AppKind::Calendar => "calendario agenda promemoria eventi date mese",
             AppKind::Clock => "orologio ora cronometro timer sveglia",
             AppKind::Contacts => "contatti rubrica numeri telefono persone",
-            AppKind::Phone => "telefono chiamate sms messaggi tastierino numeri",
+            AppKind::Phone => "telefono chiamate tastierino numeri spam blocca registra segreteria",
             AppKind::Griglia => "griglia foglio calcolo tabella numeri excel numbers xlsx csv",
             AppKind::Scena => "scena slide diapositive presentazioni keynote powerpoint pptx",
             AppKind::Isolata => "punto app isolata sandbox ring 3 prova",
+            AppKind::Messages => "messaggi sms conversazioni",
             AppKind::Documents => "carta documenti word pages docs testo titoli office",
             AppKind::Server => "server nas rete servizi utenti gruppi condivisione cartelle vpn backup cloud synology",
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
@@ -529,6 +534,11 @@ pub trait App {
     /// Tasti che l'app vuole prima delle scorciatoie del sistema, come in KDE e GNOME (tasti F,
     /// Ctrl+lettera): Super resta al sistema.
     fn claims(&self, _k: Key, _m: Mods) -> bool {
+        false
+    }
+    /// Il tasto rosso del telefono a tasti (Super da solo): vero se l'app lo usa (in chiamata il
+    /// Telefono termina), se no apre l'Indice.
+    fn rosso(&mut self, _cx: &mut Ctx) -> bool {
         false
     }
     /// A schermo intero l'app prende tutto il foglio, senza intestazione né riga in fondo

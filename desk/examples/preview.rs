@@ -9,6 +9,11 @@ use haiku_desk::{Desk, Overlay, Time};
 
 fn shot(d: &mut Desk, dir: &str, name: &str) {
     d.settle();
+    snap(d, dir, name);
+}
+
+/// Come `shot` ma senza far passare il tempo (lo stato preparato a mano resta com'è).
+fn snap(d: &mut Desk, dir: &str, name: &str) {
     let (w, h) = (d.dw as usize, d.dh as usize);
     let mut buf = vec![0u32; w * h];
     let t0 = std::time::Instant::now();
@@ -40,6 +45,11 @@ fn cells(d: &mut Desk, dir: &str, name: &str) {
         p.text_ex(x, y + 1, 25, &g.ch[k].to_string(), g.fg[k] | 0xFF00_0000, Face::Mono, Weight::Regular);
     }
     png::write(&format!("{dir}/{name}_{}x{}.png", g.w, g.h), iw, ih, &img);
+}
+
+fn phone_of(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::phone::PhoneApp {
+    let a = d.app_of(id).unwrap();
+    unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::phone::PhoneApp) }
 }
 
 fn files_of(d: &mut Desk, id: u32) -> &mut Files {
@@ -112,7 +122,8 @@ fn main() {
         haiku_desk::lang::set(haiku_desk::lang::Lang::En);
     }
     let only = a.get(4).cloned();
-    let scale = if w >= 2560 { 512 } else { 256 };
+    // HAIKU_SCALE=2: stessi punti, pixel doppi (anteprime nitide da mostrare).
+    let scale = std::env::var("HAIKU_SCALE").ok().and_then(|s| s.parse::<i32>().ok()).map_or(if w >= 2560 { 512 } else { 256 }, |k| k * 256);
     let want = |n: &str| only.as_deref().map_or(true, |o| o == n);
     // HAIKU_HOUR forza l'ora (le quattro luci di Carta e luce: 7, 12, 17, 22).
     let fixed: Option<u32> = std::env::var("HAIKU_HOUR").ok().and_then(|s| s.parse().ok());
@@ -1171,6 +1182,74 @@ fn main() {
         d.show(Overlay::Control);
         shot(&mut d, &dir, "telefono_rapide");
     }
+    if want("telefono_app") {
+        // L'app Telefono (docs/telefono.md §7) nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640
+        // DIR telefono_app` (telefono), `HAIKU_TOUCH=1 … 960 600` (tablet), `… 1280 800` (scrivania),
+        // `… 240 320` (a tasti). Sabato 19 dicembre: alle 13:27 le chiamate, alle 21:14 la chiamata.
+        use haiku_telefono::{Event, Pagina, K_CTRL};
+        let mut d = new(13);
+        if d.w < 300 {
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+        }
+        let ora = |d: &mut Desk, hour, min| d.set_time(Time { year: 2026, month: 12, day: 19, hour, min, sec: 0 });
+        ora(&mut d, 13, 27);
+        let id = d.open(AppKind::Phone, None);
+        shot(&mut d, &dir, "tel_chiamate");
+        // La tastiera: 333 482 19 e l'ultima tessera accesa; sotto chi corrisponde.
+        d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });
+        type_in(&mut d, "33348219");
+        d.settle();
+        let a = phone_of(&mut d, id);
+        a.t.lit = Some(('9', a.t.sec + 1));
+        snap(&mut d, &dir, "tel_tastiera");
+        // Uno sconosciuto: risponde l'assistente e scrive dal vivo.
+        d.key(Key::Esc, Mods::NONE);
+        let a = phone_of(&mut d, id);
+        (a.t.pagina, a.t.find) = (Pagina::Chiamate, String::new());
+        a.t.ph.modem.push(Event::Ringing("+393290001122".into()));
+        d.settle();
+        let a = phone_of(&mut d, id);
+        a.t.voce(false, "Buongiorno, sono il corriere: ho un pacco per lei, sono al portone.");
+        shot(&mut d, &dir, "tel_filtro");
+        let a = phone_of(&mut d, id);
+        a.t.termina(false);
+        // La registrazione di Studio Ferri, ferma sulla proposta di martedì.
+        let a = phone_of(&mut d, id);
+        a.t.sel = a.t.log.iter().position(|c| c.dur == 843);
+        (a.t.pagina, a.t.pos) = (Pagina::Scheda, 50);
+        // Il telefono a tasti non ha la scheda né Protezione (si sceglie dal ☰ coi numeri).
+        if d.w >= 300 {
+            shot(&mut d, &dir, "tel_registrata");
+            let a = phone_of(&mut d, id);
+            a.t.pagina = Pagina::Protezione;
+            shot(&mut d, &dir, "tel_protezione");
+        }
+        // Sera: Mamma, registrata con l'avviso, la trascrizione dal vivo.
+        ora(&mut d, 21, 14);
+        let a = phone_of(&mut d, id);
+        a.t.pagina = Pagina::Chiamate;
+        a.t.chiama("3471125590");
+        a.t.ph.modem.push(Event::Connected);
+        d.settle();
+        let a = phone_of(&mut d, id);
+        a.t.key(K_CTRL | 'r' as u32);
+        a.t.voce(false, "Allora domenica venite a pranzo? Faccio le lasagne.");
+        a.t.voce(true, "Sì, arriviamo verso mezzogiorno.");
+        a.t.voce(false, "Portate il pane, che il forno qui è chiuso.");
+        a.t.cur.as_mut().unwrap().su = Some(a.t.sec - 272);
+        snap(&mut d, &dir, "tel_chiamata");
+        // Il menu vocale della banca diventa pulsanti; «Aspetta per me» tiene la linea.
+        let a = phone_of(&mut d, id);
+        a.t.termina(false);
+        a.t.chiama("800905117");
+        a.t.ph.modem.push(Event::Connected);
+        d.settle();
+        let a = phone_of(&mut d, id);
+        a.t.voce(false, "Per conto e carte premi 1, per mutui e prestiti premi 2. Per parlare con un operatore prema 9.");
+        a.t.comando(5);
+        a.t.cur.as_mut().unwrap().su = Some(a.t.sec - 95);
+        snap(&mut d, &dir, "tel_menu_vocale");
+    }
     if want("tastierino") {
         // Telefono a tasti (docs/tastierino.md): `HAIKU_PAD=1 preview 240 320 DIR tastierino`.
         let mut d = new(10);
@@ -1194,7 +1273,7 @@ fn main() {
         d.open(AppKind::Phone, None);
         type_in(&mut d, "3401234567");
         shot(&mut d, &dir, "tastierino_telefono");
-        d.key(Key::Right, Mods::NONE);
+        d.open(AppKind::Messages, None);
         shot(&mut d, &dir, "tastierino_messaggi");
         let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
         d.open(AppKind::Contacts, f);
