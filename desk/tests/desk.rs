@@ -1946,22 +1946,25 @@ fn telefono_a_tasti_il_rosso_in_chiamata_termina() {
 }
 
 #[test]
-fn sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu() {
+fn sul_telefono_i_verbi_stanno_nella_riga_del_titolo_e_alt_apre_il_menu() {
     use haiku_desk::config::Ingressi;
-    // Telefono a tocco: i verbi dell'app (zona libera) scendono in fondo al foglio, con la parola.
+    // Telefono a tocco: niente intestazione né riga in fondo; i verbi dell'app (col solo segno) e il
+    // ☰ stanno nella riga del titolo, in cima alla pagina.
     let mut d = desk(360, 720);
     d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false });
     let img = d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. }))[0];
     let id = d.open(AppKind::Preview, Some(img));
     d.settle();
     render(&mut d);
-    let (f, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
+    let (f, rh) = (d.frame_of(id).unwrap(), d.th.head_h + 12);
     let head = d.head_view(id);
-    let z = head.iter().find(|h| h.1 == "Zoom avanti").expect("verbo in fondo").0;
-    assert!(z.y >= f.b() - hh && z.b() <= f.b() && z.w > z.h * 2, "{z:?} {f:?}");
+    let z = head.iter().find(|h| h.1 == "Zoom avanti").expect("verbo nella riga del titolo").0;
+    assert!(z.y >= f.y && z.b() <= f.y + rh && z.w == z.h && z.r() <= f.r() - 44, "{z:?} {f:?}");
     d.click(z.cx(), z.cy());
     render(&mut d);
     assert!(d.app_of(id).unwrap().status().is_some_and(|s| s.starts_with("150%")));
+    d.click(f.r() - 26, f.y + rh / 2);
+    assert_eq!(d.overlay, Overlay::Context);
 
     // Alt da solo apre il ☰ del foglio davanti (anche Start sul pad); Alt+Tab no.
     let alt = Mods { alt: true, ..Mods::NONE };

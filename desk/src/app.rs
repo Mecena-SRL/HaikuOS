@@ -560,4 +560,9 @@ pub trait App {
     fn head(&self) -> Vec<MenuItem> {
         Vec::new()
     }
+    /// Telefono a tocco, riga del titolo: il titolo della pagina se non è la prima (più piccolo,
+    /// accanto a ‹; vuoto se la pagina ha già il suo nome in grande). `None`: il titolo dell'app.
+    fn pagina(&self) -> Option<String> {
+        None
+    }
 }

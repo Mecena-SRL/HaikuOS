@@ -319,6 +319,9 @@ impl App for Iso {
     fn head(&self) -> alloc::vec::Vec<MenuItem> {
         self.d.head.clone()
     }
+    fn pagina(&self) -> Option<String> {
+        self.d.pagina.clone()
+    }
     /// Il documento di Testo è il file dato dall'utente (o creato in Documenti): l'app lo salva
     /// da sola, il sistema lo sigilla (Ctrl+S, chiusura).
     fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
@@ -611,6 +614,8 @@ pub struct Decl {
     pub sys: bool,
     /// Avvisi a tempo (record 7): secondi di qui dal 2000 e testo, per `Req::Alarms`.
     pub alarms: alloc::vec::Vec<(u32, String)>,
+    /// Titolo della pagina sul telefono a tocco (record 8, `App::pagina`).
+    pub pagina: Option<String>,
 }
 
 /// Dichiarazione dell'app (`Declare`): i record dopo la lunghezza.
@@ -624,6 +629,8 @@ pub struct Decl {
 /// - `6` l'app chiede le misure (`KEY_SYS`), Maiusc, trascinamento e rotella.
 /// - `7` avviso a tempo: secondi locali dal 2000 (u32), n u8, testo («Titolo: corpo»). Lo tiene
 ///   il sistema (`Req::Alarms`): avvisa anche ad app chiusa, senza permesso di fondo.
+/// - `8` titolo della pagina per la riga del titolo del telefono a tocco: n u8, testo (vuoto =
+///   nessun titolo); senza, il nome dell'app in grande.
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
     use crate::icons::Sym;
@@ -664,8 +671,12 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 }
                 c = &c[1..];
             }
-            4 if c.len() >= 2 + c[1] as usize => {
-                d.status = text(&c[2..2 + c[1] as usize]).into();
+            4 | 8 if c.len() >= 2 + c[1] as usize => {
+                let t = text(&c[2..2 + c[1] as usize]).into();
+                match op {
+                    4 => d.status = t,
+                    _ => d.pagina = Some(t),
+                }
                 c = &c[2 + c[1] as usize..];
             }
             6 => {

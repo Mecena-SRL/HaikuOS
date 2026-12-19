@@ -1146,7 +1146,7 @@ fn main() {
         let mut d = new(10);
         d.open_settings("schermo");
         shot(&mut d, &dir, "forme_impostazioni");
-        // I verbi dell'app: in fondo sul telefono, nell'intestazione altrove.
+        // I verbi dell'app: nella riga del titolo sul telefono, nell'intestazione altrove.
         let mut d = new(10);
         let img = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Image { .. }))[0];
         d.open(AppKind::Files, None);
@@ -1201,6 +1201,7 @@ fn main() {
         d.settle();
         let a = phone_of(&mut d, id);
         a.t.lit = Some(('9', a.t.sec + 1));
+        a.sync();
         snap(&mut d, &dir, "tel_tastiera");
         // Uno sconosciuto: risponde l'assistente e scrive dal vivo.
         d.key(Key::Esc, Mods::NONE);
@@ -1210,6 +1211,7 @@ fn main() {
         d.settle();
         let a = phone_of(&mut d, id);
         a.t.voce(false, "Buongiorno, sono il corriere: ho un pacco per lei, sono al portone.");
+        a.sync();
         shot(&mut d, &dir, "tel_filtro");
         let a = phone_of(&mut d, id);
         a.t.termina(false);
@@ -1218,10 +1220,12 @@ fn main() {
         a.t.sel = a.t.log.iter().position(|c| c.dur == 843);
         (a.t.pagina, a.t.pos) = (Pagina::Scheda, 50);
         // Il telefono a tasti non ha la scheda né Protezione (si sceglie dal ☰ coi numeri).
+        phone_of(&mut d, id).sync();
         if d.w >= 300 {
             shot(&mut d, &dir, "tel_registrata");
             let a = phone_of(&mut d, id);
             a.t.pagina = Pagina::Protezione;
+            a.sync();
             shot(&mut d, &dir, "tel_protezione");
         }
         // Sera: Mamma, registrata con l'avviso, la trascrizione dal vivo.
@@ -1237,6 +1241,7 @@ fn main() {
         a.t.voce(true, "Sì, arriviamo verso mezzogiorno.");
         a.t.voce(false, "Portate il pane, che il forno qui è chiuso.");
         a.t.cur.as_mut().unwrap().su = Some(a.t.sec - 272);
+        a.sync();
         snap(&mut d, &dir, "tel_chiamata");
         // Il menu vocale della banca diventa pulsanti; «Aspetta per me» tiene la linea.
         let a = phone_of(&mut d, id);
@@ -1248,6 +1253,7 @@ fn main() {
         a.t.voce(false, "Per conto e carte premi 1, per mutui e prestiti premi 2. Per parlare con un operatore prema 9.");
         a.t.comando(5);
         a.t.cur.as_mut().unwrap().su = Some(a.t.sec - 95);
+        a.sync();
         snap(&mut d, &dir, "tel_menu_vocale");
     }
     if want("tastierino") {

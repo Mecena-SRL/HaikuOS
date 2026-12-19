@@ -62,9 +62,10 @@ Primo passo (fatto):
 
 Secondo passo (fatto):
 
-- Telefono a tocco (`Desk::pollice`): i verbi della zona libera (`App::head`) scendono in una barra in
-  fondo al foglio, con segno e parola (`paint_head`; `foot_h` = `status_h` + `thumb_h`; `press` li
-  prende dalla cache `Win::head`). Senza tocco (PSP col mouse) restano nell'intestazione.
+- Telefono a tocco (`Desk::pollice`): prima i verbi della zona libera scendevano in una barra in fondo;
+  dal 19/12/2026 l'app è a tutto schermo e il sistema disegna la riga del titolo (`paint_riga`: titolo,
+  ‹, verbi di `App::head` col solo segno, ☰; nessuna riga in fondo), regola in
+  [telefono.md](telefono.md) §5.1. Senza tocco (PSP col mouse) i verbi restano nell'intestazione.
 - **Alt da solo** apre il ☰ del foglio davanti (`Desk::lone`, `hamburger`), come la barra dei menu di
   Windows e KDE: tutti i verbi si raggiungono da tastiera e dal pad.
 - Console: niente freccia, riga in fondo coi tasti del pad (A Scegli, B Indietro, Start Menu). Il pad
@@ -115,7 +116,7 @@ Il telefono ha un suo documento: [telefono.md](telefono.md), identità mobile in
 app per la TV, la griglia anche sullo schermo VGA a caratteri.
 
 Prove: `desk/tests/desk.rs` `la_forma_segue_schermo_e_ingressi`,
-`sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu`,
+`sul_telefono_i_verbi_stanno_nella_riga_del_titolo_e_alt_apre_il_menu`,
 `il_terminale_disegna_la_scrivania_a_caratteri`, `l_indice_entra_fino_in_fondo`; anteprime `preview W H DIR forme` e
 `preview 640 384 DIR terminale` (PNG della griglia e `.ans` da mandare a un terminale vero)
 (con `HAIKU_TOUCH=1` per il tocco, `HAIKU_PAD=1` per la console) a 360×720, 768×1024, 1280×800, 480×272; schermate

@@ -27,7 +27,6 @@ const S_PAUSE: u8 = 13;
 const S_BELL: u8 = 14;
 const S_USER: u8 = 15;
 const S_SEARCH: u8 = 17;
-const S_BACK: u8 = 18;
 const S_CLOCK: u8 = 20;
 const S_CHEV: u8 = 23;
 const S_LOCK: u8 = 25;
@@ -109,10 +108,10 @@ impl Telefono {
             let a = [0, 0, w, h];
             return match (self.cur.is_some(), self.pagina) {
                 (true, _) => self.chiamata(o, a),
-                (_, Pagina::Tastiera) => self.tastiera(o, a, true),
+                (_, Pagina::Tastiera) => self.tastiera(o, a),
                 (_, Pagina::Scheda) if self.sel.is_some() => self.scheda(o, a, true),
-                (_, Pagina::Protezione) => self.protezione(o, a, true),
-                (_, Pagina::Bloccati) => self.bloccati_(o, a, true),
+                (_, Pagina::Protezione) => self.protezione(o, a),
+                (_, Pagina::Bloccati) => self.bloccati_(o, a),
                 _ => self.elenco(o, a),
             };
         }
@@ -128,28 +127,19 @@ impl Telefono {
         let cut = |m: i32| [px + (pw - pw.min(m)) / 2, 0, pw.min(m), h];
         match (self.cur.is_some(), self.pagina) {
             (true, _) => self.chiamata(o, cut(560)),
-            (_, Pagina::Protezione) => self.protezione(o, cut(620), false),
-            (_, Pagina::Bloccati) => self.bloccati_(o, cut(620), false),
+            (_, Pagina::Protezione) => self.protezione(o, cut(620)),
+            (_, Pagina::Bloccati) => self.bloccati_(o, cut(620)),
             (_, Pagina::Scheda) if self.sel.is_some() => self.scheda(o, cut(640), false),
-            _ => self.tastiera(o, cut(420), false),
+            _ => self.tastiera(o, cut(420)),
         }
     }
 
-    /// In cima ai fogli del telefono: «‹ titolo», torna indietro.
-    fn barra(&mut self, o: &mut Vec<u8>, [x, y, w]: [i32; 3], t: &str) -> i32 {
-        let s = self.m.fs * 5 / 4;
-        segno(o, x + 10, y + 11, 22, S_BACK, TEXT);
-        label(o, x + 44, ty(y, 44, s), w - 60, s as u8, TEXT, 1 | 4 | 8, t);
-        self.hits.push(([x, y, w * 2 / 3, 44], Hit::Indietro));
-        44
-    }
-
-    /// Chiamate: Cerca o componi, i preferiti, i filtri e le righe per giorno; sul telefono lo scudo
-    /// di Protezione e il pulsante «Tastiera» sotto il pollice.
+    /// Chiamate: Cerca o componi, i preferiti, i filtri e le righe per giorno; sul telefono il
+    /// pulsante «Tastiera» sotto il pollice (lo scudo di Protezione sta nella riga del titolo).
     fn elenco(&mut self, o: &mut Vec<u8>, [x, y0, w, h]: [i32; 4]) {
         let (fs, sm, f) = (self.m.fs, self.sm(), self.forma());
         let mut y = y0 + 10;
-        let sw = if f == 1 { w - 76 } else { w - 24 };
+        let sw = w - 24;
         let fr = [x + 12, y, sw, 40];
         rect(o, fr, 20, SIDEBAR);
         segno(o, x + 26, y + 11, 18, S_SEARCH, TEXT2);
@@ -158,12 +148,6 @@ impl Telefono {
             false => fit(o, [x + 52, ty(y, 40, fs), sw - 64], fs as u8, TEXT, false, &format!("{}{}", self.find, if self.finding { "|" } else { "" })),
         }
         self.hits.push((fr, Hit::Cerca));
-        if f == 1 {
-            let b = [x + w - 52, y, 40, 40];
-            rect(o, b, 20, SIDEBAR);
-            segno(o, b[0] + 10, y + 10, 20, S_SHIELD, TEXT2);
-            self.hits.push((b, Hit::Prot));
-        }
         y += 50;
         if f <= 2 {
             let pref: Vec<String> = self.preferiti().iter().map(|c| c.name.clone()).collect();
@@ -368,9 +352,9 @@ impl Telefono {
 
     /// La tastiera: chi corrisponde in alto, poi il vassoio col numero, le tessere, Chiama verde al
     /// centro e Cancella a destra.
-    fn tastiera(&mut self, o: &mut Vec<u8>, [x, y0, w, h]: [i32; 4], stretto: bool) {
+    fn tastiera(&mut self, o: &mut Vec<u8>, [x, y0, w, h]: [i32; 4]) {
         let (fs, sm) = (self.m.fs, self.sm());
-        let mut y = y0 + if stretto { self.barra(o, [x, y0, w], "Tastiera") } else { 8 };
+        let mut y = y0 + 8;
         let (gap, pad, big) = (8, 16, (fs * 5 / 2).min(36));
         let nh = big * 5 / 4 + 8;
         // Tessere da 56 sul telefono (44 col mouse), più basse se no non resta posto per chi corrisponde.
@@ -631,13 +615,11 @@ impl Telefono {
         let Some(c) = self.sel.and_then(|i| self.log.get(i)).cloned() else { return };
         let (fs, sm, lh) = (self.m.fs, self.sm(), self.m.lh);
         let nome = self.nome(&c.num);
-        let mut y = y0 - self.stop;
-        match stretto {
-            true => y += self.barra(o, [x, y, w], &nome),
-            false => {
-                label(o, x + 16, y + 16, w - 32, (fs * 3 / 2) as u8, TEXT, 1 | 4 | 8, &nome);
-                y += 16 + fs * 2 + 6;
-            }
+        // Sul telefono il nome sta nella riga del titolo (record 8).
+        let mut y = y0 - self.stop + 8;
+        if !stretto {
+            label(o, x + 16, y + 8, w - 32, (fs * 3 / 2) as u8, TEXT, 1 | 4 | 8, &nome);
+            y += 8 + fs * 2 + 6;
         }
         let (p, iw) = (x + 16, w - 32);
         let hm = c.at % 1440;
@@ -759,10 +741,10 @@ impl Telefono {
 
     /// Protezione: il conto del mese, il filtro, lo spam, i numeri bloccati, l'avviso quando registri
     /// e il Registro delle opposizioni.
-    fn protezione(&mut self, o: &mut Vec<u8>, [x, y0, w, _h]: [i32; 4], stretto: bool) {
+    fn protezione(&mut self, o: &mut Vec<u8>, [x, y0, w, _h]: [i32; 4]) {
         let (fs, sm) = (self.m.fs, self.sm());
         let mut y = y0 - self.stop;
-        y += if stretto { self.barra(o, [x, y, w], "Protezione") } else { 14 };
+        y += 14;
         let (p, iw) = (x + 16, w - 32);
         let (fe, fi) = self.fermate();
         rect(o, [p, y, iw, 90], 16, BENE_V);
@@ -798,10 +780,10 @@ impl Telefono {
         self.tall = y + self.stop - y0;
     }
 
-    fn bloccati_(&mut self, o: &mut Vec<u8>, [x, y0, w, _h]: [i32; 4], stretto: bool) {
+    fn bloccati_(&mut self, o: &mut Vec<u8>, [x, y0, w, _h]: [i32; 4]) {
         let (fs, sm) = (self.m.fs, self.sm());
         let mut y = y0 - self.stop;
-        y += if stretto { self.barra(o, [x, y, w], "Numeri bloccati") } else { 14 };
+        y += 14;
         if self.bloccati.is_empty() {
             label(o, x, y + 30, w, 0, TEXT3, 0, "Nessun numero bloccato");
         }
@@ -906,8 +888,8 @@ impl Telefono {
     }
 
     /// Dichiarazione: le misure (record 6), il ☰ (Telefono, Visualizza, Chiamata, Protezione), i
-    /// verbi sul tablet e sulla scrivania (sul telefono c'è il pulsante «Tastiera»), i promemoria
-    /// (record 7) e la riga in fondo.
+    /// verbi (sul telefono quelli della riga del titolo, con la pagina nel record 8; il pulsante
+    /// «Tastiera» lo disegna l'app), i promemoria (record 7) e la riga in fondo.
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
@@ -955,6 +937,29 @@ impl Telefono {
             // Segni 12 + k: i segni del comando 7 (tastierino, scudo).
             verb(o, 1, 0, 12 + S_PAD, "Ctrl T", "Tastiera");
             verb(o, 4, 0, 12 + S_SHIELD, "", "Protezione");
+        }
+        if self.forma() == 1 {
+            // Telefono: la riga del titolo è del sistema (docs/telefono.md §5.1). Sulla prima pagina
+            // lo scudo; nelle altre ‹ (verbo Indietro, segno 4) e il titolo (record 8), vuoto in chiamata.
+            let nome = self.sel.and_then(|i| self.log.get(i)).map(|c| self.nome(&c.num));
+            let pag = match (&self.cur, self.pagina) {
+                (Some(c), _) => Some((c.tasti, String::new())),
+                (_, Pagina::Tastiera) => Some((true, "Tastiera".into())),
+                (_, Pagina::Scheda) => nome.map(|n| (true, n)),
+                (_, Pagina::Protezione) => Some((true, "Protezione".into())),
+                (_, Pagina::Bloccati) => Some((true, "Numeri bloccati".into())),
+                _ => None,
+            };
+            match pag {
+                Some((back, t)) => {
+                    if back {
+                        verb(o, 41, 0, 4, "Esc", "Indietro");
+                    }
+                    o.push(8);
+                    put_str(o, &t);
+                }
+                None => verb(o, 4, 0, 12 + S_SHIELD, "", "Protezione"),
+            }
         }
         for (t, s) in &self.avvisi {
             o.push(7);

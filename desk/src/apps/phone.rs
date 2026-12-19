@@ -38,7 +38,8 @@ impl PhoneApp {
         a
     }
 
-    fn sync(&mut self) {
+    /// Rilegge la dichiarazione: dopo ogni cambio fatto da fuori (le anteprime).
+    pub fn sync(&mut self) {
         self.t.declare(&mut self.buf);
         self.d = iso::decl(&self.buf);
     }
@@ -103,6 +104,9 @@ impl App for PhoneApp {
     }
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
+    }
+    fn pagina(&self) -> Option<String> {
+        self.d.pagina.clone()
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);

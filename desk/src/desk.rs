@@ -2047,14 +2047,17 @@ impl Desk {
         self.wins.iter().rposition(|w| w.space == self.space && !w.min && w.anim.map_or(true, |a| a.kind != AnimKind::Close) && w.frame.inset(-g).contains(x, y))
     }
 
-    /// Carta e luce: l'intestazione la disegna il sistema (linguetta, sigillo, angolo piegato).
+    /// Carta e luce: l'intestazione la disegna il sistema (linguetta, sigillo, angolo piegato; sul
+    /// telefono a tocco la riga del titolo, `paint_riga`).
     fn seal(&self) -> bool {
-        self.cfg.buttons == ButtonStyle::Seal
+        self.cfg.buttons == ButtonStyle::Seal || self.pollice()
     }
 
     /// Altezza della fascia con i pulsanti della finestra.
     fn head_h(&self) -> i32 {
-        if self.seal() {
+        if self.pollice() {
+            self.th.head_h + 12
+        } else if self.seal() {
             self.th.head_h
         } else {
             self.th.title_h
@@ -2069,7 +2072,7 @@ impl Desk {
         if !self.seal() {
             return self.th.title_h;
         }
-        self.th.head_h + if self.wins[i].app.has_toolbar() { self.th.title_h } else { 0 }
+        self.head_h() + if self.wins[i].app.has_toolbar() { self.th.title_h } else { 0 }
     }
 
     /// Foglio a schermo intero senza intestazione né riga in fondo (`App::bare`).
@@ -2079,6 +2082,10 @@ impl Desk {
 
     /// Pulsanti della finestra in ordine [chiudi, riduci, massimizza].
     fn lights(&self, f: &Rect) -> [Rect; 3] {
+        if self.pollice() {
+            // Telefono a tocco: niente sigillo né angolo; si chiude dal ☰ o dai fogli aperti.
+            return [Rect::new(-9999, -9999, 0, 0); 3];
+        }
         if self.seal() {
             // Sigillo a destra, presa alta quanto l'intestazione; angolo piegato a sinistra (posa);
             // si ingrandisce col doppio clic sul titolo o dal menu della finestra.
@@ -2112,6 +2119,9 @@ impl Desk {
 
     /// Pulsante ☰ con i menu dell'app (q027: menu dentro la finestra), accanto ai pulsanti.
     fn menu_button(&self, f: &Rect) -> Option<Rect> {
+        if self.pollice() {
+            return Some(Rect::new(f.r() - 48, f.y + (self.head_h() - 44) / 2, 44, 44));
+        }
         if self.cfg.global_menu {
             return None;
         }
@@ -2433,10 +2443,6 @@ impl Desk {
                 return;
             }
             if y >= f.b() - self.foot_h(i) {
-                // Sul telefono i verbi dell'app stanno in fondo, sotto il pollice.
-                if let Some(h) = self.head_at(i, x, y) {
-                    return self.head_click(id, h);
-                }
                 return;
             }
             {
@@ -3251,13 +3257,19 @@ impl Desk {
     fn gbar(&self, p: &mut Painter) -> (Rect, Rect, Rect) {
         let bh = self.th.bar_h;
         let clock = self.clock_text();
-        let name = self.space_name(self.space);
         let fs = self.th.fs;
-        let aw = p.text_w_ex(fs, &name, crate::text::Face::Ui, Weight::Medium) + 26 + self.spaces as i32 * 9;
         let cw = p.text_w_ex(fs, &clock, crate::text::Face::Ui, Weight::Medium) + 24;
         let ic = bh * 55 / 100;
-        let sw = ic * 3 + 40 + if self.focus_mode { ic + 6 } else { 0 };
-        (Rect::new(6, 3, aw, bh - 6), Rect::new((self.w - cw) / 2, 3, cw, bh - 6), Rect::new(self.w - sw - 6, 3, sw, bh - 6))
+        let tel = self.pollice();
+        let sw = ic * 3 + 40 + if self.focus_mode { ic + 6 } else { 0 } + if tel && self.battery.is_some() { 24 } else { 0 };
+        let st = Rect::new(self.w - sw - 6, 3, sw, bh - 6);
+        // Telefono a tocco: l'ora a sinistra e i segni a destra, come sui telefoni; niente tavoli.
+        if tel {
+            return (Rect::default(), Rect::new(6, 3, cw, bh - 6), st);
+        }
+        let name = self.space_name(self.space);
+        let aw = p.text_w_ex(fs, &name, crate::text::Face::Ui, Weight::Medium) + 26 + self.spaces as i32 * 9;
+        (Rect::new(6, 3, aw, bh - 6), Rect::new((self.w - cw) / 2, 3, cw, bh - 6), st)
     }
 
     /// Misure col testo fuori dal disegno: un pittore finto coi caratteri della scrivania.
@@ -3357,6 +3369,9 @@ impl Desk {
 
     pub fn clock_text(&self) -> String {
         let t = &self.time;
+        if self.pollice() {
+            return format!("{:02}:{:02}", t.hour, t.min);
+        }
         let wd = WEEKDAYS[weekday(t.year, t.month, t.day)];
         let mo = &MONTHS_LONG[(t.month as usize - 1) % 12][..3];
         match self.cfg.clock {
@@ -4749,7 +4764,8 @@ impl Desk {
     fn paint_window(&mut self, p: &mut Painter, i: usize, focus: bool) {
         let th = self.th;
         let f = self.wins[i].frame;
-        let full = self.wins[i].full;
+        // Sul telefono a tocco la pagina va da bordo a bordo: niente angoli, alone né bordo.
+        let full = self.wins[i].full || self.pollice();
         if self.bare(i) {
             let old = p.clip_to(f);
             let mut cx = ctx!(self);
@@ -4856,9 +4872,12 @@ impl Desk {
         if !full {
             p.stroke(f, rad, 1, if th.dark { rgba(0xFFFFFF, 30) } else { rgba(0x000000, 30) });
         }
-        // Pulsanti della finestra (q005-q007, q019, q020).
+        // Pulsanti della finestra (q005-q007, q019, q020); sul telefono tutto nella riga del titolo.
         if seal {
-            return self.paint_seal(p, f, focus, under);
+            if !self.pollice() {
+                self.paint_seal(p, f, focus, under);
+            }
+            return;
         }
         let l = self.lights(&f);
         if matches!(self.cfg.buttons, ButtonStyle::Flat | ButtonStyle::Boxed) {
@@ -5207,28 +5226,36 @@ impl Desk {
         let th = self.th;
         let bh = th.bar_h;
         let bar = Rect::new(0, 0, self.w, bh);
-        // Carta e luce: la barra del sistema è di carta, come le finestre.
-        if self.cfg.blur {
-            p.frost(bar, 0, fade(th.glass, 165));
+        let tel = self.pollice();
+        // Carta e luce: la barra del sistema è di carta, come le finestre; sul telefono a tocco è
+        // della pagina che ha sotto, senza riga.
+        if tel && matches!(self.overlay, Overlay::None | Overlay::Context) && self.top_index().is_some() {
+            p.fill(bar, th.window);
         } else {
-            p.fill(bar, th.glass | 0xFF00_0000);
+            if self.cfg.blur {
+                p.frost(bar, 0, fade(th.glass, 165));
+            } else {
+                p.fill(bar, th.glass | 0xFF00_0000);
+            }
+            p.fill(Rect::new(0, bh - 1, self.w, 1), th.sep);
         }
-        p.fill(Rect::new(0, bh - 1, self.w, 1), th.sep);
         let fg = th.text;
         let (a, c, st) = self.gbar(p);
         let ty = (bh - th.fs * 5 / 4) / 2;
         let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
-        let on_a = self.overlay == Overlay::Mission || hot(&a, self);
-        p.rrect(a, a.h / 2, if on_a { th.hover } else { 0 });
-        let name = self.space_name(self.space);
-        let tw = p.text_m(a.x + 12, ty, th.fs, &name, fg);
-        // Scrivanie come puntini, quella attiva allungata (GNOME 45).
-        let mut x = a.x + 18 + tw;
-        for s2 in 0..self.spaces {
-            let on = s2 == self.space;
-            let w = if on { 14 } else { 5 };
-            p.rrect(Rect::new(x, bh / 2 - 2, w, 5), 3, if on { fg } else { fade(fg, 110) });
-            x += w + 4;
+        if !tel {
+            let on_a = self.overlay == Overlay::Mission || hot(&a, self);
+            p.rrect(a, a.h / 2, if on_a { th.hover } else { 0 });
+            let name = self.space_name(self.space);
+            let tw = p.text_m(a.x + 12, ty, th.fs, &name, fg);
+            // Scrivanie come puntini, quella attiva allungata (GNOME 45).
+            let mut x = a.x + 18 + tw;
+            for s2 in 0..self.spaces {
+                let on = s2 == self.space;
+                let w = if on { 14 } else { 5 };
+                p.rrect(Rect::new(x, bh / 2 - 2, w, 5), 3, if on { fg } else { fade(fg, 110) });
+                x += w + 4;
+            }
         }
         let on_c = matches!(self.overlay, Overlay::Notifications) || hot(&c, self);
         p.rrect(c, c.h / 2, if on_c { th.hover } else { 0 });
@@ -5249,7 +5276,12 @@ impl Desk {
             draw_sym(p, &mut self.icons, sy, Rect::new(x, (bh - ic) / 2, ic, ic), fg);
             x += ic + 6;
         }
-        draw_sym(p, &mut self.icons, Sym::ChevronDown, Rect::new(st.r() - 16, bh / 2 - 4, 8, 8), fade(fg, 200));
+        match (tel, self.battery) {
+            // Sul telefono la carica in cifre, al posto della freccia.
+            (true, Some(b)) => _ = p.text(x - 2, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, &format!("{b}%"), fg),
+            (true, None) => {}
+            _ => draw_sym(p, &mut self.icons, Sym::ChevronDown, Rect::new(st.r() - 16, bh / 2 - 4, 8, 8), fade(fg, 200)),
+        }
     }
 
     fn paint_panel(&mut self, p: &mut Painter) {

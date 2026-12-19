@@ -124,7 +124,6 @@ pub(crate) enum Hit {
     Cerca,
     Prot,
     Fab,
-    Indietro,
     Cifra(char),
     Chiama,
     Cancella,
@@ -886,7 +885,6 @@ impl Telefono {
             Hit::Cerca => self.finding = true,
             Hit::Prot => self.pagina = Pagina::Protezione,
             Hit::Fab => self.apri_tastiera(),
-            Hit::Indietro => _ = self.indietro(),
             Hit::Cifra(c) => self.cifra(c),
             Hit::Chiama => self.verde(),
             Hit::Cancella => self.cancella(),
@@ -1016,6 +1014,7 @@ impl Telefono {
             29 => self.filtra_ora(),
             30..=33 => self.interr((id - 30) as u8),
             40 => self.promemoria(),
+            41 => _ = self.indietro(),
             _ => return None,
         }
         Some(core::mem::take(&mut self.dirty))

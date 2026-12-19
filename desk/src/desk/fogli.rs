@@ -158,6 +158,10 @@ impl Desk {
     /// con parola e segno o, se non c'è posto, solo il segno. Ricorda dove ha disegnato ogni parte;
     /// dà il cartellino del verbo sotto il puntatore, da disegnare sopra il contenuto.
     pub(super) fn paint_head(&mut self, p: &mut Painter, i: usize, focus: bool) -> Option<(Rect, String)> {
+        if self.pollice() {
+            self.paint_riga(p, i, focus);
+            return None;
+        }
         let (th, f, mx, my) = (self.th, self.wins[i].frame, self.mx, self.my);
         let (hh, live) = (th.head_h, p.s >= 200);
         let hot = |r: &Rect| live && r.contains(mx, my);
@@ -232,19 +236,10 @@ impl Desk {
         let (a, z) = paper.map_or((f.x, f.x), |r: Rect| (r.x, r.r()));
         p.fill(Rect::new(f.x, f.y + hh - 1, a - f.x, 1), th.sep);
         p.fill(Rect::new(z, f.y + hh - 1, f.r() - z, 1), th.sep);
-        // Zona libera, al centro del foglio se c'è posto; sul telefono in fondo, sotto il pollice.
-        let even;
-        let (zone, w, short) = if self.pollice() && !verbs.is_empty() {
-            let (zone, cw) = (Rect::new(f.x, f.b() - hh, f.w, hh), f.w / verbs.len() as i32 - gap);
-            p.fill(zone, th.toolbar);
-            p.fill(Rect::new(f.x, zone.y, f.w, 1), th.sep);
-            even = vec![cw; verbs.len()];
-            (zone, &even[..], full.iter().any(|&w| w > cw))
-        } else {
-            let zone = Rect::new(x + 8, f.y, end - x - 8, hh);
-            let short = sum(&full) > zone.w + gap;
-            (zone, if short { &icon[..] } else { &full[..] }, short)
-        };
+        // Zona libera, al centro del foglio se c'è posto.
+        let zone = Rect::new(x + 8, f.y, end - x - 8, hh);
+        let short = sum(&full) > zone.w + gap;
+        let w = if short { &icon[..] } else { &full[..] };
         let mut k = w.len();
         while k > 0 && sum(&w[..k]) > zone.w + gap {
             k -= 1;
@@ -257,7 +252,7 @@ impl Desk {
             let r = Rect::new(vx, zone.y + (hh - b) / 2, vw, b);
             vx += vw + gap;
             let c = if v.enabled && focus { th.text } else { th.text3 };
-            // Verbo acceso: le viste dell'app (come il selettore di GNOME, in fondo sul telefono).
+            // Verbo acceso: le viste dell'app (come il selettore di GNOME).
             if v.checked {
                 p.rrect(r, 6, th.sel_soft);
             }
@@ -287,6 +282,60 @@ impl Desk {
         }
         self.wins[i].head = hits;
         tip
+    }
+
+    /// Telefono a tocco (docs/telefono.md §5.1): la pagina va da bordo a bordo, senza linguetta, glifo,
+    /// sigillo né righe. In cima la riga del titolo: ‹ se l'app dichiara il verbo Indietro (× se
+    /// Chiudi), il titolo grande dell'app o quello più piccolo della pagina (`App::pagina`, vuoto =
+    /// nessuno), a destra i verbi col solo segno, finché lasciano al titolo metà riga (senza segno:
+    /// pulsante pieno con la parola, come «Fatto»), e il ☰ per ultimo. Tutti i comandi sono nel ☰.
+    fn paint_riga(&mut self, p: &mut Painter, i: usize, focus: bool) {
+        let (th, f) = (self.th, self.wins[i].frame);
+        let (cy, ink, b) = (f.y + self.head_h() / 2, if focus { th.text } else { th.text3 }, 44);
+        let mut verbs = self.wins[i].app.head();
+        let mut hits = Vec::new();
+        let mut x = f.x + 16;
+        if let Some(v) = verbs.iter().position(|v| matches!(v.sym, Some(Sym::Back | Sym::Close))).map(|k| verbs.remove(k)) {
+            let r = Rect::new(f.x + 4, cy - b / 2, b, b);
+            draw_sym(p, &mut self.icons, v.sym.unwrap_or(Sym::Back), r.inset(11), ink);
+            hits.push((r, Head::Verb(v)));
+            x = r.r() + 2;
+        }
+        let m = self.menu_button(&f).unwrap_or_default();
+        draw_sym(p, &mut self.icons, Sym::List, m.inset(11), ink);
+        let ws: Vec<i32> = verbs.iter().map(|v| if v.sym.is_some() { b } else { p.text_w_ex(th.fs, &v.label, Face::Ui, Weight::Bold) + 36 }).collect();
+        let mut n = ws.len().min(3);
+        while ws[..n].iter().sum::<i32>() > (f.w - b) / 2 {
+            n -= 1;
+        }
+        verbs.truncate(n);
+        let mut e = m.x;
+        for (v, w) in verbs.into_iter().zip(ws).rev() {
+            let c = if v.enabled { ink } else { th.text3 };
+            let r = match v.sym {
+                Some(s) => {
+                    let r = Rect::new(e - b, cy - b / 2, b, b);
+                    draw_sym(p, &mut self.icons, s, r.inset(11), c);
+                    r
+                }
+                None => {
+                    let r = Rect::new(e - w, cy - 18, w - 4, 36);
+                    p.rrect(r, 18, if v.enabled { th.accent } else { th.sep });
+                    p.text_center(r, th.fs, &v.label, th.window, Weight::Bold);
+                    r
+                }
+            };
+            e = r.x;
+            if v.enabled {
+                hits.push((r, Head::Verb(v)));
+            }
+        }
+        let (t, ts) = match self.wins[i].app.pagina() {
+            Some(t) => (t, th.fs * 6 / 5),
+            None => (self.wins[i].app.title(&self.fs), th.fs * 12 / 7),
+        };
+        p.text_fit(x, cy - ts * 5 / 8, ts, &t, ink, e - x - 8, Weight::Bold);
+        self.wins[i].head = hits;
     }
 
     /// Cartellino sotto un verbo della zona libera: nome e tasto.
