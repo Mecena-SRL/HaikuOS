@@ -111,6 +111,11 @@ i messaggi che spariscono hanno una **miccia** che si consuma; foto grandi ed em
 Le **Carte** (luogo, evento, file, pacchetto di auguri) sono dati dichiarati dall'app e disegnati dal sistema, uguali in ogni forma; il pacchetto si apre toccando il sigillo,
 lo propone il Calendario dai compleanni e non parte mai da solo. Ricognizione che le motiva: `docs/messaggi-ricognizione.md`.
 
+**Bolle, intestazione minimale e schermate (tavole 11-13, Ivan 20/12: «tra WhatsApp e Telegram», «la barra in alto è enorme»).**
+Predefinito **Intreccio** (angoli morbidi, ora dentro la bolla, mie in tinta tenue, coda solo sull'ultima del blocco); altri cinque stili (Classica, Gradiente, Carta, Linee, Contorno);
+regolabili stile, angoli, coda, riempimento (tenue, pieno, sfumato, vuoto), ora (dentro, sotto, mai), larghezza, spazio, testo, per persona e per conversazione; il contrasto minimo non si tocca.
+L'intestazione è **una riga sola** (52 px); un tocco sul nome la allarga (azioni, stato, timer, Fantasma, sfondo, media), un secondo apre la scheda; sui tasti resta la riga.
+
 Regole: un solo foglio «impostazioni della conversazione» (colore, timer, silenzio, conferme di lettura, Fantasma) si apre dal nome in cima;
 stesso schema su telefono, tablet, scrivania e tasti (tavola 07); nessun invio automatico di auguri o risposte; i vocali e le foto restano cifrati come il testo.
 Fuori dal primo giro: chiamate e video cifrati (si riusa `wg/`), sondaggi, storie, bot e mini-app (Telegram): da decidere dopo.
