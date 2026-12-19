@@ -76,6 +76,7 @@ Quindi: **l'idea utile della blockchain (registro che non si può riscrivere) s�
 
 - App isolata (`docs/app-sandbox.md`) con permesso rete; la **cassaforte delle chiavi** è un secondo programma isolato che firma e apre buste su richiesta e non restituisce mai la chiave privata.
 - Crate nuovo `trama/` (`no_std`, obiettivo ~1500 righe, prove con vettori noti) sotto il cuore `apps/messaggicore`; il relay è un modulo di `server/`.
+- **Fatto (passo 1, `trama/`, 247 righe + 6 prove)**: identità a chiavi (Ed25519 + X25519, indirizzo = hash), prechiave firmata, accordo 3DH, Double Ratchet (disordine fino a 64 messaggi, stato intatto se un messaggio è alterato), numero di sicurezza (12 gruppi + 4 segni). Mancano: parte post-quantum (ML-KEM nel segreto iniziale), intestazione cifrata, buste e cassette.
 - Tappe: 1 identità + PQXDH + ratchet; 2 relay semplice e invio diretto; 3 gruppi; 4 più dispositivi; 5 registro di trasparenza; 6 modo Fantasma. Tavole di verifica, avviso chiave cambiata e timer: dopo l'ok di Ivan.
 
 ## 8. Una grammatica
