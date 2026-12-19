@@ -34,11 +34,17 @@ Regola: **ogni gesto ha un posto visibile equivalente** e nessun gesto è l'unic
 | Tocco | Conferma | — |
 | Tocco lungo (0,4 s, come il sigillo) | Menu dell'oggetto (stessa lista della scrivania, con la fila di segni in cima) | ☰ del foglio; Maiusc+F10 |
 | Scorri dal bordo sinistro | Indietro (vale per il foglio; sul primo schermo di un'app chiude) | tasto ‹ nell'intestazione |
-| Scorri dal basso (dall'Orizzonte) | Indice | tasto Indice dell'Orizzonte |
-| Scorri l'Orizzonte di lato | Foglio precedente/successivo | linguette |
+| Tira su la lineetta | Inizio | Orizzonte, se riacceso |
+| Tira su la lineetta e tieni | Fogli aperti | linguette dell'Orizzonte |
+| Scorri la lineetta di lato | Foglio precedente/successivo | linguette |
 | Scorri dall'alto, a sinistra / a destra | Avvisi / Impostazioni rapide | tocco sull'ora / sui segni di stato |
 | Scorri in lista | Scorre; mai cancella da solo | menu dell'oggetto › Sposta nel Cestino, con «Annulla» |
 | Pizzica | Zoom nelle app che lo dichiarano (Foto, Anteprima, Browser) | verbi Zoom avanti/indietro |
+
+**Ivan, 19/12/2026: solo gesti, con la lineetta.** Sul telefono a tocco l'Orizzonte è spento e in fondo resta
+una lineetta (alta 20 punti, segno 112×4 color inchiostro): ogni app guadagna la riga più comoda per il pollice.
+Chi preferisce i tasti riaccende la barra in Impostazioni › Schermo; il primo avvio insegna i tre gesti. Il
+tablet tiene l'Orizzonte.
 
 Niente gesto a più dita, niente scossa, niente doppio tocco sul retro. Tutto è `Key`/`Mods` già
 esistenti: il sistema traduce il gesto in Esc, Super, Alt+Spazio, così le app non lo sanno.
@@ -90,27 +96,41 @@ al posto di Centro notifiche e Centro di controllo.
   schermate nelle app a colonne; 3) tastiera a schermo e scorrimento sopra di essa; 4) mano sinistra
   della barra dei verbi; 5) prova sul telefono vero (`telefono-hardware`).
 
-## 7. L'app Telefono in ogni forma (anteprime del 19/12/2026)
+## 7. L'app Telefono in ogni forma (19/12/2026)
 
-Ivan: «mostrami l'app telefono con il tastierino numerico su telefono, su tablet e desktop», il telefono sia
-a tasti (come il nuovo 3310) sia a tocco grande come un Nexus 4. Seconda edizione del manuale. Pagina
-`design/screens/telefono-app/telefono-app.html`, tavole `00-tasti`, `01-tocco`, `02-tablet`, `03-scrivania`
-(`PAGINA=… OUT=… node design/manuale/foto.js 1`).
+Ivan: «mostrami l'app telefono con il tastierino numerico su telefono, su tablet e desktop» (prima versione,
+#720), poi: «un'app molto avanzata», con registrazione e anti spam; il tastierino tondo «non mi fa impazzire»,
+via la barra in basso (scelta: solo gesti, §2), tablet e scrivania da rifare. Pagina
+`design/screens/telefono-app/telefono-app.html`, tavole `00-tasti`, `01-tocco`, `02-protezione`, `03-tablet`,
+`04-scrivania` (`PAGINA=… OUT=… node design/manuale/foto.js 1`).
 
 | | Tastierino 240×320 | Telefono 384×640 | Tablet 960×600 | Scrivania 1280×800 |
 | --- | --- | --- | --- | --- |
-| Viste | linguette Componi, Recenti, Contatti | schede in alto (come Android 4) | Recenti, Preferiti, Contatti a sinistra; tastiera a destra | laterale, tastiera, corrispondenze e Recenti |
-| Cifre | tasti veri | tondi da 62 | tondi da 60 | dalla tastiera (cifre o nome); tondi da 56 per il mouse |
-| Chiama | tasto verde (e OK) | tondo verde al centro della barra in basso | tondo verde sotto le cifre | pillola verde sotto le cifre, Invio |
-| Termina | tasto rosso | tondo corallo, al posto di Chiama | idem | idem |
-| Altri verbi | Opzioni (☰) | Messaggio, Aggiungi ai contatti in basso | zona libera | zona libera |
+| Pagina | linguette Componi, Chiamate, Contatti | Chiamate: preferiti, filtri, elenco | colonna del telefono + persona scelta | laterale, elenco, chiamata in corso |
+| Cifre | tasti veri | tessere da 56 in un vassoio che sale da «Tastiera» | tessere da 44 nella colonna | tastiera del computer; tessere da 38 per il mouse |
+| Chiama | verde (e OK) | pillola verde al centro, sotto le cifre | idem | idem, Invio |
+| Termina | rosso | pillola corallo in fondo | idem | idem, Ctrl+Invio |
+| In fondo | tasti funzione | lineetta | Orizzonte | riga in fondo e Orizzonte |
 
-- **Chiama è verde (`bene`), Termina è corallo (`distintivo`)** in ogni forma e luce, come i tasti fisici; il
-  verde sta sempre sotto le cifre.
-- Sotto il numero compare chi ce l'ha in Contatti (cifre già scritte in grassetto); tocco, freccia giù o clic.
-- Verde a numero vuoto = Recenti. In chiamata il rosso è Termina (l'app lo prende con `App::claims`), fuori
-  resta Super = Indice ([tastierino.md](tastierino.md)).
-- In chiamata: nome, numero e durata in `cifre`; comandi tondi con la parola (Muto, Tastiera, Vivavoce,
-  Aggiungi, Attesa, Video); Indietro lascia la chiamata in corso nell'Orizzonte («Mamma · 04:32»).
-- Da portare nel manuale quando Ivan approva: segno `cancella` (⌫, ora solo nella pagina), tastiera
-  numerica, tasti verde e corallo, comandi in chiamata, pulsanti della zona libera da 40 sul tocco.
+Funzioni, tutte sul dispositivo (voci e testi non vanno in rete):
+- **Filtro chiamate**: agli sconosciuti e al sospetto spam risponde l'assistente, chiede nome e motivo e
+  scrive dal vivo; Rispondi, Rifiuta e blocca, risposte pronte lette ad alta voce. Tastierino: OK = Filtra.
+- **Spam e Protezione**: segnalazioni con numero e categoria, oltre 50 non squilla; Protezione conta le
+  chiamate fermate e raccoglie filtro, numeri bloccati, Registro delle opposizioni.
+- **Registrazione**: Registra fra i comandi in chiamata (corallo, «REG» o «Registrazione · 03:51» in alto);
+  **avviso all'altra persona acceso di serie**; file cifrato sul telefono; trascrizione dal vivo, «In breve»
+  con Al Calendario e Promemoria. In Italia chi partecipa può registrare, ma diffondere per nuocere è reato
+  (art. 617-septies c.p.) e il GDPR limita l'uso: da qui l'avviso e il file che non esce.
+- **Menu vocale a pulsanti**: il «premi 1, premi 2» diventa pulsanti. **Aspetta per me**: in attesa la linea
+  resta in silenzio e il telefono suona quando risponde una persona.
+
+Regole:
+- **Chiama verde (`bene`), Termina corallo (`distintivo`)** in ogni forma e luce; il verde sta sotto le cifre.
+- Vicino al numero compare chi ce l'ha in Contatti (cifre già scritte in grassetto); le cifre trovano anche i
+  nomi (4-4-8 → «Giulia»).
+- Una pagina sola, **Chiamate** (non più Recenti): il verde a numero vuoto la apre. In chiamata il rosso è
+  Termina (`App::claims`), fuori resta Super = Indice ([tastierino.md](tastierino.md)).
+- Ogni riga dice cosa è successo: verso (↗ ↙), durata, registrata (punto corallo), filtrata (scudo), persa
+  (corallo), segreteria (vassoio).
+- Da portare nel manuale quando Ivan approva: segni `cancella` (⌫) e `vieta` (blocca un numero), tessere e
+  vassoio, pillole, lineetta, filtri, `rec`, comandi in chiamata, menu vocale; poi `desk/src/apps/phone.rs`.
