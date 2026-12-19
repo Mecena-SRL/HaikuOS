@@ -1,5 +1,6 @@
 // Fotografa le tavole del manuale: node design/manuale/foto.js [scala] [id…]
-// Ogni <section class="tavola"> diventa tavole/NN-id.png (NN = ordine nel manuale). OUT=cartella cambia la destinazione.
+// Ogni <section class="tavola"> diventa tavole/NN-id.png (NN = ordine nel manuale). OUT=cartella cambia la destinazione,
+// PAGINA=file.html fotografa un'altra pagina (es. design/screens/telefono-app/telefono-app.html).
 const { chromium } = require('playwright');
 const path = require('path'), fs = require('fs');
 (async () => {
@@ -7,7 +8,7 @@ const path = require('path'), fs = require('fs');
   const b = await chromium.launch();
   const p = await b.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: scala });
   p.on('pageerror', e => console.error('errore nella pagina:', e.message));
-  await p.goto('file://' + path.join(__dirname, 'manuale.html'));
+  await p.goto('file://' + path.resolve(process.env.PAGINA || path.join(__dirname, 'manuale.html')));
   await p.waitForFunction(() => document.documentElement.dataset.pronto, null, { timeout: 30000 });
   const stato = await p.evaluate(() => document.documentElement.dataset.pronto);
   if (stato !== '1') throw new Error(stato);

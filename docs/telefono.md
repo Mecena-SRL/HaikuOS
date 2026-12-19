@@ -89,3 +89,28 @@ al posto di Centro notifiche e Centro di controllo.
 - **Da fare, in ordine**: 1) gesti del tocco (§2, `desk/src/input.rs` → `Key`); 2) elenco/dettaglio a due
   schermate nelle app a colonne; 3) tastiera a schermo e scorrimento sopra di essa; 4) mano sinistra
   della barra dei verbi; 5) prova sul telefono vero (`telefono-hardware`).
+
+## 7. L'app Telefono in ogni forma (anteprime del 19/12/2026)
+
+Ivan: «mostrami l'app telefono con il tastierino numerico su telefono, su tablet e desktop», il telefono sia
+a tasti (come il nuovo 3310) sia a tocco grande come un Nexus 4. Seconda edizione del manuale. Pagina
+`design/screens/telefono-app/telefono-app.html`, tavole `00-tasti`, `01-tocco`, `02-tablet`, `03-scrivania`
+(`PAGINA=… OUT=… node design/manuale/foto.js 1`).
+
+| | Tastierino 240×320 | Telefono 384×640 | Tablet 960×600 | Scrivania 1280×800 |
+| --- | --- | --- | --- | --- |
+| Viste | linguette Componi, Recenti, Contatti | schede in alto (come Android 4) | Recenti, Preferiti, Contatti a sinistra; tastiera a destra | laterale, tastiera, corrispondenze e Recenti |
+| Cifre | tasti veri | tondi da 62 | tondi da 60 | dalla tastiera (cifre o nome); tondi da 56 per il mouse |
+| Chiama | tasto verde (e OK) | tondo verde al centro della barra in basso | tondo verde sotto le cifre | pillola verde sotto le cifre, Invio |
+| Termina | tasto rosso | tondo corallo, al posto di Chiama | idem | idem |
+| Altri verbi | Opzioni (☰) | Messaggio, Aggiungi ai contatti in basso | zona libera | zona libera |
+
+- **Chiama è verde (`bene`), Termina è corallo (`distintivo`)** in ogni forma e luce, come i tasti fisici; il
+  verde sta sempre sotto le cifre.
+- Sotto il numero compare chi ce l'ha in Contatti (cifre già scritte in grassetto); tocco, freccia giù o clic.
+- Verde a numero vuoto = Recenti. In chiamata il rosso è Termina (l'app lo prende con `App::claims`), fuori
+  resta Super = Indice ([tastierino.md](tastierino.md)).
+- In chiamata: nome, numero e durata in `cifre`; comandi tondi con la parola (Muto, Tastiera, Vivavoce,
+  Aggiungi, Attesa, Video); Indietro lascia la chiamata in corso nell'Orizzonte («Mamma · 04:32»).
+- Da portare nel manuale quando Ivan approva: segno `cancella` (⌫, ora solo nella pagina), tastiera
+  numerica, tasti verde e corallo, comandi in chiamata, pulsanti della zona libera da 40 sul tocco.
