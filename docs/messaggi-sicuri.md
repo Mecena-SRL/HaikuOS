@@ -1,0 +1,101 @@
+# Messaggi sicuri e senza centro
+
+Proposta (19/12/2026) per rendere l'app Messaggi (tavole in `design/screens/messaggi-app/`) più avanti di Signal.
+Nome in codice del protocollo: **Trama**. Niente codice ancora: prima le scelte (§9).
+
+## 1. Principi
+
+1. **Nessun server centrale**: chiunque può far girare un relay; nessun relay è necessario.
+2. **Nessun numero di telefono**: l'identità è una chiave, non un dato personale.
+3. **Il relay non sa niente**: né chi scrive, né a chi, né quanto (buste sigillate e della stessa misura).
+4. **Resistente al futuro**: parte post-quantum fin dal primo giorno (ibrido: se uno dei due cade, regge l'altro).
+5. **Stessa grammatica dal GBA al PC** (§8) e codice piccolo: crittografia già scritta e verificata da altri, non inventata qui.
+
+## 2. Identità e verifica
+
+- Ogni persona ha una **chiave d'identità** (Ed25519 per firmare, X25519 per accordarsi) più una chiave **ML-KEM-768** (post-quantum).
+  L'indirizzo è l'hash della chiave pubblica: non si rivela nulla, non si registra nulla.
+- Si aggiunge un contatto in presenza (codice a vista, NFC o Bluetooth vicino) o da un invito firmato di un contatto comune (Contatti).
+- **Numero di sicurezza**: 60 cifre uguali sui due telefoni; sui tasti e sul GBA 6 gruppi da 4 cifre più 4 segni di Carta e luce,
+  da confrontare a voce. Se la chiave di qualcuno cambia, la conversazione si ferma e lo dice (mai in silenzio).
+- La chiave privata non vive nell'app ma in un processo a parte, la **cassaforte delle chiavi** (§7): un'app compromessa non può rubarla.
+
+## 3. Cifratura
+
+| Caso | Scelta | Perché |
+|---|---|---|
+| Uno a uno, avvio | **PQXDH** (X25519 + ML-KEM) | quello di Signal dal 2023, ibrido |
+| Uno a uno, durata | **Double Ratchet** + rinnovo post-quantum periodico (idea del triple ratchet di Signal) | segreto in avanti e recupero dopo un furto di chiave |
+| Gruppi grandi | **MLS** (RFC 9420), suite ibrida | costo log n, aggiungere/togliere persone senza rifare tutto |
+| Gruppi piccoli (≤ 8) e GBA | una busta per persona (sender key) | molto meno codice di MLS |
+| Cifrario | ChaCha20-Poly1305, BLAKE2s | già nel crate `wg/`, veloce senza hardware dedicato |
+
+Si riusa `wg/` (X25519, ChaCha, BLAKE2s di RustCrypto) e `kintsugi/` (Argon2id, BLAKE3); da aggiungere solo Ed25519 e ML-KEM,
+sempre da crate RustCrypto `no_std`, mai scritti a mano. Dettaglio da misurare sul GBA: ML-KEM costa alcuni secondi, ma solo all'avvio
+della conversazione; poi il ratchet è solo ChaCha, leggerissimo.
+
+## 4. Rete senza centro
+
+```
+ tu ──busta──▶ [relay A] ──▶ [relay B] ──▶ lei        (modo Fantasma: 3 salti a cipolla)
+  └──────────── diretto, se entrambi online ──────────┘   (WireGuard, `wg/`)
+  └──────────── Bluetooth / Wi-Fi vicino, senza internet ─┘
+```
+
+- **Diretto** quando entrambi sono accesi; **vicino** (Bluetooth, Wi-Fi Direct, cavo link del GBA) senza rete; **relay** per i messaggi lasciati a chi è spento.
+- **Relay a cassette**: tengono buste sigillate 30 giorni. Ognuno può farne uno (il NAS di Ivan, un router, la `server edition`).
+  La cassetta cambia a ogni messaggio (derivata dal ratchet): il relay non può collegare due messaggi alla stessa persona.
+- **Mittente sigillato**: dentro la busta c'è chi scrive, il relay vede solo la cassetta di arrivo. Buste di misura fissa (256 B sul GBA, 1 KB altrove, con riempimento).
+- **Modo Fantasma** (per conversazione): 3 salti con rimescolamento (stile Sphinx/mixnet) contro chi guarda la rete intera. Costa tempo e batteria, quindi non è il predefinito.
+- Sconosciuti: possono scrivere solo con un invito o dopo una piccola prova di calcolo (hashcash) contro lo spam. Niente gettoni, niente pagamenti.
+- Onestà: il metadato «sono online» non sparisce del tutto con il diretto; per questo il relay con buste sigillate è il predefinito.
+
+## 5. Blockchain: serve?
+
+**Quasi mai.** Per la messaggistica una catena pubblica è lenta, pesante, ricorda tutto per sempre e rende pubblici i metadati: l'opposto dell'obiettivo.
+
+| Uso | Verdetto |
+|---|---|
+| Trasportare i messaggi | **No**: costo e latenza, metadati pubblici |
+| Moneta/gettoni anti-spam o per pagare i relay | **No**: complica, attira abusi; basta la prova di calcolo |
+| Elenco di chi è chi (directory) | **Sì, ma senza moneta**: un **registro di trasparenza** (albero di Merkle che si può solo aggiungere, firmato e controllato da più testimoni, come Certificate Transparency). Chi cambia chiave lascia traccia; un relay non può mentire su una chiave senza che si veda. Kintsugi ha già gli alberi di Merkle, quindi poco codice |
+| Trovare i relay | **No**: lista firmata più ricerca tra pari |
+
+Quindi: **l'idea utile della blockchain (registro che non si può riscrivere) sì; la catena, i gettoni e il consenso globale no.**
+
+## 6. Cosa vedono tutti i giorni
+
+- **Messaggi che spariscono**: timer per conversazione (1 ora … 4 settimane). Ogni messaggio ha una sua chiave nella cassaforte Kintsugi;
+  allo scadere si butta la chiave e il testo diventa irrecuperabile anche dal disco. Limite onesto: nessuno può costringere il telefono dell'altro.
+- **Più dispositivi**: ognuno ha la sua chiave, firmata dal principale (QR per collegarlo); ogni messaggio parte una volta per dispositivo.
+  La cronologia passa da dispositivo a dispositivo, cifrata, solo se approvi. Nessun backup in nuvola; copia in una cassaforte con la chiave di recupero (`docs/users.md`).
+- **Recapito**: tre segni sul messaggio (partito, arrivato, letto), il «letto» si può spegnere.
+- **Uscita**: esportare tutto (Contatti `.vcf`, conversazioni in testo) è sempre possibile.
+
+## 7. Nel sistema
+
+- App isolata (`docs/app-sandbox.md`) con permesso rete; la **cassaforte delle chiavi** è un secondo programma isolato che firma e apre buste su richiesta e non restituisce mai la chiave privata.
+- Crate nuovo `trama/` (`no_std`, obiettivo ~1500 righe, prove con vettori noti) sotto il cuore `apps/messaggicore`; il relay è un modulo di `server/`.
+- Tappe: 1 identità + PQXDH + ratchet; 2 relay semplice e invio diretto; 3 gruppi; 4 più dispositivi; 5 registro di trasparenza; 6 modo Fantasma. Tavole di verifica, avviso chiave cambiata e timer: dopo l'ok di Ivan.
+
+## 8. Una grammatica
+
+| Verbo | Tasti / GBA | Tocco / PC |
+|---|---|---|
+| Invia | Conferma | ➤ / Invio |
+| Verifica | Menu › «Sicurezza», cifre e 4 segni | scheda del contatto, QR e cifre |
+| Spariscono | Menu › «Timer» (ciclo con ◀ ▶) | menu della conversazione |
+| Fantasma | Menu › «Fantasma» (interruttore) | idem |
+| Lucchetto | segno fisso in testa: chiuso = verificato, aperto = non ancora | stesso segno |
+
+## 9. Decisioni per Ivan (di filosofia)
+
+1. **Nessun numero di telefono, solo chiavi**: raccomando sì (privacy forte; costo: gli inviti sono un po' meno immediati).
+2. **Predefinito veloce (relay + buste sigillate), Fantasma a scelta**: raccomando sì (Fantasma sempre acceso costa troppo su un GBA o un vecchio telefono).
+3. **Della blockchain solo il registro di trasparenza, niente catena né gettoni** (§5): raccomando sì.
+
+## 10. Rattle
+
+Il repository `anthropics/rattle` è un linguaggio sperimentale simile a Rust con prove di correttezza (research preview, «non mantenuto, non accetta contributi, non per l'uso reale»), che oggi produce solo eseguibili x86-64 Linux.
+Non ha target `no_std`, ARM né GBA, quindi **non lo adottiamo**: il progetto resta Rust `no_std` (decisione di architettura). Torna interessante più avanti
+solo come **strumento di verifica** del cuore crittografico di `trama/`, se un giorno supporterà i nostri bersagli.
