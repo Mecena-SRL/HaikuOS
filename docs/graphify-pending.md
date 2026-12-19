@@ -122,3 +122,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR messaggi sicuri: `docs/messaggi-sicuri.md` (protocollo Trama: PQXDH + Double Ratchet, MLS, relay a cassette, registro di trasparenza; futuro crate `trama/`; Rattle valutato e non adottato).
 - PR messaggi app ricca: `design/screens/messaggi-sicuri/` (4 tavole: un elenco SMS+Trama, personalizzazione, verifica/rete, tasti), `docs/messaggi-sicuri.md` §8b.
 - PR messaggi app ricca: `design/screens/messaggi-sicuri/` (4 tavole: elenco SMS+Trama, personalizzazione, verifica/rete, tasti), `docs/messaggi-sicuri.md` §8b.
+- PR ricognizione messaggi: `docs/messaggi-ricognizione.md` (app occidentali, cinesi, russe, di nicchia; ingredienti estetici; tavole 09-11 proposte).
