@@ -106,6 +106,11 @@ Tavole in `design/screens/messaggi-sicuri/` (`messaggi-sicuri.html`, 4 png; 2× 
 tessere quadrate piene al posto dei cerchi (come le icone delle app); titolo grande e sottile; il **sigillo** di HaikuOS è il gesto di invio e il segno «Sigillato e consegnato»;
 i messaggi che spariscono hanno una **miccia** che si consuma; foto grandi ed emoji giganti da sole; la luce segue l'ora (giorno/sera). Le tavole 04-07 restano la struttura, la 08 è la pelle.
 
+**Sfondi e Carte (tavole 09 e 10, Ivan 20/12: «Sfondi e Carte»).** Lo sfondo di ogni conversazione è un disegno vettoriale generato dal colore della persona
+(onde, punti, strisce, cerchi, stelle, carta piegata; `docs/vector-generative.md`), con versione a 4 colori per tasti e GBA, e cambia con la luce.
+Le **Carte** (luogo, evento, file, pacchetto di auguri) sono dati dichiarati dall'app e disegnati dal sistema, uguali in ogni forma; il pacchetto si apre toccando il sigillo,
+lo propone il Calendario dai compleanni e non parte mai da solo. Ricognizione che le motiva: `docs/messaggi-ricognizione.md`.
+
 Regole: un solo foglio «impostazioni della conversazione» (colore, timer, silenzio, conferme di lettura, Fantasma) si apre dal nome in cima;
 stesso schema su telefono, tablet, scrivania e tasti (tavola 07); nessun invio automatico di auguri o risposte; i vocali e le foto restano cifrati come il testo.
 Fuori dal primo giro: chiamate e video cifrati (si riusa `wg/`), sondaggi, storie, bot e mini-app (Telegram): da decidere dopo.

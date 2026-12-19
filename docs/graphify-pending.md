@@ -124,3 +124,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR messaggi app ricca: `design/screens/messaggi-sicuri/` (4 tavole: elenco SMS+Trama, personalizzazione, verifica/rete, tasti), `docs/messaggi-sicuri.md` §8b.
 - PR ricognizione messaggi: `docs/messaggi-ricognizione.md` (app occidentali, cinesi, russe, di nicchia; ingredienti estetici; tavole 09-11 proposte).
 - Piano del motore del Browser (`docs/browser-motore.md`, 20/12/2026): due livelli, tutto in Rust, da Servo solo architettura e test.
+- PR sfondi e carte: `design/screens/messaggi-sicuri/` (tavole 09 sfondi, 10 carte), `docs/messaggi-sicuri.md` §8b.
