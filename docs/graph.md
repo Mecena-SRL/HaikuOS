@@ -77,3 +77,4 @@ Verifica hardware del microkernel (9/12/2026): `docs/kernel-audit.md` §8, mappa
 | `docs/messaggi-sicuri.md` | doc | `wg/`, `kintsugi/`, `apps/messaggicore` | proposta Trama: messaggi E2E post-quantum, relay senza centro, registro di trasparenza; nessun codice ancora |
 | `design/screens/messaggi-sicuri/` | design | `design/manuale/`, `docs/messaggi-sicuri.md` | tavole dell'app Messaggi unificata SMS+Trama (iMessage/Telegram/Signal), personalizzazione, verifica, tasti |
 | `docs/messaggi-ricognizione.md` | doc | `docs/messaggi-sicuri.md`, `docs/vector-generative.md` | ricognizione estetica delle app di messaggi e ingredienti per Messaggi |
+| `trama/` | host + OS, `no_std` + alloc | curve25519-dalek, ed25519-dalek, chacha20poly1305, blake2 | Trama: identità, 3DH firmato, Double Ratchet, numero di sicurezza (`docs/messaggi-sicuri.md`) |
