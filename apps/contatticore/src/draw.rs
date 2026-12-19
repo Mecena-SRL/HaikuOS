@@ -14,7 +14,7 @@ const GREEN: u8 = 7;
 const TINT: [(u8, u8); 4] = [(ACCENT, PAPER), (TERRA, INK), (SAND, INK), (GREEN, PAPER)];
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
-fn cut(s: &str, n: usize) -> &str {
+pub fn cut(s: &str, n: usize) -> &str {
     let mut n = n.min(s.len());
     while !s.is_char_boundary(n) {
         n -= 1;
@@ -23,11 +23,11 @@ fn cut(s: &str, n: usize) -> &str {
 }
 
 /// Testo dell'utente in `w` coi puntini (`label`: bit 0 grassetto, 2 non tradotto, 3 adattato).
-fn fit(o: &mut Vec<u8>, [x, y, w]: [i32; 3], fs: u8, c: u8, bold: bool, s: &str) {
+pub fn fit(o: &mut Vec<u8>, [x, y, w]: [i32; 3], fs: u8, c: u8, bold: bool, s: &str) {
     label(o, x, y, w.max(1), fs, c, 4 | 8 | bold as u8, cut(s, 255));
 }
 
-fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
+pub fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
     if o.len() + 7 <= MAX_PAINT {
         o.push(4);
         nums(o, &[x, y]);
@@ -36,7 +36,7 @@ fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
 }
 
 /// Testo dell'utente a capo dentro `r` (comando 5).
-fn para(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
+pub fn para(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
     if o.len() + 13 + s.len() <= MAX_PAINT {
         o.push(5);
         nums(o, &r);
@@ -47,7 +47,7 @@ fn para(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
 }
 
 /// Le iniziali in un cerchio del colore della persona.
-fn avatar(o: &mut Vec<u8>, x: i32, y: i32, r: i32, name: &str) {
+pub fn avatar(o: &mut Vec<u8>, x: i32, y: i32, r: i32, name: &str) {
     // FNV-1a, bit alti: colori ben sparsi anche fra nomi simili.
     let h = name.bytes().fold(0x811c_9dc5u32, |a, b| (a ^ b as u32).wrapping_mul(0x0100_0193));
     let (bg, fg) = TINT[(h >> 16) as usize % 4];

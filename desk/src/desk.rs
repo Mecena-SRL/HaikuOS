@@ -118,7 +118,12 @@ enum Drag {
     Lp { folder: Option<usize>, i: usize, x: i32, y: i32, moving: bool },
     /// Icona del dock: clic, oppure trascinamento per riordinare o togliere.
     Dock { k: AppKind, x: i32, y: i32, moving: bool },
+    /// Gesto del telefono a tocco dalla lineetta (`su`) o dal bordo sinistro; `fermo` = ultimo movimento.
+    Gesto { x: i32, y: i32, su: bool, fermo: u32 },
 }
+
+/// Altezza della striscia in fondo con la lineetta (docs/telefono.md §2).
+const LINEETTA: i32 = 20;
 
 #[derive(Clone, Debug)]
 pub struct Notif {
@@ -612,8 +617,13 @@ impl Desk {
         !(self.fullscreen_active() && (self.my > self.th.bar_h + 4 || self.bare_top())) || self.overlay == Overlay::Lock
     }
 
+    /// Telefono a tocco senza la barra dei fogli: in fondo la lineetta dei gesti.
+    pub fn lineetta(&self) -> bool {
+        self.forma == Forma::Telefono && self.ingressi.tocco && !self.cfg.barra
+    }
+
     fn dock_visible(&self) -> bool {
-        if self.overlay == Overlay::Lock || self.bare_top() {
+        if self.overlay == Overlay::Lock || self.bare_top() || self.lineetta() {
             return false;
         }
         match self.cfg.dock_hide {
@@ -649,6 +659,9 @@ impl Desk {
         // Telefono a tasti: nessun Orizzonte, il foglio riempie lo schermo; i fogli si cambiano dall'Indice.
         if self.forma == Forma::Tastierino {
             return Rect::new(0, top, self.w, self.h - top);
+        }
+        if self.lineetta() {
+            return Rect::new(0, top, self.w, self.h - top - LINEETTA);
         }
         match self.cfg.dock {
             DockPos::Left => Rect::new(if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, top, self.w - if self.cfg.dock_hide == DockHide::Never || self.cfg.dock_hide == DockHide::Fullscreen { ds } else { 0 }, self.h - top),
@@ -738,6 +751,7 @@ impl Desk {
             AppKind::Mail => Box::new(apps::mail::Mail::new()),
             AppKind::Tools => Box::new(apps::tools::Tools::new()),
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
+            AppKind::Messages => Box::new(apps::messages::Messages::new()),
             AppKind::Server => Box::new(apps::server::Server::new()),
         }
     }
@@ -1787,6 +1801,43 @@ impl Desk {
         (v, bar)
     }
 
+    /// I gesti del telefono a tocco (docs/telefono.md §2), tradotti in quel che ha già un tasto: la
+    /// lineetta in su porta all'Inizio (dall'Inizio, all'Indice), in su e ferma ai fogli aperti, di
+    /// lato al foglio vicino; dal bordo sinistro verso destra è Indietro (Esc).
+    fn gesto(&mut self, dx: i32, dy: i32, su: bool, fermo: bool) {
+        if !su {
+            if dx > 40 && dx > dy.abs() {
+                self.key(Key::Esc, Mods::NONE);
+            }
+            return;
+        }
+        let mut ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space).map(|w| w.id).collect();
+        ids.sort_unstable();
+        let top = self.top_index().map(|i| self.wins[i].id);
+        if dy < -30 && -dy > dx.abs() {
+            let aperto = core::mem::replace(&mut self.overlay, Overlay::None) != Overlay::None;
+            if fermo && !ids.is_empty() {
+                self.show_overlay(Overlay::Switcher);
+            } else if top.is_some() {
+                self.dock_click(DockItem::ShowDesk);
+            } else if !aperto {
+                self.indice();
+            }
+        } else if dx.abs() > 40 && self.overlay == Overlay::None {
+            // Di lato: il foglio aperto prima (verso destra) o dopo, come le linguette dell'Orizzonte.
+            let p = top.and_then(|t| ids.iter().position(|&i| i == t));
+            let j = match p {
+                Some(p) if dx > 0 => p.checked_sub(1),
+                Some(p) => Some(p + 1).filter(|&j| j < ids.len()),
+                None => ids.len().checked_sub(1),
+            };
+            if let Some(j) = j {
+                self.focus_id(ids[j]);
+            }
+        }
+        self.scene_ok = false;
+    }
+
     fn horizon_h(&self) -> i32 {
         if self.ingressi.tocco { 48 } else if self.h < 400 { 26 } else { 38 }
     }
@@ -1824,6 +1875,17 @@ impl Desk {
                 self.mods = m;
                 if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
                     if lone == 1 && !m.sup {
+                        // Telefono a tasti: il tasto rosso va prima all'app (in chiamata è Termina).
+                        if let Some(i) = self.top_index().filter(|_| self.forma == Forma::Tastierino && self.overlay == Overlay::None) {
+                            let used = {
+                                let mut cx = ctx!(self);
+                                self.wins[i].app.rosso(&mut cx)
+                            };
+                            if used {
+                                self.process_reqs();
+                                return self.touched(self.wins[i].id);
+                            }
+                        }
                         return self.indice();
                     }
                     // Alt da solo: il ☰ del foglio davanti, come la barra dei menu di Windows e KDE.
@@ -2162,6 +2224,11 @@ impl Desk {
         self.last_click = (self.now, x, y, clicks);
         self.scene_ok = false;
         let mods = self.mods;
+        // Telefono a tocco: la striscia in fondo e il bordo sinistro sono dei gesti (`gesto`).
+        if self.lineetta() && !matches!(self.overlay, Overlay::Lock | Overlay::Admin) && (y >= self.h - LINEETTA || x < 8 && y > self.th.bar_h) {
+            self.drag = Drag::Gesto { x, y, su: y >= self.h - LINEETTA, fermo: self.now };
+            return;
+        }
         match self.overlay {
             Overlay::Lock | Overlay::Admin => {
                 return;
@@ -2404,6 +2471,7 @@ impl Desk {
             self.scene_ok = false;
         }
         match self.drag {
+            Drag::Gesto { ref mut fermo, .. } => *fermo = self.now,
             Drag::Move { id, dx, dy } => {
                 if let Some(i) = self.index(id) {
                     let wk = self.work();
@@ -2526,6 +2594,10 @@ impl Desk {
                 }
             }
             return;
+        }
+        if let Drag::Gesto { x: x0, y: y0, su, fermo } = self.drag {
+            self.drag = Drag::None;
+            return self.gesto(x - x0, y - y0, su, self.now.wrapping_sub(fermo) >= 300);
         }
         match self.drag {
             Drag::Seal { id, .. } => {
@@ -4558,6 +4630,13 @@ impl Desk {
             self.paint_launchpad(p);
         } else if self.dock_visible() {
             self.paint_dock(p);
+        } else if self.lineetta() && self.overlay != Overlay::Lock {
+            // La lineetta: sul foglio davanti la striscia è del suo colore, sull'Inizio resta lo sfondo.
+            let (w, h, th) = (self.w, self.h, self.th);
+            if self.top_index().is_some() && self.overlay == Overlay::None {
+                p.fill(Rect::new(0, h - LINEETTA, w, LINEETTA), th.window);
+            }
+            p.rrect(Rect::new(w / 2 - 56, h - LINEETTA / 2 - 2, 112, 4), 2, th.text);
         }
         if self.bar_visible() {
             self.paint_bar(p);
@@ -6293,7 +6372,8 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Contacts => "Rubrica",
         AppKind::Mail => "Cartelle e discussioni",
         AppKind::Tools => "GPS, mappa, radio, bussola, rete",
-        AppKind::Phone => "Chiamate e SMS",
+        AppKind::Phone => "Chiamate, filtro dello spam, registrazione",
+        AppKind::Messages => "SMS e conversazioni",
         AppKind::Server => "Servizi, utenti, condivisioni",
     }
 }

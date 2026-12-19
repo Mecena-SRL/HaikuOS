@@ -1210,16 +1210,15 @@ fn partial_redraw_matches_full_redraw() {
 
 #[test]
 fn phone_and_tools_share_the_phone_logic() {
-    use haiku_desk::apps::{phone::PhoneApp, tools::Tools};
+    use haiku_desk::apps::{messages::Messages, phone::PhoneApp, tools::Tools};
     use haiku_phonecore::{phone::CallState, telephony::Event};
     let mut a = PhoneApp::new();
-    for c in "+39123".chars() {
-        a.phone.press(c);
-    }
-    a.phone.call().unwrap();
-    a.phone.modem.push(Event::Sms { from: "+39123".into(), text: "ciao".into() });
-    a.phone.poll();
-    assert_eq!((a.phone.call.clone(), a.phone.unread()), (CallState::Dialing("+39123".into()), 1));
+    a.t.chiama("+39123");
+    assert_eq!(a.t.ph.call, CallState::Dialing("+39123".into()));
+    let mut m = Messages::new();
+    m.phone.modem.push(Event::Sms { from: "+39123".into(), text: "ciao".into() });
+    m.phone.poll();
+    assert_eq!(m.phone.unread(), 1);
     let mut t = Tools::new();
     assert!(t.st.rete.imposta_apn(b"web"));
     t.st.posizione(haiku_strumenti::Punto { lat_e7: 450_000_000, lon_e7: 90_000_000, ..Default::default() });
@@ -1889,6 +1888,61 @@ fn la_forma_segue_schermo_e_ingressi() {
     let fa = d.frame_of(a).unwrap();
     assert!(fa != wk && fa.w < wk.w, "{fa:?}");
     assert!(t.contains(&format!(" {} {} {} {} ", fa.x, fa.y, fa.w, fa.h)), "{t}");
+}
+
+#[test]
+fn sul_telefono_a_tocco_la_lineetta_fa_i_gesti() {
+    use haiku_desk::config::Ingressi;
+    let mut d = desk(384, 640);
+    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false });
+    let wk = d.work();
+    assert!(d.lineetta() && wk.y + wk.h == 620, "niente Orizzonte, in fondo 20 punti di lineetta");
+    d.open(AppKind::Editor, None);
+    d.open(AppKind::Calculator, None);
+    d.settle();
+    // Di lato: il foglio aperto prima; in su: l'Inizio, e dall'Inizio l'Indice.
+    d.drag_mouse(192, 630, 320, 632);
+    assert_eq!(d.active_app(), Some(AppKind::Editor));
+    d.drag_mouse(192, 630, 192, 420);
+    assert_eq!(d.active_app(), None);
+    d.drag_mouse(192, 630, 192, 420);
+    assert_eq!(d.overlay, Overlay::Launcher);
+    // Dal bordo sinistro: Indietro.
+    d.drag_mouse(2, 300, 160, 310);
+    assert_eq!(d.overlay, Overlay::None);
+    // In su e ferma: i fogli aperti.
+    d.pointer(192, 630);
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.pointer(192, 400);
+    d.now += 400;
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_eq!(d.overlay, Overlay::Switcher);
+    // Riaccesa la barra nelle Impostazioni, torna l'Orizzonte.
+    d.overlay = Overlay::None;
+    d.cfg.barra = true;
+    d.restyle();
+    assert!(!d.lineetta() && d.work().h < wk.h);
+}
+
+#[test]
+fn telefono_a_tasti_il_rosso_in_chiamata_termina() {
+    use haiku_desk::apps::phone::PhoneApp;
+    use haiku_desk::config::Ingressi;
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    let id = d.open(AppKind::Phone, None);
+    d.settle();
+    let a = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut PhoneApp) };
+    a.t.chiama("3471125590");
+    let fine = |d: &mut Desk| {
+        d.event(Event::ModsDown(Mods { sup: true, ..Mods::NONE }));
+        d.event(Event::ModsUp(Mods::NONE));
+    };
+    fine(&mut d);
+    let a = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut PhoneApp) };
+    assert!(a.t.cur.is_none() && d.overlay == Overlay::None, "in chiamata il rosso è Termina");
+    fine(&mut d);
+    assert_eq!(d.overlay, Overlay::Launcher, "fuori chiamata è l'Indice");
 }
 
 #[test]

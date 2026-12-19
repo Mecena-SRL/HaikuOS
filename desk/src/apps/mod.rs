@@ -21,6 +21,7 @@ pub mod terminal;
 pub mod web;
 pub mod tools;
 pub mod phone;
+pub mod messages;
 pub mod server;
 pub mod griglia;
 pub mod scena;

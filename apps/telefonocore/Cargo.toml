@@ -1,0 +1,17 @@
+[package]
+name = "haiku-telefono"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore del Telefono (docs/telefono.md §7): Chiamate coi filtri, tastiera a tessere, chiamata in corso, filtro dell'assistente, spam e Protezione, registrazione con avviso e «In breve»; disegno a comandi; no_std + alloc, usato da apps/telefono e dalla scrivania"
+
+[dependencies]
+# Modem finto e rubrica.
+haiku-phonecore = { path = "../phonecore" }
+# Formato dei comandi di disegno, dichiarazione e codici dei tasti.
+haiku-testo = { path = "../testocore" }
+# Iniziali colorate, numeri da leggere e ricerca senza accenti, come in Contatti.
+haiku-contatti = { path = "../contatticore" }
+
+# Crate a sé, come apps/testocore: non fa parte del workspace principale.
+[workspace]

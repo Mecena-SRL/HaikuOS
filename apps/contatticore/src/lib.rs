@@ -9,7 +9,7 @@
 #![no_std]
 extern crate alloc;
 
-mod draw;
+pub mod draw;
 #[cfg(test)]
 mod tests;
 

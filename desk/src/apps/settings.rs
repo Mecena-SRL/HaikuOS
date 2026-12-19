@@ -135,7 +135,7 @@ voci! {
     Windows anim_ms "Movimento"; Windows spring "Movimento"; Windows tiling "Affianca trascinando ai bordi";
     Windows hover_symbols "Simboli sui pulsanti";
     Keys left_hand "Mano";
-    Display forma "Forma"; Display text_pct "Dimensione del testo";
+    Display forma "Forma"; Display text_pct "Dimensione del testo"; Display barra "Barra dei fogli sul telefono";
 }
 
 /// Scorciatoie da tastiera: Super è del sistema, Ctrl e i tasti F sono dell'app (docs/carta-e-luce.md §4).
@@ -429,6 +429,7 @@ impl Settings {
             81 => c.dynamic_spaces = !c.dynamic_spaces,
             82 => c.hot_corner = !c.hot_corner,
             83 => c.full_space = !c.full_space,
+            84 => c.barra = !c.barra,
             34 => c.magnify = if c.magnify > 100 { 100 } else { 150 },
             36 => c.desktop_icons = !c.desktop_icons,
             37 => c.wallpaper = Wallpaper::Dynamic,
@@ -877,7 +878,7 @@ impl Settings {
                 }
             }
             Pane::Display => {
-                let g = group!(4);
+                let g = group!(5);
                 let c = line!(g, 0, "Risoluzione", "");
                 let s = format!("{} × {} {}", cx.screen.0, cx.screen.1, tr("punti"));
                 let sw = p.text_w(th.fs, &s);
@@ -888,6 +889,8 @@ impl Settings {
                 let c = line!(g, 2, "Dimensione del testo", &format!("{}%", cfg.text_pct));
                 self.slider(p, cx, c, (cfg.text_pct - 100) * 10, 102);
                 line!(g, 3, "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata");
+                let c = line!(g, 4, "Barra dei fogli sul telefono", "Spenta: in fondo resta la lineetta dei gesti");
+                self.toggle_at(p, cx, c, cfg.barra, 84);
             }
             Pane::Updates => {
                 let g = group!(1);

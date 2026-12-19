@@ -13,10 +13,10 @@ scrivania, nessun gesto nascosto senza un modo visibile equivalente.
 
 | Schermata | Com'è | File |
 | --- | --- | --- |
-| Inizio | Il tavolo: sfondo con la luce dell'ora, file e Ritagli sul tavolo (nessuna pagina di icone), barra di sistema in alto, **Orizzonte** in basso | `telefono-inizio.png` |
+| Inizio | Il tavolo: sfondo con la luce dell'ora, file e Ritagli sul tavolo (nessuna pagina di icone), barra di sistema in alto, **lineetta** in basso (§2) | `telefono-inizio.png` |
 | Indice e Cerca | Si apre dal tasto Indice dell'Orizzonte. Il campo Cerca è in cima ma la tastiera sale dal basso; le categorie (Recenti, Nuovo, App, Luoghi, Comandi, Impostazioni) sono una fila scorrevole sotto il pollice; scrivere filtra app, file e comandi | `telefono-indice.png` |
 | App aperta | Il foglio riempie l'area. Intestazione sottile (titolo, ☰, sigillo); i **verbi dell'app** (`App::head`, max 3) scendono in una **barra in fondo** con segno e parola | `telefono-app.png` |
-| Cambio foglio | Linguette dell'Orizzonte (un tocco) o selettore dei fogli (oggi Alt+Tab; tasto Fogli e scorrimento dell'Orizzonte sono da fare, §2) | `telefono-fogli.png` |
+| Cambio foglio | Lineetta tirata su e ferma (fogli aperti) o di lato (foglio vicino); con la barra riaccesa, le sue linguette | `telefono-fogli.png` |
 | Avvisi | Foglio del giorno dall'orologio: avvisi (Persone subito, resto agli appuntamenti 9/16/19), calendario, Oggi | `telefono-avvisi.png` |
 | Impostazioni rapide | Pannello dalla zona di stato: volume, luminosità, Wi-Fi, Bluetooth, Modo scuro, Non disturbare, Uso in aereo, media, Impostazioni, Blocca | `telefono-rapide.png` |
 
@@ -25,7 +25,7 @@ scrivania, nessun gesto nascosto senza un modo visibile equivalente.
 ![Avvisi](../design/screens/identity/telefono-avvisi.png)
 ![Impostazioni rapide](../design/screens/identity/telefono-rapide.png)
 
-## 2. Gesti del tocco (da fare: il «Prossimo» di forme.md)
+## 2. Gesti del tocco
 
 Regola: **ogni gesto ha un posto visibile equivalente** e nessun gesto è l'unico modo.
 
@@ -48,6 +48,14 @@ tablet tiene l'Orizzonte.
 
 Niente gesto a più dita, niente scossa, niente doppio tocco sul retro. Tutto è `Key`/`Mods` già
 esistenti: il sistema traduce il gesto in Esc, Super, Alt+Spazio, così le app non lo sanno.
+
+**Nel codice (19/12/2026)**: `Desk::lineetta` (telefono a tocco e `Config::barra` spenta), `work()` lascia 20
+punti in fondo, `Drag::Gesto` parte dalla striscia o dagli 8 punti del bordo sinistro e `Desk::gesto` al
+rilascio decide: su = Inizio (fogli ridotti, come «Mostra la scrivania»; dall'Inizio apre l'Indice, come il
+cassetto delle app di Android), su e fermo 0,3 s = fogli aperti, di lato oltre 40 punti = foglio vicino in
+ordine di apertura, dal bordo verso destra = Esc. Impostazioni › Schermo e testo › «Barra dei fogli sul
+telefono» riaccende l'Orizzonte. Mancano: tocco lungo, scorrere dall'alto, pizzico, e la lezione del primo
+avvio. Prova `sul_telefono_a_tocco_la_lineetta_fa_i_gesti`.
 
 ## 3. La stessa app, tre identità
 
@@ -91,8 +99,8 @@ al posto di Centro notifiche e Centro di controllo.
 
 ## 6. Stato e prossimo
 
-- **Fatto**: forma, barra dei verbi in basso, Orizzonte, Indice, Avvisi, Pannello rapido (anteprime sopra).
-- **Da fare, in ordine**: 1) gesti del tocco (§2, `desk/src/input.rs` → `Key`); 2) elenco/dettaglio a due
+- **Fatto**: forma, barra dei verbi in basso, Indice, Avvisi, Pannello rapido (anteprime sopra), lineetta coi gesti al posto dell'Orizzonte (§2).
+- **Da fare, in ordine**: 1) gli altri gesti del tocco (§2); 2) elenco/dettaglio a due
   schermate nelle app a colonne; 3) tastiera a schermo e scorrimento sopra di essa; 4) mano sinistra
   della barra dei verbi; 5) prova sul telefono vero (`telefono-hardware`).
 
@@ -132,5 +140,25 @@ Regole:
   Termina (`App::claims`), fuori resta Super = Indice ([tastierino.md](tastierino.md)).
 - Ogni riga dice cosa è successo: verso (↗ ↙), durata, registrata (punto corallo), filtrata (scudo), persa
   (corallo), segreteria (vassoio).
-- Da portare nel manuale quando Ivan approva: segni `cancella` (⌫) e `vieta` (blocca un numero), tessere e
-  vassoio, pillole, lineetta, filtri, `rec`, comandi in chiamata, menu vocale; poi `desk/src/apps/phone.rs`.
+- Da portare nel manuale: segni `cancella` (⌫) e `vieta` (blocca un numero), tessere e vassoio, pillole,
+  lineetta, filtri, `rec`, comandi in chiamata, menu vocale (componenti.css e bundle.css del design system).
+
+### 7.1 Nel programma (19/12/2026, approvato da Ivan: «molto molto bene, vuoi scrivere il programma»)
+
+Cuore `apps/telefonocore` (`haiku-telefono`, no_std + alloc, 9 prove): `Telefono` sopra `Phone<SimModem>`
+di `haiku-phonecore`, disegno a comandi in `draw.rs` per forma (larghezza: < 300 tasti, < 600 telefono,
+< 1000 tablet, poi scrivania), dichiarazione con ☰, verbi, stato e promemoria (record 7). Lo usano l'app
+isolata `apps/telefono` (file `telefono` nella sua cartella, ora da `Call::Time`, 1040×660) e l'involucro
+della scrivania `desk/src/apps/phone.rs`. Gli SMS sono diventati l'app **Messaggi** (`AppKind::Messages`,
+`desk/src/apps/messages.rs`, prima voce del menu del telefono a tasti). Sul telefono a tasti il rosso in
+chiamata è Termina: `App::rosso`, chiesto prima dell'Indice.
+
+Cosa è finto, finché non c'è il telefono vero: il modem (`SimModem`), la voce (trascrizione, assistente
+e menu vocale ricevono frasi da `Telefono::voce`, non c'è ancora un motore che ascolti), l'audio delle
+registrazioni (il lettore conta il tempo e segue la trascrizione), le segnalazioni di spam (solo quelle di
+questo telefono). Al primo avvio c'è la cronologia d'esempio delle tavole. Non ancora: rubrica condivisa
+con Contatti per l'app isolata, «Al Calendario», «Aggiungi» in chiamata, la persona scelta a destra sul
+tablet (verrà con la scheda di Contatti). La scrivania è ancora alla prima edizione di Carta e luce.
+
+Anteprime: `HAIKU_TOUCH=1 preview 384 640 DIR telefono_app` (e 960 600 tablet, 1280 800 scrivania, 240 320
+a tasti; `HAIKU_SCALE=2` per i pixel doppi). Tavole in `design/screens/telefono-app/programma-*.png`.

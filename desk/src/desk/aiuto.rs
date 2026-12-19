@@ -178,7 +178,7 @@ impl Desk {
             let fw = Weight::Medium;
             p.text(r.x + 6, ty, fs + 1, crate::lang::tr(l), th.text);
             let c = self.wins[i].app.status().unwrap_or(crate::lang::tr(c));
-            let cw = p.text_w(fs, c).min(r.w / 3);
+            let cw = p.text_w_ex(fs, c, crate::text::Face::Ui, fw).min(r.w / 3);
             p.text_fit(r.cx() - cw / 2, ty, fs, c, th.text2, cw, fw);
             let dt = crate::lang::tr(d);
             let dw = p.text_w(fs + 1, dt);

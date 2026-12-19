@@ -21,6 +21,8 @@ haiku-testo = { path = "../apps/testocore" }
 haiku-posta = { path = "../apps/postacore" }
 haiku-calendario = { path = "../apps/calendariocore" }
 haiku-contatti = { path = "../apps/contatticore" }
+# Cuore del Telefono (docs/telefono.md §7), lo stesso dell'app isolata.
+haiku-telefono = { path = "../apps/telefonocore" }
 haiku-orologio = { path = "../apps/orologiocore" }
 haiku-carta = { path = "../apps/cartacore" }
 haiku-office = { path = "../office" }

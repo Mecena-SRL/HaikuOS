@@ -258,6 +258,8 @@ pub struct Config {
     pub forma: Forma,
     /// Mano sinistra: i tasti del mouse si scambiano (Comodità, docs/carta-e-luce.md §3).
     pub left_hand: bool,
+    /// Telefono a tocco: la barra dei fogli (Orizzonte) al posto della lineetta dei gesti (docs/telefono.md §2).
+    pub barra: bool,
 }
 
 impl Config {
@@ -466,6 +468,7 @@ impl Config {
             search_preview: true,
             forma: Forma::Auto,
             left_hand: false,
+            barra: false,
         }
     }
 
@@ -622,4 +625,4 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space search_preview forma left_hand);
+    dynamic_spaces hot_corner full_space search_preview forma left_hand barra);
