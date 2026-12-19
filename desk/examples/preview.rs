@@ -334,6 +334,44 @@ fn main() {
         d.key(Key::Char('h'), ctrl);
         shot(&mut d, &dir, "browser_cronologia");
     }
+    if want("contatti_app") {
+        // Contatti con gruppi e doppioni nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640 DIR contatti_app`
+        // (telefono), `… 960 600` (tablet), `… 1280 800` (scrivania), `… 240 320` (a tasti).
+        use haiku_contatti::Contact;
+        let mut d = new(13);
+        if d.w < 300 {
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+        }
+        d.set_time(Time { year: 2026, month: 12, day: 19, hour: 13, min: 27, sec: 0 });
+        let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+        let id = d.open(AppKind::Contacts, f);
+        d.settle();
+        let k = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::contacts::Contacts) };
+        let c = |d: &mut Desk| &mut k(d).c;
+        for (i, g) in [(1, "Lavoro"), (3, "Famiglia"), (5, "Amici"), (6, "Famiglia")] {
+            let mut p = c(&mut d).book.get(i).unwrap().clone();
+            p.groups = vec![g.into()];
+            c(&mut d).book.put(p).unwrap();
+        }
+        let tel = c(&mut d).book.get(1).unwrap().phones[0].clone();
+        c(&mut d).book.put(Contact { name: "A. Rossi".into(), phones: vec![tel, "025550142".into()], emails: vec!["a.rossi@esempio.it".into()], groups: vec!["Lavoro".into()], ..Contact::default() }).unwrap();
+        c(&mut d).refresh();
+        k(&mut d).sync();
+        shot(&mut d, &dir, "contatti_elenco");
+        c(&mut d).sel = Some(3);
+        c(&mut d).page = true;
+        k(&mut d).sync();
+        shot(&mut d, &dir, "contatti_scheda");
+        c(&mut d).page = false;
+        c(&mut d).menu(13);
+        k(&mut d).sync();
+        shot(&mut d, &dir, "contatti_doppioni");
+        c(&mut d).dup = false;
+        c(&mut d).group = Some("Famiglia".into());
+        c(&mut d).refresh();
+        k(&mut d).sync();
+        shot(&mut d, &dir, "contatti_gruppo");
+    }
     if want("contatti") {
         // Gli amici di Scaricati aperti con Contatti (come «Apri con» da File).
         let mut d = new(10);

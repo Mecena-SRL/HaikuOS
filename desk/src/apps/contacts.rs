@@ -17,6 +17,7 @@ pub struct Contacts {
     pub c: Rubrica,
     /// File `.vcf` da importare al prossimo disegno (lì c'è l'albero dei file).
     pending: Vec<Id>,
+    pronto: bool,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
     sent: (Rect, i32),
@@ -26,13 +27,13 @@ pub struct Contacts {
 
 impl Contacts {
     pub fn new(file: Option<Id>) -> Contacts {
-        let mut c = Contacts { c: Rubrica::new(), pending: file.into_iter().collect(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut c = Contacts { c: Rubrica::new(), pending: file.into_iter().collect(), pronto: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
         c.sync();
         c
     }
 
     /// Dichiarazione del cuore (☰, verbi, riga in fondo), pronta prima del disegno.
-    fn sync(&mut self) {
+    pub fn sync(&mut self) {
         self.c.declare(&mut self.buf);
         self.d = iso::decl(&self.buf);
     }
@@ -80,6 +81,11 @@ impl App for Contacts {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         let t = cx.time;
         let today = (t.year as i32, t.month, t.day);
+        if !self.pronto {
+            // L'intestazione si disegna prima del primo `draw`: la larghezza giusta per la forma già ora.
+            (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
+            self.sync();
+        }
         if self.pending.is_empty() && self.c.export.is_none() && self.c.today == today {
             return false;
         }

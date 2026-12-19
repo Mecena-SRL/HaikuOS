@@ -1,0 +1,9 @@
+# Contatti
+
+Cuore `apps/contatticore` (`haiku-contatti`) sopra `apps/phonecore`; tavole in `design/screens/contatti-app/`.
+
+- **Gruppi**: `Contact::groups` (fino a 4, 24 byte), in vCard come `CATEGORIES` accanto a «Preferiti». Pillole sotto Cerca; Ctrl+G passa al gruppo dopo; nel modulo il campo «Gruppi» (separati da virgola).
+- **Doppioni**: `Book::dups` (stesse ultime 9 cifre di un numero) e `Book::merge` (numeri, email e gruppi si sommano, i campi vuoti si riempiono, le note si accodano). Pagina «Doppioni»: Invio unisce, Tab «Non sono la stessa», Ctrl+Z annulla l'unione.
+- **Telefono a tocco**: tutto schermo, riga del titolo del sistema (docs/telefono.md §5.1): elenco = Nuovo; scheda = Indietro, Preferito, Modifica; modifica = Indietro, «Fatto» senza segno; doppioni = Indietro + titolo.
+- Foto dal sistema: `HAIKU_TOUCH=1 cargo run --example preview -- 384 640 DIR contatti_app` (anche 960 600, 1280 800, 240 320).
+- **Manca**: «Con Giulia» (chiamate e messaggi nella scheda), «Scrivi a tutti» (serve Messaggi), «Al Calendario», persona scelta dal Telefono.
