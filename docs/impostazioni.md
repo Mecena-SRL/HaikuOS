@@ -88,6 +88,8 @@ Apertura: Cerca e 11 caselle; dentro un pannello il fianco come KDE. Rispetto al
 | Permessi | Cosa possono fare le app isolate |
 | Persone | Password e accesso |
 | Sistema | Lingua, versione, aggiornamenti |
+| Rete | Schede con indirizzo, router e DNS, in sola lettura (`desk/src/net.rs`, dato dal kernel; prova `x86/scripts/test-rete.sh`) |
+| Dischi e archivio | File e spazio della casa, versioni sigillate, riga che apre l'app Dischi (prova `x86/scripts/test-dischi.sh`) |
 | Avanzate | Tutte le 104 scelte del configuratore |
 
 Primo avvio (la prima volta che si aprono le Impostazioni): cinque passi con la scelta vera (Lingua, Luce,
@@ -98,5 +100,5 @@ Funzioni di KDE: Cerca porta alla voce (riga a fuoco), «Evidenzia le modifiche�
 pannello, frecce su ogni riga. Le scelte diverse dai predefiniti vanno nei tavoli della persona
 (`~/Library/Tables`, righe `scelta`) e tornano al suo accesso.
 
-Mancano ancora: Avvisi, Rete, Dischi e archivio (fase 4), suggerimenti con «Risolvi» (fase 3), lato della
-barra e profilo dei tasti, GBA.
+Mancano ancora: Avvisi (fase 4), suggerimenti con «Risolvi» (fase 3), Rete modificabile (Wi-Fi, scelta della scheda),
+lato della barra e profilo dei tasti, GBA.

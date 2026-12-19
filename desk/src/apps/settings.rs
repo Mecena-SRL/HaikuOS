@@ -33,12 +33,13 @@ pub enum Pane {
     Privacy,
     Security,
     Updates,
+    Network,
     Disks,
     Configurator,
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 12] = [
+const PANES: [(Pane, Sym, &str, &str); 13] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
@@ -49,12 +50,13 @@ const PANES: [(Pane, Sym, &str, &str); 12] = [
     (Pane::Privacy, Sym::Control, "Permessi", "Cosa possono fare le app"),
     (Pane::Security, Sym::Lock, "Persone", "Password e accesso"),
     (Pane::Updates, Sym::Download, "Sistema", "Lingua, versione, aggiornamenti"),
+    (Pane::Network, Sym::Wifi, "Rete", "Schede, indirizzo e router"),
     (Pane::Disks, Sym::Disk, "Dischi e archivio", "Spazio e versioni sigillate"),
     (Pane::Configurator, Sym::Sliders, "Avanzate", "Tutte le scelte del configuratore"),
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 12] = [
+pub const PANE_WORDS: [&str; 13] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
@@ -65,6 +67,7 @@ pub const PANE_WORDS: [&str; 12] = [
     "permessi privacy fotocamera microfono",
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione lingua",
+    "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "avanzate configuratore",
 ];
@@ -331,7 +334,7 @@ impl Settings {
     /// Comandi di navigazione, poi le scelte.
     fn act(&mut self, cx: &mut Ctx, id: u16) {
         match id {
-            1000..=1010 => self.open(PANES[(id - 1000) as usize].0, ""),
+            n if (1000..1000 + PANES.len() as u16).contains(&n) => self.open(PANES[(n - 1000) as usize].0, ""),
             ALL | SEARCH => (self.home, self.scroll) = (true, 0),
             DEFAULTS => {
                 predefiniti(cx.cfg, cx.def, self.pane);
@@ -935,6 +938,25 @@ impl Settings {
                 }
                 p.text_fit(area.x, y, th.fs_small, "Solo l'hash Argon2id va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", th.text2, area.w, Weight::Regular);
                 y += th.fs + 12;
+            }
+            Pane::Network => {
+                let schede = crate::net::schede();
+                if schede.is_empty() {
+                    let g = group!(1);
+                    line!(g, 0, "Nessuna rete collegata", "Il sistema non ha ottenuto un indirizzo");
+                } else {
+                    let g = group!(schede.len() as i32);
+                    for (k, sc) in schede.iter().enumerate() {
+                        let mut sub = format!("{}", crate::net::ip(sc.ip));
+                        if let Some(r) = sc.router {
+                            sub = format!("{sub} · router {}", crate::net::ip(r));
+                        }
+                        if let Some(d) = sc.dns {
+                            sub = format!("{sub} · DNS {}", crate::net::ip(d));
+                        }
+                        self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), "Scheda", &format!("{} · {sub}", sc.nome));
+                    }
+                }
             }
             Pane::Disks => {
                 let ids = cx.fs.all_of(cx.fs.home, |_| true);

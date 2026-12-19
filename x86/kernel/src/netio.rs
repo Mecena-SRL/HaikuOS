@@ -60,6 +60,19 @@ pub fn desk_connect(host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>,
     KConnector { next_port: p - 1 }.connect(host, port, tls)
 }
 
+/// Schede con un indirizzo, per Impostazioni › Rete (`haiku_desk::net::set_stato`).
+pub fn desk_stato() -> alloc::vec::Vec<haiku_desk::net::Scheda> {
+    let n = crate::nic::all().len();
+    (0..n)
+        .filter_map(|k| {
+            crate::nic::with(k, |i| {
+                i.link.lease.map(|l| haiku_desk::net::Scheda { nome: i.name.into(), ip: l.ip, router: l.router, dns: l.dns })
+            })
+            .flatten()
+        })
+        .collect()
+}
+
 /// Apre connessioni TCP verso un nome o un IPv4. Porte del client a rotazione.
 struct KConnector {
     next_port: u16,
