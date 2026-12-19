@@ -172,7 +172,7 @@ pub enum Shadow {
 /// Otto accenti di Carta e luce (docs/carta-e-luce.md). Il primo, «Inchiostro», segue la luce dell'ora:
 /// il terracotta resta il colore dell'attenzione e si può scegliere come accento (l'ultimo).
 pub const ACCENTS: [(u32, &str); 8] = [
-    (0x102139, "Inchiostro"),
+    (0x2B59E8, "Luce"),
     (0x3F5FA8, "Indaco"),
     (0x5E8C61, "Salvia"),
     (0xC08A2E, "Ocra"),
@@ -538,7 +538,7 @@ impl Config {
 
     /// Modo scuro effettivo all'ora `hour` (automatico: la notte, dalle 19 alle 6).
     pub fn dark_at(&self, hour: u8) -> bool {
-        crate::theme::Luce::of(self.mode, hour) == crate::theme::Luce::Notte
+        crate::theme::Luce::of(self.mode, hour).scura()
     }
 
     pub fn accent_rgb(&self) -> u32 {
