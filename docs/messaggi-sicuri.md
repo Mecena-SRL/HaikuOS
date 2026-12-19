@@ -88,7 +88,47 @@ Quindi: **l'idea utile della blockchain (registro che non si può riscrivere) s�
 | Fantasma | Menu › «Fantasma» (interruttore) | idem |
 | Lucchetto | segno fisso in testa: chiuso = verificato, aperto = non ancora | stesso segno |
 
+## 8b. L'app: iMessage + Telegram + Signal, nel nostro stile
+
+Richiesta di Ivan (19/12/2026): un'app sola che faccia da SMS e da chat, personalizzabile, all'avanguardia, bella e coerente con Carta e luce.
+Tavole in `design/screens/messaggi-sicuri/` (`messaggi-sicuri.html`, 4 png; 2× in `/mnt/project-files/messaggi-sicuri/`).
+
+| Idea | Da dove | Come la facciamo |
+|---|---|---|
+| Un elenco solo, SMS e chat insieme | iMessage | segno **Trama** (luce, lucchetto) o **SMS** (sabbia) su ogni conversazione; chi entra su Trama passa da solo da SMS a Trama; banda onesta «Non cifrata» con «Invita» |
+| Cartelle tue, canali, Appunti (chat con te) | Telegram | i filtri sono cartelle scelte dall'utente; canali a sola lettura senza avvisi; Appunti sempre in cima |
+| Modifica e ritira, risposta con citazione, reazioni, vocali con onda, invia dopo, silenzioso | Telegram, iMessage | tenendo premuto ➤ (invio programmato con l'allarme di sistema) |
+| Lucchetto, verifica, timer, avviso di chiave cambiata | Signal | §2 e §6; mai in silenzio |
+| Spam, link spenti, «Aggiungi al Calendario», auguri dai compleanni | già nelle tavole di Messaggi | invariati |
+| Molto personalizzabile | KDE / Impostazioni | bolle Luce/Inchiostro/Carta, colore per conversazione, forma, densità, sfondo, carattere, gesti di scorrimento, cartelle: salvato per persona (`docs/impostazioni.md`); cambia l'atmosfera, non la grammatica; contrasto minimo fisso |
+
+Regole: un solo foglio «impostazioni della conversazione» (colore, timer, silenzio, conferme di lettura, Fantasma) si apre dal nome in cima;
+stesso schema su telefono, tablet, scrivania e tasti (tavola 07); nessun invio automatico di auguri o risposte; i vocali e le foto restano cifrati come il testo.
+Fuori dal primo giro: chiamate e video cifrati (si riusa `wg/`), sondaggi, storie, bot e mini-app (Telegram): da decidere dopo.
+
+## 8b. L'app: iMessage + Telegram + Signal, nel nostro stile
+
+Richiesta di Ivan (19/12/2026): un'app sola che faccia da SMS e da chat, personalizzabile, all'avanguardia, bella e coerente con Carta e luce.
+Tavole in `design/screens/messaggi-sicuri/` (`messaggi-sicuri.html`, 4 png; 2× in `/mnt/project-files/messaggi-sicuri/`).
+
+| Idea | Da dove | Come la facciamo |
+|---|---|---|
+| Un elenco solo, SMS e chat insieme | iMessage | segno **Trama** (luce, lucchetto) o **SMS** (sabbia) su ogni conversazione; chi entra su Trama passa da solo da SMS a Trama; banda onesta «Non cifrata» con «Invita» |
+| Cartelle tue, canali, Appunti (chat con te) | Telegram | i filtri sono cartelle scelte dall'utente; canali a sola lettura senza avvisi; Appunti sempre in cima |
+| Modifica e ritira, risposta con citazione, reazioni, vocali con onda, invia dopo, silenzioso | Telegram, iMessage | tenendo premuto ➤ (invio programmato con l'allarme di sistema) |
+| Lucchetto, verifica, timer, avviso di chiave cambiata | Signal | §2 e §6; mai in silenzio |
+| Spam, link spenti, «Aggiungi al Calendario», auguri dai compleanni | già nelle tavole di Messaggi | invariati |
+| Molto personalizzabile | KDE / Impostazioni | bolle Luce/Inchiostro/Carta, colore per conversazione, forma, densità, sfondo, carattere, gesti di scorrimento, cartelle: salvato per persona (`docs/impostazioni.md`); cambia l'atmosfera, non la grammatica; contrasto minimo fisso |
+
+Regole: un solo foglio «impostazioni della conversazione» (colore, timer, silenzio, conferme di lettura, Fantasma) si apre dal nome in cima;
+stesso schema su telefono, tablet, scrivania e tasti (tavola 07); nessun invio automatico di auguri o risposte; vocali e foto restano cifrati come il testo.
+Fuori dal primo giro: chiamate e video cifrati (si riusa `wg/`), sondaggi, storie, bot e mini-app (Telegram): da decidere dopo.
+
 ## 9. Decisioni per Ivan (di filosofia)
+
+**Approvate da Ivan il 19/12/2026 («ok su tutto»).**
+
+**Approvate da Ivan il 19/12/2026 («ok su tutto»).**
 
 1. **Nessun numero di telefono, solo chiavi**: raccomando sì (privacy forte; costo: gli inviti sono un po' meno immediati).
 2. **Predefinito veloce (relay + buste sigillate), Fantasma a scelta**: raccomando sì (Fantasma sempre acceso costa troppo su un GBA o un vecchio telefono).
