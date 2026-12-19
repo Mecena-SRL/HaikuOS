@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="it" data-theme="giorno">
+<head>
+<meta charset="utf-8">
+<title>HaikuOS · Browser in ogni forma</title>
+<!-- Anteprime dell'app Browser. Ogni <section class="tavola"> diventa NN-id.png con
+     PAGINA=design/screens/browser-app/browser-app.html OUT=design/screens/browser-app node design/manuale/foto.js 1
+     Colori, misure e caratteri vengono dal manuale; qui ci sono solo i corpi dei dispositivi (hardware, colori a mano)
+     e i pezzi nuovi del Telefono: tastiera a tessere, lineetta dei gesti, filtro, registrazione, menu vocale. -->
+<link rel="stylesheet" href="../../manuale/tokens.css">
+<link rel="stylesheet" href="../../manuale/tokens.css">
+<link rel="stylesheet" href="../../manuale/componenti.css">
+<link rel="stylesheet" href="../../manuale/tavole.css">
+<style>
+.fila { display: flex; justify-content: center; align-items: flex-start; gap: 36px; }
+.col { display: flex; flex-direction: column; align-items: center; gap: 24px; }
+.col .didascalia { width: 404px; margin: 0; font-size: 13px; line-height: 19px; }
+
+/* Corpi dei dispositivi */
+.corpo-tasti { zoom: 1.35; width: 300px; padding: 22px 30px 24px; border-radius: 40px 40px 58px 58px; box-sizing: border-box;
+  background: linear-gradient(165deg, #2E384C, #151B27 72%); box-shadow: inset 0 1px 0 rgba(255,255,255,.16), inset 0 -2px 0 rgba(0,0,0,.45), 0 30px 50px -30px rgba(13,27,46,.6); }
+.corpo-tasti::before { content: ''; display: block; width: 46px; height: 5px; border-radius: 3px; margin: 0 auto 14px; background: #0A0E16; box-shadow: 0 1px 0 rgba(255,255,255,.08); }
+.corpo-tasti::after { content: ''; display: block; width: 5px; height: 5px; border-radius: 50%; margin: 14px auto 0; background: #0A0E16; }
+.vetro { position: relative; overflow: hidden; display: flex; flex-direction: column; background: var(--carta); }
+.corpo-tasti .vetro { width: 240px; height: 320px; border-radius: 3px; box-shadow: 0 0 0 4px #0A0E16; }
+.guida { display: grid; grid-template-columns: 1fr 94px 1fr; grid-template-rows: 24px 24px; gap: 8px 12px; align-items: center; margin-top: 18px; }
+.k { border-radius: 10px; background: linear-gradient(#3C475C, #232B3A); box-shadow: inset 0 1px 0 rgba(255,255,255,.13), 0 1px 1px rgba(0,0,0,.5);
+  display: flex; align-items: center; justify-content: center; color: #E8EDF5; }
+.guida .k { height: 22px; border-radius: 11px; }
+.guida .ft::after { content: ''; width: 18px; height: 2px; border-radius: 1px; background: #8D97AA; }
+.guida .sx { grid-area: 1 / 1; } .guida .dx { grid-area: 1 / 3; }
+.guida .verde { grid-area: 2 / 1; color: #3DDC97; } .guida .rosso { grid-area: 2 / 3; color: #FF6A4D; }
+.guida .croce { grid-area: 1 / 2 / 3 / 3; height: 58px; border-radius: 29px; }
+.guida .croce b { width: 30px; height: 30px; border-radius: 50%; background: radial-gradient(circle at 40% 32%, #56627B, #2A3345); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 0 0 4px #1B2231; }
+.guida .croce.preme b { box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 0 0 2px #33C8F5, 0 0 12px rgba(51,200,245,.5); }
+.fisici { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px 10px; margin-top: 14px; }
+.fisici .k { height: 30px; gap: 5px; font-size: 15px; font-weight: 600; }
+.fisici em { font-style: normal; font-size: 8px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: #8D97AA; }
+.k.preme { background: linear-gradient(#5A6782, #3C475C); box-shadow: 0 0 0 2px #33C8F5, 0 0 12px rgba(51,200,245,.5); }
+.lastra { position: relative; padding: 62px 14px; border-radius: 44px; flex: none;
+  background: linear-gradient(150deg, #2C3446, #10151F 70%); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.12), 0 36px 60px -34px rgba(13,27,46,.6); }
+.lastra::before { content: ''; position: absolute; top: 29px; left: 50%; width: 58px; height: 5px; margin-left: -29px; border-radius: 3px; background: #0A0E16; }
+.lastra::after { content: ''; position: absolute; top: 26px; left: calc(50% + 48px); width: 10px; height: 10px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #4A5C80, #0A0E16 65%); }
+.lastra .vetro { width: 384px; height: 640px; border-radius: 2px; display: block; }
+.lastra.largo { padding: 24px 58px; border-radius: 40px; }
+.lastra.largo::before { display: none; }
+.lastra.largo::after { top: 50%; left: 24px; margin-top: -5px; }
+.lastra.largo .vetro { width: 960px; height: 600px; }
+
+/* Telefono a tasti */
+.caret { display: inline-block; width: 2px; height: .8em; margin-left: 3px; background: var(--accento); vertical-align: -.05em; }
+.tasti .numero-t { font-family: var(--font-titoli); font-weight: 300; font-size: 30px; line-height: 34px; letter-spacing: -.03em; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; }
+.tasti .linguette .linguetta { padding: 0 7px; margin: 0; font-size: 12px; }
+.tasti .linguette .linguetta.attiva { box-shadow: inset 0 -2px 0 var(--accento); font-weight: 600; }
+.tasti .consiglio { width: 100%; margin-top: auto; padding: 5px 7px; border-radius: var(--angolo-3); background: var(--carta-incavo); font-size: 11px; line-height: 14px; color: var(--inchiostro-2); text-align: left; }
+.tasti .consiglio b { color: var(--inchiostro); }
+
+/* Gesti: la lineetta in fondo al posto della barra */
+.schermo-t { position: absolute; left: 0; right: 0; top: 28px; bottom: 20px; display: flex; flex-direction: column; overflow: hidden; }
+.maniglia { position: absolute; left: 0; right: 0; bottom: 0; height: 20px; display: grid; place-items: center; }
+.maniglia::after { content: ''; width: 112px; height: 4px; border-radius: 2px; background: var(--inchiostro); opacity: .85; }
+.testa-t { display: flex; align-items: center; gap: 2px; flex: none; height: 56px; padding: 0 6px 0 20px; }
+.testa-t h3 { margin: 0 auto 0 0; font-family: var(--font-titoli); font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: -.02em; white-space: nowrap; }
+.testa-t h3.piccolo { margin-left: 2px; font-size: 20px; line-height: 26px; letter-spacing: -.01em; }
+.nome-g { font-size: 26px; line-height: 32px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
+
+/* Chiamate */
+.preferiti { display: flex; justify-content: space-between; flex: none; padding: 0 18px 14px; }
+.preferiti > span { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 60px; font-size: 12px; line-height: 15px; color: var(--inchiostro-2); }
+.preferiti .avatar { width: 52px; height: 52px; font-size: 19px; }
+.filtri { display: flex; gap: 6px; flex: none; padding: 0 16px 4px; overflow: hidden; white-space: nowrap; }
+.filtri > span { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 13px; border-radius: var(--angolo-pillola); border: 1px solid var(--linea-forte); font-size: 14px; color: var(--inchiostro-2); }
+.filtri > .si { background: var(--accento); border-color: var(--accento); color: var(--su-accento); font-weight: 600; }
+.filtri b { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--distintivo); color: var(--su-distintivo); font-size: 11px; line-height: 1; }
+.filtri.scr { gap: 4px; padding: 0; }
+.filtri.scr > span { height: 24px; padding: 0 7px; gap: 4px; font-size: 11px; }
+.filtri.scr b { min-width: 15px; height: 15px; padding: 0 4px; font-size: 10px; }
+.tocco .riga .avatar { width: 40px; height: 40px; font-size: 15px; }
+.avatar.spam { background: color-mix(in srgb, var(--distintivo) 16%, var(--carta)); color: var(--sigillo-testo); }
+.riga small i[data-s] { margin-right: 4px; vertical-align: -2px; }
+.riga small .rossa { color: var(--distintivo); }
+.riga small b { color: var(--inchiostro); font-weight: 600; }
+.scelta-morbida small b, .scelta-viva small b { color: inherit; }
+.verso { color: var(--inchiostro-3); } .verso.esce { transform: rotate(-45deg); } .verso.entra { transform: rotate(135deg); }
+.verso.persa, .persa-n { color: var(--sigillo-testo); }
+.scelta-viva .verso, .scelta-viva .persa-n, .scelta-viva .rossa { color: inherit; }
+.galleggia { position: absolute; right: 16px; bottom: 14px; display: inline-flex; align-items: center; gap: 10px; height: 56px; padding: 0 22px 0 18px; border-radius: var(--angolo-18);
+  background: var(--accento); color: var(--su-accento); font-size: 16px; font-weight: 600; box-shadow: 0 12px 24px -10px var(--accento), var(--alone-tessera); }
+
+/* Tastiera a tessere: sale dal basso come un vassoio */
+.vassoio { position: relative; flex: none; margin-top: auto; padding: 22px 16px 26px; border-radius: var(--angolo-18) var(--angolo-18) 0 0; background: var(--carta-incavo);
+  box-shadow: 0 -1px 0 var(--linea), 0 -18px 30px -24px rgba(13,27,46,.35); }
+.vassoio::before { content: ''; position: absolute; top: 8px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--linea-forte); }
+.numero-g { font-family: var(--font-titoli); font-weight: 200; font-size: 40px; line-height: 48px; letter-spacing: -.03em; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; margin-bottom: 8px; }
+.tasti-n { --h: 56px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.tasti-n > span { height: var(--h); border-radius: var(--angolo-14); background: var(--carta-viva); box-shadow: var(--alone-tessera); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+.tasti-n b { font-family: var(--font-titoli); font-size: 28px; line-height: 30px; font-weight: 400; color: var(--inchiostro); }
+.tasti-n small { font-size: 10px; line-height: 12px; height: 12px; font-weight: 700; letter-spacing: .16em; padding-left: .16em; color: var(--inchiostro-3); }
+.tasti-n .preme { background: var(--accento); box-shadow: 0 8px 18px -8px var(--accento); }
+.tasti-n .preme b, .tasti-n .preme small { color: var(--su-accento); }
+.tasti-n.piccoli { --h: 38px; gap: 6px; }
+.tasti-n.piccoli > span { border-radius: var(--angolo-10); }
+.tasti-n.piccoli b { font-size: 17px; line-height: 20px; }
+.tasti-n.piccoli small { font-size: 8px; line-height: 9px; height: 9px; }
+.giu-chiama { display: grid; grid-template-columns: 1fr 1.7fr 1fr; align-items: center; margin-top: 12px; }
+.giu-chiama > :first-child { justify-self: start; } .giu-chiama > :last-child { justify-self: end; }
+.pulsante-t { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; padding: 0 6px; font-size: 11px; line-height: 13px; color: var(--inchiostro-2); }
+.pillola-verde, .pillola-rossa { display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 56px; padding: 0 24px; border-radius: var(--angolo-pillola); font-size: 17px; font-weight: 600; white-space: nowrap; }
+.pillola-verde { background: var(--bene); color: var(--carta); box-shadow: 0 12px 22px -12px var(--bene); }
+.pillola-rossa { background: var(--distintivo); color: var(--su-distintivo); box-shadow: 0 12px 22px -12px var(--distintivo); }
+.due-pillole { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.due-pillole > span { padding: 0 12px; gap: 8px; font-size: 15px; }
+
+/* In chiamata */
+.chiamata { flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center; min-height: 0; }
+.in-linea { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; line-height: 16px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--bene-testo); }
+.in-linea::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--bene); }
+.rec { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 12px 0 10px; border-radius: var(--angolo-pillola); background: color-mix(in srgb, var(--distintivo) 16%, transparent);
+  color: var(--sigillo-testo); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rec::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--distintivo); box-shadow: 0 0 0 3px color-mix(in srgb, var(--distintivo) 30%, transparent); }
+.tasti .rec { height: 14px; padding: 0 5px 0 4px; gap: 3px; font-size: 9px; letter-spacing: .08em; }
+.tasti .rec::before { width: 5px; height: 5px; box-shadow: none; }
+.comandi { display: grid; grid-template-columns: repeat(3, 1fr); row-gap: 12px; width: 100%; }
+.comandi > span { display: flex; flex-direction: column; align-items: center; gap: 5px; font-size: 13px; line-height: 16px; color: var(--inchiostro-2); }
+.comandi .tondo { width: 52px; height: 52px; }
+.comandi .si { color: var(--accento-testo); font-weight: 600; }
+.comandi .si .tondo { background: var(--accento); color: var(--su-accento); }
+.comandi .rec-on { color: var(--sigillo-testo); font-weight: 600; }
+.comandi .rec-on .tondo { background: var(--distintivo); color: var(--su-distintivo); }
+.comandi.scr { row-gap: 10px; }
+.comandi.scr { grid-template-columns: repeat(3, auto); justify-content: space-between; }
+.comandi.scr > span { gap: 4px; font-size: 12px; line-height: 15px; white-space: nowrap; }
+.comandi.scr .tondo { width: 42px; height: 42px; }
+.tasti .comandi > span { font-size: 11px; line-height: 13px; gap: 3px; padding: 4px 0 3px; border-radius: var(--angolo-3); }
+.tasti .comandi.quattro { grid-template-columns: repeat(4, 1fr); }
+.tasti .comandi .tondo { width: 28px; height: 28px; }
+.tasti .comandi .fuoco-t { background: var(--accento); color: var(--su-accento); font-weight: 600; }
+.tasti .comandi .fuoco-t .tondo { background: var(--su-accento); color: var(--accento); }
+.dal-vivo { width: 100%; padding: 10px 14px 12px; border-radius: var(--angolo-14); background: color-mix(in srgb, var(--carta) 80%, transparent); border: 1px solid var(--linea); text-align: left; display: flex; flex-direction: column; gap: 4px; }
+.dal-vivo p { margin: 0; font-size: 14px; line-height: 19px; }
+.dal-vivo p b { font-weight: 600; color: var(--accento-testo); margin-right: 6px; }
+.occhiello.libero { border: 0; padding: 0; }
+
+/* Filtro, registrazione, protezione */
+.cartiglio { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 9px; border-radius: var(--angolo-pillola); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.cartiglio.spam { background: color-mix(in srgb, var(--distintivo) 16%, transparent); color: var(--sigillo-testo); }
+.chi { font-size: 10px; line-height: 13px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--inchiostro-3); align-self: flex-end; margin: 4px 8px -2px; }
+.chi.sx { align-self: flex-start; }
+.bolla.t15 { font-size: 15px; line-height: 20px; padding: 8px 12px 8px; max-width: 86%; text-align: left; }
+.sta-parlando { align-self: flex-start; display: inline-flex; gap: 4px; padding: 12px 14px; border-radius: var(--angolo-18) var(--angolo-18) var(--angolo-18) var(--angolo-6); background: var(--carta-incavo); }
+.sta-parlando i { width: 7px; height: 7px; border-radius: 50%; background: var(--inchiostro-3); }
+.sta-parlando i:nth-child(2) { opacity: .6; } .sta-parlando i:nth-child(3) { opacity: .3; }
+.risposte { display: flex; gap: 8px; justify-content: center; }
+.risposte > span { display: inline-flex; align-items: center; height: 36px; padding: 0 16px; border-radius: var(--angolo-pillola); border: 1px solid var(--accento); color: var(--accento-testo); font-size: 14px; font-weight: 500; white-space: nowrap; }
+.onda { display: flex; align-items: center; gap: 2px; height: 44px; }
+.onda > i { flex: 1; border-radius: 2px; background: var(--linea-forte); }
+.onda > i.su { background: var(--accento); }
+.punti { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+.punti li { position: relative; padding-left: 16px; font-size: 14px; line-height: 19px; }
+.punti li::before { content: ''; position: absolute; left: 2px; top: 7px; width: 6px; height: 6px; border-radius: 2px; background: var(--accento); }
+.trascr { display: grid; grid-template-columns: 40px 1fr; gap: 8px 8px; padding: 0 20px; font-size: 14px; line-height: 19px; }
+.trascr .ora-t { font-size: 11px; line-height: 16px; color: var(--inchiostro-3); font-variant-numeric: tabular-nums; }
+.trascr b { display: block; font-size: 11px; line-height: 16px; font-weight: 700; letter-spacing: .06em; color: var(--accento-testo); }
+.eroe { display: flex; align-items: center; gap: 14px; flex: none; margin: 0 16px; padding: 14px 16px; border-radius: var(--angolo-14); background: color-mix(in srgb, var(--bene) 12%, var(--carta)); }
+.eroe b { display: block; font-size: 20px; line-height: 26px; font-weight: 600; }
+.eroe small { display: block; font-size: 13px; line-height: 18px; color: var(--inchiostro-2); }
+.scudo-tondo { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--bene); color: var(--carta); }
+.tocco .riga.due.imp { min-height: 56px; padding: 0 20px; gap: 12px; }
+.ivr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+.ivr > span { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px 0 6px; border-radius: var(--angolo-10); border: 1px solid var(--linea-forte); background: var(--carta-viva); font-size: 13px; }
+.ivr > span b { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--carta-incavo); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ivr > .passa { border-color: var(--accento); background: var(--accento-velo); color: var(--accento-testo); font-weight: 600; }
+.ivr > .passa b { background: var(--accento); color: var(--su-accento); }
+.tocco .zona-libera .pulsante { height: 40px; padding: 0 12px; }
+.legenda { display: grid; grid-template-columns: repeat(3, auto); justify-content: center; gap: 10px; margin-top: 34px; }
+.legenda > span { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 5px; border-radius: var(--angolo-pillola); background: var(--carta-incavo); font-size: 13px; color: var(--inchiostro-2); }
+/* Contatti: pezzi nuovi */
+.lettere { position: absolute; right: 2px; top: 150px; bottom: 40px; width: 16px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; font-size: 9px; font-weight: 700; color: var(--accento-testo); }
+.lettere i { font-style: normal; }
+.verbi4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 0 12px; }
+.verbi4 > span { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 10px 0 8px; border-radius: var(--angolo-14); background: var(--accento-velo); color: var(--accento-testo); font-size: 12px; font-weight: 600; }
+.campo-s { display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 6px 20px; }
+.campo-s > i { color: var(--inchiostro-3); flex: none; }
+.campo-s b { display: block; font-size: 16px; line-height: 21px; font-weight: 400; }
+.campo-s small { display: block; font-size: 12px; line-height: 16px; color: var(--inchiostro-3); }
+.campo-s .dopo { margin-left: auto; display: flex; gap: 4px; color: var(--accento-testo); }
+.campo-m { margin: 0 16px 10px; padding: 7px 14px 8px; border-radius: var(--angolo-10); border: 1px solid var(--linea-forte); background: var(--carta-viva); }
+.campo-m.fuoco { border-color: var(--accento); box-shadow: 0 0 0 3px var(--accento-velo); }
+.campo-m small { display: block; font-size: 11px; line-height: 14px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--inchiostro-3); }
+.campo-m.fuoco small { color: var(--accento-testo); }
+.campo-m span { display: block; font-size: 16px; line-height: 22px; }
+.chip-g { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: var(--angolo-pillola); font-size: 13px; font-weight: 600; color: #fff; }
+.confronto { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 16px; }
+.confronto > div { padding: 10px 12px; border-radius: var(--angolo-14); border: 1px solid var(--linea-forte); background: var(--carta-viva); font-size: 13px; line-height: 18px; }
+.confronto > div.tieni { border-color: var(--accento); background: var(--accento-velo); }
+.confronto b { display: block; font-size: 15px; line-height: 20px; margin-bottom: 4px; }
+.confronto em { display: block; font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--accento-testo); margin-bottom: 4px; }
+.unito { margin: 12px 16px 0; padding: 12px 14px; border-radius: var(--angolo-14); background: color-mix(in srgb, var(--bene) 12%, var(--carta)); font-size: 13px; line-height: 18px; }
+.unito b { font-weight: 600; }
+.azioni-g { display: flex; gap: 8px; }
+.azioni-g > span { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 46px; border-radius: var(--angolo-pillola); font-size: 15px; font-weight: 600; }
+.azioni-g .prim { background: var(--accento); color: var(--su-accento); }
+.azioni-g .sec { border: 1px solid var(--linea-forte); color: var(--inchiostro-2); }
+.tasti .riga { min-height: 36px; }
+.tasti .campo-s { min-height: 30px; padding: 2px 6px; gap: 6px; }
+.tasti .campo-s b { font-size: 13px; line-height: 16px; }
+.tasti .campo-s small { font-size: 10px; line-height: 12px; }
+.tasti .campo-s.fuoco-t { background: var(--accento); color: var(--su-accento); }
+.tasti .campo-s.fuoco-t small, .tasti .campo-s.fuoco-t > i { color: var(--su-accento); opacity: .85; }
+.laterale .riga .dopo { font-size: 12px; }
+.mini-sel { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 2px; }
+
+/* Messaggi: pezzi nuovi */
+.compositore { display: flex; align-items: flex-end; gap: 8px; flex: none; padding: 8px 12px 6px; }
+.lastra .compositore { padding-bottom: 24px; }
+.compositore .tondo-p { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none; color: var(--accento-testo); }
+.compositore .scrivi { flex: 1; min-height: 40px; border-radius: 20px; padding: 9px 16px; background: var(--carta-incavo); font-size: 15px; line-height: 22px; color: var(--inchiostro-3); }
+.compositore .scrivi.testo { color: var(--inchiostro); background: var(--carta-viva); box-shadow: inset 0 0 0 1px var(--linea-forte); }
+.compositore .invia { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--accento); color: var(--su-accento); }
+.giorno { align-self: center; font-size: 11px; line-height: 16px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--inchiostro-3); margin: 6px 0 2px; }
+.stato-m { align-self: flex-end; font-size: 11px; line-height: 14px; color: var(--inchiostro-3); margin: -4px 6px 0; display: flex; gap: 4px; align-items: center; }
+.suggerisce { align-self: center; display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px 0 10px; border-radius: var(--angolo-pillola); border: 1px solid var(--accento); color: var(--accento-testo); background: var(--accento-velo); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.rapide { display: flex; gap: 6px; flex: none; padding: 0 12px 4px; overflow: hidden; }
+.rapide > span { flex: none; height: 32px; padding: 0 14px; display: inline-flex; align-items: center; border-radius: var(--angolo-pillola); border: 1px solid var(--linea-forte); font-size: 14px; color: var(--inchiostro-2); }
+.conta { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accento); color: var(--su-accento); font-size: 12px; font-weight: 700; }
+.nuovo b { font-weight: 700; }
+.nome-nl { font-weight: 700; }
+.riga .anteprima-nl { color: var(--inchiostro); font-weight: 600; }
+.chip-a { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 6px 0 4px; border-radius: 15px; background: var(--accento-velo); color: var(--accento-testo); font-size: 14px; font-weight: 600; }
+.chip-a .avatar { width: 22px; height: 22px; font-size: 9px; }
+.chip-a.gr { padding-left: 10px; background: var(--pigmento-salvia); color: #fff; }
+.campo-a { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 16px; padding: 8px 0; border-bottom: 1px solid var(--linea); font-size: 15px; }
+.campo-a .et { color: var(--inchiostro-3); font-size: 14px; margin-right: 2px; }
+.avviso-m { margin: 8px 16px 0; padding: 12px 14px; border-radius: var(--angolo-14); background: color-mix(in srgb, var(--distintivo) 12%, var(--carta)); font-size: 13px; line-height: 18px; color: var(--inchiostro); }
+.avviso-m b { display: block; font-size: 14px; color: var(--sigillo-testo); margin-bottom: 2px; }
+.tasti .bolla { max-width: 88%; font-size: 12px; line-height: 15px; padding: 5px 8px; }
+.tasti .giorno { font-size: 8px; line-height: 10px; margin: 2px 0; }
+.tasti .messaggi { padding: 4px 6px; gap: 4px; }
+.tasti .scrivi-t { margin: 0 4px 3px; padding: 4px 7px; border-radius: 3px; background: var(--carta-viva); box-shadow: inset 0 0 0 1px var(--accento); font-size: 13px; line-height: 17px; }
+.tasti .t9 { margin: 0 4px 3px; font-size: 10px; line-height: 13px; color: var(--inchiostro-3); display: flex; gap: 8px; }
+.tasti .t9 b { color: var(--accento-testo); }
+.tasti .riga.non-letta .testi { font-weight: 700; }
+
+/* Browser: pezzi nuovi */
+.web { font-family: var(--font-lettura, 'Source Serif 4', Georgia, serif); color: var(--inchiostro); }
+.web h1 { margin: 0 0 6px; font-family: var(--font-titoli); font-size: 26px; line-height: 30px; font-weight: 600; letter-spacing: -.02em; }
+.web .sopra { font-family: var(--font-titoli); font-size: 11px; line-height: 14px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--accento-testo); margin-bottom: 6px; }
+.web .firma { font-family: var(--font-titoli); font-size: 12px; line-height: 16px; color: var(--inchiostro-3); margin-bottom: 10px; }
+.web p { margin: 0 0 10px; font-size: 16px; line-height: 24px; }
+.web a { color: var(--accento-testo); text-decoration: underline; text-underline-offset: 2px; }
+.web .foto { height: 120px; border-radius: var(--angolo-10); margin: 0 0 10px; background: linear-gradient(170deg, #F5C9A0 0%, #E9876A 38%, #3E5C86 39%, #1F3556 100%); }
+.web.t .foto { height: 70px; }
+.web.t h1 { font-size: 16px; line-height: 19px; }
+.web.t p { font-size: 12px; line-height: 16px; margin-bottom: 6px; }
+.web.t .sopra { font-size: 8px; line-height: 10px; margin-bottom: 3px; }
+.web.t .firma { font-size: 9px; line-height: 12px; margin-bottom: 5px; }
+.pagina-w { flex: 1; min-height: 0; overflow: hidden; padding: 4px 20px 0; position: relative; }
+.pagina-w.t { padding: 3px 6px 0; }
+.sito { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; justify-content: center; font-family: var(--font-titoli); font-size: 15px; font-weight: 600; white-space: nowrap; }
+.sito i { color: var(--bene-testo); }
+.sito.no i { color: var(--sigillo-testo); }
+.sito small { font-size: 15px; font-weight: 400; color: var(--inchiostro-3); }
+.schede-n { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; border: 2px solid var(--inchiostro); font-size: 13px; font-weight: 700; line-height: 1; }
+.progresso { position: absolute; left: 0; right: 0; height: 3px; background: var(--linea); }
+.progresso::after { content: ''; display: block; width: 62%; height: 100%; background: var(--accento); border-radius: 0 2px 2px 0; }
+.indirizzo { display: flex; align-items: center; gap: 8px; flex: none; height: 44px; margin: 0 12px 8px; padding: 0 14px; border-radius: 22px; background: var(--carta-incavo); font-size: 16px; }
+.indirizzo.fuoco { background: var(--carta-viva); box-shadow: inset 0 0 0 2px var(--accento); }
+.indirizzo i { color: var(--inchiostro-3); }
+.sugg { display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 0 20px; font-size: 16px; line-height: 20px; }
+.sugg > i { color: var(--inchiostro-3); flex: none; }
+.sugg b { font-weight: 600; }
+.sugg small { display: block; font-size: 12px; line-height: 16px; color: var(--inchiostro-3); }
+.sugg .vai { margin-left: auto; color: var(--inchiostro-3); }
+.sugg.primo { background: var(--accento-velo); }
+.sugg.primo > i { color: var(--accento-testo); }
+.tessere-s { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 4px 16px; flex: 1; align-content: start; overflow: hidden; }
+.tessera-s { border-radius: var(--angolo-14); background: var(--carta-viva); box-shadow: var(--alone-tessera); overflow: hidden; display: flex; flex-direction: column; }
+.tessera-s.su { box-shadow: 0 0 0 2px var(--accento), var(--alone-tessera); }
+.tessera-s > b { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 6px 0 10px; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+.tessera-s > b i { color: var(--inchiostro-3); margin-left: auto; flex: none; }
+.tessera-s .mini { height: 118px; background: var(--c1); position: relative; }
+.tessera-s .mini::before { content: ''; position: absolute; left: 10px; right: 10px; top: 12px; height: 8px; border-radius: 4px; background: var(--c2); opacity: .8; }
+.tessera-s .mini::after { content: ''; position: absolute; left: 10px; right: 30px; top: 30px; bottom: 12px; border-radius: 6px; background: var(--c2); opacity: .25; }
+.tessera-s.nuova { align-items: center; justify-content: center; min-height: 148px; border: 2px dashed var(--linea-forte); background: none; box-shadow: none; color: var(--accento-testo); font-size: 14px; font-weight: 600; gap: 4px; }
+.privata-b { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 9px; border-radius: 14px; background: #2A2F3D; color: #E9EDF5; font-size: 12px; font-weight: 600; }
+.foglio-b { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 20px 30px; border-radius: var(--angolo-18) var(--angolo-18) 0 0; background: var(--carta); box-shadow: 0 -1px 0 var(--linea), 0 -22px 40px -20px rgba(13,27,46,.4); z-index: 3; }
+.foglio-b::before { content: ''; position: absolute; top: 8px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--linea-forte); }
+.velo-b { position: absolute; inset: 0; background: rgba(13,27,46,.38); z-index: 2; }
+.protez { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+.protez .scudo-tondo { width: 52px; height: 52px; }
+.protez b { display: block; font-size: 20px; line-height: 26px; font-weight: 600; }
+.protez small { display: block; font-size: 13px; line-height: 18px; color: var(--inchiostro-2); }
+.voce { display: flex; align-items: center; gap: 12px; min-height: 48px; font-size: 15px; line-height: 19px; border-top: 1px solid var(--linea); }
+.voce > i { color: var(--accento-testo); flex: none; }
+.voce small { display: block; font-size: 12px; line-height: 15px; color: var(--inchiostro-3); }
+.voce .dopo { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+.interr { margin-left: auto; width: 44px; height: 26px; border-radius: 13px; background: var(--linea-forte); position: relative; flex: none; }
+.interr::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; }
+.interr.on { background: var(--bene); } .interr.on::after { left: 21px; }
+.trova { display: flex; align-items: center; gap: 8px; flex: none; margin: 0 12px; padding: 8px 8px 8px 14px; border-radius: var(--angolo-14); background: var(--carta-viva); box-shadow: 0 8px 22px -10px rgba(13,27,46,.45), inset 0 0 0 1px var(--linea-forte); font-size: 15px; }
+.trova b { font-weight: 600; } .trova small { color: var(--inchiostro-3); margin-left: auto; font-variant-numeric: tabular-nums; }
+.web mark { background: color-mix(in srgb, var(--pigmento-sabbia) 55%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
+.web mark.s { background: var(--accento); color: var(--su-accento); }
+.lett { font-family: var(--font-lettura, 'Source Serif 4', Georgia, serif); }
+.lett h1 { font-size: 30px; line-height: 35px; } .lett p { font-size: 19px; line-height: 30px; margin-bottom: 14px; }
+.lett-b { display: flex; gap: 6px; justify-content: center; padding: 6px 0 4px; flex: none; }
+.lett-b > span { display: inline-grid; place-items: center; width: 44px; height: 38px; border-radius: 10px; background: var(--carta-incavo); font-family: var(--font-titoli); font-size: 15px; font-weight: 600; color: var(--inchiostro-2); }
+.lett-b > .si { background: var(--accento-velo); color: var(--accento-testo); }
+.linguette-b { display: flex; align-items: flex-end; gap: 2px; flex: none; height: 34px; padding: 0 8px; background: var(--carta-incavo); }
+.lin-b { display: flex; align-items: center; gap: 7px; height: 28px; width: 190px; padding: 0 8px 0 10px; border-radius: 9px 9px 0 0; font-size: 13px; color: var(--inchiostro-2); white-space: nowrap; overflow: hidden; }
+.lin-b.su { background: var(--carta); color: var(--inchiostro); font-weight: 600; box-shadow: 0 -1px 0 var(--linea); height: 31px; }
+.lin-b i { flex: none; } .lin-b .x { margin-left: auto; color: var(--inchiostro-3); }
+.riga-ind { display: flex; align-items: center; gap: 4px; flex: none; height: 46px; padding: 0 10px; border-bottom: 1px solid var(--linea); }
+.riga-ind .indirizzo { flex: 1; height: 34px; margin: 0 6px; font-size: 14px; border-radius: 17px; }
+.indirizzo .sito-d { font-weight: 600; } .indirizzo .sito-d small { font-weight: 400; color: var(--inchiostro-3); font-size: 14px; }
+.indirizzo .tasto { margin-left: auto; }
+.pannello-b { width: 300px; flex: none; border-left: 1px solid var(--linea); background: var(--carta); display: flex; flex-direction: column; }
+.pannello-b h4 { margin: 0; padding: 14px 16px 6px; font-family: var(--font-titoli); font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--inchiostro-3); }
+.tasti .web-t { flex: 1; min-height: 0; overflow: hidden; }
+.tasti .barra-u { display: flex; align-items: center; gap: 4px; flex: none; height: 20px; padding: 0 5px; background: var(--carta-incavo); font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+.tasti .barra-u i { color: var(--bene-testo); }
+.tasti .barra-u small { font-weight: 400; color: var(--inchiostro-3); font-size: 11px; }
+.tasti .web a.sel { background: var(--accento); color: var(--su-accento); text-decoration: none; padding: 0 2px; border-radius: 2px; }
+.tasti .web a sup { font-family: var(--font-titoli); font-size: 8px; font-weight: 700; color: var(--accento-testo); margin-left: 1px; }
+.tasti .web a.sel sup { color: var(--su-accento); }
+.tasti .nastro { height: 3px; background: var(--linea); flex: none; } .tasti .nastro::after { content: ''; display: block; height: 100%; width: 38%; background: var(--accento); }
+.tasti .riga.due { min-height: 34px; } .tasti .riga small { font-size: 10px; }
+.tasti .scrivi-t { margin: 3px 4px; }
+</style>
+</head>
+<body>
+
+<!-- 01 ─────────────────────────────────────────────── telefono a tasti -->
+<section class="tavola" id="tasti">
+  <header class="tt"><span class="num">01</span><h2>Browser a tasti</h2><p>240×320 con la tastiera vera. La pagina scorre con su e giù; <b>i link hanno un numero</b>: premi 3 e vai, oppure OK sul link evidenziato. Il lucchetto sta sempre nella riga dell'indirizzo. Scrivere un indirizzo propone subito i siti già visti.</p></header>
+  <div class="fila">
+    <div class="col">
+      <div class="corpo-tasti" data-premuto="ok">
+        <div class="vetro hk tasti" data-theme="giorno">
+          <div class="barra-tasti"><span>13:27</span><span style="display:flex;gap:3px;align-items:center"><i data-s="segnale" data-z="11"></i><i data-s="batteria" data-z="11"></i></span></div>
+          <div class="barra-u"><i data-s="blocca" data-z="11"></i>ilfaro.it<small>/mare/porto-vecchio</small></div>
+          <div class="nastro"></div>
+          <div class="web-t"><div class="pagina-w t web">
+            <div class="sopra">Mare · Reportage</div>
+            <h1>Il porto vecchio torna a navigare</h1>
+            <div class="firma">Marta Colli · 6 min</div>
+            <div class="foto"></div>
+            <p>Dopo trent'anni di cantieri, la <a class="sel">darsena<sup>1</sup></a> riapre ai pescatori. Il <a>comune<sup>2</sup></a> ha scelto le barche a vela e il mercato del pesce del mattino.</p>
+            <p>Per ora si entra da <a>via del Molo<sup>3</sup></a>, ma la banchina nuova sarà pronta in primavera…</p>
+          </div></div>
+          <div class="tasti-funzione"><span>Opzioni</span><span class="ok">Apri</span><span>Indietro</span></div>
+        </div>
+      </div>
+      <p class="didascalia"><b>La pagina.</b> Il link in uso è pieno di luce, gli altri hanno il numero. Su e giù scorrono, sinistra e destra cambiano link, il verde apre la barra dell'indirizzo, il rosso torna all'Inizio. «Opzioni» ha Schede, Segnalibri, Lettura e Trova.</p>
+    </div>
+    <div class="col">
+      <div class="corpo-tasti" data-premuto="giu">
+        <div class="vetro hk tasti" data-theme="giorno">
+          <div class="barra-tasti"><span>13:28</span><span style="display:flex;gap:3px;align-items:center"><i data-s="segnale" data-z="11"></i><i data-s="batteria" data-z="11"></i></span></div>
+          <div class="t9" style="margin-top:6px"><span>Vai a: <b>ilf</b></span><span>ilg</span><span>ihf</span></div>
+          <div class="scrivi-t">ilf<span class="caret"></span></div>
+          <div style="flex:1;overflow:hidden;padding:0 3px">
+            <div class="riga due" style="background:var(--accento-velo)"><i data-s="globo" data-z="16" style="color:var(--accento-testo)"></i><div class="testi"><b>ilfaro.it</b><small>Il Faro · visto ieri</small></div></div>
+            <div class="riga due"><i data-s="globo" data-z="16"></i><div class="testi">ilfaro.it/mare<small>Mare · Il Faro</small></div></div>
+            <div class="riga due"><i data-s="preferito" data-z="16"></i><div class="testi">Meteo Liguria<small>segnalibro</small></div></div>
+            <div class="riga due"><i data-s="cerca" data-z="16"></i><div class="testi">Cerca «ilf»<small>con il motore predefinito</small></div></div>
+          </div>
+          <div class="tasti-funzione"><span>Opzioni</span><span class="ok">Vai</span><span>Cancella</span></div>
+        </div>
+      </div>
+      <p class="didascalia"><b>L'indirizzo.</b> Le lettere vengono dal T9. Sopra ci sono prima i siti già visti, poi i segnalibri, poi la ricerca. Niente di quello che scrivi esce dal telefono finché non premi «Vai».</p>
+    </div>
+  </div>
+</section>
+
+<!-- 02 ─────────────────────────────────────────────── telefono a tocco -->
+<section class="tavola" id="tocco">
+  <header class="tt"><span class="num">02</span><h2>Browser a tocco</h2><p>384×640. Tutto schermo, solo la lineetta. La riga del titolo mostra <b>il sito con il lucchetto</b>; toccarla apre l'indirizzo, che sale con i suggerimenti. Le schede sono tessere con l'anteprima; scorrere in basso nasconde la riga e scorrere in su la riporta.</p></header>
+  <div class="fila">
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:27</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="testa-t" style="padding-left:4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="sito"><i data-s="blocca" data-z="16"></i>ilfaro.it</span><span class="pulsante quieto segno-pulsante"><span class="schede-n">3</span></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+          <div class="progresso" style="top:56px"></div>
+          <div class="pagina-w web">
+            <div class="sopra">Mare · Reportage</div>
+            <h1>Il porto vecchio torna a navigare</h1>
+            <div class="firma">Marta Colli · 6 min · 19 dicembre</div>
+            <div class="foto"></div>
+            <p>Dopo trent'anni di cantieri, la <a>darsena</a> riapre ai pescatori. Il comune ha scelto le barche a vela e il mercato del pesce del mattino.</p>
+            <p>Per ora si entra da via del Molo, ma la banchina nuova sarà pronta in primavera. «Qui si tornerà a sentire l'odore del sale», dice la capitana.</p>
+          </div>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>La pagina.</b> Non c'è barra in basso: ‹ torna indietro nella cronologia, il sito dice dove sei, il quadratino con il numero apre le schede, ☰ tiene il resto. La linea di luce sotto la riga è il caricamento.</p>
+    </div>
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:28</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="testa-t" style="padding-left:4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><h3 class="piccolo" style="margin-left:4px">Vai a</h3><span class="pulsante quieto segno-pulsante"><i data-s="microfono"></i></span></div>
+          <div class="indirizzo fuoco"><i data-s="cerca" data-z="18"></i><span>ilf<span class="caret"></span></span></div>
+          <div class="elenco" style="padding:0">
+            <div class="sugg primo"><i data-s="globo" data-z="22"></i><div><b>ilf</b>aro.it<small>Il Faro · visto ieri</small></div><i class="vai" data-s="freccia-su" data-z="18" style="transform:rotate(-45deg)"></i></div>
+            <div class="sugg"><i data-s="globo" data-z="22"></i><div><b>ilf</b>aro.it/mare<small>Mare · Il Faro</small></div><i class="vai" data-s="freccia-su" data-z="18" style="transform:rotate(-45deg)"></i></div>
+            <div class="sugg"><i data-s="preferito" data-z="22"></i><div>Meteo Liguria<small>Segnalibro · meteoliguria.it</small></div><i class="vai" data-s="freccia-su" data-z="18" style="transform:rotate(-45deg)"></i></div>
+            <div class="sugg"><i data-s="cerca" data-z="22"></i><div>Cerca «<b>ilf</b>»<small>Motore predefinito</small></div><i class="vai" data-s="freccia-su" data-z="18" style="transform:rotate(-45deg)"></i></div>
+            <div class="sugg"><i data-s="cerca" data-z="22"></i><div>ilfaro orari traghetti</div><i class="vai" data-s="freccia-su" data-z="18" style="transform:rotate(-45deg)"></i></div>
+          </div>
+          <div class="vassoio" style="padding-top:16px;padding-bottom:26px"><div class="tasti-n piccoli" style="grid-template-columns:repeat(10,1fr);gap:4px;--h:40px"><span><b style="font-size:16px">q</b></span><span><b style="font-size:16px">w</b></span><span><b style="font-size:16px">e</b></span><span><b style="font-size:16px">r</b></span><span><b style="font-size:16px">t</b></span><span><b style="font-size:16px">y</b></span><span><b style="font-size:16px">u</b></span><span><b style="font-size:16px">i</b></span><span><b style="font-size:16px">o</b></span><span><b style="font-size:16px">p</b></span></div>
+            <div class="tasti-n piccoli" style="grid-template-columns:repeat(4,1fr);gap:4px;--h:40px;margin-top:6px"><span><b style="font-size:15px">.it</b></span><span><b style="font-size:15px">.com</b></span><span><b style="font-size:15px">/</b></span><span class="preme"><b style="font-size:15px">Vai</b></span></div></div>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>L'indirizzo.</b> Un solo campo per indirizzi e ricerche. In cima i siti già visti, poi i segnalibri, poi la ricerca; la freccia porta il suggerimento nel campo senza aprirlo. Sopra la tastiera ci sono «.it», «.com» e «/».</p>
+    </div>
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:28</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="testa-t" style="padding-left:4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><h3 class="piccolo" style="margin-left:4px">3 schede</h3><span class="privata-b"><i data-s="nascondi" data-z="14"></i>Privata</span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+          <div class="tessere-s">
+            <div class="tessera-s su" style="--c1:#FFF6EC;--c2:#E9876A"><b><i data-s="blocca" data-z="12" style="margin:0;color:var(--bene-testo)"></i>Il Faro<i data-s="chiudi" data-z="14"></i></b><div class="mini"></div></div>
+            <div class="tessera-s" style="--c1:#EAF3FB;--c2:#3E7CB8"><b><i data-s="blocca" data-z="12" style="margin:0;color:var(--bene-testo)"></i>Meteo Liguria<i data-s="chiudi" data-z="14"></i></b><div class="mini"></div></div>
+            <div class="tessera-s" style="--c1:#F1F4EC;--c2:#7C8F58"><b><i data-s="blocca" data-z="12" style="margin:0;color:var(--bene-testo)"></i>Orari traghetti<i data-s="chiudi" data-z="14"></i></b><div class="mini"></div></div>
+            <div class="tessera-s nuova"><i data-s="aggiungi" data-z="26"></i>Nuova scheda</div>
+          </div>
+          <div class="avviso-m" style="background:var(--accento-velo)"><b style="color:var(--accento-testo)">Schede inattive</b>Dopo 2 giorni senza toccarle le schede si addormentano e liberano memoria. Restano lì, si riaprono con un tocco.</div>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>Le schede.</b> Tessere con l'anteprima, quella in uso ha il bordo di luce. La × chiude, scorrere di lato chiude, tenere premuto sposta. «Privata» apre un gruppo che non lascia cronologia né cookie.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 03 ─────────────────────────────────────────────── funzioni -->
+<section class="tavola" id="funzioni">
+  <header class="tt"><span class="num">03</span><h2>Protezione, Lettura, Trova</h2><p>Le tre cose che rendono il Browser diverso: <b>un foglio di Protezione</b> che dice in italiano cosa è stato bloccato, la <b>Lettura</b> che toglie tutto tranne il testo, e <b>Trova</b> che evidenzia ogni parola. Nessun conto, nessun invio all'esterno.</p></header>
+  <div class="fila">
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:30</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="testa-t" style="padding-left:4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="sito"><i data-s="blocca" data-z="16"></i>ilfaro.it</span><span class="pulsante quieto segno-pulsante"><span class="schede-n">3</span></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+          <div class="pagina-w web">
+            <div class="sopra">Mare · Reportage</div>
+            <h1>Il porto vecchio torna a navigare</h1>
+            <div class="firma">Marta Colli · 6 min</div>
+            <div class="foto"></div>
+            <p>Dopo trent'anni di cantieri, la darsena riapre ai pescatori…</p>
+          </div>
+          <div class="velo-b"></div>
+          <div class="foglio-b" style="bottom:0">
+            <div class="protez"><span class="scudo-tondo"><i data-s="scudo" data-z="26"></i></span><div><b>Connessione protetta</b><small>ilfaro.it · certificato valido fino a marzo 2027</small></div></div>
+            <div class="voce"><i data-s="vieta" data-z="20"></i><div>Traccianti bloccati<small>analytics-x.net, adsrv.io, pixel.social, +6</small></div><span class="dopo">9</span></div>
+            <div class="voce"><i data-s="blocca" data-z="20"></i><div>Cookie di altri siti<small>Cancellati quando chiudi la scheda</small></div><span class="interr on"></span></div>
+            <div class="voce"><i data-s="posizione" data-z="20"></i><div>Posizione, microfono, fotocamera<small>Questo sito non li ha mai chiesti</small></div><span class="dopo" style="font-weight:400;color:var(--inchiostro-3)">No</span></div>
+            <div class="voce"><i data-s="cestino" data-z="20"></i><div>Cancella dati del sito<small>Cookie e memoria locale, 412 KB</small></div></div>
+          </div>
+        </div>
+        <div class="maniglia" style="z-index:4"></div>
+      </div></div>
+      <p class="didascalia"><b>Protezione.</b> Si apre toccando il lucchetto. Dice in una riga se la connessione è cifrata, quanti traccianti ha fermato e quali permessi il sito ha mai chiesto. Se il sito non è cifrato il lucchetto diventa un triangolo corallo e c'è scritto «Non sicuro».</p>
+    </div>
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:31</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="testa-t" style="padding-left:4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="sito"><i data-s="testo" data-z="16" style="color:var(--accento-testo)"></i>Lettura<small>· 6 min</small></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+          <div class="lett-b"><span>A−</span><span class="si">A</span><span>A+</span><span style="margin-left:10px"><i data-s="sole" data-z="18"></i></span><span><i data-s="luna" data-z="18"></i></span></div>
+          <div class="pagina-w web lett" style="padding:6px 26px 0">
+            <h1>Il porto vecchio torna a navigare</h1>
+            <div class="firma">Marta Colli · ilfaro.it</div>
+            <p>Dopo trent'anni di cantieri, la darsena riapre ai pescatori. Il comune ha scelto le barche a vela e il mercato del pesce del mattino.</p>
+            <p>Per ora si entra da via del Molo, ma la banchina nuova sarà pronta in primavera. «Qui si tornerà a sentire l'odore del sale», dice la capitana.</p>
+          </div>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>Lettura.</b> Toglie menu, pubblicità e fasce; resta il testo in Source Serif con le immagini che servono. Dimensione e tinta (carta o sera) si cambiano in cima e si ricordano per sito.</p>
+    </div>
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:32</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="testa-t" style="padding-left:4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="sito"><i data-s="blocca" data-z="16"></i>ilfaro.it</span><span class="pulsante quieto segno-pulsante"><span class="schede-n">3</span></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+          <div class="trova"><i data-s="cerca" data-z="18"></i><b>darsena</b><small>2 di 5</small><span class="pulsante quieto segno-pulsante" style="width:34px;height:34px"><i data-s="freccia-su" data-z="18"></i></span><span class="pulsante quieto segno-pulsante" style="width:34px;height:34px"><i data-s="freccia-giu" data-z="18"></i></span></div>
+          <div class="pagina-w web" style="margin-top:8px">
+            <p>Dopo trent'anni di cantieri, la <mark>darsena</mark> riapre ai pescatori. Il comune ha scelto le barche a vela.</p>
+            <p>La <mark class="s">darsena</mark> misura 240 metri e ha quaranta posti barca; la <mark>darsena</mark> vecchia, a nord, resterà un parco.</p>
+            <p>Per ora si entra da via del Molo. La banchina nuova sulla <mark>darsena</mark> sarà pronta in primavera.</p>
+          </div>
+          <div class="vassoio" style="padding:20px 16px 26px"><div class="tasti-n piccoli" style="grid-template-columns:repeat(10,1fr);gap:4px;--h:40px"><span><b style="font-size:16px">q</b></span><span><b style="font-size:16px">w</b></span><span><b style="font-size:16px">e</b></span><span><b style="font-size:16px">r</b></span><span><b style="font-size:16px">t</b></span><span><b style="font-size:16px">y</b></span><span><b style="font-size:16px">u</b></span><span><b style="font-size:16px">i</b></span><span><b style="font-size:16px">o</b></span><span><b style="font-size:16px">p</b></span></div></div>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>Trova.</b> Scrivi e ogni parola si colora; quella in uso è di luce piena. Le frecce saltano alla prossima, il numero dice quante sono. Ctrl+F sulla scrivania, «Opzioni → Trova» sui tasti.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 04 ─────────────────────────────────────────────── tablet -->
+<section class="tavola" id="tablet">
+  <header class="tt"><span class="num">04</span><h2>Tablet</h2><p>960×600. Schede a linguetta in cima, la riga dell'indirizzo sotto, la pagina a tutta larghezza. A destra, quando serve, un pannello a scomparsa con Segnalibri, Cronologia e Scaricati: la pagina non si sposta, si restringe.</p></header>
+  <div style="display:flex;justify-content:center">
+    <div class="lastra largo"><div class="vetro" data-theme="giorno">
+      <div class="cielo" style="position:absolute;inset:0"></div>
+      <div class="barra-sistema sul-cielo hk tocco sb"><span>13:27</span><span class="centro">sab 19 dicembre</span><span class="stato"><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+      <div class="foglio davanti hk tocco" style="position:absolute;left:8px;right:8px;top:36px;bottom:56px">
+        <div class="intestazione"><span class="angolo"></span><div class="linguetta"><i data-s="globo"></i><span class="titolo">Browser</span></div>
+          <div class="zona-libera"><span class="pulsante quieto"><i data-s="aggiungi"></i>Nuova scheda</span><span class="pulsante quieto"><i data-s="testo"></i>Lettura</span></div>
+          <div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="cerca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span><span class="sigillo"></span></div></div>
+        <div class="linguette-b">
+          <div class="lin-b su"><i data-s="blocca" data-z="12" style="color:var(--bene-testo)"></i>Il porto vecchio torna…<i class="x" data-s="chiudi" data-z="12"></i></div>
+          <div class="lin-b"><i data-s="blocca" data-z="12" style="color:var(--bene-testo)"></i>Meteo Liguria<i class="x" data-s="chiudi" data-z="12"></i></div>
+          <div class="lin-b"><i data-s="blocca" data-z="12" style="color:var(--bene-testo)"></i>Orari traghetti<i class="x" data-s="chiudi" data-z="12"></i></div>
+          <div class="lin-b" style="width:34px;padding:0;justify-content:center"><i data-s="aggiungi" data-z="14"></i></div>
+        </div>
+        <div class="riga-ind"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="avanti"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="aggiorna"></i></span>
+          <div class="indirizzo"><i data-s="blocca" data-z="14" style="color:var(--bene-testo)"></i><span class="sito-d">ilfaro.it<small>/mare/porto-vecchio</small></span><span style="margin-left:auto;display:flex;gap:6px;color:var(--inchiostro-3)"><i data-s="scudo" data-z="16"></i><i data-s="preferito" data-z="16"></i></span></div>
+          <span class="pulsante quieto segno-pulsante"><i data-s="scarica"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="pannello"></i></span></div>
+        <div style="flex:1;display:flex;min-height:0;position:relative">
+          <div class="progresso" style="top:0"></div>
+          <div class="pagina-w web" style="padding:18px 90px 0">
+            <div class="sopra">Mare · Reportage</div>
+            <h1 style="font-size:34px;line-height:40px">Il porto vecchio torna a navigare</h1>
+            <div class="firma" style="font-size:13px">Marta Colli · 6 min · 19 dicembre</div>
+            <div class="foto" style="height:140px"></div>
+            <p>Dopo trent'anni di cantieri, la <a>darsena</a> riapre ai pescatori. Il comune ha scelto le barche a vela e il mercato del pesce del mattino.</p>
+            <p>Per ora si entra da via del Molo, ma la banchina nuova sarà pronta in primavera.</p>
+          </div>
+          <div class="pannello-b">
+            <div style="display:flex;gap:4px;padding:10px 12px 0"><div class="filtri scr" style="padding:0"><span class="si">Segnalibri</span><span>Cronologia</span><span>Scaricati</span></div></div>
+            <h4>Barra dei segnalibri</h4>
+            <div class="elenco" style="padding:0 6px">
+              <div class="riga due" style="min-height:48px"><i data-s="preferito" data-z="18" style="color:var(--pigmento-sabbia)"></i><div class="testi">Meteo Liguria<small>meteoliguria.it</small></div></div>
+              <div class="riga due" style="min-height:48px"><i data-s="preferito" data-z="18" style="color:var(--pigmento-sabbia)"></i><div class="testi">Orari traghetti<small>traghetti.example</small></div></div>
+              <div class="riga due" style="min-height:48px"><i data-s="cartella" data-z="18" style="color:var(--pigmento-ambra,var(--pigmento-sabbia))"></i><div class="testi">Viaggio in Sicilia<small>8 segnalibri</small></div></div>
+              <div class="riga due" style="min-height:48px"><i data-s="cartella" data-z="18"></i><div class="testi">Da leggere<small>14 segnalibri</small></div></div>
+            </div>
+            <h4>Aggiunti di recente</h4>
+            <div class="elenco" style="padding:0 6px">
+              <div class="riga due" style="min-height:48px"><i data-s="globo" data-z="18"></i><div class="testi">Il porto vecchio torna a navigare<small>ilfaro.it · ora</small></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="barra-orizzonte hk tocco" style="position:absolute;left:0;right:0;bottom:0"></div>
+    </div></div>
+  </div>
+  <p class="didascalia" style="margin:18px auto 0;max-width:900px;text-align:center">Le linguette si stringono quando le schede sono tante e si dividono lo spazio; trascinarne una fuori dalla finestra la apre in un'altra. Il lucchetto e lo scudo stanno dentro l'indirizzo: toccare lo scudo apre il foglio di Protezione come popover.</p>
+</section>
+
+<!-- 05 ─────────────────────────────────────────────── scrivania -->
+<section class="tavola" id="scrivania">
+  <header class="tt"><span class="num">05</span><h2>Scrivania</h2><p>1280×800 con tastiera e mouse, di sera. L'interfaccia segue la sera, la pagina resta com'è: il sito decide i suoi colori, il Browser solo i propri. Ctrl+L va all'indirizzo, Ctrl+T apre una scheda, Ctrl+F cerca, Ctrl+D salva il segnalibro, Ctrl+Maiusc+R è la Lettura.</p></header>
+  <div class="schermo" data-theme="sera" style="width:1280px;height:800px;margin:0 auto">
+    <div class="cielo" style="position:absolute;inset:0"></div>
+    <div class="barra-sistema sul-cielo hk" style="position:absolute;left:0;right:0;top:0"><span style="display:flex;gap:6px;align-items:center;font-weight:500"><i data-s="tavoli"></i>Casa</span><span class="centro">sab 19 dicembre · 21:40</span><span class="stato"><i data-s="bluetooth"></i><i data-s="wifi"></i><i data-s="batteria"></i>71%</span></div>
+    <div class="foglio davanti hk" style="position:absolute;left:90px;top:50px;width:1100px;height:680px">
+      <div class="intestazione"><span class="angolo"></span><div class="linguetta"><i data-s="globo"></i><span class="titolo">Browser</span></div>
+        <div class="zona-libera"><span class="pulsante quieto"><i data-s="aggiungi"></i>Nuova scheda</span></div>
+        <div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="cerca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span><span class="sigillo"></span></div></div>
+      <div class="linguette-b">
+        <div class="lin-b su"><i data-s="blocca" data-z="12" style="color:var(--bene-testo)"></i>Il porto vecchio torna a navigare<i class="x" data-s="chiudi" data-z="12"></i></div>
+        <div class="lin-b"><i data-s="blocca" data-z="12" style="color:var(--bene-testo)"></i>Meteo Liguria<i class="x" data-s="chiudi" data-z="12"></i></div>
+        <div class="lin-b"><i data-s="blocca" data-z="12" style="color:var(--bene-testo)"></i>Orari traghetti<i class="x" data-s="chiudi" data-z="12"></i></div>
+        <div class="lin-b"><i data-s="vieta" data-z="12" style="color:var(--sigillo-testo)"></i>Prova (non sicuro)<i class="x" data-s="chiudi" data-z="12"></i></div>
+        <div class="lin-b" style="width:34px;padding:0;justify-content:center"><i data-s="aggiungi" data-z="14"></i></div>
+      </div>
+      <div class="riga-ind"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="avanti"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="aggiorna"></i></span>
+        <div class="indirizzo"><i data-s="blocca" data-z="14" style="color:var(--bene-testo)"></i><span class="sito-d">ilfaro.it<small>/mare/porto-vecchio</small></span><span style="margin-left:auto;display:flex;gap:8px;align-items:center;color:var(--inchiostro-3)"><span style="font-size:12px;font-weight:600;color:var(--bene-testo)">9 bloccati</span><i data-s="scudo" data-z="16"></i><i data-s="preferito" data-z="16"></i><span class="tasto">Ctrl+L</span></span></div>
+        <span class="pulsante quieto segno-pulsante"><i data-s="scarica"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="pannello"></i></span></div>
+      <div style="flex:1;display:flex;min-height:0;position:relative">
+        <div class="progresso" style="top:0"></div>
+        <div style="flex:1;overflow:hidden;background:#FFFCF7;padding:26px 150px 0" class="web" data-theme="giorno">
+          <div class="sopra">Mare · Reportage</div>
+          <h1 style="font-size:40px;line-height:46px">Il porto vecchio torna a navigare</h1>
+          <div class="firma" style="font-size:14px">Marta Colli · 6 min · 19 dicembre</div>
+          <div class="foto" style="height:170px"></div>
+          <p>Dopo trent'anni di cantieri, la <a>darsena</a> riapre ai pescatori. Il comune ha scelto le barche a vela e il mercato del pesce del mattino.</p>
+          <p>Per ora si entra da via del Molo, ma la banchina nuova sarà pronta in primavera. «Qui si tornerà a sentire l'odore del sale», dice la capitana.</p>
+        </div>
+        <div class="pannello-b" style="width:320px">
+          <div style="padding:14px 16px 6px;display:flex;align-items:center;gap:10px"><i data-s="scudo" data-z="22" style="color:var(--bene-testo)"></i><b style="font-size:16px">Protezione · ilfaro.it</b></div>
+          <div style="padding:0 16px">
+            <div class="voce"><i data-s="blocca" data-z="18"></i><div>Connessione cifrata<small>TLS 1.3 · valido fino a marzo 2027</small></div></div>
+            <div class="voce"><i data-s="vieta" data-z="18"></i><div>Traccianti bloccati<small>analytics-x.net, adsrv.io, +7</small></div><span class="dopo">9</span></div>
+            <div class="voce"><i data-s="blocca" data-z="18"></i><div>Cookie di altri siti<small>Cancellati con la scheda</small></div><span class="interr on"></span></div>
+            <div class="voce"><i data-s="posizione" data-z="18"></i><div>Permessi<small>Nessuno concesso</small></div></div>
+          </div>
+          <h4 style="margin-top:6px">Scaricati</h4>
+          <div class="elenco" style="padding:0 6px">
+            <div class="riga due" style="min-height:48px"><i data-s="file" data-z="20"></i><div class="testi">orari-invernali.pdf<small>214 KB · Documenti</small></div><span class="dopo"><i data-s="riuscito" data-z="16" style="color:var(--bene-testo)"></i></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+
+<script src="../../manuale/icone.js"></script>
+<script>
+(async function () {
+  const $$ = q => [...document.querySelectorAll(q)];
+  SEGNI.push(['vieta', 'Blocca il numero', 'Verbi', '<circle cx="8" cy="8" r="5.5"/><path d="m4.1 11.9 7.8-7.8"/>']);
+  const T = [['1', ''], ['2', 'abc'], ['3', 'def'], ['4', 'ghi'], ['5', 'jkl'], ['6', 'mno'], ['7', 'pqrs'], ['8', 'tuv'], ['9', 'wxyz'], ['*', ''], ['0', '+'], ['#', '']];
+  const p = (k, el) => (k === el.dataset.premuto ? ' preme' : '');
+  // «Nome;sotto;iniziali;pigmento;segno|classe», una per riga; le righe che iniziano con < passano così come sono.
+  const SEG = { '🎂': '<i data-s="calendario" data-z="16" style="color:var(--accento-testo)"></i>', '⚠': '<i data-s="avviso" data-z="16" style="color:var(--pigmento-sabbia)"></i>' };
+  $$('[data-righe]').forEach(el => {
+    const sz = +el.dataset.sz, t = el.dataset.righe, f = Math.round(sz * .38);
+    el.innerHTML = el.innerHTML.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+      if (l.startsWith('<')) return l;
+      const [d, cl = ''] = l.split('|'), [n, s, a, c, x] = d.split(';');
+      const dopo = x ? `<span class="dopo">${SEG[x] || x}</span>` : '';
+      return `<div class="riga due ${cl}" style="${t === 's' ? 'min-height:' + (sz + 6) + 'px;padding:0 4px;gap:6px' : ''}"><span class="avatar" style="width:${sz}px;height:${sz}px;font-size:${f}px;background:var(--pigmento-${c})">${a}</span><div class="testi">${n}<small>${s}</small></div>${dopo}</div>`;
+    }).join('');
+  });
+  $$('.corpo-tasti').forEach(el => el.insertAdjacentHTML('beforeend',
+    `<div class="guida"><span class="k ft sx"></span><span class="k croce${p('ok', el)}"><b></b></span><span class="k ft dx"></span>` +
+    `<span class="k verde${p('verde', el)}"><i data-s="chiama" data-z="13"></i></span><span class="k rosso${p('rosso', el)}"><i data-s="riaggancia" data-z="13"></i></span></div>` +
+    `<div class="fisici">${T.map(([n, l]) => `<span class="k${p(n, el)}">${n}<em>${l}</em></span>`).join('')}</div>`));
+  const S = (id, z = 16, forza) => SVG16(segno(id), ` class="s" width="${z}" height="${z}"` + (forza ? ` style="width:${z}px;height:${z}px"` : ''));
+  $$('i[data-s]').forEach(i => i.innerHTML = S(i.dataset.s, +i.dataset.z || 16, !!i.dataset.z));
+  await document.fonts.ready;
+  document.documentElement.dataset.pronto = '1';
+})().catch(e => { document.documentElement.dataset.pronto = 'errore: ' + e.message; console.error(e); });
+</script>
+</body>
+</html>
