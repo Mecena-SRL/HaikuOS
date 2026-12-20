@@ -7,6 +7,7 @@
 #![no_std]
 extern crate alloc;
 
+pub mod cifra;
 pub mod draw;
 #[cfg(test)]
 mod tests;
@@ -103,6 +104,8 @@ pub struct Messaggi {
     pub chats: Vec<Chat>,
     pub folders: Vec<String>,
     pub style: Style,
+    /// Sfondo vettoriale generato dal nome (cerchi e fasce molto tenui), acceso di default.
+    pub sfondo: bool,
     pub m: Metrics,
     /// Adesso, in minuti dal 1° gennaio 2000.
     pub now: u32,
@@ -119,6 +122,8 @@ pub struct Messaggi {
     /// Messaggi da spedire: (canale, a chi, testo).
     pub out: Vec<(Chan, String, String)>,
     pub note: String,
+    /// Chiavi di Trama (None finché il kernel non dà il seme): senza, le chat Trama non spediscono.
+    pub vault: Option<cifra::Cassaforte>,
     pub rows: Vec<usize>,
     next: u32,
     top: usize,
@@ -162,6 +167,7 @@ impl Messaggi {
             chats: Vec::new(),
             folders: Vec::new(),
             style: Style::default(),
+            sfondo: true,
             m: Metrics::default(),
             now: 0,
             sel: None,
@@ -173,6 +179,7 @@ impl Messaggi {
             folder: 0,
             out: Vec::new(),
             note: String::new(),
+            vault: None,
             rows: Vec::new(),
             next: 1,
             top: 0,
@@ -245,14 +252,47 @@ impl Messaggi {
         if text.is_empty() {
             return;
         }
+        let Some(c) = self.chat(id) else { return };
+        let (chan, peer) = (c.chan, c.peer.clone());
+        // Trama: il testo parte cifrato; senza chiavi o senza la prechiave dell'altro non parte.
+        let wire = match chan {
+            Chan::Sms => text.clone(),
+            Chan::Trama => match self.vault.as_mut().and_then(|v| v.seal(&peer, &text)) {
+                Some(w) => w,
+                None => {
+                    self.note = "Trama: mancano le chiavi di questa persona, messaggio non spedito".into();
+                    return;
+                }
+            },
+        };
         if let Some(c) = self.chat_mut(id) {
-            c.msgs.push(Msg { mine: true, text: text.clone(), t: now, seen: false });
-            let (chan, peer) = (c.chan, c.peer.clone());
-            self.out.push((chan, peer, text));
+            c.msgs.push(Msg { mine: true, text, t: now, seen: false });
         }
+        self.out.push((chan, peer, wire));
+        self.safety_of(id);
         self.compose.clear();
         self.back_n = 0;
         self.refresh();
+    }
+
+    /// Mette nella chat il numero di sicurezza, se c'è una sessione con quella persona.
+    fn safety_of(&mut self, id: u32) {
+        let n = self.chat(id).and_then(|c| self.vault.as_ref()?.safety(&c.peer));
+        if let (Some(n), Some(c)) = (n, self.chat_mut(id)) {
+            c.safety = n;
+        }
+    }
+
+    /// Un messaggio Trama arrivato dalla rete (esadecimale): si apre e finisce nella chat di chi
+    /// l'ha scritto. Vero se era valido.
+    pub fn receive_wire(&mut self, wire: &str) -> bool {
+        let Some((addr, text)) = self.vault.as_mut().and_then(|v| v.open(wire)) else { return false };
+        let name = self.chats.iter().find(|c| c.peer == addr).map_or_else(|| alloc::format!("Trama {}", &addr[..8]), |c| c.name.clone());
+        self.receive(Chan::Trama, &addr, &name, &text);
+        if let Some(id) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.id) {
+            self.safety_of(id);
+        }
+        true
     }
 
     /// Orologio: toglie i messaggi scaduti. Vero se qualcosa è sparito.
@@ -461,6 +501,7 @@ impl Messaggi {
                     TimePos::Never => TimePos::Inside,
                 }
             }
+            51 => self.sfondo ^= true,
             50 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.style = None),
             33 => self.page = false,
             _ => return None,
@@ -484,7 +525,7 @@ impl Messaggi {
     pub fn save(&self) -> String {
         let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
         let st = |s: &Style| format!("{}\t{}\t{}\t{}", KINDS.iter().position(|k| k.0 == s.kind).unwrap_or(0), s.radius, s.tail as u8, s.time as u8);
-        let mut o = format!("S\t{}\n", st(&self.style));
+        let mut o = format!("S\t{}\t{}\n", st(&self.style), self.sfondo as u8);
         for f in &self.folders {
             o += &format!("F\t{}\n", esc(f));
         }
@@ -517,7 +558,10 @@ impl Messaggi {
         for l in s.lines() {
             let f: Vec<&str> = l.split('\t').collect();
             match f[..] {
-                ["S", ..] => self.style = style(&f[1..]).unwrap_or_default(),
+                ["S", ..] => {
+                    self.style = style(&f[1..]).unwrap_or_default();
+                    self.sfondo = f.get(5) != Some(&"0");
+                }
                 ["F", n] => self.folders.push(unesc(n)),
                 ["C", id, ch, pin, fo, ti, ve, un, name, peer, ..] => {
                     let id = id.parse().unwrap_or(0);

@@ -148,3 +148,72 @@ fn a_capo_non_perde_lettere() {
     assert!(l.iter().all(|s| s.chars().count() <= 8));
     assert_eq!(l.concat().replace(' ', ""), "unaparolalunghissimaqui");
 }
+
+fn trama(seed: u8) -> Messaggi {
+    let mut a = app(800, 500);
+    a.vault = Some(cifra::Cassaforte::new([seed; 32]));
+    a
+}
+
+fn say(a: &mut Messaggi, t: &str) -> String {
+    type_(a, t);
+    a.key(13);
+    a.out.pop().unwrap().2
+}
+
+#[test]
+fn trama_fra_due_telefoni() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    let (ba, bb) = (a.vault.as_ref().unwrap().address(), b.vault.as_ref().unwrap().address());
+    let bundle = b.vault.as_ref().unwrap().bundle();
+    let to = a.vault.as_mut().unwrap().know(bundle).unwrap();
+    assert_eq!(to, bb);
+    a.add(Chan::Trama, "Bob", &to);
+    a.go(&to);
+    a.chats[0].chan = Chan::Trama;
+    let w1 = say(&mut a, "ciao Bob");
+    assert!(!w1.contains("ciao"), "sul filo non c'è il testo in chiaro");
+    assert!(b.receive_wire(&w1));
+    assert_eq!(b.chats[0].peer, ba);
+    assert_eq!(b.chats[0].msgs[0].text, "ciao Bob");
+    b.go(&ba);
+    let w2 = say(&mut b, "ciao Alice");
+    assert!(a.receive_wire(&w2));
+    assert_eq!(a.chats[0].msgs.last().unwrap().text, "ciao Alice");
+    let w3 = say(&mut a, "bene");
+    assert!(b.receive_wire(&w3));
+    assert_eq!(a.chats[0].safety, b.chats[0].safety, "stesso numero di sicurezza");
+    assert!(!a.chats[0].safety.is_empty());
+    // Un messaggio alterato non entra.
+    let mut bad = w3.clone().into_bytes();
+    let n = bad.len() - 3;
+    bad[n] = if bad[n] == b'0' { b'1' } else { b'0' };
+    assert!(!b.receive_wire(core::str::from_utf8(&bad).unwrap()));
+    assert!(!b.receive_wire("zz"));
+}
+
+#[test]
+fn trama_senza_chiavi_non_parte() {
+    let mut a = app(800, 500);
+    a.receive(Chan::Trama, "xx", "Xx", "ciao");
+    a.go("xx");
+    a.chats[0].chan = Chan::Trama;
+    type_(&mut a, "segreto");
+    a.key(13);
+    assert!(a.out.is_empty());
+    assert!(a.cur().unwrap().msgs.len() == 1, "non finisce nella chat");
+}
+
+#[test]
+fn sfondo_si_spegne_e_si_salva() {
+    let mut a = app(800, 500);
+    a.receive(Chan::Sms, "1", "Anna", "ciao");
+    a.go("1");
+    let con = paint(&mut a).len();
+    a.menu(51);
+    assert!(!a.sfondo);
+    assert!(paint(&mut a).len() < con);
+    let mut b = app(800, 500);
+    b.load(&a.save());
+    assert!(!b.sfondo);
+}

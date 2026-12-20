@@ -180,6 +180,16 @@ impl Messaggi {
         };
         let (lh, sm, fs) = (self.m.lh, self.small(), self.m.fs);
         let st = self.style_of(c);
+        if self.sfondo {
+            // Forme grandi e quasi invisibili, sempre le stesse per la stessa persona.
+            let hsh = c.name.bytes().fold(0x811c_9dc5u32, |a, b| (a ^ b as u32).wrapping_mul(0x0100_0193));
+            for k in 0..4u32 {
+                let v = hsh.rotate_left(k * 8);
+                let (cx, cy) = (x + (v >> 8 & 0xFF) as i32 * w / 255, y + (v >> 16 & 0xFF) as i32 * h / 255);
+                let r = (w.min(h) / 3 + (v & 63) as i32).min(cx - x).min(x + w - cx).min(cy - y).min(y + h - cy).clamp(1, 250);
+                dot(o, cx, cy, r, if k % 2 == 0 { SIDEBAR } else { SOFT });
+            }
+        }
         let trama = c.chan == Chan::Trama;
         // Intestazione: una riga; con un tocco si allarga.
         let hh = lh + 16;
@@ -209,6 +219,7 @@ impl Messaggi {
         let ch = lh + 16;
         let by = y + h - ch;
         let bw = 6 * self.m.adv64 / 64 + 24;
+        rect(o, [x, by, w, ch], 0, WINDOW);
         self.field(o, [x + 10, by + 4, w - bw - 28, ch - 8], &self.compose, "Scrivi un messaggio", !self.finding);
         let sb = [x + w - bw - 10, by + 4, bw, ch - 8];
         button(o, sb, true, "Invia");
@@ -314,6 +325,7 @@ impl Messaggi {
         item(o, 48, 0, "", "Coda sì/no");
         item(o, 49, 0, "", "Dove sta l'ora");
         item(o, 50, none, "", "Torna allo stile di tutti");
+        item(o, 51, 0, "", if self.sfondo { "Sfondo: spegni" } else { "Sfondo: accendi" });
         if self.narrow() && self.page && self.cur().is_some() {
             verb(o, 33, 0, 4, "Esc", "Indietro");
             verb(o, 5, 0, 8, "Ctrl I", "Dettagli");
