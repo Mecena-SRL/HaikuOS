@@ -135,5 +135,18 @@ contro i panici; compila per x86_64-unknown-none e aarch64-unknown-none):
   continua elenchi e task; sul telefono una colonna alla volta (Conferma apre, Esc torna).
 - Anteprime: `HAIKU_TOUCH=1 cargo run --example preview -- 384 640 DIR appunti` (o 1280 800).
 
-Prossimi: viste (`View`) dentro la nota, `/` per inserire, lavagna, grafo, Focus; Anteprima e Biblioteca
-passano a `md`; formule nelle viste (da Griglia); cifratura per nota e Trama.
+**Seconda passata (20/12/2026)**:
+- un blocco ```` ```view ```` si disegna come vista viva delle note (`md::vault::View`): tabella (colonne
+  dai campi, liste a pillole, una riga per nota), lavagna (una colonna per valore di `group`, carte con i
+  campi e la barra dei task; sul telefono le colonne vanno una sotto l'altra), galleria, elenco; un clic
+  apre la nota; col cursore dentro torna il testo da cambiare. Nota d'esempio «Lavagna dei progetti».
+- menu `/` (a inizio riga o dopo uno spazio): titoli, task, elenchi, citazione, riquadro, collegamento,
+  tabella, vista a tabella, lavagna, codice, formula, linea, data di oggi; si filtra scrivendo, frecce e
+  Invio (o clic) inseriscono, Esc chiude.
+- Focus (Ctrl+. o ☰): solo la pagina, più stretta; Esc esce.
+- rifiniture: etichette a pillola, riquadri tradotti («Consiglio», «Attenzione»…) col fondo a misura, il
+  codice va a capo invece di uscire, quel che esce in alto si taglia invece di schiacciarsi sul bordo.
+
+Prossimi: spostare le carte della lavagna trascinandole (cambia il campo nel file), lavagna infinita
+(JSON Canvas), grafo; Anteprima e Biblioteca passano a `md`; formule nelle viste (da Griglia); cifratura
+per nota e Trama.
