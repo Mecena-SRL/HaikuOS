@@ -503,6 +503,11 @@ pub trait App {
     fn has_toolbar(&self) -> bool {
         false
     }
+    /// Segno della linguetta al posto dell'icona dell'app: iniziale, fondo e inchiostro (Browser:
+    /// la tessera del sito).
+    fn tile(&self) -> Option<(String, u32, u32)> {
+        None
+    }
     /// Con il sigillo la barra sta nella zona libera dell'intestazione, accanto alle linguette,
     /// invece che in una riga sotto (Browser: una riga sola per schede e indirizzo).
     fn head_tool(&self) -> bool {

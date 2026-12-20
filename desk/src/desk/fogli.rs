@@ -223,7 +223,14 @@ impl Desk {
                 }
                 hits.push((r, Head::Tab(self.wins[t].id)));
             }
-            draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g);
+            match self.wins[t].app.tile() {
+                Some((ch, bg, fg)) => {
+                    p.rrect(g, g.w / 4, bg);
+                    let cw = p.text_w_ex(g.h * 3 / 5, &ch, Face::Ui, Weight::Bold);
+                    p.text_ex(g.x + (g.w - cw) / 2, g.y + g.h / 8, g.h * 3 / 5, &ch, fg, Face::Ui, Weight::Bold);
+                }
+                None => draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g),
+            }
             let c = if !focus { th.text3 } else if t == i { th.text } else { th.text2 };
             p.title_fit(g.r() + 8, f.y + (hh - ts * 5 / 4) / 2, ts, &title, c, per);
             x = r.r();
