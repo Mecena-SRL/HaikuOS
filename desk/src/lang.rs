@@ -423,6 +423,7 @@ const EN: &[(&str, &str)] = &[
     ("Forza l'uscita dalle app", "Force quit apps"),
     ("Foto", "Photos"),
     ("Foto di famiglia", "Family photos"),
+    ("Fotocamera", "Camera"),
     ("Frequenti", "Frequent"),
     ("Funzione sconosciuta: si usano SOMMA, MEDIA, MIN, MAX, CONTA.NUMERI, SE", "Unknown function: use SUM, AVERAGE, MIN, MAX, COUNT, IF"),
     ("Galleria", "Gallery"),

@@ -2821,3 +2821,18 @@ fn l_isola_dell_app_si_allunga_con_le_sezioni() {
     render(&mut d);
     assert_eq!(d.isola_view().len(), 1, "Esc la richiude");
 }
+
+#[test]
+fn spegni_nell_isola_dello_stato_e_orizzonte_a_isola() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Documents, None);
+    d.settle();
+    render(&mut d);
+    let bh = d.th.bar_h;
+    d.click(1280 - 8 - bh / 2, bh / 2);
+    assert!(matches!(d.overlay, Overlay::Context), "Spegni apre la schermata di sistema");
+    d.key(Key::Esc, Mods::NONE);
+    let id = d.wins[0].id;
+    let t = d.horizon_tab(id).expect("carta del foglio");
+    assert!(t.x > 100 && t.r() < 1180 && t.b() < 800, "Orizzonte è un'isola al centro");
+}
