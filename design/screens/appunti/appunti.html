@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>HaikuOS · Appunti in ogni forma</title>
+<!-- Tavole di docs/appunti.md. Fotografare: PAGINA=design/screens/appunti/appunti.html OUT=design/screens/appunti node design/manuale/foto.js 1 -->
+<link rel="stylesheet" href="../../manuale/tokens.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-titoli);background:#d9d6d0}
+.tavola{padding:36px 44px 44px;width:1440px;background:var(--carta);color:var(--inchiostro)}
+h2{font:650 22px/28px var(--font-titoli);margin:0 0 4px;letter-spacing:-.01em}
+p.n{margin:0 0 22px;color:var(--inchiostro-2);font-size:14px;line-height:20px;max-width:1000px}
+.fila{display:flex;gap:28px;align-items:flex-start;justify-content:center}
+.fin{color:var(--inchiostro);background:var(--carta);border-radius:14px;box-shadow:var(--alone-foglio),0 0 0 1px var(--linea);overflow:hidden;font-size:13px;display:flex;flex-direction:column}
+.int{height:44px;display:flex;align-items:center;gap:10px;padding:0 16px;font-weight:650;background:var(--carta-incavo);flex:none}
+.int .x{margin-left:auto;width:22px;height:22px;border-radius:11px;display:grid;place-items:center;background:var(--sigillo);font-size:12px;color:#fff}
+.int .vb{font-weight:500;color:var(--inchiostro-2);font-size:12px;display:flex;gap:14px;margin-left:24px}
+.int .vb span:first-child{color:var(--accento-testo);font-weight:600}
+.corpo{display:flex;flex:1;min-height:0}
+.lato{background:var(--carta-incavo);padding:4px 10px 10px;width:218px;display:flex;flex-direction:column;gap:1px;flex:none}
+.lato .s{display:flex;gap:10px;align-items:center;padding:6px 10px;border-radius:9px}
+.lato .s i{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-style:normal;font-size:11px;color:#fff;flex:none}
+.lato .s b{margin-left:auto;font-weight:500;color:var(--inchiostro-3);font-size:11px}
+.lato .on{background:var(--carta);box-shadow:0 0 0 1px var(--linea),0 1px 2px #0001;font-weight:600}
+.lato h5{margin:12px 10px 4px;font-size:10.5px;letter-spacing:.08em;color:var(--accento-testo);font-weight:700}
+.oggi{margin:6px 0 8px;padding:12px;border-radius:12px;background:var(--accento);color:var(--su-accento)}
+.oggi small{display:block;opacity:.85;font-size:11px;margin-top:2px}
+.oggi big{font:200 30px/30px var(--font-titoli);letter-spacing:-.04em;display:block}
+.cerca{height:32px;border-radius:16px;background:var(--carta);box-shadow:0 0 0 1px var(--linea);display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--inchiostro-3);margin-bottom:4px}
+.cerca kbd{margin-left:auto;font:10px var(--font-titoli);border:1px solid var(--linea-forte);border-radius:4px;padding:0 4px}
+.pill{font-family:var(--font-titoli);display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;padding:2px 9px;border-radius:10px;white-space:nowrap}
+.pill:before{content:'';width:6px;height:6px;border-radius:3px;background:currentColor}
+.lista{width:270px;border-right:1px solid var(--linea);display:flex;flex-direction:column;flex:none}
+.lista .tit{padding:14px 16px 6px;font:600 17px var(--font-titoli);display:flex;align-items:baseline;gap:8px}.lista .tit small{font-size:12px;color:var(--inchiostro-3);font-weight:500}
+.nv{padding:10px 12px;margin:2px 8px;border-radius:10px}
+.nv b{display:block;font-weight:600;font-size:13.5px}
+.nv p{margin:3px 0 5px;color:var(--inchiostro-2);font-size:12px;line-height:17px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.nv small{color:var(--inchiostro-3);font-size:11px;display:flex;gap:6px;align-items:center}
+.nv.on{background:var(--accento-velo);box-shadow:inset 3px 0 0 var(--accento)}
+.nota{flex:1;overflow:hidden;display:flex;justify-content:center;background:var(--carta-viva)}
+.pag{width:640px;padding:30px 0 20px}
+.pag .cam{font-size:11px;color:var(--inchiostro-3);margin-bottom:12px}
+.props{border-radius:12px;box-shadow:0 0 0 1px var(--linea);display:grid;grid-template-columns:110px 1fr 110px 1fr;font-size:12.5px;margin:0 0 22px;background:var(--carta)}
+.props>*{padding:8px 12px;border-top:1px solid var(--linea);display:flex;align-items:center;gap:6px}
+.props>:nth-child(-n+4){border-top:none}
+.props .k{color:var(--inchiostro-3)}
+.lett{font-family:var(--font-lettura);font-size:17px;line-height:28px;color:var(--inchiostro)}
+.lett h1{font:650 34px/40px var(--font-titoli);letter-spacing:-.025em;margin:0 0 12px}
+.lett h3{font:650 19px/26px var(--font-titoli);margin:22px 0 6px}
+.lett p{margin:0 0 12px}
+.wl{color:var(--accento-testo);text-decoration:underline;text-decoration-color:var(--accento-velo);text-decoration-thickness:2px;text-underline-offset:3px}
+.wl.no{color:var(--inchiostro-3);text-decoration-style:dashed}
+.seg{color:var(--inchiostro-3);opacity:.6;font-family:var(--font-codice);font-size:14px}
+.viva{position:relative;background:var(--accento-velo);border-radius:6px;margin:0 -10px 12px!important;padding:2px 10px}
+.cur{display:inline-block;width:2px;height:21px;background:var(--accento);vertical-align:-4px;margin:0 1px}
+mark{background:color-mix(in srgb,var(--accento-ambra) 22%,transparent);color:inherit;border-radius:3px;padding:0 2px}
+.task{display:flex;gap:10px;align-items:flex-start;margin:4px 0;font-family:var(--font-titoli);font-size:15px;line-height:24px}
+.task i{width:18px;height:18px;border-radius:9px;box-shadow:inset 0 0 0 2px var(--linea-forte);flex:none;margin-top:3px;display:grid;place-items:center;font-style:normal;font-size:11px;color:#fff}
+.task.f i{background:var(--accento);box-shadow:none}.task.f span{color:var(--inchiostro-3);text-decoration:line-through}
+.task small{margin-left:auto;color:var(--inchiostro-3);font-size:11px}
+.call{border-radius:12px;padding:12px 16px;margin:14px 0;font-family:var(--font-titoli);font-size:14px;line-height:21px;background:color-mix(in srgb,var(--bene) 10%,transparent);box-shadow:inset 3px 0 0 var(--bene)}
+.call b{display:block;color:var(--bene-testo);font-size:12px;letter-spacing:.06em;margin-bottom:2px}
+pre{font:12.5px/20px var(--font-codice);background:var(--carta-incavo);border-radius:10px;padding:12px 16px;margin:12px 0;position:relative;color:var(--inchiostro)}
+pre .lg{position:absolute;right:12px;top:8px;font:600 10px var(--font-titoli);color:var(--inchiostro-3);letter-spacing:.06em}
+.kw{color:var(--accento-viola)}.st{color:var(--accento-mare)}.cm{color:var(--inchiostro-3)}
+.back{margin-top:22px;border-top:1px solid var(--linea);padding-top:12px;font-family:var(--font-titoli)}
+.back h6{margin:0 0 8px;font-size:10.5px;letter-spacing:.08em;color:var(--accento-testo);font-weight:700}
+.back .c{display:flex;gap:10px}
+.back .c div{flex:1;background:var(--carta);border-radius:10px;box-shadow:0 0 0 1px var(--linea);padding:9px 12px;font-size:12px;color:var(--inchiostro-2);line-height:17px}
+.back .c b{display:block;color:var(--inchiostro);font-size:12.5px;margin-bottom:2px}
+.riga{height:28px;display:flex;align-items:center;gap:16px;padding:0 14px;background:var(--carta-incavo);font-size:11.5px;color:var(--inchiostro-3);border-top:1px solid var(--linea);flex:none}
+.kk{display:inline-grid;place-items:center;min-width:17px;height:17px;border-radius:4px;border:1px solid var(--linea-forte);font-size:10px;margin-right:4px;padding:0 3px}
+/* viste */
+.vtab{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px}
+.vtab th{font-size:11px;color:var(--inchiostro-3);font-weight:600;text-align:left;padding:8px 12px;border-bottom:1px solid var(--linea)}
+.vtab td{padding:9px 12px;border-bottom:1px solid var(--linea)}
+.vtab td:first-child{font-weight:600}
+.tabs{display:flex;gap:4px;background:var(--carta-incavo);padding:3px;border-radius:10px;width:max-content}
+.tabs span{padding:5px 12px;border-radius:8px;font-weight:600;color:var(--inchiostro-2);font-size:12px}
+.tabs .on{background:var(--carta-viva);color:var(--inchiostro);box-shadow:0 1px 2px #0002}
+.col{flex:1;background:var(--carta-incavo);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.col h4{margin:2px 4px 2px;font-size:12px;display:flex;gap:6px;align-items:center}.col h4 b{margin-left:auto;color:var(--inchiostro-3);font-weight:500}
+.card{background:var(--carta-viva);border-radius:10px;padding:10px 12px;box-shadow:0 0 0 1px var(--linea),0 1px 2px #0001;font-size:12.5px}
+.card b{display:block;margin-bottom:6px}
+.card small{color:var(--inchiostro-3);display:flex;gap:6px;align-items:center;font-size:11px}
+.card.drag{transform:rotate(-2deg);box-shadow:0 0 0 2px var(--accento),0 10px 24px #0002}
+.bar{height:4px;border-radius:2px;background:var(--linea);margin-top:8px}.bar i{display:block;height:4px;border-radius:2px;background:var(--accento)}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:1px;background:var(--linea);border-radius:10px;overflow:hidden;font-size:11px}
+.cal div{background:var(--carta-viva);min-height:62px;padding:5px 6px;color:var(--inchiostro-3)}
+.cal .h{min-height:0;font-weight:600;text-align:center}
+.cal em{display:block;font-style:normal;margin-top:3px;padding:2px 5px;border-radius:5px;color:#fff;font-size:10.5px;font-weight:600;white-space:nowrap;overflow:hidden}
+.cal .oggi2{box-shadow:inset 0 0 0 2px var(--accento)}
+/* lavagna e grafo */
+.tela{position:relative;background-color:var(--carta-incavo);background-image:radial-gradient(var(--linea-forte) 1px,transparent 1px);background-size:22px 22px;flex:1}
+.tela .card{position:absolute;width:190px}
+.tela svg{position:absolute;inset:0}
+.gruppo{position:absolute;border-radius:16px;border:2px dashed var(--linea-forte);background:color-mix(in srgb,var(--accento) 5%,transparent)}
+.gruppo span{position:absolute;top:-11px;left:14px;background:var(--carta-incavo);padding:0 6px;font-size:11px;font-weight:700;color:var(--accento-testo)}
+.tel{border-radius:34px;padding:10px;background:#16191f;box-shadow:0 20px 40px #0003}.tel .fin{border-radius:26px}
+.tasti{border-radius:20px;padding:16px 16px 74px;background:linear-gradient(#30353d,#23272d);box-shadow:0 20px 40px #0003}
+.gba{border-radius:22px 22px 60px 22px;padding:22px 70px;background:linear-gradient(#5b4f9a,#3d3478);box-shadow:0 20px 40px #0003}
+.kb{display:flex;gap:6px;padding:8px;background:var(--carta-incavo);border-top:1px solid var(--linea)}
+.kb span{flex:1;text-align:center;padding:7px 0;border-radius:8px;background:var(--carta-viva);font-weight:700;box-shadow:0 1px 0 var(--linea-forte);color:var(--accento-testo)}
+.keys{height:150px;background:var(--carta-incavo);display:grid;grid-template-columns:repeat(10,1fr);gap:5px;padding:8px 5px}
+.keys i{background:var(--carta-viva);border-radius:5px;box-shadow:0 1px 0 var(--linea-forte);font-style:normal;display:grid;place-items:center;font-size:13px;color:var(--inchiostro-2)}
+</style>
+</head>
+<body>
+<script>
+const T={lavoro:'var(--accento-luce)',idea:'var(--accento-ambra)',casa:'var(--accento-mare)',libri:'var(--accento-viola)',haiku:'var(--accento-rosa)'};
+const pill=(t,n)=>`<span class="pill" style="color:${T[t]};background:color-mix(in srgb,${T[t]} 12%,transparent)">${t}${n?` <span style="opacity:.7;font-weight:500">${n}</span>`:''}</span>`;
+const S=(i,c,t,n,on)=>`<div class="s${on?' on':''}"><i style="background:${c}">${i}</i>${t}<b>${n||''}</b></div>`;
+const lato=()=>`<div class="lato"><div class="oggi"><big>20</big><b>Diario di oggi</b><small>domenica · 3 task aperti</small></div><div class="cerca">⌕ Cerca o salta<kbd>Ctrl K</kbd></div>
+${S('◎','var(--pigmento-ardesia)','Tutte le note','214')}${S('★','var(--pigmento-sabbia)','Fissate','6')}${S('✓','var(--accento)','Task','18')}
+<h5>CARTELLE</h5>${S('▤','var(--pigmento-sabbia)','Lavoro','62',1)}${S('▤','var(--pigmento-sabbia)','Casa','31')}${S('▤','var(--pigmento-sabbia)','Letture','40')}
+<h5>ETICHETTE</h5><div style="display:flex;flex-wrap:wrap;gap:5px;padding:2px 8px">${pill('lavoro',48)}${pill('idea',23)}${pill('haiku',17)}${pill('libri',40)}${pill('casa',12)}</div>
+<h5>VISTE</h5>${S('▦','var(--pigmento-lago)','Progetti','lavagna')}${S('▥','var(--pigmento-salvia)','Scadenze','calendario')}${S('▧','var(--pigmento-glicine)','Letture','galleria')}</div>`;
+const nv=(t,p,d,tag,on)=>`<div class="nv${on?' on':''}"><b>${t}</b><p>${p}</p><small>${d} ${tag?pill(tag):''}</small></div>`;
+const lista=()=>`<div class="lista"><div class="tit">Lavoro <small>62 note</small></div>
+${nv('Progetto Alba','Rilascio di gennaio: tre cose da chiudere prima della prova al Mercato…','2 min fa','lavoro',1)}
+${nv('Riunione con Rossi Srl','Preventivo, tempi, chi segue la parte grafica. Prossima il 7…','ieri','lavoro')}
+${nv('Idee per il logo','Due strade: il sigillo pieno, oppure solo la luce…','venerdì','idea')}
+${nv('Mercato 2027','Chi compra, dove, quanto. Tre numeri da verificare con…','12 dic','lavoro')}
+${nv('Appunti dal corso Rust','no_std, alloc, e perché il kernel non ha SSE…','8 dic','haiku')}</div>`;
+const nota=(viva)=>`<div class="nota"><div class="pag"><div class="cam">Lavoro › Progetto Alba · 412 parole · 2 min di lettura</div>
+<div class="props"><span class="k">◔ Stato</span><span><span class="pill" style="color:var(--accento-ambra);background:color-mix(in srgb,var(--accento-ambra) 14%,transparent)">in corso</span></span><span class="k">◷ Scadenza</span><span>15 gennaio 2027 <span style="color:var(--avviso-testo);font-size:11px;font-weight:600">· tra 26 giorni</span></span>
+<span class="k">☺ Cliente</span><span class="wl">Rossi Srl</span><span class="k"># Etichette</span><span>${pill('lavoro')} ${pill('haiku')}</span></div>
+<div class="lett"><h1>Progetto Alba</h1>
+<p>Il rilascio di gennaio dipende da tre cose. La prima è il <span class="wl">Mercato 2027</span>: senza i numeri veri non decidiamo il prezzo. La seconda l'ha chiesta <span class="wl">Rossi Srl</span> alla <span class="wl">Riunione con Rossi Srl</span>.</p>
+${viva?`<p class="viva">Per questo il <span class="seg">**</span><b>prototipo</b><span class="seg">**</span> deve girare sul <span class="seg">==</span><mark>telefono vecchio</mark><span class="seg">==</span> prima del 10<span class="cur"></span></p>`:`<p>Per questo il <b>prototipo</b> deve girare sul <mark>telefono vecchio</mark> prima del 10.</p>`}
+<h3>Da fare</h3>
+<div class="task f"><i>✓</i><span>Prezzi dei concorrenti</span></div>
+<div class="task"><i></i><span>Prova sul telefono vecchio</span><small>◷ 10 gen</small></div>
+<div class="task"><i></i><span>Chiedere a Marta le immagini · <span class="wl no">Cartella grafica</span></span></div>
+<div class="call"><b>CONSIGLIO</b>Se il prototipo non regge, il piano B è il sito: vedi <span class="wl">Idee per il logo</span>.</div>
+<pre><span class="lg">RUST</span><span class="kw">fn</span> prezzo(costo: <span class="kw">u32</span>) -> <span class="kw">u32</span> { costo * <span class="st">3</span> / <span class="st">2</span> } <span class="cm">// +50%</span></pre></div>
+<div class="back"><h6>COLLEGATA DA 3 NOTE</h6><div class="c"><div><b>Diario · 18 dic</b>…chiamato Rossi per <span class="wl">Progetto Alba</span>, vuole…</div><div><b>Mercato 2027</b>…il prezzo vale per <span class="wl">Progetto Alba</span> e…</div><div><b>Riunione con Rossi Srl</b>…prossimo passo: <span class="wl">Progetto Alba</span></div></div></div>
+</div></div>`;
+const scrivania=(tema,viva)=>`<div class="fin" data-theme="${tema}" style="width:1300px;height:830px"><div class="int">Appunti<span class="vb"><span>✎ Scrivi</span><span>▦ Vista</span><span>◫ Lavagna</span><span>⊛ Grafo</span><span>◐ Focus</span></span><span class="x">×</span></div>
+<div class="corpo">${lato()}${lista()}${nota(viva)}</div>
+<div class="riga"><span><span class="kk">/</span>inserisci</span><span><span class="kk">[[</span>collega</span><span><span class="kk">Ctrl</span><span class="kk">K</span>salta</span><span><span class="kk">Ctrl</span><span class="kk">/</span>sorgente</span><span><span class="kk">F9</span>solo la nota</span><span style="margin-left:auto">✓ salvato · sigillo di stamattina · Documents/Appunti/Lavoro/Progetto Alba.md</span></div></div>`;
+const tav=(id,tema,t,n,h)=>document.write(`<section class="tavola" id="${id}" data-theme="${tema}"><h2>${t}</h2><p class="n">${n}</p><div class="fila">${h}</div></section>`);
+
+tav('scrivania','giorno','Scrivania, di giorno: scrittura viva','A sinistra il Diario di oggi come porta d\'ingresso, cartelle, etichette colorate e viste. Al centro le note della cartella. A destra la nota: in cima le proprietà come un biglietto di campi (nel file sono la testata YAML), poi il testo in Source Serif. Il paragrafo dove scrivi mostra i suoi segni Markdown in grigio, tutti gli altri sono già pagina. In fondo chi porta a questa nota.',scrivania('giorno',1));
+tav('sera','notte','La stessa, di sera','Carta quasi nera, luce ciano. Il cursore è altrove: la pagina è tutta pulita.',scrivania('notte',0));
+
+const tabella=`<div class="fin" style="width:640px"><div class="int" style="background:none;height:auto;padding:16px 18px 6px">▦ Progetti<span class="tabs" style="margin-left:auto"><span class="on">Tabella</span><span>Lavagna</span><span>Calendario</span></span></div>
+<div style="padding:0 10px 12px"><table class="vtab"><tr><th>Nome</th><th>Stato</th><th>Cliente</th><th>Scadenza</th><th>Task</th></tr>
+${[['Progetto Alba','in corso','ambra','Rossi Srl','15 gen','2 di 3'],['Sito Mécena','da fare','inchiostro','—','28 feb','0 di 5'],['Catalogo 2027','in corso','ambra','Bianchi','3 feb','4 di 6'],['Logo nuovo','fatto','mare','Rossi Srl','2 dic','3 di 3']].map(r=>`<tr><td>${r[0]}</td><td><span class="pill" style="color:var(--accento-${r[2]});background:color-mix(in srgb,var(--accento-${r[2]}) 13%,transparent)">${r[1]}</span></td><td class="wl" style="font-weight:400">${r[3]}</td><td>${r[4]}</td><td style="color:var(--inchiostro-2)">${r[5]}</td></tr>`).join('')}
+<tr><td colspan="5" style="color:var(--inchiostro-3);font-weight:400;border:none">＋ Nuova nota con il modello Progetto</td></tr></table>
+<pre style="margin:6px 4px 0;font-size:11.5px;line-height:18px"><span class="lg">NEL FILE</span><span class="cm">\`\`\`view</span>
+<span class="kw">from:</span> Lavoro/   <span class="kw">where:</span> stato != archivio
+<span class="kw">sort:</span> scadenza   <span class="kw">show:</span> nome, stato, cliente, scadenza, tasks
+<span class="cm">\`\`\`</span></pre></div></div>`;
+const card=(t,c,d,f,drag)=>`<div class="card${drag?' drag':''}"><b>${t}</b><small>${c} · ◷ ${d}</small><div class="bar"><i style="width:${f}%"></i></div></div>`;
+const lav=`<div class="fin" style="width:640px"><div class="int" style="background:none;height:auto;padding:16px 18px 10px">▦ Progetti<span class="tabs" style="margin-left:auto"><span>Tabella</span><span class="on">Lavagna</span><span>Calendario</span></span></div>
+<div style="display:flex;gap:10px;padding:0 14px 14px">
+<div class="col"><h4>${pill('idea')}<b>2</b></h4>${card('Sito Mécena','—','28 feb',0)}${card('App per Bianchi','Bianchi','marzo',0)}</div>
+<div class="col" style="box-shadow:inset 0 0 0 2px var(--accento)"><h4><span class="pill" style="color:var(--accento-ambra);background:color-mix(in srgb,var(--accento-ambra) 13%,transparent)">in corso</span><b>3</b></h4>${card('Progetto Alba','Rossi Srl','15 gen',66,1)}${card('Catalogo 2027','Bianchi','3 feb',66)}</div>
+<div class="col"><h4><span class="pill" style="color:var(--accento-mare);background:color-mix(in srgb,var(--accento-mare) 13%,transparent)">fatto</span><b>1</b></h4>${card('Logo nuovo','Rossi Srl','2 dic',100)}</div></div>
+<p style="margin:0 18px 14px;color:var(--inchiostro-2);font-size:12px">Spostare una carta riscrive una riga del file: <code style="font:11px var(--font-codice)">stato: in corso</code>. Frecce + Conferma fanno lo stesso senza mouse.</p></div>`;
+const days=[...Array(35)].map((_,i)=>{const d=i-1;const ev={9:['Prova telefono','var(--accento-luce)'],14:['Alba','var(--sigillo)'],2:['Rossi','var(--accento-mare)'],21:['Catalogo','var(--accento-viola)']}[d];return `<div  style="${d<0||d>30?'opacity:.4':''}">${d<0?30+d+1:d>30?d-30:d+1}${ev?`<em style="background:${ev[1]}">${ev[0]}</em>`:''}</div>`}).join('');
+const cal=`<div class="fin" style="width:440px"><div class="int" style="background:none;height:auto;padding:16px 18px 10px">▥ Scadenze · gennaio 2027</div><div style="padding:0 14px 14px"><div class="cal">${['L','M','M','G','V','S','D'].map(x=>`<div class="h">${x}</div>`).join('')}${days}</div></div></div>`;
+tav('viste','giorno','Viste: le note come database','Una vista legge le proprietà delle note e le mostra come tabella, lavagna o calendario (anche lista e galleria). È la Base di Obsidian e il database di Notion, ma i dati restano nei file .md: la vista non possiede niente, si può cancellare senza perdere nulla.',`<div style="display:flex;flex-direction:column;gap:24px">${tabella}${lav}</div>${cal}`);
+
+const tc=(x,y,t,b,c)=>`<div class="card" style="left:${x}px;top:${y}px${c?';box-shadow:0 0 0 2px '+c:''}"><b>${t}</b><small style="display:block;line-height:16px">${b}</small></div>`;
+const tela=`<div class="fin" style="width:760px;height:520px"><div class="int">◫ Lavagna · Lancio di Alba<span class="x">×</span></div><div class="tela">
+<div class="gruppo" style="left:400px;top:40px;width:330px;height:250px"><span>DA DECIDERE</span></div>
+<svg width="760" height="476"><g stroke="var(--accento)" stroke-width="2" fill="none"><path d="M220 95 C300 95 330 90 420 85"/><path d="M220 110 C300 160 330 200 420 210"/><path d="M130 150 C130 250 160 300 210 330"/></g></svg>
+${tc(30,60,'Progetto Alba','Rilascio di gennaio. Tre cose da chiudere.','var(--accento)')}${tc(420,60,'Prezzo','Dipende dal Mercato 2027. Tra 39 e 59 €.')}${tc(420,180,'Telefono vecchio','Il prototipo deve girare sul Nexus 7.')}
+${tc(210,300,'Riunione con Rossi','Vuole le immagini entro il 7.')}<div class="card" style="left:500px;top:340px;width:200px;background:color-mix(in srgb,var(--accento-ambra) 16%,var(--carta-viva))"><b>✎ Nota a mano</b><small>«chiedere a Marta»</small></div></div></div>`;
+const nodi=[[200,150,'Alba',16,'luce'],[90,80,'Mercato',10,'luce'],[320,70,'Rossi Srl',12,'luce'],[330,230,'Logo',8,'ambra'],[90,240,'Diario',9,'mare'],[200,300,'Telefono',7,'rosa'],[60,170,'Prezzo',6,'luce'],[290,320,'Marta',5,'mare']];
+const archi=[[0,1],[0,2],[0,3],[0,4],[0,5],[1,6],[2,3],[4,7],[5,7],[4,2]];
+const grafo=`<div class="fin" style="width:420px;height:520px"><div class="int">⊛ Grafo · vicini di Alba<span class="x">×</span></div><div style="flex:1;position:relative;background:var(--carta-incavo)"><svg width="420" height="420">
+${archi.map(([a,b])=>`<line x1="${nodi[a][0]}" y1="${nodi[a][1]}" x2="${nodi[b][0]}" y2="${nodi[b][1]}" stroke="var(--linea-forte)" stroke-width="${a==0?2:1.2}"/>`).join('')}
+${nodi.map(([x,y,t,r,c],i)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="var(--accento-${c})" ${i==0?'stroke="var(--carta-viva)" stroke-width="4"':''}/><text x="${x}" y="${y+r+15}" text-anchor="middle" font-size="12" font-weight="${i?500:700}" fill="var(--inchiostro)">${t}</text>`).join('')}</svg>
+<div style="position:absolute;left:14px;right:14px;bottom:12px;display:flex;gap:5px;flex-wrap:wrap">${pill('lavoro')}${pill('idea')}${pill('casa')}${pill('haiku')}<span style="margin-left:auto;color:var(--inchiostro-3);font-size:11px">profondità 2 · ＋ tutte</span></div></div></div>`;
+tav('pensare','giorno','Lavagna infinita e grafo','Sulla lavagna le note diventano carte, con frecce, gruppi e note a mano (formato JSON Canvas, quello di Obsidian). Il grafo mostra la nota e i suoi vicini, colorati per etichetta; un clic apre, Conferma porta la nota sulla lavagna.',tela+grafo);
+
+const focus=`<div class="fin" data-theme="sera" style="width:760px;height:420px"><div class="int" style="background:none">◐ Focus · macchina da scrivere<span style="margin-left:auto;color:var(--inchiostro-3);font-weight:500;font-size:12px">612 parole · obiettivo 1000</span></div>
+<div style="flex:1;display:flex;justify-content:center;align-items:center"><div class="lett" style="width:560px;font-size:19px;line-height:32px">
+<p style="opacity:.22">La sera il quartiere si svuota e resta solo il rumore del tram.</p>
+<p>Marta ha chiuso il quaderno e mi ha guardato: «Allora lo facciamo davvero?»<span class="cur" style="height:24px"></span></p>
+<p style="opacity:.22">Fuori la luce del bar si spegneva a scatti, come un segnale.</p></div></div>
+<div style="height:3px;background:var(--linea)"><i style="display:block;height:3px;width:61%;background:var(--accento)"></i></div></div>`;
+const tel=`<div class="tel"><div class="fin" style="width:320px;height:640px"><div class="int" style="background:none;height:auto;padding:16px 16px 4px"><span style="color:var(--accento-testo);font-weight:600">‹ Lavoro</span><span style="margin-left:auto;color:var(--inchiostro-3)">⋯</span></div>
+<div style="padding:4px 18px;flex:1;overflow:hidden"><div class="lett" style="font-size:16px;line-height:25px"><h1 style="font-size:26px;line-height:32px;margin-bottom:6px">Progetto Alba</h1>
+<div style="display:flex;gap:6px;margin-bottom:12px"><span class="pill" style="color:var(--accento-ambra);background:color-mix(in srgb,var(--accento-ambra) 14%,transparent)">in corso</span>${pill('lavoro')}<span style="font:11px var(--font-titoli);color:var(--inchiostro-3)">◷ 15 gen</span></div>
+<p>Il rilascio dipende dal <span class="wl">Mercato 2027</span> e da <span class="wl">Rossi Srl</span>.</p>
+<div class="task f"><i>✓</i><span>Prezzi dei concorrenti</span></div><div class="task"><i></i><span>Prova sul telefono<span class="cur"></span></span></div></div></div>
+<div class="kb"><span>/</span><span>[[</span><span>#</span><span>☐</span><span>B</span><span>↶</span></div>
+<div class="keys">${'qwertyuiopasdfghjkl⇧zxcvbnm⌫'.split('').map(k=>`<i>${k}</i>`).join('')}</div></div></div>`;
+const tasti=`<div class="tasti"><div class="fin" style="width:240px;height:320px;border-radius:4px;font-size:12px"><div class="int" style="height:28px;justify-content:center;background:var(--accento);color:var(--su-accento);padding:0">Diario · 20 dic</div>
+<div style="padding:8px 10px;flex:1;display:flex;flex-direction:column;gap:2px"><div class="task" style="font-size:13px;line-height:20px"><i></i><span>Prova sul telefono</span></div><div class="task f" style="font-size:13px;line-height:20px"><i>✓</i><span>Prezzi</span></div><div class="task" style="font-size:13px;line-height:20px;background:var(--accento-velo);border-radius:6px;margin:4px -4px;padding:0 4px"><i></i><span>Chiamare Marta</span></div>
+<div style="margin-top:8px;color:var(--inchiostro-2);line-height:17px">Il tram delle 7 era pieno. Idea per il logo: solo la luce.</div></div>
+<div class="riga" style="height:24px;justify-content:space-between"><span>Spunta</span><span>✎ Detta</span><span>Indietro</span></div></div></div>`;
+const gba=`<div class="gba"><div class="fin" style="width:240px;height:160px;border-radius:2px;font-size:11px"><div class="int" style="height:20px;padding:0 6px;font-size:11px">Appunti<span style="margin-left:auto;font-weight:500;color:var(--inchiostro-3)">3/18</span></div>
+<div style="padding:6px 8px;line-height:15px"><b style="font-size:13px">Progetto Alba</b><div style="margin-top:3px;color:var(--inchiostro-2)">Il rilascio dipende dal <span class="wl">Mercato</span>.</div>
+<div style="margin-top:5px">● Prova sul telefono</div><div style="color:var(--inchiostro-3);text-decoration:line-through">✓ Prezzi</div></div>
+<div class="riga" style="height:18px;margin-top:auto;font-size:10px;justify-content:space-between"><span>A spunta</span><span>B indietro</span><span>R segue</span></div></div></div>`;
+tav('forme','giorno','Focus, telefono, tasti, Game Boy Advance','Focus: il paragrafo acceso, gli altri sfumano, la riga resta al centro (di sera). Sul telefono la barra dei segni sopra la tastiera. Sui tasti il Diario: spuntare e dettare. Sul GBA leggere e spuntare: R segue il collegamento.',`<div style="display:flex;flex-direction:column;gap:28px;align-items:center">${focus}<div style="display:flex;gap:28px;align-items:center">${tasti}${gba}</div></div>${tel}`);
+document.documentElement.dataset.pronto='1';
+</script>
+</body></html>
