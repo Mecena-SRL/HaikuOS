@@ -173,6 +173,17 @@ fn main() {
         d.settle();
         snap(&mut d, &dir, "stato");
     }
+    if want("pieno") {
+        // Foglio a tutto schermo: i comandi della finestra stanno nell'isola dell'app.
+        let mut d = new(12);
+        d.cfg.isole = std::env::var("HAIKU_ISOLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let id = d.open(AppKind::Documents, None);
+        d.settle();
+        d.toggle_full(id);
+        d.settle();
+        d.pointer(640, 400);
+        snap(&mut d, &dir, "pieno");
+    }
     if want("analisi") {
         // docs/analisi-ui-ux.md: vassoio degli appunti (Super+V) e foglio dei tasti (Super+/).
         let mut d = new(12);

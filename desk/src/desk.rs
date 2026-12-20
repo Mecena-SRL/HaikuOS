@@ -5,7 +5,7 @@
 use crate::app::*;
 use crate::apps;
 use crate::celle::{Celle, CH, CW};
-use crate::config::{Clock, Config, DockHide, DockPos, Forma, Ingressi, Launch, Switcher, TitleAlign, ButtonStyle, Wallpaper};
+use crate::config::{Bar, Clock, Config, DockHide, DockPos, Forma, Ingressi, Launch, Switcher, TitleAlign, ButtonStyle, Wallpaper};
 use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_logo, draw_sym, AppIcon, Icons, Sym};
@@ -183,6 +183,8 @@ pub fn weekday(y: u32, m: u32, d: u32) -> usize {
 /// Altezza della striscia dell'intestazione ritirata.
 const SLIM: i32 = 26;
 /// Lato della presa per ridimensionare, nell'angolo in basso a destra del foglio.
+/// Comandi della finestra nell'isola dell'app (chiudi, riduci, esci da tutto schermo): voci della barra.
+const CTL: usize = 990;
 const GRIP: i32 = 16;
 
 fn single(k: AppKind) -> bool {
@@ -664,6 +666,11 @@ impl Desk {
     }
 
     pub fn bar_visible(&self) -> bool {
+        if self.menu_alto() && !self.bare_top() && self.overlay != Overlay::Lock {
+            // Scelte di Ivan (20/12/2026): sempre, nascosta, o nascosta solo a tutto schermo.
+            let hide = self.cfg.bar == Bar::TopAuto || (self.fullscreen_active() && !self.cfg.barra_full);
+            return !hide || self.my <= self.th.bar_h + 4 || self.isola || matches!(self.overlay, Overlay::Menu(_));
+        }
         !(self.fullscreen_active() && (self.my > self.th.bar_h + 4 || self.bare_top())) || self.overlay == Overlay::Lock
     }
 
@@ -932,7 +939,7 @@ impl Desk {
     /// Isola dell'app: le parti (rettangolo, nome) come sono disegnate ora, per le prove.
     pub fn isola_view(&mut self) -> Vec<(Rect, String)> {
         let menus = self.app_menus();
-        self.measure(|d, p| d.bar_items(p)).into_iter().map(|(r, k)| (r, if k == 1 { String::new() } else { crate::lang::tr(menus[k].0).to_string() })).collect()
+        self.measure(|d, p| d.bar_items(p)).into_iter().filter(|e| e.1 < CTL).map(|(r, k)| (r, if k == 1 { String::new() } else { crate::lang::tr(menus[k].0).to_string() })).collect()
     }
 
     /// Titoli dei biglietti visibili, per le prove.
@@ -1018,6 +1025,9 @@ impl Desk {
     pub fn toggle_full(&mut self, id: u32) {
         if let Some(i) = self.index(id) {
             let full_space = self.cfg.full_space;
+            // Con le isole sempre visibili il foglio comincia sotto la barra (i comandi sono lì).
+            let top = if self.menu_alto() && self.cfg.barra_full && self.cfg.bar != Bar::TopAuto && !self.wins[i].app.bare() { self.th.bar_h } else { 0 };
+            let full = Rect::new(0, top, self.w, self.h - top);
             let w = &mut self.wins[i];
             if w.full {
                 w.full = false;
@@ -1035,7 +1045,7 @@ impl Desk {
                     w.saved = Some(w.frame);
                 }
                 w.full = true;
-                w.frame = Rect::new(0, 0, self.w, self.h);
+                w.frame = full;
                 let home = w.space;
                 w.home_space = Some(home);
                 // Nuova scrivania subito dopo quella d'origine.
@@ -1053,7 +1063,7 @@ impl Desk {
                     w.saved = Some(w.frame);
                 }
                 w.full = true;
-                w.frame = Rect::new(0, 0, self.w, self.h);
+                w.frame = full;
             }
             if self.forma.fissa() {
                 self.fit_forma();
@@ -2318,7 +2328,7 @@ impl Desk {
             // Passaggio sulla barra: sfoglia gli altri menu (q031).
             if y < self.th.bar_h {
                 if let Some(k) = self.bar_hit(x) {
-                    if Overlay::Menu(k) != self.overlay && k > 1 && k < 1000 {
+                    if Overlay::Menu(k) != self.overlay && k > 1 && k < CTL {
                         self.open_bar_menu(k);
                     }
                 }
@@ -2388,6 +2398,17 @@ impl Desk {
 
     /// Carta e luce: l'intestazione la disegna il sistema (linguetta, sigillo, angolo piegato; sul
     /// telefono a tocco la riga del titolo, `paint_riga`).
+    /// Foglio davanti a tutto schermo con la barra delle isole: i suoi comandi stanno nell'isola
+    /// dell'app (come iPadOS), non nell'intestazione.
+    fn full_isola(&self) -> Option<usize> {
+        self.top_index().filter(|&i| self.menu_alto() && self.wins[i].full && !self.bare(i))
+    }
+
+    /// Dove comincia l'intestazione dopo i comandi della finestra (a sinistra col sigillo).
+    pub(crate) fn head_x0(&self, f: &Rect) -> i32 {
+        if self.seal() && !self.pollice() { (self.lights(f)[2].r() + 4).max(f.x) } else { f.x }
+    }
+
     fn seal(&self) -> bool {
         self.cfg.buttons == ButtonStyle::Seal || self.pollice()
     }
@@ -2433,13 +2454,16 @@ impl Desk {
             // Telefono a tocco: niente sigillo né angolo; si chiude dal ☰ o dai fogli aperti.
             return [Rect::new(-9999, -9999, 0, 0); 3];
         }
+        if self.seal() && self.menu_alto() && self.wins.iter().any(|w| w.full && w.frame == *f) {
+            return [Rect::new(-9999, -9999, 0, 0); 3];
+        }
         if self.seal() {
-            // A destra – □ e il sigillo corallo, prese alte quanto l'intestazione (Ivan 20/12/2026);
-            // si ingrandisce anche col doppio clic sul titolo.
+            // A sinistra, in una capsula: sigillo corallo, – e □ (Ivan 20/12/2026, «come sul Mac ma
+            // nostri»); prese alte quanto l'intestazione. Si ingrandisce anche col doppio clic sul titolo.
             let h = self.th.head_h;
-            let c = Rect::new(f.r() - h - 6, f.y, h + 6, h);
-            let w = h * 9 / 10;
-            return [c, Rect::new(c.x - 2 * w, f.y, w, h), Rect::new(c.x - w, f.y, w, h)];
+            let w = h * 8 / 10;
+            let x = f.x + 8;
+            return [Rect::new(x, f.y, w, h), Rect::new(x + w, f.y, w, h), Rect::new(x + 2 * w, f.y, w, h)];
         }
         let cy = f.y + self.th.title_h / 2;
         if self.cfg.buttons == ButtonStyle::Flat || self.cfg.buttons == ButtonStyle::Boxed {
@@ -2475,8 +2499,8 @@ impl Desk {
             return None;
         }
         if self.seal() {
-            let (s, d) = (self.lights(f)[1], self.th.head_h * 6 / 10);
-            return Some(Rect::new(s.x - d - 4, f.y + (self.th.head_h - d) / 2, d, d));
+            let d = self.th.head_h * 6 / 10;
+            return Some(Rect::new(f.r() - d - 10, f.y + (self.th.head_h - d) / 2, d, d));
         }
         let l = self.lights(f);
         let d = l[0].w;
@@ -3656,10 +3680,20 @@ impl Desk {
         let (bh, fs) = (self.th.bar_h, self.th.fs);
         let name = self.active_app().map_or(crate::lang::tr("Scrivania"), |k| k.name());
         let open = self.isola || matches!(self.overlay, Overlay::Menu(_));
-        let w = (bh - 8) + p.text_w_ex(fs, name, crate::text::Face::Ui, Weight::Bold) + if open { 18 } else { bh / 2 + 26 };
-        let mut v = vec![(Rect::new(8, 2, w, bh - 4), 1)];
+        // A tutto schermo i comandi della finestra entrano nell'isola, prima del nome (come iPadOS).
+        let mut v = Vec::new();
+        let mut x = 8;
+        if self.full_isola().is_some() {
+            for k in 0..3 {
+                v.push((Rect::new(x, 2, bh - 6, bh - 4), CTL + k));
+                x += bh - 6;
+            }
+            x += 4;
+        }
+        let w = (bh - 8) + p.text_w_ex(fs, name, crate::text::Face::Ui, Weight::Bold) + if open { 18 } else { bh / 2 + 22 };
+        v.push((Rect::new(x, 2, w, bh - 4), 1));
         if open {
-            let mut x = 8 + w + 6;
+            let mut x = x + w + 6;
             for (k, (t, _)) in self.app_menus().iter().enumerate().skip(2) {
                 let tw = p.text_w(fs, crate::lang::tr(t)) + 20;
                 v.push((Rect::new(x, 2, tw, bh - 4), k));
@@ -3727,6 +3761,15 @@ impl Desk {
 
     fn bar_click(&mut self, k: usize) {
         match k {
+            CTL..=999 => {
+                if let Some(id) = self.full_isola().map(|i| self.wins[i].id) {
+                    match k - CTL {
+                        0 => self.close(id),
+                        1 => self.minimize(id),
+                        _ => self.toggle_full(id),
+                    }
+                }
+            }
             1000 => self.show_overlay(Overlay::Notifications), // orologio
             1001 => self.show_overlay(Overlay::Control),
             1002 => self.show_overlay(Overlay::Spotlight),
@@ -5457,18 +5500,21 @@ impl Desk {
         let l = self.lights(&f);
         let hover = |r: Rect, s: &Desk| r.contains(s.mx, s.my);
         let live = p.s >= 200;
-        let (sx, sy, r) = (l[0].x + l[0].w / 2 - 3, f.y + hh / 2, hh * 34 / 100);
+        // Capsula leggera che tiene insieme i tre comandi della finestra.
+        let cap = Rect::new(l[0].x, f.y + hh * 18 / 100, l[2].r() - l[0].x, hh - hh * 36 / 100);
+        p.rrect(cap, cap.h / 2, mix(th.toolbar, th.text, 9));
+        let (sx, sy, r) = (l[0].cx(), f.y + hh / 2, hh * 26 / 100);
         // Sigillo corallo con la × bianca, sempre visibile: più vivo al passaggio, spento sui fogli dietro.
         let hot = live && hover(l[0], self);
         let c = if focus || hot { th.red } else { mix(th.toolbar, th.red, 60) };
         p.circle(sx, sy, r, c);
         let xr = r * 9 / 10;
         draw_sym(p, &mut self.icons, Sym::Close, Rect::new(sx - xr / 2, sy - xr / 2, xr, xr), rgb(0xFFFFFF));
-        let k = hh * 4 / 10;
+        let k = hh * 32 / 100;
         for (b, s) in [(l[1], Sym::Minus), (l[2], Sym::Fullscreen)] {
-            let o = b.centered(hh * 7 / 10, hh * 7 / 10);
+            let o = b.centered(r * 2 + 2, r * 2 + 2);
             if live && hover(b, self) {
-                p.rrect(o, 6, th.hover);
+                p.circle(o.cx(), o.cy(), r + 1, th.hover);
             }
             draw_sym(p, &mut self.icons, s, o.centered(k, k), if focus { th.text } else { th.text3 });
         }
@@ -5540,13 +5586,23 @@ impl Desk {
         // Isole (Ivan 20/12/2026): niente barra, tre ovali di carta che galleggiano sullo sfondo.
         let fg = th.text;
         let st = self.status_rects(p);
-        let isola = |p: &mut Painter, r: Rect| {
-            p.rrect(r, r.h / 2, th.window);
-            p.stroke(r, r.h / 2, 1, th.sep);
+        // Tre aspetti a scelta (Impostazioni › Aspetto): isole, una barra unica, isole trasparenti.
+        let stile = self.cfg.isole;
+        if stile == 1 {
+            p.fill(Rect::new(0, 0, self.w, bh), fade(th.window, 240));
+            p.fill(Rect::new(0, bh - 1, self.w, 1), th.sep);
+        }
+        let isola = |p: &mut Painter, r: Rect| match stile {
+            1 => {}
+            2 => p.rrect(r, r.h / 2, fade(th.window, 120)),
+            _ => {
+                p.rrect(r, r.h / 2, th.window);
+                p.stroke(r, r.h / 2, 1, th.sep);
+            }
         };
         let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
         let items = self.bar_items(p);
-        let open = items.len() > 1;
+        let open = items.iter().any(|e| e.1 > 1 && e.1 < CTL);
         let all = items.iter().fold(items[0].0, |u, (r, _)| u.union(r));
         isola(p, all.inset_xy(-2, 0));
         let menus = self.app_menus();
@@ -5558,6 +5614,22 @@ impl Desk {
                 p.rrect(r.inset_xy(2, 3), (r.h - 6) / 2, th.hover);
             }
             let ty = (bh - th.fs * 5 / 4) / 2;
+            if k >= CTL {
+                // Comandi del foglio a tutto schermo: sigillo corallo, –, esci da tutto schermo.
+                let rad = bh * 30 / 100;
+                if k == CTL {
+                    p.circle(r.cx(), r.cy(), rad, th.red);
+                    let xr = rad * 9 / 10;
+                    draw_sym(p, &mut self.icons, Sym::Close, r.centered(xr, xr), rgb(0xFFFFFF));
+                } else {
+                    if hot(&r, self) {
+                        p.circle(r.cx(), r.cy(), rad + 1, th.hover);
+                    }
+                    let g = bh * 32 / 100;
+                    draw_sym(p, &mut self.icons, if k == CTL + 1 { Sym::Minus } else { Sym::Fullscreen }, r.centered(g, g), fg);
+                }
+                continue;
+            }
             if k > 1 {
                 p.text(r.x + 10, ty, th.fs, crate::lang::tr(menus[k].0), if on { th.window } else { fg });
                 continue;
@@ -5573,7 +5645,8 @@ impl Desk {
                 p.fill(Rect::new(r.r() + 2, r.y + r.h / 4, 1, r.h / 2), th.sep);
             } else {
                 let c = bh / 2 - 2;
-                draw_sym(p, &mut self.icons, Sym::ChevronDown, Rect::new(g.r() + 14 + tw, (bh - c) / 2, c, c), th.text2);
+                // Freccia verso destra: un clic allunga l'isola con le voci (Ivan 20/12/2026).
+                draw_sym(p, &mut self.icons, Sym::Chevron, Rect::new(g.r() + 12 + tw, (bh - c) / 2, c, c), th.text2);
             }
         }
         isola(p, st[0].inset_xy(-6, 0));

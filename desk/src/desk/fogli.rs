@@ -172,7 +172,9 @@ impl Desk {
         let (hh, live) = (th.head_h, p.s >= 200);
         let hot = |r: &Rect| live && r.contains(mx, my);
         p.fill(Rect::new(f.x, f.y, f.w, hh), th.toolbar);
-        let end = self.menu_button(&f).map_or(self.lights(&f)[1].x, |m| m.x) - 8;
+        // Comandi della finestra a sinistra, strumenti al centro, foglio (nome e tessera) a destra.
+        let end = self.menu_button(&f).map_or(f.r(), |m| m.x) - 8;
+        let start = self.head_x0(&f);
         // Verbi: larghezza con la parola e con il solo segno.
         let (b, fs, gap) = (hh * 6 / 10, th.fs_small, 4);
         let ik = b * 6 / 10;
@@ -198,17 +200,25 @@ impl Desk {
         let more = if n > 6 { format!("+{}", n - 6) } else { String::new() };
         let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
         let (ts, gk) = (th.fs * 110 / 100, hh * 6 / 10);
-        let lead = |k: usize| if k == 0 { 14 } else { 10 };
-        let fixed: i32 = (0..tabs.len()).map(|k| lead(k) + gk + 22).sum::<i32>() + chip;
-        let room = (end - f.x - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
-        let per = if tabs.len() == 1 { room.min(f.w * 45 / 100) } else { room / tabs.len() as i32 };
+        let fixed: i32 = tabs.len() as i32 * (gk + 30) + chip;
+        let room = (end - start - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
+        let per = if tabs.len() == 1 { room.min(f.w * 40 / 100) } else { room / tabs.len() as i32 };
+        let tws: Vec<i32> = tabs.iter().map(|&t| p.text_w_ex(ts, &self.wins[t].app.title(&self.fs), Face::Ui, Weight::Bold).min(per)).collect();
         let mut hits = Vec::new();
-        let (mut x, mut paper) = (f.x, None);
+        let tabs_x = end + 8 - fixed - tws.iter().sum::<i32>();
+        let (mut x, mut paper) = (tabs_x, None);
+        if chip > 0 {
+            let r = Rect::new(x, f.y + (hh - b) / 2, chip - 6, b);
+            p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 16) });
+            p.text_center(r, fs, &more, th.text2, Weight::Medium);
+            hits.push((r, Head::More));
+            x = r.r() + 6;
+        }
         for (k, &t) in tabs.iter().enumerate() {
             let title = self.wins[t].app.title(&self.fs);
-            let tw = p.text_w_ex(ts, &title, Face::Ui, Weight::Bold).min(per);
-            let r = Rect::new(x, f.y, lead(k) + gk + 22 + tw, hh);
-            let g = Rect::new(x + lead(k), f.y + (hh - gk) / 2, gk, gk);
+            let tw = tws[k];
+            let r = Rect::new(x, f.y, gk + 30 + tw, hh);
+            let g = Rect::new(r.r() - 12 - gk, f.y + (hh - gk) / 2, gk, gk);
             if t == i {
                 if focus && tabs.len() > 1 {
                     // La linguetta di carta del foglio davanti, solo se il fascicolo ha più fogli.
@@ -225,8 +235,8 @@ impl Desk {
             } else {
                 if hot(&r) {
                     p.rrect(r.inset_xy(2, 4), 6, th.hover);
-                } else if tabs.get(k + 1).is_some_and(|&u| u != i) {
-                    p.fill(Rect::new(r.r(), f.y + hh / 4, 1, hh / 2), th.sep);
+                } else if k > 0 && tabs[k - 1] != i {
+                    p.fill(Rect::new(r.x, f.y + hh / 4, 1, hh / 2), th.sep);
                 }
                 hits.push((r, Head::Tab(self.wins[t].id)));
             }
@@ -239,21 +249,14 @@ impl Desk {
                 None => draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g),
             }
             let c = if !focus { th.text3 } else if t == i { th.text } else { th.text2 };
-            p.title_fit(g.r() + 8, f.y + (hh - ts * 5 / 4) / 2, ts, &title, c, per);
-            x = r.r();
-        }
-        if chip > 0 {
-            let r = Rect::new(x + 6, f.y + (hh - b) / 2, chip - 6, b);
-            p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 16) });
-            p.text_center(r, fs, &more, th.text2, Weight::Medium);
-            hits.push((r, Head::More));
+            p.title_fit(r.x + 10, f.y + (hh - ts * 5 / 4) / 2, ts, &title, c, per);
             x = r.r();
         }
         let (a, z) = paper.map_or((f.x, f.x), |r: Rect| (r.x, r.r()));
         p.fill(Rect::new(f.x, f.y + hh - 1, a - f.x, 1), th.sep);
         p.fill(Rect::new(z, f.y + hh - 1, f.r() - z, 1), th.sep);
-        // Zona libera, al centro del foglio se c'è posto.
-        let zone = Rect::new(x + 8, f.y, end - x - 8, hh);
+        // Zona libera tra i comandi e il foglio; gli strumenti stanno al centro.
+        let zone = Rect::new(start + 8, f.y, tabs_x - start - 16, hh);
         self.wins[i].zone = Rect::default();
         let short = verbs.iter().any(|v| v.sym.is_some());
         let w = if short { &icon[..] } else { &full[..] };
@@ -263,8 +266,8 @@ impl Desk {
         }
         let w = &w[..k];
         let total = sum(w) - gap;
-        // A destra, accanto a ☰ e ai pulsanti della finestra (Ivan 20/12/2026).
-        let mut vx = (zone.r() - total - 8).max(zone.x);
+        // Al centro della barra del titolo (Ivan 20/12/2026, seconda volta).
+        let mut vx = (f.cx() - total / 2).min(zone.r() - total - 8).max(zone.x + 6);
         let mut tip = None;
         if total > 0 {
             p.rrect(Rect::new(vx - 6, zone.y + (hh - b) / 2 - 3, total + 12, b + 6), (b + 6) / 2, mix(th.toolbar, th.text, 9));
@@ -319,8 +322,9 @@ impl Desk {
             tabs.push(i);
         }
         let lw = self.wins[i].app.lead_w();
-        self.wins[i].lead = if lw > 0 { Rect::new(f.x + 8, f.y + (hh - b) / 2, lw, b) } else { Rect::default() };
-        let x0 = f.x + 10 + if lw > 0 { lw + 4 } else { 0 };
+        let s0 = self.head_x0(&f);
+        self.wins[i].lead = if lw > 0 { Rect::new(s0 + 8, f.y + (hh - b) / 2, lw, b) } else { Rect::default() };
+        let x0 = s0 + 10 + if lw > 0 { lw + 4 } else { 0 };
         let n = tabs.len() as i32;
         let room = end - x0 - gap * (n - 1);
         let tight = n > 6 || (room - 460) / (n - 1).max(1) < 90;
