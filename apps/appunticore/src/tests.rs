@@ -53,7 +53,7 @@ fn elenchi_task_e_diario() {
     a.key(K_CTRL | 'd' as u32);
     let i = a.cur.unwrap();
     assert_eq!(a.notes[i].0, "Diario 2026-12-20");
-    assert_eq!(a.notes[i].1, "# 2026-12-20\n\n- [ ] chiamare Marta\n\n");
+    assert_eq!(a.notes[i].1, "# 20 dicembre 2026\n\n- [ ] chiamare Marta\n\n");
 }
 
 #[test]

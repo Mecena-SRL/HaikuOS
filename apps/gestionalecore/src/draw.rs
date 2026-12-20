@@ -223,7 +223,7 @@ impl Gestionale {
                 rect(o, [r[0] + 8, ty - 2, tw, fs * 5 / 4 + 4], 8, PICK);
                 user(o, r[0] + 16, ty, tw - 14, fs - 1, ACCENT, 1, &s);
             }
-            (Kind::Num | Kind::Formula(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, 2, &show(&v)),
+            (Kind::Num | Kind::Formula(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, 2 * !self.in_card as u8, &show(&v)),
             (Kind::Link(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, ACCENT, 0, &show(&v)),
             (_, Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, (f == 0) as u8, &show(&v)),
             _ => {}
@@ -300,20 +300,39 @@ impl Gestionale {
     /// Telefono: le righe in elenco.
     fn list(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
         self.title(o, 16, 14, r[2] - 32, fs);
+        let top = 14 + fs * 4 + 14;
+        if self.chart() {
+            return self.chart_view(o, [16, top, r[2] - 32, r[3] - top], fs);
+        }
         let rh = fs * 3 + 12;
         let cols = self.cols();
-        let mut y = 14 + fs * 4 + 14 - self.scroll;
-        for ri in self.rows() {
-            if y + rh > 0 && y < r[3] {
-                let tb = &self.base.tables[self.t];
-                user(o, 16, y + 8, r[2] - 32, fs + 1, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
-                if let Some(v) = cols.iter().skip(1).find_map(|&f| self.base.value(self.t, ri, f)) {
-                    user(o, 16, y + fs * 2 + 4, r[2] - 32, fs - 1, TEXT2, 0, &show(&v));
+        let mut y = top - self.scroll;
+        // Lavagna sul telefono: le colonne diventano gruppi uno sotto l'altro.
+        let (v, g) = self.groups();
+        let groups = if v.layout == haiku_md::vault::Layout::Board { g } else { alloc::vec![(String::new(), self.rows())] };
+        let one = groups.len() == 1 && groups[0].0.is_empty();
+        for (name, rows) in groups {
+            if !one {
+                let hy = y + 6 + (fs * 2 + 4 - fs * 5 / 4) / 2;
+                if y + fs * 3 > 0 && y < r[3] {
+                    rect(o, [8, y + 6, r[2] - 16, fs * 2 + 4], 8, SIDEBAR);
+                    user(o, 20, hy, r[2] - 80, fs, TEXT, 1, if name.is_empty() { "Senza valore" } else { &name });
+                    label(o, 20, hy, r[2] - 40, fs - 1, TEXT3, 2 | 4, &format!("{}", rows.len()));
                 }
-                rect(o, [16, y + rh - 1, r[2] - 32, 1], 0, SEP);
-                self.hits.push(([0, y, r[2], rh], Hit::Cell(ri, 0)));
+                y += fs * 2 + 14;
             }
-            y += rh;
+            for ri in rows {
+                if y + rh > 0 && y < r[3] {
+                    let tb = &self.base.tables[self.t];
+                    user(o, 16, y + 8, r[2] - 32, fs + 1, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
+                    if let Some(v) = cols.iter().skip(1).find_map(|&f| self.base.value(self.t, ri, f)) {
+                        user(o, 16, y + fs * 2 + 4, r[2] - 32, fs - 1, TEXT2, 0, &show(&v));
+                    }
+                    rect(o, [16, y + rh - 1, r[2] - 32, 1], 0, SEP);
+                    self.hits.push(([0, y, r[2], rh], Hit::Cell(ri, 0)));
+                }
+                y += rh;
+            }
         }
         label(o, 16, y + 12, r[2], fs, ACCENT, 0, "+ Nuova riga");
         self.hits.push(([0, y, r[2], rh], Hit::NewRow));
@@ -336,6 +355,7 @@ impl Gestionale {
         user(o, x, y, w - fs * 2, fs + 6, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
         y += fs * 3;
         let rh = fs * 2 + 10;
+        self.in_card = true;
         for f in 0..tb.fields.len() {
             user(o, x, y, w, fs - 2, TEXT3, 0, &tb.fields[f].name);
             y += fs + 6;
@@ -343,6 +363,7 @@ impl Gestionale {
             self.hits.push(([x - 10, y - 4, w + 20, rh], Hit::Cell(ri, f)));
             y += rh;
         }
+        self.in_card = false;
         let back = self.base.links_to(self.t, ri);
         if !back.is_empty() {
             y += 8;

@@ -298,8 +298,10 @@ impl Appunti {
             let ns = &b.c.nodes;
             let (x0, y0) = (ns.iter().map(|n| n.x).min().unwrap_or(0), ns.iter().map(|n| n.y - 40).min().unwrap_or(0));
             let (x1, y1) = (ns.iter().map(|n| n.x + n.w).max().unwrap_or(0), ns.iter().map(|n| n.y + n.h).max().unwrap_or(0));
-            b.z = ((b.r[2] - 48) * 100 / (x1 - x0).max(1)).min((b.r[3] - 48) * 100 / (y1 - y0).max(1)).clamp(40, 100) / 10 * 10;
-            b.pan = (x0 - ((b.r[2] * 100 / b.z) - (x1 - x0)) / 2, y0 - ((b.r[3] * 100 / b.z) - (y1 - y0)) / 2);
+            b.z = ((b.r[2] - 48) * 100 / (x1 - x0).max(1)).min((b.r[3] - 48) * 100 / (y1 - y0).max(1)).clamp(30, 100) / 10 * 10;
+            // Al centro se ci sta tutta, se no si parte dall'angolo in alto a sinistra (sul telefono).
+            let fit = |len: i32, lo: i32, hi: i32| if len * 100 / b.z >= hi - lo + 48 { lo - ((len * 100 / b.z) - (hi - lo)) / 2 } else { lo - 24 * 100 / b.z };
+            b.pan = (fit(b.r[2], x0, x1), fit(b.r[3], y0, y1));
         }
         let (z, pan, br) = (b.z, b.pan, b.r);
         rect(o, br, 0, WINDOW);

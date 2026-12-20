@@ -500,7 +500,7 @@ impl Appunti {
             self.open(i);
             return;
         }
-        let mut body = format!("# {}\n\n", self.today);
+        let mut body = format!("# {}\n\n", giorno(&self.today));
         // Task non fatti dell'ultimo Diario: si portano avanti.
         if let Some(prev) = self.notes.iter().filter(|n| n.0.starts_with("Diario ")).max_by(|a, b| a.0.cmp(&b.0)) {
             let n = haiku_md::parse(&prev.1);

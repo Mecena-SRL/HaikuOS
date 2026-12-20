@@ -712,8 +712,8 @@ impl Appunti {
         rect(o, [x - 1, y - 1, w + 2, h + 2], 14, SEP);
         rect(o, [x, y, w, h], 13, WINDOW);
         let (t, say) = if self.models { ("Nuova nota da modello", "I tuoi modelli vanno nella cartella Modelli. Esc chiude.") } else { ("Allega un file", "Immagini, Scaricati e Documenti. Esc chiude.") };
-        label(o, x + 20, y + 14, 0, (fs + 3) as u8, TEXT, 1, t);
-        label(o, x + 20, y + fs * 2 + 18, 0, (fs - 1) as u8, TEXT2, 0, say);
+        label(o, x + 20, y + 14, w - 40, (fs + 3) as u8, TEXT, 1 | 8, t);
+        label(o, x + 20, y + fs * 2 + 18, w - 40, (fs - 1) as u8, TEXT2, 8, say);
         let mut yy = y + fs * 4 + 16;
         if files.is_empty() {
             label(o, x + 20, yy, 0, fs as u8, TEXT3, 0, "Nessun file da allegare");
