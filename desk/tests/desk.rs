@@ -2439,6 +2439,9 @@ fn foto_vera_con_exif() {
     let rows = fotocat::details(&fs, id, 100);
     assert!(rows.iter().any(|(k, v)| *k == "Fotocamera" && v.contains("Canon")));
     assert!(rows.iter().any(|(k, _)| *k == "Posizione"));
+    assert_eq!(fotocat::place_of(45_464_000, 9_190_000), Some("Milano"));
+    assert_eq!(fotocat::place_of(45_500_000, -9_260_000), None, "il Golfo di Biscaglia non è una città");
+    assert_eq!(fotocat::place_of(-33_900_000, 151_200_000), Some("Sydney"));
     assert_eq!(import_photo(&mut fs, dir, "x.jpg", b"non una foto", 0), Err(Refused::Format));
 }
 
