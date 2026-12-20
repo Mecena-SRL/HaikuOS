@@ -142,5 +142,14 @@ viaggiano tra i dispositivi come le altre voci. La prova verifica la firma con l
 COSE. Manca il collegamento con `navigator.credentials` del Browser, che arriva con l'interprete JS;
 le chiavette USB (CTAP2) restano dopo.
 
+**Sincronizzazione su Trama (20/12/2026)**: viaggia sui dispositivi collegati di Messaggi (stessa
+persona, collegamento accettato a mano sul nuovo). Messaggio di servizio `␄P` con le voci
+(`vault::encode`) dentro la busta Trama (X25519+ML-KEM-768 + Double Ratchet), solo verso i miei
+dispositivi: i contatti non le ricevono mai. Al collegamento i due si mandano tutto, poi ogni
+salvataggio parte da solo; chi riceve fonde (`password_dati::merge_in`: vince la più recente, le
+lapidi tolgono) e salva con la sua chiave: nessuna chiave della cassaforte lascia il dispositivo. Parte
+quando Messaggi è aperto (i cambi aspettano). Limite: con molte centinaia di voci il messaggio è grande;
+poi si potrà mandare solo ciò che è cambiato.
+
 Prossimi: collegare le passkey al Browser (WebAuthn, CTAP2 per le chiavette USB);
 accoppiamento e sincronizzazione su Trama; condivisione; processo isolato.

@@ -15,9 +15,11 @@ struct Store {
     dirty: bool,
     /// Sale a ogni salvataggio: chi tiene una copia delle voci (l'app aperta) sa che deve fondere.
     gen: u32,
+    /// Da mandare ai miei altri dispositivi (Messaggi, su Trama).
+    sync: bool,
 }
 
-static mut STORE: Store = Store { file: Vec::new(), key: None, random: [0; 32], dirty: false, gen: 0 };
+static mut STORE: Store = Store { file: Vec::new(), key: None, random: [0; 32], dirty: false, gen: 0, sync: false };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -61,6 +63,7 @@ pub fn save(items: &[Item], rng: &mut dyn FnMut(&mut [u8])) {
         s.file = vault::seal(&k, items, rng);
         s.dirty = true;
         s.gen += 1;
+        s.sync = true;
     }
 }
 
@@ -124,6 +127,33 @@ pub fn for_page(host: &str) -> Option<Hint> {
     logins().find(|i| lookalike(&site(i), host)).map(|i| Hint::Fake { saved: site(i) })
 }
 
+/// Sincronizzazione (docs/password.md §7): le voci in chiaro per Messaggi, che le chiude in una busta
+/// Trama solo per i miei dispositivi collegati; dall'altra parte `merge_in` le fonde (vince la più
+/// recente, le lapidi tolgono). Un'eco al massimo: se la fusione non cambia nulla non si salva.
+pub fn want_sync() {
+    store().sync = true;
+}
+
+pub fn take_sync() -> Option<Vec<u8>> {
+    let s = store();
+    if !core::mem::take(&mut s.sync) || s.key.is_none() {
+        return None;
+    }
+    items().map(|v| vault::encode(&v))
+}
+
+pub fn merge_in(b: &[u8]) -> bool {
+    let (Some(mut v), Ok(t)) = (items(), vault::decode(b)) else { return false };
+    let before = v.clone();
+    vault::merge(&mut v, t);
+    if v == before {
+        return false;
+    }
+    let mut r = rng();
+    save(&v, &mut r);
+    true
+}
+
 pub fn take_change() -> Option<Vec<u8>> {
     let s = store();
     core::mem::take(&mut s.dirty).then(|| s.file.clone())
@@ -151,6 +181,12 @@ mod tests {
         assert!(matches!(for_page("accesso.poste.it"), Some(Hint::Login { ref user, .. }) if user == "ivan"));
         assert_eq!(for_page("p0ste.it"), Some(Hint::Fake { saved: "poste.it".into() }));
         assert_eq!(for_page("wikipedia.org"), None);
+        // Sincronizzazione: le voci di un altro dispositivo si fondono una volta sola.
+        let mine = take_sync().unwrap();
+        let other = Item { kind: Kind::Wifi, id: [2; 16], when: 9, fields: alloc::vec![(Field::Title, "Ufficio".into()), (Field::Secret, "pw".into())] };
+        assert!(merge_in(&vault::encode(&[other])));
+        assert!(!merge_in(&mine), "le mie voci non cambiano nulla");
+        assert_eq!(wifi_password("Ufficio").as_deref(), Some("pw"));
     }
 }
 

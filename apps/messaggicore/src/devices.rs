@@ -12,7 +12,7 @@ use cifra::{hex, unhex, Cassaforte};
 pub const HISTORY_PER_CHAT: usize = 30;
 pub const HISTORY_TOTAL: usize = 200;
 
-/// Messaggi di servizio fra dispositivi: `␄` + tipo (K collegamento, R pronto, I contatto, A annuncio, S copia, H storico, X revoca).
+/// Messaggi di servizio fra dispositivi: `␄` + tipo (K collegamento, R pronto, I contatto, A annuncio, S copia, H storico, X revoca, P password).
 pub const DTAG: char = '\u{4}';
 
 impl Messaggi {
@@ -87,11 +87,23 @@ impl Messaggi {
         true
     }
 
+    /// Manda le voci di Password (`vault::encode`, in chiaro dentro la busta Trama) ai miei altri
+    /// dispositivi. Falso se non ce ne sono.
+    pub fn sync_vault(&mut self, items: &[u8]) -> bool {
+        let text = alloc::format!("{DTAG}P{}", hex(items));
+        let mut sent = false;
+        for d in self.own_others() {
+            sent |= self.push_wire(&d, &text);
+        }
+        sent
+    }
+
     /// Sul nuovo dispositivo: accetta il collegamento arrivato e chiede i contatti al principale.
     pub fn accept_link(&mut self) -> bool {
         let Some((main, cert)) = self.link_req.take() else { return false };
         (self.main, self.cert) = (main.clone(), cert);
         self.push_wire(&main, &alloc::format!("{DTAG}R"));
+        self.vault_want = true;
         self.note = "Collegato: i tuoi contatti stanno arrivando".into();
         true
     }
@@ -126,6 +138,7 @@ impl Messaggi {
                     }
                 }
                 // Lo storico: gli ultimi messaggi di ogni chat (non tutto: ognuno è una busta cifrata).
+                self.vault_want = true;
                 let mut left = HISTORY_TOTAL;
                 for (_, peer) in &list {
                     let Some(c) = self.chats.iter().find(|c| c.peer == *peer) else { continue };
@@ -187,6 +200,12 @@ impl Messaggi {
                         v.forget(body);
                     }
                 }
+                true
+            }
+            // Password da un mio altro dispositivo: le fonde chi ospita il cuore.
+            Some('P') if self.own_others().iter().any(|d| d == from) => {
+                let Some(b) = unhex(body) else { return false };
+                self.vault_in.push(b);
                 true
             }
             // Copia di un messaggio spedito da un mio altro dispositivo.

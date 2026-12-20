@@ -254,6 +254,18 @@ impl App for Messages {
         let now_s = cx.now_min as u64 * 60 + cx.time.sec as u64;
         let mut changed = self.c.tick(cx.now_min);
         crate::messaggi_dati::publish_sync(self.c.sync_min);
+        // Password: un dispositivo appena collegato le riceve tutte, poi ogni cambio; quelle arrivate si fondono.
+        if core::mem::take(&mut self.c.vault_want) {
+            crate::password_dati::want_sync();
+        }
+        if let Some(mut b) = crate::password_dati::take_sync() {
+            changed |= self.c.sync_vault(&b);
+            b.fill(0);
+            core::hint::black_box(&b);
+        }
+        for b in core::mem::take(&mut self.c.vault_in) {
+            crate::password_dati::merge_in(&b);
+        }
         if let Some(m) = crate::messaggi_dati::take_sync_req() {
             self.c.sync_min = haiku_messaggi::finestre_clamp(m);
             crate::messaggi_dati::publish_sync(self.c.sync_min);

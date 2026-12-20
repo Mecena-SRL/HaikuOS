@@ -603,6 +603,12 @@ fn due_dispositivi_una_persona() {
     deliver(&mut d, &mut [&mut m, &mut bob]);
     assert_eq!(bob.chats.iter().find(|c| c.peer == alice).and_then(|c| c.msgs.last()).map(|m| m.text.as_str()), Some("dal secondo"));
     assert_eq!(last(&m), Some((true, "dal secondo".into())));
+    // Password: tutti e due chiedono di mandarsi le voci al collegamento; D manda le sue, solo M le riceve.
+    assert!(m.vault_want && d.vault_want);
+    assert!(d.sync_vault(b"voci di prova"));
+    deliver(&mut d, &mut [&mut m, &mut bob]);
+    assert_eq!(m.vault_in, vec![b"voci di prova".to_vec()]);
+    assert!(bob.vault_in.is_empty(), "le password non escono dai miei dispositivi");
     // Lo storico: un dispositivo collegato dopo riceve gli ultimi messaggi.
     let mut d2 = person(6);
     let inv2 = d2.invite().unwrap();

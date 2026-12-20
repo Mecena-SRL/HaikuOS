@@ -176,6 +176,10 @@ pub struct Messaggi {
     pub requests: Vec<(String, String)>,
     /// Allegati arrivati interi (nome, byte): li prende chi ospita il cuore (la scrivania li mette in Foto).
     pub inbox: Vec<(String, Vec<u8>)>,
+    /// Password (docs/password.md): voci arrivate da un mio dispositivo da fondere, e la richiesta di
+    /// mandare tutte le mie (un dispositivo si è appena collegato).
+    pub vault_in: Vec<Vec<u8>>,
+    pub vault_want: bool,
     /// Miniature che la scrivania ha (chiavi): solo per queste la bolla riserva il posto, e disegna in `slots`
     /// (chiave, x, y, larghezza, altezza) dove la scrivania deve mettere l'immagine.
     pub have: Vec<u32>,
@@ -240,6 +244,8 @@ impl Messaggi {
             main: String::new(),
             cert: String::new(),
             alts: Vec::new(),
+            vault_in: Vec::new(),
+            vault_want: false,
             link_req: None,
             big: Vec::new(),
             gout: Vec::new(),
