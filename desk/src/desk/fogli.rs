@@ -163,6 +163,12 @@ impl Desk {
             return None;
         }
         let (th, f, mx, my) = (self.head_theme(i), self.wins[i].frame, self.mx, self.my);
+        if self.slim(i) {
+            // Striscia: solo il fondo; l'app ci scrive il sito (zona = striscia intera).
+            p.fill(Rect::new(f.x, f.y, f.w, SLIM), th.toolbar);
+            (self.wins[i].zone, self.wins[i].lead, self.wins[i].head) = (Rect::new(f.x, f.y, f.w, SLIM), Rect::default(), Vec::new());
+            return None;
+        }
         let (hh, live) = (th.head_h, p.s >= 200);
         let hot = |r: &Rect| live && r.contains(mx, my);
         p.fill(Rect::new(f.x, f.y, f.w, hh), th.toolbar);

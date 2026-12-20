@@ -230,6 +230,8 @@ pub struct Web {
     /// Pannello laterale accanto alla pagina: '*' segnalibri, '~' cronologia; rettangoli del
     /// pannello e delle due linguette.
     side: Option<char>,
+    /// Intestazione ritirata a striscia (pagina scorsa in giù, come Safari).
+    slim: bool,
     side_r: [Rect; 3],
     client: Client<Net>,
     bar: Bar,
@@ -299,6 +301,7 @@ impl Web {
             client: Client::new(Net).with_policies(),
             shield: Shield::default(),
             side: None,
+            slim: false,
             side_r: [Rect::default(); 3],
             bar: Bar::default(),
             find: None,
@@ -355,6 +358,7 @@ impl Web {
 
     /// Apre subito un indirizzo o delle parole da cercare (la barra passa da `ask`).
     pub fn go(&mut self, text: &str) {
+        self.slim = false;
         let i = self.b.active;
         self.b.tabs[i].address = text.into();
         self.b.submit_address(&mut self.client, &VfontMeasure);
@@ -1386,6 +1390,7 @@ impl App for Web {
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
         if self.view() == View::Page && !self.side_r[0].contains(_x, _y) {
             self.b.scroll_by(-d as f32 * SCROLL_LINE);
+            self.slim = d < 0 && self.b.scroll() > 0.0 || (self.slim && d == 0);
         } else {
             self.top = (self.top - d * 40).clamp(0, (self.total - self.view_r.h).max(0));
         }
@@ -1467,7 +1472,27 @@ impl App for Web {
 
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         self.bar.head = r;
+        if self.head_slim() {
+            // Striscia: tessera e sito al centro, piccoli; un clic riapre la barra.
+            let th = self.hth(cx);
+            let site = String::from(host(self.url()));
+            let (ch, bg, fg) = site_tile(&site);
+            let fs = th.fs_small;
+            let w = p.text_w(fs, &site);
+            let k = fs + 2;
+            let x = r.cx() - (w + k + 6) / 2;
+            let g = Rect::new(x, r.y + (r.h - k) / 2, k, k);
+            p.rrect(g, 4, bg);
+            p.text_center(g, k * 3 / 5, &ch, fg, Weight::Bold);
+            p.text(g.r() + 6, r.y + (r.h - fs * 5 / 4) / 2, fs, &site, th.text2);
+            (self.bar.r, self.bar.nav, self.shield.lock, self.bar.star) = (Rect::default(), [Rect::default(); 3], Rect::default(), Rect::default());
+            return;
+        }
         self.draw_pill(cx, p, r, self.bar.focus);
+    }
+
+    fn head_slim(&self) -> bool {
+        self.slim && self.view() == View::Page && !self.bar.on && self.find.is_none() && !self.shield.open
     }
 
     fn head_color(&self) -> Option<u32> {
@@ -1483,6 +1508,10 @@ impl App for Web {
     }
 
     fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {
+        if self.head_slim() {
+            self.slim = false;
+            return true;
+        }
         let hit = self.bar.r.contains(x, y) || self.bar.nav.iter().any(|n| n.contains(x, y));
         if hit {
             self.down(cx, x, y, 1, Mods::default());

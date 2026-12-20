@@ -515,6 +515,11 @@ pub trait App {
     fn tile(&self) -> Option<(String, u32, u32)> {
         None
     }
+    /// Con `head_tool`: l'intestazione si ritira a una striscia sottile (pagina scorsa in giù); un
+    /// clic sulla striscia arriva a `toolbar_down`.
+    fn head_slim(&self) -> bool {
+        false
+    }
     /// Colore della cornice chiesto dall'app (Browser: `theme-color` del sito); `None`: quello del tema.
     fn head_color(&self) -> Option<u32> {
         None
