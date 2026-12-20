@@ -2323,6 +2323,12 @@ impl Desk {
         self.wins.iter().rposition(|w| w.space == self.space && !w.min && w.anim.map_or(true, |a| a.kind != AnimKind::Close) && w.frame.inset(-g).contains(x, y))
     }
 
+    /// Menu dell'app nella barra in alto (come il Mac, Ivan 20/12/2026): solo sulla scrivania; tablet,
+    /// telefono, console e terminale tengono il ☰ nel foglio.
+    fn menu_alto(&self) -> bool {
+        self.cfg.global_menu && self.forma == Forma::Scrivania
+    }
+
     /// Carta e luce: l'intestazione la disegna il sistema (linguetta, sigillo, angolo piegato; sul
     /// telefono a tocco la riga del titolo, `paint_riga`).
     fn seal(&self) -> bool {
@@ -2408,7 +2414,7 @@ impl Desk {
         if self.pollice() {
             return Some(Rect::new(f.r() - 48, f.y + (self.head_h() - 44) / 2, 44, 44));
         }
-        if self.cfg.global_menu {
+        if self.menu_alto() {
             return None;
         }
         if self.seal() {
@@ -2424,7 +2430,7 @@ impl Desk {
     /// Larghezza occupata dai pulsanti (e dal ☰) sul lato della barra del titolo.
     fn chrome_w(&self, f: &Rect) -> i32 {
         if self.seal() {
-            return f.r() - self.menu_button(f).map_or(self.lights(f)[0].x, |m| m.x) + 8;
+            return f.r() - self.menu_button(f).map_or(self.lights(f)[1].x, |m| m.x) + 8;
         }
         let l = self.lights(f);
         let mut r = Rect::default();
@@ -2450,8 +2456,12 @@ impl Desk {
     fn hamburger(&mut self, id: u32) {
         self.autosave(id);
         let Some(i) = self.index(id) else { return };
-        let Some(mb) = self.menu_button(&self.wins[i].frame) else { return };
         let items = self.hamburger_items(i);
+        let Some(mb) = self.menu_button(&self.wins[i].frame) else {
+            // Menu in alto: lo stesso elenco si apre sotto il nome dell'app nella barra.
+            let x = self.measure(|d, p| d.bar_items(p)).into_iter().find(|(_, k)| *k == 1).map_or(0, |(r, _)| r.x);
+            return self.open_context(items, x, self.th.bar_h + 2, Some(id));
+        };
         let ax = if self.cfg.buttons_left { mb.x } else { mb.r() - 220 };
         self.open_context(items, ax, mb.b() + 4, Some(id));
     }
@@ -3625,7 +3635,7 @@ impl Desk {
     }
 
     fn bar_hit(&mut self, x: i32) -> Option<usize> {
-        if !self.cfg.global_menu {
+        if !self.menu_alto() {
             let (a, c, st) = self.measure(|d, p| d.gbar(p));
             if a.contains(x, a.y + 1) {
                 return Some(1005);
@@ -3665,6 +3675,10 @@ impl Desk {
     }
 
     fn open_bar_menu(&mut self, k: usize) {
+        // Il nome dell'app: tutti i suoi comandi, coi frequenti e «Cerca un comando», come il ☰.
+        if let (1, Some(i)) = (k, self.top_index()) {
+            return self.hamburger(self.wins[i].id);
+        }
         let menus = self.app_menus();
         if let Some((_, items)) = menus.get(k) {
             let x = self.measure(|d, p| d.bar_items(p)).into_iter().find(|(_, i)| *i == k).map(|(r, _)| r.x).unwrap_or(0);
@@ -4114,7 +4128,7 @@ impl Desk {
             return Rect::new((self.w - w) / 2, self.th.bar_h + 14, w, 34);
         }
         let w = (self.w * 6 / 10).clamp(280, 640);
-        if !self.cfg.global_menu {
+        if !self.menu_alto() {
             // Cerca in alto al centro (q044, KRunner/GNOME).
             return Rect::new((self.w - w) / 2, self.th.bar_h + 40.min(self.h / 10), w, 52);
         }
@@ -5423,7 +5437,7 @@ impl Desk {
         if self.forma == Forma::Tastierino {
             return self.paint_tbar(p);
         }
-        if !self.cfg.global_menu {
+        if !self.menu_alto() {
             return self.paint_gbar(p);
         }
         let th = self.th;
@@ -5432,7 +5446,8 @@ impl Desk {
         if self.cfg.blur {
             p.frost(bar, 0, if th.dark { rgba(0x1A2D4F, 120) } else { rgba(0xF6F6F8, 120) });
         } else {
-            p.fill(bar, th.glass | 0xFF00_0000);
+            // Trasparente come su Mac e GNOME (Ivan 20/12/2026): un velo di carta sopra lo sfondo.
+            p.fill(bar, fade(th.glass, 110));
         }
         let fg = if th.dark { rgb(0xF2F2F5) } else { rgb(0x102139) };
         let items = self.bar_items(p);
@@ -5487,21 +5502,13 @@ impl Desk {
                     draw_sym(p, &mut self.icons, sy, Rect::new(x, (bh - ic) / 2, ic, ic), fg);
                     x += ic + 6;
                 }
-                let pct = self.battery.map(|b| format!("{b}%")).unwrap_or_default();
+                let pct = self.battery.filter(|_| self.cfg.batt_pct).map(|b| format!("{b}%")).unwrap_or_default();
                 let tw = p.text(x, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, &pct, fg);
                 draw_sym(p, &mut self.icons, Sym::Battery, Rect::new(x + tw + 3, (bh - ic) / 2, ic, ic), fg);
             } else {
                 draw_sym(p, &mut self.icons, Sym::Control, pr.centered(ic, ic), fg);
             }
-            // Indicatore delle scrivanie, accanto a Spotlight.
-            if self.spaces > 1 {
-                let n = self.spaces as i32;
-                let x0 = st[2].x - 14 - n * 10;
-                for s2 in 0..n {
-                    let on = s2 as usize == self.space;
-                    p.circle(x0 + s2 * 10, bh / 2, if on { 3 } else { 2 }, if on { fg } else { fade(fg, 110) });
-                }
-            }
+            // I tavoli non si vedono nella barra (come il Mac): Super+Tab o Super+Ctrl+frecce.
             return;
         }
         p.text_m(st[0].x + 8, y, th.fs, &clock, fg);

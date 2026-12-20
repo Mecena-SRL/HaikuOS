@@ -172,7 +172,7 @@ impl Desk {
         let (hh, live) = (th.head_h, p.s >= 200);
         let hot = |r: &Rect| live && r.contains(mx, my);
         p.fill(Rect::new(f.x, f.y, f.w, hh), th.toolbar);
-        let end = self.menu_button(&f).map_or(self.lights(&f)[0].x, |m| m.x) - 8;
+        let end = self.menu_button(&f).map_or(self.lights(&f)[1].x, |m| m.x) - 8;
         // Verbi: larghezza con la parola e con il solo segno.
         let (b, fs, gap) = (hh * 6 / 10, th.fs_small, 4);
         let ik = b * 6 / 10;
