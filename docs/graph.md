@@ -79,3 +79,6 @@ Verifica hardware del microkernel (9/12/2026): `docs/kernel-audit.md` §8, mappa
 | `design/screens/messaggi-sicuri/` | design | `design/manuale/`, `docs/messaggi-sicuri.md` | tavole dell'app Messaggi unificata SMS+Trama (iMessage/Telegram/Signal), personalizzazione, verifica, tasti |
 | `docs/messaggi-ricognizione.md` | doc | `docs/messaggi-sicuri.md`, `docs/vector-generative.md` | ricognizione estetica delle app di messaggi e ingredienti per Messaggi |
 | `trama/` | host + OS, `no_std` + alloc | curve25519-dalek, ed25519-dalek, chacha20poly1305, blake2 | Trama: identità, 3DH firmato, Double Ratchet, numero di sicurezza (`docs/messaggi-sicuri.md`) |
+| `md/` | host + OS, `no_std` + alloc | - | `haiku-md`: Markdown (CommonMark+GFM, `[[collegamenti]]`, #etichette, testata YAML) in blocchi con posizione nel sorgente, raccolta di note con backlink e viste tabella/lavagna, HTML; per Appunti, poi Anteprima, Browser, Biblioteca (`docs/appunti.md`) |
+| `docs/appunti.md` | doc | `md/`, `docs/manuale-design.md`, `kintsugi/`, `trama/` | proposta Appunti (Notion+Obsidian+Typora+Bear) e confine col futuro Gestionale |
+| `design/screens/appunti/` | design | `design/manuale/`, `docs/appunti.md` | tavole di Appunti: scrittura viva, sera, viste, lavagna e grafo, Focus, telefono, tasti, GBA |
