@@ -21,12 +21,15 @@ struct Store {
     home: Option<HomeFn>,
     user: String,
     migrated: bool,
+    /// Cassetti condivisi: da rimandare ai membri dopo un salvataggio; voce da condividere (scelta in Password).
+    shared: bool,
+    group_req: Option<[u8; 16]>,
 }
 
 /// (chiave, file) della cassaforte nella casa di un utente; `None` se non si apre.
 pub type HomeFn = fn(&str) -> Option<([u8; 32], Vec<u8>)>;
 
-static mut STORE: Store = Store { file: Vec::new(), key: None, random: [0; 32], dirty: false, gen: 0, sync: false, home: None, user: String::new(), migrated: false };
+static mut STORE: Store = Store { file: Vec::new(), key: None, random: [0; 32], dirty: false, gen: 0, sync: false, home: None, user: String::new(), migrated: false, shared: false, group_req: None };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -99,6 +102,7 @@ pub fn save(items: &[Item], rng: &mut dyn FnMut(&mut [u8])) {
         s.dirty = true;
         s.gen += 1;
         s.sync = true;
+        s.shared = true;
     }
 }
 
@@ -207,6 +211,97 @@ pub fn receive_shared(b: &[u8]) -> usize {
     n
 }
 
+// Cassetti condivisi (docs/password.md §7): una voce `Kind::Group` per cassetto (nome, membri Trama
+// senza di me); le voci del cassetto portano `Field::Group`. Dopo ogni salvataggio il cassetto
+// riparte verso i membri (Messaggi, servizio `G`); chi riceve fonde come per i miei dispositivi.
+
+pub fn want_group(id: [u8; 16]) {
+    store().group_req = Some(id);
+}
+
+pub fn take_group_req() -> Option<[u8; 16]> {
+    store().group_req.take()
+}
+
+fn members(g: &Item) -> Vec<String> {
+    let t = g.get(Field::Notes).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+    t.lines().filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
+/// Mette la voce `id` nel cassetto con queste persone (lo crea, col nome della conversazione, se manca).
+pub fn share_with(id: [u8; 16], with: &[String], name: &str, now: u64) -> bool {
+    let Some(mut v) = items() else { return false };
+    let mut want: Vec<String> = with.to_vec();
+    want.sort();
+    let mut r = rng();
+    let gid = match v.iter().find(|g| g.kind == Kind::Group && members(g) == want) {
+        Some(g) => g.id,
+        None => {
+            let mut gid = [0u8; 16];
+            r(&mut gid);
+            v.push(Item { kind: Kind::Group, id: gid, when: now, fields: alloc::vec![(Field::Title, name.into()), (Field::Notes, want.join("\n").into_bytes())] });
+            gid
+        }
+    };
+    let Some(it) = v.iter_mut().find(|i| i.id == id && i.kind != Kind::Gone) else { return false };
+    it.fields.retain(|f| f.0 != Field::Group);
+    it.fields.push((Field::Group, gid.to_vec()));
+    it.when = now;
+    save(&v, &mut r);
+    true
+}
+
+/// Dopo un salvataggio: per ogni membro dei cassetti, il cassetto (io compreso tra i membri) e le sue voci.
+pub fn take_shared(me: &str) -> Vec<(String, Vec<u8>)> {
+    let s = store();
+    if !core::mem::take(&mut s.shared) {
+        return Vec::new();
+    }
+    let v = items().unwrap_or_default();
+    let mut out = Vec::new();
+    for g in v.iter().filter(|g| g.kind == Kind::Group) {
+        let mut all = members(g);
+        let mut head = g.clone();
+        all.push(me.into());
+        all.sort();
+        head.fields.retain(|f| f.0 != Field::Notes);
+        head.fields.push((Field::Notes, all.join("\n").into_bytes()));
+        let mut pack = alloc::vec![head];
+        pack.extend(v.iter().filter(|i| i.get(Field::Group) == Some(&g.id[..])).cloned());
+        let b = vault::encode(&pack);
+        out.extend(members(g).into_iter().map(|m| (m, b.clone())));
+    }
+    out
+}
+
+/// Un cassetto arrivato da `from`. Entra solo se `from` ne è membro (anche nella mia copia, se c'è già);
+/// una voce del cassetto sostituisce solo una voce dello stesso cassetto, mai una mia privata.
+pub fn merge_shared(from: &str, me: &str, b: &[u8]) -> bool {
+    let (Some(mut v), Ok(t)) = (items(), vault::decode(b)) else { return false };
+    let Some(mut g) = t.iter().find(|g| g.kind == Kind::Group).cloned() else { return false };
+    let mut m = members(&g);
+    if !m.iter().any(|x| x == from) || v.iter().any(|i| i.id == g.id && (i.kind != Kind::Group || !members(i).iter().any(|x| x == from))) {
+        return false;
+    }
+    m.retain(|x| x != me);
+    g.fields.retain(|f| f.0 != Field::Notes);
+    g.fields.push((Field::Notes, m.join("\n").into_bytes()));
+    let before = v.clone();
+    let mut take = alloc::vec![g.clone()];
+    for i in t.into_iter().filter(|i| i.kind != Kind::Group && i.get(Field::Group) == Some(&g.id[..])) {
+        match v.iter().find(|x| x.id == i.id) {
+            Some(x) if x.get(Field::Group) != Some(&g.id[..]) => {}
+            _ => take.push(i),
+        }
+    }
+    vault::merge(&mut v, take);
+    if v == before {
+        return false;
+    }
+    save(&v, &mut rng());
+    true
+}
+
 pub fn take_change() -> Option<Vec<u8>> {
     let s = store();
     core::mem::take(&mut s.dirty).then(|| s.file.clone())
@@ -255,6 +350,24 @@ mod tests {
         open_home("ivan");
         assert_eq!((user(), items().unwrap().len(), take_migrated()), ("ivan", 3, true));
         assert!(vault::open(&[4; 32], &take_change().unwrap()).is_ok(), "sigillata con la chiave della casa");
+        // Cassetto condiviso: la voce poste.it va a «bob»; bob la cambia e torna; un estraneo no.
+        take_shared("io");
+        assert!(share_with([1; 16], &["bob".into()], "Famiglia", 50));
+        let out = take_shared("io");
+        assert_eq!((out.len(), out[0].0.as_str()), (1, "bob"));
+        let mut pack = vault::decode(&out[0].1).unwrap();
+        assert_eq!(members(&pack[0]), ["bob", "io"]);
+        pack[1].set(Field::Secret, b"nuova", 60);
+        let back = vault::encode(&pack);
+        assert!(!merge_shared("eva", "io", &back), "eva non è nel cassetto");
+        assert!(merge_shared("bob", "io", &back));
+        let v = items().unwrap();
+        assert_eq!(v.iter().find(|i| i.id == [1; 16]).unwrap().get(Field::Secret), Some(&b"nuova"[..]));
+        // Una voce mia privata non si tocca anche se bob ne manda una con lo stesso id nel cassetto.
+        pack[1].id = [2; 16];
+        pack[1].when = 99;
+        merge_shared("bob", "io", &vault::encode(&pack));
+        assert_eq!(wifi_password("Ufficio").as_deref(), Some("pw"));
     }
 }
 

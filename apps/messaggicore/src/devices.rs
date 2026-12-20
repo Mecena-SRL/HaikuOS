@@ -12,7 +12,7 @@ use cifra::{hex, unhex, Cassaforte};
 pub const HISTORY_PER_CHAT: usize = 30;
 pub const HISTORY_TOTAL: usize = 200;
 
-/// Messaggi di servizio fra dispositivi: `␄` + tipo (K collegamento, R pronto, I contatto, A annuncio, S copia, H storico, X revoca, P password).
+/// Messaggi di servizio fra dispositivi: `␄` + tipo (K collegamento, R pronto, I contatto, A annuncio, S copia, H storico, X revoca, P password, G cassetto condiviso).
 pub const DTAG: char = '\u{4}';
 
 impl Messaggi {
@@ -93,6 +93,18 @@ impl Messaggi {
         let text = alloc::format!("{DTAG}P{}", hex(items));
         let mut sent = false;
         for d in self.own_others() {
+            sent |= self.push_wire(&d, &text);
+        }
+        sent
+    }
+
+    /// Manda un cassetto condiviso di Password a un contatto (e ai suoi altri dispositivi).
+    pub fn send_shared(&mut self, peer: &str, items: &[u8]) -> bool {
+        let text = alloc::format!("{DTAG}G{}", hex(items));
+        let mut to = alloc::vec![peer.to_string()];
+        to.extend(self.alts.iter().filter(|a| a.0 == peer).map(|a| a.1.clone()));
+        let mut sent = false;
+        for d in to {
             sent |= self.push_wire(&d, &text);
         }
         sent
@@ -206,6 +218,13 @@ impl Messaggi {
             Some('P') if self.own_others().iter().any(|d| d == from) => {
                 let Some(b) = unhex(body) else { return false };
                 self.vault_in.push(b);
+                true
+            }
+            // Cassetto condiviso da un contatto (o da un suo dispositivo): conta la persona.
+            Some('G') => {
+                let who = self.alts.iter().find(|a| a.1 == from).map(|a| a.0.clone()).unwrap_or_else(|| from.to_string());
+                let Some(b) = unhex(body).filter(|_| self.chats.iter().any(|c| c.peer == who)) else { return false };
+                self.shared_in.push((who, b));
                 true
             }
             // Copia di un messaggio spedito da un mio altro dispositivo.

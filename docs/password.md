@@ -157,7 +157,16 @@ poi si potrà mandare solo ciò che è cambiato.
 (senza cronologia) come allegato `Password.hpw` nella conversazione Trama aperta, cifrata come ogni
 messaggio; gli SMS non la portano. Chi la riceve la trova in Password come voce nuova con un id nuovo
 (`password_dati::receive_shared`): una voce mandata da altri non può mai sostituire una delle mie.
-Non è ancora un «cassetto condiviso» che resta allineato: è una copia.
+È una copia; per tenerla allineata c'è il cassetto condiviso (sotto).
+
+**Cassetti condivisi (20/12/2026)**: ☰ «Condividi sempre con Messaggi…» (Conferma) mette la voce nel
+cassetto della conversazione Trama aperta (uno per gruppo di persone, nome della conversazione; voce
+`Kind::Group` con i membri). Dopo ogni salvataggio il cassetto riparte cifrato verso i membri (servizio
+`G` di Messaggi), chi riceve fonde come tra i propri dispositivi, quindi una modifica, anche
+un'eliminazione (la lapide tiene il cassetto), arriva a tutti. Regole: entra solo da un membro del
+cassetto; una voce del cassetto non può sostituire una voce privata. Mancano: togliere una persona
+(con cambio delle password, come fa 1Password), più cassetti per la stessa voce, un cassetto «Condivise»
+nella barra laterale (oggi lo dice la scheda: «cassetto condiviso …»).
 
 **Cassaforte nella casa (20/12/2026)**: all'accesso (casa aperta con la password dell'utente) chiave
 e voci stanno in `/Users/<nome>/Library/PasswordsKey` e `Passwords`, dentro la casa cifrata Kintsugi:

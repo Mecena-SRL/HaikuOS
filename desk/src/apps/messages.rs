@@ -266,6 +266,37 @@ impl App for Messages {
         for b in core::mem::take(&mut self.c.vault_in) {
             crate::password_dati::merge_in(&b);
         }
+        // Cassetti condivisi di Password: la voce scelta entra nel cassetto della conversazione Trama aperta;
+        // dopo ogni salvataggio i cassetti ripartono verso i membri; quelli arrivati si fondono.
+        if let Some(id) = crate::password_dati::take_group_req() {
+            match self.c.sel.and_then(|id| self.c.chats.iter().find(|c| c.id == id)).filter(|c| c.chan == Chan::Trama) {
+                Some(c) => {
+                    let with = if c.members.is_empty() { alloc::vec![c.peer.clone()] } else { c.members.clone() };
+                    let name = c.name.clone();
+                    crate::password_dati::share_with(id, &with, &name, super::passwords::unix(cx.time) * 1000);
+                    self.c.note = alloc::format!("Password condivisa con {name}: resta aggiornata per tutti");
+                    changed = true;
+                }
+                None => {
+                    crate::password_dati::want_group(id);
+                    let ask = "Scegli la conversazione Trama con cui condividere la password";
+                    changed |= self.c.note != ask;
+                    self.c.note = ask.into();
+                }
+            }
+        }
+        let me = self.c.vault.as_ref().map(|v| v.address()).unwrap_or_default();
+        if !me.is_empty() {
+            for (to, b) in crate::password_dati::take_shared(&me) {
+                self.c.send_shared(&to, &b);
+            }
+        }
+        for (from, b) in core::mem::take(&mut self.c.shared_in) {
+            if crate::password_dati::merge_shared(&from, &me, &b) {
+                self.c.note = "Un cassetto condiviso di Password è stato aggiornato".into();
+                changed = true;
+            }
+        }
         if let Some(m) = crate::messaggi_dati::take_sync_req() {
             self.c.sync_min = haiku_messaggi::finestre_clamp(m);
             crate::messaggi_dati::publish_sync(self.c.sync_min);

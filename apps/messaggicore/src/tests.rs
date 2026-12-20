@@ -609,6 +609,11 @@ fn due_dispositivi_una_persona() {
     deliver(&mut d, &mut [&mut m, &mut bob]);
     assert_eq!(m.vault_in, vec![b"voci di prova".to_vec()]);
     assert!(bob.vault_in.is_empty(), "le password non escono dai miei dispositivi");
+    // Cassetto condiviso: Bob lo manda ad Alice, arriva a tutti e due i suoi dispositivi col nome di Bob.
+    assert!(bob.send_shared(&alice, b"cassetto"));
+    deliver(&mut bob, &mut [&mut m, &mut d]);
+    let bob_a = bob.vault.as_ref().unwrap().address();
+    assert_eq!((m.shared_in.len(), d.shared_in.len(), m.shared_in[0].0 == bob_a), (1, 1, true));
     // Lo storico: un dispositivo collegato dopo riceve gli ultimi messaggi.
     let mut d2 = person(6);
     let inv2 = d2.invite().unwrap();
