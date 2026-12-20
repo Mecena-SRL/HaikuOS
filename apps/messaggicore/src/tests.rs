@@ -344,3 +344,32 @@ fn trama_diretta_dopo_il_primo_incontro() {
     // Un datagramma qualunque non fa niente.
     assert!(a.link_in(10, &[1, 2, 3]).is_empty());
 }
+
+#[test]
+fn finestre_impostazione_e_indirizzo() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    assert!(a.accept_invite(&b.invite().unwrap(), "Bob"));
+    let bb = b.vault.as_ref().unwrap().address();
+    assert_eq!(a.sync_min, 10);
+    a.menu(70);
+    assert_eq!(a.sync_min, 15);
+    a.go(&bb);
+    a.menu(71);
+    assert_eq!(a.window_of(a.cur().unwrap()), 5, "la chat ha la sua");
+    say(&mut a, "ciao");
+    a.seen_at(&bb, "203.0.113.7:51820", 30);
+    let w = a.next_window(&bb, 1000).unwrap();
+    assert!(w >= 1000 - 20);
+    // Con 5 e 30 ci si incontra ogni 30 minuti.
+    assert_eq!(w / 1800, haiku_trama::finestre::next(&a.vault.as_ref().unwrap().window_key(&bb).unwrap(), 5, 30, 1000) / 1800);
+    let s = a.save();
+    let mut a2 = app(800, 500);
+    a2.load(&s);
+    assert_eq!((a2.sync_min, a2.chats[0].endpoint.as_str(), a2.chats[0].window, a2.chats[0].peer_min), (15, "203.0.113.7:51820", 5, 30));
+    assert_eq!(a2.save(), s);
+    assert!(paint(&mut a2).len() > 100);
+    for k in 0..7 {
+        a.menu(70);
+        assert!(haiku_trama::finestre::INTERVALS.contains(&a.sync_min), "{k}");
+    }
+}

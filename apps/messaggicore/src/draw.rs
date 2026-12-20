@@ -226,6 +226,7 @@ impl Messaggi {
         if self.head_open {
             let lines = [
                 format!("Spariscono dopo: {}", timer_text(c.timer)),
+                if trama { format!("Finestra ogni {} min{}", self.window_of(c), if c.endpoint.is_empty() { "" } else { " · indirizzo noto" }) } else { String::new() },
                 format!("Bolle: {}", KINDS.iter().find(|k| k.0 == st.kind).map_or("", |k| k.1)),
                 format!("Cartella: {}", if c.folder == 0 { "nessuna" } else { self.folders.get(c.folder as usize - 1).map_or("", String::as_str) }),
                 if trama { format!("Numero di sicurezza: {}", if c.safety.is_empty() { "—" } else { &c.safety }) } else { "Gli SMS passano dall'operatore, in chiaro".into() },
@@ -349,6 +350,8 @@ impl Messaggi {
         item(o, 48, 0, "", "Coda sì/no");
         item(o, 49, 0, "", "Dove sta l'ora");
         item(o, 50, none, "", "Torna allo stile di tutti");
+        item(o, 70, 0, "", &format!("Trama si sincronizza ogni {} min", self.sync_min));
+        item(o, 71, none, "", "Finestra di questa chat: cambia");
         item(o, 51, 0, "", if self.sfondo { "Sfondo: spegni" } else { "Sfondo: accendi" });
         if self.narrow() && self.page && self.cur().is_some() {
             verb(o, 33, 0, 4, "Esc", "Indietro");
