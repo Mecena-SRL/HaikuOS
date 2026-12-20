@@ -520,6 +520,12 @@ fn main() {
         c.c.t.go(haiku_appunti::at(0, 0), false);
         c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | (-12i8 as u8 as u32));
         shot(&mut d, &dir, "appunti_immagini");
+        c.c.menu(28);
+        shot(&mut d, &dir, "appunti_modelli");
+        c.c.pick = None;
+        c.c.models = false;
+        c.c.from_model("Riunione");
+        shot(&mut d, &dir, "appunti_riunione");
         c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | 12);
         c.c.key(haiku_appunti::K_CTRL | 'd' as u32);
         type_in(&mut d, "Oggi ho provato [[Benvenuto in Appunti]] #diario");

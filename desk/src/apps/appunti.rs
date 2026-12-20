@@ -347,6 +347,7 @@ impl Appunti {
                 }
             }
             self.c.pick = Some(v);
+            self.c.models = false;
             self.sync();
         }
         if let Some(name) = self.c.want_open.take() {
