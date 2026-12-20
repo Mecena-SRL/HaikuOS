@@ -3,6 +3,7 @@
 //! sotto `/Volumes` quando il kernel lo fornisce. Albero e nomi: `docs/system-tree.md`.
 use crate::art::Scene;
 use crate::icons::Sym;
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -120,6 +121,9 @@ pub struct Fs {
     pub trash: Id,
     /// Istantanee e fotogrammi delle registrazioni dello schermo.
     pub captures: Vec<crate::paint::Bitmap>,
+    /// Dati dello scatto delle foto vere importate (`importa::import_photo`): una foto con `cap` > 0 che sta qui
+    /// non è una schermata.
+    pub meta: BTreeMap<Id, crate::importa::PhotoMeta>,
     /// Ultimi file aperti (più recenti in fondo).
     pub recents: Vec<Id>,
     /// Contatore di modifiche: le viste lo confrontano per aggiornarsi.
@@ -213,7 +217,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), gen: 0, seals: Vec::new() }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new() }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.

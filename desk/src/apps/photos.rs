@@ -4,7 +4,7 @@
 //! nella griglia con `ui::focus` (console e PSP senza puntatore).
 use crate::app::*;
 use crate::apps::fotocat::{self, Cat, CATS};
-use crate::fs::{date_of, Fs, Id, Kind, MONTHS_LONG};
+use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
@@ -119,12 +119,12 @@ fn media(fs: &Fs, src: Source, q: &str, now: u32, hide: &[Id]) -> Vec<Id> {
     if !q.is_empty() {
         v.retain(|&i| fotocat::matches(fs, i, q, now));
     }
-    v.sort_by_key(|&i| core::cmp::Reverse(fs.node(i).mtime));
+    v.sort_by_key(|&i| core::cmp::Reverse(fotocat::taken(fs, i)));
     v
 }
 
 fn month_key(fs: &Fs, id: Id) -> u32 {
-    let (_, m, y, _, _) = date_of(fs.node(id).mtime);
+    let (y, m, _, _, _) = fotocat::taken(fs, id);
     y * 12 + m
 }
 
@@ -638,7 +638,7 @@ impl Photos {
         let area = Rect::new(main.x + 20, main.y + 14 + cap, main.w - 40, main.h - 28 - cap - strip_h);
         if cap > 0 {
             let n = cx.fs.node(id);
-            let (dd, m, yy, _, _) = date_of(n.mtime);
+            let (yy, m, dd, _, _) = crate::apps::fotocat::taken(cx.fs, id);
             p.text_fit(main.x + 22, main.y + 14, th.fs, &n.name, rgb(0xFFFFFF), main.w / 2, Weight::Medium);
             let d = format!("{} {} {}", dd, MONTHS_LONG[m as usize], yy);
             let dw = p.text_w(th.fs_small, &d);
@@ -785,7 +785,7 @@ impl Photos {
     }
 }
 
-fn rotate(b: &Bitmap, q: u8) -> Bitmap {
+pub fn rotate(b: &Bitmap, q: u8) -> Bitmap {
     let (w, h) = (b.w, b.h);
     let (nw, nh) = if q % 2 == 1 { (h, w) } else { (w, h) };
     let mut o = Bitmap::new(nw, nh, 0);

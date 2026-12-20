@@ -2370,3 +2370,26 @@ fn il_menu_del_telefono_a_tasti_ha_le_app_base_e_una_cartella() {
     press(&mut d, Tasto::Cifra(3));
     assert_eq!(d.active_app(), Some(AppKind::Phone));
 }
+
+#[test]
+fn foto_vera_con_exif() {
+    use haiku_desk::apps::fotocat::{self, Cat};
+    use haiku_desk::importa::{import_photo, Refused};
+    let jpg = include_bytes!("../../prisma/tests/data/exif.jpg");
+    let mut fs = Fs::new();
+    let dir = fs.pictures;
+    let id = import_photo(&mut fs, dir, "IMG_0001.jpg", jpg, 10).expect("importata");
+    let m = &fs.meta[&id];
+    assert_eq!((m.make.as_str(), m.model.as_str()), ("Canon", "EOS 5D"));
+    assert_eq!(m.shot, Some((2024, 4, 6, 7, 8)));
+    assert_eq!(m.iso, Some(400));
+    assert!(m.gps.is_some());
+    assert_eq!(fotocat::taken(&fs, id), (2024, 4, 6, 7, 8));
+    assert!(!fotocat::is_screen(&fs, id));
+    assert!(fotocat::is_in(Cat::Places, &fs, id, 100));
+    assert!(fotocat::matches(&fs, id, "canon", 100));
+    let rows = fotocat::details(&fs, id, 100);
+    assert!(rows.iter().any(|(k, v)| *k == "Fotocamera" && v.contains("Canon")));
+    assert!(rows.iter().any(|(k, _)| *k == "Posizione"));
+    assert_eq!(import_photo(&mut fs, dir, "x.jpg", b"non una foto", 0), Err(Refused::Format));
+}

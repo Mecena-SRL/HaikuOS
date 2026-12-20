@@ -104,6 +104,13 @@ note delle foto (File › Informazioni → Cerca e Proprietà), senza riconoscim
 Non fatto, per un motivo: **EXIF vero** (la scrivania ha solo foto generate, nessun byte da leggere; `prisma::image::jpeg::exif` è pronto e
 si collega quando entrano file reali) e **condivisione Trama** (Messaggi non ha ancora gli allegati).
 
+**Quinto giro (20/12/2026): foto vere.** `desk/src/importa.rs`: `import_photo(fs, cartella, nome, byte, mtime)` legge JPEG/PNG/WebP con `prisma`
+(rifiuta ciò che non è immagine o supera 16 Mpx), ne ricava l'**EXIF** (fotocamera, scatto, esposizione, ISO, focale, GPS, altitudine →
+`Fs::meta`), la raddrizza secondo l'orientamento e ne tiene una copia a 1280 px per miniature e visore. Foto ordina e raggruppa per **data
+di scatto** (`fotocat::taken`), Cerca trova anche la fotocamera, Proprietà mostra Fotocamera/Scatto/Posizione/Altitudine, e la raccolta
+**Luoghi** riunisce le foto con GPS. La stessa funzione serve alla Fotocamera. Manca: la presa nel kernel che legge i file dal disco
+(come `kfs::carta_files`; il kernel x86 non compila in questo ambiente), nomi dei luoghi da coordinate, volti.
+
 Prima mano:
 
 Nella Foto di sistema (`desk/src/apps/photos.rs` + nuovo `fotocat.rs`), tutta la logica in interi e sui dati già noti:
