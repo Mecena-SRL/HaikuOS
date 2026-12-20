@@ -670,12 +670,14 @@ dependencies = [
  "haiku-studio",
  "haiku-trama",
  "haiku-updfetch",
+ "haiku-uvc",
  "haiku-virtio",
  "haiku-vram",
  "haiku-wg",
  "haiku-wifi",
  "kintsugi",
  "napoletane",
+ "prisma",
  "rustls",
  "rustls-rustcrypto",
  "sysapps",
@@ -845,6 +847,10 @@ dependencies = [
  "sha2 0.10.9",
  "web",
 ]
+
+[[package]]
+name = "haiku-uvc"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-virtio"

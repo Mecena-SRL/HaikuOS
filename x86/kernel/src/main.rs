@@ -46,6 +46,7 @@ mod vpn;
 mod trama_net;
 mod usbnet;
 mod usbhid;
+mod uvc;
 mod bce;
 mod xhci;
 mod nasd;

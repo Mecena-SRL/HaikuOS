@@ -100,6 +100,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
     haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
+    haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { accendi: crate::usbhid::cam_on, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps });
     d.power = Some(|r, t| {
         crate::kfs::tables_write(t.as_bytes());
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
