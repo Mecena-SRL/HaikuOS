@@ -15,6 +15,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
 /// Messaggi saltati che si tengono per chi arriva in disordine.
 pub mod finestre;
+pub mod pq;
 pub mod relay;
 pub mod tunnel;
 
@@ -32,7 +33,7 @@ pub enum Error {
     NoSendChain,
 }
 
-fn mac(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
+pub(crate) fn mac(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
     let mut m = <Blake2sMac256 as KeyInit>::new_from_slice(key).expect("chiave da 32 byte");
     for p in parts {
         Update::update(&mut m, p);
@@ -40,7 +41,7 @@ fn mac(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
     m.finalize_fixed().into()
 }
 
-fn dh(secret: &[u8; 32], public: &[u8; 32]) -> Result<[u8; 32], Error> {
+pub(crate) fn dh(secret: &[u8; 32], public: &[u8; 32]) -> Result<[u8; 32], Error> {
     let s = MontgomeryPoint(*public).mul_clamped(*secret).to_bytes();
     if s == [0; 32] { Err(Error::Message) } else { Ok(s) }
 }
@@ -72,6 +73,7 @@ impl Public {
 pub struct Identity {
     sign: SigningKey,
     agree: [u8; 32],
+    pq: (<ml_kem::MlKem768 as ml_kem::KemCore>::DecapsulationKey, <ml_kem::MlKem768 as ml_kem::KemCore>::EncapsulationKey),
 }
 
 impl Identity {
@@ -81,12 +83,18 @@ impl Identity {
     }
     /// Apre una busta sigillata per me (`seal_for`): chi la porta non sa da chi viene né cosa dice.
     pub fn open_sealed(&self, blob: &[u8]) -> Result<Vec<u8>, Error> {
-        let eph: [u8; 32] = blob.get(..32).and_then(|e| e.try_into().ok()).ok_or(Error::Message)?;
-        let k = mac(&dh(&self.agree, &eph)?, &[b"trama-sealed", &eph]);
-        open(&k, &eph, &[], &blob[32..])
+        match blob.first() {
+            Some(2) => pq::open_pq(self, blob),
+            Some(1) => {
+                let eph: [u8; 32] = blob.get(1..33).and_then(|e| e.try_into().ok()).ok_or(Error::Message)?;
+                let k = mac(&dh(&self.agree, &eph)?, &[b"trama-sealed", &eph]);
+                open(&k, &blob[..33], &[], &blob[33..])
+            }
+            _ => Err(Error::Message),
+        }
     }
     pub fn new(seed: [u8; 32]) -> Identity {
-        Identity { sign: SigningKey::from_bytes(&mac(&seed, &[b"sign"])), agree: mac(&seed, &[b"agree"]) }
+        Identity { sign: SigningKey::from_bytes(&mac(&seed, &[b"sign"])), agree: mac(&seed, &[b"agree"]), pq: pq::keypair(&seed) }
     }
     pub fn public(&self) -> Public {
         Public { sign: self.sign.verifying_key().to_bytes(), agree: public_key(&self.agree) }
@@ -97,7 +105,7 @@ impl Identity {
 /// fresca `eph` (mai riusata). Dentro ci può stare anche chi scrive: fuori non si vede.
 pub fn seal_for(to_agree: &[u8; 32], eph: &[u8; 32], pt: &[u8]) -> Result<Vec<u8>, Error> {
     let k = mac(&dh(eph, to_agree)?, &[b"trama-sealed", &public_key(eph)]);
-    Ok(seal(&k, &public_key(eph), &[], pt))
+    Ok(seal(&k, &[&[1u8][..], &public_key(eph)].concat(), &[], pt))
 }
 
 /// Prechiave firmata che si lascia sulla cassetta per chi vuole iniziare una conversazione.
@@ -179,14 +187,14 @@ fn kdf_ck(ck: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     (mac(ck, &[&[2]]), mac(ck, &[&[1]]))
 }
 
-fn seal(mk: &[u8; 32], header: &[u8], ad: &[u8], pt: &[u8]) -> Vec<u8> {
+pub(crate) fn seal(mk: &[u8; 32], header: &[u8], ad: &[u8], pt: &[u8]) -> Vec<u8> {
     let c = ChaCha20Poly1305::new(Key::from_slice(mk));
     let mut out = header.to_vec();
     out.extend(c.encrypt(Nonce::from_slice(&[0; 12]), chacha20poly1305::aead::Payload { msg: pt, aad: &[ad, header].concat() }).expect("cifratura"));
     out
 }
 
-fn open(mk: &[u8; 32], header: &[u8], ad: &[u8], ct: &[u8]) -> Result<Vec<u8>, Error> {
+pub(crate) fn open(mk: &[u8; 32], header: &[u8], ad: &[u8], ct: &[u8]) -> Result<Vec<u8>, Error> {
     let c = ChaCha20Poly1305::new(Key::from_slice(mk));
     c.decrypt(Nonce::from_slice(&[0; 12]), chacha20poly1305::aead::Payload { msg: ct, aad: &[ad, header].concat() }).map_err(|_| Error::Message)
 }
