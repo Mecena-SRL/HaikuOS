@@ -50,6 +50,28 @@ pub(crate) fn circle(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
     o.extend_from_slice(&[r.clamp(1, 255) as u8, c]);
 }
 
+/// Valore a schermo; i numeri all'italiana (1.234,5), al più due decimali.
+pub(crate) fn numero(v: &Val) -> String {
+    let Val::Num(n) = v else { return v.show() };
+    let c = (n.abs() * 100.0 + 0.5) as u64;
+    let (int, dec) = (c / 100, c % 100);
+    let mut s = String::new();
+    for (k, ch) in format!("{int}").chars().rev().enumerate() {
+        if k > 0 && k % 3 == 0 {
+            s.push('.');
+        }
+        s.push(ch);
+    }
+    let mut s: String = s.chars().rev().collect();
+    if *n < 0.0 && c > 0 {
+        s.insert(0, '-');
+    }
+    if dec > 0 {
+        s.push_str(&format!(",{:02}", dec).trim_end_matches('0'));
+    }
+    s
+}
+
 /// Testo dell'utente: mai tradotto (bit 2), tagliato coi puntini in `w` (bit 3).
 pub(crate) fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, bold: bool, s: &str) {
     label(o, x, y, w, fs as u8, c, 4 | if w > 0 { 8 } else { 0 } | bold as u8, s);
@@ -662,7 +684,7 @@ impl Appunti {
                 circle(o, x + fs / 2, y + fs / 2 + 1, fs / 2, if b { ACCENT } else { TEXT3 });
                 circle(o, x + fs / 2, y + fs / 2 + 1, if b { 2 } else { fs / 2 - 2 }, WINDOW);
             }
-            Some(v) => user(o, x, y, w, fs, if title { TEXT } else { TEXT2 }, title, &v.show()),
+            Some(v) => user(o, x, y, w, fs, if title { TEXT } else { TEXT2 }, title, &numero(&v)),
             None => {}
         }
     }
@@ -735,7 +757,7 @@ impl Appunti {
                             circle(o, x + 14, y + rh / 2, 3, [ACCENT, 17, GOOD, YELLOW][gi % 4]);
                             user(o, x + 26, ty, name_w - 36, fs, TEXT, true, &title(self, i));
                             for (k, c) in cols.iter().enumerate() {
-                                let f = self.vault.notes[i].field(c);
+                                let f = v.value(&self.vault.notes[i], c);
                                 self.cell(o, x + name_w + k as i32 * cw + 10, ty, cw - 20, fs, f, false);
                             }
                         }
@@ -744,6 +766,33 @@ impl Appunti {
                         self.hits.push(([x, y, w, rh], Hit::Note(j)));
                         y += rh;
                     }
+                }
+                // Totali in fondo (`calc`): sotto la loro colonna, gli altri sotto il nome.
+                let tot = v.totals(&self.vault, &all);
+                if !tot.is_empty() {
+                    rect(o, [x, y + 2, w, rh], 6, SIDEBAR);
+                    let ty = y + 2 + (rh - fs * 5 / 4) / 2;
+                    let mut left = Vec::new();
+                    for (f, k, val) in &tot {
+                        let name = match f.as_str() {
+                            "sum" => "Somma",
+                            "avg" => "Media",
+                            "min" => "Minimo",
+                            "max" => "Massimo",
+                            "count" => "Note",
+                            _ => f.as_str(),
+                        };
+                        // La somma è il totale: solo il numero; le altre col loro nome.
+                        let t = if f == "sum" { numero(val) } else { format!("{name} {}", numero(val)) };
+                        match cols.iter().position(|c| c == k) {
+                            Some(c) => user(o, x + name_w + c as i32 * cw + 10, ty, cw - 20, fs, TEXT, true, &t),
+                            None if f == "count" => left.insert(0, format!("{} note", numero(val))),
+                            None => left.push(format!("{t} ({k})")),
+                        }
+                    }
+                    left.insert(0, String::from("Totali"));
+                    user(o, x + 26, ty, name_w - 36, fs, TEXT2, true, &left.join(" · "));
+                    y += rh + 2;
                 }
                 y + fs
             }
@@ -769,7 +818,7 @@ impl Appunti {
                     for &i in &g.1 {
                         let e = &self.vault.notes[i];
                         let tasks = e.note.tasks();
-                        let extra: Vec<Option<Val>> = cols.iter().map(|c| e.field(c)).filter(Option::is_some).collect();
+                        let extra: Vec<Option<Val>> = cols.iter().map(|c| v.value(e, c)).filter(Option::is_some).collect();
                         let ch = fs * 2 + 10 + extra.len() as i32 * (fs + 8) + if tasks.is_empty() { 0 } else { fs + 6 };
                         let card = [cx + 8, cy, cw - 16, ch];
                         let j = at_note(self, i);
@@ -833,7 +882,7 @@ impl Appunti {
                     let snip = e.note.blocks.iter().find(|b| matches!(b.kind, BK::P | BK::Item(..))).map(Block::text).unwrap_or_default();
                     user(o, cx + 12, cy + fs * 2 + 12, cw - 24, fs - 1, TEXT2, false, &snip);
                     if let Some(c) = cols.first() {
-                        let f = e.field(c);
+                        let f = v.value(e, c);
                         self.cell(o, cx + 12, cy + fs * 4 + 4, cw - 24, fs - 1, f, false);
                     }
                     let j = at_note(self, i);
@@ -847,7 +896,7 @@ impl Appunti {
                     let ty = y + (rh - fs * 5 / 4) / 2;
                     circle(o, x + 6, y + rh / 2, 3, ACCENT);
                     user(o, x + 18, ty, w / 2, fs + 1, TEXT, false, &title(self, i));
-                    let f = cols.first().and_then(|c| self.vault.notes[i].field(c));
+                    let f = cols.first().and_then(|c| v.value(&self.vault.notes[i], c));
                     if let Some(f) = f {
                         label(o, x + w / 2, ty, w / 2, fs as u8, TEXT3, 2 | 4 | 8, &f.show());
                     }

@@ -170,5 +170,11 @@ blocchi di `haiku_md` (resta sua solo la parte delle note `[^1]`, tolto il vecch
 impagina i `.md` dal cuore (`desk/src/apps/pagine.rs::markdown`: titoli, codice, voci, tabelle, niente
 testata).
 
-Prossimi: formule nelle viste (da Griglia); cifratura
+**Calcoli nelle viste (20/12/2026)**: `formula: resta = budget - speso; …` (più, meno, per, diviso,
+parentesi, numeri, campi; anche formule su formule, quelle che girano in tondo non danno niente) e
+`calc: sum(budget), avg(x), min(x), max(x), count`. Le formule valgono come campi in `where`, `sort`,
+`group` e `show`; i totali vanno in una riga in fondo alla tabella, sotto la loro colonna. Numeri
+all'italiana a schermo (1.234,5). Esempio nella «Lavagna dei progetti».
+
+Prossimi: cifratura
 per nota e Trama.
