@@ -480,6 +480,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-pkg"
+version = "0.1.0"
+dependencies = [
+ "ed25519-compact",
+ "haiku-caps",
+ "haiku-pkg",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "haiku-setup"
 version = "0.1.0"
 dependencies = [

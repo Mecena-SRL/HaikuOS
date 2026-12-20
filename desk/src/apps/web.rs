@@ -201,8 +201,18 @@ struct Find {
     r: [Rect; 4],
 }
 
+/// Foglio Protezione sotto il lucchetto: aperto o no, rettangolo del foglio e delle tre righe.
+#[derive(Default)]
+struct Shield {
+    open: bool,
+    r: Rect,
+    rows: [Rect; 3],
+    lock: Rect,
+}
+
 pub struct Web {
     pub b: Browser,
+    shield: Shield,
     client: Client<Net>,
     bar: Bar,
     find: Option<Find>,
@@ -255,6 +265,7 @@ impl Web {
         let mut w = Web {
             b,
             client: Client::new(Net).with_policies(),
+            shield: Shield::default(),
             bar: Bar::default(),
             find: None,
             shot: Bitmap::default(),
@@ -502,6 +513,43 @@ impl Web {
         };
     }
 
+    /// Foglio Protezione: cifratura della connessione, blocco, script e cookie (tavola 02).
+    fn draw_shield(&mut self, cx: &mut Ctx, p: &mut Painter, th: &Theme) {
+        if !self.shield.open || self.view() != View::Page {
+            self.shield.open = false;
+            return;
+        }
+        let b = self.bar.r;
+        let w = 320.min(b.w);
+        let r = Rect::new(b.x, b.b() + 6, w, 52 + 3 * 46 + 12);
+        p.shadow(r, 10, 18, 6, fade(th.text, 60));
+        p.rrect(r, 10, th.window);
+        p.stroke(r, 10, 1, th.sep);
+        let (sec, host) = self.b.tab().current().map_or((Security::Internal, ""), |e| (e.security, host(&e.url)));
+        p.text(r.x + 16, r.y + 10, th.fs, host, th.text);
+        let col = if sec.warn() { th.red } else { th.text2 };
+        p.text(r.x + 16, r.y + 12 + th.fs * 5 / 4, th.fs_small, tr(sec.label()), col);
+        let n = self.b.blocker.as_ref().map_or(0, |b| b.blocked);
+        let rows: [(&str, String, bool); 3] = [
+            (say("Pubblicità e traccianti", "Ads and trackers"), format!("{n} {}", say("bloccati", "blocked")), self.b.blocker.is_some()),
+            (say("Script delle pagine", "Page scripts"), String::from(if self.b.scripts { say("Accesi", "On") } else { say("Spenti", "Off") }), self.b.scripts),
+            (say("Cookie dei siti", "Site cookies"), String::from(if self.b.tab().private { say("Scheda privata", "Private tab") } else { say("Cancella", "Clear") }), false),
+        ];
+        for (i, (t, sub, on)) in rows.iter().enumerate() {
+            let rr = Rect::new(r.x + 8, r.y + 52 + i as i32 * 46, r.w - 16, 44);
+            self.shield.rows[i] = rr;
+            p.fill(Rect::new(rr.x + 8, rr.y, rr.w - 16, 1), th.sep);
+            p.text(rr.x + 8, rr.y + 6, th.fs, t, th.text);
+            p.text(rr.x + 8, rr.y + 8 + th.fs * 5 / 4, th.fs_small, sub, th.text3);
+            if i < 2 {
+                ui::toggle(p, Rect::new(rr.r() - 46, rr.y, 34, rr.h), *on, th);
+            } else {
+                ui::icon_button(p, cx.icons, Rect::new(rr.r() - 40, rr.y + 6, 32, 32), Sym::Trash, false, th);
+            }
+        }
+        self.shield.r = r;
+    }
+
     fn draw_bar(&mut self, cx: &mut Ctx, p: &mut Painter, focus: bool) {
         let (th, f, on) = (cx.th, self.bar.r, self.bar.on);
         let page = self.view() == View::Page && self.pending.is_none();
@@ -518,6 +566,7 @@ impl Web {
         };
         let k = f.h / 2;
         draw_sym(p, cx.icons, sym, Rect::new(f.x + 10, f.y + (f.h - k) / 2, k, k), col);
+        self.shield.lock = if page && !on { Rect::new(f.x, f.y, k + 20, f.h) } else { Rect::default() };
         self.bar.star = if page && !on { Rect::new(f.r() - f.h, f.y, f.h, f.h) } else { Rect::default() };
         let (tx, ty) = (f.x + 18 + k, f.y + (f.h - th.fs * 5 / 4) / 2);
         let tw = if self.bar.star.w > 0 { self.bar.star.x } else { f.r() - 8 } - tx;
@@ -1013,6 +1062,7 @@ impl App for Web {
         if let Some(t) = &self.toast {
             self.toast_r = ui::toast(p, body, t.0, th);
         }
+        self.draw_shield(cx, p, th);
         if let Some(pd) = self.pending.as_mut().filter(|pd| pd.1 == 1) {
             pd.1 = 2;
         }
@@ -1020,6 +1070,23 @@ impl App for Web {
     }
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
+        if self.shield.open {
+            let hit = self.shield.rows.iter().position(|r| r.contains(x, y));
+            if let (true, Some(i)) = (self.shield.r.contains(x, y), hit) {
+                self.menu(cx, [BLOCK, SCRIPTS, COOKIES][i]);
+                return;
+            }
+            let inside = self.shield.r.contains(x, y);
+            self.shield.open = inside;
+            if inside || !self.shield.lock.contains(x, y) {
+                return;
+            }
+            return;
+        }
+        if self.shield.lock.contains(x, y) {
+            self.shield.open = true;
+            return;
+        }
         if self.toast.is_some() && self.toast_r.contains(x, y) {
             return self.undo(cx);
         }
