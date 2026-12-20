@@ -157,3 +157,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR miniatura nella bolla: `Msg.att`, `att_key`, `Messaggi::have/slots` (la scrivania disegna l’immagine dove il cuore riserva il posto, senza nuovo comando).
 - PR foto a tasti: Tastierino: cifre non scrivono nella ricerca, OK nel visore = preferito; scena preview tastierino_foto.
 - browser JS+DOM: web/src/js/dom.rs, Browser::scripts/console
+- browser Lettura/private/route: web/src/reader.rs, Tab::reader/private/route, Connector::connect_via

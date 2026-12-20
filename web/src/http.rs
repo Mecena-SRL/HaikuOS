@@ -459,6 +459,12 @@ pub trait Stream {
 /// e restituire [`HttpError::Certificate`] se la verifica fallisce.
 pub trait Connector {
     fn connect(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError>;
+    /// Come `connect`, ma su un percorso scelto dalla scheda (0 = diretto, altri = una VPN del
+    /// sistema). I connettori che non hanno percorsi alternativi non devono fare nulla.
+    fn connect_via(&mut self, route: u32, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
+        let _ = route;
+        self.connect(host, port, tls)
+    }
 }
 
 struct Pooled {
@@ -483,6 +489,8 @@ pub struct Client<C: Connector> {
     pub now: u64,
     /// Contesto delle richieste (stesso sito, navigazione da altro sito, sotto-risorsa).
     pub context: crate::net::Context,
+    /// Percorso di rete delle richieste (vedi [`Connector::connect_via`]).
+    pub route: u32,
 }
 
 impl<C: Connector> Client<C> {
@@ -497,6 +505,7 @@ impl<C: Connector> Client<C> {
             cache: None,
             now: 0,
             context: crate::net::Context::SameSite,
+            route: 0,
         }
     }
 
@@ -636,7 +645,7 @@ impl<C: Connector> Client<C> {
         let tls = req.url.scheme() == "https";
         let host = req.url.host_str();
         let port = req.url.port_or_default().unwrap_or(if tls { 443 } else { 80 });
-        let key = alloc::format!("{}://{}:{}", req.url.scheme(), host, port);
+        let key = alloc::format!("{}:{}://{}:{}", self.route, req.url.scheme(), host, port);
         let bytes = req.serialize();
         let head = req.method == "HEAD";
 
@@ -654,7 +663,7 @@ impl<C: Connector> Client<C> {
             Some(crate::url::Host::Ipv6(_)) => host.trim_matches(|c| c == '[' || c == ']').to_string(),
             _ => host.clone(),
         };
-        let stream = self.connector.connect(&host_for_connect, port, tls)?;
+        let stream = self.connector.connect_via(self.route, &host_for_connect, port, tls)?;
         self.connections_opened += 1;
         let conn = Pooled { key, stream, leftover: Vec::new() };
         self.run(conn, &bytes, head).map_err(|(e, _)| e)

@@ -206,3 +206,20 @@ fn script_eseguiti_e_pagina_aggiornata() {
     go(&mut b2, &mut c, "https://script.test");
     assert!(b2.tab().current().unwrap().source.contains("<p id=p>x</p>") || b2.tab().current().unwrap().source.contains("x</p>"));
 }
+
+#[test]
+fn lettura_schede_private_e_percorso() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://sicuro.test");
+    assert!(!b.toggle_reader(&M), "una pagina di una riga non ha testo da leggere");
+    // scheda privata: la cronologia non cresce e il percorso passa al connettore
+    let n = b.history.len();
+    let i = b.new_private_tab();
+    b.tabs[i].route = 7;
+    go(&mut b, &mut c, "https://sicuro.test/due");
+    assert_eq!(b.history.len(), n);
+    assert_eq!(c.route, 7);
+    b.close_tab(i);
+    assert!(b.private_cookies.is_none());
+}
