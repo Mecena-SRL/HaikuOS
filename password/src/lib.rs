@@ -10,3 +10,4 @@ pub mod vault;
 
 /// Casualità fornita dal chiamante (RNG del kernel).
 pub type Rand<'a> = &'a mut dyn FnMut(&mut [u8]);
+pub mod csv;
