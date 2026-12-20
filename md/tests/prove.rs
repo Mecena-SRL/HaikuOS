@@ -152,3 +152,30 @@ fn non_si_rompe() {
         }
     }
 }
+
+#[test]
+fn lavagna_json_canvas() {
+    use haiku_md::canvas::*;
+    // Come lo scrive Obsidian, con un campo che non conosciamo e un'escape.
+    let src = r##"{"nodes":[{"id":"a1","type":"text","text":"# Idea\nprova \"virgolette\" \u00e8","x":-40,"y":20,"width":250,"height":60,"color":"4"},
+      {"id":"b2","type":"file","file":"Progetti/Alba.md","x":300,"y":0,"width":400,"height":400,"styleAttributes":{}},
+      {"id":"g","type":"group","label":"Gruppo","x":-100,"y":-100,"width":900,"height":600}],
+      "edges":[{"id":"e","fromNode":"a1","fromSide":"right","toNode":"b2","toSide":"left","label":"porta a"}]}"##;
+    let c = Canvas::parse(src);
+    assert_eq!(c.nodes.len(), 3);
+    assert_eq!(c.nodes[0].text, "# Idea\nprova \"virgolette\" è");
+    assert_eq!((c.nodes[0].x, c.nodes[0].w, c.nodes[0].color.as_str()), (-40, 250, "4"));
+    assert_eq!(c.nodes[1].kind, NodeKind::File);
+    assert_eq!(c.edges[0].label, "porta a");
+    // Riscritto e riletto: uguale (i gruppi vanno in testa).
+    let mut again = Canvas::parse(&c.write());
+    again.nodes.rotate_left(1);
+    assert_eq!(again, c);
+    let mut c = c;
+    assert!(c.link("b2", "a1"));
+    assert!(!c.link("b2", "a1"));
+    c.remove(0);
+    assert!(c.edges.is_empty());
+    assert_eq!(Canvas::parse("non è json"), Canvas::default());
+    assert_eq!(Canvas::parse("{\"nodes\":[{\"id\":"), Canvas::default());
+}

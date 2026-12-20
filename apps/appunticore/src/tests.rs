@@ -181,3 +181,60 @@ fn carte_trascinate_cambiano_il_campo() {
     a.key(K_RELEASE | k(card[0] + 10, card[1] + 10));
     assert_eq!(a.cur, Some(0));
 }
+
+#[test]
+fn lavagna_libera() {
+    let mut n = notes();
+    n.push(("Idee.canvas".to_string(), r#"{"nodes":[{"id":"a","type":"text","text":"Uno","x":0,"y":0,"width":200,"height":100},{"id":"b","type":"text","text":"Due","x":400,"y":0,"width":200,"height":100},{"id":"c","type":"file","file":"Progetto Alba.md","x":0,"y":300,"width":260,"height":150}],"edges":[]}"#.to_string()));
+    let mut a = Appunti::new(n, "2026-12-20");
+    a.give(0, &[2048; SLOTS]);
+    a.give(1, &[2048; SLOTS]);
+    a.key(K_SYS | 1000 << 12 | 700);
+    a.open(3);
+    assert!(a.status().starts_with("3 schede"));
+    let mut o = Vec::new();
+    let k = |x: i32, y: i32| (x as u32) << 12 | y as u32;
+    let at_node = |a: &mut Appunti, o: &mut Vec<u8>, i: usize| {
+        a.paint(o);
+        let r = a.hits.iter().find(|h| h.1 == Hit::BNode(i)).unwrap().0;
+        (r[0] + 20, r[1] + 20)
+    };
+    // Clic sceglie, secondo clic scrive; Esc chiude e il file cambia.
+    let (x, y) = at_node(&mut a, &mut o, 0);
+    for _ in 0..2 {
+        a.key(K_CLICK | k(x, y));
+        a.key(K_RELEASE | k(x, y));
+    }
+    typ(&mut a, " e mezzo");
+    a.key(27);
+    assert!(a.notes[3].1.contains("\"text\":\"Uno e mezzo\""), "{}", a.notes[3].1);
+    // Trascinata più in là.
+    let (x, y) = at_node(&mut a, &mut o, 1);
+    a.key(K_CLICK | k(x, y));
+    a.key(K_CLICK | K_SHIFT | k(x + 50, y + 10));
+    a.key(K_RELEASE | k(x + 50, y + 10));
+    let c = haiku_md::canvas::Canvas::parse(&a.notes[3].1);
+    assert!(c.nodes[1].x > 400 && c.nodes[1].y > 0, "{}", a.notes[3].1);
+    // Dal pallino della scelta alla terza: freccia.
+    a.paint(&mut o);
+    let h = a.hits.iter().find(|h| h.1 == Hit::BHandle(1)).unwrap().0;
+    let (tx, ty) = at_node(&mut a, &mut o, 2);
+    a.key(K_CLICK | k(h[0] + 12, h[1] + 12));
+    a.key(K_CLICK | K_SHIFT | k(tx, ty));
+    a.paint(&mut o);
+    a.key(K_RELEASE | k(tx, ty));
+    assert!(a.notes[3].1.contains("\"fromNode\":\"b\",\"toNode\":\"c\""), "{}", a.notes[3].1);
+    // Canc la toglie con la freccia; la nota sulla lavagna si apre col secondo clic.
+    a.key(haiku_testo::K_DEL);
+    assert!(!a.notes[3].1.contains("\"b\""));
+    let (x, y) = at_node(&mut a, &mut o, 1);
+    for _ in 0..2 {
+        a.key(K_CLICK | k(x, y));
+        a.key(K_RELEASE | k(x, y));
+    }
+    assert_eq!(a.cur, Some(0));
+    assert!(a.board.is_none());
+    // Nuova lavagna dal ☰.
+    a.menu(8);
+    assert!(a.notes[a.cur.unwrap()].0 == "Lavagna.canvas" && a.is_board());
+}

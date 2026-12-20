@@ -152,6 +152,12 @@ la nota cambia il campo di `group` nella sua testata (`props::set`) e si salva. 
 apre. `group: stato: da fare, in corso, fatto` fissa le colonne (anche vuote) e il loro ordine. Il
 rilascio arriva all'app come `K_RELEASE` (`K_CLICK | K_ALT`).
 
-Prossimi: lavagna infinita
-(JSON Canvas), grafo; Anteprima e Biblioteca passano a `md`; formule nelle viste (da Griglia); cifratura
+**Lavagna libera (20/12/2026)**: i file `.canvas` (JSON Canvas 1.0, come Obsidian; `md::canvas` legge e
+riscrive, i campi sconosciuti si perdono) si aprono in Appunti. Schede di testo Markdown, note (`file`),
+siti e gruppi su un piano a puntini; frecce a gomito con etichetta. Clic sceglie, secondo clic scrive la
+scheda (o apre la nota), trascinare sposta, dal pallino a destra si tira una freccia, sul fondo si scorre;
+Canc toglie, frecce spostano, Ctrl+più/meno zoom (all'apertura si adatta per vedere tutto). Barra:
+«+ Scheda», «+ Nota», zoom. ☰ «Nuova lavagna». Esempio «Idee per Alba.canvas». Su disco come i `.md`.
+
+Prossimi: grafo delle note; Anteprima e Biblioteca passano a `md`; formule nelle viste (da Griglia); cifratura
 per nota e Trama.

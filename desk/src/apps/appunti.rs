@@ -25,7 +25,7 @@ pub struct Appunti {
     d: iso::Decl,
 }
 
-/// Note `.md` sotto `dir`, col percorso relativo senza `.md`.
+/// Note `.md` e lavagne `.canvas` sotto `dir`, col percorso relativo senza `.md`.
 fn collect(fs: &Fs, dir: Id, pre: &str, out: &mut Vec<(String, String, Id)>) {
     for c in fs.children(dir) {
         let n = fs.node(c);
@@ -33,8 +33,12 @@ fn collect(fs: &Fs, dir: Id, pre: &str, out: &mut Vec<(String, String, Id)>) {
             if !n.name.starts_with('.') {
                 collect(fs, c, &format!("{pre}{}/", n.name), out);
             }
-        } else if let (Some(base), Kind::Text(t)) = (n.name.strip_suffix(".md"), &n.kind) {
-            out.push((format!("{pre}{base}"), t.clone(), c));
+        } else if let Kind::Text(t) = &n.kind {
+            // Note senza `.md`; le lavagne tengono `.canvas`.
+            let name = n.name.strip_suffix(".md").or(n.name.ends_with(".canvas").then_some(n.name.as_str()));
+            if let Some(base) = name {
+                out.push((format!("{pre}{base}"), t.clone(), c));
+            }
         }
     }
 }
@@ -72,7 +76,8 @@ impl Appunti {
                             None => cx.fs.mkdir(dir, part, cx.now_min),
                         };
                     }
-                    let name = cx.fs.free_name(dir, &format!("{base}.md"));
+                    let file = if base.ends_with(".canvas") { String::from(base) } else { format!("{base}.md") };
+                    let name = cx.fs.free_name(dir, &file);
                     let f = cx.fs.add(dir, &name, Kind::Text(String::new()), 0, cx.now_min);
                     self.files[i] = Some(f);
                     f
@@ -108,7 +113,7 @@ impl App for Appunti {
         AppKind::Notes
     }
     fn title(&self, _fs: &Fs) -> String {
-        self.c.cur.map_or_else(|| "Appunti".into(), |i| String::from(self.c.notes[i].0.rsplit('/').next().unwrap_or("")))
+        self.c.cur.map_or_else(|| "Appunti".into(), |i| String::from(self.c.notes[i].0.rsplit('/').next().unwrap_or("").trim_end_matches(".canvas")))
     }
     fn size(&self) -> (i32, i32) {
         (1100, 700)

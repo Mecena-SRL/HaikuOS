@@ -476,7 +476,7 @@ fn carta_name(name: &str) -> bool {
         && !name.starts_with('.')
         && !name.contains(['/', '\\'])
         && !name.chars().any(char::is_control)
-        && [".hdoc", ".txt", ".md", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
+        && [".hdoc", ".txt", ".md", ".canvas", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
 }
 
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.

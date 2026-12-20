@@ -7,6 +7,7 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+mod board;
 mod draw;
 #[cfg(test)]
 mod tests;
@@ -63,6 +64,12 @@ pub(crate) enum Hit {
     Card(usize),
     /// Colonna della lavagna: campo e valore che prende la carta lasciata qui.
     Column(String, String),
+    /// Lavagna libera: scheda, pallino per collegare, fondo, barra, nota da aggiungere.
+    BNode(usize),
+    BHandle(usize),
+    BBack,
+    BTool(board::Tool),
+    BPick(usize),
 }
 
 /// Il dito o il tasto si alza (dopo `K_CLICK` e i trascinamenti con `K_SHIFT`).
@@ -130,6 +137,8 @@ pub struct Appunti {
     /// Menu `/` aperto: dove sta la `/` e la voce scelta.
     pub(crate) slash: Option<(Pos, usize)>,
     pub(crate) grab: Option<Grab>,
+    /// Lavagna libera aperta (nota `.canvas`).
+    pub(crate) board: Option<board::Board>,
 }
 
 impl Appunti {
@@ -157,6 +166,7 @@ impl Appunti {
             focus: false,
             slash: None,
             grab: None,
+            board: None,
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -195,7 +205,8 @@ impl Appunti {
     fn reindex(&mut self) {
         self.vault = Vault::default();
         for (p, s) in &self.notes {
-            self.vault.add(p, s);
+            // Le lavagne entrano col nome (elenco, collegamenti), senza testo.
+            self.vault.add(p, if p.ends_with(".canvas") { "" } else { s });
         }
     }
 
@@ -238,11 +249,13 @@ impl Appunti {
         }
         self.cur = Some(i);
         let m = self.t.m;
-        self.t = Testo::new(&self.notes[i].1, "nota.md");
+        let board = self.notes[i].0.ends_with(".canvas");
+        self.board = board.then(|| board::Board::new(&self.notes[i].1));
+        self.t = Testo::new(if board { "" } else { &self.notes[i].1 }, "nota.md");
         self.t.resize(m);
         // Il cursore in fondo alla testata e al primo titolo: si scrive subito sotto.
         let n = haiku_md::parse(&self.notes[i].1);
-        let row = n.blocks.first().filter(|b| matches!(b.kind, BK::H(_))).map_or(0, |b| self.notes[i].1[..b.at.start].matches('\n').count());
+        let row = if board { 0 } else { n.blocks.first().filter(|b| matches!(b.kind, BK::H(_))).map_or(0, |b| self.notes[i].1[..b.at.start].matches('\n').count()) };
         self.t.go(at(row, self.t.lines[row].chars().count()), false);
         self.seen = u32::MAX;
         self.scroll[1] = 0;
@@ -258,6 +271,9 @@ impl Appunti {
             return;
         }
         self.seen = self.t.ver;
+        if self.is_board() {
+            return self.board_save();
+        }
         let Some(i) = self.cur else { return };
         let s = self.t.text();
         if s != self.notes[i].1 {
@@ -525,6 +541,9 @@ impl Appunti {
                 return r;
             }
         }
+        if let Some(r) = self.board_key(b, ctrl) {
+            return r;
+        }
         match b {
             _ if ctrl && ch == '.' => self.focus = !self.focus,
             27 if self.focus => self.focus = false,
@@ -563,6 +582,7 @@ impl Appunti {
             5 => return self.toggle_row(self.t.cur.row),
             6 => self.page_note = false,
             7 => self.focus = !self.focus,
+            8 => self.new_board(),
             10..=12 => return self.t.key(K_CTRL | ['z', 'y', 'a'][id as usize - 10] as u32).is_some(),
             _ => return false,
         }
@@ -588,6 +608,9 @@ impl Appunti {
     }
 
     fn click(&mut self, x: i32, y: i32, extend: bool, release: bool) -> bool {
+        if let Some(r) = self.board_click(x, y, extend, release) {
+            return r;
+        }
         let inside = |r: &[i32; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
         // Carta presa: si sposta col puntatore; lasciata su una colonna cambia campo, ferma si apre.
         if let Some(g) = &mut self.grab {
@@ -619,6 +642,9 @@ impl Appunti {
             self.slash_put(k);
             return true;
         }
+        if matches!(h, Hit::BNode(_) | Hit::BHandle(_) | Hit::BBack | Hit::BTool(_) | Hit::BPick(_)) {
+            return self.board_hit(&h, x, y);
+        }
         if let Hit::Card(i) = h {
             self.grab = Some(Grab { note: i, at: (x, y), moved: false, from: (x, y) });
             return true;
@@ -636,7 +662,6 @@ impl Appunti {
             Hit::Note(i) => self.open(i),
             Hit::NewNote => self.new_note(),
             Hit::Back => self.page_note = false,
-            Hit::Slash(_) | Hit::Card(_) | Hit::Column(..) => {}
             Hit::Task(row) => return self.toggle_row(row),
             Hit::Link(t) => self.follow(&t),
             Hit::Row(row, dx, size) => {
@@ -660,6 +685,7 @@ impl Appunti {
                 };
                 self.t.go(at(row, col), extend);
             }
+            _ => {}
         }
         true
     }
@@ -667,6 +693,9 @@ impl Appunti {
     /// Riga in fondo.
     pub fn status(&self) -> String {
         let Some(i) = self.cur else { return format!("{} note", self.notes.len()) };
+        if let Some(b) = &self.board {
+            return format!("{} schede · {} frecce", b.c.nodes.len(), b.c.edges.len());
+        }
         let words: usize = self.notes[i].1.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
         let (open, done) = self.note.tasks().iter().fold((0, 0), |a, t| if t.1 { (a.0, a.1 + 1) } else { (a.0 + 1, a.1) });
         let mut s = format!("{} parole · {} min di lettura", words, words.div_ceil(230));
