@@ -4,6 +4,7 @@
 //! generatori, async/Promise, espressioni regolari, Date, Map/Set.
 //! Ogni esecuzione ha un tetto di passi e di profondità: uno script ostile non blocca il browser.
 pub mod builtins;
+pub mod dom;
 pub mod lex;
 pub mod parse;
 
@@ -36,6 +37,8 @@ pub enum Kind {
     Native(Native),
     /// funzione, this, argomenti già fissati
     Bound(Value, Value, Vec<Value>),
+    /// Nodo del documento (bit alto = oggetto `style` di quel nodo).
+    Host(usize),
 }
 
 pub struct Obj {
@@ -128,6 +131,11 @@ pub struct Interp {
     depth: u32,
     pub rng: u64,
     last: Value,
+    /// Documento della pagina, modificato dagli script.
+    pub doc: crate::dom::Document,
+    pub listeners: Vec<dom::Listener>,
+    pub(crate) wrappers: Vec<(usize, ObjRef)>,
+    pub(crate) dom_proto: Option<ObjRef>,
 }
 
 pub fn num_str(n: f64) -> String {
@@ -185,6 +193,10 @@ impl Interp {
             depth: 0,
             rng: 0x2545_F491_4F6C_DD1D,
             last: Value::Undef,
+            doc: crate::dom::Document::new(),
+            listeners: Vec::new(),
+            wrappers: Vec::new(),
+            dom_proto: None,
         };
         builtins::install(&mut it);
         it
@@ -234,6 +246,12 @@ impl Interp {
     pub fn get(&mut self, v: &Value, key: &str) -> Res {
         match v {
             Value::Obj(o) => {
+                let host = if let Kind::Host(n) = o.borrow().kind { Some(n) } else { None };
+                if let Some(n) = host {
+                    if let Some(r) = dom::host_get(self, n, key) {
+                        return r;
+                    }
+                }
                 if key == "prototype" {
                     self.ensure_proto(o);
                 }
@@ -288,6 +306,12 @@ impl Interp {
     pub fn put(&mut self, t: &Value, key: &str, val: Value) -> Result<(), Value> {
         match t {
             Value::Obj(o) => {
+                let host = if let Kind::Host(n) = o.borrow().kind { Some(n) } else { None };
+                if let Some(n) = host {
+                    if let Some(r) = dom::host_put(self, n, key, &val) {
+                        return r;
+                    }
+                }
                 let mut b = o.borrow_mut();
                 if let Kind::Array(a) = &mut b.kind {
                     if key == "length" {
@@ -346,7 +370,7 @@ impl Interp {
         if let Kind::Array(a) = &b.kind {
             v.extend((0..a.len()).map(|i| Rc::from(i.to_string().as_str())));
         }
-        v.extend(b.props.iter().filter(|(k, _)| &**k != "prototype" && &**k != "constructor").map(|(k, _)| k.clone()));
+        v.extend(b.props.iter().filter(|(k, _)| &**k != "prototype" && &**k != "constructor" && !k.starts_with("__")).map(|(k, _)| k.clone()));
         v
     }
 
