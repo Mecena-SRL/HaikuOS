@@ -87,6 +87,12 @@ pub struct Chat {
     pub verified: bool,
     /// Numero di sicurezza da leggere (lo dà Trama), vuoto per gli SMS.
     pub safety: String,
+    /// Ultimo indirizzo di rete noto della persona (lo dà la rete; non lo cerca nessuno).
+    pub endpoint: String,
+    /// Ogni quanti minuti apre la finestra con questa persona (0 = quello di tutti) e quello che
+    /// ha scelto lei (0 = non si sa: si conta 10).
+    pub window: u32,
+    pub peer_min: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -109,6 +115,8 @@ pub struct Messaggi {
     pub style: Style,
     /// Sfondo vettoriale generato dal nome (cerchi e fasce molto tenui), acceso di default.
     pub sfondo: bool,
+    /// Ogni quanti minuti si apre la finestra di Trama (1, 5, 10, 15, 30, 60), per tutti.
+    pub sync_min: u32,
     pub m: Metrics,
     /// Adesso, in minuti dal 1° gennaio 2000.
     pub now: u32,
@@ -145,6 +153,12 @@ impl Default for Messaggi {
     }
 }
 
+/// Intervallo successivo fra quelli ammessi (1, 5, 10, 15, 30, 60, poi di nuovo 1).
+pub fn next_interval(m: u32) -> u32 {
+    let i = haiku_trama::finestre::INTERVALS;
+    i[(i.iter().position(|&x| x == haiku_trama::finestre::clamp(m)).unwrap_or(0) + 1) % i.len()]
+}
+
 pub fn fold(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).map(|c| match c { 'à' => 'a', 'è' | 'é' => 'e', 'ì' => 'i', 'ò' => 'o', 'ù' => 'u', c => c }).collect()
 }
@@ -175,6 +189,7 @@ impl Messaggi {
             folders: Vec::new(),
             style: Style::default(),
             sfondo: true,
+            sync_min: 10,
             m: Metrics::default(),
             now: 0,
             sel: None,
@@ -227,7 +242,7 @@ impl Messaggi {
     pub fn add(&mut self, chan: Chan, name: &str, peer: &str) -> u32 {
         let id = self.next;
         self.next += 1;
-        self.chats.push(Chat { id, name: name.into(), peer: peer.into(), chan, msgs: Vec::new(), unread: 0, pinned: false, folder: 0, style: None, timer: 0, verified: false, safety: String::new() });
+        self.chats.push(Chat { id, name: name.into(), peer: peer.into(), chan, msgs: Vec::new(), unread: 0, pinned: false, folder: 0, style: None, timer: 0, verified: false, safety: String::new(), endpoint: String::new(), window: 0, peer_min: 0 });
         self.refresh();
         id
     }
@@ -366,6 +381,28 @@ impl Messaggi {
             self.receive_wire(&b);
         }
         sends
+    }
+
+    /// Ogni quanti minuti apro la finestra con questa chat.
+    pub fn window_of(&self, c: &Chat) -> u32 {
+        if c.window == 0 { self.sync_min } else { c.window }
+    }
+
+    /// La rete ha visto la persona a questo indirizzo (e questo intervallo, se l'ha detto).
+    pub fn seen_at(&mut self, peer: &str, endpoint: &str, peer_min: u32) {
+        if let Some(c) = self.chats.iter_mut().find(|c| c.peer == peer) {
+            c.endpoint = endpoint.into();
+            if peer_min != 0 {
+                c.peer_min = haiku_trama::finestre::clamp(peer_min);
+            }
+        }
+    }
+
+    /// Prossima finestra comune con la persona (secondi sull'orologio), per la rete del kernel.
+    pub fn next_window(&self, peer: &str, now_s: u64) -> Option<u64> {
+        let c = self.chats.iter().find(|c| c.peer == peer && c.chan == Chan::Trama)?;
+        let key = self.vault.as_ref()?.window_key(peer)?;
+        Some(haiku_trama::finestre::next(&key, self.window_of(c), if c.peer_min == 0 { 10 } else { c.peer_min }, now_s))
     }
 
     /// Il mio invito, da dare ad altri (None senza chiavi).
@@ -583,6 +620,8 @@ impl Messaggi {
                 }
             }
             51 => self.sfondo ^= true,
+            70 => self.sync_min = next_interval(self.sync_min),
+            71 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.window = if c.window == 0 { 5 } else if c.window >= 60 { 0 } else { next_interval(c.window) }),
             60 => self.accept(),
             61 => self.refuse(),
             50 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.style = None),
@@ -616,7 +655,7 @@ impl Messaggi {
     fn save_chats(&self) -> String {
         let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
         let st = |s: &Style| format!("{}\t{}\t{}\t{}", KINDS.iter().position(|k| k.0 == s.kind).unwrap_or(0), s.radius, s.tail as u8, s.time as u8);
-        let mut o = format!("S\t{}\t{}\n", st(&self.style), self.sfondo as u8);
+        let mut o = format!("S\t{}\t{}\t{}\n", st(&self.style), self.sfondo as u8, self.sync_min);
         for (a, t) in &self.requests {
             o += &format!("Q\t{a}\t{}\n", esc(t));
         }
@@ -624,8 +663,8 @@ impl Messaggi {
             o += &format!("F\t{}\n", esc(f));
         }
         for c in &self.chats {
-            let (stl, ch) = (c.style.as_ref().map_or(String::from("-"), st), c.chan as u8);
-            o += &format!("C\t{}\t{ch}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", c.id, c.pinned as u8, c.folder, c.timer, c.verified as u8, c.unread, esc(&c.name), esc(&c.peer), stl);
+            let (stl, ch) = (c.style.as_ref().map_or(String::from("-\t-\t-\t-"), st), c.chan as u8);
+            o += &format!("C\t{}\t{ch}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", c.id, c.pinned as u8, c.folder, c.timer, c.verified as u8, c.unread, esc(&c.name), esc(&c.peer), stl, esc(&c.endpoint), c.window, c.peer_min);
             for m in &c.msgs {
                 o += &format!("M\t{}\t{}\t{}\t{}\n", m.mine as u8, m.t, m.seen as u8, esc(&m.text));
             }
@@ -660,6 +699,7 @@ impl Messaggi {
                 ["S", ..] => {
                     self.style = style(&f[1..]).unwrap_or_default();
                     self.sfondo = f.get(5) != Some(&"0");
+                    self.sync_min = f.get(6).and_then(|s| s.parse().ok()).map_or(10, haiku_trama::finestre::clamp);
                 }
                 ["F", n] => self.folders.push(unesc(n)),
                 ["Q", a, t] => self.requests.push(((*a).into(), unesc(t))),
@@ -667,7 +707,7 @@ impl Messaggi {
                     let id = id.parse().unwrap_or(0);
                     self.next = self.next.max(id + 1);
                     let num = |s: &str| s.parse::<u32>().unwrap_or(0);
-                    let c = Chat { id, name: unesc(name), peer: unesc(peer), chan: if ch == "0" { Chan::Trama } else { Chan::Sms }, msgs: vec![], unread: num(un), pinned: pin == "1", folder: num(fo) as u8, style: style(&f[10..]), timer: num(ti), verified: ve == "1", safety: String::new() };
+                    let c = Chat { id, name: unesc(name), peer: unesc(peer), chan: if ch == "0" { Chan::Trama } else { Chan::Sms }, msgs: vec![], unread: num(un), pinned: pin == "1", folder: num(fo) as u8, style: style(&f[10..]), timer: num(ti), verified: ve == "1", safety: String::new(), endpoint: unesc(f.get(14).unwrap_or(&"")), window: num(f.get(15).unwrap_or(&"")), peer_min: num(f.get(16).unwrap_or(&"")) };
                     self.chats.push(c);
                 }
                 ["M", mine, t, seen, ..] => {
