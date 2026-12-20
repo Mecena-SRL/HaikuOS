@@ -10,6 +10,7 @@ pub mod lex;
 pub mod parse;
 pub mod promise;
 pub mod regex;
+pub mod webauthn;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -153,6 +154,8 @@ pub struct Interp {
     pub regexp_proto: Option<ObjRef>,
     /// Ora corrente in millisecondi Unix (la dà il sistema; serve a `Date`).
     pub now_ms: f64,
+    /// Origine della pagina (`https://sito`), per `navigator.credentials` (vuota = nessuna).
+    pub origin: String,
 }
 
 pub fn num_str(n: f64) -> String {
@@ -218,6 +221,7 @@ impl Interp {
             promise_proto: None,
             regexp_proto: None,
             now_ms: 0.0,
+            origin: String::new(),
         };
         builtins::install(&mut it);
         promise::install(&mut it);
