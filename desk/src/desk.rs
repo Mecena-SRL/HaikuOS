@@ -2049,6 +2049,9 @@ impl Desk {
     /// preferiti, a destra il Cestino, in mezzo una linguetta per ogni foglio del tavolo, in ordine
     /// di apertura (ridotti compresi).
     fn horizon_layout(&self) -> (Vec<(DockItem, Rect)>, Rect) {
+        if self.menu_alto() {
+            return self.horizon_isola();
+        }
         let hh = self.horizon_h();
         let bar = Rect::new(0, self.h - hh, self.w, hh);
         let k = hh - 8;
@@ -2078,6 +2081,39 @@ impl Desk {
             }
             v.push((DockItem::Sheet(id), Rect::new(x, bar.y + 3, tw, hh - 3)));
             x += tw + 4;
+        }
+        (v, bar)
+    }
+
+    /// Orizzonte a isola (Ivan 20/12/2026, idee delle isole): un ovale al centro in basso con
+    /// l'Indice, le app fisse, i fogli aperti come piccole carte e il Cestino.
+    fn horizon_isola(&self) -> (Vec<(DockItem, Rect)>, Rect) {
+        let hh = self.horizon_h();
+        let ih = hh - 6;
+        let k = ih - 10;
+        let mut ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))).map(|w| w.id).collect();
+        ids.sort_unstable();
+        let fixed = (1 + self.pinned.len() as i32 + self.cfg.dock_trash as i32) * (k + 8) + 32;
+        let n = ids.len() as i32;
+        let tw = if n == 0 { 0 } else { ((self.w - 16 - fixed) / n - 4).clamp(k + 8, 150) };
+        let fit = if n == 0 { 0 } else { ((self.w - 16 - fixed) / (tw + 4)).clamp(0, n) };
+        let iw = fixed + fit * (tw + 4) - if fit == 0 { 10 } else { 0 };
+        let bar = Rect::new((self.w - iw) / 2, self.h - hh + 2, iw, ih);
+        let y = bar.y + 5;
+        let mut x = bar.x + 10;
+        let mut v = vec![(DockItem::Launchpad, Rect::new(x, y, k, k))];
+        x += k + 8;
+        for &a in &self.pinned {
+            v.push((DockItem::App(a), Rect::new(x, y, k, k)));
+            x += k + 8;
+        }
+        x += 6;
+        for &id in ids.iter().take(fit as usize) {
+            v.push((DockItem::Sheet(id), Rect::new(x, bar.y + 4, tw, ih - 8)));
+            x += tw + 4;
+        }
+        if self.cfg.dock_trash {
+            v.push((DockItem::Trash, Rect::new(bar.r() - 10 - k, y, k, k)));
         }
         (v, bar)
     }
@@ -3682,6 +3718,7 @@ impl Desk {
             1000 => self.show_overlay(Overlay::Notifications), // orologio
             1001 => self.show_overlay(Overlay::Control),
             1002 => self.show_overlay(Overlay::Spotlight),
+            1003 if self.menu_alto() => self.system_screen(), // spegni
             1003 => self.show_overlay(Overlay::Control), // wifi
             1004 => self.show_overlay(Overlay::Control), // batteria
             1005 => self.show_overlay(Overlay::Mission), // Attività
@@ -3721,18 +3758,24 @@ impl Desk {
             let ic = (bh * 55 / 100).max(8);
             let bw = if self.battery.is_some() && self.cfg.batt_pct { p.text_w(self.th.fs_small, "100%") } else { 0 };
             let pw = if self.cfg.status_pill { ic * 3 + bw + 36 + if self.focus_mode { ic + 6 } else { 0 } } else { 0 };
-            let pill = Rect::new(self.w - 8 - pw, 2, pw, bh - 4);
+            // Spegni in fondo all'isola dello stato (Ivan 20/12/2026, idee delle isole).
+            let power = if self.cfg.status_pill && self.menu_alto() { Rect::new(self.w - 8 - bh, 2, bh, bh - 4) } else { Rect::new(self.w - 8, 2, 0, 0) };
+            let pill = Rect::new(power.x - pw, 2, pw, bh - 4);
             let mut clock_r = if self.cfg.clock_center { Rect::new((self.w - cw) / 2, 2, cw, bh - 4) } else { Rect::new(pill.x - cw - 4, 2, cw, bh - 4) };
             let right = if self.cfg.clock_center { pill.x } else { clock_r.x };
             let search = Rect::new(right - bh - 2, 0, bh, bh);
             // L'isola dell'app allungata spinge l'ora verso destra, accanto allo stato.
             let isola = self.bar_items(p).iter().map(|(r, _)| r.r()).max().unwrap_or(0);
             if self.menu_alto() && isola + 20 > clock_r.x {
-                clock_r.x = (search.x - cw - 14).max(isola + 20);
+                let aw = self.acceso().map_or(0, |t| p.text_w(self.th.fs_small, t) + self.th.fs_small + 20);
+                clock_r.x = (search.x.min(pill.x) - aw - cw - 14).max(isola + 20);
             }
             let ctl = if self.cfg.status_pill { pill } else { Rect::new(search.x - bh - 2, 0, bh, bh) };
             let left = search.x.min(ctl.x);
-            return vec![clock_r, ctl, search, Rect::new(left, 0, 0, 0), Rect::new(left, 0, 0, 0)];
+            // Capsula ambra solo mentre qualcosa guarda o registra (fotocamera, schermo).
+            let aw = self.acceso().map_or(0, |t| p.text_w(self.th.fs_small, t) + self.th.fs_small + 18);
+            let amber = Rect::new(left - aw - (aw > 0) as i32 * 2, 4, aw, bh - 8);
+            return vec![clock_r, ctl, search, power, amber];
         }
         let mut x = self.w - 8 - cw;
         let mut v = vec![Rect::new(x, 0, cw, bh)];
@@ -3747,6 +3790,19 @@ impl Desk {
         x -= bw + 2;
         v.push(Rect::new(x, 0, bw, bh));
         v
+    }
+
+    /// Cosa sta usando ora la fotocamera o lo schermo: la capsula ambra dell'isola dello stato.
+    fn acceso(&self) -> Option<&'static str> {
+        if !self.menu_alto() {
+            None
+        } else if crate::apps::camera::accesa() {
+            Some(crate::lang::tr("Fotocamera"))
+        } else if self.rec.is_some() {
+            Some(crate::lang::tr("Registra"))
+        } else {
+            None
+        }
     }
 
     pub fn clock_text(&self) -> String {
@@ -5099,7 +5155,7 @@ impl Desk {
             p.fill(full, rgba(0, a));
         }
         // Fotocamera accesa: la disegna il sistema, sopra tutto, e nessuna app la copre.
-        if crate::apps::camera::accesa() {
+        if crate::apps::camera::accesa() && self.acceso().is_none() {
             let (th, t) = (self.th, crate::lang::tr("Fotocamera accesa"));
             let fs = th.fs_small;
             let r = Rect::new(0, if self.bar_visible() { th.bar_h } else { 0 } + 4, p.text_w(fs, t) + fs * 2 + 12, fs * 3 / 2 + 6);
@@ -5507,7 +5563,20 @@ impl Desk {
             }
         }
         isola(p, st[0].inset_xy(-6, 0));
-        isola(p, st[2].union(&st[1]).inset_xy(-2, 0));
+        isola(p, st[2].union(&st[1]).union(&st[3]).union(&st[4]).inset_xy(-2, 0));
+        if let Some(t) = self.acceso() {
+            let a = st[4];
+            p.rrect(a, a.h / 2, fade(th.yellow, 70));
+            p.circle(a.x + 6 + th.fs_small / 3, a.cy(), th.fs_small / 4 + 1, th.yellow);
+            p.text(a.x + 12 + th.fs_small / 2, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, t, fg);
+        }
+        if st[3].w > 0 {
+            let ic = (bh * 55 / 100).max(8);
+            if hot(&st[3], self) {
+                p.rrect(st[3].inset_xy(2, 1), (st[3].h - 2) / 2, th.hover);
+            }
+            draw_sym(p, &mut self.icons, Sym::Power, st[3].centered(ic, ic), fg);
+        }
         let clock = self.clock_text();
         let y = (bh - th.fs * 5 / 4) / 2;
         if self.cfg.clock_center || self.cfg.status_pill {
@@ -5824,8 +5893,20 @@ impl Desk {
     fn paint_horizon(&mut self, p: &mut Painter) {
         let th = self.th;
         let (items, bar) = self.horizon_layout();
-        p.fill(bar, th.glass | 0xFF00_0000);
-        p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
+        let isola = self.menu_alto();
+        if isola {
+            p.rrect(bar, bar.h / 2, th.window);
+            p.stroke(bar, bar.h / 2, 1, th.sep);
+            // Fili tra le app fisse, i fogli aperti e il Cestino.
+            let apps = items.iter().filter(|(d, _)| matches!(d, DockItem::App(_) | DockItem::Launchpad)).map(|(_, r)| r.r()).max().unwrap_or(bar.x);
+            let trash = items.iter().find(|(d, _)| matches!(d, DockItem::Trash)).map(|(_, r)| r.x);
+            for x in [Some(apps + 6), trash.map(|x| x - 8)].into_iter().flatten() {
+                p.fill(Rect::new(x, bar.y + bar.h / 4, 1, bar.h / 2), th.sep);
+            }
+        } else {
+            p.fill(bar, th.glass | 0xFF00_0000);
+            p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
+        }
         let top = self.top_index().map(|i| self.wins[i].id);
         let mut tip: Option<(Rect, String)> = None;
         for (it, r) in items.iter() {
@@ -5835,8 +5916,15 @@ impl Desk {
                 DockItem::Sheet(id) => {
                     let Some(i) = self.index(*id) else { continue };
                     let on = top == Some(*id);
+                    if isola {
+                        // Piccola carta col nome; quella davanti è segnata dalla luce.
+                        p.rrect(r, 8, if hot { th.hover } else { mix(th.window, th.text, 18) });
+                        if on {
+                            p.stroke(r, 8, 1, th.accent);
+                        }
+                    }
                     let oc = p.clip_to(r);
-                    if on || hot {
+                    if !isola && (on || hot) {
                         p.rrect(Rect::new(r.x, r.y, r.w, r.h + 8), 6, if on { th.window } else { th.hover });
                     }
                     if on {
@@ -5844,7 +5932,9 @@ impl Desk {
                     }
                     p.restore(oc);
                     // Filo tra le linguette: i titoli non galleggiano nel vuoto.
-                    p.fill(Rect::new(r.r() + 1, r.y + r.h / 4, 1, r.h / 2), th.sep);
+                    if !isola {
+                        p.fill(Rect::new(r.r() + 1, r.y + r.h / 4, 1, r.h / 2), th.sep);
+                    }
                     let ik = r.h * 55 / 100;
                     draw_app(p, &mut self.icons, self.wins[i].app.kind().icon(), Rect::new(r.x + 7, r.y + (r.h - ik) / 2, ik, ik));
                     let title = self.wins[i].app.title(&self.fs);
@@ -5865,6 +5955,10 @@ impl Desk {
                         p.rrect(r.inset(-2), 6, th.hover);
                     }
                     draw_app(p, &mut self.icons, k.icon(), r.inset(r.w / 10));
+                    // Puntino: l'app ha un foglio aperto.
+                    if isola && self.wins.iter().any(|w| w.app.kind() == *k) {
+                        p.circle(r.cx(), r.b() + 2, 2, th.text);
+                    }
                     k.name().to_string()
                 }
                 DockItem::Trash => {

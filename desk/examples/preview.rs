@@ -160,6 +160,19 @@ fn main() {
         }
         snap(&mut d, &dir, "isola");
     }
+    if want("stato") {
+        // Isola dello stato: capsula ambra mentre si registra lo schermo, Silenzio, Spegni.
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        d.battery = Some(87);
+        d.focus_mode = true;
+        d.rec = Some(haiku_desk::desk::Recording { area: haiku_desk::geom::Rect::new(0, 0, 10, 10), frames: Vec::new(), last: 0, t0: 0 });
+        d.open(AppKind::Files, None);
+        d.open(AppKind::Music, None);
+        d.settle();
+        snap(&mut d, &dir, "stato");
+    }
     if want("analisi") {
         // docs/analisi-ui-ux.md: vassoio degli appunti (Super+V) e foglio dei tasti (Super+/).
         let mut d = new(12);

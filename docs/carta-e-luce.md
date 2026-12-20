@@ -406,3 +406,10 @@ con le sezioni (Archivio, Modifica, Formato, Visualizza…), come una barra degl
 quando serve. Clic su una sezione = i suoi comandi sotto, la sezione aperta diventa una pastiglia
 d'inchiostro; passando sulle altre si cambia sezione. Esc o clic fuori = l'isola torna piccola. L'ora si
 sposta a destra se l'isola lunga la toccherebbe. Alt da solo apre ancora l'elenco completo (☰).
+
+**Isola dello stato e Orizzonte a isola** (20/12/2026, idee delle isole): a destra Cerca, Silenzio (solo se
+acceso), rete, audio, batteria e in fondo Spegni (apre la schermata di sistema). Mentre la fotocamera o la
+registrazione dello schermo sono accese compare a sinistra una capsula ambra col nome («Fotocamera»,
+«Registra»). In basso l'Orizzonte diventa un ovale al centro: Indice, app fisse col puntino se hanno un
+foglio aperto, i fogli aperti come piccole carte col nome (quella davanti bordata di luce), il Cestino.
+Solo forma scrivania; le altre forme tengono la striscia intera.
