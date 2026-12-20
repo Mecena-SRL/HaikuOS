@@ -85,7 +85,19 @@ privato di Huawei/Samsung. Cosa evito: la nuvola obbligata, il menu da 12 voci, 
 | Telefono | Verbi sotto il pollice solo come gesti con la lineetta (scelta di Ivan) | Gesti a lato; trascina giù = chiudi; su = Proprietà | Tenere premuto |
 | Tasti / console / GBA | Frecce muovono, **Conferma apre**, **Indietro** sale, L/R cambiano zoom e vista | ◀ ▶ foto, Conferma ingrandisce, ▲ info, **Conferma lungo = menu** | Conferma lungo |
 
-## 4. Cosa farei, in ordine (codice dopo l'ok)
+## 3b. Fatto (20/12/2026, dopo l'ok di Ivan: «bella, minimale, semplice ma potente»)
+
+Nella Foto di sistema (`desk/src/apps/photos.rs` + nuovo `fotocat.rs`), tutta la logica in interi e sui dati già noti:
+- **Raccolte automatiche** in Album: Schermate, Video, Panorami, Verticali, Quadrate, Recenti (solo quelle non vuote), poi gli album.
+- **Cerca** scrivendo direttamente (nome, mese, anno, raccolta, «preferite»); Esc toglie la ricerca, poi sale.
+- **Proprietà** complete: tipo, durata, dimensioni, megapixel e proporzioni, formato, peso, data, cartella, raccolte, preferita.
+- **Piccolo editor** (Regola): filtri Originale · B/N · Seppia · Vivido, esposizione, contrasto, saturazione, calore, rotazione; i ritocchi
+  si ricordano per foto finché il programma è aperto, «Ripristina» li toglie; sui telefoni e sulla PSP una schermata sola.
+- Video e foto nella stessa raccolta, con durata nell'angolo; preferiti col cuore; Cestino con «Annulla».
+Manca ancora: salvare i ritocchi su disco (ricetta accanto al file), EXIF vero (fotocamera, obiettivo, GPS: `prisma::image::jpeg::exif` c'è,
+ma la scrivania oggi ha solo foto generate), Ricordi, volti, condivisione, tablet/telefono/tasti.
+
+## 4. Cosa farei, in ordine
 
 1. **Un cuore, `apps/fotocore`** (`haiku-foto`, come testocore): prende la logica di `suite/src/kairos/` (libreria, ricordi, album smart,
    ricerca livello 0, Nascoste, Eliminate) e la dà a Foto di sistema, tasti e GBA. Foto passa da 3 viste a Foto · Ricordi · Album + Cerca.

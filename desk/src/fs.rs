@@ -267,6 +267,10 @@ impl Fs {
                 fs.node_mut(id).tags = 1 << 4;
             }
         }
+        // Formati diversi, perché le Raccolte automatiche di Foto abbiano qualcosa da raccogliere.
+        for (n, sc, w, h, sz, ago) in [("Panorama Alpi.jpg", Scene::Mountains, 8000, 2400, 6_800_000u64, 3), ("Ritratto.jpg", Scene::Flowers, 3024, 4032, 2_900_000, 5), ("Quadrata.jpg", Scene::Beach, 3024, 3024, 2_400_000, 8), ("Schermata 2026-12-18.png", Scene::City, 2560, 1600, 780_000, 2), ("Schermata 2026-12-19.png", Scene::Aurora, 1920, 1080, 410_000, 1)] {
+            fs.add(fs.pictures, n, Kind::Image { scene: sc, seed: ago, w, h, cap: 0 }, sz, now - ago as u32 * 1440 - 95);
+        }
         // Musica.
         let tracks = [
             ("Haiku d'inverno", "Lumen Trio", "Stagioni"),
