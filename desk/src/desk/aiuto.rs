@@ -33,7 +33,7 @@ const PARTS: [(&str, &str, &str); 10] = [
     ("Comandi", "", "Tutti i comandi del foglio: in cima i frequenti, fermi per tutta la sessione, poi «Cerca un comando»."),
     ("Intestazione", "Alt Spazio", "Trascina per spostare il foglio, doppio clic per ingrandirlo. Il tasto destro apre il menu del foglio."),
     ("Barra dei comandi", "", "I comandi dell'app, con icona e parola."),
-    ("Riga in fondo", "", "A sinistra i tasti dei comandi usati dal menu, al centro l'eco dell'ultimo, a destra lo stato del foglio."),
+    ("Riga in fondo", "", "Lo stato del foglio a destra e, per tre secondi, il tasto dell'ultimo comando. I tasti si imparano dal ☰."),
     ("Indice", "Super", "App, fogli recenti e comandi, con la ricerca."),
     ("Glifo", "", "Il documento del foglio: nome, posto e sigilli. Da qui si torna a una versione di prima."),
     ("Fascicolo", "", "Fogli uniti in una cornice, una linguetta ciascuno: un clic porta davanti quel foglio. Trascina un foglio sull'intestazione di un altro per unirli; «Separa dal fascicolo», nel menu del foglio, lo stacca."),
@@ -117,8 +117,8 @@ impl Desk {
         self.aiuto.used.push(Used { app, label: label.into(), key: key.into(), n, n0: n });
     }
 
-    /// Tasti della riga in fondo: quelli del momento («Che cos'è?», menu aperto), poi i verbi usati in
-    /// questa sessione con il loro tasto (così si impara); all'inizio i tasti per scoprire.
+    /// Tasti della riga in fondo, solo quelli del momento: «Che cos'è?», menu aperto; col pad e nel terminale
+    /// i loro. Sulla scrivania e col tocco nessuno (Ivan 20/12: la riga fissa dei tasti non piace).
     fn legend(&self, i: usize) -> Vec<(&str, &str)> {
         if self.aiuto.asking {
             return vec![("Clic", "Spiega"), ("Esc", "Annulla")];
@@ -136,13 +136,8 @@ impl Desk {
         if self.ingressi.pad {
             return vec![("A", "Scegli"), ("B", "Indietro"), ("Start", "Menu")];
         }
-        let app = self.wins[i].app.kind();
-        let v: Vec<(&str, &str)> = self.aiuto.used.iter().rev().filter(|u| u.app == app && u.n > u.n0 && !u.key.is_empty()).take(4).map(|u| (u.key.as_str(), u.label.as_str())).collect();
-        if v.is_empty() {
-            vec![("Maiusc F1", "Che cos'è?"), ("Maiusc F10", "Menu")]
-        } else {
-            v
-        }
+        // Sulla scrivania i tasti non stanno più in fondo: si imparano dal ☰, da «Che cos'è?» o dal menu.
+        Vec::new()
     }
 
     /// Riga in fondo al foglio `i`: i tasti a sinistra, l'eco al centro, lo stato a destra. Senza
