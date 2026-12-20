@@ -72,3 +72,40 @@ fn decode_sceglie_dalla_firma() {
     assert!(decode(&file("rgb444.jpg")).is_some());
     assert!(decode(b"GIF89a").is_none());
 }
+
+#[test]
+fn jpeg_progressivo() {
+    for (n, tol) in [("prog444", 1.0), ("prog420", 7.0), ("proggray", 1.0), ("prog444rst", 1.0)] {
+        let img = jpeg::decode(&file(&format!("{n}.jpg"))).unwrap();
+        assert_eq!((img.width, img.height), (61, 45));
+        let d = diff(&img, &file(&format!("{n}.rgb")));
+        assert!(d < tol, "{n} {d}");
+    }
+}
+
+#[test]
+fn jpeg_progressivo_troncato_tiene_il_decodificato() {
+    let d = file("prog444.jpg");
+    // Tagliato a metà: le prime scansioni (DC e AC grossolani) bastano per un'immagine.
+    assert!(jpeg::decode(&d[..d.len() * 2 / 3]).is_ok());
+}
+
+#[test]
+fn svg_forme_e_tracciati() {
+    use web::image::svg;
+    let img = svg::decode(&file("forme.svg")).unwrap();
+    assert_eq!((img.width, img.height), (120, 80));
+    // Cerchio blu (fill #2b59e8, opacità 0.9) nel centro di (14,14) → pixel (28,28).
+    let p = img.get(28, 28);
+    assert_eq!(p >> 24, 0xFF);
+    assert!(((p >> 16) & 255) < 0x60 && (p & 255) > 0xC0, "{p:#x}");
+    // Fuori da tutto, dentro il rettangolo: carta (#fffcf7).
+    assert_eq!(img.get(110, 6) & 0x00FF_FFFF, 0xFFFCF7);
+    // `defs` non si disegna: nessun rosso puro.
+    assert!(!img.pixels.iter().any(|&p| p == 0xFFFF_0000));
+    // Il bordo del rettangolo è scuro e l'esterno degli angoli arrotondati è trasparente.
+    assert_eq!(img.get(0, 0) >> 24, 0);
+    assert!(img.get(60, 2) & 255 < 0x80);
+    assert!(web::image::decode(&file("forme.svg")).is_some());
+    assert!(svg::decode(b"<html></html>").is_err());
+}
