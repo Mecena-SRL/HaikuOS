@@ -120,7 +120,10 @@ fn unesc(s: &str) -> String {
 /// Numero scritto da una persona: `1.234,5`, `1234,5` o `1234.5`.
 pub fn number(s: &str) -> Option<f64> {
     let s = s.trim().trim_end_matches('€').trim();
-    let t = if s.contains(',') { s.replace('.', "").replace(',', ".") } else { String::from(s) };
+    // `1.200` all'italiana è mille e duecento (non `0.125`, che ha lo zero davanti).
+    let groups: Vec<&str> = s.trim_start_matches('-').split('.').collect();
+    let thousands = groups.len() > 1 && groups[0] != "0" && (1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3);
+    let t = if s.contains(',') || thousands { s.replace('.', "").replace(',', ".") } else { String::from(s) };
     t.parse().ok()
 }
 
@@ -135,6 +138,48 @@ pub fn day(s: &str) -> Option<String> {
     let y = if y < 100 { 2000 + y } else { y };
     let out = format!("{y:04}-{m:02}-{d:02}");
     haiku_md::props::date(&out).map(|_| out)
+}
+
+/// Modelli pronti: nome a schermo e tabelle nel formato del file.
+pub const MODELLI: [(&str, &str); 3] = [
+    ("Clienti e fatture", "table Clienti\nfield Nome\ttext\nfield Email\ttext\nfield Telefono\ttext\nfield Partita IVA\ttext\ntable Fatture\nfield Numero\ttext\nfield Cliente\tlink Clienti\nfield Data\tdate\nfield Imponibile\tnum\nfield IVA\tformula Imponibile * 0.22\nfield Totale\tformula Imponibile + IVA\nfield Scadenza\tdate\nfield Pagata\tbool\nview Da incassare\twhere: Pagata = false\\nsort: Scadenza\\ncalc: sum(Totale)\nview Per cliente\tgroup: Cliente\\ncalc: sum(Totale)\\nas: chart\n"),
+    ("Progetti e ore", "table Progetti\nfield Nome\ttext\nfield Cliente\ttext\nfield Stato\tchoice Da iniziare|In corso|Finito\nfield Scadenza\tdate\nview Per stato\tgroup: Stato: Da iniziare, In corso, Finito\\nas: board\ntable Ore\nfield Attività\ttext\nfield Progetto\tlink Progetti\nfield Data\tdate\nfield Ore\tnum\nfield Tariffa\tnum\nfield Importo\tformula Ore * Tariffa\nview Ore per progetto\tgroup: Progetto\\ncalc: sum(Ore)\\nas: chart\n"),
+    ("Magazzino", "table Articoli\nfield Nome\ttext\nfield Codice\ttext\nfield Categoria\tchoice\nfield Prezzo\tnum\nfield Scorta\tnum\nfield Minimo\tnum\nfield Mancano\tformula Minimo - Scorta\nfield Valore\tformula Prezzo * Scorta\nview Da riordinare\twhere: Mancano > 0\\nsort: -Mancano\nview Valore per categoria\tgroup: Categoria\\ncalc: sum(Valore)\\nas: chart\ntable Movimenti\nfield Nome\ttext\nfield Articolo\tlink Articoli\nfield Data\tdate\nfield Quantità\tnum\nfield Tipo\tchoice Carico|Scarico\n"),
+];
+
+/// Tabella da righe di testo (CSV, Excel): la prima riga dà i nomi, il tipo si indovina dai valori.
+pub fn from_rows(name: &str, rows: &[Vec<String>]) -> Table {
+    let mut t = Table { name: name.into(), next: 1, ..Table::default() };
+    let Some(head) = rows.first() else { return Table::new(name) };
+    let body = &rows[1..];
+    for (c, h) in head.iter().enumerate() {
+        let vals: Vec<&str> = body.iter().filter_map(|r| r.get(c)).map(|v| v.trim()).filter(|v| !v.is_empty()).collect();
+        let n = if h.trim().is_empty() { format!("Campo {}", c + 1) } else { String::from(h.trim()) };
+        let kind = if c > 0 && !vals.is_empty() && vals.iter().all(|v| number(v).is_some()) {
+            Kind::Num
+        } else if c > 0 && !vals.is_empty() && vals.iter().all(|v| day(v).is_some()) {
+            Kind::Date
+        } else {
+            Kind::Text
+        };
+        t.fields.push(Field { name: n, kind });
+    }
+    if t.fields.is_empty() {
+        return Table::new(name);
+    }
+    for r in body {
+        let cells = (0..t.fields.len()).map(|c| {
+            let v = r.get(c).map_or("", |v| v.trim());
+            match t.fields[c].kind {
+                Kind::Num => number(v).map(|n| if n == (n as i64) as f64 { format!("{}", n as i64) } else { format!("{n}") }).unwrap_or_default(),
+                Kind::Date => day(v).unwrap_or_default(),
+                _ => String::from(v),
+            }
+        }).collect();
+        t.rows.push(Rec { id: t.next, cells });
+        t.next += 1;
+    }
+    t
 }
 
 impl Table {
@@ -214,6 +259,40 @@ impl Base {
 
     pub fn table(&self, name: &str) -> Option<usize> {
         self.tables.iter().position(|t| t.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Nome libero: `name`, o `name 2`, `name 3`…
+    pub fn free(&self, name: &str) -> String {
+        let mut n = String::from(name);
+        let mut k = 2;
+        while self.table(&n).is_some() {
+            n = format!("{name} {k}");
+            k += 1;
+        }
+        n
+    }
+
+    /// Aggiunge tabelle (da un modello o da un import), rinominando quelle che ci sono già: l'indice della prima.
+    pub fn add_tables(&mut self, ts: Vec<Table>) -> usize {
+        let first = self.tables.len();
+        let mut renamed: Vec<(String, String)> = Vec::new();
+        for mut t in ts {
+            let n = self.free(&t.name);
+            if n != t.name {
+                renamed.push((core::mem::replace(&mut t.name, n.clone()), n));
+            }
+            self.tables.push(t);
+        }
+        for t in &mut self.tables[first..] {
+            for f in &mut t.fields {
+                if let Kind::Link(o) = &mut f.kind {
+                    if let Some(r) = renamed.iter().find(|r| r.0 == *o) {
+                        *o = r.1.clone();
+                    }
+                }
+            }
+        }
+        first
     }
 
     pub fn add_table(&mut self, name: &str) -> usize {

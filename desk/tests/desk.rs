@@ -1471,7 +1471,7 @@ fn messaggi_fantasma_tre_nodi_e_relay() {
     use haiku_desk::messaggi_dati as d;
     use haiku_messaggi::cifra::{hex, Cassaforte};
     use haiku_messaggi::relayc::Relay;
-    use haiku_messaggi::trama::fantasma::{peel, Peeled, CELL};
+    use haiku_messaggi::trama::fantasma::{Node, NodeOut, CELL, TOKEN};
     let ids: Vec<haiku_messaggi::trama::Identity> = (10..13u8).map(|i| haiku_messaggi::trama::Identity::new([i; 32])).collect();
     d::load_nodes(&ids.iter().enumerate().map(|(i, n)| format!("{} 10.0.1.{}:4660\n", hex(&n.public().agree), i + 1)).collect::<String>());
     d::set_relay([10, 0, 0, 9], 4651);
@@ -1489,37 +1489,59 @@ fn messaggi_fantasma_tre_nodi_e_relay() {
     }
     a.send(13);
     let t = 1_000_000u64;
-    a.net(t);
     let mut relay = Relay::default();
-    let mut put = 0;
-    for (ip, port, cell) in d::take_net_out() {
-        if cell[0] == b'G' {
-            continue; // il ritiro va dritto al relay
-        }
-        assert_eq!((ip[..3].to_vec(), port), (vec![10, 0, 1], 4660), "la busta va a un nodo, non al relay");
-        assert_eq!(cell.len(), CELL);
-        // Passa dai tre nodi nell'ordine in cui la cella li chiede.
-        let mut cur = cell;
-        let mut at = ip[3] as usize - 1;
-        loop {
-            match peel(&ids[at], &cur, &[at as u8; 32]).unwrap() {
-                Peeled::Forward { next, cell } => (cur, at) = (cell, next.0[3] as usize - 1),
-                Peeled::Deliver(p) => {
-                    assert_eq!(p[..6], [10, 0, 0, 9, 0x2b, 0x12]);
-                    relay.serve(1, (t / 60) as u32, &p[6..]);
-                    put += 1;
-                    break;
+    let mut nodes: Vec<Node> = (0..3).map(|_| Node::default()).collect();
+    let me = ([10, 0, 2, 1], 5000u16);
+    // Manda ogni datagramma uscito per i nodi e riporta indietro le risposte del relay.
+    let mut cnt = 0u8;
+    let mut run = |m: &mut haiku_desk::apps::messages::Messages, now: u64| -> usize {
+        m.net(now);
+        let mut put = 0;
+        for (ip, port, dg) in d::take_net_out() {
+            if (ip, port) == ([10, 0, 0, 9], 4651) {
+                // Chi non usa Fantasma (Bob) parla dritto al relay.
+                for r in relay.serve(3, (now / 60) as u32, &dg) {
+                    d::net_recv(ip, port, r);
+                }
+                continue;
+            }
+            assert_eq!((ip[..3].to_vec(), port), (vec![10, 0, 1], 4660), "Alice passa sempre da un nodo");
+            assert_eq!(dg.len(), CELL + TOKEN);
+            let (mut to, mut cur, mut from) = ((ip, port), dg, me);
+            let mut path = Vec::new();
+            loop {
+                cnt = cnt.wrapping_add(1);
+                let at = to.0[3] as usize - 1;
+                path.push((at, from));
+                match nodes[at].on_cell(&ids[at], from, &cur, now, &[(at as u8 + 1).wrapping_add(7 * cnt); 32]) {
+                    NodeOut::Forward { to: nx, dg } => (from, to, cur) = (to, nx, dg),
+                    NodeOut::Exit { dg, route, .. } => {
+                        assert_eq!(to, ([10, 0, 1, at as u8 + 1], 4660));
+                        put += 1;
+                        let mut back = Vec::new();
+                        for r in relay.serve(2, (now / 60) as u32, &dg) {
+                            back.push(Node::back(&route, &r));
+                        }
+                        // Le risposte risalgono la strada, nodo per nodo.
+                        for (hop, mut payload) in back {
+                            let mut hop = hop;
+                            for (at, _) in path.iter().rev().skip(1) {
+                                let (h, pl) = nodes[*at].on_reply(&payload, now).expect("strada ricordata");
+                                (hop, payload) = (h, pl);
+                            }
+                            d::net_recv([10, 0, 1, path[0].0 as u8 + 1], 4660, payload);
+                            let _ = hop;
+                        }
+                        break;
+                    }
+                    NodeOut::Drop => panic!("cella scartata"),
                 }
             }
         }
-    }
-    assert!(put > 0);
-    bob.net(t);
-    for (_, _, dg) in d::take_net_out() {
-        for r in relay.serve(2, (t / 60) as u32, &dg) {
-            d::net_recv([10, 0, 0, 9], 4651, r);
-        }
-    }
+        put
+    };
+    assert!(run(&mut a, t) > 0);
+    run(&mut bob, t);
     bob.net(t);
     let inbox = d::take_inbox();
     assert_eq!(inbox.len(), 1);

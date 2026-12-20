@@ -78,6 +78,39 @@ impl Messaggi {
         Some(chat)
     }
 
+    /// Toglie un membro (indirizzo o inizio dell'indirizzo) dal gruppo grande della chat aperta:
+    /// segreto nuovo a tutti gli altri (cassetta nuova, catene nuove), così chi esce non legge più.
+    pub fn remove_member(&mut self, chat_id: u32, who: &str) -> bool {
+        let Some(peer) = self.chat(chat_id).map(|c| c.peer.clone()) else { return false };
+        let Some(i) = peer.strip_prefix("g:").and_then(|id| self.big_at(id)) else { return false };
+        let Some(members) = self.chat(chat_id).map(|c| c.members.clone()) else { return false };
+        let who = who.trim();
+        let Some(gone) = members.iter().find(|m| !who.is_empty() && m.starts_with(who)).cloned() else { return false };
+        let Some(v) = self.vault.as_mut() else { return false };
+        let (secret, me, id) = (v.fresh_key(), v.address(), self.big[i].id.clone());
+        let rest: Vec<String> = members.into_iter().filter(|m| *m != gone).collect();
+        self.rekey(i, secret, &rest);
+        if let Some(c) = self.chat_mut(chat_id) {
+            c.members = rest.clone();
+        }
+        let all = alloc::format!("{me},{}", rest.join(","));
+        for m in &rest {
+            self.wire_to(m, &alloc::format!("{KTAG}R{id}{KTAG}{all}{KTAG}{}", hex(&secret)));
+        }
+        self.note = "Membro tolto: il gruppo ha una chiave nuova".into();
+        true
+    }
+
+    /// Cassetta e catene nuove dopo un cambio di segreto.
+    fn rekey(&mut self, i: usize, secret: [u8; 32], _members: &[String]) {
+        let id = self.big[i].id.clone();
+        self.big[i].secret = secret;
+        self.big[i].since = 0;
+        self.big[i].mine = None;
+        self.big[i].chains.clear();
+        self.share_chain(&id);
+    }
+
     /// Scrive nel gruppo grande della chat `chat_id`: una busta sola per la cassetta di gruppo.
     pub(crate) fn send_big(&mut self, chat_id: u32, text: &str) -> bool {
         let Some(peer) = self.chat(chat_id).map(|c| c.peer.clone()) else { return false };
@@ -164,6 +197,26 @@ impl Messaggi {
                 }
                 self.big.push(Big { id: id.to_string(), secret, since: 0, mine: None, chains: Vec::new() });
                 self.share_chain(id);
+                true
+            }
+            Some('R') => {
+                let mut p = body.splitn(3, KTAG);
+                let (Some(id), Some(members), Some(sec)) = (p.next(), p.next(), p.next()) else { return false };
+                let Some(secret) = unhex(sec).and_then(|s| <[u8; 32]>::try_from(s).ok()) else { return false };
+                let Some(i) = self.big_at(id) else { return false };
+                let me = self.vault.as_ref().map(|v| v.address()).unwrap_or_default();
+                // Solo chi è nel gruppo lo cambia, e io devo essere ancora nell'elenco.
+                let list: Vec<String> = members.split(',').filter(|m| !m.is_empty()).map(String::from).collect();
+                let peer = alloc::format!("g:{id}");
+                let Some(chat) = self.chats.iter().find(|c| c.peer == peer).map(|c| c.id) else { return false };
+                if !list.contains(&me) || !list.iter().any(|m| m == from) || !self.chat(chat).is_some_and(|c| c.members.iter().any(|m| m == from)) {
+                    return false;
+                }
+                let others: Vec<String> = list.into_iter().filter(|m| *m != me).collect();
+                self.rekey(i, secret, &others);
+                if let Some(c) = self.chat_mut(chat) {
+                    c.members = others;
+                }
                 true
             }
             _ => false,

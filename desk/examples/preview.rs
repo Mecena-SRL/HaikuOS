@@ -492,6 +492,11 @@ fn main() {
         c.c.menu(202);
         c.c.sel = None;
         shot(&mut d, &dir, "gestionale_lavagna");
+        c.c.menu(203);
+        shot(&mut d, &dir, "gestionale_grafico");
+        c.c.menu(13);
+        shot(&mut d, &dir, "gestionale_modelli");
+        c.c.key(27);
         c.c.menu(200);
         c.c.menu(2);
         for ch in "Sconto\n".chars() {

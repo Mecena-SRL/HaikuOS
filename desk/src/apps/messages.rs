@@ -24,6 +24,8 @@ pub struct Messages {
     /// Buste Trama per persone con indirizzo noto, in attesa della finestra: (persona, busta, secondo).
     pending: Vec<(String, String, u64)>,
     relay: haiku_messaggi::relayc::Client,
+    /// Segnaposto delle richieste uscite dai nodi Fantasma: la risposta torna con lo stesso.
+    tokens: Vec<[u8; 8]>,
     /// Ultima finestra in cui si è aperto il tunnel con ogni persona.
     opened: Vec<(String, u64)>,
     now_s: u64,
@@ -44,8 +46,25 @@ impl Default for Messages {
 }
 
 impl Messages {
+    /// Una richiesta al relay: con Fantasma attivo parte da tre nodi a caso (con ritardi) e la
+    /// risposta torna per la stessa strada; altrimenti va dritta.
+    fn to_relay(&mut self, relay: ([u8; 4], u16), d: Vec<u8>) {
+        let ghosted = if self.c.ghost { self.c.vault.as_mut().and_then(|v| v.ghost(crate::messaggi_dati::nodes(), relay, &d).map(|g| (g, v.fresh_key()))) } else { None };
+        match ghosted {
+            Some((((nip, nport), cell), k)) => {
+                let t: [u8; 8] = k[..8].try_into().unwrap();
+                self.tokens.push(t);
+                if self.tokens.len() > 64 {
+                    self.tokens.remove(0);
+                }
+                crate::messaggi_dati::net_send(nip, nport, haiku_messaggi::trama::fantasma::with_token(&cell, t));
+            }
+            None => crate::messaggi_dati::net_send(relay.0, relay.1, d),
+        }
+    }
+
     pub fn new() -> Messages {
-        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default() };
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), tokens: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default() };
         // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
         if !crate::messaggi_dati::text().is_empty() {
             m.c.load(crate::messaggi_dati::text());
@@ -137,32 +156,30 @@ impl Messages {
         if let Some((rip, rport)) = relay {
             for (mb, blob) in crate::messaggi_dati::take_outbox() {
                 for d in self.relay.put(mb, &blob) {
-                    // Fantasma: la busta parte da un nodo a caso e il relay non vede chi scrive.
-                    let ghosted = if self.c.ghost { self.c.vault.as_mut().and_then(|v| v.ghost(crate::messaggi_dati::nodes(), (rip, rport), &d)) } else { None };
-                    match ghosted {
-                        Some(((nip, nport), cell)) => crate::messaggi_dati::net_send(nip, nport, cell),
-                        None => crate::messaggi_dati::net_send(rip, rport, d),
-                    }
+                    self.to_relay((rip, rport), d);
                 }
             }
-            if let Some(v) = &self.c.vault {
-                if let Some(g) = self.relay.poll(v, now_s, 30) {
-                    crate::messaggi_dati::net_send(rip, rport, g);
-                }
+            if let Some(g) = self.c.vault.as_ref().and_then(|v| self.relay.poll(v, now_s, 30)) {
+                self.to_relay((rip, rport), g);
             }
             // Gruppi grandi: una busta per la cassetta di gruppo, e si leggono tutte (senza svuotarle).
             for (mb, blob) in core::mem::take(&mut self.c.gout) {
                 for d in self.relay.put_group(mb, &blob) {
-                    crate::messaggi_dati::net_send(rip, rport, d);
+                    self.to_relay((rip, rport), d);
                 }
             }
             let boxes = self.c.group_boxes();
             for q in self.relay.poll_groups(&boxes, now_s, 30) {
-                crate::messaggi_dati::net_send(rip, rport, q);
+                self.to_relay((rip, rport), q);
             }
         }
         for (ip, port, dg) in crate::messaggi_dati::take_net_in() {
-            if relay == Some((ip, port)) {
+            // Risposta del relay tornata dai nodi Fantasma: 'r' + segnaposto + datagramma del relay.
+            let dg = match haiku_messaggi::trama::fantasma::parse_reply(&dg) {
+                Some((t, inner)) if self.tokens.contains(&t) => inner.to_vec(),
+                _ => dg,
+            };
+            if relay == Some((ip, port)) || (relay.is_some() && dg.first().is_some_and(|b| b"BEbe".contains(b)) && crate::messaggi_dati::nodes().iter().any(|n| n.1 == (ip, port))) {
                 if let Some(b) = self.relay.recv(&dg) {
                     crate::messaggi_dati::push_inbox(b);
                 }

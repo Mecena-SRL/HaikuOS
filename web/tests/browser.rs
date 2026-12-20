@@ -22,6 +22,12 @@ impl Stream for Canned {
             ("sicuro.test", "/vecchio") => (301, "text/html", String::new()),
             ("sicuro.test", "/ancore") => (200, "text/html", format!("<title>Ancore</title><p><a href=#fine>vai</a></p>{}<h2 id=fine>Fine</h2>{}", "<p>riga</p>".repeat(40), "<p>x</p>".repeat(20))),
             ("script.test", "/") => (200, "text/html", "<title>S</title><p id=p>x</p><script src=/a.js></script><script src=https://ads.doubleclick.net/t.js></script><script>console.log('ciao'); document.title; document.getElementById('p').textContent = 'JS'</script>".into()),
+            ("vivo.test", "/") => (200, "text/html", "<title>Vivo</title><p id=n>0</p><button id=b>Più</button><form action=/cerca><input name=q id=q><input type=checkbox name=c value=si><input type=submit id=s value=Cerca></form><form method=post action=/invia><input name=u value=ivan><button>Entra</button></form><script>document.getElementById('b').addEventListener('click', () => { const n = document.getElementById('n'); n.textContent = String(+n.textContent + 1) })</script>".into()),
+            ("vivo.test", p) if p.starts_with("/cerca?") => (200, "text/html", format!("<title>{}</title>", &p[7..])),
+            ("vivo.test", "/f") => (200, "text/html", "<title>F</title><p id=o>-</p><button id=b>Manda</button><script>fetch('/dati').then(r => r.json()).then(d => { document.getElementById('o').textContent = 'n=' + d.n + (r0 ? '' : '') }); var r0 = 1; document.getElementById('b').onclick = async () => { const r = await fetch('/eco', { method: 'POST', body: 'ciao' }); document.getElementById('o').textContent = r.status + ' ' + await r.text() }</script>".into()),
+            ("vivo.test", "/dati") => (200, "application/json", "{\"n\": 7}".into()),
+            ("vivo.test", "/eco") => (200, "text/plain", line.split("\r\n\r\n").nth(1).unwrap_or("").into()),
+            ("vivo.test", "/invia") => (200, "text/html", format!("<title>POST {}</title>", line.split("\r\n\r\n").nth(1).unwrap_or(""))),
             ("script.test", "/a.js") => (200, "text/javascript", "var k = 41;".into()),
             ("ads.doubleclick.net", _) => panic!("script pubblicitario: va bloccato"),
             ("chiaro.test", "/") => (200, "text/html; charset=windows-1252", "<title>Chiaro</title><p>caff\u{e8}</p>".into()),
@@ -222,4 +228,51 @@ fn lettura_schede_private_e_percorso() {
     assert_eq!(c.route, 7);
     b.close_tab(i);
     assert!(b.private_cookies.is_none());
+}
+
+#[test]
+fn pagina_viva_clic_campi_e_moduli() {
+    let mut b = Browser::new((800.0, 600.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://vivo.test");
+    let hit = |b: &Browser, id: &str| {
+        let src = &b.tab().current().unwrap().source;
+        let i = src.find(&format!("id=\"{id}\"")).unwrap();
+        let k = i + src[i..].find("data-hk=\"").unwrap() + 9;
+        let n = &src[k..k + src[k..].find('"').unwrap()];
+        let l = b.tab().page.as_ref().unwrap().links.iter().find(|l| l.href == format!("hk:{n}")).expect("zona cliccabile").clone();
+        (l.rect.x + 1.0, l.rect.y + 1.0)
+    };
+    // Clic sul pulsante: l'ascoltatore dello script cambia la pagina, che si ridisegna.
+    for _ in 0..2 {
+        let (x, y) = hit(&b, "b");
+        assert!(b.click(&mut c, &M, x, y));
+    }
+    assert!(b.tab().page.as_ref().unwrap().text().contains('2'));
+    // Campo: fuoco, testo (con cancellazione), casella, invio GET con la query.
+    let (x, y) = hit(&b, "q");
+    b.click(&mut c, &M, x, y);
+    assert!(b.type_text(&M, "ciao mondox\u{8}"));
+    let src = b.tab().current().unwrap().source.clone();
+    assert!(src.contains("value=\"ciao mondo\""), "{src}");
+    let (x, y) = hit(&b, "s");
+    b.click(&mut c, &M, x, y);
+    assert_eq!(b.tab().current().unwrap().title, "q=ciao+mondo");
+    // Modulo POST: corpo urlencoded.
+    b.back(&M);
+    go(&mut b, &mut c, "https://vivo.test");
+    let l = b.tab().page.as_ref().unwrap().links.iter().filter(|l| l.href.starts_with("hk:")).last().unwrap().clone();
+    b.click(&mut c, &M, l.rect.x + 1.0, l.rect.y + 1.0);
+    assert_eq!(b.tab().current().unwrap().title, "POST u=ivan");
+}
+
+#[test]
+fn fetch_con_la_rete_del_browser() {
+    let mut b = Browser::new((800.0, 600.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://vivo.test/f");
+    assert!(b.tab().page.as_ref().unwrap().text().contains("n=7"), "{:?}", b.console);
+    let l = b.tab().page.as_ref().unwrap().links.iter().find(|l| l.href.starts_with("hk:")).unwrap().clone();
+    b.click(&mut c, &M, l.rect.x + 1.0, l.rect.y + 1.0);
+    assert!(b.tab().page.as_ref().unwrap().text().contains("200 ciao"), "{:?} {}", b.console, b.tab().page.as_ref().unwrap().text());
 }

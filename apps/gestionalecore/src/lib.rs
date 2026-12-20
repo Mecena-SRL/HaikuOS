@@ -37,6 +37,8 @@ pub enum Ask {
     /// Regole della vista `k` (più righe; Ctrl+Invio salva).
     ViewRules(usize),
     Find,
+    /// Modello pronto da aggiungere (`haiku_archivio::MODELLI`).
+    Model,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +57,7 @@ pub(crate) enum Hit {
     Go(usize, usize),
     Back,
     Close,
+    Model(usize),
 }
 
 pub struct Gestionale {
@@ -77,6 +80,9 @@ pub struct Gestionale {
     pub page: bool,
     /// Ultimo avviso (numero sbagliato…).
     pub msg: String,
+    /// Per la scrivania: importa da Scaricati; esporta la vista (0 PDF, 1 CSV).
+    pub want_import: bool,
+    pub export: Option<u8>,
     undo: Vec<Base>,
     pub(crate) scroll: i32,
     pub(crate) hits: Vec<([i32; 4], Hit)>,
@@ -121,7 +127,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), undo: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -169,6 +175,33 @@ impl Gestionale {
         let tb = &self.base.tables[self.t];
         let c: Vec<usize> = v.show.iter().filter_map(|n| if n == "name" || n == "nome" { Some(0) } else { tb.field(n) }).collect();
         if c.is_empty() { (0..tb.fields.len()).collect() } else { c }
+    }
+
+    /// La vista aperta a grafico.
+    pub fn chart(&self) -> bool {
+        self.base.view(self.t, self.src()).0.layout == Layout::Chart
+    }
+
+    /// Tabelle arrivate da un import: si aggiungono e si apre la prima.
+    pub fn import(&mut self, ts: Vec<haiku_archivio::Table>) -> usize {
+        let n = ts.len();
+        if n > 0 {
+            self.snap();
+            let t = self.base.add_tables(ts);
+            self.open_table(t);
+        }
+        n
+    }
+
+    /// La vista aperta come testo: intestazione e righe, i valori come si mostrano (per PDF e CSV).
+    pub fn sheet(&self) -> Vec<Vec<String>> {
+        let cols = self.cols();
+        let tb = &self.base.tables[self.t];
+        let mut out = alloc::vec![cols.iter().map(|&f| tb.fields[f].name.clone()).collect::<Vec<_>>()];
+        for r in self.rows() {
+            out.push(cols.iter().map(|&f| self.base.value(self.t, r, f).map(|v| show(&v)).unwrap_or_default()).collect());
+        }
+        out
     }
 
     pub fn board(&self) -> bool {
@@ -284,7 +317,7 @@ impl Gestionale {
                 }
             }
             Ask::FieldName => self.ask = Some((Ask::FieldKind(s), String::new())),
-            Ask::FieldKind(_) => {}
+            Ask::FieldKind(_) | Ask::Model => {}
             Ask::LinkTable(n) => self.add_field(&n, Kind::Link(s)),
             Ask::Formula(n) => self.add_field(&n, Kind::Formula(s)),
             Ask::RenameField(f) => {
@@ -364,6 +397,12 @@ impl Gestionale {
                             let n = n.clone();
                             self.pick_kind(n, d as usize - 1);
                             return true;
+                        }
+                    }
+                    (Some(c), Ask::Model) => {
+                        if let Some(d) = c.to_digit(10).filter(|&d| (1..=haiku_archivio::MODELLI.len() as u32).contains(&d)) {
+                            self.ask = Some((Ask::Model, String::new()));
+                            return self.click_hit(Hit::Model(d as usize - 1));
                         }
                     }
                     (Some(c), _) if !ctrl => s.push(c),
@@ -470,6 +509,9 @@ impl Gestionale {
                 self.base.tables[t].views.remove(self.view.take().unwrap());
             }
             12 => self.ask = Some((Ask::Find, self.find.clone())),
+            13 => self.ask = Some((Ask::Model, String::new())),
+            14 => self.want_import = true,
+            15 | 16 => self.export = Some(id as u8 - 15),
             100..=199 => self.open_table(id as usize - 100),
             200 => self.view = None,
             201..=299 if (id as usize - 201) < self.base.tables[t].views.len() => self.view = Some(id as usize - 201),
@@ -482,6 +524,10 @@ impl Gestionale {
         let Some(h) = self.hits.iter().rev().find(|(r, _)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]).map(|h| h.1.clone()) else {
             return false;
         };
+        self.click_hit(h)
+    }
+
+    fn click_hit(&mut self, h: Hit) -> bool {
         if self.edit.is_some() && !matches!(h, Hit::Cell(..)) && !self.commit() {
             return true;
         }
@@ -520,6 +566,12 @@ impl Gestionale {
                 self.open_table(t);
                 self.sel = Some(r);
                 self.page = self.narrow();
+            }
+            Hit::Model(k) => {
+                self.ask = None;
+                self.snap();
+                let t = self.base.add_tables(Base::parse(haiku_archivio::MODELLI[k].1).tables);
+                self.open_table(t);
             }
             Hit::Back => self.page = false,
             Hit::Close => self.sel = None,

@@ -380,6 +380,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-accounts",
  "haiku-appunti",
+ "haiku-archivio",
  "haiku-browser",
  "haiku-calendario",
  "haiku-caps",
