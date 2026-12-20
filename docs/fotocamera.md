@@ -39,10 +39,11 @@ spenta di Open Camera. Evito: venti modalità, «bellezza» automatica, HDR obbl
 1. **Semplice.** Schermo = anteprima. In basso: miniatura dell'ultimo scatto (apre Foto), otturatore, cambio fotocamera (se ce n'è più di una).
    «Foto · Video» sono due parole sopra l'otturatore (tocco, scorrimento di lato; sui tasti ▲▼). Niente Ritratto, Notte, Cinema: ci sono due modi.
    Nella riga del titolo (`docs/telefono.md` §5.1): ‹, flash (solo se c'è), timer, ☰. Il flash è: Spento · Automatico · Acceso.
-2. **Pro** è un interruttore nella riga del titolo (e in ☰). Acceso mostra: **istogramma**, cinque **ghiere** (ISO, Tempo, Fuoco, Bianco,
-   Esposizione/EV), **griglia** dei terzi, **livella**, scelta del formato (**JPEG**, **RAW DNG**, **RAW+JPEG**). Ogni ghiera ha «Auto». Le frecce
-   usano la grammatica unica: ▲▼ scelgono la ghiera, ◀▶ cambiano il valore, Conferma scatta. Un valore fuori fascia (sovraesposto) si colora col
-   segno + parola, mai solo col colore.
+2. **Pro** (rivisto, Ivan 20/12/2026) è un interruttore nel ☰ e nella riga del titolo. **Una ghiera alla volta**: in alto solo il riepilogo vivo
+   (ISO · tempo · apertura · EV) con un piccolo istogramma; in basso le schede ISO · Tempo · Fuoco · Bianco · EV, il valore grande, «AUTO» e un
+   **righello** da scorrere col dito. Frecce: ▲▼ scelgono la ghiera, ◀▶ il valore, Conferma scatta. Aiuti sull'anteprima: **bordo verde** dove è a
+   fuoco, **righe diagonali** dove è bruciato (forma, non solo colore). ☰ in Pro tiene ciò che non si tocca a ogni scatto: formato (JPEG, RAW DNG,
+   RAW+JPEG), griglia, livella, bordo, zebra, timer, raffica, «Riporta tutto su Auto». Su tablet e computer tutte le ghiere stanno insieme come cursori.
 3. **Timer** 3/10 s con conto alla rovescia grande; **raffica** tenendo premuto l'otturatore (max 10 al secondo, ferma da sola a 30 e dice
    «Memoria piena» se manca spazio). Video: stop con lo stesso tasto, durata nel titolo, mai oltre lo spazio libero meno una riserva.
 4. **Dove vanno i file.** `Immagini/Fotocamera/FOTO_AAAAMMGG_HHMMSS.jpg` (e `.dng`, `VIDEO_….hkv`), cartelle normali, indicizzate da Foto. La
