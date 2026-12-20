@@ -159,5 +159,12 @@ messaggio; gli SMS non la portano. Chi la riceve la trova in Password come voce 
 (`password_dati::receive_shared`): una voce mandata da altri non può mai sostituire una delle mie.
 Non è ancora un «cassetto condiviso» che resta allineato: è una copia.
 
+**Cassaforte nella casa (20/12/2026)**: all'accesso (casa aperta con la password dell'utente) chiave
+e voci stanno in `/Users/<nome>/Library/PasswordsKey` e `Passwords`, dentro la casa cifrata Kintsugi:
+senza la password dell'utente (o la chiave di recupero) non si aprono, e ogni utente ha la sua. La
+cassaforte di sistema (`/Library/Passwords*`) resta solo per chi non ha password; le sue voci passano
+nella casa al primo accesso e i file di sistema si tolgono. Cambio utente: l'app sostituisce le voci,
+non le mescola. Prova QEMU: `test-accounts.sh` vede «cassaforte nella casa cifrata» al primo accesso.
+
 Prossimi: collegare le passkey al Browser (WebAuthn, CTAP2 per le chiavette USB);
 accoppiamento e sincronizzazione su Trama; condivisione; processo isolato.

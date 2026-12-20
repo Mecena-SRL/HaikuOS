@@ -418,6 +418,13 @@ pub fn write(path: &str, data: &[u8]) -> bool {
     p.write_file(s.fs, path, data).and_then(|_| p.sync()).is_ok()
 }
 
+/// Toglie un file (la vecchia cassaforte di Password dopo il passaggio nella casa).
+pub fn unlink(path: &str) -> bool {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    p.unlink(s.fs, path).and_then(|_| p.sync()).is_ok()
+}
+
 /// Come `write`, creando prima la cartella `dir` se manca.
 pub fn write_in(dir: &str, path: &str, data: &[u8]) -> bool {
     let s = st();

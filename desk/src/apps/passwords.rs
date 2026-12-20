@@ -39,6 +39,8 @@ pub struct Passwords {
     d: iso::Decl,
     /// Controllo in rete già fatto in questa apertura.
     leaks: bool,
+    /// Di chi sono le voci mostrate.
+    owner: String,
 }
 
 impl Passwords {
@@ -51,7 +53,7 @@ impl Passwords {
             Some(v) => c.load(v),
             None => c.note = "La cassaforte non si apre con questa chiave: nulla è stato toccato".into(),
         }
-        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, seen: dati::generation(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), leaks: false };
+        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, seen: dati::generation(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), leaks: false, owner: dati::user().into() };
         p.sync();
         p
     }
@@ -117,7 +119,13 @@ impl App for Passwords {
         let mut changed = self.c.set_now(unix(cx.time));
         if self.seen != dati::generation() {
             self.seen = dati::generation();
+            // Un altro utente è entrato: le sue voci sostituiscono quelle di prima, mai mescolate.
+            let other = self.owner != dati::user();
+            self.owner = dati::user().into();
             if let Some(v) = dati::items() {
+                if other {
+                    self.c.items.clear();
+                }
                 haiku_password::vault::merge(&mut self.c.items, v);
                 self.c.refresh();
                 changed = true;

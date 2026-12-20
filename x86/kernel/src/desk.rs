@@ -442,16 +442,43 @@ fn passwords_load() {
         }
     };
     haiku_desk::password_dati::set_key(key[..].try_into().unwrap());
+    haiku_desk::password_dati::set_home(passwords_home);
     if let Some(f) = crate::kfs::read(PASSWORDS) {
         haiku_desk::password_dati::load(&f);
         console::puts("[ok] password caricate da /Library/Passwords\n");
     }
 }
 
+/// Casa aperta: la cassaforte di Password di quell'utente, chiave compresa, sta nella sua casa cifrata
+/// (`/Users/<nome>/Library`), che si apre solo con la sua password (docs/users.md).
+fn passwords_home(user: &str) -> Option<([u8; 32], Vec<u8>)> {
+    let dir = alloc::format!("/Users/{user}/Library");
+    let kp = alloc::format!("{dir}/PasswordsKey");
+    let key = match crate::kfs::read(&kp).filter(|k| k.len() == 32) {
+        Some(k) => k,
+        None => {
+            let k = crate::rng::bytes32().to_vec();
+            if !crate::kfs::write_in(&dir, &kp, &k) {
+                return None;
+            }
+            k
+        }
+    };
+    console::puts("[ok] password: cassaforte nella casa cifrata\n");
+    Some((key[..].try_into().ok()?, crate::kfs::read(&alloc::format!("{dir}/Passwords")).unwrap_or_default()))
+}
+
 fn setup_save() {
     if let Some(f) = haiku_desk::password_dati::take_change() {
-        let ok = crate::kfs::ready() && crate::kfs::write(PASSWORDS, &f);
-        console::puts(if ok { "[ok] password salvate in /Library/Passwords\n" } else { "[avviso] password non salvate: disco non pronto\n" });
+        let u = haiku_desk::password_dati::user();
+        let path = if u.is_empty() { PASSWORDS.into() } else { alloc::format!("/Users/{u}/Library/Passwords") };
+        let ok = crate::kfs::ready() && crate::kfs::write(&path, &f);
+        console::puts(if ok { "[ok] password salvate\n" } else { "[avviso] password non salvate: disco non pronto\n" });
+        // Le voci di prima dell'accesso sono passate nella casa: la cassaforte del sistema si toglie.
+        if ok && haiku_desk::password_dati::take_migrated() {
+            crate::kfs::unlink(PASSWORDS);
+            crate::kfs::unlink(PASSWORDS_KEY);
+        }
     }
     if let Some(t) = haiku_desk::messaggi_dati::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(MESSAGES, t.as_bytes());

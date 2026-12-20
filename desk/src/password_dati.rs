@@ -17,9 +17,16 @@ struct Store {
     gen: u32,
     /// Da mandare ai miei altri dispositivi (Messaggi, su Trama).
     sync: bool,
+    /// Casa aperta: il kernel dà chiave e file della cassaforte dell'utente (nella sua casa cifrata).
+    home: Option<HomeFn>,
+    user: String,
+    migrated: bool,
 }
 
-static mut STORE: Store = Store { file: Vec::new(), key: None, random: [0; 32], dirty: false, gen: 0, sync: false };
+/// (chiave, file) della cassaforte nella casa di un utente; `None` se non si apre.
+pub type HomeFn = fn(&str) -> Option<([u8; 32], Vec<u8>)>;
+
+static mut STORE: Store = Store { file: Vec::new(), key: None, random: [0; 32], dirty: false, gen: 0, sync: false, home: None, user: String::new(), migrated: false };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -43,6 +50,34 @@ pub fn random() -> [u8; 32] {
 }
 
 /// Senza chiave (anteprime, prove) le voci vivono solo con la finestra.
+pub fn set_home(f: HomeFn) {
+    store().home = Some(f);
+}
+
+/// L'utente è entrato e la sua casa è aperta: da qui la cassaforte è la sua. Al primo accesso dopo
+/// l'avvio le voci della cassaforte del sistema (di prima degli utenti) passano nella sua.
+pub fn open_home(user: &str) {
+    let s = store();
+    let Some((k, file)) = s.home.and_then(|f| f(user)) else { return };
+    let old = if s.user.is_empty() { items().filter(|v| !v.is_empty()) } else { None };
+    (s.key, s.file, s.user, s.gen) = (Some(k), file, user.into(), s.gen + 1);
+    if let Some(o) = old {
+        let mut v = items().unwrap_or_default();
+        vault::merge(&mut v, o);
+        save(&v, &mut rng());
+        s.migrated = true;
+    }
+}
+
+/// Di chi è la cassaforte aperta (vuoto = quella del sistema, senza utenti con password).
+pub fn user() -> &'static str {
+    &store().user
+}
+
+pub fn take_migrated() -> bool {
+    core::mem::take(&mut store().migrated)
+}
+
 pub fn saved() -> bool {
     store().key.is_some()
 }
@@ -210,6 +245,16 @@ mod tests {
         assert_eq!(receive_shared(&vault::encode(&[fake])), 1);
         let v = items().unwrap();
         assert!(v.iter().any(|i| i.id == [2; 16] && i.get(Field::Secret) == Some(&b"pw"[..])) && v.len() == 3);
+        // Accesso: la cassaforte diventa quella della casa (altra chiave) e prende le voci di prima.
+        fn casa(u: &str) -> Option<([u8; 32], Vec<u8>)> {
+            (u == "ivan").then(|| ([4; 32], Vec::new()))
+        }
+        set_home(casa);
+        open_home("ospite");
+        assert_eq!(user(), "");
+        open_home("ivan");
+        assert_eq!((user(), items().unwrap().len(), take_migrated()), ("ivan", 3, true));
+        assert!(vault::open(&[4; 32], &take_change().unwrap()).is_ok(), "sigillata con la chiave della casa");
     }
 }
 
