@@ -4,7 +4,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_trama::{accept, safety_number, start, Bundle, Identity, Public, Session};
+use haiku_trama::{accept, seal_for, safety_number, start, Bundle, Identity, Public, Session};
 
 struct Peer {
     addr: String,
@@ -56,6 +56,10 @@ impl Cassaforte {
         o
     }
 
+    /// Indirizzo della mia cassetta sul relay (32 byte).
+    pub fn mailbox(&self) -> [u8; 32] {
+        self.me.public().address()
+    }
     pub fn public(&self) -> Public {
         self.me.public()
     }
@@ -154,12 +158,15 @@ impl Cassaforte {
             None => w.push(2),
         }
         w.extend(msg);
-        Some(hex(&w))
+        // Busta sigillata per chi riceve: il relay non vede né testo né mittente.
+        let to = self.peers[i].id.agree;
+        let eph = self.fresh();
+        Some(hex(&seal_for(&to, &eph, &w).ok()?))
     }
 
     /// Apre un messaggio arrivato: (indirizzo di chi scrive, testo). `None` se non è valido.
     pub fn open(&mut self, wire: &str) -> Option<(String, String)> {
-        let w = unhex(wire)?;
+        let w = self.me.open_sealed(&unhex(wire)?).ok()?;
         let (from, body) = match *w.first()? {
             1 => (Some(Public { sign: key(&w, 1)?, agree: key(&w, 33)? }), (key(&w, 65)?, w.get(97..)?)),
             2 => (None, ([0; 32], w.get(1..)?)),

@@ -1258,6 +1258,30 @@ fn messaggi_trama_si_accende_col_seme_e_si_salva() {
 }
 
 #[test]
+fn messaggi_trama_va_in_coda_per_il_relay() {
+    use haiku_desk::app::App;
+    use haiku_messaggi::{cifra::Cassaforte, Chan};
+    let (me, bob) = (Cassaforte::new([1; 32]), Cassaforte::new([2; 32]));
+    let mut m = haiku_desk::apps::messages::Messages::new();
+    m.c.vault = Some(me);
+    m.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    let to = m.c.vault.as_mut().unwrap().know(bob.bundle()).unwrap();
+    m.c.add(Chan::Trama, "Bob", &to);
+    m.go(&to);
+    m.c.chats[0].chan = Chan::Trama;
+    for ch in "ciao".chars() {
+        m.send(ch as u32);
+    }
+    m.send(13);
+    let out = haiku_desk::messaggi_dati::take_outbox();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].0, bob.mailbox());
+    // La busta si apre solo con le chiavi di Bob (che qui ha solo la cassaforte).
+    let mut b = bob;
+    assert!(b.open(&haiku_messaggi::cifra::hex(&out[0].1)).is_some());
+}
+
+#[test]
 fn server_panel_users_and_services() {
     use haiku_desk::apps::server::Server;
     let mut s = Server::new();

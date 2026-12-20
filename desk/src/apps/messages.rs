@@ -70,7 +70,13 @@ impl Messages {
         for (chan, to, text) in core::mem::take(&mut self.c.out) {
             match chan {
                 Chan::Sms => _ = self.phone.send_sms(&to, &text),
-                Chan::Trama => self.c.note = "Messaggio cifrato: parte quando la rete di Trama è collegata".into(),
+                Chan::Trama => match (crate::messaggi_dati::mailbox_of(&to), haiku_messaggi::cifra::unhex(&text)) {
+                    (Some(mb), Some(blob)) => {
+                        crate::messaggi_dati::send(mb, blob);
+                        self.c.note = "Messaggio cifrato in coda per il relay".into();
+                    }
+                    _ => {}
+                },
             }
         }
     }
@@ -110,6 +116,12 @@ impl App for Messages {
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
         }
         let mut changed = self.c.tick(cx.now_min);
+        if let Some(v) = &self.c.vault {
+            crate::messaggi_dati::set_mailbox(v.mailbox());
+        }
+        for blob in crate::messaggi_dati::take_inbox() {
+            changed |= self.c.receive_wire(&haiku_messaggi::cifra::hex(&blob));
+        }
         self.phone.poll();
         let news: Vec<_> = self.phone.sms.iter().skip(self.seen).filter(|s| s.incoming).map(|s| (s.peer.clone(), s.text.clone())).collect();
         self.seen = self.phone.sms.len();
