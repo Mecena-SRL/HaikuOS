@@ -2085,37 +2085,49 @@ impl Desk {
         (v, bar)
     }
 
-    /// Orizzonte a isola (Ivan 20/12/2026, idee delle isole): un ovale al centro in basso con
-    /// l'Indice, le app fisse, i fogli aperti come piccole carte e il Cestino.
+    /// Orizzonte a isola (Ivan 20/12/2026, «fai pulizia»): solo tessere, come il Dock o HarmonyOS.
+    /// Le app fisse al loro posto; se hanno fogli aperti, al posto della tessera c'è un segno per foglio
+    /// (puntino sotto). Le altre app aperte dopo un filo, poi il Cestino. Il nome al passaggio.
     fn horizon_isola(&self) -> (Vec<(DockItem, Rect)>, Rect) {
         let hh = self.horizon_h();
-        let ih = hh - 6;
+        let ih = hh - 4;
         let k = ih - 10;
-        let mut ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))).map(|w| w.id).collect();
-        ids.sort_unstable();
-        let fixed = (1 + self.pinned.len() as i32 + self.cfg.dock_trash as i32) * (k + 8) + 32;
-        let n = ids.len() as i32;
-        let tw = if n == 0 { 0 } else { ((self.w - 16 - fixed) / n - 4).clamp(k + 8, 150) };
-        let fit = if n == 0 { 0 } else { ((self.w - 16 - fixed) / (tw + 4)).clamp(0, n) };
-        let iw = fixed + fit * (tw + 4) - if fit == 0 { 10 } else { 0 };
-        let bar = Rect::new((self.w - iw) / 2, self.h - hh + 2, iw, ih);
-        let y = bar.y + 5;
-        let mut x = bar.x + 10;
-        let mut v = vec![(DockItem::Launchpad, Rect::new(x, y, k, k))];
-        x += k + 8;
+        let mut ids: Vec<(u32, AppKind)> = self.wins.iter().filter(|w| w.space == self.space && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))).map(|w| (w.id, w.app.kind())).collect();
+        ids.sort_unstable_by_key(|w| w.0);
+        let mut v = vec![(DockItem::Launchpad, 0)];
         for &a in &self.pinned {
-            v.push((DockItem::App(a), Rect::new(x, y, k, k)));
-            x += k + 8;
+            let mine: Vec<_> = ids.iter().filter(|w| w.1 == a).map(|w| (DockItem::Sheet(w.0), 0)).collect();
+            if mine.is_empty() {
+                v.push((DockItem::App(a), 0));
+            }
+            v.extend(mine);
         }
-        x += 6;
-        for &id in ids.iter().take(fit as usize) {
-            v.push((DockItem::Sheet(id), Rect::new(x, bar.y + 4, tw, ih - 8)));
-            x += tw + 4;
-        }
+        let extra: Vec<_> = ids.iter().filter(|w| !self.pinned.contains(&w.1)).map(|w| (DockItem::Sheet(w.0), 1)).collect();
+        let gap = !extra.is_empty() as i32;
+        v.extend(extra);
         if self.cfg.dock_trash {
-            v.push((DockItem::Trash, Rect::new(bar.r() - 10 - k, y, k, k)));
+            v.push((DockItem::Trash, 1 + gap));
         }
-        (v, bar)
+        let step = k + 10;
+        let max = ((self.w - 40) / step) as usize;
+        v.truncate(max.max(2));
+        let seps = v.last().map_or(0, |l| l.1);
+        let iw = v.len() as i32 * step + seps * 12 + 10;
+        let bar = Rect::new((self.w - iw) / 2, self.h - hh + 2, iw, ih);
+        let (mut x, mut g) = (bar.x + 10, 0);
+        let out = v
+            .into_iter()
+            .map(|(d, gi)| {
+                if gi > g {
+                    x += 12 * (gi - g);
+                    g = gi;
+                }
+                let r = Rect::new(x, bar.y + (ih - k) / 2 - 2, k, k);
+                x += step;
+                (d, r)
+            })
+            .collect();
+        (out, bar)
     }
 
     /// I gesti del telefono a tocco (docs/telefono.md §2), tradotti in quel che ha già un tasto: la
@@ -2691,7 +2703,7 @@ impl Desk {
             self.show_overlay(Overlay::Notifications);
             return;
         }
-        if self.rec.is_some() && self.rec_button().contains(x, y) {
+        if self.rec.is_some() && self.acceso().is_none() && self.rec_button().contains(x, y) {
             self.stop_recording();
             return;
         }
@@ -3720,6 +3732,8 @@ impl Desk {
             1002 => self.show_overlay(Overlay::Spotlight),
             1003 if self.menu_alto() => self.system_screen(), // spegni
             1003 => self.show_overlay(Overlay::Control), // wifi
+            // Capsula ambra mentre si registra lo schermo: un clic la ferma.
+            1004 if self.menu_alto() && self.rec.is_some() => self.stop_recording(),
             1004 => self.show_overlay(Overlay::Control), // batteria
             1005 => self.show_overlay(Overlay::Mission), // Attività
             _ if k < 1000 => self.open_bar_menu(k),
@@ -5567,7 +5581,12 @@ impl Desk {
         if let Some(t) = self.acceso() {
             let a = st[4];
             p.rrect(a, a.h / 2, fade(th.yellow, 70));
-            p.circle(a.x + 6 + th.fs_small / 3, a.cy(), th.fs_small / 4 + 1, th.yellow);
+            let d = th.fs_small / 4 + 1;
+            if self.rec.is_some() && !crate::apps::camera::accesa() {
+                p.rrect(Rect::new(a.x + 6 + th.fs_small / 3 - d, a.cy() - d, d * 2, d * 2), 1, th.yellow);
+            } else {
+                p.circle(a.x + 6 + th.fs_small / 3, a.cy(), d, th.yellow);
+            }
             p.text(a.x + 12 + th.fs_small / 2, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, t, fg);
         }
         if st[3].w > 0 {
@@ -5897,11 +5916,11 @@ impl Desk {
         if isola {
             p.rrect(bar, bar.h / 2, th.window);
             p.stroke(bar, bar.h / 2, 1, th.sep);
-            // Fili tra le app fisse, i fogli aperti e il Cestino.
-            let apps = items.iter().filter(|(d, _)| matches!(d, DockItem::App(_) | DockItem::Launchpad)).map(|(_, r)| r.r()).max().unwrap_or(bar.x);
-            let trash = items.iter().find(|(d, _)| matches!(d, DockItem::Trash)).map(|(_, r)| r.x);
-            for x in [Some(apps + 6), trash.map(|x| x - 8)].into_iter().flatten() {
-                p.fill(Rect::new(x, bar.y + bar.h / 4, 1, bar.h / 2), th.sep);
+            // Un filo dove salta lo spazio (prima delle altre app aperte e del Cestino).
+            for w in items.windows(2) {
+                if w[1].1.x - w[0].1.r() > 14 {
+                    p.fill(Rect::new((w[0].1.r() + w[1].1.x) / 2, bar.y + bar.h / 4, 1, bar.h / 2), th.sep);
+                }
             }
         } else {
             p.fill(bar, th.glass | 0xFF00_0000);
@@ -5917,11 +5936,20 @@ impl Desk {
                     let Some(i) = self.index(*id) else { continue };
                     let on = top == Some(*id);
                     if isola {
-                        // Piccola carta col nome; quella davanti è segnata dalla luce.
-                        p.rrect(r, 8, if hot { th.hover } else { mix(th.window, th.text, 18) });
-                        if on {
-                            p.stroke(r, 8, 1, th.accent);
+                        // Una tessera per foglio; il puntino sotto, lungo per quello davanti.
+                        if hot {
+                            p.rrect(r.inset(-3), 8, th.hover);
                         }
+                        draw_app(p, &mut self.icons, self.wins[i].app.kind().icon(), r);
+                        if self.wins[i].min {
+                            p.rrect(r, r.w * 26 / 100, fade(th.window, 110));
+                        }
+                        let dw = if on { 10 } else { 4 };
+                        p.rrect(Rect::new(r.cx() - dw / 2, r.b() + 2, dw, 3), 1, if on { th.accent } else { th.text2 });
+                        if hot {
+                            tip = Some((r, self.wins[i].app.title(&self.fs)));
+                        }
+                        continue;
                     }
                     let oc = p.clip_to(r);
                     if !isola && (on || hot) {
@@ -5954,18 +5982,14 @@ impl Desk {
                     if hot {
                         p.rrect(r.inset(-2), 6, th.hover);
                     }
-                    draw_app(p, &mut self.icons, k.icon(), r.inset(r.w / 10));
-                    // Puntino: l'app ha un foglio aperto.
-                    if isola && self.wins.iter().any(|w| w.app.kind() == *k) {
-                        p.circle(r.cx(), r.b() + 2, 2, th.text);
-                    }
+                    draw_app(p, &mut self.icons, k.icon(), if isola { r } else { r.inset(r.w / 10) });
                     k.name().to_string()
                 }
                 DockItem::Trash => {
                     if hot {
                         p.rrect(r.inset(-2), 6, th.hover);
                     }
-                    draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r.inset(r.w / 10));
+                    draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, if isola { r } else { r.inset(r.w / 10) });
                     "Cestino".to_string()
                 }
                 _ => continue,
@@ -7745,7 +7769,7 @@ impl Desk {
                 p.image(&b, r, 5);
             }
         }
-        if self.rec.is_some() && self.bar_visible() {
+        if self.rec.is_some() && self.bar_visible() && self.acceso().is_none() {
             // Sensore acceso: il terracotta dell'attenzione.
             let r = self.rec_button();
             p.circle(r.cx(), r.cy(), r.h / 2 - 3, th.seal);
