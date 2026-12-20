@@ -203,3 +203,6 @@ Menu «Carte e adesivi»: tre carte (luogo, evento, auguri) preparano il campo c
 
 ### 11.w Miniature dopo il riavvio (20/12)
 Le ultime 12 miniature (≤170 px, JPEG q70) si salvano in righe `T` in coda a `/Library/Messages` e tornano al riavvio.
+
+### 11.v Impostazioni «Messaggi» (20/12)
+Oltre all'intervallo delle finestre: interruttore Modo Fantasma (id 621), relay in uso, numero di nodi e dispositivi collegati.

@@ -508,6 +508,7 @@ impl Settings {
             141 => (c.anim_ms, c.spring) = (180, false),
             142 => (c.anim_ms, c.spring) = (0, false),
             143 | 144 => c.left_hand = id == 144,
+            621 => crate::messaggi_dati::request_ghost(),
             620 => c.pw_online = !c.pw_online,
             190..=193 => c.quiet = (id - 190) as u32,
             610..=615 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 610) as usize]),
@@ -1096,6 +1097,14 @@ impl Settings {
                 let o: Vec<(&str, u16, bool)> = opts.iter().map(|(a, b, c)| (a.as_str(), *b, *c)).collect();
                 self.choice(p, cx, c, &o);
                 line!(g, 1, "Più corto = più rapido, più lungo = meno rumore", "Tra intervalli diversi ci si incontra a quello più lungo");
+                let g = group!(4);
+                let nodes = crate::messaggi_dati::nodes().len();
+                let c = line!(g, 0, "Modo Fantasma", if nodes < 3 { "Servono almeno 3 nodi: nessuno è elencato" } else { "Le buste e i ritiri passano da 3 nodi, con ritardi" });
+                self.toggle_at(p, cx, c, crate::messaggi_dati::ghost(), 621);
+                let relay = crate::messaggi_dati::relay().map_or(String::from("nessuno"), |(i, port)| format!("{}.{}.{}.{}:{port}", i[0], i[1], i[2], i[3]));
+                line!(g, 1, "Relay", &relay);
+                line!(g, 2, "Nodi Fantasma", &format!("{nodes} in /Library/MessagesNodes"));
+                line!(g, 3, "Dispositivi collegati", &format!("{} (si collegano da Messaggi con /collega)", crate::messaggi_dati::devices()));
             }
             Pane::Disks => {
                 let ids = cx.fs.all_of(cx.fs.home, |_| true);

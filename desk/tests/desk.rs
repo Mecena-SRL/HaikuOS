@@ -1565,6 +1565,18 @@ fn messaggi_miniature_sopravvivono_al_riavvio() {
 }
 
 #[test]
+fn messaggi_impostazioni_stato_e_fantasma() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::messaggi_dati as d;
+    d::publish_state(true, 3);
+    assert!(d::ghost() && d::devices() == 3);
+    assert!(!d::take_ghost_req());
+    d::request_ghost();
+    assert!(d::take_ghost_req() && !d::take_ghost_req());
+    d::publish_state(false, 1);
+}
+
+#[test]
 fn server_panel_users_and_services() {
     use haiku_desk::apps::server::Server;
     let mut s = Server::new();
