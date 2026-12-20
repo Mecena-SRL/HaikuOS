@@ -174,6 +174,8 @@ fn trama_fra_due_telefoni() {
     let w1 = say(&mut a, "ciao Bob");
     assert!(!w1.contains("ciao"), "sul filo non c'è il testo in chiaro");
     assert!(b.receive_wire(&w1));
+    assert!(b.chats.is_empty() && b.requests.len() == 1, "uno sconosciuto è una richiesta");
+    b.accept();
     assert_eq!(b.chats[0].peer, ba);
     assert_eq!(b.chats[0].msgs[0].text, "ciao Bob");
     b.go(&ba);
@@ -227,6 +229,7 @@ fn trama_sopravvive_al_riavvio() {
     a.go(&to);
     let w1 = say(&mut a, "uno");
     assert!(b.receive_wire(&w1));
+    b.accept();
     let (sa, sb) = (a.save(), b.save());
     let (mut a2, mut b2) = (app(800, 500), app(800, 500));
     a2.load(&sa);
@@ -263,5 +266,49 @@ fn trama_passa_dal_relay() {
     for blob in relay.take(&mb, 6) {
         assert!(b.receive_wire(&cifra::hex(&blob)));
     }
+    b.accept();
     assert_eq!(b.chats[0].msgs[0].text, "via relay");
+}
+
+#[test]
+fn invito_richiesta_accetta_o_rifiuta() {
+    let (mut a, mut b, mut c) = (trama(1), trama(2), trama(3));
+    // Bob dà il suo invito (per SMS, QR…): Alice lo legge e scrive.
+    let code = b.invite().unwrap();
+    assert!(code.starts_with("trama:") && !a.accept_invite("trama:zz", "X") && !a.accept_invite("ciao", "X"));
+    assert!(a.accept_invite(&code, "Bob"));
+    let w = say(&mut a, "ciao, sono Alice");
+    assert!(b.receive_wire(&w));
+    assert_eq!((b.requests.len(), b.chats.len(), b.unread()), (1, 0, 0), "prima una richiesta");
+    // Si ricorda anche dopo il riavvio.
+    let mut b2 = app(800, 500);
+    b2.load(&b.save());
+    assert_eq!(b2.requests.len(), 1);
+    b.refuse();
+    assert!(b.requests.is_empty() && b.chats.is_empty());
+    // Carla invece è accettata.
+    let wc = {
+        assert!(c.accept_invite(&b.invite().unwrap(), "Bob"));
+        say(&mut c, "ehi")
+    };
+    assert!(b.receive_wire(&wc));
+    b.menu(60);
+    assert_eq!(b.chats[0].msgs[0].text, "ehi");
+    assert_eq!(b.requests.len(), 0);
+}
+
+#[test]
+fn richiesta_si_disegna_e_si_tocca() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    assert!(a.accept_invite(&b.invite().unwrap(), "Bob"));
+    let w = say(&mut a, "ciao");
+    b.receive_wire(&w);
+    paint(&mut b);
+    let r = b.hits.iter().find(|h| h.1 == Hit::Requests).unwrap().0;
+    b.key(K_CLICK | (r[0] as u32 + 5) << 12 | (r[1] as u32 + 5));
+    assert!(b.req_open);
+    paint(&mut b);
+    let r = b.hits.iter().find(|h| h.1 == Hit::Accept).unwrap().0;
+    b.key(K_CLICK | (r[0] as u32 + 5) << 12 | (r[1] as u32 + 5));
+    assert_eq!((b.chats.len(), b.requests.len(), b.req_open), (1, 0, false));
 }

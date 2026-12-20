@@ -97,6 +97,9 @@ enum Hit {
     Head,
     Send,
     New,
+    Requests,
+    Accept,
+    Refuse,
     Nothing,
 }
 
@@ -124,6 +127,10 @@ pub struct Messaggi {
     pub note: String,
     /// Chiavi di Trama (None finché il kernel non dà il seme): senza, le chat Trama non spediscono.
     pub vault: Option<cifra::Cassaforte>,
+    /// Chi non conosci e ti scrive con Trama: (indirizzo, testo). Il testo si legge dopo «Accetta».
+    pub requests: Vec<(String, String)>,
+    /// Mostra la prima richiesta al posto della conversazione.
+    pub req_open: bool,
     pub rows: Vec<usize>,
     next: u32,
     top: usize,
@@ -180,6 +187,8 @@ impl Messaggi {
             out: Vec::new(),
             note: String::new(),
             vault: None,
+            requests: Vec::new(),
+            req_open: false,
             rows: Vec::new(),
             next: 1,
             top: 0,
@@ -287,12 +296,62 @@ impl Messaggi {
     /// l'ha scritto. Vero se era valido.
     pub fn receive_wire(&mut self, wire: &str) -> bool {
         let Some((addr, text)) = self.vault.as_mut().and_then(|v| v.open(wire)) else { return false };
-        let name = self.chats.iter().find(|c| c.peer == addr).map_or_else(|| alloc::format!("Trama {}", &addr[..8]), |c| c.name.clone());
+        let Some(name) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone()) else {
+            // Sconosciuto: una richiesta, non una conversazione (niente spam, scegli tu).
+            if !self.requests.iter().any(|r| r.0 == addr) {
+                self.requests.push((addr, text));
+            }
+            return true;
+        };
         self.receive(Chan::Trama, &addr, &name, &text);
         if let Some(id) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.id) {
             self.safety_of(id);
         }
         true
+    }
+
+    /// Accetta la prima richiesta: nasce la chat Trama con quel che aveva scritto.
+    pub fn accept(&mut self) {
+        if self.requests.is_empty() {
+            return;
+        }
+        let (addr, text) = self.requests.remove(0);
+        let name = alloc::format!("Trama {}", &addr[..8.min(addr.len())]);
+        self.receive(Chan::Trama, &addr, &name, &text);
+        if let Some(id) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.id) {
+            self.safety_of(id);
+            self.open(id);
+        }
+        self.req_open = !self.requests.is_empty();
+    }
+
+    /// Rifiuta la prima richiesta: sparisce, e resta tutto com'era (anche gli SMS).
+    pub fn refuse(&mut self) {
+        if self.requests.is_empty() {
+            return;
+        }
+        let (addr, _) = self.requests.remove(0);
+        if let Some(v) = self.vault.as_mut() {
+            v.forget(&addr);
+        }
+        self.req_open = !self.requests.is_empty();
+    }
+
+    /// Un invito `trama:…` letto: da qui si può scrivere alla persona (chat Trama nuova).
+    pub fn accept_invite(&mut self, code: &str, name: &str) -> bool {
+        let Some(addr) = self.vault.as_mut().and_then(|v| v.accept_invite(code)) else { return false };
+        let found = self.chats.iter().find(|c| c.peer == addr).map(|c| c.id);
+        let id = match found {
+            Some(i) => i,
+            None => self.add(Chan::Trama, name, &addr),
+        };
+        self.open(id);
+        true
+    }
+
+    /// Il mio invito, da dare ad altri (None senza chiavi).
+    pub fn invite(&self) -> Option<String> {
+        self.vault.as_ref().map(|v| v.invite())
     }
 
     /// Orologio: toglie i messaggi scaduti. Vero se qualcosa è sparito.
@@ -376,6 +435,9 @@ impl Messaggi {
             Hit::Head => self.head_open = !self.head_open,
             Hit::Send => self.send(),
             Hit::New => self.new_chat(),
+            Hit::Requests => self.req_open = !self.req_open,
+            Hit::Accept => self.accept(),
+            Hit::Refuse => self.refuse(),
             Hit::Find | Hit::Nothing => {}
         }
         self.refresh();
@@ -502,6 +564,8 @@ impl Messaggi {
                 }
             }
             51 => self.sfondo ^= true,
+            60 => self.accept(),
+            61 => self.refuse(),
             50 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.style = None),
             33 => self.page = false,
             _ => return None,
@@ -534,6 +598,9 @@ impl Messaggi {
         let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
         let st = |s: &Style| format!("{}\t{}\t{}\t{}", KINDS.iter().position(|k| k.0 == s.kind).unwrap_or(0), s.radius, s.tail as u8, s.time as u8);
         let mut o = format!("S\t{}\t{}\n", st(&self.style), self.sfondo as u8);
+        for (a, t) in &self.requests {
+            o += &format!("Q\t{a}\t{}\n", esc(t));
+        }
         for f in &self.folders {
             o += &format!("F\t{}\n", esc(f));
         }
@@ -567,7 +634,7 @@ impl Messaggi {
             let n = |i: usize| f.get(i)?.parse::<u8>().ok();
             Some(Style { kind: KINDS.get(n(0)? as usize)?.0, radius: n(1)?.min(24), tail: n(2)? != 0, time: [TimePos::Inside, TimePos::Below, TimePos::Never][n(3)?.min(2) as usize] })
         };
-        (self.chats.clear(), self.folders.clear());
+        (self.chats.clear(), self.folders.clear(), self.requests.clear());
         for l in s.lines() {
             let f: Vec<&str> = l.split('\t').collect();
             match f[..] {
@@ -576,6 +643,7 @@ impl Messaggi {
                     self.sfondo = f.get(5) != Some(&"0");
                 }
                 ["F", n] => self.folders.push(unesc(n)),
+                ["Q", a, t] => self.requests.push(((*a).into(), unesc(t))),
                 ["C", id, ch, pin, fo, ti, ve, un, name, peer, ..] => {
                     let id = id.parse().unwrap_or(0);
                     self.next = self.next.max(id + 1);

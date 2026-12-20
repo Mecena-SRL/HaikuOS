@@ -115,3 +115,27 @@ fn busta_sigillata_e_relay() {
     r.put(to, 0, b"vecchia");
     assert!(r.take(&to, 50).is_empty(), "scadute");
 }
+
+#[test]
+fn finestre_si_incontrano() {
+    use haiku_trama::finestre::*;
+    let k = s(9);
+    assert_eq!((common(5, 10), common(5, 30), common(7, 1)), (10, 30, 10), "intervalli portati a quelli ammessi");
+    // 5 e 30 minuti: nelle 24 ore ci si trova esattamente alle finestre da 30.
+    let mut t = 0;
+    let mut v = Vec::new();
+    while t < 6 * 3600 {
+        let n = next(&k, 5, 30, t);
+        assert_eq!(n, next(&k, 30, 5, t), "uguale da entrambe le parti");
+        if n < 6 * 3600 {
+            v.push(n);
+        }
+        t = n + OPEN_S;
+    }
+    assert_eq!(v.len(), 12);
+    assert!(v.windows(2).all(|w| (1800 - SPREAD_S..=1800 + SPREAD_S).contains(&(w[1] - w[0]))));
+    assert!(is_open(&k, 5, 30, v[3]) && is_open(&k, 5, 30, v[3] + OPEN_S - 1));
+    assert!(!is_open(&k, 5, 30, v[3] + OPEN_S));
+    // Altro segreto, altri orari: da fuori non si prevedono.
+    assert_ne!(next(&s(8), 5, 30, 1000), next(&k, 5, 30, 1000));
+}

@@ -126,6 +126,13 @@ impl Messaggi {
             }
             y0 += lh + 12;
         }
+        if !self.requests.is_empty() {
+            let r = [x + 10, y0, w - 20, lh + 10];
+            rect(o, r, 6, ACCENT);
+            label(o, r[0], self.ty(r[1], r[3]), r[2], sm, PAPER, 1 | 4, &format!("{} richieste di Trama ›", self.requests.len()));
+            self.hits.push((r, Hit::Requests));
+            y0 += lh + 18;
+        }
         let rh = lh * 2 + 16;
         if self.rows.is_empty() {
             if self.find.trim().is_empty() {
@@ -175,6 +182,21 @@ impl Messaggi {
 
     fn chat_view(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
         let mut hits = vec![([x, y, w, h], Hit::Nothing)];
+        if self.req_open && !self.requests.is_empty() {
+            let (lh, sm) = (self.m.lh, self.small());
+            let (addr, _) = &self.requests[0];
+            avatar(o, x + w / 2, y + lh * 3, lh * 3 / 2 + 4, addr);
+            label(o, x + 12, y + lh * 5 + 4, w - 24, self.m.fs as u8, TEXT, 1 | 4, "Vuole scriverti con Trama");
+            fit(o, x + 12, y + lh * 6 + 8, w - 24, sm, TEXT2, false, &format!("Indirizzo {}…", cut(addr, 12)));
+            label(o, x + 12, y + lh * 7 + 12, w - 24, sm, TEXT3, 4 | 8, "Il messaggio si legge dopo «Accetta». Se rifiuti, resta tutto com'è.");
+            let (bw, by) = ((w - 36) / 2, y + lh * 9 + 8);
+            let (ba, br) = ([x + 12, by, bw, lh + 12], [x + 24 + bw, by, bw, lh + 12]);
+            button(o, ba, true, "Accetta");
+            button(o, br, false, "Rifiuta");
+            self.hits.push((ba, Hit::Accept));
+            self.hits.push((br, Hit::Refuse));
+            return;
+        }
         let Some(c) = self.cur() else {
             return label(o, x, y + h / 2, w, self.m.fs as u8, TEXT3, 4, "Scegli una conversazione");
         };
@@ -310,6 +332,8 @@ impl Messaggi {
         item(o, 2, 0, "Ctrl F", "Cerca");
         item(o, 3, none, "", if pin { "Non fissare" } else { "Fissa in cima" });
         item(o, 5, none, "Ctrl I", "Dettagli");
+        item(o, 60, self.requests.is_empty() as u8, "", "Accetta la richiesta");
+        item(o, 61, self.requests.is_empty() as u8, "", "Rifiuta la richiesta");
         item(o, 6, none | !tr as u8, "", if ver { "Segna come non verificata" } else { "Segna come verificata" });
         item(o, 7, none, "", "Cambia cartella");
         item(o, 8, none, "", "Messaggi che spariscono");
