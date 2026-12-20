@@ -98,6 +98,12 @@ riavvio, per percorso del file); **Nascondi / Mostra di nuovo** (menu dell'immag
 Album › Nascoste, ricordata anch'essa; **gesti** nel visore (scorrere di lato = foto seguente o precedente, tirare giù = chiudi) per telefono e
 tablet. Nascoste NON è ancora chiusa con la chiave della persona (serve la cassaforte di `users.md`).
 
+**Quarto giro (20/12/2026):** **Nascoste si apre con la password** della persona (`Req::Unlock` → stesso foglio dell'amministratore, poi
+`App::go("sblocca")`; la tessera mostra un lucchetto e niente copertina, e si richiude uscendo); **luoghi e persone** si cercano come
+note delle foto (File › Informazioni → Cerca e Proprietà), senza riconoscimento automatico.
+Non fatto, per un motivo: **EXIF vero** (la scrivania ha solo foto generate, nessun byte da leggere; `prisma::image::jpeg::exif` è pronto e
+si collega quando entrano file reali) e **condivisione Trama** (Messaggi non ha ancora gli allegati).
+
 Prima mano:
 
 Nella Foto di sistema (`desk/src/apps/photos.rs` + nuovo `fotocat.rs`), tutta la logica in interi e sui dati già noti:

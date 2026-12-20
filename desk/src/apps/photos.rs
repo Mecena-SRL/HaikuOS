@@ -78,6 +78,8 @@ pub struct Photos {
     pending: Vec<String>,
     /// Dove è iniziato il dito o il clic, per i gesti nel visore.
     press: Option<(i32, i32)>,
+    /// Nascoste aperta con la password in questa visita: si richiude uscendo.
+    unlocked: bool,
     pub editing: bool,
     pub slideshow: Option<u32>,
     prev_slide: Option<(Id, u32)>,
@@ -171,6 +173,7 @@ impl Photos {
             names: Vec::new(),
             pending: Vec::new(),
             press: None,
+            unlocked: false,
             editing: false,
             slideshow: None,
             prev_slide: None,
@@ -251,7 +254,11 @@ impl Photos {
     /// Un clic (o Invio) apre la foto, o l'album nella vista Album, come GNOME.
     fn pick(&mut self, cx: &mut Ctx, id: Id) {
         if id >= CAT_BASE {
-            self.go(tile(id).0);
+            let s = tile(id).0;
+            if s == Source::Hidden && cx.has_password && !self.unlocked {
+                return cx.reqs.push(Req::Unlock(AppKind::Photos));
+            }
+            self.go(s);
         } else if id >= MEM_BASE {
             let k = self.memos.get(id - MEM_BASE).copied().unwrap_or(0);
             self.go(Source::Month(k));
@@ -266,6 +273,9 @@ impl Photos {
     }
 
     fn go(&mut self, s: Source) {
+        if self.src == Source::Hidden && s != Source::Hidden {
+            self.unlocked = false;
+        }
         self.store();
         self.query.clear();
         (self.src, self.open, self.slideshow, self.scroll) = (s, None, None, 0);
@@ -454,7 +464,12 @@ impl Photos {
                     } else {
                         (media(cx.fs, Source::Album(id), "", self.now, &self.hidden), cx.fs.display_name(id))
                     };
+                    let locked = id >= CAT_BASE && tile(id).0 == Source::Hidden && cx.has_password && !self.unlocked;
                     match v.first() {
+                        _ if locked => {
+                            p.rrect(cell, 10, th.sel_soft);
+                            draw_sym(p, cx.icons, Sym::Lock, cell.centered(cw / 4, cw / 4), th.text3);
+                        }
                         Some(&c) => crop(cx, p, c, cell, 10),
                         None => {
                             p.rrect(cell, 10, th.sel_soft);
@@ -466,7 +481,7 @@ impl Photos {
                         draw_sym(p, cx.icons, tile(id).2, Rect::new(cell.x + 14, cell.y + 14, 16, 16), rgb(0xFFFFFF));
                     }
                     p.text_fit(cell.x, cell.b() + 8, th.fs, &name, th.text, cw, Weight::Medium);
-                    p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &format!("{} {}", v.len(), if id == CAT_BASE + 1 { "video" } else { say("foto", "photos") }), th.text2);
+                    p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &if locked { String::from(say("Chiusa con la password", "Locked with your password")) } else { format!("{} {}", v.len(), if id == CAT_BASE + 1 { "video" } else { say("foto", "photos") }) }, th.text2);
                     if self.kb == Some(k) {
                         p.stroke(cell.inset(-3), 12, 2, th.accent);
                     }
@@ -853,6 +868,12 @@ impl App for Photos {
     }
     fn status(&self) -> Option<&str> {
         Some(&self.stat)
+    }
+    fn go(&mut self, to: &str) {
+        if to == "sblocca" {
+            self.unlocked = true;
+            Photos::go(self, Source::Hidden);
+        }
     }
     fn restore(&mut self, saved: &str) {
         self.pending = saved.split('|').map(String::from).collect();

@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_trama::tunnel::{Out, Tunnel};
+use haiku_trama::pq::seal_pq;
 use haiku_trama::{accept, seal_for, safety_number, start, Bundle, Identity, Public, Session};
 
 struct Peer {
@@ -16,6 +17,10 @@ struct Peer {
     /// Segreto dell'incontro: da qui la chiave dedicata del tunnel diretto.
     sk: [u8; 32],
     tun: Option<Tunnel>,
+    /// Chiave ML-KEM della persona (se l'ha mandata) e se ha già risposto con una busta ibrida
+    /// (allora ha la mia e non serve più mandargliela).
+    pq: Option<Vec<u8>>,
+    pq_seen: bool,
 }
 
 pub struct Cassaforte {
@@ -136,6 +141,11 @@ impl Cassaforte {
         None
     }
 
+    /// Un numero casuale breve (16 lettere) per dare un nome a un gruppo.
+    pub fn random_id(&mut self) -> String {
+        hex(&self.fresh()[..8])
+    }
+
     /// Segreto delle finestre con questa persona (uguale sui due telefoni).
     pub fn window_key(&self, addr: &str) -> Option<[u8; 32]> {
         Some(self.peers[self.at(addr)?].sk)
@@ -163,7 +173,7 @@ impl Cassaforte {
             o += &format!("B {}\n", hex(&[b.id.sign.as_slice(), &b.id.agree, &b.spk, &b.sig].concat()));
         }
         for p in &self.peers {
-            o += &format!("P {} {} {} {} {}\n", hex(&[p.id.sign, p.id.agree].concat()), p.hello.map_or(String::from("-"), |h| hex(&h)), hex(&p.s.to_bytes()), p.addr, hex(&p.sk));
+            o += &format!("P {} {} {} {} {} {} {}\n", hex(&[p.id.sign, p.id.agree].concat()), p.hello.map_or(String::from("-"), |h| hex(&h)), hex(&p.s.to_bytes()), p.addr, hex(&p.sk), p.pq.as_ref().map_or(String::from("-"), |k| hex(k)), p.pq_seen as u8);
         }
         o
     }
@@ -182,11 +192,11 @@ impl Cassaforte {
                     let b = unhex(b)?;
                     c.know(Bundle { id: Public { sign: key(&b, 0)?, agree: key(&b, 32)? }, spk: key(&b, 64)?, sig: b.get(96..160)?.try_into().ok()? });
                 }
-                (["P", id, hello, s, addr, sk], Some(c)) => {
+                (["P", id, hello, s, addr, sk, pq, seen], Some(c)) => {
                     let id = unhex(id)?;
                     let id = Public { sign: key(&id, 0)?, agree: key(&id, 32)? };
                     let hello = if *hello == "-" { None } else { Some(key(&unhex(hello)?, 0)?) };
-                    c.peers.push(Peer { addr: (*addr).into(), id, s: Session::from_bytes(&unhex(s)?)?, hello, sk: key(&unhex(sk)?, 0)?, tun: None });
+                    c.peers.push(Peer { addr: (*addr).into(), id, s: Session::from_bytes(&unhex(s)?)?, hello, sk: key(&unhex(sk)?, 0)?, tun: None, pq: if *pq == "-" { None } else { Some(unhex(pq)?) }, pq_seen: *seen == "1" });
                 }
                 _ => {}
             }
@@ -218,11 +228,20 @@ impl Cassaforte {
             let (eph, fresh) = (self.fresh(), self.fresh());
             let (sk, eph_pub) = start(&self.me, &eph, &b).ok()?;
             let s = Session::alice(sk, b.spk, fresh).ok()?;
-            self.peers.push(Peer { addr: addr.into(), id: b.id, s, hello: Some(eph_pub), sk, tun: None });
+            self.peers.push(Peer { addr: addr.into(), id: b.id, s, hello: Some(eph_pub), sk, tun: None, pq: None, pq_seen: false });
         }
         let i = self.at(addr)?;
         let ad = self.ad(&self.peers[i].id);
-        let msg = self.peers[i].s.encrypt(&ad, text.as_bytes()).ok()?;
+        // Dentro: «1» + la mia chiave ML-KEM finché l'altro non risponde con una busta ibrida.
+        let mut pt = Vec::new();
+        if self.peers[i].pq_seen {
+            pt.push(0);
+        } else {
+            pt.push(1);
+            pt.extend(self.me.pq_public());
+        }
+        pt.extend(text.as_bytes());
+        let msg = self.peers[i].s.encrypt(&ad, &pt).ok()?;
         let mut w = Vec::new();
         match self.peers[i].hello {
             Some(e) => {
@@ -234,15 +253,40 @@ impl Cassaforte {
             None => w.push(2),
         }
         w.extend(msg);
-        // Busta sigillata per chi riceve: il relay non vede né testo né mittente.
+        // Busta sigillata per chi riceve: il relay non vede né testo né mittente. Ibrida
+        // (anche post-quantum) quando si ha la chiave ML-KEM dell'altro.
         let to = self.peers[i].id.agree;
         let eph = self.fresh();
-        Some(hex(&seal_for(&to, &eph, &w).ok()?))
+        let blob = match self.peers[i].pq.clone() {
+            Some(ek) => {
+                let m = self.fresh();
+                seal_pq(&to, &ek, &eph, &m, &w).ok()?
+            }
+            None => seal_for(&to, &eph, &w).ok()?,
+        };
+        Some(hex(&blob))
+    }
+
+    /// Toglie l'involucro del testo: la chiave ML-KEM dell'altro (se c'è) si ricorda.
+    fn inner(&mut self, i: usize, t: Vec<u8>, hybrid: bool) -> Option<(String, String)> {
+        let ek = haiku_trama::pq::EK_LEN;
+        let text = match *t.first()? {
+            1 if t.len() > 1 + ek => {
+                self.peers[i].pq = Some(t[1..1 + ek].to_vec());
+                &t[1 + ek..]
+            }
+            0 => &t[1..],
+            _ => return None,
+        };
+        self.peers[i].pq_seen |= hybrid;
+        Some((self.peers[i].addr.clone(), String::from_utf8(text.to_vec()).ok()?))
     }
 
     /// Apre un messaggio arrivato: (indirizzo di chi scrive, testo). `None` se non è valido.
     pub fn open(&mut self, wire: &str) -> Option<(String, String)> {
-        let w = self.me.open_sealed(&unhex(wire)?).ok()?;
+        let raw = unhex(wire)?;
+        let w = self.me.open_sealed(&raw).ok()?;
+        let hybrid = raw[0] == 2;
         let (from, body) = match *w.first()? {
             1 => (Some(Public { sign: key(&w, 1)?, agree: key(&w, 33)? }), (key(&w, 65)?, w.get(97..)?)),
             2 => (None, ([0; 32], w.get(1..)?)),
@@ -253,20 +297,20 @@ impl Cassaforte {
             let addr = hex(&id.address());
             if self.at(&addr).is_none() {
                 let sk = accept(&self.me, &self.spk, &id, &body.0).ok()?;
-                self.peers.push(Peer { addr, id, s: Session::bob(sk, self.spk), hello: None, sk, tun: None });
+                self.peers.push(Peer { addr, id, s: Session::bob(sk, self.spk), hello: None, sk, tun: None, pq: None, pq_seen: false });
             }
             let i = self.at(&hex(&id.address()))?;
             let ad = self.ad(&id);
             let t = self.peers[i].s.decrypt(fresh, &ad, body.1).ok()?;
             self.peers[i].hello = None;
-            return Some((self.peers[i].addr.clone(), String::from_utf8(t).ok()?));
+            return self.inner(i, t, hybrid);
         }
         // Senza intestazione: prova con ogni persona conosciuta (lo stato non cambia se fallisce).
         for i in 0..self.peers.len() {
             let ad = self.ad(&self.peers[i].id);
             if let Ok(t) = self.peers[i].s.decrypt(fresh, &ad, body.1) {
                 self.peers[i].hello = None;
-                return Some((self.peers[i].addr.clone(), String::from_utf8(t).ok()?));
+                return self.inner(i, t, hybrid);
             }
         }
         None

@@ -314,6 +314,8 @@ pub struct Desk {
     admin_until: Option<u32>,
     /// App in attesa della conferma e amministratore scelto per darla.
     admin_for: Option<AppKind>,
+    /// Chi ha chiesto la password della persona (`Req::Unlock`): usa lo stesso foglio dell'amministratore.
+    unlock_for: Option<AppKind>,
     admin_sel: usize,
     /// Conferma appena data: vale per l'app in attesa.
     admin_pass: bool,
@@ -495,6 +497,7 @@ impl Desk {
             recovery: String::new(),
             admin_until: None,
             admin_for: None,
+            unlock_for: None,
             admin_sel: 0,
             admin_pass: false,
             lock_msg: "",
@@ -1213,7 +1216,7 @@ impl Desk {
             return;
         }
         let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
-        if !self.focus_mode {
+        if !self.focus_mode && !self.cfg.quiet_at(self.time.hour as u32) {
             self.toasts.push((n.clone(), self.now));
         }
         self.notifs.insert(0, n);
@@ -1342,12 +1345,30 @@ impl Desk {
             Key::Esc => {
                 self.overlay = Overlay::None;
                 self.admin_for = None;
+                self.unlock_for = None;
                 self.query.set("");
             }
-            Key::Tab if admins.len() > 1 => {
+            Key::Tab if admins.len() > 1 && self.unlock_for.is_none() => {
                 self.admin_sel = (self.admin_sel + 1) % admins.len();
                 self.query.set("");
                 self.lock_msg = "";
+            }
+            Key::Enter if self.unlock_for.is_some() => {
+                let pw = self.query.text.clone();
+                self.query.set("");
+                let name = self.acc.user(self.uid).map(|u| u.name.clone()).unwrap_or_default();
+                match self.acc.login(&name, &pw, self.now) {
+                    Ok(_) => {
+                        self.overlay = Overlay::None;
+                        self.lock_msg = "";
+                        let k = self.unlock_for.take();
+                        if let Some(i) = self.wins.iter().rposition(|w| Some(w.app.kind()) == k) {
+                            self.wins[i].app.go("sblocca");
+                        }
+                    }
+                    Err(haiku_accounts::Error::Wait(_)) => self.lock_msg = "Troppi tentativi: attendi",
+                    Err(_) => self.lock_msg = "Password errata",
+                }
             }
             Key::Enter => {
                 let uid = admins.get(self.admin_sel).copied().unwrap_or(0);
@@ -1386,10 +1407,12 @@ impl Desk {
         let admins = self.admins();
         let many = admins.len() > 1;
         let name = admins.get(self.admin_sel).and_then(|&u| self.acc.user(u)).map_or(String::new(), |u| u.name.clone());
-        let what = if self.admin_for == Some(AppKind::Disks) { "Dischi può cancellare dati e partizioni." } else { "Server cambia utenti, condivisioni e servizi." };
+        let mine = self.unlock_for.is_some();
+        let name = if mine { self.acc.user(self.uid).map_or(String::new(), |u| u.name.clone()) } else { name };
+        let what = if mine { "Le foto nascoste si aprono con la tua password." } else if self.admin_for == Some(AppKind::Disks) { "Dischi può cancellare dati e partizioni." } else { "Server cambia utenti, condivisioni e servizi." };
         let who = format!("Password di {}{}", name, if many { " (Tab: altro amministratore)" } else { "" });
         let foot = if self.lock_msg.is_empty() { "Invio: conferma · Esc: annulla" } else { self.lock_msg };
-        for (t, dy, fs, w) in [("Serve un amministratore", 58, th.fs, Weight::Bold), (what, 86, th.fs_small, Weight::Regular), (who.as_str(), 120, th.fs_small, Weight::Medium), (foot, 214, th.fs_small, Weight::Regular)] {
+        for (t, dy, fs, w) in [(if mine { "Nascoste è chiusa" } else { "Serve un amministratore" }, 58, th.fs, Weight::Bold), (what, 86, th.fs_small, Weight::Regular), (who.as_str(), 120, th.fs_small, Weight::Medium), (foot, 214, th.fs_small, Weight::Regular)] {
             p.text_center(Rect::new(r.x, r.y + dy, r.w, fs + 8), fs, t, rgba(0xFFFFFF, 230), w);
         }
         let fr = Rect::new(r.x + 60, r.y + 150, r.w - 120, 32);
@@ -1449,6 +1472,13 @@ impl Desk {
                 }
                 Req::Launch(k) => {
                     self.open(k, None);
+                }
+                Req::Unlock(k) => {
+                    self.unlock_for = Some(k);
+                    self.query.set("");
+                    self.lock_msg = "";
+                    self.overlay = Overlay::Admin;
+                    self.scene_ok = false;
                 }
                 Req::To(k, to) => {
                     let id = self.open(k, None);

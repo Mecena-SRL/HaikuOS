@@ -470,6 +470,7 @@ impl Settings {
             141 => (c.anim_ms, c.spring) = (180, false),
             142 => (c.anim_ms, c.spring) = (0, false),
             143 | 144 => c.left_hand = id == 144,
+            190..=193 => c.quiet = (id - 190) as u32,
             150..=153 => {
                 let (_, m, a, w) = ATMOSFERE[(id - 150) as usize];
                 (c.mode, c.accent, c.wallpaper) = (m, a, w);
@@ -954,10 +955,13 @@ impl Settings {
                 y += th.fs + 12;
             }
             Pane::Alerts => {
-                let g = group!(2);
+                let g = group!(3);
                 let c = line!(g, 0, "Silenzio", "Gli avvisi restano nell'elenco, senza biglietto");
                 self.toggle_at(p, cx, c, cx.silence, 180);
-                line!(g, 1, "Avvisi nell'elenco", &format!("{}", cx.notifs));
+                let c = line!(g, 1, "Silenzio di notte", "Ogni giorno, in questa fascia");
+                let q = cfg.quiet;
+                self.choice(p, cx, c, &[("No", 190, q == 0), ("22-7", 191, q == 1), ("21-8", 192, q == 2), ("23-6", 193, q == 3)]);
+                line!(g, 2, "Avvisi nell'elenco", &format!("{}", cx.notifs));
             }
             Pane::Network => {
                 let schede = crate::net::schede();
