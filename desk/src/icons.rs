@@ -331,9 +331,9 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 circ(&mut p, r, 66, 47, 5, rgb(LAGO));
             }
             AppIcon::Key => {
-                let r = plate(&mut p, n, 0xF5B83D, 0xC97C14);
+                let r = plate(&mut p, n, SABBIA);
                 circ(&mut p, r, 36, 40, 17, white);
-                circ(&mut p, r, 36, 40, 7, rgb(0xC97C14));
+                circ(&mut p, r, 36, 40, 7, rgb(SABBIA));
                 ln(&mut p, r, 48, 52, 76, 80, 9, white);
                 ln(&mut p, r, 64, 68, 72, 60, 7, white);
                 ln(&mut p, r, 71, 75, 78, 68, 7, white);

@@ -31,6 +31,8 @@ pub struct Passwords {
     pronto: bool,
     /// Password messa negli appunti e quando (ms): si toglie dopo 90 s se è ancora lì.
     clip: Option<(String, u32)>,
+    /// Ultimo salvataggio visto della cassaforte: se un altro (Impostazioni › Wi-Fi) salva, si fonde.
+    seen: u32,
     at: (i32, i32),
     sent: (Rect, i32),
     buf: Vec<u8>,
@@ -47,7 +49,7 @@ impl Passwords {
             Some(v) => c.load(v),
             None => c.note = "La cassaforte non si apre con questa chiave: nulla è stato toccato".into(),
         }
-        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, seen: dati::generation(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
         p.sync();
         p
     }
@@ -60,6 +62,7 @@ impl Passwords {
     fn save(&mut self) {
         let rng = &mut self.rng;
         dati::save(&self.c.items, &mut |b| rng.fill(b));
+        self.seen = dati::generation();
     }
 
     fn send(&mut self, k: u32) -> bool {
@@ -110,6 +113,14 @@ impl App for Passwords {
             self.sync();
         }
         let mut changed = self.c.set_now(unix(cx.time));
+        if self.seen != dati::generation() {
+            self.seen = dati::generation();
+            if let Some(v) = dati::items() {
+                haiku_password::vault::merge(&mut self.c.items, v);
+                self.c.refresh();
+                changed = true;
+            }
+        }
         if let Some(s) = self.c.copy.take() {
             *cx.clip = s.clone();
             self.clip = Some((s, cx.now_ms));

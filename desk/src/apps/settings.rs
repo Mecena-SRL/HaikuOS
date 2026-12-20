@@ -429,8 +429,16 @@ impl Settings {
             }
             231 => {
                 if let Some(r) = self.rete.and_then(|k| self.reti.get(k)) {
-                    self.esito = match crate::net::collega(&r.nome, &self.pw.text) {
-                        Ok(()) => "Collegata".into(),
+                    // Senza password scritta si prova quella salvata in Password; collegati, si salva lì.
+                    let saved = crate::password_dati::wifi_password(&r.nome).filter(|_| r.protetta && self.pw.text.is_empty());
+                    let pw = saved.clone().unwrap_or_else(|| self.pw.text.clone());
+                    self.esito = match crate::net::collega(&r.nome, &pw) {
+                        Ok(()) => {
+                            if r.protetta && saved.is_none() {
+                                crate::password_dati::wifi_save(&r.nome, &pw, crate::apps::passwords::unix(cx.time) * 1000);
+                            }
+                            if saved.is_some() { "Collegata con la password salvata in Password".into() } else { "Collegata · password salvata in Password".into() }
+                        }
                         Err(e) => format!("Non collegata: {e}"),
                     };
                     self.pw.set("");
@@ -1052,7 +1060,7 @@ impl Settings {
                         }
                         if let Some(r) = self.rete.and_then(|k| reti.get(k)) {
                             let g = group!(1);
-                            let c = line!(g, 0, "Collegati a questa rete", &format!("{} · {}", r.nome, if r.protetta { "scrivi la password e premi Invio" } else { "rete aperta" }));
+                            let c = line!(g, 0, "Collegati a questa rete", &format!("{} · {}", r.nome, if !r.protetta { "rete aperta" } else if crate::password_dati::wifi_password(&r.nome).is_some() { "password salvata: premi Invio" } else { "scrivi la password e premi Invio" }));
                             if r.protetta {
                                 let fr = Rect::new(c.x - 120, c.cy() - 13, 200, 26);
                                 p.rrect(fr, 6, th.sep);

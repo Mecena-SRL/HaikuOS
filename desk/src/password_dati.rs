@@ -3,18 +3,21 @@
 //! un seme (`set_random`) e il file (`load`); scrive quando cambia (`take_change`). Finché la
 //! cassaforte non è un processo isolato con la chiave nella casa cifrata dell'utente, la protezione
 //! vera è quella del disco (docs/password.md §7).
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::addr_of_mut;
-use haiku_password::vault::{self, Item};
+use haiku_password::vault::{self, Field, Item, Kind};
 
 struct Store {
     file: Vec<u8>,
     key: Option<[u8; 32]>,
     random: [u8; 32],
     dirty: bool,
+    /// Sale a ogni salvataggio: chi tiene una copia delle voci (l'app aperta) sa che deve fondere.
+    gen: u32,
 }
 
-static mut STORE: Store = Store { file: Vec::new(), key: None, random: [0; 32], dirty: false };
+static mut STORE: Store = Store { file: Vec::new(), key: None, random: [0; 32], dirty: false, gen: 0 };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -57,10 +60,68 @@ pub fn save(items: &[Item], rng: &mut dyn FnMut(&mut [u8])) {
     if let Some(k) = s.key {
         s.file = vault::seal(&k, items, rng);
         s.dirty = true;
+        s.gen += 1;
     }
+}
+
+pub fn generation() -> u32 {
+    store().gen
+}
+
+fn rng() -> impl FnMut(&mut [u8]) {
+    let s = store();
+    let mut d = haiku_password::Drbg::new(&s.random);
+    d.mix(&s.gen.to_le_bytes());
+    d.mix(&s.file);
+    move |b| d.fill(b)
+}
+
+/// Password salvata di una rete Wi-Fi (le Impostazioni la usano senza chiederla di nuovo).
+pub fn wifi_password(ssid: &str) -> Option<String> {
+    items()?
+        .into_iter()
+        .find(|i| i.kind == Kind::Wifi && i.get(Field::Title) == Some(ssid.as_bytes()))
+        .and_then(|i| i.get(Field::Secret).map(|v| String::from_utf8_lossy(v).into_owned()))
+}
+
+/// Collegata a una rete con questa password: la voce Wi-Fi nasce o si aggiorna in Password.
+pub fn wifi_save(ssid: &str, pw: &str, now_ms: u64) {
+    let Some(mut v) = items() else { return };
+    if !saved() || ssid.is_empty() {
+        return;
+    }
+    let mut r = rng();
+    match v.iter_mut().find(|i| i.kind == Kind::Wifi && i.get(Field::Title) == Some(ssid.as_bytes())) {
+        Some(i) if i.get(Field::Secret) == Some(pw.as_bytes()) => return,
+        Some(i) => i.set(Field::Secret, pw.as_bytes(), now_ms),
+        None => {
+            let mut id = [0u8; 16];
+            r(&mut id);
+            v.push(Item { kind: Kind::Wifi, id, when: now_ms, fields: alloc::vec![(Field::Title, ssid.into()), (Field::Secret, pw.into())] });
+        }
+    }
+    save(&v, &mut r);
 }
 
 pub fn take_change() -> Option<Vec<u8>> {
     let s = store();
     core::mem::take(&mut s.dirty).then(|| s.file.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wifi_salvata_e_ritrovata() {
+        super::set_key([9; 32]);
+        super::set_random([1; 32]);
+        assert_eq!(super::wifi_password("Casa"), None);
+        let g = super::generation();
+        super::wifi_save("Casa", "segreta-1", 5);
+        super::wifi_save("Casa", "segreta-1", 6);
+        assert_eq!(super::generation(), g + 1);
+        super::wifi_save("Casa", "segreta-2", 7);
+        assert_eq!(super::wifi_password("Casa").as_deref(), Some("segreta-2"));
+        assert!(super::take_change().is_some_and(|f| f.starts_with(b"HPW1")));
+        assert_eq!(super::items().unwrap()[0].get(haiku_password::vault::Field::Old), Some(&b"segreta-1"[..]));
+    }
 }
