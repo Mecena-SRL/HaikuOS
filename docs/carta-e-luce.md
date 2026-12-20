@@ -395,3 +395,8 @@ File, Modifica, Visualizza…), solo in forma scrivania: tablet, telefono, conso
 il ☰ nel foglio (`Desk::menu_alto`); al centro data e ora che aprono gli avvisi; a destra Cerca e la
 pillola dei segni con la batteria, percentuale a scelta (Impostazioni › Aspetto, `Config::batt_pct`).
 I tavoli non si vedono nella barra, come sul Mac (Super+Tab, Super+Ctrl+frecce).
+
+**Isole** (Ivan 20/12/2026, sostituisce la barra tipo Mac): niente barra in alto, tre ovali di carta sullo
+sfondo. Sinistra: l'app davanti (tessera, nome, ⌄; clic = tutti i comandi coi frequenti, come il ☰).
+Centro: data e ora, pallino corallo se ci sono avvisi; clic = avvisi. Destra: Cerca e i segni di stato
+(percentuale della batteria a scelta). Solo forma scrivania; le altre forme tengono il ☰ nel foglio.

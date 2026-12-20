@@ -3585,24 +3585,11 @@ impl Desk {
 
     /// Voci della barra: (rettangolo, indice del menu). 0 = logo.
     fn bar_items(&self, p: &mut Painter) -> Vec<(Rect, usize)> {
-        let menus = self.app_menus();
-        let fs = self.th.fs;
+        // Isole (Ivan 20/12/2026): a sinistra una sola isola, l'app davanti; un clic = tutti i comandi.
         let bh = self.th.bar_h;
-        let mut x = 10;
-        let mut v = Vec::new();
-        let app_name = self.active_app().map(|k| k.name()).unwrap_or("File");
-        let st = self.status_rects(p);
-        let limit = if self.cfg.clock_center { st[0].x - 12 } else { st.last().map(|r| r.x).unwrap_or(self.w) - 16 - self.spaces as i32 * 10 };
-        for (i, (title, _)) in menus.iter().enumerate() {
-            let label = if i == 1 { app_name } else { title };
-            let w = if i == 0 { bh - 4 } else { p.text_w_ex(fs, label, crate::text::Face::Ui, if i == 1 { Weight::Bold } else { Weight::Regular }) + 18 };
-            if x + w > limit && i > 1 {
-                break;
-            }
-            v.push((Rect::new(x, 0, w, bh), i));
-            x += w + if i == 0 { 6 } else { 0 };
-        }
-        v
+        let name = self.active_app().map_or(crate::lang::tr("Scrivania"), |k| k.name());
+        let w = (bh - 8) + p.text_w_ex(self.th.fs, name, crate::text::Face::Ui, Weight::Bold) + bh / 2 + 26;
+        vec![(Rect::new(8, 2, w, bh - 4), 1)]
     }
 
     /// Barra in stile GNOME: (Attività, orologio, pillola di stato).
@@ -3699,9 +3686,9 @@ impl Desk {
         if self.cfg.clock_center || self.cfg.status_pill {
             // Mix Mac + GNOME: orologio al centro, a destra Spotlight e un'unica pillola di stato.
             let ic = (bh * 55 / 100).max(8);
-            let bw = p.text_w(self.th.fs_small, "100%");
+            let bw = if self.battery.is_some() && self.cfg.batt_pct { p.text_w(self.th.fs_small, "100%") } else { 0 };
             let pw = if self.cfg.status_pill { ic * 3 + bw + 36 + if self.focus_mode { ic + 6 } else { 0 } } else { 0 };
-            let pill = Rect::new(self.w - 6 - pw, 2, pw, bh - 4);
+            let pill = Rect::new(self.w - 8 - pw, 2, pw, bh - 4);
             let clock_r = if self.cfg.clock_center { Rect::new((self.w - cw) / 2, 2, cw, bh - 4) } else { Rect::new(pill.x - cw - 4, 2, cw, bh - 4) };
             let right = if self.cfg.clock_center { pill.x } else { clock_r.x };
             let search = Rect::new(right - bh - 2, 0, bh, bh);
@@ -5442,49 +5429,45 @@ impl Desk {
         }
         let th = self.th;
         let bh = th.bar_h;
-        let bar = Rect::new(0, 0, self.w, bh);
-        if self.cfg.blur {
-            p.frost(bar, 0, if th.dark { rgba(0x1A2D4F, 120) } else { rgba(0xF6F6F8, 120) });
-        } else {
-            // Trasparente come su Mac e GNOME (Ivan 20/12/2026): un velo di carta sopra lo sfondo.
-            p.fill(bar, fade(th.glass, 110));
-        }
-        let fg = if th.dark { rgb(0xF2F2F5) } else { rgb(0x102139) };
-        let items = self.bar_items(p);
-        let menus = self.app_menus();
-        for (r, i) in items {
-            if self.overlay == Overlay::Menu(i) {
-                p.rrect(r.inset_xy(0, 3), 5, th.hover);
-            }
-            if i == 0 {
-                let k = bh - 8;
-                let ir = Rect::new(r.x + (r.w - k) / 2, (bh - k) / 2, k, k);
-                draw_logo(p, ir, true);
-            } else {
-                let label = if i == 1 { self.active_app().map(|k| k.name()).unwrap_or("File") } else { menus[i].0 };
-                let y = (bh - th.fs * 5 / 4) / 2;
-                if i == 1 {
-                    p.text_b(r.x + 9, y, th.fs, label, fg);
-                } else {
-                    p.text(r.x + 9, y, th.fs, label, fg);
-                }
-            }
-        }
-        // Stato (q029: icona con testo).
+        // Isole (Ivan 20/12/2026): niente barra, tre ovali di carta che galleggiano sullo sfondo.
+        let fg = th.text;
         let st = self.status_rects(p);
+        let isola = |p: &mut Painter, r: Rect| {
+            p.rrect(r, r.h / 2, th.window);
+            p.stroke(r, r.h / 2, 1, th.sep);
+        };
+        let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
+        for (r, _) in self.bar_items(p) {
+            isola(p, r);
+            if self.overlay == Overlay::Context || hot(&r, self) {
+                p.rrect(r, r.h / 2, th.hover);
+            }
+            let k = r.h - 6;
+            let g = Rect::new(r.x + 4, r.y + 3, k, k);
+            if let Some(kind) = self.active_app() {
+                draw_app(p, &mut self.icons, kind.icon(), g);
+            }
+            let name = self.active_app().map_or(crate::lang::tr("Scrivania"), |k| k.name());
+            let tw = p.text_w_ex(th.fs, name, crate::text::Face::Ui, Weight::Bold);
+            p.text_b(g.r() + 8, (bh - th.fs * 5 / 4) / 2, th.fs, name, fg);
+            let c = bh / 2 - 2;
+            draw_sym(p, &mut self.icons, Sym::ChevronDown, Rect::new(g.r() + 14 + tw, (bh - c) / 2, c, c), th.text2);
+        }
+        isola(p, st[0].inset_xy(-6, 0));
+        isola(p, st[2].union(&st[1]).inset_xy(-2, 0));
         let clock = self.clock_text();
         let y = (bh - th.fs * 5 / 4) / 2;
         if self.cfg.clock_center || self.cfg.status_pill {
             let ic = (bh * 55 / 100).max(8);
-            let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
             let c = st[0];
             let on_c = self.overlay == Overlay::Notifications || hot(&c, self);
             if on_c {
-                p.rrect(c, 6, th.hover);
+                p.rrect(c.inset_xy(-6, 0), c.h / 2, th.hover);
             }
             p.text_m(c.x + 8, y, th.fs, &clock, fg);
+            // Pallino corallo: ci sono avvisi.
             if !self.notifs.is_empty() && self.cfg.clock_center {
-                p.circle(c.r() - 3, bh / 2, 2, fg);
+                p.circle(c.r() - 2, bh / 2, 3, th.red);
             }
             draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fg);
             let pr = st[1];
