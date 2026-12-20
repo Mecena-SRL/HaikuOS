@@ -58,7 +58,8 @@ serve accesso di rete a quei repository o una copia nel repo.
 ### 5. CSS
 - **`::before`/`::after` con `content`** (stringhe e `attr()`) fatti: `generate_pseudos` crea uno `<span data-hk-pseudo>`. Mancano contatori, `@font-face`, web font.
 - **Grid fatta** (`web/src/layout/grid.rs`, `web/src/css/grid.rs`): tracce fisse, `fr`, `auto`, `minmax`, `repeat` con `auto-fill`/`auto-fit`, linee, `span`, aree con nome, collocazione automatica per righe, `gap`. Mancano `grid-auto-flow: column`, `dense`, righe con nome, `subgrid`, `justify-items`.
-- Layout mancanti: **float**, posizionamento fisso/sticky, tabelle complete, multicolonna, `writing-mode`, testo bidirezionale.
+- **z-index** (box assoluti con z esplicito: negativi sotto, positivi sopra) e **tabelle** (`rowspan`, `colspan` che pesa sulle colonne, `border-spacing`/`cellspacing`, `border-collapse` semplice) fatti.
+- Layout mancanti: posizionamento fisso/sticky (serve la lista di disegno), `vertical-align` nelle celle, `table-layout: fixed`, multicolonna, `writing-mode`, testo bidirezionale.
 - Trasformazioni, transizioni, animazioni, filtri, ombre, gradienti, `z-index` e contesti di impilamento completi.
 - Shaping del testo (HarfBuzz o equivalente), font di sistema con metriche reali, sillabazione, emoji.
 

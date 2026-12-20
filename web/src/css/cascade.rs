@@ -180,6 +180,11 @@ pub struct ComputedStyle {
     pub flex_basis: Size,
     pub row_gap: f32,
     pub column_gap: f32,
+    /// `border-collapse: collapse` e `border-spacing` (ereditati).
+    pub border_collapse: bool,
+    pub table_spacing: f32,
+    /// `z-index` (None = auto). Vale per i box assoluti/fissi.
+    pub z_index: Option<i32>,
     /// `display: grid` (il tipo di visualizzazione resta `Flex`: il layout sceglie con questo).
     pub is_grid: bool,
     pub grid: GridStyle,
@@ -245,6 +250,9 @@ impl ComputedStyle {
             flex_basis: Size::Auto,
             row_gap: 0.0,
             column_gap: 0.0,
+            border_collapse: false,
+            table_spacing: 2.0,
+            z_index: None,
             is_grid: false,
             grid: GridStyle::default(),
             grid_item: Default::default(),
@@ -264,6 +272,8 @@ impl ComputedStyle {
     pub fn inherit_from(p: &ComputedStyle) -> Self {
         let mut s = Self::initial();
         s.visibility_hidden = p.visibility_hidden;
+        s.border_collapse = p.border_collapse;
+        s.table_spacing = p.table_spacing;
         s.color = p.color;
         s.font_size = p.font_size;
         s.font_weight = p.font_weight;
@@ -1016,6 +1026,11 @@ fn presentational_hints(e: &crate::dom::Element) -> Vec<Declaration> {
             }
         }
     }
+    if e.name == "table" {
+        if let Some(cs) = e.attr("cellspacing").map(str::trim).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
+            push("border-spacing", &alloc::format!("{cs}px"));
+        }
+    }
     if let Some(a) = e.attr("align") {
         if matches!(e.name.as_str(), "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th") {
             push("text-align", a);
@@ -1447,6 +1462,15 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                     s.column_gap = g;
                 }
             }
+        }
+        "border-collapse" => s.border_collapse = k == "collapse",
+        "border-spacing" => {
+            if let Some(l) = words(v).first().and_then(|w| single(w)).and_then(|c| parse_lp(c, ctx)) {
+                s.table_spacing = l.px;
+            }
+        }
+        "z-index" => {
+            s.z_index = if k == "auto" { None } else { number(v).map(|n| n as i32) };
         }
         "grid-template-columns" => {
             if let Some(t) = parse_tracks(v, ctx) {
