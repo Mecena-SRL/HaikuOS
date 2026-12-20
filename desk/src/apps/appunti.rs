@@ -156,6 +156,101 @@ fn slides(src: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Documento di Word → Markdown: stili di titolo come `#`, grassetto e corsivo come segni.
+fn from_carta(c: &haiku_carta::Carta) -> String {
+    use haiku_carta::rich::{HEAD, RUN_B, RUN_I};
+    let mut o = String::new();
+    for (i, l) in c.t.lines.iter().enumerate() {
+        let h = c.t.side.tags.get(i).map_or(0, |t| t & HEAD);
+        if h > 0 {
+            o.push_str(&"#".repeat(h as usize));
+            o.push(' ');
+        }
+        let runs = c.t.side.runs.get(i);
+        let mut was = 0;
+        for (k, ch) in l.chars().filter(|c| !('\u{E000}'..='\u{F8FF}').contains(c)).enumerate() {
+            // Nei titoli il grassetto è già dello stile.
+            let m = runs.and_then(|r| r.get(k)).copied().unwrap_or(0) & if h > 0 { RUN_I } else { RUN_B | RUN_I };
+            if m != was {
+                o.push_str(&close_open(was, m));
+                was = m;
+            }
+            o.push(ch);
+        }
+        o.push_str(&close_open(was, 0));
+        o.push_str("\n\n");
+    }
+    o
+}
+
+fn close_open(was: u8, m: u8) -> String {
+    use haiku_carta::rich::{RUN_B, RUN_I};
+    let mut s = String::new();
+    for (bit, mk) in [(RUN_I, "*"), (RUN_B, "**")] {
+        if was & bit != 0 && m & bit == 0 {
+            s.push_str(mk);
+        }
+    }
+    for (bit, mk) in [(RUN_B, "**"), (RUN_I, "*")] {
+        if m & bit != 0 && was & bit == 0 {
+            s.push_str(mk);
+        }
+    }
+    s
+}
+
+/// Note da un file di Scaricati: `.md`, `.docx` (Word), `.csv` (base dati di Notion), `.zip` (Notion o
+/// Obsidian, anche uno dentro l'altro). Tutte in piano: le cartelle restano solo nei nomi dei collegamenti.
+fn gather(name: &str, data: &[u8], notion: bool, out: &mut Vec<(String, String)>) {
+    use haiku_md::import;
+    let low = name.to_lowercase();
+    let file = import::clean_name(name.rsplit('/').next().unwrap_or(name));
+    let stem = String::from(file.rsplit_once('.').map_or(file.as_str(), |x| x.0));
+    let text = || core::str::from_utf8(data).ok();
+    if low.ends_with(".md") {
+        if let Some(t) = text() {
+            out.push((stem, if notion { import::notion(t) } else { String::from(t) }));
+        }
+    } else if low.ends_with(".canvas") {
+        if let Some(t) = text() {
+            out.push((file, String::from(t)));
+        }
+    } else if low.ends_with(".csv") && !low.ends_with("_all.csv") {
+        if let Some(t) = text() {
+            let (view, rows) = import::table(&stem, t);
+            for (n, body) in rows {
+                // La pagina della riga c'è già (Notion esporta anche quella): le basta il campo.
+                match out.iter_mut().find(|x| x.0 == n) {
+                    Some(x) => x.1 = haiku_md::props::set(&x.1, "database", &stem),
+                    None => out.push((n, body)),
+                }
+            }
+            out.push((stem, view));
+        }
+    } else if low.ends_with(".docx") {
+        if let Some(c) = super::documents::unpack(data, false) {
+            out.push((stem, from_carta(&c)));
+        }
+    } else if low.ends_with(".zip") {
+        let mut names: Vec<&[u8]> = Vec::new();
+        if haiku_office::zip::list(data, |n| names.push(n)).is_none() {
+            return;
+        }
+        let strs: Vec<&str> = names.iter().filter_map(|n| core::str::from_utf8(n).ok()).collect();
+        let notion = import::is_notion(&strs);
+        // I CSV per ultimi: trovano le pagine delle righe già lette.
+        let mut order: Vec<&str> = strs.iter().copied().filter(|n| !n.ends_with('/') && !n.split('/').any(|c| c.starts_with('.') || c == "__MACOSX")).collect();
+        order.sort_by_key(|n| n.to_lowercase().ends_with(".csv"));
+        for n in order {
+            let cap = if n.to_lowercase().ends_with(".zip") { data.len() * 2 + (1 << 20) } else { 1 << 20 };
+            let mut buf = alloc::vec![0u8; cap];
+            if let Ok(k) = haiku_office::zip::extract(data, n.as_bytes(), &mut buf) {
+                gather(n, &buf[..k], notion, out);
+            }
+        }
+    }
+}
+
 impl Appunti {
     pub fn new(fs: &Fs, file: Option<Id>) -> Appunti {
         let mut v = Vec::new();
@@ -195,6 +290,21 @@ impl Appunti {
     fn save(&mut self, cx: &mut Ctx) {
         if let Some(k) = self.c.export.take() {
             self.export(cx, k);
+        }
+        if core::mem::take(&mut self.c.want_import) {
+            let mut v = Vec::new();
+            for f in cx.fs.children(cx.fs.downloads) {
+                let n = cx.fs.node(f);
+                match &n.kind {
+                    Kind::Text(t) | Kind::Code(t) => gather(&n.name, t.as_bytes(), false, &mut v),
+                    Kind::Office(b) => gather(&n.name, b, false, &mut v),
+                    _ => {}
+                }
+            }
+            let k = self.c.import(v);
+            self.sync();
+            let body = if k == 0 { String::from("Niente da importare in Scaricati (.md, .docx, .csv, .zip di Notion o Obsidian).") } else { format!("Importate {k} note da Scaricati.") };
+            office_files::notify(cx, AppKind::Notes, &body);
         }
         for i in core::mem::take(&mut self.c.changed) {
             let (path, text) = self.c.notes[i].clone();
@@ -378,5 +488,31 @@ mod tests {
         assert!(super::super::documents::package(&c, false).unwrap().starts_with(b"PK"));
         assert!(slides(src).unwrap().starts_with(b"PK"));
         assert_eq!(wrap("aa bb cc", 5), ["aa bb", "cc"]);
+    }
+
+    #[test]
+    fn importa_word_notion_obsidian() {
+        // Word: andata e ritorno da Documenti.
+        let docx = super::super::documents::package(&carta("# Alba\n\nUn **forte** e *lieve* passo.\n"), false).unwrap();
+        let mut v = Vec::new();
+        gather("Alba.docx", &docx, false, &mut v);
+        assert_eq!(v[0].0, "Alba");
+        assert!(v[0].1.starts_with("# Alba\n\nUn **forte** e *lieve* passo."), "{}", v[0].1);
+        // Notion: zip con pagina, base dati e la cartella delle righe; i file nascosti restano fuori.
+        let h = "0123456789abcdef0123456789abcdef";
+        let page = format!("# Lavoro\n\nVedi [Progetti](Progetti%20{h}.csv) e [Sito](Progetti%20{h}/Sito%20{h}.md).\n");
+        let row = "# Sito\n\nStato: In corso\n\nTesto.\n";
+        let csv = "Name,Stato\nSito,In corso\nMostra,Fatto\n";
+        let (n1, n2, n3) = (format!("Lavoro {h}.md"), format!("Progetti {h}.csv"), format!("Progetti {h}/Sito {h}.md"));
+        let e: [(&[u8], &[u8]); 4] = [(n1.as_bytes(), page.as_bytes()), (n2.as_bytes(), csv.as_bytes()), (n3.as_bytes(), row.as_bytes()), (b".obsidian/app.json", b"{}")];
+        let mut z = alloc::vec![0u8; 4096];
+        let k = haiku_office::zip::write(&e, &mut z).unwrap();
+        let mut v = Vec::new();
+        gather("Export.zip", &z[..k], false, &mut v);
+        let names: Vec<&str> = v.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(names, ["Lavoro", "Sito", "Mostra", "Progetti"]);
+        assert!(v[0].1.contains("[[Progetti]]") && v[0].1.contains("[[Sito]]"), "{}", v[0].1);
+        assert!(v[1].1.contains("database: Progetti\n") && v[1].1.contains("---\n# Sito"), "{}", v[1].1);
+        assert!(v[3].1.contains("where: database = Progetti"));
     }
 }
