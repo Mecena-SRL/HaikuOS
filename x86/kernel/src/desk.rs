@@ -398,6 +398,10 @@ fn accounts_load(d: &mut Desk) {
     if let Some(t) = read_text(MESSAGES) {
         haiku_desk::messaggi_dati::load(&t);
     }
+    // Nodi Fantasma: righe «chiave a.b.c.d:porta» in /Library/MessagesNodes.
+    if let Some(t) = read_text("/Library/MessagesNodes") {
+        haiku_desk::messaggi_dati::load_nodes(&t);
+    }
     // Relay: «a.b.c.d:porta» in /Library/MessagesRelay (se non c'è, solo tunnel diretti).
     if let Some((ip, port)) = read_text("/Library/MessagesRelay").and_then(|t| haiku_desk::messaggi_dati::parse_endpoint(t.trim())) {
         haiku_desk::messaggi_dati::set_relay(ip, port);

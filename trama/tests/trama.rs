@@ -259,21 +259,25 @@ fn relay_serve_put_e_get_firmato() {
 
 #[test]
 fn fantasma_tre_salti() {
-    use haiku_trama::fantasma::{peel, wrap, Hop, Peeled};
+    use haiku_trama::fantasma::{peel, wrap, Hop, Peeled, CELL};
     let ids: Vec<Identity> = (10..13u8).map(|i| Identity::new([i; 32])).collect();
-    let hops: Vec<Hop> = ids.iter().enumerate().map(|(i, id)| Hop { agree: id.public().agree, next: ([10, 0, 0, i as u8 + 1], 4650) }).collect();
+    let h = |i: usize| Hop { agree: ids[i].public().agree, next: ([10, 0, 0, i as u8 + 1], 4650) };
+    let hops = [h(0), h(1), h(2)];
     let seeds = [[21u8; 32], [22; 32], [23; 32]];
-    let blob = wrap(&hops, &seeds, b"busta per Bob").unwrap();
-    // Un salto sbagliato non apre.
-    assert!(peel(&ids[1], &blob).is_err());
-    let Peeled::Forward { next, blob: b1 } = peel(&ids[0], &blob).unwrap() else { panic!() };
-    assert_eq!(next, ([10, 0, 0, 1], 4650));
-    let Peeled::Forward { next, blob: b2 } = peel(&ids[1], &b1).unwrap() else { panic!() };
-    assert_eq!(next, ([10, 0, 0, 2], 4650));
-    let Peeled::Deliver(d) = peel(&ids[2], &b2).unwrap() else { panic!() };
-    assert_eq!(d, b"busta per Bob");
-    // Il secondo salto non vede il contenuto né riconosce il primo strato.
-    assert!(!b1.windows(5).any(|w| w == b"busta"));
+    for payload in [&b"x"[..], &b"busta per Bob"[..], &[7u8; 1056][..]] {
+        let cell = wrap(&hops, &seeds, &[9; 32], payload).unwrap();
+        assert_eq!(cell.len(), CELL, "tutte le celle uguali");
+        // Un salto sbagliato non apre.
+        assert!(peel(&ids[1], &cell, &[1; 32]).is_err());
+        let Peeled::Forward { next, cell: c1 } = peel(&ids[0], &cell, &[2; 32]).unwrap() else { panic!() };
+        assert_eq!((next, c1.len()), (([10, 0, 0, 1], 4650), CELL));
+        let Peeled::Forward { next, cell: c2 } = peel(&ids[1], &c1, &[3; 32]).unwrap() else { panic!() };
+        assert_eq!((next, c2.len()), (([10, 0, 0, 2], 4650), CELL));
+        let Peeled::Deliver(d) = peel(&ids[2], &c2, &[4; 32]).unwrap() else { panic!() };
+        assert_eq!(d, payload);
+        assert!(!c1.windows(5).any(|w| w == b"busta"));
+    }
+    assert!(wrap(&hops, &seeds, &[9; 32], &[0; 1057]).is_err());
 }
 
 #[test]
