@@ -14,7 +14,9 @@ use curve25519_dalek::montgomery::MontgomeryPoint;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
 /// Messaggi saltati che si tengono per chi arriva in disordine.
+pub mod fantasma;
 pub mod finestre;
+pub mod merkle;
 pub mod frag;
 pub mod pq;
 pub mod relay;

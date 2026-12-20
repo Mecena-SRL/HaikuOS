@@ -35,12 +35,13 @@ pub enum Pane {
     Security,
     Updates,
     Network,
+    Messages,
     Disks,
     Configurator,
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 14] = [
+const PANES: [(Pane, Sym, &str, &str); 15] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
@@ -53,12 +54,13 @@ const PANES: [(Pane, Sym, &str, &str); 14] = [
     (Pane::Security, Sym::Lock, "Persone", "Password e accesso"),
     (Pane::Updates, Sym::Download, "Sistema", "Lingua, versione, aggiornamenti"),
     (Pane::Network, Sym::Wifi, "Rete", "Schede, indirizzo e router"),
+    (Pane::Messages, Sym::Mail, "Messaggi", "Finestre di incontro e relay"),
     (Pane::Disks, Sym::Disk, "Dischi e archivio", "Spazio e versioni sigillate"),
     (Pane::Configurator, Sym::Sliders, "Avanzate", "Tutte le scelte del configuratore"),
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 14] = [
+pub const PANE_WORDS: [&str; 15] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
@@ -71,6 +73,7 @@ pub const PANE_WORDS: [&str; 14] = [
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione lingua",
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione",
+    "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "avanzate configuratore",
 ];
@@ -471,6 +474,7 @@ impl Settings {
             142 => (c.anim_ms, c.spring) = (0, false),
             143 | 144 => c.left_hand = id == 144,
             190..=193 => c.quiet = (id - 190) as u32,
+            200..=205 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 200) as usize]),
             150..=153 => {
                 let (_, m, a, w) = ATMOSFERE[(id - 150) as usize];
                 (c.mode, c.accent, c.wallpaper) = (m, a, w);
@@ -981,6 +985,16 @@ impl Settings {
                         self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), "Scheda", &format!("{} · {sub}", sc.nome));
                     }
                 }
+            }
+            Pane::Messages => {
+                let g = group!(2);
+                let c = line!(g, 0, "Ogni quanti minuti incontrarsi", "Come i tuoi contatti vi trovate nella stessa finestra");
+                let m = crate::messaggi_dati::sync();
+                let v = haiku_messaggi::finestre_intervalli();
+                let opts: Vec<(String, u16, bool)> = v.iter().enumerate().map(|(i, &n)| (format!("{n}"), 200 + i as u16, n == m)).collect();
+                let o: Vec<(&str, u16, bool)> = opts.iter().map(|(a, b, c)| (a.as_str(), *b, *c)).collect();
+                self.choice(p, cx, c, &o);
+                line!(g, 1, "Più corto = più rapido, più lungo = meno rumore", "Tra intervalli diversi ci si incontra a quello più lungo");
             }
             Pane::Disks => {
                 let ids = cx.fs.all_of(cx.fs.home, |_| true);
