@@ -79,6 +79,7 @@ hotspot = []
 vpn-test = []
 # Prova in QEMU: Trama, primo incontro e tunnel diretto nella finestra verso il peer sull'host (10.0.2.2:4650).
 trama-test = []
+relay-test = []
 # Prova in QEMU: riserva automatica fra due reti (lo script stacca la prima).
 uplink-test = []
 # Come net-test, ma l'indirizzo del server arriva dal DNS (server di prova sull'host).

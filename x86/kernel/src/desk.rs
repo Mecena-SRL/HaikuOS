@@ -403,6 +403,8 @@ fn accounts_load(d: &mut Desk) {
     if let Some(t) = read_text("/Library/MessagesNodes") {
         haiku_desk::messaggi_dati::load_nodes(&t);
     }
+    // Chi mette il file `/Library/MessagesServe` fa girare il relay su questo dispositivo (porta 4651).
+    crate::trama_net::serve(crate::kfs::read("/Library/MessagesServe").is_some());
     // Relay: «a.b.c.d:porta» in /Library/MessagesRelay (se non c'è, solo tunnel diretti).
     if let Some((ip, port)) = read_text("/Library/MessagesRelay").and_then(|t| haiku_desk::messaggi_dati::parse_endpoint(t.trim())) {
         haiku_desk::messaggi_dati::set_relay(ip, port);
