@@ -189,4 +189,11 @@ ogni base dati CSV diventa una nota con la vista a tabella più una nota per rig
 vanno tutte in Documenti, in piano (su disco ci sono solo quelle); un nome che c'è già non si tocca. Elenco
 degli zip con `haiku_office::zip::list`.
 
-Prossimi: cifratura per nota; Trama.
+**Cifratura per nota (20/12/2026)**: ☰ › Cifratura › «Cifra con una password». Nel file resta solo
+`cifrata: sì` in testata e `%%haiku-cifrata <sale> <cifrato>%%` (esadecimale; chiave Argon2id della password
+come all'accesso, XChaCha20-Poly1305 come la cassaforte: `haiku_password::vault::seal_bytes`). Aperta, la
+nota chiede la password al posto del testo (nell'elenco si legge «Cifrata»); giusta, si scrive in chiaro e
+ogni salvataggio la ricifra. «Chiudi a chiave» la richiude, «Togli la cifratura» la rimette in chiaro. Le
+note cifrate non si esportano finché sono chiuse. La password non si recupera: lo dice il campo stesso.
+
+Prossimi: Trama (note condivise); il Gestionale come app a parte.

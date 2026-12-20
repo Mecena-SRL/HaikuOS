@@ -40,6 +40,7 @@ pub(crate) const YELLOW: u8 = 13;
 pub(crate) const PICK: u8 = 14;
 pub(crate) const GOOD: u8 = 19;
 pub(crate) const GOOD_SOFT: u8 = 22;
+pub(crate) const SEAL: u8 = 20;
 
 pub(crate) fn circle(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
     if y < r {
@@ -376,8 +377,10 @@ impl Appunti {
             let name = if t.is_empty() { e.name().trim_end_matches(".canvas") } else { &t };
             user(o, x + 20, yy + 8, w - 40, fs + 1, TEXT, true, name);
             let board = e.path.ends_with(".canvas");
-            let snip = if board {
-                let src = self.notes.iter().find(|n| n.0 == e.path).map_or("", |n| n.1.as_str());
+            let src = self.notes.iter().find(|n| n.0 == e.path).map_or("", |n| n.1.as_str());
+            let snip = if locked(src) {
+                String::from("Cifrata")
+            } else if board {
                 let c = haiku_md::canvas::Canvas::parse(src);
                 format!("Lavagna · {} schede, {} frecce", c.nodes.len(), c.edges.len())
             } else {
@@ -418,6 +421,9 @@ impl Appunti {
             return;
         };
         let narrow = self.narrow();
+        if let Some((mode, s)) = &self.pw {
+            return self.pw_card(o, r, fs, *mode, s.chars().count());
+        }
         let colw = (r[2] - if narrow { 32 } else { 64 }).min(fs * if self.focus { 44 } else { 52 });
         let x = r[0] + (r[2] - colw) / 2;
         let mut y = 20 - self.scroll[1];
@@ -666,6 +672,32 @@ impl Appunti {
     }
 
     /// Valore di un campo in una cella: pillole per le liste, testo per il resto.
+    /// Campo della password al centro della nota: per aprirla o per cifrarla.
+    fn pw_card(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32, mode: u8, n: usize) {
+        let w = (r[2] - 32).min(fs * 26);
+        let (x, mut y) = (r[0] + (r[2] - w) / 2, r[3] / 2 - fs * 6);
+        let name = self.cur.map_or("", |i| self.notes[i].0.as_str()).rsplit('/').next().unwrap_or("");
+        user(o, x, y, w, fs - 1, TEXT3, false, name);
+        y += fs * 2;
+        label(o, x, y, w, (fs + 6) as u8, TEXT, 1, if mode == 0 { "Nota cifrata" } else { "Cifra questa nota" });
+        y += fs * 2 + 10;
+        let say = if mode == 0 { "Scrivi la password per aprirla." } else { "Senza la password non la apre nessuno, nemmeno tu: tienila a mente." };
+        label(o, x, y, w, fs as u8, TEXT2, 0, say);
+        y += fs * 2 + 8;
+        let h = fs * 2 + 10;
+        rect(o, [x, y, w, h], 10, if self.pw_err { SEAL } else { ACCENT });
+        rect(o, [x + 2, y + 2, w - 4, h - 4], 8, FIELD);
+        let dots: String = core::iter::repeat_n('•', n).collect();
+        label(o, x + 14, y + (h - fs * 5 / 4) / 2, w - 28, (fs + 2) as u8, TEXT, 0, &dots);
+        y += h + 10;
+        let hint = match (self.pw_err, mode) {
+            (true, _) => "Password sbagliata. Riprova.",
+            (_, 0) => "Invio apre · Esc cancella",
+            _ => "Invio cifra · Esc annulla",
+        };
+        label(o, x, y, w, (fs - 1) as u8, if self.pw_err { SEAL } else { TEXT3 }, 0, hint);
+    }
+
     fn cell(&self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, v: Option<Val>, title: bool) {
         match v {
             Some(Val::List(l)) => {
@@ -941,6 +973,7 @@ impl Appunti {
         o.clear();
         o.push(6);
         let note = self.cur.is_none() as u8;
+        let open = !self.cur.is_some_and(|i| self.unlocked.contains(&i)) as u8;
         let task = !self.t.lines.get(self.t.cur.row).is_some_and(|l| l.contains("[ ]") || l.contains("[x]"));
         menu(o, "Nota");
         item(o, 1, 0, "Ctrl N", "Nuova nota");
@@ -953,8 +986,12 @@ impl Appunti {
         item(o, 5, note | task as u8, "Ctrl Invio", "Spunta il task");
         item(o, 4, note | (self.raw as u8) << 1, "Ctrl /", "Mostra i segni");
         item(o, 7, note | (self.focus as u8) << 1, "Ctrl .", "Modalità Focus");
+        menu(o, "Cifratura");
+        item(o, 24, !self.can_lock() as u8, "", "Cifra con una password");
+        item(o, 25, open, "", "Chiudi a chiave");
+        item(o, 26, open, "", "Togli la cifratura");
         menu(o, "Esporta");
-        let ex = note | self.is_board() as u8;
+        let ex = note | self.is_board() as u8 | self.pw.is_some() as u8;
         item(o, 20, ex, "", "Come PDF");
         item(o, 21, ex, "", "Come documento Word");
         item(o, 22, ex, "", "Come presentazione");
