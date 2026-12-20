@@ -2764,7 +2764,7 @@ impl Desk {
                         v.push(MenuItem::sep());
                         v.push(if self.pinned.contains(&k) { MenuItem::new("Togli dall'Orizzonte", "", 905) } else { MenuItem::new("Fissa sull'Orizzonte", "", 904) });
                         v.push(MenuItem::new("Informazioni", "", 26).sym(Sym::Info));
-                        v.push(MenuItem::new("Impostazioni del Dock…", "", 906));
+                        v.push(MenuItem::new("Impostazioni dell'Orizzonte…", "", 906));
                         if self.running(k) {
                             v.push(MenuItem::sep());
                             v.push(MenuItem::new("Esci", "Ctrl Q", 902));
@@ -3285,7 +3285,7 @@ impl Desk {
             "Finestra",
             vec![
                 MenuItem::new("Riduci", "Super ↓", 20),
-                MenuItem::new("Zoom", "Super ↑", 21),
+                MenuItem::new("Ingrandisci", "Super ↑", 21),
                 MenuItem::new("Schermo intero", "F11", 22),
                 MenuItem::sep(),
                 MenuItem::new("Affianca a sinistra", "Super ←", 23),
@@ -5485,6 +5485,8 @@ impl Desk {
                         p.fill(Rect::new(r.x + 6, r.y, r.w - 12, 2), th.accent);
                     }
                     p.restore(oc);
+                    // Filo tra le linguette: i titoli non galleggiano nel vuoto.
+                    p.fill(Rect::new(r.r() + 1, r.y + r.h / 4, 1, r.h / 2), th.sep);
                     let ik = r.h * 55 / 100;
                     draw_app(p, &mut self.icons, self.wins[i].app.kind().icon(), Rect::new(r.x + 7, r.y + (r.h - ik) / 2, ik, ik));
                     let title = self.wins[i].app.title(&self.fs);
@@ -5737,8 +5739,8 @@ impl Desk {
                 1 => (self.wifi, Sym::Wifi, "Wi-Fi", if self.wifi { "Casa" } else { "Disattivato" }),
                 2 => (self.bt, Sym::Bluetooth, "Bluetooth", if self.bt { "Attivo" } else { "Disattivato" }),
                 3 => (self.airplane, Sym::Airplane, "Uso in aereo", if self.airplane { "Attivo" } else { "Disattivato" }),
-                4 => (self.focus_mode, Sym::Bell, "Non disturbare", if self.focus_mode { "Attivo" } else { "" }),
-                5 => (th.dark, Sym::Moon, "Modo scuro", if th.dark { "Attivo" } else { "Disattivato" }),
+                4 => (self.focus_mode, Sym::Bell, "Silenzio", if self.focus_mode { "Attivo" } else { "" }),
+                5 => (th.dark, Sym::Moon, "Luce di sera", if th.dark { "Attivo" } else { "Disattivato" }),
                 _ => (false, Sym::Sun, "", ""),
             };
             if self.cfg.status_pill {
@@ -5940,7 +5942,7 @@ impl Desk {
         ui::button(p, clear, "Cancella", false, &th);
         if list.w >= 300 {
             let bell = Rect::new(list.r() - 140, r.b() - 40, 140, 28);
-            p.text(bell.x, bell.y + (28 - th.fs_small * 5 / 4) / 2, th.fs_small, "Non disturbare", th.text);
+            p.text(bell.x, bell.y + (28 - th.fs_small * 5 / 4) / 2, th.fs_small, "Silenzio", th.text);
             ui::toggle(p, Rect::new(bell.r() - 36, bell.y, 36, 28), self.focus_mode, &th);
         }
         // Calendario (q066).

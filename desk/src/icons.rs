@@ -431,17 +431,16 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 }
             }
             AppIcon::Trash | AppIcon::TrashFull => {
-                let m = n * 10 / 100;
-                let r = Rect::new(m, m, n - 2 * m, n - 2 * m);
-                rr(&mut p, r, 18, 16, 64, 8, 3, rgba(0xE9EBEF, 240));
-                p.path(r, 100.0, &[Seg::M(22.0, 26.0), Seg::L(78.0, 26.0), Seg::L(72.0, 92.0), Seg::L(28.0, 92.0), Seg::Z], rgba(0xDDE1E7, 230));
-                for i in 0..4 {
-                    ln(&mut p, r, 34 + i * 10, 34, 35 + i * 9, 84, 2, rgba(0x8B9099, 200));
+                // Tessera piena come le altre: il secchio bianco si vede anche sulla carta di giorno.
+                let r = plate(&mut p, n, ARDESIA);
+                rr(&mut p, r, 24, 22, 52, 8, 3, white);
+                rr(&mut p, r, 42, 16, 16, 8, 3, white);
+                shape(&mut p, r, &[Seg::M(29.0, 34.0), Seg::L(71.0, 34.0), Seg::L(67.0, 82.0), Seg::L(33.0, 82.0), Seg::Z], white);
+                for x in [41, 50, 59] {
+                    ln(&mut p, r, x, 42, x, 74, 4, rgb(ARDESIA));
                 }
                 if ic == AppIcon::TrashFull {
-                    circ(&mut p, r, 40, 24, 9, rgb(0xF4F4F4));
-                    circ(&mut p, r, 56, 20, 10, rgb(0xFFFFFF));
-                    circ(&mut p, r, 66, 25, 7, rgb(0xEDEDED));
+                    circ(&mut p, r, 74, 26, 9, rgb(0xFF6A4D));
                 }
             }
             AppIcon::Preview => {
