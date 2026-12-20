@@ -1,0 +1,151 @@
+//! Catalogo automatico di Foto (come «Tipi di contenuto» di Apple Foto): le foto si mettono da sole in
+//! Raccolte (Schermate, Video, Panorami, Verticali, Quadrate, Recenti), la ricerca capisce nome, mese,
+//! anno e raccolta, e «Proprietà» mostra tutti i dati del file. Solo regole sui dati già noti: niente
+//! pixel da decodificare, quindi va bene anche sulle macchine deboli.
+use crate::app::aspect;
+use crate::fs::{date_of, human_size, lower, Fs, Id, Kind, MONTHS_LONG};
+use crate::icons::Sym;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cat {
+    Screens,
+    Videos,
+    Panos,
+    Tall,
+    Square,
+    Recent,
+}
+
+pub const CATS: [Cat; 6] = [Cat::Screens, Cat::Videos, Cat::Panos, Cat::Tall, Cat::Square, Cat::Recent];
+
+/// Giorni di «Recenti».
+const RECENT_DAYS: u32 = 30;
+
+impl Cat {
+    pub fn name(self) -> &'static str {
+        match self {
+            Cat::Screens => "Schermate",
+            Cat::Videos => "Video",
+            Cat::Panos => "Panorami",
+            Cat::Tall => "Verticali",
+            Cat::Square => "Quadrate",
+            Cat::Recent => "Recenti",
+        }
+    }
+    pub fn sym(self) -> Sym {
+        match self {
+            Cat::Screens => Sym::Display,
+            Cat::Videos => Sym::Film,
+            Cat::Panos => Sym::Gallery,
+            Cat::Tall => Sym::Photo,
+            Cat::Square => Sym::Crop,
+            Cat::Recent => Sym::Clock,
+        }
+    }
+}
+
+/// Istantanea o registrazione dello schermo (o un file che si chiama così).
+pub fn is_screen(fs: &Fs, id: Id) -> bool {
+    let n = fs.node(id);
+    let l = lower(&n.name);
+    matches!(n.kind, Kind::Image { cap: 1.., .. } | Kind::Video { cap: 1.., .. }) || l.starts_with("schermata") || l.starts_with("screenshot")
+}
+
+/// La foto, o il video, è in questa raccolta? `now` = minuti dal 1/1/2026.
+pub fn is_in(c: Cat, fs: &Fs, id: Id, now: u32) -> bool {
+    let n = fs.node(id);
+    let video = matches!(n.kind, Kind::Video { .. });
+    let (w, h) = aspect(fs, id);
+    let photo = !video && !is_screen(fs, id);
+    match c {
+        Cat::Screens => is_screen(fs, id),
+        Cat::Videos => video && !is_screen(fs, id),
+        Cat::Panos => photo && w * 10 >= h * 22,
+        Cat::Tall => photo && h > w,
+        Cat::Square => photo && (w - h).abs() * 20 <= w,
+        Cat::Recent => now.saturating_sub(n.mtime) <= RECENT_DAYS * 1440,
+    }
+}
+
+/// Raccolte di una foto, per «Proprietà».
+pub fn cats_of(fs: &Fs, id: Id, now: u32) -> Vec<Cat> {
+    CATS.iter().copied().filter(|&c| is_in(c, fs, id, now)).collect()
+}
+
+/// Ricerca: ogni parola deve comparire nel nome, nel mese, nell'anno o nel nome di una raccolta.
+pub fn matches(fs: &Fs, id: Id, q: &str, now: u32) -> bool {
+    let n = fs.node(id);
+    let (name, (_, m, y, _, _)) = (lower(&n.name), date_of(n.mtime));
+    let (month, year) = (lower(MONTHS_LONG[m as usize]), format!("{}", y));
+    let cats = cats_of(fs, id, now);
+    lower(q).split_whitespace().all(|t| {
+        name.contains(t) || month.starts_with(t) || year == t || (n.fav && t.len() >= 4 && ("preferit".starts_with(t) || t.starts_with("preferit"))) || cats.iter().any(|c| lower(c.name()).starts_with(t))
+    })
+}
+
+/// Proporzioni come «4:3», o «2,67:1» se non si semplificano.
+fn ratio(w: i32, h: i32) -> String {
+    let (mut a, mut b) = (w.max(1), h.max(1));
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let (x, y) = (w / a, h / a);
+    if x <= 21 && y <= 21 {
+        format!("{}:{}", x, y)
+    } else {
+        let k = w * 100 / h.max(1);
+        format!("{},{:02}:1", k / 100, k % 100)
+    }
+}
+
+/// Tutti i dati di un file per «Proprietà», in ordine di lettura.
+pub fn details(fs: &Fs, id: Id, now: u32) -> Vec<(&'static str, String)> {
+    let n = fs.node(id);
+    let (w, h) = aspect(fs, id);
+    let (dd, m, yy, hh, mi) = date_of(n.mtime);
+    let mut v: Vec<(&'static str, String)> = Vec::new();
+    let kind = match (&n.kind, is_screen(fs, id)) {
+        (Kind::Video { .. }, true) => "Registrazione dello schermo",
+        (Kind::Video { .. }, _) => "Video",
+        (_, true) => "Schermata",
+        _ => "Foto",
+    };
+    v.push(("Tipo", kind.into()));
+    if let Kind::Video { secs, .. } = n.kind {
+        v.push(("Durata", format!("{}:{:02}", secs / 60, secs % 60)));
+    }
+    v.push(("Dimensioni", format!("{} × {}", w, h)));
+    let mp = (w as i64 * h as i64 + 50_000) / 100_000;
+    if mp >= 1 {
+        v.push(("Risoluzione", format!("{},{} Mpx · {}", mp / 10, mp % 10, ratio(w, h))));
+    } else {
+        v.push(("Proporzioni", ratio(w, h)));
+    }
+    v.push(("Formato", n.name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_uppercase())));
+    v.push(("Dimensione del file", human_size(n.size)));
+    v.push(("Data", format!("{} {} {}, {:02}:{:02}", dd, MONTHS_LONG[m as usize], yy, hh, mi)));
+    v.push(("Cartella", fs.display_name(n.parent)));
+    let cats = cats_of(fs, id, now);
+    if !cats.is_empty() {
+        v.push(("Raccolte", cats.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ")));
+    }
+    if n.fav {
+        v.push(("Preferita", "Sì".into()));
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ratios() {
+        assert_eq!(ratio(4032, 3024), "4:3");
+        assert_eq!(ratio(1920, 1080), "16:9");
+        assert_eq!(ratio(8000, 3000), "8:3");
+        assert_eq!(ratio(8001, 3000), "2,66:1");
+    }
+}

@@ -549,6 +549,11 @@ fn main() {
         d.key(Key::Char('2'), alt);
         shot(&mut d, &dir, "desk_foto_album");
         d.key(Key::Char('1'), alt);
+        for c in "mare".chars() {
+            d.key(Key::Char(c), Mods::NONE);
+        }
+        shot(&mut d, &dir, "desk_foto_cerca");
+        d.key(Key::Esc, Mods::NONE);
         {
             let ph = d.app_of(id).unwrap();
             let ph = unsafe { &mut *(ph.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::photos::Photos) };
@@ -561,6 +566,12 @@ fn main() {
         d.key(Key::F(9), Mods::NONE);
         d.key(Key::Char('.'), Mods::NONE);
         shot(&mut d, &dir, "desk_foto_visore");
+        {
+            let ph = d.app_of(id).unwrap();
+            let ph = unsafe { &mut *(ph.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::photos::Photos) };
+            (ph.info, ph.editing, ph.look, ph.contrast, ph.saturation) = (false, true, 2, 150, 100);
+        }
+        shot(&mut d, &dir, "desk_foto_editor");
         // Canc: nel Cestino, avviso con «Annulla».
         d.key(Key::Delete, Mods::NONE);
         shot(&mut d, &dir, "desk_foto_cestino");

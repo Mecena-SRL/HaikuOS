@@ -408,9 +408,33 @@ fn photos_like_gnome() {
     assert_eq!(ph(&mut d).src, Source::Albums);
     d.key(Key::Right, Mods::NONE);
     d.key(Key::Enter, Mods::NONE);
-    assert!(matches!(ph(&mut d).src, Source::Album(a) if a == d.fs.pictures));
+    // Prima le Raccolte automatiche (la prima: Schermate), poi gli album.
+    assert_eq!(ph(&mut d).src, Source::Cat(haiku_desk::apps::fotocat::Cat::Screens));
+    assert_eq!(ph(&mut d).photos(&d.fs).len(), 2, "le due schermate");
     d.key(Key::Esc, Mods::NONE);
     assert_eq!(ph(&mut d).src, Source::Albums);
+    // Cerca: si scrive direttamente («pano»), Esc toglie la ricerca.
+    for c in "pano".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    draw(&mut d);
+    assert_eq!(ph(&mut d).photos(&d.fs).len(), 1, "Panorama Alpi");
+    d.key(Key::Esc, Mods::NONE);
+    assert!(ph(&mut d).query.is_empty());
+    // Il piccolo editor ricorda i ritocchi della foto e «Ripristina» li toglie.
+    d.key(Key::Char('1'), alt);
+    draw(&mut d);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    let (a, b) = (ph(&mut d).open.expect("aperta"), ph(&mut d).photos(&d.fs)[1]);
+    ph(&mut d).contrast = 200;
+    ph(&mut d).look = 1;
+    d.key(Key::Right, Mods::NONE);
+    assert_eq!(ph(&mut d).open, Some(b));
+    assert_eq!(ph(&mut d).look, 0);
+    d.key(Key::Left, Mods::NONE);
+    assert_eq!((ph(&mut d).open, ph(&mut d).contrast, ph(&mut d).look), (Some(a), 200, 1));
+    d.key(Key::Esc, Mods::NONE);
     // Foto: le frecce muovono il fuoco, Invio apre il visore.
     d.key(Key::Char('1'), alt);
     draw(&mut d);
