@@ -299,3 +299,67 @@ fn registro_di_trasparenza() {
     }
     assert!(!verify(&leaf(&[0; 5]), 1, log.len(), &log.proof(0).unwrap(), &log.root()));
 }
+
+#[test]
+fn chiavi_del_mittente_in_un_gruppo() {
+    use haiku_trama::senderkey::{RecvChain, SendChain};
+    let alice = Identity::new(s(1));
+    let mut mine = SendChain::new(s(50));
+    // Bob riceve la catena una volta sola.
+    let mut bob = RecvChain::from_export(&mine.export()).unwrap();
+    let ad = b"gruppo-7";
+    let m: Vec<Vec<u8>> = (0..5).map(|i| mine.encrypt(&alice, ad, format!("msg {i}").as_bytes())).collect();
+    let sg = alice.public().sign;
+    assert_eq!(bob.decrypt(&sg, ad, &m[0]).unwrap(), b"msg 0");
+    // Fuori ordine: il 3 prima del 1 e del 2.
+    assert_eq!(bob.decrypt(&sg, ad, &m[3]).unwrap(), b"msg 3");
+    assert_eq!(bob.decrypt(&sg, ad, &m[1]).unwrap(), b"msg 1");
+    assert_eq!(bob.decrypt(&sg, ad, &m[2]).unwrap(), b"msg 2");
+    // Già letto, alterato, di un altro gruppo o firmato da un altro: no.
+    assert!(bob.decrypt(&sg, ad, &m[1]).is_err());
+    let mut bad = m[4].clone();
+    bad[6] ^= 1;
+    assert!(bob.decrypt(&sg, ad, &bad).is_err());
+    assert!(bob.decrypt(&sg, b"altro", &m[4]).is_err());
+    assert!(bob.decrypt(&Identity::new(s(2)).public().sign, ad, &m[4]).is_err());
+    assert_eq!(bob.decrypt(&sg, ad, &m[4]).unwrap(), b"msg 4");
+    // Lo stato si salva e si riprende.
+    let mut b2 = RecvChain::from_export(&bob.export()).unwrap();
+    let next = mine.encrypt(&alice, ad, b"dopo");
+    assert_eq!(b2.decrypt(&sg, ad, &next).unwrap(), b"dopo");
+}
+
+#[test]
+fn cassetta_di_gruppo_si_legge_senza_svuotarla() {
+    use haiku_trama::relay::Relay;
+    use haiku_trama::frag::{split, Reasm};
+    let mut r = Relay::default();
+    let g = Identity::new(s(77)); // identità derivata dal segreto del gruppo
+    let mb = g.public().address();
+    for i in 0..3u8 {
+        for p in split(1 + i as u16, &vec![i; 1500]) {
+            r.serve(1, 100, &[&[b'Q'][..], &mb, &p].concat());
+        }
+    }
+    let read = |r: &mut Relay, since: u32| -> (Vec<Vec<u8>>, u32) {
+        let mut re = Reasm::default();
+        let (mut blobs, mut next) = (vec![], since);
+        for d in r.serve(2, 101, &g.group_get_request(100, since)) {
+            match d[0] {
+                b'b' => blobs.extend(re.push(&d[1..])),
+                b'e' => next = u32::from_le_bytes(d[33..37].try_into().unwrap()),
+                _ => {}
+            }
+        }
+        (blobs, next)
+    };
+    let (a, next) = read(&mut r, 0);
+    assert_eq!((a.len(), next), (3, 3));
+    // Un altro membro legge lo stesso, e dopo il 3 non c'è altro.
+    assert_eq!(read(&mut r, 0).0.len(), 3);
+    assert_eq!(read(&mut r, next), (vec![], 3));
+    // Uno che non ha la chiave del gruppo non legge niente.
+    let eve = Identity::new(s(78));
+    assert!(r.serve(3, 101, &eve.group_get_request(100, 0)).iter().all(|d| d[0] == b'e'));
+    assert_eq!(r.waiting(), 0, "le cassette personali sono un'altra cosa");
+}

@@ -632,3 +632,82 @@ fn carta_arriva_su_trama() {
     b.accept();
     assert_eq!(super::card(&b.chats[0].msgs[0].text), Some(("luogo", "Bar", "via Roma")));
 }
+
+#[test]
+fn gruppo_grande_con_cassetta_di_gruppo() {
+    use crate::relayc::{Client, GroupEvent, Relay};
+    // Nove persone: Alice crea il gruppo, tutte hanno già accettato Alice (e le altre se serve).
+    let mut p: Vec<Messaggi> = (1..=9u8).map(person).collect();
+    let addrs: Vec<String> = p.iter().map(|m| m.vault.as_ref().unwrap().address()).collect();
+    for i in 0..9 {
+        for j in 0..9 {
+            if i != j {
+                let inv = p[j].invite().unwrap();
+                assert!(p[i].accept_invite(&inv, &format!("P{}", j + 1)));
+            }
+        }
+    }
+    let members: Vec<&str> = addrs[1..].iter().map(|a| a.as_str()).collect();
+    assert!(p[0].new_big_group("Condominio", &members).is_some());
+    // Distribuzione: il gruppo nuovo arriva a coppie (da Alice), le catene dalla cassetta.
+    for (_, to, w) in core::mem::take(&mut p[0].out) {
+        let j = addrs.iter().position(|a| *a == to).unwrap();
+        p[j].receive_wire(&w);
+    }
+    assert!(p.iter().all(|m| m.big.len() == 1 && m.big[0].mine.is_some()));
+    // Il relay tiene la cassetta di gruppo; tutti la leggono senza svuotarla.
+    let mut relay = Relay::default();
+    let (mut cl, now) = (Client::default(), 6_000u64);
+    // Gli annunci delle catene (uno per membro) vanno nella cassetta e tutti li leggono.
+    for m in p.iter_mut() {
+        for (mb, blob) in core::mem::take(&mut m.gout) {
+            for d in cl.put_group(mb, &blob) {
+                relay.serve(1, (now / 60) as u32, &d);
+            }
+        }
+    }
+    let leggi = |m: &mut Messaggi, relay: &mut Relay, src: u64| {
+        let mut c = Client::default();
+        let boxes = m.group_boxes();
+        for req in c.poll_groups(&boxes, now, 0) {
+            for r in relay.serve(src, (now / 60) as u32, &req) {
+                match c.recv_group(&r) {
+                    Some(GroupEvent::Blob(b)) => _ = m.receive_wire(&cifra::hex(&b)),
+                    Some(GroupEvent::End(mb, next)) => m.group_read_to(&mb, next),
+                    None => {}
+                }
+            }
+        }
+    };
+    for k in 0..9 {
+        // Il relay dà al massimo 8 buste per volta: si ripete finché non c'è altro.
+        for _ in 0..2 {
+            leggi(&mut p[k], &mut relay, 100 + k as u64);
+        }
+    }
+    assert_eq!(p.iter().map(|m| m.big[0].chains.len()).collect::<Vec<_>>(), vec![8; 9], "ogni membro ha la catena degli altri otto");
+    // Un messaggio, una busta sola.
+    let gp = format!("g:{}", p[0].big[0].id);
+    p[0].go(&gp);
+    p[0].sel = p[0].chats.iter().find(|c| c.peer.starts_with("g:")).map(|c| c.id);
+    type_(&mut p[0], "assemblea giovedì");
+    p[0].key(13);
+    assert_eq!(p[0].gout.len(), 1);
+    assert!(p[0].out.is_empty(), "niente messaggio per ciascuno");
+    for (mb, blob) in core::mem::take(&mut p[0].gout) {
+        for d in cl.put_group(mb, &blob) {
+            relay.serve(1, (now / 60) as u32, &d);
+        }
+    }
+    for k in 1..9 {
+        leggi(&mut p[k], &mut relay, 200 + k as u64);
+        let chat = p[k].chats.iter().find(|c| c.peer.starts_with("g:")).unwrap();
+        assert_eq!(chat.msgs.last().map(|m| m.text.as_str()), Some("P1: assemblea giovedì"), "membro {k}");
+    }
+    // Un altro scrive, e salvare e ricaricare non perde le catene.
+    let s = p[4].save();
+    let mut again = person(5);
+    again.load(&s);
+    assert_eq!(again.big[0].chains.len(), 8);
+    assert!(again.big[0].since >= 1);
+}

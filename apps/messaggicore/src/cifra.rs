@@ -198,6 +198,21 @@ impl Cassaforte {
         Some((nodes[pick[0]].1, cell))
     }
 
+    /// La mia identità (per firmare nei gruppi).
+    pub fn identity(&self) -> &Identity {
+        &self.me
+    }
+
+    /// Un segreto nuovo di 32 byte (per un gruppo o una catena).
+    pub fn fresh_key(&mut self) -> [u8; 32] {
+        self.fresh()
+    }
+
+    /// La chiave di firma di una persona di cui ho una sessione o una prechiave.
+    pub fn sign_of(&self, addr: &str) -> Option<[u8; 32]> {
+        self.at(addr).map(|i| self.peers[i].id.sign).or_else(|| self.bundles.iter().find(|b| b.0 == addr).map(|b| b.1.id.sign))
+    }
+
     /// Un numero casuale breve (16 lettere) per dare un nome a un gruppo.
     pub fn random_id(&mut self) -> String {
         hex(&self.fresh()[..8])
