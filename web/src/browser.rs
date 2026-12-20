@@ -283,6 +283,23 @@ impl Browser {
         }
     }
 
+    /// Addormenta le schede: via pagina disposta, interprete e immagini (restano indirizzo, titolo
+    /// e sorgente). `true` se qualcosa è stato liberato; al risveglio si ricarica (`asleep`).
+    pub fn nap(&mut self) -> bool {
+        let mut any = false;
+        for t in self.tabs.iter_mut().filter(|t| t.page.is_some()) {
+            (t.page, t.js, t.focus, any) = (None, None, None, true);
+            t.entries.iter_mut().for_each(|e| e.images.entries.clear());
+        }
+        any
+    }
+
+    /// La scheda attiva dorme: ha una pagina da mostrare ma nessuna disposizione.
+    pub fn asleep(&self) -> bool {
+        let t = self.tab();
+        t.page.is_none() && t.current().is_some_and(|e| !e.url.starts_with("about:"))
+    }
+
     pub fn select_tab(&mut self, i: usize) {
         if i < self.tabs.len() {
             self.active = i;

@@ -199,3 +199,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 20/12 Gruppi grandi: /togli membro con segreto e catene nuove (groups.rs remove_member, KTAG 'R').
 - 20/12 Messaggi: miniature salvate (desk messages.rs save_thumbs/load_thumbs).
 - 20/12 Impostazioni Messaggi: Fantasma, relay, nodi, dispositivi (messaggi_dati publish_state/request_ghost).
+- 20/12: schede che dormono (web Browser::nap/asleep, desk web.rs background + NAP_MS 10 min, risveglio = ricarica).
