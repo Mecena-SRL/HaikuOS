@@ -387,6 +387,7 @@ impl Web {
     fn live(&mut self, f: impl FnOnce(&mut Self) -> bool) {
         let before = String::from(self.url());
         if f(self) {
+            self.b.pump(&mut self.client, &VfontMeasure);
             if self.url() != before {
                 self.moved(true);
             } else {

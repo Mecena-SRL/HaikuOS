@@ -736,16 +736,20 @@ pub fn live(doc: Document, origin: &str) -> Interp {
     it.origin = origin.into();
     install(&mut it);
     super::webauthn::install(&mut it);
+    super::fetch::install(&mut it);
     it
 }
 
 /// Come `run_scripts`, per una pagina di questa origine (abilita `navigator.credentials` su https).
 pub fn run_scripts_at(doc: Document, origin: &str, fetch: &mut dyn FnMut(&str) -> Option<String>) -> Interp {
-    let mut it = Interp::new();
-    it.doc = doc;
-    it.origin = origin.into();
-    install(&mut it);
-    super::webauthn::install(&mut it);
+    let mut it = live(doc, origin);
+    run_in(&mut it, fetch);
+    it
+}
+
+/// Esegue gli script del documento di `it` (pagina preparata con `live`), poi `DOMContentLoaded`,
+/// `load` e i timer.
+pub fn run_in(it: &mut Interp, fetch: &mut dyn FnMut(&str) -> Option<String>) {
     let scripts: Vec<NodeId> = it.doc.find_all("script");
     for s in scripts {
         let (src, ty) = match it.doc.element(s) {
@@ -766,11 +770,10 @@ pub fn run_scripts_at(doc: Document, origin: &str, fetch: &mut dyn FnMut(&str) -
             it.log.push(format!("Uncaught {e}"));
         }
     }
-    dispatch(&mut it, Document::ROOT, "DOMContentLoaded", None);
-    dispatch(&mut it, WINDOW, "load", None);
+    dispatch(it, Document::ROOT, "DOMContentLoaded", None);
+    dispatch(it, WINDOW, "load", None);
     if let Err(e) = it.run_timers(200) {
         let m = it.to_str(&e).unwrap_or_default();
         it.log.push(format!("Uncaught {m}"));
     }
-    it
 }
