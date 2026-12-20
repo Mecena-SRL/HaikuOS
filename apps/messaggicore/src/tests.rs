@@ -490,3 +490,22 @@ fn allegato_a_pezzi_fra_due_telefoni() {
     a.go("+39333");
     assert!(!a.attach("x", b"ciao"));
 }
+
+#[test]
+fn allegato_a_un_gruppo() {
+    let (mut a, mut b, mut c) = (trama(1), trama(2), trama(3));
+    meet(&mut a, &mut b);
+    meet(&mut a, &mut c);
+    let (ab, ac) = (b.vault.as_ref().unwrap().address(), c.vault.as_ref().unwrap().address());
+    let g = a.new_group("Gita", &[&ab, &ac]).unwrap();
+    a.sel = Some(g);
+    let before = a.out.len();
+    assert!(a.attach("mappa.jpg", b"abc"));
+    let wires: Vec<_> = a.out.drain(before..).collect();
+    assert_eq!(wires.len(), 2, "un pezzo per ciascun membro");
+    for (_, to, w) in wires {
+        let m = if to == ab { &mut b } else { &mut c };
+        assert!(m.receive_wire(&w));
+    }
+    assert_eq!((b.inbox.len(), c.inbox.len()), (1, 1));
+}
