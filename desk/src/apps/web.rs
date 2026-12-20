@@ -239,6 +239,9 @@ pub struct Web {
     side: Option<char>,
     /// Intestazione ritirata a striscia (pagina scorsa in giù, come Safari).
     slim: bool,
+    /// Telefono a tasti: barra senza ‹ › né stella, numeri 1-9 sui collegamenti visibili (`nums`).
+    tasti: bool,
+    nums: Vec<String>,
     side_r: [Rect; 3],
     client: Client<Net>,
     bar: Bar,
@@ -310,6 +313,8 @@ impl Web {
             shield: Shield::default(),
             side: None,
             slim: false,
+            tasti: false,
+            nums: Vec::new(),
             side_r: [Rect::default(); 3],
             bar: Bar::default(),
             find: None,
@@ -726,7 +731,7 @@ impl Web {
             p.stroke(pill.inset(-1), b / 2 + 1, 2, fade(th.accent, 160));
         }
         let rl = Rect::new(pill.r() - b - 2, y, b, b);
-        let ok = self.view() == View::Page && !on;
+        let ok = self.view() == View::Page && !on && !self.tasti;
         self.bar.nav[2] = if ok { rl } else { Rect::default() };
         if ok {
             draw_sym(p, cx.icons, Sym::Rotate, rl.centered(b / 2, b / 2), th.text2);
@@ -756,7 +761,7 @@ impl Web {
             draw_sym(p, cx.icons, sym, Rect::new(f.x + 10, f.y + (f.h - k) / 2, k, k), col);
         }
         self.shield.lock = if page && !on { Rect::new(f.x, f.y, k + 20, f.h) } else { Rect::default() };
-        self.bar.star = if page && !on { Rect::new(f.r() - f.h, f.y, f.h, f.h) } else { Rect::default() };
+        self.bar.star = if page && !on && !self.tasti { Rect::new(f.r() - f.h, f.y, f.h, f.h) } else { Rect::default() };
         let (tx, ty) = (f.x + 18 + k, f.y + (f.h - th.fs * 5 / 4) / 2);
         let tw = if self.bar.star.w > 0 { self.bar.star.x } else { f.r() - 8 } - tx;
         let old = p.clip_to(Rect::new(tx, f.y, tw, f.h));
@@ -827,6 +832,28 @@ impl Web {
         }
     }
 
+    /// Telefono a tasti: un numero d'inchiostro sui primi 9 collegamenti visibili (come le pagine
+    /// WAP numerate); il tasto con quel numero li apre.
+    fn draw_nums(&mut self, p: &mut Painter, r: Rect, th: &Theme) {
+        self.nums.clear();
+        let (z, scroll) = (self.zoom_f(), self.b.scroll());
+        let Some(page) = self.b.tab().page.as_ref().filter(|_| self.tasti) else { return };
+        for l in &page.links {
+            let y = r.y + rnd((l.rect.y - scroll) * z);
+            if y < r.y || y > r.b() - 10 || self.nums.contains(&l.href) {
+                continue;
+            }
+            if self.nums.len() == 9 {
+                break;
+            }
+            self.nums.push(l.href.clone());
+            let k = th.fs_small + 4;
+            let c = Rect::new((r.x + rnd(l.rect.x * z) - k / 2).max(r.x + 1), y - k / 3, k, k);
+            p.rrect(c, k / 2, th.accent);
+            p.text_center(c, th.fs_small - 1, &format!("{}", self.nums.len()), 0xFFFF_FFFF, Weight::Bold);
+        }
+    }
+
     fn draw_page(&mut self, p: &mut Painter, r: Rect, th: &Theme) {
         (self.page_r, self.fs) = (r, th.fs);
         let z = self.zoom_f();
@@ -881,7 +908,7 @@ impl Web {
         let n = sites.len().min(12) as i32;
         (self.view_r, self.total) = (Rect::new(r.x, y0, r.w, r.b() - y0), (n + cols - 1) / cols * (h + gap));
         let old = p.clip_to(r);
-        for (i, (u, t, mark)) in sites.into_iter().take(12).enumerate() {
+        for (i, (u, t, _)) in sites.into_iter().take(12).enumerate() {
             let c = Rect::new(x0 + i as i32 % cols * (tw + gap), y0 + i as i32 / cols * (h + gap) - self.top, tw, h);
             let focused = self.kb == Some(i);
             // Tessera piena di colore, fisso per sito: grande iniziale, nome in basso.
@@ -892,14 +919,11 @@ impl Web {
                 p.stroke(c.inset(-2), 16, 2, th.accent);
             }
             let sz = h * 2 / 5;
-            p.text_raw(c.x + 14, c.y + 8, sz, &ch, fade(fg, 150), Face::Ui, Weight::Bold);
+            p.text_raw(c.x + 14, c.y + 8, sz, &ch, fg, Face::Ui, Weight::Bold);
             let mw = c.w - 28;
             let ty = c.b() - 12 - th.fs * 5 / 4 - th.fs_small * 5 / 4;
             p.fit_raw(c.x + 14, ty, th.fs, &t, fg, mw, Face::Ui, Weight::Bold);
             p.fit_raw(c.x + 14, ty + th.fs * 5 / 4, th.fs_small, site, fade(fg, 190), mw, Face::Ui, Weight::Regular);
-            if mark {
-                draw_sym(p, cx.icons, Sym::Star, Rect::new(c.r() - 26, c.y + 10, 16, 16), fg);
-            }
             self.cells.push((c, u));
         }
         p.restore(old);
@@ -1108,6 +1132,16 @@ impl Web {
         if self.bar.on {
             return self.bar_key(cx, k, m);
         }
+        // Telefono a tasti: 1-9 aprono il collegamento con quel numero.
+        if let (true, Key::Char(c @ '1'..='9')) = (self.tasti && self.view() == View::Page && self.b.tab().focus.is_none(), k) {
+            let Some(u) = self.nums.get(c as usize - '1' as usize).cloned() else { return true };
+            if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
+                self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+            } else {
+                self.ask(&u);
+            }
+            return true;
+        }
         // Campo della pagina col fuoco: le lettere vanno lì, Invio invia il modulo.
         if self.b.tab().focus.is_some() && self.view() == View::Page && !m.ctrl && !m.alt {
             match k {
@@ -1280,6 +1314,7 @@ impl App for Web {
             return;
         }
         self.sync(cx);
+        self.tasti = cx.forma == crate::config::Forma::Tastierino;
         let th = cx.th;
         let tight = r.h < 360 || r.w < 560;
         self.bar.focus = focus;
@@ -1310,7 +1345,10 @@ impl App for Web {
             body = Rect::new(body.x + pw, body.y, body.w - pw, body.h);
         }
         match self.view() {
-            View::Page => self.draw_page(p, body, th),
+            View::Page => {
+                self.draw_page(p, body, th);
+                self.draw_nums(p, body, th);
+            }
             View::Home => self.draw_home(cx, p, body, tight),
             View::List(t) => self.draw_list(cx, p, body, t, tight, focus),
         }
@@ -1543,7 +1581,7 @@ impl App for Web {
     }
 
     fn lead_w(&self) -> i32 {
-        64
+        if self.tasti { 0 } else { 64 }
     }
 
     fn toolbar_lead(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
