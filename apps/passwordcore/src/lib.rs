@@ -112,6 +112,7 @@ pub enum Ask {
     Copy,
     Delete,
     Share,
+    Group,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -159,6 +160,8 @@ pub struct Portachiavi {
     pub share: Option<Vec<u8>>,
     /// Voci trovate trapelate dal controllo in rete (lo fa la scrivania, se l'utente lo accende).
     pub leaked: Vec<[u8; 16]>,
+    /// Voce da mettere in un cassetto condiviso con la conversazione che si sceglierà in Messaggi.
+    pub group: Option<[u8; 16]>,
     pub note: String,
     rng: Drbg,
     undo: Option<Item>,
@@ -188,6 +191,7 @@ impl Portachiavi {
             export: None,
             share: None,
             leaked: Vec::new(),
+            group: None,
             note: String::new(),
             rng: Drbg::new(seed),
             undo: None,
@@ -226,7 +230,7 @@ impl Portachiavi {
     }
 
     fn live(&self) -> impl Iterator<Item = (usize, &Item)> {
-        self.items.iter().enumerate().filter(|(_, i)| i.kind != Kind::Gone)
+        self.items.iter().enumerate().filter(|(_, i)| !matches!(i.kind, Kind::Gone | Kind::Group))
     }
 
     /// Trapelate, riusate e deboli (in quest'ordine: conta il problema più grave).
@@ -298,7 +302,7 @@ impl Portachiavi {
     }
 
     pub fn cur(&self) -> Option<&Item> {
-        self.sel.and_then(|s| self.items.iter().find(|i| i.id == s && i.kind != Kind::Gone))
+        self.sel.and_then(|s| self.items.iter().find(|i| i.id == s && !matches!(i.kind, Kind::Gone | Kind::Group)))
     }
 
     fn cur_mut(&mut self) -> Option<&mut Item> {
@@ -436,6 +440,10 @@ impl Portachiavi {
                     self.share = Some(haiku_password::vault::encode(&[c]));
                     self.note = "Scegli in Messaggi la conversazione Trama: la voce parte cifrata lì".into();
                 }
+            }
+            Some(Ask::Group) => {
+                self.group = self.cur().map(|i| i.id);
+                self.note = "Scegli in Messaggi la conversazione Trama: la voce resterà aggiornata per tutti".into();
             }
             None => {}
         }
@@ -668,6 +676,7 @@ impl Portachiavi {
             10 => self.lock(),
             11 => self.finding = true,
             12 => self.ask = self.cur().map(|_| Ask::Share),
+            13 => self.ask = self.cur().map(|_| Ask::Group),
             20..=27 => self.set_drawer(DRAWERS[id as usize - 20].0),
             30 => self.done(),
             31 => self.ed = None,

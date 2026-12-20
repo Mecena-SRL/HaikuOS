@@ -179,6 +179,8 @@ pub struct Messaggi {
     /// Password (docs/password.md): voci arrivate da un mio dispositivo da fondere, e la richiesta di
     /// mandare tutte le mie (un dispositivo si è appena collegato).
     pub vault_in: Vec<Vec<u8>>,
+    /// Cassetti condivisi di Password arrivati da un contatto: (indirizzo della persona, voci).
+    pub shared_in: Vec<(String, Vec<u8>)>,
     pub vault_want: bool,
     /// Miniature che la scrivania ha (chiavi): solo per queste la bolla riserva il posto, e disegna in `slots`
     /// (chiave, x, y, larghezza, altezza) dove la scrivania deve mettere l'immagine.
@@ -245,6 +247,7 @@ impl Messaggi {
             cert: String::new(),
             alts: Vec::new(),
             vault_in: Vec::new(),
+            shared_in: Vec::new(),
             vault_want: false,
             link_req: None,
             big: Vec::new(),

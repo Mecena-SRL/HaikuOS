@@ -219,8 +219,11 @@ impl Portachiavi {
         tile(o, px, y + 20, ts, name(&it));
         let big = (self.m.fs * 3 / 2) as u8;
         fit(o, px + ts + 14, y + 20, pw - ts - 14, big, TEXT, true, name(&it));
-        let site = text(&it, Field::Site);
-        fit(o, px + ts + 14, y + 22 + big as i32 * 5 / 4, pw - ts - 14, sm, TEXT2, false, if site.is_empty() { "" } else { site });
+        let mut site = String::from(text(&it, Field::Site));
+        if let Some(g) = it.get(Field::Group).and_then(|g| self.items.iter().find(|i| i.kind == Kind::Group && i.id[..] == *g)) {
+            site += &format!("{}cassetto condiviso «{}»", if site.is_empty() { "" } else { " · " }, text(g, Field::Title));
+        }
+        fit(o, px + ts + 14, y + 22 + big as i32 * 5 / 4, pw - ts - 14, sm, TEXT2, false, &site);
         // Stato: ottima/unica/due fattori, solo per i siti con password.
         let tr = self.troubles();
         let n = self.items.iter().position(|i| i.id == it.id).unwrap_or(0);
@@ -411,6 +414,7 @@ impl Portachiavi {
             Ask::Copy => (format!("Copiare la password di {n}?"), "Copia"),
             Ask::Delete => (format!("Eliminare {n}?"), "Elimina"),
             Ask::Share => (format!("Mandare {n} con Messaggi?"), "Manda"),
+            Ask::Group => (format!("Condividere {n} e tenerla aggiornata per tutti?"), "Condividi"),
         };
         let (cw, ch) = ((w - 40).min(lh * 20), lh * 6);
         let r = [(w - cw) / 2, (h - ch) / 2, cw, ch];
@@ -499,6 +503,7 @@ impl Portachiavi {
             item(o, 7, nocode, "Ctrl Maiusc C", "Copia il codice");
             item(o, 8, nopw, "Ctrl M", "Mostra la password");
             item(o, 12, none, "", "Manda con Messaggi…");
+            item(o, 13, none, "", "Condividi sempre con Messaggi…");
             item(o, 3, none, "Canc", "Elimina");
             item(o, 4, self.undo.is_none() as u8, "Ctrl Z", "Annulla");
             o.push(3);

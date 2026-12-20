@@ -20,6 +20,9 @@ pub enum Kind {
     Passkey = 3,
     Note = 4,
     Card = 5,
+    /// Cassetto condiviso: id = id del gruppo, `Title` nome, `Notes` indirizzi Trama dei membri (uno
+    /// per riga, io escluso). Le voci del cassetto portano `Field::Group` = questo id.
+    Group = 6,
 }
 
 /// Campi. `Secret` = password, chiave Wi-Fi, chiave privata della passkey o numero della carta.
@@ -84,7 +87,7 @@ pub enum Error {
 }
 
 fn kind(b: u8) -> Option<Kind> {
-    [Kind::Gone, Kind::Login, Kind::Wifi, Kind::Passkey, Kind::Note, Kind::Card].get(b as usize).copied()
+    [Kind::Gone, Kind::Login, Kind::Wifi, Kind::Passkey, Kind::Note, Kind::Card, Kind::Group].get(b as usize).copied()
 }
 
 fn field(b: u8) -> Option<Field> {
@@ -174,6 +177,8 @@ pub fn merge(mine: &mut Vec<Item>, theirs: Vec<Item>) {
 /// Toglie una voce lasciando la lapide per la sincronizzazione.
 pub fn remove(items: &mut [Item], id: &[u8; 16], now: u64) {
     if let Some(it) = items.iter_mut().find(|i| &i.id == id) {
-        *it = Item { kind: Kind::Gone, id: *id, when: now, fields: Vec::new() };
+        // La lapide tiene solo il cassetto: chi la riceve sa che riguarda il cassetto condiviso.
+        let fields = it.fields.iter().filter(|f| f.0 == Field::Group).cloned().collect();
+        *it = Item { kind: Kind::Gone, id: *id, when: now, fields };
     }
 }
