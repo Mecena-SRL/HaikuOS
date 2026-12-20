@@ -948,6 +948,7 @@ impl Appunti {
         item(o, 2, 0, "Ctrl D", "Diario di oggi");
         item(o, 3, 0, "Ctrl K", "Cerca tra le note");
         item(o, 9, (self.show_graph as u8) << 1, "Ctrl G", "Grafo delle note");
+        item(o, 23, 0, "", "Importa da Scaricati");
         o.push(3);
         item(o, 5, note | task as u8, "Ctrl Invio", "Spunta il task");
         item(o, 4, note | (self.raw as u8) << 1, "Ctrl /", "Mostra i segni");

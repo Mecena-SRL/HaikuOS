@@ -10,6 +10,7 @@ pub mod html;
 mod inline;
 pub mod props;
 pub mod canvas;
+pub mod import;
 pub mod vault;
 
 use alloc::{string::String, vec::Vec};

@@ -149,6 +149,8 @@ pub struct Appunti {
     pub(crate) graph: (u64, Vec<(i32, i32)>),
     /// Esportazione chiesta (la fa la scrivania): 0 PDF, 1 Word, 2 Presentazione.
     pub export: Option<u8>,
+    /// Importazione da Scaricati chiesta (la fa la scrivania, poi `import`).
+    pub want_import: bool,
 }
 
 impl Appunti {
@@ -180,6 +182,7 @@ impl Appunti {
             show_graph: false,
             graph: (0, Vec::new()),
             export: None,
+            want_import: false,
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -320,6 +323,24 @@ impl Appunti {
         };
         self.open(i);
         i
+    }
+
+    /// Aggiunge le note importate (salta i nomi che ci sono già) e apre la prima: quante sono.
+    pub fn import(&mut self, v: Vec<(String, String)>) -> usize {
+        let start = self.notes.len();
+        for (name, body) in v {
+            if !self.notes.iter().any(|n| n.0.eq_ignore_ascii_case(&name)) {
+                self.notes.push((name, body));
+                self.changed.push(self.notes.len() - 1);
+            }
+        }
+        let n = self.notes.len() - start;
+        if n > 0 {
+            self.reindex();
+            self.filter = Filter::All;
+            self.open(start);
+        }
+        n
     }
 
     pub fn new_note(&mut self) {
@@ -613,6 +634,7 @@ impl Appunti {
             7 => self.focus = !self.focus,
             8 => self.new_board(),
             9 => return self.press(K_CTRL | 'g' as u32),
+            23 => self.want_import = true,
             20..=22 if self.cur.is_some() && !self.is_board() => self.export = Some(id as u8 - 20),
             10..=12 => return self.t.key(K_CTRL | ['z', 'y', 'a'][id as usize - 10] as u32).is_some(),
             _ => return false,

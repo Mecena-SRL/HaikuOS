@@ -181,4 +181,12 @@ Word» (`.docx` da Documenti: titoli, grassetto e corsivo, voci, tabelle a tabul
 presentazione» (`.pptx`: una diapositiva per titolo o linea). La copia va in Documenti accanto alla nota
 (`office_files::save_copy`).
 
-Prossimi: importa da Obsidian, Notion e Word; cifratura per nota; Trama.
+**Importa (20/12/2026)**: ☰ «Importa da Scaricati» legge i `.md`, i `.docx` di Word (titoli, grassetto,
+corsivo), i `.csv` e gli `.zip` esportati da Notion o da Obsidian (anche uno zip dentro l'altro; fuori le
+cartelle nascoste). Da Notion (`md::import`) spariscono i codici di 32 cifre dai nomi, i collegamenti
+`[x](Pagina%20….md)` diventano `[[Pagina|x]]`, le righe «Chiave: valore» sotto il titolo vanno in testata;
+ogni base dati CSV diventa una nota con la vista a tabella più una nota per riga (`database: nome`). Le note
+vanno tutte in Documenti, in piano (su disco ci sono solo quelle); un nome che c'è già non si tocca. Elenco
+degli zip con `haiku_office::zip::list`.
+
+Prossimi: cifratura per nota; Trama.
