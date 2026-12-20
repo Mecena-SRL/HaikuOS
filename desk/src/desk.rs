@@ -763,6 +763,7 @@ impl Desk {
             AppKind::Messages => Box::new(apps::messages::Messages::new()),
             AppKind::Camera => Box::new(apps::camera::Camera::new()),
             AppKind::Passwords => Box::new(apps::passwords::Passwords::new(file)),
+            AppKind::Notes => Box::new(apps::appunti::Appunti::new(fs, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
         }
     }
@@ -3982,7 +3983,7 @@ impl Desk {
     fn lp_folder_name(a: AppKind, b: AppKind) -> String {
         let cat = |k: AppKind| match k {
             AppKind::Photos | AppKind::Music | AppKind::Preview => "Multimedia",
-            AppKind::Editor | AppKind::Documents | AppKind::Griglia | AppKind::Scena | AppKind::Calculator => "Produttività",
+            AppKind::Editor | AppKind::Notes | AppKind::Documents | AppKind::Griglia | AppKind::Scena | AppKind::Calculator => "Produttività",
             _ => "Utility",
         };
         if cat(a) == cat(b) { cat(a).into() } else { "Cartella".into() }
@@ -6472,6 +6473,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Messages => "SMS e conversazioni",
         AppKind::Camera => "Foto, video e Pro",
         AppKind::Passwords => "Siti, codici e Wi-Fi",
+        AppKind::Notes => "Note, collegamenti e Diario",
         AppKind::Server => "Servizi, utenti, condivisioni",
     }
 }

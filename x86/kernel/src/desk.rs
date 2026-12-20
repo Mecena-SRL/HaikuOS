@@ -316,9 +316,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
 fn load_docs(d: &mut Desk) {
     for (name, data) in crate::kfs::carta_files() {
         let size = data.len() as u64;
-        let kind = if name.ends_with(".hdoc") || name.ends_with(".txt") {
+        let kind = if name.ends_with(".hdoc") || name.ends_with(".txt") || name.ends_with(".md") {
             let Ok(text) = String::from_utf8(data) else { continue };
-            if name.ends_with(".txt") { haiku_desk::fs::Kind::Text(text) } else { haiku_desk::fs::Kind::Rich(text) }
+            if name.ends_with(".hdoc") { haiku_desk::fs::Kind::Rich(text) } else { haiku_desk::fs::Kind::Text(text) }
         } else {
             haiku_desk::fs::Kind::Office(data)
         };

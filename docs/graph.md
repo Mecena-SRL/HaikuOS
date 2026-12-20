@@ -82,3 +82,4 @@ Verifica hardware del microkernel (9/12/2026): `docs/kernel-audit.md` §8, mappa
 | `md/` | host + OS, `no_std` + alloc | - | `haiku-md`: Markdown (CommonMark+GFM, `[[collegamenti]]`, #etichette, testata YAML) in blocchi con posizione nel sorgente, raccolta di note con backlink e viste tabella/lavagna, HTML; per Appunti, poi Anteprima, Browser, Biblioteca (`docs/appunti.md`) |
 | `docs/appunti.md` | doc | `md/`, `docs/manuale-design.md`, `kintsugi/`, `trama/` | proposta Appunti (Notion+Obsidian+Typora+Bear) e confine col futuro Gestionale |
 | `design/screens/appunti/` | design | `design/manuale/`, `docs/appunti.md` | tavole di Appunti: scrittura viva, sera, viste, lavagna e grafo, Focus, telefono, tasti, GBA |
+| `apps/appunticore/` | OS, `no_std` + alloc | `md/`, `apps/testocore` | `haiku-appunti`: cuore di Appunti (elenco, nota a scrittura viva, Diario, task, ricerca, collegamenti), disegno a comandi; lo usa `desk/src/apps/appunti.rs` (`AppKind::Notes`) |

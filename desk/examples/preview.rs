@@ -473,6 +473,24 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
+    if want("appunti") {
+        // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)
+        // e il Diario di oggi. Sul telefono: `HAIKU_TOUCH=1 preview 384 640 DIR appunti`.
+        use haiku_desk::app::App;
+        let mut d = new(10);
+        let id = d.open(AppKind::Notes, None);
+        d.settle();
+        shot(&mut d, &dir, "appunti");
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::appunti::Appunti) };
+        let i = c.c.notes.iter().position(|n| n.0 == "Progetti/Progetto Alba").unwrap();
+        c.c.open(i);
+        c.c.t.go(haiku_appunti::at(7, 30), false);
+        shot(&mut d, &dir, "appunti_viva");
+        c.c.key(haiku_appunti::K_CTRL | 'd' as u32);
+        type_in(&mut d, "Oggi ho provato [[Benvenuto in Appunti]] #diario");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "appunti_diario");
+    }
     if want("password") {
         // Password (docs/password.md): voci d'esempio, Salute, modulo col generatore, Conferma.
         use haiku_desk::app::App;

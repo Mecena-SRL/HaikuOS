@@ -312,7 +312,7 @@ fn spotlight_searches_inside_documents() {
     d.key(Key::Char(' '), Mods::CMD);
     d.type_text("monolite");
     d.key(Key::Enter, Mods::NONE);
-    assert_eq!(d.active_app(), Some(AppKind::Editor), "«monolite» è solo dentro note.md");
+    assert_eq!(d.active_app(), Some(AppKind::Notes), "«monolite» è solo dentro note.md, che si apre con Appunti");
 }
 
 #[test]

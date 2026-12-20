@@ -1,0 +1,529 @@
+//! Appunti (docs/appunti.md): note Markdown che restano file `.md`. Il testo si scrive col cuore di
+//! Testo (selezione, annulla, appunti); si legge col cuore Markdown (`haiku-md`) e si disegna
+//! formattato, tranne il blocco dove sta il cursore che mostra i suoi segni («scrittura viva»).
+//! Barra laterale (Diario di oggi, tutte, task, cartelle, etichette), elenco, nota; sul telefono
+//! una colonna alla volta. Disegna a comandi come Testo; le larghezze delle lettere le dà la
+//! scrivania (`need`, `give`). `no_std` + alloc.
+#![cfg_attr(not(test), no_std)]
+extern crate alloc;
+
+mod draw;
+#[cfg(test)]
+mod tests;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use haiku_md::{vault::Vault, Kind as BK};
+pub use haiku_testo::{at, Pos, K_CLICK, K_CTRL, K_MENU, K_SHIFT, K_SYS, SYS_WHEEL};
+use haiku_testo::{Testo, K_ALT, K_DOWN, K_UP};
+
+/// Voci delle larghezze: lettere 32..=255 e qualche segno.
+const EXTRA: [char; 8] = ['•', '’', '“', '”', '—', '–', '…', '€'];
+pub const SLOTS: usize = 224 + EXTRA.len();
+
+pub fn slot_char(i: usize) -> char {
+    if i < 224 { char::from_u32(i as u32 + 32).unwrap_or(' ') } else { EXTRA[i - 224] }
+}
+
+fn slot(c: char) -> Option<usize> {
+    match c as u32 {
+        32..=255 => Some(c as usize - 32),
+        _ => EXTRA.iter().position(|&e| e == c).map(|i| 224 + i),
+    }
+}
+
+/// Cosa mostra l'elenco.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Filter {
+    All,
+    /// Note con task aperti.
+    Tasks,
+    Folder(String),
+    Tag(String),
+    /// Ricerca (Ctrl+K): le parole scritte.
+    Search(String),
+}
+
+/// Zona cliccabile: cosa succede.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Hit {
+    Filter(Filter),
+    Today,
+    Note(usize),
+    /// Riga del sorgente, x del clic dall'inizio del testo (riga a vista grezza) o -1 (fine riga).
+    Row(usize, i32, i32),
+    Task(usize),
+    Link(String),
+    NewNote,
+    Back,
+}
+
+pub struct Appunti {
+    /// Note: percorso senza `.md` (cartelle con `/`) e testo. Lo carica e lo salva la scrivania.
+    pub notes: Vec<(String, String)>,
+    /// Note cambiate da salvare (indici in `notes`); la scrivania le svuota.
+    pub changed: Vec<usize>,
+    /// Nota aperta.
+    pub cur: Option<usize>,
+    pub t: Testo,
+    pub filter: Filter,
+    /// Oggi, `AAAA-MM-GG` (per il Diario).
+    pub today: String,
+    /// Tutto il sorgente a vista (Ctrl+/).
+    pub raw: bool,
+    /// Telefono: true = la nota, false = l'elenco.
+    pub page_note: bool,
+    /// Ricerca in corso (Ctrl+K): i tasti vanno alla domanda.
+    pub searching: bool,
+    pub(crate) adv: [Vec<u16>; 2],
+    pub(crate) vault: Vault,
+    pub(crate) note: haiku_md::Note,
+    pub(crate) seen: u32,
+    pub(crate) scroll: [i32; 2],
+    pub(crate) hits: Vec<([i32; 4], Hit)>,
+    /// Altezza della nota disegnata e y del cursore (per tenerlo in vista).
+    pub(crate) doc_h: i32,
+    pub(crate) caret_y: Option<(i32, i32)>,
+    pub(crate) sel_list: usize,
+    /// Versione, cursore e nota dell'ultimo inseguimento del cursore.
+    pub(crate) followed: (u32, usize, usize, usize),
+}
+
+impl Appunti {
+    pub fn new(notes: Vec<(String, String)>, today: &str) -> Appunti {
+        let mut a = Appunti {
+            notes,
+            changed: Vec::new(),
+            cur: None,
+            t: Testo::new("", "nota.md"),
+            filter: Filter::All,
+            today: String::from(today),
+            raw: false,
+            page_note: false,
+            searching: false,
+            adv: [Vec::new(), Vec::new()],
+            vault: Vault::default(),
+            note: haiku_md::Note::default(),
+            seen: u32::MAX,
+            scroll: [0, 0],
+            hits: Vec::new(),
+            doc_h: 0,
+            caret_y: None,
+            sel_list: 0,
+            followed: (u32::MAX, 0, 0, 0),
+        };
+        a.reindex();
+        if let Some(&i) = a.list().first() {
+            a.open(i);
+        }
+        // Sul telefono si parte dall'elenco.
+        a.page_note = false;
+        a
+    }
+
+    /// Larghezze che mancano: 0 interfaccia, 1 lettura con le grazie.
+    pub fn need(&self) -> Option<u8> {
+        (0..2).find(|&i| self.adv[i].len() < SLOTS).map(|i| i as u8)
+    }
+
+    /// Larghezze a 64 punti (in 1/64) di `slot_char(i)`.
+    pub fn give(&mut self, face: u8, w: &[u16]) {
+        if let Some(a) = self.adv.get_mut(face as usize) {
+            *a = w.to_vec();
+            a.resize(SLOTS, 2048);
+        }
+    }
+
+    /// Larghezza di `s` nel carattere `face` a corpo `size`.
+    pub fn tw(&self, face: usize, size: i32, bold: bool, s: &str) -> i32 {
+        let a = &self.adv[face.min(1)];
+        // Ogni lettera si arrotonda al punto, come la disegna la scrivania.
+        let w: i32 = s.chars().map(|c| (slot(c).and_then(|i| a.get(i)).map_or(2048, |&v| v as i32) * size + 2048) / 4096).sum();
+        if bold { w * 106 / 100 } else { w }
+    }
+
+    pub fn narrow(&self) -> bool {
+        self.t.m.w < 560
+    }
+
+    fn reindex(&mut self) {
+        self.vault = Vault::default();
+        for (p, s) in &self.notes {
+            self.vault.add(p, s);
+        }
+    }
+
+    /// Note dell'elenco, nell'ordine: per la ricerca chi ha le parole nel nome prima; il Diario in cima.
+    pub fn list(&self) -> Vec<usize> {
+        let v = &self.vault.notes;
+        let mut l: Vec<usize> = match &self.filter {
+            Filter::Search(q) => return self.vault.search(q),
+            Filter::All => (0..v.len()).collect(),
+            Filter::Tasks => (0..v.len()).filter(|&i| v[i].note.tasks().iter().any(|t| !t.1)).collect(),
+            Filter::Folder(f) => (0..v.len()).filter(|&i| v[i].path.rsplit_once('/').is_some_and(|p| p.0 == f)).collect(),
+            Filter::Tag(t) => (0..v.len()).filter(|&i| v[i].note.tags().iter().any(|x| x == t || x.starts_with(&format!("{t}/")))).collect(),
+        };
+        l.sort_by(|&a, &b| {
+            let d = |i: usize| v[i].name().starts_with("Diario ");
+            d(b).cmp(&d(a)).then_with(|| if d(a) && d(b) { v[b].path.cmp(&v[a].path) } else { v[a].name().to_lowercase().cmp(&v[b].name().to_lowercase()) })
+        });
+        l
+    }
+
+    /// Cartelle (prima parte del percorso) con quante note.
+    pub fn folders(&self) -> Vec<(String, usize)> {
+        let mut f: Vec<(String, usize)> = Vec::new();
+        for e in &self.vault.notes {
+            if let Some((d, _)) = e.path.rsplit_once('/') {
+                match f.iter_mut().find(|x| x.0 == d) {
+                    Some(x) => x.1 += 1,
+                    None => f.push((String::from(d), 1)),
+                }
+            }
+        }
+        f.sort();
+        f
+    }
+
+    /// Apre la nota `i` (quella aperta è già salvata a ogni tasto).
+    pub fn open(&mut self, i: usize) {
+        if i >= self.notes.len() {
+            return;
+        }
+        self.cur = Some(i);
+        let m = self.t.m;
+        self.t = Testo::new(&self.notes[i].1, "nota.md");
+        self.t.resize(m);
+        // Il cursore in fondo alla testata e al primo titolo: si scrive subito sotto.
+        let n = haiku_md::parse(&self.notes[i].1);
+        let row = n.blocks.first().filter(|b| matches!(b.kind, BK::H(_))).map_or(0, |b| self.notes[i].1[..b.at.start].matches('\n').count());
+        self.t.go(at(row, self.t.lines[row].chars().count()), false);
+        self.seen = u32::MAX;
+        self.scroll[1] = 0;
+        self.page_note = true;
+        self.searching = false;
+        self.sync();
+    }
+
+    /// Dopo ogni cambio del testo: nota, indice, da salvare.
+    fn sync(&mut self) {
+        if self.seen == self.t.ver {
+            return;
+        }
+        self.seen = self.t.ver;
+        let Some(i) = self.cur else { return };
+        let s = self.t.text();
+        if s != self.notes[i].1 {
+            self.notes[i].1 = s;
+            if !self.changed.contains(&i) {
+                self.changed.push(i);
+            }
+            let p = self.notes[i].0.clone();
+            self.vault.add(&p, &self.notes[i].1);
+        }
+        self.note = haiku_md::parse(&self.notes[i].1);
+    }
+
+    /// Nuova nota (o quella che c'è già con quel nome).
+    pub fn create(&mut self, name: &str, body: &str) -> usize {
+        let i = match self.notes.iter().position(|n| n.0.eq_ignore_ascii_case(name)) {
+            Some(i) => i,
+            None => {
+                self.notes.push((String::from(name), String::from(body)));
+                self.changed.push(self.notes.len() - 1);
+                self.reindex();
+                self.notes.len() - 1
+            }
+        };
+        self.open(i);
+        i
+    }
+
+    pub fn new_note(&mut self) {
+        let mut n = 1;
+        let name = loop {
+            let s = if n == 1 { String::from("Senza titolo") } else { format!("Senza titolo {n}") };
+            if !self.notes.iter().any(|x| x.0 == s) {
+                break s;
+            }
+            n += 1;
+        };
+        self.filter = Filter::All;
+        self.create(&name, "# \n");
+        self.t.go(at(0, 2), false);
+    }
+
+    /// Il Diario di oggi, creato al primo uso con i task aperti del giorno prima.
+    pub fn today_note(&mut self) {
+        let name = format!("Diario {}", self.today);
+        if self.notes.iter().any(|n| n.0 == name) {
+            let i = self.notes.iter().position(|n| n.0 == name).unwrap();
+            self.open(i);
+            return;
+        }
+        let mut body = format!("# {}\n\n", self.today);
+        // Task non fatti dell'ultimo Diario: si portano avanti.
+        if let Some(prev) = self.notes.iter().filter(|n| n.0.starts_with("Diario ")).max_by(|a, b| a.0.cmp(&b.0)) {
+            let n = haiku_md::parse(&prev.1);
+            for (b, done) in n.tasks() {
+                if !done {
+                    body.push_str(&format!("- [ ] {}\n", n.blocks[b].text()));
+                }
+            }
+        }
+        body.push('\n');
+        self.create(&name, &body);
+        self.t.go(self.t_end(), false);
+    }
+
+    fn t_end(&self) -> Pos {
+        let r = self.t.lines.len() - 1;
+        at(r, self.t.lines[r].chars().count())
+    }
+
+    /// Spunta o toglie la spunta del task sulla riga `row`.
+    pub fn toggle_row(&mut self, row: usize) -> bool {
+        let l = &self.t.lines[row];
+        let Some(p) = l.find("[ ]").or_else(|| l.find("[x]")).or_else(|| l.find("[X]")) else { return false };
+        if !l[..p].trim_start().trim_start_matches(['-', '*', '+', ' ']).trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')').trim().is_empty() {
+            return false;
+        }
+        let c = l[..p + 1].chars().count();
+        let new = if &l[p + 1..p + 2] == " " { "x" } else { " " };
+        let cur = self.t.cur;
+        self.t.replace_range(at(row, c), at(row, c + 1), new);
+        self.t.go(cur, false);
+        self.sync();
+        true
+    }
+
+    /// Segue un collegamento `[[x]]`: apre la nota, o la crea se non c'è.
+    pub fn follow(&mut self, target: &str) {
+        if target.contains("://") {
+            return;
+        }
+        match self.vault.resolve(target) {
+            Some(i) => {
+                let p = self.vault.notes[i].path.clone();
+                let j = self.notes.iter().position(|n| n.0 == p).unwrap_or(i);
+                self.open(j);
+            }
+            None => {
+                let name = String::from(target.split('#').next().unwrap_or(target).trim());
+                self.create(&name, &format!("# {name}\n\n"));
+                self.t.go(self.t_end(), false);
+            }
+        }
+    }
+
+    /// Chi porta alla nota aperta: (nota, frase con il collegamento).
+    pub fn backlinks(&self) -> Vec<(usize, String)> {
+        let Some(c) = self.cur else { return Vec::new() };
+        let Some(me) = self.vault.notes.iter().position(|e| e.path == self.notes[c].0) else { return Vec::new() };
+        let mut v = Vec::new();
+        for i in self.vault.backlinks(me) {
+            let e = &self.vault.notes[i];
+            let line = e.note.blocks.iter().find(|b| b.spans.iter().any(|s| s.st & (haiku_md::WIKI | haiku_md::EMBED) != 0 && self.vault.resolve(&s.link) == Some(me))).map(|b| b.text()).unwrap_or_default();
+            let j = self.notes.iter().position(|n| n.0 == e.path).unwrap_or(i);
+            v.push((j, line));
+        }
+        v
+    }
+
+    /// A capo in un elenco: la voce continua; su una voce vuota l'elenco finisce.
+    fn enter(&mut self) -> bool {
+        let Pos { row, col } = self.t.cur;
+        let l = self.t.lines[row].clone();
+        if col != l.chars().count() || self.t.sel().is_some() {
+            return false;
+        }
+        let ind: String = l.chars().take_while(|c| *c == ' ').collect();
+        let t = &l[ind.len()..];
+        let (mark, rest) = if let Some(r) = t.strip_prefix("- [ ] ").or(t.strip_prefix("- [x] ")) {
+            (String::from("- [ ] "), r)
+        } else if let Some(r) = t.strip_prefix("- ").or(t.strip_prefix("* ")) {
+            (String::from(&t[..2]), r)
+        } else if let Some(r) = t.strip_prefix("> ") {
+            (String::from("> "), r)
+        } else {
+            let d = t.bytes().take_while(u8::is_ascii_digit).count();
+            match t.get(d..d + 2) {
+                Some(". ") if d > 0 => (format!("{}. ", t[..d].parse::<u32>().unwrap_or(0) + 1), &t[d + 2..]),
+                _ => return false,
+            }
+        };
+        if rest.trim().is_empty() {
+            self.t.replace_range(at(row, 0), at(row, l.chars().count()), "");
+            self.t.go(at(row, 0), false);
+        } else {
+            self.t.type_str(&format!("\n{ind}{mark}"));
+        }
+        true
+    }
+
+    // ---- tasti
+
+    /// Un messaggio della scrivania: `None` se non lo usa, altrimenti se le note sono cambiate.
+    pub fn key(&mut self, k: u32) -> Option<bool> {
+        let n = self.changed.len();
+        let before = self.notes.get(self.cur.unwrap_or(usize::MAX)).map(|x| x.1.len());
+        let used = self.press(k);
+        self.sync();
+        let after = self.notes.get(self.cur.unwrap_or(usize::MAX)).map(|x| x.1.len());
+        used.then_some(self.changed.len() != n || before != after || self.t.ver != self.seen)
+    }
+
+    fn press(&mut self, k: u32) -> bool {
+        if k & K_SYS != 0 {
+            if k & SYS_WHEEL != 0 {
+                let d = k as u8 as i8 as i32;
+                let pane = (self.narrow() && !self.page_note) as usize ^ 1;
+                self.scroll[pane] = (self.scroll[pane] - d * 40).max(0);
+                return true;
+            }
+            return self.t.key(k).is_some();
+        }
+        if k & K_MENU != 0 {
+            return self.menu(k as u16);
+        }
+        if k & K_CLICK != 0 {
+            return self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
+        }
+        let (ctrl, alt) = (k & K_CTRL != 0, k & K_ALT != 0);
+        let b = k & !(K_CTRL | K_SHIFT | K_ALT);
+        let ch = char::from_u32(b).unwrap_or('\0').to_ascii_lowercase();
+        if ctrl && ch == 'k' || ctrl && ch == 'f' {
+            self.searching = true;
+            self.filter = Filter::Search(String::new());
+            self.page_note = false;
+            return true;
+        }
+        if self.searching {
+            let Filter::Search(q) = &mut self.filter else { return false };
+            match b {
+                27 => {
+                    self.searching = false;
+                    self.filter = Filter::All;
+                }
+                8 => _ = q.pop(),
+                13 => {
+                    if let Some(&i) = self.list().get(self.sel_list) {
+                        self.open(i);
+                    }
+                }
+                K_UP => self.sel_list = self.sel_list.saturating_sub(1),
+                K_DOWN => self.sel_list += 1,
+                _ => match char::from_u32(b).filter(|c| !c.is_control() && !ctrl) {
+                    Some(c) => {
+                        q.push(c);
+                        self.sel_list = 0;
+                    }
+                    None => return false,
+                },
+            }
+            return true;
+        }
+        if ctrl && !alt && (ch == 'n' || ch == 'd') {
+            if ch == 'n' { self.new_note() } else { self.today_note() }
+            return true;
+        }
+        // Elenco a vista (telefono): frecce, Conferma apre.
+        if self.narrow() && !self.page_note {
+            let n = self.list().len();
+            match b {
+                K_UP => self.sel_list = self.sel_list.saturating_sub(1),
+                K_DOWN => self.sel_list = (self.sel_list + 1).min(n.saturating_sub(1)),
+                13 => {
+                    if let Some(&i) = self.list().get(self.sel_list) {
+                        self.open(i);
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        match b {
+            _ if ctrl && ch == '/' => self.raw = !self.raw,
+            13 if ctrl => return self.toggle_row(self.t.cur.row),
+            27 if self.narrow() => self.page_note = false,
+            27 if self.t.sel().is_none() => return false,
+            13 if self.enter() => {}
+            _ if self.cur.is_none() => return false,
+            _ => return self.t.key(k).is_some(),
+        }
+        true
+    }
+
+    /// Voci del ☰ e verbi (id di `declare`).
+    pub fn menu(&mut self, id: u16) -> bool {
+        match id {
+            1 => self.new_note(),
+            2 => self.today_note(),
+            3 => return self.press(K_CTRL | 'k' as u32),
+            4 => self.raw = !self.raw,
+            5 => return self.toggle_row(self.t.cur.row),
+            6 => self.page_note = false,
+            10..=12 => return self.t.key(K_CTRL | ['z', 'y', 'a'][id as usize - 10] as u32).is_some(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn click(&mut self, x: i32, y: i32, extend: bool) -> bool {
+        // Prima i collegamenti e i task, poi le righe sotto.
+        let inside = |r: &[i32; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
+        let hit = self.hits.iter().rev().find(|(r, h)| inside(r) && !matches!(h, Hit::Row(..))).or_else(|| self.hits.iter().rev().find(|(r, _)| inside(r)));
+        let Some((rc, h)) = hit.cloned() else { return false };
+        self.searching = false;
+        match h {
+            Hit::Filter(f) => {
+                self.searching = matches!(f, Filter::Search(_));
+                self.filter = f;
+                self.scroll[0] = 0;
+                self.sel_list = 0;
+                self.page_note = false;
+            }
+            Hit::Today => self.today_note(),
+            Hit::Note(i) => self.open(i),
+            Hit::NewNote => self.new_note(),
+            Hit::Back => self.page_note = false,
+            Hit::Task(row) => return self.toggle_row(row),
+            Hit::Link(t) => self.follow(&t),
+            Hit::Row(row, dx, size) => {
+                let l = &self.t.lines[row];
+                let dx = if dx < 0 { -1 } else { x - rc[0] - 40 + dx };
+                let col = if dx < 0 {
+                    l.chars().count()
+                } else {
+                    // Colonna più vicina al clic, con le larghezze vere.
+                    let mut acc = 0;
+                    let mut c = 0;
+                    for ch in l.chars() {
+                        let w = self.tw(0, size, false, ch.encode_utf8(&mut [0; 4]));
+                        if acc + w / 2 > dx {
+                            break;
+                        }
+                        acc += w;
+                        c += 1;
+                    }
+                    c
+                };
+                self.t.go(at(row, col), extend);
+            }
+        }
+        true
+    }
+
+    /// Riga in fondo.
+    pub fn status(&self) -> String {
+        let Some(i) = self.cur else { return format!("{} note", self.notes.len()) };
+        let words: usize = self.notes[i].1.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
+        let (open, done) = self.note.tasks().iter().fold((0, 0), |a, t| if t.1 { (a.0, a.1 + 1) } else { (a.0 + 1, a.1) });
+        let mut s = format!("{} parole · {} min di lettura", words, words.div_ceil(230));
+        if open + done > 0 {
+            s.push_str(&format!(" · task {} di {}", done, open + done));
+        }
+        s
+    }
+}

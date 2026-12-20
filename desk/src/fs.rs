@@ -314,6 +314,10 @@ impl Fs {
         fs.add(fs.docs, "Presentazione.odp", Kind::Doc, 1_820_000, now - 12 * 1440);
         fs.add(progetti, "main.rs", Kind::Code(MAIN_RS.into()), MAIN_RS.len() as u64, now - 8 * 1440);
         fs.add(progetti, "note.md", Kind::Text("# Note\n\nIl monolite fa solo quattro cose:\nconta, verifica, smista, concede.\n".into()), 92, now - 9 * 1440);
+        // Appunti (docs/appunti.md): note Markdown d'esempio.
+        for (dir, n, t) in [(fs.docs, "Benvenuto in Appunti.md", APPUNTI_BENVENUTO), (progetti, "Progetto Alba.md", APPUNTI_ALBA)] {
+            fs.add(dir, n, Kind::Text(t.into()), t.len() as u64, now - 2 * 60);
+        }
         fs.add(fs.downloads, "haiku-0.4.iso", Kind::Archive, 21_400_000, now - 26 * 60);
         // Manuale vero in PDF (`haiku_office::pdf`), pagine divise da «---».
         let pages: Vec<&str> = include_str!("manuale.txt").split("\n---\n").collect();
@@ -825,3 +829,6 @@ mod prune_tests {
         assert_eq!(fs.prune_seals(), 0);
     }
 }
+
+const APPUNTI_BENVENUTO: &str = "# Benvenuto in Appunti\n\nOgni nota è un file **.md** tuo, in Documenti. Scrivi in Markdown e la pagina si forma mentre scrivi: solo la riga dove sei mostra i suoi *segni*.\n\nCollega le idee con due parentesi quadre: [[Progetto Alba]]. Se la nota non c'è, un clic la crea. Le #idee diventano etichette.\n\n## Da provare\n\n- [x] Aprire Appunti\n- [ ] Scrivere il Diario di oggi (Ctrl+D)\n- [ ] Cercare tra le note (Ctrl+K)\n\n> [!tip] Consiglio\n> Ctrl+Invio spunta il task della riga; Ctrl+/ mostra tutti i segni.\n\n| Tasto | Cosa fa |\n|---|---|\n| Ctrl N | Nuova nota |\n| Ctrl D | Diario di oggi |\n";
+const APPUNTI_ALBA: &str = "---\nstato: in corso\nscadenza: 2027-01-15\ntags: [lavoro, haiku]\n---\n# Progetto Alba\n\nIl rilascio di gennaio dipende da tre cose. La prima è il ==prezzo==, la seconda è la prova sul telefono vecchio.\n\n- [x] Prezzi dei concorrenti\n- [ ] Prova sul telefono vecchio\n- [ ] Chiedere a Marta le immagini\n\n```rust\nfn prezzo(costo: u32) -> u32 { costo * 3 / 2 }\n```\n";
