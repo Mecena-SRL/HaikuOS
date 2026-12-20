@@ -468,6 +468,8 @@ pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
         20 => crate::geom::rgb(if th.dark { 0xFF6A4D } else { 0xC03A20 }),
         21 => fade(crate::geom::rgb(if th.dark { 0xFF6A4D } else { 0xC03A20 }), 40),
         22 => fade(crate::geom::rgb(if th.dark { 0x3DDC97 } else { 0x0F7768 }), 36),
+        // Fotocamera (sempre scura): nero, scuro, casella, grigio, ciano, su ciano, REC, cielo, sabbia, mare, sole.
+        23..=33 => crate::geom::rgb([0x000000, 0x0C0F14, 0x141921, 0x7D8796, 0x33C8F5, 0x04121A, 0xC03A20, 0x6FB4E8, 0xF1DFB2, 0x2F7AA8, 0xFFF8D8][i as usize - 23]),
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
