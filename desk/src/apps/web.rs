@@ -84,6 +84,11 @@ const NEXT: u16 = 1417;
 const PREV: u16 = 1418;
 const ADDR: u16 = 1419;
 const DROP: u16 = 1420;
+const READER: u16 = 1421;
+const PRIVATE: u16 = 1422;
+const BLOCK: u16 = 1423;
+/// Prefisso dell'indirizzo che apre una scheda privata (`Req::Tab`).
+const PRIV: &str = "privata:";
 /// Segnalibri (1440+k) e pagine recenti (1460+k) nel ☰.
 const MARK0: u16 = 1440;
 const RECENT0: u16 = 1460;
@@ -412,7 +417,7 @@ impl Web {
     /// Legge i cambi del promemoria (anche di altre finestre) e scrive la pagina appena aperta.
     fn sync(&mut self, cx: &mut Ctx) -> bool {
         if core::mem::take(&mut self.fresh) {
-            if let Some(e) = self.b.tab().current() {
+            if let Some(e) = self.b.tab().current().filter(|_| !self.b.tab().private) {
                 record(cx.memo, &e.url, &e.title, cx.now_min);
             }
         }
@@ -478,9 +483,16 @@ impl Web {
                 n => format!("{} {} {n}", f.hit + 1, say("di", "of")),
             }
         } else if self.view() == View::Page {
-            let s = self.b.tab().current().map_or("", |e| tr(e.security.label()));
+            let mut s = String::from(self.b.tab().current().map_or("", |e| tr(e.security.label())));
+            if self.b.tab().private {
+                s = format!("{s} · {}", say("Privata", "Private"));
+            }
+            let n = self.b.blocker.as_ref().map_or(0, |b| b.blocked);
+            if n > 0 {
+                s = format!("{s} · {n} {}", say("bloccati", "blocked"));
+            }
             match self.zoom {
-                NORMAL => s.into(),
+                NORMAL => s,
                 z => format!("{s} · {}%", ZOOMS[z]),
             }
         } else {
@@ -887,6 +899,8 @@ fn shortcut(k: Key, m: Mods) -> Option<u16> {
         Key::F(3) if m.shift => PREV,
         Key::F(3) => NEXT,
         _ if m.ctrl && m.alt && c('d') => SHOW_MARKS,
+        _ if m.ctrl && m.alt && c('r') => READER,
+        _ if m.ctrl && m.shift && c('n') => PRIVATE,
         _ if m.alt && !m.ctrl && c('d') => ADDR,
         _ if !m.ctrl || m.alt => return None,
         Key::Char('+' | '=') => ZIN,
@@ -910,7 +924,12 @@ impl App for Web {
     }
 
     fn restore(&mut self, saved: &str) {
-        let u = saved.trim();
+        let mut u = saved.trim();
+        if let Some(rest) = u.strip_prefix(PRIV) {
+            let i = self.b.active;
+            self.b.tabs[i].private = true;
+            u = rest.trim();
+        }
         if u.is_empty() {
             return;
         }
@@ -928,7 +947,7 @@ impl App for Web {
             Some((t, _)) if !t.is_empty() => t.as_str(),
             _ => self.url(),
         };
-        (u != HOME && !u.contains(char::is_control)).then(|| u.into())
+        (u != HOME && !u.contains(char::is_control) && !self.b.tab().private).then(|| u.into())
     }
 
     fn title(&self, _fs: &Fs) -> String {
@@ -1157,7 +1176,11 @@ impl App for Web {
             }
             v.extend(rows.iter().rev().take(8).enumerate().map(|(k, r)| MenuItem::new(r.name(), "", id + k as u16)));
         }
-        let mut page = vec![MenuItem::new("Nuova scheda", "Ctrl T", TAB).sym(Sym::Tabs), MenuItem::new("Pagina iniziale", "Alt Home", GO_HOME).sym(Sym::Home)];
+        let mut page = vec![
+            MenuItem::new("Nuova scheda", "Ctrl T", TAB).sym(Sym::Tabs),
+            MenuItem::new("Nuova scheda privata", "Ctrl Maiusc N", PRIVATE).sym(Sym::Lock),
+            MenuItem::new("Pagina iniziale", "Alt Home", GO_HOME).sym(Sym::Home),
+        ];
         page.extend(self.find_copy());
         vec![
             ("Pagina", page),
@@ -1167,6 +1190,15 @@ impl App for Web {
                     MenuItem::new("Zoom avanti", "Ctrl +", ZIN).sym(Sym::Plus).enabled(self.zoom + 1 < ZOOMS.len()),
                     MenuItem::new("Zoom indietro", "Ctrl -", ZOUT).sym(Sym::Minus).enabled(self.zoom > 0),
                     MenuItem::new("Grandezza normale", "Ctrl 0", Z100).enabled(self.zoom != NORMAL),
+                    MenuItem::sep(),
+                    MenuItem::new("Modo Lettura", "Ctrl Alt R", READER).on(self.b.tab().reader).enabled(self.view() == View::Page),
+                ],
+            ),
+            (
+                "Protezione",
+                vec![
+                    MenuItem::new("Blocca pubblicità e traccianti", "", BLOCK).sym(Sym::Lock).on(self.b.blocker.is_some()),
+                    MenuItem::new(&format!("{} {}", self.b.blocker.as_ref().map_or(0, |b| b.blocked), say("richieste bloccate", "requests blocked")), "", 0).enabled(false),
                 ],
             ),
             ("Segnalibri", marks),
@@ -1184,6 +1216,14 @@ impl App for Web {
             RELOAD if page => self.pending = Some((String::new(), 0)),
             GO_HOME => self.go(HOME),
             TAB => cx.reqs.push(Req::Tab(AppKind::Browser, String::new())),
+            PRIVATE => cx.reqs.push(Req::Tab(AppKind::Browser, format!("{PRIV} "))),
+            READER if page => {
+                self.b.toggle_reader(m);
+                self.gen += 1;
+            }
+            BLOCK => {
+                self.b.blocker = if self.b.blocker.is_some() { None } else { Some(web::adblock::Blocker::with_defaults()) };
+            }
             ADDR => self.edit(),
             FIND if page => {
                 self.bar.on = false;
