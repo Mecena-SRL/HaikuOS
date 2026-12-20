@@ -146,3 +146,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR gruppi: `Chat::members`, `Messaggi::{new_group,receive_group}` (messaggio di gruppo `␂G<id>␂nome␂membri␂testo` a ciascuno), `Cassaforte::random_id`, prova `gruppo_a_tre`; `docs/messaggi-sicuri.md` §11 stato.
 - PR foto reali: `desk/src/importa.rs` (`import_photo`, `PhotoMeta`, `Refused`), `Fs::meta`, `fotocat::taken`, Raccolta Luoghi, dipendenza desk→prisma (EXIF vero).
 - PR messaggi allegati: `Messaggi::attach`/`inbox` (apps/messaggicore, pezzi cifrati da 4 KB), desk importa le foto ricevute in Immagini.
+- browser adblock: web/src/adblock.rs (regole EasyList, Browser::blocker); roadmap aggiornata

@@ -8,6 +8,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod adblock;
 pub mod browser;
 pub mod css;
 pub mod dom;
