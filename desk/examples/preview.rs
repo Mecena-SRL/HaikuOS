@@ -322,6 +322,14 @@ fn main() {
         let mut scratch = vec![0u32; d.dw as usize * d.dh as usize];
         d.frame(&mut scratch, d.dw as usize);
         shot(&mut d, &dir, "browser_pagina");
+        {
+            // Foglio Protezione: un clic sul lucchetto.
+            let f = d.frame_of(id).unwrap();
+            let fw = (f.w - 24).min(760);
+            d.click(f.x + f.w / 2 - fw / 2 + 18, f.y + 62);
+            shot(&mut d, &dir, "browser_protezione");
+            d.key(Key::Esc, Mods::NONE);
+        }
         let f = d.frame_of(id).unwrap();
         d.right(f.x + f.w * 2 / 3, f.y + f.h * 2 / 3);
         shot(&mut d, &dir, "browser_menu");
