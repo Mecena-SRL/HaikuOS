@@ -292,7 +292,7 @@ impl Appunti {
         self.hits.push((f, Hit::Filter(Filter::Search(String::new()))));
         y += f[3] + 8;
         let rh = fs * 2 + 2;
-        let tasks = self.vault.notes.iter().filter(|e| e.note.tasks().iter().any(|t| !t.1)).count();
+        let tasks = self.vault.notes.iter().filter(|e| e.open > 0).count();
         let row = |o: &mut Vec<u8>, hits: &mut Vec<([i32; 4], Hit)>, y: &mut i32, t: &str, n: usize, f: Filter, on: bool, dot: u8| {
             let rr = [x, *y, w, rh];
             if on {
@@ -390,7 +390,7 @@ impl Appunti {
             user(o, x + 20, yy + fs * 2 + 2, w - 40, fs - 1, if board { ACCENT } else { TEXT2 }, false, &snip);
             let mut bx = x + 20;
             let by = yy + fs * 3 + 9;
-            if let Some(tag) = e.note.tags().first() {
+            if let Some(tag) = e.tags.first() {
                 let tw = self.tw(0, fs - 2, true, tag) + 14;
                 rect(o, [bx, by - 1, tw, fs + 3], 6, PICK);
                 user(o, bx + 7, by, tw, fs - 2, ACCENT, true, tag);
@@ -598,17 +598,19 @@ impl Appunti {
                     }).collect();
                     let n = rows.len().max(1) as i32;
                     let lh = fs * 3 / 2;
-                    rect(o, [x, y + 4, colw, n * lh + 20], 8, FIELD);
+                    // La lingua in alto a destra; se la prima riga ci arriva, il codice scende di una riga.
+                    let top = if !lang.is_empty() && rows.first().map_or(0, |r| r.chars().count()) + lang.len() + 3 > per { fs } else { 0 };
+                    rect(o, [x, y + 4, colw, n * lh + 20 + top], 8, FIELD);
                     if !lang.is_empty() {
                         label(o, x + colw - 110, y + 10, 100, (fs - 3) as u8, TEXT3, 2 | 4 | 1, &lang.to_uppercase());
                     }
                     for (k, l) in rows.iter().enumerate() {
-                        let ly = y + 14 + k as i32 * lh;
+                        let ly = y + 14 + top + k as i32 * lh;
                         if ly > -lh && ly < self.t.m.h {
                             line(o, x + 14, ly, (fs - 1) as u8, TEXT, 1, u16::MAX, l);
                         }
                     }
-                    y += n * lh + 32;
+                    y += n * lh + 32 + top;
                 }
                 BK::Math => {
                     let sp = [Span { text: b.text(), st: MATH, link: String::new() }];
@@ -702,22 +704,31 @@ impl Appunti {
     /// Elenco dei file da allegare (dalla scrivania).
     fn pick_card(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
         let Some(files) = self.pick.clone() else { return };
-        let w = (r[2] - 40).min(fs * 28);
+        let w = (r[2] - 40).min(fs * if self.models { 34 } else { 28 });
         let rh = fs * 2 + 6;
         let n = files.len().min(((self.t.m.h - fs * 10) / rh).max(1) as usize);
         let h = fs * 5 + n.max(1) as i32 * rh + 16;
         let (x, y) = (r[0] + (r[2] - w) / 2, 40);
         rect(o, [x - 1, y - 1, w + 2, h + 2], 14, SEP);
         rect(o, [x, y, w, h], 13, WINDOW);
-        label(o, x + 20, y + 14, 0, (fs + 3) as u8, TEXT, 1, "Allega un file");
-        label(o, x + 20, y + fs * 2 + 18, 0, (fs - 1) as u8, TEXT2, 0, "Immagini, Scaricati e Documenti. Esc chiude.");
+        let (t, say) = if self.models { ("Nuova nota da modello", "I tuoi modelli vanno nella cartella Modelli. Esc chiude.") } else { ("Allega un file", "Immagini, Scaricati e Documenti. Esc chiude.") };
+        label(o, x + 20, y + 14, 0, (fs + 3) as u8, TEXT, 1, t);
+        label(o, x + 20, y + fs * 2 + 18, 0, (fs - 1) as u8, TEXT2, 0, say);
         let mut yy = y + fs * 4 + 16;
         if files.is_empty() {
             label(o, x + 20, yy, 0, fs as u8, TEXT3, 0, "Nessun file da allegare");
         }
-        for f in files.iter().take(n) {
+        for (k, f) in files.iter().take(n).enumerate() {
             rect(o, [x + 12, yy, w - 24, rh - 4], 8, SIDEBAR);
-            user(o, x + 24, yy + (rh - 4 - fs * 5 / 4) / 2, w - 48, fs, TEXT, false, f);
+            let ty = yy + (rh - 4 - fs * 5 / 4) / 2;
+            if self.models {
+                let say = crate::MODELLI_DI.get(k).copied().unwrap_or("Dalla cartella Modelli");
+                let nw = (w / 3).min(fs * 9);
+                user(o, x + 24, ty, nw, fs, TEXT, true, f.strip_prefix("Modelli/").unwrap_or(f));
+                label(o, x + 24 + nw, ty + 1, w - nw - 48, (fs - 1) as u8, TEXT3, 8, say);
+            } else {
+                user(o, x + 24, ty, w - 48, fs, TEXT, false, f);
+            }
             self.hits.push(([x + 12, yy, w - 24, rh - 4], Hit::Pick(f.clone())));
             yy += rh;
         }
@@ -1051,6 +1062,7 @@ impl Appunti {
         let task = !self.t.lines.get(self.t.cur.row).is_some_and(|l| l.contains("[ ]") || l.contains("[x]"));
         menu(o, "Nota");
         item(o, 1, 0, "Ctrl N", "Nuova nota");
+        item(o, 28, 0, "", "Nuova nota da modello…");
         item(o, 8, 0, "", "Nuova lavagna");
         item(o, 2, 0, "Ctrl D", "Diario di oggi");
         item(o, 3, 0, "Ctrl K", "Cerca tra le note");

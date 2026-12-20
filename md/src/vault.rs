@@ -16,7 +16,7 @@
 //! ```
 use crate::{parse, Note, Val};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
-use core::cmp::Ordering;
+use core::{cell::RefCell, cmp::Ordering};
 
 /// Una riga per le viste: una nota, o una riga di un archivio (il Gestionale).
 pub trait Row {
@@ -39,17 +39,33 @@ impl Row for Entry {
         &self.path
     }
     fn tags(&self) -> Vec<String> {
-        self.note.tags()
+        self.tags.clone()
     }
 }
 
+/// Una nota della raccolta, con quel che serve a ogni fotogramma già calcolato (migliaia di note).
 pub struct Entry {
     /// Percorso senza `.md`, con le cartelle (`Lavoro/Progetto A`).
     pub path: String,
     pub note: Note,
+    pub links: Vec<String>,
+    pub tags: Vec<String>,
+    /// Task ancora da fare.
+    pub open: usize,
+    /// Nome e testo in minuscolo, per la ricerca.
+    pub low: String,
 }
 
 impl Entry {
+    fn new(path: String, note: Note) -> Entry {
+        let mut low = path.rsplit('/').next().unwrap_or(&path).to_lowercase();
+        for b in &note.blocks {
+            low.push('\n');
+            low.push_str(&b.text().to_lowercase());
+        }
+        let open = note.tasks().iter().filter(|t| !t.1).count();
+        Entry { links: note.links(), tags: note.tags(), open, low, path, note }
+    }
     /// Nome mostrato: l'ultima parte del percorso.
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
@@ -59,12 +75,9 @@ impl Entry {
         Some(match k {
             "name" | "nome" | "file" => Val::Text(String::from(self.name())),
             "folder" => Val::Text(String::from(self.path.rsplit_once('/').map(|p| p.0).unwrap_or(""))),
-            "tags" => Val::List(self.note.tags()),
-            "links" => Val::List(self.note.links()),
-            "tasks" => {
-                let t = self.note.tasks();
-                Val::Num(t.iter().filter(|x| !x.1).count() as f64)
-            }
+            "tags" => Val::List(self.tags.clone()),
+            "links" => Val::List(self.links.clone()),
+            "tasks" => Val::Num(self.open as f64),
             _ => return self.note.get(k).cloned(),
         })
     }
@@ -72,55 +85,88 @@ impl Entry {
 
 #[derive(Default)]
 pub struct Vault {
+    /// Si cambia solo con `add`, che svuota l'indice.
     pub notes: Vec<Entry>,
+    idx: RefCell<Option<Index>>,
+}
+
+/// Nomi in minuscolo → nota, e archi del grafo; si rifà alla prima domanda dopo un `add`.
+struct Index {
+    paths: BTreeMap<String, usize>,
+    names: BTreeMap<String, usize>,
+    aliases: BTreeMap<String, usize>,
+    edges: Vec<(usize, usize)>,
 }
 
 impl Vault {
     pub fn add(&mut self, path: &str, src: &str) {
         let path = String::from(path.trim_end_matches(".md"));
         let note = parse(src);
-        match self.notes.iter_mut().find(|e| e.path == path) {
-            Some(e) => e.note = note,
-            None => self.notes.push(Entry { path, note }),
+        let e = Entry::new(path, note);
+        // Scrivere una nota che non cambia collegamenti né alias non rifà l'indice.
+        let al = |e: &Entry| e.note.get("aliases").cloned();
+        let same = match self.notes.iter().position(|x| x.path == e.path) {
+            Some(i) => {
+                let same = self.notes[i].links == e.links && al(&self.notes[i]) == al(&e);
+                self.notes[i] = e;
+                same
+            }
+            None => {
+                self.notes.push(e);
+                false
+            }
+        };
+        if !same {
+            *self.idx.borrow_mut() = None;
         }
     }
-    /// Nota a cui porta `[[t]]`: percorso intero o solo nome, senza badare a maiuscole; poi gli alias.
-    pub fn resolve(&self, t: &str) -> Option<usize> {
-        let t = t.split('#').next()?.trim().trim_end_matches(".md");
-        let eq = |a: &str| a.eq_ignore_ascii_case(t);
-        self.notes.iter().position(|e| eq(&e.path))
-            .or_else(|| self.notes.iter().position(|e| eq(e.name())))
-            .or_else(|| self.notes.iter().position(|e| match e.note.get("aliases") {
-                Some(Val::List(l)) => l.iter().any(|a| eq(a)),
-                Some(Val::Text(a)) => eq(a),
-                _ => false,
-            }))
-    }
-    /// Archi del grafo (da, a), senza doppioni; i collegamenti a note che non esistono restano fuori.
-    pub fn edges(&self) -> Vec<(usize, usize)> {
-        let mut v = Vec::new();
-        for (i, e) in self.notes.iter().enumerate() {
-            for l in e.note.links() {
-                if let Some(j) = self.resolve(&l) {
-                    if j != i && !v.contains(&(i, j)) {
-                        v.push((i, j));
+    fn index<T>(&self, f: impl FnOnce(&Index) -> T) -> T {
+        if self.idx.borrow().is_none() {
+            let mut x = Index { paths: BTreeMap::new(), names: BTreeMap::new(), aliases: BTreeMap::new(), edges: Vec::new() };
+            for (i, e) in self.notes.iter().enumerate() {
+                x.paths.entry(e.path.to_ascii_lowercase()).or_insert(i);
+                x.names.entry(e.name().to_ascii_lowercase()).or_insert(i);
+                let al = match e.note.get("aliases") {
+                    Some(Val::List(l)) => l.clone(),
+                    Some(Val::Text(a)) => alloc::vec![a.clone()],
+                    _ => Vec::new(),
+                };
+                for a in al {
+                    x.aliases.entry(a.to_ascii_lowercase()).or_insert(i);
+                }
+            }
+            for (i, e) in self.notes.iter().enumerate() {
+                for l in &e.links {
+                    if let Some(j) = x.find(l).filter(|&j| j != i) {
+                        x.edges.push((i, j));
                     }
                 }
             }
+            x.edges.sort_unstable();
+            x.edges.dedup();
+            *self.idx.borrow_mut() = Some(x);
         }
-        v
+        f(self.idx.borrow().as_ref().unwrap())
+    }
+    /// Nota a cui porta `[[t]]`: percorso intero o solo nome, senza badare a maiuscole; poi gli alias.
+    pub fn resolve(&self, t: &str) -> Option<usize> {
+        self.index(|x| x.find(t))
+    }
+    /// Archi del grafo (da, a), senza doppioni; i collegamenti a note che non esistono restano fuori.
+    pub fn edges(&self) -> Vec<(usize, usize)> {
+        self.index(|x| x.edges.clone())
     }
     /// Chi porta alla nota `i`.
     pub fn backlinks(&self, i: usize) -> Vec<usize> {
-        self.edges().into_iter().filter(|e| e.1 == i).map(|e| e.0).collect()
+        self.index(|x| x.edges.iter().filter(|e| e.1 == i).map(|e| e.0).collect())
     }
     /// Collegamenti a note che non ci sono ancora (si creano con un clic).
     pub fn missing(&self) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
         for e in &self.notes {
-            for l in e.note.links() {
-                if self.resolve(&l).is_none() && !v.iter().any(|x| x.eq_ignore_ascii_case(&l)) {
-                    v.push(l);
+            for l in &e.links {
+                if self.resolve(l).is_none() && !v.iter().any(|x| x.eq_ignore_ascii_case(l)) {
+                    v.push(l.clone());
                 }
             }
         }
@@ -131,7 +177,7 @@ impl Vault {
         let mut m = BTreeMap::new();
         for e in &self.notes {
             let mut seen: Vec<String> = Vec::new();
-            for t in e.note.tags() {
+            for t in &e.tags {
                 let mut p = t.as_str();
                 loop {
                     if !seen.iter().any(|s| s == p) {
@@ -152,9 +198,8 @@ impl Vault {
         let words: Vec<String> = q.split_whitespace().map(|w| w.to_lowercase()).collect();
         let mut hits: Vec<(u8, usize)> = Vec::new();
         for (i, e) in self.notes.iter().enumerate() {
-            let name = e.name().to_lowercase();
-            let body: String = e.note.blocks.iter().map(|b| b.text().to_lowercase() + " ").collect();
-            if words.iter().all(|w| name.contains(w.as_str()) || body.contains(w.as_str())) {
+            if words.iter().all(|w| e.low.contains(w.as_str())) {
+                let name = e.low.split('\n').next().unwrap_or("");
                 hits.push((!words.iter().all(|w| name.contains(w.as_str())) as u8, i));
             }
         }
@@ -543,5 +588,13 @@ impl Vault {
             t = (t * 92 / 100).max(4);
         }
         p.iter().map(|q| (q.0 as i32, q.1 as i32)).collect()
+    }
+}
+
+impl Index {
+    /// Percorso intero o solo nome, senza badare a maiuscole; poi gli alias.
+    fn find(&self, t: &str) -> Option<usize> {
+        let t = t.split('#').next()?.trim().trim_end_matches(".md").to_ascii_lowercase();
+        self.paths.get(&t).or_else(|| self.names.get(&t)).or_else(|| self.aliases.get(&t)).copied()
     }
 }

@@ -263,3 +263,40 @@ fn numeri_all_italiana() {
     let n = |x: f64| crate::draw::numero(&Val::Num(x));
     assert_eq!([n(1234.5), n(-2.0), n(0.125), n(1_000_000.0)], ["1.234,5", "-2", "0,13", "1.000.000"]);
 }
+
+#[test]
+fn modelli() {
+    let mut a = app(1000);
+    a.notes.push(("Modelli/Viaggio".to_string(), "# {{titolo}}\n\nPartenza: {{data}}\n".to_string()));
+    a.reindex();
+    a.menu(28);
+    assert_eq!(a.pick.as_ref().unwrap().last().unwrap(), "Modelli/Viaggio");
+    a.from_model("Riunione");
+    assert_eq!(a.notes.last().unwrap().0, "Riunione 2026-12-20");
+    assert!(a.notes.last().unwrap().1.contains("# Riunione del 20 dicembre 2026"));
+    a.from_model("Riunione");
+    assert_eq!(a.notes.last().unwrap().0, "Riunione 2026-12-20 2");
+    a.from_model("Modelli/Viaggio");
+    assert_eq!(a.notes.last().unwrap(), &("Viaggio nuovo".to_string(), "# Viaggio nuovo\n\nPartenza: 2026-12-20\n".to_string()));
+}
+
+#[test]
+#[ignore]
+fn tante_note() {
+    extern crate std;
+    let v: Vec<(String, String)> = (0..5000).map(|i| (format!("Cartella {}/Nota {i}", i % 20), format!("---\nstato: fatto\ntags: [t{}]\n---\n# Nota {i}\n\nTesto numero {i} con [[Nota {}]] e #lavoro/x, parole qualunque.\n\n- [ ] cosa {i}\n\nAltro paragrafo lorem ipsum {i}.\n", i % 50, i / 2))).collect();
+    let t = std::time::Instant::now();
+    let mut a = Appunti::new(v, "2026-12-20");
+    a.give(0, &[2048; SLOTS]);
+    a.give(1, &[2048; SLOTS]);
+    a.key(K_SYS | 1280 << 12 | 800);
+    std::println!("carica {:?}", t.elapsed());
+    let t = std::time::Instant::now();
+    a.paint(&mut Vec::new());
+    std::println!("disegna {:?}", t.elapsed());
+    a.key(K_CTRL | 'k' as u32);
+    typ(&mut a, "numero 4321");
+    let t = std::time::Instant::now();
+    a.paint(&mut Vec::new());
+    std::println!("cerca+disegna {:?} {}", t.elapsed(), a.list().len());
+}

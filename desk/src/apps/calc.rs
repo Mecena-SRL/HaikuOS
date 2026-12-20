@@ -197,7 +197,7 @@ impl App for Calc {
         for (i, k) in KEYS.iter().enumerate() {
             let kr = Rect::new(grid.x + (i as i32 % 4) * cw, grid.y + (i as i32 / 4) * ch, cw, ch).inset(4);
             let (c, fg) = match (*k, i % 4 == 3, i < 3) {
-                ("=", ..) => (th.accent, if th.dark { th.window } else { rgb(0xFFFFFF) }),
+                ("=", ..) => (th.accent, th.on(th.accent)),
                 (_, true, _) => (th.sel_soft, th.accent),
                 (_, _, true) => (th.control_hi, th.text),
                 _ => (th.control, th.text),

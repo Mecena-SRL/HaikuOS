@@ -23,7 +23,8 @@
 | G3 | Orizzonte | Linguette inattive senza bordo: con 3-4 fogli i titoli galleggiano in un vuoto di 220 px | Separatore sottile tra le linguette |
 | G4 | Nomi | Restano nomi del Mac e d'altri: «Zoom», «Impostazioni del Dock…», «Non disturbare», «Modo scuro» | «Ingrandisci», «Impostazioni dell'Orizzonte…», «Silenzio», «Luce di sera» (regola 5) |
 | G5 | Schermata di blocco | Dice «admin» mentre la scrivania dice «utente» | Più avanti con gli account veri |
-| G6 | Avvisi | Biglietti 4,5 s (la regola dice 9 s); tutti subito, nessun livello | Fase 7, «carta quieta» |
+| G7 | Pannello rapido di sera | Pillole ciano col testo bianco (contrasto 1,9:1), come il «=» della Calcolatrice | Testo scuro sul ciano (`Theme::on`) |
+| G6 | Avvisi | Biglietti 4,5 s (la regola dice 9 s); tutti subito, nessun livello | Carta quieta: biglietti 9 s; persone (Messaggi, Posta, Telefono, Calendario) e risposte ai gesti (File, Impostazioni) subito, il resto in Avvisi e un biglietto solo alle 9, 16 e 19; raffica (più di 3 in un minuto) = la fonte tace 2 minuti; sveglie sempre |
 
 ## 3. Cosa manca (funzioni comode)
 
@@ -39,9 +40,10 @@ Confronto con le scorciatoie che una persona si aspetta da Windows, KDE e GNOME:
 | F6 | Apri il preferito n | Super+1…9 (Win, KDE, GNOME) | no | Super+1…9 |
 | F7 | Elenco dei tasti | GNOME Ctrl+?, KDE «Scorciatoie» | solo Maiusc+F1 per un elemento | Super+/ : foglio dei tasti del sistema |
 | F8 | Lente | Win+più/meno, GNOME Zoom | no | Super+più/meno |
-| F9 | Contrasto alto | Win, GNOME, KDE | no (§10 del manuale lo promette, 7:1) | Pannello rapido e Super+Alt+C |
-| F10 | Movimento ridotto | tutti | solo da Avanzate | Pannello rapido |
-| F11 | Trascina un file su un'app | tutti | solo sul Cestino | sulla linguetta o tessera dell'Orizzonte: apre con quell'app |
+| F9 | Contrasto alto | Win, GNOME, KDE | no (§10 del manuale lo promette, 7:1) | Pannello rapido e Super+Alt+C, resta nelle scelte della persona |
+| F10 | Movimento ridotto | tutti | solo da Avanzate | resta nelle Impostazioni |
+| F11 | Trascina un file su un'app | tutti | solo sul Cestino | su una tessera, una linguetta o un foglio: apre con quell'app |
+| F15 | Appunti condivisi | ovvio ovunque | Testo e Documenti avevano appunti propri: copiare lì e incollare nel Terminale non andava | un appunto solo per tutte le app |
 | F12 | Diario annullabile della scrivania | (nessuno) | Annulla solo dentro File | fase 7 |
 | F13 | Lettore di schermo | Assistente vocale, Orca | no | fase 8 |
 | F14 | Foglio del giorno, ritagli, cartellini | widget | no | fase 7 |

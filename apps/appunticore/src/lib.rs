@@ -176,7 +176,30 @@ pub struct Appunti {
     pub want_files: bool,
     /// File che si possono allegare (li dà la scrivania): l'elenco è aperto finché c'è.
     pub pick: Option<Vec<String>>,
+    /// L'elenco aperto è quello dei modelli, non dei file.
+    pub models: bool,
 }
+
+/// Modelli pronti: nome, nota nuova (`{{data}}` = oggi, `{{titolo}}` = nome). Quelli dell'utente stanno in `Modelli/`.
+/// Cosa c'è dentro, per l'elenco dei modelli.
+pub const MODELLI_DI: [&str; 4] = ["Presenti, ordine del giorno, decisioni, da fare", "Obiettivo, passi, stato e scadenza", "Autore, citazioni, cosa mi porto via", "Obiettivi e un titolo per giorno"];
+
+/// `2026-12-01` → `1 dicembre 2026`.
+pub fn giorno(d: &str) -> String {
+    const M: [&str; 12] = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+    let n = |r: core::ops::Range<usize>| d.get(r).and_then(|x| x.parse::<usize>().ok());
+    match (n(0..4), n(5..7), n(8..10)) {
+        (Some(y), Some(m @ 1..=12), Some(g)) => format!("{g} {} {y}", M[m - 1]),
+        _ => String::from(d),
+    }
+}
+
+const MODELLI: [(&str, &str); 4] = [
+    ("Riunione", "---\ntags: [riunione]\ndata: {{data}}\n---\n# Riunione del {{giorno}}\n\n**Presenti:** \n\n## Ordine del giorno\n\n- \n\n## Decisioni\n\n- \n\n## Da fare\n\n- [ ] \n"),
+    ("Progetto", "---\ntags: [progetto]\nstato: da fare\nscadenza: \n---\n# {{titolo}}\n\n> [!note] Obiettivo\n> \n\n## Passi\n\n- [ ] \n\n## Note collegate\n\n"),
+    ("Libro", "---\ntags: [libro]\nautore: \nstato: da leggere\nvoto: \n---\n# {{titolo}}\n\n## In breve\n\n## Citazioni\n\n> \n\n## Cosa mi porto via\n\n- \n"),
+    ("Settimana", "---\ntags: [settimana]\n---\n# Settimana del {{giorno}}\n\n## Obiettivi\n\n- [ ] \n\n## Lunedì\n\n## Martedì\n\n## Mercoledì\n\n## Giovedì\n\n## Venerdì\n\n## Com'è andata\n\n"),
+];
 
 /// Il file si mostra come immagine.
 pub fn is_image(name: &str) -> bool {
@@ -222,6 +245,7 @@ impl Appunti {
             want_open: None,
             want_files: false,
             pick: None,
+            models: false,
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -277,9 +301,9 @@ impl Appunti {
         let mut l: Vec<usize> = match &self.filter {
             Filter::Search(q) => return self.vault.search(q),
             Filter::All => (0..v.len()).collect(),
-            Filter::Tasks => (0..v.len()).filter(|&i| v[i].note.tasks().iter().any(|t| !t.1)).collect(),
+            Filter::Tasks => (0..v.len()).filter(|&i| v[i].open > 0).collect(),
             Filter::Folder(f) => (0..v.len()).filter(|&i| v[i].path.rsplit_once('/').is_some_and(|p| p.0 == f)).collect(),
-            Filter::Tag(t) => (0..v.len()).filter(|&i| v[i].note.tags().iter().any(|x| x == t || x.starts_with(&format!("{t}/")))).collect(),
+            Filter::Tag(t) => (0..v.len()).filter(|&i| v[i].tags.iter().any(|x| x == t || x.starts_with(&format!("{t}/")))).collect(),
         };
         l.sort_by(|&a, &b| {
             let d = |i: usize| v[i].name().starts_with("Diario ");
@@ -421,18 +445,51 @@ impl Appunti {
         n
     }
 
-    pub fn new_note(&mut self) {
+    /// `base`, o `base 2`, `base 3`… se c'è già.
+    fn free_name(&self, base: &str) -> String {
         let mut n = 1;
-        let name = loop {
-            let s = if n == 1 { String::from("Senza titolo") } else { format!("Senza titolo {n}") };
-            if !self.notes.iter().any(|x| x.0 == s) {
-                break s;
+        loop {
+            let s = if n == 1 { String::from(base) } else { format!("{base} {n}") };
+            if !self.notes.iter().any(|x| x.0.eq_ignore_ascii_case(&s)) {
+                return s;
             }
             n += 1;
-        };
+        }
+    }
+
+    pub fn new_note(&mut self) {
+        let name = self.free_name("Senza titolo");
         self.filter = Filter::All;
         self.create(&name, "# \n");
         self.t.go(at(0, 2), false);
+    }
+
+    /// Nomi dei modelli: i pronti, poi le note della cartella `Modelli`.
+    pub fn model_names(&self) -> Vec<String> {
+        let mut v: Vec<String> = MODELLI.iter().map(|m| String::from(m.0)).collect();
+        v.extend(self.notes.iter().filter(|n| n.0.starts_with("Modelli/") && !n.0.ends_with(".canvas")).map(|n| n.0.clone()));
+        v
+    }
+
+    /// Nota nuova da un modello; il cursore va in fondo al primo titolo.
+    pub fn from_model(&mut self, m: &str) {
+        let body = match MODELLI.iter().find(|x| x.0 == m) {
+            Some(x) => String::from(x.1),
+            None => match self.notes.iter().find(|n| n.0 == m) {
+                Some(n) => n.1.clone(),
+                None => return,
+            },
+        };
+        let short = m.rsplit('/').next().unwrap_or(m);
+        let dated = body.lines().any(|l| l.starts_with("# ") && (l.contains("{{data}}") || l.contains("{{giorno}}")));
+        let name = self.free_name(&if dated { format!("{short} {}", self.today) } else { format!("{short} nuovo") });
+        let body = body.replace("{{giorno}}", &giorno(&self.today)).replace("{{data}}", &self.today).replace("{{date}}", &self.today).replace("{{titolo}}", &name).replace("{{title}}", &name);
+        self.filter = Filter::All;
+        self.create(&name, &body);
+        if let Some(r) = self.t.lines.iter().position(|l| l.starts_with("# ")) {
+            let c = self.t.lines[r].chars().count();
+            self.t.go(at(r, c), false);
+        }
     }
 
     /// Il Diario di oggi, creato al primo uso con i task aperti del giorno prima.
@@ -602,6 +659,7 @@ impl Appunti {
         if self.pick.is_some() && k & K_CLICK == 0 {
             if k & 0xFFFF == 27 {
                 self.pick = None;
+                self.models = false;
             }
             return true;
         }
@@ -739,6 +797,10 @@ impl Appunti {
             6 => self.page_note = false,
             7 => self.focus = !self.focus,
             8 => self.new_board(),
+            28 => {
+                self.pick = Some(self.model_names());
+                self.models = true;
+            }
             9 => return self.press(K_CTRL | 'g' as u32),
             23 => self.want_import = true,
             27 if self.cur.is_some() && !self.is_board() && self.pw.is_none() => self.want_files = true,
@@ -814,7 +876,11 @@ impl Appunti {
         }
         if let Hit::Pick(n) = h {
             self.pick = None;
-            self.attach(&n);
+            if core::mem::take(&mut self.models) {
+                self.from_model(&n);
+            } else {
+                self.attach(&n);
+            }
             return true;
         }
         if let Hit::Attach(n) = h {

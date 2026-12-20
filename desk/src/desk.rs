@@ -347,6 +347,15 @@ pub struct Desk {
     pub cursor: Cursor,
     reqs: Vec<Req>,
     clip: String,
+    /// Vassoio (Super+V): le ultime 8 cose copiate, la più recente prima.
+    tray: Vec<String>,
+    /// Carta quieta: avvisi «del resto» trattenuti fino al prossimo appuntamento (9, 16, 19), l'ora
+    /// dell'ultimo appuntamento consegnato, e le raffiche per app (app, inizio, quanti).
+    held: u32,
+    appt: u32,
+    burst: Vec<(AppKind, u32, u8)>,
+    /// Lente (Super+più/meno): ingrandimento dello schermo in quarti (4 = spenta), segue il puntatore.
+    pub lente: i32,
     /// Promemoria delle app (`Ctx::memo`), per persona: righe `memo` dei tavoli.
     pub memo: String,
     /// Avvisi a tempo delle app (`Req::Alarms`): app, secondi di qui dal 2000, testo; righe
@@ -525,6 +534,11 @@ impl Desk {
             cursor: Cursor::Arrow,
             reqs: Vec::new(),
             clip: String::new(),
+            tray: Vec::new(),
+            held: 0,
+            appt: 0,
+            burst: Vec::new(),
+            lente: 4,
             memo: String::new(),
             alarms: Vec::new(),
             frame_ms: 0,
@@ -886,6 +900,48 @@ impl Desk {
         }
     }
 
+    /// Titoli dei biglietti visibili, per le prove.
+    pub fn toast_titles(&self) -> Vec<String> {
+        self.toasts.iter().map(|t| t.0.title.clone()).collect()
+    }
+
+    /// Le ultime cose copiate, la più recente prima.
+    pub fn tray(&self) -> &[String] {
+        &self.tray
+    }
+
+    /// Vassoio degli appunti (Super+V): le ultime cose copiate; una scelta si incolla.
+    fn tray_menu(&mut self) {
+        let mut v = vec![MenuItem::new("Vassoio degli appunti", "Super V", 0).enabled(false)];
+        for (k, t) in self.tray.iter().enumerate() {
+            let one: String = t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(48).collect();
+            v.push(MenuItem::new(&one, if k == 0 { "Ctrl V" } else { "" }, 940 + k as u16));
+        }
+        if self.tray.is_empty() {
+            v.push(MenuItem::new("Ancora niente: Ctrl C copia", "", 0).enabled(false));
+        }
+        self.open_context(v, self.w / 2 - 160, self.h / 4, None);
+    }
+
+    /// Foglio dei tasti (Super+/): i tasti del sistema; una voce si può anche scegliere.
+    fn keys_sheet(&mut self) {
+        let v = vec![
+            MenuItem::new("Tasti del sistema", "Super /", 0).enabled(false),
+            MenuItem::new("Indice", "Super", 7).sym(Sym::Grid),
+            MenuItem::new("Tavoli", "Super Tab", 922).sym(Sym::Spaces),
+            MenuItem::new("Pannello rapido", "Super A", 930).sym(Sym::Sliders),
+            MenuItem::new("Avvisi e calendario", "Super N", 931).sym(Sym::Bell),
+            MenuItem::new("Vassoio degli appunti", "Super V", 932).sym(Sym::Paste),
+            MenuItem::new("File", "Super E", 933).sym(Sym::Folder),
+            MenuItem::new("Chiudi", "Alt F4", 950).sym(Sym::Close),
+            MenuItem::new("Cattura…", "Stamp", 8).sym(Sym::Photo),
+            MenuItem::new("Che cos'è?", "Maiusc F1", 939).sym(Sym::Info),
+            MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
+            MenuItem::new("Sistema", "Ctrl Alt Canc", 936).sym(Sym::Power),
+        ];
+        self.open_context(v, self.w / 2 - 160, self.h / 4, None);
+    }
+
     /// Ctrl+Alt+Canc: schermata del sistema, che nessuna app riceve o imita (blocca, cambia
     /// persona, termina un foglio, spegni).
     pub fn system_screen(&mut self) {
@@ -1221,13 +1277,46 @@ impl Desk {
         }
     }
 
+    /// Appuntamento della carta quieta: alle 9, alle 16 e alle 19 (fuori da Silenzio e dalle ore
+    /// quiete) un biglietto solo dice quanti avvisi aspettano; restano tutti in Avvisi (Super+N).
+    fn deliver_held(&mut self) {
+        let h = self.time.hour as u32;
+        let at = self.time.day as u32 * 24 + h;
+        if self.held == 0 || !matches!(h, 9 | 16 | 19) || self.appt == at || self.focus_mode || self.cfg.quiet_at(h) {
+            return;
+        }
+        self.appt = at;
+        let t = alloc::format!("{} {}", self.held, if self.held == 1 { crate::lang::tr("avviso in attesa") } else { crate::lang::tr("avvisi in attesa") });
+        self.held = 0;
+        self.toasts.push((Notif { app: AppKind::Settings, title: t, body: crate::lang::tr("Avvisi e calendario · Super N").into(), at: self.now }, self.now));
+        self.scene_ok = false;
+    }
+
     pub fn notify(&mut self, app: AppKind, title: &str, body: &str) {
         // Lo stesso avviso di fila (un disco che non risponde a ogni salvataggio) si mostra una volta.
         if self.notifs.first().is_some_and(|o| o.app == app && o.title == title && o.body == body) {
             return;
         }
         let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
-        if !self.focus_mode && !self.cfg.quiet_at(self.time.hour as u32) {
+        // Carta quieta (docs/carta-e-luce.md §4): le persone e le risposte ai gesti (File,
+        // Impostazioni) subito con un biglietto; il resto aspetta l'appuntamento. Una raffica (3 in un
+        // minuto) fa tacere la fonte per 2 minuti. Silenzio trattiene e non cancella mai.
+        let subito = matches!(app, AppKind::Messages | AppKind::Mail | AppKind::Phone | AppKind::Calendar | AppKind::Files | AppKind::Settings);
+        let now = self.now;
+        self.burst.retain(|b| now.wrapping_sub(b.1) < if b.2 >= 3 { 180_000 } else { 60_000 });
+        let raffica = match self.burst.iter_mut().find(|b| b.0 == app) {
+            Some(b) => {
+                b.2 = b.2.saturating_add(1);
+                b.2 > 3
+            }
+            None => {
+                self.burst.push((app, now, 1));
+                false
+            }
+        };
+        if self.focus_mode || self.cfg.quiet_at(self.time.hour as u32) || !subito {
+            self.held += 1;
+        } else if !raffica {
             self.toasts.push((n.clone(), self.now));
         }
         self.notifs.insert(0, n);
@@ -1247,6 +1336,9 @@ impl Desk {
         }
         self.overlay = if self.overlay == o { Overlay::None } else { o };
         self.overlay_t0 = self.now;
+        if self.overlay == Overlay::Notifications {
+            self.held = 0; // visti: l'appuntamento non ha più niente da dire
+        }
         if matches!(self.overlay, Overlay::Spotlight | Overlay::Launchpad | Overlay::Launcher | Overlay::Mission) {
             self.query.set("");
             self.search_sel = 0;
@@ -1478,6 +1570,12 @@ impl Desk {
     }
 
     fn process_reqs(&mut self) {
+        if !self.clip.is_empty() && self.tray.first() != Some(&self.clip) {
+            let c = self.clip.clone();
+            self.tray.retain(|t| *t != c);
+            self.tray.insert(0, c);
+            self.tray.truncate(8);
+        }
         while !self.reqs.is_empty() {
             let r = self.reqs.remove(0);
             match r {
@@ -1630,9 +1728,10 @@ impl Desk {
         self.bounce.retain(|b| now.wrapping_sub(b.1) < 1500);
         busy |= !self.bounce.is_empty();
         let before = self.toasts.len();
-        self.toasts.retain(|t| now.wrapping_sub(t.1) < 4500);
+        self.deliver_held();
+        self.toasts.retain(|t| now.wrapping_sub(t.1) < 9000);
         // Fino a un secondo: anche con fotogrammi lenti uno intero cade a scivolata finita.
-        busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 1000 || now.wrapping_sub(t.1) > 4100);
+        busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 1000 || now.wrapping_sub(t.1) > 8600);
         if matches!(self.overlay, Overlay::Launcher | Overlay::Launchpad | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
             busy = true;
         }
@@ -2738,11 +2837,22 @@ impl Desk {
                 }
             }
             Drag::Icon { id, .. } => {
-                // Rilascio sul cestino del dock.
+                // Sul Cestino lo butta; su una tessera, una linguetta o un foglio lo apre con quell'app
+                // (docs/analisi-ui-ux.md F11). File resta fuori: lì un file si sposta, non si apre.
                 let (items, _) = self.dock_layout();
-                if items.iter().any(|(d, r)| matches!(d, DockItem::Trash) && r.inset(-6).contains(x, y)) {
-                    self.fs.trash_it(id);
-                    self.desk_sel = None;
+                let to = match items.iter().find(|(_, r)| r.inset(-6).contains(x, y)).map(|t| t.0) {
+                    Some(DockItem::Trash) => {
+                        self.fs.trash_it(id);
+                        self.desk_sel = None;
+                        None
+                    }
+                    Some(DockItem::App(k)) => Some(k),
+                    Some(DockItem::Sheet(w)) => self.index(w).map(|i| self.wins[i].app.kind()),
+                    Some(_) => None,
+                    None => self.win_at(x, y).map(|i| self.wins[i].app.kind()),
+                };
+                if let Some(k) = to.filter(|k| *k != AppKind::Files) {
+                    self.open(k, Some(id));
                 }
             }
             _ => {}
@@ -2958,6 +3068,10 @@ impl Desk {
         if k == Key::Delete && m.ctrl && m.alt {
             return self.system_screen();
         }
+        // Alt+F4 chiude il foglio davanti, come ovunque (prima dell'app: F4 in File è il terminale).
+        if k == Key::F(4) && m.alt && !m.ctrl && !m.sup && self.overlay == Overlay::None {
+            return self.menu_action(950);
+        }
         // «Che cos'è?»: Maiusc+F1 lo accende o lo spegne, Esc lo annulla; un tasto chiude la spiegazione.
         if (k == Key::F(1) && m.shift && !m.ctrl && !m.alt) || (k == Key::Esc && self.aiuto.asking) {
             return self.ask();
@@ -3050,6 +3164,21 @@ impl Desk {
                 return;
             }
             Key::Char('d') if sup => return self.dock_click(DockItem::ShowDesk),
+            // Come Windows, KDE e GNOME (docs/analisi-ui-ux.md §3).
+            Key::Char('a') if sup => return self.show_overlay(Overlay::Control),
+            Key::Char('n') if sup => return self.show_overlay(Overlay::Notifications),
+            Key::Char('v') if sup => return self.menu_action(932),
+            Key::Char('/') | Key::Char('?') if sup => return self.menu_action(938),
+            Key::Char('e') if sup => return self.menu_action(933),
+            Key::Char('+') | Key::Char('=') if m.sup && !m.ctrl => return self.menu_action(948),
+            Key::Char('-') if m.sup && !m.ctrl => return self.menu_action(949),
+            Key::Char('c') if m.sup && m.alt && !m.ctrl => return self.menu_action(934),
+            Key::Char(c @ '1'..='9') if sup => {
+                if let Some(&a) = self.pinned.get(c as usize - '1' as usize) {
+                    self.dock_click(DockItem::App(a));
+                }
+                return;
+            }
             Key::Char('l') if sup => return self.lock(),
             Key::Char('i') if sup => {
                 self.open(AppKind::Settings, None);
@@ -3258,6 +3387,13 @@ impl Desk {
                 MenuItem::new("Impostazioni di sistema…", "Super I", 2).sym(Sym::Sliders),
                 MenuItem::new("Indice", "Super", 7).sym(Sym::Grid),
                 MenuItem::new("Cattura…", "Stamp", 8).sym(Sym::Photo),
+                MenuItem::new("Pannello rapido", "Super A", 930).sym(Sym::Sliders),
+                MenuItem::new("Avvisi e calendario", "Super N", 931).sym(Sym::Bell),
+                MenuItem::new("Vassoio degli appunti", "Super V", 932).sym(Sym::Paste),
+                MenuItem::new("Foglio dei tasti", "Super /", 938).sym(Sym::Info),
+                MenuItem::new("Contrasto alto", "Super Alt C", 934).sym(Sym::Sun),
+                MenuItem::new("Lente: avvicina", "Super +", 948).sym(Sym::Plus),
+                MenuItem::new("Lente: allontana", "Super -", 949).sym(Sym::Minus),
                 MenuItem::sep(),
                 MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
                 MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()),
@@ -3719,6 +3855,31 @@ impl Desk {
             }
             922 => self.show_overlay(Overlay::Mission),
             923 => {}
+            930 => self.show_overlay(Overlay::Control),
+            931 => self.show_overlay(Overlay::Notifications),
+            932 => self.tray_menu(),
+            933 => {
+                self.open(AppKind::Files, None);
+            }
+            938 => self.keys_sheet(),
+            934 => {
+                self.cfg.contrasto = !self.cfg.contrasto;
+                self.restyle();
+            }
+            948 | 949 => {
+                self.lente = if id == 948 { (self.lente + 2).min(16) } else { (self.lente - 2).max(4) };
+                self.scene_ok = false;
+            }
+            936 => self.system_screen(),
+            939 => self.ask(),
+            940..=947 => {
+                // Dal vassoio: torna in cima e si incolla nel foglio davanti (come Windows).
+                if let Some(t) = self.tray.get((id - 940) as usize).cloned() {
+                    self.clip = t;
+                    self.overlay = Overlay::None;
+                    self.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+                }
+            }
             980..=999 => {
                 let apps = self.switch_apps();
                 if let Some(&a) = apps.get((id - 980) as usize) {
@@ -4386,7 +4547,7 @@ impl Desk {
             let mut v = vec![(Rect::new(r.x, r.y, r.w, sl), 11), (Rect::new(r.x, r.y + sl + 4, r.w, sl), 10)];
             let half = (r.w - 10) / 2;
             let y0 = r.y + 2 * sl + 16;
-            for (i, k) in [1u8, 2, 5, 4, 3].iter().enumerate() {
+            for (i, k) in [1u8, 2, 5, 4, 3, 6].iter().enumerate() {
                 let (cx, cy) = (i as i32 % 2, i as i32 / 2);
                 v.push((Rect::new(r.x + cx * (half + 10), y0 + cy * (pill + 8), half, pill), *k));
             }
@@ -4432,6 +4593,7 @@ impl Desk {
                     }
                 }
                 4 => self.focus_mode = !self.focus_mode,
+                6 => self.menu_action(934),
                 5 => {
                     self.cfg.mode = if self.th.dark { crate::config::Mode::Light } else { crate::config::Mode::Dark };
                     self.restyle();
@@ -5741,14 +5903,15 @@ impl Desk {
                 3 => (self.airplane, Sym::Airplane, "Uso in aereo", if self.airplane { "Attivo" } else { "Disattivato" }),
                 4 => (self.focus_mode, Sym::Bell, "Silenzio", if self.focus_mode { "Attivo" } else { "" }),
                 5 => (th.dark, Sym::Moon, "Luce di sera", if th.dark { "Attivo" } else { "Disattivato" }),
+                6 => (self.cfg.contrasto, Sym::Sun, "Contrasto alto", if self.cfg.contrasto { "Attivo" } else { "Disattivato" }),
                 _ => (false, Sym::Sun, "", ""),
             };
             if self.cfg.status_pill {
                 match k {
-                    1..=5 => {
-                        // Pillola: accento se attiva (GNOME).
+                    1..=6 => {
+                        // Pillola: accento se attiva (GNOME); di sera il segno scuro sul ciano.
                         p.rrect(rr, rr.h / 2, if on { th.accent } else { tile_bg });
-                        let fg = if on { rgb(0xFFFFFF) } else { th.text };
+                        let fg = if on { th.on(th.accent) } else { th.text };
                         let k2 = rr.h * 40 / 100;
                         draw_sym(p, &mut self.icons, sym, Rect::new(rr.x + 14, rr.cy() - k2 / 2, k2, k2), fg);
                         let tx = rr.x + 22 + k2;
@@ -5756,7 +5919,7 @@ impl Desk {
                             p.text_fit(tx, rr.y + (rr.h - th.fs_small * 5 / 4) / 2, th.fs_small, label, fg, rr.r() - tx - 10, Weight::Medium);
                         } else {
                             p.text_fit(tx, rr.cy() - th.fs_small - 1, th.fs_small, label, fg, rr.r() - tx - 10, Weight::Medium);
-                            p.text_fit(tx, rr.cy() + 1, th.fs_small - 1, sub, if on { rgba(0xFFFFFF, 210) } else { th.text2 }, rr.r() - tx - 10, Weight::Regular);
+                            p.text_fit(tx, rr.cy() + 1, th.fs_small - 1, sub, if on { fg } else { th.text2 }, rr.r() - tx - 10, Weight::Regular);
                         }
                     }
                     10 | 11 => {
@@ -5982,7 +6145,7 @@ impl Desk {
         let Some(r) = self.toast_rect() else { return };
         let (n, t0) = self.toasts.last().cloned().unwrap();
         let age = self.now.wrapping_sub(t0) as i32;
-        let slide = if age < 300 { ease(age * 1024 / 300, self.cfg.spring) } else if age > 4100 { 1024 - (age - 4100) * 1024 / 400 } else { 1024 };
+        let slide = if age < 300 { ease(age * 1024 / 300, self.cfg.spring) } else if age > 8600 { 1024 - (age - 8600) * 1024 / 400 } else { 1024 };
         let r = r.offset((1024 - slide.clamp(0, 1024)) * (r.w + 20) / 1024, 0);
         self.panel(p, r, 14);
         draw_app(p, &mut self.icons, n.app.icon(), Rect::new(r.x + 10, r.y + 12, 40, 40));
@@ -6446,9 +6609,26 @@ impl Desk {
             damage = r;
         }
         self.capture_from_scene();
+        let damage = if self.lente > 4 { self.magnify(out, stride) } else { damage };
         let pr = self.draw_pointer(out, stride);
         self.cursor_drawn = pr;
         damage.union(&pr)
+    }
+
+    /// Lente: la scena ingrandita di `lente`/4 attorno al puntatore, che resta sotto il dito (GNOME,
+    /// modo proporzionale). Costa una copia dello schermo per fotogramma, solo quando è accesa.
+    fn magnify(&mut self, out: &mut [u32], stride: usize) -> Rect {
+        let (w, h, z) = (self.dw as i64, self.dh as i64, self.lente as i64);
+        let (mx, my) = ((self.mx as i64 * w / self.w.max(1) as i64).clamp(0, w - 1), (self.my as i64 * h / self.h.max(1) as i64).clamp(0, h - 1));
+        let (ox, oy) = (mx - mx * 4 / z, my - my * 4 / z);
+        for y in 0..h {
+            let row = ((oy + y * 4 / z) * w) as usize;
+            let o = y as usize * stride;
+            for x in 0..w as usize {
+                out[o + x] = self.scene[row + (ox + x as i64 * 4 / z) as usize];
+            }
+        }
+        Rect::new(0, 0, self.dw, self.dh)
     }
 
     pub fn scene_valid(&self) -> bool {

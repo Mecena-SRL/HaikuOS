@@ -2663,3 +2663,95 @@ fn volti_sul_dispositivo() {
     assert!(!fotocat::is_in(Cat::People, &fs, senza, 100));
     assert!(fotocat::details(&fs, con, 100).iter().any(|(k, v)| *k == "Volti" && v == "1"));
 }
+
+#[test]
+fn shortcuts_and_tray_like_windows_kde_gnome() {
+    let mut d = desk(1280, 800);
+    let (ctrl, sup) = (Mods { ctrl: true, ..Mods::NONE }, Mods::CMD);
+    // Super+A e Super+N aprono Pannello rapido e avvisi; Super+E apre File; Alt+F4 lo chiude.
+    d.key(Key::Char('a'), sup);
+    assert_eq!(d.overlay, Overlay::Control);
+    d.key(Key::Char('a'), sup);
+    d.key(Key::Char('n'), sup);
+    assert_eq!(d.overlay, Overlay::Notifications);
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('e'), sup);
+    assert_eq!(d.active_app(), Some(AppKind::Files));
+    d.key(Key::F(4), Mods { alt: true, ..Mods::NONE });
+    d.settle();
+    assert!(d.wins.iter().all(|w| w.app.kind() != AppKind::Files), "Alt+F4 chiude");
+    // Vassoio: due copie, Super+V e la seconda voce la incolla nel foglio.
+    d.open(AppKind::Editor, None);
+    d.settle();
+    d.type_text("uno");
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    d.type_text("due");
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    assert_eq!(d.tray(), ["due".to_string(), "uno".to_string()]);
+    d.key(Key::Char('v'), sup);
+    assert_eq!(d.overlay, Overlay::Context);
+    d.menu_action(941);
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    assert_eq!(d.tray()[0], "uno", "incollato dal vassoio");
+    // Super+/ apre il foglio dei tasti.
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('/'), sup);
+    assert_eq!(d.overlay, Overlay::Context);
+}
+
+#[test]
+fn contrast_and_magnifier() {
+    let mut d = desk(1280, 800);
+    let soft = d.th.text2;
+    d.key(Key::Char('c'), Mods { sup: true, alt: true, ..Mods::NONE });
+    assert!(d.cfg.contrasto && d.th.text2 != soft, "Super+Alt+C: contrasto alto");
+    assert!(d.tables_text().contains("scelta contrasto 1"), "resta nelle scelte della persona");
+    let mut buf = vec![0u32; 1280 * 800];
+    d.pointer(100, 100);
+    d.frame(&mut buf, 1280);
+    let before = buf.clone();
+    d.key(Key::Char('+'), Mods::CMD);
+    assert_eq!(d.lente, 6);
+    d.frame(&mut buf, 1280);
+    assert_ne!(before, buf, "la lente ingrandisce");
+    d.key(Key::Char('-'), Mods::CMD);
+    assert_eq!(d.lente, 4);
+}
+
+#[test]
+fn drop_a_desktop_file_on_an_app() {
+    let mut d = desk(1280, 800);
+    let ed = d.open(AppKind::Editor, None);
+    d.set_frame(ed, Rect::new(400, 200, 600, 400));
+    d.settle();
+    // Benvenuto.txt sta in alto a sinistra sulla scrivania: trascinato sul foglio di Testo si apre lì.
+    d.drag_mouse(58, 75, 700, 400);
+    d.settle();
+    assert!(d.wins.iter().any(|w| w.app.kind() == AppKind::Editor && w.app.title(&d.fs) == "Benvenuto.txt"));
+}
+
+#[test]
+fn quiet_paper_notifications() {
+    use haiku_desk::Time;
+    let mut d = desk(1280, 800);
+    d.set_time(Time { year: 2026, month: 12, day: 1, hour: 10, min: 0, sec: 0 });
+    // Le persone subito; il resto aspetta l'appuntamento delle 16, con un biglietto solo.
+    d.notify(AppKind::Messages, "Giulia", "Ci vediamo alle otto?");
+    d.notify(AppKind::Music, "In riproduzione", "Neve sul lago");
+    d.notify(AppKind::Browser, "Scaricato", "manuale.pdf");
+    assert_eq!(d.toast_titles(), ["Giulia"]);
+    assert_eq!(d.notifs.len(), 3, "tutti in Avvisi");
+    d.tick(20_000);
+    assert!(d.toast_titles().is_empty(), "il biglietto resta 9 s");
+    d.set_time(Time { year: 2026, month: 12, day: 1, hour: 16, min: 0, sec: 0 });
+    d.tick(20_100);
+    assert_eq!(d.toast_titles(), ["2 avvisi in attesa"]);
+    // Raffica: dal quarto in un minuto la fonte tace.
+    for k in 0..5 {
+        d.notify(AppKind::Mail, "Posta", &format!("messaggio {k}"));
+    }
+    assert_eq!(d.toast_titles().iter().filter(|t| *t == "Posta").count(), 3);
+}

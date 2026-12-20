@@ -347,6 +347,7 @@ impl Appunti {
                 }
             }
             self.c.pick = Some(v);
+            self.c.models = false;
             self.sync();
         }
         if let Some(name) = self.c.want_open.take() {
@@ -384,14 +385,8 @@ impl Appunti {
                 Some(f) => f,
                 None => {
                     // Nuova nota: nella sua cartella sotto Documenti (creata se manca).
-                    let mut dir = cx.fs.docs;
                     let (folders, base) = path.rsplit_once('/').unwrap_or(("", &path));
-                    for part in folders.split('/').filter(|p| !p.is_empty()) {
-                        dir = match cx.fs.lookup(dir, part) {
-                            Some(d) => d,
-                            None => cx.fs.mkdir(dir, part, cx.now_min),
-                        };
-                    }
+                    let dir = cx.fs.mkdirs(cx.fs.docs, folders, cx.now_min);
                     let file = if base.ends_with(".canvas") { String::from(base) } else { format!("{base}.md") };
                     let name = cx.fs.free_name(dir, &file);
                     let f = cx.fs.add(dir, &name, Kind::Text(String::new()), 0, cx.now_min);
@@ -399,8 +394,9 @@ impl Appunti {
                     f
                 }
             };
-            let disk = cx.fs.node(f).parent == cx.fs.docs;
-            if disk && cx.office_store.is_some_and(|w| !w(&cx.fs.node(f).name, text.as_bytes(), true)) {
+            // Su disco anche nelle sottocartelle di Documenti (`Lavoro/Nota.md`).
+            let disk = cx.fs.rel(cx.fs.docs, f);
+            if disk.is_some_and(|n| cx.office_store.is_some_and(|w| !w(&n, text.as_bytes(), true))) {
                 cx.reqs.push(Req::Notify { app: AppKind::Notes, title: "Appunti".into(), body: "Salvata solo in questa sessione: il disco non risponde.".into() });
             }
             let n = cx.fs.node_mut(f);

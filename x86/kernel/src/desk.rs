@@ -322,7 +322,9 @@ fn load_docs(d: &mut Desk) {
         } else {
             haiku_desk::fs::Kind::Office(data)
         };
-        let docs = d.fs.docs;
+        // `Lavoro/Nota.md`: le cartelle sotto Documenti si rifanno.
+        let (folders, name) = name.rsplit_once('/').map_or((String::new(), name.clone()), |(a, b)| (a.into(), b.into()));
+        let docs = d.fs.mkdirs(d.fs.docs, &folders, 0);
         // Un documento di esempio salvato da questa persona prende il suo posto.
         match d.fs.lookup(docs, &name) {
             Some(id) => {
