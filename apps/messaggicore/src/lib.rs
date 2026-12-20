@@ -17,6 +17,9 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
 
+/// Separatore dei campi di un messaggio di gruppo (dentro il testo cifrato).
+const GTAG: char = '\u{2}';
+
 /// Come viaggia una conversazione: cifrata con Trama o come SMS dell'operatore.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Chan {
@@ -93,6 +96,8 @@ pub struct Chat {
     /// ha scelto lei (0 = non si sa: si conta 10).
     pub window: u32,
     pub peer_min: u32,
+    /// Gruppo (`peer` = «g:…»): gli indirizzi degli altri membri; il messaggio parte a ciascuno.
+    pub members: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -242,7 +247,7 @@ impl Messaggi {
     pub fn add(&mut self, chan: Chan, name: &str, peer: &str) -> u32 {
         let id = self.next;
         self.next += 1;
-        self.chats.push(Chat { id, name: name.into(), peer: peer.into(), chan, msgs: Vec::new(), unread: 0, pinned: false, folder: 0, style: None, timer: 0, verified: false, safety: String::new(), endpoint: String::new(), window: 0, peer_min: 0 });
+        self.chats.push(Chat { id, name: name.into(), peer: peer.into(), chan, msgs: Vec::new(), unread: 0, pinned: false, folder: 0, style: None, timer: 0, verified: false, safety: String::new(), endpoint: String::new(), window: 0, peer_min: 0, members: Vec::new() });
         self.refresh();
         id
     }
@@ -278,21 +283,35 @@ impl Messaggi {
         }
         let Some(c) = self.chat(id) else { return };
         let (chan, peer) = (c.chan, c.peer.clone());
+        let group = c.peer.strip_prefix("g:").map(|g| (alloc::format!("{GTAG}G{g}{GTAG}{}{GTAG}{}{GTAG}", c.name, c.members.join(",")), c.members.clone()));
         // Trama: il testo parte cifrato; senza chiavi o senza la prechiave dell'altro non parte.
-        let wire = match chan {
-            Chan::Sms => text.clone(),
-            Chan::Trama => match self.vault.as_mut().and_then(|v| v.seal(&peer, &text)) {
-                Some(w) => w,
-                None => {
-                    self.note = "Trama: mancano le chiavi di questa persona, messaggio non spedito".into();
-                    return;
+        let mut wires = Vec::new();
+        match (chan, group) {
+            (Chan::Sms, _) => wires.push((peer.clone(), text.clone())),
+            (Chan::Trama, None) => wires.extend(self.vault.as_mut().and_then(|v| v.seal(&peer, &text)).map(|w| (peer.clone(), w))),
+            (Chan::Trama, Some((head, members))) => {
+                // Gruppo: lo stesso messaggio a ciascuno, ognuno col suo canale cifrato.
+                let me = self.vault.as_ref().map(|v| v.address()).unwrap_or_default();
+                let all = alloc::format!("{me},{}", members.join(","));
+                let body = head.replacen(&members.join(","), &all, 1) + &text;
+                for m in &members {
+                    wires.extend(self.vault.as_mut().and_then(|v| v.seal(m, &body)).map(|w| (m.clone(), w)));
                 }
-            },
-        };
+                if wires.len() != members.len() {
+                    wires.clear();
+                }
+            }
+        }
+        if wires.is_empty() {
+            self.note = "Trama: mancano le chiavi di qualcuno, messaggio non spedito".into();
+            return;
+        }
         if let Some(c) = self.chat_mut(id) {
             c.msgs.push(Msg { mine: true, text, t: now, seen: false });
         }
-        self.out.push((chan, peer, wire));
+        for (to, w) in wires {
+            self.out.push((chan, to, w));
+        }
         self.safety_of(id);
         self.compose.clear();
         self.back_n = 0;
@@ -318,11 +337,45 @@ impl Messaggi {
             }
             return true;
         };
+        if let Some(rest) = text.strip_prefix(GTAG) {
+            return self.receive_group(&addr, &name, rest);
+        }
         self.receive(Chan::Trama, &addr, &name, &text);
         if let Some(id) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.id) {
             self.safety_of(id);
         }
         true
+    }
+
+    /// Messaggio di gruppo (`G<id>␂nome␂membri␂testo`) da una persona già accettata.
+    fn receive_group(&mut self, from: &str, from_name: &str, rest: &str) -> bool {
+        let mut p = rest.splitn(4, GTAG);
+        let (Some(g), Some(name), Some(members), Some(body)) = (p.next().and_then(|g| g.strip_prefix('G')), p.next(), p.next(), p.next()) else { return false };
+        let me = self.vault.as_ref().map(|v| v.address()).unwrap_or_default();
+        let peer = alloc::format!("g:{g}");
+        if !self.chats.iter().any(|c| c.peer == peer) {
+            let id = self.add(Chan::Trama, name, &peer);
+            let others = members.split(',').filter(|m| !m.is_empty() && *m != me).map(String::from).collect();
+            if let Some(c) = self.chat_mut(id) {
+                c.members = others;
+            }
+        }
+        self.receive(Chan::Trama, &peer, name, &alloc::format!("{from_name}: {body}"));
+        let _ = from;
+        true
+    }
+
+    /// Crea un gruppo con queste persone (le loro chat Trama, già accettate). Torna la chat.
+    pub fn new_group(&mut self, name: &str, members: &[&str]) -> Option<u32> {
+        let id = self.vault.as_mut()?.random_id();
+        let known = members.iter().all(|m| self.chats.iter().any(|c| c.peer == *m && c.chan == Chan::Trama));
+        if members.is_empty() || !known {
+            return None;
+        }
+        let c = self.add(Chan::Trama, name, &alloc::format!("g:{id}"));
+        self.chat_mut(c)?.members = members.iter().map(|m| String::from(*m)).collect();
+        self.open(c);
+        Some(c)
     }
 
     /// Accetta la prima richiesta: nasce la chat Trama con quel che aveva scritto.
@@ -332,7 +385,12 @@ impl Messaggi {
         }
         let (addr, text) = self.requests.remove(0);
         let name = alloc::format!("Trama {}", &addr[..8.min(addr.len())]);
-        self.receive(Chan::Trama, &addr, &name, &text);
+        if let Some(rest) = text.strip_prefix(GTAG) {
+            self.add(Chan::Trama, &name, &addr);
+            self.receive_group(&addr, &name, rest);
+        } else {
+            self.receive(Chan::Trama, &addr, &name, &text);
+        }
         if let Some(id) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.id) {
             self.safety_of(id);
             self.open(id);
@@ -664,7 +722,7 @@ impl Messaggi {
         }
         for c in &self.chats {
             let (stl, ch) = (c.style.as_ref().map_or(String::from("-\t-\t-\t-"), st), c.chan as u8);
-            o += &format!("C\t{}\t{ch}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", c.id, c.pinned as u8, c.folder, c.timer, c.verified as u8, c.unread, esc(&c.name), esc(&c.peer), stl, esc(&c.endpoint), c.window, c.peer_min);
+            o += &format!("C\t{}\t{ch}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", c.id, c.pinned as u8, c.folder, c.timer, c.verified as u8, c.unread, esc(&c.name), esc(&c.peer), stl, esc(&c.endpoint), c.window, c.peer_min, c.members.join(","));
             for m in &c.msgs {
                 o += &format!("M\t{}\t{}\t{}\t{}\n", m.mine as u8, m.t, m.seen as u8, esc(&m.text));
             }
@@ -707,7 +765,7 @@ impl Messaggi {
                     let id = id.parse().unwrap_or(0);
                     self.next = self.next.max(id + 1);
                     let num = |s: &str| s.parse::<u32>().unwrap_or(0);
-                    let c = Chat { id, name: unesc(name), peer: unesc(peer), chan: if ch == "0" { Chan::Trama } else { Chan::Sms }, msgs: vec![], unread: num(un), pinned: pin == "1", folder: num(fo) as u8, style: style(&f[10..]), timer: num(ti), verified: ve == "1", safety: String::new(), endpoint: unesc(f.get(14).unwrap_or(&"")), window: num(f.get(15).unwrap_or(&"")), peer_min: num(f.get(16).unwrap_or(&"")) };
+                    let c = Chat { id, name: unesc(name), peer: unesc(peer), chan: if ch == "0" { Chan::Trama } else { Chan::Sms }, msgs: vec![], unread: num(un), pinned: pin == "1", folder: num(fo) as u8, style: style(&f[10..]), timer: num(ti), verified: ve == "1", safety: String::new(), endpoint: unesc(f.get(14).unwrap_or(&"")), window: num(f.get(15).unwrap_or(&"")), peer_min: num(f.get(16).unwrap_or(&"")), members: f.get(17).map_or(Vec::new(), |m| m.split(',').filter(|s| !s.is_empty()).map(String::from).collect()) };
                     self.chats.push(c);
                 }
                 ["M", mine, t, seen, ..] => {
