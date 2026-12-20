@@ -333,7 +333,7 @@ fn main() {
             // Il lucchetto è all'inizio dell'indirizzo, nell'intestazione dopo la linguetta e ‹ › ↻.
             let z = d.zone_of(id).filter(|z| z.w > 0).unwrap_or(Rect::new(f.x, f.y, f.w, 48));
             let b = if z.h <= 40 { z.h } else { (z.h - 12).clamp(26, 36) };
-            d.click(z.x + 4 + 3 * b + 16, z.y + z.h / 2);
+            d.click(z.x + 16, z.y + z.h / 2);
             shot(&mut d, &dir, "browser_protezione");
             d.key(Key::Esc, Mods::NONE);
         }
@@ -362,6 +362,17 @@ fn main() {
         shot(&mut d, &dir, "browser_schede");
         d.key(Key::Char('b'), ctrl);
         shot(&mut d, &dir, "browser_pannello");
+        d.key(Key::Char('b'), ctrl);
+        for u in ["carta.haikuos.org", "it.wikipedia.org", "www.rust-lang.org", "www.openstreetmap.org"] {
+            d.key(Key::Char('t'), ctrl);
+            d.settle();
+            type_in(&mut d, u);
+            d.key(Key::Enter, Mods::NONE);
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+            d.settle();
+        }
+        shot(&mut d, &dir, "browser_tante");
     }
     if want("contatti_app") {
         // Contatti con gruppi e doppioni nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640 DIR contatti_app`

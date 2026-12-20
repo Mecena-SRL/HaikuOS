@@ -62,6 +62,7 @@ pub struct Win {
     head: Vec<(Rect, fogli::Head)>,
     /// Zona libera dell'intestazione data all'app (`App::head_tool`).
     zone: Rect,
+    lead: Rect,
     anim: Option<WinAnim>,
 }
 
@@ -835,7 +836,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file, doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file, doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -2469,7 +2470,7 @@ impl Desk {
                 if let Some(h) = self.head_at(i, x, y).filter(|_| head && self.seal()) {
                     return self.head_click(id, h);
                 }
-                let tool = self.wins[i].app.has_toolbar() && if self.seal() { !head || self.wins[i].zone.contains(x, y) } else { matches!(self.cfg.title, TitleAlign::Toolbar | TitleAlign::Center) };
+                let tool = self.wins[i].app.has_toolbar() && if self.seal() { !head || self.wins[i].zone.contains(x, y) || self.wins[i].lead.contains(x, y) } else { matches!(self.cfg.title, TitleAlign::Toolbar | TitleAlign::Center) };
                 if tool {
                     let consumed = {
                         let mut cx = ctx!(self);
@@ -4885,8 +4886,11 @@ impl Desk {
                 // comandi dell'app sta sotto.
                 let hh = th.head_h;
                 if has_tool && self.wins[i].app.head_tool() {
-                    let z = self.wins[i].zone;
+                    let (z, l) = (self.wins[i].zone, self.wins[i].lead);
                     self.wins[i].app.toolbar(&mut cx, p, z);
+                    if l.w > 0 {
+                        self.wins[i].app.toolbar_lead(&mut cx, p, l);
+                    }
                 } else if has_tool {
                     let row = Rect::new(f.x, f.y + hh, f.w, tbh - hh);
                     self.wins[i].app.toolbar(&mut cx, p, row);
