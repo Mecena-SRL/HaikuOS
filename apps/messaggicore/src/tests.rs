@@ -217,3 +217,51 @@ fn sfondo_si_spegne_e_si_salva() {
     b.load(&a.save());
     assert!(!b.sfondo);
 }
+
+#[test]
+fn trama_sopravvive_al_riavvio() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    let bundle = b.vault.as_ref().unwrap().bundle();
+    let to = a.vault.as_mut().unwrap().know(bundle).unwrap();
+    a.add(Chan::Trama, "Bob", &to);
+    a.go(&to);
+    let w1 = say(&mut a, "uno");
+    assert!(b.receive_wire(&w1));
+    let (sa, sb) = (a.save(), b.save());
+    let (mut a2, mut b2) = (app(800, 500), app(800, 500));
+    a2.load(&sa);
+    b2.load(&sb);
+    assert_eq!(a2.save(), sa);
+    a2.go(&to);
+    let w2 = say(&mut a2, "due");
+    assert!(b2.receive_wire(&w2));
+    assert_eq!(b2.chats[0].msgs.len(), 2);
+    b2.go(&a2.vault.as_ref().unwrap().address());
+    let w3 = say(&mut b2, "tre");
+    assert!(a2.receive_wire(&w3));
+}
+
+#[test]
+fn trama_passa_dal_relay() {
+    use haiku_trama::relay::Relay;
+    let (mut a, mut b) = (trama(1), trama(2));
+    let mut relay = Relay::default();
+    let bundle = b.vault.as_ref().unwrap().bundle();
+    let to = a.vault.as_mut().unwrap().know(bundle).unwrap();
+    a.add(Chan::Trama, "Bob", &to);
+    a.go(&to);
+    type_(&mut a, "via relay");
+    a.key(13);
+    // Chi ospita il cuore porta le buste: `out` → relay → cassetta di Bob.
+    for (chan, peer, wire) in core::mem::take(&mut a.out) {
+        assert_eq!(chan, Chan::Trama);
+        let mb: [u8; 32] = cifra::unhex(&peer).unwrap().try_into().unwrap();
+        assert!(relay.put(mb, 5, &cifra::unhex(&wire).unwrap()));
+    }
+    assert_eq!(relay.waiting(), 1);
+    let mb = b.vault.as_ref().unwrap().mailbox();
+    for blob in relay.take(&mb, 6) {
+        assert!(b.receive_wire(&cifra::hex(&blob)));
+    }
+    assert_eq!(b.chats[0].msgs[0].text, "via relay");
+}

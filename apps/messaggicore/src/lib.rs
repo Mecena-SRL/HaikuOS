@@ -523,6 +523,14 @@ impl Messaggi {
 
     /// Salva: stile, cartelle e conversazioni (una riga ciascuna, testi con \n \t \\ protetti).
     pub fn save(&self) -> String {
+        let mut o = self.save_chats();
+        if let Some(v) = &self.vault {
+            o = v.save() + &o;
+        }
+        o
+    }
+
+    fn save_chats(&self) -> String {
         let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
         let st = |s: &Style| format!("{}\t{}\t{}\t{}", KINDS.iter().position(|k| k.0 == s.kind).unwrap_or(0), s.radius, s.tail as u8, s.time as u8);
         let mut o = format!("S\t{}\t{}\n", st(&self.style), self.sfondo as u8);
@@ -540,6 +548,11 @@ impl Messaggi {
     }
 
     pub fn load(&mut self, s: &str) {
+        self.vault = cifra::Cassaforte::load(s).or(self.vault.take());
+        self.load_chats(s);
+    }
+
+    fn load_chats(&mut self, s: &str) {
         let unesc = |s: &str| {
             let (mut o, mut it) = (String::new(), s.chars());
             while let Some(c) = it.next() {

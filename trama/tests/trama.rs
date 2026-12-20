@@ -77,3 +77,41 @@ fn numero_di_sicurezza_uguale_da_entrambe_le_parti() {
     assert_ne!(safety_number(&a, &b), safety_number(&a, &c));
     assert!(safety_number(&a, &b).0.iter().all(|g| *g < 100_000));
 }
+
+#[test]
+fn stato_salvato_e_ripreso() {
+    let (mut a, mut b, ad) = pair();
+    let m1 = a.encrypt(&ad, b"uno").unwrap();
+    let m2 = a.encrypt(&ad, b"due").unwrap();
+    b.decrypt(s(6), &ad, &m2).unwrap(); // fuori ordine: «uno» resta fra i saltati
+    let mut b2 = Session::from_bytes(&b.to_bytes()).unwrap();
+    assert_eq!(b2.decrypt(s(7), &ad, &m1).unwrap(), b"uno");
+    let r = b2.encrypt(&ad, b"ok").unwrap();
+    assert_eq!(a.decrypt(s(8), &ad, &r).unwrap(), b"ok");
+    assert!(Session::from_bytes(&b.to_bytes()[1..]).is_none());
+}
+
+#[test]
+fn busta_sigillata_e_relay() {
+    use haiku_trama::relay::Relay;
+    let bob = Identity::new(s(2));
+    let blob = seal_for(&bob.public().agree, &s(9), b"segreto").unwrap();
+    assert!(!blob.windows(7).any(|w| w == b"segreto"));
+    assert_eq!(bob.open_sealed(&blob).unwrap(), b"segreto");
+    assert!(Identity::new(s(3)).open_sealed(&blob).is_err(), "solo il destinatario apre");
+    let mut bad = blob.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(bob.open_sealed(&bad).is_err());
+    let mut r = Relay::default();
+    (r.ttl, r.max_box) = (10, 2);
+    let to = bob.public().address();
+    assert!(r.put(to, 0, &blob) && r.put(to, 1, b"x"));
+    assert!(!r.put(to, 2, b"y"), "cassetta piena");
+    assert!(!r.put(to, 2, &[0; 20_000]), "busta troppo grande");
+    assert_eq!(r.waiting(), 2);
+    assert!(r.take(&s(7), 3).is_empty(), "un'altra cassetta è vuota");
+    assert_eq!(r.take(&to, 3).len(), 2);
+    assert!(r.take(&to, 3).is_empty(), "ritirate una volta sola");
+    r.put(to, 0, b"vecchia");
+    assert!(r.take(&to, 50).is_empty(), "scadute");
+}

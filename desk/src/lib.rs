@@ -15,6 +15,7 @@ pub mod lang;
 pub mod net;
 pub mod paint;
 pub mod perms;
+pub mod messaggi_dati;
 pub mod setup;
 pub mod raster;
 pub mod rcache;

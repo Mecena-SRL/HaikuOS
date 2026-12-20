@@ -345,6 +345,8 @@ const PERMS: &str = "/Library/Permissions";
 const SETUP: &str = "/Library/Setup";
 /// Lingua dell'interfaccia (`haiku_desk::lang`).
 const LANG: &str = "/Library/Language";
+/// Chiavi di Trama e conversazioni di Messaggi (`haiku_desk::messaggi_dati`).
+const MESSAGES: &str = "/Library/Messages";
 
 fn salt() -> [u8; 16] {
     let mut s = [0u8; 16];
@@ -358,6 +360,7 @@ fn read_text(path: &str) -> Option<String> {
 
 fn accounts_load(d: &mut Desk) {
     d.set_entropy(salt());
+    haiku_desk::messaggi_dati::set_random(crate::rng::bytes32());
     if !crate::kfs::ready() {
         return;
     }
@@ -380,6 +383,9 @@ fn accounts_load(d: &mut Desk) {
     if let Some(t) = read_text(SETUP) {
         haiku_desk::setup::load(&t);
     }
+    if let Some(t) = read_text(MESSAGES) {
+        haiku_desk::messaggi_dati::load(&t);
+    }
 }
 
 fn accounts_save(d: &mut Desk) {
@@ -394,6 +400,10 @@ fn accounts_save(d: &mut Desk) {
 }
 
 fn setup_save() {
+    if let Some(t) = haiku_desk::messaggi_dati::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(MESSAGES, t.as_bytes());
+        console::puts(if ok { "[ok] messaggi salvati in /Library/Messages\n" } else { "[avviso] messaggi non salvati: disco non pronto\n" });
+    }
     if let Some(t) = haiku_desk::setup::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(SETUP, t.as_bytes());
         console::puts(if ok { "[ok] primo avvio salvato\n" } else { "[avviso] primo avvio non salvato: disco non pronto\n" });
