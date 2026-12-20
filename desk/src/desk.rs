@@ -6288,13 +6288,15 @@ impl Desk {
         self.parla_pos / 3 < self.parla.len()
     }
 
-    /// Riempie coppie L,R a 48 kHz con la voce del lettore (ogni campione a 16 kHz tre volte), al
-    /// volume del sistema; dopo la frase, silenzio.
+    /// Riempie coppie L,R a 48 kHz con la voce del lettore (16 kHz, tra un campione e l'altro una
+    /// retta: niente fruscio metallico), al volume del sistema; dopo la frase, silenzio.
     pub fn voce_pcm(&mut self, out: &mut [i16]) {
         let vol = self.media.volume.clamp(0, 1000);
+        let at = |i: usize| self.parla.get(i).map_or(0, |&x| x as i32);
         for lr in out.chunks_mut(2) {
-            let v = self.parla.get(self.parla_pos / 3).map_or(0, |&x| (x as i32 * vol / 1000) as i16);
-            lr.fill(v);
+            let (i, k) = (self.parla_pos / 3, (self.parla_pos % 3) as i32);
+            let v = (at(i) * (3 - k) + at(i + 1) * k) / 3;
+            lr.fill((v * vol / 1000) as i16);
             self.parla_pos += 1;
         }
     }
