@@ -528,6 +528,9 @@ fn main() {
             d.event(Event::Button { left: false, right: false, middle: false });
             shot(&mut d, &dir, "appunti_canvas_scelta");
         }
+        c.c.open(c.c.notes.iter().position(|n| n.0 == "Progetti/Progetto Alba").unwrap());
+        c.c.key(haiku_appunti::K_CTRL | 'g' as u32);
+        shot(&mut d, &dir, "appunti_grafo");
         c.c.key(haiku_appunti::K_CTRL | '.' as u32);
         c.c.open(c.c.notes.iter().position(|n| n.0 == "Benvenuto in Appunti").unwrap());
         shot(&mut d, &dir, "appunti_focus");

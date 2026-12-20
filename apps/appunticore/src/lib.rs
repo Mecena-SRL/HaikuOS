@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod board;
 mod draw;
+mod graph;
 #[cfg(test)]
 mod tests;
 
@@ -70,6 +71,9 @@ pub(crate) enum Hit {
     BBack,
     BTool(board::Tool),
     BPick(usize),
+    /// Grafo: apre o chiude la vista; nota del grafo.
+    Graph,
+    GNode(usize),
 }
 
 /// Il dito o il tasto si alza (dopo `K_CLICK` e i trascinamenti con `K_SHIFT`).
@@ -139,6 +143,10 @@ pub struct Appunti {
     pub(crate) grab: Option<Grab>,
     /// Lavagna libera aperta (nota `.canvas`).
     pub(crate) board: Option<board::Board>,
+    /// Grafo a vista al posto della nota.
+    pub show_graph: bool,
+    /// Posizioni del grafo e per quali collegamenti sono state calcolate.
+    pub(crate) graph: (u64, Vec<(i32, i32)>),
 }
 
 impl Appunti {
@@ -167,6 +175,8 @@ impl Appunti {
             slash: None,
             grab: None,
             board: None,
+            show_graph: false,
+            graph: (0, Vec::new()),
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -202,11 +212,17 @@ impl Appunti {
         self.t.m.w < 560
     }
 
-    fn reindex(&mut self) {
+    pub(crate) fn reindex(&mut self) {
         self.vault = Vault::default();
         for (p, s) in &self.notes {
-            // Le lavagne entrano col nome (elenco, collegamenti), senza testo.
-            self.vault.add(p, if p.ends_with(".canvas") { "" } else { s });
+            // Le lavagne entrano col nome e con le note che portano (fili del grafo), senza il loro testo.
+            if p.ends_with(".canvas") {
+                let c = haiku_md::canvas::Canvas::parse(s);
+                let links: String = c.nodes.iter().filter(|n| n.kind == haiku_md::canvas::NodeKind::File).map(|n| format!("[[{}]] ", n.text.trim_end_matches(".md"))).collect();
+                self.vault.add(p, &links);
+            } else {
+                self.vault.add(p, s);
+            }
         }
     }
 
@@ -248,6 +264,7 @@ impl Appunti {
             return;
         }
         self.cur = Some(i);
+        self.show_graph = false;
         let m = self.t.m;
         let board = self.notes[i].0.ends_with(".canvas");
         self.board = board.then(|| board::Board::new(&self.notes[i].1));
@@ -517,6 +534,15 @@ impl Appunti {
             }
             return true;
         }
+        if ctrl && !alt && ch == 'g' {
+            self.show_graph = !self.show_graph;
+            self.page_note = true;
+            return true;
+        }
+        if self.show_graph && b == 27 {
+            self.show_graph = false;
+            return true;
+        }
         if ctrl && !alt && (ch == 'n' || ch == 'd') {
             if ch == 'n' { self.new_note() } else { self.today_note() }
             return true;
@@ -583,6 +609,7 @@ impl Appunti {
             6 => self.page_note = false,
             7 => self.focus = !self.focus,
             8 => self.new_board(),
+            9 => return self.press(K_CTRL | 'g' as u32),
             10..=12 => return self.t.key(K_CTRL | ['z', 'y', 'a'][id as usize - 10] as u32).is_some(),
             _ => return false,
         }
@@ -659,6 +686,11 @@ impl Appunti {
                 self.page_note = false;
             }
             Hit::Today => self.today_note(),
+            Hit::Graph => {
+                self.show_graph = !self.show_graph;
+                self.page_note = true;
+            }
+            Hit::GNode(j) => self.open(j),
             Hit::Note(i) => self.open(i),
             Hit::NewNote => self.new_note(),
             Hit::Back => self.page_note = false,

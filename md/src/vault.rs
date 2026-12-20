@@ -286,3 +286,75 @@ impl View {
         g
     }
 }
+
+/// Radice intera.
+fn isqrt(v: i64) -> i64 {
+    if v <= 0 {
+        return 0;
+    }
+    let mut x = v;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + v / x) / 2;
+    }
+    x
+}
+
+impl Vault {
+    /// Posizioni del grafo (molle sugli archi, repulsione fra tutte), solo interi: nessun float
+    /// (il kernel non ha SSE). Coordinate in un quadrato di circa ±1000; sempre le stesse per gli stessi dati.
+    pub fn layout(&self, iters: u32) -> Vec<(i32, i32)> {
+        let n = self.notes.len();
+        let edges = self.edges();
+        // Partenza: spirale a passo d'oro fatta di interi (angoli da una tabella di 16 direzioni).
+        const DIR: [(i64, i64); 16] = [(1000, 0), (924, 383), (707, 707), (383, 924), (0, 1000), (-383, 924), (-707, 707), (-924, 383), (-1000, 0), (-924, -383), (-707, -707), (-383, -924), (0, -1000), (383, -924), (707, -707), (924, -383)];
+        let mut p: Vec<(i64, i64)> = (0..n).map(|i| {
+            let d = DIR[i * 7 % 16];
+            let r = 60 + isqrt(i as i64 * 6000);
+            (d.0 * r / 1000, d.1 * r / 1000)
+        }).collect();
+        if n < 2 {
+            return p.iter().map(|q| (q.0 as i32, q.1 as i32)).collect();
+        }
+        // Distanza ideale: cresce con la radice del numero di note.
+        let k = 900 / isqrt(n as i64).max(1);
+        let mut t = 200i64;
+        for _ in 0..iters {
+            let mut d = alloc::vec![(0i64, 0i64); n];
+            for i in 0..n {
+                for j in i + 1..n {
+                    let (dx, dy) = (p[i].0 - p[j].0, p[i].1 - p[j].1);
+                    let dist = isqrt(dx * dx + dy * dy).max(1);
+                    let f = k * k / dist;
+                    let (fx, fy) = (dx * f / dist, dy * f / dist);
+                    d[i].0 += fx;
+                    d[i].1 += fy;
+                    d[j].0 -= fx;
+                    d[j].1 -= fy;
+                }
+            }
+            for &(a, b) in &edges {
+                let (dx, dy) = (p[a].0 - p[b].0, p[a].1 - p[b].1);
+                let dist = isqrt(dx * dx + dy * dy).max(1);
+                let f = dist * dist / (k * 2);
+                let (fx, fy) = (dx * f / dist, dy * f / dist);
+                d[a].0 -= fx;
+                d[a].1 -= fy;
+                d[b].0 += fx;
+                d[b].1 += fy;
+            }
+            for i in 0..n {
+                // Un poco verso il centro: le note sole non scappano.
+                d[i].0 -= p[i].0 / 8;
+                d[i].1 -= p[i].1 / 8;
+                let len = isqrt(d[i].0 * d[i].0 + d[i].1 * d[i].1).max(1);
+                let m = len.min(t);
+                p[i].0 += d[i].0 * m / len;
+                p[i].1 += d[i].1 * m / len;
+            }
+            t = (t * 92 / 100).max(4);
+        }
+        p.iter().map(|q| (q.0 as i32, q.1 as i32)).collect()
+    }
+}

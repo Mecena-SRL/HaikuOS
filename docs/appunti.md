@@ -159,5 +159,11 @@ scheda (o apre la nota), trascinare sposta, dal pallino a destra si tira una fre
 Canc toglie, frecce spostano, Ctrl+più/meno zoom (all'apertura si adatta per vedere tutto). Barra:
 «+ Scheda», «+ Nota», zoom. ☰ «Nuova lavagna». Esempio «Idee per Alba.canvas». Su disco come i `.md`.
 
-Prossimi: grafo delle note; Anteprima e Biblioteca passano a `md`; formule nelle viste (da Griglia); cifratura
+**Grafo (20/12/2026)**: «Grafo» nella barra laterale, Ctrl+G o ☰: ogni nota un pallino (più grande se più
+collegata), ogni collegamento un filo (anche le note messe su una lavagna); la nota aperta e le vicine si
+accendono, un clic apre, Esc chiude. Disposizione `Vault::layout` (molle e repulsione, solo interi, sempre
+uguale per gli stessi dati), rifatta solo quando cambiano i collegamenti. Fili col comando 8 (segmento
+sottile, nuovo nel protocollo a comandi).
+
+Prossimi: Anteprima e Biblioteca passano a `md`; formule nelle viste (da Griglia); cifratura
 per nota e Trama.

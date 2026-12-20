@@ -283,6 +283,16 @@ impl Appunti {
         let fl = self.filter.clone();
         row(o, &mut self.hits, &mut y, "Tutte le note", self.notes.len(), Filter::All, fl == Filter::All, TEXT3);
         row(o, &mut self.hits, &mut y, "Task", tasks, Filter::Tasks, fl == Filter::Tasks, ACCENT);
+        // Grafo: una vista, non un filtro.
+        let rr = [x, y, w, rh];
+        if self.show_graph {
+            rect(o, rr, 8, WINDOW);
+        }
+        circle(o, x + 14, y + rh / 2, fs / 3 + 1, 19);
+        label(o, x + 26, y + (rh - fs * 5 / 4) / 2, 0, fs as u8, TEXT, self.show_graph as u8, "Grafo");
+        label(o, x + w - 60, y + (rh - fs * 5 / 4) / 2 + 1, 52, (fs - 2) as u8, TEXT3, 2 | 4, "Ctrl G");
+        self.hits.push((rr, Hit::Graph));
+        y += rh;
         let folders = self.folders();
         if !folders.is_empty() {
             label(o, x + 6, y + 10, 0, (fs - 2) as u8, ACCENT, 1, "CARTELLE");
@@ -375,6 +385,9 @@ impl Appunti {
     }
 
     fn note_pane(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        if self.show_graph {
+            return self.graph_pane(o, r, fs);
+        }
         if self.is_board() {
             return self.board_pane(o, r, fs);
         }
@@ -885,6 +898,7 @@ impl Appunti {
         item(o, 8, 0, "", "Nuova lavagna");
         item(o, 2, 0, "Ctrl D", "Diario di oggi");
         item(o, 3, 0, "Ctrl K", "Cerca tra le note");
+        item(o, 9, (self.show_graph as u8) << 1, "Ctrl G", "Grafo delle note");
         o.push(3);
         item(o, 5, note | task as u8, "Ctrl Invio", "Spunta il task");
         item(o, 4, note | (self.raw as u8) << 1, "Ctrl /", "Mostra i segni");

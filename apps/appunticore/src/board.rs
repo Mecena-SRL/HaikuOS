@@ -97,6 +97,8 @@ impl Appunti {
             if !self.changed.contains(&i) {
                 self.changed.push(i);
             }
+            // Le note sulla lavagna sono fili del grafo.
+            self.reindex();
         }
     }
 
