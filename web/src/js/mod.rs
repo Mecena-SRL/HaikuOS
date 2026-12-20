@@ -6,6 +6,7 @@
 pub mod builtins;
 pub mod dom;
 pub mod extras;
+pub mod fetch;
 pub mod lex;
 pub mod parse;
 pub mod promise;
@@ -156,6 +157,21 @@ pub struct Interp {
     pub now_ms: f64,
     /// Origine della pagina (`https://sito`), per `navigator.credentials` (vuota = nessuna).
     pub origin: String,
+    /// Richieste di `fetch` in attesa: le esegue il browser con la sua rete (`fetch::respond`).
+    pub requests: Vec<fetch::Fetch>,
+    /// Rete del browser per un `await` che aspetta un `fetch`: la mette `with_net` solo per la durata
+    /// di una chiamata (il puntatore non esce da lì).
+    pub net: Option<*mut (dyn FnMut(&mut Interp) + 'static)>,
+}
+
+/// Esegue `f` con la rete `net` a disposizione degli `await` (vedi `Interp::net`).
+pub fn with_net<R>(it: &mut Interp, net: &mut dyn FnMut(&mut Interp), f: impl FnOnce(&mut Interp) -> R) -> R {
+    let p: *mut (dyn FnMut(&mut Interp) + '_) = net;
+    // SAFETY: il puntatore vive solo dentro questa chiamata e si toglie prima di uscire.
+    it.net = Some(unsafe { core::mem::transmute::<*mut (dyn FnMut(&mut Interp) + '_), *mut (dyn FnMut(&mut Interp) + 'static)>(p) });
+    let r = f(it);
+    it.net = None;
+    r
 }
 
 pub fn num_str(n: f64) -> String {
@@ -222,6 +238,8 @@ impl Interp {
             regexp_proto: None,
             now_ms: 0.0,
             origin: String::new(),
+            requests: Vec::new(),
+            net: None,
         };
         builtins::install(&mut it);
         promise::install(&mut it);

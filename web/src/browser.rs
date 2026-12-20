@@ -467,7 +467,14 @@ impl Browser {
                 let r = client.get(&link).ok()?;
                 (200..300).contains(&r.status).then(|| decode_text(&r.body, r.charset().as_deref()))
             };
-            let mut it = crate::js::dom::run_scripts_at(doc, &resp.url.origin(), &mut fetch);
+            // Script esterni scaricati prima: durante l'esecuzione la rete serve ai `fetch`.
+            let pre: Vec<(String, String)> = doc.find_all("script").into_iter().filter_map(|n| doc.element(n)?.attr("src").map(String::from)).filter_map(|u| Some((u.clone(), fetch(&u)?))).collect();
+            let mut it = crate::js::dom::live(doc, &resp.url.origin());
+            let secure = security == Security::Secure;
+            let mut look = |u: &str| pre.iter().find(|p| p.0 == u).map(|p| p.1.clone());
+            let (blocker, base) = (&mut self.blocker, &resp.url);
+            crate::js::with_net(&mut it, &mut |it: &mut crate::js::Interp| pump_once(client, blocker, it, base, secure), |it| crate::js::dom::run_in(it, &mut look));
+            pump(client, &mut self.blocker, &mut it, &resp.url, secure);
             self.console = core::mem::take(&mut it.log);
             source = live_source(&mut it, None);
             doc = crate::html::parse(&source);
@@ -694,9 +701,17 @@ impl Browser {
             }
             set_attr(&mut it.doc, id, "checked", on.then_some(""));
         }
-        let ok = crate::js::dom::dispatch(&mut it, id, "click", None);
+        let (base, secure) = self.tab().current().map_or((None, false), |e| (Url::parse(&e.url).ok(), e.security == Security::Secure));
+        let ok = match &base {
+            Some(b) => {
+                let blocker = &mut self.blocker;
+                crate::js::with_net(&mut it, &mut |it: &mut crate::js::Interp| pump_once(client, blocker, it, b, secure), |it| crate::js::dom::dispatch(it, id, "click", None))
+            }
+            None => crate::js::dom::dispatch(&mut it, id, "click", None),
+        };
         let _ = it.run_micro();
         let _ = it.run_timers(50);
+        self.pump_tab(client, &mut it);
         let submit = (name == "button" && !matches!(ty.as_str(), "button" | "reset")) || (name == "input" && matches!(ty.as_str(), "submit" | "image"));
         let mut req = None;
         if ok && submit {
@@ -800,6 +815,25 @@ impl Browser {
         true
     }
 
+    /// Esegue i `fetch` in attesa della scheda attiva (dopo `type_text`, che non ha la rete); `true`
+    /// se ce n'erano.
+    pub fn pump<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure) -> bool {
+        let Some(mut it) = self.tab_mut().js.take() else { return false };
+        let any = !it.requests.is_empty();
+        self.pump_tab(client, &mut it);
+        self.tab_mut().js = Some(it);
+        if any {
+            self.refresh_live(measure);
+        }
+        any
+    }
+
+    fn pump_tab<C: Connector>(&mut self, client: &mut Client<C>, it: &mut crate::js::Interp) {
+        let Some(e) = self.tab().current() else { return };
+        let (Ok(base), secure) = (Url::parse(&e.url), e.security == Security::Secure) else { return };
+        pump(client, &mut self.blocker, it, &base, secure);
+    }
+
     /// Ridisegna la pagina viva dopo un cambio del suo documento (script, campi).
     pub fn refresh_live(&mut self, measure: &dyn TextMeasure) {
         let tab = self.tab_mut();
@@ -836,6 +870,42 @@ impl Browser {
                 s.push_str("</ul><p><a href=\"about:history\">Cronologia</a></p><p><small>JavaScript non è supportato.</small></p>");
                 s
             }
+        }
+    }
+}
+
+/// Esegue i `fetch` della pagina con la rete del browser: stesse regole del resto (niente http in
+/// pagine https, blocco come `Xhr`), al massimo 32 per giro; poi fa girare le promesse e i timer.
+fn pump<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::adblock::Blocker>, it: &mut crate::js::Interp, base: &Url, secure: bool) {
+    for _ in 0..4 {
+        if it.requests.is_empty() {
+            break;
+        }
+        pump_once(client, blocker, it, base, secure);
+        let _ = it.run_micro();
+        let _ = it.run_timers(50);
+    }
+}
+
+/// Un giro: le richieste in attesa (al massimo 32) e le loro risposte, senza far girare le promesse.
+fn pump_once<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::adblock::Blocker>, it: &mut crate::js::Interp, base: &Url, secure: bool) {
+    let host = base.host_str();
+    {
+        for f in core::mem::take(&mut it.requests).into_iter().take(32) {
+            let link = Url::parse_with_base(&f.url, Some(base)).ok().filter(|l| matches!(l.scheme(), "http" | "https") && (!secure || l.scheme() == "https"));
+            let blocked = link.as_ref().is_some_and(|l| blocker.as_mut().is_some_and(|b| matches!(b.check(l, &host, crate::adblock::Kind::Xhr), crate::adblock::Verdict::Block(_))));
+            let res = link.filter(|_| !blocked).and_then(|l| {
+                let mut req = crate::http::Request::get(l);
+                req.method = f.method.clone();
+                for (k, v) in &f.headers {
+                    req.headers.set(k, v);
+                }
+                req.body = f.body.clone().into_bytes();
+                let r = client.send(req).ok()?;
+                let body = decode_text(&r.body, r.charset().as_deref());
+                Some((r.status, r.url.to_string(), r.headers.0.clone(), body))
+            });
+            crate::js::fetch::respond(it, &f, res);
         }
     }
 }
