@@ -254,6 +254,20 @@ pub struct Web {
     marks: Vec<Row>,
     visits: Vec<Row>,
     stat: String,
+    keys: Keys,
+}
+
+/// Password (docs/password.md §7): sulla pagina di accesso di un sito salvato una riga offre di
+/// copiare utente, password e codice; su un sito che ne imita uno salvato avvisa e non offre nulla.
+/// Il motore non sa ancora riempire i campi: si incolla. Gli appunti si svuotano dopo 90 s.
+#[derive(Default)]
+struct Keys {
+    at: (u32, u32),
+    hint: Option<crate::password_dati::Hint>,
+    r: [Rect; 3],
+    clip: Option<(String, u32)>,
+    /// Ultima copia (quale, quando): la riga lo dice per 4 secondi.
+    done: Option<(usize, u32)>,
 }
 
 impl Default for Web {
@@ -295,6 +309,7 @@ impl Web {
             marks: Vec::new(),
             visits: Vec::new(),
             stat: String::new(),
+            keys: Keys::default(),
         };
         w.go(HOME);
         // Nuova scheda: si scrive subito l'indirizzo, come in GNOME Web.
@@ -518,6 +533,67 @@ impl Web {
     }
 
     /// Foglio Protezione (tavola 02): sigillo e titolo grandi, righe con tessere piene di colore.
+    fn draw_keys(&mut self, p: &mut Painter, body: Rect, th: &Theme, now: u32) -> Rect {
+        use crate::password_dati::{for_page, generation, Hint};
+        let at = (self.gen, generation());
+        if self.keys.at != at {
+            self.keys.at = at;
+            let form = self.b.tab().current().is_some_and(|e| {
+                let s = e.source.to_ascii_lowercase();
+                ["type=\"password\"", "type=password", "type='password'"].iter().any(|t| s.contains(t))
+            });
+            self.keys.hint = match (self.view(), for_page(host(self.url()))) {
+                (View::Page, Some(Hint::Login { .. })) if !form => None,
+                (View::Page, h) => h,
+                _ => None,
+            };
+        }
+        let Some(h) = &self.keys.hint else { return body };
+        let fs = th.fs_small;
+        let row = Rect::new(body.x, body.y, body.w, fs * 3);
+        let (bg, ink, msg) = match h {
+            Hint::Login { site, .. } => (th.toolbar, th.text, match self.keys.done.filter(|d| now.wrapping_sub(d.1) < 4000) {
+                Some((0, _)) => "Utente copiato: incollalo nel campo".into(),
+                Some((1, _)) => "Password copiata: incollala, si cancella fra 90 secondi".into(),
+                Some(_) => "Codice copiato: incollalo nel campo".into(),
+                None => alloc::format!("Password salvata per {site}"),
+            }),
+            Hint::Fake { saved } => (th.seal, th.window, alloc::format!("Attenzione: questo sito non è {saved}. Non scrivere la tua password qui.")),
+        };
+        p.fill(row, bg);
+        p.fill(Rect::new(row.x, row.b() - 1, row.w, 1), th.sep);
+        let mut x = row.r() - 8;
+        self.keys.r = [Rect::default(); 3];
+        if let Hint::Login { totp, .. } = h {
+            let n = if totp.is_some() { 3 } else { 2 };
+            for i in (0..n).rev() {
+                let l = ["Copia utente", "Copia password", "Copia codice"][i];
+                let w = p.text_w(fs, l) + 20;
+                x -= w + 6;
+                self.keys.r[i] = Rect::new(x, row.y + 4, w, row.h - 8);
+                ui::button(p, self.keys.r[i], l, i == 1, th);
+            }
+        }
+        p.text_fit(row.x + 12, row.y + (row.h - fs * 5 / 4) / 2, fs, &msg, ink, x - row.x - 18, Weight::Medium);
+        Rect::new(body.x, row.b(), body.w, body.b() - row.b())
+    }
+
+    /// Copia dalla riga di Password: 0 utente, 1 password, 2 codice dell'ora.
+    fn copy_key(&mut self, cx: &mut Ctx, i: usize) {
+        use crate::password_dati::Hint;
+        let Some(Hint::Login { user, secret, totp, .. }) = &self.keys.hint else { return };
+        let s = match i {
+            0 => user.clone(),
+            1 => secret.clone(),
+            _ => totp.as_deref().and_then(haiku_password::totp::Totp::parse).map(|t| t.code(super::passwords::unix(cx.time)).0).unwrap_or_default(),
+        };
+        *cx.clip = s.clone();
+        if i > 0 {
+            self.keys.clip = Some((s, cx.now_ms));
+        }
+        self.keys.done = Some((i, cx.now_ms));
+    }
+
     fn draw_shield(&mut self, cx: &mut Ctx, p: &mut Painter, th: &Theme) {
         if !self.shield.open || self.view() != View::Page {
             self.shield.open = false;
@@ -1091,6 +1167,7 @@ impl App for Web {
             }
             body = Rect::new(r.x, row.b(), r.w, r.b() - row.b());
         }
+        body = self.draw_keys(p, body, th, cx.now_ms);
         self.cells.clear();
         match self.view() {
             View::Page => self.draw_page(p, body, th),
@@ -1143,6 +1220,9 @@ impl App for Web {
         }
         if self.toast.is_some() && self.toast_r.contains(x, y) {
             return self.undo(cx);
+        }
+        if let Some(i) = self.keys.r.iter().position(|r| r.contains(x, y)) {
+            return self.copy_key(cx, i);
         }
         if let Some(k) = self.bar.nav.iter().position(|n| n.contains(x, y)) {
             return self.menu(cx, [BACK, FWD, RELOAD][k]);
@@ -1219,6 +1299,14 @@ impl App for Web {
         // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
         self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
         let mut redraw = self.sync(cx);
+        if let Some((s, t)) = &self.keys.clip {
+            if cx.now_ms.wrapping_sub(*t) > 90_000 {
+                if cx.clip == s {
+                    cx.clip.clear();
+                }
+                self.keys.clip = None;
+            }
+        }
         if self.toast.as_ref().is_some_and(|t| cx.now_ms.wrapping_sub(t.3) >= 8000) {
             self.toast = None;
             redraw = true;

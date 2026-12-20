@@ -103,6 +103,27 @@ pub fn wifi_save(ssid: &str, pw: &str, now_ms: u64) {
     save(&v, &mut r);
 }
 
+/// Cosa offre il Browser su una pagina: le credenziali del sito, o l'avviso che il sito somiglia a
+/// uno salvato senza esserlo (allora niente da copiare).
+#[derive(Debug, PartialEq)]
+pub enum Hint {
+    Login { site: String, user: String, secret: String, totp: Option<String> },
+    Fake { saved: String },
+}
+
+pub fn for_page(host: &str) -> Option<Hint> {
+    use haiku_password::check::{lookalike, same_site};
+    let v = items()?;
+    let t = |i: &Item, f| i.get(f).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+    let site = |i: &Item| t(i, Field::Site);
+    let logins = || v.iter().filter(|i| i.kind == Kind::Login && !site(i).is_empty());
+    if let Some(i) = logins().find(|i| same_site(&site(i), host)) {
+        let code = t(i, Field::Totp);
+        return Some(Hint::Login { site: site(i), user: t(i, Field::User), secret: t(i, Field::Secret), totp: (!code.is_empty()).then_some(code) });
+    }
+    logins().find(|i| lookalike(&site(i), host)).map(|i| Hint::Fake { saved: site(i) })
+}
+
 pub fn take_change() -> Option<Vec<u8>> {
     let s = store();
     core::mem::take(&mut s.dirty).then(|| s.file.clone())
@@ -123,5 +144,13 @@ mod tests {
         assert_eq!(super::wifi_password("Casa").as_deref(), Some("segreta-2"));
         assert!(super::take_change().is_some_and(|f| f.starts_with(b"HPW1")));
         assert_eq!(super::items().unwrap()[0].get(haiku_password::vault::Field::Old), Some(&b"segreta-1"[..]));
+        // Stessa cassaforte (è una sola): il Browser riconosce il sito vero e quello finto.
+        use super::*;
+        let it = Item { kind: Kind::Login, id: [1; 16], when: 1, fields: alloc::vec![(Field::Site, "poste.it".into()), (Field::User, "ivan".into()), (Field::Secret, "s3gr3t0".into())] };
+        save(&[it], &mut |b: &mut [u8]| b.fill(3));
+        assert!(matches!(for_page("accesso.poste.it"), Some(Hint::Login { ref user, .. }) if user == "ivan"));
+        assert_eq!(for_page("p0ste.it"), Some(Hint::Fake { saved: "poste.it".into() }));
+        assert_eq!(for_page("wikipedia.org"), None);
     }
 }
+
