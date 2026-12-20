@@ -35,6 +35,57 @@ fn bind() -> Option<(usize, Handle)> {
     Some((up, h))
 }
 
+// --- Relay come servizio (porta 4651): tiene le cassette in memoria e risponde a «P» e «G» ---
+
+const RELAY_PORT: u16 = 4651;
+static mut RSOCK: Option<Sock> = None;
+static mut RELAY: Option<haiku_trama::relay::Relay> = None;
+static mut SERVING: bool = false;
+
+/// Accende o spegne il servizio relay (la scrivania lo accende se c'è `/Library/MessagesServe`).
+pub fn serve(on: bool) {
+    // SAFETY: un solo thread.
+    unsafe { *core::ptr::addr_of_mut!(SERVING) = on };
+}
+
+fn serve_tick() {
+    // SAFETY: un solo thread.
+    let (on, rs, relay) = unsafe { (*core::ptr::addr_of!(SERVING), &mut *core::ptr::addr_of_mut!(RSOCK), &mut *core::ptr::addr_of_mut!(RELAY)) };
+    let Some(up) = nic::uplink() else { return };
+    if !on {
+        return;
+    }
+    if rs.as_ref().is_none_or(|s| s.idx != up) {
+        let Some(Ok(h)) = nic::with(up, |i| i.link.udp_bind(RELAY_PORT)) else { return };
+        *rs = Some(Sock { idx: up, h });
+    }
+    let h = rs.as_ref().map(|s| s.h).expect("legato");
+    let relay = relay.get_or_insert_with(haiku_trama::relay::Relay::default);
+    let mut buf = [0u8; 2048];
+    while let Some((n, ip, port)) = nic::with(up, |n| n.link.udp_recv(h, &mut buf)).flatten() {
+        let src = u64::from(u32::from_be_bytes(ip)) << 16 | u64::from(port);
+        let now_min = (now_s() / 60) as u32;
+        for r in relay.serve(src, now_min, &buf[..n]) {
+            let _ = nic::with(up, |n| n.link.udp_send(h, ip, port, &r));
+        }
+    }
+}
+
+/// Prova in QEMU del servizio: serve per 100 s e dice quante buste sono in cassetta.
+pub fn serve_test() {
+    serve(true);
+    let t0 = ms();
+    while ms() - t0 < 100_000 {
+        nic::poll_all();
+        serve_tick();
+    }
+    puts("[trama] relay: buste in cassetta alla fine: ");
+    // SAFETY: un solo thread.
+    let w = unsafe { (*core::ptr::addr_of!(RELAY)).as_ref().map_or(0, |r| r.waiting()) };
+    put_dec(w as u32);
+    puts("\n");
+}
+
 pub fn send(ip: [u8; 4], port: u16, d: &[u8]) {
     if let Some((i, h)) = bind() {
         let _ = nic::with(i, |n| n.link.udp_send(h, ip, port, d));
@@ -55,6 +106,7 @@ pub fn tick() {
         return;
     }
     nic::poll_all();
+    serve_tick();
     for (ip, port, d) in haiku_desk::messaggi_dati::take_net_out() {
         send(ip, port, &d);
     }
