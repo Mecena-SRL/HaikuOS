@@ -495,6 +495,19 @@ fn main() {
         type_in(&mut d, "Oggi ho provato [[Benvenuto in Appunti]] #diario");
         d.key(Key::Enter, Mods::NONE);
         shot(&mut d, &dir, "appunti_diario");
+        type_in(&mut d, "/ta");
+        shot(&mut d, &dir, "appunti_slash");
+        d.key(Key::Esc, Mods::NONE);
+        let i = c.c.notes.iter().position(|n| n.0 == "Lavagna dei progetti").unwrap();
+        c.c.open(i);
+        let r = c.c.t.lines.len() - 1;
+        c.c.t.go(haiku_appunti::at(r, 0), false);
+        shot(&mut d, &dir, "appunti_lavagna");
+        c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | (-8i8 as u8 as u32));
+        shot(&mut d, &dir, "appunti_tabella");
+        c.c.key(haiku_appunti::K_CTRL | '.' as u32);
+        c.c.open(c.c.notes.iter().position(|n| n.0 == "Benvenuto in Appunti").unwrap());
+        shot(&mut d, &dir, "appunti_focus");
     }
     if want("password") {
         // Password (docs/password.md): voci d'esempio, Salute, modulo col generatore, Conferma.

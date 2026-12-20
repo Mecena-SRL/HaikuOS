@@ -315,7 +315,7 @@ impl Fs {
         fs.add(progetti, "main.rs", Kind::Code(MAIN_RS.into()), MAIN_RS.len() as u64, now - 8 * 1440);
         fs.add(progetti, "note.md", Kind::Text("# Note\n\nIl monolite fa solo quattro cose:\nconta, verifica, smista, concede.\n".into()), 92, now - 9 * 1440);
         // Appunti (docs/appunti.md): note Markdown d'esempio.
-        for (dir, n, t) in [(fs.docs, "Benvenuto in Appunti.md", APPUNTI_BENVENUTO), (progetti, "Progetto Alba.md", APPUNTI_ALBA)] {
+        for (dir, n, t) in [(fs.docs, "Benvenuto in Appunti.md", APPUNTI_BENVENUTO), (progetti, "Progetto Alba.md", APPUNTI_ALBA), (progetti, "Sito nuovo.md", APPUNTI_SITO), (progetti, "Mostra di primavera.md", APPUNTI_MOSTRA), (fs.docs, "Lavagna dei progetti.md", APPUNTI_BACHECA)] {
             fs.add(dir, n, Kind::Text(t.into()), t.len() as u64, now - 2 * 60);
         }
         fs.add(fs.downloads, "haiku-0.4.iso", Kind::Archive, 21_400_000, now - 26 * 60);
@@ -831,4 +831,7 @@ mod prune_tests {
 }
 
 const APPUNTI_BENVENUTO: &str = "# Benvenuto in Appunti\n\nOgni nota è un file **.md** tuo, in Documenti. Scrivi in Markdown e la pagina si forma mentre scrivi: solo la riga dove sei mostra i suoi *segni*.\n\nCollega le idee con due parentesi quadre: [[Progetto Alba]]. Se la nota non c'è, un clic la crea. Le #idee diventano etichette.\n\n## Da provare\n\n- [x] Aprire Appunti\n- [ ] Scrivere il Diario di oggi (Ctrl+D)\n- [ ] Cercare tra le note (Ctrl+K)\n\n> [!tip] Consiglio\n> Ctrl+Invio spunta il task della riga; Ctrl+/ mostra tutti i segni.\n\n| Tasto | Cosa fa |\n|---|---|\n| Ctrl N | Nuova nota |\n| Ctrl D | Diario di oggi |\n";
+const APPUNTI_SITO: &str = "---\nstato: fatto\nscadenza: 2026-12-10\ntags: [lavoro]\n---\n# Sito nuovo\n\nPagine pronte, manca solo la foto della squadra.\n\n- [x] Testi\n- [x] Colori\n";
+const APPUNTI_MOSTRA: &str = "---\nstato: da fare\nscadenza: 2027-03-21\ntags: [arte]\n---\n# Mostra di primavera\n\nTrenta stampe, la sala è quella grande.\n\n- [ ] Scegliere le foto\n- [ ] Cornici\n- [ ] Inviti\n";
+const APPUNTI_BACHECA: &str = "# Lavagna dei progetti\n\nLe viste leggono i campi in cima alle note: cambi lo stato di una nota e la carta si sposta da sola. Scrivi / per aggiungerne una.\n\n```view\nfrom: Progetti/\ngroup: stato\nshow: scadenza\nas: board\n```\n\n## In ordine di scadenza\n\n```view\nfrom: Progetti/\nsort: scadenza\nshow: stato, scadenza, tags\nas: table\n```\n";
 const APPUNTI_ALBA: &str = "---\nstato: in corso\nscadenza: 2027-01-15\ntags: [lavoro, haiku]\n---\n# Progetto Alba\n\nIl rilascio di gennaio dipende da tre cose. La prima è il ==prezzo==, la seconda è la prova sul telefono vecchio.\n\n- [x] Prezzi dei concorrenti\n- [ ] Prova sul telefono vecchio\n- [ ] Chiedere a Marta le immagini\n\n```rust\nfn prezzo(costo: u32) -> u32 { costo * 3 / 2 }\n```\n";

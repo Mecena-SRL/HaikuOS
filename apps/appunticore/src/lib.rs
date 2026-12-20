@@ -57,7 +57,28 @@ pub(crate) enum Hit {
     Link(String),
     NewNote,
     Back,
+    /// Voce del menu `/` (indice in `SLASH`).
+    Slash(usize),
 }
+
+/// Menu `/`: nome a schermo e testo da inserire (`\u{1}` = dove resta il cursore, `{oggi}` = data).
+pub const SLASH: [(&str, &str); 15] = [
+    ("Titolo", "# \u{1}"),
+    ("Sottotitolo", "## \u{1}"),
+    ("Task", "- [ ] \u{1}"),
+    ("Elenco puntato", "- \u{1}"),
+    ("Elenco numerato", "1. \u{1}"),
+    ("Citazione", "> \u{1}"),
+    ("Riquadro", "> [!tip] \u{1}\n> "),
+    ("Collegamento a una nota", "[[\u{1}]]"),
+    ("Tabella", "| \u{1} |  |\n|---|---|\n|  |  |"),
+    ("Vista a tabella", "```view\nfrom: \u{1}\nshow: name\nas: table\n```"),
+    ("Lavagna", "```view\nfrom: \u{1}\ngroup: stato\nas: board\n```"),
+    ("Codice", "```\n\u{1}\n```"),
+    ("Formula", "$$\n\u{1}\n$$"),
+    ("Linea", "---\n\u{1}"),
+    ("Data di oggi", "{oggi}\u{1}"),
+];
 
 pub struct Appunti {
     /// Note: percorso senza `.md` (cartelle con `/`) e testo. Lo carica e lo salva la scrivania.
@@ -88,6 +109,10 @@ pub struct Appunti {
     pub(crate) sel_list: usize,
     /// Versione, cursore e nota dell'ultimo inseguimento del cursore.
     pub(crate) followed: (u32, usize, usize, usize),
+    /// Modalità Focus: solo la pagina.
+    pub focus: bool,
+    /// Menu `/` aperto: dove sta la `/` e la voce scelta.
+    pub(crate) slash: Option<(Pos, usize)>,
 }
 
 impl Appunti {
@@ -112,6 +137,8 @@ impl Appunti {
             caret_y: None,
             sel_list: 0,
             followed: (u32::MAX, 0, 0, 0),
+            focus: false,
+            slash: None,
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -203,6 +230,7 @@ impl Appunti {
         self.scroll[1] = 0;
         self.page_note = true;
         self.searching = false;
+        self.slash = None;
         self.sync();
     }
 
@@ -362,6 +390,37 @@ impl Appunti {
         true
     }
 
+    /// Voci del menu `/` che rispondono a quanto scritto dopo la `/`.
+    pub fn slash_items(&self) -> Vec<usize> {
+        let Some((p, _)) = self.slash else { return Vec::new() };
+        let q: String = self.t.lines[p.row].chars().skip(p.col + 1).take(self.t.cur.col.saturating_sub(p.col + 1)).collect::<String>().to_lowercase();
+        (0..SLASH.len()).filter(|&i| SLASH[i].0.to_lowercase().split(' ').any(|w| w.starts_with(q.as_str()))).collect()
+    }
+
+    /// Mette la voce `k` del menu `/` al posto di `/parola`.
+    pub fn slash_put(&mut self, k: usize) {
+        let Some((p, _)) = self.slash.take() else { return };
+        let s = SLASH[k].1.replace("{oggi}", &self.today);
+        let (pre, _) = s.split_once('\u{1}').unwrap_or((&s, ""));
+        let (dr, dc) = (pre.matches('\n').count(), pre.rsplit('\n').next().map_or(0, |l| l.chars().count()));
+        self.t.replace_range(p, self.t.cur, &s.replace('\u{1}', ""));
+        self.t.go(at(p.row + dr, if dr == 0 { p.col } else { 0 } + dc), false);
+    }
+
+    /// Tasti col menu `/` aperto: frecce, Invio, Esc; il resto si scrive e filtra.
+    fn slash_key(&mut self, b: u32) -> Option<bool> {
+        let (p, sel) = self.slash?;
+        let items = self.slash_items();
+        match b {
+            K_UP => self.slash = Some((p, sel.saturating_sub(1))),
+            K_DOWN => self.slash = Some((p, (sel + 1).min(items.len().saturating_sub(1)))),
+            13 | 9 => self.slash_put(items[sel.min(items.len() - 1)]),
+            27 => self.slash = None,
+            _ => return None,
+        }
+        Some(true)
+    }
+
     // ---- tasti
 
     /// Un messaggio della scrivania: `None` se non lo usa, altrimenti se le note sono cambiate.
@@ -443,14 +502,35 @@ impl Appunti {
             }
             return true;
         }
+        if !ctrl {
+            if let Some(r) = self.slash_key(b) {
+                return r;
+            }
+        }
         match b {
+            _ if ctrl && ch == '.' => self.focus = !self.focus,
+            27 if self.focus => self.focus = false,
             _ if ctrl && ch == '/' => self.raw = !self.raw,
             13 if ctrl => return self.toggle_row(self.t.cur.row),
             27 if self.narrow() => self.page_note = false,
             27 if self.t.sel().is_none() => return false,
             13 if self.enter() => {}
             _ if self.cur.is_none() => return false,
-            _ => return self.t.key(k).is_some(),
+            _ => {
+                let before = self.t.cur;
+                let start = before.col == 0 || self.t.lines[before.row].chars().nth(before.col - 1) == Some(' ');
+                let used = self.t.key(k).is_some();
+                if b == '/' as u32 && !ctrl && start && self.slash.is_none() {
+                    self.slash = Some((before, 0));
+                } else if let Some((p, sel)) = self.slash {
+                    // Si chiude se il cursore esce dalla parola o nessuna voce risponde.
+                    let c = self.t.cur;
+                    let ok = c.row == p.row && c.col > p.col && self.t.lines[p.row].chars().nth(p.col) == Some('/');
+                    let n = self.slash_items().len();
+                    self.slash = (ok && n > 0).then_some((p, sel.min(n.saturating_sub(1))));
+                }
+                return used;
+            }
         }
         true
     }
@@ -464,6 +544,7 @@ impl Appunti {
             4 => self.raw = !self.raw,
             5 => return self.toggle_row(self.t.cur.row),
             6 => self.page_note = false,
+            7 => self.focus = !self.focus,
             10..=12 => return self.t.key(K_CTRL | ['z', 'y', 'a'][id as usize - 10] as u32).is_some(),
             _ => return false,
         }
@@ -476,6 +557,11 @@ impl Appunti {
         let hit = self.hits.iter().rev().find(|(r, h)| inside(r) && !matches!(h, Hit::Row(..))).or_else(|| self.hits.iter().rev().find(|(r, _)| inside(r)));
         let Some((rc, h)) = hit.cloned() else { return false };
         self.searching = false;
+        if let Hit::Slash(k) = h {
+            self.slash_put(k);
+            return true;
+        }
+        self.slash = None;
         match h {
             Hit::Filter(f) => {
                 self.searching = matches!(f, Filter::Search(_));
@@ -488,6 +574,7 @@ impl Appunti {
             Hit::Note(i) => self.open(i),
             Hit::NewNote => self.new_note(),
             Hit::Back => self.page_note = false,
+            Hit::Slash(_) => {}
             Hit::Task(row) => return self.toggle_row(row),
             Hit::Link(t) => self.follow(&t),
             Hit::Row(row, dx, size) => {

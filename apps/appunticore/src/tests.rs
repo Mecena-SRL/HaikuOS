@@ -123,3 +123,34 @@ fn ogni_nota_si_disegna() {
         a.paint(&mut o);
     }
 }
+
+#[test]
+fn menu_slash_viste_e_focus() {
+    let mut a = app(1000);
+    a.open(1);
+    a.t.go(a.t_end(), false);
+    typ(&mut a, "\n/la");
+    assert!(a.slash.is_some());
+    let items = a.slash_items();
+    assert_eq!(SLASH[items[0]].0, "Lavagna");
+    a.key(13);
+    assert!(a.slash.is_none());
+    assert!(a.notes[1].1.contains("```view\nfrom: \ngroup: stato\nas: board\n```"), "{}", a.notes[1].1);
+    // Il cursore resta dopo «from: ».
+    assert_eq!(a.t.lines[a.t.cur.row], "from: ");
+    // Una / in mezzo a una parola non apre niente; Esc lascia il testo.
+    typ(&mut a, "e/o");
+    assert!(a.slash.is_none());
+    // La vista disegna le carte: un clic apre la nota.
+    a.t.go(at(0, 0), false);
+    let mut o = Vec::new();
+    a.paint(&mut o);
+    assert!(a.hits.iter().any(|h| h.1 == Hit::Note(0)));
+    // Focus: niente elenco.
+    a.key(K_CTRL | '.' as u32);
+    assert!(a.focus);
+    a.paint(&mut o);
+    assert!(!a.hits.iter().any(|h| matches!(h.1, Hit::Today | Hit::NewNote)));
+    a.key(27);
+    assert!(!a.focus);
+}

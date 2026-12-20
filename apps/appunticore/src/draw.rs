@@ -1,7 +1,31 @@
 //! Disegno a comandi (formato di `desk/src/apps/iso.rs`) e dichiarazione.
 use super::*;
+use haiku_md::vault::{Layout, View};
 use haiku_md::{Block, Span, Val, BOLD, CELL, CODE, EMBED, ITALIC, LINK, MARK, MATH, STRIKE, TAG, WIKI};
-use haiku_testo::draw::{item, label, line, menu, nums, put_str, rect, verb};
+use haiku_testo::draw::{item, menu, nums, put_str, verb};
+
+// Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
+fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
+    if r[1] < 0 {
+        r[3] += r[1];
+        r[1] = 0;
+    }
+    haiku_testo::draw::rect(o, r, rad, c);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, st: u8, s: &str) {
+    if y >= 0 {
+        haiku_testo::draw::label(o, x, y, w, fs, c, st, s);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, s: &str) {
+    if y >= 0 {
+        haiku_testo::draw::line(o, x, y, fs, c, st, caret, s);
+    }
+}
 
 const WINDOW: u8 = 0;
 const TEXT: u8 = 1;
@@ -18,6 +42,9 @@ const GOOD: u8 = 19;
 const GOOD_SOFT: u8 = 22;
 
 fn circle(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
+    if y < r {
+        return;
+    }
     o.push(4);
     nums(o, &[x, y]);
     o.extend_from_slice(&[r.clamp(1, 255) as u8, c]);
@@ -104,7 +131,8 @@ impl Appunti {
                     let tw = self.width(&Piece { s: String::from(p.s.trim_end()), link: String::new(), ..p });
                     let ty = y + (lh - size * 5 / 4) / 2 + (size - p.size) / 2;
                     if p.bg != 255 {
-                        rect(o, [cx - 2, ty - 1, tw + 4, p.size * 5 / 4 + 2], 4, p.bg);
+                        let pill = if p.bg == PICK { (p.size * 5 / 8 + 1) as u8 } else { 4 };
+                        rect(o, [cx - 3, ty - 1, tw + 6, p.size * 5 / 4 + 2], pill, p.bg);
                     }
                     line(o, cx, ty, p.size.clamp(1, 255) as u8, p.c, p.st, u16::MAX, &p.s);
                     if strike {
@@ -204,8 +232,8 @@ impl Appunti {
         let (w, h, fs) = (m.w, m.h, m.fs.max(8));
         rect(o, [0, 0, w, h], 0, WINDOW);
         let narrow = self.narrow();
-        let side = if w >= 860 { fs * 14 } else { 0 };
-        let list = if narrow { if self.page_note && self.cur.is_some() { 0 } else { w } } else { fs * 19 };
+        let side = if w >= 860 && !self.focus { fs * 14 } else { 0 };
+        let list = if self.focus { 0 } else if narrow { if self.page_note && self.cur.is_some() { 0 } else { w } } else { fs * 19 };
         if side > 0 {
             self.side(o, [0, 0, side, h], fs);
         }
@@ -345,16 +373,20 @@ impl Appunti {
             return;
         };
         let narrow = self.narrow();
-        let colw = (r[2] - if narrow { 32 } else { 64 }).min(fs * 52);
+        let colw = (r[2] - if narrow { 32 } else { 64 }).min(fs * if self.focus { 44 } else { 52 });
         let x = r[0] + (r[2] - colw) / 2;
         let mut y = 20 - self.scroll[1];
-        if narrow {
+        if narrow && !self.focus {
             label(o, r[0] + 14, y, 0, (fs + 1) as u8, ACCENT, 1, "‹ Note");
             self.hits.push(([r[0], y - 8, fs * 7, fs * 2 + 8], Hit::Back));
             y += fs * 2 + 4;
         }
         let y0 = y;
-        user(o, x, y, colw, fs - 1, TEXT3, false, &format!("{} · {}", self.notes[ci].0.replace('/', " › "), self.status()));
+        if self.focus {
+            label(o, x, y, colw, (fs - 1) as u8, TEXT3, 0, "Focus · Esc per uscire");
+        } else {
+            user(o, x, y, colw, fs - 1, TEXT3, false, &format!("{} · {}", self.notes[ci].0.replace('/', " › "), self.status()));
+        }
         y += fs * 2 + 4;
         // Righe del sorgente: inizio di ogni riga in byte.
         let src = self.notes[ci].1.clone();
@@ -435,13 +467,17 @@ impl Appunti {
                     y = self.flow(o, &spans, x, y, colw, size, 0, TEXT, false) + 2;
                 }
                 BK::P => {
-                    if in_call {
-                        rect(o, [x, y, colw, body * 16 / 10 * (1 + b.text().len() as i32 / 80)], 0, GOOD_SOFT);
-                    }
                     let c = if b.quote > 0 && !in_call { TEXT2 } else { TEXT };
+                    let mark = o.len();
                     y = self.flow(o, &b.spans, x + qx + in_call as i32 * 8, y, colw - qx - 16 * in_call as i32, body, 32, c, false) + fs / 2;
+                    if in_call {
+                        // Il fondo va sotto il testo: si mette prima, a misura.
+                        let mut bg = Vec::new();
+                        rect(&mut bg, [x, top, colw, y - top], 0, GOOD_SOFT);
+                        o.splice(mark..mark, bg);
+                    }
                     if b.quote > 0 {
-                        rect(o, [x, top, 3, y - top - fs / 2], 1, if in_call { GOOD } else { SEP });
+                        rect(o, [x, top, 3, y - top - if in_call { 0 } else { fs / 2 }], 1, if in_call { GOOD } else { SEP });
                     }
                 }
                 BK::Item(d, n, task) => {
@@ -472,15 +508,23 @@ impl Appunti {
                     }
                     continue;
                 }
+                BK::Code(lang) if lang == "view" => y = self.view(o, &b.text(), x, y, colw, fs),
                 BK::Code(lang) => {
                     let text = b.text();
-                    let n = text.lines().count().max(1) as i32;
+                    // A capo per lettere: sul telefono il codice non esce dalla pagina.
+                    let m = self.t.m;
+                    let per = ((colw - 28) * m.fs.max(1) * 64 / (m.adv64.max(1) * (fs - 1))).max(8) as usize;
+                    let rows: Vec<String> = text.lines().flat_map(|l| {
+                        let c: Vec<char> = l.chars().collect();
+                        if c.is_empty() { alloc::vec![String::new()] } else { c.chunks(per).map(|p| p.iter().collect()).collect() }
+                    }).collect();
+                    let n = rows.len().max(1) as i32;
                     let lh = fs * 3 / 2;
                     rect(o, [x, y + 4, colw, n * lh + 20], 8, FIELD);
                     if !lang.is_empty() {
                         label(o, x + colw - 110, y + 10, 100, (fs - 3) as u8, TEXT3, 2 | 4 | 1, &lang.to_uppercase());
                     }
-                    for (k, l) in text.lines().enumerate() {
+                    for (k, l) in rows.iter().enumerate() {
                         let ly = y + 14 + k as i32 * lh;
                         if ly > -lh && ly < self.t.m.h {
                             line(o, x + 14, ly, (fs - 1) as u8, TEXT, 1, u16::MAX, l);
@@ -502,8 +546,18 @@ impl Appunti {
                     rect(o, [x, y, colw, rh], 0, GOOD_SOFT);
                     rect(o, [x, y, 3, rh], 1, GOOD);
                     let t = b.text();
-                    let head = if t.is_empty() { k.to_uppercase() } else { format!("{} · {}", k.to_uppercase(), t) };
-                    user(o, x + 16, y + (rh - fs * 5 / 4) / 2 + 2, colw - 24, fs - 1, GOOD, true, &head);
+                    let kind = match k.as_str() {
+                        "tip" | "hint" => "Consiglio",
+                        "warning" | "caution" | "danger" => "Attenzione",
+                        "important" => "Importante",
+                        "question" | "faq" => "Domanda",
+                        "todo" => "Da fare",
+                        "example" => "Esempio",
+                        "quote" => "Citazione",
+                        _ => "Nota",
+                    };
+                    let head = if t.is_empty() { kind } else { t.as_str() };
+                    user(o, x + fs + 12, y + (rh - fs * 5 / 4) / 2 + 2, colw - fs - 20, fs, GOOD, true, head);
                     y += rh;
                 }
                 BK::Row(head_row, al) => {
@@ -560,9 +614,234 @@ impl Appunti {
                 y += card[3] + 6;
             }
         }
+        self.slash_menu(o, x, colw, fs);
         self.doc_h = y + self.scroll[1] - y0 + fs * 4;
         let max = (self.doc_h - r[3] + y0).max(0);
         self.scroll[1] = self.scroll[1].min(max);
+    }
+
+    /// Valore di un campo in una cella: pillole per le liste, testo per il resto.
+    fn cell(&self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, v: Option<Val>, title: bool) {
+        match v {
+            Some(Val::List(l)) => {
+                let mut px = x;
+                for t in l {
+                    let tw = self.tw(0, fs - 2, true, &t) + 12;
+                    if px + tw > x + w {
+                        break;
+                    }
+                    rect(o, [px, y - 1, tw, fs + 4], (fs / 2 + 2) as u8, PICK);
+                    user(o, px + 6, y + 1, tw, fs - 2, ACCENT, true, &t);
+                    px += tw + 4;
+                }
+            }
+            Some(Val::Bool(b)) => {
+                circle(o, x + fs / 2, y + fs / 2 + 1, fs / 2, if b { ACCENT } else { TEXT3 });
+                circle(o, x + fs / 2, y + fs / 2 + 1, if b { 2 } else { fs / 2 - 2 }, WINDOW);
+            }
+            Some(v) => user(o, x, y, w, fs, if title { TEXT } else { TEXT2 }, title, &v.show()),
+            None => {}
+        }
+    }
+
+    /// Blocco ```view: le note che rispondono, a tabella, lavagna, elenco o galleria.
+    fn view(&mut self, o: &mut Vec<u8>, src: &str, x: i32, mut y: i32, w: i32, fs: i32) -> i32 {
+        let v = View::parse(src);
+        let groups = v.run(&self.vault);
+        let all: Vec<usize> = groups.iter().flat_map(|g| g.1.iter().copied()).collect();
+        let at_note = |s: &Self, i: usize| s.notes.iter().position(|n| n.0 == s.vault.notes[i].path).unwrap_or(i);
+        // Campi: quelli chiesti, o il nome e le prime proprietà che si trovano.
+        let mut cols = v.show.clone();
+        if cols.is_empty() {
+            for &i in &all {
+                for (k, _) in &self.vault.notes[i].note.props {
+                    if cols.len() < 3 && k != "tags" && *k != v.group && !cols.contains(k) {
+                        cols.push(k.clone());
+                    }
+                }
+            }
+        }
+        cols.retain(|c| c != "name" && c != "nome" && *c != v.group);
+        let what = if v.from.is_empty() { String::from("tutte le note") } else { String::from(v.from.trim_end_matches('/')) };
+        let kind = match v.layout {
+            Layout::Table => "Tabella",
+            Layout::Board => "Lavagna",
+            Layout::Gallery => "Galleria",
+            _ => "Elenco",
+        };
+        y += 6;
+        user(o, x, y, w, fs - 2, ACCENT, true, &format!("{} · {} · {} note", kind.to_uppercase(), what, all.len()).to_uppercase());
+        y += fs + 10;
+        if all.is_empty() {
+            rect(o, [x, y, w, fs * 3], 10, SIDEBAR);
+            label(o, x, y + fs - 2, w, fs as u8, TEXT3, 0, "Nessuna nota in questa vista");
+            return y + fs * 3 + fs;
+        }
+        let title = |s: &Self, i: usize| {
+            let e = &s.vault.notes[i];
+            let t = e.note.title();
+            if t.is_empty() { String::from(e.name()) } else { t }
+        };
+        let vh = self.t.m.h;
+        match v.layout {
+            Layout::Table => {
+                let rh = fs * 2 + 8;
+                cols.truncate((w / (fs * 6) - 2).max(0) as usize);
+                let n = cols.len() as i32 + 2;
+                let cw = w / n;
+                let name_w = w - cw * cols.len() as i32;
+                rect(o, [x, y, w, rh], 6, SIDEBAR);
+                label(o, x + 10, y + (rh - fs * 5 / 4) / 2, name_w - 20, fs as u8, TEXT2, 1 | 8, "Nome");
+                for (k, c) in cols.iter().enumerate() {
+                    let cx = x + name_w + k as i32 * cw;
+                    let mut h = String::from(c.as_str());
+                    if let Some(f) = h.get_mut(0..1) {
+                        f.make_ascii_uppercase();
+                    }
+                    user(o, cx + 10, y + (rh - fs * 5 / 4) / 2, cw - 20, fs, TEXT2, true, &h);
+                }
+                y += rh;
+                for (gi, g) in groups.iter().enumerate() {
+                    if !v.group.is_empty() {
+                        user(o, x + 10, y + 8, w, fs - 1, ACCENT, true, if g.0.is_empty() { "—" } else { &g.0 });
+                        y += fs + 14;
+                    }
+                    for &i in &g.1 {
+                        if y > -rh && y < vh {
+                            let ty = y + (rh - fs * 5 / 4) / 2;
+                            circle(o, x + 14, y + rh / 2, 3, [ACCENT, 17, GOOD, YELLOW][gi % 4]);
+                            user(o, x + 26, ty, name_w - 36, fs, TEXT, true, &title(self, i));
+                            for (k, c) in cols.iter().enumerate() {
+                                let f = self.vault.notes[i].field(c);
+                                self.cell(o, x + name_w + k as i32 * cw + 10, ty, cw - 20, fs, f, false);
+                            }
+                        }
+                        rect(o, [x, y + rh - 1, w, 1], 0, SEP);
+                        let j = at_note(self, i);
+                        self.hits.push(([x, y, w, rh], Hit::Note(j)));
+                        y += rh;
+                    }
+                }
+                y + fs
+            }
+            Layout::Board => {
+                let gap = 10;
+                let ng = groups.len() as i32;
+                // Colonne affiancate; se non entrano (telefono) una sotto l'altra.
+                let stack = (w - gap * (ng - 1)) / ng < fs * 10;
+                let cw = if stack { w } else { (w - gap * (ng - 1)) / ng };
+                                let mut bottom = y;
+                for (gi, g) in groups.iter().enumerate() {
+                    let cx = if stack { x } else { x + gi as i32 * (cw + gap) };
+                    let y = if stack && gi > 0 { bottom + gap } else { y };
+                    let mut cy = y + 8;
+                    let colr = [ACCENT, 17, GOOD, YELLOW][gi % 4];
+                    // Prima le carte (per sapere l'altezza), poi il fondo della colonna sotto.
+                    let mark = o.len();
+                    circle(o, cx + 16, cy + fs / 2 + 2, fs / 3 + 1, colr);
+                    user(o, cx + 28, cy, cw - 70, fs, TEXT, true, if g.0.is_empty() { "Senza valore" } else { &g.0 });
+                    label(o, cx + cw - 40, cy + 1, 30, (fs - 1) as u8, TEXT3, 2 | 4, &format!("{}", g.1.len()));
+                    cy += fs + 14;
+                    for &i in &g.1 {
+                        let e = &self.vault.notes[i];
+                        let tasks = e.note.tasks();
+                        let extra: Vec<Option<Val>> = cols.iter().map(|c| e.field(c)).filter(Option::is_some).collect();
+                        let ch = fs * 2 + 10 + extra.len() as i32 * (fs + 8) + if tasks.is_empty() { 0 } else { fs + 6 };
+                        let card = [cx + 8, cy, cw - 16, ch];
+                        rect(o, card, 10, SEP);
+                        rect(o, [card[0] + 1, cy + 1, card[2] - 2, ch - 2], 9, WINDOW);
+                        let t = title(self, i);
+                        user(o, cx + 20, cy + 10, cw - 40, fs, TEXT, true, &t);
+                        let mut ly = cy + fs * 2 + 6;
+                        for f in extra {
+                            self.cell(o, cx + 20, ly, cw - 40, fs - 1, f, false);
+                            ly += fs + 8;
+                        }
+                        if !tasks.is_empty() {
+                            let done = tasks.iter().filter(|t| t.1).count() as i32;
+                            let bw = cw - 40 - fs * 3;
+                            rect(o, [cx + 20, ly + fs / 2, bw, 4], 2, SEP);
+                            rect(o, [cx + 20, ly + fs / 2, (bw * done / tasks.len() as i32).max(4), 4], 2, if done == tasks.len() as i32 { GOOD } else { ACCENT });
+                            label(o, cx + cw - 20 - fs * 3, ly, fs * 3, (fs - 2) as u8, TEXT3, 2 | 4, &format!("{}/{}", done, tasks.len()));
+                        }
+                        let j = at_note(self, i);
+                        self.hits.push((card, Hit::Note(j)));
+                        cy += ch + 8;
+                    }
+                    let mut bg = Vec::new();
+                    rect(&mut bg, [cx, y, cw, cy - y + 4], 12, SIDEBAR);
+                    o.splice(mark..mark, bg);
+                    bottom = bottom.max(cy + 4);
+                }
+                bottom + fs
+            }
+            Layout::Gallery => {
+                let per = if w < fs * 30 { 2 } else { 3 };
+                let gap = 10;
+                let cw = (w - gap * (per - 1)) / per;
+                let ch = fs * 6;
+                for (k, &i) in all.iter().enumerate() {
+                    let (cx, cy) = (x + (k as i32 % per) * (cw + gap), y + (k as i32 / per) * (ch + gap));
+                    let card = [cx, cy, cw, ch];
+                    rect(o, card, 12, SIDEBAR);
+                    rect(o, [cx, cy, cw, 5], 2, [ACCENT, 17, GOOD, YELLOW][k % 4]);
+                    user(o, cx + 12, cy + 14, cw - 24, fs, TEXT, true, &title(self, i));
+                    let e = &self.vault.notes[i];
+                    let snip = e.note.blocks.iter().find(|b| matches!(b.kind, BK::P | BK::Item(..))).map(Block::text).unwrap_or_default();
+                    user(o, cx + 12, cy + fs * 2 + 12, cw - 24, fs - 1, TEXT2, false, &snip);
+                    if let Some(c) = cols.first() {
+                        let f = e.field(c);
+                        self.cell(o, cx + 12, cy + fs * 4 + 4, cw - 24, fs - 1, f, false);
+                    }
+                    let j = at_note(self, i);
+                    self.hits.push((card, Hit::Note(j)));
+                }
+                y + ((all.len() as i32 + per - 1) / per) * (ch + gap) + fs
+            }
+            _ => {
+                let rh = fs * 2 + 4;
+                for &i in &all {
+                    let ty = y + (rh - fs * 5 / 4) / 2;
+                    circle(o, x + 6, y + rh / 2, 3, ACCENT);
+                    user(o, x + 18, ty, w / 2, fs + 1, TEXT, false, &title(self, i));
+                    let f = cols.first().and_then(|c| self.vault.notes[i].field(c));
+                    if let Some(f) = f {
+                        label(o, x + w / 2, ty, w / 2, fs as u8, TEXT3, 2 | 4 | 8, &f.show());
+                    }
+                    let j = at_note(self, i);
+                    self.hits.push(([x, y, w, rh], Hit::Note(j)));
+                    y += rh;
+                }
+                y + fs
+            }
+        }
+    }
+
+    /// Menu `/` sotto il cursore.
+    fn slash_menu(&mut self, o: &mut Vec<u8>, x: i32, w: i32, fs: i32) {
+        let Some((_, sel)) = self.slash else { return };
+        let Some((cy, lh)) = self.caret_y else { return };
+        let items = self.slash_items();
+        let rh = fs * 2 + 4;
+        let show = items.len().min(8) as i32;
+        let mw = (fs * 18).min(w);
+        let h = show * rh + 12;
+        let vh = self.t.m.h;
+        let y = if cy + lh + h + 4 > vh && cy - h - 4 > 0 { cy - h - 4 } else { cy + lh + 4 };
+        let first = sel.saturating_sub(7);
+        rect(o, [x - 1, y - 1, mw + 2, h + 2], 12, SEP);
+        rect(o, [x, y, mw, h], 11, WINDOW);
+        for (k, &i) in items.iter().skip(first).take(8).enumerate() {
+            let ry = y + 6 + k as i32 * rh;
+            if first + k == sel {
+                rect(o, [x + 6, ry, mw - 12, rh], 8, PICK);
+            }
+            const SYM: [&str; 15] = ["#", "##", "[ ]", "-", "1.", ">", "[!]", "[[", "|", "|=|", "|||", "```", "$$", "---", "31"];
+            let ty = ry + (rh - fs * 5 / 4) / 2;
+            line(o, x + 16, ty + 1, (fs - 2) as u8, ACCENT, 1 | 4, u16::MAX, SYM[i]);
+            label(o, x + 16 + fs * 3, ty, 0, fs as u8, TEXT, (first + k == sel) as u8, SLASH[i].0);
+            self.hits.push(([x + 6, ry, mw - 12, rh], Hit::Slash(i)));
+        }
     }
 
     /// Dichiarazione: misure, ☰, verbi, riga in fondo.
@@ -578,6 +857,7 @@ impl Appunti {
         o.push(3);
         item(o, 5, note | task as u8, "Ctrl Invio", "Spunta il task");
         item(o, 4, note | (self.raw as u8) << 1, "Ctrl /", "Mostra i segni");
+        item(o, 7, note | (self.focus as u8) << 1, "Ctrl .", "Modalità Focus");
         menu(o, "Modifica");
         item(o, 10, note | !self.t.can_undo() as u8, "Ctrl Z", "Annulla");
         item(o, 11, note | !self.t.can_redo() as u8, "Ctrl Maiusc Z", "Ripeti");
