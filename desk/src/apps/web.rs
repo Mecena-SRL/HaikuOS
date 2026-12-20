@@ -62,6 +62,15 @@ const MAX_MARKS: usize = 40;
 const INK: u32 = 0xFF10_2139;
 const PAPER: u32 = 0xFFF7_EFE7;
 const TINTS: [u32; 3] = [INK, 0xFFDE_7B63, 0xFFEF_CE8C];
+
+/// Tessera di un sito: iniziale del nome (senza sottodominio), fondo e inchiostro fissi per sito.
+fn site_tile(site: &str) -> (String, u32, u32) {
+    let hash = site.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 4;
+    let bg = TINTS.get(hash as usize).copied().unwrap_or(0xFF2B_59E8);
+    let name = site.rsplit('.').nth(1).unwrap_or(site);
+    let ch = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    (ch, bg, if hash == 2 { INK } else { PAPER })
+}
 // Voci dei menu: fuori dai numeri del sistema (1-52, 900-999).
 const BACK: u16 = 1400;
 const FWD: u16 = 1401;
@@ -727,15 +736,11 @@ impl Web {
             let focused = self.kb == Some(i);
             // Tessera piena di colore, fisso per sito: grande iniziale, nome in basso.
             let site = host(&u);
-            let hash = site.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 4;
-            let bg = TINTS.get(hash as usize).copied().unwrap_or(th.accent);
-            let fg = if hash == 2 { INK } else { PAPER };
+            let (ch, bg, fg) = site_tile(site);
             p.rrect(c, 14, bg);
             if focused {
                 p.stroke(c.inset(-2), 16, 2, th.accent);
             }
-            let name = site.rsplit('.').nth(1).unwrap_or(site);
-            let ch: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
             let sz = h * 2 / 5;
             p.text_raw(c.x + 14, c.y + 8, sz, &ch, fade(fg, 150), Face::Ui, Weight::Bold);
             let mw = c.w - 28;
@@ -788,12 +793,9 @@ impl Web {
                 // Tessera piena col colore e l'iniziale del sito, poi nome e indirizzo.
                 let site = host(&row.url);
                 let k = rh - 16;
-                let hash = site.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 4;
-                let (bg, fg) = (TINTS.get(hash as usize).copied().unwrap_or(th.accent), if hash == 2 { INK } else { PAPER });
+                let (ch, bg, fg) = site_tile(site);
                 let tile = Rect::new(rr.x + 8, rr.y + 8, k, k);
                 p.rrect(tile, 10, bg);
-                let name = site.rsplit('.').nth(1).unwrap_or(site);
-                let ch: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
                 let cw = p.width_raw(k / 2, &ch, Face::Ui, Weight::Bold);
                 p.text_raw(tile.x + (k - cw) / 2, tile.y + k / 4 - 1, k / 2, &ch, fg, Face::Ui, Weight::Bold);
                 let (tx, ty) = (tile.r() + 14, rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8);
@@ -1264,6 +1266,11 @@ impl App for Web {
 
     fn has_toolbar(&self) -> bool {
         true
+    }
+
+    fn tile(&self) -> Option<(String, u32, u32)> {
+        let u = self.url();
+        (self.view() == View::Page && !u.starts_with("about:")).then(|| site_tile(host(u)))
     }
 
     fn head_tool(&self) -> bool {
