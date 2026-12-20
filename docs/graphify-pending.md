@@ -196,3 +196,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-20 web: pagina viva (Tab.js, data-hk, activate/type_text/submit_focus, moduli GET/POST)
 - 20/12 Messaggi: menu Carte e adesivi (ids 80-91, STICKERS, draw.rs tessera adesivo).
 - 20/12 Gruppi grandi: /togli membro con segreto e catene nuove (groups.rs remove_member, KTAG 'R').
+- 20/12 Messaggi: miniature salvate (desk messages.rs save_thumbs/load_thumbs).
