@@ -115,6 +115,8 @@ fn raccolta_e_viste() {
     assert_eq!(q.run(&v), [(String::new(), vec![0])]);
     let q = View::parse("where: tags has haiku/os and tasks > 0");
     assert_eq!(q.run(&v)[0].1, [0]);
+    let q = View::parse("from: #lavoro\ngroup: stato: da fare, In corso");
+    assert_eq!(q.run(&v), [("da fare".into(), vec![]), ("In corso".into(), vec![0]), ("fatto".into(), vec![1]), (String::new(), vec![2])]);
     let q = View::parse("sort: priorità");
     assert_eq!(q.run(&v)[0].1, [1, 0, 2]);
 }

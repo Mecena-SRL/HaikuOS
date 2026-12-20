@@ -147,6 +147,11 @@ contro i panici; compila per x86_64-unknown-none e aarch64-unknown-none):
 - rifiniture: etichette a pillola, riquadri tradotti («Consiglio», «Attenzione»…) col fondo a misura, il
   codice va a capo invece di uscire, quel che esce in alto si taglia invece di schiacciarsi sul bordo.
 
-Prossimi: spostare le carte della lavagna trascinandole (cambia il campo nel file), lavagna infinita
+**Carte da trascinare (20/12/2026)**: una carta della lavagna si prende e si lascia in un'altra colonna;
+la nota cambia il campo di `group` nella sua testata (`props::set`) e si salva. Un clic senza muoversi la
+apre. `group: stato: da fare, in corso, fatto` fissa le colonne (anche vuote) e il loro ordine. Il
+rilascio arriva all'app come `K_RELEASE` (`K_CLICK | K_ALT`).
+
+Prossimi: lavagna infinita
 (JSON Canvas), grafo; Anteprima e Biblioteca passano a `md`; formule nelle viste (da Griglia); cifratura
 per nota e Trama.

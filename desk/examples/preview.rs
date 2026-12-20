@@ -503,6 +503,18 @@ fn main() {
         let r = c.c.t.lines.len() - 1;
         c.c.t.go(haiku_appunti::at(r, 0), false);
         shot(&mut d, &dir, "appunti_lavagna");
+        if d.w >= 1000 {
+            // La carta «Progetto Alba» trascinata da «in corso» a «fatto».
+            use haiku_desk::input::Event;
+            d.pointer(730, 320);
+            d.event(Event::Button { left: true, right: false, middle: false });
+            for x in (740..=880).step_by(20) {
+                d.pointer(x, 330);
+            }
+            snap(&mut d, &dir, "appunti_trascina");
+            d.event(Event::Button { left: false, right: false, middle: false });
+            shot(&mut d, &dir, "appunti_spostata");
+        }
         c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | (-8i8 as u8 as u32));
         shot(&mut d, &dir, "appunti_tabella");
         c.c.key(haiku_appunti::K_CTRL | '.' as u32);

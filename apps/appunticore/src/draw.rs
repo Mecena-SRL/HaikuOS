@@ -731,6 +731,7 @@ impl Appunti {
                 let stack = (w - gap * (ng - 1)) / ng < fs * 10;
                 let cw = if stack { w } else { (w - gap * (ng - 1)) / ng };
                                 let mut bottom = y;
+                let mut float = None;
                 for (gi, g) in groups.iter().enumerate() {
                     let cx = if stack { x } else { x + gi as i32 * (cw + gap) };
                     let y = if stack && gi > 0 { bottom + gap } else { y };
@@ -748,6 +749,15 @@ impl Appunti {
                         let extra: Vec<Option<Val>> = cols.iter().map(|c| e.field(c)).filter(Option::is_some).collect();
                         let ch = fs * 2 + 10 + extra.len() as i32 * (fs + 8) + if tasks.is_empty() { 0 } else { fs + 6 };
                         let card = [cx + 8, cy, cw - 16, ch];
+                        let j = at_note(self, i);
+                        if self.grab.is_some_and(|g| g.moved && g.note == j) {
+                            // Il posto vuoto: la carta segue il puntatore.
+                            rect(o, card, 10, SEP);
+                            rect(o, [card[0] + 2, cy + 2, card[2] - 4, ch - 4], 9, SIDEBAR);
+                            float = Some((card[2], title(self, i)));
+                            cy += ch + 8;
+                            continue;
+                        }
                         rect(o, card, 10, SEP);
                         rect(o, [card[0] + 1, cy + 1, card[2] - 2, ch - 2], 9, WINDOW);
                         let t = title(self, i);
@@ -764,14 +774,24 @@ impl Appunti {
                             rect(o, [cx + 20, ly + fs / 2, (bw * done / tasks.len() as i32).max(4), 4], 2, if done == tasks.len() as i32 { GOOD } else { ACCENT });
                             label(o, cx + cw - 20 - fs * 3, ly, fs * 3, (fs - 2) as u8, TEXT3, 2 | 4, &format!("{}/{}", done, tasks.len()));
                         }
-                        let j = at_note(self, i);
-                        self.hits.push((card, Hit::Note(j)));
+                        self.hits.push((card, Hit::Card(j)));
                         cy += ch + 8;
                     }
+                    let colr_r = [cx, y, cw, cy - y + 4];
+                    // Colonna sotto la carta trascinata: si accende.
+                    let over = self.grab.is_some_and(|g| g.moved && g.at.0 >= cx && g.at.0 < cx + cw && g.at.1 >= y && g.at.1 < cy + 4);
                     let mut bg = Vec::new();
-                    rect(&mut bg, [cx, y, cw, cy - y + 4], 12, SIDEBAR);
+                    rect(&mut bg, colr_r, 12, if over { PICK } else { SIDEBAR });
                     o.splice(mark..mark, bg);
+                    self.hits.push((colr_r, Hit::Column(v.group.clone(), g.0.clone())));
                     bottom = bottom.max(cy + 4);
+                }
+                if let (Some((cw, t)), Some(g)) = (float, self.grab) {
+                    let r = [g.at.0 - cw / 2, g.at.1 - fs, cw, fs * 2 + 8];
+                    rect(o, [r[0] + 2, r[1] + 4, cw, r[3]], 10, SEP);
+                    rect(o, r, 10, ACCENT);
+                    rect(o, [r[0] + 2, r[1] + 2, cw - 4, r[3] - 4], 8, WINDOW);
+                    user(o, r[0] + 12, r[1] + 9, cw - 24, fs, TEXT, true, &t);
                 }
                 bottom + fs
             }

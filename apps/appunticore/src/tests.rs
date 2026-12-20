@@ -135,7 +135,7 @@ fn menu_slash_viste_e_focus() {
     assert_eq!(SLASH[items[0]].0, "Lavagna");
     a.key(13);
     assert!(a.slash.is_none());
-    assert!(a.notes[1].1.contains("```view\nfrom: \ngroup: stato\nas: board\n```"), "{}", a.notes[1].1);
+    assert!(a.notes[1].1.contains("```view\nfrom: \ngroup: stato: da fare, in corso, fatto\nas: board\n```"), "{}", a.notes[1].1);
     // Il cursore resta dopo «from: ».
     assert_eq!(a.t.lines[a.t.cur.row], "from: ");
     // Una / in mezzo a una parola non apre niente; Esc lascia il testo.
@@ -153,4 +153,31 @@ fn menu_slash_viste_e_focus() {
     assert!(!a.hits.iter().any(|h| matches!(h.1, Hit::Today | Hit::NewNote)));
     a.key(27);
     assert!(!a.focus);
+}
+
+#[test]
+fn carte_trascinate_cambiano_il_campo() {
+    let mut a = app(1000);
+    a.create("Mostra", "---\nstato: fatto\n---\n# Mostra\n");
+    a.create("Bacheca", "# Bacheca\n\n```view\ngroup: stato\nas: board\n```\n");
+    a.t.go(at(0, 0), false);
+    let mut o = Vec::new();
+    a.paint(&mut o);
+    let card = a.hits.iter().find(|h| h.1 == Hit::Card(0)).unwrap().0;
+    let col = a.hits.iter().find(|h| h.1 == Hit::Column("stato".into(), "fatto".into())).unwrap().0;
+    let (x, y) = (card[0] + 10, card[1] + 10);
+    let k = |x: i32, y: i32| (x as u32) << 12 | y as u32;
+    a.key(K_CLICK | k(x, y));
+    a.key(K_CLICK | K_SHIFT | k(col[0] + 20, col[1] + 20));
+    a.paint(&mut o);
+    a.key(K_RELEASE | k(col[0] + 20, col[1] + 20));
+    assert!(a.notes[0].1.starts_with("---\nstato: fatto\n"), "{}", a.notes[0].1);
+    assert!(a.changed.contains(&0));
+    assert_eq!(a.notes[a.cur.unwrap()].0, "Bacheca");
+    // Un clic senza muoversi apre la nota.
+    a.paint(&mut o);
+    let card = a.hits.iter().find(|h| h.1 == Hit::Card(0)).unwrap().0;
+    a.key(K_CLICK | k(card[0] + 10, card[1] + 10));
+    a.key(K_RELEASE | k(card[0] + 10, card[1] + 10));
+    assert_eq!(a.cur, Some(0));
 }

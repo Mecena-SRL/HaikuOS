@@ -164,6 +164,11 @@ impl App for Appunti {
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         self.click(x, y, true);
     }
+    fn up(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
+        self.send(haiku_appunti::K_RELEASE | x << 12 | y);
+        self.save(cx);
+    }
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
         self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
     }
