@@ -1419,6 +1419,46 @@ fn messaggi_tunnel_diretto_nella_finestra() {
 }
 
 #[test]
+fn messaggi_relay_put_e_get() {
+    use haiku_desk::messaggi_dati as d;
+    use haiku_messaggi::cifra::Cassaforte;
+    use haiku_messaggi::relayc::Relay;
+    let mut bob = haiku_desk::apps::messages::Messages::new();
+    bob.c.vault = Some(Cassaforte::new([2; 32]));
+    bob.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    let mut a = haiku_desk::apps::messages::Messages::new();
+    a.c.vault = Some(Cassaforte::new([1; 32]));
+    a.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    d::set_relay([10, 0, 0, 9], 4651);
+    let mut relay = Relay::default();
+    assert!(a.c.accept_invite(&bob.c.invite().unwrap(), "Bob"));
+    a.c.sel = a.c.chats.last().map(|c| c.id);
+    for ch in "dal relay".chars() {
+        a.send(ch as u32);
+    }
+    a.send(13);
+    let t = 1_000_000u64;
+    // Alice: busta in cassetta (il GET suo cade nel vuoto).
+    a.net(t);
+    for (_, _, dg) in d::take_net_out() {
+        relay.serve(1, (t / 60) as u32, &dg);
+    }
+    // Bob ritira.
+    bob.net(t);
+    for (_, _, dg) in d::take_net_out() {
+        for r in relay.serve(2, (t / 60) as u32, &dg) {
+            d::net_recv([10, 0, 0, 9], 4651, r);
+        }
+    }
+    bob.net(t);
+    let inbox = d::take_inbox();
+    assert_eq!(inbox.len(), 1);
+    assert!(bob.c.receive_wire(&haiku_messaggi::cifra::hex(&inbox[0])));
+    bob.c.accept();
+    assert!(bob.c.chats.iter().any(|c| c.msgs.last().is_some_and(|m| m.text == "dal relay")));
+}
+
+#[test]
 fn server_panel_users_and_services() {
     use haiku_desk::apps::server::Server;
     let mut s = Server::new();

@@ -72,6 +72,10 @@ impl Cassaforte {
     pub fn public(&self) -> Public {
         self.me.public()
     }
+    /// Richiesta firmata di ritiro dal relay (vale cinque minuti).
+    pub fn get_request(&self, now_min: u32) -> Vec<u8> {
+        self.me.get_request(now_min)
+    }
     /// Il mio indirizzo (64 lettere esadecimali): è questo che si dà agli altri, non un numero.
     pub fn address(&self) -> String {
         hex(&self.me.public().address())
