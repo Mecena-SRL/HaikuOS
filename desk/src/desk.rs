@@ -4720,6 +4720,16 @@ impl Desk {
             let full = Rect::new(0, 0, self.w, self.h);
             p.fill(full, rgba(0, a));
         }
+        // Fotocamera accesa: la disegna il sistema, sopra tutto, e nessuna app la copre.
+        if crate::apps::camera::accesa() {
+            let (th, t) = (self.th, crate::lang::tr("Fotocamera accesa"));
+            let fs = th.fs_small;
+            let r = Rect::new(0, if self.bar_visible() { th.bar_h } else { 0 } + 4, p.text_w(fs, t) + fs * 2 + 12, fs * 3 / 2 + 6);
+            let r = Rect::new(self.w - r.w - 6, r.y, r.w, r.h);
+            p.rrect(r, r.h / 2, rgba(0x000000, 200));
+            p.circle(r.x + 6 + fs / 2, r.cy(), fs / 3, th.seal);
+            p.text(r.x + 10 + fs, r.y + (r.h - fs * 5 / 4) / 2, fs, t, rgb(0xFFFFFF));
+        }
     }
 
     fn paint_desk_icons(&mut self, p: &mut Painter) {

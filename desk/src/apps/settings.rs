@@ -1019,7 +1019,7 @@ impl Settings {
             }
             Pane::Privacy => {
                 let rows: Vec<(usize, u32)> = (0..crate::apps::iso::PROGS.len())
-                    .flat_map(|i| (0..8).map(move |b| (i, 1u32 << b)))
+                    .flat_map(|i| (0..9).map(move |b| (i, 1u32 << b)))
                     .filter(|&(i, b)| crate::apps::iso::wants(i as u8) & b & !haiku_caps::Caps::FREE.bits() != 0)
                     .collect();
                 if rows.is_empty() {
