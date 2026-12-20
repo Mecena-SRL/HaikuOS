@@ -115,8 +115,9 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     let txt: String = c[s..i].iter().filter(|x| **x != '_').collect();
                     T::Num(txt.parse::<f64>().map_err(|_| alloc::format!("numero non valido: {txt}"))?)
                 }
-            } else if ch.is_alphabetic() || ch == '_' || ch == '$' {
+            } else if ch.is_alphabetic() || ch == '_' || ch == '$' || (ch == '#' && c.get(i + 1).is_some_and(|d| d.is_alphabetic() || *d == '_')) {
                 let s = i;
+                i += (ch == '#') as usize;
                 while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '$') {
                     i += 1;
                 }
