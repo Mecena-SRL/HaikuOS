@@ -290,6 +290,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::put_dec((crate::mem::heap_used() >> 20) as u32);
                 console::puts(" MB\n");
             }
+            crate::trama_net::tick();
             accounts_save(&mut d);
             server_save(&mut d);
             setup_save();

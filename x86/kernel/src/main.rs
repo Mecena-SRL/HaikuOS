@@ -43,6 +43,7 @@ mod nic;
 mod hotspot;
 mod rng;
 mod vpn;
+mod trama_net;
 mod usbnet;
 mod usbhid;
 mod bce;

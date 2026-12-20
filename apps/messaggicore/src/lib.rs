@@ -528,11 +528,16 @@ impl Messaggi {
 
     /// Un datagramma del tunnel (da chiunque): apre le buste arrivate e dà i datagrammi da rimandare.
     pub fn link_in(&mut self, now_ms: u64, dg: &[u8]) -> Vec<Vec<u8>> {
-        let Some((_, sends, blobs)) = self.vault.as_mut().and_then(|v| v.link_in_any(now_ms, dg)) else { return Vec::new() };
+        self.link_in_from(now_ms, dg).map(|x| x.1).unwrap_or_default()
+    }
+
+    /// Come `link_in`, e dice anche di chi era (indirizzo della persona).
+    pub fn link_in_from(&mut self, now_ms: u64, dg: &[u8]) -> Option<(String, Vec<Vec<u8>>)> {
+        let (peer, sends, blobs) = self.vault.as_mut().and_then(|v| v.link_in_any(now_ms, dg))?;
         for b in blobs {
             self.receive_wire(&b);
         }
-        sends
+        Some((peer, sends))
     }
 
     /// Ogni quanti minuti apro la finestra con questa chat.
