@@ -956,6 +956,14 @@ impl<S: Side> Testo<S> {
         true
     }
 
+    /// Appunti del sistema: se sono cambiati fuori (un'altra app, il vassoio), si incolla quello.
+    pub fn clip_in(&mut self, sys: &str) {
+        if self.clip != sys {
+            self.clip = sys.into();
+            self.clip_side = S::Cut::default();
+        }
+    }
+
     fn copy(&mut self) {
         if let Some((a, b)) = self.sel() {
             self.clip = self.get(a, b);

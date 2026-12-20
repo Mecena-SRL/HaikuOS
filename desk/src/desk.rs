@@ -347,6 +347,8 @@ pub struct Desk {
     pub cursor: Cursor,
     reqs: Vec<Req>,
     clip: String,
+    /// Vassoio (Super+V): le ultime 8 cose copiate, la più recente prima.
+    tray: Vec<String>,
     /// Promemoria delle app (`Ctx::memo`), per persona: righe `memo` dei tavoli.
     pub memo: String,
     /// Avvisi a tempo delle app (`Req::Alarms`): app, secondi di qui dal 2000, testo; righe
@@ -525,6 +527,7 @@ impl Desk {
             cursor: Cursor::Arrow,
             reqs: Vec::new(),
             clip: String::new(),
+            tray: Vec::new(),
             memo: String::new(),
             alarms: Vec::new(),
             frame_ms: 0,
@@ -884,6 +887,43 @@ impl Desk {
             self.mru.retain(|&x| x != id);
             self.scene_ok = false;
         }
+    }
+
+    /// Le ultime cose copiate, la più recente prima.
+    pub fn tray(&self) -> &[String] {
+        &self.tray
+    }
+
+    /// Vassoio degli appunti (Super+V): le ultime cose copiate; una scelta si incolla.
+    fn tray_menu(&mut self) {
+        let mut v = vec![MenuItem::new("Vassoio degli appunti", "Super V", 0).enabled(false)];
+        for (k, t) in self.tray.iter().enumerate() {
+            let one: String = t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(48).collect();
+            v.push(MenuItem::new(&one, if k == 0 { "Ctrl V" } else { "" }, 940 + k as u16));
+        }
+        if self.tray.is_empty() {
+            v.push(MenuItem::new("Ancora niente: Ctrl C copia", "", 0).enabled(false));
+        }
+        self.open_context(v, self.w / 2 - 160, self.h / 4, None);
+    }
+
+    /// Foglio dei tasti (Super+/): i tasti del sistema; una voce si può anche scegliere.
+    fn keys_sheet(&mut self) {
+        let v = vec![
+            MenuItem::new("Tasti del sistema", "Super /", 0).enabled(false),
+            MenuItem::new("Indice", "Super", 7).sym(Sym::Grid),
+            MenuItem::new("Tavoli", "Super Tab", 922).sym(Sym::Spaces),
+            MenuItem::new("Pannello rapido", "Super A", 930).sym(Sym::Sliders),
+            MenuItem::new("Avvisi e calendario", "Super N", 931).sym(Sym::Bell),
+            MenuItem::new("Vassoio degli appunti", "Super V", 932).sym(Sym::Paste),
+            MenuItem::new("File", "Super E", 933).sym(Sym::Folder),
+            MenuItem::new("Chiudi", "Alt F4", 950).sym(Sym::Close),
+            MenuItem::new("Cattura…", "Stamp", 8).sym(Sym::Photo),
+            MenuItem::new("Che cos'è?", "Maiusc F1", 939).sym(Sym::Info),
+            MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
+            MenuItem::new("Sistema", "Ctrl Alt Canc", 936).sym(Sym::Power),
+        ];
+        self.open_context(v, self.w / 2 - 160, self.h / 4, None);
     }
 
     /// Ctrl+Alt+Canc: schermata del sistema, che nessuna app riceve o imita (blocca, cambia
@@ -1478,6 +1518,12 @@ impl Desk {
     }
 
     fn process_reqs(&mut self) {
+        if !self.clip.is_empty() && self.tray.first() != Some(&self.clip) {
+            let c = self.clip.clone();
+            self.tray.retain(|t| *t != c);
+            self.tray.insert(0, c);
+            self.tray.truncate(8);
+        }
         while !self.reqs.is_empty() {
             let r = self.reqs.remove(0);
             match r {
@@ -2958,6 +3004,10 @@ impl Desk {
         if k == Key::Delete && m.ctrl && m.alt {
             return self.system_screen();
         }
+        // Alt+F4 chiude il foglio davanti, come ovunque (prima dell'app: F4 in File è il terminale).
+        if k == Key::F(4) && m.alt && !m.ctrl && !m.sup && self.overlay == Overlay::None {
+            return self.menu_action(950);
+        }
         // «Che cos'è?»: Maiusc+F1 lo accende o lo spegne, Esc lo annulla; un tasto chiude la spiegazione.
         if (k == Key::F(1) && m.shift && !m.ctrl && !m.alt) || (k == Key::Esc && self.aiuto.asking) {
             return self.ask();
@@ -3050,6 +3100,18 @@ impl Desk {
                 return;
             }
             Key::Char('d') if sup => return self.dock_click(DockItem::ShowDesk),
+            // Come Windows, KDE e GNOME (docs/analisi-ui-ux.md §3).
+            Key::Char('a') if sup => return self.show_overlay(Overlay::Control),
+            Key::Char('n') if sup => return self.show_overlay(Overlay::Notifications),
+            Key::Char('v') if sup => return self.menu_action(932),
+            Key::Char('/') | Key::Char('?') if sup => return self.menu_action(938),
+            Key::Char('e') if sup => return self.menu_action(933),
+            Key::Char(c @ '1'..='9') if sup => {
+                if let Some(&a) = self.pinned.get(c as usize - '1' as usize) {
+                    self.dock_click(DockItem::App(a));
+                }
+                return;
+            }
             Key::Char('l') if sup => return self.lock(),
             Key::Char('i') if sup => {
                 self.open(AppKind::Settings, None);
@@ -3258,6 +3320,10 @@ impl Desk {
                 MenuItem::new("Impostazioni di sistema…", "Super I", 2).sym(Sym::Sliders),
                 MenuItem::new("Indice", "Super", 7).sym(Sym::Grid),
                 MenuItem::new("Cattura…", "Stamp", 8).sym(Sym::Photo),
+                MenuItem::new("Pannello rapido", "Super A", 930).sym(Sym::Sliders),
+                MenuItem::new("Avvisi e calendario", "Super N", 931).sym(Sym::Bell),
+                MenuItem::new("Vassoio degli appunti", "Super V", 932).sym(Sym::Paste),
+                MenuItem::new("Foglio dei tasti", "Super /", 938).sym(Sym::Info),
                 MenuItem::sep(),
                 MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
                 MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()),
@@ -3719,6 +3785,23 @@ impl Desk {
             }
             922 => self.show_overlay(Overlay::Mission),
             923 => {}
+            930 => self.show_overlay(Overlay::Control),
+            931 => self.show_overlay(Overlay::Notifications),
+            932 => self.tray_menu(),
+            933 => {
+                self.open(AppKind::Files, None);
+            }
+            938 => self.keys_sheet(),
+            936 => self.system_screen(),
+            939 => self.ask(),
+            940..=947 => {
+                // Dal vassoio: torna in cima e si incolla nel foglio davanti (come Windows).
+                if let Some(t) = self.tray.get((id - 940) as usize).cloned() {
+                    self.clip = t;
+                    self.overlay = Overlay::None;
+                    self.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+                }
+            }
             980..=999 => {
                 let apps = self.switch_apps();
                 if let Some(&a) = apps.get((id - 980) as usize) {
