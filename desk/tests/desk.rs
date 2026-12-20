@@ -1314,8 +1314,12 @@ fn phone_and_tools_share_the_phone_logic() {
     assert_eq!(t.st.traccia().len(), 1);
 }
 
+/// Lo store di Messaggi è globale: le prove che lo usano vanno una alla volta.
+static MESSAGGI: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn messaggi_sms_dal_cuore_al_telefono() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
     use haiku_desk::app::App;
     use haiku_desk::apps::messages::Messages;
     let mut m = Messages::new();
@@ -1333,6 +1337,7 @@ fn messaggi_sms_dal_cuore_al_telefono() {
 
 #[test]
 fn messaggi_trama_si_accende_col_seme_e_si_salva() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
     use haiku_desk::messaggi_dati as d;
     d::set_random([7; 32]);
     let mut m = haiku_desk::apps::messages::Messages::new();
@@ -1348,6 +1353,7 @@ fn messaggi_trama_si_accende_col_seme_e_si_salva() {
 
 #[test]
 fn messaggi_trama_va_in_coda_per_il_relay() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
     use haiku_desk::app::App;
     use haiku_messaggi::{cifra::Cassaforte, Chan};
     let (me, bob) = (Cassaforte::new([1; 32]), Cassaforte::new([2; 32]));
@@ -1372,6 +1378,7 @@ fn messaggi_trama_va_in_coda_per_il_relay() {
 
 #[test]
 fn messaggi_tunnel_diretto_nella_finestra() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
     use haiku_desk::messaggi_dati as d;
     use haiku_messaggi::{cifra::Cassaforte, Messaggi, K_SYS};
     let mut bob = Messaggi::new();
@@ -1420,6 +1427,7 @@ fn messaggi_tunnel_diretto_nella_finestra() {
 
 #[test]
 fn messaggi_relay_put_e_get() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
     use haiku_desk::messaggi_dati as d;
     use haiku_messaggi::cifra::Cassaforte;
     use haiku_messaggi::relayc::Relay;
@@ -1456,6 +1464,67 @@ fn messaggi_relay_put_e_get() {
     assert!(bob.c.receive_wire(&haiku_messaggi::cifra::hex(&inbox[0])));
     bob.c.accept();
     assert!(bob.c.chats.iter().any(|c| c.msgs.last().is_some_and(|m| m.text == "dal relay")));
+}
+
+#[test]
+fn messaggi_fantasma_tre_nodi_e_relay() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::messaggi_dati as d;
+    use haiku_messaggi::cifra::{hex, Cassaforte};
+    use haiku_messaggi::relayc::Relay;
+    use haiku_messaggi::trama::fantasma::{peel, Peeled, CELL};
+    let ids: Vec<haiku_messaggi::trama::Identity> = (10..13u8).map(|i| haiku_messaggi::trama::Identity::new([i; 32])).collect();
+    d::load_nodes(&ids.iter().enumerate().map(|(i, n)| format!("{} 10.0.1.{}:4660\n", hex(&n.public().agree), i + 1)).collect::<String>());
+    d::set_relay([10, 0, 0, 9], 4651);
+    let mut bob = haiku_desk::apps::messages::Messages::new();
+    bob.c.vault = Some(Cassaforte::new([2; 32]));
+    bob.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    let mut a = haiku_desk::apps::messages::Messages::new();
+    a.c.vault = Some(Cassaforte::new([1; 32]));
+    a.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    a.c.ghost = true;
+    assert!(a.c.accept_invite(&bob.c.invite().unwrap(), "Bob"));
+    a.c.sel = a.c.chats.last().map(|c| c.id);
+    for ch in "senza traccia".chars() {
+        a.send(ch as u32);
+    }
+    a.send(13);
+    let t = 1_000_000u64;
+    a.net(t);
+    let mut relay = Relay::default();
+    let mut put = 0;
+    for (ip, port, cell) in d::take_net_out() {
+        if cell[0] == b'G' {
+            continue; // il ritiro va dritto al relay
+        }
+        assert_eq!((ip[..3].to_vec(), port), (vec![10, 0, 1], 4660), "la busta va a un nodo, non al relay");
+        assert_eq!(cell.len(), CELL);
+        // Passa dai tre nodi nell'ordine in cui la cella li chiede.
+        let mut cur = cell;
+        let mut at = ip[3] as usize - 1;
+        loop {
+            match peel(&ids[at], &cur, &[at as u8; 32]).unwrap() {
+                Peeled::Forward { next, cell } => (cur, at) = (cell, next.0[3] as usize - 1),
+                Peeled::Deliver(p) => {
+                    assert_eq!(p[..6], [10, 0, 0, 9, 0x2b, 0x12]);
+                    relay.serve(1, (t / 60) as u32, &p[6..]);
+                    put += 1;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(put > 0);
+    bob.net(t);
+    for (_, _, dg) in d::take_net_out() {
+        for r in relay.serve(2, (t / 60) as u32, &dg) {
+            d::net_recv([10, 0, 0, 9], 4651, r);
+        }
+    }
+    bob.net(t);
+    let inbox = d::take_inbox();
+    assert_eq!(inbox.len(), 1);
+    assert!(bob.c.receive_wire(&hex(&inbox[0])));
 }
 
 #[test]

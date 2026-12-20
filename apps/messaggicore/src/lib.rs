@@ -10,6 +10,7 @@ extern crate alloc;
 pub mod cifra;
 pub mod draw;
 pub mod relayc;
+pub use haiku_trama as trama;
 
 /// Gli intervalli ammessi per le finestre (minuti).
 pub fn finestre_intervalli() -> &'static [u32] {
@@ -139,6 +140,8 @@ pub struct Messaggi {
     pub sfondo: bool,
     /// Ogni quanti minuti si apre la finestra di Trama (1, 5, 10, 15, 30, 60), per tutti.
     pub sync_min: u32,
+    /// Modo Fantasma: le buste al relay passano da tre nodi (nessuno vede chi scrive a chi).
+    pub ghost: bool,
     pub m: Metrics,
     /// Adesso, in minuti dal 1° gennaio 2000.
     pub now: u32,
@@ -220,6 +223,7 @@ impl Messaggi {
             style: Style::default(),
             sfondo: true,
             sync_min: 10,
+            ghost: false,
             m: Metrics::default(),
             now: 0,
             sel: None,
@@ -800,6 +804,7 @@ impl Messaggi {
             }
             51 => self.sfondo ^= true,
             70 => self.sync_min = next_interval(self.sync_min),
+            72 => self.ghost = !self.ghost,
             71 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.window = if c.window == 0 { 5 } else if c.window >= 60 { 0 } else { next_interval(c.window) }),
             60 => self.accept(),
             61 => self.refuse(),
@@ -834,7 +839,7 @@ impl Messaggi {
     fn save_chats(&self) -> String {
         let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
         let st = |s: &Style| format!("{}\t{}\t{}\t{}", KINDS.iter().position(|k| k.0 == s.kind).unwrap_or(0), s.radius, s.tail as u8, s.time as u8);
-        let mut o = format!("S\t{}\t{}\t{}\n", st(&self.style), self.sfondo as u8, self.sync_min);
+        let mut o = format!("S\t{}\t{}\t{}\t{}\n", st(&self.style), self.sfondo as u8, self.sync_min, self.ghost as u8);
         for (a, t) in &self.requests {
             o += &format!("Q\t{a}\t{}\n", esc(t));
         }
@@ -879,6 +884,7 @@ impl Messaggi {
                     self.style = style(&f[1..]).unwrap_or_default();
                     self.sfondo = f.get(5) != Some(&"0");
                     self.sync_min = f.get(6).and_then(|s| s.parse().ok()).map_or(10, haiku_trama::finestre::clamp);
+                    self.ghost = f.get(7) == Some(&"1");
                 }
                 ["F", n] => self.folders.push(unesc(n)),
                 ["Q", a, t] => self.requests.push(((*a).into(), unesc(t))),

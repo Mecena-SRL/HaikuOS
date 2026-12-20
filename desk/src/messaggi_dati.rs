@@ -25,12 +25,14 @@ struct Store {
     /// Intervallo delle finestre: quello in uso (Messaggi lo pubblica) e quello chiesto dalle Impostazioni.
     sync: u32,
     sync_req: Option<u32>,
+    /// Nodi Fantasma: chiave di accordo e indirizzo.
+    nodes: Vec<([u8; 32], ([u8; 4], u16))>,
 }
 
 /// (indirizzo IPv4, porta, dati)
 pub type Dgram = ([u8; 4], u16, Vec<u8>);
 
-static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new(), share: None, relay: None, sync: 0, sync_req: None };
+static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new(), share: None, relay: None, sync: 0, sync_req: None, nodes: Vec::new() };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -174,4 +176,20 @@ pub fn request_sync(m: u32) {
 
 pub fn take_sync_req() -> Option<u32> {
     store().sync_req.take()
+}
+
+/// Nodi Fantasma da un testo: righe «chiave-esadecimale a.b.c.d:porta».
+pub fn load_nodes(text: &str) {
+    let n = text
+        .lines()
+        .filter_map(|l| {
+            let (k, e) = l.split_once(' ')?;
+            Some((haiku_messaggi::cifra::unhex(k)?.try_into().ok()?, parse_endpoint(e.trim())?))
+        })
+        .collect();
+    store().nodes = n;
+}
+
+pub fn nodes() -> &'static [([u8; 32], ([u8; 4], u16))] {
+    &store().nodes
 }

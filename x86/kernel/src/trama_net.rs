@@ -98,37 +98,34 @@ pub fn test() {
         }
         m.send(13);
     };
+    // Il relay vero sta sull'host (trama/examples/relay.rs, porta 4651).
+    dati::set_relay([10, 0, 2, 2], 4651);
     say(&mut m, "primo");
-    let ob = dati::take_outbox();
-    puts("[trama] buste in uscita: ");
-    put_dec(ob.len() as u32);
-    puts(" ");
+    puts("[trama] primo messaggio in cassetta: ");
     puts(&m.c.note);
     puts("\n");
-    for (_, blob) in ob {
-        for p in haiku_trama::frag::split(1, &blob) {
-            send(ip, port, &[b"T".as_slice(), &p].concat());
-        }
-    }
-    // Risposta di Bob (busta cifrata «dal relay»).
+    // Alice lascia la busta nella cassetta di Bob e ritira ogni 30 s; Bob risponde dal relay.
     let t0 = ms();
     let mut got = false;
-    let mut re = haiku_trama::frag::Reasm::default();
-    while ms() - t0 < 15_000 && !got {
+    while ms() - t0 < 120_000 && !got {
         nic::poll_all();
-        while let Some((_, _, d)) = recv() {
-            if d.first() == Some(&b'T') {
-                if let Some(blob) = re.push(&d[1..]) {
-                    got |= m.c.receive_wire(&hex(&blob));
-                }
-            }
+        m.net(now_s());
+        for (ip, port, d) in dati::take_net_out() {
+            send(ip, port, &d);
+        }
+        while let Some((ip, port, d)) = recv() {
+            dati::net_recv(ip, port, d);
+        }
+        m.net(now_s());
+        for blob in dati::take_inbox() {
+            got |= m.c.receive_wire(&hex(&blob));
         }
     }
     if !got {
-        puts("[trama] nessuna risposta di Bob\n");
+        puts("[trama] nessuna risposta di Bob dal relay\n");
         return;
     }
-    puts("[ok] trama: primo incontro, Bob ha risposto con una busta cifrata\n");
+    puts("[ok] trama: primo incontro dal relay vero, Bob ha risposto con una busta cifrata\n");
     m.c.seen_at(&bb, "10.0.2.2:4650", 1);
     say(&mut m, "ciao diretto");
     puts("[trama] in attesa: ");
@@ -154,13 +151,13 @@ pub fn test() {
             send(ip, port, &d);
         }
         while let Some((ip, port, d)) = recv() {
-            if d.first() != Some(&b'T') {
-                puts("[trama] ricevuto datagramma tipo ");
-                put_dec(d[0] as u32);
-                puts("\n");
+            puts("[trama] ricevuto datagramma tipo ");
+            put_dec(d[0] as u32);
+            puts("\n");
+            if (ip, port) != ([10, 0, 2, 2], 4651) {
                 dgs += 1;
-                dati::net_recv(ip, port, d);
             }
+            dati::net_recv(ip, port, d);
         }
     }
     m.net(now_s());

@@ -359,6 +359,7 @@ impl Messaggi {
         item(o, 49, 0, "", "Dove sta l'ora");
         item(o, 50, none, "", "Torna allo stile di tutti");
         item(o, 70, 0, "", &format!("Trama si sincronizza ogni {} min", self.sync_min));
+        item(o, 72, 0, "", if self.ghost { "Modo Fantasma: spegni" } else { "Modo Fantasma: accendi (3 nodi)" });
         item(o, 71, none, "", "Finestra di questa chat: cambia");
         item(o, 51, 0, "", if self.sfondo { "Sfondo: spegni" } else { "Sfondo: accendi" });
         if self.narrow() && self.page && self.cur().is_some() {

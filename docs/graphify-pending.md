@@ -1,7 +1,6 @@
 # Da aggiornare in Graphify
 
 Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò che va riportato quando è accessibile.
-
 - PR #222: `docs/hardware-compatibility.md` (piano per classe hardware).
 - PR #223: `x86/kernel/src/pci.rs` (enumerazione PCI bus 0).
 - Ramo corrente: `x86/kernel/src/ahci.rs` (rilevamento porte AHCI, solo lettura registri), `scripts/test-qemu.sh` (disco SATA di prova in QEMU).
@@ -165,6 +164,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - browser desk: cookie/HSTS/cache accesi, menu Protezione con script e cookie
 - PR fotocamera (programma): `apps/fotocameracore` (`haiku-fotocamera`: `formati.rs` Contenitore/Video/Audio/Capacita/Impostazioni::aggiusta, `wav.rs`, `Fotocamera` Ripresa/Big6/Fn/Menu, `draw.rs`), `desk/src/apps/camera.rs` (`AppKind::Camera`, file in Immagini/Fotocamera), colori 23-33 in `iso::paint_icons`.
 - PR fantasma-registro: `trama::fantasma` (cipolla a 3 salti `wrap`/`peel`), `trama::merkle` (registro di trasparenza: radice, prova, `Log::root_at`), `trama/examples/relay.rs` (relay UDP), pannello «Messaggi» nelle Impostazioni (`Pane::Messages`, ids 200-205, `messaggi_dati::{sync,request_sync}`); prove `fantasma_tre_salti`, `registro_di_trasparenza`.
+- PR relay-qemu-fantasma: prova QEMU con relay vero (`trama/examples/relay.rs` porta 4651, `peer.rs` ritira/risponde dal relay), `trama::fantasma` a celle fisse (`CELL`, `wrap`/`peel`, riempimento casuale), `Cassaforte::ghost`, `Messaggi::ghost` (☰ 72, salvato), `messaggi_dati::{load_nodes,nodes}`, kernel legge `/Library/MessagesNodes`, `trama/examples/nodo.rs`; prova desk `messaggi_fantasma_tre_nodi_e_relay` (+ mutex sulle prove messaggi_*, lo store è globale).
 - PR webcam UVC: `uvc/` (`haiku-uvc`: `camera`, `Modo`, `Alt`, `probe`/`accordo`, `Controllo`, `Flusso`, `yuy2_rgb`), `x86/kernel/src/uvc.rs` (`Cam::start/stop/event/frame`), `xhci::endpoints` + `TRB_ISOCH`/`SIA`, `usbhid` tiene le camere (`cam_on/cam_frame/cam_fps`), `desk::apps::camera::Sorgente` (mirino vivo, `Fotocamera::vivo/vista`).
 - PR scatto vero: con la webcam `Evento::Foto` salva il fotogramma del mirino in `fs.captures` (Kind::Image con `cap`).
 - PR permesso fotocamera: `Caps::CAMERA` (1<<8, `all` = 0x1ff), `perms::NAMES` 9, Privacy 0..9, `apps::camera::accesa` + pillola in `Desk::paint`, scena `webcam` in preview.
