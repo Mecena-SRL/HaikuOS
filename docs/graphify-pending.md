@@ -159,3 +159,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR volti tappa 1: `prisma::face` (cascata di Haar, face.bin), `importa::find_faces`, raccolta Persone, ☰ Cerca i volti (id 409).
 - browser JS+DOM: web/src/js/dom.rs, Browser::scripts/console
 - browser Lettura/private/route: web/src/reader.rs, Tab::reader/private/route, Connector::connect_via
+- browser desk: web.rs Lettura (Ctrl Alt R), scheda privata (Ctrl Maiusc N), menu Protezione
