@@ -175,6 +175,10 @@ pub struct Fotocamera {
     /// Zone toccabili dell'ultimo disegno: rettangolo e tasto da mandare.
     hits: Vec<([i32; 4], u32)>,
     pub dirty: bool,
+    /// Sensore vero: la scena finta non si disegna e chi ospita mette l'immagine in `vista`.
+    pub vivo: bool,
+    /// Rettangolo dell'immagine nell'ultimo disegno (x, y, w, h).
+    pub vista: [i32; 4],
 }
 
 impl Fotocamera {
@@ -185,7 +189,7 @@ impl Fotocamera {
         for (i, v) in idx.iter_mut().enumerate() {
             *v = [Fps, Otturatore, Ei, Nd, Bianco, Look, Tempo, Ev, Fuoco, Formato, Peaking, Falsi, Onda, Zebra, Cornice, Griglia, Livella, Timer, Raffica][i].base();
         }
-        Fotocamera { m: Metrics::default(), modo: Modo::Foto, pro: false, pag: Pagina::Ripresa, cur: 0, lista: None, scheda: 0, nelle_voci: false, voce: 0, imp, cap, posizione: false, idx, ora: 0, rec: None, n: 0, nota: String::new(), eventi: Vec::new(), hits: Vec::new(), dirty: false }
+        Fotocamera { m: Metrics::default(), modo: Modo::Foto, pro: false, pag: Pagina::Ripresa, cur: 0, lista: None, scheda: 0, nelle_voci: false, voce: 0, imp, cap, posizione: false, idx, ora: 0, rec: None, n: 0, nota: String::new(), eventi: Vec::new(), hits: Vec::new(), dirty: false, vivo: false, vista: [0; 4] }
     }
 
     pub fn big6(&self) -> [Misura; 6] {

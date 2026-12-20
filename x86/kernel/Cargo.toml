@@ -52,6 +52,8 @@ haiku-nvgr = { path = "../../nvgr" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
+haiku-uvc = { path = "../../uvc" }
+prisma = { path = "../../prisma" }
 
 [features]
 # Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).

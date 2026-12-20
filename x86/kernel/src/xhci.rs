@@ -23,6 +23,9 @@ pub const EP_RING: [usize; 2] = [0x2000, 0x3000];
 pub const RING: usize = 256;
 
 pub const TRB_NORMAL: u32 = 1;
+/// Trasferimento isocrono (webcam, `uvc.rs`): con `SIA` parte al primo intervallo libero.
+pub const TRB_ISOCH: u32 = 5;
+pub const SIA: u32 = 1 << 31;
 const TRB_SETUP: u32 = 2;
 const TRB_DATA: u32 = 3;
 const TRB_STATUS: u32 = 4;
@@ -429,29 +432,43 @@ impl Hc {
     /// Configurazione `n` intera (descrittori). `None` se non arriva.
     pub fn config_desc(&mut self, d: &mut Dev, n: u8) -> Option<usize> {
         self.control(d, 0x80, 6, 0x0200 | n as u16, 0, 9)?;
-        let total = u16::from_le_bytes([self.ctrl_buf(4)[2], self.ctrl_buf(4)[3]]).clamp(9, 1024);
+        let total = u16::from_le_bytes([self.ctrl_buf(4)[2], self.ctrl_buf(4)[3]]).clamp(9, 4096);
         self.control(d, 0x80, 6, 0x0200 | n as u16, 0, total).map(|got| got.min(total as usize))
     }
 
     /// Attiva gli endpoint `eps` = (indirizzo, tipo xHCI, pacchetto max, intervallo, anello) e la
-    /// configurazione `config`. Tipi: 2 bulk OUT, 3 interrupt OUT, 6 bulk IN, 7 interrupt IN.
+    /// configurazione `config`. Tipi: 2 bulk OUT, 3 interrupt OUT, 5 isocrono IN, 6 bulk IN, 7 interrupt IN.
     pub fn configure(&mut self, d: &mut Dev, config: u8, eps: &[(u8, u32, u32, u32, u64)]) -> bool {
+        self.endpoints(d, eps, &[]) && self.control(d, 0x00, 9, config as u16, 0, 0).is_some()
+    }
+
+    /// Aggiunge gli endpoint `add` e toglie quelli in `drop` (indirizzi), senza toccare la
+    /// configurazione: per le impostazioni alternative (webcam). Il pacchetto max è quello del
+    /// descrittore: i bit 11-12 sono le transazioni in più per micro-frame (isocrono high speed).
+    pub fn endpoints(&mut self, d: &mut Dev, add: &[(u8, u32, u32, u32, u64)], drop: &[u8]) -> bool {
         let dci = |addr: u8| 2 * (addr & 0xF) as u32 + (addr >> 7) as u32;
         self.clear_in_ctx();
-        let add = eps.iter().fold(1u32, |m, e| m | 1 << dci(e.0));
-        let last = eps.iter().map(|e| dci(e.0)).max().unwrap_or(1);
-        self.in_ctx(0, [0, add, 0, 0, 0, 0, 0, 0]);
-        // Slot: copia dal contesto di uscita, con più voci.
+        let a = add.iter().fold(1u32, |m, e| m | 1 << dci(e.0));
+        let dr = drop.iter().fold(0u32, |m, &e| m | 1 << dci(e));
+        self.in_ctx(0, [dr, a, 0, 0, 0, 0, 0, 0]);
+        // Slot: copia dal contesto di uscita, con le voci che servono.
         let slot0 = unsafe { read_volatile(d.at(0) as *const u32) };
         let slot1 = unsafe { read_volatile((d.at(0) + 4) as *const u32) };
+        let last = add.iter().map(|e| dci(e.0)).max().unwrap_or(1).max(slot0 >> 27);
         self.in_ctx(1, [(slot0 & !(0x1F << 27)) | last << 27, slot1, 0, 0, 0, 0, 0, 0]);
-        for &(addr, kind, mps, interval, ring) in eps {
-            let avg = if kind & 3 == 3 { 8 | mps << 16 } else { 1024 };
+        for &(addr, kind, w, interval, ring) in add {
+            let (mps, burst) = (w & 0x7FF, w >> 11 & 3);
+            let iso = kind & 3 == 1;
+            let avg = match kind & 3 {
+                3 => 8 | mps << 16,
+                1 => 3072 | mps * (burst + 1) << 16,
+                _ => 1024,
+            };
+            let cerr = if iso { 0 } else { 3 };
             let deq = ring | 1;
-            self.in_ctx(1 + dci(addr) as usize, [interval << 16, 3 << 1 | kind << 3 | mps << 16, deq as u32, (deq >> 32) as u32, avg, 0, 0, 0]);
+            self.in_ctx(1 + dci(addr) as usize, [interval << 16, cerr << 1 | kind << 3 | burst << 8 | mps << 16, deq as u32, (deq >> 32) as u32, avg, 0, 0, 0]);
         }
         self.command(self.at(IN_CTX) as u64, TRB_CONFIGURE << 10 | (d.slot as u32) << 24).is_some()
-            && self.control(d, 0x00, 9, config as u16, 0, 0).is_some()
     }
 }
 

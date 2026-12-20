@@ -1,20 +1,43 @@
 //! Fotocamera (docs/fotocamera.md): lo stesso cuore delle altre forme (`haiku_fotocamera`,
 //! `apps/fotocameracore`), disegnato a comandi (`iso::paint_cmds`). Qui il sensore è finto: le foto
 //! e i video vanno in Immagini › Fotocamera come file della scrivania, e Foto li trova subito.
-//! Le capacità sono quelle di un telefono moderno finché un driver non dice le sue.
+//! Le capacità sono quelle di un telefono moderno finché un driver non dice le sue: con una
+//! webcam (`set_sorgente`, il kernel col driver UVC) il mirino è vivo e i fotogrammi sono i suoi.
 use super::iso;
 use crate::app::*;
 use crate::art::Scene;
 use crate::fs::{Fs, Kind};
 use crate::geom::*;
 use crate::input::{Key, Mods};
-use crate::paint::Painter;
+use crate::paint::{Bitmap, Painter};
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_fotocamera::{formati::Capacita, Evento, Fotocamera, K_CLICK, K_MENU, K_SYS};
+use haiku_fotocamera::{formati::{Capacita, RISOLUZIONI}, Evento, Fotocamera, K_CLICK, K_MENU, K_SYS};
+
+/// Una camera vera dal kernel: accende o spegne il flusso (vero se c'è), l'ultimo fotogramma
+/// (larghezza, altezza, pixel) e i fotogrammi massimi a una misura.
+#[derive(Clone, Copy)]
+pub struct Sorgente {
+    pub accendi: fn(bool) -> bool,
+    pub frame: fn() -> Option<(u16, u16, Vec<u32>)>,
+    pub fps: fn(u16, u16) -> u32,
+}
+
+static mut SORGENTE: Option<Sorgente> = None;
+
+/// Dal kernel, prima della scrivania (un solo thread).
+pub fn set_sorgente(s: Sorgente) {
+    // SAFETY: scritto una volta all'avvio, prima che la scrivania legga.
+    unsafe { SORGENTE = Some(s) };
+}
+fn sorgente() -> Option<Sorgente> {
+    // SAFETY: vedi `set_sorgente`.
+    unsafe { *core::ptr::addr_of!(SORGENTE) }
+}
 
 pub struct Camera {
     pub c: Fotocamera,
+    vivo: Option<Bitmap>,
     at: (i32, i32),
     sent: (Rect, i32),
     buf: Vec<u8>,
@@ -23,7 +46,18 @@ pub struct Camera {
 
 impl Camera {
     pub fn new() -> Camera {
-        Camera { c: Fotocamera::new(Capacita::TELEFONO), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() }
+        let mut c = Fotocamera::new(Capacita::TELEFONO);
+        let vivo = sorgente().filter(|s| (s.accendi)(true)).map(|s| {
+            // Capacità della webcam: le sue misure e i suoi fotogrammi, codifica in software (HKV).
+            let mut cap = Capacita::PROGRAMMA;
+            for (f, &(w, h)) in cap.fps_max.iter_mut().zip(RISOLUZIONI.iter()) {
+                *f = (s.fps)(w, h).min(240) as u16;
+            }
+            c = Fotocamera::new(cap);
+            c.vivo = true;
+            Bitmap::new(0, 0, 0)
+        });
+        Camera { c, vivo, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() }
     }
 
     fn sync(&mut self) {
@@ -64,6 +98,15 @@ impl Camera {
     }
 }
 
+impl Drop for Camera {
+    /// Finestra chiusa: il flusso si ferma e con lui la luce della webcam.
+    fn drop(&mut self) {
+        if let (Some(_), Some(s)) = (&self.vivo, sorgente()) {
+            (s.accendi)(false);
+        }
+    }
+}
+
 impl App for Camera {
     fn kind(&self) -> AppKind {
         AppKind::Camera
@@ -83,10 +126,26 @@ impl App for Camera {
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         iso::paint_cmds(p, &th, r, &self.buf);
+        if let Some(b) = self.vivo.as_ref().filter(|b| b.w > 0) {
+            // L'immagine riempie la vista tenendo le proporzioni (ritaglio al centro).
+            let [x, y, w, h] = self.c.vista;
+            let v = Rect::new(r.x + x, r.y + y, w, h);
+            let s = (w * 1024 / b.w).max(h * 1024 / b.h);
+            let (iw, ih) = (b.w * s / 1024, b.h * s / 1024);
+            let old = p.clip_to(v);
+            p.image(b, Rect::new(v.x + (w - iw) / 2, v.y + (h - ih) / 2, iw, ih), 0);
+            p.restore(old);
+        }
         self.sync();
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
-        let changed = self.c.set_now(cx.now_ms);
+        let mut changed = self.c.set_now(cx.now_ms);
+        if let (Some(b), Some(s)) = (self.vivo.as_mut(), sorgente()) {
+            if let Some((w, h, px)) = (s.frame)() {
+                *b = Bitmap { w: w as i32, h: h as i32, px };
+                changed = true;
+            }
+        }
         if !self.c.eventi.is_empty() {
             self.salva(cx);
         }

@@ -62,7 +62,11 @@ impl Fotocamera {
         }
     }
 
-    fn scena(&self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, h: i32) {
+    fn scena(&mut self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, h: i32) {
+        self.vista = [x, y, w, h];
+        if self.vivo {
+            return;
+        }
         rect(o, [x, y, w, h * 46 / 100], 0, CIELO);
         rect(o, [x, y + h * 46 / 100, w, h * 60 / 100 - h * 46 / 100], 0, SABBIA);
         rect(o, [x, y + h * 60 / 100, w, h - h * 60 / 100], 0, MARE);

@@ -3,6 +3,7 @@
 //! la decodifica resta una sola (`input::byte`). Polling dal core 0. Niente hub: solo dispositivi
 //! sulle porte del controller. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
 //! Accetta anche i rapporti della tastiera e del trackpad interni dei Mac col T2 (`feed`, `bce.rs`).
+//! Sugli stessi controller tiene le webcam (`uvc.rs`): un controller ha un solo padrone.
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
@@ -20,6 +21,7 @@ struct Host {
     // `hc` per primo: si ferma il controller prima di liberare la memoria dei dispositivi.
     hc: Hc,
     devs: Vec<(Dev, Vec<Ep>)>,
+    cams: Vec<crate::uvc::Cam>,
 }
 
 struct State {
@@ -136,19 +138,30 @@ pub fn boot_ifs(c: &[u8]) -> Vec<(u8, bool, u8, u32, u8)> {
     ifs
 }
 
-/// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse). `None` se non ne ha.
-fn attach(hc: &mut Hc, p: usize) -> Option<(Dev, Vec<Ep>)> {
+enum Found {
+    Hid(Dev, Vec<Ep>),
+    Cam(crate::uvc::Cam),
+}
+
+/// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse) o una webcam.
+fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
     let mut d = hc.address(p)?;
-    let found = (|| {
-        let n = hc.config_desc(&mut d, 0)?;
-        let c = hc.ctrl_buf(n);
-        let ifs = boot_ifs(c);
-        (!ifs.is_empty()).then_some((c[5], ifs))
-    })();
-    let Some((config, ifs)) = found else {
+    let Some(n) = hc.config_desc(&mut d, 0) else {
         hc.disable(d);
         return None;
     };
+    let c = hc.ctrl_buf(n).to_vec();
+    let ifs = boot_ifs(&c);
+    if ifs.is_empty() {
+        return match crate::uvc::attach(hc, d, &c) {
+            Ok(cam) => Some(Found::Cam(cam)),
+            Err(d) => {
+                hc.disable(d);
+                None
+            }
+        };
+    }
+    let config = c[5];
     // Velocità dal contesto di slot: high/super speed contano l'intervallo in microframe.
     let hs = unsafe { core::ptr::read_volatile(d.at(0) as *const u32) } >> 20 & 0xF >= 3;
     let mut eps = Vec::new();
@@ -169,7 +182,7 @@ fn attach(hc: &mut Hc, p: usize) -> Option<(Dev, Vec<Ep>)> {
         e.ring.push(e.buf, 8, TRB_NORMAL << 10 | ISP | IOC);
         hc.ring_db(d.slot, e.dci);
     }
-    Some((d, eps))
+    Some(Found::Hid(d, eps))
 }
 
 /// Cerca tastiere e mouse USB su tutti i controller liberi. Numero di interfacce trovate.
@@ -178,10 +191,17 @@ pub fn init() -> usize {
     let mut n = 0;
     Hc::each(|base| {
         let Some(mut hc) = Hc::init(base) else { return false };
-        let devs: Vec<_> = (1..=hc.ports).filter_map(|p| attach(&mut hc, p)).collect();
+        let (mut devs, mut cams) = (Vec::new(), Vec::new());
+        for p in 1..=hc.ports {
+            match attach(&mut hc, p) {
+                Some(Found::Hid(d, eps)) => devs.push((d, eps)),
+                Some(Found::Cam(c)) => cams.push(c),
+                None => {}
+            }
+        }
         n += devs.iter().map(|d| d.1.len()).sum::<usize>();
-        if !devs.is_empty() {
-            hosts.push(Host { hc, devs });
+        if !devs.is_empty() || !cams.is_empty() {
+            hosts.push(Host { hc, devs, cams });
         }
         false
     });
@@ -232,6 +252,10 @@ fn poll(s: &mut State) {
                 continue;
             }
             let host = &mut s.hosts[h];
+            if let Some(c) = host.cams.iter_mut().find(|c| c.d.slot == e.slot()) {
+                c.event(&mut host.hc, &e);
+                continue;
+            }
             let Some((d, eps)) = host.devs.iter_mut().find(|d| d.0.slot == e.slot()) else { continue };
             let Some(ep) = eps.iter_mut().find(|p| p.dci == e.ep()) else { continue };
             let got = 8usize.saturating_sub((e.status & 0xFF_FFFF) as usize);
@@ -253,4 +277,24 @@ fn poll(s: &mut State) {
         s.key(s.held, false);
         s.at = crate::timer::now_us() + 33_000;
     }
+}
+
+/// La prima webcam con il suo controller (per la Fotocamera).
+fn cam<R>(f: impl FnOnce(&mut Hc, &mut crate::uvc::Cam) -> R) -> Option<R> {
+    let h = state()?.hosts.iter_mut().find(|h| !h.cams.is_empty())?;
+    Some(f(&mut h.hc, &mut h.cams[0]))
+}
+
+/// Ganci della Fotocamera (`haiku_desk::apps::camera::set_sorgente`).
+pub fn cam_on(on: bool) -> bool {
+    cam(|hc, c| if on { c.start(hc) } else { c.stop(hc); false }).unwrap_or(false)
+}
+pub fn cam_frame() -> Option<(u16, u16, Vec<u32>)> {
+    if let Some(s) = state() {
+        poll(s);
+    }
+    cam(|_, c| c.frame()).flatten()
+}
+pub fn cam_fps(w: u16, h: u16) -> u32 {
+    cam(|_, c| c.info.fps_a(w, h)).unwrap_or(0)
 }

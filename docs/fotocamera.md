@@ -93,7 +93,7 @@ spenta di Open Camera. Evito: venti modalità, «bellezza» automatica, HDR obbl
 | Pezzo | Dove | Note |
 |---|---|---|
 | Interfaccia `Sensore` | nuovo crate `camera/` (no_std) | `modi()`, `avvia(modo)`, `fotogramma()`, `controllo(ISO\|Tempo\|Fuoco\|Bianco\|EV)`; un solo trait, tante schede |
-| Webcam USB | `camera/uvc.rs` sopra `xhci` | classe video USB (UVC 1.1+), solo MJPEG e YUY2, trasferimenti isocroni o bulk; serve completare `xhci` (isocroni) |
+| Webcam USB | **fatto**: `uvc/` (`haiku-uvc`: descrittori, modi, Probe/Commit, controlli Pro, fotogrammi dal flusso, YUY2→pixel) + `x86/kernel/src/uvc.rs` sopra `xhci` (anello isocrono o bulk, 240 micro-frame in volo) | le webcam stanno sui controller di `usbhid`; il flusso parte all'apertura della Fotocamera (640×480, 30 fps per il mirino) e si ferma alla chiusura (luce spenta); MJPEG con `prisma::jpeg::decode`. Le capacità della Fotocamera diventano quelle della webcam (`Camera::fps_a`, codifica in software). **Da provare su una webcam vera**: QEMU non ne emula |
 | Fotocamera del telefono | `camera/mipi.rs` + driver per scheda | il Nexus 4/7 e il Raspberry Pi hanno sensori e ISP diversi: un driver per scheda, **da verificare sul vero** (`docs/telefono-hardware.md`) |
 | Sensore finto | `camera/finto.rs` | gradiente animato: prove in QEMU e anteprime, senza hardware |
 | Cuore dell'app | `apps/fotocameracore` (come `testocore`) | stati, modi, Pro, timer, raffica; riusa la macchina a stati di `gba/src/apps/camera.rs` |
@@ -146,7 +146,7 @@ il sensore è finto: foto e video diventano file in Immagini › Fotocamera e Fo
 1. `camera/` con `Sensore` e il sensore finto; `apps/fotocameracore` con Foto/Video/Pro/timer/raffica; involucro nella scrivania e nel telefono, prove in QEMU.
 2. Bit `CAMERA`, indicatore di sistema, interruttore generale, diario.
 3. Scrittura EXIF nel JPEG e DNG; «Fotocamera» come raccolta in Foto.
-4. `xhci` isocroni e `camera/uvc.rs`: la prima fotocamera vera sul PC.
+4. ~~`xhci` isocroni e driver UVC: la prima fotocamera vera sul PC~~ fatto (mirino vivo, scatti ancora dal sensore finto: manca salvare il fotogramma vero in JPEG; controlli Pro via UVC pronti in `haiku-uvc`, non ancora collegati).
 5. Sensore del telefono (dopo la scelta della scheda).
 6. Video: oggi solo `hkv` (nostro); scegliere con Ivan un formato comune da scrivere (VP8 in WebM/AVI?) per condividerli.
 
