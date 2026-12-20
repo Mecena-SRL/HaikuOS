@@ -146,12 +146,56 @@ fn pdf(d: &[u8]) -> Option<Vec<(String, u8)>> {
     Some(v)
 }
 
+/// Nota Markdown (cuore `haiku_md`, lo stesso di Appunti) → righe: titoli, codice a spaziatura fissa,
+/// voci col pallino, celle separate; la testata delle proprietà resta fuori.
+fn markdown(t: &str) -> Vec<(String, u8)> {
+    use haiku_md::Kind as K;
+    let mut v: Vec<(String, u8)> = Vec::new();
+    let mut prev = K::Rule;
+    for b in haiku_md::parse(t).blocks {
+        // Voci di fila e righe della stessa tabella restano attaccate.
+        let tied = matches!((&prev, &b.kind), (K::Item(..), K::Item(..)) | (K::Row(..), K::Row(false, _)));
+        if !v.is_empty() && !tied {
+            v.push((String::new(), 0));
+        }
+        prev = b.kind.clone();
+        match b.kind {
+            K::H(l) => v.push((b.text(), l.min(3))),
+            K::Code(_) | K::Math => v.extend(b.text().lines().map(|l| (String::from(l), MONO))),
+            K::Item(d, n, task) => {
+                let mark = match (task, n) {
+                    (1, _) => String::from("[ ] "),
+                    (2, _) => String::from("[x] "),
+                    (_, 0) => String::from("• "),
+                    _ => format!("{n}. "),
+                };
+                v.push((format!("{}{mark}{}", "    ".repeat(d as usize), b.text()), 0));
+            }
+            K::Row(..) => {
+                let cells: Vec<String> = b.spans.iter().fold(Vec::new(), |mut c: Vec<String>, s| {
+                    if s.st & haiku_md::CELL != 0 || c.is_empty() {
+                        c.push(String::new());
+                    }
+                    c.last_mut().unwrap().push_str(&s.text);
+                    c
+                });
+                v.push((cells.join("   ·   "), 0));
+            }
+            K::Rule => v.push((String::from("—"), 0)),
+            K::Callout(ref k) => v.push((if b.text().is_empty() { k.clone() } else { b.text() }, 3)),
+            K::P => v.push((if b.quote > 0 { format!("“{}”", b.text()) } else { b.text() }, 0)),
+        }
+    }
+    v
+}
+
 impl Doc {
     /// Il documento del file, se Anteprima lo legge a pagine (non le immagini).
     pub fn load(fs: &Fs, f: Id) -> Option<Doc> {
         let n = fs.get(f)?;
         let low = n.name.to_ascii_lowercase();
         let lines: Vec<(String, u8)> = match &n.kind {
+            Kind::Text(t) if low.ends_with(".md") => markdown(t),
             // Titoli alla Markdown: «# », «## », «### ».
             Kind::Text(t) => t
                 .lines()
@@ -657,5 +701,15 @@ impl Doc {
         } else {
             self.scroll -= d * 48;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nota_markdown_a_pagine() {
+        let v = super::markdown("---\nstato: x\n---\n# Alba\n\nUn **forte** [[Mercato]].\n\n- [ ] prova\n- uno\n\n```\nfn a()\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n");
+        let t: alloc::vec::Vec<(&str, u8)> = v.iter().map(|l| (l.0.as_str(), l.1)).collect();
+        assert_eq!(t, [("Alba", 1), ("", 0), ("Un forte Mercato.", 0), ("", 0), ("[ ] prova", 0), ("• uno", 0), ("", 0), ("fn a()", super::MONO), ("", 0), ("A   ·   B", 0), ("1   ·   2", 0)]);
     }
 }

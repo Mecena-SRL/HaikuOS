@@ -165,5 +165,10 @@ accendono, un clic apre, Esc chiude. Disposizione `Vault::layout` (molle e repul
 uguale per gli stessi dati), rifatta solo quando cambiano i collegamenti. Fili col comando 8 (segmento
 sottile, nuovo nel protocollo a comandi).
 
-Prossimi: Anteprima e Biblioteca passano a `md`; formule nelle viste (da Griglia); cifratura
+**Un solo Markdown (20/12/2026)**: Biblioteca (`suite/src/biblioteca/doc.rs::markdown`) ora legge coi
+blocchi di `haiku_md` (resta sua solo la parte delle note `[^1]`, tolto il vecchio lettore); Anteprima
+impagina i `.md` dal cuore (`desk/src/apps/pagine.rs::markdown`: titoli, codice, voci, tabelle, niente
+testata).
+
+Prossimi: formule nelle viste (da Griglia); cifratura
 per nota e Trama.

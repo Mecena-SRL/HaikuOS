@@ -110,6 +110,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-md"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-office"
 version = "0.1.0"
 
@@ -198,6 +202,7 @@ dependencies = [
 name = "suite"
 version = "0.1.0"
 dependencies = [
+ "haiku-md",
  "prisma",
 ]
 
