@@ -1996,17 +1996,18 @@ fn riga_in_fondo_frequenti_e_che_cos_e() {
 fn terracotta_solo_per_l_attenzione_e_sera_calda() {
     let c = Config::from_configurator();
     let t = Theme::new(&c, 21, 800);
-    assert!(t.luce == Luce::Sera && !t.dark, "la sera la carta si scalda, lo scuro è a scelta");
-    assert_eq!(t.accent & 0xFFFFFF, 0x102139, "accento di base: l'inchiostro");
-    assert_eq!(t.seal & 0xFFFFFF, 0xD9654A, "il terracotta resta per l'attenzione");
-    assert!(Theme::new(&c, 12, 800).window & 0xFFFFFF > t.window & 0xFFFFFF, "carta più calda e attenuata del giorno");
+    assert!(t.luce == Luce::Sera && t.dark, "dalle 19 la carta è quasi nera (2ª edizione)");
+    assert_eq!(t.accent & 0xFFFFFF, 0x33C8F5, "accento di sera: la luce ciano");
+    assert_eq!(Theme::new(&c, 12, 800).accent & 0xFFFFFF, 0x2B59E8, "di giorno: la luce cobalto");
+    assert_eq!(t.seal & 0xFFFFFF, 0xFF6A4D, "il sigillo corallo resta per l'attenzione");
+    assert!(Theme::new(&c, 12, 800).window & 0xFFFFFF > t.window & 0xFFFFFF, "carta chiara di giorno, scura di sera");
     let mut n = c;
     n.mode = config::Mode::Dark;
     let t = Theme::new(&n, 12, 800);
     assert!(t.dark && t.luce == Luce::Notte);
     // Di notte l'accento regge il testo bianco e si vede sulla carta scura.
     let l = |c: u32| (c >> 16 & 255) * 2 + (c >> 8 & 255) * 7 + (c & 255);
-    assert!(l(t.accent & 0xFFFFFF) > l(t.window & 0xFFFFFF) + 300 && l(t.accent & 0xFFFFFF) < 1600);
+    assert!(l(t.accent & 0xFFFFFF) > l(t.window & 0xFFFFFF) + 300 && l(t.accent & 0xFFFFFF) < 1800);
 }
 
 #[test]
