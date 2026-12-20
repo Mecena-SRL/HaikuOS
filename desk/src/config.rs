@@ -640,7 +640,7 @@ mod quiet_tests {
     use super::*;
     #[test]
     fn silenzio_di_notte_attraversa_la_mezzanotte() {
-        let mut c = Config::default();
+        let mut c = Config::reference();
         assert!(!c.quiet_at(3));
         c.quiet = 1;
         assert!(c.quiet_at(23) && c.quiet_at(3) && !c.quiet_at(7) && !c.quiet_at(12) && c.quiet_at(22));
