@@ -46,6 +46,13 @@ spenta di Open Camera. Evito: venti modalità, «bellezza» automatica, HDR obbl
      Strumenti accesi con un tocco: peaking, falsi colori (con legenda), forma d'onda, zebra, ingrandisci, cornici (2.39, 1.85, 9:16), livelli audio.
    - **Home** (Venice): sei tessere grandi (FPS, Otturatore, EI/ISO, ND, Bianco, Look), leggibili a un metro. Tocco sulla barra in alto, ☰ o Start.
    - **Scelta**: ogni tessera apre l'elenco dei valori veri (es. otturatore 45°…360° con l'equivalente in secondi), ▲▼ e Conferma, Indietro al Monitor.
+   **Schermo piccolo (Ivan 20/12/2026: «poche info di base, menu Big 6, menu rapido come sulle Sony, poi impostazioni avanzate»)**: quattro livelli.
+   - **Ripresa**: solo REC, tempo, e in basso quattro valori (fotogrammi, otturatore, EI, bianco); batteria e spazio piccoli. A destra Fn, otturatore, MENU.
+   - **Big 6**: tocco sui quattro valori; sei tessere (FPS, Otturatore, EI, ND, Bianco, Look), ognuna apre i suoi valori.
+   - **Fn** (menu rapido, come FX3/FX6): 12 caselle sopra l'immagine (le sei del Big 6 + fuoco, peaking, falsi colori, forma d'onda, zebra, cornice), personalizzabili.
+   - **MENU** (impostazioni avanzate): schede Ripresa, Esposizione e colore, Fuoco, Assistenti, Audio, Supporto e file, Sistema. Formato, codifica, foto
+     RAW/JPEG, look nel file, codice di tempo, nome della clip, rallentatore stanno qui, non sullo schermo di ripresa.
+   Sul computer resta il Monitor con le due barre. Tastierino: Big 6; ☰/Start = Fn, MENU tenendo premuto.
    In foto le tessere sono ISO, Tempo, Diaframma, Bianco, Fuoco, Formato (JPEG, RAW DNG, RAW+JPEG). Telefono girato: barre a quattro misure,
    Home e otturatore sotto il pollice. Tastierino: solo la Home a tessere. ND e diaframma compaiono solo se l'hardware li ha.
 3. **Timer** 3/10 s con conto alla rovescia grande; **raffica** tenendo premuto l'otturatore (max 10 al secondo, ferma da sola a 30 e dice
