@@ -245,7 +245,7 @@ fn refs(s: &str) -> Vec<Area> {
             r = r.saturating_mul(10).saturating_add((at(i) - b'0') as usize);
             i += 1;
         }
-        (c < COLS && i > s0 && (1..=ROWS).contains(&r)).then_some((r - 1, c, i))
+        (c < COLS && i > s0 && (1..=ROWS).contains(&r)).then(|| (r - 1, c, i))
     };
     let (mut out, mut i) = (Vec::new(), 0);
     while i < b.len() {

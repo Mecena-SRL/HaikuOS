@@ -101,8 +101,8 @@ Ogni disegno da cache: si ridisegna solo il blocco toccato.
 
 ## 7. Scelte per Ivan
 
-1. **Il gestionale** (§4): app a parte che condivide il motore delle viste, oppure tutto dentro Appunti come Notion?
-   Io: **app a parte**, Appunti fa le «basi leggere».
+1. **Il gestionale** (§4) — **deciso da Ivan (20/12/2026): due app, stesso motore.** Appunti fa le «basi
+   leggere»; il Gestionale arriva dopo come app a parte, con un archivio vero, e riusa `md::vault::View`.
 2. **Nome**: «Appunti» (chiaro) o altro («Quaderno», «Taccuino»)? Io: **Appunti**.
 
 Decisi da me (tecnici): file `.md` puri con testata YAML (leggibili da Obsidian, Bear, Typora); viste scritte in
@@ -123,5 +123,17 @@ contro i panici; compila per x86_64-unknown-none e aarch64-unknown-none):
   mancanti, etichette con i genitori, ricerca; `View` (from/where/sort/group/show/as) per tabella e lavagna.
 - `html`: nota → HTML per esportare, per il Browser e per Anteprima.
 
-Prossimi: app nella scrivania sopra `md` (scrittura viva, barra laterale, `/`, `[[`); Anteprima e Biblioteca
-passano a `md`; lavagna, grafo, Focus; formule nelle viste (da Griglia); cifratura per nota e Trama.
+**App nella scrivania (20/12/2026)**: `apps/appunticore` (`haiku-appunti`, sopra `md` e Testo) e
+`desk/src/apps/appunti.rs` (`AppKind::Notes`). Le note sono i `.md` di Documenti e delle sue cartelle; i
+`.md` si aprono con Appunti e vanno su disco come gli altri documenti (`kfs::carta_name`). Fatto:
+- barra laterale (Diario di oggi, Cerca, Tutte, Task, cartelle, etichette), elenco con estratto,
+  etichetta e task, nota con testata a biglietto, scrittura viva (il blocco del cursore mostra i segni,
+  a capo per parole), titoli, paragrafi in Source Serif, elenchi e task a cerchio (clic = spunta),
+  riquadri, tabelle, codice, formule, backlink in fondo;
+- `[[collegamento]]` apre la nota o la crea; `#etichetta` apre il filtro; Ctrl+N nuova nota, Ctrl+D Diario
+  (porta i task aperti del giorno prima), Ctrl+K cerca, Ctrl+Invio spunta, Ctrl+/ tutti i segni; Invio
+  continua elenchi e task; sul telefono una colonna alla volta (Conferma apre, Esc torna).
+- Anteprime: `HAIKU_TOUCH=1 cargo run --example preview -- 384 640 DIR appunti` (o 1280 800).
+
+Prossimi: viste (`View`) dentro la nota, `/` per inserire, lavagna, grafo, Focus; Anteprima e Biblioteca
+passano a `md`; formule nelle viste (da Griglia); cifratura per nota e Trama.

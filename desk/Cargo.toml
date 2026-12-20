@@ -18,6 +18,8 @@ haiku-caps = { path = "../caps" }
 haiku-phonecore = { path = "../apps/phonecore" }
 haiku-strumenti = { path = "../apps/strumenti" }
 haiku-testo = { path = "../apps/testocore" }
+# Cuore di Appunti (docs/appunti.md) e Markdown (md/).
+haiku-appunti = { path = "../apps/appunticore" }
 haiku-posta = { path = "../apps/postacore" }
 haiku-calendario = { path = "../apps/calendariocore" }
 haiku-contatti = { path = "../apps/contatticore" }

@@ -313,6 +313,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-appunti"
+version = "0.1.0"
+dependencies = [
+ "haiku-md",
+ "haiku-testo",
+]
+
+[[package]]
 name = "haiku-arm64"
 version = "0.1.0"
 dependencies = [
@@ -364,6 +372,7 @@ name = "haiku-desk"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-appunti",
  "haiku-browser",
  "haiku-calendario",
  "haiku-caps",
@@ -414,6 +423,10 @@ dependencies = [
  "haiku-engine",
  "sysapps",
 ]
+
+[[package]]
+name = "haiku-md"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-memcore"

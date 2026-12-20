@@ -516,6 +516,14 @@ name = "haiku-aml"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-appunti"
+version = "0.1.0"
+dependencies = [
+ "haiku-md",
+ "haiku-testo",
+]
+
+[[package]]
 name = "haiku-blk"
 version = "0.1.0"
 
@@ -569,6 +577,7 @@ name = "haiku-desk"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-appunti",
  "haiku-browser",
  "haiku-calendario",
  "haiku-caps",
@@ -687,6 +696,10 @@ dependencies = [
  "webpki-roots",
  "wilkanoid",
 ]
+
+[[package]]
+name = "haiku-md"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-memcore"
