@@ -635,9 +635,9 @@ impl<'a> Painter<'a> {
         self.fit_ex(x, y, size, s, c, maxw, Face::Ui, wt)
     }
 
-    /// Titolo con le grazie (Carta e luce), troncato a `maxw`.
+    /// Titolo (Carta e luce, 2ª ed.: Inter semigrassetto), troncato a `maxw`.
     pub fn title_fit(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32) -> i32 {
-        self.fit_ex(x, y, size, s, c, maxw, Face::Title, Weight::Regular)
+        self.fit_ex(x, y, size, s, c, maxw, Face::Ui, Weight::Bold)
     }
 
     #[allow(clippy::too_many_arguments)]
