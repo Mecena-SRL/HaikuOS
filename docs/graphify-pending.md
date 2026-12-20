@@ -154,3 +154,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR allegati nei gruppi: `attach` manda a ciascun membro.
 - PR foto luoghi: `fotocat::place_of` (40 città, entro 60 km) in Proprietà e Cerca; Manda a… aspetta una chat Trama scelta.
 - PR miniatura nella bolla: `Msg.att`, `att_key`, `Messaggi::have/slots` (la scrivania disegna l’immagine dove il cuore riserva il posto, senza nuovo comando).
+- PR foto a tasti: Tastierino: cifre non scrivono nella ricerca, OK nel visore = preferito; scena preview tastierino_foto.

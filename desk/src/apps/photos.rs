@@ -992,6 +992,17 @@ impl App for Photos {
     /// Canc nel Cestino, Ctrl+Z lo annulla, F5 presentazione, Alt+1..3 le viste, Esc indietro.
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let (v, ctrl) = (self.open.is_some(), m.ctrl && !m.sup);
+        // Telefono a tasti: le cifre non scrivono nella ricerca; nel visore OK segna il preferito.
+        if cx.forma == crate::config::Forma::Tastierino {
+            match k {
+                Key::Char(_) if !v => return true,
+                Key::Enter if v => {
+                    self.menu(cx, 401);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let id = match k {
             Key::Backspace if !v && !self.query.is_empty() => {
                 self.query.pop();

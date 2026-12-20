@@ -120,6 +120,8 @@ persone (niente SMS né gruppi).
 
 **Foto dal disco.** Dopo l'accesso il kernel legge `Pictures` della casa cifrata (`kfs::photo_files`: JPEG, PNG, WebP, ≤ 8 MB, 64 file) e `load_photos` le importa con `importa::import_photo` (EXIF compreso). Il kernel compila e si avvia in QEMU (`test-qemu.sh` ok); la lettura di una foto vera dal disco non è provata di punta in punta (nessuna immagine nel disco di prova).
 
+**Telefono a tasti (240×320).** Stessa grammatica del resto: ◀▶▲▼ muovono il fuoco, OK apre, Indietro torna; la griglia e il visore reggono già a quella misura (scena `preview 240 320 DIR tastierino`, `tastierino_foto*`). Sul Tastierino le cifre non scrivono nella ricerca e nel visore **OK segna il preferito** (un tasto solo).
+
 Prima mano:
 
 Nella Foto di sistema (`desk/src/apps/photos.rs` + nuovo `fotocat.rs`), tutta la logica in interi e sui dati già noti:
