@@ -2848,7 +2848,11 @@ fn comandi_a_sinistra_e_a_tutto_schermo_nell_isola() {
     d.settle();
     render(&mut d);
     let bh = d.th.bar_h;
-    assert_eq!(d.frame_of(id).unwrap().y, bh, "sotto le isole, che restano");
+    assert_eq!(d.frame_of(id), Some(Rect::new(0, 0, 1280, 800)), "tutto lo schermo, come Mac e GNOME");
+    d.pointer(640, 400);
+    assert!(!d.bar_visible(), "la barra sparisce");
+    d.pointer(640, 2);
+    assert!(d.bar_visible(), "e ricompare col puntatore in alto");
     // Il terzo segno dell'isola esce da tutto schermo, il primo chiude.
     let x = 8 + (bh - 6) * 5 / 2;
     d.click(x, bh / 2);
@@ -2859,4 +2863,18 @@ fn comandi_a_sinistra_e_a_tutto_schermo_nell_isola() {
     d.click(8 + (bh - 6) / 2, bh / 2);
     d.settle();
     assert!(d.window_ids().is_empty());
+}
+
+#[test]
+fn puntini_dei_tavoli_accanto_all_ora() {
+    let mut d = desk(1280, 800);
+    d.spaces = 1;
+    render(&mut d);
+    assert_eq!(d.puntini_tavoli().w, 0, "un tavolo solo: niente puntini");
+    d.spaces = 3;
+    render(&mut d);
+    let r = d.puntini_tavoli();
+    assert!(r.w > 0 && (r.x - 640).abs() < 160, "accanto all'ora, al centro");
+    d.click(r.cx(), r.cy());
+    assert_eq!(d.overlay, Overlay::Mission);
 }

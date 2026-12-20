@@ -879,7 +879,7 @@ impl Settings {
                 self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
                 let c = line!(g, 1, "Nascondi la barra", "Ricompare portando il puntatore in alto");
                 self.toggle_at(p, cx, c, cfg.bar == Bar::TopAuto, 89);
-                let c = line!(g, 2, "Barra a tutto schermo", "Resta visibile, con i comandi del foglio nell'isola");
+                let c = line!(g, 2, "Barra a tutto schermo", "Sempre visibile; spenta ricompare col puntatore in alto");
                 self.toggle_at(p, cx, c, cfg.barra_full, 90);
                 let g = group!(2);
                 let c = line!(g, 0, "Sfondo", "");

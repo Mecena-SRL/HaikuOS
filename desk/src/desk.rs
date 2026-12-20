@@ -294,6 +294,8 @@ pub struct Desk {
     menu_veil: bool,
     /// Isola dell'app allungata con le sezioni dei menu (Ivan 20/12/2026, «A · si allunga»).
     isola: bool,
+    /// Barra nascosta richiamata col puntatore sul bordo in alto; resta finché il puntatore ci sta sopra.
+    bar_out: bool,
     /// Menu di un oggetto (tasto destro): i verbi comuni stanno in una fila di segni in cima.
     menu_row: bool,
     /// Riga in fondo, frequenti del ☰ e «Che cos'è?» (`aiuto.rs`).
@@ -511,6 +513,7 @@ impl Desk {
             menu_owner: None,
             menu_veil: false,
             isola: false,
+            bar_out: false,
             menu_row: false,
             aiuto: Default::default(),
             fogli: Default::default(),
@@ -669,9 +672,14 @@ impl Desk {
         if self.menu_alto() && !self.bare_top() && self.overlay != Overlay::Lock {
             // Scelte di Ivan (20/12/2026): sempre, nascosta, o nascosta solo a tutto schermo.
             let hide = self.cfg.bar == Bar::TopAuto || (self.fullscreen_active() && !self.cfg.barra_full);
-            return !hide || self.my <= self.th.bar_h + 4 || self.isola || matches!(self.overlay, Overlay::Menu(_));
+            return !hide || self.bar_out || self.isola || matches!(self.overlay, Overlay::Menu(_));
         }
         !(self.fullscreen_active() && (self.my > self.th.bar_h + 4 || self.bare_top())) || self.overlay == Overlay::Lock
+    }
+
+    /// Altezza coperta dalla barra: sopra un'app a tutto schermo copre anche la sua intestazione.
+    fn bar_cover(&self) -> i32 {
+        if self.full_isola().is_some() { self.th.head_h.max(self.th.bar_h) } else { self.th.bar_h }
     }
 
     /// Telefono a tocco senza la barra dei fogli: in fondo la lineetta dei gesti.
@@ -940,6 +948,11 @@ impl Desk {
     pub fn isola_view(&mut self) -> Vec<(Rect, String)> {
         let menus = self.app_menus();
         self.measure(|d, p| d.bar_items(p)).into_iter().filter(|e| e.1 < CTL).map(|(r, k)| (r, if k == 1 { String::new() } else { crate::lang::tr(menus[k].0).to_string() })).collect()
+    }
+
+    /// Puntini dei tavoli accanto all'ora (vuoto con un tavolo solo), per le prove.
+    pub fn puntini_tavoli(&mut self) -> Rect {
+        self.measure(|d, p| d.status_rects(p)).get(5).copied().unwrap_or_default()
     }
 
     /// Titoli dei biglietti visibili, per le prove.
@@ -2274,6 +2287,12 @@ impl Desk {
         self.mx = x;
         self.my = y;
         self.ptr_hide &= (x, y) == (ox, oy);
+        // Barra nascosta (come Mac e GNOME): esce col puntatore sul bordo, rientra quando lo lascia.
+        if y <= 2 {
+            self.bar_out = true;
+        } else if y > self.bar_cover() + 4 {
+            self.bar_out = false;
+        }
         // Angolo attivo in alto a sinistra (GNOME): apre o chiude Mission Control.
         if self.cfg.hot_corner && !self.left {
             if x <= 1 && y <= 1 && !self.corner_armed {
@@ -2739,7 +2758,7 @@ impl Desk {
             }
         }
         // Barra dei menu.
-        if self.bar_visible() && y < self.th.bar_h {
+        if self.bar_visible() && y < self.bar_cover() {
             if let Some(k) = self.bar_hit(x) {
                 self.bar_click(k);
             }
@@ -3809,7 +3828,9 @@ impl Desk {
     fn status_rects(&self, p: &mut Painter) -> Vec<Rect> {
         let bh = self.th.bar_h;
         let clock = self.clock_text();
-        let cw = p.text_w(self.th.fs, &clock) + 16;
+        // L'ora è scritta in Medium; il pallino degli avvisi ha il suo posto dopo l'ora.
+        let dot = !self.notifs.is_empty() && self.cfg.clock_center;
+        let cw = p.text_w_ex(self.th.fs, &clock, crate::text::Face::Ui, Weight::Medium) + 16 + if dot { 8 } else { 0 };
         if self.cfg.clock_center || self.cfg.status_pill {
             // Mix Mac + GNOME: orologio al centro, a destra Spotlight e un'unica pillola di stato.
             let ic = (bh * 55 / 100).max(8);
@@ -3818,21 +3839,23 @@ impl Desk {
             // Spegni in fondo all'isola dello stato (Ivan 20/12/2026, idee delle isole).
             let power = if self.cfg.status_pill && self.menu_alto() { Rect::new(self.w - 8 - bh, 2, bh, bh - 4) } else { Rect::new(self.w - 8, 2, 0, 0) };
             let pill = Rect::new(power.x - pw, 2, pw, bh - 4);
-            let mut clock_r = if self.cfg.clock_center { Rect::new((self.w - cw) / 2, 2, cw, bh - 4) } else { Rect::new(pill.x - cw - 4, 2, cw, bh - 4) };
+            // Puntini dei tavoli accanto all'ora, solo se ce n'è più d'uno (Ivan 20/12/2026, card).
+            let dw = if self.menu_alto() && self.spaces > 1 { self.spaces as i32 * 10 + 14 } else { 0 };
+            let mut clock_r = if self.cfg.clock_center { Rect::new((self.w - cw - dw) / 2, 2, cw, bh - 4) } else { Rect::new(pill.x - cw - dw - 4, 2, cw, bh - 4) };
             let right = if self.cfg.clock_center { pill.x } else { clock_r.x };
             let search = Rect::new(right - bh - 2, 0, bh, bh);
             // L'isola dell'app allungata spinge l'ora verso destra, accanto allo stato.
             let isola = self.bar_items(p).iter().map(|(r, _)| r.r()).max().unwrap_or(0);
             if self.menu_alto() && isola + 20 > clock_r.x {
                 let aw = self.acceso().map_or(0, |t| p.text_w(self.th.fs_small, t) + self.th.fs_small + 20);
-                clock_r.x = (search.x.min(pill.x) - aw - cw - 14).max(isola + 20);
+                clock_r.x = (search.x.min(pill.x) - aw - cw - dw - 14).max(isola + 20);
             }
             let ctl = if self.cfg.status_pill { pill } else { Rect::new(search.x - bh - 2, 0, bh, bh) };
             let left = search.x.min(ctl.x);
             // Capsula ambra solo mentre qualcosa guarda o registra (fotocamera, schermo).
             let aw = self.acceso().map_or(0, |t| p.text_w(self.th.fs_small, t) + self.th.fs_small + 18);
             let amber = Rect::new(left - aw - (aw > 0) as i32 * 2, 4, aw, bh - 8);
-            return vec![clock_r, ctl, search, power, amber];
+            return vec![clock_r, ctl, search, power, amber, Rect::new(clock_r.r(), 2, dw, bh - 4)];
         }
         let mut x = self.w - 8 - cw;
         let mut v = vec![Rect::new(x, 0, cw, bh)];
@@ -5581,14 +5604,32 @@ impl Desk {
         if !self.menu_alto() {
             return self.paint_gbar(p);
         }
-        let th = self.th;
+        // App a tutto schermo (Ivan 20/12/2026, «come su Mac o GNOME»): la barra ricompare in alto
+        // solo col puntatore, intera, del colore dell'intestazione dell'app, e la copre tutta.
+        if let Some(i) = self.full_isola() {
+            let (th, ch) = (self.head_theme(i), self.bar_cover());
+            p.fill(Rect::new(0, 0, self.w, ch), th.toolbar | 0xFF00_0000);
+            p.fill(Rect::new(0, ch - 1, self.w, 1), th.sep);
+            let o = p.oy;
+            p.oy += (ch - th.bar_h) / 2 * p.s / 256;
+            self.paint_isole(p);
+            p.oy = o;
+            return;
+        }
+        self.paint_isole(p);
+    }
+
+    /// Le tre isole della barra in alto (o la barra unica, o trasparenti).
+    fn paint_isole(&mut self, p: &mut Painter) {
+        let full = self.full_isola();
+        let th = full.map_or(self.th, |i| self.head_theme(i));
         let bh = th.bar_h;
         // Isole (Ivan 20/12/2026): niente barra, tre ovali di carta che galleggiano sullo sfondo.
         let fg = th.text;
         let st = self.status_rects(p);
         // Tre aspetti a scelta (Impostazioni › Aspetto): isole, una barra unica, isole trasparenti.
-        let stile = self.cfg.isole;
-        if stile == 1 {
+        let stile = if full.is_some() { 1 } else { self.cfg.isole };
+        if stile == 1 && full.is_none() {
             p.fill(Rect::new(0, 0, self.w, bh), fade(th.window, 240));
             p.fill(Rect::new(0, bh - 1, self.w, 1), th.sep);
         }
@@ -5649,7 +5690,19 @@ impl Desk {
                 draw_sym(p, &mut self.icons, Sym::Chevron, Rect::new(g.r() + 12 + tw, (bh - c) / 2, c, c), th.text2);
             }
         }
-        isola(p, st[0].inset_xy(-6, 0));
+        isola(p, if st[5].w > 0 { st[0].union(&st[5]) } else { st[0] }.inset_xy(-6, 0));
+        if st[5].w > 0 {
+            // Un puntino per tavolo, pieno quello dove sei; un clic apre la panoramica.
+            let d = st[5];
+            if self.overlay == Overlay::Mission || hot(&d, self) {
+                p.rrect(d.inset_xy(2, 3), (d.h - 6) / 2, th.hover);
+            }
+            p.fill(Rect::new(d.x + 4, d.y + d.h / 4, 1, d.h / 2), th.sep);
+            for k in 0..self.spaces as i32 {
+                let on = k as usize == self.space;
+                p.circle(d.x + 15 + k * 10, bh / 2, if on { 3 } else { 2 }, if on { fg } else { fade(fg, 110) });
+            }
+        }
         isola(p, st[2].union(&st[1]).union(&st[3]).union(&st[4]).inset_xy(-2, 0));
         if let Some(t) = self.acceso() {
             let a = st[4];
@@ -5681,7 +5734,7 @@ impl Desk {
             p.text_m(c.x + 8, y, th.fs, &clock, fg);
             // Pallino corallo: ci sono avvisi.
             if !self.notifs.is_empty() && self.cfg.clock_center {
-                p.circle(c.r() - 2, bh / 2, 3, th.red);
+                p.circle(c.r() - 6, bh / 2, 3, th.red);
             }
             draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fg);
             let pr = st[1];
