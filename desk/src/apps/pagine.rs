@@ -19,7 +19,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 /// Stili delle righe: 0 testo, 1-3 titoli, `MONO` codice, `PAGE` salto pagina.
-const MONO: u8 = 4;
+pub(crate) const MONO: u8 = 4;
 const PAGE: u8 = 9;
 /// Pagina A4 in punti tipografici; spazio tra le pagine.
 const A4: (i32, i32) = (595, 842);
@@ -148,7 +148,7 @@ fn pdf(d: &[u8]) -> Option<Vec<(String, u8)>> {
 
 /// Nota Markdown (cuore `haiku_md`, lo stesso di Appunti) → righe: titoli, codice a spaziatura fissa,
 /// voci col pallino, celle separate; la testata delle proprietà resta fuori.
-fn markdown(t: &str) -> Vec<(String, u8)> {
+pub(crate) fn markdown(t: &str) -> Vec<(String, u8)> {
     use haiku_md::Kind as K;
     let mut v: Vec<(String, u8)> = Vec::new();
     let mut prev = K::Rule;

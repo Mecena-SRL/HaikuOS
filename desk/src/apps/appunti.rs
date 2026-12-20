@@ -1,7 +1,7 @@
 //! Appunti (docs/appunti.md): il cuore `haiku_appunti` (`apps/appunticore`) disegnato a comandi come
 //! Documenti. Le note sono i file `.md` di Documenti (anche nelle sottocartelle); ogni cambio torna
 //! nel file, e quelli in Documenti anche su disco (`Ctx::office_store`).
-use super::iso;
+use super::{iso, office_files};
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
@@ -43,6 +43,119 @@ fn collect(fs: &Fs, dir: Id, pre: &str, out: &mut Vec<(String, String, Id)>) {
     }
 }
 
+/// Righe della nota a capo entro `w` lettere (per il PDF, che non va a capo da solo).
+fn wrap(l: &str, w: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in l.split(' ') {
+        if !cur.is_empty() && cur.chars().count() + word.chars().count() >= w {
+            out.push(core::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    out.push(cur);
+    out
+}
+
+/// PDF a pagine A4: titoli in grassetto (`# `), 50 righe per pagina, un titolo grande apre una pagina nuova.
+fn pdf(src: &str) -> Option<Vec<u8>> {
+    let mut pages: Vec<String> = alloc::vec![String::new()];
+    let mut n = 0;
+    for (l, st) in super::pagine::markdown(src) {
+        let rows = if st == super::pagine::MONO { alloc::vec![l] } else { wrap(&l, 88) };
+        for (k, r) in rows.into_iter().enumerate() {
+            if n >= 50 || st == 1 && k == 0 && n > 8 {
+                pages.push(String::new());
+                n = 0;
+            }
+            let pg = pages.last_mut().unwrap();
+            if (1..super::pagine::MONO).contains(&st) {
+                pg.push_str("# ");
+            }
+            pg.push_str(&r);
+            pg.push('\n');
+            n += 1;
+        }
+    }
+    let refs: Vec<&str> = pages.iter().map(|p| p.trim_end()).collect();
+    let mut out = alloc::vec![0; 256 * 1024];
+    let len = haiku_office::pdf::write_text(&refs, &mut out)?;
+    out.truncate(len);
+    Some(out)
+}
+
+/// Documento di Documenti: titoli come stili, grassetto e corsivo come segni.
+fn carta(src: &str) -> haiku_carta::Carta {
+    use haiku_carta::rich::{RUN_B, RUN_I};
+    let (mut lines, mut tags, mut runs) = (Vec::new(), Vec::new(), Vec::new());
+    for b in haiku_md::parse(src).blocks {
+        let pre = match &b.kind {
+            haiku_md::Kind::Item(d, n, t) => format!("{}{}", "    ".repeat(*d as usize), match (t, n) {
+                (1, _) => String::from("[ ] "),
+                (2, _) => String::from("[x] "),
+                (_, 0) => String::from("• "),
+                _ => format!("{n}. "),
+            }),
+            _ => String::new(),
+        };
+        if let haiku_md::Kind::Code(_) | haiku_md::Kind::Math = b.kind {
+            for l in b.text().lines() {
+                lines.push(String::from(l));
+                tags.push(0);
+                runs.push(Vec::new());
+            }
+            continue;
+        }
+        let mut line = pre.clone();
+        let mut r: Vec<u8> = alloc::vec![0; pre.chars().count()];
+        for (k, sp) in b.spans.iter().enumerate() {
+            if sp.st & haiku_md::CELL != 0 && k > 0 {
+                line.push('\t');
+                r.push(0);
+            }
+            let m = if sp.st & haiku_md::BOLD != 0 { RUN_B } else { 0 } | if sp.st & haiku_md::ITALIC != 0 { RUN_I } else { 0 };
+            line.push_str(&sp.text);
+            r.extend(core::iter::repeat(m).take(sp.text.chars().count()));
+        }
+        tags.push(match b.kind {
+            haiku_md::Kind::H(l) => l.min(3),
+            _ => 0,
+        });
+        lines.push(line);
+        runs.push(r);
+    }
+    haiku_carta::Carta::new(lines, tags, runs)
+}
+
+/// Presentazione: una diapositiva per titolo (o per riga `---`), il titolo in cima e i punti sotto.
+fn slides(src: &str) -> Option<Vec<u8>> {
+    let mut sl: Vec<(String, Vec<String>)> = Vec::new();
+    for b in haiku_md::parse(src).blocks {
+        match b.kind {
+            haiku_md::Kind::H(_) => sl.push((b.text(), Vec::new())),
+            haiku_md::Kind::Rule => sl.push((String::new(), Vec::new())),
+            haiku_md::Kind::Code(_) => {}
+            _ => {
+                if sl.is_empty() {
+                    sl.push((String::new(), Vec::new()));
+                }
+                sl.last_mut().unwrap().1.push(b.text());
+            }
+        }
+    }
+    sl.retain(|s| !s.0.is_empty() || !s.1.is_empty());
+    sl.truncate(haiku_office::slides::MAX_SLIDES);
+    let texts: Vec<String> = sl.iter().map(|(t, b)| format!("{t}\n{}", b.join("\n"))).collect();
+    let refs: Vec<&[u8]> = texts.iter().map(|s| s.as_bytes()).collect();
+    let (mut xml, mut out) = (alloc::vec![0; 256 * 1024], alloc::vec![0; 256 * 1024]);
+    let n = haiku_office::slides::write_pptx_slides(&refs, &mut xml, &mut out).ok()?;
+    out.truncate(n);
+    Some(out)
+}
+
 impl Appunti {
     pub fn new(fs: &Fs, file: Option<Id>) -> Appunti {
         let mut v = Vec::new();
@@ -59,8 +172,30 @@ impl Appunti {
         self.d = iso::decl(&self.buf);
     }
 
+    /// Esporta la nota aperta accanto ai Documenti: PDF, Word (Documenti) o presentazione (Scena).
+    fn export(&mut self, cx: &mut Ctx, k: u8) {
+        let Some(i) = self.c.cur else { return };
+        let src = self.c.notes[i].1.clone();
+        let data = match k {
+            0 => pdf(&src),
+            1 => super::documents::package(&carta(&src), false),
+            _ => slides(&src),
+        };
+        let ext = ["pdf", "docx", "pptx"][k.min(2) as usize];
+        let Some(data) = data else {
+            return office_files::notify(cx, AppKind::Notes, "Nota troppo lunga per questo formato.");
+        };
+        if let Some(f) = office_files::save_copy(cx, AppKind::Notes, self.files.get(i).copied().flatten(), data, ext) {
+            let body = format!("Esportata nei Documenti: {}", cx.fs.node(f).name);
+            office_files::notify(cx, AppKind::Notes, &body);
+        }
+    }
+
     /// Scrive le note cambiate nei loro file (e su disco quelle in Documenti).
     fn save(&mut self, cx: &mut Ctx) {
+        if let Some(k) = self.c.export.take() {
+            self.export(cx, k);
+        }
         for i in core::mem::take(&mut self.c.changed) {
             let (path, text) = self.c.notes[i].clone();
             self.files.resize(self.c.notes.len(), None);
@@ -230,5 +365,18 @@ mod tests {
         // Un .md si apre con Appunti.
         assert_eq!(app_for_file(&Kind::Text(String::new()), "x.md"), AppKind::Notes);
         d.frame(&mut frame, w);
+    }
+
+    #[test]
+    fn esporta_pdf_word_presentazione() {
+        // Senza scrivania: i negozi globali delle prove in parallelo non vanno toccati.
+        let src = "# Alba\n\nUn **forte** passo.\n\n- [ ] prova\n\n## Prezzi\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
+        let c = carta(src);
+        assert_eq!(c.t.lines, ["Alba", "Un forte passo.", "[ ] prova", "Prezzi", "A\tB", "1\t2"]);
+        assert_eq!((c.t.side.tags[0], c.t.side.tags[3], c.t.side.runs[1][3]), (1, 2, haiku_carta::rich::RUN_B));
+        assert!(pdf(src).unwrap().starts_with(b"%PDF"));
+        assert!(super::super::documents::package(&c, false).unwrap().starts_with(b"PK"));
+        assert!(slides(src).unwrap().starts_with(b"PK"));
+        assert_eq!(wrap("aa bb cc", 5), ["aa bb", "cc"]);
     }
 }

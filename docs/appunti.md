@@ -176,5 +176,9 @@ parentesi, numeri, campi; anche formule su formule, quelle che girano in tondo n
 `group` e `show`; i totali vanno in una riga in fondo alla tabella, sotto la loro colonna. Numeri
 all'italiana a schermo (1.234,5). Esempio nella «Lavagna dei progetti».
 
-Prossimi: cifratura
-per nota e Trama.
+**Esporta (20/12/2026)**: ☰ › Esporta: «Come PDF» (pagine di testo, a capo per parole), «Come documento
+Word» (`.docx` da Documenti: titoli, grassetto e corsivo, voci, tabelle a tabulazioni), «Come
+presentazione» (`.pptx`: una diapositiva per titolo o linea). La copia va in Documenti accanto alla nota
+(`office_files::save_copy`).
+
+Prossimi: importa da Obsidian, Notion e Word; cifratura per nota; Trama.
