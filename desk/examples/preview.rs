@@ -478,6 +478,27 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
+    if want("gestionale") {
+        // Gestionale (docs/gestionale.md): l'archivio d'esempio Negozio, la scheda di una riga, la lavagna
+        // della vista «Per stato», il tipo di un campo nuovo.
+        use haiku_desk::app::App;
+        let mut d = new(10);
+        let id = d.open(AppKind::Base, None);
+        d.settle();
+        shot(&mut d, &dir, "gestionale");
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::gestionale::Gestionale) };
+        (c.c.sel, c.c.col) = (Some(2), 3);
+        shot(&mut d, &dir, "gestionale_scheda");
+        c.c.menu(202);
+        c.c.sel = None;
+        shot(&mut d, &dir, "gestionale_lavagna");
+        c.c.menu(200);
+        c.c.menu(2);
+        for ch in "Sconto\n".chars() {
+            c.c.key(if ch == '\n' { 13 } else { ch as u32 });
+        }
+        shot(&mut d, &dir, "gestionale_campo");
+    }
     if want("appunti") {
         // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)
         // e il Diario di oggi. Sul telefono: `HAIKU_TOUCH=1 preview 384 640 DIR appunti`.
