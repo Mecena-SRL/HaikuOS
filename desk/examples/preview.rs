@@ -534,6 +534,12 @@ fn main() {
         c.c.key(haiku_appunti::K_CTRL | '.' as u32);
         c.c.open(c.c.notes.iter().position(|n| n.0 == "Benvenuto in Appunti").unwrap());
         shot(&mut d, &dir, "appunti_focus");
+        c.c.key(haiku_appunti::K_CTRL | '.' as u32);
+        c.c.menu(24);
+        for ch in "alba".chars() {
+            c.c.key(ch as u32);
+        }
+        shot(&mut d, &dir, "appunti_cifra");
     }
     if want("password") {
         // Password (docs/password.md): voci d'esempio, Salute, modulo col generatore, Conferma.

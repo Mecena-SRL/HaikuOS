@@ -681,7 +681,7 @@ impl Appunti {
         y += fs * 2;
         label(o, x, y, w, (fs + 6) as u8, TEXT, 1, if mode == 0 { "Nota cifrata" } else { "Cifra questa nota" });
         y += fs * 2 + 10;
-        let say = if mode == 0 { "Scrivi la password per aprirla." } else { "Senza la password non la apre nessuno, nemmeno tu: tienila a mente." };
+        let say = if mode == 0 { "Scrivi la password per aprirla." } else { "Senza password non si apre più: tienila a mente." };
         label(o, x, y, w, fs as u8, TEXT2, 0, say);
         y += fs * 2 + 8;
         let h = fs * 2 + 10;
