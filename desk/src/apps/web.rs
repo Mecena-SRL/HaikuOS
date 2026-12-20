@@ -430,7 +430,7 @@ impl Web {
         }
         let z = self.zoom_f();
         let page = self.b.tab().page.as_ref()?;
-        page.link_at((x - r.x) as f32 / z, (y - r.y) as f32 / z + self.b.scroll()).map(String::from)
+        page.link_at_scrolled((x - r.x) as f32 / z, (y - r.y) as f32 / z + self.b.scroll(), self.b.scroll()).map(String::from)
     }
 
     /// Cerca il testo di Trova (senza maiuscole) negli elementi di testo impaginati.
@@ -844,8 +844,9 @@ impl Web {
         self.nums.clear();
         let (z, scroll) = (self.zoom_f(), self.b.scroll());
         let Some(page) = self.b.tab().page.as_ref().filter(|_| self.tasti) else { return };
-        for l in &page.links {
-            let y = r.y + rnd((l.rect.y - scroll) * z);
+        let pinned = page.pins.iter().flat_map(|p| p.links.iter().map(move |l| (l, p.dy(scroll))));
+        for (l, d) in pinned.chain(page.links.iter().map(|l| (l, 0.0))) {
+            let y = r.y + rnd((l.rect.y + d - scroll) * z);
             if y < r.y || y > r.b() - 10 || self.nums.contains(&l.href) {
                 continue;
             }

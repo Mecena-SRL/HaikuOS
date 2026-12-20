@@ -106,12 +106,49 @@ pub struct Page {
     pub background: Color,
     /// Ancore della pagina: id (o `name` dei link) e posizione verticale.
     pub anchors: Vec<(String, f32)>,
+    /// Box `position: fixed` e `sticky`, tolti dal flusso dei disegni: si spostano con lo
+    /// scorrimento (`Pin::dy`) e si disegnano sopra il resto.
+    pub pins: Vec<Pin>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pin {
+    pub items: Vec<Item>,
+    pub links: Vec<Link>,
+    /// Bordo alto nella pagina, altezza, distanza `top` da tenere e limite del contenitore
+    /// (y massima del bordo alto, `NAN` finché il contenitore non è chiuso).
+    pub top: f32,
+    pub h: f32,
+    pub stick: f32,
+    pub until: f32,
+    pub fixed: bool,
+    parent: Option<NodeId>,
+}
+
+impl Pin {
+    /// Spostamento da aggiungere ai disegni con la pagina scorsa di `scroll`.
+    pub fn dy(&self, scroll: f32) -> f32 {
+        if self.fixed {
+            return scroll;
+        }
+        let lim = if self.until.is_nan() { f32::MAX } else { self.until };
+        (scroll + self.stick).min(lim).max(self.top) - self.top
+    }
 }
 
 impl Page {
     /// Collegamento sotto il punto (coordinate della pagina).
     pub fn link_at(&self, x: f32, y: f32) -> Option<&str> {
-        self.links.iter().rev().find(|l| l.rect.contains(x, y)).map(|l| l.href.as_str())
+        self.link_at_scrolled(x, y, 0.0)
+    }
+
+    /// Come `link_at`, con i box fissi e appiccicosi spostati per lo scorrimento `scroll`.
+    pub fn link_at_scrolled(&self, x: f32, y: f32, scroll: f32) -> Option<&str> {
+        let pin = self.pins.iter().rev().find_map(|p| {
+            let d = p.dy(scroll);
+            p.links.iter().rev().find(|l| l.rect.contains(x, y - d))
+        });
+        pin.or_else(|| self.links.iter().rev().find(|l| l.rect.contains(x, y))).map(|l| l.href.as_str())
     }
 
     /// Posizione verticale dell'ancora `frag` (frammento dell'URL, percent-decodificato).
@@ -126,7 +163,7 @@ impl Page {
     /// Testo visibile in ordine di disegno (utile nei test e per la ricerca nella pagina).
     pub fn text(&self) -> String {
         let mut s = String::new();
-        for it in &self.items {
+        for it in self.items.iter().chain(self.pins.iter().flat_map(|p| &p.items)) {
             if let Item::Text { text, .. } = it {
                 if !s.is_empty() {
                     s.push(' ');
@@ -245,6 +282,7 @@ pub struct Layout<'a> {
     bfc_flag: bool,
     /// Box assoluti con `z-index` esplicito, già disegnati: (z, ordine, elementi).
     zlayers: Vec<(i32, usize, Vec<Item>)>,
+    pins: Vec<Pin>,
     /// Profondità di `buffered`: i box con z-index dentro un buffer restano dove sono.
     buf_depth: u32,
 }
@@ -271,7 +309,7 @@ pub fn layout_document_with_images(
     viewport_w: f32,
     viewport_h: f32,
 ) -> Page {
-    let mut l = Layout { doc, styles, measure, base, images, vh: viewport_h, items: Vec::new(), links: Vec::new(), measuring: false, last_border_w: 0.0, floats: Vec::new(), abs: Vec::new(), anchors: Vec::new(), bfc_flag: false, zlayers: Vec::new(), buf_depth: 0 };
+    let mut l = Layout { doc, styles, measure, base, images, vh: viewport_h, items: Vec::new(), links: Vec::new(), measuring: false, last_border_w: 0.0, floats: Vec::new(), abs: Vec::new(), anchors: Vec::new(), bfc_flag: false, zlayers: Vec::new(), pins: Vec::new(), buf_depth: 0 };
     let mut height = 0.0;
     let mut background = Color::WHITE;
     if let Some(html) = doc.children(Document::ROOT).iter().copied().find(|&n| doc.element(n).is_some()) {
@@ -313,7 +351,7 @@ pub fn layout_document_with_images(
         l.items = all;
     }
     let width = l.items.iter().map(|i| i.right()).fold(viewport_w, f32::max);
-    Page { items: l.items, links: l.links, width, height: height.max(viewport_h), background, anchors: l.anchors }
+    Page { items: l.items, links: l.links, width, height: height.max(viewport_h), background, anchors: l.anchors, pins: l.pins }
 }
 
 impl<'a> Layout<'a> {
@@ -483,6 +521,7 @@ impl<'a> Layout<'a> {
         let abs_start = self.abs.len();
         // Sfondo e bordi vanno sotto il contenuto: si riserva il posto e si riempie dopo.
         let bg_index = self.items.len();
+        let link_start = self.links.len();
         self.bfc_flag = bfc;
         let mut content_h = self.content(n, content_x, content_y, content_w, fixed_h);
         if let Some(saved) = saved_floats {
@@ -531,6 +570,18 @@ impl<'a> Layout<'a> {
             self.abs.extend(keep);
             for a in own {
                 self.layout_abs(a, cb);
+            }
+        }
+        if self.buf_depth == 0 {
+            // Appiccicosi figli di questo box: ora si sa fin dove possono scendere.
+            let bottom = y + border_h - s.border(2);
+            for p in self.pins.iter_mut().filter(|p| p.parent == Some(n) && p.until.is_nan()) {
+                p.until = bottom - p.h;
+            }
+            if let (Position::Sticky, Size::Lp(t)) = (s.position, s.top) {
+                let (items, links) = (self.items.split_off(bg_index), self.links.split_off(link_start.min(self.links.len())));
+                let parent = self.doc.parent(n);
+                self.pins.push(Pin { items, links, top: y, h: border_h, stick: t.px, until: f32::NAN, fixed: false, parent });
             }
         }
         if s.position == Position::Relative {
@@ -903,9 +954,12 @@ impl<'a> Layout<'a> {
             _ => a.sy + mt,
         };
         let _ = (vt, vb);
-        let start = self.items.len();
+        let (start, lstart) = (self.items.len(), self.links.len());
         self.block_box(a.node, x, ml + bw + mr, y, Opts { width: Some(bw), height: opts.height, shrink: false }, false);
-        if let Some(z) = s.z_index {
+        if s.position == Position::Fixed && self.buf_depth == 0 {
+            let (items, links) = (self.items.split_off(start), self.links.split_off(lstart));
+            self.pins.push(Pin { items, links, top: y, h: bh, stick: 0.0, until: f32::NAN, fixed: true, parent: None });
+        } else if let Some(z) = s.z_index {
             if self.buf_depth == 0 {
                 let layer = self.items.split_off(start);
                 let seq = self.zlayers.len();
