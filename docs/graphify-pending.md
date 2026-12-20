@@ -192,10 +192,13 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-20 Password nella casa cifrata: `password_dati::{set_home, open_home, user, take_migrated}` chiamati da `Desk::home_op`; kernel `passwords_home` (`/Users/<nome>/Library/Passwords*`), `kfs::unlink`.
 - 2026-12-20 Password cassetti condivisi: `vault::Kind::Group` (6), lapidi col gruppo; passwordcore `Ask::Group` ☰ 13; `password_dati::{want_group, share_with, take_shared, merge_shared}`; Messaggi `send_shared` + servizio `G` + `shared_in`.
 - 2026-12-20 Passkey nel Browser: `web/src/js/webauthn.rs` (`navigator.credentials`, `set_provider`, `run_scripts_at` con origine), fornitore `password_dati::webauthn`; prove `web/tests/js_webauthn.rs`.
+- PR fotocamera fino in fondo: `prisma::jpeg::with_exif`, `fotocameracore::{avi,dng,immagine}`, `Contenitore::Avi`, `Video::Mjpeg`, `Capacita::raw`, risoluzione SD, autoscatto/raffica (`attesa`, `foto`), `Fotocamera::{strumenti,taglio,istogramma,inclinazione}`; desk `camera::{Fotogramma,Sorgente::{modo,archivio}}`; kernel `kfs::photo_write`, `usbhid::cam_modo`, `uvc::Cam::start(w,h,fps)`.
 - 20/12 Relay persistente + freno per indirizzo + ritiro G/H dai nodi Fantasma con ritardi (trama::fantasma::Node, desk Messages::to_relay).
 - 2026-12-20 web: pagina viva (Tab.js, data-hk, activate/type_text/submit_focus, moduli GET/POST)
+- 20/12 (#871): Browser a tasti con numeri sui link (1-9), Panoramica con iniziali piene, pallini degli elenchi singoli.
 - 20/12 Messaggi: menu Carte e adesivi (ids 80-91, STICKERS, draw.rs tessera adesivo).
 - 20/12 Gruppi grandi: /togli membro con segreto e catene nuove (groups.rs remove_member, KTAG 'R').
 - 20/12 Messaggi: miniature salvate (desk messages.rs save_thumbs/load_thumbs).
 - 20/12 Impostazioni Messaggi: Fantasma, relay, nodi, dispositivi (messaggi_dati publish_state/request_ghost).
 - 20/12 Messaggi QA visivo: testo bolle a sinistra, adesivi centrati, SMS nell'elenco, sfondo più leggero, scena preview messaggi.
+- 2026-12-20 Analisi UI/UX (`docs/analisi-ui-ux.md`): Calcolatrice in Carta e luce (`desk/src/apps/calc.rs`), Cestino a tessera (`icons.rs`), filo tra le linguette (`paint_horizon`), nomi Silenzio/Luce di sera/Ingrandisci/Orizzonte.

@@ -562,6 +562,19 @@ pub fn photo_files() -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// Scatti e video della Fotocamera in `Pictures` della casa (cifrata) della persona. Falso se non
+/// c'è una casa aperta o il nome non è semplice.
+pub fn photo_write(name: &str, data: &[u8]) -> bool {
+    if name.is_empty() || name.starts_with('.') || name.contains('/') {
+        return false;
+    }
+    let s = st();
+    let Some(dir) = s.home.as_ref().map(|h| format!("{}/Pictures", h)) else { return false };
+    let Some(p) = s.pool.as_mut() else { return false };
+    let ok = p.mkdir_all(s.fs, &dir).is_ok() && p.write_file(s.fs, &format!("{}/{}", dir, name), data).is_ok();
+    ok && p.sync().is_ok()
+}
+
 /// Riporta su Kintsugi la cartella `/disco` del file manager (i documenti di `DOCS`):
 /// scrive i file nuovi o cambiati, rimuove quelli cancellati. Le sottocartelle non si salvano.
 pub fn save_docs<const N: usize>(v: &Vfs<N>) {
