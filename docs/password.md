@@ -45,8 +45,15 @@ alias di Proton. Cosa evito: server di qualcun altro, abbonamenti, file opachi.
 5. **Passkey prima delle password.** Dove il sito le accetta, «Crea passkey» è il pulsante principale.
    Passkey FIDO2/WebAuthn salvate nella cassaforte (Ed25519 e P-256), sincronizzate come il resto.
    Import ed export col formato standard FIDO (CXF/CXP).
-6. **Codici a due fattori dentro la voce.** Si aggiunge leggendo il QR (Fotocamera) o incollando
-   `otpauth://`. Il codice si riempie da solo dopo la password; nella lista il cerchietto del tempo.
+6. **Codici a due fattori dentro la voce, compatibili con tutto.** TOTP e HOTP a contatore (RFC 6238/4226),
+   SHA-1/256/512, da 4 a 10 cifre, periodo qualsiasi (30 s, 60 s...), Steam Guard (5 lettere). Si aggiungono
+   leggendo il QR (Fotocamera) o incollando `otpauth://`; si importano in blocco da Google Authenticator
+   («Trasferisci account», QR `otpauth-migration://`) e da qualsiasi file che contiene indirizzi `otpauth://`
+   (Aegis, 2FAS, Ente Auth, andOTP). Il codice si riempie da solo dopo la password; nella lista il cerchietto
+   del tempo. Restano fuori solo i sistemi chiusi che non danno il segreto: **Aruba OTP** per firma remota e
+   l'approvazione «push» dell'app Aruba PEC (per quanto risulta il seme resta chiuso nell'app, senza esportazione: da riverificare con un conto vero), come Microsoft
+   Authenticator in modalità push e Yandex Key. Per la PEC Aruba si può scegliere la verifica con codice da
+   app, se il servizio la offre con un QR standard: allora entra in Password come gli altri.
 7. **Wi-Fi come voci vere.** Ogni rete a cui ti colleghi finisce qui; «Condividi» mostra il QR standard
    `WIFI:` per l'ospite. Rete e Impostazioni leggono da qui, non da un file loro.
 8. **Controllo senza spiare.** Deboli e riusate: calcolate qui. Trapelate: **lista locale** scaricata a
@@ -89,9 +96,10 @@ sempre con la parola). Di sera il cassetto aperto si accende di ciano come in tu
 
 ## 7. Stato del programma (20/12/2026)
 
-`password/` (`haiku-password`, no_std + alloc, ~540 righe con le prove, 4 prove):
+`password/` (`haiku-password`, no_std + alloc, ~900 righe con le prove, 5 prove):
 - `gen`: forte a tre gruppi (`abcdef-ghijk2-lmnopQ`), caratteri a scelta, PIN; estrazione uniforme.
-- `totp`: RFC 6238 SHA-1/256/512, base32, `otpauth://` (vettori ufficiali dell'RFC).
+- `totp`: TOTP/HOTP SHA-1/256/512, 4-10 cifre, Steam, `otpauth://` avanti e indietro, `otpauth-migration://` di Google, `scan` su testo qualsiasi (vettori RFC 6238/4226).
+- `csv`: import da Chrome, Firefox, Apple, Bitwarden, 1Password, KeePassXC (colonne per nome), salta i doppioni, export CSV.
 - `vault`: voci (Siti, Wi-Fi, Passkey, Note, Carte), formato `HPW1` XChaCha20-Poly1305, cronologia
   della password, `merge` per la sincronizzazione con lapidi, segreti azzerati a fine uso.
 - `check`: forza 0-4, riusate, k-anonimità (formato «range» di HIBP), `same_site`, `lookalike`.
