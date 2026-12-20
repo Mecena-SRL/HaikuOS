@@ -13,6 +13,7 @@ fn page(html: &str) -> Page {
 fn text_pos(p: &Page, word: &str) -> (f32, f32) {
     p.items
         .iter()
+        .chain(p.pins.iter().flat_map(|p| &p.items))
         .find_map(|i| match i {
             Item::Text { text, x, y, .. } if text == word => Some((*x, *y)),
             _ => None,
@@ -23,6 +24,7 @@ fn text_pos(p: &Page, word: &str) -> (f32, f32) {
 fn rect_of(p: &Page, c: Color) -> Rect {
     p.items
         .iter()
+        .chain(p.pins.iter().flat_map(|p| &p.items))
         .find_map(|i| match i {
             Item::Rect { rect, color } if *color == c => Some(*rect),
             _ => None,

@@ -681,7 +681,7 @@ impl Browser {
     /// Clic nel contenuto (coordinate della finestra): segue un collegamento se c'è.
     pub fn click<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure, x: f32, y: f32) -> bool {
         let scroll = self.scroll();
-        let href = self.tab().page.as_ref().and_then(|p| p.link_at(x, y + scroll)).map(|s| s.to_string());
+        let href = self.tab().page.as_ref().and_then(|p| p.link_at_scrolled(x, y + scroll, scroll)).map(|s| s.to_string());
         if let Some(id) = href.as_deref().and_then(|h| h.strip_prefix("hk:")).and_then(|k| k.parse().ok()) {
             return self.activate(client, measure, id);
         }

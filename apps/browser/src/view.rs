@@ -27,9 +27,14 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
     let tl = |v: f32| (crate::rnd(v * zoom)).max(1);
     set_ink(s, page.background);
     s.fill(area, Tok::T1);
-    let top = scroll;
-    let bottom = scroll + area.h as f32 / zoom;
-    for it in &page.items {
+    // Prima il flusso, poi i box fissi e appiccicosi spostati per lo scorrimento.
+    let pinned = page.pins.iter().flat_map(|p| {
+        let d = p.dy(scroll);
+        p.items.iter().map(move |i| (i, d))
+    });
+    for (it, d) in page.items.iter().map(|i| (i, 0.0)).chain(pinned) {
+        let (top, bottom) = (scroll - d, scroll - d + area.h as f32 / zoom);
+        let ty = |y: f32| area.y + crate::rnd((y + d - scroll) * zoom);
         match it {
             Item::Rect { rect, color } => {
                 if rect.y > bottom || rect.y + rect.h < top || color.a == 0 {
