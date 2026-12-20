@@ -1226,6 +1226,23 @@ fn phone_and_tools_share_the_phone_logic() {
 }
 
 #[test]
+fn messaggi_sms_dal_cuore_al_telefono() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::messages::Messages;
+    let mut m = Messages::new();
+    m.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    m.go("+39123");
+    for ch in "ciao".chars() {
+        assert!(m.send(ch as u32));
+    }
+    assert!(m.send(13));
+    let sms: Vec<_> = m.phone.sms.iter().filter(|s| !s.incoming).collect();
+    assert_eq!((sms.len(), sms[0].peer.as_str(), sms[0].text.as_str()), (1, "+39123", "ciao"));
+    assert_eq!(m.c.cur().unwrap().msgs.len(), 1);
+    assert!(m.c.out.is_empty());
+}
+
+#[test]
 fn server_panel_users_and_services() {
     use haiku_desk::apps::server::Server;
     let mut s = Server::new();
