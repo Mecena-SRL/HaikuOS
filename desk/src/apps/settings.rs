@@ -762,7 +762,7 @@ impl Settings {
                 y += rr.h + 2;
             }
         } else {
-            let (tw_min, h) = if small { (180, th.row_h + 18) } else { (200, 36 + th.fs + th.fs_small + 28) };
+            let (tw_min, h) = if small { (180, th.row_h + 18) } else { (200, 40 + th.fs + th.fs_small + 28) };
             let cols = ((area.w + 14) / (tw_min + 14)).max(1);
             self.cols = cols as usize;
             let tw = (area.w - (cols - 1) * 14) / cols;
@@ -772,14 +772,20 @@ impl Settings {
                 let on = self.kbd && self.sel == i;
                 p.rrect(tr, 6, if on { th.accent } else { th.sel_soft });
                 let (ink, ink2) = if on { (rgb(0xFFFFFF), rgb(0xFFFFFF)) } else { (th.text, th.text2) };
+                // Tessera piena del pigmento della famiglia (manuale di design, 2ª ed.) col segno sopra.
+                let pig = rgb(if th.dark { [0xF5B83D, 0x33C8F5, 0x3DDC97, 0xB68CFF, 0x93A0B2] } else { [0xC97C14, 0x2B6FD8, 0x208F5A, 0x7653D6, 0x5A6A80] }[i % 5]);
+                let tile = |p: &mut Painter, cx: &mut Ctx, r: Rect| {
+                    p.rrect(r, r.w * 26 / 100, pig);
+                    draw_sym(p, cx.icons, s, r.inset(r.w / 5), th.on(pig));
+                };
                 if small {
                     let k = th.row_h - 6;
-                    draw_sym(p, cx.icons, s, Rect::new(tr.x + 12, tr.y + (tr.h - k) / 2, k, k), ink);
+                    tile(p, cx, Rect::new(tr.x + 12, tr.y + (tr.h - k) / 2, k, k));
                     p.text_fit(tr.x + k + 22, tr.y + (tr.h - th.fs * 5 / 4) / 2, th.fs, name, ink, tr.w - k - 30, Weight::Medium);
                 } else {
-                    draw_sym(p, cx.icons, s, Rect::new(tr.x + 14, tr.y + 14, 26, 26), ink);
-                    p.text_fit(tr.x + 14, tr.y + 50, th.fs, name, ink, tr.w - 28, Weight::Medium);
-                    p.text_fit(tr.x + 14, tr.y + 54 + th.fs, th.fs_small, sub, ink2, tr.w - 28, Weight::Regular);
+                    tile(p, cx, Rect::new(tr.x + 14, tr.y + 14, 32, 32));
+                    p.text_fit(tr.x + 14, tr.y + 54, th.fs, name, ink, tr.w - 28, Weight::Medium);
+                    p.text_fit(tr.x + 14, tr.y + 58 + th.fs, th.fs_small, sub, ink2, tr.w - 28, Weight::Regular);
                 }
                 if self.hl && self.busy.contains(&pn) {
                     p.circle(tr.r() - 12, tr.y + 12, 4, th.seal);

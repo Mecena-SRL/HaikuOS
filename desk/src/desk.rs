@@ -4903,11 +4903,11 @@ impl Desk {
                         let t = self.wins[i].app.title(cx.fs);
                         // Carta e luce: il titolo è scritto con le grazie, come il titolo di una pagina.
                         let ts = th.fs * 110 / 100;
-                        let tw = p.text_w_ex(ts, &t, crate::text::Face::Title, Weight::Regular);
+                        let tw = p.text_w_ex(ts, &t, crate::text::Face::Ui, Weight::Bold);
                         // Centrato nello spazio libero dai pulsanti.
                         let (l0, l1) = if cfg.buttons_left { (f.x + lights_w, f.r() - 12) } else { (f.x + sb + 12, f.r() - lights_w) };
                         let x = if cfg.title == TitleAlign::Center { (f.x + (f.w - tw) / 2).clamp(l0, (l1 - tw).max(l0)) } else if cfg.buttons_left { f.x + lights_w + 4 } else { f.x + sb + 14 };
-                        p.text_ex(x, f.y + (tbh - ts * 5 / 4) / 2, ts, &t, if focus { th.text } else { th.text3 }, crate::text::Face::Title, Weight::Regular);
+                        p.text_ex(x, f.y + (tbh - ts * 5 / 4) / 2, ts, &t, if focus { th.text } else { th.text3 }, crate::text::Face::Ui, Weight::Bold);
                     }
                     TitleAlign::Hidden => {}
                 }
@@ -5920,7 +5920,7 @@ impl Desk {
         let wd = WEEKDAYS_LONG[weekday(tm.year, tm.month, tm.day)];
         p.text(cal.x + 8, cal.y + 2, th.fs_small, wd, th.text2);
         let title = format!("{} {} {}", tm.day, MONTHS_LONG[(tm.month - 1) as usize], tm.year);
-        p.text_ex(cal.x + 8, cal.y + th.fs_small + 6, th.fs_title, &title, th.text, crate::text::Face::Title, Weight::Regular);
+        p.text_ex(cal.x + 8, cal.y + th.fs_small + 6, th.fs_title, &title, th.text, crate::text::Face::Ui, Weight::Bold);
         let gy = cal.y + th.fs_small + th.fs_title + 22;
         let cw = (cal.w - 16) / 7;
         for (i, d) in ["L", "M", "M", "G", "V", "S", "D"].iter().enumerate() {
