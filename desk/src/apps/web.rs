@@ -383,6 +383,18 @@ impl Web {
         }
     }
 
+    /// Azione sulla pagina viva: se ha portato altrove è un cambio di pagina, se no si ridisegna.
+    fn live(&mut self, f: impl FnOnce(&mut Self) -> bool) {
+        let before = String::from(self.url());
+        if f(self) {
+            if self.url() != before {
+                self.moved(true);
+            } else {
+                self.gen += 1;
+            }
+        }
+    }
+
     /// Dopo ogni cambio di pagina.
     fn moved(&mut self, fresh: bool) {
         self.gen += 1;
@@ -538,7 +550,7 @@ impl Web {
 
     /// Riga in fondo: il collegamento sotto il puntatore, l'attesa, le occorrenze, la sicurezza.
     fn restat(&mut self) {
-        self.stat = if let Some(u) = &self.hover {
+        self.stat = if let Some(u) = self.hover.as_ref().filter(|u| !u.starts_with("hk:")) {
             display_url(u).into()
         } else if let Some((t, _)) = &self.pending {
             format!("{} {}…", say("Caricamento di", "Loading"), host(if t.is_empty() { self.url() } else { t }))
@@ -1095,6 +1107,23 @@ impl Web {
         if self.bar.on {
             return self.bar_key(cx, k, m);
         }
+        // Campo della pagina col fuoco: le lettere vanno lì, Invio invia il modulo.
+        if self.b.tab().focus.is_some() && self.view() == View::Page && !m.ctrl && !m.alt {
+            match k {
+                Key::Char(c) => self.live(|w| w.b.type_text(&VfontMeasure, c.encode_utf8(&mut [0; 4]))),
+                Key::Backspace => self.live(|w| w.b.type_text(&VfontMeasure, "\u{8}")),
+                Key::Enter => self.live(|w| w.b.submit_focus(&mut w.client, &VfontMeasure)),
+                Key::Esc | Key::Tab => {
+                    self.b.tabs[self.b.active].focus = None;
+                    self.live(|w| {
+                        w.b.refresh_live(&VfontMeasure);
+                        true
+                    });
+                }
+                _ => return false,
+            }
+            return true;
+        }
         if k == Key::Esc && self.pending.take().is_some() {
             return true;
         }
@@ -1293,7 +1322,7 @@ impl App for Web {
         self.draw_sugg(cx, p);
         // Niente riga in fondo: il collegamento sotto il puntatore, il caricamento o il conto di
         // Trova in un cartellino sull'angolo della pagina, solo quando servono.
-        if !self.stat.is_empty() && (self.hover.is_some() || self.pending.is_some() || self.find.is_some()) {
+        if !self.stat.is_empty() && (self.hover.as_ref().is_some_and(|u| !u.starts_with("hk:")) || self.pending.is_some() || self.find.is_some()) {
             let fs = th.fs_small;
             let w = (p.text_w(fs, &self.stat) + 20).min(body.w / 2);
             let c = Rect::new(body.x + 8, body.b() - fs * 2 - 8, w, fs * 2);
@@ -1376,6 +1405,11 @@ impl App for Web {
             return open(self, cx, u);
         }
         if let Some(u) = self.link_at(x, y) {
+            // Elemento vivo della pagina (pulsante, campo, ascoltatore): lo gestisce il motore.
+            if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
+                return self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+            }
+            self.b.tabs[self.b.active].focus = None;
             open(self, cx, u);
         }
     }
@@ -1450,7 +1484,7 @@ impl App for Web {
     }
 
     fn typing(&self) -> bool {
-        self.bar.on || self.find.is_some() || self.view() != View::Page
+        self.bar.on || self.find.is_some() || self.view() != View::Page || self.b.tab().focus.is_some()
     }
 
     fn claims(&self, k: Key, m: Mods) -> bool {

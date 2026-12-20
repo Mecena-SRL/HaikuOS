@@ -729,6 +729,16 @@ pub fn run_scripts(doc: Document, fetch: &mut dyn FnMut(&str) -> Option<String>)
     run_scripts_at(doc, "", fetch)
 }
 
+/// Pagina viva senza script (moduli e pulsanti): solo `document` e `window`, nessun codice eseguito.
+pub fn live(doc: Document, origin: &str) -> Interp {
+    let mut it = Interp::new();
+    it.doc = doc;
+    it.origin = origin.into();
+    install(&mut it);
+    super::webauthn::install(&mut it);
+    it
+}
+
 /// Come `run_scripts`, per una pagina di questa origine (abilita `navigator.credentials` su https).
 pub fn run_scripts_at(doc: Document, origin: &str, fetch: &mut dyn FnMut(&str) -> Option<String>) -> Interp {
     let mut it = Interp::new();
