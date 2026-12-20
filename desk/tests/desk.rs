@@ -2774,3 +2774,12 @@ fn desk_journal_undo() {
     d.key(Key::Char('z'), ctrl);
     assert!(!d.cfg.contrasto);
 }
+
+#[test]
+fn day_sheet_clippings_are_real() {
+    let mut d = desk(1280, 800);
+    assert_eq!(d.ritagli(), ["Niente in programma"]);
+    d.alarms.push((AppKind::Clock, 7 * 3600 + 30 * 60, "Sveglia: Lavoro".into()));
+    d.notify(AppKind::Music, "In riproduzione", "x");
+    assert_eq!(d.ritagli(), ["07:30 Sveglia", "1 avviso in attesa"]);
+}
