@@ -152,7 +152,7 @@ fn file_types_open_in_the_right_app() {
     // File veri: per estensione, e i byte si decodificano davvero.
     let png = fs.lookup(fs.pictures, "Sfumatura.png").unwrap();
     let flac = fs.lookup(fs.music, "La 440.flac").unwrap();
-    assert_eq!((app(png), app(flac)), (AppKind::Photos, AppKind::Music));
+    assert_eq!((app(png), app(flac)), (AppKind::Lumen, AppKind::Music));
     let im = prisma::image::decode(fs.bytes(png).unwrap()).unwrap();
     assert_eq!((im.w, im.h), (320, 200));
     let pcm = prisma::audio::decode(fs.bytes(flac).unwrap()).unwrap();
@@ -188,7 +188,7 @@ fn renders_every_overlay_at_every_size() {
         let mut d = Desk::new(w, h, s);
         d.tick(1000);
         d.open(AppKind::Files, None);
-        d.open(AppKind::Photos, None);
+        d.open(AppKind::Lumen, None);
         let mut buf = vec![0u32; (w * h) as usize];
         for o in [Overlay::None, Overlay::Mission, Overlay::Spotlight, Overlay::Control, Overlay::Notifications, Overlay::Launchpad, Overlay::Switcher, Overlay::Lock] {
             d.show(o);
@@ -324,7 +324,7 @@ fn dock_icons_reorder_and_drag_out() {
 #[test]
 fn fullscreen_gets_its_own_space_and_dynamic_spaces_tidy_up() {
     let mut d = desk(1280, 800);
-    let id = d.open(AppKind::Photos, None);
+    let id = d.open(AppKind::Lumen, None);
     d.settle();
     let spaces = d.spaces;
     d.toggle_full(id);
@@ -381,7 +381,7 @@ fn render_cache_survives_restart() {
     let (w, h) = (480, 272);
     let mut a = desk(w, h);
     a.event(Event::Key(Key::Enter, Mods::NONE));
-    a.open(AppKind::Photos, None);
+    a.open(AppKind::Lumen, None);
     for t in 0..40 {
         a.tick(2000 + t * 20);
     }
@@ -396,7 +396,7 @@ fn render_cache_survives_restart() {
     b.event(Event::Key(Key::Enter, Mods::NONE));
     assert!(b.cache_load(&file) >= 2);
     let before = b.cache_gen();
-    b.open(AppKind::Photos, None);
+    b.open(AppKind::Lumen, None);
     for t in 0..40 {
         b.tick(2000 + t * 20);
     }
@@ -678,21 +678,6 @@ fn moviola_and_biblioteca_read_their_documents() {
     assert_eq!(haiku_desk::apps::biblioteca::Biblioteca::new(&d.fs, Some(b)).title(&d.fs), "Il quaderno");
 }
 
-/// Kairos: «Modifica» (Cmd E) apre la foto in Lumen, con la ricetta sul file giusto.
-#[test]
-fn kairos_edit_opens_lumen() {
-    use haiku_desk::app::App;
-    let mut d = desk(1280, 800);
-    let f = d.fs.all_of(d.fs.home, |_| true).into_iter().find(|&i| d.fs.node(i).name == "Sfumatura.png").unwrap();
-    d.open(AppKind::Photos, Some(f));
-    d.key(Key::Char('e'), Mods::CMD);
-    let w = d.wins.iter().find(|w| w.app.kind() == AppKind::Lumen).expect("Lumen aperta");
-    assert_eq!(w.app.title(&d.fs), "Sfumatura.png");
-    assert!(haiku_desk::apps::lumen::Lumen::new(&d.fs, Some(f)).doc.photo.ends_with("/Sfumatura.png"));
-    let mut px = vec![0u32; 1280 * 800];
-    d.frame(&mut px, 1280);
-}
-
 /// Documenti ostili e annulla: nota enorme da file, clic, Cmd Z e scaffale di Biblioteca.
 #[test]
 fn suite_apps_hostile_docs_and_undo() {
@@ -760,11 +745,12 @@ fn diapason_studio_views_draw_and_live_loops_play() {
 }
 
 #[test]
-fn media_suite_preserves_existing_launcher_indices() {
-    assert_eq!(AppKind::from_index(18), AppKind::Phone);
-    assert_eq!(AppKind::from_index(19), AppKind::Server);
-    assert_eq!(AppKind::from_index(20), AppKind::Diapason);
-    assert_eq!(AppKind::from_index(21), AppKind::Moviola);
-    assert_eq!(AppKind::from_index(22), AppKind::Biblioteca);
-    assert_eq!(AppKind::from_index(23), AppKind::Lumen);
+fn media_suite_launcher_indices() {
+    // Dopo l'unione di Kairos in Foto di sistema (desk/) ogni indice dopo Foto è sceso di uno.
+    assert_eq!(AppKind::from_index(17), AppKind::Phone);
+    assert_eq!(AppKind::from_index(18), AppKind::Server);
+    assert_eq!(AppKind::from_index(19), AppKind::Diapason);
+    assert_eq!(AppKind::from_index(20), AppKind::Moviola);
+    assert_eq!(AppKind::from_index(21), AppKind::Biblioteca);
+    assert_eq!(AppKind::from_index(22), AppKind::Lumen);
 }

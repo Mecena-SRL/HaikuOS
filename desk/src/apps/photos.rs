@@ -25,10 +25,14 @@ pub enum Source {
     Album(Id),
     /// Raccolta automatica (Schermate, Video, Panorami...).
     Cat(Cat),
+    /// Un mese (anno × 12 + mese): i «Ricordi» in cima a Foto.
+    Month(u32),
 }
 
 /// Le raccolte automatiche stanno tra gli album con numeri che non sono file.
 const CAT_BASE: Id = 1 << 30;
+/// I Ricordi in cima a Foto: numeri da `MEM_BASE` che indicano `Photos::memos`.
+const MEM_BASE: Id = 1 << 29;
 
 /// Filtri del ritocco (`Photos::look`): nome e funzione sul pixel.
 const LOOKS: [&str; 4] = ["Originale", "B/N", "Seppia", "Vivido"];
@@ -53,6 +57,10 @@ pub struct Photos {
     /// Ritocchi per foto (rotazione, esposizione, contrasto, saturazione, calore, filtro): restano finché il programma è aperto.
     saved: Vec<(Id, [i32; 6])>,
     now: u32,
+    /// Chip delle raccolte, striscia del visore e mesi dei Ricordi.
+    chips: Vec<(Rect, Option<Cat>)>,
+    strip: Vec<(Id, Rect)>,
+    memos: Vec<u32>,
     pub editing: bool,
     pub slideshow: Option<u32>,
     prev_slide: Option<(Id, u32)>,
@@ -82,6 +90,7 @@ fn media(fs: &Fs, src: Source, q: &str, now: u32) -> Vec<Id> {
         Source::Album(d) => fs.children(d).into_iter().filter(|&i| m(&fs.node(i).kind)).collect(),
         Source::Favorites => fs.all_of(fs.home, m).into_iter().filter(|&i| fs.node(i).fav).collect(),
         Source::Cat(c) => fs.all_of(fs.home, m).into_iter().filter(|&i| fotocat::is_in(c, fs, i, now)).collect(),
+        Source::Month(k) => fs.all_of(fs.home, m).into_iter().filter(|&i| month_key(fs, i) == k).collect(),
         _ => fs.all_of(fs.home, m),
     };
     if !q.is_empty() {
@@ -91,15 +100,30 @@ fn media(fs: &Fs, src: Source, q: &str, now: u32) -> Vec<Id> {
     v
 }
 
-/// Ritaglio quadrato al centro della foto: miniature e copertine.
-fn crop(cx: &mut Ctx, p: &mut Painter, id: Id, cell: Rect) {
+fn month_key(fs: &Fs, id: Id) -> u32 {
+    let (_, m, y, _, _) = date_of(fs.node(id).mtime);
+    y * 12 + m
+}
+
+/// Ritaglio al centro della foto, della misura esatta della cella, con gli angoli tondi: miniature,
+/// copertine e Ricordi.
+fn crop(cx: &mut Ctx, p: &mut Painter, id: Id, cell: Rect, rad: i32) {
     let (aw, ah) = aspect(cx.fs, id);
     let d = p.dev(cell);
-    let (bw, bh) = if aw > ah { (d.w * aw / ah, d.h) } else { (d.w, d.h * ah / aw) };
-    let b = cx.thumbs.get(cx.fs, id, bw.max(1), bh.max(1)).clone();
-    let oc = p.clip_to(cell);
-    p.image(&b, Rect::new(cell.x - p.logical((bw - d.w) / 2), cell.y - p.logical((bh - d.h) / 2), p.logical(bw), p.logical(bh)), 0);
-    p.restore(oc);
+    let (bw, bh) = if aw * d.h > ah * d.w { ((d.h * aw / ah).max(d.w), d.h) } else { (d.w, (d.w * ah / aw).max(d.h)) };
+    let b = cx.thumbs.get(cx.fs, id, bw.max(1), bh.max(1));
+    let (b0, b1) = (b.w, b.h);
+    if (b0, b1) == (d.w, d.h) {
+        return p.image(&b.clone(), cell, rad);
+    }
+    let (ox, oy) = ((b0 - d.w).max(0) / 2, (b1 - d.h).max(0) / 2);
+    let mut o = Bitmap::new(d.w.max(1), d.h.max(1), 0);
+    for y in 0..o.h.min(b1) {
+        let (s0, d0) = (((y + oy) * b0 + ox) as usize, (y * o.w) as usize);
+        let n = (o.w.min(b0 - ox)) as usize;
+        o.px[d0..d0 + n].copy_from_slice(&b.px[s0..s0 + n]);
+    }
+    p.image(&o, cell, rad);
 }
 
 impl Photos {
@@ -119,6 +143,9 @@ impl Photos {
             query: String::new(),
             saved: Vec::new(),
             now: 0,
+            chips: Vec::new(),
+            strip: Vec::new(),
+            memos: Vec::new(),
             editing: false,
             slideshow: None,
             prev_slide: None,
@@ -197,6 +224,9 @@ impl Photos {
     fn pick(&mut self, cx: &mut Ctx, id: Id) {
         if id >= CAT_BASE {
             self.go(Source::Cat(CATS[id - CAT_BASE]));
+        } else if id >= MEM_BASE {
+            let k = self.memos.get(id - MEM_BASE).copied().unwrap_or(0);
+            self.go(Source::Month(k));
         } else if self.src == Source::Albums && self.query.is_empty() {
             self.go(Source::Album(id));
         } else {
@@ -224,6 +254,8 @@ impl Photos {
                 self.open = None;
             } else if !self.query.is_empty() {
                 self.query.clear();
+            } else if matches!(self.src, Source::Month(_)) {
+                self.go(Source::Library);
             } else if matches!(self.src, Source::Album(_) | Source::Cat(_)) {
                 self.go(Source::Albums);
             } else {
@@ -285,16 +317,37 @@ impl Photos {
         b
     }
 
-    /// Griglia per mese, o Raccolte automatiche e album con copertina, nome e numero di foto. In cima il campo
-    /// Cerca: si scrive direttamente, la griglia mostra i risultati.
+    /// In cima Cerca e i filtri (chip), poi i Ricordi; sotto le foto a righe che tengono le proporzioni,
+    /// divise per mese. Nella vista Album: Raccolte automatiche e album con copertina.
     fn draw_grid(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         self.now = cx.now_min;
-        if r.h >= 300 || !self.query.is_empty() {
-            let sf = Rect::new(r.x + 16, r.y + 8, (r.w - 32).min(320), 28);
-            ui::search_field(p, cx.icons, sf, &self.query, !self.query.is_empty(), say("Cerca: mare, novembre, schermate…", "Search: sea, november, screenshots…"), &th);
+        self.chips.clear();
+        let head = r.h >= 300 || !self.query.is_empty();
+        let top = if head { 48 } else { 0 };
+        if head {
+            let sf = Rect::new(r.x + 16, r.y + 10, (r.w - 32).min(250), 30);
+            ui::search_field(p, cx.icons, sf, &self.query, !self.query.is_empty(), say("Cerca…", "Search…"), &th);
+            if r.w >= 700 && self.src != Source::Albums {
+                let mut x = sf.r() + 14;
+                let on = |s: Source| self.src == s;
+                let mut chips: Vec<(String, Option<Cat>)> = vec![(String::from(say("Tutte", "All")), None)];
+                chips.extend(CATS.iter().filter(|&&c| !media(cx.fs, Source::Cat(c), "", self.now).is_empty()).map(|&c| (String::from(c.name()), Some(c))));
+                for (name, c) in chips {
+                    let w = p.text_w(th.fs_small, &name) + 22;
+                    let cr = Rect::new(x, r.y + 12, w, 26);
+                    let sel = match c {
+                        None => self.src == Source::Library,
+                        Some(c) => on(Source::Cat(c)),
+                    };
+                    p.rrect(cr, 13, if sel { th.accent } else { th.sel_soft });
+                    p.text_center(cr, th.fs_small, &name, if sel { rgb(0xFFFFFF) } else { th.text }, Weight::Medium);
+                    self.chips.push((cr, c));
+                    x += w + 6;
+                }
+            }
         }
-        let r = if r.h >= 300 || !self.query.is_empty() { Rect::new(r.x, r.y + 44, r.w, r.h - 44) } else { r };
+        let r = Rect::new(r.x, r.y + top, r.w, r.h - top);
         self.view = r;
         let albums = self.src == Source::Albums && self.query.is_empty();
         let (list, ncats) = if albums { self.albums(cx.fs) } else { (self.photos(cx.fs), 0) };
@@ -306,72 +359,158 @@ impl Photos {
         };
         let old = p.clip_to(r);
         self.cells.clear();
-        let (gap, pad) = if albums { (16, 16) } else { (4, 12) };
-        let want = if albums { (self.cell * 3 / 2).min(r.w / 4) } else { self.cell.min(r.w / 5) };
-        let cols = ((r.w - 2 * pad + gap) / (want + gap)).max(1);
-        let cw = (r.w - 2 * pad - (cols - 1) * gap) / cols;
-        let below = if albums { th.fs * 5 / 2 + th.fs_small + 4 } else { 0 };
-        let (mut y, mut col, mut section) = (r.y + pad - self.scroll, 0, u32::MAX);
-        for (k, &id) in list.iter().enumerate() {
-            let (key, title) = if albums {
-                if k < ncats { (0, String::from("Raccolte")) } else { (1, String::from(say("Album", "Albums"))) }
-            } else {
-                let (_, m, yy, _, _) = date_of(cx.fs.node(id).mtime);
-                (yy * 12 + m + 2, format!("{} {}", MONTHS_LONG[m as usize], yy))
-            };
-            if key != section {
-                if col != 0 {
-                    (y, col) = (y + cw + gap + below, 0);
+        let pad = if albums { 16 } else { 14 };
+        let mut y = r.y + 4 - self.scroll;
+        let mut idx = 0usize;
+        if albums {
+            let (gap, want) = (16, (self.cell * 3 / 2).min(r.w / 4));
+            let cols = ((r.w - 2 * pad + gap) / (want + gap)).max(1);
+            let cw = (r.w - 2 * pad - (cols - 1) * gap) / cols;
+            let below = th.fs * 5 / 2 + th.fs_small + 4;
+            let (mut col, mut section) = (0, u32::MAX);
+            for (k, &id) in list.iter().enumerate() {
+                let key = (k >= ncats) as u32;
+                if key != section {
+                    if col != 0 {
+                        (y, col) = (y + cw + gap + below, 0);
+                    }
+                    p.title_fit(r.x + pad + 2, y + 6, th.fs_title, if key == 0 { "Raccolte" } else { say("Album", "Albums") }, th.text, r.w - 2 * pad);
+                    (y, section) = (y + th.fs_title * 5 / 4 + 18, key);
                 }
-                p.title_fit(r.x + pad + 2, y + 6, th.fs_title, &title, th.text, r.w - 2 * pad);
-                (y, section) = (y + th.fs_title * 5 / 4 + 18, key);
-            }
-            let cell = Rect::new(r.x + pad + col * (cw + gap), y, cw, cw);
-            if cell.b() + below > r.y && cell.y < r.b() {
-                if albums {
+                let cell = Rect::new(r.x + pad + col * (cw + gap), y, cw, cw);
+                if cell.b() + below > r.y && cell.y < r.b() {
                     let (v, name) = if id >= CAT_BASE {
-                        let c = CATS[id - CAT_BASE];
-                        (media(cx.fs, Source::Cat(c), "", self.now), String::from(c.name()))
+                        (media(cx.fs, Source::Cat(CATS[id - CAT_BASE]), "", self.now), String::from(CATS[id - CAT_BASE].name()))
                     } else {
                         (media(cx.fs, Source::Album(id), "", self.now), cx.fs.display_name(id))
                     };
                     match v.first() {
-                        Some(&c) => crop(cx, p, c, cell),
+                        Some(&c) => crop(cx, p, c, cell, 10),
                         None => {
-                            p.rrect(cell, 6, th.sel_soft);
+                            p.rrect(cell, 10, th.sel_soft);
                             draw_sym(p, cx.icons, Sym::Folder, cell.centered(cw / 3, cw / 3), th.text3);
                         }
                     }
                     if id >= CAT_BASE {
-                        p.circle(cell.x + 20, cell.y + 20, 13, rgba(0, 110));
-                        draw_sym(p, cx.icons, CATS[id - CAT_BASE].sym(), Rect::new(cell.x + 12, cell.y + 12, 16, 16), rgb(0xFFFFFF));
+                        p.circle(cell.x + 22, cell.y + 22, 14, rgba(0, 120));
+                        draw_sym(p, cx.icons, CATS[id - CAT_BASE].sym(), Rect::new(cell.x + 14, cell.y + 14, 16, 16), rgb(0xFFFFFF));
                     }
                     p.text_fit(cell.x, cell.b() + 8, th.fs, &name, th.text, cw, Weight::Medium);
                     p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &format!("{} {}", v.len(), if id == CAT_BASE + 1 { "video" } else { say("foto", "photos") }), th.text2);
-                } else {
-                    crop(cx, p, id, cell);
-                    let n = cx.fs.node(id);
-                    if n.fav {
-                        draw_sym(p, cx.icons, Sym::HeartFull, Rect::new(cell.x + 6, cell.b() - 20, 14, 14), rgb(0xFFFFFF));
-                    }
-                    if let Kind::Video { secs, .. } = n.kind {
-                        let s = format!("{}:{:02}", secs / 60, secs % 60);
-                        let sw = p.text_w(th.fs_small, &s);
-                        p.text(cell.r() - sw - 6, cell.b() - th.fs_small - 8, th.fs_small, &s, rgb(0xFFFFFF));
+                    if self.kb == Some(k) {
+                        p.stroke(cell.inset(-3), 12, 2, th.accent);
                     }
                 }
-                if self.kb == Some(k) {
-                    p.stroke(cell.inset(-3), 6, 2, th.accent);
+                self.cells.push((id, cell));
+                col += 1;
+                if col == cols {
+                    (y, col) = (y + cw + gap + below, 0);
                 }
             }
-            self.cells.push((id, cell));
-            col += 1;
-            if col == cols {
-                (y, col) = (y + cw + gap + below, 0);
+            if col != 0 {
+                y += cw + gap + below;
             }
-        }
-        if col != 0 {
-            y += cw + gap + below;
+        } else {
+            let avail = r.w - 2 * pad;
+            // I Ricordi: i mesi con più foto, come carte con copertina e titolo (solo nella vista Foto).
+            self.memos.clear();
+            if self.src == Source::Library && self.query.is_empty() && r.w >= 640 && r.h >= 360 {
+                let mut months: Vec<(u32, usize)> = Vec::new();
+                for &i in &list {
+                    let k = month_key(cx.fs, i);
+                    match months.iter_mut().find(|m| m.0 == k) {
+                        Some(m) => m.1 += 1,
+                        None => months.push((k, 1)),
+                    }
+                }
+                months.retain(|m| m.1 >= 3);
+                months.truncate(4);
+                self.memos = months.iter().map(|m| m.0).collect();
+                if !self.memos.is_empty() {
+                    p.title_fit(r.x + pad + 2, y + 6, th.fs_title, "Ricordi", th.text, avail);
+                    y += th.fs_title * 5 / 4 + 18;
+                    let n = self.memos.len() as i32;
+                    let (gap, ch) = (12, 150);
+                    let cw = ((avail - (n - 1) * gap) / n).min(300);
+                    for (m, &k) in self.memos.clone().iter().enumerate() {
+                        let cell = Rect::new(r.x + pad + m as i32 * (cw + gap), y, cw, ch);
+                        let v: Vec<Id> = list.iter().copied().filter(|&i| month_key(cx.fs, i) == k).collect();
+                        if cell.b() > r.y && cell.y < r.b() {
+                            let cover = v.iter().copied().find(|&i| cx.fs.node(i).fav).unwrap_or(v[0]);
+                            crop(cx, p, cover, cell, 12);
+                            p.rrect_grad(Rect::new(cell.x, cell.y + ch / 3, cw, ch - ch / 3), 12, rgba(0, 0), rgba(0, 190));
+                            p.text_fit(cell.x + 12, cell.b() - th.fs_title * 5 / 4 - th.fs_small - 14, th.fs_title, &format!("{} {}", MONTHS_LONG[(k % 12) as usize], k / 12), rgb(0xFFFFFF), cw - 24, Weight::Bold);
+                            p.text(cell.x + 12, cell.b() - th.fs_small - 10, th.fs_small, &format!("{} {}", v.len(), say("foto", "photos")), rgba(0xFFFFFF, 220));
+                            if self.kb == Some(idx) {
+                                p.stroke(cell.inset(-3), 14, 2, th.accent);
+                            }
+                        }
+                        self.cells.push((MEM_BASE + m, cell));
+                        idx += 1;
+                    }
+                    y += ch + 14;
+                }
+            }
+            let (gap, rowh) = (4, (self.cell * 5 / 4).min(r.w / 5));
+            let ar = |cx: &Ctx, id: Id| {
+                let (w, h) = aspect(cx.fs, id);
+                (w * 1000 / h.max(1)).clamp(560, 2200)
+            };
+            let mut i = 0;
+            while i < list.len() {
+                let key = month_key(cx.fs, list[i]);
+                let mut j = i;
+                while j < list.len() && month_key(cx.fs, list[j]) == key {
+                    j += 1;
+                }
+                let title = format!("{} {}", MONTHS_LONG[(key % 12) as usize], key / 12);
+                let tw = p.title_fit(r.x + pad + 2, y + 6, th.fs_title, &title, th.text, avail);
+                p.text(r.x + pad + 2 + tw + 12, y + 6 + th.fs_title - th.fs_small, th.fs_small, &format!("{}", j - i), th.text3);
+                y += th.fs_title * 5 / 4 + 16;
+                let mut a = i;
+                while a < j {
+                    let (mut b, mut sum) = (a, 0);
+                    loop {
+                        sum += ar(cx, list[b]);
+                        b += 1;
+                        if b == j || sum * rowh / 1000 + (b - a - 1) as i32 * gap >= avail {
+                            break;
+                        }
+                    }
+                    let n = (b - a) as i32;
+                    let full = sum * rowh / 1000 + (n - 1) * gap >= avail;
+                    let h = if full { (avail - (n - 1) * gap) * 1000 / sum } else { rowh };
+                    let mut x = r.x + pad;
+                    for q in a..b {
+                        let id = list[q];
+                        let w = if full && q + 1 == b { r.x + pad + avail - x } else { ar(cx, id) * h / 1000 };
+                        let cell = Rect::new(x, y, w, h);
+                        if cell.b() > r.y && cell.y < r.b() {
+                            crop(cx, p, id, cell, 6);
+                            let nd = cx.fs.node(id);
+                            if nd.fav {
+                                draw_sym(p, cx.icons, Sym::HeartFull, Rect::new(cell.x + 7, cell.b() - 21, 14, 14), rgb(0xFFFFFF));
+                            }
+                            if let Kind::Video { secs, .. } = nd.kind {
+                                let s = format!("{}:{:02}", secs / 60, secs % 60);
+                                let sw = p.text_w(th.fs_small, &s);
+                                p.rrect(Rect::new(cell.r() - sw - 16, cell.b() - th.fs_small - 14, sw + 10, th.fs_small + 8), 7, rgba(0, 120));
+                                p.text(cell.r() - sw - 11, cell.b() - th.fs_small - 10, th.fs_small, &s, rgb(0xFFFFFF));
+                            }
+                            if self.kb == Some(idx) {
+                                p.stroke(cell.inset(-3), 8, 2, th.accent);
+                            }
+                        }
+                        self.cells.push((id, cell));
+                        idx += 1;
+                        x += w + gap;
+                    }
+                    y += h + gap;
+                    a = b;
+                }
+                y += 10;
+                i = j;
+            }
         }
         self.content_h = y + self.scroll - r.y + pad;
         if list.is_empty() {
@@ -389,7 +528,8 @@ impl Photos {
 
     fn draw_viewer(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, id: Id) {
         let th = *cx.th;
-        p.fill(r, if th.dark { rgb(0x111113) } else { rgb(0xF2F2F4) });
+        // Il palco è sempre scuro, come in una camera oscura: la foto è l'unica luce.
+        p.fill(r, rgb(0x0F1115));
         let list = self.photos(cx.fs);
         self.stat = format!("{} / {}", list.iter().position(|&x| x == id).map_or(0, |k| k + 1), list.len());
         // Poco spazio (PSP, telefono): un foglio alla volta, le proprietà al posto della foto.
@@ -407,7 +547,40 @@ impl Photos {
         if self.rotate % 2 == 1 {
             core::mem::swap(&mut aw, &mut ah);
         }
-        let area = main.inset(20);
+        // Nome e data in alto, striscia delle foto vicine in basso (solo se c'è spazio).
+        let strip_h = if list.len() > 1 && main.h >= 420 { 76 } else { 0 };
+        let cap = if main.h >= 300 { 30 } else { 0 };
+        let area = Rect::new(main.x + 20, main.y + 14 + cap, main.w - 40, main.h - 28 - cap - strip_h);
+        if cap > 0 {
+            let n = cx.fs.node(id);
+            let (dd, m, yy, _, _) = date_of(n.mtime);
+            p.text_fit(main.x + 22, main.y + 14, th.fs, &n.name, rgb(0xFFFFFF), main.w / 2, Weight::Medium);
+            let d = format!("{} {} {}", dd, MONTHS_LONG[m as usize], yy);
+            let dw = p.text_w(th.fs_small, &d);
+            p.text(main.r() - dw - 22, main.y + 16, th.fs_small, &d, rgba(0xFFFFFF, 170));
+        }
+        self.strip.clear();
+        if strip_h > 0 {
+            let (t, gap) = (56, 6);
+            let n = ((main.w - 40) / (t + gap)).clamp(1, list.len() as i32);
+            let cur = list.iter().position(|&x| x == id).unwrap_or(0) as i32;
+            let first = (cur - n / 2).clamp(0, list.len() as i32 - n);
+            let x0 = main.x + (main.w - n * (t + gap) + gap) / 2;
+            for q in 0..n {
+                let it = list[(first + q) as usize];
+                let c = Rect::new(x0 + q * (t + gap), main.b() - strip_h + 10, t, t);
+                let old = p.opacity;
+                if it != id {
+                    p.opacity = 150;
+                }
+                crop(cx, p, it, c, 6);
+                p.opacity = old;
+                if it == id {
+                    p.stroke(c.inset(-2), 8, 2, rgb(0xFFFFFF));
+                }
+                self.strip.push((it, c));
+            }
+        }
         let k = (area.w * 1024 / aw.max(1)).min(area.h * 1024 / ah.max(1));
         let (w, h) = (aw * k / 1024, ah * k / 1024);
         let ir = Rect::new(area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h);
@@ -434,7 +607,7 @@ impl Photos {
             }
         }
         if self.slideshow.is_some() {
-            p.text_center(Rect::new(main.x, main.b() - 30, main.w, 24), th.fs_small, "Presentazione — Esc per uscire", rgba(0xFFFFFF, 200), Weight::Medium);
+            p.text_center(Rect::new(main.x, main.b() - 30 - strip_h, main.w, 24), th.fs_small, "Presentazione — Esc per uscire", rgba(0xFFFFFF, 200), Weight::Medium);
         }
         self.sliders.clear();
         if !side.is_empty() {
@@ -498,7 +671,7 @@ impl Photos {
     fn views(&self) -> Vec<MenuItem> {
         let s = self.src;
         vec![
-            MenuItem::new("Foto", "Alt 1", 430).sym(Sym::Photo).on(s == Source::Library),
+            MenuItem::new("Foto", "Alt 1", 430).sym(Sym::Photo).on(matches!(s, Source::Library | Source::Cat(_) | Source::Month(_))),
             MenuItem::new(say("Album", "Albums"), "Alt 2", 431).sym(Sym::Folder).on(matches!(s, Source::Albums | Source::Album(_))),
             MenuItem::new("Preferiti", "Alt 3", 432).sym(Sym::Heart).on(s == Source::Favorites),
         ]
@@ -588,6 +761,7 @@ impl App for Photos {
             (_, Source::Albums) => say("Album", "Albums").into(),
             (_, Source::Favorites) => "Preferiti".into(),
             (_, Source::Cat(c)) => c.name().into(),
+            (_, Source::Month(k)) => format!("{} {}", MONTHS_LONG[(k % 12) as usize], k / 12),
             _ => "Foto".into(),
         }
     }
@@ -631,6 +805,9 @@ impl App for Photos {
             return self.undo(cx);
         }
         if self.open.is_none() {
+            if let Some(&(_, c)) = self.chips.iter().find(|(r, _)| r.contains(x, y)) {
+                return self.go(c.map_or(Source::Library, Source::Cat));
+            }
             if let Some(&(id, _)) = self.cells.iter().find(|(_, r)| r.contains(x, y)) {
                 self.pick(cx, id);
             }
@@ -649,6 +826,15 @@ impl App for Photos {
                 self.drag(cx, x, y);
             }
             None if self.sheet => {}
+            None if self.strip.iter().any(|(_, r)| r.contains(x, y)) => {
+                let hit = self.strip.iter().find(|(_, r)| r.contains(x, y)).map(|s| s.0);
+                if let (Some(id), true) = (hit, self.open != hit) {
+                    self.store();
+                    self.open = Some(id);
+                    self.load();
+                    self.prev_slide = None;
+                }
+            }
             None if x < self.view.x + 60 => self.step(cx.fs, -1),
             None if x > self.view.r() - 60 && x < self.view.r() => self.step(cx.fs, 1),
             None => {}
@@ -704,6 +890,12 @@ impl App for Photos {
             }
             Key::Char('r' | 'R') if ctrl && v => 400 + 4 * m.shift as u16,
             Key::Char('.') if v => 401,
+            Key::Char(c @ '0'..='5') if v && !m.alt && !ctrl => {
+                if let Some(o) = self.open {
+                    cx.fs.node_mut(o).rating = c as u8 - b'0';
+                }
+                return true;
+            }
             Key::F(9) if v => 412,
             Key::F(5) => 403,
             Key::Delete if v => 405,

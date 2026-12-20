@@ -14,7 +14,6 @@ use alloc::vec::Vec;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum AppKind {
     Files,
-    Photos,
     Music,
     Preview,
     Terminal,
@@ -51,14 +50,13 @@ pub enum AppKind {
     Lumen,
 }
 
-pub const ALL_APPS: [AppKind; 24] = [
+pub const ALL_APPS: [AppKind; 23] = [
     AppKind::Browser,
     AppKind::Mail,
     AppKind::Calendar,
     AppKind::Contacts,
     AppKind::Clock,
     AppKind::Files,
-    AppKind::Photos,
     AppKind::Music,
     AppKind::Preview,
     AppKind::Terminal,
@@ -82,7 +80,6 @@ impl AppKind {
     pub fn name(self) -> &'static str {
         match self {
             AppKind::Files => "File",
-            AppKind::Photos => "Kairos",
             AppKind::Music => "Musica",
             AppKind::Preview => "Anteprima",
             AppKind::Terminal => "Terminale",
@@ -112,7 +109,6 @@ impl AppKind {
     pub fn icon(self) -> AppIcon {
         match self {
             AppKind::Files => AppIcon::Files,
-            AppKind::Photos => AppIcon::Photos,
             AppKind::Music => AppIcon::Music,
             AppKind::Preview => AppIcon::Preview,
             AppKind::Terminal => AppIcon::Terminal,
@@ -147,7 +143,6 @@ impl AppKind {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
-            AppKind::Photos => "kairos foto immagini galleria album ricordi libreria preferiti",
             AppKind::Music => "musica audio video lettore player brani",
             AppKind::Preview => "anteprima visualizzatore immagini",
             AppKind::Terminal => "terminale shell console comandi",
@@ -180,7 +175,7 @@ pub fn app_for(k: &Kind, name: &str) -> AppKind {
     use crate::fs::{genre, Genre};
     match k {
         Kind::Blob(_) => match genre(name) {
-            Genre::Image => AppKind::Photos,
+            Genre::Image => AppKind::Lumen,
             Genre::Audio | Genre::Video => AppKind::Music,
             Genre::Song => AppKind::Diapason,
             Genre::Movie => AppKind::Moviola,

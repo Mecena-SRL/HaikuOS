@@ -1,5 +1,9 @@
 # Kairos — le tue foto
 
+> **Dal 20/12/2026 l'app è una sola: Foto** (`desk/src/apps/photos.rs`, la stessa su ogni scrivania). La finestra
+> «Kairos» della scrivania creativa è stata tolta. Qui resta il **motore** della libreria (`suite/src/kairos`) e i suoi
+> strumenti MCP; ciò che si vede e si usa nell'app è in [docs/foto.md](../foto.md).
+
 Kairos tiene in ordine foto e video: li sfoglia per anni, mesi e giorni, crea da solo i
 ricordi, li mette su una mappa, li cerca per luogo, persona o parola, e fa i ritocchi veloci.
 Per lo sviluppo completo c'è [Lumen](lumen.md): un clic su «Modifica in Lumen».
