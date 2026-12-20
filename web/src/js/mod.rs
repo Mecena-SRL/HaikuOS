@@ -1,0 +1,1225 @@
+//! Interprete JavaScript (ad albero, senza JIT, senza `unsafe`): il linguaggio di base dei siti.
+//! Supporta funzioni, chiusure, `let/const`, destrutturazione, template, spread, `try/catch`,
+//! prototipi e i tipi nativi comuni (Array, String, Object, Math, JSON). Non ancora: classi,
+//! generatori, async/Promise, espressioni regolari, Date, Map/Set.
+//! Ogni esecuzione ha un tetto di passi e di profondità: uno script ostile non blocca il browser.
+pub mod builtins;
+pub mod lex;
+pub mod parse;
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use parse::{Expr, Func, Key, Pat, Prop, Stmt};
+
+pub type ObjRef = Rc<RefCell<Obj>>;
+pub type Res = Result<Value, Value>;
+pub type Native = fn(&mut Interp, &Value, &[Value]) -> Res;
+
+#[derive(Clone)]
+pub enum Value {
+    Undef,
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(Rc<str>),
+    Obj(ObjRef),
+}
+
+pub enum Kind {
+    Plain,
+    Array(Vec<Value>),
+    Func(Rc<Func>, Rc<Env>),
+    Native(Native),
+    /// funzione, this, argomenti già fissati
+    Bound(Value, Value, Vec<Value>),
+}
+
+pub struct Obj {
+    pub props: Vec<(Rc<str>, Value)>,
+    pub proto: Option<ObjRef>,
+    pub kind: Kind,
+}
+
+pub struct Env {
+    vars: RefCell<Vec<(Rc<str>, Value, bool)>>,
+    parent: Option<Rc<Env>>,
+    func: bool,
+}
+
+impl Env {
+    fn new(parent: Option<Rc<Env>>, func: bool) -> Rc<Env> {
+        Rc::new(Env { vars: RefCell::new(Vec::new()), parent, func })
+    }
+    fn declare(&self, name: &str, v: Value, mutable: bool) {
+        let mut vars = self.vars.borrow_mut();
+        match vars.iter_mut().find(|x| &*x.0 == name) {
+            Some(x) => {
+                x.1 = v;
+                x.2 = mutable;
+            }
+            None => vars.push((name.into(), v, mutable)),
+        }
+    }
+    fn get(&self, name: &str) -> Option<Value> {
+        let mut e = self;
+        loop {
+            if let Some(x) = e.vars.borrow().iter().find(|x| &*x.0 == name) {
+                return Some(x.1.clone());
+            }
+            e = e.parent.as_deref()?;
+        }
+    }
+    /// Some(true) = assegnato, Some(false) = costante, None = non dichiarata.
+    fn set(&self, name: &str, v: &Value) -> Option<bool> {
+        let mut e = self;
+        loop {
+            if let Some(x) = e.vars.borrow_mut().iter_mut().find(|x| &*x.0 == name) {
+                if !x.2 {
+                    return Some(false);
+                }
+                x.1 = v.clone();
+                return Some(true);
+            }
+            e = e.parent.as_deref()?;
+        }
+    }
+    fn func_scope(self: &Rc<Env>) -> Rc<Env> {
+        let mut e = self.clone();
+        while !e.func {
+            match e.parent.clone() {
+                Some(p) => e = p,
+                None => break,
+            }
+        }
+        e
+    }
+}
+
+pub struct Protos {
+    pub object: ObjRef,
+    pub function: ObjRef,
+    pub array: ObjRef,
+    pub string: ObjRef,
+    pub number: ObjRef,
+    pub boolean: ObjRef,
+}
+
+enum Flow {
+    Normal,
+    Break,
+    Continue,
+    Return(Value),
+}
+
+pub struct Interp {
+    pub global: Rc<Env>,
+    pub protos: Protos,
+    /// Uscita di `console.*`, una riga per chiamata.
+    pub log: Vec<String>,
+    /// Funzioni di `setTimeout`/`setInterval` in attesa: (ritardo, funzione, argomenti).
+    pub timers: Vec<(f64, Value, Vec<Value>)>,
+    pub steps: u64,
+    pub max_steps: u64,
+    pub max_depth: u32,
+    depth: u32,
+    pub rng: u64,
+    last: Value,
+}
+
+pub fn num_str(n: f64) -> String {
+    if n.is_nan() {
+        "NaN".into()
+    } else if n.is_infinite() {
+        if n > 0.0 { "Infinity".into() } else { "-Infinity".into() }
+    } else if n == 0.0 {
+        "0".into()
+    } else {
+        format!("{n}")
+    }
+}
+
+pub fn str_num(s: &str) -> f64 {
+    let t = s.trim();
+    if t.is_empty() {
+        return 0.0;
+    }
+    if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        return u64::from_str_radix(h, 16).map_or(f64::NAN, |v| v as f64);
+    }
+    match t {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    if t.chars().any(|c| c.is_alphabetic() && c != 'e' && c != 'E') {
+        return f64::NAN;
+    }
+    t.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+pub fn to_i32(n: f64) -> i32 {
+    if !n.is_finite() {
+        return 0;
+    }
+    (n as i64) as i32
+}
+
+impl Interp {
+    pub fn new() -> Self {
+        let obj = |proto: Option<ObjRef>| Rc::new(RefCell::new(Obj { props: Vec::new(), proto, kind: Kind::Plain }));
+        let object = obj(None);
+        let mk = || obj(Some(object.clone()));
+        let protos = Protos { function: mk(), array: mk(), string: mk(), number: mk(), boolean: mk(), object: object.clone() };
+        let mut it = Interp {
+            global: Env::new(None, true),
+            protos,
+            log: Vec::new(),
+            timers: Vec::new(),
+            steps: 0,
+            max_steps: 5_000_000,
+            max_depth: 80,
+            depth: 0,
+            rng: 0x2545_F491_4F6C_DD1D,
+            last: Value::Undef,
+        };
+        builtins::install(&mut it);
+        it
+    }
+
+    // ---- creazione di valori ----
+    pub fn new_obj(&self) -> Value {
+        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(self.protos.object.clone()), kind: Kind::Plain })))
+    }
+    pub fn new_array(&self, v: Vec<Value>) -> Value {
+        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(self.protos.array.clone()), kind: Kind::Array(v) })))
+    }
+    pub fn make_fn(&self, f: Native) -> Value {
+        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(self.protos.function.clone()), kind: Kind::Native(f) })))
+    }
+    pub fn str(s: &str) -> Value {
+        Value::Str(s.into())
+    }
+    /// Valore d'errore pronto da lanciare (`Err(it.err("TypeError", "…"))`).
+    pub fn err(&mut self, kind: &str, msg: &str) -> Value {
+        let proto = match self.global.get(kind) {
+            Some(c) => self.get(&c, "prototype").ok(),
+            None => None,
+        };
+        let e = self.new_obj();
+        if let (Value::Obj(o), Some(Value::Obj(p))) = (&e, proto) {
+            o.borrow_mut().proto = Some(p);
+        }
+        let _ = self.put(&e, "name", Interp::str(kind));
+        let _ = self.put(&e, "message", Interp::str(msg));
+        e
+    }
+
+    // ---- proprietà ----
+    fn ensure_proto(&mut self, o: &ObjRef) {
+        let need = {
+            let b = o.borrow();
+            matches!(&b.kind, Kind::Func(f, _) if !f.arrow) && !b.props.iter().any(|(k, _)| &**k == "prototype")
+        };
+        if need {
+            let p = self.new_obj();
+            let _ = self.put(&p, "constructor", Value::Obj(o.clone()));
+            o.borrow_mut().props.push(("prototype".into(), p));
+        }
+    }
+
+    pub fn get(&mut self, v: &Value, key: &str) -> Res {
+        match v {
+            Value::Obj(o) => {
+                if key == "prototype" {
+                    self.ensure_proto(o);
+                }
+                let mut cur = o.clone();
+                loop {
+                    let next = {
+                        let b = cur.borrow();
+                        if let Kind::Array(a) = &b.kind {
+                            if key == "length" {
+                                return Ok(Value::Num(a.len() as f64));
+                            }
+                            if let Ok(i) = key.parse::<usize>() {
+                                return Ok(a.get(i).cloned().unwrap_or(Value::Undef));
+                            }
+                        }
+                        if let Some((_, x)) = b.props.iter().find(|(k, _)| &**k == key) {
+                            return Ok(x.clone());
+                        }
+                        b.proto.clone()
+                    };
+                    match next {
+                        Some(n) => cur = n,
+                        None => return Ok(Value::Undef),
+                    }
+                }
+            }
+            Value::Str(s) => {
+                if key == "length" {
+                    return Ok(Value::Num(s.chars().count() as f64));
+                }
+                if let Ok(i) = key.parse::<usize>() {
+                    return Ok(s.chars().nth(i).map_or(Value::Undef, |c| Value::Str(c.to_string().into())));
+                }
+                let p = Value::Obj(self.protos.string.clone());
+                self.get(&p, key)
+            }
+            Value::Num(_) => {
+                let p = Value::Obj(self.protos.number.clone());
+                self.get(&p, key)
+            }
+            Value::Bool(_) => {
+                let p = Value::Obj(self.protos.boolean.clone());
+                self.get(&p, key)
+            }
+            Value::Undef | Value::Null => {
+                let w = if matches!(v, Value::Null) { "null" } else { "undefined" };
+                Err(self.err("TypeError", &format!("Cannot read properties of {w} (reading '{key}')")))
+            }
+        }
+    }
+
+    pub fn put(&mut self, t: &Value, key: &str, val: Value) -> Result<(), Value> {
+        match t {
+            Value::Obj(o) => {
+                let mut b = o.borrow_mut();
+                if let Kind::Array(a) = &mut b.kind {
+                    if key == "length" {
+                        let n = match val {
+                            Value::Num(n) if n >= 0.0 && n < 1e7 => n as usize,
+                            _ => 0,
+                        };
+                        a.resize(n, Value::Undef);
+                        return Ok(());
+                    }
+                    if let Ok(i) = key.parse::<usize>() {
+                        if i > a.len() + 10_000_000 {
+                            drop(b);
+                            return Err(self.err("RangeError", "indice troppo grande"));
+                        }
+                        if i >= a.len() {
+                            a.resize(i + 1, Value::Undef);
+                        }
+                        a[i] = val;
+                        return Ok(());
+                    }
+                }
+                match b.props.iter_mut().find(|(k, _)| &**k == key) {
+                    Some(p) => p.1 = val,
+                    None => b.props.push((key.into(), val)),
+                }
+                Ok(())
+            }
+            Value::Undef | Value::Null => Err(self.err("TypeError", &format!("Cannot set properties of undefined (setting '{key}')"))),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn key_of(&mut self, k: &Value) -> Result<Rc<str>, Value> {
+        match k {
+            Value::Str(s) => Ok(s.clone()),
+            other => Ok(self.to_str(other)?.into()),
+        }
+    }
+
+    fn get_val(&mut self, o: &Value, k: &Value) -> Res {
+        if let (Value::Obj(ob), Value::Num(n)) = (o, k) {
+            if let Kind::Array(a) = &ob.borrow().kind {
+                if *n >= 0.0 && *n == (*n as usize) as f64 {
+                    return Ok(a.get(*n as usize).cloned().unwrap_or(Value::Undef));
+                }
+            }
+        }
+        let key = self.key_of(k)?;
+        self.get(o, &key)
+    }
+
+    pub fn own_keys(&self, o: &ObjRef) -> Vec<Rc<str>> {
+        let b = o.borrow();
+        let mut v: Vec<Rc<str>> = Vec::new();
+        if let Kind::Array(a) = &b.kind {
+            v.extend((0..a.len()).map(|i| Rc::from(i.to_string().as_str())));
+        }
+        v.extend(b.props.iter().filter(|(k, _)| &**k != "prototype" && &**k != "constructor").map(|(k, _)| k.clone()));
+        v
+    }
+
+    // ---- conversioni ----
+    pub fn is_callable(v: &Value) -> bool {
+        matches!(v, Value::Obj(o) if matches!(o.borrow().kind, Kind::Func(..) | Kind::Native(_) | Kind::Bound(..)))
+    }
+
+    pub fn truthy(v: &Value) -> bool {
+        match v {
+            Value::Undef | Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Num(n) => *n != 0.0 && !n.is_nan(),
+            Value::Str(s) => !s.is_empty(),
+            Value::Obj(_) => true,
+        }
+    }
+
+    pub fn to_num(&mut self, v: &Value) -> f64 {
+        match v {
+            Value::Undef => f64::NAN,
+            Value::Null => 0.0,
+            Value::Bool(b) => *b as u8 as f64,
+            Value::Num(n) => *n,
+            Value::Str(s) => str_num(s),
+            Value::Obj(_) => match self.to_str(v) {
+                Ok(s) => str_num(&s),
+                Err(_) => f64::NAN,
+            },
+        }
+    }
+
+    pub fn to_str(&mut self, v: &Value) -> Result<String, Value> {
+        Ok(match v {
+            Value::Undef => "undefined".into(),
+            Value::Null => "null".into(),
+            Value::Bool(b) => b.to_string(),
+            Value::Num(n) => num_str(*n),
+            Value::Str(s) => s.to_string(),
+            Value::Obj(o) => {
+                if let Kind::Array(a) = &o.borrow().kind {
+                    let a = a.clone();
+                    let mut out = String::new();
+                    for (i, x) in a.iter().enumerate() {
+                        if i > 0 {
+                            out.push(',');
+                        }
+                        if !matches!(x, Value::Undef | Value::Null) {
+                            out.push_str(&self.to_str(x)?);
+                        }
+                    }
+                    return Ok(out);
+                }
+                let f = self.get(v, "toString")?;
+                if let Value::Obj(fo) = &f {
+                    if matches!(fo.borrow().kind, Kind::Func(..) | Kind::Bound(..)) {
+                        let r = self.call(&f, v.clone(), Vec::new())?;
+                        if !matches!(r, Value::Obj(_)) {
+                            return self.to_str(&r);
+                        }
+                    }
+                }
+                if matches!(o.borrow().kind, Kind::Func(..) | Kind::Native(_) | Kind::Bound(..)) {
+                    return Ok("function () { [code] }".into());
+                }
+                let name = self.get(v, "name")?;
+                let msg = self.get(v, "message")?;
+                if let (Value::Str(n), Value::Str(m)) = (&name, &msg) {
+                    return Ok(format!("{n}: {m}"));
+                }
+                "[object Object]".into()
+            }
+        })
+    }
+
+    pub fn type_of(v: &Value) -> &'static str {
+        match v {
+            Value::Undef => "undefined",
+            Value::Null => "object",
+            Value::Bool(_) => "boolean",
+            Value::Num(_) => "number",
+            Value::Str(_) => "string",
+            Value::Obj(_) if Interp::is_callable(v) => "function",
+            Value::Obj(_) => "object",
+        }
+    }
+
+    pub fn strict_eq(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Undef, Value::Undef) | (Value::Null, Value::Null) => true,
+            (Value::Bool(x), Value::Bool(y)) => x == y,
+            (Value::Num(x), Value::Num(y)) => x == y,
+            (Value::Str(x), Value::Str(y)) => x == y,
+            (Value::Obj(x), Value::Obj(y)) => Rc::ptr_eq(x, y),
+            _ => false,
+        }
+    }
+
+    fn loose_eq(&mut self, a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Undef | Value::Null, Value::Undef | Value::Null) => true,
+            (Value::Undef | Value::Null, _) | (_, Value::Undef | Value::Null) => false,
+            (Value::Obj(_), Value::Obj(_)) => Interp::strict_eq(a, b),
+            (Value::Obj(_), _) => match self.to_str(a) {
+                Ok(s) => self.loose_eq(&Value::Str(s.into()), b),
+                Err(_) => false,
+            },
+            (_, Value::Obj(_)) => self.loose_eq(b, a),
+            (Value::Str(x), Value::Str(y)) => x == y,
+            _ => self.to_num(a) == self.to_num(b),
+        }
+    }
+
+    fn binop(&mut self, op: &str, a: Value, b: Value) -> Res {
+        Ok(match op {
+            "+" => {
+                if matches!(a, Value::Str(_)) || matches!(b, Value::Str(_)) || matches!(a, Value::Obj(_)) || matches!(b, Value::Obj(_)) {
+                    let mut s = self.to_str(&a)?;
+                    s.push_str(&self.to_str(&b)?);
+                    Value::Str(s.into())
+                } else {
+                    Value::Num(self.to_num(&a) + self.to_num(&b))
+                }
+            }
+            "-" | "*" | "/" | "%" | "**" => {
+                let (x, y) = (self.to_num(&a), self.to_num(&b));
+                Value::Num(match op {
+                    "-" => x - y,
+                    "*" => x * y,
+                    "/" => x / y,
+                    "%" => x % y,
+                    _ => builtins::pow(x, y),
+                })
+            }
+            "==" => Value::Bool(self.loose_eq(&a, &b)),
+            "!=" => Value::Bool(!self.loose_eq(&a, &b)),
+            "===" => Value::Bool(Interp::strict_eq(&a, &b)),
+            "!==" => Value::Bool(!Interp::strict_eq(&a, &b)),
+            "<" | ">" | "<=" | ">=" => {
+                if let (Value::Str(x), Value::Str(y)) = (&a, &b) {
+                    return Ok(Value::Bool(match op {
+                        "<" => x < y,
+                        ">" => x > y,
+                        "<=" => x <= y,
+                        _ => x >= y,
+                    }));
+                }
+                let (x, y) = (self.to_num(&a), self.to_num(&b));
+                Value::Bool(match op {
+                    "<" => x < y,
+                    ">" => x > y,
+                    "<=" => x <= y,
+                    _ => x >= y,
+                })
+            }
+            "&" | "|" | "^" | "<<" | ">>" | ">>>" => {
+                let (x, y) = (to_i32(self.to_num(&a)), to_i32(self.to_num(&b)));
+                Value::Num(match op {
+                    "&" => (x & y) as f64,
+                    "|" => (x | y) as f64,
+                    "^" => (x ^ y) as f64,
+                    "<<" => x.wrapping_shl(y as u32 & 31) as f64,
+                    ">>" => (x >> (y as u32 & 31)) as f64,
+                    _ => ((x as u32) >> (y as u32 & 31)) as f64,
+                })
+            }
+            "instanceof" => {
+                let proto = self.get(&b, "prototype")?;
+                let mut cur = match &a {
+                    Value::Obj(o) => o.borrow().proto.clone(),
+                    _ => None,
+                };
+                let mut found = false;
+                while let Some(c) = cur {
+                    if let Value::Obj(p) = &proto {
+                        if Rc::ptr_eq(&c, p) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    cur = c.borrow().proto.clone();
+                }
+                Value::Bool(found)
+            }
+            "in" => {
+                let key = self.key_of(&a)?;
+                let mut cur = match &b {
+                    Value::Obj(o) => Some(o.clone()),
+                    _ => return Err(self.err("TypeError", "`in` richiede un oggetto")),
+                };
+                let mut found = false;
+                while let Some(c) = cur {
+                    if self.own_keys(&c).iter().any(|k| *k == key) {
+                        found = true;
+                        break;
+                    }
+                    cur = c.borrow().proto.clone();
+                }
+                Value::Bool(found)
+            }
+            _ => return Err(self.err("SyntaxError", &format!("operatore sconosciuto {op}"))),
+        })
+    }
+
+    // ---- chiamate ----
+    pub fn call(&mut self, f: &Value, this: Value, args: Vec<Value>) -> Res {
+        let Value::Obj(fo) = f else {
+            return Err(self.err("TypeError", "non è una funzione"));
+        };
+        enum C {
+            N(Native),
+            F(Rc<Func>, Rc<Env>),
+            B(Value, Value, Vec<Value>),
+        }
+        let c = match &fo.borrow().kind {
+            Kind::Native(n) => C::N(*n),
+            Kind::Func(d, e) => C::F(d.clone(), e.clone()),
+            Kind::Bound(f, t, a) => C::B(f.clone(), t.clone(), a.clone()),
+            _ => return Err(Value::Undef),
+        };
+        match c {
+            C::N(n) => n(self, &this, &args),
+            C::B(f, t, mut a) => {
+                a.extend(args);
+                self.call(&f, t, a)
+            }
+            C::F(def, cenv) => {
+                if self.depth >= self.max_depth {
+                    return Err(self.err("RangeError", "Maximum call stack size exceeded"));
+                }
+                self.depth += 1;
+                let r = self.run_func(&def, &cenv, f, this, args);
+                self.depth -= 1;
+                r
+            }
+        }
+    }
+
+    fn run_func(&mut self, def: &Rc<Func>, cenv: &Rc<Env>, f: &Value, this: Value, args: Vec<Value>) -> Res {
+        let env = Env::new(Some(cenv.clone()), true);
+        if !def.arrow {
+            env.declare("this", this, true);
+            let a = self.new_array(args.clone());
+            env.declare("arguments", a, true);
+            if !def.name.is_empty() {
+                env.declare(&def.name, f.clone(), true);
+            }
+        }
+        for (i, (pat, default)) in def.params.iter().enumerate() {
+            let mut v = args.get(i).cloned().unwrap_or(Value::Undef);
+            if matches!(v, Value::Undef) {
+                if let Some(d) = default {
+                    v = self.eval(d, &env)?;
+                }
+            }
+            self.bind(pat, v, &env, None)?;
+        }
+        if let Some(r) = &def.rest {
+            let rest = self.new_array(args.into_iter().skip(def.params.len()).collect());
+            self.bind(r, rest, &env, None)?;
+        }
+        self.hoist(&def.body, &env);
+        for s in &def.body {
+            match self.exec(s, &env)? {
+                Flow::Return(v) => return Ok(v),
+                Flow::Normal => {}
+                _ => break,
+            }
+        }
+        Ok(Value::Undef)
+    }
+
+    pub fn construct(&mut self, f: &Value, args: Vec<Value>) -> Res {
+        if !Interp::is_callable(f) {
+            return Err(self.err("TypeError", "non è un costruttore"));
+        }
+        let is_arrow = matches!(f, Value::Obj(fo) if matches!(&fo.borrow().kind, Kind::Func(d, _) if d.arrow));
+        if is_arrow {
+            return Err(self.err("TypeError", "le funzioni a freccia non sono costruttori"));
+        }
+        let proto = self.get(f, "prototype")?;
+        let o = self.new_obj();
+        if let (Value::Obj(ob), Value::Obj(p)) = (&o, &proto) {
+            ob.borrow_mut().proto = Some(p.clone());
+        }
+        let r = self.call(f, o.clone(), args)?;
+        Ok(if matches!(r, Value::Obj(_)) { r } else { o })
+    }
+
+    // ---- ambiente e modelli ----
+    fn hoist(&mut self, stmts: &[Stmt], env: &Rc<Env>) {
+        for s in stmts {
+            if let Stmt::Decl(name, def) = s {
+                let f = self.closure(def, env);
+                env.declare(name, f, true);
+            }
+        }
+    }
+
+    fn closure(&self, def: &Rc<Func>, env: &Rc<Env>) -> Value {
+        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(self.protos.function.clone()), kind: Kind::Func(def.clone(), env.clone()) })))
+    }
+
+    fn bind(&mut self, pat: &Pat, v: Value, env: &Rc<Env>, kind: Option<&str>) -> Result<(), Value> {
+        match pat {
+            Pat::Id(n) => {
+                match kind {
+                    Some("var") => env.func_scope().declare(n, v, true),
+                    Some("const") => env.declare(n, v, false),
+                    _ => env.declare(n, v, true),
+                }
+                Ok(())
+            }
+            Pat::Arr(items, rest) => {
+                let vals = self.iterate(&v)?;
+                for (i, it) in items.iter().enumerate() {
+                    if let Some((p, d)) = it {
+                        let mut x = vals.get(i).cloned().unwrap_or(Value::Undef);
+                        if let (Value::Undef, Some(d)) = (&x, d) {
+                            x = self.eval(d, env)?;
+                        }
+                        self.bind(p, x, env, kind)?;
+                    }
+                }
+                if let Some(r) = rest {
+                    let a = self.new_array(vals.into_iter().skip(items.len()).collect());
+                    self.bind(r, a, env, kind)?;
+                }
+                Ok(())
+            }
+            Pat::Obj(items, rest) => {
+                if matches!(v, Value::Undef | Value::Null) {
+                    return Err(self.err("TypeError", "impossibile destrutturare undefined o null"));
+                }
+                let mut used: Vec<Rc<str>> = Vec::new();
+                for (k, p, d) in items {
+                    let key: Rc<str> = match k {
+                        Key::Name(n) => n.as_str().into(),
+                        Key::Comp(e) => {
+                            let kv = self.eval(e, env)?;
+                            self.key_of(&kv)?
+                        }
+                    };
+                    let mut x = self.get(&v, &key)?;
+                    if let (Value::Undef, Some(d)) = (&x, d) {
+                        x = self.eval(d, env)?;
+                    }
+                    used.push(key);
+                    self.bind(p, x, env, kind)?;
+                }
+                if let Some(r) = rest {
+                    let o = self.new_obj();
+                    if let Value::Obj(src) = &v {
+                        for k in self.own_keys(src) {
+                            if !used.contains(&k) {
+                                let x = self.get(&v, &k)?;
+                                self.put(&o, &k, x)?;
+                            }
+                        }
+                    }
+                    self.bind(r, o, env, kind)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn iterate(&mut self, v: &Value) -> Result<Vec<Value>, Value> {
+        match v {
+            Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string().into())).collect()),
+            Value::Obj(o) => match &o.borrow().kind {
+                Kind::Array(a) => Ok(a.clone()),
+                _ => Err(self.err("TypeError", "il valore non è iterabile")),
+            },
+            _ => Err(self.err("TypeError", "il valore non è iterabile")),
+        }
+    }
+
+    // ---- istruzioni ----
+    fn tick(&mut self) -> Result<(), Value> {
+        self.steps += 1;
+        if self.steps > self.max_steps {
+            return Err(self.err("RangeError", "tempo di esecuzione esaurito"));
+        }
+        Ok(())
+    }
+
+    fn block(&mut self, stmts: &[Stmt], env: &Rc<Env>) -> Result<Flow, Value> {
+        let e = Env::new(Some(env.clone()), false);
+        self.hoist(stmts, &e);
+        for s in stmts {
+            match self.exec(s, &e)? {
+                Flow::Normal => {}
+                f => return Ok(f),
+            }
+        }
+        Ok(Flow::Normal)
+    }
+
+    fn exec(&mut self, s: &Stmt, env: &Rc<Env>) -> Result<Flow, Value> {
+        self.tick()?;
+        match s {
+            Stmt::Expr(e) => {
+                self.last = self.eval(e, env)?;
+            }
+            Stmt::Var(kind, decls) => {
+                for (p, init) in decls {
+                    let v = match init {
+                        Some(e) => self.eval(e, env)?,
+                        None if *kind == "var" => {
+                            if let Pat::Id(n) = p {
+                                if env.func_scope().get(n).is_some() {
+                                    continue;
+                                }
+                            }
+                            Value::Undef
+                        }
+                        None => Value::Undef,
+                    };
+                    if let (Pat::Id(n), Some(Expr::Func(_))) = (p, init) {
+                        let _ = n;
+                    }
+                    self.bind(p, v, env, Some(kind))?;
+                }
+            }
+            Stmt::Decl(..) | Stmt::Empty => {}
+            Stmt::If(c, t, e) => {
+                let cv = self.eval(c, env)?;
+                if Interp::truthy(&cv) {
+                    return self.exec(t, env);
+                } else if let Some(e) = e {
+                    return self.exec(e, env);
+                }
+            }
+            Stmt::Block(b) => return self.block(b, env),
+            Stmt::Return(e) => {
+                let v = match e {
+                    Some(e) => self.eval(e, env)?,
+                    None => Value::Undef,
+                };
+                return Ok(Flow::Return(v));
+            }
+            Stmt::Break => return Ok(Flow::Break),
+            Stmt::Continue => return Ok(Flow::Continue),
+            Stmt::Throw(e) => return Err(self.eval(e, env)?),
+            Stmt::While(c, b) => loop {
+                self.tick()?;
+                let cv = self.eval(c, env)?;
+                if !Interp::truthy(&cv) {
+                    break;
+                }
+                match self.exec(b, env)? {
+                    Flow::Break => break,
+                    Flow::Return(v) => return Ok(Flow::Return(v)),
+                    _ => {}
+                }
+            },
+            Stmt::DoWhile(b, c) => loop {
+                self.tick()?;
+                match self.exec(b, env)? {
+                    Flow::Break => break,
+                    Flow::Return(v) => return Ok(Flow::Return(v)),
+                    _ => {}
+                }
+                let cv = self.eval(c, env)?;
+                if !Interp::truthy(&cv) {
+                    break;
+                }
+            },
+            Stmt::For(init, test, upd, body) => {
+                let mut cur = Env::new(Some(env.clone()), false);
+                if let Some(i) = init {
+                    self.exec(i, &cur)?;
+                }
+                loop {
+                    self.tick()?;
+                    if let Some(t) = test {
+                        let tv = self.eval(t, &cur)?;
+                        if !Interp::truthy(&tv) {
+                            break;
+                        }
+                    }
+                    match self.exec(body, &cur)? {
+                        Flow::Break => break,
+                        Flow::Return(v) => return Ok(Flow::Return(v)),
+                        _ => {}
+                    }
+                    // una copia nuova a ogni giro: le chiusure vedono il valore di quel giro
+                    let next = Env::new(Some(env.clone()), false);
+                    *next.vars.borrow_mut() = cur.vars.borrow().clone();
+                    cur = next;
+                    if let Some(u) = upd {
+                        self.eval(u, &cur)?;
+                    }
+                }
+            }
+            Stmt::ForEach(kind, pat, of, e, body) => {
+                let coll = self.eval(e, env)?;
+                let items: Vec<Value> = if *of {
+                    self.iterate(&coll)?
+                } else {
+                    match &coll {
+                        Value::Obj(o) => self.own_keys(o).into_iter().map(Value::Str).collect(),
+                        Value::Str(s) => (0..s.chars().count()).map(|i| Value::Str(i.to_string().into())).collect(),
+                        _ => Vec::new(),
+                    }
+                };
+                for it in items {
+                    self.tick()?;
+                    let ie = Env::new(Some(env.clone()), false);
+                    self.bind(pat, it, &ie, Some(kind))?;
+                    match self.exec(body, &ie)? {
+                        Flow::Break => break,
+                        Flow::Return(v) => return Ok(Flow::Return(v)),
+                        _ => {}
+                    }
+                }
+            }
+            Stmt::Switch(d, cases) => {
+                let dv = self.eval(d, env)?;
+                let se = Env::new(Some(env.clone()), false);
+                let mut start = None;
+                for (i, (t, _)) in cases.iter().enumerate() {
+                    if let Some(t) = t {
+                        let tv = self.eval(t, &se)?;
+                        if Interp::strict_eq(&dv, &tv) {
+                            start = Some(i);
+                            break;
+                        }
+                    }
+                }
+                let start = start.or_else(|| cases.iter().position(|(t, _)| t.is_none()));
+                if let Some(st) = start {
+                    for (_, body) in &cases[st..] {
+                        for s in body {
+                            match self.exec(s, &se)? {
+                                Flow::Normal => {}
+                                Flow::Break => return Ok(Flow::Normal),
+                                f => return Ok(f),
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::Try(b, c, f) => {
+                let mut r = self.block(b, env);
+                if let (Err(ex), Some((p, cb))) = (&r, c) {
+                    let ce = Env::new(Some(env.clone()), false);
+                    let ex = ex.clone();
+                    r = match p {
+                        Some(p) => self.bind(p, ex, &ce, Some("let")).map(|_| Flow::Normal),
+                        None => Ok(Flow::Normal),
+                    };
+                    if r.is_ok() {
+                        r = self.block(cb, &ce);
+                    }
+                }
+                if let Some(f) = f {
+                    match self.block(f, env)? {
+                        Flow::Normal => {}
+                        fl => return Ok(fl),
+                    }
+                }
+                return r;
+            }
+        }
+        Ok(Flow::Normal)
+    }
+
+    // ---- espressioni ----
+    fn eval_args(&mut self, args: &[Expr], env: &Rc<Env>) -> Result<Vec<Value>, Value> {
+        let mut v = Vec::with_capacity(args.len());
+        for a in args {
+            if let Expr::Spread(e) = a {
+                let c = self.eval(e, env)?;
+                v.extend(self.iterate(&c)?);
+            } else {
+                v.push(self.eval(a, env)?);
+            }
+        }
+        Ok(v)
+    }
+
+    fn describe(e: &Expr) -> String {
+        match e {
+            Expr::Id(n) => n.clone(),
+            Expr::Member(o, k, _) => match &**k {
+                Expr::Str(s) => format!("{}.{s}", Interp::describe(o)),
+                _ => format!("{}[…]", Interp::describe(o)),
+            },
+            Expr::This => "this".into(),
+            _ => "espressione".into(),
+        }
+    }
+
+    fn assign_to(&mut self, target: &Expr, v: Value, env: &Rc<Env>) -> Result<(), Value> {
+        match target {
+            Expr::Id(n) => match env.set(n, &v) {
+                Some(true) => Ok(()),
+                Some(false) => Err(self.err("TypeError", "Assignment to constant variable.")),
+                None => {
+                    self.global.declare(n, v, true);
+                    Ok(())
+                }
+            },
+            Expr::Member(o, k, _) => {
+                let ov = self.eval(o, env)?;
+                let kv = self.eval(k, env)?;
+                self.set_val(&ov, &kv, v)
+            }
+            _ => Err(self.err("SyntaxError", "destinazione non valida")),
+        }
+    }
+
+    fn set_val(&mut self, o: &Value, k: &Value, v: Value) -> Result<(), Value> {
+        let key = self.key_of(k)?;
+        self.put(o, &key, v)
+    }
+
+    pub fn eval(&mut self, e: &Expr, env: &Rc<Env>) -> Res {
+        Ok(match e {
+            Expr::Num(n) => Value::Num(*n),
+            Expr::Str(s) => Value::Str(s.as_str().into()),
+            Expr::Bool(b) => Value::Bool(*b),
+            Expr::Null => Value::Null,
+            Expr::This => env.get("this").unwrap_or(Value::Undef),
+            Expr::Id(n) => match env.get(n) {
+                Some(v) => v,
+                None if n == "undefined" => Value::Undef,
+                None => return Err(self.err("ReferenceError", &format!("{n} is not defined"))),
+            },
+            Expr::Tpl(parts, exprs) => {
+                let mut s = parts[0].clone();
+                for (i, x) in exprs.iter().enumerate() {
+                    let v = self.eval(x, env)?;
+                    s.push_str(&self.to_str(&v)?);
+                    s.push_str(&parts[i + 1]);
+                }
+                Value::Str(s.into())
+            }
+            Expr::Array(items) => {
+                let v = self.eval_args(items, env)?;
+                self.new_array(v)
+            }
+            Expr::Object(props) => {
+                let o = self.new_obj();
+                for p in props {
+                    match p {
+                        Prop::Kv(k, x) => {
+                            let key: Rc<str> = match k {
+                                Key::Name(n) => n.as_str().into(),
+                                Key::Comp(c) => {
+                                    let kv = self.eval(c, env)?;
+                                    self.key_of(&kv)?
+                                }
+                            };
+                            let v = self.eval(x, env)?;
+                            self.put(&o, &key, v)?;
+                        }
+                        Prop::Spread(x) => {
+                            let src = self.eval(x, env)?;
+                            if let Value::Obj(so) = &src {
+                                for k in self.own_keys(so) {
+                                    let v = self.get(&src, &k)?;
+                                    self.put(&o, &k, v)?;
+                                }
+                            }
+                        }
+                    }
+                }
+                o
+            }
+            Expr::Func(def) => self.closure(def, env),
+            Expr::Seq(v) => {
+                let mut r = Value::Undef;
+                for x in v {
+                    r = self.eval(x, env)?;
+                }
+                r
+            }
+            Expr::Cond(c, a, b) => {
+                let cv = self.eval(c, env)?;
+                if Interp::truthy(&cv) { self.eval(a, env)? } else { self.eval(b, env)? }
+            }
+            Expr::Logic(op, a, b) => {
+                let l = self.eval(a, env)?;
+                let short = match *op {
+                    "&&" => !Interp::truthy(&l),
+                    "||" => Interp::truthy(&l),
+                    _ => !matches!(l, Value::Undef | Value::Null),
+                };
+                if short { l } else { self.eval(b, env)? }
+            }
+            Expr::Bin(op, a, b) => {
+                let l = self.eval(a, env)?;
+                let r = self.eval(b, env)?;
+                self.binop(op, l, r)?
+            }
+            Expr::Unary(op, x) => {
+                if *op == "typeof" {
+                    if let Expr::Id(n) = &**x {
+                        if env.get(n).is_none() {
+                            return Ok(Interp::str("undefined"));
+                        }
+                    }
+                }
+                if *op == "delete" {
+                    if let Expr::Member(o, k, _) = &**x {
+                        let ov = self.eval(o, env)?;
+                        let kv = self.eval(k, env)?;
+                        let key = self.key_of(&kv)?;
+                        if let Value::Obj(ob) = &ov {
+                            ob.borrow_mut().props.retain(|(n, _)| *n != key);
+                        }
+                    }
+                    return Ok(Value::Bool(true));
+                }
+                let v = self.eval(x, env)?;
+                match *op {
+                    "!" => Value::Bool(!Interp::truthy(&v)),
+                    "-" => Value::Num(-self.to_num(&v)),
+                    "+" => Value::Num(self.to_num(&v)),
+                    "~" => Value::Num(!to_i32(self.to_num(&v)) as f64),
+                    "typeof" => Interp::str(Interp::type_of(&v)),
+                    _ => Value::Undef,
+                }
+            }
+            Expr::Update(op, prefix, t) => {
+                let old = self.eval(t, env)?;
+                let n = self.to_num(&old);
+                let new = if *op == "++" { n + 1.0 } else { n - 1.0 };
+                self.assign_to(t, Value::Num(new), env)?;
+                Value::Num(if *prefix { new } else { n })
+            }
+            Expr::Assign(op, t, rhs) => {
+                let v = if *op == "=" {
+                    self.eval(rhs, env)?
+                } else {
+                    let cur = self.eval(t, env)?;
+                    match *op {
+                        "&&=" | "||=" | "??=" => {
+                            let short = match *op {
+                                "&&=" => !Interp::truthy(&cur),
+                                "||=" => Interp::truthy(&cur),
+                                _ => !matches!(cur, Value::Undef | Value::Null),
+                            };
+                            if short {
+                                return Ok(cur);
+                            }
+                            self.eval(rhs, env)?
+                        }
+                        _ => {
+                            let r = self.eval(rhs, env)?;
+                            self.binop(&op[..op.len() - 1], cur, r)?
+                        }
+                    }
+                };
+                self.assign_to(t, v.clone(), env)?;
+                v
+            }
+            Expr::Member(o, k, opt) => {
+                let ov = self.eval(o, env)?;
+                if *opt && matches!(ov, Value::Undef | Value::Null) {
+                    return Ok(Value::Undef);
+                }
+                let kv = self.eval(k, env)?;
+                self.get_val(&ov, &kv)?
+            }
+            Expr::Call(callee, args, opt) => {
+                let (f, this) = match &**callee {
+                    Expr::Member(o, k, mopt) => {
+                        let ov = self.eval(o, env)?;
+                        if *mopt && matches!(ov, Value::Undef | Value::Null) {
+                            return Ok(Value::Undef);
+                        }
+                        let kv = self.eval(k, env)?;
+                        (self.get_val(&ov, &kv)?, ov)
+                    }
+                    c => (self.eval(c, env)?, Value::Undef),
+                };
+                if *opt && matches!(f, Value::Undef | Value::Null) {
+                    return Ok(Value::Undef);
+                }
+                if !Interp::is_callable(&f) {
+                    return Err(self.err("TypeError", &format!("{} is not a function", Interp::describe(callee))));
+                }
+                let a = self.eval_args(args, env)?;
+                self.call(&f, this, a)?
+            }
+            Expr::New(c, args) => {
+                let f = self.eval(c, env)?;
+                let a = self.eval_args(args, env)?;
+                if !Interp::is_callable(&f) {
+                    return Err(self.err("TypeError", &format!("{} is not a constructor", Interp::describe(c))));
+                }
+                self.construct(&f, a)?
+            }
+            Expr::Spread(_) => return Err(self.err("SyntaxError", "spread fuori posto")),
+        })
+    }
+
+    // ---- uso dall'esterno ----
+    /// Esegue un programma; restituisce il valore dell'ultima espressione.
+    pub fn eval_source(&mut self, src: &str) -> Result<Value, String> {
+        let prog = parse::parse_program(src).map_err(|e| format!("SyntaxError: {e}"))?;
+        let env = self.global.clone();
+        self.last = Value::Undef;
+        self.hoist(&prog, &env);
+        for s in &prog {
+            if let Err(e) = self.exec(s, &env) {
+                return Err(self.to_str(&e).unwrap_or_else(|_| "errore".to_string()));
+            }
+        }
+        Ok(self.last.clone())
+    }
+
+    /// Esegue i timer in attesa, dal più vicino, finché non ce ne sono più (al massimo `max`).
+    pub fn run_timers(&mut self, max: usize) -> Result<(), Value> {
+        for _ in 0..max {
+            if self.timers.is_empty() {
+                break;
+            }
+            let i = (0..self.timers.len()).fold(0, |b, i| if self.timers[i].0 < self.timers[b].0 { i } else { b });
+            let (_, f, a) = self.timers.remove(i);
+            self.call(&f, Value::Undef, a)?;
+        }
+        Ok(())
+    }
+
+    /// Testo per `console.log` e per i risultati (stringhe senza virgolette al primo livello).
+    pub fn show(&mut self, v: &Value) -> String {
+        match v {
+            Value::Str(s) => s.to_string(),
+            _ => self.inspect(v, 0),
+        }
+    }
+
+    pub fn inspect(&mut self, v: &Value, depth: u32) -> String {
+        match v {
+            Value::Str(s) if depth > 0 => format!("'{s}'"),
+            Value::Obj(o) => {
+                if Interp::is_callable(v) {
+                    return "[Function]".into();
+                }
+                if depth > 3 {
+                    return "[…]".into();
+                }
+                if let Kind::Array(a) = &o.borrow().kind {
+                    let a = a.clone();
+                    let parts: Vec<String> = a.iter().map(|x| self.inspect(x, depth + 1)).collect();
+                    return if parts.is_empty() { "[]".into() } else { format!("[ {} ]", parts.join(", ")) };
+                }
+                if let (Ok(Value::Str(n)), Ok(Value::Str(m))) = (self.get(v, "name"), self.get(v, "message")) {
+                    return format!("{n}: {m}");
+                }
+                let keys = self.own_keys(o);
+                let mut parts = Vec::new();
+                for k in keys {
+                    let x = self.get(v, &k).unwrap_or(Value::Undef);
+                    parts.push(format!("{k}: {}", self.inspect(&x, depth + 1)));
+                }
+                if parts.is_empty() { "{}".into() } else { format!("{{ {} }}", parts.join(", ")) }
+            }
+            other => self.to_str(other).unwrap_or_default(),
+        }
+    }
+}
+
+impl Default for Interp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(dead_code)]
+fn _unused(_: Box<()>) {}

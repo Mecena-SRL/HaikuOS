@@ -16,6 +16,7 @@ pub mod html;
 pub mod http;
 pub mod image;
 pub mod inflate;
+pub mod js;
 pub mod layout;
 pub mod net;
 pub mod url;
