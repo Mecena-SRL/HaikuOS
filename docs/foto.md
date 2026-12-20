@@ -111,6 +111,11 @@ di scatto** (`fotocat::taken`), Cerca trova anche la fotocamera, Proprietà most
 **Luoghi** riunisce le foto con GPS. La stessa funzione serve alla Fotocamera. Manca: la presa nel kernel che legge i file dal disco
 (come `kfs::carta_files`; il kernel x86 non compila in questo ambiente), nomi dei luoghi da coordinate, volti.
 
+**Sesto giro: «Manda a…».** ☰ › Immagine › Manda a… codifica la foto in JPEG (lato lungo ≤ 1024 px, `importa::jpeg_of`; anche le foto di esempio) e la
+consegna a Messaggi (`messaggi_dati::share`), che la spedisce **a pezzi cifrati con Trama** nella conversazione aperta (se non ce n'è una,
+chiede di aprirla e poi parte). Chi riceve la trova in Foto, con l'EXIF dello scatto ridotto a quel che resta nel JPEG. Solo Trama, solo
+persone (niente SMS né gruppi).
+
 Prima mano:
 
 Nella Foto di sistema (`desk/src/apps/photos.rs` + nuovo `fotocat.rs`), tutta la logica in interi e sui dati già noti:

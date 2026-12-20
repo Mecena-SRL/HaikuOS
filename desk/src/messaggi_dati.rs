@@ -15,9 +15,11 @@ struct Store {
     inbox: Vec<Vec<u8>>,
     /// La mia cassetta, da ritirare dal relay.
     mailbox: Option<[u8; 32]>,
+    /// File che un'altra app vuole mandare (nome, byte): Messaggi lo prende e lo spedisce nella chat aperta.
+    share: Option<(String, Vec<u8>)>,
 }
 
-static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None };
+static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, share: None };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -86,4 +88,17 @@ pub fn mailbox() -> Option<[u8; 32]> {
 /// Cassetta (32 byte) di un indirizzo scritto in esadecimale.
 pub fn mailbox_of(addr: &str) -> Option<[u8; 32]> {
     haiku_messaggi::cifra::unhex(addr)?.try_into().ok()
+}
+
+/// Un'app chiede di mandare un file con Messaggi (ne tiene uno solo).
+pub fn share(name: String, data: Vec<u8>) {
+    store().share = Some((name, data));
+}
+
+pub fn take_share() -> Option<(String, Vec<u8>)> {
+    store().share.take()
+}
+
+pub fn has_share() -> bool {
+    store().share.is_some()
 }

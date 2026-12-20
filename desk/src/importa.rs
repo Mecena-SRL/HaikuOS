@@ -92,3 +92,28 @@ pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -
     fs.meta.insert(id, m);
     Ok(id)
 }
+
+/// La foto `id` come file JPEG da mandare (lato lungo al più 1024 px): nome e byte. Anche le foto generate
+/// di esempio si possono mandare (si disegnano a quella misura).
+pub fn jpeg_of(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
+    let n = fs.node(id);
+    let Kind::Image { scene, seed, w, h, cap } = n.kind else { return None };
+    let mut b = if cap > 0 {
+        fs.captures.get(cap as usize - 1)?.clone()
+    } else {
+        let k = 1024.min(w.max(h) as i32).max(16);
+        let (bw, bh) = if w >= h { (k, (k * h as i32 / w.max(1) as i32).max(1)) } else { ((k * w as i32 / h.max(1) as i32).max(1), k) };
+        crate::art::photo(scene, seed, bw, bh, 0)
+    };
+    if b.w.max(b.h) > 1024 {
+        let k = 1024_000 / b.w.max(b.h);
+        b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
+    }
+    let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px };
+    let bytes = image::encode(&img, image::Format::Jpeg, 75).ok()?;
+    let mut name = n.name.clone();
+    if !(name.ends_with(".jpg") || name.ends_with(".jpeg")) {
+        name = name.rsplit_once('.').map_or(name.clone(), |(a, _)| a.into()) + ".jpg";
+    }
+    Some((name, bytes))
+}
