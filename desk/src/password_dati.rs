@@ -154,6 +154,24 @@ pub fn merge_in(b: &[u8]) -> bool {
     true
 }
 
+/// Voci mandate da un contatto (Messaggi, allegato `.hpw`): entrano con un id nuovo, così non possono
+/// mai sostituire una voce mia; senza cronologia né gruppo. Quante ne sono entrate.
+pub fn receive_shared(b: &[u8]) -> usize {
+    let (Some(mut v), Ok(t)) = (items(), vault::decode(b)) else { return 0 };
+    let mut r = rng();
+    let mut n = 0;
+    for mut it in t.into_iter().filter(|i| i.kind != Kind::Gone) {
+        r(&mut it.id);
+        it.fields.retain(|f| !matches!(f.0, Field::Old | Field::Group));
+        v.push(it);
+        n += 1;
+    }
+    if n > 0 {
+        save(&v, &mut r);
+    }
+    n
+}
+
 pub fn take_change() -> Option<Vec<u8>> {
     let s = store();
     core::mem::take(&mut s.dirty).then(|| s.file.clone())
@@ -187,6 +205,11 @@ mod tests {
         assert!(merge_in(&vault::encode(&[other])));
         assert!(!merge_in(&mine), "le mie voci non cambiano nulla");
         assert_eq!(wifi_password("Ufficio").as_deref(), Some("pw"));
+        // Una voce mandata da un contatto con un mio id non sostituisce la mia: ne nasce un'altra.
+        let fake = Item { kind: Kind::Wifi, id: [2; 16], when: 99, fields: alloc::vec![(Field::Title, "Ufficio".into()), (Field::Secret, "trappola".into())] };
+        assert_eq!(receive_shared(&vault::encode(&[fake])), 1);
+        let v = items().unwrap();
+        assert!(v.iter().any(|i| i.id == [2; 16] && i.get(Field::Secret) == Some(&b"pw"[..])) && v.len() == 3);
     }
 }
 

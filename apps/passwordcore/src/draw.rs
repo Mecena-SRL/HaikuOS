@@ -409,6 +409,7 @@ impl Portachiavi {
             Ask::Show => (format!("Mostrare la password di {n}?"), "Mostra"),
             Ask::Copy => (format!("Copiare la password di {n}?"), "Copia"),
             Ask::Delete => (format!("Eliminare {n}?"), "Elimina"),
+            Ask::Share => (format!("Mandare {n} con Messaggi?"), "Manda"),
         };
         let (cw, ch) = ((w - 40).min(lh * 20), lh * 6);
         let r = [(w - cw) / 2, (h - ch) / 2, cw, ch];
@@ -496,6 +497,7 @@ impl Portachiavi {
             item(o, 6, none, "Ctrl B", "Copia l'utente");
             item(o, 7, nocode, "Ctrl Maiusc C", "Copia il codice");
             item(o, 8, nopw, "Ctrl M", "Mostra la password");
+            item(o, 12, none, "", "Manda con Messaggi…");
             item(o, 3, none, "Canc", "Elimina");
             item(o, 4, self.undo.is_none() as u8, "Ctrl Z", "Annulla");
             o.push(3);

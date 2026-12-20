@@ -109,6 +109,7 @@ pub enum Ask {
     Show,
     Copy,
     Delete,
+    Share,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -152,6 +153,8 @@ pub struct Portachiavi {
     /// Testo da mettere negli appunti, CSV da scrivere: li prende chi ospita il cuore.
     pub copy: Option<String>,
     pub export: Option<String>,
+    /// Voce da mandare con Messaggi (`vault::encode` di una voce, senza cronologia né gruppo).
+    pub share: Option<Vec<u8>>,
     pub note: String,
     rng: Drbg,
     undo: Option<Item>,
@@ -179,6 +182,7 @@ impl Portachiavi {
             page: false,
             copy: None,
             export: None,
+            share: None,
             note: String::new(),
             rng: Drbg::new(seed),
             undo: None,
@@ -410,6 +414,14 @@ impl Portachiavi {
                 }
             }
             Some(Ask::Delete) => self.delete(),
+            Some(Ask::Share) => {
+                if let Some(it) = self.cur() {
+                    let mut c = it.clone();
+                    c.fields.retain(|f| !matches!(f.0, Field::Old | Field::Group));
+                    self.share = Some(haiku_password::vault::encode(&[c]));
+                    self.note = "Scegli in Messaggi la conversazione Trama: la voce parte cifrata lì".into();
+                }
+            }
             None => {}
         }
     }
@@ -640,6 +652,7 @@ impl Portachiavi {
             }
             10 => self.lock(),
             11 => self.finding = true,
+            12 => self.ask = self.cur().map(|_| Ask::Share),
             20..=27 => self.set_drawer(DRAWERS[id as usize - 20].0),
             30 => self.done(),
             31 => self.ed = None,
