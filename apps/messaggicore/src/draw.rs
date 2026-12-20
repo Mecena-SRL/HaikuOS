@@ -164,7 +164,7 @@ impl Messaggi {
             if let Some(m) = last {
                 label(o, x + w - when_w - 12, yy + 6 + 2, when_w, sm, TEXT3, 2 | 4, &when(self.now, m.t));
             }
-            let prev = last.map_or(String::new(), |m| format!("{}{}", if m.mine { "Tu: " } else { "" }, m.text.replace('\n', " ")));
+            let prev = last.map_or(String::new(), |m| format!("{}{}", if m.mine { "Tu: " } else { "" }, crate::plain(&m.text).replace('\n', " ")));
             let badge = if c.unread > 0 { 2 * lh } else { 0 };
             fit(o, tx, yy + 6 + lh, tw - badge, sm, TEXT2, false, &prev);
             if c.chan == Chan::Sms {
@@ -260,10 +260,22 @@ impl Messaggi {
         while i > 0 {
             i -= 1;
             let m = &c.msgs[i];
-            let lines = wrap(&m.text, ((maxw - 2 * pad) / cw) as usize);
+            let cd = crate::card(&m.text);
+            let lines = match cd {
+                Some((k, t, d)) => {
+                    let w = ((maxw - 2 * pad) / cw) as usize;
+                    let mut v = vec![k.to_uppercase()];
+                    v.extend(wrap(t, w));
+                    if !d.is_empty() {
+                        v.extend(wrap(d, w));
+                    }
+                    v
+                }
+                None => wrap(&m.text, ((maxw - 2 * pad) / cw) as usize),
+            };
             let thumb = m.att != 0 && self.have.contains(&m.att);
             let (iw, ih) = if thumb { (((maxw - 2 * pad).min(170)).max(40), ((maxw - 2 * pad).min(170) * 3 / 4).max(30)) } else { (0, 0) };
-            let tw = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as i32 * cw).max(iw);
+            let tw = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as i32 * cw).max(iw) + if cd.is_some() { 4 } else { 0 };
             let inside = st.time == TimePos::Inside;
             let (bw, bh) = (tw + 2 * pad, lines.len() as i32 * lh + 2 * (pad - 2) + if thumb { ih + 4 } else { 0 } + if inside { lh * 4 / 5 } else { 0 });
             let extra = if st.time == TimePos::Below { lh * 4 / 5 } else { 0 };
@@ -307,8 +319,19 @@ impl Messaggi {
             if thumb {
                 slots.push((m.att, [bx + pad, by + pad - 2, iw, ih]));
             }
+            if let Some((k, _, _)) = cd {
+                // Carta: una striscia colorata per tipo e il tipo in testa.
+                let c = match k {
+                    "luogo" => GREEN,
+                    "evento" => ACCENT,
+                    "auguri" => TERRA,
+                    _ => SAND,
+                };
+                rect(o, [bx + inner, by + inner, 5, bh - 2 * inner], 1, c);
+            }
             for (k, l) in lines.iter().enumerate() {
-                label(o, bx + pad, by + pad - 2 + if thumb { ih + 4 } else { 0 } + k as i32 * lh, bw, 0, ink, 4, l);
+                let (ink, x0) = if cd.is_some() { (if k == 0 { TEXT3 } else { ink }, bx + pad + 4) } else { (ink, bx + pad) };
+                label(o, x0, by + pad - 2 + if thumb { ih + 4 } else { 0 } + k as i32 * lh, bw, 0, ink, 4, l);
             }
             let ts = when(self.now, m.t);
             let tick = if m.mine && m.seen { " ✓✓" } else { "" };

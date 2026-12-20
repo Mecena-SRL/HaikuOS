@@ -309,7 +309,7 @@ impl Messaggi {
 
     /// Spedisce il testo scritto nella conversazione aperta.
     pub fn send(&mut self) {
-        let (text, now) = (self.compose.trim().to_string_(), self.now);
+        let (text, now) = (card_from_command(self.compose.trim()), self.now);
         let Some(id) = self.sel else { return };
         if text.is_empty() {
             return;
@@ -320,7 +320,7 @@ impl Messaggi {
         // Trama: il testo parte cifrato; senza chiavi o senza la prechiave dell'altro non parte.
         let mut wires = Vec::new();
         match (chan, group) {
-            (Chan::Sms, _) => wires.push((peer.clone(), text.clone())),
+            (Chan::Sms, _) => wires.push((peer.clone(), plain(&text))),
             (Chan::Trama, None) => wires.extend(self.vault.as_mut().and_then(|v| v.seal(&peer, &text)).map(|w| (peer.clone(), w))),
             (Chan::Trama, Some((head, members))) => {
                 // Gruppo: lo stesso messaggio a ciascuno, ognuno col suo canale cifrato.
@@ -912,6 +912,46 @@ impl Messaggi {
 /// ritrova la miniatura. Mai 0.
 pub fn att_key(name: &str, n: usize) -> u32 {
     name.bytes().chain(n.to_le_bytes()).fold(0x811c_9dc5u32, |a, b| (a ^ b as u32).wrapping_mul(0x0100_0193)) | 1
+}
+
+/// Carte nella chat (luogo, evento, auguri, adesivo): un messaggio `␃tipo␃titolo␃dettaglio` che
+/// chi riceve disegna come carta. Si scrivono con `/luogo Titolo | dettaglio` (o /evento, /auguri, /adesivo).
+pub const CTAG: char = '\u{3}';
+pub const CARDS: [&str; 4] = ["luogo", "evento", "auguri", "adesivo"];
+
+/// (tipo, titolo, dettaglio) se il testo è una carta.
+pub fn card(text: &str) -> Option<(&str, &str, &str)> {
+    let mut p = text.strip_prefix(CTAG)?.splitn(3, CTAG);
+    let k = p.next()?;
+    CARDS.contains(&k).then(|| (k, p.next().unwrap_or(""), p.next().unwrap_or("")))
+}
+
+/// Il testo com'è da leggere in un elenco o in un SMS: la carta diventa «Luogo: titolo, dettaglio».
+pub fn plain(text: &str) -> String {
+    match card(text) {
+        Some((k, t, d)) => {
+            let mut k = alloc::string::String::from(k);
+            k[..1].make_ascii_uppercase();
+            if d.is_empty() { alloc::format!("{k}: {t}") } else { alloc::format!("{k}: {t}, {d}") }
+        }
+        None => text.into(),
+    }
+}
+
+/// «/luogo Titolo | dettaglio» → carta; altro testo resta com'è.
+fn card_from_command(text: &str) -> String {
+    let Some(rest) = text.strip_prefix('/') else { return text.into() };
+    let (k, body) = rest.split_once(' ').unwrap_or((rest, ""));
+    if !CARDS.contains(&k) {
+        return text.into();
+    }
+    let (t, d) = body.split_once('|').unwrap_or((body, ""));
+    alloc::format!("{CTAG}{k}{CTAG}{}{CTAG}{}", t.trim(), d.trim())
+}
+
+#[cfg(test)]
+pub fn card_from_command_for_test(t: &str) -> String {
+    card_from_command(t)
 }
 
 /// La riga che sta nella chat al posto del file: «Allegato: nome · 12 KB».
