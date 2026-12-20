@@ -1337,6 +1337,54 @@ fn messaggi_trama_va_in_coda_per_il_relay() {
 }
 
 #[test]
+fn messaggi_tunnel_diretto_nella_finestra() {
+    use haiku_desk::messaggi_dati as d;
+    use haiku_messaggi::{cifra::Cassaforte, Messaggi, K_SYS};
+    let mut bob = Messaggi::new();
+    bob.vault = Some(Cassaforte::new([2; 32]));
+    bob.key(K_SYS | 800 << 12 | 500);
+    let mut m = haiku_desk::apps::messages::Messages::new();
+    m.c.vault = Some(Cassaforte::new([1; 32]));
+    m.c.key(K_SYS | 800 << 12 | 500);
+    // Primo incontro (dal relay, qui a mano): Alice scrive, Bob accetta.
+    assert!(m.c.accept_invite(&bob.invite().unwrap(), "Bob"));
+    let bb = bob.vault.as_ref().unwrap().address();
+    m.c.sel = m.c.chats.last().map(|c| c.id);
+    for ch in "primo".chars() {
+        m.send(ch as u32);
+    }
+    m.send(13);
+    let first = d::take_outbox().pop().unwrap();
+    assert_eq!(first.0, bob.vault.as_ref().unwrap().mailbox());
+    assert!(bob.receive_wire(&haiku_messaggi::cifra::hex(&first.1)));
+    bob.accept();
+    let ba = m.c.vault.as_ref().unwrap().address();
+    // Ora si conoscono gli indirizzi: dentro la finestra il messaggio va dal tunnel, non dal relay.
+    m.c.seen_at(&bb, "10.0.0.2:4650", 10);
+    for ch in "ciao diretto".chars() {
+        m.send(ch as u32);
+    }
+    m.send(13);
+    assert!(d::take_outbox().is_empty(), "niente relay: aspetta la finestra");
+    let w = m.c.next_window(&bb, 10_000).unwrap();
+    let t = w + 1;
+    m.net(t);
+    bob.go(&ba);
+    // Si scambiano i datagrammi finché ce ne sono.
+    for k in 0..6 {
+        let out = d::take_net_out();
+        for (_, _, dg) in out {
+            for s in bob.link_in(t * 1000 + k, &dg) {
+                d::net_recv([10, 0, 0, 2], 4650, s);
+            }
+        }
+        m.net(t);
+    }
+    let bc = bob.chats.iter().find(|c| c.peer == ba).unwrap();
+    assert_eq!(bc.msgs.last().unwrap().text, "ciao diretto");
+}
+
+#[test]
 fn server_panel_users_and_services() {
     use haiku_desk::apps::server::Server;
     let mut s = Server::new();

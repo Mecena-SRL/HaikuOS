@@ -210,3 +210,49 @@ fn busta_ibrida_post_quantum() {
     assert_eq!(old[0], 1);
     assert_eq!(bob.open_sealed(&old).unwrap(), b"classica");
 }
+
+#[test]
+fn pezzi_si_ricompongono_in_disordine() {
+    use haiku_trama::frag::*;
+    let blob: Vec<u8> = (0..4500u32).map(|i| (i * 13) as u8).collect();
+    let mut p = split(7, &blob);
+    assert_eq!(p.len(), 5);
+    p.reverse();
+    let mut r = Reasm::default();
+    let out: Vec<_> = p.iter().filter_map(|d| r.push(d)).collect();
+    assert_eq!(out, vec![blob]);
+    assert!(r.push(&[1, 0, 9, 3, 0]).is_none(), "pezzo fuori numero");
+    assert!(r.push(&[1]).is_none());
+}
+
+#[test]
+fn relay_serve_put_e_get_firmato() {
+    use haiku_trama::{frag::*, relay::Relay};
+    let bob = Identity::new(s(2));
+    let blob: Vec<u8> = (0..2600u32).map(|i| (i * 3) as u8).collect();
+    let mut r = Relay::default();
+    for p in split(5, &blob) {
+        assert!(r.serve(77, 100, &[&[b'P'][..], &bob.public().address(), &p].concat()).is_empty());
+    }
+    assert_eq!(r.waiting(), 1);
+    // Un altro non può ritirare con la sua firma.
+    let eve = Identity::new(s(3));
+    assert!(r.serve(1, 100, &eve.get_request(100)).iter().all(|d| d == b"E"));
+    // Una richiesta vecchia di troppo non vale.
+    assert!(r.serve(1, 100, &bob.get_request(50)).is_empty());
+    // Bob ritira e ricompone.
+    let mut re = Reasm::default();
+    let mut got = vec![];
+    let replies = r.serve(1, 101, &bob.get_request(100));
+    assert_eq!(replies.last().unwrap(), b"E");
+    for d in &replies[..replies.len() - 1] {
+        assert_eq!(d[0], b'B');
+        got.extend(re.push(&d[1..]));
+    }
+    assert_eq!(got, vec![blob]);
+    assert_eq!(r.waiting(), 0);
+    // Richiesta manomessa: niente.
+    let mut bad = bob.get_request(101);
+    bad[70] ^= 1;
+    assert!(r.serve(1, 101, &bad).is_empty());
+}

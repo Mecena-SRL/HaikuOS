@@ -167,4 +167,6 @@ Idee di Ivan messe nel disegno: finestre agganciate all'orologio con intervalli 
 
 Limiti dichiarati: il primo messaggio verso uno sconosciuto non è post-quantum e passa dal relay; il Double Ratchet interno è classico (la protezione quantistica è nella busta); i gruppi sono «un messaggio a ciascuno» (per i grandi resta MLS); le chiavi stanno nel disco dell'utente finché la cassaforte non è un processo isolato; `ml-kem` non è stato verificato da terzi.
 
-Da fare: socket UDP e orologio delle finestre nel kernel, relay come servizio, modo Fantasma a tre salti, registro di trasparenza, più dispositivi per persona, Carte e sticker nel disegno.
+Provato nel kernel x86 (QEMU, `x86/scripts/test-trama.sh`, nodo di prova sul host): socket UDP 4650, primo incontro a pezzi (`trama::frag`), tunnel WireGuard aperto nella finestra e messaggio consegnato. Il relay sa già servire `P`ut e `G`et firmato (`Relay::serve`, nodo in kernel non ancora cablato; il GET firmato non ferma un riflesso di traffico: da limitare). Una prova su tre ha avuto la consegna nella finestra in ritardo: da indagare.
+
+Da fare: relay come servizio vero (client in Messaggi + kernel), modo Fantasma a tre salti, registro di trasparenza, più dispositivi per persona, Carte e sticker nel disegno.

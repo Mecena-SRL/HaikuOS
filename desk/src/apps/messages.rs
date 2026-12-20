@@ -21,6 +21,11 @@ pub struct Messages {
     seen: usize,
     /// Dati cambiati dall'ultimo salvataggio.
     changed: bool,
+    /// Buste Trama per persone con indirizzo noto, in attesa della finestra: (persona, busta, secondo).
+    pending: Vec<(String, String, u64)>,
+    /// Ultima finestra in cui si è aperto il tunnel con ogni persona.
+    opened: Vec<(String, u64)>,
+    now_s: u64,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
     sent: (Rect, i32),
@@ -37,7 +42,7 @@ impl Default for Messages {
 
 impl Messages {
     pub fn new() -> Messages {
-        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, at: (0, 0), sent: (Rect::default(), 0), pronto: false, buf: Vec::new(), d: iso::Decl::default() };
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, buf: Vec::new(), d: iso::Decl::default() };
         // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
         if !crate::messaggi_dati::text().is_empty() {
             m.c.load(crate::messaggi_dati::text());
@@ -72,11 +77,69 @@ impl Messages {
                 Chan::Sms => _ = self.phone.send_sms(&to, &text),
                 Chan::Trama => match (crate::messaggi_dati::mailbox_of(&to), haiku_messaggi::cifra::unhex(&text)) {
                     (Some(mb), Some(blob)) => {
-                        crate::messaggi_dati::send(mb, blob);
-                        self.c.note = "Messaggio cifrato in coda per il relay".into();
+                        let direct = self.c.chats.iter().any(|c| c.peer == to && !c.endpoint.is_empty());
+                        if direct {
+                            // Indirizzo noto: aspetta la finestra e va dal tunnel diretto.
+                            self.pending.push((to.clone(), text.clone(), self.now_s));
+                        } else {
+                            crate::messaggi_dati::send(mb, blob);
+                        }
+                        self.c.note = "Messaggio cifrato in coda".into();
                     }
                     _ => {}
                 },
+            }
+        }
+    }
+}
+
+impl Messages {
+    /// Tunnel diretti: alla finestra comune si apre il tunnel e partono le buste in attesa; i
+    /// datagrammi arrivati si aprono. Se la finestra non viene, le buste vanno al relay.
+    /// Buste in attesa della finestra (per le prove).
+    pub fn waiting(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn net(&mut self, now_s: u64) {
+        self.now_s = now_s;
+        let now_ms = now_s * 1000;
+        for (ip, port, dg) in crate::messaggi_dati::take_net_in() {
+            if let Some((peer, sends)) = self.c.link_in_from(now_ms, &dg) {
+                self.c.seen_at(&peer, &crate::messaggi_dati::endpoint_text(ip, port), 0);
+                self.changed = true;
+                for s in sends {
+                    crate::messaggi_dati::net_send(ip, port, s);
+                }
+            }
+        }
+        let peers: Vec<(String, ([u8; 4], u16), u32)> = self.c.chats.iter().filter(|c| c.chan == Chan::Trama).filter_map(|c| Some((c.peer.clone(), crate::messaggi_dati::parse_endpoint(&c.endpoint)?, self.c.window_of(c)))).collect();
+        for (peer, (ip, port), min) in peers {
+            let Some(w) = self.c.next_window(&peer, now_s) else { continue };
+            if w <= now_s {
+                if self.opened.iter().find(|o| o.0 == peer).is_none_or(|o| o.1 != w) {
+                    self.opened.retain(|o| o.0 != peer);
+                    self.opened.push((peer.clone(), w));
+                    if let Some(h) = self.c.link_hello(&peer, now_s) {
+                        crate::messaggi_dati::net_send(ip, port, h);
+                    }
+                }
+                for (_, hex, _) in self.pending.iter().filter(|p| p.0 == peer) {
+                    for d in self.c.link_send(&peer, now_ms, hex) {
+                        crate::messaggi_dati::net_send(ip, port, d);
+                    }
+                }
+                self.pending.retain(|p| p.0 != peer);
+            } else {
+                // La finestra non è arrivata in tempo: meglio il relay che aspettare per sempre.
+                let late = u64::from(min) * 120 + 60;
+                let Some(mb) = crate::messaggi_dati::mailbox_of(&peer) else { continue };
+                for (_, hex, _) in self.pending.iter().filter(|p| p.0 == peer && now_s.saturating_sub(p.2) > late) {
+                    if let Some(blob) = haiku_messaggi::cifra::unhex(hex) {
+                        crate::messaggi_dati::send(mb, blob);
+                    }
+                }
+                self.pending.retain(|p| p.0 != peer || now_s.saturating_sub(p.2) <= late);
             }
         }
     }
@@ -115,7 +178,9 @@ impl App for Messages {
         if !self.pronto {
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
         }
+        let now_s = cx.now_min as u64 * 60 + cx.time.sec as u64;
         let mut changed = self.c.tick(cx.now_min);
+        self.net(now_s);
         if let Some(v) = &self.c.vault {
             crate::messaggi_dati::set_mailbox(v.mailbox());
         }

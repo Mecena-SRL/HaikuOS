@@ -15,6 +15,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
 /// Messaggi saltati che si tengono per chi arriva in disordine.
 pub mod finestre;
+pub mod frag;
 pub mod pq;
 pub mod relay;
 pub mod tunnel;
@@ -77,6 +78,13 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// Richiesta di ritiro dal relay: «G» + mie chiavi + minuto + firma. Il relay verifica che le
+    /// chiavi diano l'indirizzo della cassetta, così solo il proprietario la svuota.
+    pub fn get_request(&self, now_min: u32) -> Vec<u8> {
+        let p = self.public();
+        let sig = ed25519_dalek::Signer::sign(&self.sign, &[b"trama-get".as_slice(), &now_min.to_le_bytes()].concat());
+        [&[b'G'][..], &p.sign, &p.agree, &now_min.to_le_bytes(), &sig.to_bytes()].concat()
+    }
     /// Chiave privata di accordo, solo per il tunnel della conversazione (resta nel crate).
     pub(crate) fn agree_secret(&self) -> [u8; 32] {
         self.agree
@@ -106,6 +114,20 @@ impl Identity {
 pub fn seal_for(to_agree: &[u8; 32], eph: &[u8; 32], pt: &[u8]) -> Result<Vec<u8>, Error> {
     let k = mac(&dh(eph, to_agree)?, &[b"trama-sealed", &public_key(eph)]);
     Ok(seal(&k, &[&[1u8][..], &public_key(eph)].concat(), &[], pt))
+}
+
+/// Controlla una richiesta di ritiro: la cassetta (indirizzo) e il minuto, se la firma è giusta.
+pub fn check_get(req: &[u8]) -> Option<([u8; 32], u32)> {
+    if req.len() != 133 || req[0] != b'G' {
+        return None;
+    }
+    let (sign, agree) = (req.get(1..33)?, req.get(33..65)?);
+    let id = Public { sign: sign.try_into().ok()?, agree: agree.try_into().ok()? };
+    let t = u32::from_le_bytes(req.get(65..69)?.try_into().ok()?);
+    let sig = Signature::from_bytes(req.get(69..133)?.try_into().ok()?);
+    let k = VerifyingKey::from_bytes(&id.sign).ok()?;
+    k.verify(&[b"trama-get".as_slice(), &t.to_le_bytes()].concat(), &sig).ok()?;
+    Some((id.address(), t))
 }
 
 /// Prechiave firmata che si lascia sulla cassetta per chi vuole iniziare una conversazione.
