@@ -381,6 +381,7 @@ dependencies = [
  "haiku-fotocamera",
  "haiku-gpu",
  "haiku-gui",
+ "haiku-md",
  "haiku-messaggi",
  "haiku-office",
  "haiku-orologio",

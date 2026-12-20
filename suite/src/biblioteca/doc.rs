@@ -212,226 +212,96 @@ pub fn slug(t: &str) -> String {
     }).collect()
 }
 
-/// Testo in linea Markdown: `**grassetto**`, `*corsivo*`, `` `codice` ``, `[testo](link)`.
-pub fn inline(s: &str) -> Vec<Span> {
+/// Tratti del cuore Markdown (`haiku_md`) → tratti del libro; `[^id]` diventa un richiamo in apice.
+fn spans(v: &[haiku_md::Span]) -> Vec<Span> {
+    use haiku_md as m;
     let mut out: Vec<Span> = Vec::new();
-    let mut st = 0u8;
-    let mut cur = String::new();
-    let push = |out: &mut Vec<Span>, cur: &mut String, st: u8, link: &str| {
-        if !cur.is_empty() {
+    for s in v {
+        let mut st = 0u8;
+        for (a, b) in [(m::BOLD, BOLD), (m::ITALIC, ITALIC), (m::CODE | m::MATH, CODE), (m::CELL, CELL)] {
+            if s.st & a != 0 {
+                st |= b;
+            }
+        }
+        let link = if s.st & (m::LINK | m::WIKI) != 0 { s.link.clone() } else { String::new() };
+        // Richiami delle note: il cuore li lascia come testo.
+        let mut rest = s.text.as_str();
+        while let Some(a) = rest.find("[^") {
+            let Some(e) = rest[a..].find(']').map(|e| e + a) else { break };
+            if a > 0 {
+                out.push(Span { text: rest[..a].into(), st, link: link.clone() });
+                st &= !CELL;
+            }
+            let id = &rest[a + 2..e];
+            out.push(Span { text: id.into(), st: st | SUP, link: alloc::format!("#fn-{id}") });
+            st &= !CELL;
+            rest = &rest[e + 1..];
+        }
+        if !rest.is_empty() || st & CELL != 0 {
             match out.last_mut() {
-                Some(l) if l.st == st && l.link == link => l.text.push_str(cur),
-                _ => out.push(Span { text: core::mem::take(cur), st, link: link.into() }),
+                Some(l) if l.st == st && l.link == link && st & CELL == 0 => l.text.push_str(rest),
+                _ => out.push(Span { text: rest.into(), st, link }),
             }
-            cur.clear();
         }
-    };
-    let c: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    while i < c.len() {
-        let rest: String = c[i..].iter().take(2).collect();
-        match c[i] {
-            '\\' if i + 1 < c.len() => {
-                cur.push(c[i + 1]);
-                i += 2;
-                continue;
-            }
-            '`' => {
-                if let Some(e) = c[i + 1..].iter().position(|&x| x == '`') {
-                    push(&mut out, &mut cur, st, "");
-                    cur.extend(&c[i + 1..i + 1 + e]);
-                    push(&mut out, &mut cur, st | CODE, "");
-                    i += e + 2;
-                    continue;
-                }
-            }
-            '*' | '_' if rest == "**" || rest == "__" => {
-                push(&mut out, &mut cur, st, "");
-                st ^= BOLD;
-                i += 2;
-                continue;
-            }
-            '*' | '_' if c[i] == '*' || (i == 0 || !c[i - 1].is_alphanumeric()) || (st & ITALIC != 0) => {
-                push(&mut out, &mut cur, st, "");
-                st ^= ITALIC;
-                i += 1;
-                continue;
-            }
-            '[' if c.get(i + 1) == Some(&'^') => {
-                if let Some(e) = c[i..].iter().position(|&x| x == ']').map(|e| e + i) {
-                    push(&mut out, &mut cur, st, "");
-                    let id: String = c[i + 2..e].iter().collect();
-                    out.push(Span { link: alloc::format!("#fn-{id}"), text: id, st: st | SUP });
-                    i = e + 1;
-                    continue;
-                }
-            }
-            '!' | '[' => {
-                let o = i + (c[i] == '!') as usize;
-                if c.get(o) == Some(&'[') {
-                    if let Some(e) = c[o..].iter().position(|&x| x == ']').map(|e| e + o) {
-                        if c.get(e + 1) == Some(&'(') {
-                            if let Some(z) = c[e..].iter().position(|&x| x == ')').map(|z| z + e) {
-                                push(&mut out, &mut cur, st, "");
-                                let label: String = c[o + 1..e].iter().collect();
-                                let href: String = c[e + 2..z].iter().collect();
-                                for mut sp in inline(&label) {
-                                    sp.st |= st;
-                                    sp.link = if c[i] == '!' { String::new() } else { href.clone() };
-                                    out.push(sp);
-                                }
-                                i = z + 1;
-                                continue;
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        cur.push(c[i]);
-        i += 1;
     }
-    push(&mut out, &mut cur, st, "");
     out
 }
 
-fn block(kind: Kind, s: &str) -> Block {
-    Block { kind, spans: inline(s) }
-}
-
-/// Riga di tabella Markdown: `| a | b |`.
-fn row(l: &str, head: bool) -> Block {
-    let cells = l.trim().trim_matches('|').split('|');
-    let mut spans = Vec::new();
-    for c in cells {
-        let mut v = inline(c.trim());
-        if v.is_empty() {
-            v.push(Span { text: String::new(), st: 0, link: String::new() });
-        }
-        v[0].st |= CELL;
-        spans.extend(v);
-    }
-    Block { kind: Kind::Row(head), spans }
-}
-
-/// Markdown → documento. `img` dà i byte di un'immagine dal suo percorso.
+/// Markdown → documento (col cuore `haiku_md`, lo stesso di Appunti). `img` dà i byte di un'immagine dal suo percorso.
 pub fn markdown(t: &str, img: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Doc {
     let mut d = Doc::default();
-    let mut para = String::new();
-    let mut kind = Kind::P;
+    // Definizioni delle note `[^id]: testo` (con le righe che seguono, fino a una vuota): via dal testo.
     let mut notes: Vec<(String, String)> = Vec::new();
-    let lines: Vec<&str> = t.lines().collect();
-    let flush = |d: &mut Doc, para: &mut String, kind: Kind| {
-        if !para.trim().is_empty() {
-            d.blocks.push(block(kind, para.trim_end()));
-        }
-        para.clear();
-    };
-    let mut i = 0;
-    while i < lines.len() {
-        let l = lines[i];
-        let tl = l.trim_start();
-        let indent = (l.len() - tl.len()) as u8;
-        i += 1;
-        if tl.starts_with("```") || tl.starts_with("~~~") {
-            flush(&mut d, &mut para, kind);
-            let mut code = String::new();
-            while i < lines.len() && !lines[i].trim_start().starts_with(&tl[..3]) {
-                code.push_str(lines[i]);
-                code.push('\n');
-                i += 1;
+    let mut body = String::new();
+    let mut lines = t.lines().peekable();
+    while let Some(l) = lines.next() {
+        if let Some((id, text)) = l.trim_start().strip_prefix("[^").and_then(|r| r.split_once("]:")) {
+            let mut n = String::from(text.trim());
+            while let Some(x) = lines.peek().filter(|x| !x.trim().is_empty() && !x.trim_start().starts_with("[^")) {
+                n.push(' ');
+                n.push_str(x.trim());
+                lines.next();
             }
-            i += 1;
-            code.pop();
-            d.blocks.push(Block { kind: Kind::Code, spans: alloc::vec![Span { text: code, st: CODE, link: String::new() }] });
-            continue;
+            notes.push((id.into(), n));
+        } else {
+            body.push_str(l);
+            body.push('\n');
         }
-        if tl.is_empty() {
-            flush(&mut d, &mut para, kind);
-            continue;
-        }
-        // definizione di una nota: `[^id]: testo`
-        if let Some((id, text)) = tl.strip_prefix("[^").and_then(|r| r.split_once("]:")) {
-            flush(&mut d, &mut para, kind);
-            let mut t = String::from(text.trim());
-            // le righe dopo, fino a una vuota, continuano la nota
-            while i < lines.len() && !lines[i].trim().is_empty() && !lines[i].trim_start().starts_with("[^") {
-                t.push(' ');
-                t.push_str(lines[i].trim());
-                i += 1;
-            }
-            notes.push((String::from(id), t));
-            continue;
-        }
-        let hashes = tl.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && tl.as_bytes().get(hashes) == Some(&b' ') {
-            flush(&mut d, &mut para, kind);
-            let h = tl[hashes..].trim().trim_end_matches('#').trim();
-            d.anchors.insert(alloc::format!("#{}", slug(h)), d.blocks.len() as u32);
-            d.blocks.push(block(Kind::H(hashes as u8), h));
-            continue;
-        }
-        if tl.len() >= 3 && (tl.bytes().all(|b| b == b'-' || b == b' ') || tl.bytes().all(|b| b == b'*' || b == b' ')) && tl.bytes().filter(|&b| b != b' ').count() >= 3 && para.is_empty() {
-            d.blocks.push(Block { kind: Kind::Rule, spans: Vec::new() });
-            continue;
-        }
-        if tl.starts_with('|') {
-            flush(&mut d, &mut para, kind);
-            let sep = |s: &str| s.trim().trim_matches('|').split('|').all(|c| !c.trim().is_empty() && c.trim().bytes().all(|b| matches!(b, b'-' | b':')));
-            let head = lines.get(i).is_some_and(|n| sep(n));
-            d.blocks.push(row(tl, head));
-            if head {
-                i += 1;
-            }
-            continue;
-        }
-        if let Some(q) = tl.strip_prefix('>') {
-            if kind != Kind::Quote {
-                flush(&mut d, &mut para, kind);
-            }
-            kind = Kind::Quote;
-            if q.trim().is_empty() {
-                flush(&mut d, &mut para, kind);
-            } else {
-                para.push_str(q.trim());
-                para.push(' ');
-            }
-            continue;
-        }
-        let bullet = ["- ", "* ", "+ "].iter().any(|b| tl.starts_with(b));
-        let num = tl.bytes().take_while(u8::is_ascii_digit).count();
-        let ordered = num > 0 && tl[num..].starts_with(". ");
-        if bullet || ordered {
-            flush(&mut d, &mut para, kind);
-            let n = if ordered { tl[..num].parse().unwrap_or(1) } else { 0 };
-            kind = Kind::Item(indent / 2, n);
-            para.push_str(&tl[if ordered { num + 2 } else { 2 }..]);
-            para.push(' ');
-            continue;
-        }
-        if tl.starts_with("![") && tl.ends_with(')') && para.is_empty() {
-            if let Some((alt, src)) = tl[2..tl.len() - 1].split_once("](") {
-                let src = src.split(' ').next().unwrap_or(src);
-                if let Some(im) = img(src).and_then(|b| prisma::image::decode(&b).ok()) {
-                    d.images.push(im);
-                    d.blocks.push(block(Kind::Image(d.images.len() as u32 - 1), alt));
-                    continue;
-                }
-            }
-        }
-        // riga semplice: continua il blocco aperto (anche voce o citazione), altrimenti paragrafo
-        if para.is_empty() {
-            kind = Kind::P;
-        }
-        // due spazi in fondo: a capo forzato
-        para.push_str(tl.trim_end());
-        para.push(if l.ends_with("  ") { '\n' } else { ' ' });
     }
-    flush(&mut d, &mut para, kind);
-    // le note anche in fondo, per chi le cerca lì
+    for b in haiku_md::parse(&body).blocks {
+        let kind = match b.kind {
+            haiku_md::Kind::H(l) => {
+                d.anchors.insert(alloc::format!("#{}", slug(&b.text())), d.blocks.len() as u32);
+                Kind::H(l)
+            }
+            _ if b.quote > 0 => Kind::Quote,
+            haiku_md::Kind::Item(dep, n, _) => Kind::Item(dep, n),
+            haiku_md::Kind::Code(_) | haiku_md::Kind::Math => Kind::Code,
+            haiku_md::Kind::Row(h, _) => Kind::Row(h),
+            haiku_md::Kind::Rule => Kind::Rule,
+            haiku_md::Kind::Callout(_) => Kind::Quote,
+            haiku_md::Kind::P => {
+                // Paragrafo fatto solo di un'immagine: l'immagine.
+                if let [s] = &b.spans[..] {
+                    if s.st & haiku_md::IMAGE != 0 {
+                        if let Some(im) = img(s.link.split(' ').next().unwrap_or("")).and_then(|x| prisma::image::decode(&x).ok()) {
+                            d.images.push(im);
+                            d.blocks.push(Block { kind: Kind::Image(d.images.len() as u32 - 1), spans: alloc::vec![Span { text: s.text.clone(), st: 0, link: String::new() }] });
+                            continue;
+                        }
+                    }
+                }
+                Kind::P
+            }
+        };
+        let mut sp = spans(&b.spans);
+        if kind == Kind::Code {
+            sp = alloc::vec![Span { text: b.text(), st: CODE, link: String::new() }];
+        }
+        d.blocks.push(Block { kind, spans: sp });
+    }
+    // Le note anche in fondo, per chi le cerca lì; i richiami diventano numeri nell'ordine in cui compaiono.
     if !notes.is_empty() {
-        // i richiami diventano numeri, nell'ordine in cui compaiono
         let mut num: BTreeMap<String, usize> = BTreeMap::new();
         for sp in d.blocks.iter_mut().flat_map(|b| b.spans.iter_mut()).filter(|s| s.st & SUP != 0 && s.link.starts_with("#fn-")) {
             let n = num.len() + 1;
@@ -442,10 +312,10 @@ pub fn markdown(t: &str, img: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Doc {
             let a = alloc::format!("#fn-{id}");
             d.anchors.insert(a.clone(), d.blocks.len() as u32);
             let label = num.get(&a).map_or(id, |n| alloc::format!("{n}"));
-            let mut spans = alloc::vec![Span { text: alloc::format!("{label}. "), st: BOLD, link: String::new() }];
-            spans.extend(inline(&t));
-            d.notes.insert(a, t.replace(['*', '`'], ""));
-            d.blocks.push(Block { kind: Kind::P, spans });
+            let mut sp = alloc::vec![Span { text: alloc::format!("{label}. "), st: BOLD, link: String::new() }];
+            sp.extend(spans(&haiku_md::inline(&t)));
+            d.notes.insert(a, haiku_md::inline(&t).iter().map(|s| s.text.as_str()).collect());
+            d.blocks.push(Block { kind: Kind::P, spans: sp });
         }
     }
     d.finish()
