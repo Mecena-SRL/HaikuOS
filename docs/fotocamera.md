@@ -39,11 +39,15 @@ spenta di Open Camera. Evito: venti modalità, «bellezza» automatica, HDR obbl
 1. **Semplice.** Schermo = anteprima. In basso: miniatura dell'ultimo scatto (apre Foto), otturatore, cambio fotocamera (se ce n'è più di una).
    «Foto · Video» sono due parole sopra l'otturatore (tocco, scorrimento di lato; sui tasti ▲▼). Niente Ritratto, Notte, Cinema: ci sono due modi.
    Nella riga del titolo (`docs/telefono.md` §5.1): ‹, flash (solo se c'è), timer, ☰. Il flash è: Spento · Automatico · Acceso.
-2. **Pro** (rivisto, Ivan 20/12/2026) è un interruttore nel ☰ e nella riga del titolo. **Una ghiera alla volta**: in alto solo il riepilogo vivo
-   (ISO · tempo · apertura · EV) con un piccolo istogramma; in basso le schede ISO · Tempo · Fuoco · Bianco · EV, il valore grande, «AUTO» e un
-   **righello** da scorrere col dito. Frecce: ▲▼ scelgono la ghiera, ◀▶ il valore, Conferma scatta. Aiuti sull'anteprima: **bordo verde** dove è a
-   fuoco, **righe diagonali** dove è bruciato (forma, non solo colore). ☰ in Pro tiene ciò che non si tocca a ogni scatto: formato (JPEG, RAW DNG,
-   RAW+JPEG), griglia, livella, bordo, zebra, timer, raffica, «Riporta tutto su Auto». Su tablet e computer tutte le ghiere stanno insieme come cursori.
+2. **Pro, da macchina da cinema** (Ivan 20/12/2026: «non Blackmagic, ma Xperia, ARRI, Sony Venice: un'interfaccia realmente pro»).
+   Sempre scuro (notte, accento ciano), numeri a larghezza fissa (JetBrains Mono). Tre pagine:
+   - **Monitor** (ARRI, Xperia Cinema Pro): due barre nere fisse che non coprono mai l'immagine. Sopra: REC/STBY, FPS, otturatore in gradi,
+     EI, ND, bianco con tinta, fuoco, obiettivo, codice di tempo. Sotto: formato, codifica, look, spazio rimasto, clip, batteria, audio.
+     Strumenti accesi con un tocco: peaking, falsi colori (con legenda), forma d'onda, zebra, ingrandisci, cornici (2.39, 1.85, 9:16), livelli audio.
+   - **Home** (Venice): sei tessere grandi (FPS, Otturatore, EI/ISO, ND, Bianco, Look), leggibili a un metro. Tocco sulla barra in alto, ☰ o Start.
+   - **Scelta**: ogni tessera apre l'elenco dei valori veri (es. otturatore 45°…360° con l'equivalente in secondi), ▲▼ e Conferma, Indietro al Monitor.
+   In foto le tessere sono ISO, Tempo, Diaframma, Bianco, Fuoco, Formato (JPEG, RAW DNG, RAW+JPEG). Telefono girato: barre a quattro misure,
+   Home e otturatore sotto il pollice. Tastierino: solo la Home a tessere. ND e diaframma compaiono solo se l'hardware li ha.
 3. **Timer** 3/10 s con conto alla rovescia grande; **raffica** tenendo premuto l'otturatore (max 10 al secondo, ferma da sola a 30 e dice
    «Memoria piena» se manca spazio). Video: stop con lo stesso tasto, durata nel titolo, mai oltre lo spazio libero meno una riserva.
 4. **Dove vanno i file.** `Immagini/Fotocamera/FOTO_AAAAMMGG_HHMMSS.jpg` (e `.dng`, `VIDEO_….hkv`), cartelle normali, indicizzate da Foto. La
