@@ -563,9 +563,9 @@ impl Web {
     fn draw_bar(&mut self, cx: &mut Ctx, p: &mut Painter, focus: bool) {
         let (th, f, on) = (cx.th, self.bar.r, self.bar.on);
         let page = self.view() == View::Page && self.pending.is_none();
-        p.rrect(f, 6, if on { th.field } else { th.sel_soft });
+        p.rrect(f, f.h / 2, if on { th.field } else { th.sel_soft });
         if on && focus {
-            p.stroke(f.inset(-1), 7, 2, fade(th.accent, 160));
+            p.stroke(f.inset(-1), f.h / 2 + 1, 2, fade(th.accent, 160));
         }
         let sec = self.b.tab().current().map_or(Security::Internal, |e| e.security);
         let (sym, col) = match sec {
@@ -692,7 +692,7 @@ impl Web {
         let w = (r.w - 32).min(760);
         let x0 = r.cx() - w / 2;
         let cols = if w < 520 { 2 } else { 3 };
-        let (gap, h) = (12, if tight { 48 } else { 64 });
+        let (gap, h) = (12, if tight { 72 } else { 104 });
         let tw = (w - gap * (cols - 1)) / cols;
         let y0 = r.y + if tight { 12 } else { 32 };
         let n = sites.len().min(12) as i32;
@@ -701,29 +701,25 @@ impl Web {
         for (i, (u, t, mark)) in sites.into_iter().take(12).enumerate() {
             let c = Rect::new(x0 + i as i32 % cols * (tw + gap), y0 + i as i32 / cols * (h + gap) - self.top, tw, h);
             let focused = self.kb == Some(i);
-            p.rrect(c, 8, if focused { th.sel_soft } else { th.sidebar | 0xFF00_0000 });
-            if focused {
-                p.stroke(c, 8, 2, th.accent);
-            }
-            // L'iniziale del sito in un cerchio di colore fisso per sito.
+            // Tessera piena di colore, fisso per sito: grande iniziale, nome in basso.
             let site = host(&u);
-            let d = h - 20;
             let hash = site.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 4;
             let bg = TINTS.get(hash as usize).copied().unwrap_or(th.accent);
-            p.circle(c.x + 10 + d / 2, c.cy(), d / 2, bg);
-            // Il nome del sito senza sottodominio: «it.wikipedia.org» → W.
+            let fg = if hash == 2 { INK } else { PAPER };
+            p.rrect(c, 14, bg);
+            if focused {
+                p.stroke(c.inset(-2), 16, 2, th.accent);
+            }
             let name = site.rsplit('.').nth(1).unwrap_or(site);
             let ch: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            let sz = d / 2;
-            let cw = p.width_raw(sz, &ch, Face::Ui, Weight::Bold);
-            p.text_raw(c.x + 10 + (d - cw) / 2, c.cy() - sz * 5 / 8, sz, &ch, if hash == 2 { INK } else { PAPER }, Face::Ui, Weight::Bold);
-            let tx = c.x + 20 + d;
-            let mw = c.r() - tx - if mark { 26 } else { 10 };
-            let ty = c.cy() - (th.fs + th.fs_small) * 5 / 8;
-            p.fit_raw(tx, ty, th.fs, &t, th.text, mw, Face::Ui, Weight::Medium);
-            p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, site, th.text3, mw, Face::Ui, Weight::Regular);
+            let sz = h * 2 / 5;
+            p.text_raw(c.x + 14, c.y + 8, sz, &ch, fade(fg, 150), Face::Ui, Weight::Bold);
+            let mw = c.w - 28;
+            let ty = c.b() - 12 - th.fs * 5 / 4 - th.fs_small * 5 / 4;
+            p.fit_raw(c.x + 14, ty, th.fs, &t, fg, mw, Face::Ui, Weight::Bold);
+            p.fit_raw(c.x + 14, ty + th.fs * 5 / 4, th.fs_small, site, fade(fg, 190), mw, Face::Ui, Weight::Regular);
             if mark {
-                draw_sym(p, cx.icons, Sym::Star, Rect::new(c.r() - 22, c.y + 8, 12, 12), th.accent);
+                draw_sym(p, cx.icons, Sym::Star, Rect::new(c.r() - 26, c.y + 10, 16, 16), fg);
             }
             self.cells.push((c, u));
         }
