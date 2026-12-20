@@ -92,6 +92,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     haiku_desk::net::set_stato(crate::netio::desk_stato);
+    haiku_desk::net::set_wifi(crate::ar9271::reti, crate::ar9271::collega);
     let mut d = Desk::new(w, h, scale);
     if fo.is_none() {
         d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
