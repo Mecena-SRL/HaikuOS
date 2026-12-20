@@ -3506,7 +3506,7 @@ impl Desk {
         }
     }
 
-    fn menu_action(&mut self, id: u16) {
+    pub fn menu_action(&mut self, id: u16) {
         self.scene_ok = false;
         let top = self.top_index().map(|i| self.wins[i].id);
         // Voci della finestra: quella del menu (linguetta, titolo) o quella davanti.

@@ -93,6 +93,11 @@ aprono in Lumen. Il motore `suite/src/kairos` e i suoi strumenti MCP restano per
 foto, carte con copertina), **chip** delle raccolte accanto a Cerca, mese col numero di foto; **visore** su palco scuro con nome e data,
 striscia delle foto vicine in basso, tasti 0-5 per le stelle.
 
+**Programma, terzo giro (20/12/2026, «vai, scrivi il programma»):** i **ritocchi si salvano** nei tavoli (restano dopo la chiusura e il
+riavvio, per percorso del file); **Nascondi / Mostra di nuovo** (menu dell'immagine): la foto esce da Foto, Ricordi e Cerca e sta in
+Album › Nascoste, ricordata anch'essa; **gesti** nel visore (scorrere di lato = foto seguente o precedente, tirare giù = chiudi) per telefono e
+tablet. Nascoste NON è ancora chiusa con la chiave della persona (serve la cassaforte di `users.md`).
+
 Prima mano:
 
 Nella Foto di sistema (`desk/src/apps/photos.rs` + nuovo `fotocat.rs`), tutta la logica in interi e sui dati già noti:

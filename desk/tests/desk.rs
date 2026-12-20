@@ -461,6 +461,34 @@ fn photos_like_gnome() {
     // Esc chiude il visore.
     d.key(Key::Esc, Mods::NONE);
     assert_eq!(ph(&mut d).open, None);
+    // Gesti: scorrere di lato cambia foto, tirare giù chiude.
+    d.key(Key::Char('1'), alt);
+    draw(&mut d);
+    let a2 = ph(&mut d).photos(&d.fs)[5];
+    ph(&mut d).show(a2);
+    draw(&mut d);
+    d.drag_mouse(900, 400, 500, 400);
+    draw(&mut d);
+    assert_eq!(ph(&mut d).open, Some(ph(&mut d).photos(&d.fs)[6]), "scorrere a sinistra = foto seguente");
+    d.drag_mouse(640, 200, 640, 450);
+    assert_eq!(ph(&mut d).open, None, "tirare giù chiude il visore");
+    // Nascondi: esce da Foto, sta in Album › Nascoste e si ricorda dopo la chiusura.
+    let n = ph(&mut d).photos(&d.fs).len();
+    ph(&mut d).show(a2);
+    ph(&mut d).contrast = 300;
+    draw(&mut d);
+    d.menu_action(407);
+    draw(&mut d);
+    assert_eq!(ph(&mut d).photos(&d.fs).len(), n - 1);
+    assert!(!ph(&mut d).photos(&d.fs).contains(&a2));
+    let keep = ph(&mut d).keep().expect("nascoste ricordate");
+    assert!(keep.contains("h;") && keep.contains("r;"), "ritocchi e nascoste: {keep}");
+    use haiku_desk::app::App as _;
+    let id2 = d.open(AppKind::Photos, None);
+    let p2 = |d: &mut Desk| unsafe { &mut *(d.app_of(id2).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Photos) };
+    p2(&mut d).restore(&keep);
+    draw(&mut d);
+    assert!(!p2(&mut d).photos(&d.fs).contains(&a2), "la foto resta nascosta");
 }
 
 #[test]
