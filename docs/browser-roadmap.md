@@ -43,7 +43,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - **Lanciatore**: l'app `apps/browser` non è ancora collegata al desktop di `gui` (eventi reali di mouse e tastiera, finestra ridimensionabile). Va fatto quando l'interfaccia del sistema si stabilizza.
 - **Rete reale**: connettore TCP/TLS sopra lo stack ARM64 (`arm64/uefi/src/tcp.rs`, oggi solo HTTP/1.0 verso un IP noto) e un **risolutore DNS**.
 - **Layout fatto in questo giro**: collasso dei margini genitore/figlio, float con testo che scorre attorno e `clear`, contesti di formattazione a blocco che contengono i float, posizionamento assoluto (e `right`/`bottom`), ancore `#frammento` con scorrimento.
-- **Layout ancora mancante**: `position: fixed` resta ancorato alla pagina e non alla finestra durante lo scorrimento, `sticky` è come `relative`, niente `z-index` (gli assoluti si disegnano sopra in ordine), margini dei blocchi vuoti che collassano attraverso se stessi, baseline tipografica vera, `overflow` con ritaglio e barre di scorrimento interne, float dentro le righe (si posizionano all'inizio della riga corrente).
+- **Layout ancora mancante**: margini dei blocchi vuoti che collassano attraverso se stessi, baseline tipografica vera, `overflow` con ritaglio e barre di scorrimento interne, float dentro le righe (si posizionano all'inizio della riga corrente).
 - **Testo**: corsivo vero (oggi dritto), grassetto sintetico, monospazio simulato su griglia; nessuno shaping né testo bidirezionale.
 - Il chrome a token funziona su tutti i backend; il disegno della pagina con colori veri richiede il framebuffer a 32 bit (su GBA servirebbe una riduzione a 4 toni).
 
@@ -68,7 +68,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - **`::before`/`::after` con `content`** (stringhe e `attr()`) fatti: `generate_pseudos` crea uno `<span data-hk-pseudo>`. Mancano contatori, `@font-face`, web font.
 - **Grid fatta** (`web/src/layout/grid.rs`, `web/src/css/grid.rs`): tracce fisse, `fr`, `auto`, `minmax`, `repeat` con `auto-fill`/`auto-fit`, linee, `span`, aree con nome, collocazione automatica per righe, `gap`. Mancano `grid-auto-flow: column`, `dense`, righe con nome, `subgrid`, `justify-items`.
 - **z-index** (box assoluti con z esplicito: negativi sotto, positivi sopra) e **tabelle** (`rowspan`, `colspan` che pesa sulle colonne, `border-spacing`/`cellspacing`, `border-collapse` semplice) fatti.
-- Layout mancanti: posizionamento fisso/sticky (serve la lista di disegno), `vertical-align` nelle celle, `table-layout: fixed`, multicolonna, `writing-mode`, testo bidirezionale.
+- `position: fixed/sticky` fatti (`Page::pins`, `Pin::dy`: tolti dal flusso, spostati con lo scorrimento, disegnati sopra). Layout mancanti: `vertical-align` nelle celle, `table-layout: fixed`, multicolonna, `writing-mode`, testo bidirezionale.
 - Trasformazioni, transizioni, animazioni, filtri, ombre, gradienti, `z-index` e contesti di impilamento completi.
 - Shaping del testo (HarfBuzz o equivalente), font di sistema con metriche reali, sillabazione, emoji.
 
@@ -76,7 +76,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - **PNG fatto** (`web::image::png`: tutti i tipi di colore e profondità, tRNS, Adam7, CRC; vettori in `web/testdata/png` da `tools/gen-png-tests.py`). Le immagini vengono scaricate (max 64 per pagina, contenuto misto bloccato), usate per le dimensioni intrinseche e disegnate con alfa.
 - **JPEG sequenziale** (`web::image::jpeg`: baseline/esteso Huffman, grigio e YCbCr, 4:4:4/4:2:2/4:2:0 con interpolazione, riavvii) e **GIF** (`web::image::gif`: LZW, interlacciata, trasparenza, primo fotogramma) fatti, provati contro una libreria di riferimento (`web/tests/image_formats.rs`, `web/testdata/img`).
 - **JPEG progressivo** (scansioni DC/AC con raffinamento, riavvii, file troncati) e **SVG statico** (`web::image::svg`: forme, `path` completo, fill/stroke, opacità, transform, viewBox, `style`; niente gradienti, testo, `use`) fatti.
-- Mancano WebP, SVG avanzato (gradienti, testo, `use`, CSS), gamma e profili colore, scalatura con filtro (oggi al pixel più vicino), `background-image`, caricamento progressivo.
+- WebP fatto (`image/webp.rs`: VP8L, VP8 a fotogramma chiave, ALPH; animazioni rifiutate). Mancano SVG avanzato (gradienti, testo, `use`, CSS), gamma e profili colore, scalatura con filtro (oggi al pixel più vicino), `background-image`, caricamento progressivo.
 
 ### 7. JavaScript — **fuori scope per ora**
 Nessun motore JS. Molti siti moderni senza JS mostrano poco o nulla. Un motore JS conforme (con JIT,
@@ -88,3 +88,10 @@ lavora già con "scripting disattivato" (`<noscript>` viene mostrato).
 - Fuzzing continuo di tokenizer HTML/CSS, URL e inflate.
 - Misure di memoria e tempo su hardware reale; invalidazione incrementale di stile e layout.
 - Accessibilità (albero di accessibilità, lettori di schermo), stampa, zoom.
+
+## Stato 20/12 sera e scelte rimandate
+
+- Schede che dormono: posate o ridotte da 10 minuti liberano pagina, JS e immagini (`Browser::nap`), tornando davanti si ricaricano.
+- Forma a tasti: numeri 1-9 sui primi link visibili.
+- **`@font-face` rimandato**: il disegno della pagina usa un solo carattere vettoriale (più il monospazio); i web font chiedono un rasterizzatore TrueType nel disegno della pagina e una cache di glifi. Il valore per chi legge è basso rispetto al codice: le pagine restano in Inter.
+- **VPN per scheda e processo per sito rimandati al lavoro di sistema**: la presa c'è (`Connector::connect_via`, `Tab::route`), il tunnel `haiku-wg` esiste (Trama). Manca la rete TCP del kernel sotto il Browser e un modello di processi isolati con quote (filone app isolate): senza, non si può provare né l'uno né l'altro.

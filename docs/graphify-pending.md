@@ -211,4 +211,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-20 Trascina e apri: `Desk::release` (`Drag::Icon` su `DockItem::App`/`Sheet` o `win_at` → `open`).
 - 2026-12-20 Carta quieta: `Desk::notify` (livelli per app, `burst`, `held`) → `deliver_held` in `tick` (9/16/19), `show_overlay` azzera `held`; biglietti 9 s.
 - 2026-12-20 Diario della scrivania: `Passo`, `Desk::segna` ← drop sul Cestino, Canc, voce 920, 934, tessere 4/5 del Pannello rapido; `annulla_diario` ← Ctrl+Z senza fogli, voce 925.
+- 20/12: Browser telefono: foglio Protezione largo quanto la pagina, iniziale delle tessere che non copre il nome; roadmap aggiornata (font-face e VPN rimandati).
 - 2026-12-20 Foglio del giorno: `Desk::ritagli` (alarms, media, held) → `paint_notifications`.

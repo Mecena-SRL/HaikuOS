@@ -657,10 +657,11 @@ impl Web {
             self.shield.open = false;
             return;
         }
-        let b = self.bar.r;
-        let w = 372.min(b.w);
+        // Sotto la pillola, largo quanto serve; sul telefono quasi tutta la larghezza della pagina.
+        let (b, pr) = (self.bar.r, self.page_r);
+        let w = 372.min(pr.w - 16);
         let (rh, top) = (58, 84);
-        let r = Rect::new(b.x, b.b() + 8, w, top + 3 * rh + 14);
+        let r = Rect::new(b.x.min(pr.r() - 8 - w).max(pr.x + 8), b.b() + 8, w, top + 3 * rh + 14);
         p.shadow(r, 14, 26, 8, fade(th.text, 70));
         p.rrect(r, 14, th.window);
         p.stroke(r, 14, 1, th.sep);
@@ -925,10 +926,11 @@ impl Web {
             if focused {
                 p.stroke(c.inset(-2), 16, 2, th.accent);
             }
-            let sz = h * 2 / 5;
-            p.text_raw(c.x + 14, c.y + 8, sz, &ch, fg, Face::Ui, Weight::Bold);
             let mw = c.w - 28;
             let ty = c.b() - 12 - th.fs * 5 / 4 - th.fs_small * 5 / 4;
+            // Iniziale grande sopra il nome, mai addosso: si stringe sulle tessere basse.
+            let sz = (h * 2 / 5).min(ty - c.y - 10);
+            p.text_raw(c.x + 14, c.y + 6, sz, &ch, fg, Face::Ui, Weight::Bold);
             p.fit_raw(c.x + 14, ty, th.fs, &t, fg, mw, Face::Ui, Weight::Bold);
             p.fit_raw(c.x + 14, ty + th.fs * 5 / 4, th.fs_small, site, fade(fg, 190), mw, Face::Ui, Weight::Regular);
             self.cells.push((c, u));
