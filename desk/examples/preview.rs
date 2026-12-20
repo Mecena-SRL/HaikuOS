@@ -419,7 +419,7 @@ fn main() {
         fn frame() -> Option<(u16, u16, Vec<u32>)> {
             Some((640, 480, (0..640 * 480u32).map(|i| 0xFF00_0000 | (i % 640 * 255 / 640) << 16 | (i / 640 * 255 / 480) << 8 | 0x60).collect()))
         }
-        set_sorgente(Sorgente { accendi: |_| true, frame, fps: |w, _| if w <= 1280 { 30 } else { 0 } });
+        set_sorgente(Sorgente { accendi: |_| true, frame, fps: |w, _| if w <= 1280 { 30 } else { 0 }, regola: |_| {} });
         let mut d = new(10);
         d.open(AppKind::Camera, None);
         d.settle();

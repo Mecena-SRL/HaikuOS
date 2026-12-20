@@ -130,6 +130,44 @@ impl Cam {
         hc.ring_db(self.d.slot, on.dci);
     }
 
+    /// Regole della Fotocamera Pro (`Fotocamera::sensore`): tempo in 100 µs, ISO, kelvin (0 =
+    /// automatico), fuoco automatico. L'ISO diventa guadagno nella scala della camera (100 = minimo,
+    /// ogni raddoppio un settimo della scala). Quello che la camera non ha si salta.
+    pub fn regola(&mut self, hc: &mut Hc, [tempo, iso, kelvin, af]: [i32; 4]) {
+        use haiku_uvc::Controllo::*;
+        let manuale = tempo > 0 || iso > 0;
+        self.set(hc, EsposizioneAuto, if manuale { 1 } else { 8 });
+        if tempo > 0 {
+            self.set(hc, Tempo, tempo);
+        }
+        if iso > 0 {
+            let (lo, hi) = (self.get(hc, Guadagno, haiku_uvc::GET_MIN), self.get(hc, Guadagno, haiku_uvc::GET_MAX));
+            let passi = (31 - (iso.max(100) as u32 / 100).leading_zeros()).min(7) as i32;
+            self.set(hc, Guadagno, lo + (hi - lo) * passi / 7);
+        }
+        self.set(hc, BiancoAuto, (kelvin == 0) as i32);
+        if kelvin > 0 {
+            self.set(hc, Bianco, kelvin);
+        }
+        self.set(hc, FuocoAuto, af);
+    }
+
+    fn set(&mut self, hc: &mut Hc, k: haiku_uvc::Controllo, v: i32) {
+        if let Some(r) = self.info.controllo(k, haiku_uvc::SET_CUR) {
+            hc.ctrl_buf_mut(4).copy_from_slice(&v.to_le_bytes());
+            let _ = req(hc, &mut self.d, r);
+        }
+    }
+
+    fn get(&mut self, hc: &mut Hc, k: haiku_uvc::Controllo, q: u8) -> i32 {
+        let Some(r) = self.info.controllo(k, q) else { return 0 };
+        let n = req(hc, &mut self.d, r).unwrap_or(0).min(4);
+        let mut b = [0u8; 4];
+        b[..n].copy_from_slice(hc.ctrl_buf(n));
+        // Guadagno: 2 byte con segno.
+        if n == 2 { i16::from_le_bytes([b[0], b[1]]) as i32 } else { i32::from_le_bytes(b) }
+    }
+
     /// Ultimo fotogramma in pixel, se ne è arrivato uno nuovo.
     pub fn frame(&mut self) -> Option<(u16, u16, Vec<u32>)> {
         let f = self.last.take()?;

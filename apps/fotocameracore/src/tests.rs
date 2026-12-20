@@ -174,3 +174,17 @@ fn disegno_e_tocchi() {
     f.declare(&mut o);
     assert!(o.len() > 20);
 }
+
+#[test]
+fn sensore_dai_valori() {
+    let mut c = Fotocamera::new(Capacita::TUTTO);
+    assert_eq!(c.sensore(), [0, 0, 0, 1]);
+    c.imposta(Tempo, 2);
+    c.imposta(Ei, 2);
+    c.imposta(Bianco, 4);
+    c.imposta(Fuoco, 2);
+    assert_eq!(c.sensore(), [166, 200, 5600, 0]);
+    c.modo = Modo::Video;
+    c.imp.ripresa = 25;
+    assert_eq!(c.sensore()[0], 200);
+}

@@ -1,6 +1,7 @@
 # Da aggiornare in Graphify
 
 Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò che va riportato quando è accessibile.
+
 - PR #222: `docs/hardware-compatibility.md` (piano per classe hardware).
 - PR #223: `x86/kernel/src/pci.rs` (enumerazione PCI bus 0).
 - Ramo corrente: `x86/kernel/src/ahci.rs` (rilevamento porte AHCI, solo lettura registri), `scripts/test-qemu.sh` (disco SATA di prova in QEMU).
@@ -168,3 +169,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR webcam UVC: `uvc/` (`haiku-uvc`: `camera`, `Modo`, `Alt`, `probe`/`accordo`, `Controllo`, `Flusso`, `yuy2_rgb`), `x86/kernel/src/uvc.rs` (`Cam::start/stop/event/frame`), `xhci::endpoints` + `TRB_ISOCH`/`SIA`, `usbhid` tiene le camere (`cam_on/cam_frame/cam_fps`), `desk::apps::camera::Sorgente` (mirino vivo, `Fotocamera::vivo/vista`).
 - PR scatto vero: con la webcam `Evento::Foto` salva il fotogramma del mirino in `fs.captures` (Kind::Image con `cap`).
 - PR permesso fotocamera: `Caps::CAMERA` (1<<8, `all` = 0x1ff), `perms::NAMES` 9, Privacy 0..9, `apps::camera::accesa` + pillola in `Desk::paint`, scena `webcam` in preview.
+- PR controlli Pro webcam: `Fotocamera::sensore` ([tempo 100 µs, ISO, kelvin, fuoco auto]), `Sorgente::regola`, `usbhid::cam_regola`, `uvc::Cam::regola/set/get` (esposizione, guadagno da GET_MIN/MAX, bianco, fuoco).

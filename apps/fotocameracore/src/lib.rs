@@ -230,6 +230,21 @@ impl Fotocamera {
             _ => self.idx[m as usize] = i.min(self.valori(m).len().saturating_sub(1)) as u8,
         }
     }
+    /// Cosa chiedere al sensore: tempo in 100 µs, ISO, bianco in kelvin (0 = automatico) e fuoco
+    /// automatico (1) o manuale (0). In Video il tempo viene dall'otturatore in gradi.
+    pub fn sensore(&self) -> [i32; 4] {
+        let num = |s: String| s.chars().filter(char::is_ascii_digit).collect::<String>().parse::<i32>().unwrap_or(0);
+        let den = match self.modo {
+            Modo::Foto => num(self.valore(Tempo).replace("1/", "")),
+            Modo::Video => {
+                let deci = [0u16, 450, 900, 1440, 1728, 1800, 2700, 3600][self.indice(Otturatore)];
+                if deci == 0 { 0 } else { tempo_da_angolo(deci, self.imp.ripresa) as i32 }
+            }
+        };
+        let tempo = if den > 0 { (10_000 / den).max(1) } else { 0 };
+        [tempo, num(self.valore(Ei)), num(self.valore(Bianco)), (self.valore(Fuoco) != "Manuale") as i32]
+    }
+
     /// Otturatore in secondi accanto ai gradi, «= 1/50 s».
     pub fn secondi(&self) -> String {
         let deci = [0u16, 450, 900, 1440, 1728, 1800, 2700, 3600][self.indice(Otturatore)];
