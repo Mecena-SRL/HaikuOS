@@ -19,9 +19,10 @@ pub enum Cat {
     Recent,
     /// Foto con la posizione (GPS dell'EXIF).
     Places,
+    People,
 }
 
-pub const CATS: [Cat; 7] = [Cat::Screens, Cat::Videos, Cat::Panos, Cat::Tall, Cat::Square, Cat::Recent, Cat::Places];
+pub const CATS: [Cat; 8] = [Cat::Screens, Cat::Videos, Cat::Panos, Cat::Tall, Cat::Square, Cat::Recent, Cat::Places, Cat::People];
 
 /// Giorni di «Recenti».
 const RECENT_DAYS: u32 = 30;
@@ -36,6 +37,7 @@ impl Cat {
             Cat::Square => "Quadrate",
             Cat::Recent => "Recenti",
             Cat::Places => "Luoghi",
+            Cat::People => "Persone",
         }
     }
     pub fn sym(self) -> Sym {
@@ -47,6 +49,7 @@ impl Cat {
             Cat::Square => Sym::Crop,
             Cat::Recent => Sym::Clock,
             Cat::Places => Sym::Home,
+            Cat::People => Sym::User,
         }
     }
 }
@@ -83,6 +86,7 @@ pub fn is_in(c: Cat, fs: &Fs, id: Id, now: u32) -> bool {
         Cat::Square => photo && (w - h).abs() * 20 <= w,
         Cat::Recent => now.saturating_sub(n.mtime) <= RECENT_DAYS * 1440,
         Cat::Places => fs.meta.get(&id).is_some_and(|m| m.gps.is_some()),
+        Cat::People => fs.meta.get(&id).is_some_and(|m| m.faces.as_ref().is_some_and(|f| !f.is_empty())),
     }
 }
 
@@ -200,6 +204,9 @@ pub fn details(fs: &Fs, id: Id, now: u32) -> Vec<(&'static str, String)> {
             let f = |x: i32, p: char, n: char| format!("{},{:04}° {}", x.abs() / 1_000_000, x.abs() % 1_000_000 / 100, if x >= 0 { p } else { n });
             let c = place_of(la, lo).map_or(String::new(), |c| format!("{c} · "));
             v.push(("Posizione", format!("{c}{} · {}", f(la, 'N', 'S'), f(lo, 'E', 'O'))));
+        }
+        if let Some(f) = &e.faces {
+            v.push(("Volti", format!("{}", f.len())));
         }
         if let Some(a) = e.alt {
             v.push(("Altitudine", format!("{} m", a)));

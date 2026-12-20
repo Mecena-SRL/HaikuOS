@@ -2528,3 +2528,19 @@ fn foto_sul_telefono_a_tasti() {
     assert_eq!(d.fs.node(first).fav, f0);
     assert_eq!(favs(&d), before);
 }
+
+#[test]
+fn volti_sul_dispositivo() {
+    use haiku_desk::apps::fotocat::{self, Cat};
+    use haiku_desk::importa::{find_faces, import_photo};
+    let mut fs = Fs::new();
+    let dir = fs.pictures;
+    let con = import_photo(&mut fs, dir, "astronauta.jpg", include_bytes!("../../prisma/tests/data/volto.jpg"), 10).unwrap();
+    let senza = import_photo(&mut fs, dir, "caffe.jpg", include_bytes!("../../prisma/tests/data/senza-volti.jpg"), 11).unwrap();
+    assert!(!fotocat::is_in(Cat::People, &fs, con, 100), "prima di cercare non c'è nulla");
+    assert_eq!(find_faces(&mut fs), 2);
+    assert_eq!(find_faces(&mut fs), 0, "una volta sola per foto");
+    assert!(fotocat::is_in(Cat::People, &fs, con, 100));
+    assert!(!fotocat::is_in(Cat::People, &fs, senza, 100));
+    assert!(fotocat::details(&fs, con, 100).iter().any(|(k, v)| *k == "Volti" && v == "1"));
+}

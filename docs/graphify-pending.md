@@ -156,4 +156,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR foto luoghi: `fotocat::place_of` (40 città, entro 60 km) in Proprietà e Cerca; Manda a… aspetta una chat Trama scelta.
 - PR miniatura nella bolla: `Msg.att`, `att_key`, `Messaggi::have/slots` (la scrivania disegna l’immagine dove il cuore riserva il posto, senza nuovo comando).
 - PR foto a tasti: Tastierino: cifre non scrivono nella ricerca, OK nel visore = preferito; scena preview tastierino_foto.
+- PR volti tappa 1: `prisma::face` (cascata di Haar, face.bin), `importa::find_faces`, raccolta Persone, ☰ Cerca i volti (id 409).
 - browser JS+DOM: web/src/js/dom.rs, Browser::scripts/console
