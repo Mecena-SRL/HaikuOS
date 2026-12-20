@@ -175,3 +175,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - browser desk: foglio Protezione sotto il lucchetto
 - Ramo claude/project-thread-o0l5ni (passi 1-2 pacchetti): `pkg/` (crate `haiku-pkg`: `Package::parse`, `verify`, `files`, `pack`, `sign_dev_key`, `manifest.rs`), `docs/package-format.md` (standalone).
 - PR carte-chat: `haiku_messaggi::{card,plain,CTAG,CARDS}`, `/luogo|/evento|/auguri|/adesivo Titolo | dettaglio` → carta con striscia colorata nella bolla; SMS riceve il testo leggibile; prove `carte_nella_chat`, `carta_scritta_e_disegnata`.
+- PR piu-dispositivi: `apps/messaggicore/src/devices.rs` (`link_device`, `accept_link`, `control` K/R/I/A/S, `fan`), `Cassaforte::{parse_invite,device_cert,read_cert,invite_of}`, `trama::{verify_sig, Identity::sign_msg}`, ☰ 74/75, comando `/collega invito`; `CTAG` carte spostato a ␅ (collideva con gli allegati); prove `due_dispositivi_una_persona`, `carta_arriva_su_trama`.

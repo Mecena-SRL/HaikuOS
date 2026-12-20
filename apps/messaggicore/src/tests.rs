@@ -546,3 +546,89 @@ fn carta_scritta_e_disegnata() {
     assert_eq!(super::card(&a.cur().unwrap().msgs[0].text), Some(("evento", "Cena", "sabato alle 20")));
     assert!(!paint(&mut a).is_empty());
 }
+
+/// Porta le buste in uscita da `x` a chi ha quell'indirizzo; torna quante ne ha consegnate.
+fn deliver(x: &mut Messaggi, all: &mut [&mut Messaggi]) -> usize {
+    let mut n = 0;
+    for (_, to, w) in core::mem::take(&mut x.out) {
+        for y in all.iter_mut() {
+            if y.vault.as_ref().is_some_and(|v| v.address() == to) {
+                n += y.receive_wire(&w) as usize;
+            }
+        }
+    }
+    n
+}
+
+fn person(seed: u8) -> Messaggi {
+    let mut a = app(800, 500);
+    a.vault = Some(cifra::Cassaforte::new([seed; 32]));
+    a
+}
+
+#[test]
+fn due_dispositivi_una_persona() {
+    let (mut m, mut d, mut bob) = (person(1), person(3), person(2));
+    // Alice (principale) e Bob si conoscono: lei scrive, lui accetta e risponde.
+    assert!(m.accept_invite(&bob.invite().unwrap(), "Bob"));
+    type_(&mut m, "ciao");
+    m.key(13);
+    deliver(&mut m, &mut [&mut bob]);
+    bob.accept();
+    let alice = m.vault.as_ref().unwrap().address();
+    // Il secondo telefono di Alice (D) si collega.
+    let inv = d.invite().unwrap();
+    assert!(m.link_device(&inv));
+    deliver(&mut m, &mut [&mut d, &mut bob]);
+    assert!(d.link_req.is_some(), "il collegamento va accettato a mano");
+    assert!(d.chats.is_empty());
+    assert!(d.accept_link());
+    deliver(&mut d, &mut [&mut m]);
+    deliver(&mut m, &mut [&mut d]);
+    assert_eq!(d.chats.len(), 1, "i contatti arrivano sul nuovo dispositivo");
+    assert_eq!(bob.alts.len(), 1, "Bob sa del secondo telefono");
+    // Bob scrive: arriva a tutti e due.
+    bob.go(&alice);
+    type_(&mut bob, "a tutti e due");
+    bob.key(13);
+    deliver(&mut bob, &mut [&mut m, &mut d]);
+    let last = |x: &Messaggi| x.chats[0].msgs.last().map(|m| (m.mine, m.text.clone()));
+    assert_eq!(last(&m), Some((false, "a tutti e due".into())));
+    assert_eq!(last(&d), Some((false, "a tutti e due".into())));
+    // D risponde: Bob lo vede nella stessa chat con Alice, e M ne riceve la copia.
+    let bob_addr = bob.vault.as_ref().unwrap().address();
+    d.go(&bob_addr);
+    type_(&mut d, "dal secondo");
+    d.key(13);
+    deliver(&mut d, &mut [&mut m, &mut bob]);
+    assert_eq!(bob.chats.iter().find(|c| c.peer == alice).and_then(|c| c.msgs.last()).map(|m| m.text.as_str()), Some("dal secondo"));
+    assert_eq!(last(&m), Some((true, "dal secondo".into())));
+    // Si salva e si ricarica.
+    let s = m.save();
+    let mut m2 = person(1);
+    m2.load(&s);
+    assert_eq!(m2.devices, m.devices);
+    let s = bob.save();
+    let mut b2 = person(2);
+    b2.load(&s);
+    assert_eq!(b2.alts, bob.alts);
+    // Un collegamento non voluto non si fa da solo: un estraneo non ottiene copie.
+    let mut eve = person(9);
+    let mut v = person(5);
+    assert!(eve.link_device(&v.invite().unwrap()));
+    deliver(&mut eve, &mut [&mut v]);
+    assert!(v.link_req.is_some() && v.main.is_empty());
+    v.reject_link();
+    assert!(!v.accept_link());
+}
+
+#[test]
+fn carta_arriva_su_trama() {
+    let (mut a, mut b) = (person(1), person(2));
+    assert!(a.accept_invite(&b.invite().unwrap(), "B"));
+    type_(&mut a, "/luogo Bar | via Roma");
+    a.key(13);
+    assert_eq!(deliver(&mut a, &mut [&mut b]), 1);
+    b.accept();
+    assert_eq!(super::card(&b.chats[0].msgs[0].text), Some(("luogo", "Bar", "via Roma")));
+}

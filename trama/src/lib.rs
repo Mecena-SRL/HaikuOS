@@ -87,6 +87,10 @@ impl Identity {
         let sig = ed25519_dalek::Signer::sign(&self.sign, &[b"trama-get".as_slice(), &now_min.to_le_bytes()].concat());
         [&[b'G'][..], &p.sign, &p.agree, &now_min.to_le_bytes(), &sig.to_bytes()].concat()
     }
+    /// Firma `m` con la chiave di firma di questa identità.
+    pub fn sign_msg(&self, m: &[u8]) -> [u8; 64] {
+        Signer::sign(&self.sign, m).to_bytes()
+    }
     /// Chiave privata di accordo, solo per il tunnel della conversazione (resta nel crate).
     pub(crate) fn agree_secret(&self) -> [u8; 32] {
         self.agree
@@ -116,6 +120,11 @@ impl Identity {
 pub fn seal_for(to_agree: &[u8; 32], eph: &[u8; 32], pt: &[u8]) -> Result<Vec<u8>, Error> {
     let k = mac(&dh(eph, to_agree)?, &[b"trama-sealed", &public_key(eph)]);
     Ok(seal(&k, &[&[1u8][..], &public_key(eph)].concat(), &[], pt))
+}
+
+/// Controlla la firma `sig` di `m` fatta dalla chiave di firma `sign`.
+pub fn verify_sig(sign: &[u8; 32], m: &[u8], sig: &[u8; 64]) -> bool {
+    VerifyingKey::from_bytes(sign).is_ok_and(|k| k.verify(m, &Signature::from_bytes(sig)).is_ok())
 }
 
 /// Controlla una richiesta di ritiro: la cassetta (indirizzo) e il minuto, se la firma è giusta.

@@ -10,6 +10,7 @@ extern crate alloc;
 pub mod cifra;
 pub mod draw;
 pub mod relayc;
+mod devices;
 pub use haiku_trama as trama;
 
 /// Gli intervalli ammessi per le finestre (minuti).
@@ -142,6 +143,13 @@ pub struct Messaggi {
     pub sync_min: u32,
     /// Modo Fantasma: le buste al relay passano da tre nodi (nessuno vede chi scrive a chi).
     pub ghost: bool,
+    /// Più dispositivi (devices.rs): i miei altri dispositivi, chi mi ha collegato (vuoto se sono io il principale),
+    /// il mio certificato, i dispositivi di ciascun contatto (contatto, dispositivo) e un collegamento da accettare.
+    pub devices: Vec<String>,
+    pub main: String,
+    pub cert: String,
+    pub alts: Vec<(String, String)>,
+    pub link_req: Option<(String, String)>,
     pub m: Metrics,
     /// Adesso, in minuti dal 1° gennaio 2000.
     pub now: u32,
@@ -224,6 +232,11 @@ impl Messaggi {
             sfondo: true,
             sync_min: 10,
             ghost: false,
+            devices: Vec::new(),
+            main: String::new(),
+            cert: String::new(),
+            alts: Vec::new(),
+            link_req: None,
             m: Metrics::default(),
             now: 0,
             sel: None,
@@ -309,6 +322,12 @@ impl Messaggi {
 
     /// Spedisce il testo scritto nella conversazione aperta.
     pub fn send(&mut self) {
+        if let Some(inv) = self.compose.trim().strip_prefix("/collega ") {
+            let inv = inv.trim().to_string_();
+            self.note = if self.link_device(&inv) { "Dispositivo collegato: accettalo sul nuovo".into() } else { "Invito non valido".into() };
+            self.compose.clear();
+            return;
+        }
         let (text, now) = (card_from_command(self.compose.trim()), self.now);
         let Some(id) = self.sel else { return };
         if text.is_empty() {
@@ -339,6 +358,9 @@ impl Messaggi {
             self.note = "Trama: mancano le chiavi di qualcuno, messaggio non spedito".into();
             return;
         }
+        if chan == Chan::Trama && !peer.starts_with("g:") {
+            wires.extend(self.fan(&peer, &text));
+        }
         if let Some(c) = self.chat_mut(id) {
             c.msgs.push(Msg { mine: true, text, t: now, seen: false, att: 0 });
         }
@@ -363,6 +385,11 @@ impl Messaggi {
     /// l'ha scritto. Vero se era valido.
     pub fn receive_wire(&mut self, wire: &str) -> bool {
         let Some((addr, text)) = self.vault.as_mut().and_then(|v| v.open(wire)) else { return false };
+        if let Some(rest) = text.strip_prefix(devices::DTAG) {
+            return self.control(&addr, rest);
+        }
+        // Un dispositivo di una persona che conosco: è come se scrivesse lei.
+        let addr = self.alts.iter().find(|a| a.1 == addr).map_or(addr, |a| a.0.clone());
         if let Some(rest) = text.strip_prefix(ATAG) {
             // Un allegato conta solo da chi è già nell'elenco (niente spam dagli sconosciuti).
             let name = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone());
@@ -805,6 +832,8 @@ impl Messaggi {
             51 => self.sfondo ^= true,
             70 => self.sync_min = next_interval(self.sync_min),
             72 => self.ghost = !self.ghost,
+            74 => _ = self.accept_link(),
+            75 => self.reject_link(),
             71 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.window = if c.window == 0 { 5 } else if c.window >= 60 { 0 } else { next_interval(c.window) }),
             60 => self.accept(),
             61 => self.refuse(),
@@ -840,6 +869,15 @@ impl Messaggi {
         let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
         let st = |s: &Style| format!("{}\t{}\t{}\t{}", KINDS.iter().position(|k| k.0 == s.kind).unwrap_or(0), s.radius, s.tail as u8, s.time as u8);
         let mut o = format!("S\t{}\t{}\t{}\t{}\n", st(&self.style), self.sfondo as u8, self.sync_min, self.ghost as u8);
+        for d in &self.devices {
+            o += &format!("D\t{d}\n");
+        }
+        if !self.main.is_empty() {
+            o += &format!("R\t{}\t{}\n", self.main, self.cert);
+        }
+        for (p, a) in &self.alts {
+            o += &format!("A\t{p}\t{a}\n");
+        }
         for (a, t) in &self.requests {
             o += &format!("Q\t{a}\t{}\n", esc(t));
         }
@@ -877,6 +915,7 @@ impl Messaggi {
             Some(Style { kind: KINDS.get(n(0)? as usize)?.0, radius: n(1)?.min(24), tail: n(2)? != 0, time: [TimePos::Inside, TimePos::Below, TimePos::Never][n(3)?.min(2) as usize] })
         };
         (self.chats.clear(), self.folders.clear(), self.requests.clear());
+        (self.devices.clear(), self.alts.clear(), self.main.clear(), self.cert.clear());
         for l in s.lines() {
             let f: Vec<&str> = l.split('\t').collect();
             match f[..] {
@@ -887,6 +926,9 @@ impl Messaggi {
                     self.ghost = f.get(7) == Some(&"1");
                 }
                 ["F", n] => self.folders.push(unesc(n)),
+                ["D", d] => self.devices.push(d.into()),
+                ["R", m, c] => (self.main, self.cert) = (m.into(), c.into()),
+                ["A", p, a] => self.alts.push((p.into(), a.into())),
                 ["Q", a, t] => self.requests.push(((*a).into(), unesc(t))),
                 ["C", id, ch, pin, fo, ti, ve, un, name, peer, ..] => {
                     let id = id.parse().unwrap_or(0);
@@ -916,7 +958,7 @@ pub fn att_key(name: &str, n: usize) -> u32 {
 
 /// Carte nella chat (luogo, evento, auguri, adesivo): un messaggio `␃tipo␃titolo␃dettaglio` che
 /// chi riceve disegna come carta. Si scrivono con `/luogo Titolo | dettaglio` (o /evento, /auguri, /adesivo).
-pub const CTAG: char = '\u{3}';
+pub const CTAG: char = '\u{5}';
 pub const CARDS: [&str; 4] = ["luogo", "evento", "auguri", "adesivo"];
 
 /// (tipo, titolo, dettaglio) se il testo è una carta.
@@ -959,7 +1001,7 @@ fn att_label(name: &str, n: usize) -> String {
     format!("Allegato: {name} · {}", if n >= 1024 { format!("{} KB", n / 1024) } else { format!("{n} byte") })
 }
 
-/// `str::trim().to_string()` senza importare `ToString` ovunque.
+/// `str::trim().into()` senza importare `ToString` ovunque.
 trait Own {
     fn to_string_(&self) -> String;
 }

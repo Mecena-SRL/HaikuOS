@@ -90,6 +90,38 @@ impl Cassaforte {
         alloc::format!("trama:{}", hex(&[b.id.sign.as_slice(), &b.id.agree, &b.spk, &b.sig].concat()))
     }
 
+    /// Il codice dell'invito, letto: la prechiave dentro (senza ricordarla).
+    pub fn parse_invite(code: &str) -> Option<Bundle> {
+        let b = unhex(code.trim().strip_prefix("trama:")?)?;
+        Some(Bundle { id: Public { sign: key(&b, 0)?, agree: key(&b, 32)? }, spk: key(&b, 64)?, sig: b.get(96..160)?.try_into().ok()? })
+    }
+
+    /// Certificato di dispositivo: io (la persona) dichiaro mio il dispositivo con quella prechiave.
+    /// 64 byte di chi sono + 160 di prechiave del dispositivo + 64 di firma.
+    pub fn device_cert(&self, dev: &Bundle) -> Vec<u8> {
+        let mut c = [self.me.public().sign.as_slice(), &self.me.public().agree].concat();
+        c.extend([dev.id.sign.as_slice(), &dev.id.agree, &dev.spk, &dev.sig].concat());
+        let sig = self.me.sign_msg(&[b"trama-device".as_slice(), &c].concat());
+        c.extend(sig);
+        c
+    }
+
+    /// Legge un certificato: (indirizzo della persona, prechiave del dispositivo), se la firma è giusta.
+    pub fn read_cert(cert: &[u8]) -> Option<(String, Bundle)> {
+        let root = Public { sign: key(cert, 0)?, agree: key(cert, 32)? };
+        let dev = Bundle { id: Public { sign: key(cert, 64)?, agree: key(cert, 96)? }, spk: key(cert, 128)?, sig: cert.get(160..224)?.try_into().ok()? };
+        let sig: [u8; 64] = cert.get(224..288)?.try_into().ok()?;
+        haiku_trama::verify_sig(&root.sign, &[b"trama-device".as_slice(), &cert[..224]].concat(), &sig).then_some(())?;
+        dev.verify().ok()?;
+        Some((hex(&root.address()), dev))
+    }
+
+    /// L'invito di una persona di cui si conosce la prechiave (per passarlo a un mio dispositivo).
+    pub fn invite_of(&self, addr: &str) -> Option<String> {
+        let b = self.bundles.iter().find(|b| b.0 == addr)?.1;
+        Some(alloc::format!("trama:{}", hex(&[b.id.sign.as_slice(), &b.id.agree, &b.spk, &b.sig].concat())))
+    }
+
     /// Legge un invito (`trama:…`): dà l'indirizzo della persona, e da qui posso scriverle.
     pub fn accept_invite(&mut self, code: &str) -> Option<String> {
         let b = unhex(code.trim().strip_prefix("trama:")?)?;
