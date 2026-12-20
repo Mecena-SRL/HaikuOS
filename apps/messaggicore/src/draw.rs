@@ -159,17 +159,15 @@ impl Messaggi {
             avatar(o, x + 14 + ar, yy + rh / 2, ar, &c.name);
             let (tx, tw) = (x + 24 + 2 * ar, w - 34 - 2 * ar);
             let last = c.msgs.last();
-            let when_w = 6 * self.m.adv64 / 64;
+            let sms = c.chan == Chan::Sms;
+            let when_w = (if sms { 12 } else { 6 }) * self.m.adv64 / 64;
             fit(o, tx, yy + 6, tw - when_w, 0, TEXT, c.unread > 0, &c.name);
             if let Some(m) = last {
-                label(o, x + w - when_w - 12, yy + 6 + 2, when_w, sm, TEXT3, 2 | 4, &when(self.now, m.t));
+                label(o, x + w - when_w - 12, yy + 6 + 2, when_w, sm, TEXT3, 2 | 4, &if sms { format!("SMS · {}", when(self.now, m.t)) } else { when(self.now, m.t) });
             }
             let prev = last.map_or(String::new(), |m| format!("{}{}", if m.mine { "Tu: " } else { "" }, crate::plain(&m.text).replace('\n', " ")));
             let badge = if c.unread > 0 { 2 * lh } else { 0 };
             fit(o, tx, yy + 6 + lh, tw - badge, sm, TEXT2, false, &prev);
-            if c.chan == Chan::Sms {
-                label(o, tx, yy + 6 + lh * 2 - 2, tw, sm.saturating_sub(2).max(6), SAND, 4, "SMS");
-            }
             if c.unread > 0 {
                 dot(o, x + w - 24, yy + 6 + lh * 3 / 2 + 2, lh / 2 + 2, ACCENT);
                 label(o, x + w - 24 - lh, yy + 6 + lh + 3, 2 * lh, sm, PAPER, 1 | 4, &format!("{}", c.unread.min(99)));
@@ -209,8 +207,8 @@ impl Messaggi {
             for k in 0..4u32 {
                 let v = hsh.rotate_left(k * 8);
                 let (cx, cy) = (x + (v >> 8 & 0xFF) as i32 * w / 255, y + (v >> 16 & 0xFF) as i32 * h / 255);
-                let r = (w.min(h) / 3 + (v & 63) as i32).min(cx - x).min(x + w - cx).min(cy - y).min(y + h - cy).clamp(1, 250);
-                dot(o, cx, cy, r, if k % 2 == 0 { SIDEBAR } else { SOFT });
+                let r = (w.min(h) / 3 + (v & 63) as i32).min(cx - x).min(x + w - cx).min(cy - y).min(y + h - cy).clamp(1, 170);
+                dot(o, cx, cy, r, SIDEBAR);
             }
         }
         let trama = c.chan == Chan::Trama;
@@ -277,7 +275,7 @@ impl Messaggi {
             };
             let thumb = m.att != 0 && self.have.contains(&m.att);
             let (iw, ih) = if thumb { (((maxw - 2 * pad).min(170)).max(40), ((maxw - 2 * pad).min(170) * 3 / 4).max(30)) } else { (0, 0) };
-            let tw = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as i32 * cw).max(iw) + if cd.is_some() { 4 } else { 0 };
+            let tw = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as i32 * cw * if stk.is_some() { 13 } else { 10 } / 10).max(iw) + if cd.is_some() { 4 } else { 0 };
             let inside = st.time == TimePos::Inside;
             let (bw, bh) = (tw + 2 * pad, lines.len() as i32 * lh + 2 * (pad - 2) + if thumb { ih + 4 } else { 0 } + if inside { lh * 4 / 5 } else { 0 });
             let extra = if st.time == TimePos::Below { lh * 4 / 5 } else { 0 };
@@ -336,8 +334,9 @@ impl Messaggi {
                 rect(o, [bx + inner, by + inner, 5, bh - 2 * inner], 1, c);
             }
             for (k, l) in lines.iter().enumerate() {
-                let (ink, x0) = if stk.is_some() { (ink, bx + pad) } else if cd.is_some() { (if k == 0 { TEXT3 } else { ink }, bx + pad + 4) } else { (ink, bx + pad) };
-                label(o, x0, by + pad - 2 + if thumb { ih + 4 } else { 0 } + k as i32 * lh, bw, 0, ink, 4, l);
+                let (ink, x0) = if stk.is_some() { (ink, bx) } else if cd.is_some() { (if k == 0 { TEXT3 } else { ink }, bx + pad + 4) } else { (ink, bx + pad) };
+                // Il testo sta a sinistra (larghezza 0); gli adesivi si centrano nella tessera.
+                label(o, x0, by + pad - 2 + if thumb { ih + 4 } else { 0 } + k as i32 * lh, if stk.is_some() { bw } else { 0 }, 0, ink, 4, l);
             }
             let ts = when(self.now, m.t);
             let tick = if m.mine && m.seen { " ✓✓" } else { "" };

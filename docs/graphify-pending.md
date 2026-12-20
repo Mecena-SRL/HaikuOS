@@ -198,3 +198,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 20/12 Gruppi grandi: /togli membro con segreto e catene nuove (groups.rs remove_member, KTAG 'R').
 - 20/12 Messaggi: miniature salvate (desk messages.rs save_thumbs/load_thumbs).
 - 20/12 Impostazioni Messaggi: Fantasma, relay, nodi, dispositivi (messaggi_dati publish_state/request_ghost).
+- 20/12 Messaggi QA visivo: testo bolle a sinistra, adesivi centrati, SMS nell'elenco, sfondo più leggero, scena preview messaggi.
