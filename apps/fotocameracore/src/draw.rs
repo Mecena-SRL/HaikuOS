@@ -64,13 +64,74 @@ impl Fotocamera {
 
     fn scena(&mut self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, h: i32) {
         self.vista = [x, y, w, h];
-        if self.vivo {
-            return;
+        if !self.vivo {
+            rect(o, [x, y, w, h * 46 / 100], 0, CIELO);
+            rect(o, [x, y + h * 46 / 100, w, h * 60 / 100 - h * 46 / 100], 0, SABBIA);
+            rect(o, [x, y + h * 60 / 100, w, h - h * 60 / 100], 0, MARE);
+            dot(o, x + w * 64 / 100, y + h * 28 / 100, (h / 10).max(4), SOLE);
         }
-        rect(o, [x, y, w, h * 46 / 100], 0, CIELO);
-        rect(o, [x, y + h * 46 / 100, w, h * 60 / 100 - h * 46 / 100], 0, SABBIA);
-        rect(o, [x, y + h * 60 / 100, w, h - h * 60 / 100], 0, MARE);
-        dot(o, x + w * 64 / 100, y + h * 28 / 100, (h / 10).max(4), SOLE);
+        self.taglio = o.len();
+        // Sopra l'immagine: cornice, griglia dei terzi, livella, istogramma (in Pro).
+        let k: [i32; 2] = match self.valore(Cornice).as_str() {
+            "2.39" => [239, 100],
+            "1.85" => [185, 100],
+            "9:16" => [9, 16],
+            _ => [w, h],
+        };
+        let (cw, ch) = if w * k[1] > h * k[0] { (h * k[0] / k[1], h) } else { (w, w * k[1] / k[0]) };
+        let (cx, cy) = (x + (w - cw) / 2, y + (h - ch) / 2);
+        if cw < w || ch < h {
+            rect(o, [x, y, w, cy - y], 0, NERO);
+            rect(o, [x, cy + ch, w, y + h - cy - ch], 0, NERO);
+            rect(o, [x, y, cx - x, h], 0, NERO);
+            rect(o, [cx + cw, y, x + w - cx - cw, h], 0, NERO);
+        }
+        if self.valore(Griglia) == "Acceso" {
+            for i in 1..3 {
+                rect(o, [cx + cw * i / 3, cy, 1, ch], 0, BIANCO);
+                rect(o, [cx, cy + ch * i / 3, cw, 1], 0, BIANCO);
+            }
+        }
+        if self.valore(Livella) == "Acceso" {
+            // Dritta = ciano; storta = grigia con i gradi accanto.
+            let a = self.inclinazione.unwrap_or(0);
+            let c = if a.abs() <= 5 { CIANO } else { GRIGIO };
+            let (lx, ly, lw) = (cx + cw / 2, cy + ch / 2, cw / 6);
+            rect(o, [lx - lw - 10, ly - 1, lw, 2], 0, c);
+            rect(o, [lx + 10, ly - 1, lw, 2], 0, c);
+            dot(o, lx, ly, 3, c);
+            if a.abs() > 5 {
+                let fs = self.m.fs.max(8);
+                line(o, lx + lw + 16, ly - fs / 2, fs as u8, BIANCO, MONO, u16::MAX, &format!("{},{}°", a / 10, (a % 10).abs()));
+            }
+        }
+        if self.pro && self.istogramma.iter().any(|&v| v > 0) {
+            let (bw, bh) = (32 * 3 + 8, 44);
+            let (hx, hy) = (cx + cw - bw - 8, cy + 8);
+            rect(o, [hx, hy, bw, bh], 6, SCURO);
+            for (i, &v) in self.istogramma.iter().enumerate() {
+                let t = v as i32 * (bh - 8) / 255;
+                rect(o, [hx + 4 + i as i32 * 3, hy + bh - 4 - t, 3, t], 0, BIANCO);
+            }
+        }
+    }
+
+    /// Una misura in poche lettere, come sotto il mirino delle Sony: «ISO 400», «1/60», «AWB».
+    fn breve(&self, m: Misura) -> String {
+        let v = self.valore(m);
+        let auto = v == "Auto";
+        match m {
+            Fps => v + "p",
+            Ei => format!("{} {v}", if self.modo == Modo::Video { "EI" } else { "ISO" }),
+            Bianco if auto => "AWB".into(),
+            Bianco => format!("WB {v}"),
+            Tempo | Otturatore if auto => "S auto".into(),
+            Ev => format!("EV {v}"),
+            Fuoco => ["AF", "AF-C", "MF"][self.indice(Fuoco).min(2)].into(),
+            Nd if v == "Spento" => "ND –".into(),
+            Nd => format!("ND {v}"),
+            _ => v,
+        }
     }
 
     fn otturatore(&mut self, o: &mut Vec<u8>, cx: i32, cy: i32, r: i32) {
@@ -119,14 +180,7 @@ impl Fotocamera {
         let quattro = self.big6();
         let mut x = fs;
         for m in [quattro[0], quattro[1], quattro[2], quattro[4]] {
-            let mut s = self.valore(m);
-            if m == Fps {
-                s += "p";
-            } else if m == Ei {
-                s = format!("{} {s}", if self.modo == Modo::Video { "EI" } else { "ISO" });
-            } else if m == Bianco {
-                s = format!("WB {s}");
-            }
+            let s = self.breve(m);
             line(o, x, y + (bar - fs) / 2, fs as u8, BIANCO, MONO, u16::MAX, &s);
             x += (s.chars().count() as i32 + 2) * self.m.adv64.max(fs * 40) / 64;
         }
