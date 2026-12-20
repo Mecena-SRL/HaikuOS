@@ -328,6 +328,12 @@ impl Messaggi {
 
     /// Spedisce il testo scritto nella conversazione aperta.
     pub fn send(&mut self) {
+        if let Some(d) = self.compose.trim().strip_prefix("/scollega ") {
+            let d = d.trim().to_string_();
+            self.unlink_device(&d);
+            self.compose.clear();
+            return;
+        }
         if let Some(inv) = self.compose.trim().strip_prefix("/collega ") {
             let inv = inv.trim().to_string_();
             self.note = if self.link_device(&inv) { "Dispositivo collegato: accettalo sul nuovo".into() } else { "Invito non valido".into() };
