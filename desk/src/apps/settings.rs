@@ -142,7 +142,7 @@ voci! {
     Dock dock_minimized "Fogli ridotti nella barra"; Dock dock_trash "Cestino nella barra";
     Windows buttons_left "Pulsanti del foglio"; Windows buttons "Stile dei pulsanti"; Windows title "Titolo";
     Windows anim_ms "Movimento"; Windows spring "Movimento"; Windows tiling "Affianca trascinando ai bordi";
-    Windows hover_symbols "Simboli sui pulsanti";
+    Windows hover_symbols "Simboli sui pulsanti"; Windows icone_titolo "Icona dell'app";
     Keys left_hand "Mano";
     Display forma "Forma"; Display text_pct "Dimensione del testo"; Display barra "Barra dei fogli sul telefono";
 }
@@ -489,6 +489,7 @@ impl Settings {
             86..=88 => c.isole = (id - 86) as u32,
             89 => c.bar = if c.bar == Bar::TopAuto { Bar::TopFixed } else { Bar::TopAuto },
             90 => c.barra_full = !c.barra_full,
+            91 => c.icone_titolo = !c.icone_titolo,
             34 => c.magnify = if c.magnify > 100 { 100 } else { 150 },
             36 => c.desktop_icons = !c.desktop_icons,
             37 => c.wallpaper = Wallpaper::Dynamic,
@@ -919,7 +920,7 @@ impl Settings {
                 y += th.fs + 12;
             }
             Pane::Windows => {
-                let g = group!(6);
+                let g = group!(7);
                 let c = line!(g, 0, "Pulsanti del foglio", "");
                 self.choice(p, cx, c, &[("A sinistra", 40, cfg.buttons_left), ("A destra", 41, !cfg.buttons_left)]);
                 let c = line!(g, 1, "Stile dei pulsanti", "");
@@ -932,6 +933,8 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.tiling, 49);
                 let c = line!(g, 5, "Simboli sui pulsanti", "Al passaggio del puntatore");
                 self.toggle_at(p, cx, c, cfg.hover_symbols, 50);
+                let c = line!(g, 6, "Icona dell'app", "Nell'isola in alto e nel titolo del foglio");
+                self.toggle_at(p, cx, c, cfg.icone_titolo, 91);
             }
             Pane::Spaces => {
                 let g = group!(4);

@@ -199,8 +199,13 @@ impl Desk {
         }
         let more = if n > 6 { format!("+{}", n - 6) } else { String::new() };
         let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
-        let (ts, gk) = (th.fs * 110 / 100, hh * 6 / 10);
-        let fixed: i32 = tabs.len() as i32 * (gk + 30) + chip;
+        // Niente tessera di base (Ivan 20/12/2026): il nome del documento e, in grigio, quello dell'app.
+        let ico = self.cfg.icone_titolo;
+        let (ts, gk, pad) = (th.fs * 110 / 100, if ico { hh * 6 / 10 } else { 0 }, if ico { 30 } else { 20 });
+        let name = self.wins[i].app.kind().name();
+        let sub = if tabs.len() == 1 && self.wins[i].app.title(&self.fs) != name { format!("·  {name}") } else { String::new() };
+        let sw = if sub.is_empty() { 0 } else { p.text_w(ts, &sub) + 8 };
+        let fixed: i32 = tabs.len() as i32 * (gk + pad) + chip + sw;
         let room = (end - start - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
         let per = if tabs.len() == 1 { room.min(f.w * 40 / 100) } else { room / tabs.len() as i32 };
         let tws: Vec<i32> = tabs.iter().map(|&t| p.text_w_ex(ts, &self.wins[t].app.title(&self.fs), Face::Ui, Weight::Bold).min(per)).collect();
@@ -217,8 +222,9 @@ impl Desk {
         for (k, &t) in tabs.iter().enumerate() {
             let title = self.wins[t].app.title(&self.fs);
             let tw = tws[k];
-            let r = Rect::new(x, f.y, gk + 30 + tw, hh);
-            let g = Rect::new(r.r() - 12 - gk, f.y + (hh - gk) / 2, gk, gk);
+            let r = Rect::new(x, f.y, gk + pad + tw + if t == i { sw } else { 0 }, hh);
+            // Senza tessera il «glifo» è il titolo stesso: un clic apre il foglietto (posto, sigilli).
+            let g = if ico { Rect::new(r.r() - 12 - gk, f.y + (hh - gk) / 2, gk, gk) } else { r.inset_xy(4, 6) };
             if t == i {
                 if focus && tabs.len() > 1 {
                     // La linguetta di carta del foglio davanti, solo se il fascicolo ha più fogli.
@@ -228,10 +234,11 @@ impl Desk {
                     p.fill(Rect::new(ext.x + 1, f.y + hh - 1, ext.w - 2, ext.h - hh + 1), th.window);
                     paper = Some(r);
                 }
-                if hot(&g.inset(-4)) {
-                    p.rrect(g.inset(-4), 4, th.hover);
+                let gh = if ico { g.inset(-4) } else { g };
+                if hot(&gh) {
+                    p.rrect(gh, 6, th.hover);
                 }
-                hits.push((g.inset(-4), Head::Glyph));
+                hits.push((gh, Head::Glyph));
             } else {
                 if hot(&r) {
                     p.rrect(r.inset_xy(2, 4), 6, th.hover);
@@ -240,16 +247,22 @@ impl Desk {
                 }
                 hits.push((r, Head::Tab(self.wins[t].id)));
             }
-            match self.wins[t].app.tile() {
-                Some((ch, bg, fg)) => {
-                    p.rrect(g, g.w / 4, bg);
-                    let cw = p.text_w_ex(g.h * 3 / 5, &ch, Face::Ui, Weight::Bold);
-                    p.text_ex(g.x + (g.w - cw) / 2, g.y + g.h / 8, g.h * 3 / 5, &ch, fg, Face::Ui, Weight::Bold);
+            if ico {
+                match self.wins[t].app.tile() {
+                    Some((ch, bg, fg)) => {
+                        p.rrect(g, g.w / 4, bg);
+                        let cw = p.text_w_ex(g.h * 3 / 5, &ch, Face::Ui, Weight::Bold);
+                        p.text_ex(g.x + (g.w - cw) / 2, g.y + g.h / 8, g.h * 3 / 5, &ch, fg, Face::Ui, Weight::Bold);
+                    }
+                    None => draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g),
                 }
-                None => draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g),
             }
             let c = if !focus { th.text3 } else if t == i { th.text } else { th.text2 };
-            p.title_fit(r.x + 10, f.y + (hh - ts * 5 / 4) / 2, ts, &title, c, per);
+            let ty = f.y + (hh - ts * 5 / 4) / 2;
+            let w = p.title_fit(r.x + 10, ty, ts, &title, c, per);
+            if t == i && !sub.is_empty() {
+                p.text(r.x + 18 + w, ty, ts, &sub, th.text3);
+            }
             x = r.r();
         }
         let (a, z) = paper.map_or((f.x, f.x), |r: Rect| (r.x, r.r()));

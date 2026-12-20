@@ -3709,7 +3709,7 @@ impl Desk {
             }
             x += 4;
         }
-        let w = (bh - 8) + p.text_w_ex(fs, name, crate::text::Face::Ui, Weight::Bold) + if open { 18 } else { bh / 2 + 22 };
+        let w = if self.cfg.icone_titolo { bh - 8 } else { 2 } + p.text_w_ex(fs, name, crate::text::Face::Ui, Weight::Bold) + if open { 18 } else { bh / 2 + 22 };
         v.push((Rect::new(x, 2, w, bh - 4), 1));
         if open {
             let mut x = x + w + 6;
@@ -5675,8 +5675,9 @@ impl Desk {
                 p.text(r.x + 10, ty, th.fs, crate::lang::tr(menus[k].0), if on { th.window } else { fg });
                 continue;
             }
-            let g = Rect::new(r.x + 4, r.y + 3, r.h - 6, r.h - 6);
-            if let Some(kind) = self.active_app() {
+            // La tessera dell'app solo se chiesta (Impostazioni › Finestre); di base solo il nome.
+            let g = if self.cfg.icone_titolo { Rect::new(r.x + 4, r.y + 3, r.h - 6, r.h - 6) } else { Rect::new(r.x + 4, r.y, 0, 0) };
+            if let Some(kind) = self.active_app().filter(|_| g.w > 0) {
                 draw_app(p, &mut self.icons, kind.icon(), g);
             }
             let name = self.active_app().map_or(crate::lang::tr("Scrivania"), |k| k.name());
