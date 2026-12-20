@@ -46,7 +46,7 @@ Confronto con le scorciatoie che una persona si aspetta da Windows, KDE e GNOME:
 | F15 | Appunti condivisi | ovvio ovunque | Testo e Documenti avevano appunti propri: copiare lì e incollare nel Terminale non andava | un appunto solo per tutte le app |
 | F12 | Diario annullabile della scrivania | (nessuno) | Annulla solo dentro File | Ctrl+Z senza fogli davanti, o «Annulla «…»» nel menu della scrivania: Cestino (anche Canc), nuova cartella, contrasto, Luce di sera, Silenzio |
 | F13 | Lettore di schermo | Assistente vocale, Orca | no | fase 8 |
-| F14 | Foglio del giorno, ritagli, cartellini | widget | no | fase 7 |
+| F14 | Foglio del giorno, ritagli, cartellini | widget | dati finti («12° sereno») | Foglio del giorno in Avvisi (Super+N): prossima sveglia, cosa suona, avvisi in attesa; cartellini più avanti |
 
 ## 4. Priorità
 
