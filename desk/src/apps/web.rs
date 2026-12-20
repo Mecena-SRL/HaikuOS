@@ -658,7 +658,24 @@ impl Web {
 
     /// Una riga sola: ‹ › ↻ e l'indirizzo nella zona `z` (intestazione o riga propria).
     fn draw_row(&mut self, cx: &mut Ctx, p: &mut Painter, z: Rect, focus: bool) {
-        // La scheda davanti è la barra: una pillola con ‹ › ↻ dentro, a sinistra, poi l'indirizzo.
+        // Riga propria (telefono, titolo classico): ‹ › a sinistra, poi la pillola.
+        let lw = self.lead_w();
+        self.toolbar_lead(cx, p, Rect::new(z.x, z.y, lw, z.h));
+        self.draw_pill(cx, p, Rect::new(z.x + lw + 4, z.y, z.w - lw - 4, z.h), focus);
+    }
+
+    /// ‹ › nella zona `r`.
+    fn draw_nav(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let b = r.w / 2;
+        for (k, v) in self.nav().into_iter().take(2).enumerate() {
+            let c = Rect::new(r.x + k as i32 * b, r.y + (r.h - b) / 2, b, b);
+            self.bar.nav[k] = if v.enabled { c } else { Rect::default() };
+            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { cx.th.text2 } else { fade(cx.th.text3, 110) });
+        }
+    }
+
+    /// La scheda davanti è la barra: una pillola con l'indirizzo e ↻ in fondo.
+    fn draw_pill(&mut self, cx: &mut Ctx, p: &mut Painter, z: Rect, focus: bool) {
         let b = if z.h <= 40 { z.h } else { (z.h - 12).clamp(26, 36) };
         let y = z.y + (z.h - b) / 2;
         let pill = Rect::new(z.x, y, z.w, b);
@@ -667,15 +684,13 @@ impl Web {
         if on && focus {
             p.stroke(pill.inset(-1), b / 2 + 1, 2, fade(cx.th.accent, 160));
         }
-        for (k, v) in self.nav().into_iter().enumerate() {
-            let r = Rect::new(z.x + 4 + k as i32 * b, y, b, b);
-            self.bar.nav[k] = if v.enabled { r } else { Rect::default() };
-            let c = if v.enabled { cx.th.text2 } else { fade(cx.th.text3, 110) };
-            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), r.centered(b / 2, b / 2), c);
+        let rl = Rect::new(pill.r() - b - 2, y, b, b);
+        let ok = self.view() == View::Page && !on;
+        self.bar.nav[2] = if ok { rl } else { Rect::default() };
+        if ok {
+            draw_sym(p, cx.icons, Sym::Rotate, rl.centered(b / 2, b / 2), cx.th.text2);
         }
-        let x = z.x + 4 + 3 * b;
-        let w = z.r() - x;
-        self.bar.r = Rect::new(x, y, w, b);
+        self.bar.r = Rect::new(pill.x, y, if ok { rl.x - pill.x } else { pill.w }, b);
         self.draw_bar(cx, p, focus);
     }
 
@@ -690,7 +705,15 @@ impl Web {
             _ => (Sym::Search, th.text3),
         };
         let k = f.h / 2;
-        draw_sym(p, cx.icons, sym, Rect::new(f.x + 10, f.y + (f.h - k) / 2, k, k), col);
+        if page && !on && sec == Security::Secure {
+            // Sito sicuro: la sua tessera (un clic apre Protezione, che dice della cifratura).
+            let (ch, bg, fg) = site_tile(host(self.url()));
+            let g = Rect::new(f.x + 8, f.y + (f.h - k - 4) / 2, k + 4, k + 4);
+            p.rrect(g, g.w / 4, bg);
+            p.text_center(g, g.h * 3 / 5, &ch, fg, Weight::Bold);
+        } else {
+            draw_sym(p, cx.icons, sym, Rect::new(f.x + 10, f.y + (f.h - k) / 2, k, k), col);
+        }
         self.shield.lock = if page && !on { Rect::new(f.x, f.y, k + 20, f.h) } else { Rect::default() };
         self.bar.star = if page && !on { Rect::new(f.r() - f.h, f.y, f.h, f.h) } else { Rect::default() };
         let (tx, ty) = (f.x + 18 + k, f.y + (f.h - th.fs * 5 / 4) / 2);
@@ -1428,7 +1451,15 @@ impl App for Web {
 
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         self.bar.head = r;
-        self.draw_row(cx, p, r, self.bar.focus);
+        self.draw_pill(cx, p, r, self.bar.focus);
+    }
+
+    fn lead_w(&self) -> i32 {
+        64
+    }
+
+    fn toolbar_lead(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        self.draw_nav(cx, p, r);
     }
 
     fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {

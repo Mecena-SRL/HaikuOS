@@ -513,6 +513,12 @@ pub trait App {
     fn head_tool(&self) -> bool {
         false
     }
+    /// Con `head_tool`: larghezza riservata all'inizio della riga, prima delle schede (‹ › del Browser),
+    /// disegnata da `toolbar_lead`.
+    fn lead_w(&self) -> i32 {
+        0
+    }
+    fn toolbar_lead(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
     /// Disegna la barra degli strumenti fusa nella barra del titolo (q001).
     fn toolbar(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
     /// Clic nella barra degli strumenti: true se consumato (altrimenti trascina la finestra).

@@ -297,25 +297,39 @@ impl Desk {
 
     /// Come Safari: le schede sono pillole in fila; quella davanti è la zona dell'app (`App::head_tool`,
     /// il Browser ci disegna l'indirizzo), le altre restano strette con il segno e il titolo.
-    fn paint_pills(&mut self, p: &mut Painter, i: usize, tabs: &[usize], end: i32, focus: bool) -> Option<(Rect, String)> {
+    fn paint_pills(&mut self, p: &mut Painter, i: usize, _tabs: &[usize], end: i32, focus: bool) -> Option<(Rect, String)> {
         let (th, f, mx, my) = (self.th, self.wins[i].frame, self.mx, self.my);
         let (hh, gap) = (th.head_h, 6);
         let b = (hh - 12).clamp(26, 36);
-        let (x0, n) = (f.x + 10, tabs.len() as i32);
+        let live = p.s >= 200;
+        let hot = |r: &Rect| live && r.contains(mx, my);
+        // Tutte le schede del fascicolo (niente «+N»): oltre 6, o se non c'è posto, solo la tessera.
+        let mut tabs = self.members(i);
+        if tabs.is_empty() {
+            tabs.push(i);
+        }
+        let lw = self.wins[i].app.lead_w();
+        self.wins[i].lead = if lw > 0 { Rect::new(f.x + 8, f.y + (hh - b) / 2, lw, b) } else { Rect::default() };
+        let x0 = f.x + 10 + if lw > 0 { lw + 4 } else { 0 };
+        let n = tabs.len() as i32;
         let room = end - x0 - gap * (n - 1);
-        let wo = if n > 1 { ((room - 460) / (n - 1)).clamp(44, 180) } else { 0 };
-        let mut x = x0;
-        let mut hits = Vec::new();
-        for &t in tabs {
-            let w = if t == i { room - wo * (n - 1) } else { wo };
+        let tight = n > 6 || (room - 460) / (n - 1).max(1) < 90;
+        let wo = if n == 1 { 0 } else if tight { b + 8 } else { ((room - 460) / (n - 1)).min(180) };
+        // Una scheda sola: la barra al centro, non da bordo a bordo (come Safari).
+        let aw = if n == 1 { room.min(720) } else { room - wo * (n - 1) };
+        let mut x = if n == 1 { x0 + (room - aw) / 2 } else { x0 };
+        let (mut hits, mut tip) = (Vec::new(), None);
+        for &t in &tabs {
+            let w = if t == i { aw } else { wo };
             let r = Rect::new(x, f.y + (hh - b) / 2, w, b);
             x += w + gap;
             if t == i {
                 self.wins[i].zone = r;
                 continue;
             }
-            p.rrect(r, b / 2, if r.contains(mx, my) && p.s >= 200 { th.hover } else { mix(th.toolbar, th.text, 10) });
-            let g = Rect::new(r.x + 8, r.y + (b - b * 5 / 8) / 2, b * 5 / 8, b * 5 / 8);
+            p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 10) });
+            let k = b * 5 / 8;
+            let g = if tight { r.centered(k, k) } else { Rect::new(r.x + 8, r.y + (b - k) / 2, k, k) };
             match self.wins[t].app.tile() {
                 Some((ch, bg, fg)) => {
                     p.rrect(g, g.w / 4, bg);
@@ -324,12 +338,18 @@ impl Desk {
                 None => draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g),
             }
             let title = self.wins[t].app.title(&self.fs);
-            p.text_fit(g.r() + 8, r.y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, &title, if focus { th.text2 } else { th.text3 }, r.r() - g.r() - 16, Weight::Medium);
+            if tight {
+                if hot(&r) {
+                    tip = Some((r, title));
+                }
+            } else {
+                p.text_fit(g.r() + 8, r.y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, &title, if focus { th.text2 } else { th.text3 }, r.r() - g.r() - 16, Weight::Medium);
+            }
             hits.push((r, Head::Tab(self.wins[t].id)));
         }
         p.fill(Rect::new(f.x, f.y + hh - 1, f.w, 1), th.sep);
         self.wins[i].head = hits;
-        None
+        tip
     }
 
     /// Telefono a tocco (docs/telefono.md §5.1): la pagina va da bordo a bordo, senza linguetta, glifo,
