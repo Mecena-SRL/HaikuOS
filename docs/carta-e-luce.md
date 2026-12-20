@@ -375,3 +375,11 @@ Un solo cuore `apps/contatticore` (`haiku-contatti`) per l'app isolata e per la 
 | Intestazione | Titolo | Verbi per vista (Aggiungi città; Nuova e Modifica; Nuovo timer; Ferma e Rimanda quando suona); riga in fondo con ora solare o legale, prossima sveglia, giri, quando finisce il prossimo timer |
 
 Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la scrivania (qui i dati stanno nel promemoria della persona, righe `oro`). Le ore grandi hanno una casella fissa per cifra, così il tempo che corre non balla. Nuovo per tutte le app isolate: il record 7 della dichiarazione, un avviso a tempo (secondi e testo); la scrivania lo tiene (`Req::Alarms`, righe `avviso` nei tavoli) e lo mostra all'ora giusta anche ad app chiusa, senza permesso di fondo: l'app dichiara, il sistema fa. Corretto per tutti: un toast ridisegna lo schermo intero per un secondo (con fotogrammi lenti ne restava un pezzo mentre scivolava). Limiti: niente suono (la scrivania non ha ancora suoni di sistema), 40 città fisse e niente mappa, l'ora di sistema è quella di Roma, il sistema conosce le sveglie dei prossimi 8 giorni (aprire Orologio le rinnova). PSP simulata: giro 978/758 e 578 ms, uguali. Kernel 8,00 MB (+192 KB, app isolata e scrivania). Schermate: `design/screens/identity/orologio*.png`. Prossima: Calcolatrice.
+
+## Barra del titolo, seconda edizione (Ivan, 20/12/2026)
+
+Scelta «B · Sigillo corallo», senza testo sui verbi. Sigillo = cerchio corallo (`Theme::red`) con ×
+bianca, sempre visibile (spento sui fogli dietro, vivo al passaggio). L'angolo piegato non c'è più:
+«Riduci» sta nel menu della finestra. Glifo dell'app più grande (6/10 dell'intestazione). Verbi
+dell'app: solo segni, in una capsula al centro; la parola compare nel cartellino al passaggio.
+Telefono e tasti: stessa grammatica (× corallo 44 pt, Indietro), nei passi successivi.

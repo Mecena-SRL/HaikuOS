@@ -2357,10 +2357,10 @@ impl Desk {
             return [Rect::new(-9999, -9999, 0, 0); 3];
         }
         if self.seal() {
-            // Sigillo a destra, presa alta quanto l'intestazione; angolo piegato a sinistra (posa);
+            // Sigillo corallo a destra, presa alta quanto l'intestazione; si riduce dal menu della finestra,
             // si ingrandisce col doppio clic sul titolo o dal menu della finestra.
             let h = self.th.head_h;
-            return [Rect::new(f.r() - h - 6, f.y, h + 6, h), Rect::new(f.x, f.y, h * 3 / 4, h * 3 / 4), Rect::new(-9999, -9999, 0, 0)];
+            return [Rect::new(f.r() - h - 6, f.y, h + 6, h), Rect::new(-9999, -9999, 0, 0), Rect::new(-9999, -9999, 0, 0)];
         }
         let cy = f.y + self.th.title_h / 2;
         if self.cfg.buttons == ButtonStyle::Flat || self.cfg.buttons == ButtonStyle::Boxed {
@@ -5167,11 +5167,6 @@ impl Desk {
             p.shadow(f, rad, blur, dy / 3, rgba(th.shadow, a));
         }
         let seal = self.seal();
-        // Angolo piegato: si tiene quel che c'è sotto (alone, fogli, sfondo) per rimetterlo dopo.
-        let under = (seal && !full).then(|| {
-            let d = p.dev(f);
-            grab(p, Rect::new(d.x, d.y, p.d(th.head_h * 3 / 8), p.d(th.head_h * 3 / 8)))
-        });
         p.rrect(f, rad, th.window);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.
         let tbh = self.top_h(i);
@@ -5257,7 +5252,7 @@ impl Desk {
         // Pulsanti della finestra (q005-q007, q019, q020); sul telefono tutto nella riga del titolo.
         if seal {
             if !self.pollice() && !self.slim(i) {
-                self.paint_seal(p, i, focus, under);
+                self.paint_seal(p, i, focus);
             }
             return;
         }
@@ -5331,33 +5326,25 @@ impl Desk {
 
     /// Sigillo, ☰ e angolo piegato dell'intestazione (Carta e luce). Il sigillo è pieno d'inchiostro
     /// sul foglio attivo e solo un contorno sugli altri; la × compare al passaggio.
-    fn paint_seal(&mut self, p: &mut Painter, i: usize, focus: bool, under: Option<(Rect, Vec<u32>)>) {
+    fn paint_seal(&mut self, p: &mut Painter, i: usize, focus: bool) {
         let (th, f) = (self.head_theme(i), self.wins[i].frame);
         let hh = th.head_h;
         let l = self.lights(&f);
         let hover = |r: Rect, s: &Desk| r.contains(s.mx, s.my);
         let live = p.s >= 200;
-        let (sx, sy, r) = (l[0].x + l[0].w / 2 - 3, f.y + hh / 2, hh * 28 / 100);
-        if focus {
-            // Sigillo di ceralacca d'inchiostro, con l'impronta.
-            p.circle(sx, sy, r, th.text);
-            p.ring(sx, sy, r * 6 / 10, 1, fade(th.window, 90));
-        } else {
-            p.ring(sx, sy, r, 1, th.text3);
-        }
-        // × sempre visibile (Ivan, 2ª edizione); al passaggio si fa più netta.
+        let (sx, sy, r) = (l[0].x + l[0].w / 2 - 3, f.y + hh / 2, hh * 34 / 100);
+        // Sigillo corallo con la × bianca, sempre visibile: più vivo al passaggio, spento sui fogli dietro.
         let hot = live && hover(l[0], self);
-        let xr = if hot { r } else { r * 8 / 10 };
-        draw_sym(p, &mut self.icons, Sym::Close, Rect::new(sx - xr / 2, sy - xr / 2, xr, xr), if focus { th.window } else if hot { th.text } else { th.text3 });
+        let c = if focus || hot { th.red } else { mix(th.toolbar, th.red, 60) };
+        p.circle(sx, sy, r, c);
+        let xr = r * 9 / 10;
+        draw_sym(p, &mut self.icons, Sym::Close, Rect::new(sx - xr / 2, sy - xr / 2, xr, xr), rgb(0xFFFFFF));
         if let Some(m) = self.menu_button(&f) {
             if live && hover(m.inset(-2), self) {
                 p.rrect(m.inset(-2), 6, th.hover);
             }
             draw_sym(p, &mut self.icons, Sym::List, m.inset(m.w / 4), if focus { th.text } else { th.text3 });
         }
-        // Angolo piegato: un clic posa il foglio nell'Orizzonte.
-        let flap = if live && hover(l[1], self) { th.text3 } else { mix(th.toolbar, th.text, 36) };
-        p.fold(p.dev(f), p.d(hh * 3 / 8), under.as_ref().map(|(r, v)| (*r, &v[..])), flap, mix(th.toolbar, th.text, 80));
     }
 
     /// Telefono a tasti: una riga sola con le tacche del segnale, l'ora e la batteria (come il Nokia).
