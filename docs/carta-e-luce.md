@@ -419,3 +419,9 @@ solo tessere, come il Dock. Ogni app fissa tiene il suo posto e, se ha fogli ape
 foglio con un trattino sotto (lungo e di luce per quello davanti; il nome compare al passaggio). Le altre app
 aperte vengono dopo un filo, poi il Cestino. Il bottone rosso della registrazione non galleggia più: la
 capsula ambra «Registra» dell'isola dello stato la ferma con un clic.
+
+**Comandi a sinistra** (Ivan 20/12/2026, sera): nell'intestazione i comandi del foglio stanno a sinistra in
+una capsula leggera (sigillo corallo con la ×, –, □), gli strumenti dell'app al centro, il nome del foglio e
+la sua tessera a destra. A tutto schermo il foglio comincia sotto le isole e i suoi comandi entrano
+nell'isola dell'app, prima del nome (come iPadOS); la freccia dell'isola ora punta a destra. Impostazioni ›
+Aspetto: barra in alto a isole, unica o trasparente; nascondi la barra; barra visibile a tutto schermo.

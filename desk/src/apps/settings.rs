@@ -6,7 +6,7 @@
 //! diverse dai predefiniti e «Predefiniti» le rimette. Frecce ovunque: ↑ ↓ tra le righe, ← →
 //! cambiano il valore, Invio o Spazio, Esc torna alle categorie.
 use crate::app::*;
-use crate::config::{ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
+use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
 use crate::fs::Fs;
 use crate::geom::*;
 use crate::icons::{draw_sym, Sym};
@@ -134,7 +134,7 @@ voci! {
     Quick mode "Luce"; Quick accent "Accento"; Quick wallpaper "Sfondo"; Quick text_pct "Testo";
     Quick anim_ms "Movimento"; Quick spring "Movimento"; Quick left_hand "Mano"; Quick forma "Forma";
     Appearance mode "Luce"; Appearance accent "Colore d'accento"; Appearance radius_u "Raggio degli angoli";
-    Appearance blur "Materiale sfocato"; Appearance batt_pct "Percentuale della batteria"; Appearance wallpaper "Sfondo"; Appearance desktop_icons "Icone sulla scrivania";
+    Appearance blur "Materiale sfocato"; Appearance batt_pct "Percentuale della batteria"; Appearance isole "Barra in alto"; Appearance bar "Nascondi la barra"; Appearance barra_full "Barra a tutto schermo"; Appearance wallpaper "Sfondo"; Appearance desktop_icons "Icone sulla scrivania";
     Spaces spaces "Numero di tavoli"; Spaces dynamic_spaces "Tavoli dinamici";
     Spaces full_space "Schermo intero su un tavolo proprio"; Spaces hot_corner "Angolo attivo in alto a sinistra";
     Dock dock "Posizione"; Dock dock_start "Allinea all'inizio"; Dock dock_size "Dimensione"; Dock magnify "Ingrandimento";
@@ -486,6 +486,9 @@ impl Settings {
             83 => c.full_space = !c.full_space,
             84 => c.barra = !c.barra,
             85 => c.batt_pct = !c.batt_pct,
+            86..=88 => c.isole = (id - 86) as u32,
+            89 => c.bar = if c.bar == Bar::TopAuto { Bar::TopFixed } else { Bar::TopAuto },
+            90 => c.barra_full = !c.barra_full,
             34 => c.magnify = if c.magnify > 100 { 100 } else { 150 },
             36 => c.desktop_icons = !c.desktop_icons,
             37 => c.wallpaper = Wallpaper::Dynamic,
@@ -871,6 +874,13 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.blur, 20);
                 let c = line!(g, 3, "Percentuale della batteria", "Nella barra in alto, accanto al segno");
                 self.toggle_at(p, cx, c, cfg.batt_pct, 85);
+                let g = group!(3);
+                let c = line!(g, 0, "Barra in alto", "");
+                self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
+                let c = line!(g, 1, "Nascondi la barra", "Ricompare portando il puntatore in alto");
+                self.toggle_at(p, cx, c, cfg.bar == Bar::TopAuto, 89);
+                let c = line!(g, 2, "Barra a tutto schermo", "Resta visibile, con i comandi del foglio nell'isola");
+                self.toggle_at(p, cx, c, cfg.barra_full, 90);
                 let g = group!(2);
                 let c = line!(g, 0, "Sfondo", "");
                 self.choice(p, cx, c, &[("Dinamico", 37, cfg.wallpaper == Wallpaper::Dynamic), ("Tramonto", 38, cfg.wallpaper == Wallpaper::Single), ("Tinta", 39, cfg.wallpaper == Wallpaper::Solid)]);

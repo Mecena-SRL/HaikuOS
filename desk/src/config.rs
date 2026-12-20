@@ -262,6 +262,10 @@ pub struct Config {
     pub barra: bool,
     /// Percentuale della batteria accanto al suo segno nella barra di sistema (Ivan 20/12/2026).
     pub batt_pct: bool,
+    /// Barra in alto: 0 isole, 1 una barra unica, 2 isole trasparenti (Ivan 20/12/2026).
+    pub isole: u32,
+    /// La barra resta visibile anche con un foglio a tutto schermo (i suoi comandi sono nell'isola).
+    pub barra_full: bool,
     /// Password: controllo delle trapelate anche in rete (k-anonimità, api.pwnedpasswords.com). Spento:
     /// solo l'elenco sul dispositivo (docs/password.md §6).
     pub pw_online: bool,
@@ -486,6 +490,8 @@ impl Config {
             left_hand: false,
             barra: false,
             batt_pct: true,
+            isole: 0,
+            barra_full: true,
             pw_online: false,
             contrasto: false,
             lettore: false,
@@ -646,7 +652,7 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space search_preview forma left_hand barra batt_pct quiet pw_online contrasto lettore);
+    dynamic_spaces hot_corner full_space search_preview forma left_hand barra batt_pct isole barra_full quiet pw_online contrasto lettore);
 
 #[cfg(test)]
 mod quiet_tests {

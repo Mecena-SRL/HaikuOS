@@ -1873,7 +1873,7 @@ fn intestazione_sigillo_angolo_piegato_e_annulla() {
     let f = d.frame_of(b).unwrap();
     let hh = d.th.head_h;
     // Il sigillo sta a destra nell'intestazione: un clic chiude, e per 8 s si può annullare.
-    let (sx, sy) = (f.r() - hh / 2 - 6, f.y + hh / 2);
+    let (sx, sy) = (f.x + 8 + hh * 4 / 10, f.y + hh / 2);
     d.click(sx, sy);
     d.settle();
     assert_eq!(d.window_ids(), vec![a]);
@@ -1892,7 +1892,7 @@ fn intestazione_sigillo_angolo_piegato_e_annulla() {
     assert!(d.closed_rect().is_none());
     // Tenuto premuto 0,4 s il sigillo apre il menu della finestra e non chiude; Esc lo chiude.
     let f = d.frame_of(a).unwrap();
-    let (sx, sy) = (f.r() - hh / 2 - 6, f.y + hh / 2);
+    let (sx, sy) = (f.x + 8 + hh * 4 / 10, f.y + hh / 2);
     d.pointer(sx, sy);
     d.event(Event::Button { left: true, right: false, middle: false });
     let t = d.now + 450;
@@ -1901,8 +1901,6 @@ fn intestazione_sigillo_angolo_piegato_e_annulla() {
     assert_eq!((d.window_ids(), d.overlay), (vec![a], Overlay::Context));
     d.key(Key::Esc, Mods::NONE);
     // Non c'è più l'angolo piegato: «Riduci» del menu della finestra posa il foglio sull'Orizzonte.
-    d.click(f.x + 8, f.y + 8);
-    assert!(d.active_app().is_some(), "l'angolo non fa più nulla");
     d.minimize(a);
     d.settle();
     assert!(d.active_app().is_none() && d.horizon_tab(a).is_some(), "foglio posato");
@@ -1970,7 +1968,7 @@ fn menu_contestuale_verbi_al_loro_posto() {
     let n = d.window_ids().len();
     let f = d.frame_of(id).unwrap();
     let hh = d.th.head_h;
-    d.pointer(f.r() - hh / 2 - 6, f.y + hh / 2);
+    d.pointer(f.x + 8 + hh * 4 / 10, f.y + hh / 2);
     d.event(Event::Button { left: true, right: false, middle: false });
     let t = d.now + 450;
     d.tick(t);
@@ -2035,7 +2033,7 @@ fn riga_in_fondo_frequenti_e_che_cos_e() {
     // «Che cos'è?» (Maiusc+F1): il clic sul sigillo lo spiega e non chiude il foglio; il clic dopo
     // chiude la spiegazione e basta.
     d.key(Key::F(1), Mods { shift: true, ..Mods::NONE });
-    d.click(f.r() - hh / 2 - 6, f.y + hh / 2);
+    d.click(f.x + 8 + hh * 4 / 10, f.y + hh / 2);
     assert_eq!(d.aiuto_view().1, Some("Sigillo"));
     d.click(f.cx(), f.cy());
     assert_eq!((d.aiuto_view().1, d.window_ids().len()), (None, 1));
@@ -2084,8 +2082,8 @@ fn il_lavoro_si_salva_da_solo_e_chiudere_sigilla() {
     assert_eq!(d.open(AppKind::Editor, Some(f)), id, "un documento già aperto torna davanti");
     d.settle();
     render(&mut d);
-    let (fr, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
-    d.click(fr.x + hh, fr.y + hh / 2);
+    let g = d.head_view(id)[0].0;
+    d.click(g.cx(), g.cy());
     let rows = d.menu_view();
     assert!(rows.iter().any(|r| r.1 == "In Documenti"), "{rows:?}");
     let seals: Vec<Rect> = rows.iter().filter(|r| r.1.starts_with("Oggi")).map(|r| r.0).collect();
@@ -2111,10 +2109,10 @@ fn la_zona_libera_porta_i_verbi_dell_app_nell_intestazione() {
     let head = d.head_view(id);
     let names: Vec<&str> = head.iter().map(|h| h.1.as_str()).collect();
     assert_eq!(names, ["glifo", "Ruota a sinistra", "Zoom indietro", "Zoom avanti"]);
-    // A destra dell'intestazione, prima di ☰ – □ ×, solo segni in una capsula (Ivan 20/12: niente testo).
+    // Al centro dell'intestazione, solo segni in una capsula (Ivan 20/12: niente testo; comandi a sinistra).
     let (f, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
     let z = head[3].0;
-    assert!(z.y > f.y && z.b() < f.y + hh && z.w == z.h && head[1].0.x > f.cx() && z.r() < f.r() - hh * 3);
+    assert!(z.y > f.y && z.b() < f.y + hh && z.w == z.h && head[1].0.x < f.cx() && z.r() > f.cx());
     // Un clic fa come la voce del ☰ (eco col tasto); lo zoom si legge nella riga in fondo.
     d.click(z.cx(), z.cy());
     render(&mut d);
@@ -2179,7 +2177,7 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
         d.settle();
         d.set_frame(c, Rect::new(780, 420 + k * 8, 400, 300));
         render(&mut d);
-        d.drag_mouse(860, 420 + k * 8 + hh / 2, 500, 120 + hh / 2);
+        d.drag_mouse(890, 420 + k * 8 + hh / 2, 530, 120 + hh / 2);
     }
     render(&mut d);
     let top = *d.window_ids().last().unwrap();
@@ -2835,4 +2833,30 @@ fn spegni_nell_isola_dello_stato_e_orizzonte_a_isola() {
     let id = d.wins[0].id;
     let t = d.horizon_tab(id).expect("carta del foglio");
     assert!(t.x > 100 && t.r() < 1180 && t.b() < 800, "Orizzonte è un'isola al centro");
+}
+
+#[test]
+fn comandi_a_sinistra_e_a_tutto_schermo_nell_isola() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Documents, None);
+    d.settle();
+    render(&mut d);
+    let f = d.frame_of(id).unwrap();
+    let g = d.head_view(id)[0].0;
+    assert!(g.r() > f.r() - 40, "la tessera del foglio sta a destra");
+    d.toggle_full(id);
+    d.settle();
+    render(&mut d);
+    let bh = d.th.bar_h;
+    assert_eq!(d.frame_of(id).unwrap().y, bh, "sotto le isole, che restano");
+    // Il terzo segno dell'isola esce da tutto schermo, il primo chiude.
+    let x = 8 + (bh - 6) * 5 / 2;
+    d.click(x, bh / 2);
+    d.settle();
+    assert_eq!(d.frame_of(id), Some(f));
+    d.toggle_full(id);
+    d.settle();
+    d.click(8 + (bh - 6) / 2, bh / 2);
+    d.settle();
+    assert!(d.window_ids().is_empty());
 }
