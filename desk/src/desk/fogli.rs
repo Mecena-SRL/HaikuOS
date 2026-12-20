@@ -210,8 +210,8 @@ impl Desk {
             let r = Rect::new(x, f.y, lead(k) + gk + 22 + tw, hh);
             let g = Rect::new(x + lead(k), f.y + (hh - gk) / 2, gk, gk);
             if t == i {
-                if focus {
-                    // La linguetta di carta del foglio davanti.
+                if focus && tabs.len() > 1 {
+                    // La linguetta di carta del foglio davanti, solo se il fascicolo ha più fogli.
                     let ext = Rect::new(r.x, r.y, r.w, hh + th.radius + 2);
                     p.rrect(ext, th.radius, th.window);
                     p.stroke(ext, th.radius, 1, th.sep);
@@ -263,7 +263,8 @@ impl Desk {
         }
         let w = &w[..k];
         let total = sum(w) - gap;
-        let mut vx = (f.x + (f.w - total) / 2).min(zone.r() - total).max(zone.x);
+        // A destra, accanto a ☰ e ai pulsanti della finestra (Ivan 20/12/2026).
+        let mut vx = (zone.r() - total - 8).max(zone.x);
         let mut tip = None;
         if total > 0 {
             p.rrect(Rect::new(vx - 6, zone.y + (hh - b) / 2 - 3, total + 12, b + 6), (b + 6) / 2, mix(th.toolbar, th.text, 9));
