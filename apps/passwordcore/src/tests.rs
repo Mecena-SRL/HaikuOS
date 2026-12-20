@@ -1,0 +1,82 @@
+use super::*;
+
+fn app() -> Portachiavi {
+    let mut p = Portachiavi::new(&[3; 32]);
+    p.m = Metrics { w: 1000, h: 640, ..Metrics::default() };
+    p.set_now(1_766_000_000);
+    p
+}
+
+fn typ(p: &mut Portachiavi, s: &str) {
+    s.chars().for_each(|c| _ = p.key(c as u32));
+}
+
+#[test]
+fn nuova_voce_copia_con_conferma() {
+    let mut p = app();
+    p.key(K_CTRL | 'n' as u32);
+    let pw = p.ed.as_ref().unwrap().f[3].1.clone();
+    assert_eq!(pw.len(), 20);
+    typ(&mut p, "Poste");
+    p.key(9);
+    typ(&mut p, "https://www.poste.it/x");
+    p.key(9);
+    typ(&mut p, "ivan");
+    p.key(9);
+    p.key(9);
+    typ(&mut p, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+    assert_eq!(p.key(13), Some(true));
+    let it = p.cur().unwrap();
+    assert_eq!((text(it, Field::Site), text(it, Field::Secret)), ("www.poste.it", pw.as_str()));
+    assert!(text(it, Field::Totp).starts_with("otpauth://totp/"));
+    // Invio chiede, Invio copia
+    p.key(13);
+    assert_eq!((p.ask, p.copy.is_none()), (Some(Ask::Copy), true));
+    p.key(13);
+    assert_eq!(p.copy.take(), Some(pw));
+    p.key(K_CTRL | K_SHIFT | 'c' as u32);
+    assert_eq!(p.copy.take().map(|c| c.len()), Some(6));
+    let mut o = Vec::new();
+    p.paint(&mut o);
+    p.declare(&mut o);
+    assert_eq!((p.count(Drawer::All), p.status().as_str()), (1, "Codice copiato"));
+}
+
+#[test]
+fn salute_cassetti_cerca_elimina() {
+    let mut p = app();
+    p.import("name,url,username,password\nA,https://a.it,u,123456\nB,https://b.it,u,Zx9-kkqprt-Mmnb2-wq\nC,https://c.it,u,Zx9-kkqprt-Mmnb2-wq\n");
+    assert_eq!(p.items.len(), 3);
+    assert_eq!(p.health(), (0, 3));
+    p.key(K_ALT | '1' as u32);
+    assert_eq!(p.view.len(), 3);
+    p.key(K_ALT | '6' as u32);
+    assert!(p.view.is_empty());
+    p.key(K_ALT | '2' as u32);
+    typ(&mut p, "b.i");
+    assert_eq!(p.view.len(), 1);
+    p.key(27);
+    p.key(K_DEL);
+    p.key(13);
+    assert_eq!(p.count(Drawer::All), 2);
+    p.key(K_CTRL | 'z' as u32);
+    assert_eq!(p.count(Drawer::All), 3);
+    // codici da Google Authenticator in un testo
+    p.import("otpauth://totp/GitHub:ivan?secret=GEZDGNBVGY3TQOJQ&issuer=GitHub");
+    assert_eq!(p.count(Drawer::Codes), 1);
+}
+
+#[test]
+fn si_chiude_da_sola() {
+    let mut p = app();
+    p.key(K_CTRL | 'n' as u32);
+    p.key(13);
+    p.set_now(p.now + LOCK_S);
+    assert!(p.locked && p.ed.is_none());
+    let mut o = Vec::new();
+    p.paint(&mut o);
+    p.key(13);
+    assert!(!p.locked);
+    assert_eq!(draw::spaced("04718362"), "0471 8362");
+    assert_eq!(draw::spaced("482913"), "482 913");
+}

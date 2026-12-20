@@ -2,6 +2,7 @@
 pub mod about;
 pub mod calendar;
 pub mod camera;
+pub mod passwords;
 pub mod clock;
 pub mod contacts;
 pub mod mail;

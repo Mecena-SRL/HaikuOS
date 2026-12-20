@@ -274,7 +274,9 @@ dependencies = [
  "haiku-messaggi",
  "haiku-office",
  "haiku-orologio",
+ "haiku-password",
  "haiku-phonecore",
+ "haiku-portachiavi",
  "haiku-posta",
  "haiku-server",
  "haiku-setup",
@@ -328,8 +330,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-password"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "sha1",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "haiku-phonecore"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-portachiavi"
+version = "0.1.0"
+dependencies = [
+ "haiku-password",
+ "haiku-testo",
+]
 
 [[package]]
 name = "haiku-posta"
@@ -395,6 +416,15 @@ dependencies = [
  "blake2",
  "chacha20poly1305",
  "curve25519-dalek",
+]
+
+[[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest 0.10.7",
 ]
 
 [[package]]
@@ -487,7 +517,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
  "digest 0.11.3",
- "hmac",
+ "hmac 0.13.0",
 ]
 
 [[package]]
@@ -543,6 +573,17 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
+]
 
 [[package]]
 name = "sha2"

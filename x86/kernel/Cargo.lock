@@ -580,7 +580,9 @@ dependencies = [
  "haiku-messaggi",
  "haiku-office",
  "haiku-orologio",
+ "haiku-password",
  "haiku-phonecore",
+ "haiku-portachiavi",
  "haiku-posta",
  "haiku-server",
  "haiku-setup",
@@ -729,8 +731,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-password"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "sha1",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "haiku-phonecore"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-portachiavi"
+version = "0.1.0"
+dependencies = [
+ "haiku-password",
+ "haiku-testo",
+]
 
 [[package]]
 name = "haiku-posta"
