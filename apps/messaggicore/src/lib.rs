@@ -343,6 +343,16 @@ impl Messaggi {
             self.compose.clear();
             return;
         }
+        if let Some(w) = self.compose.trim().strip_prefix("/togli ") {
+            let w = w.trim().to_string_();
+            if let Some(id) = self.sel {
+                if !self.remove_member(id, &w) {
+                    self.note = "Nessun membro così in questo gruppo".into();
+                }
+            }
+            self.compose.clear();
+            return;
+        }
         if let Some(inv) = self.compose.trim().strip_prefix("/collega ") {
             let inv = inv.trim().to_string_();
             self.note = if self.link_device(&inv) { "Dispositivo collegato: accettalo sul nuovo".into() } else { "Invito non valido".into() };
