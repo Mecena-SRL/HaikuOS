@@ -36,6 +36,10 @@ pub enum AppIcon {
     Contacts,
     /// Password (chiave su ambra).
     Key,
+    /// Appunti (pagina con collegamento su salvia).
+    Notes,
+    /// Gestionale (tabella su glicine).
+    Base,
     // Tipi di file
     Folder,
     Doc,
@@ -120,6 +124,7 @@ pub enum Sym {
     Copy,
     Paste,
     Rename,
+    Edit,
     Undo,
     Redo,
     // Telefono (docs/telefono.md §7): cornetta, riaggancia, microfono spento, tastierino, scudo,
@@ -349,6 +354,20 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 ln(&mut p, r, 48, 52, 76, 80, 9, white);
                 ln(&mut p, r, 64, 68, 72, 60, 7, white);
                 ln(&mut p, r, 71, 75, 78, 68, 7, white);
+            }
+            AppIcon::Notes => {
+                let r = plate(&mut p, n, SALVIA);
+                rr(&mut p, r, 22, 18, 56, 64, 8, white);
+                rr(&mut p, r, 30, 30, 30, 5, 2, rgb(SALVIA));
+                for (y, w) in [(44, 40), (54, 34), (64, 22)] { rr(&mut p, r, 30, y, w, 4, 2, rgba(SALVIA, 120)); }
+                circ(&mut p, r, 66, 68, 8, rgb(SALVIA));
+            }
+            AppIcon::Base => {
+                let r = plate(&mut p, n, GLICINE);
+                rr(&mut p, r, 18, 24, 64, 52, 6, white);
+                rr(&mut p, r, 18, 24, 64, 14, 6, rgba(GLICINE, 150));
+                for y in [50, 63] { ln(&mut p, r, 22, y, 78, y, 2, rgba(GLICINE, 150)); }
+                ln(&mut p, r, 42, 38, 42, 74, 2, rgba(GLICINE, 150));
             }
             AppIcon::Contacts => {
                 let r = plate(&mut p, n, LAGO);
@@ -603,6 +622,7 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Copy => "copia",
         Sym::Paste => "incolla",
         Sym::Rename => "rinomina",
+        Sym::Edit => "modifica",
         Sym::Undo => "annulla",
         Sym::Redo => "ripeti",
         Sym::Call => "chiama",

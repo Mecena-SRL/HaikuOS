@@ -670,7 +670,7 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 let Some((mut it, n)) = item(c) else { break };
                 if op == 5 {
                     // 0-11 i verbi di sempre, 12 + k il segno k del comando 7 (`SEGNI`).
-                    let v = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc, Sym::Clock, Sym::Check, Sym::Rename];
+                    let v = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc, Sym::Clock, Sym::Check, Sym::Edit];
                     it.sym = v.get(c[4] as usize).or(SEGNI.get((c[4] as usize).wrapping_sub(12))).copied();
                     d.head.push(it);
                 } else if let Some(m) = d.menus.last_mut() {
