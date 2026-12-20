@@ -509,3 +509,18 @@ fn allegato_a_un_gruppo() {
     }
     assert_eq!((b.inbox.len(), c.inbox.len()), (1, 1));
 }
+
+#[test]
+fn allegato_con_miniatura_riserva_il_posto() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    let ab = b.vault.as_ref().unwrap().address();
+    a.sel = Some(a.chats.iter().find(|c| c.peer == ab).unwrap().id);
+    assert!(a.attach("mare.jpg", b"abc"));
+    paint(&mut a);
+    assert!(a.slots.is_empty(), "senza miniatura nessun posto");
+    a.have.push(att_key("mare.jpg", 3));
+    paint(&mut a);
+    assert_eq!(a.slots.len(), 1);
+    assert!(a.slots[0].1[2] >= 40 && a.slots[0].1[3] >= 30);
+}

@@ -77,6 +77,8 @@ pub struct Msg {
     pub t: u32,
     /// Letto dall'altra parte (solo i miei).
     pub seen: bool,
+    /// Chiave dell'allegato (`att_key`), 0 se il messaggio è solo testo.
+    pub att: u32,
 }
 
 pub struct Chat {
@@ -150,6 +152,10 @@ pub struct Messaggi {
     pub requests: Vec<(String, String)>,
     /// Allegati arrivati interi (nome, byte): li prende chi ospita il cuore (la scrivania li mette in Foto).
     pub inbox: Vec<(String, Vec<u8>)>,
+    /// Miniature che la scrivania ha (chiavi): solo per queste la bolla riserva il posto, e disegna in `slots`
+    /// (chiave, x, y, larghezza, altezza) dove la scrivania deve mettere l'immagine.
+    pub have: Vec<u32>,
+    pub slots: Vec<(u32, [i32; 4])>,
     /// Allegati a metà: (persona, id, nome, pezzi).
     parts: Vec<(String, String, String, Vec<Option<Vec<u8>>>)>,
     /// Mostra la prima richiesta al posto della conversazione.
@@ -219,6 +225,8 @@ impl Messaggi {
             vault: None,
             requests: Vec::new(),
             inbox: Vec::new(),
+            have: Vec::new(),
+            slots: Vec::new(),
             parts: Vec::new(),
             req_open: false,
             rows: Vec::new(),
@@ -280,7 +288,7 @@ impl Messaggi {
         };
         let (now, open) = (self.now, self.sel == Some(id) && self.page);
         if let Some(c) = self.chat_mut(id) {
-            c.msgs.push(Msg { mine: false, text: text.into(), t: now, seen: false });
+            c.msgs.push(Msg { mine: false, text: text.into(), t: now, seen: false, att: 0 });
             c.unread += !open as u32;
         }
         self.refresh();
@@ -319,7 +327,7 @@ impl Messaggi {
             return;
         }
         if let Some(c) = self.chat_mut(id) {
-            c.msgs.push(Msg { mine: true, text, t: now, seen: false });
+            c.msgs.push(Msg { mine: true, text, t: now, seen: false, att: 0 });
         }
         for (to, w) in wires {
             self.out.push((chan, to, w));
@@ -399,9 +407,9 @@ impl Messaggi {
                 }
             }
         }
-        let (label, now) = (att_label(name, data.len()), self.now);
+        let (label, now, key) = (att_label(name, data.len()), self.now, att_key(name, data.len()));
         if let Some(c) = self.chat_mut(id) {
-            c.msgs.push(Msg { mine: true, text: label, t: now, seen: false });
+            c.msgs.push(Msg { mine: true, text: label, t: now, seen: false, att: key });
         }
         for (t, w) in wires {
             self.out.push((chan, t, w));
@@ -439,6 +447,9 @@ impl Messaggi {
         let data: Vec<u8> = chunks.into_iter().flatten().flatten().collect();
         let label = att_label(&name, data.len());
         self.receive(Chan::Trama, from, from_name, &label);
+        if let Some(m) = self.chats.iter_mut().find(|c| c.peer == from).and_then(|c| c.msgs.last_mut()) {
+            m.att = att_key(&name, data.len());
+        }
         self.inbox.push((name, data));
         true
     }
@@ -872,7 +883,7 @@ impl Messaggi {
                 ["M", mine, t, seen, ..] => {
                     let text = unesc(l.splitn(5, '\t').nth(4).unwrap_or(""));
                     if let Some(c) = self.chats.last_mut() {
-                        c.msgs.push(Msg { mine: mine == "1", text, t: t.parse().unwrap_or(0), seen: seen == "1" });
+                        c.msgs.push(Msg { mine: mine == "1", text, t: t.parse().unwrap_or(0), seen: seen == "1", att: 0 });
                     }
                 }
                 _ => {}
@@ -880,6 +891,12 @@ impl Messaggi {
         }
         self.refresh();
     }
+}
+
+/// Chiave di un allegato (dal nome e dalla lunghezza): uguale su chi manda e chi riceve, così la scrivania
+/// ritrova la miniatura. Mai 0.
+pub fn att_key(name: &str, n: usize) -> u32 {
+    name.bytes().chain(n.to_le_bytes()).fold(0x811c_9dc5u32, |a, b| (a ^ b as u32).wrapping_mul(0x0100_0193)) | 1
 }
 
 /// La riga che sta nella chat al posto del file: «Allegato: nome · 12 KB».
