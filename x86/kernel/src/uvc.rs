@@ -6,6 +6,7 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
+use haiku_desk::apps::camera::Fotogramma;
 use haiku_uvc::{Accordo, Codifica, Flusso, PROBE_LEN};
 
 use crate::blkdev::Dma;
@@ -70,13 +71,16 @@ fn negozia(hc: &mut Hc, d: &mut Dev, vs: u8, p: &[u8; PROBE_LEN]) -> Option<Acco
 }
 
 impl Cam {
-    /// Accende il flusso a 640×480 (o la misura più vicina) e 30 fotogrammi: basta per il mirino.
-    pub fn start(&mut self, hc: &mut Hc) -> bool {
+    /// Accende il flusso alla misura e ai fotogrammi chiesti (o i più vicini che la camera ha).
+    pub fn start(&mut self, hc: &mut Hc, w: u16, h: u16, fps: u32) -> bool {
+        let Some(m) = self.info.scegli(w, h, fps).cloned() else { return false };
         if self.on.is_some() {
-            return true;
+            if (m.codifica, m.w, m.h) == self.modo {
+                return true;
+            }
+            self.stop(hc);
         }
-        let Some(m) = self.info.scegli(640, 480, 30).cloned() else { return false };
-        let Some(a) = negozia(hc, &mut self.d, self.info.vs, &haiku_uvc::proposta(&m, m.intervallo(30))) else { return false };
+        let Some(a) = negozia(hc, &mut self.d, self.info.vs, &haiku_uvc::proposta(&m, m.intervallo(fps))) else { return false };
         let Some(alt) = self.info.alt_per(a.max_payload) else { return false };
         let Some(bufs) = Dma::new(8) else { return false };
         let ring = Ring::new(self.d.at(EP_RING[0]));
@@ -169,18 +173,18 @@ impl Cam {
     }
 
     /// Ultimo fotogramma in pixel, se ne è arrivato uno nuovo.
-    pub fn frame(&mut self) -> Option<(u16, u16, Vec<u32>)> {
+    pub fn frame(&mut self) -> Option<Fotogramma> {
         let f = self.last.take()?;
         let (k, w, h) = self.modo;
         match k {
             Codifica::Mjpeg => {
                 let img = prisma::image::jpeg::decode(&f).ok()?;
-                Some((img.w as u16, img.h as u16, img.px))
+                Some(Fotogramma { w: img.w as u16, h: img.h as u16, px: img.px, jpeg: f })
             }
             Codifica::Yuy2 => {
                 let mut px = alloc::vec![0u32; w as usize * h as usize];
                 haiku_uvc::yuy2_rgb(&f, &mut px);
-                Some((w, h, px))
+                Some(Fotogramma { w, h, px, jpeg: Vec::new() })
             }
         }
     }

@@ -840,6 +840,56 @@ pub fn exif(d: &[u8]) -> Option<Exif> {
     Some(e)
 }
 
+/// Il JPEG `d` con un segmento EXIF nuovo dopo SOI (quello vecchio, se c'era, resta dopo ma chi
+/// legge prende il primo). Scrive marca, modello, orientamento, data, tempo, diaframma, ISO e focale;
+/// la posizione no (la Fotocamera la tiene spenta).
+pub fn with_exif(d: &[u8], e: &Exif) -> Vec<u8> {
+    type Voce = (u16, u16, u32, Vec<u8>);
+    let txt = |t: u16, s: &str| -> Option<Voce> {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        (!s.is_empty()).then(|| (t, 2, v.len() as u32, v))
+    };
+    let rat = |t: u16, r: Option<(u32, u32)>| r.map(|(n, d)| (t, 5, 1, [n.to_le_bytes(), d.to_le_bytes()].concat()));
+    let short = |t: u16, v: u16| (t, 3, 1, v.to_le_bytes().to_vec());
+    let sub: Vec<Voce> = [rat(0x829A, e.exposure), rat(0x829D, e.fnumber), e.iso.map(|i| short(0x8827, i.min(65535) as u16)), txt(0x9003, &e.date), rat(0x920A, e.focal)].into_iter().flatten().collect();
+    let size = |v: &[Voce]| 6 + 12 * v.len() + v.iter().map(|x| if x.3.len() > 4 { x.3.len() } else { 0 }).sum::<usize>();
+    let mut ifd0: Vec<Voce> = [txt(0x010F, &e.make), txt(0x0110, &e.model), Some(short(0x0112, e.orientation.max(1) as u16)), txt(0x0132, &e.date)].into_iter().flatten().collect();
+    ifd0.push((0x8769, 4, 1, alloc::vec![0; 4]));
+    let at_sub = (8 + size(&ifd0)) as u32;
+    ifd0.last_mut().unwrap().3 = at_sub.to_le_bytes().to_vec();
+    let mut t = b"II*\0\x08\0\0\0".to_vec();
+    for (v, base) in [(&ifd0, 8usize), (&sub, at_sub as usize)] {
+        let mut data = base + 6 + 12 * v.len();
+        let mut tail = Vec::new();
+        t.extend_from_slice(&(v.len() as u16).to_le_bytes());
+        for (tag, ty, n, b) in v.iter() {
+            t.extend_from_slice(&tag.to_le_bytes());
+            t.extend_from_slice(&ty.to_le_bytes());
+            t.extend_from_slice(&n.to_le_bytes());
+            if b.len() > 4 {
+                t.extend_from_slice(&(data as u32).to_le_bytes());
+                tail.extend_from_slice(b);
+                data += b.len();
+            } else {
+                let mut w = [0u8; 4];
+                w[..b.len()].copy_from_slice(b);
+                t.extend_from_slice(&w);
+            }
+        }
+        t.extend_from_slice(&[0; 4]);
+        t.extend_from_slice(&tail);
+    }
+    let mut o = Vec::with_capacity(d.len() + t.len() + 12);
+    o.extend_from_slice(&d[..2.min(d.len())]);
+    o.extend_from_slice(&[0xFF, 0xE1]);
+    o.extend_from_slice(&((t.len() + 8) as u16).to_be_bytes());
+    o.extend_from_slice(b"Exif\0\0");
+    o.extend_from_slice(&t);
+    o.extend_from_slice(d.get(2..).unwrap_or(&[]));
+    o
+}
+
 /// Orientamento EXIF 1..8 (1 se assente).
 pub fn orientation(d: &[u8]) -> u8 {
     exif(d).map_or(1, |e| e.orientation)
@@ -1132,6 +1182,16 @@ fn opt_table(freq: &[u32; 256]) -> Vec<u8> {
 mod tests {
     extern crate std;
     use super::*;
+
+    #[test]
+    fn exif_scritto_si_rilegge() {
+        let img = Image { w: 8, h: 8, px: alloc::vec![0xFF80_4020; 64] };
+        let j = encode(&img, 80).unwrap();
+        let e = Exif { make: "HaikuOS".into(), model: "Webcam USB".into(), date: "2026:12:20 19:40:00".into(), orientation: 1, exposure: Some((1, 60)), iso: Some(400), ..Exif::default() };
+        let w = with_exif(&j, &e);
+        assert_eq!(exif(&w).unwrap(), e);
+        assert_eq!(decode(&w).unwrap().w, 8);
+    }
 
     macro_rules! fx {
         ($n:literal) => {

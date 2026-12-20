@@ -1,4 +1,6 @@
+extern crate std;
 use super::*;
+use std::vec::Vec;
 
 fn cam(c: Capacita) -> Fotocamera {
     let mut f = Fotocamera::new(c);
@@ -29,8 +31,8 @@ fn senza_hardware_si_vede_solo_cio_che_scriviamo() {
     let c = Capacita::PROGRAMMA;
     let mut i = Impostazioni::default();
     i.aggiusta(&c);
-    assert_eq!((i.contenitore, i.video, i.audio), (Contenitore::Hkv, Video::Hkv, Audio::Pcm));
-    assert_eq!(i.contenitori(&c).count(), 1);
+    assert_eq!((i.contenitore, i.video, i.audio), (Contenitore::Avi, Video::Mjpeg, Audio::Pcm));
+    assert_eq!(i.contenitori(&c).count(), 2);
     // Il 4K non c'è: la risoluzione scende a quella che regge 25 fotogrammi.
     assert_eq!(i.ris, (1920, 1080));
     assert!(i.riprese(&c).all(|f| f <= 30));
@@ -187,4 +189,50 @@ fn sensore_dai_valori() {
     c.modo = Modo::Video;
     c.imp.ripresa = 25;
     assert_eq!(c.sensore()[0], 200);
+}
+
+#[test]
+fn avi_con_due_fotogrammi_e_audio() {
+    let mut a = avi::Avi::new(640, 480, 25, Some((48_000, 1, 16)));
+    a.frame(&[0xFF, 0xD8, 1, 0xFF, 0xD9]);
+    a.suono(&[0; 3200]);
+    a.frame(&[0xFF, 0xD8, 2, 3, 0xFF, 0xD9]);
+    let f = a.fine();
+    let u = |i: usize| u32::from_le_bytes(f[i..i + 4].try_into().unwrap());
+    assert_eq!((&f[..4], u(4) as usize + 8, &f[8..12]), (&b"RIFF"[..], f.len(), &b"AVI "[..]));
+    // avih: 40 ms per fotogramma, 2 fotogrammi, 2 flussi.
+    assert_eq!((u(32), u(48), u(56)), (40_000, 2, 2));
+    let i = f.windows(4).position(|w| w == b"idx1").unwrap();
+    assert_eq!(u(i + 4), 3 * 16);
+}
+
+#[test]
+fn dng_si_apre() {
+    let dati: Vec<u16> = (0..64 * 48).map(|i| (i % 64 * 60) as u16).collect();
+    let f = dng::scrivi(&dng::Raw { w: 64, h: 48, cfa: [0, 1, 1, 2], nero: 0, bianco: 4095, matrice: dng::MATRICE_SRGB, modello: "Prova", dati: &dati });
+    assert_eq!(&f[..4], b"II*\0");
+    assert_eq!(f.len() % 2, 0);
+    if let Ok(p) = std::env::var("DNG_OUT") {
+        std::fs::write(p, &f).unwrap();
+    }
+}
+
+#[test]
+fn autoscatto_e_raffica() {
+    let mut c = Fotocamera::new(Capacita::TUTTO);
+    c.imposta(Timer, 1);
+    c.scatta();
+    assert!(c.eventi.is_empty());
+    c.set_now(1500);
+    assert_eq!(c.nota, "Scatto tra 2 s");
+    c.set_now(3000);
+    assert_eq!(c.eventi.len(), 1);
+    c.imposta(Timer, 0);
+    c.imposta(Raffica, 1);
+    c.eventi.clear();
+    c.scatta();
+    for t in 1..20 {
+        c.set_now(3000 + t * 125);
+    }
+    assert_eq!(c.eventi.len(), 8);
 }

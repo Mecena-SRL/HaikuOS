@@ -12,6 +12,8 @@ pub enum Contenitore {
     Mkv,
     /// Il nostro (`prisma::video::hkv`): l'unico che oggi sappiamo scrivere da soli.
     Hkv,
+    /// AVI con MJPEG: il più semplice che ogni lettore apre; lo scriviamo noi (`avi.rs`).
+    Avi,
 }
 
 /// Codec video. ProRes e DNxHR sono chiusi ma documentati (SMPTE RDD 36, VC-3); AV1, FFV1 e APV
@@ -30,6 +32,8 @@ pub enum Video {
     Apv,
     Ffv1,
     Hkv,
+    /// Una foto JPEG per fotogramma: pesante ma leggerissimo da scrivere (webcam, programma).
+    Mjpeg,
 }
 
 /// Codec audio. `Pcm` è il «wave»: 16 o 24 bit interi, 32 a virgola mobile.
@@ -42,11 +46,11 @@ pub enum Audio {
     Opus,
 }
 
-pub const CONTENITORI: [Contenitore; 5] = [Contenitore::Mp4, Contenitore::Mov, Contenitore::Mxf, Contenitore::Mkv, Contenitore::Hkv];
-pub const VIDEO: [Video; 11] = [Video::H264, Video::H265, Video::ProResLt, Video::ProRes422, Video::ProResHq, Video::ProRes4444, Video::DnxHr, Video::Av1, Video::Apv, Video::Ffv1, Video::Hkv];
+pub const CONTENITORI: [Contenitore; 6] = [Contenitore::Mp4, Contenitore::Mov, Contenitore::Mxf, Contenitore::Mkv, Contenitore::Avi, Contenitore::Hkv];
+pub const VIDEO: [Video; 12] = [Video::H264, Video::H265, Video::ProResLt, Video::ProRes422, Video::ProResHq, Video::ProRes4444, Video::DnxHr, Video::Av1, Video::Apv, Video::Ffv1, Video::Mjpeg, Video::Hkv];
 pub const AUDIO: [Audio; 5] = [Audio::Pcm, Audio::Aac, Audio::Mp3, Audio::Flac, Audio::Opus];
-/// Risoluzioni: HD, Full HD, UHD, DCI 4K.
-pub const RISOLUZIONI: [(u16, u16); 4] = [(1280, 720), (1920, 1080), (3840, 2160), (4096, 2160)];
+/// Risoluzioni: SD (webcam), HD, Full HD, UHD, DCI 4K.
+pub const RISOLUZIONI: [(u16, u16); 5] = [(640, 480), (1280, 720), (1920, 1080), (3840, 2160), (4096, 2160)];
 /// Fotogrammi del progetto.
 pub const FPS: [u16; 5] = [24, 25, 30, 50, 60];
 /// Fotogrammi di ripresa oltre il progetto: rallentatore.
@@ -56,10 +60,10 @@ pub const BIT_AUDIO: [u8; 3] = [16, 24, 32];
 
 impl Contenitore {
     pub fn nome(self) -> &'static str {
-        ["MP4", "MOV", "MXF", "MKV", "HKV"][self as usize]
+        ["MP4", "MOV", "MXF", "MKV", "HKV", "AVI"][self as usize]
     }
     pub fn estensione(self) -> &'static str {
-        ["mp4", "mov", "mxf", "mkv", "hkv"][self as usize]
+        ["mp4", "mov", "mxf", "mkv", "hkv", "avi"][self as usize]
     }
     pub fn video(self, v: Video) -> bool {
         use Video::*;
@@ -69,6 +73,7 @@ impl Contenitore {
             Contenitore::Mxf => matches!(v, H264 | DnxHr | ProResLt | ProRes422 | ProResHq | ProRes4444 | Ffv1),
             Contenitore::Mkv => matches!(v, H264 | H265 | Av1 | Apv | Ffv1),
             Contenitore::Hkv => v == Hkv,
+            Contenitore::Avi => v == Mjpeg,
         }
     }
     pub fn audio(self, a: Audio) -> bool {
@@ -76,7 +81,7 @@ impl Contenitore {
         match self {
             Contenitore::Mp4 => matches!(a, Aac | Mp3 | Opus | Flac),
             Contenitore::Mov => matches!(a, Pcm | Aac),
-            Contenitore::Mxf | Contenitore::Hkv => a == Pcm,
+            Contenitore::Mxf | Contenitore::Hkv | Contenitore::Avi => a == Pcm,
             Contenitore::Mkv => true,
         }
     }
@@ -84,7 +89,7 @@ impl Contenitore {
 
 impl Video {
     pub fn nome(self) -> &'static str {
-        ["H.264", "H.265", "ProRes LT", "ProRes 422", "ProRes HQ", "ProRes 4444", "DNxHR HQ", "AV1", "APV", "FFV1", "HKV"][self as usize]
+        ["H.264", "H.265", "ProRes LT", "ProRes 422", "ProRes HQ", "ProRes 4444", "DNxHR HQ", "AV1", "APV", "FFV1", "HKV", "MJPEG"][self as usize]
     }
     /// Profondità che il codec sa portare: bit 0 = 8, bit 1 = 10, bit 2 = 12.
     fn bit(self) -> u8 {
@@ -94,7 +99,7 @@ impl Video {
             ProResLt | ProRes422 | ProResHq | DnxHr => 0b010,
             ProRes4444 | Apv => 0b110,
             Ffv1 => 0b111,
-            Hkv => 0b001,
+            Hkv | Mjpeg => 0b001,
         }
     }
     pub fn profondita(self) -> impl Iterator<Item = u8> {
@@ -103,7 +108,7 @@ impl Video {
     }
     /// Bit per punto a 8 bit, in millesimi (stima per lo spazio rimasto: ProRes 422 a 1080p30 ≈ 147 Mbit/s).
     fn bpp(self) -> u64 {
-        [300, 200, 1640, 2360, 3540, 5300, 3540, 140, 2400, 9000, 1000][self as usize]
+        [300, 200, 1640, 2360, 3540, 5300, 3540, 140, 2400, 9000, 1000, 2000][self as usize]
     }
 }
 
@@ -130,7 +135,7 @@ impl Audio {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capacita {
     /// Per ogni risoluzione di `RISOLUZIONI`, i fotogrammi massimi (0 = non si può).
-    pub fps_max: [u16; 4],
+    pub fps_max: [u16; 5],
     /// Un bit per codec di `VIDEO`, per contenitore di `CONTENITORI`, per codec di `AUDIO`.
     pub video: u16,
     pub contenitori: u8,
@@ -140,15 +145,17 @@ pub struct Capacita {
     /// Filtro ND elettronico e diaframma regolabile (telefoni di solito no).
     pub nd: bool,
     pub iso: (u32, u32),
+    /// Il sensore dà i dati grezzi (Bayer): foto RAW in DNG. Le webcam no.
+    pub raw: bool,
 }
 
 impl Capacita {
-    /// Ciò che il programma sa scrivere da solo, senza aiuto dell'hardware: HKV e PCM.
-    pub const PROGRAMMA: Capacita = Capacita { fps_max: [60, 30, 0, 0], video: 1 << Video::Hkv as u8, contenitori: 1 << Contenitore::Hkv as u8, audio: 1, hz_max: 48_000, bit_max: 24, nd: false, iso: (100, 3200) };
+    /// Ciò che il programma sa scrivere da solo, senza aiuto dell'hardware: AVI MJPEG, HKV e PCM.
+    pub const PROGRAMMA: Capacita = Capacita { fps_max: [60, 60, 30, 0, 0], video: 1 << Video::Hkv as u8 | 1 << Video::Mjpeg as u8, contenitori: 1 << Contenitore::Hkv as u8 | 1 << Contenitore::Avi as u8, audio: 1, hz_max: 48_000, bit_max: 24, nd: false, iso: (100, 3200), raw: false };
     /// Un telefono moderno: 4K a 60, rallentatore a 240 in Full HD, H.264/H.265, AAC.
-    pub const TELEFONO: Capacita = Capacita { fps_max: [240, 240, 60, 0], video: 0b100_1000_0011, contenitori: 0b1_1011, audio: 0b11, hz_max: 48_000, bit_max: 24, nd: false, iso: (50, 6400) };
+    pub const TELEFONO: Capacita = Capacita { fps_max: [240, 240, 240, 60, 0], video: 0b100_1000_0011, contenitori: 0b1_1011, audio: 0b11, hz_max: 48_000, bit_max: 24, nd: false, iso: (50, 6400), raw: true };
     /// Tutto: per le prove e per le macchine con codificatori completi.
-    pub const TUTTO: Capacita = Capacita { fps_max: [240, 240, 120, 60], video: 0x7FF, contenitori: 0x1F, audio: 0x1F, hz_max: 192_000, bit_max: 32, nd: true, iso: (100, 12800) };
+    pub const TUTTO: Capacita = Capacita { fps_max: [240, 240, 240, 120, 60], video: 0xFFF, contenitori: 0x3F, audio: 0x1F, hz_max: 192_000, bit_max: 32, nd: true, iso: (100, 12800), raw: true };
 
     pub fn ha_video(&self, v: Video) -> bool {
         self.video >> v as u8 & 1 != 0
@@ -287,6 +294,7 @@ impl Impostazioni {
     /// Come si chiama in breve: «4K 25p H.265 10 bit».
     pub fn breve(&self) -> alloc::string::String {
         let r = match self.ris {
+            (640, _) => "SD",
             (1280, _) => "HD",
             (1920, _) => "Full HD",
             (3840, _) => "UHD",

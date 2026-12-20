@@ -587,15 +587,40 @@ fn main() {
     }
     if want("webcam") {
         // Una webcam finta (gradiente 640×480): mirino vivo e indicatore del sistema.
-        use haiku_desk::apps::camera::{set_sorgente, Sorgente};
-        fn frame() -> Option<(u16, u16, Vec<u32>)> {
-            Some((640, 480, (0..640 * 480u32).map(|i| 0xFF00_0000 | (i % 640 * 255 / 640) << 16 | (i / 640 * 255 / 480) << 8 | 0x60).collect()))
+        use haiku_desk::apps::camera::{set_sorgente, Fotogramma, Sorgente};
+        fn frame() -> Option<Fotogramma> {
+            let px = (0..640 * 480u32).map(|i| 0xFF00_0000 | (i % 640 * 255 / 640) << 16 | (i / 640 * 255 / 480) << 8 | 0x60).collect();
+            Some(Fotogramma { w: 640, h: 480, px, jpeg: Vec::new() })
         }
-        set_sorgente(Sorgente { accendi: |_| true, frame, fps: |w, _| if w <= 1280 { 30 } else { 0 }, regola: |_| {} });
+        fn archivio(n: &str, d: &[u8]) -> bool {
+            std::fs::write(std::env::temp_dir().join(n), d).is_ok()
+        }
+        set_sorgente(Sorgente { modo: |_, _, _| true, frame, fps: |w, _| if w <= 640 { 30 } else { 0 }, regola: |_| {}, archivio });
         let mut d = new(10);
-        d.open(AppKind::Camera, None);
+        let id = d.open(AppKind::Camera, None);
         d.settle();
         shot(&mut d, &dir, "webcam");
+        use haiku_desk::app::App;
+        use haiku_fotocamera::Misura::*;
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::camera::Camera) };
+        // Pro con griglia, livella, zebra, falsi colori e cornice 2.39: lo scatto e un breve video vanno su disco.
+        c.c.key(0x70);
+        for (m, i) in [(Griglia, 1), (Livella, 1), (Zebra, 1), (Cornice, 1)] {
+            c.c.imposta(m, i);
+        }
+        c.c.inclinazione = Some(32);
+        d.settle();
+        shot(&mut d, &dir, "webcam_pro");
+        c.c.imposta(Falsi, 1);
+        c.c.imposta(Onda, 1);
+        d.settle();
+        shot(&mut d, &dir, "webcam_falsi");
+        c.c.key(32);
+        c.c.key(9);
+        c.c.key(32);
+        d.settle();
+        c.c.key(32);
+        d.settle();
     }
     if want("orologio") {
         use haiku_desk::app::App;
