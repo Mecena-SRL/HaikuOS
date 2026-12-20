@@ -462,3 +462,31 @@ fn gruppo_a_tre() {
     a2.load(&s);
     assert_eq!(a2.chats.iter().find(|c| c.peer.starts_with("g:")).unwrap().members.len(), 2);
 }
+
+#[test]
+fn allegato_a_pezzi_fra_due_telefoni() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    let ab = b.vault.as_ref().unwrap().address();
+    let id = a.chats.iter().find(|c| c.peer == ab).unwrap().id;
+    a.sel = Some(id);
+    let foto: Vec<u8> = (0..10_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let before = a.out.len();
+    assert!(a.attach("mare.jpg", &foto));
+    let wires: Vec<_> = a.out.drain(before..).collect();
+    assert_eq!(wires.len(), 3, "10 000 byte = 3 pezzi");
+    assert!(a.chats.iter().find(|c| c.id == id).unwrap().msgs.last().unwrap().text.starts_with("Allegato: mare.jpg"));
+    for (i, (_, _, w)) in wires.iter().enumerate() {
+        assert!(b.receive_wire(w));
+        assert_eq!(b.inbox.len(), (i == 2) as usize, "il file è intero solo dopo l'ultimo pezzo");
+    }
+    assert_eq!((b.inbox[0].0.as_str(), b.inbox[0].1.as_slice()), ("mare.jpg", foto.as_slice()));
+    let aa = a.vault.as_ref().unwrap().address();
+    let c = b.chats.iter().find(|c| c.peer == aa).unwrap();
+    assert!(c.msgs.last().unwrap().text.contains("Allegato: mare.jpg · 9 KB"));
+    // Troppo grande, e SMS: no.
+    assert!(!a.attach("grosso", &vec![0u8; MAX_ATT + 1]));
+    assert!(a.note.contains("512 KB"));
+    a.go("+39333");
+    assert!(!a.attach("x", b"ciao"));
+}
