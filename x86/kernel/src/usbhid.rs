@@ -286,10 +286,11 @@ fn cam<R>(f: impl FnOnce(&mut Hc, &mut crate::uvc::Cam) -> R) -> Option<R> {
 }
 
 /// Ganci della Fotocamera (`haiku_desk::apps::camera::set_sorgente`).
-pub fn cam_on(on: bool) -> bool {
-    cam(|hc, c| if on { c.start(hc) } else { c.stop(hc); false }).unwrap_or(false)
+/// Flusso a `w`×`h` e `fps` fotogrammi; 0 = spento.
+pub fn cam_modo(w: u16, h: u16, fps: u32) -> bool {
+    cam(|hc, c| if w > 0 { c.start(hc, w, h, fps) } else { c.stop(hc); false }).unwrap_or(false)
 }
-pub fn cam_frame() -> Option<(u16, u16, Vec<u32>)> {
+pub fn cam_frame() -> Option<haiku_desk::apps::camera::Fotogramma> {
     if let Some(s) = state() {
         poll(s);
     }

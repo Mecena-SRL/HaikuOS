@@ -7,7 +7,10 @@
 extern crate alloc;
 
 mod draw;
+pub mod avi;
+pub mod dng;
 pub mod formati;
+pub mod immagine;
 #[cfg(test)]
 mod tests;
 pub mod wav;
@@ -179,6 +182,15 @@ pub struct Fotocamera {
     pub vivo: bool,
     /// Rettangolo dell'immagine nell'ultimo disegno (x, y, w, h).
     pub vista: [i32; 4],
+    /// Autoscatto: quando scattare (ms del sistema). Raffica: scatti rimasti e il prossimo.
+    pub attesa: Option<u32>,
+    raffica: (u8, u32),
+    /// Istogramma della luminosità (32 colonne, 0-255) e inclinazione in decimi di grado,
+    /// dati da chi ospita (dal fotogramma e dal sensore di posizione, se c'è).
+    pub istogramma: [u8; 32],
+    pub inclinazione: Option<i32>,
+    /// Nel disegno: i comandi prima di questo indice vanno sotto l'immagine viva, gli altri sopra.
+    pub taglio: usize,
 }
 
 impl Fotocamera {
@@ -189,7 +201,7 @@ impl Fotocamera {
         for (i, v) in idx.iter_mut().enumerate() {
             *v = [Fps, Otturatore, Ei, Nd, Bianco, Look, Tempo, Ev, Fuoco, Formato, Peaking, Falsi, Onda, Zebra, Cornice, Griglia, Livella, Timer, Raffica][i].base();
         }
-        Fotocamera { m: Metrics::default(), modo: Modo::Foto, pro: false, pag: Pagina::Ripresa, cur: 0, lista: None, scheda: 0, nelle_voci: false, voce: 0, imp, cap, posizione: false, idx, ora: 0, rec: None, n: 0, nota: String::new(), eventi: Vec::new(), hits: Vec::new(), dirty: false, vivo: false, vista: [0; 4] }
+        Fotocamera { m: Metrics::default(), modo: Modo::Foto, pro: false, pag: Pagina::Ripresa, cur: 0, lista: None, scheda: 0, nelle_voci: false, voce: 0, imp, cap, posizione: false, idx, ora: 0, rec: None, n: 0, nota: String::new(), eventi: Vec::new(), hits: Vec::new(), dirty: false, vivo: false, vista: [0; 4], attesa: None, raffica: (0, 0), istogramma: [0; 32], inclinazione: None, taglio: 0 }
     }
 
     pub fn big6(&self) -> [Misura; 6] {
@@ -207,6 +219,7 @@ impl Fotocamera {
             Fps => self.imp.riprese(&self.cap).map(|f| if f > self.imp.fps { format!("{f} ×{}", f / self.imp.fps) } else { format!("{f}") }).collect(),
             Ei => core::iter::once("Auto".into()).chain(ISO.iter().filter(|&&i| i >= self.cap.iso.0 && i <= self.cap.iso.1).map(|i| format!("{i}"))).collect(),
             Nd if !self.cap.nd => alloc::vec!["—".into()],
+            Formato if !self.cap.raw => alloc::vec!["JPEG".into()],
             _ => m.fissi().iter().map(|s| String::from(*s)).collect(),
         }
     }
@@ -220,7 +233,7 @@ impl Fotocamera {
     pub fn valore(&self, m: Misura) -> String {
         self.valori(m).get(self.indice(m)).cloned().unwrap_or_default()
     }
-    fn imposta(&mut self, m: Misura, i: usize) {
+    pub fn imposta(&mut self, m: Misura, i: usize) {
         match m {
             Fps => {
                 if let Some(f) = self.imp.riprese(&self.cap).nth(i) {
@@ -243,6 +256,12 @@ impl Fotocamera {
         };
         let tempo = if den > 0 { (10_000 / den).max(1) } else { 0 };
         [tempo, num(self.valore(Ei)), num(self.valore(Bianco)), (self.valore(Fuoco) != "Manuale") as i32]
+    }
+
+    /// Strumenti accesi sull'immagine viva (`immagine::elabora`).
+    pub fn strumenti(&self) -> immagine::Strumenti {
+        let on = |m| self.valore(m) == "Acceso";
+        immagine::Strumenti { zebra: self.valore(Zebra).trim_end_matches('%').parse().unwrap_or(0), peaking: on(Peaking), falsi: on(Falsi), onda: on(Onda) }
     }
 
     /// Otturatore in secondi accanto ai gradi, «= 1/50 s».
@@ -329,7 +348,35 @@ impl Fotocamera {
     pub fn set_now(&mut self, ms: u32) -> bool {
         let prima = self.durata() / 1000;
         self.ora = ms;
+        if let Some(t) = self.attesa {
+            let resto = t.saturating_sub(ms).div_ceil(1000);
+            if resto == 0 {
+                self.attesa = None;
+                self.foto();
+            } else {
+                self.nota = format!("Scatto tra {resto} s");
+            }
+            return true;
+        }
+        if self.raffica.0 > 0 && ms >= self.raffica.1 {
+            let resto = self.raffica.0 - 1;
+            self.foto();
+            self.raffica = (resto, ms + 125);
+            return true;
+        }
         self.rec.is_some() && self.durata() / 1000 != prima
+    }
+
+    /// Una foto ora: il primo scatto della raffica (8 foto, una ogni 125 ms) se è accesa.
+    fn foto(&mut self) {
+        self.n += 1;
+        let ext = ["jpg", "dng", "dng"][self.indice(Formato)];
+        let nome = format!("FOTO_{:04}.{ext}", self.n);
+        self.nota = format!("Salvata {nome}");
+        self.eventi.push(Evento::Foto(nome));
+        if self.raffica.0 == 0 && self.valore(Raffica) == "Acceso" {
+            self.raffica = (7, self.ora + 125);
+        }
     }
     pub fn durata(&self) -> u32 {
         self.rec.map_or(0, |t| self.ora.wrapping_sub(t))
@@ -337,22 +384,25 @@ impl Fotocamera {
 
     /// Scatta (foto) o avvia/ferma la registrazione (video).
     pub fn scatta(&mut self) {
-        self.n += 1;
         match (self.modo, self.rec) {
-            (Modo::Foto, _) => {
-                let ext = ["jpg", "dng", "dng"][self.indice(Formato)];
-                let nome = format!("FOTO_{:04}.{ext}", self.n);
-                self.nota = format!("Salvata {nome}");
-                self.eventi.push(Evento::Foto(nome));
-            }
+            // Autoscatto: il primo tocco conta i secondi, il secondo annulla.
+            (Modo::Foto, _) if self.attesa.take().is_some() => self.nota = "Autoscatto annullato".into(),
+            (Modo::Foto, _) => match self.valore(Timer).trim_end_matches(" s").parse::<u32>() {
+                Ok(s) => {
+                    self.attesa = Some(self.ora + s * 1000);
+                    self.nota = format!("Scatto tra {s} s");
+                }
+                Err(_) => self.foto(),
+            },
             (Modo::Video, None) => {
+                self.n += 1;
                 self.rec = Some(self.ora);
                 self.eventi.push(Evento::Inizio(format!("VIDEO_{:04}.{}", self.n, self.imp.contenitore.estensione())));
             }
             (Modo::Video, Some(_)) => {
                 let d = self.durata();
                 self.rec = None;
-                let nome = format!("VIDEO_{:04}.{}", self.n - 1, self.imp.contenitore.estensione());
+                let nome = format!("VIDEO_{:04}.{}", self.n, self.imp.contenitore.estensione());
                 self.nota = format!("Salvato {nome}");
                 self.eventi.push(Evento::Fine(nome, d));
             }

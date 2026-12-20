@@ -147,6 +147,29 @@ fn main() {
         d.tick(1000);
         d
     };
+    if want("messaggi") {
+        // Messaggi con conversazioni di prova (SMS, Trama, gruppo, carta, adesivo), nelle quattro forme:
+        // `… 240 320` (tasti), `HAIKU_TOUCH=1 … 360 780`, `HAIKU_TOUCH=1 … 960 600`, `… 1280 800`.
+        let c = |id: u32, ch: u8, pin: u8, un: u32, name: &str, peer: &str| format!("C\t{id}\t{ch}\t{pin}\t0\t0\t{}\t{un}\t{name}\t{peer}\t-\t-\t-\t-\t\t0\t0\t\n", (ch == 0) as u8);
+        let m = |mine: u8, t: u32, text: &str| format!("M\t{mine}\t{t}\t1\t{text}\n");
+        let mut t = String::from("S\t0\t12\t1\t1\t5\t0\n");
+        let parts = [
+            c(1, 0, 1, 2, "Giulia", "aa11bb22"), m(0, 1_000_000, "Ci vediamo alle otto?"), m(1, 2, "Sì, prenoto io"),
+            m(0, 3, "\u{5}luogo\u{5}Trattoria da Nino\u{5}via Roma 12, ore 20"),
+            m(0, 4, "\u{5}adesivo\u{5}Bravo\u{5}"), m(1, 5, "\u{5}adesivo\u{5}Grazie\u{5}"),
+            c(2, 1, 0, 0, "Mamma", "+393331112233"), m(0, 1, "Hai mangiato?"), m(1, 2, "Sì, tranquilla"),
+            c(3, 0, 0, 0, "Condominio", "g:77"), m(0, 1, "Marco: assemblea giovedì"),
+        ];
+        t.push_str(&parts.concat());
+        haiku_desk::messaggi_dati::put(t);
+        let mut d = new(10);
+        d.open(AppKind::Messages, None);
+        shot(&mut d, &dir, "messaggi_elenco");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "messaggi_chat");
+        d.overlay = Overlay::None;
+    }
     if want("griglia") {
         let mut d = new(10);
         let id = d.open(AppKind::Griglia, None);
@@ -596,15 +619,40 @@ fn main() {
     }
     if want("webcam") {
         // Una webcam finta (gradiente 640×480): mirino vivo e indicatore del sistema.
-        use haiku_desk::apps::camera::{set_sorgente, Sorgente};
-        fn frame() -> Option<(u16, u16, Vec<u32>)> {
-            Some((640, 480, (0..640 * 480u32).map(|i| 0xFF00_0000 | (i % 640 * 255 / 640) << 16 | (i / 640 * 255 / 480) << 8 | 0x60).collect()))
+        use haiku_desk::apps::camera::{set_sorgente, Fotogramma, Sorgente};
+        fn frame() -> Option<Fotogramma> {
+            let px = (0..640 * 480u32).map(|i| 0xFF00_0000 | (i % 640 * 255 / 640) << 16 | (i / 640 * 255 / 480) << 8 | 0x60).collect();
+            Some(Fotogramma { w: 640, h: 480, px, jpeg: Vec::new() })
         }
-        set_sorgente(Sorgente { accendi: |_| true, frame, fps: |w, _| if w <= 1280 { 30 } else { 0 }, regola: |_| {} });
+        fn archivio(n: &str, d: &[u8]) -> bool {
+            std::fs::write(std::env::temp_dir().join(n), d).is_ok()
+        }
+        set_sorgente(Sorgente { modo: |_, _, _| true, frame, fps: |w, _| if w <= 640 { 30 } else { 0 }, regola: |_| {}, archivio });
         let mut d = new(10);
-        d.open(AppKind::Camera, None);
+        let id = d.open(AppKind::Camera, None);
         d.settle();
         shot(&mut d, &dir, "webcam");
+        use haiku_desk::app::App;
+        use haiku_fotocamera::Misura::*;
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::camera::Camera) };
+        // Pro con griglia, livella, zebra, falsi colori e cornice 2.39: lo scatto e un breve video vanno su disco.
+        c.c.key(0x70);
+        for (m, i) in [(Griglia, 1), (Livella, 1), (Zebra, 1), (Cornice, 1)] {
+            c.c.imposta(m, i);
+        }
+        c.c.inclinazione = Some(32);
+        d.settle();
+        shot(&mut d, &dir, "webcam_pro");
+        c.c.imposta(Falsi, 1);
+        c.c.imposta(Onda, 1);
+        d.settle();
+        shot(&mut d, &dir, "webcam_falsi");
+        c.c.key(32);
+        c.c.key(9);
+        c.c.key(32);
+        d.settle();
+        c.c.key(32);
+        d.settle();
     }
     if want("orologio") {
         use haiku_desk::app::App;

@@ -184,26 +184,32 @@ impl App for Calc {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = cx.th;
         let top = r.y - th.title_h;
-        p.fill(Rect::new(r.x, top, r.w, r.h + th.title_h), rgb(0x2A2A2D));
+        // Carta e luce: carta, tasti come i controlli, operatori in luce, «=» pieno (non l'iPhone).
+        p.fill(Rect::new(r.x, top, r.w, r.h + th.title_h), th.window);
         let disp = Rect::new(r.x + 12, r.y, r.w - 24, r.h / 4);
         let shown = if self.expr.is_empty() { "0".into() } else { self.expr.replace('*', "×").replace('/', "÷") };
         let size = (disp.h / 2).min(44);
         let w = p.text_w(size, &shown);
-        p.text_fit(disp.r() - w.min(disp.w), disp.b() - size * 5 / 4, size, &shown, rgb(0xFFFFFF), disp.w, Weight::Regular);
+        p.text_fit(disp.r() - w.min(disp.w), disp.b() - size * 5 / 4, size, &shown, th.text, disp.w, Weight::Regular);
         let grid = Rect::new(r.x + 8, disp.b() + 8, r.w - 16, r.b() - disp.b() - 16);
         let (cw, ch) = (grid.w / 4, grid.h / 5);
         self.keys.clear();
         for (i, k) in KEYS.iter().enumerate() {
             let kr = Rect::new(grid.x + (i as i32 % 4) * cw, grid.y + (i as i32 / 4) * ch, cw, ch).inset(4);
-            let c = if i % 4 == 3 { rgb(0xD9813B) } else if i < 3 { rgb(0x5A5A5E) } else { rgb(0x3F3F42) };
-            p.rrect(kr, kr.h / 2, c);
+            let (c, fg) = match (*k, i % 4 == 3, i < 3) {
+                ("=", ..) => (th.accent, if th.dark { th.window } else { rgb(0xFFFFFF) }),
+                (_, true, _) => (th.sel_soft, th.accent),
+                (_, _, true) => (th.control_hi, th.text),
+                _ => (th.control, th.text),
+            };
+            p.rrect(kr, 10, c);
             let label = match *k {
                 "*" => "×",
                 "/" => "÷",
                 "-" => "−",
                 k => k,
             };
-            p.text_center(kr, th.fs_title, label, rgb(0xFFFFFF), Weight::Medium);
+            p.text_center(kr, th.fs_title, label, fg, Weight::Medium);
             self.keys.push((kr, k));
         }
     }

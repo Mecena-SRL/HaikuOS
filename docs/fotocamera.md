@@ -120,8 +120,8 @@ aggiusta le altre (`Impostazioni::aggiusta`: prima il contenitore, poi i codec, 
 
 | Scelta | Valori |
 |---|---|
-| Contenitore | MP4, MOV, MXF, MKV, HKV (il nostro) |
-| Codec video | H.264, H.265, ProRes LT/422/HQ/4444, DNxHR HQ, **AV1**, **APV**, **FFV1**, HKV |
+| Contenitore | MP4, MOV, MXF, MKV, AVI (MJPEG, scritto da noi), HKV (il nostro) |
+| Codec video | H.264, H.265, ProRes LT/422/HQ/4444, DNxHR HQ, **AV1**, **APV**, **FFV1**, HKV, MJPEG |
 | Profondità | 8, 10, 12 bit secondo il codec |
 | Risoluzione | 1280×720, 1920×1080, 3840×2160, 4096×2160 |
 | Fotogrammi del progetto | 24, 25, 30, 50, 60 |
@@ -137,7 +137,7 @@ DNxHR, ProRes, FFV1 con PCM; MKV = H.264, H.265, AV1, APV, FFV1 con tutto l'audi
 10-12 bit intra), **FFV1** (senza perdite, per l'archivio, standard IETF). Per il RAW in video, più avanti, CinemaDNG (specifica aperta).
 ProRes e DNxHR sono chiusi ma documentati: si scrivono solo dove l'hardware o una licenza lo permettono.
 
-**Stato vero:** il programma oggi scrive da solo solo WAV (`wav.rs`, 16/24/32 bit) e HKV; H.264/H.265/AV1 arrivano dai codificatori
+**Stato vero:** il programma oggi scrive da solo WAV (`wav.rs`, 16/24/32 bit), AVI con MJPEG (`avi.rs`, provato con ffmpeg), JPEG con EXIF (`prisma::jpeg::with_exif`), DNG (`dng.rs`, provato con LibRaw) e HKV; H.264/H.265/AV1 arrivano dai codificatori
 dell'hardware (telefoni, GPU) attraverso i driver, gli altri sono pronti nelle scelte. Nella scrivania (`desk/src/apps/camera.rs`)
 il sensore è finto: foto e video diventano file in Immagini › Fotocamera e Foto li vede subito. Stima dello spazio: `bitrate`, `minuti`.
 
@@ -145,9 +145,10 @@ il sensore è finto: foto e video diventano file in Immagini › Fotocamera e Fo
 
 1. `camera/` con `Sensore` e il sensore finto; `apps/fotocameracore` con Foto/Video/Pro/timer/raffica; involucro nella scrivania e nel telefono, prove in QEMU.
 2. ~~Bit `CAMERA`, indicatore di sistema~~ fatto: `Caps::CAMERA` (bit 8, «usare la fotocamera» in Privacy) e la pillola «● Fotocamera accesa» che la scrivania disegna sopra tutto finché il flusso è acceso (`apps::camera::accesa`; anteprima `preview 1280 800 DIR webcam`). Mancano interruttore generale e diario.
-3. Scrittura EXIF nel JPEG e DNG; «Fotocamera» come raccolta in Foto.
+3. ~~Scrittura EXIF nel JPEG e DNG~~ fatto: con la webcam lo scatto è un JPEG con EXIF (marca, modello, data, tempo, ISO) in `Pictures` della casa (`kfs::photo_write`) e in Foto (`importa::import_photo`); DNG pronto per i sensori Bayer (`Capacita::raw`: RAW si offre solo lì).
 4. ~~`xhci` isocroni e driver UVC: la prima fotocamera vera sul PC~~ fatto (mirino vivo; lo scatto salva il fotogramma vero in Immagini › Fotocamera, i video restano finti; controlli Pro collegati: `Fotocamera::sensore` → tempo (dal Tempo in Foto, dall'otturatore in gradi in Video), ISO come guadagno nella scala della camera, bianco in kelvin, fuoco automatico o manuale; quello che la webcam non ha si salta).
 5. Sensore del telefono (dopo la scelta della scheda).
-6. Video: oggi solo `hkv` (nostro); scegliere con Ivan un formato comune da scrivere (VP8 in WebM/AVI?) per condividerli.
+6. ~~Video vero~~ fatto con la webcam: AVI MJPEG (i JPEG della camera così come arrivano, ritmo misurato, fino a 192 MB in memoria), su disco e in Foto con la locandina. Poi: H.264/AV1 dai codificatori hardware.
+7. Fatti anche: autoscatto 3/10 s (secondo tocco annulla), raffica di 8 a 125 ms, griglia dei terzi, cornici 2.39/1.85/9:16, livella (con l'inclinazione da chi ospita), istogramma vero, zebra, peaking, falsi colori, forma d'onda (`immagine::elabora`), sigle brevi sotto il mirino (ISO, S, EV, AWB, AF/MF). Anteprima: `preview 1280 800 DIR webcam`.
 
 Dove stanno le cose: `docs/foto.md`, `docs/telefono.md` §5.1, `docs/forme.md`, `docs/apps-connected.md` (periferiche), `docs/app-sandbox.md`.

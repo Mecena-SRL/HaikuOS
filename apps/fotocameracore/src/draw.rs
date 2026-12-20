@@ -64,13 +64,74 @@ impl Fotocamera {
 
     fn scena(&mut self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, h: i32) {
         self.vista = [x, y, w, h];
-        if self.vivo {
-            return;
+        if !self.vivo {
+            rect(o, [x, y, w, h * 46 / 100], 0, CIELO);
+            rect(o, [x, y + h * 46 / 100, w, h * 60 / 100 - h * 46 / 100], 0, SABBIA);
+            rect(o, [x, y + h * 60 / 100, w, h - h * 60 / 100], 0, MARE);
+            dot(o, x + w * 64 / 100, y + h * 28 / 100, (h / 10).max(4), SOLE);
         }
-        rect(o, [x, y, w, h * 46 / 100], 0, CIELO);
-        rect(o, [x, y + h * 46 / 100, w, h * 60 / 100 - h * 46 / 100], 0, SABBIA);
-        rect(o, [x, y + h * 60 / 100, w, h - h * 60 / 100], 0, MARE);
-        dot(o, x + w * 64 / 100, y + h * 28 / 100, (h / 10).max(4), SOLE);
+        self.taglio = o.len();
+        // Sopra l'immagine: cornice, griglia dei terzi, livella, istogramma (in Pro).
+        let k: [i32; 2] = match self.valore(Cornice).as_str() {
+            "2.39" => [239, 100],
+            "1.85" => [185, 100],
+            "9:16" => [9, 16],
+            _ => [w, h],
+        };
+        let (cw, ch) = if w * k[1] > h * k[0] { (h * k[0] / k[1], h) } else { (w, w * k[1] / k[0]) };
+        let (cx, cy) = (x + (w - cw) / 2, y + (h - ch) / 2);
+        if cw < w || ch < h {
+            rect(o, [x, y, w, cy - y], 0, NERO);
+            rect(o, [x, cy + ch, w, y + h - cy - ch], 0, NERO);
+            rect(o, [x, y, cx - x, h], 0, NERO);
+            rect(o, [cx + cw, y, x + w - cx - cw, h], 0, NERO);
+        }
+        if self.valore(Griglia) == "Acceso" {
+            for i in 1..3 {
+                rect(o, [cx + cw * i / 3, cy, 1, ch], 0, BIANCO);
+                rect(o, [cx, cy + ch * i / 3, cw, 1], 0, BIANCO);
+            }
+        }
+        if self.valore(Livella) == "Acceso" {
+            // Dritta = ciano; storta = grigia con i gradi accanto.
+            let a = self.inclinazione.unwrap_or(0);
+            let c = if a.abs() <= 5 { CIANO } else { GRIGIO };
+            let (lx, ly, lw) = (cx + cw / 2, cy + ch / 2, cw / 6);
+            rect(o, [lx - lw - 10, ly - 1, lw, 2], 0, c);
+            rect(o, [lx + 10, ly - 1, lw, 2], 0, c);
+            dot(o, lx, ly, 3, c);
+            if a.abs() > 5 {
+                let fs = self.m.fs.max(8);
+                line(o, lx + lw + 16, ly - fs / 2, fs as u8, BIANCO, MONO, u16::MAX, &format!("{},{}°", a / 10, (a % 10).abs()));
+            }
+        }
+        if self.pro && self.istogramma.iter().any(|&v| v > 0) {
+            let (bw, bh) = (32 * 3 + 8, 44);
+            let (hx, hy) = (cx + cw - bw - 8, cy + 8);
+            rect(o, [hx, hy, bw, bh], 6, SCURO);
+            for (i, &v) in self.istogramma.iter().enumerate() {
+                let t = v as i32 * (bh - 8) / 255;
+                rect(o, [hx + 4 + i as i32 * 3, hy + bh - 4 - t, 3, t], 0, BIANCO);
+            }
+        }
+    }
+
+    /// Una misura in poche lettere, come sotto il mirino delle Sony: «ISO 400», «1/60», «AWB».
+    fn breve(&self, m: Misura) -> String {
+        let v = self.valore(m);
+        let auto = v == "Auto";
+        match m {
+            Fps => v + "p",
+            Ei => format!("{} {v}", if self.modo == Modo::Video { "EI" } else { "ISO" }),
+            Bianco if auto => "AWB".into(),
+            Bianco => format!("WB {v}"),
+            Tempo | Otturatore if auto => "S auto".into(),
+            Ev => format!("EV {v}"),
+            Fuoco => ["AF", "AF-C", "MF"][self.indice(Fuoco).min(2)].into(),
+            Nd if v == "Spento" => "ND –".into(),
+            Nd => format!("ND {v}"),
+            _ => v,
+        }
     }
 
     fn otturatore(&mut self, o: &mut Vec<u8>, cx: i32, cy: i32, r: i32) {
@@ -119,14 +180,7 @@ impl Fotocamera {
         let quattro = self.big6();
         let mut x = fs;
         for m in [quattro[0], quattro[1], quattro[2], quattro[4]] {
-            let mut s = self.valore(m);
-            if m == Fps {
-                s += "p";
-            } else if m == Ei {
-                s = format!("{} {s}", if self.modo == Modo::Video { "EI" } else { "ISO" });
-            } else if m == Bianco {
-                s = format!("WB {s}");
-            }
+            let s = self.breve(m);
             line(o, x, y + (bar - fs) / 2, fs as u8, BIANCO, MONO, u16::MAX, &s);
             x += (s.chars().count() as i32 + 2) * self.m.adv64.max(fs * 40) / 64;
         }
@@ -143,6 +197,11 @@ impl Fotocamera {
         self.otturatore(o, vw + col / 2, h / 2, (col / 2 - 6).min(30));
         match self.pag {
             Pagina::Big6 => self.tessere(o, 0, bar, vw, h - bar, 3, &self.big6(), fs * 2),
+            // Su uno schermo stretto il Fn va su tre colonne, così nomi e valori si leggono interi.
+            Pagina::Fn if vw < fs * 36 => {
+                let fh = (fs * 13).min(h - bar);
+                self.tessere(o, 0, h - fh, vw, fh, 3, &self.fn12(), fs);
+            }
             Pagina::Fn => {
                 let fh = fs * 7;
                 self.tessere(o, 0, h - fh, vw, fh, 6, &self.fn12(), fs);
@@ -223,7 +282,8 @@ impl Fotocamera {
             Lista::Misura(m) => (String::from(m.nome()), self.valori(m)),
             Lista::Voce(v) => (v.nome().into(), self.opzioni(v)),
         };
-        let lw = (vw * 2 / 5).max(fs * 14);
+        // Stretto: l'elenco prende tutta la larghezza (niente voci tagliate sotto).
+        let lw = if vw < fs * 30 { vw } else { (vw * 2 / 5).max(fs * 14) };
         let x = vw - lw;
         rect(o, [x, top, lw, h - top], 0, SCURO);
         label(o, x + 10, top + 6, 0, (fs - 3).max(7) as u8, GRIGIO, 1, &nome);
@@ -243,11 +303,14 @@ impl Fotocamera {
     /// MENU: schede a sinistra, voci col valore a destra.
     fn menu_av(&mut self, o: &mut Vec<u8>, w: i32, h: i32, fs: i32) {
         rect(o, [0, 0, w, h], 0, SCURO);
-        let sw = fs * 11;
+        // Stretto: schede più strette e valore sotto il nome della voce.
+        let stretto = w < fs * 34;
+        let sw = if stretto { fs * 7 } else { fs * 11 };
         rect(o, [0, 0, sw, h], 0, NERO);
         label(o, 12, fs / 2, 0, (fs - 3) as u8, BIANCO, 1, "‹ MENU");
         self.hit([0, 0, sw, fs * 2], 0x6D);
         let rh = fs * 2 + 4;
+        let vh = if stretto { fs * 3 + 6 } else { rh };
         for (i, t) in SCHEDE.iter().enumerate() {
             let y = fs * 2 + i as i32 * rh;
             if i == self.scheda {
@@ -259,18 +322,23 @@ impl Fotocamera {
         let x = sw;
         label(o, x + 14, fs / 2, 0, (fs - 3) as u8, GRIGIO, 1, SCHEDE[self.scheda]);
         for (i, &v) in voci(self.scheda).iter().enumerate() {
-            let y = fs * 2 + i as i32 * rh;
+            let y = fs * 2 + i as i32 * vh;
             let on = self.nelle_voci && i == self.voce;
-            rect(o, [x, y, w - x, rh], 0, if on { CASELLA } else { SCURO });
+            rect(o, [x, y, w - x, vh], 0, if on { CASELLA } else { SCURO });
             if on {
-                rect(o, [x, y, 3, rh], 0, CIANO);
+                rect(o, [x, y, 3, vh], 0, CIANO);
             }
-            label(o, x + 14, y + (rh - fs) / 2, 0, fs as u8, BIANCO, 0, v.nome());
-            line(o, w - fs * 14, y + (rh - fs) / 2, fs as u8, BIANCO, MONO, u16::MAX, &self.valore_voce(v));
-            rect(o, [x, y + rh - 1, w - x, 1], 0, CASELLA);
-            self.hit([x, y, w - x, rh], 0x4000 | i as u32);
+            if stretto {
+                label(o, x + 10, y + 4, 0, (fs - 3).max(7) as u8, GRIGIO, 0, v.nome());
+                line(o, x + 10, y + fs + 6, fs as u8, BIANCO, MONO, u16::MAX, &self.valore_voce(v));
+            } else {
+                label(o, x + 14, y + (rh - fs) / 2, 0, fs as u8, BIANCO, 0, v.nome());
+                line(o, w - fs * 14, y + (rh - fs) / 2, fs as u8, BIANCO, MONO, u16::MAX, &self.valore_voce(v));
+            }
+            rect(o, [x, y + vh - 1, w - x, 1], 0, CASELLA);
+            self.hit([x, y, w - x, vh], 0x4000 | i as u32);
         }
-        let y = fs * 3 + voci(self.scheda).len() as i32 * rh;
+        let y = fs * 3 + voci(self.scheda).len() as i32 * vh;
         if self.scheda == 0 {
             let s = format!("≈ {} Mbit/s · {} min in 64 GB", self.imp.bitrate() / 1_000_000, self.imp.minuti(64 << 30));
             label(o, x + 14, y, 0, (fs - 2) as u8, GRIGIO, 4, &s);
