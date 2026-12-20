@@ -368,11 +368,11 @@ impl Messaggi {
     /// ognuno cifrato; nella chat resta una riga col nome. Falso (e una nota) se non si può.
     pub fn attach(&mut self, name: &str, data: &[u8]) -> bool {
         let Some(c) = self.sel.and_then(|id| self.chat(id)) else { return false };
-        let (id, peer, chan, group) = (c.id, c.peer.clone(), c.chan, !c.members.is_empty());
+        let (id, peer, chan) = (c.id, c.peer.clone(), c.chan);
+        // In un gruppo il file va a ciascun membro (lo ricevono nella chat con te).
+        let to: Vec<String> = if c.members.is_empty() { vec![peer.clone()] } else { c.members.clone() };
         let why = if chan != Chan::Trama {
             "Gli SMS non portano allegati: usa Trama"
-        } else if group {
-            "Negli allegati ai gruppi non ancora: scrivi a una persona"
         } else if data.is_empty() || data.len() > MAX_ATT {
             "Allegato troppo grande (al massimo 512 KB)"
         } else {
@@ -390,8 +390,9 @@ impl Messaggi {
         let mut wires = Vec::new();
         for (i, part) in data.chunks(CHUNK).enumerate() {
             let body = format!("{ATAG}{fid}{ATAG}{i}{ATAG}{total}{ATAG}{}{ATAG}{}", name.replace(ATAG, " "), cifra::hex(part));
-            match self.vault.as_mut().and_then(|v| v.seal(&peer, &body)) {
-                Some(w) => wires.push(w),
+            let sealed: Option<Vec<(String, String)>> = to.iter().map(|t| self.vault.as_mut().and_then(|v| v.seal(t, &body)).map(|w| (t.clone(), w))).collect();
+            match sealed {
+                Some(w) => wires.extend(w),
                 None => {
                     self.note = "Trama: mancano le chiavi, allegato non spedito".into();
                     return false;
@@ -402,8 +403,8 @@ impl Messaggi {
         if let Some(c) = self.chat_mut(id) {
             c.msgs.push(Msg { mine: true, text: label, t: now, seen: false });
         }
-        for w in wires {
-            self.out.push((chan, peer.clone(), w));
+        for (t, w) in wires {
+            self.out.push((chan, t, w));
         }
         self.refresh();
         true
