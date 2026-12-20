@@ -176,6 +176,14 @@ fn main() {
         d.key(Key::Char('+'), Mods::CMD);
         d.key(Key::Char('+'), Mods::CMD);
         shot(&mut d, &dir, "lente");
+        d.key(Key::Char('-'), Mods::CMD);
+        d.key(Key::Char('-'), Mods::CMD);
+        d.menu_action(935);
+        d.key(Key::Char('/'), Mods::CMD);
+        let r = d.menu_rect_of(4);
+        d.pointer(r.x + 30, r.cy());
+        d.tick(9_000);
+        shot(&mut d, &dir, "lettore");
     }
     if want("messaggi") {
         // Messaggi con conversazioni di prova (SMS, Trama, gruppo, carta, adesivo), nelle quattro forme:

@@ -265,6 +265,8 @@ pub struct Config {
     pub pw_online: bool,
     /// Contrasto alto (manuale §10: 7:1): testo secondario e bordi più scuri, barre di carta piena.
     pub contrasto: bool,
+    /// Lettore di schermo (Super+Ctrl+Invio, come l'Assistente vocale): dice cosa ha il fuoco.
+    pub lettore: bool,
     /// Silenzio a orario: 0 spento, 1 dalle 22 alle 7, 2 dalle 21 alle 8, 3 dalle 23 alle 6.
     pub quiet: u32,
 }
@@ -483,6 +485,7 @@ impl Config {
             barra: false,
             pw_online: false,
             contrasto: false,
+            lettore: false,
             quiet: 0,
         }
     }
@@ -640,7 +643,7 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space search_preview forma left_hand barra quiet pw_online contrasto);
+    dynamic_spaces hot_corner full_space search_preview forma left_hand barra quiet pw_online contrasto lettore);
 
 #[cfg(test)]
 mod quiet_tests {

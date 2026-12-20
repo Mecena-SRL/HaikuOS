@@ -360,6 +360,8 @@ pub struct Desk {
     /// Carta quieta: avvisi «del resto» trattenuti fino al prossimo appuntamento (9, 16, 19), l'ora
     /// dell'ultimo appuntamento consegnato, e le raffiche per app (app, inizio, quanti).
     held: u32,
+    /// Lettore di schermo: l'ultima frase detta (anche come sottotitolo in fondo).
+    pub detto: String,
     /// Diario della scrivania (Ctrl+Z senza fogli davanti): passi annullabili, l'ultimo in fondo.
     diario: Vec<(Passo, &'static str)>,
     appt: u32,
@@ -546,6 +548,7 @@ impl Desk {
             clip: String::new(),
             tray: Vec::new(),
             held: 0,
+            detto: String::new(),
             diario: Vec::new(),
             appt: 0,
             burst: Vec::new(),
@@ -909,6 +912,11 @@ impl Desk {
             self.mru.retain(|&x| x != id);
             self.scene_ok = false;
         }
+    }
+
+    /// Riga `i` del menu aperto, per le prove.
+    pub fn menu_rect_of(&mut self, i: usize) -> Rect {
+        self.menu_rows().into_iter().find(|t| t.1 == i).map_or(Rect::default(), |t| t.0)
     }
 
     /// Titoli dei biglietti visibili, per le prove.
@@ -1301,6 +1309,41 @@ impl Desk {
         self.held = 0;
         self.toasts.push((Notif { app: AppKind::Settings, title: t, body: crate::lang::tr("Avvisi e calendario · Super N").into(), at: self.now }, self.now));
         self.scene_ok = false;
+    }
+
+    /// Cosa direbbe il lettore di schermo ora: la voce di menu indicata (nome, spiegazione, tasto),
+    /// la scelta dell'Indice o di Cerca, l'app di Alt+Tab, oppure il foglio davanti.
+    pub fn focus_text(&mut self) -> String {
+        let tr = crate::lang::tr;
+        match self.overlay {
+            Overlay::Context | Overlay::Menu(_) => {
+                let (mx, my) = (self.mx, self.my);
+                let Some(i) = self.menu_rows().into_iter().find(|(r, _)| r.contains(mx, my)).map(|t| t.1) else { return tr("Menu").into() };
+                let it = &self.menu_items[i];
+                let mut t = it.label.trim_end_matches('…').to_string();
+                for x in [it.hint(), tr(it.key)] {
+                    if !x.is_empty() {
+                        t = format!("{t}. {x}");
+                    }
+                }
+                if !it.enabled {
+                    t = format!("{t}. {}", tr("Non disponibile"));
+                }
+                t
+            }
+            Overlay::Launcher | Overlay::Spotlight => {
+                let v = if self.overlay == Overlay::Launcher { self.indice_items() } else { self.search_results() };
+                v.get(self.search_sel).map_or_else(|| tr("Indice").into(), |h| format!("{}. {}", h.1, h.2))
+            }
+            Overlay::Switcher => self.switch_apps().get(self.switch_sel).map_or(String::new(), |a| a.name().into()),
+            Overlay::Lock => tr("Schermata di blocco. Invio per entrare").into(),
+            Overlay::Control => tr("Pannello rapido").into(),
+            Overlay::Notifications => format!("{}. {}", tr("Avvisi e calendario"), self.ritagli().join(". ")),
+            _ => match self.top_index() {
+                Some(i) => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
+                None => format!("{}. {}", tr("Scrivania"), self.space_name(self.space)),
+            },
+        }
     }
 
     /// Ritagli del Foglio del giorno: prossima sveglia o timer, cosa suona, avvisi in attesa.
@@ -1785,6 +1828,13 @@ impl Desk {
         busy |= !self.bounce.is_empty();
         let before = self.toasts.len();
         self.deliver_held();
+        if self.cfg.lettore {
+            let t = self.focus_text();
+            if t != self.detto {
+                self.detto = t;
+                self.scene_ok = false;
+            }
+        }
         self.toasts.retain(|t| now.wrapping_sub(t.1) < 9000);
         // Fino a un secondo: anche con fotogrammi lenti uno intero cade a scivolata finita.
         busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 1000 || now.wrapping_sub(t.1) > 8600);
@@ -3233,6 +3283,7 @@ impl Desk {
             Key::Char('+') | Key::Char('=') if m.sup && !m.ctrl => return self.menu_action(948),
             Key::Char('-') if m.sup && !m.ctrl => return self.menu_action(949),
             Key::Char('c') if m.sup && m.alt && !m.ctrl => return self.menu_action(934),
+            Key::Enter if m.sup && m.ctrl => return self.menu_action(935),
             Key::Char(c @ '1'..='9') if sup => {
                 if let Some(&a) = self.pinned.get(c as usize - '1' as usize) {
                     self.dock_click(DockItem::App(a));
@@ -3459,6 +3510,7 @@ impl Desk {
                 MenuItem::new("Vassoio degli appunti", "Super V", 932).sym(Sym::Paste),
                 MenuItem::new("Foglio dei tasti", "Super /", 938).sym(Sym::Info),
                 MenuItem::new("Contrasto alto", "Super Alt C", 934).sym(Sym::Sun),
+                MenuItem::new("Lettore di schermo", "Super Ctrl Invio", 935).sym(Sym::Volume),
                 MenuItem::new("Lente: avvicina", "Super +", 948).sym(Sym::Plus),
                 MenuItem::new("Lente: allontana", "Super -", 949).sym(Sym::Minus),
                 MenuItem::sep(),
@@ -3931,6 +3983,11 @@ impl Desk {
                 self.open(AppKind::Files, None);
             }
             938 => self.keys_sheet(),
+            935 => {
+                self.cfg.lettore = !self.cfg.lettore;
+                self.detto.clear();
+                self.scene_ok = false;
+            }
             934 => {
                 self.segna(Passo::Scelte(self.cfg, self.focus_mode), "Contrasto alto");
                 self.cfg.contrasto = !self.cfg.contrasto;
@@ -4965,6 +5022,7 @@ impl Desk {
         }
         self.paint_closed(p);
         self.paint_toasts(p);
+        self.paint_lettore(p);
         match self.overlay {
             Overlay::Menu(_) | Overlay::Context => self.paint_menu(p),
             Overlay::Spotlight => self.paint_spotlight(p),
@@ -6214,6 +6272,19 @@ impl Desk {
         let rit = self.ritagli().join(" · ");
         p.text_fit(ev.x + 12, ev.y + 11 + th.fs_small + 2, th.fs_small, &rit, th.text2, ev.w - 24, Weight::Regular);
         p.opacity = old;
+    }
+
+    /// Sottotitolo del lettore di schermo: la frase detta, in fondo sopra l'Orizzonte.
+    fn paint_lettore(&mut self, p: &mut Painter) {
+        if !self.cfg.lettore || self.detto.is_empty() {
+            return;
+        }
+        let th = self.th;
+        let h = th.fs * 2 + 8;
+        let w = (p.text_w(th.fs, &self.detto) * 11 / 10 + 40).min(self.w - 32);
+        let r = Rect::new((self.w - w) / 2, self.h - self.horizon_h() - h - 12, w, h);
+        p.rrect(r, 10, th.text);
+        p.text_fit(r.x + 16, r.y + (h - th.fs * 5 / 4) / 2, th.fs, &self.detto, th.window, w - 32, Weight::Medium);
     }
 
     fn paint_toasts(&mut self, p: &mut Painter) {

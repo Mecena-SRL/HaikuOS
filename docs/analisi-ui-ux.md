@@ -45,7 +45,7 @@ Confronto con le scorciatoie che una persona si aspetta da Windows, KDE e GNOME:
 | F11 | Trascina un file su un'app | tutti | solo sul Cestino | su una tessera, una linguetta o un foglio: apre con quell'app |
 | F15 | Appunti condivisi | ovvio ovunque | Testo e Documenti avevano appunti propri: copiare lì e incollare nel Terminale non andava | un appunto solo per tutte le app |
 | F12 | Diario annullabile della scrivania | (nessuno) | Annulla solo dentro File | Ctrl+Z senza fogli davanti, o «Annulla «…»» nel menu della scrivania: Cestino (anche Canc), nuova cartella, contrasto, Luce di sera, Silenzio |
-| F13 | Lettore di schermo | Assistente vocale, Orca | no | fase 8 |
+| F13 | Lettore di schermo | Assistente vocale, Orca | no | Super+Ctrl+Invio: dice cosa ha il fuoco (voce di menu con spiegazione e tasto, scelta dell'Indice, foglio davanti) come sottotitolo; la voce vera (sintesi italiana sull'AC97) è il passo dopo |
 | F14 | Foglio del giorno, ritagli, cartellini | widget | dati finti («12° sereno») | Foglio del giorno in Avvisi (Super+N): prossima sveglia, cosa suona, avvisi in attesa; cartellini più avanti |
 
 ## 4. Priorità
