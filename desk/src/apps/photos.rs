@@ -27,6 +27,16 @@ pub enum Source {
     Cat(Cat),
     /// Un mese (anno × 12 + mese): i «Ricordi» in cima a Foto.
     Month(u32),
+    /// Foto nascoste: stanno solo qui, mai in Foto, Ricordi o Cerca.
+    Hidden,
+}
+
+/// Le tessere dopo `CAT_BASE`: le raccolte e, ultima, Nascoste.
+fn tile(id: Id) -> (Source, &'static str, Sym) {
+    match CATS.get(id - CAT_BASE) {
+        Some(&c) => (Source::Cat(c), c.name(), c.sym()),
+        None => (Source::Hidden, "Nascoste", Sym::Eye),
+    }
 }
 
 /// Le raccolte automatiche stanno tra gli album con numeri che non sono file.
@@ -61,6 +71,13 @@ pub struct Photos {
     chips: Vec<(Rect, Option<Cat>)>,
     strip: Vec<(Id, Rect)>,
     memos: Vec<u32>,
+    /// Foto nascoste, e per ogni foto con ritocchi o nascosta il percorso, per ritrovarla dopo la chiusura
+    /// (`keep`/`restore`, su una riga): record divisi da «|»: `r;percorso;rot;esp;con;sat;cal;filtro` e `h;percorso`.
+    hidden: Vec<Id>,
+    names: Vec<(Id, String)>,
+    pending: Vec<String>,
+    /// Dove è iniziato il dito o il clic, per i gesti nel visore.
+    press: Option<(i32, i32)>,
     pub editing: bool,
     pub slideshow: Option<u32>,
     prev_slide: Option<(Id, u32)>,
@@ -84,15 +101,19 @@ pub struct Photos {
 }
 
 /// Foto e video di una vista, dal più recente.
-fn media(fs: &Fs, src: Source, q: &str, now: u32) -> Vec<Id> {
+fn media(fs: &Fs, src: Source, q: &str, now: u32, hide: &[Id]) -> Vec<Id> {
     let m = |k: &Kind| matches!(k, Kind::Image { .. } | Kind::Video { .. });
     let mut v: Vec<Id> = match src {
         Source::Album(d) => fs.children(d).into_iter().filter(|&i| m(&fs.node(i).kind)).collect(),
         Source::Favorites => fs.all_of(fs.home, m).into_iter().filter(|&i| fs.node(i).fav).collect(),
         Source::Cat(c) => fs.all_of(fs.home, m).into_iter().filter(|&i| fotocat::is_in(c, fs, i, now)).collect(),
         Source::Month(k) => fs.all_of(fs.home, m).into_iter().filter(|&i| month_key(fs, i) == k).collect(),
+        Source::Hidden => fs.all_of(fs.home, m).into_iter().filter(|i| hide.contains(i)).collect(),
         _ => fs.all_of(fs.home, m),
     };
+    if src != Source::Hidden && !hide.is_empty() {
+        v.retain(|i| !hide.contains(i));
+    }
     if !q.is_empty() {
         v.retain(|&i| fotocat::matches(fs, i, q, now));
     }
@@ -146,6 +167,10 @@ impl Photos {
             chips: Vec::new(),
             strip: Vec::new(),
             memos: Vec::new(),
+            hidden: Vec::new(),
+            names: Vec::new(),
+            pending: Vec::new(),
+            press: None,
             editing: false,
             slideshow: None,
             prev_slide: None,
@@ -166,12 +191,15 @@ impl Photos {
     }
 
     pub fn photos(&self, fs: &Fs) -> Vec<Id> {
-        media(fs, self.src, &self.query, self.now)
+        media(fs, self.src, &self.query, self.now, &self.hidden)
     }
 
     /// Raccolte automatiche non vuote (numeri da `CAT_BASE`), poi gli album: Immagini e le sue cartelle.
     fn albums(&self, fs: &Fs) -> (Vec<Id>, usize) {
-        let mut v: Vec<Id> = (0..CATS.len()).filter(|&k| !media(fs, Source::Cat(CATS[k]), "", self.now).is_empty()).map(|k| CAT_BASE + k).collect();
+        let mut v: Vec<Id> = (0..CATS.len()).filter(|&k| !media(fs, Source::Cat(CATS[k]), "", self.now, &self.hidden).is_empty()).map(|k| CAT_BASE + k).collect();
+        if !media(fs, Source::Hidden, "", self.now, &self.hidden).is_empty() {
+            v.push(CAT_BASE + CATS.len());
+        }
         let n = v.len();
         v.push(fs.pictures);
         v.extend(fs.children(fs.pictures).into_iter().filter(|&c| fs.node(c).is_dir()));
@@ -223,7 +251,7 @@ impl Photos {
     /// Un clic (o Invio) apre la foto, o l'album nella vista Album, come GNOME.
     fn pick(&mut self, cx: &mut Ctx, id: Id) {
         if id >= CAT_BASE {
-            self.go(Source::Cat(CATS[id - CAT_BASE]));
+            self.go(tile(id).0);
         } else if id >= MEM_BASE {
             let k = self.memos.get(id - MEM_BASE).copied().unwrap_or(0);
             self.go(Source::Month(k));
@@ -256,7 +284,7 @@ impl Photos {
                 self.query.clear();
             } else if matches!(self.src, Source::Month(_)) {
                 self.go(Source::Library);
-            } else if matches!(self.src, Source::Album(_) | Source::Cat(_)) {
+            } else if matches!(self.src, Source::Album(_) | Source::Cat(_) | Source::Hidden) {
                 self.go(Source::Albums);
             } else {
                 return false;
@@ -288,6 +316,48 @@ impl Photos {
             cx.fs.restore(id);
             (self.open, self.toast) = (Some(id), None);
         }
+    }
+
+    /// Ritrova le foto dei ritocchi salvati e tiene i percorsi di quelle di oggi (per `keep`).
+    fn sync(&mut self, fs: &Fs) {
+        for l in core::mem::take(&mut self.pending) {
+            let mut w = l.split(';');
+            let (kind, Some(path)) = (w.next(), w.next()) else { continue };
+            let Some(id) = fs.resolve(fs.home, path) else { continue };
+            let v: Vec<i32> = w.filter_map(|x| x.parse().ok()).collect();
+            match (kind, v.len()) {
+                (Some("r"), 6) => self.saved.push((id, [v[0], v[1], v[2], v[3], v[4], v[5]])),
+                (Some("h"), 0) => self.hidden.push(id),
+                _ => {}
+            }
+        }
+        self.store();
+        let ids: Vec<Id> = self.saved.iter().map(|s| s.0).chain(self.hidden.iter().copied()).collect();
+        self.names.retain(|n| ids.contains(&n.0));
+        for id in ids {
+            if fs.exists(id) && !self.names.iter().any(|n| n.0 == id) {
+                self.names.push((id, fs.path(id)));
+            }
+        }
+    }
+
+    /// Nascondi (o, in Nascoste, mostra di nuovo): la foto esce dalla vista e si passa alla seguente.
+    fn hide(&mut self, cx: &mut Ctx) {
+        let Some(id) = self.open else { return };
+        let list = self.photos(cx.fs);
+        let k = list.iter().position(|&x| x == id).unwrap_or(0);
+        let msg = if self.src == Source::Hidden {
+            self.hidden.retain(|&h| h != id);
+            "di nuovo in Foto"
+        } else {
+            self.hidden.push(id);
+            "in Album › Nascoste"
+        };
+        self.toast = Some((format!("«{}» {}", cx.fs.label(id), msg), cx.now_ms));
+        self.store();
+        self.open = list.get(k + 1).or(list.get(k.wrapping_sub(1))).copied().filter(|&n| n != id);
+        self.load();
+        (self.prev_slide, self.slideshow) = (None, None);
     }
 
     fn slides(&mut self, cx: &mut Ctx) {
@@ -332,7 +402,7 @@ impl Photos {
                 let mut x = sf.r() + 14;
                 let on = |s: Source| self.src == s;
                 let mut chips: Vec<(String, Option<Cat>)> = vec![(String::from(say("Tutte", "All")), None)];
-                chips.extend(CATS.iter().filter(|&&c| !media(cx.fs, Source::Cat(c), "", self.now).is_empty()).map(|&c| (String::from(c.name()), Some(c))));
+                chips.extend(CATS.iter().filter(|&&c| !media(cx.fs, Source::Cat(c), "", self.now, &self.hidden).is_empty()).map(|&c| (String::from(c.name()), Some(c))));
                 for (name, c) in chips {
                     let w = p.text_w(th.fs_small, &name) + 22;
                     let cr = Rect::new(x, r.y + 12, w, 26);
@@ -380,9 +450,9 @@ impl Photos {
                 let cell = Rect::new(r.x + pad + col * (cw + gap), y, cw, cw);
                 if cell.b() + below > r.y && cell.y < r.b() {
                     let (v, name) = if id >= CAT_BASE {
-                        (media(cx.fs, Source::Cat(CATS[id - CAT_BASE]), "", self.now), String::from(CATS[id - CAT_BASE].name()))
+                        (media(cx.fs, tile(id).0, "", self.now, &self.hidden), String::from(tile(id).1))
                     } else {
-                        (media(cx.fs, Source::Album(id), "", self.now), cx.fs.display_name(id))
+                        (media(cx.fs, Source::Album(id), "", self.now, &self.hidden), cx.fs.display_name(id))
                     };
                     match v.first() {
                         Some(&c) => crop(cx, p, c, cell, 10),
@@ -393,7 +463,7 @@ impl Photos {
                     }
                     if id >= CAT_BASE {
                         p.circle(cell.x + 22, cell.y + 22, 14, rgba(0, 120));
-                        draw_sym(p, cx.icons, CATS[id - CAT_BASE].sym(), Rect::new(cell.x + 14, cell.y + 14, 16, 16), rgb(0xFFFFFF));
+                        draw_sym(p, cx.icons, tile(id).2, Rect::new(cell.x + 14, cell.y + 14, 16, 16), rgb(0xFFFFFF));
                     }
                     p.text_fit(cell.x, cell.b() + 8, th.fs, &name, th.text, cw, Weight::Medium);
                     p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &format!("{} {}", v.len(), if id == CAT_BASE + 1 { "video" } else { say("foto", "photos") }), th.text2);
@@ -672,7 +742,7 @@ impl Photos {
         let s = self.src;
         vec![
             MenuItem::new("Foto", "Alt 1", 430).sym(Sym::Photo).on(matches!(s, Source::Library | Source::Cat(_) | Source::Month(_))),
-            MenuItem::new(say("Album", "Albums"), "Alt 2", 431).sym(Sym::Folder).on(matches!(s, Source::Albums | Source::Album(_))),
+            MenuItem::new(say("Album", "Albums"), "Alt 2", 431).sym(Sym::Folder).on(matches!(s, Source::Albums | Source::Album(_) | Source::Hidden)),
             MenuItem::new("Preferiti", "Alt 3", 432).sym(Sym::Heart).on(s == Source::Favorites),
         ]
     }
@@ -687,6 +757,7 @@ impl Photos {
             MenuItem::new("Regola", "", 402).sym(Sym::Sliders).on(self.editing).enabled(v),
             MenuItem::new("Proprietà", "F9", 412).sym(Sym::Info).on(self.info).enabled(v),
             MenuItem::new("Presentazione", "F5", 403).sym(Sym::Slideshow).on(self.slideshow.is_some()),
+            MenuItem::new(if self.src == Source::Hidden { "Mostra di nuovo" } else { "Nascondi" }, "", 407).sym(Sym::Eye).enabled(v),
             MenuItem::sep(),
             MenuItem::new("Sposta nel Cestino", "Canc", 405).sym(Sym::Trash).enabled(v),
         ]
@@ -695,6 +766,7 @@ impl Photos {
     /// Per i test: apre una foto nel visore.
     pub fn show(&mut self, id: Id) {
         self.open = Some(id);
+        self.load();
     }
 }
 
@@ -761,6 +833,7 @@ impl App for Photos {
             (_, Source::Albums) => say("Album", "Albums").into(),
             (_, Source::Favorites) => "Preferiti".into(),
             (_, Source::Cat(c)) => c.name().into(),
+            (_, Source::Hidden) => "Nascoste".into(),
             (_, Source::Month(k)) => format!("{} {}", MONTHS_LONG[(k % 12) as usize], k / 12),
             _ => "Foto".into(),
         }
@@ -781,9 +854,28 @@ impl App for Photos {
     fn status(&self) -> Option<&str> {
         Some(&self.stat)
     }
+    fn restore(&mut self, saved: &str) {
+        self.pending = saved.split('|').map(String::from).collect();
+    }
+    fn keep(&self) -> Option<String> {
+        let path = |id: Id| self.names.iter().find(|n| n.0 == id).map(|n| n.1.as_str());
+        let mut o = String::new();
+        for (id, r) in &self.saved {
+            if let Some(p) = path(*id) {
+                o += &format!("|r;{};{};{};{};{};{};{}", p, r[0], r[1], r[2], r[3], r[4], r[5]);
+            }
+        }
+        for &id in &self.hidden {
+            if let Some(p) = path(id) {
+                o += &format!("|h;{}", p);
+            }
+        }
+        (!o.is_empty()).then(|| o[1..].into())
+    }
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
+        self.sync(cx.fs);
         let open = self.open.filter(|&i| cx.fs.exists(i) && cx.fs.node(i).parent != cx.fs.trash);
         self.fav = open.is_some_and(|i| cx.fs.node(i).fav);
         match open {
@@ -801,6 +893,7 @@ impl App for Photos {
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
         self.kb = None;
+        self.press = Some((x, y));
         if self.toast_r.contains(x, y) {
             return self.undo(cx);
         }
@@ -848,8 +941,20 @@ impl App for Photos {
         }
     }
 
-    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
-        self.drag_slider = None;
+    /// Gesti nel visore (telefono e tablet, ma vale anche col mouse): scorrere di lato cambia foto, tirare
+    /// giù chiude.
+    fn up(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        let slid = self.drag_slider.take().is_some();
+        let Some((px, py)) = self.press.take() else { return };
+        if self.open.is_none() || slid || self.sheet || self.slideshow.is_some() {
+            return;
+        }
+        let (dx, dy) = (x - px, y - py);
+        if dx.abs() > 60 && dx.abs() > dy.abs() * 2 {
+            self.step(cx.fs, if dx < 0 { 1 } else { -1 });
+        } else if dy > 90 && dy > dx.abs() * 2 {
+            self.back();
+        }
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
@@ -948,6 +1053,7 @@ impl App for Photos {
             402 => (self.editing, self.info) = (!self.editing, false),
             403 => self.slides(cx),
             405 => self.trash(cx),
+            407 => self.hide(cx),
             406 => self.undo(cx),
             410 => self.cell = (self.cell + 30).min(240),
             411 => self.cell = (self.cell - 30).max(60),
