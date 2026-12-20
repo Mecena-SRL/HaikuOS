@@ -603,6 +603,26 @@ fn due_dispositivi_una_persona() {
     deliver(&mut d, &mut [&mut m, &mut bob]);
     assert_eq!(bob.chats.iter().find(|c| c.peer == alice).and_then(|c| c.msgs.last()).map(|m| m.text.as_str()), Some("dal secondo"));
     assert_eq!(last(&m), Some((true, "dal secondo".into())));
+    // Lo storico: un dispositivo collegato dopo riceve gli ultimi messaggi.
+    let mut d2 = person(6);
+    let inv2 = d2.invite().unwrap();
+    assert!(m.link_device(&inv2));
+    deliver(&mut m, &mut [&mut d2, &mut bob]);
+    assert!(d2.accept_link());
+    deliver(&mut d2, &mut [&mut m]);
+    for _ in 0..3 {
+        deliver(&mut m, &mut [&mut d2]);
+    }
+    let texts: Vec<&str> = d2.chats[0].msgs.iter().map(|m| m.text.as_str()).collect();
+    assert!(texts.contains(&"ciao") && texts.contains(&"a tutti e due") && texts.contains(&"dal secondo"), "{texts:?}");
+    // Togliere un dispositivo: Bob lo dimentica e il dispositivo si scollega.
+    let d2_addr = d2.vault.as_ref().unwrap().address();
+    assert_eq!(bob.alts.len(), 2);
+    type_(&mut m, &format!("/scollega {}", &d2_addr[..10]));
+    m.key(13);
+    deliver(&mut m, &mut [&mut d2, &mut bob]);
+    assert_eq!(bob.alts.len(), 1, "Bob non scrive più a quel dispositivo");
+    assert!(d2.main.is_empty() && !m.devices.contains(&d2_addr));
     // Si salva e si ricarica.
     let s = m.save();
     let mut m2 = person(1);
