@@ -1,7 +1,7 @@
 //! Disegno a comandi (formato di `desk/src/apps/iso.rs`) e dichiarazione.
 use super::*;
 use haiku_md::vault::{Layout, View};
-use haiku_md::{Block, Span, Val, BOLD, CELL, CODE, EMBED, ITALIC, LINK, MARK, MATH, STRIKE, TAG, WIKI};
+use haiku_md::{Block, Span, Val, BOLD, CELL, CODE, EMBED, IMAGE, ITALIC, LINK, MARK, MATH, STRIKE, TAG, WIKI};
 use haiku_testo::draw::{item, menu, nums, put_str, verb};
 
 // Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
@@ -250,6 +250,7 @@ impl Appunti {
     fn paint_once(&mut self, o: &mut Vec<u8>) {
         o.clear();
         self.hits.clear();
+        self.images.clear();
         self.caret_y = None;
         let m = self.t.m;
         let (w, h, fs) = (m.w, m.h, m.fs.max(8));
@@ -517,6 +518,32 @@ impl Appunti {
                     let spans: Vec<Span> = b.spans.iter().map(|s| Span { st: s.st | BOLD, ..s.clone() }).collect();
                     y = self.flow(o, &spans, x, y, colw, size, 0, TEXT, false) + 2;
                 }
+                BK::P if b.spans.iter().filter(|s| !s.text.trim().is_empty() || !s.link.is_empty()).count() == 1 && b.spans.iter().any(|s| s.st & IMAGE != 0 || s.st & EMBED != 0 && s.link.contains('.') && !s.link.ends_with(".md")) => {
+                    // Immagine o allegato da solo nella riga: riquadro (la scrivania ci disegna la foto) o biglietto.
+                    let sp = b.spans.iter().find(|s| s.st & (IMAGE | EMBED) != 0).unwrap();
+                    let name = String::from(sp.link.rsplit('/').next().unwrap_or(&sp.link));
+                    if is_image(&name) {
+                        let h = (colw * 9 / 16).min(fs * 22);
+                        rect(o, [x, y, colw, h], 12, SIDEBAR);
+                        label(o, x, y + h / 2 - fs, colw, fs as u8, TEXT3, 4, &name);
+                        self.images.push(([x, y, colw, h], name.clone()));
+                        self.hits.push(([x, y, colw, h], Hit::Attach(name.clone())));
+                        y += h + 6;
+                        let cap = if sp.text.is_empty() || sp.text == sp.link { name } else { sp.text.clone() };
+                        user(o, x, y, colw, fs - 1, TEXT3, false, &cap);
+                        y += fs * 2;
+                    } else {
+                        let h = fs * 3 + 4;
+                        rect(o, [x, y, colw, h], 10, SIDEBAR);
+                        rect(o, [x + 12, y + 10, fs * 2 - 4, h - 20], 4, ACCENT);
+                        let ext = name.rsplit('.').next().unwrap_or("").to_uppercase();
+                        label(o, x + 12, y + h / 2 - fs / 2 - 1, fs * 2 - 4, (fs - 5).max(7) as u8, WINDOW, 1 | 4, &ext);
+                        user(o, x + fs * 2 + 22, y + (h - fs * 5 / 4) / 2, colw - fs * 7, fs, TEXT, true, &name);
+                        label(o, x, y + (h - fs * 5 / 4) / 2, colw - 16, fs as u8, ACCENT, 1 | 2, "Apri");
+                        self.hits.push(([x, y, colw, h], Hit::Attach(name)));
+                        y += h + fs / 2;
+                    }
+                }
                 BK::P => {
                     let c = if b.quote > 0 && !in_call { TEXT2 } else { TEXT };
                     let mark = o.len();
@@ -666,9 +693,34 @@ impl Appunti {
             }
         }
         self.slash_menu(o, x, colw, fs);
+        self.pick_card(o, r, fs);
         self.doc_h = y + self.scroll[1] - y0 + fs * 4;
         let max = (self.doc_h - r[3] + y0).max(0);
         self.scroll[1] = self.scroll[1].min(max);
+    }
+
+    /// Elenco dei file da allegare (dalla scrivania).
+    fn pick_card(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        let Some(files) = self.pick.clone() else { return };
+        let w = (r[2] - 40).min(fs * 28);
+        let rh = fs * 2 + 6;
+        let n = files.len().min(((self.t.m.h - fs * 10) / rh).max(1) as usize);
+        let h = fs * 5 + n.max(1) as i32 * rh + 16;
+        let (x, y) = (r[0] + (r[2] - w) / 2, 40);
+        rect(o, [x - 1, y - 1, w + 2, h + 2], 14, SEP);
+        rect(o, [x, y, w, h], 13, WINDOW);
+        label(o, x + 20, y + 14, 0, (fs + 3) as u8, TEXT, 1, "Allega un file");
+        label(o, x + 20, y + fs * 2 + 18, 0, (fs - 1) as u8, TEXT2, 0, "Immagini, Scaricati e Documenti. Esc chiude.");
+        let mut yy = y + fs * 4 + 16;
+        if files.is_empty() {
+            label(o, x + 20, yy, 0, fs as u8, TEXT3, 0, "Nessun file da allegare");
+        }
+        for f in files.iter().take(n) {
+            rect(o, [x + 12, yy, w - 24, rh - 4], 8, SIDEBAR);
+            user(o, x + 24, yy + (rh - 4 - fs * 5 / 4) / 2, w - 48, fs, TEXT, false, f);
+            self.hits.push(([x + 12, yy, w - 24, rh - 4], Hit::Pick(f.clone())));
+            yy += rh;
+        }
     }
 
     /// Valore di un campo in una cella: pillole per le liste, testo per il resto.
@@ -780,6 +832,7 @@ impl Appunti {
                 }
                 y += rh;
                 for (gi, g) in groups.iter().enumerate() {
+                    let gy = y;
                     if !v.group.is_empty() {
                         user(o, x + 10, y + 8, w, fs - 1, ACCENT, true, if g.0.is_empty() { "—" } else { &g.0 });
                         y += fs + 14;
@@ -796,8 +849,12 @@ impl Appunti {
                         }
                         rect(o, [x, y + rh - 1, w, 1], 0, SEP);
                         let j = at_note(self, i);
-                        self.hits.push(([x, y, w, rh], Hit::Note(j)));
+                        // Raggruppata: la riga si trascina in un altro gruppo, come le carte della lavagna.
+                        self.hits.push(([x, y, w, rh], if v.group.is_empty() { Hit::Note(j) } else { Hit::Card(j) }));
                         y += rh;
+                    }
+                    if !v.group.is_empty() {
+                        self.hits.push(([x, gy, w, y - gy], Hit::Column(v.group.clone(), g.0.clone())));
                     }
                 }
                 // Totali in fondo (`calc`): sotto la loro colonna, gli altri sotto il nome.
@@ -930,7 +987,7 @@ impl Appunti {
                 let (lw, vw) = ((w / 4).min(fs * 10), fs * 6);
                 let bw = w - lw - vw - 16;
                 let rh = fs * 2 + 6;
-                for (k, (n, val)) in bars.iter().enumerate() {
+                for (n, val) in bars.iter() {
                     user(o, x, y + (rh - fs * 5 / 4) / 2, lw - 8, fs, TEXT, false, if n.is_empty() { "Senza valore" } else { n });
                     rect(o, [x + lw, y + 4, bw, rh - 8], 6, SIDEBAR);
                     rect(o, [x + lw, y + 4, (((val / max) * bw as f64) as i32).max(4), rh - 8], 6, ACCENT);
@@ -999,6 +1056,7 @@ impl Appunti {
         item(o, 3, 0, "Ctrl K", "Cerca tra le note");
         item(o, 9, (self.show_graph as u8) << 1, "Ctrl G", "Grafo delle note");
         item(o, 23, 0, "", "Importa da Scaricati");
+        item(o, 27, note | self.is_board() as u8, "", "Allega un file…");
         o.push(3);
         item(o, 5, note | task as u8, "Ctrl Invio", "Spunta il task");
         item(o, 4, note | (self.raw as u8) << 1, "Ctrl /", "Mostra i segni");

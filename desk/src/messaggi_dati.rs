@@ -25,6 +25,9 @@ struct Store {
     /// Intervallo delle finestre: quello in uso (Messaggi lo pubblica) e quello chiesto dalle Impostazioni.
     sync: u32,
     sync_req: Option<u32>,
+    ghost: bool,
+    ghost_req: bool,
+    devices: u32,
     /// Nodi Fantasma: chiave di accordo e indirizzo.
     nodes: Vec<([u8; 32], ([u8; 4], u16))>,
 }
@@ -32,7 +35,7 @@ struct Store {
 /// (indirizzo IPv4, porta, dati)
 pub type Dgram = ([u8; 4], u16, Vec<u8>);
 
-static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new(), share: None, relay: None, sync: 0, sync_req: None, nodes: Vec::new() };
+static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new(), share: None, relay: None, sync: 0, sync_req: None, ghost: false, ghost_req: false, devices: 1, nodes: Vec::new() };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -176,6 +179,29 @@ pub fn request_sync(m: u32) {
 
 pub fn take_sync_req() -> Option<u32> {
     store().sync_req.take()
+}
+
+/// Stato di Messaggi per le Impostazioni: Fantasma acceso e dispositivi collegati (questo compreso).
+pub fn publish_state(ghost: bool, devices: u32) {
+    let s = store();
+    (s.ghost, s.devices) = (ghost, devices);
+}
+
+pub fn ghost() -> bool {
+    store().ghost
+}
+
+pub fn devices() -> u32 {
+    store().devices
+}
+
+/// Le Impostazioni chiedono di accendere o spegnere Fantasma.
+pub fn request_ghost() {
+    store().ghost_req = true;
+}
+
+pub fn take_ghost_req() -> bool {
+    core::mem::take(&mut store().ghost_req)
 }
 
 /// Nodi Fantasma da un testo: righe «chiave-esadecimale a.b.c.d:porta».

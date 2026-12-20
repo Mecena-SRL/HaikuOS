@@ -517,6 +517,10 @@ fn main() {
         c.c.open(i);
         c.c.t.go(haiku_appunti::at(7, 30), false);
         shot(&mut d, &dir, "appunti_viva");
+        c.c.t.go(haiku_appunti::at(0, 0), false);
+        c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | (-12i8 as u8 as u32));
+        shot(&mut d, &dir, "appunti_immagini");
+        c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | 12);
         c.c.key(haiku_appunti::K_CTRL | 'd' as u32);
         type_in(&mut d, "Oggi ho provato [[Benvenuto in Appunti]] #diario");
         d.key(Key::Enter, Mods::NONE);
@@ -1553,6 +1557,21 @@ fn main() {
         d.key(Key::Down, Mods::NONE);
         d.key(Key::Enter, Mods::NONE);
         shot(&mut d, &dir, "tastierino_foto_visore");
+    }
+    if want("tastierino_browser") {
+        // Browser sul telefono a tasti: numeri sui collegamenti, 1-9 li apre.
+        haiku_desk::apps::web::set_net(fake_net);
+        let mut d = new(10);
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+        d.open(AppKind::Browser, None);
+        d.key(Key::Char('l'), Mods { ctrl: true, ..Mods::NONE });
+        type_in(&mut d, "carta.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        let mut scratch = vec![0u32; d.dw as usize * d.dh as usize];
+        d.frame(&mut scratch, d.dw as usize);
+        d.settle();
+        shot(&mut d, &dir, "tastierino_browser");
     }
     if want("tastierino_app") {
         // Ogni app sullo schermo del telefono a tasti: serve a scegliere quali stanno nel menu.

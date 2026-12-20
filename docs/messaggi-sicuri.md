@@ -196,5 +196,13 @@ Tavole «verifica» e «chiave cambiata» rifatte nel nuovo stile (2ª edizione)
 - Il relay salva le cassette (`Relay::to_bytes/load`, `/Library/MessagesRelayData`, ogni 60 s se cambiate, max 4 MB) e frena il traffico per indirizzo sorgente (240 datagrammi/minuto).
 - Con Fantasma acceso anche il ritiro (`G`/`H`) e le scritture di gruppo passano da 3 nodi: ogni nodo ricorda per 60 s da chi ha ricevuto la cella (`fantasma::Node`, segnaposto di 8 byte) e la risposta del relay torna per la stessa strada (`'r'`+segnaposto+datagramma). `examples/nodo.rs` aggiunge un ritardo casuale 0–1,5 s a ogni passaggio.
 
+### 11.z Carte e adesivi dal menu (20/12)
+Menu «Carte e adesivi»: tre carte (luogo, evento, auguri) preparano il campo con `/tipo ` e basta scrivere «titolo | dettaglio»; otto adesivi (`STICKERS`) partono con un tocco e si disegnano come tessere piene di colore, senza bolla.
 ### 11.y Togliere un membro dai gruppi grandi (20/12)
 `/togli <inizio indirizzo>` nella chat del gruppo: segreto nuovo (cassetta nuova), mandato a coppia a chi resta (`␆R`, accettato solo da un membro); le catene si rifanno e si annunciano nella cassetta nuova. Chi esce non riceve il segreto e non legge più i messaggi seguenti (quelli già letti restano suoi).
+
+### 11.w Miniature dopo il riavvio (20/12)
+Le ultime 12 miniature (≤170 px, JPEG q70) si salvano in righe `T` in coda a `/Library/Messages` e tornano al riavvio.
+
+### 11.v Impostazioni «Messaggi» (20/12)
+Oltre all'intervallo delle finestre: interruttore Modo Fantasma (id 621), relay in uso, numero di nodi e dispositivi collegati.

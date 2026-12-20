@@ -194,6 +194,12 @@ fn slides(src: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Un file per nome, ovunque nella casa (prima uguale, poi senza maiuscole).
+fn find(fs: &Fs, name: &str) -> Option<Id> {
+    let hits = fs.search(fs.home, name, 64);
+    hits.iter().copied().find(|&f| fs.node(f).name == name).or_else(|| hits.into_iter().find(|&f| fs.node(f).name.eq_ignore_ascii_case(name)))
+}
+
 /// Documento di Word → Markdown: stili di titolo come `#`, grassetto e corsivo come segni.
 fn from_carta(c: &haiku_carta::Carta) -> String {
     use haiku_carta::rich::{HEAD, RUN_B, RUN_I};
@@ -328,6 +334,26 @@ impl Appunti {
     fn save(&mut self, cx: &mut Ctx) {
         if let Some(k) = self.c.export.take() {
             self.export(cx, k);
+        }
+        if core::mem::take(&mut self.c.want_files) {
+            // Si allegano le foto, i file di Scaricati e i documenti che non sono note.
+            let mut v = Vec::new();
+            for d in [cx.fs.pictures, cx.fs.downloads, cx.fs.docs] {
+                for f in cx.fs.children(d) {
+                    let n = cx.fs.node(f);
+                    if !n.is_dir() && !n.name.ends_with(".md") && !n.name.ends_with(".canvas") && !v.contains(&n.name) {
+                        v.push(n.name.clone());
+                    }
+                }
+            }
+            self.c.pick = Some(v);
+            self.sync();
+        }
+        if let Some(name) = self.c.want_open.take() {
+            match find(&cx.fs, &name) {
+                Some(f) => cx.reqs.push(Req::Open(f)),
+                None => office_files::notify(cx, AppKind::Notes, &format!("Non trovo «{name}» tra i file.")),
+            }
         }
         if core::mem::take(&mut self.c.want_import) {
             let mut v = Vec::new();
@@ -480,6 +506,13 @@ impl App for Appunti {
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
         iso::paint_cmds(p, &th, r, &self.buf);
+        // Le immagini nei riquadri lasciati dal cuore (miniature dalla cache del sistema).
+        for (b, name) in core::mem::take(&mut self.c.images) {
+            if let Some(f) = find(&cx.fs, &name) {
+                let img = cx.thumbs.get(&cx.fs, f, b[2], b[3]);
+                p.image(img, Rect::new(r.x + b[0], r.y + b[1], b[2], b[3]), 12);
+            }
+        }
         p.restore(old);
         if fresh {
             self.sync();
