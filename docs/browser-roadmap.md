@@ -27,6 +27,8 @@ Codice: crate `web/` (`no_std` + `alloc`, nessun I/O proprio). Il vecchio browse
 
 I test sono scritti a mano prendendo i casi dalle specifiche (RFC 3986/5869/1951/1952, esempi WHATWG,
 html5lib-tests, Selectors 3/4). **Non** girano ancora le suite ufficiali (html5lib-tests, WPT):
+
+**Blocco di pubblicità e traccianti** (`web/src/adblock.rs`): regole in stile EasyList (host `||`, `*`, `^`, `@@`, tipo, `third-party`, `domain=`, filtri estetici `##`), indice per host e per parola, elenco di base in `adblock_default.txt`; `Browser` lo applica prima di ogni richiesta di fogli e immagini e inietta il CSS estetico. Non supportate: regex, `redirect`, `csp`, `removeparam`, `+js()`. Mancano: caricare EasyList da disco/rete, contatore nella UI, blocco degli script (arriva col JS).
 serve accesso di rete a quei repository o una copia nel repo.
 
 ## Cosa manca, per priorità

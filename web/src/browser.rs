@@ -199,6 +199,8 @@ pub struct Browser {
     /// Modello di URL di ricerca con `%s` (nessuno di default).
     pub search_template: Option<String>,
     pub state: MatchState,
+    /// Blocco di pubblicità e traccianti, applicato prima di ogni richiesta (None = spento).
+    pub blocker: Option<crate::adblock::Blocker>,
 }
 
 impl Browser {
@@ -211,6 +213,7 @@ impl Browser {
             viewport,
             search_template: None,
             state: MatchState::default(),
+            blocker: Some(crate::adblock::Blocker::with_defaults()),
         }
     }
 
@@ -390,9 +393,19 @@ impl Browser {
         // Fogli esterni: stessa sessione, con lo stesso vincolo di sicurezza (niente http in pagine https).
         let doc = crate::html::parse(&source);
         let mut css = Vec::new();
+        let page_host = resp.url.host_str();
+        if let Some(b) = &self.blocker {
+            let c = b.cosmetic_css(&page_host);
+            if !c.is_empty() {
+                css.push(c);
+            }
+        }
         for link in crate::stylesheet_links(&doc, &resp.url) {
             if security == Security::Secure && link.scheme() != "https" {
                 continue; // contenuto misto bloccato
+            }
+            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Stylesheet), crate::adblock::Verdict::Block(_))) {
+                continue;
             }
             if let Ok(r) = client.get(&link) {
                 if (200..300).contains(&r.status) {
@@ -404,6 +417,9 @@ impl Browser {
         let mut images = ImageCache::default();
         for link in crate::image_links(&doc, &resp.url).into_iter().take(MAX_IMAGES) {
             if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
+                continue;
+            }
+            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Image), crate::adblock::Verdict::Block(_))) {
                 continue;
             }
             if let Ok(r) = client.get(&link) {
