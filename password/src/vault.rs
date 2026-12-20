@@ -38,6 +38,8 @@ pub enum Field {
     Old = 8,
     /// Gruppo condiviso via Trama (id del gruppo).
     Group = 9,
+    /// Passkey: id dell'utente dato dal sito (user handle), torna al sito a ogni accesso.
+    Handle = 10,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,7 +89,7 @@ fn kind(b: u8) -> Option<Kind> {
 
 fn field(b: u8) -> Option<Field> {
     use Field::*;
-    [Title, User, Secret, Site, Totp, Notes, CredId, Old, Group].get((b as usize).wrapping_sub(1)).copied()
+    [Title, User, Secret, Site, Totp, Notes, CredId, Old, Group, Handle].get((b as usize).wrapping_sub(1)).copied()
 }
 
 pub fn encode(items: &[Item]) -> Vec<u8> {

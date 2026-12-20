@@ -125,3 +125,36 @@ fn importa_esporta() {
     assert_eq!(back[0].get(Field::Secret), Some(&b"a,b\"c"[..]));
     assert_eq!(back[2].get(Field::Site), Some(&b"github.com"[..]));
 }
+
+#[test]
+fn passkey() {
+    use haiku_password::passkey::*;
+    use p256::ecdsa::signature::Verifier;
+    use p256::ecdsa::{Signature, VerifyingKey};
+    let mut n = 0u8;
+    let mut r = |b: &mut [u8]| b.iter_mut().for_each(|x| { n = n.wrapping_add(17); *x = n });
+    let it = create("github.com", "ivan", b"u-42", 1, &mut r);
+    assert_eq!(it.get(haiku_password::vault::Field::Secret).unwrap().len(), 32);
+    // Attestazione: authData = 32 hash + 1 flag + 4 contatore + 16 AAGUID + 2 + 16 id + 77 chiave = 148.
+    let att = register(&it).unwrap();
+    assert!(att.starts_with(b"\xa3\x63fmt\x64none") && att.ends_with(&cose(&it).unwrap()) && att.len() == 30 + 148);
+    assert_eq!(att[34] & 0x40, 0x40, "AT acceso alla creazione");
+    // Accesso: la firma si verifica con la chiave pubblica COSE.
+    let cd = client_data(false, b"sfida-del-sito", "https://github.com");
+    assert!(cd.contains("\"challenge\":\"c2ZpZGEtZGVsLXNpdG8\""));
+    let a = sign(&it, cd.as_bytes()).unwrap();
+    let k = cose(&it).unwrap();
+    let mut pt = vec![4u8];
+    pt.extend(&k[10..42]);
+    pt.extend(&k[45..77]);
+    let vk = VerifyingKey::from_sec1_bytes(&pt).unwrap();
+    let mut m = a.auth.clone();
+    use sha2::Digest;
+    m.extend(sha2::Sha256::digest(cd.as_bytes()));
+    vk.verify(&m, &Signature::from_der(&a.sig).unwrap()).unwrap();
+    assert_eq!((a.auth.len(), a.auth[32], a.handle.as_slice()), (37, 0x1d, &b"u-42"[..]));
+    // Solo sul sito giusto o i suoi sottodomini.
+    let v = [it];
+    assert_eq!(for_host(&v, "gist.github.com").count(), 1);
+    assert_eq!(for_host(&v, "github.com.evil.io").count(), 0);
+}
