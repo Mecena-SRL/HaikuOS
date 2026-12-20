@@ -206,3 +206,6 @@ Le ultime 12 miniature (≤170 px, JPEG q70) si salvano in righe `T` in coda a `
 
 ### 11.v Impostazioni «Messaggi» (20/12)
 Oltre all'intervallo delle finestre: interruttore Modo Fantasma (id 621), relay in uso, numero di nodi e dispositivi collegati.
+
+### 11.u Ritocchi visivi (20/12)
+Controllo in quattro forme (scena `preview … messaggi`): il testo delle bolle e delle carte era centrato per un errore (larghezza passata al disegno), ora sta a sinistra; gli adesivi si centrano nella tessera e non si tagliano; «SMS» sta accanto all'ora nell'elenco; lo sfondo vettoriale è più leggero.
