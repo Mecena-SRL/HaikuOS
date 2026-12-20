@@ -150,5 +150,6 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - browser adblock: web/src/adblock.rs (regole EasyList, Browser::blocker); roadmap aggiornata
 - PR foto Manda a…: `importa::jpeg_of`, `messaggi_dati::share`, voce ☰ Manda a… (id 408) → Messaggi allega nella chat Trama aperta.
 - PR foto dal disco: `kfs::photo_files` + `load_photos` (kernel x86) importano Pictures della casa con EXIF.
+- PR relay-client: `apps/messaggicore/src/relayc.rs` (`Client::{put,poll,recv}`), `Cassaforte::get_request`, `messaggi_dati::{set_relay,relay}`, `Messages::net` porta outbox al relay e ritira ogni 30 s, kernel legge `/Library/MessagesRelay`; prova desk `messaggi_relay_put_e_get`.
 - PR allegati nei gruppi: `attach` manda a ciascun membro.
 - PR foto luoghi: `fotocat::place_of` (40 città, entro 60 km) in Proprietà e Cerca; Manda a… aspetta una chat Trama scelta.

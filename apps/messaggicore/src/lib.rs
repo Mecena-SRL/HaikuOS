@@ -9,6 +9,7 @@ extern crate alloc;
 
 pub mod cifra;
 pub mod draw;
+pub mod relayc;
 #[cfg(test)]
 mod tests;
 
