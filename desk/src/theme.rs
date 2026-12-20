@@ -138,9 +138,9 @@ impl Theme {
             fs_title: fs * 120 / 100,
             radius: cfg.radius_u * u / 2 + 2,
             title_h: if matches!(cfg.title, crate::config::TitleAlign::Toolbar | crate::config::TitleAlign::Center) { (cfg.title_u * u + u / 2) * 3 / 2 } else { cfg.title_u * u + u / 2 },
-            head_h: if compact { fs * 2 + 2 } else { fs * 2 + 6 },
-            bar_h: if compact { 18 } else { 26 },
-            row_h: (u * 5 / 2 + fs / 2).max(fs + 6),
+            head_h: if compact { fs * 2 + 2 } else { fs * 2 + 14 },
+            bar_h: if compact { 18 } else { 30 },
+            row_h: (u * 5 / 2 + fs / 2).max(fs + 6) + if compact { 0 } else { 4 },
         }
     }
 
