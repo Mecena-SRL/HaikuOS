@@ -517,6 +517,17 @@ fn main() {
         }
         c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | (-8i8 as u8 as u32));
         shot(&mut d, &dir, "appunti_tabella");
+        let i = c.c.notes.iter().position(|n| n.0 == "Idee per Alba.canvas").unwrap();
+        c.c.open(i);
+        shot(&mut d, &dir, "appunti_canvas");
+        if d.w >= 1000 {
+            // Scelta la scheda «Perché»: bordo e pallino per collegare.
+            use haiku_desk::input::Event;
+            d.pointer(600, 380);
+            d.event(Event::Button { left: true, right: false, middle: false });
+            d.event(Event::Button { left: false, right: false, middle: false });
+            shot(&mut d, &dir, "appunti_canvas_scelta");
+        }
         c.c.key(haiku_appunti::K_CTRL | '.' as u32);
         c.c.open(c.c.notes.iter().position(|n| n.0 == "Benvenuto in Appunti").unwrap());
         shot(&mut d, &dir, "appunti_focus");

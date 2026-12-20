@@ -5,7 +5,7 @@ use haiku_md::{Block, Span, Val, BOLD, CELL, CODE, EMBED, ITALIC, LINK, MARK, MA
 use haiku_testo::draw::{item, menu, nums, put_str, verb};
 
 // Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
-fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
+pub(crate) fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
     if r[1] < 0 {
         r[3] += r[1];
         r[1] = 0;
@@ -14,34 +14,34 @@ fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, st: u8, s: &str) {
+pub(crate) fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, st: u8, s: &str) {
     if y >= 0 {
         haiku_testo::draw::label(o, x, y, w, fs, c, st, s);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, s: &str) {
+pub(crate) fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, s: &str) {
     if y >= 0 {
         haiku_testo::draw::line(o, x, y, fs, c, st, caret, s);
     }
 }
 
-const WINDOW: u8 = 0;
-const TEXT: u8 = 1;
-const TEXT2: u8 = 2;
-const SEP: u8 = 3;
-const ACCENT: u8 = 5;
-const FIELD: u8 = 8;
-const SOFT: u8 = 10;
-const SIDEBAR: u8 = 11;
-const TEXT3: u8 = 12;
-const YELLOW: u8 = 13;
-const PICK: u8 = 14;
-const GOOD: u8 = 19;
-const GOOD_SOFT: u8 = 22;
+pub(crate) const WINDOW: u8 = 0;
+pub(crate) const TEXT: u8 = 1;
+pub(crate) const TEXT2: u8 = 2;
+pub(crate) const SEP: u8 = 3;
+pub(crate) const ACCENT: u8 = 5;
+pub(crate) const FIELD: u8 = 8;
+pub(crate) const SOFT: u8 = 10;
+pub(crate) const SIDEBAR: u8 = 11;
+pub(crate) const TEXT3: u8 = 12;
+pub(crate) const YELLOW: u8 = 13;
+pub(crate) const PICK: u8 = 14;
+pub(crate) const GOOD: u8 = 19;
+pub(crate) const GOOD_SOFT: u8 = 22;
 
-fn circle(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
+pub(crate) fn circle(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
     if y < r {
         return;
     }
@@ -51,7 +51,7 @@ fn circle(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
 }
 
 /// Testo dell'utente: mai tradotto (bit 2), tagliato coi puntini in `w` (bit 3).
-fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, bold: bool, s: &str) {
+pub(crate) fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, bold: bool, s: &str) {
     label(o, x, y, w, fs as u8, c, 4 | if w > 0 { 8 } else { 0 } | bold as u8, s);
 }
 
@@ -99,7 +99,7 @@ impl Appunti {
     }
 
     /// Testo a capo per parole in `[x, x+w)` da `y`: torna la y sotto l'ultima riga.
-    fn flow(&mut self, o: &mut Vec<u8>, spans: &[Span], x: i32, mut y: i32, w: i32, size: i32, st0: u8, c0: u8, strike: bool) -> i32 {
+    pub(crate) fn flow(&mut self, o: &mut Vec<u8>, spans: &[Span], x: i32, mut y: i32, w: i32, size: i32, st0: u8, c0: u8, strike: bool) -> i32 {
         let lh = size * 16 / 10;
         let ps = self.pieces(spans, size, st0, c0);
         let vh = self.t.m.h;
@@ -158,7 +158,7 @@ impl Appunti {
     }
 
     /// Righe del sorgente a vista, a capo per lettere, col cursore e la selezione.
-    fn raw_rows(&mut self, o: &mut Vec<u8>, rows: core::ops::Range<usize>, x: i32, mut y: i32, w: i32, size: i32) -> i32 {
+    pub(crate) fn raw_rows(&mut self, o: &mut Vec<u8>, rows: core::ops::Range<usize>, x: i32, mut y: i32, w: i32, size: i32) -> i32 {
         let lh = size * 16 / 10;
         let sel = self.t.sel();
         for r in rows {
@@ -341,10 +341,17 @@ impl Appunti {
                 rect(o, [x + 8, yy + 8, 3, ih - 20], 1, ACCENT);
             }
             let t = e.note.title();
-            let name = if t.is_empty() { e.name() } else { &t };
+            let name = if t.is_empty() { e.name().trim_end_matches(".canvas") } else { &t };
             user(o, x + 20, yy + 8, w - 40, fs + 1, TEXT, true, name);
-            let snip = e.note.blocks.iter().find(|b| matches!(b.kind, BK::P | BK::Item(..))).map(Block::text).unwrap_or_default();
-            user(o, x + 20, yy + fs * 2 + 2, w - 40, fs - 1, TEXT2, false, &snip);
+            let board = e.path.ends_with(".canvas");
+            let snip = if board {
+                let src = self.notes.iter().find(|n| n.0 == e.path).map_or("", |n| n.1.as_str());
+                let c = haiku_md::canvas::Canvas::parse(src);
+                format!("Lavagna · {} schede, {} frecce", c.nodes.len(), c.edges.len())
+            } else {
+                e.note.blocks.iter().find(|b| matches!(b.kind, BK::P | BK::Item(..))).map(Block::text).unwrap_or_default()
+            };
+            user(o, x + 20, yy + fs * 2 + 2, w - 40, fs - 1, if board { ACCENT } else { TEXT2 }, false, &snip);
             let mut bx = x + 20;
             let by = yy + fs * 3 + 4;
             if let Some(tag) = e.note.tags().first() {
@@ -368,6 +375,9 @@ impl Appunti {
     }
 
     fn note_pane(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        if self.is_board() {
+            return self.board_pane(o, r, fs);
+        }
         let Some(ci) = self.cur else {
             label(o, r[0], r[3] / 2 - fs, r[2], (fs + 2) as u8, TEXT3, 0, "Nessuna nota aperta");
             return;
@@ -872,6 +882,7 @@ impl Appunti {
         let task = !self.t.lines.get(self.t.cur.row).is_some_and(|l| l.contains("[ ]") || l.contains("[x]"));
         menu(o, "Nota");
         item(o, 1, 0, "Ctrl N", "Nuova nota");
+        item(o, 8, 0, "", "Nuova lavagna");
         item(o, 2, 0, "Ctrl D", "Diario di oggi");
         item(o, 3, 0, "Ctrl K", "Cerca tra le note");
         o.push(3);

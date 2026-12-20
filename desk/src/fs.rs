@@ -315,7 +315,7 @@ impl Fs {
         fs.add(progetti, "main.rs", Kind::Code(MAIN_RS.into()), MAIN_RS.len() as u64, now - 8 * 1440);
         fs.add(progetti, "note.md", Kind::Text("# Note\n\nIl monolite fa solo quattro cose:\nconta, verifica, smista, concede.\n".into()), 92, now - 9 * 1440);
         // Appunti (docs/appunti.md): note Markdown d'esempio.
-        for (dir, n, t) in [(fs.docs, "Benvenuto in Appunti.md", APPUNTI_BENVENUTO), (progetti, "Progetto Alba.md", APPUNTI_ALBA), (progetti, "Sito nuovo.md", APPUNTI_SITO), (progetti, "Mostra di primavera.md", APPUNTI_MOSTRA), (fs.docs, "Lavagna dei progetti.md", APPUNTI_BACHECA)] {
+        for (dir, n, t) in [(fs.docs, "Benvenuto in Appunti.md", APPUNTI_BENVENUTO), (progetti, "Progetto Alba.md", APPUNTI_ALBA), (progetti, "Sito nuovo.md", APPUNTI_SITO), (progetti, "Mostra di primavera.md", APPUNTI_MOSTRA), (fs.docs, "Lavagna dei progetti.md", APPUNTI_BACHECA), (fs.docs, "Idee per Alba.canvas", APPUNTI_IDEE)] {
             fs.add(dir, n, Kind::Text(t.into()), t.len() as u64, now - 2 * 60);
         }
         fs.add(fs.downloads, "haiku-0.4.iso", Kind::Archive, 21_400_000, now - 26 * 60);
@@ -834,4 +834,17 @@ const APPUNTI_BENVENUTO: &str = "# Benvenuto in Appunti\n\nOgni nota è un file 
 const APPUNTI_SITO: &str = "---\nstato: fatto\nscadenza: 2026-12-10\ntags: [lavoro]\n---\n# Sito nuovo\n\nPagine pronte, manca solo la foto della squadra.\n\n- [x] Testi\n- [x] Colori\n";
 const APPUNTI_MOSTRA: &str = "---\nstato: da fare\nscadenza: 2027-03-21\ntags: [arte]\n---\n# Mostra di primavera\n\nTrenta stampe, la sala è quella grande.\n\n- [ ] Scegliere le foto\n- [ ] Cornici\n- [ ] Inviti\n";
 const APPUNTI_BACHECA: &str = "# Lavagna dei progetti\n\nLe viste leggono i campi in cima alle note: cambi lo stato di una nota e la carta si sposta da sola. Scrivi / per aggiungerne una.\n\n```view\nfrom: Progetti/\ngroup: stato: da fare, in corso, fatto\nshow: scadenza\nas: board\n```\n\n## In ordine di scadenza\n\n```view\nfrom: Progetti/\nsort: scadenza\nshow: stato, scadenza, tags\nas: table\n```\n";
+const APPUNTI_IDEE: &str = r###"{"nodes":[
+{"id":"g1","type":"group","label":"Rilascio di gennaio","x":-40,"y":-60,"width":980,"height":420},
+{"id":"t1","type":"text","text":"## Perché\nUn sistema che sta anche sul **telefono vecchio**.","x":0,"y":0,"width":260,"height":120,"color":"5"},
+{"id":"f1","type":"file","file":"Progetti/Progetto Alba.md","x":340,"y":0,"width":280,"height":150},
+{"id":"t2","type":"text","text":"## Da chiedere\n- [ ] immagini a Marta\n- [x] prezzi","x":700,"y":0,"width":220,"height":130,"color":"3"},
+{"id":"f2","type":"file","file":"Progetti/Mostra di primavera.md","x":340,"y":200,"width":280,"height":140},
+{"id":"t3","type":"text","text":"Il ==prezzo== decide tutto.","x":0,"y":200,"width":260,"height":80,"color":"1"}
+],"edges":[
+{"id":"e1","fromNode":"t1","toNode":"f1"},
+{"id":"e2","fromNode":"f1","toNode":"t2","label":"serve"},
+{"id":"e3","fromNode":"t3","toNode":"f1"},
+{"id":"e4","fromNode":"f1","toNode":"f2","label":"poi"}
+]}"###;
 const APPUNTI_ALBA: &str = "---\nstato: in corso\nscadenza: 2027-01-15\ntags: [lavoro, haiku]\n---\n# Progetto Alba\n\nIl rilascio di gennaio dipende da tre cose. La prima è il ==prezzo==, la seconda è la prova sul telefono vecchio.\n\n- [x] Prezzi dei concorrenti\n- [ ] Prova sul telefono vecchio\n- [ ] Chiedere a Marta le immagini\n\n```rust\nfn prezzo(costo: u32) -> u32 { costo * 3 / 2 }\n```\n";
