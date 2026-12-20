@@ -179,6 +179,13 @@ impl Interp {
             }
             self.tick_steps()?;
             if !self.step() {
+                // Un `fetch` in attesa: la rete del browser, se c'è, lo serve adesso.
+                if let (false, Some(n)) = (self.requests.is_empty(), self.net.take()) {
+                    // SAFETY: vedi `with_net`.
+                    unsafe { (*n)(self) };
+                    self.net = Some(n);
+                    continue;
+                }
                 return Err(self.err("Error", "await: la promessa non si risolve mai (nessun altro lavoro in coda)"));
             }
         }

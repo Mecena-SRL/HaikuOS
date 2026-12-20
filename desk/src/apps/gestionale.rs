@@ -46,8 +46,38 @@ impl Gestionale {
         used
     }
 
-    /// Scrive l'archivio nel suo file (lo crea in Documenti se manca).
+    /// Scrive l'archivio nel suo file (lo crea in Documenti se manca); prima importa ed esporta se chiesto.
     fn save(&mut self, cx: &mut Ctx) {
+        if core::mem::take(&mut self.c.want_import) {
+            let mut ts = Vec::new();
+            for f in cx.fs.children(cx.fs.downloads) {
+                let n = cx.fs.node(f);
+                let data = match &n.kind {
+                    Kind::Text(t) => t.as_bytes(),
+                    Kind::Office(b) => b.as_slice(),
+                    _ => continue,
+                };
+                if let Some(rows) = table_rows(&n.name, data) {
+                    let name = n.name.rsplit_once('.').map_or(n.name.as_str(), |x| x.0);
+                    ts.push(haiku_archivio::from_rows(name, &rows));
+                }
+            }
+            let k = self.c.import(ts);
+            let body = if k == 0 { String::from("Niente da importare in Scaricati (.csv o .xlsx).") } else { alloc::format!("Importate {k} tabelle da Scaricati.") };
+            super::office_files::notify(cx, AppKind::Base, &body);
+        }
+        if let Some(k) = self.c.export.take() {
+            let sheet = self.c.sheet();
+            let data = if k == 0 { pdf(&self.c.base.tables[self.c.t].name, &sheet) } else { Some(csv(&sheet).into_bytes()) };
+            let ext = ["pdf", "csv"][k.min(1) as usize];
+            match data.and_then(|d| super::office_files::save_copy(cx, AppKind::Base, self.file, d, ext)) {
+                Some(f) => {
+                    let body = alloc::format!("Esportata nei Documenti: {}", cx.fs.node(f).name);
+                    super::office_files::notify(cx, AppKind::Base, &body);
+                }
+                None => super::office_files::notify(cx, AppKind::Base, "Vista troppo grande per il PDF."),
+            }
+        }
         if !core::mem::take(&mut self.c.changed) {
             return;
         }
@@ -75,6 +105,68 @@ impl Gestionale {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
         x << 12 | y
     }
+}
+
+/// Righe di testo di un CSV o di un foglio Excel (quello di Griglia: 64 righe, 26 colonne).
+fn table_rows(name: &str, data: &[u8]) -> Option<Vec<Vec<String>>> {
+    let low = name.to_lowercase();
+    let mut rows = if low.ends_with(".csv") {
+        haiku_md::import::csv(core::str::from_utf8(data).ok()?)
+    } else if low.ends_with(".xlsx") {
+        let mut g = super::griglia::Grid::new();
+        super::griglia::read(&mut g, name, data).ok()?;
+        (0..super::griglia::ROWS).map(|r| (0..super::griglia::COLS).map(|c| String::from(core::str::from_utf8(g.get(r, c)).unwrap_or(""))).collect()).collect()
+    } else {
+        return None;
+    };
+    // Via le righe e le colonne vuote in fondo.
+    rows.retain(|r: &Vec<String>| r.iter().any(|c| !c.trim().is_empty()));
+    let w = rows.iter().map(|r| r.iter().rposition(|c| !c.trim().is_empty()).map_or(0, |i| i + 1)).max()?;
+    rows.iter_mut().for_each(|r| r.truncate(w));
+    (rows.len() > 1).then_some(rows)
+}
+
+/// CSV della vista (virgolette dove servono).
+fn csv(sheet: &[Vec<String>]) -> String {
+    let mut o = String::new();
+    for r in sheet {
+        let cells: Vec<String> = r.iter().map(|c| if c.contains([',', '"', '\n']) { alloc::format!("\"{}\"", c.replace('"', "\"\"")) } else { c.clone() }).collect();
+        o.push_str(&cells.join(","));
+        o.push('\n');
+    }
+    o
+}
+
+/// PDF della vista: colonne allineate, 50 righe per pagina.
+fn pdf(title: &str, sheet: &[Vec<String>]) -> Option<Vec<u8>> {
+    let n = sheet.first()?.len();
+    let ws: Vec<usize> = (0..n).map(|c| sheet.iter().map(|r| r.get(c).map_or(0, |s| s.chars().count())).max().unwrap_or(0).clamp(4, 22)).collect();
+    let line = |r: &Vec<String>| -> String {
+        let mut l = String::new();
+        for (c, w) in ws.iter().enumerate() {
+            let s: String = r.get(c).map_or("", |s| s.as_str()).chars().take(*w).collect();
+            l.push_str(&s);
+            l.push_str(&" ".repeat(w - s.chars().count() + 2));
+        }
+        String::from(l.trim_end())
+    };
+    let mut pages = Vec::new();
+    for chunk in sheet[1..].chunks(48) {
+        let mut p = alloc::format!("# {title}\n{}\n", line(&sheet[0]));
+        for r in chunk {
+            p.push_str(&line(r));
+            p.push('\n');
+        }
+        pages.push(p);
+    }
+    if pages.is_empty() {
+        pages.push(alloc::format!("# {title}\n{}\n", line(&sheet[0])));
+    }
+    let refs: Vec<&str> = pages.iter().map(|p| p.trim_end()).collect();
+    let mut out = alloc::vec![0; 256 * 1024 + refs.iter().map(|p| p.len() * 2).sum::<usize>()];
+    let len = haiku_office::pdf::write_text(&refs, &mut out)?;
+    out.truncate(len);
+    Some(out)
 }
 
 impl App for Gestionale {
@@ -153,5 +245,15 @@ mod tests {
         assert_eq!(Base::parse(&b.write()), b);
         let (_, g) = b.view(o, &b.tables[o].views[0].1);
         assert!(!g[0].1.is_empty());
+    }
+
+    #[test]
+    fn importa_ed_esporta() {
+        let rows = table_rows("Spese.csv", "Voce,Importo\nAffitto,\"1.200,00\"\nLuce,85\n,\n".as_bytes()).unwrap();
+        let t = haiku_archivio::from_rows("Spese", &rows);
+        assert_eq!((t.rows.len(), t.fields[1].kind.clone()), (2, haiku_archivio::Kind::Num));
+        let sheet = alloc::vec![alloc::vec!["Voce".into(), "Nota".into()], alloc::vec!["Affitto".into(), "a, b".into()]];
+        assert_eq!(csv(&sheet), "Voce,Nota\nAffitto,\"a, b\"\n");
+        assert!(pdf("Spese", &sheet).unwrap().starts_with(b"%PDF"));
     }
 }

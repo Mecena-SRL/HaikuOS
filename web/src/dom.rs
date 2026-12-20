@@ -179,6 +179,10 @@ impl Document {
         self.descendants(Self::ROOT).into_iter().find(|&n| self.element(n).map_or(false, |e| e.is_html(name)))
     }
 
+    pub fn find_all_in(&self, root: NodeId, name: &str) -> Vec<NodeId> {
+        self.descendants(root).into_iter().filter(|&n| self.element(n).is_some_and(|e| e.name == name)).collect()
+    }
+
     pub fn find_all(&self, name: &str) -> Vec<NodeId> {
         self.descendants(Self::ROOT).into_iter().filter(|&n| self.element(n).map_or(false, |e| e.is_html(name))).collect()
     }

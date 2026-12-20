@@ -64,5 +64,16 @@ Documenti o crea «Archivio.hbase» al primo cambio; ogni cambio va nel file e s
 - Viste con `as: board`: una colonna per valore del gruppo, una carta per riga.
 - Telefono: elenco delle righe, poi la scheda (‹ Righe torna).
 
-Poi: modelli pronti (Clienti e fatture, Progetti e ore, Magazzino), import da CSV ed Excel, una tabella del
-Gestionale dentro una nota di Appunti, storico dei cambi, permessi per persona, automazioni.
+- **Modelli pronti** (☰ › Tabelle › «Nuova tabella da modello», `haiku_archivio::MODELLI`): Clienti e fatture
+  (IVA e totale calcolati, «Da incassare», grafico per cliente), Progetti e ore (lavagna per stato, ore per
+  progetto), Magazzino (Mancano = Minimo − Scorta, «Da riordinare», valore per categoria). Se un nome c'è già
+  la tabella diventa «Clienti 2» e i collegamenti la seguono (`add_tables`).
+- **Importa da Scaricati** (CSV ed Excel): ogni file diventa una tabella; la prima riga dà i nomi, il tipo si
+  indovina (numeri anche all'italiana, `1.200` = milleduecento; date). Excel passa dal lettore di Griglia:
+  per ora 64 righe e 26 colonne, celle di 24 lettere.
+- **Grafici**: `as: chart` (anche nei blocchi ```` ```view ```` di Appunti) = una barra per gruppo, lunga quanto
+  il primo `calc` o il numero di righe (`View::chart`).
+- **Esporta** la vista aperta in PDF (colonne allineate, 48 righe per pagina) o CSV, in Documenti.
+
+Poi: una tabella del Gestionale dentro una nota di Appunti, storico dei cambi, permessi per persona,
+automazioni, Excel senza i limiti di Griglia.

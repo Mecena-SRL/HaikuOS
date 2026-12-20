@@ -1072,7 +1072,7 @@ impl J<'_> {
         }
     }
 }
-fn json_parse(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+pub(crate) fn json_parse(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let s: Vec<char> = str_arg(it, args, 0)?.chars().collect();
     let mut j = J { c: &s, i: 0 };
     let r = j.value(it, 0);

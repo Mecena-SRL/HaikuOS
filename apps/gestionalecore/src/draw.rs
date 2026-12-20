@@ -108,6 +108,9 @@ impl Gestionale {
         if self.board() {
             return self.board_view(o, [x0, top, aw, r[3] - top], fs);
         }
+        if self.chart() {
+            return self.chart_view(o, [x0, top, aw, r[3] - top], fs);
+        }
         let tb = &self.base.tables[self.t];
         let cols = self.cols();
         let add = fs * 3;
@@ -262,6 +265,36 @@ impl Gestionale {
         }
     }
 
+    /// Grafico: una barra per gruppo, lunga quanto il totale (o il numero di righe).
+    fn chart_view(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        let (v, g) = self.groups();
+        let bars = v.chart(&self.base.cells(self.t), &g);
+        let what = v.calc.first().map_or(String::from("Righe"), |c| format!("{} di {}", if c.0 == "sum" { "Somma" } else { c.0.as_str() }, c.1));
+        user(o, r[0], r[1], r[2], fs - 1, TEXT2, 0, &what);
+        let max = bars.iter().map(|b| b.1).fold(0.0f64, f64::max).max(1.0);
+        let (lw, vw) = ((r[2] / 4).min(fs * 12), fs * 7);
+        let bw = r[2] - lw - vw - 20;
+        let rh = fs * 2 + 10;
+        let mut y = r[1] + fs * 2 + 8;
+        for (k, (n, val)) in bars.iter().enumerate() {
+            if y + rh > r[1] + r[3] {
+                break;
+            }
+            user(o, r[0], y + (rh - fs * 5 / 4) / 2, lw - 10, fs, TEXT, 0, if n.is_empty() { "Senza valore" } else { n });
+            rect(o, [r[0] + lw, y + 4, bw, rh - 8], 6, SOFT);
+            let len = ((val / max) * bw as f64) as i32;
+            rect(o, [r[0] + lw, y + 4, len.max(4), rh - 8], 6, ACCENT);
+            user(o, r[0] + lw + bw + 10, y + (rh - fs * 5 / 4) / 2, vw, fs, TEXT, 1 | 2, &numero(*val));
+            if let Some(&first) = g[k].1.first() {
+                self.hits.push(([r[0], y, r[2], rh], Hit::Cell(first, 0)));
+            }
+            y += rh + 4;
+        }
+        if bars.is_empty() {
+            label(o, r[0], y, r[2], fs, TEXT3, 0, "Nessuna riga in questa vista");
+        }
+    }
+
     /// Telefono: le righe in elenco.
     fn list(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
         self.title(o, 16, 14, r[2] - 32, fs);
@@ -339,12 +372,14 @@ impl Gestionale {
             Ask::ViewName => ("Nome della vista", "Per esempio Da pagare, Per stato."),
             Ask::ViewRules(_) => ("Regole della vista", "where: Pagato = false · sort: -Totale · group: Stato · as: board. Ctrl+Invio salva."),
             Ask::Find => ("Cerca nelle righe", "Invio cerca, Esc lascia stare."),
+            Ask::Model => ("Modelli pronti", "Tabelle già fatte, da cambiare come vuoi."),
         };
         let (w, h) = (self.m.w, self.m.h);
         let cw = (w - 40).min(fs * 34);
         let lines: Vec<&str> = s.split('\n').collect();
         let extra = match &a {
-            Ask::FieldKind(_) => (KINDS.len() as i32 + 1) / 2 * (fs * 2 + 10),
+            Ask::FieldKind(_) => (KINDS.len() as i32 + 1) / 2 * (fs * 2 + 10) - fs * 5,
+            Ask::Model => haiku_archivio::MODELLI.len() as i32 * (fs * 3 + 20) - fs * 5,
             Ask::LinkTable(_) => self.base.tables.len() as i32 * (fs * 2 + 6),
             Ask::ViewRules(_) => (lines.len() as i32 - 1) * (fs + 8),
             _ => 0,
@@ -368,6 +403,18 @@ impl Gestionale {
                     label(o, bx + 12, by + (fs * 2 + 4 - fs * 5 / 4) / 2, bw - 24, fs, TEXT, 0, n);
                     label(o, bx + 12, by + (fs * 2 + 4 - fs * 5 / 4) / 2, bw - 24, fs - 1, TEXT3, 2 | 4, &format!("{}", k + 1));
                     self.hits.push(([bx, by, bw, fs * 2 + 4], Hit::Kind(k)));
+                }
+                return;
+            }
+            Ask::Model => {
+                for (k, (n, src)) in haiku_archivio::MODELLI.iter().enumerate() {
+                    let tabs: Vec<String> = Base::parse(src).tables.into_iter().map(|t| t.name).collect();
+                    rect(o, [ix, yy, iw, fs * 3 + 10], 8, SOFT);
+                    label(o, ix + 12, yy + 6, iw - 24, fs, TEXT, 1, n);
+                    user(o, ix + 12, yy + fs + 12, iw - 24, fs - 2, TEXT2, 0, &tabs.join(" · "));
+                    label(o, ix + 12, yy + 6, iw - 24, fs - 1, TEXT3, 2 | 4, &format!("{}", k + 1));
+                    self.hits.push(([ix, yy, iw, fs * 3 + 10], Hit::Model(k)));
+                    yy += fs * 3 + 20;
                 }
                 return;
             }
@@ -411,6 +458,8 @@ impl Gestionale {
         o.push(3);
         item(o, 3, 0, "", "Nuova tabella");
         item(o, 8, 0, "", "Rinomina la tabella");
+        item(o, 13, 0, "", "Nuova tabella da modello");
+        item(o, 14, 0, "", "Importa da Scaricati (CSV, Excel)");
         menu(o, "Viste");
         item(o, 200, (self.view.is_none() as u8) << 1, "", "Tutte le righe");
         for (k, v) in tb.views.iter().enumerate().take(98) {
@@ -420,6 +469,9 @@ impl Gestionale {
         item(o, 4, 0, "", "Nuova vista");
         item(o, 9, self.view.is_none() as u8, "", "Regole della vista");
         item(o, 11, self.view.is_none() as u8, "", "Togli la vista");
+        menu(o, "Esporta");
+        item(o, 15, 0, "", "La vista in PDF");
+        item(o, 16, 0, "", "La vista in CSV");
         verb(o, 1, 0, 3, "Ctrl N", "Nuova riga");
         verb(o, 12, 0, 2, "Ctrl F", "Cerca");
         verb(o, 10, !self.can_undo() as u8, 0, "Ctrl Z", "Annulla");

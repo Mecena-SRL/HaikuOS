@@ -744,6 +744,7 @@ impl Appunti {
             Layout::Table => "Tabella",
             Layout::Board => "Lavagna",
             Layout::Gallery => "Galleria",
+            Layout::Chart => "Grafico",
             _ => "Elenco",
         };
         y += 6;
@@ -921,6 +922,22 @@ impl Appunti {
                     self.hits.push((card, Hit::Note(j)));
                 }
                 y + ((all.len() as i32 + per - 1) / per) * (ch + gap) + fs
+            }
+            Layout::Chart => {
+                // Una barra per gruppo: il primo `calc` o quante note.
+                let bars = v.chart(&self.vault.notes, &groups);
+                let max = bars.iter().map(|b| b.1).fold(0.0f64, f64::max).max(1.0);
+                let (lw, vw) = ((w / 4).min(fs * 10), fs * 6);
+                let bw = w - lw - vw - 16;
+                let rh = fs * 2 + 6;
+                for (k, (n, val)) in bars.iter().enumerate() {
+                    user(o, x, y + (rh - fs * 5 / 4) / 2, lw - 8, fs, TEXT, false, if n.is_empty() { "Senza valore" } else { n });
+                    rect(o, [x + lw, y + 4, bw, rh - 8], 6, SIDEBAR);
+                    rect(o, [x + lw, y + 4, (((val / max) * bw as f64) as i32).max(4), rh - 8], 6, ACCENT);
+                    label(o, x + lw + bw + 8, y + (rh - fs * 5 / 4) / 2, vw, fs as u8, TEXT, 1 | 2 | 4, &numero(&Val::Num(*val)));
+                    y += rh + 2;
+                }
+                y + fs
             }
             _ => {
                 let rh = fs * 2 + 4;
