@@ -146,7 +146,7 @@ il sensore è finto: foto e video diventano file in Immagini › Fotocamera e Fo
 1. `camera/` con `Sensore` e il sensore finto; `apps/fotocameracore` con Foto/Video/Pro/timer/raffica; involucro nella scrivania e nel telefono, prove in QEMU.
 2. Bit `CAMERA`, indicatore di sistema, interruttore generale, diario.
 3. Scrittura EXIF nel JPEG e DNG; «Fotocamera» come raccolta in Foto.
-4. ~~`xhci` isocroni e driver UVC: la prima fotocamera vera sul PC~~ fatto (mirino vivo, scatti ancora dal sensore finto: manca salvare il fotogramma vero in JPEG; controlli Pro via UVC pronti in `haiku-uvc`, non ancora collegati).
+4. ~~`xhci` isocroni e driver UVC: la prima fotocamera vera sul PC~~ fatto (mirino vivo; lo scatto salva il fotogramma vero in Immagini › Fotocamera, i video restano finti; controlli Pro via UVC pronti in `haiku-uvc`, non ancora collegati).
 5. Sensore del telefono (dopo la scelta della scheda).
 6. Video: oggi solo `hkv` (nostro); scegliere con Ivan un formato comune da scrivere (VP8 in WebM/AVI?) per condividerli.
 
