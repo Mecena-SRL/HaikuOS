@@ -37,6 +37,8 @@ pub struct Passwords {
     sent: (Rect, i32),
     buf: Vec<u8>,
     d: iso::Decl,
+    /// Controllo in rete già fatto in questa apertura.
+    leaks: bool,
 }
 
 impl Passwords {
@@ -49,7 +51,7 @@ impl Passwords {
             Some(v) => c.load(v),
             None => c.note = "La cassaforte non si apre con questa chiave: nulla è stato toccato".into(),
         }
-        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, seen: dati::generation(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, seen: dati::generation(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), leaks: false };
         p.sync();
         p
     }
@@ -140,6 +142,23 @@ impl App for Passwords {
                 self.save();
                 changed = true;
             }
+        }
+        // Trapelate in rete, solo se l'utente l'ha acceso: una volta per apertura, al massimo 100 voci.
+        if cx.cfg.pw_online && !self.leaks {
+            self.leaks = true;
+            let mut asked: Vec<(String, String)> = Vec::new();
+            for (id, pre, suf) in self.c.leak_checks().into_iter().take(100) {
+                if !asked.iter().any(|a| a.0 == pre) {
+                    let r = super::web::fetch_text(&alloc::format!("https://api.pwnedpasswords.com/range/{pre}")).unwrap_or_default();
+                    asked.push((pre.clone(), r));
+                }
+                let reply = &asked.iter().find(|a| a.0 == pre).unwrap().1;
+                if haiku_password::check::leak_count(&suf, reply) > 0 && !self.c.leaked.contains(&id) {
+                    self.c.leaked.push(id);
+                }
+            }
+            self.c.refresh();
+            changed = true;
         }
         // Manda con Messaggi: parte cifrata nella conversazione Trama aperta (gli SMS non portano allegati).
         if let Some(b) = self.c.share.take() {

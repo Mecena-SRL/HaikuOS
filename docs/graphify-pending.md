@@ -188,3 +188,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-20 Password passkey: `password/src/passkey.rs` (create/register/sign/for_host/client_data, ES256 p256), `vault::Field::Handle` = 10; prova `passkey`.
 - 2026-12-20 Password sincronizzate su Trama: `Messaggi::sync_vault` + servizio `␄P` (solo `own_others`), `vault_in`/`vault_want`; `password_dati::{want_sync, take_sync, merge_in}`; aggancio in `desk/src/apps/messages.rs` tick.
 - 2026-12-20 Password condivisa via Trama: `Ask::Share` e ☰ 12 in passwordcore, allegato `Password.hpw` via `messaggi_dati::share`, ricezione in `apps/messages.rs` → `password_dati::receive_shared` (id nuovo).
+- 2026-12-20 Password trapelate: `check::common` (elenco sul dispositivo), `Trouble::Leaked` + `leak_checks`/`leaked` in passwordcore, `Config::pw_online` (Impostazioni › Sicurezza, id 620, spento), `web::fetch_text` per api.pwnedpasswords.com/range.

@@ -45,6 +45,10 @@ fn nuova_voce_copia_con_conferma() {
     assert_eq!((p.ask, p.share.is_none()), (Some(Ask::Share), true));
     p.key(13);
     let v = haiku_password::vault::decode(&p.share.take().unwrap()).unwrap();
+    // Trapelata: dall'elenco del dispositivo o dal controllo in rete.
+    assert_eq!(p.troubles()[0], Trouble::None);
+    p.leaked.push(p.items[0].id);
+    assert_eq!((p.troubles()[0], p.leak_checks()[0].1.len()), (Trouble::Leaked, 5));
     assert_eq!(text(&v[0], Field::Site), "www.poste.it");
 }
 

@@ -94,9 +94,11 @@ Carta e luce, Inter. Ivan: «graficamente possiamo fare un pochino meglio». Qui
 
 ## 6. Scelte per Ivan (di filosofia)
 
-1. **Il controllo sulle trapelate**: solo lista locale (niente esce, ~1 GB su PC, niente su GBA) o anche la
-   domanda k-anonimità (5 caratteri escono, più aggiornato)? Io: lista locale sui PC, domanda via Fantasma
-   sui telefoni.
+1. **Il controllo sulle trapelate** — **deciso (20/12/2026, filosofia del progetto: tutto sul
+   dispositivo)**: predefinito l'elenco sul dispositivo (`check::common`, le più usate e trapelate); la
+   domanda k-anonimità a api.pwnedpasswords.com è un interruttore spento in Impostazioni › Sicurezza
+   («Password trapelate: controlla anche in rete», `Config::pw_online`), con la frase su cosa esce: i
+   primi 5 caratteri dell'impronta SHA-1, mai la password. Acceso, Password chiede una volta per apertura.
 2. **Sblocco** — **deciso da Ivan (20/12/2026)**: con la casa aperta riempie da sola; per vedere o copiare
    una password serve Conferma.
 3. **Nome**: «Password» (chiaro) o «Chiavi»? Io: **Password**.

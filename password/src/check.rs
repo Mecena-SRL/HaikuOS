@@ -4,15 +4,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use sha1::{Digest, Sha1};
 
-const COMMON: &[&str] = &[
-    "123456", "password", "12345678", "qwerty", "123456789", "12345", "111111", "1234567", "admin",
-    "000000", "iloveyou", "1234", "abc123", "password1", "123123", "qwerty123", "ciao", "juventus",
-];
-
 /// Forza 0 (pessima) .. 4 (ottima), stimata in bit con un taglio per ripetizioni e parole note.
 pub fn strength(pw: &str) -> u8 {
     let low = pw.to_ascii_lowercase();
-    if pw.len() < 8 || COMMON.iter().any(|c| low == *c) {
+    if pw.len() < 8 || common(&low) {
         return 0;
     }
     let mut pool = 0;
@@ -53,6 +48,23 @@ pub fn reused(items: &[Item]) -> Vec<Vec<usize>> {
         }
     }
     out
+}
+
+/// Le password più usate e più trapelate (classifiche HIBP e NordPass, più qualche classica italiana):
+/// l'elenco che vive sul dispositivo, il controllo predefinito. Il controllo in rete (k-anonimità,
+/// `leak_query`) è a parte e spento finché l'utente non lo accende.
+const COMMON: &[&str] = &[
+    "123456", "password", "123456789", "12345678", "12345", "qwerty", "1234567", "111111", "1234567890", "123123",
+    "abc123", "1234", "password1", "iloveyou", "1q2w3e4r", "000000", "qwerty123", "zaq12wsx", "dragon", "sunshine",
+    "princess", "letmein", "654321", "monkey", "1qaz2wsx", "123321", "qwertyuiop", "superman", "asdfghjkl", "admin",
+    "welcome", "football", "baseball", "master", "shadow", "michael", "666666", "121212", "987654321", "112233",
+    "7777777", "passw0rd", "trustno1", "hello", "freedom", "whatever", "qazwsx", "starwars", "123qwe", "1q2w3e",
+    "aa123456", "password123", "123456a", "a123456", "asdasd", "google", "ciao", "ciao123", "amore", "tesoro",
+    "juventus", "napoli", "milan", "inter", "roma", "lazio", "forzanapoli", "forzajuve", "forzainter", "forzamilan",
+];
+
+pub fn common(pw: &str) -> bool {
+    COMMON.iter().any(|c| c.eq_ignore_ascii_case(pw))
 }
 
 /// Impronta SHA-1 in esadecimale divisa in (5 caratteri da chiedere, 35 da cercare nella risposta).
