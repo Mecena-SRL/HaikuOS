@@ -771,6 +771,7 @@ impl Photos {
             MenuItem::new("Preferito", ".", 401).sym(Sym::Heart).on(self.fav).enabled(v),
             MenuItem::new("Regola", "", 402).sym(Sym::Sliders).on(self.editing).enabled(v),
             MenuItem::new("Proprietà", "F9", 412).sym(Sym::Info).on(self.info).enabled(v),
+            MenuItem::new("Cerca i volti", "", 409).sym(Sym::User),
             MenuItem::new("Manda a…", "", 408).sym(Sym::Share).enabled(v),
             MenuItem::new("Presentazione", "F5", 403).sym(Sym::Slideshow).on(self.slideshow.is_some()),
             MenuItem::new(if self.src == Source::Hidden { "Mostra di nuovo" } else { "Nascondi" }, "", 407).sym(Sym::Eye).enabled(v),
@@ -1087,6 +1088,11 @@ impl App for Photos {
             403 => self.slides(cx),
             405 => self.trash(cx),
             407 => self.hide(cx),
+            409 => {
+                let n = crate::importa::find_faces(cx.fs);
+                let tot = cx.fs.meta.values().filter(|m| m.faces.as_ref().is_some_and(|f| !f.is_empty())).count();
+                self.toast = Some((format!("{} foto esaminate sul dispositivo · {} con volti (raccolta Persone)", n, tot), cx.now_ms));
+            }
             408 => {
                 if let Some((name, data)) = self.open.and_then(|o| crate::importa::jpeg_of(cx.fs, o)) {
                     crate::messaggi_dati::share(name, data);

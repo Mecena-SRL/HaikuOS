@@ -22,6 +22,8 @@ pub struct PhotoMeta {
     /// Latitudine e longitudine in milionesimi di grado; altitudine in metri.
     pub gps: Option<(i32, i32)>,
     pub alt: Option<i32>,
+    /// Volti trovati: (x, y, lato) in millesimi della larghezza; `None` finché non si è cercato.
+    pub faces: Option<alloc::vec::Vec<(u16, u16, u16)>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -87,6 +89,7 @@ pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -
             iso: e.iso,
             gps: e.gps.map(|(la, lo)| (micro(la), micro(lo))),
             alt: e.altitude.map(|a| a as i32),
+            faces: None,
         };
     }
     fs.meta.insert(id, m);
@@ -116,4 +119,26 @@ pub fn jpeg_of(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
         name = name.rsplit_once('.').map_or(name.clone(), |(a, _)| a.into()) + ".jpg";
     }
     Some((name, bytes))
+}
+
+/// Cerca i volti nelle foto vere non ancora esaminate (sul dispositivo, `prisma::face`). Torna quante foto ha
+/// esaminato. L'immagine si riduce a 480 px di lato lungo: basta al rilevatore e costa poco.
+pub fn find_faces(fs: &mut Fs) -> usize {
+    let todo: alloc::vec::Vec<Id> = fs.meta.iter().filter(|(_, m)| m.faces.is_none()).map(|(&i, _)| i).collect();
+    for &id in &todo {
+        let Kind::Image { cap, .. } = fs.node(id).kind else { continue };
+        let mut found = alloc::vec::Vec::new();
+        if let Some(b) = fs.captures.get((cap as usize).wrapping_sub(1)) {
+            let b = if b.w.max(b.h) > 480 { b.downscale((b.w * 480 / b.w.max(b.h)).max(1), (b.h * 480 / b.w.max(b.h)).max(1)) } else { b.clone() };
+            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.clone() };
+            for f in prisma::face::detect(&img, 3) {
+                found.push((f.x as u64 * 1000 / b.w as u64, f.y as u64 * 1000 / b.w as u64, f.size as u64 * 1000 / b.w as u64));
+            }
+        }
+        let found = found.into_iter().map(|(x, y, s)| (x as u16, y as u16, s as u16)).collect();
+        if let Some(m) = fs.meta.get_mut(&id) {
+            m.faces = Some(found);
+        }
+    }
+    todo.len()
 }
