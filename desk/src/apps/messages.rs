@@ -23,6 +23,7 @@ pub struct Messages {
     changed: bool,
     /// Buste Trama per persone con indirizzo noto, in attesa della finestra: (persona, busta, secondo).
     pending: Vec<(String, String, u64)>,
+    relay: haiku_messaggi::relayc::Client,
     /// Ultima finestra in cui si è aperto il tunnel con ogni persona.
     opened: Vec<(String, u64)>,
     now_s: u64,
@@ -42,7 +43,7 @@ impl Default for Messages {
 
 impl Messages {
     pub fn new() -> Messages {
-        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, buf: Vec::new(), d: iso::Decl::default() };
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, buf: Vec::new(), d: iso::Decl::default() };
         // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
         if !crate::messaggi_dati::text().is_empty() {
             m.c.load(crate::messaggi_dati::text());
@@ -104,7 +105,26 @@ impl Messages {
     pub fn net(&mut self, now_s: u64) {
         self.now_s = now_s;
         let now_ms = now_s * 1000;
+        let relay = crate::messaggi_dati::relay();
+        if let Some((rip, rport)) = relay {
+            for (mb, blob) in crate::messaggi_dati::take_outbox() {
+                for d in self.relay.put(mb, &blob) {
+                    crate::messaggi_dati::net_send(rip, rport, d);
+                }
+            }
+            if let Some(v) = &self.c.vault {
+                if let Some(g) = self.relay.poll(v, now_s, 30) {
+                    crate::messaggi_dati::net_send(rip, rport, g);
+                }
+            }
+        }
         for (ip, port, dg) in crate::messaggi_dati::take_net_in() {
+            if relay == Some((ip, port)) {
+                if let Some(b) = self.relay.recv(&dg) {
+                    crate::messaggi_dati::push_inbox(b);
+                }
+                continue;
+            }
             if let Some((peer, sends)) = self.c.link_in_from(now_ms, &dg) {
                 self.c.seen_at(&peer, &crate::messaggi_dati::endpoint_text(ip, port), 0);
                 self.changed = true;

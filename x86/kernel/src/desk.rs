@@ -398,6 +398,10 @@ fn accounts_load(d: &mut Desk) {
     if let Some(t) = read_text(MESSAGES) {
         haiku_desk::messaggi_dati::load(&t);
     }
+    // Relay: «a.b.c.d:porta» in /Library/MessagesRelay (se non c'è, solo tunnel diretti).
+    if let Some((ip, port)) = read_text("/Library/MessagesRelay").and_then(|t| haiku_desk::messaggi_dati::parse_endpoint(t.trim())) {
+        haiku_desk::messaggi_dati::set_relay(ip, port);
+    }
 }
 
 fn accounts_save(d: &mut Desk) {
