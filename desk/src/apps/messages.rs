@@ -122,6 +122,14 @@ impl App for Messages {
         for blob in crate::messaggi_dati::take_inbox() {
             changed |= self.c.receive_wire(&haiku_messaggi::cifra::hex(&blob));
         }
+        // Allegati arrivati interi: le foto vanno in Immagini (e quindi in Foto, con l'EXIF); il resto non ha ancora un posto.
+        for (name, data) in core::mem::take(&mut self.c.inbox) {
+            let dir = cx.fs.pictures;
+            if crate::importa::import_photo(cx.fs, dir, &name, &data, cx.now_min).is_err() {
+                self.c.note = "Allegato ricevuto che non so aprire".into();
+            }
+            changed = true;
+        }
         self.phone.poll();
         let news: Vec<_> = self.phone.sms.iter().skip(self.seen).filter(|s| s.incoming).map(|s| (s.peer.clone(), s.text.clone())).collect();
         self.seen = self.phone.sms.len();

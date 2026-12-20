@@ -19,6 +19,11 @@ pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_H
 
 /// Separatore dei campi di un messaggio di gruppo (dentro il testo cifrato).
 const GTAG: char = '\u{2}';
+/// Separatore dei campi di un pezzo di allegato (`fid␃indice␃totale␃nome␃byte in esadecimale`).
+const ATAG: char = '\u{3}';
+/// Byte per pezzo (ogni pezzo è una busta: il relay ne tiene 16 KB) e tetto di un allegato.
+const CHUNK: usize = 4096;
+pub const MAX_ATT: usize = 512 * 1024;
 
 /// Come viaggia una conversazione: cifrata con Trama o come SMS dell'operatore.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -142,6 +147,10 @@ pub struct Messaggi {
     pub vault: Option<cifra::Cassaforte>,
     /// Chi non conosci e ti scrive con Trama: (indirizzo, testo). Il testo si legge dopo «Accetta».
     pub requests: Vec<(String, String)>,
+    /// Allegati arrivati interi (nome, byte): li prende chi ospita il cuore (la scrivania li mette in Foto).
+    pub inbox: Vec<(String, Vec<u8>)>,
+    /// Allegati a metà: (persona, id, nome, pezzi).
+    parts: Vec<(String, String, String, Vec<Option<Vec<u8>>>)>,
     /// Mostra la prima richiesta al posto della conversazione.
     pub req_open: bool,
     pub rows: Vec<usize>,
@@ -208,6 +217,8 @@ impl Messaggi {
             note: String::new(),
             vault: None,
             requests: Vec::new(),
+            inbox: Vec::new(),
+            parts: Vec::new(),
             req_open: false,
             rows: Vec::new(),
             next: 1,
@@ -330,6 +341,11 @@ impl Messaggi {
     /// l'ha scritto. Vero se era valido.
     pub fn receive_wire(&mut self, wire: &str) -> bool {
         let Some((addr, text)) = self.vault.as_mut().and_then(|v| v.open(wire)) else { return false };
+        if let Some(rest) = text.strip_prefix(ATAG) {
+            // Un allegato conta solo da chi è già nell'elenco (niente spam dagli sconosciuti).
+            let name = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone());
+            return name.is_some_and(|n| self.receive_att(&addr, &n, rest));
+        }
         let Some(name) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone()) else {
             // Sconosciuto: una richiesta, non una conversazione (niente spam, scegli tu).
             if !self.requests.iter().any(|r| r.0 == addr) {
@@ -344,6 +360,84 @@ impl Messaggi {
         if let Some(id) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.id) {
             self.safety_of(id);
         }
+        true
+    }
+
+    /// Spedisce un file nella conversazione aperta (solo Trama, da persona a persona): parte a pezzi,
+    /// ognuno cifrato; nella chat resta una riga col nome. Falso (e una nota) se non si può.
+    pub fn attach(&mut self, name: &str, data: &[u8]) -> bool {
+        let Some(c) = self.sel.and_then(|id| self.chat(id)) else { return false };
+        let (id, peer, chan, group) = (c.id, c.peer.clone(), c.chan, !c.members.is_empty());
+        let why = if chan != Chan::Trama {
+            "Gli SMS non portano allegati: usa Trama"
+        } else if group {
+            "Negli allegati ai gruppi non ancora: scrivi a una persona"
+        } else if data.is_empty() || data.len() > MAX_ATT {
+            "Allegato troppo grande (al massimo 512 KB)"
+        } else {
+            ""
+        };
+        if !why.is_empty() {
+            self.note = why.into();
+            return false;
+        }
+        let Some(fid) = self.vault.as_mut().map(|v| v.random_id()) else {
+            self.note = "Trama non è accesa".into();
+            return false;
+        };
+        let total = data.len().div_ceil(CHUNK);
+        let mut wires = Vec::new();
+        for (i, part) in data.chunks(CHUNK).enumerate() {
+            let body = format!("{ATAG}{fid}{ATAG}{i}{ATAG}{total}{ATAG}{}{ATAG}{}", name.replace(ATAG, " "), cifra::hex(part));
+            match self.vault.as_mut().and_then(|v| v.seal(&peer, &body)) {
+                Some(w) => wires.push(w),
+                None => {
+                    self.note = "Trama: mancano le chiavi, allegato non spedito".into();
+                    return false;
+                }
+            }
+        }
+        let (label, now) = (att_label(name, data.len()), self.now);
+        if let Some(c) = self.chat_mut(id) {
+            c.msgs.push(Msg { mine: true, text: label, t: now, seen: false });
+        }
+        for w in wires {
+            self.out.push((chan, peer.clone(), w));
+        }
+        self.refresh();
+        true
+    }
+
+    /// Un pezzo di allegato (`fid␃indice␃totale␃nome␃byte`): quando ci sono tutti, il file va in `inbox`
+    /// e nella chat compare la riga col nome.
+    fn receive_att(&mut self, from: &str, from_name: &str, rest: &str) -> bool {
+        let mut p = rest.splitn(5, ATAG);
+        let (Some(fid), Some(i), Some(total), Some(name), Some(hex)) = (p.next().filter(|x| !x.is_empty() && x.len() <= 32), p.next().and_then(|x| x.parse::<usize>().ok()), p.next().and_then(|x| x.parse::<usize>().ok()), p.next(), p.next().and_then(cifra::unhex)) else { return false };
+        if total == 0 || i >= total || total > MAX_ATT / CHUNK + 1 {
+            return false;
+        }
+        let k = match self.parts.iter().position(|q| q.0 == from && q.1 == fid) {
+            Some(k) => k,
+            None => {
+                if self.parts.len() >= 8 {
+                    self.parts.remove(0);
+                }
+                self.parts.push((from.into(), fid.into(), name.into(), vec![None; total]));
+                self.parts.len() - 1
+            }
+        };
+        if self.parts[k].3.len() != total {
+            return false;
+        }
+        self.parts[k].3[i] = Some(hex);
+        if self.parts[k].3.iter().any(|x| x.is_none()) {
+            return true;
+        }
+        let (_, _, name, chunks) = self.parts.remove(k);
+        let data: Vec<u8> = chunks.into_iter().flatten().flatten().collect();
+        let label = att_label(&name, data.len());
+        self.receive(Chan::Trama, from, from_name, &label);
+        self.inbox.push((name, data));
         true
     }
 
@@ -779,6 +873,11 @@ impl Messaggi {
         }
         self.refresh();
     }
+}
+
+/// La riga che sta nella chat al posto del file: «Allegato: nome · 12 KB».
+fn att_label(name: &str, n: usize) -> String {
+    format!("Allegato: {name} · {}", if n >= 1024 { format!("{} KB", n / 1024) } else { format!("{n} byte") })
 }
 
 /// `str::trim().to_string()` senza importare `ToString` ovunque.
