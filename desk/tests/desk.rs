@@ -2500,3 +2500,31 @@ fn manda_a_codifica_la_foto() {
         assert_eq!(info.kind, prisma::probe::Kind::Image);
     }
 }
+
+#[test]
+fn foto_sul_telefono_a_tasti() {
+    use haiku_desk::apps::photos::Photos;
+    use haiku_desk::config::Ingressi;
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    let id = d.open(AppKind::Photos, None);
+    let ph = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Photos) };
+    let mut buf = vec![0u32; 240 * 320];
+    d.settle();
+    d.frame(&mut buf, 240);
+    let favs = |d: &Desk| d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. })).into_iter().filter(|&i| d.fs.node(i).fav).count();
+    let before = favs(&d);
+    d.key(Key::Char('5'), Mods::NONE); // le cifre non scrivono nella ricerca
+    d.settle();
+    d.frame(&mut buf, 240);
+    let first = d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. }))[0];
+    ph(&mut d).show(first);
+    d.settle();
+    d.frame(&mut buf, 240);
+    let f0 = d.fs.node(first).fav;
+    d.key(Key::Enter, Mods::NONE); // OK = preferito
+    assert_ne!(d.fs.node(first).fav, f0);
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.fs.node(first).fav, f0);
+    assert_eq!(favs(&d), before);
+}

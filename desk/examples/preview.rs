@@ -1339,6 +1339,12 @@ fn main() {
         shot(&mut d, &dir, "tastierino_rubrica");
         d.open_settings("");
         shot(&mut d, &dir, "tastierino_impostazioni");
+        d.open(AppKind::Photos, None);
+        shot(&mut d, &dir, "tastierino_foto");
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "tastierino_foto_visore");
     }
     if want("tastierino_app") {
         // Ogni app sullo schermo del telefono a tasti: serve a scegliere quali stanno nel menu.
