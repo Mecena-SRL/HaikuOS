@@ -2130,7 +2130,7 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
         d.settle();
         d.set_frame(c, Rect::new(780, 420 + k * 8, 400, 300));
         render(&mut d);
-        d.drag_mouse(1080, 420 + k * 8 + hh / 2, 500, 120 + hh / 2);
+        d.drag_mouse(860, 420 + k * 8 + hh / 2, 500, 120 + hh / 2);
     }
     render(&mut d);
     let top = *d.window_ids().last().unwrap();
