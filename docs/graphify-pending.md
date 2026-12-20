@@ -170,3 +170,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR scatto vero: con la webcam `Evento::Foto` salva il fotogramma del mirino in `fs.captures` (Kind::Image con `cap`).
 - PR permesso fotocamera: `Caps::CAMERA` (1<<8, `all` = 0x1ff), `perms::NAMES` 9, Privacy 0..9, `apps::camera::accesa` + pillola in `Desk::paint`, scena `webcam` in preview.
 - PR controlli Pro webcam: `Fotocamera::sensore` ([tempo 100 µs, ISO, kelvin, fuoco auto]), `Sorgente::regola`, `usbhid::cam_regola`, `uvc::Cam::regola/set/get` (esposizione, guadagno da GET_MIN/MAX, bianco, fuoco).
+- browser desk: foglio Protezione sotto il lucchetto
