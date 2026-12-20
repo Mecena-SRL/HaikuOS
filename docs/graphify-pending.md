@@ -195,3 +195,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 20/12 Relay persistente + freno per indirizzo + ritiro G/H dai nodi Fantasma con ritardi (trama::fantasma::Node, desk Messages::to_relay).
 - 2026-12-20 web: pagina viva (Tab.js, data-hk, activate/type_text/submit_focus, moduli GET/POST)
 - 20/12 Gruppi grandi: /togli membro con segreto e catene nuove (groups.rs remove_member, KTAG 'R').
+- 2026-12-20 Analisi UI/UX (`docs/analisi-ui-ux.md`): Calcolatrice in Carta e luce (`desk/src/apps/calc.rs`), Cestino a tessera (`icons.rs`), filo tra le linguette (`paint_horizon`), nomi Silenzio/Luce di sera/Ingrandisci/Orizzonte.
