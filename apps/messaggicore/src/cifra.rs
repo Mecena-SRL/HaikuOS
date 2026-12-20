@@ -1,6 +1,7 @@
 //! Cassaforte di Trama dentro Messaggi: identità, sessioni cifrate con ogni persona, messaggi che
 //! viaggiano come testo esadecimale (`out` e `receive_wire`). Le chiavi vere stanno nel processo
 //! isolato (docs/messaggi-sicuri.md §4); qui c'è la logica, con il seme dato da chi ospita il cuore.
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_trama::{accept, safety_number, start, Bundle, Identity, Public, Session};
@@ -73,6 +74,44 @@ impl Cassaforte {
         self.bundles.retain(|x| x.0 != a);
         self.bundles.push((a.clone(), b));
         Some(a)
+    }
+
+    /// Testo da salvare (seme, contatore, prechiavi conosciute, sessioni): contiene segreti.
+    pub fn save(&self) -> String {
+        let mut o = format!("V {} {}\n", hex(&self.seed), self.n);
+        for (_, b) in &self.bundles {
+            o += &format!("B {}\n", hex(&[b.id.sign.as_slice(), &b.id.agree, &b.spk, &b.sig].concat()));
+        }
+        for p in &self.peers {
+            o += &format!("P {} {} {} {}\n", hex(&[p.id.sign, p.id.agree].concat()), p.hello.map_or(String::from("-"), |h| hex(&h)), hex(&p.s.to_bytes()), p.addr);
+        }
+        o
+    }
+
+    pub fn load(text: &str) -> Option<Cassaforte> {
+        let mut c: Option<Cassaforte> = None;
+        for l in text.lines() {
+            let f: Vec<&str> = l.split(' ').collect();
+            match (f.as_slice(), c.as_mut()) {
+                (["V", seed, n], None) => {
+                    let mut v = Cassaforte::new(unhex(seed)?.try_into().ok()?);
+                    v.n = n.parse().ok()?;
+                    c = Some(v);
+                }
+                (["B", b], Some(c)) => {
+                    let b = unhex(b)?;
+                    c.know(Bundle { id: Public { sign: key(&b, 0)?, agree: key(&b, 32)? }, spk: key(&b, 64)?, sig: b.get(96..160)?.try_into().ok()? });
+                }
+                (["P", id, hello, s, addr], Some(c)) => {
+                    let id = unhex(id)?;
+                    let id = Public { sign: key(&id, 0)?, agree: key(&id, 32)? };
+                    let hello = if *hello == "-" { None } else { Some(key(&unhex(hello)?, 0)?) };
+                    c.peers.push(Peer { addr: (*addr).into(), id, s: Session::from_bytes(&unhex(s)?)?, hello });
+                }
+                _ => {}
+            }
+        }
+        c
     }
 
     fn ad(&self, p: &Public) -> Vec<u8> {

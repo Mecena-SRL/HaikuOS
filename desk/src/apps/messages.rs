@@ -19,6 +19,8 @@ pub struct Messages {
     pub c: Messaggi,
     /// SMS del telefono già passati al cuore.
     seen: usize,
+    /// Dati cambiati dall'ultimo salvataggio.
+    changed: bool,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
     sent: (Rect, i32),
@@ -35,7 +37,14 @@ impl Default for Messages {
 
 impl Messages {
     pub fn new() -> Messages {
-        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, buf: Vec::new(), d: iso::Decl::default() };
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, at: (0, 0), sent: (Rect::default(), 0), pronto: false, buf: Vec::new(), d: iso::Decl::default() };
+        // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
+        if !crate::messaggi_dati::text().is_empty() {
+            m.c.load(crate::messaggi_dati::text());
+        } else if let Some(r) = crate::messaggi_dati::random() {
+            m.c.vault = Some(haiku_messaggi::cifra::Cassaforte::new(r));
+            m.changed = true;
+        }
         m.sync();
         m
     }
@@ -49,6 +58,7 @@ impl Messages {
     pub fn send(&mut self, k: u32) -> bool {
         let used = self.c.key(k).is_some();
         if used {
+            self.changed = true;
             self.pump();
             self.sync();
         }
@@ -60,7 +70,7 @@ impl Messages {
         for (chan, to, text) in core::mem::take(&mut self.c.out) {
             match chan {
                 Chan::Sms => _ = self.phone.send_sms(&to, &text),
-                Chan::Trama => self.c.note = "Trama non è ancora collegata: messaggio non spedito".into(),
+                Chan::Trama => self.c.note = "Messaggio cifrato: parte quando la rete di Trama è collegata".into(),
             }
         }
     }
@@ -104,10 +114,15 @@ impl App for Messages {
         let news: Vec<_> = self.phone.sms.iter().skip(self.seen).filter(|s| s.incoming).map(|s| (s.peer.clone(), s.text.clone())).collect();
         self.seen = self.phone.sms.len();
         changed |= !news.is_empty();
+        self.changed |= changed;
         for (peer, text) in news {
             self.c.receive(Chan::Sms, &peer, &peer, &text);
         }
         self.pump();
+        if self.changed && self.c.compose.is_empty() {
+            self.changed = false;
+            crate::messaggi_dati::put(self.c.save());
+        }
         if changed {
             self.sync();
         }

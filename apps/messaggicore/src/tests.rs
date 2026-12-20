@@ -217,3 +217,26 @@ fn sfondo_si_spegne_e_si_salva() {
     b.load(&a.save());
     assert!(!b.sfondo);
 }
+
+#[test]
+fn trama_sopravvive_al_riavvio() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    let bundle = b.vault.as_ref().unwrap().bundle();
+    let to = a.vault.as_mut().unwrap().know(bundle).unwrap();
+    a.add(Chan::Trama, "Bob", &to);
+    a.go(&to);
+    let w1 = say(&mut a, "uno");
+    assert!(b.receive_wire(&w1));
+    let (sa, sb) = (a.save(), b.save());
+    let (mut a2, mut b2) = (app(800, 500), app(800, 500));
+    a2.load(&sa);
+    b2.load(&sb);
+    assert_eq!(a2.save(), sa);
+    a2.go(&to);
+    let w2 = say(&mut a2, "due");
+    assert!(b2.receive_wire(&w2));
+    assert_eq!(b2.chats[0].msgs.len(), 2);
+    b2.go(&a2.vault.as_ref().unwrap().address());
+    let w3 = say(&mut b2, "tre");
+    assert!(a2.receive_wire(&w3));
+}

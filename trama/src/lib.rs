@@ -181,6 +181,66 @@ impl Session {
         Session { dhs: spk_secret, dhr: None, rk: sk, cks: None, ckr: None, ns: 0, nr: 0, pn: 0, skipped: Vec::new() }
     }
 
+    /// Stato da salvare su disco (contiene segreti: va tenuto cifrato).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut o = Vec::new();
+        o.extend(self.dhs);
+        o.extend(self.rk);
+        for k in [&self.dhr, &self.cks, &self.ckr] {
+            match k {
+                Some(k) => {
+                    o.push(1);
+                    o.extend(k);
+                }
+                None => o.push(0),
+            }
+        }
+        for n in [self.ns, self.nr, self.pn] {
+            o.extend(n.to_le_bytes());
+        }
+        o.extend((self.skipped.len() as u16).to_le_bytes());
+        for (a, n, k) in &self.skipped {
+            o.extend(a);
+            o.extend(n.to_le_bytes());
+            o.extend(k);
+        }
+        o
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Session> {
+        let mut at = 0usize;
+        let mut take = |n: usize| {
+            let r = b.get(at..at + n);
+            at += n;
+            r
+        };
+        let k32 = |s: &[u8]| -> [u8; 32] { s.try_into().expect("32") };
+        let dhs = k32(take(32)?);
+        let rk = k32(take(32)?);
+        let mut opt = [None; 3];
+        for o in &mut opt {
+            *o = match take(1)?[0] {
+                0 => None,
+                _ => Some(k32(take(32)?)),
+            };
+        }
+        let mut n = [0u32; 3];
+        for x in &mut n {
+            *x = u32::from_le_bytes(take(4)?.try_into().ok()?);
+        }
+        let cnt = u16::from_le_bytes(take(2)?.try_into().ok()?) as usize;
+        if cnt > MAX_SKIP * 4 {
+            return None;
+        }
+        let mut skipped = Vec::new();
+        for _ in 0..cnt {
+            let a = k32(take(32)?);
+            let i = u32::from_le_bytes(take(4)?.try_into().ok()?);
+            skipped.push((a, i, k32(take(32)?)));
+        }
+        (at == b.len()).then_some(Session { dhs, dhr: opt[0], rk, cks: opt[1], ckr: opt[2], ns: n[0], nr: n[1], pn: n[2], skipped })
+    }
+
     /// Cifra un messaggio; `ad` = dati autenticati (le due identità).
     pub fn encrypt(&mut self, ad: &[u8], pt: &[u8]) -> Result<Vec<u8>, Error> {
         let ck = self.cks.ok_or(Error::NoSendChain)?;
