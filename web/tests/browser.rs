@@ -276,3 +276,17 @@ fn fetch_con_la_rete_del_browser() {
     b.click(&mut c, &M, l.rect.x + 1.0, l.rect.y + 1.0);
     assert!(b.tab().page.as_ref().unwrap().text().contains("200 ciao"), "{:?} {}", b.console, b.tab().page.as_ref().unwrap().text());
 }
+
+#[test]
+fn la_scheda_dorme_e_si_risveglia() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "sicuro.test");
+    assert!(!b.asleep());
+    assert!(b.nap() && !b.nap(), "la seconda volta non c'è più niente da liberare");
+    assert!(b.asleep() && b.tab().page.is_none());
+    assert_eq!(b.tab().title(), "Sicuro", "indirizzo e titolo restano");
+    b.reload(&mut c, &M);
+    assert!(!b.asleep() && b.tab().page.is_some());
+    assert_eq!(b.tab().entries.len(), 1, "il risveglio non aggiunge voci");
+}

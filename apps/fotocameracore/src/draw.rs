@@ -197,6 +197,11 @@ impl Fotocamera {
         self.otturatore(o, vw + col / 2, h / 2, (col / 2 - 6).min(30));
         match self.pag {
             Pagina::Big6 => self.tessere(o, 0, bar, vw, h - bar, 3, &self.big6(), fs * 2),
+            // Su uno schermo stretto il Fn va su tre colonne, così nomi e valori si leggono interi.
+            Pagina::Fn if vw < fs * 36 => {
+                let fh = (fs * 13).min(h - bar);
+                self.tessere(o, 0, h - fh, vw, fh, 3, &self.fn12(), fs);
+            }
             Pagina::Fn => {
                 let fh = fs * 7;
                 self.tessere(o, 0, h - fh, vw, fh, 6, &self.fn12(), fs);
@@ -277,7 +282,8 @@ impl Fotocamera {
             Lista::Misura(m) => (String::from(m.nome()), self.valori(m)),
             Lista::Voce(v) => (v.nome().into(), self.opzioni(v)),
         };
-        let lw = (vw * 2 / 5).max(fs * 14);
+        // Stretto: l'elenco prende tutta la larghezza (niente voci tagliate sotto).
+        let lw = if vw < fs * 30 { vw } else { (vw * 2 / 5).max(fs * 14) };
         let x = vw - lw;
         rect(o, [x, top, lw, h - top], 0, SCURO);
         label(o, x + 10, top + 6, 0, (fs - 3).max(7) as u8, GRIGIO, 1, &nome);
@@ -297,11 +303,14 @@ impl Fotocamera {
     /// MENU: schede a sinistra, voci col valore a destra.
     fn menu_av(&mut self, o: &mut Vec<u8>, w: i32, h: i32, fs: i32) {
         rect(o, [0, 0, w, h], 0, SCURO);
-        let sw = fs * 11;
+        // Stretto: schede più strette e valore sotto il nome della voce.
+        let stretto = w < fs * 34;
+        let sw = if stretto { fs * 7 } else { fs * 11 };
         rect(o, [0, 0, sw, h], 0, NERO);
         label(o, 12, fs / 2, 0, (fs - 3) as u8, BIANCO, 1, "‹ MENU");
         self.hit([0, 0, sw, fs * 2], 0x6D);
         let rh = fs * 2 + 4;
+        let vh = if stretto { fs * 3 + 6 } else { rh };
         for (i, t) in SCHEDE.iter().enumerate() {
             let y = fs * 2 + i as i32 * rh;
             if i == self.scheda {
@@ -313,18 +322,23 @@ impl Fotocamera {
         let x = sw;
         label(o, x + 14, fs / 2, 0, (fs - 3) as u8, GRIGIO, 1, SCHEDE[self.scheda]);
         for (i, &v) in voci(self.scheda).iter().enumerate() {
-            let y = fs * 2 + i as i32 * rh;
+            let y = fs * 2 + i as i32 * vh;
             let on = self.nelle_voci && i == self.voce;
-            rect(o, [x, y, w - x, rh], 0, if on { CASELLA } else { SCURO });
+            rect(o, [x, y, w - x, vh], 0, if on { CASELLA } else { SCURO });
             if on {
-                rect(o, [x, y, 3, rh], 0, CIANO);
+                rect(o, [x, y, 3, vh], 0, CIANO);
             }
-            label(o, x + 14, y + (rh - fs) / 2, 0, fs as u8, BIANCO, 0, v.nome());
-            line(o, w - fs * 14, y + (rh - fs) / 2, fs as u8, BIANCO, MONO, u16::MAX, &self.valore_voce(v));
-            rect(o, [x, y + rh - 1, w - x, 1], 0, CASELLA);
-            self.hit([x, y, w - x, rh], 0x4000 | i as u32);
+            if stretto {
+                label(o, x + 10, y + 4, 0, (fs - 3).max(7) as u8, GRIGIO, 0, v.nome());
+                line(o, x + 10, y + fs + 6, fs as u8, BIANCO, MONO, u16::MAX, &self.valore_voce(v));
+            } else {
+                label(o, x + 14, y + (rh - fs) / 2, 0, fs as u8, BIANCO, 0, v.nome());
+                line(o, w - fs * 14, y + (rh - fs) / 2, fs as u8, BIANCO, MONO, u16::MAX, &self.valore_voce(v));
+            }
+            rect(o, [x, y + vh - 1, w - x, 1], 0, CASELLA);
+            self.hit([x, y, w - x, vh], 0x4000 | i as u32);
         }
-        let y = fs * 3 + voci(self.scheda).len() as i32 * rh;
+        let y = fs * 3 + voci(self.scheda).len() as i32 * vh;
         if self.scheda == 0 {
             let s = format!("≈ {} Mbit/s · {} min in 64 GB", self.imp.bitrate() / 1_000_000, self.imp.minuti(64 << 30));
             label(o, x + 14, y, 0, (fs - 2) as u8, GRIGIO, 4, &s);

@@ -231,6 +231,9 @@ struct Shield {
     lock: Rect,
 }
 
+/// Dopo quanto una scheda posata o ridotta si addormenta.
+const NAP_MS: u32 = 10 * 60 * 1000;
+
 pub struct Web {
     pub b: Browser,
     shield: Shield,
@@ -267,6 +270,8 @@ pub struct Web {
     /// Indirizzo da aprire (vuoto = ricarica) e fase: 0 chiede di disegnare l'attesa, il disegno
     /// porta 1 a 2, il `tick` dopo carica.
     pending: Option<(String, u8)>,
+    /// Ridotta o posata nel fascicolo (`background`) e da quando: dopo `NAP_MS` la scheda dorme.
+    bg: (bool, Option<u32>),
     /// Pagina appena aperta, da scrivere nella cronologia.
     fresh: bool,
     hover: Option<String>,
@@ -332,6 +337,7 @@ impl Web {
             view_r: Rect::default(),
             cells: Vec::new(),
             pending: None,
+            bg: (false, None),
             fresh: false,
             hover: None,
             target: String::new(),
@@ -424,7 +430,7 @@ impl Web {
         }
         let z = self.zoom_f();
         let page = self.b.tab().page.as_ref()?;
-        page.link_at((x - r.x) as f32 / z, (y - r.y) as f32 / z + self.b.scroll()).map(String::from)
+        page.link_at_scrolled((x - r.x) as f32 / z, (y - r.y) as f32 / z + self.b.scroll(), self.b.scroll()).map(String::from)
     }
 
     /// Cerca il testo di Trova (senza maiuscole) negli elementi di testo impaginati.
@@ -838,8 +844,9 @@ impl Web {
         self.nums.clear();
         let (z, scroll) = (self.zoom_f(), self.b.scroll());
         let Some(page) = self.b.tab().page.as_ref().filter(|_| self.tasti) else { return };
-        for l in &page.links {
-            let y = r.y + rnd((l.rect.y - scroll) * z);
+        let pinned = page.pins.iter().flat_map(|p| p.links.iter().map(move |l| (l, p.dy(scroll))));
+        for (l, d) in pinned.chain(page.links.iter().map(|l| (l, 0.0))) {
+            let y = r.y + rnd((l.rect.y + d - scroll) * z);
             if y < r.y || y > r.b() - 10 || self.nums.contains(&l.href) {
                 continue;
             }
@@ -1483,10 +1490,23 @@ impl App for Web {
         used
     }
 
+    fn background(&mut self, bg: bool) {
+        self.bg.0 = bg;
+    }
+
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
         self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
         let mut redraw = self.sync(cx);
+        // Schede che dormono: posate da 10 minuti liberano la pagina; tornando davanti si ricaricano.
+        if self.bg.0 {
+            let t = *self.bg.1.get_or_insert(cx.now_ms);
+            if cx.now_ms.wrapping_sub(t) > NAP_MS && self.b.nap() {
+                self.shot = Default::default();
+            }
+        } else if self.bg.1.take().is_some() && self.b.asleep() && self.pending.is_none() {
+            self.pending = Some((String::new(), 0));
+        }
         if let Some((s, t)) = &self.keys.clip {
             if cx.now_ms.wrapping_sub(*t) > 90_000 {
                 if cx.clip == s {

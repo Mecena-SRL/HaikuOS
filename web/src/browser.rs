@@ -283,6 +283,23 @@ impl Browser {
         }
     }
 
+    /// Addormenta le schede: via pagina disposta, interprete e immagini (restano indirizzo, titolo
+    /// e sorgente). `true` se qualcosa è stato liberato; al risveglio si ricarica (`asleep`).
+    pub fn nap(&mut self) -> bool {
+        let mut any = false;
+        for t in self.tabs.iter_mut().filter(|t| t.page.is_some()) {
+            (t.page, t.js, t.focus, any) = (None, None, None, true);
+            t.entries.iter_mut().for_each(|e| e.images.entries.clear());
+        }
+        any
+    }
+
+    /// La scheda attiva dorme: ha una pagina da mostrare ma nessuna disposizione.
+    pub fn asleep(&self) -> bool {
+        let t = self.tab();
+        t.page.is_none() && t.current().is_some_and(|e| !e.url.starts_with("about:"))
+    }
+
     pub fn select_tab(&mut self, i: usize) {
         if i < self.tabs.len() {
             self.active = i;
@@ -664,7 +681,7 @@ impl Browser {
     /// Clic nel contenuto (coordinate della finestra): segue un collegamento se c'è.
     pub fn click<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure, x: f32, y: f32) -> bool {
         let scroll = self.scroll();
-        let href = self.tab().page.as_ref().and_then(|p| p.link_at(x, y + scroll)).map(|s| s.to_string());
+        let href = self.tab().page.as_ref().and_then(|p| p.link_at_scrolled(x, y + scroll, scroll)).map(|s| s.to_string());
         if let Some(id) = href.as_deref().and_then(|h| h.strip_prefix("hk:")).and_then(|k| k.parse().ok()) {
             return self.activate(client, measure, id);
         }

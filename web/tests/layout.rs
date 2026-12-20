@@ -356,3 +356,25 @@ fn tabella_cellspacing_e_collapse() {
     let co = page("<style>body{margin:0} table{border-collapse:collapse} td{padding:0;height:10px;background:#f00}</style><table><tr><td>x</td></tr></table>", (800.0, 600.0));
     assert!(near(rects(&co, RED)[0].x, 0.0));
 }
+
+#[test]
+fn fissi_e_appiccicosi_seguono_lo_scorrimento() {
+    let p = page(
+        r#"<body style="margin:0"><div style="position:fixed;top:0;height:20px"><a href="/su">Su</a></div>
+        <section style="height:400px"><h2 style="position:sticky;top:0;height:30px;margin:0">Capitolo</h2><p style="height:300px">x</p></section>
+        <p style="height:800px">fine</p></body>"#,
+        (300.0, 200.0),
+    );
+    assert_eq!(p.pins.len(), 2, "{:?}", p.pins.iter().map(|p| p.fixed).collect::<Vec<_>>());
+    let fixed = p.pins.iter().find(|p| p.fixed).unwrap();
+    let sticky = p.pins.iter().find(|p| !p.fixed).unwrap();
+    assert_eq!(fixed.dy(250.0), 250.0);
+    assert_eq!(sticky.dy(0.0), 0.0);
+    assert_eq!(sticky.top + sticky.dy(100.0), 100.0, "resta in cima");
+    assert_eq!(sticky.top + sticky.dy(1000.0), sticky.until, "non esce dalla sua sezione");
+    assert!((sticky.until - (sticky.top + 400.0 - 30.0)).abs() < 1.0);
+    // Il link fisso si clicca anche con la pagina scorsa.
+    let l = &fixed.links[0];
+    assert_eq!(p.link_at_scrolled(l.rect.x + 1.0, l.rect.y + 1.0 + 300.0, 300.0), Some("https://example.org/su"));
+    assert!(p.text().contains("Capitolo"));
+}
