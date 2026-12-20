@@ -390,6 +390,7 @@ dependencies = [
  "haiku-strumenti",
  "haiku-telefono",
  "haiku-testo",
+ "haiku-voce",
  "prisma",
  "web",
 ]
@@ -529,6 +530,10 @@ dependencies = [
  "kem",
  "ml-kem",
 ]
+
+[[package]]
+name = "haiku-voce"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-wg"
