@@ -336,10 +336,13 @@ fn trama_diretta_dopo_il_primo_incontro() {
         }
     }
     b.go(&ba);
+    // Il messaggio ibrido con la chiave ML-KEM dentro è grosso: viaggia a pezzi nel tunnel.
     let w2 = say(&mut b, "secondo, diretto");
     let d = b.link_send(&ba, 10, &w2);
-    assert_eq!(d.len(), 1);
-    assert!(a.link_in(10, &d[0]).is_empty());
+    assert!(d.len() > 1, "{}", d.len());
+    for x in &d {
+        assert!(a.link_in(10, x).is_empty());
+    }
     assert_eq!(a.chats[0].msgs.last().unwrap().text, "secondo, diretto");
     // Un datagramma qualunque non fa niente.
     assert!(a.link_in(10, &[1, 2, 3]).is_empty());
@@ -372,4 +375,90 @@ fn finestre_impostazione_e_indirizzo() {
         a.menu(70);
         assert!(haiku_trama::finestre::INTERVALS.contains(&a.sync_min), "{k}");
     }
+}
+
+#[test]
+fn post_quantum_dal_secondo_messaggio() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    assert!(a.accept_invite(&b.invite().unwrap(), "Bob"));
+    let (ba, bb) = (a.vault.as_ref().unwrap().address(), b.vault.as_ref().unwrap().address());
+    let kind = |w: &str| cifra::unhex(w).unwrap()[0];
+    let w1 = say(&mut a, "uno");
+    assert_eq!(kind(&w1), 1, "il primo messaggio è solo classico: Bob non ha ancora la chiave di Alice");
+    assert!(b.receive_wire(&w1));
+    b.accept();
+    b.go(&ba);
+    let w2 = say(&mut b, "due");
+    assert_eq!(kind(&w2), 2, "Bob ora ha la chiave ML-KEM di Alice: busta ibrida");
+    assert!(a.receive_wire(&w2));
+    a.go(&bb);
+    let w3 = say(&mut a, "tre");
+    assert_eq!(kind(&w3), 2, "e Alice ha quella di Bob");
+    assert!(b.receive_wire(&w3));
+    let w4 = say(&mut b, "quattro");
+    assert!(a.receive_wire(&w4));
+    assert_eq!(a.chats[0].msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["uno", "due", "tre", "quattro"]);
+    // Dopo la risposta ibrida non si rimanda più la chiave: la busta si accorcia.
+    let w5 = say(&mut a, "cinque");
+    assert!(w5.len() + 2000 < w2.len(), "senza la chiave ML-KEM dentro");
+    assert!(b.receive_wire(&w5));
+    // Stato salvato e ripreso: continua a funzionare.
+    let mut b2 = app(800, 500);
+    b2.load(&b.save());
+    let w6 = say(&mut a, "sei");
+    assert!(b2.receive_wire(&w6));
+}
+
+/// `a` scrive a `b` (invito, primo messaggio), `b` accetta: da qui si parlano.
+fn meet(a: &mut Messaggi, b: &mut Messaggi) {
+    assert!(a.accept_invite(&b.invite().unwrap(), "x"));
+    a.chats.last_mut().unwrap().name = "x".into();
+    let w = say(a, "ciao");
+    assert!(b.receive_wire(&w));
+    b.accept();
+}
+
+#[test]
+fn gruppo_a_tre() {
+    let (mut a, mut b, mut c) = (trama(1), trama(2), trama(3));
+    meet(&mut a, &mut b);
+    meet(&mut a, &mut c);
+    meet(&mut b, &mut c);
+    let (ab, ac) = (b.vault.as_ref().unwrap().address(), c.vault.as_ref().unwrap().address());
+    let aa = a.vault.as_ref().unwrap().address();
+    assert!(a.new_group("Gita", &["sconosciuto"]).is_none());
+    let g = a.new_group("Gita", &[&ab, &ac]).unwrap();
+    a.sel = Some(g);
+    let before = a.out.len();
+    type_(&mut a, "si parte alle 8");
+    a.key(13);
+    let wires: Vec<_> = a.out.drain(before..).collect();
+    assert_eq!(wires.len(), 2, "uno per ogni membro");
+    for (_, to, w) in wires {
+        let m = if to == ab { &mut b } else { &mut c };
+        assert!(m.receive_wire(&w));
+    }
+    for m in [&b, &c] {
+        let gc = m.chats.iter().find(|c| c.peer.starts_with("g:")).unwrap();
+        assert_eq!((gc.name.as_str(), gc.members.len()), ("Gita", 2));
+        assert!(gc.msgs[0].text.ends_with("si parte alle 8"));
+    }
+    // B risponde nel gruppo: arriva a A e a C.
+    let gid = b.chats.iter().find(|c| c.peer.starts_with("g:")).unwrap().id;
+    b.sel = Some(gid);
+    let before = b.out.len();
+    type_(&mut b, "ok!");
+    b.key(13);
+    let wires: Vec<_> = b.out.drain(before..).collect();
+    assert_eq!(wires.len(), 2);
+    for (_, to, w) in wires {
+        let m = if to == aa { &mut a } else { &mut c };
+        assert!(m.receive_wire(&w));
+    }
+    assert!(a.chats.iter().find(|c| c.peer.starts_with("g:")).unwrap().msgs.last().unwrap().text.ends_with("ok!"));
+    assert_eq!(c.chats.iter().filter(|c| c.peer.starts_with("g:")).count(), 1, "un solo gruppo");
+    let s = a.save();
+    let mut a2 = app(800, 500);
+    a2.load(&s);
+    assert_eq!(a2.chats.iter().find(|c| c.peer.starts_with("g:")).unwrap().members.len(), 2);
 }

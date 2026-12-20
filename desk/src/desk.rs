@@ -1216,7 +1216,7 @@ impl Desk {
             return;
         }
         let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
-        if !self.focus_mode {
+        if !self.focus_mode && !self.cfg.quiet_at(self.time.hour as u32) {
             self.toasts.push((n.clone(), self.now));
         }
         self.notifs.insert(0, n);

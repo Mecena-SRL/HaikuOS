@@ -260,9 +260,16 @@ pub struct Config {
     pub left_hand: bool,
     /// Telefono a tocco: la barra dei fogli (Orizzonte) al posto della lineetta dei gesti (docs/telefono.md §2).
     pub barra: bool,
+    /// Silenzio a orario: 0 spento, 1 dalle 22 alle 7, 2 dalle 21 alle 8, 3 dalle 23 alle 6.
+    pub quiet: u32,
 }
 
 impl Config {
+    /// L'ora `h` cade nella fascia di silenzio scelta?
+    pub fn quiet_at(&self, h: u32) -> bool {
+        let (a, b) = match self.quiet { 1 => (22, 7), 2 => (21, 8), 3 => (23, 6), _ => return false };
+        h >= a || h < b
+    }
     /// Configurazione dal configuratore. Le domande assenti tengono il valore di riferimento.
     pub fn from_configurator() -> Config {
         let mut c = Config::reference();
@@ -469,6 +476,7 @@ impl Config {
             forma: Forma::Auto,
             left_hand: false,
             barra: false,
+            quiet: 0,
         }
     }
 
@@ -625,4 +633,16 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space search_preview forma left_hand barra);
+    dynamic_spaces hot_corner full_space search_preview forma left_hand barra quiet);
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+    #[test]
+    fn silenzio_di_notte_attraversa_la_mezzanotte() {
+        let mut c = Config::default();
+        assert!(!c.quiet_at(3));
+        c.quiet = 1;
+        assert!(c.quiet_at(23) && c.quiet_at(3) && !c.quiet_at(7) && !c.quiet_at(12) && c.quiet_at(22));
+    }
+}
