@@ -129,3 +129,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR forme nuove: `design/screens/messaggi-sicuri/` (tavole 14 tablet, 15 scrivania, 16 telefono piccolo), `docs/messaggi-sicuri.md` §8b.
 - PR trama: `trama/` (nuovo crate, `Identity`, `Bundle`, `start`/`accept`, `Session`, `safety_number`), `trama/tests/trama.rs`.
 - PR messaggicore: `apps/messaggicore/` (nuovo crate `haiku-messaggi`: `Messaggi`, `Chat`, `Style`/`Kind`, `receive`/`send`/`tick`/`go`, `paint`/`declare`, `save`/`load`), `apps/messaggicore/src/tests.rs`.
+- PR foto: `docs/foto.md` (proposta galleria, nessun codice), `design/screens/foto/` (4 tavole).

@@ -1,0 +1,106 @@
+# Foto: la galleria di HaikuOS
+
+Proposta (20/12/2026, Ivan: «com'è adesso? come sono sugli altri OS? tu come la faresti?»). Solo parole e tavole
+(`design/screens/foto/`): il codice parte dopo il sì di Ivan. Nome: la persona vede **Foto**; **Kairos** resta il
+nome del motore della libreria (come Prisma per i codec).
+
+## 1. Com'è adesso
+
+Due pezzi che non si parlano.
+
+| | Foto di sistema (`desk/src/apps/photos.rs`, 643 righe) | Kairos (`creative-desk/` + `suite/src/kairos/`, ~4900 righe) |
+|---|---|---|
+| Dove gira | Scrivania vera, kernel, tutte le forme | Solo la scrivania creativa isolata, non nel kernel |
+| Ha | Foto per mese, Album (copertine), Preferiti, visore (ruota, esposizione, saturazione, calore, Proprietà, presentazione), Cestino con «Annulla», tastiera e fuoco per console e PSP | Anni/mesi/giorni, Ricordi con Ken Burns e musica, Luoghi su mappa dai GPS, Persone a mano, album smart, Nascoste, Eliminate (30 giorni), stelle, parole chiave, 11 filtri, 18 strumenti MCP, «Modifica in Lumen» |
+| Manca | Ricordi, ricerca, luoghi, persone, Nascoste, condivisione, video | Volti (solo nomi a mano), condivisione vera (segnaposto), decodifica video, mappa oltre l'Italia (40 luoghi), forme tablet/telefono/tasti |
+
+Il lavoro grosso c'è già, ma sta dalla parte sbagliata: la Foto che Ivan usa davvero è la più povera.
+
+## 2. Come sono gli altri
+
+Dalla mia conoscenza (non riverificato oggi sul web: i dettagli cinesi sono i meno sicuri).
+
+| Galleria | Punto forte (aspetto) | Punto forte (funzione) | Punto debole |
+|---|---|---|---|
+| **Apple Foto** | Griglia ariosa, zoom a pizzico anni→giorni, Ricordi cinematografici | Persone e animali, Luoghi, ricerca nel contenuto, modifica non distruttiva, Nascoste con chiave, album condivisi | Tutto lega a iCloud; la libreria è un pacchetto opaco; 12+ voci nel menu |
+| **Google Foto** | Scorrevole veloce a data, ricordi in cima | Ricerca per significato («cane sulla neve») eccellente, gomma magica, backup | Dipende dal cloud, la ricerca manda tutto a Google, spazio a pagamento |
+| **Windows Foto** | Pulita e leggera | Si aggancia a OneDrive e Clipchamp | Lenta, insiste con OneDrive, poca organizzazione |
+| **GNOME Foto / Loupe / Shotwell** | Il visore Loupe è il più calmo e rapido; niente barre | Shotwell: eventi, tag, modifica non distruttiva | Poche funzioni, niente ricerca nel contenuto |
+| **KDE Gwenview / digiKam** | Gwenview: visore rapido | digiKam: volti in locale, geotag, RAW, database solido | digiKam è denso, per esperti |
+| **Samsung Galleria** | Album per cartella chiari, Stories | Cartella protetta cifrata, ritagli di oggetti | Molte funzioni gonfie e nuvola Samsung/Microsoft |
+| **Huawei / Xiaomi** | Categorie automatiche pulite (persone, luoghi, cose) | Riconoscimento sul chip del telefono, album privato con password | Spinta ai servizi cloud e, in certe versioni, annunci |
+| **Ente** | Minimale e calma | Cifrata da capo a capo, volti e ricerca calcolati sul dispositivo, aperta | Serve il loro server (o il tuo) |
+| **Immich** | Copia fedele di Google Foto | Auto-ospitata, ricerca per significato, album condivisi | Serve un server acceso; per smanettoni |
+
+Cosa rubo: lo zoom a pizzico di Apple, la calma di Loupe, i volti **sul dispositivo** di digiKam ed Ente, l'album
+privato di Huawei/Samsung. Cosa evito: la nuvola obbligata, il menu da 12 voci, i modelli che mandano le foto fuori.
+
+## 3. Come la farei io
+
+**Idea in una riga: la galleria che sta sul tuo dispositivo, è calma, ed è fatta di cartelle che puoi sempre portare via.**
+
+1. **Tutto sul dispositivo.** Ricerca, volti, luoghi: calcolati qui, mai mandati fuori. Il sigillo «Su questo dispositivo»
+   nella riga in fondo. Se in casa c'è il NAS HaikuOS (edizione server) può fare lui il lavoro pesante per le macchine deboli,
+   senza uscire di casa (scelta per Ivan, §6).
+2. **Tre verbi, non dodici.** Nell'intestazione **Foto · Ricordi · Album** (la grammatica di Orizzonte, Alt+1..3). Il resto sta
+   in **Cerca**: «mare», «Anna», «Genova», «2024», «video», «schermate», «preferite». Persone, Luoghi, Nascoste, Eliminate
+   sono risposte di Cerca, non porte nel menu. Il cuore Preferito è un filtro.
+3. **Gli originali non si toccano mai.** Ogni modifica è una ricetta in un file accanto (già così in Lumen, `.nome.lumen`);
+   «Torna all'originale» sempre. Se il programma sparisce, le foto restano file normali in cartelle normali.
+4. **La libreria è solo cartelle.** Un indice di testo (`kairos 2`) ricostruibile da zero. Il backup è copiare la cartella
+   (Kintsugi, NAS). Niente pacchetto opaco, niente esportazione da fare.
+5. **Zoom a pizzico sulla raccolta**: Anni → Mesi → Giorni → Tutte. Col tasto: **+ / −**; sui tasti e sul GBA, **L / R**.
+6. **Ricerca nel contenuto a livelli.** Livello 0 (ovunque, anche GBA): data, luogo (GPS), fotocamera, nome, parole scritte
+   dalla persona, durata. Livello 1 (PC e telefono moderno, in background, con quota dal monolite): colori dominanti,
+   duplicati e schermate (impronta di 64 bit, pochissimo calcolo). Livello 2 (solo ARM64/AMD64 con memoria): etichette
+   («mare», «cane») e volti con un modello piccolo a otto bit. Ogni livello è facoltativo, spento sulle macchine deboli, e
+   l'indice è un file di testo: si può leggere, cancellare, rifare.
+7. **Volti e luoghi: i nomi li dai tu.** Il sistema raggruppa, non indovina chi sia. Nessun volto lascia il dispositivo e si
+   cancella con un gesto («Dimentica i volti»).
+8. **Ricordi calmi.** Al massimo uno al giorno, come una carta in cima, mai una notifica. Si possono escludere persone, luoghi e
+   date («non mostrarmi più»): il difetto di Apple è mostrare ex e lutti. Il ricordo è un film Prisma con musica (già c'è).
+9. **Condivisione solo cifrata (Trama).** «Manda a…» apre Messaggi; l'**album condiviso** è una cartella con una chiave, le
+   foto viaggiano come messaggi cifrati, nessun link pubblico, nessun server. **Posizione e dati della fotocamera tolti di
+   default** all'invio (un interruttore, acceso).
+10. **Nascoste con chiave.** Cartella cifrata con la chiave della persona (Argon2id, `docs/users.md`): senza password non compare
+    né in Cerca né nei Ricordi né nell'anteprima del Centro di controllo.
+11. **Cestino per 30 giorni**, «Annulla» per 8 secondi (già così).
+12. **Video nella stessa raccolta**, durata nell'angolo; si riproducono con Moviola/Prisma. **RAW**: in Foto si vede l'anteprima
+    incorporata, «Sviluppa» apre Lumen; RAW+JPEG sono un'unica foto.
+13. **Niente**: ritocchi generativi, «mi piace», statistiche sociali, spazio a pagamento, suggerimenti di foto altrui.
+
+### Leggera sui dispositivi deboli
+
+- All'importazione si prepara **una miniatura per foto** (3 misure: 32, 96, 256), in un file di cache; la griglia legge solo
+  quelle. Principio «vettoriale una volta, poi cache» (`docs/render-cache.md`).
+- JPEG grandi: la miniatura si decodifica a 1/8 (basta il coefficiente DC di ogni blocco): una foto da 12 Mpx costa come una da 0,2.
+- Sul GBA (240×160, 4 toni) e sui tasti (240×320): miniature a 4 toni con retino, **3×2 e 3×3 foto per schermo**, nessun decoder grande.
+
+### La stessa grammatica in tutte le forme
+
+| Forma | Raccolta | Visore | Menu della foto |
+|---|---|---|---|
+| Scrivania | Frecce o mouse, clic apre, pizzico/Ctrl+rotella = zoom raccolta | ◀ ▶ cambiano foto, Invio ingrandisce, F9 Proprietà | Tasto destro; ☰ |
+| Tablet | Come scrivania, 1-2 fogli, tocco | Scorrimento, doppio tocco ingrandisce | Tenere premuto |
+| Telefono | Verbi sotto il pollice solo come gesti con la lineetta (scelta di Ivan) | Gesti a lato; trascina giù = chiudi; su = Proprietà | Tenere premuto |
+| Tasti / console / GBA | Frecce muovono, **Conferma apre**, **Indietro** sale, L/R cambiano zoom e vista | ◀ ▶ foto, Conferma ingrandisce, ▲ info, **Conferma lungo = menu** | Conferma lungo |
+
+## 4. Cosa farei, in ordine (codice dopo l'ok)
+
+1. **Un cuore, `apps/fotocore`** (`haiku-foto`, come testocore): prende la logica di `suite/src/kairos/` (libreria, ricordi, album smart,
+   ricerca livello 0, Nascoste, Eliminate) e la dà a Foto di sistema, tasti e GBA. Foto passa da 3 viste a Foto · Ricordi · Album + Cerca.
+2. Miniature in cache su disco + decodifica a 1/8; prova di velocità sulla PSP (480×272) e sul GBA.
+3. Zoom a pizzico, Cerca con filtri, Preferite come filtro, Schermate e Duplicati.
+4. Volti e etichette (livello 2) con quota del monolite; NAS opzionale.
+5. Condivisione Trama e album condivisi (dopo `messaggicore`, #745).
+6. Tavole: `design/screens/foto/` (scrivania, tablet, telefono, tasti).
+
+## 5. Dove stanno le cose
+
+`docs/apps-media.md` (Kairos, Lumen), `docs/carta-e-luce.md` («Foto come GNOME», #694), `docs/messaggi-sicuri.md` (Trama), `docs/users.md`
+(chiave della persona), `docs/render-cache.md`, `docs/manuali/kairos.md`.
+
+## 6. Scelta di Ivan
+
+**Dove si fa il lavoro pesante (volti, etichette)?** A) Sul dispositivo, e se c'è il NAS di casa lo fa lui (resta in casa) · B) Solo sul
+dispositivo, anche se sulle macchine deboli non c'è. Consiglio A. Nessuna delle due manda nulla fuori casa.
