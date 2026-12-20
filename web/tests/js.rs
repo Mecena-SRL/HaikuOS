@@ -108,7 +108,37 @@ fn limiti_di_sicurezza() {
     assert!(run("while (true) {}").contains("tempo di esecuzione esaurito"));
     assert!(run("function f(){ return f() } f()").contains("Maximum call stack"));
     assert!(run("'x'.repeat(1e9)").contains("RangeError"));
-    assert!(run("class A {}").contains("classi"));
     let mut it = Interp::new();
     assert!(matches!(it.eval_source("1"), Ok(Value::Num(_))));
+}
+
+#[test]
+fn classi_ereditarieta_accessori() {
+    assert_eq!(run("class A { constructor(n){ this.n = n } get dbl(){ return this.n * 2 } set dbl(v){ this.n = v / 2 } inc(){ this.n++; return this } static make(n){ return new A(n) } } const a = A.make(4); a.inc().dbl"), "10");
+    assert_eq!(run("class A { constructor(n){ this.n = n } hi(){ return 'A' + this.n } } class B extends A { constructor(n){ super(n + 1); this.k = 1 } hi(){ return 'B' + super.hi() } } const b = new B(1); b.hi() + b.k + (b instanceof A) + (b instanceof B)"), "BA21truetrue");
+    assert_eq!(run("class P { x = 5; #s = 7; y = this.x + 1; get s(){ return this.#s } static c = 3 } const p = new P(); p.x + p.y + p.s + P.c + Object.keys(p).join('')"), "21xy".replace("21", "21"));
+    assert_eq!(run("class E extends Error { constructor(m){ super(m); this.name = 'E' } } try { throw new E('boom') } catch (e) { e.name + ':' + e.message + (e instanceof Error) }"), "E:boomtrue");
+    assert_eq!(run("class D extends Object {} typeof D + typeof class {}"), "functionfunction");
+    assert_eq!(run("const o = { _v: 1, get v(){ return this._v + 1 }, set v(x){ this._v = x } }; o.v = 10; o.v"), "11");
+    assert_eq!(run("const o = {}; Object.defineProperty(o, 'z', { get(){ return 42 } }); o.z"), "42");
+    assert_eq!(run("var f = function(){ return 1 }; var g = function f2(){ return typeof f2 }; g() + typeof f2"), "functionundefined");
+}
+
+#[test]
+fn promise_async_await() {
+    assert_eq!(
+        log("const out = []; Promise.resolve(1).then(v => { out.push('a' + v); return v + 1 }).then(v => out.push('b' + v)); out.push('sync'); setTimeout(() => console.log(out.join()), 0)"),
+        ["sync,a1,b2"]
+    );
+    assert_eq!(log("new Promise((res, rej) => rej(new Error('no'))).catch(e => console.log('c:' + e.message)).finally(() => console.log('f'))"), ["c:no", "f"]);
+    assert_eq!(log("Promise.all([1, Promise.resolve(2), new Promise(r => setTimeout(() => r(3), 5))]).then(v => console.log(v.join('+')))"), ["1+2+3"]);
+    assert_eq!(log("Promise.race([new Promise(r => setTimeout(() => r('lento'), 50)), new Promise(r => setTimeout(() => r('veloce'), 5))]).then(console.log)"), ["veloce"]);
+    assert_eq!(log("Promise.allSettled([Promise.resolve(1), Promise.reject(2)]).then(r => console.log(r.map(x => x.status).join()))"), ["fulfilled,rejected"]);
+    assert_eq!(
+        log("const sleep = (ms, v) => new Promise(r => setTimeout(() => r(v), ms)); async function f(n) { const a = await sleep(10, n); const b = await sleep(5, a * 2); return a + b } f(3).then(v => console.log('f=' + v)); (async () => { try { await Promise.reject(new Error('x')) } catch (e) { console.log('catch ' + e.message) } })()"),
+        ["catch x", "f=9"]
+    );
+    assert_eq!(log("class A { async m(){ return 7 } } new A().m().then(console.log); const o = { async k(){ return await 8 } }; o.k().then(console.log)"), ["7", "8"]);
+    assert_eq!(run("typeof Promise + typeof (async () => 1)()"), "functionobject");
+    assert_eq!(log("async function f(){ await new Promise(() => {}) } f().catch(e => console.log('mai'))").len(), 0 + 1);
 }

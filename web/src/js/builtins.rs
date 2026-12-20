@@ -164,6 +164,11 @@ fn obj_from_entries(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
 fn obj_define(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let k = a(args, 1);
     let k = it.key_of(&k)?;
+    let (g, st) = (it.get(&a(args, 2), "get")?, it.get(&a(args, 2), "set")?);
+    if let (Value::Obj(t), true) = (&a(args, 0), Interp::is_callable(&g) || Interp::is_callable(&st)) {
+        it.define_accessor(t, &k, Interp::is_callable(&g).then_some(g), Interp::is_callable(&st).then_some(st));
+        return Ok(a(args, 0));
+    }
     let v = it.get(&a(args, 2), "value")?;
     it.put(&a(args, 0), &k, v)?;
     Ok(a(args, 0))

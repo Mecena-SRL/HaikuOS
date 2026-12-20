@@ -7,6 +7,7 @@ pub mod builtins;
 pub mod dom;
 pub mod lex;
 pub mod parse;
+pub mod promise;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -14,7 +15,7 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use parse::{Expr, Func, Key, Pat, Prop, Stmt};
+use parse::{ClassDef, Expr, Func, Key, MKind, Pat, Prop, Stmt};
 
 pub type ObjRef = Rc<RefCell<Obj>>;
 pub type Res = Result<Value, Value>;
@@ -39,6 +40,11 @@ pub enum Kind {
     Bound(Value, Value, Vec<Value>),
     /// Nodo del documento (bit alto = oggetto `style` di quel nodo).
     Host(usize),
+    /// Proprietà con lettura/scrittura a funzione (`get x(){}` / `set x(v){}`).
+    Accessor(Option<Value>, Option<Value>),
+    /// Descrizione di una classe, tenuta dal suo costruttore nella proprietà nascosta `%class`.
+    ClassRef(Rc<ClassDef>, Rc<Env>),
+    Promise(promise::PState),
 }
 
 pub struct Obj {
@@ -136,6 +142,9 @@ pub struct Interp {
     pub listeners: Vec<dom::Listener>,
     pub(crate) wrappers: Vec<(usize, ObjRef)>,
     pub(crate) dom_proto: Option<ObjRef>,
+    /// Lavori in coda delle promesse (microtask).
+    pub micro: alloc::collections::VecDeque<promise::Job>,
+    pub promise_proto: Option<ObjRef>,
 }
 
 pub fn num_str(n: f64) -> String {
@@ -197,8 +206,11 @@ impl Interp {
             listeners: Vec::new(),
             wrappers: Vec::new(),
             dom_proto: None,
+            micro: alloc::collections::VecDeque::new(),
+            promise_proto: None,
         };
         builtins::install(&mut it);
+        promise::install(&mut it);
         it
     }
 
@@ -257,7 +269,7 @@ impl Interp {
                 }
                 let mut cur = o.clone();
                 loop {
-                    let next = {
+                    let (found, next) = {
                         let b = cur.borrow();
                         if let Kind::Array(a) = &b.kind {
                             if key == "length" {
@@ -267,11 +279,14 @@ impl Interp {
                                 return Ok(a.get(i).cloned().unwrap_or(Value::Undef));
                             }
                         }
-                        if let Some((_, x)) = b.props.iter().find(|(k, _)| &**k == key) {
-                            return Ok(x.clone());
+                        match b.props.iter().find(|(k, _)| &**k == key) {
+                            Some((_, x)) => (Some(x.clone()), None),
+                            None => (None, b.proto.clone()),
                         }
-                        b.proto.clone()
                     };
+                    if let Some(x) = found {
+                        return self.resolve(x, v);
+                    }
                     match next {
                         Some(n) => cur = n,
                         None => return Ok(Value::Undef),
@@ -303,6 +318,62 @@ impl Interp {
         }
     }
 
+    /// Se `x` è un accessor, lo esegue (`this` = chi è stato interrogato).
+    fn resolve(&mut self, x: Value, this: &Value) -> Res {
+        let g = match &x {
+            Value::Obj(o) => match &o.borrow().kind {
+                Kind::Accessor(g, _) => Some(g.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match g {
+            Some(Some(g)) => self.call(&g, this.clone(), Vec::new()),
+            Some(None) => Ok(Value::Undef),
+            None => Ok(x),
+        }
+    }
+
+    /// Il setter di `key` lungo la catena dei prototipi (None se c'è una proprietà normale o niente).
+    fn find_setter(&self, o: &ObjRef, key: &str) -> Option<Option<Value>> {
+        let mut cur = o.clone();
+        loop {
+            let next = {
+                let b = cur.borrow();
+                if let Some((_, x)) = b.props.iter().find(|(k, _)| &**k == key) {
+                    return match x {
+                        Value::Obj(ao) => match &ao.borrow().kind {
+                            Kind::Accessor(_, s) => Some(s.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                }
+                b.proto.clone()
+            };
+            cur = next?;
+        }
+    }
+
+    /// Definisce (o completa) un accessor su `target`.
+    pub fn define_accessor(&mut self, target: &ObjRef, key: &str, get: Option<Value>, set: Option<Value>) {
+        let mut b = target.borrow_mut();
+        if let Some((_, Value::Obj(ao))) = b.props.iter().find(|(k, _)| &**k == key) {
+            if let Kind::Accessor(g, s) = &mut ao.borrow_mut().kind {
+                if get.is_some() {
+                    *g = get;
+                }
+                if set.is_some() {
+                    *s = set;
+                }
+                return;
+            }
+        }
+        let ao = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: None, kind: Kind::Accessor(get, set) })));
+        b.props.retain(|(k, _)| &**k != key);
+        b.props.push((key.into(), ao));
+    }
+
     pub fn put(&mut self, t: &Value, key: &str, val: Value) -> Result<(), Value> {
         match t {
             Value::Obj(o) => {
@@ -310,6 +381,14 @@ impl Interp {
                 if let Some(n) = host {
                     if let Some(r) = dom::host_put(self, n, key, &val) {
                         return r;
+                    }
+                }
+                if !matches!(o.borrow().kind, Kind::Array(_)) {
+                    if let Some(setter) = self.find_setter(o, key) {
+                        if let Some(f) = setter {
+                            self.call(&f, t.clone(), alloc::vec![val])?;
+                        }
+                        return Ok(());
                     }
                 }
                 let mut b = o.borrow_mut();
@@ -370,7 +449,7 @@ impl Interp {
         if let Kind::Array(a) = &b.kind {
             v.extend((0..a.len()).map(|i| Rc::from(i.to_string().as_str())));
         }
-        v.extend(b.props.iter().filter(|(k, _)| &**k != "prototype" && &**k != "constructor" && !k.starts_with("__")).map(|(k, _)| k.clone()));
+        v.extend(b.props.iter().filter(|(k, _)| &**k != "prototype" && &**k != "constructor" && !k.starts_with("__") && !k.starts_with('%') && !k.starts_with('#')).map(|(k, _)| k.clone()));
         v
     }
 
@@ -604,6 +683,14 @@ impl Interp {
                 self.depth += 1;
                 let r = self.run_func(&def, &cenv, f, this, args);
                 self.depth -= 1;
+                if def.is_async {
+                    let p = self.new_promise();
+                    match r {
+                        Ok(v) => self.resolve_with(&p, v),
+                        Err(e) => self.settle(&p, true, e),
+                    }
+                    return Ok(Value::Obj(p));
+                }
                 r
             }
         }
@@ -615,9 +702,10 @@ impl Interp {
             env.declare("this", this, true);
             let a = self.new_array(args.clone());
             env.declare("arguments", a, true);
-            if !def.name.is_empty() {
+            if def.bind_self {
                 env.declare(&def.name, f.clone(), true);
             }
+            self.class_start(f, &env)?;
         }
         for (i, (pat, default)) in def.params.iter().enumerate() {
             let mut v = args.get(i).cloned().unwrap_or(Value::Undef);
@@ -641,6 +729,126 @@ impl Interp {
             }
         }
         Ok(Value::Undef)
+    }
+
+    /// Costruttore di classe: inizializza i campi (per le classi senza genitore; le derivate lo fanno in `super()`).
+    fn class_start(&mut self, f: &Value, env: &Rc<Env>) -> Result<(), Value> {
+        let cls = match f {
+            Value::Obj(fo) => fo.borrow().props.iter().find(|(k, _)| &**k == "%class").map(|(_, v)| v.clone()),
+            _ => None,
+        };
+        if let Some(Value::Obj(co)) = cls {
+            let derived = matches!(&co.borrow().kind, Kind::ClassRef(c, _) if c.parent.is_some());
+            env.declare("%ctor", f.clone(), true);
+            if !derived {
+                let this = env.get("this").unwrap_or(Value::Undef);
+                self.init_fields(f, &this)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn init_fields(&mut self, ctor: &Value, this: &Value) -> Result<(), Value> {
+        let Value::Obj(fo) = ctor else { return Ok(()) };
+        let cls = fo.borrow().props.iter().find(|(k, _)| &**k == "%class").map(|(_, v)| v.clone());
+        let Some(Value::Obj(co)) = cls else { return Ok(()) };
+        let info = match &co.borrow().kind {
+            Kind::ClassRef(c, e) => Some((c.clone(), e.clone())),
+            _ => None,
+        };
+        let Some((c, cenv)) = info else { return Ok(()) };
+        let fenv = Env::new(Some(cenv), true);
+        fenv.declare("this", this.clone(), true);
+        for m in &c.members {
+            if let (MKind::Field(init), false) = (&m.kind, m.is_static) {
+                let key = self.member_key(&m.key, &fenv)?;
+                let v = match init {
+                    Some(e) => self.eval(e, &fenv)?,
+                    None => Value::Undef,
+                };
+                self.put(this, &key, v)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn member_key(&mut self, k: &Key, env: &Rc<Env>) -> Result<Rc<str>, Value> {
+        match k {
+            Key::Name(n) => Ok(n.as_str().into()),
+            Key::Comp(e) => {
+                let kv = self.eval(e, env)?;
+                self.key_of(&kv)
+            }
+        }
+    }
+
+    fn eval_class(&mut self, c: &Rc<ClassDef>, env: &Rc<Env>) -> Res {
+        let parent = match &c.parent {
+            Some(e) => Some(self.eval(e, env)?),
+            None => None,
+        };
+        if let Some(p) = &parent {
+            if !Interp::is_callable(p) {
+                return Err(self.err("TypeError", "la classe estende un valore che non è un costruttore"));
+            }
+        }
+        let cenv = Env::new(Some(env.clone()), false);
+        let proto = self.new_obj();
+        if let (Some(p), Value::Obj(po)) = (&parent, &proto) {
+            cenv.declare("%parent", p.clone(), false);
+            if let Value::Obj(pp) = self.get(p, "prototype")? {
+                po.borrow_mut().proto = Some(pp);
+            }
+        }
+        let def = c.ctor.clone().unwrap_or_else(|| {
+            let body = if parent.is_some() { alloc::vec![Stmt::Expr(Expr::Call(Box::new(Expr::Id("super".into())), alloc::vec![Expr::Spread(Box::new(Expr::Id("args".into())))], false))] } else { Vec::new() };
+            Rc::new(Func { name: c.name.clone(), bind_self: false, is_async: false, params: Vec::new(), rest: Some(Pat::Id("args".into())), body, arrow: false })
+        });
+        let fproto = match &parent {
+            Some(Value::Obj(po)) => po.clone(),
+            _ => self.protos.function.clone(),
+        };
+        let f = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(fproto), kind: Kind::Func(def, cenv.clone()) })));
+        if let Value::Obj(fo) = &f {
+            let info = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: None, kind: Kind::ClassRef(c.clone(), cenv.clone()) })));
+            let mut b = fo.borrow_mut();
+            b.props.push(("prototype".into(), proto.clone()));
+            b.props.push(("%class".into(), info));
+        }
+        self.put(&proto, "constructor", f.clone())?;
+        if !c.name.is_empty() {
+            cenv.declare(&c.name, f.clone(), false);
+        }
+        for m in &c.members {
+            let target = if m.is_static { f.clone() } else { proto.clone() };
+            let Value::Obj(to) = &target else { continue };
+            let key = self.member_key(&m.key, &cenv)?;
+            match &m.kind {
+                MKind::Method(d) => {
+                    let mv = self.closure(d, &cenv);
+                    self.put(&target, &key, mv)?;
+                }
+                MKind::Get(d) => {
+                    let g = self.closure(d, &cenv);
+                    self.define_accessor(to, &key, Some(g), None);
+                }
+                MKind::Set(d) => {
+                    let sv = self.closure(d, &cenv);
+                    self.define_accessor(to, &key, None, Some(sv));
+                }
+                MKind::Field(init) if m.is_static => {
+                    let fenv = Env::new(Some(cenv.clone()), true);
+                    fenv.declare("this", f.clone(), true);
+                    let v = match init {
+                        Some(e) => self.eval(e, &fenv)?,
+                        None => Value::Undef,
+                    };
+                    self.put(&f, &key, v)?;
+                }
+                MKind::Field(_) => {}
+            }
+        }
+        Ok(f)
     }
 
     pub fn construct(&mut self, f: &Value, args: Vec<Value>) -> Res {
@@ -797,6 +1005,10 @@ impl Interp {
                 }
             }
             Stmt::Decl(..) | Stmt::Empty => {}
+            Stmt::ClassDecl(n, c) => {
+                let v = self.eval_class(c, env)?;
+                env.declare(n, v, true);
+            }
             Stmt::If(c, t, e) => {
                 let cv = self.eval(c, env)?;
                 if Interp::truthy(&cv) {
@@ -1030,6 +1242,14 @@ impl Interp {
                             let v = self.eval(x, env)?;
                             self.put(&o, &key, v)?;
                         }
+                        Prop::Get(k, d) | Prop::Set(k, d) => {
+                            let key = self.member_key(k, env)?;
+                            let fv = self.closure(d, env);
+                            let is_get = matches!(p, Prop::Get(..));
+                            if let Value::Obj(oo) = &o {
+                                self.define_accessor(oo, &key, if is_get { Some(fv.clone()) } else { None }, if is_get { None } else { Some(fv) });
+                            }
+                        }
                         Prop::Spread(x) => {
                             let src = self.eval(x, env)?;
                             if let Value::Obj(so) = &src {
@@ -1044,6 +1264,11 @@ impl Interp {
                 o
             }
             Expr::Func(def) => self.closure(def, env),
+            Expr::Class(c) => self.eval_class(c, env)?,
+            Expr::Await(x) => {
+                let v = self.eval(x, env)?;
+                self.await_value(v)?
+            }
             Expr::Seq(v) => {
                 let mut r = Value::Undef;
                 for x in v {
@@ -1131,6 +1356,12 @@ impl Interp {
                 self.assign_to(t, v.clone(), env)?;
                 v
             }
+            Expr::Member(o, k, _) if matches!(&**o, Expr::Id(n) if n == "super") => {
+                let parent = env.get("%parent").unwrap_or(Value::Undef);
+                let proto = self.get(&parent, "prototype")?;
+                let kv = self.eval(k, env)?;
+                self.get_val(&proto, &kv)?
+            }
             Expr::Member(o, k, opt) => {
                 let ov = self.eval(o, env)?;
                 if *opt && matches!(ov, Value::Undef | Value::Null) {
@@ -1139,8 +1370,34 @@ impl Interp {
                 let kv = self.eval(k, env)?;
                 self.get_val(&ov, &kv)?
             }
+            Expr::Call(callee, args, _) if matches!(&**callee, Expr::Id(n) if n == "super") => {
+                let Some(parent) = env.get("%parent") else {
+                    return Err(self.err("SyntaxError", "'super' non è consentito qui"));
+                };
+                let this = env.get("this").unwrap_or(Value::Undef);
+                let a = self.eval_args(args, env)?;
+                let r = self.call(&parent, this.clone(), a)?;
+                if let (Value::Obj(ro), Value::Obj(to)) = (&r, &this) {
+                    if !Rc::ptr_eq(ro, to) {
+                        let src: Vec<(Rc<str>, Value)> = ro.borrow().props.clone();
+                        for (k, v) in src {
+                            to.borrow_mut().props.push((k, v));
+                        }
+                    }
+                }
+                if let Some(ctor) = env.get("%ctor") {
+                    self.init_fields(&ctor, &this)?;
+                }
+                Value::Undef
+            }
             Expr::Call(callee, args, opt) => {
                 let (f, this) = match &**callee {
+                    Expr::Member(o, k, _) if matches!(&**o, Expr::Id(n) if n == "super") => {
+                        let parent = env.get("%parent").unwrap_or(Value::Undef);
+                        let proto = self.get(&parent, "prototype")?;
+                        let kv = self.eval(k, env)?;
+                        (self.get_val(&proto, &kv)?, env.get("this").unwrap_or(Value::Undef))
+                    }
                     Expr::Member(o, k, mopt) => {
                         let ov = self.eval(o, env)?;
                         if *mopt && matches!(ov, Value::Undef | Value::Null) {
@@ -1184,7 +1441,9 @@ impl Interp {
                 return Err(self.to_str(&e).unwrap_or_else(|_| "errore".to_string()));
             }
         }
-        Ok(self.last.clone())
+        let last = self.last.clone();
+        self.run_micro().map_err(|e| self.to_str(&e).unwrap_or_else(|_| "errore".to_string()))?;
+        Ok(last)
     }
 
     /// Esegue i timer in attesa, dal più vicino, finché non ce ne sono più (al massimo `max`).
@@ -1196,6 +1455,7 @@ impl Interp {
             let i = (0..self.timers.len()).fold(0, |b, i| if self.timers[i].0 < self.timers[b].0 { i } else { b });
             let (_, f, a) = self.timers.remove(i);
             self.call(&f, Value::Undef, a)?;
+            self.run_micro()?;
         }
         Ok(())
     }
