@@ -18,12 +18,14 @@ struct Store {
     /// Datagrammi UDP del tunnel diretto: da mandare e arrivati, con l'indirizzo dell'altro.
     net_out: Vec<Dgram>,
     net_in: Vec<Dgram>,
+    /// File che un'altra app vuole mandare (nome, byte): Messaggi lo prende e lo spedisce nella chat aperta.
+    share: Option<(String, Vec<u8>)>,
 }
 
 /// (indirizzo IPv4, porta, dati)
 pub type Dgram = ([u8; 4], u16, Vec<u8>);
 
-static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new() };
+static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new(), share: None };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -127,4 +129,17 @@ pub fn parse_endpoint(s: &str) -> Option<([u8; 4], u16)> {
 
 pub fn endpoint_text(ip: [u8; 4], port: u16) -> String {
     alloc::format!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port)
+}
+
+/// Un'app chiede di mandare un file con Messaggi (ne tiene uno solo).
+pub fn share(name: String, data: Vec<u8>) {
+    store().share = Some((name, data));
+}
+
+pub fn take_share() -> Option<(String, Vec<u8>)> {
+    store().share.take()
+}
+
+pub fn has_share() -> bool {
+    store().share.is_some()
 }

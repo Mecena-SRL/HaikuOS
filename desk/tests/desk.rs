@@ -419,6 +419,20 @@ fn photos_like_gnome() {
     }
     draw(&mut d);
     assert_eq!(ph(&mut d).photos(&d.fs).len(), 1, "Panorama Alpi");
+    // Le note di File › Informazioni (luoghi, persone) si cercano come le parole del nome.
+    let pa = ph(&mut d).photos(&d.fs)[0];
+    d.fs.node_mut(pa).note = "Zia Carla a Portofino".into();
+    d.key(Key::Esc, Mods::NONE);
+    for c in "portofino".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    draw(&mut d);
+    assert_eq!(ph(&mut d).photos(&d.fs), vec![pa]);
+    d.key(Key::Esc, Mods::NONE);
+    for c in "pano".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    draw(&mut d);
     d.key(Key::Esc, Mods::NONE);
     assert!(ph(&mut d).query.is_empty());
     // Il piccolo editor ricorda i ritocchi della foto e «Ripristina» li toglie.
@@ -481,6 +495,26 @@ fn photos_like_gnome() {
     draw(&mut d);
     assert_eq!(ph(&mut d).photos(&d.fs).len(), n - 1);
     assert!(!ph(&mut d).photos(&d.fs).contains(&a2));
+    // Nascoste si apre solo con la password della persona.
+    assert!(d.set_password_with(Some("segreta"), 1));
+    d.key(Key::Char('2'), alt);
+    draw(&mut d);
+    for _ in 0..6 {
+        d.key(Key::Right, Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_ne!(ph(&mut d).src, Source::Hidden, "chiusa: chiede la password");
+    d.type_text("sbagliata");
+    d.key(Key::Enter, Mods::NONE);
+    assert_ne!(ph(&mut d).src, Source::Hidden, "password errata");
+    d.type_text("segreta");
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(ph(&mut d).src, Source::Hidden);
+    assert_eq!(ph(&mut d).photos(&d.fs), vec![a2]);
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('1'), alt);
     let keep = ph(&mut d).keep().expect("nascoste ricordate");
     assert!(keep.contains("h;") && keep.contains("r;"), "ritocchi e nascoste: {keep}");
     use haiku_desk::app::App as _;
@@ -2383,4 +2417,43 @@ fn il_menu_del_telefono_a_tasti_ha_le_app_base_e_una_cartella() {
     press(&mut d, Tasto::Fine);
     press(&mut d, Tasto::Cifra(3));
     assert_eq!(d.active_app(), Some(AppKind::Phone));
+}
+
+#[test]
+fn foto_vera_con_exif() {
+    use haiku_desk::apps::fotocat::{self, Cat};
+    use haiku_desk::importa::{import_photo, Refused};
+    let jpg = include_bytes!("../../prisma/tests/data/exif.jpg");
+    let mut fs = Fs::new();
+    let dir = fs.pictures;
+    let id = import_photo(&mut fs, dir, "IMG_0001.jpg", jpg, 10).expect("importata");
+    let m = &fs.meta[&id];
+    assert_eq!((m.make.as_str(), m.model.as_str()), ("Canon", "EOS 5D"));
+    assert_eq!(m.shot, Some((2024, 4, 6, 7, 8)));
+    assert_eq!(m.iso, Some(400));
+    assert!(m.gps.is_some());
+    assert_eq!(fotocat::taken(&fs, id), (2024, 4, 6, 7, 8));
+    assert!(!fotocat::is_screen(&fs, id));
+    assert!(fotocat::is_in(Cat::Places, &fs, id, 100));
+    assert!(fotocat::matches(&fs, id, "canon", 100));
+    let rows = fotocat::details(&fs, id, 100);
+    assert!(rows.iter().any(|(k, v)| *k == "Fotocamera" && v.contains("Canon")));
+    assert!(rows.iter().any(|(k, _)| *k == "Posizione"));
+    assert_eq!(import_photo(&mut fs, dir, "x.jpg", b"non una foto", 0), Err(Refused::Format));
+}
+
+#[test]
+fn manda_a_codifica_la_foto() {
+    use haiku_desk::importa::{import_photo, jpeg_of};
+    let mut fs = Fs::new();
+    let dir = fs.pictures;
+    let real = import_photo(&mut fs, dir, "IMG_0001.jpg", include_bytes!("../../prisma/tests/data/exif.jpg"), 10).unwrap();
+    let gen = fs.all_of(fs.home, |k| matches!(k, Kind::Image { cap: 0, .. }))[0];
+    for id in [real, gen] {
+        let (name, bytes) = jpeg_of(&fs, id).expect("codificata");
+        assert!(name.ends_with(".jpg"));
+        assert!(bytes.len() < 512 * 1024, "sta nel tetto degli allegati");
+        let info = prisma::probe::probe(&bytes).unwrap();
+        assert_eq!(info.kind, prisma::probe::Kind::Image);
+    }
 }

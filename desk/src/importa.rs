@@ -1,0 +1,119 @@
+//! Foto vere nella scrivania: `import_photo` legge un file (JPEG, PNG, WebP...), ne ricava i dati dello scatto
+//! (EXIF: fotocamera, esposizione, ISO, focale, posizione) e tiene una copia ridotta per le miniature e il
+//! visore. L'originale resta dov'è (il disco): qui si tiene solo quanto serve per guardarlo. La usa Foto per
+//! «Importa», e lo stesso passo serve a chi consegna scatti (la Fotocamera).
+use crate::fs::{Fs, Id, Kind};
+use crate::paint::Bitmap;
+use alloc::string::String;
+use prisma::image::{self, jpeg};
+
+/// Dati dello scatto, uno per foto vera (`Fs::meta`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PhotoMeta {
+    pub make: String,
+    pub model: String,
+    /// Quando è stata scattata: (anno, mese 0-11, giorno, ore, minuti).
+    pub shot: Option<(u32, u32, u32, u32, u32)>,
+    /// Esposizione in secondi, diaframma, focale in mm: frazioni (numeratore, denominatore).
+    pub exposure: Option<(u32, u32)>,
+    pub fnumber: Option<(u32, u32)>,
+    pub focal: Option<(u32, u32)>,
+    pub iso: Option<u32>,
+    /// Latitudine e longitudine in milionesimi di grado; altitudine in metri.
+    pub gps: Option<(i32, i32)>,
+    pub alt: Option<i32>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Non è un'immagine che sappiamo leggere.
+    Format,
+    /// Troppi pixel per la memoria di questo sistema (`MAX_PIXELS`).
+    TooBig,
+}
+
+/// Oltre questi pixel la foto non si decodifica (la memoria è poca): 16 Mpx.
+pub const MAX_PIXELS: u32 = 16_000_000;
+/// Lato lungo della copia tenuta in memoria.
+pub const MAX_SIDE: i32 = 1280;
+
+/// "AAAA:MM:GG hh:mm:ss" → (anno, mese 0-11, giorno, ore, minuti).
+fn shot_of(s: &str) -> Option<(u32, u32, u32, u32, u32)> {
+    let n = |a: usize, b: usize| s.get(a..b)?.parse::<u32>().ok();
+    let (y, m, d, h, mi) = (n(0, 4)?, n(5, 7)?, n(8, 10)?, n(11, 13)?, n(14, 16)?);
+    ((1..=12).contains(&m) && (1..=31).contains(&d) && y >= 1970).then_some((y, m - 1, d, h, mi))
+}
+
+fn micro(x: f64) -> i32 {
+    (x * 1_000_000.0 + if x < 0.0 { -0.5 } else { 0.5 }) as i32
+}
+
+/// Aggiunge la foto `name` (byte del file) nella cartella `dir`. `mtime` = minuti dal 1/1/2026 del file.
+pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -> Result<Id, Refused> {
+    let info = prisma::probe::probe(data).filter(|i| i.kind == prisma::probe::Kind::Image).ok_or(Refused::Format)?;
+    if info.w.saturating_mul(info.h) > MAX_PIXELS {
+        return Err(Refused::TooBig);
+    }
+    let ex = jpeg::exif(data);
+    let img = image::decode(data).map_err(|_| Refused::Format)?;
+    let mut b = Bitmap { w: img.w as i32, h: img.h as i32, px: img.px };
+    // L'orientamento dell'EXIF: la foto si vede dritta.
+    let q = match ex.as_ref().map_or(1, |e| e.orientation) {
+        3 => 2,
+        6 => 1,
+        8 => 3,
+        _ => 0,
+    };
+    if q != 0 {
+        b = crate::apps::photos::rotate(&b, q);
+    }
+    let (w, h) = (b.w as u32, b.h as u32);
+    if b.w.max(b.h) > MAX_SIDE {
+        let k = MAX_SIDE * 1000 / b.w.max(b.h);
+        b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
+    }
+    fs.captures.push(b);
+    let cap = fs.captures.len() as u32;
+    let id = fs.add(dir, name, Kind::Image { scene: crate::art::Scene::Mountains, seed: 0, w, h, cap }, data.len() as u64, mtime);
+    let mut m = PhotoMeta::default();
+    if let Some(e) = ex {
+        m = PhotoMeta {
+            make: e.make,
+            model: e.model,
+            shot: shot_of(&e.date),
+            exposure: e.exposure,
+            fnumber: e.fnumber,
+            focal: e.focal,
+            iso: e.iso,
+            gps: e.gps.map(|(la, lo)| (micro(la), micro(lo))),
+            alt: e.altitude.map(|a| a as i32),
+        };
+    }
+    fs.meta.insert(id, m);
+    Ok(id)
+}
+
+/// La foto `id` come file JPEG da mandare (lato lungo al più 1024 px): nome e byte. Anche le foto generate
+/// di esempio si possono mandare (si disegnano a quella misura).
+pub fn jpeg_of(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
+    let n = fs.node(id);
+    let Kind::Image { scene, seed, w, h, cap } = n.kind else { return None };
+    let mut b = if cap > 0 {
+        fs.captures.get(cap as usize - 1)?.clone()
+    } else {
+        let k = 1024.min(w.max(h) as i32).max(16);
+        let (bw, bh) = if w >= h { (k, (k * h as i32 / w.max(1) as i32).max(1)) } else { ((k * w as i32 / h.max(1) as i32).max(1), k) };
+        crate::art::photo(scene, seed, bw, bh, 0)
+    };
+    if b.w.max(b.h) > 1024 {
+        let k = 1024_000 / b.w.max(b.h);
+        b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
+    }
+    let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px };
+    let bytes = image::encode(&img, image::Format::Jpeg, 75).ok()?;
+    let mut name = n.name.clone();
+    if !(name.ends_with(".jpg") || name.ends_with(".jpeg")) {
+        name = name.rsplit_once('.').map_or(name.clone(), |(a, _)| a.into()) + ".jpg";
+    }
+    Some((name, bytes))
+}

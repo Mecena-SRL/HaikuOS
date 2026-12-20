@@ -1,0 +1,118 @@
+# Fotocamera: scattare e filmare su HaikuOS
+
+Proposta (20/12/2026, Ivan: «l'app fotocamera, su mobile, tablet o computer con fotocamera: Foto e Video, molto semplice, e modalità Pro»).
+Parole e tavole (`design/screens/fotocamera/`); il codice parte dopo il sì di Ivan. Gli scatti finiscono in **Foto** (`docs/foto.md`).
+
+## 1. Com'è adesso
+
+Quasi niente, e lo dico chiaro.
+
+| Pezzo | Stato |
+|---|---|
+| App | Solo `gba/src/apps/camera.rs`: macchina a stati (Spenta, Anteprima, Scatto, Salvata, Errore), nessun hardware. Nessuna app Fotocamera nella scrivania, nel telefono, nei tasti. |
+| USB | `xhci/` ha solo gli anelli di comando (TRB). Il kernel x86 ha tastiera/mouse (`usbhid`), rete (`usbnet`), Bluetooth (`btusb`): **nessun driver di webcam (UVC)**, né trasferimenti isocroni. |
+| Sensori mobili | Nessun driver MIPI/CSI. Il Raspberry Pi del telefono (`rpi/`) non ha ancora una camera scelta. |
+| Dati e codec già pronti | `prisma` codifica JPEG (`jpeg::encode`) e legge EXIF (`jpeg::exif`), decodifica VP8, codifica `hkv` (nostro formato video). `media-gpu/src/bayer.rs` sviluppa RAW (demosaic). Manca: scrivere EXIF, scrivere DNG, codificare un formato video comune. |
+| Permessi | Il sistema dei permessi c'è (`docs/app-sandbox.md`, `Caps`): manca il bit **CAMERA**. Impostazioni › Permessi nomina già «fotocamera». |
+
+## 2. Come sono le altre
+
+Dalla mia conoscenza, non riverificata oggi sul web.
+
+| Fotocamera | Cosa fa bene | Cosa fa male |
+|---|---|---|
+| **iOS** | Foto/Video con scorrimento sul selettore, un solo tocco per scattare, Pro (RAW, ProRes) nascosto in Impostazioni | Molte modalità in fila (Ritratto, Pano, Cinema…), il controllo manuale vero è poco |
+| **Pixel** | Pulita, anteprima rapida, istogramma e RAW in Pro | Elaborazione automatica pesante (HDR+), che sui telefoni deboli non c'è |
+| **Samsung** | Modalità «Pro» seria (ISO, tempo, fuoco, bianco, EV, RAW) e «Pro video» | Ventina di modalità, menu fitti, funzioni sovrapposte |
+| **Xiaomi / Huawei** | Pro molto completo, livella, griglie, istogramma, ghiere | Filtri e «bellezza» di default, molte opzioni a cascata |
+| **Windows Fotocamera** | Foto/Video a un tocco, minima | Niente controlli veri |
+| **GNOME Snapshot / Cheese** | Snapshot: calma e rapidità, scatto a tasto | Pochissimi controlli; Cheese: effetti da gioco |
+| **Open Camera** | Tutti i controlli, nessuna nuvola, nessun tracciamento | Interfaccia densa da esperti |
+
+Rubo: l'otturatore grande e il selettore a due parole di iOS e Snapshot, le ghiere + istogramma + RAW di Samsung/Open Camera, la posizione
+spenta di Open Camera. Evito: venti modalità, «bellezza» automatica, HDR obbligato, la fotocamera che non dice quando è accesa.
+
+## 3. Come la farei io
+
+**In una riga: un otturatore e due parole (Foto, Video); tutto il tecnico dietro «Pro», spento di base.**
+
+1. **Semplice.** Schermo = anteprima. In basso: miniatura dell'ultimo scatto (apre Foto), otturatore, cambio fotocamera (se ce n'è più di una).
+   «Foto · Video» sono due parole sopra l'otturatore (tocco, scorrimento di lato; sui tasti ▲▼). Niente Ritratto, Notte, Cinema: ci sono due modi.
+   Nella riga del titolo (`docs/telefono.md` §5.1): ‹, flash (solo se c'è), timer, ☰. Il flash è: Spento · Automatico · Acceso.
+2. **Pro, da macchina da cinema** (Ivan 20/12/2026: «non Blackmagic, ma Xperia, ARRI, Sony Venice: un'interfaccia realmente pro»).
+   Sempre scuro (notte, accento ciano), numeri a larghezza fissa (JetBrains Mono). Tre pagine:
+   - **Monitor** (ARRI, Xperia Cinema Pro): due barre nere fisse che non coprono mai l'immagine. Sopra: REC/STBY, FPS, otturatore in gradi,
+     EI, ND, bianco con tinta, fuoco, obiettivo, codice di tempo. Sotto: formato, codifica, look, spazio rimasto, clip, batteria, audio.
+     Strumenti accesi con un tocco: peaking, falsi colori (con legenda), forma d'onda, zebra, ingrandisci, cornici (2.39, 1.85, 9:16), livelli audio.
+   - **Home** (Venice): sei tessere grandi (FPS, Otturatore, EI/ISO, ND, Bianco, Look), leggibili a un metro. Tocco sulla barra in alto, ☰ o Start.
+   - **Scelta**: ogni tessera apre l'elenco dei valori veri (es. otturatore 45°…360° con l'equivalente in secondi), ▲▼ e Conferma, Indietro al Monitor.
+   In foto le tessere sono ISO, Tempo, Diaframma, Bianco, Fuoco, Formato (JPEG, RAW DNG, RAW+JPEG). Telefono girato: barre a quattro misure,
+   Home e otturatore sotto il pollice. Tastierino: solo la Home a tessere. ND e diaframma compaiono solo se l'hardware li ha.
+3. **Timer** 3/10 s con conto alla rovescia grande; **raffica** tenendo premuto l'otturatore (max 10 al secondo, ferma da sola a 30 e dice
+   «Memoria piena» se manca spazio). Video: stop con lo stesso tasto, durata nel titolo, mai oltre lo spazio libero meno una riserva.
+4. **Dove vanno i file.** `Immagini/Fotocamera/FOTO_AAAAMMGG_HHMMSS.jpg` (e `.dng`, `VIDEO_….hkv`), cartelle normali, indicizzate da Foto. La
+   miniatura per la galleria si prepara allo scatto (già in cache). Nessun file nascosto, nessun pacchetto opaco.
+5. **Metadati veri**, scritti allo scatto: data, modello e obiettivo, ISO, tempo, apertura, bilanciamento, orientamento. **Posizione: spenta**.
+6. **Anteprima fluida su macchine deboli** (§5).
+
+## 4. Privacy
+
+| Regola | Come |
+|---|---|
+| **Si vede sempre** | Il *sistema* (non l'app) disegna «● Fotocamera accesa» (sigillo terracotta: forma + parola) nella barra in alto e nel Centro di controllo, per tutta la durata; lo stesso per il microfono. Nessuna app può nasconderlo (non è nella sua superficie). Toccarlo = «Chi la sta usando» e un tasto per spegnere. |
+| **LED hardware** | Dove il sensore ha un LED, lo accende il **driver** appena il sensore parte, non l'app: se il driver non riesce a spegnerlo il sensore non parte. |
+| **Permesso per app** | Nuovo bit `CAMERA`: l'app lo dichiara nel manifest, il sistema lo chiede una volta (Non ora · Solo questa volta · Consenti), revocabile; la revoca ferma subito il flusso. Senza il bit, l'app non vede nemmeno che c'è una fotocamera. |
+| **Interruttore generale** | Impostazioni rapide › «Fotocamera» (e Permessi): spento = il monolite non apre il sensore per nessuna app, nemmeno il sistema. |
+| **Diario** | Impostazioni › Permessi › Fotocamera: chi, quando, quanto (`docs/impostazioni.md`). |
+| **Posizione** | Spenta; si accende per sempre o solo «per questo scatto». All'invio (Trama, `docs/messaggi-sicuri.md`) posizione e dati del modello si tolgono di base. |
+| **Le app altrui** | Un'app con `CAMERA` riceve fotogrammi, non può leggere Foto. Foto non riceve i fotogrammi: legge i file che la Fotocamera salva. |
+| **Terracotta** | Solo mentre è accesa, come già in `docs/carta-e-luce.md` («microfono o fotocamera accesi»). |
+
+## 5. Leggera, anche sui dispositivi deboli
+
+- **Due flussi dal sensore**: *anteprima* (di solito 320×240 o metà della schermata, a 15-30 fps) e *scatto* (risoluzione piena, solo quando
+  serve). L'anteprima non aspetta mai il salvataggio.
+- **Anteprima in luminanza** sulle macchine più deboli (tastierino, PSP): un solo canale, retino a 4 toni sui tasti. Il colore si usa quando
+  ce n'è la quota.
+- **Istogramma e livella**: calcolati su un sottocampione 1/16 e sul giroscopio (se c'è, `sim/src/imu.rs`), 5 volte al secondo.
+- **Salvataggio dopo lo scatto**: il fotogramma pieno sta in un buffer, la codifica JPEG (o DNG, scrittura diretta del Bayer) va in coda a
+  bassa priorità con quota dal monolite (`docs/monolith-resources.md`); lo scatto successivo è subito pronto.
+- **Quota adattiva**: se il monolite stringe, scende la risoluzione dell'anteprima, non la qualità dello scatto.
+- **Due buffer a catena** (canale `mk`): il driver scrive, l'app legge, niente copie intermedie.
+- Il JPEG si scrive col `jpeg::encode` esistente; il DNG è un TIFF senza compressione (poco codice).
+
+## 6. Architettura (poco codice)
+
+| Pezzo | Dove | Note |
+|---|---|---|
+| Interfaccia `Sensore` | nuovo crate `camera/` (no_std) | `modi()`, `avvia(modo)`, `fotogramma()`, `controllo(ISO\|Tempo\|Fuoco\|Bianco\|EV)`; un solo trait, tante schede |
+| Webcam USB | `camera/uvc.rs` sopra `xhci` | classe video USB (UVC 1.1+), solo MJPEG e YUY2, trasferimenti isocroni o bulk; serve completare `xhci` (isocroni) |
+| Fotocamera del telefono | `camera/mipi.rs` + driver per scheda | il Nexus 4/7 e il Raspberry Pi hanno sensori e ISP diversi: un driver per scheda, **da verificare sul vero** (`docs/telefono-hardware.md`) |
+| Sensore finto | `camera/finto.rs` | gradiente animato: prove in QEMU e anteprime, senza hardware |
+| Cuore dell'app | `apps/fotocameracore` (come `testocore`) | stati, modi, Pro, timer, raffica; riusa la macchina a stati di `gba/src/apps/camera.rs` |
+| Involucri | scrivania `desk/src/apps/`, telefono `apps/`, tasti | stesso cuore, grammatica di `docs/forme.md`: l'app dichiara, il sistema disegna |
+| Permesso e indicatore | `caps` (bit `CAMERA`), barra di stato di `desk/` | disegnati solo dal sistema |
+| Foto | `desk/src/apps/photos.rs` | già legge cartelle; aggiunge «Fotocamera» come raccolta |
+
+Le macchine senza fotocamera (GBA, PC senza webcam): l'app non compare, o dice «Questo dispositivo non ha una fotocamera» (tavola 3).
+
+## 7. La stessa grammatica in tutte le forme
+
+| Forma | Scatto | Foto/Video | Pro |
+|---|---|---|---|
+| Telefono | Otturatore grande sotto il pollice, tasto volume | Tocco o scorrimento di lato | Interruttore nel titolo; ghiere a tocco |
+| Tablet | Otturatore sul lato lungo | Come telefono | Pannello a lato |
+| Scrivania (webcam) | Clic o Spazio; anteprima specchio, file dritto | Intestazione di sistema | Pannello a destra, frecce, Pro in ☰ |
+| Tasti / console | Conferma | ▲▼ | ◀▶ valore, ▲▼ ghiera |
+| GBA | Non c'è fotocamera | | |
+
+## 8. Cosa farei, in ordine
+
+1. `camera/` con `Sensore` e il sensore finto; `apps/fotocameracore` con Foto/Video/Pro/timer/raffica; involucro nella scrivania e nel telefono, prove in QEMU.
+2. Bit `CAMERA`, indicatore di sistema, interruttore generale, diario.
+3. Scrittura EXIF nel JPEG e DNG; «Fotocamera» come raccolta in Foto.
+4. `xhci` isocroni e `camera/uvc.rs`: la prima fotocamera vera sul PC.
+5. Sensore del telefono (dopo la scelta della scheda).
+6. Video: oggi solo `hkv` (nostro); scegliere con Ivan un formato comune da scrivere (VP8 in WebM/AVI?) per condividerli.
+
+Dove stanno le cose: `docs/foto.md`, `docs/telefono.md` §5.1, `docs/forme.md`, `docs/apps-connected.md` (periferiche), `docs/app-sandbox.md`.

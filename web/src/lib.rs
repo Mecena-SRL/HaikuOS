@@ -8,6 +8,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod adblock;
 pub mod browser;
 pub mod css;
 pub mod dom;
@@ -16,6 +17,7 @@ pub mod http;
 pub mod image;
 pub mod inflate;
 pub mod layout;
+pub mod net;
 pub mod url;
 
 use css::cascade::{compute_styles, document_stylesheets, Origin, Stylesheet, Viewport, UA_CSS};

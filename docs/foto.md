@@ -98,6 +98,26 @@ riavvio, per percorso del file); **Nascondi / Mostra di nuovo** (menu dell'immag
 Album › Nascoste, ricordata anch'essa; **gesti** nel visore (scorrere di lato = foto seguente o precedente, tirare giù = chiudi) per telefono e
 tablet. Nascoste NON è ancora chiusa con la chiave della persona (serve la cassaforte di `users.md`).
 
+**Quarto giro (20/12/2026):** **Nascoste si apre con la password** della persona (`Req::Unlock` → stesso foglio dell'amministratore, poi
+`App::go("sblocca")`; la tessera mostra un lucchetto e niente copertina, e si richiude uscendo); **luoghi e persone** si cercano come
+note delle foto (File › Informazioni → Cerca e Proprietà), senza riconoscimento automatico.
+Non fatto, per un motivo: **EXIF vero** (la scrivania ha solo foto generate, nessun byte da leggere; `prisma::image::jpeg::exif` è pronto e
+si collega quando entrano file reali) e **condivisione Trama** (Messaggi non ha ancora gli allegati).
+
+**Quinto giro (20/12/2026): foto vere.** `desk/src/importa.rs`: `import_photo(fs, cartella, nome, byte, mtime)` legge JPEG/PNG/WebP con `prisma`
+(rifiuta ciò che non è immagine o supera 16 Mpx), ne ricava l'**EXIF** (fotocamera, scatto, esposizione, ISO, focale, GPS, altitudine →
+`Fs::meta`), la raddrizza secondo l'orientamento e ne tiene una copia a 1280 px per miniature e visore. Foto ordina e raggruppa per **data
+di scatto** (`fotocat::taken`), Cerca trova anche la fotocamera, Proprietà mostra Fotocamera/Scatto/Posizione/Altitudine, e la raccolta
+**Luoghi** riunisce le foto con GPS. La stessa funzione serve alla Fotocamera. Manca: la presa nel kernel che legge i file dal disco
+(come `kfs::carta_files`; il kernel x86 non compila in questo ambiente), nomi dei luoghi da coordinate, volti.
+
+**Sesto giro: «Manda a…».** ☰ › Immagine › Manda a… codifica la foto in JPEG (lato lungo ≤ 1024 px, `importa::jpeg_of`; anche le foto di esempio) e la
+consegna a Messaggi (`messaggi_dati::share`), che la spedisce **a pezzi cifrati con Trama** nella conversazione aperta (se non ce n'è una,
+chiede di aprirla e poi parte). Chi riceve la trova in Foto, con l'EXIF dello scatto ridotto a quel che resta nel JPEG. Solo Trama, solo
+persone (niente SMS né gruppi).
+
+**Foto dal disco.** Dopo l'accesso il kernel legge `Pictures` della casa cifrata (`kfs::photo_files`: JPEG, PNG, WebP, ≤ 8 MB, 64 file) e `load_photos` le importa con `importa::import_photo` (EXIF compreso). Il kernel compila e si avvia in QEMU (`test-qemu.sh` ok); la lettura di una foto vera dal disco non è provata di punta in punta (nessuna immagine nel disco di prova).
+
 Prima mano:
 
 Nella Foto di sistema (`desk/src/apps/photos.rs` + nuovo `fotocat.rs`), tutta la logica in interi e sui dati già noti:

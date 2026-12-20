@@ -140,6 +140,13 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR tunnel diretto: `trama/src/tunnel.rs` (`Tunnel`, dipende da `haiku-wg`), `Cassaforte::{link_hello,link_send,link_in,link_in_any}`, `Messaggi::{link_hello,link_send,link_in}`, prove `tunnel_diretto_senza_server`, `trama_diretta_dopo_il_primo_incontro`.
 - PR foto programma: `desk/src/apps/photos.rs` (`Source::Hidden`, `tile`, `hide`, `sync`, `keep`/`restore`, gesti in `up`), `Desk::menu_action` pubblica.
 - PR sincronizzazione: `Messaggi::{sync_min,window_of,seen_at,next_window}`, `Chat::{endpoint,window,peer_min}`, `next_interval`, `Cassaforte::window_key`, voci ☰ 70/71, prova `finestre_impostazione_e_indirizzo`.
+- PR fotocamera (proposta): `docs/fotocamera.md`, `design/screens/fotocamera/` (tavole); collega `gba/src/apps/camera.rs`, `xhci/`, `caps` (bit CAMERA da fare), `desk/src/apps/photos.rs`.
+- PR foto nascoste: `Req::Unlock` (app.rs), `Desk::unlock_for` (foglio password), `Photos::unlocked`, Cerca nelle note (`fotocat::matches`).
 - PR post-quantum: `trama/src/pq.rs` (busta ibrida X25519 + ML-KEM-768, `seal_pq`, `Identity::pq_public`), `Identity::open_sealed` apre le due, `Tunnel` a pezzi (`CHUNK`), `Cassaforte` manda la chiave ML-KEM nel primo messaggio e passa a buste ibride dal secondo; prove `busta_ibrida_post_quantum`, `post_quantum_dal_secondo_messaggio`.
 - PR gruppi: `Chat::members`, `Messaggi::{new_group,receive_group}` (messaggio di gruppo `␂G<id>␂nome␂membri␂testo` a ciascuno), `Cassaforte::random_id`, prova `gruppo_a_tre`; `docs/messaggi-sicuri.md` §11 stato.
 - PR kernel-rete: `trama::frag` (pezzi), `Identity::get_request/check_get`, `Relay::serve`; `Messages::net` (finestre, tunnel, ripiego sul relay), `messaggi_dati` net_out/net_in; kernel `x86/kernel/src/trama_net.rs` (UDP 4650, `trama-test`), `apps/messaggicore/examples/peer.rs`, `x86/scripts/test-trama.sh`.
+- PR foto reali: `desk/src/importa.rs` (`import_photo`, `PhotoMeta`, `Refused`), `Fs::meta`, `fotocat::taken`, Raccolta Luoghi, dipendenza desk→prisma (EXIF vero).
+- PR messaggi allegati: `Messaggi::attach`/`inbox` (apps/messaggicore, pezzi cifrati da 4 KB), desk importa le foto ricevute in Immagini.
+- browser adblock: web/src/adblock.rs (regole EasyList, Browser::blocker); roadmap aggiornata
+- PR foto Manda a…: `importa::jpeg_of`, `messaggi_dati::share`, voce ☰ Manda a… (id 408) → Messaggi allega nella chat Trama aperta.
+- PR foto dal disco: `kfs::photo_files` + `load_photos` (kernel x86) importano Pictures della casa con EXIF.

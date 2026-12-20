@@ -280,6 +280,7 @@ dependencies = [
  "haiku-strumenti",
  "haiku-telefono",
  "haiku-testo",
+ "prisma",
  "web",
 ]
 
@@ -491,6 +492,10 @@ dependencies = [
  "opaque-debug",
  "universal-hash",
 ]
+
+[[package]]
+name = "prisma"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

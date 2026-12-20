@@ -187,6 +187,24 @@ impl App for Messages {
         for blob in crate::messaggi_dati::take_inbox() {
             changed |= self.c.receive_wire(&haiku_messaggi::cifra::hex(&blob));
         }
+        // Allegati arrivati interi: le foto vanno in Immagini (e quindi in Foto, con l'EXIF); il resto non ha ancora un posto.
+        for (name, data) in core::mem::take(&mut self.c.inbox) {
+            let dir = cx.fs.pictures;
+            if crate::importa::import_photo(cx.fs, dir, &name, &data, cx.now_min).is_err() {
+                self.c.note = "Allegato ricevuto che non so aprire".into();
+            }
+            changed = true;
+        }
+        // «Manda a…» da un'altra app: parte nella conversazione aperta (se non c'è, aspetta che l'utente la apra).
+        if crate::messaggi_dati::has_share() {
+            if self.c.sel.is_none() {
+                self.c.note = "Apri una conversazione Trama: l'allegato parte lì".into();
+                changed = true;
+            } else if let Some((name, data)) = crate::messaggi_dati::take_share() {
+                self.c.attach(&name, &data);
+                changed = true;
+            }
+        }
         self.phone.poll();
         let news: Vec<_> = self.phone.sms.iter().skip(self.seen).filter(|s| s.incoming).map(|s| (s.peer.clone(), s.text.clone())).collect();
         self.seen = self.phone.sms.len();

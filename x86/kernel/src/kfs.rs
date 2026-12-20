@@ -537,6 +537,24 @@ pub fn carta_files() -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// Foto dell'utente: `Pictures` della sua casa cifrata (JPEG, PNG, WebP), fino a 64 file di 8 MB.
+pub fn photo_files() -> Vec<(String, Vec<u8>)> {
+    let s = st();
+    let Some(dir) = s.home.as_ref().map(|h| format!("{}/Pictures", h)) else { return Vec::new() };
+    let Some(p) = s.pool.as_mut() else { return Vec::new() };
+    let Ok(list) = p.readdir(s.fs, &dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in list.into_iter().take(64) {
+        let n = e.name.to_ascii_lowercase();
+        if e.ftype != kintsugi::FileType::File || e.name.starts_with('.') || ![".jpg", ".jpeg", ".png", ".webp"].iter().any(|x| n.ends_with(x)) { continue; }
+        if !p.stat(s.fs, e.ino).is_ok_and(|f| f.size <= 8 << 20) { continue; }
+        if let Ok(b) = p.read_file(s.fs, &format!("{}/{}", dir, e.name)) {
+            out.push((e.name, b));
+        }
+    }
+    out
+}
+
 /// Riporta su Kintsugi la cartella `/disco` del file manager (i documenti di `DOCS`):
 /// scrive i file nuovi o cambiati, rimuove quelli cancellati. Le sottocartelle non si salvano.
 pub fn save_docs<const N: usize>(v: &Vfs<N>) {

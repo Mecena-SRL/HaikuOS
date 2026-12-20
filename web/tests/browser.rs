@@ -73,7 +73,7 @@ fn https_page_with_stylesheet_and_mixed_content_blocked() {
     assert_eq!(e.url, "https://sicuro.test/");
     assert_eq!(e.title, "Sicuro");
     assert_eq!(e.security, Security::Secure);
-    assert_eq!(e.css.len(), 1, "solo il foglio https");
+    assert_eq!(e.css.iter().filter(|s| !s.contains("display:none!important")).count(), 1, "solo il foglio https (più i filtri estetici)");
     let page = b.tab().page.as_ref().unwrap();
     assert!(page.items.iter().any(|i| matches!(i, web::layout::Item::Text { color, .. } if *color == web::css::values::Color::rgb(1, 2, 3))));
 }

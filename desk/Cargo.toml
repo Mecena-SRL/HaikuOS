@@ -27,6 +27,8 @@ haiku-telefono = { path = "../apps/telefonocore" }
 haiku-orologio = { path = "../apps/orologiocore" }
 haiku-carta = { path = "../apps/cartacore" }
 haiku-office = { path = "../office" }
+# Foto vere: decodifica ed EXIF (src/importa.rs).
+prisma = { path = "../prisma" }
 
 [workspace]
 

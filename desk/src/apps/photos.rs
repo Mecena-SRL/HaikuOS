@@ -4,7 +4,7 @@
 //! nella griglia con `ui::focus` (console e PSP senza puntatore).
 use crate::app::*;
 use crate::apps::fotocat::{self, Cat, CATS};
-use crate::fs::{date_of, Fs, Id, Kind, MONTHS_LONG};
+use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
@@ -78,6 +78,8 @@ pub struct Photos {
     pending: Vec<String>,
     /// Dove è iniziato il dito o il clic, per i gesti nel visore.
     press: Option<(i32, i32)>,
+    /// Nascoste aperta con la password in questa visita: si richiude uscendo.
+    unlocked: bool,
     pub editing: bool,
     pub slideshow: Option<u32>,
     prev_slide: Option<(Id, u32)>,
@@ -117,12 +119,12 @@ fn media(fs: &Fs, src: Source, q: &str, now: u32, hide: &[Id]) -> Vec<Id> {
     if !q.is_empty() {
         v.retain(|&i| fotocat::matches(fs, i, q, now));
     }
-    v.sort_by_key(|&i| core::cmp::Reverse(fs.node(i).mtime));
+    v.sort_by_key(|&i| core::cmp::Reverse(fotocat::taken(fs, i)));
     v
 }
 
 fn month_key(fs: &Fs, id: Id) -> u32 {
-    let (_, m, y, _, _) = date_of(fs.node(id).mtime);
+    let (y, m, _, _, _) = fotocat::taken(fs, id);
     y * 12 + m
 }
 
@@ -171,6 +173,7 @@ impl Photos {
             names: Vec::new(),
             pending: Vec::new(),
             press: None,
+            unlocked: false,
             editing: false,
             slideshow: None,
             prev_slide: None,
@@ -251,7 +254,11 @@ impl Photos {
     /// Un clic (o Invio) apre la foto, o l'album nella vista Album, come GNOME.
     fn pick(&mut self, cx: &mut Ctx, id: Id) {
         if id >= CAT_BASE {
-            self.go(tile(id).0);
+            let s = tile(id).0;
+            if s == Source::Hidden && cx.has_password && !self.unlocked {
+                return cx.reqs.push(Req::Unlock(AppKind::Photos));
+            }
+            self.go(s);
         } else if id >= MEM_BASE {
             let k = self.memos.get(id - MEM_BASE).copied().unwrap_or(0);
             self.go(Source::Month(k));
@@ -266,6 +273,9 @@ impl Photos {
     }
 
     fn go(&mut self, s: Source) {
+        if self.src == Source::Hidden && s != Source::Hidden {
+            self.unlocked = false;
+        }
         self.store();
         self.query.clear();
         (self.src, self.open, self.slideshow, self.scroll) = (s, None, None, 0);
@@ -454,7 +464,12 @@ impl Photos {
                     } else {
                         (media(cx.fs, Source::Album(id), "", self.now, &self.hidden), cx.fs.display_name(id))
                     };
+                    let locked = id >= CAT_BASE && tile(id).0 == Source::Hidden && cx.has_password && !self.unlocked;
                     match v.first() {
+                        _ if locked => {
+                            p.rrect(cell, 10, th.sel_soft);
+                            draw_sym(p, cx.icons, Sym::Lock, cell.centered(cw / 4, cw / 4), th.text3);
+                        }
                         Some(&c) => crop(cx, p, c, cell, 10),
                         None => {
                             p.rrect(cell, 10, th.sel_soft);
@@ -466,7 +481,7 @@ impl Photos {
                         draw_sym(p, cx.icons, tile(id).2, Rect::new(cell.x + 14, cell.y + 14, 16, 16), rgb(0xFFFFFF));
                     }
                     p.text_fit(cell.x, cell.b() + 8, th.fs, &name, th.text, cw, Weight::Medium);
-                    p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &format!("{} {}", v.len(), if id == CAT_BASE + 1 { "video" } else { say("foto", "photos") }), th.text2);
+                    p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &if locked { String::from(say("Chiusa con la password", "Locked with your password")) } else { format!("{} {}", v.len(), if id == CAT_BASE + 1 { "video" } else { say("foto", "photos") }) }, th.text2);
                     if self.kb == Some(k) {
                         p.stroke(cell.inset(-3), 12, 2, th.accent);
                     }
@@ -623,7 +638,7 @@ impl Photos {
         let area = Rect::new(main.x + 20, main.y + 14 + cap, main.w - 40, main.h - 28 - cap - strip_h);
         if cap > 0 {
             let n = cx.fs.node(id);
-            let (dd, m, yy, _, _) = date_of(n.mtime);
+            let (yy, m, dd, _, _) = crate::apps::fotocat::taken(cx.fs, id);
             p.text_fit(main.x + 22, main.y + 14, th.fs, &n.name, rgb(0xFFFFFF), main.w / 2, Weight::Medium);
             let d = format!("{} {} {}", dd, MONTHS_LONG[m as usize], yy);
             let dw = p.text_w(th.fs_small, &d);
@@ -756,6 +771,7 @@ impl Photos {
             MenuItem::new("Preferito", ".", 401).sym(Sym::Heart).on(self.fav).enabled(v),
             MenuItem::new("Regola", "", 402).sym(Sym::Sliders).on(self.editing).enabled(v),
             MenuItem::new("Proprietà", "F9", 412).sym(Sym::Info).on(self.info).enabled(v),
+            MenuItem::new("Manda a…", "", 408).sym(Sym::Share).enabled(v),
             MenuItem::new("Presentazione", "F5", 403).sym(Sym::Slideshow).on(self.slideshow.is_some()),
             MenuItem::new(if self.src == Source::Hidden { "Mostra di nuovo" } else { "Nascondi" }, "", 407).sym(Sym::Eye).enabled(v),
             MenuItem::sep(),
@@ -770,7 +786,7 @@ impl Photos {
     }
 }
 
-fn rotate(b: &Bitmap, q: u8) -> Bitmap {
+pub fn rotate(b: &Bitmap, q: u8) -> Bitmap {
     let (w, h) = (b.w, b.h);
     let (nw, nh) = if q % 2 == 1 { (h, w) } else { (w, h) };
     let mut o = Bitmap::new(nw, nh, 0);
@@ -853,6 +869,12 @@ impl App for Photos {
     }
     fn status(&self) -> Option<&str> {
         Some(&self.stat)
+    }
+    fn go(&mut self, to: &str) {
+        if to == "sblocca" {
+            self.unlocked = true;
+            Photos::go(self, Source::Hidden);
+        }
     }
     fn restore(&mut self, saved: &str) {
         self.pending = saved.split('|').map(String::from).collect();
@@ -1054,6 +1076,12 @@ impl App for Photos {
             403 => self.slides(cx),
             405 => self.trash(cx),
             407 => self.hide(cx),
+            408 => {
+                if let Some((name, data)) = self.open.and_then(|o| crate::importa::jpeg_of(cx.fs, o)) {
+                    crate::messaggi_dati::share(name, data);
+                    cx.reqs.push(Req::Launch(AppKind::Messages));
+                }
+            }
             406 => self.undo(cx),
             410 => self.cell = (self.cell + 30).min(240),
             411 => self.cell = (self.cell - 30).max(60),

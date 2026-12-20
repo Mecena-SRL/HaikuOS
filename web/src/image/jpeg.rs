@@ -1,6 +1,7 @@
-//! Decodificatore JPEG sequenziale (baseline e esteso Huffman, 8 bit): grigio e YCbCr, qualsiasi
-//! sottocampionamento (replicato al pixel più vicino), intervalli di riavvio. Non supportati:
-//! progressivo, aritmetico, CMYK/YCCK, 12 bit (restituiscono `Unsupported`).
+//! Decodificatore JPEG (baseline, esteso e **progressivo** Huffman, 8 bit): grigio e YCbCr, qualsiasi
+//! sottocampionamento (interpolato), più scansioni, intervalli di riavvio. I coefficienti di tutte le
+//! scansioni si accumulano e la IDCT si fa alla fine. Non supportati: aritmetico, lossless,
+//! CMYK/YCCK, 12 bit (restituiscono `Unsupported`).
 
 use super::{Image, MAX_PIXELS};
 use alloc::vec;
@@ -204,6 +205,214 @@ fn idct(inp: &[i32; 64], out: &mut [u8; 64]) {
     }
 }
 
+struct Frame {
+    comps: Vec<Comp>,
+    w: usize,
+    h: usize,
+    hmax: usize,
+    vmax: usize,
+    mcux: usize,
+    mcuy: usize,
+    progressive: bool,
+    /// Coefficienti per componente (blocchi in ordine di riga, 64 per blocco, ordine naturale).
+    coefs: Vec<Vec<i16>>,
+}
+
+impl Frame {
+    /// Larghezza in blocchi (con riempimento al MCU) del piano della componente.
+    fn bw(&self, c: &Comp) -> usize {
+        self.mcux * c.h
+    }
+    /// Dimensioni in blocchi reali della componente (per le scansioni non interleaved).
+    fn real_blocks(&self, c: &Comp) -> (usize, usize) {
+        ((self.w * c.h).div_ceil(self.hmax).div_ceil(8), (self.h * c.v).div_ceil(self.vmax).div_ceil(8))
+    }
+}
+
+struct Scan {
+    /// Indici delle componenti nella scansione.
+    idx: Vec<usize>,
+    ss: usize,
+    se: usize,
+    ah: u32,
+    al: u32,
+}
+
+fn decode_block(b: &mut Bits, f: &mut Frame, ci: usize, blk: usize, sc: &Scan, hdc: &[Huff; 4], hac: &[Huff; 4], eobrun: &mut u32) -> Result<(), JpegError> {
+    let c = f.comps[ci];
+    let off = blk * 64;
+    if !f.progressive {
+        let t = b.decode(&hdc[c.td])? as u32;
+        if t > 16 {
+            return Err(JpegError::Corrupt);
+        }
+        f.comps[ci].pred += b.receive_extend(t);
+        let co = &mut f.coefs[ci];
+        co[off] = f.comps[ci].pred as i16;
+        let mut k = 1;
+        while k < 64 {
+            let rs = b.decode(&hac[c.ta])?;
+            let (r, s) = ((rs >> 4) as usize, (rs & 15) as u32);
+            if s == 0 {
+                if r == 15 {
+                    k += 16;
+                    continue;
+                }
+                break;
+            }
+            k += r;
+            if k > 63 {
+                return Err(JpegError::Corrupt);
+            }
+            co[off + ZIGZAG[k] as usize] = b.receive_extend(s) as i16;
+            k += 1;
+        }
+        return Ok(());
+    }
+    if sc.ss == 0 {
+        // DC
+        if sc.ah == 0 {
+            let t = b.decode(&hdc[c.td])? as u32;
+            if t > 16 {
+                return Err(JpegError::Corrupt);
+            }
+            f.comps[ci].pred += b.receive_extend(t);
+            f.coefs[ci][off] = (f.comps[ci].pred << sc.al) as i16;
+        } else if b.bit() == 1 {
+            f.coefs[ci][off] |= (1 << sc.al) as i16;
+        }
+        return Ok(());
+    }
+    let co = &mut f.coefs[ci][off..off + 64];
+    let mut k = sc.ss;
+    if sc.ah == 0 {
+        // AC, prima passata
+        if *eobrun > 0 {
+            *eobrun -= 1;
+            return Ok(());
+        }
+        while k <= sc.se {
+            let rs = b.decode(&hac[c.ta])?;
+            let (r, s) = ((rs >> 4) as usize, (rs & 15) as u32);
+            if s == 0 {
+                if r < 15 {
+                    *eobrun = (1 << r) - 1;
+                    if r > 0 {
+                        *eobrun += b.get(r as u32) as u32;
+                    }
+                    break;
+                }
+                k += 16;
+                continue;
+            }
+            k += r;
+            if k > 63 {
+                return Err(JpegError::Corrupt);
+            }
+            co[ZIGZAG[k] as usize] = (b.receive_extend(s) << sc.al) as i16;
+            k += 1;
+        }
+        return Ok(());
+    }
+    // AC, raffinamento
+    let (p1, m1) = (1i16 << sc.al, -1i16 << sc.al);
+    let refine = |b: &mut Bits, v: &mut i16| {
+        if b.bit() == 1 && *v & p1 == 0 {
+            *v += if *v >= 0 { p1 } else { m1 };
+        }
+    };
+    if *eobrun == 0 {
+        while k <= sc.se {
+            let rs = b.decode(&hac[c.ta])?;
+            let (mut r, s) = ((rs >> 4) as i32, rs & 15);
+            let mut val = 0i16;
+            if s != 0 {
+                val = if b.bit() == 1 { p1 } else { m1 };
+            } else if r != 15 {
+                *eobrun = 1 << r;
+                if r > 0 {
+                    *eobrun += b.get(r as u32) as u32;
+                }
+                break;
+            }
+            while k <= sc.se {
+                let z = ZIGZAG[k] as usize;
+                if co[z] != 0 {
+                    refine(b, &mut co[z]);
+                } else {
+                    r -= 1;
+                    if r < 0 {
+                        break;
+                    }
+                }
+                k += 1;
+            }
+            if val != 0 && k <= sc.se {
+                co[ZIGZAG[k] as usize] = val;
+            }
+            k += 1;
+        }
+    }
+    if *eobrun > 0 {
+        while k <= sc.se {
+            let z = ZIGZAG[k] as usize;
+            if co[z] != 0 {
+                refine(b, &mut co[z]);
+            }
+            k += 1;
+        }
+        *eobrun -= 1;
+    }
+    Ok(())
+}
+
+fn decode_scan(d: &[u8], at: usize, f: &mut Frame, sc: &Scan, ri: usize, hdc: &[Huff; 4], hac: &[Huff; 4]) -> Result<usize, JpegError> {
+    let mut bits = Bits { d, pos: at, acc: 0, n: 0, marker: false };
+    let mut eobrun = 0u32;
+    for &ci in &sc.idx {
+        f.comps[ci].pred = 0;
+    }
+    let mut count = 0usize;
+    let step = |bits: &mut Bits, f: &mut Frame, eobrun: &mut u32, count: &mut usize| {
+        if ri > 0 && *count > 0 && *count % ri == 0 {
+            bits.restart();
+            *eobrun = 0;
+            for &ci in &sc.idx {
+                f.comps[ci].pred = 0;
+            }
+        }
+        *count += 1;
+    };
+    if sc.idx.len() == 1 {
+        let ci = sc.idx[0];
+        let c = f.comps[ci];
+        let (rw, rh) = f.real_blocks(&c);
+        let bw = f.bw(&c);
+        for by in 0..rh {
+            for bx in 0..rw {
+                step(&mut bits, f, &mut eobrun, &mut count);
+                decode_block(&mut bits, f, ci, by * bw + bx, sc, hdc, hac, &mut eobrun)?;
+            }
+        }
+    } else {
+        for my in 0..f.mcuy {
+            for mx in 0..f.mcux {
+                step(&mut bits, f, &mut eobrun, &mut count);
+                for &ci in &sc.idx {
+                    let c = f.comps[ci];
+                    let bw = f.bw(&c);
+                    for by in 0..c.v {
+                        for bx in 0..c.h {
+                            decode_block(&mut bits, f, ci, (my * c.v + by) * bw + mx * c.h + bx, sc, hdc, hac, &mut eobrun)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(bits.pos)
+}
+
 pub fn decode(d: &[u8]) -> Result<Image, JpegError> {
     if d.len() < 4 || d[0] != 0xFF || d[1] != 0xD8 {
         return Err(JpegError::Signature);
@@ -211,27 +420,35 @@ pub fn decode(d: &[u8]) -> Result<Image, JpegError> {
     let mut q = [[1i32; 64]; 4];
     let mut hdc: [Huff; 4] = Default::default();
     let mut hac: [Huff; 4] = Default::default();
-    let mut comps: Vec<Comp> = Vec::new();
-    let (mut w, mut h, mut ri) = (0usize, 0usize, 0usize);
+    let mut f: Option<Frame> = None;
+    let mut ri = 0usize;
     let mut i = 2;
+    let mut scans = 0;
     loop {
-        // cerca il marcatore
-        while *d.get(i).ok_or(JpegError::Truncated)? != 0xFF {
+        // cerca il marcatore (salta i dati entropici e i byte 0xFF0x00)
+        while d.get(i).map_or(false, |&b| b != 0xFF) {
             i += 1;
         }
-        while *d.get(i).ok_or(JpegError::Truncated)? == 0xFF {
+        while d.get(i) == Some(&0xFF) {
             i += 1;
         }
-        let m = d[i];
+        // File finito senza EOI: con almeno una scansione si tiene quanto c'è.
+        let Some(&m) = d.get(i) else {
+            if scans > 0 {
+                break;
+            }
+            return Err(JpegError::Truncated);
+        };
         i += 1;
         if m == 0xD9 {
-            return Err(JpegError::Truncated);
+            break;
         }
-        if m == 0x01 || (0xD0..=0xD7).contains(&m) {
+        if m == 0x00 || m == 0x01 || (0xD0..=0xD7).contains(&m) {
             continue;
         }
-        let len = (*d.get(i).ok_or(JpegError::Truncated)? as usize) << 8 | *d.get(i + 1).ok_or(JpegError::Truncated)? as usize;
-        let seg = d.get(i + 2..i + len).ok_or(JpegError::Truncated)?;
+        let (Some(&l0), Some(&l1)) = (d.get(i), d.get(i + 1)) else { if scans > 0 { break } else { return Err(JpegError::Truncated) } };
+        let len = (l0 as usize) << 8 | l1 as usize;
+        let Some(seg) = d.get(i + 2..i + len.max(2)) else { if scans > 0 { break } else { return Err(JpegError::Truncated) } };
         i += len;
         match m {
             0xDB => {
@@ -264,12 +481,12 @@ pub fn decode(d: &[u8]) -> Result<Image, JpegError> {
                     s = &s[17 + total..];
                 }
             }
-            0xC0 | 0xC1 => {
-                if seg.len() < 6 || seg[0] != 8 {
+            0xC0..=0xC2 => {
+                if f.is_some() || seg.len() < 6 || seg[0] != 8 {
                     return Err(JpegError::Unsupported);
                 }
-                h = (seg[1] as usize) << 8 | seg[2] as usize;
-                w = (seg[3] as usize) << 8 | seg[4] as usize;
+                let h = (seg[1] as usize) << 8 | seg[2] as usize;
+                let w = (seg[3] as usize) << 8 | seg[4] as usize;
                 let n = seg[5] as usize;
                 if w == 0 || h == 0 || (w * h) as u64 > MAX_PIXELS {
                     return Err(JpegError::TooLarge);
@@ -277,7 +494,7 @@ pub fn decode(d: &[u8]) -> Result<Image, JpegError> {
                 if (n != 1 && n != 3) || seg.len() < 6 + 3 * n {
                     return Err(JpegError::Unsupported);
                 }
-                comps = (0..n)
+                let comps: Vec<Comp> = (0..n)
                     .map(|k| {
                         let c = &seg[6 + 3 * k..];
                         Comp { id: c[0], h: (c[1] >> 4) as usize, v: (c[1] & 15) as usize, tq: (c[2] & 3) as usize, ..Default::default() }
@@ -286,83 +503,78 @@ pub fn decode(d: &[u8]) -> Result<Image, JpegError> {
                 if comps.iter().any(|c| c.h == 0 || c.v == 0 || c.h > 4 || c.v > 4) {
                     return Err(JpegError::Corrupt);
                 }
+                let (hmax, vmax) = (comps.iter().map(|c| c.h).max().unwrap(), comps.iter().map(|c| c.v).max().unwrap());
+                let (mcux, mcuy) = (w.div_ceil(8 * hmax), h.div_ceil(8 * vmax));
+                let coefs = comps.iter().map(|c| vec![0i16; mcux * c.h * mcuy * c.v * 64]).collect();
+                f = Some(Frame { comps, w, h, hmax, vmax, mcux, mcuy, progressive: m == 0xC2, coefs });
             }
-            0xC2 | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return Err(JpegError::Unsupported),
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return Err(JpegError::Unsupported),
             0xDD => {
                 if seg.len() >= 2 {
                     ri = (seg[0] as usize) << 8 | seg[1] as usize;
                 }
             }
             0xDA => {
-                if comps.is_empty() || seg.is_empty() || seg[0] as usize != comps.len() {
-                    return Err(JpegError::Unsupported);
+                let fr = f.as_mut().ok_or(JpegError::Corrupt)?;
+                let ns = *seg.first().ok_or(JpegError::Corrupt)? as usize;
+                if ns == 0 || ns > fr.comps.len() || seg.len() < 4 + 2 * ns {
+                    return Err(JpegError::Corrupt);
                 }
-                for k in 0..comps.len() {
-                    let (cs, t) = (*seg.get(1 + 2 * k).ok_or(JpegError::Corrupt)?, *seg.get(2 + 2 * k).ok_or(JpegError::Corrupt)?);
-                    let c = comps.iter_mut().find(|c| c.id == cs).ok_or(JpegError::Corrupt)?;
-                    c.td = (t >> 4) as usize & 3;
-                    c.ta = (t & 15) as usize & 3;
+                let mut idx = Vec::new();
+                for k in 0..ns {
+                    let (cs, t) = (seg[1 + 2 * k], seg[2 + 2 * k]);
+                    let ci = fr.comps.iter().position(|c| c.id == cs).ok_or(JpegError::Corrupt)?;
+                    fr.comps[ci].td = (t >> 4) as usize & 3;
+                    fr.comps[ci].ta = (t & 15) as usize & 3;
+                    idx.push(ci);
                 }
-                break;
+                let sc = if fr.progressive {
+                    let (ss, se, a) = (seg[1 + 2 * ns] as usize, seg[2 + 2 * ns] as usize, seg[3 + 2 * ns]);
+                    if ss > se || se > 63 || (ss == 0 && se != 0) || (ss > 0 && ns != 1) {
+                        return Err(JpegError::Corrupt);
+                    }
+                    Scan { idx, ss, se, ah: (a >> 4) as u32, al: (a & 15) as u32 }
+                } else {
+                    Scan { idx, ss: 0, se: 63, ah: 0, al: 0 }
+                };
+                match decode_scan(d, i, fr, &sc, ri, &hdc, &hac) {
+                    Ok(p) => i = p,
+                    // Dati troncati o rovinati a metà: si tiene quanto già decodificato.
+                    Err(_) if scans > 0 => break,
+                    Err(e) => return Err(e),
+                }
+                scans += 1;
             }
             _ => {}
         }
     }
-    let (hmax, vmax) = (comps.iter().map(|c| c.h).max().unwrap(), comps.iter().map(|c| c.v).max().unwrap());
-    let (mcux, mcuy) = (w.div_ceil(8 * hmax), h.div_ceil(8 * vmax));
-    // un piano per componente, alla sua risoluzione (multiplo del MCU)
-    let mut planes: Vec<(Vec<u8>, usize)> = comps.iter().map(|c| (vec![0u8; mcux * c.h * 8 * mcuy * c.v * 8], mcux * c.h * 8)).collect();
-    let mut bits = Bits { d, pos: i, acc: 0, n: 0, marker: false };
+    let fr = f.ok_or(JpegError::Corrupt)?;
+    if scans == 0 {
+        return Err(JpegError::Corrupt);
+    }
+    let (w, h, hmax, vmax) = (fr.w, fr.h, fr.hmax, fr.vmax);
+    // IDCT di ogni blocco in un piano per componente (multiplo del MCU).
+    let mut planes: Vec<(Vec<u8>, usize)> = Vec::new();
     let (mut blk, mut px) = ([0i32; 64], [0u8; 64]);
-    for my in 0..mcuy {
-        for mx in 0..mcux {
-            if ri > 0 && (my * mcux + mx) > 0 && (my * mcux + mx) % ri == 0 {
-                bits.restart();
-                for c in comps.iter_mut() {
-                    c.pred = 0;
+    for (ci, c) in fr.comps.iter().enumerate() {
+        let (bw, bh) = (fr.mcux * c.h, fr.mcuy * c.v);
+        let stride = bw * 8;
+        let mut pl = vec![0u8; stride * bh * 8];
+        for by in 0..bh {
+            for bx in 0..bw {
+                let co = &fr.coefs[ci][(by * bw + bx) * 64..][..64];
+                for k in 0..64 {
+                    blk[k] = co[k] as i32 * q[c.tq][k];
                 }
-            }
-            for (ci, c) in comps.clone().iter().enumerate() {
-                for by in 0..c.v {
-                    for bx in 0..c.h {
-                        blk.fill(0);
-                        let t = bits.decode(&hdc[c.td])? as u32;
-                        if t > 16 {
-                            return Err(JpegError::Corrupt);
-                        }
-                        let diff = bits.receive_extend(t);
-                        comps[ci].pred += diff;
-                        blk[0] = comps[ci].pred * q[c.tq][0];
-                        let mut k = 1;
-                        while k < 64 {
-                            let rs = bits.decode(&hac[c.ta])?;
-                            let (r, s) = ((rs >> 4) as usize, (rs & 15) as u32);
-                            if s == 0 {
-                                if r == 15 {
-                                    k += 16;
-                                    continue;
-                                }
-                                break;
-                            }
-                            k += r;
-                            if k > 63 {
-                                return Err(JpegError::Corrupt);
-                            }
-                            let z = ZIGZAG[k] as usize;
-                            blk[z] = bits.receive_extend(s) * q[c.tq][z];
-                            k += 1;
-                        }
-                        idct(&blk, &mut px);
-                        let (pl, stride) = &mut planes[ci];
-                        let (x0, y0) = ((mx * c.h + bx) * 8, (my * c.v + by) * 8);
-                        for r in 0..8 {
-                            pl[(y0 + r) * *stride + x0..(y0 + r) * *stride + x0 + 8].copy_from_slice(&px[r * 8..r * 8 + 8]);
-                        }
-                    }
+                idct(&blk, &mut px);
+                for r in 0..8 {
+                    pl[(by * 8 + r) * stride + bx * 8..][..8].copy_from_slice(&px[r * 8..r * 8 + 8]);
                 }
             }
         }
+        planes.push((pl, stride));
     }
+    let comps = &fr.comps;
     let mut pixels = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {

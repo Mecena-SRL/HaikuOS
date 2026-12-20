@@ -235,6 +235,9 @@ pub enum Req {
     Silence(bool),
     /// Riproduzione iniziata o fermata (per Centro di controllo).
     NowPlaying,
+    /// L'app chiede la password della persona prima di mostrare qualcosa di chiuso (Foto › Nascoste):
+    /// se è giusta il sistema le manda `App::go("sblocca")`.
+    Unlock(AppKind),
     /// Nuova password della schermata di blocco (`None` = toglierla).
     SetPassword(Option<String>),
     /// Utenti, condivisioni e servizi del Server cambiati: testo da salvare su disco.
