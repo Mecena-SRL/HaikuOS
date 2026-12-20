@@ -141,6 +141,11 @@ impl App for Passwords {
                 changed = true;
             }
         }
+        // Manda con Messaggi: parte cifrata nella conversazione Trama aperta (gli SMS non portano allegati).
+        if let Some(b) = self.c.share.take() {
+            crate::messaggi_dati::share("Password.hpw".into(), b);
+            cx.reqs.push(Req::Launch(AppKind::Messages));
+        }
         if let Some(v) = self.c.export.take() {
             let (docs, len) = (cx.fs.docs, v.len() as u64);
             let n = cx.fs.free_name(docs, "Password.csv");

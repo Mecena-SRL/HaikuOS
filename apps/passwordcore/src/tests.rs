@@ -40,6 +40,12 @@ fn nuova_voce_copia_con_conferma() {
     p.paint(&mut o);
     p.declare(&mut o);
     assert_eq!((p.count(Drawer::All), p.status().as_str()), (1, "Codice copiato"));
+    // Manda con Messaggi: chiede Conferma, poi la voce (senza cronologia) è pronta per la busta.
+    p.menu(12);
+    assert_eq!((p.ask, p.share.is_none()), (Some(Ask::Share), true));
+    p.key(13);
+    let v = haiku_password::vault::decode(&p.share.take().unwrap()).unwrap();
+    assert_eq!(text(&v[0], Field::Site), "www.poste.it");
 }
 
 #[test]

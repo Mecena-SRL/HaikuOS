@@ -187,3 +187,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-20 Password nel Browser: `password_dati::for_page` (Hint Login/Fake), riga «Copia utente/password/codice» o avviso corallo in `apps/web.rs` (`Keys`); Impostazioni: id Wi-Fi 230/231 → 600/601 e intervalli Messaggi 200-205 → 610-615 (si scontravano coi permessi 200 + app*8 + bit).
 - 2026-12-20 Password passkey: `password/src/passkey.rs` (create/register/sign/for_host/client_data, ES256 p256), `vault::Field::Handle` = 10; prova `passkey`.
 - 2026-12-20 Password sincronizzate su Trama: `Messaggi::sync_vault` + servizio `␄P` (solo `own_others`), `vault_in`/`vault_want`; `password_dati::{want_sync, take_sync, merge_in}`; aggancio in `desk/src/apps/messages.rs` tick.
+- 2026-12-20 Password condivisa via Trama: `Ask::Share` e ☰ 12 in passwordcore, allegato `Password.hpw` via `messaggi_dati::share`, ricezione in `apps/messages.rs` → `password_dati::receive_shared` (id nuovo).

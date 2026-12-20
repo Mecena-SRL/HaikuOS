@@ -280,6 +280,13 @@ impl App for Messages {
         }
         // Allegati arrivati interi: le foto vanno in Immagini (e quindi in Foto, con l'EXIF); il resto non ha ancora un posto.
         for (name, data) in core::mem::take(&mut self.c.inbox) {
+            // Una voce di Password mandata da un contatto: entra come voce nuova (mai sopra le mie).
+            if name.ends_with(".hpw") {
+                let n = crate::password_dati::receive_shared(&data);
+                self.c.note = if n > 0 { "Ti hanno mandato una password: è in Password".into() } else { "Password ricevuta che non so aprire".into() };
+                changed = true;
+                continue;
+            }
             self.thumb(&name, &data);
             let dir = cx.fs.pictures;
             if crate::importa::import_photo(cx.fs, dir, &name, &data, cx.now_min).is_err() {

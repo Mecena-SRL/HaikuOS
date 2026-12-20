@@ -151,5 +151,11 @@ lapidi tolgono) e salva con la sua chiave: nessuna chiave della cassaforte lasci
 quando Messaggi è aperto (i cambi aspettano). Limite: con molte centinaia di voci il messaggio è grande;
 poi si potrà mandare solo ciò che è cambiato.
 
+**Condivisione via Trama (20/12/2026)**: ☰ «Manda con Messaggi…» chiede Conferma e manda la voce
+(senza cronologia) come allegato `Password.hpw` nella conversazione Trama aperta, cifrata come ogni
+messaggio; gli SMS non la portano. Chi la riceve la trova in Password come voce nuova con un id nuovo
+(`password_dati::receive_shared`): una voce mandata da altri non può mai sostituire una delle mie.
+Non è ancora un «cassetto condiviso» che resta allineato: è una copia.
+
 Prossimi: collegare le passkey al Browser (WebAuthn, CTAP2 per le chiavette USB);
 accoppiamento e sincronizzazione su Trama; condivisione; processo isolato.
