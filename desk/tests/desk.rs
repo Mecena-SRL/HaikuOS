@@ -2783,3 +2783,20 @@ fn day_sheet_clippings_are_real() {
     d.notify(AppKind::Music, "In riproduzione", "x");
     assert_eq!(d.ritagli(), ["07:30 Sveglia", "1 avviso in attesa"]);
 }
+
+#[test]
+fn screen_reader_follows_focus() {
+    let mut d = desk(1280, 800);
+    d.key(Key::Enter, Mods { sup: true, ctrl: true, ..Mods::NONE });
+    assert!(d.cfg.lettore);
+    d.tick(1100);
+    assert!(d.detto.starts_with("Scrivania"), "{}", d.detto);
+    d.open(AppKind::Calculator, None);
+    d.settle();
+    assert_eq!(d.detto, "Calcolatrice, Calcolatrice");
+    d.key(Key::Char('/'), Mods::CMD);
+    let r = d.menu_rect_of(1);
+    d.pointer(r.x + 20, r.cy());
+    d.tick(2000);
+    assert!(d.detto.starts_with("Indice."), "{}", d.detto);
+}

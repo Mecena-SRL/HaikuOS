@@ -43,6 +43,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Invia a", "Manda una copia in un altro posto", "condividi manda copia share"),
     ("Lente: allontana", "Riduce l'ingrandimento dello schermo", "lente zoom meno accessibilità"),
     ("Lente: avvicina", "Ingrandisce lo schermo attorno al puntatore", "lente zoom ingrandisci accessibilità vista"),
+    ("Lettore di schermo", "Dice cosa ha il fuoco: voci, fogli, scelte; per ora anche come sottotitolo", "accessibilità narratore voce cieco ipovedente sottotitoli"),
     ("Massimizza", "Allarga la finestra a tutto il tavolo", "ingrandisci zoom"),
     ("Modifica la cella", "Scrive nella cella con il cursore nel testo", "edit cambia F2"),
     ("Mostra i file nascosti", "Mostra anche i file che iniziano con il punto", "nascosti punto hidden"),

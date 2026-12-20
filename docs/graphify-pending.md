@@ -213,3 +213,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-20 Diario della scrivania: `Passo`, `Desk::segna` ← drop sul Cestino, Canc, voce 920, 934, tessere 4/5 del Pannello rapido; `annulla_diario` ← Ctrl+Z senza fogli, voce 925.
 - 20/12: Browser telefono: foglio Protezione largo quanto la pagina, iniziale delle tessere che non copre il nome; roadmap aggiornata (font-face e VPN rimandati).
 - 2026-12-20 Foglio del giorno: `Desk::ritagli` (alarms, media, held) → `paint_notifications`.
+- 2026-12-20 Lettore di schermo: `Config::lettore` (voce 935, Super+Ctrl+Invio) → `Desk::focus_text` in `tick` → `detto` → `paint_lettore` (sottotitolo).
