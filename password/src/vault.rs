@@ -136,34 +136,39 @@ pub fn decode(mut b: &[u8]) -> Result<Vec<Item>, Error> {
 }
 
 pub fn seal(key: &[u8; 32], items: &[Item], r: Rand) -> Vec<u8> {
-    let mut nonce = [0u8; 24];
-    r(&mut nonce);
     let mut pt = encode(items);
-    let ct = XChaCha20Poly1305::new(key.into())
-        .encrypt(&nonce.into(), Payload { msg: &pt, aad: MAGIC })
-        .expect("cifratura");
+    let o = seal_bytes(key, MAGIC, &pt, r);
     pt.zeroize();
-    let mut o = Vec::with_capacity(28 + ct.len());
-    o.extend(MAGIC);
-    o.extend(nonce);
-    o.extend(ct);
     o
 }
 
 pub fn open(key: &[u8; 32], file: &[u8]) -> Result<Vec<Item>, Error> {
-    if file.len() < 28 + 16 || &file[..4] != MAGIC {
-        return Err(Error::Format);
-    }
-    let nonce: [u8; 24] = file[4..28].try_into().unwrap();
-    let mut pt = XChaCha20Poly1305::new(key.into())
-        .decrypt(&nonce.into(), Payload { msg: &file[28..], aad: MAGIC })
-        .map_err(|_| Error::Open)?;
+    let mut pt = open_bytes(key, MAGIC, file)?;
     let r = decode(&pt);
     pt.zeroize();
     r
 }
 
-/// Fonde le voci di un altro dispositivo: per ogni id vince la più recente (a pari tempo, la lapide).
+/// Byte qualsiasi (anche le note cifrate di Appunti): `magic` (4) | nonce 24 | cifrato, `magic` come dato associato.
+pub fn seal_bytes(key: &[u8; 32], magic: &[u8; 4], pt: &[u8], r: Rand) -> Vec<u8> {
+    let mut nonce = [0u8; 24];
+    r(&mut nonce);
+    let ct = XChaCha20Poly1305::new(key.into()).encrypt(&nonce.into(), Payload { msg: pt, aad: magic }).expect("cifratura");
+    let mut o = Vec::with_capacity(28 + ct.len());
+    o.extend(magic);
+    o.extend(nonce);
+    o.extend(ct);
+    o
+}
+
+pub fn open_bytes(key: &[u8; 32], magic: &[u8; 4], file: &[u8]) -> Result<Vec<u8>, Error> {
+    if file.len() < 28 + 16 || &file[..4] != magic {
+        return Err(Error::Format);
+    }
+    let nonce: [u8; 24] = file[4..28].try_into().unwrap();
+    XChaCha20Poly1305::new(key.into()).decrypt(&nonce.into(), Payload { msg: &file[28..], aad: magic }).map_err(|_| Error::Open)
+}
+
 pub fn merge(mine: &mut Vec<Item>, theirs: Vec<Item>) {
     for t in theirs {
         match mine.iter_mut().find(|m| m.id == t.id) {

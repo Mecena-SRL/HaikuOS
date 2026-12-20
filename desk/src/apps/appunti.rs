@@ -23,6 +23,44 @@ pub struct Appunti {
     sent: (Rect, i32),
     buf: Vec<u8>,
     d: iso::Decl,
+    /// Note cifrate aperte: (nota, chiave, sale). Si salvano cifrate con questa chiave.
+    keys: Vec<(usize, [u8; 32], [u8; 16])>,
+    /// Contatore per la casualità dei nonce.
+    n: u64,
+}
+
+/// Note cifrate: testata `cifrata: sì`, poi `%%haiku-cifrata <sale> <HMD1|nonce|cifrato>%%` in esadecimale.
+/// Chiave = Argon2id della password (come l'accesso), cifratura XChaCha20-Poly1305 della cassaforte.
+const MAGIC: &[u8; 4] = b"HMD1";
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+fn derive(pw: &str, salt: &[u8; 16]) -> [u8; 32] {
+    haiku_setup::password::Hash::new(pw.as_bytes(), salt, haiku_setup::password::COST).digest
+}
+
+fn seal(k: &[u8; 32], salt: &[u8; 16], text: &str, n: u64) -> String {
+    // Seme del sistema, contatore e testo: lo stesso nonce torna solo per lo stesso testo.
+    let mut d = haiku_password::Drbg::new(&crate::password_dati::random());
+    d.mix(&n.to_le_bytes());
+    d.mix(text.as_bytes());
+    let b = haiku_password::vault::seal_bytes(k, MAGIC, text.as_bytes(), &mut |x| d.fill(x));
+    format!("---\ncifrata: sì\n---\n{}{} {}%%\n", haiku_appunti::LOCK, hex(salt), hex(&b))
+}
+
+fn unseal(src: &str, pw: &str) -> Option<([u8; 32], [u8; 16], String)> {
+    let rest = &src[src.find(haiku_appunti::LOCK)? + haiku_appunti::LOCK.len()..];
+    let (salt, b) = rest[..rest.find("%%")?].split_once(' ')?;
+    let salt: [u8; 16] = unhex(salt)?.try_into().ok()?;
+    let k = derive(pw, &salt);
+    let pt = haiku_password::vault::open_bytes(&k, MAGIC, &unhex(b.trim())?).ok()?;
+    Some((k, salt, String::from_utf8(pt).ok()?))
 }
 
 /// Note `.md` e lavagne `.canvas` sotto `dir`, col percorso relativo senza `.md`.
@@ -257,7 +295,7 @@ impl Appunti {
         collect(fs, fs.docs, "", &mut v);
         let files = v.iter().map(|x| Some(x.2)).collect();
         let c = Core::new(v.into_iter().map(|x| (x.0, x.1)).collect(), "");
-        let mut a = Appunti { c, files, want: file, dated: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut a = Appunti { c, files, want: file, dated: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
         a.sync();
         a
     }
@@ -306,8 +344,15 @@ impl Appunti {
             let body = if k == 0 { String::from("Niente da importare in Scaricati (.md, .docx, .csv, .zip di Notion o Obsidian).") } else { format!("Importate {k} note da Scaricati.") };
             office_files::notify(cx, AppKind::Notes, &body);
         }
+        if let Some((m, i, pw)) = self.c.want_crypt.take() {
+            self.crypt(m, i, &pw, cx.now_min);
+        }
         for i in core::mem::take(&mut self.c.changed) {
-            let (path, text) = self.c.notes[i].clone();
+            let (path, mut text) = self.c.notes[i].clone();
+            if let Some(&(_, k, salt)) = self.keys.iter().find(|x| x.0 == i) {
+                self.n += 1;
+                text = seal(&k, &salt, &text, self.n);
+            }
             self.files.resize(self.c.notes.len(), None);
             let f = match self.files[i].filter(|&f| cx.fs.exists(f)) {
                 Some(f) => f,
@@ -337,6 +382,48 @@ impl Appunti {
             n.mtime = cx.now_min;
             n.kind = Kind::Text(text);
         }
+    }
+
+    /// 0 apre con la password, 1 cifra, 2 richiude, 3 toglie la cifratura.
+    fn crypt(&mut self, m: u8, i: usize, pw: &str, now: u32) {
+        let at = self.keys.iter().position(|x| x.0 == i);
+        match (m, at) {
+            (0, _) => match unseal(&self.c.notes[i].1, pw) {
+                Some((k, salt, t)) => {
+                    self.keys.push((i, k, salt));
+                    self.c.reveal(i, t);
+                }
+                None => {
+                    self.c.pw = Some((0, String::new()));
+                    self.c.pw_err = true;
+                }
+            },
+            (1, None) => {
+                let mut d = haiku_password::Drbg::new(&crate::password_dati::random());
+                d.mix(&[now.to_le_bytes(), (self.n as u32).to_le_bytes()].concat());
+                d.mix(pw.as_bytes());
+                let mut salt = [0u8; 16];
+                d.fill(&mut salt);
+                self.keys.push((i, derive(pw, &salt), salt));
+                let t = self.c.notes[i].1.clone();
+                self.c.reveal(i, t);
+                self.c.changed.push(i);
+            }
+            (2, Some(a)) => {
+                let (_, k, salt) = self.keys.remove(a);
+                self.n += 1;
+                let sealed = seal(&k, &salt, &self.c.notes[i].1, self.n);
+                self.c.conceal(i, sealed);
+                self.c.changed.push(i);
+            }
+            (3, Some(a)) => {
+                self.keys.remove(a);
+                self.c.unlocked.retain(|&x| x != i);
+                self.c.changed.push(i);
+            }
+            _ => {}
+        }
+        self.sync();
     }
 
     fn send(&mut self, k: u32) -> bool {
@@ -514,5 +601,22 @@ mod tests {
         assert!(v[0].1.contains("[[Progetti]]") && v[0].1.contains("[[Sito]]"), "{}", v[0].1);
         assert!(v[1].1.contains("database: Progetti\n") && v[1].1.contains("---\n# Sito"), "{}", v[1].1);
         assert!(v[3].1.contains("where: database = Progetti"));
+    }
+
+    #[test]
+    fn cifra_e_riapre() {
+        let (k, salt) = (derive("alba", &[7; 16]), [7u8; 16]);
+        let s = seal(&k, &salt, "# Segreto\n\nTesto.\n", 1);
+        assert!(haiku_appunti::locked(&s) && s.starts_with("---\ncifrata: sì\n---\n") && !s.contains("Segreto"));
+        assert_eq!(unseal(&s, "alba").unwrap().2, "# Segreto\n\nTesto.\n");
+        assert!(unseal(&s, "sbagliata").is_none());
+        // Il cuore: la nota cifrata chiede la password e non si scrive.
+        let mut c = Core::new(alloc::vec![(String::from("Segreto"), s)], "");
+        c.open(0);
+        assert!(c.pw.is_some());
+        for ch in "alba\r".chars() {
+            c.key(if ch == '\r' { 13 } else { ch as u32 });
+        }
+        assert_eq!(c.want_crypt.as_ref().map(|w| (w.0, w.2.as_str())), Some((0, "alba")));
     }
 }

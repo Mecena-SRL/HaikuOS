@@ -78,6 +78,13 @@ pub(crate) enum Hit {
 
 /// Il dito o il tasto si alza (dopo `K_CLICK` e i trascinamenti con `K_SHIFT`).
 pub const K_RELEASE: u32 = K_CLICK | K_ALT;
+/// Segno delle note cifrate (lo scrive la scrivania): `%%haiku-cifrata <esadecimale>%%` sotto la testata.
+pub const LOCK: &str = "%%haiku-cifrata ";
+
+/// Nota chiusa a chiave: qui c'è solo il testo cifrato.
+pub fn locked(src: &str) -> bool {
+    src.contains(LOCK)
+}
 
 /// Carta presa: nota, dove sta il puntatore, se si è mossa, da dove è partita.
 #[derive(Clone, Copy, Debug)]
@@ -151,6 +158,13 @@ pub struct Appunti {
     pub export: Option<u8>,
     /// Importazione da Scaricati chiesta (la fa la scrivania, poi `import`).
     pub want_import: bool,
+    /// Password che si sta scrivendo: 0 per aprire la nota cifrata, 1 per cifrarla; e se l'ultima era sbagliata.
+    pub pw: Option<(u8, String)>,
+    pub pw_err: bool,
+    /// Per la scrivania: (0 apri, 1 cifra, 2 richiudi, 3 togli la cifratura; nota; password).
+    pub want_crypt: Option<(u8, usize, String)>,
+    /// Note cifrate aperte: in chiaro qui, cifrate nel file.
+    pub unlocked: Vec<usize>,
 }
 
 impl Appunti {
@@ -183,6 +197,10 @@ impl Appunti {
             graph: (0, Vec::new()),
             export: None,
             want_import: false,
+            pw: None,
+            pw_err: false,
+            want_crypt: None,
+            unlocked: Vec::new(),
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -285,7 +303,31 @@ impl Appunti {
         self.page_note = true;
         self.searching = false;
         self.slash = None;
+        self.pw = locked(&self.notes[i].1).then(String::new).map(|s| (0, s));
+        self.pw_err = false;
         self.sync();
+    }
+
+    /// La scrivania ha aperto (o appena cifrato) la nota `i`: `text` è in chiaro.
+    pub fn reveal(&mut self, i: usize, text: String) {
+        self.notes[i].1 = text;
+        if !self.unlocked.contains(&i) {
+            self.unlocked.push(i);
+        }
+        self.reindex();
+        if self.cur == Some(i) {
+            self.open(i);
+        }
+    }
+
+    /// Torna chiusa: nella nota resta il testo cifrato del file.
+    pub fn conceal(&mut self, i: usize, cipher: String) {
+        self.notes[i].1 = cipher;
+        self.unlocked.retain(|&x| x != i);
+        self.reindex();
+        if self.cur == Some(i) {
+            self.open(i);
+        }
     }
 
     /// Dopo ogni cambio del testo: nota, indice, da salvare.
@@ -571,6 +613,28 @@ impl Appunti {
             if ch == 'n' { self.new_note() } else { self.today_note() }
             return true;
         }
+        // Password: le lettere vanno nel campo, Invio la manda alla scrivania.
+        if self.pw.is_some() && !(self.narrow() && !self.page_note) {
+            let narrow = self.narrow();
+            let Some((mode, s)) = &mut self.pw else { return false };
+            match b {
+                27 if *mode == 1 => self.pw = None,
+                27 if narrow => self.page_note = false,
+                27 => s.clear(),
+                8 => _ = s.pop(),
+                13 if !s.is_empty() => {
+                    let (m, s) = self.pw.take().unwrap();
+                    if let Some(i) = self.cur {
+                        self.want_crypt = Some((m, i, s));
+                    }
+                }
+                _ => match char::from_u32(b).filter(|c| !c.is_control() && !ctrl) {
+                    Some(c) => s.push(c),
+                    None => return false,
+                },
+            }
+            return true;
+        }
         // Elenco a vista (telefono): frecce, Conferma apre.
         if self.narrow() && !self.page_note {
             let n = self.list().len();
@@ -635,11 +699,18 @@ impl Appunti {
             8 => self.new_board(),
             9 => return self.press(K_CTRL | 'g' as u32),
             23 => self.want_import = true,
-            20..=22 if self.cur.is_some() && !self.is_board() => self.export = Some(id as u8 - 20),
+            24 if self.can_lock() => self.pw = Some((1, String::new())),
+            25 | 26 if self.cur.is_some_and(|i| self.unlocked.contains(&i)) => self.want_crypt = Some((id as u8 - 23, self.cur.unwrap(), String::new())),
+            20..=22 if self.cur.is_some_and(|i| !locked(&self.notes[i].1)) && !self.is_board() => self.export = Some(id as u8 - 20),
             10..=12 => return self.t.key(K_CTRL | ['z', 'y', 'a'][id as usize - 10] as u32).is_some(),
             _ => return false,
         }
         true
+    }
+
+    /// Si può cifrare: nota di testo aperta, non già cifrata.
+    pub fn can_lock(&self) -> bool {
+        self.cur.is_some_and(|i| !locked(&self.notes[i].1) && !self.unlocked.contains(&i)) && !self.is_board() && self.pw.is_none()
     }
 
     /// La carta `i` passa nella colonna dove `field` vale `val`: cambia la testata della nota.
