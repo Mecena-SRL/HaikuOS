@@ -144,9 +144,21 @@ pub fn run(fo: Option<&Fb>) -> ! {
         console::puts("[ok] scrivania in caratteri sulla seriale (80x24)\n");
         console::quiet(true);
     }
+    // Voce del lettore di schermo: la scheda si apre alla prima frase (senza scheda, muto).
+    let mut voce: Option<crate::ac97::MkAudio> = None;
+    let mut voce_provata = false;
     loop {
         crate::nic::poll_all();
         crate::nasd::poll();
+        if d.voce_attiva() {
+            if !voce_provata {
+                voce_provata = true;
+                voce = crate::ac97::probe().map(crate::ac97::MkAudio::new);
+            }
+            if let Some(c) = voce.as_mut() {
+                c.pump(|b| d.voce_pcm(b));
+            }
+        }
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
             let Some((b, mouse)) = crate::input::byte() else { break };
@@ -198,6 +210,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         match (d.take_external(), fo) {
             (Some(haiku_desk::app::AppKind::Studio), Some(f)) => {
+                (voce, voce_provata) = (None, false); // lo studio apre la scheda per sé
                 studio(f, &mut dec);
                 moved = true;
             }

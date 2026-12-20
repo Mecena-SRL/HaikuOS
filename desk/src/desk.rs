@@ -362,6 +362,9 @@ pub struct Desk {
     held: u32,
     /// Lettore di schermo: l'ultima frase detta (anche come sottotitolo in fondo).
     pub detto: String,
+    /// Voce del lettore (`haiku_voce`, 16 kHz mono) e quanti campioni a 48 kHz sono già usciti.
+    parla: Vec<i16>,
+    parla_pos: usize,
     /// Diario della scrivania (Ctrl+Z senza fogli davanti): passi annullabili, l'ultimo in fondo.
     diario: Vec<(Passo, &'static str)>,
     appt: u32,
@@ -549,6 +552,8 @@ impl Desk {
             tray: Vec::new(),
             held: 0,
             detto: String::new(),
+            parla: Vec::new(),
+            parla_pos: 0,
             diario: Vec::new(),
             appt: 0,
             burst: Vec::new(),
@@ -1831,6 +1836,9 @@ impl Desk {
         if self.cfg.lettore {
             let t = self.focus_text();
             if t != self.detto {
+                // Voce nostra (Ivan, 20/12/2026): la frase nuova interrompe quella di prima.
+                self.parla = haiku_voce::di(&t);
+                self.parla_pos = 0;
                 self.detto = t;
                 self.scene_ok = false;
             }
@@ -6273,6 +6281,22 @@ impl Desk {
         let rit = self.ritagli().join(" · ");
         p.text_fit(ev.x + 12, ev.y + 11 + th.fs_small + 2, th.fs_small, &rit, th.text2, ev.w - 24, Weight::Regular);
         p.opacity = old;
+    }
+
+    /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora).
+    pub fn voce_attiva(&self) -> bool {
+        self.parla_pos / 3 < self.parla.len()
+    }
+
+    /// Riempie coppie L,R a 48 kHz con la voce del lettore (ogni campione a 16 kHz tre volte), al
+    /// volume del sistema; dopo la frase, silenzio.
+    pub fn voce_pcm(&mut self, out: &mut [i16]) {
+        let vol = self.media.volume.clamp(0, 1000);
+        for lr in out.chunks_mut(2) {
+            let v = self.parla.get(self.parla_pos / 3).map_or(0, |&x| (x as i32 * vol / 1000) as i16);
+            lr.fill(v);
+            self.parla_pos += 1;
+        }
     }
 
     /// Sottotitolo del lettore di schermo: la frase detta, in fondo sopra l'Orizzonte.
