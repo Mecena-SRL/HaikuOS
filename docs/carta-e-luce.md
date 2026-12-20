@@ -413,3 +413,9 @@ registrazione dello schermo sono accese compare a sinistra una capsula ambra col
 «Registra»). In basso l'Orizzonte diventa un ovale al centro: Indice, app fisse col puntino se hanno un
 foglio aperto, i fogli aperti come piccole carte col nome (quella davanti bordata di luce), il Cestino.
 Solo forma scrivania; le altre forme tengono la striscia intera.
+
+**Pulizia** (Ivan 20/12/2026, «un po' caotico», spunti Mac, GNOME, KDE, HarmonyOS): l'Orizzonte a isola ha
+solo tessere, come il Dock. Ogni app fissa tiene il suo posto e, se ha fogli aperti, mostra una tessera per
+foglio con un trattino sotto (lungo e di luce per quello davanti; il nome compare al passaggio). Le altre app
+aperte vengono dopo un filo, poi il Cestino. Il bottone rosso della registrazione non galleggia più: la
+capsula ambra «Registra» dell'isola dello stato la ferma con un clic.
