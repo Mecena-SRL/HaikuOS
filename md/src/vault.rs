@@ -11,6 +11,8 @@
 //! group: stato: da fare, in corso, fatto   (colonne fisse, in quest'ordine, anche vuote)
 //! show: nome, stato, scadenza
 //! as: table | board | calendar | list | gallery
+//! formula: totale = prezzo * quantità; margine = totale - costo
+//! calc: sum(totale), avg(prezzo), count
 //! ```
 use crate::{parse, Note, Val};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
@@ -176,6 +178,105 @@ pub struct View {
     pub cols: Vec<String>,
     pub show: Vec<String>,
     pub layout: Layout,
+    /// Campi calcolati: nome e espressione (`+ - * /`, parentesi, numeri, campi).
+    pub formulas: Vec<(String, String)>,
+    /// Totali in fondo: funzione (`sum`, `avg`, `min`, `max`, `count`) e campo.
+    pub calc: Vec<(String, String)>,
+}
+
+/// Espressione delle formule: somme di prodotti, parentesi, numeri, campi.
+struct Ex<'a, F: Fn(&str) -> Option<f64>> {
+    s: &'a [u8],
+    i: usize,
+    get: F,
+}
+
+impl<F: Fn(&str) -> Option<f64>> Ex<'_, F> {
+    fn ws(&mut self) {
+        while self.s.get(self.i) == Some(&b' ') {
+            self.i += 1;
+        }
+    }
+    fn sum(&mut self, d: u8) -> Option<f64> {
+        let mut v = self.prod(d)?;
+        loop {
+            self.ws();
+            match self.s.get(self.i) {
+                Some(b'+') => {
+                    self.i += 1;
+                    v += self.prod(d)?;
+                }
+                Some(b'-') => {
+                    self.i += 1;
+                    v -= self.prod(d)?;
+                }
+                _ => return Some(v),
+            }
+        }
+    }
+    fn prod(&mut self, d: u8) -> Option<f64> {
+        let mut v = self.atom(d)?;
+        loop {
+            self.ws();
+            match self.s.get(self.i) {
+                Some(b'*') => {
+                    self.i += 1;
+                    v *= self.atom(d)?;
+                }
+                Some(b'/') => {
+                    self.i += 1;
+                    let x = self.atom(d)?;
+                    v = if x == 0.0 { return None } else { v / x };
+                }
+                _ => return Some(v),
+            }
+        }
+    }
+    fn atom(&mut self, d: u8) -> Option<f64> {
+        self.ws();
+        if d > 32 {
+            return None;
+        }
+        match *self.s.get(self.i)? {
+            b'(' => {
+                self.i += 1;
+                let v = self.sum(d + 1)?;
+                self.ws();
+                (self.s.get(self.i) == Some(&b')')).then_some(())?;
+                self.i += 1;
+                Some(v)
+            }
+            b'-' => {
+                self.i += 1;
+                Some(-self.atom(d + 1)?)
+            }
+            c if c.is_ascii_digit() || c == b'.' => {
+                let a = self.i;
+                while self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == b'.') {
+                    self.i += 1;
+                }
+                core::str::from_utf8(&self.s[a..self.i]).ok()?.parse().ok()
+            }
+            _ => {
+                // Nome di campo: lettere (anche accentate), cifre, `_`.
+                let a = self.i;
+                while self.s.get(self.i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c >= 0x80) {
+                    self.i += 1;
+                }
+                (self.i > a).then_some(())?;
+                (self.get)(core::str::from_utf8(&self.s[a..self.i]).ok()?)
+            }
+        }
+    }
+}
+
+fn num(v: &Val) -> Option<f64> {
+    match v {
+        Val::Num(n) => Some(*n),
+        Val::Bool(b) => Some(*b as u8 as f64),
+        Val::Text(t) => t.trim().replace(',', ".").parse().ok(),
+        _ => None,
+    }
 }
 
 fn cond(s: &str) -> Option<Cond> {
@@ -210,6 +311,11 @@ impl View {
                     None => v.group = String::from(x),
                 },
                 "show" => v.show = list(x),
+                "formula" | "formulas" => v.formulas = x.split(';').filter_map(|f| f.split_once('=')).map(|(a, b)| (String::from(a.trim()), String::from(b.trim()))).collect(),
+                "calc" => v.calc = list(x).into_iter().map(|c| match c.split_once('(') {
+                    Some((f, k)) => (String::from(f.trim()), String::from(k.trim_end_matches(')').trim())),
+                    None => (c, String::new()),
+                }).collect(),
                 "as" => v.layout = match x {
                     "board" => Layout::Board,
                     "calendar" => Layout::Calendar,
@@ -223,6 +329,43 @@ impl View {
         v
     }
 
+    /// Campo per la vista: formula (calcolata sugli altri campi) o campo della nota.
+    pub fn value(&self, e: &Entry, k: &str) -> Option<Val> {
+        self.value_in(e, k, 0)
+    }
+
+    fn value_in(&self, e: &Entry, k: &str, d: u8) -> Option<Val> {
+        match self.formulas.iter().find(|f| f.0 == k) {
+            Some((_, x)) if d < 8 => {
+                let get = |name: &str| self.value_in(e, name, d + 1).as_ref().and_then(num);
+                let mut p = Ex { s: x.as_bytes(), i: 0, get };
+                let v = p.sum(0)?;
+                p.ws();
+                (p.i == x.len()).then_some(Val::Num(v))
+            }
+            Some(_) => None,
+            None => e.field(k),
+        }
+    }
+
+    /// Totali della vista sulle note `rows`: funzione, campo e valore.
+    pub fn totals(&self, vault: &Vault, rows: &[usize]) -> Vec<(String, String, Val)> {
+        self.calc.iter().map(|(f, k)| {
+            let xs: Vec<f64> = rows.iter().filter_map(|&i| self.value(&vault.notes[i], k).as_ref().and_then(num)).collect();
+            let n = xs.len() as f64;
+            let v = match f.as_str() {
+                "count" => Val::Num(if k.is_empty() { rows.len() as f64 } else { rows.iter().filter(|&&i| self.value(&vault.notes[i], k).is_some()).count() as f64 }),
+                _ if xs.is_empty() => Val::Text(String::from("—")),
+                "sum" => Val::Num(xs.iter().sum()),
+                "avg" => Val::Num(xs.iter().sum::<f64>() / n),
+                "min" => Val::Num(xs.iter().copied().fold(f64::MAX, f64::min)),
+                "max" => Val::Num(xs.iter().copied().fold(f64::MIN, f64::max)),
+                _ => Val::Text(String::from("?")),
+            };
+            (f.clone(), k.clone(), v)
+        }).collect()
+    }
+
     fn keep(&self, e: &Entry) -> bool {
         let f = self.from.as_str();
         let from = if let Some(t) = f.strip_prefix('#') {
@@ -232,7 +375,7 @@ impl View {
             f.is_empty() || e.path.starts_with(f.trim_end_matches('/')) && e.path[f.trim_end_matches('/').len()..].starts_with('/')
         };
         from && self.cond.iter().all(|c| {
-            let v = e.field(&c.key);
+            let v = self.value(e, &c.key);
             match (c.op, v) {
                 (Op::Has, Some(Val::List(l))) => l.iter().any(|x| x.eq_ignore_ascii_case(&c.val.show())),
                 (Op::Has, Some(v)) => v.show().to_lowercase().contains(&c.val.show().to_lowercase()),
@@ -258,7 +401,7 @@ impl View {
         let mut rows: Vec<usize> = (0..vault.notes.len()).filter(|&i| self.keep(&vault.notes[i])).collect();
         rows.sort_by(|&a, &b| {
             for (k, desc) in &self.sort {
-                let (x, y) = (vault.notes[a].field(k), vault.notes[b].field(k));
+                let (x, y) = (self.value(&vault.notes[a], k), self.value(&vault.notes[b], k));
                 // Chi non ha il campo va in fondo.
                 let o = match (x, y) {
                     (Some(x), Some(y)) => if *desc { y.order(&x) } else { x.order(&y) },
@@ -277,7 +420,7 @@ impl View {
         }
         let mut g: Vec<(String, Vec<usize>)> = self.cols.iter().map(|c| (c.clone(), Vec::new())).collect();
         for i in rows {
-            let k = vault.notes[i].field(&self.group).map(|v| v.show()).unwrap_or_default();
+            let k = self.value(&vault.notes[i], &self.group).map(|v| v.show()).unwrap_or_default();
             match g.iter_mut().find(|x| x.0.eq_ignore_ascii_case(&k)) {
                 Some(x) => x.1.push(i),
                 None => g.push((k, alloc::vec![i])),

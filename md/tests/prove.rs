@@ -195,3 +195,22 @@ fn grafo_disposto() {
     assert!((0..4).all(|i| (i + 1..4).all(|j| d(i, j) > 400)), "{p:?}");
     assert!(Vault::default().layout(10).is_empty());
 }
+
+#[test]
+fn formule_e_totali() {
+    let mut v = Vault::default();
+    v.add("A.md", "---\nprezzo: 10\nquantità: 3\ncosto: 12\n---\n");
+    v.add("B.md", "---\nprezzo: 2.5\nquantità: 4\n---\n");
+    v.add("C.md", "niente");
+    let q = View::parse("formula: totale = prezzo * quantità; margine = (totale - costo) / 2; giro = giro + 1\nwhere: totale > 5\nsort: -totale\ncalc: sum(totale), avg(prezzo), count, max(margine), sum(nessuno)");
+    assert_eq!(q.run(&v), [(String::new(), vec![0, 1])]);
+    let e = &v.notes[0];
+    assert_eq!(q.value(e, "totale"), Some(Val::Num(30.0)));
+    assert_eq!(q.value(e, "margine"), Some(Val::Num(9.0)));
+    assert_eq!(q.value(&v.notes[1], "margine"), None, "senza costo non si calcola");
+    assert_eq!(q.value(e, "giro"), None, "le formule che si chiamano da sole finiscono");
+    let t: Vec<String> = q.totals(&v, &[0, 1]).iter().map(|t| t.2.show()).collect();
+    assert_eq!(t, ["40", "6.25", "2", "9", "—"]);
+    let bad = View::parse("formula: x = prezzo * / 2\n");
+    assert_eq!(bad.value(e, "x"), None);
+}

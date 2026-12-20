@@ -256,3 +256,10 @@ fn grafo_delle_note() {
     a.key(27);
     assert!(!a.show_graph);
 }
+
+#[test]
+fn numeri_all_italiana() {
+    use haiku_md::Val;
+    let n = |x: f64| crate::draw::numero(&Val::Num(x));
+    assert_eq!([n(1234.5), n(-2.0), n(0.125), n(1_000_000.0)], ["1.234,5", "-2", "0,13", "1.000.000"]);
+}
