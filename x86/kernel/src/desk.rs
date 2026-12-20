@@ -374,9 +374,11 @@ fn read_text(path: &str) -> Option<String> {
 fn accounts_load(d: &mut Desk) {
     d.set_entropy(salt());
     haiku_desk::messaggi_dati::set_random(crate::rng::bytes32());
+    haiku_desk::password_dati::set_random(crate::rng::bytes32());
     if !crate::kfs::ready() {
         return;
     }
+    passwords_load();
     if let Some(t) = read_text(ACCOUNTS) {
         console::puts(if d.load_accounts(&t) { "[ok] utenti caricati da /Library/Accounts\n" } else { "[avviso] utenti illeggibili\n" });
     }
@@ -422,7 +424,34 @@ fn accounts_save(d: &mut Desk) {
     }
 }
 
+/// Password: chiave della cassaforte (nasce a caso al primo avvio) e voci cifrate (`HPW1`).
+const PASSWORDS: &str = "/Library/Passwords";
+const PASSWORDS_KEY: &str = "/Library/PasswordsKey";
+
+fn passwords_load() {
+    let key = match crate::kfs::read(PASSWORDS_KEY).filter(|k| k.len() == 32) {
+        Some(k) => k,
+        None => {
+            let k = crate::rng::bytes32().to_vec();
+            if !crate::kfs::write(PASSWORDS_KEY, &k) {
+                console::puts("[avviso] password: chiave non salvata, le voci restano solo in memoria\n");
+                return;
+            }
+            k
+        }
+    };
+    haiku_desk::password_dati::set_key(key[..].try_into().unwrap());
+    if let Some(f) = crate::kfs::read(PASSWORDS) {
+        haiku_desk::password_dati::load(&f);
+        console::puts("[ok] password caricate da /Library/Passwords\n");
+    }
+}
+
 fn setup_save() {
+    if let Some(f) = haiku_desk::password_dati::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(PASSWORDS, &f);
+        console::puts(if ok { "[ok] password salvate in /Library/Passwords\n" } else { "[avviso] password non salvate: disco non pronto\n" });
+    }
     if let Some(t) = haiku_desk::messaggi_dati::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(MESSAGES, t.as_bytes());
         console::puts(if ok { "[ok] messaggi salvati in /Library/Messages\n" } else { "[avviso] messaggi non salvati: disco non pronto\n" });

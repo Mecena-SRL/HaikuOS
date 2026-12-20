@@ -31,6 +31,8 @@ pub enum AppIcon {
     Messages,
     /// Rubrica (persona su viola).
     Contacts,
+    /// Password (chiave su ambra).
+    Key,
     // Tipi di file
     Folder,
     Doc,
@@ -322,6 +324,14 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 circ(&mut p, r, 34, 47, 5, rgb(0x1F6FE5));
                 circ(&mut p, r, 50, 47, 5, rgb(0x1F6FE5));
                 circ(&mut p, r, 66, 47, 5, rgb(0x1F6FE5));
+            }
+            AppIcon::Key => {
+                let r = plate(&mut p, n, 0xF5B83D, 0xC97C14);
+                circ(&mut p, r, 36, 40, 17, white);
+                circ(&mut p, r, 36, 40, 7, rgb(0xC97C14));
+                ln(&mut p, r, 48, 52, 76, 80, 9, white);
+                ln(&mut p, r, 64, 68, 72, 60, 7, white);
+                ln(&mut p, r, 71, 75, 78, 68, 7, white);
             }
             AppIcon::Contacts => {
                 let r = plate(&mut p, n, 0xB59CFF, 0x7A4BDB);

@@ -758,6 +758,7 @@ impl Desk {
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
             AppKind::Messages => Box::new(apps::messages::Messages::new()),
             AppKind::Camera => Box::new(apps::camera::Camera::new()),
+            AppKind::Passwords => Box::new(apps::passwords::Passwords::new(file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
         }
     }
@@ -6460,6 +6461,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Phone => "Chiamate, filtro dello spam, registrazione",
         AppKind::Messages => "SMS e conversazioni",
         AppKind::Camera => "Foto, video e Pro",
+        AppKind::Passwords => "Siti, codici e Wi-Fi",
         AppKind::Server => "Servizi, utenti, condivisioni",
     }
 }

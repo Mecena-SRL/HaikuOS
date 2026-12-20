@@ -1,0 +1,13 @@
+[package]
+name = "haiku-portachiavi"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore dell'app Password (docs/password.md): cassetti, lista, scheda, modifica, generatore, Salute, codici a due fattori, import/export; disegno a comandi come haiku-testo; no_std + alloc, usato dalla scrivania"
+
+[dependencies]
+haiku-password = { path = "../../password" }
+haiku-testo = { path = "../testocore" }
+
+# Crate a sé, come apps/testocore: non fa parte del workspace principale.
+[workspace]

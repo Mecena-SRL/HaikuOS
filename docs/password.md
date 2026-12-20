@@ -113,6 +113,14 @@ Carta e luce, Inter. Ivan: «graficamente possiamo fare un pochino meglio». Qui
 
 Compila per il kernel con le stesse bandiere `*_force_soft` di `x86/kernel/.cargo/config.toml`.
 
-Prossimi (dopo l'ok): processo isolato della cassaforte e verbo «Accedi» nel monolite; app nelle forme;
-riempimento nel Browser; reti Wi-Fi da `wifi/`; passkey (WebAuthn, CTAP2 per le chiavette USB); accoppiamento
-e sincronizzazione su Trama; import/export.
+**App nella scrivania (20/12/2026)**: `apps/passwordcore` (`haiku-portachiavi`, disegno a comandi come
+Contatti) + `desk/src/apps/passwords.rs` + `desk/src/password_dati.rs`. Cassetti con la Salute, lista con
+codici e bollini, voce a righe, modulo col generatore (Ctrl+G) e la forza, Conferma per vedere o copiare,
+appunti svuotati dopo 90 s, chiusura dopo 5 minuti senza tasti, import (CSV e `otpauth://`, i codici
+entrano nella voce dello stesso sito) ed export CSV in Documenti. Nel kernel: `/Library/Passwords` (`HPW1`)
+con la chiave in `/Library/PasswordsKey`, nata a caso al primo avvio (provato in QEMU: salva, riavvia, ricarica).
+Limite onesto: la chiave sta sullo stesso disco; diventa una seconda serratura vera quando la cassaforte
+sarà un processo isolato con la chiave nella casa cifrata dell'utente.
+
+Prossimi: reti Wi-Fi da `wifi/`; riempimento nel Browser; passkey (WebAuthn, CTAP2 per le chiavette USB);
+accoppiamento e sincronizzazione su Trama; condivisione; processo isolato.

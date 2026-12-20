@@ -421,6 +421,29 @@ fn main() {
         }
         shot(&mut d, &dir, "fotocamera_codec");
     }
+    if want("password") {
+        // Password (docs/password.md): voci d'esempio, Salute, modulo col generatore, Conferma.
+        use haiku_desk::app::App;
+        use haiku_portachiavi::{K_ALT, K_CTRL};
+        let mut d = new(10);
+        let id = d.open(AppKind::Passwords, None);
+        d.settle();
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::passwords::Passwords) };
+        c.c.import("name,url,username,password\nAruba PEC,https://pec.aruba.it,ivan@pec.it,kpqrwz-mta7hc-xsbnUd\nAmazon,https://amazon.it,ivan@mail.it,123456789\nBanca Sella,https://sella.it,33018,Qm7-ttrwpz-Kxbnae-Pp\nFatture in Cloud,https://fattureincloud.it,mecena,casa2019\nNetflix,https://netflix.com,casa,casa2019\nGitHub,https://github.com,ivan-94m,hhq2-WmrTz-pp9xk-Qa\n");
+        c.c.import("otpauth://totp/Aruba%20PEC:ivan?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&issuer=Aruba%20PEC otpauth://totp/GitHub:ivan-94m?secret=JBSWY3DPEHPK3PXP&issuer=GitHub");
+        c.c.note.clear();
+        c.c.key(K_ALT | '3' as u32);
+        shot(&mut d, &dir, "password");
+        c.c.key(K_ALT | '1' as u32);
+        shot(&mut d, &dir, "password_salute");
+        c.c.key(K_ALT | '2' as u32);
+        c.c.key(K_CTRL | 'n' as u32);
+        type_in(&mut d, "Router di casa");
+        shot(&mut d, &dir, "password_nuova");
+        c.c.key(27);
+        c.c.key(13);
+        shot(&mut d, &dir, "password_conferma");
+    }
     if want("webcam") {
         // Una webcam finta (gradiente 640×480): mirino vivo e indicatore del sistema.
         use haiku_desk::apps::camera::{set_sorgente, Sorgente};

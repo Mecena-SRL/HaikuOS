@@ -25,6 +25,8 @@ haiku-messaggi = { path = "../apps/messaggicore" }
 # Cuore del Telefono (docs/telefono.md §7), lo stesso dell'app isolata.
 haiku-telefono = { path = "../apps/telefonocore" }
 haiku-orologio = { path = "../apps/orologiocore" }
+haiku-portachiavi = { path = "../apps/passwordcore" }
+haiku-password = { path = "../password" }
 # Cuore della Fotocamera (docs/fotocamera.md).
 haiku-fotocamera = { path = "../apps/fotocameracore" }
 haiku-carta = { path = "../apps/cartacore" }
