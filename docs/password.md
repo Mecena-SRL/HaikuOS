@@ -122,5 +122,9 @@ con la chiave in `/Library/PasswordsKey`, nata a caso al primo avvio (provato in
 Limite onesto: la chiave sta sullo stesso disco; diventa una seconda serratura vera quando la cassaforte
 sarà un processo isolato con la chiave nella casa cifrata dell'utente.
 
-Prossimi: reti Wi-Fi da `wifi/`; riempimento nel Browser; passkey (WebAuthn, CTAP2 per le chiavette USB);
+**Wi-Fi (20/12/2026)**: collegandosi a una rete protetta dalle Impostazioni la password finisce in Password
+(voce Wi-Fi, cronologia se cambia); la volta dopo basta Invio. L'app aperta fonde i salvataggi degli altri
+(`password_dati::generation`).
+
+Prossimi: riempimento nel Browser; passkey (WebAuthn, CTAP2 per le chiavette USB);
 accoppiamento e sincronizzazione su Trama; condivisione; processo isolato.
