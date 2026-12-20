@@ -337,7 +337,7 @@ impl Portachiavi {
                 label(o, vx, self.ty(r[1], rh), 0, 0, TEXT2, 4, &s);
             }
         }
-        let by = y + h - lh * 2 - 16;
+        let by = (yy + if extra > 0 { rh * extra + 14 } else { 0 }).min(y + h - lh * 2 - 16);
         let bw = (self.m.adv64 * 12 / 64).max(90);
         button(o, [px, by, bw, lh + 12], true, "Modifica");
         self.hit([px, by, bw, lh + 12], Hit::Edit);

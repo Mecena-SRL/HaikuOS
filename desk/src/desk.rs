@@ -5050,9 +5050,10 @@ impl Desk {
         } else {
             p.ring(sx, sy, r, 1, th.text3);
         }
-        if live && hover(l[0], self) {
-            draw_sym(p, &mut self.icons, Sym::Close, Rect::new(sx - r / 2, sy - r / 2, r, r), if focus { th.window } else { th.text });
-        }
+        // × sempre visibile (Ivan, 2ª edizione); al passaggio si fa più netta.
+        let hot = live && hover(l[0], self);
+        let xr = if hot { r } else { r * 8 / 10 };
+        draw_sym(p, &mut self.icons, Sym::Close, Rect::new(sx - xr / 2, sy - xr / 2, xr, xr), if focus { th.window } else if hot { th.text } else { th.text3 });
         if let Some(m) = self.menu_button(&f) {
             if live && hover(m.inset(-2), self) {
                 p.rrect(m.inset(-2), 6, th.hover);

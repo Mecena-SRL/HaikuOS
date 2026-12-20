@@ -128,8 +128,8 @@ impl AppKind {
             AppKind::Messages => AppIcon::Messages,
             AppKind::Camera => AppIcon::Video,
             AppKind::Passwords => AppIcon::Key,
-            AppKind::Notes => AppIcon::Text,
-            AppKind::Base => AppIcon::Archive,
+            AppKind::Notes => AppIcon::Notes,
+            AppKind::Base => AppIcon::Base,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
