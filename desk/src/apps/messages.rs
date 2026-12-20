@@ -68,6 +68,7 @@ impl Messages {
         // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
         if !crate::messaggi_dati::text().is_empty() {
             m.c.load(crate::messaggi_dati::text());
+            m.load_thumbs(crate::messaggi_dati::text());
         } else if let Some(r) = crate::messaggi_dati::random() {
             m.c.vault = Some(haiku_messaggi::cifra::Cassaforte::new(r));
             m.changed = true;
@@ -93,7 +94,7 @@ impl Messages {
     }
 
     /// Tiene una miniatura dell'allegato (se è un'immagine) per disegnarla nella bolla.
-    fn thumb(&mut self, name: &str, data: &[u8]) {
+    pub fn thumb(&mut self, name: &str, data: &[u8]) {
         let Ok(img) = prisma::image::decode(data) else { return };
         let mut b = crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px };
         let k = 340 * 1000 / b.w.max(b.h).max(1);
@@ -115,6 +116,32 @@ impl Messages {
             self.thumbs.remove(0);
         }
         self.thumbs.push((key, b));
+        self.c.have = self.thumbs.iter().map(|t| t.0).collect();
+    }
+
+    /// Le miniature più recenti, piccole, in righe `T\tchiave\tJPEG in esadecimale` dopo il resto.
+    pub fn save_thumbs(&self) -> String {
+        let mut o = String::new();
+        for (k, b) in self.thumbs.iter().rev().take(12) {
+            let (w, h) = (170.min(b.w), 170.min(b.w) * b.h / b.w.max(1));
+            let b = b.downscale(w.max(1), h.max(1));
+            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.clone() };
+            if let Ok(j) = prisma::image::jpeg::encode(&img, 70) {
+                o += &alloc::format!("T\t{k}\t{}\n", haiku_messaggi::cifra::hex(&j));
+            }
+        }
+        o
+    }
+
+    pub fn load_thumbs(&mut self, text: &str) {
+        for l in text.lines().filter(|l| l.starts_with("T\t")) {
+            let mut f = l.split('\t').skip(1);
+            let (Some(k), Some(h)) = (f.next().and_then(|k| k.parse::<u32>().ok()), f.next()) else { continue };
+            let Some(j) = haiku_messaggi::cifra::unhex(h) else { continue };
+            if let Ok(img) = prisma::image::decode(&j) {
+                self.thumbs.insert(0, (k, crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px }));
+            }
+        }
         self.c.have = self.thumbs.iter().map(|t| t.0).collect();
     }
 
@@ -366,7 +393,8 @@ impl App for Messages {
         self.pump();
         if self.changed && self.c.compose.is_empty() {
             self.changed = false;
-            crate::messaggi_dati::put(self.c.save());
+            let t = self.c.save() + &self.save_thumbs();
+            crate::messaggi_dati::put(t);
         }
         if changed {
             self.sync();

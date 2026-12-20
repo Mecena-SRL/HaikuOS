@@ -1549,6 +1549,22 @@ fn messaggi_fantasma_tre_nodi_e_relay() {
 }
 
 #[test]
+fn messaggi_miniature_sopravvivono_al_riavvio() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    let jpg = include_bytes!("../../prisma/tests/data/exif.jpg");
+    let mut a = haiku_desk::apps::messages::Messages::new();
+    a.thumb("IMG_1.jpg", jpg);
+    let key = haiku_messaggi::att_key("IMG_1.jpg", jpg.len());
+    assert!(a.c.have.contains(&key));
+    let t = a.save_thumbs();
+    assert!(t.starts_with("T\t"));
+    let mut b = haiku_desk::apps::messages::Messages::new();
+    b.c.have.clear();
+    b.load_thumbs(&t);
+    assert_eq!(b.c.have, vec![key]);
+}
+
+#[test]
 fn server_panel_users_and_services() {
     use haiku_desk::apps::server::Server;
     let mut s = Server::new();
