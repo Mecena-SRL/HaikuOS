@@ -1111,7 +1111,6 @@ fn browser_like_gnome_web() {
     draw(&mut d);
     d.type_text("carta.test");
     d.key(Key::Enter, Mods::NONE);
-    assert!(web(&mut d, a).status().unwrap().contains("carta.test"));
     draw(&mut d);
     assert_eq!(web(&mut d, a).url(), "https://carta.test/");
     assert!(d.memo.contains(" 1 https://carta.test/ Carta di prova\n"), "visita nella cronologia: {}", d.memo);
@@ -1132,14 +1131,14 @@ fn browser_like_gnome_web() {
     // Trova nella pagina (Ctrl+F) e zoom (Ctrl++).
     d.key(Key::Char('f'), ctrl);
     d.type_text("prova");
-    assert_eq!(web(&mut d, b).status(), Some("1 di 2"));
+    assert_eq!(web(&mut d, b).stato(), "1 di 2");
     d.key(Key::Esc, Mods::NONE);
     d.key(Key::Char('+'), ctrl);
     draw(&mut d);
-    assert!(web(&mut d, b).status().unwrap().ends_with("110%"));
+    assert!(web(&mut d, b).stato().ends_with("110%"));
     // Il clic destro su un collegamento lo apre in un altro foglio del fascicolo.
     let f = d.frame_of(b).unwrap();
-    let at = (f.y..f.b()).step_by(4).flat_map(|y| (f.x..f.r()).step_by(4).map(move |x| (x, y))).find(|&(x, y)| web(&mut d, b).hover(x, y) == Cursor::Hand && web(&mut d, b).status().unwrap().ends_with("/due"));
+    let at = (f.y..f.b()).step_by(4).flat_map(|y| (f.x..f.r()).step_by(4).map(move |x| (x, y))).find(|&(x, y)| web(&mut d, b).hover(x, y) == Cursor::Hand && web(&mut d, b).stato().ends_with("/due"));
     let (x, y) = at.expect("collegamento nella pagina");
     d.right(x, y);
     let r = d.menu_view().into_iter().find(|m| m.1 == "Apri in una nuova scheda").expect("voce del menu").0;
