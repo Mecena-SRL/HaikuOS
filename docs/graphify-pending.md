@@ -206,3 +206,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR fotocamera stretta: MENU con schede strette e valore sotto la voce, Fn su 3 colonne, elenco a tutta larghezza sotto i 30 caratteri.
 - 20/12: position fixed/sticky (web layout Pin, Page::pins, link_at_scrolled; disegno in apps/browser view.rs).
 - 2026-12-20 Scorciatoie e vassoio: `Desk::key` (Super+A/N/E/V/1-9, Super+/, Alt+F4 prima delle app), `Desk::tray`/`tray_menu` (voci 940-947), `keys_sheet` (voci 930-939), `process_reqs` riempie il vassoio da `clip`; appunti condivisi: `haiku_testo::Testo::clip_in` ← `apps/editor.rs`, `apps/documents.rs`.
+- 2026-12-20 Accessibilità: `Config::contrasto` → `Theme::new` (contrasto alto), tessera 6 del Pannello rapido, voci 934 e 948/949; `Desk::lente` → `Desk::magnify` in `frame` (modo proporzionale).

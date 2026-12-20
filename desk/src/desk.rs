@@ -349,6 +349,8 @@ pub struct Desk {
     clip: String,
     /// Vassoio (Super+V): le ultime 8 cose copiate, la più recente prima.
     tray: Vec<String>,
+    /// Lente (Super+più/meno): ingrandimento dello schermo in quarti (4 = spenta), segue il puntatore.
+    pub lente: i32,
     /// Promemoria delle app (`Ctx::memo`), per persona: righe `memo` dei tavoli.
     pub memo: String,
     /// Avvisi a tempo delle app (`Req::Alarms`): app, secondi di qui dal 2000, testo; righe
@@ -528,6 +530,7 @@ impl Desk {
             reqs: Vec::new(),
             clip: String::new(),
             tray: Vec::new(),
+            lente: 4,
             memo: String::new(),
             alarms: Vec::new(),
             frame_ms: 0,
@@ -3106,6 +3109,9 @@ impl Desk {
             Key::Char('v') if sup => return self.menu_action(932),
             Key::Char('/') | Key::Char('?') if sup => return self.menu_action(938),
             Key::Char('e') if sup => return self.menu_action(933),
+            Key::Char('+') | Key::Char('=') if m.sup && !m.ctrl => return self.menu_action(948),
+            Key::Char('-') if m.sup && !m.ctrl => return self.menu_action(949),
+            Key::Char('c') if m.sup && m.alt && !m.ctrl => return self.menu_action(934),
             Key::Char(c @ '1'..='9') if sup => {
                 if let Some(&a) = self.pinned.get(c as usize - '1' as usize) {
                     self.dock_click(DockItem::App(a));
@@ -3324,6 +3330,9 @@ impl Desk {
                 MenuItem::new("Avvisi e calendario", "Super N", 931).sym(Sym::Bell),
                 MenuItem::new("Vassoio degli appunti", "Super V", 932).sym(Sym::Paste),
                 MenuItem::new("Foglio dei tasti", "Super /", 938).sym(Sym::Info),
+                MenuItem::new("Contrasto alto", "Super Alt C", 934).sym(Sym::Sun),
+                MenuItem::new("Lente: avvicina", "Super +", 948).sym(Sym::Plus),
+                MenuItem::new("Lente: allontana", "Super -", 949).sym(Sym::Minus),
                 MenuItem::sep(),
                 MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
                 MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()),
@@ -3792,6 +3801,14 @@ impl Desk {
                 self.open(AppKind::Files, None);
             }
             938 => self.keys_sheet(),
+            934 => {
+                self.cfg.contrasto = !self.cfg.contrasto;
+                self.restyle();
+            }
+            948 | 949 => {
+                self.lente = if id == 948 { (self.lente + 2).min(16) } else { (self.lente - 2).max(4) };
+                self.scene_ok = false;
+            }
             936 => self.system_screen(),
             939 => self.ask(),
             940..=947 => {
@@ -4469,7 +4486,7 @@ impl Desk {
             let mut v = vec![(Rect::new(r.x, r.y, r.w, sl), 11), (Rect::new(r.x, r.y + sl + 4, r.w, sl), 10)];
             let half = (r.w - 10) / 2;
             let y0 = r.y + 2 * sl + 16;
-            for (i, k) in [1u8, 2, 5, 4, 3].iter().enumerate() {
+            for (i, k) in [1u8, 2, 5, 4, 3, 6].iter().enumerate() {
                 let (cx, cy) = (i as i32 % 2, i as i32 / 2);
                 v.push((Rect::new(r.x + cx * (half + 10), y0 + cy * (pill + 8), half, pill), *k));
             }
@@ -4515,6 +4532,7 @@ impl Desk {
                     }
                 }
                 4 => self.focus_mode = !self.focus_mode,
+                6 => self.menu_action(934),
                 5 => {
                     self.cfg.mode = if self.th.dark { crate::config::Mode::Light } else { crate::config::Mode::Dark };
                     self.restyle();
@@ -5824,14 +5842,15 @@ impl Desk {
                 3 => (self.airplane, Sym::Airplane, "Uso in aereo", if self.airplane { "Attivo" } else { "Disattivato" }),
                 4 => (self.focus_mode, Sym::Bell, "Silenzio", if self.focus_mode { "Attivo" } else { "" }),
                 5 => (th.dark, Sym::Moon, "Luce di sera", if th.dark { "Attivo" } else { "Disattivato" }),
+                6 => (self.cfg.contrasto, Sym::Sun, "Contrasto alto", if self.cfg.contrasto { "Attivo" } else { "Disattivato" }),
                 _ => (false, Sym::Sun, "", ""),
             };
             if self.cfg.status_pill {
                 match k {
-                    1..=5 => {
-                        // Pillola: accento se attiva (GNOME).
+                    1..=6 => {
+                        // Pillola: accento se attiva (GNOME); di sera il segno scuro sul ciano.
                         p.rrect(rr, rr.h / 2, if on { th.accent } else { tile_bg });
-                        let fg = if on { rgb(0xFFFFFF) } else { th.text };
+                        let fg = if on { th.on(th.accent) } else { th.text };
                         let k2 = rr.h * 40 / 100;
                         draw_sym(p, &mut self.icons, sym, Rect::new(rr.x + 14, rr.cy() - k2 / 2, k2, k2), fg);
                         let tx = rr.x + 22 + k2;
@@ -5839,7 +5858,7 @@ impl Desk {
                             p.text_fit(tx, rr.y + (rr.h - th.fs_small * 5 / 4) / 2, th.fs_small, label, fg, rr.r() - tx - 10, Weight::Medium);
                         } else {
                             p.text_fit(tx, rr.cy() - th.fs_small - 1, th.fs_small, label, fg, rr.r() - tx - 10, Weight::Medium);
-                            p.text_fit(tx, rr.cy() + 1, th.fs_small - 1, sub, if on { rgba(0xFFFFFF, 210) } else { th.text2 }, rr.r() - tx - 10, Weight::Regular);
+                            p.text_fit(tx, rr.cy() + 1, th.fs_small - 1, sub, if on { fg } else { th.text2 }, rr.r() - tx - 10, Weight::Regular);
                         }
                     }
                     10 | 11 => {
@@ -6529,9 +6548,26 @@ impl Desk {
             damage = r;
         }
         self.capture_from_scene();
+        let damage = if self.lente > 4 { self.magnify(out, stride) } else { damage };
         let pr = self.draw_pointer(out, stride);
         self.cursor_drawn = pr;
         damage.union(&pr)
+    }
+
+    /// Lente: la scena ingrandita di `lente`/4 attorno al puntatore, che resta sotto il dito (GNOME,
+    /// modo proporzionale). Costa una copia dello schermo per fotogramma, solo quando è accesa.
+    fn magnify(&mut self, out: &mut [u32], stride: usize) -> Rect {
+        let (w, h, z) = (self.dw as i64, self.dh as i64, self.lente as i64);
+        let (mx, my) = ((self.mx as i64 * w / self.w.max(1) as i64).clamp(0, w - 1), (self.my as i64 * h / self.h.max(1) as i64).clamp(0, h - 1));
+        let (ox, oy) = (mx - mx * 4 / z, my - my * 4 / z);
+        for y in 0..h {
+            let row = ((oy + y * 4 / z) * w) as usize;
+            let o = y as usize * stride;
+            for x in 0..w as usize {
+                out[o + x] = self.scene[row + (ox + x as i64 * 4 / z) as usize];
+            }
+        }
+        Rect::new(0, 0, self.dw, self.dh)
     }
 
     pub fn scene_valid(&self) -> bool {
