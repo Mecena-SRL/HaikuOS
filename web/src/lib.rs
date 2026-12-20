@@ -19,6 +19,7 @@ pub mod inflate;
 pub mod js;
 pub mod layout;
 pub mod net;
+pub mod reader;
 pub mod url;
 
 use css::cascade::{compute_styles, document_stylesheets, Origin, Stylesheet, Viewport, UA_CSS};

@@ -77,11 +77,17 @@ pub struct Tab {
     /// Testo nella barra degli indirizzi (modificabile).
     pub address: String,
     pub editing: bool,
+    /// Scheda privata: niente cronologia, cookie e cache a parte, cancellati alla chiusura.
+    pub private: bool,
+    /// Percorso di rete della scheda (0 = diretto, altri = una VPN; vedi `Connector::connect_via`).
+    pub route: u32,
+    /// Modo Lettura attivo (la pagina mostrata è il testo principale).
+    pub reader: bool,
 }
 
 impl Tab {
     fn new() -> Self {
-        Self { entries: Vec::new(), index: 0, page: None, address: String::new(), editing: false }
+        Self { entries: Vec::new(), index: 0, page: None, address: String::new(), editing: false, private: false, route: 0, reader: false }
     }
 
     pub fn current(&self) -> Option<&Entry> {
@@ -189,6 +195,8 @@ fn escape_html(s: &str) -> String {
 const INTERNAL_CSS: &str = "body{font-family:sans-serif;margin:16px;color:#102139;background:#f7efe7}\
 h1{font-size:1.4em;color:#de7b63} a{color:#102139} li{margin:4px 0} .warn{border:2px solid #de7b63;padding:8px}";
 
+const READER_CSS: &str = "body{max-width:640px;margin:16px auto;font-size:18px;line-height:1.6;font-family:serif;color:#102139;background:#f7efe7} h1{font-size:1.6em} img{max-width:100%} a{color:#102139} blockquote{margin:12px 24px}";
+
 pub struct Browser {
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -203,6 +211,8 @@ pub struct Browser {
     pub blocker: Option<crate::adblock::Blocker>,
     /// Esegue gli script delle pagine (JavaScript in Rust, con tetti di passi e profondità).
     pub scripts: bool,
+    /// Cookie e cache delle schede private (una sola sessione privata, cancellata con l'ultima scheda privata).
+    pub private_cookies: Option<crate::net::CookieJar>,
     /// Uscita di `console` e errori degli script dell'ultima pagina caricata.
     pub console: Vec<String>,
 }
@@ -219,6 +229,7 @@ impl Browser {
             state: MatchState::default(),
             blocker: Some(crate::adblock::Blocker::with_defaults()),
             scripts: true,
+            private_cookies: None,
             console: Vec::new(),
         }
     }
@@ -239,11 +250,21 @@ impl Browser {
         self.active
     }
 
+    /// Apre una scheda privata e la seleziona.
+    pub fn new_private_tab(&mut self) -> usize {
+        let i = self.new_tab();
+        self.tabs[i].private = true;
+        i
+    }
+
     pub fn close_tab(&mut self, i: usize) {
         if i >= self.tabs.len() {
             return;
         }
         self.tabs.remove(i);
+        if !self.tabs.iter().any(|t| t.private) {
+            self.private_cookies = None;
+        }
         if self.tabs.is_empty() {
             self.tabs.push(Tab::new());
         }
@@ -326,6 +347,15 @@ impl Browser {
                 }
             }
         }
+        // Percorso e riservatezza della scheda: cookie e cache privati si scambiano per la durata della richiesta.
+        client.route = self.tab().route;
+        let private = self.tab().private;
+        let saved = if private {
+            let jar = self.private_cookies.take().unwrap_or_else(crate::net::CookieJar::new);
+            Some((core::mem::replace(&mut client.cookies, Some(jar)), client.cache.take()))
+        } else {
+            None
+        };
         let entry = match client.get(&url) {
             Ok(resp) => self.entry_from_response(client, resp),
             Err(HttpError::Certificate(why)) => Entry {
@@ -365,6 +395,10 @@ impl Browser {
                 }
             }
         };
+        if let Some((cookies, cache)) = saved {
+            self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
+            client.cache = cache;
+        }
         self.push_entry(entry, measure);
         self.scroll_to_fragment();
     }
@@ -477,7 +511,7 @@ impl Browser {
     }
 
     fn push_entry(&mut self, e: Entry, measure: &dyn TextMeasure) {
-        if !e.url.starts_with("about:") {
+        if !e.url.starts_with("about:") && !self.tab().private {
             self.history.push((e.url.clone(), e.title.clone()));
             if self.history.len() > MAX_HISTORY {
                 self.history.remove(0);
@@ -502,13 +536,27 @@ impl Browser {
             return;
         };
         let base = Url::parse(&e.url).ok();
-        let css: Vec<&str> = e.css.iter().map(String::as_str).collect();
-        let (_, page) = crate::render_html_with_images(&e.source, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
+        let reader = if tab.reader { crate::reader::reader_html(&crate::html::parse(&e.source)) } else { None };
+        tab.reader = reader.is_some();
+        let (src, css): (&str, Vec<&str>) = match &reader {
+            Some(r) => (r.as_str(), alloc::vec![READER_CSS]),
+            None => (e.source.as_str(), e.css.iter().map(String::as_str).collect()),
+        };
+        let (_, page) = crate::render_html_with_images(src, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
         tab.address = e.url.clone();
         tab.page = Some(page);
         let max = Self::max_scroll_of(tab, vp.1);
         let e = &mut tab.entries[tab.index];
         e.scroll = e.scroll.clamp(0.0, max);
+    }
+
+    /// Attiva o disattiva il modo Lettura della scheda attiva; `true` se ora è attivo
+    /// (resta spento se la pagina non ha un testo principale da leggere).
+    pub fn toggle_reader(&mut self, measure: &dyn TextMeasure) -> bool {
+        let t = self.tab_mut();
+        t.reader = !t.reader;
+        self.relayout(measure);
+        self.tab().reader
     }
 
     pub fn resize(&mut self, viewport: (f32, f32), measure: &dyn TextMeasure) {

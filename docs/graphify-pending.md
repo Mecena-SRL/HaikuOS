@@ -158,3 +158,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR foto a tasti: Tastierino: cifre non scrivono nella ricerca, OK nel visore = preferito; scena preview tastierino_foto.
 - PR volti tappa 1: `prisma::face` (cascata di Haar, face.bin), `importa::find_faces`, raccolta Persone, ☰ Cerca i volti (id 409).
 - browser JS+DOM: web/src/js/dom.rs, Browser::scripts/console
+- browser Lettura/private/route: web/src/reader.rs, Tab::reader/private/route, Connector::connect_via
