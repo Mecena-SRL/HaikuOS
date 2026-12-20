@@ -71,6 +71,24 @@ impl Cassaforte {
     pub fn bundle(&self) -> Bundle {
         Bundle::new(&self.me, &self.spk)
     }
+    /// Invito da dare a chi vuole scrivermi (per SMS, mail, QR, di persona): le mie chiavi.
+    pub fn invite(&self) -> String {
+        let b = self.bundle();
+        alloc::format!("trama:{}", hex(&[b.id.sign.as_slice(), &b.id.agree, &b.spk, &b.sig].concat()))
+    }
+
+    /// Legge un invito (`trama:…`): dà l'indirizzo della persona, e da qui posso scriverle.
+    pub fn accept_invite(&mut self, code: &str) -> Option<String> {
+        let b = unhex(code.trim().strip_prefix("trama:")?)?;
+        self.know(Bundle { id: Public { sign: key(&b, 0)?, agree: key(&b, 32)? }, spk: key(&b, 64)?, sig: b.get(96..160)?.try_into().ok()? })
+    }
+
+    /// Dimentica una persona (richiesta rifiutata).
+    pub fn forget(&mut self, addr: &str) {
+        self.peers.retain(|p| p.addr != addr);
+        self.bundles.retain(|b| b.0 != addr);
+    }
+
     /// La prechiave di una persona (da un invito o da un codice): serve per scriverle per prima.
     pub fn know(&mut self, b: Bundle) -> Option<String> {
         b.verify().ok()?;
