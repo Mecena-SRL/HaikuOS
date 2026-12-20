@@ -50,10 +50,12 @@ pub enum AppKind {
     Isolata,
     /// Messaggi (SMS), per ora le conversazioni del telefono; in fondo: i numeri salvati non cambiano.
     Messages,
+    /// Fotocamera (docs/fotocamera.md): Foto, Video e Pro; in fondo, i numeri salvati non cambiano.
+    Camera,
 }
 
-pub const ALL_APPS: [AppKind; 24] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages];
+pub const ALL_APPS: [AppKind; 25] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -84,6 +86,7 @@ impl AppKind {
             AppKind::Scena => "Scena",
             AppKind::Isolata => "Punto",
             AppKind::Messages => "Messaggi",
+            AppKind::Camera => "Fotocamera",
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -114,6 +117,7 @@ impl AppKind {
             AppKind::Scena => AppIcon::Slides,
             AppKind::Isolata => AppIcon::Code,
             AppKind::Messages => AppIcon::Messages,
+            AppKind::Camera => AppIcon::Video,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -142,6 +146,7 @@ impl AppKind {
             AppKind::Scena => "scena slide diapositive presentazioni keynote powerpoint pptx",
             AppKind::Isolata => "punto app isolata sandbox ring 3 prova",
             AppKind::Messages => "messaggi sms conversazioni",
+            AppKind::Camera => "fotocamera camera scatta foto video registra pro webcam",
             AppKind::Documents => "carta documenti word pages docs testo titoli office",
             AppKind::Server => "server nas rete servizi utenti gruppi condivisione cartelle vpn backup cloud synology",
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",

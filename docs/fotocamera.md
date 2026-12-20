@@ -93,7 +93,7 @@ spenta di Open Camera. Evito: venti modalità, «bellezza» automatica, HDR obbl
 | Pezzo | Dove | Note |
 |---|---|---|
 | Interfaccia `Sensore` | nuovo crate `camera/` (no_std) | `modi()`, `avvia(modo)`, `fotogramma()`, `controllo(ISO\|Tempo\|Fuoco\|Bianco\|EV)`; un solo trait, tante schede |
-| Webcam USB | `camera/uvc.rs` sopra `xhci` | classe video USB (UVC 1.1+), solo MJPEG e YUY2, trasferimenti isocroni o bulk; serve completare `xhci` (isocroni) |
+| Webcam USB | **fatto**: `uvc/` (`haiku-uvc`: descrittori, modi, Probe/Commit, controlli Pro, fotogrammi dal flusso, YUY2→pixel) + `x86/kernel/src/uvc.rs` sopra `xhci` (anello isocrono o bulk, 240 micro-frame in volo) | le webcam stanno sui controller di `usbhid`; il flusso parte all'apertura della Fotocamera (640×480, 30 fps per il mirino) e si ferma alla chiusura (luce spenta); MJPEG con `prisma::jpeg::decode`. Le capacità della Fotocamera diventano quelle della webcam (`Camera::fps_a`, codifica in software). **Da provare su una webcam vera**: QEMU non ne emula |
 | Fotocamera del telefono | `camera/mipi.rs` + driver per scheda | il Nexus 4/7 e il Raspberry Pi hanno sensori e ISP diversi: un driver per scheda, **da verificare sul vero** (`docs/telefono-hardware.md`) |
 | Sensore finto | `camera/finto.rs` | gradiente animato: prove in QEMU e anteprime, senza hardware |
 | Cuore dell'app | `apps/fotocameracore` (come `testocore`) | stati, modi, Pro, timer, raffica; riusa la macchina a stati di `gba/src/apps/camera.rs` |
@@ -113,12 +113,40 @@ Le macchine senza fotocamera (GBA, PC senza webcam): l'app non compare, o dice �
 | Tasti / console | Conferma | ▲▼ | ◀▶ valore, ▲▼ ghiera |
 | GBA | Non c'è fotocamera | | |
 
+## 7b. Formati di ripresa (Ivan 20/12/2026: «predisponi tutto, poi in base all'hardware si vedrà»)
+
+Tutto sta in `apps/fotocameracore/src/formati.rs`; ciò che l'hardware non sa scrivere non compare (`Capacita`), e cambiare una cosa
+aggiusta le altre (`Impostazioni::aggiusta`: prima il contenitore, poi i codec, poi le misure).
+
+| Scelta | Valori |
+|---|---|
+| Contenitore | MP4, MOV, MXF, MKV, HKV (il nostro) |
+| Codec video | H.264, H.265, ProRes LT/422/HQ/4444, DNxHR HQ, **AV1**, **APV**, **FFV1**, HKV |
+| Profondità | 8, 10, 12 bit secondo il codec |
+| Risoluzione | 1280×720, 1920×1080, 3840×2160, 4096×2160 |
+| Fotogrammi del progetto | 24, 25, 30, 50, 60 |
+| Rallentatore | ripresa a 100, 120, 200, 240 fps riprodotta al ritmo del progetto (×4, ×8…) |
+| Codec audio | WAV (PCM), AAC, MP3, FLAC, Opus; copia WAV a parte facoltativa |
+| Bit audio (solo PCM) | 16, 24, 32 a virgola mobile |
+| Campionamento | 44,1, 48, 96, 192 kHz (MP3 fino a 48, Opus solo 48) |
+
+Chi porta cosa: MP4 = H.264, H.265, AV1, APV con AAC, MP3, Opus, FLAC; MOV = H.264, H.265, ProRes, DNxHR con PCM o AAC; MXF = H.264,
+DNxHR, ProRes, FFV1 con PCM; MKV = H.264, H.265, AV1, APV, FFV1 con tutto l'audio.
+
+**Aperti e avanzati:** **AV1** (consegna, senza diritti, il più efficiente), **APV** (Samsung, aperto: il «ProRes libero» per il montaggio,
+10-12 bit intra), **FFV1** (senza perdite, per l'archivio, standard IETF). Per il RAW in video, più avanti, CinemaDNG (specifica aperta).
+ProRes e DNxHR sono chiusi ma documentati: si scrivono solo dove l'hardware o una licenza lo permettono.
+
+**Stato vero:** il programma oggi scrive da solo solo WAV (`wav.rs`, 16/24/32 bit) e HKV; H.264/H.265/AV1 arrivano dai codificatori
+dell'hardware (telefoni, GPU) attraverso i driver, gli altri sono pronti nelle scelte. Nella scrivania (`desk/src/apps/camera.rs`)
+il sensore è finto: foto e video diventano file in Immagini › Fotocamera e Foto li vede subito. Stima dello spazio: `bitrate`, `minuti`.
+
 ## 8. Cosa farei, in ordine
 
 1. `camera/` con `Sensore` e il sensore finto; `apps/fotocameracore` con Foto/Video/Pro/timer/raffica; involucro nella scrivania e nel telefono, prove in QEMU.
 2. Bit `CAMERA`, indicatore di sistema, interruttore generale, diario.
 3. Scrittura EXIF nel JPEG e DNG; «Fotocamera» come raccolta in Foto.
-4. `xhci` isocroni e `camera/uvc.rs`: la prima fotocamera vera sul PC.
+4. ~~`xhci` isocroni e driver UVC: la prima fotocamera vera sul PC~~ fatto (mirino vivo, scatti ancora dal sensore finto: manca salvare il fotogramma vero in JPEG; controlli Pro via UVC pronti in `haiku-uvc`, non ancora collegati).
 5. Sensore del telefono (dopo la scelta della scheda).
 6. Video: oggi solo `hkv` (nostro); scegliere con Ivan un formato comune da scrivere (VP8 in WebM/AVI?) per condividerli.
 

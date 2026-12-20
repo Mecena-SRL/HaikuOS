@@ -1,0 +1,309 @@
+//! Disegno a comandi e dichiarazione, come `haiku_testo::draw`. Pro è sempre scuro: colori fissi
+//! della fotocamera (`paint_cmds` 23-33), numeri a larghezza fissa (`line` con il monospazio).
+use super::*;
+use haiku_testo::draw::{item, label, line, menu, nums, rect, verb, MAX_PAINT};
+
+const NERO: u8 = 23;
+const SCURO: u8 = 24;
+const CASELLA: u8 = 25;
+const GRIGIO: u8 = 26;
+const CIANO: u8 = 27;
+const SU_CIANO: u8 = 28;
+const REC: u8 = 29;
+const CIELO: u8 = 30;
+const SABBIA: u8 = 31;
+const MARE: u8 = 32;
+const SOLE: u8 = 33;
+const BIANCO: u8 = 34;
+const MONO: u8 = 1;
+
+fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
+    if o.len() + 7 <= MAX_PAINT {
+        o.push(4);
+        nums(o, &[x, y]);
+        o.extend_from_slice(&[r.clamp(1, 255) as u8, c]);
+    }
+}
+
+impl Fotocamera {
+    fn hit(&mut self, r: [i32; 4], k: u32) {
+        self.hits.push((r, k));
+    }
+
+    /// Il ☰ e i verbi: Scatta, Foto/Video, Pro e le tre pagine.
+    pub fn declare(&self, o: &mut Vec<u8>) {
+        o.clear();
+        o.push(6);
+        menu(o, "Fotocamera");
+        let rec = self.rec.is_some();
+        item(o, 1, 0, "Spazio", match (self.modo, rec) {
+            (Modo::Foto, _) => "Scatta",
+            (_, false) => "Registra",
+            _ => "Ferma",
+        });
+        item(o, 2, rec as u8, "Tab", if self.modo == Modo::Foto { "Passa a Video" } else { "Passa a Foto" });
+        o.push(3);
+        item(o, 3, (self.pro as u8) << 1, "P", "Pro");
+        item(o, 4, ((self.pag == Pagina::Big6) as u8) << 1, "B", "Big 6");
+        item(o, 5, ((self.pag == Pagina::Fn) as u8) << 1, "F", "Menu rapido Fn");
+        item(o, 6, ((self.pag == Pagina::Menu) as u8) << 1, "M", "Impostazioni avanzate");
+        verb(o, 3, (self.pro as u8) << 1, 10, "P", "Pro");
+        o.push(4);
+        put(o, &self.stato());
+    }
+
+    fn stato(&self) -> String {
+        if !self.nota.is_empty() {
+            return self.nota.clone();
+        }
+        match self.modo {
+            Modo::Foto => format!("Foto · {}{}", self.valore(Formato), if self.posizione { " · posizione accesa" } else { "" }),
+            Modo::Video => self.imp.breve(),
+        }
+    }
+
+    fn scena(&mut self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, h: i32) {
+        self.vista = [x, y, w, h];
+        if self.vivo {
+            return;
+        }
+        rect(o, [x, y, w, h * 46 / 100], 0, CIELO);
+        rect(o, [x, y + h * 46 / 100, w, h * 60 / 100 - h * 46 / 100], 0, SABBIA);
+        rect(o, [x, y + h * 60 / 100, w, h - h * 60 / 100], 0, MARE);
+        dot(o, x + w * 64 / 100, y + h * 28 / 100, (h / 10).max(4), SOLE);
+    }
+
+    fn otturatore(&mut self, o: &mut Vec<u8>, cx: i32, cy: i32, r: i32) {
+        dot(o, cx, cy, r, BIANCO);
+        dot(o, cx, cy, r - 4, NERO);
+        if self.rec.is_some() {
+            rect(o, [cx - r / 3, cy - r / 3, r * 2 / 3, r * 2 / 3], 4, REC);
+        } else {
+            dot(o, cx, cy, r - 7, if self.modo == Modo::Video { REC } else { BIANCO });
+        }
+        self.hit([cx - r, cy - r, 2 * r, 2 * r], 32);
+    }
+
+    fn tempo(&self) -> String {
+        let s = self.durata() / 1000;
+        format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    }
+
+    pub fn paint(&mut self, o: &mut Vec<u8>) {
+        o.clear();
+        self.hits.clear();
+        let (w, h, fs) = (self.m.w, self.m.h, self.m.fs.max(8));
+        rect(o, [0, 0, w, h], 0, NERO);
+        if !self.pro {
+            return self.semplice(o, w, h, fs);
+        }
+        // Ripresa: barra in alto, immagine, quattro misure in basso, colonna a destra.
+        let (bar, col) = (fs * 2 + 4, (fs * 5).max(56));
+        let vw = w - col;
+        self.scena(o, 0, bar, vw, h - 2 * bar);
+        let rec = self.rec.is_some();
+        rect(o, [0, 0, vw, bar], 0, NERO);
+        let tw = fs * 5;
+        rect(o, [0, 0, tw, bar], 0, if rec { REC } else { CASELLA });
+        label(o, 0, (bar - fs) / 2 - 1, tw, fs as u8, BIANCO, 1, if rec { "● REC" } else { "STBY" });
+        line(o, tw + fs, (bar - fs) / 2, fs as u8, BIANCO, MONO, u16::MAX, &self.tempo());
+        let resto = match self.modo {
+            Modo::Video => format!("{} · {} min", self.imp.ris.1, self.imp.minuti(64 << 30)),
+            Modo::Foto => self.valore(Formato),
+        };
+        label(o, vw - fs * 12, (bar - fs) / 2, fs * 11, (fs - 2) as u8, GRIGIO, 2 | 4, &resto);
+        self.hit([0, 0, vw, bar], 0x62);
+        // Le quattro misure: tocco = Big 6.
+        let y = h - bar;
+        rect(o, [0, y, vw, bar], 0, NERO);
+        let quattro = self.big6();
+        let mut x = fs;
+        for m in [quattro[0], quattro[1], quattro[2], quattro[4]] {
+            let mut s = self.valore(m);
+            if m == Fps {
+                s += "p";
+            } else if m == Ei {
+                s = format!("{} {s}", if self.modo == Modo::Video { "EI" } else { "ISO" });
+            } else if m == Bianco {
+                s = format!("WB {s}");
+            }
+            line(o, x, y + (bar - fs) / 2, fs as u8, BIANCO, MONO, u16::MAX, &s);
+            x += (s.chars().count() as i32 + 2) * self.m.adv64.max(fs * 40) / 64;
+        }
+        self.hit([0, y, vw, bar], 0x62);
+        // Colonna: Fn, otturatore, MENU.
+        rect(o, [vw, 0, col, h], 0, NERO);
+        let bw = col - 16;
+        for (i, (t, k)) in [("Fn", 0x66u32), ("MENU", 0x6D)].into_iter().enumerate() {
+            let by = if i == 0 { fs } else { h - fs * 3 };
+            rect(o, [vw + 8, by, bw, fs * 2], 8, CASELLA);
+            label(o, vw + 8, by + fs / 2 - 1, bw, (fs - 2) as u8, BIANCO, 1 | 4, t);
+            self.hit([vw + 8, by, bw, fs * 2], k);
+        }
+        self.otturatore(o, vw + col / 2, h / 2, (col / 2 - 6).min(30));
+        match self.pag {
+            Pagina::Big6 => self.tessere(o, 0, bar, vw, h - bar, 3, &self.big6(), fs * 2),
+            Pagina::Fn => {
+                let fh = fs * 7;
+                self.tessere(o, 0, h - fh, vw, fh, 6, &self.fn12(), fs);
+            }
+            Pagina::Menu => self.menu_av(o, w, h, fs),
+            Pagina::Ripresa => {}
+        }
+        if let Some((l, r)) = self.lista {
+            let (vw, bar) = if self.pag == Pagina::Menu { (w, 0) } else { (vw, bar) };
+            self.elenco(o, l, r, vw, bar, h, fs);
+        }
+        if !self.nota.is_empty() {
+            label(o, 0, bar + fs, vw, fs as u8, BIANCO, 1 | 4, &self.nota);
+        }
+    }
+
+    fn semplice(&mut self, o: &mut Vec<u8>, w: i32, h: i32, fs: i32) {
+        let base = fs * 9;
+        self.scena(o, 0, 0, w, h - base);
+        let y = h - base;
+        rect(o, [0, y, w, base], 0, NERO);
+        // Foto · Video: due parole sopra l'otturatore.
+        let pw = fs * 5;
+        let px = w / 2 - pw;
+        rect(o, [px - 4, y + fs / 2, pw * 2 + 8, fs * 2 + 4], 12, CASELLA);
+        for (i, (t, m)) in [("Foto", Modo::Foto), ("Video", Modo::Video)].into_iter().enumerate() {
+            let x = px + i as i32 * pw;
+            if self.modo == m {
+                rect(o, [x, y + fs / 2 + 2, pw, fs * 2], 10, CIANO);
+            }
+            label(o, x, y + fs / 2 + fs / 2, pw, fs as u8, if self.modo == m { SU_CIANO } else { BIANCO }, 1, t);
+            if self.modo != m {
+                self.hit([x, y + fs / 2, pw, fs * 2], 9);
+            }
+        }
+        self.otturatore(o, w / 2, y + fs * 6 - 2, fs * 2 + 4);
+        rect(o, [w / 2 - fs * 9, y + fs * 5 - 2, fs * 3, fs * 3], 6, CIELO);
+        rect(o, [w / 2 - fs * 9, y + fs * 6 + 2, fs * 3, fs * 2 - 4], 0, SABBIA);
+        if self.rec.is_some() {
+            rect(o, [w / 2 - fs * 4, fs, fs * 8, fs * 2], 10, REC);
+            line(o, w / 2 - fs * 3, fs + fs / 2, fs as u8, BIANCO, MONO, u16::MAX, &self.tempo());
+        }
+        if !self.nota.is_empty() {
+            label(o, 0, fs, w, fs as u8, BIANCO, 1 | 4, &self.nota);
+        }
+    }
+
+    /// Tessere del Big 6 (grandi) o del Fn (piccole): nome, valore, e sotto i secondi dell'otturatore.
+    #[allow(clippy::too_many_arguments)]
+    fn tessere(&mut self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, h: i32, cols: i32, ms: &[Misura], big: i32) {
+        rect(o, [x, y, w, h], 0, NERO);
+        let rows = ms.len() as i32 / cols;
+        let (tw, th) = ((w - (cols - 1) * 2) / cols, (h - (rows - 1) * 2) / rows);
+        let fs = self.m.fs.max(8);
+        for (i, &m) in ms.iter().enumerate() {
+            let (cx, cy) = (x + (i as i32 % cols) * (tw + 2), y + (i as i32 / cols) * (th + 2));
+            let on = i == self.cur;
+            rect(o, [cx, cy, tw, th], 0, if on { CIANO } else { CASELLA });
+            if on {
+                rect(o, [cx + 2, cy + 2, tw - 4, th - 4], 0, SCURO);
+            }
+            let (t1, t2) = if on { (CIANO, BIANCO) } else { (GRIGIO, BIANCO) };
+            label(o, cx + 8, cy + 6, 0, (fs - 3).max(7) as u8, t1, 1 | 4, m.nome());
+            let big = big.min(th - fs * 2).max(fs);
+            line(o, cx + 8, cy + (th - big) / 2 + fs / 3, big.min(255) as u8, t2, MONO, u16::MAX, &self.valore(m));
+            if m == Otturatore && th > fs * 4 {
+                line(o, cx + 8, cy + th - fs - 6, (fs - 2) as u8, t1, MONO, u16::MAX, &self.secondi());
+            }
+            // Un tocco: fuoco su quella tessera e apri i valori.
+            self.hit([cx, cy, tw, th], 0x1000 | i as u32);
+        }
+    }
+
+    /// Elenco dei valori sopra l'immagine, a destra.
+    #[allow(clippy::too_many_arguments)]
+    fn elenco(&mut self, o: &mut Vec<u8>, l: Lista, r: usize, vw: i32, top: i32, h: i32, fs: i32) {
+        let (nome, vals) = match l {
+            Lista::Misura(m) => (String::from(m.nome()), self.valori(m)),
+            Lista::Voce(v) => (v.nome().into(), self.opzioni(v)),
+        };
+        let lw = (vw * 2 / 5).max(fs * 14);
+        let x = vw - lw;
+        rect(o, [x, top, lw, h - top], 0, SCURO);
+        label(o, x + 10, top + 6, 0, (fs - 3).max(7) as u8, GRIGIO, 1, &nome);
+        let rh = fs * 2;
+        let vis = ((h - top - fs * 2) / rh).max(1) as usize;
+        let da = r.saturating_sub(vis - 1);
+        for (i, v) in vals.iter().enumerate().skip(da).take(vis) {
+            let y = top + fs * 2 + (i - da) as i32 * rh;
+            if i == r {
+                rect(o, [x, y, lw, rh], 0, CIANO);
+            }
+            line(o, x + 10, y + fs / 2, fs as u8, if i == r { SU_CIANO } else { BIANCO }, MONO, u16::MAX, v);
+            self.hit([x, y, lw, rh], 0x2000 | i as u32);
+        }
+    }
+
+    /// MENU: schede a sinistra, voci col valore a destra.
+    fn menu_av(&mut self, o: &mut Vec<u8>, w: i32, h: i32, fs: i32) {
+        rect(o, [0, 0, w, h], 0, SCURO);
+        let sw = fs * 11;
+        rect(o, [0, 0, sw, h], 0, NERO);
+        label(o, 12, fs / 2, 0, (fs - 3) as u8, BIANCO, 1, "‹ MENU");
+        self.hit([0, 0, sw, fs * 2], 0x6D);
+        let rh = fs * 2 + 4;
+        for (i, t) in SCHEDE.iter().enumerate() {
+            let y = fs * 2 + i as i32 * rh;
+            if i == self.scheda {
+                rect(o, [0, y, sw, rh], 0, if self.nelle_voci { CASELLA } else { CIANO });
+            }
+            label(o, 12, y + (rh - fs) / 2, 0, fs as u8, if i == self.scheda && !self.nelle_voci { SU_CIANO } else { BIANCO }, 1, t);
+            self.hit([0, y, sw, rh], 0x3000 | i as u32);
+        }
+        let x = sw;
+        label(o, x + 14, fs / 2, 0, (fs - 3) as u8, GRIGIO, 1, SCHEDE[self.scheda]);
+        for (i, &v) in voci(self.scheda).iter().enumerate() {
+            let y = fs * 2 + i as i32 * rh;
+            let on = self.nelle_voci && i == self.voce;
+            rect(o, [x, y, w - x, rh], 0, if on { CASELLA } else { SCURO });
+            if on {
+                rect(o, [x, y, 3, rh], 0, CIANO);
+            }
+            label(o, x + 14, y + (rh - fs) / 2, 0, fs as u8, BIANCO, 0, v.nome());
+            line(o, w - fs * 14, y + (rh - fs) / 2, fs as u8, BIANCO, MONO, u16::MAX, &self.valore_voce(v));
+            rect(o, [x, y + rh - 1, w - x, 1], 0, CASELLA);
+            self.hit([x, y, w - x, rh], 0x4000 | i as u32);
+        }
+        let y = fs * 3 + voci(self.scheda).len() as i32 * rh;
+        if self.scheda == 0 {
+            let s = format!("≈ {} Mbit/s · {} min in 64 GB", self.imp.bitrate() / 1_000_000, self.imp.minuti(64 << 30));
+            label(o, x + 14, y, 0, (fs - 2) as u8, GRIGIO, 4, &s);
+        }
+    }
+
+    /// Tocchi: le zone dicono dove (0x1000 tessera, 0x2000 riga dell'elenco, 0x3000 scheda, 0x4000 voce).
+    pub(crate) fn tocco(&mut self, c: u32) -> bool {
+        let i = (c & 0xFFF) as usize;
+        match c & 0xF000 {
+            0x1000 => {
+                self.cur = i;
+                self.press(13)
+            }
+            0x2000 => {
+                if let Some((l, _)) = self.lista {
+                    self.lista = Some((l, i));
+                }
+                self.press(13)
+            }
+            0x3000 => {
+                (self.scheda, self.nelle_voci, self.voce) = (i, false, 0);
+                true
+            }
+            0x4000 => {
+                (self.nelle_voci, self.voce) = (true, i);
+                self.press(13)
+            }
+            _ => self.press(c),
+        }
+    }
+}
+
+fn put(o: &mut Vec<u8>, s: &str) {
+    haiku_testo::draw::put_str(o, s)
+}

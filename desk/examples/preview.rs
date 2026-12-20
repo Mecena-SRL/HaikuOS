@@ -394,6 +394,25 @@ fn main() {
         }
         shot(&mut d, &dir, "contatti_modifica");
     }
+    if want("fotocamera") {
+        use haiku_desk::app::App;
+        let mut d = new(10);
+        let id = d.open(AppKind::Camera, None);
+        d.settle();
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::camera::Camera) };
+        shot(&mut d, &dir, "fotocamera");
+        // Video, Pro: Ripresa, Big 6 con l'otturatore aperto, Fn, MENU.
+        for (k, n) in [(9u32, ""), (0x70, "fotocamera_pro"), (0x62, "fotocamera_big6"), (0x66, "fotocamera_fn"), (0x6D, "fotocamera_menu")] {
+            c.c.key(k);
+            if !n.is_empty() {
+                shot(&mut d, &dir, n);
+            }
+        }
+        for k in [haiku_fotocamera::K_DOWN, 13, 13] {
+            c.c.key(k);
+        }
+        shot(&mut d, &dir, "fotocamera_codec");
+    }
     if want("orologio") {
         use haiku_desk::app::App;
         use haiku_orologio::Alarm;
