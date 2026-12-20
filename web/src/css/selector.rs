@@ -439,6 +439,13 @@ impl<'a> Matcher<'a> {
         self.match_from(sel, 0, node, None)
     }
 
+    /// Come `matches`, ma per il pseudo-elemento `kind` (`before`/`after`) del selettore: il resto
+    /// del selettore deve corrispondere all'elemento `node`.
+    pub fn matches_pseudo(&self, sel: &Selector, node: NodeId, kind: &str) -> bool {
+        sel.pseudo_element.as_deref().map_or(false, |p| p.trim_start_matches(':').eq_ignore_ascii_case(kind))
+            && self.match_from(sel, 0, node, None)
+    }
+
     /// Il soggetto `x` sta nella relazione `rc` con l'àncora di `:has()`?
     fn related(&self, x: NodeId, (anchor, rc): (NodeId, Combinator)) -> bool {
         match rc {

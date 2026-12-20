@@ -136,6 +136,11 @@ impl Cassaforte {
         None
     }
 
+    /// Segreto delle finestre con questa persona (uguale sui due telefoni).
+    pub fn window_key(&self, addr: &str) -> Option<[u8; 32]> {
+        Some(self.peers[self.at(addr)?].sk)
+    }
+
     /// Dimentica una persona (richiesta rifiutata).
     pub fn forget(&mut self, addr: &str) {
         self.peers.retain(|p| p.addr != addr);

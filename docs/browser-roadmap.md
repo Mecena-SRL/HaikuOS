@@ -56,7 +56,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - Eventi DOM, form (invio, validazione, controlli interattivi), `<iframe>`, media (`<video>`, `<audio>`), `<canvas>`.
 
 ### 5. CSS
-- Pseudo-elementi `::before`/`::after` con `content`, contatori, `@font-face`, web font.
+- **`::before`/`::after` con `content`** (stringhe e `attr()`) fatti: `generate_pseudos` crea uno `<span data-hk-pseudo>`. Mancano contatori, `@font-face`, web font.
 - Layout mancanti: **float**, posizionamento assoluto/fisso/sticky, **grid** (oggi trattato come flex), tabelle complete, multicolonna, `writing-mode`, testo bidirezionale.
 - Trasformazioni, transizioni, animazioni, filtri, ombre, gradienti, `z-index` e contesti di impilamento completi.
 - Shaping del testo (HarfBuzz o equivalente), font di sistema con metriche reali, sillabazione, emoji.

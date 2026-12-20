@@ -812,8 +812,102 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
         for d in &presentational {
             matched.push(((1, (0, 0, 0), 0), d));
         }
+        let is_root = doc.parent(n) == Some(Document::ROOT);
+        let style = cascade(matched, &parent_style, is_root, &mut root_font, vp);
+        styles[n] = Some(style);
+    }
+    Styles { styles }
+}
+
+/// Valore di `content` come testo: stringhe, `attr(x)`; `none`/`normal`/altro = niente casella.
+fn content_text(v: &[Cv], e: &crate::dom::Element) -> Option<String> {
+    let mut out = String::new();
+    let mut any = false;
+    for c in v {
+        match c {
+            Cv::Tok(Tok::Str(t)) => {
+                out.push_str(t);
+                any = true;
+            }
+            Cv::Func(f, args) if f.eq_ignore_ascii_case("attr") => {
+                if let Some(Cv::Tok(Tok::Ident(n))) = args.iter().find(|a| !matches!(a, Cv::Tok(Tok::Ws))) {
+                    out.push_str(e.attr(n).unwrap_or(""));
+                    any = true;
+                }
+            }
+            Cv::Tok(Tok::Ws) => {}
+            _ => return None,
+        }
+    }
+    any.then_some(out)
+}
+
+/// Genera i pseudo-elementi `::before`/`::after` con `content`: ognuno diventa un `<span
+/// data-hk-pseudo>` con il suo testo, primo o ultimo figlio dell'elemento, con lo stile delle regole
+/// che lo riguardano. Va chiamata dopo `compute_styles` (i selettori non vedono i nodi generati).
+pub fn generate_pseudos(doc: &mut Document, sheets: &[Stylesheet], state: &MatchState, vp: Viewport, styles: &mut Styles) {
+    let root_font = doc.children(Document::ROOT).iter().find_map(|&c| styles.get(c)).map_or(16.0, |s| s.font_size);
+    for n in doc.descendants(Document::ROOT) {
+        let Some(parent_style) = styles.get(n).cloned() else { continue };
+        let Some(el) = doc.element(n).cloned() else { continue };
+        for kind in ["before", "after"] {
+            let matcher = Matcher { doc, state };
+            let mut matched: Vec<((u8, Specificity, usize), Declaration)> = Vec::new();
+            let mut order = 0usize;
+            for sheet in sheets {
+                for rule in &sheet.rules {
+                    order += 1;
+                    let best = rule.selectors.iter().filter(|s| matcher.matches_pseudo(s, n, kind)).map(|s| s.specificity()).max();
+                    if let Some(spec) = best {
+                        for d in &rule.decls {
+                            let rank = match (sheet.origin, d.important) {
+                                (Origin::UserAgent, false) => 0,
+                                (Origin::Author, false) => 1,
+                                (Origin::Author, true) => 3,
+                                (Origin::UserAgent, true) => 5,
+                            };
+                            matched.push(((rank, spec, order), d.clone()));
+                        }
+                    }
+                }
+            }
+            if matched.is_empty() {
+                continue;
+            }
+            let refs: Vec<_> = matched.iter().map(|(k, d)| (*k, d)).collect();
+            let mut sorted = refs.clone();
+            sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let Some(text) = sorted.iter().rev().find(|(_, d)| d.name == "content").and_then(|(_, d)| content_text(&d.value, &el)) else {
+                continue;
+            };
+            let mut rf = root_font;
+            let style = cascade(refs, &parent_style, false, &mut rf, vp);
+            let node = doc.create(NodeData::Element(crate::dom::Element {
+                name: "span".into(),
+                ns: crate::dom::Namespace::Html,
+                attrs: alloc::vec![crate::html::tokenizer::Attribute { name: "data-hk-pseudo".into(), value: kind.into() }],
+                template_contents: None,
+            }));
+            if !text.is_empty() {
+                let t = doc.create(NodeData::Text(text));
+                doc.append(node, t);
+            }
+            match (kind, doc.children(n).first().copied()) {
+                ("before", Some(first)) => doc.insert_before(n, node, first),
+                _ => doc.append(n, node),
+            }
+            if styles.styles.len() < doc.nodes.len() {
+                styles.styles.resize(doc.nodes.len(), None);
+            }
+            styles.styles[node] = Some(style);
+        }
+    }
+}
+
+/// Dalle dichiarazioni che corrispondono (con priorità) allo stile calcolato.
+fn cascade(mut matched: Vec<((u8, Specificity, usize), &Declaration)>, parent_style: &ComputedStyle, is_root: bool, root_font: &mut f32, vp: Viewport) -> ComputedStyle {
         matched.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-        let mut style = ComputedStyle::inherit_from(&parent_style);
+        let mut style = ComputedStyle::inherit_from(parent_style);
         // Proprietà personalizzate prima di tutto (servono a var()).
         for (_, d) in &matched {
             if d.name.starts_with("--") {
@@ -835,18 +929,15 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
         }
         // font-size prima: le em delle altre proprietà dipendono da esso.
         winners.sort_by_key(|(k, _)| if k == "font-size" { 0 } else { 1 });
-        let is_root = doc.parent(n) == Some(Document::ROOT);
         for (name, value) in winners {
-            let ctx = UnitCtx { font_size: style.font_size, root_font_size: root_font, vw: vp.width, vh: vp.height };
-            apply(&mut style, &parent_style, &name, &value, &ctx);
+            let ctx = UnitCtx { font_size: style.font_size, root_font_size: *root_font, vw: vp.width, vh: vp.height };
+            apply(&mut style, parent_style, &name, &value, &ctx);
             if is_root && name == "font-size" {
-                root_font = style.font_size;
+                *root_font = style.font_size;
             }
         }
-        fixup(&mut style, &parent_style, is_root);
-        styles[n] = Some(style);
-    }
-    Styles { styles }
+        fixup(&mut style, parent_style, is_root);
+    style
 }
 
 /// Correzioni dopo la cascata (CSS 2.1 §9.7 e Display 3: blockificazione).
