@@ -30,6 +30,8 @@ pub struct Messages {
     at: (i32, i32),
     sent: (Rect, i32),
     pronto: bool,
+    /// Miniature degli allegati (chiave di `haiku_messaggi::att_key`, immagine ridotta).
+    thumbs: Vec<(u32, crate::paint::Bitmap)>,
     buf: Vec<u8>,
     d: iso::Decl,
 }
@@ -42,7 +44,7 @@ impl Default for Messages {
 
 impl Messages {
     pub fn new() -> Messages {
-        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, buf: Vec::new(), d: iso::Decl::default() };
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default() };
         // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
         if !crate::messaggi_dati::text().is_empty() {
             m.c.load(crate::messaggi_dati::text());
@@ -68,6 +70,32 @@ impl Messages {
             self.sync();
         }
         used
+    }
+
+    /// Tiene una miniatura dell'allegato (se è un'immagine) per disegnarla nella bolla.
+    fn thumb(&mut self, name: &str, data: &[u8]) {
+        let Ok(img) = prisma::image::decode(data) else { return };
+        let mut b = crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px };
+        let k = 340 * 1000 / b.w.max(b.h).max(1);
+        if k < 1000 {
+            b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
+        }
+        // Ritaglio centrale 4:3, come lo spazio nella bolla.
+        let (cw, ch) = if b.w * 3 > b.h * 4 { (b.h * 4 / 3, b.h) } else { (b.w, b.w * 3 / 4) };
+        let (ox, oy) = ((b.w - cw) / 2, (b.h - ch) / 2);
+        let mut px = Vec::with_capacity((cw * ch) as usize);
+        for y in 0..ch {
+            let row = ((oy + y) * b.w + ox) as usize;
+            px.extend_from_slice(&b.px[row..row + cw as usize]);
+        }
+        b = crate::paint::Bitmap { w: cw, h: ch, px };
+        let key = haiku_messaggi::att_key(name, data.len());
+        self.thumbs.retain(|t| t.0 != key);
+        if self.thumbs.len() >= 24 {
+            self.thumbs.remove(0);
+        }
+        self.thumbs.push((key, b));
+        self.c.have = self.thumbs.iter().map(|t| t.0).collect();
     }
 
     /// Dal cuore al telefono: gli SMS da spedire (i Trama aspettano il collegamento).
@@ -171,6 +199,11 @@ impl App for Messages {
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
+        for (k, [x, y, w, h]) in &self.c.slots {
+            if let Some((_, b)) = self.thumbs.iter().find(|t| t.0 == *k) {
+                p.image(b, Rect::new(r.x + x, r.y + y, *w, *h), 6);
+            }
+        }
         self.sync();
     }
     /// Orologio e SMS arrivati dal modem.
@@ -189,6 +222,7 @@ impl App for Messages {
         }
         // Allegati arrivati interi: le foto vanno in Immagini (e quindi in Foto, con l'EXIF); il resto non ha ancora un posto.
         for (name, data) in core::mem::take(&mut self.c.inbox) {
+            self.thumb(&name, &data);
             let dir = cx.fs.pictures;
             if crate::importa::import_photo(cx.fs, dir, &name, &data, cx.now_min).is_err() {
                 self.c.note = "Allegato ricevuto che non so aprire".into();
@@ -202,7 +236,9 @@ impl App for Messages {
                 self.c.note = "Scegli la conversazione Trama a cui mandarla: l'allegato parte lì".into();
                 changed = true;
             } else if let Some((name, data)) = crate::messaggi_dati::take_share() {
-                self.c.attach(&name, &data);
+                if self.c.attach(&name, &data) {
+                    self.thumb(&name, &data);
+                }
                 changed = true;
             }
         }
