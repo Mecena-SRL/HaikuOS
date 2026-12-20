@@ -201,6 +201,10 @@ pub struct Browser {
     pub state: MatchState,
     /// Blocco di pubblicità e traccianti, applicato prima di ogni richiesta (None = spento).
     pub blocker: Option<crate::adblock::Blocker>,
+    /// Esegue gli script delle pagine (JavaScript in Rust, con tetti di passi e profondità).
+    pub scripts: bool,
+    /// Uscita di `console` e errori degli script dell'ultima pagina caricata.
+    pub console: Vec<String>,
 }
 
 impl Browser {
@@ -214,6 +218,8 @@ impl Browser {
             search_template: None,
             state: MatchState::default(),
             blocker: Some(crate::adblock::Blocker::with_defaults()),
+            scripts: true,
+            console: Vec::new(),
         }
     }
 
@@ -391,9 +397,32 @@ impl Browser {
             alloc::format!("<p>Contenuto di tipo <code>{}</code> ({} byte): non visualizzabile.</p>", escape_html(&ctype), resp.body.len())
         };
         // Fogli esterni: stessa sessione, con lo stesso vincolo di sicurezza (niente http in pagine https).
-        let doc = crate::html::parse(&source);
-        let mut css = Vec::new();
+        let mut source = source;
+        let mut doc = crate::html::parse(&source);
         let page_host = resp.url.host_str();
+        self.console.clear();
+        if self.scripts && ctype.starts_with("text/html") && doc.find("script").is_some() {
+            let base = resp.url.clone();
+            let blocker = &mut self.blocker;
+            let mut fetch = |u: &str| -> Option<String> {
+                let link = Url::parse_with_base(u, Some(&base)).ok()?;
+                if !matches!(link.scheme(), "http" | "https") || (security == Security::Secure && link.scheme() != "https") {
+                    return None;
+                }
+                if blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Script), crate::adblock::Verdict::Block(_))) {
+                    return None;
+                }
+                let r = client.get(&link).ok()?;
+                (200..300).contains(&r.status).then(|| decode_text(&r.body, r.charset().as_deref()))
+            };
+            let mut it = crate::js::dom::run_scripts(doc, &mut fetch);
+            doc = core::mem::take(&mut it.doc);
+            self.console = core::mem::take(&mut it.log);
+            let mut out = String::new();
+            crate::js::dom::serialize(&doc, crate::dom::Document::ROOT, &mut out);
+            source = out;
+        }
+        let mut css = Vec::new();
         if let Some(b) = &self.blocker {
             let c = b.cosmetic_css(&page_host);
             if !c.is_empty() {
