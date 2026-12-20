@@ -358,7 +358,7 @@ impl Appunti {
             line(o, x + 24, y + fs / 2, fs as u8, if q.is_empty() { TEXT3 } else { TEXT }, 0, if self.searching { q.chars().count() as u16 } else { u16::MAX }, shown);
             y += f[3] + 8;
         }
-        let ih = fs * 4 + 8;
+        let ih = fs * 4 + 14;
         let top = y;
         let sel = if self.narrow() || self.searching { items.get(self.sel_list).copied() } else { self.cur };
         self.scroll[0] = self.scroll[0].min((items.len() as i32 * ih - (r[3] - top)).max(0));
@@ -388,7 +388,7 @@ impl Appunti {
             };
             user(o, x + 20, yy + fs * 2 + 2, w - 40, fs - 1, if board { ACCENT } else { TEXT2 }, false, &snip);
             let mut bx = x + 20;
-            let by = yy + fs * 3 + 4;
+            let by = yy + fs * 3 + 9;
             if let Some(tag) = e.note.tags().first() {
                 let tw = self.tw(0, fs - 2, true, tag) + 14;
                 rect(o, [bx, by - 1, tw, fs + 3], 6, PICK);

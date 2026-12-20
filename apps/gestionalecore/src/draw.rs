@@ -115,8 +115,8 @@ impl Gestionale {
         let want: Vec<i32> = cols.iter().map(|&f| if f == 0 { fs * 13 } else { fs * 9 }).collect();
         let total: i32 = want.iter().sum();
         let avail = aw - add;
-        // Se non entrano si stringono fino a un minimo; oltre, la griglia esce a destra.
-        let ws: Vec<i32> = want.iter().map(|&x| if total > avail { (x * avail / total).max(fs * 8) } else { x }).collect();
+        // Se non entrano si stringono fino a un minimo (così ogni campo resta raggiungibile).
+        let ws: Vec<i32> = want.iter().map(|&x| if total > avail { (x * avail / total).max(fs * 6) } else { x }).collect();
         let rh = fs * 2 + 6;
         let gw = ws.iter().sum::<i32>() + add;
         // Intestazione: nome del campo e il suo tipo.
