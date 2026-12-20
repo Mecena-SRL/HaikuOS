@@ -147,6 +147,23 @@ fn main() {
         d.tick(1000);
         d
     };
+    if want("analisi") {
+        // docs/analisi-ui-ux.md: vassoio degli appunti (Super+V) e foglio dei tasti (Super+/).
+        let mut d = new(12);
+        d.open(AppKind::Editor, None);
+        d.settle();
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        for t in ["Lista della spesa: pane, latte", "https://haikuos.org/manuale", "Riunione giovedì alle 10"] {
+            d.type_text(t);
+            d.key(Key::Char('a'), ctrl);
+            d.key(Key::Char('c'), ctrl);
+        }
+        d.key(Key::Char('v'), Mods::CMD);
+        shot(&mut d, &dir, "vassoio");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('/'), Mods::CMD);
+        shot(&mut d, &dir, "tasti");
+    }
     if want("messaggi") {
         // Messaggi con conversazioni di prova (SMS, Trama, gruppo, carta, adesivo), nelle quattro forme:
         // `… 240 320` (tasti), `HAIKU_TOUCH=1 … 360 780`, `HAIKU_TOUCH=1 … 960 600`, `… 1280 800`.

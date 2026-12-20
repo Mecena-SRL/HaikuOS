@@ -42,6 +42,7 @@ Confronto con le scorciatoie che una persona si aspetta da Windows, KDE e GNOME:
 | F9 | Contrasto alto | Win, GNOME, KDE | no (§10 del manuale lo promette, 7:1) | Pannello rapido e Super+Alt+C |
 | F10 | Movimento ridotto | tutti | solo da Avanzate | Pannello rapido |
 | F11 | Trascina un file su un'app | tutti | solo sul Cestino | sulla linguetta o tessera dell'Orizzonte: apre con quell'app |
+| F15 | Appunti condivisi | ovvio ovunque | Testo e Documenti avevano appunti propri: copiare lì e incollare nel Terminale non andava | un appunto solo per tutte le app |
 | F12 | Diario annullabile della scrivania | (nessuno) | Annulla solo dentro File | fase 7 |
 | F13 | Lettore di schermo | Assistente vocale, Orca | no | fase 8 |
 | F14 | Foglio del giorno, ritagli, cartellini | widget | no | fase 7 |

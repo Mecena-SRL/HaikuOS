@@ -205,3 +205,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-20 Analisi UI/UX (`docs/analisi-ui-ux.md`): Calcolatrice in Carta e luce (`desk/src/apps/calc.rs`), Cestino a tessera (`icons.rs`), filo tra le linguette (`paint_horizon`), nomi Silenzio/Luce di sera/Ingrandisci/Orizzonte.
 - PR fotocamera stretta: MENU con schede strette e valore sotto la voce, Fn su 3 colonne, elenco a tutta larghezza sotto i 30 caratteri.
 - 20/12: position fixed/sticky (web layout Pin, Page::pins, link_at_scrolled; disegno in apps/browser view.rs).
+- 2026-12-20 Scorciatoie e vassoio: `Desk::key` (Super+A/N/E/V/1-9, Super+/, Alt+F4 prima delle app), `Desk::tray`/`tray_menu` (voci 940-947), `keys_sheet` (voci 930-939), `process_reqs` riempie il vassoio da `clip`; appunti condivisi: `haiku_testo::Testo::clip_in` ← `apps/editor.rs`, `apps/documents.rs`.

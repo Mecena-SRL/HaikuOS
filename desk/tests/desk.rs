@@ -2663,3 +2663,41 @@ fn volti_sul_dispositivo() {
     assert!(!fotocat::is_in(Cat::People, &fs, senza, 100));
     assert!(fotocat::details(&fs, con, 100).iter().any(|(k, v)| *k == "Volti" && v == "1"));
 }
+
+#[test]
+fn shortcuts_and_tray_like_windows_kde_gnome() {
+    let mut d = desk(1280, 800);
+    let (ctrl, sup) = (Mods { ctrl: true, ..Mods::NONE }, Mods::CMD);
+    // Super+A e Super+N aprono Pannello rapido e avvisi; Super+E apre File; Alt+F4 lo chiude.
+    d.key(Key::Char('a'), sup);
+    assert_eq!(d.overlay, Overlay::Control);
+    d.key(Key::Char('a'), sup);
+    d.key(Key::Char('n'), sup);
+    assert_eq!(d.overlay, Overlay::Notifications);
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('e'), sup);
+    assert_eq!(d.active_app(), Some(AppKind::Files));
+    d.key(Key::F(4), Mods { alt: true, ..Mods::NONE });
+    d.settle();
+    assert!(d.wins.iter().all(|w| w.app.kind() != AppKind::Files), "Alt+F4 chiude");
+    // Vassoio: due copie, Super+V e la seconda voce la incolla nel foglio.
+    d.open(AppKind::Editor, None);
+    d.settle();
+    d.type_text("uno");
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    d.type_text("due");
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    assert_eq!(d.tray(), ["due".to_string(), "uno".to_string()]);
+    d.key(Key::Char('v'), sup);
+    assert_eq!(d.overlay, Overlay::Context);
+    d.menu_action(941);
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    assert_eq!(d.tray()[0], "uno", "incollato dal vassoio");
+    // Super+/ apre il foglio dei tasti.
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('/'), sup);
+    assert_eq!(d.overlay, Overlay::Context);
+}

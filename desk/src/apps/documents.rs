@@ -204,8 +204,14 @@ impl App for Documents {
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('n' | 'w' | 'q' | 's')) || matches!(k, Key::F(_))
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        iso::code(k, m).is_some_and(|c| self.send(c))
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        // Appunti condivisi con le altre app (docs/analisi-ui-ux.md): dentro e fuori dal cuore.
+        self.c.t.clip_in(cx.clip);
+        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        if self.c.t.clip != *cx.clip {
+            *cx.clip = self.c.t.clip.clone();
+        }
+        r
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut m = vec![(
@@ -225,7 +231,9 @@ impl App for Documents {
             808 | 809 => self.export(cx, id == 809),
             _ => {
                 if let Some(id) = id.checked_sub(iso::APP_IDS) {
+                    self.c.t.clip_in(cx.clip);
                     self.send(K_MENU | id as u32);
+                    *cx.clip = self.c.t.clip.clone();
                 }
             }
         }
