@@ -11,6 +11,7 @@ pub mod cifra;
 pub mod draw;
 pub mod relayc;
 mod devices;
+pub mod groups;
 pub use haiku_trama as trama;
 
 /// Gli intervalli ammessi per le finestre (minuti).
@@ -150,6 +151,9 @@ pub struct Messaggi {
     pub cert: String,
     pub alts: Vec<(String, String)>,
     pub link_req: Option<(String, String)>,
+    /// Gruppi grandi (groups.rs): i loro segreti e catene; buste di gruppo da mettere nelle cassette (cassetta, busta);
+    pub big: Vec<groups::Big>,
+    pub gout: Vec<([u8; 32], Vec<u8>)>,
     pub m: Metrics,
     /// Adesso, in minuti dal 1° gennaio 2000.
     pub now: u32,
@@ -237,6 +241,8 @@ impl Messaggi {
             cert: String::new(),
             alts: Vec::new(),
             link_req: None,
+            big: Vec::new(),
+            gout: Vec::new(),
             m: Metrics::default(),
             now: 0,
             sel: None,
@@ -335,6 +341,16 @@ impl Messaggi {
         }
         let Some(c) = self.chat(id) else { return };
         let (chan, peer) = (c.chan, c.peer.clone());
+        if peer.strip_prefix("g:").is_some_and(|g| self.big.iter().any(|b| b.id == g)) {
+            if self.send_big(id, &text) {
+                self.compose.clear();
+                self.back_n = 0;
+                self.refresh();
+            } else {
+                self.note = "Gruppo: mancano ancora le chiavi, riprova tra poco".into();
+            }
+            return;
+        }
         let group = c.peer.strip_prefix("g:").map(|g| (alloc::format!("{GTAG}G{g}{GTAG}{}{GTAG}{}{GTAG}", c.name, c.members.join(",")), c.members.clone()));
         // Trama: il testo parte cifrato; senza chiavi o senza la prechiave dell'altro non parte.
         let mut wires = Vec::new();
@@ -384,7 +400,14 @@ impl Messaggi {
     /// Un messaggio Trama arrivato dalla rete (esadecimale): si apre e finisce nella chat di chi
     /// l'ha scritto. Vero se era valido.
     pub fn receive_wire(&mut self, wire: &str) -> bool {
+        // Busta di cassetta di gruppo (comincia con 16): si apre con la catena di chi scrive.
+        if wire.starts_with("10") || wire.starts_with("11") {
+            return cifra::unhex(wire).is_some_and(|b| self.receive_group_blob(&b));
+        }
         let Some((addr, text)) = self.vault.as_mut().and_then(|v| v.open(wire)) else { return false };
+        if let Some(rest) = text.strip_prefix(groups::KTAG) {
+            return self.big_control(&addr, rest);
+        }
         if let Some(rest) = text.strip_prefix(devices::DTAG) {
             return self.control(&addr, rest);
         }
@@ -514,6 +537,10 @@ impl Messaggi {
 
     /// Crea un gruppo con queste persone (le loro chat Trama, già accettate). Torna la chat.
     pub fn new_group(&mut self, name: &str, members: &[&str]) -> Option<u32> {
+        // Dai 8 membri in su: chiavi del mittente e cassetta di gruppo (un messaggio solo, non uno a testa).
+        if members.len() >= groups::BIG_FROM {
+            return self.new_big_group(name, members);
+        }
         let id = self.vault.as_mut()?.random_id();
         let known = members.iter().all(|m| self.chats.iter().any(|c| c.peer == *m && c.chan == Chan::Trama));
         if members.is_empty() || !known {
@@ -878,6 +905,10 @@ impl Messaggi {
         for (p, a) in &self.alts {
             o += &format!("A\t{p}\t{a}\n");
         }
+        for b in &self.big {
+            let chains: Vec<String> = b.chains.iter().map(|c| format!("{}:{}:{}", c.0, cifra::hex(&c.1), cifra::hex(&c.2))).collect();
+            o += &format!("B\t{}\t{}\t{}\t{}\t{}\n", b.id, cifra::hex(&b.secret), b.since, b.mine.map_or("-".into(), |m| cifra::hex(&m)), chains.join(","));
+        }
         for (a, t) in &self.requests {
             o += &format!("Q\t{a}\t{}\n", esc(t));
         }
@@ -916,6 +947,7 @@ impl Messaggi {
         };
         (self.chats.clear(), self.folders.clear(), self.requests.clear());
         (self.devices.clear(), self.alts.clear(), self.main.clear(), self.cert.clear());
+        self.big.clear();
         for l in s.lines() {
             let f: Vec<&str> = l.split('\t').collect();
             match f[..] {
@@ -929,6 +961,16 @@ impl Messaggi {
                 ["D", d] => self.devices.push(d.into()),
                 ["R", m, c] => (self.main, self.cert) = (m.into(), c.into()),
                 ["A", p, a] => self.alts.push((p.into(), a.into())),
+                ["B", id, sec, since, mine, chains] => {
+                    let arr = |h: &str| cifra::unhex(h).and_then(|v| <[u8; 36]>::try_from(v).ok());
+                    if let Some(secret) = cifra::unhex(sec).and_then(|v| <[u8; 32]>::try_from(v).ok()) {
+                        let chains = chains.split(',').filter_map(|c| {
+                            let mut f = c.split(':');
+                            Some((f.next()?.into(), arr(f.next()?)?, cifra::unhex(f.next()?)?.try_into().ok()?))
+                        }).collect();
+                        self.big.push(groups::Big { id: (*id).into(), secret, since: since.parse().unwrap_or(0), mine: arr(mine), chains });
+                    }
+                }
                 ["Q", a, t] => self.requests.push(((*a).into(), unesc(t))),
                 ["C", id, ch, pin, fo, ti, ve, un, name, peer, ..] => {
                     let id = id.parse().unwrap_or(0);

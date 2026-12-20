@@ -20,6 +20,7 @@ pub mod merkle;
 pub mod frag;
 pub mod pq;
 pub mod relay;
+pub mod senderkey;
 pub mod tunnel;
 
 pub const MAX_SKIP: usize = 64;
@@ -87,6 +88,13 @@ impl Identity {
         let sig = ed25519_dalek::Signer::sign(&self.sign, &[b"trama-get".as_slice(), &now_min.to_le_bytes()].concat());
         [&[b'G'][..], &p.sign, &p.agree, &now_min.to_le_bytes(), &sig.to_bytes()].concat()
     }
+    /// Ritiro da una cassetta di gruppo: «H» + chiavi + minuto + da quale numero + firma. Chi ha la
+    /// chiave del gruppo (l'identità derivata dal segreto del gruppo) legge il registro senza svuotarlo.
+    pub fn group_get_request(&self, now_min: u32, since: u32) -> Vec<u8> {
+        let p = self.public();
+        let sig = self.sign_msg(&[b"trama-hget".as_slice(), &now_min.to_le_bytes(), &since.to_le_bytes()].concat());
+        [&[b'H'][..], &p.sign, &p.agree, &now_min.to_le_bytes(), &since.to_le_bytes(), &sig].concat()
+    }
     /// Firma `m` con la chiave di firma di questa identità.
     pub fn sign_msg(&self, m: &[u8]) -> [u8; 64] {
         Signer::sign(&self.sign, m).to_bytes()
@@ -125,6 +133,17 @@ pub fn seal_for(to_agree: &[u8; 32], eph: &[u8; 32], pt: &[u8]) -> Result<Vec<u8
 /// Controlla la firma `sig` di `m` fatta dalla chiave di firma `sign`.
 pub fn verify_sig(sign: &[u8; 32], m: &[u8], sig: &[u8; 64]) -> bool {
     VerifyingKey::from_bytes(sign).is_ok_and(|k| k.verify(m, &Signature::from_bytes(sig)).is_ok())
+}
+
+/// Controlla un ritiro da cassetta di gruppo: (cassetta, minuto, da quale numero).
+pub fn check_hget(req: &[u8]) -> Option<([u8; 32], u32, u32)> {
+    if req.len() != 137 || req[0] != b'H' {
+        return None;
+    }
+    let id = Public { sign: req.get(1..33)?.try_into().ok()?, agree: req.get(33..65)?.try_into().ok()? };
+    let (t, since) = (u32::from_le_bytes(req.get(65..69)?.try_into().ok()?), u32::from_le_bytes(req.get(69..73)?.try_into().ok()?));
+    let sig: [u8; 64] = req.get(73..137)?.try_into().ok()?;
+    verify_sig(&id.sign, &[b"trama-hget".as_slice(), &t.to_le_bytes(), &since.to_le_bytes()].concat(), &sig).then(|| (id.address(), t, since))
 }
 
 /// Controlla una richiesta di ritiro: la cassetta (indirizzo) e il minuto, se la firma è giusta.

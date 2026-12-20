@@ -150,11 +150,26 @@ impl Messages {
                     crate::messaggi_dati::net_send(rip, rport, g);
                 }
             }
+            // Gruppi grandi: una busta per la cassetta di gruppo, e si leggono tutte (senza svuotarle).
+            for (mb, blob) in core::mem::take(&mut self.c.gout) {
+                for d in self.relay.put_group(mb, &blob) {
+                    crate::messaggi_dati::net_send(rip, rport, d);
+                }
+            }
+            let boxes = self.c.group_boxes();
+            for q in self.relay.poll_groups(&boxes, now_s, 30) {
+                crate::messaggi_dati::net_send(rip, rport, q);
+            }
         }
         for (ip, port, dg) in crate::messaggi_dati::take_net_in() {
             if relay == Some((ip, port)) {
                 if let Some(b) = self.relay.recv(&dg) {
                     crate::messaggi_dati::push_inbox(b);
+                }
+                match self.relay.recv_group(&dg) {
+                    Some(haiku_messaggi::relayc::GroupEvent::Blob(b)) => crate::messaggi_dati::push_inbox(b),
+                    Some(haiku_messaggi::relayc::GroupEvent::End(mb, next)) => self.c.group_read_to(&mb, next),
+                    None => {}
                 }
                 continue;
             }

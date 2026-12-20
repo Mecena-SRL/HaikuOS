@@ -4,11 +4,19 @@
 use crate::frag::{split, Reasm};
 use alloc::vec::Vec;
 
+struct GBox {
+    mb: [u8; 32],
+    next: u32,
+    items: Vec<(u32, u32, Vec<u8>)>,
+}
+
 pub struct Relay {
     /// Buste in arrivo a pezzi, per chi le manda (indirizzo e porta, chiave scelta da chi ospita).
     rx: Vec<(u64, Reasm)>,
     next_id: u16,
     boxes: Vec<([u8; 32], Vec<(u32, Vec<u8>)>)>,
+    /// Cassette di gruppo: un registro che si legge senza svuotarlo (numero, minuto, busta).
+    groups: Vec<GBox>,
     /// Limiti: buste per cassetta, byte per busta, cassette, vita di una busta in minuti.
     pub max_box: usize,
     pub max_msg: usize,
@@ -18,7 +26,7 @@ pub struct Relay {
 
 impl Default for Relay {
     fn default() -> Self {
-        Relay { rx: Vec::new(), next_id: 0, boxes: Vec::new(), max_box: 256, max_msg: 16 * 1024, max_boxes: 4096, ttl: 14 * 1440 }
+        Relay { rx: Vec::new(), next_id: 0, boxes: Vec::new(), groups: Vec::new(), max_box: 256, max_msg: 16 * 1024, max_boxes: 4096, ttl: 14 * 1440 }
     }
 }
 
@@ -66,13 +74,47 @@ impl Relay {
 }
 
 impl Relay {
+    /// Aggiunge una busta al registro del gruppo `mb`.
+    pub fn put_group(&mut self, mb: [u8; 32], now: u32, blob: &[u8]) -> bool {
+        if blob.len() > self.max_msg || blob.is_empty() {
+            return false;
+        }
+        let i = match self.groups.iter().position(|g| g.mb == mb) {
+            Some(i) => i,
+            None if self.groups.len() < self.max_boxes => {
+                self.groups.push(GBox { mb, next: 0, items: Vec::new() });
+                self.groups.len() - 1
+            }
+            None => return false,
+        };
+        let ttl = self.ttl;
+        let g = &mut self.groups[i];
+        g.items.retain(|m| now.saturating_sub(m.1) < ttl);
+        if g.items.len() >= self.max_box * 2 {
+            g.items.remove(0);
+        }
+        g.items.push((g.next, now, blob.to_vec()));
+        g.next += 1;
+        true
+    }
+
+    /// Le buste del gruppo dal numero `since` (al massimo 8) e da dove riprendere.
+    pub fn read_group(&mut self, mb: &[u8; 32], since: u32, now: u32) -> (Vec<Vec<u8>>, u32) {
+        let ttl = self.ttl;
+        let Some(g) = self.groups.iter_mut().find(|g| g.mb == *mb) else { return (Vec::new(), since) };
+        g.items.retain(|m| now.saturating_sub(m.1) < ttl);
+        let got: Vec<&(u32, u32, Vec<u8>)> = g.items.iter().filter(|m| m.0 >= since).take(8).collect();
+        let next = got.last().map_or(since.max(g.items.first().map_or(g.next, |m| m.0)), |m| m.0 + 1);
+        (got.into_iter().map(|m| m.2.clone()).collect(), next)
+    }
+
     /// Un datagramma arrivato da `src` (qualunque numero che distingua chi manda, per esempio
     /// l'indirizzo e la porta) all'ora `now_min`; torna i datagrammi di risposta.
     /// «P» + cassetta(32) + pezzo: lascia una busta. «G» + richiesta firmata: ritira (risposte
     /// «B» + pezzi per ogni busta, poi «E»). Fino a 8 buste per ritiro; il resto al prossimo.
     pub fn serve(&mut self, src: u64, now_min: u32, dg: &[u8]) -> Vec<Vec<u8>> {
         match dg.first() {
-            Some(b'P') if dg.len() > 37 => {
+            Some(op @ (b'P' | b'Q')) if dg.len() > 37 => {
                 let mb: [u8; 32] = dg[1..33].try_into().expect("32");
                 let i = match self.rx.iter().position(|r| r.0 == src) {
                     Some(i) => i,
@@ -85,7 +127,11 @@ impl Relay {
                     }
                 };
                 if let Some(blob) = self.rx[i].1.push(&dg[33..]) {
-                    self.put(mb, now_min, &blob);
+                    if *op == b'Q' {
+                        self.put_group(mb, now_min, &blob);
+                    } else {
+                        self.put(mb, now_min, &blob);
+                    }
                 }
                 Vec::new()
             }
@@ -105,6 +151,20 @@ impl Relay {
                     out.extend(split(self.next_id, &b).into_iter().map(|p| [&[b'B'][..], &p].concat()));
                 }
                 out.push(Vec::from(&b"E"[..]));
+                out
+            }
+            Some(b'H') => {
+                let Some((mb, t, since)) = crate::check_hget(dg) else { return Vec::new() };
+                if t.abs_diff(now_min) > 5 {
+                    return Vec::new();
+                }
+                let (blobs, next) = self.read_group(&mb, since, now_min);
+                let mut out = Vec::new();
+                for b in blobs {
+                    self.next_id = self.next_id.wrapping_add(1);
+                    out.extend(split(self.next_id, &b).into_iter().map(|p| [&[b'b'][..], &p].concat()));
+                }
+                out.push([&[b'e'][..], &mb, &next.to_le_bytes()].concat());
                 out
             }
             _ => Vec::new(),
