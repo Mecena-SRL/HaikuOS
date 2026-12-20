@@ -1,6 +1,6 @@
 # Formato pacchetto nativo HaikuOS (`.hpk`)
 
-Stato: **proposta** (15/12/2026). Nessun codice ancora. Ivan decide filosofia e linguaggi; i dettagli sotto li ho scelti io.
+Stato: proposta (15/12/2026); passi 1-2 fatti (20/12/2026, crate `pkg/`). Ivan decide filosofia e linguaggi; i dettagli sotto li ho scelti io.
 
 ## 1. Idea in breve
 
@@ -74,6 +74,11 @@ Un'app nella scrivania «Installa», con lo stile «Carta e luce»:
    Se qualcosa fallisce, il pacchetto è rimosso e l'installazione torna com'era.
 6. **Fine:** «Apri» o «Chiudi». L'app compare nel menu Applicazioni.
 
+**Senza installare (standalone):** al doppio clic il wizard offre anche «Apri». Stessa verifica e stessi
+permessi, poi l'app parte nella sandbox leggendo i file dal pacchetto, ovunque sia (chiavetta, Download).
+Non copia niente e non entra nel menu. Permessi e dati (`~/Library/Apps/<id>/`) restano legati all'`id`,
+quindi valgono al prossimo avvio e se poi la si installa.
+
 Disinstallazione: stessa app, elenco «Installate», cancella la cartella e i permessi salvati.
 
 ## 6. Sicurezza
@@ -89,7 +94,7 @@ Disinstallazione: stessa app, elenco «Installate», cancella la cartella e i pe
 
 | Parte | Dove | Note |
 |---|---|---|
-| Lettore/verifica `no_std` | `pkg/` (crate nuovo) | Condiviso da kernel e installer |
+| Lettore/verifica `no_std` | `pkg/` (`haiku-pkg`, **fatto**) | Condiviso da kernel e installer; `pack` con la feature `alloc` |
 | Strumento `hpk` | `devtools/hpk/` | std, solo sull'host |
 | Wizard | `apps/installer/` | Come `apps/disks`, `no_std` + `alloc` |
 | Permessi | `desk/src/perms.rs` | Già esistente |
@@ -98,12 +103,12 @@ Su GBA (288 KB) niente wizard: le app sono cartucce, non servono `.hpk`.
 
 ## 8. Passi di implementazione
 
-1. Crate `pkg/` con lettore/verifica `.hpk` (`no_std`), test: magic, percorso invalido, firma errata, digest errato. Nessun I/O.
-2. Parser del manifest TOML minimo (solo chiavi sopra; campi ignoti = errore).
+1. **Fatto:** crate `pkg/` con lettore/verifica `.hpk` (`no_std`), test: magic, percorso invalido, firma errata, digest errato. Nessun I/O.
+2. **Fatto:** parser del manifest TOML minimo (`pkg/src/manifest.rs`: solo chiavi sopra; campi ignoti o ripetuti = errore). 6 prove in `pkg/tests/hpk.rs`; compila `no_std` per x86-64 e aarch64.
 3. Strumento `devtools/hpk` con `build`, `verify`, `info`; test su pacchetto creato e riletto.
 4. Catena di firma: chiave radice a compilazione, `hpk sign-root`, controllo della catena in `pkg/`.
 5. Installazione transazionale in `~/Applications` (cartella temporanea → rinomina), con rollback. Test con disco finto.
-6. Wizard `apps/installer/` a cinque schermate (verifica, permessi, dove, installa, fine).
+6. Wizard `apps/installer/` a cinque schermate (verifica, permessi, dove, installa, fine), più «Apri» senza installare.
 7. Permessi: collegare l'interruttore allo stesso store di `perms.rs`; test che un permesso spento blocchi la chiamata.
 8. Menu Applicazioni legge `~/Applications` e `/Applications`; voce «Installate» per disinstallare.
 9. Prova in QEMU x86-64: installare un `.hpk` di prova (app «Ciao» già in `apps/ciao`), avviarla, disinstallarla.
