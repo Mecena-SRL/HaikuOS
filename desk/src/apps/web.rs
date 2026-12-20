@@ -333,6 +333,12 @@ impl Web {
         w
     }
 
+    /// Riga di stato interna (conteggio di Trova, zoom, collegamento sotto il puntatore): non è più
+    /// disegnata in fondo, ma i test la leggono.
+    pub fn stato(&self) -> &str {
+        &self.stat
+    }
+
     /// Indirizzo della pagina del foglio.
     pub fn url(&self) -> &str {
         self.b.tab().current().map_or(HOME, |e| e.url.as_str())
