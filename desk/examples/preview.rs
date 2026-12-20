@@ -163,6 +163,19 @@ fn main() {
         d.key(Key::Esc, Mods::NONE);
         d.key(Key::Char('/'), Mods::CMD);
         shot(&mut d, &dir, "tasti");
+        d.key(Key::Esc, Mods::NONE);
+        let f = d.open(AppKind::Files, None);
+        let _ = f;
+        d.key(Key::Char('a'), Mods::CMD);
+        shot(&mut d, &dir, "pannello");
+        d.menu_action(934);
+        shot(&mut d, &dir, "contrasto");
+        d.key(Key::Char('a'), Mods::CMD);
+        d.menu_action(934);
+        d.pointer(d.w / 3, d.h / 3);
+        d.key(Key::Char('+'), Mods::CMD);
+        d.key(Key::Char('+'), Mods::CMD);
+        shot(&mut d, &dir, "lente");
     }
     if want("messaggi") {
         // Messaggi con conversazioni di prova (SMS, Trama, gruppo, carta, adesivo), nelle quattro forme:

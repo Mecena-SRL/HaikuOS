@@ -2701,3 +2701,22 @@ fn shortcuts_and_tray_like_windows_kde_gnome() {
     d.key(Key::Char('/'), sup);
     assert_eq!(d.overlay, Overlay::Context);
 }
+
+#[test]
+fn contrast_and_magnifier() {
+    let mut d = desk(1280, 800);
+    let soft = d.th.text2;
+    d.key(Key::Char('c'), Mods { sup: true, alt: true, ..Mods::NONE });
+    assert!(d.cfg.contrasto && d.th.text2 != soft, "Super+Alt+C: contrasto alto");
+    assert!(d.tables_text().contains("scelta contrasto 1"), "resta nelle scelte della persona");
+    let mut buf = vec![0u32; 1280 * 800];
+    d.pointer(100, 100);
+    d.frame(&mut buf, 1280);
+    let before = buf.clone();
+    d.key(Key::Char('+'), Mods::CMD);
+    assert_eq!(d.lente, 6);
+    d.frame(&mut buf, 1280);
+    assert_ne!(before, buf, "la lente ingrandisce");
+    d.key(Key::Char('-'), Mods::CMD);
+    assert_eq!(d.lente, 4);
+}

@@ -107,7 +107,7 @@ impl Theme {
         // (di notte l'inchiostro è chiaro: l'alone schiarito, che regge il testo bianco).
         let accent = if cfg.accent != 0 { rgb(cfg.accent_rgb()) } else if dark { rgb(0x33C8F5) } else { rgb(0x2B59E8) };
         let (red, yellow, green) = if dark { (0xFF6A4D, 0xF5B83D, 0x3DDC97) } else { (0xC03A20, 0xD9A441, 0x0F7768) };
-        Theme {
+        let mut t = Theme {
             dark,
             luce,
             accent,
@@ -141,7 +141,14 @@ impl Theme {
             head_h: if compact { fs * 2 + 2 } else { fs * 2 + 14 },
             bar_h: if compact { 18 } else { 30 },
             row_h: (u * 5 / 2 + fs / 2).max(fs + 6) + if compact { 0 } else { 4 },
+        };
+        if cfg.contrasto {
+            // Contrasto alto: testo secondario quasi d'inchiostro, bordi e fili netti, niente velature.
+            (t.text2, t.text3) = (tono(235), tono(200));
+            (t.sep, t.glass_border, t.hover, t.sel_soft) = (rgba(ink, 140), rgba(ink, 200), rgba(ink, 46), rgba(ink, 52));
+            (t.sidebar, t.glass, t.toolbar) = (rgb(carta), rgb(carta), rgb(carta));
         }
+        t
     }
 
     /// Col tocco bersagli di almeno 44 punti (WCAG 2.5.5): righe e intestazione; barra un po' più alta.
