@@ -85,6 +85,7 @@ const Z100: u16 = 1409;
 const MARK: u16 = 1410;
 const SHOW_MARKS: u16 = 1411;
 const SHOW_HIST: u16 = 1412;
+const SIDE: u16 = 1426;
 const CLEAR: u16 = 1413;
 const LINK: u16 = 1414;
 const LINK_TAB: u16 = 1415;
@@ -226,6 +227,10 @@ struct Shield {
 pub struct Web {
     pub b: Browser,
     shield: Shield,
+    /// Pannello laterale accanto alla pagina: '*' segnalibri, '~' cronologia; rettangoli del
+    /// pannello e delle due linguette.
+    side: Option<char>,
+    side_r: [Rect; 3],
     client: Client<Net>,
     bar: Bar,
     find: Option<Find>,
@@ -293,6 +298,8 @@ impl Web {
             b,
             client: Client::new(Net).with_policies(),
             shield: Shield::default(),
+            side: None,
+            side_r: [Rect::default(); 3],
             bar: Bar::default(),
             find: None,
             shot: Bitmap::default(),
@@ -651,16 +658,23 @@ impl Web {
 
     /// Una riga sola: ‹ › ↻ e l'indirizzo nella zona `z` (intestazione o riga propria).
     fn draw_row(&mut self, cx: &mut Ctx, p: &mut Painter, z: Rect, focus: bool) {
-        let b = (z.h - 12).clamp(26, 36);
+        // La scheda davanti è la barra: una pillola con ‹ › ↻ dentro, a sinistra, poi l'indirizzo.
+        let b = if z.h <= 40 { z.h } else { (z.h - 12).clamp(26, 36) };
         let y = z.y + (z.h - b) / 2;
+        let pill = Rect::new(z.x, y, z.w, b);
+        let on = self.bar.on;
+        p.rrect(pill, b / 2, if on { cx.th.field } else { cx.th.sel_soft });
+        if on && focus {
+            p.stroke(pill.inset(-1), b / 2 + 1, 2, fade(cx.th.accent, 160));
+        }
         for (k, v) in self.nav().into_iter().enumerate() {
-            let r = Rect::new(z.x + k as i32 * (b + 2), y, b, b);
+            let r = Rect::new(z.x + 4 + k as i32 * b, y, b, b);
             self.bar.nav[k] = if v.enabled { r } else { Rect::default() };
             let c = if v.enabled { cx.th.text2 } else { fade(cx.th.text3, 110) };
             draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), r.centered(b / 2, b / 2), c);
         }
-        let x = z.x + 3 * (b + 2) + 8;
-        let w = (z.r() - x - 4).min(760);
+        let x = z.x + 4 + 3 * b;
+        let w = z.r() - x;
         self.bar.r = Rect::new(x, y, w, b);
         self.draw_bar(cx, p, focus);
     }
@@ -668,10 +682,6 @@ impl Web {
     fn draw_bar(&mut self, cx: &mut Ctx, p: &mut Painter, focus: bool) {
         let (th, f, on) = (cx.th, self.bar.r, self.bar.on);
         let page = self.view() == View::Page && self.pending.is_none();
-        p.rrect(f, f.h / 2, if on { th.field } else { th.sel_soft });
-        if on && focus {
-            p.stroke(f.inset(-1), f.h / 2 + 1, 2, fade(th.accent, 160));
-        }
         let sec = self.b.tab().current().map_or(Security::Internal, |e| e.security);
         let (sym, col) = match sec {
             _ if on || !page => (Sym::Search, th.text3),
@@ -827,6 +837,46 @@ impl Web {
                 draw_sym(p, cx.icons, Sym::Star, Rect::new(c.r() - 26, c.y + 10, 16, 16), fg);
             }
             self.cells.push((c, u));
+        }
+        p.restore(old);
+    }
+
+    /// Pannello laterale: due linguette (Segnalibri, Cronologia), poi le righe con la tessera del
+    /// sito; un clic apre la riga nella pagina accanto.
+    fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, tag: char) {
+        let th = cx.th;
+        p.fill(r, th.sidebar | 0xFF00_0000);
+        p.fill(Rect::new(r.r() - 1, r.y, 1, r.h), th.sep);
+        self.side_r[0] = r;
+        let seg = Rect::new(r.x + 12, r.y + 12, r.w - 24, 34);
+        p.rrect(seg, 10, fade(th.text, 18));
+        for (k, (t, l)) in [('*', "Segnalibri"), ('~', "Cronologia")].into_iter().enumerate() {
+            let c = Rect::new(seg.x + 3 + k as i32 * (seg.w - 6) / 2, seg.y + 3, (seg.w - 6) / 2, seg.h - 6);
+            if t == tag {
+                p.rrect(c, 8, th.window);
+            }
+            p.text_center(c, th.fs_small, tr(l), if t == tag { th.text } else { th.text2 }, Weight::Bold);
+            self.side_r[k + 1] = c;
+        }
+        let all = if tag == '~' { &self.visits } else { &self.marks };
+        let rows: Vec<Row> = all.iter().rev().cloned().collect();
+        let (top, rh) = (seg.b() + 10, 52);
+        (self.view_r, self.total) = (Rect::new(r.x, top, r.w, r.b() - top), rows.len() as i32 * rh);
+        let old = p.clip_to(self.view_r);
+        for (i, row) in rows.into_iter().enumerate() {
+            let rr = Rect::new(r.x + 8, top + i as i32 * rh - self.top, r.w - 16, rh);
+            if row.url == self.url() {
+                p.rrect(rr, 10, th.sel_soft);
+            }
+            let (ch, bg, fg) = site_tile(host(&row.url));
+            let tile = Rect::new(rr.x + 8, rr.y + 10, rh - 20, rh - 20);
+            p.rrect(tile, 8, bg);
+            p.text_center(tile, tile.h / 2, &ch, fg, Weight::Bold);
+            let (tx, ty) = (tile.r() + 12, rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8);
+            let mw = rr.r() - tx - 8;
+            p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Medium);
+            p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, host(&row.url), th.text3, mw, Face::Ui, Weight::Regular);
+            self.cells.push((rr, row.url));
         }
         p.restore(old);
     }
@@ -1084,6 +1134,7 @@ fn shortcut(k: Key, m: Mods) -> Option<u16> {
         _ if c('g') => NEXT,
         _ if c('d') => MARK,
         _ if c('h') => SHOW_HIST,
+        _ if c('b') => SIDE,
         _ => return None,
     })
 }
@@ -1171,6 +1222,12 @@ impl App for Web {
         }
         body = self.draw_keys(p, body, th, cx.now_ms);
         self.cells.clear();
+        self.side_r = [Rect::default(); 3];
+        if let Some(t) = self.side.filter(|_| self.view() == View::Page && body.w >= 640) {
+            let pw = (body.w / 3).clamp(260, 340);
+            self.draw_side(cx, p, Rect::new(body.x, body.y, pw, body.h), t);
+            body = Rect::new(body.x + pw, body.y, body.w - pw, body.h);
+        }
         match self.view() {
             View::Page => self.draw_page(p, body, th),
             View::Home => self.draw_home(cx, p, body, tight),
@@ -1218,6 +1275,10 @@ impl App for Web {
         }
         if self.shield.lock.contains(x, y) {
             self.shield.open = true;
+            return;
+        }
+        if let Some(k) = self.side_r[1..].iter().position(|c| c.contains(x, y)) {
+            (self.side, self.top) = (Some(['*', '~'][k]), 0);
             return;
         }
         if self.toast.is_some() && self.toast_r.contains(x, y) {
@@ -1284,7 +1345,7 @@ impl App for Web {
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        if self.view() == View::Page {
+        if self.view() == View::Page && !self.side_r[0].contains(_x, _y) {
             self.b.scroll_by(-d as f32 * SCROLL_LINE);
         } else {
             self.top = (self.top - d * 40).clamp(0, (self.total - self.view_r.h).max(0));
@@ -1409,6 +1470,9 @@ impl App for Web {
         let mut marks = vec![self.mark_item(), MenuItem::new("Mostra i segnalibri", "Ctrl Alt D", SHOW_MARKS)];
         let mut hist: Vec<MenuItem> = self.nav().into_iter().take(2).collect();
         hist.push(MenuItem::new("Mostra la cronologia", "Ctrl H", SHOW_HIST).sym(Sym::Clock));
+        let mut side = MenuItem::new("Pannello laterale", "Ctrl B", SIDE).sym(Sym::Columns);
+        side.checked = self.side.is_some();
+        hist.push(side);
         hist.push(MenuItem::new("Cancella la cronologia", "", CLEAR).sym(Sym::Trash).enabled(!self.visits.is_empty()));
         // In fondo i segnalibri e le pagine recenti, come in Falkon.
         for (v, rows, id) in [(&mut marks, &self.marks, MARK0), (&mut hist, &self.visits, RECENT0)] {
@@ -1487,6 +1551,7 @@ impl App for Web {
             MARK => self.toggle_mark(cx),
             SHOW_MARKS => self.go(MARKS),
             SHOW_HIST => self.go(HIST),
+            SIDE => self.side = if self.side.is_some() { None } else { Some('*') },
             CLEAR => self.drop_rows(cx, '~', None),
             LINK => {
                 let u = core::mem::take(&mut self.target);
