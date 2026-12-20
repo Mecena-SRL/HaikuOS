@@ -130,6 +130,16 @@ impl App for Messages {
             }
             changed = true;
         }
+        // «Manda a…» da un'altra app: parte nella conversazione aperta (se non c'è, aspetta che l'utente la apra).
+        if crate::messaggi_dati::has_share() {
+            if self.c.sel.is_none() {
+                self.c.note = "Apri una conversazione Trama: l'allegato parte lì".into();
+                changed = true;
+            } else if let Some((name, data)) = crate::messaggi_dati::take_share() {
+                self.c.attach(&name, &data);
+                changed = true;
+            }
+        }
         self.phone.poll();
         let news: Vec<_> = self.phone.sms.iter().skip(self.seen).filter(|s| s.incoming).map(|s| (s.peer.clone(), s.text.clone())).collect();
         self.seen = self.phone.sms.len();

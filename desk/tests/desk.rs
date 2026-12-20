@@ -2393,3 +2393,19 @@ fn foto_vera_con_exif() {
     assert!(rows.iter().any(|(k, _)| *k == "Posizione"));
     assert_eq!(import_photo(&mut fs, dir, "x.jpg", b"non una foto", 0), Err(Refused::Format));
 }
+
+#[test]
+fn manda_a_codifica_la_foto() {
+    use haiku_desk::importa::{import_photo, jpeg_of};
+    let mut fs = Fs::new();
+    let dir = fs.pictures;
+    let real = import_photo(&mut fs, dir, "IMG_0001.jpg", include_bytes!("../../prisma/tests/data/exif.jpg"), 10).unwrap();
+    let gen = fs.all_of(fs.home, |k| matches!(k, Kind::Image { cap: 0, .. }))[0];
+    for id in [real, gen] {
+        let (name, bytes) = jpeg_of(&fs, id).expect("codificata");
+        assert!(name.ends_with(".jpg"));
+        assert!(bytes.len() < 512 * 1024, "sta nel tetto degli allegati");
+        let info = prisma::probe::probe(&bytes).unwrap();
+        assert_eq!(info.kind, prisma::probe::Kind::Image);
+    }
+}
