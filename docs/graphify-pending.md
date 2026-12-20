@@ -174,3 +174,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR relay-kernel: `x86/kernel/src/trama_net.rs` servizio relay (porta 4651, `serve`/`serve_tick`/`serve_test`, feature `relay-test`, file `/Library/MessagesServe`), `apps/messaggicore/examples/relaycheck.rs`, `x86/scripts/test-relay.sh`.
 - browser desk: foglio Protezione sotto il lucchetto
 - Ramo claude/project-thread-o0l5ni (passi 1-2 pacchetti): `pkg/` (crate `haiku-pkg`: `Package::parse`, `verify`, `files`, `pack`, `sign_dev_key`, `manifest.rs`), `docs/package-format.md` (standalone).
+- PR carte-chat: `haiku_messaggi::{card,plain,CTAG,CARDS}`, `/luogo|/evento|/auguri|/adesivo Titolo | dettaglio` → carta con striscia colorata nella bolla; SMS riceve il testo leggibile; prove `carte_nella_chat`, `carta_scritta_e_disegnata`.

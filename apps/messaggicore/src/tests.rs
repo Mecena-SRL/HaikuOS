@@ -524,3 +524,25 @@ fn allegato_con_miniatura_riserva_il_posto() {
     assert_eq!(a.slots.len(), 1);
     assert!(a.slots[0].1[2] >= 40 && a.slots[0].1[3] >= 30);
 }
+
+#[test]
+fn carte_nella_chat() {
+    assert_eq!(super::plain("ciao"), "ciao");
+    let t = super::card_from_command_for_test("/luogo Bar Sport | via Roma 3");
+    assert_eq!(super::card(&t), Some(("luogo", "Bar Sport", "via Roma 3")));
+    assert_eq!(super::plain(&t), "Luogo: Bar Sport, via Roma 3");
+    assert_eq!(super::card_from_command_for_test("/boh x"), "/boh x");
+    assert!(super::card("\u{3}altro\u{3}a\u{3}b").is_none());
+}
+
+#[test]
+fn carta_scritta_e_disegnata() {
+    let mut a = app(800, 500);
+    a.go("+39333");
+    type_(&mut a, "/evento Cena | sabato alle 20");
+    a.key(13);
+    // Un SMS porta il testo leggibile, la chat tiene la carta.
+    assert_eq!(a.out, vec![(Chan::Sms, "+39333".into(), "Evento: Cena, sabato alle 20".into())]);
+    assert_eq!(super::card(&a.cur().unwrap().msgs[0].text), Some(("evento", "Cena", "sabato alle 20")));
+    assert!(!paint(&mut a).is_empty());
+}
