@@ -22,6 +22,8 @@ pub struct Sorgente {
     pub accendi: fn(bool) -> bool,
     pub frame: fn() -> Option<(u16, u16, Vec<u32>)>,
     pub fps: fn(u16, u16) -> u32,
+    /// Regole del sensore (`Fotocamera::sensore`): tempo, ISO, bianco, fuoco automatico.
+    pub regola: fn([i32; 4]),
 }
 
 static mut SORGENTE: Option<Sorgente> = None;
@@ -45,6 +47,8 @@ fn sorgente() -> Option<Sorgente> {
 pub struct Camera {
     pub c: Fotocamera,
     vivo: Option<Bitmap>,
+    /// Ultime regole mandate alla webcam.
+    regole: [i32; 4],
     at: (i32, i32),
     sent: (Rect, i32),
     buf: Vec<u8>,
@@ -65,7 +69,7 @@ impl Camera {
             ACCESA.store(true, Ordering::Relaxed);
             Bitmap::new(0, 0, 0)
         });
-        Camera { c, vivo, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() }
+        Camera { c, vivo, regole: [-1; 4], at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() }
     }
 
     fn sync(&mut self) {
@@ -157,6 +161,11 @@ impl App for Camera {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         let mut changed = self.c.set_now(cx.now_ms);
         if let (Some(b), Some(s)) = (self.vivo.as_mut(), sorgente()) {
+            let r = self.c.sensore();
+            if r != self.regole {
+                self.regole = r;
+                (s.regola)(r);
+            }
             if let Some((w, h, px)) = (s.frame)() {
                 *b = Bitmap { w: w as i32, h: h as i32, px };
                 changed = true;

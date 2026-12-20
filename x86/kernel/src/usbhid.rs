@@ -295,6 +295,9 @@ pub fn cam_frame() -> Option<(u16, u16, Vec<u32>)> {
     }
     cam(|_, c| c.frame()).flatten()
 }
+pub fn cam_regola(r: [i32; 4]) {
+    cam(|hc, c| c.regola(hc, r));
+}
 pub fn cam_fps(w: u16, h: u16) -> u32 {
     cam(|_, c| c.info.fps_a(w, h)).unwrap_or(0)
 }
