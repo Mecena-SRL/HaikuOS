@@ -189,6 +189,10 @@ struct Bar {
     rows: Vec<Rect>,
     x: i32,
     stops: Vec<i32>,
+    /// Zona dell'intestazione avuta dal sistema in questo fotogramma, ‹ › ↻ e ultimo fuoco.
+    head: Rect,
+    nav: [Rect; 3],
+    focus: bool,
 }
 
 /// Trova nella pagina: testo, occorrenze in px CSS (x, y, larghezza, altezza), quella scelta e i
@@ -560,6 +564,22 @@ impl Web {
         self.shield.r = r;
     }
 
+    /// Una riga sola: ‹ › ↻ e l'indirizzo nella zona `z` (intestazione o riga propria).
+    fn draw_row(&mut self, cx: &mut Ctx, p: &mut Painter, z: Rect, focus: bool) {
+        let b = (z.h - 12).clamp(26, 36);
+        let y = z.y + (z.h - b) / 2;
+        for (k, v) in self.nav().into_iter().enumerate() {
+            let r = Rect::new(z.x + k as i32 * (b + 2), y, b, b);
+            self.bar.nav[k] = if v.enabled { r } else { Rect::default() };
+            let c = if v.enabled { cx.th.text2 } else { fade(cx.th.text3, 110) };
+            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), r.centered(b / 2, b / 2), c);
+        }
+        let x = z.x + 3 * (b + 2) + 8;
+        let w = (z.r() - x - 4).min(760);
+        self.bar.r = Rect::new(x, y, w, b);
+        self.draw_bar(cx, p, focus);
+    }
+
     fn draw_bar(&mut self, cx: &mut Ctx, p: &mut Painter, focus: bool) {
         let (th, f, on) = (cx.th, self.bar.r, self.bar.on);
         let page = self.view() == View::Page && self.pending.is_none();
@@ -620,7 +640,11 @@ impl Web {
         if self.pending.is_some() {
             p.fill(Rect::new(f.x + 6, f.b() - 3, (f.w - 12) / 3, 2), th.accent);
         }
-        // Suggerimenti sotto la barra: segnalibri con la stella, visite con l'orologio.
+    }
+
+    /// Suggerimenti sotto la barra: segnalibri con la stella, visite con l'orologio.
+    fn draw_sugg(&mut self, cx: &mut Ctx, p: &mut Painter) {
+        let (th, f, on) = (cx.th, self.bar.r, self.bar.on);
         self.bar.rows.clear();
         let n = self.bar.sugg.len().min(if f.h < 30 { 4 } else { 6 });
         if !on || n == 0 {
@@ -1048,11 +1072,9 @@ impl App for Web {
         self.sync(cx);
         let th = cx.th;
         let tight = r.h < 360 || r.w < 560;
-        let bh = if tight { 38 } else { 48 };
-        p.fill(Rect::new(r.x, r.y, r.w, bh), th.toolbar);
-        p.fill(Rect::new(r.x, r.y + bh - 1, r.w, 1), th.sep);
-        let fw = (r.w - 24).min(760);
-        self.bar.r = Rect::new(r.cx() - fw / 2, r.y + 6, fw, bh - 13);
+        self.bar.focus = focus;
+        let inhead = core::mem::take(&mut self.bar.head).w > 0;
+        let bh = if inhead { 0 } else if tight { 38 } else { 48 };
         let mut body = Rect::new(r.x, r.y + bh, r.w, r.h - bh);
         if let Some(f) = self.find.as_mut() {
             let fh = bh - 14;
@@ -1075,7 +1097,22 @@ impl App for Web {
             View::Home => self.draw_home(cx, p, body, tight),
             View::List(t) => self.draw_list(cx, p, body, t, tight, focus),
         }
-        self.draw_bar(cx, p, focus);
+        if !inhead {
+            let row = Rect::new(r.x, r.y, r.w, bh);
+            p.fill(row, th.toolbar);
+            p.fill(Rect::new(r.x, row.b() - 1, r.w, 1), th.sep);
+            self.draw_row(cx, p, row.inset_xy(8, 0), focus);
+        }
+        self.draw_sugg(cx, p);
+        // Niente riga in fondo: il collegamento sotto il puntatore, il caricamento o il conto di
+        // Trova in un cartellino sull'angolo della pagina, solo quando servono.
+        if !self.stat.is_empty() && (self.hover.is_some() || self.pending.is_some() || self.find.is_some()) {
+            let fs = th.fs_small;
+            let w = (p.text_w(fs, &self.stat) + 20).min(body.w / 2);
+            let c = Rect::new(body.x + 8, body.b() - fs * 2 - 8, w, fs * 2);
+            p.rrect(c, c.h / 2, th.text);
+            p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Medium);
+        }
         if let Some(t) = &self.toast {
             self.toast_r = ui::toast(p, body, t.0, th);
         }
@@ -1106,6 +1143,9 @@ impl App for Web {
         }
         if self.toast.is_some() && self.toast_r.contains(x, y) {
             return self.undo(cx);
+        }
+        if let Some(k) = self.bar.nav.iter().position(|n| n.contains(x, y)) {
+            return self.menu(cx, [BACK, FWD, RELOAD][k]);
         }
         if self.bar.star.contains(x, y) {
             return self.toggle_mark(cx);
@@ -1217,12 +1257,30 @@ impl App for Web {
                 || matches!(k, Key::F(3 | 5 | 6)))
     }
 
-    fn status(&self) -> Option<&str> {
-        Some(&self.stat)
-    }
 
     fn head(&self) -> Vec<MenuItem> {
         self.nav()
+    }
+
+    fn has_toolbar(&self) -> bool {
+        true
+    }
+
+    fn head_tool(&self) -> bool {
+        true
+    }
+
+    fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        self.bar.head = r;
+        self.draw_row(cx, p, r, self.bar.focus);
+    }
+
+    fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {
+        let hit = self.bar.r.contains(x, y) || self.bar.nav.iter().any(|n| n.contains(x, y));
+        if hit {
+            self.down(cx, x, y, 1, Mods::default());
+        }
+        hit
     }
 
     fn anchor(&self) -> Option<(i32, i32)> {

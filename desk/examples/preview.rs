@@ -325,8 +325,10 @@ fn main() {
         {
             // Foglio Protezione: un clic sul lucchetto.
             let f = d.frame_of(id).unwrap();
-            let fw = (f.w - 24).min(760);
-            d.click(f.x + f.w / 2 - fw / 2 + 18, f.y + 62);
+            // Il lucchetto è all'inizio dell'indirizzo, nell'intestazione dopo la linguetta e ‹ › ↻.
+            let z = d.zone_of(id).filter(|z| z.w > 0).unwrap_or(Rect::new(f.x, f.y, f.w, 48));
+            let b = (z.h - 12).clamp(26, 36);
+            d.click(z.x + 3 * (b + 2) + 8 + 16, z.y + z.h / 2);
             shot(&mut d, &dir, "browser_protezione");
             d.key(Key::Esc, Mods::NONE);
         }
