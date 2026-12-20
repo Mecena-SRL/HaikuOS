@@ -130,3 +130,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR trama: `trama/` (nuovo crate, `Identity`, `Bundle`, `start`/`accept`, `Session`, `safety_number`), `trama/tests/trama.rs`.
 - PR messaggicore: `apps/messaggicore/` (nuovo crate `haiku-messaggi`: `Messaggi`, `Chat`, `Style`/`Kind`, `receive`/`send`/`tick`/`go`, `paint`/`declare`, `save`/`load`), `apps/messaggicore/src/tests.rs`.
 - PR messaggi in scrivania: `desk/src/apps/messages.rs` riscritto come involucro di `haiku_messaggi` (come `contacts.rs`), `desk/Cargo.toml`, prova `messaggi_sms_dal_cuore_al_telefono` in `desk/tests/desk.rs`.
+- PR Trama nella chat: `apps/messaggicore/src/cifra.rs` (`Cassaforte`), `Messaggi::{vault,receive_wire,sfondo}`, dipendenza `haiku-trama`, prove `trama_fra_due_telefoni`, `trama_senza_chiavi_non_parte`, `sfondo_si_spegne_e_si_salva`.

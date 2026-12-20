@@ -8,6 +8,7 @@ description = "Cuore di Messaggi (SMS e Trama in un elenco solo, bolle regolabil
 [dependencies]
 # Formato dei comandi di disegno, dichiarazione e codici dei tasti.
 haiku-testo = { path = "../testocore" }
+haiku-trama = { path = "../../trama" }
 
 # Crate a sé, come apps/contatticore: non fa parte del workspace principale.
 [workspace]

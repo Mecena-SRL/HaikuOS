@@ -1,0 +1,152 @@
+//! Cassaforte di Trama dentro Messaggi: identità, sessioni cifrate con ogni persona, messaggi che
+//! viaggiano come testo esadecimale (`out` e `receive_wire`). Le chiavi vere stanno nel processo
+//! isolato (docs/messaggi-sicuri.md §4); qui c'è la logica, con il seme dato da chi ospita il cuore.
+use alloc::string::String;
+use alloc::vec::Vec;
+use haiku_trama::{accept, safety_number, start, Bundle, Identity, Public, Session};
+
+struct Peer {
+    addr: String,
+    id: Public,
+    s: Session,
+    /// Prima chiave effimera: si ripete su ogni messaggio finché l'altro non risponde.
+    hello: Option<[u8; 32]>,
+}
+
+pub struct Cassaforte {
+    me: Identity,
+    spk: [u8; 32],
+    seed: [u8; 32],
+    n: u64,
+    peers: Vec<Peer>,
+    bundles: Vec<(String, Bundle)>,
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().flat_map(|x| [char::from(b"0123456789abcdef"[(x >> 4) as usize]), char::from(b"0123456789abcdef"[(x & 15) as usize])]).collect()
+}
+
+pub fn unhex(s: &str) -> Option<Vec<u8>> {
+    let d = |c: u8| (c as char).to_digit(16).map(|v| v as u8);
+    (s.len() % 2 == 0).then(|| s.as_bytes().chunks(2).map(|p| Some(d(p[0])? << 4 | d(p[1])?)).collect::<Option<Vec<u8>>>())?
+}
+
+fn key(b: &[u8], at: usize) -> Option<[u8; 32]> {
+    b.get(at..at + 32)?.try_into().ok()
+}
+
+impl Cassaforte {
+    /// `seed`: 32 byte casuali del kernel, da tenere (cifrati) con le sessioni.
+    pub fn new(seed: [u8; 32]) -> Cassaforte {
+        let mut c = Cassaforte { me: Identity::new(seed), spk: [0; 32], seed, n: 0, peers: Vec::new(), bundles: Vec::new() };
+        c.spk = c.fresh();
+        c
+    }
+
+    /// Segreto nuovo a ogni chiamata (derivato dal seme e da un contatore).
+    fn fresh(&mut self) -> [u8; 32] {
+        self.n += 1;
+        let mut s = self.seed;
+        s.iter_mut().zip(self.n.to_le_bytes()).for_each(|(a, b)| *a ^= b);
+        // Il segreto è la pubblica di un'identità derivata: non si risale al seme.
+        let p = Identity::new(s).public();
+        let mut o = [0u8; 32];
+        o.iter_mut().zip(p.agree.iter().zip(p.sign)).for_each(|(o, (a, b))| *o = a ^ b.rotate_left(3));
+        o
+    }
+
+    pub fn public(&self) -> Public {
+        self.me.public()
+    }
+    /// Il mio indirizzo (64 lettere esadecimali): è questo che si dà agli altri, non un numero.
+    pub fn address(&self) -> String {
+        hex(&self.me.public().address())
+    }
+    /// La mia prechiave firmata, da lasciare a chi vuole scrivermi.
+    pub fn bundle(&self) -> Bundle {
+        Bundle::new(&self.me, &self.spk)
+    }
+    /// La prechiave di una persona (da un invito o da un codice): serve per scriverle per prima.
+    pub fn know(&mut self, b: Bundle) -> Option<String> {
+        b.verify().ok()?;
+        let a = hex(&b.id.address());
+        self.bundles.retain(|x| x.0 != a);
+        self.bundles.push((a.clone(), b));
+        Some(a)
+    }
+
+    fn ad(&self, p: &Public) -> Vec<u8> {
+        // Stesso ordine su entrambi i telefoni.
+        let (a, b) = (self.me.public().address(), p.address());
+        if a < b { [a, b].concat() } else { [b, a].concat() }
+    }
+
+    fn at(&self, addr: &str) -> Option<usize> {
+        self.peers.iter().position(|p| p.addr == addr)
+    }
+
+    /// Numero di sicurezza con una persona: «12345 …» (le cifre; i quattro segni li disegna l'app).
+    pub fn safety(&self, addr: &str) -> Option<String> {
+        let p = &self.peers[self.at(addr)?];
+        let (n, _) = safety_number(&self.me.public(), &p.id);
+        Some(n.iter().map(|g| alloc::format!("{g:05}")).collect::<Vec<_>>().join(" "))
+    }
+
+    /// Cifra `text` per `addr`; il primo messaggio porta anche l'apertura della conversazione.
+    pub fn seal(&mut self, addr: &str, text: &str) -> Option<String> {
+        if self.at(addr).is_none() {
+            let b = self.bundles.iter().find(|b| b.0 == addr)?.1;
+            let (eph, fresh) = (self.fresh(), self.fresh());
+            let (sk, eph_pub) = start(&self.me, &eph, &b).ok()?;
+            let s = Session::alice(sk, b.spk, fresh).ok()?;
+            self.peers.push(Peer { addr: addr.into(), id: b.id, s, hello: Some(eph_pub) });
+        }
+        let i = self.at(addr)?;
+        let ad = self.ad(&self.peers[i].id);
+        let msg = self.peers[i].s.encrypt(&ad, text.as_bytes()).ok()?;
+        let mut w = Vec::new();
+        match self.peers[i].hello {
+            Some(e) => {
+                w.push(1);
+                w.extend(self.me.public().sign);
+                w.extend(self.me.public().agree);
+                w.extend(e);
+            }
+            None => w.push(2),
+        }
+        w.extend(msg);
+        Some(hex(&w))
+    }
+
+    /// Apre un messaggio arrivato: (indirizzo di chi scrive, testo). `None` se non è valido.
+    pub fn open(&mut self, wire: &str) -> Option<(String, String)> {
+        let w = unhex(wire)?;
+        let (from, body) = match *w.first()? {
+            1 => (Some(Public { sign: key(&w, 1)?, agree: key(&w, 33)? }), (key(&w, 65)?, w.get(97..)?)),
+            2 => (None, ([0; 32], w.get(1..)?)),
+            _ => return None,
+        };
+        let fresh = self.fresh();
+        if let Some(id) = from {
+            let addr = hex(&id.address());
+            if self.at(&addr).is_none() {
+                let sk = accept(&self.me, &self.spk, &id, &body.0).ok()?;
+                self.peers.push(Peer { addr, id, s: Session::bob(sk, self.spk), hello: None });
+            }
+            let i = self.at(&hex(&id.address()))?;
+            let ad = self.ad(&id);
+            let t = self.peers[i].s.decrypt(fresh, &ad, body.1).ok()?;
+            self.peers[i].hello = None;
+            return Some((self.peers[i].addr.clone(), String::from_utf8(t).ok()?));
+        }
+        // Senza intestazione: prova con ogni persona conosciuta (lo stato non cambia se fallisce).
+        for i in 0..self.peers.len() {
+            let ad = self.ad(&self.peers[i].id);
+            if let Ok(t) = self.peers[i].s.decrypt(fresh, &ad, body.1) {
+                self.peers[i].hello = None;
+                return Some((self.peers[i].addr.clone(), String::from_utf8(t).ok()?));
+            }
+        }
+        None
+    }
+}
