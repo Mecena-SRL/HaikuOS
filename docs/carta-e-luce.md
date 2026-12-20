@@ -431,3 +431,8 @@ pieno quello dove sei, solo se ce n'è più d'uno; un clic apre la panoramica. U
 tutto lo schermo (come Mac e GNOME): la barra sparisce e ricompare portando il puntatore sul bordo in alto,
 intera, del colore dell'intestazione dell'app, coprendola; i comandi del foglio stanno nella sua isola.
 «Barra a tutto schermo» in Impostazioni › Aspetto la lascia sempre visibile.
+
+**Titolo senza icona** (Ivan 20/12/2026, notte): di base niente tessera dell'app, né nell'isola in alto né
+nell'intestazione. Il titolo dice il documento in grassetto e, dopo un punto, l'app in grigio («Senza titolo ·
+Carta»); se l'app non ha un documento, solo il suo nome. Un clic sul titolo apre il foglietto (posto e
+sigilli), come il titolo delle finestre del Mac. Impostazioni › Fogli › «Icona dell'app» la rimette.
