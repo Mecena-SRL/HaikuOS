@@ -147,6 +147,8 @@ pub struct Appunti {
     pub show_graph: bool,
     /// Posizioni del grafo e per quali collegamenti sono state calcolate.
     pub(crate) graph: (u64, Vec<(i32, i32)>),
+    /// Esportazione chiesta (la fa la scrivania): 0 PDF, 1 Word, 2 Presentazione.
+    pub export: Option<u8>,
 }
 
 impl Appunti {
@@ -177,6 +179,7 @@ impl Appunti {
             board: None,
             show_graph: false,
             graph: (0, Vec::new()),
+            export: None,
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -610,6 +613,7 @@ impl Appunti {
             7 => self.focus = !self.focus,
             8 => self.new_board(),
             9 => return self.press(K_CTRL | 'g' as u32),
+            20..=22 if self.cur.is_some() && !self.is_board() => self.export = Some(id as u8 - 20),
             10..=12 => return self.t.key(K_CTRL | ['z', 'y', 'a'][id as usize - 10] as u32).is_some(),
             _ => return false,
         }

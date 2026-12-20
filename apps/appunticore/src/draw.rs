@@ -952,6 +952,11 @@ impl Appunti {
         item(o, 5, note | task as u8, "Ctrl Invio", "Spunta il task");
         item(o, 4, note | (self.raw as u8) << 1, "Ctrl /", "Mostra i segni");
         item(o, 7, note | (self.focus as u8) << 1, "Ctrl .", "Modalità Focus");
+        menu(o, "Esporta");
+        let ex = note | self.is_board() as u8;
+        item(o, 20, ex, "", "Come PDF");
+        item(o, 21, ex, "", "Come documento Word");
+        item(o, 22, ex, "", "Come presentazione");
         menu(o, "Modifica");
         item(o, 10, note | !self.t.can_undo() as u8, "Ctrl Z", "Annulla");
         item(o, 11, note | !self.t.can_redo() as u8, "Ctrl Maiusc Z", "Ripeti");
