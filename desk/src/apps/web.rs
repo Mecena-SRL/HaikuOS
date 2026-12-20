@@ -87,6 +87,8 @@ const DROP: u16 = 1420;
 const READER: u16 = 1421;
 const PRIVATE: u16 = 1422;
 const BLOCK: u16 = 1423;
+const SCRIPTS: u16 = 1424;
+const COOKIES: u16 = 1425;
 /// Prefisso dell'indirizzo che apre una scheda privata (`Req::Tab`).
 const PRIV: &str = "privata:";
 /// Segnalibri (1440+k) e pagine recenti (1460+k) nel ☰.
@@ -252,7 +254,7 @@ impl Web {
         b.search_template = Some(SEARCH.into());
         let mut w = Web {
             b,
-            client: Client::new(Net),
+            client: Client::new(Net).with_policies(),
             bar: Bar::default(),
             find: None,
             shot: Bitmap::default(),
@@ -1090,6 +1092,8 @@ impl App for Web {
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
+        self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
         let mut redraw = self.sync(cx);
         if self.toast.as_ref().is_some_and(|t| cx.now_ms.wrapping_sub(t.3) >= 8000) {
             self.toast = None;
@@ -1198,6 +1202,9 @@ impl App for Web {
                 "Protezione",
                 vec![
                     MenuItem::new("Blocca pubblicità e traccianti", "", BLOCK).sym(Sym::Lock).on(self.b.blocker.is_some()),
+                    MenuItem::new("Esegui gli script delle pagine", "", SCRIPTS).on(self.b.scripts),
+                    MenuItem::new("Cancella i cookie", "", COOKIES).sym(Sym::Trash).enabled(self.client.cookies.is_some()),
+                    MenuItem::sep(),
                     MenuItem::new(&format!("{} {}", self.b.blocker.as_ref().map_or(0, |b| b.blocked), say("richieste bloccate", "requests blocked")), "", 0).enabled(false),
                 ],
             ),
@@ -1220,6 +1227,12 @@ impl App for Web {
             READER if page => {
                 self.b.toggle_reader(m);
                 self.gen += 1;
+            }
+            SCRIPTS => self.b.scripts = !self.b.scripts,
+            COOKIES => {
+                if let Some(c) = self.client.cookies.as_mut() {
+                    *c = web::net::CookieJar::new();
+                }
             }
             BLOCK => {
                 self.b.blocker = if self.b.blocker.is_some() { None } else { Some(web::adblock::Blocker::with_defaults()) };
