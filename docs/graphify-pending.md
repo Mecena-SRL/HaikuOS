@@ -163,3 +163,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - browser JS classi+Promise+async: web/src/js/promise.rs
 - browser JS regex/Map/Set/Date: web/src/js/{regex,extras}.rs
 - browser desk: cookie/HSTS/cache accesi, menu Protezione con script e cookie
+- PR fotocamera (programma): `apps/fotocameracore` (`haiku-fotocamera`: `formati.rs` Contenitore/Video/Audio/Capacita/Impostazioni::aggiusta, `wav.rs`, `Fotocamera` Ripresa/Big6/Fn/Menu, `draw.rs`), `desk/src/apps/camera.rs` (`AppKind::Camera`, file in Immagini/Fotocamera), colori 23-33 in `iso::paint_icons`.

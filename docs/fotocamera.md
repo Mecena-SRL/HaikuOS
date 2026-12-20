@@ -113,6 +113,34 @@ Le macchine senza fotocamera (GBA, PC senza webcam): l'app non compare, o dice �
 | Tasti / console | Conferma | ▲▼ | ◀▶ valore, ▲▼ ghiera |
 | GBA | Non c'è fotocamera | | |
 
+## 7b. Formati di ripresa (Ivan 20/12/2026: «predisponi tutto, poi in base all'hardware si vedrà»)
+
+Tutto sta in `apps/fotocameracore/src/formati.rs`; ciò che l'hardware non sa scrivere non compare (`Capacita`), e cambiare una cosa
+aggiusta le altre (`Impostazioni::aggiusta`: prima il contenitore, poi i codec, poi le misure).
+
+| Scelta | Valori |
+|---|---|
+| Contenitore | MP4, MOV, MXF, MKV, HKV (il nostro) |
+| Codec video | H.264, H.265, ProRes LT/422/HQ/4444, DNxHR HQ, **AV1**, **APV**, **FFV1**, HKV |
+| Profondità | 8, 10, 12 bit secondo il codec |
+| Risoluzione | 1280×720, 1920×1080, 3840×2160, 4096×2160 |
+| Fotogrammi del progetto | 24, 25, 30, 50, 60 |
+| Rallentatore | ripresa a 100, 120, 200, 240 fps riprodotta al ritmo del progetto (×4, ×8…) |
+| Codec audio | WAV (PCM), AAC, MP3, FLAC, Opus; copia WAV a parte facoltativa |
+| Bit audio (solo PCM) | 16, 24, 32 a virgola mobile |
+| Campionamento | 44,1, 48, 96, 192 kHz (MP3 fino a 48, Opus solo 48) |
+
+Chi porta cosa: MP4 = H.264, H.265, AV1, APV con AAC, MP3, Opus, FLAC; MOV = H.264, H.265, ProRes, DNxHR con PCM o AAC; MXF = H.264,
+DNxHR, ProRes, FFV1 con PCM; MKV = H.264, H.265, AV1, APV, FFV1 con tutto l'audio.
+
+**Aperti e avanzati:** **AV1** (consegna, senza diritti, il più efficiente), **APV** (Samsung, aperto: il «ProRes libero» per il montaggio,
+10-12 bit intra), **FFV1** (senza perdite, per l'archivio, standard IETF). Per il RAW in video, più avanti, CinemaDNG (specifica aperta).
+ProRes e DNxHR sono chiusi ma documentati: si scrivono solo dove l'hardware o una licenza lo permettono.
+
+**Stato vero:** il programma oggi scrive da solo solo WAV (`wav.rs`, 16/24/32 bit) e HKV; H.264/H.265/AV1 arrivano dai codificatori
+dell'hardware (telefoni, GPU) attraverso i driver, gli altri sono pronti nelle scelte. Nella scrivania (`desk/src/apps/camera.rs`)
+il sensore è finto: foto e video diventano file in Immagini › Fotocamera e Foto li vede subito. Stima dello spazio: `bitrate`, `minuti`.
+
 ## 8. Cosa farei, in ordine
 
 1. `camera/` con `Sensore` e il sensore finto; `apps/fotocameracore` con Foto/Video/Pro/timer/raffica; involucro nella scrivania e nel telefono, prove in QEMU.
