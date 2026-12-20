@@ -116,6 +116,8 @@ consegna a Messaggi (`messaggi_dati::share`), che la spedisce **a pezzi cifrati 
 chiede di aprirla e poi parte). Chi riceve la trova in Foto, con l'EXIF dello scatto ridotto a quel che resta nel JPEG. Solo Trama, solo
 persone (niente SMS né gruppi).
 
+**Foto dal disco.** Dopo l'accesso il kernel legge `Pictures` della casa cifrata (`kfs::photo_files`: JPEG, PNG, WebP, ≤ 8 MB, 64 file) e `load_photos` le importa con `importa::import_photo` (EXIF compreso). Il kernel compila e si avvia in QEMU (`test-qemu.sh` ok); la lettura di una foto vera dal disco non è provata di punta in punta (nessuna immagine nel disco di prova).
+
 Prima mano:
 
 Nella Foto di sistema (`desk/src/apps/photos.rs` + nuovo `fotocat.rs`), tutta la logica in interi e sui dati già noti:
