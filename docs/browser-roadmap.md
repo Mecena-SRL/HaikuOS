@@ -29,6 +29,8 @@ I test sono scritti a mano prendendo i casi dalle specifiche (RFC 3986/5869/1951
 html5lib-tests, Selectors 3/4). **Non** girano ancora le suite ufficiali (html5lib-tests, WPT):
 
 **Blocco di pubblicità e traccianti** (`web/src/adblock.rs`): regole in stile EasyList (host `||`, `*`, `^`, `@@`, tipo, `third-party`, `domain=`, filtri estetici `##`), indice per host e per parola, elenco di base in `adblock_default.txt`; `Browser` lo applica prima di ogni richiesta di fogli e immagini e inietta il CSS estetico. Non supportate: regex, `redirect`, `csp`, `removeparam`, `+js()`. Mancano: caricare EasyList da disco/rete, contatore nella UI, blocco degli script (arriva col JS).
+
+**Interprete JavaScript** (`web/src/js/`: `lex`, `parse`, `mod` = valutatore, `builtins`): ES2015 senza classi, generatori, async/Promise, regex, Date, Map/Set; funzioni, chiusure, `let/const` per giro, destrutturazione, spread, template, `try/catch/finally`, prototipi, `new`, `bind/call/apply`, Array/String/Number/Object/Math/JSON/console/timer. Tetti di passi (5 M) e di profondità (80). Collegato al DOM (`web/src/js/dom.rs`: `document`, `window`, elementi, `classList`, `style`, `innerHTML`, eventi con risalita, timer): `Browser` esegue gli `<script>` (anche esterni, passando dal blocco) e mostra la pagina modificata. Mancano: eventi dal clic della scrivania (l’interprete non sopravvive al ricaricamento), `fetch`/XHR, classi, Promise e `async`, regex, Date, Map/Set, test262.
 serve accesso di rete a quei repository o una copia nel repo.
 
 ## Cosa manca, per priorità

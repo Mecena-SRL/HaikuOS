@@ -21,6 +21,9 @@ impl Stream for Canned {
             ("sicuro.test", "/due") => (200, "text/html", format!("<title>Due</title>{}", "<p>riga</p>".repeat(60))),
             ("sicuro.test", "/vecchio") => (301, "text/html", String::new()),
             ("sicuro.test", "/ancore") => (200, "text/html", format!("<title>Ancore</title><p><a href=#fine>vai</a></p>{}<h2 id=fine>Fine</h2>{}", "<p>riga</p>".repeat(40), "<p>x</p>".repeat(20))),
+            ("script.test", "/") => (200, "text/html", "<title>S</title><p id=p>x</p><script src=/a.js></script><script src=https://ads.doubleclick.net/t.js></script><script>console.log('ciao'); document.title; document.getElementById('p').textContent = 'JS'</script>".into()),
+            ("script.test", "/a.js") => (200, "text/javascript", "var k = 41;".into()),
+            ("ads.doubleclick.net", _) => panic!("script pubblicitario: va bloccato"),
             ("chiaro.test", "/") => (200, "text/html; charset=windows-1252", "<title>Chiaro</title><p>caff\u{e8}</p>".into()),
             ("cdn.test", _) => panic!("contenuto misto: il foglio http non va scaricato"),
             _ => (404, "text/html", "<title>404</title>".into()),
@@ -188,4 +191,18 @@ fn fragment_links_scroll_to_anchor_without_network() {
     // Frammento inesistente: nessuno scorrimento.
     go(&mut b, &mut c, "https://sicuro.test/ancore#manca");
     assert_eq!(b.scroll(), 0.0);
+}
+
+#[test]
+fn script_eseguiti_e_pagina_aggiornata() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://script.test");
+    assert_eq!(b.console, ["ciao"]);
+    let e = b.tab().current().unwrap();
+    assert!(e.source.contains("<p id=\"p\">JS</p>"), "{}", e.source);
+    let mut b2 = Browser::new((480.0, 272.0));
+    b2.scripts = false;
+    go(&mut b2, &mut c, "https://script.test");
+    assert!(b2.tab().current().unwrap().source.contains("<p id=p>x</p>") || b2.tab().current().unwrap().source.contains("x</p>"));
 }

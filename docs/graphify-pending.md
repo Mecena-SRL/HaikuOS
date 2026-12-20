@@ -149,6 +149,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR messaggi allegati: `Messaggi::attach`/`inbox` (apps/messaggicore, pezzi cifrati da 4 KB), desk importa le foto ricevute in Immagini.
 - browser adblock: web/src/adblock.rs (regole EasyList, Browser::blocker); roadmap aggiornata
 - PR foto Manda a…: `importa::jpeg_of`, `messaggi_dati::share`, voce ☰ Manda a… (id 408) → Messaggi allega nella chat Trama aperta.
+- browser JS: web/src/js (interprete ad albero), prove web/tests/js.rs
 - PR foto dal disco: `kfs::photo_files` + `load_photos` (kernel x86) importano Pictures della casa con EXIF.
 - PR relay-client: `apps/messaggicore/src/relayc.rs` (`Client::{put,poll,recv}`), `Cassaforte::get_request`, `messaggi_dati::{set_relay,relay}`, `Messages::net` porta outbox al relay e ritira ogni 30 s, kernel legge `/Library/MessagesRelay`; prova desk `messaggi_relay_put_e_get`.
 - PR allegati nei gruppi: `attach` manda a ciascun membro.
@@ -156,3 +157,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR miniatura nella bolla: `Msg.att`, `att_key`, `Messaggi::have/slots` (la scrivania disegna l’immagine dove il cuore riserva il posto, senza nuovo comando).
 - PR foto a tasti: Tastierino: cifre non scrivono nella ricerca, OK nel visore = preferito; scena preview tastierino_foto.
 - PR volti tappa 1: `prisma::face` (cascata di Haar, face.bin), `importa::find_faces`, raccolta Persone, ☰ Cerca i volti (id 409).
+- browser JS+DOM: web/src/js/dom.rs, Browser::scripts/console
