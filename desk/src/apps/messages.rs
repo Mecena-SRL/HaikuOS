@@ -298,6 +298,11 @@ impl App for Messages {
         let now_s = cx.now_min as u64 * 60 + cx.time.sec as u64;
         let mut changed = self.c.tick(cx.now_min);
         crate::messaggi_dati::publish_sync(self.c.sync_min);
+        if crate::messaggi_dati::take_ghost_req() {
+            self.c.ghost = !self.c.ghost;
+            changed = true;
+        }
+        crate::messaggi_dati::publish_state(self.c.ghost, 1 + self.c.alts.len() as u32);
         // Password: un dispositivo appena collegato le riceve tutte, poi ogni cambio; quelle arrivate si fondono.
         if core::mem::take(&mut self.c.vault_want) {
             crate::password_dati::want_sync();
