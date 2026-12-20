@@ -1243,6 +1243,21 @@ fn messaggi_sms_dal_cuore_al_telefono() {
 }
 
 #[test]
+fn messaggi_trama_si_accende_col_seme_e_si_salva() {
+    use haiku_desk::messaggi_dati as d;
+    d::set_random([7; 32]);
+    let mut m = haiku_desk::apps::messages::Messages::new();
+    assert!(m.c.vault.is_some());
+    d::put(m.c.save());
+    let t = d::take_change().unwrap();
+    d::load(&t);
+    let m2 = haiku_desk::apps::messages::Messages::new();
+    assert_eq!(m2.c.vault.as_ref().unwrap().address(), m.c.vault.as_ref().unwrap().address());
+    d::load("");
+    let _ = &mut m;
+}
+
+#[test]
 fn server_panel_users_and_services() {
     use haiku_desk::apps::server::Server;
     let mut s = Server::new();

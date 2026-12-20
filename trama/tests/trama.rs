@@ -77,3 +77,16 @@ fn numero_di_sicurezza_uguale_da_entrambe_le_parti() {
     assert_ne!(safety_number(&a, &b), safety_number(&a, &c));
     assert!(safety_number(&a, &b).0.iter().all(|g| *g < 100_000));
 }
+
+#[test]
+fn stato_salvato_e_ripreso() {
+    let (mut a, mut b, ad) = pair();
+    let m1 = a.encrypt(&ad, b"uno").unwrap();
+    let m2 = a.encrypt(&ad, b"due").unwrap();
+    b.decrypt(s(6), &ad, &m2).unwrap(); // fuori ordine: «uno» resta fra i saltati
+    let mut b2 = Session::from_bytes(&b.to_bytes()).unwrap();
+    assert_eq!(b2.decrypt(s(7), &ad, &m1).unwrap(), b"uno");
+    let r = b2.encrypt(&ad, b"ok").unwrap();
+    assert_eq!(a.decrypt(s(8), &ad, &r).unwrap(), b"ok");
+    assert!(Session::from_bytes(&b.to_bytes()[1..]).is_none());
+}
