@@ -128,6 +128,14 @@ enum Drag {
 /// Altezza della striscia in fondo con la lineetta (docs/telefono.md §2).
 const LINEETTA: i32 = 20;
 
+/// Un passo del diario della scrivania, con quel che serve per tornare indietro.
+#[derive(Clone, Copy, Debug)]
+enum Passo {
+    Cestino(Id),
+    Nuovo(Id),
+    Scelte(Config, bool),
+}
+
 #[derive(Clone, Debug)]
 pub struct Notif {
     pub app: AppKind,
@@ -352,6 +360,8 @@ pub struct Desk {
     /// Carta quieta: avvisi «del resto» trattenuti fino al prossimo appuntamento (9, 16, 19), l'ora
     /// dell'ultimo appuntamento consegnato, e le raffiche per app (app, inizio, quanti).
     held: u32,
+    /// Diario della scrivania (Ctrl+Z senza fogli davanti): passi annullabili, l'ultimo in fondo.
+    diario: Vec<(Passo, &'static str)>,
     appt: u32,
     burst: Vec<(AppKind, u32, u8)>,
     /// Lente (Super+più/meno): ingrandimento dello schermo in quarti (4 = spenta), segue il puntatore.
@@ -536,6 +546,7 @@ impl Desk {
             clip: String::new(),
             tray: Vec::new(),
             held: 0,
+            diario: Vec::new(),
             appt: 0,
             burst: Vec::new(),
             lente: 4,
@@ -1289,6 +1300,31 @@ impl Desk {
         let t = alloc::format!("{} {}", self.held, if self.held == 1 { crate::lang::tr("avviso in attesa") } else { crate::lang::tr("avvisi in attesa") });
         self.held = 0;
         self.toasts.push((Notif { app: AppKind::Settings, title: t, body: crate::lang::tr("Avvisi e calendario · Super N").into(), at: self.now }, self.now));
+        self.scene_ok = false;
+    }
+
+    /// Scrive un passo nel diario della scrivania (al massimo 30).
+    fn segna(&mut self, p: Passo, label: &'static str) {
+        if self.diario.len() >= 30 {
+            self.diario.remove(0);
+        }
+        self.diario.push((p, label));
+    }
+
+    /// Ctrl+Z sulla scrivania: torna indietro di un passo del diario e lo dice con un biglietto.
+    pub fn annulla_diario(&mut self) {
+        let Some((p, l)) = self.diario.pop() else { return };
+        match p {
+            Passo::Cestino(f) if self.fs.exists(f) => self.fs.restore(f),
+            Passo::Nuovo(f) if self.fs.exists(f) => self.fs.trash_it(f),
+            Passo::Scelte(c, q) => {
+                (self.cfg, self.focus_mode) = (c, q);
+                self.restyle();
+            }
+            _ => {}
+        }
+        let t = format!("{} «{}»", crate::lang::tr("Annullato"), crate::lang::tr(l));
+        self.toasts.push((Notif { app: AppKind::Settings, title: t, body: String::new(), at: self.now }, self.now));
         self.scene_ok = false;
     }
 
@@ -2843,6 +2879,7 @@ impl Desk {
                 let to = match items.iter().find(|(_, r)| r.inset(-6).contains(x, y)).map(|t| t.0) {
                     Some(DockItem::Trash) => {
                         self.fs.trash_it(id);
+                        self.segna(Passo::Cestino(id), "Sposta nel Cestino");
                         self.desk_sel = None;
                         None
                     }
@@ -2910,7 +2947,7 @@ impl Desk {
             return v.map(|v| (v, x, y, Some(id), false));
         }
         // Scrivania (q050: ancorato al puntatore con offset).
-        let v = vec![
+        let mut v = vec![
             MenuItem::new("Nuova cartella", "", 920).sym(Sym::Folder),
             MenuItem::sep(),
             MenuItem::new("Cambia sfondo…", "", 921).sym(Sym::Photo),
@@ -2919,6 +2956,9 @@ impl Desk {
             MenuItem::sep(),
             MenuItem::new("Informazioni su HaikuOS", "", 924).sym(Sym::Info),
         ];
+        if let Some(&(_, l)) = self.diario.last() {
+            v.insert(0, MenuItem::new(&format!("{} «{}»", crate::lang::tr("Annulla"), crate::lang::tr(l)), "Ctrl Z", 925).sym(Sym::Undo));
+        }
         Some((v, x, y, None, false))
     }
 
@@ -3367,6 +3407,13 @@ impl Desk {
         } else if k == Key::Enter {
             if let Some(f) = self.desk_sel {
                 self.open_file(f);
+            }
+        } else if k == Key::Char('z') && m.ctrl && !m.alt && !m.sup {
+            return self.annulla_diario();
+        } else if k == Key::Delete && self.overlay == Overlay::None {
+            if let Some(f) = self.desk_sel.take() {
+                self.fs.trash_it(f);
+                self.segna(Passo::Cestino(f), "Sposta nel Cestino");
             }
         }
         if k == Key::Esc {
@@ -3851,10 +3898,12 @@ impl Desk {
                 let d = self.fs.desktop;
                 let now = crate::fs::mins_of(self.time.day, self.time.month - 1, self.time.year, self.time.hour, self.time.min);
                 let f = self.fs.mkdir(d, "Cartella senza titolo", now);
+                self.segna(Passo::Nuovo(f), "Nuova cartella");
                 self.desk_sel = Some(f);
             }
             922 => self.show_overlay(Overlay::Mission),
             923 => {}
+            925 => self.annulla_diario(),
             930 => self.show_overlay(Overlay::Control),
             931 => self.show_overlay(Overlay::Notifications),
             932 => self.tray_menu(),
@@ -3863,6 +3912,7 @@ impl Desk {
             }
             938 => self.keys_sheet(),
             934 => {
+                self.segna(Passo::Scelte(self.cfg, self.focus_mode), "Contrasto alto");
                 self.cfg.contrasto = !self.cfg.contrasto;
                 self.restyle();
             }
@@ -4592,9 +4642,13 @@ impl Desk {
                         self.bt = false;
                     }
                 }
-                4 => self.focus_mode = !self.focus_mode,
+                4 => {
+                    self.segna(Passo::Scelte(self.cfg, self.focus_mode), "Silenzio");
+                    self.focus_mode = !self.focus_mode;
+                }
                 6 => self.menu_action(934),
                 5 => {
+                    self.segna(Passo::Scelte(self.cfg, self.focus_mode), "Luce di sera");
                     self.cfg.mode = if self.th.dark { crate::config::Mode::Light } else { crate::config::Mode::Dark };
                     self.restyle();
                 }

@@ -106,6 +106,7 @@ const EN: &[(&str, &str)] = &[
     ("Angolo attivo in alto a sinistra", "Hot corner top left"),
     ("Angolo piegato", "Folded corner"),
     ("Annulla", "Cancel"),
+    ("Annullato", "Undone"),
     ("Anteprima", "Preview"),
     ("Anteprima rapida", "Quick Look"),
     ("Anteprime", "Previews"),
