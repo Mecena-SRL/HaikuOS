@@ -200,7 +200,7 @@ impl Desk {
         let (mut x, mut paper) = (f.x, None);
         for (k, &t) in tabs.iter().enumerate() {
             let title = self.wins[t].app.title(&self.fs);
-            let tw = p.text_w_ex(ts, &title, Face::Title, Weight::Regular).min(per);
+            let tw = p.text_w_ex(ts, &title, Face::Ui, Weight::Bold).min(per);
             let r = Rect::new(x, f.y, lead(k) + gk + 22 + tw, hh);
             let g = Rect::new(x + lead(k), f.y + hh / 4, gk, gk);
             if t == i {

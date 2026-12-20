@@ -126,5 +126,13 @@ sarà un processo isolato con la chiave nella casa cifrata dell'utente.
 (voce Wi-Fi, cronologia se cambia); la volta dopo basta Invio. L'app aperta fonde i salvataggi degli altri
 (`password_dati::generation`).
 
-Prossimi: riempimento nel Browser; passkey (WebAuthn, CTAP2 per le chiavette USB);
+**Browser (20/12/2026)**: su una pagina con un campo password di un sito salvato (stesso sito o suo
+sottodominio, `check::same_site`) una riga sotto la barra offre «Copia utente», «Copia password» e
+«Copia codice» (il codice dell'ora); gli appunti con password o codice si svuotano dopo 90 s. Su un
+sito che imita uno salvato (`check::lookalike`: lettere scambiate, una lettera in più o in meno,
+punycode) la riga diventa corallo, «questo sito non è …», e non offre nulla. Il motore web non sa
+ancora scrivere nei campi dei moduli: quando saprà, «Copia» diventa «Riempi» (decisione di Ivan:
+riempie da sola a casa aperta). Anteprima: `preview … browser_password`.
+
+Prossimi: passkey (WebAuthn, CTAP2 per le chiavette USB);
 accoppiamento e sincronizzazione su Trama; condivisione; processo isolato.
