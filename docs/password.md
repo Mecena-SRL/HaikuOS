@@ -175,5 +175,13 @@ cassaforte di sistema (`/Library/Passwords*`) resta solo per chi non ha password
 nella casa al primo accesso e i file di sistema si tolgono. Cambio utente: l'app sostituisce le voci,
 non le mescola. Prova QEMU: `test-accounts.sh` vede «cassaforte nella casa cifrata» al primo accesso.
 
-Prossimi: collegare le passkey al Browser (WebAuthn, CTAP2 per le chiavette USB);
+**Passkey nel Browser (20/12/2026)**: l'interprete JS ha `navigator.credentials.create/get`
+(`web/src/js/webauthn.rs`), solo su https o localhost e solo per il sito della pagina o un suo dominio
+padre. Il motore chiede a un fornitore (`set_provider`); sulla scrivania è Password
+(`password_dati::webauthn`): crea e salva la passkey, o firma con quella del sito, da sola a casa
+aperta. Le risposte sono nel formato `toJSON()` (base64url). Limite del motore oggi: gli script girano
+una volta al caricamento e non c'è `fetch` né invio dei moduli, quindi la risposta non arriva ancora al
+sito; quando il Browser li avrà, l'accesso con passkey funziona senza altro lavoro qui.
+
+Prossimi: processo isolato (filone di sistema sulle app isolate) (WebAuthn, CTAP2 per le chiavette USB);
 accoppiamento e sincronizzazione su Trama; condivisione; processo isolato.

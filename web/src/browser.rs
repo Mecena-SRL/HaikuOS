@@ -453,7 +453,7 @@ impl Browser {
                 let r = client.get(&link).ok()?;
                 (200..300).contains(&r.status).then(|| decode_text(&r.body, r.charset().as_deref()))
             };
-            let mut it = crate::js::dom::run_scripts(doc, &mut fetch);
+            let mut it = crate::js::dom::run_scripts_at(doc, &resp.url.origin(), &mut fetch);
             doc = core::mem::take(&mut it.doc);
             self.console = core::mem::take(&mut it.log);
             let mut out = String::new();

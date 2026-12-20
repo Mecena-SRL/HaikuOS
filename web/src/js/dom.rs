@@ -726,9 +726,16 @@ pub fn install(it: &mut Interp) {
 /// `fetch(url)` serve gli script esterni (None = non caricabile o bloccato).
 /// Restituisce il documento modificato, lo strumento ancora vivo e l'uscita di `console`.
 pub fn run_scripts(doc: Document, fetch: &mut dyn FnMut(&str) -> Option<String>) -> Interp {
+    run_scripts_at(doc, "", fetch)
+}
+
+/// Come `run_scripts`, per una pagina di questa origine (abilita `navigator.credentials` su https).
+pub fn run_scripts_at(doc: Document, origin: &str, fetch: &mut dyn FnMut(&str) -> Option<String>) -> Interp {
     let mut it = Interp::new();
     it.doc = doc;
+    it.origin = origin.into();
     install(&mut it);
+    super::webauthn::install(&mut it);
     let scripts: Vec<NodeId> = it.doc.find_all("script");
     for s in scripts {
         let (src, ty) = match it.doc.element(s) {

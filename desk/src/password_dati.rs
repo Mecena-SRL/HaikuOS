@@ -302,6 +302,27 @@ pub fn merge_shared(from: &str, me: &str, b: &[u8]) -> bool {
     true
 }
 
+/// Passkey per il Browser (`navigator.credentials`): accesso con la passkey del sito, creazione di una
+/// nuova salvata qui. A casa aperta lo fa da solo, come il riempimento (decisione di Ivan, §6).
+pub fn webauthn(a: &web::js::webauthn::Ask) -> Option<web::js::webauthn::Cred> {
+    use haiku_password::passkey;
+    let cd = passkey::client_data(a.create, a.challenge, a.origin);
+    if a.create {
+        let mut v = items()?;
+        let mut r = rng();
+        let it = passkey::create(a.rp_id, a.user, a.handle, 0, &mut r);
+        let att = passkey::register(&it)?;
+        let id = it.get(Field::CredId)?.to_vec();
+        v.push(it);
+        save(&v, &mut r);
+        return Some(web::js::webauthn::Cred { id, client_data: cd, auth: att, sig: Vec::new(), handle: Vec::new() });
+    }
+    let v = items()?;
+    let it = v.iter().filter(|i| i.kind == Kind::Passkey).find(|i| i.get(Field::Site) == Some(a.rp_id.as_bytes()))?;
+    let s = passkey::sign(it, cd.as_bytes())?;
+    Some(web::js::webauthn::Cred { id: s.cred, client_data: cd, auth: s.auth, sig: s.sig, handle: s.handle })
+}
+
 pub fn take_change() -> Option<Vec<u8>> {
     let s = store();
     core::mem::take(&mut s.dirty).then(|| s.file.clone())
@@ -368,6 +389,13 @@ mod tests {
         pack[1].when = 99;
         merge_shared("bob", "io", &vault::encode(&pack));
         assert_eq!(wifi_password("Ufficio").as_deref(), Some("pw"));
+        // Passkey dal Browser: si crea per il sito, poi l'accesso firma con quella.
+        use web::js::webauthn::Ask;
+        let ask = |create| Ask { create, rp_id: "github.com", origin: "https://github.com", challenge: b"sfida", user: "ivan", handle: b"u1" };
+        let c = webauthn(&ask(true)).unwrap();
+        assert!(c.auth.starts_with(b"\xa3\x63fmt"));
+        let g = webauthn(&ask(false)).unwrap();
+        assert_eq!((g.id, g.handle, g.auth.len()), (c.id, b"u1".to_vec(), 37));
+        assert!(g.client_data.contains("webauthn.get"));
     }
 }
-

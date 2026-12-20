@@ -301,6 +301,7 @@ impl Default for Web {
 
 impl Web {
     pub fn new() -> Web {
+        web::js::webauthn::set_provider(crate::password_dati::webauthn);
         let mut b = Browser::new((720.0, 520.0));
         b.search_template = Some(SEARCH.into());
         let mut w = Web {
