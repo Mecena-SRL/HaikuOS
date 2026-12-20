@@ -194,7 +194,7 @@ impl Desk {
         let room = (end - f.x - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
         // Con la barra dell'app nell'intestazione le linguette restano strette.
         let own = self.wins[i].app.head_tool();
-        let per = if own { (room / 3 / tabs.len() as i32).min(200) } else if tabs.len() == 1 { room.min(f.w * 45 / 100) } else { room / tabs.len() as i32 };
+        let per = if own { ((room - 420).max(room / 3) / tabs.len() as i32).min(200) } else if tabs.len() == 1 { room.min(f.w * 45 / 100) } else { room / tabs.len() as i32 };
         let mut hits = Vec::new();
         let (mut x, mut paper) = (f.x, None);
         for (k, &t) in tabs.iter().enumerate() {

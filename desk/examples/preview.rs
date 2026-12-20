@@ -71,14 +71,17 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
             Ok(n)
         }
     }
-    const LOGIN: &str = "<html><head><title>Accedi</title></head><body><h1>Accedi</h1><p>Nome utente</p><input type=\"text\"><p>Password</p><input type=\"password\"><p><button>Entra</button></p></body></html>";
-    let body = match host {
-        "carta.haikuos.org" => include_str!("carta.html"),
-        "accesso.poste.it" | "p0ste.it" => LOGIN,
-        _ => return Err(web::http::HttpError::Transport("rete finta".into())),
+    // Altri siti noti: una pagina di prova col loro nome, per vedere più schede.
+    let other = [("it.wikipedia.org", "Game Boy Advance - Wikipedia"), ("www.rust-lang.org", "Rust Programming Language"), ("www.openstreetmap.org", "OpenStreetMap")];
+    let login = "<html><head><title>Accedi</title></head><body><h1>Accedi</h1><p>Nome utente</p><input type=\"text\"><p>Password</p><input type=\"password\"><p><button>Entra</button></p></body></html>";
+    let body = match other.iter().find(|o| o.0 == host) {
+        Some((_, t)) => format!("<title>{t}</title><h1>{t}</h1><p>Pagina di prova della rete finta.</p>"),
+        None if host == "carta.haikuos.org" => include_str!("carta.html").into(),
+        None if host == "accesso.poste.it" || host == "p0ste.it" => login.into(),
+        None => return Err(web::http::HttpError::Transport("rete finta".into())),
     };
     let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-    Ok(Box::new(Reply((head + body).into_bytes(), 0)))
+    Ok(Box::new(Reply((head + &body).into_bytes(), 0)))
 }
 
 fn type_in(d: &mut Desk, text: &str) {
@@ -345,6 +348,18 @@ fn main() {
         d.key(Key::Esc, Mods::NONE);
         d.key(Key::Char('h'), ctrl);
         shot(&mut d, &dir, "browser_cronologia");
+        // Più schede nello stesso foglio: Ctrl+T e un indirizzo, tre volte.
+        d.key(Key::Left, Mods { alt: true, ..Mods::NONE });
+        for u in ["it.wikipedia.org", "www.rust-lang.org", "www.openstreetmap.org"] {
+            d.key(Key::Char('t'), ctrl);
+            d.settle();
+            type_in(&mut d, u);
+            d.key(Key::Enter, Mods::NONE);
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+            d.settle();
+        }
+        shot(&mut d, &dir, "browser_schede");
     }
     if want("contatti_app") {
         // Contatti con gruppi e doppioni nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640 DIR contatti_app`

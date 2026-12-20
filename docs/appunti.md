@@ -1,0 +1,127 @@
+# Appunti: il quaderno Markdown di HaikuOS
+
+Proposta (20/12/2026, Ivan: «visivamente lo vorrei magnifico, prendere il meglio di Notion, Obsidian e tutti
+i programmi che ci sono; ho in mente anche una sorta di editor di software/database/gestionale»). Tavole in
+`design/screens/appunti/`. Il cuore Markdown è già scritto (`md/`, §8); l'app vera parte dopo.
+
+## 1. Com'è adesso
+
+Non c'è un'app di appunti. Ci sono pezzi sparsi: **Testo** (`apps/testocore`, come Kate) colora i titoli
+Markdown ma non li disegna; **Biblioteca** (`suite/src/biblioteca/doc.rs`) legge Markdown per i libri, senza
+posizioni nel sorgente (non si può scrivere sopra); **Anteprima** fa i titoli `#` a mano (`desk/src/apps/pagine.rs`);
+**Documenti** (`cartacore`) ha il suo formato `.hdoc`; **Griglia** fa le formule. Kintsugi dà versioni e
+cifratura, Trama la condivisione cifrata.
+
+## 2. Come sono gli altri
+
+| | Cosa fa meglio di tutti | Cosa non prendo |
+|---|---|---|
+| **Notion** | Database con viste (tabella, lavagna, calendario, galleria), relazioni, modelli, `/` per inserire | Tutto sul loro server, lento, file non tuoi |
+| **Obsidian** | File `.md` tuoi in una cartella, `[[collegamenti]]`, backlink, grafo, *Bases* (viste sulle proprietà), Canvas | Aspetto da programmatore, mille plugin per fare le cose base |
+| **Bear** | La più bella: tipografia, temi, `#etichette/annidate` al posto delle cartelle | Solo Apple, poca struttura |
+| **Craft** | Pagine come documenti curati, blocchi-scheda, condivisione a pagina web | Formato chiuso |
+| **Logseq** | Diario del giorno come porta d'ingresso, blocchi, task e query | Tutto è una lista puntata, si perde il documento |
+| **Typora** | Scrittura viva vera: scrivi Markdown, vedi subito il risultato, niente due riquadri | Niente collegamenti né raccolta |
+| **iA Writer** | Modo Focus (frase o paragrafo acceso), macchina da scrivere, sintassi delle frasi | Solo scrittura |
+| **Apple Note** | Si apre e scrivi; liste di controllo, cartelle smart, scansione | Formato chiuso, poco Markdown |
+| **Capacities, Anytype, Tana** | Oggetti con tipo (Persona, Libro, Riunione) e campi propri; Anytype locale e cifrato | Concetti difficili, file non leggibili fuori |
+| **Heptabase, Canvas** | Lavagna infinita con le note come carte, per pensare | Lavagna separata dal testo |
+| Nicchia: **Zettlr, SilverBullet, Trilium, Standard Notes, Joplin** | Citazioni accademiche; query vive nel testo; nota cifrata una per una; tutto in un file | Aspetto, peso |
+
+## 3. Come la farei io
+
+**In una riga: file Markdown tuoi, scritti come in Typora, collegati come in Obsidian, ordinati come in Notion,
+belli come Bear.**
+
+1. **I file restano file.** Una nota = un `.md` normale in una cartella di Kintsugi (predefinita `Documents/Appunti`).
+   Si apre con qualsiasi programma, si copia su una chiavetta, sopravvive all'app. Niente database nascosto:
+   l'indice (collegamenti, etichette, parole) si ricostruisce dai file e si tiene in cache.
+2. **Scrittura viva.** Si vede la pagina formattata; il blocco sotto il cursore mostra i suoi segni (`**`, `#`)
+   in grigio chiaro, gli altri no. Il cuore sa dove sta ogni blocco nel sorgente (`Block::at`), quindi si ridisegna
+   solo il blocco che cambia. `Ctrl+/` mostra tutto il sorgente per chi lo vuole.
+3. **`/` e `[[`.** `/` apre la lista dei blocchi (titolo, task, tabella, codice, formula, riquadro, vista, disegno);
+   `[[` cerca tra le note e crea quella che non c'è. Sotto ogni nota: «Collegata da» (backlink) e le citazioni
+   senza collegamento («Menzionata in»).
+4. **Etichette e cartelle insieme.** Cartelle per chi le vuole, `#etichette/annidate` come Bear per chi no;
+   nella barra laterale tutte e due.
+5. **Il Diario come porta.** Ogni giorno una nota `Diario/2026-12-20` già pronta (Logseq, Apple Note: si apre e
+   scrivi); i task non fatti si vedono in cima finché li fai.
+6. **Proprietà in testata, viste sopra le note.** Le proprietà sono la testata YAML che usano Obsidian e tutti:
+   `stato: in corso`, `scadenza: 2027-01-15`. In alto si vedono come un biglietto di campi (non come codice).
+   Un blocco *vista* mostra le note che rispondono a un filtro come **tabella, lavagna, calendario, lista o
+   galleria**; spostare una carta sulla lavagna cambia la proprietà nel file. È la *Base* di Obsidian e il
+   database di Notion, ma i dati restano nei file.
+7. **Tipi leggeri.** Un modello (`Modelli/Persona.md`) dà i campi a una nota nuova: Persona, Riunione, Libro,
+   Progetto. È l'idea di Capacities e Anytype senza un formato loro.
+8. **Lavagna infinita.** Una tavola dove le note diventano carte, con frecce e gruppi (formato aperto
+   JSON Canvas, quello di Obsidian). Si apre anche dal grafo.
+9. **Grafo** delle note, con le etichette come colori; locale (la nota e i vicini) di base, intero a richiesta.
+10. **Scrivere bene.** Modo Focus (paragrafo acceso, il resto sfuma), macchina da scrivere (la riga resta al
+    centro), conteggio parole e tempo di lettura, colori del codice da Testo, formule `$…$`, diagrammi a testo
+    (Mermaid di base: flussi e sequenze).
+11. **Sicuro.** Versioni coi sigilli di Kintsugi (Ctrl+S = sigillo, come in Testo); una nota o una cartella si
+    può **chiudere a chiave** (cassaforte Kintsugi). Condividere una nota o una cartella = Trama, cifrata, anche
+    a più persone che scrivono insieme.
+12. **Dentro e fuori.** Esporta in PDF, HTML (già nel cuore), Documenti (`.hdoc`/`.docx`), Scena (un `---`
+    = una diapositiva). Importa Word (`office/`), Notion (cartella Markdown+CSV di Notion), Obsidian e Bear
+    (sono già `.md`), Apple Note (dall'export), Evernote (`.enex`).
+
+## 4. Il gestionale: fin dove arriva Appunti
+
+Detto onestamente: **Appunti può essere un piccolo gestionale personale, non un gestionale vero.**
+
+- **Dentro Appunti** (tutto sopra le proprietà dei file): viste tabella/lavagna/calendario, filtri, ordini e
+  gruppi, campi calcolati semplici (formule di Griglia: `prezzo * quantità`, giorni alla scadenza), relazioni
+  come `[[collegamenti]]` in una proprietà (`cliente: [[Rossi Srl]]`), modelli, conteggi. Va bene fino a qualche
+  migliaio di note: clienti, progetti, letture, idee, CRM di una persona.
+- **Fuori, in un'app a parte** (nome da scegliere, per ora «Gestionale»): tabelle con molte righe (decine di
+  migliaia), moduli per inserire i dati, campi obbligatori e controlli, permessi per persona, storico di ogni
+  cambio, automazioni («quando lo stato è Pagato manda la fattura»), stampa di documenti, collegamento a
+  programmi esterni (Fatture in Cloud, banca). Qui un file per riga diventa lento e fragile: serve un archivio
+  vero (un piccolo database dentro Kintsugi). Il motore delle viste (`md::vault::View`) si riusa, così le due
+  app si somigliano e una nota può mostrare una tabella del Gestionale.
+- **Griglia** resta il posto dei conti a celle.
+
+## 5. Una grammatica in ogni forma
+
+Frecce + Conferma + Indietro ovunque. **Scrivania**: tre colonne (barra laterale con Diario, cartelle,
+etichette, viste; elenco; la nota) che si riducono a una con `F9` (scrittura pulita). **Tablet**: due colonne,
+matita per la lavagna. **Telefono**: elenco → nota, la barra dei segni sopra la tastiera (`#`, `[[`, task,
+`/`); tieni premuto un task = spunta. **Tasti 240×320**: leggere, cercare, spuntare task, dettare un appunto
+veloce nel Diario. **GBA/PSP**: solo leggere e spuntare (il file è testo, sta anche lì).
+
+## 6. Aspetto
+
+Carta e luce 2ª edizione (`docs/manuale-design.md`): Inter per l'interfaccia, **Source Serif 4 per la nota
+quando si legge** (il «modo lettura» previsto dal manuale), JetBrains Mono per il codice. Pagina larga al
+massimo 70 caratteri, molto bianco, titoli decisi; le etichette sono pastiglie del colore dell'etichetta;
+i task sono cerchi che si riempiono di luce; i riquadri `> [!nota]` hanno il colore del tipo (luce = nota,
+ambra = attenzione, sigillo = pericolo, `bene` = consiglio). Di sera la carta quasi nera e la luce ciano.
+Ogni disegno da cache: si ridisegna solo il blocco toccato.
+
+## 7. Scelte per Ivan
+
+1. **Il gestionale** (§4): app a parte che condivide il motore delle viste, oppure tutto dentro Appunti come Notion?
+   Io: **app a parte**, Appunti fa le «basi leggere».
+2. **Nome**: «Appunti» (chiaro) o altro («Quaderno», «Taccuino»)? Io: **Appunti**.
+
+Decisi da me (tecnici): file `.md` puri con testata YAML (leggibili da Obsidian, Bear, Typora); viste scritte in
+un blocco ` ```view ` come le Bases; lavagna in JSON Canvas.
+
+## 8. Stato del programma (20/12/2026)
+
+`md/` (`haiku-md`, no_std + alloc, senza dipendenze, ~1150 righe con le prove, 6 prove incluso un giro a caso
+contro i panici; compila per x86_64-unknown-none e aarch64-unknown-none):
+- `parse`: blocchi piatti con posizione nel sorgente (titoli anche sottolineati, paragrafi, elenchi annidati e
+  numerati, task, citazioni annidate, riquadri `> [!tipo]`, tabelle GFM con allineamenti, codice con lingua,
+  formule `$$`, righe); `block_at` per la scrittura viva; `toggle` spunta un task cambiando una lettera.
+- `inline`: grassetto, corsivo, barrato, evidenziato, codice, formula, collegamenti (anche nudi e `<…>`),
+  immagini, `[[nota|alias]]`, `![[incorporata]]`, `#etichetta/annidata`, escape; i segni senza chiusura
+  restano lettere (`2 * 3`, `snake_case`, `5$`).
+- `props`: testata YAML semplice (testo, numeri, sì/no, date, liste), `set` per l'editor di proprietà.
+- `vault`: raccolta di note, `resolve` (percorso, nome, alias), backlink, archi del grafo, collegamenti
+  mancanti, etichette con i genitori, ricerca; `View` (from/where/sort/group/show/as) per tabella e lavagna.
+- `html`: nota → HTML per esportare, per il Browser e per Anteprima.
+
+Prossimi: app nella scrivania sopra `md` (scrittura viva, barra laterale, `/`, `[[`); Anteprima e Biblioteca
+passano a `md`; lavagna, grafo, Focus; formule nelle viste (da Griglia); cifratura per nota e Trama.
