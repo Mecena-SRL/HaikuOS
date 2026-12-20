@@ -195,3 +195,6 @@ Tavole «verifica» e «chiave cambiata» rifatte nel nuovo stile (2ª edizione)
 ### 11.x Relay che ricorda e Fantasma anche in ritiro (20/12)
 - Il relay salva le cassette (`Relay::to_bytes/load`, `/Library/MessagesRelayData`, ogni 60 s se cambiate, max 4 MB) e frena il traffico per indirizzo sorgente (240 datagrammi/minuto).
 - Con Fantasma acceso anche il ritiro (`G`/`H`) e le scritture di gruppo passano da 3 nodi: ogni nodo ricorda per 60 s da chi ha ricevuto la cella (`fantasma::Node`, segnaposto di 8 byte) e la risposta del relay torna per la stessa strada (`'r'`+segnaposto+datagramma). `examples/nodo.rs` aggiunge un ritardo casuale 0–1,5 s a ogni passaggio.
+
+### 11.z Carte e adesivi dal menu (20/12)
+Menu «Carte e adesivi»: tre carte (luogo, evento, auguri) preparano il campo con `/tipo ` e basta scrivere «titolo | dettaglio»; otto adesivi (`STICKERS`) partono con un tocco e si disegnano come tessere piene di colore, senza bolla.

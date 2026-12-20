@@ -742,3 +742,21 @@ fn gruppo_grande_con_cassetta_di_gruppo() {
     assert_eq!(again.big[0].chains.len(), 8);
     assert!(again.big[0].since >= 1);
 }
+
+#[test]
+fn carte_e_adesivi_dal_menu() {
+    let mut m = person(1);
+    let b = person(2);
+    assert!(m.accept_invite(&b.invite().unwrap(), "Bea"));
+    m.sel = m.chats.last().map(|c| c.id);
+    m.menu(81);
+    assert_eq!(m.compose, "/evento ");
+    type_(&mut m, "Cena | venerdì 20");
+    m.key(13);
+    assert_eq!(super::card(&m.chats.last().unwrap().msgs.last().unwrap().text), Some(("evento", "Cena", "venerdì 20")));
+    m.menu(84);
+    let t = m.chats.last().unwrap().msgs.last().unwrap().text.clone();
+    assert_eq!(super::card(&t), Some(("adesivo", "Bravo", "")));
+    assert!(m.compose.is_empty());
+    assert!(!paint(&mut m).is_empty());
+}

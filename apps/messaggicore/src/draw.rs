@@ -261,7 +261,9 @@ impl Messaggi {
             i -= 1;
             let m = &c.msgs[i];
             let cd = crate::card(&m.text);
+            let stk = cd.and_then(|(k, t, _)| if k == "adesivo" { crate::STICKERS.iter().position(|s| *s == t) } else { None });
             let lines = match cd {
+                Some((_, t, _)) if stk.is_some() => vec![String::new(), t.to_uppercase(), String::new()],
                 Some((k, t, d)) => {
                     let w = ((maxw - 2 * pad) / cw) as usize;
                     let mut v = vec![k.to_uppercase()];
@@ -295,6 +297,10 @@ impl Messaggi {
                 (Kind::Contorno, true) => (None, Some(ACCENT), TEXT),
                 (Kind::Contorno, false) => (None, Some(SEP), TEXT),
             };
+            let (fill, border, ink) = match stk {
+                Some(i) => (Some(TINT[i % 4].0), None, TINT[i % 4].1),
+                None => (fill, border, ink),
+            };
             let rad = match st.kind {
                 Kind::Classica => 9,
                 Kind::Carta => 3,
@@ -319,7 +325,7 @@ impl Messaggi {
             if thumb {
                 slots.push((m.att, [bx + pad, by + pad - 2, iw, ih]));
             }
-            if let Some((k, _, _)) = cd {
+            if let Some((k, _, _)) = cd.filter(|_| stk.is_none()) {
                 // Carta: una striscia colorata per tipo e il tipo in testa.
                 let c = match k {
                     "luogo" => GREEN,
@@ -330,7 +336,7 @@ impl Messaggi {
                 rect(o, [bx + inner, by + inner, 5, bh - 2 * inner], 1, c);
             }
             for (k, l) in lines.iter().enumerate() {
-                let (ink, x0) = if cd.is_some() { (if k == 0 { TEXT3 } else { ink }, bx + pad + 4) } else { (ink, bx + pad) };
+                let (ink, x0) = if stk.is_some() { (ink, bx + pad) } else if cd.is_some() { (if k == 0 { TEXT3 } else { ink }, bx + pad + 4) } else { (ink, bx + pad) };
                 label(o, x0, by + pad - 2 + if thumb { ih + 4 } else { 0 } + k as i32 * lh, bw, 0, ink, 4, l);
             }
             let ts = when(self.now, m.t);
@@ -371,6 +377,13 @@ impl Messaggi {
         item(o, 8, none, "", "Messaggi che spariscono");
         o.push(3);
         item(o, 4, none, "Canc", "Elimina");
+        menu(o, "Carte e adesivi");
+        for (i, k) in CARDS[..3].iter().enumerate() {
+            item(o, 80 + i as u16, none, "", &format!("Carta: {k}"));
+        }
+        for (i, s) in crate::STICKERS.iter().enumerate() {
+            item(o, 84 + i as u16, none, "", &format!("Adesivo: {s}"));
+        }
         menu(o, "Bolle");
         for (i, (_, name)) in KINDS.iter().enumerate() {
             item(o, 40 + i as u16, none, "", name);

@@ -194,3 +194,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-20 Passkey nel Browser: `web/src/js/webauthn.rs` (`navigator.credentials`, `set_provider`, `run_scripts_at` con origine), fornitore `password_dati::webauthn`; prove `web/tests/js_webauthn.rs`.
 - 20/12 Relay persistente + freno per indirizzo + ritiro G/H dai nodi Fantasma con ritardi (trama::fantasma::Node, desk Messages::to_relay).
 - 2026-12-20 web: pagina viva (Tab.js, data-hk, activate/type_text/submit_focus, moduli GET/POST)
+- 20/12 Messaggi: menu Carte e adesivi (ids 80-91, STICKERS, draw.rs tessera adesivo).
