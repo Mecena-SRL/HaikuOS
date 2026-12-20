@@ -223,3 +223,34 @@ fn realistic_page_does_not_panic_and_fits() {
         assert!(p.width <= vp.0 + 1.0, "pagina più larga della finestra a {vp:?}: {}", p.width);
     }
 }
+
+#[test]
+fn pseudo_elementi_before_e_after_con_content() {
+    let p = page(
+        "<style>a::before{content:'[';color:#f00}a::after{content:' ' attr(href) ']'}\
+         p::after{content:none}b:before{content:\"*\"}</style>\
+         <p><a href='/x'>link</a></p><p><b>t</b></p>",
+        (480.0, 272.0),
+    );
+    let all: String = texts(&p).iter().map(|(t, _, _)| t.as_str()).collect::<Vec<_>>().join("|");
+    assert!(all.contains('['), "{all}");
+    assert!(all.contains("/x"), "{all}");
+    assert!(all.contains('*'), "{all}");
+    let (i0, i1) = (all.find('[').unwrap(), all.find("link").unwrap());
+    assert!(i0 < i1, "::before deve stare prima del testo: {all}");
+    // `content: none` non genera niente e il colore del ::before è quello della sua regola
+    assert!(!all.contains("none"));
+    let red = p.items.iter().any(|i| matches!(i, Item::Text { text, color, .. } if text.contains('[') && *color == RED));
+    assert!(red);
+}
+
+#[test]
+fn pseudo_non_altera_i_selettori_dei_fratelli() {
+    let p = page(
+        "<style>li:first-child{color:#f00}li::before{content:'- '}</style><ul><li>uno</li><li>due</li></ul>",
+        (480.0, 272.0),
+    );
+    let t = texts(&p);
+    assert!(t.iter().any(|(s, _, _)| s.trim() == "-"), "{t:?}");
+    assert!(p.items.iter().any(|i| matches!(i, Item::Text { text, color, .. } if text.contains("uno") && *color == RED)));
+}
