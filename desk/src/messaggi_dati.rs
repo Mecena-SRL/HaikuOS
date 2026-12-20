@@ -15,11 +15,19 @@ struct Store {
     inbox: Vec<Vec<u8>>,
     /// La mia cassetta, da ritirare dal relay.
     mailbox: Option<[u8; 32]>,
+    /// Datagrammi UDP del tunnel diretto: da mandare e arrivati, con l'indirizzo dell'altro.
+    net_out: Vec<Dgram>,
+    net_in: Vec<Dgram>,
     /// File che un'altra app vuole mandare (nome, byte): Messaggi lo prende e lo spedisce nella chat aperta.
     share: Option<(String, Vec<u8>)>,
+    /// Indirizzo del relay (a.b.c.d:porta), se c'è.
+    relay: Option<([u8; 4], u16)>,
 }
 
-static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, share: None };
+/// (indirizzo IPv4, porta, dati)
+pub type Dgram = ([u8; 4], u16, Vec<u8>);
+
+static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new(), share: None, relay: None };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -90,6 +98,41 @@ pub fn mailbox_of(addr: &str) -> Option<[u8; 32]> {
     haiku_messaggi::cifra::unhex(addr)?.try_into().ok()
 }
 
+/// Datagrammi del tunnel diretto: Messaggi li mette in uscita, il kernel li porta (UDP) e dà quelli arrivati.
+pub fn net_send(ip: [u8; 4], port: u16, d: Vec<u8>) {
+    store().net_out.push((ip, port, d));
+}
+
+pub fn take_net_out() -> Vec<Dgram> {
+    core::mem::take(&mut store().net_out)
+}
+
+pub fn net_recv(ip: [u8; 4], port: u16, d: Vec<u8>) {
+    let s = store();
+    if s.net_in.len() < 64 {
+        s.net_in.push((ip, port, d));
+    }
+}
+
+pub fn take_net_in() -> Vec<Dgram> {
+    core::mem::take(&mut store().net_in)
+}
+
+/// «a.b.c.d:porta» → indirizzo e porta.
+pub fn parse_endpoint(s: &str) -> Option<([u8; 4], u16)> {
+    let (ip, port) = s.rsplit_once(':')?;
+    let mut o = [0u8; 4];
+    let mut it = ip.split('.');
+    for b in &mut o {
+        *b = it.next()?.parse().ok()?;
+    }
+    it.next().is_none().then_some((o, port.parse().ok()?))
+}
+
+pub fn endpoint_text(ip: [u8; 4], port: u16) -> String {
+    alloc::format!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port)
+}
+
 /// Un'app chiede di mandare un file con Messaggi (ne tiene uno solo).
 pub fn share(name: String, data: Vec<u8>) {
     store().share = Some((name, data));
@@ -101,4 +144,13 @@ pub fn take_share() -> Option<(String, Vec<u8>)> {
 
 pub fn has_share() -> bool {
     store().share.is_some()
+}
+
+/// Relay da usare (il kernel lo legge dalla configurazione).
+pub fn set_relay(ip: [u8; 4], port: u16) {
+    store().relay = Some((ip, port));
+}
+
+pub fn relay() -> Option<([u8; 4], u16)> {
+    store().relay
 }

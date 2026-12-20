@@ -1371,6 +1371,94 @@ fn messaggi_trama_va_in_coda_per_il_relay() {
 }
 
 #[test]
+fn messaggi_tunnel_diretto_nella_finestra() {
+    use haiku_desk::messaggi_dati as d;
+    use haiku_messaggi::{cifra::Cassaforte, Messaggi, K_SYS};
+    let mut bob = Messaggi::new();
+    bob.vault = Some(Cassaforte::new([2; 32]));
+    bob.key(K_SYS | 800 << 12 | 500);
+    let mut m = haiku_desk::apps::messages::Messages::new();
+    m.c.vault = Some(Cassaforte::new([1; 32]));
+    m.c.key(K_SYS | 800 << 12 | 500);
+    // Primo incontro (dal relay, qui a mano): Alice scrive, Bob accetta.
+    assert!(m.c.accept_invite(&bob.invite().unwrap(), "Bob"));
+    let bb = bob.vault.as_ref().unwrap().address();
+    m.c.sel = m.c.chats.last().map(|c| c.id);
+    for ch in "primo".chars() {
+        m.send(ch as u32);
+    }
+    m.send(13);
+    let first = d::take_outbox().pop().unwrap();
+    assert_eq!(first.0, bob.vault.as_ref().unwrap().mailbox());
+    assert!(bob.receive_wire(&haiku_messaggi::cifra::hex(&first.1)));
+    bob.accept();
+    let ba = m.c.vault.as_ref().unwrap().address();
+    // Ora si conoscono gli indirizzi: dentro la finestra il messaggio va dal tunnel, non dal relay.
+    m.c.seen_at(&bb, "10.0.0.2:4650", 10);
+    for ch in "ciao diretto".chars() {
+        m.send(ch as u32);
+    }
+    m.send(13);
+    assert!(d::take_outbox().is_empty(), "niente relay: aspetta la finestra");
+    let w = m.c.next_window(&bb, 10_000).unwrap();
+    let t = w + 1;
+    m.net(t);
+    bob.go(&ba);
+    // Si scambiano i datagrammi finché ce ne sono.
+    for k in 0..6 {
+        let out = d::take_net_out();
+        for (_, _, dg) in out {
+            for s in bob.link_in(t * 1000 + k, &dg) {
+                d::net_recv([10, 0, 0, 2], 4650, s);
+            }
+        }
+        m.net(t);
+    }
+    let bc = bob.chats.iter().find(|c| c.peer == ba).unwrap();
+    assert_eq!(bc.msgs.last().unwrap().text, "ciao diretto");
+}
+
+#[test]
+fn messaggi_relay_put_e_get() {
+    use haiku_desk::messaggi_dati as d;
+    use haiku_messaggi::cifra::Cassaforte;
+    use haiku_messaggi::relayc::Relay;
+    let mut bob = haiku_desk::apps::messages::Messages::new();
+    bob.c.vault = Some(Cassaforte::new([2; 32]));
+    bob.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    let mut a = haiku_desk::apps::messages::Messages::new();
+    a.c.vault = Some(Cassaforte::new([1; 32]));
+    a.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    d::set_relay([10, 0, 0, 9], 4651);
+    let mut relay = Relay::default();
+    assert!(a.c.accept_invite(&bob.c.invite().unwrap(), "Bob"));
+    a.c.sel = a.c.chats.last().map(|c| c.id);
+    for ch in "dal relay".chars() {
+        a.send(ch as u32);
+    }
+    a.send(13);
+    let t = 1_000_000u64;
+    // Alice: busta in cassetta (il GET suo cade nel vuoto).
+    a.net(t);
+    for (_, _, dg) in d::take_net_out() {
+        relay.serve(1, (t / 60) as u32, &dg);
+    }
+    // Bob ritira.
+    bob.net(t);
+    for (_, _, dg) in d::take_net_out() {
+        for r in relay.serve(2, (t / 60) as u32, &dg) {
+            d::net_recv([10, 0, 0, 9], 4651, r);
+        }
+    }
+    bob.net(t);
+    let inbox = d::take_inbox();
+    assert_eq!(inbox.len(), 1);
+    assert!(bob.c.receive_wire(&haiku_messaggi::cifra::hex(&inbox[0])));
+    bob.c.accept();
+    assert!(bob.c.chats.iter().any(|c| c.msgs.last().is_some_and(|m| m.text == "dal relay")));
+}
+
+#[test]
 fn server_panel_users_and_services() {
     use haiku_desk::apps::server::Server;
     let mut s = Server::new();
@@ -2391,6 +2479,9 @@ fn foto_vera_con_exif() {
     let rows = fotocat::details(&fs, id, 100);
     assert!(rows.iter().any(|(k, v)| *k == "Fotocamera" && v.contains("Canon")));
     assert!(rows.iter().any(|(k, _)| *k == "Posizione"));
+    assert_eq!(fotocat::place_of(45_464_000, 9_190_000), Some("Milano"));
+    assert_eq!(fotocat::place_of(45_500_000, -9_260_000), None, "il Golfo di Biscaglia non è una città");
+    assert_eq!(fotocat::place_of(-33_900_000, 151_200_000), Some("Sydney"));
     assert_eq!(import_photo(&mut fs, dir, "x.jpg", b"non una foto", 0), Err(Refused::Format));
 }
 
@@ -2408,4 +2499,32 @@ fn manda_a_codifica_la_foto() {
         let info = prisma::probe::probe(&bytes).unwrap();
         assert_eq!(info.kind, prisma::probe::Kind::Image);
     }
+}
+
+#[test]
+fn foto_sul_telefono_a_tasti() {
+    use haiku_desk::apps::photos::Photos;
+    use haiku_desk::config::Ingressi;
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    let id = d.open(AppKind::Photos, None);
+    let ph = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Photos) };
+    let mut buf = vec![0u32; 240 * 320];
+    d.settle();
+    d.frame(&mut buf, 240);
+    let favs = |d: &Desk| d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. })).into_iter().filter(|&i| d.fs.node(i).fav).count();
+    let before = favs(&d);
+    d.key(Key::Char('5'), Mods::NONE); // le cifre non scrivono nella ricerca
+    d.settle();
+    d.frame(&mut buf, 240);
+    let first = d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. }))[0];
+    ph(&mut d).show(first);
+    d.settle();
+    d.frame(&mut buf, 240);
+    let f0 = d.fs.node(first).fav;
+    d.key(Key::Enter, Mods::NONE); // OK = preferito
+    assert_ne!(d.fs.node(first).fav, f0);
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.fs.node(first).fav, f0);
+    assert_eq!(favs(&d), before);
 }

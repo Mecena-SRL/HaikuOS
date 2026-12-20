@@ -98,10 +98,39 @@ pub fn matches(fs: &Fs, id: Id, q: &str, now: u32) -> bool {
     let (month, year) = (lower(MONTHS_LONG[m as usize]), format!("{}", y));
     let cats = cats_of(fs, id, now);
     let note = lower(&n.note);
-    let cam = fs.meta.get(&id).map_or(String::new(), |m| lower(&format!("{} {}", m.make, m.model)));
+    let cam = fs.meta.get(&id).map_or(String::new(), |m| lower(&format!("{} {} {}", m.make, m.model, m.gps.and_then(|(a, b)| place_of(a, b)).unwrap_or(""))));
     lower(q).split_whitespace().all(|t| {
         name.contains(t) || note.contains(t) || cam.contains(t) || month.starts_with(t) || year == t || (n.fav && t.len() >= 4 && ("preferit".starts_with(t) || t.starts_with("preferit"))) || cats.iter().any(|c| lower(c.name()).starts_with(t))
     })
+}
+
+/// Città note (latitudine, longitudine in gradi per mille): il luogo di una foto è la più vicina entro 60 km.
+const CITTA: [(&str, i32, i32); 40] = [
+    ("Roma", 41_900, 12_496), ("Milano", 45_464, 9_190), ("Napoli", 40_852, 14_268), ("Torino", 45_070, 7_687), ("Palermo", 38_116, 13_361),
+    ("Genova", 44_406, 8_946), ("Bologna", 44_494, 11_343), ("Firenze", 43_769, 11_256), ("Bari", 41_117, 16_872), ("Catania", 37_502, 15_087),
+    ("Venezia", 45_440, 12_316), ("Verona", 45_438, 10_992), ("Trieste", 45_650, 13_777), ("Cagliari", 39_223, 9_122), ("Pisa", 43_716, 10_402),
+    ("Perugia", 43_112, 12_389), ("Ancona", 43_617, 13_519), ("Pescara", 42_461, 14_216), ("Reggio Calabria", 38_110, 15_661), ("Bolzano", 46_498, 11_354),
+    ("Como", 45_808, 9_085), ("Lecce", 40_352, 18_174), ("Siena", 43_318, 11_331), ("Parma", 44_801, 10_328), ("Sassari", 40_727, 8_555),
+    ("Parigi", 48_857, 2_352), ("Londra", 51_507, -128), ("Berlino", 52_520, 13_405), ("Madrid", 40_417, -3_704), ("Barcellona", 41_385, 2_173),
+    ("Vienna", 48_208, 16_374), ("Amsterdam", 52_368, 4_904), ("Lisbona", 38_722, -9_139), ("Atene", 37_984, 23_728), ("Zurigo", 47_377, 8_541),
+    ("New York", 40_713, -74_006), ("Tokyo", 35_689, 139_692), ("Los Angeles", 34_052, -118_244), ("Dubai", 25_205, 55_271), ("Sydney", -33_869, 151_209),
+];
+
+/// Nome della città più vicina (entro 60 km) a una posizione in milionesimi di grado, se c'è.
+pub fn place_of(lat: i32, lon: i32) -> Option<&'static str> {
+    let (la, lo) = (lat as i64 / 1000, lon as i64 / 1000);
+    let l = la.abs().min(90_000);
+    let cos = 1_000_000 - l * l * 1_000_000 / (90_000 * 90_000); // ≈ 1 − (lat/90°)²
+    CITTA
+        .iter()
+        .map(|&(n, a, b)| {
+            let dy = (a as i64 - la) * 111;
+            let dx = (((b as i64 - lo + 180_000).rem_euclid(360_000)) - 180_000) * 111 * cos / 1_000_000;
+            (n, (dy * dy + dx * dx) / 1_000_000)
+        })
+        .filter(|&(_, d2)| d2 <= 60 * 60)
+        .min_by_key(|&(_, d2)| d2)
+        .map(|(n, _)| n)
 }
 
 /// Proporzioni come «4:3», o «2,67:1» se non si semplificano.
@@ -169,7 +198,8 @@ pub fn details(fs: &Fs, id: Id, now: u32) -> Vec<(&'static str, String)> {
         }
         if let Some((la, lo)) = e.gps {
             let f = |x: i32, p: char, n: char| format!("{},{:04}° {}", x.abs() / 1_000_000, x.abs() % 1_000_000 / 100, if x >= 0 { p } else { n });
-            v.push(("Posizione", format!("{} · {}", f(la, 'N', 'S'), f(lo, 'E', 'O'))));
+            let c = place_of(la, lo).map_or(String::new(), |c| format!("{c} · "));
+            v.push(("Posizione", format!("{c}{} · {}", f(la, 'N', 'S'), f(lo, 'E', 'O'))));
         }
         if let Some(a) = e.alt {
             v.push(("Altitudine", format!("{} m", a)));

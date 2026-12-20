@@ -144,8 +144,15 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR foto nascoste: `Req::Unlock` (app.rs), `Desk::unlock_for` (foglio password), `Photos::unlocked`, Cerca nelle note (`fotocat::matches`).
 - PR post-quantum: `trama/src/pq.rs` (busta ibrida X25519 + ML-KEM-768, `seal_pq`, `Identity::pq_public`), `Identity::open_sealed` apre le due, `Tunnel` a pezzi (`CHUNK`), `Cassaforte` manda la chiave ML-KEM nel primo messaggio e passa a buste ibride dal secondo; prove `busta_ibrida_post_quantum`, `post_quantum_dal_secondo_messaggio`.
 - PR gruppi: `Chat::members`, `Messaggi::{new_group,receive_group}` (messaggio di gruppo `␂G<id>␂nome␂membri␂testo` a ciascuno), `Cassaforte::random_id`, prova `gruppo_a_tre`; `docs/messaggi-sicuri.md` §11 stato.
+- PR kernel-rete: `trama::frag` (pezzi), `Identity::get_request/check_get`, `Relay::serve`; `Messages::net` (finestre, tunnel, ripiego sul relay), `messaggi_dati` net_out/net_in; kernel `x86/kernel/src/trama_net.rs` (UDP 4650, `trama-test`), `apps/messaggicore/examples/peer.rs`, `x86/scripts/test-trama.sh`.
 - PR foto reali: `desk/src/importa.rs` (`import_photo`, `PhotoMeta`, `Refused`), `Fs::meta`, `fotocat::taken`, Raccolta Luoghi, dipendenza desk→prisma (EXIF vero).
 - PR messaggi allegati: `Messaggi::attach`/`inbox` (apps/messaggicore, pezzi cifrati da 4 KB), desk importa le foto ricevute in Immagini.
 - browser adblock: web/src/adblock.rs (regole EasyList, Browser::blocker); roadmap aggiornata
 - PR foto Manda a…: `importa::jpeg_of`, `messaggi_dati::share`, voce ☰ Manda a… (id 408) → Messaggi allega nella chat Trama aperta.
 - browser JS: web/src/js (interprete ad albero), prove web/tests/js.rs
+- PR foto dal disco: `kfs::photo_files` + `load_photos` (kernel x86) importano Pictures della casa con EXIF.
+- PR relay-client: `apps/messaggicore/src/relayc.rs` (`Client::{put,poll,recv}`), `Cassaforte::get_request`, `messaggi_dati::{set_relay,relay}`, `Messages::net` porta outbox al relay e ritira ogni 30 s, kernel legge `/Library/MessagesRelay`; prova desk `messaggi_relay_put_e_get`.
+- PR allegati nei gruppi: `attach` manda a ciascun membro.
+- PR foto luoghi: `fotocat::place_of` (40 città, entro 60 km) in Proprietà e Cerca; Manda a… aspetta una chat Trama scelta.
+- PR miniatura nella bolla: `Msg.att`, `att_key`, `Messaggi::have/slots` (la scrivania disegna l’immagine dove il cuore riserva il posto, senza nuovo comando).
+- PR foto a tasti: Tastierino: cifre non scrivono nella ricerca, OK nel visore = preferito; scena preview tastierino_foto.

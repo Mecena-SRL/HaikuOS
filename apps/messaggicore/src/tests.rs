@@ -490,3 +490,37 @@ fn allegato_a_pezzi_fra_due_telefoni() {
     a.go("+39333");
     assert!(!a.attach("x", b"ciao"));
 }
+
+#[test]
+fn allegato_a_un_gruppo() {
+    let (mut a, mut b, mut c) = (trama(1), trama(2), trama(3));
+    meet(&mut a, &mut b);
+    meet(&mut a, &mut c);
+    let (ab, ac) = (b.vault.as_ref().unwrap().address(), c.vault.as_ref().unwrap().address());
+    let g = a.new_group("Gita", &[&ab, &ac]).unwrap();
+    a.sel = Some(g);
+    let before = a.out.len();
+    assert!(a.attach("mappa.jpg", b"abc"));
+    let wires: Vec<_> = a.out.drain(before..).collect();
+    assert_eq!(wires.len(), 2, "un pezzo per ciascun membro");
+    for (_, to, w) in wires {
+        let m = if to == ab { &mut b } else { &mut c };
+        assert!(m.receive_wire(&w));
+    }
+    assert_eq!((b.inbox.len(), c.inbox.len()), (1, 1));
+}
+
+#[test]
+fn allegato_con_miniatura_riserva_il_posto() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    let ab = b.vault.as_ref().unwrap().address();
+    a.sel = Some(a.chats.iter().find(|c| c.peer == ab).unwrap().id);
+    assert!(a.attach("mare.jpg", b"abc"));
+    paint(&mut a);
+    assert!(a.slots.is_empty(), "senza miniatura nessun posto");
+    a.have.push(att_key("mare.jpg", 3));
+    paint(&mut a);
+    assert_eq!(a.slots.len(), 1);
+    assert!(a.slots[0].1[2] >= 40 && a.slots[0].1[3] >= 30);
+}

@@ -87,6 +87,7 @@ impl Messaggi {
     pub fn paint(&mut self, o: &mut Vec<u8>) {
         o.clear();
         self.hits.clear();
+        self.slots.clear();
         let (w, h) = (self.m.w, self.m.h);
         rect(o, [0, 0, w, h], 0, WINDOW);
         if self.narrow() {
@@ -254,14 +255,17 @@ impl Messaggi {
         let pad = fs / 2 + 2;
         let n = c.msgs.len();
         let mut yy = bottom;
+        let mut slots = Vec::new();
         let mut i = n.saturating_sub(self.back_n);
         while i > 0 {
             i -= 1;
             let m = &c.msgs[i];
             let lines = wrap(&m.text, ((maxw - 2 * pad) / cw) as usize);
-            let tw = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as i32 * cw;
+            let thumb = m.att != 0 && self.have.contains(&m.att);
+            let (iw, ih) = if thumb { (((maxw - 2 * pad).min(170)).max(40), ((maxw - 2 * pad).min(170) * 3 / 4).max(30)) } else { (0, 0) };
+            let tw = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as i32 * cw).max(iw);
             let inside = st.time == TimePos::Inside;
-            let (bw, bh) = (tw + 2 * pad, lines.len() as i32 * lh + 2 * (pad - 2) + if inside { lh * 4 / 5 } else { 0 });
+            let (bw, bh) = (tw + 2 * pad, lines.len() as i32 * lh + 2 * (pad - 2) + if thumb { ih + 4 } else { 0 } + if inside { lh * 4 / 5 } else { 0 });
             let extra = if st.time == TimePos::Below { lh * 4 / 5 } else { 0 };
             let end = n.saturating_sub(self.back_n) == i + 1 || c.msgs.get(i + 1).is_none_or(|nx| nx.mine != m.mine);
             let by = yy - extra - bh;
@@ -300,8 +304,11 @@ impl Messaggi {
             if st.kind == Kind::Linee {
                 rect(o, [if m.mine { bx + bw - 3 } else { bx }, by, 3, bh], 1, if m.mine { ACCENT } else { TERRA });
             }
+            if thumb {
+                slots.push((m.att, [bx + pad, by + pad - 2, iw, ih]));
+            }
             for (k, l) in lines.iter().enumerate() {
-                label(o, bx + pad, by + pad - 2 + k as i32 * lh, bw, 0, ink, 4, l);
+                label(o, bx + pad, by + pad - 2 + if thumb { ih + 4 } else { 0 } + k as i32 * lh, bw, 0, ink, 4, l);
             }
             let ts = when(self.now, m.t);
             let tick = if m.mine && m.seen { " ✓✓" } else { "" };
@@ -320,6 +327,7 @@ impl Messaggi {
             label(o, x + 12, top + lh + 6, w - 24, sm, TEXT3, 8, "Questo SMS non è cifrato");
         }
         self.hits.extend(hits);
+        self.slots.extend(slots);
     }
 
     /// Menu e verbi del sistema (☰ e riga del titolo).

@@ -586,6 +586,7 @@ dependencies = [
  "haiku-strumenti",
  "haiku-telefono",
  "haiku-testo",
+ "prisma",
  "web",
 ]
 
@@ -646,6 +647,7 @@ dependencies = [
  "haiku-gpu",
  "haiku-gui",
  "haiku-memcore",
+ "haiku-messaggi",
  "haiku-mk",
  "haiku-net",
  "haiku-nvgr",
@@ -658,6 +660,7 @@ dependencies = [
  "haiku-servertls",
  "haiku-sshd",
  "haiku-studio",
+ "haiku-trama",
  "haiku-updfetch",
  "haiku-virtio",
  "haiku-vram",
@@ -1197,6 +1200,10 @@ checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
 dependencies = [
  "elliptic-curve",
 ]
+
+[[package]]
+name = "prisma"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"
