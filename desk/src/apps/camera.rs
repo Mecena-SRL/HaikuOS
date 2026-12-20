@@ -12,6 +12,7 @@ use crate::input::{Key, Mods};
 use crate::paint::{Bitmap, Painter};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 use haiku_fotocamera::{formati::{Capacita, RISOLUZIONI}, Evento, Fotocamera, K_CLICK, K_MENU, K_SYS};
 
 /// Una camera vera dal kernel: accende o spegne il flusso (vero se c'è), l'ultimo fotogramma
@@ -24,6 +25,12 @@ pub struct Sorgente {
 }
 
 static mut SORGENTE: Option<Sorgente> = None;
+/// Flusso acceso: il sistema disegna «● Fotocamera accesa» sopra tutto (`Desk::paint`).
+static ACCESA: AtomicBool = AtomicBool::new(false);
+
+pub fn accesa() -> bool {
+    ACCESA.load(Ordering::Relaxed)
+}
 
 /// Dal kernel, prima della scrivania (un solo thread).
 pub fn set_sorgente(s: Sorgente) {
@@ -55,6 +62,7 @@ impl Camera {
             }
             c = Fotocamera::new(cap);
             c.vivo = true;
+            ACCESA.store(true, Ordering::Relaxed);
             Bitmap::new(0, 0, 0)
         });
         Camera { c, vivo, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() }
@@ -110,6 +118,7 @@ impl Drop for Camera {
     fn drop(&mut self) {
         if let (Some(_), Some(s)) = (&self.vivo, sorgente()) {
             (s.accendi)(false);
+            ACCESA.store(false, Ordering::Relaxed);
         }
     }
 }
