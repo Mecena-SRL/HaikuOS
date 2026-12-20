@@ -1,0 +1,550 @@
+//! Cuore di Messaggi (docs/messaggi-sicuri.md, tavole in `design/screens/messaggi-sicuri/`): SMS e
+//! Trama in un elenco solo, cartelle scelte dall'utente, conversazione con bolle regolabili (sei
+//! stili), intestazione a riga sola che si allarga con un tocco (timer, numero di sicurezza, stile),
+//! messaggi che spariscono, cerca mentre si scrive. Non spedisce nulla: i messaggi da mandare
+//! vanno in `out` (li prende chi ospita il cuore: modem o Trama), quelli arrivati si danno con
+//! `receive`. Disegno a comandi come `haiku-contatti`; no_std + alloc.
+#![no_std]
+extern crate alloc;
+
+pub mod draw;
+#[cfg(test)]
+mod tests;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use alloc::{format, vec};
+pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
+
+/// Come viaggia una conversazione: cifrata con Trama o come SMS dell'operatore.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Chan {
+    Trama,
+    Sms,
+}
+
+/// I sei stili di bolla; `Intreccio` è il predefinito (tra WhatsApp e Telegram).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Intreccio,
+    Classica,
+    Gradiente,
+    Carta,
+    Linee,
+    Contorno,
+}
+pub const KINDS: [(Kind, &str); 6] = [(Kind::Intreccio, "Intreccio"), (Kind::Classica, "Classica"), (Kind::Gradiente, "Gradiente"), (Kind::Carta, "Carta"), (Kind::Linee, "Linee"), (Kind::Contorno, "Contorno")];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TimePos {
+    Inside,
+    Below,
+    Never,
+}
+
+/// Aspetto delle bolle: stile, angoli (0..=24), coda sull'ultima del blocco, dove sta l'ora.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Style {
+    pub kind: Kind,
+    pub radius: u8,
+    pub tail: bool,
+    pub time: TimePos,
+}
+
+impl Default for Style {
+    fn default() -> Style {
+        Style { kind: Kind::Intreccio, radius: 18, tail: true, time: TimePos::Inside }
+    }
+}
+
+/// Tempi dei messaggi che spariscono, in minuti: spento, 1 ora, 1 giorno, 1 settimana.
+pub const TIMERS: [u32; 4] = [0, 60, 1440, 10_080];
+
+pub struct Msg {
+    pub mine: bool,
+    pub text: String,
+    /// Minuti dal 1° gennaio 2000.
+    pub t: u32,
+    /// Letto dall'altra parte (solo i miei).
+    pub seen: bool,
+}
+
+pub struct Chat {
+    pub id: u32,
+    pub name: String,
+    pub peer: String,
+    pub chan: Chan,
+    pub msgs: Vec<Msg>,
+    pub unread: u32,
+    pub pinned: bool,
+    /// Cartella dell'utente (1 = la prima di `Messaggi::folders`), 0 nessuna.
+    pub folder: u8,
+    /// Stile solo per questa conversazione.
+    pub style: Option<Style>,
+    /// Messaggi che spariscono dopo questi minuti (0 = mai).
+    pub timer: u32,
+    pub verified: bool,
+    /// Numero di sicurezza da leggere (lo dà Trama), vuoto per gli SMS.
+    pub safety: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    Row(usize),
+    Folder(usize),
+    Find,
+    Head,
+    Send,
+    New,
+    Nothing,
+}
+
+pub struct Messaggi {
+    pub chats: Vec<Chat>,
+    pub folders: Vec<String>,
+    pub style: Style,
+    pub m: Metrics,
+    /// Adesso, in minuti dal 1° gennaio 2000.
+    pub now: u32,
+    /// Conversazione scelta, e (schermi stretti) se è aperta al posto dell'elenco.
+    pub sel: Option<u32>,
+    pub page: bool,
+    /// Intestazione allargata.
+    pub head_open: bool,
+    pub compose: String,
+    pub find: String,
+    pub finding: bool,
+    /// Cartella mostrata (0 = Tutti).
+    pub folder: usize,
+    /// Messaggi da spedire: (canale, a chi, testo).
+    pub out: Vec<(Chan, String, String)>,
+    pub note: String,
+    pub rows: Vec<usize>,
+    next: u32,
+    top: usize,
+    /// Messaggi scorsi all'indietro nella conversazione.
+    back_n: usize,
+    hits: Vec<([i32; 4], Hit)>,
+}
+
+impl Default for Messaggi {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub fn fold(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).map(|c| match c { 'à' => 'a', 'è' | 'é' => 'e', 'ì' => 'i', 'ò' => 'o', 'ù' => 'u', c => c }).collect()
+}
+
+/// «23:18», «ieri», «3 g».
+pub fn when(now: u32, t: u32) -> String {
+    match (now / 1440).saturating_sub(t / 1440) {
+        0 => format!("{:02}:{:02}", t % 1440 / 60, t % 60),
+        1 => "ieri".into(),
+        d => format!("{d} g"),
+    }
+}
+
+/// «1 ora», «1 giorno», «1 settimana», «mai».
+pub fn timer_text(m: u32) -> &'static str {
+    match m {
+        0 => "mai",
+        60 => "1 ora",
+        1440 => "1 giorno",
+        _ => "1 settimana",
+    }
+}
+
+impl Messaggi {
+    pub fn new() -> Messaggi {
+        Messaggi {
+            chats: Vec::new(),
+            folders: Vec::new(),
+            style: Style::default(),
+            m: Metrics::default(),
+            now: 0,
+            sel: None,
+            page: false,
+            head_open: false,
+            compose: String::new(),
+            find: String::new(),
+            finding: false,
+            folder: 0,
+            out: Vec::new(),
+            note: String::new(),
+            rows: Vec::new(),
+            next: 1,
+            top: 0,
+            back_n: 0,
+            hits: Vec::new(),
+        }
+    }
+
+    pub fn narrow(&self) -> bool {
+        self.m.w < 600
+    }
+
+    pub fn chat(&self, id: u32) -> Option<&Chat> {
+        self.chats.iter().find(|c| c.id == id)
+    }
+    fn chat_mut(&mut self, id: u32) -> Option<&mut Chat> {
+        self.chats.iter_mut().find(|c| c.id == id)
+    }
+    pub fn cur(&self) -> Option<&Chat> {
+        self.sel.and_then(|i| self.chat(i))
+    }
+    /// Stile in uso nella conversazione: il suo, o quello di tutti.
+    pub fn style_of(&self, c: &Chat) -> Style {
+        c.style.unwrap_or(self.style)
+    }
+
+    /// Apre (o crea, come SMS) la conversazione con `peer`: Contatti manda qui «Messaggio».
+    pub fn go(&mut self, peer: &str) {
+        let id = match self.chats.iter().find(|c| c.peer == peer) {
+            Some(c) => c.id,
+            None => self.add(Chan::Sms, peer, peer),
+        };
+        self.open(id);
+    }
+
+    pub fn add(&mut self, chan: Chan, name: &str, peer: &str) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        self.chats.push(Chat { id, name: name.into(), peer: peer.into(), chan, msgs: Vec::new(), unread: 0, pinned: false, folder: 0, style: None, timer: 0, verified: false, safety: String::new() });
+        self.refresh();
+        id
+    }
+
+    fn open(&mut self, id: u32) {
+        (self.sel, self.page, self.back_n, self.head_open) = (Some(id), true, 0, false);
+        if let Some(c) = self.chat_mut(id) {
+            c.unread = 0;
+        }
+        self.finding = false;
+    }
+
+    /// Un messaggio arrivato; crea la conversazione se non c'è (come `chan`).
+    pub fn receive(&mut self, chan: Chan, peer: &str, name: &str, text: &str) {
+        let id = match self.chats.iter().find(|c| c.peer == peer && c.chan == chan) {
+            Some(c) => c.id,
+            None => self.add(chan, name, peer),
+        };
+        let (now, open) = (self.now, self.sel == Some(id) && self.page);
+        if let Some(c) = self.chat_mut(id) {
+            c.msgs.push(Msg { mine: false, text: text.into(), t: now, seen: false });
+            c.unread += !open as u32;
+        }
+        self.refresh();
+    }
+
+    /// Spedisce il testo scritto nella conversazione aperta.
+    pub fn send(&mut self) {
+        let (text, now) = (self.compose.trim().to_string_(), self.now);
+        let Some(id) = self.sel else { return };
+        if text.is_empty() {
+            return;
+        }
+        if let Some(c) = self.chat_mut(id) {
+            c.msgs.push(Msg { mine: true, text: text.clone(), t: now, seen: false });
+            let (chan, peer) = (c.chan, c.peer.clone());
+            self.out.push((chan, peer, text));
+        }
+        self.compose.clear();
+        self.back_n = 0;
+        self.refresh();
+    }
+
+    /// Orologio: toglie i messaggi scaduti. Vero se qualcosa è sparito.
+    pub fn tick(&mut self, now: u32) -> bool {
+        self.now = now;
+        let mut gone = false;
+        for c in &mut self.chats {
+            if c.timer > 0 {
+                let n = c.msgs.len();
+                c.msgs.retain(|m| now.saturating_sub(m.t) < c.timer);
+                gone |= n != c.msgs.len();
+            }
+        }
+        if gone {
+            self.refresh();
+        }
+        gone
+    }
+
+    /// Righe dell'elenco: fissate in cima, poi per ultimo messaggio; cartella e Cerca applicate.
+    pub fn refresh(&mut self) {
+        let f = fold(&self.find);
+        let mut v: Vec<usize> = (0..self.chats.len())
+            .filter(|&i| {
+                let c = &self.chats[i];
+                (self.folder == 0 || c.folder as usize == self.folder) && (f.is_empty() || fold(&c.name).contains(&f) || fold(&c.peer).contains(&f) || c.msgs.iter().any(|m| fold(&m.text).contains(&f)))
+            })
+            .collect();
+        v.sort_by_key(|&i| (!self.chats[i].pinned, core::cmp::Reverse(self.chats[i].msgs.last().map_or(0, |m| m.t))));
+        self.rows = v;
+        self.top = self.top.min(self.rows.len().saturating_sub(1));
+    }
+
+    pub fn unread(&self) -> u32 {
+        self.chats.iter().map(|c| c.unread).sum()
+    }
+
+    fn step(&mut self, d: i32) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let at = self.sel.and_then(|id| self.rows.iter().position(|&i| self.chats[i].id == id));
+        let n = at.map_or(if d > 0 { 0 } else { self.rows.len() as i32 - 1 }, |a| (a as i32 + d).clamp(0, self.rows.len() as i32 - 1));
+        let id = self.chats[self.rows[n as usize]].id;
+        let page = self.page;
+        self.open(id);
+        self.page = page;
+        self.top = self.top.min(n as usize).max((n as usize + 1).saturating_sub(self.vis()));
+    }
+
+    fn vis(&self) -> usize {
+        ((self.m.h - 3 * self.m.lh) / (self.m.lh * 2 + 16)).max(1) as usize
+    }
+
+    fn style_mut(&mut self) -> &mut Style {
+        let id = self.sel;
+        match id.and_then(|i| self.chats.iter().position(|c| c.id == i)) {
+            Some(i) => self.chats[i].style.get_or_insert(self.style),
+            None => &mut self.style,
+        }
+    }
+
+    pub fn wheel(&mut self, d: i32) {
+        if self.sel.is_some() && (self.page || !self.narrow()) {
+            self.back_n = (self.back_n as i32 + d).clamp(0, self.cur().map_or(0, |c| c.msgs.len()) as i32) as usize;
+        } else {
+            self.top = (self.top as i32 - d).clamp(0, self.rows.len().saturating_sub(1) as i32) as usize;
+        }
+    }
+
+    fn click(&mut self, x: i32, y: i32) {
+        let h = self.hits.iter().rev().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]).map_or(Hit::Nothing, |h| h.1);
+        self.finding = h == Hit::Find;
+        match h {
+            Hit::Row(i) => {
+                if let Some(&r) = self.rows.get(i) {
+                    self.open(self.chats[r].id)
+                }
+            }
+            Hit::Folder(i) => (self.folder, self.top) = (i, 0),
+            Hit::Head => self.head_open = !self.head_open,
+            Hit::Send => self.send(),
+            Hit::New => self.new_chat(),
+            Hit::Find | Hit::Nothing => {}
+        }
+        self.refresh();
+    }
+
+    /// «Nuovo»: la conversazione con quello che c'è in Cerca (nome o numero).
+    fn new_chat(&mut self) {
+        let p = self.find.trim().to_string_();
+        if !p.is_empty() {
+            self.find.clear();
+            self.go(&p);
+        } else {
+            (self.finding, self.note) = (true, "Scrivi il nome o il numero e premi Invio".into());
+        }
+    }
+
+    /// Un messaggio dalla scrivania o dal kernel (tasti, clic, ☰, misure): `None` se non lo usa,
+    /// `Some(true)` se i dati sono cambiati (da salvare).
+    pub fn key(&mut self, k: u32) -> Option<bool> {
+        if k & K_SYS != 0 {
+            let f = |s: u32, n: u32| (k >> s & n) as i32;
+            if k & SYS_WHEEL != 0 {
+                self.wheel(k as u8 as i8 as i32);
+            } else if k & SYS_FONT != 0 {
+                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
+            } else {
+                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+            }
+            return Some(false);
+        }
+        self.note.clear();
+        let used = if k & K_MENU != 0 {
+            return self.menu(k as u16);
+        } else if k & K_CLICK != 0 {
+            self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+            true
+        } else {
+            self.press(k)
+        };
+        used.then_some(true)
+    }
+
+    fn typing(&self) -> bool {
+        !self.finding && self.sel.is_some() && (self.page || !self.narrow())
+    }
+
+    fn press(&mut self, k: u32) -> bool {
+        let (ctrl, alt) = (k & K_CTRL != 0, k & K_ALT != 0);
+        let b = k & !(K_CTRL | K_ALT | K_SHIFT);
+        let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
+        match (b, ch.map(|c| c.to_ascii_lowercase())) {
+            (_, Some('n')) if ctrl => self.new_chat(),
+            (_, Some('f')) if ctrl => self.finding = true,
+            (_, Some('i')) if ctrl => self.head_open = !self.head_open,
+            _ if ctrl || alt => return false,
+            (_, Some(c)) if self.typing() => {
+                if self.compose.len() < 1000 {
+                    self.compose.push(ch.unwrap_or(c));
+                }
+            }
+            (_, Some(_)) => {
+                self.finding = true;
+                self.find.extend(ch);
+                self.refresh();
+            }
+            (8, _) if self.typing() => _ = self.compose.pop(),
+            (8, _) if self.finding && !self.find.is_empty() => {
+                self.find.pop();
+                self.refresh();
+            }
+            (13, _) if self.typing() => self.send(),
+            (13, _) if self.finding && !self.find.is_empty() && self.rows.is_empty() => self.new_chat(),
+            (13, _) if self.finding => (self.finding, self.page) = (false, self.sel.is_some()),
+            (27, _) if self.head_open => self.head_open = false,
+            (27, _) if self.finding || !self.find.is_empty() => {
+                (self.finding, self.find) = (false, String::new());
+                self.refresh();
+            }
+            (27 | 8, _) if self.page => self.page = false,
+            (9, _) => self.folder = (self.folder + 1) % (self.folders.len() + 1),
+            (K_UP, _) if self.typing() && !self.narrow() => self.step(-1),
+            (K_DOWN, _) if self.typing() && !self.narrow() => self.step(1),
+            (K_PGUP, _) if self.typing() => self.wheel(5),
+            (K_PGDN, _) if self.typing() => self.wheel(-5),
+            (K_UP, _) => self.step(-1),
+            (K_DOWN, _) => self.step(1),
+            (13, _) if self.sel.is_some() => self.page = true,
+            (K_DEL, _) if !self.typing() => self.delete(),
+            _ => return false,
+        }
+        self.refresh();
+        true
+    }
+
+    fn delete(&mut self) {
+        if let Some(id) = self.sel.take() {
+            self.chats.retain(|c| c.id != id);
+            self.page = false;
+        }
+    }
+
+    /// Voci del ☰ e dei verbi (`declare`).
+    pub fn menu(&mut self, id: u16) -> Option<bool> {
+        let nf = self.folders.len() as u8;
+        match id {
+            1 => self.new_chat(),
+            2 => self.finding = true,
+            3 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.pinned = !c.pinned),
+            4 => self.delete(),
+            5 => self.head_open = !self.head_open,
+            6 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.verified = !c.verified),
+            7 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.folder = (c.folder + 1) % (nf + 1)),
+            8 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.timer = TIMERS[(TIMERS.iter().position(|&t| t == c.timer).unwrap_or(0) + 1) % 4]),
+            40..=45 => self.style_mut().kind = KINDS[id as usize - 40].0,
+            46 => self.style_mut().radius = (self.style_mut().radius + 4).min(24),
+            47 => self.style_mut().radius = self.style_mut().radius.saturating_sub(4),
+            48 => self.style_mut().tail ^= true,
+            49 => {
+                let s = self.style_mut();
+                s.time = match s.time {
+                    TimePos::Inside => TimePos::Below,
+                    TimePos::Below => TimePos::Never,
+                    TimePos::Never => TimePos::Inside,
+                }
+            }
+            50 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.style = None),
+            33 => self.page = false,
+            _ => return None,
+        }
+        self.refresh();
+        Some(true)
+    }
+
+    pub fn status(&self) -> String {
+        if !self.note.is_empty() {
+            return self.note.clone();
+        }
+        match (self.chats.len(), self.unread()) {
+            (0, _) => "Nessuna conversazione".into(),
+            (n, 0) => format!("{n} conversazioni"),
+            (n, u) => format!("{n} conversazioni · {u} non lette"),
+        }
+    }
+
+    /// Salva: stile, cartelle e conversazioni (una riga ciascuna, testi con \n \t \\ protetti).
+    pub fn save(&self) -> String {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
+        let st = |s: &Style| format!("{}\t{}\t{}\t{}", KINDS.iter().position(|k| k.0 == s.kind).unwrap_or(0), s.radius, s.tail as u8, s.time as u8);
+        let mut o = format!("S\t{}\n", st(&self.style));
+        for f in &self.folders {
+            o += &format!("F\t{}\n", esc(f));
+        }
+        for c in &self.chats {
+            let (stl, ch) = (c.style.as_ref().map_or(String::from("-"), st), c.chan as u8);
+            o += &format!("C\t{}\t{ch}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", c.id, c.pinned as u8, c.folder, c.timer, c.verified as u8, c.unread, esc(&c.name), esc(&c.peer), stl);
+            for m in &c.msgs {
+                o += &format!("M\t{}\t{}\t{}\t{}\n", m.mine as u8, m.t, m.seen as u8, esc(&m.text));
+            }
+        }
+        o
+    }
+
+    pub fn load(&mut self, s: &str) {
+        let unesc = |s: &str| {
+            let (mut o, mut it) = (String::new(), s.chars());
+            while let Some(c) = it.next() {
+                match (c, c == '\\') {
+                    (_, true) => o.push(match it.next() { Some('n') => '\n', Some('t') => '\t', Some(x) => x, None => '\\' }),
+                    _ => o.push(c),
+                }
+            }
+            o
+        };
+        let style = |f: &[&str]| -> Option<Style> {
+            let n = |i: usize| f.get(i)?.parse::<u8>().ok();
+            Some(Style { kind: KINDS.get(n(0)? as usize)?.0, radius: n(1)?.min(24), tail: n(2)? != 0, time: [TimePos::Inside, TimePos::Below, TimePos::Never][n(3)?.min(2) as usize] })
+        };
+        (self.chats.clear(), self.folders.clear());
+        for l in s.lines() {
+            let f: Vec<&str> = l.split('\t').collect();
+            match f[..] {
+                ["S", ..] => self.style = style(&f[1..]).unwrap_or_default(),
+                ["F", n] => self.folders.push(unesc(n)),
+                ["C", id, ch, pin, fo, ti, ve, un, name, peer, ..] => {
+                    let id = id.parse().unwrap_or(0);
+                    self.next = self.next.max(id + 1);
+                    let num = |s: &str| s.parse::<u32>().unwrap_or(0);
+                    let c = Chat { id, name: unesc(name), peer: unesc(peer), chan: if ch == "0" { Chan::Trama } else { Chan::Sms }, msgs: vec![], unread: num(un), pinned: pin == "1", folder: num(fo) as u8, style: style(&f[10..]), timer: num(ti), verified: ve == "1", safety: String::new() };
+                    self.chats.push(c);
+                }
+                ["M", mine, t, seen, ..] => {
+                    let text = unesc(l.splitn(5, '\t').nth(4).unwrap_or(""));
+                    if let Some(c) = self.chats.last_mut() {
+                        c.msgs.push(Msg { mine: mine == "1", text, t: t.parse().unwrap_or(0), seen: seen == "1" });
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.refresh();
+    }
+}
+
+/// `str::trim().to_string()` senza importare `ToString` ovunque.
+trait Own {
+    fn to_string_(&self) -> String;
+}
+impl Own for str {
+    fn to_string_(&self) -> String {
+        String::from(self)
+    }
+}
