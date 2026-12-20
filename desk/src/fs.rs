@@ -452,6 +452,25 @@ impl Fs {
         v
     }
 
+    /// Percorso di `id` sotto `base` (`Lavoro/Nota.md`), se ci sta dentro.
+    pub fn rel(&self, base: Id, id: Id) -> Option<String> {
+        let c = self.chain(id);
+        let k = c.iter().position(|&x| x == base)?;
+        (k + 1 < c.len()).then(|| c[k + 1..].iter().map(|&x| self.node(x).name.as_str()).collect::<Vec<_>>().join("/"))
+    }
+
+    /// Cartella `a/b` sotto `base`, creata dove manca.
+    pub fn mkdirs(&mut self, base: Id, path: &str, now: u32) -> Id {
+        let mut dir = base;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            dir = match self.lookup(dir, part) {
+                Some(d) if self.node(d).is_dir() => d,
+                _ => self.mkdir(dir, part, now),
+            };
+        }
+        dir
+    }
+
     pub fn path(&self, id: Id) -> String {
         if id == ROOT {
             return "/".into();
@@ -813,6 +832,16 @@ const MAIN_RS: &str = "fn main() {\n    let verso = [5, 7, 5];\n    for (i, n) i
 #[cfg(test)]
 mod prune_tests {
     use super::*;
+
+    #[test]
+    fn sottocartelle_di_documenti() {
+        let mut fs = Fs::new();
+        let d = fs.mkdirs(fs.docs, "Lavoro/Clienti", 0);
+        assert_eq!(fs.mkdirs(fs.docs, "Lavoro/Clienti", 0), d);
+        let f = fs.add(d, "Rossi.md", Kind::Text(String::new()), 0, 0);
+        assert_eq!(fs.rel(fs.docs, f).as_deref(), Some("Lavoro/Clienti/Rossi.md"));
+        assert_eq!(fs.rel(fs.pictures, f), None);
+    }
 
     #[test]
     fn toglie_le_versioni_vecchie_e_tiene_l_ultima() {
