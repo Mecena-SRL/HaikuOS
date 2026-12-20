@@ -183,3 +183,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR dispositivi-storico: `Messaggi::unlink_device` (`/scollega indirizzo`, revoca `X` ai contatti e al dispositivo), storico `H` (30 per chat, 200 in tutto) dopo `R`; prova estesa `due_dispositivi_una_persona`.
 - PR tavole-verifica: tavola 17 `verifica-nuova` in `design/screens/messaggi-sicuri/messaggi-sicuri.html` (+ `13-verifica-nuova.png`): verifica e chiave cambiata nello stile 2ª edizione, giorno e sera.
 - 2026-12-20 Browser: una riga sola (App::head_tool, barra dell'app nella zona libera dell'intestazione), niente riga in fondo
+- 2026-12-20 Browser come Safari: scheda davanti = barra indirizzo (paint_pills), pannello laterale Ctrl+B

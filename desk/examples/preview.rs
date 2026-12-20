@@ -330,8 +330,8 @@ fn main() {
             let f = d.frame_of(id).unwrap();
             // Il lucchetto è all'inizio dell'indirizzo, nell'intestazione dopo la linguetta e ‹ › ↻.
             let z = d.zone_of(id).filter(|z| z.w > 0).unwrap_or(Rect::new(f.x, f.y, f.w, 48));
-            let b = (z.h - 12).clamp(26, 36);
-            d.click(z.x + 3 * (b + 2) + 8 + 16, z.y + z.h / 2);
+            let b = if z.h <= 40 { z.h } else { (z.h - 12).clamp(26, 36) };
+            d.click(z.x + 4 + 3 * b + 16, z.y + z.h / 2);
             shot(&mut d, &dir, "browser_protezione");
             d.key(Key::Esc, Mods::NONE);
         }
@@ -358,6 +358,8 @@ fn main() {
             d.settle();
         }
         shot(&mut d, &dir, "browser_schede");
+        d.key(Key::Char('b'), ctrl);
+        shot(&mut d, &dir, "browser_pannello");
     }
     if want("contatti_app") {
         // Contatti con gruppi e doppioni nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640 DIR contatti_app`
