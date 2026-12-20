@@ -170,6 +170,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR scatto vero: con la webcam `Evento::Foto` salva il fotogramma del mirino in `fs.captures` (Kind::Image con `cap`).
 - PR permesso fotocamera: `Caps::CAMERA` (1<<8, `all` = 0x1ff), `perms::NAMES` 9, Privacy 0..9, `apps::camera::accesa` + pillola in `Desk::paint`, scena `webcam` in preview.
 - PR controlli Pro webcam: `Fotocamera::sensore` ([tempo 100 µs, ISO, kelvin, fuoco auto]), `Sorgente::regola`, `usbhid::cam_regola`, `uvc::Cam::regola/set/get` (esposizione, guadagno da GET_MIN/MAX, bianco, fuoco).
+- PR app Password (proposta): `password/` (`haiku-password`: `gen` forte/caratteri/PIN, `totp` RFC 6238 + `otpauth://`, `vault` formato `HPW1` XChaCha20-Poly1305 + `merge` con lapidi + cronologia, `check` forza/riusate/k-anonimità/`same_site`/`lookalike`), `docs/password.md`, `design/screens/password/`.
 - PR relay-kernel: `x86/kernel/src/trama_net.rs` servizio relay (porta 4651, `serve`/`serve_tick`/`serve_test`, feature `relay-test`, file `/Library/MessagesServe`), `apps/messaggicore/examples/relaycheck.rs`, `x86/scripts/test-relay.sh`.
 - browser desk: foglio Protezione sotto il lucchetto
 - Ramo claude/project-thread-o0l5ni (passi 1-2 pacchetti): `pkg/` (crate `haiku-pkg`: `Package::parse`, `verify`, `files`, `pack`, `sign_dev_key`, `manifest.rs`), `docs/package-format.md` (standalone).

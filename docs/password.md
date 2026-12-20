@@ -1,0 +1,103 @@
+# Password: le chiavi di casa di HaikuOS
+
+Proposta (20/12/2026, Ivan: «app password super avanzata, come su Mac, siti, Wi-Fi, sincronizzazione super
+cifrata, post-quantum»). Tavole in `design/screens/password/`. Il cuore piccolo e ovvio è già scritto
+(`password/`, §7); l'app vera parte dopo il sì di Ivan.
+
+## 1. Com'è adesso
+
+Non c'è un'app. Ci sono i pezzi: la casa cifrata per utente (Kintsugi, Argon2id, chiave di recupero:
+`docs/users.md`), la crittografia di Trama con busta ibrida X25519 + ML-KEM-768 (`trama/src/pq.rs`),
+il Wi-Fi WPA2/WPA3 (`wifi/`) che però non ricorda le reti in un posto comune, e il Browser che non
+riempie nulla.
+
+## 2. Come sono gli altri
+
+| | Punto forte | Punto debole |
+|---|---|---|
+| **Apple Password** (iOS 18-26) | App a sé, semplice; passkey, codici, Wi-Fi, gruppi condivisi; da iOS 26 cronologia delle versioni e import/export passkey (FIDO CXP) | Solo dentro iCloud e Apple; niente carte né note ricche |
+| **1Password** | Il più curato: Watchtower, «Travel Mode», Secret Key oltre alla password, PQ annunciato (2026) | Abbonamento, server loro, app pesante |
+| **Bitwarden** | Aperto, economico, auto-ospitabile, PQ in arrivo | Aspetto spartano, riempimento meno fine |
+| **KeePassXC** | Un file tuo (KDBX), niente server, gratuito | Sincronizzazione «arrangiati», poco adatto al telefono |
+| **Proton Pass** | Alias email per ogni sito, cifratura seria | Legato all'account Proton |
+| **Google** | Passkey ovunque su Android e Chrome, controllo password trapelate | Tutto a Google |
+
+Cosa rubo: la semplicità di Apple, il controllo di 1Password («Watchtower»), il file tuo di KeePassXC, gli
+alias di Proton. Cosa evito: server di qualcun altro, abbonamenti, file opachi.
+
+## 3. Come la farei io
+
+**In una riga: un portachiavi che vive sui tuoi dispositivi, non su un server, e ti avvisa prima che tu sbagli.**
+
+1. **Sette cassetti, una lista.** Siti, Passkey, Codici, Wi-Fi, Carte, Note sicure, Condivise. Con Cerca in cima
+   e il «Controllo» (password deboli, riusate, trapelate) come prima voce, col sigillo corallo se c'è da fare.
+2. **Si apre con la casa.** La cassaforte è un file dentro `/Users/<nome>/Library/Passwords` (casa già cifrata
+   Kintsugi) **e** cifrata di nuovo con la sua chiave (XChaCha20-Poly1305): due serrature. All'accesso la
+   casa si apre e il Portachiavi resta chiuso finché non serve; si riapre con la password dell'utente o, dove
+   c'è, l'impronta/PIN del dispositivo. Blocco automatico dopo 5 minuti senza uso, a schermo bloccato, a
+   sospensione. Chiave di recupero = la stessa della casa (`docs/users.md`): una sola cosa da conservare.
+3. **Il sistema riempie, non l'app.** Browser, Impostazioni › Rete e ogni app chiedono al Portachiavi tramite
+   il monolite (verbo «Accedi»). L'app che chiede non vede mai le altre password: riceve solo quella del
+   suo sito, dopo il tuo Conferma. La cassaforte gira come **processo isolato** (come quella di Trama).
+4. **Avviso sui siti falsi.** Si riempie solo sullo stesso sito o un suo sottodominio. Se il sito *somiglia*
+   a uno salvato (`paypa1.com`, `poste.com`, nomi in caratteri stranieri `xn--`), niente riempimento e un
+   biglietto corallo: «Questo non è poste.it». Le passkey sono immuni per natura.
+5. **Passkey prima delle password.** Dove il sito le accetta, «Crea passkey» è il pulsante principale.
+   Passkey FIDO2/WebAuthn salvate nella cassaforte (Ed25519 e P-256), sincronizzate come il resto.
+   Import ed export col formato standard FIDO (CXF/CXP).
+6. **Codici a due fattori dentro la voce.** Si aggiunge leggendo il QR (Fotocamera) o incollando
+   `otpauth://`. Il codice si riempie da solo dopo la password; nella lista il cerchietto del tempo.
+7. **Wi-Fi come voci vere.** Ogni rete a cui ti colleghi finisce qui; «Condividi» mostra il QR standard
+   `WIFI:` per l'ospite. Rete e Impostazioni leggono da qui, non da un file loro.
+8. **Controllo senza spiare.** Deboli e riusate: calcolate qui. Trapelate: **lista locale** scaricata a
+   pezzi (predefinito) oppure domanda a k-anonimità (escono solo 5 caratteri dell'impronta SHA-1, via
+   Fantasma di Trama se acceso). Mai la password, mai l'elenco dei siti.
+9. **Sincronizzazione senza server.** Ogni dispositivo dell'utente ha un'identità Trama. Si accoppiano una
+   volta (QR + numero di sicurezza da confrontare). Le modifiche viaggiano in buste ibride X25519 + ML-KEM-768
+   dirette in casa, o via relay a cassette (il relay vede solo buste sigillate). Conflitti: vince la
+   modifica più recente per voce, le cancellazioni restano come lapidi, la vecchia password va in Cronologia.
+10. **Condividere con una persona o un gruppo** (famiglia, ufficio): un «cassetto condiviso» con la sua
+    chiave, mandata via Trama a chi entra. Chi esce non riceve la chiave nuova. Messaggi ha il verbo
+    «Manda una password» che invia una busta che scade.
+11. **Importa ed esporta.** CSV (Chrome, Firefox, Apple, Bitwarden), 1PUX di 1Password, JSON di Bitwarden,
+    KDBX di KeePass, CXF. Export cifrato (con password) predefinito; in chiaro solo dopo un avviso.
+12. **Alias email** (più avanti, se c'è un server di posta HaikuOS): un indirizzo nuovo per ogni sito.
+
+## 4. Una grammatica in ogni forma
+
+Frecce + Conferma + Indietro ovunque. **Scrivania**: barra laterale coi cassetti, lista, scheda della voce
+(tre colonne come Posta). **Tablet**: due colonne. **Telefono**: lista → scheda; tieni premuto = copia.
+**Tasti (240×320)**: menu dei cassetti, 2-9 salta per lettera, Conferma copia, il codice a due fattori
+grande. **GBA/PSP**: solo lettura e codici (generatore a tasti), nessuna sincronizzazione sul GBA: la
+cassaforte vive sul dispositivo che ha la casa Kintsugi. Il segreto non si mostra mai senza Conferma; a
+schermo sta a puntini, si mostra a gruppi di 4 con le lettere spiegate («A maiuscola, 7 sette»).
+
+## 5. Aspetto
+
+Carta e luce, Inter. La voce è un biglietto: tessera del sito (iniziale su pigmento) a sinistra, nome e
+utente, il codice a due fattori a destra. La forza è una barra di quattro tacche (`bene`/`avviso`/`sigillo`,
+sempre con la parola). Di sera il cassetto aperto si accende di ciano come in tutto il sistema.
+
+## 6. Scelte per Ivan (di filosofia)
+
+1. **Il controllo sulle trapelate**: solo lista locale (niente esce, ~1 GB su PC, niente su GBA) o anche la
+   domanda k-anonimità (5 caratteri escono, più aggiornato)? Io: lista locale sui PC, domanda via Fantasma
+   sui telefoni.
+2. **Sblocco**: basta la casa aperta (comodo, come Apple) o chiedere sempre la password prima di mostrare
+   o riempire (più sicuro)? Io: casa aperta per riempire, Conferma per vedere o copiare.
+3. **Nome**: «Password» (chiaro) o «Chiavi»? Io: **Password**.
+
+## 7. Stato del programma (20/12/2026)
+
+`password/` (`haiku-password`, no_std + alloc, ~540 righe con le prove, 4 prove):
+- `gen`: forte a tre gruppi (`abcdef-ghijk2-lmnopQ`), caratteri a scelta, PIN; estrazione uniforme.
+- `totp`: RFC 6238 SHA-1/256/512, base32, `otpauth://` (vettori ufficiali dell'RFC).
+- `vault`: voci (Siti, Wi-Fi, Passkey, Note, Carte), formato `HPW1` XChaCha20-Poly1305, cronologia
+  della password, `merge` per la sincronizzazione con lapidi, segreti azzerati a fine uso.
+- `check`: forza 0-4, riusate, k-anonimità (formato «range» di HIBP), `same_site`, `lookalike`.
+
+Compila per il kernel con le stesse bandiere `*_force_soft` di `x86/kernel/.cargo/config.toml`.
+
+Prossimi (dopo l'ok): processo isolato della cassaforte e verbo «Accedi» nel monolite; app nelle forme;
+riempimento nel Browser; reti Wi-Fi da `wifi/`; passkey (WebAuthn, CTAP2 per le chiavette USB); accoppiamento
+e sincronizzazione su Trama; import/export.
