@@ -85,7 +85,15 @@ privato di Huawei/Samsung. Cosa evito: la nuvola obbligata, il menu da 12 voci, 
 | Telefono | Verbi sotto il pollice solo come gesti con la lineetta (scelta di Ivan) | Gesti a lato; trascina giù = chiudi; su = Proprietà | Tenere premuto |
 | Tasti / console / GBA | Frecce muovono, **Conferma apre**, **Indietro** sale, L/R cambiano zoom e vista | ◀ ▶ foto, Conferma ingrandisce, ▲ info, **Conferma lungo = menu** | Conferma lungo |
 
-## 3b. Fatto (20/12/2026, dopo l'ok di Ivan: «bella, minimale, semplice ma potente»)
+## 3b. Fatto (20/12/2026, dopo l'ok di Ivan: «bella, minimale, semplice ma potente»; poi «bruttina» → seconda mano e una sola app)
+
+**Una sola galleria.** La finestra Kairos di `creative-desk/` (3488 righe) è stata tolta: l'app è Foto di sistema; i file immagine si
+aprono in Lumen. Il motore `suite/src/kairos` e i suoi strumenti MCP restano per le automazioni.
+**Seconda mano all'aspetto:** foto a righe che tengono le proporzioni (niente quadrati), angoli tondi, **Ricordi** in cima (i mesi con più
+foto, carte con copertina), **chip** delle raccolte accanto a Cerca, mese col numero di foto; **visore** su palco scuro con nome e data,
+striscia delle foto vicine in basso, tasti 0-5 per le stelle.
+
+Prima mano:
 
 Nella Foto di sistema (`desk/src/apps/photos.rs` + nuovo `fotocat.rs`), tutta la logica in interi e sui dati già noti:
 - **Raccolte automatiche** in Album: Schermate, Video, Panorami, Verticali, Quadrate, Recenti (solo quelle non vuote), poi gli album.

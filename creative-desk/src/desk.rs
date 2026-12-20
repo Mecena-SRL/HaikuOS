@@ -323,7 +323,7 @@ impl Desk {
             expose: None,
             last_click: (0, 0, 0, 0),
             drag: Drag::None,
-            pinned: vec![AppKind::Files, AppKind::Photos, AppKind::Lumen, AppKind::Music, AppKind::Diapason, AppKind::Moviola, AppKind::Biblioteca, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Studio, AppKind::Settings],
+            pinned: vec![AppKind::Files, AppKind::Lumen, AppKind::Music, AppKind::Diapason, AppKind::Moviola, AppKind::Biblioteca, AppKind::Preview, AppKind::Editor, AppKind::Terminal, AppKind::Calculator, AppKind::Studio, AppKind::Settings],
             bounce: Vec::new(),
             mru: Vec::new(),
             switch_sel: 0,
@@ -512,13 +512,6 @@ impl Desk {
     pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
         match k {
             AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.node(f).is_dir()).unwrap_or(fs.home), fs)),
-            AppKind::Photos => {
-                let mut ph = apps::photos::Photos::new(fs);
-                if let Some(f) = file {
-                    ph.show(f);
-                }
-                Box::new(ph)
-            }
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
@@ -565,7 +558,7 @@ impl Desk {
             self.fs.touch_recent(f);
         }
         // App a finestra unica: riporta in primo piano.
-        if matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos) || (k == AppKind::Music) {
+        if matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About) || (k == AppKind::Music) {
             if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k) {
                 let id = self.wins[i].id;
                 if k == AppKind::Music {
@@ -2715,7 +2708,7 @@ impl Desk {
     /// Nome proposto per una nuova cartella, dalla categoria delle due app.
     fn lp_folder_name(a: AppKind, b: AppKind) -> String {
         let cat = |k: AppKind| match k {
-            AppKind::Photos | AppKind::Lumen | AppKind::Music | AppKind::Preview | AppKind::Diapason | AppKind::Moviola => "Multimedia",
+            AppKind::Lumen | AppKind::Music | AppKind::Preview | AppKind::Diapason | AppKind::Moviola => "Multimedia",
             AppKind::Biblioteca => "Produttività",
             AppKind::Editor | AppKind::Documents | AppKind::Calculator => "Produttività",
             _ => "Utility",
@@ -4824,7 +4817,6 @@ enum LEntry {
 fn app_desc(k: AppKind) -> &'static str {
     match k {
         AppKind::Files => "Gestore di file",
-        AppKind::Photos => "Album, ricordi e ritocchi",
         AppKind::Music => "Lettore audio e video",
         AppKind::Preview => "Visualizzatore di immagini",
         AppKind::Terminal => "Riga di comando",
@@ -4883,7 +4875,7 @@ impl Desk {
             let apps: Vec<AppKind> = match self.launcher_cat {
                 0 => self.pinned.clone(),
                 1 => ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).collect(),
-                2 => vec![AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Studio],
+                2 => vec![AppKind::Lumen, AppKind::Music, AppKind::Preview, AppKind::Studio],
                 3 => vec![AppKind::Editor, AppKind::Calculator],
                 4 => vec![AppKind::Files, AppKind::Terminal, AppKind::Disks, AppKind::Settings, AppKind::About],
                 _ => Vec::new(),
@@ -5635,7 +5627,6 @@ impl Desk {
 /// Manuale di un'app in Biblioteca: (file in docs/manuali, nome nel menu Aiuto).
 fn manual(k: Option<AppKind>) -> (&'static str, &'static str) {
     match k {
-        Some(AppKind::Photos) => ("kairos.md", "Kairos"),
         Some(AppKind::Lumen) => ("lumen.md", "Lumen"),
         Some(AppKind::Music) => ("musica.md", "Musica"),
         Some(AppKind::Diapason) => ("diapason.md", "Diapason"),

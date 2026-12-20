@@ -135,6 +135,9 @@ pub fn details(fs: &Fs, id: Id, now: u32) -> Vec<(&'static str, String)> {
     if n.fav {
         v.push(("Preferita", "Sì".into()));
     }
+    if n.rating > 0 {
+        v.push(("Valutazione", format!("{} su 5 (tasti 0-5)", n.rating)));
+    }
     v
 }
 

@@ -57,7 +57,7 @@ Test: `cd sim && cargo test --test media` (15 test, tutti passati; circa 35 s in
 
 ## Kairos (libreria fotografica)
 
-App del desk (`desk/src/apps/photos.rs`), logica pura in `suite/src/kairos/` (test sull'host). Manuale: [manuali/kairos.md](manuali/kairos.md).
+**Unita in Foto (20/12/2026): l'app è una sola**, `desk/src/apps/photos.rs`; la finestra Kairos di `creative-desk/` non c'è più. Resta il motore, logica pura in `suite/src/kairos/` (test sull'host) e i suoi strumenti MCP. Manuale: [manuali/kairos.md](manuali/kairos.md).
 
 - **Viste:** Libreria per anni, mesi, giorni e tutte; Ricordi (film con Ken Burns e musica); Persone e animali (nomi a mano, niente riconoscimento dei volti); Luoghi su mappa dai GPS EXIF; Preferite, Recenti, Video, Importazioni, Nascoste, Eliminate di recente (30 giorni, ripristino); album, album smart con regole, Condivisi (segnaposto).
 - **Visore:** zoom e spostamento, striscia di miniature, pannello info (EXIF e istogramma), ritocchi rapidi (esposizione, saturazione, calore, rotazione, ritaglio, 11 filtri, auto), stelle, parole chiave, didascalie, "Modifica in Lumen".

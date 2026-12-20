@@ -424,7 +424,10 @@ fn photos_like_gnome() {
     // Il piccolo editor ricorda i ritocchi della foto e «Ripristina» li toglie.
     d.key(Key::Char('1'), alt);
     draw(&mut d);
-    d.key(Key::Right, Mods::NONE);
+    // Prima i 4 Ricordi in cima, poi le foto: il quinto passo a destra è la prima foto.
+    for _ in 0..5 {
+        d.key(Key::Right, Mods::NONE);
+    }
     d.key(Key::Enter, Mods::NONE);
     let (a, b) = (ph(&mut d).open.expect("aperta"), ph(&mut d).photos(&d.fs)[1]);
     ph(&mut d).contrast = 200;
