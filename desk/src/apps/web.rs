@@ -8,7 +8,7 @@
 //! ferma la scrivania: prima si disegna l'attesa, poi si carica.
 use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req};
 use crate::fs::{date_str, Fs};
-use crate::geom::{fade, Rect};
+use crate::geom::{fade, Color, Rect};
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::{say, tr};
@@ -513,38 +513,48 @@ impl Web {
         };
     }
 
-    /// Foglio Protezione: cifratura della connessione, blocco, script e cookie (tavola 02).
+    /// Foglio Protezione (tavola 02): sigillo e titolo grandi, righe con tessere piene di colore.
     fn draw_shield(&mut self, cx: &mut Ctx, p: &mut Painter, th: &Theme) {
         if !self.shield.open || self.view() != View::Page {
             self.shield.open = false;
             return;
         }
         let b = self.bar.r;
-        let w = 320.min(b.w);
-        let r = Rect::new(b.x, b.b() + 6, w, 52 + 3 * 46 + 12);
-        p.shadow(r, 10, 18, 6, fade(th.text, 60));
-        p.rrect(r, 10, th.window);
-        p.stroke(r, 10, 1, th.sep);
-        let (sec, host) = self.b.tab().current().map_or((Security::Internal, ""), |e| (e.security, host(&e.url)));
-        p.text(r.x + 16, r.y + 10, th.fs, host, th.text);
-        let col = if sec.warn() { th.red } else { th.text2 };
-        p.text(r.x + 16, r.y + 12 + th.fs * 5 / 4, th.fs_small, tr(sec.label()), col);
+        let w = 372.min(b.w);
+        let (rh, top) = (58, 84);
+        let r = Rect::new(b.x, b.b() + 8, w, top + 3 * rh + 14);
+        p.shadow(r, 14, 26, 8, fade(th.text, 70));
+        p.rrect(r, 14, th.window);
+        p.stroke(r, 14, 1, th.sep);
+        let (sec, hst) = self.b.tab().current().map_or((Security::Internal, String::new()), |e| (e.security, String::from(host(&e.url))));
+        let good = sec == Security::Secure;
+        let seal = if good { th.green } else { th.red };
+        p.circle(r.x + 42, r.y + 42, 24, seal);
+        draw_sym(p, cx.icons, if good { Sym::Lock } else { Sym::Info }, Rect::new(r.x + 30, r.y + 30, 24, 24), 0xFFFF_FFFF);
+        let title = if good { say("Connessione protetta", "Connection secure") } else { say("Connessione non protetta", "Connection not secure") };
+        p.text_fit(r.x + 78, r.y + 20, th.fs + 5, title, th.text, w - 94, Weight::Bold);
+        p.text_fit(r.x + 78, r.y + 24 + (th.fs + 5) * 5 / 4, th.fs_small, &format!("{hst} · {}", tr(sec.label())), th.text3, w - 94, Weight::Regular);
         let n = self.b.blocker.as_ref().map_or(0, |b| b.blocked);
-        let rows: [(&str, String, bool); 3] = [
-            (say("Pubblicità e traccianti", "Ads and trackers"), format!("{n} {}", say("bloccati", "blocked")), self.b.blocker.is_some()),
-            (say("Script delle pagine", "Page scripts"), String::from(if self.b.scripts { say("Accesi", "On") } else { say("Spenti", "Off") }), self.b.scripts),
-            (say("Cookie dei siti", "Site cookies"), String::from(if self.b.tab().private { say("Scheda privata", "Private tab") } else { say("Cancella", "Clear") }), false),
+        let private = self.b.tab().private;
+        // (segno, colore della tessera, titolo, riga sotto, a destra: interruttore (Some) o testo)
+        let rows: [(Sym, Color, &str, String, Option<bool>); 3] = [
+            (Sym::Close, th.red, say("Pubblicità e traccianti", "Ads and trackers"), format!("{n} {}", say("fermati prima di partire", "stopped before loading")), Some(self.b.blocker.is_some())),
+            (Sym::Display, th.accent, say("Script delle pagine", "Page scripts"), String::from(if self.b.scripts { say("Accesi: la pagina può animarsi", "On: the page can animate") } else { say("Spenti: solo il testo", "Off: text only") }), Some(self.b.scripts)),
+            (Sym::Trash, th.text3, say("Cancella i dati dei siti", "Clear site data"), String::from(if private { say("Scheda privata: si cancellano da soli", "Private tab: cleared automatically") } else { say("Cookie e memoria locale", "Cookies and local storage") }), None),
         ];
-        for (i, (t, sub, on)) in rows.iter().enumerate() {
-            let rr = Rect::new(r.x + 8, r.y + 52 + i as i32 * 46, r.w - 16, 44);
+        for (i, (sym, tint, t, sub, on)) in rows.iter().enumerate() {
+            let rr = Rect::new(r.x + 10, r.y + top + i as i32 * rh, r.w - 20, rh);
             self.shield.rows[i] = rr;
-            p.fill(Rect::new(rr.x + 8, rr.y, rr.w - 16, 1), th.sep);
-            p.text(rr.x + 8, rr.y + 6, th.fs, t, th.text);
-            p.text(rr.x + 8, rr.y + 8 + th.fs * 5 / 4, th.fs_small, sub, th.text3);
-            if i < 2 {
-                ui::toggle(p, Rect::new(rr.r() - 46, rr.y, 34, rr.h), *on, th);
-            } else {
-                ui::icon_button(p, cx.icons, Rect::new(rr.r() - 40, rr.y + 6, 32, 32), Sym::Trash, false, th);
+            if i == 0 {
+                p.fill(Rect::new(rr.x + 6, rr.y, rr.w - 12, 1), th.sep);
+            }
+            let tile = Rect::new(rr.x + 6, rr.y + (rh - 38) / 2, 38, 38);
+            p.rrect(tile, 10, *tint);
+            draw_sym(p, cx.icons, *sym, tile.inset(8), 0xFFFF_FFFF);
+            p.text_fit(rr.x + 56, rr.y + 10, th.fs, t, th.text, rr.w - 120, Weight::Bold);
+            p.text_fit(rr.x + 56, rr.y + 12 + th.fs * 5 / 4, th.fs_small, sub, th.text3, rr.w - 120, Weight::Regular);
+            if let Some(on) = on {
+                ui::toggle(p, Rect::new(rr.r() - 48, rr.y, 34, rr.h), *on, th);
             }
         }
         self.shield.r = r;
