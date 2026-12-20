@@ -24,6 +24,8 @@ pub struct Messages {
     /// Buste Trama per persone con indirizzo noto, in attesa della finestra: (persona, busta, secondo).
     pending: Vec<(String, String, u64)>,
     relay: haiku_messaggi::relayc::Client,
+    /// Segnaposto delle richieste uscite dai nodi Fantasma: la risposta torna con lo stesso.
+    tokens: Vec<[u8; 8]>,
     /// Ultima finestra in cui si è aperto il tunnel con ogni persona.
     opened: Vec<(String, u64)>,
     now_s: u64,
@@ -44,11 +46,29 @@ impl Default for Messages {
 }
 
 impl Messages {
+    /// Una richiesta al relay: con Fantasma attivo parte da tre nodi a caso (con ritardi) e la
+    /// risposta torna per la stessa strada; altrimenti va dritta.
+    fn to_relay(&mut self, relay: ([u8; 4], u16), d: Vec<u8>) {
+        let ghosted = if self.c.ghost { self.c.vault.as_mut().and_then(|v| v.ghost(crate::messaggi_dati::nodes(), relay, &d).map(|g| (g, v.fresh_key()))) } else { None };
+        match ghosted {
+            Some((((nip, nport), cell), k)) => {
+                let t: [u8; 8] = k[..8].try_into().unwrap();
+                self.tokens.push(t);
+                if self.tokens.len() > 64 {
+                    self.tokens.remove(0);
+                }
+                crate::messaggi_dati::net_send(nip, nport, haiku_messaggi::trama::fantasma::with_token(&cell, t));
+            }
+            None => crate::messaggi_dati::net_send(relay.0, relay.1, d),
+        }
+    }
+
     pub fn new() -> Messages {
-        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default() };
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), tokens: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default() };
         // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
         if !crate::messaggi_dati::text().is_empty() {
             m.c.load(crate::messaggi_dati::text());
+            m.load_thumbs(crate::messaggi_dati::text());
         } else if let Some(r) = crate::messaggi_dati::random() {
             m.c.vault = Some(haiku_messaggi::cifra::Cassaforte::new(r));
             m.changed = true;
@@ -74,7 +94,7 @@ impl Messages {
     }
 
     /// Tiene una miniatura dell'allegato (se è un'immagine) per disegnarla nella bolla.
-    fn thumb(&mut self, name: &str, data: &[u8]) {
+    pub fn thumb(&mut self, name: &str, data: &[u8]) {
         let Ok(img) = prisma::image::decode(data) else { return };
         let mut b = crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px };
         let k = 340 * 1000 / b.w.max(b.h).max(1);
@@ -96,6 +116,32 @@ impl Messages {
             self.thumbs.remove(0);
         }
         self.thumbs.push((key, b));
+        self.c.have = self.thumbs.iter().map(|t| t.0).collect();
+    }
+
+    /// Le miniature più recenti, piccole, in righe `T\tchiave\tJPEG in esadecimale` dopo il resto.
+    pub fn save_thumbs(&self) -> String {
+        let mut o = String::new();
+        for (k, b) in self.thumbs.iter().rev().take(12) {
+            let (w, h) = (170.min(b.w), 170.min(b.w) * b.h / b.w.max(1));
+            let b = b.downscale(w.max(1), h.max(1));
+            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.clone() };
+            if let Ok(j) = prisma::image::jpeg::encode(&img, 70) {
+                o += &alloc::format!("T\t{k}\t{}\n", haiku_messaggi::cifra::hex(&j));
+            }
+        }
+        o
+    }
+
+    pub fn load_thumbs(&mut self, text: &str) {
+        for l in text.lines().filter(|l| l.starts_with("T\t")) {
+            let mut f = l.split('\t').skip(1);
+            let (Some(k), Some(h)) = (f.next().and_then(|k| k.parse::<u32>().ok()), f.next()) else { continue };
+            let Some(j) = haiku_messaggi::cifra::unhex(h) else { continue };
+            if let Ok(img) = prisma::image::decode(&j) {
+                self.thumbs.insert(0, (k, crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px }));
+            }
+        }
         self.c.have = self.thumbs.iter().map(|t| t.0).collect();
     }
 
@@ -137,32 +183,30 @@ impl Messages {
         if let Some((rip, rport)) = relay {
             for (mb, blob) in crate::messaggi_dati::take_outbox() {
                 for d in self.relay.put(mb, &blob) {
-                    // Fantasma: la busta parte da un nodo a caso e il relay non vede chi scrive.
-                    let ghosted = if self.c.ghost { self.c.vault.as_mut().and_then(|v| v.ghost(crate::messaggi_dati::nodes(), (rip, rport), &d)) } else { None };
-                    match ghosted {
-                        Some(((nip, nport), cell)) => crate::messaggi_dati::net_send(nip, nport, cell),
-                        None => crate::messaggi_dati::net_send(rip, rport, d),
-                    }
+                    self.to_relay((rip, rport), d);
                 }
             }
-            if let Some(v) = &self.c.vault {
-                if let Some(g) = self.relay.poll(v, now_s, 30) {
-                    crate::messaggi_dati::net_send(rip, rport, g);
-                }
+            if let Some(g) = self.c.vault.as_ref().and_then(|v| self.relay.poll(v, now_s, 30)) {
+                self.to_relay((rip, rport), g);
             }
             // Gruppi grandi: una busta per la cassetta di gruppo, e si leggono tutte (senza svuotarle).
             for (mb, blob) in core::mem::take(&mut self.c.gout) {
                 for d in self.relay.put_group(mb, &blob) {
-                    crate::messaggi_dati::net_send(rip, rport, d);
+                    self.to_relay((rip, rport), d);
                 }
             }
             let boxes = self.c.group_boxes();
             for q in self.relay.poll_groups(&boxes, now_s, 30) {
-                crate::messaggi_dati::net_send(rip, rport, q);
+                self.to_relay((rip, rport), q);
             }
         }
         for (ip, port, dg) in crate::messaggi_dati::take_net_in() {
-            if relay == Some((ip, port)) {
+            // Risposta del relay tornata dai nodi Fantasma: 'r' + segnaposto + datagramma del relay.
+            let dg = match haiku_messaggi::trama::fantasma::parse_reply(&dg) {
+                Some((t, inner)) if self.tokens.contains(&t) => inner.to_vec(),
+                _ => dg,
+            };
+            if relay == Some((ip, port)) || (relay.is_some() && dg.first().is_some_and(|b| b"BEbe".contains(b)) && crate::messaggi_dati::nodes().iter().any(|n| n.1 == (ip, port))) {
                 if let Some(b) = self.relay.recv(&dg) {
                     crate::messaggi_dati::push_inbox(b);
                 }
@@ -349,7 +393,8 @@ impl App for Messages {
         self.pump();
         if self.changed && self.c.compose.is_empty() {
             self.changed = false;
-            crate::messaggi_dati::put(self.c.save());
+            let t = self.c.save() + &self.save_thumbs();
+            crate::messaggi_dati::put(t);
         }
         if changed {
             self.sync();

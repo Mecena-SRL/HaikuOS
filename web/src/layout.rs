@@ -517,7 +517,7 @@ impl<'a> Layout<'a> {
         }
         // `display: block` dentro un <a href>: tutta l'area è cliccabile.
         if let Some(href) = self.link_of(n) {
-            if self.doc.element(n).map_or(false, |e| e.name == "a") {
+            if self.doc.element(n).map_or(false, |e| e.name == "a" || e.attr("data-hk").is_some()) {
                 self.links.push(Link { rect, href });
             }
         }
@@ -918,6 +918,10 @@ impl<'a> Layout<'a> {
         let mut cur = Some(n);
         while let Some(c) = cur {
             if let Some(e) = self.doc.element(c) {
+                // Elementi vivi della pagina (pulsanti, campi, ascoltatori di clic): «hk:id».
+                if let Some(k) = e.attr("data-hk") {
+                    return Some(alloc::format!("hk:{k}"));
+                }
                 if e.name == "a" {
                     if let Some(h) = e.attr("href") {
                         return Some(self.resolve(h));
@@ -998,7 +1002,9 @@ impl<'a> Layout<'a> {
                 if let Some(id) = e.id().or_else(|| if e.name == "a" { e.attr("name") } else { None }) {
                     out.push(Atom { kind: AtomKind::Gap(Some(id.to_string())), w: 0.0, ts: ts.clone() });
                 }
-                if e.name == "a" {
+                if let Some(k) = e.attr("data-hk") {
+                    ts.link = Some(alloc::format!("hk:{k}"));
+                } else if e.name == "a" {
                     if let Some(h) = e.attr("href") {
                         ts.link = Some(self.resolve(h));
                     }

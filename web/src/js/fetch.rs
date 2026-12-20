@@ -1,0 +1,112 @@
+//! `fetch` senza rete propria: la chiamata mette la richiesta in `Interp::requests` e torna una
+//! promessa; il browser la esegue con la sua rete (stesse regole di sicurezza e di blocco) e la
+//! risolve con `respond`. Risposta: `ok`, `status`, `url`, `headers.get`, `text()`, `json()`.
+use super::{Interp, Native, ObjRef, Res, Value};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Una richiesta di `fetch`: indirizzo (come scritto dalla pagina), metodo, corpo, intestazioni.
+pub struct Fetch {
+    pub url: String,
+    pub method: String,
+    pub body: String,
+    pub headers: Vec<(String, String)>,
+    pub promise: ObjRef,
+}
+
+fn m_fetch(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    let url = match args.first() {
+        Some(v @ Value::Obj(_)) => {
+            let u = it.get(v, "url")?;
+            it.to_str(&u)?
+        }
+        Some(v) => it.to_str(v)?,
+        None => String::new(),
+    };
+    let (mut method, mut body, mut headers) = (String::from("GET"), String::new(), Vec::new());
+    if let Some(o @ Value::Obj(_)) = args.get(1) {
+        let m = it.get(o, "method")?;
+        if !matches!(m, Value::Undef) {
+            method = it.to_str(&m)?.to_ascii_uppercase();
+        }
+        let b = it.get(o, "body")?;
+        if !matches!(b, Value::Undef | Value::Null) {
+            body = it.to_str(&b)?;
+        }
+        let h = it.get(o, "headers")?;
+        if let Value::Obj(ho) = &h {
+            let keys: Vec<String> = ho.borrow().props.iter().map(|p| String::from(&*p.0)).collect();
+            for k in keys {
+                let v = it.get(&h, &k)?;
+                headers.push((k, it.to_str(&v)?));
+            }
+        }
+    }
+    let p = it.new_promise();
+    it.requests.push(Fetch { url, method, body, headers, promise: p.clone() });
+    Ok(Value::Obj(p))
+}
+
+fn body_of(it: &mut Interp, this: &Value) -> Result<String, Value> {
+    let b = it.get(this, "__body")?;
+    it.to_str(&b)
+}
+
+fn m_text(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    let b = body_of(it, this)?;
+    let p = it.new_promise();
+    it.settle(&p, false, Interp::str(&b));
+    Ok(Value::Obj(p))
+}
+
+fn m_json(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    let b = body_of(it, this)?;
+    let p = it.new_promise();
+    match super::builtins::json_parse(it, &Value::Undef, &[Interp::str(&b)]) {
+        Ok(v) => it.settle(&p, false, v),
+        Err(e) => it.settle(&p, true, e),
+    }
+    Ok(Value::Obj(p))
+}
+
+fn m_header(it: &mut Interp, this: &Value, a: &[Value]) -> Res {
+    let k = match a.first() {
+        Some(v) => it.to_str(v)?.to_ascii_lowercase(),
+        None => return Ok(Value::Null),
+    };
+    let v = it.get(this, &k)?;
+    Ok(if matches!(v, Value::Undef) { Value::Null } else { v })
+}
+
+/// Risposta alla richiesta `f`: `None` = errore di rete (la promessa è rifiutata con TypeError).
+pub fn respond(it: &mut Interp, f: &Fetch, res: Option<(u16, String, Vec<(String, String)>, String)>) {
+    let Some((status, url, hdrs, body)) = res else {
+        let e = it.err("TypeError", "Failed to fetch");
+        return it.settle(&f.promise, true, e);
+    };
+    let r = it.new_obj();
+    let _ = it.put(&r, "ok", Value::Bool((200..300).contains(&status)));
+    let _ = it.put(&r, "status", Value::Num(status as f64));
+    let _ = it.put(&r, "url", Interp::str(&url));
+    let _ = it.put(&r, "__body", Interp::str(&body));
+    let h = it.new_obj();
+    for (k, v) in hdrs {
+        let _ = it.put(&h, &k.to_ascii_lowercase(), Interp::str(&v));
+    }
+    let g = it.make_fn(m_header);
+    let _ = it.put(&h, "get", g);
+    let _ = it.put(&r, "headers", h);
+    for (k, f) in [("text", m_text as Native), ("json", m_json)] {
+        let fv = it.make_fn(f);
+        let _ = it.put(&r, k, fv);
+    }
+    it.settle(&f.promise, false, r);
+}
+
+pub fn install(it: &mut Interp) {
+    let f = it.make_fn(m_fetch);
+    it.global.declare("fetch", f.clone(), true);
+    if let Some(w) = it.global.get("window") {
+        let _ = it.put(&w, "fetch", f);
+    }
+}

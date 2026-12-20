@@ -343,6 +343,16 @@ impl Messaggi {
             self.compose.clear();
             return;
         }
+        if let Some(w) = self.compose.trim().strip_prefix("/togli ") {
+            let w = w.trim().to_string_();
+            if let Some(id) = self.sel {
+                if !self.remove_member(id, &w) {
+                    self.note = "Nessun membro così in questo gruppo".into();
+                }
+            }
+            self.compose.clear();
+            return;
+        }
         if let Some(inv) = self.compose.trim().strip_prefix("/collega ") {
             let inv = inv.trim().to_string_();
             self.note = if self.link_device(&inv) { "Dispositivo collegato: accettalo sul nuovo".into() } else { "Invito non valido".into() };
@@ -872,6 +882,16 @@ impl Messaggi {
                 }
             }
             51 => self.sfondo ^= true,
+            80..=82 if self.sel.is_some() => {
+                // Una carta dal menu: il campo si prepara con il tipo, si scrive «titolo | dettaglio».
+                self.compose = format!("/{} ", CARDS[id as usize - 80]);
+                self.note = "Scrivi: titolo | dettaglio, poi Invio".into();
+                self.finding = false;
+            }
+            84..=91 if self.sel.is_some() => {
+                self.compose = format!("/adesivo {}", STICKERS[id as usize - 84]);
+                self.send();
+            }
             70 => self.sync_min = next_interval(self.sync_min),
             72 => self.ghost = !self.ghost,
             74 => _ = self.accept_link(),
@@ -1016,6 +1036,8 @@ pub fn att_key(name: &str, n: usize) -> u32 {
 /// Carte nella chat (luogo, evento, auguri, adesivo): un messaggio `␃tipo␃titolo␃dettaglio` che
 /// chi riceve disegna come carta. Si scrivono con `/luogo Titolo | dettaglio` (o /evento, /auguri, /adesivo).
 pub const CTAG: char = '\u{5}';
+/// Adesivi pronti (il colore lo sceglie il disegno dal posto nell'elenco).
+pub const STICKERS: [&str; 8] = ["Bravo", "Grazie", "Ciao", "Ok", "Evviva", "Scusa", "Cuore", "Buonanotte"];
 pub const CARDS: [&str; 4] = ["luogo", "evento", "auguri", "adesivo"];
 
 /// (tipo, titolo, dettaglio) se il testo è una carta.

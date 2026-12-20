@@ -112,14 +112,16 @@ impl Gestionale {
             return self.chart_view(o, [x0, top, aw, r[3] - top], fs);
         }
         let tb = &self.base.tables[self.t];
-        let cols = self.cols();
         let add = fs * 3;
+        // Se non c'è posto (scheda aperta) le ultime colonne restano nella scheda.
+        let mut cols = self.cols();
+        cols.truncate(((aw - add) / (fs * 7)).max(2) as usize);
         // Larghezze: il nome più largo, gli altri uguali; se non entrano si stringono.
         let want: Vec<i32> = cols.iter().map(|&f| if f == 0 { fs * 13 } else { fs * 9 }).collect();
         let total: i32 = want.iter().sum();
         let avail = aw - add;
-        // Se non entrano si stringono fino a un minimo; oltre, la griglia esce a destra.
-        let ws: Vec<i32> = want.iter().map(|&x| if total > avail { (x * avail / total).max(fs * 8) } else { x }).collect();
+        // Se non entrano si stringono fino a un minimo (così ogni campo resta raggiungibile).
+        let ws: Vec<i32> = want.iter().map(|&x| if total > avail { (x * avail / total).max(fs * 6) } else { x }).collect();
         let rh = fs * 2 + 6;
         let gw = ws.iter().sum::<i32>() + add;
         // Intestazione: nome del campo e il suo tipo.

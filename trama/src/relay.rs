@@ -22,11 +22,16 @@ pub struct Relay {
     pub max_msg: usize,
     pub max_boxes: usize,
     pub ttl: u32,
+    /// Freno al traffico: al massimo `max_rate` datagrammi al minuto da ciascun mittente (e al massimo
+    /// 256 mittenti tenuti d'occhio). Chi supera il limite non riceve risposta.
+    pub max_rate: u16,
+    rate: Vec<(u64, u32, u16)>,
+    dirty: bool,
 }
 
 impl Default for Relay {
     fn default() -> Self {
-        Relay { rx: Vec::new(), next_id: 0, boxes: Vec::new(), groups: Vec::new(), max_box: 256, max_msg: 16 * 1024, max_boxes: 4096, ttl: 14 * 1440 }
+        Relay { rx: Vec::new(), next_id: 0, boxes: Vec::new(), groups: Vec::new(), max_box: 256, max_msg: 16 * 1024, max_boxes: 4096, ttl: 14 * 1440, max_rate: 240, rate: Vec::new(), dirty: false }
     }
 }
 
@@ -50,12 +55,14 @@ impl Relay {
             return false;
         }
         b.push((now, blob.to_vec()));
+        self.dirty = true;
         true
     }
 
     /// Il destinatario ritira tutto quello che ha (le buste scadute non ci sono più).
     pub fn take(&mut self, who: &[u8; 32], now: u32) -> Vec<Vec<u8>> {
         let Some(i) = self.boxes.iter().position(|b| b.0 == *who) else { return Vec::new() };
+        self.dirty = true;
         let (_, b) = self.boxes.swap_remove(i);
         b.into_iter().filter(|m| now.saturating_sub(m.0) < self.ttl).map(|m| m.1).collect()
     }
@@ -95,6 +102,7 @@ impl Relay {
         }
         g.items.push((g.next, now, blob.to_vec()));
         g.next += 1;
+        self.dirty = true;
         true
     }
 
@@ -113,6 +121,9 @@ impl Relay {
     /// «P» + cassetta(32) + pezzo: lascia una busta. «G» + richiesta firmata: ritira (risposte
     /// «B» + pezzi per ogni busta, poi «E»). Fino a 8 buste per ritiro; il resto al prossimo.
     pub fn serve(&mut self, src: u64, now_min: u32, dg: &[u8]) -> Vec<Vec<u8>> {
+        if !self.allow(src, now_min) {
+            return Vec::new();
+        }
         match dg.first() {
             Some(op @ (b'P' | b'Q')) if dg.len() > 37 => {
                 let mb: [u8; 32] = dg[1..33].try_into().expect("32");
@@ -168,6 +179,120 @@ impl Relay {
                 out
             }
             _ => Vec::new(),
+        }
+    }
+}
+
+impl Relay {
+    /// Conta un datagramma di `src` in questo minuto; falso se ne ha già mandati troppi.
+    fn allow(&mut self, src: u64, now: u32) -> bool {
+        match self.rate.iter().position(|r| r.0 == src) {
+            Some(i) => {
+                let r = &mut self.rate[i];
+                if r.1 != now {
+                    (r.1, r.2) = (now, 0);
+                }
+                r.2 = r.2.saturating_add(1);
+                r.2 <= self.max_rate
+            }
+            None => {
+                if self.rate.len() >= 256 {
+                    self.rate.remove(0);
+                }
+                self.rate.push((src, now, 1));
+                true
+            }
+        }
+    }
+
+    /// Qualcosa è cambiato dall'ultimo salvataggio.
+    pub fn dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Cassette e gruppi da salvare (sopravvivono a un riavvio). Torna `None` se supera `max` byte
+    /// (meglio non salvare che riempire il disco). Dopo il salvataggio il segno «cambiato» si toglie.
+    pub fn to_bytes(&mut self, max: usize) -> Option<Vec<u8>> {
+        let mut o = Vec::from(&b"TRL1"[..]);
+        o.extend((self.boxes.len() as u32).to_le_bytes());
+        for (mb, items) in &self.boxes {
+            o.extend(mb);
+            o.extend((items.len() as u32).to_le_bytes());
+            for (t, b) in items {
+                o.extend(t.to_le_bytes());
+                o.extend((b.len() as u32).to_le_bytes());
+                o.extend(b);
+            }
+            if o.len() > max {
+                return None;
+            }
+        }
+        o.extend((self.groups.len() as u32).to_le_bytes());
+        for g in &self.groups {
+            o.extend(g.mb);
+            o.extend(g.next.to_le_bytes());
+            o.extend((g.items.len() as u32).to_le_bytes());
+            for (n, t, b) in &g.items {
+                o.extend(n.to_le_bytes());
+                o.extend(t.to_le_bytes());
+                o.extend((b.len() as u32).to_le_bytes());
+                o.extend(b);
+            }
+            if o.len() > max {
+                return None;
+            }
+        }
+        self.dirty = false;
+        Some(o)
+    }
+
+    /// Ricarica ciò che `to_bytes` ha salvato (rovina = si riparte vuoti).
+    pub fn load(&mut self, b: &[u8]) -> bool {
+        struct R<'a>(&'a [u8]);
+        impl R<'_> {
+            fn u32(&mut self) -> Option<u32> {
+                let (h, t) = self.0.split_at_checked(4)?;
+                self.0 = t;
+                Some(u32::from_le_bytes(h.try_into().ok()?))
+            }
+            fn take(&mut self, n: usize) -> Option<&[u8]> {
+                let (h, t) = self.0.split_at_checked(n)?;
+                self.0 = t;
+                Some(h)
+            }
+        }
+        let go = || -> Option<(Vec<([u8; 32], Vec<(u32, Vec<u8>)>)>, Vec<GBox>)> {
+            let mut r = R(b.strip_prefix(b"TRL1")?);
+            let (mut boxes, mut groups) = (Vec::new(), Vec::new());
+            for _ in 0..r.u32()? {
+                let mb: [u8; 32] = r.take(32)?.try_into().ok()?;
+                let mut items = Vec::new();
+                for _ in 0..r.u32()? {
+                    let t = r.u32()?;
+                    let n = r.u32()? as usize;
+                    items.push((t, r.take(n)?.to_vec()));
+                }
+                boxes.push((mb, items));
+            }
+            for _ in 0..r.u32()? {
+                let mb: [u8; 32] = r.take(32)?.try_into().ok()?;
+                let next = r.u32()?;
+                let mut items = Vec::new();
+                for _ in 0..r.u32()? {
+                    let (n, t) = (r.u32()?, r.u32()?);
+                    let l = r.u32()? as usize;
+                    items.push((n, t, r.take(l)?.to_vec()));
+                }
+                groups.push(GBox { mb, next, items });
+            }
+            Some((boxes, groups))
+        };
+        match go() {
+            Some((boxes, groups)) => {
+                (self.boxes, self.groups) = (boxes, groups);
+                true
+            }
+            None => false,
         }
     }
 }

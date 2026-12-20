@@ -741,4 +741,58 @@ fn gruppo_grande_con_cassetta_di_gruppo() {
     again.load(&s);
     assert_eq!(again.big[0].chains.len(), 8);
     assert!(again.big[0].since >= 1);
+    // Alice toglie P9: segreto nuovo, cassetta nuova; P9 non legge più, gli altri sì.
+    p[0].sel = p[0].chats.iter().find(|c| c.peer.starts_with("g:")).map(|c| c.id);
+    let old_mb = p[0].big[0].mailbox();
+    type_(&mut p[0], &format!("/togli {}", &addrs[8][..10]));
+    p[0].key(13);
+    assert_ne!(p[0].big[0].mailbox(), old_mb);
+    assert_eq!(p[0].chats.iter().find(|c| c.peer.starts_with("g:")).unwrap().members.len(), 7);
+    for (_, to, w) in core::mem::take(&mut p[0].out) {
+        let j = addrs.iter().position(|a| *a == to).unwrap();
+        assert_ne!(j, 8, "chi esce non riceve il segreto nuovo");
+        p[j].receive_wire(&w);
+    }
+    for m in p.iter_mut().take(8) {
+        for (mb, blob) in core::mem::take(&mut m.gout) {
+            for d in cl.put_group(mb, &blob) {
+                relay.serve(1, (now / 60) as u32, &d);
+            }
+        }
+    }
+    for k in 0..8 {
+        for _ in 0..2 {
+            leggi(&mut p[k], &mut relay, 300 + k as u64);
+        }
+    }
+    assert_eq!(p[3].big[0].chains.len(), 7);
+    type_(&mut p[0], "senza P9");
+    p[0].key(13);
+    for (mb, blob) in core::mem::take(&mut p[0].gout) {
+        for d in cl.put_group(mb, &blob) {
+            relay.serve(1, (now / 60) as u32, &d);
+        }
+    }
+    leggi(&mut p[8], &mut relay, 400);
+    assert_ne!(p[8].chats.iter().find(|c| c.peer.starts_with("g:")).unwrap().msgs.last().map(|m| m.text.as_str()), Some("P1: senza P9"));
+    leggi(&mut p[2], &mut relay, 401);
+    assert_eq!(p[2].chats.iter().find(|c| c.peer.starts_with("g:")).unwrap().msgs.last().map(|m| m.text.as_str()), Some("P1: senza P9"));
+}
+
+#[test]
+fn carte_e_adesivi_dal_menu() {
+    let mut m = person(1);
+    let b = person(2);
+    assert!(m.accept_invite(&b.invite().unwrap(), "Bea"));
+    m.sel = m.chats.last().map(|c| c.id);
+    m.menu(81);
+    assert_eq!(m.compose, "/evento ");
+    type_(&mut m, "Cena | venerdì 20");
+    m.key(13);
+    assert_eq!(super::card(&m.chats.last().unwrap().msgs.last().unwrap().text), Some(("evento", "Cena", "venerdì 20")));
+    m.menu(84);
+    let t = m.chats.last().unwrap().msgs.last().unwrap().text.clone();
+    assert_eq!(super::card(&t), Some(("adesivo", "Bravo", "")));
+    assert!(m.compose.is_empty());
+    assert!(!paint(&mut m).is_empty());
 }
