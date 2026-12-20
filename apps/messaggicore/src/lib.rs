@@ -349,6 +349,25 @@ impl Messaggi {
         true
     }
 
+    /// Tunnel diretto (dentro una finestra): primo datagramma da mandare alla persona della chat `peer`.
+    pub fn link_hello(&mut self, peer: &str, unix_s: u64) -> Option<Vec<u8>> {
+        self.vault.as_mut()?.link_hello(peer, unix_s)
+    }
+
+    /// Le buste in `out` per `peer` che passano dal tunnel invece che dal relay: datagrammi pronti.
+    pub fn link_send(&mut self, peer: &str, now_ms: u64, sealed_hex: &str) -> Vec<Vec<u8>> {
+        self.vault.as_mut().and_then(|v| v.link_send(peer, now_ms, sealed_hex)).unwrap_or_default()
+    }
+
+    /// Un datagramma del tunnel (da chiunque): apre le buste arrivate e dà i datagrammi da rimandare.
+    pub fn link_in(&mut self, now_ms: u64, dg: &[u8]) -> Vec<Vec<u8>> {
+        let Some((_, sends, blobs)) = self.vault.as_mut().and_then(|v| v.link_in_any(now_ms, dg)) else { return Vec::new() };
+        for b in blobs {
+            self.receive_wire(&b);
+        }
+        sends
+    }
+
     /// Il mio invito, da dare ad altri (None senza chiavi).
     pub fn invite(&self) -> Option<String> {
         self.vault.as_ref().map(|v| v.invite())

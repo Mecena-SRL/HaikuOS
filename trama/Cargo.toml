@@ -10,6 +10,7 @@ curve25519-dalek = { version = "4", default-features = false }
 ed25519-dalek = { version = "2", default-features = false }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 blake2 = { version = "0.10", default-features = false }
+haiku-wg = { path = "../wg" }
 
 # Crate a sé, come wg/: non fa parte del workspace principale.
 [workspace]

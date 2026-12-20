@@ -821,6 +821,7 @@ dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
  "ed25519-dalek",
+ "haiku-wg",
 ]
 
 [[package]]

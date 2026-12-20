@@ -16,6 +16,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 /// Messaggi saltati che si tengono per chi arriva in disordine.
 pub mod finestre;
 pub mod relay;
+pub mod tunnel;
 
 pub const MAX_SKIP: usize = 64;
 /// Intestazione di un messaggio: chiave DH (32), messaggi della catena precedente (4), numero (4).
@@ -74,6 +75,10 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// Chiave privata di accordo, solo per il tunnel della conversazione (resta nel crate).
+    pub(crate) fn agree_secret(&self) -> [u8; 32] {
+        self.agree
+    }
     /// Apre una busta sigillata per me (`seal_for`): chi la porta non sa da chi viene né cosa dice.
     pub fn open_sealed(&self, blob: &[u8]) -> Result<Vec<u8>, Error> {
         let eph: [u8; 32] = blob.get(..32).and_then(|e| e.try_into().ok()).ok_or(Error::Message)?;

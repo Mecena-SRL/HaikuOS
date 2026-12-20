@@ -139,3 +139,38 @@ fn finestre_si_incontrano() {
     // Altro segreto, altri orari: da fuori non si prevedono.
     assert_ne!(next(&s(8), 5, 30, 1000), next(&k, 5, 30, 1000));
 }
+
+#[test]
+fn tunnel_diretto_senza_server() {
+    use haiku_trama::tunnel::*;
+    let (a, b) = (Identity::new(s(1)), Identity::new(s(2)));
+    let psk = s(77);
+    let (mut ta, mut tb) = (Tunnel::new(&a, &b.public(), psk, 1), Tunnel::new(&b, &a.public(), psk, 2));
+    // Alice ha una busta pronta, il tunnel non c'è ancora: aspetta.
+    let blob = seal_for(&b.public().agree, &s(5), b"ciao diretto").unwrap();
+    assert!(ta.send(0, &blob).unwrap().is_empty() && ta.waiting() == 1);
+    let hello = ta.hello(s(3), 1_700_000_000).unwrap();
+    let mut got = Vec::new();
+    let mut to_a: Vec<Vec<u8>> = vec![];
+    let mut to_b: Vec<Vec<u8>> = vec![hello];
+    for _ in 0..4 {
+        for d in core::mem::take(&mut to_b) {
+            for o in tb.on_datagram(s(4), 10, &d) {
+                match o { Out::Send(x) => to_a.push(x), Out::Deliver(x) => got.push(x) }
+            }
+        }
+        for d in core::mem::take(&mut to_a) {
+            for o in ta.on_datagram(s(6), 10, &d) {
+                match o { Out::Send(x) => to_b.push(x), Out::Deliver(x) => got.push(x) }
+            }
+        }
+    }
+    assert_eq!(got.len(), 1, "la busta in coda è arrivata una volta");
+    assert_eq!(b.open_sealed(&got[0]).unwrap(), b"ciao diretto");
+    assert!(ta.established(10) && tb.established(10));
+    // Con un'altra chiave condivisa non ci si parla.
+    let mut tc = Tunnel::new(&b, &a.public(), s(1), 3);
+    let hello = Tunnel::new(&a, &b.public(), psk, 9).hello(s(3), 5).unwrap();
+    assert!(tc.on_datagram(s(4), 10, &hello).iter().all(|o| matches!(o, Out::Deliver(_)) == false) && !tc.established(10));
+    assert!(ta.send(0, &[0; 2000]).is_none());
+}
