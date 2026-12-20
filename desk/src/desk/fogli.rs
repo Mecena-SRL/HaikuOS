@@ -170,7 +170,7 @@ impl Desk {
         // Verbi: larghezza con la parola e con il solo segno.
         let (b, fs, gap) = (hh * 6 / 10, th.fs_small, 4);
         let ik = b * 6 / 10;
-        let verbs: Vec<MenuItem> = self.wins[i].app.head().into_iter().take(3).collect();
+        let verbs: Vec<MenuItem> = if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head().into_iter().take(3).collect() };
         let full: Vec<i32> = verbs.iter().map(|v| p.text_w(fs, &v.label) + 16 + if v.sym.is_some() { ik + 6 } else { 0 }).collect();
         let icon: Vec<i32> = verbs.iter().zip(&full).map(|(v, &w)| if v.sym.is_some() { b } else { w }).collect();
         let sum = |w: &[i32]| w.iter().map(|w| w + gap).sum::<i32>();
@@ -192,7 +192,9 @@ impl Desk {
         let lead = |k: usize| if k == 0 { hh * 3 / 4 } else { 10 };
         let fixed: i32 = (0..tabs.len()).map(|k| lead(k) + gk + 22).sum::<i32>() + chip;
         let room = (end - f.x - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
-        let per = if tabs.len() == 1 { room.min(f.w * 45 / 100) } else { room / tabs.len() as i32 };
+        // Con la barra dell'app nell'intestazione le linguette restano strette.
+        let own = self.wins[i].app.head_tool();
+        let per = if own { (room / 3 / tabs.len() as i32).min(200) } else if tabs.len() == 1 { room.min(f.w * 45 / 100) } else { room / tabs.len() as i32 };
         let mut hits = Vec::new();
         let (mut x, mut paper) = (f.x, None);
         for (k, &t) in tabs.iter().enumerate() {
@@ -238,6 +240,7 @@ impl Desk {
         p.fill(Rect::new(z, f.y + hh - 1, f.r() - z, 1), th.sep);
         // Zona libera, al centro del foglio se c'è posto.
         let zone = Rect::new(x + 8, f.y, end - x - 8, hh);
+        self.wins[i].zone = if own { zone } else { Rect::default() };
         let short = sum(&full) > zone.w + gap;
         let w = if short { &icon[..] } else { &full[..] };
         let mut k = w.len();

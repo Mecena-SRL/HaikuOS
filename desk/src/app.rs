@@ -503,6 +503,11 @@ pub trait App {
     fn has_toolbar(&self) -> bool {
         false
     }
+    /// Con il sigillo la barra sta nella zona libera dell'intestazione, accanto alle linguette,
+    /// invece che in una riga sotto (Browser: una riga sola per schede e indirizzo).
+    fn head_tool(&self) -> bool {
+        false
+    }
     /// Disegna la barra degli strumenti fusa nella barra del titolo (q001).
     fn toolbar(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
     /// Clic nella barra degli strumenti: true se consumato (altrimenti trascina la finestra).

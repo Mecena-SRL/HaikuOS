@@ -60,6 +60,8 @@ pub struct Win {
     pub stack: u32,
     /// Parti dell'intestazione disegnate per ultime (glifo, linguette, verbi), per il clic.
     head: Vec<(Rect, fogli::Head)>,
+    /// Zona libera dell'intestazione data all'app (`App::head_tool`).
+    zone: Rect,
     anim: Option<WinAnim>,
 }
 
@@ -832,7 +834,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file, doc: None, stack: 0, head: Vec::new(), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file, doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -2116,7 +2118,7 @@ impl Desk {
         if !self.seal() {
             return self.th.title_h;
         }
-        self.head_h() + if self.wins[i].app.has_toolbar() { self.th.title_h } else { 0 }
+        self.head_h() + if self.wins[i].app.has_toolbar() && !self.wins[i].app.head_tool() { self.th.title_h } else { 0 }
     }
 
     /// Foglio a schermo intero senza intestazione né riga in fondo (`App::bare`).
@@ -2466,7 +2468,7 @@ impl Desk {
                 if let Some(h) = self.head_at(i, x, y).filter(|_| head && self.seal()) {
                     return self.head_click(id, h);
                 }
-                let tool = self.wins[i].app.has_toolbar() && if self.seal() { !head } else { matches!(self.cfg.title, TitleAlign::Toolbar | TitleAlign::Center) };
+                let tool = self.wins[i].app.has_toolbar() && if self.seal() { !head || self.wins[i].zone.contains(x, y) } else { matches!(self.cfg.title, TitleAlign::Toolbar | TitleAlign::Center) };
                 if tool {
                     let consumed = {
                         let mut cx = ctx!(self);
@@ -4881,7 +4883,10 @@ impl Desk {
                 // Intestazione (Carta e luce): la disegna il sistema (`paint_head`), la barra dei
                 // comandi dell'app sta sotto.
                 let hh = th.head_h;
-                if has_tool {
+                if has_tool && self.wins[i].app.head_tool() {
+                    let z = self.wins[i].zone;
+                    self.wins[i].app.toolbar(&mut cx, p, z);
+                } else if has_tool {
                     let row = Rect::new(f.x, f.y + hh, f.w, tbh - hh);
                     self.wins[i].app.toolbar(&mut cx, p, row);
                     p.fill(Rect::new(f.x, row.b() - 1, f.w, 1), th.sep);
@@ -6727,6 +6732,11 @@ impl Desk {
 
     pub fn frame_of(&self, id: u32) -> Option<Rect> {
         self.index(id).map(|i| self.wins[i].frame)
+    }
+
+    /// Zona dell'intestazione data all'app (`App::head_tool`), per le prove.
+    pub fn zone_of(&self, id: u32) -> Option<Rect> {
+        self.index(id).map(|i| self.wins[i].zone)
     }
 
     pub fn set_frame(&mut self, id: u32, r: Rect) {
