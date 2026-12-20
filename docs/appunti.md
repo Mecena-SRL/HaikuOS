@@ -125,7 +125,7 @@ contro i panici; compila per x86_64-unknown-none e aarch64-unknown-none):
 
 **App nella scrivania (20/12/2026)**: `apps/appunticore` (`haiku-appunti`, sopra `md` e Testo) e
 `desk/src/apps/appunti.rs` (`AppKind::Notes`). Le note sono i `.md` di Documenti e delle sue cartelle; i
-`.md` si aprono con Appunti e vanno su disco come gli altri documenti (`kfs::carta_name`). Fatto:
+`.md` si aprono con Appunti e vanno su disco come gli altri documenti, anche nelle sottocartelle (`kfs::carta_name`). Fatto:
 - barra laterale (Diario di oggi, Cerca, Tutte, Task, cartelle, etichette), elenco con estratto,
   etichetta e task, nota con testata a biglietto, scrittura viva (il blocco del cursore mostra i segni,
   a capo per parole), titoli, paragrafi in Source Serif, elenchi e task a cerchio (clic = spunta),
@@ -207,5 +207,10 @@ più ogni nota della cartella `Modelli` (come Obsidian); `{{data}}`, `{{giorno}}
 `{{titolo}}` si riempiono. La raccolta tiene pronti per ogni nota collegamenti, etichette, task aperti e testo
 in minuscolo, con un indice dei nomi rifatto solo quando cambiano collegamenti o alias: con 5000 note un
 fotogramma passa da 230 a 7 ms e una ricerca costa 1,5 ms (sul PC di prova).
+
+**Sottocartelle su disco (20/12/2026)**: le note (e ogni documento) nelle cartelle di Documenti vanno su
+disco nella stessa cartella (`Documents/Lavoro/Clienti/Rossi.md`, fino a 3 livelli) e al riavvio le cartelle
+si rifanno (`kfs::carta_files`: fino a 512 file e 16 MB, 64 per cartella). Prova nel kernel:
+`x86/scripts/test-appunti.sh` (scrive in `Progetti/Note`, riavvia, la ritrova con Ctrl+K).
 
 Prossimi: Trama (note condivise); il Gestionale come app a parte.
