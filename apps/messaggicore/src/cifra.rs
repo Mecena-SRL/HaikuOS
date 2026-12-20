@@ -141,6 +141,11 @@ impl Cassaforte {
         None
     }
 
+    /// Un numero casuale breve (16 lettere) per dare un nome a un gruppo.
+    pub fn random_id(&mut self) -> String {
+        hex(&self.fresh()[..8])
+    }
+
     /// Segreto delle finestre con questa persona (uguale sui due telefoni).
     pub fn window_key(&self, addr: &str) -> Option<[u8; 32]> {
         Some(self.peers[self.at(addr)?].sk)

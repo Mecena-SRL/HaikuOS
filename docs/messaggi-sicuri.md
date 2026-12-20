@@ -158,3 +158,13 @@ Fuori dal primo giro: chiamate e video cifrati (si riusa `wg/`), sondaggi, stori
 Il repository `anthropics/rattle` è un linguaggio sperimentale simile a Rust con prove di correttezza (research preview, «non mantenuto, non accetta contributi, non per l'uso reale»), che oggi produce solo eseguibili x86-64 Linux.
 Non ha target `no_std`, ARM né GBA, quindi **non lo adottiamo**: il progetto resta Rust `no_std` (decisione di architettura). Torna interessante più avanti
 solo come **strumento di verifica** del cuore crittografico di `trama/`, se un giorno supporterà i nostri bersagli.
+
+## 11. Stato del programma (20/12/2026)
+
+Fatto e provato: `trama/` (3DH firmato, Double Ratchet salvabile, numero di sicurezza, buste sigillate, busta ibrida X25519 + ML-KEM-768 dal secondo messaggio, relay a cassette, finestre sull'orologio, tunnel WireGuard per conversazione con pezzi), `apps/messaggicore` (elenco unico SMS + Trama, richieste e inviti, cartelle, sei stili di bolla, messaggi che spariscono, gruppi con messaggio a ciascuno, intervallo delle finestre, salvataggio), `desk/src/apps/messages.rs` e `messaggi_dati.rs` (presa per la rete, `/Library/Messages`).
+
+Idee di Ivan messe nel disegno: finestre agganciate all'orologio con intervalli che dividono l'ora; chi scrive porta il messaggio e nessuno interroga; l'ultimo indirizzo viaggia con i messaggi; l'invito arriva per SMS/mail/QR e diventa una richiesta da accettare o rifiutare (rifiutare lascia l'SMS).
+
+Limiti dichiarati: il primo messaggio verso uno sconosciuto non è post-quantum e passa dal relay; il Double Ratchet interno è classico (la protezione quantistica è nella busta); i gruppi sono «un messaggio a ciascuno» (per i grandi resta MLS); le chiavi stanno nel disco dell'utente finché la cassaforte non è un processo isolato; `ml-kem` non è stato verificato da terzi.
+
+Da fare: socket UDP e orologio delle finestre nel kernel, relay come servizio, modo Fantasma a tre salti, registro di trasparenza, più dispositivi per persona, Carte e sticker nel disegno.
