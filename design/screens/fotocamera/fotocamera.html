@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="it" data-theme="giorno">
+<head>
+<meta charset="utf-8">
+<title>HaikuOS · Fotocamera in ogni forma</title>
+<!-- Tavole di docs/fotocamera.md. Fotografare: PAGINA=design/screens/fotocamera/fotocamera.html OUT=design/screens/fotocamera node design/manuale/foto.js 1
+     La scena è un gradiente (nessun file); colori e caratteri dal manuale. L'anteprima è sempre scura (come il palco di Foto); i comandi stanno sopra, in vetro scuro. -->
+<link rel="stylesheet" href="../../manuale/tokens.css">
+<link rel="stylesheet" href="../../manuale/tavole.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-titoli);color:var(--inchiostro);background:var(--carta)}
+.tavola{padding:40px 48px;width:1440px}
+.tavola h2{font:600 22px/28px var(--font-titoli);margin:0 0 4px}
+.tavola p.n{margin:0 0 22px;color:var(--inchiostro-2);font-size:14px;line-height:20px;max-width:960px}
+.fila{display:flex;gap:36px;align-items:flex-start;justify-content:center}
+.sch{background:#0b0f16;color:#fff;border-radius:10px;box-shadow:var(--alone-foglio),0 0 0 1px var(--linea);overflow:hidden;position:relative;font-size:12px}
+.scena{position:absolute;inset:0;background:linear-gradient(#6fb4e8 0 46%,#f1dfb2 46% 60%,#2f7aa8 60%)}
+.scena:after{content:"";position:absolute;left:58%;top:22%;width:14%;aspect-ratio:1;border-radius:50%;background:#fff8d8;box-shadow:0 0 40px #fff8}
+.vetro{background:#0b0f16b8;border-radius:16px;backdrop-filter:blur(2px)}
+.riga{position:absolute;left:0;right:0;top:0;height:56px;display:flex;align-items:center;padding:0 10px;gap:6px}
+.ic{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;font-size:18px}
+.tit{font:600 17px var(--font-titoli);margin-right:auto;padding-left:6px}
+.base{position:absolute;left:0;right:0;bottom:0;padding:10px 0 16px;display:flex;flex-direction:column;align-items:center;gap:12px}
+.modi{display:flex;gap:6px;background:#0b0f16b8;border-radius:18px;padding:3px}
+.modi span{padding:6px 16px;border-radius:15px;font-weight:600;color:#ffffffb8}.modi .on{background:var(--accento);color:var(--su-accento)}
+.cmd{display:flex;align-items:center;justify-content:space-between;width:100%;padding:0 28px}
+.otturatore{width:64px;height:64px;border-radius:50%;border:4px solid #fff;display:grid;place-items:center}.otturatore i{width:46px;height:46px;border-radius:50%;background:#fff}
+.otturatore.rec i{background:var(--sigillo-inverso,#FF6A4D);border-radius:10px;width:26px;height:26px}
+.mini{width:44px;height:44px;border-radius:8px;border:2px solid #fff;background:linear-gradient(#6fb4e8 0 46%,#f1dfb2 46%)}
+.griglia{position:absolute;inset:0;background:linear-gradient(90deg,transparent 33%,#fff4 33% calc(33% + 1px),transparent calc(33% + 1px) 66%,#fff4 66% calc(66% + 1px),transparent calc(66% + 1px)),linear-gradient(transparent 33%,#fff4 33% calc(33% + 1px),transparent calc(33% + 1px) 66%,#fff4 66% calc(66% + 1px),transparent calc(66% + 1px))}
+.pro{position:absolute;left:0;right:0;bottom:0;padding:10px 12px 14px;background:#0b0f16d9}
+.ghiere{display:flex;gap:6px;margin-bottom:10px}
+.gh{flex:1;text-align:center;padding:6px 0;border-radius:10px;background:#ffffff14}.gh small{display:block;font-size:10px;color:#ffffff99;letter-spacing:.08em}.gh b{font-size:14px}
+.gh.on{background:var(--accento);color:var(--su-accento)}.gh.on small{color:var(--su-accento)}
+.istog{height:44px;border-radius:8px;background:#ffffff10;position:relative;overflow:hidden;margin-bottom:10px}
+.istog:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#4aa3ff 0 33%,#8dd 33% 66%,#fff 66%);opacity:.0}
+.istog svg{position:absolute;inset:0;width:100%;height:100%}
+.sigillo{color:#fff;background:var(--sigillo,#C03A20);border-radius:12px;padding:3px 10px;font-weight:700;font-size:12px}
+.chipi{position:absolute;top:60px;left:0;right:0;display:flex;justify-content:center;gap:8px}
+.chipi span{background:#0b0f16b8;border-radius:12px;padding:3px 10px;font-weight:600}
+.corpo-d{background:linear-gradient(160deg,#2C3446,#10151F 70%);border-radius:40px;padding:50px 12px}
+.corpo-d .sch{border-radius:2px;box-shadow:none}
+.tasti{background:linear-gradient(165deg,#2E384C,#151B27 72%);border-radius:36px 36px 54px 54px;padding:24px 28px 30px}
+.tasti .sch{border-radius:3px;box-shadow:0 0 0 4px #0A0E16;width:240px;height:320px}
+.tasti .k{height:30px;border-radius:12px;background:linear-gradient(#3C475C,#232B3A);margin-top:14px;display:flex;align-items:center;justify-content:center;color:#E8EDF5;font-size:12px;letter-spacing:.1em}
+.gba{background:#6b6f8a;border-radius:18px;padding:22px 30px;display:inline-block;width:320px}
+.gba .sch{width:240px;height:160px;margin:0;border-radius:0;box-shadow:0 0 0 5px #20222e;background:#e8f0d0;color:#1a2a10;font-family:var(--font-codice);display:grid;place-items:center;text-align:center;padding:14px;font-size:11px;line-height:16px}
+.q4{filter:grayscale(1) contrast(1.2)}
+/* privacy: pagine chiare */
+.pag{background:var(--carta);color:var(--inchiostro);border-radius:14px;box-shadow:var(--alone-foglio),0 0 0 1px var(--linea);overflow:hidden;position:relative}
+.pag .int{height:40px;display:flex;align-items:center;padding:0 14px;gap:8px;border-bottom:1px solid var(--linea);font-size:13px}
+.sg{background:var(--sigillo);color:var(--su-sigillo,#fff);border-radius:12px;padding:2px 10px;font-weight:700;font-size:12px}
+.voce{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--linea);font-size:13px}.voce small{color:var(--inchiostro-3);margin-left:auto}
+.int-sw{width:36px;height:20px;border-radius:10px;background:var(--accento);position:relative;margin-left:auto}.int-sw:after{content:"";position:absolute;right:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff}
+.int-sw.off{background:var(--linea-forte,#b7bdc8)}.int-sw.off:after{right:auto;left:2px}
+.dlg{background:var(--carta-viva);border-radius:16px;box-shadow:var(--alone-menu),0 0 0 1px var(--linea);padding:18px;width:300px;color:var(--inchiostro);font-size:13px;line-height:19px}
+.dlg h3{margin:0 0 6px;font:600 16px var(--font-titoli)}.dlg .b{display:flex;gap:8px;margin-top:14px}.dlg .b span{flex:1;text-align:center;padding:8px 0;border-radius:10px;background:var(--carta-incavo);font-weight:600}.dlg .b .p{background:var(--accento);color:var(--su-accento)}
+.cap{margin:8px 0 0;text-align:center;font-size:12px;color:var(--inchiostro-2)}
+</style>
+</head>
+<body>
+<section class="tavola" id="telefono">
+<h2>Fotocamera · telefono (tre schermate)</h2>
+<p class="n">A tutto schermo come le altre app del telefono. Sotto il pollice: miniatura dell'ultimo scatto, otturatore, cambio fotocamera. Foto e Video sono due parole, si passa dall'una all'altra con un tocco o scorrendo di lato. «Pro» è un interruttore nella riga del titolo: quando è spento non si vede niente di tecnico.</p>
+<div class="fila">
+ <div><div class="corpo-d"><div class="sch" style="width:300px;height:620px"><div class="scena"></div>
+  <div class="riga"><span class="ic vetro">‹</span><span class="tit">Fotocamera</span><span class="ic vetro">⚡</span><span class="ic vetro">◷</span><span class="ic vetro">☰</span></div>
+  <div class="base"><div class="modi"><span class="on">Foto</span><span>Video</span></div>
+  <div class="cmd"><div class="mini"></div><div class="otturatore"><i></i></div><span class="ic vetro">⟳</span></div></div></div></div><p class="cap">Foto (semplice)</p></div>
+ <div><div class="corpo-d"><div class="sch" style="width:300px;height:620px"><div class="scena"></div>
+  <div class="riga"><span class="ic vetro">‹</span><span class="tit">Fotocamera</span><span class="sigillo">● REC 0:12</span></div>
+  <div class="base"><div class="modi"><span>Foto</span><span class="on">Video</span></div>
+  <div class="cmd"><div class="mini"></div><div class="otturatore rec"><i></i></div><span class="ic vetro">⟳</span></div></div></div></div><p class="cap">Video (si registra)</p></div>
+ <div><div class="corpo-d"><div class="sch" style="width:300px;height:620px"><div class="scena"></div><div class="griglia"></div>
+  <div class="riga"><span class="ic vetro">‹</span><span class="tit">Fotocamera</span><span class="chip" style="background:var(--accento);color:var(--su-accento);border-radius:12px;padding:3px 10px;font-weight:700">Pro</span><span class="ic vetro">☰</span></div>
+  <div class="chipi"><span>RAW + JPEG</span><span>Livella ✓</span></div>
+  <div class="pro"><div class="istog"><svg viewBox="0 0 100 20" preserveAspectRatio="none"><path d="M0 20 L0 16 L10 8 L22 12 L34 5 L46 11 L58 3 L70 9 L82 14 L92 18 L100 20Z" fill="#ffffffb0"/></svg></div>
+   <div class="ghiere"><div class="gh"><small>ISO</small><b>100</b></div><div class="gh on"><small>TEMPO</small><b>1/250</b></div><div class="gh"><small>FUOCO</small><b>AUTO</b></div><div class="gh"><small>BIANCO</small><b>5500K</b></div><div class="gh"><small>EV</small><b>0,0</b></div></div>
+   <div class="cmd" style="padding:0 12px"><div class="mini"></div><div class="otturatore"><i></i></div><span class="ic vetro">⟳</span></div></div></div></div><p class="cap">Pro: istogramma, cinque ghiere, griglia e livella</p></div>
+</div></section>
+
+<section class="tavola" id="tablet-desktop">
+<h2>Tablet e computer con fotocamera</h2>
+<p class="n">Tablet: stessa schermata, otturatore sul lato lungo vicino al pollice. Computer (webcam): la finestra ha l'intestazione di sistema; l'anteprima è lo specchio (come una videochiamata) ma il file salvato è dritto. Pro apre un pannello a destra con istogramma e ghiere; frecce su/giù scelgono la ghiera, sinistra/destra il valore, Spazio scatta.</p>
+<div class="fila">
+ <div class="sch" style="width:560px;height:380px"><div class="scena"></div>
+  <div class="riga" style="width:480px"><span class="ic vetro">‹</span><span class="tit">Fotocamera</span><span class="ic vetro">⚡</span><span class="ic vetro">◷</span><span class="ic vetro">☰</span></div>
+  <div style="position:absolute;right:0;top:0;bottom:0;width:80px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:#0b0f1690"><div class="modi" style="flex-direction:column"><span class="on">Foto</span><span>Video</span></div><div class="otturatore"><i></i></div><div class="mini"></div></div></div>
+ <div class="pag" style="width:760px;height:430px">
+  <div class="int"><b style="padding:3px 10px;background:var(--carta-incavo);border-radius:8px 8px 0 0">Fotocamera</b><span style="margin-left:14px" class="v">Foto</span><span style="color:var(--inchiostro-3)">Video</span><span style="margin-left:auto;font-weight:600;color:var(--accento-testo)">Pro ✓</span><span class="sg">● Fotocamera accesa</span></div>
+  <div style="display:flex;height:390px"><div style="flex:1;position:relative;background:#0b0f16"><div class="scena"></div><div class="griglia"></div><div class="mini" style="position:absolute;left:14px;bottom:14px"></div><div class="otturatore" style="position:absolute;left:50%;margin-left:-32px;bottom:14px"><i></i></div></div>
+  <div style="width:210px;padding:12px;background:#0b0f16;color:#fff;font-size:12px"><div class="istog" style="height:70px"><svg viewBox="0 0 100 20" preserveAspectRatio="none"><path d="M0 20 L0 16 L10 8 L22 12 L34 5 L46 11 L58 3 L70 9 L82 14 L92 18 L100 20Z" fill="#ffffffb0"/></svg></div>
+   <div class="ghiere" style="flex-direction:column"><div class="gh"><small>ISO</small><b>100</b></div><div class="gh on"><small>TEMPO</small><b>1/250</b></div><div class="gh"><small>FUOCO</small><b>AUTO</b></div><div class="gh"><small>BIANCO</small><b>5500K</b></div><div class="gh"><small>EV</small><b>0,0</b></div></div></div></div></div>
+</div></section>
+
+<section class="tavola" id="tasti">
+<h2>Tasti, console e Game Boy Advance</h2>
+<p class="n">Tastierino (240×320): anteprima in bianco e nero a retino, ▲▼ scelgono Foto/Video/Pro, Conferma scatta, Indietro esce, ◀▶ cambiano il valore della ghiera in Pro. Sul GBA l'app dice la verità: non ha fotocamera (resta solo la macchina a stati di prova).</p>
+<div class="fila">
+ <div class="tasti"><div class="sch"><div class="scena q4"></div>
+  <div class="riga" style="height:30px;font-size:11px"><span class="tit" style="font-size:13px">Fotocamera</span><span class="modi" style="font-size:11px"><span class="on" style="padding:2px 8px">Foto</span><span style="padding:2px 8px">Video</span><span style="padding:2px 8px">Pro</span></span></div>
+  <div class="base" style="padding-bottom:8px;font-size:11px"><span class="vetro" style="padding:3px 10px">Conferma = scatta · Indietro = esci</span></div></div><div class="k">◀ ▲ ▼ ▶ &nbsp; OK</div></div>
+ <div class="tasti"><div class="sch"><div class="scena q4"></div>
+  <div class="riga" style="height:30px;font-size:11px"><span class="tit" style="font-size:13px">Pro</span><span class="sigillo" style="font-size:10px">● REC</span></div>
+  <div class="pro" style="font-size:11px"><div class="ghiere"><div class="gh"><small>ISO</small><b>400</b></div><div class="gh on"><small>TEMPO</small><b>1/60</b></div><div class="gh"><small>EV</small><b>+0,7</b></div></div><div style="text-align:center">◀ ▶ valore · ▲ ▼ ghiera</div></div></div><div class="k">◀ ▲ ▼ ▶ &nbsp; OK</div></div>
+ <div class="gba"><div class="sch">Questo dispositivo<br>non ha una fotocamera.<br><br>Le foto si guardano in «Foto».</div></div>
+</div></section>
+
+<section class="tavola" id="privacy">
+<h2>Privacy: si vede sempre, si chiede una volta, si spegne</h2>
+<p class="n">Il sistema, non l'app, disegna il segno «● Fotocamera accesa» (terracotta, forma e parola) nella barra in alto: nessuna app può nasconderlo o falsificarlo. Dove il sensore ha un LED, lo accende il driver, mai l'app. La posizione è spenta di base e si accende scatto per scatto o per sempre, a scelta.</p>
+<div class="fila" style="align-items:flex-start">
+ <div class="pag" style="width:330px;height:340px;background:var(--carta-incavo);padding:18px;display:flex;align-items:center;justify-content:center"><div class="dlg"><h3>Posta vuole usare la fotocamera</h3>Per scattare un documento da allegare. Vedrà solo ciò che inquadri, non le tue foto.<div class="b"><span>Non ora</span><span>Solo questa volta</span><span class="p">Consenti</span></div></div></div>
+ <div class="pag" style="width:420px;height:340px"><div class="int"><b>Impostazioni › Permessi › Fotocamera</b></div>
+  <div class="voce">Fotocamera attiva nel sistema<span class="int-sw"></span></div>
+  <div class="voce">Fotocamera<small>sempre consentita</small></div>
+  <div class="voce">Posta<small>chiede ogni volta</small></div>
+  <div class="voce">Browser<small>solo se la pagina lo chiede, ogni volta</small></div>
+  <div class="voce">Ultimo uso: Fotocamera, oggi 09:41, 1 foto</div>
+  <div class="voce">Salva la posizione nelle foto<span class="int-sw off"></span></div>
+  <div class="voce" style="color:var(--inchiostro-3)">Spento = la fotocamera non esiste per nessuna app, finché non lo riaccendi.</div></div>
+ <div style="display:flex;flex-direction:column;gap:12px"><div class="pag" style="width:420px;height:60px"><div class="int" style="border:0;height:60px"><span>09:41</span><span style="margin-left:auto" class="sg">● Fotocamera accesa</span><span>▮ 82%</span></div></div>
+  <div class="pag" style="width:420px;height:60px"><div class="int" style="border:0;height:60px"><span>09:41</span><span style="margin-left:auto" class="sg">● Microfono acceso</span><span>▮ 82%</span></div></div>
+  <p class="cap" style="text-align:left">Barra del telefono: i segni compaiono solo quando c'è qualcosa di acceso, sempre con la parola. Toccarlo apre «Chi la sta usando».</p></div>
+</div></section>
+<script>document.documentElement.dataset.pronto='1'</script>
+</body></html>
