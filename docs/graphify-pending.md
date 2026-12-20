@@ -202,3 +202,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 20/12 Impostazioni Messaggi: Fantasma, relay, nodi, dispositivi (messaggi_dati publish_state/request_ghost).
 - 20/12 Messaggi QA visivo: testo bolle a sinistra, adesivi centrati, SMS nell'elenco, sfondo più leggero, scena preview messaggi.
 - 2026-12-20 Analisi UI/UX (`docs/analisi-ui-ux.md`): Calcolatrice in Carta e luce (`desk/src/apps/calc.rs`), Cestino a tessera (`icons.rs`), filo tra le linguette (`paint_horizon`), nomi Silenzio/Luce di sera/Ingrandisci/Orizzonte.
+- PR fotocamera stretta: MENU con schede strette e valore sotto la voce, Fn su 3 colonne, elenco a tutta larghezza sotto i 30 caratteri.
