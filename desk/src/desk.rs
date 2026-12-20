@@ -182,6 +182,8 @@ pub fn weekday(y: u32, m: u32, d: u32) -> usize {
 /// programma fuori dal kernel ha una sola finestra.
 /// Altezza della striscia dell'intestazione ritirata.
 const SLIM: i32 = 26;
+/// Lato della presa per ridimensionare, nell'angolo in basso a destra del foglio.
+const GRIP: i32 = 16;
 
 fn single(k: AppKind) -> bool {
     matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music)
@@ -2293,6 +2295,10 @@ impl Desk {
     /// Bordo sotto il puntatore: bit 1 sinistra, 2 destra, 4 alto, 8 basso (presa larga 2u, q016).
     fn edge_at(&self, f: &Rect, x: i32, y: i32) -> u8 {
         let g = self.th.u;
+        // Presa in basso a destra (Ivan 20/12/2026): si ridimensiona anche da dentro l'angolo.
+        if self.seal() && !self.pollice() && f.contains(x, y) && x >= f.r() - GRIP && y >= f.b() - GRIP {
+            return 2 | 8;
+        }
         if !f.inset(-g).contains(x, y) || f.inset(g / 2).contains(x, y) {
             return 0;
         }
@@ -2365,10 +2371,12 @@ impl Desk {
             return [Rect::new(-9999, -9999, 0, 0); 3];
         }
         if self.seal() {
-            // Sigillo corallo a destra, presa alta quanto l'intestazione; si riduce dal menu della finestra,
-            // si ingrandisce col doppio clic sul titolo o dal menu della finestra.
+            // A destra – □ e il sigillo corallo, prese alte quanto l'intestazione (Ivan 20/12/2026);
+            // si ingrandisce anche col doppio clic sul titolo.
             let h = self.th.head_h;
-            return [Rect::new(f.r() - h - 6, f.y, h + 6, h), Rect::new(-9999, -9999, 0, 0), Rect::new(-9999, -9999, 0, 0)];
+            let c = Rect::new(f.r() - h - 6, f.y, h + 6, h);
+            let w = h * 9 / 10;
+            return [c, Rect::new(c.x - 2 * w, f.y, w, h), Rect::new(c.x - w, f.y, w, h)];
         }
         let cy = f.y + self.th.title_h / 2;
         if self.cfg.buttons == ButtonStyle::Flat || self.cfg.buttons == ButtonStyle::Boxed {
@@ -2404,8 +2412,8 @@ impl Desk {
             return None;
         }
         if self.seal() {
-            let (s, d) = (self.lights(f)[0], self.th.head_h * 6 / 10);
-            return Some(Rect::new(s.x - d, f.y + (self.th.head_h - d) / 2, d, d));
+            let (s, d) = (self.lights(f)[1], self.th.head_h * 6 / 10);
+            return Some(Rect::new(s.x - d - 4, f.y + (self.th.head_h - d) / 2, d, d));
         }
         let l = self.lights(f);
         let d = l[0].w;
@@ -5347,6 +5355,23 @@ impl Desk {
         p.circle(sx, sy, r, c);
         let xr = r * 9 / 10;
         draw_sym(p, &mut self.icons, Sym::Close, Rect::new(sx - xr / 2, sy - xr / 2, xr, xr), rgb(0xFFFFFF));
+        let k = hh * 4 / 10;
+        for (b, s) in [(l[1], Sym::Minus), (l[2], Sym::Fullscreen)] {
+            let o = b.centered(hh * 7 / 10, hh * 7 / 10);
+            if live && hover(b, self) {
+                p.rrect(o, 6, th.hover);
+            }
+            draw_sym(p, &mut self.icons, s, o.centered(k, k), if focus { th.text } else { th.text3 });
+        }
+        if !self.wins[i].full {
+            // Presa: tre file di puntini nell'angolo in basso a destra.
+            let (gx, gy, c) = (f.r() - 5, f.b() - 5, mix(th.window, th.text, 40));
+            for a in 0..3 {
+                for b in 0..3 - a {
+                    p.fill(Rect::new(gx - 2 - a * 4, gy - 2 - b * 4, 2, 2), c);
+                }
+            }
+        }
         if let Some(m) = self.menu_button(&f) {
             if live && hover(m.inset(-2), self) {
                 p.rrect(m.inset(-2), 6, th.hover);

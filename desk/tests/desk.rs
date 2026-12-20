@@ -747,7 +747,7 @@ fn settings_like_kde() {
     d.key(Key::Esc, Mods::NONE);
     // ☰ › Predefiniti rimette le scelte del pannello.
     let hh = d.th.head_h;
-    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    d.click(f.r() - hh - 6 - hh * 9 / 5 - 4 - hh * 3 / 10, f.y + hh / 2);
     let r = d.menu_view().into_iter().find(|r| r.1 == "Predefiniti").unwrap().0;
     d.click(r.cx(), r.cy());
     assert_eq!((d.cfg.left_hand, d.cfg.accent, d.cfg.wallpaper), (false, 0, Wallpaper::Dynamic));
@@ -1951,7 +1951,7 @@ fn menu_contestuale_verbi_al_loro_posto() {
     // Il ☰ resta una lista sola: Copia sta nella sua sezione.
     let f = d.frame_of(id).unwrap();
     let hh = d.th.head_h;
-    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    d.click(f.r() - hh - 6 - hh * 9 / 5 - 4 - hh * 3 / 10, f.y + hh / 2);
     let rows = d.menu_view();
     assert!(rows.iter().any(|r| r.1 == "Copia") && rows.windows(2).all(|w| w[0].0.x == w[1].0.x), "☰ senza fila");
     d.key(Key::Esc, Mods::NONE);
@@ -2028,7 +2028,7 @@ fn riga_in_fondo_frequenti_e_che_cos_e() {
     render(&mut d);
     let f = d.frame_of(id).unwrap();
     let hh = d.th.head_h;
-    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    d.click(f.r() - hh - 6 - hh * 9 / 5 - 4 - hh * 3 / 10, f.y + hh / 2);
     let rows = d.menu_view();
     assert_eq!((rows[1].1.as_str(), rows[3].1.as_str()), ("Copia", "Cerca un comando…"));
     d.click(rows[3].0.cx(), rows[3].0.cy());
@@ -2113,10 +2113,10 @@ fn la_zona_libera_porta_i_verbi_dell_app_nell_intestazione() {
     let head = d.head_view(id);
     let names: Vec<&str> = head.iter().map(|h| h.1.as_str()).collect();
     assert_eq!(names, ["glifo", "Ruota a sinistra", "Zoom indietro", "Zoom avanti"]);
-    // Al centro dell'intestazione, solo segni in una capsula (Ivan 20/12: niente testo).
+    // A destra dell'intestazione, prima di ☰ – □ ×, solo segni in una capsula (Ivan 20/12: niente testo).
     let (f, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
     let z = head[3].0;
-    assert!(z.y > f.y && z.b() < f.y + hh && z.w == z.h && (head[1].0.x + z.r()) / 2 - f.cx() < 20);
+    assert!(z.y > f.y && z.b() < f.y + hh && z.w == z.h && head[1].0.x > f.cx() && z.r() < f.r() - hh * 3);
     // Un clic fa come la voce del ☰ (eco col tasto); lo zoom si legge nella riga in fondo.
     d.click(z.cx(), z.cy());
     render(&mut d);
@@ -2151,7 +2151,7 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
     d.set_frame(b, Rect::new(780, 360, 400, 320));
     render(&mut d);
     // B per l'intestazione sull'intestazione di A: un fascicolo, B davanti al posto di A.
-    d.drag_mouse(1080, 360 + hh / 2, 500, 120 + hh / 2);
+    d.drag_mouse(900, 360 + hh / 2, 320, 120 + hh / 2);
     assert_eq!(d.frame_of(b), Some(fa));
     assert_eq!(d.active_app(), Some(AppKind::Calculator));
     render(&mut d);

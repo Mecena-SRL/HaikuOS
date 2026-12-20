@@ -379,7 +379,12 @@ Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la 
 ## Barra del titolo, seconda edizione (Ivan, 20/12/2026)
 
 Scelta «B · Sigillo corallo», senza testo sui verbi. Sigillo = cerchio corallo (`Theme::red`) con ×
-bianca, sempre visibile (spento sui fogli dietro, vivo al passaggio). L'angolo piegato non c'è più:
-«Riduci» sta nel menu della finestra. Glifo dell'app più grande (6/10 dell'intestazione). Verbi
-dell'app: solo segni, in una capsula al centro; la parola compare nel cartellino al passaggio.
+bianca, sempre visibile (spento sui fogli dietro, vivo al passaggio). L'angolo piegato non c'è più.
+Glifo dell'app più grande (6/10 dell'intestazione). Verbi dell'app: solo segni, in una capsula; la
+parola compare nel cartellino al passaggio.
+
+Seconda passata (Ivan, 20/12 sera): la linguetta di carta c'è solo se il fascicolo ha più fogli,
+altrimenti glifo e titolo semplici; a destra in fila capsula dei verbi, ☰, – (riduci), □ (schermo
+intero) e sigillo; presa a puntini in basso a destra (16 punti) per ridimensionare. La finestra
+ingrandita resta com'è (Ivan non vuole il titolo nella barra di sistema).
 Telefono e tasti: stessa grammatica (× corallo 44 pt, Indietro), nei passi successivi.
