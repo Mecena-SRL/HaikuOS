@@ -629,7 +629,7 @@ fn str_concat(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     }
     Ok(Value::Str(s.into()))
 }
-fn str_split(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+pub(super) fn str_split(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let s = ts(it, this)?;
     let limit = if matches!(a(args, 1), Value::Undef) { usize::MAX } else { num_arg(it, args, 1) as usize };
     let parts: Vec<Value> = match a(args, 0) {
@@ -689,10 +689,10 @@ fn replace(it: &mut Interp, this: &Value, args: &[Value], all: bool) -> Res {
     out.push_str(rest);
     Ok(Value::Str(out.into()))
 }
-fn str_replace(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+pub(super) fn str_replace(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     replace(it, this, args, false)
 }
-fn str_replace_all(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+pub(super) fn str_replace_all(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     replace(it, this, args, true)
 }
 fn str_locale_cmp(it: &mut Interp, this: &Value, args: &[Value]) -> Res {

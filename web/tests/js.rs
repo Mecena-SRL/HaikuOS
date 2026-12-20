@@ -142,3 +142,29 @@ fn promise_async_await() {
     assert_eq!(run("typeof Promise + typeof (async () => 1)()"), "functionobject");
     assert_eq!(log("async function f(){ await new Promise(() => {}) } f().catch(e => console.log('mai'))").len(), 0 + 1);
 }
+
+#[test]
+fn espressioni_regolari() {
+    assert_eq!(run("/a(b+)c/.exec('xabbbcx')[1] + /^\\d{3}-\\d{2}$/.test('123-45') + /colou?r/i.test('COLOR')"), "bbbtruetrue");
+    assert_eq!(run("'2024-12-20'.match(/(\\d+)-(\\d+)-(\\d+)/).slice(1).join('/')"), "2024/12/20");
+    assert_eq!(run("'a1b22c333'.match(/\\d+/g).join()"), "1,22,333");
+    assert_eq!(run("'hello world'.replace(/o/g, '0') + 'x'.replace(/x/, '[$&$&]') + 'John Smith'.replace(/(\\w+)\\s(\\w+)/, '$2, $1')"), "hell0 w0rld[xx]Smith, John");
+    assert_eq!(run("'a-b_c d'.split(/[-_ ]/).join('|') + 'abc'.split(/(b)/).join('|')"), "a|b|c|da|b|c");
+    assert_eq!(run("'abc'.replace(/b/, m => m.toUpperCase()) + 'aXbX'.replaceAll(/x/gi, '.')"), "aBca.b.");
+    assert_eq!(run("const m = /(?<y>\\d{4})-(?<m>\\d\\d)/.exec('on 2024-12'); m.groups.y + m.groups.m + m.index"), "2024123");
+    assert_eq!(run("/^(a+)+$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab')"), "false");
+    assert_eq!(run("/(\\w)\\1/.test('hello') + '' + /\\bfoo\\b/.test('a foo b') + /a(?=b)/.test('ab') + /a(?!b)/.test('ab')"), "truetruetruefalse");
+    assert_eq!(run("let r = /a/g, s = 'aaa', n = 0; while (r.exec(s)) n++; n + '' + 'x'.search(/y/) + [...'a,b'.matchAll(/\\w/g)].length"), "3-12");
+    assert_eq!(run("const a = 4, b = 2; a / b / 1"), "2");
+    assert!(run("new RegExp('(')").contains("SyntaxError"));
+}
+
+#[test]
+fn map_set_date() {
+    assert_eq!(run("const m = new Map([['a', 1]]); m.set('b', 2).set('a', 3); m.size + m.get('a') + [...m.keys()].join() + m.has('z')"), "5a,bfalse");
+    assert_eq!(run("const s = new Set([1, 2, 2, NaN, NaN]); s.add(3); s.size + [...s].join()"), "51,2,NaN,3");
+    assert_eq!(run("const m = new Map(); const k = {}; m.set(k, 'v'); let r = ''; m.forEach((v, kk) => r += v + (kk === k)); for (const [a, b] of m) r += b; r"), "vtruev");
+    assert_eq!(run("new Date(Date.UTC ? 0 : 0).toISOString()"), "1970-01-01T00:00:00.000Z");
+    assert_eq!(run("const d = new Date('2024-12-20T10:30:15.250Z'); [d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getDay()].join() + d.toISOString()"), "2024,11,20,10,30,15,52024-12-20T10:30:15.250Z");
+    assert_eq!(run("new Date(2020, 1, 29, 12).toISOString()"), "2020-02-29T12:00:00.000Z");
+}
