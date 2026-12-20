@@ -39,7 +39,8 @@ serve accesso di rete a quei repository o una copia nel repo.
 - **Testo**: corsivo vero (oggi dritto), grassetto sintetico, monospazio simulato su griglia; nessuno shaping né testo bidirezionale.
 - Il chrome a token funziona su tutti i backend; il disegno della pagina con colori veri richiede il framebuffer a 32 bit (su GBA servirebbe una riduzione a 4 toni).
 
-### 2. Sicurezza (prima di aprire siti veri)
+### 2. Sicurezza
+- **Fatti in `web::net` e `http::Client`** (spenti di serie, `Client::with_policies()` li accende; l'ora arriva da `Client.now`): **cookie** RFC 6265bis (`Secure`, `HttpOnly`, `SameSite` Lax di serie, prefissi `__Secure-`/`__Host-`, `Domain`/`Path`, scadenza, blocco delle terze parti), **HSTS** (`max-age`, `includeSubDomains`, upgrade http→https), **cache HTTP privata** (`max-age`, `Expires`, euristica da `Last-Modified`, `no-store`/`no-cache`, `If-None-Match`/`If-Modified-Since` con 304, budget con scarto del meno usato). Mancano: lista dei suffissi pubblici per `Domain`, `Vary`, HSTS preload, politica della stessa origine/CORS/CSP. (prima di aprire siti veri)
 - Verifica dei certificati già fatta nel test; manca un **archivio di CA radice** nel sistema, un orologio affidabile per la scadenza, OCSP/CRL, Certificate Transparency.
 - **Avviso su HTTP non cifrato** e sul declassamento https→http: il dato c'è (`Response::secure`, `downgraded`), manca l'interfaccia.
 - HSTS, mixed content, politica della stessa origine, CORS, CSP, sandbox degli iframe, isolamento dei processi per sito.
