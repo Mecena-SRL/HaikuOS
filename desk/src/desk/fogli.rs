@@ -162,7 +162,7 @@ impl Desk {
             self.paint_riga(p, i, focus);
             return None;
         }
-        let (th, f, mx, my) = (self.th, self.wins[i].frame, self.mx, self.my);
+        let (th, f, mx, my) = (self.head_theme(i), self.wins[i].frame, self.mx, self.my);
         let (hh, live) = (th.head_h, p.s >= 200);
         let hot = |r: &Rect| live && r.contains(mx, my);
         p.fill(Rect::new(f.x, f.y, f.w, hh), th.toolbar);
@@ -298,7 +298,7 @@ impl Desk {
     /// Come Safari: le schede sono pillole in fila; quella davanti è la zona dell'app (`App::head_tool`,
     /// il Browser ci disegna l'indirizzo), le altre restano strette con il segno e il titolo.
     fn paint_pills(&mut self, p: &mut Painter, i: usize, _tabs: &[usize], end: i32, focus: bool) -> Option<(Rect, String)> {
-        let (th, f, mx, my) = (self.th, self.wins[i].frame, self.mx, self.my);
+        let (th, f, mx, my) = (self.head_theme(i), self.wins[i].frame, self.mx, self.my);
         let (hh, gap) = (th.head_h, 6);
         let b = (hh - 12).clamp(26, 36);
         let live = p.s >= 200;
@@ -350,6 +350,11 @@ impl Desk {
         p.fill(Rect::new(f.x, f.y + hh - 1, f.w, 1), th.sep);
         self.wins[i].head = hits;
         tip
+    }
+
+    /// Tema dell'intestazione del foglio `i`: quello di sistema, o sopra il colore chiesto dall'app.
+    pub(super) fn head_theme(&self, i: usize) -> Theme {
+        self.wins[i].app.head_color().map_or(self.th, |c| self.th.over(c))
     }
 
     /// Telefono a tocco (docs/telefono.md §5.1): la pagina va da bordo a bordo, senza linguetta, glifo,

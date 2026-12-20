@@ -508,6 +508,10 @@ pub trait App {
     fn tile(&self) -> Option<(String, u32, u32)> {
         None
     }
+    /// Colore della cornice chiesto dall'app (Browser: `theme-color` del sito); `None`: quello del tema.
+    fn head_color(&self) -> Option<u32> {
+        None
+    }
     /// Con il sigillo la barra sta nella zona libera dell'intestazione, accanto alle linguette,
     /// invece che in una riga sotto (Browser: una riga sola per schede e indirizzo).
     fn head_tool(&self) -> bool {

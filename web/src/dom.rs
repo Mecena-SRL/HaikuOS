@@ -212,6 +212,19 @@ impl Document {
         Some(out)
     }
 
+    /// `<meta name="theme-color" content="#rrggbb">` (anche #rgb) come 0xFFRRGGBB: il colore che il
+    /// sito chiede per la cornice del browser.
+    pub fn theme_color(&self) -> Option<u32> {
+        let m = self.find_all("meta").into_iter().filter_map(|m| self.element(m)).find(|e| e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case("theme-color")))?;
+        let h = m.attr("content")?.trim().strip_prefix('#')?;
+        let v = u32::from_str_radix(h, 16).ok()?;
+        match h.len() {
+            6 => Some(0xFF00_0000 | v),
+            3 => Some(0xFF00_0000 | (v >> 8 & 15) * 0x11_0000 | (v >> 4 & 15) * 0x1100 | (v & 15) * 0x11),
+            _ => None,
+        }
+    }
+
     /// Serializzazione nel formato degli alberi di html5lib-tests (`| <html>` ...).
     pub fn dump(&self) -> String {
         let mut out = String::new();

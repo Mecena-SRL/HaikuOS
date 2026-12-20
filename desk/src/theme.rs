@@ -165,6 +165,23 @@ impl Theme {
     }
 
     /// Testo bianco o scuro sopra il colore `bg`.
+    /// Lo stesso tema sopra una cornice del colore `bg` (colore del sito nel Browser): inchiostro
+    /// chiaro o scuro secondo la luminanza.
+    pub fn over(&self, bg: Color) -> Theme {
+        let dark = crate::geom::luma(bg) < 140;
+        let ink = if dark { 0xFFF7_F4EE } else { 0xFF0D_1B2E };
+        let mut t = *self;
+        t.toolbar = bg;
+        t.text = ink;
+        t.text2 = crate::geom::fade(ink, 215);
+        t.text3 = crate::geom::fade(ink, 150);
+        t.hover = crate::geom::fade(ink, 36);
+        t.sep = crate::geom::fade(ink, 40);
+        t.field = if dark { crate::geom::mix(bg, 0xFFFF_FFFF, 40) } else { crate::geom::mix(bg, 0xFF00_0000, 18) };
+        t.sel_soft = t.field;
+        t
+    }
+
     pub fn on(&self, bg: Color) -> Color {
         if luma(bg) > 160 {
             rgb(0x0D1B2E)

@@ -5014,7 +5014,7 @@ impl Desk {
     /// Sigillo, ☰ e angolo piegato dell'intestazione (Carta e luce). Il sigillo è pieno d'inchiostro
     /// sul foglio attivo e solo un contorno sugli altri; la × compare al passaggio.
     fn paint_seal(&mut self, p: &mut Painter, f: Rect, focus: bool, under: Option<(Rect, Vec<u32>)>) {
-        let th = self.th;
+        let th = self.wins.iter().position(|w| w.frame == f).map_or(self.th, |i| self.head_theme(i));
         let hh = th.head_h;
         let l = self.lights(&f);
         let hover = |r: Rect, s: &Desk| r.contains(s.mx, s.my);

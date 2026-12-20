@@ -19,3 +19,11 @@ fn estrae_l_articolo_e_scarta_il_contorno() {
 fn pagina_senza_testo_non_ha_lettura() {
     assert!(reader_html(&web::html::parse("<body><div><a href=/a>uno</a> <a href=/b>due</a></div>")).is_none());
 }
+
+#[test]
+fn colore_del_sito() {
+    let d = web::html::parse(r##"<head><meta name="Theme-Color" content="#102139"></head>"##);
+    assert_eq!(d.theme_color(), Some(0xFF10_2139));
+    assert_eq!(web::html::parse(r##"<meta name="theme-color" content="#f80">"##).theme_color(), Some(0xFFFF_8800));
+    assert_eq!(web::html::parse("<meta name=description content=x>").theme_color(), None);
+}
