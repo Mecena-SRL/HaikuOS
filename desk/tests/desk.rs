@@ -2720,3 +2720,15 @@ fn contrast_and_magnifier() {
     d.key(Key::Char('-'), Mods::CMD);
     assert_eq!(d.lente, 4);
 }
+
+#[test]
+fn drop_a_desktop_file_on_an_app() {
+    let mut d = desk(1280, 800);
+    let ed = d.open(AppKind::Editor, None);
+    d.set_frame(ed, Rect::new(400, 200, 600, 400));
+    d.settle();
+    // Benvenuto.txt sta in alto a sinistra sulla scrivania: trascinato sul foglio di Testo si apre lì.
+    d.drag_mouse(58, 75, 700, 400);
+    d.settle();
+    assert!(d.wins.iter().any(|w| w.app.kind() == AppKind::Editor && w.app.title(&d.fs) == "Benvenuto.txt"));
+}

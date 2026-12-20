@@ -2787,11 +2787,22 @@ impl Desk {
                 }
             }
             Drag::Icon { id, .. } => {
-                // Rilascio sul cestino del dock.
+                // Sul Cestino lo butta; su una tessera, una linguetta o un foglio lo apre con quell'app
+                // (docs/analisi-ui-ux.md F11). File resta fuori: lì un file si sposta, non si apre.
                 let (items, _) = self.dock_layout();
-                if items.iter().any(|(d, r)| matches!(d, DockItem::Trash) && r.inset(-6).contains(x, y)) {
-                    self.fs.trash_it(id);
-                    self.desk_sel = None;
+                let to = match items.iter().find(|(_, r)| r.inset(-6).contains(x, y)).map(|t| t.0) {
+                    Some(DockItem::Trash) => {
+                        self.fs.trash_it(id);
+                        self.desk_sel = None;
+                        None
+                    }
+                    Some(DockItem::App(k)) => Some(k),
+                    Some(DockItem::Sheet(w)) => self.index(w).map(|i| self.wins[i].app.kind()),
+                    Some(_) => None,
+                    None => self.win_at(x, y).map(|i| self.wins[i].app.kind()),
+                };
+                if let Some(k) = to.filter(|k| *k != AppKind::Files) {
+                    self.open(k, Some(id));
                 }
             }
             _ => {}
