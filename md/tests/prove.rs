@@ -179,3 +179,19 @@ fn lavagna_json_canvas() {
     assert_eq!(Canvas::parse("non è json"), Canvas::default());
     assert_eq!(Canvas::parse("{\"nodes\":[{\"id\":"), Canvas::default());
 }
+
+#[test]
+fn grafo_disposto() {
+    let mut v = Vault::default();
+    v.add("A.md", "[[B]] [[C]]");
+    v.add("B.md", "[[C]]");
+    v.add("C.md", "");
+    v.add("Sola.md", "niente");
+    let p = v.layout(80);
+    assert_eq!(p, v.layout(80));
+    let d = |a: usize, b: usize| ((p[a].0 - p[b].0) as i64).pow(2) + ((p[a].1 - p[b].1) as i64).pow(2);
+    // Le collegate stanno più vicine fra loro che alla nota sola, e nessuna si sovrappone.
+    assert!(d(0, 1) < d(0, 3) && d(1, 2) < d(1, 3), "{p:?}");
+    assert!((0..4).all(|i| (i + 1..4).all(|j| d(i, j) > 400)), "{p:?}");
+    assert!(Vault::default().layout(10).is_empty());
+}

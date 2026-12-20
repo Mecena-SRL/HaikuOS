@@ -238,3 +238,21 @@ fn lavagna_libera() {
     a.menu(8);
     assert!(a.notes[a.cur.unwrap()].0 == "Lavagna.canvas" && a.is_board());
 }
+
+#[test]
+fn grafo_delle_note() {
+    let mut a = app(1000);
+    a.open(0);
+    a.key(K_CTRL | 'g' as u32);
+    assert!(a.show_graph);
+    let mut o = Vec::new();
+    a.paint(&mut o);
+    assert!(o.contains(&8), "niente fili");
+    // Clic sul pallino del Mercato: si apre e il grafo si chiude.
+    let r = a.hits.iter().find(|h| h.1 == Hit::GNode(1)).unwrap().0;
+    a.key(K_CLICK | ((r[0] + r[2] / 2) as u32) << 12 | (r[1] + 8) as u32);
+    assert_eq!((a.cur, a.show_graph), (Some(1), false));
+    a.menu(9);
+    a.key(27);
+    assert!(!a.show_graph);
+}

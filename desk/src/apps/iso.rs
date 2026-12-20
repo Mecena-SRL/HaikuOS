@@ -517,6 +517,17 @@ pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
                 p.circle(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, col(c[6]));
                 c = &c[7..];
             }
+            (8, 10..) => {
+                // Segmento sottile: a passi di un punto sull'asse lungo, solo interi (niente float nel kernel).
+                let (x0, y0, x1, y1) = (r.x + u(c, 1), r.y + u(c, 3), r.x + u(c, 5), r.y + u(c, 7));
+                let n = (x1 - x0).abs().max((y1 - y0).abs()).clamp(1, 4000);
+                let flat = (x1 - x0).abs() >= (y1 - y0).abs();
+                for k in 0..=n {
+                    let (x, y) = (x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n);
+                    p.fill(if flat { Rect::new(x, y, 1, 2) } else { Rect::new(x, y, 2, 1) }, col(c[9]));
+                }
+                c = &c[10..];
+            }
             (7, 8..) => {
                 if let (Some(ic), Some(&s)) = (icons.as_deref_mut(), SEGNI.get(c[6] as usize)) {
                     crate::icons::draw_sym(p, ic, s, Rect::new(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, c[5] as i32), col(c[7]));
