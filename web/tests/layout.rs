@@ -316,3 +316,43 @@ fn grid_aree_con_nome() {
     let g = rects(&p, Color::rgb(0, 255, 0));
     assert!(near(g[0].x, 100.0) && near(g[0].w, 300.0) && near(g[0].y, 20.0), "{:?}", g);
 }
+
+#[test]
+fn z_index_ordina_i_box_assoluti() {
+    let p = page(
+        "<style>body{margin:0} .a{position:absolute;left:0;top:0;width:10px;height:10px}</style>\
+         <div style='position:relative;height:50px;background:#00f'>\
+         <div class=a style='background:#f00;z-index:5'></div>\
+         <div class=a style='background:#0f0;z-index:1'></div>\
+         <div class=a style='background:#ff0;z-index:-1'></div></div>",
+        (480.0, 272.0),
+    );
+    let order: Vec<Color> = p.items.iter().filter_map(|i| match i { Item::Rect { color, .. } => Some(*color), _ => None }).collect();
+    let pos = |c: Color| order.iter().position(|x| *x == c).unwrap();
+    let (y, b, g, r) = (pos(Color::rgb(255, 255, 0)), pos(BLUE), pos(Color::rgb(0, 255, 0)), pos(RED));
+    assert!(y < b && b < g && g < r, "{order:?}");
+}
+
+#[test]
+fn tabella_rowspan_colspan_e_spaziatura() {
+    let p = page(
+        "<style>body{margin:0} table{border-spacing:0;width:300px} td{padding:0;height:20px}</style>\
+         <table><tr><td rowspan=2 style='background:#f00'>a</td><td style='background:#00f'>b</td><td style='background:#00f'>c</td></tr>\
+         <tr><td colspan=2 style='background:#0f0'>d</td></tr></table>",
+        (800.0, 600.0),
+    );
+    let r = rects(&p, RED);
+    assert!(near(r[0].h, 40.0), "{:?}", r); // rowspan = due righe
+    let g = rects(&p, Color::rgb(0, 255, 0));
+    assert!(near(g[0].y, 20.0) && near(g[0].x, r[0].w), "{:?} {:?}", g, r); // colspan nella seconda riga, dopo la colonna a
+    let total = g[0].w + r[0].w;
+    assert!(near(total, 300.0), "{total}");
+}
+
+#[test]
+fn tabella_cellspacing_e_collapse() {
+    let sp = page("<style>body{margin:0} td{padding:0;height:10px;background:#f00}</style><table cellspacing=6><tr><td>x</td></tr></table>", (800.0, 600.0));
+    assert!(near(rects(&sp, RED)[0].x, 6.0));
+    let co = page("<style>body{margin:0} table{border-collapse:collapse} td{padding:0;height:10px;background:#f00}</style><table><tr><td>x</td></tr></table>", (800.0, 600.0));
+    assert!(near(rects(&co, RED)[0].x, 0.0));
+}

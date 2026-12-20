@@ -243,6 +243,10 @@ pub struct Layout<'a> {
     anchors: Vec<(String, f32)>,
     /// Il prossimo `content` apre un nuovo contesto di formattazione (niente collasso col figlio).
     bfc_flag: bool,
+    /// Box assoluti con `z-index` esplicito, già disegnati: (z, ordine, elementi).
+    zlayers: Vec<(i32, usize, Vec<Item>)>,
+    /// Profondità di `buffered`: i box con z-index dentro un buffer restano dove sono.
+    buf_depth: u32,
 }
 
 /// Impagina il documento alla larghezza `viewport_w` (px CSS).
@@ -267,7 +271,7 @@ pub fn layout_document_with_images(
     viewport_w: f32,
     viewport_h: f32,
 ) -> Page {
-    let mut l = Layout { doc, styles, measure, base, images, vh: viewport_h, items: Vec::new(), links: Vec::new(), measuring: false, last_border_w: 0.0, floats: Vec::new(), abs: Vec::new(), anchors: Vec::new(), bfc_flag: false };
+    let mut l = Layout { doc, styles, measure, base, images, vh: viewport_h, items: Vec::new(), links: Vec::new(), measuring: false, last_border_w: 0.0, floats: Vec::new(), abs: Vec::new(), anchors: Vec::new(), bfc_flag: false, zlayers: Vec::new(), buf_depth: 0 };
     let mut height = 0.0;
     let mut background = Color::WHITE;
     if let Some(html) = doc.children(Document::ROOT).iter().copied().find(|&n| doc.element(n).is_some()) {
@@ -297,6 +301,16 @@ pub fn layout_document_with_images(
                 height = height.max(bottom);
             }
         }
+    }
+    // Strati con z-index: i negativi sotto tutto, gli altri sopra, in ordine di z e poi di apparizione.
+    if !l.zlayers.is_empty() {
+        let mut layers = core::mem::take(&mut l.zlayers);
+        layers.sort_by_key(|(z, seq, _)| (*z, *seq));
+        let (neg, pos): (Vec<_>, Vec<_>) = layers.into_iter().partition(|(z, _, _)| *z < 0);
+        let mut all: Vec<Item> = neg.into_iter().flat_map(|(_, _, v)| v).collect();
+        all.append(&mut l.items);
+        all.extend(pos.into_iter().flat_map(|(_, _, v)| v));
+        l.items = all;
     }
     let width = l.items.iter().map(|i| i.right()).fold(viewport_w, f32::max);
     Page { items: l.items, links: l.links, width, height: height.max(viewport_h), background, anchors: l.anchors }
@@ -352,7 +366,9 @@ impl<'a> Layout<'a> {
         let saved_f = core::mem::take(&mut self.floats);
         let saved_a = core::mem::take(&mut self.abs);
         let saved_n = core::mem::take(&mut self.anchors);
+        self.buf_depth += 1;
         let r = f(self);
+        self.buf_depth -= 1;
         let items = core::mem::replace(&mut self.items, saved_i);
         let links = core::mem::replace(&mut self.links, saved_l);
         self.floats = saved_f;
@@ -887,7 +903,15 @@ impl<'a> Layout<'a> {
             _ => a.sy + mt,
         };
         let _ = (vt, vb);
+        let start = self.items.len();
         self.block_box(a.node, x, ml + bw + mr, y, Opts { width: Some(bw), height: opts.height, shrink: false }, false);
+        if let Some(z) = s.z_index {
+            if self.buf_depth == 0 {
+                let layer = self.items.split_off(start);
+                let seq = self.zlayers.len();
+                self.zlayers.push((z, seq, layer));
+            }
+        }
     }
 
     fn link_of(&self, n: NodeId) -> Option<String> {
@@ -1571,7 +1595,8 @@ impl<'a> Layout<'a> {
     // --- Tabelle --------------------------------------------------------------------------------
 
     fn table(&mut self, n: NodeId, x: f32, y: f32, w: f32) -> f32 {
-        let spacing = 2.0;
+        let ts = self.style(n).unwrap();
+        let spacing = if ts.border_collapse { 0.0 } else { ts.table_spacing };
         let mut rows: Vec<NodeId> = Vec::new();
         let mut captions: Vec<NodeId> = Vec::new();
         for k in self.flow_children(n) {
@@ -1592,17 +1617,37 @@ impl<'a> Layout<'a> {
                 _ => {}
             }
         }
-        let cells_of = |this: &Self, r: NodeId| -> Vec<(NodeId, usize)> {
-            this.flow_children(r)
-                .into_iter()
-                .filter(|&c| this.doc.element(c).is_some())
-                .map(|c| {
-                    let span = this.doc.element(c).and_then(|e| e.attr("colspan")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
-                    (c, span)
-                })
-                .collect()
-        };
-        let ncols = rows.iter().map(|&r| cells_of(self, r).iter().map(|c| c.1).sum::<usize>()).max().unwrap_or(0);
+        // Celle con la loro posizione (riga, colonna, estensioni): `rowspan` occupa le righe sotto.
+        struct Cell {
+            node: NodeId,
+            r: usize,
+            c: usize,
+            cs: usize,
+            rs: usize,
+        }
+        let attr_n = |this: &Self, c: NodeId, k: &str| this.doc.element(c).and_then(|e| e.attr(k)).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+        let mut cells: Vec<Cell> = Vec::new();
+        let mut occ: Vec<Vec<bool>> = alloc::vec![Vec::new(); rows.len()];
+        for (ri, &r) in rows.iter().enumerate() {
+            let mut col = 0;
+            for c in self.flow_children(r).into_iter().filter(|&c| self.doc.element(c).is_some()) {
+                while occ[ri].get(col).copied().unwrap_or(false) {
+                    col += 1;
+                }
+                let (cs, rs) = (attr_n(self, c, "colspan"), attr_n(self, c, "rowspan").min(rows.len() - ri));
+                for rr in ri..ri + rs {
+                    if occ[rr].len() < col + cs {
+                        occ[rr].resize(col + cs, false);
+                    }
+                    for cc in col..col + cs {
+                        occ[rr][cc] = true;
+                    }
+                }
+                cells.push(Cell { node: c, r: ri, c: col, cs, rs });
+                col += cs;
+            }
+        }
+        let ncols = cells.iter().map(|c| c.c + c.cs).max().unwrap_or(0);
         let mut y_cur = y;
         for c in captions {
             y_cur += self.block_box(c, x, w, y_cur, Opts::default(), false);
@@ -1612,28 +1657,40 @@ impl<'a> Layout<'a> {
         }
         let mut cmin = alloc::vec![0.0f32; ncols];
         let mut cmax = alloc::vec![0.0f32; ncols];
-        for &r in &rows {
-            let mut col = 0;
-            for (c, span) in cells_of(self, r) {
-                if span == 1 {
-                    let cs = self.style(c).unwrap();
-                    let (hl, hr) = self.hbox(cs, w);
-                    let (mn, mx) = self.content_widths(c);
-                    let (mut mn, mut mx) = (mn + hl + hr, mx + hl + hr);
-                    if let Size::Lp(l) = cs.width {
-                        if l.pct == 0.0 {
-                            mx = (l.px + hl + hr).max(mn);
-                            mn = mn.max(mx.min(mn));
-                        }
-                    }
-                    cmin[col] = cmin[col].max(mn);
-                    cmax[col] = cmax[col].max(mx);
+        let mut contrib: Vec<(f32, f32)> = Vec::new();
+        for cell in &cells {
+            let cs = self.style(cell.node).unwrap();
+            let (hl, hr) = self.hbox(cs, w);
+            let (mn, mx) = self.content_widths(cell.node);
+            let (mut mn, mut mx) = (mn + hl + hr, mx + hl + hr);
+            if let Size::Lp(l) = cs.width {
+                if l.pct == 0.0 {
+                    mx = (l.px + hl + hr).max(mn);
+                    mn = mn.max(mx.min(mn));
                 }
-                col += span;
+            }
+            contrib.push((mn, mx));
+            if cell.cs == 1 {
+                cmin[cell.c] = cmin[cell.c].max(mn);
+                cmax[cell.c] = cmax[cell.c].max(mx);
+            }
+        }
+        // Celle su più colonne: l'eccesso si divide in parti uguali.
+        for (cell, &(mn, mx)) in cells.iter().zip(&contrib).filter(|(c, _)| c.cs > 1) {
+            let span = cell.c..cell.c + cell.cs;
+            let gaps = spacing * (cell.cs - 1) as f32;
+            let k = cell.cs as f32;
+            let (hmin, hmax): (f32, f32) = (cmin[span.clone()].iter().sum::<f32>() + gaps, cmax[span.clone()].iter().sum::<f32>() + gaps);
+            for i in span {
+                if mn > hmin {
+                    cmin[i] += (mn - hmin) / k;
+                }
+                if mx > hmax {
+                    cmax[i] += (mx - hmax) / k;
+                }
             }
         }
         let spacing_total = spacing * (ncols + 1) as f32;
-        let ts = self.style(n).unwrap();
         let avail = (w - spacing_total).max(0.0);
         let specified = match ts.width {
             Size::Lp(l) => Some((l.resolve(w) - spacing_total).max(0.0)),
@@ -1649,31 +1706,45 @@ impl<'a> Layout<'a> {
             let span = (sum_max - sum_min).max(0.001);
             cmin.iter().zip(&cmax).map(|(a, b)| a + (target - sum_min) * (b - a) / span).collect()
         };
-        y_cur += spacing;
-        for &r in &rows {
-            let cells = cells_of(self, r);
-            // Prima passata: altezze.
-            let mut col = 0;
-            let mut row_h: f32 = 0.0;
-            let mut geo = Vec::new();
-            for &(c, span) in &cells {
-                let end = (col + span).min(ncols);
-                let cx = x + spacing + widths[..col].iter().sum::<f32>() + spacing * col as f32;
-                let cw = widths[col..end].iter().sum::<f32>() + spacing * (end - col).saturating_sub(1) as f32;
-                let (_, _, h) = self.buffered(|t| t.block_box(c, cx, cw, 0.0, Opts { width: Some(cw), ..Opts::default() }, false));
-                row_h = row_h.max(h);
-                geo.push((c, cx, cw));
-                col = end;
+        let col_x = |col: usize| x + spacing + widths[..col].iter().sum::<f32>() + spacing * col as f32;
+        let col_w = |c: &Cell| {
+            let end = (c.c + c.cs).min(ncols);
+            widths[c.c..end].iter().sum::<f32>() + spacing * (end - c.c).saturating_sub(1) as f32
+        };
+        // Altezze: prima le celle di una sola riga, poi l'eccesso di quelle su più righe va all'ultima.
+        let mut heights = alloc::vec![0.0f32; rows.len()];
+        let mut natural: Vec<f32> = Vec::new();
+        for cell in &cells {
+            let cw = col_w(cell);
+            let (_, _, h) = self.buffered(|t| t.block_box(cell.node, 0.0, cw, 0.0, Opts { width: Some(cw), ..Opts::default() }, false));
+            natural.push(h);
+            if cell.rs == 1 {
+                heights[cell.r] = heights[cell.r].max(h);
             }
+        }
+        for (cell, &h) in cells.iter().zip(&natural).filter(|(c, _)| c.rs > 1) {
+            let have: f32 = heights[cell.r..cell.r + cell.rs].iter().sum::<f32>() + spacing * (cell.rs - 1) as f32;
+            if h > have {
+                heights[cell.r + cell.rs - 1] += h - have;
+            }
+        }
+        y_cur += spacing;
+        let mut row_y = Vec::with_capacity(rows.len());
+        for &h in &heights {
+            row_y.push(y_cur);
+            y_cur += h + spacing;
+        }
+        for (ri, &r) in rows.iter().enumerate() {
             if let Some(rs) = self.style(r) {
                 if !rs.background_color.is_transparent() {
-                    self.items.push(Item::Rect { rect: Rect { x, y: y_cur, w: w.min(target + spacing_total), h: row_h }, color: rs.background_color });
+                    self.items.push(Item::Rect { rect: Rect { x, y: row_y[ri], w: w.min(target + spacing_total), h: heights[ri] }, color: rs.background_color });
                 }
             }
-            for (c, cx, cw) in geo {
-                self.block_box(c, cx, cw, y_cur, Opts { width: Some(cw), height: Some(row_h), shrink: false }, false);
-            }
-            y_cur += row_h + spacing;
+        }
+        for cell in &cells {
+            let h = heights[cell.r..cell.r + cell.rs].iter().sum::<f32>() + spacing * (cell.rs - 1) as f32;
+            let cw = col_w(cell);
+            self.block_box(cell.node, col_x(cell.c), cw, row_y[cell.r], Opts { width: Some(cw), height: Some(h), shrink: false }, false);
         }
         y_cur - y
     }
