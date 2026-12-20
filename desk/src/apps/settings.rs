@@ -791,6 +791,24 @@ impl Settings {
                 for k in 0..8 {
                     self.quick(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), k);
                 }
+                // Suggerimenti: solo quando qualcosa non va, con il bottone che porta alla cura.
+                let mut sug: Vec<(&str, String, u16)> = Vec::new();
+                if crate::net::schede().is_empty() {
+                    sug.push(("Nessuna rete", "Il sistema non ha un indirizzo".into(), 1000 + Pane::Network as u16));
+                }
+                let vecchie = cx.fs.prunable();
+                if vecchie > 0 {
+                    sug.push(("Versioni vecchie da togliere", format!("{vecchie} occupano spazio"), 1000 + Pane::Disks as u16));
+                }
+                if !sug.is_empty() {
+                    let g = group!(sug.len() as i32);
+                    for (k, (l, sub, id)) in sug.iter().enumerate() {
+                        let c = line!(g, k as i32, l, sub);
+                        let b = Rect::new(c.r() - 90.min(c.w), c.y + (c.h - 26) / 2, 90.min(c.w), 26);
+                        ui::button(p, b, "Risolvi", true, &th);
+                        self.hit(b, *id, false);
+                    }
+                }
             }
             Pane::Appearance => {
                 let (w, h) = cards(3);
