@@ -2755,3 +2755,22 @@ fn quiet_paper_notifications() {
     }
     assert_eq!(d.toast_titles().iter().filter(|t| *t == "Posta").count(), 3);
 }
+
+#[test]
+fn desk_journal_undo() {
+    let mut d = desk(1280, 800);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let benv = d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap();
+    // Benvenuto.txt nel Cestino col tasto Canc, poi Ctrl+Z lo rimette sulla scrivania.
+    d.click(58, 75);
+    d.key(Key::Delete, Mods::NONE);
+    assert!(d.fs.trash_items().contains(&benv));
+    d.key(Key::Char('z'), ctrl);
+    assert!(!d.fs.trash_items().contains(&benv) && d.fs.lookup(d.fs.desktop, "Benvenuto.txt") == Some(benv));
+    assert!(d.toast_titles().iter().any(|t| t.starts_with("Annullato")));
+    // Anche le scelte del Pannello rapido: contrasto alto e indietro.
+    d.menu_action(934);
+    assert!(d.cfg.contrasto);
+    d.key(Key::Char('z'), ctrl);
+    assert!(!d.cfg.contrasto);
+}
