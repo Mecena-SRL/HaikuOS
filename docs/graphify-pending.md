@@ -184,3 +184,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR tavole-verifica: tavola 17 `verifica-nuova` in `design/screens/messaggi-sicuri/messaggi-sicuri.html` (+ `13-verifica-nuova.png`): verifica e chiave cambiata nello stile 2ª edizione, giorno e sera.
 - 2026-12-20 Browser: una riga sola (App::head_tool, barra dell'app nella zona libera dell'intestazione), niente riga in fondo
 - 2026-12-20 Password nel Browser: `password_dati::for_page` (Hint Login/Fake), riga «Copia utente/password/codice» o avviso corallo in `apps/web.rs` (`Keys`); Impostazioni: id Wi-Fi 230/231 → 600/601 e intervalli Messaggi 200-205 → 610-615 (si scontravano coi permessi 200 + app*8 + bit).
+- 2026-12-20 Password passkey: `password/src/passkey.rs` (create/register/sign/for_host/client_data, ES256 p256), `vault::Field::Handle` = 10; prova `passkey`.

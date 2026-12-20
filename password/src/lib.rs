@@ -5,6 +5,7 @@ extern crate alloc;
 
 pub mod check;
 pub mod gen;
+pub mod passkey;
 pub mod totp;
 pub mod vault;
 

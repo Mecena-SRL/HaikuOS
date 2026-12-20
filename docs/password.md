@@ -134,5 +134,13 @@ punycode) la riga diventa corallo, «questo sito non è …», e non offre nulla
 ancora scrivere nei campi dei moduli: quando saprà, «Copia» diventa «Riempi» (decisione di Ivan:
 riempie da sola a casa aperta). Anteprima: `preview … browser_password`.
 
-Prossimi: passkey (WebAuthn, CTAP2 per le chiavette USB);
+**Passkey (20/12/2026)**: `passkey` nel cuore (WebAuthn, ES256 su P-256 di RustCrypto, già usato da
+`wifi/`): `create` (chiave nella voce, campo `Handle` = id utente del sito), `register` (attestazione
+«none», AAGUID `HaikuOS-Password`), `sign` (firma su authData ‖ SHA-256 di clientDataJSON),
+`for_host` (solo il sito e i suoi sottodomini), `client_data`. Contatore 0 e bit di copia accesi:
+viaggiano tra i dispositivi come le altre voci. La prova verifica la firma con la chiave pubblica
+COSE. Manca il collegamento con `navigator.credentials` del Browser, che arriva con l'interprete JS;
+le chiavette USB (CTAP2) restano dopo.
+
+Prossimi: collegare le passkey al Browser (WebAuthn, CTAP2 per le chiavette USB);
 accoppiamento e sincronizzazione su Trama; condivisione; processo isolato.
