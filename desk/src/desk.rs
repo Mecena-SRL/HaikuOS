@@ -547,6 +547,7 @@ impl Desk {
     pub fn restyle(&mut self) {
         let dock = self.cfg.dock_size;
         self.th = Theme::new(&self.cfg, self.time.hour as u8, self.h);
+        self.icons.set_dark(self.th.dark);
         if self.ingressi.tocco {
             self.th.tocco();
         }

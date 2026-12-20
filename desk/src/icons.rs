@@ -15,6 +15,9 @@ pub enum AppIcon {
     Calculator,
     Editor,
     Launchpad,
+    Calendar,
+    Mail,
+    Book,
     Trash,
     TrashFull,
     Preview,
@@ -137,6 +140,8 @@ pub enum Sym {
 }
 
 pub struct Icons {
+    /// Di sera i pigmenti delle tessere sono quelli da notte.
+    dark: bool,
     apps: BTreeMap<(AppIcon, i32), Bitmap>,
     syms: BTreeMap<(Sym, i32), Mask>,
 }
@@ -149,12 +154,20 @@ impl Default for Icons {
 
 impl Icons {
     pub fn new() -> Icons {
-        Icons { apps: BTreeMap::new(), syms: BTreeMap::new() }
+        Icons { dark: false, apps: BTreeMap::new(), syms: BTreeMap::new() }
     }
 
     pub fn app(&mut self, ic: AppIcon, px: i32) -> &Bitmap {
-        let px = px.clamp(8, 1024);
-        self.apps.entry((ic, px)).or_insert_with(|| render_app(ic, px))
+        let (px, dark) = (px.clamp(8, 1024), self.dark);
+        self.apps.entry((ic, px)).or_insert_with(|| render_app(ic, px, dark))
+    }
+
+    /// Cambia luce: le tessere si ridisegnano coi colori giusti.
+    pub fn set_dark(&mut self, dark: bool) {
+        if dark != self.dark {
+            self.dark = dark;
+            self.apps.clear();
+        }
     }
 
     pub fn sym(&mut self, s: Sym, px: i32) -> &Mask {
@@ -205,11 +218,6 @@ fn plate(p: &mut Painter, n: i32, pig: u32) -> Rect {
     p.rrect(r, r.w * 26 / 100, rgb(pig));
     r
 }
-const SABBIA: u32 = 0xC97C14;
-const LAGO: u32 = 0x2B6FD8;
-const SALVIA: u32 = 0x208F5A;
-const GLICINE: u32 = 0x7653D6;
-const ARDESIA: u32 = 0x5A6A80;
 
 /// Tracciato in coordinate 0..100 dentro `r`.
 fn shape(p: &mut Painter, r: Rect, segs: &[Seg], c: Color) {
@@ -248,12 +256,16 @@ pub fn draw_logo(p: &mut Painter, r: Rect, with_plate: bool) {
     p.circle(r.x + k(70), r.y + k(36), k(10).max(2), rgb(0xE07A5F));
 }
 
-fn render_app(ic: AppIcon, n: i32) -> Bitmap {
+#[allow(non_snake_case)]
+fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
     let mut b = Bitmap::new(n, n, 0);
     {
         let mut p = Painter::new(&mut b.px, n, n, n as usize, 256, None);
         p.alpha_dst = true;
-        let white = rgb(0xFFFFFF);
+        // Di giorno tessere piene nel pigmento col segno bianco; di sera i pigmenti da notte col segno scuro.
+        let ink: u32 = if dark { 0x0A0D12 } else { 0xFFFFFF };
+        let white = rgb(ink);
+        let [SABBIA, LAGO, SALVIA, GLICINE, ARDESIA]: [u32; 5] = if dark { [0xF5B83D, 0x33C8F5, 0x3DDC97, 0xB68CFF, 0x93A0B2] } else { [0xC97C14, 0x2B6FD8, 0x208F5A, 0x7653D6, 0x5A6A80] };
         match ic {
             AppIcon::Logo => {
                 let m = n * 8 / 100;
@@ -263,8 +275,8 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
             }
             AppIcon::Files => {
                 let r = plate(&mut p, n, SABBIA);
-                rr(&mut p, r, 18, 26, 30, 14, 4, rgba(0xFFFFFF, 200));
-                rr(&mut p, r, 18, 32, 64, 44, 6, rgba(0xFFFFFF, 220));
+                rr(&mut p, r, 18, 26, 30, 14, 4, rgba(ink, 200));
+                rr(&mut p, r, 18, 32, 64, 44, 6, rgba(ink, 220));
                 rr(&mut p, r, 18, 40, 64, 36, 6, white);
                 ln(&mut p, r, 30, 58, 70, 58, 4, rgba(SABBIA, 150));
             }
@@ -292,7 +304,7 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 let r = plate(&mut p, n, ARDESIA);
                 ln(&mut p, r, 26, 36, 42, 50, 6, white);
                 ln(&mut p, r, 42, 50, 26, 64, 6, white);
-                rr(&mut p, r, 48, 62, 26, 6, 3, rgba(0xFFFFFF, 190));
+                rr(&mut p, r, 48, 62, 26, 6, 3, rgba(ink, 190));
             }
             AppIcon::Settings => {
                 let r = plate(&mut p, n, ARDESIA);
@@ -313,7 +325,7 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 rr(&mut p, r, 20, 18, 60, 16, 4, white);
                 for j in 0..3 {
                     for i in 0..4 {
-                        let c = if i == 3 { white } else { rgba(0xFFFFFF, 150) };
+                        let c = if i == 3 { white } else { rgba(ink, 150) };
                         circ(&mut p, r, 26 + i * 16, 48 + j * 15, 6, c);
                     }
                 }
@@ -346,10 +358,10 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
             AppIcon::Editor => {
                 let r = plate(&mut p, n, SABBIA);
                 for i in 0..5 {
-                    rr(&mut p, r, 22, 26 + i * 10, if i == 4 { 30 } else { 50 }, 4, 2, rgba(0xFFFFFF, 200));
+                    rr(&mut p, r, 22, 26 + i * 10, if i == 4 { 30 } else { 50 }, 4, 2, rgba(ink, 200));
                 }
                 ln(&mut p, r, 60, 74, 82, 30, 8, white);
-                ln(&mut p, r, 58, 78, 61, 72, 6, rgba(0xFFFFFF, 170));
+                ln(&mut p, r, 58, 78, 61, 72, 6, rgba(ink, 170));
             }
             AppIcon::Sheet => {
                 let r = plate(&mut p, n, SABBIA);
@@ -365,6 +377,31 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 shape(&mut p, r, &[Seg::M(45.0, 38.0), Seg::L(57.0, 46.0), Seg::L(45.0, 54.0), Seg::Z], rgb(SABBIA));
                 ln(&mut p, r, 50, 70, 50, 80, 4, white);
                 ln(&mut p, r, 37, 80, 63, 80, 4, white);
+            }
+            AppIcon::Calendar => {
+                let r = plate(&mut p, n, SALVIA);
+                rr(&mut p, r, 20, 24, 60, 54, 8, white);
+                rr(&mut p, r, 20, 24, 60, 16, 8, rgba(ink, 150));
+                rr(&mut p, r, 20, 32, 60, 8, 0, rgba(ink, 150));
+                for (x, y) in [(32, 52), (50, 52), (68, 52), (32, 66), (50, 66)] {
+                    circ(&mut p, r, x, y, 4, rgb(SALVIA));
+                }
+                ln(&mut p, r, 34, 18, 34, 30, 5, white);
+                ln(&mut p, r, 66, 18, 66, 30, 5, white);
+            }
+            AppIcon::Mail => {
+                let r = plate(&mut p, n, LAGO);
+                rr(&mut p, r, 16, 26, 68, 48, 8, white);
+                ln(&mut p, r, 22, 34, 50, 56, 5, rgb(LAGO));
+                ln(&mut p, r, 78, 34, 50, 56, 5, rgb(LAGO));
+            }
+            AppIcon::Book => {
+                let r = plate(&mut p, n, SABBIA);
+                rr(&mut p, r, 24, 18, 52, 64, 6, white);
+                rr(&mut p, r, 24, 18, 10, 64, 4, rgba(ink, 150));
+                for y in [34, 46, 58] {
+                    ln(&mut p, r, 44, y, 68, y, 4, rgb(SABBIA));
+                }
             }
             AppIcon::Launchpad => {
                 let r = plate(&mut p, n, ARDESIA);
@@ -390,7 +427,7 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
             }
             AppIcon::Preview => {
                 let r = plate(&mut p, n, GLICINE);
-                rr(&mut p, r, 30, 20, 50, 40, 4, rgba(0xFFFFFF, 150));
+                rr(&mut p, r, 30, 20, 50, 40, 4, rgba(ink, 150));
                 rr(&mut p, r, 20, 36, 54, 44, 4, white);
                 rr(&mut p, r, 24, 40, 46, 30, 2, rgb(0xE6DEFA));
                 shape(&mut p, r, &[Seg::M(24.0, 70.0), Seg::L(38.0, 50.0), Seg::L(48.0, 62.0), Seg::L(56.0, 54.0), Seg::L(70.0, 70.0), Seg::Z], rgb(GLICINE));
@@ -400,7 +437,7 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 circ(&mut p, r, 50, 50, 30, white);
                 circ(&mut p, r, 50, 50, 26, rgb(LAGO));
                 shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(66.0, 32.0), Seg::L(56.0, 56.0), Seg::Z], white);
-                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(34.0, 68.0), Seg::L(44.0, 44.0), Seg::Z], rgba(0xFFFFFF, 150));
+                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(34.0, 68.0), Seg::L(44.0, 44.0), Seg::Z], rgba(ink, 150));
             }
             AppIcon::Clock => {
                 let r = plate(&mut p, n, SALVIA);
@@ -499,6 +536,113 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
     b
 }
 
+/// Il segno del manuale (design/manuale/icone.js) di un simbolo, se c'è.
+fn sym_id(s: Sym) -> Option<&'static str> {
+    Some(match s {
+        Sym::Back => "indietro",
+        Sym::Forward => "avanti",
+        Sym::Chevron => "avanti",
+        Sym::Up => "su",
+        Sym::Down => "giu",
+        Sym::ChevronDown => "giu",
+        Sym::Grid => "vista-griglia",
+        Sym::List => "vista-elenco",
+        Sym::Columns => "vista-colonne",
+        Sym::Search => "cerca",
+        Sym::Plus => "aggiungi",
+        Sym::Minus => "togli",
+        Sym::Close => "chiudi",
+        Sym::Play => "riproduci",
+        Sym::Pause => "pausa",
+        Sym::Next => "successivo",
+        Sym::Prev => "precedente",
+        Sym::Shuffle => "casuale",
+        Sym::Repeat => "ripeti-brani",
+        Sym::Volume => "volume",
+        Sym::Wifi => "wifi",
+        Sym::Bluetooth => "bluetooth",
+        Sym::Battery => "batteria",
+        Sym::Moon => "luna",
+        Sym::Sun => "sole",
+        Sym::Control => "pannello-rapido",
+        Sym::Info => "info",
+        Sym::Rotate => "aggiorna",
+        Sym::Trash => "cestino",
+        Sym::Home => "casa",
+        Sym::Desktop => "scrivania",
+        Sym::Display => "schermo",
+        Sym::Doc => "documenti",
+        Sym::Download => "scarica",
+        Sym::Photo => "immagini",
+        Sym::Music => "musica",
+        Sym::Film => "filmati",
+        Sym::Clock => "orologio",
+        Sym::Disk => "disco",
+        Sym::Tag => "etichetta",
+        Sym::Folder => "cartella",
+        Sym::Share => "invia-a",
+        Sym::Split => "dividi",
+        Sym::Tabs => "schede",
+        Sym::Check => "fatto",
+        Sym::Bell => "campana",
+        Sym::Airplane => "aereo",
+        Sym::Keyboard => "tastiera",
+        Sym::User => "persona",
+        Sym::Dock => "orizzonte",
+        Sym::Window => "finestra",
+        Sym::Spaces => "tavoli",
+        Sym::Lock => "blocca",
+        Sym::Power => "spegni",
+        Sym::Star => "preferito",
+        Sym::Slideshow => "presenta",
+        Sym::Crop => "ritaglia",
+        Sym::Sliders => "regola",
+        Sym::Fullscreen => "schermo-intero",
+        Sym::Eye => "mostra",
+        Sym::Cut => "taglia",
+        Sym::Copy => "copia",
+        Sym::Paste => "incolla",
+        Sym::Rename => "rinomina",
+        Sym::Undo => "annulla",
+        Sym::Redo => "ripeti",
+        Sym::Call => "chiama",
+        Sym::Hangup => "riaggancia",
+        Sym::MicOff => "microfono-spento",
+        Sym::Shield => "scudo",
+        Sym::Rec => "registra",
+        Sym::Mail => "posta",
+        Sym::Bubble => "messaggio",
+        _ => return None,
+    })
+}
+
+/// Disegna un segno (`segni.rs`: griglia 16 in 1/32) in bianco: tratti tondi e pieni.
+fn segni(p: &mut Painter, n: i32, d: &[i16]) {
+    let k = n as f32 / (16.0 * 32.0);
+    let w = (n as f32 / 16.0 * 1.2).max(1.0);
+    let c = rgb(0xFFFFFF);
+    let mut i = 0;
+    while i < d.len() {
+        let (t, m) = (d[i], d[i + 1] as usize);
+        let pt = |j: usize| (d[i + 2 + 2 * j] as f32, d[i + 3 + 2 * j] as f32);
+        if t == 2 {
+            let mut v = alloc::vec::Vec::with_capacity(m + 1);
+            for j in 0..m {
+                let (x, y) = pt(j);
+                v.push(if j == 0 { Seg::M(x, y) } else { Seg::L(x, y) });
+            }
+            v.push(Seg::Z);
+            p.path(Rect::new(0, 0, n, n), 512.0, &v, c);
+        } else {
+            for j in 0..m - 1 + t as usize {
+                let ((x0, y0), (x1, y1)) = (pt(j), pt((j + 1) % m));
+                p.line_dev(x0 * k, y0 * k, x1 * k, y1 * k, w, c);
+            }
+        }
+        i += 2 + 2 * m;
+    }
+}
+
 fn render_sym(s: Sym, n: i32) -> Mask {
     let mut b = Bitmap::new(n, n, 0);
     {
@@ -516,131 +660,16 @@ fn render_sym(s: Sym, n: i32) -> Mask {
             let k = |v: i32| v * n / 100;
             p.stroke(Rect::new(k(x), k(y), k(ww), k(hh)), k(rad), (n * w / 100).max(1), c);
         };
+        if let Some(d) = sym_id(s).and_then(crate::segni::cerca) {
+            segni(&mut p, n, d);
+        }
         match s {
-            Sym::Back => {
-                l(&mut p, 62, 18, 32, 50);
-                l(&mut p, 32, 50, 62, 82);
-            }
-            Sym::Forward | Sym::Chevron => {
-                l(&mut p, 38, 18, 68, 50);
-                l(&mut p, 68, 50, 38, 82);
-            }
-            Sym::Up => {
-                l(&mut p, 18, 62, 50, 32);
-                l(&mut p, 50, 32, 82, 62);
-            }
-            Sym::Down | Sym::ChevronDown => {
-                l(&mut p, 18, 38, 50, 68);
-                l(&mut p, 50, 68, 82, 38);
-            }
-            Sym::Grid => {
-                for (x, y) in [(14, 14), (56, 14), (14, 56), (56, 56)] {
-                    rbox(&mut p, x, y, 30, 30, 6);
-                }
-            }
-            Sym::List => {
-                for y in [22, 50, 78] {
-                    circ(&mut p, r, 16, y, 6, c);
-                    l(&mut p, 32, y, 88, y);
-                }
-            }
-            Sym::Columns => {
-                rbox(&mut p, 10, 16, 80, 68, 8);
-                l(&mut p, 37, 16, 37, 84);
-                l(&mut p, 63, 16, 63, 84);
-            }
+            _ if sym_id(s).is_some() => {}
             Sym::Gallery => {
                 rbox(&mut p, 10, 12, 80, 52, 8);
                 for x in [10, 38, 66] {
                     rr(&mut p, r, x, 74, 24, 14, 4, c);
                 }
-            }
-            Sym::Search => {
-                ring(&mut p, 42, 42, 26);
-                l(&mut p, 62, 62, 86, 86);
-            }
-            Sym::Plus => {
-                l(&mut p, 50, 16, 50, 84);
-                l(&mut p, 16, 50, 84, 50);
-            }
-            Sym::Minus => l(&mut p, 16, 50, 84, 50),
-            Sym::Close => {
-                l(&mut p, 22, 22, 78, 78);
-                l(&mut p, 78, 22, 22, 78);
-            }
-            Sym::Play => shape(&mut p, r, &[Seg::M(26.0, 14.0), Seg::L(86.0, 50.0), Seg::L(26.0, 86.0), Seg::Z], c),
-            Sym::Pause => {
-                rr(&mut p, r, 22, 14, 20, 72, 5, c);
-                rr(&mut p, r, 58, 14, 20, 72, 5, c);
-            }
-            Sym::Next => {
-                shape(&mut p, r, &[Seg::M(10.0, 22.0), Seg::L(48.0, 50.0), Seg::L(10.0, 78.0), Seg::Z], c);
-                shape(&mut p, r, &[Seg::M(48.0, 22.0), Seg::L(86.0, 50.0), Seg::L(48.0, 78.0), Seg::Z], c);
-            }
-            Sym::Prev => {
-                shape(&mut p, r, &[Seg::M(90.0, 22.0), Seg::L(52.0, 50.0), Seg::L(90.0, 78.0), Seg::Z], c);
-                shape(&mut p, r, &[Seg::M(52.0, 22.0), Seg::L(14.0, 50.0), Seg::L(52.0, 78.0), Seg::Z], c);
-            }
-            Sym::Shuffle => {
-                l(&mut p, 12, 28, 34, 28);
-                l(&mut p, 34, 28, 66, 72);
-                l(&mut p, 66, 72, 86, 72);
-                l(&mut p, 12, 72, 34, 72);
-                l(&mut p, 34, 72, 66, 28);
-                l(&mut p, 66, 28, 86, 28);
-                l(&mut p, 76, 18, 86, 28);
-                l(&mut p, 76, 82, 86, 72);
-            }
-            Sym::Repeat => {
-                rbox(&mut p, 12, 26, 76, 48, 20);
-                shape(&mut p, r, &[Seg::M(56.0, 14.0), Seg::L(72.0, 26.0), Seg::L(56.0, 38.0), Seg::Z], c);
-            }
-            Sym::Volume => {
-                shape(&mut p, r, &[Seg::M(10.0, 38.0), Seg::L(28.0, 38.0), Seg::L(50.0, 18.0), Seg::L(50.0, 82.0), Seg::L(28.0, 62.0), Seg::L(10.0, 62.0), Seg::Z], c);
-                l(&mut p, 64, 36, 68, 50);
-                l(&mut p, 68, 50, 64, 64);
-                l(&mut p, 76, 24, 84, 50);
-                l(&mut p, 84, 50, 76, 76);
-            }
-            Sym::Wifi => {
-                circ(&mut p, r, 50, 78, 8, c);
-                for (rad, y) in [(22, 76), (38, 78), (54, 80)] {
-                    let k = |v: i32| v * n / 100;
-                    let ww = (n * w / 100).max(1);
-                    let old = p.clip_to(Rect::new(0, 0, n, k(y - 14)));
-                    p.stroke(Rect::new(k(50 - rad), k(y - rad), k(rad * 2), k(rad * 2)), k(rad), ww, c);
-                    p.restore(old);
-                }
-            }
-            Sym::Bluetooth => {
-                l(&mut p, 46, 10, 46, 90);
-                l(&mut p, 46, 10, 72, 32);
-                l(&mut p, 72, 32, 26, 70);
-                l(&mut p, 46, 90, 72, 68);
-                l(&mut p, 72, 68, 26, 30);
-            }
-            Sym::Battery => {
-                rbox(&mut p, 6, 28, 78, 44, 10);
-                rr(&mut p, r, 86, 42, 8, 16, 3, c);
-                rr(&mut p, r, 14, 36, 50, 28, 4, c);
-            }
-            Sym::Moon => {
-                shape(&mut p, r, &[Seg::M(58.0, 10.0), Seg::C(30.0, 18.0, 22.0, 62.0, 46.0, 80.0), Seg::C(62.0, 92.0, 82.0, 86.0, 90.0, 70.0), Seg::C(60.0, 74.0, 40.0, 40.0, 58.0, 10.0), Seg::Z], c);
-            }
-            Sym::Sun => {
-                circ(&mut p, r, 50, 50, 18, c);
-                for i in 0..8 {
-                    let a = i * 128;
-                    let (x0, y0) = (50 + cos1024(a) * 30 / 1024, 50 + sin1024(a) * 30 / 1024);
-                    let (x1, y1) = (50 + cos1024(a) * 42 / 1024, 50 + sin1024(a) * 42 / 1024);
-                    l(&mut p, x0, y0, x1, y1);
-                }
-            }
-            Sym::Control => {
-                rbox(&mut p, 10, 18, 80, 26, 13);
-                circ(&mut p, r, 33, 31, 8, c);
-                rbox(&mut p, 10, 56, 80, 26, 13);
-                circ(&mut p, r, 67, 69, 8, c);
             }
             Sym::Heart | Sym::HeartFull => {
                 let segs = [Seg::M(50.0, 86.0), Seg::C(8.0, 56.0, 8.0, 18.0, 32.0, 16.0), Seg::C(42.0, 15.0, 48.0, 22.0, 50.0, 28.0), Seg::C(52.0, 22.0, 58.0, 15.0, 68.0, 16.0), Seg::C(92.0, 18.0, 92.0, 56.0, 50.0, 86.0), Seg::Z];
@@ -659,243 +688,9 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                     }
                 }
             }
-            Sym::Info => {
-                ring(&mut p, 50, 50, 40);
-                circ(&mut p, r, 50, 30, 6, c);
-                l(&mut p, 50, 44, 50, 74);
-            }
-            Sym::Rotate => {
-                let k = |v: i32| v * n / 100;
-                let old = p.clip_to(Rect::new(0, k(30), n, n));
-                ring(&mut p, 50, 54, 32);
-                p.restore(old);
-                shape(&mut p, r, &[Seg::M(6.0, 40.0), Seg::L(36.0, 40.0), Seg::L(20.0, 62.0), Seg::Z], c);
-            }
-            Sym::Trash => {
-                l(&mut p, 14, 24, 86, 24);
-                l(&mut p, 38, 14, 62, 14);
-                rbox(&mut p, 22, 24, 56, 64, 8);
-                l(&mut p, 40, 40, 40, 72);
-                l(&mut p, 60, 40, 60, 72);
-            }
-            Sym::Home => {
-                l(&mut p, 10, 50, 50, 14);
-                l(&mut p, 50, 14, 90, 50);
-                rbox(&mut p, 22, 44, 56, 44, 6);
-            }
-            Sym::Desktop | Sym::Display => {
-                rbox(&mut p, 8, 14, 84, 56, 8);
-                l(&mut p, 50, 70, 50, 84);
-                l(&mut p, 30, 86, 70, 86);
-            }
-            Sym::Doc => {
-                rbox(&mut p, 20, 8, 60, 84, 8);
-                l(&mut p, 34, 34, 66, 34);
-                l(&mut p, 34, 52, 66, 52);
-                l(&mut p, 34, 70, 54, 70);
-            }
-            Sym::Download => {
-                ring(&mut p, 50, 50, 40);
-                l(&mut p, 50, 26, 50, 70);
-                l(&mut p, 32, 54, 50, 72);
-                l(&mut p, 50, 72, 68, 54);
-            }
-            Sym::Photo => {
-                rbox(&mut p, 8, 16, 84, 68, 10);
-                shape(&mut p, r, &[Seg::M(16.0, 76.0), Seg::L(38.0, 46.0), Seg::L(54.0, 64.0), Seg::L(64.0, 54.0), Seg::L(84.0, 76.0), Seg::Z], c);
-                circ(&mut p, r, 66, 36, 8, c);
-            }
-            Sym::Music => {
-                circ(&mut p, r, 28, 74, 12, c);
-                circ(&mut p, r, 74, 64, 12, c);
-                l(&mut p, 38, 74, 38, 20);
-                l(&mut p, 84, 64, 84, 12);
-                l(&mut p, 38, 20, 84, 12);
-            }
-            Sym::Film => {
-                rbox(&mut p, 10, 16, 80, 68, 8);
-                l(&mut p, 30, 16, 30, 84);
-                l(&mut p, 70, 16, 70, 84);
-                l(&mut p, 10, 50, 90, 50);
-            }
-            Sym::Clock => {
-                ring(&mut p, 50, 50, 40);
-                l(&mut p, 50, 26, 50, 52);
-                l(&mut p, 50, 52, 68, 62);
-            }
-            Sym::Disk => {
-                rbox(&mut p, 8, 28, 84, 44, 10);
-                circ(&mut p, r, 74, 50, 6, c);
-            }
-            Sym::Tag => {
-                shape(&mut p, r, &[Seg::M(12.0, 12.0), Seg::L(52.0, 12.0), Seg::L(90.0, 50.0), Seg::L(50.0, 90.0), Seg::L(12.0, 52.0), Seg::Z], c);
-            }
-            Sym::Folder => {
-                rbox(&mut p, 8, 24, 84, 60, 10);
-                l(&mut p, 8, 36, 92, 36);
-                l(&mut p, 14, 22, 40, 22);
-            }
-            Sym::Share => {
-                rbox(&mut p, 18, 38, 64, 52, 8);
-                l(&mut p, 50, 10, 50, 62);
-                l(&mut p, 34, 26, 50, 10);
-                l(&mut p, 50, 10, 66, 26);
-            }
-            Sym::Split => {
-                rbox(&mut p, 8, 16, 84, 68, 8);
-                l(&mut p, 50, 16, 50, 84);
-            }
-            Sym::Tabs => {
-                rbox(&mut p, 8, 30, 84, 54, 8);
-                rr(&mut p, r, 8, 16, 38, 22, 6, c);
-            }
-            Sym::Check => {
-                l(&mut p, 16, 52, 40, 76);
-                l(&mut p, 40, 76, 86, 24);
-            }
-            Sym::Bell => {
-                shape(&mut p, r, &[Seg::M(50.0, 10.0), Seg::C(24.0, 12.0, 24.0, 40.0, 22.0, 62.0), Seg::L(12.0, 74.0), Seg::L(88.0, 74.0), Seg::L(78.0, 62.0), Seg::C(76.0, 40.0, 76.0, 12.0, 50.0, 10.0), Seg::Z], c);
-                circ(&mut p, r, 50, 84, 8, c);
-            }
-            Sym::Airplane => {
-                shape(&mut p, r, &[Seg::M(46.0, 8.0), Seg::L(54.0, 8.0), Seg::L(56.0, 40.0), Seg::L(92.0, 58.0), Seg::L(92.0, 66.0), Seg::L(56.0, 56.0), Seg::L(56.0, 78.0), Seg::L(66.0, 88.0), Seg::L(34.0, 88.0), Seg::L(44.0, 78.0), Seg::L(44.0, 56.0), Seg::L(8.0, 66.0), Seg::L(8.0, 58.0), Seg::L(44.0, 40.0), Seg::Z], c);
-            }
-            Sym::Keyboard => {
-                rbox(&mut p, 6, 24, 88, 52, 8);
-                for i in 0..4 {
-                    rr(&mut p, r, 18 + i * 18, 38, 8, 8, 2, c);
-                }
-                l(&mut p, 30, 62, 70, 62);
-            }
-            Sym::User => {
-                circ(&mut p, r, 50, 32, 18, c);
-                shape(&mut p, r, &[Seg::M(14.0, 90.0), Seg::C(14.0, 58.0, 86.0, 58.0, 86.0, 90.0), Seg::Z], c);
-            }
             Sym::Brush => {
                 l(&mut p, 82, 12, 44, 60);
                 shape(&mut p, r, &[Seg::M(42.0, 56.0), Seg::C(30.0, 54.0, 20.0, 66.0, 20.0, 86.0), Seg::C(40.0, 86.0, 52.0, 76.0, 48.0, 62.0), Seg::Z], c);
-            }
-            Sym::Dock => {
-                rbox(&mut p, 8, 14, 84, 72, 8);
-                rr(&mut p, r, 22, 66, 56, 10, 4, c);
-            }
-            Sym::Window => {
-                rbox(&mut p, 8, 14, 84, 72, 8);
-                l(&mut p, 8, 32, 92, 32);
-                circ(&mut p, r, 20, 23, 4, c);
-                circ(&mut p, r, 32, 23, 4, c);
-            }
-            Sym::Spaces => {
-                rbox(&mut p, 4, 28, 40, 44, 6);
-                rbox(&mut p, 56, 28, 40, 44, 6);
-                l(&mut p, 46, 50, 54, 50);
-            }
-            Sym::Lock => {
-                rr(&mut p, r, 18, 44, 64, 46, 8, c);
-                let k = |v: i32| v * n / 100;
-                let old = p.clip_to(Rect::new(0, 0, n, k(48)));
-                ring(&mut p, 50, 40, 22);
-                p.restore(old);
-            }
-            Sym::Power => {
-                let k = |v: i32| v * n / 100;
-                ring(&mut p, 50, 54, 34);
-                p.alpha_dst = true;
-                let _ = k;
-                l(&mut p, 50, 8, 50, 50);
-            }
-            Sym::Star => {
-                let mut segs = [Seg::Z; 11];
-                for i in 0..10 {
-                    let a = i * 1024 / 10 - 256;
-                    let rad = if i % 2 == 0 { 44 } else { 18 };
-                    let x = 50.0 + (cos1024(a) * rad) as f32 / 1024.0;
-                    let y = 52.0 + (sin1024(a) * rad) as f32 / 1024.0;
-                    segs[i as usize] = if i == 0 { Seg::M(x, y) } else { Seg::L(x, y) };
-                }
-                shape(&mut p, r, &segs, c);
-            }
-            Sym::Slideshow => {
-                rbox(&mut p, 8, 16, 84, 60, 8);
-                shape(&mut p, r, &[Seg::M(40.0, 32.0), Seg::L(62.0, 46.0), Seg::L(40.0, 60.0), Seg::Z], c);
-                l(&mut p, 50, 76, 50, 90);
-            }
-            Sym::Crop => {
-                l(&mut p, 26, 8, 26, 74);
-                l(&mut p, 26, 74, 92, 74);
-                l(&mut p, 8, 26, 74, 26);
-                l(&mut p, 74, 26, 74, 92);
-            }
-            Sym::Sliders => {
-                for (y, x) in [(24, 30), (50, 66), (76, 42)] {
-                    l(&mut p, 10, y, 90, y);
-                    circ(&mut p, r, x, y, 10, c);
-                }
-            }
-            Sym::Fullscreen => {
-                l(&mut p, 12, 12, 40, 12);
-                l(&mut p, 12, 12, 12, 40);
-                l(&mut p, 88, 88, 60, 88);
-                l(&mut p, 88, 88, 88, 60);
-                l(&mut p, 12, 12, 40, 40);
-                l(&mut p, 88, 88, 60, 60);
-            }
-            Sym::Eye => {
-                shape(&mut p, r, &[Seg::M(6.0, 50.0), Seg::C(30.0, 14.0, 70.0, 14.0, 94.0, 50.0), Seg::C(70.0, 86.0, 30.0, 86.0, 6.0, 50.0), Seg::Z], c);
-            }
-            // Fila dei verbi comuni nel menu di un oggetto: forbici, due fogli, appunti, campo col cursore.
-            Sym::Cut => {
-                ring(&mut p, 28, 74, 13);
-                ring(&mut p, 72, 74, 13);
-                l(&mut p, 36, 63, 72, 10);
-                l(&mut p, 64, 63, 28, 10);
-            }
-            Sym::Copy => {
-                rbox(&mut p, 34, 30, 54, 62, 8);
-                l(&mut p, 14, 76, 14, 12);
-                l(&mut p, 14, 12, 66, 12);
-            }
-            Sym::Paste => {
-                rbox(&mut p, 16, 16, 68, 76, 8);
-                rr(&mut p, r, 34, 6, 32, 18, 5, c);
-            }
-            Sym::Rename => {
-                rbox(&mut p, 6, 32, 88, 36, 6);
-                l(&mut p, 66, 14, 66, 86);
-                l(&mut p, 56, 14, 76, 14);
-                l(&mut p, 56, 86, 76, 86);
-            }
-            // Annulla e ripeti: freccia che torna indietro (o va avanti) su un mezzo giro.
-            Sym::Undo | Sym::Redo => {
-                let k = |v: i32| v * n / 100;
-                let (f, x) = if s == Sym::Undo { (1, 0) } else { (-1, 100) };
-                let old = p.clip_to(if f > 0 { Rect::new(k(58), 0, n, n) } else { Rect::new(0, 0, k(42), n) });
-                ring(&mut p, x + f * 58, 56, 26);
-                p.restore(old);
-                l(&mut p, x + f * 30, 30, x + f * 58, 30);
-                l(&mut p, x + f * 30, 82, x + f * 58, 82);
-                let t = |v: i32| (x + f * v) as f32;
-                shape(&mut p, r, &[Seg::M(t(8), 30.0), Seg::L(t(34), 12.0), Seg::L(t(34), 48.0), Seg::Z], c);
-            }
-            // Cornetta piena (la `CORNETTA` del manuale, da 16 a 100); riaggancia = girata di 135°.
-            Sym::Call | Sym::Hangup => {
-                let turn = s == Sym::Hangup;
-                let t = |x: f32, y: f32| if turn { (50.0 - (x - 50.0) * 0.7071 - (y - 50.0) * 0.7071, 50.0 + (x - 50.0) * 0.7071 - (y - 50.0) * 0.7071) } else { (x, y) };
-                let m = |x, y| { let (a, b) = t(x, y); Seg::M(a, b) };
-                let ln_ = |x, y| { let (a, b) = t(x, y); Seg::L(a, b) };
-                let q = |a, b, x, y| { let ((a, b), (x, y)) = (t(a, b), t(x, y)); Seg::Q(a, b, x, y) };
-                let (c1, c2, e) = (t(42.5, 83.4), t(16.1, 57.5), t(11.9, 24.4));
-                let segs = [m(28.75, 15.6), ln_(41.25, 35.0), ln_(33.75, 43.1), q(40.3, 59.7, 56.9, 66.25), ln_(65.0, 58.75), ln_(84.4, 71.25), ln_(84.4, 79.4), q(84.4, 87.5, 75.6, 87.5), Seg::C(c1.0, c1.1, c2.0, c2.1, e.0, e.1), q(11.9, 15.6, 20.0, 15.6), Seg::Z];
-                shape(&mut p, r, &segs, c);
-            }
-            Sym::MicOff => {
-                rbox(&mut p, 36, 8, 28, 50, 14);
-                l(&mut p, 20, 44, 26, 62);
-                l(&mut p, 26, 62, 50, 74);
-                l(&mut p, 50, 74, 74, 62);
-                l(&mut p, 74, 62, 80, 44);
-                l(&mut p, 50, 74, 50, 92);
-                l(&mut p, 14, 14, 86, 86);
             }
             Sym::Dialpad => {
                 for i in 0..10 {
@@ -903,8 +698,6 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                     circ(&mut p, r, x, y, 8, c);
                 }
             }
-            Sym::Shield => shape(&mut p, r, &[Seg::M(50.0, 8.0), Seg::L(86.0, 22.0), Seg::L(86.0, 46.0), Seg::C(86.0, 68.0, 70.0, 84.0, 50.0, 93.0), Seg::C(30.0, 84.0, 14.0, 68.0, 14.0, 46.0), Seg::L(14.0, 22.0), Seg::Z], c),
-            Sym::Rec => circ(&mut p, r, 50, 50, 30, c),
             Sym::Voicemail => {
                 ring(&mut p, 28, 52, 16);
                 ring(&mut p, 72, 52, 16);
@@ -923,21 +716,13 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 ring(&mut p, 50, 50, 36);
                 l(&mut p, 25, 75, 75, 25);
             }
-            Sym::Mail => {
-                rbox(&mut p, 10, 22, 80, 56, 10);
-                l(&mut p, 16, 30, 50, 56);
-                l(&mut p, 84, 30, 50, 56);
-            }
-            Sym::Bubble => {
-                rbox(&mut p, 10, 14, 80, 56, 12);
-                shape(&mut p, r, &[Seg::M(24.0, 66.0), Seg::L(44.0, 66.0), Seg::L(24.0, 88.0), Seg::Z], c);
-            }
             Sym::CallIn | Sym::CallOut => {
                 let (a, b) = if s == Sym::CallIn { (78, 22) } else { (22, 78) };
                 l(&mut p, a, b, 100 - a, 100 - b);
                 l(&mut p, 100 - a, 100 - b, 100 - a, 50);
                 l(&mut p, 100 - a, 100 - b, 50, 100 - b);
             }
+            _ => {}
         }
     }
     // Alfa → maschera.
