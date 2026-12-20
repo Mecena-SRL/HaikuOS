@@ -162,7 +162,7 @@ fn espressioni_regolari() {
 #[test]
 fn map_set_date() {
     assert_eq!(run("const m = new Map([['a', 1]]); m.set('b', 2).set('a', 3); m.size + m.get('a') + [...m.keys()].join() + m.has('z')"), "5a,bfalse");
-    assert_eq!(run("const s = new Set([1, 2, 2, NaN, NaN]); s.add(3); s.size + [...s].join()"), "51,2,NaN,3");
+    assert_eq!(run("const s = new Set([1, 2, 2, NaN, NaN]); s.add(3); s.size + [...s].join()"), "41,2,NaN,3");
     assert_eq!(run("const m = new Map(); const k = {}; m.set(k, 'v'); let r = ''; m.forEach((v, kk) => r += v + (kk === k)); for (const [a, b] of m) r += b; r"), "vtruev");
     assert_eq!(run("new Date(Date.UTC ? 0 : 0).toISOString()"), "1970-01-01T00:00:00.000Z");
     assert_eq!(run("const d = new Date('2024-12-20T10:30:15.250Z'); [d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getDay()].join() + d.toISOString()"), "2024,11,20,10,30,15,52024-12-20T10:30:15.250Z");
