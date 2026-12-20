@@ -231,6 +231,10 @@ pub struct Settings {
     pub wizard: usize,
     /// «Togli le versioni vecchie» aspetta la conferma (un secondo clic).
     prune: bool,
+    /// Reti Wi-Fi trovate, quella scelta e l'ultimo esito.
+    reti: Vec<crate::net::Rete>,
+    rete: Option<usize>,
+    esito: String,
 }
 
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
@@ -290,7 +294,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -315,6 +319,7 @@ impl Settings {
     fn open(&mut self, pn: Pane, mark: &'static str) {
         (self.pane, self.home, self.scroll, self.focus, self.mark) = (pn, false, 0, None, mark);
         self.prune = false;
+        self.rete = None;
         self.kbd |= !mark.is_empty();
     }
 
@@ -414,6 +419,28 @@ impl Settings {
             94 | 95 => {
                 crate::lang::set(if id == 95 { crate::lang::Lang::En } else { crate::lang::Lang::It });
                 cx.reqs.push(Req::Restyle);
+                return;
+            }
+            230 => {
+                self.reti = crate::net::cerca();
+                self.rete = None;
+                self.esito = if self.reti.is_empty() { "Nessuna rete trovata: serve una chiavetta Wi-Fi".into() } else { String::new() };
+                return;
+            }
+            231 => {
+                if let Some(r) = self.rete.and_then(|k| self.reti.get(k)) {
+                    self.esito = match crate::net::collega(&r.nome, &self.pw.text) {
+                        Ok(()) => "Collegata".into(),
+                        Err(e) => format!("Non collegata: {e}"),
+                    };
+                    self.pw.set("");
+                }
+                return;
+            }
+            n if (2000..2100).contains(&n) => {
+                self.rete = Some((n - 2000) as usize);
+                self.pw.set("");
+                self.esito.clear();
                 return;
             }
             121 => {
@@ -1003,6 +1030,42 @@ impl Settings {
                         self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), "Scheda", &format!("{} · {sub}", sc.nome));
                     }
                 }
+                if crate::net::ha_wifi() {
+                    let reti = core::mem::take(&mut self.reti);
+                    let esito = self.esito.clone();
+                    let g = group!(1);
+                    let c = line!(g, 0, "Reti Wi-Fi", if esito.is_empty() { "Cerca le reti vicine" } else { esito.as_str() });
+                    let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                    ui::button(p, b, "Cerca", reti.is_empty(), &th);
+                    self.hit(b, 230, false);
+                    if !reti.is_empty() {
+                        let n = reti.len().min(8) as i32;
+                        let g = group!(n);
+                        for k in 0..n as usize {
+                            let r = &reti[k];
+                            let sub = format!("{} · canale {} · {} dBm{}{}", r.nome, r.canale, r.segnale, if r.protetta { " · con password" } else { "" }, if r.ok { "" } else { " · non supportata" });
+                            let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
+                            self.row(p, cx, row, "Rete", &sub);
+                            if r.ok {
+                                self.hit(row, 2000 + k as u16, self.rete == Some(k));
+                            }
+                        }
+                        if let Some(r) = self.rete.and_then(|k| reti.get(k)) {
+                            let g = group!(1);
+                            let c = line!(g, 0, "Collegati a questa rete", &format!("{} · {}", r.nome, if r.protetta { "scrivi la password e premi Invio" } else { "rete aperta" }));
+                            if r.protetta {
+                                let fr = Rect::new(c.x - 120, c.cy() - 13, 200, 26);
+                                p.rrect(fr, 6, th.sep);
+                                let dots: String = self.pw.text.chars().map(|_| '•').collect();
+                                p.text_fit(fr.x + 8, fr.y + (26 - th.fs * 5 / 4) / 2, th.fs, &dots, th.text, fr.w - 16, Weight::Regular);
+                            }
+                            let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                            ui::button(p, b, "Collega", true, &th);
+                            self.hit(b, 231, false);
+                        }
+                    }
+                    self.reti = reti;
+                }
             }
             Pane::Messages => {
                 let g = group!(2);
@@ -1142,6 +1205,13 @@ impl Settings {
                 }
             }
             return true;
+        }
+        if self.pane == Pane::Network && self.rete.is_some() && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+            if k == Key::Enter {
+                self.apply(cx, 231);
+                return true;
+            }
+            return self.pw.key(k, m);
         }
         if self.pane == Pane::Security && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {

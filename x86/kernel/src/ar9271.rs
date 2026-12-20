@@ -401,3 +401,30 @@ pub fn connect(ssid: &[u8], password: &[u8]) -> Result<(), &'static str> {
     puts(&format!("[ok] wifi AR9271: collegata a {} sul canale {}\n", s, b.channel));
     Ok(())
 }
+
+/// Scansione per Impostazioni › Rete: reti viste, dalla più forte (circa 1,5 s).
+pub fn reti() -> alloc::vec::Vec<haiku_desk::net::Rete> {
+    use haiku_wifi::mac::Security;
+    // SAFETY: DEV è scritto solo all'avvio; un solo chiamante alla volta (core di sistema).
+    let Some(a) = (unsafe { (*core::ptr::addr_of_mut!(DEV)).as_mut() }) else { return alloc::vec::Vec::new() };
+    let Some(info) = a.info else { return alloc::vec::Vec::new() };
+    let (_, nets) = a.scan(&info);
+    let mut v: alloc::vec::Vec<_> = nets
+        .iter()
+        .filter(|b| !b.ssid().is_empty())
+        .map(|b| haiku_desk::net::Rete {
+            nome: core::str::from_utf8(b.ssid()).unwrap_or("?").into(),
+            canale: b.channel,
+            segnale: b.rssi,
+            protetta: !matches!(b.security, Security::Open),
+            ok: !matches!(b.security, Security::Other),
+        })
+        .collect();
+    v.sort_by(|x, y| y.segnale.cmp(&x.segnale));
+    v
+}
+
+/// Collegamento scelto dalle Impostazioni.
+pub fn collega(ssid: &str, password: &str) -> Result<(), &'static str> {
+    connect(ssid.as_bytes(), password.as_bytes())
+}
