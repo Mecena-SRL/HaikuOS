@@ -524,6 +524,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-archivio"
+version = "0.1.0"
+dependencies = [
+ "haiku-md",
+]
+
+[[package]]
 name = "haiku-blk"
 version = "0.1.0"
 
@@ -584,6 +591,7 @@ dependencies = [
  "haiku-carta",
  "haiku-contatti",
  "haiku-fotocamera",
+ "haiku-gestionale",
  "haiku-gpu",
  "haiku-gui",
  "haiku-md",
@@ -632,6 +640,15 @@ version = "0.1.0"
 dependencies = [
  "haiku-mk",
  "haiku-profile",
+]
+
+[[package]]
+name = "haiku-gestionale"
+version = "0.1.0"
+dependencies = [
+ "haiku-archivio",
+ "haiku-md",
+ "haiku-testo",
 ]
 
 [[package]]

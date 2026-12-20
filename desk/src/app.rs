@@ -56,10 +56,12 @@ pub enum AppKind {
     Passwords,
     /// Appunti (docs/appunti.md): note Markdown; in fondo, i numeri salvati non cambiano.
     Notes,
+    /// Gestionale (docs/gestionale.md): archivio libero; in fondo, i numeri salvati non cambiano.
+    Base,
 }
 
-pub const ALL_APPS: [AppKind; 27] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes];
+pub const ALL_APPS: [AppKind; 28] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -93,6 +95,7 @@ impl AppKind {
             AppKind::Camera => "Fotocamera",
             AppKind::Passwords => "Password",
             AppKind::Notes => "Appunti",
+            AppKind::Base => "Gestionale",
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -126,6 +129,7 @@ impl AppKind {
             AppKind::Camera => AppIcon::Video,
             AppKind::Passwords => AppIcon::Key,
             AppKind::Notes => AppIcon::Text,
+            AppKind::Base => AppIcon::Archive,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -155,6 +159,7 @@ impl AppKind {
             AppKind::Isolata => "punto app isolata sandbox ring 3 prova",
             AppKind::Messages => "messaggi sms conversazioni",
             AppKind::Camera => "fotocamera camera scatta foto video registra pro webcam",
+            AppKind::Base => "gestionale archivio database tabelle clienti ordini magazzino airtable hbase",
             AppKind::Notes => "appunti note markdown md quaderno diario obsidian notion bear task collegamenti",
             AppKind::Passwords => "password chiavi portachiavi codici otp due fattori wifi passkey carte",
             AppKind::Documents => "carta documenti word pages docs testo titoli office",
@@ -193,6 +198,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Preview
     } else if matches!(k, Kind::Text(_)) && (ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("canvas")) {
         AppKind::Notes
+    } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("hbase") {
+        AppKind::Base
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("ics") {
         AppKind::Calendar
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("vcf") {

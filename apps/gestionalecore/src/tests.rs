@@ -1,0 +1,72 @@
+use super::*;
+use alloc::string::ToString;
+
+fn typ(g: &mut Gestionale, s: &str) {
+    for c in s.chars() {
+        g.key(match c {
+            '\n' => 13,
+            '\t' => 9,
+            _ => c as u32,
+        });
+    }
+}
+
+#[test]
+fn crea_tabella_campi_e_righe() {
+    let mut g = Gestionale::new(Base::default());
+    g.key(K_SYS | 1200 << 12 | 700);
+    let mut o = Vec::new();
+    // Rinomina la tabella, aggiunge un numero e una formula.
+    g.menu(8);
+    typ(&mut g, "\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}Ordini\n");
+    assert_eq!(g.base.tables[0].name, "Ordini");
+    g.menu(2);
+    typ(&mut g, "Prezzo\n2");
+    g.menu(2);
+    typ(&mut g, "Pezzi\n2");
+    g.menu(2);
+    typ(&mut g, "Totale\n7Prezzo * Pezzi\n");
+    assert_eq!(g.base.tables[0].fields.len(), 4);
+    // Due righe scritte con Tab e Invio.
+    g.key(K_CTRL | 'n' as u32);
+    typ(&mut g, "Tavoli\t1.200,5\t2\n");
+    g.key(K_CTRL | 'n' as u32);
+    typ(&mut g, "Sedie\tdieci\n");
+    assert!(g.msg.contains("numero"));
+    g.key(27);
+    assert_eq!(g.base.value(0, 0, 3), Some(Val::Num(2401.0)));
+    g.paint(&mut o);
+    g.declare(&mut o);
+    assert!(g.status().contains("2 righe"));
+    // Annulla torna indietro di un passo.
+    g.key(K_CTRL | 'z' as u32);
+    assert_eq!(g.base.tables[0].title(1), "");
+    g.key(K_CTRL | 'z' as u32);
+    assert_eq!(g.base.tables[0].rows.len(), 1);
+    // Collegamento: il cliente nuovo nasce nella tabella collegata.
+    g.menu(2);
+    typ(&mut g, "Cliente\n6Clienti\n");
+    (g.sel, g.col) = (Some(0), 4);
+    typ(&mut g, "Rossi Srl\n");
+    let c = g.base.table("Clienti").unwrap();
+    assert_eq!(g.base.tables[c].title(0), "Rossi Srl");
+    assert_eq!(g.base.links_to(c, 0), [(0, 0)]);
+    // Vista salvata a lavagna e ricerca.
+    g.menu(4);
+    typ(&mut g, "Per cliente\n");
+    g.key(K_CTRL | 13);
+    assert_eq!(g.view, Some(0));
+    g.ask = Some((Ask::ViewRules(0), "group: Cliente\nas: board".to_string()));
+    g.key(K_CTRL | 13);
+    assert!(g.board());
+    g.paint(&mut o);
+    g.key(K_CTRL | 'f' as u32);
+    typ(&mut g, "sedie\n");
+    assert!(g.rows().is_empty() || g.rows().iter().all(|&r| g.base.tables[0].title(r).to_lowercase().contains("sedie")));
+    // Telefono: elenco poi scheda.
+    g.key(K_SYS | 380 << 12 | 640);
+    g.find.clear();
+    g.view = None;
+    g.paint(&mut o);
+    assert!(numero(-1234.5) == "-1.234,5" && numero(3.0) == "3");
+}

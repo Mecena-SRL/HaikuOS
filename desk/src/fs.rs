@@ -315,7 +315,7 @@ impl Fs {
         fs.add(progetti, "main.rs", Kind::Code(MAIN_RS.into()), MAIN_RS.len() as u64, now - 8 * 1440);
         fs.add(progetti, "note.md", Kind::Text("# Note\n\nIl monolite fa solo quattro cose:\nconta, verifica, smista, concede.\n".into()), 92, now - 9 * 1440);
         // Appunti (docs/appunti.md): note Markdown d'esempio.
-        for (dir, n, t) in [(fs.docs, "Benvenuto in Appunti.md", APPUNTI_BENVENUTO), (progetti, "Progetto Alba.md", APPUNTI_ALBA), (progetti, "Sito nuovo.md", APPUNTI_SITO), (progetti, "Mostra di primavera.md", APPUNTI_MOSTRA), (fs.docs, "Lavagna dei progetti.md", APPUNTI_BACHECA), (fs.docs, "Idee per Alba.canvas", APPUNTI_IDEE)] {
+        for (dir, n, t) in [(fs.docs, "Benvenuto in Appunti.md", APPUNTI_BENVENUTO), (progetti, "Progetto Alba.md", APPUNTI_ALBA), (progetti, "Sito nuovo.md", APPUNTI_SITO), (progetti, "Mostra di primavera.md", APPUNTI_MOSTRA), (fs.docs, "Lavagna dei progetti.md", APPUNTI_BACHECA), (fs.docs, "Idee per Alba.canvas", APPUNTI_IDEE), (fs.docs, "Negozio.hbase", NEGOZIO)] {
             fs.add(dir, n, Kind::Text(t.into()), t.len() as u64, now - 2 * 60);
         }
         fs.add(fs.downloads, "haiku-0.4.iso", Kind::Archive, 21_400_000, now - 26 * 60);
@@ -848,3 +848,6 @@ const APPUNTI_IDEE: &str = r###"{"nodes":[
 {"id":"e4","fromNode":"f1","toNode":"f2","label":"poi"}
 ]}"###;
 const APPUNTI_ALBA: &str = "---\nstato: in corso\nscadenza: 2027-01-15\nbudget: 12000\nspeso: 7450.50\ntags: [lavoro, haiku]\n---\n# Progetto Alba\n\nIl rilascio di gennaio dipende da tre cose. La prima è il ==prezzo==, la seconda è la prova sul telefono vecchio.\n\n- [x] Prezzi dei concorrenti\n- [ ] Prova sul telefono vecchio\n- [ ] Chiedere a Marta le immagini\n\n```rust\nfn prezzo(costo: u32) -> u32 { costo * 3 / 2 }\n```\n";
+
+/// Archivio d'esempio del Gestionale (docs/gestionale.md): ordini, clienti, prodotti.
+pub(crate) const NEGOZIO: &str = "# haiku-base 1\ntable Ordini\nfield Nome\ttext\nfield Cliente\tlink Clienti\nfield Prodotto\tlink Prodotti\nfield Pezzi\tnum\nfield Prezzo\tnum\nfield Totale\tformula Pezzi * Prezzo\nfield Stato\tchoice Da preparare|In viaggio|Consegnato\nfield Consegna\tdate\nfield Pagato\tbool\nview Da pagare\twhere: Pagato = false\\nsort: Consegna\nview Per stato\tgroup: Stato: Da preparare, In viaggio, Consegnato\\nshow: Nome, Cliente, Totale, Consegna\\nas: board\nrow 1\tOrdine 101\t1\t1\t2\t480\t\tConsegnato\t2026-12-02\t1\nrow 2\tOrdine 102\t2\t2\t6\t95\t\tIn viaggio\t2026-12-18\t\nrow 3\tOrdine 103\t3\t3\t1\t1250\t\tDa preparare\t2026-12-23\t\nrow 4\tOrdine 104\t1\t2\t4\t95\t\tDa preparare\t2027-01-08\t1\nrow 5\tOrdine 105\t2\t1\t1\t480\t\tIn viaggio\t2026-12-21\t\ntable Clienti\nfield Nome\ttext\nfield Città\tchoice Roma|Milano|Napoli\nfield Telefono\ttext\nrow 1\tRossi Srl\tRoma\t06 1234 5678\nrow 2\tBottega Bianchi\tMilano\t02 8765 4321\nrow 3\tStudio Esposito\tNapoli\t081 555 0101\ntable Prodotti\nfield Nome\ttext\nfield Prezzo\tnum\nfield Scorta\tnum\nrow 1\tTavolo in rovere\t480\t7\nrow 2\tSedia impagliata\t95\t40\nrow 3\tLibreria a muro\t1250\t2\n";

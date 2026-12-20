@@ -44,10 +44,25 @@ scambio.
 che fa da riga alle viste. Le viste sono di `haiku_md::vault::View`, ora generiche su `Row`: una nota di
 Appunti e una riga dell'archivio si filtrano, ordinano e sommano con lo stesso codice.
 
-## 4. L'app (prossimo passo)
+## 4. L'app
 
-Come Appunti nella scrivania: a sinistra le tabelle e le viste salvate; al centro la griglia (Invio scrive
-la cella, Tab passa alla prossima, frecce si muovono, intestazione con il tipo del campo, riga dei totali);
-a destra la **scheda** della riga scelta, un modulo con un campo per riga e in fondo «Collegata da». Lavagna e
-galleria come in Appunti. Poi: modelli (Clienti e fatture, Progetti e ore, Magazzino), import da CSV ed
-Excel, storico dei cambi, permessi per persona, automazioni.
+`apps/gestionalecore` (`haiku-gestionale`, disegno a comandi come Appunti) e `desk/src/apps/gestionale.rs`
+(`AppKind::Base`, «Gestionale», tessera Archivio). I `.hbase` si aprono qui; senza file apre il primo di
+Documenti o crea «Archivio.hbase» al primo cambio; ogni cambio va nel file e su disco. Esempio «Negozio.hbase»
+(Ordini, Clienti, Prodotti; viste «Da pagare» e «Per stato» a lavagna). Tavole: `design/screens/gestionale/`.
+
+- A sinistra le tabelle (col numero di righe) e, sotto quella aperta, le sue viste; «+ Nuova vista»,
+  «+ Nuova tabella».
+- Al centro la griglia: intestazione col tipo del campo, numeri a destra, scelte a pillola, collegamenti in
+  colore, sì/no a quadratino (un clic lo cambia), riga «Totali» coi numeri sommati, «+ Nuova riga», «+» per
+  un campo nuovo (nome, poi il tipo fra sette; collegamento: quale tabella; formula: l'espressione).
+- Frecce si muovono, Invio o una lettera aprono la cella, Invio scrive e scende, Tab scrive e va a destra,
+  Esc lascia stare, Canc svuota. Un valore sbagliato resta aperto con l'avviso in fondo. Ctrl+N riga nuova,
+  Ctrl+F cerca, Ctrl+Z annulla (20 passi).
+- A destra la scheda della riga scelta: un campo per riga, e «Collegata da» con le righe delle altre tabelle
+  che la indicano (un clic ci va).
+- Viste con `as: board`: una colonna per valore del gruppo, una carta per riga.
+- Telefono: elenco delle righe, poi la scheda (‹ Righe torna).
+
+Poi: modelli pronti (Clienti e fatture, Progetti e ore, Magazzino), import da CSV ed Excel, una tabella del
+Gestionale dentro una nota di Appunti, storico dei cambi, permessi per persona, automazioni.
