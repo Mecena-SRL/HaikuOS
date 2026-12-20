@@ -162,6 +162,64 @@ pub struct Interp {
     /// Rete del browser per un `await` che aspetta un `fetch`: la mette `with_net` solo per la durata
     /// di una chiamata (il puntatore non esce da lì).
     pub net: Option<*mut (dyn FnMut(&mut Interp) + 'static)>,
+    /// Generatori in esecuzione: i valori di `yield` raccolti. Un generatore gira tutto alla
+    /// chiamata (al massimo `GEN_MAX` valori), poi si legge con `next()`: niente coroutine.
+    gens: Vec<Vec<Value>>,
+    syms: u32,
+}
+
+const GEN_MAX: usize = 10_000;
+const GEN_STOP: &str = "\u{0}gen";
+
+fn gen_next(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    let i = match it.get(this, "__i")? {
+        Value::Num(n) => n as usize,
+        _ => 0,
+    };
+    let items = it.get(this, "__items")?;
+    let v = match &items {
+        Value::Obj(o) => match &o.borrow().kind {
+            Kind::Array(x) => x.get(i).cloned(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let r = it.new_obj();
+    let done = v.is_none();
+    if !done {
+        it.put(this, "__i", Value::Num(i as f64 + 1.0))?;
+    }
+    it.put(&r, "value", v.unwrap_or(Value::Undef))?;
+    it.put(&r, "done", Value::Bool(done))?;
+    Ok(r)
+}
+
+fn gen_return(it: &mut Interp, this: &Value, a: &[Value]) -> Res {
+    it.put(this, "__i", Value::Num(f64::MAX))?;
+    let r = it.new_obj();
+    it.put(&r, "value", a.first().cloned().unwrap_or(Value::Undef))?;
+    it.put(&r, "done", Value::Bool(true))?;
+    Ok(r)
+}
+
+fn gen_self(_it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    Ok(this.clone())
+}
+
+fn sym_ctor(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+    let d = match a.first() {
+        Some(v) => it.to_str(v)?,
+        None => String::new(),
+    };
+    Ok(it.symbol(&d))
+}
+
+/// `Symbol` con `Symbol.iterator` e `Symbol.asyncIterator` (chiavi fisse).
+pub(crate) fn install_symbol(it: &mut Interp) {
+    let s = it.make_fn(sym_ctor);
+    let _ = it.put(&s, "iterator", Interp::str("@@iterator"));
+    let _ = it.put(&s, "asyncIterator", Interp::str("@@asyncIterator"));
+    it.global.declare("Symbol", s, true);
 }
 
 /// Esegue `f` con la rete `net` a disposizione degli `await` (vedi `Interp::net`).
@@ -240,10 +298,13 @@ impl Interp {
             origin: String::new(),
             requests: Vec::new(),
             net: None,
+            gens: Vec::new(),
+            syms: 0,
         };
         builtins::install(&mut it);
         promise::install(&mut it);
         extras::install(&mut it);
+        install_symbol(&mut it);
         it
     }
 
@@ -717,8 +778,20 @@ impl Interp {
                     return Err(self.err("RangeError", "Maximum call stack size exceeded"));
                 }
                 self.depth += 1;
+                if def.is_gen {
+                    self.gens.push(Vec::new());
+                }
                 let r = self.run_func(&def, &cenv, f, this, args);
                 self.depth -= 1;
+                if def.is_gen {
+                    let items = self.gens.pop().unwrap_or_default();
+                    match r {
+                        Err(Value::Str(s)) if &*s == GEN_STOP => {}
+                        Err(e) => return Err(e),
+                        Ok(_) => {}
+                    }
+                    return Ok(self.gen_iter(items));
+                }
                 if def.is_async {
                     let p = self.new_promise();
                     match r {
@@ -838,7 +911,7 @@ impl Interp {
         }
         let def = c.ctor.clone().unwrap_or_else(|| {
             let body = if parent.is_some() { alloc::vec![Stmt::Expr(Expr::Call(Box::new(Expr::Id("super".into())), alloc::vec![Expr::Spread(Box::new(Expr::Id("args".into())))], false))] } else { Vec::new() };
-            Rc::new(Func { name: c.name.clone(), bind_self: false, is_async: false, params: Vec::new(), rest: Some(Pat::Id("args".into())), body, arrow: false })
+            Rc::new(Func { name: c.name.clone(), bind_self: false, is_async: false, is_gen: false, params: Vec::new(), rest: Some(Pat::Id("args".into())), body, arrow: false })
         });
         let fproto = match &parent {
             Some(Value::Obj(po)) => po.clone(),
@@ -992,10 +1065,60 @@ impl Interp {
                     let set = *set;
                     Ok(c.into_iter().map(|(k, x)| if set { k } else { self.new_array(alloc::vec![k, x]) }).collect())
                 }
-                _ => Err(self.err("TypeError", "il valore non è iterabile")),
+                _ => {
+                    drop(o.borrow());
+                    self.iterate_protocol(v)
+                }
             },
             _ => Err(self.err("TypeError", "il valore non è iterabile")),
         }
+    }
+
+    /// Oggetti con `[Symbol.iterator]()` o già iteratori (`next()`): al massimo 100 000 valori.
+    fn iterate_protocol(&mut self, v: &Value) -> Result<Vec<Value>, Value> {
+        let f = self.get(v, "@@iterator")?;
+        let it = if Interp::is_callable(&f) { self.call(&f, v.clone(), Vec::new())? } else { v.clone() };
+        if let Ok(Value::Obj(a)) = self.get(&it, "__items") {
+            if let Kind::Array(x) = &a.borrow().kind {
+                let i = match self.get(&it, "__i") {
+                    Ok(Value::Num(n)) => n as usize,
+                    _ => 0,
+                };
+                return Ok(x.get(i..).map(|s| s.to_vec()).unwrap_or_default());
+            }
+        }
+        let next = self.get(&it, "next")?;
+        if !Interp::is_callable(&next) {
+            return Err(self.err("TypeError", "il valore non è iterabile"));
+        }
+        let mut out = Vec::new();
+        for _ in 0..100_000 {
+            let r = self.call(&next, it.clone(), Vec::new())?;
+            if Interp::truthy(&self.get(&r, "done")?) {
+                break;
+            }
+            out.push(self.get(&r, "value")?);
+        }
+        Ok(out)
+    }
+
+    /// Oggetto generatore sopra i valori raccolti: `next()`, `return()`, ed è iterabile.
+    fn gen_iter(&mut self, items: Vec<Value>) -> Value {
+        let g = self.new_obj();
+        let a = self.new_array(items);
+        let _ = self.put(&g, "__items", a);
+        let _ = self.put(&g, "__i", Value::Num(0.0));
+        for (k, f) in [("next", gen_next as Native), ("return", gen_return), ("@@iterator", gen_self)] {
+            let fv = self.make_fn(f);
+            let _ = self.put(&g, k, fv);
+        }
+        g
+    }
+
+    /// `Symbol(descrizione)`: una chiave unica (le chiavi-simbolo sono stringhe riservate `@@…`).
+    fn symbol(&mut self, d: &str) -> Value {
+        self.syms += 1;
+        Interp::str(&format!("@@{}:{d}", self.syms))
     }
 
     // ---- istruzioni ----
@@ -1307,6 +1430,21 @@ impl Interp {
             Expr::Func(def) => self.closure(def, env),
             Expr::Class(c) => self.eval_class(c, env)?,
             Expr::Regex(p, f) => extras::new_regexp(self, p, f)?,
+            Expr::Yield(x, del) => {
+                let v = match x {
+                    Some(x) => self.eval(x, env)?,
+                    None => Value::Undef,
+                };
+                let items = if *del { self.iterate(&v)? } else { alloc::vec![v] };
+                for it in items {
+                    let Some(top) = self.gens.last_mut() else { return Err(self.err("SyntaxError", "yield fuori da un generatore")) };
+                    if top.len() >= GEN_MAX {
+                        return Err(Value::Str(GEN_STOP.into()));
+                    }
+                    top.push(it);
+                }
+                Value::Undef
+            }
             Expr::Await(x) => {
                 let v = self.eval(x, env)?;
                 self.await_value(v)?

@@ -168,3 +168,14 @@ fn map_set_date() {
     assert_eq!(run("const d = new Date('2024-12-20T10:30:15.250Z'); [d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getDay()].join() + d.toISOString()"), "2024,11,20,10,30,15,52024-12-20T10:30:15.250Z");
     assert_eq!(run("new Date(2020, 1, 29, 12).toISOString()"), "2020-02-29T12:00:00.000Z");
 }
+
+#[test]
+fn generatori_e_simboli() {
+    assert_eq!(run("function* g(n) { for (let i = 0; i < n; i++) yield i * 2 } [...g(4)].join(',')"), "0,2,4,6");
+    assert_eq!(run("const it = (function*(){ yield 1; yield* [2, 3] })(); const a = it.next().value; const b = it.next().value; a + b + it.next().value"), "6");
+    assert_eq!(run("let s = 0; for (const x of (function*(){ yield 5; yield 6 })()) s += x; s"), "11");
+    // Infinito: si ferma al tetto e si usa la parte raccolta.
+    assert_eq!(run("function* nat(){ let i = 0; while (true) yield i++ } const it = nat(); it.next(); it.next().value"), "1");
+    assert_eq!(run("const o = { [Symbol.iterator]() { let i = 0; return { next: () => ({ value: i, done: i++ >= 3 }) } } }; [...o].length"), "3");
+    assert_eq!(run("Symbol('a') === Symbol('a')"), "false");
+}
