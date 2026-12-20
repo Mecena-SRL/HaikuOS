@@ -363,3 +363,32 @@ fn cassetta_di_gruppo_si_legge_senza_svuotarla() {
     assert!(r.serve(3, 101, &eve.group_get_request(100, 0)).iter().all(|d| d[0] == b'e'));
     assert_eq!(r.waiting(), 0, "le cassette personali sono un'altra cosa");
 }
+
+#[test]
+fn relay_sopravvive_al_riavvio_e_frena_il_traffico() {
+    use haiku_trama::relay::Relay;
+    let mut r = Relay::default();
+    r.put([1; 32], 10, b"una");
+    r.put([1; 32], 11, b"due");
+    r.put_group([2; 32], 12, b"gruppo");
+    assert!(r.dirty());
+    let b = r.to_bytes(1 << 20).unwrap();
+    assert!(!r.dirty());
+    let mut r2 = Relay::default();
+    assert!(r2.load(&b));
+    assert_eq!(r2.take(&[1; 32], 20), vec![b"una".to_vec(), b"due".to_vec()]);
+    assert_eq!(r2.read_group(&[2; 32], 0, 20).0, vec![b"gruppo".to_vec()]);
+    // File troncato o rovinato: si riparte vuoti, senza panico.
+    assert!(!Relay::default().load(&b[..b.len() - 3]));
+    assert!(!Relay::default().load(b"niente"));
+    // Troppo grande per il limite: non si salva.
+    assert!(r.to_bytes(10).is_none());
+    // Freno: dopo 240 datagrammi in un minuto da uno stesso mittente non risponde più; un altro sì.
+    let bob = Identity::new(s(2));
+    let mut r = Relay::default();
+    let req = bob.get_request(100);
+    let ok = (0..300).filter(|_| !r.serve(7, 100, &req).is_empty()).count();
+    assert_eq!(ok, 240);
+    assert!(!r.serve(8, 100, &req).is_empty());
+    assert!(!r.serve(7, 101, &req).is_empty(), "il minuto dopo si riparte");
+}

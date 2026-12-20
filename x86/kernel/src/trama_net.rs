@@ -45,8 +45,24 @@ static mut SERVING: bool = false;
 /// Accende o spegne il servizio relay (la scrivania lo accende se c'è `/Library/MessagesServe`).
 pub fn serve(on: bool) {
     // SAFETY: un solo thread.
-    unsafe { *core::ptr::addr_of_mut!(SERVING) = on };
+    unsafe {
+        *core::ptr::addr_of_mut!(SERVING) = on;
+        let relay = &mut *core::ptr::addr_of_mut!(RELAY);
+        if on && relay.is_none() {
+            // Le cassette salvate prima dello spegnimento tornano (se il file è rovinato si riparte vuoti).
+            let mut r = haiku_trama::relay::Relay::default();
+            if let Some(b) = crate::kfs::read(RELAY_FILE) {
+                r.load(&b);
+            }
+            *relay = Some(r);
+        }
+    }
 }
+
+const RELAY_FILE: &str = "/Library/MessagesRelayData";
+/// Non si salva sopra i 4 MB.
+const RELAY_MAX: usize = 4 << 20;
+static mut LAST_SAVE_MS: u64 = 0;
 
 fn serve_tick() {
     // SAFETY: un solo thread.
@@ -61,6 +77,15 @@ fn serve_tick() {
     }
     let h = rs.as_ref().map(|s| s.h).expect("legato");
     let relay = relay.get_or_insert_with(haiku_trama::relay::Relay::default);
+    // Salvataggio: al più una volta al minuto, solo se è cambiato qualcosa.
+    // SAFETY: un solo thread.
+    let last = unsafe { &mut *core::ptr::addr_of_mut!(LAST_SAVE_MS) };
+    if relay.dirty() && ms().saturating_sub(*last) > 60_000 && crate::kfs::ready() {
+        *last = ms();
+        if let Some(b) = relay.to_bytes(RELAY_MAX) {
+            crate::kfs::write(RELAY_FILE, &b);
+        }
+    }
     let mut buf = [0u8; 2048];
     while let Some((n, ip, port)) = nic::with(up, |n| n.link.udp_recv(h, &mut buf)).flatten() {
         let src = u64::from(u32::from_be_bytes(ip)) << 16 | u64::from(port);
