@@ -8,6 +8,7 @@
 //! where: stato != fatto and scadenza < 2027-01-01
 //! sort: -priorità, nome
 //! group: stato              (lavagna: una colonna per valore)
+//! group: stato: da fare, in corso, fatto   (colonne fisse, in quest'ordine, anche vuote)
 //! show: nome, stato, scadenza
 //! as: table | board | calendar | list | gallery
 //! ```
@@ -171,6 +172,8 @@ pub struct View {
     /// Campo e verso (true = decrescente).
     pub sort: Vec<(String, bool)>,
     pub group: String,
+    /// Colonne fisse della lavagna (anche vuote), prima di quelle trovate nelle note.
+    pub cols: Vec<String>,
     pub show: Vec<String>,
     pub layout: Layout,
 }
@@ -199,7 +202,13 @@ impl View {
                     Some(r) => (String::from(r), true),
                     None => (s, false),
                 }).collect(),
-                "group" => v.group = String::from(x),
+                "group" => match x.split_once(':') {
+                    Some((g, c)) => {
+                        v.group = String::from(g.trim());
+                        v.cols = list(c);
+                    }
+                    None => v.group = String::from(x),
+                },
                 "show" => v.show = list(x),
                 "as" => v.layout = match x {
                     "board" => Layout::Board,
@@ -266,10 +275,10 @@ impl View {
         if self.group.is_empty() {
             return alloc::vec![(String::new(), rows)];
         }
-        let mut g: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut g: Vec<(String, Vec<usize>)> = self.cols.iter().map(|c| (c.clone(), Vec::new())).collect();
         for i in rows {
             let k = vault.notes[i].field(&self.group).map(|v| v.show()).unwrap_or_default();
-            match g.iter_mut().find(|x| x.0 == k) {
+            match g.iter_mut().find(|x| x.0.eq_ignore_ascii_case(&k)) {
                 Some(x) => x.1.push(i),
                 None => g.push((k, alloc::vec![i])),
             }

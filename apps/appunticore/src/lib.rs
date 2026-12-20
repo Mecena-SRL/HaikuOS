@@ -59,6 +59,22 @@ pub(crate) enum Hit {
     Back,
     /// Voce del menu `/` (indice in `SLASH`).
     Slash(usize),
+    /// Carta della lavagna (nota): si apre, o si trascina in un'altra colonna.
+    Card(usize),
+    /// Colonna della lavagna: campo e valore che prende la carta lasciata qui.
+    Column(String, String),
+}
+
+/// Il dito o il tasto si alza (dopo `K_CLICK` e i trascinamenti con `K_SHIFT`).
+pub const K_RELEASE: u32 = K_CLICK | K_ALT;
+
+/// Carta presa: nota, dove sta il puntatore, se si è mossa, da dove è partita.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Grab {
+    pub note: usize,
+    pub at: (i32, i32),
+    pub moved: bool,
+    from: (i32, i32),
 }
 
 /// Menu `/`: nome a schermo e testo da inserire (`\u{1}` = dove resta il cursore, `{oggi}` = data).
@@ -73,7 +89,7 @@ pub const SLASH: [(&str, &str); 15] = [
     ("Collegamento a una nota", "[[\u{1}]]"),
     ("Tabella", "| \u{1} |  |\n|---|---|\n|  |  |"),
     ("Vista a tabella", "```view\nfrom: \u{1}\nshow: name\nas: table\n```"),
-    ("Lavagna", "```view\nfrom: \u{1}\ngroup: stato\nas: board\n```"),
+    ("Lavagna", "```view\nfrom: \u{1}\ngroup: stato: da fare, in corso, fatto\nas: board\n```"),
     ("Codice", "```\n\u{1}\n```"),
     ("Formula", "$$\n\u{1}\n$$"),
     ("Linea", "---\n\u{1}"),
@@ -113,6 +129,7 @@ pub struct Appunti {
     pub focus: bool,
     /// Menu `/` aperto: dove sta la `/` e la voce scelta.
     pub(crate) slash: Option<(Pos, usize)>,
+    pub(crate) grab: Option<Grab>,
 }
 
 impl Appunti {
@@ -139,6 +156,7 @@ impl Appunti {
             followed: (u32::MAX, 0, 0, 0),
             focus: false,
             slash: None,
+            grab: None,
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -447,7 +465,7 @@ impl Appunti {
             return self.menu(k as u16);
         }
         if k & K_CLICK != 0 {
-            return self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
+            return self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0, k & K_ALT != 0);
         }
         let (ctrl, alt) = (k & K_CTRL != 0, k & K_ALT != 0);
         let b = k & !(K_CTRL | K_SHIFT | K_ALT);
@@ -551,14 +569,58 @@ impl Appunti {
         true
     }
 
-    fn click(&mut self, x: i32, y: i32, extend: bool) -> bool {
-        // Prima i collegamenti e i task, poi le righe sotto.
+    /// La carta `i` passa nella colonna dove `field` vale `val`: cambia la testata della nota.
+    pub fn move_card(&mut self, i: usize, field: &str, val: &str) {
+        let new = haiku_md::props::set(&self.notes[i].1, field, val);
+        if self.cur == Some(i) {
+            let c = self.t.cur;
+            self.t.replace_range(at(0, 0), self.t_end(), &new);
+            self.t.go(c, false);
+            self.sync();
+            return;
+        }
+        self.notes[i].1 = new;
+        if !self.changed.contains(&i) {
+            self.changed.push(i);
+        }
+        let p = self.notes[i].0.clone();
+        self.vault.add(&p, &self.notes[i].1);
+    }
+
+    fn click(&mut self, x: i32, y: i32, extend: bool, release: bool) -> bool {
         let inside = |r: &[i32; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
-        let hit = self.hits.iter().rev().find(|(r, h)| inside(r) && !matches!(h, Hit::Row(..))).or_else(|| self.hits.iter().rev().find(|(r, _)| inside(r)));
+        // Carta presa: si sposta col puntatore; lasciata su una colonna cambia campo, ferma si apre.
+        if let Some(g) = &mut self.grab {
+            if release || !extend {
+                let g = *g;
+                self.grab = None;
+                if !g.moved {
+                    self.open(g.note);
+                } else if let Some((_, Hit::Column(f, v))) = self.hits.iter().rev().find(|(r, h)| inside(r) && matches!(h, Hit::Column(..))).cloned() {
+                    self.move_card(g.note, &f, &v);
+                }
+                if release {
+                    return true;
+                }
+            } else {
+                g.at = (x, y);
+                g.moved |= (x - g.from.0).abs() + (y - g.from.1).abs() > 6;
+                return true;
+            }
+        }
+        if release {
+            return false;
+        }
+        // Prima i collegamenti e i task, poi le righe sotto.
+        let hit = self.hits.iter().rev().find(|(r, h)| inside(r) && !matches!(h, Hit::Row(..) | Hit::Column(..))).or_else(|| self.hits.iter().rev().find(|(r, h)| inside(r) && !matches!(h, Hit::Column(..))));
         let Some((rc, h)) = hit.cloned() else { return false };
         self.searching = false;
         if let Hit::Slash(k) = h {
             self.slash_put(k);
+            return true;
+        }
+        if let Hit::Card(i) = h {
+            self.grab = Some(Grab { note: i, at: (x, y), moved: false, from: (x, y) });
             return true;
         }
         self.slash = None;
@@ -574,7 +636,7 @@ impl Appunti {
             Hit::Note(i) => self.open(i),
             Hit::NewNote => self.new_note(),
             Hit::Back => self.page_note = false,
-            Hit::Slash(_) => {}
+            Hit::Slash(_) | Hit::Card(_) | Hit::Column(..) => {}
             Hit::Task(row) => return self.toggle_row(row),
             Hit::Link(t) => self.follow(&t),
             Hit::Row(row, dx, size) => {
