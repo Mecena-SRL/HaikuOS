@@ -254,3 +254,65 @@ fn pseudo_non_altera_i_selettori_dei_fratelli() {
     assert!(t.iter().any(|(s, _, _)| s.trim() == "-"), "{t:?}");
     assert!(p.items.iter().any(|i| matches!(i, Item::Text { text, color, .. } if text.contains("uno") && *color == RED)));
 }
+
+fn grid_page(css: &str, body: &str) -> Page {
+    page(&format!("<style>body{{margin:0}} .g{{display:grid;width:400px;{css}}} .g>div{{height:20px}}</style><div class=g>{body}</div>"), (800.0, 600.0))
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.6
+}
+
+#[test]
+fn grid_tracce_fisse_e_fr() {
+    let p = grid_page(
+        "grid-template-columns:100px 1fr 2fr;gap:10px",
+        "<div style='background:#f00'></div><div style='background:#00f'></div><div style='background:#f00'></div>",
+    );
+    let r = rects(&p, RED);
+    assert!(near(r[0].x, 0.0) && near(r[0].w, 100.0), "{:?}", r);
+    // 400 - 100 - 2·10 = 280 → 1fr = 93,33; 2fr = 186,67
+    let b = rects(&p, BLUE);
+    assert!(near(b[0].x, 110.0) && near(b[0].w, 93.33), "{:?}", b);
+    assert!(near(r[1].x, 213.33) && near(r[1].w, 186.67), "{:?}", r);
+}
+
+#[test]
+fn grid_collocazione_span_e_righe() {
+    let p = grid_page(
+        "grid-template-columns:repeat(3,100px);row-gap:5px",
+        "<div style='background:#f00;grid-column:1/3'></div><div style='background:#00f'></div><div style='background:#00f;grid-column:3;grid-row:1'></div>",
+    );
+    let r = rects(&p, RED);
+    assert!(near(r[0].w, 200.0) && near(r[0].y, 0.0), "{:?}", r);
+    let b = rects(&p, BLUE);
+    // il primo azzurro va alla riga 2, colonna 1; il secondo è fissato a riga 1, colonna 3
+    assert!(b.iter().any(|b| near(b.x, 0.0) && near(b.y, 25.0)), "{:?}", b);
+    assert!(b.iter().any(|b| near(b.x, 200.0) && near(b.y, 0.0)), "{:?}", b);
+}
+
+#[test]
+fn grid_auto_fill_minmax() {
+    let p = grid_page(
+        "width:450px;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:10px",
+        "<div style='background:#f00'></div><div style='background:#f00'></div><div style='background:#f00'></div><div style='background:#f00'></div><div style='background:#f00'></div>",
+    );
+    let r = rects(&p, RED);
+    // 4 colonne da (450 - 30)/4 = 105; il quinto va a capo.
+    assert!(near(r[0].w, 105.0), "{:?}", r);
+    assert!(near(r[3].x, 345.0) && near(r[4].x, 0.0) && near(r[4].y, 30.0), "{:?}", r);
+}
+
+#[test]
+fn grid_aree_con_nome() {
+    let p = grid_page(
+        "grid-template-columns:100px 1fr;grid-template-areas:'h h' 's m';",
+        "<div style='background:#f00;grid-area:h'></div><div style='background:#00f;grid-area:s'></div><div style='background:#0f0;grid-area:m'></div>",
+    );
+    let r = rects(&p, RED);
+    assert!(near(r[0].w, 400.0), "{:?}", r);
+    let b = rects(&p, BLUE);
+    assert!(near(b[0].w, 100.0) && near(b[0].y, 20.0), "{:?}", b);
+    let g = rects(&p, Color::rgb(0, 255, 0));
+    assert!(near(g[0].x, 100.0) && near(g[0].w, 300.0) && near(g[0].y, 20.0), "{:?}", g);
+}

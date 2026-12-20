@@ -9,7 +9,7 @@
 //! di form come segnaposto; `position: relative`; `visibility: hidden`.
 //!
 //! Non implementati (vedi `docs/browser-roadmap.md`): float (in flusso normale), posizionamento
-//! assoluto/fisso (in flusso normale), collasso dei margini genitore/figlio, grid (come flex),
+//! assoluto/fisso (in flusso normale), collasso dei margini genitore/figlio, grid (vera, `layout/grid.rs`),
 //! baseline tipografica vera, `overflow` con ritaglio, `z-index`.
 
 use crate::css::cascade::{
@@ -219,6 +219,8 @@ struct Atom {
     w: f32,
     ts: TextStyle,
 }
+
+mod grid;
 
 pub struct Layout<'a> {
     doc: &'a Document,
@@ -673,6 +675,7 @@ impl<'a> Layout<'a> {
             }
         }
         match s.display {
+            Display::Flex | Display::InlineFlex if s.is_grid => self.grid(n, s, x, y, w, fixed_h),
             Display::Flex | Display::InlineFlex => self.flex(n, s, x, y, w, fixed_h),
             Display::Table => self.table(n, x, y, w),
             _ => self.flow(n, x, y, w, bfc),

@@ -6,6 +6,7 @@
 //! proprietà personalizzate (`--x`) ereditate e sostituite con `var()` prima del parsing.
 //! `@media` valutato con tipo `screen`, larghezza/altezza della finestra e `prefers-color-scheme: light`.
 
+use super::grid::{parse_areas, parse_auto_tracks, parse_line, parse_tracks, GridLine, GridStyle};
 use super::selector::{parse_selector_list, MatchState, Matcher, Selector, Specificity};
 use super::syntax::{parse_declarations, parse_rule_list, parse_stylesheet, Cv, Declaration, Rule, Tok};
 use super::values::{parse_color, parse_lp, split_commas, unit_to_px, Color, Lp, UnitCtx};
@@ -179,6 +180,11 @@ pub struct ComputedStyle {
     pub flex_basis: Size,
     pub row_gap: f32,
     pub column_gap: f32,
+    /// `display: grid` (il tipo di visualizzazione resta `Flex`: il layout sceglie con questo).
+    pub is_grid: bool,
+    pub grid: GridStyle,
+    /// Posizione dell'elemento nella griglia: colonna inizio/fine, riga inizio/fine.
+    pub grid_item: [GridLine; 4],
     pub order: i32,
     pub list_style: ListStyle,
     pub opacity: f32,
@@ -239,6 +245,9 @@ impl ComputedStyle {
             flex_basis: Size::Auto,
             row_gap: 0.0,
             column_gap: 0.0,
+            is_grid: false,
+            grid: GridStyle::default(),
+            grid_item: Default::default(),
             order: 0,
             list_style: ListStyle::Disc,
             opacity: 1.0,
@@ -704,6 +713,30 @@ fn expand_shorthands(decls: Vec<Declaration>) -> Vec<Declaration> {
                     }
                 }
             }
+            "grid-column" | "grid-row" | "grid-area" => {
+                let parts: Vec<Vec<Cv>> = d.value.split(|c| *c == Cv::Tok(Tok::Delim('/'))).map(|p| p.to_vec()).collect();
+                let (a, b) = if name == "grid-row" { ("grid-row-start", "grid-row-end") } else { ("grid-column-start", "grid-column-end") };
+                let none = || alloc::vec![Cv::Tok(Tok::Ident("auto".into()))];
+                if name == "grid-area" {
+                    // riga inizio / colonna inizio / riga fine / colonna fine; un solo nome vale per tutti.
+                    let g = |i: usize| parts.get(i).cloned();
+                    let r0 = g(0).unwrap_or_else(none);
+                    let c0 = g(1).unwrap_or_else(|| if parts.len() == 1 { r0.clone() } else { none() });
+                    let r1 = g(2).unwrap_or_else(|| if parts.len() == 1 { r0.clone() } else { none() });
+                    let c1 = g(3).unwrap_or_else(|| if parts.len() == 1 { r0.clone() } else { c0.clone() });
+                    for (n, v) in [("grid-row-start", r0), ("grid-column-start", c0), ("grid-row-end", r1), ("grid-column-end", c1)] {
+                        out.push(decl(n, v, imp));
+                    }
+                } else {
+                    let first = parts.first().cloned().unwrap_or_default();
+                    let second = parts.get(1).cloned().unwrap_or_else(|| {
+                        // "span 2" da solo = inizio automatico; un nome vale per i due lati.
+                        if matches!(parse_line(&first), Some(GridLine::Name(_))) { first.clone() } else { none() }
+                    });
+                    out.push(decl(a, first, imp));
+                    out.push(decl(b, second, imp));
+                }
+            }
             "gap" | "grid-gap" => {
                 if let Some(r) = w.first() {
                     out.push(decl("row-gap", r.clone(), imp));
@@ -1083,6 +1116,7 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
     let k = kw.as_deref().unwrap_or("");
     match name {
         "display" => {
+            s.is_grid = matches!(k, "grid" | "inline-grid");
             s.display = match k {
                 "none" => Display::None,
                 "block" | "flow-root" => Display::Block,
@@ -1412,6 +1446,43 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                 } else {
                     s.column_gap = g;
                 }
+            }
+        }
+        "grid-template-columns" => {
+            if let Some(t) = parse_tracks(v, ctx) {
+                s.grid.cols = t;
+            }
+        }
+        "grid-template-rows" => {
+            if let Some(t) = parse_tracks(v, ctx) {
+                s.grid.rows = t;
+            }
+        }
+        "grid-template-areas" => {
+            if let Some(a) = parse_areas(v) {
+                s.grid.areas = a;
+            }
+        }
+        "grid-auto-columns" => {
+            if let Some(t) = parse_auto_tracks(v, ctx) {
+                s.grid.auto_cols = t;
+            }
+        }
+        "grid-auto-rows" => {
+            if let Some(t) = parse_auto_tracks(v, ctx) {
+                s.grid.auto_rows = t;
+            }
+        }
+        "grid-auto-flow" => s.grid.flow_column = words(v).iter().any(|w| is_keyword(w).as_deref() == Some("column")),
+        "grid-column-start" | "grid-column-end" | "grid-row-start" | "grid-row-end" => {
+            if let Some(l) = parse_line(v) {
+                let i = match name {
+                    "grid-column-start" => 0,
+                    "grid-column-end" => 1,
+                    "grid-row-start" => 2,
+                    _ => 3,
+                };
+                s.grid_item[i] = l;
             }
         }
         "order" => {

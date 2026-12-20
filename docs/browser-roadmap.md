@@ -35,7 +35,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - **Lanciatore**: l'app `apps/browser` non è ancora collegata al desktop di `gui` (eventi reali di mouse e tastiera, finestra ridimensionabile). Va fatto quando l'interfaccia del sistema si stabilizza.
 - **Rete reale**: connettore TCP/TLS sopra lo stack ARM64 (`arm64/uefi/src/tcp.rs`, oggi solo HTTP/1.0 verso un IP noto) e un **risolutore DNS**.
 - **Layout fatto in questo giro**: collasso dei margini genitore/figlio, float con testo che scorre attorno e `clear`, contesti di formattazione a blocco che contengono i float, posizionamento assoluto (e `right`/`bottom`), ancore `#frammento` con scorrimento.
-- **Layout ancora mancante**: `position: fixed` resta ancorato alla pagina e non alla finestra durante lo scorrimento, `sticky` è come `relative`, niente `z-index` (gli assoluti si disegnano sopra in ordine), margini dei blocchi vuoti che collassano attraverso se stessi, grid (oggi come flex), baseline tipografica vera, `overflow` con ritaglio e barre di scorrimento interne, float dentro le righe (si posizionano all'inizio della riga corrente).
+- **Layout ancora mancante**: `position: fixed` resta ancorato alla pagina e non alla finestra durante lo scorrimento, `sticky` è come `relative`, niente `z-index` (gli assoluti si disegnano sopra in ordine), margini dei blocchi vuoti che collassano attraverso se stessi, baseline tipografica vera, `overflow` con ritaglio e barre di scorrimento interne, float dentro le righe (si posizionano all'inizio della riga corrente).
 - **Testo**: corsivo vero (oggi dritto), grassetto sintetico, monospazio simulato su griglia; nessuno shaping né testo bidirezionale.
 - Il chrome a token funziona su tutti i backend; il disegno della pagina con colori veri richiede il framebuffer a 32 bit (su GBA servirebbe una riduzione a 4 toni).
 
@@ -57,7 +57,8 @@ serve accesso di rete a quei repository o una copia nel repo.
 
 ### 5. CSS
 - **`::before`/`::after` con `content`** (stringhe e `attr()`) fatti: `generate_pseudos` crea uno `<span data-hk-pseudo>`. Mancano contatori, `@font-face`, web font.
-- Layout mancanti: **float**, posizionamento assoluto/fisso/sticky, **grid** (oggi trattato come flex), tabelle complete, multicolonna, `writing-mode`, testo bidirezionale.
+- **Grid fatta** (`web/src/layout/grid.rs`, `web/src/css/grid.rs`): tracce fisse, `fr`, `auto`, `minmax`, `repeat` con `auto-fill`/`auto-fit`, linee, `span`, aree con nome, collocazione automatica per righe, `gap`. Mancano `grid-auto-flow: column`, `dense`, righe con nome, `subgrid`, `justify-items`.
+- Layout mancanti: **float**, posizionamento fisso/sticky, tabelle complete, multicolonna, `writing-mode`, testo bidirezionale.
 - Trasformazioni, transizioni, animazioni, filtri, ombre, gradienti, `z-index` e contesti di impilamento completi.
 - Shaping del testo (HarfBuzz o equivalente), font di sistema con metriche reali, sillabazione, emoji.
 
