@@ -425,3 +425,9 @@ una capsula leggera (sigillo corallo con la ×, –, □), gli strumenti dell'ap
 la sua tessera a destra. A tutto schermo il foglio comincia sotto le isole e i suoi comandi entrano
 nell'isola dell'app, prima del nome (come iPadOS); la freccia dell'isola ora punta a destra. Impostazioni ›
 Aspetto: barra in alto a isole, unica o trasparente; nascondi la barra; barra visibile a tutto schermo.
+
+**Tavoli e tutto schermo vero** (Ivan 20/12/2026, card e messaggio): accanto all'ora un puntino per tavolo,
+pieno quello dove sei, solo se ce n'è più d'uno; un clic apre la panoramica. Un'app a tutto schermo prende
+tutto lo schermo (come Mac e GNOME): la barra sparisce e ricompare portando il puntatore sul bordo in alto,
+intera, del colore dell'intestazione dell'app, coprendola; i comandi del foglio stanno nella sua isola.
+«Barra a tutto schermo» in Impostazioni › Aspetto la lascia sempre visibile.

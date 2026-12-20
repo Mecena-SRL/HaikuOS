@@ -264,7 +264,8 @@ pub struct Config {
     pub batt_pct: bool,
     /// Barra in alto: 0 isole, 1 una barra unica, 2 isole trasparenti (Ivan 20/12/2026).
     pub isole: u32,
-    /// La barra resta visibile anche con un foglio a tutto schermo (i suoi comandi sono nell'isola).
+    /// La barra resta visibile anche con un foglio a tutto schermo. Spento (come Mac e GNOME): il
+    /// foglio prende tutto lo schermo e la barra ricompare col puntatore in alto, del colore dell'app.
     pub barra_full: bool,
     /// Password: controllo delle trapelate anche in rete (k-anonimità, api.pwnedpasswords.com). Spento:
     /// solo l'elenco sul dispositivo (docs/password.md §6).
@@ -491,7 +492,7 @@ impl Config {
             barra: false,
             batt_pct: true,
             isole: 0,
-            barra_full: true,
+            barra_full: false,
             pw_online: false,
             contrasto: false,
             lettore: false,

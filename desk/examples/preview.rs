@@ -181,8 +181,19 @@ fn main() {
         d.settle();
         d.toggle_full(id);
         d.settle();
-        d.pointer(640, 400);
+        d.pointer(640, if std::env::var("HAIKU_TOP").is_ok() { 1 } else { 400 });
         snap(&mut d, &dir, "pieno");
+    }
+    if want("tavoli") {
+        // Tre tavoli: i puntini accanto all'ora (il secondo è quello davanti).
+        let mut d = new(12);
+        d.notify(AppKind::Mail, "Nuovo messaggio", "");
+        d.add_space();
+        d.add_space();
+        d.go_space(1);
+        d.open(AppKind::Music, None);
+        d.settle();
+        snap(&mut d, &dir, "tavoli");
     }
     if want("analisi") {
         // docs/analisi-ui-ux.md: vassoio degli appunti (Super+V) e foglio dei tasti (Super+/).
