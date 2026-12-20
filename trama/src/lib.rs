@@ -14,6 +14,8 @@ use curve25519_dalek::montgomery::MontgomeryPoint;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
 /// Messaggi saltati che si tengono per chi arriva in disordine.
+pub mod relay;
+
 pub const MAX_SKIP: usize = 64;
 /// Intestazione di un messaggio: chiave DH (32), messaggi della catena precedente (4), numero (4).
 pub const HEADER: usize = 40;
@@ -71,12 +73,25 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// Apre una busta sigillata per me (`seal_for`): chi la porta non sa da chi viene né cosa dice.
+    pub fn open_sealed(&self, blob: &[u8]) -> Result<Vec<u8>, Error> {
+        let eph: [u8; 32] = blob.get(..32).and_then(|e| e.try_into().ok()).ok_or(Error::Message)?;
+        let k = mac(&dh(&self.agree, &eph)?, &[b"trama-sealed", &eph]);
+        open(&k, &eph, &[], &blob[32..])
+    }
     pub fn new(seed: [u8; 32]) -> Identity {
         Identity { sign: SigningKey::from_bytes(&mac(&seed, &[b"sign"])), agree: mac(&seed, &[b"agree"]) }
     }
     pub fn public(&self) -> Public {
         Public { sign: self.sign.verifying_key().to_bytes(), agree: public_key(&self.agree) }
     }
+}
+
+/// Busta sigillata: cifra `pt` per la chiave di accordo del destinatario con una chiave effimera
+/// fresca `eph` (mai riusata). Dentro ci può stare anche chi scrive: fuori non si vede.
+pub fn seal_for(to_agree: &[u8; 32], eph: &[u8; 32], pt: &[u8]) -> Result<Vec<u8>, Error> {
+    let k = mac(&dh(eph, to_agree)?, &[b"trama-sealed", &public_key(eph)]);
+    Ok(seal(&k, &public_key(eph), &[], pt))
 }
 
 /// Prechiave firmata che si lascia sulla cassetta per chi vuole iniziare una conversazione.
