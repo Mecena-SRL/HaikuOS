@@ -161,3 +161,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - browser Lettura/private/route: web/src/reader.rs, Tab::reader/private/route, Connector::connect_via
 - browser desk: web.rs Lettura (Ctrl Alt R), scheda privata (Ctrl Maiusc N), menu Protezione
 - browser JS classi+Promise+async: web/src/js/promise.rs
+- browser JS regex/Map/Set/Date: web/src/js/{regex,extras}.rs

@@ -65,6 +65,7 @@ pub struct Func {
 pub enum Expr {
     Num(f64),
     Str(String),
+    Regex(String, String),
     Bool(bool),
     Null,
     Tpl(Vec<String>, Vec<Expr>),
@@ -677,7 +678,7 @@ impl Parser {
             self.p += 1;
             return Ok(Expr::Unary(op, Box::new(self.unary()?)));
         }
-        if self.is_id("await") && matches!(self.peek_at(1), T::Id(_) | T::Num(_) | T::Str(_) | T::Tpl(..) | T::P("(") | T::P("[") | T::P("!") | T::P("-")) && !matches!(self.peek_at(1), T::Id(n) if matches!(n.as_str(), "in" | "of" | "instanceof")) {
+        if self.is_id("await") && matches!(self.peek_at(1), T::Id(_) | T::Num(_) | T::Str(_) | T::Re(..) | T::Tpl(..) | T::P("(") | T::P("[") | T::P("!") | T::P("-")) && !matches!(self.peek_at(1), T::Id(n) if matches!(n.as_str(), "in" | "of" | "instanceof")) {
             self.p += 1;
             return Ok(Expr::Await(Box::new(self.unary()?)));
         }
@@ -769,6 +770,7 @@ impl Parser {
         match self.next() {
             T::Num(n) => Ok(Expr::Num(n)),
             T::Str(s) => Ok(Expr::Str(s)),
+            T::Re(p, f) => Ok(Expr::Regex(p, f)),
             T::Tpl(parts, srcs) => {
                 let mut es = Vec::new();
                 for s in srcs {

@@ -5,9 +5,11 @@
 //! Ogni esecuzione ha un tetto di passi e di profondità: uno script ostile non blocca il browser.
 pub mod builtins;
 pub mod dom;
+pub mod extras;
 pub mod lex;
 pub mod parse;
 pub mod promise;
+pub mod regex;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -45,6 +47,9 @@ pub enum Kind {
     /// Descrizione di una classe, tenuta dal suo costruttore nella proprietà nascosta `%class`.
     ClassRef(Rc<ClassDef>, Rc<Env>),
     Promise(promise::PState),
+    Regex(Rc<regex::Regex>),
+    /// Map o Set (true): coppie chiave/valore in ordine di inserimento.
+    Coll(Vec<(Value, Value)>, bool),
 }
 
 pub struct Obj {
@@ -145,6 +150,9 @@ pub struct Interp {
     /// Lavori in coda delle promesse (microtask).
     pub micro: alloc::collections::VecDeque<promise::Job>,
     pub promise_proto: Option<ObjRef>,
+    pub regexp_proto: Option<ObjRef>,
+    /// Ora corrente in millisecondi Unix (la dà il sistema; serve a `Date`).
+    pub now_ms: f64,
 }
 
 pub fn num_str(n: f64) -> String {
@@ -208,9 +216,12 @@ impl Interp {
             dom_proto: None,
             micro: alloc::collections::VecDeque::new(),
             promise_proto: None,
+            regexp_proto: None,
+            now_ms: 0.0,
         };
         builtins::install(&mut it);
         promise::install(&mut it);
+        extras::install(&mut it);
         it
     }
 
@@ -278,6 +289,9 @@ impl Interp {
                             if let Ok(i) = key.parse::<usize>() {
                                 return Ok(a.get(i).cloned().unwrap_or(Value::Undef));
                             }
+                        }
+                        if let (Kind::Coll(c, _), "size") = (&b.kind, key) {
+                            return Ok(Value::Num(c.len() as f64));
                         }
                         match b.props.iter().find(|(k, _)| &**k == key) {
                             Some((_, x)) => (Some(x.clone()), None),
@@ -951,6 +965,11 @@ impl Interp {
             Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string().into())).collect()),
             Value::Obj(o) => match &o.borrow().kind {
                 Kind::Array(a) => Ok(a.clone()),
+                Kind::Coll(c, set) => {
+                    let c = c.clone();
+                    let set = *set;
+                    Ok(c.into_iter().map(|(k, x)| if set { k } else { self.new_array(alloc::vec![k, x]) }).collect())
+                }
                 _ => Err(self.err("TypeError", "il valore non è iterabile")),
             },
             _ => Err(self.err("TypeError", "il valore non è iterabile")),
@@ -1265,6 +1284,7 @@ impl Interp {
             }
             Expr::Func(def) => self.closure(def, env),
             Expr::Class(c) => self.eval_class(c, env)?,
+            Expr::Regex(p, f) => extras::new_regexp(self, p, f)?,
             Expr::Await(x) => {
                 let v = self.eval(x, env)?;
                 self.await_value(v)?

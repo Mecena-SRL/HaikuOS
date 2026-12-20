@@ -9,6 +9,8 @@ pub enum T {
     /// Template: pezzi di testo e sorgenti delle espressioni `${…}`.
     Tpl(Vec<String>, Vec<String>),
     Id(String),
+    /// Letterale di espressione regolare: modello e opzioni.
+    Re(String, String),
     P(&'static str),
     Eof,
 }
@@ -58,6 +60,17 @@ fn escape(c: &[char], i: &mut usize, out: &mut String) -> Result<(), String> {
         other => out.push(other),
     }
     Ok(())
+}
+
+/// Dopo questo simbolo una `/` apre un'espressione regolare (e non è una divisione).
+fn regex_allowed(prev: Option<&T>) -> bool {
+    match prev {
+        None => true,
+        Some(T::Num(_) | T::Str(_) | T::Tpl(..) | T::Re(..)) => false,
+        Some(T::Id(k)) => matches!(k.as_str(), "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do" | "else" | "yield" | "await"),
+        Some(T::P(p)) => !matches!(*p, ")" | "]" | "}"),
+        Some(T::Eof) => true,
+    }
 }
 
 pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
@@ -169,6 +182,35 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 }
                 parts.push(cur);
                 T::Tpl(parts, exprs)
+            } else if ch == '/' && regex_allowed(out.last().map(|t: &Tok| &t.t)) {
+                i += 1;
+                let s = i;
+                let mut in_class = false;
+                loop {
+                    let x = *c.get(i).ok_or("espressione regolare non chiusa")?;
+                    if x == '\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if x == '\n' {
+                        return Err("espressione regolare non chiusa".to_string());
+                    }
+                    if x == '[' {
+                        in_class = true;
+                    } else if x == ']' {
+                        in_class = false;
+                    } else if x == '/' && !in_class {
+                        break;
+                    }
+                    i += 1;
+                }
+                let pat: String = c[s..i].iter().collect();
+                i += 1;
+                let fs = i;
+                while i < c.len() && c[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                T::Re(pat, c[fs..i].iter().collect())
             } else {
                 let rest: String = c[i..(i + 4).min(c.len())].iter().collect();
                 let p = PUNCT.iter().find(|p| rest.starts_with(**p)).ok_or_else(|| alloc::format!("carattere inatteso: {ch}"))?;
