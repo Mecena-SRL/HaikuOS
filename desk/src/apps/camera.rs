@@ -77,6 +77,13 @@ impl Camera {
     fn salva(&mut self, cx: &mut Ctx) {
         for e in core::mem::take(&mut self.c.eventi) {
             let (nome, kind, peso) = match e {
+                // Con la webcam la foto è il fotogramma vero (in memoria, come le foto importate).
+                Evento::Foto(n) if self.vivo.as_ref().is_some_and(|b| b.w > 0) => {
+                    let b = self.vivo.clone().unwrap_or_default();
+                    let (w, h) = (b.w as u32, b.h as u32);
+                    cx.fs.captures.push(b);
+                    (n, Kind::Image { scene: Scene::Beach, seed: 0, w, h, cap: cx.fs.captures.len() as u32 }, w as u64 * h as u64 / 8)
+                }
                 Evento::Foto(n) => {
                     let (w, h) = if self.c.imp.ris.0 >= 3840 { (4032, 3024) } else { (2016, 1512) };
                     (n, Kind::Image { scene: Scene::Beach, seed: self.c.n, w, h, cap: 0 }, w as u64 * h as u64 / 4)
