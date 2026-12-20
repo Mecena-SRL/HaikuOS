@@ -400,3 +400,9 @@ I tavoli non si vedono nella barra, come sul Mac (Super+Tab, Super+Ctrl+frecce).
 sfondo. Sinistra: l'app davanti (tessera, nome, ⌄; clic = tutti i comandi coi frequenti, come il ☰).
 Centro: data e ora, pallino corallo se ci sono avvisi; clic = avvisi. Destra: Cerca e i segni di stato
 (percentuale della batteria a scelta). Solo forma scrivania; le altre forme tengono il ☰ nel foglio.
+
+**L'isola si allunga** (Ivan 20/12/2026, «la A»): clic sull'isola dell'app = l'ovale si allunga verso destra
+con le sezioni (Archivio, Modifica, Formato, Visualizza…), come una barra degli strumenti che compare solo
+quando serve. Clic su una sezione = i suoi comandi sotto, la sezione aperta diventa una pastiglia
+d'inchiostro; passando sulle altre si cambia sezione. Esc o clic fuori = l'isola torna piccola. L'ora si
+sposta a destra se l'isola lunga la toccherebbe. Alt da solo apre ancora l'elenco completo (☰).

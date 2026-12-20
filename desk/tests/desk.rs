@@ -747,7 +747,7 @@ fn settings_like_kde() {
     d.key(Key::Esc, Mods::NONE);
     // ☰ › Predefiniti rimette le scelte del pannello.
     
-    d.click(d.th.bar_h + 40, d.th.bar_h / 2); // nome dell'app nella barra in alto = ☰
+    d.event(Event::ModsDown(Mods { alt: true, ..Mods::NONE })); d.event(Event::ModsUp(Mods::NONE)); // Alt da solo = ☰ (tutti i comandi)
     let r = d.menu_view().into_iter().find(|r| r.1 == "Predefiniti").unwrap().0;
     d.click(r.cx(), r.cy());
     assert_eq!((d.cfg.left_hand, d.cfg.accent, d.cfg.wallpaper), (false, 0, Wallpaper::Dynamic));
@@ -1949,7 +1949,7 @@ fn menu_contestuale_verbi_al_loro_posto() {
     assert!(row.windows(2).all(|w| w[0].0.y == w[1].0.y && w[0].0.r() < w[1].0.x) && row[0].0.b() < list[0].0.y, "fila in cima");
     d.key(Key::Esc, Mods::NONE);
     // Il ☰ resta una lista sola: Copia sta nella sua sezione.
-    d.click(d.th.bar_h + 40, d.th.bar_h / 2); // nome dell'app nella barra in alto = ☰
+    d.event(Event::ModsDown(Mods { alt: true, ..Mods::NONE })); d.event(Event::ModsUp(Mods::NONE)); // Alt da solo = ☰ (tutti i comandi)
     let rows = d.menu_view();
     assert!(rows.iter().any(|r| r.1 == "Copia") && rows.windows(2).all(|w| w[0].0.x == w[1].0.x), "☰ senza fila");
     d.key(Key::Esc, Mods::NONE);
@@ -2026,7 +2026,7 @@ fn riga_in_fondo_frequenti_e_che_cos_e() {
     render(&mut d);
     let f = d.frame_of(id).unwrap();
     let hh = d.th.head_h;
-    d.click(d.th.bar_h + 40, d.th.bar_h / 2); // nome dell'app nella barra in alto = ☰
+    d.event(Event::ModsDown(Mods { alt: true, ..Mods::NONE })); d.event(Event::ModsUp(Mods::NONE)); // Alt da solo = ☰ (tutti i comandi)
     let rows = d.menu_view();
     assert_eq!((rows[1].1.as_str(), rows[3].1.as_str()), ("Copia", "Cerca un comando…"));
     d.click(rows[3].0.cx(), rows[3].0.cy());
@@ -2799,4 +2799,25 @@ fn screen_reader_follows_focus() {
     d.pointer(r.x + 20, r.cy());
     d.tick(2000);
     assert!(d.detto.starts_with("Indice."), "{}", d.detto);
+}
+
+#[test]
+fn l_isola_dell_app_si_allunga_con_le_sezioni() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Documents, None);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.isola_view().len(), 1, "a riposo solo l'app");
+    let a = d.isola_view()[0].0;
+    d.click(a.cx(), a.cy());
+    render(&mut d);
+    let v = d.isola_view();
+    assert!(v.len() > 2 && v.iter().any(|s| s.1 == "Modifica"), "si allunga con le sezioni");
+    let m = v.iter().find(|s| s.1 == "Modifica").unwrap().0;
+    d.click(m.cx(), m.cy());
+    assert!(matches!(d.overlay, Overlay::Menu(_)), "la sezione scende");
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.isola_view().len(), 1, "Esc la richiude");
 }
