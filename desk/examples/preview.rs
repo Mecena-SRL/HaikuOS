@@ -75,7 +75,7 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
     let other = [("it.wikipedia.org", "Game Boy Advance - Wikipedia"), ("www.rust-lang.org", "Rust Programming Language"), ("www.openstreetmap.org", "OpenStreetMap")];
     let login = "<html><head><title>Accedi</title></head><body><h1>Accedi</h1><p>Nome utente</p><input type=\"text\"><p>Password</p><input type=\"password\"><p><button>Entra</button></p></body></html>";
     let body = match other.iter().find(|o| o.0 == host) {
-        Some((_, t)) => format!("<meta name=theme-color content={}><title>{t}</title><h1>{t}</h1>", if host.contains("rust") {"#F8E5C8"} else {"#2B59E8"}) + "<p>Pagina di prova della rete finta.</p>",
+        Some((_, t)) => format!("<meta name=theme-color content={}><title>{t}</title><h1>{t}</h1>", if host.contains("rust") {"#F8E5C8"} else {"#2B59E8"}) + &"<p>Pagina di prova della rete finta: testo che riempie la pagina per poterla scorrere.</p>".repeat(40),
         None if host == "carta.haikuos.org" => include_str!("carta.html").into(),
         None if host == "accesso.poste.it" || host == "p0ste.it" => login.into(),
         None => return Err(web::http::HttpError::Transport("rete finta".into())),
@@ -373,6 +373,11 @@ fn main() {
             d.settle();
         }
         shot(&mut d, &dir, "browser_tante");
+        // Rotella in giù sulla pagina: l'intestazione si ritira a striscia (un clic la riapre).
+        let f = d.frame_of(id).unwrap_or_default();
+        let _ = f;
+        d.event(haiku_desk::input::Event::Wheel(-2));
+        shot(&mut d, &dir, "browser_striscia");
     }
     if want("contatti_app") {
         // Contatti con gruppi e doppioni nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640 DIR contatti_app`

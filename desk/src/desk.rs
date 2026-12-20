@@ -172,6 +172,9 @@ pub fn weekday(y: u32, m: u32, d: u32) -> usize {
 
 /// App a finestra unica: riaprirle riporta davanti quella che c'è. Anche le app isolate: un
 /// programma fuori dal kernel ha una sola finestra.
+/// Altezza della striscia dell'intestazione ritirata.
+const SLIM: i32 = 26;
+
 fn single(k: AppKind) -> bool {
     matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music)
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k)
@@ -2112,6 +2115,11 @@ impl Desk {
         }
     }
 
+    /// Intestazione ritirata a striscia (`App::head_slim`): solo scrivania e tablet, col sigillo.
+    pub(super) fn slim(&self, i: usize) -> bool {
+        self.seal() && !self.pollice() && self.wins[i].app.head_tool() && self.wins[i].app.head_slim()
+    }
+
     /// Dal bordo alto al contenuto: con il sigillo, intestazione più barra dei comandi dell'app.
     fn top_h(&self, i: usize) -> i32 {
         if self.bare(i) {
@@ -2119,6 +2127,9 @@ impl Desk {
         }
         if !self.seal() {
             return self.th.title_h;
+        }
+        if self.slim(i) {
+            return SLIM;
         }
         self.head_h() + if self.wins[i].app.has_toolbar() && !self.wins[i].app.head_tool() { self.th.title_h } else { 0 }
     }
@@ -2441,6 +2452,12 @@ impl Desk {
             }
             // Con il sigillo la barra dei comandi dell'app sta sotto l'intestazione.
             let head = y < f.y + self.head_h();
+            if self.slim(i) && y < f.y + SLIM {
+                let mut cx = ctx!(self);
+                self.wins[i].app.toolbar_down(&mut cx, x, y);
+                self.process_reqs();
+                return self.touched(id);
+            }
             if y < f.y + self.top_h(i) {
                 let l = self.lights(&f);
                 if head && l[0].inset(-2).contains(x, y) {
@@ -4938,8 +4955,8 @@ impl Desk {
         }
         // Pulsanti della finestra (q005-q007, q019, q020); sul telefono tutto nella riga del titolo.
         if seal {
-            if !self.pollice() {
-                self.paint_seal(p, f, focus, under);
+            if !self.pollice() && !self.slim(i) {
+                self.paint_seal(p, i, focus, under);
             }
             return;
         }
@@ -5013,8 +5030,8 @@ impl Desk {
 
     /// Sigillo, ☰ e angolo piegato dell'intestazione (Carta e luce). Il sigillo è pieno d'inchiostro
     /// sul foglio attivo e solo un contorno sugli altri; la × compare al passaggio.
-    fn paint_seal(&mut self, p: &mut Painter, f: Rect, focus: bool, under: Option<(Rect, Vec<u32>)>) {
-        let th = self.wins.iter().position(|w| w.frame == f).map_or(self.th, |i| self.head_theme(i));
+    fn paint_seal(&mut self, p: &mut Painter, i: usize, focus: bool, under: Option<(Rect, Vec<u32>)>) {
+        let (th, f) = (self.head_theme(i), self.wins[i].frame);
         let hh = th.head_h;
         let l = self.lights(&f);
         let hover = |r: Rect, s: &Desk| r.contains(s.mx, s.my);
