@@ -771,6 +771,7 @@ impl Photos {
             MenuItem::new("Preferito", ".", 401).sym(Sym::Heart).on(self.fav).enabled(v),
             MenuItem::new("Regola", "", 402).sym(Sym::Sliders).on(self.editing).enabled(v),
             MenuItem::new("Proprietà", "F9", 412).sym(Sym::Info).on(self.info).enabled(v),
+            MenuItem::new("Manda a…", "", 408).sym(Sym::Share).enabled(v),
             MenuItem::new("Presentazione", "F5", 403).sym(Sym::Slideshow).on(self.slideshow.is_some()),
             MenuItem::new(if self.src == Source::Hidden { "Mostra di nuovo" } else { "Nascondi" }, "", 407).sym(Sym::Eye).enabled(v),
             MenuItem::sep(),
@@ -1075,6 +1076,12 @@ impl App for Photos {
             403 => self.slides(cx),
             405 => self.trash(cx),
             407 => self.hide(cx),
+            408 => {
+                if let Some((name, data)) = self.open.and_then(|o| crate::importa::jpeg_of(cx.fs, o)) {
+                    crate::messaggi_dati::share(name, data);
+                    cx.reqs.push(Req::Launch(AppKind::Messages));
+                }
+            }
             406 => self.undo(cx),
             410 => self.cell = (self.cell + 30).min(240),
             411 => self.cell = (self.cell - 30).max(60),
