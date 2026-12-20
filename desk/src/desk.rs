@@ -1303,6 +1303,26 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Ritagli del Foglio del giorno: prossima sveglia o timer, cosa suona, avvisi in attesa.
+    pub fn ritagli(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if let Some((_, t, txt)) = self.alarms.iter().min_by_key(|a| a.1) {
+            let m = t % 86_400 / 60;
+            let what = txt.split(": ").next().unwrap_or(txt);
+            v.push(format!("{:02}:{:02} {}", m / 60, m % 60, what));
+        }
+        if self.media.playing && !self.media.title.is_empty() {
+            v.push(format!("{}: {}", crate::lang::tr("Suona"), self.media.title));
+        }
+        if self.held > 0 {
+            v.push(format!("{} {}", self.held, crate::lang::tr(if self.held == 1 { "avviso in attesa" } else { "avvisi in attesa" })));
+        }
+        if v.is_empty() {
+            v.push(crate::lang::tr("Niente in programma").into());
+        }
+        v
+    }
+
     /// Scrive un passo nel diario della scrivania (al massimo 30).
     fn segna(&mut self, p: Passo, label: &'static str) {
         if self.diario.len() >= 30 {
@@ -6184,13 +6204,15 @@ impl Desk {
             if d == tm.day {
                 p.circle(cx, cy + th.fs_small / 2 + 1, rowh / 2 - 1, th.accent);
             }
-            p.text(cx - sw / 2, cy, th.fs_small, &s2, if d == tm.day { rgb(0xFFFFFF) } else { th.text });
+            p.text(cx - sw / 2, cy, th.fs_small, &s2, if d == tm.day { th.on(th.accent) } else { th.text });
         }
-        // Riquadri sotto il mese: eventi e meteo (dati di esempio).
+        // Foglio del giorno: ritagli di dati veri (prossima sveglia, in riproduzione, avvisi in
+        // attesa), niente dati di esempio.
         let ev = Rect::new(cal.x, cal.b() - 60, cal.w, 56);
         p.rrect(ev, 12, card);
-        p.text_m(ev.x + 12, ev.y + 9, th.fs_small, "Oggi", th.text);
-        p.text(ev.x + 12, ev.y + 11 + th.fs_small + 2, th.fs_small, "Nessun evento — 12° sereno", th.text2);
+        p.text_m(ev.x + 12, ev.y + 9, th.fs_small, crate::lang::tr("Foglio del giorno"), th.text);
+        let rit = self.ritagli().join(" · ");
+        p.text_fit(ev.x + 12, ev.y + 11 + th.fs_small + 2, th.fs_small, &rit, th.text2, ev.w - 24, Weight::Regular);
         p.opacity = old;
     }
 
