@@ -47,3 +47,25 @@ fn archivio() {
     let r = b.add_row(c);
     assert_eq!(b.tables[c].rows[r].id, 3);
 }
+
+#[test]
+fn modelli_e_import() {
+    let mut b = Base::default();
+    b.add_table("Clienti");
+    for (_, m) in MODELLI {
+        let t = Base::parse(m).tables;
+        assert!(t.len() == 2 && t.iter().all(|t| !t.fields.is_empty()), "{m}");
+        b.add_tables(t);
+    }
+    // «Clienti» c'era: il modello diventa «Clienti 2» e le Fatture lo seguono.
+    let f = b.table("Fatture").unwrap();
+    assert_eq!(b.tables[f].fields[1].kind, Kind::Link("Clienti 2".into()));
+    let r = b.add_row(f);
+    b.set(f, r, 3, "1000").unwrap();
+    assert_eq!(b.value(f, r, 5), Some(Val::Num(1220.0)));
+    assert_eq!(b.tables[f].views[0].1, "where: Pagata = false\nsort: Scadenza\ncalc: sum(Totale)");
+    let rows: Vec<Vec<String>> = [["Nome", "Prezzo", "Arrivo", "Note"], ["Vite", "0,10", "01/02/2027", "x"], ["Dado", "1.200", "", ""]].iter().map(|r| r.iter().map(|s| s.to_string()).collect()).collect();
+    let t = from_rows("Ferramenta", &rows);
+    assert_eq!(t.fields.iter().map(|f| f.kind.clone()).collect::<Vec<_>>(), [Kind::Text, Kind::Num, Kind::Date, Kind::Text]);
+    assert_eq!(t.rows[1].cells, ["Dado", "1200", "", ""]);
+}

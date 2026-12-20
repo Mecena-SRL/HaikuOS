@@ -21,6 +21,7 @@ haiku-testo = { path = "../apps/testocore" }
 # Cuore di Appunti (docs/appunti.md) e Markdown (md/).
 haiku-appunti = { path = "../apps/appunticore" }
 haiku-gestionale = { path = "../apps/gestionalecore" }
+haiku-archivio = { path = "../archivio" }
 haiku-md = { path = "../md" }
 haiku-posta = { path = "../apps/postacore" }
 haiku-calendario = { path = "../apps/calendariocore" }

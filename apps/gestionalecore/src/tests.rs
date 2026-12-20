@@ -70,3 +70,25 @@ fn crea_tabella_campi_e_righe() {
     g.paint(&mut o);
     assert!(numero(-1234.5) == "-1.234,5" && numero(3.0) == "3");
 }
+
+#[test]
+fn modelli_grafico_ed_esporta() {
+    let mut g = Gestionale::new(Base::default());
+    g.key(K_SYS | 1200 << 12 | 700);
+    g.menu(13);
+    typ(&mut g, "1");
+    assert_eq!(g.base.tables[g.t].name, "Clienti");
+    let f = g.base.table("Fatture").unwrap();
+    g.open_table(f);
+    g.key(K_CTRL | 'n' as u32);
+    typ(&mut g, "F1\tRossi\t\t1000\n");
+    g.menu(202);
+    assert!(g.chart());
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    let sh = g.sheet();
+    assert_eq!(sh[0][0], "Numero");
+    assert!(sh[1].iter().any(|c| c == "1.220"), "{sh:?}");
+    g.menu(15);
+    assert_eq!(g.export, Some(0));
+}

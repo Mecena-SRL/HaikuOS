@@ -190,6 +190,8 @@ pub enum Layout {
     Calendar,
     List,
     Gallery,
+    /// Barre: una per gruppo, lunga quanto il primo `calc` (o il conto delle righe).
+    Chart,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -346,6 +348,7 @@ impl View {
                     "calendar" => Layout::Calendar,
                     "list" => Layout::List,
                     "gallery" => Layout::Gallery,
+                    "chart" => Layout::Chart,
                     _ => Layout::Table,
                 },
                 _ => {}
@@ -419,6 +422,17 @@ impl View {
                 }
             }
         })
+    }
+
+    /// Barre del grafico: nome del gruppo e valore (il primo `calc`, o quante righe).
+    pub fn chart<R: Row>(&self, all: &[R], groups: &[(String, Vec<usize>)]) -> Vec<(String, f64)> {
+        groups.iter().map(|(n, rows)| {
+            let v = match self.totals(all, rows).first() {
+                Some((_, _, Val::Num(x))) => *x,
+                _ => rows.len() as f64,
+            };
+            (n.clone(), v)
+        }).collect()
     }
 
     /// Esegue la vista: gruppi (uno solo, senza nome, se non si raggruppa) con le note in ordine.

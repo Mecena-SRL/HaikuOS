@@ -8,7 +8,7 @@ pub fn notify(cx: &mut Ctx, app: AppKind, body: &str) {
 }
 
 pub fn save_copy(cx: &mut Ctx, app: AppKind, source: Option<Id>, data: Vec<u8>, ext: &str) -> Option<Id> {
-    if !matches!((app, ext), (AppKind::Griglia, "xlsx" | "csv") | (AppKind::Scena, "pptx" | "pdf") | (AppKind::Notes, "pdf" | "docx" | "pptx")) {
+    if !matches!((app, ext), (AppKind::Griglia, "xlsx" | "csv") | (AppKind::Scena, "pptx" | "pdf") | (AppKind::Notes, "pdf" | "docx" | "pptx") | (AppKind::Base, "pdf" | "csv")) {
         notify(cx, app, "Formato di destinazione non supportato.");
         return None;
     }
