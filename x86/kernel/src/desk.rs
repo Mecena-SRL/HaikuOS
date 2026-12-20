@@ -248,6 +248,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     }
                     d.fs.seals.clear();
                     load_docs(&mut d);
+                    load_photos(&mut d);
                     who = name;
                     // I suoi tavoli (nomi e fogli aperti) prendono il posto della sessione di prima.
                     let t = crate::kfs::tables_read().and_then(|v| String::from_utf8(v).ok()).unwrap_or_default();
@@ -328,6 +329,16 @@ fn load_docs(d: &mut Desk) {
             None => {
                 d.fs.add(docs, &name, kind, size, 0);
             }
+        }
+    }
+}
+
+/// Foto dell'utente (`Pictures` della sua casa) in Immagini, con l'EXIF; quelle già presenti per nome restano.
+fn load_photos(d: &mut Desk) {
+    for (name, data) in crate::kfs::photo_files() {
+        let dir = d.fs.pictures;
+        if d.fs.lookup(dir, &name).is_none() {
+            let _ = haiku_desk::importa::import_photo(&mut d.fs, dir, &name, &data, 0);
         }
     }
 }

@@ -148,3 +148,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - PR messaggi allegati: `Messaggi::attach`/`inbox` (apps/messaggicore, pezzi cifrati da 4 KB), desk importa le foto ricevute in Immagini.
 - browser adblock: web/src/adblock.rs (regole EasyList, Browser::blocker); roadmap aggiornata
 - PR foto Manda a…: `importa::jpeg_of`, `messaggi_dati::share`, voce ☰ Manda a… (id 408) → Messaggi allega nella chat Trama aperta.
+- PR foto dal disco: `kfs::photo_files` + `load_photos` (kernel x86) importano Pictures della casa con EXIF.
