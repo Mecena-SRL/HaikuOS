@@ -147,6 +147,19 @@ fn main() {
         d.tick(1000);
         d
     };
+    if want("isola") {
+        // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        let a = d.isola_view()[0].0;
+        d.click(a.cx(), a.cy());
+        d.settle();
+        if let Some(m) = d.isola_view().into_iter().find(|s| s.1 == "Formato" || s.1 == "Modifica") {
+            d.click(m.0.cx(), m.0.cy());
+        }
+        snap(&mut d, &dir, "isola");
+    }
     if want("analisi") {
         // docs/analisi-ui-ux.md: vassoio degli appunti (Super+V) e foglio dei tasti (Super+/).
         let mut d = new(12);

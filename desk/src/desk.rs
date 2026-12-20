@@ -290,6 +290,8 @@ pub struct Desk {
     menu_owner: Option<u32>,
     /// Schermata di sistema (Ctrl+Alt+Canc): il menu sopra un velo di carta.
     menu_veil: bool,
+    /// Isola dell'app allungata con le sezioni dei menu (Ivan 20/12/2026, «A · si allunga»).
+    isola: bool,
     /// Menu di un oggetto (tasto destro): i verbi comuni stanno in una fila di segni in cima.
     menu_row: bool,
     /// Riga in fondo, frequenti del ☰ e «Che cos'è?» (`aiuto.rs`).
@@ -506,6 +508,7 @@ impl Desk {
             menu_top: 0,
             menu_owner: None,
             menu_veil: false,
+            isola: false,
             menu_row: false,
             aiuto: Default::default(),
             fogli: Default::default(),
@@ -924,6 +927,12 @@ impl Desk {
     /// Riga `i` del menu aperto, per le prove.
     pub fn menu_rect_of(&mut self, i: usize) -> Rect {
         self.menu_rows().into_iter().find(|t| t.1 == i).map_or(Rect::default(), |t| t.0)
+    }
+
+    /// Isola dell'app: le parti (rettangolo, nome) come sono disegnate ora, per le prove.
+    pub fn isola_view(&mut self) -> Vec<(Rect, String)> {
+        let menus = self.app_menus();
+        self.measure(|d, p| d.bar_items(p)).into_iter().map(|(r, k)| (r, if k == 1 { String::new() } else { crate::lang::tr(menus[k].0).to_string() })).collect()
     }
 
     /// Titoli dei biglietti visibili, per le prove.
@@ -2261,7 +2270,7 @@ impl Desk {
             // Passaggio sulla barra: sfoglia gli altri menu (q031).
             if y < self.th.bar_h {
                 if let Some(k) = self.bar_hit(x) {
-                    if Overlay::Menu(k) != self.overlay && k > 0 {
+                    if Overlay::Menu(k) != self.overlay && k > 1 && k < 1000 {
                         self.open_bar_menu(k);
                     }
                 }
@@ -2530,6 +2539,9 @@ impl Desk {
         self.last_click = (self.now, x, y, clicks);
         self.scene_ok = false;
         let mods = self.mods;
+        if self.isola && self.overlay == Overlay::None && !(y < self.th.bar_h && x < self.w / 3) {
+            self.isola = false;
+        }
         // Telefono a tocco: la striscia in fondo e il bordo sinistro sono dei gesti (`gesto`).
         if self.lineetta() && !matches!(self.overlay, Overlay::Lock | Overlay::Admin) && (y >= self.h - LINEETTA || x < 8 && y > self.th.bar_h) {
             self.drag = Drag::Gesto { x, y, su: y >= self.h - LINEETTA, fermo: self.now };
@@ -2543,6 +2555,7 @@ impl Desk {
             Overlay::Menu(_) | Overlay::Context => {
                 if let Some(it) = self.menu_hit(x, y) {
                     self.overlay = Overlay::None;
+                    self.isola = false;
                     self.run(it);
                     return;
                 }
@@ -3243,6 +3256,11 @@ impl Desk {
                 return self.touched(id);
             }
         }
+        if k == Key::Esc && self.isola && self.overlay == Overlay::None {
+            self.isola = false;
+            self.scene_ok = false;
+            return;
+        }
         if k == Key::Esc && m.ctrl && m.sup && self.rec.is_some() {
             return self.stop_recording();
         }
@@ -3585,11 +3603,22 @@ impl Desk {
 
     /// Voci della barra: (rettangolo, indice del menu). 0 = logo.
     fn bar_items(&self, p: &mut Painter) -> Vec<(Rect, usize)> {
-        // Isole (Ivan 20/12/2026): a sinistra una sola isola, l'app davanti; un clic = tutti i comandi.
-        let bh = self.th.bar_h;
+        // Isole (Ivan 20/12/2026): a sinistra l'isola dell'app; un clic la allunga con le sezioni
+        // dei menu (Archivio, Modifica, Vista…), ognuna scende dalla stessa forma.
+        let (bh, fs) = (self.th.bar_h, self.th.fs);
         let name = self.active_app().map_or(crate::lang::tr("Scrivania"), |k| k.name());
-        let w = (bh - 8) + p.text_w_ex(self.th.fs, name, crate::text::Face::Ui, Weight::Bold) + bh / 2 + 26;
-        vec![(Rect::new(8, 2, w, bh - 4), 1)]
+        let open = self.isola || matches!(self.overlay, Overlay::Menu(_));
+        let w = (bh - 8) + p.text_w_ex(fs, name, crate::text::Face::Ui, Weight::Bold) + if open { 18 } else { bh / 2 + 26 };
+        let mut v = vec![(Rect::new(8, 2, w, bh - 4), 1)];
+        if open {
+            let mut x = 8 + w + 6;
+            for (k, (t, _)) in self.app_menus().iter().enumerate().skip(2) {
+                let tw = p.text_w(fs, crate::lang::tr(t)) + 20;
+                v.push((Rect::new(x, 2, tw, bh - 4), k));
+                x += tw;
+            }
+        }
+        v
     }
 
     /// Barra in stile GNOME: (Attività, orologio, pillola di stato).
@@ -3662,16 +3691,20 @@ impl Desk {
     }
 
     fn open_bar_menu(&mut self, k: usize) {
-        // Il nome dell'app: tutti i suoi comandi, coi frequenti e «Cerca un comando», come il ☰.
-        if let (1, Some(i)) = (k, self.top_index()) {
-            return self.hamburger(self.wins[i].id);
+        // Il nome dell'app allunga o richiude l'isola; i comandi tutti insieme restano su Alt (☰).
+        if k == 1 {
+            self.isola = !(self.isola || matches!(self.overlay, Overlay::Menu(_)));
+            self.overlay = Overlay::None;
+            self.scene_ok = false;
+            return;
         }
         let menus = self.app_menus();
         if let Some((_, items)) = menus.get(k) {
             let x = self.measure(|d, p| d.bar_items(p)).into_iter().find(|(_, i)| *i == k).map(|(r, _)| r.x).unwrap_or(0);
             self.menu_items = items.clone();
-            self.menu_at = (x, self.th.bar_h + 2);
+            self.menu_at = (x - 4, self.th.bar_h + 4);
             self.menu_top = 0;
+            self.isola = true;
             self.menu_owner = self.top_index().map(|i| self.wins[i].id);
             self.overlay = Overlay::Menu(k);
             self.scene_ok = false;
@@ -3689,9 +3722,14 @@ impl Desk {
             let bw = if self.battery.is_some() && self.cfg.batt_pct { p.text_w(self.th.fs_small, "100%") } else { 0 };
             let pw = if self.cfg.status_pill { ic * 3 + bw + 36 + if self.focus_mode { ic + 6 } else { 0 } } else { 0 };
             let pill = Rect::new(self.w - 8 - pw, 2, pw, bh - 4);
-            let clock_r = if self.cfg.clock_center { Rect::new((self.w - cw) / 2, 2, cw, bh - 4) } else { Rect::new(pill.x - cw - 4, 2, cw, bh - 4) };
+            let mut clock_r = if self.cfg.clock_center { Rect::new((self.w - cw) / 2, 2, cw, bh - 4) } else { Rect::new(pill.x - cw - 4, 2, cw, bh - 4) };
             let right = if self.cfg.clock_center { pill.x } else { clock_r.x };
             let search = Rect::new(right - bh - 2, 0, bh, bh);
+            // L'isola dell'app allungata spinge l'ora verso destra, accanto allo stato.
+            let isola = self.bar_items(p).iter().map(|(r, _)| r.r()).max().unwrap_or(0);
+            if self.menu_alto() && isola + 20 > clock_r.x {
+                clock_r.x = (search.x - cw - 14).max(isola + 20);
+            }
             let ctl = if self.cfg.status_pill { pill } else { Rect::new(search.x - bh - 2, 0, bh, bh) };
             let left = search.x.min(ctl.x);
             return vec![clock_r, ctl, search, Rect::new(left, 0, 0, 0), Rect::new(left, 0, 0, 0)];
@@ -5437,21 +5475,36 @@ impl Desk {
             p.stroke(r, r.h / 2, 1, th.sep);
         };
         let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
-        for (r, _) in self.bar_items(p) {
-            isola(p, r);
-            if self.overlay == Overlay::Context || hot(&r, self) {
-                p.rrect(r, r.h / 2, th.hover);
+        let items = self.bar_items(p);
+        let open = items.len() > 1;
+        let all = items.iter().fold(items[0].0, |u, (r, _)| u.union(r));
+        isola(p, all.inset_xy(-2, 0));
+        let menus = self.app_menus();
+        for &(r, k) in &items {
+            let on = self.overlay == Overlay::Menu(k);
+            if on {
+                p.rrect(r.inset_xy(2, 3), (r.h - 6) / 2, th.text);
+            } else if hot(&r, self) {
+                p.rrect(r.inset_xy(2, 3), (r.h - 6) / 2, th.hover);
             }
-            let k = r.h - 6;
-            let g = Rect::new(r.x + 4, r.y + 3, k, k);
+            let ty = (bh - th.fs * 5 / 4) / 2;
+            if k > 1 {
+                p.text(r.x + 10, ty, th.fs, crate::lang::tr(menus[k].0), if on { th.window } else { fg });
+                continue;
+            }
+            let g = Rect::new(r.x + 4, r.y + 3, r.h - 6, r.h - 6);
             if let Some(kind) = self.active_app() {
                 draw_app(p, &mut self.icons, kind.icon(), g);
             }
             let name = self.active_app().map_or(crate::lang::tr("Scrivania"), |k| k.name());
             let tw = p.text_w_ex(th.fs, name, crate::text::Face::Ui, Weight::Bold);
-            p.text_b(g.r() + 8, (bh - th.fs * 5 / 4) / 2, th.fs, name, fg);
-            let c = bh / 2 - 2;
-            draw_sym(p, &mut self.icons, Sym::ChevronDown, Rect::new(g.r() + 14 + tw, (bh - c) / 2, c, c), th.text2);
+            p.text_b(g.r() + 8, ty, th.fs, name, fg);
+            if open {
+                p.fill(Rect::new(r.r() + 2, r.y + r.h / 4, 1, r.h / 2), th.sep);
+            } else {
+                let c = bh / 2 - 2;
+                draw_sym(p, &mut self.icons, Sym::ChevronDown, Rect::new(g.r() + 14 + tw, (bh - c) / 2, c, c), th.text2);
+            }
         }
         isola(p, st[0].inset_xy(-6, 0));
         isola(p, st[2].union(&st[1]).inset_xy(-2, 0));
