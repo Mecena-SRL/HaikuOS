@@ -657,6 +657,14 @@ impl Web {
     }
 
     /// Una riga sola: ‹ › ↻ e l'indirizzo nella zona `z` (intestazione o riga propria).
+    /// Tema della barra: sopra il colore del sito quando sta nell'intestazione.
+    fn hth(&self, cx: &Ctx) -> Theme {
+        match self.head_color() {
+            Some(c) if self.bar.head.w > 0 => cx.th.over(c),
+            _ => *cx.th,
+        }
+    }
+
     fn draw_row(&mut self, cx: &mut Ctx, p: &mut Painter, z: Rect, focus: bool) {
         // Riga propria (telefono, titolo classico): ‹ › a sinistra, poi la pillola.
         let lw = self.lead_w();
@@ -666,36 +674,38 @@ impl Web {
 
     /// ‹ › nella zona `r`.
     fn draw_nav(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let th = &self.hth(cx);
         let b = r.w / 2;
         for (k, v) in self.nav().into_iter().take(2).enumerate() {
             let c = Rect::new(r.x + k as i32 * b, r.y + (r.h - b) / 2, b, b);
             self.bar.nav[k] = if v.enabled { c } else { Rect::default() };
-            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { cx.th.text2 } else { fade(cx.th.text3, 110) });
+            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { th.text2 } else { fade(th.text3, 110) });
         }
     }
 
     /// La scheda davanti è la barra: una pillola con l'indirizzo e ↻ in fondo.
     fn draw_pill(&mut self, cx: &mut Ctx, p: &mut Painter, z: Rect, focus: bool) {
+        let th = &self.hth(cx);
         let b = if z.h <= 40 { z.h } else { (z.h - 12).clamp(26, 36) };
         let y = z.y + (z.h - b) / 2;
         let pill = Rect::new(z.x, y, z.w, b);
         let on = self.bar.on;
-        p.rrect(pill, b / 2, if on { cx.th.field } else { cx.th.sel_soft });
+        p.rrect(pill, b / 2, if on { th.field } else { th.sel_soft });
         if on && focus {
-            p.stroke(pill.inset(-1), b / 2 + 1, 2, fade(cx.th.accent, 160));
+            p.stroke(pill.inset(-1), b / 2 + 1, 2, fade(th.accent, 160));
         }
         let rl = Rect::new(pill.r() - b - 2, y, b, b);
         let ok = self.view() == View::Page && !on;
         self.bar.nav[2] = if ok { rl } else { Rect::default() };
         if ok {
-            draw_sym(p, cx.icons, Sym::Rotate, rl.centered(b / 2, b / 2), cx.th.text2);
+            draw_sym(p, cx.icons, Sym::Rotate, rl.centered(b / 2, b / 2), th.text2);
         }
         self.bar.r = Rect::new(pill.x, y, if ok { rl.x - pill.x } else { pill.w }, b);
         self.draw_bar(cx, p, focus);
     }
 
     fn draw_bar(&mut self, cx: &mut Ctx, p: &mut Painter, focus: bool) {
-        let (th, f, on) = (cx.th, self.bar.r, self.bar.on);
+        let (th, f, on) = (&self.hth(cx), self.bar.r, self.bar.on);
         let page = self.view() == View::Page && self.pending.is_none();
         let sec = self.b.tab().current().map_or(Security::Internal, |e| e.security);
         let (sym, col) = match sec {
@@ -1452,6 +1462,10 @@ impl App for Web {
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         self.bar.head = r;
         self.draw_pill(cx, p, r, self.bar.focus);
+    }
+
+    fn head_color(&self) -> Option<u32> {
+        self.b.tab().current().and_then(|e| e.theme).filter(|_| self.view() == View::Page)
     }
 
     fn lead_w(&self) -> i32 {

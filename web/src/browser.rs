@@ -59,6 +59,8 @@ pub struct Entry {
     pub source: String,
     pub css: Vec<String>,
     pub security: Security,
+    /// Colore chiesto dal sito per la cornice (`<meta name="theme-color">`).
+    pub theme: Option<u32>,
     pub scroll: f32,
     /// Immagini decodificate della pagina.
     pub images: ImageCache,
@@ -361,6 +363,7 @@ impl Browser {
             Err(HttpError::Certificate(why)) => Entry {
                 url: url.to_string(),
                 title: String::from("Connessione non sicura"),
+                theme: None,
                 source: alloc::format!(
                     "<title>Connessione non sicura</title><h1>Connessione non sicura</h1><div class=warn><p>Il certificato di <b>{}</b> non è valido ({}).</p><p>La pagina non è stata caricata per proteggere i tuoi dati.</p></div>",
                     escape_html(&url.host_str()),
@@ -382,6 +385,7 @@ impl Browser {
                 Entry {
                     url: url.to_string(),
                     title: String::from("Errore di caricamento"),
+                    theme: None,
                     source: alloc::format!(
                         "<title>Errore di caricamento</title><h1>Impossibile caricare la pagina</h1><p><code>{}</code></p><p>{}</p>{}",
                         escape_html(&url.to_string()),
@@ -493,7 +497,7 @@ impl Browser {
                 }
             }
         }
-        Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), source, css, security, scroll: 0.0, images }
+        Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
     }
 
     fn show_internal(&mut self, url: &str, html: &str, measure: &dyn TextMeasure) {
@@ -501,6 +505,7 @@ impl Browser {
         let e = Entry {
             url: url.to_string(),
             title: doc.title().unwrap_or_default(),
+            theme: doc.theme_color(),
             source: html.to_string(),
             css: alloc::vec![INTERNAL_CSS.to_string()],
             security: Security::Internal,
