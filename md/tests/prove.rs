@@ -209,7 +209,7 @@ fn formule_e_totali() {
     assert_eq!(q.value(e, "margine"), Some(Val::Num(9.0)));
     assert_eq!(q.value(&v.notes[1], "margine"), None, "senza costo non si calcola");
     assert_eq!(q.value(e, "giro"), None, "le formule che si chiamano da sole finiscono");
-    let t: Vec<String> = q.totals(&v, &[0, 1]).iter().map(|t| t.2.show()).collect();
+    let t: Vec<String> = q.totals(&v.notes, &[0, 1]).iter().map(|t| t.2.show()).collect();
     assert_eq!(t, ["40", "6.25", "2", "9", "—"]);
     let bad = View::parse("formula: x = prezzo * / 2\n");
     assert_eq!(bad.value(e, "x"), None);
