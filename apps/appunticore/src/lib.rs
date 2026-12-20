@@ -74,6 +74,10 @@ pub(crate) enum Hit {
     /// Grafo: apre o chiude la vista; nota del grafo.
     Graph,
     GNode(usize),
+    /// Immagine o allegato nella nota (nome del file): la scrivania lo apre.
+    Attach(String),
+    /// File da allegare scelto nell'elenco.
+    Pick(String),
 }
 
 /// Il dito o il tasto si alza (dopo `K_CLICK` e i trascinamenti con `K_SHIFT`).
@@ -165,6 +169,19 @@ pub struct Appunti {
     pub want_crypt: Option<(u8, usize, String)>,
     /// Note cifrate aperte: in chiaro qui, cifrate nel file.
     pub unlocked: Vec<usize>,
+    /// Riquadri dove la scrivania disegna le immagini (coordinate dell'area, nome del file).
+    pub images: Vec<([i32; 4], String)>,
+    /// Per la scrivania: apri questo file; dammi i file da allegare.
+    pub want_open: Option<String>,
+    pub want_files: bool,
+    /// File che si possono allegare (li dà la scrivania): l'elenco è aperto finché c'è.
+    pub pick: Option<Vec<String>>,
+}
+
+/// Il file si mostra come immagine.
+pub fn is_image(name: &str) -> bool {
+    let l = name.to_lowercase();
+    [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"].iter().any(|e| l.ends_with(e))
 }
 
 impl Appunti {
@@ -201,6 +218,10 @@ impl Appunti {
             pw_err: false,
             want_crypt: None,
             unlocked: Vec::new(),
+            images: Vec::new(),
+            want_open: None,
+            want_files: false,
+            pick: None,
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -365,6 +386,21 @@ impl Appunti {
         };
         self.open(i);
         i
+    }
+
+    /// Mette `![[nome]]` in una riga sua sotto il cursore: l'immagine o l'allegato si vede nella nota.
+    pub fn attach(&mut self, name: &str) {
+        if self.cur.is_none() || self.is_board() {
+            return;
+        }
+        let row = self.t.cur.row;
+        let end = self.t.lines[row].chars().count();
+        self.t.go(at(row, end), false);
+        let pre = if self.t.lines[row].trim().is_empty() { "" } else { "\n\n" };
+        for c in format!("{pre}![[{name}]]\n").chars() {
+            self.t.key(if c == '\n' { 13 } else { c as u32 });
+        }
+        self.sync();
     }
 
     /// Aggiunge le note importate (salta i nomi che ci sono già) e apre la prima: quante sono.
@@ -563,6 +599,12 @@ impl Appunti {
         if k & K_MENU != 0 {
             return self.menu(k as u16);
         }
+        if self.pick.is_some() && k & K_CLICK == 0 {
+            if k & 0xFFFF == 27 {
+                self.pick = None;
+            }
+            return true;
+        }
         if k & K_CLICK != 0 {
             return self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0, k & K_ALT != 0);
         }
@@ -699,6 +741,7 @@ impl Appunti {
             8 => self.new_board(),
             9 => return self.press(K_CTRL | 'g' as u32),
             23 => self.want_import = true,
+            27 if self.cur.is_some() && !self.is_board() && self.pw.is_none() => self.want_files = true,
             24 if self.can_lock() => self.pw = Some((1, String::new())),
             25 | 26 if self.cur.is_some_and(|i| self.unlocked.contains(&i)) => self.want_crypt = Some((id as u8 - 23, self.cur.unwrap(), String::new())),
             20..=22 if self.cur.is_some_and(|i| !locked(&self.notes[i].1)) && !self.is_board() => self.export = Some(id as u8 - 20),
@@ -769,6 +812,15 @@ impl Appunti {
         if matches!(h, Hit::BNode(_) | Hit::BHandle(_) | Hit::BBack | Hit::BTool(_) | Hit::BPick(_)) {
             return self.board_hit(&h, x, y);
         }
+        if let Hit::Pick(n) = h {
+            self.pick = None;
+            self.attach(&n);
+            return true;
+        }
+        if let Hit::Attach(n) = h {
+            self.want_open = Some(n);
+            return true;
+        }
         if let Hit::Card(i) = h {
             self.grab = Some(Grab { note: i, at: (x, y), moved: false, from: (x, y) });
             return true;
@@ -830,6 +882,10 @@ impl Appunti {
         let mut s = format!("{} parole · {} min di lettura", words, words.div_ceil(230));
         if open + done > 0 {
             s.push_str(&format!(" · task {} di {}", done, open + done));
+        }
+        let back = self.backlinks().len();
+        if back > 0 {
+            s.push_str(&format!(" · collegata da {back}"));
         }
         s
     }
