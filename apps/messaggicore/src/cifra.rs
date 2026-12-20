@@ -4,6 +4,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use haiku_trama::tunnel::{Out, Tunnel};
 use haiku_trama::{accept, seal_for, safety_number, start, Bundle, Identity, Public, Session};
 
 struct Peer {
@@ -12,6 +13,9 @@ struct Peer {
     s: Session,
     /// Prima chiave effimera: si ripete su ogni messaggio finché l'altro non risponde.
     hello: Option<[u8; 32]>,
+    /// Segreto dell'incontro: da qui la chiave dedicata del tunnel diretto.
+    sk: [u8; 32],
+    tun: Option<Tunnel>,
 }
 
 pub struct Cassaforte {
@@ -83,6 +87,55 @@ impl Cassaforte {
         self.know(Bundle { id: Public { sign: key(&b, 0)?, agree: key(&b, 32)? }, spk: key(&b, 64)?, sig: b.get(96..160)?.try_into().ok()? })
     }
 
+    fn tunnel(&mut self, i: usize) -> &mut Tunnel {
+        let idx = self.fresh()[0] as u32 | (self.n as u32) << 8;
+        let p = &mut self.peers[i];
+        p.tun.get_or_insert_with(|| Tunnel::new(&self.me, &p.id, p.sk, idx))
+    }
+
+    /// Apre il tunnel diretto con `addr` (dentro una finestra): il primo datagramma da mandare.
+    pub fn link_hello(&mut self, addr: &str, unix_s: u64) -> Option<Vec<u8>> {
+        let i = self.at(addr)?;
+        let r = self.fresh();
+        self.tunnel(i).hello(r, unix_s)
+    }
+
+    /// Una busta (già sigillata, `seal`) da mandare per il tunnel diretto: datagrammi pronti, se il
+    /// tunnel c'è; altrimenti resta in coda finché non si apre.
+    pub fn link_send(&mut self, addr: &str, now_ms: u64, sealed_hex: &str) -> Option<Vec<Vec<u8>>> {
+        let i = self.at(addr)?;
+        let blob = unhex(sealed_hex)?;
+        let out = self.tunnel(i).send(now_ms, &blob)?;
+        Some(out.into_iter().filter_map(|o| if let Out::Send(d) = o { Some(d) } else { None }).collect())
+    }
+
+    /// Un datagramma arrivato dal tunnel con `addr`: (datagrammi da rimandare, buste arrivate in esadecimale).
+    pub fn link_in(&mut self, addr: &str, now_ms: u64, dg: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<String>)> {
+        let i = self.at(addr)?;
+        let r = self.fresh();
+        let (mut sends, mut blobs) = (Vec::new(), Vec::new());
+        for o in self.tunnel(i).on_datagram(r, now_ms, dg) {
+            match o {
+                Out::Send(d) => sends.push(d),
+                Out::Deliver(b) => blobs.push(hex(&b)),
+            }
+        }
+        Some((sends, blobs))
+    }
+
+    /// Come `link_in`, ma da un indirizzo che non si sa di chi sia: lo riconosce chi ha la chiave.
+    pub fn link_in_any(&mut self, now_ms: u64, dg: &[u8]) -> Option<(String, Vec<Vec<u8>>, Vec<String>)> {
+        for k in 0..self.peers.len() {
+            let addr = self.peers[k].addr.clone();
+            if let Some((s, b)) = self.link_in(&addr, now_ms, dg) {
+                if !s.is_empty() || !b.is_empty() {
+                    return Some((addr, s, b));
+                }
+            }
+        }
+        None
+    }
+
     /// Dimentica una persona (richiesta rifiutata).
     pub fn forget(&mut self, addr: &str) {
         self.peers.retain(|p| p.addr != addr);
@@ -105,7 +158,7 @@ impl Cassaforte {
             o += &format!("B {}\n", hex(&[b.id.sign.as_slice(), &b.id.agree, &b.spk, &b.sig].concat()));
         }
         for p in &self.peers {
-            o += &format!("P {} {} {} {}\n", hex(&[p.id.sign, p.id.agree].concat()), p.hello.map_or(String::from("-"), |h| hex(&h)), hex(&p.s.to_bytes()), p.addr);
+            o += &format!("P {} {} {} {} {}\n", hex(&[p.id.sign, p.id.agree].concat()), p.hello.map_or(String::from("-"), |h| hex(&h)), hex(&p.s.to_bytes()), p.addr, hex(&p.sk));
         }
         o
     }
@@ -124,11 +177,11 @@ impl Cassaforte {
                     let b = unhex(b)?;
                     c.know(Bundle { id: Public { sign: key(&b, 0)?, agree: key(&b, 32)? }, spk: key(&b, 64)?, sig: b.get(96..160)?.try_into().ok()? });
                 }
-                (["P", id, hello, s, addr], Some(c)) => {
+                (["P", id, hello, s, addr, sk], Some(c)) => {
                     let id = unhex(id)?;
                     let id = Public { sign: key(&id, 0)?, agree: key(&id, 32)? };
                     let hello = if *hello == "-" { None } else { Some(key(&unhex(hello)?, 0)?) };
-                    c.peers.push(Peer { addr: (*addr).into(), id, s: Session::from_bytes(&unhex(s)?)?, hello });
+                    c.peers.push(Peer { addr: (*addr).into(), id, s: Session::from_bytes(&unhex(s)?)?, hello, sk: key(&unhex(sk)?, 0)?, tun: None });
                 }
                 _ => {}
             }
@@ -160,7 +213,7 @@ impl Cassaforte {
             let (eph, fresh) = (self.fresh(), self.fresh());
             let (sk, eph_pub) = start(&self.me, &eph, &b).ok()?;
             let s = Session::alice(sk, b.spk, fresh).ok()?;
-            self.peers.push(Peer { addr: addr.into(), id: b.id, s, hello: Some(eph_pub) });
+            self.peers.push(Peer { addr: addr.into(), id: b.id, s, hello: Some(eph_pub), sk, tun: None });
         }
         let i = self.at(addr)?;
         let ad = self.ad(&self.peers[i].id);
@@ -195,7 +248,7 @@ impl Cassaforte {
             let addr = hex(&id.address());
             if self.at(&addr).is_none() {
                 let sk = accept(&self.me, &self.spk, &id, &body.0).ok()?;
-                self.peers.push(Peer { addr, id, s: Session::bob(sk, self.spk), hello: None });
+                self.peers.push(Peer { addr, id, s: Session::bob(sk, self.spk), hello: None, sk, tun: None });
             }
             let i = self.at(&hex(&id.address()))?;
             let ad = self.ad(&id);

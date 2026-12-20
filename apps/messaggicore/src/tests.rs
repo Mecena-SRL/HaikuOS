@@ -312,3 +312,35 @@ fn richiesta_si_disegna_e_si_tocca() {
     b.key(K_CLICK | (r[0] as u32 + 5) << 12 | (r[1] as u32 + 5));
     assert_eq!((b.chats.len(), b.requests.len(), b.req_open), (1, 0, false));
 }
+
+#[test]
+fn trama_diretta_dopo_il_primo_incontro() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    assert!(a.accept_invite(&b.invite().unwrap(), "Bob"));
+    let ba = a.vault.as_ref().unwrap().address();
+    let bb = b.vault.as_ref().unwrap().address();
+    // Il primo messaggio passa dal relay (qui consegnato a mano), Bob accetta.
+    let w = say(&mut a, "primo");
+    assert!(b.receive_wire(&w));
+    b.accept();
+    // Poi, dentro la finestra, Alice apre il tunnel e Bob risponde: niente relay.
+    let hello = a.link_hello(&bb, 1_700_000_000).unwrap();
+    let mut to_a = Vec::new();
+    let mut to_b = vec![hello];
+    for _ in 0..4 {
+        for d in core::mem::take(&mut to_b) {
+            to_a.extend(b.link_in(10, &d));
+        }
+        for d in core::mem::take(&mut to_a) {
+            to_b.extend(a.link_in(10, &d));
+        }
+    }
+    b.go(&ba);
+    let w2 = say(&mut b, "secondo, diretto");
+    let d = b.link_send(&ba, 10, &w2);
+    assert_eq!(d.len(), 1);
+    assert!(a.link_in(10, &d[0]).is_empty());
+    assert_eq!(a.chats[0].msgs.last().unwrap().text, "secondo, diretto");
+    // Un datagramma qualunque non fa niente.
+    assert!(a.link_in(10, &[1, 2, 3]).is_empty());
+}
