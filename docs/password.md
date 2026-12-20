@@ -83,8 +83,8 @@ sempre con la parola). Di sera il cassetto aperto si accende di ciano come in tu
 1. **Il controllo sulle trapelate**: solo lista locale (niente esce, ~1 GB su PC, niente su GBA) o anche la
    domanda k-anonimità (5 caratteri escono, più aggiornato)? Io: lista locale sui PC, domanda via Fantasma
    sui telefoni.
-2. **Sblocco**: basta la casa aperta (comodo, come Apple) o chiedere sempre la password prima di mostrare
-   o riempire (più sicuro)? Io: casa aperta per riempire, Conferma per vedere o copiare.
+2. **Sblocco** — **deciso da Ivan (20/12/2026)**: con la casa aperta riempie da sola; per vedere o copiare
+   una password serve Conferma.
 3. **Nome**: «Password» (chiaro) o «Chiavi»? Io: **Password**.
 
 ## 7. Stato del programma (20/12/2026)
