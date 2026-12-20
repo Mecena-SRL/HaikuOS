@@ -256,3 +256,42 @@ fn relay_serve_put_e_get_firmato() {
     bad[70] ^= 1;
     assert!(r.serve(1, 101, &bad).is_empty());
 }
+
+#[test]
+fn fantasma_tre_salti() {
+    use haiku_trama::fantasma::{peel, wrap, Hop, Peeled};
+    let ids: Vec<Identity> = (10..13u8).map(|i| Identity::new([i; 32])).collect();
+    let hops: Vec<Hop> = ids.iter().enumerate().map(|(i, id)| Hop { agree: id.public().agree, next: ([10, 0, 0, i as u8 + 1], 4650) }).collect();
+    let seeds = [[21u8; 32], [22; 32], [23; 32]];
+    let blob = wrap(&hops, &seeds, b"busta per Bob").unwrap();
+    // Un salto sbagliato non apre.
+    assert!(peel(&ids[1], &blob).is_err());
+    let Peeled::Forward { next, blob: b1 } = peel(&ids[0], &blob).unwrap() else { panic!() };
+    assert_eq!(next, ([10, 0, 0, 1], 4650));
+    let Peeled::Forward { next, blob: b2 } = peel(&ids[1], &b1).unwrap() else { panic!() };
+    assert_eq!(next, ([10, 0, 0, 2], 4650));
+    let Peeled::Deliver(d) = peel(&ids[2], &b2).unwrap() else { panic!() };
+    assert_eq!(d, b"busta per Bob");
+    // Il secondo salto non vede il contenuto né riconosce il primo strato.
+    assert!(!b1.windows(5).any(|w| w == b"busta"));
+}
+
+#[test]
+fn registro_di_trasparenza() {
+    use haiku_trama::merkle::{leaf, verify, Log};
+    let mut log = Log::default();
+    for i in 0..11u8 {
+        log.append(&[i; 5]);
+    }
+    let old = log.root_at(7).unwrap();
+    log.append(b"nuova chiave");
+    assert_eq!(log.root_at(7).unwrap(), old, "il passato non cambia");
+    assert_ne!(log.root(), old);
+    for i in 0..log.len() {
+        let l = leaf(&if i == 11 { b"nuova chiave".to_vec() } else { vec![i as u8; 5] });
+        let p = log.proof(i).unwrap();
+        assert!(verify(&l, i, log.len(), &p, &log.root()), "foglia {i}");
+        assert!(!verify(&leaf(b"falsa"), i, log.len(), &p, &log.root()));
+    }
+    assert!(!verify(&leaf(&[0; 5]), 1, log.len(), &log.proof(0).unwrap(), &log.root()));
+}

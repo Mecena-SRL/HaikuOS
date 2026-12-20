@@ -163,3 +163,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - browser JS classi+Promise+async: web/src/js/promise.rs
 - browser JS regex/Map/Set/Date: web/src/js/{regex,extras}.rs
 - browser desk: cookie/HSTS/cache accesi, menu Protezione con script e cookie
+- PR fantasma-registro: `trama::fantasma` (cipolla a 3 salti `wrap`/`peel`), `trama::merkle` (registro di trasparenza: radice, prova, `Log::root_at`), `trama/examples/relay.rs` (relay UDP), pannello «Messaggi» nelle Impostazioni (`Pane::Messages`, ids 200-205, `messaggi_dati::{sync,request_sync}`); prove `fantasma_tre_salti`, `registro_di_trasparenza`.

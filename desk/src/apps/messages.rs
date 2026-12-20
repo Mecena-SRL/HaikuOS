@@ -233,6 +233,12 @@ impl App for Messages {
         }
         let now_s = cx.now_min as u64 * 60 + cx.time.sec as u64;
         let mut changed = self.c.tick(cx.now_min);
+        crate::messaggi_dati::publish_sync(self.c.sync_min);
+        if let Some(m) = crate::messaggi_dati::take_sync_req() {
+            self.c.sync_min = haiku_messaggi::finestre_clamp(m);
+            crate::messaggi_dati::publish_sync(self.c.sync_min);
+            changed = true;
+        }
         self.net(now_s);
         if let Some(v) = &self.c.vault {
             crate::messaggi_dati::set_mailbox(v.mailbox());
