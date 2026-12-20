@@ -349,6 +349,11 @@ pub struct Desk {
     clip: String,
     /// Vassoio (Super+V): le ultime 8 cose copiate, la più recente prima.
     tray: Vec<String>,
+    /// Carta quieta: avvisi «del resto» trattenuti fino al prossimo appuntamento (9, 16, 19), l'ora
+    /// dell'ultimo appuntamento consegnato, e le raffiche per app (app, inizio, quanti).
+    held: u32,
+    appt: u32,
+    burst: Vec<(AppKind, u32, u8)>,
     /// Lente (Super+più/meno): ingrandimento dello schermo in quarti (4 = spenta), segue il puntatore.
     pub lente: i32,
     /// Promemoria delle app (`Ctx::memo`), per persona: righe `memo` dei tavoli.
@@ -530,6 +535,9 @@ impl Desk {
             reqs: Vec::new(),
             clip: String::new(),
             tray: Vec::new(),
+            held: 0,
+            appt: 0,
+            burst: Vec::new(),
             lente: 4,
             memo: String::new(),
             alarms: Vec::new(),
@@ -890,6 +898,11 @@ impl Desk {
             self.mru.retain(|&x| x != id);
             self.scene_ok = false;
         }
+    }
+
+    /// Titoli dei biglietti visibili, per le prove.
+    pub fn toast_titles(&self) -> Vec<String> {
+        self.toasts.iter().map(|t| t.0.title.clone()).collect()
     }
 
     /// Le ultime cose copiate, la più recente prima.
@@ -1264,13 +1277,46 @@ impl Desk {
         }
     }
 
+    /// Appuntamento della carta quieta: alle 9, alle 16 e alle 19 (fuori da Silenzio e dalle ore
+    /// quiete) un biglietto solo dice quanti avvisi aspettano; restano tutti in Avvisi (Super+N).
+    fn deliver_held(&mut self) {
+        let h = self.time.hour as u32;
+        let at = self.time.day as u32 * 24 + h;
+        if self.held == 0 || !matches!(h, 9 | 16 | 19) || self.appt == at || self.focus_mode || self.cfg.quiet_at(h) {
+            return;
+        }
+        self.appt = at;
+        let t = alloc::format!("{} {}", self.held, if self.held == 1 { crate::lang::tr("avviso in attesa") } else { crate::lang::tr("avvisi in attesa") });
+        self.held = 0;
+        self.toasts.push((Notif { app: AppKind::Settings, title: t, body: crate::lang::tr("Avvisi e calendario · Super N").into(), at: self.now }, self.now));
+        self.scene_ok = false;
+    }
+
     pub fn notify(&mut self, app: AppKind, title: &str, body: &str) {
         // Lo stesso avviso di fila (un disco che non risponde a ogni salvataggio) si mostra una volta.
         if self.notifs.first().is_some_and(|o| o.app == app && o.title == title && o.body == body) {
             return;
         }
         let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
-        if !self.focus_mode && !self.cfg.quiet_at(self.time.hour as u32) {
+        // Carta quieta (docs/carta-e-luce.md §4): le persone e le risposte ai gesti (File,
+        // Impostazioni) subito con un biglietto; il resto aspetta l'appuntamento. Una raffica (3 in un
+        // minuto) fa tacere la fonte per 2 minuti. Silenzio trattiene e non cancella mai.
+        let subito = matches!(app, AppKind::Messages | AppKind::Mail | AppKind::Phone | AppKind::Calendar | AppKind::Files | AppKind::Settings);
+        let now = self.now;
+        self.burst.retain(|b| now.wrapping_sub(b.1) < if b.2 >= 3 { 180_000 } else { 60_000 });
+        let raffica = match self.burst.iter_mut().find(|b| b.0 == app) {
+            Some(b) => {
+                b.2 = b.2.saturating_add(1);
+                b.2 > 3
+            }
+            None => {
+                self.burst.push((app, now, 1));
+                false
+            }
+        };
+        if self.focus_mode || self.cfg.quiet_at(self.time.hour as u32) || !subito {
+            self.held += 1;
+        } else if !raffica {
             self.toasts.push((n.clone(), self.now));
         }
         self.notifs.insert(0, n);
@@ -1290,6 +1336,9 @@ impl Desk {
         }
         self.overlay = if self.overlay == o { Overlay::None } else { o };
         self.overlay_t0 = self.now;
+        if self.overlay == Overlay::Notifications {
+            self.held = 0; // visti: l'appuntamento non ha più niente da dire
+        }
         if matches!(self.overlay, Overlay::Spotlight | Overlay::Launchpad | Overlay::Launcher | Overlay::Mission) {
             self.query.set("");
             self.search_sel = 0;
@@ -1679,9 +1728,10 @@ impl Desk {
         self.bounce.retain(|b| now.wrapping_sub(b.1) < 1500);
         busy |= !self.bounce.is_empty();
         let before = self.toasts.len();
-        self.toasts.retain(|t| now.wrapping_sub(t.1) < 4500);
+        self.deliver_held();
+        self.toasts.retain(|t| now.wrapping_sub(t.1) < 9000);
         // Fino a un secondo: anche con fotogrammi lenti uno intero cade a scivolata finita.
-        busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 1000 || now.wrapping_sub(t.1) > 4100);
+        busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 1000 || now.wrapping_sub(t.1) > 8600);
         if matches!(self.overlay, Overlay::Launcher | Overlay::Launchpad | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
             busy = true;
         }
@@ -6095,7 +6145,7 @@ impl Desk {
         let Some(r) = self.toast_rect() else { return };
         let (n, t0) = self.toasts.last().cloned().unwrap();
         let age = self.now.wrapping_sub(t0) as i32;
-        let slide = if age < 300 { ease(age * 1024 / 300, self.cfg.spring) } else if age > 4100 { 1024 - (age - 4100) * 1024 / 400 } else { 1024 };
+        let slide = if age < 300 { ease(age * 1024 / 300, self.cfg.spring) } else if age > 8600 { 1024 - (age - 8600) * 1024 / 400 } else { 1024 };
         let r = r.offset((1024 - slide.clamp(0, 1024)) * (r.w + 20) / 1024, 0);
         self.panel(p, r, 14);
         draw_app(p, &mut self.icons, n.app.icon(), Rect::new(r.x + 10, r.y + 12, 40, 40));

@@ -2732,3 +2732,26 @@ fn drop_a_desktop_file_on_an_app() {
     d.settle();
     assert!(d.wins.iter().any(|w| w.app.kind() == AppKind::Editor && w.app.title(&d.fs) == "Benvenuto.txt"));
 }
+
+#[test]
+fn quiet_paper_notifications() {
+    use haiku_desk::Time;
+    let mut d = desk(1280, 800);
+    d.set_time(Time { year: 2026, month: 12, day: 1, hour: 10, min: 0, sec: 0 });
+    // Le persone subito; il resto aspetta l'appuntamento delle 16, con un biglietto solo.
+    d.notify(AppKind::Messages, "Giulia", "Ci vediamo alle otto?");
+    d.notify(AppKind::Music, "In riproduzione", "Neve sul lago");
+    d.notify(AppKind::Browser, "Scaricato", "manuale.pdf");
+    assert_eq!(d.toast_titles(), ["Giulia"]);
+    assert_eq!(d.notifs.len(), 3, "tutti in Avvisi");
+    d.tick(20_000);
+    assert!(d.toast_titles().is_empty(), "il biglietto resta 9 s");
+    d.set_time(Time { year: 2026, month: 12, day: 1, hour: 16, min: 0, sec: 0 });
+    d.tick(20_100);
+    assert_eq!(d.toast_titles(), ["2 avvisi in attesa"]);
+    // Raffica: dal quarto in un minuto la fonte tace.
+    for k in 0..5 {
+        d.notify(AppKind::Mail, "Posta", &format!("messaggio {k}"));
+    }
+    assert_eq!(d.toast_titles().iter().filter(|t| *t == "Posta").count(), 3);
+}
