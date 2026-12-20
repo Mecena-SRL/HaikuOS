@@ -419,6 +419,20 @@ fn photos_like_gnome() {
     }
     draw(&mut d);
     assert_eq!(ph(&mut d).photos(&d.fs).len(), 1, "Panorama Alpi");
+    // Le note di File › Informazioni (luoghi, persone) si cercano come le parole del nome.
+    let pa = ph(&mut d).photos(&d.fs)[0];
+    d.fs.node_mut(pa).note = "Zia Carla a Portofino".into();
+    d.key(Key::Esc, Mods::NONE);
+    for c in "portofino".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    draw(&mut d);
+    assert_eq!(ph(&mut d).photos(&d.fs), vec![pa]);
+    d.key(Key::Esc, Mods::NONE);
+    for c in "pano".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    draw(&mut d);
     d.key(Key::Esc, Mods::NONE);
     assert!(ph(&mut d).query.is_empty());
     // Il piccolo editor ricorda i ritocchi della foto e «Ripristina» li toglie.
@@ -481,6 +495,26 @@ fn photos_like_gnome() {
     draw(&mut d);
     assert_eq!(ph(&mut d).photos(&d.fs).len(), n - 1);
     assert!(!ph(&mut d).photos(&d.fs).contains(&a2));
+    // Nascoste si apre solo con la password della persona.
+    assert!(d.set_password_with(Some("segreta"), 1));
+    d.key(Key::Char('2'), alt);
+    draw(&mut d);
+    for _ in 0..6 {
+        d.key(Key::Right, Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_ne!(ph(&mut d).src, Source::Hidden, "chiusa: chiede la password");
+    d.type_text("sbagliata");
+    d.key(Key::Enter, Mods::NONE);
+    assert_ne!(ph(&mut d).src, Source::Hidden, "password errata");
+    d.type_text("segreta");
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(ph(&mut d).src, Source::Hidden);
+    assert_eq!(ph(&mut d).photos(&d.fs), vec![a2]);
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('1'), alt);
     let keep = ph(&mut d).keep().expect("nascoste ricordate");
     assert!(keep.contains("h;") && keep.contains("r;"), "ritocchi e nascoste: {keep}");
     use haiku_desk::app::App as _;

@@ -1,6 +1,6 @@
 //! Catalogo automatico di Foto (come «Tipi di contenuto» di Apple Foto): le foto si mettono da sole in
 //! Raccolte (Schermate, Video, Panorami, Verticali, Quadrate, Recenti), la ricerca capisce nome, mese,
-//! anno e raccolta, e «Proprietà» mostra tutti i dati del file. Solo regole sui dati già noti: niente
+//! anno, raccolta e nota (luoghi e persone si scrivono come nota in File › Informazioni), e «Proprietà» mostra tutti i dati del file. Solo regole sui dati già noti: niente
 //! pixel da decodificare, quindi va bene anche sulle macchine deboli.
 use crate::app::aspect;
 use crate::fs::{date_of, human_size, lower, Fs, Id, Kind, MONTHS_LONG};
@@ -81,8 +81,9 @@ pub fn matches(fs: &Fs, id: Id, q: &str, now: u32) -> bool {
     let (name, (_, m, y, _, _)) = (lower(&n.name), date_of(n.mtime));
     let (month, year) = (lower(MONTHS_LONG[m as usize]), format!("{}", y));
     let cats = cats_of(fs, id, now);
+    let note = lower(&n.note);
     lower(q).split_whitespace().all(|t| {
-        name.contains(t) || month.starts_with(t) || year == t || (n.fav && t.len() >= 4 && ("preferit".starts_with(t) || t.starts_with("preferit"))) || cats.iter().any(|c| lower(c.name()).starts_with(t))
+        name.contains(t) || note.contains(t) || month.starts_with(t) || year == t || (n.fav && t.len() >= 4 && ("preferit".starts_with(t) || t.starts_with("preferit"))) || cats.iter().any(|c| lower(c.name()).starts_with(t))
     })
 }
 
@@ -134,6 +135,9 @@ pub fn details(fs: &Fs, id: Id, now: u32) -> Vec<(&'static str, String)> {
     }
     if n.fav {
         v.push(("Preferita", "Sì".into()));
+    }
+    if !n.note.is_empty() {
+        v.push(("Nota", n.note.clone()));
     }
     if n.rating > 0 {
         v.push(("Valutazione", format!("{} su 5 (tasti 0-5)", n.rating)));
