@@ -197,8 +197,8 @@ impl Desk {
         }
         let more = if n > 6 { format!("+{}", n - 6) } else { String::new() };
         let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
-        let (ts, gk) = (th.fs * 110 / 100, hh / 2);
-        let lead = |k: usize| if k == 0 { hh * 3 / 4 } else { 10 };
+        let (ts, gk) = (th.fs * 110 / 100, hh * 6 / 10);
+        let lead = |k: usize| if k == 0 { 14 } else { 10 };
         let fixed: i32 = (0..tabs.len()).map(|k| lead(k) + gk + 22).sum::<i32>() + chip;
         let room = (end - f.x - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
         let per = if tabs.len() == 1 { room.min(f.w * 45 / 100) } else { room / tabs.len() as i32 };
@@ -208,7 +208,7 @@ impl Desk {
             let title = self.wins[t].app.title(&self.fs);
             let tw = p.text_w_ex(ts, &title, Face::Ui, Weight::Bold).min(per);
             let r = Rect::new(x, f.y, lead(k) + gk + 22 + tw, hh);
-            let g = Rect::new(x + lead(k), f.y + hh / 4, gk, gk);
+            let g = Rect::new(x + lead(k), f.y + (hh - gk) / 2, gk, gk);
             if t == i {
                 if focus {
                     // La linguetta di carta del foglio davanti.
@@ -255,7 +255,7 @@ impl Desk {
         // Zona libera, al centro del foglio se c'è posto.
         let zone = Rect::new(x + 8, f.y, end - x - 8, hh);
         self.wins[i].zone = Rect::default();
-        let short = sum(&full) > zone.w + gap;
+        let short = verbs.iter().any(|v| v.sym.is_some());
         let w = if short { &icon[..] } else { &full[..] };
         let mut k = w.len();
         while k > 0 && sum(&w[..k]) > zone.w + gap {
@@ -265,6 +265,9 @@ impl Desk {
         let total = sum(w) - gap;
         let mut vx = (f.x + (f.w - total) / 2).min(zone.r() - total).max(zone.x);
         let mut tip = None;
+        if total > 0 {
+            p.rrect(Rect::new(vx - 6, zone.y + (hh - b) / 2 - 3, total + 12, b + 6), (b + 6) / 2, mix(th.toolbar, th.text, 9));
+        }
         for ((v, &vw), &fw) in verbs.iter().zip(w).zip(&full) {
             let r = Rect::new(vx, zone.y + (hh - b) / 2, vw, b);
             vx += vw + gap;

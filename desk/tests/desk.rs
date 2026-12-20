@@ -1900,8 +1900,10 @@ fn intestazione_sigillo_angolo_piegato_e_annulla() {
     d.event(Event::Button { left: false, right: false, middle: false });
     assert_eq!((d.window_ids(), d.overlay), (vec![a], Overlay::Context));
     d.key(Key::Esc, Mods::NONE);
-    // L'angolo piegato in alto a sinistra posa il foglio sull'Orizzonte.
+    // Non c'è più l'angolo piegato: «Riduci» del menu della finestra posa il foglio sull'Orizzonte.
     d.click(f.x + 8, f.y + 8);
+    assert!(d.active_app().is_some(), "l'angolo non fa più nulla");
+    d.minimize(a);
     d.settle();
     assert!(d.active_app().is_none() && d.horizon_tab(a).is_some(), "foglio posato");
     // Le app a finestra unica non si raddoppiano riaprendo.
@@ -2111,10 +2113,10 @@ fn la_zona_libera_porta_i_verbi_dell_app_nell_intestazione() {
     let head = d.head_view(id);
     let names: Vec<&str> = head.iter().map(|h| h.1.as_str()).collect();
     assert_eq!(names, ["glifo", "Ruota a sinistra", "Zoom indietro", "Zoom avanti"]);
-    // Al centro dell'intestazione, con la parola.
+    // Al centro dell'intestazione, solo segni in una capsula (Ivan 20/12: niente testo).
     let (f, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
     let z = head[3].0;
-    assert!(z.y > f.y && z.b() < f.y + hh && z.w > z.h * 2 && (head[1].0.x + z.r()) / 2 - f.cx() < 20);
+    assert!(z.y > f.y && z.b() < f.y + hh && z.w == z.h && (head[1].0.x + z.r()) / 2 - f.cx() < 20);
     // Un clic fa come la voce del ☰ (eco col tasto); lo zoom si legge nella riga in fondo.
     d.click(z.cx(), z.cy());
     render(&mut d);
