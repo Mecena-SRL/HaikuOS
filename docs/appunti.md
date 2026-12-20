@@ -202,4 +202,10 @@ nota (miniatura dal sistema, la si cerca per nome nella cartella di casa) con il
 Scaricati e Documenti e mette la riga sotto il cursore. In una vista a tabella con `group` le righe si
 trascinano da un gruppo all'altro come le carte. La riga in fondo dice da quante note è collegata la nota.
 
+**Modelli e tante note (20/12/2026)**: ☰ «Nuova nota da modello…»: Riunione, Progetto, Libro, Settimana,
+più ogni nota della cartella `Modelli` (come Obsidian); `{{data}}`, `{{giorno}}` (1 dicembre 2026) e
+`{{titolo}}` si riempiono. La raccolta tiene pronti per ogni nota collegamenti, etichette, task aperti e testo
+in minuscolo, con un indice dei nomi rifatto solo quando cambiano collegamenti o alias: con 5000 note un
+fotogramma passa da 230 a 7 ms e una ricerca costa 1,5 ms (sul PC di prova).
+
 Prossimi: Trama (note condivise); il Gestionale come app a parte.
