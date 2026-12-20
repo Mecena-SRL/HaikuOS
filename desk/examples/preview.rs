@@ -517,6 +517,10 @@ fn main() {
         c.c.open(i);
         c.c.t.go(haiku_appunti::at(7, 30), false);
         shot(&mut d, &dir, "appunti_viva");
+        c.c.t.go(haiku_appunti::at(0, 0), false);
+        c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | (-12i8 as u8 as u32));
+        shot(&mut d, &dir, "appunti_immagini");
+        c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | 12);
         c.c.key(haiku_appunti::K_CTRL | 'd' as u32);
         type_in(&mut d, "Oggi ho provato [[Benvenuto in Appunti]] #diario");
         d.key(Key::Enter, Mods::NONE);

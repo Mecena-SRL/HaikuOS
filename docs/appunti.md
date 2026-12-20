@@ -196,4 +196,10 @@ nota chiede la password al posto del testo (nell'elenco si legge «Cifrata»); g
 ogni salvataggio la ricifra. «Chiudi a chiave» la richiude, «Togli la cifratura» la rimette in chiaro. Le
 note cifrate non si esportano finché sono chiuse. La password non si recupera: lo dice il campo stesso.
 
+**Immagini, allegati e tabelle (20/12/2026)**: `![[foto.jpg]]` da solo su una riga mostra l'immagine nella
+nota (miniatura dal sistema, la si cerca per nome nella cartella di casa) con il nome sotto; un altro file
+(`![[manuale.pdf]]`) diventa un biglietto con il tipo e «Apri». ☰ «Allega un file…» sceglie tra Immagini,
+Scaricati e Documenti e mette la riga sotto il cursore. In una vista a tabella con `group` le righe si
+trascinano da un gruppo all'altro come le carte. La riga in fondo dice da quante note è collegata la nota.
+
 Prossimi: Trama (note condivise); il Gestionale come app a parte.
