@@ -172,5 +172,41 @@ fn tunnel_diretto_senza_server() {
     let mut tc = Tunnel::new(&b, &a.public(), s(1), 3);
     let hello = Tunnel::new(&a, &b.public(), psk, 9).hello(s(3), 5).unwrap();
     assert!(tc.on_datagram(s(4), 10, &hello).iter().all(|o| matches!(o, Out::Deliver(_)) == false) && !tc.established(10));
-    assert!(ta.send(0, &[0; 2000]).is_none());
+    assert!(ta.send(0, &[0; 20_000]).is_none());
+    // Una busta grande si spezza in pezzi e si ricompone.
+    let big: Vec<u8> = (0..3500u32).map(|i| (i * 7) as u8).collect();
+    let sends = ta.send(20, &big).unwrap();
+    assert_eq!(sends.len(), 4);
+    let mut got = Vec::new();
+    for o in sends {
+        if let Out::Send(d) = o {
+            for r in tb.on_datagram(s(8), 21, &d) {
+                if let Out::Deliver(x) = r { got.push(x) }
+            }
+        }
+    }
+    assert_eq!(got, vec![big]);
+}
+
+#[test]
+fn busta_ibrida_post_quantum() {
+    use haiku_trama::pq::*;
+    let bob = Identity::new(s(2));
+    let ek = bob.pq_public();
+    assert_eq!(ek.len(), EK_LEN);
+    let blob = seal_pq(&bob.public().agree, &ek, &s(9), &s(10), b"segreto quantistico").unwrap();
+    assert_eq!(blob[0], 2);
+    assert!(blob.len() > CT_LEN + 33);
+    assert_eq!(bob.open_sealed(&blob).unwrap(), b"segreto quantistico");
+    assert!(Identity::new(s(3)).open_sealed(&blob).is_err());
+    let mut bad = blob.clone();
+    bad[40] ^= 1; // dentro il testo cifrato ML-KEM
+    assert!(bob.open_sealed(&bad).is_err());
+    let mut bad = blob.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(bob.open_sealed(&bad).is_err());
+    // Anche la busta vecchia (solo X25519) si apre ancora.
+    let old = seal_for(&bob.public().agree, &s(9), b"classica").unwrap();
+    assert_eq!(old[0], 1);
+    assert_eq!(bob.open_sealed(&old).unwrap(), b"classica");
 }
