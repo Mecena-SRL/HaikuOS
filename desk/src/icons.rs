@@ -194,15 +194,20 @@ pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     p.mask_dev(m, x, y, c);
 }
 
-/// Quadrato arrotondato di base con gradiente e lieve bordo luminoso.
-fn plate(p: &mut Painter, n: i32, c0: u32, c1: u32) -> Rect {
+/// Tessera (manuale di design, 2ª ed.): quadrato pieno del pigmento della famiglia, angoli 26%, nessun
+/// gradiente né bordo; solo un'ombra morbida. Il segno sopra è bianco.
+fn plate(p: &mut Painter, n: i32, pig: u32) -> Rect {
     let m = n * 8 / 100;
     let r = Rect::new(m, m, n - 2 * m, n - 2 * m);
-    p.shadow(r, r.w * 23 / 100, (n / 24).max(1), n / 48, rgba(0, 70));
-    p.rrect_grad(r, r.w * 23 / 100, rgb(c0), rgb(c1));
-    p.stroke(r, r.w * 23 / 100, 1, rgba(0xFFFFFF, 50));
+    p.shadow(r, r.w * 26 / 100, (n / 28).max(1), n / 56, rgba(0, 55));
+    p.rrect(r, r.w * 26 / 100, rgb(pig));
     r
 }
+const SABBIA: u32 = 0xC97C14;
+const LAGO: u32 = 0x2B6FD8;
+const SALVIA: u32 = 0x208F5A;
+const GLICINE: u32 = 0x7653D6;
+const ARDESIA: u32 = 0x5A6A80;
 
 /// Tracciato in coordinate 0..100 dentro `r`.
 fn shape(p: &mut Painter, r: Rect, segs: &[Seg], c: Color) {
@@ -255,21 +260,21 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 draw_logo(&mut p, r, true);
             }
             AppIcon::Files => {
-                let r = plate(&mut p, n, 0x6CC4FF, 0x1F6FE5);
-                rr(&mut p, r, 18, 26, 30, 14, 4, rgba(0xD8EEFF, 255));
-                rr(&mut p, r, 18, 32, 64, 44, 6, rgb(0xEAF6FF));
+                let r = plate(&mut p, n, SABBIA);
+                rr(&mut p, r, 18, 26, 30, 14, 4, rgba(0xFFFFFF, 200));
+                rr(&mut p, r, 18, 32, 64, 44, 6, rgba(0xFFFFFF, 220));
                 rr(&mut p, r, 18, 40, 64, 36, 6, white);
-                ln(&mut p, r, 30, 58, 70, 58, 4, rgba(0x1F6FE5, 120));
+                ln(&mut p, r, 30, 58, 70, 58, 4, rgba(SABBIA, 150));
             }
             AppIcon::Photos => {
-                let r = plate(&mut p, n, 0xFFB25B, 0xF0457A);
+                let r = plate(&mut p, n, GLICINE);
                 rr(&mut p, r, 20, 24, 60, 52, 6, white);
-                rr(&mut p, r, 25, 29, 50, 36, 3, rgb(0x7CC6F2));
-                shape(&mut p, r, &[Seg::M(25.0, 65.0), Seg::L(42.0, 42.0), Seg::L(52.0, 54.0), Seg::L(60.0, 46.0), Seg::L(75.0, 65.0), Seg::Z], rgb(0x2F8F5B));
+                rr(&mut p, r, 25, 29, 50, 36, 3, rgb(0xE6DEFA));
+                shape(&mut p, r, &[Seg::M(25.0, 65.0), Seg::L(42.0, 42.0), Seg::L(52.0, 54.0), Seg::L(60.0, 46.0), Seg::L(75.0, 65.0), Seg::Z], rgb(GLICINE));
                 circ(&mut p, r, 64, 37, 5, rgb(0xFFD23F));
             }
             AppIcon::Music => {
-                let r = plate(&mut p, n, 0xFF6482, 0xD9234F);
+                let r = plate(&mut p, n, GLICINE);
                 circ(&mut p, r, 36, 68, 9, white);
                 circ(&mut p, r, 64, 62, 9, white);
                 rr(&mut p, r, 41, 26, 5, 43, 2, white);
@@ -277,18 +282,18 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 shape(&mut p, r, &[Seg::M(41.0, 26.0), Seg::L(74.0, 20.0), Seg::L(74.0, 30.0), Seg::L(41.0, 36.0), Seg::Z], white);
             }
             AppIcon::Video => {
-                let r = plate(&mut p, n, 0x6B6BFF, 0x3A2BCF);
+                let r = plate(&mut p, n, GLICINE);
                 rr(&mut p, r, 18, 30, 46, 40, 7, white);
                 shape(&mut p, r, &[Seg::M(66.0, 44.0), Seg::L(82.0, 33.0), Seg::L(82.0, 67.0), Seg::L(66.0, 56.0), Seg::Z], white);
             }
             AppIcon::Terminal => {
-                let r = plate(&mut p, n, 0x3B3F46, 0x16181C);
-                ln(&mut p, r, 26, 36, 42, 50, 6, rgb(0x5BF29B));
-                ln(&mut p, r, 42, 50, 26, 64, 6, rgb(0x5BF29B));
-                rr(&mut p, r, 48, 62, 26, 6, 3, rgb(0xE6E6E6));
+                let r = plate(&mut p, n, ARDESIA);
+                ln(&mut p, r, 26, 36, 42, 50, 6, white);
+                ln(&mut p, r, 42, 50, 26, 64, 6, white);
+                rr(&mut p, r, 48, 62, 26, 6, 3, rgba(0xFFFFFF, 190));
             }
             AppIcon::Settings => {
-                let r = plate(&mut p, n, 0xB7BCC6, 0x6D737F);
+                let r = plate(&mut p, n, ARDESIA);
                 let k = |v: i32| v * r.w / 100;
                 let (cx, cy) = (r.x + k(50), r.y + k(50));
                 for i in 0..8 {
@@ -296,63 +301,63 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                     let (s, c) = (sin1024(a), cos1024(a));
                     let (x0, y0) = (cx + c * k(20) / 1024, cy + s * k(20) / 1024);
                     let (x1, y1) = (cx + c * k(33) / 1024, cy + s * k(33) / 1024);
-                    p.line_dev(x0 as f32, y0 as f32, x1 as f32, y1 as f32, k(12) as f32, rgb(0x3B3F46));
+                    p.line_dev(x0 as f32, y0 as f32, x1 as f32, y1 as f32, k(12) as f32, white);
                 }
-                p.circle(cx, cy, k(26), rgb(0x3B3F46));
-                p.circle(cx, cy, k(12), rgb(0xD5D9E0));
+                p.circle(cx, cy, k(26), white);
+                p.circle(cx, cy, k(12), rgb(ARDESIA));
             }
             AppIcon::Calculator => {
-                let r = plate(&mut p, n, 0x4A4A4F, 0x1F1F22);
-                rr(&mut p, r, 20, 18, 60, 16, 4, rgb(0x9FD3A8));
+                let r = plate(&mut p, n, SALVIA);
+                rr(&mut p, r, 20, 18, 60, 16, 4, white);
                 for j in 0..3 {
                     for i in 0..4 {
-                        let c = if i == 3 { rgb(0xD9813B) } else { rgb(0x7A7F8C) };
+                        let c = if i == 3 { white } else { rgba(0xFFFFFF, 150) };
                         circ(&mut p, r, 26 + i * 16, 48 + j * 15, 6, c);
                     }
                 }
             }
             AppIcon::Phone => {
-                let r = plate(&mut p, n, 0x5BE38A, 0x1F9D55);
+                let r = plate(&mut p, n, LAGO);
                 shape(&mut p, r, &[Seg::M(28.0, 20.0), Seg::L(40.0, 20.0), Seg::L(46.0, 36.0), Seg::L(38.0, 42.0), Seg::L(44.0, 56.0), Seg::L(58.0, 70.0), Seg::L(64.0, 62.0), Seg::L(80.0, 70.0), Seg::L(80.0, 82.0), Seg::L(70.0, 88.0), Seg::L(48.0, 84.0), Seg::L(26.0, 62.0), Seg::L(20.0, 38.0), Seg::Z], white);
             }
             AppIcon::Messages => {
-                let r = plate(&mut p, n, 0x5AA9FF, 0x1F6FE5);
+                let r = plate(&mut p, n, LAGO);
                 rr(&mut p, r, 18, 24, 64, 46, 14, white);
                 shape(&mut p, r, &[Seg::M(30.0, 66.0), Seg::L(30.0, 82.0), Seg::L(48.0, 66.0), Seg::Z], white);
-                circ(&mut p, r, 34, 47, 5, rgb(0x1F6FE5));
-                circ(&mut p, r, 50, 47, 5, rgb(0x1F6FE5));
-                circ(&mut p, r, 66, 47, 5, rgb(0x1F6FE5));
+                circ(&mut p, r, 34, 47, 5, rgb(LAGO));
+                circ(&mut p, r, 50, 47, 5, rgb(LAGO));
+                circ(&mut p, r, 66, 47, 5, rgb(LAGO));
             }
             AppIcon::Contacts => {
-                let r = plate(&mut p, n, 0xB59CFF, 0x7A4BDB);
+                let r = plate(&mut p, n, LAGO);
                 circ(&mut p, r, 50, 38, 14, white);
                 rr(&mut p, r, 26, 58, 48, 28, 14, white);
             }
             AppIcon::Editor => {
-                let r = plate(&mut p, n, 0xFFFFFF, 0xE4E4E9);
+                let r = plate(&mut p, n, SABBIA);
                 for i in 0..5 {
-                    rr(&mut p, r, 22, 26 + i * 10, if i == 4 { 30 } else { 50 }, 4, 2, rgb(0xB0B0B8));
+                    rr(&mut p, r, 22, 26 + i * 10, if i == 4 { 30 } else { 50 }, 4, 2, rgba(0xFFFFFF, 200));
                 }
-                ln(&mut p, r, 60, 74, 82, 30, 8, rgb(0xFFB020));
-                ln(&mut p, r, 58, 78, 61, 72, 6, rgb(0x3B3F46));
+                ln(&mut p, r, 60, 74, 82, 30, 8, white);
+                ln(&mut p, r, 58, 78, 61, 72, 6, rgba(0xFFFFFF, 170));
             }
             AppIcon::Sheet => {
-                let r = plate(&mut p, n, 0x54B88F, 0x176C53);
+                let r = plate(&mut p, n, SABBIA);
                 rr(&mut p, r, 19, 23, 62, 54, 6, white);
-                rr(&mut p, r, 24, 28, 52, 10, 2, rgb(0xB7E5D4));
-                for y in [45, 59, 72] { ln(&mut p, r, 24, y, 76, y, 2, rgb(0x357E65)); }
-                for x in [41, 58] { ln(&mut p, r, x, 30, x, 72, 2, rgb(0x357E65)); }
+                rr(&mut p, r, 24, 28, 52, 10, 2, rgba(SABBIA, 90));
+                for y in [45, 59, 72] { ln(&mut p, r, 24, y, 76, y, 2, rgba(SABBIA, 150)); }
+                for x in [41, 58] { ln(&mut p, r, x, 30, x, 72, 2, rgba(SABBIA, 150)); }
             }
             AppIcon::Slides => {
-                let r = plate(&mut p, n, 0x68A5FC, 0x2454BA);
+                let r = plate(&mut p, n, SABBIA);
                 rr(&mut p, r, 17, 25, 66, 45, 5, white);
-                rr(&mut p, r, 23, 31, 54, 31, 2, rgb(0xD6E8FF));
-                shape(&mut p, r, &[Seg::M(45.0, 38.0), Seg::L(57.0, 46.0), Seg::L(45.0, 54.0), Seg::Z], rgb(0x2454BA));
+                rr(&mut p, r, 23, 31, 54, 31, 2, rgba(SABBIA, 70));
+                shape(&mut p, r, &[Seg::M(45.0, 38.0), Seg::L(57.0, 46.0), Seg::L(45.0, 54.0), Seg::Z], rgb(SABBIA));
                 ln(&mut p, r, 50, 70, 50, 80, 4, white);
                 ln(&mut p, r, 37, 80, 63, 80, 4, white);
             }
             AppIcon::Launchpad => {
-                let r = plate(&mut p, n, 0x56606E, 0x22262E);
+                let r = plate(&mut p, n, ARDESIA);
                 let cols = [0xC8553D, 0xD9A441, 0x5E9B62, 0x3F5FA8, 0x8A6BB8, 0xD9813B, 0x4F9DB0, 0xC25A7C, 0x5E9B62];
                 for (i, c) in cols.iter().enumerate() {
                     let (x, y) = ((i % 3) as i32, (i / 3) as i32);
@@ -374,21 +379,21 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 }
             }
             AppIcon::Preview => {
-                let r = plate(&mut p, n, 0xE9F2FF, 0xBCD3F2);
-                rr(&mut p, r, 30, 20, 50, 40, 4, rgb(0x7DA7D9));
+                let r = plate(&mut p, n, GLICINE);
+                rr(&mut p, r, 30, 20, 50, 40, 4, rgba(0xFFFFFF, 150));
                 rr(&mut p, r, 20, 36, 54, 44, 4, white);
-                rr(&mut p, r, 24, 40, 46, 30, 2, rgb(0x8ED0F5));
-                shape(&mut p, r, &[Seg::M(24.0, 70.0), Seg::L(38.0, 50.0), Seg::L(48.0, 62.0), Seg::L(56.0, 54.0), Seg::L(70.0, 70.0), Seg::Z], rgb(0x3E9E5B));
+                rr(&mut p, r, 24, 40, 46, 30, 2, rgb(0xE6DEFA));
+                shape(&mut p, r, &[Seg::M(24.0, 70.0), Seg::L(38.0, 50.0), Seg::L(48.0, 62.0), Seg::L(56.0, 54.0), Seg::L(70.0, 70.0), Seg::Z], rgb(GLICINE));
             }
             AppIcon::Browser => {
-                let r = plate(&mut p, n, 0x4F9DB0, 0x0A64D8);
+                let r = plate(&mut p, n, LAGO);
                 circ(&mut p, r, 50, 50, 30, white);
-                circ(&mut p, r, 50, 50, 26, rgb(0xE8F4FF));
-                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(66.0, 32.0), Seg::L(56.0, 56.0), Seg::Z], rgb(0xC8553D));
-                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(34.0, 68.0), Seg::L(44.0, 44.0), Seg::Z], rgb(0x7A7F8C));
+                circ(&mut p, r, 50, 50, 26, rgb(LAGO));
+                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(66.0, 32.0), Seg::L(56.0, 56.0), Seg::Z], white);
+                shape(&mut p, r, &[Seg::M(50.0, 50.0), Seg::L(34.0, 68.0), Seg::L(44.0, 44.0), Seg::Z], rgba(0xFFFFFF, 150));
             }
             AppIcon::Clock => {
-                let r = plate(&mut p, n, 0x22355A, 0x0F0F10);
+                let r = plate(&mut p, n, SALVIA);
                 circ(&mut p, r, 50, 50, 32, white);
                 for i in 0..12 {
                     let a = i * 1024 / 12;
@@ -396,28 +401,28 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                     let (cx, cy) = (r.x + k(50), r.y + k(50));
                     let (x0, y0) = (cx + cos1024(a) * k(26) / 1024, cy + sin1024(a) * k(26) / 1024);
                     let (x1, y1) = (cx + cos1024(a) * k(29) / 1024, cy + sin1024(a) * k(29) / 1024);
-                    p.line_dev(x0 as f32, y0 as f32, x1 as f32, y1 as f32, k(2).max(1) as f32, rgb(0x1A2D4F));
+                    p.line_dev(x0 as f32, y0 as f32, x1 as f32, y1 as f32, k(2).max(1) as f32, rgb(SALVIA));
                 }
-                ln(&mut p, r, 50, 50, 50, 30, 4, rgb(0x1A2D4F));
-                ln(&mut p, r, 50, 50, 64, 58, 4, rgb(0x1A2D4F));
-                ln(&mut p, r, 50, 54, 50, 24, 1, rgb(0xD9813B));
-                circ(&mut p, r, 50, 50, 3, rgb(0xD9813B));
+                ln(&mut p, r, 50, 50, 50, 30, 4, rgb(SALVIA));
+                ln(&mut p, r, 50, 50, 64, 58, 4, rgb(SALVIA));
+                ln(&mut p, r, 50, 54, 50, 24, 1, rgb(0xC03A20));
+                circ(&mut p, r, 50, 50, 3, rgb(0xC03A20));
             }
             AppIcon::Studio => {
-                let r = plate(&mut p, n, 0x3E7BFA, 0x1E3F9A);
+                let r = plate(&mut p, n, GLICINE);
                 // Controller: corpo, croce direzionale e due pulsanti.
                 rr(&mut p, r, 14, 34, 72, 36, 18, white);
-                rr(&mut p, r, 24, 48, 20, 8, 2, rgb(0x2A2F3A));
-                rr(&mut p, r, 30, 42, 8, 20, 2, rgb(0x2A2F3A));
-                circ(&mut p, r, 64, 46, 6, rgb(0xC8553D));
-                circ(&mut p, r, 74, 56, 6, rgb(0x5E9B62));
+                rr(&mut p, r, 24, 48, 20, 8, 2, rgb(GLICINE));
+                rr(&mut p, r, 30, 42, 8, 20, 2, rgb(GLICINE));
+                circ(&mut p, r, 64, 46, 6, rgb(0xFF6A4D));
+                circ(&mut p, r, 74, 56, 6, rgb(0x33C8F5));
             }
             AppIcon::Chess => {
-                let r = plate(&mut p, n, 0xD9B38C, 0x9A6A3F);
+                let r = plate(&mut p, n, SABBIA);
                 for j in 0..4 {
                     for i in 0..4 {
                         if (i + j) % 2 == 0 {
-                            rr(&mut p, r, 18 + i * 16, 18 + j * 16, 16, 16, 0, rgba(0x5B3A1E, 120));
+                            rr(&mut p, r, 18 + i * 16, 18 + j * 16, 16, 16, 0, rgba(0x7A4A00, 110));
                         }
                     }
                 }

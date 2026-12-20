@@ -79,11 +79,18 @@ grande. **GBA/PSP**: solo lettura e codici (generatore a tasti), nessuna sincron
 cassaforte vive sul dispositivo che ha la casa Kintsugi. Il segreto non si mostra mai senza Conferma; a
 schermo sta a puntini, si mostra a gruppi di 4 con le lettere spiegate («A maiuscola, 7 sette»).
 
-## 5. Aspetto
+## 5. Aspetto (2ª versione, 20/12/2026)
 
-Carta e luce, Inter. La voce è un biglietto: tessera del sito (iniziale su pigmento) a sinistra, nome e
-utente, il codice a due fattori a destra. La forza è una barra di quattro tacche (`bene`/`avviso`/`sigillo`,
-sempre con la parola). Di sera il cassetto aperto si accende di ciano come in tutto il sistema.
+Carta e luce, Inter. Ivan: «graficamente possiamo fare un pochino meglio». Quindi:
+- **Anello della Salute** in cima ai cassetti (0-100, `bene`), cassetti con un segno su pigmento, cassetti
+  condivisi sotto (Famiglia, Mécena).
+- **Lista per lettera**: chi ha un codice lo mostra con l'anello del tempo; chi ha un problema ha il bollino
+  («TRAPELATA» corallo, «RIUSATA» grigio). La riga scelta è piena di luce.
+- **La voce è un biglietto unico** a righe (etichetta a sinistra, azioni a destra), non tante caselle; in cima
+  tessera grande e tre «✓» (Ottima, Unica, Due fattori).
+- **Password colorate per tipo di carattere** (cifre in luce, maiuscole in grassetto, simboli in ambra) per
+  leggerle e dettarle senza errori.
+- Telefono: i cassetti diventano quattro tessere grandi; tasti e GBA: i codici grandi con l'anello.
 
 ## 6. Scelte per Ivan (di filosofia)
 
