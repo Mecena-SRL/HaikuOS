@@ -112,8 +112,10 @@ impl Gestionale {
             return self.chart_view(o, [x0, top, aw, r[3] - top], fs);
         }
         let tb = &self.base.tables[self.t];
-        let cols = self.cols();
         let add = fs * 3;
+        // Se non c'è posto (scheda aperta) le ultime colonne restano nella scheda.
+        let mut cols = self.cols();
+        cols.truncate(((aw - add) / (fs * 7)).max(2) as usize);
         // Larghezze: il nome più largo, gli altri uguali; se non entrano si stringono.
         let want: Vec<i32> = cols.iter().map(|&f| if f == 0 { fs * 13 } else { fs * 9 }).collect();
         let total: i32 = want.iter().sum();
