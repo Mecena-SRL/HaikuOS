@@ -145,6 +145,27 @@ impl Cassaforte {
         None
     }
 
+    /// Incarta `dg` (datagramma per `relay`) per tre dei nodi Fantasma, scelti a caso e diversi:
+    /// torna dove mandare la cella e la cella. Con meno di tre nodi non si può.
+    pub fn ghost(&mut self, nodes: &[([u8; 32], ([u8; 4], u16))], relay: ([u8; 4], u16), dg: &[u8]) -> Option<(([u8; 4], u16), Vec<u8>)> {
+        use haiku_trama::fantasma::{wrap, Hop};
+        if nodes.len() < 3 {
+            return None;
+        }
+        let r = self.fresh();
+        let mut pick = [0usize; 3];
+        let mut left: Vec<usize> = (0..nodes.len()).collect();
+        for (k, p) in pick.iter_mut().enumerate() {
+            *p = left.remove(r[k] as usize % left.len());
+        }
+        let h = |i: usize| Hop { agree: nodes[pick[i]].0, next: nodes[pick[(i + 1) % 3]].1 };
+        let seeds = [self.fresh(), self.fresh(), self.fresh()];
+        let rnd = self.fresh();
+        let payload = [&relay.0[..], &relay.1.to_le_bytes(), dg].concat();
+        let cell = wrap(&[h(0), h(1), h(2)], &seeds, &rnd, &payload).ok()?;
+        Some((nodes[pick[0]].1, cell))
+    }
+
     /// Un numero casuale breve (16 lettere) per dare un nome a un gruppo.
     pub fn random_id(&mut self) -> String {
         hex(&self.fresh()[..8])

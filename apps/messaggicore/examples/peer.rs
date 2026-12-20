@@ -1,50 +1,61 @@
 //! Bob di prova sull'host (prova in QEMU `x86/scripts/test-trama.sh`).
-//! Uso: cargo run --example peer -- 127.0.0.1:4650
-//! Chiavi fisse: Alice (ospite) seme [1; 32], Bob (qui) seme [2; 32]. Il primo messaggio arriva come
-//! datagramma «T»+busta in esadecimale (il relay finto), poi si parla nel tunnel diretto.
-use haiku_messaggi::cifra::{hex, Cassaforte};
+//! Uso: cargo run --example peer -- 127.0.0.1:4650 127.0.0.1:4651
+//! Chiavi fisse: Alice (ospite) seme [1; 32], Bob (qui) seme [2; 32]. Il primo messaggio arriva dal
+//! relay vero (`trama/examples/relay.rs`), Bob risponde dal relay, poi si parla nel tunnel diretto.
+use haiku_messaggi::cifra::{hex, unhex, Cassaforte};
+use haiku_messaggi::relayc::Client;
 use haiku_messaggi::{Messaggi, K_SYS};
 use std::net::UdpSocket;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn main() {
-    let addr = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:4650".into());
+    let mut args = std::env::args().skip(1);
+    let addr = args.next().unwrap_or_else(|| "127.0.0.1:4650".into());
+    let relay = args.next().unwrap_or_else(|| "127.0.0.1:4651".into());
     let sock = UdpSocket::bind(&addr).expect("bind");
+    sock.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let rs = UdpSocket::bind("0.0.0.0:0").expect("bind relay");
+    rs.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
     let mut bob = Messaggi::new();
     bob.vault = Some(Cassaforte::new([2; 32]));
     bob.key(K_SYS | 800 << 12 | 500);
     bob.sync_min = 1;
+    let mut cl = Client::default();
     let mut buf = [0u8; 4096];
     let mut seen = 0usize;
-    let mut re = haiku_trama::frag::Reasm::default();
     loop {
-        let (n, from) = sock.recv_from(&mut buf).expect("recv");
-        let d = &buf[..n];
-        let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
-        if d.first() == Some(&b'T') {
-            let Some(blob) = re.push(&d[1..]) else { continue };
-            if bob.receive_wire(&hex(&blob)) {
-                println!("primo messaggio ricevuto: è una richiesta, accetto");
-                bob.accept();
-                let alice = bob.chats[0].peer.clone();
-                bob.seen_at(&alice, &from.to_string(), 1);
-                bob.go(&alice);
-                for c in "ricevuto".chars() {
-                    bob.key(c as u32);
-                }
-                bob.key(13);
-                for (_, _, wire) in bob.out.drain(..) {
-                    let blob = haiku_messaggi::cifra::unhex(&wire).unwrap();
-                    for p in haiku_trama::frag::split(2, &blob) {
-                        sock.send_to([b"T".as_slice(), &p].concat().as_slice(), from).unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let (ms, now_s) = (now.as_millis() as u64, now.as_secs() - 946_684_800);
+        if let Some(g) = cl.poll(bob.vault.as_ref().unwrap(), now_s, 3) {
+            rs.send_to(&g, &relay).unwrap();
+        }
+        if let Ok((n, _)) = rs.recv_from(&mut buf) {
+            if let Some(blob) = cl.recv(&buf[..n]) {
+                if bob.receive_wire(&hex(&blob)) {
+                    println!("primo messaggio ricevuto dal relay: è una richiesta, accetto");
+                    bob.accept();
+                    let alice = bob.chats[0].peer.clone();
+                    // Dove sta Alice non si sa dal relay: ci risponde il tunnel quando lei apre la finestra.
+                    bob.seen_at(&alice, "10.0.2.15:4650", 1);
+                    bob.go(&alice);
+                    for c in "ricevuto".chars() {
+                        bob.key(c as u32);
                     }
+                    bob.key(13);
+                    for (_, to, wire) in bob.out.drain(..) {
+                        let (mb, blob) = (unhex(&to).unwrap(), unhex(&wire).unwrap());
+                        for d in cl.put(mb.try_into().unwrap(), &blob) {
+                            rs.send_to(&d, &relay).unwrap();
+                        }
+                    }
+                    println!("risposto dal relay con una busta cifrata");
                 }
-                println!("risposto con una busta cifrata");
             }
-        } else if let Some((_, sends)) = {
-            println!("datagramma tipo {} lunghezza {}", d[0], d.len());
-            bob.link_in_from(ms, d)
-        } {
+        }
+        let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+        let d = &buf[..n];
+        println!("datagramma tipo {} lunghezza {}", d[0], d.len());
+        if let Some((_, sends)) = bob.link_in_from(ms, d) {
             println!("  -> {} risposte", sends.len());
             for s in sends {
                 sock.send_to(&s, from).unwrap();

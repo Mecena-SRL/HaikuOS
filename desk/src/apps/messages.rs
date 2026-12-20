@@ -137,7 +137,12 @@ impl Messages {
         if let Some((rip, rport)) = relay {
             for (mb, blob) in crate::messaggi_dati::take_outbox() {
                 for d in self.relay.put(mb, &blob) {
-                    crate::messaggi_dati::net_send(rip, rport, d);
+                    // Fantasma: la busta parte da un nodo a caso e il relay non vede chi scrive.
+                    let ghosted = if self.c.ghost { self.c.vault.as_mut().and_then(|v| v.ghost(crate::messaggi_dati::nodes(), (rip, rport), &d)) } else { None };
+                    match ghosted {
+                        Some(((nip, nport), cell)) => crate::messaggi_dati::net_send(nip, nport, cell),
+                        None => crate::messaggi_dati::net_send(rip, rport, d),
+                    }
                 }
             }
             if let Some(v) = &self.c.vault {
