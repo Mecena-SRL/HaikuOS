@@ -1432,7 +1432,11 @@ impl Desk {
     }
 
     fn home_op(&self, name: &str, op: HomeOp) -> Home {
-        self.home.map_or(Home::Opened, |f| f(name, op))
+        let h = self.home.map_or(Home::Opened, |f| f(name, op));
+        if !matches!(h, Home::Refused) && self.home.is_some() {
+            crate::password_dati::open_home(name);
+        }
+        h
     }
 
     /// Casa aperta: si entra (la cartella casa prende il nome dell'utente). Con una chiave di

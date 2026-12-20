@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 rm -f build/kintsugi.img && truncate -s 64M build/kintsugi.img
 UI=scripts/qemu-ui.py
 python3 $UI build/serial-acc1.log "wait:utenti salvati in /Library/Accounts" key:ret \
-  "wait:/Users/admin creata e cifrata" "wait:[ok] accesso: admin" sleep:2 \
+  "wait:/Users/admin creata e cifrata" "wait:[ok] accesso: admin" "wait:cassaforte nella casa cifrata" sleep:2 \
   key:meta_l+spc sleep:3 type:impostazioni key:ret sleep:8 \
   key:down key:down key:down key:down key:down key:down key:down sleep:3 type:segreta1 key:ret \
   "wait:utenti salvati in /Library/Accounts" "wait:casa di admin aperta, chiave di recupero nuova" sleep:4 \
