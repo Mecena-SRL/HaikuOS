@@ -198,3 +198,5 @@ Tavole «verifica» e «chiave cambiata» rifatte nel nuovo stile (2ª edizione)
 
 ### 11.z Carte e adesivi dal menu (20/12)
 Menu «Carte e adesivi»: tre carte (luogo, evento, auguri) preparano il campo con `/tipo ` e basta scrivere «titolo | dettaglio»; otto adesivi (`STICKERS`) partono con un tocco e si disegnano come tessere piene di colore, senza bolla.
+### 11.y Togliere un membro dai gruppi grandi (20/12)
+`/togli <inizio indirizzo>` nella chat del gruppo: segreto nuovo (cassetta nuova), mandato a coppia a chi resta (`␆R`, accettato solo da un membro); le catene si rifanno e si annunciano nella cassetta nuova. Chi esce non riceve il segreto e non legge più i messaggi seguenti (quelli già letti restano suoi).

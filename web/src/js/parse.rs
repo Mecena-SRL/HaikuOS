@@ -55,6 +55,8 @@ pub struct Func {
     /// Funzione con nome (espressione): il nome vale dentro il suo corpo.
     pub bind_self: bool,
     pub is_async: bool,
+    /// `function*`: generatore (eseguito tutto alla chiamata, vedi `Interp::gens`).
+    pub is_gen: bool,
     pub params: Vec<(Pat, Option<Expr>)>,
     pub rest: Option<Pat>,
     pub body: Vec<Stmt>,
@@ -76,6 +78,8 @@ pub enum Expr {
     Func(Rc<Func>),
     Class(Rc<ClassDef>),
     Await(Box<Expr>),
+    /// `yield x` / `yield* iterabile`.
+    Yield(Option<Box<Expr>>, bool),
     Unary(&'static str, Box<Expr>),
     Update(&'static str, bool, Box<Expr>),
     Bin(&'static str, Box<Expr>, Box<Expr>),
@@ -117,6 +121,7 @@ pub struct Parser {
     p: usize,
     /// Visto `async`: la prossima funzione è asincrona.
     pending_async: bool,
+    pending_gen: bool,
 }
 
 type R<X> = Result<X, String>;
@@ -146,7 +151,7 @@ fn prec(op: &str) -> u8 {
 }
 
 pub fn parse_program(src: &str) -> R<Vec<Stmt>> {
-    let mut p = Parser { toks: lex(src)?, p: 0, pending_async: false };
+    let mut p = Parser { toks: lex(src)?, p: 0, pending_async: false, pending_gen: false };
     let mut v = Vec::new();
     while p.peek() != &T::Eof {
         v.push(p.stmt()?);
@@ -272,6 +277,13 @@ impl Parser {
                 self.p += 1;
                 self.pending_async = true;
                 self.stmt()
+            }
+            "function" if matches!(self.peek_at(1), T::P("*")) && matches!(self.peek_at(2), T::Id(_)) => {
+                self.p += 2;
+                self.pending_gen = true;
+                let name = self.ident()?;
+                let f = self.func_rest(name.clone(), false)?;
+                Ok(Stmt::Decl(name, f))
             }
             "function" if matches!(self.peek_at(1), T::Id(_)) => {
                 self.p += 1;
@@ -501,10 +513,11 @@ impl Parser {
 
     fn func_rest(&mut self, name: String, _expr: bool) -> R<Rc<Func>> {
         let is_async = core::mem::take(&mut self.pending_async);
+        let is_gen = core::mem::take(&mut self.pending_gen);
         let (params, rest) = self.params()?;
         let body = self.block()?;
         let bind_self = _expr && !name.is_empty();
-        Ok(Rc::new(Func { name, bind_self, is_async, params, rest, body, arrow: false }))
+        Ok(Rc::new(Func { name, bind_self, is_async, is_gen, params, rest, body, arrow: false }))
     }
 
     fn class_rest(&mut self, name: String) -> R<Rc<ClassDef>> {
@@ -554,7 +567,7 @@ impl Parser {
 
     fn arrow_body(&mut self, params: Vec<(Pat, Option<Expr>)>, rest: Option<Pat>, is_async: bool) -> R<Expr> {
         let body = if self.is("{") { self.block()? } else { alloc::vec![Stmt::Return(Some(self.assign()?))] };
-        Ok(Expr::Func(Rc::new(Func { name: String::new(), bind_self: false, is_async, params, rest, body, arrow: true })))
+        Ok(Expr::Func(Rc::new(Func { name: String::new(), bind_self: false, is_async, is_gen: false, params, rest, body, arrow: true })))
     }
 
     fn paren_is_arrow(&self) -> bool {
@@ -591,6 +604,16 @@ impl Parser {
     }
 
     fn assign(&mut self) -> R<Expr> {
+        if self.is_id("yield") {
+            self.p += 1;
+            let del = self.is("*");
+            if del {
+                self.p += 1;
+            }
+            let end = matches!(self.peek(), T::P(")" | "]" | "}" | "," | ";" | ":")) || matches!(self.peek(), T::Eof);
+            let arg = if end { None } else { Some(Box::new(self.assign()?)) };
+            return Ok(Expr::Yield(arg, del));
+        }
         let mut is_async = false;
         if self.is_id("async") && !self.toks[self.p + 1].nl {
             let arrow = match self.peek_at(1) {
@@ -774,7 +797,7 @@ impl Parser {
             T::Tpl(parts, srcs) => {
                 let mut es = Vec::new();
                 for s in srcs {
-                    let mut p = Parser { toks: lex(&s)?, p: 0, pending_async: false };
+                    let mut p = Parser { toks: lex(&s)?, p: 0, pending_async: false, pending_gen: false };
                     es.push(p.expr()?);
                 }
                 Ok(Expr::Tpl(parts, es))
@@ -789,6 +812,10 @@ impl Parser {
                     self.primary()
                 }
                 "function" => {
+                    if self.is("*") {
+                        self.p += 1;
+                        self.pending_gen = true;
+                    }
                     let name = if let T::Id(n) = self.peek().clone() {
                         if n != "(" {
                             self.p += 1;
