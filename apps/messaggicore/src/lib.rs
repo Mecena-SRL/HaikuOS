@@ -10,6 +10,15 @@ extern crate alloc;
 pub mod cifra;
 pub mod draw;
 pub mod relayc;
+
+/// Gli intervalli ammessi per le finestre (minuti).
+pub fn finestre_intervalli() -> &'static [u32] {
+    &haiku_trama::finestre::INTERVALS
+}
+
+pub fn finestre_clamp(m: u32) -> u32 {
+    haiku_trama::finestre::clamp(m)
+}
 #[cfg(test)]
 mod tests;
 

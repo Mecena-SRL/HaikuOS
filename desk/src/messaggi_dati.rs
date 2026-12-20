@@ -22,12 +22,15 @@ struct Store {
     share: Option<(String, Vec<u8>)>,
     /// Indirizzo del relay (a.b.c.d:porta), se c'è.
     relay: Option<([u8; 4], u16)>,
+    /// Intervallo delle finestre: quello in uso (Messaggi lo pubblica) e quello chiesto dalle Impostazioni.
+    sync: u32,
+    sync_req: Option<u32>,
 }
 
 /// (indirizzo IPv4, porta, dati)
 pub type Dgram = ([u8; 4], u16, Vec<u8>);
 
-static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new(), share: None, relay: None };
+static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new(), share: None, relay: None, sync: 0, sync_req: None };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -153,4 +156,22 @@ pub fn set_relay(ip: [u8; 4], port: u16) {
 
 pub fn relay() -> Option<([u8; 4], u16)> {
     store().relay
+}
+
+/// Intervallo delle finestre in uso (minuti; 0 se Messaggi non è ancora partito).
+pub fn sync() -> u32 {
+    store().sync
+}
+
+pub fn publish_sync(m: u32) {
+    store().sync = m;
+}
+
+/// Le Impostazioni chiedono un altro intervallo; Messaggi lo prende al giro dopo.
+pub fn request_sync(m: u32) {
+    store().sync_req = Some(m);
+}
+
+pub fn take_sync_req() -> Option<u32> {
+    store().sync_req.take()
 }
