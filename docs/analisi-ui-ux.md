@@ -24,6 +24,7 @@
 | G4 | Nomi | Restano nomi del Mac e d'altri: «Zoom», «Impostazioni del Dock…», «Non disturbare», «Modo scuro» | «Ingrandisci», «Impostazioni dell'Orizzonte…», «Silenzio», «Luce di sera» (regola 5) |
 | G5 | Schermata di blocco | Dice «admin» mentre la scrivania dice «utente» | Più avanti con gli account veri |
 | G7 | Pannello rapido di sera | Pillole ciano col testo bianco (contrasto 1,9:1), come il «=» della Calcolatrice | Testo scuro sul ciano (`Theme::on`) |
+| G8 | Barra di sistema sugli schermi stretti | Sotto 480 punti nome del tavolo, data e ora si sovrapponevano | Solo l'ora a sinistra, come sui telefoni |
 | G6 | Avvisi | Biglietti 4,5 s (la regola dice 9 s); tutti subito, nessun livello | Carta quieta: biglietti 9 s; persone (Messaggi, Posta, Telefono, Calendario) e risposte ai gesti (File, Impostazioni) subito, il resto in Avvisi e un biglietto solo alle 9, 16 e 19; raffica (più di 3 in un minuto) = la fonte tace 2 minuti; sveglie sempre |
 
 ## 3. Cosa manca (funzioni comode)

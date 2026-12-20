@@ -3589,8 +3589,9 @@ impl Desk {
         let tel = self.pollice();
         let sw = ic * 3 + 40 + if self.focus_mode { ic + 6 } else { 0 } + if tel && self.battery.is_some() { 24 } else { 0 };
         let st = Rect::new(self.w - sw - 6, 3, sw, bh - 6);
-        // Telefono a tocco: l'ora a sinistra e i segni a destra, come sui telefoni; niente tavoli.
-        if tel {
+        // Telefono a tocco e schermi stretti (sotto 480 punti): l'ora a sinistra e i segni a destra,
+        // come sui telefoni; niente tavoli, che si sovrapponevano all'ora.
+        if tel || self.w < 480 {
             return (Rect::default(), Rect::new(6, 3, cw, bh - 6), st);
         }
         let name = self.space_name(self.space);
@@ -3695,7 +3696,7 @@ impl Desk {
 
     pub fn clock_text(&self) -> String {
         let t = &self.time;
-        if self.pollice() {
+        if self.pollice() || self.w < 480 {
             return format!("{:02}:{:02}", t.hour, t.min);
         }
         let wd = WEEKDAYS[weekday(t.year, t.month, t.day)];
@@ -5625,7 +5626,7 @@ impl Desk {
         let (a, c, st) = self.gbar(p);
         let ty = (bh - th.fs * 5 / 4) / 2;
         let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
-        if !tel {
+        if !tel && self.w >= 480 {
             let on_a = self.overlay == Overlay::Mission || hot(&a, self);
             p.rrect(a, a.h / 2, if on_a { th.hover } else { 0 });
             let name = self.space_name(self.space);
