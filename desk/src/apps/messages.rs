@@ -1,24 +1,30 @@
-//! Messaggi (SMS), finché non arriva la sua app: le conversazioni del telefono (`haiku-phonecore`).
-//! Il Telefono è `phone.rs`. Il modem è quello finto finché il kernel non collega il vero.
-use super::mini::{self, Hits};
+//! Messaggi: il cuore `haiku_messaggi` (`apps/messaggicore`: elenco unico SMS + Trama, cartelle,
+//! bolle regolabili, messaggi che spariscono) disegnato a comandi (`iso::paint_cmds`) con ☰, verbi
+//! e riga in fondo da `iso::decl`. Gli SMS passano dal telefono (`haiku-phonecore`, modem finto
+//! finché il kernel non collega il vero); i messaggi Trama aspettano il collegamento a `trama/`.
+use super::iso;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
-use crate::ui::TextField;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
+use haiku_messaggi::{Chan, Messaggi, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
 use haiku_phonecore::phone::Phone;
 use haiku_phonecore::telephony::SimModem;
 
 pub struct Messages {
     pub phone: Phone<SimModem>,
-    /// Conversazione aperta, e quella scelta nell'elenco (telefono a tasti).
-    pub peer: Option<String>,
-    sel: usize,
-    pub field: TextField,
-    hits: Hits,
+    pub c: Messaggi,
+    /// SMS del telefono già passati al cuore.
+    seen: usize,
+    /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
+    at: (i32, i32),
+    sent: (Rect, i32),
+    pronto: bool,
+    buf: Vec<u8>,
+    d: iso::Decl,
 }
 
 impl Default for Messages {
@@ -29,23 +35,41 @@ impl Default for Messages {
 
 impl Messages {
     pub fn new() -> Messages {
-        Messages { phone: Phone::new(SimModem::new()), peer: None, sel: 0, field: TextField::new(""), hits: Hits::default() }
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, buf: Vec::new(), d: iso::Decl::default() };
+        m.sync();
+        m
     }
-    fn send(&mut self) {
-        if let Some(to) = self.peer.clone() {
-            if self.phone.send_sms(&to, &self.field.text).is_ok() {
-                self.field.set("");
+
+    /// Dichiarazione del cuore (☰, verbi, riga in fondo), pronta prima del disegno.
+    pub fn sync(&mut self) {
+        self.c.declare(&mut self.buf);
+        self.d = iso::decl(&self.buf);
+    }
+
+    pub fn send(&mut self, k: u32) -> bool {
+        let used = self.c.key(k).is_some();
+        if used {
+            self.pump();
+            self.sync();
+        }
+        used
+    }
+
+    /// Dal cuore al telefono: gli SMS da spedire (i Trama aspettano il collegamento).
+    fn pump(&mut self) {
+        for (chan, to, text) in core::mem::take(&mut self.c.out) {
+            match chan {
+                Chan::Sms => _ = self.phone.send_sms(&to, &text),
+                Chan::Trama => self.c.note = "Trama non è ancora collegata: messaggio non spedito".into(),
             }
         }
-    }
-    fn peers(&self) -> Vec<String> {
-        self.phone.peers().iter().map(|s| s.to_string()).collect()
     }
 }
 
 impl App for Messages {
     fn go(&mut self, to: &str) {
-        self.peer = Some(to.into());
+        self.c.go(to);
+        self.sync();
     }
     fn kind(&self) -> AppKind {
         AppKind::Messages
@@ -54,72 +78,71 @@ impl App for Messages {
         "Messaggi".into()
     }
     fn size(&self) -> (i32, i32) {
-        (380, 520)
-    }
-    fn tick(&mut self, _cx: &mut Ctx) -> bool {
-        let n = self.phone.sms.len();
-        self.phone.poll();
-        n != self.phone.sms.len()
+        (900, 580)
     }
     fn typing(&self) -> bool {
-        self.peer.is_some()
+        self.c.sel.is_some() || self.c.finding
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        self.hits.clear();
-        let small = cx.forma == crate::config::Forma::Tastierino;
-        let (pad, y) = if small { (4, r.y + 6) } else { (12, r.y + 12) };
-        if let Some(peer) = self.peer.clone() {
-            if !small {
-                self.hits.button(p, &th, Rect::new(r.x + pad, y, 70, 28), "Indietro", false, 2);
-            }
-            p.text(r.x + if small { 8 } else { 92 }, y + 4, th.fs, &peer, th.text);
-            let mut yy = y + 40;
-            for m in self.phone.thread(&peer).iter().rev().take(if small { 3 } else { 8 }).rev() {
-                let x = if m.incoming { r.x + pad } else { r.x + r.w / 3 };
-                p.rrect(Rect::new(x, yy, r.w * 2 / 3 - pad, th.fs * 2), 8, if m.incoming { th.control } else { th.sel_soft });
-                p.text_fit(x + 8, yy + th.fs / 2, th.fs, &m.text, th.text, r.w * 2 / 3 - pad - 16, crate::text::Weight::Regular);
-                yy += th.fs * 2 + 6;
-            }
-            let fw = if small { r.w - 2 * pad } else { r.w - 104 };
-            let fr = Rect::new(r.x + pad, r.b() - th.row_h - 8, fw, th.row_h);
-            mini::field(p, &th, fr, &self.field.text, "Messaggio", true);
-            if !small {
-                self.hits.button(p, &th, Rect::new(r.r() - 84, fr.y, 72, fr.h), "Invia", true, 3);
-            }
-            return;
+        if self.sent != (r, th.fs) {
+            self.sent = (r, th.fs);
+            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
         }
-        let peers = self.peers();
-        if peers.is_empty() {
-            p.text(r.x + pad + 4, y, th.fs, "Nessun messaggio", th.text3);
+        self.at = (r.x, r.y);
+        self.c.paint(&mut self.buf);
+        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
+        self.sync();
+    }
+    /// Orologio e SMS arrivati dal modem.
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        if !self.pronto {
+            (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
         }
-        for (i, n) in peers.iter().enumerate() {
-            let rr = Rect::new(r.x + pad, y + i as i32 * th.row_h, r.w - 2 * pad, th.row_h - 2);
-            mini::row(p, &th, rr, n, "", small && i == self.sel);
-            self.hits.area(rr, 1000 + i as u16);
+        let mut changed = self.c.tick(cx.now_min);
+        self.phone.poll();
+        let news: Vec<_> = self.phone.sms.iter().skip(self.seen).filter(|s| s.incoming).map(|s| (s.peer.clone(), s.text.clone())).collect();
+        self.seen = self.phone.sms.len();
+        changed |= !news.is_empty();
+        for (peer, text) in news {
+            self.c.receive(Chan::Sms, &peer, &peer, &text);
         }
+        self.pump();
+        if changed {
+            self.sync();
+        }
+        changed
+    }
+    fn status(&self) -> Option<&str> {
+        Some(&self.d.status)
+    }
+    fn head(&self) -> Vec<MenuItem> {
+        self.d.head.clone()
+    }
+    fn pagina(&self) -> Option<String> {
+        self.d.pagina.clone()
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
-        match self.hits.at(x, y) {
-            Some(2) => self.peer = None,
-            Some(3) => self.send(),
-            Some(i) if i >= 1000 => self.peer = self.peers().get(i as usize - 1000).cloned(),
-            _ => {}
-        }
+        let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
+        self.send(K_CLICK | x << 12 | y);
     }
-    /// ▲ ▼ tra le conversazioni, Invio apre o invia, Esc torna all'elenco.
+    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    }
+    /// Ctrl+lettera (Ctrl+N nuovo, Ctrl+F cerca, Ctrl+D preferito, Ctrl+Z) prima del sistema;
+    /// Ctrl+W, Q e S restano al sistema.
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
+    }
     fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        match (self.peer.is_some(), k) {
-            (true, Key::Enter) => self.send(),
-            (true, Key::Esc) => self.peer = None,
-            (true, _) => return self.field.key(k, m),
-            (_, Key::Down | Key::Up) => {
-                let n = self.peers().len().max(1);
-                self.sel = if k == Key::Down { (self.sel + 1) % n } else { (self.sel + n - 1) % n };
-            }
-            (_, Key::Enter) => self.peer = self.peers().get(self.sel).cloned(),
-            _ => return false,
+        iso::code(k, m).is_some_and(|c| self.send(c))
+    }
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        self.d.menus.clone()
+    }
+    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            self.send(K_MENU | id as u32);
         }
-        true
     }
 }
