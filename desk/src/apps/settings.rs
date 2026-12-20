@@ -421,13 +421,13 @@ impl Settings {
                 cx.reqs.push(Req::Restyle);
                 return;
             }
-            230 => {
+            600 => {
                 self.reti = crate::net::cerca();
                 self.rete = None;
                 self.esito = if self.reti.is_empty() { "Nessuna rete trovata: serve una chiavetta Wi-Fi".into() } else { String::new() };
                 return;
             }
-            231 => {
+            601 => {
                 if let Some(r) = self.rete.and_then(|k| self.reti.get(k)) {
                     // Senza password scritta si prova quella salvata in Password; collegati, si salva lì.
                     let saved = crate::password_dati::wifi_password(&r.nome).filter(|_| r.protetta && self.pw.text.is_empty());
@@ -509,7 +509,7 @@ impl Settings {
             142 => (c.anim_ms, c.spring) = (0, false),
             143 | 144 => c.left_hand = id == 144,
             190..=193 => c.quiet = (id - 190) as u32,
-            200..=205 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 200) as usize]),
+            610..=615 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 610) as usize]),
             150..=153 => {
                 let (_, m, a, w) = ATMOSFERE[(id - 150) as usize];
                 (c.mode, c.accent, c.wallpaper) = (m, a, w);
@@ -1051,7 +1051,7 @@ impl Settings {
                     let c = line!(g, 0, "Reti Wi-Fi", if esito.is_empty() { "Cerca le reti vicine" } else { esito.as_str() });
                     let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
                     ui::button(p, b, "Cerca", reti.is_empty(), &th);
-                    self.hit(b, 230, false);
+                    self.hit(b, 600, false);
                     if !reti.is_empty() {
                         let n = reti.len().min(8) as i32;
                         let g = group!(n);
@@ -1075,7 +1075,7 @@ impl Settings {
                             }
                             let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
                             ui::button(p, b, "Collega", true, &th);
-                            self.hit(b, 231, false);
+                            self.hit(b, 601, false);
                         }
                     }
                     self.reti = reti;
@@ -1086,7 +1086,7 @@ impl Settings {
                 let c = line!(g, 0, "Ogni quanti minuti incontrarsi", "Come i tuoi contatti vi trovate nella stessa finestra");
                 let m = crate::messaggi_dati::sync();
                 let v = haiku_messaggi::finestre_intervalli();
-                let opts: Vec<(String, u16, bool)> = v.iter().enumerate().map(|(i, &n)| (format!("{n}"), 200 + i as u16, n == m)).collect();
+                let opts: Vec<(String, u16, bool)> = v.iter().enumerate().map(|(i, &n)| (format!("{n}"), 610 + i as u16, n == m)).collect();
                 let o: Vec<(&str, u16, bool)> = opts.iter().map(|(a, b, c)| (a.as_str(), *b, *c)).collect();
                 self.choice(p, cx, c, &o);
                 line!(g, 1, "Più corto = più rapido, più lungo = meno rumore", "Tra intervalli diversi ci si incontra a quello più lungo");
@@ -1222,7 +1222,7 @@ impl Settings {
         }
         if self.pane == Pane::Network && self.rete.is_some() && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
-                self.apply(cx, 231);
+                self.apply(cx, 601);
                 return true;
             }
             return self.pw.key(k, m);

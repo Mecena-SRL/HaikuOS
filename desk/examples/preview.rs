@@ -73,9 +73,11 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
     }
     // Altri siti noti: una pagina di prova col loro nome, per vedere più schede.
     let other = [("it.wikipedia.org", "Game Boy Advance - Wikipedia"), ("www.rust-lang.org", "Rust Programming Language"), ("www.openstreetmap.org", "OpenStreetMap")];
+    let login = "<html><head><title>Accedi</title></head><body><h1>Accedi</h1><p>Nome utente</p><input type=\"text\"><p>Password</p><input type=\"password\"><p><button>Entra</button></p></body></html>";
     let body = match other.iter().find(|o| o.0 == host) {
         Some((_, t)) => format!("<title>{t}</title><h1>{t}</h1><p>Pagina di prova della rete finta.</p>"),
         None if host == "carta.haikuos.org" => include_str!("carta.html").into(),
+        None if host == "accesso.poste.it" || host == "p0ste.it" => login.into(),
         None => return Err(web::http::HttpError::Transport("rete finta".into())),
     };
     let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -437,6 +439,26 @@ fn main() {
             c.c.key(k);
         }
         shot(&mut d, &dir, "fotocamera_codec");
+    }
+    if want("browser_password") {
+        // Password nel Browser: sulla pagina di accesso di un sito salvato la riga per copiare;
+        // su un sito che lo imita l'avviso corallo e niente da copiare.
+        use haiku_desk::app::App;
+        use haiku_password::vault::{Field, Item, Kind};
+        haiku_desk::apps::web::set_net(fake_net);
+        haiku_desk::password_dati::set_key([5; 32]);
+        let it = Item { kind: Kind::Login, id: [1; 16], when: 1, fields: vec![(Field::Site, "poste.it".into()), (Field::User, "ivan".into()), (Field::Secret, "kpqrwz-mta7hc".into()), (Field::Totp, "otpauth://totp/Poste?secret=JBSWY3DPEHPK3PXP".into())] };
+        haiku_desk::password_dati::save(&[it], &mut |b: &mut [u8]| b.fill(9));
+        let mut d = new(10);
+        let id = d.open(AppKind::Browser, None);
+        d.settle();
+        let w = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::web::Web) };
+        w.go("https://accesso.poste.it/");
+        d.settle();
+        shot(&mut d, &dir, "browser_password");
+        w.go("https://p0ste.it/");
+        d.settle();
+        shot(&mut d, &dir, "browser_password_finto");
     }
     if want("password") {
         // Password (docs/password.md): voci d'esempio, Salute, modulo col generatore, Conferma.
