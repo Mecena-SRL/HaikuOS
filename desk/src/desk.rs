@@ -1823,7 +1823,7 @@ impl Desk {
         let fav: &[AppKind] = if self.forma == Forma::Telefono && !ids.is_empty() { &[] } else { &self.pinned };
         for &a in fav {
             v.push((DockItem::App(a), Rect::new(x, y, k, k)));
-            x += k + 4;
+            x += k + 10;
         }
         let mut rx = bar.r() - 6;
         if self.cfg.dock_trash {
@@ -1882,7 +1882,7 @@ impl Desk {
     }
 
     fn horizon_h(&self) -> i32 {
-        if self.ingressi.tocco { 48 } else if self.h < 400 { 26 } else { 38 }
+        if self.ingressi.tocco { 48 } else if self.h < 400 { 26 } else { 46 }
     }
 
     fn panel_h(&self) -> i32 {
