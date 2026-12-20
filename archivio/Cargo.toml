@@ -1,0 +1,12 @@
+[package]
+name = "haiku-archivio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore del Gestionale di HaikuOS (docs/gestionale.md): archivio libero di tabelle, campi a tipo, righe, collegamenti tra tabelle e viste riusate da haiku-md. no_std + alloc."
+
+[dependencies]
+haiku-md = { path = "../md" }
+
+# Crate a sé, come md/: non fa parte del workspace principale.
+[workspace]

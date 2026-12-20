@@ -1,0 +1,49 @@
+use haiku_archivio::*;
+use haiku_md::Val;
+
+#[test]
+fn archivio() {
+    let mut b = Base::default();
+    let c = b.add_table("Clienti");
+    b.add_field(c, "Città", Kind::Choice(vec!["Roma".into()]));
+    let o = b.add_table("Ordini");
+    b.add_field(o, "Cliente", Kind::Link("Clienti".into()));
+    b.add_field(o, "Prezzo", Kind::Num);
+    b.add_field(o, "Quantità", Kind::Num);
+    b.add_field(o, "Totale", Kind::Formula("Prezzo * Quantità".into()));
+    b.add_field(o, "Consegna", Kind::Date);
+    b.add_field(o, "Pagato", Kind::Bool);
+    for (n, cl, p, q, d) in [("Tavoli", "Rossi Srl", "1.200,50", "2", "20/12/2026"), ("Sedie", "Bianchi", "80", "10", "2027-01-05")] {
+        let r = b.add_row(o);
+        b.set(o, r, 0, n).unwrap();
+        b.set(o, r, 1, cl).unwrap();
+        b.set(o, r, 2, p).unwrap();
+        b.set(o, r, 3, q).unwrap();
+        b.set(o, r, 5, d).unwrap();
+    }
+    assert_eq!(b.set(o, 0, 2, "tanti"), Err(Bad::NotNumber));
+    assert_eq!(b.set(o, 0, 4, "1"), Err(Bad::Formula));
+    b.set(o, 0, 6, "sì").unwrap();
+    // I clienti nuovi sono nati scrivendo il collegamento.
+    assert_eq!(b.tables[c].rows.len(), 2);
+    b.set(c, 1, 1, "Milano").unwrap();
+    assert_eq!(b.tables[c].fields[1].kind, Kind::Choice(vec!["Roma".into(), "Milano".into()]));
+    assert_eq!(b.value(o, 0, 4), Some(Val::Num(2401.0)));
+    assert_eq!(b.value(o, 0, 1), Some(Val::List(vec!["Rossi Srl".into()])));
+    assert_eq!(b.tables[o].rows[0].cells[5], "2026-12-20");
+    // Vista: formula, filtro, ordine, totali.
+    let (v, g) = b.view(o, "where: Pagato = false\nsort: -Totale\ncalc: sum(Totale)");
+    assert_eq!(g[0].1, vec![1]);
+    assert_eq!(v.totals(&b.cells(o), &g[0].1)[0].2, Val::Num(800.0));
+    assert_eq!(b.links_to(c, 1), vec![(o, 1)]);
+    // Andata e ritorno dal file, anche con tabulazioni e a capo nelle celle.
+    b.set(o, 1, 0, "Sedie\tda\ngiardino").unwrap();
+    b.tables[o].views.push(("Da pagare".into(), "where: Pagato = false\nsort: Consegna".into()));
+    let s = b.write();
+    assert_eq!(Base::parse(&s), b, "{s}");
+    // Togliere un cliente toglie i collegamenti.
+    b.remove_row(c, 0);
+    assert_eq!(b.value(o, 0, 1), None);
+    let r = b.add_row(c);
+    assert_eq!(b.tables[c].rows[r].id, 3);
+}

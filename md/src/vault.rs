@@ -18,6 +18,31 @@ use crate::{parse, Note, Val};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::cmp::Ordering;
 
+/// Una riga per le viste: una nota, o una riga di un archivio (il Gestionale).
+pub trait Row {
+    fn field(&self, k: &str) -> Option<Val>;
+    /// Percorso per `from: cartella/` (vuoto fuori dalle note).
+    fn path(&self) -> &str {
+        ""
+    }
+    /// Etichette per `from: #etichetta`.
+    fn tags(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+impl Row for Entry {
+    fn field(&self, k: &str) -> Option<Val> {
+        Entry::field(self, k)
+    }
+    fn path(&self) -> &str {
+        &self.path
+    }
+    fn tags(&self) -> Vec<String> {
+        self.note.tags()
+    }
+}
+
 pub struct Entry {
     /// Percorso senza `.md`, con le cartelle (`Lavoro/Progetto A`).
     pub path: String,
@@ -330,11 +355,11 @@ impl View {
     }
 
     /// Campo per la vista: formula (calcolata sugli altri campi) o campo della nota.
-    pub fn value(&self, e: &Entry, k: &str) -> Option<Val> {
+    pub fn value<R: Row>(&self, e: &R, k: &str) -> Option<Val> {
         self.value_in(e, k, 0)
     }
 
-    fn value_in(&self, e: &Entry, k: &str, d: u8) -> Option<Val> {
+    fn value_in<R: Row>(&self, e: &R, k: &str, d: u8) -> Option<Val> {
         match self.formulas.iter().find(|f| f.0 == k) {
             Some((_, x)) if d < 8 => {
                 let get = |name: &str| self.value_in(e, name, d + 1).as_ref().and_then(num);
@@ -349,12 +374,12 @@ impl View {
     }
 
     /// Totali della vista sulle note `rows`: funzione, campo e valore.
-    pub fn totals(&self, vault: &Vault, rows: &[usize]) -> Vec<(String, String, Val)> {
+    pub fn totals<R: Row>(&self, all: &[R], rows: &[usize]) -> Vec<(String, String, Val)> {
         self.calc.iter().map(|(f, k)| {
-            let xs: Vec<f64> = rows.iter().filter_map(|&i| self.value(&vault.notes[i], k).as_ref().and_then(num)).collect();
+            let xs: Vec<f64> = rows.iter().filter_map(|&i| self.value(&all[i], k).as_ref().and_then(num)).collect();
             let n = xs.len() as f64;
             let v = match f.as_str() {
-                "count" => Val::Num(if k.is_empty() { rows.len() as f64 } else { rows.iter().filter(|&&i| self.value(&vault.notes[i], k).is_some()).count() as f64 }),
+                "count" => Val::Num(if k.is_empty() { rows.len() as f64 } else { rows.iter().filter(|&&i| self.value(&all[i], k).is_some()).count() as f64 }),
                 _ if xs.is_empty() => Val::Text(String::from("—")),
                 "sum" => Val::Num(xs.iter().sum()),
                 "avg" => Val::Num(xs.iter().sum::<f64>() / n),
@@ -366,13 +391,13 @@ impl View {
         }).collect()
     }
 
-    fn keep(&self, e: &Entry) -> bool {
+    fn keep<R: Row>(&self, e: &R) -> bool {
         let f = self.from.as_str();
         let from = if let Some(t) = f.strip_prefix('#') {
             let t = t.to_lowercase();
-            e.note.tags().iter().any(|x| *x == t || x.starts_with(&(t.clone() + "/")))
+            e.tags().iter().any(|x| *x == t || x.starts_with(&(t.clone() + "/")))
         } else {
-            f.is_empty() || e.path.starts_with(f.trim_end_matches('/')) && e.path[f.trim_end_matches('/').len()..].starts_with('/')
+            f.is_empty() || e.path().starts_with(f.trim_end_matches('/')) && e.path()[f.trim_end_matches('/').len()..].starts_with('/')
         };
         from && self.cond.iter().all(|c| {
             let v = self.value(e, &c.key);
@@ -398,10 +423,15 @@ impl View {
 
     /// Esegue la vista: gruppi (uno solo, senza nome, se non si raggruppa) con le note in ordine.
     pub fn run(&self, vault: &Vault) -> Vec<(String, Vec<usize>)> {
-        let mut rows: Vec<usize> = (0..vault.notes.len()).filter(|&i| self.keep(&vault.notes[i])).collect();
+        self.rows(&vault.notes)
+    }
+
+    /// Come `run`, su righe qualsiasi.
+    pub fn rows<R: Row>(&self, all: &[R]) -> Vec<(String, Vec<usize>)> {
+        let mut rows: Vec<usize> = (0..all.len()).filter(|&i| self.keep(&all[i])).collect();
         rows.sort_by(|&a, &b| {
             for (k, desc) in &self.sort {
-                let (x, y) = (self.value(&vault.notes[a], k), self.value(&vault.notes[b], k));
+                let (x, y) = (self.value(&all[a], k), self.value(&all[b], k));
                 // Chi non ha il campo va in fondo.
                 let o = match (x, y) {
                     (Some(x), Some(y)) => if *desc { y.order(&x) } else { x.order(&y) },
@@ -420,7 +450,7 @@ impl View {
         }
         let mut g: Vec<(String, Vec<usize>)> = self.cols.iter().map(|c| (c.clone(), Vec::new())).collect();
         for i in rows {
-            let k = self.value(&vault.notes[i], &self.group).map(|v| v.show()).unwrap_or_default();
+            let k = self.value(&all[i], &self.group).map(|v| v.show()).unwrap_or_default();
             match g.iter_mut().find(|x| x.0.eq_ignore_ascii_case(&k)) {
                 Some(x) => x.1.push(i),
                 None => g.push((k, alloc::vec![i])),

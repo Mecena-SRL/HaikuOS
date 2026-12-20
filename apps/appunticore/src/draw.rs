@@ -800,7 +800,7 @@ impl Appunti {
                     }
                 }
                 // Totali in fondo (`calc`): sotto la loro colonna, gli altri sotto il nome.
-                let tot = v.totals(&self.vault, &all);
+                let tot = v.totals(&self.vault.notes, &all);
                 if !tot.is_empty() {
                     rect(o, [x, y + 2, w, rh], 6, SIDEBAR);
                     let ty = y + 2 + (rh - fs * 5 / 4) / 2;

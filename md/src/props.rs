@@ -23,7 +23,8 @@ fn unquote(s: &str) -> &str {
     s
 }
 
-fn date(s: &str) -> Option<u32> {
+/// `AAAA-MM-GG` → AAAAMMGG.
+pub fn date(s: &str) -> Option<u32> {
     let b = s.as_bytes();
     if b.len() < 10 || b[4] != b'-' || b[7] != b'-' {
         return None;
