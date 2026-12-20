@@ -175,11 +175,12 @@ impl Portachiavi {
                 }
                 (None, Trouble::None) => 0,
                 (None, t) => {
-                    let s = if t == Trouble::Weak { "DEBOLE" } else { "RIUSATA" };
+                    let s = match t { Trouble::Weak => "DEBOLE", Trouble::Leaked => "TRAPELATA", _ => "RIUSATA" };
+                    let alarm = t != Trouble::Reused;
                     let bw = s.len() as i32 * sm as i32 * 7 / 10 + 12;
                     let br = [r[0] + r[2] - bw - 8, r[1] + (r[3] - lh) / 2, bw, lh];
-                    rect(o, br, 5, if t == Trouble::Weak { TERRA } else { SOFT });
-                    label(o, br[0], br[1] + (lh - sm as i32 * 5 / 4) / 2, bw, sm, if t == Trouble::Weak { PAPER } else { TEXT2 }, 1 | 4, s);
+                    rect(o, br, 5, if alarm { TERRA } else { SOFT });
+                    label(o, br[0], br[1] + (lh - sm as i32 * 5 / 4) / 2, bw, sm, if alarm { PAPER } else { TEXT2 }, 1 | 4, s);
                     bw + 12
                 }
             };
@@ -226,7 +227,7 @@ impl Portachiavi {
         if it.kind == Kind::Login && it.get(Field::Secret).is_some() {
             let mut cx = px + ts + 14;
             let chips = [
-                (tr[n] != Trouble::Weak, "Ottima", "Debole", true),
+                (!matches!(tr[n], Trouble::Weak | Trouble::Leaked), "Ottima", if tr[n] == Trouble::Leaked { "Trapelata" } else { "Debole" }, true),
                 (tr[n] != Trouble::Reused, "Unica", "Riusata", true),
                 (it.get(Field::Totp).is_some(), "Due fattori", "Senza due fattori", false),
             ];

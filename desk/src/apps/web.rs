@@ -48,6 +48,13 @@ impl Connector for Net {
     }
 }
 
+/// Una pagina di testo dalla rete (Password, controllo delle trapelate): `None` se non arriva.
+pub fn fetch_text(url: &str) -> Option<String> {
+    let u = web::url::Url::parse(url).ok()?;
+    let r = Client::new(Net).get(&u).ok()?;
+    (r.status == 200).then(|| String::from_utf8_lossy(&r.body).into_owned())
+}
+
 const HOME: &str = "about:home";
 const HIST: &str = "about:history";
 const MARKS: &str = "about:bookmarks";

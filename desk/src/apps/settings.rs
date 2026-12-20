@@ -508,6 +508,7 @@ impl Settings {
             141 => (c.anim_ms, c.spring) = (180, false),
             142 => (c.anim_ms, c.spring) = (0, false),
             143 | 144 => c.left_hand = id == 144,
+            620 => c.pw_online = !c.pw_online,
             190..=193 => c.quiet = (id - 190) as u32,
             610..=615 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 610) as usize]),
             150..=153 => {
@@ -1015,6 +1016,11 @@ impl Settings {
                     self.hit(rr, 121, false);
                 }
                 p.text_fit(area.x, y, th.fs_small, "Solo l'hash Argon2id va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", th.text2, area.w, Weight::Regular);
+                y += th.fs + 22;
+                let g = group!(1);
+                let c = line!(g, 0, "Password trapelate: controlla anche in rete", "Spento: solo l'elenco sul dispositivo");
+                self.toggle_at(p, cx, c, cfg.pw_online, 620);
+                p.text_fit(area.x, y, th.fs_small, "Acceso: escono solo i primi 5 caratteri dell'impronta di ogni password (mai la password) verso api.pwnedpasswords.com.", th.text2, area.w, Weight::Regular);
                 y += th.fs + 12;
             }
             Pane::Alerts => {

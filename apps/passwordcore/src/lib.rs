@@ -93,6 +93,8 @@ pub enum Trouble {
     None,
     Weak,
     Reused,
+    /// Nell'elenco del dispositivo o trovata dal controllo in rete (se acceso).
+    Leaked,
 }
 
 /// Modulo aperto: tipo, campi (con il testo), campo col fuoco, id (None = nuova).
@@ -155,6 +157,8 @@ pub struct Portachiavi {
     pub export: Option<String>,
     /// Voce da mandare con Messaggi (`vault::encode` di una voce, senza cronologia né gruppo).
     pub share: Option<Vec<u8>>,
+    /// Voci trovate trapelate dal controllo in rete (lo fa la scrivania, se l'utente lo accende).
+    pub leaked: Vec<[u8; 16]>,
     pub note: String,
     rng: Drbg,
     undo: Option<Item>,
@@ -183,6 +187,7 @@ impl Portachiavi {
             copy: None,
             export: None,
             share: None,
+            leaked: Vec::new(),
             note: String::new(),
             rng: Drbg::new(seed),
             undo: None,
@@ -224,18 +229,28 @@ impl Portachiavi {
         self.items.iter().enumerate().filter(|(_, i)| i.kind != Kind::Gone)
     }
 
-    /// Deboli e riusate (le trapelate le dirà il controllo a k-anonimità, più avanti).
+    /// Trapelate, riusate e deboli (in quest'ordine: conta il problema più grave).
     pub fn troubles(&self) -> Vec<Trouble> {
         let mut t = alloc::vec![Trouble::None; self.items.len()];
         for g in check::reused(&self.items) {
             g.into_iter().for_each(|i| t[i] = Trouble::Reused);
         }
         for (i, it) in self.live().filter(|(_, i)| i.kind == Kind::Login) {
-            if t[i] == Trouble::None && check::strength(text(it, Field::Secret)) < 3 && !text(it, Field::Secret).is_empty() {
+            if check::common(text(it, Field::Secret)) || self.leaked.contains(&it.id) {
+                t[i] = Trouble::Leaked;
+            } else if t[i] == Trouble::None && check::strength(text(it, Field::Secret)) < 3 && !text(it, Field::Secret).is_empty() {
                 t[i] = Trouble::Weak;
             }
         }
         t
+    }
+
+    /// Per il controllo in rete: (voce, 5 caratteri da chiedere, resto dell'impronta da cercare).
+    pub fn leak_checks(&self) -> Vec<([u8; 16], String, String)> {
+        self.live().filter(|(_, i)| i.kind == Kind::Login && !text(i, Field::Secret).is_empty()).map(|(_, i)| {
+            let (p, s) = check::leak_query(text(i, Field::Secret));
+            (i.id, p, s)
+        }).collect()
     }
 
     /// Salute 0..100: quota di password forti e uniche (100 se non ce ne sono).

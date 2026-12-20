@@ -260,6 +260,9 @@ pub struct Config {
     pub left_hand: bool,
     /// Telefono a tocco: la barra dei fogli (Orizzonte) al posto della lineetta dei gesti (docs/telefono.md §2).
     pub barra: bool,
+    /// Password: controllo delle trapelate anche in rete (k-anonimità, api.pwnedpasswords.com). Spento:
+    /// solo l'elenco sul dispositivo (docs/password.md §6).
+    pub pw_online: bool,
     /// Silenzio a orario: 0 spento, 1 dalle 22 alle 7, 2 dalle 21 alle 8, 3 dalle 23 alle 6.
     pub quiet: u32,
 }
@@ -476,6 +479,7 @@ impl Config {
             forma: Forma::Auto,
             left_hand: false,
             barra: false,
+            pw_online: false,
             quiet: 0,
         }
     }
@@ -633,7 +637,7 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space search_preview forma left_hand barra quiet);
+    dynamic_spaces hot_corner full_space search_preview forma left_hand barra quiet pw_online);
 
 #[cfg(test)]
 mod quiet_tests {
