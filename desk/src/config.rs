@@ -260,6 +260,8 @@ pub struct Config {
     pub left_hand: bool,
     /// Telefono a tocco: la barra dei fogli (Orizzonte) al posto della lineetta dei gesti (docs/telefono.md §2).
     pub barra: bool,
+    /// Percentuale della batteria accanto al suo segno nella barra di sistema (Ivan 20/12/2026).
+    pub batt_pct: bool,
     /// Password: controllo delle trapelate anche in rete (k-anonimità, api.pwnedpasswords.com). Spento:
     /// solo l'elenco sul dispositivo (docs/password.md §6).
     pub pw_online: bool,
@@ -419,9 +421,9 @@ impl Config {
         c.notif_top = has("q039", "alto-centro");
         c.task_line = has("q036", "raggruppa") || has("q036", "etichette");
         c.search_preview = has("q045", "anteprima");
-        // Non una copia di macOS (Ivan, 12/12/2026): la barra in alto è del sistema e i menu stanno
-        // nella finestra (☰, come GNOME e KDE). Fase 4: intestazione con linguetta, sigillo e angolo piegato.
-        c.global_menu = false;
+        // Ivan 20/12/2026: in alto a sinistra i menu dell'app davanti (nome, File, Visualizza…, come il
+        // Mac), al centro data e ora che aprono gli avvisi (GNOME), a destra i segni; i tavoli non si vedono.
+        c.global_menu = true;
         c.buttons = ButtonStyle::Seal;
         c.buttons_left = false;
         // Orizzonte al posto del dock (14/12/2026): niente ingrandimento, rimbalzi o puntini.
@@ -483,6 +485,7 @@ impl Config {
             forma: Forma::Auto,
             left_hand: false,
             barra: false,
+            batt_pct: true,
             pw_online: false,
             contrasto: false,
             lettore: false,
@@ -643,7 +646,7 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space search_preview forma left_hand barra quiet pw_online contrasto lettore);
+    dynamic_spaces hot_corner full_space search_preview forma left_hand barra batt_pct quiet pw_online contrasto lettore);
 
 #[cfg(test)]
 mod quiet_tests {

@@ -26,7 +26,7 @@ fn configurator_answers_drive_the_config() {
     assert_eq!(c.dock, DockPos::Horizon, "Orizzonte al posto del dock (14/12/2026)");
     assert_eq!(c.switcher, Switcher::CmdTab); // q026
     assert_eq!(c.magnify, 100, "niente ingrandimento");
-    assert!(!c.global_menu && c.clock_center && c.status_pill && c.activities, "barra del sistema come GNOME, menu nel ☰");
+    assert!(c.global_menu && c.clock_center && c.status_pill && c.activities, "Ivan 20/12/2026: menu dell'app in alto come il Mac, ora al centro come GNOME");
     assert!(c.search_preview, "Spotlight con anteprima (q045)");
     assert!(!c.blur && c.tiling && c.spring, "Carta e luce: niente vetro sfocato");
     let mut k = c;
@@ -746,8 +746,8 @@ fn settings_like_kde() {
     assert_eq!(d.overlay, Overlay::Context, "mano sinistra: menu col tasto sinistro");
     d.key(Key::Esc, Mods::NONE);
     // ☰ › Predefiniti rimette le scelte del pannello.
-    let hh = d.th.head_h;
-    d.click(f.r() - hh - 6 - hh * 9 / 5 - 4 - hh * 3 / 10, f.y + hh / 2);
+    
+    d.click(d.th.bar_h + 40, d.th.bar_h / 2); // nome dell'app nella barra in alto = ☰
     let r = d.menu_view().into_iter().find(|r| r.1 == "Predefiniti").unwrap().0;
     d.click(r.cx(), r.cy());
     assert_eq!((d.cfg.left_hand, d.cfg.accent, d.cfg.wallpaper), (false, 0, Wallpaper::Dynamic));
@@ -1949,9 +1949,7 @@ fn menu_contestuale_verbi_al_loro_posto() {
     assert!(row.windows(2).all(|w| w[0].0.y == w[1].0.y && w[0].0.r() < w[1].0.x) && row[0].0.b() < list[0].0.y, "fila in cima");
     d.key(Key::Esc, Mods::NONE);
     // Il ☰ resta una lista sola: Copia sta nella sua sezione.
-    let f = d.frame_of(id).unwrap();
-    let hh = d.th.head_h;
-    d.click(f.r() - hh - 6 - hh * 9 / 5 - 4 - hh * 3 / 10, f.y + hh / 2);
+    d.click(d.th.bar_h + 40, d.th.bar_h / 2); // nome dell'app nella barra in alto = ☰
     let rows = d.menu_view();
     assert!(rows.iter().any(|r| r.1 == "Copia") && rows.windows(2).all(|w| w[0].0.x == w[1].0.x), "☰ senza fila");
     d.key(Key::Esc, Mods::NONE);
@@ -2028,7 +2026,7 @@ fn riga_in_fondo_frequenti_e_che_cos_e() {
     render(&mut d);
     let f = d.frame_of(id).unwrap();
     let hh = d.th.head_h;
-    d.click(f.r() - hh - 6 - hh * 9 / 5 - 4 - hh * 3 / 10, f.y + hh / 2);
+    d.click(d.th.bar_h + 40, d.th.bar_h / 2); // nome dell'app nella barra in alto = ☰
     let rows = d.menu_view();
     assert_eq!((rows[1].1.as_str(), rows[3].1.as_str()), ("Copia", "Cerca un comando…"));
     d.click(rows[3].0.cx(), rows[3].0.cy());

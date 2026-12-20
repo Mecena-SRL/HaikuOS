@@ -134,7 +134,7 @@ voci! {
     Quick mode "Luce"; Quick accent "Accento"; Quick wallpaper "Sfondo"; Quick text_pct "Testo";
     Quick anim_ms "Movimento"; Quick spring "Movimento"; Quick left_hand "Mano"; Quick forma "Forma";
     Appearance mode "Luce"; Appearance accent "Colore d'accento"; Appearance radius_u "Raggio degli angoli";
-    Appearance blur "Materiale sfocato"; Appearance wallpaper "Sfondo"; Appearance desktop_icons "Icone sulla scrivania";
+    Appearance blur "Materiale sfocato"; Appearance batt_pct "Percentuale della batteria"; Appearance wallpaper "Sfondo"; Appearance desktop_icons "Icone sulla scrivania";
     Spaces spaces "Numero di tavoli"; Spaces dynamic_spaces "Tavoli dinamici";
     Spaces full_space "Schermo intero su un tavolo proprio"; Spaces hot_corner "Angolo attivo in alto a sinistra";
     Dock dock "Posizione"; Dock dock_start "Allinea all'inizio"; Dock dock_size "Dimensione"; Dock magnify "Ingrandimento";
@@ -485,6 +485,7 @@ impl Settings {
             82 => c.hot_corner = !c.hot_corner,
             83 => c.full_space = !c.full_space,
             84 => c.barra = !c.barra,
+            85 => c.batt_pct = !c.batt_pct,
             34 => c.magnify = if c.magnify > 100 { 100 } else { 150 },
             36 => c.desktop_icons = !c.desktop_icons,
             37 => c.wallpaper = Wallpaper::Dynamic,
@@ -861,13 +862,15 @@ impl Settings {
                     self.card(p, cx, Rect::new(area.x + i as i32 * (w + 16), y, w, h), (bg, sheet, cfg.accent_rgb()), i == 2, cfg.mode == m, label, id);
                 }
                 y += h + th.fs + 24;
-                let g = group!(3);
+                let g = group!(4);
                 let c = line!(g, 0, "Colore d'accento", "");
                 self.accents(p, c, &cfg);
                 let c = line!(g, 1, "Raggio degli angoli", "Fogli e pannelli");
                 self.slider(p, cx, c, (cfg.radius_u - 1) * 1000 / 4, 100);
                 let c = line!(g, 2, "Materiale sfocato", "Barra, menu e pannelli");
                 self.toggle_at(p, cx, c, cfg.blur, 20);
+                let c = line!(g, 3, "Percentuale della batteria", "Nella barra in alto, accanto al segno");
+                self.toggle_at(p, cx, c, cfg.batt_pct, 85);
                 let g = group!(2);
                 let c = line!(g, 0, "Sfondo", "");
                 self.choice(p, cx, c, &[("Dinamico", 37, cfg.wallpaper == Wallpaper::Dynamic), ("Tramonto", 38, cfg.wallpaper == Wallpaper::Single), ("Tinta", 39, cfg.wallpaper == Wallpaper::Solid)]);

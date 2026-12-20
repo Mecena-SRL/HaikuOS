@@ -388,3 +388,10 @@ altrimenti glifo e titolo semplici; a destra in fila capsula dei verbi, ☰, –
 intero) e sigillo; presa a puntini in basso a destra (16 punti) per ridimensionare. La finestra
 ingrandita resta com'è (Ivan non vuole il titolo nella barra di sistema).
 Telefono e tasti: stessa grammatica (× corallo 44 pt, Indietro), nei passi successivi.
+
+Barra di sistema (Ivan, 20/12/2026 sera): trasparente (velo di carta sullo sfondo, come Mac e GNOME);
+a sinistra i menu dell'app davanti come il Mac (nome dell'app = tutti i comandi coi frequenti, poi
+File, Modifica, Visualizza…), solo in forma scrivania: tablet, telefono, console e terminale tengono
+il ☰ nel foglio (`Desk::menu_alto`); al centro data e ora che aprono gli avvisi; a destra Cerca e la
+pillola dei segni con la batteria, percentuale a scelta (Impostazioni › Aspetto, `Config::batt_pct`).
+I tavoli non si vedono nella barra, come sul Mac (Super+Tab, Super+Ctrl+frecce).
