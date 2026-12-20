@@ -87,7 +87,9 @@ impl Appunti {
             }
             let name = e.name().trim_end_matches(".canvas");
             let w = fs * 9;
-            label(o, x - w / 2, y + rad + 4, w, (fs - 2) as u8, lc, 4 | 8 | (Some(i) == me) as u8, name);
+            // Il nome resta dentro l'area anche per i pallini sul bordo (telefono).
+            let lx = (x - w / 2).clamp(r[0] + 4, (r[0] + r[2] - w - 4).max(r[0] + 4));
+            label(o, lx, y + rad + 4, w, (fs - 2) as u8, lc, 4 | 8 | (Some(i) == me) as u8, name);
             let j = self.notes.iter().position(|nn| nn.0 == e.path).unwrap_or(i);
             self.hits.push(([x - rad - 6, y - rad - 6, rad * 2 + 12, rad * 2 + fs + 12], Hit::GNode(j)));
         }

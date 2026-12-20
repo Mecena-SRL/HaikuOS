@@ -62,6 +62,8 @@ pub(crate) enum Hit {
 
 pub struct Gestionale {
     pub base: Base,
+    /// Si disegna la scheda: i numeri vanno a sinistra come il resto.
+    pub(crate) in_card: bool,
     /// Da salvare (la scrivania lo rimette a falso).
     pub changed: bool,
     pub m: Metrics,
@@ -127,7 +129,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
