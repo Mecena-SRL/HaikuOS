@@ -739,7 +739,7 @@ impl Web {
         let q = self.filter.text.to_lowercase();
         let all = if tag == '~' { &self.visits } else { &self.marks };
         let list: Vec<Row> = all.iter().rev().filter(|r| r.url.to_lowercase().contains(&q) || r.title.to_lowercase().contains(&q)).cloned().collect();
-        let rh = if tight { 40 } else { 52 };
+        let rh = if tight { 52 } else { 68 };
         let top = y + fh + if tight { 8 } else { 16 };
         (self.view_r, self.total) = (Rect::new(r.x, top, r.w, r.b() - top), list.len() as i32 * rh);
         let old = p.clip_to(self.view_r);
@@ -757,18 +757,29 @@ impl Web {
             let rr = Rect::new(x0, top + i as i32 * rh - self.top, w, rh);
             if rr.b() > top && rr.y < r.b() {
                 if self.kb == Some(i) {
-                    p.rrect(rr, 6, th.sel_soft);
+                    p.rrect(rr, 12, th.sel_soft);
                 }
                 let date = if tag == '~' { date_str(row.min, cx.now_min) } else { String::new() };
                 let dw = if date.is_empty() { 0 } else { p.text_w(th.fs_small, &date) + 16 };
-                let (ty, mw) = (rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8, rr.w - 24 - dw);
-                p.fit_raw(rr.x + 12, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Medium);
-                p.fit_raw(rr.x + 12, ty + th.fs * 5 / 4, th.fs_small, display_url(&row.url), th.text3, mw, Face::Ui, Weight::Regular);
+                // Tessera piena col colore e l'iniziale del sito, poi nome e indirizzo.
+                let site = host(&row.url);
+                let k = rh - 16;
+                let hash = site.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 4;
+                let (bg, fg) = (TINTS.get(hash as usize).copied().unwrap_or(th.accent), if hash == 2 { INK } else { PAPER });
+                let tile = Rect::new(rr.x + 8, rr.y + 8, k, k);
+                p.rrect(tile, 10, bg);
+                let name = site.rsplit('.').nth(1).unwrap_or(site);
+                let ch: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                let cw = p.width_raw(k / 2, &ch, Face::Ui, Weight::Bold);
+                p.text_raw(tile.x + (k - cw) / 2, tile.y + k / 4 - 1, k / 2, &ch, fg, Face::Ui, Weight::Bold);
+                let (tx, ty) = (tile.r() + 14, rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8);
+                let mw = rr.r() - tx - 12 - dw;
+                p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Bold);
+                p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, display_url(&row.url), th.text3, mw, Face::Ui, Weight::Regular);
                 if dw > 0 {
                     p.text(rr.r() - dw + 4, rr.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, &date, th.text3);
                 }
-                p.fill(Rect::new(rr.x + 12, rr.b() - 1, rr.w - 24, 1), th.sep);
-            }
+                }
             self.cells.push((rr, row.url));
         }
         p.restore(old);
